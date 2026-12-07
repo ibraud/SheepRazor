@@ -133,15 +133,37 @@ Three options were compared.
    an event-loop hook) that uses public Toolbox calls and reports through a
    new `NATIVE_SEAMLESS_*` thunk. Most robust across OS versions, most work.
 
-**Decision: option 3, a guest extension, is the durable design**, because the
-backing store needs guest-side code anyway and one component should own both
-jobs. Option 1 is used only for the phase 1 spike and for overlay mode, where
-working code exists to port. That code's transparency and click-through parts
-are macOS-only (`utils_macosx.mm`); other hosts need new work. If option 1
-does not hold on 9.0.4, the extension reports geometry for overlay mode too.
+**Decision, revised after the phase 1 spike: option 1 for Mac OS 9.0.4.**
+The host reads the Window Manager's layer tree directly, for both overlay and
+per-window mode. It needs no guest code, and the spike showed it gives every
+application's windows, in stacking order, with exact shapes and titles. The
+guest extension is kept for the real backing store (layer 2) and for older
+guests whose structures differ.
 
-All struct offsets and low-memory globals must be checked against Apple's
-Universal Headers and a live guest before being relied on.
+What the spike established on 9.0.4 (tool: `tools/guestwin/guestwin.py`,
+sample: `tools/guestwin/fixtures/os904-finder-stickies.json`):
+
+- Low memory `0x0A90` always points at a layer: either the layer holding all
+  application layers or the current application's own layer. Following
+  parent pointers from it reaches the root. `WindowList` (`0x9D6`) is not
+  usable for this; it changes with the running process and usually points
+  at a plain window.
+- Tree shape: root layer, then a layer of system and floating windows
+  (Control Strip), then a layer holding one layer per application, front
+  application first. Children run front to back.
+- Record offsets: `+0x4A` int16 `0xDEAD` marks a layer; `+0x6C` windowKind
+  (layers and some windows both use 8, so it cannot tell them apart);
+  `+0x6E` visible; `+0x6F` hilited; `+0x72` structure region handle; `+0x76`
+  content region handle; `+0x82` parent (layers); `+0x86` title handle
+  (windows); `+0x90` next sibling; `+0x94` first child (layers).
+- Regions are ordinary QuickDraw regions and include each window's drop
+  shadow. A layer's structure region is the union of its visible children,
+  so the root layer's region is the union of all visible windows.
+- Menus are not windows: the tree is unchanged while a menu is open.
+- `CurApName` (`0x910`) names the running process, not the front one, so it
+  cannot be used to find the front application.
+- Not yet checked: a hidden application, and the tree after a back window
+  is clicked.
 
 ### Backing store
 
@@ -161,20 +183,19 @@ from this buffer, so it never has holes.
   Mission Control, Alt-Tab and taskbar thumbnails, minimise animations, and
   during a host-driven drag. There the hidden parts show old content until
   the guest redraws.
-- The pixels need no guest code and this works for every application. Window
-  geometry still comes from the extension.
+- Needs no guest code and works for every application.
 
 **Layer 2: real per-window buffers through a guest extension.**
 A system extension (working name "Seamless Enabler") loaded at guest startup:
 
 - gives each window an offscreen pixel buffer and points the window's
   drawing port at it instead of the screen;
+- (window geometry itself comes from host reads, not from the extension);
 - makes the Window Manager treat every window as unobscured, so applications
   draw their whole content and no update events come from overlap;
 - redirects the drawing of window frames into the same buffer;
-- reports window creation, geometry, stacking, title and owner to the host
-  through a new `NATIVE_SEAMLESS_*` thunk, and takes host requests (move,
-  size, select, collapse, close) the other way;
+- takes host requests (move, size, select, collapse, close) through a new
+  `NATIVE_SEAMLESS_*` thunk;
 - shares each buffer with the host without copying, the way the framebuffer
   is shared today.
 
@@ -370,8 +391,9 @@ applications on macOS and Windows.
 
 ### M2: one host window per guest window, with retained pixels
 
-- The guest extension reports windows; the host creates, moves, reshapes
-  and destroys borderless windows to match. No host title bar or border.
+- The host reads the guest window tree each tick and creates, moves,
+  reshapes and destroys borderless windows to match. No host title bar or
+  border.
 - Backing store layer 1: each host window is whole, drawn from its retained
   buffer.
 - Host and guest stacking kept in step in both directions.

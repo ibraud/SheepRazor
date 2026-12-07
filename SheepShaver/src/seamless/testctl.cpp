@@ -23,6 +23,7 @@
  *    keyup CODE
  *    key CODE             press and release
  *    shot PATH            write the guest screen to a 24-bit BMP file
+ *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
  *    quit                 close this connection
  */
 
@@ -225,6 +226,25 @@ static std::string handle(const std::string &line)
 		if (!strcmp(cmd, "key")) sleep_ms(60);
 		if (strcmp(cmd, "keydown")) ADBKeyUp((int)code);
 		return "ok";
+	}
+	if (!strcmp(cmd, "peek")) {
+		unsigned long addr = 0, len = 0;
+		if (sscanf(args, "%li %li", (long *)&addr, (long *)&len) != 2 || len == 0 || len > 1024)
+			return "err usage: peek ADDR LEN (LEN 1..1024)";
+		// Only low memory, RAM and ROM are mapped; anything else would fault
+		const unsigned long end = addr + len;
+		const bool in_low = end <= 0x3000;
+		const bool in_ram = addr >= RAMBase && end <= (unsigned long)RAMBase + RAMSize;
+		const bool in_rom = addr >= ROMBase && end <= (unsigned long)ROMBase + ROM_AREA_SIZE;
+		if (!in_low && !in_ram && !in_rom)
+			return "err address not mapped";
+		std::string r = "ok ";
+		char hex[4];
+		for (unsigned long i = 0; i < len; i++) {
+			snprintf(hex, sizeof(hex), "%02x", ReadMacInt8((uint32)(addr + i)));
+			r += hex;
+		}
+		return r;
 	}
 	if (!strcmp(cmd, "shot")) {
 		if (sscanf(args, "%1023[^\r\n]", path) != 1) return "err usage: shot PATH";
