@@ -30,6 +30,7 @@
 #include "xpram.h"
 #include "timer.h"
 #include "adb.h"
+#include "testctl.h"
 #include "sony.h"
 #include "disk.h"
 #include "cdrom.h"
@@ -156,6 +157,9 @@ bool InitAll(const char *vmdir)
 	// Init video
 	if (!VideoInit())
 		return false;
+
+	// Scripted test control (off unless the "testctl" pref is set)
+	TestCtlInit();
 
 	// Install ROM patches
 	if (!PatchROM()) {

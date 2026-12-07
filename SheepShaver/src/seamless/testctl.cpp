@@ -1,0 +1,329 @@
+/*
+ *  testctl.cpp - Scripted test control channel
+ *
+ *  SheepShaver seamless fork
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ *
+ *  A line-based protocol on a loopback TCP port, for driving the guest from
+ *  test scripts on hosts where nobody is at the screen. One command per
+ *  line, one reply line per command ("ok ..." or "err ...").
+ *
+ *    size                 -> ok WIDTH HEIGHT DEPTHBITS
+ *    mouse X Y            move the pointer (guest screen coordinates)
+ *    down [BUTTON]        press a mouse button (default 0)
+ *    up [BUTTON]          release a mouse button
+ *    click X Y            move, press and release button 0
+ *    dclick X Y           double click
+ *    drag X1 Y1 X2 Y2     press at 1, move to 2 in steps, release
+ *    keydown CODE         Mac virtual key code, decimal or 0x hex
+ *    keyup CODE
+ *    key CODE             press and release
+ *    shot PATH            write the guest screen to a 24-bit BMP file
+ *    quit                 close this connection
+ */
+
+#include "sysdeps.h"
+#include "cpu_emulation.h"
+#include "main.h"
+#include "adb.h"
+#include "prefs.h"
+#include "video.h"
+#include "testctl.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+typedef SOCKET sock_t;
+#define CLOSESOCK closesocket
+static void sleep_ms(int ms) { Sleep(ms); }
+#else
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <pthread.h>
+typedef int sock_t;
+#define INVALID_SOCKET (-1)
+#define CLOSESOCK close
+static void sleep_ms(int ms) { usleep(ms * 1000); }
+#endif
+
+static sock_t listen_sock = INVALID_SOCKET;
+static volatile bool running = false;
+
+
+/*
+ *  Screen capture
+ */
+
+// Convert the guest frame buffer to bottom-up 24-bit BGR rows (BMP order)
+static bool capture_screen(std::vector<uint8> &out, int &w, int &h, int &bits)
+{
+	if (screen_base == 0)		// video_activated is not maintained by the SDL driver
+		return false;
+	const VideoInfo &m = VModes[cur_mode];
+	w = m.viXsize;
+	h = m.viYsize;
+	const uint32 row_bytes = m.viRowBytes;
+	const uint8 *fb = Mac2HostAddr(screen_base);
+	const int row_out = (w * 3 + 3) & ~3;
+	out.assign((size_t)row_out * h, 0);
+
+	switch (m.viAppleMode) {
+	case APPLE_1_BIT: bits = 1; break;
+	case APPLE_2_BIT: bits = 2; break;
+	case APPLE_4_BIT: bits = 4; break;
+	case APPLE_8_BIT: bits = 8; break;
+	case APPLE_16_BIT: bits = 16; break;
+	case APPLE_32_BIT: bits = 32; break;
+	default: return false;
+	}
+
+	for (int y = 0; y < h; y++) {
+		const uint8 *src = fb + (size_t)y * row_bytes;
+		uint8 *dst = &out[(size_t)(h - 1 - y) * row_out];
+		for (int x = 0; x < w; x++) {
+			uint8 r, g, b;
+			if (bits == 32) {				// xRGB, big endian
+				r = src[x * 4 + 1]; g = src[x * 4 + 2]; b = src[x * 4 + 3];
+			} else if (bits == 16) {		// xRRRRRGG GGGBBBBB, big endian
+				const uint16 v = (src[x * 2] << 8) | src[x * 2 + 1];
+				r = ((v >> 10) & 0x1f) * 255 / 31;
+				g = ((v >> 5) & 0x1f) * 255 / 31;
+				b = (v & 0x1f) * 255 / 31;
+			} else {						// Indexed, most significant bits first
+				const int per_byte = 8 / bits;
+				const int shift = (per_byte - 1 - (x % per_byte)) * bits;
+				const uint8 idx = (src[x / per_byte] >> shift) & ((1 << bits) - 1);
+				r = mac_pal[idx].red; g = mac_pal[idx].green; b = mac_pal[idx].blue;
+			}
+			dst[x * 3] = b; dst[x * 3 + 1] = g; dst[x * 3 + 2] = r;
+		}
+	}
+	return true;
+}
+
+static void put32(uint8 *p, uint32 v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+
+static bool write_bmp(const char *path)
+{
+	std::vector<uint8> px;
+	int w, h, bits;
+	if (!capture_screen(px, w, h, bits))
+		return false;
+	uint8 hdr[54];
+	memset(hdr, 0, sizeof(hdr));
+	hdr[0] = 'B'; hdr[1] = 'M';
+	put32(hdr + 2, 54 + (uint32)px.size());
+	put32(hdr + 10, 54);
+	put32(hdr + 14, 40);
+	put32(hdr + 18, w);
+	put32(hdr + 22, h);
+	hdr[26] = 1;
+	hdr[28] = 24;
+	put32(hdr + 34, (uint32)px.size());
+	FILE *f = fopen(path, "wb");
+	if (!f)
+		return false;
+	bool ok = fwrite(hdr, 1, sizeof(hdr), f) == sizeof(hdr)
+	       && fwrite(&px[0], 1, px.size(), f) == px.size();
+	fclose(f);
+	return ok;
+}
+
+
+/*
+ *  Command handling
+ */
+
+static void click_at(int x, int y)
+{
+	ADBMouseMoved(x, y);
+	sleep_ms(60);
+	ADBMouseDown(0);
+	sleep_ms(90);
+	ADBMouseUp(0);
+	sleep_ms(60);
+}
+
+static std::string handle(const std::string &line)
+{
+	char cmd[32] = "";
+	int a = 0, b = 0, c = 0, d = 0;
+	char path[1024] = "";
+	if (sscanf(line.c_str(), "%31s", cmd) != 1)
+		return "err empty";
+	const char *args = line.c_str() + strlen(cmd);
+	while (*args == ' ') args++;
+
+	if (!strcmp(cmd, "size")) {
+		if (screen_base == 0)
+			return "err no video";
+		const VideoInfo &m = VModes[cur_mode];
+		int bits = 0;
+		switch (m.viAppleMode) {
+		case APPLE_1_BIT: bits = 1; break;
+		case APPLE_2_BIT: bits = 2; break;
+		case APPLE_4_BIT: bits = 4; break;
+		case APPLE_8_BIT: bits = 8; break;
+		case APPLE_16_BIT: bits = 16; break;
+		case APPLE_32_BIT: bits = 32; break;
+		}
+		char r[64];
+		snprintf(r, sizeof(r), "ok %d %d %d", m.viXsize, m.viYsize, bits);
+		return r;
+	}
+	if (!strcmp(cmd, "mouse")) {
+		if (sscanf(args, "%d %d", &a, &b) != 2) return "err usage: mouse X Y";
+		ADBMouseMoved(a, b);
+		return "ok";
+	}
+	if (!strcmp(cmd, "down") || !strcmp(cmd, "up")) {
+		sscanf(args, "%d", &a);
+		if (a < 0 || a > 2) return "err button";
+		if (cmd[0] == 'd') ADBMouseDown(a); else ADBMouseUp(a);
+		return "ok";
+	}
+	if (!strcmp(cmd, "click") || !strcmp(cmd, "dclick")) {
+		if (sscanf(args, "%d %d", &a, &b) != 2) return "err usage: click X Y";
+		click_at(a, b);
+		if (cmd[0] == 'd') click_at(a, b);
+		return "ok";
+	}
+	if (!strcmp(cmd, "drag")) {
+		if (sscanf(args, "%d %d %d %d", &a, &b, &c, &d) != 4) return "err usage: drag X1 Y1 X2 Y2";
+		ADBMouseMoved(a, b);
+		sleep_ms(80);
+		ADBMouseDown(0);
+		sleep_ms(120);
+		const int steps = 20;
+		for (int i = 1; i <= steps; i++) {
+			ADBMouseMoved(a + (c - a) * i / steps, b + (d - b) * i / steps);
+			sleep_ms(25);
+		}
+		sleep_ms(120);
+		ADBMouseUp(0);
+		return "ok";
+	}
+	if (!strcmp(cmd, "key") || !strcmp(cmd, "keydown") || !strcmp(cmd, "keyup")) {
+		char *end;
+		long code = strtol(args, &end, 0);
+		if (end == args || code < 0 || code > 127) return "err usage: key CODE (0..127)";
+		if (strcmp(cmd, "keyup")) ADBKeyDown((int)code);
+		if (!strcmp(cmd, "key")) sleep_ms(60);
+		if (strcmp(cmd, "keydown")) ADBKeyUp((int)code);
+		return "ok";
+	}
+	if (!strcmp(cmd, "shot")) {
+		if (sscanf(args, "%1023[^\r\n]", path) != 1) return "err usage: shot PATH";
+		return write_bmp(path) ? "ok" : "err capture failed";
+	}
+	return "err unknown command";
+}
+
+static void serve(sock_t s)
+{
+	std::string buf;
+	char tmp[512];
+	for (;;) {
+		int n = recv(s, tmp, sizeof(tmp), 0);
+		if (n <= 0)
+			break;
+		buf.append(tmp, n);
+		size_t pos;
+		while ((pos = buf.find('\n')) != std::string::npos) {
+			std::string line = buf.substr(0, pos);
+			buf.erase(0, pos + 1);
+			if (!line.empty() && line[line.size() - 1] == '\r')
+				line.erase(line.size() - 1);
+			if (line == "quit") {
+				CLOSESOCK(s);
+				return;
+			}
+			std::string reply = handle(line) + "\n";
+			send(s, reply.c_str(), (int)reply.size(), 0);
+		}
+	}
+	CLOSESOCK(s);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI accept_loop(LPVOID)
+#else
+static void *accept_loop(void *)
+#endif
+{
+	while (running) {
+		sock_t s = accept(listen_sock, NULL, NULL);
+		if (s == INVALID_SOCKET)
+			break;
+		serve(s);		// One client at a time is enough for test scripts
+	}
+	return 0;
+}
+
+
+/*
+ *  Initialization
+ */
+
+void TestCtlInit(void)
+{
+	int port = PrefsFindInt32("testctl");
+	if (port <= 0 || port > 65535)
+		return;
+
+#ifdef _WIN32
+	WSADATA wsa;
+	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+		return;
+#endif
+
+	listen_sock = socket(AF_INET, SOCK_STREAM, 0);
+	if (listen_sock == INVALID_SOCKET)
+		return;
+	int one = 1;
+	setsockopt(listen_sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof(one));
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons((uint16)port);
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);	// Never reachable from other machines
+	if (bind(listen_sock, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(listen_sock, 1) != 0) {
+		fprintf(stderr, "testctl: cannot listen on 127.0.0.1:%d\n", port);
+		CLOSESOCK(listen_sock);
+		listen_sock = INVALID_SOCKET;
+		return;
+	}
+
+	running = true;
+#ifdef _WIN32
+	CreateThread(NULL, 0, accept_loop, NULL, 0, NULL);
+#else
+	pthread_t t;
+	pthread_create(&t, NULL, accept_loop, NULL);
+	pthread_detach(t);
+#endif
+	fprintf(stderr, "testctl: listening on 127.0.0.1:%d\n", port);
+}
+
+void TestCtlExit(void)
+{
+	running = false;
+	if (listen_sock != INVALID_SOCKET) {
+		CLOSESOCK(listen_sock);
+		listen_sock = INVALID_SOCKET;
+	}
+}
