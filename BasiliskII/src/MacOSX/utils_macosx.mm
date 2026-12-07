@@ -116,7 +116,9 @@ void set_mouse_ignore(SDL_Window *window, int flag) {
 		return;
 	}
 	dispatch_async(dispatch_get_main_queue(), ^{
-		get_nswindow(window).ignoresMouseEvents = flag;
+		NSWindow *w = get_nswindow(window);
+		if (w.ignoresMouseEvents != (BOOL)flag)
+			w.ignoresMouseEvents = flag;
 	});
 }
 

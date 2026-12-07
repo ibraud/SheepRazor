@@ -61,6 +61,15 @@ bool OpaqueAt(int x, int y);
 // Is the guest mouse button currently held?
 bool GuestButtonDown(void);
 
+// What the video driver last computed for the host pointer (for tests)
+struct TickInfo {
+	int win_x, win_y;			// Host position of the overlay window
+	int guest_x, guest_y;		// Host pointer mapped to guest coordinates
+	bool opaque;				// Does the overlay take clicks there?
+};
+void SetTickInfo(const TickInfo &info);
+TickInfo GetTickInfo(void);
+
 }
 
 #endif

@@ -23,6 +23,7 @@
  *    keyup CODE
  *    key CODE             press and release
  *    shot PATH            write the guest screen to a 24-bit BMP file
+ *    seamless             -> ok win X Y guest X Y opaque 0|1 (host pointer as seamless mode sees it)
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
  *    quit                 close this connection
  */
@@ -34,6 +35,7 @@
 #include "prefs.h"
 #include "video.h"
 #include "testctl.h"
+#include "seamless.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -226,6 +228,12 @@ static std::string handle(const std::string &line)
 		if (!strcmp(cmd, "key")) sleep_ms(60);
 		if (strcmp(cmd, "keydown")) ADBKeyUp((int)code);
 		return "ok";
+	}
+	if (!strcmp(cmd, "seamless")) {
+		const seamless::TickInfo t = seamless::GetTickInfo();
+		char buf[96];
+		snprintf(buf, sizeof(buf), "ok win %d %d guest %d %d opaque %d", t.win_x, t.win_y, t.guest_x, t.guest_y, (int)t.opaque);
+		return buf;
 	}
 	if (!strcmp(cmd, "peek")) {
 		unsigned long addr = 0, len = 0;

@@ -201,7 +201,12 @@ static bool walk(Reader &r, uint32 rec, uint32 app_layer, int depth, int &budget
 			w.addr = rec;
 			w.app_layer = app_layer;
 			w.hilited = r.u8(rec + WR_Hilited) != 0;
-			if (!read_region(r, r.ptr(rec + WR_StrucRgn), w.region))
+			// A window whose region cannot be read is left out; it must not
+			// stop the other windows from being tracked.
+			Reader rr;
+			if (!read_region(rr, r.ptr(rec + WR_StrucRgn), w.region) || !rr.ok)
+				w.region.clear();
+			if (!r.ok)
 				return false;
 			if (w.region.size() >= 10) {
 				w.top = be16(&w.region[2]); w.left = be16(&w.region[4]);
@@ -434,6 +439,10 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 	}
 	return dirty;
 }
+
+static TickInfo tick_info = {0, 0, 0, 0, false};
+void SetTickInfo(const TickInfo &info) { tick_info = info; }
+TickInfo GetTickInfo(void) { return tick_info; }
 
 const uint8 *Mask(void)
 {

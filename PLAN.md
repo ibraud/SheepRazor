@@ -34,7 +34,8 @@ the three source trees on that date.
 | Windows build with MinGW and SDL3 | parked at the owner's request until macOS works. State: `SheepShaver.exe` builds with MSYS2 MINGW32 (installed through scoop) and SDL's own SDL3 MinGW package, since MSYS2 no longer ships 32-bit SDL. It starts, but booting the guest there is unverified. Source, build and a test VM are on the test machine. |
 | SDL3 window capability check (`tools/sdlcap`) | macOS done: borderless, transparent, shaped, placed, raised without activating, minimised and restored all work with SDL 3.4.22. Restacking below a sibling is not in SDL3 and needs a shim. Click pass-through outside the shape not yet checked. Windows not run. |
 | Guest extension toolchain | not started |
-| Performance baseline | not started |
+| Performance baseline | first figure: guest at 3440 x 1440, 32-bit, no JIT, idle Finder in seamless mode uses about 20% of one core on the development Mac |
+| M1 overlay mode on macOS | working; see M1 below |
 
 Known issue: the guest froze once at the first-run Setup Assistant, right
 after scripted key events were sent. Not reproduced since; key injection
@@ -162,8 +163,15 @@ sample: `tools/guestwin/fixtures/os904-finder-stickies.json`):
 - Menus are not windows: the tree is unchanged while a menu is open.
 - `CurApName` (`0x910`) names the running process, not the front one, so it
   cannot be used to find the front application.
-- Not yet checked: a hidden application, and the tree after a back window
-  is clicked.
+- Bringing another application forward moves its layer to the front of the
+  application layers; its windows keep their order.
+- Hiding an application clears the visible flag of its layer and empties
+  its windows' regions. The windows' own visible flags stay set, so the
+  layer's flag is the one to test.
+- Open menus are found through the handle at low memory `0xB5C`: the first
+  word is the offset of the innermost open menu's entry (0 when no menu is
+  open), entries are 28 bytes starting at offset 28, and each begins with
+  the menu's rectangle.
 
 ### Backing store
 
@@ -388,6 +396,21 @@ that per-window mode reuses.
 
 Exit: Finder, SimpleText and one PowerPC application usable alongside host
 applications on macOS and Windows.
+
+State on macOS: working as `screen seamless`. Checked with real host mouse
+events: pointer mapping, dragging a guest window, clicks reaching the macOS
+desktop through the hidden guest desktop, one cursor at a time. Guest
+windows, their shadows, the menu bar, open menus and the Control Strip
+show; the guest desktop and its icons do not. Idle load at 3440 x 1440 is
+about 20% of one core.
+
+Not done yet: the cursor is the guest's own drawing rather than a host
+cursor; no show-desktop toggle; no reaction to display changes; depth
+switches untested; the compatibility applications not run. The overlay
+takes the host menu bar's place while the emulator is the active
+application and drops behind other windows when it is not (inherited from
+the existing transparent mode). Unix and Windows makefiles list the new
+source file but have not been built with it.
 
 ### M2: one host window per guest window, with retained pixels
 

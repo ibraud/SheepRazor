@@ -1,0 +1,456 @@
+{
+ "screen": [
+  3440,
+  1440
+ ],
+ "menu_bar_height": 20,
+ "tree": [
+  {
+   "addr": 269434688,
+   "layer": true,
+   "kind": 8,
+   "visible": true,
+   "hilited": false,
+   "struc": {
+    "bounds": [
+     29,
+     0,
+     1440,
+     468
+    ],
+    "raw": "00dc001d000005a001d4001d00e9018f7fff0059006300c97fff008f018f01aa7fff0097006300c97fff009800e900fd7fff00cc00fd01aa7fff00d200e501d47fff012f00e501d47fff0588000001a37fff058901a301a47fff058a01a401a57fff058b01a501a67fff058c01a601a77fff058d01a701a87fff058e01a801a97fff058f01a901aa7fff059001aa01ab7fff059801aa01ab7fff059901a901aa7fff059a01a801a97fff059b01a701a87fff059c01a601a77fff059d01a501a67fff059e01a401a57fff059f01a301a47fff05a0000001a37fff7fff"
+   },
+   "cont": {
+    "bounds": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "raw": "000a0000000000000000"
+   },
+   "children": [
+    {
+     "addr": 269444464,
+     "layer": true,
+     "kind": 8,
+     "visible": true,
+     "hilited": true,
+     "struc": {
+      "bounds": [
+       1416,
+       0,
+       1440,
+       427
+      ],
+      "raw": "009c0588000005a001ab0588000001a37fff058901a301a47fff058a01a401a57fff058b01a501a67fff058c01a601a77fff058d01a701a87fff058e01a801a97fff058f01a901aa7fff059001aa01ab7fff059801aa01ab7fff059901a901aa7fff059a01a801a97fff059b01a701a87fff059c01a601a77fff059d01a501a67fff059e01a401a57fff059f01a301a47fff05a0000001a37fff7fff"
+     },
+     "cont": {
+      "bounds": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "raw": "000a0000000000000000"
+     },
+     "children": [
+      {
+       "addr": 280781312,
+       "layer": false,
+       "kind": 5,
+       "visible": true,
+       "hilited": true,
+       "struc": {
+        "bounds": [
+         1416,
+         0,
+         1440,
+         427
+        ],
+        "raw": "009c0588000005a001ab0588000001a37fff058901a301a47fff058a01a401a57fff058b01a501a67fff058c01a601a77fff058d01a701a87fff058e01a801a97fff058f01a901aa7fff059001aa01ab7fff059801aa01ab7fff059901a901aa7fff059a01a801a97fff059b01a701a87fff059c01a601a77fff059d01a501a67fff059e01a401a57fff059f01a301a47fff05a0000001a37fff7fff"
+       },
+       "cont": {
+        "bounds": [
+         1417,
+         1,
+         1439,
+         426
+        ],
+        "raw": "009c05890001059f01aa0589000101a27fff058a01a201a37fff058b01a301a47fff058c01a401a57fff058d01a501a67fff058e01a601a77fff058f01a701a87fff059001a801a97fff059101a901aa7fff059701a901aa7fff059801a801a97fff059901a701a87fff059a01a601a77fff059b01a501a67fff059c01a401a57fff059d01a301a47fff059e01a201a37fff059f000101a27fff7fff"
+       },
+       "title": ""
+      },
+      {
+       "addr": 281285696,
+       "layer": false,
+       "kind": 2,
+       "visible": false,
+       "hilited": false,
+       "struc": {
+        "bounds": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "raw": "000a0000000000000000"
+       },
+       "cont": {
+        "bounds": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "raw": "000a0000000000000000"
+       },
+       "title": ""
+      },
+      {
+       "addr": 280859296,
+       "layer": false,
+       "kind": 2,
+       "visible": false,
+       "hilited": false,
+       "struc": {
+        "bounds": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "raw": "000a0000000000000000"
+       },
+       "cont": {
+        "bounds": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "raw": "000a0000000000000000"
+       },
+       "title": ""
+      },
+      {
+       "addr": 281011120,
+       "layer": false,
+       "kind": 2,
+       "visible": false,
+       "hilited": false,
+       "struc": {
+        "bounds": [
+         282,
+         1549,
+         282,
+         1549
+        ],
+        "raw": "000a011a060d011a060d"
+       },
+       "cont": {
+        "bounds": [
+         282,
+         1549,
+         282,
+         1549
+        ],
+        "raw": "000a011a060d011a060d"
+       },
+       "title": ""
+      },
+      {
+       "addr": 280863120,
+       "layer": false,
+       "kind": 2,
+       "visible": false,
+       "hilited": false,
+       "struc": {
+        "bounds": [
+         282,
+         1549,
+         282,
+         1549
+        ],
+        "raw": "000a011a060d011a060d"
+       },
+       "cont": {
+        "bounds": [
+         282,
+         1549,
+         282,
+         1549
+        ],
+        "raw": "000a011a060d011a060d"
+       },
+       "title": ""
+      },
+      {
+       "addr": 280781632,
+       "layer": false,
+       "kind": 2,
+       "visible": false,
+       "hilited": false,
+       "struc": {
+        "bounds": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "raw": "000a0000000000000000"
+       },
+       "cont": {
+        "bounds": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "raw": "000a0000000000000000"
+       },
+       "title": ""
+      },
+      {
+       "addr": 270283776,
+       "layer": false,
+       "kind": 7,
+       "visible": false,
+       "hilited": false,
+       "struc": {
+        "bounds": [
+         717,
+         16,
+         717,
+         16
+        ],
+        "raw": "000a02cd001002cd0010"
+       },
+       "cont": {
+        "bounds": [
+         717,
+         16,
+         717,
+         16
+        ],
+        "raw": "000a02cd001002cd0010"
+       },
+       "title": "SWM"
+      }
+     ]
+    },
+    {
+     "addr": 269434928,
+     "layer": true,
+     "kind": 8,
+     "visible": true,
+     "hilited": true,
+     "struc": {
+      "bounds": [
+       29,
+       99,
+       303,
+       468
+      ],
+      "raw": "004c001d0063012f01d4001d00e9018f7fff0059006300c97fff008f018f01aa7fff0097006300c97fff009800e900fd7fff00cc00fd01aa7fff00d200e501d47fff012f00e501d47fff7fff"
+     },
+     "cont": {
+      "bounds": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "raw": "000a0000000000000000"
+     },
+     "children": [
+      {
+       "addr": 525239792,
+       "layer": true,
+       "kind": 8,
+       "visible": true,
+       "hilited": true,
+       "struc": {
+        "bounds": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "raw": "000a0000000000000000"
+       },
+       "cont": {
+        "bounds": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "raw": "000a0000000000000000"
+       },
+       "children": [
+        {
+         "addr": 281013056,
+         "layer": false,
+         "kind": 20,
+         "visible": true,
+         "hilited": true,
+         "struc": {
+          "bounds": [
+           0,
+           0,
+           0,
+           0
+          ],
+          "raw": "000a0000000000000000"
+         },
+         "cont": {
+          "bounds": [
+           20,
+           0,
+           1440,
+           3440
+          ],
+          "raw": "00f40014000005a00d70001400000d707fff001d00e9018f7fff0059006300c97fff008f018f01aa7fff0097006300c97fff009800e900fd7fff00cc00fd01aa7fff00d200e501d47fff012f00e501d47fff0588000001a37fff058901a301a47fff058a01a401a57fff058b01a501a67fff058c01a601a77fff058d01a701a87fff058e01a801a97fff058f01a901aa7fff059001aa01ab7fff059801aa01ab7fff059901a901aa7fff059a01a801a97fff059b01a701a80d6f0d707fff059c01a601a77fff059d01a501a60d6e0d6f7fff059e01a401a50d6d0d6e7fff059f01a301a40d6b0d6d7fff05a001a30d6b7fff7fff"
+         },
+         "title": "Desktop"
+        }
+       ]
+      },
+      {
+       "addr": 518266992,
+       "layer": true,
+       "kind": 8,
+       "visible": true,
+       "hilited": true,
+       "struc": {
+        "bounds": [
+         29,
+         99,
+         303,
+         468
+        ],
+        "raw": "004c001d0063012f01d4001d00e9018f7fff0059006300c97fff008f018f01aa7fff0097006300c97fff009800e900fd7fff00cc00fd01aa7fff00d200e501d47fff012f00e501d47fff7fff"
+       },
+       "cont": {
+        "bounds": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "raw": "000a0000000000000000"
+       },
+       "children": [
+        {
+         "addr": 518266520,
+         "layer": false,
+         "kind": 8,
+         "visible": true,
+         "hilited": false,
+         "struc": {
+          "bounds": [
+           89,
+           99,
+           151,
+           201
+          ],
+          "raw": "000a00590063009700c9"
+         },
+         "cont": {
+          "bounds": [
+           100,
+           100,
+           150,
+           200
+          ],
+          "raw": "002c00640064009600c80064006400c87fff008f00c500c87fff009300c100c57fff0096006400c17fff7fff"
+         },
+         "title": ""
+        },
+        {
+         "addr": 518266288,
+         "layer": false,
+         "kind": 8,
+         "visible": true,
+         "hilited": false,
+         "struc": {
+          "bounds": [
+           210,
+           229,
+           303,
+           468
+          ],
+          "raw": "000a00d200e5012f01d4"
+         },
+         "cont": {
+          "bounds": [
+           221,
+           230,
+           302,
+           467
+          ],
+          "raw": "002c00dd00e6012e01d300dd00e601d37fff012701d001d37fff012b01cc01d07fff012e00e601cc7fff7fff"
+         },
+         "title": ""
+        },
+        {
+         "addr": 518266056,
+         "layer": false,
+         "kind": 8,
+         "visible": true,
+         "hilited": false,
+         "struc": {
+          "bounds": [
+           29,
+           233,
+           152,
+           399
+          ],
+          "raw": "000a001d00e90098018f"
+         },
+         "cont": {
+          "bounds": [
+           40,
+           234,
+           151,
+           398
+          ],
+          "raw": "002c002800ea0097018e002800ea018e7fff0090018b018e7fff00940187018b7fff009700ea01877fff7fff"
+         },
+         "title": ""
+        },
+        {
+         "addr": 518265824,
+         "layer": false,
+         "kind": 8,
+         "visible": true,
+         "hilited": false,
+         "struc": {
+          "bounds": [
+           143,
+           253,
+           204,
+           426
+          ],
+          "raw": "000a008f00fd00cc01aa"
+         },
+         "cont": {
+          "bounds": [
+           154,
+           254,
+           203,
+           425
+          ],
+          "raw": "002c009a00fe00cb01a9009a00fe01a97fff00c401a601a97fff00c801a201a67fff00cb00fe01a27fff7fff"
+         },
+         "title": ""
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

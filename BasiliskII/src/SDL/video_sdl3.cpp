@@ -1568,6 +1568,10 @@ bool VideoInit(bool classic)
 			const int h = video_modes[i].h;
 			if (i > 0 && (w >= default_width || h >= default_height))
 				continue;
+#ifdef ENABLE_SEAMLESS
+			if (i > 0 && seamless_mode)
+				continue;		// The guest screen must stay the size of the display
+#endif
 			for (int d = VIDEO_DEPTH_1BIT; d <= default_depth; d++)
 				add_mode(display_type, w, h, video_modes[i].resolution_id, TrivialBytesPerRow(w, (video_depth)d), d);
 		}
@@ -1806,9 +1810,24 @@ static void seamless_tick(void)
 	SDL_GetWindowPosition(sdl_window, &wx, &wy);
 	const float m = get_mag_rate();
 	const bool opaque = seamless::GuestButtonDown() || seamless::OpaqueAt((int)((gx - wx) / m), (int)((gy - wy) / m));
-	static int last_opaque = -1;
-	if ((int)opaque != last_opaque) {
+	seamless::TickInfo ti = { wx, wy, (int)((gx - wx) / m), (int)((gy - wy) / m), opaque };
+	seamless::SetTickInfo(ti);
+
+	// Feed the pointer position to the guest directly. The window gets no
+	// motion events while it ignores the mouse, and the first one after it
+	// stops ignoring can be lost.
+	static int last_gx = -1, last_gy = -1;
+	if (opaque && !mouse_grabbed && (ti.guest_x != last_gx || ti.guest_y != last_gy)) {
+		last_gx = ti.guest_x;
+		last_gy = ti.guest_y;
+		drv->mouse_moved(ti.guest_x, ti.guest_y);
+	}
+	// Applied on every change, and again a few times a second: the setting
+	// was seen not to stick when first made while the window was coming up.
+	static int last_opaque = -1, reassert = 0;
+	if ((int)opaque != last_opaque || ++reassert >= 15) {
 		last_opaque = opaque;
+		reassert = 0;
 		set_mouse_ignore(sdl_window, !opaque);
 	}
 }
