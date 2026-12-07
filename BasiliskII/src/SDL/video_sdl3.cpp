@@ -736,6 +736,10 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
     
 	int window_width = width;
 	int window_height = height;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		window_height += seamless_top;	// Rows above the guest screen, filled in by present_sdl_video()
+#endif
 	Uint32 window_flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
 	const int window_flags_to_monitor = SDL_WINDOW_FULLSCREEN;
 	
@@ -891,7 +895,12 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
         }
     }
 
-	if (!SDL_SetRenderLogicalPresentation(sdl_renderer, width, height,
+	int logical_height = height;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		logical_height += seamless_top;
+#endif
+	if (!SDL_SetRenderLogicalPresentation(sdl_renderer, width, logical_height,
 		PrefsFindBool("scale_integer") ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_LETTERBOX)) {
 		printf("ERROR: Unable to set SDL rendeer's logical size (to %dx%d): %s\n",
 			   width, height, SDL_GetError());
@@ -1018,6 +1027,37 @@ static int present_sdl_video()
     SDL_UnlockMutex(sdl_update_video_mutex);
 
     // Copy the texture to the display
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode && seamless_top > 0) {
+		// The guest menu bar is shorter than the host's. Fill the rows
+		// above it with the guest menu bar's background colour, so that
+		// the host menu bar is covered completely.
+		// Coordinates are logical: the guest screen plus the rows above it
+		const float out_w = (float)host_surface->w, out_h = (float)(host_surface->h + seamless_top);
+		const float top = (float)seamless_top;
+		uint32 c;
+		memcpy(&c, (const uint8 *)host_surface->pixels + 8 * host_surface->pitch + 6 * 4, 4);
+		if (host_surface == guest_surface)
+			c = __builtin_bswap32(c);
+		SDL_SetRenderDrawColor(sdl_renderer, (c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff, 255);
+		const SDL_FRect dst = { 0, top, out_w, out_h - top };
+		if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, &dst))
+			return -1;
+		// Move the menu bar's top edge (a highlight row and two rounded
+		// corners) to the top of the padding, so no seam shows.
+		const float cs = 4;		// Corner size
+		const SDL_FRect band = { 0, 0, out_w, top + 1 };
+		const SDL_FRect lfill = { 0, top, cs, cs }, rfill = { out_w - cs, top, cs, cs };
+		SDL_RenderFillRect(sdl_renderer, &band);
+		SDL_RenderFillRect(sdl_renderer, &lfill);
+		SDL_RenderFillRect(sdl_renderer, &rfill);
+		const SDL_FRect row_src = { 0, 0, out_w, 1 }, row_dst = { 0, 0, out_w, 1 };
+		const SDL_FRect l_src = { 0, 0, cs, cs }, r_src = { out_w - cs, 0, cs, cs };
+		SDL_RenderTexture(sdl_renderer, sdl_texture, &row_src, &row_dst);
+		SDL_RenderTexture(sdl_renderer, sdl_texture, &l_src, &l_src);
+		SDL_RenderTexture(sdl_renderer, sdl_texture, &r_src, &r_src);
+	} else
+#endif
     if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, NULL)) {
 		return -1;
 	}
@@ -1845,8 +1885,12 @@ static void seamless_feed_pointer(void)
 	int wx, wy;
 	SDL_GetGlobalMouseState(&gx, &gy);
 	SDL_GetWindowPosition(sdl_window, &wx, &wy);
+	wy += seamless_top;
 	const float m = get_mag_rate();
-	drv->mouse_moved((int)((gx - wx) / m), (int)((gy - wy) / m));
+	int y = (int)floorf((gy - wy) / m);
+	if (y < 0 && y >= -seamless_top)
+		y = 0;
+	drv->mouse_moved((int)((gx - wx) / m), y);
 }
 
 // Once per VBL, on the emulation thread: refresh the window mask, queue a
@@ -1862,8 +1906,8 @@ static void seamless_tick(void)
 	{
 		int ox, oy;
 		SDL_GetWindowPosition(sdl_window, &ox, &oy);
-		if (ox != 0 || oy != seamless_top)
-			SDL_SetWindowPosition(sdl_window, 0, seamless_top);
+		if (ox != 0 || oy != 0)
+			SDL_SetWindowPosition(sdl_window, 0, 0);
 	}
 
 	const VIDEO_MODE &mode = drv->mode;
@@ -1876,13 +1920,17 @@ static void seamless_tick(void)
 	int wx, wy;
 	SDL_GetGlobalMouseState(&gx, &gy);
 	SDL_GetWindowPosition(sdl_window, &wx, &wy);
+	wy += seamless_top;					// Where the guest screen starts
 	const float m = get_mag_rate();
 	seamless_px = (int)((gx - wx) / m);
-	seamless_py = (int)((gy - wy) / m);
+	seamless_py = (int)floorf((gy - wy) / m);
+	// The rows above the guest screen belong to the guest menu bar
+	if (seamless_py < 0 && seamless_py >= -seamless_top && seamless_px >= 0 && seamless_px < VIDEO_MODE_X)
+		seamless_py = 0;
 	// The overlay takes the mouse over what it shows, during a drag, and
 	// everywhere while a menu is open (a click elsewhere must close it).
 	const bool opaque = seamless::GuestButtonDown() || seamless::MenuOpen() || seamless::OpaqueAt(seamless_px, seamless_py);
-	seamless::TickInfo ti = { wx, wy, (int)((gx - wx) / m), (int)((gy - wy) / m), opaque };
+	seamless::TickInfo ti = { wx, wy, seamless_px, seamless_py, opaque };
 	seamless::SetTickInfo(ti);
 
 	// Feed the pointer position to the guest directly. The window gets no

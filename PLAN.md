@@ -460,7 +460,10 @@ refuses a raise. The guest cursor is shown as the host cursor.
 
 The guest screen starts below the top of the display by the difference
 between the host and guest menu bar heights (10 rows on the development
-Mac), so that both menu bars end on the same row. macOS will not place an
+Mac), so that both menu bars end on the same row. The owner's decision
+(2026-12-07): the guest menu bar overlays the host's, and the rows above it
+are padded with the guest menu bar's background colour; the overlay does
+this, and a click in the padding goes to the guest menu bar. macOS will not place an
 ordinary window under its menu bar, and without this a guest window near
 the top was drawn off its guest position.
 
