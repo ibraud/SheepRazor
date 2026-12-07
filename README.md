@@ -45,6 +45,10 @@ applications. The guest menu bar replaces the host's while the emulator is
 the active application. Clicks elsewhere go to the host. Quit with the
 guest's Special > Shut Down.
 
+The guest desktop and its icons are hidden. Ctrl-F2 (the emulator's hotkey
+modifier plus F2) shows the whole guest screen so that you can reach them,
+and hides it again.
+
 `screen seamless/overlay` is the simpler earlier stage: one transparent
 host window carries all guest windows. See [PLAN.md](PLAN.md) for what
 works and what does not yet.

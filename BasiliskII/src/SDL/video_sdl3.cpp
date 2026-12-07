@@ -2405,7 +2405,12 @@ static int event2keycode(SDL_KeyboardEvent const &key, bool key_down)
 	case SDLK_ESCAPE: if (is_hotkey_down(key)) {if (!key_down) { quit_full_screen = true; emerg_quit = true; } return CODE_HOTKEY;} else return 0x35;
 
 	case SDLK_F1: if (is_hotkey_down(key)) {if (!key_down) SysMountFirstFloppy(); return CODE_HOTKEY;} else return 0x7a;
-	case SDLK_F2: return 0x78;
+	case SDLK_F2:
+#ifdef ENABLE_SEAMLESS
+		// Hotkey-F2: show or hide the guest desktop in seamless mode
+		if (seamless_mode && is_hotkey_down(key)) {if (!key_down) seamless::SetShowDesktop(!seamless::ShowDesktop()); return CODE_HOTKEY;}
+#endif
+		return 0x78;
 	case SDLK_F3: return 0x63;
 	case SDLK_F4: return 0x76;
 	case SDLK_F5: return 0x60;

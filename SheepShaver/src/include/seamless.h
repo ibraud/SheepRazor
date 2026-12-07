@@ -23,7 +23,9 @@ struct Window {
 	uint32 addr;				// Guest address of the window record (stable identity)
 	uint32 app_layer;			// Guest address of the owning application's layer
 	int16 top, left, bottom, right;	// Bounds of the structure region
+	int16 content_top;			// Top of the content region (below the title bar)
 	bool hilited;
+	bool floating;				// In the layer of system windows that float above all applications
 	std::string title;			// MacRoman bytes
 	std::vector<uint8> region;	// Raw QuickDraw structure region
 };
@@ -66,6 +68,13 @@ void SetPerWindow(bool on);
 const std::vector<Window> &Windows(void);
 const uint16 *OwnerMap(void);
 uint32 Generation(void);
+
+// Show the whole guest screen, desktop included, in the overlay (any thread).
+void SetShowDesktop(bool on);
+bool ShowDesktop(void);
+
+// MacRoman text to UTF-8
+std::string MacRomanToUTF8(const std::string &mac);
 
 // Is a guest menu open?
 bool MenuOpen(void);

@@ -44,6 +44,47 @@ namespace seamless {
  *  that y and lasting until the next row.
  */
 
+static const uint16 macroman_high[128] = {
+	0x00c4, 0x00c5, 0x00c7, 0x00c9, 0x00d1, 0x00d6, 0x00dc, 0x00e1,
+	0x00e0, 0x00e2, 0x00e4, 0x00e3, 0x00e5, 0x00e7, 0x00e9, 0x00e8,
+	0x00ea, 0x00eb, 0x00ed, 0x00ec, 0x00ee, 0x00ef, 0x00f1, 0x00f3,
+	0x00f2, 0x00f4, 0x00f6, 0x00f5, 0x00fa, 0x00f9, 0x00fb, 0x00fc,
+	0x2020, 0x00b0, 0x00a2, 0x00a3, 0x00a7, 0x2022, 0x00b6, 0x00df,
+	0x00ae, 0x00a9, 0x2122, 0x00b4, 0x00a8, 0x2260, 0x00c6, 0x00d8,
+	0x221e, 0x00b1, 0x2264, 0x2265, 0x00a5, 0x00b5, 0x2202, 0x2211,
+	0x220f, 0x03c0, 0x222b, 0x00aa, 0x00ba, 0x03a9, 0x00e6, 0x00f8,
+	0x00bf, 0x00a1, 0x00ac, 0x221a, 0x0192, 0x2248, 0x2206, 0x00ab,
+	0x00bb, 0x2026, 0x00a0, 0x00c0, 0x00c3, 0x00d5, 0x0152, 0x0153,
+	0x2013, 0x2014, 0x201c, 0x201d, 0x2018, 0x2019, 0x00f7, 0x25ca,
+	0x00ff, 0x0178, 0x2044, 0x20ac, 0x2039, 0x203a, 0xfb01, 0xfb02,
+	0x2021, 0x00b7, 0x201a, 0x201e, 0x2030, 0x00c2, 0x00ca, 0x00c1,
+	0x00cb, 0x00c8, 0x00cd, 0x00ce, 0x00cf, 0x00cc, 0x00d3, 0x00d4,
+	0xf8ff, 0x00d2, 0x00da, 0x00db, 0x00d9, 0x0131, 0x02c6, 0x02dc,
+	0x00af, 0x02d8, 0x02d9, 0x02da, 0x00b8, 0x02dd, 0x02db, 0x02c7,
+};
+
+std::string MacRomanToUTF8(const std::string &mac)
+{
+	std::string s;
+	for (size_t i = 0; i < mac.size(); i++) {
+		const uint8 c = (uint8)mac[i];
+		const uint32 u = c < 0x80 ? c : macroman_high[c - 0x80];
+		if (u < 0x20)
+			s.push_back(' ');
+		else if (u < 0x80)
+			s.push_back((char)u);
+		else if (u < 0x800) {
+			s.push_back((char)(0xc0 | (u >> 6)));
+			s.push_back((char)(0x80 | (u & 0x3f)));
+		} else {
+			s.push_back((char)(0xe0 | (u >> 12)));
+			s.push_back((char)(0x80 | ((u >> 6) & 0x3f)));
+			s.push_back((char)(0x80 | (u & 0x3f)));
+		}
+	}
+	return s;
+}
+
 static inline int16 be16(const uint8 *p) { return (int16)((p[0] << 8) | p[1]); }
 
 static void emit_rows(const std::vector<int16> &xs, int y0, int y1, int width, int height, SpanFunc span, void *ctx)
@@ -157,6 +198,7 @@ const uint32 WR_LayerMark  = 0x4A;		// int16 0xDEAD in a layer
 const uint32 WR_Visible    = 0x6E;
 const uint32 WR_Hilited    = 0x6F;
 const uint32 WR_StrucRgn   = 0x72;
+const uint32 WR_ContRgn    = 0x76;
 const uint32 WR_Parent     = 0x82;		// Layers only
 const uint32 WR_Title      = 0x86;		// Windows only
 const uint32 WR_Next       = 0x90;
@@ -183,9 +225,13 @@ static bool read_region(Reader &r, uint32 handle, std::vector<uint8> &out)
 	return true;
 }
 
-static bool walk(Reader &r, uint32 rec, uint32 app_layer, int depth, int &budget, std::vector<Window> &out)
+static bool walk(Reader &r, uint32 rec, uint32 app_layer, int depth, int &budget, std::vector<Window> &out, bool floating = false)
 {
+	bool first = true;
 	while (rec) {
+		// The first layer under the root holds the floating system windows
+		const bool floats = floating || (depth == 1 && first);
+		first = false;
 		if (--budget < 0 || depth > MAX_DEPTH)
 			return false;
 		const bool layer = r.u16(rec + WR_LayerMark) == 0xDEAD;
@@ -194,13 +240,14 @@ static bool walk(Reader &r, uint32 rec, uint32 app_layer, int depth, int &budget
 			return false;
 		if (layer) {
 			// Depth 0 is the root, depth 1 groups layers, depth 2 is an application
-			if (visible && !walk(r, r.ptr(rec + WR_FirstChild), depth >= 1 ? rec : 0, depth + 1, budget, out))
+			if (visible && !walk(r, r.ptr(rec + WR_FirstChild), depth >= 1 ? rec : 0, depth + 1, budget, out, floats))
 				return false;
 		} else if (visible) {
 			Window w;
 			w.addr = rec;
 			w.app_layer = app_layer;
 			w.hilited = r.u8(rec + WR_Hilited) != 0;
+			w.floating = floats;
 			// A window whose region cannot be read is left out; it must not
 			// stop the other windows from being tracked.
 			Reader rr;
@@ -212,6 +259,16 @@ static bool walk(Reader &r, uint32 rec, uint32 app_layer, int depth, int &budget
 				w.top = be16(&w.region[2]); w.left = be16(&w.region[4]);
 				w.bottom = be16(&w.region[6]); w.right = be16(&w.region[8]);
 				if (w.bottom > w.top && w.right > w.left) {
+					// Top of the content region; bounds only, so read just those
+					w.content_top = w.top;
+					Reader cr;
+					const uint32 ch = cr.ptr(rec + WR_ContRgn);
+					const uint32 cp = ch ? cr.ptr(ch) : 0;
+					if (cp) {
+						const int16 ct = (int16)cr.u16(cp + 2);
+						if (cr.ok && ct >= w.top && ct <= w.bottom)
+							w.content_top = ct;
+					}
 					const uint32 th = r.ptr(rec + WR_Title);
 					const uint32 tp = th ? r.ptr(th) : 0;
 					if (tp) {
@@ -303,6 +360,8 @@ static void read_menus(std::vector<MenuRect> &out)
 static std::vector<uint8> base_mask;		// Windows, menu bar and menus
 static std::vector<uint16> owner_map;		// Which window shows at each pixel
 static bool per_window = false;
+static volatile bool show_desktop = false;
+static bool show_desktop_applied = false;
 static uint32 generation = 0;
 static std::vector<uint8> final_mask;		// base_mask plus drawing seen during a drag
 static std::vector<uint8> prev_mask;
@@ -357,6 +416,8 @@ static void build_base(void)
 	if (!per_window)
 		for (size_t i = 0; i < windows.size(); i++)
 			RasteriseRegion(&windows[i].region[0], windows[i].region.size(), mask_w, mask_h, fill_span, NULL);
+	if (show_desktop_applied)
+		memset(&base_mask[0], 0xff, base_mask.size());
 	fill_rect(0, 0, mbar_height, mask_w);
 	for (size_t i = 0; i < menus.size(); i++)	// One pixel of frame, two of shadow
 		fill_rect(menus[i].top - 1, menus[i].left - 1, menus[i].bottom + 2, menus[i].right + 2);
@@ -398,6 +459,11 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 	if (!menus.empty())
 		sig = fnv(sig, &menus[0], menus.size() * sizeof(MenuRect));
 	sig = fnv(sig, &mbar_height, sizeof(mbar_height));
+	const bool sd = show_desktop;
+	if (sd != show_desktop_applied) {
+		show_desktop_applied = sd;
+		rebuilt = true;
+	}
 	if (sig != base_sig || rebuilt) {
 		base_sig = sig;
 		build_base();
@@ -459,6 +525,8 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 }
 
 void SetPerWindow(bool on) { per_window = on; }
+void SetShowDesktop(bool on) { show_desktop = on; }
+bool ShowDesktop(void) { return show_desktop; }
 const std::vector<Window> &Windows(void) { return windows; }
 const uint16 *OwnerMap(void) { return owner_map.empty() ? NULL : &owner_map[0]; }
 uint32 Generation(void) { return generation; }

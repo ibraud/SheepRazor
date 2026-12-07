@@ -438,16 +438,23 @@ release; covered parts of a window keep their last pixels. The overlay now
 carries only the guest menu bar, open menus and drag outlines, and is
 hidden while another application is active.
 
+Also in place:
+- A window the host raises without a click (tried with an accessibility
+  raise plus activation, which is what the window switcher and Mission
+  Control amount to) is passed on to the guest as a click on a visible
+  part of the window's title bar. If the guest does not follow, because a
+  modal dialog is up or no part of the title bar shows, the host window is
+  put back after about a second.
+- Hotkey-F2 (Ctrl-F2 by default) shows the whole guest screen, desktop and
+  icons included, in the overlay, and hides it again. Tried through
+  testctl (`desktop on|off`), not yet with the real key.
+- Window titles are converted from MacRoman to UTF-8.
+- A window resized by the guest keeps its retained pixels, aligned at the
+  top left corner.
+
 Not done yet:
-- Host to guest stacking is by click only. A window the host raises but
-  the guest does not (seen with a click behind a modal dialog; the window
-  switcher and Mission Control should behave the same but were not tried)
-  is put back after half a second.
 - Shapes are not passed to the host for hit testing; clicks are routed by
   switching pass-through on the window under the pointer.
-- Titles are plain ASCII; other characters become `?`.
-- A window resized by the guest loses its retained pixels.
-- A guest window under the host menu bar or Dock is covered by it.
 - Only checked with 32-bit guest colour.
 
 Checks that pass on macOS (`tests/seamless/host_scenario.py`, which

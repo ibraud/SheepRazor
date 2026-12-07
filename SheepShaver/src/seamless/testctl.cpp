@@ -23,6 +23,7 @@
  *    keyup CODE
  *    key CODE             press and release
  *    shot PATH            write the guest screen to a 24-bit BMP file
+ *    desktop on|off       -> ok (seamless mode: show or hide the guest desktop)
  *    seamless             -> ok win X Y guest X Y opaque 0|1 (host pointer as seamless mode sees it)
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
  *    quit                 close this connection
@@ -227,6 +228,10 @@ static std::string handle(const std::string &line)
 		if (strcmp(cmd, "keyup")) ADBKeyDown((int)code);
 		if (!strcmp(cmd, "key")) sleep_ms(60);
 		if (strcmp(cmd, "keydown")) ADBKeyUp((int)code);
+		return "ok";
+	}
+	if (!strcmp(cmd, "desktop")) {
+		seamless::SetShowDesktop(!strcmp(args, "on"));
 		return "ok";
 	}
 	if (!strcmp(cmd, "seamless")) {

@@ -29,6 +29,7 @@
 
 #include "seamless.h"
 #include "seamless_host.h"
+#include "adb.h"
 
 // Platform helpers (macOS: utils_macosx.mm)
 #ifdef __APPLE__
@@ -48,6 +49,7 @@ struct HostWin {
 	SDL_Texture *tex;
 	int x, y, w, h;				// Guest bounds
 	std::vector<uint32> pix;	// Retained pixels, ARGB, alpha 0 outside the window's shape
+	int pix_w;					// Row length of pix
 	std::vector<uint8> region;
 	std::string title;
 	uint16 id;					// Index + 1 in the current window list
@@ -72,13 +74,9 @@ static HostWin *find(uint32 addr)
 	return NULL;
 }
 
-// MacRoman to UTF-8, plain ASCII kept and everything else replaced
 static std::string host_title(const std::string &mac)
 {
-	std::string s;
-	for (size_t i = 0; i < mac.size(); i++)
-		s.push_back((mac[i] >= 0x20 && mac[i] < 0x7f) ? mac[i] : '?');
-	return s;
+	return MacRomanToUTF8(mac);
 }
 
 static void destroy(HostWin *h)
@@ -98,7 +96,17 @@ static bool make_texture(HostWin *h)
 		return false;
 	SDL_SetTextureBlendMode(h->tex, SDL_BLENDMODE_NONE);
 	SDL_SetTextureScaleMode(h->tex, SDL_SCALEMODE_NEAREST);
+	// Keep what was retained, aligned at the top left corner, so that a
+	// resized window does not lose the parts other windows cover.
+	std::vector<uint32> old;
+	old.swap(h->pix);
 	h->pix.assign((size_t)h->w * h->h, 0);
+	if (!old.empty() && h->pix_w > 0) {
+		const int cw = std::min(h->w, h->pix_w), ch = std::min(h->h, (int)(old.size() / h->pix_w));
+		for (int y = 0; y < ch; y++)
+			memcpy(&h->pix[(size_t)y * h->w], &old[(size_t)y * h->pix_w], (size_t)cw * 4);
+	}
+	h->pix_w = h->w;
 	h->fresh = true;
 	return true;
 }
@@ -109,7 +117,7 @@ static HostWin *create(const Window &gw)
 	h->addr = gw.addr;
 	h->x = gw.left; h->y = gw.top;
 	h->w = gw.right - gw.left; h->h = gw.bottom - gw.top;
-	h->tex = NULL; h->ren = NULL;
+	h->tex = NULL; h->ren = NULL; h->pix_w = 0;
 	h->id = 0; h->ignore = -1; h->fresh = true; h->seen = true;
 	h->title = gw.title;
 
@@ -247,6 +255,52 @@ static void restack(const std::vector<uint32> &want)
 	host_order = want;
 }
 
+// The front guest window that is not a floating system window
+static uint32 front_normal(const std::vector<Window> &ws)
+{
+	for (size_t i = 0; i < ws.size(); i++)
+		if (!ws[i].floating)
+			return ws[i].addr;
+	return 0;
+}
+
+// Find a point on a window's title bar that the guest currently shows and
+// that is clear of the boxes at its ends. A click there selects the window
+// and does nothing else.
+static bool title_point(const std::vector<Window> &ws, uint32 addr, int width, int height, int *px, int *py)
+{
+	const uint16 *owner = OwnerMap();
+	if (!owner)
+		return false;
+	for (size_t i = 0; i < ws.size(); i++) {
+		const Window &w = ws[i];
+		if (w.addr != addr)
+			continue;
+		if (w.content_top - w.top < 6)
+			return false;						// No title bar to speak of
+		const int y = (w.top + w.content_top) / 2;
+		const int margin = std::min(40, (w.right - w.left) / 4);
+		if (y < 0 || y >= height)
+			return false;
+		int run = 0;
+		for (int x = std::max(w.left + margin, 0); x < std::min(w.right - margin, width); x++) {
+			run = owner[(size_t)y * width + x] == (uint16)(i + 1) ? run + 1 : 0;
+			if (run >= 12) {
+				*px = x - 6;
+				*py = y;
+				return true;
+			}
+		}
+		return false;
+	}
+	return false;
+}
+
+// A click sent to the guest to make it raise a window the host raised
+static int raise_phase = 0;				// 0 idle, 1 pointer moved, 2 button down
+static int raise_timer = 0;
+static uint32 raise_tried = 0;			// Window the click was last tried for
+
 void HostFocusGained(uint32 id)
 {
 	SDL_SetAtomicInt(&focus_id, (int)id);
@@ -278,7 +332,8 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 				if (it != host_order.end()) {
 					host_order.erase(it);
 					host_order.insert(host_order.begin(), hosts[i]->addr);
-					restack_hold = 30;
+					restack_hold = 45;
+					raise_tried = 0;
 				}
 			}
 	}
@@ -341,12 +396,42 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 	for (size_t i = 0; i < ws.size(); i++)
 		if (find(ws[i].addr))
 			want.push_back(ws[i].addr);
-	if (restack_hold > 0 && !want.empty() && !host_order.empty() && want[0] == host_order[0])
+	const uint32 host_front = host_order.empty() ? 0 : host_order[0];
+	const uint32 guest_front = front_normal(ws);
+	if (restack_hold > 0 && host_front == guest_front)
 		restack_hold = 0;							// The guest followed
-	if (restack_hold > 0)
+	if (raise_phase == 1) {
+		if (--raise_timer <= 0) {
+			ADBMouseDown(0);
+			raise_phase = 2;
+			raise_timer = 4;
+		}
+	} else if (raise_phase == 2) {
+		if (--raise_timer <= 0) {
+			ADBMouseUp(0);
+			raise_phase = 0;
+			restack_hold = 45;						// Time for the guest to act on it
+		}
+	} else if (restack_hold > 0) {
 		restack_hold--;
-	else if (want != host_order)
-		restack(want);
+	} else if (want != host_order) {
+		// The host has a window in front that the guest does not: it was
+		// raised without a click the guest acted on (window switcher,
+		// Mission Control). Ask the guest once, with a click on the
+		// window's title bar, before putting the host window back.
+		int cx, cy;
+		HostWin *hf = find(host_front);
+		if (hf && host_front != guest_front && host_front != raise_tried && hf->id > 0
+		    && !ws[hf->id - 1].floating && !GuestButtonDown() && !MenuOpen()
+		    && title_point(ws, host_front, width, height, &cx, &cy)) {
+			raise_tried = host_front;
+			ADBMouseMoved(cx, cy);
+			raise_phase = 1;
+			raise_timer = 4;
+		} else {
+			restack(want);
+		}
+	}
 
 	// Clicks go to a window only where the guest shows that window
 	const uint16 *owner = OwnerMap();
