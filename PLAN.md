@@ -439,12 +439,28 @@ carries only the guest menu bar, open menus and drag outlines, and is
 hidden while another application is active.
 
 Also in place:
-- A window the host raises without a click (tried with an accessibility
-  raise plus activation, which is what the window switcher and Mission
-  Control amount to) is passed on to the guest as a click on a visible
-  part of the window's title bar. If the guest does not follow, because a
-  modal dialog is up or no part of the title bar shows, the host window is
-  put back after about a second.
+- A window the host raises (a click, or without one: tried with an
+  accessibility raise plus activation, which is what the window switcher
+  and Mission Control amount to) is found by reading the real host window
+  order ten times a second. If the guest has not raised it too within
+  three quarters of a second, the guest is asked to, through the event
+  filter hook described below; it followed in about 0.9 s in every trial,
+  without the guest pointer moving. If the hook is not running, a click on
+  a visible part of the window's title bar is used instead. If the guest
+  still does not follow (a modal dialog is up), the host window is put
+  back.
+- Calls into the guest. Seamless mode installs its own routine in the
+  guest's event filter vector (low memory `jGNEFilter`, `0x29A`), five
+  seconds after the window tree first becomes readable, chained to the
+  filter that was there. The routine is one emulator opcode
+  (`OP_SEAMLESS_GNE`), so the host gets control inside whichever
+  application is fetching an event, which is where Window Manager calls
+  are safe. There it learns each application's process serial number
+  (`GetCurrentProcess`), keyed by the application's layer, and carries out
+  requests: `SetFrontProcess` from any application's context, then
+  `SelectWindow` in the owner's. A guest reset clears the hook. This is the
+  basis for the rest of M4 (move, size, hide, close on the host's request)
+  and for the guest side of M3; only window selection uses it so far.
 - Hotkey-F2 (Ctrl-F2 by default) shows the whole guest screen, desktop and
   icons included, in the overlay, and hides it again. Tried through
   testctl (`desktop on|off`) and with a real Ctrl-F2 on the development

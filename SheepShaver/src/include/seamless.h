@@ -92,6 +92,28 @@ bool HitAt(int x, int y);
 // Is the given guest pixel opaque? Safe to call from any thread.
 bool OpaqueAt(int x, int y);
 
+// --- Calls into the guest ---
+//
+// Window Manager calls are only safe from inside an application's event
+// loop, so seamless mode hooks the guest's event filter (low memory
+// jGNEFilter) and carries requests out there, in the context of the
+// application that owns the window.
+
+// The guest is resetting; the hook is gone.
+void GuestReset(void);
+
+// Called from the hook, in the context of whichever application is
+// fetching an event.
+void GuestEventFilter(void);
+
+// Has the hook run recently? Requests are only carried out if so.
+bool GuestHookAlive(void);
+
+// Ask the guest to bring a window, and its application, to the front.
+// Returns false if the hook is not alive. The request is dropped if the
+// owning application does not fetch an event within about two seconds.
+bool RequestSelect(uint32 window, uint32 app_layer);
+
 // Is the guest mouse button currently held?
 bool GuestButtonDown(void);
 

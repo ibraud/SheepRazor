@@ -46,6 +46,7 @@
 #include "user_strings.h"
 #include "emul_op.h"
 #include "thunks.h"
+#include "seamless.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -285,6 +286,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 
 		case OP_RESET:				// Early in MacOS reset
 			D(bug("*** RESET ***\n"));
+			seamless::GuestReset();
 			tick_inhibit = true;
 			CDROMRemount(); // for System 7.x
 			TimerReset();
@@ -496,6 +498,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			if (ReadMacInt32(0x14c) == 0)
 				idle_wait();
 			r->d[0] = (uint32)-2;
+			break;
+
+		case OP_SEAMLESS_GNE:		// Seamless mode's event filter, in an application's event loop
+			seamless::GuestEventFilter();
 			break;
 
 		default:

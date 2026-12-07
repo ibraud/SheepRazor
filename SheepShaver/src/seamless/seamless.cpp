@@ -31,6 +31,9 @@ typedef uint32_t uint32; typedef uint64_t uint64;
 
 #ifndef SEAMLESS_NO_GUEST
 #include "main.h"
+#include "emul_op.h"
+#include "thunks.h"
+#include "xlowmem.h"
 #endif
 
 namespace seamless {
@@ -333,6 +336,203 @@ bool ReadWindows(std::vector<Window> &out)
 	return true;
 }
 
+/*
+ *  Guest hook: the event filter
+ */
+
+const uint32 LM_JGNEFilter = 0x029A;
+
+static uint32 hook_stub = 0;			// Guest address of our filter
+static bool hook_installed = false;
+static int hook_age = 1000000;			// Ticks since the filter last ran
+static int hook_wait = 0;				// Ticks the window tree has been readable
+
+static uint32 req_window = 0;			// Pending select request
+static uint32 req_layer = 0;
+static int req_ttl = 0;
+
+// Process serial numbers of the applications seen so far, by layer
+struct LayerProcess { uint32 layer, psn_hi, psn_lo; int learned; };
+static int hook_ticks = 0;				// Ticks counted while the window tree is readable
+static std::vector<LayerProcess> layer_processes;
+static bool req_fronted = false;		// The owning application has been asked to come forward
+
+void GuestReset(void)
+{
+	hook_installed = false;
+	hook_age = 1000000;
+	hook_wait = 0;
+	req_window = 0;
+	layer_processes.clear();
+}
+
+// Called once per tick while the window tree is readable
+static void hook_tick(void)
+{
+	if (hook_age < 1000000)
+		hook_age++;
+	hook_ticks++;
+	if (req_window && --req_ttl <= 0)
+		req_window = 0;
+	if (hook_installed)
+		return;
+	if (++hook_wait < 300)				// Let the guest finish starting up
+		return;
+	const uint32 old = ReadMacInt32(LM_JGNEFilter);
+	if (old == 0)
+		return;							// Nothing to chain to; leave it alone
+	if (hook_stub == 0) {
+		// Our filter: tell the host, then go on to the filter that was there
+		static const uint8 stub_template[] = {
+			M68K_EMUL_OP_SEAMLESS_GNE >> 8, M68K_EMUL_OP_SEAMLESS_GNE & 0xff,
+			0x2f, 0x39, 0, 0, 0, 0,		// move.l	(old_filter).l,-(sp)
+			0x4e, 0x75,					// rts
+			0, 0, 0, 0					// old_filter
+		};
+		hook_stub = SheepMem::ReserveProc(sizeof(stub_template));
+		Host2Mac_memcpy(hook_stub, stub_template, sizeof(stub_template));
+		WriteMacInt32(hook_stub + 4, hook_stub + 10);
+	}
+	if (old == hook_stub)
+		return;
+	WriteMacInt32(hook_stub + 10, old);
+	WriteMacInt32(LM_JGNEFilter, hook_stub);
+	hook_installed = true;
+}
+
+bool GuestHookAlive(void)
+{
+	return hook_installed && hook_age < 120;
+}
+
+bool RequestSelect(uint32 window, uint32 app_layer)
+{
+	if (!GuestHookAlive() || !window || !app_layer)
+		return false;
+	req_window = window;
+	req_layer = app_layer;
+	req_fronted = false;
+	req_ttl = 180;
+	return true;
+}
+
+
+static uint32 guest_scratch(void)
+{
+	static uint32 scratch = 0;
+	if (scratch == 0)
+		scratch = SheepMem::ReserveProc(8);		// Permanent, unlike SheepMem::Reserve()
+	return scratch;
+}
+
+void GuestEventFilter(void)
+{
+	hook_age = 0;
+	const uint32 cur_layer = ReadMacInt32(LM_LayerPtr) & 0x7fffffff;
+	const uint32 psn = guest_scratch();
+
+	// Learn which process owns the current layer
+	// (again now and then: a layer's address can be reused by a later application)
+	bool known = false;
+	for (size_t i = 0; i < layer_processes.size(); ) {
+		if (layer_processes[i].layer == cur_layer) {
+			if (hook_ticks - layer_processes[i].learned < 600) {
+				known = true;
+				i++;
+			} else {
+				layer_processes.erase(layer_processes.begin() + i);
+			}
+		} else {
+			i++;
+		}
+	}
+	if (!known && cur_layer && layer_processes.size() < 64) {
+		static const uint8 getpsn_template[] = {
+			0x55, 0x8f,					// subq.l	#2,sp
+			0x2f, 0x0a,					// move.l	a2,-(sp)		process serial number
+			0x3f, 0x3c, 0x00, 0x37,		// move.w	#$37,-(sp)		GetCurrentProcess
+			0xa8, 0x8f,					// _OSDispatch
+			0x30, 0x1f,					// move.w	(sp)+,d0
+			M68K_RTS >> 8, M68K_RTS & 0xff
+		};
+		BUILD_SHEEPSHAVER_PROCEDURE(getpsn);
+		M68kRegisters r;
+		memset(&r, 0, sizeof(r));
+		r.a[2] = psn;
+		Execute68k(getpsn, &r);
+		if ((int16)r.d[0] == 0) {
+			const LayerProcess lp = { cur_layer, ReadMacInt32(psn), ReadMacInt32(psn + 4), hook_ticks };
+			layer_processes.push_back(lp);
+		}
+	}
+
+	if (!req_window)
+		return;
+	// The window must still be there
+	bool found = false;
+	const std::vector<Window> &ws = Windows();
+	for (size_t i = 0; i < ws.size(); i++)
+		found |= ws[i].addr == req_window;
+	if (!found) {
+		req_window = 0;
+		return;
+	}
+
+	if (cur_layer != req_layer) {
+		// Some other application is fetching an event. Ask the owner to
+		// come forward; the window is selected once the owner runs.
+		if (req_fronted)
+			return;
+		for (size_t i = 0; i < layer_processes.size(); i++) {
+			if (layer_processes[i].layer != req_layer)
+				continue;
+			static const uint8 front_template[] = {
+				0x55, 0x8f,					// subq.l	#2,sp
+				0x2f, 0x0a,					// move.l	a2,-(sp)
+				0x3f, 0x3c, 0x00, 0x3b,		// move.w	#$3b,-(sp)		SetFrontProcess
+				0xa8, 0x8f,					// _OSDispatch
+				0x30, 0x1f,					// move.w	(sp)+,d0
+				M68K_RTS >> 8, M68K_RTS & 0xff
+			};
+			BUILD_SHEEPSHAVER_PROCEDURE(front);
+			WriteMacInt32(psn, layer_processes[i].psn_hi);
+			WriteMacInt32(psn + 4, layer_processes[i].psn_lo);
+			M68kRegisters r;
+			memset(&r, 0, sizeof(r));
+			r.a[2] = psn;
+			Execute68k(front, &r);
+			req_fronted = true;
+		}
+		return;
+	}
+
+	// In the owner's context: bring the application and the window forward
+	const uint32 w = req_window;
+	req_window = 0;
+	static const uint8 select_template[] = {
+		0x55, 0x8f,					// subq.l	#2,sp
+		0x2f, 0x0a,					// move.l	a2,-(sp)		process serial number
+		0x3f, 0x3c, 0x00, 0x37,		// move.w	#$37,-(sp)		GetCurrentProcess
+		0xa8, 0x8f,					// _OSDispatch
+		0x30, 0x1f,					// move.w	(sp)+,d0
+		0x66, 0x0c,					// bne.s	select
+		0x55, 0x8f,					// subq.l	#2,sp
+		0x2f, 0x0a,					// move.l	a2,-(sp)
+		0x3f, 0x3c, 0x00, 0x3b,		// move.w	#$3b,-(sp)		SetFrontProcess
+		0xa8, 0x8f,					// _OSDispatch
+		0x30, 0x1f,					// move.w	(sp)+,d0
+		0x2f, 0x0b,					// select: move.l a3,-(sp)	window
+		0xa9, 0x1f,					// _SelectWindow
+		M68K_RTS >> 8, M68K_RTS & 0xff
+	};
+	BUILD_SHEEPSHAVER_PROCEDURE(select);
+	M68kRegisters r;
+	memset(&r, 0, sizeof(r));
+	r.a[2] = psn;
+	r.a[3] = w;
+	Execute68k(select, &r);
+}
+
 bool GuestButtonDown(void)
 {
 	return (ReadMacInt8(LM_MBState) & 0x80) == 0;
@@ -465,8 +665,10 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 
 	// Gather what the base mask depends on; keep the old list on a bad read
 	std::vector<Window> now;
-	if (ReadWindows(now))
+	if (ReadWindows(now)) {
 		windows.swap(now);
+		hook_tick();
+	}
 	read_menus(menus);
 	mbar_height = ReadMacInt16(LM_MBarHeight);
 	if (mbar_height < 0 || mbar_height > 64)

@@ -35,6 +35,8 @@
 #ifdef __APPLE__
 extern void set_mouse_ignore(SDL_Window *window, int flag);
 extern void seamless_setup_window(SDL_Window *window);
+extern void seamless_window_ranks(SDL_Window **wins, int n, int *rank);
+#define HAVE_WINDOW_RANKS 1
 #else
 static void set_mouse_ignore(SDL_Window *, int) {}
 static void seamless_setup_window(SDL_Window *) {}
@@ -64,6 +66,7 @@ static uint32 last_generation = 0;
 static SDL_AtomicInt focus_id;			// SDL window ID that gained focus, 0 = none
 static int restack_hold = 0;			// Ticks to wait before correcting the stacking
 static int tick_count = 0;
+static int order_settle = 0;			// Ticks to wait after restacking before reading the host order
 static int origin_x = 0, origin_y = 0;	// Host position of the guest screen
 
 static HostWin *find(uint32 addr)
@@ -234,6 +237,7 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 // applications' windows sitting between ours stay where they are.
 static void restack(const std::vector<uint32> &want)
 {
+	order_settle = 6;
 	const std::vector<uint32> raise = PlanRaises(host_order, want);
 	for (size_t i = 0; i < raise.size(); i++) {
 		HostWin *h = find(raise[i]);
@@ -288,6 +292,7 @@ static bool title_point(const std::vector<Window> &ws, uint32 addr, int width, i
 static int raise_phase = 0;				// 0 idle, 1 pointer moved, 2 button down
 static int raise_timer = 0;
 static uint32 pending_raise = 0;		// Window the host raised and the guest has not yet
+static uint32 requested_raise = 0;		// Window the guest has been asked to raise
 
 void HostFocusGained(uint32 id)
 {
@@ -309,22 +314,7 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 	last_generation = Generation();
 	tick_count++;
 
-	// The host raised one of our windows (a click on it, or the window
-	// switcher). Record that, and give the guest a moment to follow before
-	// the stacking is corrected.
-	const uint32 fid = (uint32)SDL_SetAtomicInt(&focus_id, 0);
-	if (fid) {
-		for (size_t i = 0; i < hosts.size(); i++)
-			if (SDL_GetWindowID(hosts[i]->win) == fid) {
-				std::vector<uint32>::iterator it = std::find(host_order.begin(), host_order.end(), hosts[i]->addr);
-				if (it != host_order.end()) {
-					host_order.erase(it);
-					host_order.insert(host_order.begin(), hosts[i]->addr);
-					restack_hold = 45;
-					pending_raise = hosts[i]->addr;
-				}
-			}
-	}
+	(void)SDL_SetAtomicInt(&focus_id, 0);			// Focus events are not needed where the real order can be read
 
 	std::vector<HostWin *> shown;
 	if (changed) {
@@ -384,13 +374,61 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 	for (size_t i = 0; i < ws.size(); i++)
 		if (find(ws[i].addr))
 			want.push_back(ws[i].addr);
-	const uint32 host_front = host_order.empty() ? 0 : host_order[0];
 	const uint32 guest_front = front_normal(ws);
+#ifdef HAVE_WINDOW_RANKS
+	// Read how the host really has our windows stacked. If that is not what
+	// we last arranged, the host changed it: a click on a window, the
+	// window switcher or Mission Control raised one.
+	if (order_settle > 0)
+		order_settle--;
+	else if (tick_count % 6 == 0 && raise_phase == 0 && !hosts.empty()) {
+		std::vector<SDL_Window *> wins(hosts.size());
+		std::vector<int> rank(hosts.size());
+		for (size_t i = 0; i < hosts.size(); i++)
+			wins[i] = hosts[i]->win;
+		seamless_window_ranks(&wins[0], (int)hosts.size(), &rank[0]);
+		std::vector<std::pair<int, uint32> > by_rank;
+		for (size_t i = 0; i < hosts.size(); i++) {
+			// Windows not on screen keep their place in what we last arranged
+			int r = rank[i];
+			if (r < 0) {
+				std::vector<uint32>::iterator it = std::find(host_order.begin(), host_order.end(), hosts[i]->addr);
+				r = 100000 + (int)(it - host_order.begin());
+			}
+			by_rank.push_back(std::make_pair(r, hosts[i]->addr));
+		}
+		std::sort(by_rank.begin(), by_rank.end());
+		std::vector<uint32> actual;
+		for (size_t i = 0; i < by_rank.size(); i++)
+			actual.push_back(by_rank[i].second);
+		if (actual != host_order) {
+			host_order = actual;
+			// The front window that is not a floating one
+			uint32 host_front_normal = 0;
+			for (size_t i = 0; i < actual.size() && !host_front_normal; i++) {
+				HostWin *h = find(actual[i]);
+				if (h && h->id > 0 && h->id <= ws.size() && !ws[h->id - 1].floating)
+					host_front_normal = actual[i];
+			}
+			if (host_front_normal && host_front_normal != guest_front && host_front_normal != pending_raise) {
+				pending_raise = host_front_normal;
+				restack_hold = 45;					// Time for the guest to act on a click
+			}
+		}
+	}
+#endif
+	const uint32 host_front = host_order.empty() ? 0 : host_order[0];
 	(void)host_front;
 	if (pending_raise && (pending_raise == guest_front || !find(pending_raise))) {
 		pending_raise = 0;							// The guest followed, or the window is gone
 		restack_hold = 0;
 	}
+	if (requested_raise && (requested_raise == guest_front || !find(requested_raise))) {
+		requested_raise = 0;						// The request was carried out
+		restack_hold = 0;
+	}
+	if (restack_hold == 0)
+		requested_raise = 0;
 	if (raise_phase == 1) {
 		if (--raise_timer <= 0) {
 			ADBMouseDown(0);
@@ -415,8 +453,12 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		HostWin *hf = find(pending_raise);
 		const bool can = hf && hf->id > 0 && !ws[hf->id - 1].floating && !GuestButtonDown() && !MenuOpen()
 			&& title_point(ws, pending_raise, width, height, &cx, &cy);
+		const uint32 target = pending_raise;
 		pending_raise = 0;							// One attempt
-		if (can) {
+		if (hf && hf->id > 0 && !ws[hf->id - 1].floating && RequestSelect(target, ws[hf->id - 1].app_layer)) {
+			requested_raise = target;
+			restack_hold = 190;						// Until the request has been carried out or dropped
+		} else if (can) {
 			ADBMouseMoved(cx, cy);
 			raise_phase = 1;
 			raise_timer = 4;

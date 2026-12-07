@@ -112,6 +112,19 @@ void make_window_transparent(SDL_Window *window)
 }
 
 #ifdef ENABLE_SEAMLESS
+// Where each of the given windows is in the host's front-to-back order of
+// this application's windows: rank[i] is the position of wins[i], or -1 if
+// it is not on screen.
+void seamless_window_ranks(SDL_Window **wins, int n, int *rank)
+{
+	NSArray<NSNumber *> *order = [NSWindow windowNumbersWithOptions:0];
+	for (int i = 0; i < n; i++) {
+		NSWindow *w = get_nswindow(wins[i]);
+		NSUInteger pos = w ? [order indexOfObject:@(w.windowNumber)] : NSNotFound;
+		rank[i] = pos == NSNotFound ? -1 : (int)pos;
+	}
+}
+
 // Is the emulator the active host application?
 bool seamless_app_active(void)
 {
