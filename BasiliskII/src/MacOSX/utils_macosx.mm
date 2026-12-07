@@ -82,7 +82,7 @@ bool is_fullscreen_osx(SDL_Window * window)
 
 #endif // SDL_VERSION_ATLEAST(2, 0, 0)
 
-#if SDL_VERSION_ATLEAST(3, 0, 0) && defined(VIDEO_CHROMAKEY)
+#if SDL_VERSION_ATLEAST(3, 0, 0) && (defined(VIDEO_CHROMAKEY) || defined(ENABLE_SEAMLESS))
 
 // from https://github.com/zydeco/macemu/tree/rootless/
 
@@ -120,7 +120,7 @@ void set_mouse_ignore(SDL_Window *window, int flag) {
 	});
 }
 
-#endif // SDL_VERSION_ATLEAST(3, 0, 0) && defined(VIDEO_CHROMAKEY)
+#endif // SDL_VERSION_ATLEAST(3, 0, 0) && (defined(VIDEO_CHROMAKEY) || defined(ENABLE_SEAMLESS))
 
 void set_menu_bar_visible_osx(bool visible)
 {

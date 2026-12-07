@@ -78,6 +78,12 @@
 void make_window_transparent(SDL_Window *window);
 void set_mouse_ignore(SDL_Window *window, int flag);
 
+#ifdef ENABLE_SEAMLESS
+#include "seamless.h"
+static bool seamless_mode = false;				// Flag: "screen seamless" selected
+static void seamless_tick(void);
+#endif
+
 // Supported video modes
 using std::vector;
 static vector<VIDEO_MODE> VideoModes;
@@ -755,6 +761,12 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
 		}
 #endif
+#ifdef ENABLE_SEAMLESS
+		if (seamless_mode) {
+			window_flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT;
+			SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+		}
+#endif
 		sdl_window = SDL_CreateWindow(
 			"",
 			m * window_width,
@@ -935,6 +947,9 @@ static int present_sdl_video()
 		SDL_UnlockMutex(sdl_update_video_mutex);
 		return -1;
 	}
+#ifdef ENABLE_SEAMLESS
+	uint32_t * const seamless_dst = dstPixels;
+#endif
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY && host_surface == guest_surface)
 		for (int y = 0; y < sdl_update_video_rect.h; y++) {
@@ -960,6 +975,20 @@ static int present_sdl_video()
 				srcPixels += host_surface->pitch >> 2;
 				dstPixels += dstPitch >> 2;
 			}
+#ifdef ENABLE_SEAMLESS
+	// Seamless mode: pixels outside guest windows become fully transparent
+	if (seamless_mode) {
+		const uint8 *mask = seamless::Mask();
+		const int mask_w = host_surface->w;
+		uint32_t *row = seamless_dst;
+		for (int y = 0; y < sdl_update_video_rect.h; y++) {
+			const uint8 *m = mask ? mask + (size_t)(sdl_update_video_rect.y + y) * mask_w + sdl_update_video_rect.x : NULL;
+			for (int x = 0; x < sdl_update_video_rect.w; x++)
+				row[x] = (m && m[x]) ? (row[x] | 0xff000000) : 0;
+			row += dstPitch >> 2;
+		}
+	}
+#endif
 	SDL_UnlockTexture(sdl_texture);
 
     // We are done working with pixels in host_surface.  Reset sdl_update_video_rect, then let
@@ -1443,6 +1472,16 @@ bool VideoInit(bool classic)
 			default_height = sdl_display_height();
 		}
 #endif
+#ifdef ENABLE_SEAMLESS
+		else if (strncmp(mode_str, "seamless", 8) == 0) {
+			// One borderless, transparent window covering the display; the
+			// guest screen is the size of the display.
+			seamless_mode = true;
+			display_type = DISPLAY_CHROMAKEY;
+			default_width = sdl_display_width();
+			default_height = sdl_display_height();
+		}
+#endif
 	}
 	if (default_width <= 0)
 		default_width = sdl_display_width();
@@ -1746,6 +1785,35 @@ static bool is_fullscreen(SDL_Window * window)
 #endif
 }
 
+#if defined(SHEEPSHAVER) && defined(ENABLE_SEAMLESS)
+// Once per VBL, on the emulation thread: refresh the window mask, queue a
+// redraw of what changed, and let clicks through where the guest shows nothing.
+static void seamless_tick(void)
+{
+	if (!sdl_window || !drv)
+		return;
+	make_window_transparent(sdl_window);
+
+	const VIDEO_MODE &mode = drv->mode;
+	const bool depth32 = VIDEO_MODE_DEPTH == VIDEO_DEPTH_32BIT;
+	seamless::Rect d = seamless::Update(VIDEO_MODE_X, VIDEO_MODE_Y, depth32 ? the_buffer : NULL, VIDEO_MODE_ROW_BYTES);
+	if (d.w > 0)
+		update_sdl_video(NULL, d.x, d.y, d.w, d.h);
+
+	float gx, gy;
+	int wx, wy;
+	SDL_GetGlobalMouseState(&gx, &gy);
+	SDL_GetWindowPosition(sdl_window, &wx, &wy);
+	const float m = get_mag_rate();
+	const bool opaque = seamless::GuestButtonDown() || seamless::OpaqueAt((int)((gx - wx) / m), (int)((gy - wy) / m));
+	static int last_opaque = -1;
+	if ((int)opaque != last_opaque) {
+		last_opaque = opaque;
+		set_mouse_ignore(sdl_window, !opaque);
+	}
+}
+#endif
+
 #ifdef SHEEPSHAVER
 void VideoVBL(void)
 {
@@ -1756,6 +1824,11 @@ void VideoVBL(void)
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY)
 		make_window_transparent(sdl_window);
+	else
+#endif
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		seamless_tick();
 	else
 #endif
 	if (toggle_fullscreen)

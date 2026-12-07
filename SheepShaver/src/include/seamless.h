@@ -1,0 +1,66 @@
+/*
+ *  seamless.h - Seamless window mode: guest window tracking and screen mask
+ *
+ *  SheepShaver seamless fork
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ */
+
+#ifndef SEAMLESS_H
+#define SEAMLESS_H
+
+#include <stddef.h>
+#include <string>
+#include <vector>
+
+namespace seamless {
+
+// One visible guest window, in guest screen coordinates
+struct Window {
+	uint32 addr;				// Guest address of the window record (stable identity)
+	uint32 app_layer;			// Guest address of the owning application's layer
+	int16 top, left, bottom, right;	// Bounds of the structure region
+	bool hilited;
+	std::string title;			// MacRoman bytes
+	std::vector<uint8> region;	// Raw QuickDraw structure region
+};
+
+// A rectangle that changed, in guest screen coordinates (empty if w == 0)
+struct Rect { int x, y, w, h; };
+
+// --- Pure helpers (no guest access; unit tested) ---
+
+// Rasterise a QuickDraw region: call span(y, x0, x1) for every run of
+// pixels inside it, clipped to width x height. Returns false if the data is
+// malformed.
+typedef void (*SpanFunc)(void *ctx, int y, int x0, int x1);
+bool RasteriseRegion(const uint8 *rgn, size_t size, int width, int height, SpanFunc span, void *ctx);
+
+// --- Guest-facing API (emulation thread only) ---
+
+// Read the guest window tree. Fills 'out' front to back with visible
+// windows. Returns false, leaving 'out' untouched, if the guest structures
+// could not be read consistently.
+bool ReadWindows(std::vector<Window> &out);
+
+// Rebuild the opacity mask for a guest screen of the given size.
+// 'fb' is the guest frame buffer (32 bits per pixel) and 'pitch' its row
+// size in bytes; pass NULL if the depth is not 32 bits.
+// Returns the bounding rectangle of mask pixels that changed.
+Rect Update(int width, int height, const uint8 *fb, int pitch);
+
+// Mask of the last Update(): one byte per pixel, 0 = transparent.
+const uint8 *Mask(void);
+
+// Is the given guest pixel opaque? Safe to call from any thread.
+bool OpaqueAt(int x, int y);
+
+// Is the guest mouse button currently held?
+bool GuestButtonDown(void);
+
+}
+
+#endif

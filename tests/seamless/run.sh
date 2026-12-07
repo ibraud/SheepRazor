@@ -1,0 +1,24 @@
+#!/bin/sh
+# Build and run the seamless unit tests against every captured window tree.
+set -e
+cd "$(dirname "$0")"
+out="${TMPDIR:-/tmp}/seamless_test_region"
+c++ -std=c++11 -O1 -Wall -I../../SheepShaver/src/include -o "$out" test_region.cpp
+for f in ../../tools/guestwin/fixtures/*.json; do
+	echo "== $f"
+	python3 - "$f" <<'PY' | "$out"
+import json, sys
+d = json.load(open(sys.argv[1]))
+def wins(ns):
+    for n in ns:
+        if not n["visible"]:
+            continue
+        if n["layer"]:
+            yield from wins(n["children"])
+        elif n["struc"]:
+            yield n
+print(d["tree"][0]["struc"]["raw"])
+for w in wins(d["tree"][0]["children"]):
+    print(w["struc"]["raw"])
+PY
+done

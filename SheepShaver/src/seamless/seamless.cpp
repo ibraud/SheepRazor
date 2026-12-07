@@ -1,0 +1,452 @@
+/*
+ *  seamless.cpp - Seamless window mode: guest window tracking and screen mask
+ *
+ *  SheepShaver seamless fork
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ *
+ *  The guest's Window Manager keeps every window of every application in a
+ *  tree of "layers". This file reads that tree straight out of guest memory
+ *  and turns it into a per-pixel mask saying which parts of the guest screen
+ *  belong to a window, the menu bar or an open menu. Everything else is the
+ *  guest desktop, which seamless mode does not show.
+ *
+ *  Offsets were verified on Mac OS 9.0.4; see PLAN.md and tools/guestwin.
+ */
+
+#ifdef SEAMLESS_NO_GUEST		// Unit tests build the pure helpers on their own
+#include <stdint.h>
+typedef uint8_t uint8; typedef int16_t int16; typedef uint16_t uint16;
+typedef uint32_t uint32; typedef uint64_t uint64;
+#else
+#include "sysdeps.h"
+#include "cpu_emulation.h"
+#endif
+#include "seamless.h"
+
+#include <string.h>
+
+#ifndef SEAMLESS_NO_GUEST
+#include "main.h"
+#endif
+
+namespace seamless {
+
+/*
+ *  QuickDraw region rasteriser
+ *
+ *  A region is: int16 size, int16 top, left, bottom, right, then (if size >
+ *  10) rows of "y, x, x, ..., 0x7FFF" ending with a lone 0x7FFF. Each x in a
+ *  row toggles whether pixels from that x onwards are inside, starting at
+ *  that y and lasting until the next row.
+ */
+
+static inline int16 be16(const uint8 *p) { return (int16)((p[0] << 8) | p[1]); }
+
+static void emit_rows(const std::vector<int16> &xs, int y0, int y1, int width, int height, SpanFunc span, void *ctx)
+{
+	if (y0 < 0) y0 = 0;
+	if (y1 > height) y1 = height;
+	for (int y = y0; y < y1; y++) {
+		for (size_t i = 0; i + 1 < xs.size(); i += 2) {
+			int x0 = xs[i], x1 = xs[i + 1];
+			if (x0 < 0) x0 = 0;
+			if (x1 > width) x1 = width;
+			if (x0 < x1)
+				span(ctx, y, x0, x1);
+		}
+	}
+}
+
+bool RasteriseRegion(const uint8 *rgn, size_t size, int width, int height, SpanFunc span, void *ctx)
+{
+	if (size < 10)
+		return false;
+	const size_t rgn_size = (uint16)be16(rgn);
+	if (rgn_size < 10 || rgn_size > size)
+		return false;
+	const int top = be16(rgn + 2), left = be16(rgn + 4), bottom = be16(rgn + 6), right = be16(rgn + 8);
+	if (bottom <= top || right <= left)
+		return true;					// Empty region
+
+	std::vector<int16> xs;				// Sorted toggle points of the current band
+	if (rgn_size == 10) {				// Plain rectangle
+		xs.push_back(left);
+		xs.push_back(right);
+		emit_rows(xs, top, bottom, width, height, span, ctx);
+		return true;
+	}
+
+	size_t pos = 10;
+	int band_y = 0;
+	bool have_band = false;
+	for (;;) {
+		if (pos + 2 > rgn_size)
+			return false;
+		const int16 y = be16(rgn + pos);
+		pos += 2;
+		if (y == 0x7fff)
+			break;
+		if (have_band) {
+			if (y < band_y)
+				return false;			// Rows must go downwards
+			emit_rows(xs, band_y, y, width, height, span, ctx);
+		}
+		for (;;) {
+			if (pos + 2 > rgn_size)
+				return false;
+			const int16 x = be16(rgn + pos);
+			pos += 2;
+			if (x == 0x7fff)
+				break;
+			// Toggle x in the sorted list
+			size_t i = 0;
+			while (i < xs.size() && xs[i] < x)
+				i++;
+			if (i < xs.size() && xs[i] == x)
+				xs.erase(xs.begin() + i);
+			else
+				xs.insert(xs.begin() + i, x);
+		}
+		if (xs.size() & 1)
+			return false;				// Toggle points come in pairs
+		band_y = y;
+		have_band = true;
+	}
+	return xs.empty();					// A well-formed region closes every span
+}
+
+
+#ifndef SEAMLESS_NO_GUEST
+
+/*
+ *  Guest memory access, bounds checked
+ *
+ *  Only low memory and RAM are mapped. A stray pointer read would crash the
+ *  emulator, so every address taken from the guest is checked first.
+ */
+
+static inline bool mapped(uint32 addr, uint32 len)
+{
+	const uint64 end = (uint64)addr + len;
+	if (end <= 0x3000)
+		return true;
+	return addr >= RAMBase && end <= (uint64)RAMBase + RAMSize;
+}
+
+struct Reader {
+	bool ok;
+	Reader() : ok(true) {}
+	uint8 u8(uint32 a)   { if (!mapped(a, 1)) { ok = false; return 0; } return ReadMacInt8(a); }
+	uint16 u16(uint32 a) { if (!mapped(a, 2)) { ok = false; return 0; } return ReadMacInt16(a); }
+	uint32 u32(uint32 a) { if (!mapped(a, 4)) { ok = false; return 0; } return ReadMacInt32(a); }
+	uint32 ptr(uint32 a) { return u32(a) & 0x7fffffff; }	// Pointers may carry a flag in the top bit
+};
+
+// Low memory
+const uint32 LM_MBState    = 0x0172;	// Bit 7 set = mouse button up
+const uint32 LM_LayerPtr   = 0x0A90;	// Always points at some layer
+const uint32 LM_MBSaveLoc  = 0x0B5C;	// Handle to the open-menu save area
+const uint32 LM_MBarHeight = 0x0BAA;
+
+// Window and layer records
+const uint32 WR_LayerMark  = 0x4A;		// int16 0xDEAD in a layer
+const uint32 WR_Visible    = 0x6E;
+const uint32 WR_Hilited    = 0x6F;
+const uint32 WR_StrucRgn   = 0x72;
+const uint32 WR_Parent     = 0x82;		// Layers only
+const uint32 WR_Title      = 0x86;		// Windows only
+const uint32 WR_Next       = 0x90;
+const uint32 WR_FirstChild = 0x94;		// Layers only
+
+const int MAX_NODES = 512;
+const int MAX_DEPTH = 8;
+const uint32 MAX_REGION = 16384;
+
+static bool read_region(Reader &r, uint32 handle, std::vector<uint8> &out)
+{
+	out.clear();
+	if (!handle)
+		return true;
+	const uint32 p = r.ptr(handle);
+	if (!r.ok || !p)
+		return r.ok;
+	const uint32 size = r.u16(p);
+	if (!r.ok || size < 10 || size > MAX_REGION || !mapped(p, size))
+		return false;
+	out.resize(size);
+	for (uint32 i = 0; i < size; i++)
+		out[i] = ReadMacInt8(p + i);
+	return true;
+}
+
+static bool walk(Reader &r, uint32 rec, uint32 app_layer, int depth, int &budget, std::vector<Window> &out)
+{
+	while (rec) {
+		if (--budget < 0 || depth > MAX_DEPTH)
+			return false;
+		const bool layer = r.u16(rec + WR_LayerMark) == 0xDEAD;
+		const bool visible = r.u8(rec + WR_Visible) != 0;
+		if (!r.ok)
+			return false;
+		if (layer) {
+			// Depth 0 is the root, depth 1 groups layers, depth 2 is an application
+			if (visible && !walk(r, r.ptr(rec + WR_FirstChild), depth >= 1 ? rec : 0, depth + 1, budget, out))
+				return false;
+		} else if (visible) {
+			Window w;
+			w.addr = rec;
+			w.app_layer = app_layer;
+			w.hilited = r.u8(rec + WR_Hilited) != 0;
+			if (!read_region(r, r.ptr(rec + WR_StrucRgn), w.region))
+				return false;
+			if (w.region.size() >= 10) {
+				w.top = be16(&w.region[2]); w.left = be16(&w.region[4]);
+				w.bottom = be16(&w.region[6]); w.right = be16(&w.region[8]);
+				if (w.bottom > w.top && w.right > w.left) {
+					const uint32 th = r.ptr(rec + WR_Title);
+					const uint32 tp = th ? r.ptr(th) : 0;
+					if (tp) {
+						const uint8 n = r.u8(tp);
+						if (mapped(tp, 1 + n))
+							for (uint8 i = 0; i < n; i++)
+								w.title.push_back((char)ReadMacInt8(tp + 1 + i));
+					}
+					out.push_back(w);
+				}
+			}
+		}
+		rec = r.ptr(rec + WR_Next);
+		if (!r.ok)
+			return false;
+	}
+	return true;
+}
+
+bool ReadWindows(std::vector<Window> &out)
+{
+	Reader r;
+	uint32 rec = r.ptr(LM_LayerPtr);
+	if (!r.ok || !rec || r.u16(rec + WR_LayerMark) != 0xDEAD || !r.ok)
+		return false;
+	for (int i = 0; ; i++) {				// Climb to the root layer
+		const uint32 parent = r.ptr(rec + WR_Parent);
+		if (!r.ok || i > MAX_DEPTH)
+			return false;
+		if (!parent)
+			break;
+		if (r.u16(parent + WR_LayerMark) != 0xDEAD || !r.ok)
+			return false;
+		rec = parent;
+	}
+	std::vector<Window> wins;
+	int budget = MAX_NODES;
+	if (!walk(r, rec, 0, 0, budget, wins))
+		return false;
+	out.swap(wins);
+	return true;
+}
+
+bool GuestButtonDown(void)
+{
+	return (ReadMacInt8(LM_MBState) & 0x80) == 0;
+}
+
+
+/*
+ *  Open menus
+ *
+ *  The menu save area starts with the offset of the innermost open menu's
+ *  entry, or 0 if no menu is open. Entries are 28 bytes, the first one at
+ *  offset 28, and each begins with the menu's rectangle.
+ */
+
+struct MenuRect { int16 top, left, bottom, right; };
+
+static void read_menus(std::vector<MenuRect> &out)
+{
+	out.clear();
+	Reader r;
+	const uint32 h = r.ptr(LM_MBSaveLoc);
+	const uint32 p = h ? r.ptr(h) : 0;
+	if (!r.ok || !p)
+		return;
+	const uint32 last = r.u16(p);
+	if (!r.ok || last < 28 || last > 28 * 16 || last % 28)
+		return;
+	for (uint32 off = 28; off <= last; off += 28) {
+		MenuRect m;
+		m.top = (int16)r.u16(p + off);
+		m.left = (int16)r.u16(p + off + 2);
+		m.bottom = (int16)r.u16(p + off + 4);
+		m.right = (int16)r.u16(p + off + 6);
+		if (!r.ok)
+			break;
+		if (m.bottom > m.top && m.right > m.left)
+			out.push_back(m);
+	}
+}
+
+
+/*
+ *  Mask
+ */
+
+static std::vector<uint8> base_mask;		// Windows, menu bar and menus
+static std::vector<uint8> final_mask;		// base_mask plus drawing seen during a drag
+static std::vector<uint8> prev_mask;
+static std::vector<uint32> drag_ref;		// Frame at the moment the button went down
+static int mask_w = 0, mask_h = 0;
+static bool had_drag_ref = false;
+
+static std::vector<Window> windows;			// Last good window list
+static std::vector<MenuRect> menus;
+static int mbar_height = 0;
+static uint32 base_sig = 0;					// Signature of what base_mask was built from
+
+static uint32 fnv(uint32 h, const void *data, size_t n)
+{
+	const uint8 *p = (const uint8 *)data;
+	for (size_t i = 0; i < n; i++)
+		h = (h ^ p[i]) * 16777619u;
+	return h;
+}
+
+static void fill_span(void *, int y, int x0, int x1)
+{
+	memset(&base_mask[(size_t)y * mask_w + x0], 0xff, x1 - x0);
+}
+
+static void fill_rect(int top, int left, int bottom, int right)
+{
+	if (top < 0) top = 0;
+	if (left < 0) left = 0;
+	if (bottom > mask_h) bottom = mask_h;
+	if (right > mask_w) right = mask_w;
+	for (int y = top; y < bottom; y++)
+		if (left < right)
+			memset(&base_mask[(size_t)y * mask_w + left], 0xff, right - left);
+}
+
+static void build_base(void)
+{
+	memset(&base_mask[0], 0, base_mask.size());
+	for (size_t i = 0; i < windows.size(); i++)
+		RasteriseRegion(&windows[i].region[0], windows[i].region.size(), mask_w, mask_h, fill_span, NULL);
+	fill_rect(0, 0, mbar_height, mask_w);
+	for (size_t i = 0; i < menus.size(); i++)	// One pixel of frame, two of shadow
+		fill_rect(menus[i].top - 1, menus[i].left - 1, menus[i].bottom + 2, menus[i].right + 2);
+}
+
+Rect Update(int width, int height, const uint8 *fb, int pitch)
+{
+	Rect dirty = {0, 0, 0, 0};
+	if (width <= 0 || height <= 0)
+		return dirty;
+
+	bool rebuilt = false;
+	if (width != mask_w || height != mask_h) {
+		mask_w = width; mask_h = height;
+		base_mask.assign((size_t)width * height, 0);
+		final_mask.assign((size_t)width * height, 0);
+		prev_mask.assign((size_t)width * height, 0);
+		drag_ref.clear();
+		had_drag_ref = false;
+		base_sig = 0;
+		rebuilt = true;
+	}
+
+	// Gather what the base mask depends on; keep the old list on a bad read
+	std::vector<Window> now;
+	if (ReadWindows(now))
+		windows.swap(now);
+	read_menus(menus);
+	mbar_height = ReadMacInt16(LM_MBarHeight);
+	if (mbar_height < 0 || mbar_height > 64)
+		mbar_height = 20;
+
+	uint32 sig = 2166136261u;
+	for (size_t i = 0; i < windows.size(); i++) {
+		sig = fnv(sig, &windows[i].addr, sizeof(uint32));
+		sig = fnv(sig, &windows[i].region[0], windows[i].region.size());
+	}
+	if (!menus.empty())
+		sig = fnv(sig, &menus[0], menus.size() * sizeof(MenuRect));
+	sig = fnv(sig, &mbar_height, sizeof(mbar_height));
+	if (sig != base_sig || rebuilt) {
+		base_sig = sig;
+		build_base();
+		rebuilt = true;
+	}
+
+	// While the button is held, the guest may draw outside any window (drag
+	// outlines, for instance). Show whatever differs from the frame captured
+	// when the button went down.
+	const bool button = GuestButtonDown();
+	const bool can_ref = fb != NULL && pitch >= width * 4;
+	if (button && can_ref && !had_drag_ref) {
+		drag_ref.resize((size_t)width * height);
+		for (int y = 0; y < height; y++)
+			memcpy(&drag_ref[(size_t)y * width], fb + (size_t)y * pitch, (size_t)width * 4);
+		had_drag_ref = true;
+	} else if (!button && had_drag_ref) {
+		had_drag_ref = false;
+		rebuilt = true;						// Drop whatever the drag added
+	}
+
+	if (!rebuilt && !had_drag_ref)
+		return dirty;						// Nothing can have changed
+
+	final_mask = base_mask;
+	if (had_drag_ref && menus.empty()) {
+		for (int y = 0; y < height; y++) {
+			const uint8 *row = fb + (size_t)y * pitch;
+			const uint32 *ref = &drag_ref[(size_t)y * width];
+			if (memcmp(row, ref, (size_t)width * 4) == 0)
+				continue;
+			uint8 *m = &final_mask[(size_t)y * width];
+			for (int x = 0; x < width; x++)
+				if (!m[x] && memcmp(row + x * 4, &ref[x], 4) != 0)
+					m[x] = 0xff;
+		}
+	}
+
+	// Bounding box of what changed since last time
+	int x0 = width, y0 = height, x1 = -1, y1 = -1;
+	for (int y = 0; y < height; y++) {
+		const uint8 *a = &final_mask[(size_t)y * width], *b = &prev_mask[(size_t)y * width];
+		if (memcmp(a, b, width) == 0)
+			continue;
+		if (y < y0) y0 = y;
+		y1 = y;
+		int l = 0, r = width - 1;
+		while (a[l] == b[l]) l++;
+		while (a[r] == b[r]) r--;
+		if (l < x0) x0 = l;
+		if (r > x1) x1 = r;
+	}
+	if (y1 >= 0) {
+		dirty.x = x0; dirty.y = y0; dirty.w = x1 - x0 + 1; dirty.h = y1 - y0 + 1;
+		prev_mask = final_mask;
+	}
+	return dirty;
+}
+
+const uint8 *Mask(void)
+{
+	return final_mask.empty() ? NULL : &final_mask[0];
+}
+
+bool OpaqueAt(int x, int y)
+{
+	if (x < 0 || y < 0 || x >= mask_w || y >= mask_h || prev_mask.empty())
+		return false;
+	return prev_mask[(size_t)y * mask_w + x] != 0;
+}
+
+#endif // SEAMLESS_NO_GUEST
+
+}
