@@ -545,6 +545,21 @@ has a documented fallback.
   - **Stickies**: many small windows with a non-standard window frame.
 - Soak test for leaks and for mask drift after display changes and sleep.
 
+Compatibility results on macOS, per-window mode, 2026-12-07. Input was
+scripted through testctl; host and guest windows were compared after each
+step and matched every time.
+
+| Application | Result |
+|---|---|
+| Stickies | Works. Each note is a host window; typing, raising, dragging and the close dialog work. |
+| TaskMaker 2.2.4 | Works at 256 colours (it refuses to run in colour at higher depths with its default memory). Notice, title, name and save dialogs and the game window all appear as host windows. Play itself was not tested. |
+| Graphing Calculator 1.1 | Launches; its document window is a host window. Graphing and a covered, updating window were not tested. |
+| Kid Pix Studio Deluxe | Installer runs, including the guest restart it asks for; host windows disappear during the restart and return after it. The launcher opens one window larger than the screen, which becomes a host window covering the display. The paint program stops with a sound error because the test VM runs with sound off; not tested further. |
+
+Still to do from this list: play TaskMaker and paint in Kid Pix with sound
+on, a continuously redrawing covered window in Graphing Calculator, the
+soak test, and unit tests for mask building and the stacking rule.
+
 ## 5. Risks
 
 | Risk | Mitigation |
