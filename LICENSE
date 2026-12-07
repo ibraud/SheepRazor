@@ -1,0 +1,75 @@
+Copyright (c) <YEAR> <COPYRIGHT HOLDER>. All rights reserved.
+
+NO LICENSE HAS BEEN SELECTED FOR THIS SOFTWARE.
+
+Unless and until the copyright holder replaces this file with a license text,
+all rights are reserved. No permission is granted to use, copy, modify, merge,
+publish, distribute, sublicense, or sell copies of this software or any part
+of it. Viewing the source code does not grant any license.
+
+-------------------------------------------------------------------------------
+HOW TO SELECT A LICENSE (delete everything above and below this line when done)
+-------------------------------------------------------------------------------
+
+Choose one, then replace this whole file with the full license text from the
+URL listed. Update the copyright line, and mention the license in README.md.
+
+Open source
+  MIT          Short, permissive. Anyone may use, modify, and sell the code if
+               the notice is kept. No patent grant.
+               Text: https://opensource.org/license/mit
+
+  Apache-2.0   Permissive, like MIT, plus an explicit patent grant and a
+               trademark exclusion. Requires notices and change documentation.
+               Text: https://www.apache.org/licenses/LICENSE-2.0.txt
+
+  BSD-3-Clause Permissive. Like MIT, but forbids using the author's name to
+               endorse derived products.
+               Text: https://opensource.org/license/bsd-3-clause
+
+  GPL-3.0      Copyleft. Derived works that are distributed must also be GPL
+               and provide source. Strong on user freedom.
+               Text: https://www.gnu.org/licenses/gpl-3.0.txt
+
+  AGPL-3.0     Like GPL-3.0, and also covers software run over a network. Use
+               when you want hosted modifications to share their source.
+               Text: https://www.gnu.org/licenses/agpl-3.0.txt
+
+  LGPL-3.0     Copyleft for libraries. Lets proprietary programs link to it
+               while changes to the library itself stay open.
+               Text: https://www.gnu.org/licenses/lgpl-3.0.txt
+
+  MPL-2.0      File-level copyleft. Modified files stay open, but the rest of
+               a larger work can be proprietary.
+               Text: https://www.mozilla.org/en-US/MPL/2.0/
+
+Creative works (documentation, art, data, models)
+  CC0-1.0      Public domain dedication. No rights reserved, no attribution
+               required. Text: https://creativecommons.org/publicdomain/zero/1.0/legalcode
+
+  CC-BY-4.0    Anyone may share and adapt, including commercially, if they give
+               credit. Text: https://creativecommons.org/licenses/by/4.0/legalcode
+
+  CC-BY-NC-4.0 Like CC-BY, but no commercial use. Use for personal or
+               non-commercial sharing. Text: https://creativecommons.org/licenses/by-nc/4.0/legalcode
+
+  CC-BY-SA-4.0 Like CC-BY, but adaptations must use the same license.
+               Text: https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+  Note: Creative Commons licenses are not recommended for software.
+
+Personal or commercial (not open source)
+  Proprietary  All rights reserved, with a custom grant to specific users. Write
+               the terms yourself, or have a lawyer review them. Use for
+               commercial products, paid licenses, and personal licensing.
+               Guidance: https://choosealicense.com/no-permission/
+
+  Dual license Offer the same code under an open-source license for everyone
+               and a separate commercial license for companies that need one.
+               Guidance: https://choosealicense.com/licenses/ (read the
+               dual-licensing notes on each license page)
+
+Not sure? Compare all of them at https://choosealicense.com/ and the SPDX list
+at https://spdx.org/licenses/ (use the SPDX identifier in package metadata).
+
+This note is not legal advice.

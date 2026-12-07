@@ -1,0 +1,10 @@
+# Normalize text line endings to LF in the repository
+* text=auto eol=lf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.gif binary
+*.pdf binary
+*.zip binary
+*.ipsw binary
