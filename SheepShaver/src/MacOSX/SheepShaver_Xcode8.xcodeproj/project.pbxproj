@@ -84,12 +84,11 @@
 		5DF4CB7F22B5BD5D00512A86 /* audio.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5DF4CB7E22B5BD5D00512A86 /* audio.cpp */; };
 		A7B1921418C35D4700791D8D /* DiskType.m in Sources */ = {isa = PBXBuildFile; fileRef = A7B1921318C35D4700791D8D /* DiskType.m */; };
 		E413A40320CF7E6D00FBE967 /* video_sdl2.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E413A40220CF7E6D00FBE967 /* video_sdl2.cpp */; };
-		E4150D1220D557820077C51A /* SDL2.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E4150D1120D557820077C51A /* SDL2.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		E41936C420CFE64D003A7654 /* SDLMain.m in Sources */ = {isa = PBXBuildFile; fileRef = E41936C320CFE64D003A7654 /* SDLMain.m */; };
+		5EA51E5500000000000000A1 /* video_sdl3.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000A0 /* video_sdl3.cpp */; };
+		5EA51E5500000000000000B1 /* audio_sdl3.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000B0 /* audio_sdl3.cpp */; };
 		E4202603241250EE000508DF /* runtool.c in Sources */ = {isa = PBXBuildFile; fileRef = E4202602241250EE000508DF /* runtool.c */; };
 		E420260524125182000508DF /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E420260424125182000508DF /* Security.framework */; };
 		E420260B24125442000508DF /* etherhelpertool in Resources */ = {isa = PBXBuildFile; fileRef = E420260A2412540D000508DF /* etherhelpertool */; };
-		E420910120D0C4FA0094654F /* SDL2.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E420910020D0C4FA0094654F /* SDL2.framework */; };
 		E444DC1520C8F06700DD29C9 /* pict.c in Sources */ = {isa = PBXBuildFile; fileRef = E444DC1420C8F06700DD29C9 /* pict.c */; };
 		E447067025D904D500EA2C14 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E447066F25D904D500EA2C14 /* Metal.framework */; };
 		E44C460520D262B0000583AE /* tftp.c in Sources */ = {isa = PBXBuildFile; fileRef = E44C45DC20D262AD000583AE /* tftp.c */; };
@@ -135,7 +134,6 @@
 			dstPath = "";
 			dstSubfolderSpec = 10;
 			files = (
-				E4150D1220D557820077C51A /* SDL2.framework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -341,6 +339,8 @@
 		A7B1921218C35D4700791D8D /* DiskType.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = DiskType.h; sourceTree = "<group>"; };
 		A7B1921318C35D4700791D8D /* DiskType.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = DiskType.m; sourceTree = "<group>"; };
 		E413A40220CF7E6D00FBE967 /* video_sdl2.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = video_sdl2.cpp; path = ../../../BasiliskII/src/SDL/video_sdl2.cpp; sourceTree = "<group>"; };
+		5EA51E5500000000000000A0 /* video_sdl3.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = video_sdl3.cpp; path = ../../../BasiliskII/src/SDL/video_sdl3.cpp; sourceTree = "<group>"; };
+		5EA51E5500000000000000B0 /* audio_sdl3.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = audio_sdl3.cpp; sourceTree = "<group>"; };
 		E4150D1120D557820077C51A /* SDL2.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SDL2.framework; path = /Library/Frameworks/SDL2.framework; sourceTree = "<group>"; };
 		E41936C220CFE64D003A7654 /* SDLMain.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = SDLMain.h; path = ../../../BasiliskII/src/SDL/SDLMain.h; sourceTree = "<group>"; };
 		E41936C320CFE64D003A7654 /* SDLMain.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; name = SDLMain.m; path = ../../../BasiliskII/src/SDL/SDLMain.m; sourceTree = "<group>"; };
@@ -412,7 +412,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				E420910120D0C4FA0094654F /* SDL2.framework in Frameworks */,
 				E420260524125182000508DF /* Security.framework in Frameworks */,
 				0856D21514A9A6C6000B1711 /* IOKit.framework in Frameworks */,
 				08CD42DC14B7B85B009CA2A2 /* Cocoa.framework in Frameworks */,
@@ -768,6 +767,8 @@
 				E41936C320CFE64D003A7654 /* SDLMain.m */,
 				E4CBF46020CFC451009F40CC /* video_sdl.cpp */,
 				E413A40220CF7E6D00FBE967 /* video_sdl2.cpp */,
+				5EA51E5500000000000000A0 /* video_sdl3.cpp */,
+				5EA51E5500000000000000B0 /* audio_sdl3.cpp */,
 			);
 			name = SDL;
 			path = ../SDL;
@@ -1126,6 +1127,8 @@
 				0856D09814A99EF1000B1711 /* ether_unix.cpp in Sources */,
 				0856D0AA14A99EF1000B1711 /* main_unix.cpp in Sources */,
 				E413A40320CF7E6D00FBE967 /* video_sdl2.cpp in Sources */,
+				5EA51E5500000000000000A1 /* video_sdl3.cpp in Sources */,
+				5EA51E5500000000000000B1 /* audio_sdl3.cpp in Sources */,
 				0856D10614A99EF1000B1711 /* prefs_unix.cpp in Sources */,
 				0856D10714A99EF1000B1711 /* rpc_unix.cpp in Sources */,
 				0856D10814A99EF1000B1711 /* serial_unix.cpp in Sources */,
@@ -1141,7 +1144,6 @@
 				0856D11714A99EF1000B1711 /* user_strings.cpp in Sources */,
 				E44C460920D262B0000583AE /* tcp_input.c in Sources */,
 				0856D11814A99EF1000B1711 /* video.cpp in Sources */,
-				E41936C420CFE64D003A7654 /* SDLMain.m in Sources */,
 				E44C461220D262B0000583AE /* socket.c in Sources */,
 				0856D13F14A99EF1000B1711 /* xpram.cpp in Sources */,
 				0856D33914A9A704000B1711 /* VMSettingsController.mm in Sources */,
@@ -1194,13 +1196,15 @@
 				GCC_OPTIMIZATION_LEVEL = 3;
 				GCC_PREPROCESSOR_DEFINITIONS = (
 					"DATADIR=",
+					"USE_SDL3=1",
 					HAVE_CONFIG_H,
 					"_GNU_SOURCE=1",
 					_THREAD_SAFE,
 					_REENTRANT,
 				);
 				HEADER_SEARCH_PATHS = (
-					/Library/Frameworks/SDL2.framework/Headers,
+					/opt/homebrew/include,
+					/opt/homebrew/include/SDL3,
 					./config/,
 					../Unix,
 					../MacOSX/Launcher,
@@ -1211,7 +1215,7 @@
 					../Unix/dyngen_precompiled,
 				);
 				INSTALL_PATH = /usr/local/lib;
-				MACOSX_DEPLOYMENT_TARGET = 10.7;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				OTHER_CPLUSPLUSFLAGS = "$(OTHER_CFLAGS)";
 				PRODUCT_NAME = kpx_cpu;
 				VALID_ARCHS = "x86_64 arm64";
@@ -1233,13 +1237,15 @@
 				GCC_OPTIMIZATION_LEVEL = 3;
 				GCC_PREPROCESSOR_DEFINITIONS = (
 					"DATADIR=",
+					"USE_SDL3=1",
 					HAVE_CONFIG_H,
 					"_GNU_SOURCE=1",
 					_THREAD_SAFE,
 					_REENTRANT,
 				);
 				HEADER_SEARCH_PATHS = (
-					/Library/Frameworks/SDL2.framework/Headers,
+					/opt/homebrew/include,
+					/opt/homebrew/include/SDL3,
 					./config/,
 					../Unix,
 					../MacOSX/Launcher,
@@ -1250,7 +1256,7 @@
 					../Unix/dyngen_precompiled,
 				);
 				INSTALL_PATH = /usr/local/lib;
-				MACOSX_DEPLOYMENT_TARGET = 10.7;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				OTHER_CPLUSPLUSFLAGS = "$(OTHER_CFLAGS)";
 				PRODUCT_NAME = kpx_cpu;
 				VALID_ARCHS = "x86_64 arm64";
@@ -1304,6 +1310,7 @@
 				GCC_PREPROCESSOR_DEFINITIONS = (
 					ENABLE_MACOSX_ETHERHELPER,
 					"DATADIR=",
+					"USE_SDL3=1",
 					HAVE_CONFIG_H,
 					"_GNU_SOURCE=1",
 					_THREAD_SAFE,
@@ -1315,7 +1322,8 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				HEADER_SEARCH_PATHS = (
-					/Library/Frameworks/SDL2.framework/Headers,
+					/opt/homebrew/include,
+					/opt/homebrew/include/SDL3,
 					./config/,
 					../Unix,
 					../MacOSX/Launcher,
@@ -1333,11 +1341,15 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 10.13;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				OTHER_CFLAGS = "";
 				OTHER_CPLUSPLUSFLAGS = "$(OTHER_CFLAGS)";
 				OTHER_LDFLAGS = "";
-				"OTHER_LDFLAGS[arch=arm64]" = "-lkpx_cpu";
+				"OTHER_LDFLAGS[arch=arm64]" = (
+					"-lkpx_cpu",
+					"-L/opt/homebrew/lib",
+					"-lSDL3",
+				);
 				"OTHER_LDFLAGS[arch=x86_64]" = (
 					"-lkpx_cpu",
 					"-pagezero_size",
@@ -1375,6 +1387,7 @@
 				GCC_PREPROCESSOR_DEFINITIONS = (
 					ENABLE_MACOSX_ETHERHELPER,
 					"DATADIR=",
+					"USE_SDL3=1",
 					HAVE_CONFIG_H,
 					"_GNU_SOURCE=1",
 					_THREAD_SAFE,
@@ -1386,7 +1399,8 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				HEADER_SEARCH_PATHS = (
-					/Library/Frameworks/SDL2.framework/Headers,
+					/opt/homebrew/include,
+					/opt/homebrew/include/SDL3,
 					./config/,
 					../Unix,
 					../MacOSX/Launcher,
@@ -1405,11 +1419,15 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 10.13;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				OTHER_CFLAGS = "";
 				OTHER_CPLUSPLUSFLAGS = "$(OTHER_CFLAGS)";
 				OTHER_LDFLAGS = "";
-				"OTHER_LDFLAGS[arch=arm64]" = "-lkpx_cpu";
+				"OTHER_LDFLAGS[arch=arm64]" = (
+					"-lkpx_cpu",
+					"-L/opt/homebrew/lib",
+					"-lSDL3",
+				);
 				"OTHER_LDFLAGS[arch=x86_64]" = (
 					"-lkpx_cpu",
 					"-pagezero_size",
