@@ -22,8 +22,25 @@ Git remotes used for merging: `upstream` (kanjitalk755) and `cebix`.
 
 ## Build
 
-See [README.upstream.md](README.upstream.md) for the upstream build steps.
-Fork-specific build scripts will be documented here as they are added.
+### macOS (arm64)
+
+Needs Xcode, and SDL3, GMP and MPFR from Homebrew (`brew install sdl3 gmp mpfr`).
+The Xcode project expects Homebrew under `/opt/homebrew`.
+
+```
+cd SheepShaver/src/MacOSX
+xcodebuild build -project SheepShaver_Xcode8.xcodeproj -scheme SheepShaver \
+    -configuration Release ARCHS=arm64 ONLY_ACTIVE_ARCH=YES
+```
+
+Other hosts: see [README.upstream.md](README.upstream.md) for now.
+
+## Scripted testing
+
+Setting `testctl <port>` in the prefs file opens a control channel on
+127.0.0.1 for test scripts: mouse, keys and screenshots of the guest screen.
+It is off by default. Commands are listed at the top of
+`SheepShaver/src/seamless/testctl.cpp`.
 
 ## License
 
