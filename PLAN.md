@@ -455,7 +455,13 @@ Also in place:
 Not done yet:
 - Shapes are not passed to the host for hit testing; clicks are routed by
   switching pass-through on the window under the pointer.
-- Only checked with 32-bit guest colour.
+- Pop-ups that are neither windows nor menu-bar menus (the Control Strip's
+  module menus) show only while the mouse button is held, through the
+  changed-pixel detection. Clicked open and left open, they would not show.
+
+Colour depths: thousands and 256 colours were tried through the Control
+Strip; windows, menu bar and pop-ups show correctly and the host windows
+still match. Resolution switches are not offered in seamless mode.
 
 Checks that pass on macOS (`tests/seamless/host_scenario.py`, which
 compares host windows with guest windows after each step): open, switch

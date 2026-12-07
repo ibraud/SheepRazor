@@ -112,6 +112,12 @@ void make_window_transparent(SDL_Window *window)
 }
 
 #ifdef ENABLE_SEAMLESS
+// Is the emulator the active host application?
+bool seamless_app_active(void)
+{
+	return [NSApp isActive];
+}
+
 // Height of the host menu bar on the main display
 int seamless_host_menubar_height(void)
 {

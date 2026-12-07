@@ -83,6 +83,7 @@ void set_mouse_ignore(SDL_Window *window, int flag);
 #include "seamless_host.h"
 void seamless_setup_overlay(SDL_Window *window);
 int seamless_host_menubar_height(void);
+bool seamless_app_active(void);
 static int seamless_top = 0;					// Host y of the guest screen's first row
 const int SEAMLESS_GUEST_MBAR = 20;				// Menu bar height of the guest
 static bool seamless_mode = false;				// Flag: "screen seamless" selected
@@ -1912,7 +1913,21 @@ static void seamless_tick(void)
 
 	const VIDEO_MODE &mode = drv->mode;
 	const bool depth32 = VIDEO_MODE_DEPTH == VIDEO_DEPTH_32BIT;
-	seamless::Rect d = seamless::Update(VIDEO_MODE_X, VIDEO_MODE_Y, depth32 ? the_buffer : NULL, VIDEO_MODE_ROW_BYTES);
+#ifdef SDL_PLATFORM_MACOS
+	// The overlay is hidden while another application is active, and what
+	// was drawn to it meanwhile is lost. Redraw it all when it comes back.
+	static bool was_active = false;
+	const bool active = seamless_app_active();
+	if (active && !was_active)
+		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
+	was_active = active;
+#endif
+	// The host surface holds the frame at 32 bits per pixel whatever the
+	// guest depth is (one frame behind for the lower depths).
+	(void)depth32;
+	const bool have32 = host_surface && host_surface->w == VIDEO_MODE_X && host_surface->h == VIDEO_MODE_Y;
+	seamless::Rect d = seamless::Update(VIDEO_MODE_X, VIDEO_MODE_Y,
+		have32 ? (const uint8 *)host_surface->pixels : NULL, have32 ? host_surface->pitch : 0);
 	if (d.w > 0)
 		update_sdl_video(NULL, d.x, d.y, d.w, d.h);
 
