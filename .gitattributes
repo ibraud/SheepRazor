@@ -8,3 +8,11 @@
 *.pdf binary
 *.zip binary
 *.ipsw binary
+
+# Upstream macemu trees: keep bytes exactly as upstream has them, so merges
+# from upstream stay clean.
+BasiliskII/** -text
+SheepShaver/** -text
+cxmon/** -text
+tests/** -text
+README.upstream.md -text

@@ -1,0 +1,475 @@
+# Plan: SheepShaver with seamless windows
+
+Goal: a SheepShaver fork where classic Mac OS windows appear on the host
+desktop as individual windows, with no emulator frame and no guest desktop,
+in the manner of the Classic environment in early Mac OS X.
+
+Requirements (from the project owner):
+
+- Works on every host platform SheepShaver runs on, not macOS alone.
+- Guest windows are not wrapped in host title bars or borders. They keep the
+  classic Mac OS decorations the guest draws.
+- The functions of those decorations (close, zoom, collapse, drag, grow) map
+  to the host's equivalent behaviour, or to a similar built-in behaviour
+  where the host has no equivalent.
+- Every window has its own backing store, or appears to. A guest-side system
+  extension is acceptable to achieve this.
+- SDL3 if SDL is used at all.
+- Guest target is Mac OS 9.0.4. Mac OS 8.6 and older are later milestones.
+- Host tiers: macOS and Windows first, Haiku second. Linux follows from the
+  shared SDL3 front end.
+- All windows may belong to the one SheepShaver Dock or taskbar entry at
+  first. Later, each guest application should appear as its own host
+  application owning its windows.
+
+Status: plan only. Nothing has been imported or built yet. Findings below come
+from reading shallow clones of the three source trees on 2026-12-07.
+
+## 1. Findings that shape the plan
+
+### Base tree
+
+| | cebix/macemu (`0fc600a`) | kanjitalk755/macemu (`cd4d150`) |
+|---|---|---|
+| SheepShaver on arm64 | none (no arm64 code under `SheepShaver/`) | yes, interpreter only (no JIT) |
+| macOS Xcode project | 32-bit only (`ARCHS_STANDARD_32_BIT`, target 10.6) | `x86_64 arm64`, targets 10.7 and 10.13 |
+| SDL | 1 or 2 | 2 by default, 3 optional |
+| Transparency prior art | none | `VIDEO_CHROMAKEY` mode in `video_sdl3.cpp` |
+
+The development machine is arm64 on macOS 27.2, so cebix's SheepShaver cannot
+be built here as it stands. cebix's own README points to kanjitalk755 as the
+more current tree. **Decided: fork kanjitalk755/macemu and keep cebix as a second remote.**
+
+### Prior art
+
+- **zydeco/macemu, branch `rootless`** (last commit 2024-03-05). Basilisk II
+  only, on SDL2. One transparent, borderless, screen-sized window with a mask
+  rebuilt every tick; clicks outside the mask are not sent to the guest.
+  - Transparent area = the visible region of the guest's desktop port, which
+    is the desktop minus every window. This also hides desktop icons.
+  - Opaque additions: menu bar, open menus (from the menu save area), cursor,
+    and drag outlines (by patching `PaintRgn` and `DragGrayRgn`).
+  - It needs a 68k stub to walk the process list, private Process Manager
+    entry offsets, and the Process Manager's `lmem` resource to find the front
+    process's saved low memory. These are the parts most tied to System 7.
+  - Core is `BasiliskII/src/SDL/video_rootless.cpp` (540 lines), with hooks in
+    `video_sdl2.cpp`, `emul_op.cpp`, `video.cpp` and `utils_macosx.mm`.
+- **kanjitalk755 `VIDEO_CHROMAKEY`**. Derived from the above but simpler: any
+  pixel equal to a key colour is transparent. SDL3 only, off by default. The
+  SheepShaver Xcode project does not build `video_sdl3.cpp`, and the code
+  calls `ADBGetPosition`, which SheepShaver's `adb.cpp` does not have. It is
+  not usable for SheepShaver without porting.
+- Neither covers SheepShaver or gives one host window per guest window.
+
+### The hard constraint
+
+Classic Mac OS has no per-window backing store. Every application draws only
+the visible parts of its windows into one shared framebuffer. Pixels hidden
+behind another guest window do not exist anywhere. Left alone, a host window
+could only be a masked view of that framebuffer, with holes wherever another
+guest window covers it. Section 2, "Backing store", is how the plan removes
+this limit.
+
+Two rules hold even with a backing store, because the guest decides which
+window a click lands on from its own positions and stacking:
+
+- A guest window's host position equals its guest position, so the guest
+  screen is the size of the host display. Host-initiated moves and resizes
+  are forwarded to the guest.
+- Guest stacking follows host stacking. Raising a window on the host raises
+  it in the guest.
+
+Moving a single guest window to another virtual desktop cannot be made
+coherent, because the guest still treats it as on screen.
+
+### Hook points in the existing code
+
+- Frame presentation and input: `BasiliskII/src/SDL/video_sdl2.cpp`, shared by
+  SheepShaver. Mouse goes in through `ADBMouseMoved` and `ADBMouseDown`.
+- SheepShaver's platform video contract is small: `VideoInit`, `VideoExit`,
+  `VideoVBL`, `VideoInstallAccel`, `VideoQuitFullScreen`, `video_mode_change`,
+  `video_set_palette`, `video_set_gamma`, `video_set_cursor`,
+  `video_can_change_cursor` and `video_set_dirty_area`.
+- Per-tick hook: `OP_IRQ` in `SheepShaver/src/emul_op.cpp` runs
+  `NATIVE_VIDEO_VBL` 60 times a second.
+- Calling the guest: `Execute68kTrap`, `Execute68k`, and `CallMacOS*` with
+  `FindLibSymbol` for native InterfaceLib routines.
+- Patching the guest: `rsrc_patches.cpp` (resources as they load),
+  `PatchNativeResourceManager` (native transition vectors), and the `NATIVE_*`
+  thunk table in `thunks.h`.
+- The emulator currently knows nothing about the guest Window Manager.
+
+## 2. Design
+
+### Where window geometry comes from
+
+Three options were compared.
+
+1. **Host reads guest memory each tick** (the zydeco approach). No guest code.
+   Relies on private Layer Manager and Process Manager layouts that were
+   worked out for the 68k systems Basilisk II runs. Whether they hold on
+   Mac OS 8.5 to 9.0.4 is unknown; my assumption is that they changed, and
+   the spike tests it. Reading at interrupt time can catch a region
+   mid-update.
+2. **Host-installed trap patches** on the Window Manager routines that change
+   geometry or order. Event-driven and runs at safe times. Whether native
+   callers in 8.5+ always go through patchable entry points is unverified.
+3. **Guest-side agent** (code the host injects into the system heap, run from
+   an event-loop hook) that uses public Toolbox calls and reports through a
+   new `NATIVE_SEAMLESS_*` thunk. Most robust across OS versions, most work.
+
+**Decision: option 3, a guest extension, is the durable design**, because the
+backing store needs guest-side code anyway and one component should own both
+jobs. Option 1 is used only for the phase 1 spike and for overlay mode, where
+working code exists to port. That code's transparency and click-through parts
+are macOS-only (`utils_macosx.mm`); other hosts need new work. If option 1
+does not hold on 9.0.4, the extension reports geometry for overlay mode too.
+
+All struct offsets and low-memory globals must be checked against Apple's
+Universal Headers and a live guest before being relied on.
+
+### Backing store
+
+Two layers. The first guarantees the appearance for every application. The
+second makes it real where the application allows it.
+
+**Layer 1: host-side retained pixels (always on).**
+The host keeps a full-size pixel buffer for each guest window. The parts
+currently visible in the guest are copied in live from the framebuffer. The
+parts hidden behind another guest window keep the last pixels seen there.
+Each host window is shaped to the window's whole structure region and drawn
+from this buffer, so it never has holes.
+
+- With position and stacking kept in sync, hidden parts are normally also
+  hidden on the host, so the staleness is not seen in ordinary use.
+- It is seen when the host shows whole windows apart from each other:
+  Mission Control, Alt-Tab and taskbar thumbnails, minimise animations, and
+  during a host-driven drag. There the hidden parts show old content until
+  the guest redraws.
+- The pixels need no guest code and this works for every application. Window
+  geometry still comes from the extension.
+
+**Layer 2: real per-window buffers through a guest extension.**
+A system extension (working name "Seamless Enabler") loaded at guest startup:
+
+- gives each window an offscreen pixel buffer and points the window's
+  drawing port at it instead of the screen;
+- makes the Window Manager treat every window as unobscured, so applications
+  draw their whole content and no update events come from overlap;
+- redirects the drawing of window frames into the same buffer;
+- reports window creation, geometry, stacking, title and owner to the host
+  through a new `NATIVE_SEAMLESS_*` thunk, and takes host requests (move,
+  size, select, collapse, close) the other way;
+- shares each buffer with the host without copying, the way the framebuffer
+  is shared today.
+
+The real framebuffer then carries only what is not a window: menus, drag
+outlines and software that writes to the screen directly. It becomes the
+overlay.
+
+Per-window fallback: if the framebuffer changes inside a redirected window's
+area, that application is drawing directly to the screen. The window drops to
+layer 1, and the choice is remembered per application.
+
+**How sure this is.** Layer 1 is ordinary engineering. Layer 2 is research. I
+know of no existing implementation for classic Mac OS, and it depends on
+Window Manager and QuickDraw internals in 9.0.4 that I have not examined.
+The expected outcome is that well-behaved applications work and some do not,
+which is why layer 1 stays underneath. Phase 1 builds a one-window prototype
+before the rest of the design is committed.
+
+The extension is built from source in this repository with a classic Mac OS
+toolchain (candidates: Retro68, or MPW run inside the guest); phase 0 picks
+one. It is delivered to the guest through the existing host-directory volume
+or injected by the emulator at boot, to be decided in phase 1.
+
+### What is opaque and what is not
+
+This is the recipe for overlay mode. In per-window mode the residual overlay
+starts fully transparent and uses only steps 3 and 4, since windows are
+drawn by their own host windows.
+
+The mask is built in this order.
+
+1. Start fully opaque, then make the desktop port's visible region
+   transparent. This removes the desktop pattern and desktop icons without
+   needing to recognise either.
+2. Add the menu bar rectangle, only while the emulator is the active host
+   application. (In M1 the menu bar is part of the overlay; from M2 it is a
+   window of its own.)
+3. Add open menus, the drag outline and the cursor, each found explicitly as
+   zydeco does.
+4. Add a generic fallback for drawing nobody announced: areas inside the
+   desktop region that the video driver reports as changed while the mouse
+   button is down or a menu is open. The exact rule is an M1 design item.
+
+No key colour or special desktop pattern is required, so the user does not
+have to configure the guest. A "show guest desktop" toggle is the escape
+hatch for software that draws straight to the screen.
+
+### Menu bar and desktop
+
+- The guest menu bar is a host window of its own, shown at the top of the
+  screen while a guest window has focus. On macOS it covers the host menu
+  bar, as Classic did; notched displays need the guest screen to start below
+  the notch. On Windows and Linux it sits at the top edge of the work area.
+- The Finder desktop and its icons are hidden in seamless mode. Disks stay
+  reachable through Finder windows.
+
+### Decoration functions
+
+The guest draws every title bar and control. Clicks on them go to the guest
+unchanged, so each control first does what it always did. The host side then
+mirrors or replaces the result:
+
+| Guest control | Guest does | Host mapping |
+|---|---|---|
+| Close box | Closes the window | Host window is destroyed. A host close request (taskbar, Alt-F4, Mission Control) is forwarded as a close-box click. |
+| Collapse box, or double-click on title bar | WindowShade to the title bar | Minimise to the Dock, taskbar or Deskbar instead; restoring from the host expands it. |
+| Zoom box | Toggles user and standard size | Guest behaviour kept; the standard size is limited to the host work area so it clears the Dock or taskbar. A host maximise request is forwarded as a zoom. |
+| Title bar drag | Outline drag, then `MoveWindow` | Phase A: guest drag as is. Phase B: the host's own interactive move runs, with snapping, and the final position is sent to the guest. |
+| Grow box | Outline resize, then `SizeWindow` | Same two phases as drag. |
+| Click on an inactive window | `SelectWindow` | Host window is raised and focused; host activation is forwarded as a click or `SelectWindow`. |
+| Application switch | Process Manager brings a layer forward | All of that application's host windows are raised together. |
+| Host focus leaves the guest | Nothing; the front window still draws as active | Menu bar window hides. Whether to make the guest draw its windows inactive is a phase 1 question. |
+
+Which guest calls exist for the forwarded actions on each OS version, and
+whether phase B is achievable without visible glitches, is settled in the
+phase 1 spike. Each row has a guest-only fallback if host mapping fails.
+
+### Host architecture
+
+Cross-platform support decides the structure: as little per-platform code as
+possible, with SDL carrying the windowing.
+
+- **Core** in `SheepShaver/src/seamless/`, platform-neutral and unit-tested:
+  guest window snapshot, QuickDraw region decoding, mask building, diffing,
+  and the decoration mapping rules.
+- **Front-end interface** between the core and the host: create, destroy,
+  shape, place, restack and update a window, and deliver input and window
+  requests back. It passes plain data (a snapshot plus shared pixel buffers)
+  so that a front end can later live in a separate process. That is what
+  per-application Dock and taskbar entries will need.
+- **SDL3 front end** for macOS, Windows and Linux: one borderless, shaped
+  window per guest window, one for the menu bar, and a transparent overlay.
+  SDL2 and SDL1 paths are not extended. The macOS Xcode project builds
+  SheepShaver against SDL2 today, so moving it to SDL3 is phase 0 work.
+- **Haiku.** Tier 2, on x86-64. The host is your fork of Haiku itself (Mac
+  hardware support, hardware-accelerated OpenGL), so SheepShaver has to be
+  ported to it: the tree's `SheepShaver/src/BeOS` is the old PowerPC-only
+  port and nothing under `SheepShaver/` mentions Haiku. The planned route is
+  the Unix build with the SDL3 front end, with a small Interface Kit shim
+  where SDL3's Haiku support falls short. Both are unverified until M5.
+- **Capabilities needed from SDL3 or a shim**, all unverified until phase 0:
+  - borderless windows with per-window shapes and transparency;
+  - absolute positioning;
+  - input pass-through outside the shape;
+  - placing a window directly below a given sibling. I believe SDL offers
+    only "raise", so this probably needs a shim on every host; check first;
+  - showing a window without activating it;
+  - keeping helper windows (menu bar, overlay) out of the taskbar and
+    window switcher;
+  - minimise and restore;
+  - dozens of windows, each with its own renderer, at acceptable speed.
+- **Platform shims**, small and only where SDL3 falls short: window levels
+  and menu-bar covering on macOS (`utils_macosx.mm` already holds this kind
+  of code), taskbar grouping and extended styles on Windows, window-manager
+  hints on X11.
+- Guest state is captured on the emulation thread and handed to the UI
+  thread as an immutable snapshot.
+- Everything sits behind `ENABLE_SEAMLESS` and a `screen seamless` pref, in
+  new files where possible, so upstream merges stay cheap.
+
+### Host platforms
+
+| Host | Tier | Fork support today | Seamless plan |
+|---|---|---|---|
+| macOS x86_64, arm64 | 1 | yes | Full. Development starts here. |
+| Windows (MinGW, x86) | 1 | yes | Full. Tested on the Windows 11 machine. |
+| Haiku x86-64 (your fork) | 2 | none; old BeOS PowerPC port only | Full, after a base port of the emulator. Tested after tier 1. |
+| Linux on X11 | 3 | yes | Expected to work through the SDL3 front end; tested when a host is available. |
+| Linux on Wayland | 3 | via SDL | Wayland does not let applications place their own windows. Run through XWayland; native support is unverified. |
+| Legacy X11 driver (`video_x.cpp`) | none | old non-SDL code | Not targeted. |
+
+## 3. Milestones
+
+### Phase 0: fork and baseline
+
+- Add remotes `upstream` (kanjitalk755) and `cebix`; merge upstream history
+  into this repository with the whole macemu tree, since SheepShaver symlinks
+  into `BasiliskII/src`.
+- Replace the placeholder `LICENSE` with GPL-2.0. The sources are
+  "version 2 or later", so the fork has to be GPL as well.
+- Guest media: a network share holds a Mac OS 9.0.4 image, a `Mac OS ROM`
+  file and a prepared disk image. They stay on the share and never enter the
+  repository.
+- macOS arm64: build SheepShaver against SDL3 (new Xcode work), with static
+  GMP and MPFR, and boot 9.0.4.
+- Windows: build with MinGW and SDL3 and boot 9.0.4 on the Windows 11
+  machine, driven over SSH. Seeing the result still needs someone at its
+  screen or a screenshot step in the test script.
+- Build and test scripts for macOS and Windows, run locally. There is no CI.
+- SDL3 capability check: a throwaway program that exercises every item in
+  the capability list on macOS and Windows, to fix the list of shims.
+- Choose the toolchain for the guest extension and build a do-nothing
+  extension that loads in 9.0.4.
+- Read the SDL3 video driver end to end, including its `SHEEPSHAVER`
+  branches.
+- Record a performance baseline. arm64 has no JIT, and seamless mode implies
+  a display-sized guest screen.
+
+Exit: unmodified SDL3 builds boot 9.0.4 on macOS and Windows; an empty
+extension loads; the shim list is known.
+
+### Phase 1: guest spike on 9.0.4
+
+- Dump the guest window list with structure and visible regions, owning
+  process, front process and menu state, with Finder, a 68k application, a
+  PowerPC application, a floating palette, a modal dialog and an open menu.
+- Test whether Window Manager patches fire for native callers.
+- Find the guest calls for the decoration table: collapse and expand, zoom,
+  move, size, select, close.
+- **Backing store prototype:** redirect one application window to an
+  offscreen buffer, make it draw while fully covered, and show it in a host
+  window. Try it with the compatibility set in section 4.
+
+- Check whether reading guest structures directly (option 1) works on 9.0.4.
+
+Exit: a go, partial-go or no-go on layer 2 with the reasons written down,
+the geometry source for overlay mode, the extension's hook list, and a
+confirmed or revised decoration table.
+
+### M1: overlay seamless mode (macOS, Windows)
+
+A stepping stone that proves the screen sizing, input mapping and overlay
+that per-window mode reuses.
+
+- Guest screen sized to the host display; resolution follows display changes.
+- One transparent borderless window with the mask from section 2;
+  click-through outside it.
+- Guest cursor shown as the host cursor; absolute mouse mapping.
+- Guest menu bar shown while the guest is active; show-desktop toggle.
+
+Exit: Finder, SimpleText and one PowerPC application usable alongside host
+applications on macOS and Windows.
+
+### M2: one host window per guest window, with retained pixels
+
+- The guest extension reports windows; the host creates, moves, reshapes
+  and destroys borderless windows to match. No host title bar or border.
+- Backing store layer 1: each host window is whole, drawn from its retained
+  buffer.
+- Host and guest stacking kept in step in both directions.
+- Menu bar window and residual overlay.
+- Window titles from the guest, so the taskbar, Alt-Tab and Mission Control
+  show real names. All windows belong to the SheepShaver application.
+
+Exit: on macOS and Windows, guest windows are listed individually by the
+host's window switcher, interleave with host windows, and never show holes.
+
+### M3: real backing store
+
+Research, time-boxed. M4 does not depend on it and can run ahead of it or
+alongside it.
+
+- Backing store layer 2 in the extension, as far as phase 1 showed possible.
+- Direct-drawing detection and per-application fallback to layer 1.
+- Host compositing straight from the per-window buffers.
+
+Exit: for the applications in the test set, a covered window keeps updating
+in host thumbnails and Mission Control; the others fall back without
+visible breakage.
+
+### M4: decoration mapping and focus
+
+- The decoration table, phase A rows first: close, collapse to minimise,
+  zoom limits, activation in both directions, application switch.
+- Phase B: host-driven move and resize with snapping.
+- Keyboard focus rules: guest shortcuts go to the guest while a guest window
+  has focus; host-global shortcuts stay with the host.
+- Multiple displays (SheepShaver models one screen; start with the primary).
+
+Exit: every row of the table behaves as specified on macOS and Windows, or
+has a documented fallback.
+
+### M5: Haiku
+
+- Port SheepShaver to Haiku x86-64 through the Unix and SDL3 build, on your
+  fork. Check SDL3's Haiku window support against the capability list.
+- Bring the seamless front end up, then run the M1 to M4 exit checks there.
+
+### M6: guest applications as host applications
+
+- Each running guest application gets its own Dock, taskbar or Deskbar
+  entry, icon and window group, and owns its windows.
+- Likely one helper process per guest application on macOS and Haiku, fed
+  through the front-end interface; Windows may manage with per-window
+  application identities. To be confirmed when reached.
+- Launching a guest application from the host, and quitting it from its
+  host entry.
+
+### Later
+
+- Mac OS 8.6, then older guests.
+- Linux testing and Wayland.
+- Guest menus rebuilt as a native menu bar where the host has one.
+- File drag and drop from the host, using the existing host-directory volume.
+
+## 4. Testing
+
+- Unit tests for the core with fixtures captured from real guests: region
+  decoding, mask building, snapshot diffing, mapping rules. No ROM or system
+  software in the repository.
+- Build and test scripts run locally on macOS, and on Windows over SSH.
+- A scripted 9.0.4 scenario, run by hand on each host, with screenshots
+  compared against expected output.
+- Compatibility set, with the result recorded per application:
+  - **TaskMaker**: a game, likely to do its own offscreen drawing and fast
+    screen updates; the direct-drawing test.
+  - **Kid Pix**: full-window painting, sound and animated effects.
+  - **Graphing Calculator**: PowerPC-native with continuous redraw; the test
+    for a covered window that keeps updating.
+  - **Stickies**: many small windows with a non-standard window frame.
+- Soak test for leaks and for mask drift after display changes and sleep.
+
+## 5. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Real backing store proves impossible or works for few applications | Layer 1 always underneath; phase 1 prototype before committing |
+| Redirected drawing breaks applications | Automatic per-application fallback; a pref to turn layer 2 off |
+| Private Window Manager structures in 9.0.4 are not what the spike assumes | Extension uses public calls wherever they exist |
+| No working toolchain for a guest extension | Phase 0 item; fallback is code injected by the emulator, as SheepShaver already does for drivers |
+| SheepShaver or SDL3 does not work well on Haiku | Port and capability check at the start of M5; native Interface Kit front end as the fallback |
+| SDL lacks a needed window capability on one host | Phase 0 capability check; platform shim for the gap |
+| Wayland forbids client window placement | XWayland; native support investigated when Linux testing starts |
+| Interpreter speed at display-sized resolutions | Measure in phase 0; cap guest resolution or scale 2x on high-DPI displays |
+| Many shaped windows updating at 60 Hz is slow | Update only dirty windows; reshape only when a region changes |
+| Applications that draw directly to the screen | Changed-area fallback in the mask, show-desktop toggle |
+| Host and guest stacking disagree | Guest is the source of truth; host raises are forwarded |
+| Host-driven move or resize glitches | Keep guest-driven drag as the fallback per host |
+| Upstream divergence | New files, one compile-time switch, regular merges |
+
+## 6. Out of scope for now
+
+Basilisk II support, more than one guest display, and moving single guest
+windows between virtual desktops.
+
+## 7. Decisions
+
+Settled:
+
+- Base tree: kanjitalk755/macemu.
+- Guest: 9.0.4 now; 8.6 and older later.
+- Hosts: macOS and Windows first, Haiku x86-64 (your Haiku fork) second.
+- Windows machine reached over SSH. No CI; builds and tests run locally.
+- Compatibility set: TaskMaker, Kid Pix, Graphing Calculator, Stickies.
+- SDL3 only where SDL is used.
+- Per-window mode with guest decorations and mapped functions.
+- Every window has, or appears to have, its own backing store; a guest
+  extension is allowed.
+- Collapse box minimises to the Dock or taskbar.
+- One host application owns all windows at first; per-application ownership
+  later.
+
+Open questions: none blocking phase 0.
