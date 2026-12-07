@@ -80,8 +80,14 @@ void set_mouse_ignore(SDL_Window *window, int flag);
 
 #ifdef ENABLE_SEAMLESS
 #include "seamless.h"
+#include "seamless_host.h"
+void seamless_setup_overlay(SDL_Window *window);
 static bool seamless_mode = false;				// Flag: "screen seamless" selected
+static bool seamless_per_window = false;		// Flag: one host window per guest window
+static int seamless_px = -1, seamless_py = -1;	// Host pointer in guest coordinates
 static void seamless_tick(void);
+static void seamless_host_frame(bool have_dirty);
+static void seamless_feed_pointer(void);
 #endif
 
 // Supported video modes
@@ -897,6 +903,12 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 
 static int present_sdl_video()
 {
+#ifdef ENABLE_SEAMLESS
+	if (SDL_RectEmpty(&sdl_update_video_rect)) {
+		seamless_host_frame(false);		// Windows can still have moved
+		return 0;
+	}
+#endif
 	if (SDL_RectEmpty(&sdl_update_video_rect)) return 0;
 	
 	if (!sdl_renderer || !sdl_texture || !guest_surface) {
@@ -937,6 +949,9 @@ static int present_sdl_video()
 		}
 	}
 	UNLOCK_PALETTE; // passed potential deadlock, can unlock palette
+#ifdef ENABLE_SEAMLESS
+	seamless_host_frame(true);
+#endif
 	
 	// Update the host OS' texture
 	uint32_t *dstPixels, *srcPixels = (uint32_t *)((uint8_t *)host_surface->pixels +
@@ -1477,6 +1492,8 @@ bool VideoInit(bool classic)
 			// One borderless, transparent window covering the display; the
 			// guest screen is the size of the display.
 			seamless_mode = true;
+			seamless_per_window = strncmp(mode_str, "seamless/overlay", 16) != 0;
+			seamless::SetPerWindow(seamless_per_window);
 			display_type = DISPLAY_CHROMAKEY;
 			default_width = sdl_display_width();
 			default_height = sdl_display_height();
@@ -1682,6 +1699,10 @@ void VideoExit(void)
 	for (i = VideoMonitors.begin(); i != end; ++i)
 		dynamic_cast<SDL_monitor_desc *>(*i)->video_close();
 
+#ifdef ENABLE_SEAMLESS
+	seamless::HostExit();
+#endif
+
 	// Destroy SDL video window
 	delete_sdl_video_window();
 
@@ -1790,13 +1811,41 @@ static bool is_fullscreen(SDL_Window * window)
 }
 
 #if defined(SHEEPSHAVER) && defined(ENABLE_SEAMLESS)
+// Per-window mode: update the host windows from the current frame
+static void seamless_host_frame(bool have_dirty)
+{
+	if (!seamless_per_window || !host_surface || !drv)
+		return;
+	const SDL_Rect d = have_dirty ? sdl_update_video_rect : SDL_Rect{0, 0, 0, 0};
+	seamless::HostFrame((const uint8 *)host_surface->pixels, host_surface->pitch, host_surface->w, host_surface->h,
+		host_surface == guest_surface, d.x, d.y, d.w, d.h, seamless_px, seamless_py);
+}
+
+// Tell the guest where the host pointer is. Seamless mode does not use
+// window-relative motion events: there are many windows, and a window gets
+// no motion events while it lets the mouse through.
+static void seamless_feed_pointer(void)
+{
+	if (!sdl_window || !drv || mouse_grabbed)
+		return;
+	float gx, gy;
+	int wx, wy;
+	SDL_GetGlobalMouseState(&gx, &gy);
+	SDL_GetWindowPosition(sdl_window, &wx, &wy);
+	const float m = get_mag_rate();
+	drv->mouse_moved((int)((gx - wx) / m), (int)((gy - wy) / m));
+}
+
 // Once per VBL, on the emulation thread: refresh the window mask, queue a
 // redraw of what changed, and let clicks through where the guest shows nothing.
 static void seamless_tick(void)
 {
 	if (!sdl_window || !drv)
 		return;
-	make_window_transparent(sdl_window);
+	if (seamless_per_window)
+		seamless_setup_overlay(sdl_window);
+	else
+		make_window_transparent(sdl_window);
 
 	const VIDEO_MODE &mode = drv->mode;
 	const bool depth32 = VIDEO_MODE_DEPTH == VIDEO_DEPTH_32BIT;
@@ -1809,7 +1858,11 @@ static void seamless_tick(void)
 	SDL_GetGlobalMouseState(&gx, &gy);
 	SDL_GetWindowPosition(sdl_window, &wx, &wy);
 	const float m = get_mag_rate();
-	const bool opaque = seamless::GuestButtonDown() || seamless::OpaqueAt((int)((gx - wx) / m), (int)((gy - wy) / m));
+	seamless_px = (int)((gx - wx) / m);
+	seamless_py = (int)((gy - wy) / m);
+	// The overlay takes the mouse over what it shows, during a drag, and
+	// everywhere while a menu is open (a click elsewhere must close it).
+	const bool opaque = seamless::GuestButtonDown() || seamless::MenuOpen() || seamless::OpaqueAt(seamless_px, seamless_py);
 	seamless::TickInfo ti = { wx, wy, (int)((gx - wx) / m), (int)((gy - wy) / m), opaque };
 	seamless::SetTickInfo(ti);
 
@@ -1817,7 +1870,7 @@ static void seamless_tick(void)
 	// motion events while it ignores the mouse, and the first one after it
 	// stops ignoring can be lost.
 	static int last_gx = -1, last_gy = -1;
-	if (opaque && !mouse_grabbed && (ti.guest_x != last_gx || ti.guest_y != last_gy)) {
+	if ((opaque || seamless::HitAt(seamless_px, seamless_py)) && !mouse_grabbed && (ti.guest_x != last_gx || ti.guest_y != last_gy)) {
 		last_gx = ti.guest_x;
 		last_gy = ti.guest_y;
 		drv->mouse_moved(ti.guest_x, ti.guest_y);
@@ -2390,6 +2443,10 @@ static void handle_events(void)
 			// Mouse button
 			case SDL_EVENT_MOUSE_BUTTON_DOWN: {
 				unsigned int button = event.button.button;
+#ifdef ENABLE_SEAMLESS
+				if (seamless_mode)
+					seamless_feed_pointer();	// The click must land where the pointer is now
+#endif
 				if (button == SDL_BUTTON_LEFT)
 					ADBMouseDown(0);
 				else if (button == SDL_BUTTON_RIGHT)
@@ -2400,6 +2457,10 @@ static void handle_events(void)
 			}
 			case SDL_EVENT_MOUSE_BUTTON_UP: {
 				unsigned int button = event.button.button;
+#ifdef ENABLE_SEAMLESS
+				if (seamless_mode)
+					seamless_feed_pointer();
+#endif
 				if (button == SDL_BUTTON_LEFT)
 					ADBMouseUp(0);
 				else if (button == SDL_BUTTON_RIGHT)
@@ -2414,6 +2475,10 @@ static void handle_events(void)
 				if (mouse_grabbed) {
 					drv->mouse_moved(event.motion.xrel, event.motion.yrel);
 				} else {
+#ifdef ENABLE_SEAMLESS
+					if (seamless_mode)
+						break;					// The VBL tick tracks the pointer
+#endif
 					SDL_ConvertEventToRenderCoordinates(sdl_renderer, &event);
 #ifdef VIDEO_CHROMAKEY
 					if (display_type == DISPLAY_CHROMAKEY) {
@@ -2501,6 +2566,13 @@ static void handle_events(void)
 				force_complete_window_refresh();
 				break;
 					
+#ifdef ENABLE_SEAMLESS
+			case SDL_EVENT_WINDOW_FOCUS_GAINED:
+				if (seamless_per_window)
+					seamless::HostFocusGained(event.window.windowID);
+				break;
+#endif
+
 			case SDL_EVENT_WINDOW_RESTORED:
 				// Force a complete window refresh when activating, to avoid redraw artifacts otherwise.
 				force_complete_window_refresh();

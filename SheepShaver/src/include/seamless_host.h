@@ -1,0 +1,39 @@
+/*
+ *  seamless_host.h - Seamless window mode: one host window per guest window
+ *
+ *  SheepShaver seamless fork
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ */
+
+#ifndef SEAMLESS_HOST_H
+#define SEAMLESS_HOST_H
+
+namespace seamless {
+
+// All of these run on the thread that owns the SDL renderers.
+
+// Bring the host windows in line with the guest windows of the last
+// Update() and copy changed pixels into them.
+//   pixels, pitch   the whole guest frame, 32 bits per pixel
+//   swap            true if a pixel's bytes are A,R,G,B in memory order
+//   dx, dy, dw, dh  the part of the frame that changed (dw == 0: nothing)
+//   px, py          host pointer in guest coordinates
+void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
+               int dx, int dy, int dw, int dh, int px, int py);
+
+// Destroy all host windows.
+void HostExit(void);
+
+// A host window got the keyboard focus (any thread). 'id' is its SDL window ID.
+void HostFocusGained(uint32 id);
+
+// Number of host windows, for tests.
+int HostWindowCount(void);
+
+}
+
+#endif

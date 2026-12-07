@@ -111,6 +111,30 @@ void make_window_transparent(SDL_Window *window)
     }
 }
 
+#ifdef ENABLE_SEAMLESS
+// A host window standing in for one guest window: the guest draws its own
+// shadow, so the host adds none.
+void seamless_setup_window(SDL_Window *window)
+{
+	NSWindow *w = get_nswindow(window);
+	if (w.hasShadow)
+		w.hasShadow = NO;
+}
+
+// The overlay carrying the guest menu bar and open menus: above the host
+// menu bar while the emulator is the active application, hidden otherwise.
+void seamless_setup_overlay(SDL_Window *window)
+{
+	NSWindow *w = get_nswindow(window);
+	if (w.level != NSMainMenuWindowLevel + 1)
+		w.level = NSMainMenuWindowLevel + 1;
+	if (!w.hidesOnDeactivate)
+		w.hidesOnDeactivate = YES;
+	if (w.hasShadow)
+		w.hasShadow = NO;
+}
+#endif
+
 void set_mouse_ignore(SDL_Window *window, int flag) {
 	if (!window) {
 		return;

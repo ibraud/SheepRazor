@@ -427,6 +427,28 @@ source file but have not been built with it.
 Exit: on macOS and Windows, guest windows are listed individually by the
 host's window switcher, interleave with host windows, and never show holes.
 
+State on macOS: first cut working as `screen seamless` (the single overlay
+of M1 remains as `screen seamless/overlay`). Code:
+`SheepShaver/src/seamless/seamless_host.cpp`. Checked with real host mouse
+events on Finder and Stickies: each guest window is its own host window
+between other applications' windows; a click on a back window activates
+the emulator, the guest raises the window and the host order follows; a
+title bar drag shows the guest's outline and the host window moves on
+release; covered parts of a window keep their last pixels. The overlay now
+carries only the guest menu bar, open menus and drag outlines, and is
+hidden while another application is active.
+
+Not done yet:
+- Host to guest stacking is by click only. A window raised some other way
+  (window switcher, Mission Control) is put back after half a second,
+  because the guest was not told.
+- Shapes are not passed to the host for hit testing; clicks are routed by
+  switching pass-through on the window under the pointer.
+- Titles are plain ASCII; other characters become `?`.
+- A window resized by the guest loses its retained pixels.
+- A guest window under the host menu bar or Dock is covered by it.
+- Only checked with 32-bit guest colour.
+
 ### M3: real backing store
 
 Research, time-boxed. M4 does not depend on it and can run ahead of it or

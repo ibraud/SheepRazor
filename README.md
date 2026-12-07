@@ -38,10 +38,16 @@ Other hosts: see [README.upstream.md](README.upstream.md) for now.
 ## Seamless mode
 
 Set `screen seamless` in the prefs file (macOS for now, Mac OS 9.0.4 guest).
-The guest screen takes the size of the main display and only guest windows,
-the guest menu bar and open menus are drawn; clicks elsewhere go to the
-host. Quit with the guest's Special > Shut Down. This is the overlay stage
-of [PLAN.md](PLAN.md): all guest windows still share one host window.
+The guest screen takes the size of the main display and its desktop is not
+drawn. Every guest window becomes a borderless host window of its own, with
+the guest's own title bar and controls, and sits among the windows of other
+applications. The guest menu bar replaces the host's while the emulator is
+the active application. Clicks elsewhere go to the host. Quit with the
+guest's Special > Shut Down.
+
+`screen seamless/overlay` is the simpler earlier stage: one transparent
+host window carries all guest windows. See [PLAN.md](PLAN.md) for what
+works and what does not yet.
 
 Tests: `tests/seamless/run.sh`. `tools/guestwin/guestwin.py` prints the
 guest's window tree from a running emulator.

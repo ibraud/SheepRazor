@@ -55,6 +55,24 @@ Rect Update(int width, int height, const uint8 *fb, int pitch);
 // Mask of the last Update(): one byte per pixel, 0 = transparent.
 const uint8 *Mask(void);
 
+// Per-window mode: windows are left out of the mask, because each one gets
+// a host window of its own. Call before the first Update().
+void SetPerWindow(bool on);
+
+// State of the last Update(), for the per-window host side:
+// the visible windows front to back, a map giving for every pixel the
+// 1-based index into that list of the window showing there (0 = none), and
+// a counter that changes whenever either of them does.
+const std::vector<Window> &Windows(void);
+const uint16 *OwnerMap(void);
+uint32 Generation(void);
+
+// Is a guest menu open?
+bool MenuOpen(void);
+
+// Does the guest show anything at this pixel (window, menu bar, menu)?
+bool HitAt(int x, int y);
+
 // Is the given guest pixel opaque? Safe to call from any thread.
 bool OpaqueAt(int x, int y);
 

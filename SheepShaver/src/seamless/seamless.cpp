@@ -301,6 +301,9 @@ static void read_menus(std::vector<MenuRect> &out)
  */
 
 static std::vector<uint8> base_mask;		// Windows, menu bar and menus
+static std::vector<uint16> owner_map;		// Which window shows at each pixel
+static bool per_window = false;
+static uint32 generation = 0;
 static std::vector<uint8> final_mask;		// base_mask plus drawing seen during a drag
 static std::vector<uint8> prev_mask;
 static std::vector<uint32> drag_ref;		// Frame at the moment the button went down
@@ -336,11 +339,24 @@ static void fill_rect(int top, int left, int bottom, int right)
 			memset(&base_mask[(size_t)y * mask_w + left], 0xff, right - left);
 }
 
+static void own_span(void *ctx, int y, int x0, int x1)
+{
+	const uint16 id = (uint16)(size_t)ctx;
+	uint16 *p = &owner_map[(size_t)y * mask_w + x0];
+	for (int n = x1 - x0; n > 0; n--)
+		*p++ = id;
+}
+
 static void build_base(void)
 {
+	generation++;
 	memset(&base_mask[0], 0, base_mask.size());
-	for (size_t i = 0; i < windows.size(); i++)
-		RasteriseRegion(&windows[i].region[0], windows[i].region.size(), mask_w, mask_h, fill_span, NULL);
+	memset(&owner_map[0], 0, owner_map.size() * sizeof(uint16));
+	for (size_t i = windows.size(); i-- > 0; )		// Back to front, so the front window wins
+		RasteriseRegion(&windows[i].region[0], windows[i].region.size(), mask_w, mask_h, own_span, (void *)(i + 1));
+	if (!per_window)
+		for (size_t i = 0; i < windows.size(); i++)
+			RasteriseRegion(&windows[i].region[0], windows[i].region.size(), mask_w, mask_h, fill_span, NULL);
 	fill_rect(0, 0, mbar_height, mask_w);
 	for (size_t i = 0; i < menus.size(); i++)	// One pixel of frame, two of shadow
 		fill_rect(menus[i].top - 1, menus[i].left - 1, menus[i].bottom + 2, menus[i].right + 2);
@@ -356,6 +372,7 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 	if (width != mask_w || height != mask_h) {
 		mask_w = width; mask_h = height;
 		base_mask.assign((size_t)width * height, 0);
+		owner_map.assign((size_t)width * height, 0);
 		final_mask.assign((size_t)width * height, 0);
 		prev_mask.assign((size_t)width * height, 0);
 		drag_ref.clear();
@@ -413,8 +430,9 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 			if (memcmp(row, ref, (size_t)width * 4) == 0)
 				continue;
 			uint8 *m = &final_mask[(size_t)y * width];
+			const uint16 *own = &owner_map[(size_t)y * width];
 			for (int x = 0; x < width; x++)
-				if (!m[x] && memcmp(row + x * 4, &ref[x], 4) != 0)
+				if (!m[x] && !(per_window && own[x]) && memcmp(row + x * 4, &ref[x], 4) != 0)
 					m[x] = 0xff;
 		}
 	}
@@ -438,6 +456,19 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 		prev_mask = final_mask;
 	}
 	return dirty;
+}
+
+void SetPerWindow(bool on) { per_window = on; }
+const std::vector<Window> &Windows(void) { return windows; }
+const uint16 *OwnerMap(void) { return owner_map.empty() ? NULL : &owner_map[0]; }
+uint32 Generation(void) { return generation; }
+bool MenuOpen(void) { return !menus.empty(); }
+
+bool HitAt(int x, int y)
+{
+	if (x < 0 || y < 0 || x >= mask_w || y >= mask_h || owner_map.empty())
+		return false;
+	return owner_map[(size_t)y * mask_w + x] != 0 || OpaqueAt(x, y);
 }
 
 static TickInfo tick_info = {0, 0, 0, 0, false};
