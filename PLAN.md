@@ -32,7 +32,7 @@ the three source trees on that date.
 | Mac OS 9.0.4 installed and booting from a disk image on macOS | done |
 | Scripted control channel (`testctl`) for unattended tests | done |
 | Windows build with MinGW and SDL3 | not started; the Windows machine has no toolchain yet |
-| SDL3 window capability check | not started |
+| SDL3 window capability check (`tools/sdlcap`) | macOS done: borderless, transparent, shaped, placed, raised without activating, minimised and restored all work with SDL 3.4.22. Restacking below a sibling is not in SDL3 and needs a shim. Click pass-through outside the shape not yet checked. Windows not run. |
 | Guest extension toolchain | not started |
 | Performance baseline | not started |
 
