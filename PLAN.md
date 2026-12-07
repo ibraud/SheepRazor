@@ -22,8 +22,23 @@ Requirements (from the project owner):
   first. Later, each guest application should appear as its own host
   application owning its windows.
 
-Status: plan only. Nothing has been imported or built yet. Findings below come
-from reading shallow clones of the three source trees on 2026-12-07.
+Status (2026-12-07): phase 0 under way. Section 1 findings come from reading
+the three source trees on that date.
+
+| Phase 0 item | State |
+|---|---|
+| Upstream merged with history, GPL-2.0 licence | done |
+| macOS arm64 build against SDL3 | done |
+| Mac OS 9.0.4 installed and booting from a disk image on macOS | done |
+| Scripted control channel (`testctl`) for unattended tests | done |
+| Windows build with MinGW and SDL3 | not started; the Windows machine has no toolchain yet |
+| SDL3 window capability check | not started |
+| Guest extension toolchain | not started |
+| Performance baseline | not started |
+
+Known issue: the guest froze once at the first-run Setup Assistant, right
+after scripted key events were sent. Not reproduced since; key injection
+needs a closer look before tests rely on it.
 
 ## 1. Findings that shape the plan
 
