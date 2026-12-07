@@ -62,6 +62,7 @@ static uint32 last_generation = 0;
 static SDL_AtomicInt focus_id;			// SDL window ID that gained focus, 0 = none
 static int restack_hold = 0;			// Ticks to wait before correcting the stacking
 static int tick_count = 0;
+static int origin_x = 0, origin_y = 0;	// Host position of the guest screen
 
 static HostWin *find(uint32 addr)
 {
@@ -123,7 +124,7 @@ static HostWin *create(const Window &gw)
 		return NULL;
 	}
 	seamless_setup_window(h->win);
-	SDL_SetWindowPosition(h->win, h->x, h->y);
+	SDL_SetWindowPosition(h->win, origin_x + h->x, origin_y + h->y);
 	return h;
 }
 
@@ -257,8 +258,10 @@ int HostWindowCount(void)
 }
 
 void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
-               int dx, int dy, int dw, int dh, int px, int py)
+               int dx, int dy, int dw, int dh, int px, int py, int ox, int oy)
 {
+	origin_x = ox;
+	origin_y = oy;
 	const std::vector<Window> &ws = Windows();
 	const bool changed = Generation() != last_generation;
 	last_generation = Generation();
@@ -302,7 +305,7 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 				}
 				if (gw.left != h->x || gw.top != h->y) {
 					h->x = gw.left; h->y = gw.top;
-					SDL_SetWindowPosition(h->win, h->x, h->y);
+					SDL_SetWindowPosition(h->win, origin_x + h->x, origin_y + h->y);
 				}
 				if (gw.title != h->title) {
 					h->title = gw.title;

@@ -112,6 +112,15 @@ void make_window_transparent(SDL_Window *window)
 }
 
 #ifdef ENABLE_SEAMLESS
+// Height of the host menu bar on the main display
+int seamless_host_menubar_height(void)
+{
+	NSScreen *s = [[NSScreen screens] firstObject];
+	if (!s)
+		return 0;
+	return (int)(NSMaxY(s.frame) - NSMaxY(s.visibleFrame) + 0.5);
+}
+
 // A host window standing in for one guest window: the guest draws its own
 // shadow, so the host adds none.
 void seamless_setup_window(SDL_Window *window)

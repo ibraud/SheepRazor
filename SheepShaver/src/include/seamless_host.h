@@ -22,8 +22,9 @@ namespace seamless {
 //   swap            true if a pixel's bytes are A,R,G,B in memory order
 //   dx, dy, dw, dh  the part of the frame that changed (dw == 0: nothing)
 //   px, py          host pointer in guest coordinates
+//   ox, oy          host position of the guest screen's top left corner
 void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
-               int dx, int dy, int dw, int dh, int px, int py);
+               int dx, int dy, int dw, int dh, int px, int py, int ox, int oy);
 
 // Destroy all host windows.
 void HostExit(void);

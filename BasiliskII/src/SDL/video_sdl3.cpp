@@ -82,6 +82,9 @@ void set_mouse_ignore(SDL_Window *window, int flag);
 #include "seamless.h"
 #include "seamless_host.h"
 void seamless_setup_overlay(SDL_Window *window);
+int seamless_host_menubar_height(void);
+static int seamless_top = 0;					// Host y of the guest screen's first row
+const int SEAMLESS_GUEST_MBAR = 20;				// Menu bar height of the guest
 static bool seamless_mode = false;				// Flag: "screen seamless" selected
 static bool seamless_per_window = false;		// Flag: one host window per guest window
 static int seamless_px = -1, seamless_py = -1;	// Host pointer in guest coordinates
@@ -1497,6 +1500,16 @@ bool VideoInit(bool classic)
 			display_type = DISPLAY_CHROMAKEY;
 			default_width = sdl_display_width();
 			default_height = sdl_display_height();
+#ifdef SDL_PLATFORM_MACOS
+			// The host keeps ordinary windows below its menu bar, which is
+			// taller than the guest's. Start the guest screen far enough
+			// down that both menu bars end on the same row; guest windows
+			// then never need to go where the host will not put them.
+			seamless_top = seamless_host_menubar_height() - SEAMLESS_GUEST_MBAR;
+			if (seamless_top < 0)
+				seamless_top = 0;
+			default_height -= seamless_top;
+#endif
 		}
 #endif
 	}
@@ -1818,7 +1831,7 @@ static void seamless_host_frame(bool have_dirty)
 		return;
 	const SDL_Rect d = have_dirty ? sdl_update_video_rect : SDL_Rect{0, 0, 0, 0};
 	seamless::HostFrame((const uint8 *)host_surface->pixels, host_surface->pitch, host_surface->w, host_surface->h,
-		host_surface == guest_surface, d.x, d.y, d.w, d.h, seamless_px, seamless_py);
+		host_surface == guest_surface, d.x, d.y, d.w, d.h, seamless_px, seamless_py, 0, seamless_top);
 }
 
 // Tell the guest where the host pointer is. Seamless mode does not use
@@ -1846,6 +1859,12 @@ static void seamless_tick(void)
 		seamless_setup_overlay(sdl_window);
 	else
 		make_window_transparent(sdl_window);
+	{
+		int ox, oy;
+		SDL_GetWindowPosition(sdl_window, &ox, &oy);
+		if (ox != 0 || oy != seamless_top)
+			SDL_SetWindowPosition(sdl_window, 0, seamless_top);
+	}
 
 	const VIDEO_MODE &mode = drv->mode;
 	const bool depth32 = VIDEO_MODE_DEPTH == VIDEO_DEPTH_32BIT;
@@ -1870,11 +1889,12 @@ static void seamless_tick(void)
 	// motion events while it ignores the mouse, and the first one after it
 	// stops ignoring can be lost.
 	static int last_gx = -1, last_gy = -1;
-	if ((opaque || seamless::HitAt(seamless_px, seamless_py)) && !mouse_grabbed && (ti.guest_x != last_gx || ti.guest_y != last_gy)) {
-		last_gx = ti.guest_x;
-		last_gy = ti.guest_y;
+	const bool moved = ti.guest_x != last_gx || ti.guest_y != last_gy;
+	last_gx = ti.guest_x;
+	last_gy = ti.guest_y;
+	if (moved && !mouse_grabbed && (opaque || seamless::HitAt(seamless_px, seamless_py)))
 		drv->mouse_moved(ti.guest_x, ti.guest_y);
-	}
+
 	// Applied on every change, and again a few times a second: the setting
 	// was seen not to stick when first made while the window was coming up.
 	static int last_opaque = -1, reassert = 0;
@@ -2167,6 +2187,12 @@ void SDL_monitor_desc::switch_to_current_mode(void)
 #ifdef SHEEPSHAVER
 bool video_can_change_cursor(void)
 {
+#ifdef ENABLE_SEAMLESS
+	// Seamless mode always shows the guest cursor as the host cursor; a
+	// cursor drawn into the frame would be left behind in guest windows.
+	if (seamless_mode)
+		return true;
+#endif
 	return PrefsFindBool("hardcursor");
 }
 #endif

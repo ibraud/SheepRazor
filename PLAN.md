@@ -439,15 +439,30 @@ carries only the guest menu bar, open menus and drag outlines, and is
 hidden while another application is active.
 
 Not done yet:
-- Host to guest stacking is by click only. A window raised some other way
-  (window switcher, Mission Control) is put back after half a second,
-  because the guest was not told.
+- Host to guest stacking is by click only. A window the host raises but
+  the guest does not (seen with a click behind a modal dialog; the window
+  switcher and Mission Control should behave the same but were not tried)
+  is put back after half a second.
 - Shapes are not passed to the host for hit testing; clicks are routed by
   switching pass-through on the window under the pointer.
 - Titles are plain ASCII; other characters become `?`.
 - A window resized by the guest loses its retained pixels.
 - A guest window under the host menu bar or Dock is covered by it.
 - Only checked with 32-bit guest colour.
+
+Checks that pass on macOS (`tests/seamless/host_scenario.py`, which
+compares host windows with guest windows after each step): open, switch
+application by clicking a back window, move, resize, zoom, collapse,
+expand, hide others, show all, close. Also checked by hand with real host
+events: typing into a guest window, Cmd-W reaching the guest, a modal
+dialog as its own window, and the stacking correction when the guest
+refuses a raise. The guest cursor is shown as the host cursor.
+
+The guest screen starts below the top of the display by the difference
+between the host and guest menu bar heights (10 rows on the development
+Mac), so that both menu bars end on the same row. macOS will not place an
+ordinary window under its menu bar, and without this a guest window near
+the top was drawn off its guest position.
 
 ### M3: real backing store
 
