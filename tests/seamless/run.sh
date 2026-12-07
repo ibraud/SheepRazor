@@ -4,6 +4,8 @@ set -e
 cd "$(dirname "$0")"
 out="${TMPDIR:-/tmp}/seamless_test_region"
 c++ -std=c++11 -O1 -Wall -I../../SheepShaver/src/include -o "$out" test_region.cpp
+echo "== stacking rule and text conversion"
+"$out" --pure
 for f in ../../tools/guestwin/fixtures/*.json; do
 	echo "== $f"
 	python3 - "$f" <<'PY' | "$out"

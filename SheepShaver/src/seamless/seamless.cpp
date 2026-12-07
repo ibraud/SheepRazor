@@ -85,6 +85,27 @@ std::string MacRomanToUTF8(const std::string &mac)
 	return s;
 }
 
+std::vector<uint32> PlanRaises(const std::vector<uint32> &have, const std::vector<uint32> &want)
+{
+	// Find the longest tail of 'want' that 'have' already holds in this
+	// relative order; everything in front of it has to be raised.
+	size_t k = want.size();
+	size_t limit = have.size();			// The next match must come before this position
+	while (k > 0) {
+		size_t pos = have.size();
+		for (size_t i = 0; i < limit; i++)
+			if (have[i] == want[k - 1]) { pos = i; break; }
+		if (pos == have.size())
+			break;						// New window, or out of order
+		limit = pos;
+		k--;
+	}
+	std::vector<uint32> raise;
+	for (size_t i = k; i-- > 0; )		// Backmost first, so the front one ends on top
+		raise.push_back(want[i]);
+	return raise;
+}
+
 static inline int16 be16(const uint8 *p) { return (int16)((p[0] << 8) | p[1]); }
 
 static void emit_rows(const std::vector<int16> &xs, int y0, int y1, int width, int height, SpanFunc span, void *ctx)

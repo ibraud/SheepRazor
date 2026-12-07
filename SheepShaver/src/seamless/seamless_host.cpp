@@ -234,21 +234,9 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 // applications' windows sitting between ours stay where they are.
 static void restack(const std::vector<uint32> &want)
 {
-	// Find the longest tail of 'want' that is already in this relative order
-	size_t k = want.size();
-	size_t limit = host_order.size();		// Position in host_order the next match must come before
-	while (k > 0) {
-		size_t pos = host_order.size();
-		for (size_t i = 0; i < limit; i++)
-			if (host_order[i] == want[k - 1]) { pos = i; break; }
-		if (pos == host_order.size())
-			break;							// New window, or out of order
-		limit = pos;
-		k--;
-	}
-	// Raise the rest, backmost first
-	for (size_t i = k; i-- > 0; ) {
-		HostWin *h = find(want[i]);
+	const std::vector<uint32> raise = PlanRaises(host_order, want);
+	for (size_t i = 0; i < raise.size(); i++) {
+		HostWin *h = find(raise[i]);
 		if (h)
 			SDL_RaiseWindow(h->win);
 	}

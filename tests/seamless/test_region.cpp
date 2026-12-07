@@ -32,8 +32,90 @@ static std::vector<uint8> unhex(const std::string &s)
 	return v;
 }
 
-int main(void)
+// Apply a raise plan to a host stack that also holds other applications'
+// windows (ids >= 100), and return the result front to back.
+static std::vector<uint32> apply(std::vector<uint32> stack, const std::vector<uint32> &raise)
 {
+	for (size_t i = 0; i < raise.size(); i++) {
+		for (size_t j = 0; j < stack.size(); j++)
+			if (stack[j] == raise[i]) { stack.erase(stack.begin() + j); break; }
+		stack.insert(stack.begin(), raise[i]);
+	}
+	return stack;
+}
+
+static std::vector<uint32> ours(const std::vector<uint32> &stack)
+{
+	std::vector<uint32> v;
+	for (size_t i = 0; i < stack.size(); i++)
+		if (stack[i] < 100) v.push_back(stack[i]);
+	return v;
+}
+
+static std::vector<uint32> vec(const char *s)		// "1 2 100 3"
+{
+	std::vector<uint32> v;
+	char *end;
+	for (const char *p = s; *p; p = end) {
+		unsigned long n = strtoul(p, &end, 10);
+		if (end == p) break;
+		v.push_back((uint32)n);
+	}
+	return v;
+}
+
+static int test_raises(void)
+{
+	struct Case { const char *host, *want; int max_raises; };
+	const Case cases[] = {
+		{ "1 2 3", "1 2 3", 0 },				// Nothing to do
+		{ "1 100 2 3", "2 1 3", 1 },			// Back window selected
+		{ "1 2 100 3 4", "3 4 1 2", 2 },		// Application brought forward
+		{ "1 2 3", "3 2 1", 2 },				// Reversed
+		{ "1 100 2", "1 2 5", 3 },				// New window at the back
+		{ "1 2", "5 1 2", 1 },					// New window in front
+		{ "1 2 3", "1 3", 0 },					// Window closed
+		{ "", "1 2", 2 },
+	};
+	int fails = 0;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		std::vector<uint32> host = vec(cases[i].host), want = vec(cases[i].want);
+		std::vector<uint32> have = ours(host);
+		std::vector<uint32> raise = seamless::PlanRaises(have, want);
+		// New windows start somewhere in the stack; put them at the back
+		for (size_t j = 0; j < want.size(); j++) {
+			bool found = false;
+			for (size_t m = 0; m < host.size(); m++) found |= host[m] == want[j];
+			if (!found) host.push_back(want[j]);
+		}
+		// Closed windows leave the stack
+		std::vector<uint32> kept;
+		for (size_t m = 0; m < host.size(); m++) {
+			bool wanted = host[m] >= 100;
+			for (size_t j = 0; j < want.size(); j++) wanted |= host[m] == want[j];
+			if (wanted) kept.push_back(host[m]);
+		}
+		std::vector<uint32> result = ours(apply(kept, raise));
+		if (result != want || (int)raise.size() > cases[i].max_raises) {
+			printf("FAIL: raises case %zu (host '%s', want '%s'): %zu raises\n", i, cases[i].host, cases[i].want, raise.size());
+			fails++;
+		}
+	}
+	// Text conversion
+	if (seamless::MacRomanToUTF8("Caf\x8e \xa5 \xaa") != "Caf\xc3\xa9 \xe2\x80\xa2 \xe2\x84\xa2") {
+		printf("FAIL: MacRoman conversion\n");
+		fails++;
+	}
+	return fails;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc > 1 && !strcmp(argv[1], "--pure")) {
+		int f = test_raises();
+		printf(f ? "FAILED\n" : "ok\n");
+		return f ? 1 : 0;
+	}
 	std::vector<uint8> whole((size_t)W * H, 0), parts((size_t)W * H, 0);
 	std::string line;
 	int n = 0, fails = 0;

@@ -41,6 +41,13 @@ struct Rect { int x, y, w, h; };
 typedef void (*SpanFunc)(void *ctx, int y, int x0, int x1);
 bool RasteriseRegion(const uint8 *rgn, size_t size, int width, int height, SpanFunc span, void *ctx);
 
+// Given the windows as the host has them stacked ('have') and as the guest
+// wants them ('want'), both front to back, return the windows to raise, in
+// the order to raise them, so that the host matches the guest. As few as
+// possible are raised: windows of other applications that sit between the
+// ones left alone stay where they are.
+std::vector<uint32> PlanRaises(const std::vector<uint32> &have, const std::vector<uint32> &want);
+
 // --- Guest-facing API (emulation thread only) ---
 
 // Read the guest window tree. Fills 'out' front to back with visible
