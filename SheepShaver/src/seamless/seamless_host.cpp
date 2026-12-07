@@ -287,7 +287,7 @@ static bool title_point(const std::vector<Window> &ws, uint32 addr, int width, i
 // A click sent to the guest to make it raise a window the host raised
 static int raise_phase = 0;				// 0 idle, 1 pointer moved, 2 button down
 static int raise_timer = 0;
-static uint32 raise_tried = 0;			// Window the click was last tried for
+static uint32 pending_raise = 0;		// Window the host raised and the guest has not yet
 
 void HostFocusGained(uint32 id)
 {
@@ -321,7 +321,7 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 					host_order.erase(it);
 					host_order.insert(host_order.begin(), hosts[i]->addr);
 					restack_hold = 45;
-					raise_tried = 0;
+					pending_raise = hosts[i]->addr;
 				}
 			}
 	}
@@ -386,8 +386,11 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 			want.push_back(ws[i].addr);
 	const uint32 host_front = host_order.empty() ? 0 : host_order[0];
 	const uint32 guest_front = front_normal(ws);
-	if (restack_hold > 0 && host_front == guest_front)
-		restack_hold = 0;							// The guest followed
+	(void)host_front;
+	if (pending_raise && (pending_raise == guest_front || !find(pending_raise))) {
+		pending_raise = 0;							// The guest followed, or the window is gone
+		restack_hold = 0;
+	}
 	if (raise_phase == 1) {
 		if (--raise_timer <= 0) {
 			ADBMouseDown(0);
@@ -402,23 +405,26 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		}
 	} else if (restack_hold > 0) {
 		restack_hold--;
-	} else if (want != host_order) {
-		// The host has a window in front that the guest does not: it was
+	} else if (pending_raise) {
+		// The host raised a window and the guest has not followed: it was
 		// raised without a click the guest acted on (window switcher,
 		// Mission Control). Ask the guest once, with a click on the
-		// window's title bar, before putting the host window back.
+		// window's title bar. Only a window the host is known to have
+		// raised is ever clicked this way.
 		int cx, cy;
-		HostWin *hf = find(host_front);
-		if (hf && host_front != guest_front && host_front != raise_tried && hf->id > 0
-		    && !ws[hf->id - 1].floating && !GuestButtonDown() && !MenuOpen()
-		    && title_point(ws, host_front, width, height, &cx, &cy)) {
-			raise_tried = host_front;
+		HostWin *hf = find(pending_raise);
+		const bool can = hf && hf->id > 0 && !ws[hf->id - 1].floating && !GuestButtonDown() && !MenuOpen()
+			&& title_point(ws, pending_raise, width, height, &cx, &cy);
+		pending_raise = 0;							// One attempt
+		if (can) {
 			ADBMouseMoved(cx, cy);
 			raise_phase = 1;
 			raise_timer = 4;
-		} else {
+		} else if (want != host_order) {
 			restack(want);
 		}
+	} else if (want != host_order) {
+		restack(want);
 	}
 
 	// Clicks go to a window only where the guest shows that window

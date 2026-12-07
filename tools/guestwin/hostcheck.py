@@ -26,14 +26,14 @@ for w in l {
     let o = w["kCGWindowOwnerName"] as? String ?? ""
     let b = w["kCGWindowBounds"] as! [String: Any]
     if o == "SheepShaver" {
-        print(w["kCGWindowLayer"]!, b["X"]!, b["Y"]!, b["Width"]!, b["Height"]!)
+        print(w["kCGWindowLayer"]!, b["X"]!, b["Y"]!, b["Width"]!, b["Height"]!, w["kCGWindowNumber"]!)
     }
 }
 '''
 
 
 def host_windows():
-    exe = os.path.join(tempfile.gettempdir(), "seamless_hostwin")
+    exe = os.path.join(tempfile.gettempdir(), "seamless_hostwin2")
     if not os.path.exists(exe):
         src = exe + ".swift"
         open(src, "w").write(SWIFT)
@@ -41,9 +41,63 @@ def host_windows():
     out = subprocess.check_output([exe], text=True)
     wins = []
     for line in out.splitlines():
-        layer, x, y, w, h = [int(float(v)) for v in line.split()]
+        layer, x, y, w, h, num = [int(float(v)) for v in line.split()]
         wins.append((layer, x, y, w, h))
+        WINDOW_NUMBERS[(x, y, w, h)] = num
     return wins          # front to back
+
+
+WINDOW_NUMBERS = {}
+
+
+def pixel_check(g, rect, origin, tolerance=16):
+    """Compare one host window's pixels with the guest frame.
+
+    rect is the window in host coordinates (x, y, w, h); it must be one the
+    guest shows unobscured. Returns the fraction of the window's opaque
+    pixels that agree with the guest frame. The capture goes through the
+    display's colour profile, so values are not compared directly: each
+    guest colour is taken to map to the host colour it has most often, and
+    a pixel agrees if its host colour is within the tolerance of that.
+    Needs Pillow and the Screen Recording permission.
+    """
+    from PIL import Image
+    num = WINDOW_NUMBERS.get(rect)
+    if num is None:
+        return 0.0
+    tmp = tempfile.gettempdir()
+    host_png, guest_bmp = os.path.join(tmp, "seamless_host.png"), os.path.join(tmp, "seamless_guest.bmp")
+    subprocess.check_call(["screencapture", "-x", "-o", "-l", str(num), host_png])
+    if not g.cmd(f"shot {guest_bmp}").startswith("ok"):
+        return 0.0
+    x, y, w, h = rect
+    host = Image.open(host_png).convert("RGBA")
+    if host.size != (w, h):
+        host = host.resize((w, h), Image.NEAREST)        # Retina capture
+    frame = Image.open(guest_bmp).convert("RGB")
+    gx, gy = x - origin[0], y - origin[1]
+    pairs = []
+    hp, fp = host.load(), frame.load()
+    for py in range(h):
+        fy = gy + py
+        if fy < 0 or fy >= frame.size[1]:
+            continue
+        for px in range(w):
+            fx = gx + px
+            if fx < 0 or fx >= frame.size[0]:
+                continue
+            r, gr, b, a = hp[px, py]
+            if a < 128:
+                continue
+            pairs.append((fp[fx, fy], (r, gr, b)))
+    counts = {}
+    for gc, hc in pairs:
+        counts.setdefault(gc, {})
+        counts[gc][hc] = counts[gc].get(hc, 0) + 1
+    usual = {gc: max(d, key=d.get) for gc, d in counts.items()}
+    total = len(pairs)
+    same = sum(1 for gc, hc in pairs if all(abs(hc[i] - usual[gc][i]) <= tolerance for i in range(3)))
+    return same / total if total else 0.0
 
 
 def guest_windows(g):

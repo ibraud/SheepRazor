@@ -58,7 +58,13 @@ def check(label, settle=1.5):
     want = [(x + ox, y + oy, w, h) for (x, y, w, h) in hostcheck.guest_windows(g)]
     have = [(x, y, w, h) for (layer, x, y, w, h) in hostcheck.host_windows() if layer == 0]
     ok = want == have
-    print(f"{'ok  ' if ok else 'FAIL'} {label}: {len(want)} windows")
+    # Pixels of the front application window (the first one is the Control Strip)
+    note = ""
+    if ok and len(want) > 1:
+        frac = hostcheck.pixel_check(g, want[1], (ox, oy))
+        note = f", front window pixels {frac * 100:.1f}% equal"
+        ok = frac >= 0.98
+    print(f"{'ok  ' if ok else 'FAIL'} {label}: {len(want)} windows{note}")
     if not ok:
         fails += 1
         print("  guest:", want)

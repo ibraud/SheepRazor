@@ -447,7 +447,9 @@ Also in place:
   put back after about a second.
 - Hotkey-F2 (Ctrl-F2 by default) shows the whole guest screen, desktop and
   icons included, in the overlay, and hides it again. Tried through
-  testctl (`desktop on|off`), not yet with the real key.
+  testctl (`desktop on|off`) and with a real Ctrl-F2 on the development
+  Mac. macOS has a system shortcut on Ctrl-F2 (move focus to the menu
+  bar); where that is switched on, the key will need changing.
 - Window titles are converted from MacRoman to UTF-8.
 - A window resized by the guest keeps its retained pixels, aligned at the
   top left corner.
@@ -464,7 +466,8 @@ Strip; windows, menu bar and pop-ups show correctly and the host windows
 still match. Resolution switches are not offered in seamless mode.
 
 Checks that pass on macOS (`tests/seamless/host_scenario.py`, which
-compares host windows with guest windows after each step): open, switch
+compares host windows with guest windows after each step, in position,
+size, order and the pixels of the front window): open, switch
 application by clicking a back window, move, resize, zoom, collapse,
 expand, hide others, show all, close. Also checked by hand with real host
 events: typing into a guest window, Cmd-W reaching the guest, a modal

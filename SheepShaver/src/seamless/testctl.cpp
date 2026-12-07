@@ -237,7 +237,7 @@ static std::string handle(const std::string &line)
 	if (!strcmp(cmd, "seamless")) {
 		const seamless::TickInfo t = seamless::GetTickInfo();
 		char buf[96];
-		snprintf(buf, sizeof(buf), "ok win %d %d guest %d %d opaque %d", t.win_x, t.win_y, t.guest_x, t.guest_y, (int)t.opaque);
+		snprintf(buf, sizeof(buf), "ok win %d %d guest %d %d opaque %d desktop %d", t.win_x, t.win_y, t.guest_x, t.guest_y, (int)t.opaque, (int)seamless::ShowDesktop());
 		return buf;
 	}
 	if (!strcmp(cmd, "peek")) {
