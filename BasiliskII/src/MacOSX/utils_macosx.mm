@@ -162,6 +162,16 @@ static void seamless_not_movable(NSWindow *w)
 		w.movable = NO;
 	if (w.movableByWindowBackground)
 		w.movableByWindowBackground = NO;
+	// Window managers that work through the accessibility interface
+	// (Rectangle, for one) watch the window under the pointer during a drag
+	// and offer to snap it when its frame changes, which ours do whenever
+	// the guest moves or resizes them. The host cannot manage these
+	// windows anyway, so they are kept out of that interface.
+	if (w.accessibilityElement) {
+		w.accessibilityElement = NO;
+		w.accessibilityRole = NSAccessibilityUnknownRole;
+		w.accessibilitySubrole = NSAccessibilityUnknownSubrole;
+	}
 }
 
 void seamless_setup_window(SDL_Window *window)
