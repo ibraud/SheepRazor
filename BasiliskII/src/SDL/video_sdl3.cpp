@@ -2699,6 +2699,14 @@ static void handle_events(void)
 						break;
 					}
 					seamless_feed_pointer();	// The click must land where the pointer is now
+					// A press in one of the guest's own windows while the
+					// whole guest screen is away in its Space: the user is
+					// back on the ordinary desktop, where the overlay (drag
+					// outlines, menus) is needed. End desktop mode.
+					if (seamless::space_mode && event.button.windowID != SDL_GetWindowID(sdl_window)) {
+						seamless::DebugLog("desktop mode: press in a guest window on another Space, leaving");
+						seamless::SetShowDesktop(false);
+					}
 					// Mac OS 9 has one mouse button; its contextual menus
 					// come up on Control-click
 					if (button == SDL_BUTTON_RIGHT) {

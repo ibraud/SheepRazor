@@ -721,6 +721,7 @@ static uint32 generation = 0;
 static std::vector<uint8> final_mask;		// base_mask plus drawing seen during a drag
 static std::vector<uint8> prev_mask;
 static std::vector<uint32> drag_ref;		// Frame at the moment the button went down
+static std::vector<uint16> drag_owner;		// Which window owned each pixel at that moment
 static int mask_w = 0, mask_h = 0;
 static bool had_drag_ref = false;
 
@@ -843,6 +844,7 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 		drag_ref.resize((size_t)width * height);
 		for (int y = 0; y < height; y++)
 			memcpy(&drag_ref[(size_t)y * width], fb + (size_t)y * pitch, (size_t)width * 4);
+		drag_owner = owner_map;
 		had_drag_ref = true;
 	} else if (!button && had_drag_ref) {
 		had_drag_ref = false;
@@ -861,8 +863,13 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 				continue;
 			uint8 *m = &final_mask[(size_t)y * width];
 			const uint16 *own = &owner_map[(size_t)y * width];
+			// Where a window was when the button went down, a change is
+			// that window going away or moving (a pop-up Finder window
+			// closes when something is dragged out of it), which uncovers
+			// the guest desktop: not something to show.
+			const uint16 *was = drag_owner.size() == owner_map.size() ? &drag_owner[(size_t)y * width] : NULL;
 			for (int x = 0; x < width; x++)
-				if (!m[x] && !(per_window && own[x]) && memcmp(row + x * 4, &ref[x], 4) != 0)
+				if (!m[x] && !(per_window && own[x]) && !(was && was[x]) && memcmp(row + x * 4, &ref[x], 4) != 0)
 					m[x] = 0xff;
 		}
 	}

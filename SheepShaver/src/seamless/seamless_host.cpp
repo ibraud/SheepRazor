@@ -215,8 +215,14 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 			for (int y = 0; y < h->h; y++) {
 				const uint32 *d = &h->pix[(size_t)y * h->w];
 				uint32 *sp = (uint32 *)((uint8 *)shape->pixels + (size_t)y * shape->pitch);
+				// One pixel more all round than what is shown: SDL was seen
+				// to let a click through on the last row of a window at the
+				// bottom edge of the screen. It shows nothing more for it,
+				// the pixels there being transparent.
+				const uint32 *up = y > 0 ? d - h->w : d, *dn = y < h->h - 1 ? d + h->w : d;
 				for (int x = 0; x < h->w; x++) {
-					const uint32 v = (d[x] >> 24) ? 0xffffffff : 0;
+					const uint32 any = d[x] | up[x] | dn[x] | (x > 0 ? d[x - 1] : 0) | (x < h->w - 1 ? d[x + 1] : 0);
+					const uint32 v = (any >> 24) ? 0xffffffff : 0;
 					if (sp[x] != v) {
 						sp[x] = v;
 						changed = true;
