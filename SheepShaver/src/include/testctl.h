@@ -17,4 +17,8 @@
 extern void TestCtlInit(void);
 extern void TestCtlExit(void);
 
+// Did a test script move or press the pointer in the last three seconds?
+// The host pointer is not fed to the guest meanwhile.
+extern bool TestCtlHoldsPointer(void);
+
 #endif

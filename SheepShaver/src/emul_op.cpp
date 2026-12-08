@@ -500,6 +500,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			r->d[0] = (uint32)-2;
 			break;
 
+		case OP_SEAMLESS_WNE:		// Seamless mode: an application calls WaitNextEvent
+			seamless::GuestWaitNextEvent(r->a[7]);
+			break;
+
 		case OP_SEAMLESS_GNE:		// Seamless mode's event filter, in an application's event loop
 			seamless::GuestEventFilter();
 			break;

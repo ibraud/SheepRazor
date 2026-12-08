@@ -461,6 +461,34 @@ Also in place:
   `SelectWindow` in the owner's. A guest reset clears the hook. This is the
   basis for the rest of M4 (move, size, hide, close on the host's request)
   and for the guest side of M3; only window selection uses it so far.
+- Applications that draw their own pointer. Kid Pix draws the stamp under
+  the pointer itself, on null events, and calls `WaitNextEvent` with a
+  sleep of `0x7FFFFFFF` and no mouse region. Under emulation it was woken
+  about three times a second whether or not the pointer moved, so the
+  stamp trailed the host pointer by about 0.6 s (the same in an ordinary
+  1024x768 window, with `idlewait` on or off, at any audio buffer size and
+  with a grabbed mouse: it is not specific to seamless mode). What wakes it
+  on real hardware is not known. Seamless mode now puts a routine ahead of
+  `WaitNextEvent` (trap table entry for `A860`, emulator opcode
+  `OP_SEAMLESS_WNE`) that limits the front application's sleep to 3 ticks,
+  and to 1 tick while the pointer has moved in the last quarter second.
+  Measured stamp lag after that: about 0.05 s. Ordinary windowed mode does
+  not have this yet.
+- The event filter and the `WaitNextEvent` routine are installed once
+  windows have been on screen for ten seconds (the Finder is up), or after
+  two minutes. Installed five seconds after the window tree first became
+  readable, during extension loading, the guest crashed in about one boot
+  in six (emulator SIGSEGV on a jump to `0x61be647c`, or "Finder has
+  unexpectedly quit"). Eight boots since were clean; that is not yet proof.
+- The hook runs guest code (`GetCurrentProcess`) once per application
+  layer, two seconds after first seeing it, and otherwise only to carry
+  out a request.
+- Test scripts: pointer commands on the testctl channel take priority over
+  the host pointer for three seconds, so a script can drive the guest
+  while somebody is using the host.
+- Kid Pix needs a sound output selected in the guest (Sound control panel,
+  Built-in); a system installed with `nosound` has none and Kid Pix's paint
+  program then stops with "Couldn't create a required sound channel".
 - Hotkey-F2 (Ctrl-F2 by default) shows the whole guest screen, desktop and
   icons included, in the overlay, and hides it again. Tried through
   testctl (`desktop on|off`) and with a real Ctrl-F2 on the development

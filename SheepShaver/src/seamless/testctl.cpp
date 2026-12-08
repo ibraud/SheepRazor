@@ -152,6 +152,14 @@ static bool write_bmp(const char *path)
  *  Command handling
  */
 
+static volatile uint64 last_pointer_command = 0;
+
+bool TestCtlHoldsPointer(void)
+{
+	const uint64 t = last_pointer_command;
+	return t != 0 && GetTicks_usec() - t < 3000000;
+}
+
 static void click_at(int x, int y)
 {
 	ADBMouseMoved(x, y);
@@ -171,6 +179,11 @@ static std::string handle(const std::string &line)
 		return "err empty";
 	const char *args = line.c_str() + strlen(cmd);
 	while (*args == ' ') args++;
+
+	// Pointer commands take priority over the host pointer for a while
+	if (!strcmp(cmd, "mouse") || !strcmp(cmd, "down") || !strcmp(cmd, "up") || !strcmp(cmd, "click")
+	 || !strcmp(cmd, "dclick") || !strcmp(cmd, "drag"))
+		last_pointer_command = GetTicks_usec();
 
 	if (!strcmp(cmd, "size")) {
 		if (screen_base == 0)

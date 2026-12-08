@@ -343,9 +343,11 @@ bool ReadWindows(std::vector<Window> &out)
 const uint32 LM_JGNEFilter = 0x029A;
 
 static uint32 hook_stub = 0;			// Guest address of our filter
+static uint32 wne_stub = 0;				// Guest address of our WaitNextEvent routine
+const uint32 LM_ToolTable = 0x0E00;		// Toolbox trap table
 static bool hook_installed = false;
 static int hook_age = 1000000;			// Ticks since the filter last ran
-static int hook_wait = 0;				// Ticks the window tree has been readable
+static int hook_wait = 0;				// Ticks windows have been on screen
 
 static uint32 req_window = 0;			// Pending select request
 static uint32 req_layer = 0;
@@ -355,6 +357,7 @@ static int req_ttl = 0;
 struct LayerProcess { uint32 layer, psn_hi, psn_lo; int learned; };
 static int hook_ticks = 0;				// Ticks counted while the window tree is readable
 static std::vector<LayerProcess> layer_processes;
+static std::vector<std::pair<uint32, int> > layer_seen;	// Layer, tick first seen
 static bool req_fronted = false;		// The owning application has been asked to come forward
 
 void GuestReset(void)
@@ -364,6 +367,7 @@ void GuestReset(void)
 	hook_wait = 0;
 	req_window = 0;
 	layer_processes.clear();
+	layer_seen.clear();
 }
 
 // Called once per tick while the window tree is readable
@@ -376,7 +380,15 @@ static void hook_tick(void)
 		req_window = 0;
 	if (hook_installed)
 		return;
-	if (++hook_wait < 300)				// Let the guest finish starting up
+	// Let the guest finish starting up: extensions that load during
+	// startup replace the same vectors, and installing among them was seen
+	// to crash the guest. Wait until windows have been on screen for ten
+	// seconds (the Finder is up), or two minutes at most.
+	if (Windows().empty())
+		hook_wait = 0;
+	else
+		hook_wait++;
+	if (hook_wait < 600 && ReadMacInt32(0x16a) < 7200)
 		return;
 	const uint32 old = ReadMacInt32(LM_JGNEFilter);
 	if (old == 0)
@@ -397,6 +409,23 @@ static void hook_tick(void)
 		return;
 	WriteMacInt32(hook_stub + 10, old);
 	WriteMacInt32(LM_JGNEFilter, hook_stub);
+	// And a routine ahead of WaitNextEvent (see GuestWaitNextEvent)
+	static const uint8 wne_template[] = {
+		M68K_EMUL_OP_SEAMLESS_WNE >> 8, M68K_EMUL_OP_SEAMLESS_WNE & 0xff,
+		0x2f, 0x39, 0, 0, 0, 0,		// move.l	(old_trap).l,-(sp)
+		0x4e, 0x75,					// rts
+		0, 0, 0, 0					// old_trap
+	};
+	const uint32 wne_trap = LM_ToolTable + 4 * (0xA860 & 0x3ff);
+	if (wne_stub == 0) {
+		wne_stub = SheepMem::ReserveProc(sizeof(wne_template));
+		Host2Mac_memcpy(wne_stub, wne_template, sizeof(wne_template));
+		WriteMacInt32(wne_stub + 4, wne_stub + 10);
+	}
+	if (ReadMacInt32(wne_trap) != wne_stub) {
+		WriteMacInt32(wne_stub + 10, ReadMacInt32(wne_trap));
+		WriteMacInt32(wne_trap, wne_stub);
+	}
 	hook_installed = true;
 }
 
@@ -431,22 +460,29 @@ void GuestEventFilter(void)
 	const uint32 cur_layer = ReadMacInt32(LM_LayerPtr) & 0x7fffffff;
 	const uint32 psn = guest_scratch();
 
-	// Learn which process owns the current layer
-	// (again now and then: a layer's address can be reused by a later application)
+	// Learn which process owns the current layer: once per layer, and not
+	// until the layer has been seen for two seconds, to stay clear of an
+	// application that is still starting up.
 	bool known = false;
-	for (size_t i = 0; i < layer_processes.size(); ) {
-		if (layer_processes[i].layer == cur_layer) {
-			if (hook_ticks - layer_processes[i].learned < 600) {
-				known = true;
-				i++;
-			} else {
-				layer_processes.erase(layer_processes.begin() + i);
-			}
-		} else {
-			i++;
+	if (layer_processes.size() >= 64)
+		layer_processes.clear();
+	for (size_t i = 0; i < layer_processes.size(); i++)
+		known |= layer_processes[i].layer == cur_layer;
+	bool seen = false;
+	for (size_t i = 0; i < layer_seen.size(); i++) {
+		if (layer_seen[i].first == cur_layer) {
+			seen = true;
+			if (hook_ticks - layer_seen[i].second < 120)
+				known = true;			// Too early
 		}
 	}
-	if (!known && cur_layer && layer_processes.size() < 64) {
+	if (!seen && cur_layer) {
+		if (layer_seen.size() >= 64)
+			layer_seen.clear();
+		layer_seen.push_back(std::make_pair(cur_layer, hook_ticks));
+		known = true;
+	}
+	if (!known && cur_layer) {
 		static const uint8 getpsn_template[] = {
 			0x55, 0x8f,					// subq.l	#2,sp
 			0x2f, 0x0a,					// move.l	a2,-(sp)		process serial number
@@ -531,6 +567,43 @@ void GuestEventFilter(void)
 	r.a[2] = psn;
 	r.a[3] = w;
 	Execute68k(select, &r);
+}
+
+/*
+ *  An application is about to call WaitNextEvent. sp points at the return
+ *  address; above it are the mouse region, the sleep time, the event
+ *  record and the event mask.
+ *
+ *  Some applications draw their own pointer (Kid Pix's stamp) on null
+ *  events and ask to sleep for a long time without giving a mouse region.
+ *  Under emulation nothing wakes them when the pointer moves, so the
+ *  pointer they draw trails far behind the host's. Keep the front
+ *  application's sleep short, and shorter still while the pointer moves.
+ */
+
+void GuestWaitNextEvent(uint32 sp)
+{
+	static uint32 last_pos = 0;
+	static int last_move = -1000;
+	const uint32 pos = ReadMacInt32(0x828);			// Mouse location
+	if (pos != last_pos) {
+		last_pos = pos;
+		last_move = hook_ticks;
+	}
+
+	// Only the front application
+	const uint32 cur_layer = ReadMacInt32(LM_LayerPtr) & 0x7fffffff;
+	const std::vector<Window> &ws = Windows();
+	uint32 front_layer = 0;
+	for (size_t i = 0; i < ws.size() && !front_layer; i++)
+		if (!ws[i].floating)
+			front_layer = ws[i].app_layer;
+	if (!cur_layer || cur_layer != front_layer)
+		return;
+
+	const uint32 limit = (hook_ticks - last_move < 15) ? 1 : 3;	// Ticks
+	if (ReadMacInt32(sp + 8) > limit)
+		WriteMacInt32(sp + 8, limit);
 }
 
 bool GuestButtonDown(void)

@@ -106,6 +106,11 @@ void GuestReset(void);
 // fetching an event.
 void GuestEventFilter(void);
 
+// Called when an application is about to call WaitNextEvent, with the
+// guest stack pointer. Keeps the front application's sleep short so that a
+// pointer the application draws itself follows the host pointer.
+void GuestWaitNextEvent(uint32 sp);
+
 // Has the hook run recently? Requests are only carried out if so.
 bool GuestHookAlive(void);
 

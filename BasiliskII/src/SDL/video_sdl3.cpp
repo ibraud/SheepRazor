@@ -80,6 +80,7 @@ void set_mouse_ignore(SDL_Window *window, int flag);
 
 #ifdef ENABLE_SEAMLESS
 #include "seamless.h"
+#include "testctl.h"
 #include "seamless_host.h"
 void seamless_setup_overlay(SDL_Window *window);
 int seamless_host_menubar_height(void);
@@ -1880,7 +1881,7 @@ static void seamless_host_frame(bool have_dirty)
 // no motion events while it lets the mouse through.
 static void seamless_feed_pointer(void)
 {
-	if (!sdl_window || !drv || mouse_grabbed)
+	if (!sdl_window || !drv || mouse_grabbed || TestCtlHoldsPointer())
 		return;
 	float gx, gy;
 	int wx, wy;
@@ -1955,7 +1956,7 @@ static void seamless_tick(void)
 	const bool moved = ti.guest_x != last_gx || ti.guest_y != last_gy;
 	last_gx = ti.guest_x;
 	last_gy = ti.guest_y;
-	if (moved && !mouse_grabbed && (opaque || seamless::HitAt(seamless_px, seamless_py)))
+	if (moved && !mouse_grabbed && !TestCtlHoldsPointer() && (opaque || seamless::HitAt(seamless_px, seamless_py)))
 		drv->mouse_moved(ti.guest_x, ti.guest_y);
 
 	// Applied on every change, and again a few times a second: the setting
