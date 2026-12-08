@@ -770,8 +770,19 @@ must be run once with it.
 `tools/rave/gputest` builds rave_gpu.cpp without the emulator, draws
 plain, depth-tested, textured, blended and shaded triangles into a
 64x64 target and checks the pixels read back, over two frames. All
-pass on the four combinations above. The emulator itself has not been
-run with the engine on Windows. On Windows link it `-static`: over SSH
+pass on the four combinations above.
+
+Emulator on Windows 11 (2026-12-08, MinGW32 build of this branch, test
+folder outside the repository): with `jit false`
+the guest boots and Graphing Calculator's Surfaces demo runs, drawn by
+direct3d12 according to the engine's log; the owner watched it. With
+`jit true` the emulator dies within seconds with an access violation
+outside any module, twice out of two runs; whether that predates this
+branch is not known, since no earlier Windows build was seen booting.
+No frame rate was measured there. `libgcc_s_dw2-1.dll` and
+`libwinpthread-1.dll` from `/mingw32/bin` must sit beside the
+executable. A program started over SSH has no desktop, so the test was
+started through a scheduled task (`schtasks /it`). On Windows link it `-static`: over SSH
 a program that has to find the MinGW runtime DLLs through scoop's
 `current` links dies at start with STATUS_UNTRUSTED_MOUNT_POINT.
 
