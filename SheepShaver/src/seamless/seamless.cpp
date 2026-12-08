@@ -579,8 +579,34 @@ static void display_call(const M68kRegisters *regs)
 		0x30, 0x1f,					// move.w	(sp)+,d0
 		M68K_RTS >> 8, M68K_RTS & 0xff
 	};
+	static const uint8 depth_template[] = {
+		0x55, 0x8f,					// subq.l	#2,sp
+		0x2f, 0x0a,					// move.l	a2,-(sp)		device
+		0x2f, 0x02,					// move.l	d2,-(sp)		resolution
+		0x2f, 0x0b,					// move.l	a3,-(sp)		pointer to the depth mode
+		0x42, 0xa7,					// clr.l	-(sp)			reserved
+		0x42, 0xa7,					// clr.l	-(sp)			no display state
+		0x30, 0x3c, 0x0a, 0x11,		// move.w	#$0a11,d0		DMSetDisplayMode
+		0xab, 0xeb,					// _DisplayDispatch
+		0x30, 0x1f,					// move.w	(sp)+,d0
+		M68K_RTS >> 8, M68K_RTS & 0xff
+	};
+	BUILD_SHEEPSHAVER_PROCEDURE(depth);
 	BUILD_SHEEPSHAVER_PROCEDURE(move);
 	BUILD_SHEEPSHAVER_PROCEDURE(two);
+	if (op == 5) {
+		// The current resolution at depth mode dm_x (0x80 is 1 bit ... 0x85 is 32)
+		M68kRegisters r = *regs;
+		const uint32 scratch = guest_scratch();
+		WriteMacInt32(scratch, (uint32)dm_x);
+		r.a[2] = gd;
+		r.a[3] = scratch;
+		r.d[2] = (uint32)dm_y;
+		Execute68k(depth, &r);
+		dm_result = (int16)r.d[0] <= 0 ? (int16)r.d[0] : -32768;
+		DebugLog("display call: depth mode %02x on driver %d: result %d", dm_x, dm_refnum, (int)(int16)r.d[0]);
+		return;
+	}
 	M68kRegisters r = *regs;
 	r.a[2] = gd;
 	r.d[1] = (uint32)dm_x;

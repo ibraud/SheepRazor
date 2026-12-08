@@ -1240,7 +1240,10 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 
 	// Which display is this for? Initialisation names the node; every
 	// other call names the driver by its reference number.
+	// (A driver call can come in while another is being handled, through
+	// a call into the guest; the context is put back on the way out.)
 	VidLocals *data = private_data;
+	VideoContext *const outer_ctx = ctx;
 	ctx = &primary_ctx;
 	if (video2_present) {
 		if (commandCode == kInitializeCommand || commandCode == kReplaceCommand) {
@@ -1259,8 +1262,10 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 				second_data = new VidLocals;
 				memset(second_data, 0, sizeof(VidLocals));
 				second_data->regEntryID = Mac_sysalloc(sizeof(RegEntryID));
-				if (second_data->regEntryID == 0)
+				if (second_data->regEntryID == 0) {
+					ctx = outer_ctx;
 					return -1;
+				}
 				Mac2Mac_memcpy(second_data->regEntryID, commandContents + 2, 16);
 				second_refnum = (int16)ReadMacInt16(commandContents);
 
@@ -1284,12 +1289,14 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 				uint8 *buffer = (uint8 *)vm_reserved_at(64 * 1024 * 1024);
 				memset(buffer, 0, (size_t)w * h * 4);
 				second_base = Host2MacAddr(buffer);
+				ctx = outer_ctx;
 				return commandKind == kImmediateIOCommandKind ? noErr : IOCommandIsComplete(commandID, noErr);
 			}
 		} else if (second_data && (commandCode == kFinalizeCommand || commandCode == kSupersededCommand)) {
 			if ((int16)ReadMacInt16(commandContents) == second_refnum) {
 				VideoLog("finalize: second display");
 				second_data->interruptsEnabled = false;
+				ctx = outer_ctx;
 				return commandKind == kImmediateIOCommandKind ? noErr : IOCommandIsComplete(commandID, noErr);
 			}
 		} else if (second_data && (int16)ReadMacInt16(commandContents + 24) == second_refnum) {
@@ -1398,7 +1405,7 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 			break;
 	}
 
-	ctx = &primary_ctx;
+	ctx = outer_ctx;
 	if (commandKind == kImmediateIOCommandKind)
 		return err;
 	else
