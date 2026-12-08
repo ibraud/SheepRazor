@@ -280,6 +280,22 @@ static std::string handle(const std::string &line)
 		SeamlessFakeLayout(true, x, y, w, h, top);
 		return "ok";
 	}
+	if (!strcmp(cmd, "shot2")) {
+		// The second display's frame buffer, as a PPM file (millions of colours only)
+		extern uint32 VideoSecondBase(int &w, int &h, int &depth_mode);
+		int w = 0, h = 0, depth = 0;
+		uint32 base = VideoSecondBase(w, h, depth);
+		if (!base) return "err no second display";
+		if (depth != 0x85) return "err second display is not at millions of colours";
+		FILE *f = fopen(args, "wb");
+		if (!f) return "err cannot write";
+		fprintf(f, "P6\n%d %d\n255\n", w, h);
+		const uint8 *p = Mac2HostAddr(base);
+		for (int i = 0; i < w * h; i++)
+			fwrite(p + i * 4 + 1, 1, 3, f);
+		fclose(f);
+		return "ok";
+	}
 	if (!strcmp(cmd, "vsize")) {
 		extern void VideoDisplaySize(int w, int h);
 		int w = 0, h = 0;

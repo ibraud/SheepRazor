@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "sysdeps.h"
+#include "prefs.h"
 #include "name_registry.h"
 #include "main.h"
 #include "macos_util.h"
@@ -334,6 +335,23 @@ void DoPatchNameRegistry(void)
 			Host2Mac_memcpy(the_video_driver.addr(), video_driver, sizeof(video_driver));
 			RegistryPropertyCreate(video.addr(), "driver,AAPL,MacOS,PowerPC", the_video_driver.addr(), sizeof(video_driver));
 			RegistryPropertyCreateStr(video.addr(), "model", "SheepShaver Video");
+		}
+
+		// Create "video2", a second display (trial)
+		if (PrefsFindString("display2")) {
+			extern uint8 video2_reg_entry[16];
+			extern bool video2_present;
+			SheepRegEntryID video2;
+			if (!RegistryCStrEntryCreate(device_tree.addr(), "video2", video2.addr())) {
+				RegistryPropertyCreateStr(video2.addr(), "AAPL,connector", "monitor");
+				RegistryPropertyCreateStr(video2.addr(), "device_type", "display");
+				SheepArray<sizeof(video_driver)> the_video_driver;
+				Host2Mac_memcpy(the_video_driver.addr(), video_driver, sizeof(video_driver));
+				RegistryPropertyCreate(video2.addr(), "driver,AAPL,MacOS,PowerPC", the_video_driver.addr(), sizeof(video_driver));
+				RegistryPropertyCreateStr(video2.addr(), "model", "SheepShaver Video 2");
+				Mac2Host_memcpy(video2_reg_entry, video2.addr(), 16);
+				video2_present = true;
+			}
 		}
 
 		// Create "ethernet"

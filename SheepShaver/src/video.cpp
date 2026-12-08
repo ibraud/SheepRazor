@@ -32,6 +32,7 @@
 #include "video.h"
 #include "video_defs.h"
 #include "main.h"
+#include "prefs.h"
 #include "adb.h"
 #include "macos_util.h"
 #include "user_strings.h"
@@ -71,6 +72,68 @@ VidLocals *private_data = NULL;	// Pointer to driver local variables (there is o
 
 static long save_conf_id = APPLE_W_640x480;
 static long save_conf_mode = APPLE_8_BIT;
+
+
+/*
+ *  A second display (trial, prefs item "display2 W/H"). The same driver
+ *  serves both: what was one set of globals is reached through a context,
+ *  which is the first display's except while a call for the second is
+ *  handled. The second display has a frame buffer and nothing on the host.
+ */
+
+struct VideoContext {
+	VideoInfo *modes;		// Mode table
+	int *cur;				// Index of the current mode in it
+	uint32 *base;			// Frame buffer base address
+	long *conf_id, *conf_mode;
+	bool primary;			// The display the host shows
+};
+
+static VideoInfo second_modes[8];
+static int second_cur = 0;
+static uint32 second_base = 0;
+static long second_conf_id = APPLE_CUSTOM, second_conf_mode = APPLE_32_BIT;
+static VidLocals *second_data = NULL;
+static int16 second_refnum = 0;
+uint8 video2_reg_entry[16];			// The second display's node, from the name registry
+bool video2_present = false;
+
+static VideoContext primary_ctx = { VModes, &cur_mode, &screen_base, &save_conf_id, &save_conf_mode, true };
+static VideoContext second_ctx = { second_modes, &second_cur, &second_base, &second_conf_id, &second_conf_mode, false };
+static VideoContext *ctx = &primary_ctx;
+
+#define VModes (ctx->modes)
+#define cur_mode (*ctx->cur)
+#define screen_base (*ctx->base)
+#define save_conf_id (*ctx->conf_id)
+#define save_conf_mode (*ctx->conf_mode)
+
+// Second display: change of mode. There is no host side to it.
+static int16 second_mode_change(VidLocals *csSave, uint32 param)
+{
+	for (int i = 0; VModes[i].viType != DIS_INVALID; i++) {
+		if (ReadMacInt16(param + csMode) == VModes[i].viAppleMode && ReadMacInt32(param + csData) == VModes[i].viAppleID) {
+			cur_mode = i;
+			csSave->saveMode = VModes[i].viAppleMode;
+			csSave->saveData = VModes[i].viAppleID;
+			csSave->savePage = ReadMacInt16(param + csPage);
+			csSave->saveBaseAddr = screen_base;
+			WriteMacInt32(param + csBaseAddr, screen_base);
+			return noErr;
+		}
+	}
+	return paramErr;
+}
+
+uint32 VideoSecondBase(int &w, int &h, int &depth_mode)
+{
+	if (!second_data)
+		return 0;
+	w = second_modes[second_cur].viXsize;
+	h = second_modes[second_cur].viYsize;
+	depth_mode = second_modes[second_cur].viAppleMode;
+	return second_base;
+}
 
 
 // Function pointers of imported functions
@@ -151,7 +214,7 @@ bool VideoSnapshot(int xsize, int ysize, uint8 *p)
 
 static bool UseHardwareCursor(void)
 {
-	return video_can_change_cursor();
+	return ctx->primary && video_can_change_cursor();
 }
 
 
@@ -205,6 +268,10 @@ void VideoConnectChanged(void)
 // From the VBL interrupt
 void VideoConnectInterrupt(void)
 {
+	// The second display's vertical blanking interrupt
+	if (second_data && second_data->interruptsEnabled)
+		VSLDoInterruptService(second_data->vslServiceID);
+
 	if (!connect_pending || !connect_service_id)
 		return;
 	connect_pending = false;
@@ -254,6 +321,9 @@ static int16 VideoOpen(uint32 pb, VidLocals *csSave)
 	csSave->vslServiceID = theServiceID.value();
 	D(bug(" Interrupt ServiceID %08lx\n", csSave->vslServiceID));
 	csSave->interruptsEnabled = true;
+
+	if (!ctx->primary)
+		return noErr;
 
 	SheepVar32 connectID = 0;
 	int16 cerr = VSLNewInterruptService(csSave->regEntryID, FOURCC('d','c','i',' '), connectID.addr());
@@ -308,9 +378,11 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 		
 		for (int i=0; i<256; i++) {
 			WriteMacInt8(p + i, i);
-			mac_gamma[i].red = mac_gamma[i].green = mac_gamma[i].blue = i;
+			if (ctx->primary)
+				mac_gamma[i].red = mac_gamma[i].green = mac_gamma[i].blue = i;
 		}
-		video_set_gamma(256);
+		if (ctx->primary)
+			video_set_gamma(256);
 	} else { // User-supplied gamma table
 
 		// Validate header
@@ -375,9 +447,24 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 static int16 VideoControl(uint32 pb, VidLocals *csSave)
 {
 	int16 code = ReadMacInt16(pb + csCode);
-	VideoLog("control %d", code);
+	VideoLog("control %d%s", code, ctx->primary ? "" : " (second display)");
 	D(bug("VideoControl %d: ", code));
 	uint32 param = ReadMacInt32(pb + csParam);
+	if (!ctx->primary) {
+		// Nothing on the host to pass colours or a cursor to
+		switch (code) {
+			case cscSetMode:
+			case cscSwitchMode:
+				return second_mode_change(csSave, param);
+			case cscSetEntries:
+				return VModes[cur_mode].viAppleMode > APPLE_8_BIT ? controlErr : noErr;
+			case cscSetGamma:
+				return noErr;
+			case cscSetHardwareCursor:
+			case cscDrawHardwareCursor:
+				return controlErr;
+		}
+	}
 	switch (code) {
 
 		case cscReset:									// VidReset
@@ -693,7 +780,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 // Search for given AppleID in mode table
 static bool has_mode(uint32 id)
 {
-	if (id == hidden_mode_id)
+	if (ctx->primary && id == hidden_mode_id)
 		return false;
 	VideoInfo *p = VModes;
 	while (p->viType != DIS_INVALID) {
@@ -735,7 +822,7 @@ static void get_size_of_resolution(int id, uint32 &x, uint32 &y)
 static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 {
 	int16 code = ReadMacInt16(pb + csCode);
-	VideoLog("status %d", code);
+	VideoLog("status %d%s", code, ctx->primary ? "" : " (second display)");
 	D(bug("VideoStatus %d: ", code));
 	uint32 param = ReadMacInt32(pb + csParam);
 	switch (code) {
@@ -838,7 +925,7 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 			WriteMacInt8(param + csConnectTaggedType, 6);
 			WriteMacInt8(param + csConnectTaggedData, 0x23);
 			WriteMacInt32(param + csConnectFlags, (1<<kAllModesValid)|(1<<kAllModesSafe));
-			if (connect_generation) {
+			if (connect_generation && ctx->primary) {
 				// A display that reports what it is, and a different one
 				// from last time: the Display Manager then lists the
 				// resolutions again and switches to one of them
@@ -1029,7 +1116,7 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 			WriteMacInt32(param + csTimingFormat, kDeclROMtables);
 			WriteMacInt32(param + csTimingFlags, (1<<kModeValid)|(1<<kModeSafe)|(1<<kShowModeNow));		// Mode valid, safe, default and shown in Monitors panel
 			for (int i=0; VModes[i].viType!=DIS_INVALID; i++) {
-				if (ReadMacInt32(param + csTimingMode) == VModes[i].viAppleID && VModes[i].viAppleID != hidden_mode_id) {
+				if (ReadMacInt32(param + csTimingMode) == VModes[i].viAppleID && (!ctx->primary || VModes[i].viAppleID != hidden_mode_id)) {
 					uint32 timing = timingUnknown;
 					uint32 flags = (1<<kModeValid) | (1<<kShowModeNow);
 					switch (VModes[i].viAppleID) {
@@ -1124,6 +1211,66 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 //	D(bug("VideoDoDriverIO space %08x, command %08x, contents %08x, code %d, kind %d\n", spaceID, commandID, commandContents, commandCode, commandKind));
 	int16 err = noErr;
 
+	// Which display is this for? Initialisation names the node; every
+	// other call names the driver by its reference number.
+	VidLocals *data = private_data;
+	ctx = &primary_ctx;
+	if (video2_present) {
+		if (commandCode == kInitializeCommand || commandCode == kReplaceCommand) {
+			const bool second = memcmp(Mac2HostAddr(commandContents + 2), video2_reg_entry, 16) == 0;
+			VideoLog("initialize: driver %d, node %08x %08x %08x %08x, %s display", (int)(int16)ReadMacInt16(commandContents),
+				ReadMacInt32(commandContents + 2), ReadMacInt32(commandContents + 6), ReadMacInt32(commandContents + 10), ReadMacInt32(commandContents + 14),
+				second ? "second" : "first");
+			if (second) {
+				if (second_data) {				// Left over from a restart of the guest
+					if (second_data->gammaTable)
+						Mac_sysfree(second_data->gammaTable);
+					if (second_data->regEntryID)
+						Mac_sysfree(second_data->regEntryID);
+					delete second_data;
+				}
+				second_data = new VidLocals;
+				memset(second_data, 0, sizeof(VidLocals));
+				second_data->regEntryID = Mac_sysalloc(sizeof(RegEntryID));
+				if (second_data->regEntryID == 0)
+					return -1;
+				Mac2Mac_memcpy(second_data->regEntryID, commandContents + 2, 16);
+				second_refnum = (int16)ReadMacInt16(commandContents);
+
+				// One resolution at every depth, and a frame buffer for it
+				extern void *vm_reserved_at(size_t offset);
+				int w = 800, h = 600;
+				const char *str = PrefsFindString("display2");
+				if (str)
+					sscanf(str, "%d/%d", &w, &h);
+				int n = 0;
+				for (int d = APPLE_1_BIT; d <= APPLE_32_BIT; d++, n++) {
+					second_modes[n].viType = DIS_WINDOW;
+					second_modes[n].viRowBytes = TrivialBytesPerRow(w, d);
+					second_modes[n].viXsize = w;
+					second_modes[n].viYsize = h;
+					second_modes[n].viAppleMode = d;
+					second_modes[n].viAppleID = APPLE_CUSTOM;
+				}
+				second_modes[n].viType = DIS_INVALID;
+				second_cur = n - 1;
+				uint8 *buffer = (uint8 *)vm_reserved_at(64 * 1024 * 1024);
+				memset(buffer, 0, (size_t)w * h * 4);
+				second_base = Host2MacAddr(buffer);
+				return commandKind == kImmediateIOCommandKind ? noErr : IOCommandIsComplete(commandID, noErr);
+			}
+		} else if (second_data && (commandCode == kFinalizeCommand || commandCode == kSupersededCommand)) {
+			if ((int16)ReadMacInt16(commandContents) == second_refnum) {
+				VideoLog("finalize: second display");
+				second_data->interruptsEnabled = false;
+				return commandKind == kImmediateIOCommandKind ? noErr : IOCommandIsComplete(commandID, noErr);
+			}
+		} else if (second_data && (int16)ReadMacInt16(commandContents + 24) == second_refnum) {
+			data = second_data;
+			ctx = &second_ctx;
+		}
+	}
+
 	switch (commandCode) {
 		case kInitializeCommand:
 		case kReplaceCommand:
@@ -1196,19 +1343,19 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 			break;
 
 		case kOpenCommand:
-			err = VideoOpen(commandContents, private_data);
+			err = VideoOpen(commandContents, data);
 			break;
 
 		case kCloseCommand:
-			err = VideoClose(commandContents, private_data);
+			err = VideoClose(commandContents, data);
 			break;
 
 		case kControlCommand:
-			err = VideoControl(commandContents, private_data);
+			err = VideoControl(commandContents, data);
 			break;
 
 		case kStatusCommand:
-			err = VideoStatus(commandContents, private_data);
+			err = VideoStatus(commandContents, data);
 			break;
 
 		case kReadCommand:
@@ -1224,6 +1371,7 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 			break;
 	}
 
+	ctx = &primary_ctx;
 	if (commandKind == kImmediateIOCommandKind)
 		return err;
 	else

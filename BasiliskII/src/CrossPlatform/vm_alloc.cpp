@@ -245,6 +245,12 @@ void *vm_acquire_reserved(size_t size) {
 	return reserved_buf;
 }
 
+// A place inside the reserved area, for a second frame buffer
+void *vm_reserved_at(size_t offset) {
+	assert(reserved_buf && offset < RESERVED_SIZE);
+	return (char *)reserved_buf + offset;
+}
+
 int vm_init_reserved(void *hostAddress) {
     int result = vm_acquire_fixed(hostAddress, RESERVED_SIZE);
     if (result >= 0)
