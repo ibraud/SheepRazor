@@ -2354,6 +2354,12 @@ bool video_new_display_size(int w, int h)
 				max_depth = VideoModes[i].viAppleMode;
 		}
 	}
+
+	// The redraw thread reads the table: stop it meanwhile
+	thread_stop_ack = false;
+	thread_stop_req = true;
+	while (!thread_stop_ack) ;
+
 	VideoModes = keep;
 	for (int d = VIDEO_DEPTH_1BIT; d <= max_depth; d++) {
 		const size_t before = VideoModes.size();
@@ -2372,6 +2378,7 @@ bool video_new_display_size(int w, int h)
 	p->viXsize = p->viYsize = 0;
 	p->viAppleMode = 0;
 	p->viAppleID = 0;
+	thread_stop_req = false;
 	return true;
 }
 

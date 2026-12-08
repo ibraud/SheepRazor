@@ -528,6 +528,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			return controlErr;
 
 		case cscSwitchMode:
+			VideoLog("switch to mode %02x, depth %02x", ReadMacInt32(param + csData), ReadMacInt16(param + csMode));
 			D(bug("cscSwitchMode (Display Manager support) \nMode:%02x ID:%04x Page:%d\n",
 			  ReadMacInt16(param + csMode), ReadMacInt32(param + csData), ReadMacInt16(param + csPage)));
 			return video_mode_change(csSave, param);

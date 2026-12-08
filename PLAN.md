@@ -655,8 +655,10 @@ go wrong when the display changes:
   resizes our windows, the two no longer agree, and a click lands on a
   different guest point than the one under the pointer.
 
-This fits the report but was not reproduced: there was no log of that run,
-and reproducing it means unplugging a display.
+The second point is read from the code (`HostFrame()` in
+`seamless_host.cpp` and `seamless_feed_pointer()`); what macOS did to the
+windows was not observed. It fits the report but was not reproduced: there
+was no log of that run, and reproducing it means unplugging a display.
 
 **Guest side, tried in a background VM (Mac OS 9.0.4).** The guest can be
 given a new screen size while it runs, with no guest software:
@@ -679,17 +681,19 @@ given a new screen size while it runs, with no guest software:
 - Desktop icons are moved in when the screen shrinks, on top of each
   other, and are not put back when it grows. Seamless mode hides the
   desktop, so this shows only in desktop mode.
+- The depth is kept: each switch asked for millions again.
 - The new resolution needs an ID the guest is not already in; two custom
   IDs take turns. The mode the guest is in must stay valid, unlisted,
   until it has switched.
 
 Two defects found on the way, both fixed on the branch: the running
 driver held a reference into the mode table, which crashed the redraw
-thread when the table changed; and listing resolutions looped for ever
-when there was none to offer.
+thread when the table changed (it now keeps a copy, and the redraw thread
+is stopped while the table is rewritten); and listing resolutions looped
+for ever when there was none to offer.
 
 Not tried: a size larger than the host display (window mode refuses it),
-depths other than millions, Mac OS 8.6, a change while a menu is open or a
+a guest set to fewer colours than millions, Mac OS 8.6, a change while a menu is open or a
 drag is under way, and the same switch with the seamless overlay and host
 windows.
 
