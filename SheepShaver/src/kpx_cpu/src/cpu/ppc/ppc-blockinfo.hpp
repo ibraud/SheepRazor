@@ -40,6 +40,11 @@ struct powerpc_block_info
 
 #if PPC_DECODE_CACHE
 	decode_info *		di;
+	// The blocks last run after this one, so that the next block is
+	// usually found without a look-up. Only valid while link_generation is
+	// the cache's current generation (see powerpc_cpu::block_generation).
+	powerpc_block_info *link[2];
+	uint32				link_generation;
 #endif
 #if PPC_ENABLE_JIT
 	uint8 *				entry_point;
@@ -66,6 +71,8 @@ powerpc_block_info::init(uintptr start_pc)
 	basic_block_info::init(start_pc);
 #if PPC_DECODE_CACHE
 	di = NULL;
+	link[0] = link[1] = NULL;
+	link_generation = 0;
 #endif
 #if PPC_ENABLE_JIT
 #if DYNGEN_DIRECT_BLOCK_CHAINING

@@ -569,6 +569,19 @@ Also in place:
   threads, most of them idle work-queue threads.
   Done: events pumped at most every 4 ms; no main-queue block per window
   per tick unless the mouse-ignore setting changes.
+  By source line, the dispatch loop's 23% is mostly the per-instruction
+  indirect calls (14%); finding the next block was 2.5 to 2.8%.
+  Blocks are now linked to the two blocks that last followed them
+  (`link[]`, void when `block_generation` changes). Measured with a
+  background boot of a 640x480 non-seamless VM on the clean disk, time
+  until the Finder is the front application, three alternating runs:
+  10.5 s before, 9.5 s after, every time (a benchmark script and
+  VM kept outside the repository). More than the profile
+  suggested; the marker is coarse, so treat it as "not slower, probably
+  some percent faster".
+  The larger step for the interpreter would be threaded dispatch: each
+  handler jumping to the next one, which removes a call and return per
+  instruction and gives each handler its own indirect branch.
   Candidates, largest first: (1) the interpreter: there is no JIT on
   arm64; try an x86_64 build with the JIT under Rosetta and measure, and
   look at chaining cached blocks to cut the dispatch loop; (2) read the

@@ -272,6 +272,7 @@ void powerpc_cpu::initialize()
 
 	// Initialize block lookup table
 #if PPC_DECODE_CACHE || PPC_ENABLE_JIT
+	block_generation = 1;
 	my_block_cache.initialize();
 #endif
 
@@ -710,8 +711,28 @@ void powerpc_cpu::execute(uint32 entry)
 					}
 				}
 
-				if ((bi->pc != pc()) && ((bi = my_block_cache.find(pc())) == NULL))
-					break;
+				const uint32 next_pc = pc();
+				if (bi->pc != next_pc) {
+					// Most blocks are followed by one of the same two
+					// blocks every time: try those before looking it up
+					block_info *nb = NULL;
+					if (bi->link_generation == block_generation) {
+						if (bi->link[0] && bi->link[0]->pc == next_pc)
+							nb = bi->link[0];
+						else if (bi->link[1] && bi->link[1]->pc == next_pc)
+							nb = bi->link[1];
+					} else {
+						bi->link[0] = bi->link[1] = NULL;
+						bi->link_generation = block_generation;
+					}
+					if (nb == NULL) {
+						if ((nb = my_block_cache.find(next_pc)) == NULL)
+							break;
+						bi->link[1] = bi->link[0];
+						bi->link[0] = nb;
+					}
+					bi = nb;
+				}
 			}
 		}
 #else
@@ -790,6 +811,7 @@ void powerpc_cpu::invalidate_cache()
 {
 	D(bug("Invalidate all cache blocks\n"));
 #if PPC_DECODE_CACHE || PPC_ENABLE_JIT
+	block_generation++;					// Links between blocks are void
 	my_block_cache.clear();
 	my_block_cache.initialize();
 	spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
@@ -834,6 +856,7 @@ void powerpc_cpu::invalidate_cache_range(uintptr start, uintptr end)
 	}
 #endif
 	spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
+	block_generation++;					// Links between blocks are void
 	my_block_cache.clear_range(start, end);
 #endif
 }

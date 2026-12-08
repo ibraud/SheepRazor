@@ -355,6 +355,10 @@ private:
 	typedef powerpc_block_info block_info;
 	block_cache< block_info, lazy_allocator > my_block_cache;
 
+	// Goes up whenever cached blocks are discarded; a block's links to
+	// other blocks are only followed if they were made in this generation
+	uint32 block_generation;
+
 #if PPC_DECODE_CACHE
 	// Decode Cache
 	static const uint32 DECODE_CACHE_MAX_ENTRIES = 32768;
