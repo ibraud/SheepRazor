@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+struct M68kRegisters;
+
 namespace seamless {
 
 // One visible guest window, in guest screen coordinates
@@ -104,7 +106,8 @@ void GuestReset(void);
 
 // Called from the hook, in the context of whichever application is
 // fetching an event.
-void GuestEventFilter(void);
+void GuestEventFilter(const M68kRegisters *regs);
+void GuestSysError(const M68kRegisters *regs);
 
 // Called when an application is about to call WaitNextEvent, with the
 // guest stack pointer. Keeps the front application's sleep short so that a

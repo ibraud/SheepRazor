@@ -349,10 +349,12 @@ const uint32 LM_JGNEFilter = 0x029A;
 
 static uint32 hook_stub = 0;			// Guest address of our filter
 static uint32 wne_stub = 0;				// Guest address of our WaitNextEvent routine
+static uint32 err_stub = 0;				// Guest address of our SysError routine
 const uint32 LM_ToolTable = 0x0E00;		// Toolbox trap table
 static bool hook_installed = false;
 static int hook_age = 1000000;			// Ticks since the filter last ran
 static int hook_wait = 0;				// Ticks windows have been on screen
+static int hook_since_reset = 0;		// Ticks the window tree has been readable since the guest started
 
 static uint32 req_window = 0;			// Pending select request
 static uint32 req_layer = 0;
@@ -370,7 +372,9 @@ void GuestReset(void)
 	hook_installed = false;
 	hook_age = 1000000;
 	hook_wait = 0;
+	hook_since_reset = 0;
 	req_window = 0;
+	DebugLog("guest reset");
 	layer_processes.clear();
 	layer_seen.clear();
 }
@@ -388,13 +392,18 @@ static void hook_tick(void)
 	// Let the guest finish starting up: extensions that load during
 	// startup replace the same vectors, and installing among them was seen
 	// to crash the guest. Wait until windows have been on screen for ten
-	// seconds (the Finder is up), or two minutes at most.
+	// seconds (the Finder is up), or two minutes at most. Both are counted
+	// here: the guest's own tick count survives a restart for a while, and
+	// went by it, the hooks would go in at the very start of the next boot.
+	hook_since_reset++;
 	if (Windows().empty())
 		hook_wait = 0;
 	else
 		hook_wait++;
-	if (hook_wait < 600 && ReadMacInt32(0x16a) < 7200)
+	if (hook_wait < 600 && hook_since_reset < 7200)
 		return;
+	DebugLog("installing guest hooks: windows up %d ticks, tree readable %d ticks, guest Ticks %u",
+		hook_wait, hook_since_reset, (unsigned)ReadMacInt32(0x16a));
 	const uint32 old = ReadMacInt32(LM_JGNEFilter);
 	if (old == 0)
 		return;							// Nothing to chain to; leave it alone
@@ -431,7 +440,38 @@ static void hook_tick(void)
 		WriteMacInt32(wne_stub + 10, ReadMacInt32(wne_trap));
 		WriteMacInt32(wne_trap, wne_stub);
 	}
+	// And one ahead of SysError, to record what the guest reports
+	static const uint8 err_template[] = {
+		M68K_EMUL_OP_SEAMLESS_ERR >> 8, M68K_EMUL_OP_SEAMLESS_ERR & 0xff,
+		0x2f, 0x39, 0, 0, 0, 0,		// move.l	(old_trap).l,-(sp)
+		0x4e, 0x75,					// rts
+		0, 0, 0, 0					// old_trap
+	};
+	const uint32 err_trap = LM_ToolTable + 4 * (0xA9C9 & 0x3ff);
+	if (err_stub == 0) {
+		err_stub = SheepMem::ReserveProc(sizeof(err_template));
+		Host2Mac_memcpy(err_stub, err_template, sizeof(err_template));
+		WriteMacInt32(err_stub + 4, err_stub + 10);
+	}
+	if (ReadMacInt32(err_trap) != err_stub) {
+		WriteMacInt32(err_stub + 10, ReadMacInt32(err_trap));
+		WriteMacInt32(err_trap, err_stub);
+	}
 	hook_installed = true;
+}
+
+static std::string cur_app_name(void);
+
+// The guest called SysError: record it
+void GuestSysError(const M68kRegisters *regs)
+{
+	DebugLog("GUEST SysError %d in '%s', Ticks %u", (int)(int16)regs->d[0], cur_app_name().c_str(), (unsigned)ReadMacInt32(0x16a));
+	DebugLog("  d0-7 %08x %08x %08x %08x %08x %08x %08x %08x", regs->d[0], regs->d[1], regs->d[2], regs->d[3], regs->d[4], regs->d[5], regs->d[6], regs->d[7]);
+	DebugLog("  a0-7 %08x %08x %08x %08x %08x %08x %08x %08x", regs->a[0], regs->a[1], regs->a[2], regs->a[3], regs->a[4], regs->a[5], regs->a[6], regs->a[7]);
+	char line[400]; int n = 0;
+	for (int i = 0; i < 24; i++)
+		n += snprintf(line + n, sizeof(line) - n, " %08x", (unsigned)ReadMacInt32(regs->a[7] + 4 * i));
+	DebugLog("  stack%s", line);
 }
 
 bool GuestHookAlive(void)
@@ -460,7 +500,22 @@ static uint32 guest_scratch(void)
 	return scratch;
 }
 
-void GuestEventFilter(void)
+// "regs" are the 68k registers the filter was called with. Calls into the
+// guest are made with those, changed only where an argument goes: A5 in
+// particular must be the application's (QuickDraw finds its globals through
+// it), and calling with zeroed registers, as was done at first, made
+// SelectWindow draw through whatever address 0 pointed to.
+static std::string cur_app_name(void)
+{
+	char name[32];
+	int n = ReadMacInt8(0x910);
+	if (n > 31) n = 31;
+	for (int i = 0; i < n; i++) name[i] = (char)ReadMacInt8(0x911 + i);
+	name[n] = 0;
+	return name;
+}
+
+void GuestEventFilter(const M68kRegisters *regs)
 {
 	hook_age = 0;
 	const uint32 cur_layer = ReadMacInt32(LM_LayerPtr) & 0x7fffffff;
@@ -498,10 +553,10 @@ void GuestEventFilter(void)
 			M68K_RTS >> 8, M68K_RTS & 0xff
 		};
 		BUILD_SHEEPSHAVER_PROCEDURE(getpsn);
-		M68kRegisters r;
-		memset(&r, 0, sizeof(r));
+		M68kRegisters r = *regs;
 		r.a[2] = psn;
 		Execute68k(getpsn, &r);
+		DebugLog("guest call GetCurrentProcess in '%s' (layer %08x): result %d", cur_app_name().c_str(), (unsigned)cur_layer, (int)(int16)r.d[0]);
 		if ((int16)r.d[0] == 0) {
 			const LayerProcess lp = { cur_layer, ReadMacInt32(psn), ReadMacInt32(psn + 4), hook_ticks };
 			layer_processes.push_back(lp);
@@ -539,10 +594,10 @@ void GuestEventFilter(void)
 			BUILD_SHEEPSHAVER_PROCEDURE(front);
 			WriteMacInt32(psn, layer_processes[i].psn_hi);
 			WriteMacInt32(psn + 4, layer_processes[i].psn_lo);
-			M68kRegisters r;
-			memset(&r, 0, sizeof(r));
+			M68kRegisters r = *regs;
 			r.a[2] = psn;
 			Execute68k(front, &r);
+			DebugLog("guest call SetFrontProcess from '%s': result %d", cur_app_name().c_str(), (int)(int16)r.d[0]);
 			req_fronted = true;
 		}
 		return;
@@ -568,10 +623,10 @@ void GuestEventFilter(void)
 		M68K_RTS >> 8, M68K_RTS & 0xff
 	};
 	BUILD_SHEEPSHAVER_PROCEDURE(select);
-	M68kRegisters r;
-	memset(&r, 0, sizeof(r));
+	M68kRegisters r = *regs;
 	r.a[2] = psn;
 	r.a[3] = w;
+	DebugLog("guest call SelectWindow(%08x) in '%s', A5 %08x", (unsigned)w, cur_app_name().c_str(), (unsigned)r.a[5]);
 	Execute68k(select, &r);
 }
 

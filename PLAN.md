@@ -527,6 +527,27 @@ Also in place:
   audio thread could be overwritten by the emulation thread clearing
   another. Now compiler atomics. Not reproduced on demand: six plays
   worked on both the old and the new build, as expected of a rare race.
+- Guest crashes ("Finder has unexpectedly quit", emulator SIGSEGV at
+  pc 61be647c on a guest restart), under investigation 2026-12-07.
+  Two defects found by reading, neither yet shown to be the cause:
+  (1) calls into the guest from the event filter (GetCurrentProcess,
+  SetFrontProcess, SelectWindow) were made with all 68k registers zero,
+  so A5 was 0 while SelectWindow drew; they now use the registers the
+  filter was called with. (2) The hook delay's two-minute limit went by
+  the guest's Ticks, which survive a restart for a while; it is now
+  counted on the host and restarts with OP_RESET.
+  Tracing added (all to the SEAMLESS_LOG file): guest reset, hook
+  install, every call we make into the guest with the application's
+  name, the guest's SysError calls (code, registers, stack; trap A9C9
+  is patched with the other hooks), and bad guest memory accesses that
+  `ignoresegv` skips silently (first 400). The test VM's prefs have
+  `ignoresegv true` and `ignoreillegal true`, so a guest fault does not
+  stop the emulator; illegal instructions are printed to stderr.
+- Shared folder: `extfs <dir>` in prefs; the volume ("Unix") is on the
+  guest desktop, which seamless mode hides, so it was added to the
+  guest's Favorites (Apple menu > Favorites) with the Finder's
+  File > Add To Favorites. A general way to reach desktop items in
+  seamless mode is still needed.
 - Diagnostics: with `SEAMLESS_LOG=<file>` in the environment the emulator
   logs activation, overlay state, button presses and raises with
   millisecond time stamps. testctl `debug noraise|nooverlay on|off` are

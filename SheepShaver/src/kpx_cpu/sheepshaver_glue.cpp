@@ -23,6 +23,7 @@
 #include "main.h"
 #include "prefs.h"
 #include "xlowmem.h"
+#include "seamless.h"
 #include "emul_op.h"
 #include "rom_patches.h"
 #include "macos_util.h"
@@ -817,8 +818,19 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 			return SIGSEGV_RETURN_SKIP_INSTRUCTION;
 
 		// Ignore all other faults, if requested
-		if (PrefsFindBool("ignoresegv"))
+		if (PrefsFindBool("ignoresegv")) {
+#ifdef ENABLE_SEAMLESS
+			// Skipped silently otherwise; they are worth knowing about when
+			// a guest application goes wrong afterwards
+			static int logged = 0;
+			if (logged < 400) {
+				logged++;
+				seamless::DebugLog("guest bad access skipped: pc %08x lr %08x address %08x, app '%.*s', Ticks %u", pc, cpu->lr(),
+					(unsigned)(addr - (uintptr)RAMBaseHost + RAMBase), (int)ReadMacInt8(0x910) & 31, (const char *)Mac2HostAddr(0x911), (unsigned)ReadMacInt32(0x16a));
+			}
+#endif
 			return SIGSEGV_RETURN_SKIP_INSTRUCTION;
+		}
 	}
 #else
 #error "FIXME: You don't have the capability to skip instruction within signal handlers"

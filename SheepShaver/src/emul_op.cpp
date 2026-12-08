@@ -505,7 +505,11 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 
 		case OP_SEAMLESS_GNE:		// Seamless mode's event filter, in an application's event loop
-			seamless::GuestEventFilter();
+			seamless::GuestEventFilter(r);
+			break;
+
+		case OP_SEAMLESS_ERR:		// Seamless mode: the guest calls SysError
+			seamless::GuestSysError(r);
 			break;
 
 		default:
