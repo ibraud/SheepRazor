@@ -120,12 +120,25 @@ static bool make_texture(HostWin *h)
 	return true;
 }
 
-static HostWin *create(const Window &gw)
+// The part of a guest window that is on the guest screen. The host window
+// is that part and no more: what lies beyond the screen has no pixels, and
+// a host window reaching onto a neighbouring display can be given to that
+// display by the host, which then shows only the empty part of it.
+static bool visible_part(const Window &gw, int width, int height, int &x, int &y, int &w, int &h)
+{
+	x = std::max((int)gw.left, 0);
+	y = std::max((int)gw.top, 0);
+	w = std::min((int)gw.right, width) - x;
+	h = std::min((int)gw.bottom, height) - y;
+	return w > 0 && h > 0;
+}
+
+static HostWin *create(const Window &gw, int x, int y, int w, int hgt)
 {
 	HostWin *h = new HostWin;
 	h->addr = gw.addr;
-	h->x = gw.left; h->y = gw.top;
-	h->w = gw.right - gw.left; h->h = gw.bottom - gw.top;
+	h->x = x; h->y = y;
+	h->w = w; h->h = hgt;
 	h->tex = NULL; h->ren = NULL; h->pix_w = 0;
 	h->id = 0; h->ignore = -1; h->fresh = true; h->seen = true;
 	h->title = gw.title;
@@ -464,10 +477,12 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 			hosts[i]->seen = false;
 		for (size_t i = 0; i < ws.size(); i++) {
 			const Window &gw = ws[i];
-			const int w = gw.right - gw.left, hgt = gw.bottom - gw.top;
+			int wx, wy, w, hgt;
+			if (!visible_part(gw, width, height, wx, wy, w, hgt))
+				continue;					// Wholly off the screen: no host window
 			HostWin *h = find(gw.addr);
 			if (!h) {
-				h = create(gw);
+				h = create(gw, wx, wy, w, hgt);
 				if (!h)
 					continue;
 				hosts.push_back(h);
@@ -478,8 +493,8 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 					SDL_SetWindowSize(h->win, w, hgt);
 					make_texture(h);
 				}
-				if (gw.left != h->x || gw.top != h->y) {
-					h->x = gw.left; h->y = gw.top;
+				if (wx != h->x || wy != h->y) {
+					h->x = wx; h->y = wy;
 					SDL_SetWindowPosition(h->win, origin_x + h->x, origin_y + h->y);
 				}
 				if (gw.title != h->title) {
