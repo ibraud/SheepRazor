@@ -2225,8 +2225,22 @@ static void seamless_tick(void)
 	// was drawn to it meanwhile is lost. Redraw it all when it comes back.
 	static bool was_active = false;
 	const bool active = seamless_app_active();
+	static int redraw_again = 0;
 	if (active && !was_active) {
 		seamless_shape_reset = true;		// The window was hidden and is shown again
+		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
+		// Once more a quarter of a second on: the menu bar was seen
+		// missing after a switch back to the emulator, and the window may
+		// not have been on screen yet when this first redraw was made
+		redraw_again = 15;
+		extern int seamless_window_state(SDL_Window *window);
+		int ox = 0, oy = 0, ow = 0, oh = 0;
+		SDL_GetWindowPosition(sdl_window, &ox, &oy);
+		SDL_GetWindowSize(sdl_window, &ow, &oh);
+		seamless::DebugLog("activated: overlay at %d,%d %dx%d, state %d, guest screen %dx%d, %d rows above it",
+			ox, oy, ow, oh, seamless_window_state(sdl_window), VIDEO_MODE_X, VIDEO_MODE_Y, seamless_top);
+	} else if (active && redraw_again > 0 && --redraw_again == 0) {
+		seamless_shape_reset = true;
 		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
 	} else if (seamless_shape_fill || seamless_shape_whole != (seamless::GuestButtonDown() || seamless::MenuOpen()))
 		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
