@@ -823,6 +823,20 @@ change is held back while desktop mode is on); what the overlay shows after
 a resize (it is hidden while the emulator is not the active application,
 as it was throughout these tests).
 
+First real test (owner, 2026-12-08, external display plugged in while the
+guest ran): the guest went from 1800x1150 to 3440x1430, and the log shows
+what was assumed: macOS had moved all four host windows (280 rows down),
+and they were put back.
+
+Found in that test: a guest window dragged more than half way off the
+screen towards the neighbouring display vanished. The host gave the window
+to that display (it showed up 33 rows below that display's top in the
+log), where only the part beyond the guest screen was, which has no
+pixels. A host window is now only the part of the guest window that is on
+the guest screen, so it never reaches onto another display. Checked in the
+background VM by its frame: 647 wide on screen, 343 wide when dragged past
+the right edge, 647 again when dragged back.
+
 A guest window larger than the new screen keeps its size and runs off the
 bottom or the right, as on a real Mac.
 
