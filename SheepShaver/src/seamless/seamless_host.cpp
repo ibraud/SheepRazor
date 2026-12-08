@@ -299,6 +299,30 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 // HostShapeCommit() sets the shape again from that copy, so that what the
 // window shows follows what was written.
 #define SHAPE_GENERATION "seamless.shape"
+#define SHAPE_KEPT "seamless.shape.kept"
+
+static void SDLCALL free_kept_shape(void *, void *value)
+{
+	SDL_DestroySurface((SDL_Surface *)value);
+}
+
+// Set a window's shape. SDL's renderer notices a new shape by its address
+// alone, and SDL frees the old one as it takes the new: set twice between
+// two frames (a new size, then its content), the second can be where the
+// one the renderer knows was, and the renderer goes on masking the window
+// with what that was, stretched to the new size. (A pop-up window, opened,
+// showed as a column the width of its tab.) So the shape replaced is kept
+// until the next is set, and no new one can be where either was.
+static void set_shape(SDL_Window *win, SDL_Surface *s)
+{
+	SDL_PropertiesID props = SDL_GetWindowProperties(win);
+	SDL_Surface *old = (SDL_Surface *)SDL_GetPointerProperty(props, SDL_PROP_WINDOW_SHAPE_POINTER, NULL);
+	if (old)
+		old->refcount++;
+	SDL_SetWindowShape(win, s);
+	if (old)
+		SDL_SetPointerPropertyWithCleanup(props, SHAPE_KEPT, old, free_kept_shape, NULL);	// Frees the one kept before
+}
 
 SDL_Surface *HostShape(SDL_Window *win, bool solid, bool reset)
 {
@@ -314,7 +338,7 @@ SDL_Surface *HostShape(SDL_Window *win, bool solid, bool reset)
 		SDL_Surface *s = SDL_CreateSurface(ww, wh, SDL_PIXELFORMAT_ARGB8888);
 		if (s) {
 			SDL_FillSurfaceRect(s, NULL, solid ? 0xffffffff : 0);
-			SDL_SetWindowShape(win, s);
+			set_shape(win, s);
 			SDL_DestroySurface(s);
 		}
 		SDL_SetNumberProperty(props, SHAPE_GENERATION, SDL_GetNumberProperty(props, SHAPE_GENERATION, 0) + 1);
@@ -339,7 +363,7 @@ void HostShapeCommit(SDL_Window *win)
 		return;
 	SDL_Surface *copy = SDL_DuplicateSurface(shape);
 	if (copy) {
-		SDL_SetWindowShape(win, copy);
+		set_shape(win, copy);
 		SDL_DestroySurface(copy);
 	}
 }
