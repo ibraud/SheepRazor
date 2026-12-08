@@ -31,6 +31,9 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 // Destroy all host windows.
 void HostExit(void);
 
+// Place every host window again at the next frame (after a display change)
+void HostReplaceAll(void);
+
 // SDL's copy of a window's shape, the size of the window. Write 0xffffffff
 // where the window takes clicks, 0 elsewhere. See seamless_host.cpp.
 struct SDL_Surface *HostShape(SDL_Window *win, bool solid, bool reset);

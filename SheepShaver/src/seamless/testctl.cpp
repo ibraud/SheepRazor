@@ -266,6 +266,20 @@ static std::string handle(const std::string &line)
 		if (strcmp(cmd, "keydown")) ADBKeyUp((int)code);
 		return "ok";
 	}
+	if (!strcmp(cmd, "layout")) {
+		// Seamless mode: pretend the display is at X,Y with size WxH and
+		// a menu bar that leaves TOP rows above the guest screen
+		extern void SeamlessFakeLayout(bool on, int x, int y, int w, int h, int top);
+		int x = 0, y = 0, w = 0, h = 0, top = 0;
+		if (!strncmp(args, "off", 3)) {
+			SeamlessFakeLayout(false, 0, 0, 0, 0, 0);
+			return "ok";
+		}
+		if (sscanf(args, "%d %d %d %d %d", &x, &y, &w, &h, &top) != 5 || w < 320 || h - top < 240 || top < 0)
+			return "err usage: layout X Y W H TOP | layout off";
+		SeamlessFakeLayout(true, x, y, w, h, top);
+		return "ok";
+	}
 	if (!strcmp(cmd, "vsize")) {
 		extern void VideoDisplaySize(int w, int h);
 		int w = 0, h = 0;

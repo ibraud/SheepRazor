@@ -649,16 +649,16 @@ go wrong when the display changes:
 
 - The guest screen keeps the old display's size, so guest windows can sit
   outside the new one.
-- The pointer is mapped through the overlay window's current position,
-  while host windows are placed from a fixed origin, and a host window is
-  only placed again when the guest moves it. Once the host moves or
-  resizes our windows, the two no longer agree, and a click lands on a
-  different guest point than the one under the pointer.
+- Host windows are placed from a fixed origin (the top left of the primary
+  display) and a host window is only placed again when the guest moves it.
+  When a display goes away the host moves the windows that were on it;
+  after that a host window is no longer where the guest has its window,
+  and a click on it reaches the guest at a point where there is nothing.
 
 The second point is read from the code (`HostFrame()` in
-`seamless_host.cpp` and `seamless_feed_pointer()`); what macOS did to the
-windows was not observed. It fits the report but was not reproduced: there
-was no log of that run, and reproducing it means unplugging a display.
+`seamless_host.cpp`); what macOS did to the windows was not observed. It
+fits the report but was not reproduced: there was no log of that run, and
+reproducing it means unplugging a display.
 
 **Guest side, tried in a background VM (Mac OS 9.0.4).** The guest can be
 given a new screen size while it runs, with no guest software:
@@ -697,8 +697,8 @@ a guest set to fewer colours than millions, Mac OS 8.6, a change while a menu is
 drag is under way, and the same switch with the seamless overlay and host
 windows.
 
-The experiment is on the branch `display-changes`: `vsize W H` and `dci`
-in testctl, `VIDEO_LOG=file` for the driver's calls.
+The test commands are `vsize W H` and `dci` in testctl; `VIDEO_LOG=file`
+logs the driver's calls.
 
 **Host side.** SDL 3.4 turns macOS display changes into events (read from
 its source, not yet observed here):
@@ -759,10 +759,43 @@ not been brought up on Windows yet; this is for when it is.
   switched active and inactive, and their arrangement set from the host
   through the Display Manager. None of this has been tried.
 
-Proposed: A first, since it fixes the report and B and C both need it;
-then a time-boxed trial of the two things C stands on (a second video
-node giving a second device at boot; a display going inactive and active
-while the guest runs). B is not proposed. The choice is the owner's.
+Decided (owner, 2026-12-08): A first, on the main line; then C on a branch
+of its own, without the RAVE work. B is not wanted.
+
+**Model A as built.** `seamless_read_layout()` in `video_sdl3.cpp` gives
+the layout: the primary display's place and size, and the rows its menu
+bar is taller than the guest's. `seamless_follow_display()` looks at it
+twice a second, and at once after any SDL display event. A layout that
+differs has to be seen unchanged three times, a fifth of a second apart,
+before it is acted on.
+
+- Another size: the guest is asked to switch (as above). The layout comes
+  into use when the guest has switched: the overlay is resized in place,
+  and every host window is placed again from the new origin.
+- Same size somewhere else: taken into use at once.
+- Any display event, even with the layout unchanged: every host window is
+  placed again, since the host may have moved them.
+- The overlay window is now kept across changes of mode. It used to be
+  destroyed and made anew on each, and the old windows stayed in the
+  window server's list.
+- Display events, layouts and re-placements go to the seamless log.
+
+Tried in the background VM in seamless mode with `layout X Y W H TOP`
+in testctl, which stands in for the display (`layout off` goes back to the
+real one): smaller, moved without a change of size, a taller menu bar,
+back to the real display, and sixteen changes within three seconds
+(one switch, to the last). After each, the guest screen had the size
+asked for and the host windows were at the guest's positions from the new
+origin. One host window was captured after a change and drew correctly.
+
+Not tried: a real display being unplugged, plugged in or rearranged; a
+change while a menu is open, a drag is under way or desktop mode is on (a
+change is held back while desktop mode is on); what the overlay shows after
+a resize (it is hidden while the emulator is not the active application,
+as it was throughout these tests).
+
+A guest window larger than the new screen keeps its size and runs off the
+bottom or the right, as on a real Mac.
 
 ### M3: real backing store
 

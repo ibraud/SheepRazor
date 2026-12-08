@@ -159,9 +159,10 @@ static bool UseHardwareCursor(void)
  *  Video driver open routine
  */
 
-// Experimental (see "Display changes" in PLAN.md): a second interrupt
-// service, for changes of the connected display, and a log of what the guest
-// asks the driver (VIDEO_LOG=file)
+// Changes of the host display (see "Display changes" in PLAN.md): a second
+// interrupt service tells the guest that the connected display has changed,
+// and VideoDisplaySize() offers it the new size. VIDEO_LOG=file logs what
+// the guest asks the driver.
 static uint32 hidden_mode_id = 0;		// The mode of the previous display size: still in use, no longer offered
 static uint32 connect_service_id = 0;
 static volatile bool connect_pending = false;

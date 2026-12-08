@@ -73,6 +73,7 @@ static int restack_hold = 0;			// Ticks to wait before correcting the stacking
 static int tick_count = 0;
 static int order_settle = 0;			// Ticks to wait after restacking before reading the host order
 static int origin_x = 0, origin_y = 0;	// Host position of the guest screen
+static bool replace_all = false;		// Place every host window again at the next frame
 
 static HostWin *find(uint32 addr)
 {
@@ -417,6 +418,11 @@ int HostWindowCount(void)
 	return (int)hosts.size();
 }
 
+void HostReplaceAll(void)
+{
+	replace_all = true;
+}
+
 void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
                int dx, int dy, int dw, int dh, int px, int py, int ox, int oy)
 {
@@ -426,8 +432,16 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 				refresh(hosts[i], pixels, pitch, width, height, swap, dx, dy, dw, dh, false);
 		return;
 	}
-	origin_x = ox;
-	origin_y = oy;
+	if (ox != origin_x || oy != origin_y || replace_all) {
+		// The guest screen is somewhere else on the host, or the host may
+		// have moved our windows (a display went away): place them all again
+		origin_x = ox;
+		origin_y = oy;
+		replace_all = false;
+		for (size_t i = 0; i < hosts.size(); i++)
+			SDL_SetWindowPosition(hosts[i]->win, origin_x + hosts[i]->x, origin_y + hosts[i]->y);
+		DebugLog("host windows placed again from %d,%d (%d of them)", origin_x, origin_y, (int)hosts.size());
+	}
 	const std::vector<Window> &ws = Windows();
 	const bool changed = Generation() != last_generation;
 	last_generation = Generation();
