@@ -24,7 +24,7 @@
  *    key CODE             press and release
  *    shot PATH            write the guest screen to a 24-bit BMP file
  *    desktop on|off       -> ok (seamless mode: show or hide the guest desktop)
- *    seamless             -> ok win X Y guest X Y opaque 0|1 (host pointer as seamless mode sees it)
+ *    seamless             -> ok win X Y guest X Y opaque 0|1 desktop 0|1 button 0|1 menu 0|1 (host pointer as seamless mode sees it)
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
  *    quit                 close this connection
  */
@@ -249,8 +249,9 @@ static std::string handle(const std::string &line)
 	}
 	if (!strcmp(cmd, "seamless")) {
 		const seamless::TickInfo t = seamless::GetTickInfo();
-		char buf[96];
-		snprintf(buf, sizeof(buf), "ok win %d %d guest %d %d opaque %d desktop %d", t.win_x, t.win_y, t.guest_x, t.guest_y, (int)t.opaque, (int)seamless::ShowDesktop());
+		char buf[128];
+		snprintf(buf, sizeof(buf), "ok win %d %d guest %d %d opaque %d desktop %d button %d menu %d", t.win_x, t.win_y, t.guest_x, t.guest_y,
+			(int)t.opaque, (int)seamless::ShowDesktop(), (int)seamless::GuestButtonDown(), (int)seamless::MenuOpen());
 		return buf;
 	}
 	if (!strcmp(cmd, "peek")) {

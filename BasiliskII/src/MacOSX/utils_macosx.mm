@@ -169,8 +169,12 @@ void set_mouse_ignore(SDL_Window *window, int flag) {
 	}
 	dispatch_async(dispatch_get_main_queue(), ^{
 		NSWindow *w = get_nswindow(window);
-		if (w.ignoresMouseEvents != (BOOL)flag)
-			w.ignoresMouseEvents = flag;
+		// Set it even if it reads back the same: a window that was hidden
+		// and shown again (the overlay, on deactivation) was seen to take
+		// clicks while still reporting that it ignores them.
+		if (flag && w.ignoresMouseEvents)
+			w.ignoresMouseEvents = NO;
+		w.ignoresMouseEvents = flag;
 	});
 }
 

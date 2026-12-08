@@ -93,6 +93,8 @@ static int seamless_px = -1, seamless_py = -1;	// Host pointer in guest coordina
 static void seamless_tick(void);
 static void seamless_host_frame(bool have_dirty);
 static void seamless_feed_pointer(void);
+static bool seamless_pointer_on_guest(void);
+static bool seamless_swallowed[8];		// Button presses not passed to the guest
 #endif
 
 // Supported video modes
@@ -1895,6 +1897,28 @@ static void seamless_feed_pointer(void)
 	drv->mouse_moved((int)((gx - wx) / m), y);
 }
 
+// Is the host pointer over something the guest shows (a window, the menu
+// bar, an open menu), or is the guest in the middle of a drag? If not, a
+// click there is not the guest's, even if a host window of ours received it.
+static bool seamless_pointer_on_guest(void)
+{
+	if (!sdl_window || !drv || mouse_grabbed)
+		return true;
+	if (seamless::GuestButtonDown() || seamless::MenuOpen())
+		return true;
+	float gx, gy;
+	int wx, wy;
+	SDL_GetGlobalMouseState(&gx, &gy);
+	SDL_GetWindowPosition(sdl_window, &wx, &wy);
+	wy += seamless_top;
+	const float m = get_mag_rate();
+	int y = (int)floorf((gy - wy) / m);
+	if (y < 0 && y >= -seamless_top)
+		y = 0;
+	const int x = (int)((gx - wx) / m);
+	return seamless::OpaqueAt(x, y) || seamless::HitAt(x, y);
+}
+
 // Once per VBL, on the emulation thread: refresh the window mask, queue a
 // redraw of what changed, and let clicks through where the guest shows nothing.
 static void seamless_tick(void)
@@ -2539,8 +2563,16 @@ static void handle_events(void)
 			case SDL_EVENT_MOUSE_BUTTON_DOWN: {
 				unsigned int button = event.button.button;
 #ifdef ENABLE_SEAMLESS
-				if (seamless_mode)
+				if (seamless_mode) {
+					// A press away from everything the guest shows is not for
+					// the guest (seen when the overlay took a click it was
+					// supposed to let through)
+					if (button < 8 && !seamless_pointer_on_guest()) {
+						seamless_swallowed[button] = true;
+						break;
+					}
 					seamless_feed_pointer();	// The click must land where the pointer is now
+				}
 #endif
 				if (button == SDL_BUTTON_LEFT)
 					ADBMouseDown(0);
@@ -2553,8 +2585,13 @@ static void handle_events(void)
 			case SDL_EVENT_MOUSE_BUTTON_UP: {
 				unsigned int button = event.button.button;
 #ifdef ENABLE_SEAMLESS
-				if (seamless_mode)
+				if (seamless_mode) {
+					if (button < 8 && seamless_swallowed[button]) {
+						seamless_swallowed[button] = false;
+						break;
+					}
 					seamless_feed_pointer();
+				}
 #endif
 				if (button == SDL_BUTTON_LEFT)
 					ADBMouseUp(0);

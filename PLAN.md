@@ -489,6 +489,16 @@ Also in place:
 - Kid Pix needs a sound output selected in the guest (Sound control panel,
   Built-in); a system installed with `nosound` has none and Kid Pix's paint
   program then stops with "Couldn't create a required sound channel".
+- Stray clicks. The user saw a press-and-drag on a native window or the
+  macOS desktop, with the emulator in front, start a selection rectangle
+  in the guest. Not reproduced with posted events (posted clicks pass
+  through; a posted long press does not activate the target application
+  even with the emulator out of the picture, so it proves nothing). Two
+  defensive changes: a button press that is not over a guest window, the
+  menu bar or an open menu is no longer passed to the guest, whichever
+  host window received it; and the overlay's mouse-ignore setting is
+  re-applied by clearing and setting it. The press is then lost to the
+  host as well, if the overlay really did take it. Needs the user's check.
 - Hotkey-F2 (Ctrl-F2 by default) shows the whole guest screen, desktop and
   icons included, in the overlay, and hides it again. Tried through
   testctl (`desktop on|off`) and with a real Ctrl-F2 on the development
