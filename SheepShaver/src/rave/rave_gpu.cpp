@@ -20,6 +20,7 @@
  */
 
 #include "sysdeps.h"
+#include "prefs.h"
 #include "rave_gpu.h"
 
 #include <map>
@@ -192,6 +193,10 @@ bool init()
 		return device != NULL;
 	tried = true;
 
+	if (!PrefsFindBool("ravegpu")) {
+		why_not = "ravegpu is off";
+		return false;
+	}
 	const char *want = getenv("RAVE_BACKEND");
 	if (want && !strcmp(want, "soft")) {
 		why_not = "RAVE_BACKEND=soft";

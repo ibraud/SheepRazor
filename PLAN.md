@@ -749,6 +749,11 @@ the guest frame buffer. Shaders are Metal only so far; on other hosts,
 or with `RAVE_BACKEND=soft` in the environment, the rasteriser in
 rave.cpp draws.
 
+Both are preferences. `rave` (default false) offers the engine at all:
+when it is off the plug-in's initialisation fails and the guest behaves
+as if the file were not there. `ravegpu` (default true) lets the engine
+draw on the GPU; off, it uses the rasteriser.
+
 Measurement, to repeat as this develops. Bench VM at 1280x960, Graphing
 Calculator's window zoomed (3D pane 622x560), Demo > Surfaces, two 10 s
 windows starting 15 s and 30 s into the demo (`rb-start.sh`,

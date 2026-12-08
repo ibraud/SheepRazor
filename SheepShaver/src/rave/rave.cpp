@@ -40,6 +40,7 @@
 #include "macos_util.h"
 #include "thunks.h"
 #include "video.h"
+#include "prefs.h"
 #include "rave.h"
 #include "rave_gpu.h"
 
@@ -1136,6 +1137,9 @@ void RaveInit(void)
 
 uint32 RaveEntry(void)
 {
+	// Zero makes the plug-in fail to load, so the guest never sees an engine
+	if (!PrefsFindBool("rave"))
+		return 0;
 	return stub_code[M_PLUGIN_INIT];
 }
 
