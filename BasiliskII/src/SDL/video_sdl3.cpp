@@ -1062,33 +1062,18 @@ static int present_sdl_video()
     // Copy the texture to the display
 #ifdef ENABLE_SEAMLESS
 	if (seamless_mode && seamless_top > 0) {
-		// The guest menu bar is shorter than the host's. Fill the rows
-		// above it with the guest menu bar's background colour, so that
-		// the host menu bar is covered completely.
+		// The guest menu bar is shorter than the host's. The rows above it
+		// are filled with black, so that the host menu bar is covered
+		// completely; the guest menu bar itself is shown as it is.
 		// Coordinates are logical: the guest screen plus the rows above it
 		const float out_w = (float)host_surface->w, out_h = (float)(host_surface->h + seamless_top);
 		const float top = (float)seamless_top;
-		uint32 c;
-		memcpy(&c, (const uint8 *)host_surface->pixels + 8 * host_surface->pitch + 6 * 4, 4);
-		if (host_surface == guest_surface)
-			c = __builtin_bswap32(c);
-		SDL_SetRenderDrawColor(sdl_renderer, (c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff, 255);
 		const SDL_FRect dst = { 0, top, out_w, out_h - top };
 		if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, &dst))
 			return -1;
-		// Move the menu bar's top edge (a highlight row and two rounded
-		// corners) to the top of the padding, so no seam shows.
-		const float cs = 4;		// Corner size
-		const SDL_FRect band = { 0, 0, out_w, top + 1 };
-		const SDL_FRect lfill = { 0, top, cs, cs }, rfill = { out_w - cs, top, cs, cs };
+		const SDL_FRect band = { 0, 0, out_w, top };
+		SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
 		SDL_RenderFillRect(sdl_renderer, &band);
-		SDL_RenderFillRect(sdl_renderer, &lfill);
-		SDL_RenderFillRect(sdl_renderer, &rfill);
-		const SDL_FRect row_src = { 0, 0, out_w, 1 }, row_dst = { 0, 0, out_w, 1 };
-		const SDL_FRect l_src = { 0, 0, cs, cs }, r_src = { out_w - cs, 0, cs, cs };
-		SDL_RenderTexture(sdl_renderer, sdl_texture, &row_src, &row_dst);
-		SDL_RenderTexture(sdl_renderer, sdl_texture, &l_src, &l_src);
-		SDL_RenderTexture(sdl_renderer, sdl_texture, &r_src, &r_src);
 	} else
 #endif
     if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, NULL)) {
