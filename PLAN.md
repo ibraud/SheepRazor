@@ -335,6 +335,22 @@ possible, with SDL carrying the windowing.
 | Linux on Wayland | 3 | via SDL | Wayland does not let applications place their own windows. Run through XWayland; native support is unverified. |
 | Legacy X11 driver (`video_x.cpp`) | none | old non-SDL code | Not targeted. |
 
+Windows notes (2026-12-08, MinGW32 build on the Windows 11 machine).
+
+Building there after a `git checkout`: the files in `src/Windows` that
+are symbolic links in the repository come out as one-line text files
+and must be replaced by their targets (`make links` does not cover
+them all).
+
+JIT and structure layout: the Windows Makefile does not build the JIT's
+code templates, it takes `cygwin_precompiled_dyngen/*.hpp`, which have
+offsets into `powerpc_block_info` and `powerpc_cpu` built in. The block
+links added on 2026-12-07 sat in front of `entry_point`, so translated
+code jumped through an empty field to address 0 and the emulator died
+at start with `jit true`. The links and the generation counter are now
+the last members of their structures. Nothing may be added in front of
+existing members of those two structures.
+
 ## 3. Milestones
 
 ### Phase 0: fork and baseline
