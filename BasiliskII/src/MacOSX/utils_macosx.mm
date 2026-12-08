@@ -153,11 +153,23 @@ int seamless_host_menubar_height(void)
 
 // A host window standing in for one guest window: the guest draws its own
 // shadow, so the host adds none.
+// Our windows are placed by the guest only. Left movable, the host took a
+// drag that began in one (an icon dragged in the Finder) for a drag of the
+// window itself, and offered its window tiling zones at the screen edges.
+static void seamless_not_movable(NSWindow *w)
+{
+	if (w.movable)
+		w.movable = NO;
+	if (w.movableByWindowBackground)
+		w.movableByWindowBackground = NO;
+}
+
 void seamless_setup_window(SDL_Window *window)
 {
 	NSWindow *w = get_nswindow(window);
 	if (w.hasShadow)
 		w.hasShadow = NO;
+	seamless_not_movable(w);
 }
 
 // The overlay carrying the guest menu bar and open menus: above the host
@@ -171,6 +183,7 @@ void seamless_setup_overlay(SDL_Window *window)
 		w.hidesOnDeactivate = YES;
 	if (w.hasShadow)
 		w.hasShadow = NO;
+	seamless_not_movable(w);
 }
 #endif
 
