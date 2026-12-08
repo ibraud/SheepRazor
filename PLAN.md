@@ -684,6 +684,42 @@ has a documented fallback.
 - Guest menus rebuilt as a native menu bar where the host has one.
 - File drag and drop from the host, using the existing host-directory volume.
 
+### Later: 3D acceleration for the guest (feasibility notes, 2026-12-07)
+
+Nothing in the guest is accelerated by the GPU today; OpenGL, RAVE and
+QuickDraw 3D run on Apple's software renderers under the interpreter.
+Two routes were weighed: emulating a Rage 128 so that ATI's own drivers
+load, or a paravirtual RAVE engine. Read from the 9.0.4 install (binaries
+inspected in a scratch folder, none of it in this repository):
+
+- `OpenGLRendererATI` touches no hardware. It imports only RAVE
+  (`QuickDraw 3D Accelerator`), a few QuickDraw region and device-list
+  calls, and OpenGLMemory. It accepts a RAVE engine whose gestalt
+  selector 2 answers 1 and selector 3 answers 5 or less (read as vendor
+  ID = ATI and engine ID, from memory of RAVE.h; not checked against the
+  header). The call names are inferred from the import order.
+- It passes about 44 distinct values between 1000 and 1068 in the tag
+  argument, which is the engine-specific range: ATI-private state
+  variables that an impostor engine would have to honour.
+- Graphing Calculator calls RAVE directly, with only standard calls
+  (find engine, gestalt, draw context, textures).
+- The clean install has no ATI hardware driver. Those ("ATI Rage 128 3D
+  Accelerator", "ATI RAVE Engine", "ATI Driver Update" and others) are
+  only inside the installer's Tome archives and were not extracted.
+- The emulator can already look up guest library functions
+  (`FindLibSymbol`) and hand the guest host functions (`NativeTVECT`),
+  so an engine can be registered with `QARegisterEngine` without
+  PowerPC code of our own.
+
+So the cheaper route is a host-backed RAVE engine: first with standard
+RAVE only (Graphing Calculator, RAVE games), then answering as ATI with
+the private tags so that Apple's OpenGL uses it. Costs either way: the
+host side needs a depth buffer, so SDL's GPU API or Metal and not
+SDL_Renderer; the result has to be copied back into the guest frame
+buffer on every swap, because the seamless windows are built from it;
+transform and lighting stay in the interpreter. Not verified: that RAVE
+enumerates engines properly under SheepShaver.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
