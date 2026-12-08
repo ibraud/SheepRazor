@@ -804,6 +804,19 @@ back to the real display, and sixteen changes within three seconds
 asked for and the host windows were at the guest's positions from the new
 origin. One host window was captured after a change and drew correctly.
 
+Colour depth, tried with the `multi-display` build, which has a test call
+for it: switching the guest to 256 colours and back keeps the one overlay
+window, and a guest at 256 colours stays at 256 through a change of
+layout. What the host windows show at 256 colours after a change was not
+looked at.
+
+`tests/seamless/host_scenario.py`, run against the background VM, reports
+the same before and after this work: window positions and sizes agree at
+every step, and the comparison of the front window's pixels fails from
+the first step on (also with the build from before). The test was written
+on a display at scale 1 with another disk; why the pixels differ here was
+not looked into.
+
 Not tried: a real display being unplugged, plugged in or rearranged; a
 change while a menu is open, a drag is under way or desktop mode is on (a
 change is held back while desktop mode is on); what the overlay shows after
