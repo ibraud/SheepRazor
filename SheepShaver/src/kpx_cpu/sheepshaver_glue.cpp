@@ -990,6 +990,16 @@ void HandleInterrupt(powerpc_registers *r)
 	}
 #endif
 
+#ifdef ENABLE_SEAMLESS
+	// A request from the redraw thread to present, between two guest
+	// ticks. Nothing for the guest in that.
+	{
+		extern bool VideoHostPresentPending(void);
+		if (VideoHostPresentPending() && InterruptFlags == 0)
+			return;
+	}
+#endif
+
 	// Do nothing if interrupts are disabled
 	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0)
 		return;

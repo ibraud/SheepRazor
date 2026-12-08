@@ -98,6 +98,9 @@ static bool seamless_swallowed[8];		// Button presses not passed to the guest
 static volatile bool seamless_shape_reset = false;	// Set the overlay's shape afresh at the next redraw
 static volatile bool seamless_shape_fill = false;	// The overlay's shape is new and still to be written
 static volatile bool seamless_shape_whole = false;	// The overlay's shape is solid all over (button held, menu open)
+static bool seamless_fast_refresh = false;	// Redraw the host side at 120 Hz
+static volatile bool seamless_present_pending = false;	// The redraw thread asks the emulation thread to present
+static bool seamless_present_only = false;	// A present between two ticks is under way
 static bool seamless_f2_hotkey = false;		// F2 went down as a hotkey; swallow its release
 static bool seamless_right_ctrl = false;	// A right button press is being passed on as Control-click
 static std::vector<int> seamless_right_queue;	// Its steps, one per tick: 1 Control down, 2 button down, 3 button up, 4 Control up, 0 wait
@@ -927,7 +930,8 @@ static int present_sdl_video()
 {
 #ifdef ENABLE_SEAMLESS
 	if (SDL_RectEmpty(&sdl_update_video_rect)) {
-		seamless_host_frame(false);		// Windows can still have moved
+		if (!seamless_present_only)
+			seamless_host_frame(false);		// Windows can still have moved
 		return 0;
 	}
 #endif
@@ -1585,6 +1589,10 @@ bool VideoInit(bool classic)
 				seamless_top = 0;
 			default_height -= seamless_top;
 #endif
+			// On a display that refreshes faster than the guest's 60 Hz
+			// tick, what the guest draws is put on the host twice per tick
+			const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+			seamless_fast_refresh = dm && dm->refresh_rate >= 100.0f;
 		}
 #endif
 	}
@@ -2114,6 +2122,27 @@ static void seamless_tick(void)
 		case 4: if (!(SDL_GetModState() & SDL_KMOD_CTRL)) ADBKeyUp(0x36); break;
 		}
 	}
+}
+#endif
+
+#ifdef ENABLE_SEAMLESS
+// Called on the emulation thread whenever it handles an interrupt. If the
+// redraw thread asked for it, put what changed on the host now: only
+// pixels, none of what is done once per guest tick. Returns whether it
+// had been asked to.
+bool VideoHostPresentPending(void)
+{
+	if (!seamless_present_pending)
+		return false;
+	seamless_present_pending = false;
+	if (seamless_mode && sdl_window && drv && SDL_GetCurrentThreadID() == sdl_renderer_thread_id) {
+		seamless_present_only = true;
+		seamless::host_pixels_only = true;
+		present_sdl_video();
+		seamless::host_pixels_only = false;
+		seamless_present_only = false;
+	}
+	return true;
 }
 #endif
 
@@ -3280,11 +3309,16 @@ static int redraw_func(void *arg)
 	while (!redraw_thread_cancel) {
 
 		// Wait
-		next += VIDEO_REFRESH_DELAY;
+#ifdef ENABLE_SEAMLESS
+		const int refresh_delay = (seamless_fast_refresh && seamless_mode) ? 1000000 / 120 : VIDEO_REFRESH_DELAY;
+#else
+		const int refresh_delay = VIDEO_REFRESH_DELAY;
+#endif
+		next += refresh_delay;
 		int32 delay = int32(next - GetTicks_usec());
 		if (delay > 0)
 			Delay_usec(delay);
-		else if (delay < -VIDEO_REFRESH_DELAY)
+		else if (delay < -refresh_delay)
 			next = GetTicks_usec();
 		ticks++;
 
@@ -3296,6 +3330,13 @@ static int redraw_func(void *arg)
 
 		// Process pending events and update display
 		do_video_refresh();
+#ifdef ENABLE_SEAMLESS
+		// Have what changed presented now and not at the guest's next tick
+		if (seamless_fast_refresh && seamless_mode) {
+			seamless_present_pending = true;
+			TriggerInterrupt();
+		}
+#endif
 	}
 
 #if DEBUG

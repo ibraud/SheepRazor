@@ -420,6 +420,12 @@ int HostWindowCount(void)
 void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
                int dx, int dy, int dw, int dh, int px, int py, int ox, int oy)
 {
+	if (host_pixels_only) {
+		if (pixels && Generation() == last_generation)
+			for (size_t i = 0; i < hosts.size(); i++)
+				refresh(hosts[i], pixels, pitch, width, height, swap, dx, dy, dw, dh, false);
+		return;
+	}
 	origin_x = ox;
 	origin_y = oy;
 	const std::vector<Window> &ws = Windows();

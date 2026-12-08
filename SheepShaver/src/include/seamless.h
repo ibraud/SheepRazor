@@ -138,6 +138,10 @@ extern bool debug_no_overlay;	// Keep the overlay window hidden
 // no raises forwarded to the guest.
 extern bool space_mode;
 
+// Set around a HostFrame() call made between two guest ticks: bring the
+// windows' pixels up to date and do nothing else.
+extern bool host_pixels_only;
+
 struct TickInfo {
 	int win_x, win_y;			// Host position of the overlay window
 	int guest_x, guest_y;		// Host pointer mapped to guest coordinates
