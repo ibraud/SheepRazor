@@ -515,6 +515,18 @@ Also in place:
   passed to the guest, whichever window received it.
   Lesson for tests: move the pointer with posted mouse-moved events
   (`glide`), not by warping it.
+- Sound hang (not a seamless matter; upstream, arm64). The user played a
+  voice in the Speech control panel and the guest's front application
+  hung, with the pointer and clock still running. In the hung emulator:
+  the audio thread was waiting for the guest to acknowledge an audio
+  interrupt, the audio interrupt flag was clear and the semaphore at 0,
+  so the request had been lost. `atomic_or/and/add` in `main_unix.cpp`
+  rely on a spinlock that exists only where `sysdeps.h` has a
+  test-and-set, which excludes arm64; there they compiled to a plain
+  load/modify/store (checked in the disassembly), so a flag set by the
+  audio thread could be overwritten by the emulation thread clearing
+  another. Now compiler atomics. Not reproduced on demand: six plays
+  worked on both the old and the new build, as expected of a rare race.
 - Diagnostics: with `SEAMLESS_LOG=<file>` in the environment the emulator
   logs activation, overlay state, button presses and raises with
   millisecond time stamps. testctl `debug noraise|nooverlay on|off` are

@@ -332,6 +332,29 @@ uintptr SignalStackBase(void)
  *  Atomic operations
  */
 
+// These are called from several threads (the audio thread sets an interrupt
+// flag while the emulation thread clears another), so they must really be
+// atomic. The spinlock below only exists on hosts with a test-and-set
+// primitive in sysdeps.h, which does not include arm64: there the
+// operations used to be plain load/modify/store, and an interrupt flag
+// set by another thread could be lost. A lost audio flag left the audio
+// thread waiting for ever, and the guest's sound (Speech, for one) hung.
+#if defined(__GNUC__)
+int atomic_add(int *var, int v)
+{
+	return __atomic_fetch_add(var, v, __ATOMIC_SEQ_CST);
+}
+
+int atomic_and(int *var, int v)
+{
+	return __atomic_fetch_and(var, v, __ATOMIC_SEQ_CST);
+}
+
+int atomic_or(int *var, int v)
+{
+	return __atomic_fetch_or(var, v, __ATOMIC_SEQ_CST);
+}
+#else
 #if HAVE_SPINLOCKS
 static spinlock_t atomic_ops_lock = SPIN_LOCK_UNLOCKED;
 #else
@@ -365,6 +388,7 @@ int atomic_or(int *var, int v)
 	spin_unlock(&atomic_ops_lock);
 	return ret;
 }
+#endif
 #endif
 
 
