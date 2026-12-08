@@ -2502,7 +2502,13 @@ static int event2keycode(SDL_KeyboardEvent const &key, bool key_down)
 	case SDLK_LEFT: return 0x3b;
 	case SDLK_RIGHT: return 0x3c;
 
-	case SDLK_ESCAPE: if (is_hotkey_down(key)) {if (!key_down) { quit_full_screen = true; emerg_quit = true; } return CODE_HOTKEY;} else return 0x35;
+	case SDLK_ESCAPE:
+#ifdef ENABLE_SEAMLESS
+		// Hotkey-Shift-Escape shows or hides the guest desktop (so does
+		// hotkey-F2). Without Shift it is the emergency quit, below.
+		if (seamless_mode && is_hotkey_down(key) && (key.mod & SDL_KMOD_SHIFT)) {if (!key_down) seamless::SetShowDesktop(!seamless::ShowDesktop()); return CODE_HOTKEY;}
+#endif
+		if (is_hotkey_down(key)) {if (!key_down) { quit_full_screen = true; emerg_quit = true; } return CODE_HOTKEY;} else return 0x35;
 
 	case SDLK_F1: if (is_hotkey_down(key)) {if (!key_down) SysMountFirstFloppy(); return CODE_HOTKEY;} else return 0x7a;
 	case SDLK_F2:
