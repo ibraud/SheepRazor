@@ -2059,7 +2059,7 @@ void SeamlessFakeLayout(bool on, int x, int y, int w, int h, int top)
 static void seamless_follow_display(void)
 {
 	extern void VideoDisplaySize(int w, int h);
-	static int wait = 30, stable = 0;
+	static int wait = 30, stable = 0, again = 0;
 	static bool replace = false;
 	static SeamlessLayout seen = { 0, 0, 0, 0, 0, false };
 
@@ -2067,6 +2067,16 @@ static void seamless_follow_display(void)
 		seamless_displays_changed = false;
 		replace = true;				// The host may have moved our windows
 		wait = 0;
+		again = 90;					// ... and may move them some more: once again when it has gone quiet
+		int ox = 0, oy = 0, ow = 0, oh = 0;
+		SDL_GetWindowPosition(sdl_window, &ox, &oy);
+		SDL_GetWindowSize(sdl_window, &ow, &oh);
+		seamless::DebugLog("overlay at %d,%d %dx%d, belongs at %d,%d %dx%d", ox, oy, ow, oh,
+			seamless_layout.x, seamless_layout.y, seamless_layout.w, seamless_layout.h + seamless_layout.top);
+	}
+	if (again > 0 && --again == 0) {
+		seamless::HostReplaceAll();
+		seamless_shape_reset = true;
 	}
 	if (seamless_next_valid && ++seamless_next_age > 600) {
 		seamless::DebugLog("layout: the guest did not switch to %dx%d; asking again", seamless_next.w, seamless_next.h);

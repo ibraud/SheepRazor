@@ -438,9 +438,18 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		origin_x = ox;
 		origin_y = oy;
 		replace_all = false;
-		for (size_t i = 0; i < hosts.size(); i++)
-			SDL_SetWindowPosition(hosts[i]->win, origin_x + hosts[i]->x, origin_y + hosts[i]->y);
-		DebugLog("host windows placed again from %d,%d (%d of them)", origin_x, origin_y, (int)hosts.size());
+		int moved = 0;
+		for (size_t i = 0; i < hosts.size(); i++) {
+			HostWin *h = hosts[i];
+			int x = 0, y = 0;
+			SDL_GetWindowPosition(h->win, &x, &y);
+			if (x != origin_x + h->x || y != origin_y + h->y) {
+				moved++;
+				DebugLog("  host window '%s' was at %d,%d, belongs at %d,%d", h->title.c_str(), x, y, origin_x + h->x, origin_y + h->y);
+			}
+			SDL_SetWindowPosition(h->win, origin_x + h->x, origin_y + h->y);
+		}
+		DebugLog("host windows placed again from %d,%d (%d of them, %d were elsewhere)", origin_x, origin_y, (int)hosts.size(), moved);
 	}
 	const std::vector<Window> &ws = Windows();
 	const bool changed = Generation() != last_generation;
