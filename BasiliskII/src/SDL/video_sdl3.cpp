@@ -241,6 +241,71 @@ static void (*video_refresh)(void);
 
 // Prototypes
 static int redraw_func(void *arg);
+#ifdef ENABLE_SEAMLESS
+// Until the guest has drawn its menu bar, an empty one is shown in its
+// place: the host menu bar is already hidden by then, and the rows above
+// the guest's are already black. Drawn in the grays of the platinum
+// appearance, corners rounded into black as the guest's are.
+static void seamless_draw_blank_menubar(int w, int h)
+{
+	// The guest's own menu bar is there when, near its left end, one colour
+	// runs down it and a black line closes it. (Before that the guest shows
+	// black, then the gray pattern of its startup screen.) Once seen it is
+	// taken to stay, until the screen is black again: the guest starting anew.
+	static bool seen = false;
+	if (host_surface && host_surface->pixels && SDL_BYTESPERPIXEL(host_surface->format) == 4 && w >= 32 && h > SEAMLESS_GUEST_MBAR) {
+		const int x = 3;
+		#define MBAR_PIXEL(y) (*(const uint32 *)((const uint8 *)host_surface->pixels + (size_t)(y) * host_surface->pitch + x * 4) & 0xffffff)
+		const uint32 body = MBAR_PIXEL(9);
+		bool same = true;
+		for (int y = 10; y <= 17; y++)
+			same = same && MBAR_PIXEL(y) == body;
+		const bool was = seen;
+		if (same && body != 0 && MBAR_PIXEL(19) == 0)
+			seen = true;
+		else if (same && body == 0 && MBAR_PIXEL(1) == 0)
+			seen = false;
+		if (seen != was)
+			seamless::DebugLog(seen ? "the guest has drawn its menu bar" : "guest screen black: an empty menu bar is shown until the guest draws its own");
+		#undef MBAR_PIXEL
+	}
+	if (seen || w < 32)
+		return;
+
+	const float top = (float)(seamless_top > 0 ? seamless_top : 0), fw = (float)w;
+	struct Band { int y, rows; uint8 gray; };
+	static const Band bands[] = { {0, 1, 0xff}, {1, 17, 0xdd}, {18, 1, 0x99}, {19, 1, 0x00} };
+	for (size_t i = 0; i < sizeof(bands) / sizeof(bands[0]); i++) {
+		const SDL_FRect r = { 0, top + bands[i].y, fw, (float)bands[i].rows };
+		SDL_SetRenderDrawColor(sdl_renderer, bands[i].gray, bands[i].gray, bands[i].gray, 255);
+		SDL_RenderFillRect(sdl_renderer, &r);
+	}
+	// The ends: rows 0 to 18, seven columns on the left and six on the right
+	static const uint8 left[8][7] = {
+		{0x00,0x00,0x00,0x00,0x00,0x55,0xaa}, {0x00,0x00,0x00,0x55,0xaa,0xff,0xff},
+		{0x00,0x00,0x55,0xdd,0xff,0xdd,0xdd}, {0x00,0x55,0xdd,0xff,0xdd,0xdd,0xdd},
+		{0x00,0xaa,0xff,0xdd,0xdd,0xdd,0xdd}, {0x55,0xff,0xdd,0xdd,0xdd,0xdd,0xdd},
+		{0xaa,0xff,0xdd,0xdd,0xdd,0xdd,0xdd}, {0xdd,0xff,0xdd,0xdd,0xdd,0xdd,0xdd} };
+	static const uint8 right[8][6] = {
+		{0x55,0x22,0x00,0x00,0x00,0x00}, {0xbb,0x88,0x55,0x00,0x00,0x00},
+		{0xdd,0xbb,0x88,0x55,0x00,0x00}, {0xdd,0xdd,0xbb,0x88,0x55,0x00},
+		{0xdd,0xdd,0xdd,0xbb,0x88,0x22}, {0xdd,0xdd,0xdd,0xdd,0xaa,0x55},
+		{0xdd,0xdd,0xdd,0xdd,0xbb,0x77}, {0xdd,0xdd,0xdd,0xdd,0xcc,0x88} };
+	for (int y = 0; y < 19; y++) {
+		for (int x = 0; x < 7; x++) {
+			const uint8 g = y < 8 ? left[y][x] : y == 18 ? (x == 0 ? 0xdd : 0x99) : (x == 0 ? 0xff : 0xdd);
+			SDL_SetRenderDrawColor(sdl_renderer, g, g, g, 255);
+			SDL_RenderPoint(sdl_renderer, (float)x, top + y);
+		}
+		for (int x = 0; x < 6; x++) {
+			const uint8 g = y < 8 ? right[y][x] : y == 18 ? 0x99 : (x == 5 ? 0x99 : 0xdd);
+			SDL_SetRenderDrawColor(sdl_renderer, g, g, g, 255);
+			SDL_RenderPoint(sdl_renderer, (float)(w - 6 + x), top + y);
+		}
+	}
+}
+#endif
+
 static int present_sdl_video();
 static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event);
 static bool is_fullscreen(SDL_Window *);
@@ -1150,7 +1215,11 @@ static int present_sdl_video()
     if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, NULL)) {
 		return -1;
 	}
-	
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		seamless_draw_blank_menubar(host_surface->w, host_surface->h);
+#endif
+
     // Update the display
 	SDL_RenderPresent(sdl_renderer);
     
