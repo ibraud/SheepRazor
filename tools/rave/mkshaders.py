@@ -5,11 +5,15 @@ Reads shaders/rave.vert.hlsl and shaders/rave.frag.hlsl and writes
 SheepShaver/src/rave/rave_shaders.h, which is checked in, so building
 the emulator needs none of the tools used here.
 
-  SPIR-V (Vulkan)        glslangValidator, or dxc when --dxc is given
+  SPIR-V (Vulkan)        glslangValidator
   Metal source           spirv-cross, from the SPIR-V
-  DXIL (Direct3D 12)     dxc, only when --dxc is given
+  DXIL (Direct3D 12)     dxc, only when --dxc is given; without it the
+                         DXIL already in the header is kept
 
     tools/rave/mkshaders.py [--dxc /path/to/dxc]
+
+dxc must be one that signs its output (Microsoft's Windows build, which
+has dxil.dll beside it); Direct3D refuses unsigned DXIL.
 """
 
 import argparse
@@ -45,9 +49,21 @@ def c_string(name, text):
     return "\n".join(lines) + ";\n"
 
 
+def old_dxil(stage):
+    """The DXIL array for a stage as the header has it now, or nothing"""
+    try:
+        text = open(OUT).read()
+    except OSError:
+        return ""
+    start = text.find("const unsigned char %s_dxil[] = {" % stage)
+    if start < 0:
+        return ""
+    return text[start:text.index("};", start) + 2] + "\n"
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dxc", help="DirectX shader compiler, for DXIL (and then also for the SPIR-V)")
+    ap.add_argument("--dxc", help="DirectX shader compiler, for DXIL")
     args = ap.parse_args()
 
     parts = []
@@ -56,10 +72,7 @@ def main():
             src = os.path.join(HERE, "shaders", "rave.%s.hlsl" % short)
             spv = os.path.join(tmp, short + ".spv")
             msl = os.path.join(tmp, short + ".metal")
-            if args.dxc:
-                run(args.dxc, "-spirv", "-T", profile, "-E", "main", "-Fo", spv, src)
-            else:
-                run("glslangValidator", "-D", "-V", "-S", short, "-e", "main", "-o", spv, src)
+            run("glslangValidator", "-D", "-V", "-S", short, "-e", "main", "-o", spv, src)
             run("spirv-cross", spv, "--msl", "--output", msl)
             parts.append(c_bytes("%s_spirv" % stage, open(spv, "rb").read()))
             parts.append(c_string("%s_msl" % stage, open(msl).read()))
@@ -67,12 +80,16 @@ def main():
                 dxil = os.path.join(tmp, short + ".dxil")
                 run(args.dxc, "-T", profile, "-E", "main", "-Fo", dxil, src)
                 parts.append(c_bytes("%s_dxil" % stage, open(dxil, "rb").read()))
+            else:
+                parts.append(old_dxil(stage))
 
     with open(OUT, "w") as f:
         f.write("// Made by tools/rave/mkshaders.py from tools/rave/shaders/*.hlsl. Do not edit.\n\n")
-        f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n\n" % (1 if args.dxc else 0))
+        f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n\n" % (1 if "_dxil[]" in "".join(parts) else 0))
         f.write("\n".join(parts))
     print("wrote", os.path.normpath(OUT))
+    if not args.dxc:
+        print("DXIL was not compiled: what the header had is kept. If a shader changed, run again with --dxc.")
 
 
 if __name__ == "__main__":

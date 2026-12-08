@@ -755,11 +755,25 @@ ahead of time by `tools/rave/mkshaders.py` into the checked-in
 shader tools; changing a shader needs glslang and spirv-cross (both in
 Homebrew).
 
-| GPU API      | Shader form                       | State                                  |
-|--------------|-----------------------------------|----------------------------------------|
-| Metal        | Metal source, from the SPIR-V     | run on macOS, same picture and speed as the hand-written shaders it replaced |
-| Vulkan       | SPIR-V                            | run on macOS through MoltenVK (`SDL_GPU_DRIVER=vulkan SDL_VULKAN_LIBRARY=/opt/homebrew/lib/libMoltenVK.dylib`); no native Vulkan host tried |
-| Direct3D 12  | DXIL                              | not generated: needs `dxc` (`mkshaders.py --dxc PATH`), which neither this Mac nor the Windows host has. Until then a Windows host uses Vulkan if it has a driver, else the rasteriser |
+| GPU API      | Shader form                   | Run on                                               |
+|--------------|-------------------------------|------------------------------------------------------|
+| Metal        | Metal source, from the SPIR-V | macOS: emulator (Surfaces demo) and gputest          |
+| Vulkan       | SPIR-V                        | macOS through MoltenVK (`SDL_GPU_DRIVER=vulkan SDL_VULKAN_LIBRARY=/opt/homebrew/lib/libMoltenVK.dylib`): emulator and gputest. Windows 11, native driver: gputest |
+| Direct3D 12  | DXIL                          | Windows 11: gputest. It is SDL's default there       |
+
+DXIL needs a `dxc` that signs its output, so it is compiled on the
+Windows host (`mkshaders.py --dxc PATH`; scoop's dxc 1.9 is there under
+`scoop\apps\dxc\1.9.2609\bin\x64`). Run without `--dxc`, the script
+keeps the DXIL the header already has, so after changing a shader it
+must be run once with it.
+
+`tools/rave/gputest` builds rave_gpu.cpp without the emulator, draws
+plain, depth-tested, textured, blended and shaded triangles into a
+64x64 target and checks the pixels read back, over two frames. All
+pass on the four combinations above. The emulator itself has not been
+run with the engine on Windows. On Windows link it `-static`: over SSH
+a program that has to find the MinGW runtime DLLs through scoop's
+`current` links dies at start with STATUS_UNTRUSTED_MOUNT_POINT.
 
 Both are preferences. `rave` (default false) offers the engine at all:
 when it is off the plug-in's initialisation fails and the guest behaves
