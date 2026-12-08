@@ -206,14 +206,23 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 		}
 		h->fresh = false;
 		// The window takes clicks, and shows, where it has pixels
-		SDL_Surface *shape = HostShape(h->win);
+		const int gen = HostShapeGeneration(h->win);
+		SDL_Surface *shape = HostShape(h->win, false, false);
 		if (shape && shape->w == h->w && shape->h == h->h) {
+			bool changed = HostShapeGeneration(h->win) != gen;
 			for (int y = 0; y < h->h; y++) {
 				const uint32 *d = &h->pix[(size_t)y * h->w];
 				uint32 *sp = (uint32 *)((uint8 *)shape->pixels + (size_t)y * shape->pitch);
-				for (int x = 0; x < h->w; x++)
-					sp[x] = (d[x] >> 24) ? 0xffffffff : 0;
+				for (int x = 0; x < h->w; x++) {
+					const uint32 v = (d[x] >> 24) ? 0xffffffff : 0;
+					if (sp[x] != v) {
+						sp[x] = v;
+						changed = true;
+					}
+				}
 			}
+			if (changed)
+				HostShapeCommit(h->win);			// It shows where it takes clicks
 		}
 	} else {
 		if (x0 >= x1 || y0 >= y1)
@@ -256,10 +265,20 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 // window gets a shape that is solid exactly where the window shows guest
 // pixels: that is both what it must show and where it must take clicks.
 //
+// SDL takes what a window shows from the shape as it is when the shape is
+// set (and again when the window is shown or resized), but looks at the
+// shape as it is now when deciding about clicks. Hence:
+//
 // HostShape() returns SDL's own copy of the shape, the size of the window,
-// created clear if there is none of that size yet. The caller writes
-// 0xffffffff or 0 into it; SDL reads it as it is at the time.
-SDL_Surface *HostShape(SDL_Window *win)
+// for writing 0xffffffff or 0 into. If there is none of that size yet, or
+// reset is true, a new one is set first, solid or clear, and the number
+// kept in the window's "seamless.shape" property goes up, which tells the
+// caller to write all of it.
+// HostShapeCommit() sets the shape again from that copy, so that what the
+// window shows follows what was written.
+#define SHAPE_GENERATION "seamless.shape"
+
+SDL_Surface *HostShape(SDL_Window *win, bool solid, bool reset)
 {
 	if (!win)
 		return NULL;
@@ -269,18 +288,38 @@ SDL_Surface *HostShape(SDL_Window *win)
 		return NULL;
 	SDL_PropertiesID props = SDL_GetWindowProperties(win);
 	SDL_Surface *shape = (SDL_Surface *)SDL_GetPointerProperty(props, SDL_PROP_WINDOW_SHAPE_POINTER, NULL);
-	if (!shape || shape->w != ww || shape->h != wh) {
+	if (reset || !shape || shape->w != ww || shape->h != wh) {
 		SDL_Surface *s = SDL_CreateSurface(ww, wh, SDL_PIXELFORMAT_ARGB8888);
 		if (s) {
-			SDL_FillSurfaceRect(s, NULL, 0);
+			SDL_FillSurfaceRect(s, NULL, solid ? 0xffffffff : 0);
 			SDL_SetWindowShape(win, s);
 			SDL_DestroySurface(s);
 		}
+		SDL_SetNumberProperty(props, SHAPE_GENERATION, SDL_GetNumberProperty(props, SHAPE_GENERATION, 0) + 1);
 		shape = (SDL_Surface *)SDL_GetPointerProperty(props, SDL_PROP_WINDOW_SHAPE_POINTER, NULL);
 	}
 	if (!shape || !shape->pixels || SDL_BYTESPERPIXEL(shape->format) != 4)
 		return NULL;
 	return shape;
+}
+
+int HostShapeGeneration(SDL_Window *win)
+{
+	return win ? (int)SDL_GetNumberProperty(SDL_GetWindowProperties(win), SHAPE_GENERATION, 0) : 0;
+}
+
+void HostShapeCommit(SDL_Window *win)
+{
+	if (!win)
+		return;
+	SDL_Surface *shape = (SDL_Surface *)SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_SHAPE_POINTER, NULL);
+	if (!shape)
+		return;
+	SDL_Surface *copy = SDL_DuplicateSurface(shape);
+	if (copy) {
+		SDL_SetWindowShape(win, copy);
+		SDL_DestroySurface(copy);
+	}
 }
 
 // Let clicks through a whole window at once, or not, where the host has

@@ -31,10 +31,11 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 // Destroy all host windows.
 void HostExit(void);
 
-// SDL's copy of a window's shape, the size of the window (created clear if
-// needed). Write 0xffffffff where the window shows something and takes
-// clicks, 0 elsewhere.
-struct SDL_Surface *HostShape(SDL_Window *win);
+// SDL's copy of a window's shape, the size of the window. Write 0xffffffff
+// where the window takes clicks, 0 elsewhere. See seamless_host.cpp.
+struct SDL_Surface *HostShape(SDL_Window *win, bool solid, bool reset);
+int HostShapeGeneration(SDL_Window *win);
+void HostShapeCommit(SDL_Window *win);
 
 // Let clicks pass through one of our SDL windows to whatever is behind it,
 // or not. Call on every tick.

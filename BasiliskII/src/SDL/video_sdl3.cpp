@@ -95,6 +95,8 @@ static void seamless_host_frame(bool have_dirty);
 static void seamless_feed_pointer(void);
 static bool seamless_pointer_on_guest(void);
 static bool seamless_swallowed[8];		// Button presses not passed to the guest
+static volatile bool seamless_shape_reset = false;	// Set the overlay's shape afresh at the next redraw
+static volatile bool seamless_shape_fill = false;	// The overlay's shape is new and still to be written
 #endif
 
 // Supported video modes
@@ -1019,14 +1021,21 @@ static int present_sdl_video()
 			row += dstPitch >> 2;
 		}
 
-		// The overlay takes clicks, and shows, where the mask is set, and
-		// in the padding above the guest menu bar
-		static SDL_Surface *last_shape = NULL;
-		SDL_Surface *shape = seamless::HostShape(sdl_window);
-		if (shape && mask && shape->w >= mask_w && shape->h >= host_surface->h + seamless_top) {
+		// The overlay takes clicks where the mask is set, and in the
+		// padding above the guest menu bar. It may show anything anywhere
+		// (drag outlines, menus), so its shape is set solid, and changed
+		// only after the renderer has taken it over, which it does when
+		// it next presents: a new shape is left alone for one redraw.
+		static int last_shape = -1;
+		SDL_Surface *shape = seamless::HostShape(sdl_window, true, seamless_shape_reset);
+		seamless_shape_reset = false;
+		if (seamless::HostShapeGeneration(sdl_window) != last_shape) {
+			last_shape = seamless::HostShapeGeneration(sdl_window);
+			seamless_shape_fill = true;				// Ask for another redraw
+		} else if (shape && mask && shape->w >= mask_w && shape->h >= host_surface->h + seamless_top) {
 			int sx = sdl_update_video_rect.x, sy = sdl_update_video_rect.y, sw = sdl_update_video_rect.w, sh = sdl_update_video_rect.h;
-			if (shape != last_shape) {				// New shape: fill all of it
-				last_shape = shape;
+			if (seamless_shape_fill) {				// New shape: fill all of it
+				seamless_shape_fill = false;
 				sx = 0; sy = 0; sw = mask_w; sh = host_surface->h;
 				for (int y = 0; y < seamless_top; y++)
 					memset((uint8 *)shape->pixels + (size_t)y * shape->pitch, 0xff, (size_t)shape->w * 4);
@@ -1963,7 +1972,10 @@ static void seamless_tick(void)
 	// was drawn to it meanwhile is lost. Redraw it all when it comes back.
 	static bool was_active = false;
 	const bool active = seamless_app_active();
-	if (active && !was_active)
+	if (active && !was_active) {
+		seamless_shape_reset = true;		// The window was hidden and is shown again
+		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
+	} else if (seamless_shape_fill)
 		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
 	was_active = active;
 #endif

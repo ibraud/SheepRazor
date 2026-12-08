@@ -499,11 +499,16 @@ Also in place:
   pointer moved. Tests that warp the pointer generate no such events and
   passed throughout; a sweep with posted mouse-moved events showed the
   overlay wrongly taking the mouse for 4.9 s of about 8 s.
-  Fix: every window has a shape, the size of the window, solid exactly
-  where it shows guest pixels (`HostShape()`), written into SDL's own copy
-  in place. SDL also shows a window only where its shape is solid, so the
-  shape has to be the real alpha: a one-pixel or all-clear shape made the
-  windows blank. Our own per-tick setting stays, for the time between
+  Fix: every window has a shape, the size of the window (`HostShape()`).
+  SDL uses the shape twice: its renderer masks what the window shows with
+  the shape as it was when the renderer first presented after the shape
+  was set, and the mouse handling reads the shape as it is now. A
+  one-pixel or all-clear shape therefore made the windows blank.
+  Per-window windows: shape = where the window has pixels, set again
+  whenever that changes. Overlay: set solid, so that it can show anything
+  (drag outlines, menus), left alone for one redraw, then written in
+  place with the mask, which only affects clicks. Writing the mask
+  before that first redraw lost the drag outlines (reported by the user). Our own per-tick setting stays, for the time between
   mouse-moved events (menu open, button held). After the fix the same
   sweep shows no wrong time, and the scenario's pixel check passes.
   A button press that is not over anything the guest shows is also not
