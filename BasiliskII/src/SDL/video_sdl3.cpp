@@ -98,6 +98,7 @@ static bool seamless_swallowed[8];		// Button presses not passed to the guest
 static volatile bool seamless_shape_reset = false;	// Set the overlay's shape afresh at the next redraw
 static volatile bool seamless_shape_fill = false;	// The overlay's shape is new and still to be written
 static volatile bool seamless_shape_whole = false;	// The overlay's shape is solid all over (button held, menu open)
+static bool seamless_f2_hotkey = false;		// F2 went down as a hotkey; swallow its release
 static bool seamless_right_ctrl = false;	// A right button press is being passed on as Control-click
 static std::vector<int> seamless_right_queue;	// Its steps, one per tick: 1 Control down, 2 button down, 3 button up, 4 Control up, 0 wait
 #endif
@@ -2508,7 +2509,8 @@ static int event2keycode(SDL_KeyboardEvent const &key, bool key_down)
 	case SDLK_F2:
 #ifdef ENABLE_SEAMLESS
 		// Hotkey-F2: show or hide the guest desktop in seamless mode
-		if (seamless_mode && is_hotkey_down(key)) {if (!key_down) seamless::SetShowDesktop(!seamless::ShowDesktop()); return CODE_HOTKEY;}
+		// (done in the key-down handler, once)
+		if (seamless_mode && (is_hotkey_down(key) || seamless_f2_hotkey)) return CODE_HOTKEY;
 #endif
 		return 0x78;
 	case SDLK_F3: return 0x63;
@@ -2728,6 +2730,17 @@ static void handle_events(void)
 			case SDL_EVENT_KEY_DOWN: {
 				if (event.key.repeat)
 					break;
+#ifdef ENABLE_SEAMLESS
+				// Hotkey-F2 shows or hides the guest desktop. It acts when
+				// F2 goes down: acting on its release, as the other hotkeys
+				// do, missed it whenever Control was let go first.
+				if (seamless_mode && event.key.key == SDLK_F2 && is_hotkey_down(event.key)) {
+					seamless_f2_hotkey = true;
+					seamless::SetShowDesktop(!seamless::ShowDesktop());
+					seamless::DebugLog("hotkey-F2: desktop %s", seamless::ShowDesktop() ? "shown" : "hidden");
+					break;
+				}
+#endif
 				int code = CODE_INVALID;
 				if (use_keycodes && event2keycode(event.key, true) != CODE_HOTKEY)
 					code = keycode_table[event.key.scancode & 0xff];
@@ -2753,6 +2766,12 @@ static void handle_events(void)
 				break;
 			}
 			case SDL_EVENT_KEY_UP: {
+#ifdef ENABLE_SEAMLESS
+				if (seamless_mode && event.key.key == SDLK_F2 && seamless_f2_hotkey) {
+					seamless_f2_hotkey = false;		// Its release is not for the guest either
+					break;
+				}
+#endif
 				int code = CODE_INVALID;
 				if (use_keycodes && event2keycode(event.key, false) != CODE_HOTKEY)
 					code = keycode_table[event.key.scancode & 0xff];
