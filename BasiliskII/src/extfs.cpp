@@ -42,6 +42,8 @@
 #include <stdlib.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <ctype.h>
+#include <string>
 
 #ifndef WIN32
 #include <unistd.h>
@@ -430,6 +432,68 @@ static int16 errno2oserr(void)
 
 
 /*
+ *  Name for the volume from the path of the shared folder: its last part,
+ *  keeping letters, digits, '-', '_', single spaces, and '.' inside the name.
+ *  Outside ASCII, letters stay and punctuation, symbols and emoji go. The
+ *  path is taken to be UTF-8.
+ */
+
+static bool special_code_point(uint32 c)
+{
+	return c < 0xc0 || c == 0xd7 || c == 0xf7		// Latin-1 signs
+		|| (c >= 0x2000 && c < 0x2c00)				// Punctuation, symbols, arrows, shapes
+		|| (c >= 0x2e00 && c < 0x2e80)
+		|| (c >= 0x3000 && c < 0x3040)				// CJK punctuation
+		|| (c >= 0xd800 && c < 0xf900)				// Surrogates, private use
+		|| (c >= 0xfe00 && c < 0xfe70)
+		|| (c >= 0xff00 && c < 0xff10) || (c >= 0xff1a && c < 0xff21)
+		|| (c >= 0xff3b && c < 0xff41) || (c >= 0xff5b && c < 0xff66)
+		|| (c >= 0xffe0 && c < 0x10000)
+		|| c >= 0x1f000;							// Emoji
+}
+
+static std::string shared_folder_name(const char *path)
+{
+	std::string s = path ? path : "";
+	while (!s.empty() && (s[s.size() - 1] == '/' || s[s.size() - 1] == '\\'))
+		s.erase(s.size() - 1);
+	size_t slash = s.find_last_of("/\\");
+	if (slash != std::string::npos)
+		s.erase(0, slash + 1);
+
+	std::string name;
+	for (size_t i = 0; i < s.size(); ) {
+		unsigned char c = s[i];
+		if (c < 0x80) {
+			i++;
+			if (isalnum(c) || c == '-' || c == '_')
+				name += char(c);
+			else if (c == '.' && !name.empty())
+				name += '.';
+			else if (c == ' ' && !name.empty() && name[name.size() - 1] != ' ')
+				name += ' ';
+			continue;
+		}
+
+		// One UTF-8 sequence
+		size_t len = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+		if (len == 1 || i + len > s.size()) {		// Not UTF-8
+			i++;
+			continue;
+		}
+		uint32 cp = c & (0xff >> (len + 1));
+		for (size_t j = 1; j < len; j++)
+			cp = (cp << 6) | (s[i + j] & 0x3f);
+		if (!special_code_point(cp))
+			name.append(s, i, len);
+		i += len;
+	}
+	while (!name.empty() && (name[name.size() - 1] == ' ' || name[name.size() - 1] == '.'))
+		name.erase(name.size() - 1);
+	return name;
+}
+
+/*
  *  Initialization
  */
 
@@ -440,14 +504,21 @@ void ExtFSInit(void)
 
 	// Get file system and volume name
 	cstr2pstr(FS_NAME, GetString(STR_EXTFS_NAME));
-	// The volume name can be set with the "extfsname" prefs item. A Mac
-	// volume name holds at most 27 characters.
+	// The volume is named after the shared folder: the last part of its
+	// path, without special characters. The "extfsname" prefs item overrides
+	// that, and a folder that leaves no name (such as "/") gets the
+	// platform's built-in one. A Mac volume name holds at most 27 characters.
+	std::string folder_name;
 	const char *volume_name = PrefsFindString("extfsname");
-	if (volume_name == NULL || volume_name[0] == 0)
-		volume_name = GetString(STR_EXTFS_VOLUME_NAME);
+	if (volume_name == NULL || volume_name[0] == 0) {
+		folder_name = shared_folder_name(PrefsFindString("extfs"));
+		volume_name = folder_name.empty() ? GetString(STR_EXTFS_VOLUME_NAME) : folder_name.c_str();
+	}
 	char mac_volume_name[28];
 	strncpy(mac_volume_name, host_encoding_to_macroman(volume_name), 27);
 	mac_volume_name[27] = 0;
+	for (int i = int(strlen(mac_volume_name)) - 1; i >= 0 && mac_volume_name[i] == ' '; i--)
+		mac_volume_name[i] = 0;		// Cutting can leave a space at the end
 	cstr2pstr(VOLUME_NAME, mac_volume_name);
 
 	// Create root's parent FSItem
