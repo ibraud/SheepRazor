@@ -1143,6 +1143,36 @@ static int16 fs_unmount_vol(uint32 vcb)
 	return (int16)r.d[0];
 }
 
+// Modification time of the volume: that of the newest directory or file the
+// guest has looked at. The Finder watches this date to find out that it has
+// to read its open windows again; with the date fixed at mount time, as it
+// was, changes made on the host side showed up only when a window was
+// closed and opened again. Worked out at most once a second.
+static time_t volume_mtime(void)
+{
+	static time_t last_check = 0, newest = 0;
+	const time_t now = time(NULL);
+	if (now == last_check && newest)
+		return newest;
+	last_check = now;
+	char saved_path[MAX_PATH_LENGTH];
+	memcpy(saved_path, full_path, sizeof(saved_path));
+	struct stat st;
+	if (stat(RootPath, &st) == 0 && st.st_mtime > newest)
+		newest = st.st_mtime;
+	int n = 0;
+	for (FSItem *p = first_fs_item; p != NULL && n < 4000; p = p->next) {
+		if (p->mtime == 0 || p->parent == NULL)
+			continue;					// Never looked at, or the root's parent
+		n++;
+		get_path_for_fsitem(p);
+		if (stat(full_path, &st) == 0 && st.st_mtime > newest)
+			newest = st.st_mtime;
+	}
+	memcpy(full_path, saved_path, sizeof(full_path));
+	return newest;
+}
+
 // Get information about a volume (HVolumeParam)
 static int16 fs_get_vol_info(uint32 pb, bool hfs, uint32 vcb)
 {
@@ -1160,7 +1190,12 @@ static int16 fs_get_vol_info(uint32 pb, bool hfs, uint32 vcb)
 #else
 	WriteMacInt32(pb + ioVCrDate, 0);
 #endif
-	WriteMacInt32(pb + ioVLsMod, TimeToMacTime(root_stat.st_mtime));
+	{
+		const uint32 lsmod = TimeToMacTime(volume_mtime());
+		WriteMacInt32(pb + ioVLsMod, lsmod);
+		if (vcb)
+			WriteMacInt32(vcb + vcbLsMod, lsmod);
+	}
 	WriteMacInt16(pb + ioVAtrb, 0);
 	WriteMacInt16(pb + ioVNmFls, 1);			//!!
 	WriteMacInt16(pb + ioVBitMap, 0);
