@@ -440,7 +440,15 @@ void ExtFSInit(void)
 
 	// Get file system and volume name
 	cstr2pstr(FS_NAME, GetString(STR_EXTFS_NAME));
-	cstr2pstr(VOLUME_NAME, GetString(STR_EXTFS_VOLUME_NAME));
+	// The volume name can be set with the "extfsname" prefs item. A Mac
+	// volume name holds at most 27 characters.
+	const char *volume_name = PrefsFindString("extfsname");
+	if (volume_name == NULL || volume_name[0] == 0)
+		volume_name = GetString(STR_EXTFS_VOLUME_NAME);
+	char mac_volume_name[28];
+	strncpy(mac_volume_name, host_encoding_to_macroman(volume_name), 27);
+	mac_volume_name[27] = 0;
+	cstr2pstr(VOLUME_NAME, mac_volume_name);
 
 	// Create root's parent FSItem
 	FSItem *p = new FSItem;
@@ -461,10 +469,9 @@ void ExtFSInit(void)
 	p->id = ROOT_ID;
 	p->parent_id = ROOT_PARENT_ID;
 	p->parent = first_fs_item;
-	const char *volume_name = GetString(STR_EXTFS_VOLUME_NAME);
 	p->name = new char[strlen(volume_name) + 1];
 	strcpy(p->name, volume_name);
-	strncpy(p->guest_name, host_encoding_to_macroman(p->name), 32);
+	strncpy(p->guest_name, mac_volume_name, 32);
 	p->guest_name[31] = 0;
 
 	// Find path for root
