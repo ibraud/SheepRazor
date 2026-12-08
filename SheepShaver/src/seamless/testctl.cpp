@@ -280,6 +280,26 @@ static std::string handle(const std::string &line)
 		SeamlessFakeLayout(true, x, y, w, h, top);
 		return "ok";
 	}
+	if (!strcmp(cmd, "dm")) {
+		// dm move|disable|enable|main REFNUM [X Y]: a Display Manager call in the guest
+		char what[16] = "";
+		int ref = 0, x = 0, y = 0;
+		if (sscanf(args, "%15s %d %d %d", what, &ref, &x, &y) < 2)
+			return "err usage: dm move|disable|enable|main REFNUM [X Y]";
+		const int op = !strcmp(what, "move") ? 1 : !strcmp(what, "disable") ? 2 : !strcmp(what, "enable") ? 3 : !strcmp(what, "main") ? 4 : 0;
+		if (!op) return "err usage: dm move|disable|enable|main REFNUM [X Y]";
+		seamless::RequestDisplayCall(op, ref, x, y);
+		for (int i = 0; i < 300 && seamless::DisplayCallResult() == 1; i++)
+			sleep_ms(20);
+		char buf[64];
+		snprintf(buf, sizeof(buf), seamless::DisplayCallResult() == 1 ? "err not carried out" : "ok result %d", seamless::DisplayCallResult());
+		return buf;
+	}
+	if (!strcmp(cmd, "d2")) {
+		extern void VideoSecondActive(bool active);
+		VideoSecondActive(strncmp(args, "off", 3) != 0);
+		return "ok";
+	}
 	if (!strcmp(cmd, "shot2")) {
 		// The second display's frame buffer, as a PPM file (millions of colours only)
 		extern uint32 VideoSecondBase(int &w, int &h, int &depth_mode);

@@ -150,6 +150,12 @@ struct TickInfo {
 void SetTickInfo(const TickInfo &info);
 TickInfo GetTickInfo(void);
 
+// Trial: a call to the guest's Display Manager, made the next time an
+// application fetches an event. op 1 move to x,y; 2 disable; 3 enable;
+// 4 make main. The result is 1 while pending, else the guest's error code.
+void RequestDisplayCall(int op, int refnum, int x, int y);
+int DisplayCallResult(void);
+
 }
 
 #endif

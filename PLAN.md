@@ -797,6 +797,66 @@ as it was throughout these tests).
 A guest window larger than the new screen keeps its size and runs off the
 bottom or the right, as on a real Mac.
 
+### One guest display per host display (model C; branch `multi-display`)
+
+Started 2026-12-08. What it stands on was tried first, in the background
+VM with Mac OS 9.0.4, and holds:
+
+- **A second display at start.** A second video node in the device tree
+  (prefs item `display2 W/H`) gives the guest a second device: it starts
+  with two displays side by side, the desktop on both, and a window
+  dragged across draws on both. One driver serves both nodes; it tells
+  them apart by the node at initialisation and by the driver reference
+  number after that.
+- **Arrangement from the host.** `DMMoveDisplay`, called in the guest
+  where an application fetches an event (the seamless event-filter hook),
+  moves the second display, also to negative coordinates. The desktop
+  region follows.
+- **A display going away and coming back.** `DMDisableDisplay` takes the
+  device off the desktop (its active flag clears, the desktop region
+  shrinks to the other display) and `DMEnableDisplay` puts it back.
+  Reporting the connection as not in use through the connection-change
+  interrupt does not do this: the Display Manager asks both drivers again
+  and leaves the display on.
+- **Size.** Not tried on the second display; the first display's way (see
+  above) goes through the same driver code.
+
+Test commands: `dm move|disable|enable|main REFNUM [X Y]`, `d2 on|off`,
+`shot2 FILE` (the second display's frame buffer as a picture). The guest
+hooks are only installed in seamless mode, so `dm` needs `screen seamless`.
+
+What is there is a trial: the second display is a frame buffer with
+nothing on the host, fixed at two displays, and the second buffer sits at
+a fixed place in the reserved area.
+
+**What is left, in order.**
+
+1. Driver: any number of displays up to a small maximum (four), all with
+   nodes from start, those without a host display disabled. Frame buffers
+   handed out from the reserved area. Each display with its own
+   connection interrupt, so each can change size.
+2. Host video: what is now one of everything becomes one per display: the
+   frame buffer copy and comparison, the texture, the redraw. Colour
+   tables and the cursor stay with the main display.
+3. Seamless core: the mask, the owner map and the changed-pixel detection
+   cover the bounding box of the displays, in guest global coordinates,
+   which can be negative. A host window takes its pixels from every
+   display it touches.
+4. Layout: `seamless_read_layout()` returns every host display. The
+   guest's displays are sized (connection interrupt), arranged
+   (`DMMoveDisplay`), switched on and off (`DMEnableDisplay`,
+   `DMDisableDisplay`) and the main one chosen (`DMSetMainDisplay`) to
+   match. The menu bar overlay goes to the main display.
+5. Pointer: the host pointer anywhere on any display, as guest global
+   coordinates.
+6. Not seamless: window and full-screen modes keep one display.
+
+Open questions: whether Mac OS 8.6 behaves the same; what the guest does
+with windows on a display that is disabled (expected: moved to another,
+not checked); whether accelerated drawing (`gfxaccel`), which compares
+against the one frame buffer address, needs to know about the others;
+displays of different scale on Windows.
+
 ### M3: real backing store
 
 Research, time-boxed. M4 does not depend on it and can run ahead of it or

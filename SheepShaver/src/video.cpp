@@ -95,6 +95,10 @@ static uint32 second_base = 0;
 static long second_conf_id = APPLE_CUSTOM, second_conf_mode = APPLE_32_BIT;
 static VidLocals *second_data = NULL;
 static int16 second_refnum = 0;
+static uint32 second_connect_service = 0;
+static volatile bool second_connect_pending = false;
+static bool second_inactive = false;	// Reported as a connection with no display in use
+static int second_generation = 0;
 uint8 video2_reg_entry[16];			// The second display's node, from the name registry
 bool video2_present = false;
 
@@ -123,6 +127,13 @@ static int16 second_mode_change(VidLocals *csSave, uint32 param)
 		}
 	}
 	return paramErr;
+}
+
+// The second display goes away or comes back (trial)
+void VideoSecondActive(bool active)
+{
+	second_inactive = !active;
+	second_connect_pending = true;
 }
 
 uint32 VideoSecondBase(int &w, int &h, int &depth_mode)
@@ -272,6 +283,13 @@ void VideoConnectInterrupt(void)
 	if (second_data && second_data->interruptsEnabled)
 		VSLDoInterruptService(second_data->vslServiceID);
 
+	if (second_connect_pending && second_connect_service) {
+		second_connect_pending = false;
+		second_generation++;
+		int16 err = VSLDoInterruptService(second_connect_service);
+		VideoLog("second display: connect interrupt raised (%s), result %d", second_inactive ? "inactive" : "active", err);
+	}
+
 	if (!connect_pending || !connect_service_id)
 		return;
 	connect_pending = false;
@@ -322,8 +340,12 @@ static int16 VideoOpen(uint32 pb, VidLocals *csSave)
 	D(bug(" Interrupt ServiceID %08lx\n", csSave->vslServiceID));
 	csSave->interruptsEnabled = true;
 
-	if (!ctx->primary)
+	if (!ctx->primary) {
+		SheepVar32 id2 = 0;
+		VSLNewInterruptService(csSave->regEntryID, FOURCC('d','c','i',' '), id2.addr());
+		second_connect_service = id2.value();
 		return noErr;
+	}
 
 	SheepVar32 connectID = 0;
 	int16 cerr = VSLNewInterruptService(csSave->regEntryID, FOURCC('d','c','i',' '), connectID.addr());
@@ -925,6 +947,11 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 			WriteMacInt8(param + csConnectTaggedType, 6);
 			WriteMacInt8(param + csConnectTaggedData, 0x23);
 			WriteMacInt32(param + csConnectFlags, (1<<kAllModesValid)|(1<<kAllModesSafe));
+			if (!ctx->primary && second_generation) {
+				WriteMacInt8(param + csConnectTaggedData, 0x23 + (second_generation & 1));
+				WriteMacInt32(param + csConnectFlags, (1<<kAllModesValid)|(1<<kAllModesSafe)|(1<<2)
+					| (second_inactive ? (1 << 9) : 0));		// Bit 9: the connection is not in use
+			}
 			if (connect_generation && ctx->primary) {
 				// A display that reports what it is, and a different one
 				// from last time: the Display Manager then lists the

@@ -519,9 +519,83 @@ static std::string cur_app_name(void)
 	return name;
 }
 
+// A call to the guest's Display Manager, asked for from the host and made
+// here, where an application is fetching an event (trial).
+//   op 1: move the display to x,y   2: disable it   3: enable it   4: make it the main display
+static volatile int dm_op = 0;
+static int dm_refnum = 0, dm_x = 0, dm_y = 0;
+static int dm_result = 0;
+
+void RequestDisplayCall(int op, int refnum, int x, int y)
+{
+	dm_refnum = refnum;
+	dm_x = x;
+	dm_y = y;
+	dm_result = 1;			// Pending
+	dm_op = op;
+}
+
+int DisplayCallResult(void)
+{
+	return dm_result;
+}
+
+static void display_call(const M68kRegisters *regs)
+{
+	const int op = dm_op;
+	dm_op = 0;
+
+	// The device with this driver
+	uint32 gd = ReadMacInt32(0x8a8);		// DeviceList
+	for (int n = 0; gd && n < 16; n++) {
+		const uint32 p = ReadMacInt32(gd);
+		if ((int16)ReadMacInt16(p) == dm_refnum)
+			break;
+		gd = ReadMacInt32(p + 30);			// gdNextGD
+	}
+	if (!gd) {
+		dm_result = -1;
+		DebugLog("display call %d: no device with driver %d", op, dm_refnum);
+		return;
+	}
+
+	static const uint8 move_template[] = {
+		0x55, 0x8f,					// subq.l	#2,sp
+		0x2f, 0x0a,					// move.l	a2,-(sp)		device
+		0x3f, 0x01,					// move.w	d1,-(sp)		x
+		0x3f, 0x02,					// move.w	d2,-(sp)		y
+		0x42, 0xa7,					// clr.l	-(sp)			no display state: at once
+		0x30, 0x3c, 0x06, 0x09,		// move.w	#$0609,d0		DMMoveDisplay
+		0xab, 0xeb,					// _DisplayDispatch
+		0x30, 0x1f,					// move.w	(sp)+,d0
+		M68K_RTS >> 8, M68K_RTS & 0xff
+	};
+	static const uint8 two_template[] = {
+		0x55, 0x8f,					// subq.l	#2,sp
+		0x2f, 0x0a,					// move.l	a2,-(sp)		device
+		0x42, 0xa7,					// clr.l	-(sp)			no display state
+		0x30, 0x03,					// move.w	d3,d0			selector
+		0xab, 0xeb,					// _DisplayDispatch
+		0x30, 0x1f,					// move.w	(sp)+,d0
+		M68K_RTS >> 8, M68K_RTS & 0xff
+	};
+	BUILD_SHEEPSHAVER_PROCEDURE(move);
+	BUILD_SHEEPSHAVER_PROCEDURE(two);
+	M68kRegisters r = *regs;
+	r.a[2] = gd;
+	r.d[1] = (uint32)dm_x;
+	r.d[2] = (uint32)dm_y;
+	r.d[3] = op == 2 ? 0x040a : op == 3 ? 0x040b : 0x0410;	// DMDisableDisplay, DMEnableDisplay, DMSetMainDisplay
+	Execute68k(op == 1 ? move : two, &r);
+	dm_result = (int16)r.d[0] <= 0 ? (int16)r.d[0] : -32768;
+	DebugLog("display call %d on driver %d (%d,%d) in '%s': result %d", op, dm_refnum, dm_x, dm_y, cur_app_name().c_str(), (int)(int16)r.d[0]);
+}
+
 void GuestEventFilter(const M68kRegisters *regs)
 {
 	hook_age = 0;
+	if (dm_op)
+		display_call(regs);
 	const uint32 cur_layer = ReadMacInt32(LM_LayerPtr) & 0x7fffffff;
 	const uint32 psn = guest_scratch();
 
