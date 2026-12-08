@@ -33,6 +33,7 @@
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "thunks.h"
+#include "rave.h"
 
 // Used for NativeOp trampolines
 #include "video.h"
@@ -1138,6 +1139,16 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 	case NATIVE_ETHER_RSRV:
 		gpr(3) = ether_rsrv((queue_t *)gpr(3));
 		break;
+	case NATIVE_RAVE: {
+		// r12 says which method (set by the entry stub), r2 which copy of the plug-in
+		uint32 args[8];
+		for (int i = 0; i < 8; i++)
+			args[i] = gpr(3 + i);
+		double f1 = fpr(1);
+		gpr(3) = RaveDispatch(gpr(12), gpr(2), args, &f1);
+		fpr(1) = f1;
+		break;
+	}
 	case NATIVE_NQD_SYNC_HOOK:
 		gpr(3) = NQD_sync_hook(gpr(3));
 		break;

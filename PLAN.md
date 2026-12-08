@@ -720,6 +720,29 @@ buffer on every swap, because the seamless windows are built from it;
 transform and lighting stay in the interpreter. Not verified: that RAVE
 enumerates engines properly under SheepShaver.
 
+Branch `rave-engine` (2026-12-07): first stage built.
+
+- `SheepShaver/src/rave/rave.cpp` is the engine; `tools/rave/mkplugin.py`
+  makes the plug-in file the guest loads from its Extensions folder
+  (type `shlb`, creator `tnsl`, as the RAVE library looks for). The
+  plug-in holds no engine: its initialisation routine jumps to the
+  address at `XLM_RAVE_ENTRY`, and every method is one native op
+  (`NATIVE_RAVE`) told apart by a number in r12. RAVE keeps its engine
+  list per application, so the method entry points live in the plug-in's
+  data section, one copy per application.
+- Graphing Calculator only uses an engine whose vendor ID is 1 (ATI),
+  and only if there is exactly one; it then reads engine ID and revision.
+  The engine answers vendor 1, engine 5.
+- Drawing is a plain rasteriser in host code that writes into the guest
+  frame buffer (32 and 16 bit). It is a stepping stone that proves the
+  interface: not GPU acceleration. Next is a backend on SDL's GPU API.
+- Run: background boot of the bench VM with the plug-in installed and
+  Graphing Calculator as a startup item. The engine was found and
+  chosen, and the Surfaces demo drew through it (about 2300 triangles a
+  frame, 1500 frames). Speed against Graphing Calculator's own renderer
+  was not measured. Not run: textures, bitmaps, clip regions, memory
+  targets, 16-bit screens, OpenGL (needs the ATI-private tags).
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
