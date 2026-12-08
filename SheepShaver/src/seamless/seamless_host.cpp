@@ -45,6 +45,8 @@ static void set_mouse_ignore(SDL_Window *, int) {}
 static void seamless_setup_window(SDL_Window *) {}
 #endif
 
+bool seamless_app_active(void);
+
 namespace seamless {
 
 struct HostWin {
@@ -484,6 +486,19 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 	// Read how the host really has our windows stacked. If that is not what
 	// we last arranged, the host changed it: a click on a window, the
 	// window switcher or Mission Control raised one.
+	// Only a change that comes with our application being brought forward
+	// counts as the host's doing. While we are the active application the
+	// user is working in the guest, and the guest opens and reorders
+	// windows itself; taking that for a host raise and telling the Finder
+	// to select the alert it had just put up hung it (2026-12-07).
+	static bool was_app_active = true;
+	static int since_activation = 1000000;
+	const bool app_active = seamless_app_active();
+	if (app_active && !was_app_active)
+		since_activation = 0;
+	else if (since_activation < 1000000)
+		since_activation++;
+	was_app_active = app_active;
 	if (order_settle > 0)
 		order_settle--;
 	else if (tick_count % 6 == 0 && raise_phase == 0 && !hosts.empty()) {
@@ -515,7 +530,9 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 				if (h && h->id > 0 && h->id <= ws.size() && !ws[h->id - 1].floating)
 					host_front_normal = actual[i];
 			}
-			if (host_front_normal && host_front_normal != guest_front && host_front_normal != pending_raise && !debug_no_raise) {
+			if (host_front_normal && host_front_normal != guest_front && since_activation > 60)
+				DebugLog("host order changed: host front %08x, guest front %08x; not forwarded, we were already active", host_front_normal, guest_front);
+			else if (host_front_normal && host_front_normal != guest_front && host_front_normal != pending_raise && !debug_no_raise) {
 				DebugLog("host order changed: host front %08x, guest front %08x -> pending raise", host_front_normal, guest_front);
 				pending_raise = host_front_normal;
 				restack_hold = 45;					// Time for the guest to act on a click

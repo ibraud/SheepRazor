@@ -543,6 +543,21 @@ Also in place:
   `ignoresegv` skips silently (first 400). The test VM's prefs have
   `ignoresegv true` and `ignoreillegal true`, so a guest fault does not
   stop the emulator; illegal instructions are printed to stderr.
+- Finder hang caused by raise forwarding (2026-12-07, from the log). The
+  user opened a file the Finder had no application for; the Finder put
+  up its "select an alternate program" alert. The new host window came
+  up in front on the host before the guest's window list showed it in
+  front, which the order check took for a raise made by the host; 0.75 s
+  later the hook called SelectWindow on the alert from inside the
+  Finder's event loop, and the Finder never fetched another event (busy
+  loop, clock and pointer alive). Now a host order change is forwarded
+  only within a second of our application being brought forward; while
+  it is already active the guest is the one reordering windows. A raise
+  made by Mission Control while we are already active is therefore not
+  forwarded. Still open: whether SelectWindow from the filter is safe at
+  all when a modal window is up; the request should also be refused then.
+  One skipped bad access by the Finder (pc 1085aa88, address 00004000)
+  was logged just before, as the alert came up; not explained.
 - Shared folder: `extfs <dir>` in prefs; the volume ("Unix") is on the
   guest desktop, which seamless mode hides, so it was added to the
   guest's Favorites (Apple menu > Favorites) with the Finder's
