@@ -26,6 +26,9 @@
 #include <SDL3/SDL.h>
 #include <string.h>
 #include <algorithm>
+#include <map>
+#include <vector>
+#include <math.h>
 
 #include "seamless.h"
 #include "seamless_host.h"
@@ -202,6 +205,16 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 			}
 		}
 		h->fresh = false;
+		// The window takes clicks, and shows, where it has pixels
+		SDL_Surface *shape = HostShape(h->win);
+		if (shape && shape->w == h->w && shape->h == h->h) {
+			for (int y = 0; y < h->h; y++) {
+				const uint32 *d = &h->pix[(size_t)y * h->w];
+				uint32 *sp = (uint32 *)((uint8 *)shape->pixels + (size_t)y * shape->pitch);
+				for (int x = 0; x < h->w; x++)
+					sp[x] = (d[x] >> 24) ? 0xffffffff : 0;
+			}
+		}
 	} else {
 		if (x0 >= x1 || y0 >= y1)
 			return;
@@ -232,17 +245,70 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 	SDL_RenderPresent(h->ren);
 }
 
+// Where a window takes clicks.
+//
+// SDL manages a window's "ignores mouse events" setting itself: on every
+// mouse-moved event it sets it from the window's shape (SDL_SetWindowShape)
+// at the pointer, and clears it if the window has no shape. Setting it
+// behind SDL's back therefore only lasts until the real pointer next moves
+// (seen on macOS: clicks on other applications' windows were taken by our
+// overlay). SDL also shows a window only where its shape is solid. So every
+// window gets a shape that is solid exactly where the window shows guest
+// pixels: that is both what it must show and where it must take clicks.
+//
+// HostShape() returns SDL's own copy of the shape, the size of the window,
+// created clear if there is none of that size yet. The caller writes
+// 0xffffffff or 0 into it; SDL reads it as it is at the time.
+SDL_Surface *HostShape(SDL_Window *win)
+{
+	if (!win)
+		return NULL;
+	int ww = 0, wh = 0;
+	SDL_GetWindowSize(win, &ww, &wh);
+	if (ww <= 0 || wh <= 0)
+		return NULL;
+	SDL_PropertiesID props = SDL_GetWindowProperties(win);
+	SDL_Surface *shape = (SDL_Surface *)SDL_GetPointerProperty(props, SDL_PROP_WINDOW_SHAPE_POINTER, NULL);
+	if (!shape || shape->w != ww || shape->h != wh) {
+		SDL_Surface *s = SDL_CreateSurface(ww, wh, SDL_PIXELFORMAT_ARGB8888);
+		if (s) {
+			SDL_FillSurfaceRect(s, NULL, 0);
+			SDL_SetWindowShape(win, s);
+			SDL_DestroySurface(s);
+		}
+		shape = (SDL_Surface *)SDL_GetPointerProperty(props, SDL_PROP_WINDOW_SHAPE_POINTER, NULL);
+	}
+	if (!shape || !shape->pixels || SDL_BYTESPERPIXEL(shape->format) != 4)
+		return NULL;
+	return shape;
+}
+
+// Let clicks through a whole window at once, or not, where the host has
+// such a setting. This acts between mouse-moved events, when SDL does not.
+void HostClickThrough(SDL_Window *win, bool through)
+{
+	if (win)
+		set_mouse_ignore(win, through);
+}
+
+
 // Make the host stacking of our windows match the guest order 'want'
 // (front to back) by raising as few windows as possible, so that other
 // applications' windows sitting between ours stay where they are.
 static void restack(const std::vector<uint32> &want)
 {
 	order_settle = 6;
+	if (debug_no_raise) {
+		host_order = want;
+		return;
+	}
 	const std::vector<uint32> raise = PlanRaises(host_order, want);
 	for (size_t i = 0; i < raise.size(); i++) {
 		HostWin *h = find(raise[i]);
-		if (h)
+		if (h) {
+			DebugLog("restack: raise host window of %08x '%s'", h->addr, h->title.c_str());
 			SDL_RaiseWindow(h->win);
+		}
 	}
 	host_order = want;
 }
@@ -410,7 +476,8 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 				if (h && h->id > 0 && h->id <= ws.size() && !ws[h->id - 1].floating)
 					host_front_normal = actual[i];
 			}
-			if (host_front_normal && host_front_normal != guest_front && host_front_normal != pending_raise) {
+			if (host_front_normal && host_front_normal != guest_front && host_front_normal != pending_raise && !debug_no_raise) {
+				DebugLog("host order changed: host front %08x, guest front %08x -> pending raise", host_front_normal, guest_front);
 				pending_raise = host_front_normal;
 				restack_hold = 45;					// Time for the guest to act on a click
 			}
@@ -431,6 +498,7 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		requested_raise = 0;
 	if (raise_phase == 1) {
 		if (--raise_timer <= 0) {
+			DebugLog("raise forwarding: synthetic title click");
 			ADBMouseDown(0);
 			raise_phase = 2;
 			raise_timer = 4;
@@ -474,10 +542,8 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 	const uint16 under = (owner && px >= 0 && py >= 0 && px < width && py < height) ? owner[(size_t)py * width + px] : 0;
 	for (size_t i = 0; i < hosts.size(); i++) {
 		const int ignore = hosts[i]->id != under;
-		if (ignore != hosts[i]->ignore || (tick_count + i) % 15 == 0) {
-			hosts[i]->ignore = ignore;
-			set_mouse_ignore(hosts[i]->win, ignore);
-		}
+		hosts[i]->ignore = ignore;
+		HostClickThrough(hosts[i]->win, ignore != 0);
 	}
 }
 

@@ -125,6 +125,15 @@ void seamless_window_ranks(SDL_Window **wins, int n, int *rank)
 	}
 }
 
+// Bits describing a window: 1 visible, 2 ignores mouse events, 4 key window
+int seamless_window_state(SDL_Window *window)
+{
+	NSWindow *w = get_nswindow(window);
+	if (!w)
+		return 0;
+	return (w.isVisible ? 1 : 0) | (w.ignoresMouseEvents ? 2 : 0) | (w.isKeyWindow ? 4 : 0);
+}
+
 // Is the emulator the active host application?
 bool seamless_app_active(void)
 {
@@ -169,12 +178,8 @@ void set_mouse_ignore(SDL_Window *window, int flag) {
 	}
 	dispatch_async(dispatch_get_main_queue(), ^{
 		NSWindow *w = get_nswindow(window);
-		// Set it even if it reads back the same: a window that was hidden
-		// and shown again (the overlay, on deactivation) was seen to take
-		// clicks while still reporting that it ignores them.
-		if (flag && w.ignoresMouseEvents)
-			w.ignoresMouseEvents = NO;
-		w.ignoresMouseEvents = flag;
+		if (w.ignoresMouseEvents != (BOOL)flag)
+			w.ignoresMouseEvents = flag;
 	});
 }
 

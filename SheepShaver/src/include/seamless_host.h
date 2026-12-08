@@ -12,6 +12,8 @@
 #ifndef SEAMLESS_HOST_H
 #define SEAMLESS_HOST_H
 
+struct SDL_Window;
+
 namespace seamless {
 
 // All of these run on the thread that owns the SDL renderers.
@@ -28,6 +30,15 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 
 // Destroy all host windows.
 void HostExit(void);
+
+// SDL's copy of a window's shape, the size of the window (created clear if
+// needed). Write 0xffffffff where the window shows something and takes
+// clicks, 0 elsewhere.
+struct SDL_Surface *HostShape(SDL_Window *win);
+
+// Let clicks pass through one of our SDL windows to whatever is behind it,
+// or not. Call on every tick.
+void HostClickThrough(SDL_Window *win, bool through);
 
 // A host window got the keyboard focus (any thread). 'id' is its SDL window ID.
 void HostFocusGained(uint32 id);

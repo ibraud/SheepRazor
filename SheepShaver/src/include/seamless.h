@@ -123,6 +123,13 @@ bool RequestSelect(uint32 window, uint32 app_layer);
 bool GuestButtonDown(void);
 
 // What the video driver last computed for the host pointer (for tests)
+// Diagnostics. DebugLog() writes a time-stamped line to the file named by
+// the SEAMLESS_LOG environment variable, if set. The two switches are for
+// narrowing down a fault from a test script.
+void DebugLog(const char *fmt, ...);
+extern bool debug_no_raise;		// Never raise host windows or forward host raises
+extern bool debug_no_overlay;	// Keep the overlay window hidden
+
 struct TickInfo {
 	int win_x, win_y;			// Host position of the overlay window
 	int guest_x, guest_y;		// Host pointer mapped to guest coordinates

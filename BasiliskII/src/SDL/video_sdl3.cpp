@@ -1018,6 +1018,26 @@ static int present_sdl_video()
 				row[x] = (m && m[x]) ? (row[x] | 0xff000000) : 0;
 			row += dstPitch >> 2;
 		}
+
+		// The overlay takes clicks, and shows, where the mask is set, and
+		// in the padding above the guest menu bar
+		static SDL_Surface *last_shape = NULL;
+		SDL_Surface *shape = seamless::HostShape(sdl_window);
+		if (shape && mask && shape->w >= mask_w && shape->h >= host_surface->h + seamless_top) {
+			int sx = sdl_update_video_rect.x, sy = sdl_update_video_rect.y, sw = sdl_update_video_rect.w, sh = sdl_update_video_rect.h;
+			if (shape != last_shape) {				// New shape: fill all of it
+				last_shape = shape;
+				sx = 0; sy = 0; sw = mask_w; sh = host_surface->h;
+				for (int y = 0; y < seamless_top; y++)
+					memset((uint8 *)shape->pixels + (size_t)y * shape->pitch, 0xff, (size_t)shape->w * 4);
+			}
+			for (int y = sy; y < sy + sh; y++) {
+				const uint8 *m = mask + (size_t)y * mask_w;
+				uint32_t *sp = (uint32_t *)((uint8 *)shape->pixels + (size_t)(y + seamless_top) * shape->pitch);
+				for (int x = sx; x < sx + sw; x++)
+					sp[x] = m[x] ? 0xffffffff : 0;
+			}
+		}
 	}
 #endif
 	SDL_UnlockTexture(sdl_texture);
@@ -1970,6 +1990,27 @@ static void seamless_tick(void)
 	// The overlay takes the mouse over what it shows, during a drag, and
 	// everywhere while a menu is open (a click elsewhere must close it).
 	const bool opaque = seamless::GuestButtonDown() || seamless::MenuOpen() || seamless::OpaqueAt(seamless_px, seamless_py);
+	{
+		// Diagnostics: log every change of what decides where clicks go
+		extern int seamless_window_state(SDL_Window *window);
+		static int last = -1;
+		const int st = seamless_window_state(sdl_window);
+		const int now = (seamless_app_active() ? 1 : 0) | (st << 1) | (seamless::GuestButtonDown() ? 16 : 0)
+			| (seamless::MenuOpen() ? 32 : 0) | (seamless::OpaqueAt(seamless_px, seamless_py) ? 64 : 0)
+			| (seamless::HitAt(seamless_px, seamless_py) ? 128 : 0);
+		if (now != last) {
+			last = now;
+			seamless::DebugLog("state: app %s, overlay %s%s%s, opaque %d (button %d menu %d mask %d), over guest window %d, pointer %d,%d",
+				(now & 1) ? "active" : "inactive", (st & 1) ? "visible" : "hidden", (st & 2) ? " ignoring" : " TAKING-MOUSE", (st & 4) ? " key" : "",
+				(int)opaque, (now >> 4) & 1, (now >> 5) & 1, (now >> 6) & 1, (now >> 7) & 1, seamless_px, seamless_py);
+		}
+		static bool overlay_hidden = false;
+		if (seamless::debug_no_overlay != overlay_hidden) {
+			overlay_hidden = seamless::debug_no_overlay;
+			if (overlay_hidden) SDL_HideWindow(sdl_window); else SDL_ShowWindow(sdl_window);
+			seamless::DebugLog("overlay %s by test switch", overlay_hidden ? "hidden" : "shown");
+		}
+	}
 	seamless::TickInfo ti = { wx, wy, seamless_px, seamless_py, opaque };
 	seamless::SetTickInfo(ti);
 
@@ -1983,14 +2024,8 @@ static void seamless_tick(void)
 	if (moved && !mouse_grabbed && !TestCtlHoldsPointer() && (opaque || seamless::HitAt(seamless_px, seamless_py)))
 		drv->mouse_moved(ti.guest_x, ti.guest_y);
 
-	// Applied on every change, and again a few times a second: the setting
-	// was seen not to stick when first made while the window was coming up.
-	static int last_opaque = -1, reassert = 0;
-	if ((int)opaque != last_opaque || ++reassert >= 15) {
-		last_opaque = opaque;
-		reassert = 0;
-		set_mouse_ignore(sdl_window, !opaque);
-	}
+	// Applied on every tick (see HostClickThrough for why)
+	seamless::HostClickThrough(sdl_window, !opaque);
 }
 #endif
 
@@ -2567,7 +2602,10 @@ static void handle_events(void)
 					// A press away from everything the guest shows is not for
 					// the guest (seen when the overlay took a click it was
 					// supposed to let through)
-					if (button < 8 && !seamless_pointer_on_guest()) {
+					const bool ours = seamless_pointer_on_guest();
+					seamless::DebugLog("button %u down in SDL window %u (overlay is %u) at %d,%d: %s", button, (unsigned)event.button.windowID,
+						(unsigned)SDL_GetWindowID(sdl_window), seamless_px, seamless_py, ours ? "sent to guest" : "DROPPED, not over the guest");
+					if (button < 8 && !ours) {
 						seamless_swallowed[button] = true;
 						break;
 					}

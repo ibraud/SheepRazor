@@ -18,6 +18,11 @@
  */
 
 #ifdef SEAMLESS_NO_GUEST		// Unit tests build the pure helpers on their own
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
+#include <time.h>
+#include <sys/time.h>
 #include <stdint.h>
 typedef uint8_t uint8; typedef int16_t int16; typedef uint16_t uint16;
 typedef uint32_t uint32; typedef uint64_t uint64;
@@ -442,6 +447,7 @@ bool RequestSelect(uint32 window, uint32 app_layer)
 	req_layer = app_layer;
 	req_fronted = false;
 	req_ttl = 180;
+	DebugLog("RequestSelect window %08x layer %08x", window, app_layer);
 	return true;
 }
 
@@ -833,6 +839,35 @@ bool HitAt(int x, int y)
 	if (x < 0 || y < 0 || x >= mask_w || y >= mask_h || owner_map.empty())
 		return false;
 	return owner_map[(size_t)y * mask_w + x] != 0 || OpaqueAt(x, y);
+}
+
+bool debug_no_raise = false;
+bool debug_no_overlay = false;
+
+void DebugLog(const char *fmt, ...)
+{
+	static FILE *f = NULL;
+	static bool tried = false;
+	if (!tried) {
+		tried = true;
+		const char *path = getenv("SEAMLESS_LOG");
+		if (path && *path)
+			f = fopen(path, "a");
+	}
+	if (!f)
+		return;
+	struct timeval tv;
+	gettimeofday(&tv, NULL);
+	struct tm tmv;
+	time_t t = tv.tv_sec;
+	localtime_r(&t, &tmv);
+	fprintf(f, "%02d:%02d:%02d.%03d ", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, (int)(tv.tv_usec / 1000));
+	va_list ap;
+	va_start(ap, fmt);
+	vfprintf(f, fmt, ap);
+	va_end(ap);
+	fputc('\n', f);
+	fflush(f);
 }
 
 static TickInfo tick_info = {0, 0, 0, 0, false};

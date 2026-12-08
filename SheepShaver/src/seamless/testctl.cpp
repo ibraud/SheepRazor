@@ -25,6 +25,7 @@
  *    shot PATH            write the guest screen to a 24-bit BMP file
  *    desktop on|off       -> ok (seamless mode: show or hide the guest desktop)
  *    seamless             -> ok win X Y guest X Y opaque 0|1 desktop 0|1 button 0|1 menu 0|1 (host pointer as seamless mode sees it)
+ *    debug noraise|nooverlay on|off   seamless mode fault-finding switches
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
  *    quit                 close this connection
  */
@@ -253,6 +254,16 @@ static std::string handle(const std::string &line)
 		snprintf(buf, sizeof(buf), "ok win %d %d guest %d %d opaque %d desktop %d button %d menu %d", t.win_x, t.win_y, t.guest_x, t.guest_y,
 			(int)t.opaque, (int)seamless::ShowDesktop(), (int)seamless::GuestButtonDown(), (int)seamless::MenuOpen());
 		return buf;
+	}
+	if (!strcmp(cmd, "debug")) {
+		char what[32] = "", val[8] = "";
+		if (sscanf(args, "%31s %7s", what, val) != 2)
+			return "err usage: debug noraise|nooverlay on|off";
+		const bool on = !strcmp(val, "on");
+		if (!strcmp(what, "noraise")) seamless::debug_no_raise = on;
+		else if (!strcmp(what, "nooverlay")) seamless::debug_no_overlay = on;
+		else return "err usage: debug noraise|nooverlay on|off";
+		return "ok";
 	}
 	if (!strcmp(cmd, "peek")) {
 		unsigned long addr = 0, len = 0;

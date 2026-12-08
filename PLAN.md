@@ -489,16 +489,31 @@ Also in place:
 - Kid Pix needs a sound output selected in the guest (Sound control panel,
   Built-in); a system installed with `nosound` has none and Kid Pix's paint
   program then stops with "Couldn't create a required sound channel".
-- Stray clicks. The user saw a press-and-drag on a native window or the
-  macOS desktop, with the emulator in front, start a selection rectangle
-  in the guest. Not reproduced with posted events (posted clicks pass
-  through; a posted long press does not activate the target application
-  even with the emulator out of the picture, so it proves nothing). Two
-  defensive changes: a button press that is not over a guest window, the
-  menu bar or an open menu is no longer passed to the guest, whichever
-  host window received it; and the overlay's mouse-ignore setting is
-  re-applied by clearing and setting it. The press is then lost to the
-  host as well, if the overlay really did take it. Needs the user's check.
+- Click-through and SDL. With the emulator in front, clicks on other
+  applications' windows were sometimes taken by our overlay: the user had
+  to click twice to raise a native window, and a drag there started a
+  selection in the guest. Cause: SDL manages a window's "ignores mouse
+  events" setting itself. On every mouse-moved event it sets it from the
+  window's shape (`SDL_SetWindowShape`) at the pointer, and clears it for
+  a window without a shape, so our own setting lasted only until the real
+  pointer moved. Tests that warp the pointer generate no such events and
+  passed throughout; a sweep with posted mouse-moved events showed the
+  overlay wrongly taking the mouse for 4.9 s of about 8 s.
+  Fix: every window has a shape, the size of the window, solid exactly
+  where it shows guest pixels (`HostShape()`), written into SDL's own copy
+  in place. SDL also shows a window only where its shape is solid, so the
+  shape has to be the real alpha: a one-pixel or all-clear shape made the
+  windows blank. Our own per-tick setting stays, for the time between
+  mouse-moved events (menu open, button held). After the fix the same
+  sweep shows no wrong time, and the scenario's pixel check passes.
+  A button press that is not over anything the guest shows is also not
+  passed to the guest, whichever window received it.
+  Lesson for tests: move the pointer with posted mouse-moved events
+  (`glide`), not by warping it.
+- Diagnostics: with `SEAMLESS_LOG=<file>` in the environment the emulator
+  logs activation, overlay state, button presses and raises with
+  millisecond time stamps. testctl `debug noraise|nooverlay on|off` are
+  fault-finding switches.
 - Hotkey-F2 (Ctrl-F2 by default) shows the whole guest screen, desktop and
   icons included, in the overlay, and hides it again. Tried through
   testctl (`desktop on|off`) and with a real Ctrl-F2 on the development
