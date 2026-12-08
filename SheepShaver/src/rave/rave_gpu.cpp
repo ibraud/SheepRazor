@@ -15,8 +15,8 @@
  *  guest frame buffer.
  *
  *  Triangles are collected with the state they were drawn in and go to the
- *  GPU in one render pass per frame. Shaders exist for Metal only so far;
- *  elsewhere Available() is false.
+ *  GPU in one render pass per frame. The shaders are written once in HLSL
+ *  (tools/rave/shaders) and compiled ahead of time into rave_shaders.h.
  */
 
 #include "sysdeps.h"
@@ -45,55 +45,8 @@ namespace rave_gpu {
 
 namespace {
 
-// Position goes out multiplied by w so that the GPU interpolates colours
-// and texture coordinates the way the guest's 1/w asks for
-const char vertex_msl[] =
-	"#include <metal_stdlib>\n"
-	"using namespace metal;\n"
-	"struct VIn { float4 pos [[attribute(0)]]; float4 color [[attribute(1)]]; float2 uv [[attribute(2)]];\n"
-	"             float3 kd [[attribute(3)]]; float3 ks [[attribute(4)]]; };\n"
-	"struct VOut { float4 position [[position]]; float4 color; float2 uv; float3 kd; float3 ks;\n"
-	"              float inv_w [[center_no_perspective]]; float z [[center_no_perspective]]; };\n"
-	"struct VU { float4 inv_size; };\n"
-	"vertex VOut main0(VIn in [[stage_in]], constant VU &u [[buffer(0)]]) {\n"
-	"  VOut o;\n"
-	"  float w = in.pos.w > 0.0 ? 1.0 / in.pos.w : 1.0;\n"
-	"  float2 ndc = float2(in.pos.x * u.inv_size.x * 2.0 - 1.0, 1.0 - in.pos.y * u.inv_size.y * 2.0);\n"
-	"  float z = clamp(in.pos.z, 0.0, 1.0);\n"
-	"  o.position = float4(ndc * w, z * w, w);\n"
-	"  o.color = in.color; o.uv = in.uv * w; o.kd = in.kd; o.ks = in.ks;\n"
-	"  o.inv_w = in.pos.w; o.z = z;\n"
-	"  return o;\n"
-	"}\n";
-
-const char fragment_msl[] =
-	"#include <metal_stdlib>\n"
-	"using namespace metal;\n"
-	"struct VOut { float4 position [[position]]; float4 color; float2 uv; float3 kd; float3 ks;\n"
-	"              float inv_w [[center_no_perspective]]; float z [[center_no_perspective]]; };\n"
-	"struct FU { float4 a; float4 b; };\n"		// a: textured, texture op, alpha test, alpha reference; b: depth from 1/w
-	"struct FOut { float4 color [[color(0)]]; float depth [[depth(any)]]; };\n"
-	"fragment FOut main0(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]],\n"
-	"                    constant FU &u [[buffer(0)]]) {\n"
-	"  float4 c = in.color;\n"
-	"  if (u.a.x > 0.5) {\n"
-	"    float4 t = tex.sample(smp, in.uv);\n"
-	"    int op = int(u.a.y);\n"
-	"    float3 rgb = t.rgb; float a = c.a;\n"
-	"    if (op & 4) rgb = t.a * t.rgb + (1.0 - t.a) * c.rgb; else a *= t.a;\n"
-	"    if (op & 1) rgb *= in.kd;\n"
-	"    if (op & 2) rgb += in.ks;\n"
-	"    c = float4(rgb, a);\n"
-	"  }\n"
-	"  int f = int(u.a.z); float r = u.a.w; bool pass = true;\n"
-	"  if (f == 1) pass = c.a < r; else if (f == 2) pass = c.a == r; else if (f == 3) pass = c.a <= r;\n"
-	"  else if (f == 4) pass = c.a > r; else if (f == 5) pass = c.a != r; else if (f == 6) pass = c.a >= r;\n"
-	"  if (!pass) discard_fragment();\n"
-	"  FOut o;\n"
-	"  o.color = saturate(c);\n"
-	"  o.depth = u.b.x > 0.5 ? 1.0 / (1.0 + max(in.inv_w, 0.0)) : in.z;\n"
-	"  return o;\n"
-	"}\n";
+// The shaders, compiled for each kind of GPU from tools/rave/shaders
+#include "rave_shaders.h"
 
 SDL_GPUDevice *device = NULL;
 bool tried = false;
@@ -127,15 +80,28 @@ struct Target {
 std::vector<SDL_GPUTexture *> dead_textures;	// Deleted by the guest, perhaps still in a batch
 std::vector<Target *> targets;
 
-SDL_GPUShader *make_shader(const char *source, SDL_GPUShaderStage stage, uint32 samplers)
+SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 samplers)
 {
 	SDL_GPUShaderCreateInfo ci;
 	SDL_zero(ci);
-	ci.code = (const Uint8 *)source;
-	ci.code_size = strlen(source);
-	ci.entrypoint = "main0";
-	ci.format = SDL_GPU_SHADERFORMAT_MSL;
-	ci.stage = stage;
+	ci.format = format;
+	ci.entrypoint = "main";
+	if (format == SDL_GPU_SHADERFORMAT_MSL) {
+		const char *source = vertex ? vertex_msl : fragment_msl;
+		ci.code = (const Uint8 *)source;
+		ci.code_size = strlen(source);
+		ci.entrypoint = "main0";			// spirv-cross's name for it
+	} else if (format == SDL_GPU_SHADERFORMAT_SPIRV) {
+		ci.code = vertex ? vertex_spirv : fragment_spirv;
+		ci.code_size = vertex ? sizeof(vertex_spirv) : sizeof(fragment_spirv);
+#if RAVE_SHADERS_HAVE_DXIL
+	} else if (format == SDL_GPU_SHADERFORMAT_DXIL) {
+		ci.code = vertex ? vertex_dxil : fragment_dxil;
+		ci.code_size = vertex ? sizeof(vertex_dxil) : sizeof(fragment_dxil);
+#endif
+	} else
+		return NULL;
+	ci.stage = vertex ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT;
 	ci.num_samplers = samplers;
 	ci.num_uniform_buffers = 1;
 	return SDL_CreateGPUShader(device, &ci);
@@ -203,14 +169,23 @@ bool init()
 		return false;
 	}
 
-	device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_MSL, false, NULL);
+	// Offer every form the shaders exist in; the device says which it takes
+	SDL_GPUShaderFormat have = SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_SPIRV;
+#if RAVE_SHADERS_HAVE_DXIL
+	have |= SDL_GPU_SHADERFORMAT_DXIL;
+#endif
+	device = SDL_CreateGPUDevice(have, false, NULL);
 	if (!device) {
 		why_not = std::string("no GPU device: ") + SDL_GetError();
 		return false;
 	}
+	const SDL_GPUShaderFormat takes = SDL_GetGPUShaderFormats(device);
+	const SDL_GPUShaderFormat format = (takes & SDL_GPU_SHADERFORMAT_MSL) ? SDL_GPU_SHADERFORMAT_MSL
+		: (takes & SDL_GPU_SHADERFORMAT_DXIL & have) ? SDL_GPU_SHADERFORMAT_DXIL
+		: (takes & SDL_GPU_SHADERFORMAT_SPIRV) ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_INVALID;
 
-	vertex_shader = make_shader(vertex_msl, SDL_GPU_SHADERSTAGE_VERTEX, 0);
-	fragment_shader = make_shader(fragment_msl, SDL_GPU_SHADERSTAGE_FRAGMENT, 1);
+	vertex_shader = make_shader(format, true, 0);
+	fragment_shader = make_shader(format, false, 1);
 
 	SDL_GPUSamplerCreateInfo si;
 	SDL_zero(si);

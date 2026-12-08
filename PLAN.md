@@ -745,9 +745,21 @@ Branch `rave-engine` (2026-12-07): first stage built.
 
 GPU backend (`SheepShaver/src/rave/rave_gpu.cpp`, 2026-12-07): SDL's GPU
 API, one render pass per frame into a texture that is read back into
-the guest frame buffer. Shaders are Metal only so far; on other hosts,
-or with `RAVE_BACKEND=soft` in the environment, the rasteriser in
-rave.cpp draws.
+the guest frame buffer. Where no GPU device opens, or with
+`RAVE_BACKEND=soft` in the environment, the rasteriser in rave.cpp
+draws.
+
+Shaders (2026-12-08): one source, `tools/rave/shaders/*.hlsl`, compiled
+ahead of time by `tools/rave/mkshaders.py` into the checked-in
+`SheepShaver/src/rave/rave_shaders.h`. Building the emulator needs no
+shader tools; changing a shader needs glslang and spirv-cross (both in
+Homebrew).
+
+| GPU API      | Shader form                       | State                                  |
+|--------------|-----------------------------------|----------------------------------------|
+| Metal        | Metal source, from the SPIR-V     | run on macOS, same picture and speed as the hand-written shaders it replaced |
+| Vulkan       | SPIR-V                            | run on macOS through MoltenVK (`SDL_GPU_DRIVER=vulkan SDL_VULKAN_LIBRARY=/opt/homebrew/lib/libMoltenVK.dylib`); no native Vulkan host tried |
+| Direct3D 12  | DXIL                              | not generated: needs `dxc` (`mkshaders.py --dxc PATH`), which neither this Mac nor the Windows host has. Until then a Windows host uses Vulkan if it has a driver, else the rasteriser |
 
 Both are preferences. `rave` (default false) offers the engine at all:
 when it is off the plug-in's initialisation fails and the guest behaves
