@@ -97,6 +97,9 @@ static bool seamless_pointer_on_guest(void);
 static bool seamless_swallowed[8];		// Button presses not passed to the guest
 static volatile bool seamless_shape_reset = false;	// Set the overlay's shape afresh at the next redraw
 static volatile bool seamless_shape_fill = false;	// The overlay's shape is new and still to be written
+static volatile bool seamless_shape_whole = false;	// The overlay's shape is solid all over (button held, menu open)
+static bool seamless_right_ctrl = false;	// A right button press is being passed on as Control-click
+static std::vector<int> seamless_right_queue;	// Its steps, one per tick: 1 Control down, 2 button down, 3 button up, 4 Control up, 0 wait
 #endif
 
 // Supported video modes
@@ -1034,6 +1037,19 @@ static int present_sdl_video()
 			seamless_shape_fill = true;				// Ask for another redraw
 		} else if (shape && mask && shape->w >= mask_w && shape->h >= host_surface->h + seamless_top) {
 			int sx = sdl_update_video_rect.x, sy = sdl_update_video_rect.y, sw = sdl_update_video_rect.w, sh = sdl_update_video_rect.h;
+			// While the button is held or a menu is open, the overlay takes
+			// the mouse everywhere: the whole shape is solid then
+			const bool hold = seamless::GuestButtonDown() || seamless::MenuOpen();
+			if (hold) {
+				if (!seamless_shape_whole || seamless_shape_fill)
+					memset(shape->pixels, 0xff, (size_t)shape->pitch * shape->h);
+				seamless_shape_whole = true;
+				seamless_shape_fill = false;
+				sw = sh = 0;
+			} else if (seamless_shape_whole) {
+				seamless_shape_whole = false;
+				seamless_shape_fill = true;
+			}
 			if (seamless_shape_fill) {				// New shape: fill all of it
 				seamless_shape_fill = false;
 				sx = 0; sy = 0; sw = mask_w; sh = host_surface->h;
@@ -1960,7 +1976,7 @@ static void seamless_tick(void)
 	if (active && !was_active) {
 		seamless_shape_reset = true;		// The window was hidden and is shown again
 		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
-	} else if (seamless_shape_fill)
+	} else if (seamless_shape_fill || seamless_shape_whole != (seamless::GuestButtonDown() || seamless::MenuOpen()))
 		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
 	was_active = active;
 #endif
@@ -2023,6 +2039,18 @@ static void seamless_tick(void)
 
 	// Applied on every tick (see HostClickThrough for why)
 	seamless::HostClickThrough(sdl_window, !opaque);
+
+	// A right button press on its way to the guest as Control-click
+	if (!seamless_right_queue.empty()) {
+		const int step = seamless_right_queue.front();
+		seamless_right_queue.erase(seamless_right_queue.begin());
+		switch (step) {
+		case 1: ADBKeyDown(0x36); break;
+		case 2: ADBMouseDown(0); break;
+		case 3: ADBMouseUp(0); break;
+		case 4: if (!(SDL_GetModState() & SDL_KMOD_CTRL)) ADBKeyUp(0x36); break;
+		}
+	}
 }
 #endif
 
@@ -2607,6 +2635,17 @@ static void handle_events(void)
 						break;
 					}
 					seamless_feed_pointer();	// The click must land where the pointer is now
+					// Mac OS 9 has one mouse button; its contextual menus
+					// come up on Control-click
+					if (button == SDL_BUTTON_RIGHT) {
+						// The key has to be down before the button goes down:
+						// they are passed on a tick or two apart
+						seamless_right_ctrl = true;
+						seamless_right_queue.push_back(1);
+						seamless_right_queue.push_back(0);
+						seamless_right_queue.push_back(2);
+						break;
+					}
 				}
 #endif
 				if (button == SDL_BUTTON_LEFT)
@@ -2626,6 +2665,13 @@ static void handle_events(void)
 						break;
 					}
 					seamless_feed_pointer();
+					if (button == SDL_BUTTON_RIGHT && seamless_right_ctrl) {
+						seamless_right_ctrl = false;
+						seamless_right_queue.push_back(3);
+						seamless_right_queue.push_back(0);
+						seamless_right_queue.push_back(4);
+						break;
+					}
 				}
 #endif
 				if (button == SDL_BUTTON_LEFT)

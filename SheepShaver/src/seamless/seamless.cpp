@@ -804,9 +804,16 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 		hook_tick();
 	}
 	read_menus(menus);
+	// The guest sets the menu bar height to 0 while a contextual menu is
+	// open (seen with the Finder's); the menu bar is still on screen then.
+	static int shown_mbar_height = 20;
 	mbar_height = ReadMacInt16(LM_MBarHeight);
 	if (mbar_height < 0 || mbar_height > 64)
 		mbar_height = 20;
+	if (mbar_height == 0 && !menus.empty())
+		mbar_height = shown_mbar_height;
+	else
+		shown_mbar_height = mbar_height;
 
 	uint32 sig = 2166136261u;
 	for (size_t i = 0; i < windows.size(); i++) {
