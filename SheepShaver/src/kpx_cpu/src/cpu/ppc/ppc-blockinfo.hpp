@@ -40,11 +40,6 @@ struct powerpc_block_info
 
 #if PPC_DECODE_CACHE
 	decode_info *		di;
-	// The blocks last run after this one, so that the next block is
-	// usually found without a look-up. Only valid while link_generation is
-	// the cache's current generation (see powerpc_cpu::block_generation).
-	powerpc_block_info *link[2];
-	uint32				link_generation;
 #endif
 #if PPC_ENABLE_JIT
 	uint8 *				entry_point;
@@ -59,6 +54,18 @@ struct powerpc_block_info
 #endif
 #endif
 	uintptr				min_pc, max_pc;
+
+	// Nothing may be added above this line: the Windows build takes the
+	// JIT's code templates precompiled (cygwin_precompiled_dyngen), and
+	// they have the offsets of the fields above built in.
+
+#if PPC_DECODE_CACHE
+	// The blocks last run after this one, so that the next block is
+	// usually found without a look-up. Only valid while link_generation is
+	// the cache's current generation (see powerpc_cpu::block_generation).
+	powerpc_block_info *link[2];
+	uint32				link_generation;
+#endif
 
 	void init(uintptr start_pc);
 	bool intersect(uintptr start, uintptr end);

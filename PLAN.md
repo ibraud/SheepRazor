@@ -773,18 +773,35 @@ plain, depth-tested, textured, blended and shaded triangles into a
 pass on the four combinations above.
 
 Emulator on Windows 11 (2026-12-08, MinGW32 build of this branch, test
-folder outside the repository): with `jit false`
-the guest boots and Graphing Calculator's Surfaces demo runs, drawn by
-direct3d12 according to the engine's log; the owner watched it. With
-`jit true` the emulator dies within seconds with an access violation
-outside any module, twice out of two runs; whether that predates this
-branch is not known, since no earlier Windows build was seen booting.
-No frame rate was measured there. `libgcc_s_dw2-1.dll` and
-`libwinpthread-1.dll` from `/mingw32/bin` must sit beside the
-executable. A program started over SSH has no desktop, so the test was
-started through a scheduled task (`schtasks /it`). On Windows link it `-static`: over SSH
-a program that has to find the MinGW runtime DLLs through scoop's
-`current` links dies at start with STATUS_UNTRUSTED_MOUNT_POINT.
+folder outside the repository, started on the
+desktop through a scheduled task since a program started over SSH has
+no desktop). `libgcc_s_dw2-1.dll` and `libwinpthread-1.dll` from
+`/mingw32/bin` must sit beside the executable. Same measurement as on
+the Mac (1280x960, zoomed window, Surfaces demo, two 10 s windows; one
+run each, processor time read over SSH so good to a few percent):
+
+| Drawn by                       | JIT off: window 1, 2                  | JIT on: window 1, 2                  |
+|--------------------------------|---------------------------------------|--------------------------------------|
+| Graphing Calculator's own code | 23.7 f/s, 84 ms; 8.7 f/s, 227 ms      | 52.4 f/s, 36 ms; 21.0 f/s, 83 ms     |
+| RAVE engine, host rasteriser   | 26.6 f/s, 73 ms; 10.2 f/s, 194 ms     | 27.9 f/s, 69 ms; 12.1 f/s, 159 ms    |
+| RAVE engine, Direct3D 12       | 51.9 f/s, 33 ms; 15.6 f/s, 111 ms     | 53.3 f/s, 28 ms; 21.6 f/s, 67 ms     |
+| RAVE engine, Vulkan            | 51.7 f/s, 33 ms; 14.8 f/s, 117 ms     | 52.7 f/s, 29 ms; 21.0 f/s, 71 ms     |
+
+Unlike on the Mac, the GPU matters here: the host rasteriser is slow in
+this 32-bit build (slower than Graphing Calculator's own renderer once
+the JIT runs that), while the GPU backends double the rate without the
+JIT and, with it, match the own renderer's rate for a fifth less
+processor time. Not looked into: why the rasteriser is that slow there,
+and why the emulator uses 1.5 to 2 cores throughout on Windows.
+
+JIT and structure layout: the Windows Makefile does not build the JIT's
+code templates, it takes `cygwin_precompiled_dyngen/*.hpp`, which have
+offsets into `powerpc_block_info` and `powerpc_cpu` built in. The block
+links added on 2026-12-07 sat in front of `entry_point`, so translated
+code jumped through an empty field to address 0 and the emulator died
+at start with `jit true`. The links and the generation counter are now
+the last members of their structures. Nothing may be added in front of
+existing members of those two structures.
 
 Both are preferences. `rave` (default false) offers the engine at all:
 when it is off the plug-in's initialisation fails and the guest behaves
