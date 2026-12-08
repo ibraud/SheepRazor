@@ -125,13 +125,15 @@ void seamless_window_ranks(SDL_Window **wins, int n, int *rank)
 	}
 }
 
-// Bits describing a window: 1 visible, 2 ignores mouse events, 4 key window
+// Bits describing a window: 1 visible, 2 ignores mouse events, 4 key
+// window, 8 in a full-screen Space
 int seamless_window_state(SDL_Window *window)
 {
 	NSWindow *w = get_nswindow(window);
 	if (!w)
 		return 0;
-	return (w.isVisible ? 1 : 0) | (w.ignoresMouseEvents ? 2 : 0) | (w.isKeyWindow ? 4 : 0);
+	return (w.isVisible ? 1 : 0) | (w.ignoresMouseEvents ? 2 : 0) | (w.isKeyWindow ? 4 : 0)
+		| ((w.styleMask & NSWindowStyleMaskFullScreen) ? 8 : 0);
 }
 
 // Is the emulator the active host application?
@@ -169,6 +171,30 @@ void seamless_setup_overlay(SDL_Window *window)
 		w.hidesOnDeactivate = YES;
 	if (w.hasShadow)
 		w.hasShadow = NO;
+}
+#endif
+
+#ifdef ENABLE_SEAMLESS
+// Make the overlay an ordinary window that may have a full-screen Space of
+// its own (what seamless_setup_overlay() sets is put back by calling that
+// again once the window has left the Space)
+void seamless_overlay_prepare_space(SDL_Window *window)
+{
+	NSWindow *w = get_nswindow(window);
+	if (!w)
+		return;
+	w.hidesOnDeactivate = NO;
+	w.level = NSNormalWindowLevel;
+	w.collectionBehavior = (w.collectionBehavior & ~(NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorFullScreenNone))
+		| NSWindowCollectionBehaviorFullScreenPrimary;
+}
+
+// Enter or leave the full-screen Space the way the window's own button does
+void seamless_overlay_toggle_space(SDL_Window *window)
+{
+	NSWindow *w = get_nswindow(window);
+	if (w)
+		[w toggleFullScreen:nil];
 }
 #endif
 

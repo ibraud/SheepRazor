@@ -905,6 +905,7 @@ bool HitAt(int x, int y)
 
 bool debug_no_raise = false;
 bool debug_no_overlay = false;
+bool space_mode = false;
 
 void DebugLog(const char *fmt, ...)
 {

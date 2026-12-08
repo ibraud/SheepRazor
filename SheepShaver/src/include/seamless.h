@@ -133,6 +133,11 @@ void DebugLog(const char *fmt, ...);
 extern bool debug_no_raise;		// Never raise host windows or forward host raises
 extern bool debug_no_overlay;	// Keep the overlay window hidden
 
+// The whole guest screen is being shown in a full-screen Space of its own.
+// The per-window host windows are left alone meanwhile: no restacking, and
+// no raises forwarded to the guest.
+extern bool space_mode;
+
 struct TickInfo {
 	int win_x, win_y;			// Host position of the overlay window
 	int guest_x, guest_y;		// Host pointer mapped to guest coordinates

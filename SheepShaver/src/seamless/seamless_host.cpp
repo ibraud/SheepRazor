@@ -339,7 +339,7 @@ void HostClickThrough(SDL_Window *win, bool through)
 static void restack(const std::vector<uint32> &want)
 {
 	order_settle = 6;
-	if (debug_no_raise) {
+	if (debug_no_raise || space_mode) {
 		host_order = want;
 		return;
 	}
@@ -530,7 +530,9 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 				if (h && h->id > 0 && h->id <= ws.size() && !ws[h->id - 1].floating)
 					host_front_normal = actual[i];
 			}
-			if (host_front_normal && host_front_normal != guest_front && since_activation > 60)
+			if (space_mode)
+				;
+			else if (host_front_normal && host_front_normal != guest_front && since_activation > 60)
 				DebugLog("host order changed: host front %08x, guest front %08x; not forwarded, we were already active", host_front_normal, guest_front);
 			else if (host_front_normal && host_front_normal != guest_front && host_front_normal != pending_raise && !debug_no_raise) {
 				DebugLog("host order changed: host front %08x, guest front %08x -> pending raise", host_front_normal, guest_front);

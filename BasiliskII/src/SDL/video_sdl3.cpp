@@ -1956,11 +1956,71 @@ static void seamless_tick(void)
 {
 	if (!sdl_window || !drv)
 		return;
-	if (seamless_per_window)
+	// Desktop mode (hotkey-F2): the whole guest screen, in a full-screen
+	// Space of its own. The overlay window is what goes there; while it is
+	// there, or on its way in or out, it is not treated as the overlay.
+	//   0 not in a Space, 1 entering or in it, 2 leaving it
+	static int space_state = 0, space_ticks = 0;
+	static bool space_seen = false;
+#ifdef SDL_PLATFORM_MACOS
+	if (seamless_per_window) {
+		extern int seamless_window_state(SDL_Window *window);
+		extern void seamless_overlay_prepare_space(SDL_Window *window);
+		extern void seamless_overlay_toggle_space(SDL_Window *window);
+		const bool in_space = (seamless_window_state(sdl_window) & 8) != 0;
+		const bool want_space = seamless::ShowDesktop();
+		if (space_state == 0 && want_space && seamless_app_active()) {
+			seamless::DebugLog("desktop mode: entering a full-screen Space");
+			seamless_overlay_prepare_space(sdl_window);
+			SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY, "0");	// The guest has a menu bar of its own
+			SDL_SetWindowFullscreen(sdl_window, true);
+			space_state = 1;
+			space_ticks = 0;
+			space_seen = false;
+		} else if (space_state == 1) {
+			space_ticks++;
+			if (in_space && !space_seen) {
+				space_seen = true;
+				seamless_shape_reset = true;
+				seamless::DebugLog("desktop mode: in the Space after %d ticks", space_ticks);
+			}
+			if (!space_seen && space_ticks == 120) {
+				// SDL did something else (a window covering the screen); ask the window itself
+				seamless::DebugLog("desktop mode: not in a Space yet, toggling the window directly");
+				SDL_SetWindowFullscreen(sdl_window, false);
+				seamless_overlay_toggle_space(sdl_window);
+			}
+			if (!want_space || (space_seen && !in_space) || (!space_seen && space_ticks > 400)) {
+				// Asked to leave, left by the user from the host side, or never got there
+				seamless::DebugLog("desktop mode: leaving the Space (%s)", !want_space ? "asked to" : space_seen ? "the window left it" : "it was never entered");
+				seamless::SetShowDesktop(false);
+				if (in_space)
+					SDL_SetWindowFullscreen(sdl_window, false);
+				space_state = 2;
+				space_ticks = 0;
+			}
+		} else if (space_state == 2) {
+			space_ticks++;
+			if (in_space && space_ticks == 180) {
+				seamless::DebugLog("desktop mode: still in the Space, toggling the window directly");
+				seamless_overlay_toggle_space(sdl_window);
+			}
+			if (!in_space && space_ticks > 30) {
+				seamless::DebugLog("desktop mode: back after %d ticks", space_ticks);
+				space_state = 0;
+				seamless_shape_reset = true;
+			}
+		}
+		seamless::space_mode = space_state != 0;
+	}
+#endif
+	if (space_state != 0)
+		;
+	else if (seamless_per_window)
 		seamless_setup_overlay(sdl_window);
 	else
 		make_window_transparent(sdl_window);
-	{
+	if (space_state == 0) {
 		int ox, oy;
 		SDL_GetWindowPosition(sdl_window, &ox, &oy);
 		if (ox != 0 || oy != 0)
@@ -2035,7 +2095,9 @@ static void seamless_tick(void)
 	const bool moved = ti.guest_x != last_gx || ti.guest_y != last_gy;
 	last_gx = ti.guest_x;
 	last_gy = ti.guest_y;
-	if (moved && !mouse_grabbed && !TestCtlHoldsPointer() && (opaque || seamless::HitAt(seamless_px, seamless_py)))
+	// (not from another Space, while the guest screen has one of its own)
+	if (moved && !mouse_grabbed && !TestCtlHoldsPointer() && (opaque || seamless::HitAt(seamless_px, seamless_py))
+	 && (space_state == 0 || seamless_app_active()))
 		drv->mouse_moved(ti.guest_x, ti.guest_y);
 
 	// Applied on every tick (see HostClickThrough for why)
