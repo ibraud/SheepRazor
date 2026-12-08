@@ -54,6 +54,25 @@
 typedef SOCKET sock_t;
 #define CLOSESOCK closesocket
 static void sleep_ms(int ms) { Sleep(ms); }
+
+// Half a millisecond without using the processor. Delay_usec() spins for
+// anything this short on Windows, which would put a whole core's worth of
+// time into the very process the 'fps' command is used to measure.
+static void sleep_half_ms(void)
+{
+	static HANDLE timer = NULL;
+	static bool tried = false;
+	if (!tried) {
+		tried = true;
+		timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* high resolution */, TIMER_ALL_ACCESS);
+	}
+	LARGE_INTEGER due;
+	due.QuadPart = -5000;				// In units of 100 ns, relative
+	if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE))
+		WaitForSingleObject(timer, 10);
+	else
+		Sleep(1);
+}
 #else
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -65,6 +84,7 @@ typedef int sock_t;
 #define INVALID_SOCKET (-1)
 #define CLOSESOCK close
 static void sleep_ms(int ms) { usleep(ms * 1000); }
+static void sleep_half_ms(void) { usleep(500); }
 #endif
 
 static sock_t listen_sock = INVALID_SOCKET;
@@ -286,7 +306,7 @@ static std::string handle(const std::string &line)
 				last.assign((const char *)row, w * bpp);
 				changes++;
 			}
-			Delay_usec(500);
+			sleep_half_ms();
 		}
 		char reply[64];
 		snprintf(reply, sizeof(reply), "ok %ld %ld", changes, ms);
