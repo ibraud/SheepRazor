@@ -778,21 +778,31 @@ desktop through a scheduled task since a program started over SSH has
 no desktop). `libgcc_s_dw2-1.dll` and `libwinpthread-1.dll` from
 `/mingw32/bin` must sit beside the executable. Same measurement as on
 the Mac (1280x960, zoomed window, Surfaces demo, two 10 s windows; one
-run each, processor time read over SSH so good to a few percent):
+run each; processor use measured on the host over 9 s of each window):
 
-| Drawn by                       | JIT off: window 1, 2                  | JIT on: window 1, 2                  |
-|--------------------------------|---------------------------------------|--------------------------------------|
-| Graphing Calculator's own code | 23.7 f/s, 84 ms; 8.7 f/s, 227 ms      | 52.4 f/s, 36 ms; 21.0 f/s, 83 ms     |
-| RAVE engine, host rasteriser   | 26.6 f/s, 73 ms; 10.2 f/s, 194 ms     | 27.9 f/s, 69 ms; 12.1 f/s, 159 ms    |
-| RAVE engine, Direct3D 12       | 51.9 f/s, 33 ms; 15.6 f/s, 111 ms     | 53.3 f/s, 28 ms; 21.6 f/s, 67 ms     |
-| RAVE engine, Vulkan            | 51.7 f/s, 33 ms; 14.8 f/s, 117 ms     | 52.7 f/s, 29 ms; 21.0 f/s, 71 ms     |
+| Drawn by                       | JIT off: window 1, 2                 | JIT on: window 1, 2                  |
+|--------------------------------|--------------------------------------|--------------------------------------|
+| Graphing Calculator's own code | 24.1 f/s, 42 ms; 12.1 f/s, 82 ms     | 52.7 f/s, 16 ms; 20.1 f/s, 40 ms     |
+| RAVE engine, host rasteriser   | 46.7 f/s, 21 ms; 19.3 f/s, 51 ms     | 22.5 f/s, 44 ms; 11.3 f/s, 76 ms     |
+| RAVE engine, Direct3D 12       | 52.7 f/s, 13 ms; 20.7 f/s, 36 ms     | 54.2 f/s, 9 ms; 22.1 f/s, 23 ms      |
+| RAVE engine, Vulkan            | 52.9 f/s, 14 ms; 19.9 f/s, 37 ms     | 54.3 f/s, 9 ms; 20.9 f/s, 26 ms      |
 
-Unlike on the Mac, the GPU matters here: the host rasteriser is slow in
-this 32-bit build (slower than Graphing Calculator's own renderer once
-the JIT runs that), while the GPU backends double the rate without the
-JIT and, with it, match the own renderer's rate for a fifth less
-processor time. Not looked into: why the rasteriser is that slow there,
-and why the emulator uses 1.5 to 2 cores throughout on Windows.
+(ms is processor time per frame, all threads.) The emulator uses 0.5 to
+1 core, as on the Mac. An earlier table here showed 1.5 to 2 cores and
+lower rates for some rows: the `fps` command itself was spinning on a
+core, because `Delay_usec()` on Windows spins for delays under 2 ms.
+It now waits on a high-resolution timer.
+
+With the JIT the GPU backends keep the own renderer's frame rate for a
+little over half its processor time; without it they double the rate.
+Not understood: the host rasteriser runs at half speed when the JIT is
+on (22.5 against 46.7 f/s), so with `jit true` and no usable GPU the
+engine is slower than not having it.
+
+Building there after a `git checkout`: the files in `src/Windows` that
+are symbolic links in the repository come out as one-line text files
+and must be replaced by their targets (`make links` does not cover
+them all).
 
 JIT and structure layout: the Windows Makefile does not build the JIT's
 code templates, it takes `cygwin_precompiled_dyngen/*.hpp`, which have
