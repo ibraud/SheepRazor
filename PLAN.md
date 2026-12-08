@@ -558,6 +558,23 @@ Also in place:
   all when a modal window is up; the request should also be refused then.
   One skipped bad access by the Finder (pc 1085aa88, address 00004000)
   was logged just before, as the alert came up; not explained.
+- Profile, 2026-12-07 (macOS arm64, Graphing Calculator demo running in
+  seamless mode on a 3440x1440 display, `sample` for 10 s). Emulation
+  thread: 72% running guest code in the interpreter (44% instruction
+  handlers, 23% the dispatch loop in `powerpc_cpu::execute`, 5% floating
+  point), 14% idle, 9% per-frame video and seamless work (`VideoVBL`:
+  `seamless::Update` 3.5%, `HostFrame` 2.5%), 4.5% `SDL_PumpEvents`
+  called on every interrupt. Redraw thread: 13% of a second core
+  comparing the whole frame (`update_display_static_bbox`). About 50
+  threads, most of them idle work-queue threads.
+  Done: events pumped at most every 4 ms; no main-queue block per window
+  per tick unless the mouse-ignore setting changes.
+  Candidates, largest first: (1) the interpreter: there is no JIT on
+  arm64; try an x86_64 build with the JIT under Rosetta and measure, and
+  look at chaining cached blocks to cut the dispatch loop; (2) read the
+  window tree and rebuild the mask less often than every tick when
+  nothing changed; (3) dirty tracking for the redraw thread in place of
+  a full-frame compare.
 - Shared folder: `extfs <dir>` in prefs; the volume ("Unix") is on the
   guest desktop, which seamless mode hides, so it was added to the
   guest's Favorites (Apple menu > Favorites) with the Finder's

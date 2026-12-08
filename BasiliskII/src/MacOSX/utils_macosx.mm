@@ -225,6 +225,10 @@ void set_mouse_ignore(SDL_Window *window, int flag) {
 	if (!window) {
 		return;
 	}
+	// Called every tick for every window; only bother the main queue when
+	// there is something to change
+	if (get_nswindow(window).ignoresMouseEvents == (BOOL)flag)
+		return;
 	dispatch_async(dispatch_get_main_queue(), ^{
 		NSWindow *w = get_nswindow(window);
 		if (w.ignoresMouseEvents != (BOOL)flag)

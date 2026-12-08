@@ -977,7 +977,17 @@ void HandleInterrupt(powerpc_registers *r)
 {
 #ifdef USE_SDL_VIDEO
 	// We must fill in the events queue in the same thread that did call SDL_SetVideoMode()
-	SDL_PumpEvents();
+	// Not on every interrupt, though: they come from several sources, a
+	// pump costs tens of microseconds on macOS, and it was 4.5% of this
+	// thread's time in a profile. Every 4 ms is ample for input.
+	{
+		static uint64 last_pump = 0;
+		const uint64 now = SDL_GetTicksNS();
+		if (now - last_pump >= 4000000) {
+			last_pump = now;
+			SDL_PumpEvents();
+		}
+	}
 #endif
 
 	// Do nothing if interrupts are disabled
