@@ -22,7 +22,11 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sys/time.h>
+#endif
 #include <stdint.h>
 typedef uint8_t uint8; typedef int16_t int16; typedef uint16_t uint16;
 typedef uint32_t uint32; typedef uint64_t uint64;
@@ -927,12 +931,18 @@ void DebugLog(const char *fmt, ...)
 	}
 	if (!f)
 		return;
+#ifdef _WIN32
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	fprintf(f, "%02d:%02d:%02d.%03d ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+#else
 	struct timeval tv;
 	gettimeofday(&tv, NULL);
 	struct tm tmv;
 	time_t t = tv.tv_sec;
 	localtime_r(&t, &tmv);
 	fprintf(f, "%02d:%02d:%02d.%03d ", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, (int)(tv.tv_usec / 1000));
+#endif
 	va_list ap;
 	va_start(ap, fmt);
 	vfprintf(f, fmt, ap);
