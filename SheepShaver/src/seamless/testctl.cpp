@@ -27,6 +27,8 @@
  *    seamless             -> ok win X Y guest X Y opaque 0|1 desktop 0|1 button 0|1 menu 0|1 (host pointer as seamless mode sees it)
  *    debug noraise|nooverlay on|off   seamless mode fault-finding switches
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
+ *    fps X Y W MS         -> ok CHANGES MS (watch W pixels of screen row Y from X for MS
+ *                         milliseconds and count how often they change: frames drawn there)
  *    quit                 close this connection
  */
 
@@ -265,6 +267,32 @@ static std::string handle(const std::string &line)
 		else return "err usage: debug noraise|nooverlay on|off";
 		return "ok";
 	}
+	if (!strcmp(cmd, "fps")) {
+		long x = 0, y = 0, w = 0, ms = 0;
+		const VideoInfo &vi = VModes[cur_mode];
+		const int bpp = vi.viAppleMode == APPLE_32_BIT ? 4 : (vi.viAppleMode == APPLE_16_BIT ? 2 : 1);
+		if (sscanf(args, "%li %li %li %li", &x, &y, &w, &ms) != 4 || x < 0 || y < 0 || w < 1 || w > 2048
+			|| x + w > vi.viXsize || y >= vi.viYsize || ms < 1 || ms > 60000)
+			return "err usage: fps X Y W MS";
+		// The row is read straight from the frame buffer, twice a
+		// millisecond. One row is written quickly enough that a frame
+		// counts once; two frames that look the same there count as one.
+		const uint8 *row = Mac2HostAddr(screen_base + y * vi.viRowBytes + x * bpp);
+		std::string last((const char *)row, w * bpp);
+		long changes = 0;
+		const uint64 start = GetTicks_usec();
+		while (GetTicks_usec() - start < (uint64)ms * 1000) {
+			if (memcmp(row, last.data(), w * bpp) != 0) {
+				last.assign((const char *)row, w * bpp);
+				changes++;
+			}
+			Delay_usec(500);
+		}
+		char reply[64];
+		snprintf(reply, sizeof(reply), "ok %ld %ld", changes, ms);
+		return reply;
+	}
+
 	if (!strcmp(cmd, "peek")) {
 		unsigned long addr = 0, len = 0;
 		if (sscanf(args, "%li %li", (long *)&addr, (long *)&len) != 2 || len == 0 || len > 1024)

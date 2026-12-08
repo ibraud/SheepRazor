@@ -743,6 +743,36 @@ Branch `rave-engine` (2026-12-07): first stage built.
   was not measured. Not run: textures, bitmaps, clip regions, memory
   targets, 16-bit screens, OpenGL (needs the ATI-private tags).
 
+GPU backend (`SheepShaver/src/rave/rave_gpu.cpp`, 2026-12-07): SDL's GPU
+API, one render pass per frame into a texture that is read back into
+the guest frame buffer. Shaders are Metal only so far; on other hosts,
+or with `RAVE_BACKEND=soft` in the environment, the rasteriser in
+rave.cpp draws.
+
+Measurement, to repeat as this develops. Bench VM at 1280x960, Graphing
+Calculator's window zoomed (3D pane 622x560), Demo > Surfaces, two 10 s
+windows starting 15 s and 30 s into the demo (`rb-start.sh`,
+`rb-measure.sh`, outside the repository; frames are counted with the new
+testctl command `fps`, processor time is the whole emulator process):
+
+| Drawn by                          | Window 1              | Window 2              |
+|-----------------------------------|-----------------------|-----------------------|
+| Graphing Calculator's own code    | 29.6 f/s, 23.2 ms/frame | 10.8 f/s, 64.6 ms/frame |
+| RAVE engine, host rasteriser      | 53.1 f/s, 10.1 ms/frame | 18.6 f/s, 30.5 ms/frame |
+| RAVE engine, GPU (Metal)          | 52.7 f/s, 11.2 ms/frame | 18.4 f/s, 34.0 ms/frame |
+
+(ms/frame is processor time. RAVE rows are the mean of two alternating
+runs; the first row is one run.) The engine nearly doubles the frame
+rate over Graphing Calculator's renderer. The GPU does not add to that
+here: with either backend the frame rate is set by the guest, which
+spends about three quarters of the emulation thread in its own code
+(the surface's geometry, in the interpreter). The engine's share of
+that thread is 16% with the rasteriser and 6% with the GPU, most of the
+6% being the read-back; the GPU's extra processor time is outside that
+thread. The GPU should pay off with larger targets, textures and
+blending, none of which this demo has. The window 1 rate is close to a
+60 per second cap of the demo's own.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
