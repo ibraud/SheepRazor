@@ -25,6 +25,8 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
+#include <stdlib.h>
 
 #include "sysdeps.h"
 #include "video.h"
@@ -157,6 +159,69 @@ static bool UseHardwareCursor(void)
  *  Video driver open routine
  */
 
+// Experimental (see "Display changes" in PLAN.md): a second interrupt
+// service, for changes of the connected display, and a log of what the guest
+// asks the driver (VIDEO_LOG=file)
+static uint32 hidden_mode_id = 0;		// The mode of the previous display size: still in use, no longer offered
+static uint32 connect_service_id = 0;
+static volatile bool connect_pending = false;
+static FILE *video_log = NULL;
+static bool video_log_tried = false;
+
+void VideoLog(const char *fmt, ...)
+{
+	if (!video_log_tried) {
+		video_log_tried = true;
+		const char *name = getenv("VIDEO_LOG");
+		if (name)
+			video_log = fopen(name, "w");
+	}
+	if (!video_log)
+		return;
+	va_list args;
+	va_start(args, fmt);
+	fprintf(video_log, "%u ", (unsigned)ReadMacInt32(0x16a));
+	vfprintf(video_log, fmt, args);
+	fputc('\n', video_log);
+	fflush(video_log);
+	va_end(args);
+}
+
+static int size_request_w = 0, size_request_h = 0;
+static int connect_generation = 0;
+void VideoDisplaySize(int w, int h)
+{
+	size_request_w = w;
+	size_request_h = h;
+	connect_pending = true;
+}
+
+void VideoConnectChanged(void)
+{
+	connect_pending = true;
+}
+
+// From the VBL interrupt
+void VideoConnectInterrupt(void)
+{
+	if (!connect_pending || !connect_service_id)
+		return;
+	connect_pending = false;
+	if (size_request_w) {
+		extern bool video_new_display_size(int w, int h);
+		uint32 old_id = VModes[cur_mode].viAppleID;
+		bool ok = video_new_display_size(size_request_w, size_request_h);
+		VideoLog("display now %dx%d: %s", size_request_w, size_request_h, ok ? "new mode offered" : "nothing to do");
+		size_request_w = 0;
+		if (!ok)
+			return;
+		hidden_mode_id = old_id;
+		connect_generation++;
+	}
+	int16 err = VSLDoInterruptService(connect_service_id);
+	VideoLog("connect interrupt raised, result %d", err);
+}
+
 static int16 VideoOpen(uint32 pb, VidLocals *csSave)
 {
 	D(bug("Video Open\n"));
@@ -188,6 +253,11 @@ static int16 VideoOpen(uint32 pb, VidLocals *csSave)
 	csSave->vslServiceID = theServiceID.value();
 	D(bug(" Interrupt ServiceID %08lx\n", csSave->vslServiceID));
 	csSave->interruptsEnabled = true;
+
+	SheepVar32 connectID = 0;
+	int16 cerr = VSLNewInterruptService(csSave->regEntryID, FOURCC('d','c','i',' '), connectID.addr());
+	connect_service_id = connectID.value();
+	VideoLog("open: connect service %08x, result %d", connect_service_id, cerr);
 
 	return noErr;
 }
@@ -304,6 +374,7 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 static int16 VideoControl(uint32 pb, VidLocals *csSave)
 {
 	int16 code = ReadMacInt16(pb + csCode);
+	VideoLog("control %d", code);
 	D(bug("VideoControl %d: ", code));
 	uint32 param = ReadMacInt32(pb + csParam);
 	switch (code) {
@@ -620,6 +691,8 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 // Search for given AppleID in mode table
 static bool has_mode(uint32 id)
 {
+	if (id == hidden_mode_id)
+		return false;
 	VideoInfo *p = VModes;
 	while (p->viType != DIS_INVALID) {
 		if (p->viAppleID == id)
@@ -660,6 +733,7 @@ static void get_size_of_resolution(int id, uint32 &x, uint32 &y)
 static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 {
 	int16 code = ReadMacInt16(pb + csCode);
+	VideoLog("status %d", code);
 	D(bug("VideoStatus %d: ", code));
 	uint32 param = ReadMacInt32(pb + csParam);
 	switch (code) {
@@ -762,6 +836,13 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 			WriteMacInt8(param + csConnectTaggedType, 6);
 			WriteMacInt8(param + csConnectTaggedData, 0x23);
 			WriteMacInt32(param + csConnectFlags, (1<<kAllModesValid)|(1<<kAllModesSafe));
+			if (connect_generation) {
+				// A display that reports what it is, and a different one
+				// from last time: the Display Manager then lists the
+				// resolutions again and switches to one of them
+				WriteMacInt8(param + csConnectTaggedData, 0x23 + (connect_generation & 1));
+				WriteMacInt32(param + csConnectFlags, (1<<kAllModesValid)|(1<<kAllModesSafe)|(1<<2));
+			}
 			WriteMacInt32(param + csDisplayComponent, 0);
 			return noErr;
 
@@ -784,8 +865,13 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 					break;
 				case kDisplayModeIDFindFirstResolution:
 					work_id = APPLE_ID_MIN;
-					while (!has_mode(work_id))
+					while (!has_mode(work_id)) {
 						work_id ++;
+						if (work_id > APPLE_ID_MAX) {		// Nothing to offer: say so, do not loop for ever
+							WriteMacInt32(param + csRIDisplayModeID, kDisplayModeIDNoMoreResolutions);
+							return noErr;
+						}
+					}
 					break;
 				default:
 					if (!has_mode(work_id))
@@ -848,7 +934,8 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 					WriteMacInt32(param + csVerticalLines, 1200);
 					WriteMacInt32(param + csRefreshRate, 75<<16);
 					break;
-				case APPLE_CUSTOM: {
+				case APPLE_CUSTOM:
+				case APPLE_CUSTOM2: {
 					uint32 x, y;
 					get_size_of_resolution(work_id, x, y);
 					WriteMacInt32(param + csHorizontalPixels, x);
@@ -940,7 +1027,7 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 			WriteMacInt32(param + csTimingFormat, kDeclROMtables);
 			WriteMacInt32(param + csTimingFlags, (1<<kModeValid)|(1<<kModeSafe)|(1<<kShowModeNow));		// Mode valid, safe, default and shown in Monitors panel
 			for (int i=0; VModes[i].viType!=DIS_INVALID; i++) {
-				if (ReadMacInt32(param + csTimingMode) == VModes[i].viAppleID) {
+				if (ReadMacInt32(param + csTimingMode) == VModes[i].viAppleID && VModes[i].viAppleID != hidden_mode_id) {
 					uint32 timing = timingUnknown;
 					uint32 flags = (1<<kModeValid) | (1<<kShowModeNow);
 					switch (VModes[i].viAppleID) {

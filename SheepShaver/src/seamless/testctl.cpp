@@ -266,6 +266,19 @@ static std::string handle(const std::string &line)
 		if (strcmp(cmd, "keydown")) ADBKeyUp((int)code);
 		return "ok";
 	}
+	if (!strcmp(cmd, "vsize")) {
+		extern void VideoDisplaySize(int w, int h);
+		int w = 0, h = 0;
+		if (sscanf(line.c_str(), "%*s %d %d", &w, &h) != 2 || w < 320 || h < 240)
+			return "err usage: vsize W H";
+		VideoDisplaySize(w, h);
+		return "ok";
+	}
+	if (!strcmp(cmd, "dci")) {
+		extern void VideoConnectChanged(void);
+		VideoConnectChanged();
+		return "ok";
+	}
 	if (!strcmp(cmd, "desktop")) {
 		seamless::SetShowDesktop(!strcmp(args, "on"));
 		return "ok";

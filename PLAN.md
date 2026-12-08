@@ -636,6 +636,130 @@ this, and a click in the padding goes to the guest menu bar. macOS will not plac
 ordinary window under its menu bar, and without this a guest window near
 the top was drawn off its guest position.
 
+### Display changes and more than one display (research, 2026-12-08)
+
+Reported: after the Mac was taken off an external display and used on its
+own panel, seamless windows could not be clicked.
+
+**What the code does today.** Everything about the display is read once,
+at start: the size of the primary display (the guest screen's size), the
+host menu bar's height (`seamless_top`), the refresh rate, and the sizes of
+the mask and the overlay. No SDL display event is handled. Two things then
+go wrong when the display changes:
+
+- The guest screen keeps the old display's size, so guest windows can sit
+  outside the new one.
+- The pointer is mapped through the overlay window's current position,
+  while host windows are placed from a fixed origin, and a host window is
+  only placed again when the guest moves it. Once the host moves or
+  resizes our windows, the two no longer agree, and a click lands on a
+  different guest point than the one under the pointer.
+
+This fits the report but was not reproduced: there was no log of that run,
+and reproducing it means unplugging a display.
+
+**Guest side, tried in a background VM (Mac OS 9.0.4).** The guest can be
+given a new screen size while it runs, with no guest software:
+
+- The driver registers a second interrupt service, `'dci '` (connection
+  change), beside `'vbl '`. Raising it makes the Display Manager ask the
+  driver again within about five ticks: current mode, connection, mode
+  timing, video parameters.
+- If the connection is the same as before, nothing more happens, even
+  when the current mode is no longer offered.
+- If the connection reports tagging (flag bit 2) and its tagged data
+  differ from last time, the Display Manager lists the resolutions again
+  and calls `cscSwitchMode` itself. With one resolution on offer, that is
+  the one it takes.
+- Sizes tried in a row, each taking 6 to 9 ticks from interrupt to switch:
+  1280x960 to 900x700, 1500x1000, 1800x1131, 1000x700, 1700x1100 and back.
+  The menu bar, the Control Strip and the desktop follow each time.
+- Windows: one left partly outside a smaller screen stays where it is. One
+  left wholly outside is brought back far enough to reach its title bar.
+- Desktop icons are moved in when the screen shrinks, on top of each
+  other, and are not put back when it grows. Seamless mode hides the
+  desktop, so this shows only in desktop mode.
+- The new resolution needs an ID the guest is not already in; two custom
+  IDs take turns. The mode the guest is in must stay valid, unlisted,
+  until it has switched.
+
+Two defects found on the way, both fixed on the branch: the running
+driver held a reference into the mode table, which crashed the redraw
+thread when the table changed; and listing resolutions looped for ever
+when there was none to offer.
+
+Not tried: a size larger than the host display (window mode refuses it),
+depths other than millions, Mac OS 8.6, a change while a menu is open or a
+drag is under way, and the same switch with the seamless overlay and host
+windows.
+
+The experiment is on the branch `display-changes`: `vsize W H` and `dci`
+in testctl, `VIDEO_LOG=file` for the driver's calls.
+
+**Host side.** SDL 3.4 turns macOS display changes into events (read from
+its source, not yet observed here):
+
+| Change | Events |
+|---|---|
+| Display unplugged or plugged | `DISPLAY_REMOVED`, `DISPLAY_ADDED` |
+| Arrangement changed, or another display made the main one | `DISPLAY_MOVED` |
+| Resolution changed, including scaled against native | `DISPLAY_DESKTOP_MODE_CHANGED`, `DISPLAY_CURRENT_MODE_CHANGED` |
+| Menu bar or Dock changed the usable area | `DISPLAY_USABLE_BOUNDS_CHANGED` |
+| A window's display has another scale factor | `WINDOW_DISPLAY_SCALE_CHANGED`, `WINDOW_PIXEL_SIZE_CHANGED` |
+
+They come in bursts, so the emulator should wait for them to settle
+(a few hundred milliseconds) and then compare the layout with the one in
+use.
+
+On macOS, SDL positions and sizes are in points, and the guest is drawn
+one guest pixel to one point. A change between a scaled and the native
+mode is therefore only a change of size; the scale factor matters to the
+textures alone. The menu bar's height differs between displays (39 points
+on the notched panel), so `seamless_top` has to be read again too.
+
+On Windows, positions are in pixels and each display has its own scale.
+One guest pixel to one host pixel is small on a dense display, so a whole
+number scale per display is needed there, and a guest window moved between
+displays of different scale changes size on the host. Seamless mode has
+not been brought up on Windows yet; this is for when it is.
+
+**What a fix needs, whatever the model below.**
+
+1. One function that gives the layout: for each host display its bounds,
+   usable bounds, scale and menu bar height, and from those the guest
+   screen's size and its origin on the host.
+2. Display events, settled, lead to a new layout. If the size differs, the
+   guest is switched as above; in any case the overlay is resized and
+   every host window is placed again from the new origin.
+3. The pointer mapping and the window placement use the same origin.
+4. A testctl command that pretends a layout, so that this can be tested
+   without touching real displays, and one real unplug test at the end.
+
+**More than one display: three models.**
+
+- **A. One guest screen on one host display.** The guest screen follows
+  one display (the main one, or one the user picks). Guest windows cannot
+  go to another display. Needs only the steps above.
+- **B. One guest screen over all displays.** The guest screen is the
+  bounding box of the host displays. Cheap after A, but the guest knows
+  nothing of the gaps and seams: the menu bar spans the whole width,
+  zoomed windows and centred dialogs straddle displays or land where
+  there is no display, and the frame buffer and the cost of comparing it
+  grow with the box.
+- **C. One guest display per host display.** What Mac OS does natively:
+  each display is a device with its own rectangle, windows zoom to the
+  display they are on, the menu bar is on one of them. The emulator has
+  one video node, one driver instance, one frame buffer and one overlay
+  throughout, and the seamless mask assumes one screen; all of that would
+  become per display. Displays would have to exist from boot and be
+  switched active and inactive, and their arrangement set from the host
+  through the Display Manager. None of this has been tried.
+
+Proposed: A first, since it fixes the report and B and C both need it;
+then a time-boxed trial of the two things C stands on (a second video
+node giving a second device at boot; a display going inactive and active
+while the guest runs). B is not proposed. The choice is the owner's.
+
 ### M3: real backing store
 
 Research, time-boxed. M4 does not depend on it and can run ahead of it or
@@ -657,6 +781,7 @@ visible breakage.
 - Keyboard focus rules: guest shortcuts go to the guest while a guest window
   has focus; host-global shortcuts stay with the host.
 - Multiple displays (SheepShaver models one screen; start with the primary).
+  See "Display changes and more than one display" above.
 
 Exit: every row of the table behaves as specified on macOS and Windows, or
 has a documented fallback.

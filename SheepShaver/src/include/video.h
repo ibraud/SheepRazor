@@ -91,8 +91,9 @@ enum {	// viAppleID
 	APPLE_1280x1024,
 	APPLE_1600x1200,
 	APPLE_CUSTOM,
+	APPLE_CUSTOM2,					// Takes turns with APPLE_CUSTOM when the host display changes size
 	APPLE_ID_MIN = APPLE_640x480,
-	APPLE_ID_MAX = APPLE_CUSTOM
+	APPLE_ID_MAX = APPLE_CUSTOM2
 };
 
 enum {	// Display type

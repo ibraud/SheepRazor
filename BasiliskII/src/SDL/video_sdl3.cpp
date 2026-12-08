@@ -668,7 +668,7 @@ public:
 
 public:
 	SDL_monitor_desc &monitor; // Associated video monitor
-	const VIDEO_MODE &mode;    // Video mode handled by the driver
+	const VIDEO_MODE mode;							// A copy: the mode table can change under a running driver
 
 	bool init_ok;	// Initialization succeeded (we can't use exceptions because of -fomit-frame-pointer)
 	SDL_Surface *s;	// The surface we draw into
@@ -2176,6 +2176,10 @@ void VideoVBL(void)
 	// Execute video VBL
 	if (private_data != NULL && private_data->interruptsEnabled)
 		VSLDoInterruptService(private_data->vslServiceID);
+	{
+		extern void VideoConnectInterrupt(void);
+		VideoConnectInterrupt();
+	}
 }
 #else
 void VideoInterrupt(void)
@@ -2332,6 +2336,45 @@ void SDL_monitor_desc::set_gamma(uint8 *gamma, int num_in)
  */
 
 #ifdef SHEEPSHAVER
+// Experimental: the host display has a new size. Offer the guest one
+// resolution of that size, under a new ID, and keep the mode it is in until
+// it has switched. Called from the VBL interrupt.
+bool video_new_display_size(int w, int h)
+{
+	const VideoInfo cur = VModes[cur_mode];
+	if ((int)cur.viXsize == w && (int)cur.viYsize == h)
+		return false;
+	const uint32 new_id = cur.viAppleID == APPLE_CUSTOM ? APPLE_CUSTOM2 : APPLE_CUSTOM;
+	std::vector<VIDEO_MODE> keep;
+	int max_depth = VIDEO_DEPTH_1BIT;
+	for (size_t i = 0; i < VideoModes.size(); i++) {
+		if (VideoModes[i].viAppleID == cur.viAppleID) {
+			keep.push_back(VideoModes[i]);
+			if ((int)VideoModes[i].viAppleMode > max_depth)
+				max_depth = VideoModes[i].viAppleMode;
+		}
+	}
+	VideoModes = keep;
+	for (int d = VIDEO_DEPTH_1BIT; d <= max_depth; d++) {
+		const size_t before = VideoModes.size();
+		add_mode(cur.viType, w, h, 0, TrivialBytesPerRow(w, (video_depth)d), d);
+		if (VideoModes.size() > before)
+			VideoModes.back().viAppleID = new_id;
+	}
+	for (size_t i = 0; i < VideoModes.size(); i++) {
+		VModes[i] = VideoModes[i];
+		if (VModes[i].viAppleID == cur.viAppleID && VModes[i].viAppleMode == cur.viAppleMode)
+			cur_mode = i;
+	}
+	VideoInfo *p = &VModes[VideoModes.size()];
+	p->viType = DIS_INVALID;
+	p->viRowBytes = 0;
+	p->viXsize = p->viYsize = 0;
+	p->viAppleMode = 0;
+	p->viAppleID = 0;
+	return true;
+}
+
 int16 video_mode_change(VidLocals *csSave, uint32 ParamPtr)
 {
 	/* return if no mode change */
