@@ -853,7 +853,10 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 					get_size_of_resolution(work_id, x, y);
 					WriteMacInt32(param + csHorizontalPixels, x);
 					WriteMacInt32(param + csVerticalLines, y);
-					WriteMacInt32(param + csRefreshRate, 75<<16);
+					// What the guest is told, nothing more. 60 is what it
+					// gets: its vertical blanking interrupt and the redraw
+					// of the host window both run at about 60 Hz.
+					WriteMacInt32(param + csRefreshRate, 60<<16);
 					break;
 				}
 			}
