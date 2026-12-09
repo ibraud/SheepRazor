@@ -59,6 +59,180 @@ static bool a64_jit_region(uint32 pc, const uint8 **host_base, uint32 *guest_bas
 }
 #endif
 
+#if PPC_A64_JIT_VERIFY
+/*
+ *  Checker for the AArch64 JIT (debug builds with PPC_A64_JIT_VERIFY):
+ *  each compiled block is first run by the interpreter with guest memory
+ *  writes logged; the writes are undone and the registers put back; then
+ *  the compiled code runs, and registers and written memory are compared.
+ *  Differences go to standard error, and the interpreter's results are
+ *  kept, so that the guest goes on correctly and later blocks are checked
+ *  too. Blocks with side effects that cannot be repeated are not checked.
+ */
+
+__thread int vm_wlog_on = 0;
+
+struct a64_wlog_entry {
+	uint32 addr, size;
+	uint8 old[32], now[32];
+};
+static a64_wlog_entry a64_wlog[512];
+static int a64_wlog_n;
+static bool a64_wlog_overflow;
+
+void vm_wlog(vm_addr_t addr, size_t size)
+{
+	if (size > 32 || a64_wlog_n >= 512) {
+		a64_wlog_overflow = true;
+		return;
+	}
+	a64_wlog_entry &e = a64_wlog[a64_wlog_n++];
+	e.addr = (uint32)addr;
+	e.size = (uint32)size;
+	memcpy(e.old, vm_do_get_real_address(addr), size);
+}
+
+struct a64_arch {
+	uint32 gpr[32];
+	uint64 fpr[32];
+	powerpc_vr vr[32];
+	uint32 cr, xer, vscr, vrsave, fpscr, lr, ctr, pc, reserve_valid, reserve_addr;
+};
+
+static void a64_arch_save(powerpc_registers &r, a64_arch &a)
+{
+	for (int i = 0; i < 32; i++) {
+		a.gpr[i] = r.gpr[i];
+		a.fpr[i] = r.fpr[i].j;
+		a.vr[i] = r.vr[i];
+	}
+	a.cr = r.cr.get(); a.xer = r.xer.get(); a.vscr = r.vscr.get(); a.vrsave = r.vrsave;
+	a.fpscr = r.fpscr; a.lr = r.lr; a.ctr = r.ctr; a.pc = r.pc;
+	a.reserve_valid = r.reserve_valid; a.reserve_addr = r.reserve_addr;
+}
+
+static void a64_arch_restore(powerpc_registers &r, const a64_arch &a)
+{
+	for (int i = 0; i < 32; i++) {
+		r.gpr[i] = a.gpr[i];
+		r.fpr[i].j = a.fpr[i];
+		r.vr[i] = a.vr[i];
+	}
+	r.cr.set(a.cr); r.xer.set(a.xer); r.vscr.set(a.vscr); r.vrsave = a.vrsave;
+	r.fpscr = a.fpscr; r.lr = a.lr; r.ctr = a.ctr; r.pc = a.pc;
+	r.reserve_valid = a.reserve_valid; r.reserve_addr = a.reserve_addr;
+}
+
+// Instructions whose effects cannot be run twice, or that read the clock
+static bool a64_verify_excluded(uint32 op)
+{
+	uint32 opc = op >> 26, xo = (op >> 1) & 0x3ff;
+	if (op == 0 || opc == 6 || opc == 17)
+		return true;
+	if (opc == 19 && (xo == 150 || xo == 50))
+		return true;
+	if (opc == 31) {
+		uint32 spr = ((op >> 16) & 0x1f) | ((op >> 6) & 0x3e0);
+		if (xo == 982 || xo == 371 || xo == 146 || (xo == 339 && (spr == 268 || spr == 269)))
+			return true;
+	}
+	return false;
+}
+
+void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
+{
+	static uint64 checked = 0, skipped = 0, bad = 0, reported = 0;
+	const uint32 start = pc();
+	bool eligible = n > 0 && n <= 512;
+	for (uint32 i = 0; eligible && i < n; i++)
+		if (a64_verify_excluded(vm_read_memory_4(start + 4 * i)))
+			eligible = false;
+	if (!eligible) {
+		skipped++;
+		fn((void *)regs_ptr());
+		return;
+	}
+
+	a64_arch before, interp, native;
+	a64_arch_save(regs(), before);
+
+	// Interpreter
+	a64_wlog_n = 0;
+	a64_wlog_overflow = false;
+	vm_wlog_on = 1;
+	for (uint32 i = 0; i < n && pc() == start + 4 * i; i++) {
+		uint32 op = vm_read_memory_4(pc());
+		const instr_info_t *ii = decode(op);
+		ii->execute(this, op);
+	}
+	vm_wlog_on = 0;
+	a64_arch_save(regs(), interp);
+	if (a64_wlog_overflow) {
+		// Cannot be undone: keep the interpreter's results
+		skipped++;
+		return;
+	}
+	for (int k = 0; k < a64_wlog_n; k++)
+		memcpy(a64_wlog[k].now, vm_do_get_real_address(a64_wlog[k].addr), a64_wlog[k].size);
+	for (int k = a64_wlog_n - 1; k >= 0; k--)
+		memcpy(vm_do_get_real_address(a64_wlog[k].addr), a64_wlog[k].old, a64_wlog[k].size);
+	a64_arch_restore(regs(), before);
+
+	// Compiled code
+	fn((void *)regs_ptr());
+	a64_arch_save(regs(), native);
+	checked++;
+
+	// Compare
+	char diff[2048];
+	int len = 0;
+#define A64_DIFF(...) do { if (len < (int)sizeof(diff) - 200) len += snprintf(diff + len, sizeof(diff) - len, __VA_ARGS__); } while (0)
+	for (int i = 0; i < 32; i++)
+		if (native.gpr[i] != interp.gpr[i])
+			A64_DIFF(" r%d %08x->%08x/%08x", i, before.gpr[i], interp.gpr[i], native.gpr[i]);
+	for (int i = 0; i < 32; i++)
+		if (native.fpr[i] != interp.fpr[i])
+			A64_DIFF(" f%d %016llx->%016llx/%016llx", i, (unsigned long long)before.fpr[i], (unsigned long long)interp.fpr[i], (unsigned long long)native.fpr[i]);
+	for (int i = 0; i < 32; i++)
+		if (memcmp(&native.vr[i], &interp.vr[i], sizeof(powerpc_vr)))
+			A64_DIFF(" v%d", i);
+#define A64_FIELD(F) if (native.F != interp.F) A64_DIFF(" " #F " %08x->%08x/%08x", before.F, interp.F, native.F)
+	A64_FIELD(cr); A64_FIELD(xer); A64_FIELD(vscr); A64_FIELD(vrsave); A64_FIELD(fpscr);
+	A64_FIELD(lr); A64_FIELD(ctr); A64_FIELD(pc); A64_FIELD(reserve_valid); A64_FIELD(reserve_addr);
+#undef A64_FIELD
+	for (int k = 0; k < a64_wlog_n; k++) {
+		const a64_wlog_entry &e = a64_wlog[k];
+		if (memcmp(vm_do_get_real_address(e.addr), e.now, e.size)) {
+			uint32 want = 0, got = 0;
+			const uint8 *m = vm_do_get_real_address(e.addr);
+			for (uint32 b = 0; b < e.size && b < 4; b++) {
+				want = want << 8 | e.now[b];
+				got = got << 8 | m[b];
+			}
+			A64_DIFF(" mem %08x/%u %08x/%08x", e.addr, e.size, want, got);
+		}
+	}
+#undef A64_DIFF
+	if (len) {
+		bad++;
+		if (reported < 400) {
+			reported++;
+			fprintf(stderr, "A64-VERIFY: block %08x n %u (interpreter/compiled):%s\n  code", start, n, diff);
+			for (uint32 i = 0; i < n && i < 24; i++)
+				fprintf(stderr, " %08x", vm_read_memory_4(start + 4 * i));
+			fprintf(stderr, "\n");
+		}
+		// Keep the interpreter's results
+		a64_arch_restore(regs(), interp);
+		for (int k = 0; k < a64_wlog_n; k++)
+			memcpy(vm_do_get_real_address(a64_wlog[k].addr), a64_wlog[k].now, a64_wlog[k].size);
+	}
+	if (((checked + skipped) & 0xfffff) == 0)
+		fprintf(stderr, "A64-VERIFY: %llu blocks checked, %llu differed, %llu not checked\n",
+		        (unsigned long long)checked, (unsigned long long)bad, (unsigned long long)skipped);
+}
+#endif
+
 #if ENABLE_MON
 #include "mon.h"
 #include "mon_disass.h"
@@ -724,7 +898,11 @@ void powerpc_cpu::execute(uint32 entry)
 					bool ran = false;
 					while (a64_jit_region(pc(), &rbase, &rguest, &rsize)
 						   && ppc_jit_aarch64_compile(pc(), rbase, rguest, rsize, &jblk)) {
+#if PPC_A64_JIT_VERIFY
+						a64_verify_run(jblk.n_insns, (ppc_jit_entry_fn)(void *)jblk.code);
+#else
 						((ppc_jit_entry_fn)(void *)jblk.code)((void *)regs_ptr());
+#endif
 						ran = true;
 						if (!spcflags().empty()) {
 							if (!check_spcflags())

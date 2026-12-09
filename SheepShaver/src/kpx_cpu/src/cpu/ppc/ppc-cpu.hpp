@@ -285,6 +285,10 @@ public:
 	// Start emulation loop
 	void execute(uint32 entry);
 	void execute();
+#if PPC_A64_JIT_VERIFY
+	// Run a compiled block, checked against the interpreter
+	void a64_verify_run(uint32 n_insns, void (*fn)(void *));
+#endif
 
 	// Interrupts handling
 	void trigger_interrupt();

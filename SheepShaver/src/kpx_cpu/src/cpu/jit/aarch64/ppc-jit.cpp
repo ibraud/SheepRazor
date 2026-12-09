@@ -257,6 +257,9 @@ static void jit_bc_flush(void) {
  * patch_loc (pointing to the first LDP of the standard epilogue) will be
  * overwritten with B <chain_code_of_next_pc>. */
 static bool jit_chain_enabled(void) {
+#if PPC_A64_JIT_VERIFY
+	return false;	/* the checker runs one block at a time */
+#endif
 	static int enabled = -1;
 	if (enabled < 0) {
 		const char *disable = getenv("SS_DISABLE_JIT_CHAIN");

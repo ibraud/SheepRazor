@@ -252,39 +252,54 @@ static inline uint32 vm_read_memory_4_reversed(vm_addr_t addr)
 	uint32 * const m = (uint32 *)vm_do_get_real_address(addr);
 	return vm_do_read_memory_4_reversed(m);
 }
+#if PPC_A64_JIT_VERIFY
+// The AArch64 JIT's checker logs guest memory writes so that it can undo them
+extern __thread int vm_wlog_on;	// set on the CPU thread only
+extern void vm_wlog(vm_addr_t addr, size_t size);
+#define VM_WLOG(A, N) do { if (vm_wlog_on) vm_wlog(A, N); } while (0)
+#else
+#define VM_WLOG(A, N) do { } while (0)
+#endif
 static inline void vm_write_memory_1(vm_addr_t addr, uint32 value)
 {
+	VM_WLOG(addr, 1);
 	uint8 * const m = vm_do_get_real_address(addr);
 	vm_do_write_memory_1(m, value);
 }
 static inline void vm_write_memory_2(vm_addr_t addr, uint32 value)
 {
+	VM_WLOG(addr, 2);
 	uint16 * const m = (uint16 *)vm_do_get_real_address(addr);
 	vm_do_write_memory_2(m, value);
 }
 static inline void vm_write_memory_4(vm_addr_t addr, uint32 value)
 {
+	VM_WLOG(addr, 4);
 	uint32 * const m = (uint32 *)vm_do_get_real_address(addr);
 	vm_do_write_memory_4(m, value);
 }
 static inline void vm_write_memory_8(vm_addr_t addr, uint64 value)
 {
+	VM_WLOG(addr, 8);
 	uint64 * const m = (uint64 *)vm_do_get_real_address(addr);
 	vm_do_write_memory_8(m, value);
 }
 #define vm_write_memory_1_reversed vm_write_memory_1
 static inline void vm_write_memory_2_reversed(vm_addr_t addr, uint32 value)
 {
+	VM_WLOG(addr, 2);
 	uint16 * const m = (uint16 *)vm_do_get_real_address(addr);
 	vm_do_write_memory_2_reversed(m, value);
 }
 static inline void vm_write_memory_4_reversed(vm_addr_t addr, uint32 value)
 {
+	VM_WLOG(addr, 4);
 	uint32 * const m = (uint32 *)vm_do_get_real_address(addr);
 	vm_do_write_memory_4_reversed(m, value);
 }
 static inline void *vm_memset(vm_addr_t addr, int c, size_t n)
 {
+	VM_WLOG(addr, n);
 	uint8 * const m = (uint8 *)vm_do_get_real_address(addr);
 	return memset(m, c, n);
 }
@@ -295,11 +310,13 @@ static inline void *vm_memcpy(void *dest, vm_addr_t src, size_t n)
 }
 static inline void *vm_memcpy(vm_addr_t dest, const void *src, size_t n)
 {
+	VM_WLOG(dest, n);
 	return memcpy(vm_do_get_real_address(dest), src, n);
 }
 #endif
 static inline void *vm_memcpy(vm_addr_t dest, vm_addr_t src, size_t n)
 {
+	VM_WLOG(dest, n);
 	return memcpy(vm_do_get_real_address(dest), vm_do_get_real_address(src), n);
 }
 #endif
