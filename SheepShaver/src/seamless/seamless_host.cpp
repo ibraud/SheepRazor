@@ -76,7 +76,6 @@ static std::vector<HostWin *> hosts;
 static std::vector<uint32> host_order;	// Guest windows front to back, as stacked on the host (our belief)
 static uint32 last_generation = 0;
 static SDL_AtomicInt focus_id;			// SDL window ID that gained focus, 0 = none
-static int click_hold = 0;				// Ticks to leave a window the host raised on a click in front, for the guest to follow
 static int restack_hold = 0;			// Ticks to wait before correcting the stacking
 static int tick_count = 0;
 const uint32 UNDO_TICKS = 30;
@@ -227,15 +226,20 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 				// Covered parts keep what was last seen; with nothing seen
 				// yet, what is in the frame is the best guess.
 				uint32 &ut = h->undo_tick[(size_t)y * h->w + x];
-				if (owned || (on_screen && (d[x] >> 24) == 0))
-					d[x] = frame_pixel(pixels + (size_t)sy * pitch + (size_t)sx * 4, swap);
-				else if ((d[x] >> 24) == 0)
+				if (owned || (on_screen && (d[x] >> 24) == 0)) {
+					const uint32 f = frame_pixel(pixels + (size_t)sy * pitch + (size_t)sx * 4, swap);
+					if ((d[x] >> 24) != 0 && d[x] != f && (!ut || (uint32)tick_count - ut > UNDO_TICKS)) {
+						h->undo[(size_t)y * h->w + x] = d[x];
+						ut = tick_count ? tick_count : 1;
+					}
+					d[x] = f;
+				} else if ((d[x] >> 24) == 0)
 					d[x] = 0xffffffff;
 				else if (ut && (uint32)tick_count - ut <= UNDO_TICKS) {
 					d[x] = h->undo[(size_t)y * h->w + x];	// Covered now: what was drawn here of late was the other window
 					restored++;
+					ut = 0;
 				}
-				ut = 0;
 			}
 		}
 		if (restored)
@@ -632,14 +636,7 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 			if (space_mode)
 				;
 			else if (host_front_normal && host_front_normal != guest_front && since_activation > 60)
-			{
 				DebugLog("host order changed: host front %08x, guest front %08x; not forwarded, we were already active", host_front_normal, guest_front);
-				// A click the guest has been sent as well, as a rule, and it
-				// will raise the window itself, the Finder only when the
-				// button is let go: wait for that before putting the host
-				// window back behind (seen as up, down and up again)
-				click_hold = 60;
-			}
 			else if (host_front_normal && host_front_normal != guest_front && host_front_normal != pending_raise && !debug_no_raise) {
 				DebugLog("host order changed: host front %08x, guest front %08x -> pending raise", host_front_normal, guest_front);
 				pending_raise = host_front_normal;
@@ -698,14 +695,7 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 			restack(want);
 		}
 	} else if (want != host_order) {
-		if (changed)
-			click_hold = 0;							// The guest has done something: follow it
-		if (click_hold > 0 && !GuestButtonDown())
-			click_hold--;
-		if (click_hold == 0)
-			restack(want);
-	} else {
-		click_hold = 0;
+		restack(want);
 	}
 
 	// Clicks go to a window only where the guest shows that window
