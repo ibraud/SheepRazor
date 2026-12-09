@@ -892,6 +892,14 @@ Finder 9.0.4 has that mask; other software may make the same assumption
 elsewhere. The debug watch used to find it is on the local branch
 `dbg-hilite` (`watch ADDR LEN` in testctl, `WATCH_LOG=file`).
 
+**Closed host windows stayed alive** (2026-12-08). The emulator's main
+thread never returns to the host's event loop, so objects that macOS
+calls leave for later release were never released, and every host window
+that had been closed stayed in the window server's list (not on screen):
+eight guest windows opened and closed left eight. The seamless work of
+each tick now runs inside a release pool (`SeamlessPool` in
+`video_sdl3.cpp`); the same test leaves none.
+
 ### M3: real backing store
 
 Research, time-boxed. M4 does not depend on it and can run ahead of it or
