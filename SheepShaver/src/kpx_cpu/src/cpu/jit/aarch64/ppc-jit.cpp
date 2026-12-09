@@ -14,7 +14,9 @@
  *  as well; lswx and stswx are left to the interpreter. Fixed here: a
  *  CR0 left pending by a record form was built with XER[SO] as mtxer
  *  had since left it, and not built at all on the not-taken exit of
- *  bdnz and bdz.
+ *  bdnz and bdz; a full block table was flushed in the middle of a
+ *  compile, leaving the new block pointing at code that later compiles
+ *  overwrote.
  */
 
 #ifdef __aarch64__
@@ -158,7 +160,7 @@ static void jit_note_written(void *p, size_t n) {
 
 static void jit_sync_written(void) {
 	if (jit_written_overflow)
-		jit_cache_icache_invalidate(jit_cache_base, (uint8_t *)jit_cache_wp - jit_cache_base);
+		jit_cache_icache_invalidate(jit_cache_base, jit_cache_size);
 	else
 		for (int i = 0; i < jit_written_count; i++)
 			jit_cache_icache_invalidate(jit_written_at[i], jit_written_len[i]);
@@ -357,14 +359,14 @@ static void jit_bc_insert(uint32_t pc, uint32_t *code, uint32_t *chain_code, boo
 		}
 		idx = jit_bc_pool[idx].next;
 	}
-	/* New entry — allocate from pool */
-	if (jit_bc_pool_next >= JIT_BC_POOL) {
-		/* Pool exhausted — flush metadata AND generated code. Metadata-only flush is
-		 * unsafe with direct chaining: old code can still branch to old code, but the
-		 * block table/span no longer knows those guest PC ranges for icbi invalidation. */
-		jit_cache_wp = (uint32_t *)jit_cache_base;
-		jit_bc_flush();
-	}
+	/* New entry — allocate from pool. jit_compile_block() flushes before it
+	 * compiles when the pool is full, so there is always room here. Flushing
+	 * here instead, as this once did, reset the write pointer while the block
+	 * being inserted still pointed at its code further on (and could branch
+	 * straight into older blocks): later compiles overwrote both, and running
+	 * the block ran whatever was compiled there since. */
+	if (jit_bc_pool_next >= JIT_BC_POOL)
+		return;
 	idx = jit_bc_pool_next++;
 	jit_bc_pool[idx].pc         = pc;
 	jit_bc_pool[idx].code       = code;
@@ -4070,7 +4072,7 @@ static bool jit_compile_block(
 		/* stale/corrupt entry: drop it and recompile fresh from a clean cache */
 	}
 
-	if (!jit_cache_wp || jit_cache_wp >= jit_cache_end - 2048) {
+	if (!jit_cache_wp || jit_cache_wp >= jit_cache_end - 2048 || jit_bc_pool_next >= JIT_BC_POOL) {
 		/* Code cache full — flush everything and start over. The 2048-word (8KB)
 		 * margin guarantees a fresh block has room to compile before the
 		 * per-instruction overflow guard below can trip; the old 256-word margin
@@ -4078,7 +4080,8 @@ static bool jit_compile_block(
 		 * sequences, unrolled string ops), so a block compiled near the end
 		 * overflowed past jit_cache_end into the adjacent mapping -> executing it
 		 * ran off the cache into foreign bytes -> wild branch / SIGILL. */
-		fprintf(stderr, "PPC-JIT-A64: code cache full, flushing\n");
+		fprintf(stderr, "PPC-JIT-A64: %s full, flushing\n",
+		        jit_bc_pool_next >= JIT_BC_POOL ? "block table" : "code cache");
 		ppc_jit_aarch64_flush();
 		jit_stats.flush_full++;
 		jit_stats.flush_other--;
