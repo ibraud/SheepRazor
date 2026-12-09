@@ -112,6 +112,22 @@ static bool seamless_fake_on = false;
 static volatile bool seamless_displays_changed = false;	// A display event came in
 static bool seamless_read_layout(SeamlessLayout &l);
 const int SEAMLESS_GUEST_MBAR = 20;				// Menu bar height of the guest
+// The emulator's main thread never goes back to the host's event loop, so
+// what the host's own calls leave for "later" release is never released
+// unless a pool is put round them here. A host window that was closed
+// stayed alive that way (seen in the window list, 2026-12-08).
+#ifdef SDL_PLATFORM_MACOS
+extern "C" void *objc_autoreleasePoolPush(void);
+extern "C" void objc_autoreleasePoolPop(void *pool);
+struct SeamlessPool {
+	void *pool;
+	SeamlessPool() : pool(objc_autoreleasePoolPush()) {}
+	~SeamlessPool() { objc_autoreleasePoolPop(pool); }
+};
+#else
+struct SeamlessPool {};
+#endif
+
 static bool seamless_mode = false;				// Flag: "screen seamless" selected
 static bool seamless_per_window = false;		// Flag: one host window per guest window
 static int seamless_px = -1, seamless_py = -1;	// Host pointer in guest coordinates
@@ -2035,6 +2051,8 @@ static void seamless_host_frame(bool have_dirty)
 {
 	if (!seamless_per_window || !host_surface || !drv)
 		return;
+	SeamlessPool pool;
+	(void)pool;
 	const SDL_Rect d = have_dirty ? sdl_update_video_rect : SDL_Rect{0, 0, 0, 0};
 	seamless::HostFrame((const uint8 *)host_surface->pixels, host_surface->pitch, host_surface->w, host_surface->h,
 		host_surface == guest_surface, d.x, d.y, d.w, d.h, seamless_px, seamless_py,
@@ -2220,6 +2238,8 @@ static void seamless_tick(void)
 {
 	if (!sdl_window || !drv)
 		return;
+	SeamlessPool pool;
+	(void)pool;
 	// Desktop mode (hotkey-F2): the whole guest screen, in a full-screen
 	// Space of its own. The overlay window is what goes there; while it is
 	// there, or on its way in or out, it is not treated as the overlay.
