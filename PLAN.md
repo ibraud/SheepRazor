@@ -1098,14 +1098,26 @@ scripted input, and their screenshots were compared step by step.
 
 What is known about each difference:
 
-- **Kid Pix:** it plays a sound and queues a callback after it. The
-  callback clears a "sound playing" slot, and the main menu waits for
-  that slot, with no timeout, before it opens a module. On New Classic
-  the callback never runs, with real sound output or silent, so Kid Pix
-  waits forever. This was read from the guest side, in a memory dump;
-  why New Classic never delivers the callback was not traced. New
-  Classic's sound goes through a bridge to Apple's own AWACS sound
-  driver, unlike our 9.0.4 build, which runs Kid Pix with sound.
+- **Kid Pix (found and fixed in the scratch reference build):** it
+  plays a sound and queues a callback after it. The callback clears a
+  "sound playing" slot, and the main menu waits for that slot, with no
+  timeout, before it opens a module. New Classic's sound goes through a
+  bridge to Apple's own AWACS sound component, which hands each buffer
+  over with a completion routine. The bridge only calls those routines
+  when its "refill" wrapping is on, and that defaulted to on for the
+  full machine only (`NS_M18_AUDIO_REFILL`, `MachineProfileIsNewWorld()`).
+  On New Classic each buffer was copied to the host once and its
+  completion never reported, so the Sound Manager never finished the
+  buffer command and the callback queued behind it never ran. With the
+  wrapping on for New Classic too (a one-line change to that default),
+  the whole Kid Pix flow passes, three runs out of three in one session,
+  on a disk with sound output set up; all 20 completions were delivered.
+  One earlier run crashed the emulator while quitting Kid Pix (a
+  segmentation fault, reported by the reference's PseudoKernel while it
+  was running 68k code), after the script had quit the
+  paint module directly; it did not come back in the later runs and is
+  not diagnosed. For our own 9.2.2 work: every sound buffer handed to
+  the host must report when it has been played.
 - **Restart:** the guest's shutdown sequence runs to the end (its MP
   tasks and processes are ended), then nothing is logged and the guest
   sits idle. The final reset request is not served. Whether our 9.0.4
@@ -1119,7 +1131,7 @@ What is known about each difference:
 
 Nothing found so far needs the NanoKernel or an MMU. Only the Kid Pix
 hang has been looked into deeply enough to say that with any
-confidence.
+confidence, and it was a missing sound completion.
 
 Not tested yet:
 
@@ -1135,8 +1147,8 @@ it can match it, and nothing found so far rules that out. So our 9.2.2
 support is modelled on New Classic, a high-level machine without the
 NanoKernel, and grown from this tree's 9.0.4 design. The four gaps
 above are its first tests, and the full machine stays the reference to
-compare against. Parity is not reached yet: the Kid Pix hang and
-Restart are both blockers.
+compare against. Parity is not reached yet: Restart is a blocker, and
+the Kid Pix fix is only in the reference build.
 
 The disk images, results and test scripts are outside the repository.
 
