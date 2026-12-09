@@ -2878,6 +2878,10 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			/* bcl not yet implemented for this BO combo — fall to interpreter */
 			if (lk) return false;
 
+			/* Pending CR0 first: building it uses RTMP0-2, and RTMP0 holds
+			 * the CTR test from here on */
+			lazy_flush_cr0();
+
 			/* Decrement CTR */
 			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
 			emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
