@@ -194,6 +194,30 @@ bool RasteriseRegion(const uint8 *rgn, size_t size, int width, int height, SpanF
 }
 
 
+void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy)
+{
+	if (rgn.size() < 10 || (dx == 0 && dy == 0))
+		return;
+	size_t size = (uint16)be16(&rgn[0]);
+	if (size > rgn.size())
+		size = rgn.size();
+	struct Put { static void at(uint8 *p, int d) { const int v = be16(p) + d; p[0] = (uint8)(v >> 8); p[1] = (uint8)v; } };
+	Put::at(&rgn[2], dy); Put::at(&rgn[4], dx); Put::at(&rgn[6], dy); Put::at(&rgn[8], dx);
+	size_t pos = 10;
+	while (pos + 2 <= size) {				// Rows: y, then x values up to the end mark
+		if (be16(&rgn[pos]) == 0x7fff)
+			break;
+		Put::at(&rgn[pos], dy);
+		pos += 2;
+		while (pos + 2 <= size && be16(&rgn[pos]) != 0x7fff) {
+			Put::at(&rgn[pos], dx);
+			pos += 2;
+		}
+		pos += 2;
+	}
+}
+
+
 #ifndef SEAMLESS_NO_GUEST
 
 /*
@@ -858,6 +882,52 @@ static std::vector<uint16> drag_owner;		// Which window owned each pixel at that
 static int mask_w = 0, mask_h = 0;
 static bool had_drag_ref = false;
 
+static std::vector<Display> displays;		// Main display first; empty: one display, the whole canvas
+static int origin_x = 0, origin_y = 0;		// Guest global coordinates of the canvas's top left corner
+
+void SetDisplays(const std::vector<Display> &d, int ox, int oy)
+{
+	displays = d;
+	origin_x = ox;
+	origin_y = oy;
+}
+const std::vector<Display> &Displays(void) { return displays; }
+int OriginX(void) { return origin_x; }
+int OriginY(void) { return origin_y; }
+
+bool ReadGuestDisplays(std::vector<GuestDisplay> &out)
+{
+	out.clear();
+	Reader r;
+	const uint32 main_gd = r.ptr(0x8a4);		// MainDevice
+	uint32 gd = r.ptr(0x8a8);					// DeviceList
+	for (int n = 0; gd && n < 16 && r.ok; n++) {
+		const uint32 p = r.ptr(gd);
+		if (!r.ok || !p)
+			return false;
+		GuestDisplay d;
+		d.refnum = (int16)r.u16(p);
+		const uint16 flags = r.u16(p + 20);
+		d.active = (flags & 0x8000) != 0;
+		d.main = gd == main_gd;
+		d.top = (int16)r.u16(p + 34); d.left = (int16)r.u16(p + 36);
+		d.bottom = (int16)r.u16(p + 38); d.right = (int16)r.u16(p + 40);
+		d.base = 0; d.row_bytes = 0; d.depth = 0;
+		const uint32 pmh = r.ptr(p + 22);
+		const uint32 pm = pmh ? r.ptr(pmh) : 0;
+		if (pm) {
+			d.base = ReadMacInt32(pm);			// The frame buffer is not in RAM
+			d.row_bytes = r.u16(pm + 4) & 0x3fff;
+			d.depth = r.u16(pm + 32);
+		}
+		if (!r.ok)
+			return false;
+		out.push_back(d);
+		gd = r.ptr(p + 30);						// gdNextGD
+	}
+	return r.ok && !out.empty();
+}
+
 static std::vector<Window> windows;			// Last good window list
 static std::vector<MenuRect> menus;
 static int mbar_height = 0;
@@ -907,7 +977,10 @@ static void build_base(void)
 			RasteriseRegion(&windows[i].region[0], windows[i].region.size(), mask_w, mask_h, fill_span, NULL);
 	if (show_desktop_applied)
 		memset(&base_mask[0], 0xff, base_mask.size());
-	fill_rect(0, 0, mbar_height, mask_w);
+	if (displays.empty())
+		fill_rect(0, 0, mbar_height, mask_w);
+	else										// The menu bar is on the main display
+		fill_rect(displays[0].y, displays[0].x, displays[0].y + mbar_height, displays[0].x + displays[0].w);
 	for (size_t i = 0; i < menus.size(); i++)	// One pixel of frame, two of shadow
 		fill_rect(menus[i].top - 1, menus[i].left - 1, menus[i].bottom + 2, menus[i].right + 2);
 }
@@ -934,10 +1007,22 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 	// Gather what the base mask depends on; keep the old list on a bad read
 	std::vector<Window> now;
 	if (ReadWindows(now)) {
+		if (origin_x || origin_y)
+			for (size_t i = 0; i < now.size(); i++) {	// To canvas coordinates
+				Window &w = now[i];
+				w.top -= origin_y; w.bottom -= origin_y; w.content_top -= origin_y;
+				w.left -= origin_x; w.right -= origin_x;
+				OffsetRegion(w.region, -origin_x, -origin_y);
+			}
 		windows.swap(now);
 		hook_tick();
 	}
 	read_menus(menus);
+	if (origin_x || origin_y)
+		for (size_t i = 0; i < menus.size(); i++) {
+			menus[i].top -= origin_y; menus[i].bottom -= origin_y;
+			menus[i].left -= origin_x; menus[i].right -= origin_x;
+		}
 	// The guest sets the menu bar height to 0 while a contextual menu is
 	// open (seen with the Finder's); the menu bar is still on screen then.
 	static int shown_mbar_height = 20;
@@ -957,6 +1042,8 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 	if (!menus.empty())
 		sig = fnv(sig, &menus[0], menus.size() * sizeof(MenuRect));
 	sig = fnv(sig, &mbar_height, sizeof(mbar_height));
+	if (!displays.empty())
+		sig = fnv(sig, &displays[0], displays.size() * sizeof(Display));
 	const bool sd = show_desktop;
 	if (sd != show_desktop_applied) {
 		show_desktop_applied = sd;

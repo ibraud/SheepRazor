@@ -78,6 +78,38 @@ const std::vector<Window> &Windows(void);
 const uint16 *OwnerMap(void);
 uint32 Generation(void);
 
+// --- More than one guest display ---
+//
+// Everything above works on one "canvas": the bounding box of the guest's
+// displays. Canvas coordinates are guest global coordinates less the
+// canvas origin, which is negative or zero (the main display is at 0,0 in
+// the guest, and others may lie left of it or above it). With one display
+// the canvas is that display and the origin 0,0.
+struct Display {
+	int x, y, w, h;				// On the canvas
+	int host_x, host_y;			// Host position of its top left corner
+};
+
+// The displays, the main one first, and the canvas origin in guest global
+// coordinates. Call before Update() whenever they change.
+void SetDisplays(const std::vector<Display> &displays, int origin_x, int origin_y);
+const std::vector<Display> &Displays(void);
+int OriginX(void);
+int OriginY(void);
+
+// The guest's device list, read from its memory (emulation thread only)
+struct GuestDisplay {
+	int refnum;					// Driver reference number
+	int top, left, bottom, right;	// Guest global coordinates
+	bool active, main;
+	uint32 base;				// Frame buffer (guest address)
+	int row_bytes, depth;
+};
+bool ReadGuestDisplays(std::vector<GuestDisplay> &out);
+
+// Move a raw QuickDraw region by dx,dy in place (unit tested)
+void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy);
+
 // Show the whole guest screen, desktop included, in the overlay (any thread).
 void SetShowDesktop(bool on);
 bool ShowDesktop(void);

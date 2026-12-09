@@ -159,6 +159,20 @@ int seamless_host_menubar_height(void)
 	return (int)(NSMaxY(s.frame) - NSMaxY(s.visibleFrame) + 0.5);
 }
 
+// Height of the host menu bar on the display that has the point x,y
+// (coordinates as SDL has them: from the top left of the primary display)
+int seamless_host_menubar_height_at(int x, int y)
+{
+	NSScreen *primary = [[NSScreen screens] firstObject];
+	if (!primary)
+		return 0;
+	const NSPoint p = NSMakePoint(x, NSMaxY(primary.frame) - y);
+	for (NSScreen *s in [NSScreen screens])
+		if (NSPointInRect(p, s.frame))
+			return (int)(NSMaxY(s.frame) - NSMaxY(s.visibleFrame) + 0.5);
+	return 0;
+}
+
 // A host window standing in for one guest window: the guest draws its own
 // shadow, so the host adds none.
 // Our windows are placed by the guest only. Left movable, the host took a

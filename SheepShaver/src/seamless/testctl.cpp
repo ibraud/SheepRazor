@@ -327,6 +327,15 @@ static std::string handle(const std::string &line)
 			VideoExtraSize(n - 1, nw, nh);
 			return "ok";
 		}
+		if (!strcmp(what, "host") || !strcmp(what, "nohost")) {
+			// Stand-in for a host display: its position, size and menu bar rows
+			extern void seamless_set_fake_extra(int index, bool on, int x, int y, int w, int h, int top);
+			int x = 0, y = 0, hw = 0, hh = 0, top = 0;
+			if (what[0] == 'h' && sscanf(args, "%*d %*s %d %d %d %d %d", &x, &y, &hw, &hh, &top) < 4)
+				return "err usage: xd N host X Y W H [TOP] | xd N nohost";
+			seamless_set_fake_extra(n - 1, what[0] == 'h', x, y, hw, hh, top);
+			return "ok";
+		}
 		if (!strcmp(what, "shot")) {
 			// Its frame buffer as a PPM file (millions of colours only)
 			if (sscanf(args, "%*d %*s %1023[^\r\n]", path) != 1) return "err usage: xd N shot FILE";
