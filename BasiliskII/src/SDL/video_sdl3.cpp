@@ -126,6 +126,7 @@ struct SeamlessExtra {
 static std::vector<uint32> seamless_canvas;		// Bytes A,R,G,B in memory, as the guest has them
 static int seamless_cw = 0, seamless_ch = 0;	// Its size
 static int seamless_mx = 0, seamless_my = 0;	// Where the main display is on it
+static int seamless_cmw = 0, seamless_cmh = 0;	// The size of the main display it was laid out for
 static bool seamless_canvas_stale = false;		// Copy all of the main display at the next frame
 static std::vector<SeamlessExtra> seamless_extras;
 struct SeamlessFakeDisplay { int on; int x, y, w, h, top; };	// on: 0 the real one, 1 this one, 2 none
@@ -1163,6 +1164,8 @@ static int present_sdl_video()
 		// The mask covers the canvas; this window shows the main display
 		const int mask_stride = seamless_canvas.empty() ? host_surface->w : seamless_cw;
 		const uint8 *mask = seamless::Mask();
+		if (!seamless_canvas.empty() && (host_surface->w != seamless_cmw || host_surface->h != seamless_cmh))
+			mask = NULL;			// The main display is changing size; the canvas follows at the next tick
 		if (mask)
 			mask += (size_t)seamless_my * mask_stride + seamless_mx;
 		const int mask_w = host_surface->w;
@@ -2093,8 +2096,8 @@ static void seamless_host_frame(bool have_dirty)
 		changed[i] = y1 < 0 ? SDL_Rect{0, 0, 0, 0} : SDL_Rect{e.x + x0, e.y + y0, x1 - x0 + 1, y1 - y0 + 1};
 	}
 	// The main display: what the host surface is known to have new
-	const VIDEO_MODE &mode = drv->mode;
-	if (host_surface->w != VIDEO_MODE_X || host_surface->h != VIDEO_MODE_Y)
+	// (not while it is changing size: the canvas is laid out again at the next tick)
+	if (host_surface->w != seamless_cmw || host_surface->h != seamless_cmh)
 		return;
 	if (seamless_canvas_stale) {
 		seamless_canvas_stale = false;
@@ -2207,11 +2210,12 @@ static void seamless_update_displays(void)
 		const bool hooks = seamless::GuestHookAlive();
 		// A guest that has started again has its displays on, and where it
 		// puts them itself: what was asked of the last one counts no more
-		static bool had_hooks = false;
-		if (hooks && !had_hooks)
+		static uint32 resets = 0;
+		if (resets != seamless::ResetCount()) {
+			resets = seamless::ResetCount();
 			for (int i = 0; i < 4; i++)
 				off[i] = moved_set[i] = 0;
-		had_hooks = hooks;
+		}
 		for (int i = 1; i <= 3; i++) {
 			int w = 0, h = 0, depth = 0, refnum = 0;
 			const uint32 base = VideoExtraBase(i, w, h, depth, refnum);
@@ -2283,7 +2287,7 @@ static void seamless_update_displays(void)
 		const seamless::Display d = { ex[i].x, ex[i].y, ex[i].w, ex[i].h, ex[i].host_x, ex[i].host_y };
 		ds.push_back(d);
 	}
-	bool same = ex.size() == seamless_extras.size() && seamless_mx == -x0 && seamless_my == -y0
+	bool same = ex.size() == seamless_extras.size() && seamless_mx == -x0 && seamless_my == -y0 && seamless_cmw == mw && seamless_cmh == mh
 		&& (ex.empty() ? seamless_canvas.empty() : (seamless_cw == x1 - x0 && seamless_ch == y1 - y0));
 	for (size_t i = 0; same && i < ex.size(); i++)
 		same = memcmp(&ex[i], &seamless_extras[i], sizeof(SeamlessExtra)) == 0;
@@ -2292,6 +2296,7 @@ static void seamless_update_displays(void)
 		return;
 	seamless_extras = ex;
 	seamless_mx = -x0; seamless_my = -y0;
+	seamless_cmw = mw; seamless_cmh = mh;
 	if (ex.empty()) {
 		seamless_cw = seamless_ch = 0;
 		std::vector<uint32>().swap(seamless_canvas);

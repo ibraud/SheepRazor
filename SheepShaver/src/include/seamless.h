@@ -135,6 +135,7 @@ bool OpaqueAt(int x, int y);
 
 // The guest is resetting; the hook is gone.
 void GuestReset(void);
+uint32 ResetCount(void);		// How often that has happened
 
 // Called from the hook, in the context of whichever application is
 // fetching an event.

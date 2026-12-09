@@ -395,8 +395,12 @@ static std::vector<LayerProcess> layer_processes;
 static std::vector<std::pair<uint32, int> > layer_seen;	// Layer, tick first seen
 static bool req_fronted = false;		// The owning application has been asked to come forward
 
+static uint32 reset_count = 0;
+uint32 ResetCount(void) { return reset_count; }
+
 void GuestReset(void)
 {
+	reset_count++;
 	hook_installed = false;
 	hook_age = 1000000;
 	hook_wait = 0;
