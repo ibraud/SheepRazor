@@ -957,6 +957,8 @@ Settled before steps 2 to 4 (2026-12-08), from what was seen so far:
 - The frame comparison for a 4K display every tick has a cost: compare
   enabled displays only, and measure.
 
+(Steps 2 to 5 below are as first planned; see "Steps 2 to 5 as built".)
+
 2. Host video: what is now one of everything becomes one per display: the
    frame buffer copy and comparison, the texture, the redraw. Colour
    tables and the cursor stay with the main display.
@@ -972,6 +974,72 @@ Settled before steps 2 to 4 (2026-12-08), from what was seen so far:
 5. Pointer: the host pointer anywhere on any display, as guest global
    coordinates.
 6. Not seamless: window and full-screen modes keep one display.
+
+**Displays added and removed while the guest runs** (2026-12-08, the
+owner's point that Mac OS can do this). It can, for a display whose
+driver node was in the name registry at startup: `DMRemoveDisplay` takes
+it off the device list and the desktop, and `DMNewDisplay` with the
+driver's reference number and a depth mode (133, millions) puts it back
+(`dm remove`, `dm new` in testctl; with mode 0 the call never returned).
+`DMDisableDisplay` and `DMEnableDisplay` do the same less drastically.
+So the limit is ours and is only this: the nodes are made at startup,
+`displays N` of them, and a display beyond N cannot be added later. A
+node made after startup would need the guest to open a native driver
+for it then; not tried. What "not found" above stands for is narrower:
+a display that is there from the first moment but off.
+
+**Steps 2 to 5 as built** (same day), differently cut than planned:
+
+- The seamless core works on a canvas: the box round the guest's
+  displays, in guest global coordinates less its origin (`SetDisplays`,
+  `OriginX/Y`; window regions and menu rectangles are moved to canvas
+  coordinates as they are read). With one display there is no canvas:
+  the frame is the host surface as before, origin 0,0, one entry in the
+  display table. That path was checked after the change (window places,
+  a drag, the highlight test).
+- The host video code keeps the canvas: the main display's changed part
+  is copied from the host surface, the others' frame buffers are compared
+  with it row by row (`seamless_host_frame`).
+- A host window per guest window and display (`HostWin::disp`), stacked
+  together; seen with a window half on each display.
+- Each display after the first has an overlay window of its own for
+  menus and what a drag draws, shown while a menu is open or the button
+  has been held for 6 ticks (`overlay_frame`).
+- Once a tick `seamless_update_displays()` reads the guest's device list
+  and matches the guest's displays after the first to the host's
+  displays other than the primary, in the host's order: size (host
+  display less its menu bar rows), there or not (`DMDisableDisplay`,
+  `DMEnableDisplay`), position relative to the main one
+  (`DMMoveDisplay`), and what the guest made of it is what is used.
+  After a guest restart it is all asked again.
+- The pointer on another host display is mapped through that display's
+  rectangle; the other displays use the host pointer too.
+
+Tried in the background VM with the real second display (1512 by 982,
+right of the main one, lower) and with stand-ins (`xd N host X Y W H
+[TOP]`, `nohost`, `realhost`): a window dragged to display 2 shows
+there (seen in a capture of the host display); across the edge it shows
+in two pieces; a drag outline and a contextual menu show in display 2's
+overlay (read from the overlay's buffer, the host being locked by
+then); display 2 switched off moves its window to the main display, on
+again at another size, moved left of the main display (negative
+coordinates, canvas origin -1280); guest restart. Idle cost of the
+second display (1512 by 949): about 9% of a processor core.
+
+Not done or not checked:
+- Nothing of this was seen by a person: real clicks and drags on the
+  second display, the pointer crossing between displays, how it looks
+  when the overlay appears.
+- The guest's displays must be asked for with `displays N`; it does not
+  follow the number of host displays at startup.
+- The main guest display is always the host's primary display. If the
+  guest makes another display its main one (menu bar moved in Monitors),
+  the menu bar is not shown.
+- Until the hooks are in (some 10 s after the desktop), a display with
+  no host display is on, 1024 by 768, with nothing showing it.
+- Desktop mode (hotkey-F2) shows the main display only.
+- Displays of different scale; Windows; lower depths on the others.
+- Three and four displays with the new code.
 
 Open questions: whether Mac OS 8.6 behaves the same; what the guest does
 with windows on a display that is disabled (expected: moved to another,

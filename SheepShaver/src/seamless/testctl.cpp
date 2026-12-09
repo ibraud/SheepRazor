@@ -298,7 +298,8 @@ static std::string handle(const std::string &line)
 	}
 	if (!strcmp(cmd, "xd")) {
 		// Displays after the first, numbered from 2:
-		// xd list | xd N on|off | xd N size W H | xd N shot FILE
+		// xd list | xd N on|off | xd N size W H | xd N shot FILE | xd N overlay FILE
+		// xd N host X Y W H [TOP] | xd N nohost | xd N realhost
 		extern int VideoExtraCount(void);
 		extern void VideoExtraActive(int index, bool active);
 		extern void VideoExtraSize(int index, int w, int h);
@@ -328,13 +329,14 @@ static std::string handle(const std::string &line)
 			VideoExtraSize(n - 1, nw, nh);
 			return "ok";
 		}
-		if (!strcmp(what, "host") || !strcmp(what, "nohost")) {
-			// Stand-in for a host display: its position, size and menu bar rows
-			extern void seamless_set_fake_extra(int index, bool on, int x, int y, int w, int h, int top);
+		if (!strcmp(what, "host") || !strcmp(what, "nohost") || !strcmp(what, "realhost")) {
+			// Stand-in for its host display (position, size, menu bar rows),
+			// no host display at all, or back to the real one
+			extern void seamless_set_fake_extra(int index, int on, int x, int y, int w, int h, int top);
 			int x = 0, y = 0, hw = 0, hh = 0, top = 0;
 			if (what[0] == 'h' && sscanf(args, "%*d %*s %d %d %d %d %d", &x, &y, &hw, &hh, &top) < 4)
-				return "err usage: xd N host X Y W H [TOP] | xd N nohost";
-			seamless_set_fake_extra(n - 1, what[0] == 'h', x, y, hw, hh, top);
+				return "err usage: xd N host X Y W H [TOP] | xd N nohost | xd N realhost";
+			seamless_set_fake_extra(n - 1, what[0] == 'h' ? 1 : what[0] == 'n' ? 2 : 0, x, y, hw, hh, top);
 			return "ok";
 		}
 		if (!strcmp(what, "overlay")) {

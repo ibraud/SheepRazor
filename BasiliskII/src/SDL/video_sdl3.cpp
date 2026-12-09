@@ -128,7 +128,7 @@ static int seamless_cw = 0, seamless_ch = 0;	// Its size
 static int seamless_mx = 0, seamless_my = 0;	// Where the main display is on it
 static bool seamless_canvas_stale = false;		// Copy all of the main display at the next frame
 static std::vector<SeamlessExtra> seamless_extras;
-struct SeamlessFakeDisplay { bool on; int x, y, w, h, top; };
+struct SeamlessFakeDisplay { int on; int x, y, w, h, top; };	// on: 0 the real one, 1 this one, 2 none
 static SeamlessFakeDisplay seamless_fake_extra[4];	// From testctl, in place of a real host display
 static void seamless_update_displays(void);
 static bool seamless_pointer_extra(float gx, float gy, int &x, int &y);
@@ -2144,6 +2144,8 @@ static bool seamless_host_display(int index, SDL_Rect &r, int &top)
 {
 	if (index < 1 || index > 3)
 		return false;
+	if (seamless_fake_extra[index].on == 2)
+		return false;
 	if (seamless_fake_extra[index].on) {
 		const SeamlessFakeDisplay &f = seamless_fake_extra[index];
 		r = SDL_Rect{f.x, f.y, f.w, f.h};
@@ -2171,7 +2173,7 @@ static bool seamless_host_display(int index, SDL_Rect &r, int &top)
 	return found;
 }
 
-void seamless_set_fake_extra(int index, bool on, int x, int y, int w, int h, int top)
+void seamless_set_fake_extra(int index, int on, int x, int y, int w, int h, int top)
 {
 	if (index < 1 || index > 3)
 		return;
@@ -2189,7 +2191,6 @@ static void seamless_update_displays(void)
 	extern int VideoExtraCount(void);
 	extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
 	extern void VideoExtraSize(int index, int w, int h);
-	extern void VideoExtraActive(int index, bool active);
 	const VIDEO_MODE &mode = drv->mode;
 	const int mw = VIDEO_MODE_X, mh = VIDEO_MODE_Y;
 	std::vector<SeamlessExtra> ex;
@@ -2204,6 +2205,13 @@ static void seamless_update_displays(void)
 		if (move_wait > 0)
 			move_wait--;
 		const bool hooks = seamless::GuestHookAlive();
+		// A guest that has started again has its displays on, and where it
+		// puts them itself: what was asked of the last one counts no more
+		static bool had_hooks = false;
+		if (hooks && !had_hooks)
+			for (int i = 0; i < 4; i++)
+				off[i] = moved_set[i] = 0;
+		had_hooks = hooks;
 		for (int i = 1; i <= 3; i++) {
 			int w = 0, h = 0, depth = 0, refnum = 0;
 			const uint32 base = VideoExtraBase(i, w, h, depth, refnum);
@@ -2212,11 +2220,15 @@ static void seamless_update_displays(void)
 			SDL_Rect hr;
 			int top = 0;
 			const bool have_host = seamless_host_display(i, hr, top);
-			// Is it there on the host? The guest is told once it can act on it.
-			if (hooks && have_host == (off[i] != 0)) {
+			// Is it there on the host? If not, the guest's Display Manager
+			// is asked to switch it off (which moves the windows on it to
+			// another display), and on again when a host display comes.
+			if (hooks && move_wait == 0 && seamless::DisplayCallResult() != 1 && have_host == (off[i] != 0)) {
 				off[i] = !have_host;
-				VideoExtraActive(i, have_host);
-				seamless::DebugLog("display %d: %s", i + 1, have_host ? "there is a host display for it again: switched on" : "no host display for it: switched off");
+				move_wait = 120;
+				moved_set[i] = 0;
+				seamless::RequestDisplayCall(have_host ? 3 : 2, refnum, 0, 0);
+				seamless::DebugLog("display %d: %s", i + 1, have_host ? "there is a host display for it again: asked to switch it on" : "no host display for it: asked to switch it off");
 			}
 			if (!have_host)
 				continue;

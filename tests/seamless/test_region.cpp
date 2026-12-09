@@ -101,6 +101,26 @@ static int test_raises(void)
 			fails++;
 		}
 	}
+	// A region moved: an L shape, rows 10..20 x 10..30 and rows 20..30 x 10..20
+	{
+		static const int16 l[] = { 0, 10, 10, 30, 30,  10, 10, 30, 0x7fff,  20, 20, 30, 0x7fff,  30, 10, 20, 0x7fff,  0x7fff };
+		std::vector<uint8> r;
+		for (size_t i = 0; i < sizeof(l) / sizeof(l[0]); i++) {
+			r.push_back((uint8)(l[i] >> 8));
+			r.push_back((uint8)l[i]);
+		}
+		r[0] = (uint8)(r.size() >> 8); r[1] = (uint8)r.size();
+		struct Count { static void span(void *ctx, int y, int x0, int x1) { int *c = (int *)ctx; c[0] += x1 - x0; c[1] += (x1 - x0) * y; c[2] += (x1 - x0) * (x0 + x1 - 1) / 2; } };
+		int a[3] = { 0, 0, 0 }, b[3] = { 0, 0, 0 };
+		const bool ok1 = seamless::RasteriseRegion(&r[0], r.size(), 4000, 4000, Count::span, a);
+		seamless::OffsetRegion(r, 1280, 300);
+		const bool ok2 = seamless::RasteriseRegion(&r[0], r.size(), 4000, 4000, Count::span, b);
+		// Same area; the sums of y and of x grow by the offset times the area
+		if (!ok1 || !ok2 || a[0] != 300 || b[0] != a[0] || b[1] != a[1] + 300 * a[0] || b[2] != a[2] + 1280 * a[0]) {
+			printf("FAIL: region offset (%d %d %d -> %d %d %d)\n", a[0], a[1], a[2], b[0], b[1], b[2]);
+			fails++;
+		}
+	}
 	// Text conversion
 	if (seamless::MacRomanToUTF8("Caf\x8e \xa5 \xaa") != "Caf\xc3\xa9 \xe2\x80\xa2 \xe2\x84\xa2") {
 		printf("FAIL: MacRoman conversion\n");

@@ -649,26 +649,15 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		same_guest = same_guest && now[i].x == disp[i].x && now[i].y == disp[i].y && now[i].w == disp[i].w && now[i].h == disp[i].h;
 		same = same_guest && now[i].host_x == disp[i].host_x && now[i].host_y == disp[i].host_y;
 	}
-	bool relaid = false;
+	bool relaid = false, place_all = false;
 	if (!same || replace_all) {
 		// A display is somewhere else on the host, or the host may have
-		// moved our windows (a display went away): place them all again
+		// moved our windows (a display went away): place them all again,
+		// once the windows have been cut to the displays as they are now
 		disp = now;
 		replace_all = false;
-		relaid = !same_guest;			// The windows may be cut differently now
-		int moved = 0;
-		for (size_t i = 0; i < hosts.size(); i++) {
-			HostWin *h = hosts[i];
-			int x = 0, y = 0, hx, hy;
-			SDL_GetWindowPosition(h->win, &x, &y);
-			host_pos(h, hx, hy);
-			if (x != hx || y != hy) {
-				moved++;
-				DebugLog("  host window '%s' was at %d,%d, belongs at %d,%d", h->title.c_str(), x, y, hx, hy);
-			}
-			SDL_SetWindowPosition(h->win, hx, hy);
-		}
-		DebugLog("host windows placed again from %d,%d (%d of them, %d were elsewhere)", disp[0].host_x, disp[0].host_y, (int)hosts.size(), moved);
+		relaid = !same_guest;
+		place_all = true;
 	}
 	const std::vector<Window> &ws = Windows();
 	const bool changed = Generation() != last_generation || relaid;
@@ -726,6 +715,22 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 			if (!find(addr))				// Its last piece
 				host_order.erase(std::remove(host_order.begin(), host_order.end(), addr), host_order.end());
 		}
+	}
+
+	if (place_all) {
+		int moved = 0;
+		for (size_t i = 0; i < hosts.size(); i++) {
+			HostWin *h = hosts[i];
+			int x = 0, y = 0, hx, hy;
+			SDL_GetWindowPosition(h->win, &x, &y);
+			host_pos(h, hx, hy);
+			if (x != hx || y != hy) {
+				moved++;
+				DebugLog("  host window '%s' was at %d,%d, belongs at %d,%d", h->title.c_str(), x, y, hx, hy);
+			}
+			SDL_SetWindowPosition(h->win, hx, hy);
+		}
+		DebugLog("host windows placed again from %d,%d (%d of them, %d were elsewhere)", disp[0].host_x, disp[0].host_y, (int)hosts.size(), moved);
 	}
 
 	// Pixels. A change in the window list can move pixels around without
