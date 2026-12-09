@@ -985,6 +985,77 @@ buffer on every swap, because the seamless windows are built from it;
 transform and lighting stay in the interpreter. Not verified: that RAVE
 enumerates engines properly under SheepShaver.
 
+Compared with SheepStation (khawkins98/sheepstation, read 2026-12-09):
+it emulates a Rage 128 Pro (PCI 1002:5046) and decodes the command
+stream with a Metal compute kernel, only on its NewWorld machine with
+9.2.2 and ATI's own drivers, and only for the Deus Ex combinations; its
+latest recorded result is an empty white Deus Ex window. Neither project
+has OpenGL. The rave-engine branch here is the paravirtual route above,
+on SDL's GPU API, and runs Graphing Calculator at 52.7 frames/s against
+29.6 with its own renderer. Worth taking from theirs: comparing GPU
+frames against a CPU reference, and counting rejected commands.
+
+### Later: a JIT for Apple silicon hosts (branch arm64-jit, 2026-12-09)
+
+The AArch64 JIT from rcarmo/macemu-jit (ba4a541f, Rui Carmo), with the
+W^X helper from khawkins98/sheepstation (70b399bb), compiles PowerPC
+blocks straight to arm64. It is built on macOS arm64 and runs only when
+the `jit` preference is on, from the outermost `execute()`; the
+interpreter's block linking stays. Changes it needed here: register
+offsets from this tree's `powerpc_registers` (the parent has 64-bit
+register halves this one lacks); guest memory at `VMBaseDiff` instead of
+0; SheepShaver's opcodes through `execute_sheep()`; icbi through the
+CPU; isync, lswx and stswx left to the interpreter.
+
+A checker (built with `-DPPC_A64_JIT_VERIFY=1`) runs each block on the
+interpreter first, undoes it, runs the compiled code, and compares. It
+found the two CR0 bugs fixed on the branch. A third bug, a full block
+table flushed in the middle of a compile, was outside what the checker
+sees (it turns chaining off) and was found from the crash: one boot in
+five died at the same point. After the fixes: no difference in 846
+million checked blocks, 20 boots and 4 demo runs without a crash.
+
+Measured on the same build (bench VM, Graphing Calculator's demo):
+
+| | Interpreter | JIT |
+|---|---|---|
+| Demo, window 1 | 30.5–31.0 f/s, 23 ms CPU a frame | 34.8–39.1 f/s, 19–20 ms |
+| Demo, window 2 | 11.4–11.6 f/s, 64–65 ms | 14.1–15.4 f/s, 51–55 ms |
+| Boot to Graphing Calculator | 16–17 s | 19–20 s |
+
+The gain is small because most of the code is compiled many times over.
+Any icbi over compiled code flushes the whole code cache, since blocks
+branch directly into one another and nothing records who branches where;
+the guest reuses memory for code often enough that a boot compiles about
+1.1 million blocks. Next, in order:
+
+1. Record every direct branch between blocks, so that an icbi can unlink
+   and drop only the blocks it overlaps.
+2. Compile what most often ends a block early (XO 103, opcodes 63 and 4).
+3. Run the seamless hooks' nested `Execute68k` calls, the Finder
+   highlight test and a soak with the JIT on; then decide whether it can
+   be on by default.
+
+Windows and Linux on arm64 are not built yet.
+
+### Later: NewWorld ROMs and Mac OS 9.2.2 (open, 2026-12-09)
+
+SheepStation boots universal 9.2.2 with the v02.28 NewWorld ROM, on
+macOS 26.2 or later on Apple silicon only. It is one squashed commit
+(b1926a18) on cebix 2f9cbc40, so there is no history to merge from, and
+its README asks modified versions to use another name. With its
+coherent memory, guest logical and physical addresses differ: low memory
+still reads correctly, but the seamless reader, which runs on the SDL
+thread, would need its translated route. It has one display, and
+host-driven mode changes hang under the ATI driver. The ROM used here
+is not one it admits. Options, none chosen yet:
+
+- A1: our seamless work on its classic (OldWorld) mode with 9.0.4.
+  Weeks.
+- A2: our seamless work on its NewWorld mode with 9.2.2. Months.
+- B: its NewWorld support moved into this tree. The most work, A2 plus
+  the integration, and it ties the result to Darwin and arm64.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
