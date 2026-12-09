@@ -1036,7 +1036,11 @@ the guest reuses memory for code often enough that a boot compiles about
    highlight test and a soak with the JIT on; then decide whether it can
    be on by default.
 
-Windows and Linux on arm64 are not built yet.
+A fourth bug was fixed later on the branch: bdnzt and bdnzf lost their
+CTR test to a pending CR0.
+
+Windows and Linux on arm64 are not built yet. Linux on arm64 is a goal,
+to be tested on a Raspberry Pi.
 
 ### Later: NewWorld ROMs and Mac OS 9.2.2 (open, 2026-12-09)
 
@@ -1048,13 +1052,77 @@ coherent memory, guest logical and physical addresses differ: low memory
 still reads correctly, but the seamless reader, which runs on the SDL
 thread, would need its translated route. It has one display, and
 host-driven mode changes hang under the ATI driver. The ROM used here
-is not one it admits. Options, none chosen yet:
+is not one it admits. The options were:
 
 - A1: our seamless work on its classic (OldWorld) mode with 9.0.4.
   Weeks.
 - A2: our seamless work on its NewWorld mode with 9.2.2. Months.
 - B: its NewWorld support moved into this tree. The most work, A2 plus
   the integration, and it ties the result to Darwin and arm64.
+
+Chosen (2026-12-09): B, written for this tree and kept portable across
+hosts and architectures, with SheepStation as a reference to read and
+compare against, not code to merge. The comparison below says which of
+its two machines to model it on.
+
+### New Classic against the full NewWorld machine (2026-12-09)
+
+SheepStation runs 9.2.2 in two ways. Its full machine runs Apple's
+NanoKernel on an emulated MMU, with models of the real devices (ATI
+video, AWACS sound, Cuda, ATA, Ethernet). Its New Classic mode replaces
+the NanoKernel with a host "PseudoKernel", maps memory one to one,
+turns virtual memory off, and serves the devices at a high level, which
+is how SheepShaver already runs 9.0.4.
+
+Both ran the same installed 9.2.2 disk, a fresh copy for each run, with
+256 MB and 640×480 in millions of colours. The disk was installed by
+the full machine from the retail CD; the eMac restore CD refuses to
+install anywhere but on its original hardware. Both got the same
+scripted input, and their screenshots were compared step by step.
+
+| | Full machine | New Classic |
+|---|---|---|
+| Boot to the Finder | 19.5–20.0 s | 12.7–12.9 s |
+| TaskMaker: new player, game, save prompt | works | same screens |
+| Kid Pix: 256-colour switch, main menu | works | same |
+| Kid Pix: open a module (paint, Stampimator) | works | hangs |
+| Graphing Calculator, 2D | works | same |
+| Graphing Calculator, 3D | draws nothing, Apple's demo included | draws |
+| Stickies, SimpleText (type and save), Apple System Profiler, Calculator, Scrapbook, Key Caps, QuickTime Player | work | same screens, but Key Caps shows another keyboard type |
+| Finder copy of the Kid Pix folder | works | works, faster |
+| Restart | back at the Finder in 19.5 s | black screen; the guest never comes back |
+| Shut Down | clean power-off | clean power-off |
+| Free space shown for the 4 GB disk | 3.45 GB | 5.71 GB |
+
+Kid Pix plays a sound and queues a callback after it. The callback
+clears a "sound playing" slot, and the main menu waits for that slot,
+with no timeout, before it opens a module. On New Classic the callback
+never runs, with real sound output or silent, so Kid Pix waits forever.
+
+Every difference found is a service New Classic leaves out or gets
+wrong: sound completion callbacks, restart, the disk's size, the
+keyboard type. None needs the NanoKernel or an MMU. Our 9.0.4 build
+already runs Kid Pix with sound, so the missing sound path already
+exists in this tree.
+
+Not tested yet:
+
+- Sherlock, Internet Explorer and networking.
+- An idle soak.
+- An interpreter-only run.
+- The limits SheepStation lists for New Classic: no USB, CD or virtual
+  memory, only the first partition, and some applications (Photoshop
+  7.0.1) crash.
+
+Direction: you prefer a New Classic-style machine to full emulation if
+it can match it, and nothing found so far rules that out. So our 9.2.2
+support is modelled on New Classic, a high-level machine without the
+NanoKernel, and grown from this tree's 9.0.4 design. The four gaps
+above are its first tests, and the full machine stays the reference to
+compare against. Parity is not reached yet: the Kid Pix hang and
+Restart are both blockers.
+
+The disk images, results and test scripts are outside the repository.
 
 ## 4. Testing
 
