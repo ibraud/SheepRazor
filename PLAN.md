@@ -984,8 +984,26 @@ matters; it is the depth. At thousands of colours or less the highlight
 clears on the 3440 wide screen, which agrees with the row bytes (6880 at
 thousands). Thousands of colours is the way round it for screens up to
 4096 wide. Why the test disk clears it at millions is still not known.
-For the multi-display work: the displays after the first are millions
-only for now, so they have this fault when wider than 2048.
+
+**Found and put right** (same day). With a watch on writes to the
+highlight's pixels: the highlight is drawn by QuickDraw, but taken away
+by the Finder itself, which saves what was under it and copies that back
+with a routine of its own. That routine reads the screen's row bytes from
+the pixel map and keeps 13 bits of them (`clrlwi r27,r4,19`), where the
+field has 14. Above 8191 it copies to the wrong rows. (Why the first
+tests on the test disk seemed to clear it is not known; with the same
+steps it sticks there too.) Mac OS 9's displays never had such rows,
+which is the owner's guess as well.
+
+The emulator now puts that one instruction right in the guest's memory
+(`patch_finder_row_bytes()` in `video.cpp`): it looks for the four
+instructions around it, 2 MB of guest RAM at each tick, and changes the
+mask to 14 bits. Tried on the test disk at 2600 by 1100 in window mode and
+on a copy of the owner's disk at 3440 by 1430 in seamless mode, both at
+millions of colours: the highlight clears. Only this one place in the
+Finder 9.0.4 has that mask; other software may make the same assumption
+elsewhere. The debug watch used to find it is on the local branch
+`dbg-hilite` (`watch ADDR LEN` in testctl, `WATCH_LOG=file`).
 
 ### M3: real backing store
 
