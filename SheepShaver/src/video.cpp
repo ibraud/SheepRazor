@@ -202,9 +202,57 @@ void VideoConnectChanged(void)
 	connect_pending = true;
 }
 
+/*
+ *  The Finder and rows of more than 8191 bytes
+ *
+ *  The Finder (seen in 9.0.4) saves what is under the highlight it puts
+ *  round a window while something is dragged over it, and puts that back
+ *  itself when the drag leaves. Its routine for this takes the screen's
+ *  row bytes from the pixel map and keeps 13 bits of them, where the field
+ *  has 14. With rows of more than 8191 bytes (wider than 2047 pixels at
+ *  millions of colours, which no display of its day was) it writes to the
+ *  wrong rows, and the highlight stays until the window is redrawn.
+ *
+ *  The one instruction is put right in memory wherever the routine is
+ *  found: 2 MB of the guest's RAM are searched at each tick, so the whole
+ *  of it is gone through every two seconds or so (256 MB), and a Finder
+ *  that has been started again is found again. At 8 MB a tick this took
+ *  about 2% of a processor core.
+ */
+
+static void patch_finder_row_bytes(void)
+{
+	// lha r4,4(r5); lha r0,0x20(r5); clrlwi r27,r4,19; lwz r28,0(r5)
+	static const uint8 code[16] = { 0xa8,0x85,0x00,0x04, 0xa8,0x05,0x00,0x20, 0x54,0x9b,0x04,0xfe, 0x83,0x85,0x00,0x00 };
+	const uint32 chunk = 2 * 1024 * 1024;
+	static uint32 pos = 0;
+	if (RAMSize < sizeof(code) || RAMBaseHost == NULL)
+		return;
+	if (pos >= RAMSize)
+		pos = 0;
+	uint32 len = RAMSize - pos;
+	if (len > chunk + sizeof(code))
+		len = chunk + sizeof(code);			// The chunks overlap by the length of what is looked for
+	const uint8 *end = RAMBaseHost + pos + len;
+	for (const uint8 *p = RAMBaseHost + pos; (size_t)(end - p) >= sizeof(code); p++) {
+		p = (const uint8 *)memchr(p, code[0], (size_t)(end - p) - sizeof(code) + 1);
+		if (p == NULL)
+			break;
+		if (((p - RAMBaseHost) & 3) == 0 && memcmp(p, code, sizeof(code)) == 0) {
+			const uint32 addr = RAMBase + (uint32)(p - RAMBaseHost) + 8;
+			WriteMacInt32(addr, 0x549b04be);	// clrlwi r27,r4,18: all 14 bits
+			FlushCodeCache(addr, addr + 4);
+			VideoLog("Finder row bytes mask put right at %08x", addr);
+		}
+	}
+	pos += chunk;
+}
+
 // From the VBL interrupt
 void VideoConnectInterrupt(void)
 {
+	patch_finder_row_bytes();
+
 	if (!connect_pending || !connect_service_id)
 		return;
 	connect_pending = false;
