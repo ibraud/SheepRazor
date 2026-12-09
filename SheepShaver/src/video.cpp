@@ -243,6 +243,7 @@ static void patch_finder_row_bytes(void)
 			WriteMacInt32(addr, 0x549b04be);	// clrlwi r27,r4,18: all 14 bits
 			FlushCodeCache(addr, addr + 4);
 			VideoLog("Finder row bytes mask put right at %08x", addr);
+			fprintf(stderr, "video: Finder row bytes mask put right at %08x\n", (unsigned)addr);
 		}
 	}
 	pos += chunk;
