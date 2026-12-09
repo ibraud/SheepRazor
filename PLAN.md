@@ -1026,6 +1026,13 @@ again at another size, moved left of the main display (negative
 coordinates, canvas origin -1280); guest restart. Idle cost of the
 second display (1512 by 949): about 9% of a processor core.
 
+Also tried: `displays 3` with two host displays (display 3 is switched
+off when the hooks are in; given a stand-in above display 2 it comes on,
+and where the Display Manager would not put it as asked it is used where
+it is); the main display resized and back with three displays live; the
+main display at thousands of colours with the others live (no fault; the
+picture not looked at); a window moved across the edge ten times.
+
 Not done or not checked:
 - Nothing of this was seen by a person: real clicks and drags on the
   second display, the pointer crossing between displays, how it looks
@@ -1072,6 +1079,14 @@ millions of colours: the highlight clears. Only this one place in the
 Finder 9.0.4 has that mask; other software may make the same assumption
 elsewhere. The debug watch used to find it is on the local branch
 `dbg-hilite` (`watch ADDR LEN` in testctl, `WATCH_LOG=file`).
+
+**Closed host windows stayed alive** (2026-12-08). The emulator's main
+thread never returns to the host's event loop, so objects that macOS
+calls leave for later release were never released, and every host window
+that had been closed stayed in the window server's list (not on screen):
+eight guest windows opened and closed left eight. The seamless work of
+each tick now runs inside a release pool (`SeamlessPool` in
+`video_sdl3.cpp`); the same test leaves none.
 
 ### M3: real backing store
 
