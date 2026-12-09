@@ -672,6 +672,9 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		}
 	} else if (restack_hold > 0) {
 		restack_hold--;
+	} else if (pending_raise && (GuestButtonDown() || MenuOpen())) {
+		// Not in the middle of a drag or a menu: a window raised then is
+		// redrawn under what the guest has drawn for the drag
 	} else if (pending_raise) {
 		// The host raised a window and the guest has not followed: it was
 		// raised without a click the guest acted on (window switcher,
