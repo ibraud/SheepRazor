@@ -11,7 +11,10 @@
  *  memory is reached through VMBaseDiff, which is not zero on macOS;
  *  code is written inside the W^X write window macOS requires; icbi
  *  goes through the CPU so the interpreter's decode cache is flushed
- *  as well; lswx and stswx are left to the interpreter.
+ *  as well; lswx and stswx are left to the interpreter. Fixed here: a
+ *  CR0 left pending by a record form was built with XER[SO] as mtxer
+ *  had since left it, and not built at all on the not-taken exit of
+ *  bdnz and bdz.
  */
 
 #ifdef __aarch64__
@@ -2780,7 +2783,11 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		/* bcl supported: lk=1 saves pc+4 to LR before branching */
 
 		if (!no_ctr_test && no_cond_test) {
-			/* bdnz or bdz (CTR-only, no condition test) */
+			/* bdnz or bdz (CTR-only, no condition test). Pending CR0 is
+			 * built before the paths split: built on the taken path only,
+			 * the not-taken exit would leave CR0 as it was before the block's
+			 * record form. */
+			lazy_flush_cr0();
 			emit_save_lr_if_link(pc, lk);
 			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
 			emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
@@ -4197,6 +4204,14 @@ static bool jit_compile_block(
 			ra_flush_all();
 			ra_reset();
 		}
+
+		/* A CR0 left pending by an earlier record form is built with XER[SO]
+		 * as it is when it is built: build it before anything that can change
+		 * SO. That is mtxer, mcrxr and the OE forms; apart from mtxer, all are
+		 * opcode 31 with 0x400 set (which a few others have too, at no harm). */
+		if ((op >> 26) == 31 && ((op & 0x400)
+		    || (((op >> 1) & 0x3FF) == 467 && (((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0)) == 1)))
+			lazy_flush_cr0();
 
 		if (jit_denied(op) || !compile_one(op, cur_pc)) {
 			jit_total_miss++;
