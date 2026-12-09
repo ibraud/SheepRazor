@@ -320,7 +320,9 @@ bool VideoSnapshot(int xsize, int ysize, uint8 *p)
 
 static bool UseHardwareCursor(void)
 {
-	return ctx->primary && video_can_change_cursor();
+	// On every display: the host has one pointer, and it shows the picture
+	// the guest last set, whichever display the guest set it for
+	return video_can_change_cursor();
 }
 
 
@@ -627,7 +629,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 	D(bug("VideoControl %d: ", code));
 	uint32 param = ReadMacInt32(pb + csParam);
 	if (!ctx->primary) {
-		// Nothing on the host to pass colours or a cursor to
+		// Nothing on the host to pass colours to
 		switch (code) {
 			case cscSetMode:
 			case cscSwitchMode:
@@ -636,9 +638,6 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 				return VModes[cur_mode].viAppleMode > APPLE_8_BIT ? controlErr : noErr;
 			case cscSetGamma:
 				return noErr;
-			case cscSetHardwareCursor:
-			case cscDrawHardwareCursor:
-				return controlErr;
 		}
 	}
 	switch (code) {
