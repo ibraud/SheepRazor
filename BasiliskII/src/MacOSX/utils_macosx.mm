@@ -19,6 +19,7 @@
  */
 
 #include <Cocoa/Cocoa.h>
+#include <objc/runtime.h>
 #include "sysdeps.h"
 #include <SDL.h>
 #include "utils_macosx.h"
@@ -156,6 +157,52 @@ int seamless_host_menubar_height(void)
 // Our windows are placed by the guest only. Left movable, the host took a
 // drag that began in one (an icon dragged in the Finder) for a drag of the
 // window itself, and offered its window tiling zones at the screen edges.
+// A click in a window of the active application brings that window to the
+// front. For a window standing for a guest window that is the guest's to
+// decide: the Finder leaves a window behind when an icon is dragged out of
+// it, and raises it on a click only when the button is let go. The host
+// raising it at once showed it in front with what it last showed where it
+// had been covered. So while the emulator is the active application, a click
+// does not reorder these windows; the guest gets the click and they follow
+// the guest. (A click that activates the emulator is left alone.)
+static char seamless_guest_window_key;
+static bool seamless_order_delayed = false;
+
+static BOOL seamless_should_delay_ordering(id self, SEL _cmd, NSEvent *event)
+{
+	NSWindow *w = [(NSView *)self window];
+	seamless_order_delayed = w && NSApp.isActive && objc_getAssociatedObject(w, &seamless_guest_window_key) != nil;
+	if (seamless_order_delayed)
+		[NSApp preventWindowOrdering];
+	return seamless_order_delayed;
+}
+
+static void seamless_no_order_on_click(NSWindow *w)
+{
+	if (objc_getAssociatedObject(w, &seamless_guest_window_key))
+		return;
+	objc_setAssociatedObject(w, &seamless_guest_window_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	static bool installed = false;
+	if (installed || !w.contentView)
+		return;
+	installed = true;
+	Class cls = [w.contentView class];
+	SEL sel = @selector(shouldDelayWindowOrderingForEvent:);
+	Method m = class_getInstanceMethod([NSView class], sel);
+	if (m && !class_addMethod(cls, sel, (IMP)seamless_should_delay_ordering, method_getTypeEncoding(m)))
+		NSLog(@"seamless: the view class has its own shouldDelayWindowOrderingForEvent:, clicks will reorder windows");
+	// The ordering put off at the press is made up for at the release,
+	// unless it has been called off by then
+	[NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp) handler:^NSEvent *(NSEvent *e) {
+		if (seamless_order_delayed) {
+			[NSApp preventWindowOrdering];
+			if (e.type == NSEventTypeLeftMouseUp)
+				seamless_order_delayed = false;
+		}
+		return e;
+	}];
+}
+
 static void seamless_not_movable(NSWindow *w)
 {
 	if (w.movable)
@@ -177,9 +224,12 @@ static void seamless_not_movable(NSWindow *w)
 void seamless_setup_window(SDL_Window *window)
 {
 	NSWindow *w = get_nswindow(window);
+	if (!w)
+		return;
 	if (w.hasShadow)
 		w.hasShadow = NO;
 	seamless_not_movable(w);
+	seamless_no_order_on_click(w);
 }
 
 // The overlay carrying the guest menu bar and open menus: above the host
