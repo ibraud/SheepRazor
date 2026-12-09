@@ -494,6 +494,120 @@ static bool title_point(const std::vector<Window> &ws, uint32 addr, int width, i
 	return false;
 }
 
+// What the guest draws outside its windows on a display other than the
+// main one: menus, and whatever a drag draws (outlines, icons). The main
+// display has the overlay window of the host video code for this; each
+// other display gets a window here, the size of the display, shown only
+// while a menu is open or the button has been held a moment. It then takes
+// the mouse everywhere, as the main overlay does.
+struct ExtraOverlay {
+	SDL_Window *win;
+	SDL_Renderer *ren;
+	SDL_Texture *tex;
+	int w, h, hx, hy;
+	bool shown;
+	std::vector<uint32> pix;
+};
+static ExtraOverlay overlays[8];		// By display
+static int button_ticks = 0;
+
+static void overlay_destroy(ExtraOverlay &o)
+{
+	if (o.tex) SDL_DestroyTexture(o.tex);
+	if (o.ren) SDL_DestroyRenderer(o.ren);
+	if (o.win) SDL_DestroyWindow(o.win);
+	o.tex = NULL; o.ren = NULL; o.win = NULL;
+	o.shown = false;
+}
+
+static void overlay_frame(const uint8 *pixels, int pitch, int width, bool swap)
+{
+	const uint8 *mask = Mask();
+	button_ticks = GuestButtonDown() ? button_ticks + 1 : 0;
+	const bool active = mask && pixels && !space_mode && (button_ticks > 6 || MenuOpen());
+	for (size_t k = 1; k < 8; k++) {
+		ExtraOverlay &o = overlays[k];
+		if (k >= disp.size() || (o.win && (o.w != disp[k].w || o.h != disp[k].h))) {
+			overlay_destroy(o);
+			if (k >= disp.size())
+				continue;
+		}
+		if (!active) {
+			if (o.shown) {
+				SDL_HideWindow(o.win);
+				o.shown = false;
+			}
+			continue;
+		}
+		const Display &d = disp[k];
+		if (!o.win) {
+			SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+			SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0");
+			o.w = d.w; o.h = d.h;
+			o.hx = d.host_x; o.hy = d.host_y;
+			o.win = SDL_CreateWindow("", o.w, o.h, SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT | SDL_WINDOW_HIDDEN);
+			if (o.win)
+				o.ren = SDL_CreateRenderer(o.win, NULL);
+			if (o.ren)
+				o.tex = SDL_CreateTexture(o.ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, o.w, o.h);
+			if (!o.tex) {
+				overlay_destroy(o);
+				continue;
+			}
+			SDL_SetTextureBlendMode(o.tex, SDL_BLENDMODE_NONE);
+			SDL_SetTextureScaleMode(o.tex, SDL_SCALEMODE_NEAREST);
+			seamless_setup_window(o.win);
+			SDL_SetWindowPosition(o.win, o.hx, o.hy);
+			HostShape(o.win, true, true);		// Solid: it shows and takes the mouse all over
+			o.pix.assign((size_t)o.w * o.h, 0);
+			DebugLog("overlay for display %d made: %dx%d at %d,%d", (int)k + 1, o.w, o.h, o.hx, o.hy);
+		}
+		if (o.hx != d.host_x || o.hy != d.host_y) {
+			o.hx = d.host_x; o.hy = d.host_y;
+			SDL_SetWindowPosition(o.win, o.hx, o.hy);
+		}
+		for (int y = 0; y < o.h; y++) {
+			const uint8 *m = mask + (size_t)(d.y + y) * width + d.x;
+			const uint8 *src = pixels + (size_t)(d.y + y) * pitch + (size_t)d.x * 4;
+			uint32 *dst = &o.pix[(size_t)y * o.w];
+			for (int x = 0; x < o.w; x++)
+				dst[x] = m[x] ? frame_pixel(src + (size_t)x * 4, swap) : 0;
+		}
+		SDL_UpdateTexture(o.tex, NULL, &o.pix[0], o.w * 4);
+		SDL_SetRenderDrawColor(o.ren, 0, 0, 0, 0);
+		SDL_RenderClear(o.ren);
+		SDL_RenderTexture(o.ren, o.tex, NULL, NULL);
+		SDL_RenderPresent(o.ren);
+		if (!o.shown) {
+			o.shown = true;
+			SDL_ShowWindow(o.win);
+			SDL_RaiseWindow(o.win);				// Above the windows' pieces
+		}
+	}
+}
+
+// For tests: what the overlay of display 'd' (1 = the second) last showed,
+// as a PPM file with what is transparent in magenta. -1: no such overlay.
+int HostOverlayShot(int d, const char *path)
+{
+	if (d < 1 || d >= 8 || !overlays[d].win)
+		return -1;
+	const ExtraOverlay &o = overlays[d];
+	FILE *f = fopen(path, "wb");
+	if (!f)
+		return -1;
+	fprintf(f, "P6\n%d %d\n255\n", o.w, o.h);
+	int n = 0;
+	for (size_t i = 0; i < o.pix.size(); i++) {
+		const uint32 v = o.pix[i];
+		const uint8 rgb[3] = { (uint8)((v >> 24) ? v >> 16 : 255), (uint8)((v >> 24) ? v >> 8 : 0), (uint8)((v >> 24) ? v : 255) };
+		n += (v >> 24) != 0;
+		fwrite(rgb, 1, 3, f);
+	}
+	fclose(f);
+	return o.shown ? n : -2 - n;
+}
+
 // A click sent to the guest to make it raise a window the host raised
 static int raise_phase = 0;				// 0 idle, 1 pointer moved, 2 button down
 static int raise_timer = 0;
@@ -622,6 +736,8 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 
 	for (size_t i = 0; i < shown.size(); i++)		// Shown only once they have content
 		SDL_ShowWindow(shown[i]->win);
+	if (disp.size() > 1 || overlays[1].win)
+		overlay_frame(pixels, pitch, width, swap);
 
 	// Stacking
 	std::vector<uint32> want;
@@ -768,6 +884,8 @@ void HostExit(void)
 		destroy(hosts[i]);
 	hosts.clear();
 	host_order.clear();
+	for (size_t k = 0; k < 8; k++)
+		overlay_destroy(overlays[k]);
 }
 
 }

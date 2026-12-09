@@ -40,6 +40,7 @@
 #include "video.h"
 #include "testctl.h"
 #include "seamless.h"
+#include "seamless_host.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -335,6 +336,11 @@ static std::string handle(const std::string &line)
 				return "err usage: xd N host X Y W H [TOP] | xd N nohost";
 			seamless_set_fake_extra(n - 1, what[0] == 'h', x, y, hw, hh, top);
 			return "ok";
+		}
+		if (!strcmp(what, "overlay")) {
+			if (sscanf(args, "%*d %*s %1023[^\r\n]", path) != 1) return "err usage: xd N overlay FILE";
+			snprintf(buf, sizeof(buf), "ok %d", seamless::HostOverlayShot(n - 1, path));
+			return buf;
 		}
 		if (!strcmp(what, "shot")) {
 			// Its frame buffer as a PPM file (millions of colours only)

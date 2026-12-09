@@ -47,6 +47,10 @@ void HostClickThrough(SDL_Window *win, bool through);
 // A host window got the keyboard focus (any thread). 'id' is its SDL window ID.
 void HostFocusGained(uint32 id);
 
+// For tests: write what the overlay of a display after the first shows to
+// a PPM file. Returns the number of pixels it shows, -1 if there is none.
+int HostOverlayShot(int display, const char *path);
+
 // Number of host windows, for tests.
 int HostWindowCount(void);
 
