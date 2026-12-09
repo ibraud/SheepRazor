@@ -979,6 +979,14 @@ not checked); whether accelerated drawing (`gfxaccel`), which compares
 against the one frame buffer address, needs to know about the others;
 displays of different scale on Windows.
 
+Owner, same day: neither the highlight colour nor the desktop picture
+matters; it is the depth. At thousands of colours or less the highlight
+clears on the 3440 wide screen, which agrees with the row bytes (6880 at
+thousands). Thousands of colours is the way round it for screens up to
+4096 wide. Why the test disk clears it at millions is still not known.
+For the multi-display work: the displays after the first are millions
+only for now, so they have this fault when wider than 2048.
+
 ### M3: real backing store
 
 Research, time-boxed. M4 does not depend on it and can run ahead of it or
