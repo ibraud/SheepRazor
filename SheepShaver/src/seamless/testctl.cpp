@@ -286,7 +286,7 @@ static std::string handle(const std::string &line)
 		int ref = 0, x = 0, y = 0;
 		if (sscanf(args, "%15s %d %d %d", what, &ref, &x, &y) < 2)
 			return "err usage: dm move|disable|enable|main REFNUM [X Y]";
-		const int op = !strcmp(what, "move") ? 1 : !strcmp(what, "disable") ? 2 : !strcmp(what, "enable") ? 3 : !strcmp(what, "main") ? 4 : !strcmp(what, "depth") ? 5 : 0;
+		const int op = !strcmp(what, "move") ? 1 : !strcmp(what, "disable") ? 2 : !strcmp(what, "enable") ? 3 : !strcmp(what, "main") ? 4 : !strcmp(what, "depth") ? 5 : !strcmp(what, "remove") ? 6 : !strcmp(what, "new") ? 7 : 0;
 		if (!op) return "err usage: dm move|disable|enable|main REFNUM [X Y]";
 		seamless::RequestDisplayCall(op, ref, x, y);
 		for (int i = 0; i < 300 && seamless::DisplayCallResult() == 1; i++)

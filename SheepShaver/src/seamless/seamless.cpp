@@ -545,6 +545,35 @@ static void display_call(const M68kRegisters *regs)
 	const int op = dm_op;
 	dm_op = 0;
 
+	if (op == 7) {
+		// DMNewDisplay for the driver dm_refnum, with mode dm_x (trial)
+		static const uint8 newdisp_template[] = {
+			0x55, 0x8f,					// subq.l	#2,sp
+			0x2f, 0x0b,					// move.l	a3,-(sp)		where the device goes
+			0x3f, 0x01,					// move.w	d1,-(sp)		driver
+			0x2f, 0x02,					// move.l	d2,-(sp)		mode
+			0x42, 0xa7,					// clr.l	-(sp)			reserved
+			0x42, 0xa7,					// clr.l	-(sp)			display ID: a new one
+			0x42, 0xa7,					// clr.l	-(sp)			no component
+			0x42, 0xa7,					// clr.l	-(sp)			no display state
+			0x30, 0x3c, 0x0d, 0x23,		// move.w	#$0d23,d0		DMNewDisplay
+			0xab, 0xeb,					// _DisplayDispatch
+			0x30, 0x1f,					// move.w	(sp)+,d0
+			M68K_RTS >> 8, M68K_RTS & 0xff
+		};
+		BUILD_SHEEPSHAVER_PROCEDURE(newdisp);
+		M68kRegisters r = *regs;
+		const uint32 scratch = guest_scratch();
+		WriteMacInt32(scratch, 0);
+		r.a[3] = scratch;
+		r.d[1] = (uint32)dm_refnum;
+		r.d[2] = (uint32)dm_x;
+		Execute68k(newdisp, &r);
+		dm_result = (int16)r.d[0] <= 0 ? (int16)r.d[0] : -32768;
+		DebugLog("display call: new display for driver %d, mode %d: result %d, device %08x", dm_refnum, dm_x, (int)(int16)r.d[0], (unsigned)ReadMacInt32(scratch));
+		return;
+	}
+
 	// The device with this driver
 	uint32 gd = ReadMacInt32(0x8a8);		// DeviceList
 	for (int n = 0; gd && n < 16; n++) {
@@ -611,7 +640,7 @@ static void display_call(const M68kRegisters *regs)
 	r.a[2] = gd;
 	r.d[1] = (uint32)dm_x;
 	r.d[2] = (uint32)dm_y;
-	r.d[3] = op == 2 ? 0x040a : op == 3 ? 0x040b : 0x0410;	// DMDisableDisplay, DMEnableDisplay, DMSetMainDisplay
+	r.d[3] = op == 2 ? 0x040a : op == 3 ? 0x040b : op == 6 ? 0x040c : 0x0410;	// DMDisableDisplay, DMEnableDisplay, DMRemoveDisplay, DMSetMainDisplay
 	Execute68k(op == 1 ? move : two, &r);
 	dm_result = (int16)r.d[0] <= 0 ? (int16)r.d[0] : -32768;
 	DebugLog("display call %d on driver %d (%d,%d) in '%s': result %d", op, dm_refnum, dm_x, dm_y, cur_app_name().c_str(), (int)(int16)r.d[0]);
