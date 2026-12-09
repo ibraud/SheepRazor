@@ -295,26 +295,52 @@ static std::string handle(const std::string &line)
 		snprintf(buf, sizeof(buf), seamless::DisplayCallResult() == 1 ? "err not carried out" : "ok result %d", seamless::DisplayCallResult());
 		return buf;
 	}
-	if (!strcmp(cmd, "d2")) {
-		extern void VideoSecondActive(bool active);
-		VideoSecondActive(strncmp(args, "off", 3) != 0);
-		return "ok";
-	}
-	if (!strcmp(cmd, "shot2")) {
-		// The second display's frame buffer, as a PPM file (millions of colours only)
-		extern uint32 VideoSecondBase(int &w, int &h, int &depth_mode);
-		int w = 0, h = 0, depth = 0;
-		uint32 base = VideoSecondBase(w, h, depth);
-		if (!base) return "err no second display";
-		if (depth != 0x85) return "err second display is not at millions of colours";
-		FILE *f = fopen(args, "wb");
-		if (!f) return "err cannot write";
-		fprintf(f, "P6\n%d %d\n255\n", w, h);
-		const uint8 *p = Mac2HostAddr(base);
-		for (int i = 0; i < w * h; i++)
-			fwrite(p + i * 4 + 1, 1, 3, f);
-		fclose(f);
-		return "ok";
+	if (!strcmp(cmd, "xd")) {
+		// Displays after the first, numbered from 2:
+		// xd list | xd N on|off | xd N size W H | xd N shot FILE
+		extern int VideoExtraCount(void);
+		extern void VideoExtraActive(int index, bool active);
+		extern void VideoExtraSize(int index, int w, int h);
+		extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
+		static char buf[256];
+		int n = 0, w = 0, h = 0, depth = 0, refnum = 0;
+		char what[16] = "", path[1024] = "";
+		if (!strncmp(args, "list", 4)) {
+			int len = snprintf(buf, sizeof(buf), "ok %d", VideoExtraCount());
+			for (int i = 2; i <= 4; i++)
+				if (VideoExtraBase(i - 1, w, h, depth, refnum))
+					len += snprintf(buf + len, sizeof(buf) - len, " [%d: refnum %d, %dx%d, depth mode %d]", i, refnum, w, h, depth);
+			return buf;
+		}
+		if (sscanf(args, "%d %15s", &n, what) != 2 || n < 2 || n > 4)
+			return "err usage: xd list | xd N on|off | xd N size W H | xd N shot FILE";
+		const uint32 base = VideoExtraBase(n - 1, w, h, depth, refnum);
+		if (!base) return "err no such display";
+		if (!strcmp(what, "on") || !strcmp(what, "off")) {
+			VideoExtraActive(n - 1, what[1] == 'n');
+			return "ok";
+		}
+		if (!strcmp(what, "size")) {
+			int nw = 0, nh = 0;
+			if (sscanf(args, "%*d %*s %d %d", &nw, &nh) != 2 || nw < 320 || nh < 240)
+				return "err usage: xd N size W H";
+			VideoExtraSize(n - 1, nw, nh);
+			return "ok";
+		}
+		if (!strcmp(what, "shot")) {
+			// Its frame buffer as a PPM file (millions of colours only)
+			if (sscanf(args, "%*d %*s %1023[^\r\n]", path) != 1) return "err usage: xd N shot FILE";
+			if (depth != 0x85) return "err the display is not at millions of colours";
+			FILE *f = fopen(path, "wb");
+			if (!f) return "err cannot write";
+			fprintf(f, "P6\n%d %d\n255\n", w, h);
+			const uint8 *p = Mac2HostAddr(base);
+			for (int i = 0; i < w * h; i++)
+				fwrite(p + i * 4 + 1, 1, 3, f);
+			fclose(f);
+			return "ok";
+		}
+		return "err usage: xd list | xd N on|off | xd N size W H | xd N shot FILE";
 	}
 	if (!strcmp(cmd, "vsize")) {
 		extern void VideoDisplaySize(int w, int h);

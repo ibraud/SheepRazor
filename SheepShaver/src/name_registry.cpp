@@ -337,20 +337,30 @@ void DoPatchNameRegistry(void)
 			RegistryPropertyCreateStr(video.addr(), "model", "SheepShaver Video");
 		}
 
-		// Create "video2", a second display (trial)
-		if (PrefsFindString("display2")) {
-			extern uint8 video2_reg_entry[16];
-			extern bool video2_present;
-			SheepRegEntryID video2;
-			if (!RegistryCStrEntryCreate(device_tree.addr(), "video2", video2.addr())) {
-				RegistryPropertyCreateStr(video2.addr(), "AAPL,connector", "monitor");
-				RegistryPropertyCreateStr(video2.addr(), "device_type", "display");
+		// More displays ("displays N"), in seamless mode only: nothing else
+		// can show them or switch them off
+		const char *screen_pref = PrefsFindString("screen");
+		int displays = PrefsFindInt32("displays");
+		if (displays > 4)
+			displays = 4;
+		if (!screen_pref || strncmp(screen_pref, "seamless", 8) != 0)
+			displays = 1;
+		for (int i = 2; i <= displays; i++) {
+			extern void VideoExtraNode(int index, const uint8 *entry);
+			char name[16], model[32];
+			snprintf(name, sizeof(name), "video%d", i);
+			snprintf(model, sizeof(model), "SheepShaver Video %d", i);
+			SheepRegEntryID node;
+			if (!RegistryCStrEntryCreate(device_tree.addr(), name, node.addr())) {
+				RegistryPropertyCreateStr(node.addr(), "AAPL,connector", "monitor");
+				RegistryPropertyCreateStr(node.addr(), "device_type", "display");
 				SheepArray<sizeof(video_driver)> the_video_driver;
 				Host2Mac_memcpy(the_video_driver.addr(), video_driver, sizeof(video_driver));
-				RegistryPropertyCreate(video2.addr(), "driver,AAPL,MacOS,PowerPC", the_video_driver.addr(), sizeof(video_driver));
-				RegistryPropertyCreateStr(video2.addr(), "model", "SheepShaver Video 2");
-				Mac2Host_memcpy(video2_reg_entry, video2.addr(), 16);
-				video2_present = true;
+				RegistryPropertyCreate(node.addr(), "driver,AAPL,MacOS,PowerPC", the_video_driver.addr(), sizeof(video_driver));
+				RegistryPropertyCreateStr(node.addr(), "model", model);
+				uint8 entry[16];
+				Mac2Host_memcpy(entry, node.addr(), 16);
+				VideoExtraNode(i - 1, entry);
 			}
 		}
 

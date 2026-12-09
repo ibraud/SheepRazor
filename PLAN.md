@@ -846,7 +846,7 @@ Started 2026-12-08. What it stands on was tried first, in the background
 VM with Mac OS 9.0.4, and holds:
 
 - **A second display at start.** A second video node in the device tree
-  (prefs item `display2 W/H`) gives the guest a second device: it starts
+  (then prefs item `display2 W/H`, now `displays N`) gives the guest a second device: it starts
   with two displays side by side, the desktop on both, and a window
   dragged across draws on both. One driver serves both nodes; it tells
   them apart by the node at initialisation and by the driver reference
@@ -864,20 +864,49 @@ VM with Mac OS 9.0.4, and holds:
 - **Size.** Not tried on the second display; the first display's way (see
   above) goes through the same driver code.
 
-Test commands: `dm move|disable|enable|main REFNUM [X Y]`, `d2 on|off`,
-`shot2 FILE` (the second display's frame buffer as a picture). The guest
-hooks are only installed in seamless mode, so `dm` needs `screen seamless`.
+Test commands: `dm move|disable|enable|main|depth REFNUM [X Y]`, and for
+the displays after the first, numbered from 2: `xd list`, `xd N on|off`,
+`xd N size W H`, `xd N shot FILE` (its frame buffer as a picture). The
+guest hooks are only installed in seamless mode, so `dm` needs
+`screen seamless`.
 
-What is there is a trial: the second display is a frame buffer with
-nothing on the host, fixed at two displays, and the second buffer sits at
-a fixed place in the reserved area.
+**A display that is there from start but off: not found.** A display has
+to have its node when the guest starts, and one with no host display
+should then be off the desktop. Nothing the driver reports at start keeps
+it off (tried on the second display, Mac OS 9.0.4): the connection flagged
+as not in use, with and without the tagging and hot-plugging flags; an
+unknown connection type; an error from the connection status call; no
+resolutions offered. In every case the guest started with the display on
+the desktop at 1024 by 768. So a display without a host display is on
+from start until the guest hooks are in (ten seconds or so after the
+desktop is up) and is switched off then with `DMDisableDisplay`. Whether
+the guest remembers a display as switched off over a restart was not
+tried. The other way out, nodes only for the host displays present at
+start, would leave a display plugged in later without a guest display
+until the guest restarts.
+
+**Step 1 as built** (2026-12-08). Prefs item `displays N` (1 to 4), in
+seamless mode only; window and full-screen modes have one display
+whatever it says. The displays after the first each have their own mode
+table, connection interrupt, hidden previous mode and frame buffer; they
+start at 1024 by 768 and still have nothing on the host. The reserved
+area for frame buffers grew from 80 MB to 224 MB: 80 for the first
+display, 48 for each of the others (3840 by 2160 at 32 bits fits, 5K does
+not). It lies between the ROM and the emulator's own data in the guest's
+address space, where there are about 250 MB, so this is the limit.
+
+Tried in the background VM: four displays listed by the guest at start;
+displays 3 and 4 resized through their own interrupts (to 1600x900 and
+800x600; the guest switched, and the picture of display 3's frame buffer
+showed the desktop at the new size); displays 2 and 4 disabled and
+enabled; display 3 moved to the left of the first. In window mode with
+`displays 4` the guest had one display. Not tried: a guest restart with
+several displays; depth changes on the others; Mac OS 8.6.
 
 **What is left, in order.**
 
-1. Driver: any number of displays up to a small maximum (four), all with
-   nodes from start, those without a host display disabled. Frame buffers
-   handed out from the reserved area. Each display with its own
-   connection interrupt, so each can change size.
+1. Done, see above. Left of it: switching displays without a host display
+   off as soon as the hooks are in (belongs with step 4).
 2. Host video: what is now one of everything becomes one per display: the
    frame buffer copy and comparison, the texture, the redraw. Colour
    tables and the cursor stay with the main display.

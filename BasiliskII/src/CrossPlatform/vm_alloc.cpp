@@ -238,14 +238,17 @@ void vm_exit(void)
 }
 
 static void *reserved_buf;
-static const size_t RESERVED_SIZE = 80 * 1024 * 1024; // for 6K Retina
+// 80 MB for the first display (6K Retina) and 48 MB for each of three more.
+// In the guest's address space the area lies between the ROM and the
+// emulator's own data (0x60000000), where there are about 250 MB.
+static const size_t RESERVED_SIZE = (80 + 3 * 48) * 1024 * 1024;
 
 void *vm_acquire_reserved(size_t size) {
 	assert(reserved_buf && size <= RESERVED_SIZE);
 	return reserved_buf;
 }
 
-// A place inside the reserved area, for a second frame buffer
+// A place inside the reserved area, for another display's frame buffer
 void *vm_reserved_at(size_t offset) {
 	assert(reserved_buf && offset < RESERVED_SIZE);
 	return (char *)reserved_buf + offset;
