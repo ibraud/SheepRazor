@@ -5,6 +5,8 @@
  *  This file provides the low-level ARM64 instruction emission macros.
  *
  *  Phase 2+ only — Phase 1 uses the optimized interpreter.
+ *
+ *  From rcarmo/macemu-jit at ba4a541f, unchanged.
  */
 
 #ifndef PPC_CODEGEN_AARCH64_H

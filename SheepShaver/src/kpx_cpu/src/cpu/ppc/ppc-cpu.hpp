@@ -522,4 +522,9 @@ inline void powerpc_cpu::trigger_interrupt()
 extern void HandleInterrupt(powerpc_registers *r);
 #endif
 
+#if PPC_A64_JIT
+// The direct AArch64 JIT is in use (cpu/jit/aarch64)
+extern bool ppc_jit_a64_enabled;
+#endif
+
 #endif /* PPC_CPU_H */

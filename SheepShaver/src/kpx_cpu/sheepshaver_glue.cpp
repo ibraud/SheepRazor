@@ -33,6 +33,9 @@
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "thunks.h"
+#if PPC_A64_JIT
+#include "cpu/jit/aarch64/ppc-jit.h"
+#endif
 
 // Used for NativeOp trampolines
 #include "video.h"
@@ -45,6 +48,12 @@
 #include <stdlib.h>
 #ifdef HAVE_MALLOC_H
 #include <malloc.h>
+#endif
+#if PPC_A64_JIT
+#include <sys/mman.h>
+#include <unistd.h>
+#include <fenv.h>
+#include <math.h>
 #endif
 
 #ifdef USE_SDL_VIDEO
@@ -180,11 +189,20 @@ public:
 
 	// Make sure the SIGSEGV handler can access CPU registers
 	friend sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
+
+#if PPC_A64_JIT
+	// For the AArch64 JIT's generated code
+	void jit_execute_sheep(uint32 opcode, uint32 at) { pc() = at; execute_sheep(opcode); }
+#endif
 };
 
 sheepshaver_cpu::sheepshaver_cpu()
 {
 	init_decoder();
+
+#if PPC_A64_JIT
+	ppc_jit_a64_enabled = PrefsFindBool("jit") && ppc_jit_aarch64_init(8192);
+#endif
 
 #if PPC_ENABLE_JIT
 	if (PrefsFindBool("jit"))
@@ -732,6 +750,427 @@ void FlushCodeCache(uintptr start, uintptr end)
 	ppc_cpu->invalidate_cache_range(start, end);
 }
 
+#if PPC_A64_JIT
+/*
+ *  Helpers called by the code the AArch64 JIT generates
+ *  (src/cpu/jit/aarch64/ppc-jit.cpp). From rcarmo/macemu-jit at ba4a541f.
+ *  Changed here: SheepShaver opcodes go through execute_sheep() as in the
+ *  interpreter; icbi goes through the CPU so the decode cache is flushed
+ *  too; guest pages are probed at their host address.
+ */
+
+extern "C" void sheepshaver_jit_execute_sheep(void *regs, uint32 opcode, uint32 pc)
+{
+	(void)regs;
+	ppc_cpu->jit_execute_sheep(opcode, pc);
+}
+
+extern "C" void sheepshaver_jit_icbi(uint32 ea)
+{
+	ea &= ~31U;
+	ppc_cpu->invalidate_cache_range(ea, ea + 32);
+}
+
+static uint64 sheepshaver_jit_muldiv64(uint64 a, uint32 b, uint32 c)
+{
+	union {
+		uint64 ll;
+		struct { uint32 low, high; } l;
+	} res;
+	uint64 rl = (uint64)(uint32)a * b;
+	uint64 rh = (a >> 32) * b + (rl >> 32);
+	res.l.high = rh / c;
+	res.l.low = (((rh % c) << 32) + (rl & 0xffffffff)) / c;
+	return res.ll;
+}
+
+// As get_tb_ticks() in ppc-execute.cpp
+extern "C" uint64 sheepshaver_jit_get_tb_ticks(void)
+{
+	const uint32 TBFreq = (uint32)TimebaseSpeed;
+	return sheepshaver_jit_muldiv64(GetTicks_usec(), TBFreq, 1000000);
+}
+
+extern "C" void sheepshaver_jit_dcbz(uint32 ea)
+{
+	Mac_memset(ea & ~31U, 0, 32);
+}
+
+// Is the host page behind guest address ea mapped at all? Pages that are
+// reserved but not accessible still count as mapped; reading them faults
+// and the fault is skipped, as it is for the interpreter.
+static bool sheepshaver_jit_page_mapped(uint32 ea)
+{
+	static uint32 psize = 0;
+	if (!psize) psize = (uint32)getpagesize();
+	uint32 page = ea & ~(psize - 1);
+	char v = 0;
+	return mincore((void *)Mac2HostAddr(page), psize, &v) == 0;
+}
+
+static inline bool sheepshaver_jit_range_contains(uint32 ea, uint32 size, uint32 start, uint64 bytes)
+{
+	if (size == 0)
+		return false;
+	uint64 a = ea;
+	uint64 s = start;
+	return a >= s && a + size <= s + bytes;
+}
+
+static inline bool sheepshaver_jit_access_valid(uint32 ea, uint32 size, bool store)
+{
+	if (size == 0 || (uint64)ea + size > 0x100000000ULL)
+		return false;
+	if ((uint64)ea + size <= 0x3000ULL)
+		return true;
+	if (sheepshaver_jit_range_contains(ea, size, RAMBase, RAMSize))
+		return true;
+	if (!store && sheepshaver_jit_range_contains(ea, size, ROMBase, ROM_AREA_SIZE))
+		return true;
+	if (sheepshaver_jit_range_contains(ea, size, SheepMem::Base(), (uint64)SheepMem::End() - SheepMem::Base())) {
+		if (store) {
+			uint64 zp = SheepMem::ZeroPage();
+			uint64 ze = zp + SheepMem::PageSize();
+			uint64 a = ea;
+			if (a < ze && a + size > zp)
+				return false;
+		}
+		return true;
+	}
+	if (sheepshaver_jit_range_contains(ea, size, (uint32)KERNEL_DATA_BASE, KERNEL_AREA_SIZE))
+		return true;
+	if (sheepshaver_jit_range_contains(ea, size, (uint32)KERNEL_DATA2_BASE, KERNEL_AREA_SIZE))
+		return true;
+	{
+		uint32 fbsz = (cur_mode >= 0 && cur_mode < 64)
+		            ? (uint32)VModes[cur_mode].viRowBytes * (uint32)VModes[cur_mode].viYsize : 0;
+		if (screen_base && fbsz && sheepshaver_jit_range_contains(ea, size, screen_base, fbsz))
+			return true;
+	}
+	if (sheepshaver_jit_range_contains(ea, size, 0xffff0000U, 0x10000ULL))
+		return true;
+	return false;
+}
+
+extern "C" uint32 sheepshaver_jit_safe_lwz(uint32 ea, uint32 old_value)
+{
+	if (!sheepshaver_jit_access_valid(ea, 4, false) && !sheepshaver_jit_page_mapped(ea))
+		return old_value;
+	return ReadMacInt32(ea);
+}
+
+static inline bool sheepshaver_jit_overlaps_zero_page(uint32 ea, uint32 size)
+{
+	uint32 zp = SheepMem::ZeroPage();
+	uint32 ze = zp + SheepMem::PageSize();
+	if (size == 0 || ea + size < ea)
+		return true; /* wrap/invalid: never write */
+	return ea < ze && ea + size > zp;
+}
+
+extern "C" void sheepshaver_jit_safe_stw(uint32 ea, uint32 value)
+{
+	if (sheepshaver_jit_overlaps_zero_page(ea, 4))
+		return;
+	if (!sheepshaver_jit_access_valid(ea, 4, true) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	WriteMacInt32(ea, value);
+}
+
+// load_kind/store_kind: 1 = byte, 2 = half (zero-extended), 3 = half
+// (sign-extended), 4 = word
+extern "C" uint32 sheepshaver_jit_safe_load(uint32 ea, uint32 old_value, uint32 load_kind)
+{
+	uint32 size = (load_kind == 1) ? 1 : ((load_kind == 2 || load_kind == 3) ? 2 : 4);
+	if (!sheepshaver_jit_access_valid(ea, size, false) && !sheepshaver_jit_page_mapped(ea))
+		return old_value;
+	switch (load_kind) {
+	case 1: return ReadMacInt8(ea);
+	case 2: return ReadMacInt16(ea);
+	case 3: return (uint32)(int32)(int16)ReadMacInt16(ea);
+	default: return ReadMacInt32(ea);
+	}
+}
+
+extern "C" void sheepshaver_jit_safe_store(uint32 ea, uint32 value, uint32 store_kind)
+{
+	uint32 size = (store_kind == 1) ? 1 : (store_kind == 2 ? 2 : 4);
+	if (sheepshaver_jit_overlaps_zero_page(ea, size))
+		return;
+	if (!sheepshaver_jit_access_valid(ea, size, true) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	switch (store_kind) {
+	case 1: WriteMacInt8(ea, value); break;
+	case 2: WriteMacInt16(ea, value); break;
+	default: WriteMacInt32(ea, value); break;
+	}
+}
+
+extern "C" uint32 sheepshaver_jit_safe_load_reversed(uint32 ea, uint32 old_value, uint32 access_size)
+{
+	if (access_size != 2 && access_size != 4)
+		return old_value;
+	if (!sheepshaver_jit_access_valid(ea, access_size, false) && !sheepshaver_jit_page_mapped(ea))
+		return old_value;
+	return access_size == 2 ? vm_read_memory_2_reversed(ea) : vm_read_memory_4_reversed(ea);
+}
+
+extern "C" void sheepshaver_jit_safe_store_reversed(uint32 ea, uint32 value, uint32 access_size)
+{
+	if (access_size != 2 && access_size != 4)
+		return;
+	if (sheepshaver_jit_overlaps_zero_page(ea, access_size))
+		return;
+	if (!sheepshaver_jit_access_valid(ea, access_size, true) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	if (access_size == 2)
+		vm_write_memory_2_reversed(ea, value);
+	else
+		vm_write_memory_4_reversed(ea, value);
+}
+
+static uint64 sheepshaver_jit_fp_load_single_convert(uint32 v)
+{
+	union { uint32 i; float f; double d; uint64 j; } x;
+	x.i = v;
+	x.d = (double)x.f;
+	return x.j;
+}
+
+static uint32 sheepshaver_jit_fp_store_single_convert(uint64 v)
+{
+	int exp = (v >> 52) & 0x7ff;
+	if (exp < 874 || exp > 896)
+		return (uint32)(((v >> 32) & 0xc0000000) | ((v >> 29) & 0x3fffffff));
+	union { uint32 i; float f; double d; uint64 j; } x;
+	x.j = v;
+	x.f = (float)x.d;
+	return x.i;
+}
+
+extern "C" void sheepshaver_jit_fp_load(powerpc_registers *r, uint32 ea, uint32 fpr, uint32 is_double)
+{
+	if (!r || fpr >= 32)
+		return;
+	uint32 size = is_double ? 8 : 4;
+	if (!sheepshaver_jit_access_valid(ea, size, false) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	r->fpr[fpr].j = is_double ? vm_read_memory_8(ea) : sheepshaver_jit_fp_load_single_convert(vm_read_memory_4(ea));
+}
+
+extern "C" void sheepshaver_jit_fp_store(powerpc_registers *r, uint32 ea, uint32 fpr, uint32 is_double)
+{
+	if (!r || fpr >= 32)
+		return;
+	uint32 size = is_double ? 8 : 4;
+	if (sheepshaver_jit_overlaps_zero_page(ea, size))
+		return;
+	if (!sheepshaver_jit_access_valid(ea, size, true) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	if (is_double)
+		vm_write_memory_8(ea, r->fpr[fpr].j);
+	else
+		vm_write_memory_4(ea, sheepshaver_jit_fp_store_single_convert(r->fpr[fpr].j));
+}
+
+static inline int sheepshaver_jit_ppc_to_native_rounding_mode(int round)
+{
+	switch (round) {
+	case 0: return FE_TONEAREST;
+	case 1: return FE_TOWARDZERO;
+	case 2: return FE_UPWARD;
+	case 3: return FE_DOWNWARD;
+	}
+	return FE_TONEAREST;
+}
+
+static inline uint32 sheepshaver_jit_field2mask(uint32 f)
+{
+	uint32 mask = 0;
+	if (f & 0x01) mask |= 0x0000000f;
+	if (f & 0x02) mask |= 0x000000f0;
+	if (f & 0x04) mask |= 0x00000f00;
+	if (f & 0x08) mask |= 0x0000f000;
+	if (f & 0x10) mask |= 0x000f0000;
+	if (f & 0x20) mask |= 0x00f00000;
+	if (f & 0x40) mask |= 0x0f000000;
+	if (f & 0x80) mask |= 0xf0000000;
+	return mask;
+}
+
+static inline void sheepshaver_jit_record_cr1(powerpc_registers *r)
+{
+	r->cr.set((r->cr.get() & ~0x0f000000U) | ((r->fpscr >> 4) & 0x0f000000U));
+}
+
+static inline bool sheepshaver_jit_fp_is_nan(double v)
+{
+	union { double d; uint64 j; } x;
+	x.d = v;
+	return (((x.j & UVAL64(0x7ff0000000000000)) == UVAL64(0x7ff0000000000000)) &&
+	        ((x.j & UVAL64(0x000fffffffffffff)) != 0));
+}
+
+static inline void sheepshaver_jit_fp_classify(powerpc_registers *r, double v)
+{
+	uint32 c = r->fpscr & ~FPSCR_FPRF_field::mask();
+	switch (fpclassify(v)) {
+	case FP_NAN:
+		c |= FPSCR_FPRF_FU_field::mask() | FPSCR_FPRF_C_field::mask();
+		break;
+	case FP_ZERO:
+		c |= FPSCR_FPRF_FE_field::mask();
+		if (signbit(v))
+			c |= FPSCR_FPRF_C_field::mask();
+		break;
+	case FP_INFINITE:
+		c |= FPSCR_FPRF_FU_field::mask();
+		/* fall through */
+	case FP_SUBNORMAL:
+		if (fpclassify(v) == FP_SUBNORMAL)
+			c |= FPSCR_FPRF_C_field::mask();
+		/* fall through */
+	case FP_NORMAL:
+		if (v < 0)
+			c |= FPSCR_FPRF_FL_field::mask();
+		else
+			c |= FPSCR_FPRF_FG_field::mask();
+		break;
+	}
+	r->fpscr = c;
+}
+
+#if PPC_ENABLE_FPU_EXCEPTIONS
+#error "the AArch64 JIT's floating-point helpers do not record FPU exceptions"
+#endif
+
+// fcmpu, fadd, fsub and fdiv
+extern "C" void sheepshaver_jit_fp_op(powerpc_registers *r, uint32 opcode)
+{
+	if (!r)
+		return;
+	uint32 xo10 = (opcode >> 1) & 0x3ff;
+	uint32 xo5 = (opcode >> 1) & 0x1f;
+	if (xo10 == 0) { /* fcmpu crD,frA,frB */
+		uint32 fra = frA_field::extract(opcode);
+		uint32 frb = frB_field::extract(opcode);
+		uint32 crfd = crfD_field::extract(opcode);
+		double a = r->fpr[fra].d;
+		double b = r->fpr[frb].d;
+		uint32 c;
+		if (sheepshaver_jit_fp_is_nan(a) || sheepshaver_jit_fp_is_nan(b))
+			c = 1;
+		else if (isless(a, b))
+			c = 8;
+		else if (isgreater(a, b))
+			c = 4;
+		else
+			c = 2;
+		FPSCR_FPCC_field::insert(r->fpscr, c);
+		r->cr.set(crfd, c);
+		return;
+	}
+	if (xo5 == 18 || xo5 == 20 || xo5 == 21) { /* fdiv/fsub/fadd frD,frA,frB */
+		uint32 frd = frD_field::extract(opcode);
+		uint32 fra = frA_field::extract(opcode);
+		uint32 frb = frB_field::extract(opcode);
+		double a = r->fpr[fra].d;
+		double b = r->fpr[frb].d;
+		fesetround(sheepshaver_jit_ppc_to_native_rounding_mode(FPSCR_RN_field::extract(r->fpscr)));
+		double d = (xo5 == 21) ? (a + b) : ((xo5 == 20) ? (a - b) : (a / b));
+		if (!FPSCR_VE_field::test(r->fpscr))
+			sheepshaver_jit_fp_classify(r, d);
+		r->fpr[frd].d = d;
+	}
+}
+
+extern "C" void sheepshaver_jit_mtfsf(powerpc_registers *r, uint32 fm, uint32 frb, uint32 rc)
+{
+	if (!r || frb >= 32)
+		return;
+	uint32 m = sheepshaver_jit_field2mask(fm & 0xff);
+	if ((fm & 0x80) == 0)
+		m &= ~FPSCR_FX_field::mask();
+	uint32 exceptions = (uint32)r->fpr[frb].j & m;
+	exceptions &= ~(FPSCR_FEX_field::mask() | FPSCR_VX_field::mask());
+	r->fpscr = (r->fpscr & ~m) | exceptions;
+	if (m & FPSCR_RN_field::mask())
+		fesetround(sheepshaver_jit_ppc_to_native_rounding_mode(FPSCR_RN_field::extract(r->fpscr)));
+	if (rc)
+		sheepshaver_jit_record_cr1(r);
+}
+
+extern "C" void sheepshaver_jit_mffs(powerpc_registers *r, uint32 frd, uint32 rc)
+{
+	if (!r || frd >= 32)
+		return;
+	r->fpr[frd].j = r->fpscr;
+	if (rc)
+		sheepshaver_jit_record_cr1(r);
+}
+
+extern "C" void sheepshaver_jit_lmw(powerpc_registers *r, uint32 ea, uint32 rd)
+{
+	if (!r || rd >= 32) return;
+	for (uint32 i = rd; i < 32; i++, ea += 4)
+		r->gpr[i] = sheepshaver_jit_safe_lwz(ea, r->gpr[i]);
+}
+
+extern "C" void sheepshaver_jit_stmw(powerpc_registers *r, uint32 ea, uint32 rs)
+{
+	if (!r || rs >= 32) return;
+	for (uint32 i = rs; i < 32; i++, ea += 4)
+		sheepshaver_jit_safe_stw(ea, r->gpr[i]);
+}
+
+extern "C" void sheepshaver_jit_lswi(powerpc_registers *r, uint32 ea, uint32 rd, uint32 nb)
+{
+	if (!r || rd >= 32) return;
+	if (nb == 0) nb = 32;
+	for (uint32 i = 0; i < nb; i++) {
+		uint32 reg = (rd + (i >> 2)) & 31;
+		uint32 sh = (3 - (i & 3)) * 8;
+		uint32 old_byte = (r->gpr[reg] >> sh) & 0xff;
+		uint32 byte = sheepshaver_jit_safe_load(ea + i, old_byte, 1) & 0xff;
+		if ((i & 3) == 0) r->gpr[reg] = byte << 24;
+		else r->gpr[reg] = (r->gpr[reg] & ~(0xffu << sh)) | (byte << sh);
+	}
+}
+
+extern "C" void sheepshaver_jit_stswi(powerpc_registers *r, uint32 ea, uint32 rs, uint32 nb)
+{
+	if (!r || rs >= 32) return;
+	if (nb == 0) nb = 32;
+	for (uint32 i = 0; i < nb; i++) {
+		uint32 reg = (rs + (i >> 2)) & 31;
+		uint32 sh = (3 - (i & 3)) * 8;
+		sheepshaver_jit_safe_store(ea + i, (r->gpr[reg] >> sh) & 0xff, 1);
+	}
+}
+
+// lwarx and stwcx. keep the interpreter's reservation
+extern "C" uint32 sheepshaver_jit_lwarx(powerpc_registers *r, uint32 ea)
+{
+	uint32 v = sheepshaver_jit_safe_lwz(ea, 0);
+	r->reserve_valid = 1;
+	r->reserve_addr  = ea;
+	return v;
+}
+
+extern "C" uint32 sheepshaver_jit_stwcx(powerpc_registers *r, uint32 ea, uint32 value)
+{
+	uint32 ok = 0;
+	if (r->reserve_valid) {
+		if (r->reserve_addr == ea) {
+			sheepshaver_jit_safe_stw(ea, value);
+			ok = 1;
+		}
+		r->reserve_valid = 0;
+	}
+	return ok;
+}
+#endif
+
 // Dump PPC registers
 static void dump_registers(void)
 {
@@ -787,6 +1226,12 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 	
 	// Fault in Mac ROM or RAM?
 	bool mac_fault = (pc >= ROMBase && pc < (ROMBase + ROM_AREA_SIZE)) || (pc >= RAMBase && pc < (RAMBase + RAMSize)) || (pc >= DR_CACHE_BASE && pc < (DR_CACHE_BASE + DR_CACHE_SIZE));
+#if PPC_A64_JIT
+	// Compiled blocks also run code in SheepMem, and pc() is where the
+	// block began, not the instruction that faulted
+	if (ppc_jit_a64_enabled && pc >= SheepMem::Base() && pc < SheepMem::End())
+		mac_fault = true;
+#endif
 	if (mac_fault) {
 
 		// "VM settings" during MacOS 8 installation

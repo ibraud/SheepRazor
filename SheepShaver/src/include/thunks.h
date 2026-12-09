@@ -128,6 +128,10 @@ public:
 	static uint32 Reserve(uint32 size);
 	static void Release(uint32 size);
 	static uint32 ReserveProc(uint32 size);
+	// Bounds, for the AArch64 JIT's address checks
+	static uint32 Base()	{ return base; }
+	static uint32 Data()	{ return data; }
+	static uint32 End()		{ return base + size; }
 	friend class SheepVar;
 };
 

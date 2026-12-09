@@ -32,6 +32,33 @@
 #include "cpu/jit/dyngen-exec.h"
 #endif
 
+#if PPC_A64_JIT
+#include "cpu_emulation.h"
+#include "thunks.h"
+#include "cpu/jit/aarch64/ppc-jit.h"
+
+// Set from the "jit" preference by the glue code
+bool ppc_jit_a64_enabled = false;
+
+// Guest code the JIT compiles: RAM, ROM and SheepMem
+static bool a64_jit_region(uint32 pc, const uint8 **host_base, uint32 *guest_base, size_t *size)
+{
+	uint32 base, len;
+	if (pc - RAMBase < RAMSize)
+		base = RAMBase, len = RAMSize;
+	else if (pc - ROMBase < ROM_AREA_SIZE)
+		base = ROMBase, len = ROM_AREA_SIZE;
+	else if (pc - SheepMem::Base() < SheepMem::End() - SheepMem::Base())
+		base = SheepMem::Base(), len = SheepMem::End() - SheepMem::Base();
+	else
+		return false;
+	*host_base = vm_do_get_real_address(base);
+	*guest_base = base;
+	*size = len;
+	return true;
+}
+#endif
+
 #if ENABLE_MON
 #include "mon.h"
 #include "mon_disass.h"
@@ -686,6 +713,33 @@ void powerpc_cpu::execute(uint32 entry)
 			// Execute all cached blocks
 		  pdi_execute:
 			for (;;) {
+#if PPC_A64_JIT
+				// Run compiled code from here for as long as there is
+				// some, then interpret the block where it stops
+				if (ppc_jit_a64_enabled) {
+					ppc_jit_block jblk;
+					const uint8 *rbase;
+					uint32 rguest;
+					size_t rsize;
+					bool ran = false;
+					while (a64_jit_region(pc(), &rbase, &rguest, &rsize)
+						   && ppc_jit_aarch64_compile(pc(), rbase, rguest, rsize, &jblk)) {
+						((ppc_jit_entry_fn)(void *)jblk.code)((void *)regs_ptr());
+						ran = true;
+						if (!spcflags().empty()) {
+							if (!check_spcflags())
+								goto return_site;
+							if (spcflags().test(SPCFLAG_JIT_EXEC_RETURN)) {
+								spcflags().clear(SPCFLAG_JIT_EXEC_RETURN);
+								invalidated_cache = true;
+							}
+						}
+					}
+					// The compiled code may have discarded bi
+					if (ran && (bi = my_block_cache.find(pc())) == NULL)
+						break;
+				}
+#endif
 				const int r = bi->size % 4;
 				di = bi->di + r;
 				int n = (bi->size + 3) / 4;
@@ -816,6 +870,10 @@ void powerpc_cpu::invalidate_cache()
 	my_block_cache.initialize();
 	spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
 #endif
+#if PPC_A64_JIT
+	if (ppc_jit_a64_enabled)
+		ppc_jit_aarch64_flush();
+#endif
 #if PPC_ENABLE_JIT
 	codegen.invalidate_cache();
 #endif
@@ -858,5 +916,9 @@ void powerpc_cpu::invalidate_cache_range(uintptr start, uintptr end)
 	spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
 	block_generation++;					// Links between blocks are void
 	my_block_cache.clear_range(start, end);
+#endif
+#if PPC_A64_JIT
+	if (ppc_jit_a64_enabled)
+		ppc_jit_aarch64_invalidate_range((uint32)start, (uint32)end);
 #endif
 }

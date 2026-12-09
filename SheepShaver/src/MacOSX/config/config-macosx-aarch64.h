@@ -14,6 +14,10 @@
 /* Define to enable dyngen engine */
 #define ENABLE_DYNGEN 0
 
+/* Build the direct PowerPC to AArch64 JIT (kpx_cpu/src/cpu/jit/aarch64);
+   it runs only when the "jit" preference is on */
+#define USE_AARCH64_JIT 1
+
 /* Define is using ESD. */
 /* #undef ENABLE_ESD */
 

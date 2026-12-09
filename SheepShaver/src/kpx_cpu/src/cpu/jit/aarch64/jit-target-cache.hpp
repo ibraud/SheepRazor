@@ -1,6 +1,8 @@
 /*
  *  jit-target-cache.hpp — AArch64 JIT code cache management
  *
+ *  From khawkins98/sheepstation at 70b399bb, unchanged.
+ *
  *  AArch64 requires explicit cache maintenance after writing code:
  *    1. DC CVAU  — clean data cache line to Point of Unification
  *    2. DSB ISH  — ensure clean completes

@@ -50,6 +50,21 @@
 
 
 /**
+ *	PPC_A64_JIT
+ *
+ *		The direct PowerPC to AArch64 compiler in cpu/jit/aarch64. Built
+ *		when the platform defines USE_AARCH64_JIT; used only when the
+ *		"jit" preference is on.
+ **/
+
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+#define PPC_A64_JIT 1
+#else
+#define PPC_A64_JIT 0
+#endif
+
+
+/**
  *	PPC_DECODE_CACHE
  *
  *		Define to 0 to disable the decode cache. This is only useful

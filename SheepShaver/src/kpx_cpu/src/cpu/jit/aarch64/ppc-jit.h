@@ -1,5 +1,8 @@
 /*
  *  ppc-jit.h — PPC → AArch64 direct codegen JIT interface
+ *
+ *  From rcarmo/macemu-jit at ba4a541f; ppc_jit_aarch64_invalidate_range
+ *  added here.
  */
 
 #ifndef PPC_JIT_H
@@ -26,6 +29,7 @@ bool ppc_jit_aarch64_init(size_t cache_size_kb);
 void ppc_jit_aarch64_exit(void);
 void ppc_jit_aarch64_flush(void);
 void ppc_jit_aarch64_invalidate_pc(uint32_t pc);
+void ppc_jit_aarch64_invalidate_range(uint32_t start, uint32_t end);
 
 #ifdef SS_JIT_BENCH_CENSUS
 struct ppc_jit_bench_stats {

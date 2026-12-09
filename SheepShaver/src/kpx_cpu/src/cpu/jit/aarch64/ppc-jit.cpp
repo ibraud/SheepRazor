@@ -5,24 +5,42 @@
  *  Generated code is called as: void block(powerpc_registers *regs)
  *  with x0 = regs pointer. Block reads/writes GPR/CR/LR/CTR/PC via
  *  LDR/STR at known offsets from x0 (moved to callee-saved x20).
+ *
+ *  Taken from rcarmo/macemu-jit at ba4a541f (Rui Carmo). Changed here:
+ *  register offsets come from this tree's powerpc_registers; guest
+ *  memory is reached through VMBaseDiff, which is not zero on macOS;
+ *  code is written inside the W^X write window macOS requires; icbi
+ *  goes through the CPU so the interpreter's decode cache is flushed
+ *  as well; lswx and stswx are left to the interpreter.
  */
 
 #ifdef __aarch64__
 
+#include "sysdeps.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 #include <sys/mman.h>
+#include <time.h>
+#include "cpu/vm.hpp"
+#include "cpu/ppc/ppc-registers.hpp"
+#include "thunks.h"
 #include "ppc-jit.h"
 #include "ppc-codegen-aarch64.h"
 #include "jit-target-cache.hpp"
 
+#ifdef MEM_BULK
+#error "the AArch64 JIT needs VMBaseDiff to be a constant"
+#endif
+
+/* Host address of guest address 0. Guest memory is reached with
+ * LDR Wt,[X16,Wea,UXTW] after X16 is loaded with this. */
+static const uint64_t jit_membase = (uint64_t)VMBaseDiff;
+#define RMEMBASE 16	/* x16: scratch, never live across a helper call */
+
 extern "C" void sheepshaver_jit_execute_sheep(void *regs, uint32_t opcode, uint32_t pc);
-extern "C" void sheepshaver_jit_emul_return(void *regs);
-extern "C" void sheepshaver_jit_exec_return(void *regs);
-extern "C" void sheepshaver_jit_execute_emul_op(void *regs, uint32_t emul_op, uint32_t next_pc);
-extern "C" void sheepshaver_jit_execute_native_op(void *regs, uint32_t selector, uint32_t next_pc);
 extern "C" uint32_t sheepshaver_jit_safe_lwz(uint32_t ea, uint32_t old_value);
 extern "C" void sheepshaver_jit_safe_stw(uint32_t ea, uint32_t value);
 extern "C" uint32_t sheepshaver_jit_safe_load(uint32_t ea, uint32_t old_value, uint32_t load_kind);
@@ -42,20 +60,108 @@ extern "C" uint32_t sheepshaver_jit_lwarx(void *regs, uint32_t ea);
 extern "C" uint32_t sheepshaver_jit_stwcx(void *regs, uint32_t ea, uint32_t value);
 extern "C" uint64_t sheepshaver_jit_get_tb_ticks(void);
 extern "C" void sheepshaver_jit_dcbz(uint32_t ea);
-/* icbi targeted-invalidate helper: only full-flush the JIT cache when a compiled
- * block actually overlaps the icbi'd 32-byte line (most icbi targets are code being
- * written, not executed, so nothing is compiled there). Defined below near the flush. */
-extern "C" void ppc_jit_aarch64_icbi(uint32_t ea);
-/* Frame buffer base/size helpers (sheepshaver_glue.cpp) for the D-form load/store
- * valid-check: the framebuffer is 1:1-mapped guest memory (VMBaseDiff==0) like RAM/ROM. */
-extern "C" uint32_t sheepshaver_jit_fb_base(void);
-extern "C" uint32_t sheepshaver_jit_fb_size(void);
+/* icbi: the CPU invalidates its decode cache for the line, which calls
+ * ppc_jit_aarch64_invalidate_range() for the compiled blocks. */
+extern "C" void sheepshaver_jit_icbi(uint32_t ea);
 
 /* ---- Code cache ---- */
 static uint8_t  *jit_cache_base = NULL;
 static size_t    jit_cache_size = 0;
 static uint32_t *jit_cache_wp   = NULL;
 static uint32_t *jit_cache_end  = NULL;
+
+/* Counts printed every few seconds when SS_JIT_STATS is set */
+static struct {
+	uint64_t compiles, failed, flush_full, flush_range, flush_other, ranges, range_bytes;
+	uint32_t last_flush_start, last_flush_end;
+} jit_stats;
+static int jit_stats_on = -1;
+
+static void jit_stats_report(void) {
+	if (jit_stats_on < 0) {
+		const char *e = getenv("SS_JIT_STATS");
+		jit_stats_on = e && e[0] && e[0] != '0';
+	}
+	if (!jit_stats_on) return;
+	static time_t last = 0;
+	time_t now = time(NULL);
+	if (now - last < 5) return;
+	last = now;
+	fprintf(stderr, "PPC-JIT-A64-STATS: compiles %llu failed %llu flushes: full %llu range %llu other %llu; ranges %llu (%llu bytes), last range flush %08x-%08x\n",
+	        (unsigned long long)jit_stats.compiles, (unsigned long long)jit_stats.failed,
+	        (unsigned long long)jit_stats.flush_full, (unsigned long long)jit_stats.flush_range,
+	        (unsigned long long)jit_stats.flush_other, (unsigned long long)jit_stats.ranges,
+	        (unsigned long long)jit_stats.range_bytes, jit_stats.last_flush_start, jit_stats.last_flush_end);
+}
+
+/* SS_JIT_DENY: instructions left to the interpreter, for finding a
+ * miscompiled one. Comma-separated: "63" is a primary opcode, "31.266"
+ * a primary opcode with its extended opcode (bits 1-10; for 59 and 63
+ * also tried as bits 1-5). "all" compiles nothing. */
+static bool jit_deny_primary[64];
+static uint32_t jit_deny_pair[64];
+static int jit_deny_pairs = -1;
+
+static bool jit_denied(uint32_t op) {
+	if (jit_deny_pairs < 0) {
+		jit_deny_pairs = 0;
+		const char *e = getenv("SS_JIT_DENY");
+		while (e && *e) {
+			if (!strncmp(e, "all", 3))
+				for (int i = 0; i < 64; i++) jit_deny_primary[i] = true;
+			else {
+				char *end;
+				unsigned long p = strtoul(e, &end, 10);
+				if (*end == '.') {
+					unsigned long x = strtoul(end + 1, &end, 10);
+					if (jit_deny_pairs < 64 && p < 64) jit_deny_pair[jit_deny_pairs++] = (uint32_t)(p << 16 | x);
+				} else if (p < 64)
+					jit_deny_primary[p] = true;
+				e = end;
+			}
+			const char *c = strchr(e, ',');
+			e = c ? c + 1 : NULL;
+		}
+		if (getenv("SS_JIT_DENY"))
+			fprintf(stderr, "PPC-JIT-A64: SS_JIT_DENY=%s\n", getenv("SS_JIT_DENY"));
+	}
+	uint32_t opc = op >> 26;
+	if (jit_deny_primary[opc]) return true;
+	for (int i = 0; i < jit_deny_pairs; i++) {
+		uint32_t p = jit_deny_pair[i] >> 16, x = jit_deny_pair[i] & 0xffff;
+		if (p == opc && (((op >> 1) & 0x3ff) == x || ((opc == 59 || opc == 63) && ((op >> 1) & 0x1f) == x)))
+			return true;
+	}
+	return false;
+}
+
+/* Code written during one compile, made visible to instruction fetch once the
+ * write window is closed (macOS wants the region executable again before
+ * sys_icache_invalidate). */
+#define JIT_WRITTEN_MAX 64
+static void   *jit_written_at[JIT_WRITTEN_MAX];
+static size_t  jit_written_len[JIT_WRITTEN_MAX];
+static int     jit_written_count = 0;
+static bool    jit_written_overflow = false;
+
+static void jit_note_written(void *p, size_t n) {
+	if (jit_written_count < JIT_WRITTEN_MAX) {
+		jit_written_at[jit_written_count] = p;
+		jit_written_len[jit_written_count] = n;
+		jit_written_count++;
+	} else
+		jit_written_overflow = true;
+}
+
+static void jit_sync_written(void) {
+	if (jit_written_overflow)
+		jit_cache_icache_invalidate(jit_cache_base, (uint8_t *)jit_cache_wp - jit_cache_base);
+	else
+		for (int i = 0; i < jit_written_count; i++)
+			jit_cache_icache_invalidate(jit_written_at[i], jit_written_len[i]);
+	jit_written_count = 0;
+	jit_written_overflow = false;
+}
 
 #ifdef SS_JIT_BENCH_CENSUS
 static ppc_jit_bench_stats jit_bench_stats = {};
@@ -120,7 +226,24 @@ static inline void jit_bc_span_add(uint32_t pc, int n_insns) {
 	if (end > jit_bc_span_max) jit_bc_span_max = end;
 }
 
+/* PCs where not even the first instruction compiles, so that the
+ * interpreter's every visit does not try again (and use up code space on a
+ * prologue and epilogue). Cleared with the cache, and when code in their
+ * span changes. Entries are pc | 1. */
+#define JIT_NC_SIZE 4096
+static uint32_t jit_nc_pc[JIT_NC_SIZE];
+static uint64_t jit_nc_min = UINT64_MAX;
+static uint64_t jit_nc_max = 0;
+
+static void jit_nc_clear(void) {
+	if (jit_nc_max == 0) return;
+	memset(jit_nc_pc, 0, sizeof(jit_nc_pc));
+	jit_nc_min = UINT64_MAX;
+	jit_nc_max = 0;
+}
+
 static void jit_bc_flush(void) {
+	jit_nc_clear();
 	for (int i = 0; i < JIT_BC_BUCKETS; i++) jit_bc_heads[i] = -1;
 	jit_bc_pool_next = 0;
 	jit_bc_span_min = UINT64_MAX;
@@ -173,7 +296,7 @@ static void patch_chain_sites(uint32_t pc, uint32_t *chain_code) {
 			    off >= -(1 << 25) && off < (1 << 25)) {
 				*site->patch_loc = 0x14000000 | ((off >> 2) & 0x3FFFFFF); /* B offset */
 				/* Flush ARM64 I-cache for the patched word */
-				jit_cache_flush(site->patch_loc, sizeof(uint32_t));
+				jit_note_written(site->patch_loc, sizeof(uint32_t));
 			}
 			site->patch_loc = NULL; /* mark consumed */
 		}
@@ -251,21 +374,29 @@ static void jit_bc_insert(uint32_t pc, uint32_t *code, uint32_t *chain_code, boo
 }
 
 /* ---- Register offsets in powerpc_registers ----
-   Determined from compiled struct layout on aarch64. */
-#define PPCR_GPR(n) ((uint32_t)((n) * 4))
-#define PPCR_GPR_HI(n) ((uint32_t)(128 + (n) * 4))  /* upper 32 bits for 64-bit G5 mode */
-#define PPCR_CR     1024
-#define PPCR_XER    1028
-/* XER is a struct {uint8 so, ov, ca, byte_count} — use byte offsets */
-#define PPCR_XER_SO   1028
-#define PPCR_XER_OV   1029
-#define PPCR_XER_CA   1030
-#define PPCR_XER_CNT  1031
-#define PPCR_VRSAVE 1036
-#define PPCR_FPSCR  1040
-#define PPCR_LR     1044
-#define PPCR_CTR    1048
-#define PPCR_PC     1052
+   Taken from this tree's structure. The fields are used with LDR/STR
+   unsigned-offset forms, which need the offset to be a multiple of the
+   access size and small enough to encode: checked below. */
+#define PPCR_OFF(f) ((uint32_t)offsetof(powerpc_registers, f))
+#define PPCR_GPR(n) (PPCR_OFF(gpr) + (uint32_t)(n) * 4)
+#define PPCR_CR     PPCR_OFF(cr)
+#define PPCR_XER    PPCR_OFF(xer)
+/* XER is a class {uint8 so, ov, ca, byte_count} — use byte offsets */
+#define PPCR_XER_SO   (PPCR_XER + 0)
+#define PPCR_XER_OV   (PPCR_XER + 1)
+#define PPCR_XER_CA   (PPCR_XER + 2)
+#define PPCR_XER_CNT  (PPCR_XER + 3)
+#define PPCR_VRSAVE PPCR_OFF(vrsave)
+#define PPCR_FPSCR  PPCR_OFF(fpscr)
+#define PPCR_LR     PPCR_OFF(lr)
+#define PPCR_CTR    PPCR_OFF(ctr)
+#define PPCR_PC     PPCR_OFF(pc)
+static_assert(sizeof(powerpc_cr_register) == 4, "CR is read as one word");
+static_assert(sizeof(powerpc_xer_register) == 4, "XER fields are read as bytes so, ov, ca, byte_count");
+static_assert(offsetof(powerpc_registers, gpr) == 0, "GPRs first");
+static_assert(offsetof(powerpc_registers, cr) % 4 == 0 && offsetof(powerpc_registers, pc) < 4096 * 4, "word fields in LDR range");
+static_assert(offsetof(powerpc_registers, fpr) % 8 == 0 && offsetof(powerpc_registers, fpr) + 32 * 8 < 4096 * 8, "FPRs in LDR D range");
+static_assert(offsetof(powerpc_registers, vr) % 16 == 0 && offsetof(powerpc_registers, vr) + 32 * 16 < 4096 * 16, "VRs in LDR Q range");
 
 
 
@@ -278,8 +409,8 @@ static void jit_bc_insert(uint32_t pc, uint32_t *code, uint32_t *chain_code, boo
 #define RTMP3    3
 #define RTMP4    4
 
-/* FPR offsets: FPR[n] at offset 128 + n*8 (each is a 64-bit double) */
-#define PPCR_FPR(n) ((uint32_t)(256 + (n) * 8))
+/* FPR[n] is a 64-bit double */
+#define PPCR_FPR(n) (PPCR_OFF(fpr) + (uint32_t)(n) * 8)
 
 /* ARM64 FP register helpers */
 /* LDR Dt, [Xn, #imm] (64-bit FP load, unsigned offset scaled by 8) */
@@ -447,36 +578,6 @@ static int gpr_out(int n, int scratch) {
 }
 static void gpr_out_commit(int n, int reg) {
 	if (!ra_enabled) a64_str_w_imm(reg, RSTATE, PPCR_GPR(n));
-}
-
-/* 64-bit GPR access for G5/PPC64 instructions.
-   Uses gpr[n] (low 32) + gpr_hi[n] (high 32) as a split 64-bit register.
-   On little-endian ARM64: load low word, load high word, combine. */
-static void emit_load_gpr64_tmp(int xd, int n, int tmp) {
-	/* Load low 32 bits (RA-aware), zero-extended to Xd */
-	emit_load_gpr(xd, n);
-	/* LDR Wtmp, [RSTATE, #gpr_hi] — high 32 bits, zero-extends to Xtmp */
-	a64_ldr_w_imm(tmp, RSTATE, PPCR_GPR_HI(n));
-	/* Combine into 64-bit Xd: Xd = (hi << 32) | lo
-	 * ORR Xd, Xd, Xtmp, LSL #32: imm6=32 at bits 15-10 of the ORR shifted-reg form */
-	emit32(0xAA000000 | (tmp << 16) | (0x20 << 10) | (xd << 5) | xd);
-	/* NOTE: the ORR above is the correct and complete 64-bit combine.
-	 * No BFI needed here. */
-}
-
-static void emit_load_gpr64(int xd, int n) {
-	int tmp = (xd == RTMP0) ? RTMP1 : RTMP0;
-	emit_load_gpr64_tmp(xd, n, tmp);
-}
-
-static void emit_store_gpr64(int xs, int n) {
-	/* Store low 32 (RA-aware) */
-	emit_store_gpr(xs, n);
-	/* Store high 32: LSR Xtmp, Xs, #32; STR Wtmp, [RSTATE, #gpr_hi]
-	 * LSR Xd,Xn,#32 = UBFM Xd,Xn,#immr=32,#imms=63 = 0xD360FC00|(Xn<<5)|Xd */
-	int tmp = (xs == RTMP0) ? RTMP1 : RTMP0;
-	emit32(0xD360FC00 | (xs << 5) | tmp); /* LSR Xtmp, Xs, #32 */
-	a64_str_w_imm(tmp, RSTATE, PPCR_GPR_HI(n));
 }
 
 /* Emit LSL Xd,Xn,#imm (64-bit logical shift left, 1 <= imm <= 63) */
@@ -662,13 +763,31 @@ static void emit_add_w_imm(int rd, int rn, uint32_t imm) {
 extern uint32_t RAMBase;
 extern uint32_t RAMSize;
 extern uint32_t ROMBase;
-class SheepMem {
-public:
-	static uintptr_t base;
-	static uintptr_t data;
-	static uintptr_t zero_page;
-	static uint32_t page_size;
-};
+
+/* X16 = host address of guest address 0 (MOVZ X16,#0x4000,LSL #32 for the
+ * usual NATMEM_OFFSET). Nothing when guest and host addresses are the same. */
+static void emit_membase(void) {
+	if (jit_membase)
+		emit_load_imm64(RMEMBASE, jit_membase);
+}
+
+/* Register-offset load/store of guest address Wea: [X16, Wea, UXTW], or
+ * [Xea] when guest and host addresses are the same. size: 1, 2 or 4. */
+static void emit_guest_ldr(int size, int ea_reg, int rt) {
+	if (!jit_membase) {
+		emit32((size == 1 ? 0x39400000 : size == 2 ? 0x79400000 : 0xB9400000) | (ea_reg << 5) | rt);
+		return;
+	}
+	emit32((size == 1 ? 0x38604800 : size == 2 ? 0x78604800 : 0xB8604800) | (ea_reg << 16) | (RMEMBASE << 5) | rt);
+}
+
+static void emit_guest_str(int size, int ea_reg, int rt) {
+	if (!jit_membase) {
+		emit32((size == 1 ? 0x39000000 : size == 2 ? 0x79000000 : 0xB9000000) | (ea_reg << 5) | rt);
+		return;
+	}
+	emit32((size == 1 ? 0x38204800 : size == 2 ? 0x78204800 : 0xB8204800) | (ea_reg << 16) | (RMEMBASE << 5) | rt);
+}
 
 static void patch_cond_to_here(uint32_t *loc, uint8_t cond) {
 	patch_bcond(loc, cond, jit_code_ptr);
@@ -724,12 +843,12 @@ static void emit_direct_access_valid_check(int ea_reg, uint32_t access_size, boo
 			emit_branch_if_ea_in_range_size(ea_reg, rom_start, rom_size - access_size + 1, valid_locs, valid_count);
 		}
 
-	const uint32_t sheep_base = (uint32_t)SheepMem::base;
-	const uint32_t sheep_end = (uint32_t)SheepMem::data;
+	const uint32_t sheep_base = SheepMem::Base();
+	const uint32_t sheep_end = SheepMem::Data();
 	if (sheep_end > sheep_base && sheep_end >= access_size) {
 		if (store) {
-			const uint32_t zp_start = (uint32_t)SheepMem::zero_page;
-			const uint32_t zp_end = zp_start + SheepMem::page_size;
+			const uint32_t zp_start = SheepMem::ZeroPage();
+			const uint32_t zp_end = zp_start + SheepMem::PageSize();
 			if (zp_start > sheep_base && zp_start >= access_size)
 				emit_branch_if_ea_in_range(ea_reg, sheep_base, zp_start - access_size + 1, valid_locs, valid_count);
 			if (zp_end < sheep_end)
@@ -796,11 +915,12 @@ static void emit_guarded_load_zero_invalid(int ea_reg, int dst_reg, int load_kin
 	done = jit_code_ptr; emit32(0); /* B done (skip the inline LDR) */
 	for (int i = 0; i < valid_count; i++)
 		patch_cond_to_here(valid_locs[i], 3);
+	emit_membase();
 	switch (load_kind) {
-	case 1: emit32(0x39400000 | (ea_reg << 5) | dst_reg); break; /* LDRB */
-	case 2: emit32(0x79400000 | (ea_reg << 5) | dst_reg); emit32(0x5AC00400 | (dst_reg << 5) | dst_reg); break; /* LDRH+REV16 */
-	case 3: emit32(0x79400000 | (ea_reg << 5) | dst_reg); emit32(0x5AC00400 | (dst_reg << 5) | dst_reg); emit32(0x13003C00 | (dst_reg << 5) | dst_reg); break; /* LHA */
-	case 4: emit32(0xB9400000 | (ea_reg << 5) | dst_reg); emit32(0x5AC00800 | (dst_reg << 5) | dst_reg); break; /* LDR+REV */
+	case 1: emit_guest_ldr(1, ea_reg, dst_reg); break; /* LDRB */
+	case 2: emit_guest_ldr(2, ea_reg, dst_reg); emit32(0x5AC00400 | (dst_reg << 5) | dst_reg); break; /* LDRH+REV16 */
+	case 3: emit_guest_ldr(2, ea_reg, dst_reg); emit32(0x5AC00400 | (dst_reg << 5) | dst_reg); emit32(0x13003C00 | (dst_reg << 5) | dst_reg); break; /* LHA */
+	case 4: emit_guest_ldr(4, ea_reg, dst_reg); emit32(0x5AC00800 | (dst_reg << 5) | dst_reg); break; /* LDR+REV */
 	}
 	patch_bcond(done, 14, jit_code_ptr); /* AL */
 }
@@ -827,10 +947,11 @@ static void emit_guarded_store_noop_invalid(int ea_reg, int val_reg, int store_k
 	done = jit_code_ptr; emit32(0); /* B done (skip the inline STR) */
 	for (int i = 0; i < valid_count; i++)
 		patch_cond_to_here(valid_locs[i], 3);
+	emit_membase();
 	switch (store_kind) {
-	case 1: emit32(0x39000000 | (ea_reg << 5) | val_reg); break; /* STRB */
-	case 2: emit32(0x79000000 | (ea_reg << 5) | val_reg); break; /* STRH */
-	case 4: emit32(0xB9000000 | (ea_reg << 5) | val_reg); break; /* STR */
+	case 1: emit_guest_str(1, ea_reg, val_reg); break; /* STRB */
+	case 2: emit_guest_str(2, ea_reg, val_reg); break; /* STRH */
+	case 4: emit_guest_str(4, ea_reg, val_reg); break; /* STR */
 	}
 	patch_bcond(done, 14, jit_code_ptr);
 }
@@ -923,8 +1044,8 @@ static void emit_stswx_runtime_count(uint32_t rs) {
 }
 
 /* ---- AltiVec Vector Register helpers ---- */
-/* VR[n] at offset 384 + n*16, each 128-bit (16 bytes) */
-#define PPCR_VR(n) ((uint32_t)(512 + (n) * 16))
+/* VR[n] is 128 bits */
+#define PPCR_VR(n) (PPCR_OFF(vr) + (uint32_t)(n) * 16)
 
 /* Load 128-bit vector register into ARM64 Q register (NEON) */
 static void emit_load_vr(int qd, int vr_num) {
@@ -2186,7 +2307,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 				emit_load_gpr(RTMP1, PPC_RA(op));
 				emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ADD W0,W0,W1 */
 			}
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)ppc_jit_aarch64_icbi);
+			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_icbi);
 			emit32(0xD63F0000 | (RTMP4 << 5)); /* BLR icbi(ea=w0) */
 			emit_load_imm32(RTMP0, (int32_t)(pc + 4));
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
@@ -2325,6 +2446,9 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			return true;
 		}
 		case 533: /* lswx rD,rA,rB — runtime byte count from XER */
+			/* Left to the interpreter: the unrolled byte loop below reads
+			 * guest memory without the valid-address check. */
+			return false;
 			emit_load_ea_base(ra);
 			emit_load_gpr(RTMP1, rb);
 			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
@@ -2333,6 +2457,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			ra_reset();
 			return true;
 		case 661: /* stswx rS,rA,rB — runtime byte count from XER */
+			return false; /* as lswx */
 			emit_load_ea_base(ra);
 			emit_load_gpr(RTMP1, rb);
 			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
@@ -2920,6 +3045,9 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			}
 		}
 		case 150: /* isync — serialize execution; icbi performs cache invalidation */
+			/* Left to the interpreter: its icbi batches the lines to
+			 * invalidate, and isync is where they are invalidated */
+			return false;
 			lazy_flush_cr0();
 			ra_flush_all();
 			emit_load_imm32(RTMP0, (int32_t)(pc + 4));
@@ -3048,40 +3176,16 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 	}
 
 	case 6: /* SheepShaver custom EMUL_OP / EXEC_NATIVE opcode */
+		/* All four kinds go through the interpreter's own execute_sheep(),
+		 * with pc() at this instruction, so EmulOps, native ops and the
+		 * return ops see exactly what they see when interpreted. */
 		lazy_flush_cr0();
 		ra_flush_all();
 		a64_mov_reg(RTMP0, RSTATE); /* arg0: regs */
-		switch (op & 0x3F) {
-		case 0: /* EMUL_RETURN */
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_emul_return);
-			emit32(0xD63F0000 | (RTMP4 << 5));
-			break;
-		case 1: /* EXEC_RETURN */
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_exec_return);
-			emit32(0xD63F0000 | (RTMP4 << 5));
-			break;
-		case 2: { /* EXEC_NATIVE */
-			uint32_t selector = (op >> 6) & 0x3F;
-			/* Match interpreter execute_sheep(): run the native op FIRST, then
-			 * pc = (FN ? lr() : pc+4) evaluated AFTER it. Do NOT capture LR here
-			 * (it may be changed by the native op). Encode FN (opcode bit 12) in
-			 * bit 31 of the selector arg; pass pc+4 as the fall-through pc. */
-			uint32_t sel_arg = selector | ((op & (1u << 12)) ? 0x80000000u : 0u);
-			emit_load_imm32(RTMP1, (int32_t)sel_arg);
-			emit_load_imm32(RTMP2, (int32_t)(pc + 4));
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_execute_native_op);
-			emit32(0xD63F0000 | (RTMP4 << 5));
-			break;
-		}
-		default: { /* EMUL_OP */
-			uint32_t emul_op = (op & 0x3F) - 3;
-			emit_load_imm32(RTMP1, (int32_t)emul_op);
-			emit_load_imm32(RTMP2, (int32_t)(pc + 4));
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_execute_emul_op);
-			emit32(0xD63F0000 | (RTMP4 << 5));
-			break;
-		}
-		}
+		emit_load_imm32(RTMP1, (int32_t)op);
+		emit_load_imm32(RTMP2, (int32_t)pc);
+		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_execute_sheep);
+		emit32(0xD63F0000 | (RTMP4 << 5));
 		ra_reset();
 		emit_return_to_dispatch();
 		return true;
@@ -3796,6 +3900,7 @@ void ppc_jit_aarch64_flush(void)
 #endif
 	jit_cache_wp = (uint32_t *)jit_cache_base;
 	jit_bc_flush();
+	jit_stats.flush_other++;
 }
 
 #ifdef SS_JIT_BENCH_CENSUS
@@ -3916,7 +4021,7 @@ static bool block_allows_register_allocation(uint32_t pc, const uint8_t *host_ba
 	return true;
 }
 
-bool ppc_jit_aarch64_compile(
+static bool jit_compile_block(
 	uint32_t pc,
 	const uint8_t *host_base,
 	uint32_t guest_base,
@@ -3965,6 +4070,8 @@ bool ppc_jit_aarch64_compile(
 		 * ran off the cache into foreign bytes -> wild branch / SIGILL. */
 		fprintf(stderr, "PPC-JIT-A64: code cache full, flushing\n");
 		ppc_jit_aarch64_flush();
+		jit_stats.flush_full++;
+		jit_stats.flush_other--;
 		if (!jit_cache_wp) return false;
 	}
 
@@ -4021,7 +4128,7 @@ bool ppc_jit_aarch64_compile(
 		uint32_t op = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
 		              ((uint32_t)p[2] << 8) | p[3];
 
-		if (op == 0x4E800020) { /* blr — block terminator */
+		if (op == 0x4E800020 && !jit_denied(op)) { /* blr — block terminator */
 			lazy_flush_cr0();
 			ra_flush_all();
 			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_LR);
@@ -4088,7 +4195,7 @@ bool ppc_jit_aarch64_compile(
 			ra_reset();
 		}
 
-		if (!compile_one(op, cur_pc)) {
+		if (jit_denied(op) || !compile_one(op, cur_pc)) {
 			jit_total_miss++;
 			jit_miss_count[op >> 26]++;
 			jit_cum_fail_opc[op >> 26]++;
@@ -4132,7 +4239,25 @@ bool ppc_jit_aarch64_compile(
 	}
 
 	size_t code_bytes = (uint8_t *)jit_code_ptr - (uint8_t *)code_start;
-	jit_cache_flush(code_start, code_bytes);
+	jit_note_written(code_start, code_bytes);
+	{
+		/* SS_JIT_DUMP=FILE: append each block as guest pc, byte count, host
+		 * address and the code, for checking the generated code offline */
+		static FILE *dump = NULL;
+		static int dump_on = -1;
+		if (dump_on < 0) {
+			const char *e = getenv("SS_JIT_DUMP");
+			dump = e && *e ? fopen(e, "wb") : NULL;
+			dump_on = dump != NULL;
+		}
+		if (dump_on && n_compiled > 0) {
+			uint32_t hdr[2] = { pc, (uint32_t)code_bytes };
+			uint64_t at = (uint64_t)(uintptr_t)code_start;
+			fwrite(hdr, sizeof(hdr), 1, dump);
+			fwrite(&at, sizeof(at), 1, dump);
+			fwrite(code_start, 1, code_bytes, dump);
+		}
+	}
 	jit_cache_wp = jit_code_ptr;
 
 	out->code = code_start;
@@ -4210,6 +4335,67 @@ bool ppc_jit_aarch64_compile(
 	out->chain_code = chain_entry_start;
 
 	return n_compiled > 0;
+}
+
+bool ppc_jit_aarch64_compile(
+	uint32_t pc,
+	const uint8_t *host_base,
+	uint32_t guest_base,
+	size_t region_size,
+	ppc_jit_block *out)
+{
+	/* A block already compiled needs no write window */
+	const struct jit_bc_entry *cached = jit_bc_lookup(pc);
+	if (cached && (uint8_t *)cached->code >= jit_cache_base && (uint8_t *)cached->code < jit_cache_base + jit_cache_size)
+		return jit_compile_block(pc, host_base, guest_base, region_size, out);
+
+	const uint32_t nc = (pc >> 2) & (JIT_NC_SIZE - 1);
+	if (jit_nc_pc[nc] == (pc | 1))
+		return false;
+
+	jit_cache_begin_write();
+	bool ok = jit_compile_block(pc, host_base, guest_base, region_size, out);
+	jit_cache_end_write_only();
+	jit_sync_written();
+	jit_stats.compiles++;
+	if (!ok) jit_stats.failed++;
+	jit_stats_report();
+
+	if (!ok) {
+		jit_nc_pc[nc] = pc | 1;
+		if (pc < jit_nc_min) jit_nc_min = pc;
+		if ((uint64_t)pc + 4 > jit_nc_max) jit_nc_max = (uint64_t)pc + 4;
+	}
+	return ok;
+}
+
+/* Guest code in [start, end) changed: drop the compiled blocks that cover
+ * any of it. Chained blocks branch to each other directly, so this has to
+ * flush everything, but only when something compiled is actually there. */
+void ppc_jit_aarch64_invalidate_range(uint32_t start, uint32_t end)
+{
+	if (end <= start || !jit_cache_base)
+		return;
+	jit_stats.ranges++;
+	jit_stats.range_bytes += end - start;
+	if ((uint64_t)end > jit_nc_min && (uint64_t)start < jit_nc_max)
+		jit_nc_clear();
+	if ((uint64_t)end <= jit_bc_span_min || (uint64_t)start >= jit_bc_span_max)
+		return;
+	for (int i = 0; i < jit_bc_pool_next; i++) {
+		const struct jit_bc_entry *e = &jit_bc_pool[i];
+		if (!e->code) continue;
+		const uint64_t bstart = (uint64_t)e->pc;
+		const uint64_t bend   = bstart + (uint64_t)e->n_insns * 4u;
+		if (bstart < end && bend > start) {
+			ppc_jit_aarch64_flush();
+			jit_stats.flush_range++;
+			jit_stats.flush_other--;
+			jit_stats.last_flush_start = start;
+			jit_stats.last_flush_end = end;
+			return;
+		}
+	}
 }
 
 #endif /* __aarch64__ */
