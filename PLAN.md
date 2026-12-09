@@ -1089,25 +1089,41 @@ scripted input, and their screenshots were compared step by step.
 | Graphing Calculator, 2D | works | same |
 | Graphing Calculator, 3D | draws nothing, Apple's demo included | draws |
 | Stickies, SimpleText (type and save), Apple System Profiler, Calculator, Scrapbook, Key Caps, QuickTime Player | work | same screens, but Key Caps shows another keyboard type |
+| Sherlock 2: search for "kid" | works | same screens |
+| Internet Explorer 5 via "Browse the Internet" | launches; reaches the network (Apple's old start page fails its TLS check) | launches; no network in this setup, so the page fails to load |
 | Finder copy of the Kid Pix folder | works | works, faster |
 | Restart | back at the Finder in 19.5 s | black screen; the guest never comes back |
 | Shut Down | clean power-off | clean power-off |
 | Free space shown for the 4 GB disk | 3.45 GB | 5.71 GB |
 
-Kid Pix plays a sound and queues a callback after it. The callback
-clears a "sound playing" slot, and the main menu waits for that slot,
-with no timeout, before it opens a module. On New Classic the callback
-never runs, with real sound output or silent, so Kid Pix waits forever.
+What is known about each difference:
 
-Every difference found is a service New Classic leaves out or gets
-wrong: sound completion callbacks, restart, the disk's size, the
-keyboard type. None needs the NanoKernel or an MMU. Our 9.0.4 build
-already runs Kid Pix with sound, so the missing sound path already
-exists in this tree.
+- **Kid Pix:** it plays a sound and queues a callback after it. The
+  callback clears a "sound playing" slot, and the main menu waits for
+  that slot, with no timeout, before it opens a module. On New Classic
+  the callback never runs, with real sound output or silent, so Kid Pix
+  waits forever. This was read from the guest side, in a memory dump;
+  why New Classic never delivers the callback was not traced. New
+  Classic's sound goes through a bridge to Apple's own AWACS sound
+  driver, unlike our 9.0.4 build, which runs Kid Pix with sound.
+- **Restart:** the guest's shutdown sequence runs to the end (its MP
+  tasks and processes are ended), then nothing is logged and the guest
+  sits idle. The final reset request is not served. Whether our 9.0.4
+  build handles Restart was not checked.
+- **Free space:** the shown figure is wrong only. Both disks check
+  clean with fsck_hfs afterwards, and the saved SimpleText note and the
+  copied Kid Pix folder (data and resource forks) are identical on both.
+  The full machine's disk holds 270 MB more because of its VM Storage
+  file: virtual memory is on there and off in New Classic.
+- **Key Caps:** the keyboard type differs. Not diagnosed.
+
+Nothing found so far needs the NanoKernel or an MMU. Only the Kid Pix
+hang has been looked into deeply enough to say that with any
+confidence.
 
 Not tested yet:
 
-- Sherlock, Internet Explorer and networking.
+- Networking in New Classic; these runs gave it none.
 - An idle soak.
 - An interpreter-only run.
 - The limits SheepStation lists for New Classic: no USB, CD or virtual
