@@ -840,6 +840,32 @@ the right edge, 647 again when dragged back.
 A guest window larger than the new screen keeps its size and runs off the
 bottom or the right, as on a real Mac.
 
+### Known guest fault on wide screens: the drag highlight stays (2026-12-08)
+
+Owner's report: in the Finder, the highlight a window gets while something
+is dragged over it stays when the drag leaves or ends, until the window is
+redrawn (collapsing it and back clears it).
+
+It is in the guest's own frame buffer, so the display path shows what the
+guest has. Reproduced in the background VM on a copy of the owner's disk,
+with test input, and narrowed down:
+
+- It needs a guest screen wider than 2048 pixels (row bytes above 0x2000
+  at millions of colours): fine at 2040 by 1100, stuck at 2060 by 1100,
+  2600 by 1100, 3200 by 1000 and 3440 by 1430.
+- It does not need seamless mode (plain window mode shows it), the guest
+  hooks, the accelerated drawing (`gfxaccel false` shows it), or any of
+  this branch's changes (the build from before 2026-12-08 shows it).
+  Twice the guest memory makes no difference.
+- It does need something on the owner's disk: the test disk, with the
+  default highlight colour and no desktop picture, clears the highlight at
+  3440 by 1430. The owner's disk has an orange highlight colour and a
+  desktop picture; which of these (or what else) matters was not found.
+
+So: something in the guest's drawing of that highlight does not work with
+row bytes above 0x2000, in a case the test disk does not reach. Not
+looked into further.
+
 ### M3: real backing store
 
 Research, time-boxed. M4 does not depend on it and can run ahead of it or
