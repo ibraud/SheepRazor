@@ -161,7 +161,9 @@ static bool extra_set_size(ExtraDisplay *x, int w, int h)
 	}
 	const uint32 new_id = old_id == APPLE_CUSTOM ? APPLE_CUSTOM2 : APPLE_CUSTOM;
 	memcpy(x->modes, keep, n * sizeof(VideoInfo));
-	for (int d = APPLE_1_BIT; d <= APPLE_32_BIT; d++, n++) {
+	// Millions of colours only: these displays have no colour table on the
+	// host, so nothing less could be shown
+	for (int d = APPLE_32_BIT; d <= APPLE_32_BIT; d++, n++) {
 		x->modes[n].viType = DIS_WINDOW;
 		x->modes[n].viRowBytes = TrivialBytesPerRow(w, d);
 		x->modes[n].viXsize = w;

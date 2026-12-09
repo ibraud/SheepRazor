@@ -907,6 +907,31 @@ several displays; depth changes on the others; Mac OS 8.6.
 
 1. Done, see above. Left of it: switching displays without a host display
    off as soon as the hooks are in (belongs with step 4).
+Settled before steps 2 to 4 (2026-12-08), from what was seen so far:
+
+- **A host window per guest window and display.** macOS, with a Space per
+  display, gives a window that straddles two displays to one of them
+  (that is why host windows are clipped to the guest screen). A guest
+  window across two guest displays therefore gets one host window for
+  each, cut to that display's rectangle; the pieces of one window are
+  stacked together.
+- **Guest to host per display, not from one origin.** The Display Manager
+  does not put displays just where it is told: moving display 3 shifted
+  display 4 as well, and disabling display 2 slid display 3 over. The
+  rows above the guest menu bar and the scale differ per host display
+  too. So each display's rectangle is read back from the guest after
+  every Display Manager call, and a table holds guest rectangle and host
+  origin per display.
+- **Millions of colours only on the displays after the first** (built):
+  they have no colour table on the host. The guest starts and resizes
+  with the one depth.
+- With one display nothing may change: the main device is at 0,0. First
+  thing to check after each step, since the everyday VM runs this code.
+- Known gap to come: menus and drag outlines on a display other than the
+  main one need an overlay there as well.
+- The frame comparison for a 4K display every tick has a cost: compare
+  enabled displays only, and measure.
+
 2. Host video: what is now one of everything becomes one per display: the
    frame buffer copy and comparison, the texture, the redraw. Colour
    tables and the cursor stay with the main display.
