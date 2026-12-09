@@ -84,6 +84,11 @@ void set_mouse_ignore(SDL_Window *window, int flag);
 #include "seamless_host.h"
 void seamless_setup_overlay(SDL_Window *window);
 int seamless_host_menubar_height(void);
+#ifdef SDL_PLATFORM_MACOS
+bool seamless_window_on_active_space(SDL_Window *window);
+#else
+static bool seamless_window_on_active_space(SDL_Window *) { return false; }
+#endif
 bool seamless_app_active(void);
 static int seamless_top = 0;					// Rows of the overlay above the guest screen's first row
 
@@ -3063,7 +3068,11 @@ static void handle_events(void)
 					// whole guest screen is away in its Space: the user is
 					// back on the ordinary desktop, where the overlay (drag
 					// outlines, menus) is needed. End desktop mode.
-					if (seamless::space_mode && event.button.windowID != SDL_GetWindowID(sdl_window)) {
+					// (A window the guest opens or resizes meanwhile comes
+					// up on the Space the user is on, over the guest screen:
+					// a press in it there is an ordinary one.)
+					if (seamless::space_mode && event.button.windowID != SDL_GetWindowID(sdl_window)
+					 && !seamless_window_on_active_space(sdl_window)) {
 						seamless::DebugLog("desktop mode: press in a guest window on another Space, leaving");
 						seamless::SetShowDesktop(false);
 					}

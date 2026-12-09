@@ -137,6 +137,13 @@ int seamless_window_state(SDL_Window *window)
 		| ((w.styleMask & NSWindowStyleMaskFullScreen) ? 8 : 0);
 }
 
+// Is the window on the Space the user is looking at?
+bool seamless_window_on_active_space(SDL_Window *window)
+{
+	NSWindow *w = get_nswindow(window);
+	return w && w.isOnActiveSpace;
+}
+
 // Is the emulator the active host application?
 bool seamless_app_active(void)
 {
