@@ -57,8 +57,13 @@ struct HostWin {
 	int x, y, w, h;				// Guest bounds
 	std::vector<uint32> pix;	// Retained pixels, ARGB, alpha 0 outside the window's shape
 	int pix_w;					// Row length of pix
-	std::vector<uint32> wait;	// Per pixel: what the frame held when the window came to own the pixel, 0 = not waiting
-	int wait_ticks;				// Frames left to wait for the guest to draw there
+	// The guest draws a window it raises before we learn that the window
+	// list changed, and until then what it draws over a window behind is
+	// taken for that window's: raised again later, the window behind showed
+	// the other's content for a moment. So what the frame comparison writes
+	// can be taken back: per pixel, what was there before the first write
+	// of the last UNDO_TICKS frames, and when that write was (0 = none).
+	std::vector<uint32> undo, undo_tick;
 	std::vector<uint8> region;
 	std::string title;
 	uint16 id;					// Index + 1 in the current window list
@@ -68,22 +73,13 @@ struct HostWin {
 };
 
 static std::vector<HostWin *> hosts;
-
-// Who owned each pixel at the last change of the window list. A window that
-// is raised owns the part another window covered before the guest has drawn
-// it: the frame still shows the other window there. Taken as the window's
-// content, the other window showed through for a moment. Such a pixel keeps
-// what the window last showed there until the frame changes at that place,
-// or for WAIT_TICKS frames (the guest may draw what was there already).
-static std::vector<uint16> prev_owner;
-static std::vector<uint32> prev_addr;		// Guest window by owner id - 1, as it was then
-static int prev_w = 0, prev_h = 0;
-const int WAIT_TICKS = 15;
 static std::vector<uint32> host_order;	// Guest windows front to back, as stacked on the host (our belief)
 static uint32 last_generation = 0;
 static SDL_AtomicInt focus_id;			// SDL window ID that gained focus, 0 = none
+static int click_hold = 0;				// Ticks to leave a window the host raised on a click in front, for the guest to follow
 static int restack_hold = 0;			// Ticks to wait before correcting the stacking
 static int tick_count = 0;
+const uint32 UNDO_TICKS = 30;
 static int order_settle = 0;			// Ticks to wait after restacking before reading the host order
 static int origin_x = 0, origin_y = 0;	// Host position of the guest screen
 static bool replace_all = false;		// Place every host window again at the next frame
@@ -129,8 +125,8 @@ static bool make_texture(HostWin *h)
 			memcpy(&h->pix[(size_t)y * h->w], &old[(size_t)y * h->pix_w], (size_t)cw * 4);
 	}
 	h->pix_w = h->w;
-	h->wait.assign((size_t)h->w * h->h, 0);
-	h->wait_ticks = 0;
+	h->undo.assign((size_t)h->w * h->h, 0);
+	h->undo_tick.assign((size_t)h->w * h->h, 0);
 	h->fresh = true;
 	return true;
 }
@@ -154,7 +150,7 @@ static HostWin *create(const Window &gw, int x, int y, int w, int hgt)
 	h->addr = gw.addr;
 	h->x = x; h->y = y;
 	h->w = w; h->h = hgt;
-	h->tex = NULL; h->ren = NULL; h->pix_w = 0; h->wait_ticks = 0;
+	h->tex = NULL; h->ren = NULL; h->pix_w = 0;
 	h->id = 0; h->ignore = -1; h->fresh = true; h->seen = true;
 	h->title = gw.title;
 
@@ -212,54 +208,38 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 	int x1 = std::min(std::min(rx + rw, h->x + h->w), width), y1 = std::min(std::min(ry + rh, h->y + h->h), height);
 
 	if (full) {
+		int restored = 0;
 		std::vector<uint8> in((size_t)h->w * h->h, 0);
 		ShapeCtx ctx = { h, &in };
 		RasteriseRegion(&h->region[0], h->region.size(), width, height, shape_span, &ctx);
-		int held = 0;
-		const bool have_prev = prev_w == width && prev_h == height && prev_owner.size() == (size_t)width * height;
 		for (int y = 0; y < h->h; y++) {
 			const int sy = h->y + y;
 			uint32 *d = &h->pix[(size_t)y * h->w];
-			uint32 *wt = &h->wait[(size_t)y * h->w];
 			const uint8 *m = &in[(size_t)y * h->w];
 			for (int x = 0; x < h->w; x++) {
 				const int sx = h->x + x;
 				if (!m[x]) {
 					d[x] = 0;						// Outside the window's shape
-					wt[x] = 0;
 					continue;
 				}
 				const bool on_screen = sx >= 0 && sy >= 0 && sx < width && sy < height;
 				const bool owned = on_screen && owner[(size_t)sy * width + sx] == h->id;
 				// Covered parts keep what was last seen; with nothing seen
 				// yet, what is in the frame is the best guess.
-				if (owned && (d[x] >> 24) != 0) {
-					const uint32 f = frame_pixel(pixels + (size_t)sy * pitch + (size_t)sx * 4, swap);
-					bool newly = false;
-					if (have_prev) {
-						const uint16 po = prev_owner[(size_t)sy * width + sx];
-						newly = (po && po <= prev_addr.size() ? prev_addr[po - 1] : 0) != h->addr;
-					}
-					if (newly) {					// Not drawn by the guest yet: keep what was there
-						held++;
-						wt[x] = f;
-						h->wait_ticks = WAIT_TICKS;
-					} else if (!wt[x] || wt[x] != f) {
-						d[x] = f;
-						wt[x] = 0;
-					}
-				} else if (owned || (on_screen && (d[x] >> 24) == 0)) {
+				uint32 &ut = h->undo_tick[(size_t)y * h->w + x];
+				if (owned || (on_screen && (d[x] >> 24) == 0))
 					d[x] = frame_pixel(pixels + (size_t)sy * pitch + (size_t)sx * 4, swap);
-					wt[x] = 0;
-				} else {
-					wt[x] = 0;
-					if ((d[x] >> 24) == 0)
-						d[x] = 0xffffffff;
+				else if ((d[x] >> 24) == 0)
+					d[x] = 0xffffffff;
+				else if (ut && (uint32)tick_count - ut <= UNDO_TICKS) {
+					d[x] = h->undo[(size_t)y * h->w + x];	// Covered now: what was drawn here of late was the other window
+					restored++;
 				}
+				ut = 0;
 			}
 		}
-		if (held)
-			DebugLog("'%s': %d pixels newly its own keep what it showed until the guest draws them", h->title.c_str(), held);
+		if (restored)
+			DebugLog("'%s': %d pixels now covered put back to what they were before the window in front was drawn", h->title.c_str(), restored);
 		h->fresh = false;
 		// The window takes clicks, and shows, where it has pixels
 		const int gen = HostShapeGeneration(h->win);
@@ -294,16 +274,14 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 			const uint16 *o = owner + (size_t)sy * width;
 			const uint8 *s = pixels + (size_t)sy * pitch;
 			uint32 *d = &h->pix[(size_t)(sy - h->y) * h->w];
-			uint32 *wt = &h->wait[(size_t)(sy - h->y) * h->w];
 			for (int sx = x0; sx < x1; sx++)
 				if (o[sx] == h->id) {
-					const uint32 f = frame_pixel(s + (size_t)sx * 4, swap);
-					if (wt[sx - h->x]) {
-						if (wt[sx - h->x] == f)
-							continue;				// Still what the window that was here showed
-						wt[sx - h->x] = 0;
+					const size_t k = (size_t)(sy - h->y) * h->w + (sx - h->x);
+					if (!h->undo_tick[k] || (uint32)tick_count - h->undo_tick[k] > UNDO_TICKS) {
+						h->undo[k] = d[sx - h->x];
+						h->undo_tick[k] = tick_count ? tick_count : 1;
 					}
-					d[sx - h->x] = f;
+					d[sx - h->x] = frame_pixel(s + (size_t)sx * 4, swap);
 					any = true;
 				}
 		}
@@ -590,32 +568,9 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 
 	// Pixels. A change in the window list can move pixels around without
 	// the frame comparison noticing, so it refreshes every window in full.
-	if (pixels) {
-		for (size_t i = 0; i < hosts.size(); i++) {
-			HostWin *h = hosts[i];
-			bool waited = false;
-			if (h->wait_ticks > 0 && --h->wait_ticks == 0) {
-				// Waited long enough: what the frame shows is the window's
-				size_t left = 0;
-				for (size_t k = 0; k < h->wait.size(); k++)
-					left += h->wait[k] != 0;
-				DebugLog("'%s': %d pixels were not drawn anew by the guest", h->title.c_str(), (int)left);
-				std::fill(h->wait.begin(), h->wait.end(), 0);
-				waited = true;
-			}
-			refresh(h, pixels, pitch, width, height, swap, dx, dy, dw, dh, changed || waited);
-		}
-		if (changed) {
-			const uint16 *owner = OwnerMap();
-			if (owner) {
-				prev_owner.assign(owner, owner + (size_t)width * height);
-				prev_addr.resize(ws.size());
-				for (size_t i = 0; i < ws.size(); i++)
-					prev_addr[i] = ws[i].addr;
-				prev_w = width; prev_h = height;
-			}
-		}
-	}
+	if (pixels)
+		for (size_t i = 0; i < hosts.size(); i++)
+			refresh(hosts[i], pixels, pitch, width, height, swap, dx, dy, dw, dh, changed);
 
 	for (size_t i = 0; i < shown.size(); i++)		// Shown only once they have content
 		SDL_ShowWindow(shown[i]->win);
@@ -677,7 +632,14 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 			if (space_mode)
 				;
 			else if (host_front_normal && host_front_normal != guest_front && since_activation > 60)
+			{
 				DebugLog("host order changed: host front %08x, guest front %08x; not forwarded, we were already active", host_front_normal, guest_front);
+				// A click the guest has been sent as well, as a rule, and it
+				// will raise the window itself, the Finder only when the
+				// button is let go: wait for that before putting the host
+				// window back behind (seen as up, down and up again)
+				click_hold = 60;
+			}
 			else if (host_front_normal && host_front_normal != guest_front && host_front_normal != pending_raise && !debug_no_raise) {
 				DebugLog("host order changed: host front %08x, guest front %08x -> pending raise", host_front_normal, guest_front);
 				pending_raise = host_front_normal;
@@ -736,7 +698,14 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 			restack(want);
 		}
 	} else if (want != host_order) {
-		restack(want);
+		if (changed)
+			click_hold = 0;							// The guest has done something: follow it
+		if (click_hold > 0 && !GuestButtonDown())
+			click_hold--;
+		if (click_hold == 0)
+			restack(want);
+	} else {
+		click_hold = 0;
 	}
 
 	// Clicks go to a window only where the guest shows that window
