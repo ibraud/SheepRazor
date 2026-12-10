@@ -16,7 +16,10 @@
  *  had since left it, and not built at all on the not-taken exit of
  *  bdnz and bdz; a full block table was flushed in the middle of a
  *  compile, leaving the new block pointing at code that later compiles
- *  overwrote.
+ *  overwrote. Also changed here: when guest code changes, only the
+ *  blocks over it are dropped, where any change over compiled code
+ *  used to drop them all; every chainable exit is recorded so that it
+ *  can be unlinked (see the block address cache).
  */
 
 #ifdef __aarch64__
@@ -74,10 +77,14 @@ static uint8_t  *jit_cache_base = NULL;
 static size_t    jit_cache_size = 0;
 static uint32_t *jit_cache_wp   = NULL;
 static uint32_t *jit_cache_end  = NULL;
+static uint32_t *jit_cache_high = NULL;   /* the most of the cache ever written */
+
+static int jit_bc_live = 0;  /* blocks in the block address cache */
 
 /* Counts printed every few seconds when SS_JIT_STATS is set */
 static struct {
 	uint64_t compiles, failed, flush_full, flush_range, flush_other, ranges, range_bytes;
+	uint64_t range_hits, dropped, links, unlinks, sites_full, checks;
 	uint32_t last_flush_start, last_flush_end;
 } jit_stats;
 static int jit_stats_on = -1;
@@ -97,6 +104,11 @@ static void jit_stats_report(void) {
 	        (unsigned long long)jit_stats.flush_full, (unsigned long long)jit_stats.flush_range,
 	        (unsigned long long)jit_stats.flush_other, (unsigned long long)jit_stats.ranges,
 	        (unsigned long long)jit_stats.range_bytes, jit_stats.last_flush_start, jit_stats.last_flush_end);
+	fprintf(stderr, "PPC-JIT-A64-STATS: live blocks %d, code cache used %zu KB; ranges over code %llu, blocks dropped %llu, links %llu unlinks %llu, exits left unchained (site pool full) %llu, checks %llu\n",
+	        jit_bc_live, (size_t)((uint8_t *)jit_cache_wp - jit_cache_base) / 1024,
+	        (unsigned long long)jit_stats.range_hits, (unsigned long long)jit_stats.dropped,
+	        (unsigned long long)jit_stats.links, (unsigned long long)jit_stats.unlinks,
+	        (unsigned long long)jit_stats.sites_full, (unsigned long long)jit_stats.checks);
 }
 
 /* SS_JIT_DENY: instructions left to the interpreter, for finding a
@@ -143,7 +155,7 @@ static bool jit_denied(uint32_t op) {
 /* Code written during one compile, made visible to instruction fetch once the
  * write window is closed (macOS wants the region executable again before
  * sys_icache_invalidate). */
-#define JIT_WRITTEN_MAX 64
+#define JIT_WRITTEN_MAX 256
 static void   *jit_written_at[JIT_WRITTEN_MAX];
 static size_t  jit_written_len[JIT_WRITTEN_MAX];
 static int     jit_written_count = 0;
@@ -160,7 +172,7 @@ static void jit_note_written(void *p, size_t n) {
 
 static void jit_sync_written(void) {
 	if (jit_written_overflow)
-		jit_cache_icache_invalidate(jit_cache_base, jit_cache_size);
+		jit_cache_icache_invalidate(jit_cache_base, (uint8_t *)jit_cache_high - jit_cache_base);
 	else
 		for (int i = 0; i < jit_written_count; i++)
 			jit_cache_icache_invalidate(jit_written_at[i], jit_written_len[i]);
@@ -174,61 +186,121 @@ static ppc_jit_bench_stats jit_bench_stats = {};
 
 /* ---- Block address cache (PC → compiled code) ----
  *
- * CONTRACT (see SheepShaver/docs/AARCH64_JIT_RUNTIME_CONTRACT.md):
- *   Compiled blocks are stored here by PPC entry PC so they are not
- *   recompiled on every execution.  Hash table with chaining:
- *   bucket = (pc >> 2) & JIT_BC_MASK.  Entries within a bucket are
- *   linked via .next.  An entry is valid when .code != NULL.
+ * Compiled blocks are found by the guest PC they start at: a hash table
+ * (bucket = (pc >> 2) & JIT_BC_MASK, entries chained through .next) over a
+ * pool of entries with a free list. An entry is live when .code != NULL.
  *
- *   Flush discipline: the entire cache must be invalidated whenever
- *   Mac OS invalidates any region of PPC code (icbi/isync) or when
- *   the JIT code-cache write-pointer is reset (ppc_jit_aarch64_flush).
- */
-#define JIT_BC_BUCKETS  8192                /* must be power of 2 */
+ * Blocks branch straight into one another. Every exit that may chain is a
+ * chain site: the first word of its standard epilogue, which is replaced by
+ * B <chain_code of the target> once the target is compiled. Sites are kept,
+ * linked or not, for as long as the block holding them, so that one block
+ * can be dropped on its own when the guest code under it changes:
+ *   - every site linked to it gets its epilogue word back, and stays to be
+ *     linked again when that PC is compiled anew;
+ *   - the sites it holds are unlinked too (it may be suspended in a helper
+ *     and resume into one of them) and freed;
+ *   - it leaves the hash table and the page index, and its entry is reused.
+ * Its code stays where it is, as it may be running. The code cache is only
+ * reset, and everything with it, when it or one of the pools fills up.
+ *
+ * Guest code changes arrive as address ranges (icbi lines, MakeExecutable,
+ * the emulator's own patches). The page index lists the blocks on each 4 KB
+ * guest page (a block of at most 512 instructions is on one or two), so a
+ * range finds its blocks without walking the pool. */
+#define JIT_BC_BUCKETS  32768               /* must be power of 2 */
 #define JIT_BC_MASK     (JIT_BC_BUCKETS - 1)
-#define JIT_BC_POOL     16384               /* max total entries across all chains */
+#define JIT_BC_POOL     65536               /* most blocks alive at once */
+#define JIT_SITE_POOL   (2 * JIT_BC_POOL)   /* most chain sites alive at once */
+#define JIT_PAGES       (1u << 20)          /* 4 KB pages of the guest's 32-bit space */
+static_assert(512 * 4 <= 4096, "a block is on at most two pages");
 
-/* ---- Chain patch-site pool -----------------------------------------------
- * When emit_epilogue_with_pc() cannot chain at compile time (target not yet
- * in JIT cache), it records the location of the first LDP instruction in the
- * standard epilogue.  When the target block is later inserted, all matching
- * sites are back-patched: the LDP is overwritten with a direct B <chain_code>.
- * The remaining LDP+RET instructions become unreachable dead code.
- * On full cache flush, all sites are discarded (blocks are recompiled). */
-#define JIT_CHAIN_SITE_POOL 4096
 struct jit_chain_site {
-	uint32_t  target_pc; /* PPC PC this site wants to chain to */
-	uint32_t *patch_loc; /* ARM64 addr of first LDP in std epilogue; NULL=consumed */
-	int       next;      /* next site in same bucket, -1=end */
+	uint32_t  target_pc;  /* guest PC this exit goes to */
+	uint32_t *patch_loc;  /* first word of its standard epilogue; NULL = free */
+	uint32_t  orig;       /* that word as emitted */
+	int       owner;      /* entry of the block holding it; -1 while that compiles */
+	int       next;       /* next site whose target is in the same bucket; free list */
+	int       owner_next; /* next site of the same block */
+	bool      linked;     /* patch_loc holds B <chain_code of target_pc> */
 };
-static struct jit_chain_site chain_site_pool[JIT_CHAIN_SITE_POOL];
+static struct jit_chain_site chain_site_pool[JIT_SITE_POOL];
 static int chain_site_heads[JIT_BC_BUCKETS]; /* -1=empty; initialised by jit_bc_flush() before first use */
 static int chain_site_pool_next = 0;
+static int chain_site_free = -1;
+static int jit_compile_sites = -1;           /* sites of the block being compiled */
 
 struct jit_bc_entry {
-	uint32_t  pc;         /* PPC address this block was compiled from */
-	uint32_t *code;       /* normal ABI entry point (with prologue) */
-	uint32_t *chain_code; /* chain entry point (after prologue, for direct chaining) */
-	int       n_insns;    /* number of compiled PPC instructions */
-	bool      complete;   /* true iff every instruction in block is native */
-	int       next;       /* index of next entry in chain, -1 = end */
+	uint32_t  pc;           /* PPC address this block was compiled from */
+	uint32_t *code;         /* normal ABI entry point (with prologue); NULL = free */
+	uint32_t *chain_code;   /* chain entry point (after prologue, for direct chaining) */
+	int       n_insns;      /* number of compiled PPC instructions */
+	bool      complete;     /* true iff every instruction in block is native */
+	bool      dying;        /* picked by the range being invalidated */
+	int       next;         /* next entry in the bucket, -1 = end; free list when free */
+	int       sites;        /* first chain site this block holds, -1 = none */
+	int       page_next[2]; /* next entry + 1 on this block's first / second page, 0 = end */
 };
 
 static struct jit_bc_entry jit_bc_pool[JIT_BC_POOL];
 static int jit_bc_heads[JIT_BC_BUCKETS];  /* -1=empty; initialised by jit_bc_flush() before first use */
-static int jit_bc_pool_next = 0;          /* next free pool entry */
-/* Conservative [min,max) span of all compiled-block guest PCs. Used by the icbi
- * handler to skip the full pool scan when the icbi'd line lies outside any
- * compiled code. Only ever widened (invalidated slots are not subtracted), so it
- * is always a superset of live block ranges -> never skips a real overlap. */
-static uint64_t jit_bc_span_min = UINT64_MAX;
-static uint64_t jit_bc_span_max = 0;
+static int jit_bc_pool_next = 0;          /* entries ever used since the last flush */
+static int jit_bc_free = -1;              /* dropped entries, for reuse */
+static int jit_page_head[JIT_PAGES];      /* entry + 1 of the first block on the page, 0 = none */
 
-static inline void jit_bc_span_add(uint32_t pc, int n_insns) {
-	uint64_t start = (uint64_t)pc;
-	uint64_t end = start + (uint64_t)(n_insns > 0 ? n_insns : 1) * 4u;
-	if (start < jit_bc_span_min) jit_bc_span_min = start;
-	if (end > jit_bc_span_max) jit_bc_span_max = end;
+/* SS_JIT_FULL_FLUSH=1: drop everything when a range touches any block, as
+ * before blocks could be dropped one by one. For bisecting. */
+static bool jit_full_flush_mode(void) {
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_JIT_FULL_FLUSH");
+		on = e && e[0] && e[0] != '0';
+	}
+	return on != 0;
+}
+
+static inline uint32_t jit_bc_first_page(const struct jit_bc_entry *e) {
+	return e->pc >> 12;
+}
+
+static inline uint32_t jit_bc_last_page(const struct jit_bc_entry *e) {
+	const uint64_t last = (uint64_t)e->pc + (uint64_t)(e->n_insns > 0 ? e->n_insns : 1) * 4u - 1;
+	return last > 0xffffffffu ? JIT_PAGES - 1 : (uint32_t)(last >> 12);
+}
+
+/* The link that follows entry idx in the list of the given page */
+static inline int *jit_page_link(int idx, uint32_t page) {
+	struct jit_bc_entry *e = &jit_bc_pool[idx];
+	return &e->page_next[page == jit_bc_first_page(e) ? 0 : 1];
+}
+
+static void jit_page_add(int idx) {
+	struct jit_bc_entry *e = &jit_bc_pool[idx];
+	const uint32_t p0 = jit_bc_first_page(e), p1 = jit_bc_last_page(e);
+	e->page_next[0] = jit_page_head[p0];
+	jit_page_head[p0] = idx + 1;
+	e->page_next[1] = 0;
+	if (p1 != p0) {
+		e->page_next[1] = jit_page_head[p1];
+		jit_page_head[p1] = idx + 1;
+	}
+}
+
+static void jit_page_unlink(int idx, uint32_t page) {
+	int *link = &jit_page_head[page];
+	while (*link) {
+		if (*link - 1 == idx) {
+			*link = *jit_page_link(idx, page);
+			return;
+		}
+		link = jit_page_link(*link - 1, page);
+	}
+}
+
+static void jit_page_remove(int idx) {
+	const uint32_t p0 = jit_bc_first_page(&jit_bc_pool[idx]), p1 = jit_bc_last_page(&jit_bc_pool[idx]);
+	jit_page_unlink(idx, p0);
+	if (p1 != p0)
+		jit_page_unlink(idx, p1);
 }
 
 /* PCs where not even the first instruction compiles, so that the
@@ -247,20 +319,40 @@ static void jit_nc_clear(void) {
 	jit_nc_max = 0;
 }
 
+/* Code in [start, end) changed: forget the failures there. A compile fails
+ * on its first instruction alone, so only entries at those words matter. */
+static void jit_nc_clear_range(uint32_t start, uint32_t end) {
+	if ((uint64_t)end <= jit_nc_min || (uint64_t)start >= jit_nc_max)
+		return;
+	if (end - start >= JIT_NC_SIZE * 4u) {
+		jit_nc_clear();
+		return;
+	}
+	for (uint32_t pc = start & ~3u; pc < end && pc >= (start & ~3u); pc += 4) {
+		uint32_t *slot = &jit_nc_pc[(pc >> 2) & (JIT_NC_SIZE - 1)];
+		if (*slot == (pc | 1))
+			*slot = 0;
+	}
+}
+
 static void jit_bc_flush(void) {
 	jit_nc_clear();
+	for (int i = 0; i < jit_bc_pool_next; i++)
+		if (jit_bc_pool[i].code) {
+			jit_page_head[jit_bc_first_page(&jit_bc_pool[i])] = 0;
+			jit_page_head[jit_bc_last_page(&jit_bc_pool[i])] = 0;
+		}
 	for (int i = 0; i < JIT_BC_BUCKETS; i++) jit_bc_heads[i] = -1;
 	jit_bc_pool_next = 0;
-	jit_bc_span_min = UINT64_MAX;
-	jit_bc_span_max = 0;
+	jit_bc_free = -1;
+	jit_bc_live = 0;
 	/* Also clear chain patch sites — all recorded epilogues are now invalid */
 	for (int i = 0; i < JIT_BC_BUCKETS; i++) chain_site_heads[i] = -1;
 	chain_site_pool_next = 0;
+	chain_site_free = -1;
+	jit_compile_sites = -1;
 }
 
-/* Record a chain patch site: when the target block at next_pc is compiled,
- * patch_loc (pointing to the first LDP of the standard epilogue) will be
- * overwritten with B <chain_code_of_next_pc>. */
 static bool jit_chain_enabled(void) {
 #if PPC_A64_JIT_VERIFY
 	return false;	/* the checker runs one block at a time */
@@ -273,62 +365,123 @@ static bool jit_chain_enabled(void) {
 	return enabled != 0;
 }
 
-static void record_chain_site(uint32_t next_pc, uint32_t *patch_loc) {
-	if (!jit_chain_enabled()) return;
-	if (chain_site_pool_next >= JIT_CHAIN_SITE_POOL) return; /* pool full, skip */
-	int bucket = (next_pc >> 2) & JIT_BC_MASK;
-	int idx = chain_site_pool_next++;
-	chain_site_pool[idx].target_pc = next_pc;
-	chain_site_pool[idx].patch_loc = patch_loc;
-	chain_site_pool[idx].next      = chain_site_heads[bucket];
-	chain_site_heads[bucket]       = idx;
+/* Point a site at chain_code. Writes inside the block being compiled are
+ * made visible with the rest of it; other writes are noted. */
+static bool jit_site_link(struct jit_chain_site *site, uint32_t *chain_code, bool note) {
+	uint8_t *cc = (uint8_t *)chain_code;
+	uint8_t *pl = (uint8_t *)site->patch_loc;
+	const int64_t off = (int64_t)(cc - pl);
+	/* Both ends in the cache, and within the reach of B (128 MB) */
+	if (!cc || cc < jit_cache_base || cc >= jit_cache_base + jit_cache_size ||
+	    pl < jit_cache_base || pl >= jit_cache_base + jit_cache_size ||
+	    off < -(1 << 27) || off >= (1 << 27))
+		return false;
+	*site->patch_loc = 0x14000000 | ((uint32_t)(off >> 2) & 0x3FFFFFF); /* B offset */
+	if (note)
+		jit_note_written(site->patch_loc, sizeof(uint32_t));
+	site->linked = true;
+	jit_stats.links++;
+	return true;
 }
 
-/* When a new block is inserted at pc with chain_code, back-patch all
- * standard epilogues that were waiting to chain to this PC. */
+/* Give a linked site its epilogue word back: it returns to the dispatcher */
+static void jit_site_unlink(struct jit_chain_site *site) {
+	if (!site->linked) return;
+	*site->patch_loc = site->orig;
+	jit_note_written(site->patch_loc, sizeof(uint32_t));
+	site->linked = false;
+	jit_stats.unlinks++;
+}
+
+/* Record the epilogue just emitted at patch_loc as an exit to target_pc of
+ * the block being compiled. -1 when the pool is full: the exit then never
+ * chains, which is slower but correct. */
+static int jit_site_new(uint32_t target_pc, uint32_t *patch_loc) {
+	int s;
+	if (chain_site_free >= 0) {
+		s = chain_site_free;
+		chain_site_free = chain_site_pool[s].next;
+	} else if (chain_site_pool_next < JIT_SITE_POOL)
+		s = chain_site_pool_next++;
+	else {
+		jit_stats.sites_full++;
+		return -1;
+	}
+	struct jit_chain_site *site = &chain_site_pool[s];
+	const int bucket = (target_pc >> 2) & JIT_BC_MASK;
+	site->target_pc  = target_pc;
+	site->patch_loc  = patch_loc;
+	site->orig       = *patch_loc;
+	site->owner      = -1;
+	site->linked     = false;
+	site->owner_next = jit_compile_sites;
+	jit_compile_sites = s;
+	site->next = chain_site_heads[bucket];
+	chain_site_heads[bucket] = s;
+	return s;
+}
+
+/* Take site s out of its target's bucket and put it on the free list */
+static void jit_site_free(int s) {
+	int *link = &chain_site_heads[(chain_site_pool[s].target_pc >> 2) & JIT_BC_MASK];
+	while (*link >= 0) {
+		if (*link == s) {
+			*link = chain_site_pool[s].next;
+			break;
+		}
+		link = &chain_site_pool[*link].next;
+	}
+	chain_site_pool[s].patch_loc = NULL;
+	chain_site_pool[s].linked = false;
+	chain_site_pool[s].next = chain_site_free;
+	chain_site_free = s;
+}
+
+/* Free a list of sites linked through owner_next, unlinking them first */
+static void jit_sites_release(int s) {
+	while (s >= 0) {
+		const int n = chain_site_pool[s].owner_next;
+		jit_site_unlink(&chain_site_pool[s]);
+		jit_site_free(s);
+		s = n;
+	}
+}
+
+/* When a new block is inserted at pc with chain_code, link every exit of
+ * other blocks that goes to pc and is not linked yet. */
 static void patch_chain_sites(uint32_t pc, uint32_t *chain_code) {
-	if (!jit_chain_enabled()) return;
 	if (!chain_code) return;
-	int bucket = (pc >> 2) & JIT_BC_MASK;
-	int idx = chain_site_heads[bucket];
-	while (idx >= 0) {
-		struct jit_chain_site *site = &chain_site_pool[idx];
-		if (site->target_pc == pc && site->patch_loc) {
-			uint8_t *cc = (uint8_t *)chain_code;
-			uint8_t *pl = (uint8_t *)site->patch_loc;
-			int32_t off = (int32_t)(cc - pl);
-			/* Both the patch site and the chain target must be in-cache (see
-			 * emit_epilogue_with_pc): never back-patch a stale/out-of-cache target. */
-			if (cc >= jit_cache_base && cc < jit_cache_base + jit_cache_size &&
-			    pl >= jit_cache_base && pl < jit_cache_base + jit_cache_size &&
-			    off >= -(1 << 25) && off < (1 << 25)) {
-				*site->patch_loc = 0x14000000 | ((off >> 2) & 0x3FFFFFF); /* B offset */
-				/* Flush ARM64 I-cache for the patched word */
-				jit_note_written(site->patch_loc, sizeof(uint32_t));
-			}
-			site->patch_loc = NULL; /* mark consumed */
-		}
-		idx = site->next;
+	for (int s = chain_site_heads[(pc >> 2) & JIT_BC_MASK]; s >= 0; s = chain_site_pool[s].next) {
+		struct jit_chain_site *site = &chain_site_pool[s];
+		if (site->target_pc == pc && !site->linked)
+			jit_site_link(site, chain_code, true);
 	}
 }
 
-static void jit_bc_invalidate_pc(uint32_t pc) {
-	int bucket = (pc >> 2) & JIT_BC_MASK;
-	int prev = -1;
-	int idx = jit_bc_heads[bucket];
-	while (idx >= 0) {
-		if (jit_bc_pool[idx].pc == pc) {
-			/* Unlink from chain */
-			if (prev >= 0)
-				jit_bc_pool[prev].next = jit_bc_pool[idx].next;
-			else
-				jit_bc_heads[bucket] = jit_bc_pool[idx].next;
-			jit_bc_pool[idx].code = NULL;
-			return;
+/* Drop one block: see the top of this section. The caller has the code
+ * cache open for writing and syncs what was written. */
+static void jit_bc_drop(int idx) {
+	struct jit_bc_entry *e = &jit_bc_pool[idx];
+	const uint32_t pc = e->pc;
+	const int bucket = (pc >> 2) & JIT_BC_MASK;
+	for (int s = chain_site_heads[bucket]; s >= 0; s = chain_site_pool[s].next)
+		if (chain_site_pool[s].target_pc == pc)
+			jit_site_unlink(&chain_site_pool[s]);
+	jit_sites_release(e->sites);
+	e->sites = -1;
+	for (int *link = &jit_bc_heads[bucket]; *link >= 0; link = &jit_bc_pool[*link].next)
+		if (*link == idx) {
+			*link = e->next;
+			break;
 		}
-		prev = idx;
-		idx = jit_bc_pool[idx].next;
-	}
+	jit_page_remove(idx);
+	e->code = NULL;
+	e->chain_code = NULL;
+	e->dying = false;
+	e->next = jit_bc_free;
+	jit_bc_free = idx;
+	jit_bc_live--;
+	jit_stats.dropped++;
 }
 
 static const struct jit_bc_entry *jit_bc_lookup(uint32_t pc) {
@@ -341,44 +494,145 @@ static const struct jit_bc_entry *jit_bc_lookup(uint32_t pc) {
 	return NULL;
 }
 
-static void jit_bc_insert(uint32_t pc, uint32_t *code, uint32_t *chain_code, bool complete, int n_insns = 0) {
-	/* Check if already exists */
-	int bucket = (pc >> 2) & JIT_BC_MASK;
-	int idx = jit_bc_heads[bucket];
-	while (idx >= 0) {
+static bool jit_bc_full(void) {
+	return jit_bc_free < 0 && jit_bc_pool_next >= JIT_BC_POOL;
+}
+
+/* Called inside the compile's write window. The sites recorded during the
+ * compile become the block's. */
+static void jit_bc_insert(uint32_t pc, uint32_t *code, uint32_t *chain_code, bool complete, int n_insns) {
+	const int bucket = (pc >> 2) & JIT_BC_MASK;
+	/* A block already compiled at pc would have been returned instead of
+	 * compiling this one; drop it if there is one all the same. */
+	for (int idx = jit_bc_heads[bucket]; idx >= 0; idx = jit_bc_pool[idx].next)
 		if (jit_bc_pool[idx].pc == pc) {
-			jit_bc_pool[idx].code       = code;
-			jit_bc_pool[idx].chain_code = chain_code;
-			jit_bc_pool[idx].complete   = complete;
-			jit_bc_pool[idx].n_insns    = n_insns;
-			jit_bc_span_add(pc, n_insns);
-			/* Existing entries can be refreshed after invalidation/recompile; satisfy
-			 * any epilogues that were recorded while the target was unavailable. */
-			patch_chain_sites(pc, chain_code);
-			return;
+			jit_bc_drop(idx);
+			break;
 		}
-		idx = jit_bc_pool[idx].next;
-	}
-	/* New entry — allocate from pool. jit_compile_block() flushes before it
-	 * compiles when the pool is full, so there is always room here. Flushing
-	 * here instead, as this once did, reset the write pointer while the block
-	 * being inserted still pointed at its code further on (and could branch
-	 * straight into older blocks): later compiles overwrote both, and running
-	 * the block ran whatever was compiled there since. */
-	if (jit_bc_pool_next >= JIT_BC_POOL)
+	/* jit_compile_block() flushes before it compiles when the pool is full,
+	 * so there is always room here. Flushing here instead, as this once did,
+	 * reset the write pointer while the block being inserted still pointed
+	 * at its code further on (and could branch straight into older blocks):
+	 * later compiles overwrote both, and running the block ran whatever was
+	 * compiled there since. */
+	int idx;
+	if (jit_bc_free >= 0) {
+		idx = jit_bc_free;
+		jit_bc_free = jit_bc_pool[idx].next;
+	} else if (jit_bc_pool_next < JIT_BC_POOL)
+		idx = jit_bc_pool_next++;
+	else {
+		jit_sites_release(jit_compile_sites);
+		jit_compile_sites = -1;
 		return;
-	idx = jit_bc_pool_next++;
-	jit_bc_pool[idx].pc         = pc;
-	jit_bc_pool[idx].code       = code;
-	jit_bc_pool[idx].chain_code = chain_code;
-	jit_bc_pool[idx].complete   = complete;
-	jit_bc_pool[idx].n_insns    = n_insns;
-	jit_bc_span_add(pc, n_insns);
-	jit_bc_pool[idx].next       = jit_bc_heads[bucket];
-	jit_bc_heads[bucket]        = idx;
-	/* Back-patch any standard epilogues in older blocks that were waiting
-	 * to chain to this PC but couldn't at their compile time. */
+	}
+	struct jit_bc_entry *e = &jit_bc_pool[idx];
+	e->pc         = pc;
+	e->code       = code;
+	e->chain_code = chain_code;
+	e->complete   = complete;
+	e->n_insns    = n_insns;
+	e->dying      = false;
+	e->sites      = jit_compile_sites;
+	for (int s = jit_compile_sites; s >= 0; s = chain_site_pool[s].owner_next)
+		chain_site_pool[s].owner = idx;
+	jit_compile_sites = -1;
+	e->next = jit_bc_heads[bucket];
+	jit_bc_heads[bucket] = idx;
+	jit_page_add(idx);
+	jit_bc_live++;
+	/* Link the exits of older blocks that were waiting for this PC */
 	patch_chain_sites(pc, chain_code);
+}
+
+/* SS_JIT_CHECK=1: after every range that drops blocks, check that no live
+ * block overlaps it and that no exit is still linked to a dropped PC; every
+ * 128th such range, and every 1024th insert, check all of it: every live
+ * block is in the hash table and on its pages, and every site is held by a
+ * live block and holds what it should, B to its target's chain entry when
+ * linked, its epilogue word when not. Stops the emulator on the first failure. */
+static bool jit_check_enabled(void) {
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_JIT_CHECK");
+		on = e && e[0] && e[0] != '0';
+		if (on) fprintf(stderr, "PPC-JIT-A64: SS_JIT_CHECK on\n");
+	}
+	return on != 0;
+}
+
+static void jit_check_fail(const char *what, uint32_t a, uint32_t b) {
+	fprintf(stderr, "PPC-JIT-A64-CHECK: %s (%08x %08x)\n", what, a, b);
+	abort();
+}
+
+static void jit_check_range(uint32_t start, uint32_t end, const int *dropped, int n) {
+	const uint32_t p0 = start >> 12, p1 = (end - 1) >> 12;
+	if (p1 - p0 < 256)
+		for (uint32_t p = p0; p <= p1; p++)
+			for (int k = jit_page_head[p]; k; k = *jit_page_link(k - 1, p)) {
+				const struct jit_bc_entry *e = &jit_bc_pool[k - 1];
+				if (!e->code)
+					jit_check_fail("dropped block still on a page", e->pc, p << 12);
+				if (e->pc < end && (uint64_t)e->pc + (uint64_t)e->n_insns * 4u > start)
+					jit_check_fail("live block overlaps the invalidated range", e->pc, start);
+			}
+	for (int i = 0; i < n; i++) {
+		const uint32_t pc = jit_bc_pool[dropped[i]].pc;
+		if (jit_bc_lookup(pc))
+			continue;	/* compiled again at once: cannot happen here, but not wrong */
+		for (int s = chain_site_heads[(pc >> 2) & JIT_BC_MASK]; s >= 0; s = chain_site_pool[s].next) {
+			const struct jit_chain_site *site = &chain_site_pool[s];
+			if (site->target_pc == pc && (site->linked || *site->patch_loc != site->orig))
+				jit_check_fail("exit still linked to a dropped pc", pc, *site->patch_loc);
+		}
+	}
+}
+
+static void jit_check_tables(uint32_t start, uint32_t end) {
+	jit_stats.checks++;
+	int live = 0;
+	for (int i = 0; i < jit_bc_pool_next; i++) {
+		const struct jit_bc_entry *e = &jit_bc_pool[i];
+		if (!e->code) continue;
+		live++;
+		if (jit_bc_lookup(e->pc) != e)
+			jit_check_fail("live block not found by its pc", e->pc, i);
+		if (e->dying)
+			jit_check_fail("live block still marked dying", e->pc, i);
+		const uint64_t bend = (uint64_t)e->pc + (uint64_t)e->n_insns * 4u;
+		if (start < end && e->pc < end && bend > start)
+			jit_check_fail("live block overlaps the invalidated range", e->pc, start);
+		for (uint32_t p = jit_bc_first_page(e); p <= jit_bc_last_page(e); p++) {
+			int k = jit_page_head[p];
+			while (k && k - 1 != i) k = *jit_page_link(k - 1, p);
+			if (!k) jit_check_fail("live block missing from its page", e->pc, p << 12);
+		}
+		for (int s = e->sites; s >= 0; s = chain_site_pool[s].owner_next)
+			if (chain_site_pool[s].owner != i || !chain_site_pool[s].patch_loc)
+				jit_check_fail("site in a block's list not held by it", e->pc, s);
+	}
+	if (live != jit_bc_live)
+		jit_check_fail("live block count", live, jit_bc_live);
+	for (int s = 0; s < chain_site_pool_next; s++) {
+		const struct jit_chain_site *site = &chain_site_pool[s];
+		if (!site->patch_loc) continue;
+		if (site->owner < 0 || !jit_bc_pool[site->owner].code)
+			jit_check_fail("site held by no live block", site->target_pc, s);
+		int k = chain_site_heads[(site->target_pc >> 2) & JIT_BC_MASK];
+		while (k >= 0 && k != s) k = chain_site_pool[k].next;
+		if (k < 0)
+			jit_check_fail("site missing from its target's bucket", site->target_pc, s);
+		if (site->linked) {
+			const struct jit_bc_entry *t = jit_bc_lookup(site->target_pc);
+			if (!t)
+				jit_check_fail("linked site to a pc with no block", site->target_pc, s);
+			const int64_t off = (int64_t)((uint8_t *)t->chain_code - (uint8_t *)site->patch_loc);
+			if (*site->patch_loc != (0x14000000 | ((uint32_t)(off >> 2) & 0x3FFFFFF)))
+				jit_check_fail("linked site does not branch to its target", site->target_pc, *site->patch_loc);
+		} else if (*site->patch_loc != site->orig)
+			jit_check_fail("unlinked site lost its epilogue word", site->target_pc, *site->patch_loc);
+	}
 }
 
 /* ---- Register offsets in powerpc_registers ----
@@ -1096,43 +1350,20 @@ static void emit_epilogue_with_pc(uint32_t next_pc) {
 	 * loops like the nanokernel idle loop (lwz/addi/stw/b .-) must return
 	 * to the dispatch loop so check_spcflags() can observe timer interrupts.
 	 * Without this, chained backward branches spin in native code forever. */
-	bool allow_chain = (next_pc > jit_compiling_block_pc);
-	/* Compile-time chaining: if the target PC is already in the JIT block
-	 * cache and has a chain entry, branch directly to it instead of
-	 * restoring callee-saved registers and returning to the dispatch loop.
-	 * The callee-saved registers (x19–x28) remain valid on the stack from
-	 * the current block's prologue — the chained block re-uses that frame. */
-	const struct jit_bc_entry *chain_target = (allow_chain && jit_chain_enabled()) ? jit_bc_lookup(next_pc) : NULL;
-	if (chain_target && chain_target->chain_code) {
-		/* The chain target MUST point inside the code cache. Under heavy icbi/isync
-		 * flushing a bc entry's chain_code was observed stale/corrupt (pointing into
-		 * a mapped library), and emitting a direct B to it produced a wild branch ->
-		 * SIGILL (executing a library ELF header). Enforce the in-cache invariant;
-		 * if violated, fall back to the dispatch-return epilogue (always safe). */
-		uint8_t *cc = (uint8_t *)chain_target->chain_code;
-		if (cc >= jit_cache_base && cc < jit_cache_base + jit_cache_size) {
-			int32_t off = (int32_t)((uint8_t *)chain_target->chain_code - (uint8_t *)jit_code_ptr);
-			if (off >= -(1 << 25) && off < (1 << 25)) {
-				emit32(0x14000000 | ((off >> 2) & 0x3FFFFFF)); /* B <offset> */
-				return; /* no LDP+RET: caller re-uses current stack frame */
-			}
-		}
-		/* else: chain target outside the code cache (stale/corrupt) -> never chain;
-		 * fall through to the dispatch-return epilogue below. */
+	const bool allow_chain = next_pc > jit_compiling_block_pc && jit_chain_enabled();
+	/* The standard epilogue is always emitted. An exit that may chain is
+	 * recorded as a site, and linked by replacing its first word with
+	 * B <chain_code> of the target: now if the target is compiled (the
+	 * chained block re-uses this block's frame and callee-saved registers),
+	 * or when it is. Dropping the target puts the word back. */
+	uint32_t *site_loc = jit_code_ptr;
+	emit_return_to_dispatch();
+	if (allow_chain) {
+		const int s = jit_site_new(next_pc, site_loc);
+		const struct jit_bc_entry *target = s >= 0 ? jit_bc_lookup(next_pc) : NULL;
+		if (target)
+			jit_site_link(&chain_site_pool[s], target->chain_code, false);
 	}
-	/* Runtime back-patching: record this epilogue location so that when
-	 * next_pc is compiled later, the first LDP can be patched to B chain_code.
-	 * patch_loc = address of the first LDP instruction we are about to emit. */
-	if (allow_chain)
-		record_chain_site(next_pc, jit_code_ptr);
-	/* Standard epilogue: restore callee-saved regs and return to dispatch */
-	a64_ldp_post(27, 28, A64_SP, 16);
-	a64_ldp_post(25, 26, A64_SP, 16);
-	a64_ldp_post(23, 24, A64_SP, 16);
-	a64_ldp_post(21, 22, A64_SP, 16);
-	a64_ldp_post(19, RSTATE, A64_SP, 16);
-	a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
-	a64_ret();
 }
 
 /* Emit: if lk=1, save pc+4 to PPCR_LR (bcl / bctrl / blrl semantics) */
@@ -3889,6 +4120,7 @@ bool ppc_jit_aarch64_init(size_t cache_size_kb)
 		return false;
 	}
 	jit_cache_wp = (uint32_t *)jit_cache_base;
+	jit_cache_high = jit_cache_wp;
 	jit_cache_end = (uint32_t *)(jit_cache_base + jit_cache_size);
 	jit_bc_flush();
 	fprintf(stderr, "PPC-JIT-A64: code cache %zu KB at %p, block cache %d buckets / %d pool\n",
@@ -3905,15 +4137,29 @@ void ppc_jit_aarch64_exit(void)
 	}
 }
 
+/* True while a compile has the code cache open for writing */
+static bool jit_writing = false;
+
 void ppc_jit_aarch64_flush(void)
 {
-	/* Reset code cache write pointer and invalidate block address cache.
-	 * Called on Mac OS icbi/isync events or when the JIT must start fresh.
-	 * Contract: see SheepShaver/docs/AARCH64_JIT_RUNTIME_CONTRACT.md — flush discipline. */
+	/* Reset the code cache write pointer and every table. Called when the
+	 * code cache or a pool is full, when the CPU drops all its caches, and
+	 * for SS_JIT_FULL_FLUSH. Linked exits are unlinked first: a flush may
+	 * come while a block is suspended in a helper, and its exit must not
+	 * then branch into code that is about to be overwritten. */
 #ifdef SS_JIT_BENCH_CENSUS
 	jit_bench_stats.full_flushes++;
 	jit_bench_stats.generation_current++;
 #endif
+	if (!jit_writing)
+		jit_cache_begin_write();
+	for (int s = 0; s < chain_site_pool_next; s++)
+		if (chain_site_pool[s].patch_loc)
+			jit_site_unlink(&chain_site_pool[s]);
+	if (!jit_writing) {
+		jit_cache_end_write_only();
+		jit_sync_written();
+	}
 	jit_cache_wp = (uint32_t *)jit_cache_base;
 	jit_bc_flush();
 	jit_stats.flush_other++;
@@ -3932,55 +4178,18 @@ void ppc_jit_aarch64_bench_stats_snapshot(ppc_jit_bench_stats *out)
 }
 #endif
 
-/* icbi (instruction cache block invalidate) targeted handler.
- *
- * The guest issues icbi per 32-byte line when it writes or relocates code
- * (driver/CFM loads, Mixed-Mode/68k glue, MakeDataExecutable). The semantics:
- * any cached translation of instructions in that line is now stale and must be
- * dropped. The previous JIT handler responded by flushing the ENTIRE code
- * cache on every icbi -> measured ~3550 full flushes per boot, each wiping a
- * near-empty cache (the JIT never accumulated code) -> the working set was
- * recompiled from scratch thousands of times. That was the dominant host-CPU sink.
- *
- * Correct + cheap: only flush when a live compiled block's contiguous guest range
- * [pc, pc + n_insns*4) actually overlaps the icbi'd line. If nothing is compiled
- * there (the common case: code being written, not executed), there is provably
- * nothing to invalidate, so we skip the flush entirely. When we DO flush, the
- * behaviour is identical to before (full flush handles direct-chaining safely),
- * so this introduces no new chain-coherency risk. */
-extern "C" void ppc_jit_aarch64_icbi(uint32_t ea)
-{
-	const uint64_t line_start = (uint64_t)(ea & ~31u);
-	const uint64_t line_end   = line_start + 32u;
-	/* Fast reject: if the icbi'd line lies entirely outside the compiled-PC span,
-	 * no block can overlap it, so skip the O(pool) scan. The span is a conservative
-	 * superset of live block ranges, so this never misses a real overlap. Use
-	 * 64-bit endpoints so high 32-bit guest addresses cannot wrap line_end/bend. */
-	if (line_end <= jit_bc_span_min || line_start >= jit_bc_span_max)
-		return;
-	for (int i = 0; i < jit_bc_pool_next; i++) {
-		const struct jit_bc_entry *e = &jit_bc_pool[i];
-		if (!e->code) continue; /* invalidated slot */
-		const uint64_t bstart = (uint64_t)e->pc;
-		const uint64_t bend   = bstart + (uint64_t)e->n_insns * 4u;
-		/* overlap test: [bstart,bend) intersects [line_start,line_end) */
-		if (bstart < line_end && bend > line_start) {
-			ppc_jit_aarch64_flush();
-			return;
-		}
-	}
-	/* No compiled block overlaps the icbi'd line: nothing to invalidate. */
-}
-
+/* Drop the block compiled at pc, if there is one */
 void ppc_jit_aarch64_invalidate_pc(uint32_t pc)
 {
-	(void)pc;
-	/* Per-PC cache unlinking is not sufficient once direct chains have been
-	 * back-patched: an older block may still contain a B to the invalidated
-	 * block's chain_code and would bypass the cache lookup entirely. This API is
-	 * used only for containment/corrupt-block eviction, so correctness wins over
-	 * preserving the rest of the cache: flush all code and chain patch sites. */
-	ppc_jit_aarch64_flush();
+	const struct jit_bc_entry *e = jit_bc_lookup(pc);
+	if (!e) return;
+	if (!jit_writing)
+		jit_cache_begin_write();
+	jit_bc_drop((int)(e - jit_bc_pool));
+	if (!jit_writing) {
+		jit_cache_end_write_only();
+		jit_sync_written();
+	}
 }
 
 static bool opcode_may_touch_guest_memory(uint32_t op) {
@@ -4047,8 +4256,7 @@ static bool jit_compile_block(
 #ifdef SS_JIT_BENCH_CENSUS
 	jit_bench_stats.compile_requests++;
 #endif
-	/* Block address cache lookup — return cached block without recompiling.
-	 * Contract: see AARCH64_JIT_RUNTIME_CONTRACT.md — block lifecycle. */
+	/* Block address cache lookup — return cached block without recompiling. */
 	const struct jit_bc_entry *cached = jit_bc_lookup(pc);
 	if (cached) {
 		/* A cached block's code MUST point inside the code cache. Under heavy
@@ -4076,7 +4284,7 @@ static bool jit_compile_block(
 		/* stale/corrupt entry: drop it and recompile fresh from a clean cache */
 	}
 
-	if (!jit_cache_wp || jit_cache_wp >= jit_cache_end - 2048 || jit_bc_pool_next >= JIT_BC_POOL) {
+	if (!jit_cache_wp || jit_cache_wp >= jit_cache_end - 2048 || jit_bc_full()) {
 		/* Code cache full — flush everything and start over. The 2048-word (8KB)
 		 * margin guarantees a fresh block has room to compile before the
 		 * per-instruction overflow guard below can trip; the old 256-word margin
@@ -4085,7 +4293,7 @@ static bool jit_compile_block(
 		 * overflowed past jit_cache_end into the adjacent mapping -> executing it
 		 * ran off the cache into foreign bytes -> wild branch / SIGILL. */
 		fprintf(stderr, "PPC-JIT-A64: %s full, flushing\n",
-		        jit_bc_pool_next >= JIT_BC_POOL ? "block table" : "code cache");
+		        jit_bc_full() ? "block table" : "code cache");
 		ppc_jit_aarch64_flush();
 		jit_stats.flush_full++;
 		jit_stats.flush_other--;
@@ -4098,6 +4306,7 @@ static bool jit_compile_block(
 	uint32_t *code_start = jit_cache_wp;
 	jit_code_ptr = jit_cache_wp;
 	jit_compiling_block_pc = pc;
+	jit_compile_sites = -1;
 
 	/* Prologue: save callee-saved regs, set x20 = regs ptr from x0 */
 	a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
@@ -4284,6 +4493,8 @@ static bool jit_compile_block(
 		}
 	}
 	jit_cache_wp = jit_code_ptr;
+	if (jit_cache_wp > jit_cache_high)
+		jit_cache_high = jit_cache_wp;
 
 	out->code = code_start;
 	out->code_size = code_bytes;
@@ -4352,10 +4563,17 @@ static bool jit_compile_block(
 
 	/* Insert into block address cache so future executions skip recompilation.
 	 * chain_entry_start is the code position immediately after the prologue;
-	 * other blocks can branch directly there to skip the callee-save overhead.
-	 * Contract: see AARCH64_JIT_RUNTIME_CONTRACT.md — block lifecycle. */
-	if (n_compiled > 0)
+	 * other blocks can branch directly there to skip the callee-save overhead. */
+	if (n_compiled > 0) {
 		jit_bc_insert(pc, code_start, chain_entry_start, complete, n_compiled);
+		static unsigned inserts = 0;
+		if (jit_check_enabled() && (++inserts & 1023) == 0)
+			jit_check_tables(0, 0);
+	} else {
+		/* Not kept: its exits are not exits of any block */
+		jit_sites_release(jit_compile_sites);
+		jit_compile_sites = -1;
+	}
 
 	out->chain_code = chain_entry_start;
 
@@ -4379,7 +4597,9 @@ bool ppc_jit_aarch64_compile(
 		return false;
 
 	jit_cache_begin_write();
+	jit_writing = true;
 	bool ok = jit_compile_block(pc, host_base, guest_base, region_size, out);
+	jit_writing = false;
 	jit_cache_end_write_only();
 	jit_sync_written();
 	jit_stats.compiles++;
@@ -4395,32 +4615,65 @@ bool ppc_jit_aarch64_compile(
 }
 
 /* Guest code in [start, end) changed: drop the compiled blocks that cover
- * any of it. Chained blocks branch to each other directly, so this has to
- * flush everything, but only when something compiled is actually there. */
+ * any of it, and only those (see the block address cache). */
 void ppc_jit_aarch64_invalidate_range(uint32_t start, uint32_t end)
 {
 	if (end <= start || !jit_cache_base)
 		return;
 	jit_stats.ranges++;
 	jit_stats.range_bytes += end - start;
-	if ((uint64_t)end > jit_nc_min && (uint64_t)start < jit_nc_max)
-		jit_nc_clear();
-	if ((uint64_t)end <= jit_bc_span_min || (uint64_t)start >= jit_bc_span_max)
+	jit_nc_clear_range(start, end);
+	if (jit_bc_live == 0)
 		return;
-	for (int i = 0; i < jit_bc_pool_next; i++) {
-		const struct jit_bc_entry *e = &jit_bc_pool[i];
-		if (!e->code) continue;
-		const uint64_t bstart = (uint64_t)e->pc;
-		const uint64_t bend   = bstart + (uint64_t)e->n_insns * 4u;
-		if (bstart < end && bend > start) {
-			ppc_jit_aarch64_flush();
-			jit_stats.flush_range++;
-			jit_stats.flush_other--;
-			jit_stats.last_flush_start = start;
-			jit_stats.last_flush_end = end;
-			return;
+	static int victims[JIT_BC_POOL];
+	int n = 0;
+	const uint32_t p0 = start >> 12, p1 = (end - 1) >> 12;
+	if (p1 - p0 < 256) {
+		for (uint32_t p = p0; p <= p1; p++)
+			for (int k = jit_page_head[p]; k; k = *jit_page_link(k - 1, p)) {
+				struct jit_bc_entry *e = &jit_bc_pool[k - 1];
+				const uint64_t bend = (uint64_t)e->pc + (uint64_t)e->n_insns * 4u;
+				if (!e->dying && e->pc < end && bend > start) {
+					e->dying = true;
+					victims[n++] = k - 1;
+				}
+			}
+	} else {
+		/* A large range: walking the pool is cheaper than its pages */
+		for (int i = 0; i < jit_bc_pool_next; i++) {
+			struct jit_bc_entry *e = &jit_bc_pool[i];
+			const uint64_t bend = (uint64_t)e->pc + (uint64_t)e->n_insns * 4u;
+			if (e->code && e->pc < end && bend > start) {
+				e->dying = true;
+				victims[n++] = i;
+			}
 		}
 	}
+	if (n == 0)
+		return;
+	jit_stats.range_hits++;
+	jit_stats.last_flush_start = start;
+	jit_stats.last_flush_end = end;
+	if (jit_full_flush_mode()) {
+		ppc_jit_aarch64_flush();
+		jit_stats.flush_range++;
+		jit_stats.flush_other--;
+		return;
+	}
+	if (!jit_writing)
+		jit_cache_begin_write();
+	for (int i = 0; i < n; i++)
+		jit_bc_drop(victims[i]);
+	if (!jit_writing) {
+		jit_cache_end_write_only();
+		jit_sync_written();
+	}
+	if (jit_check_enabled()) {
+		static unsigned ranges = 0;
+		jit_check_range(start, end, victims, n);
+		if ((++ranges & 127) == 0)
+			jit_check_tables(start, end);
+	}
+	jit_stats_report();
 }
-
 #endif /* __aarch64__ */

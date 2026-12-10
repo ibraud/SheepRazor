@@ -201,7 +201,7 @@ sheepshaver_cpu::sheepshaver_cpu()
 	init_decoder();
 
 #if PPC_A64_JIT
-	ppc_jit_a64_enabled = PrefsFindBool("jit") && ppc_jit_aarch64_init(8192);
+	ppc_jit_a64_enabled = PrefsFindBool("jit") && ppc_jit_aarch64_init(65536);
 #endif
 
 #if PPC_ENABLE_JIT
