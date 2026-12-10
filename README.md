@@ -9,6 +9,15 @@ Status: early. Seamless mode is not fully implemented yet. See [PLAN.md](PLAN.md
 macOS on Apple silicon is the main host; Windows 11 and Haiku come later.
 The guest is Mac OS 9.0.4.
 
+## Download
+
+Ready-to-run builds are on the
+[Releases](https://github.com/ibraud/SheepRazor/releases) page. The macOS
+build is for Apple silicon and is signed and notarized. Its zip also holds
+the RAVE and OpenGL extensions for the guest. You still need your own ROM
+and Mac OS 9.0.4 (see [Requirements](#requirements)). To build from source,
+see [Build](#build).
+
 ## Origin
 
 Forked from [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu),
