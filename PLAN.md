@@ -1650,6 +1650,28 @@ the Kid Pix fix is only in the reference build.
 
 The disk images, results and test scripts are outside the repository.
 
+### Icons from the logo (2026-12-10)
+
+The application, `.sheepvm` and Windows icons now show the shorn sheep and
+razor from SHEEPRAZOR.jpg instead of SheepShaver's woolly sheep.
+
+- The logo is drawn on a grid of 9.46 x 10.165 px cells (fitted to its
+  edges; the cells are not square), with a finer dither inside. The sheep
+  is 66 x 44 cells. Each cell's mean colour, snapped to a 12-colour
+  palette, makes `tools/icon/sheep.png`; the dither becomes flat mid
+  tones. Paper colour joined to the outside is transparent; the eye
+  whites and the blade's glints, enclosed by outline, stay.
+- `tools/icon/mkicons.py` scales it: whole pixels per cell at 2 or more
+  pixels a cell, averaging below that, and from 0.22 to 0.4 pixel a cell a
+  filter that keeps the outline (16 and 24 px).
+- The `.sheepvm` icon puts the sheep in front of a plain monitor, drawn
+  at the same cell size.
+- The macOS 26 icon (`SheepShaver.icon`) has the art at 12 px a cell, with
+  no offset and translucency off, so the pink is not washed out.
+- SheepShaverGUI.ico (the Windows settings program) still shows a compact
+  Mac; it has no sheep to replace.
+- Open: a hand-drawn 16 px sheep would read better than the filtered one.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

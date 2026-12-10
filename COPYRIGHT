@@ -57,11 +57,11 @@ Other sources
 Trademarks
 ----------
 
-SheepRazor(TM) and the SheepRazor logo (SHEEPRAZOR.jpg) are trademarks of
-Isaac Braud. The GPL covers the code, not the name: if you distribute a
-modified version, please give it a different name so it is not mistaken
-for SheepRazor. This is a trademark request, not an additional condition
-on the GPL licence.
+SheepRazor(TM) and the SheepRazor logo (SHEEPRAZOR.jpg), with the icons
+drawn from it (tools/icon), are trademarks of Isaac Braud. The GPL covers
+the code, not the name: if you distribute a modified version, please give
+it a different name so it is not mistaken for SheepRazor. This is a
+trademark request, not an additional condition on the GPL licence.
 
 "SheepShaver" is the name of the original emulator by Christian Bauer and
 Marc Hellwig; this fork uses it only to say where it comes from.
@@ -96,6 +96,10 @@ listed; their headers name their authors.
   BasiliskII/src/include/adb.h
   README.md  (replaced; upstream's is README.upstream.md)
   SheepShaver/src/MacOSX/Info.plist.in
+  SheepShaver/src/MacOSX/SheepShaver.icns  (new art)
+  SheepShaver/src/MacOSX/SheepShaver.icon/Assets/Image.png  (new art)
+  SheepShaver/src/MacOSX/SheepShaver.icon/icon.json
+  SheepShaver/src/MacOSX/SheepVM.icns  (new art)
   SheepShaver/src/MacOSX/SheepShaver_Xcode8.xcodeproj/project.pbxproj
   SheepShaver/src/MacOSX/config/config-macosx-aarch64.h
   SheepShaver/src/Unix/Makefile.in
@@ -105,6 +109,7 @@ listed; their headers name their authors.
   SheepShaver/src/Unix/user_strings_unix.cpp
   SheepShaver/src/Unix/video_x.cpp
   SheepShaver/src/Windows/Makefile.in
+  SheepShaver/src/Windows/SheepShaver.ico  (new art)
   SheepShaver/src/emul_op.cpp
   SheepShaver/src/include/cpu_emulation.h
   SheepShaver/src/include/emul_op.h

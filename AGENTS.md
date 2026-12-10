@@ -121,6 +121,15 @@ Run it only after editing the HLSL in `tools/rave/shaders`. It needs
 for Direct3D. The header is checked in, so a normal build needs none of
 these tools.
 
+### Icons
+
+`python3 tools/icon/mkicons.py` rebuilds the application and `.sheepvm`
+icons for macOS and the application icon for Windows from
+`tools/icon/sheep.png`, the logo's sheep at one pixel per logo cell. It
+needs Pillow. The results are checked in. To see the macOS 26 icon as the
+system draws it, use Icon Composer's `ictool` (inside Xcode's
+`Icon Composer.app`) on `SheepShaver/src/MacOSX/SheepShaver.icon`.
+
 ## Configure
 
 A VM is a folder named `NAME.sheepvm` that holds a `prefs` file. The ROM and
