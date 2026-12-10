@@ -9,7 +9,7 @@ keeps at XLM_RAVE_ENTRY, and the engine itself is in the emulator
 fails and the guest ignores the file.
 
 Output is a MacBinary II file. Put it into a disk image with
-    hcopy -m "SheepShaver RAVE.bin" ":System Folder:Extensions:"
+    hcopy -m "SheepRazor RAVE.bin" ":System Folder:Extensions:"
 
 The layout of the data section must match include/rave.h.
 """
@@ -22,7 +22,7 @@ XLM_RAVE_ENTRY = 0x28dc
 METHOD_COUNT = 64
 DATA_INIT = 16                        # Two imports and the init routine's TVECT
 DATA_SIZE = DATA_INIT + 8 * METHOD_COUNT
-NAME = b"SheepShaver RAVE"
+NAME = b"SheepRazor RAVE"
 LIBRARY = "QuickDraw™ 3D Accelerator".encode("mac_roman")
 IMPORTS = [b"QARegisterEngine", b"QARegisterDrawMethod"]
 
@@ -129,7 +129,7 @@ def macbinary(data, rsrc):
 
 
 if __name__ == "__main__":
-    out = sys.argv[1] if len(sys.argv) > 1 else "SheepShaver RAVE.bin"
+    out = sys.argv[1] if len(sys.argv) > 1 else "SheepRazor RAVE.bin"
     with open(out, "wb") as f:
         f.write(macbinary(pef(), resource_fork()))
     print("wrote", out)

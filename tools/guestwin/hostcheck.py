@@ -25,7 +25,7 @@ let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [
 for w in l {
     let o = w["kCGWindowOwnerName"] as? String ?? ""
     let b = w["kCGWindowBounds"] as! [String: Any]
-    if o == "SheepShaver" {
+    if o == "SheepRazor" {
         print(w["kCGWindowLayer"]!, b["X"]!, b["Y"]!, b["Width"]!, b["Height"]!, w["kCGWindowNumber"]!)
     }
 }

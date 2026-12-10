@@ -164,7 +164,7 @@
 		0846E49A14B124DE00574779 /* libkpx_cpu.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libkpx_cpu.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		0846E52314B129DA00574779 /* ppc_asm.S */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.asm; path = ppc_asm.S; sourceTree = "<group>"; };
 		0846E55214B12B0D00574779 /* paranoia.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = paranoia.cpp; sourceTree = "<group>"; };
-		0856CCC114A99E1C000B1711 /* SheepShaver.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SheepShaver.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0856CCC114A99E1C000B1711 /* SheepRazor.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SheepRazor.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		0856CD7D14A99EEF000B1711 /* disk.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = disk.cpp; path = ../disk.cpp; sourceTree = SOURCE_ROOT; };
 		0856CD8414A99EEF000B1711 /* scsi_dummy.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = scsi_dummy.cpp; sourceTree = "<group>"; };
 		0856CD8614A99EEF000B1711 /* emul_op.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = emul_op.cpp; path = ../emul_op.cpp; sourceTree = SOURCE_ROOT; };
@@ -476,7 +476,7 @@
 		0856CCC214A99E1C000B1711 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				0856CCC114A99E1C000B1711 /* SheepShaver.app */,
+				0856CCC114A99E1C000B1711 /* SheepRazor.app */,
 				0846E49A14B124DE00574779 /* libkpx_cpu.a */,
 			);
 			name = Products;
@@ -997,7 +997,7 @@
 			);
 			name = SheepShaver;
 			productName = SheepShaver;
-			productReference = 0856CCC114A99E1C000B1711 /* SheepShaver.app */;
+			productReference = 0856CCC114A99E1C000B1711 /* SheepRazor.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -1391,8 +1391,8 @@
 					0x3000,
 				);
 				PRECOMPS_INCLUDE_HEADERS_FROM_BUILT_PRODUCTS_DIR = NO;
-				PRODUCT_BUNDLE_IDENTIFIER = net.cebix.sheepshaver;
-				PRODUCT_NAME = SheepShaver;
+				PRODUCT_BUNDLE_IDENTIFIER = pro.braud.sheeprazor;
+				PRODUCT_NAME = SheepRazor;
 				VALID_ARCHS = "x86_64 arm64";
 				WARNING_LDFLAGS = "";
 			};
@@ -1470,8 +1470,8 @@
 					0x3000,
 				);
 				PRECOMPS_INCLUDE_HEADERS_FROM_BUILT_PRODUCTS_DIR = NO;
-				PRODUCT_BUNDLE_IDENTIFIER = net.cebix.sheepshaver;
-				PRODUCT_NAME = SheepShaver;
+				PRODUCT_BUNDLE_IDENTIFIER = pro.braud.sheeprazor;
+				PRODUCT_NAME = SheepRazor;
 				VALID_ARCHS = "x86_64 arm64";
 			};
 			name = Release;

@@ -14,7 +14,7 @@
 			<key>CFBundleTypeIconFile</key>
 			<string>SheepVM.icns</string>
 			<key>CFBundleTypeName</key>
-			<string>SheepShaver VM</string>
+			<string>SheepRazor VM</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSTypeIsPackage</key>
@@ -22,11 +22,13 @@
 		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
-	<string>SheepShaver</string>
+	<string>SheepRazor</string>
 	<key>CFBundleIconFile</key>
 	<string>SheepShaver.icns</string>
 	<key>CFBundleIdentifier</key>
-	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<string>pro.braud.sheeprazor</string>
+	<key>CFBundleName</key>
+	<string>SheepRazor</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundlePackageType</key>

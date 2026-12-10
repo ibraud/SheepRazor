@@ -124,8 +124,8 @@ enum {	// Bits of the renderer properties
 const uint32 RENDERER_ID = 0x00021000;
 const uint32 MEMORY = 32 << 20;			// Video and texture memory we claim
 
-const char *const vendor_string = "SheepShaver";
-const char *const renderer_string = "SheepShaver OpenGL";
+const char *const vendor_string = "SheepRazor";
+const char *const renderer_string = "SheepRazor OpenGL";
 const char *const version_string = "1.1";
 const char *const extensions_string = "";
 

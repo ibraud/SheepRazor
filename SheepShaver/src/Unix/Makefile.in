@@ -72,13 +72,13 @@ SRCS = ../main.cpp ../seamless/testctl.cpp ../seamless/seamless.cpp ../rave/rave
     ../serial.cpp ../extfs.cpp disk_sparsebundle.cpp tinyxml2.cpp \
     about_window_unix.cpp ../user_strings.cpp user_strings_unix.cpp rpc_unix.cpp \
     sshpty.c strlcpy.c $(XPLAT_SRCS) $(SYSSRCS) $(CPUSRCS) $(MONSRCS) $(SLIRP_SRCS)
-APP = SheepShaver
+APP = SheepRazor
 APP_EXE = $(APP)$(EXEEXT)
 APP_APP = $(APP).app
 
 PROGS = $(APP_EXE)
 ifeq ($(STANDALONE_GUI),yes)
-GUI_APP = SheepShaverGUI
+GUI_APP = SheepRazorGUI
 GUI_APP_EXE = $(GUI_APP)$(EXEEXT)
 GUI_APP_APP = $(GUI_APP).app
 PROGS += $(GUI_APP_EXE)
@@ -130,7 +130,7 @@ $(APP_EXE): $(OBJ_DIR) $(OBJS) $(BLESS)
 $(GUI_APP_EXE): $(OBJ_DIR) $(GUI_OBJS)
 	$(CXX) -o $@ $(LDFLAGS) $(GUI_OBJS) $(GUI_LIBS) $(LIBS)
 
-$(APP)_app: $(APP) ../MacOSX/Info.plist ../MacOSX/$(APP).icns
+$(APP)_app: $(APP) ../MacOSX/Info.plist ../MacOSX/SheepShaver.icns
 	rm -rf $(APP_APP)/Contents
 	mkdir -p $(APP_APP)/Contents
 	./cpr.sh ../MacOSX/Info.plist $(APP_APP)/Contents/
@@ -143,7 +143,7 @@ $(APP)_app: $(APP) ../MacOSX/Info.plist ../MacOSX/$(APP).icns
 	./cpr.sh ../MacOSX/Launcher/English.lproj/VMSettingsWindow.nib $(APP_APP)/Contents/Resources/English.lproj
 	./cpr.sh ../MacOSX/SheepShaver.icns $(APP_APP)/Contents/Resources/
 
-$(GUI_APP)_app: $(GUI_APP) ../MacOSX/Info.plist ../MacOSX/$(APP).icns
+$(GUI_APP)_app: $(GUI_APP) ../MacOSX/Info.plist ../MacOSX/SheepShaver.icns
 	rm -rf $(GUI_APP_APP)/Contents
 	mkdir -p $(GUI_APP_APP)/Contents
 	sed -e "s/$(APP)/$(GUI_APP)/" < ../MacOSX/Info.plist > $(GUI_APP_APP)/Contents/Info.plist
@@ -152,7 +152,7 @@ $(GUI_APP)_app: $(GUI_APP) ../MacOSX/Info.plist ../MacOSX/$(APP).icns
 	./cpr.sh $(GUI_APP) $(GUI_APP_APP)/Contents/MacOS/
 	strip -x $(GUI_APP_APP)/Contents/MacOS/$(GUI_APP)
 	mkdir -p $(GUI_APP_APP)/Contents/Resources
-	./cpr.sh ../MacOSX/$(APP).icns $(GUI_APP_APP)/Contents/Resources/$(GUI_APP).icns
+	./cpr.sh ../MacOSX/SheepShaver.icns $(GUI_APP_APP)/Contents/Resources/$(GUI_APP).icns
 
 modules:
 	cd Linux/NetDriver; make
@@ -162,7 +162,7 @@ install: $(PROGS) installdirs
 	if test -f "$(GUI_APP_EXE)"; then \
 	  $(INSTALL_PROGRAM) $(GUI_APP_EXE) $(DESTDIR)$(bindir)/$(GUI_APP_EXE); \
 	fi
-	-$(INSTALL_DATA) $(APP).1 $(DESTDIR)$(man1dir)/$(APP).1
+	-$(INSTALL_DATA) SheepShaver.1 $(DESTDIR)$(man1dir)/$(APP).1
 	$(INSTALL_DATA) $(KEYCODES) $(DESTDIR)$(datadir)/$(APP)/keycodes
 	$(INSTALL_DATA) tunconfig $(DESTDIR)$(datadir)/$(APP)/tunconfig
 	chmod 755 $(DESTDIR)$(datadir)/$(APP)/tunconfig

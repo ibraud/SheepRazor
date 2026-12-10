@@ -12,7 +12,7 @@ returns to the caller. Without the emulator's entry the library refuses to
 load, as if OpenGL were not installed.
 
 Output is a MacBinary II file. Put it into a disk image with
-    hcopy -m "SheepShaver OpenGL.bin" ":System Folder:Extensions:"
+    hcopy -m "SheepRazor OpenGL.bin" ":System Folder:Extensions:"
 and take Apple's OpenGLLibrary out of the Extensions folder.
 
 The emulator's list of calls, gl_functions.inc, is written from the same
@@ -25,7 +25,7 @@ import sys
 import time
 
 XLM_OPENGL_ENTRY = 0x28e0
-NAME = b"SheepShaver OpenGL"
+NAME = b"SheepRazor OpenGL"
 FRAGMENT = b"OpenGLLibrary"
 CURRENT_VERSION = 1                   # As Apple's 1.x library: apps linked against it accept us
 OLD_DEF_VERSION = 0
@@ -220,7 +220,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "--check-hash":
         sys.exit(0 if check_hash(sys.argv[2]) else 1)
     src = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "functions.txt")
-    out = sys.argv[2] if len(sys.argv) > 2 else "SheepShaver OpenGL.bin"
+    out = sys.argv[2] if len(sys.argv) > 2 else "SheepRazor OpenGL.bin"
     inc_out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(HERE, "..", "..", "SheepShaver", "src", "opengl", "gl_functions.inc")
     funcs = read_functions(src)
     with open(out, "wb") as f:

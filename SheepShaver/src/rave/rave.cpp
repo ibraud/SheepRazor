@@ -156,7 +156,7 @@ enum {	// What the engine says it can do
 const uint32 VENDOR_ATI = 1;
 const uint32 ENGINE_ID = 5;			// The highest that OpenGLRendererATI accepts
 const uint32 ENGINE_REVISION = 1;
-const char ENGINE_NAME[] = "SheepShaver RAVE";
+const char ENGINE_NAME[] = "SheepRazor RAVE";
 
 // --- Logging (RAVE_LOG=file in the environment) ---
 

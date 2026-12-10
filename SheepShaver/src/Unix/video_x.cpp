@@ -443,8 +443,8 @@ static void set_window_name(Window w, int name)
 	XClassHint *hints;
 	hints = XAllocClassHint();
 	if (hints) {
-		hints->res_name = "SheepShaver";
-		hints->res_class = "SheepShaver";
+		hints->res_name = "SheepRazor";
+		hints->res_class = "SheepRazor";
 		XSetClassHint(x_display, w, hints);
 		XFree(hints);
 	}
