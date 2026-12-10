@@ -1202,6 +1202,7 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 }
 
 // Compute with 96 bit intermediate result: (a * b) / c
+#ifndef SHEEPSHAVER
 static uint64 muldiv64(uint64 a, uint32 b, uint32 c)
 {
 	union {
@@ -1223,13 +1224,13 @@ static uint64 muldiv64(uint64 a, uint32 b, uint32 c)
 	res.l.low = (((rh % c) << 32) + (rl & 0xffffffff)) / c;
 	return res.ll;
 }
+#endif
 
 static inline uint64 get_tb_ticks(void)
 {
 	uint64 ticks;
 #ifdef SHEEPSHAVER
-	const uint32 TBFreq = TimebaseSpeed;
-	ticks = muldiv64(GetTicks_usec(), TBFreq, 1000000);
+	ticks = GuestTimebase();
 #else
 	const uint32 TBFreq = 25 * 1000 * 1000; // 25 MHz
 	ticks = muldiv64((uint64)clock(), TBFreq, CLOCKS_PER_SEC);

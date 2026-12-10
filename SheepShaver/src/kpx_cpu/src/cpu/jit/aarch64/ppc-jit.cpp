@@ -2364,7 +2364,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		{
 			uint32_t tbr = ((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0);
 			if (tbr != 268 && tbr != 269) return false;
-			/* Match interpreter get_tb_ticks(): GetTicks_usec() scaled by TimebaseSpeed.
+			/* Match interpreter get_tb_ticks(): GuestTimebase(), ticks of TimebaseSpeed since start.
 			 * Raw CNTVCT_EL0 has host-specific frequency/epoch and diverges from the
 			 * emulated PPC timebase. TBR 268 is TBL (low 32), TBR 269 is TBU (high 32). */
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_get_tb_ticks);

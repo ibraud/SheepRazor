@@ -30,6 +30,8 @@ extern uint32 PVR;				// Theoretical PVR
 extern int64 CPUClockSpeed;		// Processor clock speed (Hz)
 extern int64 BusClockSpeed;		// Bus clock speed (Hz)
 extern int64 TimebaseSpeed;		// Timebase clock speed (Hz)
+extern uint64 GuestTimebase(void);	// Time base ticks since the emulator started
+extern uint64 GuestUptime_usec(void);	// Microseconds since the emulator started
 extern char* vde_sock;					// vde switch variable
 
 #ifdef __BEOS__

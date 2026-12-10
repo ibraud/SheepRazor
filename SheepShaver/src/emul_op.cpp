@@ -228,8 +228,19 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 
 		case OP_MICROSECONDS:		// Microseconds() replacement
+#if EMULATED_PPC
+		{
+			// From the time base's start, as UpTime(), so the two agree as
+			// they do on a real machine
+			const uint64 usec = GuestUptime_usec();
+			r->a[0] = (uint32)(usec >> 32);
+			r->d[0] = (uint32)usec;
+			break;
+		}
+#else
 			Microseconds(r->a[0], r->d[0]);
 			break;
+#endif
 
 		case OP_ZERO_SCRAP:			// ZeroScrap() patch
 			ZeroScrap();

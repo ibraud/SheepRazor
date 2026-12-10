@@ -751,6 +751,25 @@ void FlushCodeCache(uintptr start, uintptr end)
 	ppc_cpu->invalidate_cache_range(start, end);
 }
 
+// The guest's time base counts from when the emulator started, as a real
+// machine's counts from power-on. Counting from the host's boot (macOS) or
+// from 1970 (Linux) gave the guest an UpTime() of weeks or decades, and a
+// program that keeps uptime as int milliseconds (Quake III) finds its clock
+// stopped once that passes 24.8 days.
+static uint64 timebase_start_usec = 0;
+
+uint64 GuestUptime_usec(void)
+{
+	return GetTicks_usec() - timebase_start_usec;
+}
+
+uint64 GuestTimebase(void)
+{
+	const uint64 usec = GuestUptime_usec();
+	const uint64 freq = (uint32)TimebaseSpeed;
+	return usec / 1000000 * freq + usec % 1000000 * freq / 1000000;
+}
+
 #if PPC_A64_JIT
 /*
  *  Helpers called by the code the AArch64 JIT generates
@@ -772,24 +791,10 @@ extern "C" void sheepshaver_jit_icbi(uint32 ea)
 	ppc_cpu->invalidate_cache_range(ea, ea + 32);
 }
 
-static uint64 sheepshaver_jit_muldiv64(uint64 a, uint32 b, uint32 c)
-{
-	union {
-		uint64 ll;
-		struct { uint32 low, high; } l;
-	} res;
-	uint64 rl = (uint64)(uint32)a * b;
-	uint64 rh = (a >> 32) * b + (rl >> 32);
-	res.l.high = rh / c;
-	res.l.low = (((rh % c) << 32) + (rl & 0xffffffff)) / c;
-	return res.ll;
-}
-
-// As get_tb_ticks() in ppc-execute.cpp
+// mftb, as get_tb_ticks() in ppc-execute.cpp
 extern "C" uint64 sheepshaver_jit_get_tb_ticks(void)
 {
-	const uint32 TBFreq = (uint32)TimebaseSpeed;
-	return sheepshaver_jit_muldiv64(GetTicks_usec(), TBFreq, 1000000);
+	return GuestTimebase();
 }
 
 extern "C" void sheepshaver_jit_dcbz(uint32 ea)
@@ -1310,6 +1315,9 @@ void init_emul_ppc(void)
 {
 	// Get pointer to KernelData in host address space
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
+
+	// The guest's time base starts at zero now
+	timebase_start_usec = GetTicks_usec();
 
 	// Initialize main CPU emulator
 	ppc_cpu = new sheepshaver_cpu();

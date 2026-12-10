@@ -210,6 +210,11 @@ uint64 GetTicks_usec(void)
 	return clock();
 }
 
+uint64 GuestTimebase(void)
+{
+	return GetTicks_usec() * (uint64)TimebaseSpeed / 1000000;
+}
+
 void HandleInterrupt(powerpc_registers *)
 {
 }
