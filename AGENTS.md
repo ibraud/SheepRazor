@@ -1,5 +1,386 @@
 # AGENTS.md
 
-TODO: project-specific instructions for AI agents.
+Guidance for AI agents (and people) building, configuring and debugging
+SheepRazor. `CLAUDE.md` is a symbolic link to this file.
 
-Shared skills are not part of this project. They are checked out at `~/.claude/skills` on each machine. Update them there with `git -C ~/.claude/skills pull`.
+SheepRazor is a fork of SheepShaver, the PowerPC Mac emulator. It runs
+Mac OS 9.0.4 and adds:
+
+- seamless mode: guest windows as host windows;
+- a RAVE engine and an OpenGL library for the guest, both drawn on the host GPU;
+- an AArch64 JIT for Apple silicon;
+- a scripted test channel.
+
+Read these alongside this file:
+
+- [README.md](README.md): the feature list and the settings table.
+- [PLAN.md](PLAN.md): the project log, with design notes, measurements and known faults. Search it before you investigate anything.
+- [COPYRIGHT](COPYRIGHT): credits, and the list of files changed from upstream.
+
+## Where it runs
+
+| Host | State |
+|---|---|
+| macOS on Apple silicon | Main platform. Every feature is built and tested here. |
+| macOS on Intel | Upstream supports it. Not built on this fork. |
+| Linux | `SheepShaver/src/Unix` lists the new sources, but this fork has not been built there. The AArch64 JIT is not wired up on Linux yet. |
+| Windows (MinGW, 32-bit) | Built once on this fork. Booting a guest there is unverified, and the build still produces `SheepShaver.exe`. |
+| Haiku | Not ported. |
+
+Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
+Mac OS 9.1 to 9.2.2 need NewWorld machine support, which is still open (see
+PLAN.md, "NewWorld ROMs and Mac OS 9.2.2").
+
+## What the user must provide
+
+Ask the user for these. Do not download them, and never add them to the
+repository or to a bug report.
+
+- **A ROM file.** The VMs here use a NewWorld "Mac OS ROM" file of
+  1,945,746 bytes. Its text header begins `<CHRP-BOOT>`, names the
+  machines `iMac,1 PowerMac1,1 PowerBook1,1`, and is described as "MacROM
+  for NewWorld".
+  - Upstream documents taking such a file from the System Folder of a
+    Mac OS 8.5 or 8.6 CD.
+  - ROM files from later systems have not been tried here.
+  - Upstream also takes a 4 MB Old World ROM image from a PCI Power Mac;
+    that has not been tried on this fork either.
+
+  The user should own the machine or CD the ROM comes from.
+- **Mac OS 9.0.4:** an install CD image, or a disk image with 9.0.4
+  already installed.
+- **A disk image for the guest.** Mac OS Standard (HFS) is the
+  convenient format: hfsutils, which copies our guest plug-ins in, cannot
+  write Mac OS Extended (HFS+). The test disks are 1 GB HFS images.
+- **The software to run,** from its own media, for example a game that
+  uses RAVE or OpenGL.
+
+## Build
+
+### macOS (Apple silicon)
+
+Needs:
+
+- Xcode;
+- Homebrew under `/opt/homebrew`, with `brew install sdl3 gmp mpfr`;
+- Python 3, for the guest plug-ins;
+- `brew install hfsutils`, to copy files into disk images.
+
+Ask the user before you install anything.
+
+```
+cd SheepShaver/src/MacOSX
+xcodebuild build -project SheepShaver_Xcode8.xcodeproj -scheme SheepShaver \
+    -configuration Release ARCHS=arm64 ONLY_ACTIVE_ARCH=YES -derivedDataPath build
+```
+
+The result is `SheepShaver/src/MacOSX/build/Build/Products/Release/SheepRazor.app`.
+`build/` is ignored by git. Use a fresh `-derivedDataPath` for each variant
+you keep, so that builds do not overwrite one another.
+
+The JIT checker build adds `OTHER_CFLAGS=-DPPC_A64_JIT_VERIFY=1`. It is slow
+and meant only for finding miscompiled code (see Diagnosis).
+
+### Linux (untested on this fork)
+
+```
+cd SheepShaver/src/Unix
+./autogen.sh --with-sdl3
+make
+```
+
+Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
+Upstream's notes are in [README.upstream.md](README.upstream.md).
+
+### Windows
+
+MinGW32 under MSYS2, as in README.upstream.md. After a checkout on
+Windows, the symbolic links in `SheepShaver/src/Windows` come out as
+one-line text files. Replace them with their targets; `make links` does not
+cover them all.
+
+Do not add members in front of existing ones in `powerpc_cpu` or
+`powerpc_block_info`. The Windows build uses precompiled dyngen templates
+with those structures' offsets built in. New members go at the end.
+
+### Guest plug-ins and shaders
+
+```
+python3 tools/rave/mkplugin.py     # writes "SheepRazor RAVE.bin"
+python3 tools/gl/mkgllib.py        # writes "SheepRazor OpenGL.bin"
+```
+
+`mkgllib.py` also rewrites `SheepShaver/src/opengl/gl_functions.inc` from
+`tools/gl/functions.txt`. If `functions.txt` is unchanged, the file comes
+out the same. Both plug-ins are MacBinary files. Each only jumps into the
+emulator, and both refuse to load anywhere else.
+
+`tools/rave/mkshaders.py` regenerates `SheepShaver/src/rave/rave_shaders.h`.
+Run it only after editing the HLSL in `tools/rave/shaders`. It needs
+`glslangValidator` and `spirv-cross`, plus a signing `dxc` (`--dxc PATH`)
+for Direct3D. The header is checked in, so a normal build needs none of
+these tools.
+
+## Configure
+
+A VM is a folder named `NAME.sheepvm` that holds a `prefs` file. The ROM and
+disk are usually kept in the same folder. Start it with the folder as the
+argument:
+
+```
+open -a /path/to/SheepRazor.app --args /path/to/NAME.sheepvm
+/path/to/SheepRazor.app/Contents/MacOS/SheepRazor /path/to/NAME.sheepvm   # stderr in the terminal
+```
+
+Without a VM folder, the prefs are read from `~/.sheepshaver_prefs`. A
+starting point, close to the VMs used here:
+
+```
+rom /path/to/NAME.sheepvm/ROM
+disk /path/to/NAME.sheepvm/disk.hfv
+ramsize 268435456
+screen seamless
+gfxaccel true
+idlewait true
+nogui true
+ether slirp
+```
+
+`ramsize` is in bytes. The default is 16 MB, which is too little; the
+VMs here use 256 MB.
+
+| Feature | Prefs | Notes |
+|---|---|---|
+| Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
+| More displays | `displays N` (1–4) | Trial: the guest has them, but only the first is shown on the host. |
+| RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
+| OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
+| JIT | `jit true` | Apple silicon only. Off by default. |
+| Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
+| Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepShaver/src/seamless/testctl.cpp`. |
+
+## Guest setup
+
+1. **Install Mac OS 9.0.4,** if the user has only the CD. The test disk
+   here was installed this way from a 9.0.4 CD image.
+   1. Make a disk image file of 1 GB or more (for example
+      `mkfile -n 1g disk.hfv` on macOS, or `truncate -s 1G disk.hfv` on
+      Linux).
+   2. Set `disk` to that file and `cdrom` to the CD image, and add
+      `bootdriver -62` to boot from the CD.
+   3. When the guest offers to initialize the disk, accept, choosing Mac OS
+      Standard if it asks, then run the installer.
+   4. Remove `bootdriver` afterwards.
+2. **Sound:** remove `nosound` from the prefs. In the Sound control panel,
+   under Output, select Built-in. A system installed or run with `nosound`
+   has no output selected, and some programs (Kid Pix, for one) then stop
+   with an error about the sound channel.
+3. **Monitors:** use Thousands or Millions of colours for RAVE and OpenGL.
+   In seamless mode the guest's resolution follows the host display.
+4. **RAVE and OpenGL plug-ins.** Shut the guest down with Special > Shut
+   Down so the emulator quits, and copy the disk image first (`cp -c` on
+   APFS). Then:
+
+   ```
+   hmount disk.hfv
+   hrename ":System Folder:Extensions:OpenGLLibrary" ":OpenGLLibrary (Apple)"   # OpenGL only, if present
+   hcopy -m "SheepRazor RAVE.bin" ":System Folder:Extensions:"
+   hcopy -m "SheepRazor OpenGL.bin" ":System Folder:Extensions:"
+   humount
+   ```
+
+   This block was checked on a copy of a clean 9.0.4 disk, which has
+   Apple's OpenGLLibrary in Extensions. Our library has the same fragment
+   name, so Apple's file has to leave the Extensions folder. Extensions
+   Manager in the guest can do that instead. Apple's other OpenGL files
+   and QuickDraw 3D stay. Then set `rave true` and/or `opengl true`, and
+   boot.
+
+   For an HFS+ disk, one untested route is to copy the `.bin` files through
+   the shared folder and open them in the guest with StuffIt Expander.
+
+   Never run `hmount` on a disk image an emulator has open.
+5. **Shared folder:** in seamless mode the guest desktop is hidden. Use
+   Ctrl-F2 to reach the shared-folder volume, or make an alias to it.
+
+## Diagnosis
+
+Start by narrowing a fault down:
+
+1. Reproduce it and note how often it happens (for example, 1 boot in 5).
+2. Turn one feature off at a time: `jit false`, `ravegpu false`,
+   `rave false`, `opengl false`, `gfxaccel false`, window mode instead of
+   seamless.
+3. Try a fresh copy of a clean disk, and if possible upstream SheepShaver,
+   to tell this fork's faults from upstream ones.
+4. Check PLAN.md, which records known faults and what was found about them.
+
+Capture standard error each time: run the binary directly, or use
+`open --stderr FILE --stdout FILE`. The logging environment variables below
+take a file path.
+
+### JIT
+
+- The JIT runs only with `jit true`, on Apple silicon. If a fault goes away
+  with `jit false`, suspect the JIT (or timing).
+- `SS_JIT_STATS=1`: a line of compile and flush counts every 5 seconds.
+- `SS_JIT_SELFTEST=1`: runs the self-modifying-code tests at start and
+  exits. Exit status 0 means they passed; it needs `jit true`, and exits 1
+  without it.
+- `SS_JIT_DENY=...`: opcodes left to the interpreter. `all` compiles
+  nothing. Otherwise give a comma list: `63` is a primary opcode, `31.266`
+  a primary opcode with its extended opcode. Bisect with it to find a
+  miscompiled instruction.
+- `SS_DISABLE_JIT_CHAIN=1`: no direct jumps between blocks.
+- `SS_JIT_FULL_FLUSH=1`: flush the whole code cache on any code change, as
+  before per-block invalidation.
+- `SS_JIT_STORE_CHECK=0`: stop catching guest stores over compiled code.
+  Programs that write code without flushing caches, such as Quake III,
+  need the check.
+- `SS_JIT_CHECK=1`: checks the JIT's own tables as it runs, and reports
+  failures as `PPC-JIT-A64-CHECK` lines.
+- `SS_JIT_DUMP=FILE`: writes every compiled block (guest address and host
+  code) to FILE.
+- The checker build (`-DPPC_A64_JIT_VERIFY=1`) runs each block on the
+  interpreter first and compares the result with the compiled code.
+  Differences go to standard error. It turns chaining off.
+- isync, lswx and stswx always go to the interpreter.
+
+### GPU, RAVE and OpenGL
+
+- `RAVE_LOG=FILE`: a trace of the RAVE engine. Each draw context's line
+  says what draws it: the GPU driver (such as `metal`), or "the rasteriser
+  here" with the reason (`ravegpu is off`, `no GPU device: ...`,
+  `GPU set-up failed: ...`).
+- `RAVE_BACKEND=soft`: forces the CPU rasteriser. Compare its picture with
+  the GPU's.
+- `SDL_GPU_DRIVER=metal|vulkan|direct3d12`: picks SDL's GPU backend.
+- `GL_LOG=FILE`: traces every OpenGL call. `GL_LOG_MAX` caps the trace
+  (default 200000 lines); after that, only agl calls and call counts are
+  logged.
+- `GL_EXTENSIONS=...`: replaces the extension string, which is empty by
+  default.
+- If a guest program reports that OpenGL is missing, check four things: is
+  `opengl` on, is our library in Extensions, is Apple's still there, and
+  does standard error say anything?
+- Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
+  the host side alone. The build commands are at the top of their
+  sources.
+
+### Seamless mode and display
+
+- `SEAMLESS_LOG=FILE`: a time-stamped log of seamless mode.
+- `VIDEO_LOG=FILE`: what the guest asks the video driver.
+- Compare against `screen seamless/overlay` and window mode. Ctrl-F2
+  shows what the guest itself drew.
+- With `testctl` set:
+  - `tools/guestwin/guestwin.py --port N` prints the guest's window tree;
+  - `tools/guestwin/hostcheck.py --port N` checks the host windows against
+    it (exit 0 means they match);
+  - the testctl `shot PATH` command saves the guest screen.
+- `tests/seamless/run.sh` runs the unit tests.
+- `tools/sdlcap` checks which SDL3 window features a new host supports.
+
+### Crashes and hangs
+
+- macOS crash reports are in `~/Library/Logs/DiagnosticReports`
+  (`SheepRazor-*.ips`).
+- For a hang, `sample PID 10` shows where the host threads are.
+- `ignoresegv` and `ignoreillegal` default to true, which hides guest
+  faults. Setting them to false can show where the guest goes wrong.
+- In a debugger, take the backtraces (`bt all`) and detach at once. Do not
+  leave the emulator stopped.
+
+## Filing a trouble report
+
+For people outside the project. Open an issue where you got the source.
+Include:
+
+1. **What happened:**
+   - what was expected;
+   - how often it happens;
+   - the steps from a fresh boot.
+2. **The diagnosis so far** (for an agent):
+   - every setting toggled, and the result of each;
+   - the logs read;
+   - what is ruled out;
+   - the suspected part.
+
+   Mark guesses as guesses.
+3. **The build:**
+   - `git rev-parse HEAD` and `git status --short`;
+   - any extra build flags;
+   - `xcodebuild -version` and `brew list --versions sdl3 gmp mpfr` (or
+     the compiler and SDL versions on other hosts).
+4. **The host:**
+   - macOS:
+     - `sw_vers`;
+     - `sysctl -n hw.model machdep.cpu.brand_string hw.memsize hw.ncpu`;
+     - `system_profiler SPDisplaysDataType`, for GPU, displays,
+       resolutions and scaling.
+
+     Do not send `SPHardwareDataType`, which carries the serial number.
+   - Windows (PowerShell): `Get-CimInstance` on `Win32_OperatingSystem`
+     (Caption, Version), `Win32_ComputerSystem` (Model,
+     TotalPhysicalMemory), `Win32_Processor` (Name) and
+     `Win32_VideoController` (Name, DriverVersion).
+   - Linux:
+     - `uname -srm`;
+     - `PRETTY_NAME` from `/etc/os-release`;
+     - `lscpu`;
+     - `free -h`;
+     - `cat /proc/device-tree/model` (Raspberry Pi);
+     - `echo $XDG_SESSION_TYPE`;
+     - `vulkaninfo --summary` or `glxinfo -B`.
+   - On every host, the number of displays and how they are arranged.
+5. **The guest:**
+   - the Mac OS version, from About This Computer;
+   - the ROM's kind, size and SHA-256 (`shasum -a 256 ROM`);
+   - `ramsize`;
+   - the Monitors depth and resolution;
+   - the Extensions Manager set, or the list of non-Apple extensions;
+   - the program, its version and its own settings (renderer chosen and so
+     on).
+6. **The prefs file,** with paths and names replaced.
+7. **Logs and pictures:**
+   - the relevant part of standard error and of any `*_LOG` file;
+   - the crash report;
+   - screenshots.
+
+   Remove user names and paths from all of them.
+
+Never attach ROM files, disk images, install media, the user's documents,
+serial numbers or network addresses.
+
+## Rules for agents working on this repository
+
+- **Content:**
+  - Never add ROMs, Mac OS or disk images, Apple binaries or headers,
+    disassembly, or third-party program data. Keep extracted material
+    outside the tree.
+  - Credit outside sources in COPYRIGHT and README's Origin section.
+  - A file changed from upstream gets a "Changed for SheepRazor" line under
+    its copyright and an entry in COPYRIGHT.
+  - New files say "Part of SheepRazor".
+- **Records:** PLAN.md is the project log. Record findings, measurements
+  and decisions there, with dates.
+- **The user's computer:**
+  - While the user is at it, do not post host mouse or keyboard events or
+    take focus. Start the emulator in the background (`open -g` on macOS)
+    and SDL test programs with `SDL_MAC_BACKGROUND_APP=1`.
+  - Send testctl input only to VMs you started. Its pointer commands
+    override the host pointer for three seconds.
+  - Do not stop emulators you did not start: match processes on the VM
+    path, not the app name.
+  - Say so before you shut down or restart the user's guest.
+  - After test runs, leave no guest dialogs open, and never change the host
+    display's resolution.
+  - Work on copies of disk images. Never mount or write an image that an
+    emulator has open.
+  - Ask before installing software.
+- **Upstream** (macemu and its forks): nothing goes there (pushes, pull
+  requests, issues or comments) until the owner has reviewed it. Text
+  meant for upstream names neither this project nor local paths or
+  machines.
+- **Commits:** no AI attribution trailers (Co-Authored-By, session links).
+  Push only when asked.
