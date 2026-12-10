@@ -37,6 +37,7 @@
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
 #include "rave.h"
+#include "opengl.h"
 
 // Used for NativeOp trampolines
 #include "video.h"
@@ -1612,6 +1613,18 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		double f1 = fpr(1);
 		gpr(3) = RaveDispatch(gpr(12), gpr(2), args, &f1);
 		fpr(1) = f1;
+		break;
+	}
+	case NATIVE_OPENGL: {
+		// r12 says which call (set by the library's stub), r2 which application's copy of the library
+		GLCall call;
+		for (int i = 0; i < 8; i++)
+			call.gpr[i] = gpr(3 + i);
+		for (int i = 0; i < 13; i++)
+			call.fpr[i] = fpr(1 + i);
+		call.sp = gpr(1);
+		call.toc = gpr(2);
+		gpr(3) = GLDispatch(gpr(12), call);
 		break;
 	}
 	case NATIVE_NQD_SYNC_HOOK:

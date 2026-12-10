@@ -1295,6 +1295,73 @@ on SDL's GPU API, and runs Graphing Calculator at 52.7 frames/s against
 29.6 with its own renderer. Worth taking from theirs: comparing GPU
 frames against a CPU reference, and counting rejected commands.
 
+OpenGL, route 2 (branch `opengl`, 2026-12-09; not committed): a stand-in
+for Apple's OpenGLLibrary, so that the guest's OpenGL calls reach the host
+directly instead of going through RAVE with ATI's private tags.
+
+- `tools/gl/mkgllib.py` makes the library ("SheepShaver OpenGL", fragment
+  name `OpenGLLibrary` as Apple's, version 1). Every gl and agl export is
+  a stub `li r12,N; b check`; the check jumps through `XLM_OPENGL_ENTRY`
+  to the native op `NATIVE_OPENGL`, and `GLDispatch` in
+  `SheepShaver/src/opengl/opengl.cpp` does the work. The function list is
+  `tools/gl/functions.txt`; `mkfunctions.py` makes `gl_functions.inc`.
+  Preference `opengl` (default false).
+- Environment: `GL_LOG=path` traces every call (line-buffered),
+  `GL_LOG_MAX` caps the trace (then agl calls only, and call counts every
+  100 swaps), `GL_EXTENSIONS` replaces the extension string (empty by
+  default).
+- Installed on the bench disk only, with Apple's OpenGLLibrary taken out of
+  its Extensions folder.
+- A bug in both generators: the `cfrg` member size was written two bytes
+  early, so the Code Fragment Manager found no fragment ("OpenGLLibrary
+  could not be found"). The RAVE plug-in loaded anyway. Both now write a
+  member byte for byte like Apple's (checked against Apple's library); the regenerated RAVE plug-in was run
+  again (registers, Graphing Calculator's Surfaces demo draws through it).
+
+Quake III Arena demo (first target; the installed game is on the bench
+disk only). With the stand-in it reaches its frame loop and quits
+cleanly through its console; nothing is drawn yet, every call only
+answers. Call mix with the JIT, about 90 swaps a second while drawing
+nothing:
+
+- Intro cinematic: per frame one `glTexSubImage2D` (512x256, RGBA,
+  unsigned byte), `glOrtho(0, 640, 480, 0, 0, 1)` and one textured
+  `GL_QUADS` in immediate mode. The first drawing target: it has a
+  known picture.
+- Game and menus, empty extension string: about 2000 `glArrayElement`
+  calls a frame inside `glBegin(GL_TRIANGLE_STRIP)`, over client arrays
+  (vertex 3 floats with stride 16, texture coordinates 2 floats, colour
+  4 unsigned bytes).
+- With `GL_EXT_compiled_vertex_array` offered, the same frames are a few
+  `glDrawElements(GL_TRIANGLES, n, GL_UNSIGNED_INT)` between
+  `glLockArraysEXT` and `glUnlockArraysEXT`, and no `glArrayElement`. So
+  the back end should offer that extension and make `glDrawElements`
+  fast; `glArrayElement` must still work. Not tried: offering
+  `GL_ARB_multitexture` (`GL_MAX_TEXTURE_UNITS_ARB` answers 1 for now).
+
+Next: a drawing back end. Transform on the host CPU, hand clip-space
+vertices to SDL's GPU API through the device, read-back and present path
+of `rave_gpu.cpp`; texture uploads; immediate mode and the client arrays.
+A software fallback for hosts without a GPU device (Haiku).
+
+Guest time base bug, found on the way (affects every program, not only
+OpenGL): the guest's time base (`mftb`, hence `UpTime()`) was host time
+since the host's boot on macOS and since 1970 on Linux; only Windows
+counted from the emulator's start. Quake III keeps uptime as int
+milliseconds, which stops at 2^31 ms (24.8 days): on a Mac up 29 days its
+clock stood still and it hung in the intro cinematic. Now the time base
+counts from the emulator's start in the interpreter (`get_tb_ticks`), the
+AArch64 JIT (`mftb`) and the 68k `Microseconds` patch (same host clock as before, only from
+the emulator's start), so that `UpTime()` and `Microseconds()` should
+agree as on a real machine; not checked by reading both in the guest.
+Run under both the JIT and the interpreter (Quake reaches its frame loop
+under each). Built only with Xcode; the Unix and Windows builds of the
+branch were not run. A candidate upstream fix; not sent.
+
+testctl `regs` (new): pc, lr, ctr, r1, r2 and the return addresses along
+the stack's back chain. A sample while the CPU runs; under the JIT, pc is
+the start of the block.
+
 ### Later: a JIT for Apple silicon hosts (branch arm64-jit, 2026-12-09; merged into main)
 
 The AArch64 JIT from rcarmo/macemu-jit (ba4a541f, Rui Carmo), with the
