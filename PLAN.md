@@ -1023,16 +1023,50 @@ Measured on the same build (bench VM, Graphing Calculator's demo):
 | Demo, window 2 | 11.4–11.6 f/s, 64–65 ms | 14.1–15.4 f/s, 51–55 ms |
 | Boot to Graphing Calculator | 16–17 s | 19–20 s |
 
-The gain is small because most of the code is compiled many times over.
-Any icbi over compiled code flushes the whole code cache, since blocks
-branch directly into one another and nothing records who branches where;
-the guest reuses memory for code often enough that a boot compiles about
-1.1 million blocks. Next, in order:
+The gain was small because most of the code was compiled many times
+over. Any icbi over compiled code flushed the whole code cache, since
+blocks branch directly into one another and nothing recorded who
+branched where; the guest reuses memory for code often enough that a
+boot compiled about 1.1 million blocks.
 
-1. Record every direct branch between blocks, so that an icbi can unlink
-   and drop only the blocks it overlaps.
-2. Compile what most often ends a block early (XO 103, opcodes 63 and 4).
-3. Run the seamless hooks' nested `Execute68k` calls, the Finder
+Per-block invalidation (2026-12-09). Every exit that may chain is now a
+recorded site: its standard epilogue is always emitted, and linking
+replaces its first word with a branch to the target's chain entry. When
+guest code changes, only the blocks over it are dropped: the exits
+linked to them get their epilogue word back, their own exits are
+unlinked and freed, and their table entries are reused. A page index
+finds the blocks a changed range touches. With blocks no longer thrown
+away, the 8 MB code cache and the 16,384-block table filled within a
+boot, so they are now 64 MB and 65,536 blocks; the cache still resets
+when full, about three times in a boot and a demo run. The list of
+addresses that do not compile is now cleared only where code changed
+(Graphing Calculator writes code as it runs, and each write had made
+the JIT retry about 330,000 failed compiles a demo run).
+
+Checked: `SS_JIT_CHECK=1` (the tables after every drop, in full every
+128th drop and 1024th insert) through a boot and a demo run, no
+failure; the comparing build, 854 million blocks, no difference;
+24 boots and 4 demo runs without a crash. `SS_JIT_FULL_FLUSH=1` brings
+back the old flushing, for bisecting.
+
+Three rounds in one session, each with one boot and one demo run per
+build, alternating (bench VM, boot timed to Graphing Calculator):
+
+| | Interpreter | JIT before | JIT now |
+|---|---|---|---|
+| Demo, window 1 | 29.8–30.5 f/s, 23 ms CPU a frame | 32.8–37.5 f/s, 19–21 ms | 53.4–53.7 f/s, 12.5–12.7 ms |
+| Demo, window 2 | 11.3–13.3 f/s, 59–64 ms | 12.8–15.0 f/s, 54–58 ms | 18.6–19.1 f/s, 34–35 ms |
+| Boot to Graphing Calculator | 18 s, 16 s CPU | 20–23 s, 19–20 s CPU | 18–19 s, 16 s CPU |
+| Blocks compiled, boot and demo | | 18.2–20.5 million | 319,000–326,000 |
+
+The demo's first window now runs about 75% faster than on the
+interpreter, its second about 50% faster. Boot is level with the
+interpreter, not faster, and no longer depends on how much is compiled:
+with the old flushing turned back on (and the new sizes), a boot
+compiles 338,000 blocks and still takes 18 s. Next, in order:
+
+1. Compile what most often ends a block early (XO 103, opcodes 63 and 4).
+2. Run the seamless hooks' nested `Execute68k` calls, the Finder
    highlight test and a soak with the JIT on; then decide whether it can
    be on by default.
 
