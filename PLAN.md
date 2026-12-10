@@ -1070,7 +1070,26 @@ The demo's first window now runs about 75% faster than on the
 interpreter, its second about 50% faster. Boot is level with the
 interpreter, not faster, and no longer depends on how much is compiled:
 with the old flushing turned back on (and the new sizes), a boot
-compiles 338,000 blocks and still takes 18 s. Next, in order:
+compiles 338,000 blocks and still takes 18 s.
+
+At the old sizes (8 MB, 16,384 blocks, as upstream has them), two
+alternating rounds against the JIT before, same bench: boot 17–19 s
+(before 20 s), demo 49.4–49.7 and 18.1–19.0 f/s (before 33.6–33.9 and
+13.5–14.9), 1.18–1.19 million blocks compiled (before 18.0–18.1
+million). Everything is reset 74–77 times instead of ~2: in one run the
+code cache filled 47 times and the table 28. `SS_JIT_CHECK=1` there: 1,832
+table checks, no failure. So most of the gain does not need the bigger
+tables, but they cut compiles by a further factor of four.
+
+The change is ported to upstream (rcarmo/macemu-jit) on a local branch
+of its clone, `sheepshaver-jit-per-block-invalidation`, with their
+sizes, in-place writes flushed with `jit_cache_flush` (they have no
+W^X window), and a PR description drafted; nothing pushed. It is only
+compiled there (clang on macOS, both with and without their benchmark
+counters) and passes their two grep-based contract scripts; it has not
+run on Linux arm64.
+
+Next, in order:
 
 1. Compile what most often ends a block early (XO 103, opcodes 63 and 4).
 2. Run the seamless hooks' nested `Execute68k` calls, the Finder
