@@ -112,6 +112,28 @@ static bool seamless_fake_on = false;
 static volatile bool seamless_displays_changed = false;	// A display event came in
 static bool seamless_read_layout(SeamlessLayout &l);
 const int SEAMLESS_GUEST_MBAR = 20;				// Menu bar height of the guest
+// More than one guest display (SheepShaver, prefs item "displays"). The
+// seamless code then works on a canvas: a copy of every display's frame,
+// laid out as the guest has the displays arranged. With one display there
+// is no canvas and everything is taken from the host surface as before.
+struct SeamlessExtra {
+	int index;					// 1..3, as the video driver numbers them
+	int x, y, w, h;				// On the canvas
+	uint32 base;				// Its frame buffer (guest address)
+	int host_x, host_y;			// Host position of its top left corner
+	int host_top;				// Rows of the host display above it
+};
+static std::vector<uint32> seamless_canvas;		// Bytes A,R,G,B in memory, as the guest has them
+static int seamless_cw = 0, seamless_ch = 0;	// Its size
+static int seamless_mx = 0, seamless_my = 0;	// Where the main display is on it
+static int seamless_cmw = 0, seamless_cmh = 0;	// The size of the main display it was laid out for
+static bool seamless_canvas_stale = false;		// Copy all of the main display at the next frame
+static std::vector<SeamlessExtra> seamless_extras;
+struct SeamlessFakeDisplay { int on; int x, y, w, h, top; };	// on: 0 the real one, 1 this one, 2 none
+static SeamlessFakeDisplay seamless_fake_extra[4];	// From testctl, in place of a real host display
+static void seamless_update_displays(void);
+static bool seamless_pointer_extra(float gx, float gy, int &x, int &y);
+
 // The emulator's main thread never goes back to the host's event loop, so
 // what the host's own calls leave for "later" release is never released
 // unless a pool is put round them here. A host window that was closed
@@ -1155,11 +1177,17 @@ static int present_sdl_video()
 #ifdef ENABLE_SEAMLESS
 	// Seamless mode: pixels outside guest windows become fully transparent
 	if (seamless_mode) {
+		// The mask covers the canvas; this window shows the main display
+		const int mask_stride = seamless_canvas.empty() ? host_surface->w : seamless_cw;
 		const uint8 *mask = seamless::Mask();
+		if (!seamless_canvas.empty() && (host_surface->w != seamless_cmw || host_surface->h != seamless_cmh))
+			mask = NULL;			// The main display is changing size; the canvas follows at the next tick
+		if (mask)
+			mask += (size_t)seamless_my * mask_stride + seamless_mx;
 		const int mask_w = host_surface->w;
 		uint32_t *row = seamless_dst;
 		for (int y = 0; y < sdl_update_video_rect.h; y++) {
-			const uint8 *m = mask ? mask + (size_t)(sdl_update_video_rect.y + y) * mask_w + sdl_update_video_rect.x : NULL;
+			const uint8 *m = mask ? mask + (size_t)(sdl_update_video_rect.y + y) * mask_stride + sdl_update_video_rect.x : NULL;
 			for (int x = 0; x < sdl_update_video_rect.w; x++)
 				row[x] = (m && m[x]) ? (row[x] | 0xff000000) : 0;
 			row += dstPitch >> 2;
@@ -1198,7 +1226,7 @@ static int present_sdl_video()
 					memset((uint8 *)shape->pixels + (size_t)y * shape->pitch, 0xff, (size_t)shape->w * 4);
 			}
 			for (int y = sy; y < sy + sh; y++) {
-				const uint8 *m = mask + (size_t)y * mask_w;
+				const uint8 *m = mask + (size_t)y * mask_stride;
 				uint32_t *sp = (uint32_t *)((uint8 *)shape->pixels + (size_t)(y + seamless_top) * shape->pitch);
 				for (int x = sx; x < sx + sw; x++)
 					sp[x] = m[x] ? 0xffffffff : 0;
@@ -2053,10 +2081,253 @@ static void seamless_host_frame(bool have_dirty)
 		return;
 	SeamlessPool pool;
 	(void)pool;
-	const SDL_Rect d = have_dirty ? sdl_update_video_rect : SDL_Rect{0, 0, 0, 0};
-	seamless::HostFrame((const uint8 *)host_surface->pixels, host_surface->pitch, host_surface->w, host_surface->h,
-		host_surface == guest_surface, d.x, d.y, d.w, d.h, seamless_px, seamless_py,
-		seamless_layout.x, seamless_layout.y + seamless_top);
+	SDL_Rect d = have_dirty ? sdl_update_video_rect : SDL_Rect{0, 0, 0, 0};
+	if (seamless_canvas.empty()) {
+		seamless::HostFrame((const uint8 *)host_surface->pixels, host_surface->pitch, host_surface->w, host_surface->h,
+			host_surface == guest_surface, d.x, d.y, d.w, d.h, seamless_px, seamless_py,
+			seamless_layout.x, seamless_layout.y + seamless_top);
+		return;
+	}
+
+	// Bring the canvas up to date. The other displays first: their frames
+	// are compared with it row by row.
+	const int cw = seamless_cw;
+	SDL_Rect changed[4];
+	for (size_t i = 0; i < seamless_extras.size(); i++) {
+		const SeamlessExtra &e = seamless_extras[i];
+		const uint8 *src = Mac2HostAddr(e.base);
+		int x0 = e.w, x1 = -1, y0 = e.h, y1 = -1;
+		for (int y = 0; y < e.h; y++, src += (size_t)e.w * 4) {
+			uint32 *dst = &seamless_canvas[(size_t)(e.y + y) * cw + e.x];
+			if (memcmp(dst, src, (size_t)e.w * 4) == 0)
+				continue;
+			const uint32 *sp = (const uint32 *)src;
+			int l = 0, r = e.w - 1;
+			while (dst[l] == sp[l]) l++;
+			while (dst[r] == sp[r]) r--;
+			memcpy(dst + l, sp + l, (size_t)(r - l + 1) * 4);
+			if (l < x0) x0 = l;
+			if (r > x1) x1 = r;
+			if (y < y0) y0 = y;
+			y1 = y;
+		}
+		changed[i] = y1 < 0 ? SDL_Rect{0, 0, 0, 0} : SDL_Rect{e.x + x0, e.y + y0, x1 - x0 + 1, y1 - y0 + 1};
+	}
+	// The main display: what the host surface is known to have new
+	// (not while it is changing size: the canvas is laid out again at the next tick)
+	if (host_surface->w != seamless_cmw || host_surface->h != seamless_cmh)
+		return;
+	if (seamless_canvas_stale) {
+		seamless_canvas_stale = false;
+		d = SDL_Rect{0, 0, host_surface->w, host_surface->h};
+	}
+	const bool raw = host_surface == guest_surface;
+	for (int y = d.y; y < d.y + d.h; y++) {
+		const uint32 *src = (const uint32 *)((const uint8 *)host_surface->pixels + (size_t)y * host_surface->pitch) + d.x;
+		uint32 *dst = &seamless_canvas[(size_t)(seamless_my + y) * cw + seamless_mx + d.x];
+		if (raw)
+			memcpy(dst, src, (size_t)d.w * 4);
+		else
+			for (int x = 0; x < d.w; x++)
+				dst[x] = __builtin_bswap32(src[x]);
+	}
+	const uint8 *pixels = (const uint8 *)&seamless_canvas[0];
+	seamless::HostFrame(pixels, cw * 4, cw, seamless_ch, true, d.w ? d.x + seamless_mx : 0, d.w ? d.y + seamless_my : 0, d.w, d.h,
+		seamless_px, seamless_py, 0, 0);
+	const bool only = seamless::host_pixels_only;
+	seamless::host_pixels_only = true;
+	for (size_t i = 0; i < seamless_extras.size(); i++)
+		if (changed[i].w > 0)
+			seamless::HostFrame(pixels, cw * 4, cw, seamless_ch, true, changed[i].x, changed[i].y, changed[i].w, changed[i].h,
+				seamless_px, seamless_py, 0, 0);
+	seamless::host_pixels_only = only;
+}
+
+// Is the host pointer on a display other than the main one? If so, where
+// on the canvas.
+static bool seamless_pointer_extra(float gx, float gy, int &x, int &y)
+{
+	for (size_t i = 0; i < seamless_extras.size(); i++) {
+		const SeamlessExtra &e = seamless_extras[i];
+		if (gx >= e.host_x && gx < e.host_x + e.w && gy >= e.host_y - e.host_top && gy < e.host_y + e.h) {
+			x = e.x + (int)(gx - e.host_x);
+			y = e.y + (gy < e.host_y ? 0 : (int)(gy - e.host_y));
+			return true;
+		}
+	}
+	return false;
+}
+
+// The host display that goes with the guest's display 'index' (1..3): the
+// host's displays other than the primary one, in the order the host lists
+// them. 'top' is the rows the host menu bar takes there.
+static bool seamless_host_display(int index, SDL_Rect &r, int &top)
+{
+	if (index < 1 || index > 3)
+		return false;
+	if (seamless_fake_extra[index].on == 2)
+		return false;
+	if (seamless_fake_extra[index].on) {
+		const SeamlessFakeDisplay &f = seamless_fake_extra[index];
+		r = SDL_Rect{f.x, f.y, f.w, f.h};
+		top = f.top;
+		return true;
+	}
+	if (seamless_fake_on)
+		return false;				// A test layout: only what the test gives
+	int n = 0, k = 0;
+	bool found = false;
+	SDL_DisplayID *ids = SDL_GetDisplays(&n);
+	const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+	for (int i = 0; ids && i < n && !found; i++) {
+		if (ids[i] == primary || ++k != index)
+			continue;
+		found = SDL_GetDisplayBounds(ids[i], &r) && r.w >= 320 && r.h >= 240;
+	}
+	SDL_free(ids);
+	top = 0;
+#ifdef SDL_PLATFORM_MACOS
+	extern int seamless_host_menubar_height_at(int x, int y);
+	if (found)
+		top = seamless_host_menubar_height_at(r.x + r.w / 2, r.y + r.h / 2);
+#endif
+	return found;
+}
+
+void seamless_set_fake_extra(int index, int on, int x, int y, int w, int h, int top)
+{
+	if (index < 1 || index > 3)
+		return;
+	const SeamlessFakeDisplay f = { on, x, y, w, h, top };
+	seamless_fake_extra[index] = f;
+}
+
+// Once a tick: which of the guest's displays are shown, where the guest
+// has them and where they are on the host. Lays out the canvas to match.
+// Also keeps the guest's displays after the first in step with the host's:
+// their size, whether they are there at all, and where they are relative
+// to the main one.
+static void seamless_update_displays(void)
+{
+	extern int VideoExtraCount(void);
+	extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
+	extern void VideoExtraSize(int index, int w, int h);
+	const VIDEO_MODE &mode = drv->mode;
+	const int mw = VIDEO_MODE_X, mh = VIDEO_MODE_Y;
+	std::vector<SeamlessExtra> ex;
+	int main_l = 0, main_t = 0;
+	const int count = seamless_per_window ? VideoExtraCount() : 0;
+	if (count > 0) {
+		std::vector<seamless::GuestDisplay> gd;
+		if (!seamless::ReadGuestDisplays(gd))
+			return;						// Keep what there was
+		static int asked_w[4], asked_h[4], asked_age[4], off[4], moved_x[4], moved_y[4], moved_set[4];
+		static int move_wait = 0;
+		if (move_wait > 0)
+			move_wait--;
+		const bool hooks = seamless::GuestHookAlive();
+		// A guest that has started again has its displays on, and where it
+		// puts them itself: what was asked of the last one counts no more
+		static uint32 resets = 0;
+		if (resets != seamless::ResetCount()) {
+			resets = seamless::ResetCount();
+			for (int i = 0; i < 4; i++)
+				off[i] = moved_set[i] = 0;
+		}
+		for (int i = 1; i <= 3; i++) {
+			int w = 0, h = 0, depth = 0, refnum = 0;
+			const uint32 base = VideoExtraBase(i, w, h, depth, refnum);
+			if (!base)
+				continue;
+			SDL_Rect hr;
+			int top = 0;
+			const bool have_host = seamless_host_display(i, hr, top);
+			// Is it there on the host? If not, the guest's Display Manager
+			// is asked to switch it off (which moves the windows on it to
+			// another display), and on again when a host display comes.
+			if (hooks && move_wait == 0 && seamless::DisplayCallResult() != 1 && have_host == (off[i] != 0)) {
+				off[i] = !have_host;
+				move_wait = 120;
+				moved_set[i] = 0;
+				seamless::RequestDisplayCall(have_host ? 3 : 2, refnum, 0, 0);
+				seamless::DebugLog("display %d: %s", i + 1, have_host ? "there is a host display for it again: asked to switch it on" : "no host display for it: asked to switch it off");
+			}
+			if (!have_host)
+				continue;
+			// Its size
+			const int want_w = hr.w, want_h = hr.h - top;
+			if (asked_age[i] > 0)
+				asked_age[i]--;
+			if ((w != want_w || h != want_h) && (asked_w[i] != want_w || asked_h[i] != want_h || asked_age[i] == 0)) {
+				asked_w[i] = want_w; asked_h[i] = want_h; asked_age[i] = 600;
+				VideoExtraSize(i, want_w, want_h);
+				seamless::DebugLog("display %d: host display at %d,%d %dx%d with %d rows of menu bar; guest display to be %dx%d (is %dx%d)",
+					i + 1, hr.x, hr.y, hr.w, hr.h, top, want_w, want_h, w, h);
+			}
+			// Where the guest has it
+			const seamless::GuestDisplay *g = NULL;
+			for (size_t k = 0; k < gd.size(); k++) {
+				if (gd[k].refnum == refnum)
+					g = &gd[k];
+				else if (gd[k].main) {
+					main_l = gd[k].left; main_t = gd[k].top;
+				}
+			}
+			if (!g || !g->active || g->base != base || g->depth != 32 || g->right - g->left != w || g->bottom - g->top != h
+			 || w != want_w || h != want_h)
+				continue;				// Not there, or not as it will be
+			// Where it should be: as the host's displays lie to each other
+			const int tx = hr.x - seamless_layout.x, ty = hr.y + top - (seamless_layout.y + seamless_top);
+			if (hooks && move_wait == 0 && seamless::DisplayCallResult() != 1 && (g->left != tx || g->top != ty)
+			 && (!moved_set[i] || moved_x[i] != tx || moved_y[i] != ty)) {
+				moved_set[i] = 1; moved_x[i] = tx; moved_y[i] = ty;
+				move_wait = 120;
+				seamless::RequestDisplayCall(1, refnum, tx, ty);
+				seamless::DebugLog("display %d: the guest has it at %d,%d; asked to move it to %d,%d", i + 1, g->left, g->top, tx, ty);
+			}
+			const SeamlessExtra e = { i, g->left, g->top, w, h, base, hr.x, hr.y + top, top };
+			ex.push_back(e);
+		}
+	}
+
+	// The canvas: the box round the main display (at 0,0 in the guest) and the others
+	int x0 = 0, y0 = 0, x1 = mw, y1 = mh;
+	for (size_t i = 0; i < ex.size(); i++) {
+		x0 = std::min(x0, ex[i].x); y0 = std::min(y0, ex[i].y);
+		x1 = std::max(x1, ex[i].x + ex[i].w); y1 = std::max(y1, ex[i].y + ex[i].h);
+	}
+	(void)main_l; (void)main_t;
+	std::vector<seamless::Display> ds;
+	const seamless::Display md = { -x0, -y0, mw, mh, seamless_layout.x, seamless_layout.y + seamless_top };
+	ds.push_back(md);
+	for (size_t i = 0; i < ex.size(); i++) {
+		ex[i].x -= x0; ex[i].y -= y0;
+		const seamless::Display d = { ex[i].x, ex[i].y, ex[i].w, ex[i].h, ex[i].host_x, ex[i].host_y };
+		ds.push_back(d);
+	}
+	bool same = ex.size() == seamless_extras.size() && seamless_mx == -x0 && seamless_my == -y0 && seamless_cmw == mw && seamless_cmh == mh
+		&& (ex.empty() ? seamless_canvas.empty() : (seamless_cw == x1 - x0 && seamless_ch == y1 - y0));
+	for (size_t i = 0; same && i < ex.size(); i++)
+		same = memcmp(&ex[i], &seamless_extras[i], sizeof(SeamlessExtra)) == 0;
+	seamless::SetDisplays(ds, x0, y0);
+	if (same)
+		return;
+	seamless_extras = ex;
+	seamless_mx = -x0; seamless_my = -y0;
+	seamless_cmw = mw; seamless_cmh = mh;
+	if (ex.empty()) {
+		seamless_cw = seamless_ch = 0;
+		std::vector<uint32>().swap(seamless_canvas);
+		seamless::DebugLog("displays: one");
+	} else {
+		seamless_cw = x1 - x0; seamless_ch = y1 - y0;
+		seamless_canvas.assign((size_t)seamless_cw * seamless_ch, 0);
+		seamless_canvas_stale = true;
+		seamless::DebugLog("displays: %d, canvas %dx%d, main display at %d,%d on it", (int)ex.size() + 1, seamless_cw, seamless_ch, seamless_mx, seamless_my);
+		for (size_t i = 0; i < ex.size(); i++)
+			seamless::DebugLog("  display %d: %dx%d at %d,%d on the canvas, on the host at %d,%d", ex[i].index + 1, ex[i].w, ex[i].h, ex[i].x, ex[i].y, ex[i].host_x, ex[i].host_y);
+	}
+	update_sdl_video(NULL, 0, 0, mw, mh);		// The overlay's mask is laid out anew
 }
 
 // Tell the guest where the host pointer is. Seamless mode does not use
@@ -2069,6 +2340,11 @@ static void seamless_feed_pointer(void)
 	float gx, gy;
 	int wx, wy;
 	SDL_GetGlobalMouseState(&gx, &gy);
+	int ex, ey;
+	if (seamless_pointer_extra(gx, gy, ex, ey)) {
+		drv->mouse_moved(ex + seamless::OriginX(), ey + seamless::OriginY());
+		return;
+	}
 	SDL_GetWindowPosition(sdl_window, &wx, &wy);
 	wy += seamless_top;
 	const float m = get_mag_rate();
@@ -2090,6 +2366,9 @@ static bool seamless_pointer_on_guest(void)
 	float gx, gy;
 	int wx, wy;
 	SDL_GetGlobalMouseState(&gx, &gy);
+	int ex, ey;
+	if (seamless_pointer_extra(gx, gy, ex, ey))
+		return seamless::OpaqueAt(ex, ey) || seamless::HitAt(ex, ey);
 	SDL_GetWindowPosition(sdl_window, &wx, &wy);
 	wy += seamless_top;
 	const float m = get_mag_rate();
@@ -2097,7 +2376,7 @@ static bool seamless_pointer_on_guest(void)
 	if (y < 0 && y >= -seamless_top)
 		y = 0;
 	const int x = (int)((gx - wx) / m);
-	return seamless::OpaqueAt(x, y) || seamless::HitAt(x, y);
+	return seamless::OpaqueAt(x + seamless_mx, y + seamless_my) || seamless::HitAt(x + seamless_mx, y + seamless_my);
 }
 
 // The layout the host calls for now: the primary display, less the rows
@@ -2344,8 +2623,20 @@ static void seamless_tick(void)
 	// guest depth is (one frame behind for the lower depths).
 	(void)depth32;
 	const bool have32 = host_surface && host_surface->w == VIDEO_MODE_X && host_surface->h == VIDEO_MODE_Y;
-	seamless::Rect d = seamless::Update(VIDEO_MODE_X, VIDEO_MODE_Y,
-		have32 ? (const uint8 *)host_surface->pixels : NULL, have32 ? host_surface->pitch : 0);
+	seamless_update_displays();
+	seamless::Rect d;
+	if (seamless_canvas.empty())
+		d = seamless::Update(VIDEO_MODE_X, VIDEO_MODE_Y,
+			have32 ? (const uint8 *)host_surface->pixels : NULL, have32 ? host_surface->pitch : 0);
+	else {
+		d = seamless::Update(seamless_cw, seamless_ch, (const uint8 *)&seamless_canvas[0], seamless_cw * 4);
+		// Of that, what is on the main display
+		const int x0 = std::max(d.x - seamless_mx, 0), y0 = std::max(d.y - seamless_my, 0);
+		const int x1 = std::min(d.x + d.w - seamless_mx, (int)VIDEO_MODE_X), y1 = std::min(d.y + d.h - seamless_my, (int)VIDEO_MODE_Y);
+		d.x = x0; d.y = y0;
+		d.w = x1 > x0 && y1 > y0 ? x1 - x0 : 0;
+		d.h = y1 - y0;
+	}
 	if (d.w > 0)
 		update_sdl_video(NULL, d.x, d.y, d.w, d.h);
 
@@ -2360,6 +2651,10 @@ static void seamless_tick(void)
 	// The rows above the guest screen belong to the guest menu bar
 	if (seamless_py < 0 && seamless_py >= -seamless_top && seamless_px >= 0 && seamless_px < VIDEO_MODE_X)
 		seamless_py = 0;
+	// From here on they are canvas coordinates
+	seamless_px += seamless_mx;
+	seamless_py += seamless_my;
+	(void)seamless_pointer_extra(gx, gy, seamless_px, seamless_py);
 	// The overlay takes the mouse over what it shows, during a drag, and
 	// everywhere while a menu is open (a click elsewhere must close it).
 	const bool opaque = seamless::GuestButtonDown() || seamless::MenuOpen() || seamless::OpaqueAt(seamless_px, seamless_py);
@@ -2397,7 +2692,7 @@ static void seamless_tick(void)
 	// (not from another Space, while the guest screen has one of its own)
 	if (moved && !mouse_grabbed && !TestCtlHoldsPointer() && (opaque || seamless::HitAt(seamless_px, seamless_py))
 	 && (space_state == 0 || seamless_app_active()))
-		drv->mouse_moved(ti.guest_x, ti.guest_y);
+		drv->mouse_moved(ti.guest_x + seamless::OriginX(), ti.guest_y + seamless::OriginY());
 
 	// Applied on every tick (see HostClickThrough for why)
 	seamless::HostClickThrough(sdl_window, !opaque);

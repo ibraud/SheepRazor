@@ -194,6 +194,30 @@ bool RasteriseRegion(const uint8 *rgn, size_t size, int width, int height, SpanF
 }
 
 
+void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy)
+{
+	if (rgn.size() < 10 || (dx == 0 && dy == 0))
+		return;
+	size_t size = (uint16)be16(&rgn[0]);
+	if (size > rgn.size())
+		size = rgn.size();
+	struct Put { static void at(uint8 *p, int d) { const int v = be16(p) + d; p[0] = (uint8)(v >> 8); p[1] = (uint8)v; } };
+	Put::at(&rgn[2], dy); Put::at(&rgn[4], dx); Put::at(&rgn[6], dy); Put::at(&rgn[8], dx);
+	size_t pos = 10;
+	while (pos + 2 <= size) {				// Rows: y, then x values up to the end mark
+		if (be16(&rgn[pos]) == 0x7fff)
+			break;
+		Put::at(&rgn[pos], dy);
+		pos += 2;
+		while (pos + 2 <= size && be16(&rgn[pos]) != 0x7fff) {
+			Put::at(&rgn[pos], dx);
+			pos += 2;
+		}
+		pos += 2;
+	}
+}
+
+
 #ifndef SEAMLESS_NO_GUEST
 
 /*
@@ -371,8 +395,12 @@ static std::vector<LayerProcess> layer_processes;
 static std::vector<std::pair<uint32, int> > layer_seen;	// Layer, tick first seen
 static bool req_fronted = false;		// The owning application has been asked to come forward
 
+static uint32 reset_count = 0;
+uint32 ResetCount(void) { return reset_count; }
+
 void GuestReset(void)
 {
+	reset_count++;
 	hook_installed = false;
 	hook_age = 1000000;
 	hook_wait = 0;
@@ -519,9 +547,138 @@ static std::string cur_app_name(void)
 	return name;
 }
 
+// A call to the guest's Display Manager, asked for from the host and made
+// here, where an application is fetching an event (trial).
+//   op 1: move the display to x,y   2: disable it   3: enable it   4: make it the main display
+static volatile int dm_op = 0;
+static int dm_refnum = 0, dm_x = 0, dm_y = 0;
+static int dm_result = 0;
+
+void RequestDisplayCall(int op, int refnum, int x, int y)
+{
+	dm_refnum = refnum;
+	dm_x = x;
+	dm_y = y;
+	dm_result = 1;			// Pending
+	dm_op = op;
+}
+
+int DisplayCallResult(void)
+{
+	return dm_result;
+}
+
+static void display_call(const M68kRegisters *regs)
+{
+	const int op = dm_op;
+	dm_op = 0;
+
+	if (op == 7) {
+		// DMNewDisplay for the driver dm_refnum, with mode dm_x (trial)
+		static const uint8 newdisp_template[] = {
+			0x55, 0x8f,					// subq.l	#2,sp
+			0x2f, 0x0b,					// move.l	a3,-(sp)		where the device goes
+			0x3f, 0x01,					// move.w	d1,-(sp)		driver
+			0x2f, 0x02,					// move.l	d2,-(sp)		mode
+			0x42, 0xa7,					// clr.l	-(sp)			reserved
+			0x42, 0xa7,					// clr.l	-(sp)			display ID: a new one
+			0x42, 0xa7,					// clr.l	-(sp)			no component
+			0x42, 0xa7,					// clr.l	-(sp)			no display state
+			0x30, 0x3c, 0x0d, 0x23,		// move.w	#$0d23,d0		DMNewDisplay
+			0xab, 0xeb,					// _DisplayDispatch
+			0x30, 0x1f,					// move.w	(sp)+,d0
+			M68K_RTS >> 8, M68K_RTS & 0xff
+		};
+		BUILD_SHEEPSHAVER_PROCEDURE(newdisp);
+		M68kRegisters r = *regs;
+		const uint32 scratch = guest_scratch();
+		WriteMacInt32(scratch, 0);
+		r.a[3] = scratch;
+		r.d[1] = (uint32)dm_refnum;
+		r.d[2] = (uint32)dm_x;
+		Execute68k(newdisp, &r);
+		dm_result = (int16)r.d[0] <= 0 ? (int16)r.d[0] : -32768;
+		DebugLog("display call: new display for driver %d, mode %d: result %d, device %08x", dm_refnum, dm_x, (int)(int16)r.d[0], (unsigned)ReadMacInt32(scratch));
+		return;
+	}
+
+	// The device with this driver
+	uint32 gd = ReadMacInt32(0x8a8);		// DeviceList
+	for (int n = 0; gd && n < 16; n++) {
+		const uint32 p = ReadMacInt32(gd);
+		if ((int16)ReadMacInt16(p) == dm_refnum)
+			break;
+		gd = ReadMacInt32(p + 30);			// gdNextGD
+	}
+	if (!gd) {
+		dm_result = -1;
+		DebugLog("display call %d: no device with driver %d", op, dm_refnum);
+		return;
+	}
+
+	static const uint8 move_template[] = {
+		0x55, 0x8f,					// subq.l	#2,sp
+		0x2f, 0x0a,					// move.l	a2,-(sp)		device
+		0x3f, 0x01,					// move.w	d1,-(sp)		x
+		0x3f, 0x02,					// move.w	d2,-(sp)		y
+		0x42, 0xa7,					// clr.l	-(sp)			no display state: at once
+		0x30, 0x3c, 0x06, 0x09,		// move.w	#$0609,d0		DMMoveDisplay
+		0xab, 0xeb,					// _DisplayDispatch
+		0x30, 0x1f,					// move.w	(sp)+,d0
+		M68K_RTS >> 8, M68K_RTS & 0xff
+	};
+	static const uint8 two_template[] = {
+		0x55, 0x8f,					// subq.l	#2,sp
+		0x2f, 0x0a,					// move.l	a2,-(sp)		device
+		0x42, 0xa7,					// clr.l	-(sp)			no display state
+		0x30, 0x03,					// move.w	d3,d0			selector
+		0xab, 0xeb,					// _DisplayDispatch
+		0x30, 0x1f,					// move.w	(sp)+,d0
+		M68K_RTS >> 8, M68K_RTS & 0xff
+	};
+	static const uint8 depth_template[] = {
+		0x55, 0x8f,					// subq.l	#2,sp
+		0x2f, 0x0a,					// move.l	a2,-(sp)		device
+		0x2f, 0x02,					// move.l	d2,-(sp)		resolution
+		0x2f, 0x0b,					// move.l	a3,-(sp)		pointer to the depth mode
+		0x42, 0xa7,					// clr.l	-(sp)			reserved
+		0x42, 0xa7,					// clr.l	-(sp)			no display state
+		0x30, 0x3c, 0x0a, 0x11,		// move.w	#$0a11,d0		DMSetDisplayMode
+		0xab, 0xeb,					// _DisplayDispatch
+		0x30, 0x1f,					// move.w	(sp)+,d0
+		M68K_RTS >> 8, M68K_RTS & 0xff
+	};
+	BUILD_SHEEPSHAVER_PROCEDURE(depth);
+	BUILD_SHEEPSHAVER_PROCEDURE(move);
+	BUILD_SHEEPSHAVER_PROCEDURE(two);
+	if (op == 5) {
+		// The current resolution at depth mode dm_x (0x80 is 1 bit ... 0x85 is 32)
+		M68kRegisters r = *regs;
+		const uint32 scratch = guest_scratch();
+		WriteMacInt32(scratch, (uint32)dm_x);
+		r.a[2] = gd;
+		r.a[3] = scratch;
+		r.d[2] = (uint32)dm_y;
+		Execute68k(depth, &r);
+		dm_result = (int16)r.d[0] <= 0 ? (int16)r.d[0] : -32768;
+		DebugLog("display call: depth mode %02x on driver %d: result %d", dm_x, dm_refnum, (int)(int16)r.d[0]);
+		return;
+	}
+	M68kRegisters r = *regs;
+	r.a[2] = gd;
+	r.d[1] = (uint32)dm_x;
+	r.d[2] = (uint32)dm_y;
+	r.d[3] = op == 2 ? 0x040a : op == 3 ? 0x040b : op == 6 ? 0x040c : 0x0410;	// DMDisableDisplay, DMEnableDisplay, DMRemoveDisplay, DMSetMainDisplay
+	Execute68k(op == 1 ? move : two, &r);
+	dm_result = (int16)r.d[0] <= 0 ? (int16)r.d[0] : -32768;
+	DebugLog("display call %d on driver %d (%d,%d) in '%s': result %d", op, dm_refnum, dm_x, dm_y, cur_app_name().c_str(), (int)(int16)r.d[0]);
+}
+
 void GuestEventFilter(const M68kRegisters *regs)
 {
 	hook_age = 0;
+	if (dm_op)
+		display_call(regs);
 	const uint32 cur_layer = ReadMacInt32(LM_LayerPtr) & 0x7fffffff;
 	const uint32 psn = guest_scratch();
 
@@ -729,6 +886,52 @@ static std::vector<uint16> drag_owner;		// Which window owned each pixel at that
 static int mask_w = 0, mask_h = 0;
 static bool had_drag_ref = false;
 
+static std::vector<Display> displays;		// Main display first; empty: one display, the whole canvas
+static int origin_x = 0, origin_y = 0;		// Guest global coordinates of the canvas's top left corner
+
+void SetDisplays(const std::vector<Display> &d, int ox, int oy)
+{
+	displays = d;
+	origin_x = ox;
+	origin_y = oy;
+}
+const std::vector<Display> &Displays(void) { return displays; }
+int OriginX(void) { return origin_x; }
+int OriginY(void) { return origin_y; }
+
+bool ReadGuestDisplays(std::vector<GuestDisplay> &out)
+{
+	out.clear();
+	Reader r;
+	const uint32 main_gd = r.ptr(0x8a4);		// MainDevice
+	uint32 gd = r.ptr(0x8a8);					// DeviceList
+	for (int n = 0; gd && n < 16 && r.ok; n++) {
+		const uint32 p = r.ptr(gd);
+		if (!r.ok || !p)
+			return false;
+		GuestDisplay d;
+		d.refnum = (int16)r.u16(p);
+		const uint16 flags = r.u16(p + 20);
+		d.active = (flags & 0x8000) != 0;
+		d.main = gd == main_gd;
+		d.top = (int16)r.u16(p + 34); d.left = (int16)r.u16(p + 36);
+		d.bottom = (int16)r.u16(p + 38); d.right = (int16)r.u16(p + 40);
+		d.base = 0; d.row_bytes = 0; d.depth = 0;
+		const uint32 pmh = r.ptr(p + 22);
+		const uint32 pm = pmh ? r.ptr(pmh) : 0;
+		if (pm) {
+			d.base = ReadMacInt32(pm);			// The frame buffer is not in RAM
+			d.row_bytes = r.u16(pm + 4) & 0x3fff;
+			d.depth = r.u16(pm + 32);
+		}
+		if (!r.ok)
+			return false;
+		out.push_back(d);
+		gd = r.ptr(p + 30);						// gdNextGD
+	}
+	return r.ok && !out.empty();
+}
+
 static std::vector<Window> windows;			// Last good window list
 static std::vector<MenuRect> menus;
 static int mbar_height = 0;
@@ -778,7 +981,10 @@ static void build_base(void)
 			RasteriseRegion(&windows[i].region[0], windows[i].region.size(), mask_w, mask_h, fill_span, NULL);
 	if (show_desktop_applied)
 		memset(&base_mask[0], 0xff, base_mask.size());
-	fill_rect(0, 0, mbar_height, mask_w);
+	if (displays.empty())
+		fill_rect(0, 0, mbar_height, mask_w);
+	else										// The menu bar is on the main display
+		fill_rect(displays[0].y, displays[0].x, displays[0].y + mbar_height, displays[0].x + displays[0].w);
 	for (size_t i = 0; i < menus.size(); i++)	// One pixel of frame, two of shadow
 		fill_rect(menus[i].top - 1, menus[i].left - 1, menus[i].bottom + 2, menus[i].right + 2);
 }
@@ -805,10 +1011,22 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 	// Gather what the base mask depends on; keep the old list on a bad read
 	std::vector<Window> now;
 	if (ReadWindows(now)) {
+		if (origin_x || origin_y)
+			for (size_t i = 0; i < now.size(); i++) {	// To canvas coordinates
+				Window &w = now[i];
+				w.top -= origin_y; w.bottom -= origin_y; w.content_top -= origin_y;
+				w.left -= origin_x; w.right -= origin_x;
+				OffsetRegion(w.region, -origin_x, -origin_y);
+			}
 		windows.swap(now);
 		hook_tick();
 	}
 	read_menus(menus);
+	if (origin_x || origin_y)
+		for (size_t i = 0; i < menus.size(); i++) {
+			menus[i].top -= origin_y; menus[i].bottom -= origin_y;
+			menus[i].left -= origin_x; menus[i].right -= origin_x;
+		}
 	// The guest sets the menu bar height to 0 while a contextual menu is
 	// open (seen with the Finder's); the menu bar is still on screen then.
 	static int shown_mbar_height = 20;
@@ -828,6 +1046,8 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 	if (!menus.empty())
 		sig = fnv(sig, &menus[0], menus.size() * sizeof(MenuRect));
 	sig = fnv(sig, &mbar_height, sizeof(mbar_height));
+	if (!displays.empty())
+		sig = fnv(sig, &displays[0], displays.size() * sizeof(Display));
 	const bool sd = show_desktop;
 	if (sd != show_desktop_applied) {
 		show_desktop_applied = sd;

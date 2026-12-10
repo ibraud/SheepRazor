@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "sysdeps.h"
+#include "prefs.h"
 #include "name_registry.h"
 #include "main.h"
 #include "macos_util.h"
@@ -334,6 +335,33 @@ void DoPatchNameRegistry(void)
 			Host2Mac_memcpy(the_video_driver.addr(), video_driver, sizeof(video_driver));
 			RegistryPropertyCreate(video.addr(), "driver,AAPL,MacOS,PowerPC", the_video_driver.addr(), sizeof(video_driver));
 			RegistryPropertyCreateStr(video.addr(), "model", "SheepShaver Video");
+		}
+
+		// More displays ("displays N"), in seamless mode only: nothing else
+		// can show them or switch them off
+		const char *screen_pref = PrefsFindString("screen");
+		int displays = PrefsFindInt32("displays");
+		if (displays > 4)
+			displays = 4;
+		if (!screen_pref || strncmp(screen_pref, "seamless", 8) != 0)
+			displays = 1;
+		for (int i = 2; i <= displays; i++) {
+			extern void VideoExtraNode(int index, const uint8 *entry);
+			char name[16], model[32];
+			snprintf(name, sizeof(name), "video%d", i);
+			snprintf(model, sizeof(model), "SheepShaver Video %d", i);
+			SheepRegEntryID node;
+			if (!RegistryCStrEntryCreate(device_tree.addr(), name, node.addr())) {
+				RegistryPropertyCreateStr(node.addr(), "AAPL,connector", "monitor");
+				RegistryPropertyCreateStr(node.addr(), "device_type", "display");
+				SheepArray<sizeof(video_driver)> the_video_driver;
+				Host2Mac_memcpy(the_video_driver.addr(), video_driver, sizeof(video_driver));
+				RegistryPropertyCreate(node.addr(), "driver,AAPL,MacOS,PowerPC", the_video_driver.addr(), sizeof(video_driver));
+				RegistryPropertyCreateStr(node.addr(), "model", model);
+				uint8 entry[16];
+				Mac2Host_memcpy(entry, node.addr(), 16);
+				VideoExtraNode(i - 1, entry);
+			}
 		}
 
 		// Create "ethernet"

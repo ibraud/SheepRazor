@@ -51,10 +51,11 @@ namespace seamless {
 
 struct HostWin {
 	uint32 addr;				// Guest window record
+	int disp;					// Which display this piece of the window is on
 	SDL_Window *win;
 	SDL_Renderer *ren;
 	SDL_Texture *tex;
-	int x, y, w, h;				// Guest bounds
+	int x, y, w, h;				// The piece's bounds on the canvas
 	std::vector<uint32> pix;	// Retained pixels, ARGB, alpha 0 outside the window's shape
 	int pix_w;					// Row length of pix
 	// The guest draws a window it raises before we learn that the window
@@ -80,15 +81,35 @@ static int restack_hold = 0;			// Ticks to wait before correcting the stacking
 static int tick_count = 0;
 const uint32 UNDO_TICKS = 30;
 static int order_settle = 0;			// Ticks to wait after restacking before reading the host order
-static int origin_x = 0, origin_y = 0;	// Host position of the guest screen
+// The guest's displays as last used. A guest window gets a host window for
+// each display it shows on, cut to that display: the host gives a window
+// that reaches across two of its displays to one of them only.
+static std::vector<Display> disp;
 static bool replace_all = false;		// Place every host window again at the next frame
 
+// A piece of the window (the first, where there are several)
 static HostWin *find(uint32 addr)
 {
 	for (size_t i = 0; i < hosts.size(); i++)
 		if (hosts[i]->addr == addr)
 			return hosts[i];
 	return NULL;
+}
+
+static HostWin *find_piece(uint32 addr, int d)
+{
+	for (size_t i = 0; i < hosts.size(); i++)
+		if (hosts[i]->addr == addr && hosts[i]->disp == d)
+			return hosts[i];
+	return NULL;
+}
+
+// Where a piece belongs on the host
+static void host_pos(const HostWin *h, int &x, int &y)
+{
+	const Display &d = disp[(size_t)h->disp < disp.size() ? h->disp : 0];
+	x = d.host_x + h->x - d.x;
+	y = d.host_y + h->y - d.y;
 }
 
 static std::string host_title(const std::string &mac)
@@ -130,23 +151,25 @@ static bool make_texture(HostWin *h)
 	return true;
 }
 
-// The part of a guest window that is on the guest screen. The host window
-// is that part and no more: what lies beyond the screen has no pixels, and
-// a host window reaching onto a neighbouring display can be given to that
-// display by the host, which then shows only the empty part of it.
-static bool visible_part(const Window &gw, int width, int height, int &x, int &y, int &w, int &h)
+// The part of a guest window that is on a guest display. The host window
+// is that part and no more: what lies beyond the display has no pixels
+// there, and a host window reaching onto a neighbouring display can be
+// given to that display by the host, which then shows only the empty part
+// of it.
+static bool visible_part(const Window &gw, const Display &d, int &x, int &y, int &w, int &h)
 {
-	x = std::max((int)gw.left, 0);
-	y = std::max((int)gw.top, 0);
-	w = std::min((int)gw.right, width) - x;
-	h = std::min((int)gw.bottom, height) - y;
+	x = std::max((int)gw.left, d.x);
+	y = std::max((int)gw.top, d.y);
+	w = std::min((int)gw.right, d.x + d.w) - x;
+	h = std::min((int)gw.bottom, d.y + d.h) - y;
 	return w > 0 && h > 0;
 }
 
-static HostWin *create(const Window &gw, int x, int y, int w, int hgt)
+static HostWin *create(const Window &gw, int d, int x, int y, int w, int hgt)
 {
 	HostWin *h = new HostWin;
 	h->addr = gw.addr;
+	h->disp = d;
 	h->x = x; h->y = y;
 	h->w = w; h->h = hgt;
 	h->tex = NULL; h->ren = NULL; h->pix_w = 0;
@@ -164,7 +187,9 @@ static HostWin *create(const Window &gw, int x, int y, int w, int hgt)
 		return NULL;
 	}
 	seamless_setup_window(h->win);
-	SDL_SetWindowPosition(h->win, origin_x + h->x, origin_y + h->y);
+	int hx, hy;
+	host_pos(h, hx, hy);
+	SDL_SetWindowPosition(h->win, hx, hy);
 	return h;
 }
 
@@ -417,13 +442,14 @@ static void restack(const std::vector<uint32> &want)
 		return;
 	}
 	const std::vector<uint32> raise = PlanRaises(host_order, want);
-	for (size_t i = 0; i < raise.size(); i++) {
-		HostWin *h = find(raise[i]);
-		if (h) {
+	for (size_t i = 0; i < raise.size(); i++)
+		for (size_t k = 0; k < hosts.size(); k++) {
+			HostWin *h = hosts[k];
+			if (h->addr != raise[i])
+				continue;
 			DebugLog("restack: raise host window of %08x '%s'", h->addr, h->title.c_str());
 			SDL_RaiseWindow(h->win);
 		}
-	}
 	host_order = want;
 }
 
@@ -468,6 +494,120 @@ static bool title_point(const std::vector<Window> &ws, uint32 addr, int width, i
 	return false;
 }
 
+// What the guest draws outside its windows on a display other than the
+// main one: menus, and whatever a drag draws (outlines, icons). The main
+// display has the overlay window of the host video code for this; each
+// other display gets a window here, the size of the display, shown only
+// while a menu is open or the button has been held a moment. It then takes
+// the mouse everywhere, as the main overlay does.
+struct ExtraOverlay {
+	SDL_Window *win;
+	SDL_Renderer *ren;
+	SDL_Texture *tex;
+	int w, h, hx, hy;
+	bool shown;
+	std::vector<uint32> pix;
+};
+static ExtraOverlay overlays[8];		// By display
+static int button_ticks = 0;
+
+static void overlay_destroy(ExtraOverlay &o)
+{
+	if (o.tex) SDL_DestroyTexture(o.tex);
+	if (o.ren) SDL_DestroyRenderer(o.ren);
+	if (o.win) SDL_DestroyWindow(o.win);
+	o.tex = NULL; o.ren = NULL; o.win = NULL;
+	o.shown = false;
+}
+
+static void overlay_frame(const uint8 *pixels, int pitch, int width, bool swap)
+{
+	const uint8 *mask = Mask();
+	button_ticks = GuestButtonDown() ? button_ticks + 1 : 0;
+	const bool active = mask && pixels && !space_mode && (button_ticks > 6 || MenuOpen());
+	for (size_t k = 1; k < 8; k++) {
+		ExtraOverlay &o = overlays[k];
+		if (k >= disp.size() || (o.win && (o.w != disp[k].w || o.h != disp[k].h))) {
+			overlay_destroy(o);
+			if (k >= disp.size())
+				continue;
+		}
+		if (!active) {
+			if (o.shown) {
+				SDL_HideWindow(o.win);
+				o.shown = false;
+			}
+			continue;
+		}
+		const Display &d = disp[k];
+		if (!o.win) {
+			SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+			SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0");
+			o.w = d.w; o.h = d.h;
+			o.hx = d.host_x; o.hy = d.host_y;
+			o.win = SDL_CreateWindow("", o.w, o.h, SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT | SDL_WINDOW_HIDDEN);
+			if (o.win)
+				o.ren = SDL_CreateRenderer(o.win, NULL);
+			if (o.ren)
+				o.tex = SDL_CreateTexture(o.ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, o.w, o.h);
+			if (!o.tex) {
+				overlay_destroy(o);
+				continue;
+			}
+			SDL_SetTextureBlendMode(o.tex, SDL_BLENDMODE_NONE);
+			SDL_SetTextureScaleMode(o.tex, SDL_SCALEMODE_NEAREST);
+			seamless_setup_window(o.win);
+			SDL_SetWindowPosition(o.win, o.hx, o.hy);
+			HostShape(o.win, true, true);		// Solid: it shows and takes the mouse all over
+			o.pix.assign((size_t)o.w * o.h, 0);
+			DebugLog("overlay for display %d made: %dx%d at %d,%d", (int)k + 1, o.w, o.h, o.hx, o.hy);
+		}
+		if (o.hx != d.host_x || o.hy != d.host_y) {
+			o.hx = d.host_x; o.hy = d.host_y;
+			SDL_SetWindowPosition(o.win, o.hx, o.hy);
+		}
+		for (int y = 0; y < o.h; y++) {
+			const uint8 *m = mask + (size_t)(d.y + y) * width + d.x;
+			const uint8 *src = pixels + (size_t)(d.y + y) * pitch + (size_t)d.x * 4;
+			uint32 *dst = &o.pix[(size_t)y * o.w];
+			for (int x = 0; x < o.w; x++)
+				dst[x] = m[x] ? frame_pixel(src + (size_t)x * 4, swap) : 0;
+		}
+		SDL_UpdateTexture(o.tex, NULL, &o.pix[0], o.w * 4);
+		SDL_SetRenderDrawColor(o.ren, 0, 0, 0, 0);
+		SDL_RenderClear(o.ren);
+		SDL_RenderTexture(o.ren, o.tex, NULL, NULL);
+		SDL_RenderPresent(o.ren);
+		if (!o.shown) {
+			o.shown = true;
+			SDL_ShowWindow(o.win);
+			SDL_RaiseWindow(o.win);				// Above the windows' pieces
+		}
+	}
+}
+
+// For tests: what the overlay of display 'd' (1 = the second) last showed,
+// as a PPM file with what is transparent in magenta. -1: no such overlay.
+int HostOverlayShot(int d, const char *path)
+{
+	if (d < 1 || d >= 8 || !overlays[d].win)
+		return -1;
+	const ExtraOverlay &o = overlays[d];
+	FILE *f = fopen(path, "wb");
+	if (!f)
+		return -1;
+	fprintf(f, "P6\n%d %d\n255\n", o.w, o.h);
+	int n = 0;
+	for (size_t i = 0; i < o.pix.size(); i++) {
+		const uint32 v = o.pix[i];
+		const uint8 rgb[3] = { (uint8)((v >> 24) ? v >> 16 : 255), (uint8)((v >> 24) ? v >> 8 : 0), (uint8)((v >> 24) ? v : 255) };
+		n += (v >> 24) != 0;
+		fwrite(rgb, 1, 3, f);
+	}
+	fclose(f);
+	return o.shown ? n : -2 - n;
+}
+
 // A click sent to the guest to make it raise a window the host raised
 static int raise_phase = 0;				// 0 idle, 1 pointer moved, 2 button down
 static int raise_timer = 0;
@@ -498,27 +638,29 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 				refresh(hosts[i], pixels, pitch, width, height, swap, dx, dy, dw, dh, false);
 		return;
 	}
-	if (ox != origin_x || oy != origin_y || replace_all) {
-		// The guest screen is somewhere else on the host, or the host may
-		// have moved our windows (a display went away): place them all again
-		origin_x = ox;
-		origin_y = oy;
+	// The displays: as set, or the one the frame is
+	std::vector<Display> now = Displays();
+	if (now.empty()) {
+		const Display one = { 0, 0, width, height, ox, oy };
+		now.push_back(one);
+	}
+	bool same = now.size() == disp.size(), same_guest = same;
+	for (size_t i = 0; same && i < now.size(); i++) {
+		same_guest = same_guest && now[i].x == disp[i].x && now[i].y == disp[i].y && now[i].w == disp[i].w && now[i].h == disp[i].h;
+		same = same_guest && now[i].host_x == disp[i].host_x && now[i].host_y == disp[i].host_y;
+	}
+	bool relaid = false, place_all = false;
+	if (!same || replace_all) {
+		// A display is somewhere else on the host, or the host may have
+		// moved our windows (a display went away): place them all again,
+		// once the windows have been cut to the displays as they are now
+		disp = now;
 		replace_all = false;
-		int moved = 0;
-		for (size_t i = 0; i < hosts.size(); i++) {
-			HostWin *h = hosts[i];
-			int x = 0, y = 0;
-			SDL_GetWindowPosition(h->win, &x, &y);
-			if (x != origin_x + h->x || y != origin_y + h->y) {
-				moved++;
-				DebugLog("  host window '%s' was at %d,%d, belongs at %d,%d", h->title.c_str(), x, y, origin_x + h->x, origin_y + h->y);
-			}
-			SDL_SetWindowPosition(h->win, origin_x + h->x, origin_y + h->y);
-		}
-		DebugLog("host windows placed again from %d,%d (%d of them, %d were elsewhere)", origin_x, origin_y, (int)hosts.size(), moved);
+		relaid = !same_guest;
+		place_all = true;
 	}
 	const std::vector<Window> &ws = Windows();
-	const bool changed = Generation() != last_generation;
+	const bool changed = Generation() != last_generation || relaid;
 	last_generation = Generation();
 	tick_count++;
 
@@ -528,14 +670,15 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 	if (changed) {
 		for (size_t i = 0; i < hosts.size(); i++)
 			hosts[i]->seen = false;
-		for (size_t i = 0; i < ws.size(); i++) {
+		for (size_t i = 0; i < ws.size(); i++)
+		 for (size_t k = 0; k < disp.size(); k++) {
 			const Window &gw = ws[i];
 			int wx, wy, w, hgt;
-			if (!visible_part(gw, width, height, wx, wy, w, hgt))
-				continue;					// Wholly off the screen: no host window
-			HostWin *h = find(gw.addr);
+			if (!visible_part(gw, disp[k], wx, wy, w, hgt))
+				continue;					// Not on this display: no host window there
+			HostWin *h = find_piece(gw.addr, (int)k);
 			if (!h) {
-				h = create(gw, wx, wy, w, hgt);
+				h = create(gw, (int)k, wx, wy, w, hgt);
 				if (!h)
 					continue;
 				hosts.push_back(h);
@@ -548,7 +691,9 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 				}
 				if (wx != h->x || wy != h->y) {
 					h->x = wx; h->y = wy;
-					SDL_SetWindowPosition(h->win, origin_x + h->x, origin_y + h->y);
+					int hx, hy;
+					host_pos(h, hx, hy);
+					SDL_SetWindowPosition(h->win, hx, hy);
 				}
 				if (gw.title != h->title) {
 					h->title = gw.title;
@@ -564,10 +709,28 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 				i++;
 				continue;
 			}
-			host_order.erase(std::remove(host_order.begin(), host_order.end(), hosts[i]->addr), host_order.end());
+			const uint32 addr = hosts[i]->addr;
 			destroy(hosts[i]);
 			hosts.erase(hosts.begin() + i);
+			if (!find(addr))				// Its last piece
+				host_order.erase(std::remove(host_order.begin(), host_order.end(), addr), host_order.end());
 		}
+	}
+
+	if (place_all) {
+		int moved = 0;
+		for (size_t i = 0; i < hosts.size(); i++) {
+			HostWin *h = hosts[i];
+			int x = 0, y = 0, hx, hy;
+			SDL_GetWindowPosition(h->win, &x, &y);
+			host_pos(h, hx, hy);
+			if (x != hx || y != hy) {
+				moved++;
+				DebugLog("  host window '%s' was at %d,%d, belongs at %d,%d", h->title.c_str(), x, y, hx, hy);
+			}
+			SDL_SetWindowPosition(h->win, hx, hy);
+		}
+		DebugLog("host windows placed again from %d,%d (%d of them, %d were elsewhere)", disp[0].host_x, disp[0].host_y, (int)hosts.size(), moved);
 	}
 
 	// Pixels. A change in the window list can move pixels around without
@@ -578,6 +741,8 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 
 	for (size_t i = 0; i < shown.size(); i++)		// Shown only once they have content
 		SDL_ShowWindow(shown[i]->win);
+	if (disp.size() > 1 || overlays[1].win)
+		overlay_frame(pixels, pitch, width, swap);
 
 	// Stacking
 	std::vector<uint32> want;
@@ -618,7 +783,14 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 				std::vector<uint32>::iterator it = std::find(host_order.begin(), host_order.end(), hosts[i]->addr);
 				r = 100000 + (int)(it - host_order.begin());
 			}
-			by_rank.push_back(std::make_pair(r, hosts[i]->addr));
+			// A window in several pieces counts once, by its front piece
+			size_t k = 0;
+			while (k < by_rank.size() && by_rank[k].second != hosts[i]->addr)
+				k++;
+			if (k < by_rank.size())
+				by_rank[k].first = std::min(by_rank[k].first, r);
+			else
+				by_rank.push_back(std::make_pair(r, hosts[i]->addr));
 		}
 		std::sort(by_rank.begin(), by_rank.end());
 		std::vector<uint32> actual;
@@ -691,7 +863,7 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 			requested_raise = target;
 			restack_hold = 190;						// Until the request has been carried out or dropped
 		} else if (can) {
-			ADBMouseMoved(cx, cy);
+			ADBMouseMoved(cx + OriginX(), cy + OriginY());
 			raise_phase = 1;
 			raise_timer = 4;
 		} else if (want != host_order) {
@@ -717,6 +889,8 @@ void HostExit(void)
 		destroy(hosts[i]);
 	hosts.clear();
 	host_order.clear();
+	for (size_t k = 0; k < 8; k++)
+		overlay_destroy(overlays[k]);
 }
 
 }

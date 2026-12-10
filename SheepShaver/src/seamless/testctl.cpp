@@ -40,6 +40,7 @@
 #include "video.h"
 #include "testctl.h"
 #include "seamless.h"
+#include "seamless_host.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -279,6 +280,84 @@ static std::string handle(const std::string &line)
 			return "err usage: layout X Y W H TOP | layout off";
 		SeamlessFakeLayout(true, x, y, w, h, top);
 		return "ok";
+	}
+	if (!strcmp(cmd, "dm")) {
+		// dm move|disable|enable|main REFNUM [X Y]: a Display Manager call in the guest
+		char what[16] = "";
+		int ref = 0, x = 0, y = 0;
+		if (sscanf(args, "%15s %d %d %d", what, &ref, &x, &y) < 2)
+			return "err usage: dm move|disable|enable|main REFNUM [X Y]";
+		const int op = !strcmp(what, "move") ? 1 : !strcmp(what, "disable") ? 2 : !strcmp(what, "enable") ? 3 : !strcmp(what, "main") ? 4 : !strcmp(what, "depth") ? 5 : !strcmp(what, "remove") ? 6 : !strcmp(what, "new") ? 7 : 0;
+		if (!op) return "err usage: dm move|disable|enable|main REFNUM [X Y]";
+		seamless::RequestDisplayCall(op, ref, x, y);
+		for (int i = 0; i < 300 && seamless::DisplayCallResult() == 1; i++)
+			sleep_ms(20);
+		char buf[64];
+		snprintf(buf, sizeof(buf), seamless::DisplayCallResult() == 1 ? "err not carried out" : "ok result %d", seamless::DisplayCallResult());
+		return buf;
+	}
+	if (!strcmp(cmd, "xd")) {
+		// Displays after the first, numbered from 2:
+		// xd list | xd N on|off | xd N size W H | xd N shot FILE | xd N overlay FILE
+		// xd N host X Y W H [TOP] | xd N nohost | xd N realhost
+		extern int VideoExtraCount(void);
+		extern void VideoExtraActive(int index, bool active);
+		extern void VideoExtraSize(int index, int w, int h);
+		extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
+		static char buf[256];
+		int n = 0, w = 0, h = 0, depth = 0, refnum = 0;
+		char what[16] = "", path[1024] = "";
+		if (!strncmp(args, "list", 4)) {
+			int len = snprintf(buf, sizeof(buf), "ok %d", VideoExtraCount());
+			for (int i = 2; i <= 4; i++)
+				if (VideoExtraBase(i - 1, w, h, depth, refnum))
+					len += snprintf(buf + len, sizeof(buf) - len, " [%d: refnum %d, %dx%d, depth mode %d]", i, refnum, w, h, depth);
+			return buf;
+		}
+		if (sscanf(args, "%d %15s", &n, what) != 2 || n < 2 || n > 4)
+			return "err usage: xd list | xd N on|off | xd N size W H | xd N shot FILE";
+		const uint32 base = VideoExtraBase(n - 1, w, h, depth, refnum);
+		if (!base) return "err no such display";
+		if (!strcmp(what, "on") || !strcmp(what, "off")) {
+			VideoExtraActive(n - 1, what[1] == 'n');
+			return "ok";
+		}
+		if (!strcmp(what, "size")) {
+			int nw = 0, nh = 0;
+			if (sscanf(args, "%*d %*s %d %d", &nw, &nh) != 2 || nw < 320 || nh < 240)
+				return "err usage: xd N size W H";
+			VideoExtraSize(n - 1, nw, nh);
+			return "ok";
+		}
+		if (!strcmp(what, "host") || !strcmp(what, "nohost") || !strcmp(what, "realhost")) {
+			// Stand-in for its host display (position, size, menu bar rows),
+			// no host display at all, or back to the real one
+			extern void seamless_set_fake_extra(int index, int on, int x, int y, int w, int h, int top);
+			int x = 0, y = 0, hw = 0, hh = 0, top = 0;
+			if (what[0] == 'h' && sscanf(args, "%*d %*s %d %d %d %d %d", &x, &y, &hw, &hh, &top) < 4)
+				return "err usage: xd N host X Y W H [TOP] | xd N nohost | xd N realhost";
+			seamless_set_fake_extra(n - 1, what[0] == 'h' ? 1 : what[0] == 'n' ? 2 : 0, x, y, hw, hh, top);
+			return "ok";
+		}
+		if (!strcmp(what, "overlay")) {
+			if (sscanf(args, "%*d %*s %1023[^\r\n]", path) != 1) return "err usage: xd N overlay FILE";
+			snprintf(buf, sizeof(buf), "ok %d", seamless::HostOverlayShot(n - 1, path));
+			return buf;
+		}
+		if (!strcmp(what, "shot")) {
+			// Its frame buffer as a PPM file (millions of colours only)
+			if (sscanf(args, "%*d %*s %1023[^\r\n]", path) != 1) return "err usage: xd N shot FILE";
+			if (depth != 0x85) return "err the display is not at millions of colours";
+			FILE *f = fopen(path, "wb");
+			if (!f) return "err cannot write";
+			fprintf(f, "P6\n%d %d\n255\n", w, h);
+			const uint8 *p = Mac2HostAddr(base);
+			for (int i = 0; i < w * h; i++)
+				fwrite(p + i * 4 + 1, 1, 3, f);
+			fclose(f);
+			return "ok";
+		}
+		return "err usage: xd list | xd N on|off | xd N size W H | xd N shot FILE";
 	}
 	if (!strcmp(cmd, "vsize")) {
 		extern void VideoDisplaySize(int w, int h);

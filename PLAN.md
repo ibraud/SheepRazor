@@ -865,6 +865,194 @@ with test input, and narrowed down:
 So: something in the guest's drawing of that highlight does not work with
 row bytes above 0x2000, in a case the test disk does not reach. Not
 looked into further.
+### One guest display per host display (model C; branch `multi-display`)
+
+Started 2026-12-08. What it stands on was tried first, in the background
+VM with Mac OS 9.0.4, and holds:
+
+- **A second display at start.** A second video node in the device tree
+  (then prefs item `display2 W/H`, now `displays N`) gives the guest a second device: it starts
+  with two displays side by side, the desktop on both, and a window
+  dragged across draws on both. One driver serves both nodes; it tells
+  them apart by the node at initialisation and by the driver reference
+  number after that.
+- **Arrangement from the host.** `DMMoveDisplay`, called in the guest
+  where an application fetches an event (the seamless event-filter hook),
+  moves the second display, also to negative coordinates. The desktop
+  region follows.
+- **A display going away and coming back.** `DMDisableDisplay` takes the
+  device off the desktop (its active flag clears, the desktop region
+  shrinks to the other display) and `DMEnableDisplay` puts it back.
+  Reporting the connection as not in use through the connection-change
+  interrupt does not do this: the Display Manager asks both drivers again
+  and leaves the display on.
+- **Size.** Not tried on the second display; the first display's way (see
+  above) goes through the same driver code.
+
+Test commands: `dm move|disable|enable|main|depth REFNUM [X Y]`, and for
+the displays after the first, numbered from 2: `xd list`, `xd N on|off`,
+`xd N size W H`, `xd N shot FILE` (its frame buffer as a picture). The
+guest hooks are only installed in seamless mode, so `dm` needs
+`screen seamless`.
+
+**A display that is there from start but off: not found.** A display has
+to have its node when the guest starts, and one with no host display
+should then be off the desktop. Nothing the driver reports at start keeps
+it off (tried on the second display, Mac OS 9.0.4): the connection flagged
+as not in use, with and without the tagging and hot-plugging flags; an
+unknown connection type; an error from the connection status call; no
+resolutions offered. In every case the guest started with the display on
+the desktop at 1024 by 768. So a display without a host display is on
+from start until the guest hooks are in (ten seconds or so after the
+desktop is up) and is switched off then with `DMDisableDisplay`. Whether
+the guest remembers a display as switched off over a restart was not
+tried. The other way out, nodes only for the host displays present at
+start, would leave a display plugged in later without a guest display
+until the guest restarts.
+
+**Step 1 as built** (2026-12-08). Prefs item `displays N` (1 to 4), in
+seamless mode only; window and full-screen modes have one display
+whatever it says. The displays after the first each have their own mode
+table, connection interrupt, hidden previous mode and frame buffer; they
+start at 1024 by 768 and still have nothing on the host. The reserved
+area for frame buffers grew from 80 MB to 224 MB: 80 for the first
+display, 48 for each of the others (3840 by 2160 at 32 bits fits, 5K does
+not). It lies between the ROM and the emulator's own data in the guest's
+address space, where there are about 250 MB, so this is the limit.
+
+Tried in the background VM: four displays listed by the guest at start;
+displays 3 and 4 resized through their own interrupts (to 1600x900 and
+800x600; the guest switched, and the picture of display 3's frame buffer
+showed the desktop at the new size); displays 2 and 4 disabled and
+enabled; display 3 moved to the left of the first. In window mode with
+`displays 4` the guest had one display. Not tried: a guest restart with
+several displays; depth changes on the others; Mac OS 8.6.
+
+**What is left, in order.**
+
+1. Done, see above. Left of it: switching displays without a host display
+   off as soon as the hooks are in (belongs with step 4).
+Settled before steps 2 to 4 (2026-12-08), from what was seen so far:
+
+- **A host window per guest window and display.** macOS, with a Space per
+  display, gives a window that straddles two displays to one of them
+  (that is why host windows are clipped to the guest screen). A guest
+  window across two guest displays therefore gets one host window for
+  each, cut to that display's rectangle; the pieces of one window are
+  stacked together.
+- **Guest to host per display, not from one origin.** The Display Manager
+  does not put displays just where it is told: moving display 3 shifted
+  display 4 as well, and disabling display 2 slid display 3 over. The
+  rows above the guest menu bar and the scale differ per host display
+  too. So each display's rectangle is read back from the guest after
+  every Display Manager call, and a table holds guest rectangle and host
+  origin per display.
+- **Millions of colours only on the displays after the first** (built):
+  they have no colour table on the host. The guest starts and resizes
+  with the one depth.
+- With one display nothing may change: the main device is at 0,0. First
+  thing to check after each step, since the everyday VM runs this code.
+- Known gap to come: menus and drag outlines on a display other than the
+  main one need an overlay there as well.
+- The frame comparison for a 4K display every tick has a cost: compare
+  enabled displays only, and measure.
+
+(Steps 2 to 5 below are as first planned; see "Steps 2 to 5 as built".)
+
+2. Host video: what is now one of everything becomes one per display: the
+   frame buffer copy and comparison, the texture, the redraw. Colour
+   tables and the cursor stay with the main display.
+3. Seamless core: the mask, the owner map and the changed-pixel detection
+   cover the bounding box of the displays, in guest global coordinates,
+   which can be negative. A host window takes its pixels from every
+   display it touches.
+4. Layout: `seamless_read_layout()` returns every host display. The
+   guest's displays are sized (connection interrupt), arranged
+   (`DMMoveDisplay`), switched on and off (`DMEnableDisplay`,
+   `DMDisableDisplay`) and the main one chosen (`DMSetMainDisplay`) to
+   match. The menu bar overlay goes to the main display.
+5. Pointer: the host pointer anywhere on any display, as guest global
+   coordinates.
+6. Not seamless: window and full-screen modes keep one display.
+
+**Displays added and removed while the guest runs** (2026-12-08, the
+owner's point that Mac OS can do this). It can, for a display whose
+driver node was in the name registry at startup: `DMRemoveDisplay` takes
+it off the device list and the desktop, and `DMNewDisplay` with the
+driver's reference number and a depth mode (133, millions) puts it back
+(`dm remove`, `dm new` in testctl; with mode 0 the call never returned).
+`DMDisableDisplay` and `DMEnableDisplay` do the same less drastically.
+So the limit is ours and is only this: the nodes are made at startup,
+`displays N` of them, and a display beyond N cannot be added later. A
+node made after startup would need the guest to open a native driver
+for it then; not tried. What "not found" above stands for is narrower:
+a display that is there from the first moment but off.
+
+**Steps 2 to 5 as built** (same day), differently cut than planned:
+
+- The seamless core works on a canvas: the box round the guest's
+  displays, in guest global coordinates less its origin (`SetDisplays`,
+  `OriginX/Y`; window regions and menu rectangles are moved to canvas
+  coordinates as they are read). With one display there is no canvas:
+  the frame is the host surface as before, origin 0,0, one entry in the
+  display table. That path was checked after the change (window places,
+  a drag, the highlight test).
+- The host video code keeps the canvas: the main display's changed part
+  is copied from the host surface, the others' frame buffers are compared
+  with it row by row (`seamless_host_frame`).
+- A host window per guest window and display (`HostWin::disp`), stacked
+  together; seen with a window half on each display.
+- Each display after the first has an overlay window of its own for
+  menus and what a drag draws, shown while a menu is open or the button
+  has been held for 6 ticks (`overlay_frame`).
+- Once a tick `seamless_update_displays()` reads the guest's device list
+  and matches the guest's displays after the first to the host's
+  displays other than the primary, in the host's order: size (host
+  display less its menu bar rows), there or not (`DMDisableDisplay`,
+  `DMEnableDisplay`), position relative to the main one
+  (`DMMoveDisplay`), and what the guest made of it is what is used.
+  After a guest restart it is all asked again.
+- The pointer on another host display is mapped through that display's
+  rectangle; the other displays use the host pointer too.
+
+Tried in the background VM with the real second display (1512 by 982,
+right of the main one, lower) and with stand-ins (`xd N host X Y W H
+[TOP]`, `nohost`, `realhost`): a window dragged to display 2 shows
+there (seen in a capture of the host display); across the edge it shows
+in two pieces; a drag outline and a contextual menu show in display 2's
+overlay (read from the overlay's buffer, the host being locked by
+then); display 2 switched off moves its window to the main display, on
+again at another size, moved left of the main display (negative
+coordinates, canvas origin -1280); guest restart. Idle cost of the
+second display (1512 by 949): about 9% of a processor core.
+
+Also tried: `displays 3` with two host displays (display 3 is switched
+off when the hooks are in; given a stand-in above display 2 it comes on,
+and where the Display Manager would not put it as asked it is used where
+it is); the main display resized and back with three displays live; the
+main display at thousands of colours with the others live (no fault; the
+picture not looked at); a window moved across the edge ten times.
+
+Not done or not checked:
+- Nothing of this was seen by a person: real clicks and drags on the
+  second display, the pointer crossing between displays, how it looks
+  when the overlay appears.
+- The guest's displays must be asked for with `displays N`; it does not
+  follow the number of host displays at startup.
+- The main guest display is always the host's primary display. If the
+  guest makes another display its main one (menu bar moved in Monitors),
+  the menu bar is not shown.
+- Until the hooks are in (some 10 s after the desktop), a display with
+  no host display is on, 1024 by 768, with nothing showing it.
+- Desktop mode (hotkey-F2) shows the main display only.
+- Displays of different scale; Windows; lower depths on the others.
+- Three and four displays with the new code.
+
+Open questions: whether Mac OS 8.6 behaves the same; what the guest does
+with windows on a display that is disabled (expected: moved to another,
+not checked); whether accelerated drawing (`gfxaccel`), which compares
+against the one frame buffer address, needs to know about the others;
+displays of different scale on Windows.
 
 Owner, same day: neither the highlight colour nor the desktop picture
 matters; it is the depth. At thousands of colours or less the highlight
