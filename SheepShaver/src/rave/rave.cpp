@@ -91,8 +91,10 @@ enum {
 	M_DRAW = E_COUNT,				// + D_xxx
 	M_GET_METHOD = M_DRAW + D_COUNT,
 	M_PLUGIN_INIT,
-	M_COUNT
+	M_COUNT,						// The plug-in has a TVECT for each of the above
+	M_ATI = M_COUNT					// + ATI_xxx: one TVECT for every application
 };
+static_assert(M_COUNT <= RAVE_PLUGIN_METHOD_COUNT, "the plug-in's data has no room for that many methods");
 
 enum {	// State variables
 	T_ZFunction = 0, T_ColorBG_a = 1, T_ColorBG_r = 2, T_ColorBG_g = 3, T_ColorBG_b = 4,
@@ -101,6 +103,28 @@ enum {	// State variables
 	T_Texture = 13, T_ZBufferMask = 28, T_AlphaTestFunc = 31, T_DontSwap = 32, T_AlphaTestRef = 46,
 	T_COUNT = 64					// Standard tags are below this
 };
+
+enum {	// Tags above T_COUNT that we act on
+	T_GL_BlendSrc = 109, T_GL_BlendDst = 110,	// OpenGL's blend factors, for Blend_OpenGL
+
+	// ATI's extensions, by what Deus Ex does with them
+	T_ATI_Version = 1011,			// The driver's version; see ATI_VERSION
+	T_ATI_Texture = 1018,			// Like T_Texture; used after a texture got a new picture
+	T_ATI_Functions = 1021,			// (Ptr) A table of more functions; see ati_function()
+	T_ATI_ZWrite = 1022,			// 0 for no Z writes, as T_ZBufferMask
+	T_ATI_WriteRed = 1035, T_ATI_WriteGreen = 1036, T_ATI_WriteBlue = 1037	// 0 for no writes of that colour
+};
+
+// What T_ATI_Version answers. Deus Ex offers RAVE only from 0x304 (a Rage
+// Pro); above that it turns on ATI's multitexturing, which we do not have,
+// and from 0x500 it takes the engine for a Rage 128. OpenGLRendererATI
+// reads it too, but not from an engine whose ID is 5 or more.
+const uint32 ATI_VERSION = 0x304;
+
+// Entries in the table T_ATI_Functions points to. Deus Ex calls the first
+// three; OpenGLRendererATI reads as far as the 19th.
+const int ATI_FUNCTION_COUNT = 20;
+enum { ATI_ClearDrawBuffer, ATI_ClearZBuffer, ATI_TextureUpdate };
 
 enum { ZF_None = 0, ZF_LT, ZF_EQ, ZF_LE, ZF_GT, ZF_NE, ZF_GE, ZF_True, ZF_False };
 enum { TexOp_Modulate = 1, TexOp_Highlight = 2, TexOp_Decal = 4 };
@@ -114,6 +138,10 @@ enum {	// Pixel types
 
 enum {	// Context flags
 	Ctx_NoZBuffer = 1 << 0, Ctx_DoubleBuffer = 1 << 2
+};
+
+enum {	// Texture and bitmap flags
+	Tex_FlipOrigin = 1 << 6			// The image is bottom up in memory
 };
 
 enum {	// What the engine says it can do
@@ -193,8 +221,9 @@ Texture *find_texture(uint32 h)
 	return i == textures.end() ? NULL : i->second;
 }
 
-// Read one image of the given type out of guest memory
-Texture *read_image(uint32 pixel_type, uint32 image)
+// Read one image of the given type out of guest memory, the last row first
+// if flip is set
+Texture *read_image(uint32 pixel_type, uint32 image, bool flip)
 {
 	const int w = (int32)ReadMacInt32(image + 0), h = (int32)ReadMacInt32(image + 4);
 	const int row_bytes = (int32)ReadMacInt32(image + 8);
@@ -210,7 +239,7 @@ Texture *read_image(uint32 pixel_type, uint32 image)
 		t->argb.assign(w * h, 0xff808080);
 		for (int y = 0; y < h; y++)
 			for (int x = 0; x < w; x++) {
-				const uint32 row = pixmap + y * row_bytes;
+				const uint32 row = pixmap + (flip ? h - 1 - y : y) * row_bytes;
 				t->index[y * w + x] = pixel_type == Px_CL8 ? ReadMacInt8(row + x)
 					: ((ReadMacInt8(row + x / 2) >> ((x & 1) ? 0 : 4)) & 15);
 			}
@@ -219,7 +248,7 @@ Texture *read_image(uint32 pixel_type, uint32 image)
 
 	t->argb.resize(w * h);
 	for (int y = 0; y < h; y++) {
-		const uint32 row = pixmap + y * row_bytes;
+		const uint32 row = pixmap + (flip ? h - 1 - y : y) * row_bytes;
 		for (int x = 0; x < w; x++) {
 			uint32 a = 255, r, g, b;
 			switch (pixel_type) {
@@ -307,6 +336,8 @@ struct Context {
 	std::map<uint32, float> other_floats;
 	std::map<uint32, uint32> other_ptrs;
 	Texture *texture;
+	uint8 gl_src, gl_dst;			// T_GL_BlendSrc and T_GL_BlendDst as rave_gpu::BF_xxx
+	uint8 mask_off;					// Colours not written, as rave_gpu::State::color_mask_off
 
 	std::vector<Vertex> submitted;	// For the triangle meshes
 	bool submitted_textured;
@@ -362,6 +393,44 @@ inline bool alpha_passes(uint32 func, float a, float ref)
 	}
 }
 
+// An OpenGL blend factor (GL_ZERO, GL_ONE, GL_SRC_COLOR...) as rave_gpu::BF_xxx
+uint8 gl_blend_factor(uint32 f, uint8 otherwise)
+{
+	switch (f) {
+	case 0: return rave_gpu::BF_ZERO;
+	case 1: return rave_gpu::BF_ONE;
+	case 0x300: return rave_gpu::BF_SRC_COLOR;
+	case 0x301: return rave_gpu::BF_ONE_MINUS_SRC_COLOR;
+	case 0x302: return rave_gpu::BF_SRC_ALPHA;
+	case 0x303: return rave_gpu::BF_ONE_MINUS_SRC_ALPHA;
+	case 0x304: return rave_gpu::BF_DST_ALPHA;
+	case 0x305: return rave_gpu::BF_ONE_MINUS_DST_ALPHA;
+	case 0x306: return rave_gpu::BF_DST_COLOR;
+	case 0x307: return rave_gpu::BF_ONE_MINUS_DST_COLOR;
+	case 0x308: return rave_gpu::BF_SRC_ALPHA_SATURATE;
+	}
+	return otherwise;
+}
+
+// What one channel is multiplied by when blending: s and d are that
+// channel of the source and of what is there already
+inline float blend_factor(uint8 f, float s, float sa, float d, float da, bool alpha)
+{
+	switch (f) {
+	case rave_gpu::BF_ZERO: return 0.0f;
+	case rave_gpu::BF_SRC_COLOR: return s;
+	case rave_gpu::BF_ONE_MINUS_SRC_COLOR: return 1.0f - s;
+	case rave_gpu::BF_DST_COLOR: return d;
+	case rave_gpu::BF_ONE_MINUS_DST_COLOR: return 1.0f - d;
+	case rave_gpu::BF_SRC_ALPHA: return sa;
+	case rave_gpu::BF_ONE_MINUS_SRC_ALPHA: return 1.0f - sa;
+	case rave_gpu::BF_DST_ALPHA: return da;
+	case rave_gpu::BF_ONE_MINUS_DST_ALPHA: return 1.0f - da;
+	case rave_gpu::BF_SRC_ALPHA_SATURATE: return alpha ? 1.0f : fminf(sa, 1.0f - da);
+	default: return 1.0f;
+	}
+}
+
 inline void texel(const Texture *t, int x, int y, float &a, float &r, float &g, float &b)
 {
 	// Coordinates repeat
@@ -405,6 +474,11 @@ void gpu_triangle(Context *c, const Vertex &v0, const Vertex &v1, const Vertex &
 	s.tex_op = c->ints[T_TextureOp];
 	s.alpha_func = c->ints[T_AlphaTestFunc];
 	s.alpha_ref = c->floats[T_AlphaTestRef];
+	if (s.blend == Blend_OpenGL) {
+		s.src_factor = c->gl_src;
+		s.dst_factor = c->gl_dst;
+	}
+	s.color_mask_off = c->mask_off;
 	Vertex v[3] = { v0, v1, v2 };
 	if (!textured && !s.persp_z)	// The guest need not have set 1/w
 		v[0].inv_w = v[1].inv_w = v[2].inv_w = 1.0f;
@@ -455,7 +529,11 @@ void draw_triangle(Context *c, const Vertex &v0, const Vertex &v1in, const Verte
 	const Texture *tex = textured ? c->texture : NULL;
 	const uint32 tex_op = c->ints[T_TextureOp];
 	const bool filter = c->ints[T_TextureFilter] != 0;
+	const bool gl_blend = blend == Blend_OpenGL;
+	const bool gl_blend_on = gl_blend && !(c->gl_src == rave_gpu::BF_ONE && c->gl_dst == rave_gpu::BF_ZERO);
 	const bool may_blend = v0.a < 0.999f || v1.a < 0.999f || v2.a < 0.999f || (tex && tex->has_alpha);
+	const uint32 mask_off = c->mask_off;
+	const uint32 keep = ((mask_off & 1) ? 0x00ff0000 : 0) | ((mask_off & 2) ? 0x0000ff00 : 0) | ((mask_off & 4) ? 0x000000ff : 0);
 	const bool has_clip = !c->clip.empty();
 
 	for (int y = y_lo; y <= y_hi; y++) {
@@ -510,7 +588,17 @@ void draw_triangle(Context *c, const Vertex &v0, const Vertex &v1in, const Verte
 			if (alpha_func && !alpha_passes(alpha_func, a, alpha_ref))
 				continue;
 
-			if (may_blend && a < 0.999f) {
+			if (gl_blend_on) {
+				const uint32 d = crow[x];
+				const float da = (d >> 24) * (1.0f / 255.0f), dr = ((d >> 16) & 255) * (1.0f / 255.0f);
+				const float dg = ((d >> 8) & 255) * (1.0f / 255.0f), db = (d & 255) * (1.0f / 255.0f);
+				const uint8 sf = c->gl_src, df = c->gl_dst;
+				const float sa = clamp01(a);
+				r = r * blend_factor(sf, r, sa, dr, da, false) + dr * blend_factor(df, r, sa, dr, da, false);
+				g = g * blend_factor(sf, g, sa, dg, da, false) + dg * blend_factor(df, g, sa, dg, da, false);
+				b = b * blend_factor(sf, b, sa, db, da, false) + db * blend_factor(df, b, sa, db, da, false);
+				a = sa * blend_factor(sf, sa, sa, da, da, true) + da * blend_factor(df, sa, sa, da, da, true);
+			} else if (!gl_blend && may_blend && a < 0.999f) {
 				const uint32 d = crow[x];
 				const float da = (d >> 24) * (1.0f / 255.0f), dr = ((d >> 16) & 255) * (1.0f / 255.0f);
 				const float dg = ((d >> 8) & 255) * (1.0f / 255.0f), db = (d & 255) * (1.0f / 255.0f);
@@ -518,7 +606,8 @@ void draw_triangle(Context *c, const Vertex &v0, const Vertex &v1in, const Verte
 				r = k * r + (1 - sa) * dr; g = k * g + (1 - sa) * dg; b = k * b + (1 - sa) * db;
 				a = 1 - (1 - sa) * (1 - da);
 			}
-			crow[x] = pack_color(a, r, g, b);
+			const uint32 p = pack_color(a, r, g, b);
+			crow[x] = keep ? (p & ~keep) | (crow[x] & keep) : p;
 			if (z_write)
 				zrow[x] = z;
 		}
@@ -826,6 +915,14 @@ uint32 draw_private_new(uint32 toc, uint32 draw_context, uint32 device, uint32 r
 	c->floats[T_ZMinOffset] = 1.0f / 65536.0f;
 	c->floats[T_ZMinScale] = 1.0f + 1.0f / 65536.0f;
 	c->texture = NULL;
+	// Tags that read back as what they do before they are set
+	c->other_ints[T_GL_BlendSrc] = 1;		// GL_ONE
+	c->other_ints[T_GL_BlendDst] = 0;		// GL_ZERO
+	c->other_ints[T_ATI_ZWrite] = 1;
+	c->other_ints[T_ATI_WriteRed] = c->other_ints[T_ATI_WriteGreen] = c->other_ints[T_ATI_WriteBlue] = 1;
+	c->gl_src = rave_gpu::BF_ONE;
+	c->gl_dst = rave_gpu::BF_ZERO;
+	c->mask_off = 0;
 	c->submitted_textured = false;
 	memset(c->notice_proc, 0, sizeof(c->notice_proc));
 	memset(c->notice_refcon, 0, sizeof(c->notice_refcon));
@@ -856,9 +953,19 @@ void draw_private_delete(uint32 handle)
 	contexts.erase(i);
 }
 
+// Whether an image is read last row first. A texture's v = 0 is the bottom
+// of its picture: Deus Ex, for one, uploads its pictures top down and maps
+// the top with v = 1. So a texture is stored bottom up, a row for each v,
+// and a bitmap top down, as it is drawn. kQATexture_FlipOrigin and
+// kQABitmap_FlipOrigin say the image in memory is bottom up already.
+inline bool flip_rows(uint32 flags, bool bitmap)
+{
+	return ((flags & Tex_FlipOrigin) != 0) == bitmap;
+}
+
 uint32 texture_new(uint32 flags, uint32 pixel_type, uint32 images, uint32 result, bool bitmap)
 {
-	Texture *t = read_image(pixel_type, images);
+	Texture *t = read_image(pixel_type, images, flip_rows(flags, bitmap));
 	if (!t) {
 		rlog("%s: pixel type %u refused", bitmap ? "bitmap" : "texture", pixel_type);
 		return kNotSupported;
@@ -869,6 +976,37 @@ uint32 texture_new(uint32 flags, uint32 pixel_type, uint32 images, uint32 result
 	textures[handle] = t;
 	WriteMacInt32(result, handle);
 	rlog("%s %#x: %dx%d, pixel type %u, flags %#x", bitmap ? "bitmap" : "texture", handle, t->w, t->h, pixel_type, flags);
+	return kNoErr;
+}
+
+// A texture gets a new picture (ATI's extension, which Deus Ex uses for
+// pictures that change)
+uint32 texture_update(uint32 flags, uint32 pixel_type, uint32 images, uint32 handle)
+{
+	Texture *t = find_texture(handle);
+	if (!t)
+		return kParamErr;
+	Texture *n = read_image(pixel_type, images, flip_rows(flags, false));
+	if (!n) {
+		rlog("texture %#x: update with pixel type %u refused", handle, pixel_type);
+		return kNotSupported;
+	}
+	const bool same_size = n->w == t->w && n->h == t->h;
+	t->w = n->w; t->h = n->h;
+	t->has_alpha = n->has_alpha;
+	t->argb.swap(n->argb);
+	t->index.swap(n->index);
+	t->index_bits = n->index_bits;
+	delete n;
+	if (t->gpu && same_size)
+		rave_gpu::TextureUpdate(t->gpu, t->w, t->h, &t->argb[0]);
+	else if (t->gpu) {
+		rave_gpu::TextureDelete(t->gpu);
+		t->gpu = rave_gpu::TextureNew(t->w, t->h, &t->argb[0]);
+	}
+	static uint32 updates = 0;
+	if (updates++ == 0)
+		rlog("texture %#x: first update, %dx%d, pixel type %u, flags %#x", handle, t->w, t->h, pixel_type, flags);
 	return kNoErr;
 }
 
@@ -944,14 +1082,26 @@ uint32 plugin_init(uint32 toc)
 
 void set_int(Context *c, uint32 tag, uint32 value)
 {
-	if (tag < T_COUNT)
+	if (tag < T_COUNT) {
 		c->ints[tag] = value;
-	else {
-		if (c->other_ints.find(tag) == c->other_ints.end())
-			rlog("context: engine-specific integer tag %u set to %#x", tag, value);
-		c->other_ints[tag] = value;
+		return;
+	}
+	if (c->other_ints.find(tag) == c->other_ints.end())
+		rlog("context: engine-specific integer tag %u set to %#x", tag, value);
+	c->other_ints[tag] = value;
+	switch (tag) {
+	case T_GL_BlendSrc: c->gl_src = gl_blend_factor(value, rave_gpu::BF_ONE); break;
+	case T_GL_BlendDst: c->gl_dst = gl_blend_factor(value, rave_gpu::BF_ZERO); break;
+	case T_ATI_ZWrite: c->ints[T_ZBufferMask] = value != 0; break;
+	case T_ATI_WriteRed: case T_ATI_WriteGreen: case T_ATI_WriteBlue: {
+		const uint8 bit = 1 << (tag - T_ATI_WriteRed);
+		c->mask_off = value ? c->mask_off & ~bit : c->mask_off | bit;
+		break;
+	}
 	}
 }
+
+uint32 ati_functions = 0;			// What T_ATI_Functions reads, made by RaveInit()
 
 uint32 draw_method(uint32 method, const uint32 *a, double *f1)
 {
@@ -967,15 +1117,24 @@ uint32 draw_method(uint32 method, const uint32 *a, double *f1)
 		set_int(c, a[1], a[2]);
 		return 0;
 	case D_SetPtr:
-		if (a[1] == T_Texture) c->texture = find_texture(a[2]);
+		if (a[1] == T_Texture || a[1] == T_ATI_Texture)
+			c->texture = find_texture(a[2]);
+		else if (c->other_ptrs.find(a[1]) == c->other_ptrs.end())
+			rlog("context: pointer tag %u set to %#x", a[1], a[2]);
 		c->other_ptrs[a[1]] = a[2];
 		return 0;
 	case D_GetFloat:
 		*f1 = a[1] < T_COUNT ? c->floats[a[1]] : c->other_floats[a[1]];
 		return 0;
 	case D_GetInt:
+		if (a[1] == T_ATI_Version)
+			return ATI_VERSION;
 		return a[1] < T_COUNT ? c->ints[a[1]] : c->other_ints[a[1]];
 	case D_GetPtr:
+		if (a[1] == T_ATI_Functions)
+			return ati_functions;
+		if (c->other_ptrs.find(a[1]) == c->other_ptrs.end())
+			rlog("context: pointer tag %u read, never set", a[1]);
 		return c->other_ptrs[a[1]];
 
 	case D_DrawPoint: {
@@ -1117,6 +1276,25 @@ const char *const draw_names[D_COUNT] = {
 };
 uint32 draw_calls[D_COUNT];
 
+// A function of ATI's table (T_ATI_Functions). The first two take a draw
+// context and a rectangle, as QAClearDrawBuffer and QAClearZBuffer do; the
+// third takes what QATextureNew does, but with the texture to change.
+uint32 ati_function(int which, const uint32 *a, double *f1)
+{
+	static bool called[ATI_FUNCTION_COUNT];
+	if (!called[which]) {
+		called[which] = true;
+		rlog("first call of ATI function %d (%#x, %#x, %#x, %#x)%s", which, a[0], a[1], a[2], a[3],
+			which > ATI_TextureUpdate ? ": not provided" : "");
+	}
+	switch (which) {
+	case ATI_ClearDrawBuffer: return draw_method(D_ClearDrawBuffer, a, f1);
+	case ATI_ClearZBuffer: return draw_method(D_ClearZBuffer, a, f1);
+	case ATI_TextureUpdate: return texture_update(a[0], a[1], a[2], a[3]);
+	default: return kNotSupported;
+	}
+}
+
 }	// namespace
 
 
@@ -1132,6 +1310,19 @@ void RaveInit(void)
 		WriteMacInt32(code + 0, 0x39800000 | i);
 		WriteMacInt32(code + 4, NativeOpcode(NATIVE_RAVE));
 		stub_code[i] = code;
+	}
+
+	// ATI's table of functions: pointers to TVECTs, each with its own stub.
+	// One table serves every application, as these need no copy of the plug-in.
+	ati_functions = SheepMem::ReserveProc(4 * ATI_FUNCTION_COUNT);
+	for (int i = 0; i < ATI_FUNCTION_COUNT; i++) {
+		const uint32 code = SheepMem::ReserveProc(8);
+		WriteMacInt32(code + 0, 0x39800000 | (M_ATI + i));
+		WriteMacInt32(code + 4, NativeOpcode(NATIVE_RAVE));
+		const uint32 tvect = SheepMem::ReserveProc(8);
+		WriteMacInt32(tvect + 0, code);
+		WriteMacInt32(tvect + 4, 0);
+		WriteMacInt32(ati_functions + 4 * i, tvect);
 	}
 }
 
@@ -1161,6 +1352,8 @@ uint32 RaveDispatch(uint32 method, uint32 toc, const uint32 *a, double *f1)
 			rlog("first call of %s (%#x, %#x, %#x, %#x)", draw_names[d], a[0], a[1], a[2], a[3]);
 		return draw_method(d, a, f1);
 	}
+	if (method >= M_ATI && method < M_ATI + ATI_FUNCTION_COUNT)
+		return ati_function(method - M_ATI, a, f1);
 
 	switch (method - M_ENGINE) {
 	case E_DrawPrivateNew: return draw_private_new(toc, a[0], a[1], a[2], a[3], a[4]);
