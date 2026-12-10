@@ -25,6 +25,7 @@
  */
 
 #include <stdlib.h>
+#include <atomic>
 
 #include "sysdeps.h"
 #include "cpu_emulation.h"
@@ -315,6 +316,56 @@ void ADBKeyDown(int code)
 
 
 /*
+ *  The mouse's ADB handler ID, which says how Talk 0 data is laid out
+ */
+
+uint8 ADBMouseHandlerID(void)
+{
+	return mouse_reg_3[1];
+}
+
+
+/*
+ *  Whether a program has put its own handler in place of the ADB mouse's,
+ *  as InputSprocket does for games: it reads movement only, which the mouse
+ *  sends while it is in relative mode.
+ *
+ *  The system's handler is learnt while the Finder is the current process:
+ *  the handler first seen then, and later any change first seen then (a
+ *  control panel's). The Finder also runs in the background behind a game,
+ *  but the game put its handler in while it was itself current, so those
+ *  turns do not make the game's handler the system's. Watching needs frequent
+ *  calls with update true from one thread (the video refresh); others only
+ *  read, with update false.
+ */
+
+static std::atomic<uint32> mouse_handler_system(0);
+
+bool ADBMouseHandlerReplaced(uint32 *system_handler, bool update)
+{
+	const uint32 adb_base = ReadMacInt32(0xcf8);
+	if (!adb_base || adb_base == 0xffffffff)
+		return false;
+	const uint32 handler = ReadMacInt32(adb_base + 16);
+	uint32 system = mouse_handler_system;
+	if (update) {
+		static uint32 last = 0;
+		static const char finder[] = "\006Finder";		// CurApName, a Pascal string
+		bool is_finder = true;
+		for (int i = 0; i < 7; i++)
+			if (ReadMacInt8(0x910 + i) != (uint8)finder[i])
+				is_finder = false;
+		if (is_finder && (system == 0 || handler != last))
+			mouse_handler_system = system = handler;
+		last = handler;
+	}
+	if (system_handler)
+		*system_handler = system;
+	return system != 0 && handler != system;
+}
+
+
+/*
  *  Key released ("code" is the Mac key code)
  */
 
@@ -366,18 +417,25 @@ void ADBInterrupt(void)
                 button_read_ptr = (button_read_ptr + 1) % BUTTON_BUFFER_SIZE;
                 mouse_button[button & 0x3] = (button & 0x80) ? false : true;
             }
+            // A packet holds 7-bit movement (10-bit in the extended
+            // protocol); more than that goes in the packets after it
+            const int lim = mouse_reg_3[1] == 4 ? 511 : 63;
+            const int dx = mx > lim ? lim : (mx < -lim - 1 ? -lim - 1 : mx);
+            const int dy = my > lim ? lim : (my < -lim - 1 ? -lim - 1 : my);
+            mx -= dx;
+            my -= dy;
             // Call mouse ADB handler
             if (mouse_reg_3[1] == 4) {
                 // Extended mouse protocol
                 WriteMacInt8(tmp_data, 3);
-                WriteMacInt8(tmp_data + 1, (my & 0x7f) | (mouse_button[0] ? 0 : 0x80));
-                WriteMacInt8(tmp_data + 2, (mx & 0x7f) | (mouse_button[1] ? 0 : 0x80));
-                WriteMacInt8(tmp_data + 3, ((my >> 3) & 0x70) | ((mx >> 7) & 0x07) | (mouse_button[2] ? 0x08 : 0x88));
+                WriteMacInt8(tmp_data + 1, (dy & 0x7f) | (mouse_button[0] ? 0 : 0x80));
+                WriteMacInt8(tmp_data + 2, (dx & 0x7f) | (mouse_button[1] ? 0 : 0x80));
+                WriteMacInt8(tmp_data + 3, ((dy >> 3) & 0x70) | ((dx >> 7) & 0x07) | (mouse_button[2] ? 0x08 : 0x88));
             } else {
                 // 100/200 dpi mode
                 WriteMacInt8(tmp_data, 2);
-                WriteMacInt8(tmp_data + 1, (my & 0x7f) | (mouse_button[0] ? 0 : 0x80));
-                WriteMacInt8(tmp_data + 2, (mx & 0x7f) | (mouse_button[1] ? 0 : 0x80));
+                WriteMacInt8(tmp_data + 1, (dy & 0x7f) | (mouse_button[0] ? 0 : 0x80));
+                WriteMacInt8(tmp_data + 2, (dx & 0x7f) | (mouse_button[1] ? 0 : 0x80));
             }
             r.a[0] = tmp_data;
             r.a[1] = ReadMacInt32(mouse_base);
@@ -389,8 +447,6 @@ void ADBInterrupt(void)
             old_mouse_button[0] = mouse_button[0];
             old_mouse_button[1] = mouse_button[1];
             old_mouse_button[2] = mouse_button[2];
-            mx = 0;
-            my = 0;
         }
 
 	} else {

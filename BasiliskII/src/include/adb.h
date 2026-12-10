@@ -36,5 +36,7 @@ extern void ADBKeyUp(int code);
 extern void ADBInterrupt(void);
 
 extern void ADBSetRelMouseMode(bool relative);
+extern uint8 ADBMouseHandlerID(void);		// 1 or 2: 100 or 200 dpi; 4: extended protocol
+extern bool ADBMouseHandlerReplaced(uint32 *system_handler = 0, bool update = false);
 
 #endif

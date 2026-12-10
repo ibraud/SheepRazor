@@ -227,6 +227,35 @@ static std::string handle(const std::string &line)
 		snprintf(r, sizeof(r), "ok %d %d %d", m.viXsize, m.viYsize, bits);
 		return r;
 	}
+	// Relative mouse movement, as with the host mouse grabbed: the ADB
+	// mouse's handler gets the movement, as programs using InputSprocket
+	// need. "rel off" goes back to absolute positions.
+	if (!strcmp(cmd, "rel")) {
+		if (!strncmp(args, "off", 3)) {
+			ADBSetRelMouseMode(false);
+			return "ok";
+		}
+		if (sscanf(args, "%d %d", &a, &b) != 2) return "err usage: rel DX DY | rel off";
+		last_pointer_command = GetTicks_usec();
+		ADBSetRelMouseMode(true);
+		ADBMouseMoved(a, b);
+		return "ok";
+	}
+	// The ADB mouse: the ADB block, the handler the mouse's data goes to, its
+	// handler ID (which Talk 0 layout it gets), and whether a program has
+	// replaced the system's handler (which grabs the host mouse)
+	if (!strcmp(cmd, "adb")) {
+		uint32 base = ReadMacInt32(0xcf8);
+		static char r[128];
+		if (!base || base == 0xffffffff)
+			return "err no ADB yet";
+		uint32 system = 0;
+		const bool replaced = ADBMouseHandlerReplaced(&system);
+		snprintf(r, sizeof(r), "ok base %08x handler %08x data %08x id %d system %08x%s", base,
+			ReadMacInt32(base + 16), ReadMacInt32(base + 20), ADBMouseHandlerID(), system,
+			replaced ? " replaced" : "");
+		return r;
+	}
 	// The gamma ramps for OpenGL: the Mac's own, and what OpenGL's pixels go
 	// through ("off" when nothing); five points of the red channel each
 	if (!strcmp(cmd, "gamma")) {
