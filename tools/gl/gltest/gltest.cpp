@@ -15,6 +15,8 @@
  *        $(pkg-config --cflags --libs sdl3) -o gltest
  *
  *  GL_LOG=file traces the calls as in the emulator.
+ *
+ *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
  */
 
 #include "sysdeps.h"

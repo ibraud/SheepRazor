@@ -1,7 +1,11 @@
 /*
  *  jit-target-cache.hpp — AArch64 JIT code cache management
  *
- *  From khawkins98/sheepstation at 70b399bb, unchanged.
+ *  From khawkins98/sheepstation at 70b399bb, unchanged. The cache flush
+ *  is Rui Carmo's (rcarmo/macemu-jit); the macOS W^X handling (MAP_JIT,
+ *  per-thread write protection, sys_icache_invalidate) is Ken Hawkins'
+ *  (SheepStation, https://github.com/khawkins98/sheepstation). GNU GPL,
+ *  version 2 or later.
  *
  *  AArch64 requires explicit cache maintenance after writing code:
  *    1. DC CVAU  — clean data cache line to Point of Unification

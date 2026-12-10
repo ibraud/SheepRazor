@@ -1,5 +1,6 @@
 /* config.h.  Generated from config.h.in by configure.  */
 /* config.h.in.  Generated from configure.ac by autoheader.  */
+/* Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT). */
 
 #ifndef CONFIG_H
 #define CONFIG_H

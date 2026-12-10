@@ -1,7 +1,8 @@
 /*
  *  gl_context.cpp - The OpenGL state machine behind the guest's contexts
  *
- *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Copyright (C) 2026 Isaac Braud. Part of SheepRazor, a fork of
+ *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig.
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by

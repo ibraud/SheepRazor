@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 """Make functions.txt, the list of calls the guest's OpenGL library offers.
 
     mkfunctions.py NAMES GL_H GLEXT_H > functions.txt

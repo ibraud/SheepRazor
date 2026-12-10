@@ -1,4 +1,5 @@
 #!/bin/sh
+# Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 # Build and run the seamless unit tests against every captured window tree.
 set -e
 cd "$(dirname "$0")"

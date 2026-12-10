@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 """Compile the RAVE engine's shaders for every kind of GPU.
 
 Reads shaders/rave.vert.hlsl and shaders/rave.frag.hlsl and writes
@@ -84,6 +85,7 @@ def main():
                 parts.append(old_dxil(stage))
 
     with open(OUT, "w") as f:
+        f.write("// Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.\n")
         f.write("// Made by tools/rave/mkshaders.py from tools/rave/shaders/*.hlsl. Do not edit.\n\n")
         f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n\n" % (1 if "_dxil[]" in "".join(parts) else 0))
         f.write("\n".join(parts))

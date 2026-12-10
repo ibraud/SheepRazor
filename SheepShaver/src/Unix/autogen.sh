@@ -2,6 +2,7 @@
 # Run this to generate all the initial makefiles, etc.
 # This was lifted from the Gimp, and adapted slightly by
 # Christian Bauer.
+# Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
 
 DIE=0
 

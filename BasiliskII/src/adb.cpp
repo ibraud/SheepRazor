@@ -2,6 +2,7 @@
  *  adb.cpp - ADB emulation (mouse/keyboard)
  *
  *  Basilisk II (C) Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by

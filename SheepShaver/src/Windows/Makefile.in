@@ -1,4 +1,5 @@
 # Windows Makefile for SheepShaver
+# Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
 
 ## System specific configuration
 @SET_MAKE@

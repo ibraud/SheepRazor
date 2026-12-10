@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dump the guest's window tree through the testctl channel.
 
-SheepShaver seamless fork. GPL v2 or later.
+Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 
 Reads Mac OS 9.0.4 Window Manager structures straight from guest memory.
 This is the reference for the C++ walker in SheepShaver/src/seamless and the

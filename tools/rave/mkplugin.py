@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 """Make the RAVE engine plug-in that the guest loads.
 
 The guest's RAVE library loads every file of type 'shlb', creator 'tnsl' in

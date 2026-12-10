@@ -1,3 +1,4 @@
+// Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 // Made by tools/gl/mkgllib.py from tools/gl/functions.txt: do not edit.
 // GL_FUNCTION(number, name, return type, argument types); the letters are
 // explained in tools/gl/mkfunctions.py.

@@ -1,8 +1,10 @@
 /*
  *  ppc-jit.h — PPC → AArch64 direct codegen JIT interface
  *
- *  From rcarmo/macemu-jit at ba4a541f; ppc_jit_aarch64_invalidate_range
- *  added here.
+ *  From rcarmo/macemu-jit at ba4a541f (Rui Carmo), GNU GPL, version 2 or
+ *  later. Added for SheepRazor, Copyright (C) 2026 Isaac Braud:
+ *  ppc_jit_aarch64_invalidate_range (as SheepStation names it) and the
+ *  store check (ppc_jit_code_lines).
  */
 
 #ifndef PPC_JIT_H

@@ -1,3 +1,4 @@
+// Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 // Stands in for the emulator's sysdeps.h when the OpenGL code is built into gltest
 #ifndef SYSDEPS_H
 #define SYSDEPS_H

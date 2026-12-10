@@ -2,6 +2,7 @@
  *  sheepshaver_glue.cpp - Glue Kheperix CPU to SheepShaver CPU engine interface
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -789,10 +790,12 @@ uint64 GuestTimebase(void)
 #if PPC_A64_JIT
 /*
  *  Helpers called by the code the AArch64 JIT generates
- *  (src/cpu/jit/aarch64/ppc-jit.cpp). From rcarmo/macemu-jit at ba4a541f.
+ *  (src/cpu/jit/aarch64/ppc-jit.cpp). From rcarmo/macemu-jit at ba4a541f,
+ *  by Rui Carmo.
  *  Changed here: SheepShaver opcodes go through execute_sheep() as in the
  *  interpreter; icbi goes through the CPU so the decode cache is flushed
- *  too; guest pages are probed at their host address.
+ *  too; guest pages are probed at their host address; stores over
+ *  compiled code drop it.
  */
 
 extern "C" void sheepshaver_jit_execute_sheep(void *regs, uint32 opcode, uint32 pc)

@@ -1,3 +1,4 @@
+// Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 // Stands in for the emulator's cpu_emulation.h in gltest: the guest's
 // memory is one host buffer, with its RAM at the start
 #ifndef CPU_EMULATION_H

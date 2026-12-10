@@ -1,3 +1,4 @@
+// Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 // Stands in for the emulator's video.h in gltest
 #ifndef VIDEO_H
 #define VIDEO_H

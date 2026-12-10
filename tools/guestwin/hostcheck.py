@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that host windows match guest windows in per-window seamless mode.
 
-SheepShaver seamless fork. GPL v2 or later.
+Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 
 Compares the guest's visible windows (read through testctl) with the
 emulator's host windows as the window server reports them: position, size

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 """Make the OpenGL library that the guest loads in place of Apple's.
 
     mkgllib.py [functions.txt] [out.bin] [gl_functions.inc]
@@ -184,7 +185,8 @@ def macbinary(data, rsrc):
 
 
 def inc(funcs):
-    out = ["// Made by tools/gl/mkgllib.py from tools/gl/functions.txt: do not edit.",
+    out = ["// Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.",
+           "// Made by tools/gl/mkgllib.py from tools/gl/functions.txt: do not edit.",
            "// GL_FUNCTION(number, name, return type, argument types); the letters are",
            "// explained in tools/gl/mkfunctions.py.", ""]
     for i, (name, ret, args) in enumerate(funcs):

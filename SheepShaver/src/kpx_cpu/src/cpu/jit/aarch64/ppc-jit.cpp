@@ -6,10 +6,13 @@
  *  with x0 = regs pointer. Block reads/writes GPR/CR/LR/CTR/PC via
  *  LDR/STR at known offsets from x0 (moved to callee-saved x20).
  *
- *  Taken from rcarmo/macemu-jit at ba4a541f (Rui Carmo). Changed here:
+ *  Written by Rui Carmo (https://github.com/rcarmo/macemu-jit, at
+ *  ba4a541f), GNU GPL, version 2 or later. Changes for SheepRazor
+ *  Copyright (C) 2026 Isaac Braud. Changed here:
  *  register offsets come from this tree's powerpc_registers; guest
  *  memory is reached through VMBaseDiff, which is not zero on macOS;
- *  code is written inside the W^X write window macOS requires; icbi
+ *  code is written inside the W^X write window macOS requires, through
+ *  SheepStation's helpers in jit-target-cache.hpp; icbi
  *  goes through the CPU so the interpreter's decode cache is flushed
  *  as well; lswx and stswx are left to the interpreter. Fixed here: a
  *  CR0 left pending by a record form was built with XER[SO] as mtxer
@@ -19,7 +22,10 @@
  *  overwrote. Also changed here: when guest code changes, only the
  *  blocks over it are dropped, where any change over compiled code
  *  used to drop them all; every chainable exit is recorded so that it
- *  can be unlinked (see the block address cache).
+ *  can be unlinked (see the block address cache). Guest stores over
+ *  compiled code drop it (see ppc_jit_code_lines).
+ *  ppc_jit_aarch64_invalidate_range() has the name and purpose of a function
+ *  in Ken Hawkins' SheepStation; the code here is written for this tree.
  */
 
 #ifdef __aarch64__

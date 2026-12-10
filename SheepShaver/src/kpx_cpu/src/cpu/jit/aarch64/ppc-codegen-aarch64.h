@@ -6,7 +6,10 @@
  *
  *  Phase 2+ only — Phase 1 uses the optimized interpreter.
  *
- *  From rcarmo/macemu-jit at ba4a541f, unchanged.
+ *  From rcarmo/macemu-jit at ba4a541f, unchanged: written by Rui Carmo
+ *  (https://github.com/rcarmo/macemu-jit), GNU GPL, version 2 or later.
+ *  The codegen_arm64.h it follows is Copyright (c) 2019 TomB, after the
+ *  UAE JIT by Bernd Meyer and CCG by Ian Piumarta.
  */
 
 #ifndef PPC_CODEGEN_AARCH64_H

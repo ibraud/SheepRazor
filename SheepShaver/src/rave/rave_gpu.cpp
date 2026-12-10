@@ -1,7 +1,8 @@
 /*
  *  rave_gpu.cpp - Drawing for the RAVE engine on the host's GPU
  *
- *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Copyright (C) 2026 Isaac Braud. Part of SheepRazor, a fork of
+ *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig.
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
