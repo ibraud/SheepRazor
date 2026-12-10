@@ -776,7 +776,9 @@ not been brought up on Windows yet; this is for when it is.
   through the Display Manager. None of this has been tried.
 
 Decided (owner, 2026-12-08): A first, on the main line; then C on a branch
-of its own, without the RAVE work. B is not wanted.
+of its own, without the RAVE work. B is not wanted. Changed (owner,
+2026-12-09): the branches, C and the RAVE work included, are merged into
+main.
 
 **Model A as built.** `seamless_read_layout()` in `video_sdl3.cpp` gives
 the layout: the primary display's place and size, and the rows its menu
@@ -865,7 +867,7 @@ with test input, and narrowed down:
 So: something in the guest's drawing of that highlight does not work with
 row bytes above 0x2000, in a case the test disk does not reach. Not
 looked into further.
-### One guest display per host display (model C; branch `multi-display`)
+### One guest display per host display (model C; branch `multi-display`, merged into main 2026-12-09)
 
 Started 2026-12-08. What it stands on was tried first, in the background
 VM with Mac OS 9.0.4, and holds:
@@ -1077,8 +1079,9 @@ mask to 14 bits. Tried on the test disk at 2600 by 1100 in window mode and
 on a copy of the owner's disk at 3440 by 1430 in seamless mode, both at
 millions of colours: the highlight clears. Only this one place in the
 Finder 9.0.4 has that mask; other software may make the same assumption
-elsewhere. The debug watch used to find it is on the local branch
-`dbg-hilite` (`watch ADDR LEN` in testctl, `WATCH_LOG=file`).
+elsewhere. The debug watch used to find it is on the branch `dbg-hilite`,
+which is not merged into main (`watch ADDR LEN` in testctl,
+`WATCH_LOG=file`).
 
 **Closed host windows stayed alive** (2026-12-08). The emulator's main
 thread never returns to the host's event loop, so objects that macOS
@@ -1173,17 +1176,126 @@ buffer on every swap, because the seamless windows are built from it;
 transform and lighting stay in the interpreter. Not verified: that RAVE
 enumerates engines properly under SheepShaver.
 
+The RAVE engine (branch `rave-engine`, 2026-12-07; merged into main
+2026-12-09): first stage built.
+
+- `SheepShaver/src/rave/rave.cpp` is the engine; `tools/rave/mkplugin.py`
+  makes the plug-in file the guest loads from its Extensions folder
+  (type `shlb`, creator `tnsl`, as the RAVE library looks for). The
+  plug-in holds no engine: its initialisation routine jumps to the
+  address at `XLM_RAVE_ENTRY`, and every method is one native op
+  (`NATIVE_RAVE`) told apart by a number in r12. RAVE keeps its engine
+  list per application, so the method entry points live in the plug-in's
+  data section, one copy per application.
+- Graphing Calculator only uses an engine whose vendor ID is 1 (ATI),
+  and only if there is exactly one; it then reads engine ID and revision.
+  The engine answers vendor 1, engine 5.
+- Drawing is a plain rasteriser in host code that writes into the guest
+  frame buffer (32 and 16 bit). It is a stepping stone that proves the
+  interface: not GPU acceleration. Next is a backend on SDL's GPU API.
+- Run: background boot of the bench VM with the plug-in installed and
+  Graphing Calculator as a startup item. The engine was found and
+  chosen, and the Surfaces demo drew through it (about 2300 triangles a
+  frame, 1500 frames). Speed against Graphing Calculator's own renderer
+  was not measured. Not run: textures, bitmaps, clip regions, memory
+  targets, 16-bit screens, OpenGL (needs the ATI-private tags).
+
+GPU backend (`SheepShaver/src/rave/rave_gpu.cpp`, 2026-12-07): SDL's GPU
+API, one render pass per frame into a texture that is read back into
+the guest frame buffer. Where no GPU device opens, or with
+`RAVE_BACKEND=soft` in the environment, the rasteriser in rave.cpp
+draws.
+
+Shaders (2026-12-08): one source, `tools/rave/shaders/*.hlsl`, compiled
+ahead of time by `tools/rave/mkshaders.py` into the checked-in
+`SheepShaver/src/rave/rave_shaders.h`. Building the emulator needs no
+shader tools; changing a shader needs glslang and spirv-cross (both in
+Homebrew).
+
+| GPU API      | Shader form                   | Run on                                               |
+|--------------|-------------------------------|------------------------------------------------------|
+| Metal        | Metal source, from the SPIR-V | macOS: emulator (Surfaces demo) and gputest          |
+| Vulkan       | SPIR-V                        | macOS through MoltenVK (`SDL_GPU_DRIVER=vulkan SDL_VULKAN_LIBRARY=/opt/homebrew/lib/libMoltenVK.dylib`): emulator and gputest. Windows 11, native driver: gputest |
+| Direct3D 12  | DXIL                          | Windows 11: gputest. It is SDL's default there       |
+
+DXIL needs a `dxc` that signs its output, so it is compiled on the
+Windows host (`mkshaders.py --dxc PATH`; scoop's dxc 1.9 is there under
+`scoop\apps\dxc\1.9.2609\bin\x64`). Run without `--dxc`, the script
+keeps the DXIL the header already has, so after changing a shader it
+must be run once with it.
+
+`tools/rave/gputest` builds rave_gpu.cpp without the emulator, draws
+plain, depth-tested, textured, blended and shaded triangles into a
+64x64 target and checks the pixels read back, over two frames. All
+pass on the four combinations above.
+
+Emulator on Windows 11 (2026-12-08, MinGW32 build of the `rave-engine` branch, test
+folder outside the repository, started on the
+desktop through a scheduled task since a program started over SSH has
+no desktop). `libgcc_s_dw2-1.dll` and `libwinpthread-1.dll` from
+`/mingw32/bin` must sit beside the executable. Same measurement as on
+the Mac (1280x960, zoomed window, Surfaces demo, two 10 s windows; one
+run each; processor use measured on the host over 9 s of each window):
+
+| Drawn by                       | JIT off: window 1, 2                 | JIT on: window 1, 2                  |
+|--------------------------------|--------------------------------------|--------------------------------------|
+| Graphing Calculator's own code | 24.1 f/s, 42 ms; 12.1 f/s, 82 ms     | 52.7 f/s, 16 ms; 20.1 f/s, 40 ms     |
+| RAVE engine, host rasteriser   | 46.7 f/s, 21 ms; 19.3 f/s, 51 ms     | 22.5 f/s, 44 ms; 11.3 f/s, 76 ms     |
+| RAVE engine, Direct3D 12       | 52.7 f/s, 13 ms; 20.7 f/s, 36 ms     | 54.2 f/s, 9 ms; 22.1 f/s, 23 ms      |
+| RAVE engine, Vulkan            | 52.9 f/s, 14 ms; 19.9 f/s, 37 ms     | 54.3 f/s, 9 ms; 20.9 f/s, 26 ms      |
+
+(ms is processor time per frame, all threads.) The emulator uses 0.5 to
+1 core, as on the Mac. An earlier table here showed 1.5 to 2 cores and
+lower rates for some rows: the `fps` command itself was spinning on a
+core, because `Delay_usec()` on Windows spins for delays under 2 ms.
+It now waits on a high-resolution timer.
+
+With the JIT the GPU backends keep the own renderer's frame rate for a
+little over half its processor time; without it they double the rate.
+Not understood: the host rasteriser runs at half speed when the JIT is
+on (22.5 against 46.7 f/s), so with `jit true` and no usable GPU the
+engine is slower than not having it.
+
+Both are preferences. `rave` (default false) offers the engine at all:
+when it is off the plug-in's initialisation fails and the guest behaves
+as if the file were not there. `ravegpu` (default true) lets the engine
+draw on the GPU; off, it uses the rasteriser.
+
+Measurement, to repeat as this develops. Bench VM at 1280x960, Graphing
+Calculator's window zoomed (3D pane 622x560), Demo > Surfaces, two 10 s
+windows starting 15 s and 30 s into the demo (`rb-start.sh`,
+`rb-measure.sh`, outside the repository; frames are counted with the new
+testctl command `fps`, processor time is the whole emulator process):
+
+| Drawn by                          | Window 1              | Window 2              |
+|-----------------------------------|-----------------------|-----------------------|
+| Graphing Calculator's own code    | 29.6 f/s, 23.2 ms/frame | 10.8 f/s, 64.6 ms/frame |
+| RAVE engine, host rasteriser      | 53.1 f/s, 10.1 ms/frame | 18.6 f/s, 30.5 ms/frame |
+| RAVE engine, GPU (Metal)          | 52.7 f/s, 11.2 ms/frame | 18.4 f/s, 34.0 ms/frame |
+
+(ms/frame is processor time. RAVE rows are the mean of two alternating
+runs; the first row is one run.) The engine nearly doubles the frame
+rate over Graphing Calculator's renderer. The GPU does not add to that
+here: with either backend the frame rate is set by the guest, which
+spends about three quarters of the emulation thread in its own code
+(the surface's geometry, in the interpreter). The engine's share of
+that thread is 16% with the rasteriser and 6% with the GPU, most of the
+6% being the read-back; the GPU's extra processor time is outside that
+thread. The GPU should pay off with larger targets, textures and
+blending, none of which this demo has. The window 1 rate is close to a
+60 per second cap of the demo's own.
+
 Compared with SheepStation (khawkins98/sheepstation, read 2026-12-09):
 it emulates a Rage 128 Pro (PCI 1002:5046) and decodes the command
 stream with a Metal compute kernel, only on its NewWorld machine with
 9.2.2 and ATI's own drivers, and only for the Deus Ex combinations; its
 latest recorded result is an empty white Deus Ex window. Neither project
-has OpenGL. The rave-engine branch here is the paravirtual route above,
+has OpenGL. The RAVE engine here is the paravirtual route above,
 on SDL's GPU API, and runs Graphing Calculator at 52.7 frames/s against
 29.6 with its own renderer. Worth taking from theirs: comparing GPU
 frames against a CPU reference, and counting rejected commands.
 
-### Later: a JIT for Apple silicon hosts (branch arm64-jit, 2026-12-09)
+### Later: a JIT for Apple silicon hosts (branch arm64-jit, 2026-12-09; merged into main)
 
 The AArch64 JIT from rcarmo/macemu-jit (ba4a541f, Rui Carmo), with the
 W^X helper from khawkins98/sheepstation (70b399bb), compiles PowerPC

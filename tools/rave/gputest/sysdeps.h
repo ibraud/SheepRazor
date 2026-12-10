@@ -1,0 +1,12 @@
+// Stands in for the emulator's sysdeps.h when rave_gpu.cpp is built into gputest
+#ifndef SYSDEPS_H
+#define SYSDEPS_H
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <SDL3/SDL.h>
+typedef uint8_t uint8;
+typedef uint16_t uint16;
+typedef uint32_t uint32;
+#endif
