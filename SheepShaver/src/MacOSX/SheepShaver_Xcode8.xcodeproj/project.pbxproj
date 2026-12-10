@@ -92,6 +92,7 @@
 		5EA51E5500000000000000F1 /* rave.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F0 /* rave.cpp */; };
 		5EA51E5500000000000000F3 /* rave_gpu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F2 /* rave_gpu.cpp */; };
 		5EA51E5500000000000000F5 /* opengl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F4 /* opengl.cpp */; };
+		5EA51E5500000000000000F7 /* gl_context.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F6 /* gl_context.cpp */; };
 		5EA51E5500000000000000B1 /* audio_sdl3.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000B0 /* audio_sdl3.cpp */; };
 		E4202603241250EE000508DF /* runtool.c in Sources */ = {isa = PBXBuildFile; fileRef = E4202602241250EE000508DF /* runtool.c */; };
 		E420260524125182000508DF /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E420260424125182000508DF /* Security.framework */; };
@@ -354,6 +355,7 @@
 		5EA51E5500000000000000F0 /* rave.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave.cpp; path = ../rave/rave.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F2 /* rave_gpu.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave_gpu.cpp; path = ../rave/rave_gpu.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F4 /* opengl.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = opengl.cpp; path = ../opengl/opengl.cpp; sourceTree = "<group>"; };
+		5EA51E5500000000000000F6 /* gl_context.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_context.cpp; path = ../opengl/gl_context.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000B0 /* audio_sdl3.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = audio_sdl3.cpp; sourceTree = "<group>"; };
 		E4150D1120D557820077C51A /* SDL2.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SDL2.framework; path = /Library/Frameworks/SDL2.framework; sourceTree = "<group>"; };
 		E41936C220CFE64D003A7654 /* SDLMain.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = SDLMain.h; path = ../../../BasiliskII/src/SDL/SDLMain.h; sourceTree = "<group>"; };
@@ -790,6 +792,7 @@
 				5EA51E5500000000000000F0 /* rave.cpp */,
 				5EA51E5500000000000000F2 /* rave_gpu.cpp */,
 				5EA51E5500000000000000F4 /* opengl.cpp */,
+				5EA51E5500000000000000F6 /* gl_context.cpp */,
 			);
 			name = SDL;
 			path = ../SDL;
@@ -1157,6 +1160,7 @@
 				5EA51E5500000000000000F1 /* rave.cpp in Sources */,
 				5EA51E5500000000000000F3 /* rave_gpu.cpp in Sources */,
 				5EA51E5500000000000000F5 /* opengl.cpp in Sources */,
+				5EA51E5500000000000000F7 /* gl_context.cpp in Sources */,
 				0856D10614A99EF1000B1711 /* prefs_unix.cpp in Sources */,
 				0856D10714A99EF1000B1711 /* rpc_unix.cpp in Sources */,
 				0856D10814A99EF1000B1711 /* serial_unix.cpp in Sources */,

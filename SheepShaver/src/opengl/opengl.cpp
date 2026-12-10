@@ -23,10 +23,10 @@
  *  OpenGL and QuickDraw windows, through a library named OpenGLLibrary.
  *  Ours forwards every call here (see opengl.h).
  *
- *  So far this is the interface without the drawing: the AGL objects
- *  (pixel formats, renderer information, contexts), the queries an
- *  application makes before it starts, and a log of every call when the
- *  environment variable GL_LOG names a file. Calls that draw do nothing.
+ *  Here are the AGL objects (pixel formats, renderer information,
+ *  contexts), the way a context's picture gets into the guest's window,
+ *  and a log of every call when the environment variable GL_LOG names a
+ *  file. OpenGL itself is in gl_context.cpp.
  */
 
 #include "sysdeps.h"
@@ -34,7 +34,9 @@
 #include "main.h"
 #include "thunks.h"
 #include "prefs.h"
+#include "video.h"
 #include "opengl.h"
+#include "gl_context.h"
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -47,6 +49,8 @@
 #include "debug.h"
 
 namespace {
+
+using namespace gl;
 
 // --- The calls, numbered as in the guest library ---
 
@@ -62,14 +66,7 @@ const Function functions[] = {
 #undef GL_FUNCTION
 };
 
-enum {
-#define GL_FUNCTION(n, name, ret, args) F_##name = n,
-#include "gl_functions.inc"
-#undef GL_FUNCTION
-	F_COUNT = sizeof(functions) / sizeof(functions[0]),
-	F_INIT = F_COUNT,		// The library's initialisation routine
-	F_TERM					// and its termination routine
-};
+static_assert(sizeof(functions) / sizeof(functions[0]) == F_COUNT, "gl_functions.inc is numbered from 0 without gaps");
 
 const int MAX_ARGS = 16;
 
@@ -78,19 +75,8 @@ const int MAX_ARGS = 16;
 
 enum {
 	GL_FALSE = 0, GL_TRUE = 1,
-	GL_NO_ERROR = 0, GL_INVALID_ENUM = 0x0500, GL_INVALID_VALUE = 0x0501, GL_INVALID_OPERATION = 0x0502,
-	GL_VENDOR = 0x1f00, GL_RENDERER = 0x1f01, GL_VERSION = 0x1f02, GL_EXTENSIONS = 0x1f03,
-	GL_MAX_LIST_NESTING = 0x0b31, GL_VIEWPORT = 0x0ba2, GL_AUX_BUFFERS = 0x0c00,
-	GL_RGBA_MODE = 0x0c31, GL_DOUBLEBUFFER = 0x0c32, GL_STEREO = 0x0c33,
-	GL_MAX_EVAL_ORDER = 0x0d30, GL_MAX_LIGHTS = 0x0d31, GL_MAX_CLIP_PLANES = 0x0d32,
-	GL_MAX_TEXTURE_SIZE = 0x0d33, GL_MAX_PIXEL_MAP_TABLE = 0x0d34, GL_MAX_ATTRIB_STACK_DEPTH = 0x0d35,
-	GL_MAX_MODELVIEW_STACK_DEPTH = 0x0d36, GL_MAX_NAME_STACK_DEPTH = 0x0d37,
-	GL_MAX_PROJECTION_STACK_DEPTH = 0x0d38, GL_MAX_TEXTURE_STACK_DEPTH = 0x0d39,
-	GL_MAX_VIEWPORT_DIMS = 0x0d3a, GL_MAX_CLIENT_ATTRIB_STACK_DEPTH = 0x0d3b,
-	GL_SUBPIXEL_BITS = 0x0d50, GL_INDEX_BITS = 0x0d51, GL_RED_BITS = 0x0d52, GL_GREEN_BITS = 0x0d53,
-	GL_BLUE_BITS = 0x0d54, GL_ALPHA_BITS = 0x0d55, GL_DEPTH_BITS = 0x0d56, GL_STENCIL_BITS = 0x0d57,
-	GL_ACCUM_RED_BITS = 0x0d58, GL_ACCUM_ALPHA_BITS = 0x0d5b,
-	GL_MAX_TEXTURE_UNITS_ARB = 0x84e2
+	GL_NO_ERROR = 0,
+	GL_VENDOR = 0x1f00, GL_RENDERER = 0x1f01, GL_VERSION = 0x1f02, GL_EXTENSIONS = 0x1f03
 };
 
 enum {	// Pixel format attributes
@@ -160,14 +146,12 @@ struct PixelFormat {
 	int32 color = 32, alpha = 0, depth = 0, stencil = 0;
 };
 
-struct Context {
+struct AglContext {
 	PixelFormat format;
+	gl::Context *gl = NULL;
 	uint32 drawable = 0;			// A guest CGrafPtr
-	uint32 error = GL_NO_ERROR;		// glGetError
-	std::set<uint32> enabled;		// glEnable
 	std::set<uint32> agl_enabled;	// aglEnable
 	std::map<uint32, std::vector<int32> > agl_ints;	// aglSetInteger
-	int32 viewport[4] = {0, 0, 0, 0};
 	uint32 frames = 0;
 };
 
@@ -177,8 +161,9 @@ struct Process {
 	uint32 current = 0;				// Current context
 	uint32 error = AGL_NO_ERROR;	// aglGetError
 	std::map<uint32, PixelFormat> formats;
-	std::map<uint32, Context> contexts;
+	std::map<uint32, AglContext> contexts;
 	std::set<uint32> renderer_infos;
+	gl::Shared *shared = NULL;		// Textures, which all its contexts share
 };
 
 std::map<uint32, Process> processes;
@@ -192,7 +177,6 @@ std::vector<uint32> free_handles;
 uint32 entry_code = 0;				// The native routine the library jumps to
 uint32 strings[4];					// GL_VENDOR to GL_EXTENSIONS in guest memory
 uint32 agl_error_addr[AGL_ERROR_COUNT + 1];	// aglErrorString in guest memory
-uint32 next_list = 1, next_texture = 1;	// glGenLists, glGenTextures
 
 
 // --- Log ---
@@ -240,11 +224,6 @@ void format_value(char *buf, size_t size, char type, uint32 u, double d)
 
 
 // --- Arguments ---
-
-struct Arg {
-	uint32 u;		// Integer and pointer arguments
-	double d;		// Floating-point arguments
-};
 
 uint32 arg_word(const GLCall &c, int w)
 {
@@ -303,9 +282,9 @@ void free_handle(uint32 h)
 		free_handles.push_back(h);
 }
 
-Context *find_context(Process &p, uint32 ctx)
+AglContext *find_context(Process &p, uint32 ctx)
 {
-	std::map<uint32, Context>::iterator i = p.contexts.find(ctx);
+	std::map<uint32, AglContext>::iterator i = p.contexts.find(ctx);
 	if (i == p.contexts.end()) {
 		p.error = AGL_BAD_CONTEXT;
 		return NULL;
@@ -323,49 +302,217 @@ PixelFormat *find_format(Process &p, uint32 pix)
 	return &i->second;
 }
 
-// Values of a glGet query, for the current context. Returns how many, or
-// 0 for a name we do not know.
-int get_values(const Context *c, uint32 pname, int32 *v)
+// --- The window a context draws in ---
+
+// A guest CGrafPort as far as we need it, in its local coordinates
+struct Port {
+	uint32 base;					// Pixels of 'bounds'
+	int row_bytes, pixel_size;
+	int bt, bl, bb, br;				// The pixel map's bounds
+	int pt, pl, pb, pr;				// The port's rectangle
+	uint32 vis_rgn, clip_rgn;		// Region handles
+};
+
+bool in_ram(uint32 addr, uint32 size)
 {
-	const PixelFormat f = c ? c->format : PixelFormat();
-	const int color = f.color == 16 ? 5 : 8;
-	switch (pname) {
-	case GL_MAX_TEXTURE_SIZE: v[0] = 1024; return 1;
-	case GL_MAX_LIGHTS: v[0] = 8; return 1;
-	case GL_MAX_CLIP_PLANES: v[0] = 6; return 1;
-	case GL_MAX_EVAL_ORDER: v[0] = 8; return 1;
-	case GL_MAX_LIST_NESTING: v[0] = 64; return 1;
-	case GL_MAX_PIXEL_MAP_TABLE: v[0] = 256; return 1;
-	case GL_MAX_ATTRIB_STACK_DEPTH: v[0] = 16; return 1;
-	case GL_MAX_CLIENT_ATTRIB_STACK_DEPTH: v[0] = 16; return 1;
-	case GL_MAX_MODELVIEW_STACK_DEPTH: v[0] = 32; return 1;
-	case GL_MAX_NAME_STACK_DEPTH: v[0] = 64; return 1;
-	case GL_MAX_PROJECTION_STACK_DEPTH: v[0] = 2; return 1;
-	case GL_MAX_TEXTURE_STACK_DEPTH: v[0] = 2; return 1;
-	case GL_MAX_VIEWPORT_DIMS: v[0] = v[1] = 2048; return 2;
-	case GL_MAX_TEXTURE_UNITS_ARB: v[0] = 1; return 1;
-	case GL_SUBPIXEL_BITS: v[0] = 4; return 1;
-	case GL_INDEX_BITS: v[0] = 0; return 1;
-	case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: v[0] = color; return 1;
-	case GL_ALPHA_BITS: v[0] = f.alpha; return 1;
-	case GL_DEPTH_BITS: v[0] = f.depth; return 1;
-	case GL_STENCIL_BITS: v[0] = f.stencil; return 1;
-	case GL_AUX_BUFFERS: v[0] = 0; return 1;
-	case GL_RGBA_MODE: v[0] = 1; return 1;
-	case GL_DOUBLEBUFFER: v[0] = f.double_buffer; return 1;
-	case GL_STEREO: v[0] = 0; return 1;
-	case GL_VIEWPORT:
-		for (int i = 0; i < 4; i++)
-			v[i] = c ? c->viewport[i] : 0;
-		return 4;
-	}
-	if (pname >= GL_ACCUM_RED_BITS && pname <= GL_ACCUM_ALPHA_BITS) {
-		v[0] = 0;
-		return 1;
-	}
-	return 0;
+	return addr >= RAMBase && addr - RAMBase < RAMSize && size <= RAMSize - (addr - RAMBase);
 }
 
+bool read_port(uint32 port, Port &o)
+{
+	if (port == 0 || !in_ram(port, 32))
+		return false;
+	if ((ReadMacInt16(port + 6) & 0xc000) != 0xc000) {
+		Missing("drawing in a black and white GrafPort");
+		return false;
+	}
+	const uint32 pmh = ReadMacInt32(port + 2);
+	if (!in_ram(pmh, 4))
+		return false;
+	const uint32 pm = ReadMacInt32(pmh);
+	if (!in_ram(pm, 34))
+		return false;
+	o.base = ReadMacInt32(pm);
+	o.row_bytes = ReadMacInt16(pm + 4) & 0x3fff;
+	o.bt = (int16)ReadMacInt16(pm + 6); o.bl = (int16)ReadMacInt16(pm + 8);
+	o.bb = (int16)ReadMacInt16(pm + 10); o.br = (int16)ReadMacInt16(pm + 12);
+	o.pixel_size = ReadMacInt16(pm + 32);
+	o.pt = (int16)ReadMacInt16(port + 16); o.pl = (int16)ReadMacInt16(port + 18);
+	o.pb = (int16)ReadMacInt16(port + 20); o.pr = (int16)ReadMacInt16(port + 22);
+	o.vis_rgn = ReadMacInt32(port + 24);
+	o.clip_rgn = ReadMacInt32(port + 28);
+	return true;
+}
+
+// Whether the guest's pixels are there for us to write: in its RAM or
+// on the screen
+bool writable(uint32 addr, uint32 size)
+{
+	if (in_ram(addr, size))
+		return true;
+	const VideoInfo &vi = VModes[cur_mode];
+	const uint32 screen_size = vi.viRowBytes * vi.viYsize;
+	return addr >= screen_base && addr - screen_base < screen_size && size <= screen_size - (addr - screen_base);
+}
+
+// A QuickDraw region as a mask over w by h pixels from (left, top), ANDed
+// into 'mask'. As in rave.cpp.
+void and_region(uint32 rgn_handle, int left, int top, int w, int h, std::vector<uint8> &mask)
+{
+	if (rgn_handle == 0 || !in_ram(rgn_handle, 4))
+		return;
+	const uint32 rgn = ReadMacInt32(rgn_handle);
+	if (rgn == 0 || !in_ram(rgn, 10))
+		return;
+	const uint32 size = ReadMacInt16(rgn);
+	if (!in_ram(rgn, size))
+		return;
+	const int top_r = (int16)ReadMacInt16(rgn + 2), left_r = (int16)ReadMacInt16(rgn + 4);
+	const int bottom_r = (int16)ReadMacInt16(rgn + 6), right_r = (int16)ReadMacInt16(rgn + 8);
+	static std::vector<uint8> m;
+	m.assign(w * h, 0);
+
+	// Rows y0 to y1 of the window take 'row' (w pixels)
+	auto fill = [&](int y0, int y1, const uint8 *row) {
+		if (y0 < top) y0 = top;
+		if (y1 > top + h) y1 = top + h;
+		for (int y = y0; y < y1; y++)
+			memcpy(&m[(y - top) * w], row, w);
+	};
+
+	if (size <= 10) {			// A rectangle
+		std::vector<uint8> row(w, 0);
+		const int x0 = left_r > left ? left_r - left : 0;
+		const int x1 = right_r < left + w ? right_r - left : w;
+		if (x0 < x1)
+			memset(&row[x0], 1, x1 - x0);
+		fill(top_r, bottom_r, &row[0]);
+	} else {
+		// Rows of (y, x x ... 0x7fff): every x toggles the row from there
+		// on, and a row holds until the next y
+		std::vector<uint8> row(w, 0);
+		uint32 p = rgn + 10;
+		const uint32 end = rgn + size;
+		int y = (int16)ReadMacInt16(p);
+		while (p + 2 <= end && y != 0x7fff) {
+			p += 2;
+			bool done = false;
+			for (;;) {
+				if (p + 2 > end) {
+					done = true;
+					break;
+				}
+				const int x = (int16)ReadMacInt16(p);
+				p += 2;
+				if (x == 0x7fff)
+					break;
+				for (int cx = (x - left < 0 ? 0 : x - left); cx < w; cx++)
+					row[cx] ^= 1;
+			}
+			if (done)
+				break;
+			const int next_y = p + 2 <= end ? (int16)ReadMacInt16(p) : 0x7fff;
+			fill(y, next_y == 0x7fff ? bottom_r : next_y, &row[0]);
+			y = next_y;
+		}
+	}
+	for (size_t i = 0; i < mask.size(); i++)
+		mask[i] &= m[i];
+}
+
+// Make the context's drawing size its window's
+void track_size(AglContext &c)
+{
+	Port port;
+	if (!c.gl || !read_port(c.drawable, port))
+		return;
+	const int w = port.pr - port.pl, h = port.pb - port.pt;
+	int cw, ch;
+	gl::ContextGetSize(c.gl, cw, ch);
+	if (w != cw || h != ch) {
+		log_note("drawable is %dx%d", w, h);
+		gl::ContextSetSize(c.gl, w, h);
+	}
+}
+
+std::vector<uint32> picture;
+std::vector<uint8> mask;
+
+// Put the picture into the window, where the window shows
+void present(AglContext &c)
+{
+	Port port;
+	if (!c.gl || !read_port(c.drawable, port))
+		return;
+	if (port.pixel_size != 32 && port.pixel_size != 16) {
+		Missing("drawing in windows of fewer than thousands of colours");
+		return;
+	}
+	if (c.agl_enabled.count(AGL_BUFFER_RECT) || c.agl_enabled.count(AGL_SWAP_RECT))
+		Missing("AGL_BUFFER_RECT and AGL_SWAP_RECT");
+	int w, h;
+	gl::ContextGetSize(c.gl, w, h);
+	picture.resize(w * h);
+	if (w <= 0 || h <= 0 || !gl::ContextRead(c.gl, &picture[0]))
+		return;
+
+	mask.assign(w * h, 1);
+	and_region(port.vis_rgn, port.pl, port.pt, w, h, mask);
+	and_region(port.clip_rgn, port.pl, port.pt, w, h, mask);
+
+	// What of the picture lands in the pixel map
+	const int bytes = port.pixel_size / 8;
+	int x0 = 0, x1 = w, y0 = 0, y1 = h;
+	if (port.pl + x0 < port.bl) x0 = port.bl - port.pl;
+	if (port.pl + x1 > port.br) x1 = port.br - port.pl;
+	if (port.pt + y0 < port.bt) y0 = port.bt - port.pt;
+	if (port.pt + y1 > port.bb) y1 = port.bb - port.pt;
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	const uint32 first = port.base + (port.pt + y0 - port.bt) * port.row_bytes + (port.pl + x0 - port.bl) * bytes;
+	const uint32 last = port.base + (port.pt + y1 - 1 - port.bt) * port.row_bytes + (port.pl + x1 - port.bl) * bytes;
+	if (port.base == 0 || !writable(first, last - first)) {
+		Note("window pixels at 0x%08x are not where we can write them", first);
+		return;
+	}
+
+	for (int y = y0; y < y1; y++) {
+		uint8 *dst = Mac2HostAddr(first + (y - y0) * port.row_bytes);
+		const uint32 *src = &picture[y * w + x0];
+		const uint8 *m = &mask[y * w + x0];
+		for (int x = x0; x < x1; x++, src++, m++, dst += bytes) {
+			if (!*m)
+				continue;
+			const uint32 p = *src;
+			if (bytes == 2) {
+				const uint32 q = ((p >> 9) & 0x7c00) | ((p >> 6) & 0x03e0) | ((p >> 3) & 0x001f);
+				dst[0] = q >> 8; dst[1] = q;
+			} else {
+				dst[0] = p >> 24; dst[1] = p >> 16; dst[2] = p >> 8; dst[3] = p;
+			}
+		}
+	}
+}
+
+void destroy_context(AglContext &c)
+{
+	gl::ContextDelete(c.gl);
+	c.gl = NULL;
+}
+
+void destroy_process(Process &p)
+{
+	for (std::map<uint32, PixelFormat>::iterator k = p.formats.begin(); k != p.formats.end(); ++k)
+		free_handle(k->first);
+	for (std::map<uint32, AglContext>::iterator k = p.contexts.begin(); k != p.contexts.end(); ++k) {
+		destroy_context(k->second);
+		free_handle(k->first);
+	}
+	for (std::set<uint32>::iterator k = p.renderer_infos.begin(); k != p.renderer_infos.end(); ++k)
+		free_handle(*k);
+	gl::SharedDelete(p.shared);
+	p = Process();
+}
 
 // --- AGL ---
 
@@ -529,26 +676,47 @@ uint32 agl_call(Process &p, int f, const Arg *a)
 		PixelFormat *fmt = find_format(p, a[0].u);
 		if (fmt == NULL)
 			return 0;
+		if (a[1].u && find_context(p, a[1].u) == NULL)
+			return 0;
 		uint32 h = new_handle();
 		if (h == 0) {
 			p.error = AGL_BAD_ALLOC;
 			return 0;
 		}
-		p.contexts[h].format = *fmt;
+		if (p.shared == NULL)
+			p.shared = gl::SharedNew();
+		gl::Format gf;
+		gf.double_buffer = fmt->double_buffer;
+		gf.color = fmt->color;
+		gf.alpha = fmt->alpha;
+		gf.depth = fmt->depth;
+		gf.stencil = fmt->stencil;
+		AglContext &c = p.contexts[h];
+		c.format = *fmt;
+		c.gl = gl::ContextNew(p.shared, gf);
 		return h;
 	}
-	case F_aglDestroyContext:
-		if (find_context(p, a[0].u) == NULL)
+	case F_aglDestroyContext: {
+		AglContext *c = find_context(p, a[0].u);
+		if (c == NULL)
 			return GL_FALSE;
+		destroy_context(*c);
 		p.contexts.erase(a[0].u);
 		free_handle(a[0].u);
 		if (p.current == a[0].u)
 			p.current = 0;
 		return GL_TRUE;
+	}
 	case F_aglCopyContext:
+		Missing("aglCopyContext");
 		return find_context(p, a[0].u) && find_context(p, a[1].u) ? GL_TRUE : GL_FALSE;
-	case F_aglUpdateContext:
-		return find_context(p, a[0].u) ? GL_TRUE : GL_FALSE;
+	case F_aglUpdateContext: {
+		AglContext *c = find_context(p, a[0].u);
+		if (c == NULL)
+			return GL_FALSE;
+		track_size(*c);
+		return GL_TRUE;
+	}
 	case F_aglSetCurrentContext:
 		if (a[0].u && find_context(p, a[0].u) == NULL)
 			return GL_FALSE;
@@ -557,17 +725,19 @@ uint32 agl_call(Process &p, int f, const Arg *a)
 	case F_aglGetCurrentContext:
 		return p.current;
 	case F_aglSetDrawable: {
-		Context *c = find_context(p, a[0].u);
+		AglContext *c = find_context(p, a[0].u);
 		if (c == NULL)
 			return GL_FALSE;
 		c->drawable = a[1].u;
+		track_size(*c);
 		return GL_TRUE;
 	}
 	case F_aglGetDrawable: {
-		Context *c = find_context(p, a[0].u);
+		AglContext *c = find_context(p, a[0].u);
 		return c ? c->drawable : 0;
 	}
 	case F_aglSetOffScreen: case F_aglSetFullScreen:
+		Missing(f == F_aglSetOffScreen ? "aglSetOffScreen" : "aglSetFullScreen");
 		return find_context(p, a[0].u) ? GL_TRUE : GL_FALSE;
 	case F_aglSetVirtualScreen:
 		return find_context(p, a[0].u) ? GL_TRUE : GL_FALSE;
@@ -576,8 +746,12 @@ uint32 agl_call(Process &p, int f, const Arg *a)
 	case F_aglConfigure:
 		return GL_TRUE;
 	case F_aglSwapBuffers: {
-		Context *c = find_context(p, a[0].u);
-		if (c && (++c->frames % 100) == 0) {
+		AglContext *c = find_context(p, a[0].u);
+		if (c == NULL)
+			return 0;
+		present(*c);
+		track_size(*c);
+		if ((++c->frames % 100) == 0) {
 			char when[32];
 			snprintf(when, sizeof(when), "at frame %u", c->frames);
 			log_counts(when);
@@ -585,7 +759,7 @@ uint32 agl_call(Process &p, int f, const Arg *a)
 		return 0;
 	}
 	case F_aglEnable: case F_aglDisable: {
-		Context *c = find_context(p, a[0].u);
+		AglContext *c = find_context(p, a[0].u);
 		if (c == NULL)
 			return GL_FALSE;
 		if (f == F_aglEnable)
@@ -595,11 +769,11 @@ uint32 agl_call(Process &p, int f, const Arg *a)
 		return GL_TRUE;
 	}
 	case F_aglIsEnabled: {
-		Context *c = find_context(p, a[0].u);
+		AglContext *c = find_context(p, a[0].u);
 		return c && c->agl_enabled.count(a[1].u) ? GL_TRUE : GL_FALSE;
 	}
 	case F_aglSetInteger: {
-		Context *c = find_context(p, a[0].u);
+		AglContext *c = find_context(p, a[0].u);
 		if (c == NULL)
 			return GL_FALSE;
 		std::vector<int32> &v = c->agl_ints[a[1].u];
@@ -611,7 +785,7 @@ uint32 agl_call(Process &p, int f, const Arg *a)
 		return GL_TRUE;
 	}
 	case F_aglGetInteger: {
-		Context *c = find_context(p, a[0].u);
+		AglContext *c = find_context(p, a[0].u);
 		if (c == NULL)
 			return GL_FALSE;
 		std::vector<int32> v(agl_int_count(a[1].u), 0);
@@ -646,91 +820,21 @@ uint32 agl_call(Process &p, int f, const Arg *a)
 
 uint32 gl_call(Process &p, int f, const Arg *a)
 {
-	Context *c = NULL;
+	if (f == F_glGetString)
+		return a[0].u >= GL_VENDOR && a[0].u <= GL_EXTENSIONS ? strings[a[0].u - GL_VENDOR] : 0;
+
+	AglContext *c = NULL;
 	if (p.current) {
-		std::map<uint32, Context>::iterator i = p.contexts.find(p.current);
+		std::map<uint32, AglContext>::iterator i = p.contexts.find(p.current);
 		if (i != p.contexts.end())
 			c = &i->second;
 	}
-
-	switch (f) {
-	case F_glGetError: {
-		if (c == NULL)
-			return GL_NO_ERROR;
-		uint32 e = c->error;
-		c->error = GL_NO_ERROR;
-		return e;
-	}
-	case F_glGetString:
-		if (a[0].u >= GL_VENDOR && a[0].u <= GL_EXTENSIONS)
-			return strings[a[0].u - GL_VENDOR];
-		if (c)
-			c->error = GL_INVALID_ENUM;
+	if (c == NULL || c->gl == NULL)
 		return 0;
-	case F_glGetIntegerv: case F_glGetBooleanv: case F_glGetFloatv: case F_glGetDoublev: {
-		int32 v[16];
-		int n = get_values(c, a[0].u, v);
-		if (n == 0) {
-			log_note("unknown query 0x%x", a[0].u);
-			if (c)
-				c->error = GL_INVALID_ENUM;
-			return 0;
-		}
-		for (int i = 0; i < n; i++) {
-			uint32 dst = a[1].u;
-			if (dst == 0)
-				break;
-			log_note("= %d", v[i]);
-			if (f == F_glGetIntegerv)
-				WriteMacInt32(dst + 4 * i, v[i]);
-			else if (f == F_glGetBooleanv)
-				WriteMacInt8(dst + i, v[i] != 0);
-			else if (f == F_glGetFloatv) {
-				float x = (float)v[i];
-				uint32 bits;
-				memcpy(&bits, &x, 4);
-				WriteMacInt32(dst + 4 * i, bits);
-			} else {
-				double x = v[i];
-				uint64 bits;
-				memcpy(&bits, &x, 8);
-				WriteMacInt32(dst + 8 * i, (uint32)(bits >> 32));
-				WriteMacInt32(dst + 8 * i + 4, (uint32)bits);
-			}
-		}
-		return 0;
-	}
-	case F_glViewport:
-		if (c) {
-			c->viewport[0] = a[0].u;
-			c->viewport[1] = a[1].u;
-			c->viewport[2] = a[2].u;
-			c->viewport[3] = a[3].u;
-		}
-		return 0;
-	case F_glEnable:
-		if (c)
-			c->enabled.insert(a[0].u);
-		return 0;
-	case F_glDisable:
-		if (c)
-			c->enabled.erase(a[0].u);
-		return 0;
-	case F_glIsEnabled:
-		return c && c->enabled.count(a[0].u) ? GL_TRUE : GL_FALSE;
-	case F_glGenLists: {
-		uint32 first = next_list;
-		next_list += a[0].u;
-		return a[0].u ? first : 0;
-	}
-	case F_glGenTextures:
-		for (uint32 i = 0; i < a[0].u && a[1].u; i++)
-			WriteMacInt32(a[1].u + 4 * i, next_texture++);
-		return 0;
-	case F_glAreTexturesResident:
-		return GL_TRUE;
-	}
-	return 0;
+	const uint32 r = gl::ContextCall(c->gl, f, a);
+	if ((f == F_glFlush || f == F_glFinish) && gl::ContextDrawsToFront(c->gl))
+		present(*c);
+	return r;
 }
 
 uint32 reserve_string(const char *s)
@@ -742,6 +846,38 @@ uint32 reserve_string(const char *s)
 }
 
 }	// namespace
+
+
+/*
+ *  For gl_context.cpp
+ */
+
+namespace gl {
+
+void Note(const char *fmt, ...)
+{
+	if (!logging)
+		return;
+	va_list ap;
+	va_start(ap, fmt);
+	fprintf(log_file, "   ");
+	vfprintf(log_file, fmt, ap);
+	fprintf(log_file, "\n");
+	va_end(ap);
+}
+
+// Once for each thing, which is always a string constant
+void Missing(const char *what)
+{
+	static std::set<const char *> seen;
+	if (!seen.insert(what).second)
+		return;
+	fprintf(stderr, "OpenGL: not done yet: %s\n", what);
+	if (log_file)
+		fprintf(log_file, "== not done yet: %s\n", what);
+}
+
+}
 
 
 /*
@@ -797,7 +933,7 @@ uint32 GLEntry(void)
 uint32 GLDispatch(uint32 index, const GLCall &call)
 {
 	if (index == F_INIT) {
-		processes[call.toc] = Process();
+		destroy_process(processes[call.toc]);
 		if (log_file)
 			fprintf(log_file, "== library loaded for the application with data at 0x%08x\n", call.toc);
 		return 0;
@@ -805,13 +941,7 @@ uint32 GLDispatch(uint32 index, const GLCall &call)
 	if (index == F_TERM) {
 		std::map<uint32, Process>::iterator i = processes.find(call.toc);
 		if (i != processes.end()) {
-			Process &p = i->second;
-			for (std::map<uint32, PixelFormat>::iterator k = p.formats.begin(); k != p.formats.end(); ++k)
-				free_handle(k->first);
-			for (std::map<uint32, Context>::iterator k = p.contexts.begin(); k != p.contexts.end(); ++k)
-				free_handle(k->first);
-			for (std::set<uint32>::iterator k = p.renderer_infos.begin(); k != p.renderer_infos.end(); ++k)
-				free_handle(*k);
+			destroy_process(i->second);
 			processes.erase(i);
 		}
 		if (log_file) {

@@ -1295,7 +1295,7 @@ on SDL's GPU API, and runs Graphing Calculator at 52.7 frames/s against
 29.6 with its own renderer. Worth taking from theirs: comparing GPU
 frames against a CPU reference, and counting rejected commands.
 
-OpenGL, route 2 (branch `opengl`, 2026-12-09; not committed): a stand-in
+OpenGL, route 2 (branch `opengl`, 2026-12-09): a stand-in
 for Apple's OpenGLLibrary, so that the guest's OpenGL calls reach the host
 directly instead of going through RAVE with ATI's private tags.
 
@@ -1319,10 +1319,9 @@ directly instead of going through RAVE with ATI's private tags.
   again (registers, Graphing Calculator's Surfaces demo draws through it).
 
 Quake III Arena demo (first target; the installed game is on the bench
-disk only). With the stand-in it reaches its frame loop and quits
-cleanly through its console; nothing is drawn yet, every call only
-answers. Call mix with the JIT, about 90 swaps a second while drawing
-nothing:
+disk only). With the stand-in alone it reached its frame loop and quit
+cleanly through its console, drawing nothing. Call mix with the JIT,
+about 90 swaps a second while drawing nothing:
 
 - Intro cinematic: per frame one `glTexSubImage2D` (512x256, RGBA,
   unsigned byte), `glOrtho(0, 640, 480, 0, 0, 1)` and one textured
@@ -1339,10 +1338,62 @@ nothing:
   fast; `glArrayElement` must still work. Not tried: offering
   `GL_ARB_multitexture` (`GL_MAX_TEXTURE_UNITS_ARB` answers 1 for now).
 
-Next: a drawing back end. Transform on the host CPU, hand clip-space
-vertices to SDL's GPU API through the device, read-back and present path
-of `rave_gpu.cpp`; texture uploads; immediate mode and the client arrays.
-A software fallback for hosts without a GPU device (Haiku).
+Drawing back end (2026-12-09): OpenGL 1.1 state in
+`SheepShaver/src/opengl/gl_context.cpp`, drawn through `rave_gpu.cpp`
+(SDL's GPU API), so it shares the RAVE engine's device and read-back.
+
+- Vertices are transformed on the host CPU, clipped against w > 0 and
+  the near and far planes (Sutherland-Hodgman), culled by signed area
+  and handed over in window coordinates with 1/w. Lines and points
+  become quads; polygon mode line and point work; flat shading takes
+  the provoking vertex. Every draw is scissored to the viewport, and to
+  the GL scissor when enabled.
+- Texture environments: MODULATE, REPLACE, DECAL and ADD
+  (`GL_EXT_texture_env_add`) map onto the engine's texture ops; BLEND
+  reports itself. Mipmaps go to the GPU as levels.
+  `glTexSubImage2D` updates a rectangle.
+- Immediate mode, client arrays, `glArrayElement`, `glDrawArrays`,
+  `glDrawElements` (8, 16 and 32-bit indices) and
+  `glLockArraysEXT`, which keeps transformed positions for the locked
+  range.
+- `glClear` of the whole target is the render pass's load operation;
+  a scissored clear is a quad.
+- `aglSwapBuffers` (and `glFlush`/`glFinish` when drawing to the front
+  buffer) reads the picture back and writes it into the drawable's
+  pixel map. That map can be the screen or a GWorld, in millions or
+  thousands of colours. Only where the port's visRgn and clipRgn
+  allow, so windows in front are left alone. The context follows the
+  port's size at `aglSetDrawable`, `aglUpdateContext` and every swap.
+- Not done, each reported once on stderr and in the log as "not done
+  yet": display lists, lighting, fog, stencil, texture coordinate
+  generation, clip planes, logic ops, 1D textures, `glDrawPixels`,
+  `glBitmap`, `glCopyPixels`, `aglSetFullScreen`, `aglSetOffScreen`,
+  `AGL_BUFFER_RECT`, ports of 256 colours or fewer. (The pixel format
+  still answers with the stencil size asked for: Quake's `gfxinfo` shows
+  `stencil(8-bits)`.) Any call without a
+  case reports its own name. `glPushAttrib` saves and restores
+  everything regardless of its mask. There is no software fallback for
+  hosts without a GPU device (Haiku).
+- `tools/gl/gltest` builds `opengl.cpp`, `gl_context.cpp` and
+  `rave_gpu.cpp` around a pretend guest (memory, a 640x480 screen, a
+  CGrafPort and a GWorld). It calls `GLDispatch` with arguments in
+  registers and on the stack as a PowerPC caller would, and checks 60
+  pixels and values. The checks cover clear, present, visRgn, depth,
+  blending, textures, texture environments, mipmap levels,
+  `glTexSubImage2D`, scissor, viewport, culling, clipping behind the
+  eye, the client array paths, lines, points, `glReadPixels`, a
+  16-bit GWorld and a window that shrinks. All pass on Metal.
+
+Quake III with the back end: the id logo cinematic plays, and the main
+menu and the level chooser draw correctly. No call Quake made was
+missing. The whole picture is dim: Quake reports "GAMMA: hardware w/ 1
+overbright bits", so it halves every colour (the cinematic quad is
+drawn with `glColor3f(0.5, 0.5, 0.5)`) and expects a gamma ramp to double
+them; not traced to the video driver's `cscSetGamma`. The SDL3 build drops every guest gamma ramp
+(`ApplyGammaRamp` in `video_sdl3.cpp` is empty since SDL3 has no window
+gamma), so this affects any program that sets gamma, not only Quake.
+Not yet tried: a level or demo, the compiled vertex array extension,
+and a frame rate without `GL_LOG`.
 
 Guest time base bug, found on the way (affects every program, not only
 OpenGL): the guest's time base (`mftb`, hence `UpTime()`) was host time

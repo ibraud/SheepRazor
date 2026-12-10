@@ -1,0 +1,646 @@
+/*
+ *  gltest.cpp - Run the guest's OpenGL without the emulator
+ *
+ *  Builds SheepShaver/src/opengl (opengl.cpp and gl_context.cpp) and the
+ *  RAVE engine's GPU back end as they are, around a pretend guest: its
+ *  memory is a host buffer, with a screen and a window's CGrafPort in it.
+ *  Each call goes through GLDispatch with its arguments in registers and
+ *  on the stack as a PowerPC application passes them. The tests draw,
+ *  swap and check the pixels that land on the pretend screen.
+ *
+ *    c++ -std=c++17 -Itools/gl/gltest -ISheepShaver/src/opengl \
+ *        -ISheepShaver/src/rave -ISheepShaver/src/include \
+ *        tools/gl/gltest/gltest.cpp SheepShaver/src/opengl/opengl.cpp \
+ *        SheepShaver/src/opengl/gl_context.cpp SheepShaver/src/rave/rave_gpu.cpp \
+ *        $(pkg-config --cflags --libs sdl3) -o gltest
+ *
+ *  GL_LOG=file traces the calls as in the emulator.
+ */
+
+#include "sysdeps.h"
+#include "cpu_emulation.h"
+#include "thunks.h"
+#include "video.h"
+#include "opengl.h"
+#include "gl_context.h"
+#include "rave_gpu.h"
+
+#include <math.h>
+#include <initializer_list>
+#include <vector>
+
+// --- The pretend guest ---
+
+const uint32 RAM_SIZE = 32 << 20, SCREEN_SIZE = 2 << 20, SHEEPMEM_SIZE = 1 << 20;
+uint8 *guest_memory;
+uint32 guest_base = 0x10000000;
+uint32 RAMBase = guest_base, RAMSize = RAM_SIZE;
+
+const int SW = 640, SH = 480;		// The screen, 32 bits
+VideoInfo VModes[1];
+int cur_mode = 0;
+uint32 screen_base = guest_base + RAM_SIZE;
+
+static uint32 sheep_next = guest_base + RAM_SIZE + SCREEN_SIZE;
+uint32 SheepMem::Reserve(uint32 size) { uint32 a = sheep_next; sheep_next += (size + 7) & ~7; return a; }
+uint32 SheepMem::ReserveProc(uint32 size) { return Reserve(size); }
+
+static uint32 ram_next = guest_base + 0x10000;
+static uint32 alloc(uint32 size)
+{
+	uint32 a = ram_next;
+	ram_next += (size + 15) & ~15;
+	Mac_memset(a, 0, size);
+	return a;
+}
+
+static const uint32 TOC = guest_base + 0x1000;		// The application's r2
+static const uint32 STACK = guest_base + 0x8000;		// Its r1
+
+static const char *const signatures[] = {
+#define GL_FUNCTION(n, name, ret, args) args,
+#include "gl_functions.inc"
+#undef GL_FUNCTION
+};
+
+// An argument: any number
+struct Value {
+	double d;
+	Value(double v) : d(v) {}
+	Value(int v) : d(v) {}
+	Value(uint32 v) : d(v) {}
+};
+
+// Call as the guest does: words in r3 to r10 and then on the stack,
+// floating-point values in f1 to f13
+static uint32 call(int f, std::initializer_list<Value> args = {})
+{
+	GLCall c;
+	memset(&c, 0, sizeof(c));
+	c.sp = STACK;
+	c.toc = TOC;
+	int w = 0, fp = 0;
+	const char *sig = f < gl::F_COUNT ? signatures[f] : "";
+	const Value *v = args.begin();
+	if (strlen(sig) != args.size()) {
+		printf("call %d: %zu arguments for \"%s\"\n", f, args.size(), sig);
+		exit(2);
+	}
+	for (const char *s = sig; *s; s++, v++) {
+		if (*s == 'f' || *s == 'd') {
+			c.fpr[fp++] = v->d;
+			w += *s == 'd' ? 2 : 1;
+		} else {
+			const uint32 u = (uint32)(int64)v->d;
+			if (w < 8)
+				c.gpr[w] = u;
+			else
+				WriteMacInt32(STACK + 24 + 4 * w, u);
+			w++;
+		}
+	}
+	return GLDispatch(f, c);
+}
+
+#define C(name, ...) call(gl::F_##name, {__VA_ARGS__})
+
+static uint32 put_ints(std::initializer_list<int32> v)
+{
+	const uint32 a = alloc(4 * v.size());
+	uint32 p = a;
+	for (int32 x : v) { WriteMacInt32(p, x); p += 4; }
+	return a;
+}
+
+static uint32 put_floats(std::initializer_list<float> v)
+{
+	const uint32 a = alloc(4 * v.size());
+	uint32 p = a;
+	for (float x : v) { uint32 u; memcpy(&u, &x, 4); WriteMacInt32(p, u); p += 4; }
+	return a;
+}
+
+static uint32 put_bytes(std::initializer_list<uint8> v)
+{
+	const uint32 a = alloc(v.size());
+	uint32 p = a;
+	for (uint8 x : v) WriteMacInt8(p++, x);
+	return a;
+}
+
+// --- Windows ---
+
+// A CGrafPort whose pixel map is the screen (a window at gx, gy) or its
+// own pixels in RAM (an offscreen GWorld)
+struct Port {
+	uint32 port, pixmap, vis_h, clip_h;
+	int gx, gy, w, h, depth;
+	uint32 base;
+	int row_bytes;
+};
+
+static uint32 new_handle(uint32 ptr)
+{
+	const uint32 h = alloc(4);
+	WriteMacInt32(h, ptr);
+	return h;
+}
+
+static uint32 rect_region(int t, int l, int b, int r)
+{
+	const uint32 rgn = alloc(10);
+	WriteMacInt16(rgn, 10);
+	WriteMacInt16(rgn + 2, t); WriteMacInt16(rgn + 4, l);
+	WriteMacInt16(rgn + 6, b); WriteMacInt16(rgn + 8, r);
+	return rgn;
+}
+
+static Port make_port(int gx, int gy, int w, int h, bool offscreen = false, int depth = 32)
+{
+	Port p;
+	p.gx = gx; p.gy = gy; p.w = w; p.h = h; p.depth = depth;
+	p.pixmap = alloc(50);
+	if (offscreen) {
+		p.row_bytes = w * depth / 8;
+		p.base = alloc(p.row_bytes * h);
+		WriteMacInt16(p.pixmap + 6, 0); WriteMacInt16(p.pixmap + 8, 0);
+		WriteMacInt16(p.pixmap + 10, h); WriteMacInt16(p.pixmap + 12, w);
+	} else {
+		p.row_bytes = SW * 4;
+		p.base = screen_base;
+		WriteMacInt16(p.pixmap + 6, -gy); WriteMacInt16(p.pixmap + 8, -gx);
+		WriteMacInt16(p.pixmap + 10, SH - gy); WriteMacInt16(p.pixmap + 12, SW - gx);
+	}
+	WriteMacInt32(p.pixmap, p.base);
+	WriteMacInt16(p.pixmap + 4, p.row_bytes | 0x8000);
+	WriteMacInt16(p.pixmap + 32, depth);
+
+	p.port = alloc(108);
+	WriteMacInt32(p.port + 2, new_handle(p.pixmap));
+	WriteMacInt16(p.port + 6, 0xc000);
+	WriteMacInt16(p.port + 16, 0); WriteMacInt16(p.port + 18, 0);
+	WriteMacInt16(p.port + 20, h); WriteMacInt16(p.port + 22, w);
+	p.vis_h = new_handle(rect_region(0, 0, h, w));
+	p.clip_h = new_handle(rect_region(-32768, -32768, 32767, 32767));
+	WriteMacInt32(p.port + 24, p.vis_h);
+	WriteMacInt32(p.port + 28, p.clip_h);
+	return p;
+}
+
+static void fill_screen(uint32 rgb)
+{
+	for (int i = 0; i < SW * SH; i++)
+		WriteMacInt32(screen_base + 4 * i, 0xff000000 | rgb);
+}
+
+// What the guest sees at x, y of the window, as 0xRRGGBB
+static uint32 pixel(const Port &p, int x, int y)
+{
+	if (p.depth == 16) {
+		const uint32 q = ReadMacInt16(p.base + y * p.row_bytes + 2 * x);
+		const uint32 r = (q >> 10) & 31, g = (q >> 5) & 31, b = q & 31;
+		return ((r << 19 | r << 14) & 0xff0000) | ((g << 11 | g << 6) & 0xff00) | (b << 3 | b >> 2);
+	}
+	const uint32 a = p.base + (p.gy + y) * p.row_bytes + 4 * (p.gx + x);
+	if (p.base != screen_base)
+		return ReadMacInt32(p.base + y * p.row_bytes + 4 * x) & 0xffffff;
+	return ReadMacInt32(a) & 0xffffff;
+}
+
+static int failures = 0, checks = 0;
+
+static void expect(const char *what, const Port &p, int x, int y, uint32 want, int tolerance = 3)
+{
+	const uint32 got = pixel(p, x, y);
+	bool ok = true;
+	for (int shift = 0; shift < 24; shift += 8) {
+		const int d = (int)((got >> shift) & 0xff) - (int)((want >> shift) & 0xff);
+		if (d < -tolerance || d > tolerance)
+			ok = false;
+	}
+	checks++;
+	printf("%s  %-46s at %2d,%2d: %06x%s\n", ok ? "ok  " : "FAIL", what, x, y, got, ok ? "" : " (wrong)");
+	if (!ok) {
+		printf("      wanted %06x\n", want);
+		failures++;
+	}
+}
+
+static void expect_value(const char *what, uint32 got, uint32 want)
+{
+	checks++;
+	printf("%s  %-46s %u%s\n", got == want ? "ok  " : "FAIL", what, got, got == want ? "" : " (wrong)");
+	if (got != want) {
+		printf("      wanted %u\n", want);
+		failures++;
+	}
+}
+
+// --- OpenGL names ---
+
+enum {
+	GL_POINTS = 0, GL_LINES = 1, GL_LINE_LOOP = 2, GL_TRIANGLES = 4, GL_TRIANGLE_STRIP = 5,
+	GL_QUADS = 7, GL_POLYGON = 9,
+	GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x4000,
+	GL_LESS = 0x201, GL_LEQUAL = 0x203,
+	GL_SRC_ALPHA = 0x302, GL_ONE_MINUS_SRC_ALPHA = 0x303,
+	GL_FRONT = 0x404, GL_BACK = 0x405, GL_CW = 0x900, GL_CCW = 0x901,
+	GL_CULL_FACE = 0xb44, GL_DEPTH_TEST = 0xb71, GL_VIEWPORT = 0xba2, GL_ALPHA_TEST = 0xbc0,
+	GL_BLEND = 0xbe2, GL_SCISSOR_TEST = 0xc11, GL_UNPACK_ALIGNMENT = 0xcf5, GL_TEXTURE_2D = 0xde1,
+	GL_UNSIGNED_BYTE = 0x1401, GL_UNSIGNED_SHORT = 0x1403, GL_UNSIGNED_INT = 0x1405, GL_FLOAT = 0x1406,
+	GL_MODELVIEW = 0x1700, GL_PROJECTION = 0x1701, GL_RGB = 0x1907, GL_RGBA = 0x1908,
+	GL_LINE = 0x1b01, GL_FILL = 0x1b02, GL_FRONT_AND_BACK = 0x408, GL_FLAT = 0x1d00, GL_SMOOTH = 0x1d01,
+	GL_REPLACE = 0x1e01, GL_ADD = 0x104,
+	GL_MODULATE = 0x2100, GL_DECAL = 0x2101, GL_TEXTURE_ENV_MODE = 0x2200, GL_TEXTURE_ENV = 0x2300,
+	GL_NEAREST = 0x2600, GL_LINEAR = 0x2601, GL_NEAREST_MIPMAP_NEAREST = 0x2700,
+	GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801,
+	GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_TEXTURE_COORD_ARRAY = 0x8078
+};
+
+enum { AGL_NONE = 0, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_DEPTH_SIZE = 12 };
+
+static void quad(float x0, float y0, float x1, float y1, float z = 0)
+{
+	C(glBegin, GL_QUADS);
+	C(glTexCoord2f, 0, 0); C(glVertex3f, x0, y0, z);
+	C(glTexCoord2f, 1, 0); C(glVertex3f, x1, y0, z);
+	C(glTexCoord2f, 1, 1); C(glVertex3f, x1, y1, z);
+	C(glTexCoord2f, 0, 1); C(glVertex3f, x0, y1, z);
+	C(glEnd);
+}
+
+static void reset_state()
+{
+	C(glDisable, GL_DEPTH_TEST); C(glDisable, GL_BLEND); C(glDisable, GL_TEXTURE_2D);
+	C(glDisable, GL_SCISSOR_TEST); C(glDisable, GL_CULL_FACE); C(glDisable, GL_ALPHA_TEST);
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW); C(glLoadIdentity);
+	C(glViewport, 0, 0, 64, 64);
+	C(glColor4f, 1, 1, 1, 1);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glShadeModel, GL_SMOOTH);
+	C(glPolygonMode, GL_FRONT_AND_BACK, GL_FILL);
+}
+
+static void clear(float r, float g, float b)
+{
+	C(glClearColor, r, g, b, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+}
+
+// A texture of w by h RGBA texels for each level
+static uint32 texture(int w, int h, std::initializer_list<std::vector<uint32> > levels, int min_filter = GL_NEAREST)
+{
+	const uint32 name = alloc(4);
+	C(glGenTextures, 1, name);
+	const uint32 t = ReadMacInt32(name);
+	C(glBindTexture, GL_TEXTURE_2D, t);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	int level = 0;
+	for (const std::vector<uint32> &texels : levels) {
+		const uint32 data = alloc(4 * w * h);
+		for (int i = 0; i < w * h; i++)
+			WriteMacInt32(data + 4 * i, texels[i % texels.size()]);	// RGBA bytes
+		C(glTexImage2D, GL_TEXTURE_2D, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+		w = w > 1 ? w / 2 : 1;
+		h = h > 1 ? h / 2 : 1;
+		level++;
+	}
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	return t;
+}
+
+int main(int, char **)
+{
+	if (!SDL_Init(SDL_INIT_VIDEO)) {
+		printf("SDL_Init: %s; trying without a display\n", SDL_GetError());
+		SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+		if (!SDL_Init(SDL_INIT_VIDEO)) {
+			printf("SDL_Init: %s\n", SDL_GetError());
+			return 2;
+		}
+	}
+	if (!rave_gpu::Available()) {
+		printf("no GPU: %s\n", rave_gpu::DriverName());
+		return 2;
+	}
+	printf("GPU API: %s\n", rave_gpu::DriverName());
+	guest_memory = (uint8 *)calloc(RAM_SIZE + SCREEN_SIZE + SHEEPMEM_SIZE, 1);
+	VModes[0].viRowBytes = SW * 4;
+	VModes[0].viXsize = SW;
+	VModes[0].viYsize = SH;
+
+	GLInit();
+	call(gl::F_INIT);
+
+	// A double-buffered context with depth, in a 64 by 64 window at 100, 50
+	const uint32 attribs = put_ints({AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, 16, AGL_NONE});
+	const uint32 pix = C(aglChoosePixelFormat, 0, 0, attribs);
+	const uint32 ctx = C(aglCreateContext, pix, 0);
+	if (!pix || !ctx) {
+		printf("no context: pixel format 0x%x, context 0x%x\n", pix, ctx);
+		return 2;
+	}
+	Port win = make_port(100, 50, 64, 64);
+	fill_screen(0x404040);
+	expect_value("aglSetDrawable", C(aglSetDrawable, ctx, win.port), 1);
+	expect_value("aglSetCurrentContext", C(aglSetCurrentContext, ctx), 1);
+	expect_value("glGetError", C(glGetError), 0);
+	const uint32 vp = alloc(16);
+	C(glGetIntegerv, GL_VIEWPORT, vp);
+	expect_value("viewport width", ReadMacInt32(vp + 8), 64);
+
+	// Clear and present
+	clear(1, 0.5f, 0);
+	C(aglSwapBuffers, ctx);
+	expect("clear shows in the window", win, 1, 1, 0xff8000);
+	expect("...at its far corner", win, 63, 63, 0xff8000);
+	{
+		Port outside = win;
+		outside.gx = 99;
+		expect("...and not left of it", outside, 0, 10, 0x404040);
+		outside.gx = 100; outside.gy = 114;
+		expect("...nor below it", outside, 10, 0, 0x404040);
+	}
+
+	// A window over part of ours: visRgn is ours less (40..64, 0..20)
+	{
+		const uint32 rgn = alloc(64);
+		uint32 p = rgn + 10;
+		const int16 lines[] = {0, 0, 40, 0x7fff, 20, 40, 64, 0x7fff, 64, 0, 64, 0x7fff, 0x7fff};
+		for (int16 v : lines) { WriteMacInt16(p, v); p += 2; }
+		WriteMacInt16(rgn, p - rgn);
+		WriteMacInt16(rgn + 2, 0); WriteMacInt16(rgn + 4, 0);
+		WriteMacInt16(rgn + 6, 64); WriteMacInt16(rgn + 8, 64);
+		const uint32 rect = ReadMacInt32(win.vis_h);
+		WriteMacInt32(win.vis_h, rgn);
+		fill_screen(0x404040);
+		clear(0, 0, 1);
+		C(aglSwapBuffers, ctx);
+		expect("visRgn: the other window is left alone", win, 50, 10, 0x404040);
+		expect("visRgn: beside it", win, 30, 10, 0x0000ff);
+		expect("visRgn: below it", win, 50, 30, 0x0000ff);
+		WriteMacInt32(win.vis_h, rect);
+	}
+
+	reset_state();
+
+	// Depth
+	C(glEnable, GL_DEPTH_TEST);
+	C(glDepthFunc, GL_LESS);
+	clear(0, 0, 0);
+	C(glColor3f, 1, 0, 0); quad(-1, -1, 1, 1, 0.5f);
+	C(glColor3f, 0, 0, 1); quad(-1, -1, 0, 1, -0.5f);
+	C(glColor3f, 0, 1, 0); quad(-1, -1, 1, 1, 0.8f);
+	C(aglSwapBuffers, ctx);
+	expect("depth: nearer quad in front", win, 16, 32, 0x0000ff);
+	expect("depth: farther quad hidden", win, 48, 32, 0xff0000);
+	reset_state();
+
+	// Blending
+	clear(0, 0, 1);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	C(glColor4f, 1, 0, 0, 0.5f);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	expect("blend: half red over blue", win, 32, 32, 0x800080);
+	reset_state();
+
+	// Texture, nearest: red, green / blue, white with t = 0 at the bottom
+	clear(0, 0, 0);
+	const uint32 checker = texture(2, 2, {{0xff0000ff, 0x00ff00ff, 0x0000ffff, 0xffffffff}});
+	C(glEnable, GL_TEXTURE_2D);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	expect("texture: bottom left texel", win, 16, 48, 0xff0000);
+	expect("texture: bottom right texel", win, 48, 48, 0x00ff00);
+	expect("texture: top left texel", win, 16, 16, 0x0000ff);
+	expect("texture: top right texel", win, 48, 16, 0xffffff);
+
+	// Texture environment, with a grey texel and red vertices
+	const uint32 grey = texture(1, 1, {{0x808080ff}});
+	C(glColor3f, 1, 0, 0);
+	struct { int mode; const char *what; uint32 want; } envs[] = {
+		{GL_MODULATE, "texenv MODULATE", 0x800000},
+		{GL_REPLACE, "texenv REPLACE", 0x808080},
+		{GL_DECAL, "texenv DECAL", 0x808080},
+		{GL_ADD, "texenv ADD", 0xff8080},
+	};
+	for (auto &e : envs) {
+		clear(0, 0, 0);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, e.mode);
+		quad(-1, -1, 1, 1);
+		C(aglSwapBuffers, ctx);
+		expect(e.what, win, 32, 32, e.want);
+	}
+	reset_state();
+
+	// Mipmaps: 8 by 8, a colour for each level, drawn at 1:1, 2:1, 4:1, 8:1
+	C(glMatrixMode, GL_PROJECTION);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+	clear(0, 0, 0);
+	texture(8, 8, {{0xff0000ff}, {0x00ff00ff}, {0x0000ffff}, {0xffffffff}}, GL_NEAREST_MIPMAP_NEAREST);
+	C(glEnable, GL_TEXTURE_2D);
+	quad(0, 0, 8, 8);
+	quad(16, 0, 20, 4);
+	quad(24, 0, 26, 2);
+	quad(32, 0, 33, 1);
+	C(aglSwapBuffers, ctx);
+	expect("mipmap level 0", win, 4, 59, 0xff0000);
+	expect("mipmap level 1", win, 17, 62, 0x00ff00);
+	expect("mipmap level 2", win, 24, 63, 0x0000ff);
+	expect("mipmap level 3", win, 32, 63, 0xffffff);
+	reset_state();
+
+	// Scissor: a clear of part of the window
+	clear(0, 0, 0);
+	C(glEnable, GL_SCISSOR_TEST);
+	C(glScissor, 8, 8, 16, 16);
+	clear(1, 0, 0);
+	C(glDisable, GL_SCISSOR_TEST);
+	C(aglSwapBuffers, ctx);
+	expect("scissor: inside", win, 16, 47, 0xff0000);
+	expect("scissor: outside", win, 40, 40, 0x000000);
+	expect("scissor: just above", win, 16, 39, 0x000000);
+
+	// Viewport: the lower left quarter
+	clear(0, 0, 0);
+	C(glViewport, 0, 0, 32, 32);
+	C(glColor3f, 0, 1, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	expect("viewport: inside", win, 10, 50, 0x00ff00);
+	expect("viewport: outside", win, 40, 10, 0x000000);
+	reset_state();
+
+	// Culling: a counter-clockwise triangle on the left, clockwise on the right
+	clear(0, 0, 0);
+	C(glEnable, GL_CULL_FACE);
+	C(glCullFace, GL_BACK);
+	C(glColor3f, 1, 1, 0);
+	C(glBegin, GL_TRIANGLES);
+	C(glVertex2f, -1, -1); C(glVertex2f, 0, -1); C(glVertex2f, -1, 1);
+	C(glVertex2f, 0, -1); C(glVertex2f, 0, 1); C(glVertex2f, 1, -1);
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	expect("cull: front face drawn", win, 8, 48, 0xffff00);
+	expect("cull: back face culled", win, 40, 48, 0x000000);
+	C(glFrontFace, GL_CW);
+	clear(0, 0, 0);
+	C(glBegin, GL_TRIANGLES);
+	C(glVertex2f, -1, -1); C(glVertex2f, 0, -1); C(glVertex2f, -1, 1);
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	expect("cull: glFrontFace(GL_CW)", win, 8, 48, 0x000000);
+	C(glFrontFace, GL_CCW);
+	reset_state();
+
+	// Clipping: a perspective view of a floor that passes behind the eye,
+	// in front of a wall that is wider than the view
+	C(glEnable, GL_DEPTH_TEST);
+	C(glDepthFunc, GL_LESS);
+	clear(0, 0, 0);
+	C(glMatrixMode, GL_PROJECTION);
+	C(glFrustum, -1, 1, -1, 1, 1, 100);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glColor3f, 0, 1, 1);
+	C(glBegin, GL_TRIANGLES);
+	C(glVertex3f, -50, -1, 5); C(glVertex3f, 50, -1, 5); C(glVertex3f, 0, -1, -90);
+	C(glEnd);
+	C(glColor3f, 1, 0, 1);
+	quad(-100, -100, 100, 100, -50);
+	C(aglSwapBuffers, ctx);
+	expect("clip: floor below the eye", win, 32, 60, 0x00ffff);
+	expect("clip: far wall above it", win, 32, 10, 0xff00ff);
+	expect("clip: far wall in the corner", win, 0, 0, 0xff00ff);
+	reset_state();
+
+	// Arrays: glDrawElements with locked arrays, as Quake draws
+	clear(0, 0, 0);
+	const uint32 xyz = put_floats({-1, -1, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0,  0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0});
+	const uint32 rgba = put_bytes({255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255,
+		0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255});
+	const uint32 idx32 = put_ints({0, 1, 2, 0, 2, 3});
+	const uint32 idx16 = alloc(12);
+	{
+		const uint16 v[] = {4, 5, 6, 4, 6, 7};
+		for (int i = 0; i < 6; i++) WriteMacInt16(idx16 + 2 * i, v[i]);
+	}
+	C(glVertexPointer, 3, GL_FLOAT, 0, xyz);
+	C(glColorPointer, 4, GL_UNSIGNED_BYTE, 0, rgba);
+	C(glEnableClientState, GL_VERTEX_ARRAY);
+	C(glEnableClientState, GL_COLOR_ARRAY);
+	C(glLockArraysEXT, 0, 8);
+	C(glDrawElements, GL_TRIANGLES, 6, GL_UNSIGNED_INT, idx32);
+	C(glDrawElements, GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, idx16);
+	C(glUnlockArraysEXT);
+	C(glDrawArrays, GL_QUADS, 4, 4);
+	C(aglSwapBuffers, ctx);
+	expect("glDrawElements, 32-bit indices", win, 16, 48, 0xffff00);
+	expect("glDrawElements, 16-bit indices", win, 48, 16, 0x00ff00);
+	expect("glDrawElements: nothing elsewhere", win, 48, 48, 0x000000);
+	C(glDisableClientState, GL_COLOR_ARRAY);
+
+	// Texture coordinates from an array, as Quake draws its levels: the
+	// checker over the whole window, by locked glDrawElements and by
+	// glArrayElement
+	const uint32 xyz2 = put_floats({-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0});
+	const uint32 st = put_floats({0, 0, 1, 0, 1, 1, 0, 1});
+	const uint32 quad_idx = put_ints({0, 1, 2, 0, 2, 3});
+	C(glVertexPointer, 3, GL_FLOAT, 0, xyz2);
+	C(glTexCoordPointer, 2, GL_FLOAT, 0, st);
+	C(glEnableClientState, GL_TEXTURE_COORD_ARRAY);
+	C(glBindTexture, GL_TEXTURE_2D, checker);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glColor3f, 1, 1, 1);
+	for (int pass = 0; pass < 2; pass++) {
+		clear(0, 0, 0);
+		if (pass == 0) {
+			C(glLockArraysEXT, 0, 4);
+			C(glDrawElements, GL_TRIANGLES, 6, GL_UNSIGNED_INT, quad_idx);
+			C(glUnlockArraysEXT);
+		} else {
+			C(glBegin, GL_TRIANGLES);
+			for (int i : {0, 1, 2, 0, 2, 3})
+				C(glArrayElement, i);
+			C(glEnd);
+		}
+		C(aglSwapBuffers, ctx);
+		const char *what = pass ? "glArrayElement with texcoords" : "locked glDrawElements with texcoords";
+		expect(what, win, 16, 48, 0xff0000);
+		expect(what, win, 48, 48, 0x00ff00);
+		expect(what, win, 16, 16, 0x0000ff);
+		expect(what, win, 48, 16, 0xffffff);
+	}
+	C(glDisableClientState, GL_TEXTURE_COORD_ARRAY);
+	C(glDisableClientState, GL_VERTEX_ARRAY);
+
+	// glTexSubImage2D: blue into the top right quarter of a red texture
+	clear(0, 0, 0);
+	texture(4, 4, {{0xff0000ff}});
+	{
+		const uint32 blue = alloc(16);
+		for (int i = 0; i < 4; i++)
+			WriteMacInt32(blue + 4 * i, 0x0000ffff);
+		C(glTexSubImage2D, GL_TEXTURE_2D, 0, 2, 2, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, blue);
+	}
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	expect("glTexSubImage2D: replaced texels", win, 48, 16, 0x0000ff);
+	expect("glTexSubImage2D: texels left alone", win, 16, 16, 0xff0000);
+	expect("glTexSubImage2D: texels left alone", win, 48, 48, 0xff0000);
+	reset_state();
+
+	// Lines and points
+	clear(0, 0, 0);
+	C(glColor3f, 1, 1, 1);
+	C(glBegin, GL_LINES);
+	C(glVertex2f, -1, 0.0f + 1.0f / 64); C(glVertex2f, 1, 0.0f + 1.0f / 64);
+	C(glEnd);
+	C(glPointSize, 4);
+	C(glBegin, GL_POINTS);
+	C(glVertex2f, -0.5f, -0.5f);
+	C(glEnd);
+	C(glPointSize, 1);
+	C(aglSwapBuffers, ctx);
+	expect("line", win, 32, 31, 0xffffff);
+	expect("line: one pixel thick", win, 32, 29, 0x000000);
+	expect("point of size 4", win, 17, 47, 0xffffff);
+
+	// glReadPixels: bottom left pixel, RGBA bytes
+	clear(1, 0, 0);
+	const uint32 rp = alloc(4);
+	C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rp);
+	expect_value("glReadPixels", ReadMacInt32(rp), 0xff0000ff);
+	expect_value("glGetError after all that", C(glGetError), 0);
+
+	// An offscreen pixel map of thousands of colours
+	Port off = make_port(0, 0, 32, 32, true, 16);
+	C(aglSetDrawable, ctx, off.port);
+	reset_state();
+	clear(1, 0.5f, 0);
+	C(aglSwapBuffers, ctx);
+	expect("16-bit offscreen", off, 5, 5, 0xff8400, 8);
+
+	// The window shrinks: the context follows it at the next swap
+	C(aglSetDrawable, ctx, win.port);
+	WriteMacInt16(win.port + 20, 32);
+	expect_value("aglUpdateContext", C(aglUpdateContext, ctx), 1);
+	fill_screen(0x404040);
+	clear(0, 1, 0);
+	C(aglSwapBuffers, ctx);
+	expect("shrunk window: drawn", win, 10, 30, 0x00ff00);
+	expect("shrunk window: not past its bottom", win, 10, 40, 0x404040);
+
+	C(aglSetCurrentContext, 0);
+	C(aglDestroyContext, ctx);
+	C(aglDestroyPixelFormat, pix);
+	call(gl::F_TERM);
+	(void)checker; (void)grey;
+
+	printf("%d of %d checks failed\n", failures, checks);
+	return failures ? 1 : 0;
+}

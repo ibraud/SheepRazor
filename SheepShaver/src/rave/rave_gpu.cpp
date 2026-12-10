@@ -52,7 +52,7 @@ SDL_GPUDevice *device = NULL;
 bool tried = false;
 std::string why_not = "not tried";
 SDL_GPUShader *vertex_shader = NULL, *fragment_shader = NULL;
-SDL_GPUSampler *sampler_nearest = NULL, *sampler_linear = NULL;
+std::map<uint32, SDL_GPUSampler *> samplers;
 SDL_GPUTexture *white = NULL;
 std::map<uint32, SDL_GPUGraphicsPipeline *> pipelines;
 
@@ -107,7 +107,7 @@ SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 sampl
 	return SDL_CreateGPUShader(device, &ci);
 }
 
-void upload_texture(SDL_GPUTexture *tex, int w, int h, const uint32 *argb)
+void upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, const uint32 *argb)
 {
 	SDL_GPUTransferBufferCreateInfo tci;
 	SDL_zero(tci);
@@ -131,6 +131,8 @@ void upload_texture(SDL_GPUTexture *tex, int w, int h, const uint32 *argb)
 		SDL_GPUTextureRegion dst;
 		SDL_zero(dst);
 		dst.texture = tex;
+		dst.mip_level = level;
+		dst.x = x; dst.y = y;
 		dst.w = w; dst.h = h; dst.d = 1;
 		SDL_UploadToGPUTexture(pass, &src, &dst, false);
 		SDL_EndGPUCopyPass(pass);
@@ -139,7 +141,7 @@ void upload_texture(SDL_GPUTexture *tex, int w, int h, const uint32 *argb)
 	SDL_ReleaseGPUTransferBuffer(device, tb);
 }
 
-SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage)
+SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int levels = 1)
 {
 	SDL_GPUTextureCreateInfo ci;
 	SDL_zero(ci);
@@ -148,7 +150,7 @@ SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureFormat format, SDL_GPUT
 	ci.usage = usage;
 	ci.width = w; ci.height = h;
 	ci.layer_count_or_depth = 1;
-	ci.num_levels = 1;
+	ci.num_levels = levels;
 	ci.sample_count = SDL_GPU_SAMPLECOUNT_1;
 	return SDL_CreateGPUTexture(device, &ci);
 }
@@ -187,30 +189,75 @@ bool init()
 	vertex_shader = make_shader(format, true, 0);
 	fragment_shader = make_shader(format, false, 1);
 
-	SDL_GPUSamplerCreateInfo si;
-	SDL_zero(si);
-	si.address_mode_u = si.address_mode_v = si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
-	si.min_filter = si.mag_filter = SDL_GPU_FILTER_NEAREST;
-	sampler_nearest = SDL_CreateGPUSampler(device, &si);
-	si.min_filter = si.mag_filter = SDL_GPU_FILTER_LINEAR;
-	sampler_linear = SDL_CreateGPUSampler(device, &si);
-
 	white = make_texture(1, 1, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
-	if (!vertex_shader || !fragment_shader || !sampler_nearest || !sampler_linear || !white) {
+	if (!vertex_shader || !fragment_shader || !white) {
 		why_not = std::string("GPU set-up failed: ") + SDL_GetError();
 		SDL_DestroyGPUDevice(device);
 		device = NULL;
 		return false;
 	}
 	const uint32 one = 0xffffffff;
-	upload_texture(white, 1, 1, &one);
+	upload_texture(white, 0, 0, 0, 1, 1, &one);
 	return true;
+}
+
+SDL_GPUSampler *sampler_for(const State &s)
+{
+	const uint32 sample = (s.sample & SAMPLE_GIVEN) ? s.sample : s.filter ? (uint32)SAMPLE_MIN_LINEAR : 0;
+	const bool mip = (sample & (SAMPLE_MIP_NEAREST | SAMPLE_MIP_LINEAR)) != 0;
+	const uint32 max_level = mip ? s.max_level : 0;
+	const uint32 key = (sample & 0x7f) | (s.filter ? 0x100 : 0) | (max_level << 16);
+	std::map<uint32, SDL_GPUSampler *>::iterator i = samplers.find(key);
+	if (i != samplers.end())
+		return i->second;
+
+	SDL_GPUSamplerCreateInfo si;
+	SDL_zero(si);
+	si.mag_filter = s.filter ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
+	si.min_filter = (sample & SAMPLE_MIN_LINEAR) ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
+	si.mipmap_mode = (sample & SAMPLE_MIP_LINEAR) ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+	si.address_mode_u = (sample & SAMPLE_CLAMP_S) ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+	si.address_mode_v = (sample & SAMPLE_CLAMP_T) ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+	si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+	si.min_lod = 0;
+	si.max_lod = (float)max_level;
+	SDL_GPUSampler *p = SDL_CreateGPUSampler(device, &si);
+	if (!p)
+		fprintf(stderr, "RAVE: sampler %#x failed: %s\n", key, SDL_GetError());
+	samplers[key] = p;
+	return p;
+}
+
+// The blending a state asks for: RAVE's two ways, or OpenGL's factors
+struct Blend {
+	bool on;
+	uint32 src, dst, src_alpha, dst_alpha;		// BF_ values
+};
+
+Blend blend_for(const State &s)
+{
+	Blend b;
+	if (s.src_factor == BF_RAVE || s.dst_factor == BF_RAVE) {
+		b.on = true;
+		b.src = s.blend == 0 ? BF_ONE : BF_SRC_ALPHA;
+		b.dst = BF_ONE_MINUS_SRC_ALPHA;
+		b.src_alpha = BF_ONE;
+		b.dst_alpha = BF_ONE_MINUS_SRC_ALPHA;
+	} else {
+		b.src = b.src_alpha = s.src_factor;
+		b.dst = b.dst_alpha = s.dst_factor;
+		b.on = !(s.src_factor == BF_ONE && s.dst_factor == BF_ZERO);
+	}
+	return b;
 }
 
 SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 {
 	const uint32 z_func = s.z_func > 8 ? 0 : s.z_func;
-	const uint32 key = z_func | (s.z_write ? 16 : 0) | (s.blend == 0 ? 32 : 0);
+	const Blend bl = blend_for(s);
+	const uint32 mask_off = s.color_mask_off & 0xf;
+	const uint32 key = z_func | (s.z_write ? 0x10 : 0) | (bl.src << 5) | (bl.dst << 9) | (bl.src_alpha << 13)
+		| (bl.dst_alpha << 17) | (bl.on ? 1u << 21 : 0) | (mask_off << 22);
 	std::map<uint32, SDL_GPUGraphicsPipeline *>::iterator i = pipelines.find(key);
 	if (i != pipelines.end())
 		return i->second;
@@ -242,13 +289,18 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 	SDL_GPUColorTargetDescription ct;
 	SDL_zero(ct);
 	ct.format = COLOR_FORMAT;
-	ct.blend_state.enable_blend = true;
-	ct.blend_state.src_color_blendfactor = s.blend == 0 ? SDL_GPU_BLENDFACTOR_ONE : SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-	ct.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+	// BF_ values are SDL's
+	ct.blend_state.enable_blend = bl.on;
+	ct.blend_state.src_color_blendfactor = (SDL_GPUBlendFactor)bl.src;
+	ct.blend_state.dst_color_blendfactor = (SDL_GPUBlendFactor)bl.dst;
 	ct.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
-	ct.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-	ct.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+	ct.blend_state.src_alpha_blendfactor = (SDL_GPUBlendFactor)bl.src_alpha;
+	ct.blend_state.dst_alpha_blendfactor = (SDL_GPUBlendFactor)bl.dst_alpha;
 	ct.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+	if (mask_off) {
+		ct.blend_state.enable_color_write_mask = true;
+		ct.blend_state.color_write_mask = (SDL_GPUColorComponentFlags)(~mask_off & 0xf);
+	}
 
 	SDL_GPUGraphicsPipelineCreateInfo ci;
 	SDL_zero(ci);
@@ -283,7 +335,10 @@ bool same_state(const State &a, const State &b)
 {
 	return a.z_func == b.z_func && a.z_write == b.z_write && a.persp_z == b.persp_z && a.blend == b.blend
 		&& a.texture == b.texture && a.filter == b.filter && a.tex_op == b.tex_op
-		&& a.alpha_func == b.alpha_func && a.alpha_ref == b.alpha_ref;
+		&& a.alpha_func == b.alpha_func && a.alpha_ref == b.alpha_ref
+		&& a.src_factor == b.src_factor && a.dst_factor == b.dst_factor && a.color_mask_off == b.color_mask_off
+		&& a.sample == b.sample && a.max_level == b.max_level && a.scissor == b.scissor
+		&& (!a.scissor || (a.sx == b.sx && a.sy == b.sy && a.sw == b.sw && a.sh == b.sh));
 }
 
 // Send what is pending to the GPU; with pixels, wait for it and read the picture back
@@ -355,14 +410,24 @@ bool flush(Target *t, uint32 *pixels)
 		if (nverts && t->vbuf)
 			for (size_t i = 0; i < t->batches.size(); i++) {
 				const Batch &b = t->batches[i];
+				SDL_Rect r = { 0, 0, t->w, t->h };
+				if (b.state.scissor) {
+					const int x0 = SDL_max((int)b.state.sx, 0), y0 = SDL_max((int)b.state.sy, 0);
+					const int x1 = SDL_min(b.state.sx + b.state.sw, t->w), y1 = SDL_min(b.state.sy + b.state.sh, t->h);
+					if (x1 <= x0 || y1 <= y0)
+						continue;
+					r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
+				}
 				SDL_GPUGraphicsPipeline *p = pipeline_for(b.state);
-				if (!p)
+				SDL_GPUSampler *smp = sampler_for(b.state);
+				if (!p || !smp)
 					continue;
 				SDL_BindGPUGraphicsPipeline(pass, p);
+				SDL_SetGPUScissor(pass, &r);
 				SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
 				SDL_GPUTextureSamplerBinding ts;
 				ts.texture = b.state.texture ? (SDL_GPUTexture *)b.state.texture : white;
-				ts.sampler = b.state.filter ? sampler_linear : sampler_nearest;
+				ts.sampler = smp;
 				SDL_BindGPUFragmentSamplers(pass, 0, &ts, 1);
 				const float fu[8] = {
 					b.state.texture ? 1.0f : 0.0f, (float)b.state.tex_op, (float)b.state.alpha_func, b.state.alpha_ref,
@@ -485,14 +550,37 @@ void *TextureNew(int w, int h, const uint32 *argb)
 		return NULL;
 	SDL_GPUTexture *tex = make_texture(w, h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
 	if (tex)
-		upload_texture(tex, w, h, argb);
+		upload_texture(tex, 0, 0, 0, w, h, argb);
 	return tex;
+}
+
+void *TextureNewLevels(int w, int h, int levels)
+{
+	if (!init())
+		return NULL;
+	return make_texture(w, h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER, levels);
+}
+
+void TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, const uint32 *argb)
+{
+	if (!texture || w <= 0 || h <= 0)
+		return;
+	// The upload goes to the GPU now, so what was drawn with the old
+	// contents must go first
+	for (size_t i = 0; i < targets.size(); i++) {
+		Target *t = targets[i];
+		for (size_t k = 0; k < t->batches.size(); k++)
+			if (t->batches[k].state.texture == texture) {
+				flush(t, NULL);
+				break;
+			}
+	}
+	upload_texture((SDL_GPUTexture *)texture, level, x, y, w, h, argb);
 }
 
 void TextureUpdate(void *texture, int w, int h, const uint32 *argb)
 {
-	if (texture)
-		upload_texture((SDL_GPUTexture *)texture, w, h, argb);
+	TextureUpdateRect(texture, 0, 0, 0, w, h, argb);
 }
 
 void TextureDelete(void *texture)
@@ -552,6 +640,8 @@ void *TargetNew(int, int) { return NULL; }
 void TargetDelete(void *) {}
 void *TextureNew(int, int, const uint32 *) { return NULL; }
 void TextureUpdate(void *, int, int, const uint32 *) {}
+void *TextureNewLevels(int, int, int) { return NULL; }
+void TextureUpdateRect(void *, int, int, int, int, int, const uint32 *) {}
 void TextureDelete(void *) {}
 void Draw(void *, const State &, const Vertex *, int) {}
 void Clear(void *, bool, bool, const float *) {}
