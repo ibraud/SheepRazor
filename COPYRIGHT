@@ -96,6 +96,7 @@ listed; their headers name their authors.
   BasiliskII/src/include/adb.h
   README.md  (replaced; upstream's is README.upstream.md)
   SheepShaver/src/MacOSX/Info.plist.in
+  SheepShaver/src/MacOSX/SheepShaver.entitlements
   SheepShaver/src/MacOSX/SheepShaver.icns  (new art)
   SheepShaver/src/MacOSX/SheepShaver.icon/Assets/Image.png  (new art)
   SheepShaver/src/MacOSX/SheepShaver.icon/icon.json

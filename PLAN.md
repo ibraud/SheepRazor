@@ -1672,6 +1672,36 @@ razor from SHEEPRAZOR.jpg instead of SheepShaver's woolly sheep.
   Mac; it has no sheep to replace.
 - Open: a hand-drawn 16 px sheep would read better than the filtered one.
 
+### A signed macOS build (2026-12-10)
+
+The first build for posting: Release, arm64, signed with a Developer ID
+and the hardened runtime, to be notarized.
+
+- The repository was renamed SheepRazor. Before the first push under that
+  name, the history was rewritten to take out local paths, machine names
+  and share names (in PLAN.md and an early AGENTS.md). Commit dates,
+  authors and messages are unchanged, except that two messages now cite
+  the rewritten hashes of the commits they name.
+- SDL3 comes inside the app (`Contents/Frameworks/libSDL3.0.dylib`,
+  reached through the `@executable_path/../Frameworks` run path). The
+  Homebrew library cannot be used: it is built for macOS 27 and later, and
+  the hardened runtime refuses a library signed by someone else. SDL
+  3.4.22 is built from its release source with CMake for arm64 and a
+  macOS 12 minimum, the app's own.
+- Source paths are mapped out of the binaries with `-ffile-prefix-map`
+  (in OTHER_CFLAGS for the app, CMAKE_C_FLAGS and CMAKE_OBJC_FLAGS for
+  SDL).
+- Signed inside out: the SDL library, `Resources/etherhelpertool`, then
+  the app with SheepShaver.entitlements. The JIT's code cache is mapped
+  with MAP_JIT, so the entitlements now name `allow-jit`;
+  `allow-unsigned-executable-memory` stays from upstream.
+- Checked on a signed build of the previous commit (same sources):
+  `SS_JIT_SELFTEST` passes (25 of 25), a clean 9.0.4 disk boots to the
+  Finder in 10 s with the JIT, RAVE and OpenGL on, and the process loads
+  the bundled SDL3.
+- The version in Info.plist is still upstream's 2.5.
+- Not yet: an Intel or universal build, and a run on macOS before 27.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
