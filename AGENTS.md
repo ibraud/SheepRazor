@@ -180,6 +180,13 @@ VMs here use 256 MB.
    3. When the guest offers to initialize the disk, accept, choosing Mac OS
       Standard if it asks, then run the installer.
    4. Remove `bootdriver` afterwards.
+
+   Instead of step 3's initialization, the file can be formatted on the
+   host: `hformat -l "Macintosh HD" disk.hfv`. The guest mounts such a
+   volume. Installing onto one has not been tried.
+
+   README's [Getting started](README.md#getting-started) gives these steps
+   for people. Keep the two in step.
 2. **Sound:** remove `nosound` from the prefs. In the Sound control panel,
    under Output, select Built-in. A system installed or run with `nosound`
    has no output selected, and some programs (Kid Pix, for one) then stop
@@ -360,6 +367,25 @@ Include:
 
 Never attach ROM files, disk images, install media, the user's documents,
 serial numbers or network addresses.
+
+## Releases
+
+- **Tags:** a release tag, `vX.Y.Z`, marks the commit the app was built
+  from. Set the version first, in its own commit: the "Preprocess
+  Info.plist" build phase in `SheepShaver_Xcode8.xcodeproj` writes it.
+- **Fixed once pushed:** on GitHub, `v*` tags cannot be moved or deleted.
+  A published release's files cannot be replaced. Check the zip while the
+  release is still a draft.
+- **Release notes list only what changed since the previous tag**
+  (`git log vPREV..vNEW`): new features, fixes, changed behaviour and new
+  known faults.
+  - Do not repeat the feature list, requirements or setup steps. Link
+    README's [Getting started](README.md#getting-started) instead, and keep
+    that section current.
+  - v0.1.0 is the exception: as the first release, its notes carry all of
+    these.
+- **Integrity:** every release's notes give the SHA-256 of each zip, and
+  name the commit that the source archives hold.
 
 ## Rules for agents working on this repository
 

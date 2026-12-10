@@ -16,7 +16,110 @@ Ready-to-run builds are on the
 build is for Apple silicon and is signed and notarized. Its zip also holds
 the RAVE and OpenGL extensions for the guest. You still need your own ROM
 and Mac OS 9.0.4 (see [Requirements](#requirements)). To build from source,
-see [Build](#build).
+see [Build](#build). Either way, continue with
+[Getting started](#getting-started).
+
+## Getting started
+
+The release zip holds:
+
+- `SheepRazor.app`;
+- `Guest Extensions`: `SheepRazor RAVE.bin` and `SheepRazor OpenGL.bin`,
+  in MacBinary format, for the guest's Extensions folder;
+- this README, COPYRIGHT and SDL3's licence. SDL3 is bundled inside the
+  app.
+
+### 1. The VM folder
+
+A VM is a folder named `NAME.sheepvm`. It holds the ROM, the disk image and
+a text file named `prefs`. A starting `prefs` file:
+
+```
+rom /path/to/NAME.sheepvm/ROM
+disk /path/to/NAME.sheepvm/disk.hfv
+ramsize 268435456
+screen seamless
+jit true
+rave true
+opengl true
+```
+
+- `ramsize` is in bytes: 256 MB here.
+- `screen seamless` shows each guest window as its own window on the Mac.
+  Ctrl-F2 shows the whole guest screen and switches back.
+- `jit true` turns on the arm64 JIT, which is off by default.
+- `rave true` and `opengl true` offer the guest 3D drawing. Each needs its
+  extension in the guest (step 4).
+
+[Settings](#settings) lists the other options.
+
+### 2. The disk image
+
+The guest's hard disk is one file. Make it Mac OS Standard (HFS), not Mac
+OS Extended (HFS+): the hfsutils commands below, which copy files onto the
+disk from the Mac, cannot write HFS+. Install them with
+`brew install hfsutils`.
+
+A blank 1 GB disk:
+
+```
+cd /path/to/NAME.sheepvm
+mkfile -n 1g disk.hfv
+```
+
+`mkfile -n` makes a sparse file: it takes space on the Mac only as the
+guest writes to it.
+
+To install Mac OS 9.0.4, add the CD image to `prefs` and boot from it:
+
+```
+cdrom /path/to/MacOS-9.0.4-CD.iso
+bootdriver -62
+```
+
+While you install, `screen win/1024/768` in place of `screen seamless`
+shows the whole guest screen in one window. When the guest offers to
+initialize the blank disk, accept, choosing Mac OS Standard if it asks.
+Install onto it, then remove the `bootdriver` line and put
+`screen seamless` back.
+
+hfsutils can also format the disk on the Mac:
+`hformat -l "Macintosh HD" disk.hfv`. The guest mounts such a disk, but
+installing Mac OS onto one has not been tried yet.
+
+If you already have a disk image with Mac OS 9.0.4 installed, put it in the
+folder instead. Step 4 needs it to be HFS too.
+
+### 3. Start the VM
+
+```
+open -a /path/to/SheepRazor.app --args /path/to/NAME.sheepvm
+```
+
+### 4. The 3D extensions
+
+1. Shut the guest down with Special > Shut Down, so that SheepRazor quits
+   and closes the disk image. Never use hfsutils on an image SheepRazor has
+   open.
+2. Keep a copy of the image: `cp -c disk.hfv disk-backup.hfv`.
+3. From the folder that holds `Guest Extensions`:
+
+   ```
+   hmount /path/to/NAME.sheepvm/disk.hfv
+   hrename ":System Folder:Extensions:OpenGLLibrary" ":OpenGLLibrary (Apple)"
+   hcopy -m "Guest Extensions/SheepRazor RAVE.bin" ":System Folder:Extensions:"
+   hcopy -m "Guest Extensions/SheepRazor OpenGL.bin" ":System Folder:Extensions:"
+   humount
+   ```
+
+   Our OpenGL library replaces Apple's OpenGLLibrary, so the `hrename` line
+   moves Apple's out of the Extensions folder. Leave that line out if the
+   file is not there.
+4. Start the VM again. In the Monitors control panel, choose Thousands or
+   Millions of colours: RAVE and OpenGL need them.
+
+[AGENTS.md](AGENTS.md#guest-setup) has more on setting up the guest,
+including sound and a shared folder with the Mac.
 
 ## Origin
 
@@ -115,7 +218,13 @@ xcodebuild build -project SheepShaver_Xcode8.xcodeproj -scheme SheepShaver \
     -configuration Release ARCHS=arm64 ONLY_ACTIVE_ARCH=YES
 ```
 
-The result is `SheepRazor.app`. The `SheepRazor/` folder is upstream's
+The result is `SheepRazor.app`. The guest extensions come from
+`python3 tools/rave/mkplugin.py` and `python3 tools/gl/mkgllib.py`, which
+write `SheepRazor RAVE.bin` and `SheepRazor OpenGL.bin` into the current
+folder. For [Getting started](#getting-started), put them in a folder named
+`Guest Extensions`.
+
+The `SheepRazor/` folder is upstream's
 `SheepShaver/` under a new name; upstream's documents, such as
 [README.upstream.md](README.upstream.md), still use the old one. The Xcode
 project and scheme, `.sheepvm` bundles and the prefs file keep their

@@ -1744,6 +1744,18 @@ SheepRazor-0.1.0-macOS-arm64.zip, has SHA-256
   runs with `merge.directoryRenames=true` (set in this clone's config).
   Patches for upstream have to be made on upstream's layout, with
   `SheepShaver/` paths.
+- Release v0.1.0: tag `v0.1.0` on 9a6cbcc9, pushed; the release is a
+  draft pre-release with the zip and SHA256SUMS. Its notes describe the
+  whole project, as the first release. From the next release on, notes
+  list only what changed since the previous tag (AGENTS.md, "Releases"),
+  and point to README's new "Getting started" section for setup. README
+  also gained a "Download" section that links the Releases page.
+- `hformat -l "Macintosh HD"` on a fresh `mkfile -n 1g` file gives a bare
+  HFS volume, laid out like the guest-initialized test disk (master
+  directory block at offset 1024, no partition map). Added as a second
+  `disk` to the clone VM in window mode, it mounted on the Finder
+  desktop with no dialog. Installing Mac OS onto such a volume was not
+  tried.
 
 ## 4. Testing
 
