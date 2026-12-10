@@ -2,6 +2,7 @@
  *  prefs_items.cpp - Common preferences items
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -53,6 +54,8 @@ prefs_desc common_prefs_items[] = {
 	{"gfxaccel", TYPE_BOOLEAN, false,   "turn on QuickDraw acceleration"},
 	{"rave", TYPE_BOOLEAN, false,       "offer the guest a RAVE 3D drawing engine (needs the plug-in in its Extensions folder)"},
 	{"ravegpu", TYPE_BOOLEAN, false,    "draw for the RAVE engine on the host's GPU where possible"},
+	{"opengl", TYPE_BOOLEAN, false,     "offer the guest OpenGL (needs our OpenGLLibrary in its Extensions folder)"},
+	{"glgamma", TYPE_BOOLEAN, false,    "draw OpenGL through the gamma ramp programs set, as the video card did"},
 	{"nocdrom", TYPE_BOOLEAN, false,    "don't install CD-ROM driver"},
 	{"nonet", TYPE_BOOLEAN, false,      "don't use Ethernet"},
 	{"nosound", TYPE_BOOLEAN, false,    "don't enable sound output"},
@@ -98,6 +101,8 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("gfxaccel", true);
 	PrefsAddBool("rave", false);
 	PrefsAddBool("ravegpu", true);
+	PrefsAddBool("opengl", false);
+	PrefsAddBool("glgamma", true);
 	PrefsAddBool("nocdrom", false);
 	PrefsAddBool("nonet", false);
 	PrefsAddBool("nosound", false);

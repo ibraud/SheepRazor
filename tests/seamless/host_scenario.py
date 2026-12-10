@@ -2,7 +2,7 @@
 """Drive a running per-window seamless guest through window operations and
 check after each one that the host windows match the guest windows.
 
-SheepShaver seamless fork. GPL v2 or later.
+Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 
 Needs: macOS, the emulator running a freshly booted Mac OS 9.0.4 with
 'screen seamless' and 'testctl 5911'. Input goes through testctl, so the

@@ -2,6 +2,7 @@
  *  prefs_editor_linux.cpp - Preferences editor, Linux implementation using GTK+
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -1872,18 +1873,18 @@ int main(int argc, char *argv[])
 		// Search and run the SheepShaver executable
 		char *p;
 		strcpy(g_app_path, argv[0]);
-		if ((p = strstr(g_app_path, "SheepShaverGUI.app/Contents/MacOS")) != NULL) {
-		    strcpy(p, "SheepShaver.app/Contents/MacOS/SheepShaver");
+		if ((p = strstr(g_app_path, "SheepRazorGUI.app/Contents/MacOS")) != NULL) {
+		    strcpy(p, "SheepRazor.app/Contents/MacOS/SheepRazor");
 			if (access(g_app_path, X_OK) < 0) {
 				char str[256];
 				sprintf(str, GetString(STR_NO_B2_EXE_FOUND), g_app_path, strerror(errno));
 				WarningAlert(str);
-				strcpy(g_app_path, "/Applications/SheepShaver.app/Contents/MacOS/SheepShaver");
+				strcpy(g_app_path, "/Applications/SheepRazor.app/Contents/MacOS/SheepRazor");
 			}
 		} else {
 			p = strrchr(g_app_path, '/');
 			p = p ? p + 1 : g_app_path;
-			strcpy(p, "SheepShaver");
+			strcpy(p, "SheepRazor");
 		}
 
 		int pid = fork();

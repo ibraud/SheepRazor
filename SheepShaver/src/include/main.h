@@ -2,6 +2,7 @@
  *  main.h - Emulation core
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -30,6 +31,8 @@ extern uint32 PVR;				// Theoretical PVR
 extern int64 CPUClockSpeed;		// Processor clock speed (Hz)
 extern int64 BusClockSpeed;		// Bus clock speed (Hz)
 extern int64 TimebaseSpeed;		// Timebase clock speed (Hz)
+extern uint64 GuestTimebase(void);	// Time base ticks since the emulator started
+extern uint64 GuestUptime_usec(void);	// Microseconds since the emulator started
 extern char* vde_sock;					// vde switch variable
 
 #ifdef __BEOS__

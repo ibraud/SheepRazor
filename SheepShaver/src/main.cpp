@@ -2,6 +2,7 @@
  *  main.cpp - ROM patches
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -49,6 +50,7 @@
 #include "sigsegv.h"
 #include "thunks.h"
 #include "rave.h"
+#include "opengl.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -259,6 +261,8 @@ bool InitAll(const char *vmdir)
 	WriteMacInt32(XLM_VIDEO_DOIO, NativeFunction(NATIVE_VIDEO_DO_DRIVER_IO));
 	RaveInit();															// RAVE drawing engine
 	WriteMacInt32(XLM_RAVE_ENTRY, RaveEntry());
+	GLInit();															// OpenGL
+	WriteMacInt32(XLM_OPENGL_ENTRY, GLEntry());
 	D(bug("Low Memory initialized\n"));
 
 #if ENABLE_MON

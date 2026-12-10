@@ -2,6 +2,7 @@
  *  thunks.h - Thunks to share data and code with MacOS
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -68,6 +69,7 @@ enum {
   NATIVE_GET_NAMED_RESOURCE,
   NATIVE_GET_1_NAMED_RESOURCE,
   NATIVE_RAVE,
+  NATIVE_OPENGL,
   NATIVE_OP_MAX
 };
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 """Make the RAVE engine plug-in that the guest loads.
 
 The guest's RAVE library loads every file of type 'shlb', creator 'tnsl' in
@@ -9,7 +10,7 @@ keeps at XLM_RAVE_ENTRY, and the engine itself is in the emulator
 fails and the guest ignores the file.
 
 Output is a MacBinary II file. Put it into a disk image with
-    hcopy -m "SheepShaver RAVE.bin" ":System Folder:Extensions:"
+    hcopy -m "SheepRazor RAVE.bin" ":System Folder:Extensions:"
 
 The layout of the data section must match include/rave.h.
 """
@@ -22,7 +23,7 @@ XLM_RAVE_ENTRY = 0x28dc
 METHOD_COUNT = 64
 DATA_INIT = 16                        # Two imports and the init routine's TVECT
 DATA_SIZE = DATA_INIT + 8 * METHOD_COUNT
-NAME = b"SheepShaver RAVE"
+NAME = b"SheepRazor RAVE"
 LIBRARY = "QuickDraw™ 3D Accelerator".encode("mac_roman")
 IMPORTS = [b"QARegisterEngine", b"QARegisterDrawMethod"]
 
@@ -90,10 +91,12 @@ def pef():
 
 def resource_fork():
     # One 'cfrg' 0: a single PowerPC library, the whole data fork
-    member = struct.pack(">4s4IH2B3IH", b"pwpc", 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0)
-    member += struct.pack(">H", 0) + bytes([len(NAME)]) + NAME
-    member = pad(member, 4)
-    member = member[:38] + struct.pack(">H", len(member)) + member[40:]
+    # architecture, reserved, update level, current and oldest compatible
+    # versions, two usage words, usage (import library), where (data fork),
+    # offset and length (0: the whole fork), two where words, extension count
+    head = struct.pack(">4sHBBIIIHBBIIIHH", b"pwpc", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0)
+    size = len(pad(head + bytes(2) + bytes([len(NAME)]) + NAME, 4))
+    member = pad(head + struct.pack(">H", size) + bytes([len(NAME)]) + NAME, 4)
     cfrg = struct.pack(">8I", 0, 0, 1, 0, 0, 0, 0, 1) + member
 
     data = struct.pack(">I", len(cfrg)) + cfrg
@@ -127,7 +130,7 @@ def macbinary(data, rsrc):
 
 
 if __name__ == "__main__":
-    out = sys.argv[1] if len(sys.argv) > 1 else "SheepShaver RAVE.bin"
+    out = sys.argv[1] if len(sys.argv) > 1 else "SheepRazor RAVE.bin"
     with open(out, "wb") as f:
         f.write(macbinary(pef(), resource_fork()))
     print("wrote", out)

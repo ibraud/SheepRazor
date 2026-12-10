@@ -2,6 +2,7 @@
  *  video_x.cpp - Video/graphics emulation, X11 specific stuff
  *
  *  SheepShaver (C) Marc Hellwig and Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -443,8 +444,8 @@ static void set_window_name(Window w, int name)
 	XClassHint *hints;
 	hints = XAllocClassHint();
 	if (hints) {
-		hints->res_name = "SheepShaver";
-		hints->res_class = "SheepShaver";
+		hints->res_name = "SheepRazor";
+		hints->res_class = "SheepRazor";
 		XSetClassHint(x_display, w, hints);
 		XFree(hints);
 	}

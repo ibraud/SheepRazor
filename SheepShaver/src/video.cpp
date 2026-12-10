@@ -2,6 +2,7 @@
  *  video.cpp - Video/graphics emulation
  *
  *  SheepShaver (C) 1997-2008 Marc Hellwig and Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -38,6 +39,7 @@
 #include "user_strings.h"
 #include "version.h"
 #include "thunks.h"
+#include "opengl.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -560,8 +562,10 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 			if (ctx->primary)
 				mac_gamma[i].red = mac_gamma[i].green = mac_gamma[i].blue = i;
 		}
-		if (ctx->primary)
+		if (ctx->primary) {
 			video_set_gamma(256);
+			GLGammaChanged();
+		}
 	} else { // User-supplied gamma table
 
 		// Validate header
@@ -617,6 +621,8 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 				mac_gamma[i].green = max_green;
 				mac_gamma[i].blue = max_blue;
 			}
+			if (ctx->primary && data_cnt == 256)
+				GLGammaChanged();
 		}
 		video_set_gamma(data_cnt);
 	}

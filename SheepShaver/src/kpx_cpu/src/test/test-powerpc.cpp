@@ -2,6 +2,7 @@
  *  test-powerpc.cpp - PowerPC regression testing
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -208,6 +209,11 @@ bool PrefsFindBool(const char *name)
 uint64 GetTicks_usec(void)
 {
 	return clock();
+}
+
+uint64 GuestTimebase(void)
+{
+	return GetTicks_usec() * (uint64)TimebaseSpeed / 1000000;
 }
 
 void HandleInterrupt(powerpc_registers *)

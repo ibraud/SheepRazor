@@ -1,7 +1,8 @@
 /*
  *  testctl.cpp - Scripted test control channel
  *
- *  SheepShaver seamless fork
+ *  Copyright (C) 2026 Isaac Braud. Part of SheepRazor, a fork of
+ *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig.
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -39,6 +40,7 @@
 #include "prefs.h"
 #include "video.h"
 #include "testctl.h"
+#include "opengl.h"
 #include "seamless.h"
 #include "seamless_host.h"
 
@@ -224,6 +226,52 @@ static std::string handle(const std::string &line)
 		}
 		char r[64];
 		snprintf(r, sizeof(r), "ok %d %d %d", m.viXsize, m.viYsize, bits);
+		return r;
+	}
+	// Relative mouse movement, as with the host mouse grabbed: the ADB
+	// mouse's handler gets the movement, as programs using InputSprocket
+	// need. "rel off" goes back to absolute positions.
+	if (!strcmp(cmd, "rel")) {
+		if (!strncmp(args, "off", 3)) {
+			ADBSetRelMouseMode(false);
+			return "ok";
+		}
+		if (sscanf(args, "%d %d", &a, &b) != 2) return "err usage: rel DX DY | rel off";
+		last_pointer_command = GetTicks_usec();
+		ADBSetRelMouseMode(true);
+		ADBMouseMoved(a, b);
+		return "ok";
+	}
+	// The ADB mouse: the ADB block, the handler the mouse's data goes to, its
+	// handler ID (which Talk 0 layout it gets), and whether a program has
+	// replaced the system's handler (which grabs the host mouse)
+	if (!strcmp(cmd, "adb")) {
+		uint32 base = ReadMacInt32(0xcf8);
+		static char r[128];
+		if (!base || base == 0xffffffff)
+			return "err no ADB yet";
+		uint32 system = 0;
+		const bool replaced = ADBMouseHandlerReplaced(&system);
+		snprintf(r, sizeof(r), "ok base %08x handler %08x data %08x id %d system %08x%s", base,
+			ReadMacInt32(base + 16), ReadMacInt32(base + 20), ADBMouseHandlerID(), system,
+			replaced ? " replaced" : "");
+		return r;
+	}
+	// The gamma ramps for OpenGL: the Mac's own, and what OpenGL's pixels go
+	// through ("off" when nothing); five points of the red channel each
+	if (!strcmp(cmd, "gamma")) {
+		const uint8 *base = GLGammaBase(), *ramp = GLGammaRamp();
+		static char r[160];
+		char *p = r;
+		p += snprintf(p, sizeof(r), "ok base");
+		for (int i : {0, 64, 128, 192, 255})
+			p += snprintf(p, r + sizeof(r) - p, " %d", base[i]);
+		p += snprintf(p, r + sizeof(r) - p, " opengl");
+		if (!ramp)
+			p += snprintf(p, r + sizeof(r) - p, " off");
+		else
+			for (int i : {0, 64, 128, 192, 255})
+				p += snprintf(p, r + sizeof(r) - p, " %d", ramp[i]);
 		return r;
 	}
 	if (!strcmp(cmd, "mouse")) {
@@ -437,6 +485,28 @@ static std::string handle(const std::string &line)
 			r += hex;
 		}
 		return r;
+	}
+	if (!strcmp(cmd, "regs")) {
+		// regs: pc, lr, ctr, r1, r2, then the return addresses saved along
+		// the stack's back chain (PowerOpen: back chain at 0, saved LR at 8)
+		uint32 r[5];
+		GetGuestRegisters(r);
+		char reply[256];
+		char *p = reply;
+		p += snprintf(p, sizeof(reply), "ok pc=%08x lr=%08x ctr=%08x r1=%08x r2=%08x chain", r[0], r[1], r[2], r[3], r[4]);
+		uint32 sp = r[3];
+		for (int i = 0; i < 12; i++) {
+			if ((sp & 3) || sp < RAMBase || sp + 12 > RAMBase + RAMSize)
+				break;
+			const uint32 next = ReadMacInt32(sp);
+			if (next <= sp)
+				break;
+			sp = next;
+			if ((sp & 3) || sp < RAMBase || sp + 12 > RAMBase + RAMSize)
+				break;
+			p += snprintf(p, reply + sizeof(reply) - p, " %08x", ReadMacInt32(sp + 8));
+		}
+		return reply;
 	}
 	if (!strcmp(cmd, "shot")) {
 		if (sscanf(args, "%1023[^\r\n]", path) != 1) return "err usage: shot PATH";

@@ -2,6 +2,7 @@
  *  adb.h - ADB emulation (mouse/keyboard)
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -36,5 +37,7 @@ extern void ADBKeyUp(int code);
 extern void ADBInterrupt(void);
 
 extern void ADBSetRelMouseMode(bool relative);
+extern uint8 ADBMouseHandlerID(void);		// 1 or 2: 100 or 200 dpi; 4: extended protocol
+extern bool ADBMouseHandlerReplaced(uint32 *system_handler = 0, bool update = false);
 
 #endif

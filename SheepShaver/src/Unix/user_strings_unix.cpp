@@ -2,6 +2,7 @@
  *  user_strings_unix.cpp - Localizable strings, Unix specific strings
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -42,7 +43,7 @@ user_string_def platform_strings[] = {
 	{STR_RAM_AREA_TOO_HIGH_ERR, "Cannot map usable RAM area. Try to decrease the MacOS RAM size."},
 	{STR_DR_CACHE_MMAP_ERR, "Cannot map DR Cache: %s."},
 	{STR_DR_EMULATOR_MMAP_ERR, "Cannot map DR Emulator: %s."},
-	{STR_SHEEP_MEM_MMAP_ERR, "Cannot map SheepShaver Data area: %s."},
+	{STR_SHEEP_MEM_MMAP_ERR, "Cannot map SheepRazor Data area: %s."},
 	{STR_SIGALTSTACK_ERR, "Cannot install alternate signal stack (%s). It seems that you need a newer kernel."},
 	{STR_SIG_INSTALL_ERR, "Cannot install %s handler (%s)."},
 	{STR_NO_XSERVER_ERR, "Cannot connect to X server %s."},
@@ -63,13 +64,13 @@ user_string_def platform_strings[] = {
 	{STR_KEYCODE_FILE_WARN, "Cannot open keycode translation file %s (%s)."},
 	{STR_KEYCODE_VENDOR_WARN, "Cannot find vendor '%s' in keycode translation file %s."},
 	{STR_PREFS_MENU_FILE_GTK, "/_File"},
-	{STR_PREFS_ITEM_START_GTK, "/File/_Start SheepShaver"},
+	{STR_PREFS_ITEM_START_GTK, "/File/_Start SheepRazor"},
 	{STR_PREFS_ITEM_SAVE_GTK, "/File/Save _Preferences"},
 	{STR_PREFS_ITEM_ZAP_PRAM_GTK, "/File/_Zap PRAM File"},
 	{STR_PREFS_ITEM_SEPL_GTK, "/File/sepl"},
-	{STR_PREFS_ITEM_QUIT_GTK, "/File/_Quit SheepShaver"},
+	{STR_PREFS_ITEM_QUIT_GTK, "/File/_Quit SheepRazor"},
 	{STR_HELP_MENU_GTK, "/_Help"},
-	{STR_HELP_ITEM_ABOUT_GTK, "/Help/_About SheepShaver"},
+	{STR_HELP_ITEM_ABOUT_GTK, "/Help/_About SheepRazor"},
 	{STR_DSPDEVICE_FILE_CTRL, "Audio Output Device"},
 	{STR_MIXERDEVICE_FILE_CTRL, "Audio Mixer Device"},
 	{STR_BROWSE_TITLE, "Select File"},
@@ -82,7 +83,7 @@ user_string_def platform_strings[] = {
 	{STR_MOUSEWHEELMODE_PAGE_LAB, "Page Up/Down"},
 	{STR_MOUSEWHEELMODE_CURSOR_LAB, "Cursor Up/Down"},
 	{STR_MOUSEWHEELLINES_CTRL, "Lines To Scroll"},
-	{STR_SUSPEND_WINDOW_TITLE, "SheepShaver suspended. Press Space to reactivate."},
+	{STR_SUSPEND_WINDOW_TITLE, "SheepRazor suspended. Press Space to reactivate."},
 	{STR_VOSF_INIT_ERR, "Cannot initialize Video on SEGV signals."},
 
 	{STR_OPEN_WINDOW_ERR, "Cannot open Mac window."},

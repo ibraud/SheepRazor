@@ -2,6 +2,7 @@
  *  video_sdl3.cpp - Video/graphics emulation, SDL 3.x specific stuff
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -45,6 +46,7 @@
 #if SDL_VERSION_ATLEAST(3, 0, 0)
 
 #include <errno.h>
+#include <atomic>
 #include <vector>
 #include <string>
 #include <math.h>
@@ -256,6 +258,7 @@ static bool toggle_fullscreen = false;
 static bool did_add_event_watch = false;
 
 static bool mouse_grabbed = false;
+static std::atomic<bool> mouse_let_go_by_hand(false);	// With the hotkey: the automatic grab holds off
 
 // Mutex to protect SDL events
 static SDL_Mutex *sdl_events_lock = NULL;
@@ -1517,9 +1520,24 @@ void driver_base::toggle_mouse_grab(void)
 		grab_mouse();
 }
 
+// The window's side of a grab: relative mode, and the title that says how to
+// let go. On the main thread, as macOS wants for anything done to a window
+// (a title set from the redraw thread, where the hotkey and the automatic
+// grab run, raised an exception there). Done with the grab as it is when the
+// main thread gets to it, so a grab and a release in quick succession end
+// right; not waited for, as the main thread may itself be waiting for the
+// redraw thread.
+static void SDLCALL apply_mouse_grab(void *)
+{
+	if (!sdl_window)
+		return;
+	SDL_SetWindowRelativeMouseMode(sdl_window, mouse_grabbed);
+	set_window_name();
+}
+
 static void update_mouse_grab()
 {
-	SDL_SetWindowRelativeMouseMode(sdl_window, mouse_grabbed);
+	SDL_RunOnMainThread(apply_mouse_grab, NULL, false);
 }
 
 // Grab mouse, switch to relative mouse mode
@@ -1528,7 +1546,6 @@ void driver_base::grab_mouse(void)
 	if (!mouse_grabbed) {
 		mouse_grabbed = true;
 		update_mouse_grab();
-		set_window_name();
 		disable_mouse_accel();
 		ADBSetRelMouseMode(true);
 	}
@@ -1540,7 +1557,6 @@ void driver_base::ungrab_mouse(void)
 	if (mouse_grabbed) {
 		mouse_grabbed = false;
 		update_mouse_grab();
-		set_window_name();
 		restore_mouse_accel();
 		ADBSetRelMouseMode(false);
 	}
@@ -3335,6 +3351,7 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 				case SDLK_F5: {
 					if (is_hotkey_down(key) && !PrefsFindBool("hardcursor")) {
 						drv->toggle_mouse_grab();
+						mouse_let_go_by_hand = !mouse_grabbed;
 						return EVENT_DROP_FROM_QUEUE;
 					}
 				} break;
@@ -3926,10 +3943,55 @@ static void VideoRefreshInit(void)
 	}
 }
 
+// Games that read the mouse through InputSprocket put their own handler in
+// place of the ADB mouse's, and it gets movement only while the mouse is
+// grabbed. Grab it while such a handler is there and the window has the
+// focus. Letting go with the hotkey holds until the window loses the focus
+// or the game is gone. Other ways of letting go do not hold: a change of
+// screen mode lets go as it rebuilds the driver, and the grab comes back on
+// the new one.
+static void auto_mouse_grab(void)
+{
+	static bool auto_grabbed = false, was_replaced = false;
+	static int hardcursor = -1;
+	uint32 system = 0;
+	const bool replaced = ADBMouseHandlerReplaced(&system, true);	// Watch every refresh, to learn the system's handler
+	if (replaced != was_replaced) {
+		const uint32 adb_base = ReadMacInt32(0xcf8);
+		fprintf(stderr, "Mouse: handler %08x %s (the system's is %08x)\n", ReadMacInt32(adb_base + 16),
+			replaced ? "put in by a program that reads the mouse itself" : "is the system's again", system);
+		was_replaced = replaced;
+	}
+	if (hardcursor < 0)
+		hardcursor = PrefsFindBool("hardcursor");
+	if (!drv || !sdl_window || hardcursor)
+		return;
+	const bool focus = (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+	if (!replaced || !focus)
+		mouse_let_go_by_hand = false;
+	bool want = replaced && focus && !mouse_let_go_by_hand;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		want = false;
+#endif
+	if (want && !mouse_grabbed) {
+		drv->grab_mouse();
+		auto_grabbed = true;
+		fprintf(stderr, "Mouse: grabbed for the program\n");
+	} else if (want)
+		auto_grabbed = true;		// Grabbed by hand while the program has the mouse: let go with it too
+	else if (!want && auto_grabbed) {
+		drv->ungrab_mouse();
+		auto_grabbed = false;
+		fprintf(stderr, "Mouse: let go (%s)\n", !replaced ? "the program is gone" : !focus ? "the window lost the focus" : "by hand");
+	}
+}
+
 static inline void do_video_refresh(void)
 {
 	// Handle SDL events
 	handle_events();
+	auto_mouse_grab();
 
 	// Update display
 	video_refresh();

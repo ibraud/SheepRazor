@@ -2,6 +2,7 @@
  *  xlowmem.h - Definitions for extra Low Memory globals (0x2800..)
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -63,5 +64,6 @@
 #define XLM_ETHER_RSRV 0x28d4			// Pointer to ethernet ether_rsrv() function
 #define XLM_VIDEO_DOIO 0x28d8			// Pointer to video DoDriverIO() function
 #define XLM_RAVE_ENTRY 0x28dc			// Address the RAVE engine plug-in jumps to when the guest loads it
+#define XLM_OPENGL_ENTRY 0x28e0		// Address the OpenGL library jumps to for each of its calls
 
 #endif

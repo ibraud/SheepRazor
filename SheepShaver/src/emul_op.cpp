@@ -2,6 +2,7 @@
  *  emul_op.cpp - 68k opcodes for ROM patches
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -228,8 +229,19 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 
 		case OP_MICROSECONDS:		// Microseconds() replacement
+#if EMULATED_PPC
+		{
+			// From the time base's start, as UpTime(), so the two agree as
+			// they do on a real machine
+			const uint64 usec = GuestUptime_usec();
+			r->a[0] = (uint32)(usec >> 32);
+			r->d[0] = (uint32)usec;
+			break;
+		}
+#else
 			Microseconds(r->a[0], r->d[0]);
 			break;
+#endif
 
 		case OP_ZERO_SCRAP:			// ZeroScrap() patch
 			ZeroScrap();

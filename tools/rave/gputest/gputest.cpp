@@ -9,6 +9,8 @@
  *    c++ -std=c++17 -Itools/rave/gputest -ISheepShaver/src/rave \
  *        tools/rave/gputest/gputest.cpp SheepShaver/src/rave/rave_gpu.cpp \
  *        $(pkg-config --cflags --libs sdl3) -o gputest
+ *
+ *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
  */
 
 #include "sysdeps.h"

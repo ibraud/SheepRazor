@@ -6,10 +6,13 @@
  *  with x0 = regs pointer. Block reads/writes GPR/CR/LR/CTR/PC via
  *  LDR/STR at known offsets from x0 (moved to callee-saved x20).
  *
- *  Taken from rcarmo/macemu-jit at ba4a541f (Rui Carmo). Changed here:
+ *  Written by Rui Carmo (https://github.com/rcarmo/macemu-jit, at
+ *  ba4a541f), GNU GPL, version 2 or later. Changes for SheepRazor
+ *  Copyright (C) 2026 Isaac Braud. Changed here:
  *  register offsets come from this tree's powerpc_registers; guest
  *  memory is reached through VMBaseDiff, which is not zero on macOS;
- *  code is written inside the W^X write window macOS requires; icbi
+ *  code is written inside the W^X write window macOS requires, through
+ *  SheepStation's helpers in jit-target-cache.hpp; icbi
  *  goes through the CPU so the interpreter's decode cache is flushed
  *  as well; lswx and stswx are left to the interpreter. Fixed here: a
  *  CR0 left pending by a record form was built with XER[SO] as mtxer
@@ -19,7 +22,10 @@
  *  overwrote. Also changed here: when guest code changes, only the
  *  blocks over it are dropped, where any change over compiled code
  *  used to drop them all; every chainable exit is recorded so that it
- *  can be unlinked (see the block address cache).
+ *  can be unlinked (see the block address cache). Guest stores over
+ *  compiled code drop it (see ppc_jit_code_lines).
+ *  ppc_jit_aarch64_invalidate_range() has the name and purpose of a function
+ *  in Ken Hawkins' SheepStation; the code here is written for this tree.
  */
 
 #ifdef __aarch64__
@@ -85,9 +91,30 @@ static int jit_bc_live = 0;  /* blocks in the block address cache */
 static struct {
 	uint64_t compiles, failed, flush_full, flush_range, flush_other, ranges, range_bytes;
 	uint64_t range_hits, dropped, links, unlinks, sites_full, checks;
+	uint64_t store_lines, store_hits;
 	uint32_t last_flush_start, last_flush_end;
 } jit_stats;
 static int jit_stats_on = -1;
+
+/* Lines for events that can come in floods: four in every five seconds,
+ * and then how many were left out */
+struct jit_log { const char *what; time_t start; int count, skipped; };
+static bool jit_log_ok(struct jit_log *l)
+{
+	const time_t now = time(NULL);
+	if (now - l->start >= 5) {
+		if (l->skipped)
+			fprintf(stderr, "PPC-JIT-A64: %d more %s left out\n", l->skipped, l->what);
+		l->start = now;
+		l->count = l->skipped = 0;
+	}
+	if (l->count < 4) {
+		l->count++;
+		return true;
+	}
+	l->skipped++;
+	return false;
+}
 
 static void jit_stats_report(void) {
 	if (jit_stats_on < 0) {
@@ -109,6 +136,8 @@ static void jit_stats_report(void) {
 	        (unsigned long long)jit_stats.range_hits, (unsigned long long)jit_stats.dropped,
 	        (unsigned long long)jit_stats.links, (unsigned long long)jit_stats.unlinks,
 	        (unsigned long long)jit_stats.sites_full, (unsigned long long)jit_stats.checks);
+	fprintf(stderr, "PPC-JIT-A64-STATS: stores into lines with code %llu, over code %llu\n",
+	        (unsigned long long)jit_stats.store_lines, (unsigned long long)jit_stats.store_hits);
 }
 
 /* SS_JIT_DENY: instructions left to the interpreter, for finding a
@@ -247,6 +276,27 @@ static int jit_bc_pool_next = 0;          /* entries ever used since the last fl
 static int jit_bc_free = -1;              /* dropped entries, for reuse */
 static int jit_page_head[JIT_PAGES];      /* entry + 1 of the first block on the page, 0 = none */
 
+/* Stores over compiled code. Code that writes code and runs it without
+ * telling the CPU (no icbi, no MakeDataExecutable), as Quake III's
+ * compiler for its game modules does, worked on a real Mac because the
+ * caches had long let go of what was there before; a translation cache
+ * never lets go. So guest stores look here: bit n of a page's word is set
+ * while some compiled block covers the 128-byte line n of that 4 KB page.
+ * A store into such a line takes the helper path, which drops the blocks
+ * the store really overlaps (ppc_jit_aarch64_store_hits_code()).
+ * SS_JIT_STORE_CHECK=0 turns this off, for comparing. */
+uint32_t ppc_jit_code_lines[JIT_PAGES];
+
+static bool jit_store_check_enabled(void) {
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_JIT_STORE_CHECK");
+		on = !(e && e[0] == '0');
+		if (!on) fprintf(stderr, "PPC-JIT-A64: SS_JIT_STORE_CHECK off\n");
+	}
+	return on != 0;
+}
+
 /* SS_JIT_FULL_FLUSH=1: drop everything when a range touches any block, as
  * before blocks could be dropped one by one. For bisecting. */
 static bool jit_full_flush_mode(void) {
@@ -273,6 +323,28 @@ static inline int *jit_page_link(int idx, uint32_t page) {
 	return &e->page_next[page == jit_bc_first_page(e) ? 0 : 1];
 }
 
+/* The 128-byte lines of the page that the block covers */
+static uint32_t jit_block_lines(const struct jit_bc_entry *e, uint32_t page) {
+	const uint64_t pstart = (uint64_t)page << 12;
+	const uint64_t bstart = e->pc;
+	const uint64_t bend = bstart + (uint64_t)(e->n_insns > 0 ? e->n_insns : 1) * 4u;
+	const uint64_t s = bstart > pstart ? bstart : pstart;
+	const uint64_t t = bend < pstart + 4096 ? bend : pstart + 4096;
+	if (s >= t)
+		return 0;
+	const uint32_t l0 = (uint32_t)(s - pstart) >> 7, l1 = (uint32_t)(t - 1 - pstart) >> 7;
+	return (l1 == 31 ? 0xffffffffu : (2u << l1) - 1) & ~((1u << l0) - 1);
+}
+
+/* Recompute a page's lines from the blocks still on it */
+static void jit_page_lines_update(uint32_t page) {
+	uint32_t lines = 0;
+	if (jit_store_check_enabled())
+		for (int k = jit_page_head[page]; k; k = *jit_page_link(k - 1, page))
+			lines |= jit_block_lines(&jit_bc_pool[k - 1], page);
+	ppc_jit_code_lines[page] = lines;
+}
+
 static void jit_page_add(int idx) {
 	struct jit_bc_entry *e = &jit_bc_pool[idx];
 	const uint32_t p0 = jit_bc_first_page(e), p1 = jit_bc_last_page(e);
@@ -282,6 +354,11 @@ static void jit_page_add(int idx) {
 	if (p1 != p0) {
 		e->page_next[1] = jit_page_head[p1];
 		jit_page_head[p1] = idx + 1;
+	}
+	if (jit_store_check_enabled()) {
+		ppc_jit_code_lines[p0] |= jit_block_lines(e, p0);
+		if (p1 != p0)
+			ppc_jit_code_lines[p1] |= jit_block_lines(e, p1);
 	}
 }
 
@@ -299,8 +376,11 @@ static void jit_page_unlink(int idx, uint32_t page) {
 static void jit_page_remove(int idx) {
 	const uint32_t p0 = jit_bc_first_page(&jit_bc_pool[idx]), p1 = jit_bc_last_page(&jit_bc_pool[idx]);
 	jit_page_unlink(idx, p0);
-	if (p1 != p0)
+	jit_page_lines_update(p0);
+	if (p1 != p0) {
 		jit_page_unlink(idx, p1);
+		jit_page_lines_update(p1);
+	}
 }
 
 /* PCs where not even the first instruction compiles, so that the
@@ -341,6 +421,8 @@ static void jit_bc_flush(void) {
 		if (jit_bc_pool[i].code) {
 			jit_page_head[jit_bc_first_page(&jit_bc_pool[i])] = 0;
 			jit_page_head[jit_bc_last_page(&jit_bc_pool[i])] = 0;
+			ppc_jit_code_lines[jit_bc_first_page(&jit_bc_pool[i])] = 0;
+			ppc_jit_code_lines[jit_bc_last_page(&jit_bc_pool[i])] = 0;
 		}
 	for (int i = 0; i < JIT_BC_BUCKETS; i++) jit_bc_heads[i] = -1;
 	jit_bc_pool_next = 0;
@@ -1199,6 +1281,7 @@ static void emit_guarded_store_noop_invalid(int ea_reg, int val_reg, int store_k
 	 * inline host STR/STRH path; the safe helper uses WriteMacInt* and therefore expects
 	 * the original PPC-endian value. Undo the inline-path byte swap only on this slow
 	 * path; valid-range branches below skip these instructions and keep val_reg swapped. */
+	uint32_t *slow = jit_code_ptr;
 	if (store_kind == 4)
 		emit32(0x5AC00800 | (val_reg << 5) | val_reg); /* REV back to PPC value for helper */
 	else if (store_kind == 2)
@@ -1209,6 +1292,21 @@ static void emit_guarded_store_noop_invalid(int ea_reg, int val_reg, int store_k
 	done = jit_code_ptr; emit32(0); /* B done (skip the inline STR) */
 	for (int i = 0; i < valid_count; i++)
 		patch_cond_to_here(valid_locs[i], 3);
+	/* A store into a line that holds compiled code takes the helper path
+	 * above, which drops the blocks it overlaps (see ppc_jit_code_lines).
+	 * Only the line of the first byte is looked at: a store that crosses
+	 * into a line of code from the one before is not seen. W3/W4 are free
+	 * here, as in the range checks. */
+	if (jit_store_check_enabled()) {
+		emit32(0x53007C00 | (12 << 16) | (ea_reg << 5) | RTMP3);            /* LSR W3,Wea,#12 */
+		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)ppc_jit_code_lines);
+		emit32(0xB8607800 | (RTMP3 << 16) | (RTMP4 << 5) | RTMP3);          /* LDR W3,[X4,X3,LSL #2] */
+		emit32(0x34000000 | (4 << 5) | RTMP3);                               /* CBZ W3,.+16 */
+		emit32(0x53007C00 | (7 << 16) | (ea_reg << 5) | RTMP4);             /* LSR W4,Wea,#7 */
+		emit32(0x1AC02400 | (RTMP4 << 16) | (RTMP3 << 5) | RTMP3);          /* LSR W3,W3,W4 (by bits 7-11 of ea) */
+		const int32_t back = (int32_t)(slow - jit_code_ptr);
+		emit32(0x37000000 | (((uint32_t)back & 0x3FFF) << 5) | RTMP3);      /* TBNZ W3,#0,slow */
+	}
 	emit_membase();
 	switch (store_kind) {
 	case 1: emit_guest_str(1, ea_reg, val_reg); break; /* STRB */
@@ -2364,7 +2462,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		{
 			uint32_t tbr = ((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0);
 			if (tbr != 268 && tbr != 269) return false;
-			/* Match interpreter get_tb_ticks(): GetTicks_usec() scaled by TimebaseSpeed.
+			/* Match interpreter get_tb_ticks(): GuestTimebase(), ticks of TimebaseSpeed since start.
 			 * Raw CNTVCT_EL0 has host-specific frequency/epoch and diverges from the
 			 * emulated PPC timebase. TBR 268 is TBL (low 32), TBR 269 is TBU (high 32). */
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_get_tb_ticks);
@@ -4605,6 +4703,13 @@ bool ppc_jit_aarch64_compile(
 	jit_stats.compiles++;
 	if (!ok) jit_stats.failed++;
 	jit_stats_report();
+	if (!ok && jit_stats_on > 0 && pc - guest_base < region_size) {
+		static struct jit_log log = { "failed compiles" };
+		const uint8_t *at = host_base + (pc - guest_base);
+		if (jit_log_ok(&log))
+			fprintf(stderr, "PPC-JIT-A64: no code for %08x (%02x%02x%02x%02x), left to the interpreter\n",
+			        pc, at[0], at[1], at[2], at[3]);
+	}
 
 	if (!ok) {
 		jit_nc_pc[nc] = pc | 1;
@@ -4612,6 +4717,33 @@ bool ppc_jit_aarch64_compile(
 		if ((uint64_t)pc + 4 > jit_nc_max) jit_nc_max = (uint64_t)pc + 4;
 	}
 	return ok;
+}
+
+/* A store to [ea, ea + size) went into a line with compiled code (see
+ * ppc_jit_code_lines): does it overlap a block? Then the caller has the
+ * CPU invalidate the range, and so the blocks. size is at most 128. */
+bool ppc_jit_aarch64_store_hits_code(uint32_t ea, uint32_t size)
+{
+	jit_stats.store_lines++;
+	const uint64_t end = (uint64_t)ea + size;
+	const uint32_t p0 = ea >> 12, p1 = (uint32_t)((end - 1) >> 12) & (JIT_PAGES - 1);
+	for (uint32_t p = p0;; p = (p + 1) & (JIT_PAGES - 1)) {
+		for (int k = jit_page_head[p]; k; k = *jit_page_link(k - 1, p)) {
+			const struct jit_bc_entry *e = &jit_bc_pool[k - 1];
+			if (e->pc < end && (uint64_t)e->pc + (uint64_t)e->n_insns * 4u > ea) {
+				static struct jit_log log = { "stores over code" };
+				if (jit_log_ok(&log))
+					fprintf(stderr, "PPC-JIT-A64: store to %08x (%u bytes) over the block at %08x (%d instructions)\n",
+					        ea, size, e->pc, e->n_insns);
+				jit_stats.store_hits++;
+				return true;
+			}
+		}
+		if (p == p1)
+			break;
+	}
+	jit_stats_report();
+	return false;
 }
 
 /* Guest code in [start, end) changed: drop the compiled blocks that cover

@@ -1,7 +1,7 @@
 /*
  *  test_region.cpp - Check the QuickDraw region rasteriser against captured data
  *
- *  SheepShaver seamless fork. GPL v2 or later.
+ *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
  *
  *  Reads region hex strings, one per line, on standard input: first a
  *  layer's structure region, then the structure regions of every visible

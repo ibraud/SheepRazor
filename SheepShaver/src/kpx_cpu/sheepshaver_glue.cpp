@@ -2,6 +2,7 @@
  *  sheepshaver_glue.cpp - Glue Kheperix CPU to SheepShaver CPU engine interface
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -37,6 +38,7 @@
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
 #include "rave.h"
+#include "opengl.h"
 
 // Used for NativeOp trampolines
 #include "video.h"
@@ -159,6 +161,7 @@ public:
 	void set_cr(uint32 v)		{ cr().set(v); }
 	uint32 get_xer() const		{ return xer().get(); }
 	void set_xer(uint32 v)		{ xer().set(v); }
+	void get_registers(uint32 r[5]) const { r[0] = pc(); r[1] = lr(); r[2] = ctr(); r[3] = gpr(1); r[4] = gpr(2); }
 
 	// Execute NATIVE_OP routine
 	void execute_native_op(uint32 native_op);
@@ -194,6 +197,9 @@ public:
 #if PPC_A64_JIT
 	// For the AArch64 JIT's generated code
 	void jit_execute_sheep(uint32 opcode, uint32 at) { pc() = at; execute_sheep(opcode); }
+
+	// SS_JIT_SELFTEST: check that stores over compiled code reach the JIT
+	int jit_self_test();
 #endif
 };
 
@@ -751,13 +757,45 @@ void FlushCodeCache(uintptr start, uintptr end)
 	ppc_cpu->invalidate_cache_range(start, end);
 }
 
+// pc, lr, ctr, r1 and r2, read while the CPU runs: a sample for testctl,
+// not a consistent snapshot. Under the JIT, pc is where the block began.
+void GetGuestRegisters(uint32 r[5])
+{
+	if (ppc_cpu == NULL) {
+		r[0] = r[1] = r[2] = r[3] = r[4] = 0;
+		return;
+	}
+	ppc_cpu->get_registers(r);
+}
+
+// The guest's time base counts from when the emulator started, as a real
+// machine's counts from power-on. Counting from the host's boot (macOS) or
+// from 1970 (Linux) gave the guest an UpTime() of weeks or decades, and a
+// program that keeps uptime as int milliseconds (Quake III) finds its clock
+// stopped once that passes 24.8 days.
+static uint64 timebase_start_usec = 0;
+
+uint64 GuestUptime_usec(void)
+{
+	return GetTicks_usec() - timebase_start_usec;
+}
+
+uint64 GuestTimebase(void)
+{
+	const uint64 usec = GuestUptime_usec();
+	const uint64 freq = (uint32)TimebaseSpeed;
+	return usec / 1000000 * freq + usec % 1000000 * freq / 1000000;
+}
+
 #if PPC_A64_JIT
 /*
  *  Helpers called by the code the AArch64 JIT generates
- *  (src/cpu/jit/aarch64/ppc-jit.cpp). From rcarmo/macemu-jit at ba4a541f.
+ *  (src/cpu/jit/aarch64/ppc-jit.cpp). From rcarmo/macemu-jit at ba4a541f,
+ *  by Rui Carmo.
  *  Changed here: SheepShaver opcodes go through execute_sheep() as in the
  *  interpreter; icbi goes through the CPU so the decode cache is flushed
- *  too; guest pages are probed at their host address.
+ *  too; guest pages are probed at their host address; stores over
+ *  compiled code drop it.
  */
 
 extern "C" void sheepshaver_jit_execute_sheep(void *regs, uint32 opcode, uint32 pc)
@@ -772,29 +810,24 @@ extern "C" void sheepshaver_jit_icbi(uint32 ea)
 	ppc_cpu->invalidate_cache_range(ea, ea + 32);
 }
 
-static uint64 sheepshaver_jit_muldiv64(uint64 a, uint32 b, uint32 c)
-{
-	union {
-		uint64 ll;
-		struct { uint32 low, high; } l;
-	} res;
-	uint64 rl = (uint64)(uint32)a * b;
-	uint64 rh = (a >> 32) * b + (rl >> 32);
-	res.l.high = rh / c;
-	res.l.low = (((rh % c) << 32) + (rl & 0xffffffff)) / c;
-	return res.ll;
-}
-
-// As get_tb_ticks() in ppc-execute.cpp
+// mftb, as get_tb_ticks() in ppc-execute.cpp
 extern "C" uint64 sheepshaver_jit_get_tb_ticks(void)
 {
-	const uint32 TBFreq = (uint32)TimebaseSpeed;
-	return sheepshaver_jit_muldiv64(GetTicks_usec(), TBFreq, 1000000);
+	return GuestTimebase();
+}
+
+// A store went to [ea, ea + size): if compiled code was there, drop it,
+// as an icbi would (see ppc_jit_code_lines)
+static inline void sheepshaver_jit_note_store(uint32 ea, uint32 size)
+{
+	if (ppc_jit_aarch64_store_in_code_lines(ea, size) && ppc_jit_aarch64_store_hits_code(ea, size))
+		ppc_cpu->invalidate_cache_range(ea, ea + size);
 }
 
 extern "C" void sheepshaver_jit_dcbz(uint32 ea)
 {
 	Mac_memset(ea & ~31U, 0, 32);
+	sheepshaver_jit_note_store(ea & ~31U, 32);
 }
 
 // Is the host page behind guest address ea mapped at all? Pages that are
@@ -876,6 +909,7 @@ extern "C" void sheepshaver_jit_safe_stw(uint32 ea, uint32 value)
 	if (!sheepshaver_jit_access_valid(ea, 4, true) && !sheepshaver_jit_page_mapped(ea))
 		return;
 	WriteMacInt32(ea, value);
+	sheepshaver_jit_note_store(ea, 4);
 }
 
 // load_kind/store_kind: 1 = byte, 2 = half (zero-extended), 3 = half
@@ -905,6 +939,7 @@ extern "C" void sheepshaver_jit_safe_store(uint32 ea, uint32 value, uint32 store
 	case 2: WriteMacInt16(ea, value); break;
 	default: WriteMacInt32(ea, value); break;
 	}
+	sheepshaver_jit_note_store(ea, size);
 }
 
 extern "C" uint32 sheepshaver_jit_safe_load_reversed(uint32 ea, uint32 old_value, uint32 access_size)
@@ -928,6 +963,7 @@ extern "C" void sheepshaver_jit_safe_store_reversed(uint32 ea, uint32 value, uin
 		vm_write_memory_2_reversed(ea, value);
 	else
 		vm_write_memory_4_reversed(ea, value);
+	sheepshaver_jit_note_store(ea, access_size);
 }
 
 static uint64 sheepshaver_jit_fp_load_single_convert(uint32 v)
@@ -972,6 +1008,7 @@ extern "C" void sheepshaver_jit_fp_store(powerpc_registers *r, uint32 ea, uint32
 		vm_write_memory_8(ea, r->fpr[fpr].j);
 	else
 		vm_write_memory_4(ea, sheepshaver_jit_fp_store_single_convert(r->fpr[fpr].j));
+	sheepshaver_jit_note_store(ea, size);
 }
 
 static inline int sheepshaver_jit_ppc_to_native_rounding_mode(int round)
@@ -1306,16 +1343,170 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
  *  Initialize CPU emulation
  */
 
+#if PPC_A64_JIT
+/*
+ *  SS_JIT_SELFTEST=1, before the ROM starts: each case runs a routine
+ *  until the JIT has compiled it, rewrites it with one kind of guest store
+ *  and no cache flush (as Quake's QVM compiler does), then runs it again,
+ *  which must run the new code. The rewriting code runs once compiled and
+ *  once interpreted (from the kernel data area, which the JIT leaves alone). Code
+ *  that only the interpreter has seen is not covered: its decode cache
+ *  still waits for icbi, so the case that rewrites itself is skipped there.
+ *  The new code is reached directly, through a chained bl and through
+ *  bctrl (as Quake calls its compiled QVM code).
+ *  One line per case on standard error; the emulator then exits, with
+ *  status 1 if any case failed.
+ */
+int sheepshaver_cpu::jit_self_test()
+{
+	enum { LI1 = 0x38600001, LI2 = 0x38600002, BLR = 0x4e800020, NOP = 0x60000000 };
+	struct test_case {
+		const char *name;
+		uint32 code[6];			// The rewriting routine, ending in blr
+		bool own;				// It rewrites itself: the target is code + 12
+		bool straddle;			// The target crosses into the next page, and
+								// only its part there is rewritten
+	};
+	static const test_case cases[] = {
+		{ "stw",       { 0x90850000, BLR } },							// stw r4,0(r5)
+		{ "stwu",      { 0x94850000, BLR } },							// stwu r4,0(r5)
+		{ "stwx",      { 0x7c80292e, BLR } },							// stwx r4,0,r5
+		{ "stwbrx",    { 0x7c802d2c, BLR } },							// stwbrx r4,0,r5
+		{ "stb x4",    { 0x98c50000, 0x98e50001, 0x99050002, 0x99250003, BLR } },
+		{ "sth x2",    { 0xb0c50000, 0xb0e50002, BLR } },
+		{ "stmw",      { 0xbf850000, BLR } },							// stmw r28,0(r5)
+		{ "copy loop", { 0x84e60004, 0x94e50004, 0x4200fff8, BLR } },	// lwzu r7,4(r6); stwu r7,4(r5); bdnz
+		{ "stfd",      { 0xc8260000, 0xd8250000, BLR } },				// lfd f1,0(r6); stfd f1,0(r5)
+		{ "stwcx.",    { 0x7ce02828, 0x7c80292d, BLR } },				// lwarx r7,0,r5; stwcx. r4,0,r5
+		{ "stswi",     { 0x7c8525aa, BLR } },							// stswi r4,r5,4
+		{ "own block", { 0x9085000c, NOP, NOP, LI1, BLR }, true },		// stw r4,12(r5) over the li below
+		{ "page tail", { 0x90850000, BLR }, false, true },				// stw r4,0(r5)
+	};
+	const int n_cases = sizeof(cases) / sizeof(cases[0]);
+	const uint32 area = RAMBase + 0x100000, area_size = 0x40000;
+	const uint32 dr_area = KERNEL_DATA_BASE + 0x400, dr_size = 0x400;
+	uint8 *save = (uint8 *)malloc(area_size), *dr_save = (uint8 *)malloc(dr_size);
+	memcpy(save, Mac2HostAddr(area), area_size);
+	memcpy(dr_save, Mac2HostAddr(dr_area), dr_size);
+
+	int fails = 0, runs = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		for (int i = 0; i < n_cases; i++) {
+			const test_case &c = cases[i];
+			if (pass == 1 && c.own)
+				continue;
+			// Each case in its own two pages: target, callers, data; the
+			// rewriting routine in the same page (compiled) or in the
+			// kernel data (interpreted)
+			const uint32 page = area + (pass * n_cases + i) * 0x2000;
+			const uint32 rewriter = pass == 0 ? page + 0x100 : dr_area + i * 0x40;
+			const uint32 target = c.own ? rewriter + 12 : c.straddle ? page + 0xff8 : page;
+			const uint32 rewritten = c.straddle ? target + 8 : target;
+			const uint32 caller = page + 0x200, icaller = page + 0x280, data = page + 0x300;
+			for (int k = 0; k < 6; k++)
+				WriteMacInt32(rewriter + 4 * k, c.code[k]);
+			if (c.straddle) {
+				WriteMacInt32(target, NOP);
+				WriteMacInt32(target + 4, NOP);
+				WriteMacInt32(target + 8, LI1);
+				WriteMacInt32(target + 12, BLR);
+			} else if (!c.own) {
+				WriteMacInt32(target, LI1);
+				WriteMacInt32(target + 4, BLR);
+			}
+			WriteMacInt32(caller, 0x7d8802a6);											// mflr r12
+			WriteMacInt32(caller + 4, 0x48000001 | ((target - (caller + 4)) & 0x03fffffc));	// bl target
+			WriteMacInt32(caller + 8, 0x7d8803a6);										// mtlr r12
+			WriteMacInt32(caller + 12, BLR);
+			WriteMacInt32(icaller, 0x7d8802a6);											// mflr r12
+			WriteMacInt32(icaller + 4, 0x3d600000 | (target >> 16));					// lis r11,target@h
+			WriteMacInt32(icaller + 8, 0x616b0000 | (target & 0xffff));					// ori r11,r11,target@l
+			WriteMacInt32(icaller + 12, 0x7d6903a6);									// mtctr r11
+			WriteMacInt32(icaller + 16, 0x4e800421);									// bctrl
+			WriteMacInt32(icaller + 20, 0x7d8803a6);									// mtlr r12
+			WriteMacInt32(icaller + 24, BLR);
+			WriteMacInt32(data, LI2);
+			WriteMacInt32(data + 4, BLR);
+			invalidate_cache();					// The host wrote all that
+
+			// Compile and run the old code, directly and through the callers
+			uint32 before = 0;
+			for (int k = 0; k < 3; k++) {
+				gpr(3) = 0; execute_ppc(target); before |= gpr(3);
+				gpr(3) = 0; execute_ppc(caller); before |= gpr(3);
+				gpr(3) = 0; execute_ppc(icaller); before |= gpr(3);
+			}
+
+			gpr(4) = LI2; gpr(5) = c.own ? rewriter : rewritten;
+			if (c.code[0] == 0x7c802d2c)	// stwbrx: LI2 byte-reversed
+				gpr(4) = 0x02006038;
+			if (c.code[0] >> 26 == 38)		// stb x4
+				gpr(6) = 0x38, gpr(7) = 0x60, gpr(8) = 0x00, gpr(9) = 0x02;
+			if (c.code[0] >> 26 == 44)		// sth x2
+				gpr(6) = 0x3860, gpr(7) = 0x0002;
+			if (c.code[0] == 0x84e60004)	// copy loop
+				gpr(5) = target - 4, gpr(6) = data - 4, ctr() = 2;
+			if (c.code[0] == 0xc8260000)	// stfd
+				gpr(6) = data;
+			gpr(28) = LI2; gpr(29) = BLR; gpr(30) = NOP; gpr(31) = NOP;
+			gpr(3) = 0;
+			execute_ppc(rewriter);
+			const uint32 own_first = gpr(3);
+			if (!c.own) {
+				gpr(3) = 0; execute_ppc(target);
+			} else {
+				gpr(4) = LI2; gpr(5) = rewriter;
+				gpr(3) = 0; execute_ppc(rewriter);
+			}
+			const uint32 direct = gpr(3);
+			gpr(3) = 0; execute_ppc(caller);
+			const uint32 chained = gpr(3);
+			gpr(3) = 0; execute_ppc(icaller);
+			const uint32 indirect = gpr(3);
+			const bool ok = before == 1 && direct == 2 && chained == 2 && indirect == 2;
+			fails += !ok;
+			runs++;
+			if (c.own)
+				fprintf(stderr, "PPC-JIT-A64-SELFTEST: %-9s %-11s %s (old code %u; new code %u, through bl %u, through bctrl %u; the run that rewrote it got %u)\n",
+						c.name, pass ? "interpreted" : "compiled", ok ? "ok" : "FAILED", before, direct, chained, indirect, own_first);
+			else
+				fprintf(stderr, "PPC-JIT-A64-SELFTEST: %-9s %-11s %s (old code %u; new code %u, through bl %u, through bctrl %u)\n",
+						c.name, pass ? "interpreted" : "compiled", ok ? "ok" : "FAILED", before, direct, chained, indirect);
+		}
+	}
+
+	memcpy(Mac2HostAddr(area), save, area_size);
+	memcpy(Mac2HostAddr(dr_area), dr_save, dr_size);
+	free(save); free(dr_save);
+	invalidate_cache();
+	fprintf(stderr, "PPC-JIT-A64-SELFTEST: %d of %d failed\n", fails, runs);
+	return fails;
+}
+#endif
+
 void init_emul_ppc(void)
 {
 	// Get pointer to KernelData in host address space
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
+
+	// The guest's time base starts at zero now
+	timebase_start_usec = GetTicks_usec();
 
 	// Initialize main CPU emulator
 	ppc_cpu = new sheepshaver_cpu();
 	ppc_cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)ROMBase + 0x30d000));
 	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
 	WriteMacInt32(XLM_RUN_MODE, MODE_68K);
+
+#if PPC_A64_JIT
+	if (getenv("SS_JIT_SELFTEST") && getenv("SS_JIT_SELFTEST")[0] == '1') {
+		if (!ppc_jit_a64_enabled)
+			fprintf(stderr, "PPC-JIT-A64-SELFTEST: the JIT is off (prefs: jit)\n");
+		const int fails = ppc_jit_a64_enabled ? ppc_cpu->jit_self_test() : 1;
+		fflush(stderr);
+		_exit(fails ? 1 : 0);
+	}
+#endif
 
 #if ENABLE_MON
 	// Install "regs" command in cxmon
@@ -1592,6 +1783,18 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		double f1 = fpr(1);
 		gpr(3) = RaveDispatch(gpr(12), gpr(2), args, &f1);
 		fpr(1) = f1;
+		break;
+	}
+	case NATIVE_OPENGL: {
+		// r12 says which call (set by the library's stub), r2 which application's copy of the library
+		GLCall call;
+		for (int i = 0; i < 8; i++)
+			call.gpr[i] = gpr(3 + i);
+		for (int i = 0; i < 13; i++)
+			call.fpr[i] = fpr(1 + i);
+		call.sp = gpr(1);
+		call.toc = gpr(2);
+		gpr(3) = GLDispatch(gpr(12), call);
 		break;
 	}
 	case NATIVE_NQD_SYNC_HOOK:

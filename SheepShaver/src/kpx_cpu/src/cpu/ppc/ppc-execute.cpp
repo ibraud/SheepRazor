@@ -2,6 +2,7 @@
  *  ppc-execute.cpp - PowerPC semantics
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -32,6 +33,21 @@
 #include "cpu/ppc/ppc-operands.hpp"
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-execute.hpp"
+#if PPC_A64_JIT
+#include "cpu/jit/aarch64/ppc-jit.h"
+#endif
+
+// A store went to [EA, EA + SIZE): if the AArch64 JIT had compiled code
+// there, drop it, as an icbi would (see ppc_jit_code_lines). SIZE is at most 128.
+#if PPC_A64_JIT
+#define NOTE_STORE(EA, SIZE) do {																\
+	if (ppc_jit_a64_enabled && ppc_jit_aarch64_store_in_code_lines((EA), (SIZE))				\
+		&& ppc_jit_aarch64_store_hits_code((EA), (SIZE)))										\
+		invalidate_cache_range((EA), (uint32)(EA) + (SIZE));									\
+} while (0)
+#else
+#define NOTE_STORE(EA, SIZE) do { } while (0)
+#endif
 
 #ifndef SHEEPSHAVER
 #include "basic-kernel.hpp"
@@ -574,8 +590,10 @@ void powerpc_cpu::execute_loadstore(uint32 opcode)
 
 	if (LD)
 		operand_RD::set(this, opcode, OP::apply(memory_helper<SZ, RX>::load(ea)));
-	else
+	else {
 		memory_helper<SZ, RX>::store(ea, operand_RS::get(this, opcode));
+		NOTE_STORE(ea, SZ);
+	}
 
 	if (UP)
 		RA::set(this, opcode, ea);
@@ -605,8 +623,10 @@ void powerpc_cpu::execute_loadstore_multiple(uint32 opcode)
 	while (r <= 31) {
 		if (LD)
 			gpr(r) = vm_read_memory_4(ea);
-		else
+		else {
 			vm_write_memory_4(ea, gpr(r));
+			NOTE_STORE(ea, 4);
+		}
 		r++;
 		ea += 4;
 	}
@@ -645,6 +665,7 @@ void powerpc_cpu::execute_fp_loadstore(uint32 opcode)
 			vm_write_memory_8(ea, v);
 		else
 			vm_write_memory_4(ea, fp_store_single_convert(v));
+		NOTE_STORE(ea, DB ? 8 : 4);
 	}
 
 	if (UP)
@@ -657,6 +678,7 @@ void powerpc_cpu::execute_stfiwx(uint32 opcode)
 {
 	const uint32 ea = operand_RA_or_0::get(this, opcode) + operand_RB::get(this, opcode);
 	vm_write_memory_4(ea, (uint32)operand_fp_dw_RS::get(this, opcode));
+	NOTE_STORE(ea, 4);
 	increment_pc(4);
 }
 
@@ -739,6 +761,8 @@ void powerpc_cpu::execute_store_string(uint32 opcode)
 			rs = (rs + 1) & 0x1f;
 		}
 	}
+	if (nb > 0)
+		NOTE_STORE(ea, (uint32)nb);
 
 	increment_pc(4);
 }
@@ -777,6 +801,7 @@ void powerpc_cpu::execute_stwcx(uint32 opcode)
 #endif
 			) {
 			vm_write_memory_4(ea, operand_RS::get(this, opcode));
+			NOTE_STORE(ea, 4);
 			cr().set(0, standalone_CR_EQ_field::mask());
 		}
 		regs().reserve_valid = 0;
@@ -1202,6 +1227,7 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 }
 
 // Compute with 96 bit intermediate result: (a * b) / c
+#ifndef SHEEPSHAVER
 static uint64 muldiv64(uint64 a, uint32 b, uint32 c)
 {
 	union {
@@ -1223,13 +1249,13 @@ static uint64 muldiv64(uint64 a, uint32 b, uint32 c)
 	res.l.low = (((rh % c) << 32) + (rl & 0xffffffff)) / c;
 	return res.ll;
 }
+#endif
 
 static inline uint64 get_tb_ticks(void)
 {
 	uint64 ticks;
 #ifdef SHEEPSHAVER
-	const uint32 TBFreq = TimebaseSpeed;
-	ticks = muldiv64(GetTicks_usec(), TBFreq, 1000000);
+	ticks = GuestTimebase();
 #else
 	const uint32 TBFreq = 25 * 1000 * 1000; // 25 MHz
 	ticks = muldiv64((uint64)clock(), TBFreq, CLOCKS_PER_SEC);
@@ -1298,6 +1324,7 @@ void powerpc_cpu::execute_dcbz(uint32 opcode)
 {
 	uint32 ea = RA::get(this, opcode) + RB::get(this, opcode);
 	vm_memset(ea - (ea % 32), 0, 32);
+	NOTE_STORE(ea - (ea % 32), 32);
 	increment_pc(4);
 }
 
@@ -1352,12 +1379,15 @@ void powerpc_cpu::execute_vector_store(uint32 opcode)
 	switch (VS::element_size) {
 	case 1:
 		vm_write_memory_1(ea, VS::get_element(vS, (ea & 0x0f)));
+		NOTE_STORE(ea, 1);
 		break;
 	case 2:
 		vm_write_memory_2(ea & ~1, VS::get_element(vS, ((ea >> 1) & 0x07)));
+		NOTE_STORE(ea & ~1, 2);
 		break;
 	case 4:
 		vm_write_memory_4(ea & ~3, VS::get_element(vS, ((ea >> 2) & 0x03)));
+		NOTE_STORE(ea & ~3, 4);
 		break;
 	case 8:
 		ea &= ~15;
@@ -1365,6 +1395,7 @@ void powerpc_cpu::execute_vector_store(uint32 opcode)
 		vm_write_memory_4(ea +  4, vS.w[1]);
 		vm_write_memory_4(ea +  8, vS.w[2]);
 		vm_write_memory_4(ea + 12, vS.w[3]);
+		NOTE_STORE(ea, 16);
 		break;
 	}
 	increment_pc(4);

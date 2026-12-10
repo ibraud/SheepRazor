@@ -2,6 +2,7 @@
  *  thunks.cpp - Thunks to share data and code with MacOS
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -97,6 +98,7 @@ uint32 NativeOpcode(int selector)
 	case NATIVE_GET_1_NAMED_RESOURCE:
   	case NATIVE_MAKE_EXECUTABLE:
 	case NATIVE_RAVE:
+	case NATIVE_OPENGL:
 		opcode = POWERPC_NATIVE_OP(1, selector);
 		break;
 	default:

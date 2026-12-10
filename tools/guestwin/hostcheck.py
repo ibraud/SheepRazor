@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that host windows match guest windows in per-window seamless mode.
 
-SheepShaver seamless fork. GPL v2 or later.
+Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 
 Compares the guest's visible windows (read through testctl) with the
 emulator's host windows as the window server reports them: position, size
@@ -25,7 +25,7 @@ let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [
 for w in l {
     let o = w["kCGWindowOwnerName"] as? String ?? ""
     let b = w["kCGWindowBounds"] as! [String: Any]
-    if o == "SheepShaver" {
+    if o == "SheepRazor" {
         print(w["kCGWindowLayer"]!, b["X"]!, b["Y"]!, b["Width"]!, b["Height"]!, w["kCGWindowNumber"]!)
     }
 }

@@ -2,6 +2,7 @@
  *  user_strings.cpp - Localizable strings
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -42,17 +43,17 @@
 
 // Common string definitions
 user_string_def common_strings[] = {
-	{STR_ABOUT_TEXT1, "SheepShaver V%d.%d"},
-	{STR_ABOUT_TEXT2, "by Christian Bauer and Mar\"c\" Hellwig"},
+	{STR_ABOUT_TEXT1, "SheepRazor (SheepShaver V%d.%d)"},
+	{STR_ABOUT_TEXT2, "based on SheepShaver by Christian Bauer and Mar\"c\" Hellwig"},
 	{STR_READING_ROM_FILE, "Reading ROM file...\n"},
 	{STR_SHELL_ERROR_PREFIX, "ERROR: %s\n"},
-	{STR_GUI_ERROR_PREFIX, "SheepShaver error:\n%s"},
-	{STR_ERROR_ALERT_TITLE, "SheepShaver Error"},
+	{STR_GUI_ERROR_PREFIX, "SheepRazor error:\n%s"},
+	{STR_ERROR_ALERT_TITLE, "SheepRazor Error"},
 	{STR_SHELL_WARNING_PREFIX, "WARNING: %s\n"},
-	{STR_GUI_WARNING_PREFIX, "SheepShaver warning:\n%s"},
-	{STR_WARNING_ALERT_TITLE, "SheepShaver Warning"},
-	{STR_NOTICE_ALERT_TITLE, "SheepShaver Notice"},
-	{STR_ABOUT_TITLE, "About SheepShaver"},
+	{STR_GUI_WARNING_PREFIX, "SheepRazor warning:\n%s"},
+	{STR_WARNING_ALERT_TITLE, "SheepRazor Warning"},
+	{STR_NOTICE_ALERT_TITLE, "SheepRazor Notice"},
+	{STR_ABOUT_TITLE, "About SheepRazor"},
 	{STR_OK_BUTTON, "OK"},
 	{STR_START_BUTTON, "Start"},
 	{STR_QUIT_BUTTON, "Quit"},
@@ -61,18 +62,18 @@ user_string_def common_strings[] = {
 	{STR_CONTINUE_BUTTON, "Continue"},
 	{STR_SELECT_BUTTON, "Select"},
 	{STR_CREATE_BUTTON, "Create"},
-	{STR_APP_NAME, "SheepShaver"},
-	{STR_APP_DISPLAY_NAME, "SheepShaver"},
-	{STR_APP_ID, "net.cebix.SheepShaver"},
+	{STR_APP_NAME, "SheepRazor"},
+	{STR_APP_DISPLAY_NAME, "SheepRazor"},
+	{STR_APP_ID, "pro.braud.sheeprazor"},
 
-	{STR_NOT_ENOUGH_MEMORY_ERR, "Your computer does not have enough memory to run SheepShaver."},
+	{STR_NOT_ENOUGH_MEMORY_ERR, "Your computer does not have enough memory to run SheepRazor."},
 	{STR_NO_KERNEL_DATA_ERR, "Cannot create Kernel Data area: %s (%08x)."},
 	{STR_NO_ROM_FILE_ERR, "Cannot open ROM file."},
 	{STR_RAM_HIGHER_THAN_ROM_ERR, "RAM area higher than ROM area. Try to decrease the MacOS RAM size."},
 	{STR_ROM_FILE_READ_ERR, "Cannot read ROM file."},
-	{STR_ROM_SIZE_ERR, "Invalid ROM file size. SheepShaver requires a 4MB PCI PowerMac ROM."},
+	{STR_ROM_SIZE_ERR, "Invalid ROM file size. SheepRazor requires a 4MB PCI PowerMac ROM."},
 	{STR_UNSUPPORTED_ROM_TYPE_ERR, "Unsupported ROM type."},
-	{STR_POWER_INSTRUCTION_ERR, "Your Mac program is using POWER instructions which are not supported by SheepShaver.\n(pc %p, sp %p, opcode %08lx)"},
+	{STR_POWER_INSTRUCTION_ERR, "Your Mac program is using POWER instructions which are not supported by SheepRazor.\n(pc %p, sp %p, opcode %08lx)"},
 	{STR_MEM_ACCESS_ERR, "Your Mac program made an illegal %s %s access to address %p.\n(pc %p, 68k pc %p, sp %p)"},
 	{STR_MEM_ACCESS_READ, "read"},
 	{STR_MEM_ACCESS_WRITE, "write"},
@@ -83,15 +84,15 @@ user_string_def common_strings[] = {
 	{STR_SCSI_SG_FULL_ERR, "SCSI scatter/gather table full. Giving up."},
 
 	{STR_SMALL_RAM_WARN, "Selected less than 16MB Mac RAM, using 16MB."},
-	{STR_CANNOT_UNMOUNT_WARN, "The volume '%s' could not be unmounted. SheepShaver will not use it."},
+	{STR_CANNOT_UNMOUNT_WARN, "The volume '%s' could not be unmounted. SheepRazor will not use it."},
 	{STR_CREATE_VOLUME_WARN, "Cannot create hardfile (%s)."},
 
-	{STR_PREFS_TITLE, "SheepShaver Settings"},
+	{STR_PREFS_TITLE, "SheepRazor Settings"},
 	{STR_PREFS_MENU, "Settings"},
-	{STR_PREFS_ITEM_ABOUT, "About SheepShaver" ELLIPSIS},
-	{STR_PREFS_ITEM_START, "Start SheepShaver"},
+	{STR_PREFS_ITEM_ABOUT, "About SheepRazor" ELLIPSIS},
+	{STR_PREFS_ITEM_START, "Start SheepRazor"},
 	{STR_PREFS_ITEM_ZAP_PRAM, "Zap PRAM File"},
-	{STR_PREFS_ITEM_QUIT, "Quit SheepShaver"},
+	{STR_PREFS_ITEM_QUIT, "Quit SheepRazor"},
 
 	{STR_NONE_LAB, "<none>"},
 
@@ -186,13 +187,13 @@ user_string_def common_strings[] = {
 	{STR_ROM_FILE_CTRL, "ROM File"},
 	{STR_NOGUI_CTRL, "Don't show settings window on launch"},
 	{STR_NOGUI_TIP, "Tip: You can access the settings by right-clicking on the launcher icon." },
-	{STR_NOGUI_TIP2, "Tip: You can access the settings with the command: SheepShaver --nogui false" },
+	{STR_NOGUI_TIP2, "Tip: You can access the settings with the command: SheepRazor --nogui false" },
 
 	{STR_JIT_PANE_TITLE, "JIT Compiler"},
 	{STR_JIT_CTRL, "Enable JIT Compiler"},
 	{STR_JIT_68K_CTRL, "Enable built-in 68k DR Emulator (EXPERIMENTAL)"},
 
-	{STR_WINDOW_TITLE, "SheepShaver"},
+	{STR_WINDOW_TITLE, "SheepRazor"},
 	{STR_WINDOW_TITLE_GRABBED_PRE, " (mouse grabbed, press "},
 	{STR_WINDOW_TITLE_GRABBED1, "Ctrl+"},
 #ifdef __APPLE__
@@ -207,8 +208,8 @@ user_string_def common_strings[] = {
 	{STR_WINDOW_TITLE_GRABBED4, "Super+"},
 #endif
     {STR_WINDOW_TITLE_GRABBED_POST, "F5 to release)"},
-	{STR_WINDOW_MENU, "SheepShaver"},
-	{STR_WINDOW_ITEM_ABOUT, "About SheepShaver" ELLIPSIS},
+	{STR_WINDOW_MENU, "SheepRazor"},
+	{STR_WINDOW_ITEM_ABOUT, "About SheepRazor" ELLIPSIS},
 	{STR_WINDOW_ITEM_REFRESH, "Refresh Rate"},
 	{STR_WINDOW_ITEM_MOUNT, "Mount"},
 

@@ -1,8 +1,10 @@
 /*
  *  ppc-jit.h — PPC → AArch64 direct codegen JIT interface
  *
- *  From rcarmo/macemu-jit at ba4a541f; ppc_jit_aarch64_invalidate_range
- *  added here.
+ *  From rcarmo/macemu-jit at ba4a541f (Rui Carmo), GNU GPL, version 2 or
+ *  later. Added for SheepRazor, Copyright (C) 2026 Isaac Braud:
+ *  ppc_jit_aarch64_invalidate_range (as SheepStation names it) and the
+ *  store check (ppc_jit_code_lines).
  */
 
 #ifndef PPC_JIT_H
@@ -30,6 +32,20 @@ void ppc_jit_aarch64_exit(void);
 void ppc_jit_aarch64_flush(void);
 void ppc_jit_aarch64_invalidate_pc(uint32_t pc);
 void ppc_jit_aarch64_invalidate_range(uint32_t start, uint32_t end);
+
+/* Bit n of ppc_jit_code_lines[page] is set while compiled code covers the
+ * 128-byte line n of that 4 KB guest page. A store of size bytes (at most
+ * 128) at ea that may have gone over compiled code is checked with
+ * ppc_jit_aarch64_store_hits_code(); when it did, the caller invalidates
+ * [ea, ea + size) through the CPU, as for icbi. */
+extern uint32_t ppc_jit_code_lines[];
+bool ppc_jit_aarch64_store_hits_code(uint32_t ea, uint32_t size);
+
+static inline bool ppc_jit_aarch64_store_in_code_lines(uint32_t ea, uint32_t size) {
+	const uint32_t last = ea + size - 1;
+	return ((ppc_jit_code_lines[ea >> 12] >> ((ea >> 7) & 31)) & 1)
+	    || ((ppc_jit_code_lines[last >> 12] >> ((last >> 7) & 31)) & 1);
+}
 
 #ifdef SS_JIT_BENCH_CENSUS
 struct ppc_jit_bench_stats {

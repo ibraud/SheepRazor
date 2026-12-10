@@ -1,7 +1,7 @@
 /*
  *  sdlcap.c - SDL3 window capability check for seamless mode
  *
- *  SheepShaver seamless fork. GPL v2 or later.
+ *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
  *
  *  Opens the kinds of windows seamless mode needs and reports, per feature,
  *  whether SDL accepted the request and what it read back. It stays up for
