@@ -1118,6 +1118,26 @@ What is known about each difference:
   paint module directly; it did not come back in the later runs and is
   not diagnosed. For our own 9.2.2 work: every sound buffer handed to
   the host must report when it has been played.
+
+  2026-12-09, later: the same fix, rebased on the reference's newer
+  tip, is on a local branch of the reference's own clone, with a pull
+  request body drafted (nothing pushed). Against its tip, in an A/B
+  with one boot each, the old default called 0 of 3 completions and
+  Paint never opened; the new one called 18 of 18. Over five boots of
+  the tip with the fix, Paint opened 8 times out of 8 and the whole
+  flow passed 5 times out of 8. Kid Pix is not reliable on New Classic
+  yet:
+  - In three boots (one on the tip, two on the older build), the
+    emulator died reading guest address 0x10010000, 64 KB past the end
+    of the 256 MB of guest RAM, in `vm_read_memory_4` or
+    `ppc_data_read_1`, while the PseudoKernel ran 68k code, after Paint
+    had opened. Every wrapped completion had been called in each.
+  - Twice on the tip, Stampimator failed: an "error type 10" in Kid Pix
+    once, and once Stampimator would not go back to the menu.
+  - Once on the older build, Kid Pix's menu never drew. Four more
+    boots with the completion counts on did not repeat it.
+  None of these is diagnosed. The earlier quit crash may have been the
+  same 0x10010000 read; its address was not recorded.
 - **Restart:** the guest's shutdown sequence runs to the end (its MP
   tasks and processes are ended), then nothing is logged and the guest
   sits idle. The final reset request is not served. Whether our 9.0.4
