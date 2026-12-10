@@ -8,7 +8,7 @@
 The library is a PowerPC code fragment named "OpenGLLibrary", exporting
 every gl and agl call of Mac OS 9's OpenGL. Each export is a stub that puts
 its number in r12 and jumps to the address the emulator keeps at
-XLM_OPENGL_ENTRY; the emulator does the work (SheepShaver/src/opengl) and
+XLM_OPENGL_ENTRY; the emulator does the work (SheepRazor/src/opengl) and
 returns to the caller. Without the emulator's entry the library refuses to
 load, as if OpenGL were not installed.
 
@@ -223,7 +223,7 @@ if __name__ == "__main__":
         sys.exit(0 if check_hash(sys.argv[2]) else 1)
     src = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "functions.txt")
     out = sys.argv[2] if len(sys.argv) > 2 else "SheepRazor OpenGL.bin"
-    inc_out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(HERE, "..", "..", "SheepShaver", "src", "opengl", "gl_functions.inc")
+    inc_out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(HERE, "..", "..", "SheepRazor", "src", "opengl", "gl_functions.inc")
     funcs = read_functions(src)
     with open(out, "wb") as f:
         f.write(macbinary(pef(funcs), resource_fork()))

@@ -6,7 +6,7 @@ Source art: sheep.png beside this script, the sheep and razor from the
 SheepRazor logo (SHEEPRAZOR.jpg) redrawn on the logo's own pixel grid, one
 pixel per logo cell.
 
-Writes, under SheepShaver/src:
+Writes, under SheepRazor/src:
   MacOSX/SheepShaver.icns                   application icon, before macOS 26
   MacOSX/SheepShaver.icon/Assets/Image.png  layer of the macOS 26+ icon
   MacOSX/SheepVM.icns                       icon of .sheepvm folders
@@ -16,7 +16,7 @@ Needs Pillow. On macOS, iconutil makes the .icns files; elsewhere Pillow
 does.
 
 Usage: python3 tools/icon/mkicons.py [--out DIR] [--preview DIR]
-  --out DIR      write the files under DIR instead of SheepShaver/src
+  --out DIR      write the files under DIR instead of SheepRazor/src
   --preview DIR  also write every size as PNG, and contact sheets
 """
 
@@ -274,7 +274,7 @@ def contact_sheet(previews, path, bg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=os.path.join(ROOT, "SheepShaver", "src"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "SheepRazor", "src"))
     ap.add_argument("--preview")
     a = ap.parse_args()
 

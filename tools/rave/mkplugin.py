@@ -6,7 +6,7 @@ The guest's RAVE library loads every file of type 'shlb', creator 'tnsl' in
 the Extensions folder as a PowerPC code fragment. This one holds seven
 instructions: its initialisation routine jumps to the address the emulator
 keeps at XLM_RAVE_ENTRY, and the engine itself is in the emulator
-(SheepShaver/src/rave/rave.cpp). Without the emulator's entry the routine
+(SheepRazor/src/rave/rave.cpp). Without the emulator's entry the routine
 fails and the guest ignores the file.
 
 Output is a MacBinary II file. Put it into a disk image with

@@ -106,7 +106,7 @@ coherent, because the guest still treats it as on screen.
   `VideoVBL`, `VideoInstallAccel`, `VideoQuitFullScreen`, `video_mode_change`,
   `video_set_palette`, `video_set_gamma`, `video_set_cursor`,
   `video_can_change_cursor` and `video_set_dirty_area`.
-- Per-tick hook: `OP_IRQ` in `SheepShaver/src/emul_op.cpp` runs
+- Per-tick hook: `OP_IRQ` in `SheepRazor/src/emul_op.cpp` runs
   `NATIVE_VIDEO_VBL` 60 times a second.
 - Calling the guest: `Execute68kTrap`, `Execute68k`, and `CallMacOS*` with
   `FindLibSymbol` for native InterfaceLib routines.
@@ -286,7 +286,7 @@ phase 1 spike. Each row has a guest-only fallback if host mapping fails.
 Cross-platform support decides the structure: as little per-platform code as
 possible, with SDL carrying the windowing.
 
-- **Core** in `SheepShaver/src/seamless/`, platform-neutral and unit-tested:
+- **Core** in `SheepRazor/src/seamless/`, platform-neutral and unit-tested:
   guest window snapshot, QuickDraw region decoding, mask building, diffing,
   and the decoration mapping rules.
 - **Front-end interface** between the core and the host: create, destroy,
@@ -300,8 +300,8 @@ possible, with SDL carrying the windowing.
   SheepShaver against SDL2 today, so moving it to SDL3 is phase 0 work.
 - **Haiku.** Tier 2, on x86-64. The host is your fork of Haiku itself (Mac
   hardware support, hardware-accelerated OpenGL), so SheepShaver has to be
-  ported to it: the tree's `SheepShaver/src/BeOS` is the old PowerPC-only
-  port and nothing under `SheepShaver/` mentions Haiku. The planned route is
+  ported to it: the tree's `SheepRazor/src/BeOS` is the old PowerPC-only
+  port and nothing under `SheepRazor/` mentions Haiku. The planned route is
   the Unix build with the SDL3 front end, with a small Interface Kit shim
   where SDL3's Haiku support falls short. Both are unverified until M5.
 - **Capabilities needed from SDL3 or a shim**, all unverified until phase 0:
@@ -445,7 +445,7 @@ host's window switcher, interleave with host windows, and never show holes.
 
 State on macOS: first cut working as `screen seamless` (the single overlay
 of M1 remains as `screen seamless/overlay`). Code:
-`SheepShaver/src/seamless/seamless_host.cpp`. Checked with real host mouse
+`SheepRazor/src/seamless/seamless_host.cpp`. Checked with real host mouse
 events on Finder and Stickies: each guest window is its own host window
 between other applications' windows; a click on a back window activates
 the emulator, the guest raises the window and the host order follows; a
@@ -1179,7 +1179,7 @@ enumerates engines properly under SheepShaver.
 The RAVE engine (branch `rave-engine`, 2026-12-07; merged into main
 2026-12-09): first stage built.
 
-- `SheepShaver/src/rave/rave.cpp` is the engine; `tools/rave/mkplugin.py`
+- `SheepRazor/src/rave/rave.cpp` is the engine; `tools/rave/mkplugin.py`
   makes the plug-in file the guest loads from its Extensions folder
   (type `shlb`, creator `tnsl`, as the RAVE library looks for). The
   plug-in holds no engine: its initialisation routine jumps to the
@@ -1200,7 +1200,7 @@ The RAVE engine (branch `rave-engine`, 2026-12-07; merged into main
   was not measured. Not run: textures, bitmaps, clip regions, memory
   targets, 16-bit screens, OpenGL (needs the ATI-private tags).
 
-GPU backend (`SheepShaver/src/rave/rave_gpu.cpp`, 2026-12-07): SDL's GPU
+GPU backend (`SheepRazor/src/rave/rave_gpu.cpp`, 2026-12-07): SDL's GPU
 API, one render pass per frame into a texture that is read back into
 the guest frame buffer. Where no GPU device opens, or with
 `RAVE_BACKEND=soft` in the environment, the rasteriser in rave.cpp
@@ -1208,7 +1208,7 @@ draws.
 
 Shaders (2026-12-08): one source, `tools/rave/shaders/*.hlsl`, compiled
 ahead of time by `tools/rave/mkshaders.py` into the checked-in
-`SheepShaver/src/rave/rave_shaders.h`. Building the emulator needs no
+`SheepRazor/src/rave/rave_shaders.h`. Building the emulator needs no
 shader tools; changing a shader needs glslang and spirv-cross (both in
 Homebrew).
 
@@ -1303,7 +1303,7 @@ directly instead of going through RAVE with ATI's private tags.
   name `OpenGLLibrary` as Apple's, version 1). Every gl and agl export is
   a stub `li r12,N; b check`; the check jumps through `XLM_OPENGL_ENTRY`
   to the native op `NATIVE_OPENGL`, and `GLDispatch` in
-  `SheepShaver/src/opengl/opengl.cpp` does the work. The function list is
+  `SheepRazor/src/opengl/opengl.cpp` does the work. The function list is
   `tools/gl/functions.txt`; `mkfunctions.py` makes `gl_functions.inc`.
   Preference `opengl` (default false).
 - Environment: `GL_LOG=path` traces every call (line-buffered),
@@ -1339,7 +1339,7 @@ about 90 swaps a second while drawing nothing:
   `GL_ARB_multitexture` (`GL_MAX_TEXTURE_UNITS_ARB` answers 1 for now).
 
 Drawing back end (2026-12-09): OpenGL 1.1 state in
-`SheepShaver/src/opengl/gl_context.cpp`, drawn through `rave_gpu.cpp`
+`SheepRazor/src/opengl/gl_context.cpp`, drawn through `rave_gpu.cpp`
 (SDL's GPU API), so it shares the RAVE engine's device and read-back.
 
 - Vertices are transformed on the host CPU, clipped against w > 0 and
@@ -1675,7 +1675,11 @@ razor from SHEEPRAZOR.jpg instead of SheepShaver's woolly sheep.
 ### A signed macOS build (2026-12-10)
 
 The first build for posting: Release, arm64, signed with a Developer ID
-and the hardened runtime, to be notarized.
+and the hardened runtime, and notarized. Apple accepted the 0.1.0 build
+of 9a6cbcc9 with no issues; the ticket is stapled, and Gatekeeper accepts
+the app unpacked from the release zip as "Notarized Developer ID". The zip,
+SheepRazor-0.1.0-macOS-arm64.zip, has SHA-256
+5d2751737de230062babab1ada41416a8b1496f6ae5caf2504fc3702576bbb69.
 
 - The repository was renamed SheepRazor. Before the first push under that
   name, the history was rewritten to take out local paths, machine names
@@ -1715,7 +1719,31 @@ and the hardened runtime, to be notarized.
   the version of the emulator core.
 - The first release is 0.1.0, marked on GitHub as a pre-release: only
   arm64 is built, and it has run only on macOS 27.2.
+- Checked on the signed build of 9a6cbcc9 (0.1.0): `SS_JIT_SELFTEST`
+  0 of 25 failed; seamless with sound and slirp reaches the Finder in
+  11 s and `hostcheck.py` matches 6 of 6 windows.
 - Not yet: an Intel or universal build, and a run on macOS before 27.
+
+### GitHub and the source folder (2026-12-10)
+
+- The project is on GitHub as ibraud/SheepRazor, created private: Actions
+  off, immutable releases on, rulesets that keep `main` from deletion and
+  force pushes and `v*` tags from deletion and moves. Only `main` was
+  pushed. The private server stays `origin`.
+- The top folder `SheepShaver/` is now `SheepRazor/` (a pure rename; no
+  file inside changed for it). Paths in the docs, tests, tools and
+  `.gitattributes` follow. Left with the old name on purpose: upstream's
+  own documents (README.upstream.md, `src/MacOSX/XcodeBuildHowTo.txt`),
+  the CVS tarball target in `SheepRazor/Makefile`, product-name strings,
+  the GResource and D-Bus paths of the GTK prefs editors, and the Xcode
+  project, scheme and entitlements file names.
+- Upstream merges now depend on git's rename detection for files under
+  `SheepShaver/`. Checked with a made-up upstream commit: a change to an
+  existing file lands in `SheepRazor/` cleanly; a new file lands there
+  too but is reported as a "file location" conflict, unless the merge
+  runs with `merge.directoryRenames=true` (set in this clone's config).
+  Patches for upstream have to be made on upstream's layout, with
+  `SheepShaver/` paths.
 
 ## 4. Testing
 

@@ -4,7 +4,7 @@
 Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 
 Reads Mac OS 9.0.4 Window Manager structures straight from guest memory.
-This is the reference for the C++ walker in SheepShaver/src/seamless and the
+This is the reference for the C++ walker in SheepRazor/src/seamless and the
 source of its test fixtures.
 
 Usage:

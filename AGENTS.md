@@ -23,7 +23,7 @@ Read these alongside this file:
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
 | macOS on Intel | Upstream supports it. Not built on this fork. |
-| Linux | `SheepShaver/src/Unix` lists the new sources, but this fork has not been built there. The AArch64 JIT is not wired up on Linux yet. |
+| Linux | `SheepRazor/src/Unix` lists the new sources, but this fork has not been built there. The AArch64 JIT is not wired up on Linux yet. |
 | Windows (MinGW, 32-bit) | Built once on this fork. Booting a guest there is unverified, and the build still produces `SheepShaver.exe`. |
 | Haiku | Not ported. |
 
@@ -69,12 +69,12 @@ Needs:
 Ask the user before you install anything.
 
 ```
-cd SheepShaver/src/MacOSX
+cd SheepRazor/src/MacOSX
 xcodebuild build -project SheepShaver_Xcode8.xcodeproj -scheme SheepShaver \
     -configuration Release ARCHS=arm64 ONLY_ACTIVE_ARCH=YES -derivedDataPath build
 ```
 
-The result is `SheepShaver/src/MacOSX/build/Build/Products/Release/SheepRazor.app`.
+The result is `SheepRazor/src/MacOSX/build/Build/Products/Release/SheepRazor.app`.
 `build/` is ignored by git. Use a fresh `-derivedDataPath` for each variant
 you keep, so that builds do not overwrite one another.
 
@@ -84,7 +84,7 @@ and meant only for finding miscompiled code (see Diagnosis).
 ### Linux (untested on this fork)
 
 ```
-cd SheepShaver/src/Unix
+cd SheepRazor/src/Unix
 ./autogen.sh --with-sdl3
 make
 ```
@@ -95,7 +95,7 @@ Upstream's notes are in [README.upstream.md](README.upstream.md).
 ### Windows
 
 MinGW32 under MSYS2, as in README.upstream.md. After a checkout on
-Windows, the symbolic links in `SheepShaver/src/Windows` come out as
+Windows, the symbolic links in `SheepRazor/src/Windows` come out as
 one-line text files. Replace them with their targets; `make links` does not
 cover them all.
 
@@ -110,12 +110,12 @@ python3 tools/rave/mkplugin.py     # writes "SheepRazor RAVE.bin"
 python3 tools/gl/mkgllib.py        # writes "SheepRazor OpenGL.bin"
 ```
 
-`mkgllib.py` also rewrites `SheepShaver/src/opengl/gl_functions.inc` from
+`mkgllib.py` also rewrites `SheepRazor/src/opengl/gl_functions.inc` from
 `tools/gl/functions.txt`. If `functions.txt` is unchanged, the file comes
 out the same. Both plug-ins are MacBinary files. Each only jumps into the
 emulator, and both refuse to load anywhere else.
 
-`tools/rave/mkshaders.py` regenerates `SheepShaver/src/rave/rave_shaders.h`.
+`tools/rave/mkshaders.py` regenerates `SheepRazor/src/rave/rave_shaders.h`.
 Run it only after editing the HLSL in `tools/rave/shaders`. It needs
 `glslangValidator` and `spirv-cross`, plus a signing `dxc` (`--dxc PATH`)
 for Direct3D. The header is checked in, so a normal build needs none of
@@ -128,7 +128,7 @@ icons for macOS and the application icon for Windows from
 `tools/icon/sheep.png`, the logo's sheep at one pixel per logo cell. It
 needs Pillow. The results are checked in. To see the macOS 26 icon as the
 system draws it, use Icon Composer's `ictool` (inside Xcode's
-`Icon Composer.app`) on `SheepShaver/src/MacOSX/SheepShaver.icon`.
+`Icon Composer.app`) on `SheepRazor/src/MacOSX/SheepShaver.icon`.
 
 ## Configure
 
@@ -166,7 +166,7 @@ VMs here use 256 MB.
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
 | JIT | `jit true` | Apple silicon only. Off by default. |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
-| Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepShaver/src/seamless/testctl.cpp`. |
+| Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl.cpp`. |
 
 ## Guest setup
 

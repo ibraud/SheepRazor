@@ -1,17 +1,17 @@
 /*
  *  gltest.cpp - Run the guest's OpenGL without the emulator
  *
- *  Builds SheepShaver/src/opengl (opengl.cpp and gl_context.cpp) and the
+ *  Builds SheepRazor/src/opengl (opengl.cpp and gl_context.cpp) and the
  *  RAVE engine's GPU back end as they are, around a pretend guest: its
  *  memory is a host buffer, with a screen and a window's CGrafPort in it.
  *  Each call goes through GLDispatch with its arguments in registers and
  *  on the stack as a PowerPC application passes them. The tests draw,
  *  swap and check the pixels that land on the pretend screen.
  *
- *    c++ -std=c++17 -Itools/gl/gltest -ISheepShaver/src/opengl \
- *        -ISheepShaver/src/rave -ISheepShaver/src/include \
- *        tools/gl/gltest/gltest.cpp SheepShaver/src/opengl/opengl.cpp \
- *        SheepShaver/src/opengl/gl_context.cpp SheepShaver/src/rave/rave_gpu.cpp \
+ *    c++ -std=c++17 -Itools/gl/gltest -ISheepRazor/src/opengl \
+ *        -ISheepRazor/src/rave -ISheepRazor/src/include \
+ *        tools/gl/gltest/gltest.cpp SheepRazor/src/opengl/opengl.cpp \
+ *        SheepRazor/src/opengl/gl_context.cpp SheepRazor/src/rave/rave_gpu.cpp \
  *        $(pkg-config --cflags --libs sdl3) -o gltest
  *
  *  GL_LOG=file traces the calls as in the emulator.

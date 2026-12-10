@@ -1,5 +1,5 @@
 // Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
-// Fragment shader of the RAVE engine's GPU backend (SheepShaver/src/rave/rave_gpu.cpp).
+// Fragment shader of the RAVE engine's GPU backend (SheepRazor/src/rave/rave_gpu.cpp).
 // tools/rave/mkshaders.py compiles this for each kind of GPU.
 
 Texture2D tex : register(t0, space2);

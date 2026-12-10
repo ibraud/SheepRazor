@@ -1,13 +1,13 @@
 /*
  *  gputest.cpp - Run the RAVE engine's GPU backend without the emulator
  *
- *  Builds SheepShaver/src/rave/rave_gpu.cpp as it is, draws a few
+ *  Builds SheepRazor/src/rave/rave_gpu.cpp as it is, draws a few
  *  triangles into a small target and checks the pixels that come back.
  *  It is the way to try a kind of GPU (SDL_GPU_DRIVER=vulkan, direct3d12,
  *  metal) on a host where the emulator itself is not set up.
  *
- *    c++ -std=c++17 -Itools/rave/gputest -ISheepShaver/src/rave \
- *        tools/rave/gputest/gputest.cpp SheepShaver/src/rave/rave_gpu.cpp \
+ *    c++ -std=c++17 -Itools/rave/gputest -ISheepRazor/src/rave \
+ *        tools/rave/gputest/gputest.cpp SheepRazor/src/rave/rave_gpu.cpp \
  *        $(pkg-config --cflags --libs sdl3) -o gputest
  *
  *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.

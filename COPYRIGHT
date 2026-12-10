@@ -18,7 +18,7 @@ Copyright holders
       Basilisk II (C) 1997-2008 Christian Bauer;
       SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
   * Gwenole Beauchesne
-      Kheperix PowerPC CPU core (SheepShaver/src/kpx_cpu), (C) 2003-2005
+      Kheperix PowerPC CPU core (SheepRazor/src/kpx_cpu), (C) 2003-2005
   * kanjitalk755 and the community-upstream macemu contributors
       (https://github.com/kanjitalk755/macemu), the base of this fork
   * Rui Carmo and the macemu-jit contributors
@@ -84,7 +84,8 @@ Isaac Braud changed the files below, taken from kanjitalk755/macemu at
 cd4d1505 unless noted otherwise, between 2026-12-07 and 2026-12-10. The git
 history records the date and content of each change. Source files among
 them say so in their header. Files that are new in this fork are not
-listed; their headers name their authors.
+listed; their headers name their authors. Upstream's SheepShaver/ folder
+is named SheepRazor/ here, and the paths below use the new name.
 
   .gitignore
   BasiliskII/src/CrossPlatform/vm_alloc.cpp
@@ -95,46 +96,47 @@ listed; their headers name their authors.
   BasiliskII/src/extfs.cpp
   BasiliskII/src/include/adb.h
   README.md  (replaced; upstream's is README.upstream.md)
-  SheepShaver/src/MacOSX/Info.plist.in
-  SheepShaver/src/MacOSX/SheepShaver.entitlements
-  SheepShaver/src/MacOSX/SheepShaver.icns  (new art)
-  SheepShaver/src/MacOSX/SheepShaver.icon/Assets/Image.png  (new art)
-  SheepShaver/src/MacOSX/SheepShaver.icon/icon.json
-  SheepShaver/src/MacOSX/SheepVM.icns  (new art)
-  SheepShaver/src/MacOSX/SheepShaver_Xcode8.xcodeproj/project.pbxproj
-  SheepShaver/src/MacOSX/config/config-macosx-aarch64.h
-  SheepShaver/src/Unix/Makefile.in
-  SheepShaver/src/Unix/autogen.sh
-  SheepShaver/src/Unix/main_unix.cpp
-  SheepShaver/src/Unix/prefs_editor_gtk.cpp
-  SheepShaver/src/Unix/user_strings_unix.cpp
-  SheepShaver/src/Unix/video_x.cpp
-  SheepShaver/src/Windows/Makefile.in
-  SheepShaver/src/Windows/SheepShaver.ico  (new art)
-  SheepShaver/src/emul_op.cpp
-  SheepShaver/src/include/cpu_emulation.h
-  SheepShaver/src/include/emul_op.h
-  SheepShaver/src/include/main.h
-  SheepShaver/src/include/thunks.h
-  SheepShaver/src/include/video.h
-  SheepShaver/src/include/xlowmem.h
-  SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
-  SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
-  SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
-  SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
-  SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
-  SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
-  SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
-  SheepShaver/src/kpx_cpu/src/test/test-powerpc.cpp
-  SheepShaver/src/main.cpp
-  SheepShaver/src/name_registry.cpp
-  SheepShaver/src/prefs_items.cpp
-  SheepShaver/src/thunks.cpp
-  SheepShaver/src/user_strings.cpp
-  SheepShaver/src/video.cpp
+  SheepRazor/src/MacOSX/Info.plist.in
+  SheepRazor/src/MacOSX/SheepShaver.entitlements
+  SheepRazor/src/MacOSX/SheepShaver.icns  (new art)
+  SheepRazor/src/MacOSX/SheepShaver.icon/Assets/Image.png  (new art)
+  SheepRazor/src/MacOSX/SheepShaver.icon/icon.json
+  SheepRazor/src/MacOSX/SheepVM.icns  (new art)
+  SheepRazor/src/MacOSX/SheepShaver_Xcode8.xcodeproj/project.pbxproj
+  SheepRazor/src/MacOSX/config/config-macosx-aarch64.h
+  SheepRazor/src/Unix/Makefile.in
+  SheepRazor/src/Unix/autogen.sh
+  SheepRazor/src/Unix/main_unix.cpp
+  SheepRazor/src/Unix/prefs_editor_gtk.cpp
+  SheepRazor/src/Unix/user_strings_unix.cpp
+  SheepRazor/src/Unix/video_x.cpp
+  SheepRazor/src/Windows/Makefile.in
+  SheepRazor/src/Windows/SheepShaver.ico  (new art)
+  SheepRazor/src/emul_op.cpp
+  SheepRazor/src/include/cpu_emulation.h
+  SheepRazor/src/include/emul_op.h
+  SheepRazor/src/include/main.h
+  SheepRazor/src/include/thunks.h
+  SheepRazor/src/include/video.h
+  SheepRazor/src/include/xlowmem.h
+  SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/vm.hpp
+  SheepRazor/src/kpx_cpu/src/test/test-powerpc.cpp
+  SheepRazor/src/main.cpp
+  SheepRazor/src/name_registry.cpp
+  SheepRazor/src/prefs_items.cpp
+  SheepRazor/src/thunks.cpp
+  SheepRazor/src/user_strings.cpp
+  SheepRazor/src/video.cpp
+  tests/test_fatal_fault_handler.py  (source paths, for the folder rename)
 
 From rcarmo/macemu-jit at ba4a541f (see the file headers):
 
-  SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp
-  SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.h
-  SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp  (the JIT helpers)
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.h
+  SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp  (the JIT helpers)

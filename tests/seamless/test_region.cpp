@@ -11,7 +11,7 @@
  */
 
 #define SEAMLESS_NO_GUEST 1
-#include "../../SheepShaver/src/seamless/seamless.cpp"
+#include "../../SheepRazor/src/seamless/seamless.cpp"
 
 #include <stdio.h>
 #include <string>

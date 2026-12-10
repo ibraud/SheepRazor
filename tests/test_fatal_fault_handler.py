@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class FatalFaultHandlerTests(unittest.TestCase):
     def extract_handler(self, work):
-        source = (ROOT / "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp").read_text()
+        source = (ROOT / "SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp").read_text()
         start = re.search(r"^sigsegv_return_t sigsegv_handler\(sigsegv_info_t \*sip\)",
                           source, re.M)
         self.assertIsNotNone(start)
@@ -54,7 +54,7 @@ class FatalFaultHandlerTests(unittest.TestCase):
                 "-DEMULATED_PPC=1", "-DTEST_REAL_MACH_EXCEPTION=1",
                 "-I" + str(work), "-I" + str(ROOT / "BasiliskII/src/CrossPlatform"),
                 str(ROOT / "tests/fatal_fault_handler.cpp"),
-                str(ROOT / "SheepShaver/src/CrossPlatform/sigsegv.cpp"),
+                str(ROOT / "SheepRazor/src/CrossPlatform/sigsegv.cpp"),
                 "-o", str(binary),
             ], check=True)
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)

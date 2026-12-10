@@ -101,14 +101,16 @@ Needs Xcode, and SDL3, GMP and MPFR from Homebrew (`brew install sdl3 gmp mpfr`)
 The Xcode project expects Homebrew under `/opt/homebrew`.
 
 ```
-cd SheepShaver/src/MacOSX
+cd SheepRazor/src/MacOSX
 xcodebuild build -project SheepShaver_Xcode8.xcodeproj -scheme SheepShaver \
     -configuration Release ARCHS=arm64 ONLY_ACTIVE_ARCH=YES
 ```
 
-The result is `SheepRazor.app`. The source directories, the Xcode scheme,
-`.sheepvm` bundles and the prefs file keep their SheepShaver names, so
-existing VMs work unchanged.
+The result is `SheepRazor.app`. The `SheepRazor/` folder is upstream's
+`SheepShaver/` under a new name; upstream's documents, such as
+[README.upstream.md](README.upstream.md), still use the old one. The Xcode
+project and scheme, `.sheepvm` bundles and the prefs file keep their
+SheepShaver names, so existing VMs work unchanged.
 
 The Unix makefile builds `SheepRazor`. Other hosts are as in
 [README.upstream.md](README.upstream.md). The Windows build still produces
@@ -161,7 +163,7 @@ guest's window tree from a running emulator.
 Setting `testctl <port>` in the prefs file opens a control channel on
 127.0.0.1 for test scripts: mouse, keys and screenshots of the guest screen.
 It is off by default. Commands are listed at the top of
-`SheepShaver/src/seamless/testctl.cpp`.
+`SheepRazor/src/seamless/testctl.cpp`.
 
 ## License and trademarks
 
