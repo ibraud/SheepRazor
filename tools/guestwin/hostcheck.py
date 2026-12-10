@@ -10,6 +10,7 @@ and front-to-back order. macOS only; needs the Swift compiler once.
 Usage: hostcheck.py [--port N] [--label TEXT]     exit status 0 = match
 """
 import argparse
+import hashlib
 import os
 import subprocess
 import sys
@@ -33,7 +34,9 @@ for w in l {
 
 
 def host_windows():
-    exe = os.path.join(tempfile.gettempdir(), "seamless_hostwin2")
+    # Named after its source, so a change to SWIFT gets a fresh build
+    tag = hashlib.sha256(SWIFT.encode()).hexdigest()[:12]
+    exe = os.path.join(tempfile.gettempdir(), "seamless_hostwin_" + tag)
     if not os.path.exists(exe):
         src = exe + ".swift"
         open(src, "w").write(SWIFT)

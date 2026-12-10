@@ -1690,7 +1690,9 @@ and the hardened runtime, to be notarized.
   macOS 12 minimum, the app's own.
 - Source paths are mapped out of the binaries with `-ffile-prefix-map`
   (in OTHER_CFLAGS for the app, CMAKE_C_FLAGS and CMAKE_OBJC_FLAGS for
-  SDL).
+  SDL). The linker's debug map still names the object files in the build
+  folder, so `dsymutil` saves a dSYM and `strip -S` removes the map before
+  signing. The other symbols stay, so crash reports keep function names.
 - Signed inside out: the SDL library, `Resources/etherhelpertool`, then
   the app with SheepShaver.entitlements. The JIT's code cache is mapped
   with MAP_JIT, so the entitlements now name `allow-jit`;
@@ -1699,6 +1701,14 @@ and the hardened runtime, to be notarized.
   `SS_JIT_SELFTEST` passes (25 of 25), a clean 9.0.4 disk boots to the
   Finder in 10 s with the JIT, RAVE and OpenGL on, and the process loads
   the bundled SDL3.
+- Checked on the stripped, signed build of 5201cf96: the same disk in
+  `screen seamless` with sound and `ether slirp` reaches the Finder in
+  12 s, `hostcheck.py` matches 6 of 6 windows, and standard error shows no
+  audio or network faults. The bundle and the plug-ins hold no local
+  paths or names.
+- hostcheck.py had kept its compiled window lister from before the
+  rename, which still looked for "SheepShaver" windows and so found none.
+  The lister is now named after a hash of its source.
 - The version in Info.plist is still upstream's 2.5.
 - Not yet: an Intel or universal build, and a run on macOS before 27.
 
