@@ -1037,17 +1037,24 @@ linked to them get their epilogue word back, their own exits are
 unlinked and freed, and their table entries are reused. A page index
 finds the blocks a changed range touches. With blocks no longer thrown
 away, the 8 MB code cache and the 16,384-block table filled within a
-boot, so they are now 64 MB and 65,536 blocks; the cache still resets
-when full, about three times in a boot and a demo run. The list of
+boot, so they are now 64 MB and 65,536 blocks. Everything is still
+reset when either fills: in one boot and demo run on the final build,
+the block table filled twice during the boot and the code cache once
+during the demo. The table is the cheaper one to grow if that matters;
+boot time does not depend on it (below). The list of
 addresses that do not compile is now cleared only where code changed
 (Graphing Calculator writes code as it runs, and each write had made
 the JIT retry about 330,000 failed compiles a demo run).
 
-Checked: `SS_JIT_CHECK=1` (the tables after every drop, in full every
-128th drop and 1024th insert) through a boot and a demo run, no
-failure; the comparing build, 854 million blocks, no difference;
-24 boots and 4 demo runs without a crash. `SS_JIT_FULL_FLUSH=1` brings
-back the old flushing, for bisecting.
+Checked, on the build before the last change (which only narrows the
+icache sync after many patches to the part of the cache in use):
+`SS_JIT_CHECK=1` (the tables after every drop, in full every 128th drop
+and 1024th insert) through a boot and a demo run, no failure; the
+comparing build, 854 million blocks, no difference; 24 boots and 4 demo
+runs without a crash. The final build: 5 boots and 4 demo runs without
+a crash. The comparing build turns chaining off, so the unlinking is
+covered by the table check and the runs only. `SS_JIT_FULL_FLUSH=1`
+brings back the old flushing, for bisecting.
 
 Three rounds in one session, each with one boot and one demo run per
 build, alternating (bench VM, boot timed to Graphing Calculator):
