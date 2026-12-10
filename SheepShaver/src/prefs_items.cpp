@@ -54,6 +54,7 @@ prefs_desc common_prefs_items[] = {
 	{"rave", TYPE_BOOLEAN, false,       "offer the guest a RAVE 3D drawing engine (needs the plug-in in its Extensions folder)"},
 	{"ravegpu", TYPE_BOOLEAN, false,    "draw for the RAVE engine on the host's GPU where possible"},
 	{"opengl", TYPE_BOOLEAN, false,     "offer the guest OpenGL (needs our OpenGLLibrary in its Extensions folder)"},
+	{"glgamma", TYPE_BOOLEAN, false,    "draw OpenGL through the gamma ramp programs set, as the video card did"},
 	{"nocdrom", TYPE_BOOLEAN, false,    "don't install CD-ROM driver"},
 	{"nonet", TYPE_BOOLEAN, false,      "don't use Ethernet"},
 	{"nosound", TYPE_BOOLEAN, false,    "don't enable sound output"},
@@ -100,6 +101,7 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("rave", false);
 	PrefsAddBool("ravegpu", true);
 	PrefsAddBool("opengl", false);
+	PrefsAddBool("glgamma", true);
 	PrefsAddBool("nocdrom", false);
 	PrefsAddBool("nonet", false);
 	PrefsAddBool("nosound", false);

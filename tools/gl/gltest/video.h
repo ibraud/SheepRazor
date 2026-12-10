@@ -11,4 +11,8 @@ struct VideoInfo {
 extern VideoInfo VModes[];
 extern uint32 screen_base;
 extern int cur_mode;
+typedef struct rgb_color {
+	uint8 red, green, blue, alpha;
+} rgb_color;
+extern rgb_color mac_gamma[256];
 #endif

@@ -438,6 +438,44 @@ void track_size(AglContext &c)
 std::vector<uint32> picture;
 std::vector<uint8> mask;
 
+// --- Gamma ---
+
+// A Mac's video card showed everything through the gamma ramp programs set,
+// and games set bright ones. Here only what OpenGL draws goes through it
+// (preference "glgamma", on by default), and only through how far the ramp
+// is from the one the Mac had before any program used OpenGL: a program that
+// sets no ramp looks like the desktop around it. Black stays black.
+uint8 gamma_base[3][256];		// The Mac's own ramp
+uint8 gamma_ramp[3][256];		// What OpenGL's pixels go through
+bool gamma_on = false;
+
+// Where in 'base' the value 'v' is, for entry 'i' of a ramp
+int gamma_invert(const uint8 *base, int v, int i)
+{
+	if (base[i] == v)
+		return i;
+	int j = 0;
+	while (j < 256 && base[j] < v)
+		j++;
+	if (j == 256)
+		return 255;
+	if (base[j] == v) {			// A flat run of v: the end nearer i
+		int k = j;
+		while (k < 255 && base[k + 1] == v)
+			k++;
+		return i < j ? j : k;
+	}
+	if (j == 0)
+		return 0;
+	return (int)(j - 1 + (double)(v - base[j - 1]) / (base[j] - base[j - 1]) + 0.5);
+}
+
+uint32 gamma_pixel(uint32 p)
+{
+	return (p & 0xff000000) | (gamma_ramp[0][(p >> 16) & 0xff] << 16)
+		| (gamma_ramp[1][(p >> 8) & 0xff] << 8) | gamma_ramp[2][p & 0xff];
+}
+
 // Put the picture into the window, where the window shows
 void present(AglContext &c)
 {
@@ -476,6 +514,7 @@ void present(AglContext &c)
 		return;
 	}
 
+	const bool through_gamma = gamma_on && PrefsFindBool("glgamma");
 	for (int y = y0; y < y1; y++) {
 		uint8 *dst = Mac2HostAddr(first + (y - y0) * port.row_bytes);
 		const uint32 *src = &picture[y * w + x0];
@@ -483,7 +522,7 @@ void present(AglContext &c)
 		for (int x = x0; x < x1; x++, src++, m++, dst += bytes) {
 			if (!*m)
 				continue;
-			const uint32 p = *src;
+			const uint32 p = through_gamma ? gamma_pixel(*src) : *src;
 			if (bytes == 2) {
 				const uint32 q = ((p >> 9) & 0x7c00) | ((p >> 6) & 0x03e0) | ((p >> 3) & 0x001f);
 				dst[0] = q >> 8; dst[1] = q;
@@ -982,4 +1021,52 @@ uint32 GLDispatch(uint32 index, const GLCall &call)
 		fprintf(log_file, "   -> %s\n", val);
 	}
 	return r;
+}
+
+
+/*
+ *  Gamma
+ */
+
+void GLGammaChanged(void)
+{
+	uint8 ramp[3][256];
+	for (int i = 0; i < 256; i++) {
+		ramp[0][i] = mac_gamma[i].red;
+		ramp[1][i] = mac_gamma[i].green;
+		ramp[2][i] = mac_gamma[i].blue;
+	}
+	// The driver sets a ramp of its own when it opens, before any program
+	// can load the library
+	if (processes.empty())
+		memcpy(gamma_base, ramp, sizeof(gamma_base));
+	bool on = false;
+	for (int c = 0; c < 3; c++) {
+		int rel[256];
+		for (int i = 0; i < 256; i++)
+			rel[i] = gamma_invert(gamma_base[c], ramp[c][i], i);
+		const int black = rel[0];
+		for (int i = 0; i < 256; i++) {
+			int v = black > 0 && black < 255 ? (rel[i] - black) * 255 / (255 - black) : rel[i];
+			v = v < 0 ? 0 : (v > 255 ? 255 : v);
+			gamma_ramp[c][i] = v;
+			if (v != i)
+				on = true;
+		}
+	}
+	gamma_on = on;
+	fprintf(stderr, "OpenGL: gamma ramp set (%d, %d, %d at 0, 128, 255) with %d programs using the library%s\n",
+		ramp[0][0], ramp[0][128], ramp[0][255], (int)processes.size(), on ? ": OpenGL output is drawn through it" : "");
+	if (log_file)
+		fprintf(log_file, "== gamma ramp set, %d programs using the library\n", (int)processes.size());
+}
+
+const uint8 *GLGammaBase(void)
+{
+	return &gamma_base[0][0];
+}
+
+const uint8 *GLGammaRamp(void)
+{
+	return gamma_on && PrefsFindBool("glgamma") ? &gamma_ramp[0][0] : NULL;
 }

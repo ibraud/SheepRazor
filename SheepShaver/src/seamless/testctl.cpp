@@ -39,6 +39,7 @@
 #include "prefs.h"
 #include "video.h"
 #include "testctl.h"
+#include "opengl.h"
 #include "seamless.h"
 #include "seamless_host.h"
 
@@ -224,6 +225,23 @@ static std::string handle(const std::string &line)
 		}
 		char r[64];
 		snprintf(r, sizeof(r), "ok %d %d %d", m.viXsize, m.viYsize, bits);
+		return r;
+	}
+	// The gamma ramps for OpenGL: the Mac's own, and what OpenGL's pixels go
+	// through ("off" when nothing); five points of the red channel each
+	if (!strcmp(cmd, "gamma")) {
+		const uint8 *base = GLGammaBase(), *ramp = GLGammaRamp();
+		static char r[160];
+		char *p = r;
+		p += snprintf(p, sizeof(r), "ok base");
+		for (int i : {0, 64, 128, 192, 255})
+			p += snprintf(p, r + sizeof(r) - p, " %d", base[i]);
+		p += snprintf(p, r + sizeof(r) - p, " opengl");
+		if (!ramp)
+			p += snprintf(p, r + sizeof(r) - p, " off");
+		else
+			for (int i : {0, 64, 128, 192, 255})
+				p += snprintf(p, r + sizeof(r) - p, " %d", ramp[i]);
 		return r;
 	}
 	if (!strcmp(cmd, "mouse")) {

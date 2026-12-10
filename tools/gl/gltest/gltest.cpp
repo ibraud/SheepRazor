@@ -40,6 +40,21 @@ const int SW = 640, SH = 480;		// The screen, 32 bits
 VideoInfo VModes[1];
 int cur_mode = 0;
 uint32 screen_base = guest_base + RAM_SIZE;
+rgb_color mac_gamma[256];
+
+// A gamma ramp into mac_gamma, as the video driver sets one, and the news to the library
+static void set_gamma(int (*f)(int))
+{
+	for (int i = 0; i < 256; i++) {
+		const uint8 v = f(i);
+		mac_gamma[i].red = mac_gamma[i].green = mac_gamma[i].blue = v;
+	}
+	GLGammaChanged();
+}
+// The Mac's own ramp, which lifts black a little as ColorSync's did here, and
+// a game's, which lifts it more and brightens the rest
+static int mac_ramp(int i) { return 14 + i * 241 / 255; }
+static int game_ramp(int i) { const int v = 16 + i * 239 / 128; return v > 255 ? 255 : v; }
 
 static uint32 sheep_next = guest_base + RAM_SIZE + SCREEN_SIZE;
 uint32 SheepMem::Reserve(uint32 size) { uint32 a = sheep_next; sheep_next += (size + 7) & ~7; return a; }
@@ -332,6 +347,8 @@ int main(int, char **)
 	VModes[0].viYsize = SH;
 
 	GLInit();
+	set_gamma(mac_ramp);		// The driver's, before any program loads the library
+	expect_value("gamma: the Mac's own ramp is not applied", GLGammaRamp() == NULL, 1);
 	call(gl::F_INIT);
 
 	// A double-buffered context with depth, in a 64 by 64 window at 100, 50
@@ -616,6 +633,27 @@ int main(int, char **)
 	C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rp);
 	expect_value("glReadPixels", ReadMacInt32(rp), 0xff0000ff);
 	expect_value("glGetError after all that", C(glGetError), 0);
+
+	// Gamma: a game's ramp, relative to the Mac's, goes on what OpenGL shows
+	// (black stays black) but not on what glReadPixels gives back
+	set_gamma(game_ramp);
+	expect_value("gamma: a game's ramp is applied", GLGammaRamp() != NULL, 1);
+	clear(0.25f, 0.25f, 0.25f);
+	C(aglSwapBuffers, ctx);
+	expect("gamma: quarter grey brightened", win, 32, 32, 0x808080);
+	C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rp);
+	{
+		const int v = ReadMacInt32(rp) >> 8 & 0xff;		// Blue of the RGBA bytes
+		expect_value("gamma: glReadPixels left raw (63 or 64)", v == 63 || v == 64, 1);
+	}
+	clear(0, 0, 0);
+	C(aglSwapBuffers, ctx);
+	expect("gamma: black stays black", win, 32, 32, 0x000000, 0);
+	set_gamma(mac_ramp);
+	expect_value("gamma: back to the Mac's ramp, not applied", GLGammaRamp() == NULL, 1);
+	clear(0.25f, 0.25f, 0.25f);
+	C(aglSwapBuffers, ctx);
+	expect("gamma: quarter grey as it is", win, 32, 32, 0x404040);
 
 	// An offscreen pixel map of thousands of colours
 	Port off = make_port(0, 0, 32, 32, true, 16);

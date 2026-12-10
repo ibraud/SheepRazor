@@ -46,4 +46,14 @@ extern uint32 GLEntry(void);
 // new r3.
 extern uint32 GLDispatch(uint32 index, const GLCall &call);
 
+// The primary display's gamma ramp (mac_gamma) changed. OpenGL's output is
+// drawn through how far it is from the ramp the Mac had while no program
+// had the library loaded.
+extern void GLGammaChanged(void);
+
+// 256 red, 256 green and 256 blue values: the Mac's own ramp, and what
+// OpenGL's pixels go through (NULL when they go as they are)
+extern const uint8 *GLGammaBase(void);
+extern const uint8 *GLGammaRamp(void);
+
 #endif
