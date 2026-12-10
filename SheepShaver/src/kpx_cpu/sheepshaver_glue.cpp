@@ -159,6 +159,7 @@ public:
 	void set_cr(uint32 v)		{ cr().set(v); }
 	uint32 get_xer() const		{ return xer().get(); }
 	void set_xer(uint32 v)		{ xer().set(v); }
+	void get_registers(uint32 r[5]) const { r[0] = pc(); r[1] = lr(); r[2] = ctr(); r[3] = gpr(1); r[4] = gpr(2); }
 
 	// Execute NATIVE_OP routine
 	void execute_native_op(uint32 native_op);
@@ -749,6 +750,17 @@ void FlushCodeCache(uintptr start, uintptr end)
 {
 	D(bug("FlushCodeCache(%08x, %08x)\n", start, end));
 	ppc_cpu->invalidate_cache_range(start, end);
+}
+
+// pc, lr, ctr, r1 and r2, read while the CPU runs: a sample for testctl,
+// not a consistent snapshot. Under the JIT, pc is where the block began.
+void GetGuestRegisters(uint32 r[5])
+{
+	if (ppc_cpu == NULL) {
+		r[0] = r[1] = r[2] = r[3] = r[4] = 0;
+		return;
+	}
+	ppc_cpu->get_registers(r);
 }
 
 // The guest's time base counts from when the emulator started, as a real

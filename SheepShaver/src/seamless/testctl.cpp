@@ -438,6 +438,28 @@ static std::string handle(const std::string &line)
 		}
 		return r;
 	}
+	if (!strcmp(cmd, "regs")) {
+		// regs: pc, lr, ctr, r1, r2, then the return addresses saved along
+		// the stack's back chain (PowerOpen: back chain at 0, saved LR at 8)
+		uint32 r[5];
+		GetGuestRegisters(r);
+		char reply[256];
+		char *p = reply;
+		p += snprintf(p, sizeof(reply), "ok pc=%08x lr=%08x ctr=%08x r1=%08x r2=%08x chain", r[0], r[1], r[2], r[3], r[4]);
+		uint32 sp = r[3];
+		for (int i = 0; i < 12; i++) {
+			if ((sp & 3) || sp < RAMBase || sp + 12 > RAMBase + RAMSize)
+				break;
+			const uint32 next = ReadMacInt32(sp);
+			if (next <= sp)
+				break;
+			sp = next;
+			if ((sp & 3) || sp < RAMBase || sp + 12 > RAMBase + RAMSize)
+				break;
+			p += snprintf(p, reply + sizeof(reply) - p, " %08x", ReadMacInt32(sp + 8));
+		}
+		return reply;
+	}
 	if (!strcmp(cmd, "shot")) {
 		if (sscanf(args, "%1023[^\r\n]", path) != 1) return "err usage: shot PATH";
 		return write_bmp(path) ? "ok" : "err capture failed";

@@ -117,6 +117,7 @@ extern void Execute68k(uint32, M68kRegisters *r);			// Execute 68k subroutine fr
 extern void Execute68kTrap(uint16 trap, M68kRegisters *r);	// Execute 68k A-Trap from EMUL_OP routine
 #if EMULATED_PPC
 extern void FlushCodeCache(uintptr start, uintptr end);		// Invalidate emulator caches
+extern void GetGuestRegisters(uint32 r[5]);					// pc, lr, ctr, r1, r2 (a sample, for testctl)
 #endif
 extern void ExecuteNative(int selector);					// Execute native code from EMUL_OP routine (real mode switch)
 
