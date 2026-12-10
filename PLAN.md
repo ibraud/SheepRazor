@@ -1709,7 +1709,12 @@ and the hardened runtime, to be notarized.
 - hostcheck.py had kept its compiled window lister from before the
   rename, which still looked for "SheepShaver" windows and so found none.
   The lister is now named after a hash of its source.
-- The version in Info.plist is still upstream's 2.5.
+- The app's version (CFBundleShortVersionString and CFBundleVersion) is
+  now SheepRazor's own, starting at 0.1.0. The project's "Preprocess
+  Info.plist" build phase writes it. `version.h` keeps upstream's 2.5,
+  the version of the emulator core.
+- The first release is 0.1.0, marked on GitHub as a pre-release: only
+  arm64 is built, and it has run only on macOS 27.2.
 - Not yet: an Intel or universal build, and a run on macOS before 27.
 
 ## 4. Testing
