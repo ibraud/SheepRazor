@@ -1972,8 +1972,10 @@ Step 2 (a9511847), measured 2026-12-10 on the Quake III demo as for step
 | step 1 | 19.1 s | 70.5 | 99.0 s | 1.373 × 10^12 | 355,150 (110,235) | 0 |
 
 - Means: 68.4 f/s with step 1 and 76.4 f/s with step 2, a gain of 12%;
-  demo time falls from 19.7 s to 17.7 s. Against main's 53.3 f/s, steps 1
-  and 2 together give 43%.
+  demo time falls from 19.7 s to 17.7 s. Steps 1 and 2 together give
+  about 35% over main, chaining each step's gain in its own session
+  (1.21 × 1.12). Main's 53.3 f/s was measured in another session under
+  another load, so 76.4 against it (43%) is not a fair comparison.
 - Failed compiles fall from about 100,000 to 474 and compiles by a third:
   blocks no longer end at FP arithmetic, so there are fewer, longer ones.
 - The host was quieter than for step 1: load averages 9 to 11 on 10
@@ -2030,6 +2032,16 @@ Step 3, FP loads and stores inline (2026-12-10):
     checked, none different.
   - Both shut down cleanly, with no "Illegal instruction" or bad-access
     lines.
+- TaskMaker and Kid Pix, on the step 3 release build with `jit true`, in
+  window mode, on a copy of the trimmed 9.0.4 apps disk (TaskMaker added
+  from the share's copy). Each was opened from the Finder by keyboard
+  and quit, and the guest shut down cleanly.
+  - TaskMaker 2.2.4: a new player and the game's first screen. It ran in
+    black and white, because the fresh copy has too small a memory
+    partition for colour.
+  - Kid Pix Studio Deluxe: switched the guest to 256 colours, as it asks,
+    and showed its main menu.
+  - No "Illegal instruction" or bad-access lines in either log.
 
 Step 3 (c5777a48), measured 2026-12-10 on the Quake III demo, against
 step 2, in the order step 2, step 3, step 3, step 2:
@@ -2068,8 +2080,22 @@ samples:
 - Of the dispatch loop's 416, 183 are the stack probe
   (`___chkstk_darwin`) and prologue of `jit_compile_block`.
   `ppc_jit_aarch64_compile` calls it on every cache hit, and its frame
-  is large. Another 130 are the two block-cache lookups, one in each
-  function.
+  is large. Another 130 are the first block-cache lookup, in
+  `ppc_jit_aarch64_compile` (lines 4765–4766); the second, in
+  `jit_compile_block`, has 27 (lines 4434, 4442, 4452). Another 32 are
+  real compiles, which the table leaves out.
+- The Mac OS 8.6 agent, profiling main's JIT on the same demo, found the
+  same two lookups and the stack probe at about 37% of the samples while
+  the demo waits for DHCP.
+- `present` (`aglSwapBuffers`) has 731 samples, 19% of the thread. 297
+  of them wait for the GPU (`waitUntilCompleted` under
+  `rave_gpu::flush`, from `gl::ContextRead`). The readback is
+  synchronous every frame. About 290 more are the per-pixel copy into
+  the guest's pixel map, with the mask and gamma tested at each pixel,
+  and 48 are `and_region`. These are OpenGL work, not JIT work. About a
+  third of the thread is host OpenGL and the VBL, so this demo caps what
+  any further JIT step can show; a benchmark bound by the processor is
+  needed to see those steps.
 - Next steps, from this:
   1. On a cache hit, fill in the block in `ppc_jit_aarch64_compile` and
      return, without calling `jit_compile_block`. Small, and worth up to
