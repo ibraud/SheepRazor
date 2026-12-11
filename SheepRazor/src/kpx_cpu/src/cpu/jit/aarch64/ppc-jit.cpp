@@ -55,8 +55,6 @@ static const uint64_t jit_membase = (uint64_t)VMBaseDiff;
 #define RMEMBASE 16	/* x16: scratch, never live across a helper call */
 
 extern "C" void sheepshaver_jit_execute_sheep(void *regs, uint32_t opcode, uint32_t pc);
-extern "C" uint32_t sheepshaver_jit_safe_lwz(uint32_t ea, uint32_t old_value);
-extern "C" void sheepshaver_jit_safe_stw(uint32_t ea, uint32_t value);
 extern "C" uint32_t sheepshaver_jit_safe_load(uint32_t ea, uint32_t old_value, uint32_t load_kind);
 extern "C" void sheepshaver_jit_safe_store(uint32_t ea, uint32_t value, uint32_t store_kind);
 extern "C" uint32_t sheepshaver_jit_safe_load_reversed(uint32_t ea, uint32_t old_value, uint32_t access_size);
@@ -2821,36 +2819,21 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		}
 
 		case 23: /* lwzx rD,rA,rB */
-			/* Materialize any pending CR0 FIRST: emit_materialize_cr0 clobbers
-			 * RTMP0/1/2, so flushing after building the EA in RTMP0 would corrupt
-			 * it (a prior addic. leaves CR0=GT -> 0x40000000, the bad EA seen). */
-			lazy_flush_cr0();
+			/* Inline where the regions are mapped one to one, else the
+			 * helper, as lwzux and the other indexed forms. A pending CR0
+			 * stays pending: it is kept in x19, which the helper keeps. */
 			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) {
-				emit_load_gpr(RTMP1, rb);
-				emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-			}
-			ra_flush_all();
-			emit_load_gpr(RTMP1, rd);
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_lwz);
-			emit32(0xD63F0000 | (RTMP4 << 5));
-			ra_reset();
-			emit_store_gpr(RTMP0, rd);
+			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+			emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
+			emit_store_gpr(RTMP1, rd);
 			return true;
 
 		case 151: /* stwx rS,rA,rB */
-			/* CR0 first: emit_materialize_cr0 clobbers RTMP0/1/2 (see lwzx). */
-			lazy_flush_cr0();
 			emit_load_gpr(RTMP1, PPC_RS(op));
+			emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV */
 			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) {
-				emit_load_gpr(RTMP2, rb);
-				emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-			}
-			ra_flush_all();
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_stw);
-			emit32(0xD63F0000 | (RTMP4 << 5));
-			ra_reset();
+			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+			emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
 			return true;
 
 		case 8: /* subfc rD,rA,rB (rD = rB - rA, set CA) */
