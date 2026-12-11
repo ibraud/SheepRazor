@@ -2349,18 +2349,59 @@ disk-clean-904.hfv.
           execute_depth.
         - CurApName.
 
-        A scratch build then tests the candidate above (2026-12-11, written,
-        not yet built: the timing lock is taken). It keeps the host execute
-        depth with each saved pseudo-kernel context, and a ring of the last
-        1024 switches: why (blue delays, a task waits or ends, an alternate
-        context ends or is preempted), the call that made it (KCall slot or
-        sc selector, or the interrupt path), old and new task with their pc
-        and lr, the depth each was saved at and the depth now, and the
-        glue's nesting of Execute68k, ExecuteMacOS and ExecutePPC with the
-        EmulOp or native op that started each. A load at another depth than
-        the save is counted and logged at once, up to 40 lines; the ring is
-        written to the PK log at exit and by a testctl command. It stays off
-        the branch.
+        A scratch build then tests the candidate above (2026-12-11). It keeps
+        the host execute depth with each saved pseudo-kernel context, and a
+        ring of the last 1024 switches: why (blue delays, a task waits or
+        ends, an alternate context ends or is preempted), the call that made
+        it (KCall slot or sc selector, or the interrupt path), old and new
+        task with their pc and lr, the depth each was saved at and the depth
+        now, and the glue's nesting of Execute68k, ExecuteMacOS and
+        ExecutePPC with the EmulOp or native op that started each. A load at
+        another depth than the save is counted and logged at once, up to 40
+        lines; the ring is written to the PK log at exit and by a testctl
+        command. It also records any EXEC_RETURN reached at depth 1. It
+        stays off the branch.
+      - **What the switch trace showed** (2026-12-11; 9.2.2, jit false,
+        8 fresh clones one at a time, host load average 6 to 15).
+        - No pseudo-kernel task switch loaded a context at another host
+          depth than the one it was saved at: none in any boot, blue's
+          included. None left a nested execute for another context. So the
+          candidate above, in its scheduler form, does not happen in these
+          boots.
+        - Alternate contexts do cross depths, in every boot. Of 284,000 to
+          354,000 that ended per boot (counted up to the dump at the
+          Finder), 5,500 to 7,000 resumed the emulator's context at another
+          depth than RunAlternateContext saved it at.
+          They come in mirrored pairs:
+          - an alternate context ends at depth 3, inside the ExecuteMacOS of
+            the video VBL native op, inside the Execute68k of the 68k
+            interrupt, and resumes the emulator's context saved at depth 2;
+          - the next one ends at depth 2 and resumes the one saved at
+            depth 3.
+
+          Fewer pairs are 3 and 4 (two interrupts nested) and, early in the
+          boot, 1 and 2. In the last 1024 switches of each boot, every
+          crossing had its mirror within 8 switches, and the net shift was
+          0. The host frames are used out of order, but they come out even.
+        - No EXEC_RETURN was reached at depth 1. All 8 boots reached the
+          Finder, where seen by 66 to 80 s; none stopped itself or stalled.
+          Before this build, 3 of 12 had stopped themselves. Eight boots are
+          too few to say whether the trace changes the odds: at the earlier
+          rate of 1 in 4, 8 good boots in a row come about 1 time in 10.
+        - The candidate now: a crossing that misses its mirror. Suppose the
+          emulator's context saved at depth 2 resumes at depth 1 and no
+          mirror follows. The interrupt's EXEC_RETURN is then reached at
+          depth 1, which is how the runs that stop themselves end. The
+          opposite case leaves a nested frame that never returns. Not seen
+          yet.
+        - The hunt's test for the Finder was wrong. CurApName flips between
+          Finder, Control Strip Extension and Folder Actions at the desktop,
+          so the hunt called three boots stalls, which their shots show at
+          the Finder. The hunt now counts one Finder reading. g1's stall was
+          judged from a shot, so it stands.
+        - Next: the same build with jit true, where 2 of 4 boots stopped
+          themselves, to catch one with the ring; and a count of unmirrored
+          crossings over the whole boot, not only the last 1024 switches.
     - **Open: the boot disk is found 20 to 30 s late** (2026-12-11). Every
       9.2.2 boot from the disk image shows the blinking question-mark disk
       from about 10 s to 30 s (above), good boots as well, so the ROM's
@@ -2369,10 +2410,16 @@ disk-clean-904.hfv.
       our disk driver's answers to the ROM (driver install, the first
       reads, the drive queue), in the ROM waiting for a device that never
       answers before it falls back to the disk, or in what we report about
-      the boot device. Not checked: whether 9.0.4 boots show it. First
-      steps: early shots of a 9.1 CD boot (in the queue), then the
-      same 9.2.2 disk with `bootdriver` set, and a trace of the disk
-      driver's calls in the first 30 s.
+      the boot device. Not checked: whether 9.0.4 boots show it.
+      - A 9.1 CD boot (`bootdriver -62`, jit true, a blank disk beside it;
+        shots every 3 s) shows it too. The plain disk and the disk with
+        "?", with the same md5s as in 9.2.2, alternate from 6 to 27 s. The
+        Mac OS 9.1 start-up screen is up at 33 s, and the CD's Finder by
+        39 s. So the wait is neither the 9.2.2 disk image's nor a missing
+        `bootdriver`'s: the ROM probes for about 25 s before it boots from
+        either device.
+      - Next: a trace of the disk and CD drivers' calls, and of the ROM's
+        device probes, in the first 30 s.
     - **The early 9.2.2 stall** (jit false). The hunt boots single fresh
       clones and, if one is not at the Finder at 130 s, samples the
       emulator for 10 s, reads CurApName and Ticks twice, takes shots and
@@ -2381,7 +2428,10 @@ disk-clean-904.hfv.
       was stopped early because the timing lock was taken. Since the
       Ticks fix, 12 boots of 9.2.2: 7 reached the Finder (g2, h1 and h2 in
       pairs, x2, x3), 1 stalled (g1), 3 stopped by themselves (j2, x1,
-      sh-1), 1 was cut short (sh-2). No stall caught with the hunt yet.
+      sh-1), 1 was cut short (sh-2). The switch-trace build's 8 boots
+      (above) all reached the Finder, so 20 boots in all: 15 at the
+      Finder, 1 stall, 3 stopped, 1 cut short. No stall caught with the
+      hunt yet.
     - **Timing.** After this item, boot times and Ticks rates are to be
       taken under the shared timing lock, with the load average recorded.
       This item's rates were taken without it, under the loads given.
