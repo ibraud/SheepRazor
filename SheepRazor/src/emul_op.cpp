@@ -48,6 +48,7 @@
 #include "emul_op.h"
 #include "thunks.h"
 #include "seamless.h"
+#include "pseudo_kernel.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -219,6 +220,19 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 
 		case OP_INSTIME:			// InsTime() replacement
+			// TimeVars ($B30) points to the Time Manager's globals, whose
+			// first long heads its queue of tasks. Under the pseudo-kernel
+			// nothing sets it up (the native Time Manager that would is not
+			// loaded) and it stays at -1. Code that removes the tasks of
+			// code it is unloading walks that queue, and spun on -1 for good
+			// (9.2.2 at the desktop). Ours, like the 68k Time Manager's
+			// under the old ROMs, holds an empty queue: the tasks are kept
+			// here, in timer.cpp.
+			if (PkActive() && ReadMacInt32(0xb30) - RAMBase >= RAMSize) {
+				for (int i = 0; i < XLM_TIME_VARS_SIZE; i += 4)
+					WriteMacInt32(XLM_TIME_VARS + i, 0);
+				WriteMacInt32(0xb30, XLM_TIME_VARS);
+			}
 			r->d[0] = InsTime(r->a[0], r->d[1]);
 			break;
 		case OP_RMVTIME:			// RmvTime() replacement

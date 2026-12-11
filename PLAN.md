@@ -2070,6 +2070,52 @@ disk-clean-904.hfv.
       the same stale code.
     - 9.0.4 still boots to the Finder with jit false and true, on a
       fresh copy of the clean disk.
+15. **9.2.2 boots to the Finder, with jit false and jit true** (2026-12-10,
+    macos922-apps.img, fresh copy; about 90 s with jit true, under 120 s
+    with jit false).
+    - **Ticks was frozen with jit false too** (0x0c87 over 5 s, 170 s
+      after boot). Each once-a-second PK tick line showed the same place:
+      - the emulator at 0x5046e1a0, right after its RunAlternateContext
+        KCall, with 68k pc on a mixed-mode return frame ($FE02) on the
+        stack;
+      - a native alternate context preempted at 0x10f5d42c, about 46
+        times a second.
+    - **The interrupts were posted but never taken.** A temporary count
+      in EMUL_OP_IRQ stopped at 3000 while InterruptFlags stayed set and
+      the IPL value stayed 1. r25, the emulator's status word, read 0x807
+      at the stall and 0 or 0x800 before it: its low three bits are the
+      68k interrupt mask, 7 here. So 68k code at mask 7 had called native
+      code that never returned, and the emulator rightly re-ran the
+      context after each preemption.
+    - **The native loop** walks a queue whose head is the first long at
+      [TimeVars] ($0B30), removing every task whose record or routine
+      (+6, tmAddr) lies in a range of code being unloaded. It ends only on
+      a nil link. TimeVars was 0xFFFFFFFF, so it read through -1 forever.
+    - **Nothing sets TimeVars under the pseudo-kernel.** The Time Manager
+      is ours, on the host (timer.cpp), since these ROMs have no 68k one
+      (item 7 and patch_68k_pk). 9.1's install CD has -1 there too and
+      boots, so its boot never unloads such code. Under 9.0.4, TimeVars
+      points to a system heap block whose queue head is 0: timer.cpp keeps
+      the tasks and the guest sees an empty queue (its TM_QUEUE code is
+      off, and its `dequeue_tm` would loop, as `p` never advances).
+      Presumably the native TimeManagerLib, a CodePrepare parcel we do not
+      load, sets it on real machines; not checked.
+    - **Fix:** under the pseudo-kernel, each InsTime sets TimeVars to
+      XLM_TIME_VARS (0x2900, 0x20 bytes, zeroed) if it does not point
+      into RAM. The walker then finds an empty queue, as under 9.0.4.
+      - Tasks of unloaded code still stay in timer.cpp's queue, as under
+        9.0.4.
+      - What was being unloaded at the desktop is not known.
+    - **Results:**
+      - 9.2.2, jit false: the Finder at 120 s. Menu bar with Finder
+        menus, desktop icons and the Control Strip. Ticks rose 0xb7 in
+        3 s, OP_IRQ kept counting, and the ExpandMem +0x31c count varied
+        from 0 to 4 across samples.
+      - 9.2.2, jit true: the same Finder at 90 s; Ticks rose 0x10a in
+        about 4 s.
+      - 9.0.4: the Finder with jit false and true, on a fresh copy of the
+        clean disk.
+    - Not done: the test apps on 9.2.2, and 9.1 and 9.2.1 with jit true.
 
 ### Icons from the logo (2026-12-10)
 
