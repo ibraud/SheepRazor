@@ -693,61 +693,91 @@ int main(int, char **)
 	expect("shrunk window: not past its bottom", win, 10, 40, 0x404040);
 
 	// Swaps that return before the picture is back, once the video driver
-	// calls GLVBL(). The first swap into a window waits; later ones go in at
-	// the program's next call, or at a VBL if it makes none.
+	// calls GLVBL(): the picture goes in at the program's next call, or at
+	// a VBL if it makes none
 	GLVBL();
 	clear(1, 0, 0);
 	C(aglSwapBuffers, ctx);
-	expect("early swaps: the first waits", win, 10, 10, 0xff0000, 0);
-	clear(0, 0, 1);
-	C(aglSwapBuffers, ctx);
-	expect("early swaps: the next returns first", win, 10, 10, 0xff0000, 0);
+	expect("early swaps: the swap returns first", win, 10, 10, 0x00ff00, 0);
 	C(glGetError);
-	expect("...and goes in at the next call", win, 10, 10, 0x0000ff, 0);
+	expect("...and the picture goes in at the next call", win, 10, 10, 0xff0000, 0);
 	clear(0, 1, 0);
 	C(aglSwapBuffers, ctx);
 	GLVBL();
 	expect("...or at a VBL", win, 10, 10, 0x00ff00, 0);
 
-	// Something drawn over the window (a menu) holds the picture back at a
-	// VBL, until the pixels are as they were
+	// Something drawn over the window before the picture goes in (a menu, a
+	// rectangle) stays on top, the picture goes in around it, and the
+	// context's swaps wait from then on
 	clear(1, 1, 0);
 	C(aglSwapBuffers, ctx);
 	paint(win, 8, 24, 0x123456);
 	GLVBL();
-	expect("drawn over: a VBL leaves it", win, 10, 10, 0x123456, 0);
-	paint(win, 8, 24, 0x00ff00);
-	GLVBL();
-	expect("put back: a VBL puts the picture in", win, 10, 10, 0xffff00, 0);
+	expect("drawn over: the drawing stays", win, 10, 10, 0x123456, 0);
+	expect("...and the picture goes in above it", win, 10, 4, 0xffff00, 0);
+	expect("...and below", win, 10, 28, 0xffff00, 0);
+	clear(0, 0, 1);
+	C(aglSwapBuffers, ctx);
+	expect("drawn over: the next swap waits", win, 10, 10, 0x0000ff, 0);
 
-	// The window moves: the picture is dropped, and the next swap waits
+	// The program draws the same thing over every frame after its swap: it
+	// stays on top of each picture
+	for (int i = 0; i < 6; i++) {
+		const uint32 rgb = i & 1 ? 0xff00ff : 0x00ffff;
+		clear(i & 1 ? 1 : 0, i & 1 ? 0 : 1, 1);
+		C(aglSwapBuffers, ctx);
+		paint(win, 8, 24, 0x123456);
+		C(glGetError);
+		GLVBL();
+		char what[80];
+		snprintf(what, sizeof(what), "drawn over every frame: frame %d keeps the drawing", i + 1);
+		expect(what, win, 10, 10, 0x123456, 0);
+		snprintf(what, sizeof(what), "drawn over every frame: frame %d around it", i + 1);
+		expect(what, win, 10, 4, rgb, 0);
+	}
+
+	// Once the window stays as the pictures leave it for 30 swaps and 30
+	// VBLs, swaps return early again
+	for (int i = 0; i < 30; i++) {
+		clear(0, i & 1 ? 1 : 0, i & 1 ? 0 : 1);
+		C(aglSwapBuffers, ctx);
+		if (i == 29)
+			expect("calm: the 30th swap still waits", win, 10, 10, 0x00ff00, 0);
+		GLVBL();
+	}
+	clear(1, 0, 1);
+	C(aglSwapBuffers, ctx);
+	expect("calm: the 31st returns first", win, 10, 10, 0x00ff00, 0);
+	C(glGetError);
+	expect("...and goes in at the next call", win, 10, 10, 0xff00ff, 0);
+
+	// The window moves before the picture goes in: the picture is dropped,
+	// at a call or a VBL, and the next swap's goes in
 	clear(0, 1, 1);
 	C(aglSwapBuffers, ctx);
 	move_port(win, 300, 200);
 	C(glGetError);
-	expect("moved: the picture is dropped", win, 10, 10, 0x404040, 0);
-	clear(1, 0, 1);
-	C(aglSwapBuffers, ctx);
-	expect("moved: the next swap waits", win, 10, 10, 0xff00ff, 0);
+	expect("moved: the next call drops the picture", win, 10, 10, 0x404040, 0);
 	clear(1, 1, 1);
 	C(aglSwapBuffers, ctx);
 	C(glGetError);
-	expect("moved: later swaps return first again", win, 10, 10, 0xffffff, 0);
-
-	// The program draws into its window between swaps: the picture is
-	// dropped at its next call, and its swaps wait from then on
-	clear(0, 0, 0);
-	C(aglSwapBuffers, ctx);
-	paint(win, 8, 24, 0x123456);
-	C(glGetError);
-	expect("drawn into: the next call drops the picture", win, 10, 10, 0x123456, 0);
+	expect("moved: the next swap's goes in", win, 10, 10, 0xffffff, 0);
 	clear(1, 0, 0);
 	C(aglSwapBuffers, ctx);
-	expect("drawn into: swaps wait from then on", win, 10, 10, 0xff0000, 0);
-	paint(win, 8, 24, 0x123456);
+	move_port(win, 400, 300);
+	GLVBL();
+	expect("moved: a VBL drops the picture", win, 10, 10, 0x404040, 0);
 	clear(0, 0, 1);
 	C(aglSwapBuffers, ctx);
-	expect("...each one", win, 10, 10, 0x0000ff, 0);
+	GLVBL();
+	expect("moved: the next one goes in at a VBL", win, 10, 10, 0x0000ff, 0);
+
+	// A gamma change puts the picture in first, through the ramp it went with
+	clear(0.25f, 0.25f, 0.25f);
+	C(aglSwapBuffers, ctx);
+	set_gamma(game_ramp);
+	expect("gamma change: the picture went in before it", win, 32, 20, 0x404040);
+	set_gamma(mac_ramp);
 
 	C(aglSetCurrentContext, 0);
 	C(aglDestroyContext, ctx);

@@ -293,12 +293,13 @@ take a file path.
 - `GL_EXTENSIONS=...`: replaces the extension string, which is empty by
   default.
 - `GL_SWAP_WAIT=1`: every aglSwapBuffers waits for the picture and puts
-  it into the window before returning. By default a swap into a window it
-  has already drawn into returns before the picture is read back; the
-  picture goes in at the program's next call or at a VBL, and only if the
-  window is as it was. Try it when a window shows a stale or overdrawn
-  frame. `GL_LOG` counts the swaps by route, and standard error says when
-  a context's swaps start to wait because its window was drawn into.
+  it into the window before returning. By default a swap returns before
+  the picture is read back, and the picture goes in at the program's next
+  call or at a VBL, into the pixels nothing drew on since the swap. A
+  context whose window was drawn on in between waits until its window
+  stays unchanged for 30 swaps and 30 VBLs. Try it when a window shows a
+  stale or overdrawn frame. `GL_LOG` counts the swaps by route, and
+  standard error says when a context's swaps first start to wait.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
   does standard error say anything?

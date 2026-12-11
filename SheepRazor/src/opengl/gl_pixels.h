@@ -264,6 +264,53 @@ inline void put(const uint32_t *picture, int w, int h, const Rect &b, uint8_t *d
 	}
 }
 
+// The picture into window pixels the guest has not drawn on since 'before'
+// was taken of them: 'rows' rows of n pixels, from 'src' (rows w words
+// apart) to 'dst' (rows 'row_bytes' apart) and 'before' (rows n pixels
+// apart). A pixel that no longer equals its copy in 'before' was drawn by
+// the guest and stays. Afterwards 'before' holds the window's pixels.
+// Gives the number of pixels kept.
+inline size_t merge(const uint32_t *src, int w, int n, int rows, uint8_t *dst, int row_bytes,
+	uint8_t *before, const Writer &wr, std::vector<uint8_t> &room)
+{
+	const int bytes = wr.pixel_bytes();
+	const size_t width = (size_t)n * bytes;
+	size_t kept = 0;
+	for (int y = 0; y < rows; y++, src += w, dst += row_bytes, before += width) {
+		if (memcmp(dst, before, width) == 0) {
+			wr.row(dst, src, n);
+			memcpy(before, dst, width);
+			continue;
+		}
+		room.resize(width);
+		uint8_t *p = &room[0];
+		wr.row(p, src, n);
+		if (bytes == 4) {
+			for (int x = 0; x < n; x++) {
+				uint32_t d, b;
+				memcpy(&d, dst + 4 * x, 4);
+				memcpy(&b, before + 4 * x, 4);
+				if (d == b)
+					memcpy(dst + 4 * x, p + 4 * x, 4);
+				else
+					kept++;
+			}
+		} else {
+			for (int x = 0; x < n; x++) {
+				uint16_t d, b;
+				memcpy(&d, dst + 2 * x, 2);
+				memcpy(&b, before + 2 * x, 2);
+				if (d == b)
+					memcpy(dst + 2 * x, p + 2 * x, 2);
+				else
+					kept++;
+			}
+		}
+		memcpy(before, dst, width);
+	}
+	return kept;
+}
+
 }	// namespace gl_pixels
 
 #endif

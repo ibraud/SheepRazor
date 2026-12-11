@@ -213,6 +213,73 @@ int check(int cases)
 	return bad;
 }
 
+// gl_pixels::merge against a pixel-by-pixel one: random windows whose
+// pixels were taken, then drawn on here and there (sometimes with the
+// value they had), merged with a picture
+int check_merge(int cases)
+{
+	int bad = 0;
+	std::vector<uint8_t> room;
+	for (int n = 0; n < cases; n++) {
+		const int w = range(1, 70), rows = range(1, 50);
+		const int x0 = range(0, w - 1), nn = range(1, w - x0);
+		const int bytes = range(0, 1) ? 4 : 2;
+		const int row_bytes = nn * bytes + range(0, 9);
+		const int ramp_kind = range(0, 2);
+		for (int c = 0; c < 3; c++)
+			for (int v = 0; v < 256; v++)
+				ramp_used[c][v] = ramp_kind == 2 ? (uint8_t)rnd() : v;
+		std::vector<uint32_t> picture(w * rows);
+		for (size_t i = 0; i < picture.size(); i++)
+			picture[i] = rnd();
+		std::vector<uint8_t> win(row_bytes * rows + 16);
+		for (size_t i = 0; i < win.size(); i++)
+			win[i] = rnd();
+		std::vector<uint8_t> before(nn * bytes * rows);
+		for (int y = 0; y < rows; y++)
+			memcpy(&before[y * nn * bytes], &win[y * row_bytes], nn * bytes);
+		const int draw = range(0, 3);		// None, a few pixels, a rectangle, most
+		for (int y = 0; y < rows; y++)
+			for (int x = 0; x < nn; x++) {
+				const bool hit = draw == 1 ? range(0, 40) == 0 : draw == 2 ? (y > rows / 3 && x < nn / 2) : draw == 3 ? range(0, 3) != 0 : false;
+				if (!hit)
+					continue;
+				uint8_t *d = &win[y * row_bytes + x * bytes];
+				if (range(0, 5) == 0)
+					continue;				// The value it had
+				const int byte = range(0, bytes - 1);
+				d[byte] ^= 1 << range(0, 7);
+			}
+		std::vector<uint8_t> e = win, b2 = before;
+		const gl_pixels::Writer wr(bytes, ramp_kind ? &ramp_used[0][0] : NULL);
+		std::vector<uint8_t> px(nn * bytes);
+		size_t e_kept = 0;
+		for (int y = 0; y < rows; y++) {
+			wr.row(&px[0], &picture[y * w + x0], nn);
+			for (int x = 0; x < nn; x++) {
+				uint8_t *d = &e[y * row_bytes + x * bytes];
+				if (memcmp(d, &before[(y * nn + x) * bytes], bytes) == 0)
+					memcpy(d, &px[x * bytes], bytes);
+				else
+					e_kept++;
+			}
+		}
+		const size_t kept = gl_pixels::merge(&picture[x0], w, nn, rows, &win[0], row_bytes, &b2[0], wr, room);
+		bool after_ok = true;
+		for (int y = 0; y < rows; y++)
+			if (memcmp(&b2[y * nn * bytes], &e[y * row_bytes], nn * bytes) != 0)
+				after_ok = false;
+		if (win != e || kept != e_kept || !after_ok) {
+			if (bad < 5)
+				printf("merge case %d differs: %d by %d of %d, %d bytes, ramp %d, drawn %d, kept %zu (%zu)\n",
+					n, nn, rows, w, bytes, ramp_kind, draw, kept, e_kept);
+			bad++;
+		}
+	}
+	printf("%d merge cases, %d differ\n", cases, bad);
+	return bad;
+}
+
 void timing()
 {
 	const int w = 1024, h = 768, frames = 20;
@@ -241,13 +308,28 @@ void timing()
 			const double new_ms = std::chrono::duration<double, std::milli>(t2 - t1).count() / frames;
 			printf("%d bits, %s: %.2f ms a frame before, %.2f ms now\n", bytes * 8, g ? "through a ramp" : "no ramp", old_ms, new_ms);
 		}
+
+	// The merge of a window nothing drew on, and the copy a swap takes first
+	std::vector<uint8_t> before(w * h * 4), room;
+	const gl_pixels::Writer wr(4, NULL);
+	auto t0 = std::chrono::steady_clock::now();
+	for (int i = 0; i < frames; i++)
+		memcpy(&before[0], &fb[0], w * h * 4);
+	auto t1 = std::chrono::steady_clock::now();
+	for (int i = 0; i < frames; i++)
+		gl_pixels::merge(&picture[0], w, w, h, &fb[0], w * 4, &before[0], wr, room);
+	auto t2 = std::chrono::steady_clock::now();
+	printf("32 bits, no ramp: %.2f ms a frame for the copy at the swap, %.2f ms for the merge\n",
+		std::chrono::duration<double, std::milli>(t1 - t0).count() / frames,
+		std::chrono::duration<double, std::milli>(t2 - t1).count() / frames);
 }
 
 }	// namespace
 
 int main(int argc, char **argv)
 {
-	const int bad = check(argc > 1 ? atoi(argv[1]) : 20000);
+	const int cases = argc > 1 ? atoi(argv[1]) : 20000;
+	const int bad = check(cases) + check_merge(cases);
 	timing();
 	return bad ? 1 : 0;
 }

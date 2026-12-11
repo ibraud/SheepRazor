@@ -41,9 +41,7 @@ into the library for 8 seconds:
 - --stop ("SheepRazor GL Stop") draws a last frame on red, without the
   triangle: the window turns red.
 - --paint ("SheepRazor GL Paint") paints the black rectangle once, after
-  the last swap: it stays. Under it the window keeps the frame before the
-  last, as that swap's picture is dropped; with GL_SWAP_WAIT=1 it is the
-  last frame.
+  the last swap: it stays over the last frame, as with GL_SWAP_WAIT=1.
 - --dispose ("SheepRazor GL Dispose") closes its window, and calls
   aglSetDrawable when the 8 seconds are up: the last picture must not
   appear on what was behind the window.
