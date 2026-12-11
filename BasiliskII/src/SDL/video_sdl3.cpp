@@ -877,6 +877,23 @@ static float get_mag_rate()
 	return m < 1 ? 1 : m > 4 ? 4 : m;
 }
 
+// SDL could not make the window, renderer or texture: VideoInit() fails and
+// the emulator quits. Say which and why on standard error, and on macOS in
+// a message box too: an app opened from the Finder has no visible
+// standard error.
+static void video_setup_failed(const char *what)
+{
+	char msg[512];
+	snprintf(msg, sizeof(msg), "Cannot create the SDL %s: %s.%s", what, SDL_GetError(),
+		strcmp(what, "renderer") == 0
+			? " The sdlrender pref picks another render driver, such as \"sdlrender software\"."
+			: "");
+	fprintf(stderr, "ERROR: %s\n", msg);
+#ifdef SDL_PLATFORM_MACOS
+	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SheepRazor cannot open its window", msg, NULL);
+#endif
+}
+
 static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flags, int pitch)
 {
     if (guest_surface) {
@@ -960,6 +977,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			m * window_height,
 			window_flags);
 		if (!sdl_window) {
+			video_setup_failed("window");
 			shutdown_sdl_video();
 			return NULL;
 		}
@@ -998,6 +1016,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);
 
 		if (!sdl_renderer) {
+			video_setup_failed("renderer");
 			shutdown_sdl_video();
 			return NULL;
 		}
@@ -1013,6 +1032,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 	SDL_assert(sdl_texture == NULL);
 	sdl_texture = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
     if (!sdl_texture) {
+        video_setup_failed("texture");
         shutdown_sdl_video();
         return NULL;
     }
