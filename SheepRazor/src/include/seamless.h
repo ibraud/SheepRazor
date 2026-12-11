@@ -98,6 +98,11 @@ const std::vector<Display> &Displays(void);
 int OriginX(void);
 int OriginY(void);
 
+// The same, for another thread (the test channel): at most 'max' displays
+// copied to 'out', their number returned. Plain values, read without a
+// lock, as GetTickInfo() is: a copy taken while they change can be half old.
+int DisplaysCopy(Display *out, int max, int &origin_x, int &origin_y);
+
 // The guest's device list, read from its memory (emulation thread only)
 struct GuestDisplay {
 	int refnum;					// Driver reference number
@@ -110,6 +115,40 @@ bool ReadGuestDisplays(std::vector<GuestDisplay> &out);
 
 // Move a raw QuickDraw region by dx,dy in place (unit tested)
 void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy);
+
+// Desktop mode on its own for a program that takes the whole screen, such
+// as a full-screen game: on while the guest's menu bar is hidden, off when
+// it is back (unit tested). Tick() is called once a tick with
+//   hidden   the guest hides the menu bar it has shown since it started
+//            (MBarHeight 0, no menu open),
+//   desktop  desktop mode is on,
+//   settled  a switch may happen now (the application is active, the Space
+//            is neither on its way in nor out, no button held),
+// and says whether to turn desktop mode on (+1) or off (-1). Each way waits
+// for the menu bar to stay so a while, and after a switch the next one
+// waits too: going into the Space and out of it is a visible animation.
+// MBarHeight is kept per process, and the tick reads the current one's:
+// background processes, given a turn of a tick or two, read the other way.
+// So a run of the other value up to GLITCH_TICKS long does not count.
+// Desktop mode is turned off only if this turned it on: if the user had
+// it on already, or turns it off or on meanwhile, it is theirs. Turned off
+// by them while the program runs, it stays off until the menu bar is back.
+class AutoDesktop {
+public:
+	enum { ENTER_TICKS = 30, LEAVE_TICKS = 90, REST_TICKS = 120, GLITCH_TICKS = 6 };
+	AutoDesktop() : enabled(true), owned(false), refused(false), hidden(false), run(0), contrary(0), rest(0) {}
+	int Tick(bool hidden_now, bool desktop, bool settled);
+	void Enable(bool on) { enabled = on; }
+	bool Enabled(void) const { return enabled; }
+	bool Owned(void) const { return owned; }
+private:
+	bool enabled, owned, refused;
+	bool hidden;			// The menu bar, short runs of the other value left out
+	int run;				// Ticks it has been so
+	int contrary;			// Ticks the other value has been read in a row
+	int rest;
+};
+extern AutoDesktop auto_desktop;
 
 // Show the whole guest screen, desktop included, in the overlay (any thread).
 void SetShowDesktop(bool on);
@@ -168,9 +207,19 @@ extern bool debug_no_raise;		// Never raise host windows or forward host raises
 extern bool debug_no_overlay;	// Keep the overlay window hidden
 
 // The whole guest screen is being shown in a full-screen Space of its own.
-// The per-window host windows are left alone meanwhile: no restacking, and
-// no raises forwarded to the guest.
+// The per-window host windows are left alone meanwhile: no restacking, no
+// raises forwarded to the guest, and windows made meanwhile are held back
+// (not shown) until it is over, as the host would show them in that Space,
+// over the guest screen.
 extern bool space_mode;
+extern bool debug_space;		// For tests: the host windows act as if space_mode were on
+
+// The SEAMLESS_DEBUG environment variable sets the switches above from the
+// start, before any host window is made: a comma list of noraise, nooverlay
+// and space. With nooverlay the overlay window is made hidden. A test that
+// must show nothing on the host's screen starts with "space,nooverlay".
+// Read once; the video driver calls it before it makes the overlay.
+void DebugSwitchesFromEnv(void);
 
 // Set around a HostFrame() call made between two guest ticks: bring the
 // windows' pixels up to date and do nothing else.

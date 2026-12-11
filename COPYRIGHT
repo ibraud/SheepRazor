@@ -82,7 +82,7 @@ Notice of modification (GPL version 2, section 2(a))
 ----------------------------------------------------
 
 Isaac Braud changed the files below, taken from kanjitalk755/macemu at
-cd4d1505 unless noted otherwise, between 2026-12-07 and 2026-12-10. The git
+cd4d1505 unless noted otherwise, between 2026-12-07 and 2026-12-11. The git
 history records the date and content of each change. Source files among
 them say so in their header. Files that are new in this fork are not
 listed; their headers name their authors. Upstream's SheepShaver/ folder
@@ -90,8 +90,10 @@ is named SheepRazor/ here, and the paths below use the new name.
 
   .gitignore
   BasiliskII/src/CrossPlatform/vm_alloc.cpp
+  BasiliskII/src/MacOSX/utils_macosx.h
   BasiliskII/src/MacOSX/utils_macosx.mm
   BasiliskII/src/SDL/video_sdl3.cpp
+  BasiliskII/src/Unix/configure.ac
   BasiliskII/src/Unix/prefs_editor_gtk3.cpp
   BasiliskII/src/adb.cpp
   BasiliskII/src/extfs.cpp
@@ -107,8 +109,10 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/MacOSX/config/config-macosx-aarch64.h
   SheepRazor/src/Unix/Makefile.in
   SheepRazor/src/Unix/autogen.sh
+  SheepRazor/src/Unix/configure.ac
   SheepRazor/src/Unix/main_unix.cpp
   SheepRazor/src/Unix/prefs_editor_gtk.cpp
+  SheepRazor/src/Unix/sysdeps.h
   SheepRazor/src/Unix/user_strings_unix.cpp
   SheepRazor/src/Unix/video_x.cpp
   SheepRazor/src/Windows/Makefile.in
@@ -121,6 +125,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/include/video.h
   SheepRazor/src/include/xlowmem.h
   SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/block-cache.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
