@@ -31,7 +31,7 @@ the three source trees on that date.
 | macOS arm64 build against SDL3 | done |
 | Mac OS 9.0.4 installed and booting from a disk image on macOS | done |
 | Scripted control channel (`testctl`) for unattended tests | done |
-| Windows build with MinGW and SDL3 | parked at the owner's request until macOS works. State: `SheepShaver.exe` builds with MSYS2 MINGW32 (installed through scoop) and SDL's own SDL3 MinGW package, since MSYS2 no longer ships 32-bit SDL. It starts, but booting the guest there is unverified. Source, build and a test VM are on the test machine. |
+| Windows build with MinGW and SDL3 | parked at the owner's request until macOS works. State: `SheepShaver.exe` builds with MSYS2 MINGW32 (installed through scoop) and SDL's own SDL3 MinGW package, since MSYS2 no longer ships 32-bit SDL. It starts, but booting the guest there is unverified (a guest did run there on 2026-12-08: see "Host platforms"). Source, build and a test VM are on the test machine. 2026-12-10: the executable is now `SheepRazor.exe`, with seamless mode built in; see "Windows 11 host track". |
 | SDL3 window capability check (`tools/sdlcap`) | macOS done: borderless, transparent, shaped, placed, raised without activating, minimised and restored all work with SDL 3.4.22. Restacking below a sibling is not in SDL3 and needs a shim. Click pass-through outside the shape not yet checked. Windows not run. |
 | Guest extension toolchain | not started |
 | Performance baseline | first figure: guest at 3440 x 1440, 32-bit, no JIT, idle Finder in seamless mode uses about 20% of one core on the development Mac |
@@ -1801,6 +1801,100 @@ Not yet checked: whether Quake's OpenGL output reached the window at
 
 Candidate fix: a default of 1 in this tree, after measuring the idle CPU
 cost.
+
+### Windows 11 host track (branch `windows11`, 2026-12-10)
+
+Goal: SheepRazor on the Windows 11 test machine, booting 9.0.4, then
+seamless mode, then RAVE and OpenGL on the host GPU.
+
+**Not run on Windows in this round.** The test machine answered ping,
+RDP, WinRM and SMB, but its SSH port timed out all day, so nothing was
+copied there or started. What follows was built and checked on the Mac
+only.
+
+**Cross-build from the Mac.** Homebrew's mingw-w64 (i686, GCC 16.2)
+and SDL's SDL3 3.4.22 MinGW package, with `aclocal` given a stub for
+`AM_PATH_GTK_2_0` (AGENTS.md has the steps). This toolchain uses SJLJ
+exceptions, so the executable needs `libgcc_s_sjlj-1.dll` beside it
+with `SDL3.dll`; the native MSYS2 build of 2026-12-08 needed
+`libgcc_s_dw2-1.dll` and `libwinpthread-1.dll`.
+
+**Main did not link for Windows.** `testctl.cpp` calls
+`SeamlessFakeLayout`, `seamless::HostOverlayShot` and
+`seamless_set_fake_extra`, which are compiled only with
+`ENABLE_SEAMLESS`, and the Windows build did not define it. It now does
+(with SDL3), and builds `seamless_host.cpp` and a new
+`src/Windows/seamless_windows.cpp`, the Win32 counterpart of the Cocoa
+helpers in `utils_macosx.mm`. The executable is now `SheepRazor.exe`,
+and the Windows strings say SheepRazor.
+
+**How the Win32 side works.** On macOS a window's shape only decides
+where it takes clicks (SDL sets `ignoresMouseEvents` from it on each
+mouse move); what shows follows the pixels' alpha. On Windows SDL turns
+the shape into the window's region (`SetWindowRgn`), only when the shape
+is set, and the region decides both what shows and what is hit. So
+there:
+
+- the region alone decides; `set_mouse_ignore` does nothing;
+- SDL gives an all-clear shape no region, which means the whole window,
+  so `seamless_window_region` sets the region again from the shape after
+  SDL, with `ExtCreateRegion` (SDL adds one span at a time with
+  `CombineRgn`);
+- the overlay's shape, written in place and never set again on macOS, is
+  set again whenever a pixel of it changes; it starts clear rather than
+  solid, and is never made solid while the button is held or a menu is
+  open (it would show its transparent pixels over the whole display). A
+  drag keeps reaching us through SDL's mouse capture;
+- the host windows' shapes are not grown by a pixel all round: that
+  pixel would show;
+- the overlay is topmost while the emulator is the foreground process and
+  hidden otherwise (what `hidesOnDeactivate` does on macOS), and is
+  redrawn in full when it comes back, as on macOS;
+- the guest screen is laid out in the work area, which leaves out the
+  taskbar; there is no host menu bar to make room for;
+- host window order is read from the z-order (`GetTopWindow`,
+  `GW_HWNDNEXT`), counting this process's visible windows.
+
+Threads: the windows are made and their messages pumped on the same
+thread, as Win32 requires. On Windows the emulation runs on the main
+thread (`main()` jumps to the ROM); `VideoInit` makes the overlay there,
+`VideoVBL` makes the host windows, and `HandleInterrupt` calls
+`SDL_PumpEvents` every 4 ms. The redraw thread only takes events off
+SDL's queue.
+
+Differences from macOS, expected from the code (not yet seen):
+
+- a click in a background host window brings it forward at once; macOS
+  waits for the guest. Fixing it needs the window procedure (answer
+  `WM_MOUSEACTIVATE` with `MA_NOACTIVATE`), which SDL does not expose;
+- a click outside the guest's windows while a guest menu is open goes to
+  whatever is beneath, and the menu stays open in the guest;
+- each guest window has a taskbar button;
+- a drag outline that leaves the guest's windows may not show outside
+  them, since the overlay is not made solid during the drag;
+- when SDL resizes a shaped window it sets its own region again, which
+  for an all-clear shape is the whole window, until our next region; for
+  the overlay that is the next change of a pixel in it;
+- the console window, if the executable keeps one, may count as the
+  emulator being in the foreground;
+- Ctrl-F2 desktop mode (a full-screen Space) is macOS only.
+
+Unverified until it runs: transparency of `SDL_WINDOW_TRANSPARENT`
+(DWM blur-behind; a comment in SDL says it fails on some hybrid-GPU
+machines, but inside the regions every pixel is opaque); the cost of setting the
+overlay's region (two region builds and two copies of the overlay per
+change); behaviour on a display scaled above 100%; the default
+`software` renderer, which the host windows get too.
+
+**64-bit.** `./configure --host=x86_64-w64-mingw32 --with-sdl3
+--disable-jit` against the package's `x86_64-w64-mingw32` folder
+configures and links. Not run. The JIT's templates on Windows are the
+32-bit precompiled ones, so such a build would have the interpreter
+only. Nothing blocks on 64-bit for now.
+
+**First session on the machine.** `tools/sdlcap` (cross-built as
+`sdlcap.exe`) to check SDL's window features there; boot in window mode;
+then `screen seamless` with `SEAMLESS_LOG`; then RAVE and OpenGL.
 
 ## 4. Testing
 

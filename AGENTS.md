@@ -24,7 +24,7 @@ Read these alongside this file:
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
 | macOS on Intel | Upstream supports it. Not built on this fork. |
 | Linux | `SheepRazor/src/Unix` lists the new sources, but this fork has not been built there. The AArch64 JIT is not wired up on Linux yet. |
-| Windows (MinGW, 32-bit) | Built once on this fork. Booting a guest there is unverified, and the build still produces `SheepShaver.exe`. |
+| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe` and includes seamless mode, which has not been run there yet (PLAN.md, "Windows 11 host track"). |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -98,6 +98,20 @@ MinGW32 under MSYS2, as in README.upstream.md. After a checkout on
 Windows, the symbolic links in `SheepRazor/src/Windows` come out as
 one-line text files. Replace them with their targets; `make links` does not
 cover them all.
+
+Cross-building from macOS also works:
+
+- Homebrew's `mingw-w64` and SDL's own SDL3 MinGW development package
+  (`SDL3-devel-*-mingw.tar.gz`), unpacked outside the tree;
+- `PKG_CONFIG_LIBDIR` set to the package's `i686-w64-mingw32/lib/pkgconfig`;
+- in `SheepRazor/src/Windows`: `aclocal`, `autoconf`, `autoheader`, then
+  `./configure --host=i686-w64-mingw32 --with-sdl3` and `make`.
+  `aclocal` needs a definition of `AM_PATH_GTK_2_0`; without GTK, a stub
+  `AC_DEFUN([AM_PATH_GTK_2_0],[$3])` in an `-I` folder will do.
+
+Put `SDL3.dll` beside the executable, with the compiler's runtime: that
+toolchain links `libgcc_s_sjlj-1.dll`; a native MSYS2 MINGW32 build needs
+`libgcc_s_dw2-1.dll` and `libwinpthread-1.dll` instead.
 
 Do not add members in front of existing ones in `powerpc_cpu` or
 `powerpc_block_info`. The Windows build uses precompiled dyngen templates
