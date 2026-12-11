@@ -2558,9 +2558,8 @@ Tests:
 Quake timing, **taken under load**: at 22:30 the Mac's load average was
 63 (about 56 at these runs), with two or three other emulators busy at
 the start of each run. The fps and shares below are not for conclusions.
-A rerun under the shared timing lock (main, this build, and this build
-with `GL_SWAP_WAIT=1`, in turn) is still to come: the lock was free only
-while another session's build kept the load at about 22.
+The rerun under the shared timing lock, against main, follows this
+table.
 
 | Run | Build | fps | Thread | Present and delivery | Put | Merge | Take | Compare | GPU wait |
 |---|---|---|---|---|---|---|---|---|---|
@@ -2579,6 +2578,67 @@ while another session's build kept the load at about 22.
   103 for the gated build's put and row compare. The GPU wait stays at
   the gated build's level, against 99 to 121 when swaps wait.
 - No run's swaps went to waiting.
+
+Quake timing under the shared timing lock (2026-12-11, 03:49 to 04:05).
+Three arms ran in turn:
+
+- main (fabd8e3f) with main's library;
+- this build (da7db5d3);
+- this build with `GL_SWAP_WAIT=1`.
+
+Each run is the demo001 timedemo, with the emulator thread sampled for 5 s.
+
+The load was not ours. Spotlight and a web page held the 1-minute load
+at 4.5 to 6 throughout, and it never reached 3. Under the rule agreed at
+03:15:
+
+- each run started once the lock had been held for 10 minutes;
+- a run above 4 at either end counts as under load, provisional, so
+  all of these do;
+- a run above 8 at either end was repeated at most twice, and the last
+  try kept. merge 3 was repeated twice and is kept at 62.5 fps, with
+  8.82 at the end.
+
+The third wait run did not start: the slot's 25 minutes ran out.
+
+| Run | Build | fps | Load before / at the end | Thread | Present and delivery | Put | Merge | Take | Compare | GPU wait |
+|---|---|---|---|---|---|---|---|---|---|---|
+| main 1 | main | 57.4 | 4.57 / 5.67 | 2,176 | 32 (1.5%) | – | – | – | – | 7 |
+| merge 1 | merge | 64.0 | 5.46 / 5.22 | 2,133 | 11 (0.5%) | – | 10 | 1 | 1 | 0 |
+| wait 1 | merge, waiting | 60.7 | 5.12 / 5.99 | 2,184 | 14 (0.6%) | 7 | – | – | – | 6 |
+| main 2 | main | 57.3 | 5.99 / 6.10 | 2,256 | 34 (1.5%) | – | – | – | – | 6 |
+| merge 2 | merge | 63.8 | 6.09 / 5.75 | 2,210 | 27 (1.2%) | – | 17 | 3 | 3 | 2 |
+| wait 2 | merge, waiting | 60.3 | 5.85 / 4.54 | 2,236 | 21 (0.9%) | 8 | – | – | – | 8 |
+| main 3 | main | 57.0 | 4.58 / 5.03 | 2,233 | 44 (2.0%) | – | – | – | – | 10 |
+| merge 3, try 1 | merge | 64.2 | 5.59 / 8.71 | 2,208 | 15 (0.7%) | – | 9 | 1 | 1 | 1 |
+| merge 3, try 2 | merge | 62.4 | 8.41 / 6.17 | 2,225 | 31 (1.4%) | – | 22 | 4 | 2 | 2 |
+| merge 3, kept | merge | 62.5 | 6.08 / 8.82 | 2,220 | 38 (1.7%) | – | 22 | 3 | 7 | 3 |
+
+Per alternating pair, the ratio of fps:
+
+| Pair | merge / main | merge / waiting |
+|---|---|---|
+| 1 | 1.115 | 1.054 |
+| 2 | 1.113 | 1.058 |
+| 3 | 1.096 | – |
+
+- Each arm's fps spread is small beside the gaps between arms:
+  - main: 57.0 to 57.4;
+  - this build with swaps waiting: 60.3 to 60.7;
+  - the merge: 62.4 to 64.2.
+
+  Provisionally, the merge is about 11% faster than main (10% in pair 3,
+  where the kept run ended at a load of 8.8), and 5 to 6% faster than its
+  own waiting swaps.
+- This build with waiting swaps is itself about 5% faster than main.
+  A guess, not measured apart: that 5% is the faster copy into the
+  window, as main's present() takes 32 to 44 samples against 14 to 21.
+  The rest of the merge's gain is not waiting at the swap.
+- The swap's share of the thread here is 0.5 to 2%. Last night's runs
+  under a load of 56 gave 4.7 to 7.9%. A guess: that thread was being
+  preempted, which inflated the samples of the copy and the merge.
+- The merge's samples (9 to 22) are still above the waiting swap's put
+  (7 to 8), as last night.
 
 For branch `frame-present`: `GLPicturesWritten()` (in `opengl.h`) counts
 the pictures written into the guest: each at a swap that waits, and each
