@@ -1756,6 +1756,18 @@ SheepRazor-0.1.0-macOS-arm64.zip, has SHA-256
   `disk` to the clone VM in window mode, it mounted on the Finder
   desktop with no dialog. Installing Mac OS onto such a volume was not
   tried.
+- Published (2026-12-10): the v0.1.0 pre-release, then the repository
+  made public. Checks done first:
+  - the 148 commits that are ours alone carry only the noreply address;
+  - their messages and added lines contain no private email, hosts,
+    share or local paths, VM names, AI trailers, keys or serial numbers;
+  - no file over 300 KB was added, nor any ROM, disk image or Apple
+    text;
+  - GitHub holds only `main` and `v0.1.0`;
+  - the release notes are clean;
+  - outside code is credited in COPYRIGHT.
+
+  Secret scanning and push protection were still off at that point.
 
 ## 4. Testing
 
