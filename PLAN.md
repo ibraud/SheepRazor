@@ -2349,8 +2349,30 @@ disk-clean-904.hfv.
           execute_depth.
         - CurApName.
 
-        A scratch build that logs each switch made by `schedule()` at a
-        depth above 1 then tests the candidate above.
+        A scratch build then tests the candidate above (2026-12-11, written,
+        not yet built: the timing lock is taken). It keeps the host execute
+        depth with each saved pseudo-kernel context, and a ring of the last
+        1024 switches: why (blue delays, a task waits or ends, an alternate
+        context ends or is preempted), the call that made it (KCall slot or
+        sc selector, or the interrupt path), old and new task with their pc
+        and lr, the depth each was saved at and the depth now, and the
+        glue's nesting of Execute68k, ExecuteMacOS and ExecutePPC with the
+        EmulOp or native op that started each. A load at another depth than
+        the save is counted and logged at once, up to 40 lines; the ring is
+        written to the PK log at exit and by a testctl command. It stays off
+        the branch.
+    - **Open: the boot disk is found 20 to 30 s late** (2026-12-11). Every
+      9.2.2 boot from the disk image shows the blinking question-mark disk
+      from about 10 s to 30 s (above), good boots as well, so the ROM's
+      first probes for a boot disk fail and a later one succeeds. That is
+      about 30 s of every 9.2.2 boot. Not yet known: whether the delay is in
+      our disk driver's answers to the ROM (driver install, the first
+      reads, the drive queue), in the ROM waiting for a device that never
+      answers before it falls back to the disk, or in what we report about
+      the boot device. Not checked: whether 9.0.4 boots show it. First
+      steps: early shots of a 9.1 CD boot (in the queue), then the
+      same 9.2.2 disk with `bootdriver` set, and a trace of the disk
+      driver's calls in the first 30 s.
     - **The early 9.2.2 stall** (jit false). The hunt boots single fresh
       clones and, if one is not at the Finder at 130 s, samples the
       emulator for 10 s, reads CurApName and Ticks twice, takes shots and
