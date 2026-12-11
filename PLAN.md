@@ -2053,6 +2053,31 @@ step 2, in the order step 2, step 3, step 3, step 2:
   fell from 76.4 to 73.8 f/s against the earlier table: that is the
   load.
 
+Profile after step 3 (2026-12-10): `sample` over the whole Quake III
+demo run, 62.7 f/s under sampling. The guest CPU thread had 3,789
+samples:
+
+| Where | Samples | Share |
+|---|---|---|
+| Compiled code, own time (989 of them unwound no further) | about 2,040 | 54% |
+| Host OpenGL, entered from guest native ops (`GLDispatch`, `present`) | 1,027 | 27% |
+| The dispatch loop: finding the next block (`ppc-cpu.cpp:911–912`) | 416 | 11% |
+| Special flags: interrupts, the 60 Hz VBL, the video present | 248 | 7% |
+| The interpreter's own loop | under 10 | 0% |
+
+- Of the dispatch loop's 416, 183 are the stack probe
+  (`___chkstk_darwin`) and prologue of `jit_compile_block`.
+  `ppc_jit_aarch64_compile` calls it on every cache hit, and its frame
+  is large. Another 130 are the two block-cache lookups, one in each
+  function.
+- Next steps, from this:
+  1. On a cache hit, fill in the block in `ppc_jit_aarch64_compile` and
+     return, without calling `jit_compile_block`. Small, and worth up to
+     5% of the CPU thread.
+  2. A jump cache for `blr` and `bctr` inside compiled code, so that
+     indirect branches stop returning to the dispatch loop.
+  3. Set FPRF only where a later instruction can read it.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
