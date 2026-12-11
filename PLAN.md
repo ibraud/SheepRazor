@@ -2066,8 +2066,10 @@ of the second display's cost goes is not pinned down.
 **The second display again, with the ranks back-off (2026-12-11, 05:10
 to 05:14; under load and provisional, load 6 to 16).** Seamless mode,
 the guest idle, 25 s each after 15 s to settle, one and two displays in
-turn (one, two, one, two), each followed by a 5 s `sample`. The timed
-figures are means of the stats lines from 25 s on:
+turn (one, two, one, two), each followed by a 5 s `sample`. Every run
+had a load above 8 at one end or both, and none was rerun. The two runs
+of each kind agree within 0.2 points of CPU. The timed figures are means of the stats lines from
+25 s on:
 
 | | 1 display | 2 displays |
 |---|---|---|
@@ -2080,9 +2082,14 @@ figures are means of the stats lines from 25 s on:
 
 - **What the timers place:** 15 ms a second, 1.5 of the second
   display's 5.7 points. That time is in `VideoVBL()` but outside the
-  VBL services. The samples put it in `seamless_host_frame()`, comparing
-  the second display into the canvas: `memcmp` there takes 18 and 23 of
-  about 2775 emulation-thread samples with two displays, 1 with one.
+  VBL services.
+  - The samples put it in `seamless_host_frame()`, comparing the second
+    display into the canvas. That function takes 18 and 23 of about
+    2775 emulation-thread samples with two displays, against 1 with
+    one; `memcmp` is 15 and 21 of those.
+  - That comes to about 7 ms a second, half the timed figure. The
+    samples see the thread at half its measured time throughout
+    (below).
 - **The VBL services:** the guest's VBL services and the Finder search,
   both inside `vblservice`, cost the same with one display or two.
   - The samples do show more of the search's `memchr` with two displays:
@@ -2452,9 +2459,13 @@ the guest frame on the emulation thread.
     1`, held to one picture a second with `com_maxfps 1` typed into its
     console. Each picture then comes after a second with no change, when
     the compare has backed off.
-    - Over ten 5-second lines: one write and one compare a second. From
-      write to compare took 8.3 to 11.9 ms on average, at most 15.0 ms.
-      No compare waited or was put off.
+    - Over ten 5-second lines: one write a second, each one a change the
+      compare found. From write to compare took 8.3 to 11.9 ms on
+      average, at most 15.0 ms. No compare waited or was put off.
+    - The back-off did engage between pictures: 25 compares a second
+      against 60 refreshes. That is about 15 at full rate after each
+      change, then 15 a second for the rest of the second. Before the
+      command the compares ran at all 60.
     - Before the console command, at about 90 pictures a second: 10.3
       to 10.5 ms on average, at most 22 to 23 ms.
     - So the quiet compare's 67 ms does not reach the first picture
@@ -2537,14 +2548,15 @@ the guest frame on the emulation thread.
     - So it saves about 1.8 ms a second, 0.2% of a core: below the noise
       of the totals here. The window server's own time for the reads,
       not counted above, falls with them.
-  - **Back to the full rate, under load and provisional (2026-12-11,
-    05:13 to 05:19; load 8 to 16):** two boots of a clean 9.0.4 disk,
+  - **Back to the full rate, under load (2026-12-11, 05:13 to 05:19;
+    load 8 to 16; counts, so the load matters less):** two boots of a
+    clean 9.0.4 disk,
     seamless mode, one display. testctl keys and pointer moves came 15 s
     apart once the back-off held (0.8 reads a second).
     - A new guest window brought the full rate back. Typing M and Cmd-O
-      at the Finder opened the desktop's Mail alias, whose alert ("Is
-      your computer set up for Internet access?") came up as a new host
-      window.
+      at the Finder opened the desktop's Mail alias. That put up an
+      alert about Internet set-up, seen in a shot of the guest screen.
+      The host window for it is inferred from the reset, not checked.
       - That 5-second line had 2.8 reads a second: about the 10 at full
         rate, then the slow ones.
       - The line after it was back at 0.8.
