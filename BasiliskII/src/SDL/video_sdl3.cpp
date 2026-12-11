@@ -1534,14 +1534,18 @@ void driver_base::toggle_mouse_grab(void)
 // calls this too, for windows made while the mouse is grabbed. Main thread.
 static void seamless_relative_everywhere(bool on)
 {
-	int n = 0;
+	int n = 0, changed = 0;
 	SDL_Window **ws = SDL_GetWindows(&n);
 	if (!ws)
 		return;
 	for (int i = 0; i < n; i++)
-		if (SDL_GetWindowRelativeMouseMode(ws[i]) != on)
+		if (SDL_GetWindowRelativeMouseMode(ws[i]) != on) {
 			SDL_SetWindowRelativeMouseMode(ws[i], on);
+			changed++;
+		}
 	SDL_free(ws);
+	if (changed)
+		seamless::DebugLog("mouse: relative mode %s for %d of our %d windows", on ? "on" : "off", changed, n);
 }
 #endif
 
@@ -1556,6 +1560,18 @@ static void SDLCALL apply_mouse_grab(void *)
 #endif
 	SDL_SetWindowRelativeMouseMode(sdl_window, mouse_grabbed);
 	set_window_name();
+}
+
+// For testctl: the grab as it is (bit 0 grabbed, bit 1 let go with the
+// hotkey), and letting go as the hotkey does
+int VideoMouseGrabState(void)
+{
+	return (mouse_grabbed ? 1 : 0) | (mouse_let_go_by_hand ? 2 : 0);
+}
+
+void VideoMouseLetGo(void)
+{
+	mouse_let_go_by_hand = true;
 }
 
 static void update_mouse_grab()

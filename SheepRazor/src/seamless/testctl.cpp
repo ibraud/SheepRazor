@@ -29,6 +29,7 @@
  *                            space: 1 the guest screen is in a full-screen Space or on its way, 2 the test switch below)
  *    debug noraise|nooverlay|space on|off   seamless mode fault-finding switches (space: the host windows act
  *                            as in desktop mode, without the Space)
+ *    grab [letgo]         -> ok grabbed 0|1 letgo 0|1 (the mouse grab; letgo lets go as the hotkey does)
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
  *    fps X Y W MS         -> ok CHANGES MS (watch W pixels of screen row Y from X for MS
  *                         milliseconds and count how often they change: frames drawn there)
@@ -247,6 +248,18 @@ static std::string handle(const std::string &line)
 	// The ADB mouse: the ADB block, the handler the mouse's data goes to, its
 	// handler ID (which Talk 0 layout it gets), and whether a program has
 	// replaced the system's handler (which grabs the host mouse)
+	if (!strcmp(cmd, "grab")) {
+		// grab [letgo]: the mouse grab as it is; letgo lets go as the
+		// hotkey does, so that a script never leaves the pointer held
+		extern int VideoMouseGrabState(void);
+		extern void VideoMouseLetGo(void);
+		if (!strncmp(args, "letgo", 5))
+			VideoMouseLetGo();
+		static char r[64];
+		const int g = VideoMouseGrabState();
+		snprintf(r, sizeof(r), "ok grabbed %d letgo %d", g & 1, (g >> 1) & 1);
+		return r;
+	}
 	if (!strcmp(cmd, "adb")) {
 		uint32 base = ReadMacInt32(0xcf8);
 		static char r[128];
