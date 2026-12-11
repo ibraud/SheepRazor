@@ -273,15 +273,50 @@ void seamless_setup_overlay(SDL_Window *window)
 // Make the overlay an ordinary window that may have a full-screen Space of
 // its own (what seamless_setup_overlay() sets is put back by calling that
 // again once the window has left the Space)
+static NSWindowCollectionBehavior overlay_behavior;
+static bool overlay_behavior_saved = false;
+
 void seamless_overlay_prepare_space(SDL_Window *window)
 {
 	NSWindow *w = get_nswindow(window);
 	if (!w)
 		return;
+	if (!overlay_behavior_saved) {
+		overlay_behavior = w.collectionBehavior;
+		overlay_behavior_saved = true;
+	}
 	w.hidesOnDeactivate = NO;
 	w.level = NSNormalWindowLevel;
 	w.collectionBehavior = (w.collectionBehavior & ~(NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorFullScreenNone))
 		| NSWindowCollectionBehaviorFullScreenPrimary;
+}
+
+// Back from the Space: the collection behaviour as it was before, so that
+// nothing but desktop mode takes the overlay into a Space of its own
+void seamless_overlay_restore(SDL_Window *window)
+{
+	NSWindow *w = get_nswindow(window);
+	if (!w || !overlay_behavior_saved)
+		return;
+	w.collectionBehavior = overlay_behavior;
+	overlay_behavior_saved = false;
+}
+
+// For the log: what the window server has of the overlay
+void seamless_overlay_describe(SDL_Window *window, char *buf, size_t size)
+{
+	NSWindow *w = get_nswindow(window);
+	if (!w) {
+		snprintf(buf, size, "no window");
+		return;
+	}
+	const NSRect f = w.frame;
+	const NSRect s = w.screen ? w.screen.frame : NSZeroRect;
+	snprintf(buf, size, "level %ld, %s, %s, %s, frame %.0f,%.0f %.0fx%.0f (screen %.0fx%.0f), collection %#lx, hides on deactivate %d, alpha %.2f",
+		(long)w.level, w.isVisible ? "visible" : "not visible", w.isOnActiveSpace ? "on the active Space" : "NOT on the active Space",
+		(w.styleMask & NSWindowStyleMaskFullScreen) ? "full-screen" : "not full-screen",
+		f.origin.x, NSMaxY(s) - NSMaxY(f), f.size.width, f.size.height, s.size.width, s.size.height,
+		(unsigned long)w.collectionBehavior, (int)w.hidesOnDeactivate, w.alphaValue);
 }
 
 // Enter or leave the full-screen Space the way the window's own button does

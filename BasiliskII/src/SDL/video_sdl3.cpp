@@ -2541,14 +2541,39 @@ static void seamless_tick(void)
 	//   0 not in a Space, 1 entering or in it, 2 leaving it
 	static int space_state = 0, space_ticks = 0;
 	static bool space_seen = false;
+	static int redraw_again = 0;			// Ticks to a second full redraw of the overlay
+	const VIDEO_MODE &mode = drv->mode;
 #ifdef SDL_PLATFORM_MACOS
 	if (seamless_per_window) {
 		extern int seamless_window_state(SDL_Window *window);
 		extern void seamless_overlay_prepare_space(SDL_Window *window);
 		extern void seamless_overlay_toggle_space(SDL_Window *window);
+		extern void seamless_overlay_restore(SDL_Window *window);
+		extern void seamless_overlay_describe(SDL_Window *window, char *buf, size_t size);
+		static int describe_in = 0;			// Ticks to a second look at the overlay after coming back
 		const bool in_space = (seamless_window_state(sdl_window) & 8) != 0;
 		const bool want_space = seamless::ShowDesktop();
-		if (space_state == 0 && want_space && seamless_app_active()) {
+		// Out of the Space: through SDL if SDL has the window full-screen
+		// (it would otherwise take it back there), else as the window's own
+		// button does
+		auto leave = []() {
+			if (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_FULLSCREEN)
+				SDL_SetWindowFullscreen(sdl_window, false);
+			else
+				seamless_overlay_toggle_space(sdl_window);
+		};
+		if (space_state == 0 && in_space) {
+			// Full-screen without desktop mode (a direct toggle that came
+			// late, or something else): not where the overlay belongs
+			char desc[256];
+			seamless_overlay_describe(sdl_window, desc, sizeof(desc));
+			seamless::DebugLog("desktop mode: the overlay is in a full-screen Space without desktop mode (%s); taking it out", desc);
+			seamless_overlay_prepare_space(sdl_window);	// Until it is out: not above the host menu bar
+			seamless::SetShowDesktop(false);
+			leave();
+			space_state = 2;
+			space_ticks = 0;
+		} else if (space_state == 0 && want_space && seamless_app_active()) {
 			seamless::DebugLog("desktop mode: entering a full-screen Space");
 			seamless_overlay_prepare_space(sdl_window);
 			SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY, "0");	// The guest has a menu bar of its own
@@ -2561,7 +2586,9 @@ static void seamless_tick(void)
 			if (in_space && !space_seen) {
 				space_seen = true;
 				seamless_shape_reset = true;
-				seamless::DebugLog("desktop mode: in the Space after %d ticks", space_ticks);
+				char desc[256];
+				seamless_overlay_describe(sdl_window, desc, sizeof(desc));
+				seamless::DebugLog("desktop mode: in the Space after %d ticks; overlay: %s", space_ticks, desc);
 			}
 			if (!space_seen && space_ticks == 120) {
 				// SDL did something else (a window covering the screen); ask the window itself
@@ -2574,21 +2601,59 @@ static void seamless_tick(void)
 				seamless::DebugLog("desktop mode: leaving the Space (%s)", !want_space ? "asked to" : space_seen ? "the window left it" : "it was never entered");
 				seamless::SetShowDesktop(false);
 				if (in_space)
-					SDL_SetWindowFullscreen(sdl_window, false);
+					leave();
 				space_state = 2;
 				space_ticks = 0;
 			}
 		} else if (space_state == 2) {
 			space_ticks++;
-			if (in_space && space_ticks == 180) {
-				seamless::DebugLog("desktop mode: still in the Space, toggling the window directly");
-				seamless_overlay_toggle_space(sdl_window);
+			if (in_space && space_ticks % 180 == 0) {
+				// Still there: ask again, and again, for as long as it takes
+				// (it used to be asked once; an overlay that stayed full-screen
+				// kept desktop mode on with no way out)
+				if (space_ticks <= 900) {
+					char desc[256];
+					seamless_overlay_describe(sdl_window, desc, sizeof(desc));
+					seamless::DebugLog("desktop mode: still in the Space after %d ticks, asking again (%s)", space_ticks, desc);
+				}
+				if (space_ticks % 360 == 0)
+					seamless_overlay_toggle_space(sdl_window);
+				else
+					leave();
 			}
-			if (!in_space && space_ticks > 30) {
-				seamless::DebugLog("desktop mode: back after %d ticks", space_ticks);
+			// Back once the window has been out of it a while: the host's
+			// animation back to the desktop takes about half a second, and
+			// windows shown before it is over can end up in the Space
+			if (!in_space && space_ticks > 45) {
 				space_state = 0;
+				seamless_overlay_restore(sdl_window);
+				seamless_setup_overlay(sdl_window);
+				char desc[256];
+				seamless_overlay_describe(sdl_window, desc, sizeof(desc));
+				seamless::DebugLog("desktop mode: back after %d ticks; overlay: %s; SDL full-screen flag %d", space_ticks, desc,
+					(SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_FULLSCREEN) ? 1 : 0);
+				// Where and how big it belongs (the host may have kept the
+				// window below its menu bar, or at another size, on the way
+				// out), and drawn anew in full: what was drawn on the way out
+				// went to a window still changing
+				int ow = 0, oh = 0;
+				SDL_GetWindowSize(sdl_window, &ow, &oh);
+				if (ow != seamless_layout.w || oh != seamless_layout.h + seamless_top) {
+					seamless::DebugLog("desktop mode: overlay is %dx%d, belongs %dx%d", ow, oh, seamless_layout.w, seamless_layout.h + seamless_top);
+					SDL_SetWindowSize(sdl_window, seamless_layout.w, seamless_layout.h + seamless_top);
+				}
+				SDL_SetWindowPosition(sdl_window, seamless_layout.x, seamless_layout.y);
 				seamless_shape_reset = true;
+				update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
+				redraw_again = 15;
+				seamless::HostReplaceAll();
+				describe_in = 60;
 			}
+		}
+		if (describe_in > 0 && --describe_in == 0) {
+			char desc[256];
+			seamless_overlay_describe(sdl_window, desc, sizeof(desc));
+			seamless::DebugLog("desktop mode: a second after coming back, overlay: %s; app %s", desc, seamless_app_active() ? "active" : "inactive");
 		}
 		seamless::space_mode = space_state != 0;
 	}
@@ -2607,14 +2672,12 @@ static void seamless_tick(void)
 			SDL_SetWindowPosition(sdl_window, seamless_layout.x, seamless_layout.y);
 	}
 
-	const VIDEO_MODE &mode = drv->mode;
 	const bool depth32 = VIDEO_MODE_DEPTH == VIDEO_DEPTH_32BIT;
 #ifdef SDL_PLATFORM_MACOS
 	// The overlay is hidden while another application is active, and what
 	// was drawn to it meanwhile is lost. Redraw it all when it comes back.
 	static bool was_active = false;
 	const bool active = seamless_app_active();
-	static int redraw_again = 0;
 	if (active && !was_active) {
 		seamless_shape_reset = true;		// The window was hidden and is shown again
 		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);

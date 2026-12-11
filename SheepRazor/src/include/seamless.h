@@ -168,9 +168,12 @@ extern bool debug_no_raise;		// Never raise host windows or forward host raises
 extern bool debug_no_overlay;	// Keep the overlay window hidden
 
 // The whole guest screen is being shown in a full-screen Space of its own.
-// The per-window host windows are left alone meanwhile: no restacking, and
-// no raises forwarded to the guest.
+// The per-window host windows are left alone meanwhile: no restacking, no
+// raises forwarded to the guest, and windows made meanwhile are held back
+// (not shown) until it is over, as the host would show them in that Space,
+// over the guest screen.
 extern bool space_mode;
+extern bool debug_space;		// For tests: the host windows act as if space_mode were on
 
 // Set around a HostFrame() call made between two guest ticks: bring the
 // windows' pixels up to date and do nothing else.
