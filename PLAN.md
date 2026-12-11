@@ -1931,6 +1931,61 @@ disk-clean-904.hfv.
     9.0.4 still boots to the Finder with jit false and true after this
     change.
 
+13. 9.2.2 reaches the "Mac OS 9.2 / Starting Up…" screen on our video
+    driver and starts loading extensions, then stops at an address
+    error (2026-12-10, jit false).
+    - Where the black screen waited: the 68k ring, keyed on the
+      SysError routine's mouse wait (0x50004d5e), showed the boot
+      looking for a startup disk. patch_68k_pk installed none of our
+      drivers. They now go into free ROM space at 0x2fb000 (no DRVR 4
+      to replace in these ROMs). EMUL_OP_INSTALL_DRIVERS runs through a
+      stub at 0x2fd2d0, just before the routine after the unit table
+      set-up (0x9c4 in 9.2.2), which still opens .Sound, .EDisk and
+      the other ROM drivers. The driver copy is now `copy_drivers()`,
+      shared with patch_68k.
+    - SysError 10 (line F) next: the System's 'boot' 3 called through
+      the vector table at $205c, which no NewWorld ROM installs (it is
+      ffffffff on 9.0.4 at the Finder too). rsrc_patches.cpp's patch 8
+      branches over that call for NewWorld ROMs, but resource patches
+      need the vCheckLoad hook, which patch_68k_pk did not install. It
+      does now. The site is below the stock search window: 0x66328 in
+      9.2.2, 0x661c8 in 9.2.1, 0x6b808 in 9.1 (0x7a148 in 9.0.4).
+    - SysError 102 (dsOldSystem) next, from 'boot' 3's machine check.
+      It reads "compatible" from Devices:device-tree in the Name
+      Registry and looks for it in the System's 'btbl' list (MacRISC,
+      iMac,1, PowerMac1,1, PowerMac2,1, PowerMac3,1, …); only a
+      System whose 'vers' 1 stage is alpha or earlier skips the check.
+      patch_68k_pk had not installed EMUL_OP_NAME_REGISTRY either, so
+      there was no device tree at all, and so no video node: no display
+      driver was ever opened and VIDEO_LOG stayed empty. The patch is
+      now installed (0x2fa in 9.2.2 and 9.2.1, 0x2e8 in 9.1, below the
+      stock window), and on pseudo-kernel ROMs only the device tree
+      gets "compatible" = PowerMac1,1, MacRISC, Power Macintosh (a Blue
+      and White G3, which every 9.x release supports).
+    - With that, the "Starting Up…" screen draws, through our video
+      driver, and VIDEO_LOG shows the usual opens and controls. Ticks
+      then froze at about 0x730 with the CPU at 100%. A native ring
+      showed the USB expert (the ROM's PEF container at 0x1e8a90,
+      INIT_USBExpert) polling TickCount in an alternate context. The
+      pseudo-kernel only posted interrupts to the emulator's CR, which
+      it never sees while an alternate context runs.
+    - The NanoKernel ends a running alternate context when an interrupt
+      is posted that the context's CR mask (RunAlternateContext's r4,
+      0x00200000) covers. The emulator code after the RunAlternateContext
+      call shows how: with exception code 0 in the context block and the
+      posted bit in its CR, it backs the 68k pc up over the mixed-mode
+      instruction, takes the interrupt, and runs the context again from
+      its saved state. The pseudo-kernel now does this (`preempt_alt`).
+    - 9.2.2 then runs on: Ticks rise, the first extension icon draws,
+      and after about 90 s an "address error" alert (DSErrCode 2) is up.
+      That is the same code at which 9.1 and 9.2.1 stop, but 9.2.2 gets
+      there much later, during extension loading. Next: key the ring on
+      the address error and find the faulting code.
+    - 9.1 and 9.2.1 (install CDs) are unchanged by all this: SysError 2
+      with Ticks at 2 to 4, before the System is read. Item 12's next
+      step stands.
+    - 9.0.4 still boots to the Finder with jit false and true.
+
 ### Icons from the logo (2026-12-10)
 
 The application, `.sheepvm` and Windows icons now show the shorn sheep and

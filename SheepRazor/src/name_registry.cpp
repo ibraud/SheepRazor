@@ -29,6 +29,7 @@
 #include "user_strings.h"
 #include "emul_op.h"
 #include "thunks.h"
+#include "pseudo_kernel.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -94,6 +95,17 @@ void DoPatchNameRegistry(void)
 		u32.set_value(BusClockSpeed);
 		RegistryPropertyCreate(device_tree.addr(), "clock-frequency", u32.addr(), 4);
 		RegistryPropertyCreateStr(device_tree.addr(), "model", "Power Macintosh");
+
+		// Mac OS 9.1 and later refuse to boot ('boot' 3, SysError 102)
+		// unless "compatible" names a machine in the System's 'btbl'
+		// list. Claim a Blue and White G3, which every 9.x release
+		// supports. Only for ROMs that run on the pseudo-kernel.
+		if (PkActive()) {
+			static const char compatible[] = "PowerMac1,1\0MacRISC\0Power Macintosh";
+			SheepArray<sizeof(compatible)> the_compatible;
+			Host2Mac_memcpy(the_compatible.addr(), compatible, sizeof(compatible));
+			RegistryPropertyCreate(device_tree.addr(), "compatible", the_compatible.addr(), sizeof(compatible));
+		}
 
 		// Create "AAPL,ROM"
 		SheepRegEntryID aapl_rom;

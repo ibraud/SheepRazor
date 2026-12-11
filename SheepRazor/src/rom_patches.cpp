@@ -70,6 +70,8 @@ const uint32 TIME_MANAGER_PATCH_SPACE = 0x2fd240;	// NewWorld v02.28 ROMs
 const uint32 EGRET_PATCH_SPACE = 0x2fd280;			// NewWorld v02.28 ROMs
 const uint32 LEVEL1_PATCH_SPACE = 0x2fd2a0;			// NewWorld v02.28 ROMs
 const uint32 POWER_PATCH_SPACE = 0x2fd2c0;			// NewWorld v02.28 ROMs
+const uint32 DRIVER_STUB_PATCH_SPACE = 0x2fd2d0;		// NewWorld v02.28 ROMs
+const uint32 DRIVER_PATCH_SPACE = 0x2fb000;			// NewWorld v02.28 ROMs: our drivers and icons
 
 // Global variables
 int ROMType;				// ROM type
@@ -81,6 +83,7 @@ static bool patch_68k_emul(void);
 static bool patch_nanokernel(void);
 static bool patch_68k(void);
 static bool patch_68k_pk(void);
+static void copy_drivers(void);
 
 
 // Decode LZSS data
@@ -1502,6 +1505,32 @@ static bool patch_nanokernel(void)
  *  stock patches below do not apply, or apply elsewhere.
  */
 
+// Our drivers and their icons, at sony_offset (0x1000 bytes)
+static void copy_drivers(void)
+{
+	memcpy((void *)(ROMBaseHost + sony_offset), sony_driver, sizeof(sony_driver));
+
+	// Install .Disk and .AppleCD drivers
+	memcpy((void *)(ROMBaseHost + sony_offset + 0x100), disk_driver, sizeof(disk_driver));
+	memcpy((void *)(ROMBaseHost + sony_offset + 0x200), cdrom_driver, sizeof(cdrom_driver));
+
+	// Install serial drivers
+	gen_ain_driver( ROMBase + sony_offset + 0x300);
+	gen_aout_driver(ROMBase + sony_offset + 0x400);
+	gen_bin_driver( ROMBase + sony_offset + 0x500);
+	gen_bout_driver(ROMBase + sony_offset + 0x600);
+
+	// Copy icons to ROM
+	SonyDiskIconAddr = ROMBase + sony_offset + 0x800;
+	memcpy(ROMBaseHost + sony_offset + 0x800, SonyDiskIcon, sizeof(SonyDiskIcon));
+	SonyDriveIconAddr = ROMBase + sony_offset + 0xa00;
+	memcpy(ROMBaseHost + sony_offset + 0xa00, SonyDriveIcon, sizeof(SonyDriveIcon));
+	DiskIconAddr = ROMBase + sony_offset + 0xc00;
+	memcpy(ROMBaseHost + sony_offset + 0xc00, DiskIcon, sizeof(DiskIcon));
+	CDROMIconAddr = ROMBase + sony_offset + 0xe00;
+	memcpy(ROMBaseHost + sony_offset + 0xe00, CDROMIcon, sizeof(CDROMIcon));
+}
+
 static bool patch_68k_pk(void)
 {
 	uint32 *lp;
@@ -1703,6 +1732,66 @@ static bool patch_68k_pk(void)
 	wp = (uint16 *)(ROMBaseHost + POWER_PATCH_SPACE);
 	*wp++ = htons(0x7000);			// moveq	#0,d0
 	*wp = htons(M68K_RTS);
+
+	// vCheckLoad, so that rsrc_patches.cpp sees the resources the system
+	// loads, as patch_68k does. Without it the System's 'boot' 3 calls
+	// through the vector table at $205c, which no NewWorld ROM installs
+	// (rsrc_patches.cpp patch 8), and the boot ends in SysError 10.
+	// The site is at 0x66328 in 9.2.2, 0x661c8 in 9.2.1 and 0x6b808 in
+	// 9.1, below the stock window.
+	static const uint8 check_load_dat[] = {0x20, 0x78, 0x07, 0xf0, 0x4e, 0xd0};
+	if ((base = find_rom_data(0x60000, 0x8c000, check_load_dat, sizeof(check_load_dat))) == 0) return false;
+	D(bug("check_load %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(M68K_JMP);
+	*wp++ = htons((ROMBase + CHECK_LOAD_PATCH_SPACE) >> 16);
+	*wp = htons((ROMBase + CHECK_LOAD_PATCH_SPACE) & 0xffff);
+	wp = (uint16 *)(ROMBaseHost + CHECK_LOAD_PATCH_SPACE);
+	*wp++ = htons(0x2f03);			// move.l	d3,-(a7)
+	*wp++ = htons(0x2078);			// move.l	$07f0,a0
+	*wp++ = htons(0x07f0);
+	*wp++ = htons(M68K_JSR_A0);
+	*wp++ = htons(M68K_EMUL_OP_CHECKLOAD);
+	*wp = htons(M68K_RTS);
+
+	// Our .Sony, .Disk, .AppleCD and serial drivers, as patch_68k
+	// installs them. These ROMs have no DRVR 4 to put them in, so they go
+	// into free ROM space. patch_68k replaces the routine that opens the
+	// ROM's floppy driver with EMUL_OP_INSTALL_DRIVERS; here the routine
+	// after the unit table set-up opens .Sound, .EDisk, .Backlight,
+	// .BCScreen and the nsrd drivers, so it is kept, and the drivers are
+	// installed just before it, through a stub that runs its first six
+	// bytes (lea -50(sp),sp; movea.l sp,a0) and jumps back.
+	if (!check_rom_patch_space(DRIVER_PATCH_SPACE, 0x1000)) return false;
+	sony_offset = DRIVER_PATCH_SPACE;
+	copy_drivers();
+	static const uint8 drvr_install_dat[] = {0xa7, 0x1e, 0x21, 0xc8, 0x01, 0x1c, 0x4e, 0x75};
+	static const uint8 drvr_open_dat[] = {0x4f, 0xef, 0xff, 0xce, 0x20, 0x4f};
+	if ((base = find_rom_data(0x900, 0xd00, drvr_install_dat, sizeof(drvr_install_dat))) == 0) return false;
+	base += sizeof(drvr_install_dat);
+	D(bug("drvr_open %08lx\n", base));
+	if (memcmp(ROMBaseHost + base, drvr_open_dat, sizeof(drvr_open_dat))) return false;
+	if (!check_rom_patch_space(DRIVER_STUB_PATCH_SPACE, 0x10)) return false;
+	wp = (uint16 *)(ROMBaseHost + DRIVER_STUB_PATCH_SPACE);
+	*wp++ = htons(M68K_EMUL_OP_INSTALL_DRIVERS);
+	memcpy(wp, drvr_open_dat, sizeof(drvr_open_dat));
+	wp += sizeof(drvr_open_dat) / 2;
+	*wp++ = htons(M68K_JMP);
+	*wp++ = htons((ROMBase + base + 6) >> 16);
+	*wp = htons((ROMBase + base + 6) & 0xffff);
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(M68K_JMP);
+	*wp++ = htons((ROMBase + DRIVER_STUB_PATCH_SPACE) >> 16);
+	*wp = htons((ROMBase + DRIVER_STUB_PATCH_SPACE) & 0xffff);
+
+	// Name Registry, as patch_68k does: our device tree, with the video
+	// and Ethernet nodes and their drivers. The site is at 0x2fa in 9.2.2
+	// and 9.2.1 and 0x2e8 in 9.1, below the stock window.
+	static const uint8 name_reg_dat[] = {0x70, 0xff, 0xab, 0xeb};
+	if ((base = find_rom_data(0x280, 0x380, name_reg_dat, sizeof(name_reg_dat))) == 0) return false;
+	D(bug("name_reg %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp = htons(M68K_EMUL_OP_NAME_REGISTRY);
 
 	// Level 1 interrupts, as patch_68k does. The pseudo-kernel posts our
 	// host interrupts as level 1; the VIA handler takes each as the 60 Hz
@@ -2492,27 +2581,7 @@ static bool patch_68k(void)
 		*wp = htons(4);
 	}
 	D(bug("sony_offset %08lx\n", sony_offset));
-	memcpy((void *)(ROMBaseHost + sony_offset), sony_driver, sizeof(sony_driver));
-
-	// Install .Disk and .AppleCD drivers
-	memcpy((void *)(ROMBaseHost + sony_offset + 0x100), disk_driver, sizeof(disk_driver));
-	memcpy((void *)(ROMBaseHost + sony_offset + 0x200), cdrom_driver, sizeof(cdrom_driver));
-
-	// Install serial drivers
-	gen_ain_driver( ROMBase + sony_offset + 0x300);
-	gen_aout_driver(ROMBase + sony_offset + 0x400);
-	gen_bin_driver( ROMBase + sony_offset + 0x500);
-	gen_bout_driver(ROMBase + sony_offset + 0x600);
-
-	// Copy icons to ROM
-	SonyDiskIconAddr = ROMBase + sony_offset + 0x800;
-	memcpy(ROMBaseHost + sony_offset + 0x800, SonyDiskIcon, sizeof(SonyDiskIcon));
-	SonyDriveIconAddr = ROMBase + sony_offset + 0xa00;
-	memcpy(ROMBaseHost + sony_offset + 0xa00, SonyDriveIcon, sizeof(SonyDriveIcon));
-	DiskIconAddr = ROMBase + sony_offset + 0xc00;
-	memcpy(ROMBaseHost + sony_offset + 0xc00, DiskIcon, sizeof(DiskIcon));
-	CDROMIconAddr = ROMBase + sony_offset + 0xe00;
-	memcpy(ROMBaseHost + sony_offset + 0xe00, CDROMIcon, sizeof(CDROMIcon));
+	copy_drivers();
 
 	// Patch driver install routine
 	static const uint8 drvr_install_dat[] = {0xa7, 0x1e, 0x21, 0xc8, 0x01, 0x1c, 0x4e, 0x75};

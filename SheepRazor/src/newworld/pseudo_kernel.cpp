@@ -112,6 +112,18 @@ static void pk_log(const char *fmt, ...)
 	fflush(pk_log_file);
 }
 
+// KCalls and sc -1 come thousands of times a second once the 68k side
+// runs; the trace keeps the first ones and then only the samples.
+static bool pk_log_call(void)
+{
+	static unsigned n = 0;
+	if (pk_log_file == NULL && n > 0)
+		return false;
+	if (++n == 200000)
+		pk_log("(further KCalls and sc -1 calls are not logged)\n");
+	return n < 200000;
+}
+
 
 /*
  *  Detection: ConfigInfo of the 9.1-9.2.2 ROMs (NanoKernel v02.21-v02.28)
@@ -373,6 +385,7 @@ static void forge_kernel_records(void)
 
 static uint32 pk_cur_cb = PK_ECB;				// context block that runs
 static bool pk_alt_ctx = false;					// an alternate context runs (not the emulator)
+static uint32 pk_alt_mask;						// CR bits that end it (RunAlternateContext r4)
 static void mp_reset(void);
 
 uint32 PkStart(powerpc_registers *r)
@@ -795,6 +808,22 @@ static void deliver_swi(powerpc_registers *r)
 		return;
 	r->cr.set(r->cr.get() | pk_swi_cr);
 	pk_swi_cr = 0;
+}
+
+// An interrupt posted for the emulator ends a running alternate context
+// whose CR mask covers it, as the NanoKernel does: the context is saved
+// with exception code 0, and the emulator, seeing the posted bit, takes
+// the interrupt and then runs the context again where it stopped. Native
+// code that polls TickCount (the USB expert at start-up) needs this.
+static void preempt_alt(powerpc_registers *r)
+{
+	if (!(pk_swi_cr & pk_alt_mask) || pk_cur != PK_BLUE || !pk_alt_ctx)
+		return;
+	save_cb(pk_cur_cb, r, r->pc);
+	WriteMacInt8(pk_cur_cb, 0);
+	load_cb(PK_ECB, r);
+	pk_cur_cb = PK_ECB;
+	pk_alt_ctx = false;
 }
 
 // Run the next ready MP task, else blue once its delay is over. With
@@ -1416,7 +1445,8 @@ void PkHandleTrap(powerpc_registers *r)
 		return;
 	}
 	const unsigned slot = (r->pc - table) >> 2;
-	pk_log("kcall %u lr %08x r3 %08x r4 %08x ctx %s\n", slot, r->lr, r->gpr[3], r->gpr[4], pk_alt_ctx ? "alt" : "emu");
+	if (pk_log_call())
+		pk_log("kcall %u lr %08x r3 %08x r4 %08x ctx %s\n", slot, r->lr, r->gpr[3], r->gpr[4], pk_alt_ctx ? "alt" : "emu");
 	if (pk_cur != PK_BLUE) {
 		snprintf(what, sizeof(what), "KCall %u from MP task %08x", slot, pk_cur);
 		pk_halt(what, r);
@@ -1452,6 +1482,7 @@ void PkHandleTrap(powerpc_registers *r)
 				return;
 			}
 			const uint32 ncb = r->gpr[3];
+			pk_alt_mask = r->gpr[4];
 			save_cb(PK_ECB, r, r->lr);
 			WriteMacInt8(PK_ECB, 0);
 			WriteMacInt32(ncb + 0x5c, table);
@@ -1521,7 +1552,8 @@ bool PkHandleSyscall(powerpc_registers *r)
 	if (!pk_active)
 		return false;
 	const int32 sel = (int32)r->gpr[0];
-	pk_log("sc %d lr %08x r3 %08x\n", sel, r->lr, r->gpr[3]);
+	if (sel != -1 || pk_log_call())
+		pk_log("sc %d lr %08x r3 %08x\n", sel, r->lr, r->gpr[3]);
 	if (sel == -1) {			// "is this the blue task?"
 		r->gpr[0] = pk_cur == PK_BLUE ? 0x00010000 : 0;
 		set_cr0(r, (int32)r->gpr[0]);
@@ -1569,6 +1601,7 @@ void PkHandleInterrupt(powerpc_registers *r)
 		WriteMacInt16(ReadMacInt32(PK_KDP + 0x67c), 1);
 		pk_swi_cr |= ReadMacInt32(PK_KDP + 0x674);
 	}
+	preempt_alt(r);
 	deliver_swi(r);
 
 	// For now only a trace, once a second, of where the guest is
