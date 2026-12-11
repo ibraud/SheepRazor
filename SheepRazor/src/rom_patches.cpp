@@ -1547,13 +1547,18 @@ static bool patch_68k_pk(void)
 	lp[43] = htonl(0xf3000000);
 	lp[48] = htonl(0xf8000000);
 
-	// Don't RunDiags, get BootGlobs pointer directly; the instruction
-	// after the call reloads a6 from the stack, so it goes too
+	// Don't RunDiags, get BootGlobs pointer directly. In 9.2.x the
+	// instruction after the call reloads a6 from the stack, so it goes
+	// too; in 9.1 the call comes right before the pattern.
 	static const uint8 run_diags_dat[] = {0x74, 0x00, 0x2f, 0x0e};
-	if ((base = find_rom_data(0xd0, 0xf0, run_diags_dat, sizeof(run_diags_dat))) == 0) return false;
-	base -= 8;
+	if ((base = find_rom_data(0xc0, 0xf0, run_diags_dat, sizeof(run_diags_dat))) == 0) return false;
+	if (ntohs(*(uint16 *)(ROMBaseHost + base - 6)) == 0x60ff)	// bra.l
+		base -= 6;
+	else if (ntohs(*(uint16 *)(ROMBaseHost + base - 8)) == 0x60ff && ntohs(*(uint16 *)(ROMBaseHost + base - 2)) == 0x2c57)
+		base -= 8;
+	else
+		return false;
 	D(bug("run_diags %08lx\n", base));
-	if (ntohs(*(uint16 *)(ROMBaseHost + base)) != 0x60ff) return false;	// bra.l
 	wp = (uint16 *)(ROMBaseHost + base);
 	*wp++ = htons(0x4df9);			// lea	xxx,a6
 	*wp++ = htons((RAMBase + RAMSize - 0x1c) >> 16);
@@ -1630,7 +1635,7 @@ static bool patch_68k_pk(void)
 
 	// Fix MemTop/BootGlobs during system startup
 	static const uint8 mem_top_dat[] = {0x2c, 0x6c, 0xff, 0xec, 0x2a, 0x4c, 0xdb, 0xec, 0xff, 0xf4};
-	if ((base = find_rom_data(0x120, 0x180, mem_top_dat, sizeof(mem_top_dat))) == 0) return false;
+	if ((base = find_rom_data(0x100, 0x180, mem_top_dat, sizeof(mem_top_dat))) == 0) return false;
 	D(bug("mem_top %08lx\n", base));
 	wp = (uint16 *)(ROMBaseHost + base);
 	*wp++ = htons(M68K_EMUL_OP_FIX_MEMTOP);

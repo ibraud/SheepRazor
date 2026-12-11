@@ -69,10 +69,12 @@ const uint32 PK_ECB = PK_EDP + 0x100;			// emulator context block (ConfigInfo+0x
 
 // Offsets in the decoded ROM
 const uint32 PK_CONFIG_INFO = 0x30d000;
+const uint32 PK_NK_START = 0x310000;			// NanoKernel code
 const uint32 PK_EMU_CODE_OFS = 0x360000;		// emulator code, run from the copy at ROMBase+0x460000
 const uint32 PK_ENTRY_OFS = 0xe8b0;				// emulator entry, from emulator code
 const uint32 PK_TRAP_OFS = 0xe8c0;				// KCall trap table, from emulator code
-const int PK_TRAP_SLOTS = 17;
+const int PK_TRAP_SLOTS = 17;					// at most; 16 in 9.1
+static int pk_trap_slots = PK_TRAP_SLOTS;
 
 // Devices the reset code writes but needs no answer from
 const uint32 PK_MACIO_BASE = 0xf3000000;
@@ -80,6 +82,7 @@ const uint32 PK_MACIO_SIZE = 0x80000;
 const uint32 PK_ROM_SHADOW = 0xffc00000;		// the ROM's physical address
 
 static bool pk_active = false;
+static uint32 pk_nk_version = 0x02280160;	// NanoKernelInfo version and size, from the ROM
 static FILE *pk_log_file = NULL;
 
 static uint32 emu_code(void) { return ROMBase + 0x400000 + (PK_EMU_CODE_OFS - 0x300000); }
@@ -111,7 +114,7 @@ static void pk_log(const char *fmt, ...)
 
 
 /*
- *  Detection: ConfigInfo of the v02.28 ROMs
+ *  Detection: ConfigInfo of the 9.1-9.2.2 ROMs (NanoKernel v02.21-v02.28)
  */
 
 bool PkDetect(void)
@@ -120,8 +123,25 @@ bool PkDetect(void)
 	pk_active = rom32(c + 0x78) == 0x100 && rom32(c + 0x7c) == 0x70
 		&& rom32(c + 0x80) == PK_ENTRY_OFS && rom32(c + 0x84) == PK_TRAP_OFS
 		&& rom32(c + 0xa0) == PK_KDP && rom32(c + 0xa4) == PK_EDP;
-	if (pk_active)
-		fprintf(stderr, "NewWorld: NanoKernel v02.28 ROM; the host pseudo-kernel stands in for it\n");
+	if (!pk_active)
+		return false;
+
+	// The ROM's own NanoKernel stores its version and the size of its
+	// NanoKernelInfo with li r12,X; sth r12,0xfe4(r1) and 0xfe6(r1):
+	// v02.28 in 9.2.2, v02.24 in 9.2.1, v02.21 in 9.1. MPLibrary reads
+	// them back, so the PK reports the ROM's values.
+	uint32 version = 0, size = 0;
+	for (uint32 a = PK_NK_START; a < PK_NK_START + 0x8000 && !(version && size); a += 4) {
+		const uint32 li = rom32(a), sth = rom32(a + 4);
+		if ((li & 0xffff0000) == 0x39800000 && sth == 0xb1810fe4)
+			version = li & 0xffff;
+		if ((li & 0xffff0000) == 0x39800000 && sth == 0xb1810fe6)
+			size = li & 0xffff;
+	}
+	if (version && size)
+		pk_nk_version = version << 16 | size;
+	fprintf(stderr, "NewWorld: NanoKernel v%02x.%02x ROM; the host pseudo-kernel stands in for it\n",
+		pk_nk_version >> 24, (pk_nk_version >> 16) & 0xff);
 	return pk_active;
 }
 
@@ -136,17 +156,28 @@ bool PkActive(void)
  *  emulator to ROMBase+0x400000)
  */
 
+// The offset of the first copy of data in ROM[start, end), or 0
+static uint32 find_rom(uint32 start, uint32 end, const uint8 *data, uint32 len)
+{
+	for (uint32 ofs = start; ofs + len <= end; ofs++)
+		if (memcmp(ROMBaseHost + ofs, data, len) == 0)
+			return ofs;
+	return 0;
+}
+
 bool PkPatchROM(void)
 {
-	// The KCall trap table: twi 31,r31,N in every slot
+	// The KCall trap table: twi 31,r31,N in every slot, 17 slots in
+	// 9.2.x and 16 in 9.1
 	uint32 *tp = (uint32 *)(ROMBaseHost + PK_EMU_CODE_OFS + PK_TRAP_OFS);
-	for (int i = 0; i < PK_TRAP_SLOTS; i++) {
-		if ((ntohl(tp[i]) & 0xffffffe0) != 0x0fff0000) {
-			fprintf(stderr, "NewWorld: KCall slot %d holds %08x, not a twi\n", i, ntohl(tp[i]));
-			return false;
-		}
+	pk_trap_slots = 0;
+	while (pk_trap_slots < PK_TRAP_SLOTS && (ntohl(tp[pk_trap_slots]) & 0xffffffe0) == 0x0fff0000)
+		pk_trap_slots++;
+	if (pk_trap_slots < 16) {
+		fprintf(stderr, "NewWorld: KCall slot %d holds %08x, not a twi\n", pk_trap_slots, ntohl(tp[pk_trap_slots]));
+		return false;
 	}
-	for (int i = 0; i < PK_TRAP_SLOTS; i++)
+	for (int i = 0; i < pk_trap_slots; i++)
 		tp[i] = htonl(NativeOpcode(NATIVE_PK_CALL));
 
 	// The emulator finds its code and opcode table through ConfigInfo
@@ -157,9 +188,11 @@ bool PkPatchROM(void)
 	// Cuda send primitive (a0 = packet): it polls VIA1 with no timeout.
 	// Answer every request with noErr and no transfer, as the classic
 	// Egret patch does.
+	// (0x9bfa in 9.2.2, 0x9b2a in 9.2.1, 0xa85a in 9.1)
 	static const uint8 cuda_dat[] = {0x61, 0x00, 0x00, 0xe6, 0x66, 0x00, 0x00, 0xde};
-	if (memcmp(ROMBaseHost + 0x9bfa, cuda_dat, sizeof(cuda_dat)) == 0) {
-		uint16 *wp = (uint16 *)(ROMBaseHost + 0x9bfa);
+	uint32 cuda = find_rom(0x9000, 0xb000, cuda_dat, sizeof(cuda_dat));
+	if (cuda) {
+		uint16 *wp = (uint16 *)(ROMBaseHost + cuda);
 		wp[0] = htons(0x7000);			// moveq #0,d0
 		wp[1] = htons(0x4e75);			// rts
 	} else
@@ -168,11 +201,13 @@ bool PkPatchROM(void)
 	// PRAM byte read and write: our XPRAM image
 	static const uint8 pram_rd_dat[] = {0x2f, 0x00, 0x02, 0x81, 0x00, 0x00, 0x00, 0xff};
 	static const uint8 pram_wr_dat[] = {0x2f, 0x00, 0x02, 0x82, 0x00, 0x00, 0x00, 0xff};
-	if (memcmp(ROMBaseHost + 0x76bc, pram_rd_dat, 8) == 0 && memcmp(ROMBaseHost + 0x76d4, pram_wr_dat, 8) == 0) {
-		uint16 *wp = (uint16 *)(ROMBaseHost + 0x76bc);
+	// (0x76bc in 9.2.2, 0x75fc in 9.2.1, 0x80c0 in 9.1; the write 24 bytes on)
+	uint32 pram = find_rom(0x7000, 0x9000, pram_rd_dat, sizeof(pram_rd_dat));
+	if (pram && memcmp(ROMBaseHost + pram + 0x18, pram_wr_dat, sizeof(pram_wr_dat)) == 0) {
+		uint16 *wp = (uint16 *)(ROMBaseHost + pram);
 		wp[0] = htons(M68K_EMUL_OP_XPRAM2);
 		wp[1] = htons(0x4ed3);			// jmp (a3)
-		wp = (uint16 *)(ROMBaseHost + 0x76d4);
+		wp = (uint16 *)(ROMBaseHost + pram + 0x18);
 		wp[0] = htons(M68K_EMUL_OP_XPRAM3);
 		wp[1] = htons(0x4ed3);			// jmp (a3)
 	} else
@@ -243,15 +278,16 @@ static void forge_kernel_records(void)
 		{0xfd8, 0x68ffef20},	// NKProcessorInfo (KDP+0xf20)
 		{0xfdc, 0x011200a0},
 		{0xfe0, 0x68ffedc0},	// NKNanoKernelInfo (KDP+0xdc0)
-		{0xfe4, 0x02280160},	// version 02.28
+		{0xfe4, 0},				// version and size, below
 		{0xff0, 0x5fffedc0},	// NKSystemInfo (IRP+0xdc0)
 		{0xff4, 0x01070140},
 		{0xff8, 0x68ffef20},	// NKProcessorInfo again
 		{0xffc, 0x011200a0},
 	};
 	for (size_t i = 0; i < sizeof(info) / sizeof(info[0]); i++) {
-		WriteMacInt32(kdp + info[i][0], info[i][1]);
-		WriteMacInt32(irp + info[i][0], info[i][1]);
+		const uint32 v = info[i][0] == 0xfe4 ? pk_nk_version : info[i][1];
+		WriteMacInt32(kdp + info[i][0], v);
+		WriteMacInt32(irp + info[i][0], v);
 	}
 
 	// NanoKernelInfo: the blue process and task, MPLibrary reads them
@@ -318,9 +354,21 @@ static void forge_kernel_records(void)
 	WriteMacInt32(kdp + 0x1074, dispatch_table());
 	WriteMacInt32(kdp + 0x1078, emu_code());
 
-	// 68k reset vectors, from the ROM's low-memory image
+	// Low memory, from ConfigInfo's list of (address, value) pairs that
+	// ends with address 0. It starts at +0xff4 in 9.2.x, with only the
+	// 68k reset pc in it, and at +0xfd4 in 9.1. Values in the ROM's
+	// physical range are moved to where the ROM is here.
 	WriteMacInt32(0, 0x00100000);
-	WriteMacInt32(4, ROMBase + (rom32(0x30dff8) - PK_ROM_SHADOW));
+	for (uint32 a = PK_CONFIG_INFO + rom32(PK_CONFIG_INFO + 0xb0); a + 8 <= PK_CONFIG_INFO + 0x1000; a += 8) {
+		const uint32 addr = rom32(a);
+		uint32 val = rom32(a + 4);
+		if (addr == 0)
+			break;
+		if (val - PK_ROM_SHADOW < ROM_SIZE)
+			val = ROMBase + (val - PK_ROM_SHADOW);
+		pk_log("low memory %04x = %08x\n", addr, val);
+		WriteMacInt32(addr, val);
+	}
 }
 
 static uint32 pk_cur_cb = PK_ECB;				// context block that runs
@@ -944,6 +992,10 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 	case 10:		// after a task's end
 		OK();
 
+	case 11:		// is task r3 (0: the current one) the blue task -> r3
+		g[3] = (g[3] ? g[3] : pk_cur) == PK_BLUE;
+		return CALL_DONE;
+
 	case 12:		// MPCurrentTaskID -> r3, label r4
 		g[3] = pk_cur;
 		g[4] = cur_label();
@@ -1358,7 +1410,7 @@ void PkHandleTrap(powerpc_registers *r)
 {
 	char what[192];
 	const uint32 table = trap_table();
-	if (r->pc - table > 4 * (PK_TRAP_SLOTS - 1) || (r->pc & 3)) {
+	if (r->pc - table > 4 * (pk_trap_slots - 1) || (r->pc & 3)) {
 		snprintf(what, sizeof(what), "pseudo-kernel call from %08x, outside the trap table", r->pc);
 		pk_halt(what, r);
 		return;

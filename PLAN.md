@@ -1831,6 +1831,49 @@ disk-clean-904.hfv.
     NanoKernel handles in its pending path at 0x50312cb0. Suspect our
     refusal leaves the emulator in a state the glue does not expect.
     9.0.4 still boots to the Finder with jit false and true.
+11. 9.1 and 9.2.1, each booted from its install CD onto a blank 1 GB
+    HFS disk (`bootdriver -62`, jit false). Both now stop where 9.2.2
+    does, so the SysError 0x3f2 is common to the whole line.
+
+    | Release | Media | "Mac OS ROM" | NanoKernel |
+    |---|---|---|---|
+    | 9.1 | Mac OS 9.1 Install CD (691-2746-A).dmg | 2,448,456 bytes, parcels | v02.21, info 0x140 bytes |
+    | 9.2.1 | macos921.iso; MacOS921_Internal.iso holds the same ROM file | 2,552,508 bytes, parcels | v02.24, info 0x160 bytes |
+    | 9.2.2 | the 9.2.2 test images (an eMac ROM) | 2,782,462 bytes, parcels | v02.28, info 0x160 bytes |
+
+    - The 9.1 .dmg is a raw CD image with 2352-byte MODE1 sectors; it
+      has to be cut to 2048-byte sectors before the emulator can use
+      it. Its ROM's boot script says `lzss-offset`, but the data there
+      is a parcels image. The `Apple Mac OS 9.2.1.7z` archive was not
+      unpacked, as the two 9.2.1 ISOs already give the ROM. No plain
+      9.2 media has turned up.
+    - All three ROMs match the PK's ConfigInfo detector. The PK now
+      reads the NanoKernel version from the ROM (`li r12,v; sth
+      r12,0xfe4(r1)`) and reports it in the NanoKernel info record.
+    - What 9.1 and 9.2.1 needed: the Cuda send and PRAM routines are
+      found by search (0x9bfa/0x76bc in 9.2.2, 0x9b2a/0x75fc in 9.2.1,
+      0xa85a/0x80c0 in 9.1); 9.1's RunDiags call sits right before the
+      pattern rather than 8 bytes before, and its MemTop fix at 0x11a;
+      9.1's KCall trap table has 16 twi slots, not 17; and ConfigInfo
+      +0xb0 gives the start of a list of (address, value) pairs for
+      low memory, at +0xff4 in 9.2.x (only the 68k reset pc) and at
+      +0xfd4 in 9.1 (reset pc, then 0xc20, 0x104, 0x824 and 0x1d4).
+      The PK writes the whole list. 9.1 also makes MP call 11 (is task
+      r3 the blue task), which the PK now answers as the NanoKernel
+      does.
+    - 9.1: the 68k `_SysError` spin at 0x50004850, d0 = 0x3f2. Last PK
+      events: alternating KCall 0/1 around `sc -1` calls from
+      0x50114c84 and 0x501154fc, then `sc -1 lr 50106c58 r3 50004a80`
+      (the SysError glue) and `kcall 0 lr 500fa728 r3 000000ff r4
+      00001002 ctx alt`.
+    - 9.2.1: the spin at 0x500046f0, d0 = 0x3f2. Last events: the same
+      pattern with `sc -1` from 0x50109184 and 0x501099fc, then `sc -1
+      lr 500fb114 r3 50004920` and `kcall 0 lr 500eea78 r3 000000ff r4
+      00001002 ctx alt`.
+    - 9.2.2 unchanged: spin at 0x500047b0, last `sc -1 lr 500fb988 r3
+      500049e0`, `kcall 0 lr 500ef238 ... r4 00001002 ctx alt`.
+
+    9.0.4 still boots to the Finder with jit false and true.
 
 ### Icons from the logo (2026-12-10)
 
