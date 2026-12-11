@@ -23,7 +23,7 @@ Read these alongside this file:
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
 | macOS on Intel | Upstream supports it. Not built on this fork. |
-| Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb) and headless. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display or under Wayland; seamless mode not tried. See PLAN.md, "Linux arm64". |
+| Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Linux arm64". |
 | Linux on x86-64 | Not built on this fork. |
 | Windows (MinGW, 32-bit) | Built once on this fork. Booting a guest there is unverified, and the build still produces `SheepShaver.exe`. |
 | Haiku | Not ported. |
@@ -112,7 +112,12 @@ The result is `SheepRazor` in that folder.
   runs the guest headless at 1024×768. Use testctl's `shot` to see the
   screen. To check the X11 path without a display, run under Xvfb
   (`apt-get install xvfb`; `Xvfb :99 -screen 0 1280x1024x24`, then
-  `DISPLAY=:99 SDL_VIDEO_DRIVER=x11`).
+  `DISPLAY=:99 SDL_VIDEO_DRIVER=x11`). For Wayland and XWayland, run a
+  compositor of your own with wlroots' headless back end, for example
+  `WLR_BACKENDS=headless labwc -s COMMAND`, with `SDL_VIDEO_DRIVER`
+  `wayland` or `x11` inside it; `grim` takes its picture. Give it a
+  runtime directory of its own (`XDG_RUNTIME_DIR`) when a VNC server
+  attaches to the desktop user's compositors.
 
 Upstream's notes are in [README.upstream.md](README.upstream.md).
 

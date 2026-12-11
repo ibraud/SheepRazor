@@ -1943,19 +1943,56 @@ so the runs below were headless.
   20 s, about 1,100 a second.
 - Quake III demo, on a copy of the Quake disk used for the JIT timings, with this
   tree's plug-ins, window mode 1024×768, JIT, `nosound`: `timedemo`
-  demo001 ran 1346 frames in 67.5 s, 19.9 fps, drawn correctly
-  (screenshot mid-demo). A second run, with `top` and `perf` sampling
-  part of it, gave 18.4 fps. On the Mac, main's build gives 47.9–55.3
-  fps on the same disk and demo (runs from the JIT work, not yet in this log).
-- The Pi is held back by the processor, not the GPU. In the demo the
-  emulator thread used about 98% of a core and the redraw thread 7%. A
-  15 s `perf` sample (from about 22 s after the keys, so partly the map
-  loading): Mesa and the V3D driver 3%; the block lookup
-  (`ppc_jit_aarch64_compile`, `jit_compile_block`) 14%; generated code
-  22%; the interpreter 6%; `jit_sync_written` 3%; per swap, the copy of
-  the picture into the guest's screen (`memcpy` 7%, `present` 5%) and
-  the window's visible region (`and_region`, 4%); the redraw thread 10%
-  (`memcmp` 6.5%). glibc picks `__memcpy_generic` on this core.
+  demo001 ran 1346 frames in 67.5 s and 67.6 s, 19.9 fps (n=2, fresh
+  disk copies), drawn correctly (screenshot mid-demo). A run with
+  `top` and `perf` sampling during the map's loading gave 18.4 fps. On
+  the Mac, main's build gives 47.9–55.3 fps on the same disk and demo
+  (runs from the JIT work, not yet in this log).
+- Where the time goes, sampled 40 to 60 s after the keys (the map loads
+  for about 20 s, so this is the demo itself): the emulator thread used
+  81% of a core and the redraw thread 9.5%, so the emulator waits about
+  a fifth of the time; `perf` sees only time on the processor, so this
+  does not say whether those waits are for the GPU. In a 15 s `perf`
+  sample: Mesa and the V3D driver 3%; generated code 14%;
+  `jit_sync_written` (guest stores over compiled code: Quake III
+  compiles its game code to PowerPC) 9%; the block lookup
+  (`ppc_jit_aarch64_compile`, `jit_compile_block`) 9%; the interpreter
+  5%; per swap, the copy of the picture into the guest's screen
+  (`memcpy` 10% across both threads, `present` 4%) and the window's
+  visible region (`and_region`, 4%); in the redraw thread, `memcmp` 7%.
+  glibc picks `__memcpy_generic` on this core. The sample during the
+  loading was much the same, with more lookup (14%) and less
+  `jit_sync_written` (3%).
+- Graphing Calculator's Surfaces demo through the RAVE plug-in (`rave
+  true`, the bench below otherwise, JIT, n=1): `RAVE_LOG` says every
+  draw context is "drawn by vulkan"; 53.2 and 44.4 f/s in the two
+  windows, against 27.6 and 23.2 f/s for Graphing Calculator's own
+  drawing on the Pi. The picture is right (shaded, checkered surface).
+
+Wayland and XWayland (2026-12-10). The Pi had no desktop session to run
+on: only the display manager's greeter (on X11), no one logged in, and
+neither HDMI port connected. Starting one would have meant a password or
+a change to the display manager, so the emulator ran instead in a
+compositor of its own: labwc 0.20.2 with wlroots' headless back end
+(`WLR_BACKENDS=headless`, GLES2 renderer on V3D), its socket in a
+runtime directory of its own, so that the system's wayvnc, which looks
+in the active seat user's `/run/user`, could not attach to it. The
+output was set to 1920×1080 with `wlr-randr`, and pictures of it taken
+with `grim`. The GL test VM (plain test program, JIT, `rave` and
+`opengl` on) in window mode 1024×768:
+
+- Natively on Wayland (`SDL_VIDEO_DRIVER=wayland`, no `DISPLAY`): boots
+  to the test program in 26.3 s; the compositor's picture shows the
+  window with labwc's title bar and the program's triangle drawn.
+  Vulkan on V3D for the guest's GL, SDL's `opengl` renderer (EGL) for
+  the window. About 900 changes of the guest screen a second (one 2 s
+  count). At labwc's first output size, 1280×720, the guest's screen
+  came out 1024×720: the window is cut to fit the display.
+- Through XWayland (`SDL_VIDEO_DRIVER=x11`, `DISPLAY` labwc's `:1`):
+  the same, about 1,000 a second (one 2 s count). labwc logged a few
+  X window manager errors as the window closed.
+
+A physical display is still untried.
 
 Speed: the Graphing Calculator bench as in the Windows notes, but at
 1024×768 and with the window not zoomed (the offscreen limit). Graphing
