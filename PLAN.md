@@ -1800,7 +1800,30 @@ Not yet checked: whether Quake's OpenGL output reached the window at
 7.5 frames a second before, or only the pointer did.
 
 Candidate fix: a default of 1 in this tree, after measuring the idle CPU
-cost.
+cost. Done: `frameskip` defaults to 1 since main fabd8e3f (2026-12-10,
+the user's decision; still settable in the prefs). The cost is measured
+below, under "Frame presentation and idle CPU".
+
+### Frame presentation and idle CPU (2026-12-10)
+
+Question: what `frameskip 1` costs, and how to keep the redraw and the
+idle guest cheap.
+
+**The cost of `frameskip 1`, first measurement.** Main fabd8e3f; window
+mode 1024 by 768, `jit true`, `nosound`, `idlewait true`, a fresh copy
+of the clean 9.0.4 disk; idle at the Finder; CPU of the whole process
+over 30 s, starting 90 s after launch.
+
+| Run | frameskip | CPU, % of a core | Load (1/5/15 min) |
+|---|---|---|---|
+| 1 | 1 (default) | 11.9 | 27.2 / 14.1 / 13.4 |
+| 2 | 8 | 7.3 | 18.9 / 19.1 / 15.8 |
+| 3 | 1 (default) | 12.5 | 12.4 / 16.5 / 15.2 |
+| 4 | 8 | 7.3 | 12.5 / 15.4 / 15.0 |
+
+Means: 12.2% at 1, 7.3% at 8. `frameskip 1` costs about 5 points of a
+core with the guest idle, and 7.3% at 8 is itself high for a guest
+doing nothing.
 
 ## 4. Testing
 
