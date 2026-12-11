@@ -2832,7 +2832,9 @@ static void seamless_tick(void)
 		// A program that takes the whole screen, such as a full-screen
 		// game, hides the guest's menu bar: desktop mode for as long as it
 		// is hidden (see AutoDesktop). (The guest also sets its height to
-		// 0 while a contextual menu is open.) The test switch stands in
+		// 0 while a contextual menu is open.) The height read is the
+		// current process's, and background processes get short turns:
+		// AutoDesktop leaves out short runs. The test switch stands in
 		// for the application being active, and keeps the Space away.
 		{
 			static bool pref_read = false;

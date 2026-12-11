@@ -252,6 +252,35 @@ static int test_auto_desktop(void)
 		s.run(600, true);
 		AUTO_CHECK(!s.desktop && s.ons == 0, "on although turned off");
 	}
+	{	// MBarHeight is per process, and background processes get a turn of
+		// a tick or two every half second or so (seen in a VM): a game in
+		// front that lets them run still gets desktop mode, and loses it
+		// once its menu bar is back although one of them reads 0
+		AutoSim s;
+		s.run(600, false);
+		for (int i = 0; i < 20; i++) { s.run(28, true); s.run(2, false); }
+		AUTO_CHECK(s.desktop && s.ons == 1 && s.offs == 0, "not on for a game that lets background processes run");
+		for (int i = 0; i < 2; i++) { s.run(28, false); s.run(2, true); }
+		AUTO_CHECK(s.desktop, "off before a second and a half with the menu bar back");
+		for (int i = 0; i < 10; i++) { s.run(28, false); s.run(2, true); }
+		AUTO_CHECK(!s.desktop && s.ons == 1 && s.offs == 1, "not off with the menu bar back and a background process at 0");
+	}
+	{	// The menu bar up in front, a background process at 0: never on
+		AutoSim s;
+		for (int i = 0; i < 40; i++) { s.run(28, false); s.run(2, true); }
+		AUTO_CHECK(s.ons == 0, "on for a background process's menu bar");
+	}
+	{	// A run longer than GLITCH_TICKS counts from its start, and a short
+		// one inside it as more of the same
+		AutoSim s;
+		s.run(600, false);
+		s.run(seamless::AutoDesktop::GLITCH_TICKS + 1, true);
+		s.run(2, false);
+		s.run(seamless::AutoDesktop::ENTER_TICKS - seamless::AutoDesktop::GLITCH_TICKS - 4, true);
+		AUTO_CHECK(!s.desktop, "on before half a second");
+		s.run(1, true);
+		AUTO_CHECK(s.desktop, "not on after half a second, short run inside");
+	}
 	#undef AUTO_CHECK
 	return fails;
 }

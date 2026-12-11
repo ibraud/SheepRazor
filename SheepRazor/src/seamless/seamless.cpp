@@ -225,11 +225,21 @@ void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy)
 
 AutoDesktop auto_desktop;
 
-int AutoDesktop::Tick(bool hidden, bool desktop, bool settled)
+int AutoDesktop::Tick(bool hidden_now, bool desktop, bool settled)
 {
-	const int most = 1 << 30;
-	hidden_ticks = hidden ? (hidden_ticks < most ? hidden_ticks + 1 : most) : 0;
-	shown_ticks = hidden ? 0 : (shown_ticks < most ? shown_ticks + 1 : most);
+	// A run of the other value counts once it is longer than GLITCH_TICKS,
+	// from its start; a shorter one counts as more of the same
+	if (hidden_now == hidden)
+		contrary = 0;
+	else if (++contrary > GLITCH_TICKS) {
+		hidden = hidden_now;
+		run = contrary - 1;
+		contrary = 0;
+	}
+	if (run < (1 << 30))
+		run++;
+	const int hidden_ticks = hidden ? run : 0;
+	const int shown_ticks = hidden ? 0 : run;
 	if (settled && rest > 0)		// The wait after a switch starts once it is over
 		rest--;
 	if (owned && !desktop) {

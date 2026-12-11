@@ -38,8 +38,10 @@
  *    cursor               -> ok guest 0|1 host 0|1 displays D1 D2 ... hot X Y (the guest shows its cursor on
  *                            some display; SDL shows the host cursor; each display's state; the hot spot)
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
- *    poke ADDR HEXBYTES   -> ok (write guest low memory or RAM, at most 16 bytes; e.g. poke 0xbaa 0000 hides the
- *                            menu bar as a full-screen game does)
+ *    poke ADDR HEXBYTES   -> ok (write guest low memory or RAM, at most 16 bytes; e.g. poke 0xbaa 0000 sets
+ *                            the menu bar's height to 0 as a full-screen game does. Low-memory globals such
+ *                            as this one are kept per process: the write goes to whichever process is current
+ *                            at the time, not always the one in front)
  *    fps X Y W MS         -> ok CHANGES MS (watch W pixels of screen row Y from X for MS
  *                         milliseconds and count how often they change: frames drawn there)
  *    quit                 close this connection

@@ -127,20 +127,26 @@ void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy);
 // and says whether to turn desktop mode on (+1) or off (-1). Each way waits
 // for the menu bar to stay so a while, and after a switch the next one
 // waits too: going into the Space and out of it is a visible animation.
+// MBarHeight is kept per process, and the tick reads the current one's:
+// background processes, given a turn of a tick or two, read the other way.
+// So a run of the other value up to GLITCH_TICKS long does not count.
 // Desktop mode is turned off only if this turned it on: if the user had
 // it on already, or turns it off or on meanwhile, it is theirs. Turned off
 // by them while the program runs, it stays off until the menu bar is back.
 class AutoDesktop {
 public:
-	enum { ENTER_TICKS = 30, LEAVE_TICKS = 90, REST_TICKS = 120 };
-	AutoDesktop() : enabled(true), owned(false), refused(false), hidden_ticks(0), shown_ticks(0), rest(0) {}
-	int Tick(bool hidden, bool desktop, bool settled);
+	enum { ENTER_TICKS = 30, LEAVE_TICKS = 90, REST_TICKS = 120, GLITCH_TICKS = 6 };
+	AutoDesktop() : enabled(true), owned(false), refused(false), hidden(false), run(0), contrary(0), rest(0) {}
+	int Tick(bool hidden_now, bool desktop, bool settled);
 	void Enable(bool on) { enabled = on; }
 	bool Enabled(void) const { return enabled; }
 	bool Owned(void) const { return owned; }
 private:
 	bool enabled, owned, refused;
-	int hidden_ticks, shown_ticks, rest;
+	bool hidden;			// The menu bar, short runs of the other value left out
+	int run;				// Ticks it has been so
+	int contrary;			// Ticks the other value has been read in a row
+	int rest;
 };
 extern AutoDesktop auto_desktop;
 
