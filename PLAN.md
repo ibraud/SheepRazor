@@ -4571,9 +4571,74 @@ the host were the same. The selected icon is drawn darker in grey, and on
 deselecting a light band and some edge pixels stay, until the window is
 redrawn. It follows the setup, a display at 256 colours that is not the
 main one beside a main display at millions, whichever driver it is
-(display 1 is upstream's), and gfxaccel does not change it. So it is taken
-as the guest's own behaviour (the Finder's or Icon Services') and is not
-changed here. The way round it is the same depth on both displays.
+(display 1 is upstream's), and gfxaccel does not change it. It was first
+taken as the guest's own behaviour and left. The owner asked for the cause.
+
+Traced, 2026-12-11. First a watch on display 2's frame rows under the
+icon, then a trace of Icon Services' calls, with jit and gfxaccel off:
+
+- **Two paths draw the icon, at two depths.**
+  - Selecting and deselecting draw the icon straight into the window.
+    Icon Services' quick path takes the depth from the current device's
+    pixel map: one instruction, `lha r22,32(r3)`, reads its pixel size. It
+    does not go through DeviceLoop and does not look at the other devices.
+  - For a window drawn on directly, the current device is the main display,
+    whichever display the window is on. The port's pixel map is the main
+    screen's, with the global origin as its bounds.
+  - So with the main display at millions, the quick path draws from the
+    icon's 32-bit data. Display 2 at 256 colours gets those colours through
+    its inverse table, each rounded to the nearest of its 256.
+  - The Finder's own redraw (shading or unshading the window, or an
+    update) makes the window's display the current device. It draws
+    through an offscreen world at 8 bits, from the icon's 8-bit data.
+  - Deselecting leaves 201 pixels where the two differ. A redraw puts them
+    right.
+  - Icon Services' slow path does go device by device, through DeviceLoop,
+    with the right depth for each: 8 for display 2's device, 32 for the
+    main one. It is taken only when the quick path cannot draw (no data for
+    the depth, some transforms).
+- **The reverse** (main display at 256, display 2 at millions): the quick
+  path draws from the 8-bit data on display 2, the redraw from the 32-bit
+  data. That leaves 762 pixels after deselecting and none after a redraw.
+- **Our driver is not the cause.** Display 2 at 256 colours is a
+  colour-table device, its colour table seed and inverse table seed in
+  step. The `dm main` row above shows the same 201 pixels with upstream's
+  driver as the display that is not the main one.
+- The window's proxy icon in the title bar is drawn by the same quick path
+  at the main display's depth. Nothing else draws it, so it leaves nothing
+  behind.
+
+**Fix.** The narrowest place to make the two paths agree is the quick
+path's depth:
+
+- **The patch.** In memory, the instruction that reads the current
+  device's pixel size is replaced by a native operation
+  (`NATIVE_ICON_DEPTH`, in `video.cpp` and `icon_depth.h`).
+- **What it gives.** When the current device is a screen device and the
+  port draws straight on its frame buffer, the pixel size of the screen
+  device that holds most of the icon. Otherwise (offscreen worlds,
+  printing), the depth read as before.
+- **Finding the routine.** The same search of the guest's RAM as the
+  Finder row-bytes patch, 2 MB a tick, made only while the displays differ
+  in depth. Three words around the routine are checked: the places the
+  native operation reads from.
+- **Unit test.** The pure part, `tests/seamless/test_icon_depth.cpp`, has
+  17 cases and runs in `run.sh`.
+
+Before and after, background VM: select, then deselect, an icon in a Finder
+window on display 2. The table gives the pixels changed:
+
+| Main display | Display 2 | Settings | Before | After |
+|---|---|---|---|---|
+| millions | 256 | jit, gfxaccel off | 201 | 0 |
+| 256 | millions | jit, gfxaccel off | 762 | 0 |
+| millions | thousands | jit, gfxaccel off | not measured | 0 |
+| 256 | 256 | jit, gfxaccel off | 0 | 0 |
+| millions | 256 | jit, gfxaccel on | 291 | 0 |
+| 256 | millions | jit, gfxaccel on | not measured | 0 |
+
+The selected icon still draws darker, with its name highlighted. The patch
+was in place within the 4 s waited after the depth change.
 
 **Item 9, from the code.** The owner believes the desktop seen on the way
 back into the game was the guest's. A game switched away from gives the

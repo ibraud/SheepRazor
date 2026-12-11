@@ -170,6 +170,9 @@ static inline void VideoStatsGLRead(uint64) {}
 static inline void VideoStatsPump(uint64) {}
 #endif
 
+// SheepRazor: the depth Icon Services draws an icon at (see video.cpp)
+extern int16 IconDrawDepth(int16 depth, uint32 cur_gdh, uint32 port, uint32 rect);
+
 extern int16 VSLDoInterruptService(uint32 arg1);
 extern void NQDMisc(uint32 arg1, uintptr arg2);
 

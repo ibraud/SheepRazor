@@ -39,6 +39,7 @@
 #include "user_strings.h"
 #include "version.h"
 #include "thunks.h"
+#include "icon_depth.h"
 #include "opengl.h"
 
 #define DEBUG 0
@@ -473,39 +474,132 @@ static bool any_wide_rows(void)
 	return false;
 }
 
-static void patch_finder_row_bytes(void)
+// Search the next 2 MB of the guest's RAM, going round from POS, for the code
+// given, at word boundaries, and pass FOUND the guest address of each place
+// it is
+static void search_ram(uint32 &pos, const uint8 *code, uint32 size, void (*found)(uint32 addr))
 {
-	// lha r4,4(r5); lha r0,0x20(r5); clrlwi r27,r4,19; lwz r28,0(r5)
-	static const uint8 code[16] = { 0xa8,0x85,0x00,0x04, 0xa8,0x05,0x00,0x20, 0x54,0x9b,0x04,0xfe, 0x83,0x85,0x00,0x00 };
 	const uint32 chunk = 2 * 1024 * 1024;
-	static uint32 pos = 0;
-	if (RAMSize < sizeof(code) || RAMBaseHost == NULL || !any_wide_rows())
+	if (RAMSize < size || RAMBaseHost == NULL)
 		return;
 	if (pos >= RAMSize)
 		pos = 0;
 	uint32 len = RAMSize - pos;
-	if (len > chunk + sizeof(code))
-		len = chunk + sizeof(code);			// The chunks overlap by the length of what is looked for
+	if (len > chunk + size)
+		len = chunk + size;			// The chunks overlap by the length of what is looked for
 	const uint8 *end = RAMBaseHost + pos + len;
-	for (const uint8 *p = RAMBaseHost + pos; (size_t)(end - p) >= sizeof(code); p++) {
-		p = (const uint8 *)memchr(p, code[0], (size_t)(end - p) - sizeof(code) + 1);
+	for (const uint8 *p = RAMBaseHost + pos; (size_t)(end - p) >= size; p++) {
+		p = (const uint8 *)memchr(p, code[0], (size_t)(end - p) - size + 1);
 		if (p == NULL)
 			break;
-		if (((p - RAMBaseHost) & 3) == 0 && memcmp(p, code, sizeof(code)) == 0) {
-			const uint32 addr = RAMBase + (uint32)(p - RAMBaseHost) + 8;
-			WriteMacInt32(addr, 0x549b04be);	// clrlwi r27,r4,18: all 14 bits
-			FlushCodeCache(addr, addr + 4);
-			VideoLog("Finder row bytes mask put right at %08x", addr);
-			fprintf(stderr, "video: Finder row bytes mask put right at %08x\n", (unsigned)addr);
-		}
+		if (((p - RAMBaseHost) & 3) == 0 && memcmp(p, code, size) == 0)
+			found(RAMBase + (uint32)(p - RAMBaseHost));
 	}
 	pos += chunk;
+}
+
+static void finder_row_bytes_found(uint32 at)
+{
+	const uint32 addr = at + 8;
+	WriteMacInt32(addr, 0x549b04be);	// clrlwi r27,r4,18: all 14 bits
+	FlushCodeCache(addr, addr + 4);
+	VideoLog("Finder row bytes mask put right at %08x", addr);
+	fprintf(stderr, "video: Finder row bytes mask put right at %08x\n", (unsigned)addr);
+}
+
+static void patch_finder_row_bytes(void)
+{
+	// lha r4,4(r5); lha r0,0x20(r5); clrlwi r27,r4,19; lwz r28,0(r5)
+	static const uint8 code[16] = { 0xa8,0x85,0x00,0x04, 0xa8,0x05,0x00,0x20, 0x54,0x9b,0x04,0xfe, 0x83,0x85,0x00,0x00 };
+	static uint32 pos = 0;
+	if (any_wide_rows())
+		search_ram(pos, code, sizeof(code), finder_row_bytes_found);
+}
+
+/*
+ *  Icon Services and displays of different depths
+ *
+ *  Icon Services (seen in 9.0.4) draws an icon the quick way, when it can,
+ *  from its colour data for one depth: that of the current device, which
+ *  for a window drawn on directly is the main display, whichever display
+ *  the window is on. The Finder's own redraw makes the window's display the
+ *  current device and draws through an offscreen world. With the displays
+ *  at different depths, an icon on another display was drawn from the other
+ *  depth's data when it was selected and deselected, and pixels of it were
+ *  left a shade off (see icon_depth.h).
+ *
+ *  The instruction that reads the depth, lha r22,32(r3), is replaced by a
+ *  native operation (NATIVE_ICON_DEPTH) that gives the depth of the screen
+ *  device under the icon. The routine is searched for in the same way as
+ *  the Finder's above, and only while the displays have different depths.
+ *  Once put right it stays so: with the depths the same again it gives the
+ *  depth it gave before.
+ */
+
+static bool displays_differ_in_depth(void)
+{
+	const uint32 depth = primary_ctx.modes[*primary_ctx.cur].viAppleMode;
+	for (int i = 0; i < VIDEO_EXTRA_MAX; i++) {
+		const ExtraDisplay &x = extras[i];
+		if (x.present && !x.inactive && x.cur >= 0 && x.cur < (int)(sizeof(x.modes) / sizeof(x.modes[0])) && x.modes[x.cur].viAppleMode != depth)
+			return true;
+	}
+	return false;
+}
+
+namespace {
+struct GuestMemory {
+	bool ok(uint32 a, uint32 n) const
+	{
+		if (a < 0x3000)
+			return n <= 0x3000 - a;			// Low memory
+		return a >= RAMBase && a - RAMBase < RAMSize && n <= RAMSize - (a - RAMBase);
+	}
+	uint16 r16(uint32 a) const { return ReadMacInt16(a); }
+	uint32 r32(uint32 a) const { return ReadMacInt32(a); }
+};
+}
+
+int16 IconDrawDepth(int16 depth, uint32 cur_gdh, uint32 port, uint32 rect)
+{
+	return icon_depth::icon_draw_depth(GuestMemory(), depth, cur_gdh, port, rect);
+}
+
+#if EMULATED_PPC
+static void icon_depth_found(uint32 at)
+{
+	// What the native operation reads must be where it looks: the icon's
+	// rectangle kept in r23 at the routine's start (addi r23,r3,0, 80 bytes
+	// before), the port and device from GetGWorld(r1+316, r1+312), 44 bytes before
+	if (at - RAMBase < 80 || ReadMacInt32(at - 80) != 0x3ae30000
+	 || ReadMacInt32(at - 44) != 0x3861013c || ReadMacInt32(at - 40) != 0x38810138)
+		return;
+	const uint32 addr = at + 20;
+	WriteMacInt32(addr, NativeOpcode(NATIVE_ICON_DEPTH));
+	FlushCodeCache(addr, addr + 4);
+	VideoLog("Icon Services depth read put right at %08x", addr);
+	fprintf(stderr, "video: Icon Services depth read put right at %08x\n", (unsigned)addr);
+}
+#endif
+
+static void patch_icon_depth(void)
+{
+#if EMULATED_PPC
+	// lwz r3,312(r1); cmpwi r28,2; lwz r3,0(r3); lwz r3,22(r3); lwz r3,0(r3);
+	// lha r22,32(r3); beq: the current device's pixel size
+	static const uint8 code[28] = { 0x80,0x61,0x01,0x38, 0x2c,0x1c,0x00,0x02, 0x80,0x63,0x00,0x00, 0x80,0x63,0x00,0x16,
+		0x80,0x63,0x00,0x00, 0xaa,0xc3,0x00,0x20, 0x41,0x82,0x00,0x0c };
+	static uint32 pos = 0;
+	if (displays_differ_in_depth())
+		search_ram(pos, code, sizeof(code), icon_depth_found);
+#endif
 }
 
 // From the VBL interrupt
 void VideoConnectInterrupt(void)
 {
 	patch_finder_row_bytes();
+	patch_icon_depth();
 	for (int i = 0; i < VIDEO_EXTRA_MAX; i++) {
 		ExtraDisplay *x = &extras[i];
 		if (!x->present || !x->data)
