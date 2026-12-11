@@ -49,6 +49,8 @@
 #include <sys/shm.h>
 #endif
 #include <stdarg.h>
+#include <map>
+#include <deque>
 
 #include "cpu_emulation.h"
 #include "main.h"
@@ -323,6 +325,7 @@ static void forge_kernel_records(void)
 
 static uint32 pk_cur_cb = PK_ECB;				// context block that runs
 static bool pk_alt_ctx = false;					// an alternate context runs (not the emulator)
+static void mp_reset(void);
 
 uint32 PkStart(powerpc_registers *r)
 {
@@ -347,6 +350,7 @@ uint32 PkStart(powerpc_registers *r)
 	r->pc = entry;
 	pk_cur_cb = PK_ECB;
 	pk_alt_ctx = false;
+	mp_reset();
 	pk_log("start: entry %08x, r3 %08x, r4 %08x\n", entry, r->gpr[3], r->gpr[4]);
 	return entry;
 }
@@ -415,15 +419,935 @@ static void pk_halt(const char *what, powerpc_registers *r)
 
 
 /*
- *  MP services (MPCall N), not there yet
+ *  MP services (sc N, or KCall 8 with N in r0)
+ *
+ *  One CPU. The blue task is the emulator with its native code; MP tasks
+ *  are coroutines on the CPU thread, each running until it waits, delays
+ *  or yields. Blue never blocks: a wait it cannot meet at once returns
+ *  kMPBlueBlockingErr, and blue polls with MPDelayUntilSys. Arguments
+ *  and results are in r3-r10 as the NanoKernel's handlers use them.
  */
 
-static bool pk_mpcall(powerpc_registers *r, uint32 sel)
+enum {
+	kMPNoCpuPluginErr = -29286,
+	kMPBlueBlockingErr = -29293,
+	kMPDeletedErr = -29295,
+	kMPTimeoutErr = -29296,
+	kMPInsufficientResourcesErr = -29298,
+	kMPInvalidIDErr = -29299,
+	kParamErrMP = -50
+};
+
+// MPOpaqueIDClass values; MPGetNextID takes them from the guest
+enum { ID_PROCESS = 1, ID_TASK = 2, ID_TIMER = 3, ID_QUEUE = 4, ID_SEMAPHORE = 5,
+	ID_CRITICAL = 6, ID_ADDRSPACE = 8, ID_EVENT = 9, ID_AREA = 11, ID_NOTIFY = 12 };
+
+// Objects that exist before the system starts
+const uint32 PK_PROCESS = 0x00000001;
+const uint32 PK_BLUE = 0x00050001;
+const uint32 PK_PAGE_QUEUE = 0x00040001;
+const uint32 PK_RAM_AREA = 0x000a0001;
+const uint32 PK_CPU = 0x00020001;
+
+struct PkMsg { uint32 w[3]; };
+
+// One kernel object. Per class:
+//   PROCESS:   a = 2 once terminated
+//   TASK:      a = its process, d = its label (MPCall 63, sc -2)
+//   SEMAPHORE: a = maximum, b = value
+//   CRITICAL:  a = depth, b = owner task, c = owner key
+//   QUEUE:     msgs, a = reserve
+//   EVENT:     a = pending flags, b = 0x10 | SWI level (MPCall 54)
+//   AREA:      a = base, b = length, c = PTE config, d = backing provider
+//   TIMER:     the t* fields
+struct PkObj {
+	int cls;
+	uint32 owner;
+	uint32 a, b, c, d;
+	uint32 tq, tmsg[3], tsem, tev, tflags;
+	bool keep;
+	uint64 due, armed;
+	std::deque<PkMsg> msgs;
+};
+
+struct PkRegs {
+	uint32 gpr[32];
+	uint64 fpr[32];
+	powerpc_vr vr[32];
+	uint32 cr, xer, vscr, vrsave, fpscr, lr, ctr, pc;
+};
+
+enum PkTaskState { T_CREATED, T_READY, T_RUNNING, T_WAITING, T_DELAYED };
+
+struct PkTask {
+	uint32 id;
+	PkTaskState state;
+	PkRegs regs;
+	int wait_cls;		// ID_* it waits on, 0 for none
+	uint32 wait_id;
+	uint64 wait_due;	// timebase, 0 = for ever
+	uint32 entry, toc, r12, lr0, term_q;
+};
+
+static std::map<uint32, PkObj> pk_objs;
+static std::map<uint32, PkTask> pk_tasks;
+static uint32 pk_next_index;
+static uint32 pk_cur = PK_BLUE;			// task whose registers are live
+static PkRegs pk_blue_regs;				// blue's, while an MP task runs
+static uint64 pk_blue_due;				// blue's delay ends (timebase)
+static uint32 pk_blue_polls;			// object blue's last refused wait named
+static bool pk_blue_wake;				// that object became available
+static uint32 pk_blue_pid = PK_PROCESS;
+static uint32 pk_last_run;
+static uint32 pk_swi_cr;				// interrupt CR bits for the emulator
+static unsigned long pk_mp_calls;
+
+static void regs_save(PkRegs &s, const powerpc_registers *r, uint32 pc)
 {
-	(void)r;
-	(void)sel;
-	return false;
+	memcpy(s.gpr, r->gpr, sizeof(s.gpr));
+	for (int n = 0; n < 32; n++) {
+		s.fpr[n] = r->fpr[n].j;
+		s.vr[n] = r->vr[n];
+	}
+	s.cr = r->cr.get();
+	s.xer = r->xer.get();
+	s.vscr = r->vscr.get();
+	s.vrsave = r->vrsave;
+	s.fpscr = r->fpscr;
+	s.lr = r->lr;
+	s.ctr = r->ctr;
+	s.pc = pc;
 }
+
+static void regs_load(const PkRegs &s, powerpc_registers *r)
+{
+	memcpy(r->gpr, s.gpr, sizeof(s.gpr));
+	for (int n = 0; n < 32; n++) {
+		r->fpr[n].j = s.fpr[n];
+		r->vr[n] = s.vr[n];
+	}
+	r->cr.set(s.cr);
+	r->xer.set(s.xer);
+	r->vscr.set(s.vscr);
+	r->vrsave = s.vrsave;
+	r->fpscr = s.fpscr;
+	r->lr = s.lr;
+	r->ctr = s.ctr;
+	r->pc = s.pc;
+}
+
+static void mp_reset(void)
+{
+	pk_objs.clear();
+	pk_tasks.clear();
+	pk_next_index = 0x1a;
+	pk_cur = PK_BLUE;
+	pk_blue_due = 0;
+	pk_blue_polls = 0;
+	pk_blue_wake = false;
+	pk_blue_pid = PK_PROCESS;
+	pk_last_run = 0;
+	pk_swi_cr = 0;
+	pk_mp_calls = 0;
+
+	PkObj o = PkObj();
+	o.cls = ID_PROCESS; o.owner = PK_PROCESS;
+	pk_objs[PK_PROCESS] = o;
+	o = PkObj();
+	o.cls = ID_TASK; o.owner = PK_PROCESS; o.a = PK_PROCESS;
+	pk_objs[PK_BLUE] = o;
+	o = PkObj();
+	o.cls = ID_AREA; o.owner = PK_PROCESS;
+	pk_objs[PK_RAM_AREA] = o;
+	o = PkObj();
+	o.cls = ID_QUEUE; o.owner = PK_PROCESS;
+	pk_objs[PK_PAGE_QUEUE] = o;
+}
+
+static uint32 cur_process(void)
+{
+	if (pk_cur == PK_BLUE)
+		return pk_blue_pid;
+	std::map<uint32, PkObj>::const_iterator it = pk_objs.find(pk_cur);
+	return it != pk_objs.end() ? it->second.a : PK_PROCESS;
+}
+
+static uint32 make_id(int cls)
+{
+	PkObj o = PkObj();
+	o.cls = cls;
+	o.owner = cur_process();
+	const uint32 id = (pk_next_index++ << 16) | 1;
+	pk_objs[id] = o;
+	return id;
+}
+
+static PkObj *lookup(uint32 id, int cls)
+{
+	std::map<uint32, PkObj>::iterator it = pk_objs.find(id);
+	return (it == pk_objs.end() || it->second.cls != cls) ? NULL : &it->second;
+}
+
+// Duration: 0x7fffffff for ever, > 0 milliseconds, < 0 minus microseconds
+static uint64 duration_due(uint32 dur)
+{
+	if (dur == 0x7fffffff)
+		return 0;
+	const int32 d = (int32)dur;
+	const uint64 tps = TimebaseSpeed > 0 ? (uint64)TimebaseSpeed : 25000000;
+	const uint64 ticks = d >= 0 ? (uint64)d * tps / 1000 : (uint64)(-(int64)d) * tps / 1000000;
+	return GuestTimebase() + (ticks ? ticks : 1);
+}
+
+static void blue_may_wake(uint32 id)
+{
+	if (pk_blue_polls != 0 && pk_blue_polls == id)
+		pk_blue_wake = true;
+}
+
+static PkTask *first_waiter(int cls, uint32 id)
+{
+	for (std::map<uint32, PkTask>::iterator it = pk_tasks.begin(); it != pk_tasks.end(); ++it)
+		if (it->second.state == T_WAITING && it->second.wait_cls == cls && it->second.wait_id == id)
+			return &it->second;
+	return NULL;
+}
+
+static void make_ready(PkTask *t, uint32 r3)
+{
+	t->regs.gpr[3] = r3;
+	t->state = T_READY;
+	t->wait_cls = 0;
+	t->wait_id = 0;
+	t->wait_due = 0;
+}
+
+static void queue_notify(uint32 qid, PkObj *q, const PkMsg &m)
+{
+	blue_may_wake(qid);
+	if (PkTask *t = first_waiter(ID_QUEUE, qid)) {
+		t->regs.gpr[4] = m.w[0];
+		t->regs.gpr[5] = m.w[1];
+		t->regs.gpr[6] = m.w[2];
+		make_ready(t, 0);
+		return;
+	}
+	q->msgs.push_back(m);
+}
+
+static void sem_signal(uint32 sid, PkObj *s)
+{
+	blue_may_wake(sid);
+	if (PkTask *t = first_waiter(ID_SEMAPHORE, sid)) {
+		make_ready(t, 0);
+		return;
+	}
+	if (s->b < s->a)
+		s->b++;
+}
+
+// An event group with an SWI level (MPSetSWIEvent) interrupts the 68k:
+// its ID goes into ECB+0xd0, or with a level table (EDP offset at
+// ECB+0xc8) into the level's cell and the highest level into ECB+0xd0;
+// then the emulator gets the CR bits PostIntMask & ClearIntMask.
+static void post_swi(uint32 evid, PkObj *e)
+{
+	const uint32 off = ReadMacInt32(PK_ECB + 0xc8);
+	const uint32 level = e->b & 0xf;
+	if (off == 0) {
+		if (ReadMacInt32(PK_ECB + 0xd0) != 0)
+			return;
+		WriteMacInt32(PK_ECB + 0xd0, evid);
+	} else {
+		const uint32 tbl = PK_EDP + off;
+		if (ReadMacInt32(tbl + 4 * level) != 0)
+			return;
+		WriteMacInt32(tbl + 4 * level, evid);
+		uint32 hi = 7;
+		while (hi > 0 && ReadMacInt32(tbl + 4 * hi) == 0)
+			hi--;
+		if (level < hi)
+			return;
+		WriteMacInt32(PK_ECB + 0xd0, level);
+	}
+	pk_swi_cr |= ReadMacInt32(PK_KDP + 0x674) & ReadMacInt32(PK_KDP + 0x678);
+}
+
+// MPWaitForEvent on an SWI group takes the posted level back
+static void retire_swi(uint32 evid, PkObj *e)
+{
+	const uint32 off = ReadMacInt32(PK_ECB + 0xc8);
+	if (off == 0) {
+		if (ReadMacInt32(PK_ECB + 0xd0) == evid)
+			WriteMacInt32(PK_ECB + 0xd0, 0);
+		return;
+	}
+	const uint32 tbl = PK_EDP + off;
+	const uint32 level = e->b & 0xf;
+	if (ReadMacInt32(tbl + 4 * level) != evid)
+		return;
+	WriteMacInt32(tbl + 4 * level, 0);
+	uint32 hi = 7;
+	while (hi > 0 && ReadMacInt32(tbl + 4 * hi) == 0)
+		hi--;
+	WriteMacInt32(PK_ECB + 0xd0, hi);
+}
+
+static void set_event(uint32 evid, PkObj *e, uint32 flags)
+{
+	e->a |= flags;
+	blue_may_wake(evid);
+	if (PkTask *t = first_waiter(ID_EVENT, evid)) {
+		t->regs.gpr[4] = e->a;
+		e->a = 0;
+		make_ready(t, 0);
+	}
+	if (e->b & 0x10)
+		post_swi(evid, e);
+}
+
+// Fire due timers and end timed-out waits
+static void timers_poll(void)
+{
+	const uint64 now = GuestTimebase();
+	for (std::map<uint32, PkObj>::iterator it = pk_objs.begin(); it != pk_objs.end(); ) {
+		PkObj &t = it->second;
+		if (t.cls != ID_TIMER || !t.due || now < t.due) {
+			++it;
+			continue;
+		}
+		t.due = 0;
+		const uint32 tq = t.tq, tsem = t.tsem, tev = t.tev, tflags = t.tflags;
+		PkMsg m;
+		memcpy(m.w, t.tmsg, sizeof(m.w));
+		const bool keep = t.keep;
+		std::map<uint32, PkObj>::iterator cur = it++;
+		if (!keep)
+			pk_objs.erase(cur);
+		if (PkObj *q = lookup(tq, ID_QUEUE))
+			queue_notify(tq, q, m);
+		if (PkObj *s = lookup(tsem, ID_SEMAPHORE))
+			sem_signal(tsem, s);
+		if (PkObj *e = lookup(tev, ID_EVENT))
+			set_event(tev, e, tflags);
+	}
+	for (std::map<uint32, PkTask>::iterator it = pk_tasks.begin(); it != pk_tasks.end(); ++it) {
+		PkTask &t = it->second;
+		if (t.state == T_WAITING && t.wait_due && now >= t.wait_due)
+			make_ready(&t, (uint32)kMPTimeoutErr);
+		else if (t.state == T_DELAYED && now >= t.wait_due)
+			make_ready(&t, 0);
+	}
+}
+
+// The emulator takes posted interrupts from its CR, in blue's system context
+static void deliver_swi(powerpc_registers *r)
+{
+	if (pk_swi_cr == 0 || pk_cur != PK_BLUE || pk_alt_ctx)
+		return;
+	r->cr.set(r->cr.get() | pk_swi_cr);
+	pk_swi_cr = 0;
+}
+
+// Run the next ready MP task, else blue once its delay is over. With
+// nothing to run, this is the machine's idle loop. A blue delay returns
+// after 2 s at most; its callers check the time again.
+static void schedule(powerpc_registers *r)
+{
+	const uint64 tps = TimebaseSpeed > 0 ? (uint64)TimebaseSpeed : 25000000;
+	const uint64 start = GuestTimebase();
+	for (;;) {
+		timers_poll();
+		std::map<uint32, PkTask>::iterator it = pk_tasks.upper_bound(pk_last_run);
+		PkTask *next = NULL;
+		for (int pass = 0; pass < 2 && !next; pass++) {
+			for (; it != pk_tasks.end(); ++it)
+				if (it->second.state == T_READY) {
+					next = &it->second;
+					break;
+				}
+			it = pk_tasks.begin();
+		}
+		if (next) {
+			pk_last_run = next->id;
+			next->state = T_RUNNING;
+			regs_load(next->regs, r);
+			pk_cur = next->id;
+			return;
+		}
+		const uint64 now = GuestTimebase();
+		if (pk_cur == PK_BLUE || pk_blue_wake || now >= pk_blue_due || now - start > 2 * tps) {
+			pk_blue_wake = false;
+			pk_blue_polls = 0;
+			pk_blue_due = 0;
+			if (pk_cur != PK_BLUE) {
+				regs_load(pk_blue_regs, r);
+				pk_cur = PK_BLUE;
+			}
+			deliver_swi(r);
+			return;
+		}
+		Delay_usec(200);
+	}
+}
+
+// Blue sleeps until due (MPDelayUntilSys, MPYieldWithHint) and resumes at pc
+static void blue_sleep(powerpc_registers *r, uint32 pc, uint64 due)
+{
+	r->gpr[3] = 0;
+	regs_save(pk_blue_regs, r, pc);
+	pk_blue_due = due;
+	pk_cur = 0;			// nobody's registers are live
+	schedule(r);
+}
+
+// The running MP task waits; whoever wakes it fills in its results.
+// It resumes after its sc.
+static void task_wait(powerpc_registers *r, int cls, uint32 id, uint64 due, PkTaskState st)
+{
+	PkTask &t = pk_tasks[pk_cur];
+	regs_save(t.regs, r, r->pc + 4);
+	t.state = st;
+	t.wait_cls = cls;
+	t.wait_id = id;
+	t.wait_due = due;
+	pk_cur = 0;
+	schedule(r);
+}
+
+enum PkCall { CALL_UNKNOWN, CALL_DONE, CALL_SWITCHED };
+
+static PkCall wait_or_refuse(powerpc_registers *r, int cls, uint32 id, uint32 dur)
+{
+	if (dur == 0) {
+		r->gpr[3] = (uint32)kMPTimeoutErr;
+		return CALL_DONE;
+	}
+	if (pk_cur == PK_BLUE) {
+		pk_blue_polls = id;
+		r->gpr[3] = (uint32)kMPBlueBlockingErr;
+		return CALL_DONE;
+	}
+	task_wait(r, cls, id, duration_due(dur), T_WAITING);
+	return CALL_SWITCHED;
+}
+
+static uint32 cur_label(void)
+{
+	PkObj *t = lookup(pk_cur, ID_TASK);
+	return t ? t->d : 0;
+}
+
+#define FAIL(err) do { g[3] = (uint32)(err); return CALL_DONE; } while (0)
+#define OK() do { g[3] = 0; return CALL_DONE; } while (0)
+
+static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
+{
+	uint32 *g = r->gpr;
+	if (++pk_mp_calls <= 4000)
+		pk_log("mp %u from %08x r3 %08x r4 %08x r5 %08x task %08x\n", sel, r->lr, g[3], g[4], g[5], pk_cur);
+	timers_poll();
+
+	switch (sel) {
+	case 3:			// MPProcessors
+		g[3] = 1;
+		return CALL_DONE;
+
+	case 4:			// MPCreateProcess -> r5
+		g[5] = make_id(ID_PROCESS);
+		OK();
+
+	case 5: {		// MPTerminateProcess: marks it; its tasks stay
+		PkObj *p = lookup(g[3], ID_PROCESS);
+		if (!p)
+			FAIL(kMPInvalidIDErr);
+		if (p->a & 2)
+			FAIL(kMPInsufficientResourcesErr);
+		p->a |= 2;
+		OK();
+	}
+
+	case 6: {		// MPDeleteProcess: only terminated, with no tasks left
+		PkObj *p = lookup(g[3], ID_PROCESS);
+		if (!p)
+			FAIL(kMPInvalidIDErr);
+		bool tasks = false;
+		for (std::map<uint32, PkObj>::const_iterator it = pk_objs.begin(); it != pk_objs.end(); ++it)
+			if (it->second.cls == ID_TASK && it->second.a == g[3])
+				tasks = true;
+		if (!(p->a & 2) || tasks)
+			FAIL(kMPInsufficientResourcesErr);
+		pk_objs.erase(g[3]);
+		OK();
+	}
+
+	case 7: {		// MPCreateTask(process r3, end queue r4, lr r6, r12 r7, entry r8, toc r9) -> r10
+		if (!lookup(g[3], ID_PROCESS))
+			FAIL(kMPInvalidIDErr);
+		const uint32 id = make_id(ID_TASK);
+		make_id(ID_SEMAPHORE);		// its page-fault semaphore, as the NanoKernel numbers them
+		pk_objs[id].a = g[3];
+		PkTask t = PkTask();
+		t.id = id;
+		t.state = T_CREATED;
+		t.term_q = g[4];
+		t.lr0 = g[6];
+		t.r12 = g[7];
+		t.entry = g[8];
+		t.toc = g[9];
+		pk_tasks[id] = t;
+		pk_log("task %08x created: entry %08x toc %08x\n", id, t.entry, t.toc);
+		g[10] = id;
+		OK();
+	}
+
+	case 8: {		// start a task (r5 its parameter, r8 its stack)
+		std::map<uint32, PkTask>::iterator it = pk_tasks.find(g[3]);
+		if (it == pk_tasks.end())
+			FAIL(kMPInvalidIDErr);
+		PkTask &t = it->second;
+		if (t.state != T_CREATED)
+			FAIL(kMPInsufficientResourcesErr);
+		regs_save(t.regs, r, t.entry);
+		memset(t.regs.gpr, 0, sizeof(t.regs.gpr));
+		t.regs.gpr[1] = g[8];
+		t.regs.gpr[2] = t.toc;
+		t.regs.gpr[3] = g[5];
+		t.regs.gpr[12] = t.r12;
+		t.regs.lr = t.lr0;
+		t.regs.cr = 0;
+		t.state = T_READY;
+		pk_log("task %08x started: pc %08x r1 %08x r3 %08x\n", g[3], t.entry, g[8], g[5]);
+		OK();
+	}
+
+	case 9: {		// MPTerminateTask(task, status r4): its end is posted to its queue
+		std::map<uint32, PkTask>::iterator it = pk_tasks.find(g[3]);
+		if (it == pk_tasks.end())
+			FAIL(kMPInvalidIDErr);
+		const bool self = g[3] == pk_cur;
+		const uint32 tq = it->second.term_q;
+		PkMsg note = {{it->second.lr0, 0, 0}};
+		pk_tasks.erase(it);
+		pk_objs.erase(g[3]);
+		if (PkObj *q = lookup(tq, ID_QUEUE))
+			queue_notify(tq, q, note);
+		pk_log("task %08x ended\n", g[3]);
+		g[3] = 0;
+		if (!self)
+			return CALL_DONE;
+		pk_cur = 0;
+		schedule(r);
+		return CALL_SWITCHED;
+	}
+
+	case 10:		// after a task's end
+		OK();
+
+	case 12:		// MPCurrentTaskID -> r3, label r4
+		g[3] = pk_cur;
+		g[4] = cur_label();
+		return CALL_DONE;
+
+	case 13:		// MPYieldWithHint
+		g[3] = 0;
+		{
+			bool ready = false;
+			for (std::map<uint32, PkTask>::iterator it = pk_tasks.begin(); it != pk_tasks.end(); ++it)
+				if (it->second.state == T_READY)
+					ready = true;
+			if (!ready)
+				return CALL_DONE;
+		}
+		if (pk_cur == PK_BLUE)
+			blue_sleep(r, r->pc + 4, GuestTimebase());
+		else
+			task_wait(r, 0, 0, 0, T_READY);
+		return CALL_SWITCHED;
+
+	case 15:		// MPCreateQueue -> r4
+		g[4] = make_id(ID_QUEUE);
+		OK();
+
+	case 16:		// MPDeleteQueue
+	case 21:		// MPDeleteSemaphore
+	case 26:		// MPDeleteCriticalRegion
+	case 50:		// MPDeleteEvent
+	case 65: {		// MPDeleteNotification
+		const int cls = sel == 16 ? ID_QUEUE : sel == 21 ? ID_SEMAPHORE : sel == 26 ? ID_CRITICAL
+			: sel == 50 ? ID_EVENT : ID_NOTIFY;
+		if (!lookup(g[3], cls))
+			FAIL(kMPInvalidIDErr);
+		while (PkTask *t = first_waiter(cls, g[3]))
+			make_ready(t, (uint32)kMPDeletedErr);
+		blue_may_wake(g[3]);
+		pk_objs.erase(g[3]);
+		OK();
+	}
+
+	case 17: {		// MPNotifyQueue(q, r4-r6)
+		PkObj *q = lookup(g[3], ID_QUEUE);
+		if (!q)
+			FAIL(kMPInvalidIDErr);
+		PkMsg m = {{g[4], g[5], g[6]}};
+		queue_notify(g[3], q, m);
+		OK();
+	}
+
+	case 18: {		// MPWaitOnQueue(q, timeout r7) -> r4-r6
+		PkObj *q = lookup(g[3], ID_QUEUE);
+		if (!q)
+			FAIL(kMPInvalidIDErr);
+		if (!q->msgs.empty()) {
+			const PkMsg m = q->msgs.front();
+			q->msgs.pop_front();
+			g[4] = m.w[0];
+			g[5] = m.w[1];
+			g[6] = m.w[2];
+			OK();
+		}
+		return wait_or_refuse(r, ID_QUEUE, g[3], g[7]);
+	}
+
+	case 20: {		// MPCreateSemaphore(maximum r3, initial r4) -> r5
+		if ((int32)g[4] > (int32)g[3])
+			FAIL(kMPInsufficientResourcesErr);
+		const uint32 id = make_id(ID_SEMAPHORE);
+		pk_objs[id].a = g[3];
+		pk_objs[id].b = g[4];
+		g[5] = id;
+		OK();
+	}
+
+	case 22: {		// MPSignalSemaphore
+		PkObj *s = lookup(g[3], ID_SEMAPHORE);
+		if (!s)
+			FAIL(kMPInvalidIDErr);
+		sem_signal(g[3], s);
+		OK();
+	}
+
+	case 23: {		// MPWaitOnSemaphore(id, timeout r4)
+		PkObj *s = lookup(g[3], ID_SEMAPHORE);
+		if (!s)
+			FAIL(kMPInvalidIDErr);
+		if (s->b > 0) {
+			s->b--;
+			OK();
+		}
+		return wait_or_refuse(r, ID_SEMAPHORE, g[3], g[4]);
+	}
+
+	case 25:		// MPCreateCriticalRegion -> r4
+		g[4] = make_id(ID_CRITICAL);
+		OK();
+
+	case 27: {		// MPEnterCriticalRegion(id, timeout r4, key r5): the same owner and key nest
+		PkObj *c = lookup(g[3], ID_CRITICAL);
+		if (!c)
+			FAIL(kMPInvalidIDErr);
+		if (c->a && (c->b != pk_cur || c->c != g[5]))
+			return wait_or_refuse(r, ID_CRITICAL, g[3], g[4]);
+		c->a++;
+		c->b = pk_cur;
+		c->c = g[5];
+		OK();
+	}
+
+	case 28: {		// MPExitCriticalRegion(id, key r4)
+		PkObj *c = lookup(g[3], ID_CRITICAL);
+		if (!c)
+			FAIL(kMPInvalidIDErr);
+		if (!c->a || c->c != g[4])
+			FAIL(kMPInsufficientResourcesErr);
+		if (--c->a == 0) {
+			blue_may_wake(g[3]);
+			if (PkTask *t = first_waiter(ID_CRITICAL, g[3])) {
+				c->a = 1;
+				c->b = t->id;
+				c->c = t->regs.gpr[5];
+				make_ready(t, 0);
+			}
+		}
+		OK();
+	}
+
+	case 30: {		// MPSetTimerNotify(timer, queue/semaphore/event r4, r5-r7)
+		PkObj *t = lookup(g[3], ID_TIMER);
+		if (!t)
+			FAIL(kMPInvalidIDErr);
+		if (lookup(g[4], ID_QUEUE)) {
+			t->tq = g[4];
+			t->tmsg[0] = g[5];
+			t->tmsg[1] = g[6];
+			t->tmsg[2] = g[7];
+		} else if (lookup(g[4], ID_SEMAPHORE))
+			t->tsem = g[4];
+		else if (lookup(g[4], ID_EVENT)) {
+			t->tev = g[4];
+			t->tflags = g[5];
+		} else
+			FAIL(kMPInvalidIDErr);
+		OK();
+	}
+
+	case 31: {		// MPArmTimer(timer, time r4:r5, options r6)
+		PkObj *t = lookup(g[3], ID_TIMER);
+		if (!t)
+			FAIL(kMPInvalidIDErr);
+		// options: 1 keep the timer, 2 time is a delta, 4 time is a Duration
+		uint64 when = ((uint64)g[4] << 32) | g[5];
+		if (g[6] & 4)
+			when = duration_due(g[4]) - GuestTimebase();
+		if (g[6] & 2)
+			when += t->armed;
+		else if (g[6] & 4)
+			when += GuestTimebase();
+		t->armed = when;
+		t->due = when ? when : 1;
+		t->keep = (g[6] & 1) != 0;
+		OK();
+	}
+
+	case 32: {		// MPCancelTimer -> r4:r5 left
+		PkObj *t = lookup(g[3], ID_TIMER);
+		if (!t)
+			FAIL(kMPInvalidIDErr);
+		const uint64 now = GuestTimebase();
+		const uint64 left = (t->due && t->due > now) ? t->due - now : 0;
+		t->due = 0;
+		g[4] = (uint32)(left >> 32);
+		g[5] = (uint32)left;
+		OK();
+	}
+
+	case 33:		// MPDelayUntil (MP tasks)
+	case 55: {		// MPDelayUntilSys(r3:r4)
+		const uint64 due = ((uint64)(g[3] & 0x7fffffff) << 32) | g[4];
+		g[3] = 0;
+		if (pk_cur != PK_BLUE) {
+			task_wait(r, 0, 0, due ? due : 1, T_DELAYED);
+			return CALL_SWITCHED;
+		}
+		if (sel == 33)
+			FAIL(kMPBlueBlockingErr);
+		if (pk_blue_wake) {			// what blue polls for is there
+			pk_blue_wake = false;
+			pk_blue_polls = 0;
+			return CALL_DONE;
+		}
+		blue_sleep(r, r->pc + 4, due ? due : 1);
+		return CALL_SWITCHED;
+	}
+
+	case 37: {		// MPGetNextID(class r3, previous r4) -> r4
+		std::map<uint32, PkObj>::iterator it = g[4] ? pk_objs.upper_bound(g[4]) : pk_objs.begin();
+		while (it != pk_objs.end() && it->second.cls != (int)g[3])
+			++it;
+		if (it == pk_objs.end()) {
+			g[4] = 0;
+			FAIL(kMPInvalidIDErr);
+		}
+		g[4] = it->first;
+		OK();
+	}
+
+	case 39: {		// MPSetQueueReserve
+		if ((int32)g[4] < 0)
+			FAIL(kMPInsufficientResourcesErr);
+		PkObj *q = lookup(g[3], ID_QUEUE);
+		if (!q)
+			FAIL(kMPInvalidIDErr);
+		q->a = g[4];
+		OK();
+	}
+
+	case 40:		// MPCreateTimer -> r4
+		g[4] = make_id(ID_TIMER);
+		OK();
+
+	case 41:		// MPDeleteTimer
+		pk_objs.erase(g[3]);
+		OK();
+
+	case 46:		// MPCpuPlugin: there is none
+		g[4] = 0;
+		FAIL(kMPNoCpuPluginErr);
+
+	case 49:		// MPCreateEvent -> r4
+		g[4] = make_id(ID_EVENT);
+		OK();
+
+	case 51: {		// MPSetEvent(id, flags r4)
+		PkObj *e = lookup(g[3], ID_EVENT);
+		if (!e)
+			FAIL(kMPInvalidIDErr);
+		set_event(g[3], e, g[4]);
+		OK();
+	}
+
+	case 52: {		// MPWaitForEvent(id, timeout r5) -> r4 flags
+		PkObj *e = lookup(g[3], ID_EVENT);
+		if (!e)
+			FAIL(kMPInvalidIDErr);
+		if (e->a) {
+			g[4] = e->a;
+			e->a = 0;
+			if (e->b & 0x10)
+				retire_swi(g[3], e);
+			OK();
+		}
+		return wait_or_refuse(r, ID_EVENT, g[3], g[5]);
+	}
+
+	case 54: {		// MPSetSWIEvent(id, level r4)
+		PkObj *e = lookup(g[3], ID_EVENT);
+		if (!e)
+			FAIL(kMPInvalidIDErr);
+		e->b = 0x10 | ((g[4] == 0 || g[4] > 8) ? 1 : g[4]);
+		OK();
+	}
+
+	case 59:		// a queue ID for the processor's records
+		OK();
+
+	case 62:		// MPGetNextCpuID(previous r4) -> r4: one CPU
+		if (g[4] != 0)
+			FAIL(kMPInvalidIDErr);
+		g[4] = PK_CPU;
+		OK();
+
+	case 63: {		// a task's label (r4)
+		PkObj *t = lookup(g[3], ID_TASK);
+		if (!t)
+			FAIL(kMPInvalidIDErr);
+		t->d = g[4];
+		OK();
+	}
+
+	case 64:		// MPCreateNotification -> r4
+		g[4] = make_id(ID_NOTIFY);
+		OK();
+
+	case 66:		// MPModifyNotification
+	case 67:		// MPCauseNotification: targets are not kept yet
+		if (!lookup(g[3], ID_NOTIFY))
+			FAIL(kMPInvalidIDErr);
+		OK();
+
+	case 72: {		// MPCreateArea(space, PTE config r4, length r5, flags r7, base r8) -> r9
+		// One flat address space; nothing to map
+		if (g[3] != 0 && !lookup(g[3], ID_ADDRSPACE))
+			FAIL(kMPInvalidIDErr);
+		const uint32 id = make_id(ID_AREA);
+		pk_objs[id].a = g[8];
+		pk_objs[id].b = g[5];
+		pk_objs[id].c = g[4];
+		g[9] = id;
+		OK();
+	}
+
+	case 77: {		// MPSetAreaBackingProvider(area, provider r4)
+		PkObj *a = lookup(g[3], ID_AREA);
+		if (!a)
+			FAIL(kMPInvalidIDErr);
+		a->d = g[4];
+		OK();
+	}
+
+	case 78: {		// area information: 16 bytes from offset r5 -> r6-r9, count r10
+		PkObj *a = lookup(g[3], ID_AREA);
+		if (!a)
+			FAIL(kMPInvalidIDErr);
+		const bool ram = g[3] == PK_RAM_AREA;
+		const uint32 len = ram ? RAMSize : a->b;
+		const uint32 rec[15] = {1, 1, 0x00030001, 0, a->d, ram ? 7u : a->c, ram ? 0x600cu : 0xe00cu,
+			ram ? 0u : a->a, len, 0, 0, len, 0x1000, 0, 0};
+		const uint32 off = g[5];
+		if (off >= sizeof(rec) || (off & 3)) {
+			g[10] = 0;
+			OK();
+		}
+		const uint32 n = sizeof(rec) - off < 16 ? sizeof(rec) - off : 16;
+		for (uint32 k = 0; k < n / 4; k++)
+			g[6 + k] = rec[off / 4 + k];
+		g[10] = n;
+		OK();
+	}
+
+	case 80:		// MPGetAreaFromAddress -> r5: all of RAM is one area
+		g[5] = PK_RAM_AREA;
+		OK();
+
+	case 82:		// MPRegisterAger
+	case 94:		// MPSetPageAge
+	case 100:		// MPGetFreePageCount
+	case 132:		// clock drift correction: the host timebase has none
+		OK();
+
+	case 85:		// MPMapPage(area, logical r4, physical r5): logical = physical here
+	case 86:		// MPUnmapPages
+		if (!lookup(g[3], ID_AREA))
+			FAIL(kMPInvalidIDErr);
+		if (sel == 85 && g[4] != g[5])
+			return CALL_UNKNOWN;
+		OK();
+
+	case 93:		// MPGetPageAge -> r5
+		g[5] = 0x7fff;
+		OK();
+
+	case 95:		// MPFindVictimPage -> r4 area, r5 page: no VM, walk RAM
+		g[4] = PK_RAM_AREA;
+		g[5] = (g[6] == 1) ? ((g[7] + 0x1000) % RAMSize) : 0;
+		g[9] = 1;
+		g[10] = 0;
+		OK();
+
+	case 99:		// MPSetBlueProcessID(process r3)
+		if (pk_cur != PK_BLUE)
+			FAIL(kMPInsufficientResourcesErr);
+		if (!lookup(g[3], ID_PROCESS))
+			FAIL(kMPInvalidIDErr);
+		pk_blue_pid = g[3];
+		OK();
+
+	case 116: {		// next ID of class r4 owned by process r3, after r5 -> r5
+		if (!lookup(g[3], ID_PROCESS))
+			FAIL(kMPInvalidIDErr);
+		std::map<uint32, PkObj>::iterator it = g[5] ? pk_objs.upper_bound(g[5]) : pk_objs.begin();
+		for (; it != pk_objs.end(); ++it) {
+			if (it->second.cls != (int)g[4])
+				continue;
+			const uint32 pid = it->second.cls != ID_TASK ? it->second.owner
+				: it->first == PK_BLUE ? pk_blue_pid : it->second.a;
+			if (pid == g[3])
+				break;
+		}
+		if (it == pk_objs.end()) {
+			g[5] = 0;
+			FAIL(kMPInvalidIDErr);
+		}
+		g[5] = it->first;
+		OK();
+	}
+
+	case 126:		// MPSetTaskType
+		if (!lookup(g[3], ID_TASK))
+			FAIL(kMPInvalidIDErr);
+		OK();
+
+	case 128:		// notification parameters (kind r4: 4 or 9)
+		if (!lookup(g[3], ID_NOTIFY))
+			FAIL(kMPInvalidIDErr);
+		g[3] = (g[4] == 4 || g[4] == 9) ? 0 : (uint32)kParamErrMP;
+		return CALL_DONE;
+	}
+	return CALL_UNKNOWN;
+}
+
+#undef FAIL
+#undef OK
 
 
 /*
@@ -441,6 +1365,11 @@ void PkHandleTrap(powerpc_registers *r)
 	}
 	const unsigned slot = (r->pc - table) >> 2;
 	pk_log("kcall %u lr %08x r3 %08x r4 %08x ctx %s\n", slot, r->lr, r->gpr[3], r->gpr[4], pk_alt_ctx ? "alt" : "emu");
+	if (pk_cur != PK_BLUE) {
+		snprintf(what, sizeof(what), "KCall %u from MP task %08x", slot, pk_cur);
+		pk_halt(what, r);
+		return;
+	}
 
 	switch (slot) {
 	case 0:		// ReturnFromException
@@ -449,6 +1378,7 @@ void PkHandleTrap(powerpc_registers *r)
 			r->pc = ReadMacInt32(pk_cur_cb + 0x84);
 			r->gpr[3] = ReadMacInt32(pk_cur_cb + 0x94);
 			r->gpr[4] = ReadMacInt32(pk_cur_cb + 0x9c);
+			deliver_swi(r);
 			return;
 		}
 		if (r->gpr[3] >= 32 && r->gpr[3] < 256 && pk_alt_ctx) {
@@ -458,6 +1388,7 @@ void PkHandleTrap(powerpc_registers *r)
 			load_cb(PK_ECB, r);
 			pk_cur_cb = PK_ECB;
 			pk_alt_ctx = false;
+			deliver_swi(r);
 			return;
 		}
 		break;
@@ -496,15 +1427,26 @@ void PkHandleTrap(powerpc_registers *r)
 		}
 		break;
 
-	case 4:		// ResetSystem and friends: return
+	case 4:		// PrioritizeInterrupts: no level is posted that would need it
 		r->pc = r->lr;
+		deliver_swi(r);
 		return;
 
 	case 8: {	// MPDispatch
 		const uint32 lr = r->lr;
-		if (pk_mpcall(r, r->gpr[0])) {
+		switch (pk_mpcall(r, r->gpr[0])) {
+		case CALL_DONE:
 			r->pc = lr;
+			deliver_swi(r);
 			return;
+		case CALL_SWITCHED:		// blue resumes at lr
+			if (pk_cur == PK_BLUE)
+				r->pc = lr;
+			else
+				pk_blue_regs.pc = lr;
+			return;
+		case CALL_UNKNOWN:
+			break;
 		}
 		snprintf(what, sizeof(what), "KCall 8, MPCall %u (r3 %08x r4 %08x r5 %08x)", r->gpr[0], r->gpr[3], r->gpr[4], r->gpr[5]);
 		pk_halt(what, r);
@@ -529,20 +1471,27 @@ bool PkHandleSyscall(powerpc_registers *r)
 	const int32 sel = (int32)r->gpr[0];
 	pk_log("sc %d lr %08x r3 %08x\n", sel, r->lr, r->gpr[3]);
 	if (sel == -1) {			// "is this the blue task?"
-		r->gpr[0] = 0x00010000;
+		r->gpr[0] = pk_cur == PK_BLUE ? 0x00010000 : 0;
 		set_cr0(r, (int32)r->gpr[0]);
 		r->pc += 4;
 		return true;
 	}
 	if (sel == -2) {			// the current task's label
 		set_cr0(r, 0);
-		r->gpr[0] = 0;
+		r->gpr[0] = cur_label();
 		r->pc += 4;
 		return true;
 	}
-	if (sel >= 0 && pk_mpcall(r, (uint32)sel)) {
-		r->pc += 4;
-		return true;
+	if (sel >= 0) {
+		switch (pk_mpcall(r, (uint32)sel)) {
+		case CALL_DONE:
+			r->pc += 4;
+			return true;
+		case CALL_SWITCHED:
+			return true;
+		case CALL_UNKNOWN:
+			break;
+		}
 	}
 	char what[160];
 	snprintf(what, sizeof(what), "sc %d (r3 %08x r4 %08x r5 %08x)", sel, r->gpr[3], r->gpr[4], r->gpr[5]);
@@ -557,6 +1506,9 @@ bool PkHandleSyscall(powerpc_registers *r)
 
 void PkHandleInterrupt(powerpc_registers *r)
 {
+	timers_poll();
+	deliver_swi(r);
+
 	// For now only a trace, once a second, of where the guest is
 	static unsigned calls = 0;
 	if (++calls % 60 == 0) {

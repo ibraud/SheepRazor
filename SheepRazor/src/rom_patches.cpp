@@ -66,6 +66,7 @@ const uint32 ZERO_SCRAP_PATCH_SPACE = 0x2fcf80;
 const uint32 PUT_SCRAP_PATCH_SPACE = 0x2fcfc0;
 const uint32 GET_SCRAP_PATCH_SPACE = 0x2fd100;
 const uint32 ADDR_MAP_PATCH_SPACE = 0x2fd140;
+const uint32 TIME_MANAGER_PATCH_SPACE = 0x2fd240;	// NewWorld v02.28 ROMs
 
 // Global variables
 int ROMType;				// ROM type
@@ -1587,13 +1588,27 @@ static bool patch_68k_pk(void)
 	for (int i = 0; i < 7; i++)
 		*wp++ = htons(M68K_NOP);
 
-	// Disable Egret Manager (_EgretDispatch answers noErr): there is no Cuda
+	// Disable Egret Manager (_EgretDispatch answers noErr): there is no Cuda.
+	// Unlike patch_68k's answer, this one also runs the request's completion
+	// routine, as the real one does: the .BCScreen driver of these ROMs
+	// sends an I2C request and spins until its completion routine has run.
+	// The veneer is followed by padding up to the next routine, 20 bytes on.
 	// TODO: let a guest power-off through to the host
-	static const uint8 egret_dat[] = {0x2f, 0x30, 0x81, 0xe2, 0x20, 0x10, 0x00, 0x18};
+	static const uint8 egret_dat[] = {0x2f, 0x30, 0x81, 0xe2, 0x20, 0x10, 0x00, 0x18, 0x4e, 0x75};
 	if ((base = find_rom_data(0x9000, 0x10000, egret_dat, sizeof(egret_dat))) == 0) return false;
 	D(bug("egret %08lx\n", base));
+	for (int i = sizeof(egret_dat); i < 20; i++)
+		if (ROMBaseHost[base + i] != 0) return false;
 	wp = (uint16 *)(ROMBaseHost + base);
-	*wp++ = htons(0x7000);			// moveq	#0,d0
+	*wp++ = htons(0x317c);			// move.w	#0,14(a0)	(pbResult)
+	*wp++ = htons(0x0000);
+	*wp++ = htons(0x000e);
+	*wp++ = htons(0x2028);			// move.l	16(a0),d0	(pbCompletion)
+	*wp++ = htons(0x0010);
+	*wp++ = htons(0x6704);			// beq.s	1f
+	*wp++ = htons(0x2240);			// movea.l	d0,a1
+	*wp++ = htons(0x4e91);			// jsr		(a1)
+	*wp++ = htons(0x7000);			// 1: moveq	#0,d0
 	*wp = htons(M68K_RTS);
 
 	// Not nvram1: its pattern matches a SANE routine in these ROMs, not
@@ -1625,6 +1640,76 @@ static bool patch_68k_pk(void)
 	*wp++ = htons((RAMBase + 0x3ffffe) & 0xffff);
 	*wp++ = htons(M68K_EMUL_OP_FIX_MEMSIZE);
 	*wp = htons(M68K_RTS);
+
+	// Time Manager on the host. These ROMs have no 68k Time Manager: the
+	// trap-table image leaves InsTime, RmvTime, PrimeTime and Microseconds
+	// empty for a native one installed later, but the boot calls InsTime
+	// first (Enable60HzInts). Our stubs go into the image, which the boot
+	// copies to the trap table.
+	if (!check_rom_patch_space(TIME_MANAGER_PATCH_SPACE, 0x40)) return false;
+	static const struct { uint16 trap; uint16 op; bool masked; } tm_traps[] = {
+		{0xa058, M68K_EMUL_OP_INSTIME, false},
+		{0xa059, M68K_EMUL_OP_RMVTIME, true},
+		{0xa05a, M68K_EMUL_OP_PRIMETIME, true},
+		{0xa093, M68K_EMUL_OP_MICROSECONDS, false},
+	};
+	const uint32 trap_image = ReadMacInt32(ROMBase + 0x22);
+	wp = (uint16 *)(ROMBaseHost + TIME_MANAGER_PATCH_SPACE);
+	for (int i = 0; i < 4; i++) {
+		lp = (uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * (tm_traps[i].trap & 0xff));
+		if (*lp != 0) return false;		// a 68k one after all
+		*lp = htonl((uint8 *)wp - ROMBaseHost);
+		D(bug("tm trap %04x %08lx\n", tm_traps[i].trap, (uint8 *)wp - ROMBaseHost));
+		if (tm_traps[i].masked) {
+			*wp++ = htons(0x40e7);		// move	sr,-(sp)
+			*wp++ = htons(0x007c);		// ori	#$0700,sr
+			*wp++ = htons(0x0700);
+			*wp++ = htons(tm_traps[i].op);
+			*wp++ = htons(0x46df);		// move	(sp)+,sr
+		} else
+			*wp++ = htons(tm_traps[i].op);
+		*wp++ = htons(M68K_RTS);
+	}
+
+#if DISABLE_SCSI
+	// Fake SCSI Manager, as patch_68k does: otherwise the ROM's native MESH
+	// SIM starts, and its DMA set-up fails on GetPhysical (our RAM is not at
+	// logical 0) with SysError 25. The code is the same, further down.
+	static const uint8 scsi_mgr_dat[] = {0x4e, 0x56, 0x00, 0x00, 0x20, 0x3c, 0x00, 0x00, 0x04, 0x0c, 0xa7, 0x1e};
+	if ((base = find_rom_data(0x10000, 0x28000, scsi_mgr_dat, sizeof(scsi_mgr_dat))) == 0) return false;
+	D(bug("scsi_mgr %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x21fc);			// move.l	#xxx,0x624	(SCSIAtomic)
+	*wp++ = htons((ROMBase + base + 18) >> 16);
+	*wp++ = htons((ROMBase + base + 18) & 0xffff);
+	*wp++ = htons(0x0624);
+	*wp++ = htons(0x21fc);			// move.l	#xxx,0xe54	(SCSIDispatch)
+	*wp++ = htons((ROMBase + base + 22) >> 16);
+	*wp++ = htons((ROMBase + base + 22) & 0xffff);
+	*wp++ = htons(0x0e54);
+	*wp++ = htons(M68K_RTS);
+	*wp++ = htons(M68K_EMUL_OP_SCSI_ATOMIC);
+	*wp++ = htons(M68K_RTS);
+	*wp++ = htons(M68K_EMUL_OP_SCSI_DISPATCH);
+	*wp = htons(0x4ed0);			// jmp		(a0)
+	wp = (uint16 *)(ROMBaseHost + base + 0x20);
+	*wp++ = htons(0x7000);			// moveq	#0,d0
+	*wp = htons(M68K_RTS);
+
+	// Don't access SCSI variables
+	static const uint8 scsi_var_dat[] = {0x70, 0x01, 0xa0, 0x89, 0x4a, 0x6e, 0xfe, 0xac, 0x4f, 0xef, 0x00, 0x10, 0x66, 0x00};
+	if ((base = find_rom_data(0x10000, 0x28000, scsi_var_dat, sizeof(scsi_var_dat))) == 0) return false;
+	D(bug("scsi_var %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base + 12);
+	*wp = htons(0x6000);			// bra
+
+	static const uint8 scsi_var2_dat[] = {0x4e, 0x56, 0xfc, 0x58, 0x48, 0xe7, 0x1f, 0x38};
+	if ((base = find_rom_data(0x10000, 0x28000, scsi_var2_dat, sizeof(scsi_var2_dat))) == 0) return false;
+	D(bug("scsi_var2 %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x7000);			// moveq	#0,d0
+	*wp = htons(M68K_RTS);
+#endif
 
 	return true;
 }

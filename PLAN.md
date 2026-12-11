@@ -1771,6 +1771,39 @@ disk-clean-904.hfv.
    three times, and reaches the first MP service call: `sc 63`
    (r3 0x00050001) from 0x500cf0e8, in the alternate context. The PK
    halts there; the MP calls are next.
+6. An MP core in the PK: one CPU; blue (the 68k emulator's task) never
+   blocks, and a wait it cannot meet returns kMPBlueBlockingErr; other
+   tasks are cooperative coroutines run round robin when blue idles or
+   waits; queues, semaphores, critical regions, event groups, timers
+   and notifications; software interrupts go through ECB+0xd0 and the
+   EDP level table. Durations: 0x7fffffff is forever, > 0 ms, < 0 -µs.
+   The boot then stops in SysError 12 (unimplemented trap) at `_InsTime`.
+7. These ROMs have no 68k Time Manager: the trap-table image leaves
+   InsTime, RmvTime, PrimeTime and Microseconds for a native one
+   installed later, but Enable60HzInts calls InsTime first. PK mode
+   writes the stock EMUL_OP stubs into free ROM space (0x2fd240) and
+   points the image's four entries at them, as SheepStation does. Next
+   stop: SysError 25.
+8. SysError 25 came from the native MESH SCSI SIM: its DMA set-up calls
+   GetPhysical, which fails for any logical address above the logical
+   RAM size, and our RAM sits at logical 0x10000000. The stock fake
+   SCSI Manager patches (DISABLE_SCSI) are now in the PK list too, with
+   wider windows. Real GetPhysical answers are still to do, for drivers
+   that need them. Next stop: the boot spins at 0x500ca5d0 in .BCScreen,
+   which sends an I2C request through _EgretDispatch and waits for its
+   completion routine to run.
+9. The PK Egret stub now sets pbResult and calls pbCompletion, as the
+   real Egret Manager does at 0x905e. Next stop, within the first
+   second: a 68k address error (vector 3; DSErrCode 2) with pc
+   0x49610063, then the SysError hang (`bra.s *` at 0x500047ae, no
+   DSAlertTab yet). A temporary hook on the vector stub at 0x49b2
+   showed the frame: SR 0x2700, PC 0x49610063, format B; on the stack
+   below it, 0x49610060, 0x49610063 and a return into the Memory
+   Manager at 0x500370ac. The last PK events before it are `sc -1`
+   calls from Memory Manager glue and a KCall 0 (RunAlternateContext)
+   from 0x500ed3f4. So something jumps to a bad proc pointer, or a heap
+   block is corrupt; not yet known which. 9.0.4 still boots to the
+   Finder with jit false and true.
 
 ### Icons from the logo (2026-12-10)
 
