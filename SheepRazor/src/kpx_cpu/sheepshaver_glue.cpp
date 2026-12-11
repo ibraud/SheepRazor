@@ -829,6 +829,24 @@ extern "C" void sheepshaver_jit_isync(void)
 	ppc_cpu->flush_pending_icbi_range();
 }
 
+// The reserved area that holds the frame buffers, in guest addresses: one
+// range, mapped read and write for the emulator's life, wherever in it
+// screen_base is. False if there is none.
+extern void *vm_reserved_area(size_t *size);
+extern "C" bool sheepshaver_jit_reserved_range(uint32 *start, uint32 *size)
+{
+	size_t bytes;
+	void *area = vm_reserved_area(&bytes);
+	if (area == NULL || bytes == 0)
+		return false;
+	uint64 s = Host2MacAddr((uint8 *)area);
+	if (s + bytes > 0x100000000ULL)
+		return false;
+	*start = (uint32)s;
+	*size = (uint32)bytes;
+	return true;
+}
+
 // mftb, as get_tb_ticks() in ppc-execute.cpp
 extern "C" uint64 sheepshaver_jit_get_tb_ticks(void)
 {

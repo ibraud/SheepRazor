@@ -55,6 +55,7 @@ static const uint64_t jit_membase = (uint64_t)VMBaseDiff;
 #define RMEMBASE 16	/* x16: scratch, never live across a helper call */
 
 extern "C" void sheepshaver_jit_execute_sheep(void *regs, uint32_t opcode, uint32_t pc);
+extern "C" bool sheepshaver_jit_reserved_range(uint32_t *start, uint32_t *size);
 extern "C" uint32_t sheepshaver_jit_safe_load(uint32_t ea, uint32_t old_value, uint32_t load_kind);
 extern "C" void sheepshaver_jit_safe_store(uint32_t ea, uint32_t value, uint32_t store_kind);
 extern "C" uint32_t sheepshaver_jit_safe_load_reversed(uint32_t ea, uint32_t old_value, uint32_t access_size);
@@ -1518,11 +1519,17 @@ static void emit_direct_access_valid_check(int ea_reg, uint32_t access_size, boo
 			emit_branch_if_ea_in_range(ea_reg, kd2_start, kd2_end - access_size + 1, valid_locs, valid_count);
 	}
 
-	/* Framebuffer accesses intentionally do NOT use an inline direct-valid range.
-	 * screen_base/cur_mode/rowBytes can change during video mode switches, while compiled
-	 * blocks bake valid-check constants permanently. Let framebuffer D-form accesses take
-	 * the safe_load/safe_store slow path instead; the helper consults the current framebuffer
-	 * extent at runtime and still uses direct Read/WriteMacInt for genuinely mapped video RAM. */
+	/* The frame buffers. screen_base and the mode's size change as modes
+	 * change, and compiled blocks keep their constants, so the frame buffer
+	 * itself cannot be a range here. But every frame buffer lies in the
+	 * reserved area after SheepMem, which is mapped read and write once for
+	 * the emulator's life: that area is one fixed range, and the helper
+	 * would write there too, since its pages are mapped. */
+	{
+		uint32_t rsv_start, rsv_size;
+		if (sheepshaver_jit_reserved_range(&rsv_start, &rsv_size) && rsv_size >= access_size)
+			emit_branch_if_ea_in_range_size(ea_reg, rsv_start, rsv_size - access_size + 1, valid_locs, valid_count);
+	}
 
 	const uint32_t highmem_valid_starts = (0x10000U >= access_size) ? (0x10000U - access_size + 1) : 0;
 	if (highmem_valid_starts)
