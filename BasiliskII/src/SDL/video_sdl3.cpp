@@ -297,15 +297,19 @@ static void seamless_draw_blank_menubar(int w, int h)
 	// The guest's own menu bar is there when, near its left end, one colour
 	// runs down it and a black line closes it. (Before that the guest shows
 	// black, then the gray pattern of its startup screen.) Once seen it is
-	// taken to stay, until the screen is black again: the guest starting anew.
+	// taken to stay, until the screen is black again.
 	static bool seen = false;
-	// A guest that hides its menu bar, as a full-screen game does (through
-	// DrawSprocket or HideMenuBar), sets its height, MBarHeight, to 0. Then
-	// none is drawn in its place either: the game's black screen would
-	// otherwise bring this one back over the game. The height counts once the
-	// guest's menu bar has been seen with a height since the guest last
-	// started, and not before: what it is while the guest starts up is no
-	// sign of a menu bar hidden.
+	// The empty one is shown only until the guest first draws its own after
+	// it starts. Once it has, rows black there are a program's, such as a
+	// full-screen game's, and the guest draws its menu bar again itself when
+	// the program is done; until then none is drawn in its place, as the
+	// game's black screen used to bring this one back over the game. The
+	// guest's menu bar counts as drawn when it is seen while its height,
+	// MBarHeight, is set: through a restart the menu bar of before can stay
+	// on the screen, and the height is 0 or -1 until the guest's own is up.
+	// The height alone is no test of a menu bar hidden: a game hiding it sets
+	// it to 0, but the Quake III demo, quitting, set it back to 20 for 46 ms
+	// before it was 0 again, with the screen still black.
 	static bool drawn = false;
 	static uint32 resets = 0;
 	if (resets != seamless::ResetCount()) {
@@ -329,19 +333,20 @@ static void seamless_draw_blank_menubar(int w, int h)
 			seamless::DebugLog(seen ? "the guest has drawn its menu bar" : "guest screen black where its menu bar goes");
 		#undef MBAR_PIXEL
 	}
-	if (seen && mbar > 0)
+	if (seen && mbar > 0 && !drawn) {
 		drawn = true;
-	const bool hidden = drawn && mbar == 0;
+		seamless::DebugLog("the guest's menu bar is up since it started (height %d)", mbar);
+	}
 	static int last_mbar = 0x10000;		// No height read yet: out of int16's range
 	if (mbar != last_mbar) {
 		seamless::DebugLog("guest menu bar height %d", mbar);
 		last_mbar = mbar;
 	}
 	static int shown = -1;
-	const bool show = !seen && !hidden && w >= 32;
+	const bool show = !seen && !drawn && w >= 32;
 	if ((int)show != shown) {
 		seamless::DebugLog(show ? "an empty menu bar is shown until the guest draws its own"
-			: hidden ? "no empty menu bar: the guest has hidden its own" : "no empty menu bar");
+			: !seen && drawn ? "no empty menu bar: the guest drew its own since it started" : "no empty menu bar");
 		shown = show;
 	}
 	if (!show)
