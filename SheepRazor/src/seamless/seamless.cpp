@@ -1229,6 +1229,32 @@ bool space_mode = false;
 bool debug_space = false;
 bool host_pixels_only = false;
 
+void DebugSwitchesFromEnv(void)
+{
+	static bool done = false;
+	if (done)
+		return;
+	done = true;
+	const char *e = getenv("SEAMLESS_DEBUG");
+	if (!e || !*e)
+		return;
+	std::string s(e);
+	size_t start = 0;
+	while (start <= s.size()) {
+		size_t end = s.find(',', start);
+		if (end == std::string::npos)
+			end = s.size();
+		const std::string w = s.substr(start, end - start);
+		if (w == "noraise") debug_no_raise = true;
+		else if (w == "nooverlay") debug_no_overlay = true;
+		else if (w == "space") debug_space = true;
+		else if (!w.empty()) fprintf(stderr, "SEAMLESS_DEBUG: unknown switch '%s'\n", w.c_str());
+		start = end + 1;
+	}
+	DebugLog("switches from SEAMLESS_DEBUG: noraise %d nooverlay %d space %d",
+		(int)debug_no_raise, (int)debug_no_overlay, (int)debug_space);
+}
+
 void DebugLog(const char *fmt, ...)
 {
 	static FILE *f = NULL;

@@ -214,6 +214,13 @@ extern bool debug_no_overlay;	// Keep the overlay window hidden
 extern bool space_mode;
 extern bool debug_space;		// For tests: the host windows act as if space_mode were on
 
+// The SEAMLESS_DEBUG environment variable sets the switches above from the
+// start, before any host window is made: a comma list of noraise, nooverlay
+// and space. With nooverlay the overlay window is made hidden. A test that
+// must show nothing on the host's screen starts with "space,nooverlay".
+// Read once; the video driver calls it before it makes the overlay.
+void DebugSwitchesFromEnv(void);
+
 // Set around a HostFrame() call made between two guest ticks: bring the
 // windows' pixels up to date and do nothing else.
 extern bool host_pixels_only;

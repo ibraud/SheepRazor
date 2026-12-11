@@ -1348,17 +1348,24 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
 		}
 #endif
+		SDL_WindowFlags create_flags = window_flags;
 #ifdef ENABLE_SEAMLESS
 		if (seamless_mode) {
 			window_flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT;
 			SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+			create_flags = window_flags;
+			// Test switches from the environment, before the overlay is made:
+			// with nooverlay it is never shown at all
+			seamless::DebugSwitchesFromEnv();
+			if (seamless::debug_no_overlay)
+				create_flags |= SDL_WINDOW_HIDDEN;
 		}
 #endif
 		sdl_window = SDL_CreateWindow(
 			"",
 			m * window_width,
 			m * window_height,
-			window_flags);
+			create_flags);
 		if (!sdl_window) {
 			shutdown_sdl_video();
 			return NULL;

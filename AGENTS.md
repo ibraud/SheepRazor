@@ -293,6 +293,13 @@ take a file path.
 ### Seamless mode and display
 
 - `SEAMLESS_LOG=FILE`: a time-stamped log of seamless mode.
+- `SEAMLESS_DEBUG=space,nooverlay`: the testctl `debug` switches, on from
+  start-up (a comma list of `noraise`, `nooverlay` and `space`). With
+  `nooverlay` the overlay window is made hidden. With `space` every guest
+  window's host window is held back from the first one. Start every
+  background test VM with both, so that nothing of it shows on the
+  user's screen. Sending the testctl commands after boot is too late:
+  the Finder's windows are already up.
 - `VIDEO_LOG=FILE`: what the guest asks the video driver.
 - `SS_FRAME_STATS=1` (SDL 3 builds): every 5 seconds, a `frame-stats`
   line on standard error. It gives counts a second and milliseconds a

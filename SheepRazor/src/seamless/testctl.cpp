@@ -32,7 +32,8 @@
  *    seamless displays    -> ok origin X Y display X Y W H HX HY ... (the displays host windows are cut to, main first:
  *                            canvas origin in guest coordinates, each one's place on the canvas and its host position)
  *    debug noraise|nooverlay|space on|off   seamless mode fault-finding switches (space: the host windows act
- *                            as in desktop mode, without the Space)
+ *                            as in desktop mode, without the Space; SEAMLESS_DEBUG=space,nooverlay in the
+ *                            environment sets them from start-up, before any host window is made)
  *    grab [letgo|hotkey]  -> ok grabbed 0|1 letgo 0|1 (the mouse grab; letgo lets go as the hotkey does;
  *                            hotkey presses the hotkey, Ctrl-F5)
  *    cursor               -> ok guest 0|1 host 0|1 displays D1 D2 ... hot X Y (the guest shows its cursor on
