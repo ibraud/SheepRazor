@@ -198,6 +198,9 @@ CPU
 
 Input and display
 - The mouse is grabbed for programs that read it through InputSprocket.
+  In seamless mode the grab hotkey, Ctrl-F5, grabs only for such a
+  program and otherwise only lets go: there the host cursor is the
+  guest's, and a grab would hide it.
 - ADB fixes.
 - SDL3 on macOS.
 - 120 Hz presentation on displays that refresh that fast.

@@ -249,6 +249,31 @@ uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum)
 	return x->base;
 }
 
+// With a hardware cursor, each display's driver is told whether the cursor is
+// on it: as the pointer goes from one display to another, the display it
+// leaves hides the cursor and the one it reaches shows it. The guest shows
+// its cursor if any display does; hidden on all of them, the guest has hidden
+// it (HideCursor, ObscureCursor). Emulation thread, as the driver calls are.
+bool VideoCursorShown(void)
+{
+	for (int i = 0; i <= VIDEO_EXTRA_MAX; i++)
+		if (VideoCursorShownOn(i) == 1)
+			return true;
+	return false;
+}
+
+int VideoCursorShownOn(int index)
+{
+	const VidLocals *d = NULL;
+	if (index == 0)
+		d = private_data;
+	else if (ExtraDisplay *x = extra_display(index))
+		d = x->data;
+	if (!d)
+		return -1;
+	return d->cursorHardware && d->cursorVisible ? 1 : 0;
+}
+
 
 // Function pointers of imported functions
 typedef int16 (*iocic_ptr)(void *, int16);
@@ -880,6 +905,9 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			csSave->cursorY = ReadMacInt32(param + csCursorY);
 			csSave->cursorVisible = ReadMacInt32(param + csCursorVisible);
 			bool changed = (csSave->cursorVisible != oldVisible);
+			if (changed)
+				VideoLog("cursor %s on display %d at %d,%d (shown on any display: %s)", csSave->cursorVisible ? "shown" : "hidden",
+					ctx->x ? (int)(ctx->x - extras) + 2 : 1, (int)csSave->cursorX, (int)csSave->cursorY, VideoCursorShown() ? "yes" : "no");
 
 			// If this is the first DrawHardwareCursor call since the cursor was last set (via SetHardwareCursor),
 			// attempt to set an appropriate cursor hotspot.  SetHardwareCursor itself does not know what the

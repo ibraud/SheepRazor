@@ -147,6 +147,8 @@ extern void video_set_palette(void);
 extern void video_set_gamma(int n_colors);
 extern void video_set_cursor(void);
 extern bool video_can_change_cursor(void);
+extern bool VideoCursorShown(void);			// The guest shows its cursor on one display or another
+extern int VideoCursorShownOn(int index);	// On display 'index' (0 the first): 1, 0, or -1 for none
 extern int16 video_mode_change(VidLocals *csSave, uint32 ParamPtr);
 extern void video_set_dirty_area(int x, int y, int w, int h);
 

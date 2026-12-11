@@ -31,7 +31,10 @@
  *                            canvas origin in guest coordinates, each one's place on the canvas and its host position)
  *    debug noraise|nooverlay|space on|off   seamless mode fault-finding switches (space: the host windows act
  *                            as in desktop mode, without the Space)
- *    grab [letgo]         -> ok grabbed 0|1 letgo 0|1 (the mouse grab; letgo lets go as the hotkey does)
+ *    grab [letgo|hotkey]  -> ok grabbed 0|1 letgo 0|1 (the mouse grab; letgo lets go as the hotkey does;
+ *                            hotkey presses the hotkey, Ctrl-F5)
+ *    cursor               -> ok guest 0|1 host 0|1 displays D1 D2 ... hot X Y (the guest shows its cursor on
+ *                            some display; SDL shows the host cursor; each display's state; the hot spot)
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
  *    fps X Y W MS         -> ok CHANGES MS (watch W pixels of screen row Y from X for MS
  *                         milliseconds and count how often they change: frames drawn there)
@@ -112,6 +115,8 @@ static volatile bool running = false;
 #if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
 int VideoMouseGrabState(void) { return 0; }
 void VideoMouseLetGo(void) {}
+void VideoMouseHotkey(void) {}
+int VideoHostCursorShown(void) { return -1; }
 #endif
 #if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3) && defined(ENABLE_SEAMLESS))
 void SeamlessFakeLayout(bool on, int x, int y, int w, int h, int top) {}
@@ -274,15 +279,37 @@ static std::string handle(const std::string &line)
 	// handler ID (which Talk 0 layout it gets), and whether a program has
 	// replaced the system's handler (which grabs the host mouse)
 	if (!strcmp(cmd, "grab")) {
-		// grab [letgo]: the mouse grab as it is; letgo lets go as the
-		// hotkey does, so that a script never leaves the pointer held
+		// grab [letgo|hotkey]: the mouse grab as it is; letgo lets go as the
+		// hotkey does, so that a script never leaves the pointer held;
+		// hotkey presses it, and the reply comes after the next refreshes
 		extern int VideoMouseGrabState(void);
 		extern void VideoMouseLetGo(void);
+		extern void VideoMouseHotkey(void);
 		if (!strncmp(args, "letgo", 5))
 			VideoMouseLetGo();
+		else if (!strncmp(args, "hotkey", 6)) {
+			VideoMouseHotkey();
+			sleep_ms(100);
+		}
 		static char r[64];
 		const int g = VideoMouseGrabState();
 		snprintf(r, sizeof(r), "ok grabbed %d letgo %d", g & 1, (g >> 1) & 1);
+		return r;
+	}
+	// The cursor: whether the guest shows it (on any display), whether SDL
+	// shows the host cursor, each display's own state (1 shown, 0 hidden),
+	// and the hot spot of the picture the host cursor has
+	if (!strcmp(cmd, "cursor")) {
+		extern int VideoHostCursorShown(void);
+		static char r[128];
+		char *p = r;
+		p += snprintf(p, sizeof(r), "ok guest %d host %d displays", VideoCursorShown() ? 1 : 0, VideoHostCursorShown());
+		for (int i = 0; i < 4; i++) {
+			const int s = VideoCursorShownOn(i);
+			if (s >= 0)
+				p += snprintf(p, r + sizeof(r) - p, " %d", s);
+		}
+		snprintf(p, r + sizeof(r) - p, " hot %d %d", MacCursor[2], MacCursor[3]);
 		return r;
 	}
 	if (!strcmp(cmd, "adb")) {

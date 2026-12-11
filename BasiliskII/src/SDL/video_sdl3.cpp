@@ -299,6 +299,20 @@ static void seamless_draw_blank_menubar(int w, int h)
 	// black, then the gray pattern of its startup screen.) Once seen it is
 	// taken to stay, until the screen is black again: the guest starting anew.
 	static bool seen = false;
+	// A guest that hides its menu bar, as a full-screen game does (through
+	// DrawSprocket or HideMenuBar), sets its height, MBarHeight, to 0. Then
+	// none is drawn in its place either: the game's black screen would
+	// otherwise bring this one back over the game. The height counts once the
+	// guest's menu bar has been seen with a height since the guest last
+	// started, and not before: what it is while the guest starts up is no
+	// sign of a menu bar hidden.
+	static bool drawn = false;
+	static uint32 resets = 0;
+	if (resets != seamless::ResetCount()) {
+		resets = seamless::ResetCount();
+		drawn = false;
+	}
+	const int mbar = (int16)ReadMacInt16(0x0baa);
 	if (host_surface && host_surface->pixels && SDL_BYTESPERPIXEL(host_surface->format) == 4 && w >= 32 && h > SEAMLESS_GUEST_MBAR) {
 		const int x = 3;
 		#define MBAR_PIXEL(y) (*(const uint32 *)((const uint8 *)host_surface->pixels + (size_t)(y) * host_surface->pitch + x * 4) & 0xffffff)
@@ -312,10 +326,25 @@ static void seamless_draw_blank_menubar(int w, int h)
 		else if (same && body == 0 && MBAR_PIXEL(1) == 0)
 			seen = false;
 		if (seen != was)
-			seamless::DebugLog(seen ? "the guest has drawn its menu bar" : "guest screen black: an empty menu bar is shown until the guest draws its own");
+			seamless::DebugLog(seen ? "the guest has drawn its menu bar" : "guest screen black where its menu bar goes");
 		#undef MBAR_PIXEL
 	}
-	if (seen || w < 32)
+	if (seen && mbar > 0)
+		drawn = true;
+	const bool hidden = drawn && mbar == 0;
+	static int last_mbar = -1;
+	if (mbar != last_mbar) {
+		seamless::DebugLog("guest menu bar height %d", mbar);
+		last_mbar = mbar;
+	}
+	static int shown = -1;
+	const bool show = !seen && !hidden && w >= 32;
+	if ((int)show != shown) {
+		seamless::DebugLog(show ? "an empty menu bar is shown until the guest draws its own"
+			: hidden ? "no empty menu bar: the guest has hidden its own" : "no empty menu bar");
+		shown = show;
+	}
+	if (!show)
 		return;
 
 	const float top = (float)(seamless_top > 0 ? seamless_top : 0), fw = (float)w;
@@ -1572,6 +1601,42 @@ int VideoMouseGrabState(void)
 void VideoMouseLetGo(void)
 {
 	mouse_let_go_by_hand = true;
+}
+
+// For testctl: whether SDL shows the host cursor over our windows
+int VideoHostCursorShown(void)
+{
+	return SDL_CursorVisible() ? 1 : 0;
+}
+
+// The hotkey: grab the mouse, or let go. In seamless mode the host cursor is
+// the guest's own, and a grab hides it and holds it still, leaving nothing on
+// screen to show where the guest's pointer is. So there the hotkey only lets
+// go, unless a program has replaced the ADB mouse handler: it reads the mouse
+// itself (and draws its own pointer, if any), and is grabbed again after a
+// let-go. Window mode grabs as before: the guest draws its cursor in the
+// window then. Redraw thread, where the events are handled.
+static void hotkey_mouse_grab(void)
+{
+	if (!drv)
+		return;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode && !mouse_grabbed && !ADBMouseHandlerReplaced()) {
+		fprintf(stderr, "Mouse: not grabbed: in seamless mode the hotkey grabs only for a program that reads the mouse itself\n");
+		seamless::DebugLog("mouse: hotkey: not grabbed, as no program has replaced the mouse handler");
+		return;
+	}
+#endif
+	drv->toggle_mouse_grab();
+	mouse_let_go_by_hand = !mouse_grabbed;
+}
+
+// For testctl: press the hotkey, at the redraw thread's next refresh
+static volatile bool hotkey_grab_requested = false;
+
+void VideoMouseHotkey(void)
+{
+	hotkey_grab_requested = true;
 }
 
 static void update_mouse_grab()
@@ -3235,7 +3300,9 @@ void video_set_cursor(void)
 		SDL_DestroyCursor(sdl_cursor);
 		sdl_cursor = MagCursor(true);
 		if (sdl_cursor) {
-			private_data == NULL || private_data->cursorVisible ? SDL_ShowCursor() : SDL_HideCursor();
+			// Shown while the guest shows it on any of its displays: on
+			// another display than the first, the first has it hidden
+			private_data == NULL || VideoCursorShown() ? SDL_ShowCursor() : SDL_HideCursor();
 			SDL_SetCursor(sdl_cursor);
 
 			// XXX Windows apparently needs an extra mouse event to
@@ -3483,8 +3550,7 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 			switch (key.key) {
 				case SDLK_F5: {
 					if (is_hotkey_down(key) && !PrefsFindBool("hardcursor")) {
-						drv->toggle_mouse_grab();
-						mouse_let_go_by_hand = !mouse_grabbed;
+						hotkey_mouse_grab();
 						return EVENT_DROP_FROM_QUEUE;
 					}
 				} break;
@@ -4084,7 +4150,8 @@ static void VideoRefreshInit(void)
 // the new one. In seamless mode "the window" is any of ours: the game's
 // own host window has the focus, seldom the overlay. The host cursor is
 // hidden while grabbed there, as seamless mode has no cursor of the guest's
-// own to draw; the game draws its own, if any.
+// own to draw; the game draws its own, if any. For that reason the hotkey
+// grabs there only while such a handler is in place (hotkey_mouse_grab).
 static void auto_mouse_grab(void)
 {
 	static bool auto_grabbed = false, was_replaced = false;
@@ -4142,6 +4209,11 @@ static inline void do_video_refresh(void)
 {
 	// Handle SDL events
 	handle_events();
+	if (hotkey_grab_requested) {		// testctl's press of the hotkey
+		hotkey_grab_requested = false;
+		if (!PrefsFindBool("hardcursor"))
+			hotkey_mouse_grab();
+	}
 	auto_mouse_grab();
 
 	// Update display
