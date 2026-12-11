@@ -1899,11 +1899,12 @@ Both are interim. The goal is to mirror the host's displays
 automatically, at no idle cost when nothing changes on an extra
 display.
 
-**Seen, not resolved:**
+**Seen, not resolved** (three of these were dealt with later that day;
+see "Follow-up in a background VM" below):
 - hostcheck fails on a full-screen guest window. With Kid Pix up, the
   guest window was (-6, 8, 3453, 1439), the host window (0, 10, 3440,
   1430): the host window is clipped to the display. hostcheck should
-  clip as well.
+  clip as well. *Fixed later the same day.*
 - Once, on the first boot of the grab build, "Sorry, a system error
   occurred. unimplemented trap" came up after Disk First Aid. The disk
   had been left unclean by stopping the emulator. Fresh copies of the
@@ -1912,7 +1913,9 @@ display.
 - A background VM's overlay takes the mouse when the user's pointer is
   in its menu bar strip (SEAMLESS_LOG: "app inactive, overlay visible
   TAKING-MOUSE" at pointer 3085,35). Known from earlier work on
-  pass-through; it matters when tests run beside the user.
+  pass-through; it matters when tests run beside the user. *A misreading:
+  that overlay is not on screen in a background VM. The window that took
+  the mouse was the second display's overlay; fixed later the same day.*
 - The grab changes are not limited to macOS, and were built only there.
   The Windows build gets them untested.
 
@@ -2027,7 +2030,7 @@ boot, gave:
 - testctl calls into `video_sdl3.cpp` (`SeamlessFakeLayout`,
   `seamless_set_fake_extra`, and now the grab calls) with no stub
   elsewhere. A Unix build without `--with-sdl3` would miss these symbols
-  at link time. Not tried.
+  at link time. Not tried. *Stand-ins added later the same day.*
 
 **Needs the owner's hands (not checked):**
 - Pressing the real Ctrl-F2 key. testctl set the same flag; what the key
@@ -2040,6 +2043,68 @@ boot, gave:
     grabbed again, but the key itself was not pressed.
 - The pointer crossing onto the second display by hand, and a window
   dragged there with the mouse.
+
+**Follow-up in a background VM (2026-12-10, evening).** The owner was
+away. Every run was `open -g`, with testctl on port 5941, the same two
+host displays, and no host input events.
+
+- *Link failure without SDL3* (`b69cf437`). Stand-ins for the six
+  functions a build without SDL3 video or seamless mode lacks:
+  `VideoMouseGrabState`, `VideoMouseLetGo`, `SeamlessFakeLayout`,
+  `seamless_set_fake_extra` and `seamless::HostOverlayShot` in
+  testctl.cpp, and `video_new_display_size` in video.cpp. Each is
+  defined under the opposite of the condition round the real one.
+  - Checked by compiling the files that use them with `-UUSE_SDL3
+    -UENABLE_SEAMLESS` and reading the symbols with `nm`: all six now
+    resolve.
+  - No Linux configure or link was run.
+- *hostcheck and windows cut by a display* (`b3dd672e`). Each guest
+  window is now cut to each display, as `HostFrame` does, and the pieces
+  are compared display by display. Host windows are assigned to the
+  display whose host rectangle holds them. The displays come from a new
+  testctl command, `seamless displays`. An emulator without that command
+  gets the old check. Checked with 'Quake 3 Demo' dragged by testctl:
+  - plain layout: 7/7;
+  - across the two displays (guest 3300–3717, 592–839): 8 pieces, 8 host
+    windows;
+  - partly off display 2's right and bottom edges: 7/7. The old
+    hostcheck failed on that layout (host window 352x138 against the
+    guest's 417x247).
+
+  The case first seen, a window off the main display's left edge, was
+  not tried again.
+- *A background VM taking the mouse* (`6cd887cf`). The earlier entry
+  misread the log. In a VM that never came forward the main overlay is
+  not on screen: the host hides it (`hidesOnDeactivate`), even though
+  `isVisible` stays true and the log says "visible". The culprit was
+  the second display's overlay. While a testctl press was held it came
+  up solid over the whole built-in display (1512x949 at 3440,491,
+  layer 0), and clicks there went to the emulator. It is now shown only
+  while the emulator is the active application.
+  - Before the fix it was on screen 0.4 s into the press. After it, no
+    such window in 1.2 s.
+  - Not checked since the change: that it still comes up during a press
+    when the emulator *is* active. That needs the application
+    activated.
+- *Crash once at boot.* On one boot in about nine on this branch
+  (JIT on, before the guest hooks went in), the Finder ran 68k code as
+  PowerPC at 5003187c ("Illegal instruction" lines, then "guest bad
+  access skipped: pc 50031890", Ticks 1040). It jumped to 4e058048. The
+  emulator then died in its own fault report: `dump_disassembly`, called
+  from `sigsegv_handler`, read the unmapped guest address
+  (SheepRazor-2026-12-10-162609.ips). The next boot of the same disk was
+  clean. Not investigated.
+- *Display 2 at 3440,0 after boot.* The cause, from the guest's
+  `Display Preferences` file: its 'scrn' resource, written at install
+  (2026-12-07), holds one display. A display with no saved place starts
+  to the right of the main one, top edges level. `DMMoveDisplay` called
+  with no display state moves it but does not save the arrangement: the
+  file was still dated 2026-12-07 after many moves. The move itself waits
+  for the guest hooks, which go in once windows have been up 600 ticks
+  (installing sooner crashed the guest). That gives about 18 s after
+  display 2 appears, 31 s after launch. Mac OS 9.0.4 exports
+  `DMSaveScreenPrefs` (`reserved1, saveFlags, reserved2`; selector
+  $0632 in Universal Interfaces' Displays.h).
 
 ## 4. Testing
 
