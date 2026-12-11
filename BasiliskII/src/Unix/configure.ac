@@ -1,5 +1,6 @@
 dnl Process this file with autoconf to produce a configure script.
 dnl Written in 2002 by Christian Bauer et al.
+dnl Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
 
 AC_INIT([Basilisk II], 1.0, [Christian.Bauer@uni-mainz.de], BasiliskII)
 AC_CONFIG_SRCDIR(main_unix.cpp)
@@ -757,6 +758,7 @@ AC_CHECK_FRAMEWORK(Carbon, [#include <Carbon/Carbon.h>])
 AC_CHECK_FRAMEWORK(IOKit, [#include <IOKit/IOKitLib.h>])
 AC_CHECK_FRAMEWORK(CoreFoundation, [#include <CoreFoundation/CoreFoundation.h>])
 AC_CHECK_FRAMEWORK(Metal, [])
+AC_CHECK_FRAMEWORK(CoreVideo, [#include <CoreVideo/CoreVideo.h>])
 
 dnl Select system-dependant source files.
 SERIALSRC=serial_unix.cpp

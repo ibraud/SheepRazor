@@ -1622,7 +1622,9 @@ void HandleInterrupt(powerpc_registers *r)
 		const uint64 now = SDL_GetTicksNS();
 		if (now - last_pump >= 4000000) {
 			last_pump = now;
+			const uint64 stats_pump = VideoStatsNow();
 			SDL_PumpEvents();
+			VideoStatsPump(stats_pump);
 		}
 	}
 #endif

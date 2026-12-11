@@ -310,6 +310,48 @@ void set_mouse_ignore(SDL_Window *window, int flag) {
 
 #endif // SDL_VERSION_ATLEAST(3, 0, 0) && (defined(VIDEO_CHROMAKEY) || defined(ENABLE_SEAMLESS))
 
+#if SDL_VERSION_ATLEAST(3, 0, 0)
+#include <CoreVideo/CoreVideo.h>
+
+// SheepRazor: pixel buffers for frame textures that are written in place.
+// Their memory is an IOSurface, which Metal reads directly and which stays
+// mapped from one frame to the next.
+
+void *frame_buffer_create_osx(int width, int height)
+{
+	CFDictionaryRef surface = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0,
+		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	const void *keys[] = { kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey };
+	const void *values[] = { surface, kCFBooleanTrue };
+	CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 2,
+		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CVPixelBufferRef buffer = NULL;
+	const CVReturn r = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attrs, &buffer);
+	CFRelease(attrs);
+	CFRelease(surface);
+	return r == kCVReturnSuccess ? buffer : NULL;
+}
+
+void *frame_buffer_lock_osx(void *buffer, int *pitch)
+{
+	CVPixelBufferRef b = (CVPixelBufferRef)buffer;
+	if (CVPixelBufferLockBaseAddress(b, 0) != kCVReturnSuccess)
+		return NULL;
+	*pitch = (int)CVPixelBufferGetBytesPerRow(b);
+	return CVPixelBufferGetBaseAddress(b);
+}
+
+void frame_buffer_unlock_osx(void *buffer)
+{
+	CVPixelBufferUnlockBaseAddress((CVPixelBufferRef)buffer, 0);
+}
+
+void frame_buffer_release_osx(void *buffer)
+{
+	CVPixelBufferRelease((CVPixelBufferRef)buffer);
+}
+#endif // SDL_VERSION_ATLEAST(3, 0, 0)
+
 void set_menu_bar_visible_osx(bool visible)
 {
 	[NSMenu setMenuBarVisible:(visible ? YES : NO)];

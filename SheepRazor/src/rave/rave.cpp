@@ -682,6 +682,8 @@ void present(Context *c)
 	bytes_pp = is_16 ? 2 : 4;
 	const bool has_clip = !c->clip.empty();
 
+	const uint64 stats_write = VideoStatsNow();
+	VideoFrameWriteBegin();			// The redraw thread compares again at full rate
 	for (int y = 0; y < c->h; y++) {
 		const int ty = c->top + y;
 		if (ty < 0 || ty >= th)
@@ -706,6 +708,7 @@ void present(Context *c)
 			}
 		}
 	}
+	VideoFrameWriteEnd(stats_write);
 }
 
 // --- Vertices out of guest memory ---

@@ -49,7 +49,6 @@ rom /path/to/NAME.sheepvm/ROM
 disk /path/to/NAME.sheepvm/disk.hfv
 ramsize 268435456
 screen seamless
-frameskip 1
 jit true
 rave true
 opengl true
@@ -58,9 +57,6 @@ opengl true
 - `ramsize` is in bytes: 256 MB here.
 - `screen seamless` shows each guest window as its own window on the Mac.
   Ctrl-F2 shows the whole guest screen and switches back.
-- `frameskip 1` redraws a window-mode screen (`screen win/…`) 60 times a
-  second. The default, 8, gives 7.5, so the pointer and games move in
-  jumps. Seamless mode does not use it.
 - `jit true` turns on the arm64 JIT, which is off by default.
 - `rave true` and `opengl true` offer the guest 3D drawing. Each needs its
   extension in the guest (step 4).
@@ -257,7 +253,7 @@ In the prefs file:
 | `screen seamless` | Seamless mode: one host window per guest window |
 | `screen seamless/overlay` | The earlier stage: one transparent window carries all guest windows |
 | `screen win/W/H` | The whole guest screen in one window, W by H |
-| `frameskip N` | In window mode, redraw every Nth tick of 60 a second; the default, 8, is slow, so use 1 |
+| `frameskip N` | Look for changes in the guest's screen every Nth refresh: 60 a second in window mode, 120 in seamless mode on a display of 100 Hz or more. The default is 1 here; upstream's is 8 (7.5 a second in window mode) |
 | `displays N` | Guest displays in seamless mode, 1 to 4 (only the first is shown on the host so far) |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
