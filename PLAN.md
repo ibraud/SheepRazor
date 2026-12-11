@@ -1973,8 +1973,15 @@ search still runs there: the rows are 13,760 bytes):
 | Before | 2 | 35.7 | 14.5 | 21.0 | 2370 |
 | After | 2 | 11.1 | 9.5 | 1.4 | 959 |
 
-With two displays, most of what remains on the main thread is the
-second display's row compare, now at 15 Hz while it is unchanged.
+With two displays, the second display's row compare is not what remains.
+A 5 s `sample` of the committed code, two displays, idle (8.0% that
+run; main thread 6.6, redraw thread 1.3) put it at about 0.6% of a core
+(18 of 3157 main-thread samples), which fits a 15 Hz compare of one
+frame. The main thread's busy samples were otherwise the guest's own
+code (44) and the JIT compiling (34), the Finder search (8: the second
+display's rows are wide too), and 25 samples waiting on the window
+server for the host window order (`seamless_window_ranks`, at each
+present).
 
 The committed code, without the switches, one run each: window mode
 idle 3.3% (redraw thread 0.3, 133 Minstr/s); seamless mode idle with one
@@ -1985,6 +1992,26 @@ each): 51.4 fps before, 51.9 after at `frameskip 1`; 53.1 and 48.7 at
 8, with the load average at 24 and 54. The redraw thread took 2.0% of a
 core before and 1.1% after at 1. The demo changes every frame, so the
 quiet compare never engages during it.
+
+**Stale regions.** A scratch build (not committed) kept a copy of the
+guest pixels each present uploads to the texture. Each time the compare
+had found the frame the same 10 times in a row, it looked at every row
+the compare holds as sent (the frame equal to the compare's copy) and
+checked it against what was uploaded; a row that differed at two checks
+in a row was reported as stale.
+
+- Window mode: a Finder window opened, dragged twice (once held for
+  1.5 s across three points), two menus opened and closed, 150 pointer
+  moves. 85 checks, none stale.
+- Seamless mode, one display, the same steps: 107 checks, none stale.
+  `hostcheck.py` found the host windows where the guest's are after
+  each drag and after the menu (apart from a window of another
+  emulator running on the Mac at the time).
+- The check ends at the texture. Comparing the host windows' pixels
+  with the guest frame (`hostcheck.pixel_check`) needs the Screen
+  Recording permission, which the test session did not have.
+- RAVE (`present` in rave.cpp) and OpenGL (the swap in opengl.cpp) write
+  their pictures into the guest frame, so the same compare finds them.
 
 **Not done:**
 
@@ -2000,6 +2027,11 @@ quiet compare never engages during it.
   out of the frame, but changes how the pointer looks and behaves. The
   user's call.
 - The JIT's compiles with the guest idle: a lead for the JIT work.
+- Seamless mode asks the window server for the order of the host
+  windows (`seamless_window_ranks`) at each present, including the
+  guest tick's present with nothing new, which looks only for moved
+  windows. The wait shows in the sample above; the window server's own
+  time for it is not in these figures. Not measured.
 
 ## 4. Testing
 
