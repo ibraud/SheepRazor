@@ -4420,7 +4420,9 @@ static bool block_allows_register_allocation(uint32_t pc, const uint8_t *host_ba
 	return true;
 }
 
-static bool jit_compile_block(
+/* Kept out of line: its frame is large enough to need a stack probe, which
+ * the cache-hit path in ppc_jit_aarch64_compile() should not pay */
+__attribute__((noinline)) static bool jit_compile_block(
 	uint32_t pc,
 	const uint8_t *host_base,
 	uint32_t guest_base,
@@ -4761,10 +4763,34 @@ bool ppc_jit_aarch64_compile(
 	size_t region_size,
 	ppc_jit_block *out)
 {
-	/* A block already compiled needs no write window */
+	/* A block already compiled: one lookup, no write window, and none of
+	 * jit_compile_block()'s large frame. The dispatcher comes here after
+	 * every block that returns, so this is the hot path. An entry whose
+	 * code is outside the cache goes on to jit_compile_block(), which
+	 * flushes and compiles afresh. */
 	const struct jit_bc_entry *cached = jit_bc_lookup(pc);
-	if (cached && (uint8_t *)cached->code >= jit_cache_base && (uint8_t *)cached->code < jit_cache_base + jit_cache_size)
-		return jit_compile_block(pc, host_base, guest_base, region_size, out);
+	if (cached) {
+		const uint8_t *cc = (const uint8_t *)cached->code;
+		if (cc >= jit_cache_base && cc < jit_cache_base + jit_cache_size) {
+#ifdef SS_JIT_BENCH_CENSUS
+			jit_bench_stats.compile_requests++;
+			jit_bench_stats.cache_hits++;
+#endif
+			out->code         = cached->code;
+			out->chain_code   = cached->chain_code;
+			out->code_size    = 0;  /* not tracked for cached entries */
+			out->ppc_start_pc = pc;
+			out->ppc_end_pc   = pc; /* not tracked for cached entries */
+			out->n_insns      = cached->n_insns;
+			out->complete     = cached->complete;
+			/* SS_JIT_STATS counts these with the compiles, as before */
+			if (jit_stats_on > 0) {
+				jit_stats.compiles++;
+				jit_stats_report();
+			}
+			return true;
+		}
+	}
 
 	const uint32_t nc = (pc >> 2) & (JIT_NC_SIZE - 1);
 	if (jit_nc_pc[nc] == (pc | 1))
