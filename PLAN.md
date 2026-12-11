@@ -1902,11 +1902,11 @@ but `guestwin.py` did not list it.
 Quake III Arena demo on 8.6 and 9.0.4 (2026-12-10, allowed by the user;
 the game, version 1.11, copied from the user's 9.0.4 VM). It imports
 OpenGLLibrary (87 names), OpenGLMemory (only `glmGetInteger`),
-InputSprocketLib, and DrawSprocketLib weakly. Clean 8.6 has no
-OpenGLMemory and the import is not weak, so on 8.6 Quake needs Apple's
-OpenGL 1.0 installed beside ours, with Apple's OpenGLLibrary moved out.
-That is read from the import table: Quake was not tried on 8.6 without
-1.0.
+InputSprocketLib and DrawSprocketLib. No import library or symbol is
+weak (the options byte and the symbol class bits are all clear). Clean
+8.6 has no OpenGLMemory, so on 8.6 Quake needs Apple's OpenGL 1.0
+installed beside ours, with Apple's OpenGLLibrary moved out. That is
+read from the import table: Quake was not tried on 8.6 without 1.0.
 
 The set-up for each run:
 
@@ -1937,35 +1937,45 @@ our OpenGL library never calls the RAVE engine.
 | Guest | InputSprocket | demo001 timedemo, 1346 frames | Menu frames in 5 s |
 |---|---|---|---|
 | 8.6, Apple's OpenGL 1.0 with ours | 1.4.1 | 25.3 s, 53.3 fps; 24.8 s, 54.4 fps | 455, 455, 455 |
-| 9.0.4, ours | 1.7.2 | 24.5 s, 55.0 fps; 24.8 s, 54.3 fps | 335, 338 |
+| 9.0.4, ours | 1.7.2 | 24.5 s, 55.0 fps; 24.8 s, 54.3 fps | 454 |
 
 - The timedemo is the same on both guests within the spread between runs.
 - A first 8.6 run is left out: it ran before `condump` was added, so its
   result line went nowhere. From Return to the Finder it took 37 s, like
   the others.
 - Menu frames were counted with testctl `fps` on a row through the flame
-  logo, with the cap at 85. 8.6 runs at the cap (11 ms frames give 91 a
-  second); 9.0.4 at about 67. Not investigated; the InputSprocket
-  versions differ, but that is only a guess.
+  logo, with the cap at 85. Both guests run at the cap: 11 ms frames
+  give 91 a second.
+- 9.0.4 reaches the menu later. 20 s after Quake came to the front, 8.6
+  showed the menu each time, while 9.0.4 still showed the id logo
+  cinematic. The counts first taken then on 9.0.4 (335 and 338) were of
+  the cinematic. The 454 comes from a later boot, counted at 45 s with
+  the menu on screen, after which Quake was quit from its console. The
+  reason for the later menu was not looked for.
 - Load: another agent's emulator ran at 45 to 115% CPU during some runs
   on each guest.
 
-RAVE under Quake, through Apple's OpenGL instead of ours (one boot):
-8.6 with OpenGL 1.0 as installed, Apple's OpenGLLibrary in place, our
-RAVE plug-in added, `opengl false`.
+RAVE under Quake, through Apple's OpenGL instead of ours: 8.6 with
+OpenGL 1.0 as installed, Apple's OpenGLLibrary in place, our RAVE
+plug-in added, `opengl false`. One boot with `rave true` and one with
+`rave false`.
 
 - Quake stopped before its menu with the alert "Quake 3 Error: Could not
-  initialize OpenGL"; OK quit it to the Finder.
-- `RAVE_LOG` shows something of Apple's querying our engine: gestalt
-  selectors 0 and 1, and six device checks ("screen, depth usable").
-  No draw context was made.
+  initialize OpenGL" in both; OK quit it to the Finder. So Apple's
+  OpenGL 1.0 does not start Quake here with or without our engine, and
+  our engine is not what stops it. Why 1.0 fails was not looked for;
+  9.0.4's Apple OpenGL was not tried.
+- With `rave true`, `RAVE_LOG` shows something of Apple's querying our
+  engine: gestalt selectors 0 and 1, and six device checks ("screen,
+  depth usable"). No draw context was made. With `rave false` no log
+  was written.
 - At registration our engine answers selector 2 with 1 and selector 3
   with 5, which is what `OpenGLRendererATI` accepts ("Later: 3D
   acceleration for the guest" above). So the asker was probably that
   renderer, the part of Apple's OpenGL that imports RAVE, and it gave up
   after these calls. That is a guess; not followed further.
-- So for Quake, RAVE applies only by way of Apple's OpenGL, and that
-  does not work; our OpenGL library draws Quake without RAVE.
+- So for Quake, RAVE applies only by way of Apple's OpenGL, and on 8.6
+  that does not start; our OpenGL library draws Quake without RAVE.
 
 ## 4. Testing
 
