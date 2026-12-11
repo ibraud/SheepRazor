@@ -2,8 +2,8 @@
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 """Make small guest programs that draw through the guest's OpenGLLibrary.
 
-    mkgltest.py [--glu | --overlay | --still | --stop | --paint | --dispose]
-                [out.bin] [seconds]
+    mkgltest.py [--glu | --overlay | --once | --still | --stop | --paint |
+                 --dispose] [out.bin] [seconds]
 
 Each program opens a 320x240 window at (80, 80) on the guest's screen,
 draws for SECONDS (20 by default), then closes everything and quits by
@@ -33,6 +33,10 @@ rows 10 to 50 and columns 10 to 90 (guest points (90, 90) to (170, 130)).
 - --overlay ("SheepRazor GL Overlay") paints the black rectangle with
   QuickDraw after each swap. Drawn after the swap, it stays over the
   picture.
+- --once ("SheepRazor GL Once") paints the black rectangle once, after
+  the first swap 3 seconds in, and draws on: the next frame covers it.
+  Its swaps should wait for a while after that, and GL_LOG should count
+  one return to waiting and one stop.
 - --still ("SheepRazor GL Still") draws one frame, swaps, and then makes
   no further call into the library until it quits: the triangle shows
   all the same.
@@ -226,13 +230,15 @@ VARIANTS = {                           # name, creator
     "stop": (b"SheepRazor GL Stop", b"SRgp"),
     "paint": (b"SheepRazor GL Paint", b"SRgq"),
     "dispose": (b"SheepRazor GL Dispose", b"SRgd"),
+    "once": (b"SheepRazor GL Once", b"SRg1"),
 }
+ONCE = 3                               # seconds into drawing that --once paints at
 IDLE = 8                               # seconds the last three wait after drawing
 
 
 def triangle(seconds, variant=None):
     name, creator = VARIANTS[variant]
-    toolbox = TOOLBOX + ["PaintRect"] if variant in ("overlay", "paint") else TOOLBOX
+    toolbox = TOOLBOX + ["PaintRect"] if variant in ("overlay", "paint", "once") else TOOLBOX
     p = Program(name, creator, [
         # library, its linked (current) and oldest-implementation versions, symbols
         (b"InterfaceLib", 0, 0, toolbox),
@@ -243,12 +249,13 @@ def triangle(seconds, variant=None):
     c, data = p.code, p.data
     black = data.add(struct.pack(">4h", 10, 10, 50, 90))
     # r31 window, r30 pixel format, r29 context, r28 the tick to stop drawing
-    # at, r27 the tick to quit at, f31 the angle
-    start(c, (AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE), 27)
+    # at, r27 the tick to quit at, r26 (--once) the tick to paint at or 0
+    # once painted, f31 the angle
+    start(c, (AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE), 26)
     c.floats(0.0, 0.25, 0.5, 1.0); c.call("glClearColor")
     c(lfs(31, data.const(">f", 0.0), 2))
     c.call("TickCount")
-    c(addi(28, 3, 60 * seconds), addi(27, 3, 60 * (seconds + IDLE)))
+    c(addi(28, 3, 60 * seconds), addi(27, 3, 60 * (seconds + IDLE)), addi(26, 3, 60 * ONCE))
 
     c.label("frame")
     c.call("glClear", li(3, GL_COLOR_BUFFER_BIT))
@@ -265,6 +272,13 @@ def triangle(seconds, variant=None):
     c.call("aglSwapBuffers", mr(3, 29))
     if variant == "overlay":
         c.call("PaintRect", addi(3, 2, black))
+    elif variant == "once":
+        c(cmpwi(26, 0)); c.bc(BEQ, "painted")
+        c.call("TickCount")
+        c(cmplw(3, 26)); c.bc(BLT, "painted")
+        c.call("PaintRect", addi(3, 2, black))
+        c(li(26, 0))
+        c.label("painted")
     c(lfs(0, data.const(">f", 3.0), 2), fadds(31, 31, 0))
     if variant == "still":
         c.label("wait")

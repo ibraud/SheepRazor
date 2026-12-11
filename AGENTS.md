@@ -317,6 +317,8 @@ take a file path.
   each should show):
   - `--overlay` paints a black rectangle into its window with QuickDraw
     after each swap; standard error should then say that its swaps wait.
+  - `--once` paints the rectangle once, 3 seconds in, and draws on; its
+    swaps should wait for a while and then stop waiting.
   - `--stop` ends on a red frame and makes no more calls, so that picture
     goes in at a VBL.
   - `--paint` paints the rectangle once, after its last swap.
