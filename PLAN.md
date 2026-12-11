@@ -3603,8 +3603,7 @@ the function key's character; this is checked in a background VM before it
 is taken as so.
 
 Checked, 2026-12-11, in a Finder window in icon view: F5 (0x60) and F6
-(0x61) each selected the first item by name; F1 (0x7a, Undo on the
-extended keyboard) selected nothing. It is the Finder's type-to-select on
+(0x61) each selected the first item by name; F1 (0x7a) selected nothing. It is the Finder's type-to-select on
 the character the function keys share, so the guest's own behaviour.
 
 **Item 3.** The game hides the guest's cursor, and in seamless mode the
