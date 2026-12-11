@@ -441,6 +441,7 @@ uint64 VideoStatsNow(void) { return frame_stats::now(); }
 void VideoStatsGLRead(uint64 since) { frame_stats::add(frame_stats::GL_READ, since); }
 void VideoStatsPump(uint64 since) { frame_stats::add(frame_stats::PUMP, since); }
 void VideoStatsRanks(uint64 since) { frame_stats::add(frame_stats::RANKS, since); }
+int VideoHostInputCount(void) { return SDL_GetAtomicInt(&host_input_count); }
 
 static int16 mouse_wheel_mode;
 static int16 mouse_wheel_lines;

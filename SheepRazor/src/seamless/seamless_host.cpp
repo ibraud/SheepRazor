@@ -42,6 +42,7 @@ extern void seamless_setup_window(SDL_Window *window);
 extern void seamless_window_ranks(SDL_Window **wins, int n, int *rank);
 extern uint64 VideoStatsNow(void);				// SS_FRAME_STATS (video_sdl3.cpp)
 extern void VideoStatsRanks(uint64 since);
+extern int VideoHostInputCount(void);			// Batches of host events handled so far (video_sdl3.cpp)
 #define HAVE_WINDOW_RANKS 1
 #else
 static void set_mouse_ignore(SDL_Window *, int) {}
@@ -84,6 +85,11 @@ static int restack_hold = 0;			// Ticks to wait before correcting the stacking
 static int tick_count = 0;
 const uint32 UNDO_TICKS = 30;
 static int order_settle = 0;			// Ticks to wait after restacking before reading the host order
+// The host order is read every RANKS_TICKS ticks; once RANKS_QUIET_AFTER
+// reads in a row have found it as we arranged it, with no host input,
+// activation or restack in between, every RANKS_QUIET_TICKS (about a second)
+const int RANKS_TICKS = 6, RANKS_QUIET_TICKS = 60, RANKS_QUIET_AFTER = 10;
+static int ranks_quiet = 0;				// Such reads in a row
 // The guest's displays as last used. A guest window gets a host window for
 // each display it shows on, cut to that display: the host gives a window
 // that reaches across two of its displays to one of them only.
@@ -440,6 +446,7 @@ void HostClickThrough(SDL_Window *win, bool through)
 static void restack(const std::vector<uint32> &want)
 {
 	order_settle = 6;
+	ranks_quiet = 0;
 	if (debug_no_raise || space_mode) {
 		host_order = want;
 		return;
@@ -769,10 +776,19 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		since_activation = 0;
 	else if (since_activation < 1000000)
 		since_activation++;
+	// Host input, or the application brought forward or sent back: the host
+	// may have restacked our windows, so read at full rate again
+	static int ranks_input = 0;
+	const int input = VideoHostInputCount();
+	if (input != ranks_input || app_active != was_app_active) {
+		ranks_input = input;
+		ranks_quiet = 0;
+	}
 	was_app_active = app_active;
+	const int ranks_every = ranks_quiet >= RANKS_QUIET_AFTER ? RANKS_QUIET_TICKS : RANKS_TICKS;
 	if (order_settle > 0)
 		order_settle--;
-	else if (tick_count % 6 == 0 && raise_phase == 0 && !hosts.empty()) {
+	else if (tick_count % ranks_every == 0 && raise_phase == 0 && !hosts.empty()) {
 		std::vector<SDL_Window *> wins(hosts.size());
 		std::vector<int> rank(hosts.size());
 		for (size_t i = 0; i < hosts.size(); i++)
@@ -801,7 +817,10 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		std::vector<uint32> actual;
 		for (size_t i = 0; i < by_rank.size(); i++)
 			actual.push_back(by_rank[i].second);
-		if (actual != host_order) {
+		if (actual == host_order)
+			ranks_quiet++;
+		else {
+			ranks_quiet = 0;
 			host_order = actual;
 			// The front window that is not a floating one
 			uint32 host_front_normal = 0;
