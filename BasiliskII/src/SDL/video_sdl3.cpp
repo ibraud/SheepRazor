@@ -1527,10 +1527,33 @@ void driver_base::toggle_mouse_grab(void)
 // main thread gets to it, so a grab and a release in quick succession end
 // right; not waited for, as the main thread may itself be waiting for the
 // redraw thread.
+#ifdef ENABLE_SEAMLESS
+// Seamless mode has many windows, and SDL keeps relative mode per window,
+// in force while that window has the keyboard focus. A grab has to hold
+// whichever of ours the user is in, so it goes on all of them; the VBL tick
+// calls this too, for windows made while the mouse is grabbed. Main thread.
+static void seamless_relative_everywhere(bool on)
+{
+	int n = 0;
+	SDL_Window **ws = SDL_GetWindows(&n);
+	if (!ws)
+		return;
+	for (int i = 0; i < n; i++)
+		if (SDL_GetWindowRelativeMouseMode(ws[i]) != on)
+			SDL_SetWindowRelativeMouseMode(ws[i], on);
+	SDL_free(ws);
+}
+#endif
+
 static void SDLCALL apply_mouse_grab(void *)
 {
 	if (!sdl_window)
 		return;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		seamless_relative_everywhere(mouse_grabbed);
+	else
+#endif
 	SDL_SetWindowRelativeMouseMode(sdl_window, mouse_grabbed);
 	set_window_name();
 }
@@ -2542,7 +2565,6 @@ static void seamless_tick(void)
 	static int space_state = 0, space_ticks = 0;
 	static bool space_seen = false;
 	static int redraw_again = 0;			// Ticks to a second full redraw of the overlay
-	const VIDEO_MODE &mode = drv->mode;
 #ifdef SDL_PLATFORM_MACOS
 	if (seamless_per_window) {
 		extern int seamless_window_state(SDL_Window *window);
@@ -2644,6 +2666,7 @@ static void seamless_tick(void)
 				}
 				SDL_SetWindowPosition(sdl_window, seamless_layout.x, seamless_layout.y);
 				seamless_shape_reset = true;
+				const VIDEO_MODE &mode = drv->mode;
 				update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
 				redraw_again = 15;
 				seamless::HostReplaceAll();
@@ -2672,6 +2695,7 @@ static void seamless_tick(void)
 			SDL_SetWindowPosition(sdl_window, seamless_layout.x, seamless_layout.y);
 	}
 
+	const VIDEO_MODE &mode = drv->mode;
 	const bool depth32 = VIDEO_MODE_DEPTH == VIDEO_DEPTH_32BIT;
 #ifdef SDL_PLATFORM_MACOS
 	// The overlay is hidden while another application is active, and what
@@ -2773,8 +2797,12 @@ static void seamless_tick(void)
 	 && (space_state == 0 || seamless_app_active()))
 		drv->mouse_moved(ti.guest_x + seamless::OriginX(), ti.guest_y + seamless::OriginY());
 
-	// Applied on every tick (see HostClickThrough for why)
-	seamless::HostClickThrough(sdl_window, !opaque);
+	// Applied on every tick (see HostClickThrough for why). While the mouse
+	// is grabbed the overlay takes every press over the main display: the
+	// hidden host pointer stands still, and a press let through there would
+	// land in whatever is under it, perhaps another application.
+	seamless::HostClickThrough(sdl_window, !opaque && !mouse_grabbed);
+	seamless_relative_everywhere(mouse_grabbed);
 
 	// A right button press on its way to the guest as Control-click
 	if (!seamless_right_queue.empty()) {
@@ -3447,7 +3475,7 @@ static void handle_events(void)
 			case SDL_EVENT_MOUSE_BUTTON_DOWN: {
 				unsigned int button = event.button.button;
 #ifdef ENABLE_SEAMLESS
-				if (seamless_mode) {
+				if (seamless_mode && !mouse_grabbed) {	// (grabbed, every press is the program's, as in a window)
 					// A press away from everything the guest shows is not for
 					// the guest (seen when the overlay took a click it was
 					// supposed to let through)
@@ -3463,9 +3491,8 @@ static void handle_events(void)
 					// whole guest screen is away in its Space: the user is
 					// back on the ordinary desktop, where the overlay (drag
 					// outlines, menus) is needed. End desktop mode.
-					// (A window the guest opens or resizes meanwhile comes
-					// up on the Space the user is on, over the guest screen:
-					// a press in it there is an ordinary one.)
+					// (A window the guest opens meanwhile is held back until
+					// desktop mode is over; see HostFrame.)
 					if (seamless::space_mode && event.button.windowID != SDL_GetWindowID(sdl_window)
 					 && !seamless_window_on_active_space(sdl_window)) {
 						seamless::DebugLog("desktop mode: press in a guest window on another Space, leaving");
@@ -4012,7 +4039,10 @@ static void VideoRefreshInit(void)
 // focus. Letting go with the hotkey holds until the window loses the focus
 // or the game is gone. Other ways of letting go do not hold: a change of
 // screen mode lets go as it rebuilds the driver, and the grab comes back on
-// the new one.
+// the new one. In seamless mode "the window" is any of ours: the game's
+// own host window has the focus, seldom the overlay. The host cursor is
+// hidden while grabbed there, as seamless mode has no cursor of the guest's
+// own to draw; the game draws its own, if any.
 static void auto_mouse_grab(void)
 {
 	static bool auto_grabbed = false, was_replaced = false;
@@ -4029,24 +4059,40 @@ static void auto_mouse_grab(void)
 		hardcursor = PrefsFindBool("hardcursor");
 	if (!drv || !sdl_window || hardcursor)
 		return;
-	const bool focus = (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+	bool focus = (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+#ifdef ENABLE_SEAMLESS
+	SDL_Window *const kf = seamless_mode ? SDL_GetKeyboardFocus() : NULL;
+	if (seamless_mode)
+		focus = kf != NULL;
+#endif
 	if (!replaced || !focus)
 		mouse_let_go_by_hand = false;
-	bool want = replaced && focus && !mouse_let_go_by_hand;
-#ifdef ENABLE_SEAMLESS
-	if (seamless_mode)
-		want = false;
-#endif
+	const bool want = replaced && focus && !mouse_let_go_by_hand;
 	if (want && !mouse_grabbed) {
 		drv->grab_mouse();
 		auto_grabbed = true;
 		fprintf(stderr, "Mouse: grabbed for the program\n");
+#ifdef ENABLE_SEAMLESS
+		if (seamless_mode) {
+			int w = 0, h = 0;
+			if (kf)
+				SDL_GetWindowSize(kf, &w, &h);
+			const char *t = kf ? SDL_GetWindowTitle(kf) : NULL;
+			seamless::DebugLog("mouse: grabbed for the program; focus in SDL window %u '%s' %dx%d%s",
+				kf ? (unsigned)SDL_GetWindowID(kf) : 0, t ? t : "", w, h, kf == sdl_window ? " (the overlay)" : "");
+		}
+#endif
 	} else if (want)
 		auto_grabbed = true;		// Grabbed by hand while the program has the mouse: let go with it too
 	else if (!want && auto_grabbed) {
 		drv->ungrab_mouse();
 		auto_grabbed = false;
-		fprintf(stderr, "Mouse: let go (%s)\n", !replaced ? "the program is gone" : !focus ? "the window lost the focus" : "by hand");
+		const char *why = !replaced ? "the program is gone" : !focus ? "the window lost the focus" : "by hand";
+		fprintf(stderr, "Mouse: let go (%s)\n", why);
+#ifdef ENABLE_SEAMLESS
+		if (seamless_mode)
+			seamless::DebugLog("mouse: let go (%s)", why);
+#endif
 	}
 }
 
