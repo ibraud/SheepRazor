@@ -1961,6 +1961,26 @@ Step 2, FP arithmetic compiled (2026-12-10):
   appeared in any run here: the main and step 1 Quake runs, both checker
   runs, and the self-tests.
 
+Step 2 (a9511847), measured 2026-12-10 on the Quake III demo as for step
+1, against step 1 in the order step 1, step 2, step 2, step 1:
+
+| Run | Demo | f/s | Whole run | Instructions retired | Compiles (failed) | Other full flushes |
+|---|---|---|---|---|---|---|
+| step 1 | 20.3 s | 66.2 | 105.6 s | 1.388 × 10^12 | 335,285 (88,060) | 0 |
+| step 2 | 17.7 s | 76.0 | 93.9 s | 1.358 × 10^12 | 223,685 (474) | 0 |
+| step 2 | 17.6 s | 76.7 | 94.0 s | 1.330 × 10^12 | 227,160 (474) | 0 |
+| step 1 | 19.1 s | 70.5 | 99.0 s | 1.373 × 10^12 | 355,150 (110,235) | 0 |
+
+- Means: 68.4 f/s with step 1 and 76.4 f/s with step 2, a gain of 12%;
+  demo time falls from 19.7 s to 17.7 s. Against main's 53.3 f/s, steps 1
+  and 2 together give 43%.
+- Failed compiles fall from about 100,000 to 474 and compiles by a third:
+  blocks no longer end at FP arithmetic, so there are fewer, longer ones.
+- The host was quieter than for step 1: load averages 9 to 11 on 10
+  cores. One or two other agents' emulators ran throughout (Mac OS 8.6,
+  then NewWorld 9.1 and 9.2.1 work). Every step 2 run beat every step 1
+  run.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
