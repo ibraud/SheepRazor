@@ -2281,6 +2281,102 @@ Quake III timedemo, frames a second (1,346 frames):
 - The demo's frame rate is bounded by the host OpenGL path as well,
   which is why SRBench is the measure for these steps.
 
+Lookups with no block (2026-12-10). The Linux arm64 work found main's
+dispatcher, on the Mac, finding no block about 4.5 million times a second,
+against 2,300 compiles a second. To see where, `SS_JIT_STATS` now also counts these lookups (8c812895). A
+miss is a PC whose first instruction the JIT does not compile. The
+no-code cache answers it, and the interpreter runs from there to the
+next branch.
+
+- None of the misses are blr or bctr targets. A target the JIT compiles
+  is found by the lookup. The jump cache saves the trip to the dispatcher
+  for those, which is a different cost.
+- Main and step 6 were measured, with the counter built into each.
+
+Misses a second while each program works:
+
+| Run | main | step 6 |
+|---|---|---|
+| SRBench, mandel | 34 to 38 million | at most 8,700, all the run |
+| Quake III timedemo | 1.1 to 3.4 million | 0.52 to 0.58 million |
+| Graphing Calculator, graphing | 0.3 to 3.4 million | 0.18 to 0.60 million |
+
+Main's misses were FP instructions, which main does not compile:
+
+- In mandel, two PCs in the loop: fmul and fmadd, half each, each the
+  start of five interpreted instructions. That is mandel's 10 s.
+- In Quake: fsubs 33%, fcmpo 24%, fmuls 15%, isync 11%, fadds 5%,
+  fmadds 4%.
+- In Graphing Calculator: fcmpo 42%, isync 15%, fmul 14%, fmadd 10%,
+  fsubs 9%, fctiwz 7%.
+
+Steps 2 and 3 compile all of these. Only main and step 6 were measured;
+the drop is put down to steps 2 and 3 by what they compile. At step 6,
+what is left is isync, which the JIT leaves to the interpreter
+(`compile_one`, case 19.150): 96% of Quake's misses and 99% of Graphing
+Calculator's. Two PCs carry nearly all of them.
+
+- A routine in the ROM image, 0x312f54 past `ROM_BASE`, that saves the
+  FP registers. The isync comes just before the stores, so the
+  interpreter runs the isync and the 36 instructions after it, nearly
+  all of them FP stores, to the routine's return. It is 98% of Graphing
+  Calculator's misses and 16% of Quake's. No ROM patch in
+  `rom_patches.cpp` touches it.
+- In Quake, a routine in the application's memory that is an isync and
+  a return and nothing else, called 410,000 to 470,000 times a second
+  during the demo. Each call costs two trips to the dispatcher, and the return
+  runs in the interpreter.
+- The rest are small: lswx and stswx in the 68k emulator's move code,
+  about 17,000 a second during the demo; and stfiwx in Quake, about 0.1%.
+
+These lengths come from a report printed during the demo, by the
+corrected counter (below). The report at exit reads guest memory the
+program has freed by then, and its lengths are wrong for programs' PCs.
+
+A profile (`sample`, 10 s) of the emulation thread while Graphing
+Calculator graphs, on step 6 with the counter: 6,385 samples, none idle.
+In 1,556 of them, the stack does not unwind past compiled code to
+`main`.
+
+| Where | Share |
+|---|---|
+| `ppc_jit_aarch64_compile`, the lookup itself | 11.8% |
+| `sheepshaver_jit_safe_store`, stores outside the inline range | 5.4% |
+| `powerpc_cpu::execute`, the dispatcher and interpreter loops | 4.5% |
+| Interpreted FP loads and stores (the FP save above) | 3.7% |
+| `sheepshaver_jit_safe_stw` and `safe_lwz` | 2.2% |
+
+- Nearly all the rest, about 70%, is compiled code.
+- The dispatcher took about 25 million lookups a second; 1.3% of them
+  missed.
+- Stores into lines with code were about 15,800 in all, so the
+  safe-store share is not the store check. It is stores to addresses
+  outside the inline range, perhaps the frame buffer; not yet checked.
+
+What these point to, by their share in that profile:
+
+1. The returns to the dispatcher: the lookup and the loops, about 16%.
+   Count them by cause first. Backward branches that return on every
+   iteration for the flag test are one cause, to be chained with an
+   inline test.
+2. Stores and loads through the safe helpers, about 8%. Find which
+   addresses they are, and give the inline check their range if it is
+   the frame buffer.
+3. isync, about 4% plus its share of the lookups and the loops. This is
+   the cheapest of the three. Pending icbi lines exist only when the
+   interpreter ran an icbi; the compiled icbi invalidates at once. So a
+   compiled isync can test the interpreter's pending range inline and
+   fall through when it is empty. When it is not, it calls a helper and
+   returns to the dispatcher. That removes nearly all the remaining
+   misses, and it compiles the FP save and Quake's isync routine.
+
+The miss counter's count of interpreted instructions first stopped at
+isync and sc. The interpreter goes on past them, ending its blocks only at
+branches and emulator ops. The counter now follows the interpreter.
+
+The head, with the corrected counter, ran the Quake demo once more with
+`SS_JIT_STATS` on: 80.2 frames a second, and a clean shut-down.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

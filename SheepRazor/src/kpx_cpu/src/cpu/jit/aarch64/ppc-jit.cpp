@@ -155,14 +155,15 @@ static uint32_t jit_miss_class(uint32_t op)
 }
 
 /* Instructions from at to the end of the interpreter's block: up to and
- * including a branch, sc, rfi, isync or an emulator op (opcode 6) */
+ * including a branch or an emulator op (opcode 6), the instructions that
+ * end a block in ppc-decode.cpp. isync and sc do not. */
 static int jit_miss_run(const uint8_t *at)
 {
 	for (int n = 1; n <= 64; n++, at += 4) {
 		const uint32_t op = ((uint32_t)at[0] << 24) | ((uint32_t)at[1] << 16) | ((uint32_t)at[2] << 8) | at[3];
 		const uint32_t opc = op >> 26, xo = (op >> 1) & 0x3FF;
-		if (opc == 16 || opc == 18 || opc == 17 || opc == 6
-		    || (opc == 19 && (xo == 16 || xo == 528 || xo == 50 || xo == 150)))
+		if (opc == 16 || opc == 18 || opc == 6
+		    || (opc == 19 && (xo == 16 || xo == 528)))
 			return n;
 	}
 	return 65;
