@@ -1789,13 +1789,18 @@ second. The pointer is part of the guest frame (`hardcursor` is off), so
 it moves at that rate too. Seamless mode has its own redraw path and is
 not affected.
 
-Not yet checked:
-- that `frameskip 1` in the prefs fixes it;
-- whether Quake's OpenGL output also reaches the window at this rate.
-  This is a guess: the user found Quake slower in window mode than in
-  the seamless bench VM.
+With `frameskip 1` in the clone's prefs, the user found the pointer and
+Quake "much better" (2026-12-10). The redraw thread then worked about 15%
+of the time with Quake running, against about 2% at 8 with the guest
+idle; the two are not a fair comparison. The idle CPU cost was not
+measured: Quake was already running. README's starting prefs and AGENTS.md now set
+`frameskip 1`.
 
-Candidate fix: a default of 1 in this tree, after measuring the CPU cost.
+Not yet checked: whether Quake's OpenGL output reached the window at
+7.5 frames a second before, or only the pointer did.
+
+Candidate fix: a default of 1 in this tree, after measuring the idle CPU
+cost.
 
 ## 4. Testing
 

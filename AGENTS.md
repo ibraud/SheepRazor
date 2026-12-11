@@ -149,6 +149,7 @@ rom /path/to/NAME.sheepvm/ROM
 disk /path/to/NAME.sheepvm/disk.hfv
 ramsize 268435456
 screen seamless
+frameskip 1
 gfxaccel true
 idlewait true
 nogui true
@@ -158,9 +159,14 @@ ether slirp
 `ramsize` is in bytes. The default is 16 MB, which is too little; the
 VMs here use 256 MB.
 
+`frameskip 1` matters only in window mode (`screen win/W/H`). There the
+guest frame is copied to the window every `frameskip` ticks of 60 a
+second, and the default, 8, gives 7.5 frames a second. Seamless mode
+has its own redraw path and ignores it.
+
 | Feature | Prefs | Notes |
 |---|---|---|
-| Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
+| Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison; set `frameskip 1` with it. |
 | More displays | `displays N` (1–4) | Trial: the guest has them, but only the first is shown on the host. |
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
