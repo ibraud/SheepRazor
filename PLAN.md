@@ -2241,6 +2241,11 @@ timedemo on every build. `SS_JIT_STATS` was off. Load on the 10-core
 host was 11 to 40 in the first round, with two or three other agents'
 emulators running, and 5 to 11 in the second, with at most one.
 
+These runs were taken under load and do not meet the timing rules
+adopted the same evening: the 1-minute load average under 4 at the
+start and end of each run, and no other emulator timing. The
+conclusions below are to be checked by a rerun under those rules.
+
 SRBench, seconds, means of the two rounds (checksums right in all ten
 runs):
 
@@ -2376,6 +2381,144 @@ branches and emulator ops. The counter now follows the interpreter.
 
 The head, with the corrected counter, ran the Quake demo once more with
 `SS_JIT_STATS` on: 80.2 frames a second, and a clean shut-down.
+
+Steps 7 to 10 and the block-cache faults (2026-12-10). Each step was
+checked with the self-test (0 of 33 failed) and, where the checker can
+see it, on the checker build. Not yet timed: the timing batch below
+comes after them.
+
+- isync compiled (bbf3ca58). The compiled icbi invalidates its line at
+  once, so icbi lines are pending only when the interpreter ran an icbi.
+  The compiled isync reads the interpreter's pending range and goes on
+  when it is empty. This compiles the FP save routine in the ROM and
+  Quake's isync routine above.
+- Returns to the dispatcher counted by cause (badeae23), with
+  `SS_JIT_STATS`. Branches back were 97% of the returns over SRBench and
+  89% over the Graphing Calculator demo.
+- Branches back chain (665b6b58), after testing the flags as the
+  dispatcher would. Returns to the dispatcher, counted: SRBench 1,038
+  million to 27 million; the Graphing Calculator demo (193 s) 1,985
+  million to 307 million. Of those 307 million, 99.4% are blr or bctr
+  whose target is compiled; why the jump cache did not send them there
+  is being counted (below).
+- lwzx and stwx inline (f747a0da), as lwz and stw. They had called a
+  helper for every access.
+- The frame buffer inline (e7a9757c). Every frame buffer lies in the
+  reserved area that `vm_init_reserved()` maps read and write once for
+  the emulator's life, so the area is one more inline range, although
+  `screen_base` moves. A probe build counted the helper calls over the
+  Graphing Calculator demo: stores to the frame buffer through the
+  helper fell from 163 million to none.
+- What is left in the helpers after that: about 1.2 billion calls over
+  the same demo, nearly all `safe_lwz` and `safe_stw` from lmw and stmw,
+  which move their words one by one through the helper (599 million
+  loads and 593 to 599 million stores, all to RAM). Next: a RAM fast
+  path in the lmw and stmw helpers, in test.
+
+The checker build (`-DPPC_A64_JIT_VERIFY=1`), blocks checked, 0
+differing in every run:
+
+| Commit | Graphing Calculator | Quake III demo | SRBench |
+|---|---|---|---|
+| 9540f918 | 1.13 × 10^9 | 2.47 × 10^9 | |
+| bbf3ca58 | 1.14 × 10^9 | 2.47 × 10^9 | 1.98 × 10^9 |
+| f747a0da | | 2.46 × 10^9 | 1.89 × 10^9 |
+| e7a9757c | 1.08 × 10^9 | 2.46 × 10^9 | 1.89 × 10^9 |
+
+The checker runs without chaining, so 7e7dbbe0 and 665b6b58 are
+checked only by the programs running right.
+
+Two faults in the decoded-block cache, which the interpreter uses with
+or without the JIT. Either could leave the interpreter running old code
+after the guest changed it.
+
+- 6ee99490: `clear_range` walked the hash lines from the range's start
+  to its end. A range over 128 KB wraps round the 0x8000-line hash, and
+  the walk missed blocks in the middle. Such ranges now scan the active
+  list.
+- 9540f918: a decoded block spanned its last instruction to its entry
+  pc, and `intersect()` asked only whether either end lay in the range.
+  One icbi line in the middle of a block missed it. And blocks are filed
+  under their entry pc, so a block that began before the range and ran
+  into it was not seen. Blocks now span first to last instruction, any
+  overlap kills them, and the walk covers how far blocks reach on either
+  side (kept in static members, so the cache keeps its size for the
+  Windows dyngen templates).
+- Both, with 46507c55 below, are on `newworld` too, as 23d58a13,
+  f934d47c and 7ad6c0d7, with the same `git patch-id`.
+
+The fault dump (46507c55). At the end of `sigsegv_handler`,
+`dump_disassembly()` read the guest code round pc. When pc had no
+memory behind it, that read faulted inside the handler, and the crash
+report showed the second fault. Each word is now checked first
+(`mach_vm_read_overwrite()` on macOS, `VirtualQuery()` on Windows,
+`mincore()` elsewhere).
+
+Boots (2026-12-10, 22:06 to 22:32). 20 pairs of seamless boots with
+`jit true`, main and badeae23 started 5 s apart in each pair, the ports
+swapped each round, to the Finder, 60 s there, and a clean shut-down
+with the power key: 40 of 40 clean, no guest faults logged, no crash
+reports. The Finder came after 11 to 15 s on main and 10 to 12 s on
+badeae23. The host was heavily loaded: load average 43 to 63 round
+22:30, with three checker-build emulators of this branch and other
+agents timing Quake. Single boots of 665b6b58 and of e7a9757c were
+clean too.
+
+Main was clean in all 20 as well, so the pairs did not reproduce the
+boot crash recorded under seamless-fixes ("Crash once at boot": one boot
+in about nine, the crash at 16:26 on 2026-12-10). That crash came from a
+build of `seamless-fixes` at b69cf437, whose CPU and JIT code is main's,
+on a VM with `screen seamless`, `jit true`, `rave true`, `opengl true`,
+`ether slirp`, `frameskip 1` and 256 MB, and a 9.0.4 disk with the RAVE
+and OpenGL libraries installed. The pairs ran `rave false`,
+`opengl false`, `nosound true`, no network, on another copy of the 9.0.4
+disk. At one in nine, 20 clean boots in a row come about one time in ten
+((8/9)^20 = 0.095). So this test neither confirms nor rules out that the
+cache fixes cured that crash, and main's 20 do not show it gone from
+main. A test of it needs the crash's own settings and more boots: about
+26 of main to see it once with 95% odds, and on the order of 60 of each
+build to tell the two apart.
+
+The Finder at rest (2026-12-10). The frame-presentation work saw 15 to
+36 compiles and 200 to 270 invalidations a second while the guest sat
+idle at the Finder. Three idle boots of e7a9757c (`screen seamless`,
+`jit true`, `rave false`, `opengl false`, no sound, no network, 256 MB)
+with `SS_JIT_STATS` and `SS_JIT_DUMP`, counted from 20 s after the
+Finder, found three things.
+
+- Invalidations: 200 to 270 ranges a second, each a single 32-byte
+  line. The compiled icbi invalidates each line at once. With icbi left
+  to the interpreter (`SS_JIT_DENY=31.982`), which joins contiguous
+  lines until an isync, the same idle made 1 to 3 ranges a second. So
+  the guest flushes runs of contiguous lines.
+- Recompiles: 15 to 36 blocks a second dropped and compiled again, the
+  same either way, with about 31,000 to 33,000 blocks live. The dump
+  shows about 25 pcs compiled again and again, each 1 to 1.5 times a
+  second, in about 10 KB of RAM (the address differs from boot to
+  boot). The guest words there, read 12 times 1 s apart while they were
+  being recompiled, never changed. So the guest flushes code that it has
+  not changed. Reads 1 s apart would miss a change made and undone in
+  between.
+- Lookups: 48,000 to 74,000 returns to the dispatcher a second, 94 to
+  96% of them blr or bctr to a target that is compiled, which the jump
+  cache should have taken. The hottest targets are the 68k emulator's
+  opcode handlers, 8 bytes apart in the table at `ROM_BASE` + 0x480000,
+  such as +0x10370, +0x14370 and +0x24370. Those three share one jump
+  cache slot, which was the low 12 bits of the word address. So the
+  idle Finder's 68k code went back to the dispatcher on nearly every 68k
+  instruction, and any 68k code would.
+
+What can be avoided:
+
+1. Joining the compiled icbi's lines, as the interpreter does, would cut
+   the ranges about a hundredfold but not the recompiles. The ranges
+   cost little at 200 a second, and joining puts the flush off until
+   the isync. Not done for now.
+2. The recompiles could be avoided only by keeping a dropped block and
+   taking it back when its guest words are unchanged. At 15 to 36 a
+   second, that is not worth its complexity.
+3. The jump cache slot now folds in the bits above the table's size
+   (next commit). To be measured.
 
 ## 4. Testing
 
