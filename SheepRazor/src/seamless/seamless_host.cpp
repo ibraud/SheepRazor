@@ -35,12 +35,15 @@
 #include "seamless_host.h"
 #include "adb.h"
 
-// Platform helpers (macOS: utils_macosx.mm)
-#ifdef __APPLE__
+// Platform helpers (macOS: utils_macosx.mm; Windows: seamless_windows.cpp)
+#if defined(__APPLE__) || defined(_WIN32)
 extern void set_mouse_ignore(SDL_Window *window, int flag);
 extern void seamless_setup_window(SDL_Window *window);
 extern void seamless_window_ranks(SDL_Window **wins, int n, int *rank);
 #define HAVE_WINDOW_RANKS 1
+#ifdef _WIN32
+extern void seamless_window_region(SDL_Window *window, SDL_Surface *shape);
+#endif
 #else
 static void set_mouse_ignore(SDL_Window *, int) {}
 static void seamless_setup_window(SDL_Window *) {}
@@ -282,10 +285,17 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 				// One pixel more all round than what is shown: SDL was seen
 				// to let a click through on the last row of a window at the
 				// bottom edge of the screen. It shows nothing more for it,
-				// the pixels there being transparent.
+				// the pixels there being transparent. (Not on Windows, where
+				// the shape is the region, and the region what shows.)
+#ifdef _WIN32
+				const uint32 *up = d, *dn = d;
+				const bool grow = false;
+#else
 				const uint32 *up = y > 0 ? d - h->w : d, *dn = y < h->h - 1 ? d + h->w : d;
+				const bool grow = true;
+#endif
 				for (int x = 0; x < h->w; x++) {
-					const uint32 any = d[x] | up[x] | dn[x] | (x > 0 ? d[x - 1] : 0) | (x < h->w - 1 ? d[x + 1] : 0);
+					const uint32 any = grow ? d[x] | up[x] | dn[x] | (x > 0 ? d[x - 1] : 0) | (x < h->w - 1 ? d[x + 1] : 0) : d[x];
 					const uint32 v = (any >> 24) ? 0xffffffff : 0;
 					if (sp[x] != v) {
 						sp[x] = v;
@@ -375,6 +385,10 @@ static void set_shape(SDL_Window *win, SDL_Surface *s)
 	if (old)
 		old->refcount++;
 	SDL_SetWindowShape(win, s);
+#ifdef _WIN32
+	// The region, which decides what shows and what takes clicks there
+	seamless_window_region(win, s);
+#endif
 	if (old)
 		SDL_SetPointerPropertyWithCleanup(props, SHAPE_KEPT, old, free_kept_shape, NULL);	// Frees the one kept before
 }
