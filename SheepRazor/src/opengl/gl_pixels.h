@@ -268,10 +268,9 @@ inline void put(const uint32_t *picture, int w, int h, const Rect &b, uint8_t *d
 // was taken of them: 'rows' rows of n pixels, from 'src' (rows w words
 // apart) to 'dst' (rows 'row_bytes' apart) and 'before' (rows n pixels
 // apart). A pixel that no longer equals its copy in 'before' was drawn by
-// the guest and stays. Afterwards 'before' holds the window's pixels.
-// Gives the number of pixels kept.
+// the guest and stays. Gives the number of pixels kept.
 inline size_t merge(const uint32_t *src, int w, int n, int rows, uint8_t *dst, int row_bytes,
-	uint8_t *before, const Writer &wr, std::vector<uint8_t> &room)
+	const uint8_t *before, const Writer &wr, std::vector<uint8_t> &room)
 {
 	const int bytes = wr.pixel_bytes();
 	const size_t width = (size_t)n * bytes;
@@ -279,7 +278,6 @@ inline size_t merge(const uint32_t *src, int w, int n, int rows, uint8_t *dst, i
 	for (int y = 0; y < rows; y++, src += w, dst += row_bytes, before += width) {
 		if (memcmp(dst, before, width) == 0) {
 			wr.row(dst, src, n);
-			memcpy(before, dst, width);
 			continue;
 		}
 		room.resize(width);
@@ -306,7 +304,6 @@ inline size_t merge(const uint32_t *src, int w, int n, int rows, uint8_t *dst, i
 					kept++;
 			}
 		}
-		memcpy(before, dst, width);
 	}
 	return kept;
 }

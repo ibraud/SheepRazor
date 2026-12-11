@@ -676,6 +676,7 @@ void deliver(int by)
 		return;
 	merged++;
 	pixels_kept += kept;
+	take(c, p);						// For the next swap to compare with
 	if (!c.swap_waits) {
 		c.swap_waits = true;
 		c.calm = 0;

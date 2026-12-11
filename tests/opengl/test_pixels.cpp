@@ -250,7 +250,7 @@ int check_merge(int cases)
 				const int byte = range(0, bytes - 1);
 				d[byte] ^= 1 << range(0, 7);
 			}
-		std::vector<uint8_t> e = win, b2 = before;
+		std::vector<uint8_t> e = win;
 		const gl_pixels::Writer wr(bytes, ramp_kind ? &ramp_used[0][0] : NULL);
 		std::vector<uint8_t> px(nn * bytes);
 		size_t e_kept = 0;
@@ -264,12 +264,8 @@ int check_merge(int cases)
 					e_kept++;
 			}
 		}
-		const size_t kept = gl_pixels::merge(&picture[x0], w, nn, rows, &win[0], row_bytes, &b2[0], wr, room);
-		bool after_ok = true;
-		for (int y = 0; y < rows; y++)
-			if (memcmp(&b2[y * nn * bytes], &e[y * row_bytes], nn * bytes) != 0)
-				after_ok = false;
-		if (win != e || kept != e_kept || !after_ok) {
+		const size_t kept = gl_pixels::merge(&picture[x0], w, nn, rows, &win[0], row_bytes, &before[0], wr, room);
+		if (win != e || kept != e_kept) {
 			if (bad < 5)
 				printf("merge case %d differs: %d by %d of %d, %d bytes, ramp %d, drawn %d, kept %zu (%zu)\n",
 					n, nn, rows, w, bytes, ramp_kind, draw, kept, e_kept);
@@ -312,16 +308,18 @@ void timing()
 	// The merge of a window nothing drew on, and the copy a swap takes first
 	std::vector<uint8_t> before(w * h * 4), room;
 	const gl_pixels::Writer wr(4, NULL);
-	auto t0 = std::chrono::steady_clock::now();
-	for (int i = 0; i < frames; i++)
+	double copy_ms = 0, merge_ms = 0;
+	for (int i = 0; i < frames; i++) {
+		auto t0 = std::chrono::steady_clock::now();
 		memcpy(&before[0], &fb[0], w * h * 4);
-	auto t1 = std::chrono::steady_clock::now();
-	for (int i = 0; i < frames; i++)
+		auto t1 = std::chrono::steady_clock::now();
 		gl_pixels::merge(&picture[0], w, w, h, &fb[0], w * 4, &before[0], wr, room);
-	auto t2 = std::chrono::steady_clock::now();
+		auto t2 = std::chrono::steady_clock::now();
+		copy_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+		merge_ms += std::chrono::duration<double, std::milli>(t2 - t1).count();
+	}
 	printf("32 bits, no ramp: %.2f ms a frame for the copy at the swap, %.2f ms for the merge\n",
-		std::chrono::duration<double, std::milli>(t1 - t0).count() / frames,
-		std::chrono::duration<double, std::milli>(t2 - t1).count() / frames);
+		copy_ms / frames, merge_ms / frames);
 }
 
 }	// namespace
