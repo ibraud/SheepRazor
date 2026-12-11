@@ -2666,6 +2666,36 @@ Finder came back shut it down at once); `SS_JIT_CHECK=1` over a seamless
 boot left at the Finder, 199 checks, none failing; three seamless boots,
 clean. All taken at a load of 5 to 13, none timed.
 
+Timing batch, main (7c5d0b18) against the head (4329d56b), 2026-12-11
+05:53 to 06:14, under the timing lock, one run at a time, alternating:
+three rounds, the second in reverse order, of SRBench and the Quake III
+timedemo, window 1024×768, `SS_JIT_STATS` off. **Under load,
+provisional:** Spotlight's indexers held the 1-minute load at 3.3 to 11
+(10 cores); no run started at 3 or less. A run with a load above 8 at
+either end was repeated, at most twice; six were (all of main), and are
+left out below. Their results were within the spread of the rest
+(SRBench 19.48 and 19.64 s, Quake 57.0, 57.2, 56.9 and 57.0 fps). One
+kept run started above 8: SRBench main in round 1, at 10.8 (third try).
+
+| Run (round, order) | Loads, in run order | main | head | main / head |
+|---|---|---|---|---|
+| SRBench total, s, round 1 | 10.8–6.7, 6.7–5.3 | 19.61 | 5.02 | 3.91 |
+| SRBench, round 2 (head first) | 5.1–4.1, 4.1–5.3 | 19.68 | 5.05 | 3.90 |
+| SRBench, round 3 | 3.6–5.2, 5.2–4.2 | 19.60 | 5.11 | 3.84 |
+| Quake III fps, round 1 | 4.8–3.3, 3.3–5.1 | 57.3 | 94.1 | 0.609 |
+| Quake III, round 2 (head first) | 5.3–3.8, 3.8–3.6 | 57.3 | 94.6 | 0.606 |
+| Quake III, round 3 | 4.4–5.2, 5.2–7.6 | 57.1 | 94.2 | 0.606 |
+
+So SRBench runs 3.9 times as fast as on main (19.63 s to 5.06 s) and the
+Quake III demo 65% faster (57.2 to 94.3 fps, 1,346 frames in 23.5 s to
+14.3 s). Kernel means, main to head: fib 3.39 to 0.89 s, dispatch 3.22 to
+0.40 s, mandel 9.86 to 2.17 s, crc 3.15 to 1.59 s; checksums right in all
+18 runs. Against 2869f364's earlier figures (taken under heavier load,
+7.87 s and 88.4 fps), the later steps took SRBench from 7.87 to 5.06 s,
+most of it in dispatch (1.23 to 0.40 s) and crc (2.76 to 1.59 s), and
+Quake from 88.4 to 94.3 fps; the steps after 2869f364 are not timed one
+by one. No crashes and no guest faults logged in the batch.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
