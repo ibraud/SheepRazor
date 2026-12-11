@@ -2227,6 +2227,16 @@ test program (not committed) runs the same loop:
 
 *Fixes, by expected gain and risk.* Fixes 1 and 2 are made (2026-12-11);
 see "Fix 1 and fix 2, made" below. Fixes 3 and 4 are the user's call.
+
+**The user's decision (2026-12-11):** fixes 3 and 4 stay undone for now.
+- They wait until three pull requests are merged:
+  - #1, this branch;
+  - #4, `jit-perf` (Quake +65%);
+  - #9, `macos86`'s OpenGL merge (Quake +11%), which changes the same
+    `opengl.cpp` as fix 4.
+- Then Quake is timed again.
+- Fix 3 is then judged on what its 2 fps still mean by then.
+
 1. **Write into memory that stays.**
    - Small to medium; low risk.
    - How: create the texture from an IOSurface-backed `CVPixelBuffer`
