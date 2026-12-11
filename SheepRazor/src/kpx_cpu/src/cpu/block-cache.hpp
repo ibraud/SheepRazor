@@ -2,6 +2,7 @@
  *  block-cache.hpp - Basic block cache management
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -123,7 +124,10 @@ void block_cache< block_info, block_allocator >::clear_range(uintptr start, uint
 		return;
 
 	entry *p, *q;
-	if (cacheline(start) < cacheline(end - 1)) {
+	// A range of HASH_SIZE words or more wraps around the hash, and its
+	// end line can still come out above its start line: walking the lines
+	// from start to end would then miss blocks in the middle
+	if (end - start < HASH_SIZE * 4 && cacheline(start) < cacheline(end - 1)) {
 		// Optimize for short ranges flush
 		const int end_cl = cacheline(end - 1);
 		for (int cl = cacheline(start); cl <= end_cl; cl++) {
