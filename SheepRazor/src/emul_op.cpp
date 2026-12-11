@@ -239,6 +239,8 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			r->d[0] = RmvTime(r->a[0]);
 			break;
 		case OP_PRIMETIME:			// PrimeTime() replacement
+			if (PkActive())
+				PkNotePrimeTime(r->a[0]);
 			r->d[0] = PrimeTime(r->a[0], r->d[0]);
 			break;
 
@@ -361,6 +363,8 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					}
 
 					r->d[0] = 1;		// Flag: 68k interrupt routine executes VBLTasks etc.
+					if (PkActive() && PkTickTaskRuns())
+						r->d[0] = 0;	// The ROM's 60 Hz Time Manager task runs that routine
 				}
 				if (InterruptFlags & INTFLAG_SERIAL) {
 					ClearInterruptFlag(INTFLAG_SERIAL);

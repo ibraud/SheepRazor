@@ -83,6 +83,8 @@ const uint32 PK_ROM_SHADOW = 0xffc00000;		// the ROM's physical address
 
 static bool pk_active = false;
 static uint32 pk_nk_version = 0x02280160;	// NanoKernelInfo version and size, from the ROM
+static uint32 pk_tick_task;					// the ROM's 60 Hz Time Manager task (tmAddr)
+static uint64 pk_tick_primed;				// when it last primed itself (GetTicks_usec)
 static FILE *pk_log_file = NULL;
 
 static uint32 emu_code(void) { return ROMBase + 0x400000 + (PK_EMU_CODE_OFS - 0x300000); }
@@ -225,7 +227,35 @@ bool PkPatchROM(void)
 	} else
 		fprintf(stderr, "NewWorld: PRAM routines not found, left alone\n");
 
+	// The ROM's 60 Hz Time Manager task, just before the 60 Hz handler
+	// that EMUL_OP_IRQ patches: it primes itself again for 16626 us and
+	// joins that handler at its Ticks increment
+	// (0xbbb8 in 9.2.2; the same code at 0x117f8 in the 9.0.4 machines' ROM)
+	static const uint8 tick_task_dat[] = {0x20, 0x49, 0x20, 0x3c, 0xff, 0xff, 0xbf, 0x0e, 0x22, 0x78, 0x05, 0x68, 0x4e, 0x91, 0x60, 0x08};
+	const uint32 tick = find_rom(0xa000, 0x20000, tick_task_dat, sizeof(tick_task_dat));
+	pk_tick_task = tick ? ROMBase + tick : 0;
+	if (!tick)
+		fprintf(stderr, "NewWorld: 60 Hz Time Manager task not found\n");
+
 	return true;
+}
+
+// These ROMs run the 60 Hz handler (Ticks, VBL tasks, the cursor) from a
+// Time Manager task when $0DD4 bit 6 is set, as it is on the NewWorld
+// machines, and else from the VIA's 60 Hz interrupt. EMUL_OP_IRQ runs it
+// from our host tick, so with the task installed it ran twice: Ticks
+// rose about 118 times a second at boot. While the task primes itself,
+// EMUL_OP_IRQ leaves the handler to it; if it stops for a second, the
+// host tick takes the handler back.
+void PkNotePrimeTime(uint32 tm)
+{
+	if (pk_tick_task && tm && ReadMacInt32(tm + 6) == pk_tick_task)	// tmAddr
+		pk_tick_primed = GetTicks_usec();
+}
+
+bool PkTickTaskRuns(void)
+{
+	return pk_tick_primed && GetTicks_usec() - pk_tick_primed < 1000000;
 }
 
 
