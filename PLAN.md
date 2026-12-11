@@ -2230,6 +2230,47 @@ full-screen game is to be run in a background VM while someone is at the
 host. Whether a game's full-screen window should come in front while the
 emulator is not the active app is a product question, not changed here.
 
+**Windows redrawn slowly on the second display (2026-12-11).** The owner,
+on 9b46ffed: a Finder window dragged on the main display moves with no
+visible redraw; on display 2 it redraws line by line, top to bottom, after
+every move, and once more when it goes back to the main display.
+
+Cause: the JIT's guest loads and stores. Frame-buffer accesses are never
+inlined (ppc-jit.cpp); they call `sheepshaver_jit_safe_load`/`safe_store`
+and the like, which check the address with
+`sheepshaver_jit_access_valid`. That knew RAM, ROM, SheepMem, the kernel
+data and the first display's frame buffer; anything else went to
+`sheepshaver_jit_page_mapped`, a `mincore()` call, at each access. The
+other displays' frame buffers (in the reserved area, mapped read/write
+from the start, `vm_init_reserved`) were not listed, so the guest drew
+there at a system call per load or store. The move back to the main
+display redraws the desktop the window uncovers on display 2, hence the
+once more. Fix: `video.cpp` records where the extras' buffers lie
+(`video_extra_start`/`_end`, from the first extra's initialisation, all
+`VIDEO_EXTRA_MAX` of them) and the check accepts that range. Not the
+interpreter's path, and not frame-present's code.
+
+Measured in background VMs (seamless, two displays, JIT on, both displays
+at Millions: display 1 3440x1430, display 2 1512x949, depth mode 0x85),
+the Finder's Applications window (list view) dragged by testctl 600 pixels
+across, four times on each display, and the time from the release to the
+last frame in which that display changed (a temporary per-display count of
+changed frames in `seamless_host_frame`, since removed):
+
+| | display 1 | display 2 |
+|---|---|---|
+| before, per drag | 33, 43, 82, 94 ms | 229, 235, 240, 243 ms |
+| after | 57, 63, 76, 81 ms | 11, 13, 34, 39 ms |
+| frames changed per drag, before | 23–29 | 33–36 |
+| after | 22–29 | 19–22 |
+
+Before the fix, `sample` during display-2 drags found `mincore` in 2092
+samples under the safe-store and safe-load calls, and none during
+display-1 drags; after it, none. Host instructions per drag (one boot
+each): display 1 3215 M, display 2 5467 M before; display 2 3189 M after.
+That the line-by-line redraw is gone is for the owner to see: a background
+VM's windows are not on screen.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

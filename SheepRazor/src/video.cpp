@@ -115,6 +115,13 @@ struct VideoContext {
 };
 
 static ExtraDisplay extras[VIDEO_EXTRA_MAX];
+
+// Where the others' frame buffers lie, once the first of them is set up (0
+// until then). Mapped memory all of it, as the first display's is: the JIT's
+// checks of guest loads and stores (sheepshaver_glue.cpp) take it as such,
+// instead of asking the host about the page at each access.
+uint32 video_extra_start = 0, video_extra_end = 0;
+
 static VideoContext primary_ctx = { VModes, &cur_mode, &screen_base, &save_conf_id, &save_conf_mode, true, NULL };
 static VideoContext extra_ctx[VIDEO_EXTRA_MAX];
 static VideoContext *ctx = &primary_ctx;
@@ -1504,6 +1511,10 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 			uint8 *buffer = (uint8 *)vm_reserved_at(VIDEO_FIRST_BUFFER + (size_t)i * VIDEO_EXTRA_BUFFER);
 			memset(buffer, 0, (size_t)1024 * 768 * 4);
 			x->base = Host2MacAddr(buffer);
+			if (!video_extra_end) {
+				video_extra_start = Host2MacAddr((uint8 *)vm_reserved_at(VIDEO_FIRST_BUFFER));
+				video_extra_end = video_extra_start + (uint32)(VIDEO_EXTRA_MAX * VIDEO_EXTRA_BUFFER);
+			}
 			x->data = d;
 			ctx = outer_ctx;
 			return commandKind == kImmediateIOCommandKind ? noErr : IOCommandIsComplete(commandID, noErr);
