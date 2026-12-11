@@ -2028,11 +2028,21 @@ and 7.7% (redraw thread 1.9 and 1.3, 244 and 257 Minstr/s) against
 13.1 and 10.2% before (redraw thread 4.6 and 3.2, 303 and 318 Minstr/s),
 in the second session.
 
-The Quake III demo (window mode, `jit true`, `opengl true`, one run
-each): 51.4 fps before, 51.9 after at `frameskip 1`; 53.1 and 48.7 at
-8, with the load average at 24 and 54. The redraw thread took 2.0% of a
-core before and 1.1% after at 1. The demo changes every frame, so the
-quiet compare never engages during it.
+The Quake III demo (window mode, `jit true`, `opengl true`; fps, with
+the load average and the redraw thread's share of a core):
+
+| `frameskip` | Before | After |
+|---|---|---|
+| 1 | 51.4 (load 19, redraw 2.0%) | 51.9 (load 26, 1.1%); 51.5 (load 12, the scratch check build) |
+| 2 | 52.5 (load 14, 1.0%) | 52.3 (load 11, 0.8%) |
+| 8 | 53.1 (load 24, 0.3%); 54.8 (load 16, 0.3%) | 48.7 (load 54, 0.4%); 53.8 (load 13, 0.3%) |
+
+The second runs at 8 went in the other order (after, then before).
+Before and after differ by less than runs of one build do. `frameskip 1`
+costs the demo 1 to 3 fps against 8, which is within that noise. The demo
+changes every frame, so the quiet compare never engages during it. The
+stale-region check (below) also ran through the demo: 76 checks, none
+stale, 2,655 presents.
 
 **Stale regions.** A scratch build (not committed) kept a copy of the
 guest pixels each present uploads to the texture. Each time the compare
