@@ -272,6 +272,8 @@ static std::atomic<uint64> count[N], ns[N];
 static std::atomic<uint64> upload_bytes, upload_faults, compare_bytes, compares_changed;
 static std::atomic<uint64> torn_compares, torn_uploads, uploads_same, writes_skipped;
 static std::atomic<uint64> compares_deferred;		// Compares put off while a picture was being written
+static std::atomic<uint64> compares_waited, wait_us;	// Compares that waited for a write to end, and their waits
+static std::atomic<uint64> wait_us_max;			// The longest wait, ended or not
 static std::atomic<bool> pending_torn;
 static std::atomic<uint32> compared_writes;		// Writes finished before the last changed compare
 static std::atomic<uint64> first_write_end;		// End of the first write since the last compare, 0 if none
@@ -301,11 +303,31 @@ struct Timer {
 	~Timer() { add(k, t0); }
 };
 
-// Redraw thread: a compare put off, a picture being written
-static void write_skip(void)
+// Redraw thread, the only one to set it: the longest wait for a write
+static void wait_max(uint64 us)
 {
-	if (enabled())
+	if (us > wait_us_max.load(std::memory_order_relaxed))
+		wait_us_max.store(us, std::memory_order_relaxed);
+}
+
+// Redraw thread: a compare put off, a picture still being written after
+// waiting us microseconds
+static void write_skip(uint64 us)
+{
+	if (enabled()) {
 		compares_deferred.fetch_add(1, std::memory_order_relaxed);
+		wait_max(us);
+	}
+}
+
+// Redraw thread: a compare that waited us microseconds for a write to end
+static void write_wait(uint64 us)
+{
+	if (enabled()) {
+		compares_waited.fetch_add(1, std::memory_order_relaxed);
+		wait_us.fetch_add(us, std::memory_order_relaxed);
+		wait_max(us);
+	}
 }
 
 // Emulation thread: a write into the guest frame has ended
@@ -408,7 +430,9 @@ static void report(void)
 		upload_bytes.exchange(0) / 1e6 / s, compare_bytes.exchange(0) / 1e6 / s, compares_changed.exchange(0) / s,
 		torn_compares.exchange(0) / s, torn_uploads.exchange(0) / s, uploads_same.exchange(0) / s, writes_skipped.exchange(0) / s);
 	line += buf;
-	snprintf(buf, sizeof(buf), " compares-deferred %.1f/s", compares_deferred.exchange(0) / s);
+	const uint64 waited = compares_waited.exchange(0), waited_us = wait_us.exchange(0);
+	snprintf(buf, sizeof(buf), " compares-waited %.1f/s (%.2fms) compares-deferred %.1f/s wait-max %.2fms",
+		waited / s, waited ? waited_us / 1e3 / waited : 0.0, compares_deferred.exchange(0) / s, wait_us_max.exchange(0) / 1e3);
 	line += buf;
 	const uint64 uf = upload_faults.exchange(0);
 	if (uploads) {
@@ -4453,11 +4477,23 @@ static void video_refresh_window_static(void)
 	static uint32 tick_counter = 0;
 	if (++tick_counter >= frame_skip) {
 		// SheepRazor: not while OpenGL or RAVE writes a picture into the
-		// frame, which the compare would find half written; the next
-		// refresh tries again
+		// frame, which the compare would find half written. A write takes
+		// about a millisecond: wait for its end, for at most 4 ms, and then
+		// leave the compare to the next refresh. Only waiting a refresh
+		// each time, a program that writes in step with the refresh would
+		// hold the compare back again and again. This is the redraw
+		// thread; the writes are copy loops on the emulation thread that
+		// take no lock, so nothing in them waits for this thread.
 		if (frame_write_seq.load() & 1) {
-			frame_stats::write_skip();
-			return;
+			const uint64 t0 = GetTicks_usec(), until = t0 + 4000;
+			while ((frame_write_seq.load() & 1) && GetTicks_usec() < until)
+				Delay_usec(100);
+			const uint64 waited = GetTicks_usec() - t0;
+			if (frame_write_seq.load() & 1) {
+				frame_stats::write_skip(waited);
+				return;
+			}
+			frame_stats::write_wait(waited);
 		}
 		// SheepRazor: less often while the frame stays the same
 		static QuietCompare quiet;
