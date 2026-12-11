@@ -1041,86 +1041,9 @@ static inline void sheepshaver_jit_record_cr1(powerpc_registers *r)
 	r->cr.set((r->cr.get() & ~0x0f000000U) | ((r->fpscr >> 4) & 0x0f000000U));
 }
 
-static inline bool sheepshaver_jit_fp_is_nan(double v)
-{
-	union { double d; uint64 j; } x;
-	x.d = v;
-	return (((x.j & UVAL64(0x7ff0000000000000)) == UVAL64(0x7ff0000000000000)) &&
-	        ((x.j & UVAL64(0x000fffffffffffff)) != 0));
-}
-
-static inline void sheepshaver_jit_fp_classify(powerpc_registers *r, double v)
-{
-	uint32 c = r->fpscr & ~FPSCR_FPRF_field::mask();
-	switch (fpclassify(v)) {
-	case FP_NAN:
-		c |= FPSCR_FPRF_FU_field::mask() | FPSCR_FPRF_C_field::mask();
-		break;
-	case FP_ZERO:
-		c |= FPSCR_FPRF_FE_field::mask();
-		if (signbit(v))
-			c |= FPSCR_FPRF_C_field::mask();
-		break;
-	case FP_INFINITE:
-		c |= FPSCR_FPRF_FU_field::mask();
-		/* fall through */
-	case FP_SUBNORMAL:
-		if (fpclassify(v) == FP_SUBNORMAL)
-			c |= FPSCR_FPRF_C_field::mask();
-		/* fall through */
-	case FP_NORMAL:
-		if (v < 0)
-			c |= FPSCR_FPRF_FL_field::mask();
-		else
-			c |= FPSCR_FPRF_FG_field::mask();
-		break;
-	}
-	r->fpscr = c;
-}
-
 #if PPC_ENABLE_FPU_EXCEPTIONS
-#error "the AArch64 JIT's floating-point helpers do not record FPU exceptions"
+#error "the AArch64 JIT's floating point does not record FPU exceptions"
 #endif
-
-// fcmpu, fadd, fsub and fdiv
-extern "C" void sheepshaver_jit_fp_op(powerpc_registers *r, uint32 opcode)
-{
-	if (!r)
-		return;
-	uint32 xo10 = (opcode >> 1) & 0x3ff;
-	uint32 xo5 = (opcode >> 1) & 0x1f;
-	if (xo10 == 0) { /* fcmpu crD,frA,frB */
-		uint32 fra = frA_field::extract(opcode);
-		uint32 frb = frB_field::extract(opcode);
-		uint32 crfd = crfD_field::extract(opcode);
-		double a = r->fpr[fra].d;
-		double b = r->fpr[frb].d;
-		uint32 c;
-		if (sheepshaver_jit_fp_is_nan(a) || sheepshaver_jit_fp_is_nan(b))
-			c = 1;
-		else if (isless(a, b))
-			c = 8;
-		else if (isgreater(a, b))
-			c = 4;
-		else
-			c = 2;
-		FPSCR_FPCC_field::insert(r->fpscr, c);
-		r->cr.set(crfd, c);
-		return;
-	}
-	if (xo5 == 18 || xo5 == 20 || xo5 == 21) { /* fdiv/fsub/fadd frD,frA,frB */
-		uint32 frd = frD_field::extract(opcode);
-		uint32 fra = frA_field::extract(opcode);
-		uint32 frb = frB_field::extract(opcode);
-		double a = r->fpr[fra].d;
-		double b = r->fpr[frb].d;
-		fesetround(sheepshaver_jit_ppc_to_native_rounding_mode(FPSCR_RN_field::extract(r->fpscr)));
-		double d = (xo5 == 21) ? (a + b) : ((xo5 == 20) ? (a - b) : (a / b));
-		if (!FPSCR_VE_field::test(r->fpscr))
-			sheepshaver_jit_fp_classify(r, d);
-		r->fpr[frd].d = d;
-	}
-}
 
 extern "C" void sheepshaver_jit_mtfsf(powerpc_registers *r, uint32 fm, uint32 frb, uint32 rc)
 {
@@ -1473,6 +1396,121 @@ int sheepshaver_cpu::jit_self_test()
 				fprintf(stderr, "PPC-JIT-A64-SELFTEST: %-9s %-11s %s (old code %u; new code %u, through bl %u, through bctrl %u)\n",
 						c.name, pass ? "interpreted" : "compiled", ok ? "ok" : "FAILED", before, direct, chained, indirect);
 		}
+	}
+
+	// Floating point: one routine of FP operations on awkward operands, each
+	// followed by stores of its result and of FPSCR (or of CR, for the
+	// compares). It runs interpreted, then compiled, under four FPSCR
+	// settings; the two runs must store the same bits.
+	{
+		static const uint64 in[] = {
+			0,
+			0x3ff8000000000000ULL,	// f1  1.5
+			0xc002000000000000ULL,	// f2  -2.25
+			0x0000000000000000ULL,	// f3  +0
+			0x8000000000000000ULL,	// f4  -0
+			0x7ff0000000000000ULL,	// f5  +inf
+			0xfff0000000000000ULL,	// f6  -inf
+			0x7ff8000000001234ULL,	// f7  quiet NaN
+			0x7ff0000000005678ULL,	// f8  signalling NaN
+			0x0000000000000003ULL,	// f9  double denormal
+			0x37b16c262777579cULL,	// f10 1e-40, a float denormal
+			0x7e37e43c8800759cULL,	// f11 1e300
+			0x41e65a0bc0000000ULL,	// f12 3e9
+			0xc1e65a0bc0000000ULL,	// f13 -3e9
+			0xc1e0000000000000ULL,	// f14 -2^31
+			0x3fd5555555555555ULL,	// f15 1/3
+			0xbfe8000000000000ULL,	// f16 -0.75
+			0x41dfffffffe00000ULL,	// f17 2^31 - 0.5 (just under)
+			0xc1e0000000100000ULL,	// f18 -2^31 - 0.5
+			0x39b4484bfeebc2a0ULL,	// f19 1e-30
+			0xb7b16c262777579cULL,	// f20 -1e-40
+			0x3ff2000000000000ULL,	// f21 1.125
+		};
+		#define FA(o, x, d, a, b, c) (((uint32)(o) << 26) | ((d) << 21) | ((a) << 16) | ((b) << 11) | ((c) << 6) | ((x) << 1))
+		#define FX(x, d, b) FA(63, 0, d, 0, b, 0) | ((x) << 1)
+		#define FCMP(x, crf, a, b) ((63u << 26) | ((crf) << 23) | ((a) << 16) | ((b) << 11) | ((x) << 1))
+		static const uint32 ops[] = {
+			FA(63, 21, 0, 1, 15, 0), FA(63, 21, 0, 5, 6, 0), FA(63, 21, 0, 7, 8, 0), FA(63, 21, 0, 3, 4, 0),	// fadd
+			FA(63, 20, 0, 1, 1, 0), FA(63, 20, 0, 9, 3, 0), FA(63, 20, 0, 8, 1, 0),						// fsub
+			FA(63, 25, 0, 11, 0, 11), FA(63, 25, 0, 19, 0, 19), FA(63, 25, 0, 4, 0, 5),					// fmul
+			FA(63, 18, 0, 1, 3, 0), FA(63, 18, 0, 3, 3, 0), FA(63, 18, 0, 9, 12, 0), FA(63, 18, 0, 2, 7, 0),	// fdiv
+			FA(63, 29, 0, 1, 2, 15), FA(63, 29, 0, 1, 8, 7), FA(63, 28, 0, 1, 2, 15), FA(63, 28, 0, 1, 21, 16),	// fmadd, fmsub
+			FA(63, 31, 0, 1, 21, 16), FA(63, 31, 0, 7, 1, 8), FA(63, 30, 0, 1, 21, 16), FA(63, 30, 0, 1, 2, 15),	// fnmadd, fnmsub
+			FA(59, 21, 0, 1, 15, 0), FA(59, 21, 0, 11, 3, 0), FA(59, 20, 0, 9, 3, 0), FA(59, 20, 0, 7, 1, 0),	// fadds, fsubs
+			FA(59, 25, 0, 10, 0, 1), FA(59, 25, 0, 20, 0, 1), FA(59, 25, 0, 19, 0, 19),					// fmuls
+			FA(59, 18, 0, 1, 15, 0), FA(59, 18, 0, 2, 3, 0),												// fdivs
+			FA(59, 29, 0, 10, 3, 1), FA(59, 28, 0, 1, 2, 15), FA(59, 31, 0, 10, 3, 1), FA(59, 31, 0, 7, 8, 1),	// fmadds, fmsubs, fnmadds
+			FA(59, 30, 0, 10, 3, 1), FA(59, 30, 0, 1, 2, 15), FA(59, 31, 0, 1, 21, 16),					// fnmsubs, fnmadds
+			FX(12, 0, 15), FX(12, 0, 10), FX(12, 0, 11), FX(12, 0, 8), FX(12, 0, 20),					// frsp
+			FX(15, 0, 16), FX(15, 0, 2), FX(15, 0, 12), FX(15, 0, 13), FX(15, 0, 14),					// fctiwz
+			FX(15, 0, 7), FX(15, 0, 17), FX(15, 0, 18), FX(15, 0, 6), FX(15, 0, 5),
+			FA(63, 23, 0, 2, 15, 1), FA(63, 23, 0, 4, 15, 1), FA(63, 23, 0, 7, 15, 1), FA(63, 23, 0, 3, 15, 1),	// fsel
+			FCMP(0, 1, 1, 2), FCMP(0, 0, 2, 1), FCMP(0, 7, 3, 4), FCMP(32, 3, 7, 1), FCMP(0, 6, 5, 5), FCMP(32, 2, 6, 5),	// fcmpu, fcmpo
+		};
+		#undef FA
+		#undef FX
+		#undef FCMP
+		const int n_ops = sizeof(ops) / sizeof(ops[0]);
+		static const struct { uint32 fpscr; int round; const char *name; } modes[] = {
+			{ 0x00, FE_TONEAREST, "nearest" },
+			{ 0x80, FE_TONEAREST, "VE set" },
+			{ 0x01, FE_TOWARDZERO, "to zero" },
+			{ 0x03, FE_DOWNWARD, "downward" },
+		};
+		const uint32 code = area + 0x38000, out[2] = { area + 0x3a000, area + 0x3b000 };
+		uint32 p = code;
+		for (int k = 0; k < n_ops; k++) {
+			const bool cmp = ops[k] >> 26 == 63 && ((ops[k] >> 1) & 0x3ff) % 32 == 0;
+			if (cmp && ((ops[k] >> 23) & 7) == 0) {
+				WriteMacInt32(p, 0x7ce73b79); p += 4;						// or. r7,r7,r7: CR0 pending
+			}
+			WriteMacInt32(p, ops[k]); p += 4;
+			if (cmp) {
+				WriteMacInt32(p, 0x7cc00026); p += 4;						// mfcr r6
+				WriteMacInt32(p, 0x90c50000 | (k * 16)); p += 4;			// stw r6,k*16(r5)
+			} else {
+				WriteMacInt32(p, 0xd8050000 | (k * 16)); p += 4;			// stfd f0,k*16(r5)
+			}
+			WriteMacInt32(p, 0xfc00048e); p += 4;							// mffs f0
+			WriteMacInt32(p, 0xd8050008 | (k * 16)); p += 4;				// stfd f0,k*16+8(r5)
+		}
+		WriteMacInt32(p, BLR);
+		invalidate_cache();
+		const uint32 saved_fpscr = fpscr();
+		for (int m = 0; m < 4; m++) {
+			uint32 end_fpscr[2], end_cr[2];
+			for (int jit = 0; jit < 2; jit++) {
+				Mac_memset(out[jit], 0, n_ops * 16);
+				ppc_jit_a64_enabled = jit;
+				for (int i = 0; i < 32; i++)
+					fpr_dw(i) = i < (int)(sizeof(in) / sizeof(in[0])) ? in[i] : 0;
+				fpscr() = modes[m].fpscr;
+				cr().set(0x12345678);
+				gpr(5) = out[jit]; gpr(7) = 0x80000000;
+				fesetround(modes[m].round);
+				execute_ppc(code);
+				fesetround(FE_TONEAREST);
+				end_fpscr[jit] = fpscr(); end_cr[jit] = cr().get();
+			}
+			ppc_jit_a64_enabled = true;
+			int bad = -1;
+			for (int k = 0; k < n_ops && bad < 0; k++)
+				if (memcmp(Mac2HostAddr(out[0] + k * 16), Mac2HostAddr(out[1] + k * 16), 16))
+					bad = k;
+			const bool ok = bad < 0 && end_fpscr[0] == end_fpscr[1] && end_cr[0] == end_cr[1];
+			fails += !ok;
+			runs++;
+			if (bad >= 0)
+				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s FAILED at %08x: interpreted %016llx fpscr %016llx, compiled %016llx fpscr %016llx\n",
+						modes[m].name, ops[bad],
+						(unsigned long long)ReadMacInt64(out[0] + bad * 16), (unsigned long long)ReadMacInt64(out[0] + bad * 16 + 8),
+						(unsigned long long)ReadMacInt64(out[1] + bad * 16), (unsigned long long)ReadMacInt64(out[1] + bad * 16 + 8));
+			else
+				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s %s (%d operations; fpscr %08x/%08x, cr %08x/%08x)\n",
+						modes[m].name, ok ? "ok" : "FAILED", n_ops, end_fpscr[0], end_fpscr[1], end_cr[0], end_cr[1]);
+		}
+		fpscr() = saved_fpscr;
 	}
 
 	memcpy(Mac2HostAddr(area), save, area_size);

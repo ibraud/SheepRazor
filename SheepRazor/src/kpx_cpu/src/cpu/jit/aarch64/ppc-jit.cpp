@@ -63,7 +63,6 @@ extern "C" uint32_t sheepshaver_jit_safe_load_reversed(uint32_t ea, uint32_t old
 extern "C" void sheepshaver_jit_safe_store_reversed(uint32_t ea, uint32_t value, uint32_t access_size);
 extern "C" void sheepshaver_jit_fp_load(void *regs, uint32_t ea, uint32_t fpr, uint32_t is_double);
 extern "C" void sheepshaver_jit_fp_store(void *regs, uint32_t ea, uint32_t fpr, uint32_t is_double);
-extern "C" void sheepshaver_jit_fp_op(void *regs, uint32_t opcode);
 extern "C" void sheepshaver_jit_mtfsf(void *regs, uint32_t fm, uint32_t frb, uint32_t rc);
 extern "C" void sheepshaver_jit_mffs(void *regs, uint32_t frd, uint32_t rc);
 extern "C" void sheepshaver_jit_lmw(void *regs, uint32_t ea, uint32_t rd);
@@ -1334,11 +1333,163 @@ static void emit_call_fp_store_helper(int ea_reg, uint32_t fpr, bool is_double) 
 	emit32(0xD63F0000 | (RTMP4 << 5));
 }
 
-static void emit_call_fp_op_helper(uint32_t op) {
-	a64_mov_reg(RTMP0, RSTATE);              /* x0 = regs */
-	emit_load_imm32(RTMP1, (int32_t)op);     /* x1 = PPC opcode */
-	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_fp_op);
-	emit32(0xD63F0000 | (RTMP4 << 5));
+/* ---- Native FP arithmetic, exact against the interpreter ----
+ * Built without PPC_ENABLE_FPU_EXCEPTIONS, the interpreter changes only
+ * FPSCR[FPRF] for these, and only while FPSCR[VE] is clear; the host FPCR
+ * already carries the guest's rounding mode. The emitters use the host
+ * operations, in the operand order, that the interpreter's own code compiles
+ * to, so NaN payloads, signed zeros and the double rounding of
+ * single-precision results come out bit for bit the same. */
+
+static void patch_cbz_to_here(uint32_t *loc, uint32_t insn) {	/* CBZ/CBNZ, imm19 */
+	int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)loc) >> 2;
+	*loc = insn | (((uint32_t)off & 0x7FFFF) << 5);
+}
+static void patch_tbz_to_here(uint32_t *loc, uint32_t insn) {	/* TBZ/TBNZ, imm14 */
+	int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)loc) >> 2;
+	*loc = insn | (((uint32_t)off & 0x3FFF) << 5);
+}
+static void patch_b_to_here(uint32_t *loc) {
+	int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)loc) >> 2;
+	*loc = 0x14000000 | ((uint32_t)off & 0x3FFFFFF);
+}
+
+/* FPSCR[FPRF] from the double in D0, as fp_classify() does: of a double, or
+ * (single) of the float D0 holds exactly. Clobbers x0-x4 and the flags. */
+static void emit_fprf_from_d0(bool single) {
+	/* Normal: biased exponent in [lo, lo + span] */
+	const uint32_t lo = single ? 0x381 : 1, span = single ? 0xFD : 0x7FD;
+	emit32(0x9E660000 | (0 << 5) | RTMP1);                              /* FMOV X1,D0 */
+	emit32(0xD3400000 | (52 << 16) | (62 << 10) | (RTMP1 << 5) | RTMP2); /* UBFX X2,X1,#52,#11 */
+	emit32(0x51000000 | (lo << 10) | (RTMP2 << 5) | RTMP3);              /* SUB W3,W2,#lo */
+	emit_cmp_w_imm(RTMP3, span);
+	uint32_t *special = jit_code_ptr; emit32(0);                         /* B.HI special */
+	emit_lsr64_imm(RTMP3, RTMP1, 63);                                    /* sign */
+	a64_movz(RTMP4, 0x04, 0);                                            /* +normal 0x04, -normal 0x08 */
+	emit32(0x1AC02000 | (RTMP3 << 16) | (RTMP4 << 5) | RTMP4);           /* LSL W4,W4,W3 */
+	uint32_t *b1 = jit_code_ptr; emit32(0);                              /* B commit */
+	patch_cond_to_here(special, 8);
+	emit_lsr64_imm(RTMP3, RTMP1, 63);
+	emit_cmp_w_imm(RTMP2, 0x7FF);
+	uint32_t *not_inf = jit_code_ptr; emit32(0);                         /* B.NE not_inf */
+	emit_lsl64_imm(RTMP0, RTMP1, 12);                                    /* fraction */
+	a64_movz(RTMP4, 0x11, 0);                                            /* NaN */
+	uint32_t *b2 = jit_code_ptr; emit32(0);                              /* CBNZ X0,commit */
+	a64_movz(RTMP4, 0x05, 0);                                            /* +inf 0x05, -inf 0x09 */
+	emit32(0x0B000000 | (RTMP3 << 16) | (2 << 10) | (RTMP4 << 5) | RTMP4); /* ADD W4,W4,W3,LSL #2 */
+	uint32_t *b3 = jit_code_ptr; emit32(0);                              /* B commit */
+	patch_cond_to_here(not_inf, 1);
+	emit_lsl64_imm(RTMP0, RTMP1, 1);                                     /* all but the sign */
+	a64_movz(RTMP4, 0x02, 0);                                            /* +0 0x02, -0 0x12 */
+	emit32(0x0B000000 | (RTMP3 << 16) | (4 << 10) | (RTMP4 << 5) | RTMP4); /* ADD W4,W4,W3,LSL #4 */
+	uint32_t *b4 = jit_code_ptr; emit32(0);                              /* CBZ X0,commit */
+	a64_movz(RTMP4, 0x14, 0);                                            /* +denormal 0x14, -denormal 0x18 */
+	emit32(0x0B000000 | (RTMP3 << 16) | (2 << 10) | (RTMP4 << 5) | RTMP4); /* ADD W4,W4,W3,LSL #2 */
+	patch_b_to_here(b1);
+	patch_cbz_to_here(b2, 0xB5000000 | RTMP0);
+	patch_b_to_here(b3);
+	patch_cbz_to_here(b4, 0xB4000000 | RTMP0);
+	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_FPSCR);
+	uint32_t *ve = jit_code_ptr; emit32(0);                              /* TBNZ W2,#7 (VE),skip */
+	emit32(0x33000000 | (20 << 16) | (4 << 10) | (RTMP4 << 5) | RTMP2);  /* BFI W2,W4,#12,#5 */
+	a64_str_w_imm(RTMP2, RSTATE, PPCR_FPSCR);
+	patch_tbz_to_here(ve, 0x37000000 | (7 << 19) | RTMP2);
+}
+
+/* fadd, fsub, fmul, fdiv, fmadd, fmsub, fnmadd and fnmsub, and their
+ * single-precision forms (opcode 59), without Rc. */
+static bool emit_fp_arith(uint32_t op, bool single) {
+	const uint32_t frd = (op >> 21) & 0x1F, fra = (op >> 16) & 0x1F;
+	const uint32_t frb = (op >> 11) & 0x1F, frc = (op >> 6) & 0x1F;
+	const uint32_t xo5 = (op >> 1) & 0x1F;
+	bool negate = false;	/* fnmadds, fnmsubs: negate the single, classify it as a double */
+	switch (xo5) {
+	case 21: case 20: case 18: /* fadd, fsub, fdiv: D0 = A op B */
+		emit_load_fpr(0, fra);
+		emit_load_fpr(1, frb);
+		emit32((xo5 == 21 ? 0x1E602800 : xo5 == 20 ? 0x1E603800 : 0x1E601800) | (1 << 16) | (0 << 5) | 0);
+		break;
+	case 25: /* fmul: D0 = A * C */
+		emit_load_fpr(0, fra);
+		emit_load_fpr(1, frc);
+		emit32(0x1E600800 | (1 << 16) | (0 << 5) | 0);
+		break;
+	case 29: case 28: case 31: case 30:
+		emit_load_fpr(0, fra);
+		emit_load_fpr(1, frc);
+		emit_load_fpr(2, frb);
+		if (xo5 == 29 || (single && xo5 == 31))
+			emit32(0x1F400000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FMADD D0,D0,D1,D2: A*C+B */
+		else if (xo5 == 28 || (single && xo5 == 30))
+			emit32(0x1F608000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FNMSUB D0,D0,D1,D2: A*C-B */
+		else if (xo5 == 31)
+			emit32(0x1F600000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FNMADD D0,D0,D1,D2: -(A*C)-B */
+		else {
+			emit32(0x1E614000 | (2 << 5) | 2);								/* FNEG D2,D2 */
+			emit32(0x1F600000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FNMADD D0,D0,D1,D2: -(A*C)+B */
+		}
+		negate = single && (xo5 == 31 || xo5 == 30);
+		break;
+	default:
+		return false;
+	}
+	if (single) {
+		emit32(0x1E624000 | (0 << 5) | 0);			/* FCVT S0,D0 */
+		if (negate)
+			emit32(0x1E214000 | (0 << 5) | 0);		/* FNEG S0,S0 */
+		emit32(0x1E22C000 | (0 << 5) | 0);			/* FCVT D0,S0 */
+	}
+	emit_fprf_from_d0(single && !negate);
+	emit_store_fpr(0, frd);
+	return true;
+}
+
+/* frsp: the double rounded to single, classified as a float */
+static void emit_frsp(uint32_t op) {
+	emit_load_fpr(0, (op >> 11) & 0x1F);
+	emit32(0x1E624000 | (0 << 5) | 0);				/* FCVT S0,D0 */
+	emit32(0x1E22C000 | (0 << 5) | 0);				/* FCVT D0,S0 */
+	emit_fprf_from_d0(true);
+	emit_store_fpr(0, (op >> 21) & 0x1F);
+}
+
+/* fctiwz: in [-2^31, 2^31-1] the truncated word, sign-extended; above it
+ * 0x7fffffff; below it, or NaN, 0x80000000 with the upper word clear.
+ * FPSCR does not change. */
+static void emit_fctiwz(uint32_t op) {
+	emit_load_fpr(0, (op >> 11) & 0x1F);
+	emit32(0x1E780000 | (0 << 5) | RTMP1);							/* FCVTZS W1,D0 (saturates) */
+	emit32(0x93407C00 | (RTMP1 << 5) | RTMP1);						/* SXTW X1,W1 */
+	a64_movz(RTMP2, 0xC1E0, 3);									/* -2^31 */
+	emit32(0x9E670000 | (RTMP2 << 5) | 1);							/* FMOV D1,X2 */
+	emit32(0x1E602000 | (1 << 16) | (0 << 5));						/* FCMP D0,D1 */
+	a64_movz(RTMP2, 0x8000, 1);									/* X2 = 0x80000000 */
+	emit32(0x9A800000 | (RTMP1 << 16) | (0xB << 12) | (RTMP2 << 5) | RTMP1);	/* CSEL X1,X2,X1,LT (less or unordered) */
+	emit32(0x9E670000 | (RTMP1 << 5) | 0);							/* FMOV D0,X1 */
+	emit_store_fpr(0, (op >> 21) & 0x1F);
+}
+
+/* fcmpu: c = 1 unordered, 8 less, 4 greater, 2 equal, into FPSCR[FPCC]
+ * and CR field crfD. CR0 must have been materialised. */
+static void emit_fcmpu(uint32_t op) {
+	const uint32_t crfd = (op >> 23) & 7;
+	emit_load_fpr(0, (op >> 16) & 0x1F);
+	emit_load_fpr(1, (op >> 11) & 0x1F);
+	emit32(0x1E602000 | (1 << 16) | (0 << 5));						/* FCMP D0,D1 */
+	a64_movz(RTMP4, 2, 0);
+	a64_movz(RTMP3, 4, 0);
+	emit32(0x1A800000 | (RTMP4 << 16) | (0xC << 12) | (RTMP3 << 5) | RTMP4);	/* CSEL W4,W3,W4,GT */
+	a64_movz(RTMP3, 8, 0);
+	emit32(0x1A800000 | (RTMP4 << 16) | (0x4 << 12) | (RTMP3 << 5) | RTMP4);	/* CSEL W4,W3,W4,MI */
+	a64_movz(RTMP3, 1, 0);
+	emit32(0x1A800000 | (RTMP4 << 16) | (0x6 << 12) | (RTMP3 << 5) | RTMP4);	/* CSEL W4,W3,W4,VS */
+	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_FPSCR);
+	emit32(0x33000000 | (20 << 16) | (3 << 10) | (RTMP4 << 5) | RTMP2);		/* BFI W2,W4,#12,#4 */
+	a64_str_w_imm(RTMP2, RSTATE, PPCR_FPSCR);
+	const uint32_t lsb = (7 - crfd) * 4;
+	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_CR);
+	emit32(0x33000000 | (((32 - lsb) & 31) << 16) | (3 << 10) | (RTMP4 << 5) | RTMP2);	/* BFI W2,W4,#lsb,#4 */
+	a64_str_w_imm(RTMP2, RSTATE, PPCR_CR);
 }
 
 static void emit_lsl_w_imm(int rd, int rn, uint32_t sh) {
@@ -3918,18 +4069,24 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			return false; /* Rc/dot forms must update CR1 exactly */
 		uint32_t xo10 = (op >> 1) & 0x3FF;
 		uint32_t xo5 = (op >> 1) & 0x1F;
-		/* These forms update FPSCR/FPRF/exception state in the interpreter; keep
-		 * delegating until exact side effects are implemented.  fadd/fsub/fcmpu
-		 * are routed through exact helpers below because they are the complete
-		 * cold-boot skip_jit surface. */
-		if (xo10 == 12 || xo10 == 15 || xo10 == 22 || xo10 == 26)
-			return false; /* frsp/fctiwz/fsqrt/frsqrte */
-		if (xo5 == 25 || xo5 == 28 || xo5 == 29 || xo5 == 30 || xo5 == 31)
-			return false; /* fmul/fmadd/fmsub/fnmadd/fnmsub */
+		/* A-form, decoded on the 5-bit XO whatever frC holds */
+		switch (xo5) {
+		case 18: case 20: case 21: case 25: case 28: case 29: case 30: case 31:
+			return emit_fp_arith(op, false);
+		case 22: /* fsqrt, frsqrte: kept with the interpreter (rare; not checked yet) */
+		case 26:
+			return false;
+		case 23: /* fsel frD,frA,frC,frB: frA >= 0 ? frC : frB; FPSCR unchanged */
+			emit_load_fpr(0, PPC_RA(op));
+			emit_load_fpr(1, (op >> 6) & 0x1F);
+			emit_load_fpr(2, (op >> 11) & 0x1F);
+			emit32(0x1E602008 | (0 << 5));	/* FCMP D0,#0.0 */
+			emit32(0x1E600C00 | (2 << 16) | (0xA << 12) | (1 << 5) | 0);	/* FCSEL D0,D1,D2,GE (false if unordered) */
+			emit_store_fpr(0, PPC_RD(op));
+			return true;
+		}
 		uint32_t frd = PPC_RD(op);
-		uint32_t fra = PPC_RA(op);
 		uint32_t frb = (op >> 11) & 0x1F;
-		uint32_t frc = (op >> 6) & 0x1F;
 
 		/* X-form FP ops (10-bit XO) */
 		switch (xo10) {
@@ -3957,18 +4114,14 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_store_fpr(0, frd);
 			return true;
 
-		case 0:  /* fcmpu crD,frA,frB — exact helper handles unordered/FPSCR.FPCC */
-			lazy_flush_cr0(); /* helper updates an arbitrary CR field, possibly CR0 */
-			emit_call_fp_op_helper(op);
+		case 0:  /* fcmpu crD,frA,frB */
+		case 32: /* fcmpo crD,frA,frB: the same without FPU exceptions */
+			lazy_flush_cr0(); /* it may write CR0 */
+			emit_fcmpu(op);
 			return true;
-		case 32: /* fcmpo crD,frA,frB — ordered-compare exception semantics not exact */
-			return false;
 
-		case 12: /* frsp frD,frB — round to single precision */
-			emit_load_fpr(0, frb);
-			emit32(0x1E624000 | (0 << 5) | 0); /* FCVT Sd, Dd */
-			emit32(0x1E22C000 | (0 << 5) | 0); /* FCVT Dd, Sd */
-			emit_store_fpr(0, frd);
+		case 12: /* frsp frD,frB */
+			emit_frsp(op);
 			return true;
 
 		case 14: /* fctiw frD,frB — EXCLUDED: FPSCR.RN rounding/exception semantics not exact */
@@ -3977,11 +4130,8 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			 * bits, and optionally CR1 for Rc. Delegate until exact semantics are native. */
 			return false;
 
-		case 15: /* fctiwz frD,frB — convert to integer word (round toward zero) */
-			emit_load_fpr(0, frb);
-			emit32(0x9E780000 | (0 << 5) | RTMP0); /* FCVTZS Xd, Dn */
-			emit32(0x9E670000 | (RTMP0 << 5) | 0); /* FMOV Dd, Xn */
-			emit_store_fpr(0, frd);
+		case 15: /* fctiwz frD,frB */
+			emit_fctiwz(op);
 			return true;
 
 		case 711: /* mtfsf FM,frB — helper implements interpreter FPSCR field/summary/RN/CR1 semantics */
@@ -4013,82 +4163,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 134: /* mtfsfi — EXCLUDED: FPSCR field/summary/CR1/RN semantics not exact */
 		case 64:  /* mcrfs — EXCLUDED: copied FPSCR exception bits must be cleared */
 			return false;
-		
-
-		case 23: /* fsel frD,frA,frC,frB — if frA >= 0 then frC else frB */
-			emit_load_fpr(0, fra);
-			emit_load_fpr(1, frc);
-			emit_load_fpr(2, frb);
-			/* Compare frA with 0.0 */
-			emit32(0x1E602010 | (0 << 5)); /* FCMP Dn, #0.0 */
-			/* FCSEL Dd, Dc, Db, GE */
-			emit32(0x1E600C00 | (2 << 16) | (0xA << 12) | (1 << 5) | 0); /* FCSEL D0,D1,D2,GE */
-			emit_store_fpr(0, frd);
-			return true;
-
-		case 26: /* frsqrte frD,frB — reciprocal square root estimate */
-			emit_load_fpr(0, frb);
-			emit32(0x1E61C000 | (0 << 5) | 0); /* FSQRT Dd,Dn */
-			emit32(0x1E6E1000 | 1); /* FMOV D1, #1.0 */
-			emit32(0x1E611800 | (0 << 16) | (1 << 5) | 0); /* FDIV D0, D1, D0 */
-			emit_store_fpr(0, frd);
-			return true;
-
-		case 22: /* fsqrt frD,frB — floating-point square root (double) */
-			emit_load_fpr(0, frb);
-			emit32(0x1E61C000 | (0 << 5) | 0); /* FSQRT Dd, Dn */
-			emit_store_fpr(0, frd);
-			return true;
-		default: break; /* fall through to 5-bit XO check */
-		}
-
-		/* A-form FP ops (5-bit XO) */
-		switch (xo5) {
-		case 21: /* fadd frD,frA,frB — exact helper updates FPRF/FPSCR */
-		case 20: /* fsub frD,frA,frB — exact helper updates FPRF/FPSCR */
-		case 18: /* fdiv frD,frA,frB — exact helper updates FPRF/FPSCR/exceptions */
-			emit_call_fp_op_helper(op);
-			return true;
-
-		case 25: /* fmul frD,frA,frC */
-			emit_load_fpr(0, fra);
-			emit_load_fpr(1, frc);
-			emit32(0x1E600800 | (1 << 16) | (0 << 5) | 0); /* FMUL Dd, Dn, Dm */
-			emit_store_fpr(0, frd);
-			return true;
-
-
-		case 29: /* fmadd frD,frA,frC,frB = frA*frC+frB */
-			emit_load_fpr(0, fra);
-			emit_load_fpr(1, frc);
-			emit_load_fpr(2, frb);
-			emit32(0x1F400000 | (1 << 16) | (2 << 10) | (0 << 5) | 0); /* FMADD Dd,Dn,Dm,Da */
-			emit_store_fpr(0, frd);
-			return true;
-
-		case 28: /* fmsub frD,frA,frC,frB = frA*frC-frB */
-			emit_load_fpr(0, fra);
-			emit_load_fpr(1, frc);
-			emit_load_fpr(2, frb);
-			emit32(0x1F408000 | (1 << 16) | (2 << 10) | (0 << 5) | 0); /* FMSUB */
-			emit_store_fpr(0, frd);
-			return true;
-
-		case 31: /* fnmadd frD,frA,frC,frB = -(frA*frC+frB) */
-			emit_load_fpr(0, fra);
-			emit_load_fpr(1, frc);
-			emit_load_fpr(2, frb);
-			emit32(0x1F600000 | (1 << 16) | (2 << 10) | (0 << 5) | 0); /* FNMADD */
-			emit_store_fpr(0, frd);
-			return true;
-
-		case 30: /* fnmsub frD,frA,frC,frB = -(frA*frC-frB) */
-			emit_load_fpr(0, fra);
-			emit_load_fpr(1, frc);
-			emit_load_fpr(2, frb);
-			emit32(0x1F608000 | (1 << 16) | (2 << 10) | (0 << 5) | 0); /* FNMSUB */
-			emit_store_fpr(0, frd);
-			return true;
 
 		/* 64-bit FP conversions (G5/PPC970) — EXCLUDED for SheepShaver's
 		 * current 32-bit PPC CPU profile. These opcodes are not decoded by
@@ -4123,81 +4197,13 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		if (op & 1)
 			return false; /* Rc/dot forms must update CR1 exactly */
 		uint32_t xo5 = (op >> 1) & 0x1F;
-		/* Single-precision arithmetic and sqrt update FPSCR/FPRF in the interpreter;
-		 * delegate until exact native side effects are implemented. */
-		if (xo5 == 18 || xo5 == 20 || xo5 == 21 || xo5 == 22 || xo5 == 25 || xo5 == 28 || xo5 == 29 || xo5 == 30 || xo5 == 31)
-			return false;
-		uint32_t frd = PPC_RD(op);
-		uint32_t fra = PPC_RA(op);
-		uint32_t frb = (op >> 11) & 0x1F;
-		uint32_t frc = (op >> 6) & 0x1F;
-		(void)fra; (void)frc; (void)frb; (void)frd;
-		/* Single-precision: compute in double, round to single, store as double */
 		switch (xo5) {
-		case 21: /* fadds */
-			emit_load_fpr(0, fra);
-			emit_load_fpr(1, frb);
-			emit32(0x1E602800 | (1 << 16) | (0 << 5) | 0); /* FADD (double) */
-			/* Round to single: FCVT Sd, Dd then FCVT Dd, Sd */
-			emit32(0x1E624000 | (0 << 5) | 0); /* FCVT Sd, Dd */
-			emit32(0x1E22C000 | (0 << 5) | 0); /* FCVT Dd, Sd */
-			emit_store_fpr(0, frd);
-			return true;
-		case 20: /* fsubs */
-			emit_load_fpr(0, fra);
-			emit_load_fpr(1, frb);
-			emit32(0x1E603800 | (1 << 16) | (0 << 5) | 0);
-			emit32(0x1E624000 | (0 << 5) | 0);
-			emit32(0x1E22C000 | (0 << 5) | 0);
-			emit_store_fpr(0, frd);
-			return true;
-		case 25: /* fmuls */
-			emit_load_fpr(0, fra);
-			emit_load_fpr(1, frc);
-			emit32(0x1E600800 | (1 << 16) | (0 << 5) | 0);
-			emit32(0x1E624000 | (0 << 5) | 0);
-			emit32(0x1E22C000 | (0 << 5) | 0);
-			emit_store_fpr(0, frd);
-			return true;
-		case 18: /* fdivs */
-			emit_load_fpr(0, fra);
-			emit_load_fpr(1, frb);
-			emit32(0x1E601800 | (1 << 16) | (0 << 5) | 0);
-			emit32(0x1E624000 | (0 << 5) | 0);
-			emit32(0x1E22C000 | (0 << 5) | 0);
-			emit_store_fpr(0, frd);
-			return true;
-		case 29: /* fmadds */
-			emit_load_fpr(0, fra); emit_load_fpr(1, frc); emit_load_fpr(2, frb);
-			emit32(0x1F400000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);
-			emit32(0x1E624000 | (0 << 5) | 0); emit32(0x1E22C000 | (0 << 5) | 0);
-			emit_store_fpr(0, frd); return true;
-		case 28: /* fmsubs */
-			emit_load_fpr(0, fra); emit_load_fpr(1, frc); emit_load_fpr(2, frb);
-			emit32(0x1F408000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);
-			emit32(0x1E624000 | (0 << 5) | 0); emit32(0x1E22C000 | (0 << 5) | 0);
-			emit_store_fpr(0, frd); return true;
-		case 31: /* fnmadds */
-			emit_load_fpr(0, fra); emit_load_fpr(1, frc); emit_load_fpr(2, frb);
-			emit32(0x1F600000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);
-			emit32(0x1E624000 | (0 << 5) | 0); emit32(0x1E22C000 | (0 << 5) | 0);
-			emit_store_fpr(0, frd); return true;
-		case 30: /* fnmsubs */
-			emit_load_fpr(0, fra); emit_load_fpr(1, frc); emit_load_fpr(2, frb);
-			emit32(0x1F608000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);
-			emit32(0x1E624000 | (0 << 5) | 0); emit32(0x1E22C000 | (0 << 5) | 0);
-			emit_store_fpr(0, frd); return true;
-		case 24: /* fres frD,frB — EXCLUDED: old native path emitted undefined AArch64 and only approximate semantics */
-			return false;
-
-		case 22: /* fsqrts frD,frB — floating-point square root (single) */
-			emit_load_fpr(0, frb);
-			emit32(0x1E61C000 | (0 << 5) | 0); /* FSQRT Dd, Dn (double precision) */
-			emit32(0x1E624000 | (0 << 5) | 0); /* FCVT Sd, Dd (round to single) */
-			emit32(0x1E22C000 | (0 << 5) | 0); /* FCVT Dd, Sd (widen back) */
-			emit_store_fpr(0, frd); return true;
+		case 18: case 20: case 21: case 25: case 28: case 29: case 30: case 31:
+			return emit_fp_arith(op, true);
+		case 22: /* fsqrts: kept with the interpreter, as fsqrt */
+		case 24: /* fres */
 		default:
-			return false; /* unknown opcode: stop compilation */
+			return false;
 		}
 	}
 

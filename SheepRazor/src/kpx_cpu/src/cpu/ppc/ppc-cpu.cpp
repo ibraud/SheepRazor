@@ -22,6 +22,7 @@
 #include "sysdeps.h"
 #include <stdlib.h>
 #include <assert.h>
+#include <fenv.h>
 #include "vm_alloc.h"
 #include "cpu/vm.hpp"
 #include "cpu/ppc/ppc-cpu.hpp"
@@ -156,6 +157,10 @@ void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 
 	a64_arch before, interp, native;
 	a64_arch_save(regs(), before);
+	// The host rounding mode follows FPSCR[RN], and an mtfsf in the block
+	// changes it: put it back with the registers, or the compiled run
+	// computes under the mode the interpreted run left
+	const int round = fegetround();
 
 	// Interpreter
 	a64_wlog_n = 0;
@@ -178,6 +183,7 @@ void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 	for (int k = a64_wlog_n - 1; k >= 0; k--)
 		memcpy(vm_do_get_real_address(a64_wlog[k].addr), a64_wlog[k].old, a64_wlog[k].size);
 	a64_arch_restore(regs(), before);
+	fesetround(round);
 
 	// Compiled code
 	fn((void *)regs_ptr());

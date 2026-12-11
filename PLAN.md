@@ -1898,6 +1898,69 @@ order main, step 1, step 1, main:
 - The spread between the two step 1 runs (60 and 68 f/s) is that load.
   Every step 1 run beat every main run.
 
+Step 2, FP arithmetic compiled (2026-12-10):
+
+- **What is compiled.** fadd, fsub, fmul, fdiv, fmadd, fmsub, fnmadd and
+  fnmsub in both precisions, plus frsp, fctiwz, fsel, fcmpu and fcmpo,
+  all without Rc. Each is done the way the interpreter's own code does
+  it:
+  - the same host operation in the same operand order, so NaN payloads
+    and signed zeros match;
+  - single precision rounds the double result to a float;
+  - FPRF is set from the result unless VE is set, as `fp_classify` does.
+    fnmadds and fnmsubs negate after rounding and classify as a double,
+    as the interpreter does.
+- **fcmpo** is compiled as fcmpu, unlike the plan above: with
+  `PPC_ENABLE_FPU_EXCEPTIONS` 0 the interpreter treats them the same.
+- **Left to the interpreter:** fsqrt, fsqrts, frsqrte, fres, fctiw,
+  mtfsfi, mtfsb0, mtfsb1 and mcrfs.
+- **The old native code was replaced.** Most of it sat behind guards
+  that sent the instruction to the interpreter, and it was wrong in four
+  places:
+  - fsel was compiled when frC was f0, the one case that slipped past
+    the guards. It compared frA with itself (FCMPE D0,D0), not with zero,
+    so it chose frC whatever frA's sign, unless frA was a NaN. That was
+    a live miscompilation in main.
+  - fmsub and fnmsub were swapped: AArch64's FMSUB computes B−A·C.
+  - fnmadds and fnmsubs negated before rounding.
+  - fctiwz converted to 64 bits, so it gave the wrong word out of range
+    and for NaN.
+- **The removed helper.** `sheepshaver_jit_fp_op`, the C helper for
+  fadd, fsub, fdiv and fcmpu, is gone.
+- **Self-test.** `SS_JIT_SELFTEST` gains an FP routine of 63 operations on
+  awkward operands (±0, ±inf, quiet and signalling NaNs, double and float
+  denormals, out-of-range integers). Each operation stores its result and
+  FPSCR (CR for the compares). The routine runs interpreted and then
+  compiled, under four FPSCR settings: nearest, VE set, toward zero and
+  downward. The two runs must store the same bits.
+  - It compiles as one native block.
+  - A planted fault (fadd emitted as fsub) fails all four settings.
+  - The old JIT also passes it, because it handed these operations to
+    the interpreter.
+- **A checker fix.** The checker (`PPC_A64_JIT_VERIFY`) restored the
+  guest registers between its interpreted and compiled runs, but not the
+  host rounding mode.
+  - A block that ends with mtfsf then ran its compiled half under the
+    mode the interpreted half had left. Graphing Calculator's
+    round-to-integer idiom hits this: mtfsfi to round toward zero, then
+    fadd with 2^52, stfd, two lwz, then mtfsf to put the mode back.
+  - The result was 88 false differences, each in the last bit, at three
+    blocks.
+  - The checker now saves the host mode with the registers and restores
+    it.
+- **Checker runs.** In the GC run, Demo > Full Demo ran for 180 s
+  (curves, then the 3D surfaces) with `rave false`, so that Graphing
+  Calculator draws in its own code. The GC run checked 1.35 × 10^9
+  blocks with none different, then shut down cleanly. The Quake III demo
+  ran to the end under the checker (9.8 f/s), and checked 2.70 × 10^9
+  blocks with none different. Its `SS_JIT_STATS` counted 475 failed
+  compiles, against about 90,000 with step 1, now that FP arithmetic no
+  longer ends blocks.
+- **The boot crash** seen by the seamless work (`dump_disassembly` from
+  `sigsegv_handler`, after the Finder ran 68k code as PowerPC) has not
+  appeared in any run here: the main and step 1 Quake runs, both checker
+  runs, and the self-tests.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
