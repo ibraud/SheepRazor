@@ -1875,6 +1875,29 @@ The plan, one commit each, measured against main:
 4. Later candidates: backward branches that chain (with a spcflags poll),
    a jump cache for blr and bctr.
 
+Step 1 (27e2bcc5), measured 2026-12-10 on the Quake III demo as above
+(no `sample` attached), main 08b54e38 and step 1 run alternately in the
+order main, step 1, step 1, main:
+
+| Run | Demo | f/s | Whole run | Instructions retired | Compiles (failed) | Other full flushes |
+|---|---|---|---|---|---|---|
+| main | 25.2 s | 53.4 | 106.5 s | 1.334 × 10^12 | 2,813,870 (320,410) | 525 |
+| step 1 | 22.4 s | 60.2 | 101.0 s | 1.323 × 10^12 | 319,039 (91,199) | 0 |
+| step 1 | 19.7 s | 68.3 | 98.2 s | 1.376 × 10^12 | 305,657 (87,927) | 0 |
+| main | 25.3 s | 53.2 | 108.1 s | 1.378 × 10^12 | 2,817,768 (320,246) | 525 |
+
+- Means: 53.3 f/s on main and 64.3 f/s with step 1, a gain of 21%. Demo
+  time falls from 25.3 s to 21.1 s. Compiles fall by 89%, and the 525
+  flushes are gone.
+- Instructions retired cover the whole run. That includes the boot and the
+  idle time waiting for the Finder, which grows with the host's load, so it
+  does not separate the builds. The demo time does.
+- Host load averaged 30 to 59 on 10 cores during these runs. Three other
+  agents' emulators were running throughout (seamless, NewWorld and
+  Mac OS 8.6 work), plus one user process and Spotlight indexing.
+- The spread between the two step 1 runs (60 and 68 f/s) is that load.
+  Every step 1 run beat every main run.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
