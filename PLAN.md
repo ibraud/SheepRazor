@@ -2432,8 +2432,8 @@ disk-clean-904.hfv.
             EMUL_OP_IRQ (0xfe6b): in the 68k level-1 interrupt handler, just
             after the interrupt's EmulOp came back. The last nest to end was
             that interrupt's. spcflags held TRIGGER_INTERRUPT, still
-            pending, and JIT_EXEC_RETURN, which every execute sets as it
-            ends. CurApName was Control Strip Extension; no pseudo-kernel
+            pending, and JIT_EXEC_RETURN, which is set when code is
+            invalidated. CurApName was Control Strip Extension; no pseudo-kernel
             alternate context was running.
           - So the top loop ended on an EXEC_RETURN flag that no EXEC_RETURN
             at depth 1 had set, just after an EmulOp whose nested executes
@@ -2490,6 +2490,55 @@ disk-clean-904.hfv.
             without test-and-set, arm64 Linux among them. Then at least 8
             boots of 9.2.2 with jit true, watched to 300 s, and 9.0.4 on a
             clean disk.
+      - **The race, seen** (2026-12-11; 9.2.2, jit true, fresh clones one
+        at a time under the timing lock, host load average 6 to 8).
+        - The scratch build now also counts, on the CPU thread and apart
+          from the mask, the EXEC_RETURN flags execute_sheep sets and those
+          check_spcflags takes, and prints both when the depth-1 loop ends.
+        - xr-1 to xr-3 reached the Finder by 73 to 80 s and were still
+          there at 300 s. Sets equalled takes (28,110 to 28,484), and
+          nothing was taken that had not been set.
+        - xr-4 reached the Finder at 106 s and stopped itself at 248 s,
+          exit status 0 through Quit() as before. At the end: 23,959 sets,
+          23,960 takes, none pending. The extra take was at depth 1, with
+          the mask at 3 (EXEC_RETURN and TRIGGER_INTERRUPT). pc was on the
+          word after EMUL_OP_IRQ's sheep opcode in the 68k opcode table, as
+          in jt-2.
+        - So the stop is the race above. The CPU thread cleared a nested
+          execute's EXEC_RETURN between TriggerInterrupt's load and store on
+          another thread. That store put the flag back with the interrupt
+          bit, and the top loop took it. 1 boot in 4 here. All crossings
+          were paired in all four boots, so the crossing candidate plays no
+          part.
+      - **The fix** is on its own branch from main, `arm64-spinlock`, with
+        draft pull request 10, as it is not NewWorld's.
+        - Unix/sysdeps.h gives every GCC or Clang host with no test-and-set
+          of its own one built on `__sync_lock_test_and_set`, and unlocks
+          there with a release store (`__sync_lock_release`). Hosts with
+          their own assembly keep it. No layout changes.
+        - The A64 JIT reads and writes no flags inline, so it needs no
+          change.
+        - The pull request has the audit of every spinlock user.
+        - Gates. The fix's commit on main ran the JIT self-test (0 of 25
+          failed) and 3 seamless 9.0.4 boots, each to the Finder and shut
+          down. For 9.2.2, the fix was cherry-picked onto the counting build
+          (scratch, not on any pushed branch). 12 boots of 9.2.2 with jit
+          true, each watched to 300 s, one at a time for most of the run:
+          all 12 at the Finder by 62 to 100 s and still running at 300 s,
+          with no stops and no stalls. Where read (10 of 12), sets equalled
+          takes (28,419 to 28,780). No new crash reports. Host load average
+          5 to 18. Before the fix, 4 of 10 such boots had stopped.
+        - In two of the 12 (sp-6, sp-9) the readings at 300 s failed. The
+          stall hunt ends by killing lldb, which sometimes leaves the
+          emulator stopped; a log of the process state caught that in sp-9.
+          A fault of the scratch harness, not of the guest. The hunt should
+          detach lldb before it ends.
+        - The Quake III timedemo against main waits for a timing slot.
+      - **9.0.4.** The user has never noticed a 9.0.4 VM closing by itself
+        with no error. That is their recollection, not a count. 9.0.4 runs
+        the same flag code. Not known: why 9.2.2 under the pseudo-kernel
+        meets the race so much more often. Not measured: how often 9.0.4
+        sets EXEC_RETURN and triggers interrupts.
     - **Open: the boot disk is found 20 to 30 s late** (2026-12-11). Every
       9.2.2 boot from the disk image shows the blinking question-mark disk
       from about 10 s to 30 s (above), good boots as well, so the ROM's
@@ -2523,7 +2572,10 @@ disk-clean-904.hfv.
       and jt-2, which reached the Finder and then stopped: 22 boots, 16 at
       the Finder, 1 stall, 4 stopped, 1 cut short. With jit true 3 of 6
       stopped (x1, j2, jt-2); with jit false 1 of 16 (sh-1). Too few to
-      compare. No stall caught with the hunt yet.
+      compare. No stall caught with the hunt yet. The counting boots
+      (xr-1 to xr-4, above) add three at the Finder and one stop: 26 boots,
+      19 at the Finder, 1 stall, 5 stopped, 1 cut short; with jit true 4
+      of 10 stopped. All before the spinlock fix.
     - **Timing.** After this item, boot times and Ticks rates are to be
       taken under the shared timing lock, with the load average recorded.
       This item's rates were taken without it, under the loads given.
