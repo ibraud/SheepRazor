@@ -2545,10 +2545,12 @@ same 10 KB or so of code it has not changed.
 
 Gates: the self-test, 0 of 33 failed; the checker over the Graphing
 Calculator demo, 1.13 × 10^9 blocks, none differing; two seamless boots,
-both clean. The checker over the Quake III demo was stopped partway
-through the demo, when another branch's timing took the machine, at
-2.23 × 10^9 blocks with none differing; the full run is still to come. What they do not cover: the checker skips blocks with an icbi,
-and before an isync block's compiled run its interpreted run has
+both clean. The checker over the Quake III demo was first stopped
+partway, when another branch's timing took the machine, at 2.23 × 10^9
+blocks with none differing; the full run, later, checked 2.57 × 10^9
+blocks, none differing, and the demo ran to its end (1,346 frames).
+What they do not cover: the checker skips blocks with an icbi, and
+before an isync block's compiled run its interpreted run has
 already flushed the pending lines. So the compiled isync's flush and
 exit, now taken after every run of icbi lines (about twice a second at
 the Finder), are not checked; the boots and the demo runs go through
@@ -2598,6 +2600,57 @@ from a fresh copy, as did the repeat that shut down at once. Nothing
 points at the invalidation work. For the next one: a sample with
 `SS_JIT_DUMP` set would map the three addresses back to guest code, and
 a run with `jit false` would show whether it needs the JIT.
+
+The jump cache slot (2026-12-11). Build o counted, for each blr or bctr
+that went back to the dispatcher although its target was compiled, what
+the target's jump cache slot held. In one seamless boot left at the
+Finder (93 s in all): the target itself, with a flag up, 6,520 times;
+nothing, 818; another pc, 29,208,330. So nearly every such return was
+two targets taking turns in one slot. The block dump of that boot has
+114,679 compiled pcs; 7,609 of them lie in the 68k emulator's handler
+table (`ROM_BASE` + 0x480000, 512 KB), and indexed by the low bits of
+the word address they shared 1,721 of the 4,096 slots, up to 22 to a
+slot. The slot is now the word address with the bits above the table's
+size folded in (`jit_jc_index()`: pc XOR pc shifted down by the table's
+bits, then the table's bits from bit 2), one more instruction in the
+compiled exit. With 4,096 slots the same handlers then use 3,169 slots,
+at most 10 to one. A table four times larger spreads them over 5,782
+slots, at most 4 to one, so the table went from 4,096 to 16,384 slots
+(256 KB; only a full flush clears it).
+
+Counted at the Finder at rest as for icbi above (22 s to 77 s after the
+Finder, one seamless boot each, `SS_JIT_STATS`): build q is fb651ab2,
+r adds the folded slot, s also the larger table. Counts do not depend on
+the load.
+
+| A second | q (fb651ab2) | r: slot folded | s: and 16,384 slots |
+|---|---|---|---|
+| Dispatcher lookups | 46,400 / 47,800 (two boots) | 18,900 | 4,300 |
+| blr/bctr whose slot named another pc | 48,500 (build o) | 17,900 | 3,200 |
+| blr/bctr whose slot was right, a flag up | 44 (build o) | 94 | 103 |
+| Ranges | 2.1 / 2.2 | 2.1 | 2.1 |
+| Blocks dropped | 17.4 / 17.9 | 17.9 | 17.9 |
+
+Build q has no slot counts; build o (e7a9757c plus the counts) stands in
+for it there. So the Finder at rest goes back to the dispatcher about
+eleven times less often. Over the Graphing Calculator demo, build s
+looked up 20.8 million blocks in 171 s, 19.2 million of them blr or
+bctr whose slot named another pc. 665b6b58 had 307 million returns over
+a 193 s run of the same demo; the two runs differ in length and
+settings, so that is only a rough comparison, to be redone side by side.
+A table of 65,536 slots (1 MB) was not tried.
+
+Gates for s: the self-test, 0 of 33 failed; `SS_JIT_CHECK=1`, which
+checks that each jump cache entry sits in its own slot and names a live
+block, over a seamless boot left at the Finder (199 checks) and the
+Graphing Calculator demo (512 checks), none failing; seamless boots of r
+and s, all clean. The checker build cannot test this change: it turns
+chaining off, and the jump cache with it.
+
+In the full Quake III checker run of fb651ab2, the power key sent 3 s
+after the Finder came back brought no dialog; a second key 8 s later
+shut the guest down in 9 s. The checker build is slow and the Finder
+was still opening a window: the script's timing, not a fault.
 
 ## 4. Testing
 

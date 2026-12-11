@@ -125,6 +125,9 @@ static const char *const jit_exit_name[JIT_EXIT_KINDS] = {
 static uint32_t jit_exit_now;
 static int jit_exit_tag = JIT_EXIT_OTHER;	/* what the next emit_return_to_dispatch() stores */
 static uint64_t jit_exits[JIT_EXIT_KINDS], jit_exits_found[JIT_EXIT_KINDS], jit_exits_last;
+/* blr/bctr exits that found their target compiled: its jump cache entry
+ * named it (a flag was up), was empty, or named another PC */
+static uint64_t jit_jc_why[3];
 #define JIT_EXIT_SLOTS 4096
 static struct jit_exit_slot { uint32_t pc, kind; uint64_t n, found; } jit_exit_tab[JIT_EXIT_SLOTS];
 
@@ -173,6 +176,9 @@ static void jit_exit_report(void)
 			len += snprintf(line + len, sizeof(line) - len, " %s %.1f%% (%.0f%% found)", jit_exit_name[k],
 			                jit_exits[k] * 100.0 / total, jit_exits_found[k] * 100.0 / jit_exits[k]);
 	fprintf(stderr, "%s\n", line);
+	if (jit_jc_why[0] + jit_jc_why[1] + jit_jc_why[2])
+		fprintf(stderr, "PPC-JIT-A64-EXITS: blr/bctr to a compiled target: entry right %llu, empty %llu, another pc %llu\n",
+		        (unsigned long long)jit_jc_why[0], (unsigned long long)jit_jc_why[1], (unsigned long long)jit_jc_why[2]);
 	/* The twelve PCs and kinds counted most */
 	int top[12];
 	int ntop = 0;
@@ -504,8 +510,16 @@ static int jit_page_head[JIT_PAGES];      /* entry + 1 of the first block on the
  * a free entry holds pc 1, which no target can be. An entry is set when a
  * block is inserted and when the dispatcher finds one, and cleared when
  * the block is dropped and on every flush, so it always names a live
- * block. SS_JIT_JUMP_CACHE=0 turns it off. */
-#define JIT_JC_BITS 12
+ * block. SS_JIT_JUMP_CACHE=0 turns it off.
+ * The slot is the word address with the bits above the table's size
+ * folded in. Indexed by the low bits alone, the 68k emulator's opcode
+ * handlers, 8 bytes apart in a 512 KB table, met in the same slots
+ * whenever their opcodes differed only in the top bits, and nearly every
+ * 68k instruction went back to the dispatcher. With 4096 slots, 94% of
+ * the dispatcher's lookups at the Finder at rest were still blr or bctr
+ * whose slot named another pc; 16384 slots (256 KB) cut the lookups to
+ * about a quarter of that again. */
+#define JIT_JC_BITS 14
 #define JIT_JC_SIZE (1 << JIT_JC_BITS)
 struct jit_jc_entry {
 	uint32_t  pc;
@@ -516,14 +530,18 @@ static_assert(sizeof(struct jit_jc_entry) == 16 && offsetof(struct jit_jc_entry,
               "emit_indirect_exit() reads entries as 16 bytes, chain_code at 8");
 static struct jit_jc_entry jit_jc[JIT_JC_SIZE];
 
+static inline uint32_t jit_jc_index(uint32_t pc) {
+	return ((pc ^ (pc >> JIT_JC_BITS)) >> 2) & (JIT_JC_SIZE - 1);
+}
+
 static inline void jit_jc_set(uint32_t pc, uint32_t *chain_code) {
-	struct jit_jc_entry *j = &jit_jc[(pc >> 2) & (JIT_JC_SIZE - 1)];
+	struct jit_jc_entry *j = &jit_jc[jit_jc_index(pc)];
 	j->pc = pc;
 	j->chain_code = chain_code;
 }
 
 static inline void jit_jc_forget(uint32_t pc) {
-	struct jit_jc_entry *j = &jit_jc[(pc >> 2) & (JIT_JC_SIZE - 1)];
+	struct jit_jc_entry *j = &jit_jc[jit_jc_index(pc)];
 	if (j->pc == pc) {
 		j->pc = 1;
 		j->chain_code = NULL;
@@ -1002,7 +1020,7 @@ static void jit_check_tables(uint32_t start, uint32_t end) {
 	for (int j = 0; j < JIT_JC_SIZE; j++) {
 		const struct jit_jc_entry *jc = &jit_jc[j];
 		if (jc->pc == 1) continue;
-		if (((jc->pc >> 2) & (JIT_JC_SIZE - 1)) != (uint32_t)j)
+		if (jit_jc_index(jc->pc) != (uint32_t)j)
 			jit_check_fail("jump cache entry in the wrong slot", jc->pc, j);
 		const struct jit_bc_entry *t = jit_bc_lookup(jc->pc);
 		if (!t || t->chain_code != jc->chain_code)
@@ -2040,7 +2058,8 @@ static void emit_indirect_exit(void) {
 		emit32(0);                                         /* CBNZ W3, miss */
 		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_PC);
 		emit_load_imm64(RTMP2, (uint64_t)(uintptr_t)jit_jc);
-		emit32(0x53000000 | (2 << 16) | ((2 + JIT_JC_BITS - 1) << 10) | (RTMP1 << 5) | RTMP3); /* UBFX W3, W1, #2, #JIT_JC_BITS */
+		emit32(0x4A400000 | (RTMP1 << 16) | (JIT_JC_BITS << 10) | (RTMP1 << 5) | RTMP3);       /* EOR W3, W1, W1, LSR #JIT_JC_BITS */
+		emit32(0x53000000 | (2 << 16) | ((2 + JIT_JC_BITS - 1) << 10) | (RTMP3 << 5) | RTMP3); /* UBFX W3, W3, #2, #JIT_JC_BITS: jit_jc_index() */
 		emit32(0x8B000000 | (RTMP3 << 16) | (4 << 10) | (RTMP2 << 5) | RTMP2);                  /* ADD X2, X2, X3, LSL #4 */
 		a64_ldr_w_imm(RTMP3, RTMP2, 0);                    /* LDR W3, [X2] (entry pc) */
 		emit32(0x6B00001F | (RTMP1 << 16) | (RTMP3 << 5)); /* CMP W3, W1 */
@@ -5177,8 +5196,14 @@ bool ppc_jit_aarch64_compile(
 	if (cached) {
 		const uint8_t *cc = (const uint8_t *)cached->code;
 		if (cc >= jit_cache_base && cc < jit_cache_base + jit_cache_size) {
-			if (jit_stats_on > 0)
+			if (jit_stats_on > 0) {
+				if (jit_exit_now == JIT_EXIT_INDIRECT) {
+					/* Why the jump cache sent a compiled target here */
+					const struct jit_jc_entry *j = &jit_jc[jit_jc_index(pc)];
+					jit_jc_why[j->pc == pc ? 0 : (j->pc == 1 ? 1 : 2)]++;
+				}
 				jit_exit_note(pc, true);
+			}
 #ifdef SS_JIT_BENCH_CENSUS
 			jit_bench_stats.compile_requests++;
 			jit_bench_stats.cache_hits++;
