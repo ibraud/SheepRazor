@@ -128,7 +128,10 @@ open -a /path/to/SheepRazor.app --args /path/to/NAME.sheepvm
 
    Our OpenGL library replaces Apple's OpenGLLibrary, so the `hrename` line
    moves Apple's out of the Extensions folder. Leave that line out if the
-   file is not there.
+   file is not there. Mac OS 8.6 has no OpenGL of its own, and our library
+   works there alone. Programs that also need Apple's OpenGLUtility can
+   have it from the OpenGL 1.0 installer in the 8.6 CD's Macintosh SW
+   folder; then move its OpenGLLibrary out in the same way.
 4. Start the VM again. In the Monitors control panel, choose Thousands or
    Millions of colours: RAVE and OpenGL need them.
 

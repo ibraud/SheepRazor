@@ -1841,9 +1841,11 @@ What 8.6 has, compared with 9.0.4:
 - The standard install has no OpenGL. The CD carries "OpenGL 1.0" (May
   1999) as a separate installer in its Macintosh SW folder. Its Read Me
   asks for Mac OS 8.1 or later and lists OpenGLLibrary, OpenGLUtility,
-  OpenGLMemory, OpenGLEngine and OpenGLRenderer; 9.0.4 instead has
-  OpenGLRendererATI among its files. The CD has no OpenGL or RAVE sample
-  programs.
+  OpenGLMemory, OpenGLEngine and OpenGLRenderer. Its Easy Install also
+  adds OpenGLRendererATI and ATI's drivers, and installs QuickDraw 3D 1.6
+  again. The installer must have the Read Me file beside it, as on the
+  CD; without it, it asks for a disk named "OpenGL Install". The CD has
+  no OpenGL or RAVE sample programs.
 
 RAVE on 8.6 (JIT on, window mode, both plug-ins copied in with
 `hcopy -m` as on 9.0.4): the plug-in loads and `QARegisterEngine`
@@ -1851,6 +1853,31 @@ returns 0. Graphing Calculator's Surfaces demo draws through it:
 `RAVE_LOG` shows every draw context "drawn by metal", the running demo
 at about 2,300 triangles a frame past frame 1,200, and the saddle
 surface draws with its checked texture and its axes.
+
+OpenGL 1.0 against our library: Apple's 1.0 OpenGLLibrary has current
+version 1, oldest compatible version 0, and the same 408 exports as
+9.0.4's and ours. Its OpenGLUtility (GLU) imports 24 of them, all of
+which ours exports. So the OpenGL library needs no change for 8.6
+either.
+
+The media had no OpenGL program apart from games kept out of these
+tests, so `tools/gl/mkgltest.py` makes one. It opens a 320x240 window,
+turns a triangle on a blue clear for 20 seconds, and quits by itself;
+its docstring says what the screen should show. It imports only
+InterfaceLib and OpenGLLibrary. Results with it in Startup Items, JIT
+on, window mode, 8 bits a channel, running 25 s:
+
+| Guest | OpenGL | Frames | Edge, centre pixel |
+|---|---|---|---|
+| 9.0.4 | ours (Apple's other 9.0.4 files present) | 45,776 | (0, 64, 128), (86, 84, 85) |
+| 8.6 with Apple's OpenGL 1.0 | ours, Apple's OpenGLLibrary moved out | 47,823 | (0, 64, 128), (85, 86, 84) |
+| 8.6 without Apple's OpenGL | ours alone | 49,352 | (0, 64, 128), (85, 84, 86) |
+| 8.6 with Apple's OpenGL 1.0 | Apple's software renderer, `opengl false` | not counted | (0, 63, 127), (85, 84, 85) |
+
+In each of our runs `GL_LOG` shows the library loaded for the program,
+every call with the arguments given, `drawable is 320x240`, then the
+context and pixel format destroyed and the library unloaded. Apple's
+renderer drawing the same picture checks the program itself.
 
 ## 4. Testing
 

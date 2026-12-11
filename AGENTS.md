@@ -218,6 +218,11 @@ has its own redraw path and ignores it.
    and QuickDraw 3D stay. Then set `rave true` and/or `opengl true`, and
    boot.
 
+   Mac OS 8.6 has no OpenGL of its own, and our library works there
+   alone. Programs that also need Apple's OpenGLUtility can have it from
+   the OpenGL 1.0 installer in the 8.6 CD's Macintosh SW folder; then
+   move its OpenGLLibrary out in the same way.
+
    For an HFS+ disk, one untested route is to copy the `.bin` files through
    the shared folder and open them in the guest with StuffIt Expander.
 
@@ -288,6 +293,10 @@ take a file path.
 - Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
   the host side alone. The build commands are at the top of their
   sources.
+- Inside the guest: `python3 tools/gl/mkgltest.py` makes "SheepRazor GL
+  Test", a program that draws a turning triangle through OpenGLLibrary
+  for 20 seconds and quits. Put it in Startup Items with `hcopy -m`; its
+  docstring gives the pixels to expect.
 
 ### Seamless mode and display
 
