@@ -2278,10 +2278,88 @@ disk-clean-904.hfv.
       - 9.2.2 on fresh clones, jit false: five boots (g2, then h1 and h2
         with two emulators at once) reached the Finder in 60 to 90 s. g2
         was still there at 240 s, its Ticks rising 48 to 71 a second.
-      - One 9.2.2 boot (g1) still showed "Starting Up…" with a single
-        extension icon at 130 s. Cause unknown. Whether this change plays a
+      - One 9.2.2 boot (g1) was still on the start-up screen at 130 s, with
+        a single extension icon. Cause unknown. Whether this change plays a
         part is not known: too few boots before it to compare.
       - No new crash reports.
+    - **Who ends a 9.2.2 run that stops by itself** (2026-12-11; fresh
+      clones, one emulator at a time, host load average 9 to 21).
+      - Runs. With jit true: x1 stopped at about 39 s, j2 at about 100 s;
+        x2 and x3 reached the Finder by 70 s and were still there when
+        stopped, at 300 and 150 s. With jit false: sh-1, the first boot of
+        the stall hunt below, stopped at about 120 s. So it is not the
+        JIT's doing.
+      - x1 ran under `lldb --batch`, with breakpoints on exit, _exit,
+        abort, QuitEmulator and SDL_Quit that print `bt all` and go on.
+        lldb did not keep it from stopping.
+      - Exit status 0. Only exit was hit, from Quit()
+        (main_unix.cpp:1376), from main() (main_unix.cpp:1257) after
+        `emul_func()` returned. QuitEmulator was not called, nothing
+        aborted, there was no error on stderr and no crash report.
+      - So the guest's top-level execute loop returned. At depth 1 only
+        the EXEC_RETURN sheep opcode does that: execute_sheep sets
+        SPCFLAG_CPU_EXEC_RETURN (compile1 the same in the dyngen JIT), and
+        check_spcflags() then returns false. It is meant to be reached only
+        inside Execute68k, through the 68k return address that pushes, and
+        ExecutePPC, through its trampoline in SheepMem. Which guest code
+        reached it is not known yet. The pseudo-kernel does not patch
+        PowerOff or the Shutdown Manager, as patch_68k() does for the old
+        kernel, so a guest shut-down has no EMUL_RETURN to end in. Not
+        checked: whether a guest shut-down ends this way.
+      - x1 stopped at the point of boot where g1 stalled: after the
+        blinking question-mark disk (10 to 30 s), when the start-up screen
+        shows its first extension icon. x2 was at that point at 40 s.
+      - The blinking question-mark disk is in every 9.2.2 boot shot at
+        10 s intervals, not only in those that stop or stall. x1
+        (stopped), x2 and x3 (reached the Finder) show the same two
+        pictures, plain disk and disk with "?", by md5, at 10, 20 and 30 s.
+        So the ROM does not find the boot disk at its first probes in any
+        9.2.2 boot from the disk image, and finds it 20 to 30 s later. The
+        probe's timing does not tell the bad boots from the good. Those 30
+        s are a boot-time cost of their own, still to be explained. The
+        9.2.2 VM boots its disk with no `bootdriver`; the 9.1 and 9.2.1 CD
+        VMs use `bootdriver -62`. No early shots of a 9.1 or 9.2.1 boot
+        exist yet to compare.
+      - A candidate, from reading the code and not yet seen in a run:
+        the pseudo-kernel's scheduler (`schedule()` in
+        newworld/pseudo_kernel.cpp) loads the next task's registers into
+        the running CPU whatever the host's execute depth. If blue blocks
+        (MPDelayUntilSys, a wait) inside a nested execute, such as an
+        Execute68k from an EmulOp or an interrupt, a task, or blue at
+        another depth, goes on in that host frame. An EXEC_RETURN meant
+        for one depth can then end another, the top one included. The
+        same mismatch, the other way round, could leave a nested execute
+        that never returns, which would look like the stall.
+      - Every run, stopping or not, takes the skipped fault of the item
+        below at that point too, at Ticks 1820 to 2218: 1 s before x1
+        stopped, 65 s before j2 did.
+      - SS_JIT_STATS at x1's last report: 44655 compiles, 101 failed,
+        39866 live blocks, 23 MB of code, 3551 stores over code, no full
+        flushes. Nothing out of the ordinary.
+      - Next, with the timing lock free, these runs again, with a
+        breakpoint on Quit(). It records:
+        - the EXEC_RETURN's guest address. pc is left on it, by both the
+          interpreter and the A64 JIT, which passes pc to execute_sheep.
+        - which of the two it is: the 68k opcode table's entry for 0xfe41,
+          which patch_68k_emul() also installs under the pseudo-kernel, or
+          a trampoline in SheepMem.
+        - the 68k pc and stack, and the PPC back chain, with ROM addresses
+          as offsets.
+        - the pseudo-kernel task whose registers are live, and
+          execute_depth.
+        - CurApName.
+
+        A scratch build that logs each switch made by `schedule()` at a
+        depth above 1 then tests the candidate above.
+    - **The early 9.2.2 stall** (jit false). The hunt boots single fresh
+      clones and, if one is not at the Finder at 130 s, samples the
+      emulator for 10 s, reads CurApName and Ticks twice, takes shots and
+      the pseudo-kernel's once-a-second pc lines, to tell a stuck guest
+      from a slow one. Its first boot stopped itself (above); the second
+      was stopped early because the timing lock was taken. Since the
+      Ticks fix, 12 boots of 9.2.2: 7 reached the Finder (g2, h1 and h2 in
+      pairs, x2, x3), 1 stalled (g1), 3 stopped by themselves (j2, x1,
+      sh-1), 1 was cut short (sh-2). No stall caught with the hunt yet.
     - **Timing.** After this item, boot times and Ticks rates are to be
       taken under the shared timing lock, with the load average recorded.
       This item's rates were taken without it, under the loads given.
