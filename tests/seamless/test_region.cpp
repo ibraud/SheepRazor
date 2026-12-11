@@ -278,6 +278,14 @@ static int test_auto_desktop(void)
 		AUTO_CHECK(MenuBarRows(-1, last) == 20 && MenuBarRows(200, last) == 20, "a wild height not taken as 20");
 		AUTO_CHECK(MenuBarRows(20, last) == 20 && last == 20, "the bar back at 20 not taken");
 	}
+	{	// The empty menu bar through a start and a restart (item 1)
+		using seamless::BlankMenuBar;
+		AUTO_CHECK(BlankMenuBar(false, false, -1) && BlankMenuBar(false, false, 0), "none while the guest starts");
+		AUTO_CHECK(BlankMenuBar(false, true, -1) && BlankMenuBar(false, true, 0), "none after a restart, the old bar still on the screen");
+		AUTO_CHECK(BlankMenuBar(false, false, 20), "none with the height set but no bar drawn yet");
+		AUTO_CHECK(!BlankMenuBar(false, true, 20), "shown over the guest's own bar");
+		AUTO_CHECK(!BlankMenuBar(true, false, 0) && !BlankMenuBar(true, true, 0), "brought back over a game's black screen");
+	}
 	{	// Waits for the Space to settle, and for two seconds after a switch
 		AutoSim s;
 		s.run(100, true, false);

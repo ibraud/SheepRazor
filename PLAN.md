@@ -3583,6 +3583,17 @@ Over a game after Ctrl-F2 it shows the guest's top rows (the game's
 picture). Through a restart it shows the guest's top rows, or the empty
 bar where that is already drawn.
 
+Restart log, background VM, 2026-12-11: after "guest reset", MBarHeight
+is -1 for about 0.5 s, then 0 for about 8 s (the "Starting up" screen,
+the desktop pattern up to the top row), then 20 with the guest's bar
+drawn. So the mask fix above applies. A second fault: the empty menu bar
+was shown on the first start but not after one of two restarts. It goes
+by a menu bar seen on the guest screen, and in that restart the old bar
+stayed seen, as the screen never went black. The empty bar is now shown
+until the guest's own is up, a bar seen counting only while MBarHeight is
+above 0 (`BlankMenuBar()`, unit tested). Checked on a later restart: "an
+empty menu bar is shown" from the reset to the guest's bar, 11 s later.
+
 **Item 10.** The hotkey acts on F5's release, and its press falls through
 to `case SDLK_F5: return 0x60`, so the guest gets F5 down with no up. Ctrl-F5
 now does as Ctrl-F2 does: it acts on the press, and the press and release
@@ -3590,6 +3601,11 @@ are both kept from the guest. Plain F5 stays the guest's F5 (key code
 0x60). The Finder selecting an item on F5 looks like its type-to-select on
 the function key's character; this is checked in a background VM before it
 is taken as so.
+
+Checked, 2026-12-11, in a Finder window in icon view: F5 (0x60) and F6
+(0x61) each selected the first item by name; F1 (0x7a, Undo on the
+extended keyboard) selected nothing. It is the Finder's type-to-select on
+the character the function keys share, so the guest's own behaviour.
 
 **Item 3.** The game hides the guest's cursor, and in seamless mode the
 host's cursor is the guest's. After a let-go with the hotkey, while a
@@ -3600,6 +3616,26 @@ change cannot hide it again.
 **Item 2** is looked at first on display 2, where the guest frame is
 copied and compared on its own, and at 256 colours on display 1 in the same
 background run.
+
+Results, background VM, 2026-12-11, selecting then deselecting one icon
+in a Finder window and comparing the guest frame before and after:
+
+| Display with the window | Other display | gfxaccel | Pixels changed |
+|---|---|---|---|
+| 2 at 256, not main | 1 at millions, main | on / off | 291 / 201 |
+| 1 at 256, main | 2 at 256 | on | 0 |
+| 1 at 256, main | 2 at millions | off | 0 |
+| 2 at 256, not main | 1 at 256, main | on | 0 |
+| 1 at 256, not main (`dm main` to display 2) | 2 at millions, main | off | 201 |
+
+The host's copy is not at fault: display 2's frame and the canvas it gives
+the host were the same. The selected icon is drawn darker in grey, and on
+deselecting a light band and some edge pixels stay, until the window is
+redrawn. It follows the setup, a display at 256 colours that is not the
+main one beside a main display at millions, whichever driver it is
+(display 1 is upstream's), and gfxaccel does not change it. So it is taken
+as the guest's own behaviour (the Finder's or Icon Services') and is not
+changed here. The way round it is the same depth on both displays.
 
 **Item 9, from the code.** The owner believes the desktop seen on the way
 back into the game was the guest's. A game switched away from gives the
@@ -3614,7 +3650,8 @@ between Spaces, no button down). The game has 1.5 s in front to take the
 screen back. A game that ended in the background ends desktop mode 1.5 s
 after the emulator is in front again, instead of at once.
 
-**Coded so far** (unit tests pass; no build run yet):
+**Coded** (unit tests pass; built, and run in a background VM, which
+cannot enter a Space, so items 3 to 9 are for the hands-on run):
 - `HoldPiece()` and `AutoDesktop::ProgramHasScreen()` (`seamless.cpp`),
   with tests for both. `HostFrame` applies the hold to every piece on
   every tick. A held piece is not raised in a restack, because raising it
@@ -3624,10 +3661,14 @@ after the emulator is in front again, instead of at once.
   keyboard (`seamless_window_make_key`, which calls `makeKeyWindow` and
   does not activate the application).
 - Items 1 and 7: the mask keeps the guest's top rows at MBarHeight 0, at
-  the height the bar last had.
+  the height the bar last had (`MenuBarRows()`, unit tested).
+- Item 1: the empty menu bar through a restart (`BlankMenuBar()`, unit
+  tested).
 - Item 10: hotkey-F5 is now handled in `handle_events`, on the press. It
   is no longer in the event watch on the release.
-- Item 3: `host_arrow()` in `video_sdl3.cpp`.
+- Item 3: `host_arrow()` in `video_sdl3.cpp`. It runs on the redraw thread
+  and `video_set_cursor` on the emulation thread, so both take a spin lock
+  (SDL's, as `std::mutex` is used nowhere else in the tree).
 
 ## 4. Testing
 

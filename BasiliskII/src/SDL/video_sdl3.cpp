@@ -651,8 +651,11 @@ static void seamless_draw_blank_menubar(int w, int h)
 		seamless::DebugLog("guest menu bar height %d", mbar);
 		last_mbar = mbar;
 	}
+	// Shown until the guest's own is up since it started, a bar seen through a
+	// restart included: else the rows show the guest's desktop pattern, below
+	// the black band, while it starts again
 	static int shown = -1;
-	const bool show = !seen && !drawn && w >= 32;
+	const bool show = seamless::BlankMenuBar(drawn, seen, mbar) && w >= 32;
 	if ((int)show != shown) {
 		seamless::DebugLog(show ? "an empty menu bar is shown until the guest draws its own"
 			: !seen && drawn ? "no empty menu bar: the guest drew its own since it started" : "no empty menu bar");

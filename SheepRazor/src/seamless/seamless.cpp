@@ -289,6 +289,11 @@ int MenuBarRows(int mbar_height, int &last)
 	return mbar_height;
 }
 
+bool BlankMenuBar(bool drawn, bool seen, int mbar_height)
+{
+	return !drawn && (!seen || mbar_height <= 0);
+}
+
 
 #ifndef SEAMLESS_NO_GUEST
 

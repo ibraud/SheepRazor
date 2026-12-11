@@ -173,6 +173,13 @@ bool HoldPiece(int display, bool space, bool program, bool made_in_space);
 // (start it at 20).
 int MenuBarRows(int mbar_height, int &last);
 
+// Whether the overlay shows an empty menu bar in the guest's place (unit
+// tested). drawn: the guest's own has been up since it started; seen: a menu
+// bar is on the guest screen. Through a restart (Mac OS 9.0.4) the bar of
+// before can stay seen while the guest paints its desktop over the rows with
+// MBarHeight -1 or 0, so a bar seen counts only once the height is set.
+bool BlankMenuBar(bool drawn, bool seen, int mbar_height);
+
 // Show the whole guest screen, desktop included, in the overlay (any thread).
 void SetShowDesktop(bool on);
 bool ShowDesktop(void);
