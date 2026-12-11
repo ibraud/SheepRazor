@@ -116,6 +116,8 @@ public:
 	uint64 fpr_dw(int i) const	{ return regs().fpr[i].j; }
 	powerpc_vr & vr(int i)		{ return regs().vr[i]; }
 	powerpc_vr const & vr(int i) const { return regs().vr[i]; }
+	// The whole register file, for the NewWorld pseudo-kernel
+	powerpc_registers *registers()	{ return regs_ptr(); }
 
 protected:
 

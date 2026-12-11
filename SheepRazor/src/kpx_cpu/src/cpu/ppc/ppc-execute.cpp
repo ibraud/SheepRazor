@@ -1017,6 +1017,9 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 void powerpc_cpu::execute_syscall(uint32 opcode)
 {
 #ifdef SHEEPSHAVER
+	// The NewWorld pseudo-kernel takes sc when it runs; it then sets pc itself
+	if (execute_do_syscall && execute_do_syscall(this))
+		return;
 	execute_illegal(opcode);
 #else
 	cr().set_so(0, execute_do_syscall && !execute_do_syscall(this));

@@ -2,6 +2,7 @@
  *  rom_patches.cpp - ROM patches
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -41,6 +42,7 @@
 #include "serial.h"
 #include "macos_util.h"
 #include "thunks.h"
+#include "pseudo_kernel.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -74,6 +76,7 @@ static bool patch_nanokernel_boot(void);
 static bool patch_68k_emul(void);
 static bool patch_nanokernel(void);
 static bool patch_68k(void);
+static bool patch_68k_pk(void);
 
 
 // Decode LZSS data
@@ -707,10 +710,18 @@ bool PatchROM(void)
 		return false;
 
 	// Apply patches
-	if (!patch_nanokernel_boot()) return false;
-	if (!patch_68k_emul()) return false;
-	if (!patch_nanokernel()) return false;
-	if (!patch_68k()) return false;
+	if (ROMType == ROMTYPE_NEWWORLD && PkDetect()) {
+		// NanoKernel v02.28 (Mac OS 9.1 and later): it never runs, the host
+		// pseudo-kernel stands in for it, with its own 68k patch list
+		if (!patch_68k_emul()) return false;
+		if (!patch_68k_pk()) return false;
+		if (!PkPatchROM()) return false;
+	} else {
+		if (!patch_nanokernel_boot()) return false;
+		if (!patch_68k_emul()) return false;
+		if (!patch_nanokernel()) return false;
+		if (!patch_68k()) return false;
+	}
 
 #ifdef M68K_BREAK_POINT
 	// Install 68k breakpoint
@@ -1059,7 +1070,9 @@ static bool patch_68k_emul(void)
 	uint32 *lp;
 	uint32 base, loc;
 
-	// Overwrite twi instructions
+	// Overwrite twi instructions (with the pseudo-kernel, PkPatchROM
+	// turns them into its own calls; the routines below are not used)
+	if (PkActive()) goto opcodes;
 	static const uint8 twi_dat[] = {0x0f, 0xff, 0x00, 0x00, 0x0f, 0xff, 0x00, 0x01, 0x0f, 0xff, 0x00, 0x02};
 	if ((base = find_rom_data(0x36e600, 0x36ea00, twi_dat, sizeof(twi_dat))) == 0) return false;
 	D(bug("twi %08lx\n", base));
@@ -1081,6 +1094,7 @@ static bool patch_68k_emul(void)
 	*lp++ = htonl(POWERPC_ILLEGAL);
 	*lp = htonl(POWERPC_ILLEGAL);
 
+opcodes:
 #if EMULATED_PPC
 	// Install EMUL_RETURN, EXEC_RETURN, EXEC_NATIVE and EMUL_OP opcodes
 	lp = (uint32 *)(ROMBaseHost + 0x380000 + (M68K_EMUL_RETURN << 3));
@@ -1117,6 +1131,8 @@ static bool patch_68k_emul(void)
 	*lp++ = htonl(0x7c0803a6);						// mtlr	r0
 	*lp = htonl(0x4e800020);						// blr
 #endif
+
+	if (PkActive()) goto dr_patch;
 
 	// Extra routine for 68k emulator start
 	lp = (uint32 *)(ROMBaseHost + 0x36f900);
@@ -1268,6 +1284,7 @@ static bool patch_68k_emul(void)
 	*lp++ = htonl(0x50e7deb4);					// rlwimi	r7,r7,27,$00000020
 	*lp = htonl(0x4e800020);					// blr
 
+dr_patch:
 	// Patch DR emulator to jump to right address when an interrupt occurs
 	lp = (uint32 *)(ROMBaseHost + 0x370000);
 	while (lp < (uint32 *)(ROMBaseHost + 0x380000)) {
@@ -1470,6 +1487,78 @@ static bool patch_nanokernel(void)
 	*lp++ = htonl(POWERPC_NOP);
 	*lp += 8;
 */
+	return true;
+}
+
+
+/*
+ *  68k boot routine patches for NewWorld ROMs run by the pseudo-kernel
+ *  (Mac OS 9.1 and later). These ROMs keep the machine's own identity
+ *  (UniversalInfo 0x3035) and most of their hardware set-up; many of the
+ *  stock patches below do not apply, or apply elsewhere.
+ */
+
+static bool patch_68k_pk(void)
+{
+	uint32 *lp;
+	uint16 *wp;
+	uint32 base;
+
+	// Remove 68k RESET instruction
+	static const uint8 reset_dat[] = {0x4e, 0x70};
+	if ((base = find_rom_data(0xb0, 0x120, reset_dat, sizeof(reset_dat))) == 0) return false;
+	D(bug("reset %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp = htons(M68K_NOP);
+
+	// UniversalInfo: the machine's own record, linked to our AddrMap
+	base = 0;
+	for (uint32 ofs = 0x14; ofs < 0x30000; ofs += 2) {
+		if (ntohl(*(uint32 *)(ROMBaseHost + ofs)) == 0x3fff0400
+		 && (ntohl(*(uint32 *)(ROMBaseHost + ofs - 0x14 + 0x58)) >> 16) == 0x3035) {
+			base = ofs;
+			break;
+		}
+	}
+	if (base == 0) return false;
+	D(bug("universal_info %08lx\n", base));
+	lp = (uint32 *)(ROMBaseHost + base - 0x14);
+	lp[0x00 >> 2] = htonl(ADDR_MAP_PATCH_SPACE - (base - 0x14));
+
+	// Construct AddrMap
+	lp = (uint32 *)(ROMBaseHost + ADDR_MAP_PATCH_SPACE);
+	memset(lp - 10, 0, 0x128);
+	lp[-10] = htonl(0x0300001c);
+	lp[-9] = htonl(0x000108c4);
+	lp[-4] = htonl(0x00300000);
+	lp[-2] = htonl(0x11010000);
+	lp[-1] = htonl(0xf8000000);
+	lp[0] = htonl(0xffc00000);
+	lp[2] = htonl(0xf3016000);
+	lp[3] = htonl(0xf3012000);
+	lp[4] = htonl(0xf3012000);
+	lp[24] = htonl(0xf3018000);
+	lp[25] = htonl(0xf3010000);
+	lp[34] = htonl(0xf3011000);
+	lp[38] = htonl(0xf3015000);
+	lp[39] = htonl(0xf3014000);
+	lp[43] = htonl(0xf3000000);
+	lp[48] = htonl(0xf8000000);
+
+	// Don't RunDiags, get BootGlobs pointer directly; the instruction
+	// after the call reloads a6 from the stack, so it goes too
+	static const uint8 run_diags_dat[] = {0x74, 0x00, 0x2f, 0x0e};
+	if ((base = find_rom_data(0xd0, 0xf0, run_diags_dat, sizeof(run_diags_dat))) == 0) return false;
+	base -= 8;
+	D(bug("run_diags %08lx\n", base));
+	if (ntohs(*(uint16 *)(ROMBaseHost + base)) != 0x60ff) return false;	// bra.l
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x4df9);			// lea	xxx,a6
+	*wp++ = htons((RAMBase + RAMSize - 0x1c) >> 16);
+	*wp++ = htons((RAMBase + RAMSize - 0x1c) & 0xffff);
+	if (ntohs(*wp) == 0x2c57)		// movea.l (a7),a6
+		*wp = htons(M68K_NOP);
+
 	return true;
 }
 

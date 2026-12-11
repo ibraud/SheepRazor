@@ -151,8 +151,9 @@ Code and ideas from other projects:
 - **SheepStation** by Ken Hawkins ([khawkins98/sheepstation](https://github.com/khawkins98/sheepstation)):
   the macOS W^X handling for JIT code (`jit-target-cache.hpp`, from commit
   `70b399bb`, unchanged). SheepStation was also read as a reference for the
-  JIT's code invalidation and for NewWorld ROM support. No other
-  SheepStation code is in this tree.
+  JIT's code invalidation and for NewWorld ROM support: the NewWorld
+  pseudo-kernel follows the design of its PseudoKernel, written anew here.
+  No other SheepStation code is in this tree.
 - **zydeco's rootless mode** for Basilisk II: the idea behind the first,
   single-window stage of seamless mode. No code was taken.
 

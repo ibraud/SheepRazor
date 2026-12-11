@@ -1,0 +1,61 @@
+/*
+ *  pseudo_kernel.h - NewWorld pseudo-kernel (Mac OS 9.1 to 9.2.2)
+ *
+ *  Part of SheepRazor.
+ *  Copyright (C) 2026 Isaac Braud
+ *
+ *  The design follows SheepStation's New Classic pseudo-kernel
+ *  (khawkins98/sheepstation, GPL-2.0-or-later); see COPYRIGHT.
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ */
+
+#ifndef PSEUDO_KERNEL_H
+#define PSEUDO_KERNEL_H
+
+/*
+ *  Later NewWorld ROMs (the 9.1 to 9.2.2 "Mac OS ROM" files) carry a
+ *  NanoKernel that the classic SheepShaver ROM patches cannot fix up. With
+ *  such a ROM the NanoKernel never runs: the host answers the 68k
+ *  emulator's kernel calls (its trap table and sc) itself, and the
+ *  emulator starts cold at its own entry point.
+ *
+ *  Everything here is a no-op unless PkDetect() found such a ROM.
+ */
+
+struct powerpc_registers;
+
+// Detect a ROM that needs the pseudo-kernel; called from PatchROM on the
+// decoded image before any patch is applied
+extern bool PkDetect(void);
+
+// True once PkDetect() has accepted the ROM
+extern bool PkActive(void);
+
+// ROM patches of the pseudo-kernel, applied in PatchROM before the
+// top megabyte is mirrored
+extern bool PkPatchROM(void);
+
+// Host mappings and kernel data, on the emulation thread before the
+// first instruction; returns the emulator's entry point (0 on failure)
+// and fills in its registers
+extern uint32 PkStart(powerpc_registers *r);
+
+// The emulator's kernel trap table (a NATIVE_PK_CALL in each slot)
+extern void PkHandleTrap(powerpc_registers *r);
+
+// sc; returns true if handled (the handler then sets pc)
+extern bool PkHandleSyscall(powerpc_registers *r);
+
+// A host interrupt (60 Hz tick and the like) for the guest
+extern void PkHandleInterrupt(powerpc_registers *r);
+
+#endif

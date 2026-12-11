@@ -34,6 +34,7 @@
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "thunks.h"
+#include "pseudo_kernel.h"
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -291,6 +292,11 @@ void sheepshaver_cpu::execute_sheep(uint32 opcode)
 		break;
 
 	case 2:		// EXEC_NATIVE
+		if (NATIVE_OP_field::extract(opcode) == NATIVE_PK_CALL) {
+			// NewWorld pseudo-kernel trap: the handler sets pc itself
+			PkHandleTrap(registers());
+			break;
+		}
 		execute_native_op(NATIVE_OP_field::extract(opcode));
 		if (FN_field::test(opcode))
 			pc() = lr();
@@ -1484,6 +1490,13 @@ int sheepshaver_cpu::jit_self_test()
 }
 #endif
 
+static uint32 pk_entry = 0;	// pseudo-kernel start address
+
+static bool pk_syscall(powerpc_cpu *cpu)
+{
+	return PkHandleSyscall(cpu->registers());
+}
+
 void init_emul_ppc(void)
 {
 	// Get pointer to KernelData in host address space
@@ -1497,6 +1510,17 @@ void init_emul_ppc(void)
 	ppc_cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)ROMBase + 0x30d000));
 	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
 	WriteMacInt32(XLM_RUN_MODE, MODE_68K);
+
+	// NewWorld ROMs run by the host pseudo-kernel start at the 68k
+	// emulator's own entry
+	if (PkActive()) {
+		pk_entry = PkStart(ppc_cpu->registers());
+		if (pk_entry == 0) {
+			fprintf(stderr, "NewWorld: the pseudo-kernel could not start\n");
+			QuitEmulator();
+		}
+		ppc_cpu->set_syscall_callback(pk_syscall);
+	}
 
 #if PPC_A64_JIT
 	if (getenv("SS_JIT_SELFTEST") && getenv("SS_JIT_SELFTEST")[0] == '1') {
@@ -1587,6 +1611,8 @@ void init_emul_op_trampolines(basic_dyngen & dg)
 
 void emul_ppc(uint32 entry)
 {
+	if (PkActive())
+		entry = pk_entry;
 #if 0
 	ppc_cpu->start_log();
 #endif
@@ -1636,6 +1662,12 @@ void HandleInterrupt(powerpc_registers *r)
 			return;
 	}
 #endif
+
+	// The NewWorld pseudo-kernel delivers its own interrupts
+	if (PkActive()) {
+		PkHandleInterrupt(r);
+		return;
+	}
 
 	// Do nothing if interrupts are disabled
 	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0)

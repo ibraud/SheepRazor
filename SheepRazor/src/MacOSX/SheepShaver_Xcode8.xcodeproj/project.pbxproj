@@ -87,6 +87,7 @@
 		E413A40320CF7E6D00FBE967 /* video_sdl2.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E413A40220CF7E6D00FBE967 /* video_sdl2.cpp */; };
 		5EA51E5500000000000000A1 /* video_sdl3.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000A0 /* video_sdl3.cpp */; };
 		5EA51E5500000000000000C1 /* testctl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000C0 /* testctl.cpp */; };
+		5EA51E550000000000001001 /* pseudo_kernel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001000 /* pseudo_kernel.cpp */; };
 		5EA51E5500000000000000D1 /* seamless.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000D0 /* seamless.cpp */; };
 		5EA51E5500000000000000E1 /* seamless_host.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000E0 /* seamless_host.cpp */; };
 		5EA51E5500000000000000F1 /* rave.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F0 /* rave.cpp */; };
@@ -350,6 +351,7 @@
 		E413A40220CF7E6D00FBE967 /* video_sdl2.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = video_sdl2.cpp; path = ../../../BasiliskII/src/SDL/video_sdl2.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000A0 /* video_sdl3.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = video_sdl3.cpp; path = ../../../BasiliskII/src/SDL/video_sdl3.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000C0 /* testctl.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = testctl.cpp; path = ../seamless/testctl.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000001000 /* pseudo_kernel.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pseudo_kernel.cpp; path = ../newworld/pseudo_kernel.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000D0 /* seamless.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless.cpp; path = ../seamless/seamless.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000E0 /* seamless_host.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless_host.cpp; path = ../seamless/seamless_host.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F0 /* rave.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave.cpp; path = ../rave/rave.cpp; sourceTree = "<group>"; };
@@ -787,6 +789,7 @@
 				5EA51E5500000000000000A0 /* video_sdl3.cpp */,
 				5EA51E5500000000000000B0 /* audio_sdl3.cpp */,
 				5EA51E5500000000000000C0 /* testctl.cpp */,
+				5EA51E550000000000001000 /* pseudo_kernel.cpp */,
 				5EA51E5500000000000000D0 /* seamless.cpp */,
 				5EA51E5500000000000000E0 /* seamless_host.cpp */,
 				5EA51E5500000000000000F0 /* rave.cpp */,
@@ -1155,6 +1158,7 @@
 				5EA51E5500000000000000A1 /* video_sdl3.cpp in Sources */,
 				5EA51E5500000000000000B1 /* audio_sdl3.cpp in Sources */,
 				5EA51E5500000000000000C1 /* testctl.cpp in Sources */,
+				5EA51E550000000000001001 /* pseudo_kernel.cpp in Sources */,
 				5EA51E5500000000000000D1 /* seamless.cpp in Sources */,
 				5EA51E5500000000000000E1 /* seamless_host.cpp in Sources */,
 				5EA51E5500000000000000F1 /* rave.cpp in Sources */,
