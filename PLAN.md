@@ -2271,6 +2271,18 @@ each): display 1 3215 M, display 2 5467 M before; display 2 3189 M after.
 That the line-by-line redraw is gone is for the owner to see: a background
 VM's windows are not on screen.
 
+The range accepted is the extras' three fixed slots in the reserved area,
+in use or not. That area is mapped read/write when the emulator starts
+(`vm_init_reserved`, or with the RAM in `vm_acquire_internal`) and never
+released or remapped: on these hosts `vm_release_framebuffer` does
+nothing, and a change of mode, depth or size only rewrites a display's
+mode table, not where its buffer is. So the range cannot go stale while
+the emulator runs. *For the merge:* jit-perf (#4) changes the JIT heavily.
+If it moves or renames `sheepshaver_jit_access_valid` or the safe
+load/store helpers, the merge must keep this check of
+`video_extra_start`/`video_extra_end`; without it display 2's drawing
+falls back to a system call per access.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

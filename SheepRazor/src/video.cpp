@@ -117,9 +117,14 @@ struct VideoContext {
 static ExtraDisplay extras[VIDEO_EXTRA_MAX];
 
 // Where the others' frame buffers lie, once the first of them is set up (0
-// until then). Mapped memory all of it, as the first display's is: the JIT's
-// checks of guest loads and stores (sheepshaver_glue.cpp) take it as such,
-// instead of asking the host about the page at each access.
+// until then): all VIDEO_EXTRA_MAX slots, whether a display uses its slot or
+// not. Mapped memory all of it, as the first display's is: the JIT's checks
+// of guest loads and stores (sheepshaver_glue.cpp) take it as such, instead
+// of asking the host about the page at each access. The slots are part of
+// the reserved area, mapped read/write at start-up and never released or
+// remapped (vm_alloc.cpp; vm_release_framebuffer does nothing there), so
+// the range holds through changes of mode, depth or size and through
+// displays coming and going.
 uint32 video_extra_start = 0, video_extra_end = 0;
 
 static VideoContext primary_ctx = { VModes, &cur_mode, &screen_base, &save_conf_id, &save_conf_mode, true, NULL };
