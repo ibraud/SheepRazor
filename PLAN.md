@@ -2170,6 +2170,121 @@ disk-clean-904.hfv.
         0x74000030 did not appear in these runs.
     - The scratch run scripts now record each emulator's pid and set
       SEAMLESS_LOG.
+17. **Ticks, the ROM's 60 Hz Time Manager task, and interrupts at the
+    9.2.2 Finder** (2026-12-10).
+    - **Ticks rose twice as fast during boot.** With jit false, OP_IRQ ran
+      about 60 times a second, and Ticks ($016A) rose 118 to 120 times a
+      second.
+    - **Why.** These ROMs run the 60 Hz handler (the Ticks increment, VBL
+      tasks and the cursor) from a Time Manager task when $0DD4 bit 6 is
+      set, as it is here ($0DD4 = c3 01 bf 06). Otherwise they run it from
+      the VIA's 60 Hz interrupt.
+      - The task is the 16 bytes just before the handler that EMUL_OP_IRQ
+        patches: it primes itself again for -16626 (16626 us) through
+        `jsr ($0568)` and branches into the handler at its Ticks increment.
+      - It is at 0xbbb8 in 9.2.2's ROM. The same code is at 0x117f8 in
+        the 9.0.4 machines' ROM, where the bit is clear.
+      - EMUL_OP_IRQ also runs the handler, from our host tick (d0 = 1), so
+        it ran twice.
+    - **Fix.** PkPatchROM finds the task by its bytes and keeps its
+      address. OP_PRIMETIME notes each time that task primes itself.
+      While it has primed itself within the last second, EMUL_OP_IRQ
+      returns d0 = 0, and the patched handler's `beq` skips to the `rts`
+      in front of it. If the task stops, the host tick takes the handler
+      back after a second. Both hooks are behind PkActive(), so 9.0.4 is
+      unchanged.
+    - **Result** (9.2.2, jit false, a fresh clone each run). Ticks against
+      host time over 10 s windows. Taken with the host's load average
+      between 9 and 16, so these are not timings (n=2):
+
+      | Run | +15 s | +25 s | +35 s | +120 to +141 s (Finder) |
+      |---|---|---|---|---|
+      | p1 | 60.1 | 60.2 | 59.4 | 56.8, 69.8, 69.6 |
+      | k1 | 54.2 | 119.6 | 60.2 | not measured |
+
+      - In p1 a temporary print showed OP_PRIMETIME seeing the task (its
+        TMTask at 0x1002b720, tmAddr ROMBase+0xbbb8) prime itself all
+        through boot, past the 3000th PrimeTime call.
+      - k1's second window still counted twice. A guess, not checked:
+        the task went more than a second without priming itself, under
+        load, and the host tick took the handler back while the task's
+        late firings caught up.
+      - k1 quit before its later windows. Its binary was rebuilt while it
+        ran, so that exit is not counted below.
+      - At the Finder Ticks rise 48 to 75 a second in 5 and 10 s windows (p1
+        and the gate below), as before the fix: the Time Manager's catch-up,
+        below.
+    - **At the Finder, Ticks rise about 60 a second, but level 1 runs only
+      about 4.5 times a second.** Measured with temporary counters, with
+      the host's load average between 43 and 63, so the rates are rough
+      (n=2).
+      - After about 31 s, OP_IRQ's VIA branch ran about 4.5 times a second
+        (600 calls in 74 to 160 s). Ticks rose 64 to 67 a second.
+      - The Time Manager keeps Ticks up. TimerInterrupt runs only from
+        OP_IRQ, and fires a late task once per call. The 60 Hz task primes
+        itself relative to its last wake-up, so it stays due and fires
+        again on the next calls, catching up in bursts.
+      - The guest's interrupt mask, sampled on each host tick: 0 for 10
+        to 17% of samples, 1 for 26 to 40%, 7 for 28 to 40%. So the 68k
+        runs with level 1 masked about 80% of the time, and the level 1
+        interrupt waits.
+      - Alternate (native) contexts were running in 8 to 27% of the
+        samples.
+      - The level 1 chain itself is whole: $64 → the 'Lvl1' patch → our
+        LEVEL1_PATCH_SPACE stub → the VIA handler → $196 = EMUL_OP_IRQ.
+        Every level 1 interrupt that is taken reaches OP_IRQ.
+      - Which code runs at masks 1 and 7 is not known yet. ADB, the
+        cursor and VBL tasks run at the lower rate. The Finder still
+        works.
+    - **Guests stop by themselves.** Two 9.2.2 runs with jit false (s1,
+      t1) quit about 7 and 2 minutes after launch, and a 9.1 CD run with
+      jit true (j1) about 2 minutes after launch, before its first
+      screenshot, so whether it reached the Finder is not known. None left
+      a crash report or a fault.
+      - In the 9.1 run, the emulator's execute loop returned with a
+        pointer on the 68k stack to the System's alert text saying that
+        main power is lost, the machine runs on its UPS, and it will soon
+        go into a low power state.
+      - Presumably the System's power monitor reads battery or UPS state
+        from the Power Manager, gets our stub's answers, decides it is on
+        reserve power, and shuts down. Not checked: which call it makes.
+      - Not every run stops: 9.2.1's CD with jit true ran 423 s and was
+        still at the Finder, and p1 above was still running at 141 s.
+      - The fix is the one in item 14: load NativePowerMgrLib, which
+        needs the CodePrepare and CodeRegister nodes and a via-cuda node
+        with PowerMgrPlugin.
+    - **The AArch64 JIT on the CDs.** 9.2.1 with jit true reached the
+      Finder by 90 s; at 423 s it was still there, with the right time in
+      the menu bar. 9.1 with jit true is the run above that stopped itself.
+    - **Other changes on this branch.**
+      - f934d47c and 7ad6c0d7 were cherry-picked from jit-perf: decoded
+        blocks die when any of their code is invalidated, and the fault
+        dump does not read guest code that is not there.
+      - The branch is pushed to GitHub as `newworld`, with draft pull
+        request 7. Its screenshots are on the orphan branch
+        `screenshots/newworld`.
+    - **9.0.4 Ticks** rose 42 to 44 a second in one run (jit false).
+      Probably upstream's interrupt nesting (XLM_IRQ_NEST); not pursued.
+    - **A skipped fault every 120 s** on 9.2.2 (ignoresegv): pc 0x102211e4
+      and 0x102211f0 in RAM, lr 0x10221604, loading from 0x15038 and
+      0x1503c. The current application was Control Strip Extension or
+      Folder Actions. Control Strip carries the battery and power modules,
+      so this may belong with the stops above. Not investigated.
+    - **Gate for this change** (the build without its temporary prints;
+      host load average 6 to 10).
+      - 9.0.4 on a fresh copy of the clean disk reached the Finder with
+        jit false and with jit true.
+      - The 9.1 and 9.2.1 CDs reached the Finder with jit false.
+      - 9.2.2 on fresh clones, jit false: five boots (g2, then h1 and h2
+        with two emulators at once) reached the Finder in 60 to 90 s. g2
+        was still there at 240 s, its Ticks rising 48 to 71 a second.
+      - One 9.2.2 boot (g1) still showed "Starting Up…" with a single
+        extension icon at 130 s. Cause unknown. Whether this change plays a
+        part is not known: too few boots before it to compare.
+      - No new crash reports.
+    - **Timing.** After this item, boot times and Ticks rates are to be
+      taken under the shared timing lock, with the load average recorded.
+      This item's rates were taken without it, under the loads given.
 
 ### Icons from the logo (2026-12-10)
 
