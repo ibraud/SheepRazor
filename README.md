@@ -1,0 +1,14 @@
+# Screenshots for the macos86 branch
+
+Pictures for the `macos86` pull request. This branch holds only these
+images and this file, and is never merged.
+
+- `paint.png`: `mkgltest.py --paint` on Mac OS 9.0.4, 6 s after it came to
+  the front, idle. Left: `GL_SWAP_WAIT=1` (swaps wait for the picture).
+  Right: swaps that do not wait, with the late picture merged per pixel.
+  The black rectangle, painted after the last swap, stays whole in both.
+- `overlay.png`: `mkgltest.py --overlay`, 3 s in, while drawing. The
+  rectangle is painted after every swap. Left and right as above.
+
+The triangle turns 3 degrees a frame, so its angle differs between shots.
+The shots were taken with testctl `shot`, cropped to the window, 1:1.
