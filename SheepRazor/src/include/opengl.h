@@ -26,7 +26,9 @@
 // Ours (tools/gl/mkgllib.py makes it) has the same exports as Apple's, but
 // each is a stub that jumps to the address found at XLM_OPENGL_ENTRY with
 // the number of the call in r12. The emulator does the call and returns
-// to the application.
+// to the application. Calls made through the record that the library's
+// glc_cc points to, as Apple's GLU makes them, have 0x1000 added to the
+// number and an extra first argument.
 
 // A call as the guest made it
 struct GLCall {

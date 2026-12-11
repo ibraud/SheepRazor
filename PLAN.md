@@ -1857,14 +1857,87 @@ surface draws with its checked texture and its axes.
 OpenGL 1.0 against our library: Apple's 1.0 OpenGLLibrary has current
 version 1, oldest compatible version 0, and the same 408 exports as
 9.0.4's and ours. So our gl and agl calls need no change for 8.6.
-GLU is open: Apple's OpenGLUtility imports 24 names from OpenGLLibrary,
-the same 24 in 1.0 and in 9.0.4. Ours exports them all, but no program
-has called GLU with our library yet. One of them is `glc_cc`, a data
-word ours exports as zeros (mkgllib.py had it that nothing imports
-it). None of the 24 is a matrix call such as `glOrtho` or
-`glMultMatrixd`, which GLU's own matrix functions need; a guess is that
-GLU reaches those through `glc_cc`, and would fail on ours, on 9.0.4
-as on 8.6.
+Apple's OpenGLUtility (GLU) imports 24 names from OpenGLLibrary, the
+same 24 in 1.0 and in 9.0.4. One of them is `glc_cc`, a data word that
+our library exported as zeros. None of the 24 is a matrix call such as
+`glOrtho` or `glMultMatrixd`, which GLU's own matrix functions need.
+The guess was that GLU reaches those through `glc_cc` and would fail on
+ours. It was right; see "GLU with our library" below.
+
+GLU with our library (2026-12-10):
+
+- `glc_cc` points to the current context's record. GLU passes the
+  record's first word as the first argument of each call it makes
+  through it, and from the record's fifth byte reads a pointer to a
+  TVECT for each call. Through the record GLU calls glBegin, glEnd,
+  glFrustum, glMultMatrixd, glNormal3f, glOrtho, glScaled, glTexCoord2f,
+  glTranslated and glVertex3f. These are the matrix functions
+  (gluPerspective, gluLookAt, gluOrtho2D) and the quadrics. Everything
+  else (gluBuild2DMipmaps, the evaluators, gluErrorString) uses its
+  imports.
+- The record's order comes from Apple's own exports, which call through
+  the same record: every one of the 336 GL 1.1 exports was matched, in
+  the 1.0 library and in 9.0.4's.
+  - Slots 0 to 335: the 336 GL 1.1 calls, sorted by name in ASCII order.
+  - Slot 336: unused by any export.
+  - From slot 337: glBlendColorEXT, glBlendEquationEXT,
+    glLockArraysEXT, glUnlockArraysEXT, glClientActiveTextureARB,
+    glActiveTextureARB, then the 32 glMultiTexCoord*ARB calls sorted by
+    name.
+
+  The two versions agree.
+- A test program, `mkgltest.py --glu`, calls gluErrorString,
+  gluNewQuadric, gluQuadricTexture, gluBuild2DMipmaps, gluPerspective,
+  gluLookAt and gluSphere, and draws a turning textured sphere.
+- **Before the change (9.0.4, ours):**
+  - gluErrorString, gluNewQuadric and gluBuild2DMipmaps worked (seven
+    levels, result 0).
+  - gluPerspective then jumped to 0xfd00fffc, an address read from low
+    memory through the zero `glc_cc`, with glFrustum's six arguments in
+    f1 to f6.
+  - The emulator itself then died: its report of the fault disassembles
+    the code at the faulting address, and reading that unmapped address
+    crashed in `dump_disassembly`. That is a separate fault, not yet
+    mended.
+- **A second fault:** gluBuild2DMipmaps saves the pixel-store state with
+  glGetIntegerv and restores it afterwards. Our glGetIntegerv did not
+  answer GL_UNPACK_SWAP_BYTES, GL_UNPACK_LSB_FIRST, GL_PACK_SWAP_BYTES
+  or GL_PACK_LSB_FIRST, so GLU restored GL_UNPACK_SWAP_BYTES from an
+  unset variable (270355944 in one run). That turned byte swapping on for
+  the program's later uploads.
+- **The change:**
+  - `mkgllib.py` makes `glc_cc` point to such a record in the library's
+    data. The record's first word is 0. It is followed by 64 spare bytes,
+    because Apple's record has more fields.
+  - Each slot's TVECT points to a stub that adds 0x1000 to the call's
+    number. Slot 336 returns 0.
+  - The emulator (`GLDispatch`) sees the 0x1000, drops the first
+    argument, and does the call as usual.
+  - glGetIntegerv answers the four pixel-store values, and
+    glPixelStorei keeps the LSB_FIRST ones.
+  - `GL_LOG` lists the 16 values given to glLoadMatrix and
+    glMultMatrix.
+  - The new library needs the new emulator: under an older emulator,
+    calls through the record do nothing.
+- **Results** (JIT on, window mode, 30 s, the program in Startup Items,
+  a fresh disk copy each):
+
+  | Guest | GLU | Frames | Centre; 100 px left and right |
+  |---|---|---|---|
+  | 9.0.4, ours | 9.0.4's | 30,533 | (255, 255, 0); (0, 64, 128), (0, 64, 128) |
+  | 8.6, Apple's OpenGL 1.0 with ours | 1.0's | 30,642 | (255, 218, 0); (0, 64, 128), (0, 64, 128) |
+
+  - In both, `GL_LOG` shows:
+    - `glFrustum(-0.552285, 0.552285, -0.414214, 0.414214, 1, 10)` for
+      gluPerspective(45, 4/3, 1, 10);
+    - for gluLookAt from (0, 1.5, 4), the rotation with columns
+      (1, 0, 0), (0, 0.936329, 0.351123) and (0, -0.351123, 0.936329),
+      then `glTranslated(-0, -1.5, -4)`;
+    - 16 strips of 50 vertices a frame for the sphere;
+    - seven glTexImage2D levels;
+    - after the change, `glPixelStorei(0xcf0, 0)` on restore.
+  - The sphere is drawn red and yellow checked, the program quits to the
+    Finder, and the library unloads.
 
 The CD images listed here (8.6, and the 9.0.4 one the VMs came from)
 have no OpenGL program; the 9.0.4 Internal Edition on the share was

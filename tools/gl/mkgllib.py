@@ -18,6 +18,17 @@ and take Apple's OpenGLLibrary out of the Extensions folder.
 
 The emulator's list of calls, gl_functions.inc, is written from the same
 functions.txt, so the numbers agree.
+
+Apple's library also exports a data word, glc_cc, which Apple's
+OpenGLUtility (GLU) imports: it points to the current context's record,
+whose first word is passed as the first argument of every call, and from
+the fifth byte a pointer to a TVECT for each call. GLU calls gluPerspective's
+glFrustum and the quadrics' drawing through these. Ours points to such a
+record too: the first word is 0, and the stubs behind it add TABLE_CALL to
+the number, so that the emulator drops that first argument. The order is
+Apple's: the OpenGL 1.1 calls sorted by name, one slot that no export uses,
+then the extensions as EXTENSIONS lists them. Both Apple's 1.0 (Mac OS 8.6)
+and 9.0.4's libraries call through the same slots.
 """
 
 import os
@@ -26,6 +37,7 @@ import sys
 import time
 
 XLM_OPENGL_ENTRY = 0x28e0
+TABLE_CALL = 0x1000                   # in r12 with the number: a call through the table (below)
 NAME = b"SheepRazor OpenGL"
 FRAGMENT = b"OpenGLLibrary"
 CURRENT_VERSION = 1                   # As Apple's 1.x library: apps linked against it accept us
@@ -63,9 +75,26 @@ def branch(frm, to):
     return 0x48000000 | ((to - frm) & 0x03fffffc)
 
 
+EXTENSIONS = (["glBlendColorEXT", "glBlendEquationEXT", "glLockArraysEXT", "glUnlockArraysEXT",
+               "glClientActiveTextureARB", "glActiveTextureARB"] +
+              ["glMultiTexCoord%d%sARB" % (n, t) for n in (1, 2, 3, 4)
+               for t in ("d", "dv", "f", "fv", "i", "iv", "s", "sv")])
+
+
+def record_slots(funcs):
+    # The context record's calls: each is a number of FUNCS, or None
+    names = [name for name, _, _ in funcs]
+    core = sorted(n for n in names if n.startswith("gl") and not n.endswith(("ARB", "EXT")))
+    assert len(core) == 336 and core.index("glBegin") == 4 and core.index("glFrustum") == 96
+    assert core.index("glVertex3f") == 320 and core.index("glTranslated") == 308
+    return [names.index(n) for n in core] + [None] + [names.index(n) for n in EXTENSIONS]
+
+
 def pef(funcs):
     n = len(funcs)
+    record = record_slots(funcs)
     INIT, TERM, CHECK, STUBS = 0, 8, 16, 44
+    TSTUBS = STUBS + 8 * n
     code = [
         0x39800000 | n, branch(4, CHECK),                # init:  li r12,n;   b check
         0x39800000 | (n + 1), branch(12, CHECK),         # term:  li r12,n+1; b check
@@ -81,21 +110,43 @@ def pef(funcs):
     for i in range(n):                                   # stub i: li r12,i; b check
         at = STUBS + 8 * i
         code += [0x39800000 | i, branch(at + 4, CHECK)]
+    for j, f in enumerate(record):                       # through the record: li r12,TABLE_CALL+f; b check
+        at = TSTUBS + 8 * j
+        if f is None:
+            code += [0x38600000, 0x4e800020]             # the unused slot: li r3,0; blr
+        else:
+            code += [0x39800000 | TABLE_CALL | f, branch(at + 4, CHECK)]
     code = struct.pack(">%dI" % len(code), *code)
 
-    # Data: TVECTs of init and term, then glc_cc (a word Apple's library
-    # exports and Apple's OpenGLUtility imports; ours is zero, so GLU
-    # may not work with us: see PLAN.md), then a TVECT per call
+    # Data: TVECTs of init and term, glc_cc, a TVECT per call, then the
+    # context record that glc_cc points to (with a spare 64 bytes, as
+    # Apple's has more fields) and the TVECTs of its slots
     GLC_CC, TVECTS = 16, 24
-    data = struct.pack(">4I", INIT, 0, TERM, 0) + bytes(8)
+    RECORD = TVECTS + 8 * n
+    SPARE = RECORD + 4 + 4 * len(record)
+    TTVECTS = SPARE + 64
+    data = struct.pack(">5I", INIT, 0, TERM, 0, RECORD) + bytes(4)
     data += b"".join(struct.pack(">2I", STUBS + 8 * i, 0) for i in range(n))
-    relocs = struct.pack(">2H", 0x4600 | 1,              # two TVECTs: code address, data address
-                         0x8000 | (TVECTS - GLC_CC - 1))  # skip glc_cc and its padding
-    left = n
-    while left:
-        run = min(left, 512)
-        relocs += struct.pack(">H", 0x4600 | (run - 1))
-        left -= run
+    data += bytes(4) + b"".join(struct.pack(">I", TTVECTS + 8 * j) for j in range(len(record)))
+    data += bytes(64)
+    data += b"".join(struct.pack(">2I", TSTUBS + 8 * j, 0) for j in range(len(record)))
+
+    def runs(op, count):
+        out = b""
+        while count:
+            run = min(count, 512)
+            out += struct.pack(">H", op | (run - 1))
+            count -= run
+        return out
+
+    relocs = struct.pack(">3H", 0x4600 | 1,              # two TVECTs: code address, data address
+                         0x4200,                         # glc_cc: a data address
+                         0x8000 | (TVECTS - GLC_CC - 5)) # its padding
+    relocs += runs(0x4600, n)
+    relocs += struct.pack(">H", 0x8000 | 3)              # the record's first word
+    relocs += runs(0x4200, len(record))                  # its slots: data addresses
+    relocs += struct.pack(">H", 0x8000 | 63)             # the spare bytes
+    relocs += runs(0x4600, len(record))
 
     # Exports, ordered by hash slot
     exports = [(name.encode(), 2, TVECTS + 8 * i) for i, (name, _, _) in enumerate(funcs)]

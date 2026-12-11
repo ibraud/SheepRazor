@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
-"""Make a small guest program that draws through the guest's OpenGLLibrary.
+"""Make small guest programs that draw through the guest's OpenGLLibrary.
 
-    mkgltest.py [out.bin] [seconds]
+    mkgltest.py [--glu] [out.bin] [seconds]
 
-The program opens a 320x240 window at (80, 80) on the guest's screen,
-chooses an RGBA double-buffered pixel format, and draws a turning
-triangle on a blue clear for SECONDS (20 by default). Then it closes
-everything and quits by itself. It imports only InterfaceLib and
-OpenGLLibrary, so it runs on Mac OS 8.6 and 9, with Apple's OpenGL or
-ours.
+Each program opens a 320x240 window at (80, 80) on the guest's screen,
+draws for SECONDS (20 by default), then closes everything and quits by
+itself. If a step fails it quits at once: GL_LOG shows which.
 
-What the guest's screen should show while it runs: the window's content
-is blue, (0, 64, 128), at its edges, and grey where the triangle's red,
-green and blue corners meet at its centre, guest point (240, 200). If a
-step fails the program quits at once: GL_LOG shows which.
+The plain test draws a turning triangle on a blue clear. It imports only
+InterfaceLib and OpenGLLibrary, so it runs on Mac OS 8.6 and 9, with
+Apple's OpenGL or ours. While it runs, the window's content is blue,
+(0, 64, 128), at its edges, and grey where the triangle's red, green and
+blue corners meet at its centre, guest point (240, 200).
+
+The GLU test (--glu) also imports Apple's OpenGLUtility, so install it only
+where that library is. It calls gluErrorString, gluNewQuadric,
+gluBuild2DMipmaps, gluPerspective and gluLookAt, then draws a turning
+sphere (gluSphere) with a red and yellow checked texture, on the same blue.
+The sphere's outline is a circle of about 70 pixels' radius round guest
+point (240, 200); points 100 pixels left and right of that stay blue.
+Before each stage it calls glClearStencil(1), (2) and so on, and before
+quitting on a failed check glClearStencil(100 + the stage), so that GL_LOG
+shows how far it went. It also logs what gluErrorString returned, with
+glClearStencil(address) and glClearStencil(first character), and
+gluBuild2DMipmaps's result.
 
 Output is a MacBinary II application. To run it at start:
     hcopy -m "SheepRazor GL Test.bin" ":System Folder:Startup Items:"
@@ -28,24 +38,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from mkgllib import crc16, pad                                  # noqa: E402
 
-NAME = b"SheepRazor GL Test"
-CREATOR = b"SRgt"
 BOUNDS = (80, 80, 320, 400)            # top, left, bottom, right
-AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE = 4, 5, 0
-GL_COLOR_BUFFER_BIT, GL_TRIANGLES = 0x4000, 4
+AGL_NONE, AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE = 0, 4, 5, 12
+GL_TRIANGLES, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT = 4, 0x4000, 0x100
+GL_INVALID_ENUM, GL_DEPTH_TEST, GL_TEXTURE_2D = 0x500, 0xb71, 0xde1
+GL_UNSIGNED_BYTE, GL_RGB = 0x1401, 0x1907
+GL_MODELVIEW, GL_PROJECTION, GL_TEXTURE = 0x1700, 0x1701, 0x1702
+GL_LINEAR, GL_LINEAR_MIPMAP_LINEAR = 0x2601, 0x2703
+GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER = 0x2800, 0x2801
 
-IMPORTS = [
-    # library, its linked (current) and oldest-implementation versions, symbols
-    (b"InterfaceLib", 0, 0, ["InitGraf", "InitFonts", "InitWindows", "InitMenus", "TEInit",
-                             "InitDialogs", "InitCursor", "NewCWindow", "SetPort",
-                             "DisposeWindow", "TickCount", "ExitToShell"]),
-    (b"OpenGLLibrary", 1, 0, ["aglChoosePixelFormat", "aglCreateContext", "aglSetDrawable",
-                              "aglSetCurrentContext", "aglSwapBuffers", "aglDestroyContext",
-                              "aglDestroyPixelFormat", "glClearColor", "glClear",
-                              "glLoadIdentity", "glRotatef", "glBegin", "glEnd", "glColor3f",
-                              "glVertex2f"]),
-]
-SYMBOLS = [s for _, _, _, names in IMPORTS for s in names]
+TOOLBOX = ["InitGraf", "InitFonts", "InitWindows", "InitMenus", "TEInit", "InitDialogs",
+           "InitCursor", "NewCWindow", "SetPort", "DisposeWindow", "TickCount", "ExitToShell"]
+AGL = ["aglChoosePixelFormat", "aglCreateContext", "aglSetDrawable", "aglSetCurrentContext",
+       "aglSwapBuffers", "aglDestroyContext", "aglDestroyPixelFormat"]
 
 
 # PowerPC instructions
@@ -56,9 +61,11 @@ def _d(op, d, a, imm):
 def li(d, v): return _d(14, d, 0, v)
 def addi(d, a, v): return _d(14, d, a, v)
 def lwz(d, off, a): return _d(32, d, a, off)
+def lbz(d, off, a): return _d(34, d, a, off)
 def stw(s, off, a): return _d(36, s, a, off)
 def stwu(s, off, a): return _d(37, s, a, off)
 def lfs(d, off, a): return _d(48, d, a, off)
+def lfd(d, off, a): return _d(50, d, a, off)
 def stfd(s, off, a): return _d(54, s, a, off)
 def cmpwi(a, v): return _d(11, 0, a, v)
 def mr(a, s): return (31 << 26) | (s << 21) | (a << 16) | (s << 11) | (444 << 1)
@@ -68,26 +75,28 @@ def fmr(d, b): return (63 << 26) | (d << 21) | (b << 11) | (72 << 1)
 
 
 MFLR_R0, MTCTR_R0, BCTRL = 0x7c0802a6, 0x7c0903a6, 0x4e800421
-BEQ, BLT = (12, 2), (12, 0)            # BO, BI of bc
+BEQ, BNE, BLT, ALWAYS = (12, 2), (4, 2), (12, 0), (20, 0)      # BO, BI of bc
 
 
 class Data:
     """The data section, addressed from r2: import pointers first, then the rest."""
 
-    def __init__(self):
-        self.b = bytearray(4 * len(SYMBOLS))
-        self.floats = {}
+    def __init__(self, symbols):
+        self.symbols = symbols
+        self.b = bytearray(4 * len(symbols))
+        self.consts = {}
 
     def add(self, blob, align=4):
         self.b += bytes(-len(self.b) % align)
         at = len(self.b)
         self.b += blob
+        assert len(self.b) < 0x8000            # within reach of a 16-bit offset from r2
         return at
 
-    def float(self, v):
-        if v not in self.floats:
-            self.floats[v] = self.add(struct.pack(">f", v))
-        return self.floats[v]
+    def const(self, fmt, v):
+        if (fmt, v) not in self.consts:
+            self.consts[fmt, v] = self.add(struct.pack(fmt, v), struct.calcsize(fmt))
+        return self.consts[fmt, v]
 
 
 class Code:
@@ -103,15 +112,21 @@ class Code:
     def bc(self, cond, label):
         self.words.append((cond, label, 4 * len(self.words)))
 
-    def call(self, name):
-        # Through the import's transition vector, keeping our TOC (r2) across
-        self(lwz(12, 4 * SYMBOLS.index(name), 2), lwz(0, 0, 12), stw(2, 20, 1), MTCTR_R0,
-             lwz(2, 4, 12), BCTRL, lwz(2, 20, 1))
+    def call(self, name, *words):
+        # The words first (arguments), then through the import's transition
+        # vector, keeping our TOC (r2) across
+        self(*words)
+        self(lwz(12, 4 * self.data.symbols.index(name), 2), lwz(0, 0, 12), stw(2, 20, 1),
+             MTCTR_R0, lwz(2, 4, 12), BCTRL, lwz(2, 20, 1))
 
     def floats(self, *values):
         # Into f1, f2, ...
         for i, v in enumerate(values):
-            self(lfs(1 + i, self.data.float(v), 2))
+            self(lfs(1 + i, self.data.const(">f", v), 2))
+
+    def doubles(self, *values):
+        for i, v in enumerate(values):
+            self(lfd(1 + i, self.data.const(">d", v), 2))
 
     def assemble(self):
         out = []
@@ -123,87 +138,219 @@ class Code:
         return struct.pack(">%dI" % len(out), *out)
 
 
-def program(seconds):
-    data = Data()
-    main_tv = data.add(bytes(8))
-    qd = data.add(bytes(206), 4)                         # QDGlobals; thePort is its last field
-    bounds = data.add(struct.pack(">4h", *BOUNDS))
-    attribs = data.add(struct.pack(">3i", AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE))
-    title = data.add(bytes([len(NAME)]) + NAME)
-    c = Code(data)
+def symbols(imports):
+    return [s for _, _, _, names in imports for s in names]
 
-    # r31 window, r30 pixel format, r29 context, r28 the tick to stop at, f31 the angle
-    c(MFLR_R0, stw(0, 8, 1), stwu(1, -160, 1),
-      stw(28, 144, 1), stw(29, 148, 1), stw(30, 152, 1), stw(31, 156, 1), stfd(31, 128, 1))
-    c(addi(3, 2, qd + 202)); c.call("InitGraf")
+
+def start(c, attribs, regs):
+    """Prologue, the Toolbox, the window (r31) and an AGL context (r29, its
+    pixel format r30) made current; branches to "close" or "free" on failure.
+    REGS: the first of the non-volatile registers to keep (up to r31)."""
+    data = c.data
+    qd = data.add(bytes(206))                            # QDGlobals; thePort is its last field
+    bounds = data.add(struct.pack(">4h", *BOUNDS))
+    attribs = data.add(struct.pack(">%di" % len(attribs), *attribs))
+    title = data.add(bytes([len(c.name)]) + c.name)
+    # 160 bytes: the linkage area and 72 of parameters (nine doubles), the
+    # general registers from 160 - 4 * (32 - REGS), f31 at 128
+    c(MFLR_R0, stw(0, 8, 1), stwu(1, -160, 1))
+    c(*[stw(r, 160 - 4 * (32 - r), 1) for r in range(regs, 32)])
+    c(stfd(31, 128, 1))
+    c.call("InitGraf", addi(3, 2, qd + 202))
     for f in ("InitFonts", "InitWindows", "InitMenus", "TEInit"):
         c.call(f)
-    c(li(3, 0)); c.call("InitDialogs")
+    c.call("InitDialogs", li(3, 0))
     c.call("InitCursor")
-
     # NewCWindow(nil, &bounds, title, visible, documentProc, in front, no go-away box, 0)
-    c(li(3, 0), addi(4, 2, bounds), addi(5, 2, title), li(6, 1), li(7, 0), li(8, -1), li(9, 0),
-      li(10, 0))
-    c.call("NewCWindow")
+    c.call("NewCWindow", li(3, 0), addi(4, 2, bounds), addi(5, 2, title), li(6, 1), li(7, 0),
+           li(8, -1), li(9, 0), li(10, 0))
     c(mr(31, 3), cmpwi(3, 0)); c.bc(BEQ, "quit")
-    c(mr(3, 31)); c.call("SetPort")
-
-    c(li(3, 0), li(4, 0), addi(5, 2, attribs)); c.call("aglChoosePixelFormat")
+    c.call("SetPort", mr(3, 31))
+    c.call("aglChoosePixelFormat", li(3, 0), li(4, 0), addi(5, 2, attribs))
     c(mr(30, 3), cmpwi(3, 0)); c.bc(BEQ, "close")
-    c(mr(3, 30), li(4, 0)); c.call("aglCreateContext")
+    c.call("aglCreateContext", mr(3, 30), li(4, 0))
     c(mr(29, 3), cmpwi(3, 0)); c.bc(BEQ, "free")
-    c(mr(3, 29), mr(4, 31)); c.call("aglSetDrawable")
-    c(mr(3, 29)); c.call("aglSetCurrentContext")
+    c.call("aglSetDrawable", mr(3, 29), mr(4, 31))
+    c.call("aglSetCurrentContext", mr(3, 29))
+
+
+def finish(c):
+    """Labels "end" (context current), "free" and "close": tear down and quit."""
+    c.label("end")
+    c.call("aglSetCurrentContext", li(3, 0))
+    c.call("aglSetDrawable", mr(3, 29), li(4, 0))
+    c.call("aglDestroyContext", mr(3, 29))
+    c.label("free")
+    c.call("aglDestroyPixelFormat", mr(3, 30))
+    c.label("close")
+    c.call("DisposeWindow", mr(3, 31))
+    c.label("quit")
+    c.call("ExitToShell")                                # does not return
+
+
+class Program:
+    def __init__(self, name, creator, imports):
+        self.name, self.creator, self.imports = name, creator, imports
+        self.data = Data(symbols(imports))
+        self.main_tv = self.data.add(bytes(8))
+        self.code = Code(self.data)
+        self.code.name = name
+
+
+def triangle(seconds):
+    p = Program(b"SheepRazor GL Test", b"SRgt", [
+        # library, its linked (current) and oldest-implementation versions, symbols
+        (b"InterfaceLib", 0, 0, TOOLBOX),
+        (b"OpenGLLibrary", 1, 0, AGL + ["glClearColor", "glClear", "glLoadIdentity",
+                                        "glRotatef", "glBegin", "glEnd", "glColor3f",
+                                        "glVertex2f"]),
+    ])
+    c, data = p.code, p.data
+    # r31 window, r30 pixel format, r29 context, r28 the tick to stop at, f31 the angle
+    start(c, (AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE), 28)
     c.floats(0.0, 0.25, 0.5, 1.0); c.call("glClearColor")
-    c(lfs(31, data.float(0.0), 2))
+    c(lfs(31, data.const(">f", 0.0), 2))
     c.call("TickCount")
     c(addi(28, 3, 60 * seconds))
 
     c.label("frame")
-    c(li(3, GL_COLOR_BUFFER_BIT)); c.call("glClear")
+    c.call("glClear", li(3, GL_COLOR_BUFFER_BIT))
     c.call("glLoadIdentity")
-    c(fmr(1, 31), lfs(2, data.float(0.0), 2), lfs(3, data.float(0.0), 2),
-      lfs(4, data.float(1.0), 2))
+    c(fmr(1, 31), *[lfs(2 + i, data.const(">f", v), 2) for i, v in enumerate((0.0, 0.0, 1.0))])
     c.call("glRotatef")                                  # about z
-    c(li(3, GL_TRIANGLES)); c.call("glBegin")
+    c.call("glBegin", li(3, GL_TRIANGLES))
     for colour, (x, y) in (((1.0, 0.0, 0.0), (0.0, 0.7)),          # corners on a circle round
                            ((0.0, 1.0, 0.0), (-0.606, -0.35)),     # the centre, so the centre
                            ((0.0, 0.0, 1.0), (0.606, -0.35))):     # stays grey as it turns
         c.floats(*colour); c.call("glColor3f")
         c.floats(x, y); c.call("glVertex2f")
     c.call("glEnd")
-    c(mr(3, 29)); c.call("aglSwapBuffers")
-    c(lfs(0, data.float(3.0), 2), fadds(31, 31, 0))
+    c.call("aglSwapBuffers", mr(3, 29))
+    c(lfs(0, data.const(">f", 3.0), 2), fadds(31, 31, 0))
     c.call("TickCount")
     c(cmplw(3, 28)); c.bc(BLT, "frame")
-
-    c(li(3, 0)); c.call("aglSetCurrentContext")
-    c(mr(3, 29), li(4, 0)); c.call("aglSetDrawable")
-    c(mr(3, 29)); c.call("aglDestroyContext")
-    c.label("free")
-    c(mr(3, 30)); c.call("aglDestroyPixelFormat")
-    c.label("close")
-    c(mr(3, 31)); c.call("DisposeWindow")
-    c.label("quit")
-    c.call("ExitToShell")                                # does not return
-    return c.assemble(), bytes(data.b), main_tv
+    finish(c)
+    return p
 
 
-def pef(code, data, main_tv):
+def checker(size, square):
+    out = bytearray()
+    for y in range(size):
+        for x in range(size):
+            out += b"\xff\x00\x00" if (x // square + y // square) % 2 else b"\xff\xff\x00"
+    return bytes(out)
+
+
+def glu(seconds):
+    p = Program(b"SheepRazor GLU Test", b"SRgu", [
+        (b"InterfaceLib", 0, 0, TOOLBOX),
+        (b"OpenGLLibrary", 1, 0, AGL + ["glClearColor", "glClear", "glClearStencil", "glEnable",
+                                        "glMatrixMode", "glLoadIdentity", "glScalef",
+                                        "glRotatef", "glPushMatrix", "glPopMatrix",
+                                        "glTexParameteri"]),
+        (b"OpenGLUtility", 1, 0, ["gluErrorString", "gluNewQuadric", "gluQuadricTexture",
+                                  "gluBuild2DMipmaps", "gluPerspective", "gluLookAt",
+                                  "gluSphere", "gluDeleteQuadric"]),
+    ])
+    c, data = p.code, p.data
+    texture = data.add(checker(64, 8))
+
+    def stage(n):
+        c.call("glClearStencil", li(3, n))
+
+    # r31 window, r30 pixel format, r29 context, r28 the tick to stop at,
+    # r27 the quadric, f31 the angle
+    start(c, (AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, 16, AGL_NONE), 27)
+    c(li(27, 0))
+
+    stage(1)                                             # gluErrorString: "invalid enumerant"
+    c.call("gluErrorString", li(3, GL_INVALID_ENUM))
+    c(mr(28, 3))
+    c.call("glClearStencil", mr(3, 28))
+    c(cmpwi(28, 0)); c.bc(BEQ, "fail1")
+    c.call("glClearStencil", lbz(3, 0, 28))
+    c(lbz(3, 0, 28), cmpwi(3, ord("i"))); c.bc(BNE, "fail1")
+
+    stage(2)                                             # a quadric, textured
+    c.call("gluNewQuadric")
+    c(mr(27, 3), cmpwi(3, 0)); c.bc(BEQ, "fail2")
+    c.call("gluQuadricTexture", mr(3, 27), li(4, 1))
+
+    stage(3)                                             # mipmaps of a 64x64 checker
+    c.call("gluBuild2DMipmaps", li(3, GL_TEXTURE_2D), li(4, 3), li(5, 64), li(6, 64),
+           li(7, GL_RGB), li(8, GL_UNSIGNED_BYTE), addi(9, 2, texture))
+    c(mr(28, 3))
+    c.call("glClearStencil", mr(3, 28))
+    c(cmpwi(28, 0)); c.bc(BNE, "fail3")
+    c.call("glTexParameteri", li(3, GL_TEXTURE_2D), li(4, GL_TEXTURE_MIN_FILTER),
+           li(5, GL_LINEAR_MIPMAP_LINEAR))
+    c.call("glTexParameteri", li(3, GL_TEXTURE_2D), li(4, GL_TEXTURE_MAG_FILTER),
+           li(5, GL_LINEAR))
+    c.call("glEnable", li(3, GL_TEXTURE_2D))
+    c.call("glEnable", li(3, GL_DEPTH_TEST))
+    c.call("glMatrixMode", li(3, GL_TEXTURE))            # repeat it, so the smaller levels show
+    c.call("glLoadIdentity")
+    c.floats(8.0, 4.0, 1.0); c.call("glScalef")
+
+    stage(4)                                             # gluPerspective: glFrustum
+    c.call("glMatrixMode", li(3, GL_PROJECTION))
+    c.call("glLoadIdentity")
+    c.doubles(45.0, 4.0 / 3.0, 1.0, 10.0); c.call("gluPerspective")
+
+    stage(5)                                             # gluLookAt: glMultMatrixd, glTranslated
+    c.call("glMatrixMode", li(3, GL_MODELVIEW))
+    c.call("glLoadIdentity")
+    c.doubles(0.0, 1.5, 4.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0); c.call("gluLookAt")
+
+    stage(6)                                             # drawing
+    c.floats(0.0, 0.25, 0.5, 1.0); c.call("glClearColor")
+    c(lfs(31, data.const(">f", 0.0), 2))
+    c.call("TickCount")
+    c(addi(28, 3, 60 * seconds))
+
+    c.label("frame")
+    c.call("glClear", li(3, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT))
+    c.call("glPushMatrix")
+    c(fmr(1, 31), *[lfs(2 + i, data.const(">f", v), 2) for i, v in enumerate((0.0, 1.0, 0.0))])
+    c.call("glRotatef")                                  # about y
+    # gluSphere(quadric, radius, slices, stacks): the double takes r4 and r5's words
+    c.doubles(1.0); c.call("gluSphere", mr(3, 27), li(6, 24), li(7, 16))
+    c.call("glPopMatrix")
+    c.call("aglSwapBuffers", mr(3, 29))
+    c(lfs(0, data.const(">f", 3.0), 2), fadds(31, 31, 0))
+    c.call("TickCount")
+    c(cmplw(3, 28)); c.bc(BLT, "frame")
+    c.bc(ALWAYS, "done")
+
+    for n in (1, 2, 3):
+        c.label("fail%d" % n)
+        stage(100 + n)
+        c.bc(ALWAYS, "done")
+    c.label("done")
+    c(cmpwi(27, 0)); c.bc(BEQ, "end")
+    c.call("gluDeleteQuadric", mr(3, 27))
+    finish(c)
+    return p
+
+
+def pef(p, code):
+    imports, data, main_tv = p.imports, p.data.b, p.main_tv
+    syms_list = symbols(imports)
     strings = b""
     libs, syms = b"", b""
     first = 0
-    for name, current, oldimp, names in IMPORTS:
+    for name, current, oldimp, names in imports:
         libs += struct.pack(">5IBBH", len(strings), oldimp, current, len(names), first, 0, 0, 0)
         strings += name + b"\0"
         first += len(names)
-    for s in SYMBOLS:
+    for s in syms_list:
         syms += struct.pack(">I", (2 << 24) | len(strings))      # class 2: transition vector
         strings += s.encode() + b"\0"
-    n = len(SYMBOLS)
+    n = len(syms_list)
     assert n <= 512
     relocs = struct.pack(">2H", 0x4a00 | (n - 1),     # the import pointers, in order
                          0x4600)                      # main's transition vector: code, data
+    assert main_tv == 4 * n
     reloc_hdr = struct.pack(">2H2I", 1, 0, len(relocs) // 2, 0)  # for section 1
     reloc_off = 56 + len(libs) + len(syms) + len(reloc_hdr)
     strings_off = reloc_off + len(pad(relocs, 4))
@@ -211,7 +358,7 @@ def pef(code, data, main_tv):
     header = struct.pack(">iIiIiI8I",
                          1, main_tv,                  # main: transition vector in section 1
                          -1, 0, -1, 0,                # no init or term routine
-                         len(IMPORTS), n, 1, reloc_off, strings_off, hash_off, 0, 0)
+                         len(imports), n, 1, reloc_off, strings_off, hash_off, 0, 0)
     loader = header + libs + syms + reloc_hdr + pad(relocs, 4) + pad(strings, 4) + bytes(4)
 
     data = bytearray(data)
@@ -245,20 +392,20 @@ def resource_fork(resources):
     return head + bytes(240) + data + rmap
 
 
-def cfrg_app():
+def cfrg_app(name):
     # One member: a PowerPC application, the whole data fork
     head = struct.pack(">4sHBBIIIHBBIIIHH", b"pwpc", 0, 0, 0, 0, 0, 0, 0,
                        1, 1, 0, 0, 0, 0, 0)          # usage 1: application; where 1: data fork
-    member = head + struct.pack(">H", 0) + bytes([len(NAME)]) + NAME
+    member = head + struct.pack(">H", 0) + bytes([len(name)]) + name
     member = pad(member, 4)
     member = member[:40] + struct.pack(">H", len(member)) + member[42:]
     return struct.pack(">8I", 0, 0, 1, 0, 0, 0, 0, 1) + member
 
 
-def macbinary(data, rsrc):
+def macbinary(name, creator, data, rsrc):
     h = bytearray(128)
-    h[1] = len(NAME); h[2:2 + len(NAME)] = NAME
-    h[65:69] = b"APPL"; h[69:73] = CREATOR
+    h[1] = len(name); h[2:2 + len(name)] = name
+    h[65:69] = b"APPL"; h[69:73] = creator
     struct.pack_into(">II", h, 83, len(data), len(rsrc))
     h[122] = 129; h[123] = 129
     struct.pack_into(">H", h, 124, crc16(bytes(h[:124])))
@@ -266,12 +413,18 @@ def macbinary(data, rsrc):
 
 
 if __name__ == "__main__":
-    out = sys.argv[1] if len(sys.argv) > 1 else "SheepRazor GL Test.bin"
-    seconds = int(sys.argv[2]) if len(sys.argv) > 2 else 20
+    args = sys.argv[1:]
+    make = triangle
+    if args and args[0] == "--glu":
+        make = glu
+        args = args[1:]
+    seconds = int(args[1]) if len(args) > 1 else 20
     assert 1 <= seconds <= 500
-    code, data, main_tv = program(seconds)
+    p = make(seconds)
+    out = args[0] if args else p.name.decode() + ".bin"
+    code = p.code.assemble()
     size = struct.pack(">HII", 0x0080, 1 << 20, 1 << 20)   # 32-bit clean; 1 MB partition
+    rsrc = resource_fork([(b"cfrg", 0, cfrg_app(p.name)), (b"SIZE", -1, size)])
     with open(out, "wb") as f:
-        f.write(macbinary(pef(code, data, main_tv), resource_fork([(b"cfrg", 0, cfrg_app()),
-                                                                   (b"SIZE", -1, size)])))
+        f.write(macbinary(p.name, p.creator, pef(p, code), rsrc))
     print("wrote", out, "with", len(code) // 4, "instructions")

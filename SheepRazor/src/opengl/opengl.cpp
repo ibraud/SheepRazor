@@ -970,8 +970,21 @@ uint32 GLEntry(void)
  *  A call from the guest
  */
 
-uint32 GLDispatch(uint32 index, const GLCall &call)
+// Added to the number by the stubs behind glc_cc's record (tools/gl/mkgllib.py),
+// which Apple's GLU calls through: their first argument is the record's
+// first word, and the call's own arguments follow it
+const uint32 TABLE_CALL = 0x1000;
+
+uint32 GLDispatch(uint32 index, const GLCall &guest_call)
 {
+	GLCall call = guest_call;
+	if (index & TABLE_CALL) {
+		index &= ~TABLE_CALL;
+		for (int i = 0; i < 7; i++)
+			call.gpr[i] = call.gpr[i + 1];
+		call.gpr[7] = arg_word(guest_call, 8);
+		call.sp += 4;
+	}
 	if (index == F_INIT) {
 		destroy_process(processes[call.toc]);
 		if (log_file)

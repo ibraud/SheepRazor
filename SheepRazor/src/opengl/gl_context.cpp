@@ -320,6 +320,7 @@ struct ClientAttribs {
 	int32 unpack_alignment = 4, unpack_row_length = 0, unpack_skip_rows = 0, unpack_skip_pixels = 0;
 	int32 pack_alignment = 4, pack_row_length = 0, pack_skip_rows = 0, pack_skip_pixels = 0;
 	bool unpack_swap = false, pack_swap = false;
+	bool unpack_lsb = false, pack_lsb = false;           // kept for queries; bitmaps are not drawn
 };
 
 // How the texture environment colours a vertex
@@ -431,6 +432,8 @@ bool read_matrix(uint32 addr, bool dbl, Matrix &m)
 	const uint8 *p = Mac2HostAddr(addr);
 	for (int i = 0; i < 16; i++)
 		m.m[i] = dbl ? (float)bed(p + 8 * i) : bef(p + 4 * i);
+	for (int i = 0; i < 16; i += 4)
+		Note("column %d: %g %g %g %g", i / 4, m.m[i], m.m[i + 1], m.m[i + 2], m.m[i + 3]);
 	return true;
 }
 
@@ -1337,10 +1340,14 @@ int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 	case GL_READ_BUFFER: v[0] = a.read_buffer; return 1;
 	case GL_TEXTURE_BINDING_2D: v[0] = a.bound_2d; return 1;
 	case GL_TEXTURE_BINDING_1D: v[0] = 0; return 1;
+	case GL_UNPACK_SWAP_BYTES: v[0] = c->ca.unpack_swap; return 1;
+	case GL_UNPACK_LSB_FIRST: v[0] = c->ca.unpack_lsb; return 1;
 	case GL_UNPACK_ALIGNMENT: v[0] = c->ca.unpack_alignment; return 1;
 	case GL_UNPACK_ROW_LENGTH: v[0] = c->ca.unpack_row_length; return 1;
 	case GL_UNPACK_SKIP_ROWS: v[0] = c->ca.unpack_skip_rows; return 1;
 	case GL_UNPACK_SKIP_PIXELS: v[0] = c->ca.unpack_skip_pixels; return 1;
+	case GL_PACK_SWAP_BYTES: v[0] = c->ca.pack_swap; return 1;
+	case GL_PACK_LSB_FIRST: v[0] = c->ca.pack_lsb; return 1;
 	case GL_PACK_ALIGNMENT: v[0] = c->ca.pack_alignment; return 1;
 	case GL_PACK_ROW_LENGTH: v[0] = c->ca.pack_row_length; return 1;
 	case GL_PACK_SKIP_ROWS: v[0] = c->ca.pack_skip_rows; return 1;
@@ -2217,11 +2224,13 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		case GL_UNPACK_SKIP_ROWS: ca.unpack_skip_rows = v; break;
 		case GL_UNPACK_SKIP_PIXELS: ca.unpack_skip_pixels = v; break;
 		case GL_UNPACK_SWAP_BYTES: ca.unpack_swap = v != 0; break;
+		case GL_UNPACK_LSB_FIRST: ca.unpack_lsb = v != 0; break;
 		case GL_PACK_ALIGNMENT: if (v == 1 || v == 2 || v == 4 || v == 8) ca.pack_alignment = v; break;
 		case GL_PACK_ROW_LENGTH: ca.pack_row_length = v; break;
 		case GL_PACK_SKIP_ROWS: ca.pack_skip_rows = v; break;
 		case GL_PACK_SKIP_PIXELS: ca.pack_skip_pixels = v; break;
 		case GL_PACK_SWAP_BYTES: ca.pack_swap = v != 0; break;
+		case GL_PACK_LSB_FIRST: ca.pack_lsb = v != 0; break;
 		}
 		return 0;
 	}

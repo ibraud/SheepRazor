@@ -223,8 +223,10 @@ has its own redraw path and ignores it.
    installs; move its OpenGLLibrary out in the same way. Programs that
    also import Apple's OpenGLMemory, such as the Quake III demo
    (`glmGetInteger`), need OpenGL 1.0 installed for it. Its
-   OpenGLUtility (GLU) has not been tried with our library (see PLAN.md
-   on `glc_cc`).
+   OpenGLUtility (GLU) works with our library, as 9.0.4's does. GLU
+   needs a library and an emulator from the same commit: it calls
+   through the record that `glc_cc` points to (PLAN.md, "GLU with our
+   library").
 
    For an HFS+ disk, one untested route is to copy the `.bin` files through
    the shared folder and open them in the guest with StuffIt Expander.
@@ -299,7 +301,10 @@ take a file path.
 - Inside the guest: `python3 tools/gl/mkgltest.py` makes "SheepRazor GL
   Test", a program that draws a turning triangle through OpenGLLibrary
   for 20 seconds and quits. Put it in Startup Items with `hcopy -m`; its
-  docstring gives the pixels to expect.
+  docstring gives the pixels to expect. `mkgltest.py --glu` makes
+  "SheepRazor GLU Test", which also calls Apple's OpenGLUtility (GLU) and
+  draws a textured sphere; install it only where Apple's OpenGLUtility
+  is.
 
 ### Seamless mode and display
 
