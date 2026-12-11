@@ -268,6 +268,16 @@ static int test_auto_desktop(void)
 		AUTO_CHECK(!HoldPiece(1, true, false, false), "display 2 held in desktop mode without a program");
 		AUTO_CHECK(HoldPiece(1, true, false, true), "display 2 piece made in desktop mode shown into the Space");
 	}
+	{	// The menu bar rows kept at MBarHeight 0 (items 1 and 7)
+		using seamless::MenuBarRows;
+		int last = 20;
+		AUTO_CHECK(MenuBarRows(0, last) == 20, "no menu bar rows at 0 before any bar");
+		AUTO_CHECK(MenuBarRows(22, last) == 22 && last == 22, "bar height not taken");
+		AUTO_CHECK(MenuBarRows(0, last) == 22, "a game's hidden bar uncovered the host's menu bar");
+		AUTO_CHECK(MenuBarRows(0, last) == 22 && last == 22, "the kept height drifted");
+		AUTO_CHECK(MenuBarRows(-1, last) == 20 && MenuBarRows(200, last) == 20, "a wild height not taken as 20");
+		AUTO_CHECK(MenuBarRows(20, last) == 20 && last == 20, "the bar back at 20 not taken");
+	}
 	{	// Waits for the Space to settle, and for two seconds after a switch
 		AutoSim s;
 		s.run(100, true, false);

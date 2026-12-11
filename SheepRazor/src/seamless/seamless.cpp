@@ -279,6 +279,16 @@ bool HoldPiece(int display, bool space, bool program, bool made_in_space)
 	return program || (space && made_in_space);
 }
 
+int MenuBarRows(int mbar_height, int &last)
+{
+	if (mbar_height < 0 || mbar_height > 64)
+		mbar_height = 20;
+	if (mbar_height == 0)
+		return last;
+	last = mbar_height;
+	return mbar_height;
+}
+
 
 #ifndef SEAMLESS_NO_GUEST
 
@@ -1137,13 +1147,7 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 	// host's menu bar is under them, and with the rows above them black
 	// (video_sdl3.cpp), its lower part showed through.
 	static int shown_mbar_height = 20;
-	mbar_height = ReadMacInt16(LM_MBarHeight);
-	if (mbar_height < 0 || mbar_height > 64)
-		mbar_height = 20;
-	if (mbar_height == 0)
-		mbar_height = shown_mbar_height;
-	else
-		shown_mbar_height = mbar_height;
+	mbar_height = MenuBarRows((int16)ReadMacInt16(LM_MBarHeight), shown_mbar_height);
 
 	uint32 sig = 2166136261u;
 	for (size_t i = 0; i < windows.size(); i++) {

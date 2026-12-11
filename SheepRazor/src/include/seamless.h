@@ -166,6 +166,13 @@ extern AutoDesktop auto_desktop;
 //                  would put a window shown now into the Space)
 bool HoldPiece(int display, bool space, bool program, bool made_in_space);
 
+// How many of the guest's top rows the overlay keeps for its menu bar
+// (unit tested), from MBarHeight. At 0 (a contextual menu open, a program
+// hiding the bar, a restart) it is the height the bar last had: those rows
+// cover the host's menu bar. last is that height, kept by the caller
+// (start it at 20).
+int MenuBarRows(int mbar_height, int &last);
+
 // Show the whole guest screen, desktop included, in the overlay (any thread).
 void SetShowDesktop(bool on);
 bool ShowDesktop(void);
