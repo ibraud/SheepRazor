@@ -188,8 +188,8 @@ has its own redraw path and ignores it.
    4. Remove `bootdriver` afterwards.
 
    Instead of step 3's initialization, the file can be formatted on the
-   host: `hformat -l "Macintosh HD" disk.hfv`. The guest mounts such a
-   volume. Installing onto one has not been tried.
+   host: `hformat -l "Macintosh HD" disk.hfv`. Mac OS 8.6 was installed
+   onto such a volume; installing 9.0.4 onto one has not been tried.
 
    README's [Getting started](README.md#getting-started) gives these steps
    for people. Keep the two in step.

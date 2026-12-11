@@ -98,8 +98,8 @@ Install onto it, then remove the `bootdriver` line and put
 `screen seamless` back.
 
 hfsutils can also format the disk on the Mac:
-`hformat -l "Macintosh HD" disk.hfv`. The guest mounts such a disk, but
-installing Mac OS onto one has not been tried yet.
+`hformat -l "Macintosh HD" disk.hfv`. Mac OS 8.6 installs onto such a
+disk; installing 9.0.4 onto one has not been tried yet.
 
 If you already have a disk image with Mac OS 9.0.4 installed, put it in the
 folder instead. Step 4 needs it to be HFS too.
