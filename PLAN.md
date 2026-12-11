@@ -3503,6 +3503,74 @@ mouse grab and no Space.
   hidden by testctl while it was the key window could come back. Made
   hidden from the start, it never becomes key.
 
+### The guest clock falls behind: lost tick interrupts (branch present-rate, 2026-12-11)
+
+This is the window-mode present rate from "Frame presentation and idle
+CPU" above: VideoVBL ran 48 to 55 times a second, in main too.
+
+- **Cause** (read in the code, then counted):
+  - The 60 Hz tick (`tick_func`, every 16625 µs) sets INTFLAG_VIA, a
+    single bit, and calls TriggerInterrupt. That signals idle_wait's
+    condition variable and raises the CPU's interrupt.
+  - The signal carries no state: when it comes before the guest waits in
+    idle_wait, the wake-up is lost. HandleInterrupt also lets the
+    interrupt pass while IRQ_NEST is set.
+  - Either way the guest goes idle (OP_IDLE_TIME or OP_IDLE_TIME_2) with
+    the interrupt pending, and sleeps until the next tick. That tick finds
+    INTFLAG_VIA still set, so the two merge and one tick is lost.
+  - Every tick-driven thing in the guest loses it: Ticks (low memory
+    0x16a), the VBL tasks, and VideoVBL, which presents in window mode.
+    About one tick in five was lost on a quiet host, 6 to 7% under load.
+- **Fix** (emul_op.cpp only): OP_IDLE_TIME and OP_IDLE_TIME_2 trigger a
+  pending interrupt instead of sleeping. timer_unix.cpp, shared with
+  BasiliskII, is unchanged.
+- **How it was measured:**
+  - Scratch Release builds with counters, not committed. Window mode,
+    1024×768, JIT on.
+  - Each run: one background VM on a fresh clone of a clean 9.0.4 disk.
+    The window was created hidden, and an outside on-screen guard ran; it
+    killed nothing in any run.
+  - The present figures are with a hidden window. They are still to be
+    repeated with the window visible.
+- **Pace runs** (the marker bursts and pointer moves above):
+  - 10:33 to 10:44, load 5 to 20, with another emulator running:
+    provisional, so only the ratios from alternating pairs count.
+  - The fix was a switch in one binary.
+
+  | | off a | on a | on b | off b |
+  |---|---|---|---|---|
+  | Ticks delivered | 93.9% | 99.9% | 99.9% | 93.4% |
+  | Ticks drift, s an hour | −222 | −3.5 | −3.0 | −238 |
+  | VideoVBL a second | 56.6 | 60.1 | 60.1 | 56.3 |
+  | VBL intervals over 25 ms | 476 | 8 | 8 | 529 |
+  | Shown-picture intervals over 25 ms | 280 | 155 | 179 | 247 |
+  | Writes never shown, of 1440 | 313 | 161 | 190 | 274 |
+
+  - **On/off ratios:** shown-picture intervals over 25 ms, 0.63; writes
+    never shown, 0.60; VBL intervals over 25 ms, 16 against 1005.
+  - **Earlier off run,** on a quieter host (load 3 to 4, no other
+    emulator, no partner run): 81.8% of ticks delivered, drift −656 s an
+    hour, VideoVBL 49.3 a second.
+  - **No spin:** the fix's skips equalled the idle entries with an
+    interrupt pending. Idle entries went from 70 to 76 a second.
+  - **Left over:** 2 and 3 lost ticks per run with the fix, against 562
+    and 608 without.
+  - **Writes never shown** stay at 11 to 13% with the fix. That is a
+    separate loss between the compare and the present, still being
+    studied.
+- **Ticks at idle** (11:00 to 11:04, load 4 to 6, the other emulator
+  running: provisional). Boot, a 15 s settle, then two windows of 60 s:
+  - without the fix (the counter build, from 26f3637b): 52.9 ticks a
+    second, drift −434 s an hour, 6.0% of a core;
+  - with it (main at 6e54f812, plus the fix): 60.09 ticks a second, drift
+    −3.4 s an hour, 9.2% of a core.
+- **Idle CPU, provisional:**
+  - The readings above are one run each, under load, from different trees.
+  - 13.6% more ticks accounts for about 6.8% of a core. That leaves about
+    2.4 points unexplained.
+  - **Still to come:** one binary with the fix switched off, on, on, off,
+    on a quiet host.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
