@@ -9,6 +9,16 @@ Status: early. Seamless mode is not fully implemented yet. See [PLAN.md](PLAN.md
 macOS on Apple silicon is the main host; Windows 11 and Haiku come later.
 The guest is Mac OS 9.0.4.
 
+![Mac OS 9 Finder windows and the guest menu bar among macOS windows and the Dock](docs/screenshots/seamless-mode.jpg)
+
+*Seamless mode: the guest's Finder windows sit among the host's windows,
+under the guest's menu bar.*
+
+![The Quake III Arena demo running in a SheepRazor window](docs/screenshots/quake3-opengl.jpg)
+
+*The Quake III Arena demo in window mode, drawn on the host GPU through
+SheepRazor's OpenGL library, with the JIT on.*
+
 ## Download
 
 Ready-to-run builds are on the
