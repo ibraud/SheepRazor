@@ -108,6 +108,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/Unix/autogen.sh
   SheepRazor/src/Unix/main_unix.cpp
   SheepRazor/src/Unix/prefs_editor_gtk.cpp
+  SheepRazor/src/Unix/sysdeps.h
   SheepRazor/src/Unix/user_strings_unix.cpp
   SheepRazor/src/Unix/video_x.cpp
   SheepRazor/src/Windows/Makefile.in
