@@ -275,6 +275,45 @@ static int jit_bc_pool_next = 0;          /* entries ever used since the last fl
 static int jit_bc_free = -1;              /* dropped entries, for reuse */
 static int jit_page_head[JIT_PAGES];      /* entry + 1 of the first block on the page, 0 = none */
 
+/* Jump cache: where blr and bctr go. Their exit looks the target up here
+ * and, on a hit, goes on in the target's chain entry instead of returning
+ * to the dispatcher (see emit_indirect_exit()). Direct-mapped on the PC;
+ * a free entry holds pc 1, which no target can be. An entry is set when a
+ * block is inserted and when the dispatcher finds one, and cleared when
+ * the block is dropped and on every flush, so it always names a live
+ * block. SS_JIT_JUMP_CACHE=0 turns it off. */
+#define JIT_JC_BITS 12
+#define JIT_JC_SIZE (1 << JIT_JC_BITS)
+struct jit_jc_entry {
+	uint32_t  pc;
+	uint32_t  pad;
+	uint32_t *chain_code;
+};
+static_assert(sizeof(struct jit_jc_entry) == 16 && offsetof(struct jit_jc_entry, chain_code) == 8,
+              "emit_indirect_exit() reads entries as 16 bytes, chain_code at 8");
+static struct jit_jc_entry jit_jc[JIT_JC_SIZE];
+
+static inline void jit_jc_set(uint32_t pc, uint32_t *chain_code) {
+	struct jit_jc_entry *j = &jit_jc[(pc >> 2) & (JIT_JC_SIZE - 1)];
+	j->pc = pc;
+	j->chain_code = chain_code;
+}
+
+static inline void jit_jc_forget(uint32_t pc) {
+	struct jit_jc_entry *j = &jit_jc[(pc >> 2) & (JIT_JC_SIZE - 1)];
+	if (j->pc == pc) {
+		j->pc = 1;
+		j->chain_code = NULL;
+	}
+}
+
+static void jit_jc_clear(void) {
+	for (int i = 0; i < JIT_JC_SIZE; i++) {
+		jit_jc[i].pc = 1;
+		jit_jc[i].chain_code = NULL;
+	}
+}
+
 /* Stores over compiled code. Code that writes code and runs it without
  * telling the CPU (no icbi, no MakeDataExecutable), as Quake III's
  * compiler for its game modules does, worked on a real Mac because the
@@ -416,6 +455,7 @@ static void jit_nc_clear_range(uint32_t start, uint32_t end) {
 
 static void jit_bc_flush(void) {
 	jit_nc_clear();
+	jit_jc_clear();
 	for (int i = 0; i < jit_bc_pool_next; i++)
 		if (jit_bc_pool[i].code) {
 			jit_page_head[jit_bc_first_page(&jit_bc_pool[i])] = 0;
@@ -444,6 +484,16 @@ static bool jit_chain_enabled(void) {
 		enabled = !(disable && disable[0] && disable[0] != '0');
 	}
 	return enabled != 0;
+}
+
+/* SS_JIT_JUMP_CACHE=0: blr and bctr always return to the dispatcher */
+static bool jit_jump_cache_enabled(void) {
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_JIT_JUMP_CACHE");
+		on = !(e && e[0] == '0');
+	}
+	return on && jit_chain_enabled();
 }
 
 /* Point a site at chain_code. Writes inside the block being compiled are
@@ -545,6 +595,7 @@ static void jit_bc_drop(int idx) {
 	struct jit_bc_entry *e = &jit_bc_pool[idx];
 	const uint32_t pc = e->pc;
 	const int bucket = (pc >> 2) & JIT_BC_MASK;
+	jit_jc_forget(pc);
 	for (int s = chain_site_heads[bucket]; s >= 0; s = chain_site_pool[s].next)
 		if (chain_site_pool[s].target_pc == pc)
 			jit_site_unlink(&chain_site_pool[s]);
@@ -622,6 +673,7 @@ static void jit_bc_insert(uint32_t pc, uint32_t *code, uint32_t *chain_code, boo
 	jit_bc_heads[bucket] = idx;
 	jit_page_add(idx);
 	jit_bc_live++;
+	jit_jc_set(pc, chain_code);
 	/* Link the exits of older blocks that were waiting for this PC */
 	patch_chain_sites(pc, chain_code);
 }
@@ -714,6 +766,15 @@ static void jit_check_tables(uint32_t start, uint32_t end) {
 		} else if (*site->patch_loc != site->orig)
 			jit_check_fail("unlinked site lost its epilogue word", site->target_pc, *site->patch_loc);
 	}
+	for (int j = 0; j < JIT_JC_SIZE; j++) {
+		const struct jit_jc_entry *jc = &jit_jc[j];
+		if (jc->pc == 1) continue;
+		if (((jc->pc >> 2) & (JIT_JC_SIZE - 1)) != (uint32_t)j)
+			jit_check_fail("jump cache entry in the wrong slot", jc->pc, j);
+		const struct jit_bc_entry *t = jit_bc_lookup(jc->pc);
+		if (!t || t->chain_code != jc->chain_code)
+			jit_check_fail("jump cache entry names no live block", jc->pc, j);
+	}
 }
 
 /* ---- Register offsets in powerpc_registers ----
@@ -734,6 +795,9 @@ static void jit_check_tables(uint32_t start, uint32_t end) {
 #define PPCR_LR     PPCR_OFF(lr)
 #define PPCR_CTR    PPCR_OFF(ctr)
 #define PPCR_PC     PPCR_OFF(pc)
+/* The flags word: basic_spcflags's first member is its uint32 mask */
+#define PPCR_SPCFLAGS PPCR_OFF(spcflags)
+static_assert(offsetof(powerpc_registers, spcflags) % 4 == 0 && offsetof(powerpc_registers, spcflags) < 4096 * 4, "spcflags in LDR range");
 static_assert(sizeof(powerpc_cr_register) == 4, "CR is read as one word");
 static_assert(sizeof(powerpc_xer_register) == 4, "XER fields are read as bytes so, ov, ca, byte_count");
 static_assert(offsetof(powerpc_registers, gpr) == 0, "GPRs first");
@@ -1656,6 +1720,36 @@ static void emit_return_to_dispatch(void) {
 	a64_ldp_post(19, RSTATE, A64_SP, 16);
 	a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
 	a64_ret();
+}
+
+/* The exit of blr and bctr, once the target is in regs->pc and everything
+ * is flushed. If the jump cache holds a block for the target and no flag
+ * is up, go on in that block's chain entry, as a chained exit would:
+ * the frame and RSTATE stay. Otherwise return to the dispatcher. The flags
+ * are tested here as the dispatcher would test them, so code that loops
+ * through indirect branches still takes interrupts. The target is read
+ * back from regs->pc because the flushes may use the temporaries. */
+static void emit_indirect_exit(void) {
+	if (jit_jump_cache_enabled()) {
+		a64_ldr_w_imm(RTMP3, RSTATE, PPCR_SPCFLAGS);
+		uint32_t *flags_up = jit_code_ptr;
+		emit32(0);                                         /* CBNZ W3, miss */
+		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_PC);
+		emit_load_imm64(RTMP2, (uint64_t)(uintptr_t)jit_jc);
+		emit32(0x53000000 | (2 << 16) | ((2 + JIT_JC_BITS - 1) << 10) | (RTMP1 << 5) | RTMP3); /* UBFX W3, W1, #2, #JIT_JC_BITS */
+		emit32(0x8B000000 | (RTMP3 << 16) | (4 << 10) | (RTMP2 << 5) | RTMP2);                  /* ADD X2, X2, X3, LSL #4 */
+		a64_ldr_w_imm(RTMP3, RTMP2, 0);                    /* LDR W3, [X2] (entry pc) */
+		emit32(0x6B00001F | (RTMP1 << 16) | (RTMP3 << 5)); /* CMP W3, W1 */
+		uint32_t *other_pc = jit_code_ptr;
+		emit32(0);                                         /* B.NE miss */
+		emit32(0xF9400000 | (1 << 10) | (RTMP2 << 5) | RTMP2); /* LDR X2, [X2, #8] (chain_code) */
+		emit32(0xD61F0000 | (RTMP2 << 5));                 /* BR X2 */
+		const int32_t off1 = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)flags_up);
+		const int32_t off2 = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)other_pc);
+		*flags_up = 0x35000000 | (((off1 >> 2) & 0x7FFFF) << 5) | RTMP3;
+		*other_pc = 0x54000000 | (((off2 >> 2) & 0x7FFFF) << 5) | 0x1; /* NE */
+	}
+	emit_return_to_dispatch();
 }
 
 static uint32_t jit_compiling_block_pc = 0; /* set at block compile start */
@@ -3541,13 +3635,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
 			lazy_flush_cr0();
 			ra_flush_all();
-			a64_ldp_post(27, 28, A64_SP, 16);
-			a64_ldp_post(25, 26, A64_SP, 16);
-			a64_ldp_post(23, 24, A64_SP, 16);
-			a64_ldp_post(21, 22, A64_SP, 16);
-			a64_ldp_post(19, RSTATE, A64_SP, 16);
-			a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
-			a64_ret();
+			emit_indirect_exit();
 			return true;
 		}
 		case 528: /* bcctr — branch conditional to CTR */
@@ -3567,13 +3655,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 				a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
 				lazy_flush_cr0();
 				ra_flush_all();
-				a64_ldp_post(27, 28, A64_SP, 16);
-				a64_ldp_post(25, 26, A64_SP, 16);
-				a64_ldp_post(23, 24, A64_SP, 16);
-				a64_ldp_post(21, 22, A64_SP, 16);
-				a64_ldp_post(19, RSTATE, A64_SP, 16);
-				a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
-				a64_ret();
+				emit_indirect_exit();
 				return true;
 			}
 			/* Conditional bcctr: test CR[BI] */
@@ -3600,13 +3682,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 				a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
 				lazy_flush_cr0();
 				ra_flush_all();
-				a64_ldp_post(27, 28, A64_SP, 16);
-				a64_ldp_post(25, 26, A64_SP, 16);
-				a64_ldp_post(23, 24, A64_SP, 16);
-				a64_ldp_post(21, 22, A64_SP, 16);
-				a64_ldp_post(19, RSTATE, A64_SP, 16);
-				a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
-				a64_ret();
+				emit_indirect_exit();
 				return true;
 			}
 		}
@@ -4536,13 +4612,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_LR);
 			emit_clear_branch_target_low_bits(RTMP0);
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
-			a64_ldp_post(27, 28, A64_SP, 16);
-				a64_ldp_post(25, 26, A64_SP, 16);
-				a64_ldp_post(23, 24, A64_SP, 16);
-				a64_ldp_post(21, 22, A64_SP, 16);
-				a64_ldp_post(19, RSTATE, A64_SP, 16);
-				a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
-				a64_ret();
+			emit_indirect_exit();
 			emitted_exit = true;
 			n_compiled++;
 			cur_pc += 4;
@@ -4783,6 +4853,8 @@ bool ppc_jit_aarch64_compile(
 			out->ppc_end_pc   = pc; /* not tracked for cached entries */
 			out->n_insns      = cached->n_insns;
 			out->complete     = cached->complete;
+			/* Its jump cache slot may hold another PC by now */
+			jit_jc_set(pc, cached->chain_code);
 			/* SS_JIT_STATS counts these with the compiles, as before */
 			if (jit_stats_on > 0) {
 				jit_stats.compiles++;
