@@ -2412,8 +2412,8 @@ disk-clean-904.hfv.
           the whole boot, not only the last 1024 switches.
       - **What the jit-true switch-trace boots showed** (2026-12-11; 9.2.2,
         jit true, fresh clones one at a time, each to be watched to 300 s;
-        host load average 4.5 to 5.3 during the boots and 7.9 at the end,
-        so the times are provisional).
+        host load average 4.5 to 5.6 before each boot and after jt-1, 7.8
+        to 9.7 at the end, so the times are provisional).
         - The scratch build now also keeps an account of crossings over the
           whole boot: each crossing is held open until its mirror comes.
         - jt-1 reached the Finder at 74 s and was still there at 301 s.
@@ -2468,17 +2468,28 @@ disk-clean-904.hfv.
           - Upstream SheepShaver runs the same code on arm64 hosts, and
             9.0.4 runs the same flag code. Not checked whether either ever
             stops this way.
+          - Open: no silent stop of a 9.0.4 guest is recorded here, though
+            9.0.4 runs long sessions on this host. If the race is the
+            cause, the pseudo-kernel must widen its window, for instance by
+            slower interrupt handling, so that triggers come as an
+            interrupt's nested executes end (jt-2's pending trigger fits
+            that). Otherwise the cause is the pseudo-kernel's own.
         - Next, under the timing lock:
-          - the fix as the test: atomic OR and AND on the mask (compiler
-            builtins, or a test-and-set for arm64 in sysdeps.h, which would
-            also cover the other spinlock users), with the member layout
-            unchanged for the Windows build's dyngen offsets, and a path for
-            every host without test-and-set, arm64 Linux among them. Then at
-            least 8 boots of 9.2.2 with jit true, watched to 300 s, and 9.0.4
-            on a clean disk.
-          - or first, a direct sighting: the scratch build counts
-            EXEC_RETURN flags set and taken at each depth. One taken at a
-            depth where none was set is the write-back.
+          - first, a direct sighting: the scratch build keeps, on the CPU
+            thread only and apart from the mask, a count of EXEC_RETURN
+            flags set less those taken, and prints it when the depth-1 loop
+            ends. 0 there means another thread wrote the flag back, the
+            race; 1 means a real one went untaken, a logic path. One failing
+            boot decides it; eight clean boots after a fix would not, since
+            at a true rate nearer 1 in 5 they come about one time in six by
+            chance.
+          - then the fix: atomic OR and AND on the mask (compiler builtins,
+            or a test-and-set for arm64 in sysdeps.h, which would also cover
+            the other spinlock users), with the member layout unchanged for
+            the Windows build's dyngen offsets, and a path for every host
+            without test-and-set, arm64 Linux among them. Then at least 8
+            boots of 9.2.2 with jit true, watched to 300 s, and 9.0.4 on a
+            clean disk.
     - **Open: the boot disk is found 20 to 30 s late** (2026-12-11). Every
       9.2.2 boot from the disk image shows the blinking question-mark disk
       from about 10 s to 30 s (above), good boots as well, so the ROM's
