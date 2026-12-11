@@ -1768,6 +1768,34 @@ SheepRazor-0.1.0-macOS-arm64.zip, has SHA-256
   - outside code is credited in COPYRIGHT.
 
   Secret scanning and push protection were still off at that point.
+- Secret scanning and push protection turned on after going public
+  (2026-12-10); no alerts.
+- README screenshots (2026-12-10), in `docs/screenshots`: seamless mode
+  on the user's desktop, and the Quake III demo in window mode. Saved as
+  sRGB JPEGs without metadata. The originals carried the host display's
+  calibration profile, named with its date.
+
+### Known: window mode redraws at 7.5 frames a second (2026-12-10)
+
+Seen with the 0.1.0 build on the clone VM in `screen win/1024/768`: the
+pointer moves in jumps, even in the Finder with the guest idle (8% CPU;
+the redraw thread slept through 98% of a 3 s sample).
+
+Cause, from the code: in window mode, `video_refresh_window_static`
+copies the guest frame to the host only every `frameskip` ticks of the
+60 Hz redraw thread. SheepShaver's default `frameskip` is 8, unchanged
+since the first import in 2002, so the frame is copied 7.5 times a
+second. The pointer is part of the guest frame (`hardcursor` is off), so
+it moves at that rate too. Seamless mode has its own redraw path and is
+not affected.
+
+Not yet checked:
+- that `frameskip 1` in the prefs fixes it;
+- whether Quake's OpenGL output also reaches the window at this rate.
+  This is a guess: the user found Quake slower in window mode than in
+  the seamless bench VM.
+
+Candidate fix: a default of 1 in this tree, after measuring the CPU cost.
 
 ## 4. Testing
 
