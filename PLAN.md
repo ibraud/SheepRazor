@@ -1926,44 +1926,59 @@ the same day).** The owner allowed a foreground run. Setup:
   since entering desktop mode needs it active.
 
 Evidence came from SEAMLESS_LOG, hostcheck, a list of our host windows
-(CGWindowList) and `screencapture -l` of our windows only.
+(CGWindowList) and `screencapture -l` of our windows only. There were
+three boots:
+- one before the display fix below;
+- two after it. On the last of these, the cycles began only once the
+  guest had placed display 2 ("display call 1 on driver -52 (3440,481)").
 
 1. *Menu bar after desktop mode.* Three round trips with testctl
-   `desktop on|off` (the flag Ctrl-F2 toggles), on each of two builds.
-   Every time:
+   `desktop on|off` (the flag Ctrl-F2 toggles), on each boot. Every
+   time:
    - "in the Space after 1 ticks";
    - "back after 46 ticks";
    - the overlay a second later at level 25, on the active Space, not
      full-screen, alpha 1, 3440x1440, application active;
-   - hostcheck 5/5 (6/6 later);
+   - hostcheck passing for every guest window (5/5 to 7/7, depending on
+     the windows open);
    - our windows the overlay plus one per guest window, with no 3440x32
      title-bar window;
    - "asking again" never needed.
 
-   A capture of the overlay alone shows the guest menu bar (Apple menu,
-   File, Edit, View, Special, Help). It is opaque in rows 10–29, with
-   rows 0–9 black and the rest transparent.
+   A capture of the overlay alone on the fixed build, after the third
+   round trip, shows the guest menu bar (Apple menu, File, Edit, View,
+   Special, Help). It is opaque in rows 10–29, with rows 0–9 black and
+   the rest transparent.
 2. *Window order.* During desktop mode a Finder folder was opened by
    double-click, then an older window was clicked to the front. The new
    window was held back ("host window 'Extras' held back"). On return:
    - "desktop mode over: 7 host windows, 1 of them held back";
    - hostcheck exit 0, which includes the front-to-back order, at 7/7.
-3. *Mouse grab.* MacQuake3 was started from the Finder.
-   - Grabbed 1.0 s after the double-click: its InputSprocket handler goes
-     in at launch, before any game window (`adb` "replaced"). The focus
-     window was the Finder's.
+3. *Mouse grab.* MacQuake3 was started from the Finder, three times.
+   - The grab came 1.0–1.1 s after the double-click. The game's
+     InputSprocket handler goes in at launch, before any game window
+     (`adb` "replaced"). The focus window at that moment was one of ours
+     (a Finder window's, or the overlay).
    - Relative mode went on for all 8 of our windows, and for Quake's new
      ones as they came.
    - Quake drew its 1024x768 picture in a host window of its own
-     (1026x770), in front of black backdrops over both displays.
+     (1026x770, in front of black backdrops over both displays). A
+     capture of that window shows the game's id intro.
    - Typing `quit` in its console: "let go (the program is gone)",
      relative mode off, the system's handler back, the Finder's windows
      6/6.
-   - A second run tested testctl `grab letgo` (new; the hotkey's path):
-     "let go (by hand)", still let go 3 s later with the game's handler
-     in, and the by-hand flag cleared when the game quit.
+   - testctl `grab letgo` (new) sets the flag Ctrl-F5 sets; it does not
+     go through the hotkey itself. Result: "let go (by hand)"; still let
+     go 3 s later with the game's handler in; the flag cleared when the
+     game quit.
+   - Focus moved away with `open -a Terminal` (the application in front
+     before ours), then back with `open -a` on our build:
+     - "let go (the window lost the focus)" and relative mode off for all
+       10 windows;
+     - 80 ms after coming back, "grabbed for the program" and relative
+       mode on again.
 
-   The user's pointer was held for at most 9 s each time.
+   The user's pointer was held for at most 10 s each time.
 4. *Second display.* testctl `drag` took 'Quake 3 Demo' by its title bar
    from the main display onto the second (guest 3440,481, host
    3440,491).
@@ -1980,15 +1995,22 @@ Space.
 **Found and fixed in that run:** each Ctrl-F2 resized and moved the
 guest's second display twice. The application reads the built-in
 display's menu bar as 33 rows outside desktop mode and 32 inside it
-(`seamless_host_menubar_height_at`; another process reads 32 throughout).
-So display 2 went 1512x949 → 1512x950 at 3440,480 and back. On each change
-the guest remade windows: the Control Strip every time, and once the
-Finder's 'Quake 3 Demo' window. Desktop mode then held those back as new
-windows. Now each extra display keeps, for the length of desktop mode,
-the menu bar height it had before. After the fix, three round trips gave:
-- no "rows of menu bar" or "asked to move" lines;
+(`seamless_host_menubar_height_at`). An outside process read 32 both
+outside desktop mode and inside it. So display 2 went 1512x949 →
+1512x950 at 3440,480 and back. On each change the guest remade windows:
+the Control Strip every time, and once the Finder's 'Quake 3 Demo'
+window. Desktop mode then held those back as new windows.
+
+Now each extra display keeps, for the length of desktop mode, the menu
+bar height it had before.
+
+On the first boot after the fix, display 2's one-time placement after
+boot fell inside the first round trip, so that round trip shows an
+"asked to move" line. The later round trips, and all three on the last
+boot, gave:
+- no "rows of menu bar", "asked to move" or "display call" lines;
 - the same host window numbers throughout;
-- in check 2, only the new window held back.
+- "0 of them held back" (in check 2, only the new window).
 
 **Seen in that run, not resolved:**
 - Launched without `-g`, the application was active for 1.5 s, then the
@@ -2002,6 +2024,10 @@ the menu bar height it had before. After the fix, three round trips gave:
 - In the Mac OS 9 Finder Cmd-N is New Folder, not a new window. Two empty
   folders were left in Quake 3 Demo on the test copy.
 - The grab begins while Quake is still loading, before its window shows.
+- testctl calls into `video_sdl3.cpp` (`SeamlessFakeLayout`,
+  `seamless_set_fake_extra`, and now the grab calls) with no stub
+  elsewhere. A Unix build without `--with-sdl3` would miss these symbols
+  at link time. Not tried.
 
 **Needs the owner's hands (not checked):**
 - Pressing the real Ctrl-F2 key. testctl set the same flag; what the key
@@ -2009,8 +2035,9 @@ the menu bar height it had before. After the fix, three round trips gave:
 - In the game:
   - the view should follow the mouse (no host input was sent, so no
     movement reached it);
-  - Cmd-Tab away should let go, and coming back should grab again;
-  - the real Ctrl-F5 should let go and hold.
+  - the real Ctrl-F5 should let go and hold;
+  - Cmd-Tab away and back. The same focus change by `open -a` let go and
+    grabbed again, but the key itself was not pressed.
 - The pointer crossing onto the second display by hand, and a window
   dragged there with the mouse.
 
