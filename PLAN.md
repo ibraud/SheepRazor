@@ -1690,7 +1690,7 @@ plan there; deferred.
 
 **Seams in this tree.**
 
-- KCalls: the 16 trap words at EmulatorCode+0xe8c0 (`twi 31,r31,N`)
+- KCalls: the 17 trap words at EmulatorCode+0xe8c0 (`twi 31,r31,N`)
   become one SheepShaver native op, NATIVE_PK_CALL; the handler decodes
   the slot from pc and sets pc itself. The interpreter, dyngen and the
   A64 JIT all reach it through execute_sheep (the A64 JIT flushes its
@@ -1736,6 +1736,41 @@ LZSS) matched by compatible name. DecodeROM keeps the parcels for this.
 9.0.4 regression; 2) kernel state, cold entry, KCall and sc handlers;
 3) device tree and video; 4) the boot disk; 5) JIT; 6) sound and the
 test programs.
+
+**Progress (2026-12-10).** Each step below was run on a fresh `cp -c`
+of macos922-apps.img with the eMac 9.2.2 ROM file, `jit false`, and
+`PK_LOG=FILE`, which traces every KCall and sc, plus, once a second,
+the guest pc and the 68k registers (d0-d7 = r8-r15, a0-a6 = r16-r22,
+a7 = r1, 68k pc = r24). After each step 9.0.4 still booted to the
+Finder, with jit false and with jit true, on a fresh copy of
+disk-clean-904.hfv.
+
+1. Seams, the PK and a short patch list (reset, UniversalInfo, AddrMap,
+   RunDiags): the first ReturnFromException resumes the emulator; the
+   68k code then stops in `moveq #$30,d7; bra.s *` at ROM+0x9754, the
+   timeout of a Cuda handshake that polls the VIA shift register
+   (btst #2,$1a00(a1)). Our mac-io area is plain RAM, so it never
+   answers. SheepStation answers with VIA and Cuda models; we patch
+   the hardware set-up out instead, as the stock list does.
+2. via_init, via_init2, via_init3 and cuda_init, from the stock list
+   with wider windows (the 9.2.2 sites are 0xaad8, 0x9584, 0x9630,
+   0x9be2): the boot then walks a heap block chain forever
+   (ROM+0x365d2..0x3666a, a0 = 0x2800). That is the system zone at its
+   default place, 0x2800, which our XLM low memory overlaps.
+   nvram1 is left out: in these ROMs its pattern (0x75d0) is a SANE
+   routine, as SheepStation found.
+3. The 60 Hz tick thread checked XLM_IRQ_NEST, which 9.2.2 code now
+   overwrites; with the PK active it always signals, and the PK decides.
+4. mem_top, sys_zone and boot_stack (stock windows, same code): the zone
+   moves to RAMBase (0x10000000 on this host) and the boot gets to
+   _EgretDispatch ($A092), whose Cuda byte exchange (ROM+0x9800..0x9866)
+   waits on the VIA forever.
+5. The Egret veneer (`move.l ([$2010],$18),-(sp)`, at 0x98ac in 9.2.2)
+   answers noErr, as in the stock list (power-off still to do): the boot
+   runs VMDispatch 0x0a, RunAlternateContext into native code and back
+   three times, and reaches the first MP service call: `sc 63`
+   (r3 0x00050001) from 0x500cf0e8, in the alternate context. The PK
+   halts there; the MP calls are next.
 
 ### Icons from the logo (2026-12-10)
 

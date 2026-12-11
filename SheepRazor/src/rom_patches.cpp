@@ -1559,6 +1559,73 @@ static bool patch_68k_pk(void)
 	if (ntohs(*wp) == 0x2c57)		// movea.l (a7),a6
 		*wp = htons(M68K_NOP);
 
+	// Don't initialize VIA: there is no VIA, and its Cuda handshakes would
+	// time out into a halt loop
+	static const uint8 via_init_dat[] = {0x08, 0x00, 0x00, 0x02, 0x67, 0x00, 0x00, 0x2c, 0x24, 0x68, 0x00, 0x08};
+	if ((base = find_rom_data(0xa000, 0x15000, via_init_dat, sizeof(via_init_dat))) == 0) return false;
+	D(bug("via_init %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base + 4);
+	*wp = htons(0x6000);			// bra
+
+	static const uint8 via_init2_dat[] = {0x24, 0x68, 0x00, 0x08, 0x00, 0x12, 0x00, 0x30, 0x4e, 0x71};
+	if ((base = find_rom_data(0x9000, 0x10000, via_init2_dat, sizeof(via_init2_dat))) == 0) return false;
+	D(bug("via_init2 %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp = htons(0x4ed6);			// jmp	(a6)
+
+	static const uint8 via_init3_dat[] = {0x22, 0x68, 0x00, 0x08, 0x28, 0x3c, 0x20, 0x00, 0x01, 0x00};
+	if ((base = find_rom_data(0x9000, 0x10000, via_init3_dat, sizeof(via_init3_dat))) == 0) return false;
+	D(bug("via_init3 %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp = htons(0x4ed6);			// jmp	(a6)
+
+	// Don't initialize Cuda
+	static const uint8 cuda_init_dat[] = {0x08, 0xa9, 0x00, 0x04, 0x16, 0x00, 0x4e, 0x71, 0x13, 0x7c, 0x00, 0x84, 0x1c, 0x00, 0x4e, 0x71};
+	if ((base = find_rom_data(0x9000, 0x12000, cuda_init_dat, sizeof(cuda_init_dat))) == 0) return false;
+	D(bug("cuda_init %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	for (int i = 0; i < 7; i++)
+		*wp++ = htons(M68K_NOP);
+
+	// Disable Egret Manager (_EgretDispatch answers noErr): there is no Cuda
+	// TODO: let a guest power-off through to the host
+	static const uint8 egret_dat[] = {0x2f, 0x30, 0x81, 0xe2, 0x20, 0x10, 0x00, 0x18};
+	if ((base = find_rom_data(0x9000, 0x10000, egret_dat, sizeof(egret_dat))) == 0) return false;
+	D(bug("egret %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x7000);			// moveq	#0,d0
+	*wp = htons(M68K_RTS);
+
+	// Not nvram1: its pattern matches a SANE routine in these ROMs, not
+	// the NVRAM code (PkPatchROM replaces the PRAM routines instead)
+
+	// Fix MemTop/BootGlobs during system startup
+	static const uint8 mem_top_dat[] = {0x2c, 0x6c, 0xff, 0xec, 0x2a, 0x4c, 0xdb, 0xec, 0xff, 0xf4};
+	if ((base = find_rom_data(0x120, 0x180, mem_top_dat, sizeof(mem_top_dat))) == 0) return false;
+	D(bug("mem_top %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(M68K_EMUL_OP_FIX_MEMTOP);
+	*wp = htons(M68K_NOP);
+
+	// Create SysZone at 0x3000, above our own low memory (XLM) at 0x2800
+	static const uint8 sys_zone_dat[] = {0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x40, 0x00};
+	if ((base = find_rom_data(0x600, 0x900, sys_zone_dat, sizeof(sys_zone_dat))) == 0) return false;
+	D(bug("sys_zone %08lx\n", base));
+	lp = (uint32 *)(ROMBaseHost + base);
+	*lp++ = htonl(RAMBase ? RAMBase : 0x3000);
+	*lp = htonl(RAMBase ? RAMBase + 0x1800 : 0x4800);
+
+	// Set boot stack at RAMBase+4MB and fix logical/physical RAM size
+	static const uint8 boot_stack_dat[] = {0x08, 0x38, 0x00, 0x06, 0x24, 0x0b};
+	if ((base = find_rom_data(0x580, 0x800, boot_stack_dat, sizeof(boot_stack_dat))) == 0) return false;
+	D(bug("boot_stack %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x207c);			// move.l	#RAMBase+0x3ffffe,a0
+	*wp++ = htons((RAMBase + 0x3ffffe) >> 16);
+	*wp++ = htons((RAMBase + 0x3ffffe) & 0xffff);
+	*wp++ = htons(M68K_EMUL_OP_FIX_MEMSIZE);
+	*wp = htons(M68K_RTS);
+
 	return true;
 }
 

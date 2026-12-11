@@ -559,7 +559,12 @@ void PkHandleInterrupt(powerpc_registers *r)
 {
 	// For now only a trace, once a second, of where the guest is
 	static unsigned calls = 0;
-	if (++calls % 60 == 0)
+	if (++calls % 60 == 0) {
 		pk_log("tick %u: pc %08x lr %08x ctr %08x r3 %08x 68k pc %08x a7 %08x opcode %08x\n",
 			calls / 60, r->pc, r->lr, r->ctr, r->gpr[3], r->gpr[24], r->gpr[1], r->gpr[27]);
+		pk_log("  d0-7 %08x %08x %08x %08x %08x %08x %08x %08x\n", r->gpr[8], r->gpr[9], r->gpr[10],
+			r->gpr[11], r->gpr[12], r->gpr[13], r->gpr[14], r->gpr[15]);
+		pk_log("  a0-6 %08x %08x %08x %08x %08x %08x %08x\n", r->gpr[16], r->gpr[17], r->gpr[18],
+			r->gpr[19], r->gpr[20], r->gpr[21], r->gpr[22]);
+	}
 }
