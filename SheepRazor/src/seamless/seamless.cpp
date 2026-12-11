@@ -890,11 +890,31 @@ static bool had_drag_ref = false;
 static std::vector<Display> displays;		// Main display first; empty: one display, the whole canvas
 static int origin_x = 0, origin_y = 0;		// Guest global coordinates of the canvas's top left corner
 
+// For DisplaysCopy(): a fixed array, which a reader on another thread can
+// copy while it changes without reading freed memory, as it could a vector
+static const int SHARED_MAX = 8;
+static Display shared_displays[SHARED_MAX];
+static volatile int shared_count = 0;
+
 void SetDisplays(const std::vector<Display> &d, int ox, int oy)
 {
 	displays = d;
 	origin_x = ox;
 	origin_y = oy;
+	const int n = (int)std::min(d.size(), (size_t)SHARED_MAX);
+	for (int i = 0; i < n; i++)
+		shared_displays[i] = d[i];
+	shared_count = n;
+}
+
+int DisplaysCopy(Display *out, int max, int &ox, int &oy)
+{
+	const int n = std::min((int)shared_count, max);
+	for (int i = 0; i < n; i++)
+		out[i] = shared_displays[i];
+	ox = origin_x;
+	oy = origin_y;
+	return n;
 }
 const std::vector<Display> &Displays(void) { return displays; }
 int OriginX(void) { return origin_x; }

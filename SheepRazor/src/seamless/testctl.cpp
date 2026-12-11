@@ -27,6 +27,8 @@
  *    desktop on|off       -> ok (seamless mode: show or hide the guest desktop)
  *    seamless             -> ok win X Y guest X Y opaque 0|1 desktop 0|1 button 0|1 menu 0|1 space N (host pointer as seamless mode sees it;
  *                            space: 1 the guest screen is in a full-screen Space or on its way, 2 the test switch below)
+ *    seamless displays    -> ok origin X Y display X Y W H HX HY ... (the displays host windows are cut to, main first:
+ *                            canvas origin in guest coordinates, each one's place on the canvas and its host position)
  *    debug noraise|nooverlay|space on|off   seamless mode fault-finding switches (space: the host windows act
  *                            as in desktop mode, without the Space)
  *    grab [letgo]         -> ok grabbed 0|1 letgo 0|1 (the mouse grab; letgo lets go as the hotkey does)
@@ -461,6 +463,26 @@ static std::string handle(const std::string &line)
 	if (!strcmp(cmd, "desktop")) {
 		seamless::SetShowDesktop(!strcmp(args, "on"));
 		return "ok";
+	}
+	if (!strcmp(cmd, "seamless") && !strcmp(args, "displays")) {
+		// The displays the host windows are cut to, main first: canvas
+		// origin in guest global coordinates, then for each its rectangle on
+		// the canvas and the host position of its top left corner. With
+		// none set, the guest screen alone, where the overlay window is.
+		seamless::Display d[8];
+		int ox = 0, oy = 0;
+		int n = seamless::DisplaysCopy(d, 8, ox, oy);
+		if (n == 0) {
+			const seamless::TickInfo t = seamless::GetTickInfo();
+			const seamless::Display one = { 0, 0, (int)VModes[cur_mode].viXsize, (int)VModes[cur_mode].viYsize, t.win_x, t.win_y };
+			d[0] = one;
+			n = 1;
+		}
+		static char buf[512];
+		int len = snprintf(buf, sizeof(buf), "ok origin %d %d", ox, oy);
+		for (int i = 0; i < n && len < (int)sizeof(buf); i++)
+			len += snprintf(buf + len, sizeof(buf) - len, " display %d %d %d %d %d %d", d[i].x, d[i].y, d[i].w, d[i].h, d[i].host_x, d[i].host_y);
+		return buf;
 	}
 	if (!strcmp(cmd, "seamless")) {
 		const seamless::TickInfo t = seamless::GetTickInfo();

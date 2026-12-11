@@ -98,6 +98,11 @@ const std::vector<Display> &Displays(void);
 int OriginX(void);
 int OriginY(void);
 
+// The same, for another thread (the test channel): at most 'max' displays
+// copied to 'out', their number returned. Plain values, read without a
+// lock, as GetTickInfo() is: a copy taken while they change can be half old.
+int DisplaysCopy(Display *out, int max, int &origin_x, int &origin_y);
+
 // The guest's device list, read from its memory (emulation thread only)
 struct GuestDisplay {
 	int refnum;					// Driver reference number
