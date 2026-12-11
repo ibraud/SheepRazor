@@ -2138,6 +2138,45 @@ configure.ac now defaults to 0x4000000000 (256 GB) on Linux AArch64.
   `gdb -batch -ex 'thread apply all bt'` from the core. No emulator
   crashed in this work.
 
+### SDL2 builds beside SDL3's headers (2026-12-10)
+
+`rave_gpu.cpp` chose SDL3 by whether `<SDL3/SDL.h>` exists
+(`__has_include`), not by the build's `USE_SDL3`, as `gamepad.cpp` did on
+the gamepad branch. It now includes SDL3 only under `USE_SDL3`, and tests
+SDL's version inside that: with no SDL header, `SDL_VERSION_ATLEAST` is
+not a macro, and `defined(...) && SDL_VERSION_ATLEAST(3, 2, 0)` is a
+preprocessor error in GCC. No other source tests SDL by header (the tools
+`sdlcap`, `gputest` and `gltest` are SDL3 programs). An SDL2 build also
+met `SDL_GetTicksNS` in `HandleInterrupt` (sheepshaver_glue.cpp), an SDL3
+call since the 4 ms event pump; SDL2 and 1.2 now use `SDL_GetTicks`.
+
+Raspberry Pi 5, Debian 13, kernel 6.18 (16 KB pages), SDL 2.32.4 and
+3.2.10 development files both installed:
+
+- SDL2 build (`./autogen.sh` without `--with-sdl3`; config.h has
+  `USE_SDL2`, no `USE_SDL3`): links, against `libSDL2-2.0.so.0` only,
+  with no SDL GPU symbols. Under Xvfb (SDL's x11 driver), each from a
+  fresh copy of the clean disk: the interpreter at the Finder in 14.6 s,
+  the JIT in 17.6 s (n=1 each); both shut down from the guest, status 0,
+  the volume clean after (0x0100).
+- The same tree with the old `rave_gpu.cpp`: the link fails, 58
+  undefined references to SDL3's GPU calls.
+- SDL3 build, rebuilt with both changes: 34 SDL GPU symbols in the
+  binary.
+  Graphing Calculator's demo through the RAVE plug-in (JIT, n=1):
+  `RAVE_LOG` has all 8 draw contexts "drawn by vulkan" (V3D); the second
+  window 38.9 f/s with a shaded surface. The first caught the demo still
+  typing its equation (0 f/s), a timing of the harness.
+- Mac, Release build of both changes: `SS_JIT_SELFTEST=1` 0 of 25
+  failed; 9.0.4 at the Finder in 11–13 s with the JIT (n=3); 34 SDL GPU
+  symbols in the binary. Shut down with the power key and Return: 2 of
+  3 left at once. The other, the second boot of one disk copy, stayed in
+  the shutdown for over 4 minutes: the Finder's desktop and menus gone,
+  Ticks running, the emulator's main thread at 100% of a core with 45%
+  of `sample`'s samples in `jit_compile_block`. It was killed. Probably
+  a JIT matter (a guess), and not these changes: an SDL3 build compiles
+  the same code as before them. Not followed up.
+
 Open on Linux:
 
 - A physical display: untried. The Pi had no desktop session (greeter
