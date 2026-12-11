@@ -1916,7 +1916,16 @@ Measured (macOS, Apple silicon, 1024x768 window on a display of density
 Not tested:
 - a Retina display (density 2), where the code scales the image;
 - F5 and the automatic grab by hand: the test window never has the focus;
-- Linux and Windows.
+- Linux and Windows;
+- CPU cost in Minstr/s: not measured (2026-12-11, the host's load stayed
+  between 6 and 18).
+
+Open: an accepted blank cursor (Kid Pix's stamp and text tools) counts as
+a pointer the host draws, though the host shows nothing. So F5 is
+refused and the automatic grab waits while it is set. A game that hides
+its pointer with a blank cursor, not `HideCursor`, would not grab, where
+before this branch it did. Candidate fix: count a cursor as on the host
+only if it has an opaque pixel. Not yet built or tried.
 
 Possible follow-up: SDL can show inverting pixels in a monochrome cursor
 on Windows and X11. There the I-beam and the crosshairs could go to the
