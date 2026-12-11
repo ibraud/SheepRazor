@@ -3503,6 +3503,941 @@ mouse grab and no Space.
   hidden by testctl while it was the key window could come back. Made
   hidden from the start, it never becomes key.
 
+### JIT performance, against SheepStation PR #40 (branch jit-perf, 2026-12-10)
+
+SheepStation's PR #40 (merged 2026-12-10) is a 17-item performance campaign
+on their PowerPC-to-AArch64 JIT, measured on 9.2.2 with MacBench,
+Speedometer, CINEBENCH 2003, Fractal Carbon, Photoshop and iTunes. Their JIT
+has grown apart from ours: it has a soft TLB (XLATE), a 68k DR arena and an
+FP/vector register allocator. Ours has none of these. Read only: no
+comments or reactions there.
+
+How each item maps here:
+
+| PR item | What | Here |
+|---|---|---|
+| #2 | one 128-bit probe for lvx/stvx under XLATE | Not reachable: no soft TLB, and 9.0.4 work hardly uses AltiVec (opcode 4 ends 8 blocks of 2.8 million in the Quake run). |
+| #3, #9 | FP/vector register allocator (V8–V31), NEON lowerings | Later. Our allocator holds GPRs only (x21–x28). First, FP has to be compiled at all (below). |
+| 10.8, 10.9 | SDL3 scanout dirty regions, idle wake-ups | Not the JIT. Our video path is different. |
+| #4 | native scalar FP, dead-FPRF elision, out-of-line special cases, lfd/stfd pairs | Applies, and is the largest gap in code generation: no FP arithmetic is compiled here (below). |
+| 10.5 | XER[CA] kept in the host carry flag within a block | Applies; we store CA to memory after each carrying op. Not measured yet. |
+| 10.6 | integer ALU micro-bloat (divw, sraw, CR logic, rlwinm as UBFX) | Applies in part. Not measured yet. |
+| #1, #7 | AltiVec FP and saturation | Not reachable for 9.0.4 work. |
+| 10.1 | flat jump-cache table for indirect branches | Applies: blr, bctr and bcctr always return to the C dispatcher here. |
+| #5 | cold XLATE flush moved out of line | No XLATE here. |
+| #6 | self-loops keep registers across the backward branch | Applies: backward branches never chain here, so every loop iteration goes through the dispatcher. |
+| #8 | bigger block and site pools, no mid-workload flushes | Applies in spirit. Our pools do not fill (0 sites lost), but the whole code cache is thrown away for another reason (below). |
+| 10.3 | 68k DR arena register, mtlr/blr forwarding | Arena: not here. mtlr-to-blr forwarding: minor. |
+| 10.4, 10.7 | spcflags poll and bail-outs out of line | Only needed once backward branches chain. |
+| 10.2 (dropped) | bigger JIT TLB | No TLB here. |
+
+Baseline (main 7c5d0b18, Quake III demo `timedemo 1; demo demo001` in a
+background VM, 9.0.4, jit on): 47.9 f/s, 1,346 frames in 28.1 s; the
+whole run (boot, demo, shut-down) 110 s, 1.39 × 10^12 host instructions
+retired. Host load 16 on 10 cores and `sample` attached for 10 s of the
+demo, so this is not comparable with the 54–55 f/s measured earlier.
+Instructions retired cover the whole 110 s run, of which the demo is 28 s.
+
+`SS_JIT_STATS` over that run: 2.80 million compiles for at most 58,000
+live blocks; 524 full flushes not caused by a full cache; 567,000 blocks
+ended at an FP arithmetic instruction (opcode 59: 351,000; 63: 216,000),
+other causes 2,300. In 3,772 samples of the CPU thread during the demo:
+
+- 466 (12%) in `ppc_jit_aarch64_flush`, nearly all in
+  `sys_icache_invalidate`, called from `ppc-cpu.cpp:870`;
+- 636 (17%) compiling, most of it compiling again what the flushes threw
+  away;
+- 164 in `sheepshaver_jit_fp_load` and `sheepshaver_jit_fp_store` (every
+  lfs, lfd, stfs and stfd is a C call);
+- the FP arithmetic itself in the interpreter, with the rest of each
+  interpreter block after it.
+
+Line 870 is the interpreter's decode cache (32,768 entries) filling up.
+It resets the interpreter's block cache, which is right, and through
+`invalidate_cache()` also the JIT's whole code cache, which is not
+needed: no guest code changed. The decode cache fills quickly here
+because the JIT hands every FP instruction to the interpreter, which
+decodes a block from there, and because each icbi (473,000 in the run,
+32 bytes each) drops interpreter blocks that are then decoded again.
+
+The plan, one commit each, measured against main:
+
+1. The decode cache resets only the interpreter's caches.
+2. FP arithmetic compiled: opcodes 59 and 63 without Rc (fadd, fsub,
+   fmul, fdiv, fmadd, fmsub, fnmadd, fnmsub, in both precisions), frsp,
+   fctiwz and fcmpu, with FPSCR[FPRF] set exactly as the interpreter sets
+   it. The interpreter runs with `PPC_ENABLE_FPU_EXCEPTIONS` 0, so FPRF
+   is its only FPSCR change, and only when VE is clear. Host FPCR already
+   follows the guest's RN (set at mtfsf, mtfsfi, mtfsb0 and mtfsb1), so
+   no rounding sync per instruction. fsqrt, frsqrte, fres, fctiw and
+   fcmpo stay with the interpreter.
+3. Then, by a new profile: lfs, lfd, stfs and stfd inline instead of C
+   calls, or FPRF computed only when a later instruction can read it.
+4. Later candidates: backward branches that chain (with a spcflags poll),
+   a jump cache for blr and bctr.
+
+Step 1 (27e2bcc5), measured 2026-12-10 on the Quake III demo as above
+(no `sample` attached), main 08b54e38 and step 1 run alternately in the
+order main, step 1, step 1, main:
+
+| Run | Demo | f/s | Whole run | Instructions retired | Compiles (failed) | Other full flushes |
+|---|---|---|---|---|---|---|
+| main | 25.2 s | 53.4 | 106.5 s | 1.334 × 10^12 | 2,813,870 (320,410) | 525 |
+| step 1 | 22.4 s | 60.2 | 101.0 s | 1.323 × 10^12 | 319,039 (91,199) | 0 |
+| step 1 | 19.7 s | 68.3 | 98.2 s | 1.376 × 10^12 | 305,657 (87,927) | 0 |
+| main | 25.3 s | 53.2 | 108.1 s | 1.378 × 10^12 | 2,817,768 (320,246) | 525 |
+
+- Means: 53.3 f/s on main and 64.3 f/s with step 1, a gain of 21%. Demo
+  time falls from 25.3 s to 21.1 s. Compiles fall by 89%, and the 525
+  flushes are gone.
+- Instructions retired cover the whole run. That includes the boot and the
+  idle time waiting for the Finder, which grows with the host's load, so it
+  does not separate the builds. The demo time does.
+- Host load averaged 30 to 59 on 10 cores during these runs. Three other
+  agents' emulators were running throughout (seamless, NewWorld and
+  Mac OS 8.6 work), plus one user process and Spotlight indexing.
+- The spread between the two step 1 runs (60 and 68 f/s) is that load.
+  Every step 1 run beat every main run.
+
+Step 2, FP arithmetic compiled (2026-12-10):
+
+- **What is compiled.** fadd, fsub, fmul, fdiv, fmadd, fmsub, fnmadd and
+  fnmsub in both precisions, plus frsp, fctiwz, fsel, fcmpu and fcmpo,
+  all without Rc. Each is done the way the interpreter's own code does
+  it:
+  - the same host operation in the same operand order, so NaN payloads
+    and signed zeros match;
+  - single precision rounds the double result to a float;
+  - FPRF is set from the result unless VE is set, as `fp_classify` does.
+    fnmadds and fnmsubs negate after rounding and classify as a double,
+    as the interpreter does.
+- **fcmpo** is compiled as fcmpu, unlike the plan above: with
+  `PPC_ENABLE_FPU_EXCEPTIONS` 0 the interpreter treats them the same.
+- **Left to the interpreter:** fsqrt, fsqrts, frsqrte, fres, fctiw,
+  mtfsfi, mtfsb0, mtfsb1 and mcrfs.
+- **The old native code was replaced.** Most of it sat behind guards
+  that sent the instruction to the interpreter, and it was wrong in four
+  places:
+  - fsel was compiled when frC was f0, the one case that slipped past
+    the guards. It compared frA with itself (FCMPE D0,D0), not with zero,
+    so it chose frC whatever frA's sign, unless frA was a NaN. That was
+    a live miscompilation in main.
+  - fmsub and fnmsub were swapped: AArch64's FMSUB computes B−A·C.
+  - fnmadds and fnmsubs negated before rounding.
+  - fctiwz converted to 64 bits, so it gave the wrong word out of range
+    and for NaN.
+- **The removed helper.** `sheepshaver_jit_fp_op`, the C helper for
+  fadd, fsub, fdiv and fcmpu, is gone.
+- **Self-test.** `SS_JIT_SELFTEST` gains an FP routine of 63 operations on
+  awkward operands (±0, ±inf, quiet and signalling NaNs, double and float
+  denormals, out-of-range integers). Each operation stores its result and
+  FPSCR (CR for the compares). The routine runs interpreted and then
+  compiled, under four FPSCR settings: nearest, VE set, toward zero and
+  downward. The two runs must store the same bits.
+  - It compiles as one native block.
+  - A planted fault (fadd emitted as fsub) fails all four settings.
+  - The old JIT also passes it, because it handed these operations to
+    the interpreter.
+- **A checker fix.** The checker (`PPC_A64_JIT_VERIFY`) restored the
+  guest registers between its interpreted and compiled runs, but not the
+  host rounding mode.
+  - A block that ends with mtfsf then ran its compiled half under the
+    mode the interpreted half had left. Graphing Calculator's
+    round-to-integer idiom hits this: mtfsfi to round toward zero, then
+    fadd with 2^52, stfd, two lwz, then mtfsf to put the mode back.
+  - The result was 88 false differences, each in the last bit, at three
+    blocks.
+  - The checker now saves the host mode with the registers and restores
+    it.
+- **Checker runs.** In the GC run, Demo > Full Demo ran for 180 s
+  (curves, then the 3D surfaces) with `rave false`, so that Graphing
+  Calculator draws in its own code. The GC run checked 1.35 × 10^9
+  blocks with none different, then shut down cleanly. The Quake III demo
+  ran to the end under the checker (9.8 f/s), and checked 2.70 × 10^9
+  blocks with none different. Its `SS_JIT_STATS` counted 475 failed
+  compiles, against about 90,000 with step 1, now that FP arithmetic no
+  longer ends blocks.
+- **The boot crash** seen by the seamless work (`dump_disassembly` from
+  `sigsegv_handler`, after the Finder ran 68k code as PowerPC) has not
+  appeared in any run here: the main and step 1 Quake runs, both checker
+  runs, and the self-tests.
+
+Step 2 (a9511847), measured 2026-12-10 on the Quake III demo as for step
+1, against step 1 in the order step 1, step 2, step 2, step 1:
+
+| Run | Demo | f/s | Whole run | Instructions retired | Compiles (failed) | Other full flushes |
+|---|---|---|---|---|---|---|
+| step 1 | 20.3 s | 66.2 | 105.6 s | 1.388 × 10^12 | 335,285 (88,060) | 0 |
+| step 2 | 17.7 s | 76.0 | 93.9 s | 1.358 × 10^12 | 223,685 (474) | 0 |
+| step 2 | 17.6 s | 76.7 | 94.0 s | 1.330 × 10^12 | 227,160 (474) | 0 |
+| step 1 | 19.1 s | 70.5 | 99.0 s | 1.373 × 10^12 | 355,150 (110,235) | 0 |
+
+- Means: 68.4 f/s with step 1 and 76.4 f/s with step 2, a gain of 12%;
+  demo time falls from 19.7 s to 17.7 s. Steps 1 and 2 together give
+  about 35% over main, chaining each step's gain in its own session
+  (1.21 × 1.12). Main's 53.3 f/s was measured in another session under
+  another load, so 76.4 against it (43%) is not a fair comparison.
+- Failed compiles fall from about 100,000 to 474 and compiles by a third:
+  blocks no longer end at FP arithmetic, so there are fewer, longer ones.
+- The host was quieter than for step 1: load averages 9 to 11 on 10
+  cores. One or two other agents' emulators ran throughout (Mac OS 8.6,
+  then NewWorld 9.1 and 9.2.1 work). Every step 2 run beat every step 1
+  run.
+
+Step 3, FP loads and stores inline (2026-12-10):
+
+- **What changed.** lfs, lfd, stfs and stfd, in all their forms
+  (indexed, update, unaligned), used to call a C helper every time. Now
+  they load and store inline wherever lwz and stw do: the regions mapped
+  one to one, checked the same way. Elsewhere they still call the
+  helper.
+  - lfs widens with FCVT, as the interpreter's C does.
+  - stfs follows `fp_store_single_convert`: it copies the double's bits,
+    except when the exponent is 874 to 896 (the single denormals), where
+    FCVT rounds.
+- **Stores over compiled code.** An inline store into a line that holds
+  compiled code takes the helper, as for stw. An 8-byte stfd can also
+  start in a line without code and run into the next one, which has
+  code. So FP stores that run into the next line take the helper too.
+  - Integer stores look only at their first line, as before.
+  - The interpreter notes stores that run across a line: the new
+    "stfd cross" case passes interpreted.
+- **Self-test.**
+  - Two new self-modifying-code cases: "stfs", and "stfd cross" (a stfd
+    whose last 4 bytes rewrite the first instruction of a compiled
+    block).
+  - The FP routine gains a load and store section:
+    - each input through stfs and lfs;
+    - float words through lfs, stfd and stfs: a signalling NaN,
+      denormals, -inf;
+    - four inputs at the edges of the stfs exponent window (873, 874,
+      896 and 897);
+    - the indexed, update and unaligned forms.
+
+    Its results are compared under the four FPSCR settings, as before.
+  - The FP routine moved above the cases' pages, which now reach
+    area + 0x3C000.
+  - 0 of 33 failed.
+- **Planted faults.** Two were planted to show the self-test catches
+  them:
+  - With the crossing check left out, "stfd cross compiled" failed: the
+    old code still ran.
+  - With the window's B.LS changed to B.LO, stfs of the exponent-896
+    input failed under all four settings.
+- **Checker runs.** The checker compares registers, and memory at each
+  address the interpreted run wrote. So a wrong stored value would show,
+  but not a stray store elsewhere.
+  - Graphing Calculator, 180 s of Full Demo: 1.33 × 10^9 blocks
+    checked, none different.
+  - Quake III demo, run to the end at 9.6 f/s: 2.46 × 10^9 blocks
+    checked, none different.
+  - Both shut down cleanly, with no "Illegal instruction" or bad-access
+    lines.
+- TaskMaker and Kid Pix, on the step 3 release build with `jit true`, in
+  window mode, on a copy of the trimmed 9.0.4 apps disk (TaskMaker added
+  from the share's copy). Each was opened from the Finder by keyboard
+  and quit, and the guest shut down cleanly.
+  - TaskMaker 2.2.4: a new player and the game's first screen. It ran in
+    black and white, because the fresh copy has too small a memory
+    partition for colour.
+  - Kid Pix Studio Deluxe: switched the guest to 256 colours, as it asks,
+    and showed its main menu.
+  - No "Illegal instruction" or bad-access lines in either log.
+
+Step 3 (c5777a48), measured 2026-12-10 on the Quake III demo, against
+step 2, in the order step 2, step 3, step 3, step 2:
+
+| Run | Demo | f/s | Whole run | Instructions retired | Compiles (failed) | Other full flushes |
+|---|---|---|---|---|---|---|
+| step 2 | 18.4 s | 73.3 | 96.0 s | 1.292 × 10^12 | 230,911 (474) | 0 |
+| step 3 | 18.1 s | 74.4 | 96.2 s | 1.264 × 10^12 | 250,113 (475) | 0 |
+| step 3 | 18.1 s | 74.4 | 97.4 s | 1.266 × 10^12 | 238,509 (474) | 0 |
+| step 2 | 18.1 s | 74.2 | 96.3 s | 1.328 × 10^12 | 247,863 (475) | 0 |
+
+- Means: 73.8 f/s with step 2 and 74.4 f/s with step 3, a gain of 1%.
+  That is within the spread of the step 2 runs (73.3 to 74.2), so it is
+  no measurable gain on this demo. The demo's FP loads and stores were
+  not a large cost.
+- Step 3 stays in: it is checked, and was never slower. Its runs retired
+  2 to 5% fewer instructions, though that count includes the idle time
+  (see step 1).
+- Three other agents' emulators ran throughout (frame timing, Mac OS
+  8.6, NewWorld 9.1), with load averages of 10 to 15. Step 2's own speed
+  fell from 76.4 to 73.8 f/s against the earlier table: that is the
+  load.
+
+Profile after step 3 (2026-12-10): `sample` over the whole Quake III
+demo run, 62.7 f/s under sampling. The guest CPU thread had 3,789
+samples:
+
+| Where | Samples | Share |
+|---|---|---|
+| Compiled code, own time (989 of them unwound no further) | about 2,040 | 54% |
+| Host OpenGL, entered from guest native ops (`GLDispatch`, `present`) | 1,027 | 27% |
+| The dispatch loop: finding the next block (`ppc-cpu.cpp:911–912`) | 416 | 11% |
+| Special flags: interrupts, the 60 Hz VBL, the video present | 248 | 7% |
+| The interpreter's own loop | under 10 | 0% |
+
+- Of the dispatch loop's 416, 183 are the stack probe
+  (`___chkstk_darwin`) and prologue of `jit_compile_block`.
+  `ppc_jit_aarch64_compile` calls it on every cache hit, and its frame
+  is large. Another 130 are the first block-cache lookup, in
+  `ppc_jit_aarch64_compile` (lines 4765–4766); the second, in
+  `jit_compile_block`, has 27 (lines 4434, 4442, 4452). Another 32 are
+  real compiles, which the table leaves out.
+- The Mac OS 8.6 agent, profiling main's JIT on the same demo, found the
+  same two lookups and the stack probe at about 37% of the samples while
+  the demo waits for DHCP.
+- `present` (`aglSwapBuffers`) has 731 samples, 19% of the thread. 297
+  of them wait for the GPU (`waitUntilCompleted` under
+  `rave_gpu::flush`, from `gl::ContextRead`). The readback is
+  synchronous every frame. About 290 more are the per-pixel copy into
+  the guest's pixel map, with the mask and gamma tested at each pixel,
+  and 48 are `and_region`. These are OpenGL work, not JIT work. About a
+  third of the thread is host OpenGL and the VBL, so this demo caps what
+  any further JIT step can show; a benchmark bound by the processor is
+  needed to see those steps.
+- Next steps, from this:
+  1. On a cache hit, fill in the block in `ppc_jit_aarch64_compile` and
+     return, without calling `jit_compile_block`. Small, and worth up to
+     5% of the CPU thread.
+  2. A jump cache for `blr` and `bctr` inside compiled code, so that
+     indirect branches stop returning to the dispatch loop.
+  3. Set FPRF only where a later instruction can read it.
+
+SRBench (3cfc3e85, 2026-12-10): a guest program bound by the processor,
+to time the JIT where the Quake demo cannot. `tools/jitbench/mkbench.py`
+writes it as a MacBinary application. It runs four kernels and times each
+with the time base:
+
+| Kernel | What it exercises |
+|---|---|
+| fib | recursive Fibonacci: `bl`, `blr`, stack frames |
+| dispatch | a byte-code loop calling eight handlers through a table (`mtctr`, `bctrl`) |
+| mandel | a Mandelbrot set in double precision |
+| crc | a table-driven CRC-32 over 64 KB |
+
+- It makes no Toolbox calls until it is done. Each kernel's checksum is
+  computed in Python too, so a miscompiled run shows.
+- `tools/jitbench/benchread.py` reads the results over testctl.
+- It runs from the Startup Items of a copy of the 9.0.4 test disk, which
+  then shuts down.
+
+Step 4, one lookup on a cache hit (f7d08c9f, 2026-12-10).
+`ppc_jit_aarch64_compile` now answers a hit itself, and calls
+`jit_compile_block` (now never inlined) only to compile. A hit no longer
+pays for the second lookup, nor for the stack probe and prologue of
+`jit_compile_block`'s large frame.
+
+- `SS_JIT_STATS` counts hits with the compiles, as before; the hit path
+  had first skipped the count and the 5-second report.
+- Gates, all passed:
+  - `SS_JIT_SELFTEST=1`: 0 of 33 failed.
+  - The checker build:
+    - Graphing Calculator: 0 blocks differed;
+    - Quake III demo: 0 differed;
+    - SRBench: 1.90 × 10^9 blocks checked, 0 differed, checksums right.
+  - Each run shut down cleanly.
+
+Step 5, a jump cache for `blr` and `bctr` (7e7dbbe0, 2026-12-10). Every
+`blr` and `bctr` returned to the dispatcher. Now the exit looks the
+target up in a direct-mapped table of 4096 entries. If a block is there
+and no special flag is up, it branches to that block's chain entry, as a
+chained exit does.
+
+- The flags are tested as the dispatcher tests them, so a loop through
+  indirect branches still takes interrupts.
+- An entry is set when a block is inserted or found by the dispatcher. It
+  is cleared when the block is dropped, and on every flush.
+- `SS_JIT_CHECK=1` checks that each entry names a live block.
+- `SS_JIT_JUMP_CACHE=0` turns it off. `SS_DISABLE_JIT_CHAIN` and the
+  checker build turn it off too.
+- Gates:
+  - `SS_JIT_SELFTEST=1`: 0 of 33 failed.
+  - SRBench with `SS_JIT_CHECK=1`: checksums right, no check failures.
+  - The checker build: Graphing Calculator, 1.25 × 10^9 blocks checked,
+    and the Quake III demo, 2.44 × 10^9; 0 differed in each.
+  - `SS_JIT_CHECK=1` on the release build: Graphing Calculator and the
+    Quake demo, no check failures.
+  - The checker gate proves little here. The checker turns chaining off,
+    and with it the jump cache, so it checks the blocks but never the new
+    exit. The table checks and the checksums are what cover it.
+- The cache is used. SRBench on the same build, two runs each way,
+  alternating, without `SS_JIT_STATS`; means of the two:
+
+  | Run | fib | dispatch | mandel | crc | Total |
+  |---|---|---|---|---|---|
+  | jump cache on | 1.66 s | 1.24 s | 2.62 s | 2.75 s | 8.27 s |
+  | `SS_JIT_JUMP_CACHE=0` | 2.39 s | 2.84 s | 2.61 s | 2.76 s | 10.59 s |
+
+  fib and dispatch, the two kernels built on `blr` and `bctr`, are 30%
+  and 56% faster. mandel and crc do not change. Load was 6 to 8, with one
+  other agent's emulator running.
+
+  A first table here, of one run each way, was measured with
+  `SS_JIT_STATS=1`, and is withdrawn: see "`SS_JIT_STATS` skews timings"
+  below.
+- mandel and crc still return to the dispatcher on every iteration of
+  their loops, because backward branches are never chained, so that
+  loops reach the dispatcher's flag test. A backward chain that tests the
+  flags inline, as the jump cache does, would let loops stay in compiled
+  code. That is a candidate for a later step.
+
+Step 6, FPRF only where it is read (2869f364, 2026-12-10). Every compiled
+FP arithmetic instruction worked FPSCR[FPRF] out from its result. Now the
+compiler remembers the last such update it emitted in the block. When the
+next one comes, and nothing in between read FPSCR or changed VE, it
+patches the first word of the earlier one into a branch over it.
+
+- This is safe because a block is straight-line code that leaves only at
+  its end, and each update writes all five FPRF bits under the same VE
+  test. The last update before a reader, or before the block's end, stays.
+- `jit_fprf_keeps_pending()` lists what may come in between:
+  - non-FP instructions;
+  - FP arithmetic and `fsel`;
+  - `fcmpu` and `fcmpo`, which rewrite only FPCC;
+  - `frsp`, `fctiwz` and the moves.
+
+  Every other form of opcodes 59 and 63, and every record form, ends the
+  run. An FP instruction compiled later is therefore safe until someone
+  adds it to the list.
+- `SS_JIT_STATS` counts the updates compiled and those jumped over:
+
+  | Workload | Compiled | Jumped over |
+  |---|---|---|
+  | Graphing Calculator | 1,842 | 1,362 |
+  | Quake III demo | 4,792 | 3,708 |
+  | SRBench | 366 | 260 |
+- Gates:
+  - `SS_JIT_SELFTEST=1`: 0 of 33 failed. The FP self-test now also runs
+    its operations back to back with a single `mffs` at the end, so an
+    update dropped before a reader shows. With the barrier before `mffs`
+    removed, 3 of the 33 fail.
+  - The checker build, 0 differed in each:
+
+    | Workload | Blocks checked | Also |
+    |---|---|---|
+    | Graphing Calculator | 1.26 × 10^9 | |
+    | Quake III demo | 2.45 × 10^9 | |
+    | SRBench | 1.94 × 10^9 | checksums right |
+  - Each run shut down cleanly. In the SRBench run, the first power key
+    was lost under the checker's slowness, and a second one shut the
+    guest down.
+
+`SS_JIT_STATS` skews timings (2026-12-10). From step 4, a cache hit with
+`SS_JIT_STATS` set called the 5-second report, which reads the clock. A
+hit comes on every return to the dispatcher, and the clock read doubled
+the cost of one. With it, SRBench's crc took 6.7 s on steps 4 to 6,
+against 3.2 s on step 3, which never reports on a hit. Without it, crc
+takes 2.8 s. The run scripts had set it on every run.
+
+- The timings below are without it.
+- 8c812895 has the hit path try the report once in 1,024 hits.
+- Time with `SS_JIT_STATS` off.
+
+Steps 1 to 6 timed (2026-12-10). The release builds of main and of each
+step from 3 on ran side by side. There were two rounds, the second in
+reverse order, each running SRBench on every build and then the Quake III
+timedemo on every build. `SS_JIT_STATS` was off. Load on the 10-core
+host was 11 to 40 in the first round, with two or three other agents'
+emulators running, and 5 to 11 in the second, with at most one.
+
+These runs were taken under load and do not meet the timing rules
+adopted the same evening: the 1-minute load average under 4 at the
+start and end of each run, and no other emulator timing. The
+conclusions below are to be checked by a rerun under those rules.
+
+SRBench, seconds, means of the two rounds (checksums right in all ten
+runs):
+
+| Build | fib | dispatch | mandel | crc | Total |
+|---|---|---|---|---|---|
+| main | 3.27 | 3.25 | 10.00 | 3.20 | 19.72 |
+| step 3 (c5777a48) | 3.38 | 3.27 | 3.42 | 3.21 | 13.28 |
+| step 4 (f7d08c9f) | 2.33 | 3.49 | 2.57 | 2.76 | 11.15 |
+| step 5 (7e7dbbe0) | 1.62 | 1.24 | 2.60 | 2.76 | 8.21 |
+| step 6 (2869f364) | 1.59 | 1.23 | 2.29 | 2.76 | 7.87 |
+
+- Each kernel's two runs agree within 0.32 s, and most within 0.1 s,
+  despite the change in load between the rounds.
+- Steps 1 to 3 cut mandel from 10.0 s to 3.4 s, with FP arithmetic and
+  FP loads and stores compiled.
+- Step 4 takes 16% off the total. fib, mandel and crc, which return to
+  the dispatcher on every call or iteration, are 14% to 31% faster.
+  dispatch is 7% slower in both rounds, which is unexplained.
+- Step 5 takes 26% off the total: fib and dispatch.
+- Step 6 takes 4% off the total, 12% off mandel.
+- Main to step 6: 19.72 s to 7.87 s, 2.5 times as fast.
+
+Quake III timedemo, frames a second (1,346 frames):
+
+| Build | Round 1 | Round 2 | Mean |
+|---|---|---|---|
+| main | 55.3 | 55.3 | 55.3 |
+| step 3 | 80.2 | 82.5 | 81.4 |
+| step 4 | 83.7 | 86.5 | 85.1 |
+| step 5 | 85.1 | 89.3 | 87.2 |
+| step 6 | 87.2 | 89.5 | 88.4 |
+
+- Main to step 6: 55.3 to 88.4 frames a second, 60% more.
+- Steps 4 to 6 each add 1 to 4 frames a second. The builds come in the
+  same order in both rounds, but each step's gain is within the
+  difference between a build's two rounds, of up to 4.2 frames a
+  second.
+- The demo's frame rate is bounded by the host OpenGL path as well,
+  which is why SRBench is the measure for these steps.
+
+Lookups with no block (2026-12-10). The Linux arm64 work found main's
+dispatcher, on the Mac, finding no block about 4.5 million times a second,
+against 2,300 compiles a second. To see where, `SS_JIT_STATS` now also counts these lookups (8c812895). A
+miss is a PC whose first instruction the JIT does not compile. The
+no-code cache answers it, and the interpreter runs from there to the
+next branch.
+
+- None of the misses are blr or bctr targets. A target the JIT compiles
+  is found by the lookup. The jump cache saves the trip to the dispatcher
+  for those, which is a different cost.
+- Main and step 6 were measured, with the counter built into each.
+
+Misses a second while each program works:
+
+| Run | main | step 6 |
+|---|---|---|
+| SRBench, mandel | 34 to 38 million | at most 8,700, all the run |
+| Quake III timedemo | 1.1 to 3.4 million | 0.52 to 0.58 million |
+| Graphing Calculator, graphing | 0.3 to 3.4 million | 0.18 to 0.60 million |
+
+Main's misses were FP instructions, which main does not compile:
+
+- In mandel, two PCs in the loop: fmul and fmadd, half each, each the
+  start of five interpreted instructions. That is mandel's 10 s.
+- In Quake: fsubs 33%, fcmpo 24%, fmuls 15%, isync 11%, fadds 5%,
+  fmadds 4%.
+- In Graphing Calculator: fcmpo 42%, isync 15%, fmul 14%, fmadd 10%,
+  fsubs 9%, fctiwz 7%.
+
+Steps 2 and 3 compile all of these. Only main and step 6 were measured;
+the drop is put down to steps 2 and 3 by what they compile. At step 6,
+what is left is isync, which the JIT leaves to the interpreter
+(`compile_one`, case 19.150): 96% of Quake's misses and 99% of Graphing
+Calculator's. Two PCs carry nearly all of them.
+
+- A routine in the ROM image, 0x312f54 past `ROM_BASE`, that saves the
+  FP registers. The isync comes just before the stores, so the
+  interpreter runs the isync and the 36 instructions after it, nearly
+  all of them FP stores, to the routine's return. It is 98% of Graphing
+  Calculator's misses and 16% of Quake's. No ROM patch in
+  `rom_patches.cpp` touches it.
+- In Quake, a routine in the application's memory that is an isync and
+  a return and nothing else, called 410,000 to 470,000 times a second
+  during the demo. Each call costs two trips to the dispatcher, and the return
+  runs in the interpreter.
+- The rest are small: lswx and stswx in the 68k emulator's move code,
+  about 17,000 a second during the demo; and stfiwx in Quake, about 0.1%.
+
+These lengths come from a report printed during the demo, by the
+corrected counter (below). The report at exit reads guest memory the
+program has freed by then, and its lengths are wrong for programs' PCs.
+
+A profile (`sample`, 10 s) of the emulation thread while Graphing
+Calculator graphs, on step 6 with the counter: 6,385 samples, none idle.
+In 1,556 of them, the stack does not unwind past compiled code to
+`main`.
+
+| Where | Share |
+|---|---|
+| `ppc_jit_aarch64_compile`, the lookup itself | 11.8% |
+| `sheepshaver_jit_safe_store`, stores outside the inline range | 5.4% |
+| `powerpc_cpu::execute`, the dispatcher and interpreter loops | 4.5% |
+| Interpreted FP loads and stores (the FP save above) | 3.7% |
+| `sheepshaver_jit_safe_stw` and `safe_lwz` | 2.2% |
+
+- Nearly all the rest, about 70%, is compiled code.
+- The dispatcher took about 25 million lookups a second; 1.3% of them
+  missed.
+- Stores into lines with code were about 15,800 in all, so the
+  safe-store share is not the store check. It is stores to addresses
+  outside the inline range, perhaps the frame buffer; not yet checked.
+
+What these point to, by their share in that profile:
+
+1. The returns to the dispatcher: the lookup and the loops, about 16%.
+   Count them by cause first. Backward branches that return on every
+   iteration for the flag test are one cause, to be chained with an
+   inline test.
+2. Stores and loads through the safe helpers, about 8%. Find which
+   addresses they are, and give the inline check their range if it is
+   the frame buffer.
+3. isync, about 4% plus its share of the lookups and the loops. This is
+   the cheapest of the three. Pending icbi lines exist only when the
+   interpreter ran an icbi; the compiled icbi invalidates at once. So a
+   compiled isync can test the interpreter's pending range inline and
+   fall through when it is empty. When it is not, it calls a helper and
+   returns to the dispatcher. That removes nearly all the remaining
+   misses, and it compiles the FP save and Quake's isync routine.
+
+The miss counter's count of interpreted instructions first stopped at
+isync and sc. The interpreter goes on past them, ending its blocks only at
+branches and emulator ops. The counter now follows the interpreter.
+
+The head, with the corrected counter, ran the Quake demo once more with
+`SS_JIT_STATS` on: 80.2 frames a second, and a clean shut-down.
+
+Steps 7 to 10 and the block-cache faults (2026-12-10). Each step was
+checked with the self-test (0 of 33 failed) and, where the checker can
+see it, on the checker build. Not yet timed: the timing batch below
+comes after them.
+
+- isync compiled (bbf3ca58). The compiled icbi invalidates its line at
+  once, so icbi lines are pending only when the interpreter ran an icbi.
+  The compiled isync reads the interpreter's pending range and goes on
+  when it is empty. This compiles the FP save routine in the ROM and
+  Quake's isync routine above.
+- Returns to the dispatcher counted by cause (badeae23), with
+  `SS_JIT_STATS`. Branches back were 97% of the returns over SRBench and
+  89% over the Graphing Calculator demo.
+- Branches back chain (665b6b58), after testing the flags as the
+  dispatcher would. Returns to the dispatcher, counted: SRBench 1,038
+  million to 27 million; the Graphing Calculator demo (193 s) 1,985
+  million to 307 million. Of those 307 million, 99.4% are blr or bctr
+  whose target is compiled; why the jump cache did not send them there
+  is being counted (below).
+- lwzx and stwx inline (f747a0da), as lwz and stw. They had called a
+  helper for every access.
+- The frame buffer inline (e7a9757c). Every frame buffer lies in the
+  reserved area that `vm_init_reserved()` maps read and write once for
+  the emulator's life, so the area is one more inline range, although
+  `screen_base` moves. A probe build counted the helper calls over the
+  Graphing Calculator demo: stores to the frame buffer through the
+  helper fell from 163 million to none.
+- What is left in the helpers after that: about 1.2 billion calls over
+  the same demo, nearly all `safe_lwz` and `safe_stw` from lmw and stmw,
+  which move their words one by one through the helper (599 million
+  loads and 593 to 599 million stores, all to RAM). Next: a RAM fast
+  path in the lmw and stmw helpers (done: "lmw and stmw in RAM", below).
+
+The checker build (`-DPPC_A64_JIT_VERIFY=1`), blocks checked, 0
+differing in every run:
+
+| Commit | Graphing Calculator | Quake III demo | SRBench |
+|---|---|---|---|
+| 9540f918 | 1.13 × 10^9 | 2.47 × 10^9 | |
+| bbf3ca58 | 1.14 × 10^9 | 2.47 × 10^9 | 1.98 × 10^9 |
+| f747a0da | | 2.46 × 10^9 | 1.89 × 10^9 |
+| e7a9757c | 1.08 × 10^9 | 2.46 × 10^9 | 1.89 × 10^9 |
+
+The checker runs without chaining, so 7e7dbbe0 and 665b6b58 are
+checked only by the programs running right.
+
+Two faults in the decoded-block cache, which the interpreter uses with
+or without the JIT. Either could leave the interpreter running old code
+after the guest changed it.
+
+- 6ee99490: `clear_range` walked the hash lines from the range's start
+  to its end. A range over 128 KB wraps round the 0x8000-line hash, and
+  the walk missed blocks in the middle. Such ranges now scan the active
+  list.
+- 9540f918: a decoded block spanned its last instruction to its entry
+  pc, and `intersect()` asked only whether either end lay in the range.
+  One icbi line in the middle of a block missed it. And blocks are filed
+  under their entry pc, so a block that began before the range and ran
+  into it was not seen. Blocks now span first to last instruction, any
+  overlap kills them, and the walk covers how far blocks reach on either
+  side (kept in static members, so the cache keeps its size for the
+  Windows dyngen templates).
+- Both, with 46507c55 below, are on `newworld` too, as 23d58a13,
+  f934d47c and 7ad6c0d7, with the same `git patch-id`.
+
+The fault dump (46507c55). At the end of `sigsegv_handler`,
+`dump_disassembly()` read the guest code round pc. When pc had no
+memory behind it, that read faulted inside the handler, and the crash
+report showed the second fault. Each word is now checked first
+(`mach_vm_read_overwrite()` on macOS, `VirtualQuery()` on Windows,
+`mincore()` elsewhere).
+
+Boots (2026-12-10, 22:06 to 22:32). 20 pairs of seamless boots with
+`jit true`, main and badeae23 started 5 s apart in each pair, the ports
+swapped each round, to the Finder, 60 s there, and a clean shut-down
+with the power key: 40 of 40 clean, no guest faults logged, no crash
+reports. The Finder came after 11 to 15 s on main and 10 to 12 s on
+badeae23. The host was heavily loaded: load average 43 to 63 round
+22:30, with three checker-build emulators of this branch and other
+agents timing Quake. Single boots of 665b6b58 and of e7a9757c were
+clean too.
+
+Main was clean in all 20 as well, so the pairs did not reproduce the
+boot crash recorded under seamless-fixes ("Crash once at boot": one boot
+in about nine, the crash at 16:26 on 2026-12-10). That crash came from a
+build of `seamless-fixes` at b69cf437, whose CPU and JIT code is main's,
+on a VM with `screen seamless`, `jit true`, `rave true`, `opengl true`,
+`ether slirp`, `frameskip 1` and 256 MB, and a 9.0.4 disk with the RAVE
+and OpenGL libraries installed. The pairs ran `rave false`,
+`opengl false`, `nosound true`, no network, on another copy of the 9.0.4
+disk. At one in nine, 20 clean boots in a row come about one time in ten
+((8/9)^20 = 0.095). So this test neither confirms nor rules out that the
+cache fixes cured that crash, and main's 20 do not show it gone from
+main. A test of it needs the crash's own settings and more boots: about
+26 of main to see it once with 95% odds, and on the order of 60 of each
+build to tell the two apart.
+
+The Finder at rest (2026-12-10). The frame-presentation work saw 15 to
+36 compiles and 200 to 270 invalidations a second while the guest sat
+idle at the Finder. Three idle boots of e7a9757c (`screen seamless`,
+`jit true`, `rave false`, `opengl false`, no sound, no network, 256 MB)
+with `SS_JIT_STATS` and `SS_JIT_DUMP`, counted from 20 s after the
+Finder, found three things.
+
+- Invalidations: 200 to 270 ranges a second, each a single 32-byte
+  line. The compiled icbi invalidates each line at once. With icbi left
+  to the interpreter (`SS_JIT_DENY=31.982`), which joins contiguous
+  lines until an isync, the same idle made 1 to 3 ranges a second. So
+  the guest flushes runs of contiguous lines.
+- Recompiles: 15 to 36 blocks a second dropped and compiled again, the
+  same either way, with about 31,000 to 33,000 blocks live. The dump
+  shows about 25 pcs compiled again and again, each 1 to 1.5 times a
+  second, in about 10 KB of RAM (the address differs from boot to
+  boot). The guest words there, read 12 times 1 s apart while they were
+  being recompiled, never changed. So the guest flushes code that it has
+  not changed. Reads 1 s apart would miss a change made and undone in
+  between.
+- Lookups: 48,000 to 74,000 returns to the dispatcher a second, 94 to
+  96% of them blr or bctr to a target that is compiled, which the jump
+  cache should have taken. The hottest targets are the 68k emulator's
+  opcode handlers, 8 bytes apart in the table at `ROM_BASE` + 0x480000,
+  such as +0x10370, +0x14370 and +0x24370. Those three share one jump
+  cache slot, which was the low 12 bits of the word address. So the
+  idle Finder's 68k code went back to the dispatcher on nearly every 68k
+  instruction, and any 68k code would.
+
+What can be avoided:
+
+1. Joining the compiled icbi's lines, as the interpreter does, would cut
+   the ranges about a hundredfold but not the recompiles. It puts the
+   flush off until the isync, as the interpreter always has. Done next
+   (below).
+2. The recompiles could be avoided only by keeping a dropped block and
+   taking it back when its guest words are unchanged. At 15 to 36 a
+   second, that is not worth its complexity.
+3. Folding the bits above the table's size into the jump cache slot
+   would part those handlers. To be done after 1, and measured.
+
+icbi joins its lines (2026-12-11). The compiled icbi hands its line to
+the CPU's `add_icbi_line()`, which the interpreter's icbi now calls too:
+a line that follows on from the pending run joins it, any other line
+invalidates the run first and starts a new one, and isync invalidates
+what is left. icbi still ends its block and returns to the dispatcher.
+Counted at the Finder at rest as above, from 22 s to 77 s after the
+Finder came up. Before: build o (e7a9757c, plus the lmw/stmw path and
+jump-cache counts of the next steps, which do not touch icbi). After:
+two boots of the change alone.
+
+| A second | Before | After, boot 1 | After, boot 2 |
+|---|---|---|---|
+| Ranges | 227 | 2.1 | 2.2 |
+| Ranges over code | 12.5 | 2.1 | 2.1 |
+| Blocks dropped | 17.9 | 17.4 | 17.9 |
+| Dispatcher lookups | 49,500 | 46,400 | 47,800 |
+
+No full flushes after the boot in any of them. The ranges fell a
+hundredfold, as with icbi left to the interpreter. The recompiles did
+not change: a run that now arrives as one range drops the same blocks
+its lines dropped one by one. About every 1.6 s the guest flushes the
+same 10 KB or so of code it has not changed.
+
+Gates: the self-test, 0 of 33 failed; the checker over the Graphing
+Calculator demo, 1.13 × 10^9 blocks, none differing; two seamless boots,
+both clean. The checker over the Quake III demo was first stopped
+partway, when another branch's timing took the machine, at 2.23 × 10^9
+blocks with none differing; the full run, later, checked 2.57 × 10^9
+blocks, none differing, and the demo ran to its end (1,346 frames).
+What they do not cover: the checker skips blocks with an icbi, and
+before an isync block's compiled run its interpreted run has
+already flushed the pending lines. So the compiled isync's flush and
+exit, now taken after every run of icbi lines (about twice a second at
+the Finder), are not checked; the boots and the demo runs go through
+them. The risk: code that runs what it has just flushed with icbi, with
+no isync between, runs the old code until the next isync or the next
+icbi elsewhere. The architecture asks for the isync there, and the
+interpreter has always worked this way.
+
+Failed compiles at boot rose from 29 to about 100 with this change. A
+range of 16 KB or more empties the cache of failed compiles, and
+coalesced runs reach that size. That is about 70 more one-instruction
+attempts a boot, not worth changing.
+
+A shut-down that did not finish (2026-12-11). During the Linux port
+work, one power-key shut-down in three on the Mac stayed up over 4
+minutes, with the JIT on and a build of main. The desktop and menus
+were gone, Ticks kept running, and a whole core was busy. A sample of it
+puts 45% in `ppc_jit_aarch64_compile` and `jit_compile_block`, but only
+at the lines that find a compiled block and return it, with no code
+generation. The rest is in three addresses of compiled code. So the
+guest was going round a loop of a few blocks that came back to the
+dispatcher every time; it was not recompiling. What it was waiting for
+is not known. On main, that lookup goes through `jit_compile_block`,
+whose large stack frame is probed on every call: 10% of the sample. On
+this branch the lookup returns without that call.
+
+Tried here with the same disk image, ROM and settings (window
+1024×768, RAVE, sound, slirp, JIT on), SS_JIT_STATS on, each on a fresh
+copy of the disk, with the key 30 s or 5 s after the Finder:
+
+| Build | Shut-downs | Done within 6 s of the key |
+|---|---|---|
+| main | 5 | 5 |
+| e7a9757c (icbi a line at a time) | 3 | 3 |
+| icbi joined | 6 | 6 |
+
+The load was 7 to 24. In two more runs, both on main's build, the key
+came while Graphing Calculator, a startup item on that disk, was still
+opening. No dialog was shown, the shut-down never began, and the guest
+sat idle (93% of its sample in `idle_wait`). That is the script's
+timing, not this fault. During a shut-down about 600 blocks are dropped
+and 6,300 compiled, with or without the icbi change; the ranges are
+2,100 a line at a time, 70 joined. At 1 in 3, 14 clean shut-downs in a
+row would come about 0.3% of the time, so that run differed in some way.
+A guess: its disk had been booted before, while each of these started
+from a fresh copy, as did the repeat that shut down at once. Nothing
+points at the invalidation work. For the next one: a sample with
+`SS_JIT_DUMP` set would map the three addresses back to guest code, and
+a run with `jit false` would show whether it needs the JIT.
+
+The jump cache slot (2026-12-11). Build o counted, for each blr or bctr
+that went back to the dispatcher although its target was compiled, what
+the target's jump cache slot held. In one seamless boot left at the
+Finder (93 s in all): the target itself, with a flag up, 6,520 times;
+nothing, 818; another pc, 29,208,330. So nearly every such return was
+two targets taking turns in one slot. The block dump of that boot has
+114,679 compiled pcs; 7,609 of them lie in the 68k emulator's handler
+table (`ROM_BASE` + 0x480000, 512 KB), and indexed by the low bits of
+the word address they shared 1,721 of the 4,096 slots, up to 22 to a
+slot. The slot is now the word address with the bits above the table's
+size folded in (`jit_jc_index()`: pc XOR pc shifted down by the table's
+bits, then the table's bits from bit 2), one more instruction in the
+compiled exit. With 4,096 slots the same handlers then use 3,169 slots,
+at most 10 to one. A table four times larger spreads them over 5,782
+slots, at most 4 to one, so the table went from 4,096 to 16,384 slots
+(256 KB; only a full flush clears it).
+
+Counted at the Finder at rest as for icbi above (22 s to 77 s after the
+Finder, one seamless boot each, `SS_JIT_STATS`): build q is fb651ab2,
+r adds the folded slot, s also the larger table. Counts do not depend on
+the load.
+
+| A second | q (fb651ab2) | r: slot folded | s: and 16,384 slots |
+|---|---|---|---|
+| Dispatcher lookups | 46,400 / 47,800 (two boots) | 18,900 | 4,300 |
+| blr/bctr whose slot named another pc | 48,500 (build o) | 17,900 | 3,200 |
+| blr/bctr whose slot was right, a flag up | 44 (build o) | 94 | 103 |
+| Ranges | 2.1 / 2.2 | 2.1 | 2.1 |
+| Blocks dropped | 17.4 / 17.9 | 17.9 | 17.9 |
+
+Build q has no slot counts; build o (e7a9757c plus the counts) stands in
+for it there. So the Finder at rest goes back to the dispatcher about
+eleven times less often. Over the Graphing Calculator demo, build s
+looked up 20.8 million blocks in 171 s, 19.2 million of them blr or
+bctr whose slot named another pc. 665b6b58 had 307 million returns over
+a 193 s run of the same demo; the two runs differ in length and
+settings, so that is only a rough comparison, to be redone side by side.
+A table of 65,536 slots (1 MB) was not tried.
+
+Gates for s: the self-test, 0 of 33 failed; `SS_JIT_CHECK=1`, which
+checks that each jump cache entry sits in its own slot and names a live
+block, over a seamless boot left at the Finder (199 checks) and the
+Graphing Calculator demo (512 checks), none failing; seamless boots of r
+and s, all clean. The checker build cannot test this change: it turns
+chaining off, and the jump cache with it.
+
+In the full Quake III checker run of fb651ab2, the power key sent 3 s
+after the Finder came back brought no dialog; a second key 8 s later
+shut the guest down in 9 s. The checker build is slow and the Finder
+was still opening a window: the script's timing, not a fault.
+
+lmw and stmw in RAM (2026-12-11). The compiled lmw and stmw call a
+helper, which moved each word through `safe_lwz` or `safe_stw`: a range
+check per word, and for stmw a store note per word. Over the Graphing
+Calculator demo that was about 1.2 billion calls, all to RAM (above).
+When every word lies in RAM, and for stmw none in the zero page, the
+helpers now move the words directly, and stmw notes its store once (at
+most 128 bytes, within the store check's two lines). Other addresses
+take the old path. Gates: the self-test, 0 of 33 failed; the checker
+build over the Quake III demo, 2.49 × 10^9 blocks checked, none
+differing, the demo to its end (the power key sent 15 s after the
+Finder came back shut it down at once); `SS_JIT_CHECK=1` over a seamless
+boot left at the Finder, 199 checks, none failing; three seamless boots,
+clean. All taken at a load of 5 to 13, none timed.
+
+Timing batch, main (7c5d0b18) against the head (4329d56b), 2026-12-11
+05:53 to 06:14, under the timing lock, one run at a time, alternating:
+three rounds, the second in reverse order, of SRBench and the Quake III
+timedemo, window 1024×768, `SS_JIT_STATS` off. **Under load,
+provisional:** Spotlight's indexers held the 1-minute load at 3.3 to 11
+(10 cores); no run started at 3 or less. A run with a load above 8 at
+either end was repeated, at most twice; six were (all of main), and are
+left out below. Their results were within the spread of the rest
+(SRBench 19.48 and 19.64 s, Quake 57.0, 57.2, 56.9 and 57.0 fps). One
+kept run started above 8: SRBench main in round 1, at 10.8 (third try).
+
+| Run (round, order) | Loads, in run order | main | head | main / head |
+|---|---|---|---|---|
+| SRBench total, s, round 1 | 10.8–6.7, 6.7–5.3 | 19.61 | 5.02 | 3.91 |
+| SRBench, round 2 (head first) | 5.1–4.1, 4.1–5.3 | 19.68 | 5.05 | 3.90 |
+| SRBench, round 3 | 3.6–5.2, 5.2–4.2 | 19.60 | 5.11 | 3.84 |
+| Quake III fps, round 1 | 4.8–3.3, 3.3–5.1 | 57.3 | 94.1 | 0.609 |
+| Quake III, round 2 (head first) | 5.3–3.8, 3.8–3.6 | 57.3 | 94.6 | 0.606 |
+| Quake III, round 3 | 4.4–5.2, 5.2–7.6 | 57.1 | 94.2 | 0.606 |
+
+So SRBench runs 3.9 times as fast as on main (19.63 s to 5.06 s) and the
+Quake III demo 65% faster (57.2 to 94.3 fps, 1,346 frames in 23.5 s to
+14.3 s). Kernel means, main to head: fib 3.39 to 0.89 s, dispatch 3.22 to
+0.40 s, mandel 9.86 to 2.17 s, crc 3.15 to 1.59 s; checksums right in all
+18 runs. Against 2869f364's earlier figures (taken under heavier load,
+7.87 s and 88.4 fps), the later steps took SRBench from 7.87 to 5.06 s,
+most of it in dispatch (1.23 to 0.40 s) and crc (2.76 to 1.59 s), and
+Quake from 88.4 to 94.3 fps; the steps after 2869f364 are not timed one
+by one. No crashes and no guest faults logged in the batch.
+
+Merge of main 6e54f812 (2026-12-11). faa60de5 brings frame-present,
+arm64-spinlock and seamless-fixes into this branch; no file conflicted.
+Main's `sheepshaver_jit_access_valid()` accepts the other displays'
+frame buffer slots (`video_extra_start` to `video_extra_end`), and is
+kept beside e7a9757c's reserved-area range. The slots lie inside the
+reserved area, from `VIDEO_FIRST_BUFFER` (80 MB) for 3 × 48 MB, so
+compiled loads and stores there were already inline on this branch;
+main's range serves the helpers (`safe_lwz`, `safe_stw`, and lmw and
+stmw away from RAM). With the spinlock, spcflags keeps its layout, and
+the compiled code still only loads the flags word. Checks on the merged
+head, 11:21 to 11:37, under the timing lock:
+
+- `SS_JIT_SELFTEST=1`: 0 of 33 failed.
+- The checker build, side by side, not timed. SRBench: 1,897,713,118
+  blocks checked, 0 differed, checksums right. Graphing Calculator demo,
+  150 s: 1,233,510,239 checked, 0 differed.
+- Seamless, `displays 2` (guest displays 3440×1430 and 1512×949),
+  `jit true`: the Applications window dragged four times on display 1,
+  across, and four times on display 2. Display 2's frame buffer equalled
+  its host canvas (0 of 1512×949 pixels differed), and an 8 s `sample`
+  during the display 2 drags found no `mincore` and no
+  `sheepshaver_jit_page_mapped`. Host instructions over each drag and
+  the 1.5 s after it: 14.6 × 10^9 on display 1, 9.0 × 10^9 on display 2.
+  So a drag on display 2 costs no more than one on display 1.
+- SRBench, main 6e54f812 against the merged head, window 1024×768 made
+  hidden (a scratch patch), one run at a time, two pairs, the second in
+  reverse order:
+
+| Pair | Loads, in run order | main | head | main / head |
+|---|---|---|---|---|
+| 1 | 2.81–3.68, 3.68–3.94 | 19.78 | 5.10 | 3.87 |
+| 2 (head first) | 2.93–3.35, 2.95–3.49 | 19.70 | 5.08 | 3.88 |
+
+All four runs ended under load 4. Pair 2 meets the start rule (load 3 or
+less); pair 1's head run started at 3.68. Means 19.74 s and 5.09 s, 3.88
+times as fast, as before the merge (19.63 and 5.06 s). Kernel means,
+main to head: fib 3.52 to 0.85 s, dispatch 3.19 to 0.41 s, mandel 9.84 to
+2.22 s, crc 3.19 to 1.62 s. Checksums right in all four; no faults, no
+crashes. Not run on the merged head: the Quake III demo (no full-screen
+game while the owner is at the Mac), and Windows and Linux builds.
+
 ### Seamless polish: after the owner's test of PR #3 (branch seamless-polish, 2026-12-11)
 
 The owner tested 789eff47 by hand with the Quake III demo and two

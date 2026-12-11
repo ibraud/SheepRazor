@@ -306,6 +306,27 @@ public:
 	// Caches invalidation
 	void invalidate_cache();
 	void invalidate_cache_range(uintptr start, uintptr end);
+	// The interpreter's decoded blocks only; compiled code stays
+	void invalidate_decode_cache();
+	// icbi: the line holding EA joins the lines pending for isync when it
+	// follows on from them. Otherwise the pending lines are invalidated
+	// first, and the line starts a new run. The interpreter's icbi and the
+	// compiled one both come here.
+	void add_icbi_line(uint32 ea) {
+		const uint32 line = ea - (ea % 32);
+		if (line == cache_range.end)
+			cache_range.end += 32;
+		else {
+			execute_invalidate_cache_range();
+			cache_range.start = line;
+			cache_range.end = line + 32;
+		}
+	}
+	// The icbi lines left for isync: [start, end), two words, empty when
+	// they are equal. The compiled isync reads them and calls the flush
+	// only when there are some.
+	const void *pending_icbi_range() const { return &cache_range; }
+	void flush_pending_icbi_range() { execute_invalidate_cache_range(); }
 private:
 	struct { uintptr start, end; } cache_range;
 

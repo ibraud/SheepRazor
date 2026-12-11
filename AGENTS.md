@@ -246,7 +246,10 @@ take a file path.
 
 - The JIT runs only with `jit true`, on Apple silicon. If a fault goes away
   with `jit false`, suspect the JIT (or timing).
-- `SS_JIT_STATS=1`: a line of compile and flush counts every 5 seconds.
+- `SS_JIT_STATS=1`: compile and flush counts every 5 seconds, and the
+  guest PCs where the dispatcher found no block (`PPC-JIT-A64-MISS`
+  lines), with the instruction at each. It costs a little on every return
+  to the dispatcher, so leave it off when timing.
 - `SS_JIT_SELFTEST=1`: runs the self-modifying-code tests at start and
   exits. Exit status 0 means they passed; it needs `jit true`, and exits 1
   without it.
@@ -254,7 +257,12 @@ take a file path.
   nothing. Otherwise give a comma list: `63` is a primary opcode, `31.266`
   a primary opcode with its extended opcode. Bisect with it to find a
   miscompiled instruction.
-- `SS_DISABLE_JIT_CHAIN=1`: no direct jumps between blocks.
+- `SS_DISABLE_JIT_CHAIN=1`: no direct jumps between blocks. It turns the
+  jump cache and the chained branches back off too.
+- `SS_JIT_JUMP_CACHE=0`: blr and bctr always return to the dispatcher,
+  instead of going on in the target's block when it is compiled.
+- `SS_JIT_CHAIN_BACK=0`: branches back (loops) always return to the
+  dispatcher, instead of testing for interrupts and going on.
 - `SS_JIT_FULL_FLUSH=1`: flush the whole code cache on any code change, as
   before per-block invalidation.
 - `SS_JIT_STORE_CHECK=0`: stop catching guest stores over compiled code.
@@ -267,7 +275,9 @@ take a file path.
 - The checker build (`-DPPC_A64_JIT_VERIFY=1`) runs each block on the
   interpreter first and compares the result with the compiled code.
   Differences go to standard error. It turns chaining off.
-- isync, lswx and stswx always go to the interpreter.
+- lswx and stswx always go to the interpreter. icbi gathers a run of
+  lines, compiled or not, and isync invalidates them; isync returns to
+  the dispatcher only when there are lines to invalidate.
 
 ### GPU, RAVE and OpenGL
 
