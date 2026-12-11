@@ -151,6 +151,16 @@ bool seamless_app_active(void)
 	return [NSApp isActive];
 }
 
+// Give the window the keyboard, without activating the application or
+// changing the window's place (if the application is not active, the window
+// has it once the application is)
+void seamless_window_make_key(SDL_Window *window)
+{
+	NSWindow *w = get_nswindow(window);
+	if (w && w.canBecomeKeyWindow && !w.isKeyWindow)
+		[w makeKeyWindow];
+}
+
 // Height of the host menu bar on the main display
 int seamless_host_menubar_height(void)
 {

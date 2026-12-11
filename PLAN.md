@@ -3503,6 +3503,132 @@ mouse grab and no Space.
   hidden by testctl while it was the key window could come back. Made
   hidden from the start, it never becomes key.
 
+### Seamless polish: after the owner's test of PR #3 (branch seamless-polish, 2026-12-11)
+
+The owner tested 789eff47 by hand with the Quake III demo and two
+displays. Passed: clicks and drags on display 2, the redraw delay gone,
+Ctrl-F5 grabbing again in Quake, the grab back after Cmd-Tab. Found:
+
+1. **Restart:** the guest's menu bar goes, and a black strip shows with
+   the Mac's menu bar under it.
+2. **256 colours on display 2:** selecting and deselecting Finder icons
+   leaves a shading on them until the window is redrawn. Display 1 not
+   tried.
+3. **Ctrl-F5 in Quake:** it lets go and grabs again, but the pointer is
+   not reliably visible.
+4. **Spaces:** Ctrl-Left and Ctrl-Right show the game in the desktop Space
+   as well as in its full-screen Space.
+5. **Cmd-Tab from the game** showed the switcher on display 2.
+6. **Cmd-Tab back:** the grab comes back, but the full-screen Space does
+   not; the Dock and the Mac's menu bar stay.
+7. **Ctrl-F2 during the game:** out of full screen, with the Dock and a
+   half-covered Mac menu bar.
+8. **Display 2 during the game** was black.
+9. **Back into the game:** sometimes "the desktop" for a couple of seconds
+   before the game's picture.
+10. **Ctrl-F5 in the Finder** selects an item, as plain F5 does.
+
+**Design: one window, in one Space, while a game has the screen.** In
+desktop mode the overlay, full-screen in its Space on the main display, is
+the emulator's only window on that display. Today only host windows made
+during desktop mode are held back. Those already shown stay on the desktop
+Space, and one of them is the game's own window: DrawSprocket's window is
+up before AutoDesktop's half second. That accounts for item 4. It is a
+likely cause of 6 as well: Cmd-Tab brings back the key window, here the
+game's window on the desktop Space.
+
+- **What is held back is decided again each tick**, by a pure function
+  of the piece's display and two states. That replaces "held when made,
+  shown when desktop mode ends":
+  - desktop mode on: every piece on the main display is held, those
+    already shown included. The Space shows them in the guest screen;
+  - a program hiding the menu bar (AutoDesktop's filtered state, not
+    desktop mode itself): every piece on the other displays is held too
+    (item 8, by the owner's choice: the Mac's desktop and other
+    applications there, not DrawSprocket's black backdrop). This is
+    keyed on the menu bar, not on desktop mode, so that Ctrl-F2 during
+    the game does not bring the backdrop back. Every piece is held, not
+    the backdrop alone, so no window has to be recognised.
+  - A held piece that the guest closes is destroyed without being shown.
+    When the game ends, AutoDesktop waits 1.5 s with the menu bar back
+    before it leaves. DrawSprocket has removed its windows by then, so
+    the backdrop does not come back. The log line at the end of desktop
+    mode counts the windows shown again, to check this.
+- **The overlay becomes the key window before the game's window is
+  hidden.** Otherwise the automatic grab sees no focus and lets go.
+  Cmd-Tab back then returns to the overlay's Space.
+- **The pure part is unit tested.** A background VM cannot show it: the
+  outside guard kills a VM that puts a window on screen. The rest is for
+  the hands-on run.
+- **Not coded on a guess:**
+  - Item 5 may be how macOS places the switcher for any full-screen
+    Space on the main display. The checklist compares it with a native
+    full-screen application first.
+  - Item 9: "the desktop" may be the host's or the guest's. It is looked
+    at again once 4 to 6 are fixed. (Later the same day: the owner
+    believes it was the guest's, so see below.)
+- **The hands-on VM logs** (`SEAMLESS_LOG`, set by its launcher). After
+  the owner's run of PR #3 there was no log of the Space changes, and a
+  Space cannot be entered from a background VM.
+
+**Items 1 and 7: one fault, from the code.** Outside the Space, present
+paints the rows above the guest screen (`seamless_top`, the host menu
+bar's height less the guest's) black. Below them, the guest's own menu
+bar rows are taken only for MBarHeight rows (`seamless.cpp`, the mask). A
+game sets MBarHeight to 0. So, it seems, does the guest while it restarts.
+Then the strip is black and the host's menu bar shows under it, through
+the overlay. The fix, if a restart log confirms it: outside the Space, the
+overlay always covers the host's menu bar in full on the main display.
+Over a game after Ctrl-F2 it shows the guest's top rows (the game's
+picture). Through a restart it shows the guest's top rows, or the empty
+bar where that is already drawn.
+
+**Item 10.** The hotkey acts on F5's release, and its press falls through
+to `case SDLK_F5: return 0x60`, so the guest gets F5 down with no up. Ctrl-F5
+now does as Ctrl-F2 does: it acts on the press, and the press and release
+are both kept from the guest. Plain F5 stays the guest's F5 (key code
+0x60). The Finder selecting an item on F5 looks like its type-to-select on
+the function key's character; this is checked in a background VM before it
+is taken as so.
+
+**Item 3.** The game hides the guest's cursor, and in seamless mode the
+host's cursor is the guest's. After a let-go with the hotkey, while a
+program has the mouse handler, the host shows its arrow whatever the guest
+asks. The cursor code takes the same test, so the guest's next cursor
+change cannot hide it again.
+
+**Item 2** is looked at first on display 2, where the guest frame is
+copied and compared on its own, and at 256 colours on display 1 in the same
+background run.
+
+**Item 9, from the code.** The owner believes the desktop seen on the way
+back into the game was the guest's. A game switched away from gives the
+screen back to the guest's desktop while it is in the background, so
+MBarHeight is back to 20 then. AutoDesktop did not act on the menu bar
+while the emulator was in the background, but it went on counting the
+ticks the bar was up. At the first tick in front again the count was past
+LEAVE_TICKS, so desktop mode ended at once. The game then hid the menu bar
+again, and desktop mode came back after REST_TICKS and ENTER_TICKS (2.5
+s). Now a shown menu bar counts only on settled ticks (in front, not
+between Spaces, no button down). The game has 1.5 s in front to take the
+screen back. A game that ended in the background ends desktop mode 1.5 s
+after the emulator is in front again, instead of at once.
+
+**Coded so far** (unit tests pass; no build run yet):
+- `HoldPiece()` and `AutoDesktop::ProgramHasScreen()` (`seamless.cpp`),
+  with tests for both. `HostFrame` applies the hold to every piece on
+  every tick. A held piece is not raised in a restack, because raising it
+  could show it. Display 2's overlay for drags and menus stays hidden
+  while a program has the screen.
+- Before the piece with the keyboard is hidden, the overlay takes the
+  keyboard (`seamless_window_make_key`, which calls `makeKeyWindow` and
+  does not activate the application).
+- Items 1 and 7: the mask keeps the guest's top rows at MBarHeight 0, at
+  the height the bar last had.
+- Item 10: hotkey-F5 is now handled in `handle_events`, on the press. It
+  is no longer in the event watch on the release.
+- Item 3: `host_arrow()` in `video_sdl3.cpp`.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

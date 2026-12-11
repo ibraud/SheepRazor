@@ -188,6 +188,7 @@ static bool seamless_f2_hotkey = false;		// F2 went down as a hotkey; swallow it
 static bool seamless_right_ctrl = false;	// A right button press is being passed on as Control-click
 static std::vector<int> seamless_right_queue;	// Its steps, one per tick: 1 Control down, 2 button down, 3 button up, 4 Control up, 0 wait
 #endif
+static bool f5_hotkey = false;				// F5 went down as the mouse grab hotkey; swallow its release
 
 // Supported video modes
 using std::vector;
@@ -3374,6 +3375,19 @@ static void seamless_follow_display(void)
 
 // Once per VBL, on the emulation thread: refresh the window mask, queue a
 // redraw of what changed, and let clicks through where the guest shows nothing.
+#ifdef SDL_PLATFORM_MACOS
+// The overlay takes the keyboard from a host window about to be hidden
+// (seamless_host.cpp): in desktop mode it is the window that has the guest
+// screen, and the host then brings its Space back when the application is
+// switched to again, not the Space of a window hidden now
+void VideoOverlayMakeKey(void)
+{
+	extern void seamless_window_make_key(SDL_Window *window);
+	if (sdl_window)
+		seamless_window_make_key(sdl_window);
+}
+#endif
+
 static void seamless_tick(void)
 {
 	if (!sdl_window || !drv)
@@ -4040,13 +4054,49 @@ bool video_can_change_cursor(void)
  */
 
 #ifdef SHEEPSHAVER
+// Let go of with the hotkey while a program has the mouse, the guest's
+// cursor is the program's, and a game has it hidden: the host's, which
+// follows it, was hidden too, and nothing showed where the pointer was. Until
+// the program has the mouse again, the host shows its own arrow.
+// The lock is held over a change of cursor: the arrow is decided on the
+// redraw thread, the guest's cursor set on the emulation thread.
+static bool host_arrow_shown = false;
+static SDL_SpinLock cursor_lock = 0;
+struct CursorLock {
+	CursorLock() { SDL_LockSpinlock(&cursor_lock); }
+	~CursorLock() { SDL_UnlockSpinlock(&cursor_lock); }
+};
+
+static void host_arrow(bool show)
+{
+	if (show == host_arrow_shown)
+		return;
+	CursorLock lock;
+	host_arrow_shown = show;
+	if (show) {
+		SDL_SetCursor(SDL_GetDefaultCursor());
+		SDL_ShowCursor();
+	} else {
+		if (sdl_cursor)
+			SDL_SetCursor(sdl_cursor);
+		private_data == NULL || VideoCursorShown() ? SDL_ShowCursor() : SDL_HideCursor();
+	}
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		seamless::DebugLog("mouse: the host's own arrow %s", show ? "shown, the mouse let go of by hand" : "no longer shown");
+#endif
+}
+
 void video_set_cursor(void)
 {
 	// Set new cursor image if it was changed
+	CursorLock lock;
 	if (sdl_cursor) {
 		SDL_DestroyCursor(sdl_cursor);
 		sdl_cursor = MagCursor(true);
-		if (sdl_cursor) {
+		if (sdl_cursor && host_arrow_shown)
+			;					// Taken up when the arrow is no longer shown
+		else if (sdl_cursor) {
 			// Shown while the guest shows it on any of its displays: on
 			// another display than the first, the first has it hidden
 			private_data == NULL || VideoCursorShown() ? SDL_ShowCursor() : SDL_HideCursor();
@@ -4292,18 +4342,7 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 	}
 #endif
 	switch (event->type) {
-		case SDL_EVENT_KEY_UP: {
-			SDL_KeyboardEvent const &key = event->key;
-			switch (key.key) {
-				case SDLK_F5: {
-					if (is_hotkey_down(key) && !PrefsFindBool("hardcursor")) {
-						hotkey_mouse_grab();
-						return EVENT_DROP_FROM_QUEUE;
-					}
-				} break;
-			}
-		} break;
-
+		// (hotkey-F5 is handled with the other keys, in handle_events())
 		case SDL_EVENT_DROP_FILE:
 			CDROMDrop(event->drop.data);
 			return EVENT_DROP_FROM_QUEUE;
@@ -4460,6 +4499,15 @@ static void handle_events(void)
 					break;
 				}
 #endif
+				// Hotkey-F5 grabs or lets go of the mouse. As hotkey-F2, it
+				// acts when F5 goes down, and neither the press nor the
+				// release reaches the guest. (It used to act on the release
+				// and let the press through, with no release after it.)
+				if (event.key.key == SDLK_F5 && is_hotkey_down(event.key) && !PrefsFindBool("hardcursor")) {
+					f5_hotkey = true;
+					hotkey_mouse_grab();
+					break;
+				}
 				int code = CODE_INVALID;
 				if (use_keycodes && event2keycode(event.key, true) != CODE_HOTKEY)
 					code = keycode_table[event.key.scancode & 0xff];
@@ -4491,6 +4539,10 @@ static void handle_events(void)
 					break;
 				}
 #endif
+				if (event.key.key == SDLK_F5 && f5_hotkey) {
+					f5_hotkey = false;
+					break;
+				}
 				int code = CODE_INVALID;
 				if (use_keycodes && event2keycode(event.key, false) != CODE_HOTKEY)
 					code = keycode_table[event.key.scancode & 0xff];
@@ -5002,6 +5054,9 @@ static void auto_mouse_grab(void)
 			seamless::DebugLog("mouse: let go (%s)", why);
 #endif
 	}
+#ifdef SHEEPSHAVER
+	host_arrow(!mouse_grabbed && mouse_let_go_by_hand && replaced);
+#endif
 }
 
 static inline void do_video_refresh(void)
