@@ -2530,6 +2530,14 @@ Tests:
     swaps). Here neither the run above nor one with two moves (on
     04ec65ad) waited for any swap. Of their six shots, one, taken before
     the pointer moved, is torn at one row.
+  - Quake's menu, as for the copy: shots at 30, 34 and 38 s. With
+    `glgamma true`, rows 259 to 767 match pixel for pixel between this
+    build and the build whose swaps wait (0a7268a7). With `glgamma
+    false`, this build's shots differ from its `true` shots in all
+    115,523 lit pixels of those rows. The `false` run of the waiting
+    build was not taken (the timing lock). In the menu no swap waited and
+    none was dropped. About half the pictures (2,261 to 2,314 of about
+    4,580) went in at a VBL, the rest at a call.
 
 For branch `frame-present`: `GLPicturesWritten()` (in `opengl.h`) counts
 the pictures written into the guest: each at a swap that waits, and each
