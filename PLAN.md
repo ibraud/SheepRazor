@@ -2334,12 +2334,20 @@ nearly all of present was the wait for the GPU.
       was taken 2 s after the close.
     - The pointer was moved over the window and away 3 s in. Its swaps
       waited from then on, and no picture was dropped.
-    - One of the pointer test's three shots is torn: above about row
-      180 it holds one frame, below it the frame before. testctl's `shot`
-      reads the guest's pixels from its own thread, so it can catch a
-      copy half done, in either build; that context's swaps were already
-      waiting. The same test with waiting swaps (0a7268a7) gave three
-      whole shots.
+    - Two of the pointer test's three shots are torn: at one row, both
+      edges of the triangle step sideways by about 5 pixels, so the rows
+      above hold one frame and those below another. The same test with
+      waiting swaps (0a7268a7) gave three whole shots. What was checked:
+      - testctl's `shot` (`capture_screen`) reads the guest's pixels from
+        its own thread, with no lock, so it can catch a copy half done
+        in either build;
+      - the triangle turns 3° a frame, about 5 pixels at its corners, and
+        the test drew 2,200 frames a second with waiting swaps and 2,800
+        with the gated build;
+      - `GLVBL` runs on the emulator thread (the guest's VBL task calls
+        `VideoVBL` as a native op), so two copies never overlap.
+      The tears are taken to be the shot's, not the window's. Whether
+      the gated build tears shots more often was not tested further.
   - The test VMs boot 9.0.4 with `rave true` and `opengl true`, so each
     of these runs rechecked that boot. `tools/rave/gputest`, for the
     change to `rave_gpu`, passed.
