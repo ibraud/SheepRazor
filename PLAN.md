@@ -2131,6 +2131,105 @@ host displays, and no host input events.
   drag, hostcheck twice found 0 host windows for the VM over about 15 s.
   The log had just placed 7, and a third run passed 7/7. Cause unknown.
 
+**The owner's hands-on test of PR #3, and three fixes (2026-12-11).**
+Passed by hand: Ctrl-F2 round trips (the menu bar stays on return), and
+the Quake III demo (it runs; mouse input is good). Not tried, by the
+owner's choice: more than two displays, other hosts. Three faults:
+
+1. *The cursor vanished over guest windows on the second display.* It
+   still worked, unseen. Cause: `video_set_cursor` showed or hid the host
+   cursor by the first display's `cursorVisible` alone. Each display's
+   driver gets its own `cscDrawHardwareCursor`: as the pointer crosses,
+   the display it leaves hides the cursor and the one it reaches shows
+   it. On display 2, display 1's says hidden, and SDL hid the cursor,
+   which on macOS means inside our windows only (cursor rects). Fix: shown
+   while any display shows it (`VideoCursorShown`).
+
+   Checked in a background VM with VIDEO_LOG and the new testctl
+   `cursor` (guest, SDL, each display, hotspot): with the guest pointer
+   moved to display 2, "cursor shown on display 2 at 559,399", display 1
+   hidden, and `ok guest 1 host 1 displays 0 1`. Back on display 1,
+   `displays 1 0`, host still 1. Before the fix SDL's state would have
+   been hidden on display 2. That the cursor is seen there is for the
+   owner to check by hand: a background VM shows no cursor.
+
+   The same crossing broke the hotspot guess. The driver infers a new
+   cursor's hotspot from the move between its hidden and shown draws
+   (`cscDrawHardwareCursor`), per display. On a display the pointer has
+   just reached, the "old" position and hotspot are from its last visit,
+   so a guess could compare positions on two displays. Now, when the
+   pointer comes from another display, the hotspot it had there is kept
+   ("cursor came to display N ... hotspot kept" in VIDEO_LOG). The
+   `cursor` readback gives the hotspot (8,8 for the watch during boot,
+   1,1 for the arrow), but no cursor other than the arrow was moved
+   across displays: that is on the owner's list. In the Quake III demo
+   `cursor` read `guest 0 host 0 displays 0 0` from the game's start to
+   its quit: the game stays cursor-free.
+2. *The empty menu bar stayed on over the full-screen game.* Our
+   placeholder came back whenever the guest's menu-bar rows turned black
+   ("guest screen black" at 07:07:30 in the owner's log, 2 s after the
+   grab), which also happens when a game blanks the screen.
+
+   A first fix kept it off while MBarHeight (0x0BAA) read 0, counting the
+   height only once the guest's menu bar had been seen with a height since
+   the guest last started (`seamless::ResetCount()`): during start-up it
+   reads 0xFFFF, then 0 (07:29:33 to 07:29:42 on the test boot) with no
+   menu bar hidden. In the Quake III demo, in a background VM from
+   07:55:24 to 07:56:30, the height was 0 from the game's start, "guest
+   screen black where its menu bar goes" was logged, and no placeholder
+   was drawn. On quitting, the height went back to 20 at 07:56:29.672
+   with the screen still black, to 0 at 29.718, and to 20 for good when
+   the guest drew its menu bar at 30.755: the placeholder flashed for
+   46 ms.
+
+   So the height is not the test of a hidden menu bar. Kept (8187db13):
+   the placeholder shows only until the guest's own menu bar is first
+   seen, with a height, after each start. Black rows after that are a
+   program's, and when the program is done the guest draws its menu bar
+   again itself, which is what brings one back. The height only guards
+   the start: through a restart the old menu bar stays on the screen (the
+   rows did not turn black in two restarts, so no placeholder shows there,
+   as before), and the height reads -1, then 0, until the guest's own is
+   up. Checked on a boot and a restart with the new log line "the guest's
+   menu bar is up since it started (height 20)": at 08:04:18.974, 10.7 s
+   after the reset, and after the restart at 08:04:42.863, 10.6 s after
+   its reset, not earlier. The Quake run had no reset between the game's
+   start and its quit, so the latch could not have dropped there. This
+   final form was not run against Quake (see below); it is on the
+   owner's list.
+3. *Ctrl-F5 in the Finder left no cursor.* In seamless mode the host
+   cursor is the guest's, and a grab (SDL relative mode) hides it and
+   holds it still. The owner's press at 07:11:55 put relative mode on for
+   all 7 windows. Two ways out were weighed: a cursor shown during the
+   grab, or the hotkey only letting go. The first would mean a hidden but
+   moving pointer drawn by us, against SDL's own warping in relative mode,
+   and risk to Quake's input, which works; and it cannot be checked in a
+   background VM. Chosen: in seamless mode Ctrl-F5 grabs only while a
+   program has replaced the ADB mouse handler (`ADBMouseHandlerReplaced`),
+   as InputSprocket games do; otherwise it only lets go. Window mode
+   grabs as before, since the guest draws its own cursor there.
+
+   Checked with testctl `grab hotkey` (new; it presses the hotkey on the
+   redraw thread) in the Finder: "mouse: hotkey: not grabbed, as no
+   program has replaced the mouse handler", `grabbed 0`, cursor state
+   unchanged. Letting go and grabbing again in a game with the hotkey is
+   left to the owner: a background VM gets no grab.
+
+The test VM ran at 26–33% CPU idle in the Finder (seamless, two
+displays, JIT on), over the 20% asked of a second emulator during another
+branch's timing slot.
+
+*A background VM's full-screen game comes to the front.* The Quake run
+was in a VM opened with `open -g`, reniced, while the owner was at the
+Mac. When the game went full-screen (07:55:28) its black 3440x1430
+window covered the main display, in front of the other apps. Our app was
+then activated, probably by a click on that window, and grabbed the mouse
+twice: 07:55:32.043 to 33.250, and 07:55:36.241 to 42.292, relative mode
+on for all 10 windows; a click at 07:55:34.201 went to the guest. So no
+full-screen game is to be run in a background VM while someone is at the
+host. Whether a game's full-screen window should come in front while the
+emulator is not the active app is a product question, not changed here.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
