@@ -1531,7 +1531,17 @@ int sheepshaver_cpu::jit_self_test()
 		for (int j = 0; j < (int)(sizeof(ls_forms) / sizeof(ls_forms[0])); j++) {
 			WriteMacInt32(p, ls_forms[j]); p += 4;
 		}
-		const uint32 out_size = 0x858;
+		// Then the operations again, from RUN on in the output, with no mffs
+		// between them, so that the JIT leaves out the FPRF updates that a
+		// later one overwrites; mffs only at the end.
+		enum { RUN = 0x860 };
+		for (int k = 0; k < n_ops; k++) {
+			WriteMacInt32(p, ops[k]); p += 4;
+			WriteMacInt32(p, 0xd8050000 | (RUN + k * 8)); p += 4;			// stfd f0,RUN+k*8(r5)
+		}
+		WriteMacInt32(p, 0xfc00048e); p += 4;								// mffs f0
+		WriteMacInt32(p, 0xd8050000 | (RUN + n_ops * 8)); p += 4;			// stfd f0,RUN+n_ops*8(r5)
+		const uint32 out_size = RUN + (n_ops + 1) * 8;
 		WriteMacInt32(p, BLR);
 		invalidate_cache();
 		const uint32 saved_fpscr = fpscr();
@@ -1565,15 +1575,16 @@ int sheepshaver_cpu::jit_self_test()
 			fails += !ok;
 			runs++;
 			if (ls_bad >= 0)
-				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s FAILED in the loads and stores at +%03x: interpreted %08x, compiled %08x\n",
-						modes[m].name, ls_bad, ReadMacInt32(out[0] + ls_bad), ReadMacInt32(out[1] + ls_bad));
+				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s FAILED in the %s at +%03x: interpreted %08x, compiled %08x\n",
+						modes[m].name, ls_bad < RUN ? "loads and stores" : "run without mffs",
+						ls_bad, ReadMacInt32(out[0] + ls_bad), ReadMacInt32(out[1] + ls_bad));
 			if (bad >= 0)
 				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s FAILED at %08x: interpreted %016llx fpscr %016llx, compiled %016llx fpscr %016llx\n",
 						modes[m].name, ops[bad],
 						(unsigned long long)ReadMacInt64(out[0] + bad * 16), (unsigned long long)ReadMacInt64(out[0] + bad * 16 + 8),
 						(unsigned long long)ReadMacInt64(out[1] + bad * 16), (unsigned long long)ReadMacInt64(out[1] + bad * 16 + 8));
 			else if (ls_bad < 0)
-				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s %s (%d operations, then loads and stores; fpscr %08x/%08x, cr %08x/%08x)\n",
+				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s %s (%d operations, then loads and stores, then the operations without mffs; fpscr %08x/%08x, cr %08x/%08x)\n",
 						modes[m].name, ok ? "ok" : "FAILED", n_ops, end_fpscr[0], end_fpscr[1], end_cr[0], end_cr[1]);
 		}
 		fpscr() = saved_fpscr;

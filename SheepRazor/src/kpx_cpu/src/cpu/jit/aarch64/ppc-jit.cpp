@@ -91,6 +91,7 @@ static struct {
 	uint64_t compiles, failed, flush_full, flush_range, flush_other, ranges, range_bytes;
 	uint64_t range_hits, dropped, links, unlinks, sites_full, checks;
 	uint64_t store_lines, store_hits;
+	uint64_t fprf_updates, fprf_dead;
 	uint32_t last_flush_start, last_flush_end;
 } jit_stats;
 static int jit_stats_on = -1;
@@ -135,8 +136,9 @@ static void jit_stats_report(void) {
 	        (unsigned long long)jit_stats.range_hits, (unsigned long long)jit_stats.dropped,
 	        (unsigned long long)jit_stats.links, (unsigned long long)jit_stats.unlinks,
 	        (unsigned long long)jit_stats.sites_full, (unsigned long long)jit_stats.checks);
-	fprintf(stderr, "PPC-JIT-A64-STATS: stores into lines with code %llu, over code %llu\n",
-	        (unsigned long long)jit_stats.store_lines, (unsigned long long)jit_stats.store_hits);
+	fprintf(stderr, "PPC-JIT-A64-STATS: stores into lines with code %llu, over code %llu; FPRF updates compiled %llu, of them jumped over %llu\n",
+	        (unsigned long long)jit_stats.store_lines, (unsigned long long)jit_stats.store_hits,
+	        (unsigned long long)jit_stats.fprf_updates, (unsigned long long)jit_stats.fprf_dead);
 }
 
 /* SS_JIT_DENY: instructions left to the interpreter, for finding a
@@ -1488,9 +1490,65 @@ static void patch_b_to_here(uint32_t *loc) {
 	*loc = 0x14000000 | ((uint32_t)off & 0x3FFFFFF);
 }
 
+/* The last FPRF update emitted in the block being compiled, [start, end),
+ * while nothing has read FPSCR since; start is NULL otherwise. A block is
+ * straight-line code that leaves only at its end, and each update writes
+ * all five FPRF bits, under the same VE test. So when a second update
+ * comes and nothing between read FPSCR or changed VE (jit_fprf_barrier()),
+ * the first is dead, and becomes a branch over itself: FPRF is worked out
+ * only where something can read it, at the last update before a reader
+ * or the block's end. */
+static uint32_t *jit_fprf_start, *jit_fprf_end;
+
+/* Something about to read or write FPSCR other than through an FPRF update */
+static inline void jit_fprf_barrier(void) {
+	jit_fprf_start = NULL;
+}
+
+/* Whether op, compiled, leaves a pending FPRF update dead-able: it does not
+ * touch FPSCR, or (fcmpu, fcmpo) only rewrites FPCC, which the next update
+ * overwrites, or it is an update itself. Non-FP instructions qualify: only
+ * the mtfsf and mffs helpers read or write FPSCR in the middle of a block.
+ * Every other opcode 59 or 63 form is a barrier, so that one compiled later
+ * is safe until it is added here. Mirrors the case 59 and 63 decoding. */
+static bool jit_fprf_keeps_pending(uint32_t op) {
+	const uint32_t opc = op >> 26;
+	if (opc != 59 && opc != 63)
+		return true;
+	if (op & 1)
+		return false;
+	switch ((op >> 1) & 0x1F) {
+	case 18: case 20: case 21: case 25: case 28: case 29: case 30: case 31:
+		return true;	/* arithmetic */
+	case 23:
+		return opc == 63;	/* fsel */
+	}
+	if (opc == 63)
+		switch ((op >> 1) & 0x3FF) {
+		case 0: case 32:	/* fcmpu, fcmpo */
+		case 12: case 15:	/* frsp, fctiwz */
+		case 40: case 72: case 136: case 264:	/* fneg, fmr, fnabs, fabs */
+			return true;
+		}
+	return false;
+}
+
+static void emit_fprf_update(bool single);
+
 /* FPSCR[FPRF] from the double in D0, as fp_classify() does: of a double, or
  * (single) of the float D0 holds exactly. Clobbers x0-x4 and the flags. */
 static void emit_fprf_from_d0(bool single) {
+	if (jit_fprf_start) {
+		*jit_fprf_start = 0x14000000 | ((uint32_t)(jit_fprf_end - jit_fprf_start) & 0x3FFFFFF); /* B end */
+		jit_stats.fprf_dead++;
+	}
+	jit_fprf_start = jit_code_ptr;
+	emit_fprf_update(single);
+	jit_fprf_end = jit_code_ptr;
+	jit_stats.fprf_updates++;
+}
+
+static void emit_fprf_update(bool single) {
 	/* Normal: biased exponent in [lo, lo + span] */
 	const uint32_t lo = single ? 0x381 : 1, span = single ? 0xFD : 0x7FD;
 	emit32(0x9E660000 | (0 << 5) | RTMP1);                              /* FMOV X1,D0 */
@@ -4559,6 +4617,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 	jit_code_ptr = jit_cache_wp;
 	jit_compiling_block_pc = pc;
 	jit_compile_sites = -1;
+	jit_fprf_barrier();
 
 	/* Prologue: save callee-saved regs, set x20 = regs ptr from x0 */
 	a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
@@ -4674,6 +4733,9 @@ __attribute__((noinline)) static bool jit_compile_block(
 		if ((op >> 26) == 31 && ((op & 0x400)
 		    || (((op >> 1) & 0x3FF) == 467 && (((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0)) == 1)))
 			lazy_flush_cr0();
+
+		if (!jit_fprf_keeps_pending(op))
+			jit_fprf_barrier();
 
 		if (jit_denied(op) || !compile_one(op, cur_pc)) {
 			jit_total_miss++;
