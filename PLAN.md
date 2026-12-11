@@ -2054,6 +2054,26 @@ in a row was reported as stale.
 - RAVE (`present` in rave.cpp) and OpenGL (the swap in opengl.cpp) write
   their pictures into the guest frame, so the same compare finds them.
 
+**OpenGL pictures at the VBL, for the merge with branch `macos86`
+(2026-12-10).** On that branch `VideoVBL()` calls `GLVBL()` after the
+`emerg_quit` check, and `GLVBL()` can write a deferred GL picture into
+the guest frame on the emulation thread.
+
+- The compare reads the whole frame against its copy, with no dirty
+  tracking and no hash, so it finds those writes as it finds any other.
+- VBLs come from the 60 Hz tick (`INTFLAG_VIA`), not from the redraw
+  thread, so the seamless trigger (change 4) does not hold them back.
+- `GLVBL()` runs before `present_sdl_video()`, whose rectangle the redraw
+  thread computed earlier. A picture written there goes out at the VBL
+  after the compare that finds it, as on main.
+- One delay is new. After a quiet spell (15 compares with no change and
+  no input: 250 ms in window mode, 125 ms at 120 Hz), the next compare
+  can be up to 67 ms away, so the first picture after a pause can be up
+  to 67 ms late. The pictures after it come at full rate.
+- To remove it at the merge: have the GL delivery (and RAVE's `present`)
+  bump an atomic counter that `QuietCompare::due()` checks, as it checks
+  `host_input_count`. Not tried with the macos86 code.
+
 **Not done:**
 
 - Vsync and presenting from the redraw thread: the present runs on the
