@@ -391,8 +391,22 @@ void VideoConnectChanged(void)
  *  found: 2 MB of the guest's RAM are searched at each tick, so the whole
  *  of it is gone through every two seconds or so (256 MB), and a Finder
  *  that has been started again is found again. At 8 MB a tick this took
- *  about 2% of a processor core.
+ *  about 2% of a processor core. The search is made only while a display
+ *  has such rows; a display that gets them later finds the routine within
+ *  those two seconds.
  */
+
+static bool any_wide_rows(void)
+{
+	if (primary_ctx.modes[*primary_ctx.cur].viRowBytes > 8191)
+		return true;
+	for (int i = 0; i < VIDEO_EXTRA_MAX; i++) {
+		const ExtraDisplay &x = extras[i];
+		if (x.present && !x.inactive && x.cur >= 0 && x.cur < (int)(sizeof(x.modes) / sizeof(x.modes[0])) && x.modes[x.cur].viRowBytes > 8191)
+			return true;
+	}
+	return false;
+}
 
 static void patch_finder_row_bytes(void)
 {
@@ -400,7 +414,7 @@ static void patch_finder_row_bytes(void)
 	static const uint8 code[16] = { 0xa8,0x85,0x00,0x04, 0xa8,0x05,0x00,0x20, 0x54,0x9b,0x04,0xfe, 0x83,0x85,0x00,0x00 };
 	const uint32 chunk = 2 * 1024 * 1024;
 	static uint32 pos = 0;
-	if (RAMSize < sizeof(code) || RAMBaseHost == NULL)
+	if (RAMSize < sizeof(code) || RAMBaseHost == NULL || !any_wide_rows())
 		return;
 	if (pos >= RAMSize)
 		pos = 0;
