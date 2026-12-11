@@ -30,8 +30,8 @@
 // address found at XLM_GAMEPAD_ENTRY and jumps there with r12 set to its
 // number below. The driver itself is gamepad/gamepad.cpp.
 //
-// tools/gamepad/mkprobe.py makes a small test application whose main
-// routine enters the same way, with r12 = GAMEPAD_PROBE_MAIN.
+// The same script makes a small test application whose main routine
+// enters the same way, with r12 = GAMEPAD_PROBE_MAIN.
 
 // Numbers the stubs put in r12
 enum {
@@ -75,13 +75,13 @@ enum {
 	ISP_DEVICE_GET_ELEMENT_LIST
 };
 
-// Layout of the probe application's data section; tools/gamepad/mkprobe.py
-// must agree. Its imports are listed in gamepad.cpp and in mkprobe.py.
+// Layout of the probe application's data section; tools/gamepad/mkdriver.py
+// must agree. Its imports are listed in gamepad.cpp and in mkdriver.py.
 enum {
 	GAMEPAD_PROBE_MAIN_TVECT = 0,
-	GAMEPAD_PROBE_IMPORTS = 8,			// 24 imported TVECT addresses
-	GAMEPAD_PROBE_IMPORT_COUNT = 24,
-	GAMEPAD_PROBE_QD = 128,				// QuickDraw's globals, 206 bytes
+	GAMEPAD_PROBE_IMPORTS = 8,			// 44 imported TVECT addresses
+	GAMEPAD_PROBE_IMPORT_COUNT = 44,
+	GAMEPAD_PROBE_QD = 256,				// QuickDraw's globals, 206 bytes
 	GAMEPAD_PROBE_SCRATCH = 512,
 	GAMEPAD_PROBE_SCRATCH_SIZE = 4096,
 	GAMEPAD_PROBE_DATA_SIZE = GAMEPAD_PROBE_SCRATCH + GAMEPAD_PROBE_SCRATCH_SIZE

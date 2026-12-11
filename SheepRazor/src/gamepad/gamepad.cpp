@@ -1155,20 +1155,58 @@ std::string GamepadTestCommand(const char *args)
 
 
 /*
- *  The probe application (tools/gamepad/mkprobe.py)
+ *  The probe application (tools/gamepad/mkdriver.py)
+ *
+ *  Opened by hand, it lists InputSprocket's devices and shows the values of
+ *  our devices' elements, as ISp reads them, in a window until a key,
+ *  File > Quit or the close box quits it. With GAMEPAD_PROBE=test
+ *  in the emulator's environment it runs a scripted check instead, with a
+ *  virtual controller of its own, and writes PASS or FAIL to GAMEPAD_LOG.
  */
 
 namespace {
 
 enum {
+	// InterfaceLib
 	P_INIT_GRAF, P_INIT_FONTS, P_INIT_WINDOWS, P_INIT_MENUS, P_TE_INIT, P_INIT_DIALOGS, P_INIT_CURSOR, P_DELAY,
 	P_EXIT_TO_SHELL,
+	P_NEW_CWINDOW, P_DISPOSE_WINDOW, P_SET_PORT, P_TEXT_FONT, P_TEXT_SIZE, P_MOVE_TO, P_DRAW_STRING,
+	P_ERASE_RECT, P_WAIT_NEXT_EVENT, P_BEGIN_UPDATE, P_END_UPDATE, P_FIND_WINDOW, P_DRAG_WINDOW,
+	P_TRACK_GO_AWAY, P_NEW_MENU, P_APPEND_MENU, P_INSERT_MENU, P_DRAW_MENU_BAR, P_MENU_SELECT, P_HILITE_MENU,
+	// InputSprocketLib
 	P_ISP_GET_VERSION, P_ISP_STARTUP, P_ISP_SHUTDOWN, P_ISP_DEVICES_EXTRACT, P_ISP_DEVICE_GET_DEFINITION,
 	P_ISP_DEVICE_GET_ELEMENT_LIST, P_ISP_ELEMENT_LIST_EXTRACT, P_ISP_ELEMENT_GET_INFO,
 	P_ISP_ELEMENT_NEW_VIRTUAL_FROM_NEEDS, P_ISP_ELEMENT_DISPOSE_VIRTUAL, P_ISP_INIT, P_ISP_STOP,
 	P_ISP_ELEMENT_GET_SIMPLE_STATE, P_ISP_TICKLE, P_ISP_DEVICES_ACTIVATE_CLASS,
 	P_IMPORT_COUNT
 };
+static_assert(P_EXIT_TO_SHELL == 8, "mkdriver.py's stub calls the ninth import");
+static_assert(P_IMPORT_COUNT == GAMEPAD_PROBE_IMPORT_COUNT, "gamepad.h counts the probe's imports");
+static_assert(GAMEPAD_PROBE_IMPORTS + 4 * GAMEPAD_PROBE_IMPORT_COUNT <= GAMEPAD_PROBE_QD &&
+	GAMEPAD_PROBE_QD + 206 <= GAMEPAD_PROBE_SCRATCH, "the probe's data section overlaps");
+
+// Its scratch room
+enum {
+	PS_DELAY = 0,				// Delay's result
+	PS_COUNT = 4,
+	PS_DEVICES = 8,				// 16 references
+	PS_LIST = 72,
+	PS_ELEMENTS = 76,			// 32 references
+	PS_INFO = 256,				// An element's info
+	PS_NEEDS = 1024,			// 5 needs
+	PS_VIRTUAL = 1600,			// Their 5 virtual elements
+	PS_VALUE = 1632,
+	PS_DEFINITION = 1640,		// A device's definition
+	PS_EVENT = 1736,			// An EventRecord
+	PS_WINDOW = 1752,			// FindWindow's window
+	PS_RECT = 1760,
+	PS_BOUNDS = 1768,			// Where the window may be dragged
+	PS_TEXT = 1776,				// A Str255
+	PS_MENU_TITLE = 2032,		// Str15s
+	PS_MENU_ITEM = 2048,
+	PS_END = 2064
+};
+static_assert(PS_END <= GAMEPAD_PROBE_SCRATCH_SIZE, "the probe's scratch room is too small");
 
 uint32 p_import(uint32 toc, int which)
 {
@@ -1177,8 +1215,321 @@ uint32 p_import(uint32 toc, int which)
 
 void p_delay(uint32 toc, int ticks)
 {
-	call_macos2(p_import(toc, P_DELAY), ticks, toc + GAMEPAD_PROBE_SCRATCH);
+	call_macos2(p_import(toc, P_DELAY), ticks, toc + GAMEPAD_PROBE_SCRATCH + PS_DELAY);
 }
+
+// One of InputSprocket's devices; the elements only for ours
+struct ProbeDevice {
+	uint32 ref;
+	std::string name;
+	uint32 cls, identifier;
+	std::vector<uint32> elements, kinds, labels, values;
+	std::vector<std::string> names;
+	std::vector<bool> read;
+};
+
+// The list of devices, written to the log
+std::vector<ProbeDevice> probe_devices(uint32 toc)
+{
+	const uint32 s = toc + GAMEPAD_PROBE_SCRATCH;
+	const uint32 count_p = s + PS_COUNT, devices = s + PS_DEVICES, list_p = s + PS_LIST, elements = s + PS_ELEMENTS;
+	const uint32 info = s + PS_INFO, def = s + PS_DEFINITION;
+	std::vector<ProbeDevice> out;
+	WriteMacInt32(count_p, 0);
+	const int16 e = (int16)call_macos3(p_import(toc, P_ISP_DEVICES_EXTRACT), 16, count_p, devices);
+	const uint32 ndev = ReadMacInt32(count_p);
+	glog("probe: %u devices (%d)", ndev, e);
+	for (uint32 i = 0; i < ndev && i < 16; i++) {
+		ProbeDevice d;
+		d.ref = ReadMacInt32(devices + 4 * i);
+		Mac_memset(def, 0, DEVICE_DEF_SIZE);
+		call_macos3(p_import(toc, P_ISP_DEVICE_GET_DEFINITION), d.ref, DEVICE_DEF_SIZE, def);
+		d.name = pstring(def);
+		d.cls = ReadMacInt32(def + 64);
+		d.identifier = ReadMacInt32(def + 68);
+		glog("probe:  device %#x \"%s\" class %s identifier %s", d.ref, d.name.c_str(), fourcc(d.cls).c_str(),
+			fourcc(d.identifier).c_str());
+		if (d.identifier == OUR_IDENTIFIER) {
+			WriteMacInt32(list_p, 0);
+			call_macos2(p_import(toc, P_ISP_DEVICE_GET_ELEMENT_LIST), d.ref, list_p);
+			WriteMacInt32(count_p, 0);
+			call_macos4(p_import(toc, P_ISP_ELEMENT_LIST_EXTRACT), ReadMacInt32(list_p), 32, count_p, elements);
+			const uint32 nel = ReadMacInt32(count_p);
+			glog("probe:   %u elements", nel);
+			for (uint32 k = 0; k < nel && k < 32; k++) {
+				const uint32 el = ReadMacInt32(elements + 4 * k);
+				Mac_memset(info, 0, ELEMENT_INFO_SIZE);
+				call_macos2(p_import(toc, P_ISP_ELEMENT_GET_INFO), el, info);
+				d.elements.push_back(el);
+				d.labels.push_back(ReadMacInt32(info));
+				d.kinds.push_back(ReadMacInt32(info + 4));
+				d.names.push_back(pstring(info + 8));
+				d.values.push_back(0);
+				d.read.push_back(false);
+				glog("probe:   %s %s \"%s\"", fourcc(d.kinds.back()).c_str(), fourcc(d.labels.back()).c_str(),
+					d.names.back().c_str());
+			}
+		}
+		out.push_back(d);
+	}
+	return out;
+}
+
+// --- Live: the window ---
+
+const int LIVE_LINE = 12, LIVE_MARGIN = 8, LIVE_COLUMN = 220;
+const int LIVE_COLUMNS = 2;				// Of our devices shown
+const int LIVE_LISTED = 8;				// Devices listed
+const int LIVE_ROWS = 3 + LIVE_LISTED + 2 + S_COUNT;
+const int LIVE_WIDTH = LIVE_COLUMNS * LIVE_COLUMN + LIVE_MARGIN, LIVE_HEIGHT = LIVE_ROWS * LIVE_LINE + LIVE_MARGIN;
+
+struct Live {
+	uint32 toc, s, window;
+	std::vector<ProbeDevice> devices;
+	std::vector<uint32> refs;			// ISp's list, to see it change
+};
+
+std::string live_value(uint32 kind, uint32 label, uint32 v)
+{
+	char s[48];
+	if (kind == KIND_AXIS && (label == FOURCC('x','a','x','i') || label == FOURCC('y','a','x','i') ||
+			label == FOURCC('r','x','a','x') || label == FOURCC('r','y','a','x')))	// A stick: middle at rest
+		snprintf(s, sizeof(s), "%+4d%%  %08x", (int)(((int64)v - (int64)AXIS_MIDDLE) * 100 / (int64)AXIS_MIDDLE), v);
+	else if (kind == KIND_AXIS)
+		snprintf(s, sizeof(s), "%4d%%  %08x", (int)((uint64)v * 100 / 0xffffffffull), v);
+	else if (kind == KIND_DPAD) {
+		static const char *dirs[9] = {"idle", "left", "up-left", "up", "up-right", "right", "down-right", "down", "down-left"};
+		snprintf(s, sizeof(s), "%s (%u)", v < 9 ? dirs[v] : "?", v);
+	} else if (kind == KIND_BUTTON)
+		snprintf(s, sizeof(s), "%s", v ? "down" : "up");
+	else
+		snprintf(s, sizeof(s), "%08x", v);
+	return s;
+}
+
+int live_y(int row)
+{
+	return LIVE_MARGIN + 10 + row * LIVE_LINE;
+}
+
+void live_text(Live &l, int column, int row, const std::string &text)
+{
+	const int x = LIVE_MARGIN + column * LIVE_COLUMN, y = live_y(row);
+	const uint32 r = l.s + PS_RECT;
+	WriteMacInt16(r, y - 10);
+	WriteMacInt16(r + 2, x);
+	WriteMacInt16(r + 4, y + 2);
+	WriteMacInt16(r + 6, x + LIVE_COLUMN);
+	call_macos1(p_import(l.toc, P_ERASE_RECT), r);
+	call_macos2(p_import(l.toc, P_MOVE_TO), x, y);
+	write_pstring(l.s + PS_TEXT, text, 255);
+	call_macos1(p_import(l.toc, P_DRAW_STRING), l.s + PS_TEXT);
+}
+
+// The first row of our devices' elements
+int live_first_row(const Live &l)
+{
+	const int listed = (int)l.devices.size() < LIVE_LISTED ? (int)l.devices.size() : LIVE_LISTED;
+	return 2 + listed + 1;
+}
+
+std::string live_element(const ProbeDevice &d, size_t k)
+{
+	char s[80];
+	snprintf(s, sizeof(s), "%-19.19s %s", d.names[k].c_str(), live_value(d.kinds[k], d.labels[k], d.values[k]).c_str());
+	return s;
+}
+
+void live_draw_all(Live &l)
+{
+	const uint32 r = l.s + PS_RECT;
+	WriteMacInt16(r, 0);
+	WriteMacInt16(r + 2, 0);
+	WriteMacInt16(r + 4, LIVE_HEIGHT);
+	WriteMacInt16(r + 6, LIVE_WIDTH);
+	call_macos1(p_import(l.toc, P_ERASE_RECT), r);
+	live_text(l, 0, 0, "Any key, File > Quit or the close box quits.");
+	int ours = 0;
+	for (size_t i = 0; i < l.devices.size(); i++)
+		ours += l.devices[i].identifier == OUR_IDENTIFIER;
+	char line[120];
+	snprintf(line, sizeof(line), "InputSprocket's devices (%d):", (int)l.devices.size());
+	live_text(l, 0, 1, line);
+	for (int i = 0; i < (int)l.devices.size() && i < LIVE_LISTED; i++) {
+		const ProbeDevice &d = l.devices[i];
+		snprintf(line, sizeof(line), "  %.40s  (%s%s)", d.name.c_str(), fourcc(d.cls).c_str(),
+			d.identifier == OUR_IDENTIFIER ? ", a host controller" : "");
+		live_text(l, 0, 2 + i, line);
+	}
+	const int top = live_first_row(l);
+	if (!ours)
+		live_text(l, 0, top, "No host controller yet. Connect one, or turn it on.");
+	int column = 0;
+	for (size_t i = 0; i < l.devices.size() && column < LIVE_COLUMNS; i++) {
+		const ProbeDevice &d = l.devices[i];
+		if (d.identifier != OUR_IDENTIFIER)
+			continue;
+		live_text(l, column, top, d.name.substr(0, 34));
+		for (size_t k = 0; k < d.elements.size() && (int)k < S_COUNT; k++)
+			if (d.read[k])
+				live_text(l, column, top + 1 + (int)k, live_element(d, k));
+		column++;
+	}
+}
+
+// Reads our devices' elements; draws and logs those that changed
+void live_read(Live &l)
+{
+	const uint32 value_p = l.s + PS_VALUE;
+	const int top = live_first_row(l);
+	int column = 0, n = 0;
+	for (size_t i = 0; i < l.devices.size(); i++) {
+		ProbeDevice &d = l.devices[i];
+		if (d.identifier != OUR_IDENTIFIER)
+			continue;
+		n++;
+		std::string changed;
+		for (size_t k = 0; k < d.elements.size(); k++) {
+			WriteMacInt32(value_p, 0);
+			call_macos2(p_import(l.toc, P_ISP_ELEMENT_GET_SIMPLE_STATE), d.elements[k], value_p);
+			const uint32 v = ReadMacInt32(value_p);
+			if (d.read[k] && v == d.values[k])
+				continue;
+			d.values[k] = v;
+			d.read[k] = true;
+			if (column < LIVE_COLUMNS && (int)k < S_COUNT)
+				live_text(l, column, top + 1 + (int)k, live_element(d, k));
+			changed += changed.empty() ? "" : ", ";
+			changed += d.names[k] + " " + live_value(d.kinds[k], d.labels[k], v);
+		}
+		if (!changed.empty())
+			glog("probe: controller %d: %s", n, changed.c_str());
+		column++;
+	}
+}
+
+// Whether ISp's list of devices changed
+bool live_devices_changed(Live &l)
+{
+	const uint32 count_p = l.s + PS_COUNT, devices = l.s + PS_DEVICES;
+	WriteMacInt32(count_p, 0);
+	call_macos3(p_import(l.toc, P_ISP_DEVICES_EXTRACT), 16, count_p, devices);
+	std::vector<uint32> refs;
+	for (uint32 i = 0; i < ReadMacInt32(count_p) && i < 16; i++)
+		refs.push_back(ReadMacInt32(devices + 4 * i));
+	if (refs == l.refs)
+		return false;
+	l.refs = refs;
+	return true;
+}
+
+uint32 probe_live(uint32 toc)
+{
+	Live l;
+	l.toc = toc;
+	l.s = toc + GAMEPAD_PROBE_SCRATCH;
+	int16 e = (int16)call_macos(p_import(toc, P_ISP_STARTUP));
+	glog("probe: live view; ISpStartup %d", e);
+
+	// Below the menu bar, with a title bar and a close box
+	const uint32 r = l.s + PS_RECT, title = l.s + PS_TEXT;
+	WriteMacInt16(r, 60);
+	WriteMacInt16(r + 2, 40);
+	WriteMacInt16(r + 4, 60 + LIVE_HEIGHT);
+	WriteMacInt16(r + 6, 40 + LIVE_WIDTH);
+	write_pstring(title, "Gamepad Probe", 63);
+	const uint32 NO_GROW_DOC_PROC = 4, IN_FRONT = 0xffffffff;
+	l.window = call_macos8(p_import(toc, P_NEW_CWINDOW), 0, r, title, 1, NO_GROW_DOC_PROC, IN_FRONT, 1, 0);
+	if (!l.window) {
+		glog("probe: no window");
+		call_macos(p_import(toc, P_ISP_SHUTDOWN));
+		return 0;
+	}
+	const uint32 MONACO = 4;
+	call_macos1(p_import(toc, P_SET_PORT), l.window);
+	call_macos1(p_import(toc, P_TEXT_FONT), MONACO);
+	call_macos1(p_import(toc, P_TEXT_SIZE), 9);
+	const uint32 bounds = l.s + PS_BOUNDS;
+	WriteMacInt16(bounds, -32000);
+	WriteMacInt16(bounds + 2, -32000);
+	WriteMacInt16(bounds + 4, 32000);
+	WriteMacInt16(bounds + 6, 32000);
+
+	// File > Quit. Shut Down quits an application that takes no Apple
+	// events by choosing that item for it, so without it Shut Down stalls
+	const uint32 FILE_MENU = 128, QUIT_ITEM = 1;
+	write_pstring(l.s + PS_MENU_TITLE, "File", 15);
+	write_pstring(l.s + PS_MENU_ITEM, "Quit/Q", 15);
+	const uint32 menu = call_macos2(p_import(toc, P_NEW_MENU), FILE_MENU, l.s + PS_MENU_TITLE);
+	if (menu) {
+		call_macos2(p_import(toc, P_APPEND_MENU), menu, l.s + PS_MENU_ITEM);
+		call_macos2(p_import(toc, P_INSERT_MENU), menu, 0);
+		call_macos(p_import(toc, P_DRAW_MENU_BAR));
+	} else
+		glog("probe: no menu");
+
+	const uint32 ev = l.s + PS_EVENT, which = l.s + PS_WINDOW;
+	enum { NULL_EVENT = 0, MOUSE_DOWN = 1, KEY_DOWN = 3, UPDATE_EVT = 6 };
+	enum { IN_MENU_BAR = 1, IN_DRAG = 4, IN_GO_AWAY = 6 };
+	const uint32 EVERY_EVENT = 0xffff, SLEEP_TICKS = 2;
+	bool quit = false;
+	while (!quit) {
+		call_macos1(p_import(toc, P_SET_PORT), l.window);
+		// The driver makes and drops devices when ISp tickles it, so look
+		// at the list after that and before reading any element
+		call_macos(p_import(toc, P_ISP_TICKLE));
+		if (live_devices_changed(l)) {
+			l.devices = probe_devices(toc);
+			live_read(l);
+			live_draw_all(l);
+		} else
+			live_read(l);
+
+		if (!(call_macos4(p_import(toc, P_WAIT_NEXT_EVENT), EVERY_EVENT, ev, SLEEP_TICKS, 0) & 0xff))
+			continue;
+		const uint32 message = ReadMacInt32(ev + 2), where = ReadMacInt32(ev + 10);
+		const int what = ReadMacInt16(ev);
+		switch (what) {
+		case KEY_DOWN:
+			quit = true;
+			glog("probe: key %#x", message & 0xffff);
+			break;
+		case MOUSE_DOWN: {
+			WriteMacInt32(which, 0);
+			const int16 part = (int16)call_macos2(p_import(toc, P_FIND_WINDOW), where, which);
+			uint32 choice = 0;
+			if (part == IN_MENU_BAR) {
+				choice = call_macos1(p_import(toc, P_MENU_SELECT), where);
+				call_macos1(p_import(toc, P_HILITE_MENU), 0);
+				quit = choice == (FILE_MENU << 16 | QUIT_ITEM);
+			} else if (part == IN_DRAG && ReadMacInt32(which) == l.window)
+				call_macos3(p_import(toc, P_DRAG_WINDOW), l.window, where, bounds);
+			else if (part == IN_GO_AWAY && ReadMacInt32(which) == l.window)
+				quit = (call_macos2(p_import(toc, P_TRACK_GO_AWAY), l.window, where) & 0xff) != 0;
+			glog("probe: click, part %d, menu choice %08x", part, choice);
+			break;
+		}
+		case UPDATE_EVT:
+			if (message == l.window) {
+				call_macos1(p_import(toc, P_SET_PORT), l.window);
+				call_macos1(p_import(toc, P_BEGIN_UPDATE), l.window);
+				live_draw_all(l);
+				call_macos1(p_import(toc, P_END_UPDATE), l.window);
+			}
+			break;
+		default:
+			if (what != NULL_EVENT)
+				glog("probe: event %d, message %08x", what, message);
+			break;
+		}
+	}
+	call_macos1(p_import(toc, P_DISPOSE_WINDOW), l.window);
+	call_macos(p_import(toc, P_ISP_SHUTDOWN));
+	glog("probe: live view closed");
+	return 0;
+}
+
+// --- The scripted check ---
 
 struct Step {
 	const char *what;
@@ -1186,6 +1537,8 @@ struct Step {
 	int button, down;				// -1: none
 	uint32 expect[5];
 };
+
+uint32 probe_test(uint32 toc);
 
 uint32 probe_main(uint32 toc)
 {
@@ -1202,60 +1555,51 @@ uint32 probe_main(uint32 toc)
 		glog("probe: FAIL, gamepad is off");
 		return 0;
 	}
+	const char *mode = getenv("GAMEPAD_PROBE");
+	if (mode && !strcmp(mode, "test"))
+		return probe_test(toc);
+	return probe_live(toc);
+}
+
+uint32 probe_test(uint32 toc)
+{
 	std::string err;
 	if (!virtual_attach(err)) {
 		glog("probe: FAIL, no virtual gamepad: %s", err.c_str());
 		return 0;
 	}
-	// Wait for SDL's thread to see it
+	// Wait for SDL's thread to see it. Host controllers already there
+	// (others) are listed too, and stay through the unplugging below.
 	bool seen = false;
+	int others = 0;
 	for (int i = 0; i < 120 && !seen; i++) {
+		others = 0;
 		SDL_LockMutex(pad_lock);
-		for (int k = 0; k < MAX_PADS; k++)
+		for (int k = 0; k < MAX_PADS; k++) {
 			if (pads[k].connected && pads[k].id == virtual_id)
 				seen = true;
+			else if (pads[k].connected)
+				others++;
+		}
 		SDL_UnlockMutex(pad_lock);
 		if (!seen)
 			p_delay(toc, 1);
 	}
-	glog("probe: virtual gamepad %s", seen ? "seen" : "NOT seen by the event thread");
+	glog("probe: virtual gamepad %s; %d other controllers", seen ? "seen" : "NOT seen by the event thread", others);
 
-	const uint32 s = toc + GAMEPAD_PROBE_SCRATCH;	// 4 bytes for Delay, then ours
-	const uint32 count_p = s + 4, devices = s + 8, list_p = s + 72, elements = s + 76;
-	const uint32 info = s + 256, needs = s + 1024, virt = s + 1600, value_p = s + 1632, def = s + 1640;
+	const uint32 s = toc + GAMEPAD_PROBE_SCRATCH;
+	const uint32 count_p = s + PS_COUNT, devices = s + PS_DEVICES, needs = s + PS_NEEDS, virt = s + PS_VIRTUAL;
+	const uint32 value_p = s + PS_VALUE, def = s + PS_DEFINITION;
 
 	call_macos1(p_import(toc, P_ISP_GET_VERSION), count_p);	// A NumVersion, through a pointer in r3
 	glog("probe: ISp version %08x", ReadMacInt32(count_p));
 	int16 e = (int16)call_macos(p_import(toc, P_ISP_STARTUP));
 	glog("probe: ISpStartup %d", e);
 
-	e = (int16)call_macos3(p_import(toc, P_ISP_DEVICES_EXTRACT), 16, count_p, devices);
-	const uint32 ndev = ReadMacInt32(count_p);
-	glog("probe: %u devices (%d)", ndev, e);
+	const std::vector<ProbeDevice> listed = probe_devices(toc);
 	int ours = 0;
-	for (uint32 i = 0; i < ndev && i < 16; i++) {
-		const uint32 dev = ReadMacInt32(devices + 4 * i);
-		Mac_memset(def, 0, DEVICE_DEF_SIZE);
-		call_macos3(p_import(toc, P_ISP_DEVICE_GET_DEFINITION), dev, DEVICE_DEF_SIZE, def);
-		const bool mine = ReadMacInt32(def + 68) == OUR_IDENTIFIER;
-		ours += mine;
-		glog("probe:  device %#x \"%s\" class %s identifier %s", dev, pstring(def).c_str(),
-			fourcc(ReadMacInt32(def + 64)).c_str(), fourcc(ReadMacInt32(def + 68)).c_str());
-		if (!mine)
-			continue;
-		WriteMacInt32(list_p, 0);
-		call_macos2(p_import(toc, P_ISP_DEVICE_GET_ELEMENT_LIST), dev, list_p);
-		WriteMacInt32(count_p, 0);
-		call_macos4(p_import(toc, P_ISP_ELEMENT_LIST_EXTRACT), ReadMacInt32(list_p), 32, count_p, elements);
-		const uint32 nel = ReadMacInt32(count_p);
-		glog("probe:   %u elements", nel);
-		for (uint32 k = 0; k < nel && k < 32; k++) {
-			Mac_memset(info, 0, ELEMENT_INFO_SIZE);
-			call_macos2(p_import(toc, P_ISP_ELEMENT_GET_INFO), ReadMacInt32(elements + 4 * k), info);
-			glog("probe:   %s %s \"%s\"", fourcc(ReadMacInt32(info + 4)).c_str(), fourcc(ReadMacInt32(info)).c_str(),
-				pstring(info + 8).c_str());
-		}
-	}
+	for (size_t i = 0; i < listed.size(); i++)
+		ours += listed[i].identifier == OUR_IDENTIFIER;
 
 	// An application's needs: two axes, two buttons and a pad
 	static const struct { const char *name; uint32 kind; uint32 label; } need_list[5] = {
@@ -1346,17 +1690,18 @@ uint32 probe_main(uint32 toc)
 	call_macos(p_import(toc, P_ISP_TICKLE));
 	const uint32 held = read_need(2);
 	virtual_detach();
-	const int unplugged = wait_for(0);
+	const int unplugged = wait_for(others);
 	const uint32 let_go = read_need(2);
-	const bool unplug_ok = unplugged == 0 && held == 1 && let_go == 0;
-	glog("probe: unplugged       %s  %d of our devices listed, Fire %u then %u", unplug_ok ? "ok  " : "FAIL",
-		unplugged, held, let_go);
+	const bool unplug_ok = unplugged == others && held == 1 && let_go == 0;
+	glog("probe: unplugged       %s  %d of our devices listed (%d expected), Fire %u then %u",
+		unplug_ok ? "ok  " : "FAIL", unplugged, others, held, let_go);
 	failures += !unplug_ok;
 	if (!virtual_attach(err))
 		glog("probe: no virtual gamepad again: %s", err.c_str());
-	const int replugged = wait_for(1);
-	glog("probe: plugged in      %s  %d of our devices listed", replugged == 1 ? "ok  " : "FAIL", replugged);
-	failures += replugged != 1;
+	const int replugged = wait_for(others + 1);
+	glog("probe: plugged in      %s  %d of our devices listed (%d expected)", replugged == others + 1 ? "ok  " : "FAIL",
+		replugged, others + 1);
+	failures += replugged != others + 1;
 
 	// Whether ISp gives the new device the application's needs is ISp's
 	// business; note what happens
@@ -1370,7 +1715,8 @@ uint32 probe_main(uint32 toc)
 	call_macos2(p_import(toc, P_ISP_ELEMENT_DISPOSE_VIRTUAL), 5, virt);
 	call_macos(p_import(toc, P_ISP_SHUTDOWN));
 	virtual_detach();
-	glog("probe: %s (%d of our devices, %d failed steps)", ours == 1 && failures == 0 ? "PASS" : "FAIL", ours, failures);
+	glog("probe: %s (%d of our devices, %d expected; %d failed steps)", ours == others + 1 && failures == 0 ? "PASS" : "FAIL",
+		ours, others + 1, failures);
 	return 0;
 }
 

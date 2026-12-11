@@ -322,10 +322,19 @@ take a file path.
 - With `testctl` set, `pad attach` adds a virtual controller inside the
   emulator. `pad axis N VALUE` and `pad button N 0|1` move it. A
   separate process's virtual controller is not seen.
-- "Gamepad Probe.bin" (from `mkdriver.py`) is a check. Put it in Startup
-  Items on a disk copy. At start it attaches a virtual controller, runs
-  InputSprocket as a game would, unplugs and replugs the controller, and
-  quits. It writes `probe: PASS` or `FAIL` to `GAMEPAD_LOG`.
+- "Gamepad Probe.bin" (from `mkdriver.py`) is a check.
+  - Opened by hand, it lists InputSprocket's devices and shows each host
+    controller's sticks, triggers and buttons live, as a game would read
+    them. A key, File > Quit or the close box quits it. Changes also go
+    to `GAMEPAD_LOG`.
+  - With `GAMEPAD_PROBE=test` in the emulator's environment, put it in
+    Startup Items on a disk copy. At start it attaches a virtual
+    controller, runs InputSprocket as a game would, unplugs and replugs
+    the controller, and quits. It writes `probe: PASS` or `FAIL` to
+    `GAMEPAD_LOG`.
+- To keep a test emulator off the host's real controllers, start it with
+  `SDL_JOYSTICK_HIDAPI=0 SDL_JOYSTICK_IOKIT=0 SDL_JOYSTICK_MFI=0` in its
+  environment: SDL then sees only the virtual one.
 
 ### Seamless mode and display
 

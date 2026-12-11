@@ -4720,6 +4720,53 @@ false` and with `jit true`.
 - **The same header test is in `rave_gpu.cpp`** on main, with the same
   risk for its SDL3 GPU code. It is left alone here.
 
+#### Merging main, and the probe's live view (2026-12-11)
+
+- **The merge of main (48bb55a2):**
+  - One conflict, in `prefs_items.cpp`: both `gamepad` and `autodesktop`
+    were kept.
+  - The Release build passed. A boot with `gamepad false` in seamless
+    mode, with the JIT on, reached the Finder and shut down cleanly.
+- **The probe's live view.** A disk has no game that asks ISp for needs,
+  so the probe is how a real controller gets checked.
+  - Opened by hand, the probe lists ISp's devices. For each host
+    controller (two at most) it shows every element's value as ISp reads
+    it. Sticks show as a percentage from the middle plus the raw value,
+    triggers from 0. The D-pad shows its direction, buttons up or down.
+  - Changes also go to `GAMEPAD_LOG`, as `probe: controller N:` lines.
+  - The device list is read again after every ISpTickle, before any
+    element. A controller plugged in or pulled out shows at once, and no
+    element of a disposed device is read.
+  - A key, File > Quit or the close box quits it.
+  - All its code is host code reached from the stub, as before. It uses
+    44 imports, so QuickDraw's globals moved from 128 to 256 in the data
+    section.
+  - `GAMEPAD_PROBE=test` in the emulator's environment runs the old
+    scripted check instead. That check now counts the host controllers
+    already connected and expects them in every step, so it no longer
+    fails beside a real controller. That case has not been run.
+- **Shut Down needs File > Quit.** The first live view had no menus: it
+  quit on any click in the menu bar. With it open, Shut Down stalled, with
+  the Finder in front and the probe running. The system quits a program
+  that takes no Apple events by choosing its Quit item for it, through
+  MenuSelect. With a File menu holding Quit, the log shows the click in
+  the menu bar and MenuSelect returning `00800001` (menu 128, item 1);
+  the probe quit, and the guest shut down within 3 s.
+- **Testing beside the owner's controller.** A controller paired with the
+  Mac must not be taken by a test emulator. `SDL_JOYSTICK_HIDAPI=0
+  SDL_JOYSTICK_IOKIT=0 SDL_JOYSTICK_MFI=0` in the environment leaves SDL
+  with no joystick at all. A small SDL program checked this: 0 joysticks,
+  then 1, the virtual one, once attached. The emulator sets no joystick
+  hints that would undo these. With them, five background boots with
+  `gamepad true` tested:
+  - the live view, with testctl's virtual pad: values, unplugging and
+    plugging in again;
+  - each of the three ways to quit, and Shut Down with the probe open;
+  - the scripted check, which passed.
+
+  The emulator idled at about 28% of a core (reniced, seamless mode),
+  with or without the probe open.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

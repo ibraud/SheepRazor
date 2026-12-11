@@ -13,10 +13,15 @@ writes into OUTDIR (default: here)
                             "SheepRazor Gamepad", exports the four
                             ISpDriver_ routines and imports what it needs
                             from InputSprocketLib.
-  "Gamepad Probe.bin"       a test application. It runs InputSprocket as a
-                            game would, with a virtual controller, and
-                            writes what it sees to GAMEPAD_LOG. Put it in
-                            Startup Items, or open it by hand.
+  "Gamepad Probe.bin"       a test application. Opened by hand, it lists
+                            InputSprocket's devices and shows the host
+                            controllers' sticks, triggers and buttons live
+                            in a window, until a key or File > Quit. With
+                            GAMEPAD_PROBE=test in the emulator's
+                            environment it instead runs InputSprocket as a
+                            game would, with a virtual controller, writes
+                            what it sees to GAMEPAD_LOG and quits; put it
+                            in Startup Items for that.
 
 Both hold only stubs: each puts its number in r12 and jumps to the address
 the emulator keeps at XLM_GAMEPAD_ENTRY. The driver itself is
@@ -27,7 +32,8 @@ once.
 
 Both are MacBinary II files. Put them into a disk image with
     hcopy -m "SheepRazor Gamepad.bin" ":System Folder:Extensions:"
-    hcopy -m "Gamepad Probe.bin" ":System Folder:Startup Items:"
+    hcopy -m "Gamepad Probe.bin" ":"
+(or ":System Folder:Startup Items:" for the scripted test).
 """
 
 import os
@@ -61,7 +67,11 @@ SCRATCH_SIZE = 1024
 PROBE_MAIN = 100
 PROBE_IMPORTS = [
     (b"InterfaceLib", [b"InitGraf", b"InitFonts", b"InitWindows", b"InitMenus", b"TEInit",
-                       b"InitDialogs", b"InitCursor", b"Delay", b"ExitToShell"]),
+                       b"InitDialogs", b"InitCursor", b"Delay", b"ExitToShell",
+                       b"NewCWindow", b"DisposeWindow", b"SetPort", b"TextFont", b"TextSize",
+                       b"MoveTo", b"DrawString", b"EraseRect", b"WaitNextEvent", b"BeginUpdate",
+                       b"EndUpdate", b"FindWindow", b"DragWindow", b"TrackGoAway", b"NewMenu",
+                       b"AppendMenu", b"InsertMenu", b"DrawMenuBar", b"MenuSelect", b"HiliteMenu"]),
     (b"InputSprocketLib", [b"ISpGetVersion", b"ISpStartup", b"ISpShutdown", b"ISpDevices_Extract",
                            b"ISpDevice_GetDefinition", b"ISpDevice_GetElementList",
                            b"ISpElementList_Extract", b"ISpElement_GetInfo",
@@ -70,7 +80,9 @@ PROBE_IMPORTS = [
                            b"ISpDevices_ActivateClass"]),
 ]
 PROBE_EXIT_TO_SHELL = 8                   # Its place among the imports
+PROBE_IMPORT_COUNT = 44
 PROBE_DATA_IMPORTS = 8
+PROBE_DATA_QD = 256                       # QuickDraw's globals, kept by the emulator
 PROBE_DATA_SCRATCH = 512
 PROBE_SCRATCH_SIZE = 4096
 
@@ -196,6 +208,8 @@ def driver():
 
 def probe():
     n_imports = sum(len(names) for _, names in PROBE_IMPORTS)
+    assert n_imports == PROBE_IMPORT_COUNT and PROBE_DATA_IMPORTS + 4 * n_imports <= PROBE_DATA_QD
+    assert PROBE_IMPORTS[0][1][PROBE_EXIT_TO_SHELL] == b"ExitToShell"
     exit_import = PROBE_DATA_IMPORTS + 4 * PROBE_EXIT_TO_SHELL
     code = struct.pack(">11I",
         0x39800000 | PROBE_MAIN,          # main: li r12,PROBE_MAIN
@@ -203,7 +217,7 @@ def probe():
         0x280b0000,                       #       cmplwi r11,0
         0x4182000c,                       #       beq quit
         0x7d6903a6,                       #       mtctr r11
-        0x4e800421,                       #       bctrl  (the emulator runs the test and returns here)
+        0x4e800421,                       #       bctrl  (the emulator runs the probe and returns here)
         0x81820000 | exit_import,         # quit: lwz r12,ExitToShell(r2)
         0x800c0000,                       #       lwz r0,0(r12)
         0x804c0004,                       #       lwz r2,4(r12)
