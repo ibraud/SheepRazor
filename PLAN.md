@@ -2413,7 +2413,7 @@ comes after them.
   the same demo, nearly all `safe_lwz` and `safe_stw` from lmw and stmw,
   which move their words one by one through the helper (599 million
   loads and 593 to 599 million stores, all to RAM). Next: a RAM fast
-  path in the lmw and stmw helpers, in test.
+  path in the lmw and stmw helpers (done: "lmw and stmw in RAM", below).
 
 The checker build (`-DPPC_A64_JIT_VERIFY=1`), blocks checked, 0
 differing in every run:
@@ -2651,6 +2651,20 @@ In the full Quake III checker run of fb651ab2, the power key sent 3 s
 after the Finder came back brought no dialog; a second key 8 s later
 shut the guest down in 9 s. The checker build is slow and the Finder
 was still opening a window: the script's timing, not a fault.
+
+lmw and stmw in RAM (2026-12-11). The compiled lmw and stmw call a
+helper, which moved each word through `safe_lwz` or `safe_stw`: a range
+check per word, and for stmw a store note per word. Over the Graphing
+Calculator demo that was about 1.2 billion calls, all to RAM (above).
+When every word lies in RAM, and for stmw none in the zero page, the
+helpers now move the words directly, and stmw notes its store once (at
+most 128 bytes, within the store check's two lines). Other addresses
+take the old path. Gates: the self-test, 0 of 33 failed; the checker
+build over the Quake III demo, 2.49 × 10^9 blocks checked, none
+differing, the demo to its end (the power key sent 15 s after the
+Finder came back shut it down at once); `SS_JIT_CHECK=1` over a seamless
+boot left at the Finder, 199 checks, none failing; three seamless boots,
+clean. All taken at a load of 5 to 13, none timed.
 
 ## 4. Testing
 

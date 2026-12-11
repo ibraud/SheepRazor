@@ -1109,9 +1109,18 @@ extern "C" void sheepshaver_jit_mffs(powerpc_registers *r, uint32 frd, uint32 rc
 		sheepshaver_jit_record_cr1(r);
 }
 
+// lmw and stmw save and restore registers on the stack, in RAM nearly
+// always. When all the words are in RAM, each is valid, so they are moved
+// without asking word by word, and a store is noted once: it covers at
+// most 128 bytes, as the code-line check allows.
 extern "C" void sheepshaver_jit_lmw(powerpc_registers *r, uint32 ea, uint32 rd)
 {
 	if (!r || rd >= 32) return;
+	if (sheepshaver_jit_range_contains(ea, 4 * (32 - rd), RAMBase, RAMSize)) {
+		for (uint32 i = rd; i < 32; i++, ea += 4)
+			r->gpr[i] = ReadMacInt32(ea);
+		return;
+	}
 	for (uint32 i = rd; i < 32; i++, ea += 4)
 		r->gpr[i] = sheepshaver_jit_safe_lwz(ea, r->gpr[i]);
 }
@@ -1119,6 +1128,14 @@ extern "C" void sheepshaver_jit_lmw(powerpc_registers *r, uint32 ea, uint32 rd)
 extern "C" void sheepshaver_jit_stmw(powerpc_registers *r, uint32 ea, uint32 rs)
 {
 	if (!r || rs >= 32) return;
+	const uint32 size = 4 * (32 - rs);
+	if (sheepshaver_jit_range_contains(ea, size, RAMBase, RAMSize)
+	    && !sheepshaver_jit_overlaps_zero_page(ea, size)) {
+		for (uint32 i = rs, a = ea; i < 32; i++, a += 4)
+			WriteMacInt32(a, r->gpr[i]);
+		sheepshaver_jit_note_store(ea, size);
+		return;
+	}
 	for (uint32 i = rs; i < 32; i++, ea += 4)
 		sheepshaver_jit_safe_stw(ea, r->gpr[i]);
 }
