@@ -68,6 +68,8 @@ const uint32 GET_SCRAP_PATCH_SPACE = 0x2fd100;
 const uint32 ADDR_MAP_PATCH_SPACE = 0x2fd140;
 const uint32 TIME_MANAGER_PATCH_SPACE = 0x2fd240;	// NewWorld v02.28 ROMs
 const uint32 EGRET_PATCH_SPACE = 0x2fd280;			// NewWorld v02.28 ROMs
+const uint32 LEVEL1_PATCH_SPACE = 0x2fd2a0;			// NewWorld v02.28 ROMs
+const uint32 POWER_PATCH_SPACE = 0x2fd2c0;			// NewWorld v02.28 ROMs
 
 // Global variables
 int ROMType;				// ROM type
@@ -1690,11 +1692,27 @@ static bool patch_68k_pk(void)
 		*wp++ = htons(M68K_RTS);
 	}
 
+	// _PowerDispatch. The trap-table image leaves it empty too, for a
+	// native Power Manager that is not loaded here, and the boot calls
+	// it (PMgrStateQInstall, from the boot disk code). Ours answers 0 to
+	// every selector: no selectors, no features, noErr.
+	if (!check_rom_patch_space(POWER_PATCH_SPACE, 0x10)) return false;
+	lp = (uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * 0x9f);
+	if (*lp != 0) return false;
+	*lp = htonl(POWER_PATCH_SPACE);
+	wp = (uint16 *)(ROMBaseHost + POWER_PATCH_SPACE);
+	*wp++ = htons(0x7000);			// moveq	#0,d0
+	*wp = htons(M68K_RTS);
+
 	// Level 1 interrupts, as patch_68k does. The pseudo-kernel posts our
 	// host interrupts as level 1; the VIA handler takes each as the 60 Hz
 	// one, which calls EMUL_OP_IRQ first. The level 1 entry of both CHRP
 	// vector sets (the live one at 0xed08 in 9.2.2) goes to the VIA
-	// handler.
+	// handler, through a stub that counts the interrupt in ExpandMem
+	// +0x31c as the CHRP entries do: the VIA handler returns through the
+	// CHRP exit, which takes one off. Without it the count went negative,
+	// and DriverServicesLib, taking any nonzero count for hardware
+	// interrupt level, refused to allocate memory in its init.
 	static const uint8 via_int_dat[] = {0x70, 0x7f, 0xc0, 0x29, 0x1a, 0x00, 0xc0, 0x29, 0x1c, 0x00};
 	if ((base = find_rom_data(0xa000, 0x20000, via_int_dat, sizeof(via_int_dat))) == 0) return false;
 	D(bug("via_int %08lx\n", base));
@@ -1713,14 +1731,23 @@ static bool patch_68k_pk(void)
 	*wp++ = htons(0x4a80);			// tst.l	d0
 	*wp++ = htons(0x6700);			// beq		the rts before it
 	*wp = htons(0xffe8);
+	if (!check_rom_patch_space(LEVEL1_PATCH_SPACE, 0x20)) return false;
+	wp = (uint16 *)(ROMBaseHost + LEVEL1_PATCH_SPACE);
+	*wp++ = htons(0x52b0);			// addq.l	#1,([$2b6].w,$31c)
+	*wp++ = htons(0x81e2);
+	*wp++ = htons(0x02b6);
+	*wp++ = htons(0x031c);
+	*wp++ = htons(M68K_JMP);		// jmp		the VIA handler
+	*wp++ = htons((level1_int - 12) >> 16);
+	*wp = htons((level1_int - 12) & 0xffff);
 	static const uint8 via_int3_dat[] = {0x48, 0xe7, 0xf0, 0xf0, 0x76, 0x01, 0x60, 0x26};
 	int level1_entries = 0;
 	for (base = 0xa000; (base = find_rom_data(base, 0x20000, via_int3_dat, sizeof(via_int3_dat))) != 0; base += sizeof(via_int3_dat)) {
 		D(bug("via_int3 %08lx\n", base));
 		wp = (uint16 *)(ROMBaseHost + base);	// CHRP level 1 handler
 		*wp++ = htons(M68K_JMP);
-		*wp++ = htons((level1_int - 12) >> 16);
-		*wp = htons((level1_int - 12) & 0xffff);
+		*wp++ = htons((ROMBase + LEVEL1_PATCH_SPACE) >> 16);
+		*wp = htons((ROMBase + LEVEL1_PATCH_SPACE) & 0xffff);
 		level1_entries++;
 	}
 	if (level1_entries == 0) return false;

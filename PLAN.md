@@ -1874,6 +1874,51 @@ disk-clean-904.hfv.
       500049e0`, `kcall 0 lr 500ef238 ... r4 00001002 ctx alt`.
 
     9.0.4 still boots to the Finder with jit false and true.
+12. The SysError 0x3f2, found and fixed; 9.2.2 now runs on to a black
+    screen (2026-12-10, jit false).
+    - Cause: DriverServicesLib's initialisation (the PEF container at
+      ROM 0x182fa0 in 9.2.2) returned -108. CFM turned that into -2821
+      (cfragInitFunctionErr), the boot into internal error 1003, and
+      that into SysError 0x3f2. DSL's CurrentExecutionLevel returns 6
+      (hardware interrupt) whenever the interrupt nesting count at
+      ExpandMem+0x31c is nonzero, and DSL's allocator refuses to work
+      at any level but task level.
+    - The count was negative. Each CHRP level entry (`movem.l
+      d0-d3/a0-a3,-(sp); moveq #N,d3; bra`, six per vector set) goes on
+      to `addq.l #1,([$2b6].w,$31c)`. The VIA handler returns through
+      the common CHRP exit, which takes one off. Our level 1 patch
+      jumped from the entry straight to the VIA handler, which skipped
+      the increment but kept the decrement.
+    - Fix: the entries now jump to a stub at ROM 0x2fd2a0 that does the
+      increment and then jumps to the VIA handler. Watched over testctl,
+      the count stays at 0 through the boot.
+    - 9.2.2 then reached SysError 12 (unimplemented trap): `moveq #$22,d0;
+      _PowerDispatch` at 0x500022f2 (PMgrStateQInstall). The ROM's trap
+      table image leaves $A09F empty, like the Time Manager traps, for a
+      native Power Manager that is not loaded here. A stub at 0x2fd2c0
+      now answers 0 (noErr, no features) to every selector.
+    - 9.2.2 now runs on: no SysError after 40 s, a black screen, the 68k
+      pc moving. The PK log grows by about 8 MB a second with KCall 0/1
+      pairs around `sc -1` calls into 68k code at 0x50033726,
+      0x500336fe and 0x50044ff0 (16383 each in the last 200,000
+      lines) and 0x5002c382, 0x500337e4 and 0x50033806 (8192 each).
+      This is a loop, or a long wait, still to identify. The display
+      driver may not be up yet.
+    - 9.1 and 9.2.1 also get past the 0x3f2. They now stop at SysError
+      3 (9.1; SysError 2 in one run of two) and SysError 2 (9.2.1,
+      address error). In 9.2.1 the exception frame on the stack has
+      format/vector $B00C, at a7 0x17ffe782; on a 68020-class CPU that
+      means a fetch from an odd address, so something jumped into
+      garbage. The 9.1 PK log follows the old run until about line 750
+      of 970, then takes another path (`sc -1 lr 50114f40 r3
+      50034f46`). Without the `_PowerDispatch` stub, 9.1 stops at
+      SysError 2 as well, so the stub is not the cause.
+      - 9.1: spin at 0x50004850, d0 = 3 (or 2), a7 17ffe7d6 (17ffe782
+        in the SysError 2 run).
+      - 9.2.1: spin at 0x500046f0, d0 = 2, a7 17ffe782.
+
+    9.0.4 still boots to the Finder with jit false and true after this
+    change.
 
 ### Icons from the logo (2026-12-10)
 
