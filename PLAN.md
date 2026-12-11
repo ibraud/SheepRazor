@@ -2182,7 +2182,8 @@ test program (not committed) runs the same loop:
   of the cost is page faults on new memory, and every SDL path tried
   pays them.
 
-*Fixes, by expected gain and risk.* None is made yet.
+*Fixes, by expected gain and risk.* Fixes 1 and 2 are made (2026-12-11);
+see "Fix 1 and fix 2, made" below. Fixes 3 and 4 are the user's call.
 1. **Write into memory that stays.**
    - Small to medium; low risk.
    - How: create the texture from an IOSurface-backed `CVPixelBuffer`
@@ -2192,8 +2193,8 @@ test program (not committed) runs the same loop:
    - Gain: most of the 0.5 to 0.6 ms a present, 20 to 25 ms a second at
      `frameskip 1`, so most of the 2 fps. Every other present gains
      too: window and seamless mode, idle or not.
-   - Not checked: whether SDL's Metal renderer takes a BGRA pixel
-     buffer; the property is documented for wrapping an existing one.
+   - SDL's Metal renderer takes a BGRA pixel buffer for an ARGB8888
+     texture (checked 2026-12-11).
    - Only for macOS; other hosts keep the present path.
 2. **Skip a compare while a write is going on.**
    - Small; low risk.
@@ -2223,13 +2224,132 @@ test program (not committed) runs the same loop:
   - Fewer presents while GL draws: that is `frameskip 2` by another
     name.
 
-*Not settled yet:*
-- the quiet reruns: `frameskip 8` and 1 in turn, twice, and a seamless
-  pair, at load 4 or less;
-- whether SDL takes a BGRA pixel buffer (fix 1).
+*Not settled yet:* quiet timing. The runs under "Timing, under load and
+provisional" below had a load of 4 to 8; they want repeating at load 3
+or less.
 
 Instructions per frame varied from 162 to 204 million between runs at
 the same setting, so they are not used here.
+
+**Fix 1 and fix 2, made (2026-12-11).**
+
+*Fix 1: the frame goes to the GPU through pixel buffers kept between
+presents.*
+- **How:** on macOS with SDL's Metal renderer, the window's texture is
+  made from an IOSurface-backed `CVPixelBuffer`
+  (`SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER`).
+  - There are two, used in turn, so that a buffer is not written while
+    the GPU may still read it.
+  - A present writes the byte-swapped rectangle straight into the buffer
+    the GPU did not draw last, together with the rectangle the other
+    buffer got the time before, so each buffer is whole.
+  - A new buffer, at start or after a mode change, gets the whole frame.
+- **Falls back to `SDL_LockTexture`:** with `SS_FRAME_TEXTURE=lock`, with
+  a renderer other than Metal, or if the buffers cannot be made. Other
+  hosts keep the old path.
+- **`SS_FRAME_TEXTURE=check`:**
+  - At each upload it compares the buffer with the guest frame, and with
+    what the old path would have shown.
+  - "Stale" pixels changed in the guest after the compare, and the old
+    path shows them late too. "Wrong" pixels differ from both: they
+    would be a fault.
+  - Presents during an OpenGL or RAVE write are left out.
+  - In window mode it also reads back what the renderer drew
+    (`SDL_RenderReadPixels`), every 5 seconds.
+- **The end-to-end check:** `screencapture -x -o -l` on the emulator's
+  own window failed ("could not create image from window"), although the
+  session has the Screen Recording permission. The read-back above
+  stands in for it. No privacy setting was changed.
+- **Gates,** all with `check`, under load (6 to 22):
+  - window mode, Millions, 1024×768: wrong 0; stale only while the guest
+    draws; read-back 0 pixels differ;
+  - Thousands: stale 0, wrong 0, read-back 0;
+  - a mode change while running, 1024×768 to 1000×700, whose rows are
+    padded (4032 bytes for 4000): wrong 0, read-back 0;
+  - seamless mode, one display at 3440×1430: stale and wrong 0;
+    `hostcheck.py` ok with one window and with two; the guest desktop
+    (`desktop on` and `off`, as Ctrl-F2 does) shows and goes;
+  - the same steps with `lock` and with the buffers, `shot` at each:
+    the pictures are the same apart from the menu-bar clock and icons
+    drawn while the guest started;
+  - the Quake demo: runs to the end.
+- **Page faults:** about 0.1 per upload, against 192 with
+  `SDL_LockTexture` (`upload-faults` in `SS_FRAME_STATS`).
+- **A present** in the Quake demo at `frameskip 1`: about 0.46 to 0.5 ms
+  (the copy into the buffer 0.28 to 0.3 ms), against about 1 ms with
+  `SDL_LockTexture`. Under load, so only roughly.
+- **Timing, under load and provisional (2026-12-11, 03:10 to 03:35).**
+  The shared timing lock was held, but the 1-minute load never came
+  down to 3 (Spotlight indexing, WebKit): it was 4 to 8 at each demo's
+  start and end, so no run was repeated. Only the ratios count.
+  - The Quake demo, window mode, fix 1 and `SS_FRAME_TEXTURE=lock` in
+    turn, three rounds at `frameskip` 1 and at 8, then one pair in
+    seamless mode (one display, 3440×1430):
+
+    | | Fix 1, fps | `lock`, fps | Ratio |
+    |---|---|---|---|
+    | `frameskip 1` | 52.8, 53.0, 52.9 | 51.5, 52.4, 52.4 | 1.025, 1.011, 1.010; mean 1.015 |
+    | `frameskip 8` | 53.6, 54.7, 54.6 | 54.6, 54.5, 54.2 | 0.982, 1.004, 1.007; mean 0.998 |
+    | Seamless, `frameskip 1` | 41.1 | 40.7 | 1.010 |
+
+  - A present at `frameskip 1`: 465 to 487 µs, against 759 to 806 µs;
+    the copy 280 to 295 µs against 512 to 523 µs, and no 60 to 90 µs
+    each to lock and unlock. The emulation thread spends 17.5 to 18.5 ms
+    a second presenting, against 28.4 to 30.7. Page faults 0.0 an
+    upload, against 190.
+  - Seamless mode: an upload 1.24 ms against 1.49 ms, page faults 1.1
+    against 220. A present there takes 5.4 ms either way, of which the
+    upload is the smaller part.
+  - So fix 1 gains about 1.5% at `frameskip 1` (0.8 fps), and nothing
+    measurable at 8, where presents are rare. The gap between
+    `frameskip` 1 and 8 narrows from 2.3 fps to 1.4. The estimate above
+    was most of the 2 fps; the saving is 0.3 ms a present, not 0.5 to
+    0.6, because the old present here took 0.8 ms rather than 1.
+
+*Fix 2: no compare while OpenGL or RAVE writes a picture.*
+- **How (a27372fa):** when the redraw thread's tick finds
+  `frame_write_seq` odd, it leaves the compare to the next tick.
+  `SS_FRAME_STATS` counts those as `compares-deferred`.
+- **Measured:** the Quake demo, window mode, `frameskip 1`, with
+  `SS_FRAME_STATS=1`, fix 1 alone and fix 1 with fix 2 in turn, two runs
+  each. Load 6 to 27, so the counts hold better than the times. Means of
+  the 5-second lines inside the demo:
+
+  | | Fix 1 | Fix 1 and 2 |
+  |---|---|---|
+  | Torn compares a second | 2.7, 3.1 | 0.40, 0.35 |
+  | Compares put off a second | – | 2.4, 2.05 |
+  | Write-to-compare, mean | 9.2, 9.4 ms | 9.8, 9.4 ms |
+  | Write-to-compare, largest in a 5-second line | 25.1, 24.7 ms | 50.0, 45.2 ms |
+  | GL pictures never shown, a second | 7.5, 9.7 | 9.3, 10.7 |
+  | fps (under load) | 50.5, 52.1 | 51.5, 52.1 |
+
+- **What it shows:**
+  - Seven torn compares in eight go. The rest are writes that begin
+    during a compare, which the check before it cannot see.
+  - The mean delay from a write to its compare is the same, but the
+    largest doubles: a compare put off can find the next write going on
+    at the next tick too, and wait another 17 ms. A program writing in
+    step with the redraw thread's ticks could hold the compare back over
+    and over.
+- **So the compare now waits for the write to end** (fc783ee8): up
+  to 4 ms, polling every 0.1 ms, which covers a write of about 1 ms; only
+  past that does it leave the compare to the next tick.
+  - *Who waits for whom:* the redraw thread waits. The writes are
+    OpenGL's swap (`opengl.cpp`) and RAVE's present (`rave.cpp`), both on
+    the emulation thread, called by the guest. Between
+    `VideoFrameWriteBegin()` and `End()` each is a plain copy loop that
+    takes no lock and calls nothing, so it cannot be waiting for the
+    redraw thread. The emulation thread never waits here.
+  - `SS_FRAME_STATS` gives `compares-waited` with the mean wait,
+    `compares-deferred` (now the waits that reached 4 ms) and
+    `wait-max`.
+  - *Measured,* the same demo, four runs, under load (6 to 14): a wait
+    at 1.9 to 2.8 compares a second, 0.56 ms on average, the longest
+    2.4 ms; none reached 4 ms, so no compare was put off. The largest
+    write-to-compare delay is back to 24 to 25 ms (fix 1 alone: 25), and
+    torn compares stay at 0.2 to 0.47 a second (fix 1 alone: 2.7 to
+    3.1). The first two runs had the wait without its timing.
 
 **Stale regions.** A scratch build (not committed) kept a copy of the
 guest pixels each present uploads to the texture. Each time the compare
@@ -2328,6 +2448,33 @@ the guest frame on the emulation thread.
     guest's order back after a host raise. Reading less often while no
     host events come in, and at full rate again on any host event or
     activation, would keep that.
+  - **The back-off, made (2026-12-11):** after 10 reads in a row find
+    the host order as arranged, with no batch of host events, no change
+    of activation and no restack in between, the read comes every 60
+    ticks instead of every 6. Any of those brings back every 6.
+    `VideoHostInputCount()` in video_sdl3.cpp gives the count of host
+    event batches.
+  - **Measured, under load and provisional (2026-12-11, 03:34 to
+    03:39):** seamless mode, one display, the guest idle, 25 s each after
+    15 s to settle, with `SS_FRAME_STATS=1`. Three pairs, before (fix 2's
+    build) and after the back-off in turn; load 4 to 7.
+
+    | | Before | After |
+    |---|---|---|
+    | Ranks reads a second | 8.1, 8.1, 7.9 | 0.8, 0.8, 0.8 |
+    | Their time, ms a second | 2.04, 2.04, 1.97 | 0.20, 0.22, 0.19 |
+    | Emulator CPU, % of a core | 8.5, 9.1, 8.7 | 8.7, 8.3, 8.8 |
+    | Emulation thread, % | 5.7, 6.1, 5.9 | 5.7, 5.5, 5.9 |
+
+    - The ranks figures are the means of the 5-second lines after the
+      first one in seamless mode. In that first line the back-off has
+      not yet engaged (2.4 to 2.6 reads a second); from the next on it
+      holds, with no host input.
+    - At this load a read took about 0.25 ms, not the 0.5 to 0.9 ms of
+      the first figures.
+    - So it saves about 1.8 ms a second, 0.2% of a core: below the noise
+      of the totals here. The window server's own time for the reads,
+      not counted above, falls with them.
   - **The pump** already runs only about as often as the guest's
     interrupts, and backing it off would add input latency.
 
