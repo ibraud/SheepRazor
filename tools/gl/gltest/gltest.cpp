@@ -697,14 +697,18 @@ int main(int, char **)
 	// a VBL if it makes none
 	GLVBL();
 	clear(1, 0, 0);
+	uint32 written = GLPicturesWritten();
 	C(aglSwapBuffers, ctx);
 	expect("early swaps: the swap returns first", win, 10, 10, 0x00ff00, 0);
+	expect_value("...and has not counted a picture written", GLPicturesWritten() - written, 0);
 	C(glGetError);
 	expect("...and the picture goes in at the next call", win, 10, 10, 0xff0000, 0);
+	expect_value("...and is counted then", GLPicturesWritten() - written, 1);
 	clear(0, 1, 0);
 	C(aglSwapBuffers, ctx);
 	GLVBL();
 	expect("...or at a VBL", win, 10, 10, 0x00ff00, 0);
+	expect_value("...and is counted there", GLPicturesWritten() - written, 2);
 
 	// Something drawn over the window before the picture goes in (a menu, a
 	// rectangle) stays on top, the picture goes in around it, and the
@@ -717,8 +721,10 @@ int main(int, char **)
 	expect("...and the picture goes in above it", win, 10, 4, 0xffff00, 0);
 	expect("...and below", win, 10, 28, 0xffff00, 0);
 	clear(0, 0, 1);
+	written = GLPicturesWritten();
 	C(aglSwapBuffers, ctx);
 	expect("drawn over: the next swap waits", win, 10, 10, 0x0000ff, 0);
+	expect_value("...and its picture is counted at the swap", GLPicturesWritten() - written, 1);
 
 	// The program draws the same thing over every frame after its swap: it
 	// stays on top of each picture

@@ -40,6 +40,7 @@
 #include "gl_context.h"
 #include "gl_pixels.h"
 
+#include <atomic>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -521,6 +522,7 @@ bool swap_wait = false;				// GL_SWAP_WAIT
 enum { BY_CALL, BY_VBL, BY_GAMMA };
 uint64 swaps_waited, swaps_sent, delivered[3], dropped, merged, pixels_kept, to_wait, re_armed;
 std::vector<uint8> merge_room;
+std::atomic<uint32> pictures_written(0);	// For GLPicturesWritten(), read by other threads
 
 void log_swaps()
 {
@@ -638,6 +640,7 @@ void put_picture(AglContext &c, const Port &port)
 	const uint8 *clip = region_bytes(port.clip_rgn, clip_size);
 	gl_pixels::put(&picture[0], w, h, b, Mac2HostAddr(first), port.row_bytes,
 		vis, vis_size, clip, clip_size, port.pl, port.pt, writer, mask);
+	pictures_written.fetch_add(1, std::memory_order_relaxed);
 }
 
 // The picture a swap sent for goes into its window, into the pixels the
@@ -671,6 +674,7 @@ void deliver(int by)
 	const gl_pixels::Writer writer = writer_for(port);
 	const size_t kept = gl_pixels::merge(&picture[p.y * w + p.x], w, p.width / writer.pixel_bytes(), p.rows,
 		p.top, p.row_bytes, &c.taken.pixels[0], writer, merge_room);
+	pictures_written.fetch_add(1, std::memory_order_relaxed);
 	delivered[by]++;
 	if (!kept)
 		return;
@@ -1309,4 +1313,9 @@ void GLVBL(void)
 	vbl_count++;
 	if (deferred.c)
 		deliver(BY_VBL);
+}
+
+uint32 GLPicturesWritten(void)
+{
+	return pictures_written.load(std::memory_order_relaxed);
 }

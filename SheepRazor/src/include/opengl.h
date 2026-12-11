@@ -65,4 +65,9 @@ extern const uint8 *GLGammaRamp(void);
 // these calls every swap waits for its picture.
 extern void GLVBL(void);
 
+// How many pictures OpenGL has written into the guest's pixels so far, at a
+// swap or later. Any thread may read it: a video driver that skips its
+// compare of an unchanged frame can look here for writes it did not see.
+extern uint32 GLPicturesWritten(void);
+
 #endif

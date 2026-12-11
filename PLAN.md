@@ -2268,7 +2268,8 @@ nearly all of present was the wait for the GPU.
     through its freed port;
   - a menu or drag outline drawn over the window was covered at the next
     VBL.
-- So every late write now also checks the window's pixels (25066390):
+- So every late write now also checks the window's pixels (25066390;
+  replaced the same day by a merge per pixel, in the next section):
   - Each picture put into a window keeps every eighth row of it, a
     different eighth each time.
   - A swap returns early only if the last picture went to the same place
@@ -2410,6 +2411,124 @@ nearly all of present was the wait for the GPU.
     modes, without the read-back. The guest's pixels would then not hold
     the picture, and the window, region and overlay checks would have to
     move into the video drivers. Not done.
+
+#### The late picture merged per pixel (2026-12-10)
+
+The kept rows above changed the picture in two ways: Paint's last frame
+was dropped, so the rectangle sat over the frame before it, and drawing
+of fewer than eight rows could be missed and covered. They were replaced
+(04ec65ad, fdf710c5):
+- At an early swap, the swap copies the window's pixels where the
+  picture goes (a 1024x768 window: 3 MB, about 0.05 ms).
+- When the picture is due, at a call, a VBL or a gamma change, it goes
+  only into pixels that still equal that copy. A pixel the guest changed
+  in between was drawn after the swap and stays, as it would have with a
+  waiting swap. `gl_pixels::merge` compares row by row, and pixel by
+  pixel only in rows that changed. tests/opengl checks it against a
+  pixel-by-pixel merge, at 16 and 32 bits, with and without a ramp.
+- Nothing is held at a VBL any more. A picture is dropped only if the
+  window moved, went, or changed its regions, on any route.
+- The first swap into a window no longer waits.
+
+Merging alone is not enough. A program that draws over its window after
+every swap (Overlay, text over a game) draws, from its second frame on,
+the values the copy already holds: the rectangle drawn after swap 2
+equals the rectangle from frame 1 in the copy, so the picture covers it.
+Frame 3's copy then has no rectangle, and frame 3 keeps it: the drawing
+shows on every other frame. gltest shows this when the switch below is
+taken out (frames 2, 4 and 6 lose the drawing). So:
+- a picture that had to leave any pixel to the guest makes its context's
+  swaps wait, and each waiting swap copies the window after its picture
+  goes in;
+- a waiting swap that finds the window as the last picture left it
+  counts as calm; after 30 calm swaps in a row, over at least 30 VBLs
+  (half a second), swaps return early again. The test programs draw
+  about 2,800 frames a second, so swaps alone would allow that within
+  one VBL.
+
+What merging still gets wrong:
+- A pixel drawn between the swap and its picture in the colour it
+  already had looks untouched, and gets the picture. With a waiting swap
+  it would keep that colour over the new frame. This shows only where
+  the frame before had the drawing's colour and the new frame does not:
+  black text drawn over a part of the frame that was black and is not
+  any more, say. A program that draws the same thing after every swap is
+  caught by the switch above as soon as its drawing first changes a
+  pixel.
+- Drawing that reads the window between the swap and its picture reads
+  the frame before: an XOR drag outline, the cursor's saved background,
+  CopyBits from the window. That frame's pixels are then drawn back where
+  the cursor or outline was, and stay until the next picture.
+- A window moved, closed or covered between the swap and its picture
+  loses that picture.
+
+Tests:
+- tests/opengl: 20,000 random merges, at 16 and 32 bits, with drawing
+  that sometimes rewrites a pixel's own value, give the same pixels and
+  the same count of kept pixels as a plain pixel-by-pixel merge. At
+  1024x768 and 32 bits, the copy at the swap takes 0.05 ms a frame and
+  the merge 0.23 ms.
+- gltest: 94 checks pass (98 with the counter below), covering:
+  - a picture going in at a call or a VBL;
+  - drawing over the window that stays, with the picture around it;
+  - six frames of an overlay drawn after every swap;
+  - the 30th calm swap still waiting and the 31st returning first;
+  - a move dropping the picture at a call and at a VBL;
+  - a gamma change.
+
+  With the switch to waiting taken out, 5 checks fail: the overlay on
+  frames 2, 4 and 6.
+- In the guest: `mkgltest.py`'s programs on 9.0.4, in a 1024x768 window
+  at Millions, with the final build (fdf710c5). Shots were taken 3 s
+  after each program came to the front (while drawing) and 6 s after
+  (idle, for Stop, Paint and Dispose). They were compared pixel by pixel
+  with the same programs under `GL_SWAP_WAIT=1`, and looked at. The
+  triangle turns 3° a frame, so shots taken while drawing differ in its
+  angle from run to run.
+
+  | Program | Swaps | Waited | At a call | At a VBL | Dropped | Left to the guest | Idle shot |
+  |---|---|---|---|---|---|---|---|
+  | Test | 44,585 | 0 | 44,386 | 199 | 0 | – | – |
+  | Overlay | 47,057 | 47,056 | 1 | 0 | 0 | 3,200 pixels, once | – |
+  | Still | 1 | 0 | 0 | 1 | 0 | – | the same as with `GL_SWAP_WAIT=1` |
+  | Stop | 9,786 | 0 | 9,745 | 41 | 0 | – | the window the same (red) |
+  | Paint, 4 runs | 7,862–10,534 | 0 | all but 35–51 | 35–51 | 0 | 3,200 pixels in 2 runs | the rectangle whole, over a whole frame, in all 4 |
+  | Dispose | 10,112 | 0 | 10,077 | 35 | 0 | – | the same as with `GL_SWAP_WAIT=1` |
+  | Test, pointer moved over it 60 times | 45,040 | 0 | 44,847 | 193 | 0 | – | – |
+
+  - Outside the window, the idle shots differ only in the menu bar's
+    clock and where the guest's cursor is.
+  - Paint and Dispose: each program stops drawing at the first frame
+    whose `TickCount` reaches its end. The tick moves at the VBL that
+    also puts pictures in. When that VBL comes between the last swap and
+    `TickCount`, the last picture is already in before the program paints
+    or closes its window. Otherwise it is due at the next VBL, after the
+    paint or the close. In the second case Paint's merge leaves the
+    rectangle to the guest (2 of the 4 runs), and Dispose's picture is
+    dropped.
+  - Overlay: its first early swap's picture left the rectangle to the
+    guest, and every swap after it waited, as under `GL_SWAP_WAIT=1`.
+    Its 6 s shot is torn: rows 90 to 124 hold a frame without the
+    rectangle and rows 125 to 129 the rectangle, and the triangle's edge
+    steps. That is testctl's unlocked shot meeting a put halfway.
+  - The pointer no longer makes swaps wait. Only drawing between a swap
+    and its picture counts now. The guest draws its cursor at a VBL, and
+    over 60 moves it never fell between a swap and its picture: so
+    `GLVBL` seems to come before the cursor in a VBL (not checked in the
+    guest's code). What the cursor draws over the window between frames
+    is covered by the next picture, as with a waiting swap. The gated
+    build waited from the pointer's first pass on (46,546 of 55,440
+    swaps). Here neither the run above nor one with two moves (on
+    04ec65ad) waited for any swap. Of their six shots, one, taken before
+    the pointer moved, is torn at one row.
+
+For branch `frame-present`: `GLPicturesWritten()` (in `opengl.h`) counts
+the pictures written into the guest: each at a swap that waits, and each
+merge of a late picture. A delivery that drops its picture is not
+counted. Any thread may read it. That branch's `QuietCompare` can check it
+as it checks `host_input_count`, so that the first picture after a quiet
+spell is not up to 67 ms late. gltest checks the count at a waiting swap,
+at a call and at a VBL (98 checks).
 
 ## 4. Testing
 
