@@ -881,6 +881,11 @@ static inline bool sheepshaver_jit_access_valid(uint32 ea, uint32 size, bool sto
 		if (screen_base && fbsz && sheepshaver_jit_range_contains(ea, size, screen_base, fbsz))
 			return true;
 	}
+	// The other displays' frame buffers: without this, each access there
+	// asked the host whether the page was mapped (mincore), and a window
+	// on display 2 was drawn slowly enough to watch
+	if (video_extra_end && sheepshaver_jit_range_contains(ea, size, video_extra_start, (uint64)video_extra_end - video_extra_start))
+		return true;
 	if (sheepshaver_jit_range_contains(ea, size, 0xffff0000U, 0x10000ULL))
 		return true;
 	return false;

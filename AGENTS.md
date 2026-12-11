@@ -167,8 +167,8 @@ and no input comes in, the check slows to 15 a second.
 
 | Feature | Prefs | Notes |
 |---|---|---|
-| Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
-| More displays | `displays N` (1–4) | Trial: the guest has them, but only the first is shown on the host. |
+| Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. A program that hides the guest's menu bar (a full-screen game) gets this desktop mode on its own until it shows the menu bar again; `autodesktop false` turns that off. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
+| More displays | `displays N` (1–4) | macOS. Without it, one guest display per host display at startup; `displays 1` keeps one. Desktop mode (Ctrl-F2) shows the main display only. |
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
 | JIT | `jit true` | Apple silicon only. Off by default. |
@@ -293,6 +293,13 @@ take a file path.
 ### Seamless mode and display
 
 - `SEAMLESS_LOG=FILE`: a time-stamped log of seamless mode.
+- `SEAMLESS_DEBUG=space,nooverlay`: the testctl `debug` switches, on from
+  start-up (a comma list of `noraise`, `nooverlay` and `space`). With
+  `nooverlay` the overlay window is made hidden. With `space` every guest
+  window's host window is held back from the first one. Start every
+  background test VM with both, so that nothing of it shows on the
+  user's screen. Sending the testctl commands after boot is too late:
+  the Finder's windows are already up.
 - `VIDEO_LOG=FILE`: what the guest asks the video driver.
 - `SS_FRAME_STATS=1` (SDL 3 builds): every 5 seconds, a `frame-stats`
   line on standard error. It gives counts a second and milliseconds a

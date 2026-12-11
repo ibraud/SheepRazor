@@ -25,9 +25,24 @@
  *    key CODE             press and release
  *    shot PATH            write the guest screen to a 24-bit BMP file
  *    desktop on|off       -> ok (seamless mode: show or hide the guest desktop)
- *    seamless             -> ok win X Y guest X Y opaque 0|1 desktop 0|1 button 0|1 menu 0|1 (host pointer as seamless mode sees it)
- *    debug noraise|nooverlay on|off   seamless mode fault-finding switches
+ *    seamless             -> ok win X Y guest X Y opaque 0|1 desktop 0|1 button 0|1 menu 0|1 space N auto N (host pointer as seamless
+ *                            mode sees it; space: 1 the guest screen is in a full-screen Space or on its way, 2 the test
+ *                            switch below; auto: 1 desktop mode is on for a full-screen program, +2 that is enabled)
+ *    autodesktop on|off   -> ok (desktop mode for full-screen programs, as the prefs item autodesktop)
+ *    seamless displays    -> ok origin X Y display X Y W H HX HY ... (the displays host windows are cut to, main first:
+ *                            canvas origin in guest coordinates, each one's place on the canvas and its host position)
+ *    debug noraise|nooverlay|space on|off   seamless mode fault-finding switches (space: the host windows act
+ *                            as in desktop mode, without the Space; SEAMLESS_DEBUG=space,nooverlay in the
+ *                            environment sets them from start-up, before any host window is made)
+ *    grab [letgo|hotkey]  -> ok grabbed 0|1 letgo 0|1 (the mouse grab; letgo lets go as the hotkey does;
+ *                            hotkey presses the hotkey, Ctrl-F5)
+ *    cursor               -> ok guest 0|1 host 0|1 displays D1 D2 ... hot X Y (the guest shows its cursor on
+ *                            some display; SDL shows the host cursor; each display's state; the hot spot)
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
+ *    poke ADDR HEXBYTES   -> ok (write guest low memory or RAM, at most 16 bytes; e.g. poke 0xbaa 0000 sets
+ *                            the menu bar's height to 0 as a full-screen game does. Low-memory globals such
+ *                            as this one are kept per process: the write goes to whichever process is current
+ *                            at the time, not always the one in front)
  *    fps X Y W MS         -> ok CHANGES MS (watch W pixels of screen row Y from X for MS
  *                         milliseconds and count how often they change: frames drawn there)
  *    quit                 close this connection
@@ -44,6 +59,7 @@
 #include "seamless.h"
 #include "seamless_host.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -95,8 +111,51 @@ static volatile bool running = false;
 
 
 /*
+ *  What a build without seamless mode or SDL3 video lacks
+ *
+ *  Some commands call into the SDL3 video driver (video_sdl3.cpp) and the
+ *  seamless host code (seamless_host.cpp). Both are built only with SDL3,
+ *  and seamless mode only where ENABLE_SEAMLESS is set (macOS). Elsewhere
+ *  these stand in for them, so that the test channel still links. Each
+ *  condition is the opposite of the one round the real definition.
+ */
+
+#if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
+int VideoMouseGrabState(void) { return 0; }
+void VideoMouseLetGo(void) {}
+void VideoMouseHotkey(void) {}
+int VideoHostCursorShown(void) { return -1; }
+#endif
+#if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3) && defined(ENABLE_SEAMLESS))
+void SeamlessFakeLayout(bool on, int x, int y, int w, int h, int top) {}
+void seamless_set_fake_extra(int index, int on, int x, int y, int w, int h, int top) {}
+int seamless_canvas_shot(int index, const char *path) { return -1; }
+#endif
+#if !(defined(ENABLE_SEAMLESS) && defined(USE_SDL3))
+int seamless::HostOverlayShot(int d, const char *path) { return -1; }
+#endif
+
+
+/*
  *  Screen capture
  */
+
+// Pixel x of a frame buffer row at 'bits' bits, with colours 'pal' at 1 to 8
+static void frame_rgb(const uint8 *src, int x, int bits, const rgb_color *pal, uint8 &r, uint8 &g, uint8 &b)
+{
+	if (bits == 32) {				// xRGB, big endian
+		r = src[x * 4 + 1]; g = src[x * 4 + 2]; b = src[x * 4 + 3];
+	} else if (bits == 16) {		// xRRRRRGG GGGBBBBB, big endian; 5 bits widened as SDL does
+		const uint16 v = (src[x * 2] << 8) | src[x * 2 + 1];
+		r = (v >> 10) & 0x1f; g = (v >> 5) & 0x1f; b = v & 0x1f;
+		r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2);
+	} else {						// Indexed, most significant bits first
+		const int per_byte = 8 / bits;
+		const int shift = (per_byte - 1 - (x % per_byte)) * bits;
+		const uint8 idx = (src[x / per_byte] >> shift) & ((1 << bits) - 1);
+		r = pal[idx].red; g = pal[idx].green; b = pal[idx].blue;
+	}
+}
 
 // Convert the guest frame buffer to bottom-up 24-bit BGR rows (BMP order)
 static bool capture_screen(std::vector<uint8> &out, int &w, int &h, int &bits)
@@ -126,19 +185,7 @@ static bool capture_screen(std::vector<uint8> &out, int &w, int &h, int &bits)
 		uint8 *dst = &out[(size_t)(h - 1 - y) * row_out];
 		for (int x = 0; x < w; x++) {
 			uint8 r, g, b;
-			if (bits == 32) {				// xRGB, big endian
-				r = src[x * 4 + 1]; g = src[x * 4 + 2]; b = src[x * 4 + 3];
-			} else if (bits == 16) {		// xRRRRRGG GGGBBBBB, big endian
-				const uint16 v = (src[x * 2] << 8) | src[x * 2 + 1];
-				r = ((v >> 10) & 0x1f) * 255 / 31;
-				g = ((v >> 5) & 0x1f) * 255 / 31;
-				b = (v & 0x1f) * 255 / 31;
-			} else {						// Indexed, most significant bits first
-				const int per_byte = 8 / bits;
-				const int shift = (per_byte - 1 - (x % per_byte)) * bits;
-				const uint8 idx = (src[x / per_byte] >> shift) & ((1 << bits) - 1);
-				r = mac_pal[idx].red; g = mac_pal[idx].green; b = mac_pal[idx].blue;
-			}
+			frame_rgb(src, x, bits, mac_pal, r, g, b);
 			dst[x * 3] = b; dst[x * 3 + 1] = g; dst[x * 3 + 2] = r;
 		}
 	}
@@ -245,6 +292,40 @@ static std::string handle(const std::string &line)
 	// The ADB mouse: the ADB block, the handler the mouse's data goes to, its
 	// handler ID (which Talk 0 layout it gets), and whether a program has
 	// replaced the system's handler (which grabs the host mouse)
+	if (!strcmp(cmd, "grab")) {
+		// grab [letgo|hotkey]: the mouse grab as it is; letgo lets go as the
+		// hotkey does, so that a script never leaves the pointer held;
+		// hotkey presses it, and the reply comes after the next refreshes
+		extern int VideoMouseGrabState(void);
+		extern void VideoMouseLetGo(void);
+		extern void VideoMouseHotkey(void);
+		if (!strncmp(args, "letgo", 5))
+			VideoMouseLetGo();
+		else if (!strncmp(args, "hotkey", 6)) {
+			VideoMouseHotkey();
+			sleep_ms(100);
+		}
+		static char r[64];
+		const int g = VideoMouseGrabState();
+		snprintf(r, sizeof(r), "ok grabbed %d letgo %d", g & 1, (g >> 1) & 1);
+		return r;
+	}
+	// The cursor: whether the guest shows it (on any display), whether SDL
+	// shows the host cursor, each display's own state (1 shown, 0 hidden),
+	// and the hot spot of the picture the host cursor has
+	if (!strcmp(cmd, "cursor")) {
+		extern int VideoHostCursorShown(void);
+		static char r[128];
+		char *p = r;
+		p += snprintf(p, sizeof(r), "ok guest %d host %d displays", VideoCursorShown() ? 1 : 0, VideoHostCursorShown());
+		for (int i = 0; i < 4; i++) {
+			const int s = VideoCursorShownOn(i);
+			if (s >= 0)
+				p += snprintf(p, r + sizeof(r) - p, " %d", s);
+		}
+		snprintf(p, r + sizeof(r) - p, " hot %d %d", MacCursor[2], MacCursor[3]);
+		return r;
+	}
 	if (!strcmp(cmd, "adb")) {
 		uint32 base = ReadMacInt32(0xcf8);
 		static char r[128];
@@ -330,13 +411,14 @@ static std::string handle(const std::string &line)
 		return "ok";
 	}
 	if (!strcmp(cmd, "dm")) {
-		// dm move|disable|enable|main REFNUM [X Y]: a Display Manager call in the guest
+		// dm move|disable|enable|main|depth|remove|new REFNUM [X Y]: a Display Manager call in the
+		// guest (depth: X is the depth mode, 128 to 133, and Y the resolution ID)
 		char what[16] = "";
 		int ref = 0, x = 0, y = 0;
 		if (sscanf(args, "%15s %d %d %d", what, &ref, &x, &y) < 2)
-			return "err usage: dm move|disable|enable|main REFNUM [X Y]";
+			return "err usage: dm move|disable|enable|main|depth|remove|new REFNUM [X Y]";
 		const int op = !strcmp(what, "move") ? 1 : !strcmp(what, "disable") ? 2 : !strcmp(what, "enable") ? 3 : !strcmp(what, "main") ? 4 : !strcmp(what, "depth") ? 5 : !strcmp(what, "remove") ? 6 : !strcmp(what, "new") ? 7 : 0;
-		if (!op) return "err usage: dm move|disable|enable|main REFNUM [X Y]";
+		if (!op) return "err usage: dm move|disable|enable|main|depth|remove|new REFNUM [X Y]";
 		seamless::RequestDisplayCall(op, ref, x, y);
 		for (int i = 0; i < 300 && seamless::DisplayCallResult() == 1; i++)
 			sleep_ms(20);
@@ -347,19 +429,24 @@ static std::string handle(const std::string &line)
 	if (!strcmp(cmd, "xd")) {
 		// Displays after the first, numbered from 2:
 		// xd list | xd N on|off | xd N size W H | xd N shot FILE | xd N overlay FILE
-		// xd N host X Y W H [TOP] | xd N nohost | xd N realhost
+		// xd N canvas FILE | xd N host X Y W H [TOP] | xd N nohost | xd N realhost
 		extern int VideoExtraCount(void);
 		extern void VideoExtraActive(int index, bool active);
 		extern void VideoExtraSize(int index, int w, int h);
 		extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
+		extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
+		extern int seamless_canvas_shot(int index, const char *path);
 		static char buf[256];
+		int row_bytes = 0;
 		int n = 0, w = 0, h = 0, depth = 0, refnum = 0;
 		char what[16] = "", path[1024] = "";
 		if (!strncmp(args, "list", 4)) {
 			int len = snprintf(buf, sizeof(buf), "ok %d", VideoExtraCount());
 			for (int i = 2; i <= 4; i++)
-				if (VideoExtraBase(i - 1, w, h, depth, refnum))
-					len += snprintf(buf + len, sizeof(buf) - len, " [%d: refnum %d, %dx%d, depth mode %d]", i, refnum, w, h, depth);
+				if (VideoExtraBase(i - 1, w, h, depth, refnum)) {
+					VideoExtraColours(i - 1, row_bytes, NULL);
+					len += snprintf(buf + len, sizeof(buf) - len, " [%d: refnum %d, %dx%d, depth mode %d, row bytes %d]", i, refnum, w, h, depth, row_bytes);
+				}
 			return buf;
 		}
 		if (sscanf(args, "%d %15s", &n, what) != 2 || n < 2 || n > 4)
@@ -393,17 +480,32 @@ static std::string handle(const std::string &line)
 			return buf;
 		}
 		if (!strcmp(what, "shot")) {
-			// Its frame buffer as a PPM file (millions of colours only)
+			// Its frame buffer as a PPM file, at any depth: converted here,
+			// apart from the host side's conversion, to check that
 			if (sscanf(args, "%*d %*s %1023[^\r\n]", path) != 1) return "err usage: xd N shot FILE";
-			if (depth != 0x85) return "err the display is not at millions of colours";
+			if (depth < APPLE_1_BIT || depth > APPLE_32_BIT) return "err unknown depth";
+			static rgb_color pal[256];
+			VideoExtraColours(n - 1, row_bytes, pal);
+			const int bits = 1 << (depth - APPLE_1_BIT);
 			FILE *f = fopen(path, "wb");
 			if (!f) return "err cannot write";
 			fprintf(f, "P6\n%d %d\n255\n", w, h);
 			const uint8 *p = Mac2HostAddr(base);
-			for (int i = 0; i < w * h; i++)
-				fwrite(p + i * 4 + 1, 1, 3, f);
+			for (int y = 0; y < h; y++)
+				for (int x = 0; x < w; x++) {
+					uint8 rgb[3];
+					frame_rgb(p + (size_t)y * row_bytes, x, bits, pal, rgb[0], rgb[1], rgb[2]);
+					fwrite(rgb, 1, 3, f);
+				}
 			fclose(f);
 			return "ok";
+		}
+		if (!strcmp(what, "canvas")) {
+			// What the host is given for it (seamless mode, more than one
+			// display), as a PPM file
+			if (sscanf(args, "%*d %*s %1023[^\r\n]", path) != 1) return "err usage: xd N canvas FILE";
+			snprintf(buf, sizeof(buf), "ok %d", seamless_canvas_shot(n - 1, path));
+			return buf;
 		}
 		return "err usage: xd list | xd N on|off | xd N size W H | xd N shot FILE";
 	}
@@ -424,21 +526,48 @@ static std::string handle(const std::string &line)
 		seamless::SetShowDesktop(!strcmp(args, "on"));
 		return "ok";
 	}
+	if (!strcmp(cmd, "seamless") && !strcmp(args, "displays")) {
+		// The displays the host windows are cut to, main first: canvas
+		// origin in guest global coordinates, then for each its rectangle on
+		// the canvas and the host position of its top left corner. With
+		// none set, the guest screen alone, where the overlay window is.
+		seamless::Display d[8];
+		int ox = 0, oy = 0;
+		int n = seamless::DisplaysCopy(d, 8, ox, oy);
+		if (n == 0) {
+			const seamless::TickInfo t = seamless::GetTickInfo();
+			const seamless::Display one = { 0, 0, (int)VModes[cur_mode].viXsize, (int)VModes[cur_mode].viYsize, t.win_x, t.win_y };
+			d[0] = one;
+			n = 1;
+		}
+		static char buf[512];
+		int len = snprintf(buf, sizeof(buf), "ok origin %d %d", ox, oy);
+		for (int i = 0; i < n && len < (int)sizeof(buf); i++)
+			len += snprintf(buf + len, sizeof(buf) - len, " display %d %d %d %d %d %d", d[i].x, d[i].y, d[i].w, d[i].h, d[i].host_x, d[i].host_y);
+		return buf;
+	}
 	if (!strcmp(cmd, "seamless")) {
 		const seamless::TickInfo t = seamless::GetTickInfo();
-		char buf[128];
-		snprintf(buf, sizeof(buf), "ok win %d %d guest %d %d opaque %d desktop %d button %d menu %d", t.win_x, t.win_y, t.guest_x, t.guest_y,
-			(int)t.opaque, (int)seamless::ShowDesktop(), (int)seamless::GuestButtonDown(), (int)seamless::MenuOpen());
+		char buf[160];
+		snprintf(buf, sizeof(buf), "ok win %d %d guest %d %d opaque %d desktop %d button %d menu %d space %d auto %d", t.win_x, t.win_y, t.guest_x, t.guest_y,
+			(int)t.opaque, (int)seamless::ShowDesktop(), (int)seamless::GuestButtonDown(), (int)seamless::MenuOpen(),
+			(int)seamless::space_mode | (seamless::debug_space ? 2 : 0),
+			(int)seamless::auto_desktop.Owned() | (seamless::auto_desktop.Enabled() ? 2 : 0));
 		return buf;
+	}
+	if (!strcmp(cmd, "autodesktop")) {
+		seamless::auto_desktop.Enable(!strcmp(args, "on"));
+		return "ok";
 	}
 	if (!strcmp(cmd, "debug")) {
 		char what[32] = "", val[8] = "";
 		if (sscanf(args, "%31s %7s", what, val) != 2)
-			return "err usage: debug noraise|nooverlay on|off";
+			return "err usage: debug noraise|nooverlay|space on|off";
 		const bool on = !strcmp(val, "on");
 		if (!strcmp(what, "noraise")) seamless::debug_no_raise = on;
 		else if (!strcmp(what, "nooverlay")) seamless::debug_no_overlay = on;
-		else return "err usage: debug noraise|nooverlay on|off";
+		else if (!strcmp(what, "space")) seamless::debug_space = on;
+		else return "err usage: debug noraise|nooverlay|space on|off";
 		return "ok";
 	}
 	if (!strcmp(cmd, "fps")) {
@@ -485,6 +614,25 @@ static std::string handle(const std::string &line)
 			r += hex;
 		}
 		return r;
+	}
+	if (!strcmp(cmd, "poke")) {
+		unsigned long addr = 0;
+		char hex[40] = "";
+		if (sscanf(args, "%li %39s", (long *)&addr, hex) != 2 || strlen(hex) % 2 || strlen(hex) > 32)
+			return "err usage: poke ADDR HEXBYTES (1..16 bytes)";
+		const unsigned long len = strlen(hex) / 2, end = addr + len;
+		if (!(end <= 0x3000 || (addr >= RAMBase && end <= (unsigned long)RAMBase + RAMSize)))
+			return "err address not low memory or RAM";
+		uint8 bytes[16];
+		for (unsigned long i = 0; i < len; i++) {
+			unsigned int b;
+			if (!isxdigit((unsigned char)hex[2 * i]) || !isxdigit((unsigned char)hex[2 * i + 1]) || sscanf(hex + 2 * i, "%2x", &b) != 1)
+				return "err bad hex";
+			bytes[i] = (uint8)b;
+		}
+		for (unsigned long i = 0; i < len; i++)
+			WriteMacInt8((uint32)(addr + i), bytes[i]);
+		return "ok";
 	}
 	if (!strcmp(cmd, "regs")) {
 		// regs: pc, lr, ctr, r1, r2, then the return addresses saved along
