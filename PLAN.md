@@ -1895,10 +1895,10 @@ Results:
   ARMv8.0 base or AdvSIMD, so nothing needs a HWCAP check.
 - CTR_EL0 on the Pi is 0x9444c004: 64-byte instruction and data lines;
   IDC=1, so the DC CVAU clean is not needed for instruction fetch to
-  see new code; DIC=0, so IC IVAU is. The non-Apple flush loop uses a
-  fixed 64-byte step. That is right here, but would miss lines on a core
-  with smaller lines. Reading CTR_EL0, or `__builtin___clear_cache`,
-  would be safer (open). `jit_sync_written` falls back to flushing the
+  see new code; DIC=0, so IC IVAU is. The non-Apple flush loop used a
+  fixed 64-byte step, which would miss lines on a core with smaller
+  lines; since 2026-12-11 it steps by CTR_EL0's line sizes (see "Cache
+  lines from CTR_EL0" below). `jit_sync_written` falls back to flushing the
   whole used cache after 256 written ranges; on Linux that is a
   line-by-line loop over megabytes (not measured).
 
@@ -2128,7 +2128,8 @@ configure.ac now defaults to 0x4000000000 (256 GB) on Linux AArch64.
   status 0. On Linux `video_sdl3.cpp` asks SDL for its `opengl` renderer
   unless `sdlrender` is set; in the KVM guest there is no GL, window or
   renderer creation fails, and the driver returns without a message.
-  `sdlrender software` got round it. It should print SDL's error. Open.
+  `sdlrender software` got round it. Since 2026-12-11 it prints SDL's
+  error (see "A message when the window cannot be made" below).
 - Crash data on the Pi: `core_pattern` is plain `core` (no
   systemd-coredump), so with `ulimit -c unlimited` a core lands in the
   working directory. The test scripts start each emulator through a
@@ -2177,6 +2178,57 @@ Raspberry Pi 5, Debian 13, kernel 6.18 (16 KB pages), SDL 2.32.4 and
   a JIT matter (a guess), and not these changes: an SDL3 build compiles
   the same code as before them. Not followed up.
 
+### Cache lines from CTR_EL0 (2026-12-11)
+
+The non-Apple code-cache flush in `jit-target-cache.hpp` stepped by a
+fixed 64 bytes. It now steps by the data and instruction line sizes in
+CTR_EL0 (DminLine, bits 19:16, and IminLine, bits 3:0, each log2 of the
+line in 4-byte words), read once at the first flush. Linux lets user
+space read CTR_EL0, and where cores differ it gives the smallest lines
+of any. macOS uses `sys_icache_invalidate` and compiles none of this.
+
+- Raspberry Pi 5, Debian 13, kernel 6.18 (16 KB pages):
+  - A scratch test of the header (rewrite `mov w0,#n; ret` across 1 MB,
+    flush, call) read 64-byte data and instruction lines: 1,417,000
+    calls, 0 stale.
+  - `SS_JIT_SELFTEST=1`: 0 of 25 failed (n=2, two builds).
+  - 9.0.4 with the JIT, each from a fresh copy of the clean disk: at the
+    Finder in 17.3, 17.3, 17.3 and 16.8 s (n=4, two builds; earlier
+    17.2–18.4 s). Each shut down from the guest, exited with status 0,
+    and left the volume clean (0x0100).
+- Mac, Release build with this and the next change: `SS_JIT_SELFTEST=1`
+  0 of 25 failed; 9.0.4 with the JIT at the Finder in 13 s (n=1), shut
+  down with the power key, volume clean.
+
+### A message when the window cannot be made (2026-12-11)
+
+When SDL could not make the window, the renderer or the texture,
+`video_sdl3.cpp` quit with no message (see "4 KB pages and the offset").
+It now prints why on standard error, for example:
+
+    ERROR: Cannot create the SDL renderer: nosuchdriver not available. The sdlrender pref picks another render driver, such as "sdlrender software".
+
+On macOS it also shows the text in SDL's message box, since an app
+opened from the Finder has no visible standard error.
+
+- Renderer, forced by `sdlrender nosuchdriver` in a scratch VM's prefs,
+  normal builds:
+  - Pi (offscreen video): the message, then exit in 0.13 s.
+  - Mac: the message on standard error, and the box up: `sample` had the
+    main thread in `-[NSAlert runModal]` under `VideoInit`. The front
+    app was the same before and after, but the screen was locked, so
+    whether the box takes focus from an active app is not known. The
+    process was killed after the check.
+- Window and texture, forced in a scratch copy of the source on the Pi
+  (the object destroyed as soon as it is made, SDL's error set), built
+  and run there, then deleted: each prints its message.
+- Normal runs are unchanged: the Pi's JIT boots above; on the Mac the
+  renderer is still metal.
+- Left as they were: the exit status is still 0. On macOS a run from a
+  script now waits at the box until someone closes it. A mode change in
+  a running guest that fails prints this message and then "Cannot open
+  Mac window.".
+
 Open on Linux:
 
 - A physical display: untried. The Pi had no desktop session (greeter
@@ -2191,8 +2243,8 @@ Open on Linux:
   (main_unix.cpp), `sheepshaver_jit_page_mapped` (mincore) and the JIT
   code-cache mapping. The JIT's own page tables count guest 4 KB pages
   and do not depend on the host. VOSF is off in this build.
-- The silent quit when no renderer can be made (see "4 KB pages and the
-  offset").
+- SDL2 builds (`video_sdl2.cpp`) still quit with no message when no
+  renderer can be made.
 - Seamless mode on Linux (out of scope here): under X11, SDL3 can place
   borderless windows and read the global pointer, so the macOS design
   should carry over. Under Wayland, clients cannot place their own
