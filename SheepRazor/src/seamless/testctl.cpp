@@ -121,6 +121,7 @@ int VideoHostCursorShown(void) { return -1; }
 #if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3) && defined(ENABLE_SEAMLESS))
 void SeamlessFakeLayout(bool on, int x, int y, int w, int h, int top) {}
 void seamless_set_fake_extra(int index, int on, int x, int y, int w, int h, int top) {}
+int seamless_canvas_shot(int index, const char *path) { return -1; }
 #endif
 #if !(defined(ENABLE_SEAMLESS) && defined(USE_SDL3))
 int seamless::HostOverlayShot(int d, const char *path) { return -1; }
@@ -130,6 +131,23 @@ int seamless::HostOverlayShot(int d, const char *path) { return -1; }
 /*
  *  Screen capture
  */
+
+// Pixel x of a frame buffer row at 'bits' bits, with colours 'pal' at 1 to 8
+static void frame_rgb(const uint8 *src, int x, int bits, const rgb_color *pal, uint8 &r, uint8 &g, uint8 &b)
+{
+	if (bits == 32) {				// xRGB, big endian
+		r = src[x * 4 + 1]; g = src[x * 4 + 2]; b = src[x * 4 + 3];
+	} else if (bits == 16) {		// xRRRRRGG GGGBBBBB, big endian; 5 bits widened as SDL does
+		const uint16 v = (src[x * 2] << 8) | src[x * 2 + 1];
+		r = (v >> 10) & 0x1f; g = (v >> 5) & 0x1f; b = v & 0x1f;
+		r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2);
+	} else {						// Indexed, most significant bits first
+		const int per_byte = 8 / bits;
+		const int shift = (per_byte - 1 - (x % per_byte)) * bits;
+		const uint8 idx = (src[x / per_byte] >> shift) & ((1 << bits) - 1);
+		r = pal[idx].red; g = pal[idx].green; b = pal[idx].blue;
+	}
+}
 
 // Convert the guest frame buffer to bottom-up 24-bit BGR rows (BMP order)
 static bool capture_screen(std::vector<uint8> &out, int &w, int &h, int &bits)
@@ -159,19 +177,7 @@ static bool capture_screen(std::vector<uint8> &out, int &w, int &h, int &bits)
 		uint8 *dst = &out[(size_t)(h - 1 - y) * row_out];
 		for (int x = 0; x < w; x++) {
 			uint8 r, g, b;
-			if (bits == 32) {				// xRGB, big endian
-				r = src[x * 4 + 1]; g = src[x * 4 + 2]; b = src[x * 4 + 3];
-			} else if (bits == 16) {		// xRRRRRGG GGGBBBBB, big endian
-				const uint16 v = (src[x * 2] << 8) | src[x * 2 + 1];
-				r = ((v >> 10) & 0x1f) * 255 / 31;
-				g = ((v >> 5) & 0x1f) * 255 / 31;
-				b = (v & 0x1f) * 255 / 31;
-			} else {						// Indexed, most significant bits first
-				const int per_byte = 8 / bits;
-				const int shift = (per_byte - 1 - (x % per_byte)) * bits;
-				const uint8 idx = (src[x / per_byte] >> shift) & ((1 << bits) - 1);
-				r = mac_pal[idx].red; g = mac_pal[idx].green; b = mac_pal[idx].blue;
-			}
+			frame_rgb(src, x, bits, mac_pal, r, g, b);
 			dst[x * 3] = b; dst[x * 3 + 1] = g; dst[x * 3 + 2] = r;
 		}
 	}
@@ -397,13 +403,14 @@ static std::string handle(const std::string &line)
 		return "ok";
 	}
 	if (!strcmp(cmd, "dm")) {
-		// dm move|disable|enable|main REFNUM [X Y]: a Display Manager call in the guest
+		// dm move|disable|enable|main|depth|remove|new REFNUM [X Y]: a Display Manager call in the
+		// guest (depth: X is the depth mode, 128 to 133, and Y the resolution ID)
 		char what[16] = "";
 		int ref = 0, x = 0, y = 0;
 		if (sscanf(args, "%15s %d %d %d", what, &ref, &x, &y) < 2)
-			return "err usage: dm move|disable|enable|main REFNUM [X Y]";
+			return "err usage: dm move|disable|enable|main|depth|remove|new REFNUM [X Y]";
 		const int op = !strcmp(what, "move") ? 1 : !strcmp(what, "disable") ? 2 : !strcmp(what, "enable") ? 3 : !strcmp(what, "main") ? 4 : !strcmp(what, "depth") ? 5 : !strcmp(what, "remove") ? 6 : !strcmp(what, "new") ? 7 : 0;
-		if (!op) return "err usage: dm move|disable|enable|main REFNUM [X Y]";
+		if (!op) return "err usage: dm move|disable|enable|main|depth|remove|new REFNUM [X Y]";
 		seamless::RequestDisplayCall(op, ref, x, y);
 		for (int i = 0; i < 300 && seamless::DisplayCallResult() == 1; i++)
 			sleep_ms(20);
@@ -414,19 +421,24 @@ static std::string handle(const std::string &line)
 	if (!strcmp(cmd, "xd")) {
 		// Displays after the first, numbered from 2:
 		// xd list | xd N on|off | xd N size W H | xd N shot FILE | xd N overlay FILE
-		// xd N host X Y W H [TOP] | xd N nohost | xd N realhost
+		// xd N canvas FILE | xd N host X Y W H [TOP] | xd N nohost | xd N realhost
 		extern int VideoExtraCount(void);
 		extern void VideoExtraActive(int index, bool active);
 		extern void VideoExtraSize(int index, int w, int h);
 		extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
+		extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
+		extern int seamless_canvas_shot(int index, const char *path);
 		static char buf[256];
+		int row_bytes = 0;
 		int n = 0, w = 0, h = 0, depth = 0, refnum = 0;
 		char what[16] = "", path[1024] = "";
 		if (!strncmp(args, "list", 4)) {
 			int len = snprintf(buf, sizeof(buf), "ok %d", VideoExtraCount());
 			for (int i = 2; i <= 4; i++)
-				if (VideoExtraBase(i - 1, w, h, depth, refnum))
-					len += snprintf(buf + len, sizeof(buf) - len, " [%d: refnum %d, %dx%d, depth mode %d]", i, refnum, w, h, depth);
+				if (VideoExtraBase(i - 1, w, h, depth, refnum)) {
+					VideoExtraColours(i - 1, row_bytes, NULL);
+					len += snprintf(buf + len, sizeof(buf) - len, " [%d: refnum %d, %dx%d, depth mode %d, row bytes %d]", i, refnum, w, h, depth, row_bytes);
+				}
 			return buf;
 		}
 		if (sscanf(args, "%d %15s", &n, what) != 2 || n < 2 || n > 4)
@@ -460,17 +472,32 @@ static std::string handle(const std::string &line)
 			return buf;
 		}
 		if (!strcmp(what, "shot")) {
-			// Its frame buffer as a PPM file (millions of colours only)
+			// Its frame buffer as a PPM file, at any depth: converted here,
+			// apart from the host side's conversion, to check that
 			if (sscanf(args, "%*d %*s %1023[^\r\n]", path) != 1) return "err usage: xd N shot FILE";
-			if (depth != 0x85) return "err the display is not at millions of colours";
+			if (depth < APPLE_1_BIT || depth > APPLE_32_BIT) return "err unknown depth";
+			static rgb_color pal[256];
+			VideoExtraColours(n - 1, row_bytes, pal);
+			const int bits = 1 << (depth - APPLE_1_BIT);
 			FILE *f = fopen(path, "wb");
 			if (!f) return "err cannot write";
 			fprintf(f, "P6\n%d %d\n255\n", w, h);
 			const uint8 *p = Mac2HostAddr(base);
-			for (int i = 0; i < w * h; i++)
-				fwrite(p + i * 4 + 1, 1, 3, f);
+			for (int y = 0; y < h; y++)
+				for (int x = 0; x < w; x++) {
+					uint8 rgb[3];
+					frame_rgb(p + (size_t)y * row_bytes, x, bits, pal, rgb[0], rgb[1], rgb[2]);
+					fwrite(rgb, 1, 3, f);
+				}
 			fclose(f);
 			return "ok";
+		}
+		if (!strcmp(what, "canvas")) {
+			// What the host is given for it (seamless mode, more than one
+			// display), as a PPM file
+			if (sscanf(args, "%*d %*s %1023[^\r\n]", path) != 1) return "err usage: xd N canvas FILE";
+			snprintf(buf, sizeof(buf), "ok %d", seamless_canvas_shot(n - 1, path));
+			return buf;
 		}
 		return "err usage: xd list | xd N on|off | xd N size W H | xd N shot FILE";
 	}

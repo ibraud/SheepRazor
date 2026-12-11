@@ -124,13 +124,27 @@ struct SeamlessExtra {
 	uint32 base;				// Its frame buffer (guest address)
 	int host_x, host_y;			// Host position of its top left corner
 	int host_top;				// Rows of the host display above it
+	int depth_mode;				// APPLE_1_BIT to APPLE_32_BIT
+	int row_bytes;				// Of its frame buffer
 };
-static std::vector<uint32> seamless_canvas;		// Bytes A,R,G,B in memory, as the guest has them
+// (all of it int-sized: entries are compared with memcmp)
+static std::vector<uint32> seamless_canvas;		// Bytes A,R,G,B in memory, as the guest has them at millions of colours
 static int seamless_cw = 0, seamless_ch = 0;	// Its size
 static int seamless_mx = 0, seamless_my = 0;	// Where the main display is on it
 static int seamless_cmw = 0, seamless_cmh = 0;	// The size of the main display it was laid out for
 static bool seamless_canvas_stale = false;		// Copy all of the main display at the next frame
+static uint32 seamless_canvas_layouts = 0;		// Times the canvas has been laid out
 static std::vector<SeamlessExtra> seamless_extras;
+// A display after the first at fewer than millions of colours is converted
+// to the canvas's form. Its frame as last converted is kept, to find the
+// rows and bytes that have changed since.
+struct SeamlessShadow {
+	std::vector<uint8> raw;		// The frame buffer's rows
+	uint32 layout;				// seamless_canvas_layouts when they were taken
+	uint32 pal_gen;				// The display's colours then (VideoExtraColours)
+	uint32 pal[256];			// Those colours, in the canvas's form
+};
+static SeamlessShadow seamless_shadow[4];		// By display index
 struct SeamlessFakeDisplay { int on; int x, y, w, h, top; };	// on: 0 the real one, 1 this one, 2 none
 static SeamlessFakeDisplay seamless_fake_extra[4];	// From testctl, in place of a real host display
 static void seamless_update_displays(void);
@@ -2215,6 +2229,116 @@ static bool is_fullscreen(SDL_Window * window)
 }
 
 #if defined(SHEEPSHAVER) && defined(ENABLE_SEAMLESS)
+// A display after the first at 1 to 16 bits: bring its part of the canvas up
+// to date. Only the rows that differ from the shadow are converted, and in
+// them only the pixels from the first byte that differs to the last. All of
+// it after the canvas has been laid out anew, and at 1 to 8 bits after the
+// guest has set the display's colours. x0..x1 and y0..y1 grow to take in
+// what changed, in the display's own coordinates.
+static void seamless_convert_extra(const SeamlessExtra &e, const uint8 *src, int &x0, int &x1, int &y0, int &y1)
+{
+	extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
+	SeamlessShadow &s = seamless_shadow[e.index];
+	const size_t size = (size_t)e.row_bytes * e.h;
+	bool all = s.layout != seamless_canvas_layouts || s.raw.size() != size;
+	if (all) {
+		s.raw.assign(size, 0);
+		s.layout = seamless_canvas_layouts;
+	}
+	const int bits = 1 << (e.depth_mode - APPLE_1_BIT);		// 1, 2, 4, 8 or 16
+	if (bits <= 8) {
+		int row_bytes = 0;
+		if (all || VideoExtraColours(e.index, row_bytes, NULL) != s.pal_gen) {
+			rgb_color p[256];
+			s.pal_gen = VideoExtraColours(e.index, row_bytes, p);
+			for (int k = 0; k < 256; k++) {
+				uint8 *c = (uint8 *)&s.pal[k];
+				c[0] = 0; c[1] = p[k].red; c[2] = p[k].green; c[3] = p[k].blue;
+			}
+			all = true;
+		}
+	}
+	const int used = (e.w * bits + 7) / 8;		// Bytes of a row that hold pixels
+	const int per = bits <= 8 ? 8 / bits : 1, mask = (1 << bits) - 1;
+	uint8 *raw = &s.raw[0];
+	for (int y = 0; y < e.h; y++, src += e.row_bytes, raw += e.row_bytes) {
+		int l = 0, r = used - 1;
+		if (!all) {
+			if (memcmp(raw, src, used) == 0)
+				continue;
+			while (raw[l] == src[l]) l++;
+			while (raw[r] == src[r]) r--;
+		}
+		memcpy(raw + l, src + l, r - l + 1);
+		// The pixels those bytes hold
+		const int l_px = l * 8 / bits, r_px = std::min(e.w - 1, (r * 8 + 7) / bits);
+		uint32 *dst = &seamless_canvas[(size_t)(e.y + y) * seamless_cw + e.x];
+		if (bits == 16) {						// xRRRRRGG GGGBBBBB, big-endian
+			for (int x = l_px; x <= r_px; x++) {
+				const int v = (raw[x * 2] << 8) | raw[x * 2 + 1];
+				const int cr = (v >> 10) & 0x1f, cg = (v >> 5) & 0x1f, cb = v & 0x1f;
+				uint8 *c = (uint8 *)(dst + x);
+				c[0] = 0;
+				c[1] = (cr << 3) | (cr >> 2);	// As SDL widens 5 bits for the first display
+				c[2] = (cg << 3) | (cg >> 2);
+				c[3] = (cb << 3) | (cb >> 2);
+			}
+		} else									// Indexed, the leftmost pixel in the high bits
+			for (int x = l_px; x <= r_px; x++)
+				dst[x] = s.pal[(raw[x / per] >> ((per - 1 - x % per) * bits)) & mask];
+		if (l_px < x0) x0 = l_px;
+		if (r_px > x1) x1 = r_px;
+		if (y < y0) y0 = y;
+		y1 = y;
+	}
+}
+
+// Test channel (testctl "xd N canvas"): what the host is given for display
+// 'index' (1 to 3), its part of the canvas, as a PPM file. Taken on the
+// emulation thread at its next frame; the caller, on another thread, waits.
+// Returns 0, or less when it could not be taken.
+static std::atomic<int> seamless_shot_index(0);	// 0: nothing asked
+static std::atomic<int> seamless_shot_result(0);	// 1 while it is to be taken
+static char seamless_shot_path[1024];
+int seamless_canvas_shot(int index, const char *path)
+{
+	if (index < 1 || index > 3 || seamless_shot_index.load())
+		return -1;
+	snprintf(seamless_shot_path, sizeof(seamless_shot_path), "%s", path);
+	seamless_shot_result = 1;
+	seamless_shot_index = index;
+	for (int i = 0; i < 300 && seamless_shot_result.load() == 1; i++)
+		SDL_Delay(10);
+	int asked = index;
+	if (seamless_shot_index.compare_exchange_strong(asked, 0))
+		return -2;								// No frame came
+	return seamless_shot_result;
+}
+static void seamless_canvas_shot_take(void)
+{
+	const int index = seamless_shot_index.load();
+	if (!index)
+		return;
+	int result = -3;							// Not on the canvas
+	for (size_t i = 0; i < seamless_extras.size(); i++) {
+		const SeamlessExtra &e = seamless_extras[i];
+		if (e.index != index)
+			continue;
+		FILE *f = fopen(seamless_shot_path, "wb");
+		result = -4;
+		if (!f)
+			break;
+		fprintf(f, "P6\n%d %d\n255\n", e.w, e.h);
+		for (int y = 0; y < e.h; y++)
+			for (int x = 0; x < e.w; x++)
+				fwrite((const uint8 *)&seamless_canvas[(size_t)(e.y + y) * seamless_cw + e.x + x] + 1, 1, 3, f);
+		result = fclose(f) == 0 ? 0 : -4;
+		break;
+	}
+	seamless_shot_index = 0;					// First: the caller then knows it was taken
+	seamless_shot_result = result;
+}
+
 // Per-window mode: update the host windows from the current frame
 static void seamless_host_frame(bool have_dirty)
 {
@@ -2238,7 +2362,9 @@ static void seamless_host_frame(bool have_dirty)
 		const SeamlessExtra &e = seamless_extras[i];
 		const uint8 *src = Mac2HostAddr(e.base);
 		int x0 = e.w, x1 = -1, y0 = e.h, y1 = -1;
-		for (int y = 0; y < e.h; y++, src += (size_t)e.w * 4) {
+		if (e.depth_mode != APPLE_32_BIT)
+			seamless_convert_extra(e, src, x0, x1, y0, y1);
+		else for (int y = 0; y < e.h; y++, src += e.row_bytes) {
 			uint32 *dst = &seamless_canvas[(size_t)(e.y + y) * cw + e.x];
 			if (memcmp(dst, src, (size_t)e.w * 4) == 0)
 				continue;
@@ -2254,6 +2380,7 @@ static void seamless_host_frame(bool have_dirty)
 		}
 		changed[i] = y1 < 0 ? SDL_Rect{0, 0, 0, 0} : SDL_Rect{e.x + x0, e.y + y0, x1 - x0 + 1, y1 - y0 + 1};
 	}
+	seamless_canvas_shot_take();
 	// The main display: what the host surface is known to have new
 	// (not while it is changing size: the canvas is laid out again at the next tick)
 	if (host_surface->w != seamless_cmw || host_surface->h != seamless_cmh)
@@ -2353,6 +2480,7 @@ static void seamless_update_displays(void)
 	extern int VideoExtraCount(void);
 	extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
 	extern void VideoExtraSize(int index, int w, int h);
+	extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
 	const VIDEO_MODE &mode = drv->mode;
 	const int mw = VIDEO_MODE_X, mh = VIDEO_MODE_Y;
 	std::vector<SeamlessExtra> ex;
@@ -2424,8 +2552,13 @@ static void seamless_update_displays(void)
 					main_l = gd[k].left; main_t = gd[k].top;
 				}
 			}
-			if (!g || !g->active || g->base != base || g->depth != 32 || g->right - g->left != w || g->bottom - g->top != h
-			 || w != want_w || h != want_h)
+			// The guest's view of it at the driver's depth and row length,
+			// as the frame is read: during a change of depth the two differ
+			int row_bytes = 0;
+			VideoExtraColours(i, row_bytes, NULL);
+			if (!g || !g->active || g->base != base || depth < APPLE_1_BIT || depth > APPLE_32_BIT
+			 || g->depth != 1 << (depth - APPLE_1_BIT) || g->row_bytes != row_bytes
+			 || g->right - g->left != w || g->bottom - g->top != h || w != want_w || h != want_h)
 				continue;				// Not there, or not as it will be
 			// Where it should be: as the host's displays lie to each other
 			const int tx = hr.x - seamless_layout.x, ty = hr.y + top - (seamless_layout.y + seamless_top);
@@ -2436,7 +2569,7 @@ static void seamless_update_displays(void)
 				seamless::RequestDisplayCall(1, refnum, tx, ty);
 				seamless::DebugLog("display %d: the guest has it at %d,%d; asked to move it to %d,%d", i + 1, g->left, g->top, tx, ty);
 			}
-			const SeamlessExtra e = { i, g->left, g->top, w, h, base, hr.x, hr.y + top, top };
+			const SeamlessExtra e = { i, g->left, g->top, w, h, base, hr.x, hr.y + top, top, depth, row_bytes };
 			ex.push_back(e);
 		}
 	}
@@ -2464,6 +2597,7 @@ static void seamless_update_displays(void)
 	if (same)
 		return;
 	seamless_extras = ex;
+	seamless_canvas_layouts++;					// The others' shadows count no more
 	seamless_mx = -x0; seamless_my = -y0;
 	seamless_cmw = mw; seamless_cmh = mh;
 	if (ex.empty()) {
@@ -2476,7 +2610,7 @@ static void seamless_update_displays(void)
 		seamless_canvas_stale = true;
 		seamless::DebugLog("displays: %d, canvas %dx%d, main display at %d,%d on it", (int)ex.size() + 1, seamless_cw, seamless_ch, seamless_mx, seamless_my);
 		for (size_t i = 0; i < ex.size(); i++)
-			seamless::DebugLog("  display %d: %dx%d at %d,%d on the canvas, on the host at %d,%d", ex[i].index + 1, ex[i].w, ex[i].h, ex[i].x, ex[i].y, ex[i].host_x, ex[i].host_y);
+			seamless::DebugLog("  display %d: %dx%d at %d,%d on the canvas, on the host at %d,%d; depth mode %02x, %d bytes a row", ex[i].index + 1, ex[i].w, ex[i].h, ex[i].x, ex[i].y, ex[i].host_x, ex[i].host_y, ex[i].depth_mode, ex[i].row_bytes);
 	}
 	update_sdl_video(NULL, 0, 0, mw, mh);		// The overlay's mask is laid out anew
 }

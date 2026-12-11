@@ -949,9 +949,10 @@ Settled before steps 2 to 4 (2026-12-08), from what was seen so far:
   too. So each display's rectangle is read back from the guest after
   every Display Manager call, and a table holds guest rectangle and host
   origin per display.
-- **Millions of colours only on the displays after the first** (built):
-  they have no colour table on the host. The guest starts and resizes
-  with the one depth.
+- **Depths on the displays after the first** (built): at first millions
+  of colours only, with no colour table on the host. Since 2026-12-11 they
+  offer the first display's six depths, each display with its own colour
+  table (see "Display 2 offered only Millions of Colors" in section 3).
 - With one display nothing may change: the main device is at 0,0. First
   thing to check after each step, since the everyday VM runs this code.
 - Known gap to come: menus and drag outlines on a display other than the
@@ -2282,6 +2283,82 @@ If it moves or renames `sheepshaver_jit_access_valid` or the safe
 load/store helpers, the merge must keep this check of
 `video_extra_start`/`video_extra_end`; without it display 2's drawing
 falls back to a system call per access.
+
+**Display 2 offered only Millions of Colors (2026-12-11).** The owner, on
+PR #3: Monitors offers display 2 Millions of Colors and nothing else. A
+program that needs 256 colours or thousands must be able to run on either
+display. (Different depths on the two displays already worked.)
+
+Cause: the extras' mode tables (`extra_set_size` in `video.cpp`) listed
+`APPLE_32_BIT` only, and the host copied their frame buffers as 32-bit
+pixels. There was no colour table for them.
+
+Change:
+
+- `extra_set_size` lists the six depths, 1 bit to millions, as the first
+  display does. Row bytes are `TrivialBytesPerRow` rounded up to a
+  multiple of 4: QuickDraw wants an even number, and 1512 pixels at 1 bit
+  would give 189.
+- Each extra keeps its own colour table (`ExtraDisplay::pal`, with
+  `pal_gen` counting changes). SetEntries and GetEntries use the
+  display's own table: `mac_pal` for the first, the extra's for the
+  others. SetEntries on an extra counts a change instead of calling
+  `video_set_palette()`, so the first display's colours are not touched.
+  On every display, SetEntries' sequential form now refuses a start and
+  count past entry 255 instead of writing past the table.
+- cscSetMode on an extra changes the depth at the current resolution,
+  through `extra_mode_change` as cscSwitchMode does.
+- No gamma on the extras: cscSetGamma returns noErr, as before.
+- Host side (`video_sdl3.cpp`): each extra's entry carries its depth mode
+  and row bytes, so a change of either lays the canvas out again. At
+  millions the copy is as before. Below it, `seamless_convert_extra`
+  keeps a copy of the display's frame buffer, compares it row by row, and
+  converts only the changed bytes of each row to 32-bit pixels:
+  - thousands widened as `(v<<3)|(v>>2)`, as SDL's table does for the
+    first display;
+  - 1 to 8 bits through the display's colour table.
+
+  The copy is dropped at every new layout and, at 8 bits or fewer, when
+  the display's colour table changes.
+- testctl:
+  - `xd N shot` writes the extra's frame buffer at any depth, through its
+    own colour table;
+  - `xd N canvas FILE` writes what the host canvas holds for that display,
+    taken on the emulation thread after a frame;
+  - `xd list` gives the row bytes.
+
+  `dm depth REFNUM MODE ID` sets a display's depth, MODE 128 to 133.
+
+Tested in a background VM: seamless, `debug space on`, JIT on, two
+displays (3440x1430 and 1512x949), the Finder's Applications window on
+display 2. For each case, `xd 2 shot` (the guest's frame buffer through
+the guest's colours) was compared with `xd 2 canvas` (what the host shows).
+Every Display Manager call returned 0.
+
+| display 2 | display 1 | frame buffer against canvas | display 2's colours |
+|---|---|---|---|
+| millions | millions | identical | 193; desktop 99,99,156 |
+| 256 | millions | identical | 38; desktop 102,102,153, the 8-bit table's nearest |
+| 256 | thousands | identical | as above; 119 pixels changed, the guest's own redraw of the window's title icon |
+| thousands | 256 | identical | 52; the desktop pattern in 5-bit steps |
+| 16, 4, 2 colours | 256 | identical | 12, 4 and 2 colours |
+| millions | 256 | identical | as in the first row, but for the guest's redraw of the title icon and column header |
+| 256, after a 600-pixel window drag on display 2 | millions | identical | as in the second row |
+
+Display 1 at 256 colours kept its own colours (desktop 135,135,179) while
+display 2 kept its own (102,102,153). Every depth the Display Manager set
+was then listed by `xd list` with the expected row bytes (192, 380, 756,
+1512, 3024, 6048).
+
+Not tested, for the owner:
+
+- Monitors itself, offering the six depths for display 2;
+- a game at 256 colours or thousands on display 2;
+- a guest restart with display 2 below millions;
+- a gamma fade on display 2.
+
+The pictures on screen are not tested either: a background VM's windows
+are not on screen.
 
 ## 4. Testing
 
