@@ -2538,6 +2538,38 @@ Tests:
     build was not taken (the timing lock). In the menu no swap waited and
     none was dropped. About half the pictures (2,261 to 2,314 of about
     4,580) went in at a VBL, the rest at a call.
+  - Rechecked with the counter (da7db5d3), one run each, two of Paint and
+    Dispose: the same results. Still, Stop and both Dispose idle shots
+    match `GL_SWAP_WAIT=1` pixel for pixel (one Dispose picture dropped).
+    Both Paint runs left the rectangle to the guest, and their shots show
+    it whole over a whole last frame. Overlay kept it whole and waited
+    from the first merge on. Test's 51,597 swaps did not wait and lost
+    no picture. Once waited 1,249 times, then went back to early swaps.
+
+Quake timing, **taken under load**: at 22:30 the Mac's load average was
+63 (about 56 at these runs), with two or three other emulators busy at
+the start of each run. The fps and shares below are not for conclusions.
+A rerun under the shared timing lock (main, this build, and this build
+with `GL_SWAP_WAIT=1`, in turn) is still to come: the lock was free only
+while another session's build kept the load at about 22.
+
+| Run | Build | fps | Thread | Present and delivery | Put | Merge | Take | Compare | GPU wait |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | waiting (0a7268a7) | 46.0 | 2,621 | 208 (7.9%) | 59 | – | – | – | 99 |
+| 2 | gated (25066390) | 51.7 | 2,781 | 159 (5.7%) | 85 | – | – | 7 | 9 |
+| 3 | merge (fdf710c5) | 52.4 | 2,729 | 165 (6.0%) | – | 100 | 18 | 11 | 10 |
+| 4 | merge | 52.1 | 2,741 | 185 (6.7%) | – | 113 | 9 | 21 | 15 |
+| 5 | waiting | 48.6 | 2,804 | 200 (7.1%) | 40 | – | – | – | 121 |
+| 6 | gated | 44.5 | 2,647 | 164 (6.2%) | 91 | – | – | 12 | 8 |
+| 7 | gated | 46.9 | 2,680 | 127 (4.7%) | 63 | – | – | 10 | 8 |
+
+- The sample counts are firmer than the fps. The merge (100 to 113
+  samples) costs more than the plain put (40 to 91), as it also reads
+  the copy and the window for each pixel. With the copy taken at the
+  swap and the compares, it comes to 129 to 143 samples, against 75 to
+  103 for the gated build's put and row compare. The GPU wait stays at
+  the gated build's level, against 99 to 121 when swaps wait.
+- No run's swaps went to waiting.
 
 For branch `frame-present`: `GLPicturesWritten()` (in `opengl.h`) counts
 the pictures written into the guest: each at a swap that waits, and each
