@@ -2057,7 +2057,7 @@ put in place of the old one.
 
 | Test | Guest | Result | Earlier |
 |---|---|---|---|
-| Triangle program, 20 s | 9.0.4 | 43,231 frames; edge (0, 64, 128), centre (86, 84, 85) | 45,776; same pixels |
+| Triangle program, the same copy as in the table above | 9.0.4 | 43,231 frames; edge (0, 64, 128), centre (86, 84, 85) | 45,776; same pixels |
 | Same, the old emulator and library, same hour | 9.0.4 | 40,783 frames | |
 | Quake demo001 timedemo | 9.0.4 | 26.7 s, 50.5 fps | 54.3 to 55.0 fps |
 | Quake demo001 timedemo | 8.6, Apple's 1.0 with ours | 26.3 s, 51.1 fps | 53.3 to 54.4 fps |
@@ -2065,9 +2065,30 @@ put in place of the old one.
 
 - Pictures, demo and menu are unchanged.
 - The lower counts come from load on the host. Other work ran on it,
-  including two other agents' emulators at about 100% of a core each.
-  The old emulator and library, run in the same hour, did worse than the
-  new ones.
+  including up to two other agents' emulators at about 100% of a core
+  each. With the triangle program, the old emulator and library, run in
+  the same hour, did worse than the new ones.
+- The timedemo was then run with old and new taken in turn, each on a
+  fresh copy of the 9.0.4 disk (the same hour, the same load):
+
+  | Emulator | Library | fps |
+  |---|---|---|
+  | before the GLU change | before | 52.0, 52.3, 53.0, 53.6, 54.9 |
+  | GLU change | GLU change | 51.1, 51.3, 51.4, 53.3 |
+  | GLU change, with GLCall copied only for calls through the record | GLU change | 50.3, 51.8 |
+  | the same | before | 52.1, 52.6, 54.3 |
+  | before the GLU change | GLU change | 51.7, 52.6 |
+
+  - All 16 runs are within 50 to 55 fps, whichever pair ran, while the
+    host's load changed a lot from run to run. The GLU change shows no
+    slowdown beyond that noise.
+  - The emulator's only change on every call is a copy of the 144-byte
+    GLCall. Copying it only for calls through the record changed
+    nothing measurable, so that variant was not kept.
+  - The library's per-call stub is the same as before. The new library
+    has 3 KB more code and 4.6 KB more data (the record, its stubs and
+    their TVECTs).
+  - The comparison was stopped there.
 
 Quake's later menu on 9.0.4 (2026-12-10). Each boot was timed from
 launch. Once a second, testctl read the front application's name
@@ -2091,16 +2112,19 @@ emulator's processor time.
   call, aglGetVersion, came only at the end of the wait (`GL_LOG`), so
   the wait is before OpenGL starts.
 - The wait does not depend on the processor. With the interpreter alone
-  (`jit false`) it was as long as with the JIT. The emulator used 70 to
-  100% of a core all through it.
+  (`jit false`) it was as long as with the JIT. The emulator used about
+  a whole core all through it (a little less only while `sample` ran).
 - It is Quake's network start-up. Quake's console begins with
   `Sys_InitNetworking`: InitOpenTransport, then OTOpenEndpoint.
-  - On 8.6, OTOpenEndpoint fails at once and Quake goes on.
+  - On 8.6, OTOpenEndpoint fails at once and Quake goes on. Why it
+    fails there was not looked for. The difference may lie in each
+    disk's TCP/IP set-up rather than in the system version.
   - On 9.0.4 it succeeds with "LocalAddress: 169.254.36.224", a
     self-assigned address. TCP/IP takes one when no DHCP server answers.
     The VMs have no `ether` line, so nothing answers.
-  - With `ether slirp`, whose DHCP server answers, the wait is gone and
-    the menu comes at 25.7 s.
+  - With `ether slirp`, which has a DHCP server, the wait is gone and
+    the menu comes at 25.7 s. The address Quake got there was not read,
+    so that DHCP answered is inferred from the missing wait.
   - That TCP/IP is set to DHCP is read from the address, not from the
     control panel.
 - What remains: 9.0.4 brings Quake to the front 2 to 4 s later than 8.6,
@@ -2112,8 +2136,9 @@ emulator's processor time.
 A JIT cost seen on the way (for the JIT work, not changed here). A
 3-second `sample` was taken in the wait, with the JIT on.
 - About 37% of the emulator thread's samples were in
-  `ppc_jit_aarch64_compile` and `jit_compile_block`, and 10% in
-  `___chkstk_darwin` called from `jit_compile_block`.
+  `ppc_jit_aarch64_compile` and `jit_compile_block`. A quarter of those
+  (10% of all) were in `___chkstk_darwin`, called from
+  `jit_compile_block`.
 - `SS_JIT_STATS` printed no line in the wait. It prints only when a
   block is compiled, so nothing was compiled.
 - So these were cache hits. Each return to the dispatcher
