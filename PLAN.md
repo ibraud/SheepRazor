@@ -2078,8 +2078,8 @@ disk-clean-904.hfv.
       - the emulator at 0x5046e1a0, right after its RunAlternateContext
         KCall, with 68k pc on a mixed-mode return frame ($FE02) on the
         stack;
-      - a native alternate context preempted at 0x10f5d42c, about 46
-        times a second.
+      - a native alternate context preempted at 0x10f5d42c, about 60
+        times a second at the stall (46 a second over the whole run).
     - **The interrupts were posted but never taken.** A temporary count
       in EMUL_OP_IRQ stopped at 3000 while InterruptFlags stayed set and
       the IPL value stayed 1. r25, the emulator's status word, read 0x807
@@ -2111,11 +2111,65 @@ disk-clean-904.hfv.
         menus, desktop icons and the Control Strip. Ticks rose 0xb7 in
         3 s, OP_IRQ kept counting, and the ExpandMem +0x31c count varied
         from 0 to 4 across samples.
-      - 9.2.2, jit true: the same Finder at 90 s; Ticks rose 0x10a in
-        about 4 s.
+      - 9.2.2, jit true: the same Finder at 90 s; Ticks rose 0x10a
+        between two samples whose interval was not timed.
       - 9.0.4: the Finder with jit false and true, on a fresh copy of the
         clean disk.
     - Not done: the test apps on 9.2.2, and 9.1 and 9.2.1 with jit true.
+16. **Crash reports from these runs, and the fault handler's ranges**
+    (2026-12-10). Ten crash reports from 2026-12-10 came from this
+    branch's 9.2.2 runs. Each was matched to its run by launch and capture
+    time (the report's `procLaunch` and `captureTime`) and by that run's
+    standard error.
+    - **Six reports, pids 35466, 35910, 36480 and 37369 (18:33–18:39) and
+      40341 and 40590 (21:15–21:16): runs d3 to d8.**
+      - The guest jumped to an unmapped pc, with r1 = 0, after running
+        stale decoded code: 0xfed61000 five times and 0x4000 once.
+        sigsegv_handler rightly found that fatal and printed its dump.
+      - `dump_disassembly` then read the same pc and faulted again inside
+        the handler. The report says "exc handler", with memmove on top.
+      - Both faults are gone:
+        - the jumps stopped with 23d58a13 (stale decoded blocks over
+          invalidated ranges), and no run since has had one;
+        - 46507c55, from the JIT work, makes the dump print "unmapped"
+          instead of faulting.
+    - **Four reports, pids 45930, 48760, 50066 and 51219 (21:27–21:53):
+      runs f1 and g1 to g3, item 15's stall.**
+      - The handler did not refuse a fault here: standard error has no
+        SIGSEGV dump. The reports give the termination as "Terminated:
+        15, by pkill": I stopped each run while its main thread was inside
+        a guest fault.
+      - The walker of item 15 loads 4 bytes at guest 0xFFFFFFFF. That load
+        crosses the end of the 4 GB guest window: host 0x400100000000,
+        right after the ROM copy at 0xffc00000, is not mapped.
+      - The walker faulted on every pass, and each fault was skipped (pc
+        in RAM, ignoresegv). A SIGTERM that arrives while such a Mach
+        exception is pending leaves the system to report the pending
+        EXC_BAD_ACCESS as a crash.
+      - 8e94bade ends the stream of faults, and with it these reports. The
+        runs after it (g4, j2, r1, s1) left none.
+      - Any guest stuck in a faulting loop will do the same when killed.
+    - **None of the ten came from code outside mac_fault's ranges.**
+    - **Where NewWorld guests run code.** A temporary check in the
+      interpreter's block decoder logged each 4 KB page holding the start
+      of a new block outside ROMBase..+ROM_AREA_SIZE, RAM and the DR
+      cache.
+      - Over 9.2.2 to the Finder and 9.1's CD to the Finder, both with jit
+        false, it logged one page: 0x5058f000, with pc 0x5058fe48 called
+        from ROM at lr 0x500e11c4.
+      - That page is SheepMem (ROM_BASE + ROM_AREA_SIZE + SIG_STACK_SIZE
+        onwards), where upstream's resource-manager thunks (thunks.cpp)
+        live. Every guest runs them.
+      - Under the pseudo-kernel, the NanoKernel's areas hold only data:
+        KDP 0x68ffe000, the InfoRecord page 0x5fffe000 and the ROM copy
+        at 0xffc00000. The emulator code runs from ROMBase+0x460000,
+        inside the ROM area.
+      - So mac_fault needs no NewWorld range, and is unchanged. A fault
+        inside a SheepMem thunk is still fatal with the interpreter (the
+        JIT build counts SheepMem already), as upstream has it.
+        0x74000030 did not appear in these runs.
+    - The scratch run scripts now record each emulator's pid and set
+      SEAMLESS_LOG.
 
 ### Icons from the logo (2026-12-10)
 
