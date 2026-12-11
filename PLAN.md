@@ -1952,6 +1952,41 @@ settles:
 - whether the recalled structure layouts read back intact through
   `ISpDevice_GetDefinition` and `ISpElement_GetInfo`.
 
+#### Prototype, first cut (2026-12-10)
+
+Built (Release, arm64), not yet run in a guest.
+
+- **Host:** `SheepRazor/src/gamepad/gamepad.cpp` and `include/gamepad.h`,
+  behind the `gamepad` pref (off by default). `NATIVE_GAMEPAD` goes after
+  `NATIVE_OPENGL`, at the end of the list, as the Windows dyngen build
+  needs. The low-memory slot is `XLM_GAMEPAD_ENTRY` (0x28e4). SDL events
+  reach it from `handle_events` in `video_sdl3.cpp`. Without SDL3 the file
+  compiles to stubs.
+- **The guest side, from one generator:** `tools/gamepad/mkdriver.py`
+  writes:
+  - `SheepRazor Gamepad.bin`: `shlb`/`insp`, fragment "SheepRazor
+    Gamepad", the four `ISpDriver_` exports and 12 InputSprocketLib
+    imports;
+  - `Gamepad Probe.bin`: an application whose main routine is the
+    emulator's. It attaches a virtual gamepad, runs ISp as a game would,
+    sets the pad's controls and reads the needs back. It writes PASS or
+    FAIL to `GAMEPAD_LOG`, then calls ExitToShell.
+
+  Every import name was checked against InputSprocketLib's export list.
+- **Test controller:** testctl gets `pad attach|detach`,
+  `pad axis N VALUE` and `pad button N 0|1`.
+- **`call_macos8`:** ISpInit takes eight arguments, and
+  `execute_macos_code` saved only seven. Its register save now holds eight.
+- **Guesses the first run must confirm:**
+  - which need flags mean what. Bit 0 is taken to mean "no other device
+    once used", bit 1 "utility" and bit 4 "no automatic configuration";
+  - the configuration info for buttons (a 4-byte order) and pads (8
+    bytes);
+  - that ISpUptime returns its 8 bytes through a pointer in r3. The log
+    prints the first value it gives.
+- **Reentrancy:** a tickle that arrives while the driver is already
+  running guest code is skipped.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

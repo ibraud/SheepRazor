@@ -30,6 +30,9 @@
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
  *    fps X Y W MS         -> ok CHANGES MS (watch W pixels of screen row Y from X for MS
  *                         milliseconds and count how often they change: frames drawn there)
+ *    pad attach|detach    a virtual game controller, for InputSprocket tests ("gamepad" pref)
+ *    pad axis N VALUE     set its axis N (SDL's order) to -32768..32767
+ *    pad button N 0|1     release or press its button N (SDL's order)
  *    quit                 close this connection
  */
 
@@ -41,6 +44,7 @@
 #include "video.h"
 #include "testctl.h"
 #include "opengl.h"
+#include "gamepad.h"
 #include "seamless.h"
 #include "seamless_host.h"
 
@@ -259,6 +263,8 @@ static std::string handle(const std::string &line)
 	}
 	// The gamma ramps for OpenGL: the Mac's own, and what OpenGL's pixels go
 	// through ("off" when nothing); five points of the red channel each
+	if (!strcmp(cmd, "pad"))
+		return GamepadTestCommand(args);
 	if (!strcmp(cmd, "gamma")) {
 		const uint8 *base = GLGammaBase(), *ramp = GLGammaRamp();
 		static char r[160];

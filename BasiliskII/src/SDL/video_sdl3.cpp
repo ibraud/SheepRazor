@@ -70,6 +70,9 @@
 #include "video_blit.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
+#ifdef SHEEPSHAVER
+#include "gamepad.h"
+#endif
 
 #define DEBUG 0
 #include "debug.h"
@@ -3377,7 +3380,13 @@ static void handle_events(void)
 	while ((n_events = SDL_PeepEvents(events, n_max_events, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST)) > 0) {
 		for (int i = 0; i < n_events; i++) {
 			SDL_Event & event = events[i];
-			
+
+#ifdef SHEEPSHAVER
+			// Game controllers, for InputSprocket
+			if (GamepadEvent(&event))
+				continue;
+#endif
+
 			switch (event.type) {
 
 			// Mouse button
