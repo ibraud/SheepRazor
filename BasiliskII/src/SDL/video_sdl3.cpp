@@ -208,11 +208,13 @@ const char KEYCODE_FILE_NAME2[] = DATADIR "/BasiliskII_keycodes";
 
 // Global variables
 static uint32 frame_skip;							// Prefs items
-// SheepRazor: frames are compared less often while they stay the same and
-// no host input comes in. Input, a picture written by OpenGL or RAVE, or a
-// change found brings back a compare at every refresh.
+// SheepRazor: frames are compared less often once they have stayed the same,
+// with no host input, for 10 seconds. Input, a picture written by OpenGL or
+// RAVE, or a change found brings back a compare at every refresh. (After a
+// quarter of a second, as first made, motion the guest started on its own
+// after a short pause could come up to 67 ms late.)
 static SDL_AtomicInt host_input_count;			// Batches of host events handled (handle_events)
-const uint32 QUIET_AFTER_COMPARES = 15;			// Unchanged compares before slowing down
+const uint64 QUIET_AFTER_USEC = 10000000;		// Time with nothing new before slowing down
 const uint32 QUIET_COMPARE_HZ = 15;				// Compares a second while nothing changes
 
 // SheepRazor: pictures the host writes into the guest frame (OpenGL, RAVE).
@@ -220,7 +222,7 @@ const uint32 QUIET_COMPARE_HZ = 15;				// Compares a second while nothing change
 static std::atomic<uint32> frame_write_seq(0);
 
 struct QuietCompare {							// One per frame compared, used by one thread
-	uint32 unchanged = 0;
+	uint64 since = 0;							// Last change, input or picture written; 0 before the first compare
 	uint64 last = 0;
 	int input = 0;
 	uint32 writes = 0;
@@ -229,23 +231,29 @@ struct QuietCompare {							// One per frame compared, used by one thread
 	bool due(void)
 	{
 		const uint64 now = GetTicks_usec();
+		if (since == 0)
+			since = now;
 		const int in = SDL_GetAtomicInt(&host_input_count);
 		if (in != input) {
 			input = in;
-			unchanged = 0;
+			since = now;
 		}
 		const uint32 w = frame_write_seq.load();
 		if (w != writes) {
 			writes = w;
-			unchanged = 0;
+			since = now;
 		}
-		if (unchanged >= QUIET_AFTER_COMPARES && now - last < 1000000 / QUIET_COMPARE_HZ)
+		if (now - since >= QUIET_AFTER_USEC && now - last < 1000000 / QUIET_COMPARE_HZ)
 			return false;
 		last = now;
 		return true;
 	}
 
-	void result(bool changed) { unchanged = changed ? 0 : unchanged + 1; }
+	void result(bool changed)
+	{
+		if (changed)
+			since = GetTicks_usec();
+	}
 };
 
 // SheepRazor: SS_FRAME_STATS=1 prints to standard error, every 5 seconds,

@@ -1963,7 +1963,8 @@ changes; from the runs above and a 5 s `sample`):
    of at every refresh. A change found, or any host event, brings back a
    compare at every refresh. The extra displays' compare in seamless
    mode backs off the same way, except when the canvas has just been
-   laid out.
+   laid out. (Since 2026-12-11, after 10 seconds instead: see "The quiet
+   threshold" below.)
 4. Seamless mode: the redraw thread wakes the emulation thread to
    present between guest ticks only when something changed or host
    events came in, not 120 times a second regardless.
@@ -2531,7 +2532,9 @@ the guest frame on the emulation thread.
   - **The back-off, made (2026-12-11):** after 10 reads in a row find
     the host order as arranged, with no batch of host events, no change
     of activation and no restack in between, the read comes every 60
-    ticks instead of every 6. Any of those brings back every 6.
+    ticks instead of every 6. Any of those brings back every 6. (Since
+    later that day, after 10 seconds of such reads: see "The quiet
+    threshold" below.)
     `VideoHostInputCount()` in video_sdl3.cpp gives the count of host
     event batches.
   - **Measured, under load and provisional (2026-12-11, 03:34 to
@@ -2581,6 +2584,28 @@ the guest frame on the emulation thread.
       events (`VideoHostInputCount()`) and on any change of activation.
   - **The pump** already runs only about as often as the guest's
     interrupts, and backing it off would add input latency.
+
+**The quiet threshold: 10 seconds (the owner's decision, 2026-12-11).**
+The user found the PR #1 build "kind of micro-stuttery" by hand; the mode
+and what was moving were not noted. A suspect was the quiet compare
+(change 3 above). After a quarter of a second with nothing new, a change
+the guest made on its own could reach the host up to 67 ms late, so
+motion that stopped and started again would come in fits.
+
+The owner decided, whatever the timing showed, that the slow-down should
+start only after 10 seconds with no host input and no frame change:
+
+- **The quiet compare,** for the main display and the extra displays:
+  10 seconds with no host event batch, no OpenGL or RAVE picture written
+  and no change found, then 15 compares a second.
+- **The window-order back-off** (seamless mode): 10 seconds of reads
+  finding the order as arranged, with no host event batch, activation
+  change or restack, then a read every 60 ticks.
+  - There was no reason to keep this one short: its saving, 0.2% of a
+    core, is below the noise.
+- **Unchanged:** any change found, host event batch, picture write,
+  activation change, restack or changed order brings back the full rate
+  at once.
 
 ## 4. Testing
 
