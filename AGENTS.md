@@ -106,8 +106,8 @@ The result is `SheepRazor` in that folder.
   addresses (4 KB pages) as well as 47-bit ones (16 KB pages); the 4 KB
   case was tested only as a KVM guest. `--enable-addressing=direct,OFFSET`
   picks another.
-- If the emulator exits at once with `ERROR: Cannot create the SDL
-  renderer` (or window) on standard error, SDL could not make it: on
+- If the emulator exits at once with status 1 and `ERROR: Cannot create
+  the SDL renderer` (or window) on standard error, SDL could not make it: on
   Linux it asks for the `opengl` renderer. Try `sdlrender software` in
   the prefs. SDL2 builds still exit with status 0 and no message.
 - Crash data: with `ulimit -c unlimited`, a core goes where

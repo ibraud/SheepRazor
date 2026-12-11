@@ -878,9 +878,11 @@ static float get_mag_rate()
 }
 
 // SDL could not make the window, renderer or texture: VideoInit() fails and
-// the emulator quits. Say which and why on standard error, and on macOS in
-// a message box too: an app opened from the Finder has no visible
-// standard error.
+// the emulator quits. Say which and why on standard error. On macOS, when
+// the GUI is in use (no "nogui", as main_unix.cpp decides), say it in a
+// message box too: an app opened from the Finder has no visible standard
+// error. With "nogui" there is no box, as a run from a script would wait at
+// it until someone closed it.
 static void video_setup_failed(const char *what)
 {
 	char msg[512];
@@ -890,7 +892,8 @@ static void video_setup_failed(const char *what)
 			: "");
 	fprintf(stderr, "ERROR: %s\n", msg);
 #ifdef SDL_PLATFORM_MACOS
-	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SheepRazor cannot open its window", msg, NULL);
+	if (!PrefsFindBool("nogui"))
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SheepRazor cannot open its window", msg, NULL);
 #endif
 }
 

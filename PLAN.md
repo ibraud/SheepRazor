@@ -2224,10 +2224,26 @@ opened from the Finder has no visible standard error.
   and run there, then deleted: each prints its message.
 - Normal runs are unchanged: the Pi's JIT boots above; on the Mac the
   renderer is still metal.
-- Left as they were: the exit status is still 0. On macOS a run from a
-  script now waits at the box until someone closes it. A mode change in
-  a running guest that fails prints this message and then "Cannot open
-  Mac window.".
+- Left as they were: a mode change in a running guest that fails prints
+  this message and then "Cannot open Mac window.".
+
+Later the same day, as a run from a script waiting at a modal box is a
+regression for the test VMs and agents, which all use `nogui true`:
+
+- The box shows only when the GUI is in use, `!PrefsFindBool("nogui")`,
+  the rule main_unix.cpp's `use_gui` follows when no `--nogui` argument
+  is given. Standard error gets the message either way. A `--nogui`
+  argument does not set the pref, so it alone does not stop the box.
+- A failure in `InitAll` (VideoInit among others), before the guest
+  runs, now exits with status 1: `Quit()` exits with a status that only
+  that path sets. Every other `goto quit` in `main` (SDL, prefs, ROM,
+  memory) still exits with 0; each prints its own message.
+- Pi, `sdlrender nosuchdriver`: the message, exit status 1, in 0.13 s.
+  Two JIT boots with this build (16.8 and 24.5 s to the Finder; the
+  second an outlier, n=1) shut down from the guest with status 0, the
+  volume clean.
+- Mac, `nogui true` (no box, the message, exit by itself, status): to
+  do; the build waits for the timing lock.
 
 Open on Linux:
 
