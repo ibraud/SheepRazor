@@ -1900,6 +1900,29 @@ Results:
   whole used cache after 256 written ranges; on Linux that is a
   line-by-line loop over megabytes (not measured).
 
+Networking and sound (2026-12-10), with the JIT off and on:
+
+- `ether slirp`: the TCP/IP control panel (Ethernet, DHCP) shows
+  10.0.2.15, mask 255.255.255.0, router 10.0.2.2, name server 10.0.2.3,
+  slirp's addresses. No change was needed. The `NATIVE_ETHER_OPEN`,
+  `_CLOSE`, `_WPUT` and `_RSRV` cases in the glue pass guest addresses
+  on as host pointers, which would be wrong under direct addressing, but
+  nothing reaches them here: Unix and macOS builds set
+  `USE_ETHER_FULL_DRIVER`, so the DLPI driver runs in the guest
+  (EthernetDriverFull) and calls the host only through the `AO_*`
+  functions, which convert addresses. The stub driver that calls them
+  is the BeOS one. The `ether_defs.h` structures read 32-bit guest
+  pointers as host pointers too, so that path would need more than the
+  glue to work with an offset.
+- Sound: SDL's PipeWire driver (`SDL_AUDIO_DRIVER=pipewire`). The Pi has
+  no output device in use (both HDMI ports disconnected, no other
+  card), so PipeWire's default is its `auto_null` fallback, whose monitor
+  records nothing. A temporary null sink (`pactl load-module
+  module-null-sink`, unloaded afterwards) was recorded instead while the
+  Sound control panel played Sosumi and SimpleBeep: peaks of 32768 and
+  25500, silence between. Silent until Built-in was selected under
+  Output: the test disk had none, as AGENTS.md warns.
+
 Speed: the Graphing Calculator bench as in the Windows notes, but at
 1024×768 and with the window not zoomed (the offscreen limit). Graphing
 Calculator starts from Startup Items; after 25 s, Demo > Surfaces;
@@ -1949,10 +1972,6 @@ loads and stores.
 
 Open on Linux:
 
-- Sound and networking (slirp) untried; runs so far used dummy audio.
-  `NATIVE_ETHER_OPEN` in the glue passes a guest pointer on unchanged,
-  which looks wrong under direct addressing (only matters for the
-  native ethernet path).
 - A physical display: the Pi's own desktop session (Wayland, or X11)
   untried; only Xvfb and the offscreen driver so far.
 - RAVE and OpenGL on the Pi's V3D (Vulkan): not tried. Next: tools/sdlcap,
