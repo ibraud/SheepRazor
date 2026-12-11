@@ -1904,18 +1904,29 @@ disk-clean-904.hfv.
       lines) and 0x5002c382, 0x500337e4 and 0x50033806 (8192 each).
       This is a loop, or a long wait, still to identify. The display
       driver may not be up yet.
-    - 9.1 and 9.2.1 also get past the 0x3f2. They now stop at SysError
-      3 (9.1; SysError 2 in one run of two) and SysError 2 (9.2.1,
-      address error). In 9.2.1 the exception frame on the stack has
-      format/vector $B00C, at a7 0x17ffe782; on a 68020-class CPU that
-      means a fetch from an odd address, so something jumped into
-      garbage. The 9.1 PK log follows the old run until about line 750
-      of 970, then takes another path (`sc -1 lr 50114f40 r3
-      50034f46`). Without the `_PowerDispatch` stub, 9.1 stops at
-      SysError 2 as well, so the stub is not the cause.
-      - 9.1: spin at 0x50004850, d0 = 3 (or 2), a7 17ffe7d6 (17ffe782
-        in the SysError 2 run).
-      - 9.2.1: spin at 0x500046f0, d0 = 2, a7 17ffe782.
+      Without PK_LOG it is the same: after 100 s, a black screen, no
+      SysError, Ticks at 0x2e9c and rising.
+    - 9.1 and 9.2.1 no longer reach the 0x3f2 either, but they now stop
+      at another SysError, after fewer PK events than before (9.1: 818
+      KCall and `sc` lines against 1257; 9.2.1: 987 against 1411).
+      Whether that is a new fault further on or a regression from the
+      level 1 stub is not settled. The count stayed at 0 on 9.1, but
+      only through Ticks 0 to 2. 9.1's ROM has two increment sites, not
+      three, so the stub's assumptions are checked on 9.2.2 only. Their
+      runs boot an install CD onto a blank disk, while 9.2.2 boots an
+      installed disk, so the CD path may also differ.
+      - 9.1: spin at 0x50004850, d0 = 3 (illegal instruction) with the
+        `_PowerDispatch` stub, d0 = 2 (address error) without it, one
+        run each. The PK log follows the old run until about line 750
+        of 970, then takes another path (`sc -1 lr 50114f40 r3
+        50034f46`).
+      - 9.2.1: spin at 0x500046f0, d0 = 2, a7 17ffe782. The long at a7,
+        0x50004974, is 0xc0 below the one at a7 in 9.2.2's SysError 12
+        (0x50004a34), as the spin addresses are, so it is probably the
+        SysError routine's own return address. The faulting pc is not
+        known yet.
+      - Next: re-key the 68k ring on 0x50004850 and 0x500046f0, and
+        bisect the level 1 stub on these two releases.
 
     9.0.4 still boots to the Finder with jit false and true after this
     change.
