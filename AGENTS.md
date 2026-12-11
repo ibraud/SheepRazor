@@ -110,8 +110,8 @@ The result is `SheepRazor` in that folder.
 - hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
 - Without a display, `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy`
   runs the guest headless at 1024×768. Use testctl's `shot` to see the
-  screen. For other window sizes, or to check the X11 path, run under
-  Xvfb (`apt-get install xvfb`; `Xvfb :99 -screen 0 1280x1024x24`, then
+  screen. To check the X11 path without a display, run under Xvfb
+  (`apt-get install xvfb`; `Xvfb :99 -screen 0 1280x1024x24`, then
   `DISPLAY=:99 SDL_VIDEO_DRIVER=x11`).
 
 Upstream's notes are in [README.upstream.md](README.upstream.md).

@@ -1864,8 +1864,9 @@ Results:
   not checked. The shutdown was sent as soon as the Finder came up and
   missed the menu (next point), so this run was stopped by signal.
 - Boot to the Finder on 119524c8, on one copy of the clean disk shared
-  by both VMs, each boot after a clean shutdown: interpreter 13.5–14.5 s
-  (n=3, one on X11), JIT 17.2–18.4 s (n=3, one on X11).
+  by both VMs, each boot after a clean shutdown, none beside the stray
+  emulator below: interpreter 13.3–14.5 s (n=3, one on X11), JIT
+  17.2–18.4 s (n=4, one on X11).
 - Mac check of 119524c8 (Release build in its own derived-data folder):
   `SS_JIT_SELFTEST=1` 0 of 25 failed, exit 0; boots 9.0.4 and runs the
   Graphing Calculator bench below with and without the JIT.
@@ -1880,7 +1881,9 @@ Results:
   command line matches) and left that script's emulator running with the
   same testctl port and disk. The new emulator could not bind the port
   (testctl only logs that), so the old one answered. Times taken while
-  it ran are left out above. The start script now refuses when the port
+  it ran are left out above. The shared disk file was also replaced
+  while it had the file open; the disk has since been refreshed from the
+  clean copy. The start script now refuses when the port
   is listening or the disk is open (`ss`, `fuser`); use
   `pkill -f '[N]AME'` in such commands.
 - The JIT is shared with macOS, not forked. Its only Apple-only code is
