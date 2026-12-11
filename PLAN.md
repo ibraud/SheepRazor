@@ -1879,6 +1879,15 @@ every call with the arguments given, `drawable is 320x240`, then the
 context and pixel format destroyed and the library unloaded. Apple's
 renderer drawing the same picture checks the program itself.
 
+Seamless mode on 8.6, noted from one boot with the test program and
+not investigated further: the guest's screen follows the host display,
+the program's window becomes a host window where the guest has it
+(`hostcheck.py` matches the two), and our library draws into it, 46,112
+frames in 25 s with the same pixels. 8.6 shows the Control Strip by
+default, and it becomes a host window too. `hostcheck.py` takes the
+windows of every process named SheepRazor, so another VM running at the
+same time shows up as extra host windows and fails the check.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
