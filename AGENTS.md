@@ -158,10 +158,12 @@ ether slirp
 `ramsize` is in bytes. The default is 16 MB, which is too little; the
 VMs here use 256 MB.
 
-`frameskip` matters only in window mode (`screen win/W/H`). There the
-guest frame is copied to the window every `frameskip` ticks of 60 a
-second. This fork's default is 1; upstream's, 8, gives 7.5 frames a
-second. Seamless mode has its own redraw path and ignores it.
+`frameskip` sets how often the guest frame is checked for changes, which
+are then copied to the host: every `frameskip` refreshes, 60 a second in
+window mode (`screen win/W/H`), and in seamless mode 120 a second on a
+display of 100 Hz or more. This fork's default is 1; upstream's, 8,
+gives 7.5 frames a second in window mode. While the frame stays the same
+and no input comes in, the check slows to 15 a second.
 
 | Feature | Prefs | Notes |
 |---|---|---|

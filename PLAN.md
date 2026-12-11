@@ -1787,7 +1787,9 @@ copies the guest frame to the host only every `frameskip` ticks of the
 since the first import in 2002, so the frame is copied 7.5 times a
 second. The pointer is part of the guest frame (`hardcursor` is off), so
 it moves at that rate too. Seamless mode has its own redraw path and is
-not affected.
+not affected. (Wrong: seamless mode finds what changed through the same
+compare and follows `frameskip` too; see "Frame presentation and idle
+CPU" below.)
 
 With `frameskip 1` in the clone's prefs, the user found the pointer and
 Quake "much better" (2026-12-10). The redraw thread then worked about 15%
@@ -1824,6 +1826,180 @@ over 30 s, starting 90 s after launch.
 Means: 12.2% at 1, 7.3% at 8. `frameskip 1` costs about 5 points of a
 core with the guest idle, and 7.3% at 8 is itself high for a guest
 doing nothing.
+
+**Method of the measurements that follow.** A script starts the build
+on a fresh copy of the clean 9.0.4 disk, with the prefs above and
+`testctl`, waits for the Finder, waits 20 s more (seamless runs: 15 s)
+and measures 30 s (seamless: 25 s). It reads the process and each
+thread from libproc: CPU time, cycles, instructions and timer wakeups.
+Unless a row says otherwise, the binary is started directly with
+`SDL_MAC_BACKGROUND_APP=1`. "Pointer" has testctl move the guest pointer
+in a circle 30 times a second. Load averages were 8 to 54 throughout:
+other agents' emulators and builds ran at the same time. Instructions a
+second are the steady figure. CPU time also depends on which cores the
+threads run on, as the next table shows.
+
+**Why the first table reads higher.** Same build (main fabd8e3f), idle,
+`frameskip 1`, two runs of each:
+
+| Launch | Wait after the Finder | CPU, % of a core | Redraw thread | Main thread | Mcycles/s | Minstr/s |
+|---|---|---|---|---|---|---|
+| binary | 80 s | 5.8, 6.3 | 2.5, 2.8 | 3.2, 3.4 | 156, 161 | 246, 250 |
+| `open -g` | 80 s | 13.8, 13.2 | 7.3, 6.6 | 6.3, 6.3 | 232, 271 | 246, 258 |
+| `open -g` | 20 s | 14.4, 12.5 | 7.2, 6.4 | 6.9, 5.8 | 242, 253 | 263, 258 |
+
+The same instructions take about 1.6 times the cycles and 2.2 times the
+CPU time when the app is opened in the background with `open -g`: its
+threads run on slower cores or clocks. `ps -M` shows the same thread
+priorities both ways, so the cause is not identified; a guess is that
+macOS puts a hidden app started in the background on the efficiency
+cores. The time since launch makes no difference. The first table's
+12.2% matches this table's `open -g` rows, so the two sets of
+measurements agree. Activity Monitor shows figures like the `open -g`
+ones for a VM left in the background.
+
+**The baseline by `frameskip`** (main fabd8e3f, window mode, two runs
+each):
+
+| Guest | frameskip | CPU, % | Main thread | Redraw thread | Minstr/s |
+|---|---|---|---|---|---|
+| Idle | 1 | 5.1, 5.2 | 3.0, 3.1 | 1.9, 2.0 | 265, 265 |
+| Idle | 2 | 4.9, 3.8 | 3.8, 2.8 | 1.0, 0.9 | 210, 205 |
+| Idle | 8 | 5.3, 3.4 | 4.5, 3.0 | 0.6, 0.3 | 159, 167 |
+| Pointer | 1 | 6.9, 8.0 | 3.9, 4.4 | 1.7, 2.2 | 312, 317 |
+| Pointer | 2 | 6.2, 7.1 | 4.0, 4.7 | 1.0, 1.1 | 259, 261 |
+| Pointer | 8 | 5.2, 7.8 | 4.2, 6.3 | 0.4, 0.7 | 197, 196 |
+
+Going from 8 to 1 adds about 100 million instructions a second: the
+redraw thread compares the whole 1024 by 768 frame with its copy 60
+times a second instead of 7.5. That is 1.3 to 1.7 points of a core
+started as a binary, about 5 started with `open -g`. Wakeups were 123 a
+second in every run: the redraw thread's 60, the guest tick's 60 and a
+few others.
+
+**Seamless mode follows `frameskip`.** It finds what the guest changed
+through the same compare (`video_refresh_window_static`), and on a
+display of 100 Hz or more its redraw thread runs at 120 Hz. With the
+old default of 8 it compared 15 times a second; the VMs here all set
+`frameskip 1`, so they compared 120 times a second. README and AGENTS.md
+said that seamless mode ignores the setting; both are corrected. Idle,
+one guest display, on the 3440 by 1440 120 Hz display, main fabd8e3f:
+
+| frameskip | CPU, % | Redraw thread | Main thread | Minstr/s |
+|---|---|---|---|---|
+| 1 | 25.6, 23.5 | 18.9, 18.0 | 6.6, 5.4 | 1638, 1629 |
+| 8 | 7.1 | 2.4 | 4.6 | 410 |
+
+So the new default of 1 made seamless VMs without a `frameskip` line
+cost about 25% of a core at idle, until the changes below.
+
+**Where the idle time goes** (window mode, `frameskip 1`, before the
+changes; from the runs above and a 5 s `sample`):
+
+- The redraw thread's compare: about 100 Minstr/s (above).
+- The Finder row-bytes search (`patch_finder_row_bytes`, video.cpp):
+  2 MB of guest RAM searched at each 60 Hz tick, about 50 Minstr/s. It
+  is needed only while a display has rows over 8191 bytes.
+- The main thread: the guest's own idle work through the JIT, and the
+  JIT compiling. Over the last minute of a run with `SS_JIT_STATS`, the
+  guest idle, each 5 s count gave 15 to 36 compiles a second (about as
+  many blocks dropped) and 200 to 270 range invalidations a second. The sample
+  put about 1.5% of a core in the compiler. Left to the JIT work.
+- Presenting is cheap at idle: `present_sdl_video` already returns
+  early when nothing changed and uploads only the changed rectangle.
+
+**Changes** (in `video_sdl3.cpp` and `video.cpp`):
+
+1. The Finder search runs only while some display has rows over 8191
+   bytes (wider than 2047 pixels at millions of colours).
+2. The compare looks at whole lines first. In each 64-line band it skips
+   the unchanged lines at the top and bottom with one `memcmp` per line,
+   then compares 64-pixel boxes only between the first and last changed
+   lines. This was 1.4 to 2 times faster on a performance core in a
+   bench of the compare alone.
+3. Quiet compare: after 15 compares in a row find nothing, and while no
+   host event comes in, the frame is compared 15 times a second instead
+   of at every refresh. A change found, or any host event, brings back a
+   compare at every refresh. The extra displays' compare in seamless
+   mode backs off the same way, except when the canvas has just been
+   laid out.
+4. Seamless mode: the redraw thread wakes the emulation thread to
+   present between guest ticks only when something changed or host
+   events came in, not 120 times a second regardless.
+
+Change 3 costs latency only: a change the guest makes on its own after a
+quiet spell reaches the host up to 1/15 s (67 ms) late; the next ones
+reach it at full rate. Nothing is lost: each compare is against the copy
+of what was last sent, so a skipped refresh's changes are found by the
+next one. With change 4, while nothing changes and no input comes in,
+seamless mode reads host events at the guest's 60 Hz tick rather than
+at 120 Hz. Changes on the extra displays are then presented at the next
+guest tick.
+
+**Before and after**, window mode, `frameskip 1`, two runs each. Change
+4 acts only in seamless mode. The rows for change 1 alone and for
+changes 1 and 2 come from a build with switches to turn changes 2 and 3
+off; the switches are not in the commit:
+
+| Build | Guest | CPU, % | Main thread | Redraw thread | Mcycles/s | Minstr/s |
+|---|---|---|---|---|---|---|
+| Before | Idle | 5.0, 5.1 | 3.1, 2.9 | 1.8, 2.1 | 145, 147 | 270, 261 |
+| Change 1 | Idle | 5.5, 4.4 | 2.9, 2.5 | 2.5, 1.7 | 146, 131 | 217, 215 |
+| Changes 1, 2 | Idle | 3.6, 3.9 | 2.6, 2.6 | 0.9, 1.2 | 106, 110 | 203, 201 |
+| Changes 1 to 3 | Idle | 3.2, 3.0 | 2.8, 2.6 | 0.3, 0.3 | 94, 90 | 133, 127 |
+| Before | Pointer | 6.5, 8.3 | 3.8, 4.8 | 1.7, 2.3 | 190, 235 | 314, 307 |
+| Change 1 | Pointer | 5.9, 6.0 | 3.3, 3.3 | 1.6, 1.7 | 175, 180 | 260, 248 |
+| Changes 1, 2 | Pointer | 5.2, 5.6 | 3.4, 3.7 | 0.9, 0.9 | 152, 169 | 240, 254 |
+| Changes 1 to 3 | Pointer | 5.2, 5.6 | 3.4, 3.5 | 0.9, 0.9 | 152, 163 | 243, 245 |
+| Changes 1 to 3, `hardcursor true` | Pointer | 4.4, 4.2 | 3.8, 3.5 | 0.3, 0.3 | 112, 116 | 151, 151 |
+
+With `open -g`, idle: 12.6 and 12.7% before, 6.1 and 6.3% after (redraw
+thread 6.3 and 6.4% before, 0.6 after; 259 and 264 Minstr/s before, 123
+and 126 after).
+
+The quiet compare does not engage with the pointer moving, as expected:
+the guest draws the pointer into the frame. With `hardcursor true` the
+host draws it and the frame stays the same, but testctl's pointer sends
+no host events; with a real mouse the compare would run at every refresh
+while the mouse moves, so that row is a lower bound.
+
+Seamless mode, idle, on the 3440 by 1440 120 Hz display (the Finder
+search still runs there: the rows are 13,760 bytes):
+
+| Build | Displays | CPU, % | Main thread | Redraw thread | Minstr/s |
+|---|---|---|---|---|---|
+| Before | 1 | 25.6, 23.5 | 6.6, 5.4 | 18.9, 18.0 | 1638, 1629 |
+| After | 1 | 5.2, 5.0 | 3.8, 3.7 | 1.3, 1.2 | 319, 324 |
+| Before | 2 | 35.7 | 14.5 | 21.0 | 2370 |
+| After | 2 | 11.1 | 9.5 | 1.4 | 959 |
+
+With two displays, most of what remains on the main thread is the
+second display's row compare, now at 15 Hz while it is unchanged.
+
+The committed code, without the switches, one run each: window mode
+idle 3.3% (redraw thread 0.3, 133 Minstr/s); seamless mode idle with one
+display 5.3% (redraw thread 1.4, 332 Minstr/s).
+
+The Quake III demo (window mode, `jit true`, `opengl true`, one run
+each): 51.4 fps before, 51.9 after at `frameskip 1`; 53.1 and 48.7 at
+8, with the load average at 24 and 54. The redraw thread took 2.0% of a
+core before and 1.1% after at 1. The demo changes every frame, so the
+quiet compare never engages during it.
+
+**Not done:**
+
+- Vsync and presenting from the redraw thread: the present runs on the
+  emulation thread, from the guest's VBL; moving it is a larger change
+  with little to gain at idle.
+- Fewer wakeups: the redraw thread's timer also reads host events, and
+  the 60 Hz tick is the guest's time base. 123 wakeups a second cost
+  next to nothing.
+- VOSF: off on macOS (the macOS config headers leave `ENABLE_VOSF`
+  undefined) and off by default in upstream's Unix configure since 2020.
+- `hardcursor true` as the default in window mode: it takes the pointer
+  out of the frame, but changes how the pointer looks and behaves. The
+  user's call.
+- The JIT's compiles with the guest idle: a lead for the JIT work.
 
 ## 4. Testing
 

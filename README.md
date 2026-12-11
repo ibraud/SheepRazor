@@ -253,7 +253,7 @@ In the prefs file:
 | `screen seamless` | Seamless mode: one host window per guest window |
 | `screen seamless/overlay` | The earlier stage: one transparent window carries all guest windows |
 | `screen win/W/H` | The whole guest screen in one window, W by H |
-| `frameskip N` | In window mode, redraw every Nth tick of 60 a second. The default is 1 here; upstream's is 8 (7.5 a second). Seamless mode ignores it |
+| `frameskip N` | Look for changes in the guest's screen every Nth refresh: 60 a second in window mode, 120 in seamless mode on a display of 100 Hz or more. The default is 1 here; upstream's is 8 (7.5 a second in window mode) |
 | `displays N` | Guest displays in seamless mode, 1 to 4 (only the first is shown on the host so far) |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
