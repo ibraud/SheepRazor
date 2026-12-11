@@ -2242,8 +2242,12 @@ regression for the test VMs and agents, which all use `nogui true`:
   Two JIT boots with this build (16.8 and 24.5 s to the Finder; the
   second an outlier, n=1) shut down from the guest with status 0, the
   volume clean.
-- Mac, `nogui true` (no box, the message, exit by itself, status): to
-  do; the build waits for the timing lock.
+- Mac, Release build of 9527cc3d, run directly in the background with
+  `nogui true` and `sdlrender nosuchdriver`: no box; the message on
+  standard error; the process exited by itself within 1 s, status 1
+  (n=1). The same build booted 9.0.4 with the JIT to the Finder in 11 s,
+  with the metal renderer, and shut down from the guest with the volume
+  clean (n=1; started with `open`, so its exit status was not seen).
 
 Open on Linux:
 
