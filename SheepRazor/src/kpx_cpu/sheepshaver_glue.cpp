@@ -58,6 +58,13 @@
 #include <fenv.h>
 #include <math.h>
 #endif
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#elif !defined(_WIN32)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #ifdef USE_SDL_VIDEO
 #include "my_sdl.h"
@@ -1150,6 +1157,32 @@ static int read_mem(bfd_vma memaddr, bfd_byte *myaddr, int length, struct disass
 	return 0;
 }
 
+// Can the dump below read the guest word at addr? The fault it reports may
+// be at a PC with no memory behind it, and reading there would fault again
+// in the handler, which ends the process before the report is out.
+static bool dump_word_readable(uint32 addr)
+{
+#if defined(__APPLE__)
+	// A copy through the kernel fails, where a load would fault, on a page
+	// that is not mapped or not readable
+	uint32 w;
+	mach_vm_size_t got = 0;
+	return mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(uintptr)Mac2HostAddr(addr), sizeof(w),
+	                              (mach_vm_address_t)(uintptr)&w, &got) == KERN_SUCCESS && got == sizeof(w);
+#elif defined(_WIN32)
+	MEMORY_BASIC_INFORMATION m;
+	if (VirtualQuery(Mac2HostAddr(addr), &m, sizeof(m)) == 0 || m.State != MEM_COMMIT)
+		return false;
+	return !(m.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+#else
+	// Only whether the page is mapped: a mapped page with no access
+	// still faults
+	const uintptr psize = (uintptr)getpagesize();
+	unsigned char v = 0;
+	return mincore((void *)((uintptr)Mac2HostAddr(addr) & ~(psize - 1)), psize, &v) == 0;
+#endif
+}
+
 static void dump_disassembly(const uint32 pc, const int prefix_count, const int suffix_count)
 {
 	struct disassemble_info info;
@@ -1161,7 +1194,10 @@ static void dump_disassembly(const uint32 pc, const int prefix_count, const int 
 	for (int i = 0; i < count; i++) {
 		const bfd_vma addr = base_addr + i * 4;
 		fprintf(stderr, "%s0x%8llx:  ", addr == pc ? " >" : "  ", addr);
-		print_insn_ppc(addr, &info);
+		if (dump_word_readable((uint32)addr))
+			print_insn_ppc(addr, &info);
+		else
+			fprintf(stderr, "unmapped");
 		fprintf(stderr, "\n");
 	}
 }
