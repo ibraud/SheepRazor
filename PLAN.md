@@ -2024,7 +2024,8 @@ our OpenGL library never calls the RAVE engine.
   cinematic. The counts first taken then on 9.0.4 (335 and 338) were of
   the cinematic. The 454 comes from a later boot, counted at 45 s with
   the menu on screen, after which Quake was quit from its console. The
-  reason for the later menu was not looked for.
+  reason is TCP/IP waiting for a network; see "Quake's later menu on
+  9.0.4" below.
 - Load: another agent's emulator ran at 45 to 115% CPU during some runs
   on each guest.
 
@@ -2049,6 +2050,80 @@ plug-in added, `opengl false`. One boot with `rave true` and one with
   after these calls. That is a guess; not followed further.
 - So for Quake, RAVE applies only by way of Apple's OpenGL, and on 8.6
   that does not start; our OpenGL library draws Quake without RAVE.
+
+Checks after the GLU change (2026-12-10): the emulator and library
+from the GLU change, each run on a fresh disk copy with the new library
+put in place of the old one.
+
+| Test | Guest | Result | Earlier |
+|---|---|---|---|
+| Triangle program, 20 s | 9.0.4 | 43,231 frames; edge (0, 64, 128), centre (86, 84, 85) | 45,776; same pixels |
+| Same, the old emulator and library, same hour | 9.0.4 | 40,783 frames | |
+| Quake demo001 timedemo | 9.0.4 | 26.7 s, 50.5 fps | 54.3 to 55.0 fps |
+| Quake demo001 timedemo | 8.6, Apple's 1.0 with ours | 26.3 s, 51.1 fps | 53.3 to 54.4 fps |
+| Quake menu frames in 5 s | 9.0.4; 8.6 | 454; 454 | 454; 455 |
+
+- Pictures, demo and menu are unchanged.
+- The lower counts come from load on the host. Other work ran on it,
+  including two other agents' emulators at about 100% of a core each.
+  The old emulator and library, run in the same hour, did worse than the
+  new ones.
+
+Quake's later menu on 9.0.4 (2026-12-10). Each boot was timed from
+launch. Once a second, testctl read the front application's name
+(CurApName) and took a picture of the screen, and `ps` gave the
+emulator's processor time.
+
+| Run | Finder | Quake in front | First Quake picture | Menu |
+|---|---|---|---|---|
+| 8.6 | 10.6 s | 13.6 s | 13.6 s | 22.6 s |
+| 9.0.4 | 10.6 s | 15.6 s | 29.8 s | 38.8 s |
+| 9.0.4, `GL_LOG` | 11.6 s | 17.6 s | 31.7 s | 39.7 s |
+| 9.0.4, `SS_JIT_STATS` | 11.6 s | 17.7 s | 30.7 s | 39.8 s |
+| 9.0.4, `jit false` | 10.7 s | 16.7 s | 29.8 s | 38.8 s |
+| 9.0.4, `ether slirp` | 10.6 s | 17.6 s | 17.6 s | 25.7 s |
+
+- The difference is one wait. On 9.0.4 Quake is in front 13 to 14 s
+  before it draws anything, and the screen still shows the desktop. On
+  8.6 it draws at once. From first picture to menu takes 8 to 9 s on
+  both.
+- Our library was loaded for Quake when it came to the front. Its first
+  call, aglGetVersion, came only at the end of the wait (`GL_LOG`), so
+  the wait is before OpenGL starts.
+- The wait does not depend on the processor. With the interpreter alone
+  (`jit false`) it was as long as with the JIT. The emulator used 70 to
+  100% of a core all through it.
+- It is Quake's network start-up. Quake's console begins with
+  `Sys_InitNetworking`: InitOpenTransport, then OTOpenEndpoint.
+  - On 8.6, OTOpenEndpoint fails at once and Quake goes on.
+  - On 9.0.4 it succeeds with "LocalAddress: 169.254.36.224", a
+    self-assigned address. TCP/IP takes one when no DHCP server answers.
+    The VMs have no `ether` line, so nothing answers.
+  - With `ether slirp`, whose DHCP server answers, the wait is gone and
+    the menu comes at 25.7 s.
+  - That TCP/IP is set to DHCP is read from the address, not from the
+    control panel.
+- What remains: 9.0.4 brings Quake to the front 2 to 4 s later than 8.6,
+  counted from the Finder. Not looked into.
+- Keys typed into Quake's console through testctl get lost when pressed
+  less than about a second apart while `GL_LOG` slows the frames. Typed
+  "quit" arrived as "q".
+
+A JIT cost seen on the way (for the JIT work, not changed here). A
+3-second `sample` was taken in the wait, with the JIT on.
+- About 37% of the emulator thread's samples were in
+  `ppc_jit_aarch64_compile` and `jit_compile_block`, and 10% in
+  `___chkstk_darwin` called from `jit_compile_block`.
+- `SS_JIT_STATS` printed no line in the wait. It prints only when a
+  block is compiled, so nothing was compiled.
+- So these were cache hits. Each return to the dispatcher
+  (`ppc-cpu.cpp`, the JIT loop) calls `ppc_jit_aarch64_compile`. On a
+  hit, that looks the block up, then calls `jit_compile_block`. That
+  function looks the block up again, and its large stack frame costs a
+  stack probe on every call.
+- Answering a hit inside `ppc_jit_aarch64_compile` would skip both.
+- How much that matters outside a wait loop like this one, which
+  returns to the dispatcher often, was not measured.
 
 ## 4. Testing
 
