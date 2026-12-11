@@ -2047,9 +2047,42 @@ false` and with `jit true`.
     driver has no panel);
   - seamless mode;
   - a real controller;
-  - the builds without SDL3 (Unix and Windows Makefile.in).
+  - the Unix and Windows builds.
 - **Guest shutdown from a script:** testctl's `key 0x7f` (the power key)
   brings up the Shut Down alert, and `key 0x24` (Return) confirms it.
+
+#### Which SDL the gamepad code follows (2026-12-10)
+
+- **The fault:** `gamepad.cpp` chose its SDL3 code by
+  `__has_include(<SDL3/SDL.h>)`. An SDL2 build on a machine that also has
+  SDL3's headers would then compile the SDL3 code and fail to link, since
+  only SDL2 is linked.
+- **The fix:** it now follows `USE_SDL3`, as `my_sdl.h` and
+  `seamless_host.cpp` do. Who defines it:
+  - the Unix configure script, in the branch that adds `sdl3_LIBS`;
+  - the Windows configure script, which sets `SDL_LIBS` from
+    `pkg-config sdl3`;
+  - the Xcode project.
+
+  `sysdeps.h` reads `config.h`, so the macro reaches the file on every
+  host. The stubs now include `GamepadEvent` too, so the stub build links
+  whatever `video_sdl3.cpp` does.
+- **Checked on the Mac:**
+  - Xcode's own compile command was run on `gamepad.cpp` alone, before
+    and after the fix, with `-UUSE_SDL3 -DUSE_SDL2=1` and SDL3's headers
+    still on the include path;
+  - before the fix the object needed 22 SDL3 functions. After it, it
+    needs none and still defines all six entry points;
+  - with `USE_SDL3` it needs the same 22 as before;
+  - the Release build passed, and the probe passed in the guest: 0 failed
+    steps, unplugging and replugging included.
+- **Read, not built:**
+  - both `Makefile.in` files find `../gamepad/` through the VPATH they
+    build from `SRCS`;
+  - both name the object `gamepad.o`, a name no other source takes;
+  - both compile with `-I../include`, where `my_sdl.h` is.
+- **The same header test is in `rave_gpu.cpp`** on main, with the same
+  risk for its SDL3 GPU code. It is left alone here.
 
 ## 4. Testing
 

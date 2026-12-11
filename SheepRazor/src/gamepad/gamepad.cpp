@@ -49,20 +49,22 @@
 #include <string>
 #include <vector>
 
-#if defined(__has_include)
-#if __has_include(<SDL3/SDL.h>)
-#include <SDL3/SDL.h>
+// Follow the build's own choice of SDL (USE_SDL3, from configure or the
+// Xcode project), not whichever headers are installed: an SDL2 build on a
+// machine that also has SDL3's headers links no SDL3 library.
+#if defined(USE_SDL3)
+#include "my_sdl.h"
 #define GAMEPAD_HAVE_SDL3 1
-#endif
 #endif
 
 #ifndef GAMEPAD_HAVE_SDL3
 
-// Builds with an older SDL have no game controllers for the guest
+// Builds without SDL3 have no game controllers for the guest
 void GamepadInit(void) {}
 void GamepadExit(void) {}
 uint32 GamepadEntry(void) { return 0; }
 uint32 GamepadDispatch(uint32, uint32, const uint32 *, uint32) { return (uint32)-50; }
+bool GamepadEvent(const SDL_Event *) { return false; }
 std::string GamepadTestCommand(const char *) { return "err this build has no gamepad support"; }
 
 #else
