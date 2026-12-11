@@ -210,6 +210,23 @@ static void fill_screen(uint32 rgb)
 		WriteMacInt32(screen_base + 4 * i, 0xff000000 | rgb);
 }
 
+// Rows y0 to y1 - 1 of a window on the screen in one colour, as QuickDraw
+// or a menu would draw them
+static void paint(const Port &p, int y0, int y1, uint32 rgb)
+{
+	for (int y = y0; y < y1; y++)
+		for (int x = 0; x < p.w; x++)
+			WriteMacInt32(p.base + (p.gy + y) * p.row_bytes + 4 * (p.gx + x), 0xff000000 | rgb);
+}
+
+// A window on the screen moves to gx, gy
+static void move_port(Port &p, int gx, int gy)
+{
+	p.gx = gx; p.gy = gy;
+	WriteMacInt16(p.pixmap + 6, -gy); WriteMacInt16(p.pixmap + 8, -gx);
+	WriteMacInt16(p.pixmap + 10, SH - gy); WriteMacInt16(p.pixmap + 12, SW - gx);
+}
+
 // What the guest sees at x, y of the window, as 0xRRGGBB
 static uint32 pixel(const Port &p, int x, int y)
 {
@@ -674,6 +691,63 @@ int main(int, char **)
 	C(aglSwapBuffers, ctx);
 	expect("shrunk window: drawn", win, 10, 30, 0x00ff00);
 	expect("shrunk window: not past its bottom", win, 10, 40, 0x404040);
+
+	// Swaps that return before the picture is back, once the video driver
+	// calls GLVBL(). The first swap into a window waits; later ones go in at
+	// the program's next call, or at a VBL if it makes none.
+	GLVBL();
+	clear(1, 0, 0);
+	C(aglSwapBuffers, ctx);
+	expect("early swaps: the first waits", win, 10, 10, 0xff0000, 0);
+	clear(0, 0, 1);
+	C(aglSwapBuffers, ctx);
+	expect("early swaps: the next returns first", win, 10, 10, 0xff0000, 0);
+	C(glGetError);
+	expect("...and goes in at the next call", win, 10, 10, 0x0000ff, 0);
+	clear(0, 1, 0);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("...or at a VBL", win, 10, 10, 0x00ff00, 0);
+
+	// Something drawn over the window (a menu) holds the picture back at a
+	// VBL, until the pixels are as they were
+	clear(1, 1, 0);
+	C(aglSwapBuffers, ctx);
+	paint(win, 8, 24, 0x123456);
+	GLVBL();
+	expect("drawn over: a VBL leaves it", win, 10, 10, 0x123456, 0);
+	paint(win, 8, 24, 0x00ff00);
+	GLVBL();
+	expect("put back: a VBL puts the picture in", win, 10, 10, 0xffff00, 0);
+
+	// The window moves: the picture is dropped, and the next swap waits
+	clear(0, 1, 1);
+	C(aglSwapBuffers, ctx);
+	move_port(win, 300, 200);
+	C(glGetError);
+	expect("moved: the picture is dropped", win, 10, 10, 0x404040, 0);
+	clear(1, 0, 1);
+	C(aglSwapBuffers, ctx);
+	expect("moved: the next swap waits", win, 10, 10, 0xff00ff, 0);
+	clear(1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("moved: later swaps return first again", win, 10, 10, 0xffffff, 0);
+
+	// The program draws into its window between swaps: the picture is
+	// dropped at its next call, and its swaps wait from then on
+	clear(0, 0, 0);
+	C(aglSwapBuffers, ctx);
+	paint(win, 8, 24, 0x123456);
+	C(glGetError);
+	expect("drawn into: the next call drops the picture", win, 10, 10, 0x123456, 0);
+	clear(1, 0, 0);
+	C(aglSwapBuffers, ctx);
+	expect("drawn into: swaps wait from then on", win, 10, 10, 0xff0000, 0);
+	paint(win, 8, 24, 0x123456);
+	clear(0, 0, 1);
+	C(aglSwapBuffers, ctx);
+	expect("...each one", win, 10, 10, 0x0000ff, 0);
 
 	C(aglSetCurrentContext, 0);
 	C(aglDestroyContext, ctx);
