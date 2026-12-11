@@ -3591,8 +3591,12 @@ was shown on the first start but not after one of two restarts. It goes
 by a menu bar seen on the guest screen, and in that restart the old bar
 stayed seen, as the screen never went black. The empty bar is now shown
 until the guest's own is up, a bar seen counting only while MBarHeight is
-above 0 (`BlankMenuBar()`, unit tested). Checked on a later restart: "an
-empty menu bar is shown" from the reset to the guest's bar, 11 s later.
+above 0 (`BlankMenuBar()`, unit tested). Checked on the final build, with
+the old bar still seen through the reset (no "screen black" line before
+it, as in the faulty restart): "an empty menu bar is shown" 0.5 s after
+the reset, until the guest's own bar 10 s later. A restart where the
+screen goes black first does not test the change, as the old rule shows
+the empty bar then too.
 
 **Item 10.** The hotkey acts on F5's release, and its press falls through
 to `case SDLK_F5: return 0x60`, so the guest gets F5 down with no up. Ctrl-F5
