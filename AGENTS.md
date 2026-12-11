@@ -303,8 +303,21 @@ take a file path.
   - the event pump;
   - in seamless mode, the host window order.
 
-  It also counts torn compares and pictures never shown. PLAN.md, under
-  "Frame presentation", shows it in use.
+  It also counts torn compares and pictures never shown, and the page
+  faults per texture upload. PLAN.md, under "Frame presentation", shows it
+  in use.
+- On macOS the frame reaches the GPU through two pixel-buffer textures,
+  written in turn. Standard output says so at each screen set-up
+  (`Frame upload: ...`), or why it fell back to `SDL_LockTexture`.
+  `SS_FRAME_TEXTURE=lock` forces that fallback, the path other hosts take.
+  `SS_FRAME_TEXTURE=check` converts the whole frame again after each upload
+  and, every 5 seconds, reports on standard error the pixels of the pixel
+  buffer that differ from it. "Stale" pixels changed after the last
+  compare; `SDL_LockTexture` shows them late too. "Wrong" pixels also
+  differ from what `SDL_LockTexture` would show, and should never appear.
+  Presents during which OpenGL or RAVE wrote into the frame are left out.
+  In window mode it also reads back what was drawn, every 5 seconds, and
+  compares that with the frame, where the window shows it one to one.
 - Compare against `screen seamless/overlay` and window mode. Ctrl-F2
   shows what the guest itself drew.
 - With `testctl` set:

@@ -54,6 +54,9 @@
 #ifdef SDL_PLATFORM_MACOS
 #include "utils_macosx.h"
 #endif
+#ifdef __APPLE__
+#include <mach/mach.h>		// task_info(), for SS_FRAME_STATS's page fault count
+#endif
 
 #ifdef WIN32
 #include <malloc.h> /* alloca() */
@@ -266,7 +269,7 @@ static const char *const names[N] = {
 };
 static std::atomic<int> on(-1);					// Read from several threads; -1 until SS_FRAME_STATS is read
 static std::atomic<uint64> count[N], ns[N];
-static std::atomic<uint64> upload_bytes, compare_bytes, compares_changed;
+static std::atomic<uint64> upload_bytes, upload_faults, compare_bytes, compares_changed;
 static std::atomic<uint64> torn_compares, torn_uploads, uploads_same, writes_skipped;
 static std::atomic<bool> pending_torn;
 static std::atomic<uint32> compared_writes;		// Writes finished before the last changed compare
@@ -332,12 +335,29 @@ static void compared(bool changed, uint64 t0, uint32 s0, uint32 s1, uint64 bytes
 	compared_writes = s1 >> 1;
 }
 
-// Emulation thread: a texture upload of the given size
-static void uploaded(uint64 bytes)
+// Page faults so far, in the whole process (0 when off or not counted here)
+static uint64 faults(void)
+{
+#ifdef __APPLE__
+	if (!enabled())
+		return 0;
+	task_events_info_data_t info;
+	mach_msg_type_number_t n = TASK_EVENTS_INFO_COUNT;
+	if (task_info(mach_task_self(), TASK_EVENTS_INFO, (task_info_t)&info, &n) == KERN_SUCCESS)
+		return (uint32)info.faults;
+#endif
+	return 0;
+}
+
+// Emulation thread: a texture upload of the given size; faults0 = faults()
+// before it
+static void uploaded(uint64 bytes, uint64 faults0)
 {
 	if (!enabled())
 		return;
 	upload_bytes.fetch_add(bytes, std::memory_order_relaxed);
+	if (faults0)
+		upload_faults.fetch_add((uint32)(faults() - faults0), std::memory_order_relaxed);
 	if (pending_torn.exchange(false))
 		torn_uploads.fetch_add(1, std::memory_order_relaxed);
 	static uint32 last = 0;
@@ -368,6 +388,7 @@ static void report(void)
 	char buf[160];
 	snprintf(buf, sizeof(buf), "frame-stats at %.0fs, over %.1fs:", t / 1e9, s);
 	line += buf;
+	const uint64 uploads = count[UPLOAD].load(std::memory_order_relaxed);
 	for (int k = 0; k < N; k++) {
 		const uint64 n = count[k].exchange(0), d = ns[k].exchange(0);
 		if (!n)
@@ -379,6 +400,11 @@ static void report(void)
 		upload_bytes.exchange(0) / 1e6 / s, compare_bytes.exchange(0) / 1e6 / s, compares_changed.exchange(0) / s,
 		torn_compares.exchange(0) / s, torn_uploads.exchange(0) / s, uploads_same.exchange(0) / s, writes_skipped.exchange(0) / s);
 	line += buf;
+	const uint64 uf = upload_faults.exchange(0);
+	if (uploads) {
+		snprintf(buf, sizeof(buf), " | upload-faults %.1f/upload", (double)uf / uploads);
+		line += buf;
+	}
 	const uint64 ln = write_lat_n.exchange(0), lns = write_lat_ns.exchange(0), lmax = write_lat_max.exchange(0);
 	if (ln) {
 		snprintf(buf, sizeof(buf), " | write-to-compare %.1f/s mean %.1fms max %.1fms", ln / s, lns / 1e6 / ln, lmax / 1e6);
@@ -449,6 +475,21 @@ static SDL_ThreadID sdl_renderer_thread_id = 0;		// Thread ID where the SDL_rend
 static SDL_Texture * sdl_texture = NULL;			// Handle to a GPU texture, with which to draw guest_surface to
 static SDL_Rect sdl_update_video_rect = {0,0,0,0};  // Union of all rects to update, when updating sdl_texture
 static SDL_Mutex * sdl_update_video_mutex = NULL;   // Mutex to protect sdl_update_video_rect
+#ifdef SDL_PLATFORM_MACOS
+// SheepRazor: on macOS the frame reaches the GPU through two textures made
+// from pixel buffers, written in turn, in place of sdl_texture. The memory
+// SDL_LockTexture hands out is new at every lock, and writing it faults on
+// every page; a pixel buffer stays mapped. The GPU may still be reading the
+// one presented last while the other is written. The one written has missed
+// what the last present wrote into the other, so it gets that rectangle too.
+// Made by kept_textures_create(); where they can't be, sdl_texture is used.
+static void *kept_buffer[2];						// CVPixelBufferRef
+static SDL_Texture *kept_texture[2];
+static bool kept_whole[2];							// Not written yet: write all of it
+static int kept_next;								// The one to write next
+static SDL_Rect kept_last;							// What the last present wrote
+static bool kept_check;								// SS_FRAME_TEXTURE=check
+#endif
 static int screen_depth;							// Depth of current screen
 #ifdef SHEEPSHAVER
 static SDL_Cursor *sdl_cursor = NULL;				// Copy of Mac cursor
@@ -1029,13 +1070,71 @@ driver_base::driver_base(SDL_monitor_desc &m)
 	the_buffer_copy = NULL;
 }
 
+#ifdef SDL_PLATFORM_MACOS
+static void kept_textures_destroy(void)
+{
+	for (int i = 0; i < 2; i++) {
+		if (kept_texture[i])
+			SDL_DestroyTexture(kept_texture[i]);
+		kept_texture[i] = NULL;
+		if (kept_buffer[i])
+			frame_buffer_release_osx(kept_buffer[i]);
+		kept_buffer[i] = NULL;
+	}
+}
+
+// Make the two textures, or none, and say which way frames are uploaded
+static void kept_textures_create(int width, int height)
+{
+	std::string why;
+	const char *e = getenv("SS_FRAME_TEXTURE");
+	kept_check = e && strcmp(e, "check") == 0;
+	if (e && strcmp(e, "lock") == 0)
+		why = "SS_FRAME_TEXTURE=lock";
+	else if (strcmp(SDL_GetRendererName(sdl_renderer), "metal") != 0)
+		why = "not the Metal renderer";
+	for (int i = 0; i < 2 && why.empty(); i++) {
+		kept_buffer[i] = frame_buffer_create_osx(width, height);
+		if (!kept_buffer[i]) {
+			why = "no pixel buffer";
+			break;
+		}
+		SDL_PropertiesID p = SDL_CreateProperties();
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_ARGB8888);
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, width);
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, height);
+		SDL_SetPointerProperty(p, SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER, kept_buffer[i]);
+		kept_texture[i] = SDL_CreateTextureWithProperties(sdl_renderer, p);
+		SDL_DestroyProperties(p);
+		if (!kept_texture[i]) {
+			why = std::string("no texture from a pixel buffer: ") + SDL_GetError();
+			break;
+		}
+		SDL_SetTextureBlendMode(kept_texture[i], SDL_BLENDMODE_NONE);
+		if (PrefsFindBool("scale_nearest"))
+			SDL_SetTextureScaleMode(kept_texture[i], SDL_SCALEMODE_NEAREST);
+		kept_whole[i] = true;
+	}
+	if (!why.empty())
+		kept_textures_destroy();
+	kept_next = 0;
+	kept_last = SDL_Rect{0, 0, 0, 0};
+	printf("Frame upload: %s%s%s\n", why.empty() ? (kept_check ? "pixel buffers, checked" : "pixel buffers") :
+		"SDL_LockTexture (", why.c_str(), why.empty() ? "" : ")");
+}
+#endif
+
 static void delete_sdl_video_surfaces()
 {
+#ifdef SDL_PLATFORM_MACOS
+	kept_textures_destroy();
+#endif
 	if (sdl_texture) {
 		SDL_DestroyTexture(sdl_texture);
 		sdl_texture = NULL;
 	}
-	
+
 	if (host_surface) {
 		if (host_surface == guest_surface) {
 			guest_surface = NULL;
@@ -1284,9 +1383,166 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 	}
 	if (PrefsFindBool("scale_nearest"))
 		SDL_SetTextureScaleMode(sdl_texture, SDL_SCALEMODE_NEAREST);
+#ifdef SDL_PLATFORM_MACOS
+	kept_textures_create(width, height);
+#endif
 
     return guest_surface;
 }
+
+// Copy one rectangle of the frame into texture memory, dst being where its
+// top left pixel goes. In seamless mode, pixels outside guest windows become
+// fully transparent; mask is the seamless mask at this display's top left.
+static void upload_rect(const SDL_Rect &r, uint8 *dst, int dstPitch, const uint8 *mask, int mask_stride)
+{
+	const uint32_t *srcPixels = (const uint32_t *)((const uint8_t *)host_surface->pixels +
+		r.y * host_surface->pitch +
+		r.x * SDL_GetPixelFormatDetails(host_surface->format)->bytes_per_pixel);
+	uint32_t *dstPixels = (uint32_t *)dst;
+#ifdef VIDEO_CHROMAKEY
+	if (display_type == DISPLAY_CHROMAKEY && host_surface == guest_surface)
+		for (int y = 0; y < r.h; y++) {
+			for (int x = 0; x < r.w; x++) {
+				uint32 d = srcPixels[x];
+				dstPixels[x] = __builtin_bswap32(d | (d == VIDEO_CHROMAKEY ? 0 : 0xff)); // alpha value
+			}
+			srcPixels += host_surface->pitch >> 2;
+			dstPixels += dstPitch >> 2;
+		}
+	else
+#endif
+		if (host_surface == guest_surface)
+			for (int y = 0; y < r.h; y++) {
+				for (int x = 0; x < r.w; x++)
+					dstPixels[x] = __builtin_bswap32(srcPixels[x]);
+				srcPixels += host_surface->pitch >> 2;
+				dstPixels += dstPitch >> 2;
+			}
+		else
+			for (int y = 0; y < r.h; y++) {
+				memcpy(dstPixels, srcPixels, r.w << 2);
+				srcPixels += host_surface->pitch >> 2;
+				dstPixels += dstPitch >> 2;
+			}
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode) {
+		uint32_t *row = (uint32_t *)dst;
+		for (int y = 0; y < r.h; y++) {
+			const uint8 *m = mask ? mask + (size_t)(r.y + y) * mask_stride + r.x : NULL;
+			for (int x = 0; x < r.w; x++)
+				row[x] = (m && m[x]) ? (row[x] | 0xff000000) : 0;
+			row += dstPitch >> 2;
+		}
+	}
+#endif
+}
+
+#ifdef SDL_PLATFORM_MACOS
+// Whether a holds all of b
+static bool rect_holds(const SDL_Rect &a, const SDL_Rect &b)
+{
+	return b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h;
+}
+
+// SS_FRAME_TEXTURE=check: convert the whole frame again and compare the
+// pixel buffer just written with it. A pixel that differs is stale: the
+// frame changed after the compare that found this present's rectangle, as
+// with SDL_LockTexture. A pixel is wrong if it also differs from what
+// SDL_LockTexture would show, which is kept here in 'old' (restart: the
+// first present after the buffers were made, which writes the whole frame).
+// Not counted when OpenGL or RAVE wrote into the frame meanwhile (seq0 =
+// frame_write_seq before the upload): the frame changed under the upload.
+static void kept_check_frame(const uint8 *base, int pitch, const uint8 *mask, int mask_stride, uint32 seq0,
+	const SDL_Rect &rect, bool restart)
+{
+	static std::vector<uint8> want, old;
+	static uint64 presents, stale, stale_px, wrong, wrong_px, skipped, last_report;
+	const int w = host_surface->w, h = host_surface->h;
+	want.resize((size_t)pitch * h);
+	const SDL_Rect all = { 0, 0, w, h };
+	upload_rect(all, want.data(), pitch, mask, mask_stride);
+	if (restart || old.size() != want.size()) {
+		old = want;
+		fprintf(stderr, "frame-check: pixel buffers %dx%d, %d bytes a row\n", w, h, pitch);
+	} else
+		for (int y = rect.y; y < rect.y + rect.h; y++)
+			memcpy(&old[(size_t)y * pitch + rect.x * 4], &want[(size_t)y * pitch + rect.x * 4], (size_t)rect.w * 4);
+	uint64 n = 0, m = 0;
+	for (int y = 0; y < h; y++) {
+		const uint32_t *a = (const uint32_t *)(base + (size_t)y * pitch);
+		const uint32_t *b = (const uint32_t *)(want.data() + (size_t)y * pitch);
+		const uint32_t *o = (const uint32_t *)(old.data() + (size_t)y * pitch);
+		if (memcmp(a, b, (size_t)w * 4) != 0)
+			for (int x = 0; x < w; x++)
+				if (a[x] != b[x]) {
+					n++;
+					m += a[x] != o[x];
+				}
+	}
+	if ((seq0 & 1) || frame_write_seq.load() != seq0)
+		skipped++;
+	else {
+		presents++;
+		stale += n != 0;
+		stale_px += n;
+		wrong += m != 0;
+		wrong_px += m;
+	}
+	const uint64 t = SDL_GetTicks();
+	if (t - last_report >= 5000) {
+		fprintf(stderr, "frame-check at %.0fs: %llu presents; stale: %llu, %llu pixels; wrong: %llu, %llu pixels; "
+			"%llu not counted (a picture written meanwhile)\n", t / 1e3, (unsigned long long)presents,
+			(unsigned long long)stale, (unsigned long long)stale_px, (unsigned long long)wrong,
+			(unsigned long long)wrong_px, (unsigned long long)skipped);
+		presents = stale = stale_px = wrong = wrong_px = skipped = 0;
+		last_report = t;
+	}
+}
+
+// SS_FRAME_TEXTURE=check, window mode: every 5 seconds, read back what the
+// renderer drew from the pixel buffer and compare it with the frame. Only
+// where the window shows the frame one to one
+static void kept_check_readback(void)
+{
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		return;
+#endif
+	static uint64 last;
+	static std::vector<uint32_t> want;
+	const uint64 t = SDL_GetTicks();
+	if (t - last < 5000)
+		return;
+	last = t;
+	const uint32 seq0 = frame_write_seq.load();
+	SDL_Surface *got = SDL_RenderReadPixels(sdl_renderer, NULL);
+	SDL_Surface *g = got && got->format != SDL_PIXELFORMAT_ARGB8888 ? SDL_ConvertSurface(got, SDL_PIXELFORMAT_ARGB8888) : got;
+	const int w = host_surface->w, h = host_surface->h;
+	if (!g)
+		fprintf(stderr, "frame-readback at %.0fs: no read-back: %s\n", t / 1e3, SDL_GetError());
+	else if (g->w != w || g->h != h)
+		fprintf(stderr, "frame-readback at %.0fs: not compared: drawn %dx%d, frame %dx%d\n", t / 1e3, g->w, g->h, w, h);
+	else {
+		want.resize((size_t)w * h);
+		const SDL_Rect all = { 0, 0, w, h };
+		upload_rect(all, (uint8 *)want.data(), w * 4, NULL, 0);
+		uint64 n = 0;
+		for (int y = 0; y < h; y++) {
+			const uint32_t *a = (const uint32_t *)((const uint8 *)g->pixels + (size_t)y * g->pitch);
+			const uint32_t *b = want.data() + (size_t)y * w;
+			for (int x = 0; x < w; x++)
+				n += ((a[x] ^ b[x]) & 0xffffff) != 0;
+		}
+		const bool torn = (seq0 & 1) || frame_write_seq.load() != seq0;
+		fprintf(stderr, "frame-readback at %.0fs: %dx%d, %llu pixels differ%s\n", t / 1e3, w, h,
+			(unsigned long long)n, torn ? " (a picture was written meanwhile)" : "");
+	}
+	if (g && g != got)
+		SDL_DestroySurface(g);
+	if (got)
+		SDL_DestroySurface(got);
+}
+#endif
 
 static int present_sdl_video()
 {
@@ -1348,70 +1604,91 @@ static int present_sdl_video()
 #endif
 	
 	// Update the host OS' texture
-	uint32_t *dstPixels, *srcPixels = (uint32_t *)((uint8_t *)host_surface->pixels +
-		sdl_update_video_rect.y * host_surface->pitch +
-		sdl_update_video_rect.x * SDL_GetPixelFormatDetails(host_surface->format)->bytes_per_pixel);
-	int dstPitch;
-	stats_t = frame_stats::now();
-	if (!SDL_LockTexture(sdl_texture, &sdl_update_video_rect, (void **)&dstPixels, &dstPitch)) {
-		SDL_UnlockMutex(sdl_update_video_mutex);
-		return -1;
-	}
-	frame_stats::add(frame_stats::UP_LOCK, stats_t);
-	const uint64 stats_copy = frame_stats::now();
+	const SDL_Rect rect = sdl_update_video_rect;
+	const uint8 *mask = NULL;		// Seamless mode: the mask at this display's top left, or none
+	int mask_stride = 0;
 #ifdef ENABLE_SEAMLESS
-	uint32_t * const seamless_dst = dstPixels;
-#endif
-#ifdef VIDEO_CHROMAKEY
-	if (display_type == DISPLAY_CHROMAKEY && host_surface == guest_surface)
-		for (int y = 0; y < sdl_update_video_rect.h; y++) {
-			for (int x = 0; x < sdl_update_video_rect.w; x++) {
-				uint32 d = srcPixels[x];
-				dstPixels[x] = __builtin_bswap32(d | (d == VIDEO_CHROMAKEY ? 0 : 0xff)); // alpha value
-			}
-			srcPixels += host_surface->pitch >> 2;
-			dstPixels += dstPitch >> 2;
-		}
-	else
-#endif
-		if (host_surface == guest_surface)
-			for (int y = 0; y < sdl_update_video_rect.h; y++) {
-				for (int x = 0; x < sdl_update_video_rect.w; x++)
-					dstPixels[x] = __builtin_bswap32(srcPixels[x]);
-				srcPixels += host_surface->pitch >> 2;
-				dstPixels += dstPitch >> 2;
-			}
-		else
-			for (int y = 0; y < sdl_update_video_rect.h; y++) {
-				memcpy(dstPixels, srcPixels, sdl_update_video_rect.w << 2);
-				srcPixels += host_surface->pitch >> 2;
-				dstPixels += dstPitch >> 2;
-			}
-	frame_stats::add(frame_stats::UP_COPY, stats_copy);
-#ifdef ENABLE_SEAMLESS
-	// Seamless mode: pixels outside guest windows become fully transparent
 	if (seamless_mode) {
 		// The mask covers the canvas; this window shows the main display
-		const int mask_stride = seamless_canvas.empty() ? host_surface->w : seamless_cw;
-		const uint8 *mask = seamless::Mask();
+		mask_stride = seamless_canvas.empty() ? host_surface->w : seamless_cw;
+		mask = seamless::Mask();
 		if (!seamless_canvas.empty() && (host_surface->w != seamless_cmw || host_surface->h != seamless_cmh))
 			mask = NULL;			// The main display is changing size; the canvas follows at the next tick
 		if (mask)
 			mask += (size_t)seamless_my * mask_stride + seamless_mx;
-		const int mask_w = host_surface->w;
-		uint32_t *row = seamless_dst;
-		for (int y = 0; y < sdl_update_video_rect.h; y++) {
-			const uint8 *m = mask ? mask + (size_t)(sdl_update_video_rect.y + y) * mask_stride + sdl_update_video_rect.x : NULL;
-			for (int x = 0; x < sdl_update_video_rect.w; x++)
-				row[x] = (m && m[x]) ? (row[x] | 0xff000000) : 0;
-			row += dstPitch >> 2;
+	}
+#endif
+	SDL_Texture *texture = sdl_texture;
+	uint64 bytes = (uint64)rect.w * rect.h * 4;
+	const uint64 stats_faults = frame_stats::faults();
+	stats_t = frame_stats::now();
+#ifdef SDL_PLATFORM_MACOS
+	if (kept_texture[0]) {
+		const int i = kept_next;
+		int pitch;
+		uint8 *base = (uint8 *)frame_buffer_lock_osx(kept_buffer[i], &pitch);
+		if (!base) {
+			SDL_UnlockMutex(sdl_update_video_mutex);
+			return -1;
 		}
-
+		frame_stats::add(frame_stats::UP_LOCK, stats_t);
+		const uint64 stats_copy = frame_stats::now();
+		const uint32 seq0 = frame_write_seq.load();
+		bytes = 0;
+		auto put = [&](const SDL_Rect &r) {
+			upload_rect(r, base + (size_t)r.y * pitch + r.x * 4, pitch, mask, mask_stride);
+			bytes += (uint64)r.w * r.h * 4;
+		};
+		const bool restart = kept_whole[0] && kept_whole[1];
+		if (kept_whole[i]) {
+			put(SDL_Rect{0, 0, host_surface->w, host_surface->h});
+			kept_whole[i] = false;
+		} else if (SDL_RectEmpty(&kept_last) || rect_holds(rect, kept_last))
+			put(rect);
+		else if (rect_holds(kept_last, rect))
+			put(kept_last);
+		else {
+			// What the last present wrote into the other one, then this
+			// present's rectangle
+			put(kept_last);
+			put(rect);
+		}
+		if (kept_check)
+			kept_check_frame(base, pitch, mask, mask_stride, seq0, rect, restart);
+		frame_stats::add(frame_stats::UP_COPY, stats_copy);
+		const uint64 stats_unlock = frame_stats::now();
+		frame_buffer_unlock_osx(kept_buffer[i]);
+		frame_stats::add(frame_stats::UP_UNLOCK, stats_unlock);
+		kept_last = rect;
+		kept_next = i ^ 1;
+		texture = kept_texture[i];
+	} else
+#endif
+	{
+		uint8 *dst;
+		int pitch;
+		if (!SDL_LockTexture(sdl_texture, &rect, (void **)&dst, &pitch)) {
+			SDL_UnlockMutex(sdl_update_video_mutex);
+			return -1;
+		}
+		frame_stats::add(frame_stats::UP_LOCK, stats_t);
+		const uint64 stats_copy = frame_stats::now();
+		upload_rect(rect, dst, pitch, mask, mask_stride);
+		frame_stats::add(frame_stats::UP_COPY, stats_copy);
+		const uint64 stats_unlock = frame_stats::now();
+		SDL_UnlockTexture(sdl_texture);
+		frame_stats::add(frame_stats::UP_UNLOCK, stats_unlock);
+	}
+	frame_stats::add(frame_stats::UPLOAD, stats_t);
+	frame_stats::uploaded(bytes, stats_faults);
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode) {
 		// The overlay takes clicks where the mask is set, and in the
 		// padding above the guest menu bar. It may show anything anywhere
 		// (drag outlines, menus), so its shape is set solid, and changed
 		// only after the renderer has taken it over, which it does when
 		// it next presents: a new shape is left alone for one redraw.
+		const int mask_w = host_surface->w;
 		static int last_shape = -1;
 		SDL_Surface *shape = seamless::HostShape(sdl_window, true, seamless_shape_reset);
 		seamless_shape_reset = false;
@@ -1448,11 +1725,6 @@ static int present_sdl_video()
 		}
 	}
 #endif
-	const uint64 stats_unlock = frame_stats::now();
-	SDL_UnlockTexture(sdl_texture);
-	frame_stats::add(frame_stats::UP_UNLOCK, stats_unlock);
-	frame_stats::add(frame_stats::UPLOAD, stats_t);
-	frame_stats::uploaded((uint64)sdl_update_video_rect.w * sdl_update_video_rect.h * 4);
 
     // We are done working with pixels in host_surface.  Reset sdl_update_video_rect, then let
     // other threads modify it, as-needed.
@@ -1473,14 +1745,14 @@ static int present_sdl_video()
 		const float out_w = (float)host_surface->w, out_h = (float)(host_surface->h + seamless_top);
 		const float top = (float)seamless_top;
 		const SDL_FRect dst = { 0, top, out_w, out_h - top };
-		if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, &dst))
+		if (!SDL_RenderTexture(sdl_renderer, texture, NULL, &dst))
 			return -1;
 		const SDL_FRect band = { 0, 0, out_w, top };
 		SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
 		SDL_RenderFillRect(sdl_renderer, &band);
 	} else
 #endif
-    if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, NULL)) {
+    if (!SDL_RenderTexture(sdl_renderer, texture, NULL, NULL)) {
 		return -1;
 	}
 #ifdef ENABLE_SEAMLESS
@@ -1488,6 +1760,10 @@ static int present_sdl_video()
 		seamless_draw_blank_menubar(host_surface->w, host_surface->h);
 #endif
 	frame_stats::add(frame_stats::RENDER, stats_t);
+#ifdef SDL_PLATFORM_MACOS
+	if (kept_check && texture != sdl_texture)
+		kept_check_readback();
+#endif
 
     // Update the display
 	stats_t = frame_stats::now();
