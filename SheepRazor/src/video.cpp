@@ -54,6 +54,9 @@ rgb_color mac_pal[256];
 rgb_color mac_gamma[256];
 uint8 remap_mac_be[256];
 uint8 MacCursor[68] = {16, 1};	// Mac cursor image
+video_cursor MacCursorImage;		// The same in colour, with its size and hot spot
+uint32 video_cursor_caps = 0;		// Set by the back end
+volatile bool video_cursor_hidden = false;
 
 
 bool keyfile_valid;		// Flag: Keyfile is valid, enable full-screen modes
@@ -360,6 +363,190 @@ void VideoLog(const char *fmt, ...)
 	fputc('\n', video_log);
 	fflush(video_log);
 	va_end(args);
+}
+
+// CURSOR_LOG=file: each cursor the guest sets, with its data, and what
+// became of it. Lines start with the guest's tick count.
+static FILE *cursor_log = NULL;
+static bool cursor_log_tried = false;
+
+void CursorLog(const char *fmt, ...)
+{
+	if (!cursor_log_tried) {
+		cursor_log_tried = true;
+		const char *name = getenv("CURSOR_LOG");
+		if (name)
+			cursor_log = fopen(name, "w");
+	}
+	if (!cursor_log)
+		return;
+	va_list args;
+	va_start(args, fmt);
+	fprintf(cursor_log, "%u ", (unsigned)ReadMacInt32(0x16a));
+	vfprintf(cursor_log, fmt, args);
+	fputc('\n', cursor_log);
+	fflush(cursor_log);
+	va_end(args);
+}
+
+static bool cursor_logging(void)
+{
+	if (!cursor_log_tried)
+		CursorLog("cursor log");
+	return cursor_log != NULL;
+}
+
+
+/*
+ *  The guest's cursor (SheepRazor)
+ *
+ *  QuickDraw gives the driver each cursor as a CursorImage (cscSetHardwareCursor),
+ *  then shows, hides and moves it (cscDrawHardwareCursor). If the driver
+ *  declines a cursor, QuickDraw draws that cursor into the frame itself and
+ *  sends no Draw for it. So a cursor goes to the host only if the host can
+ *  show exactly what QuickDraw would draw; otherwise it is declined, and the
+ *  host hides its pointer over the guest screen. PLAN.md, "Hardware cursor".
+ *
+ *  The image: a PixMap and a mask BitMap, 1 = opaque. A black-and-white
+ *  cursor (no 0x8000 in rowBytes) is 16 x 16 at 1 bit: where the mask is 1,
+ *  data 1 is black and 0 white; where it is 0, data 0 is transparent and 1
+ *  inverts the screen. A colour cursor is indexed, 1 to 8 bits, through the
+ *  colour table in pmTable; where its mask is 0, white is transparent and
+ *  any other colour inverts.
+ */
+
+static video_cursor cursor_staged;		// The last cursor accepted, waiting for its hot spot
+static bool cursor_is_staged = false;
+static uint32 cursor_serial = 0;
+static int hot_other_x = -1, hot_other_y = -1, hot_other_count = 0;	// A different hot spot, seen without a Set
+
+static inline bool cursor_bit(uint32 base, int row_bytes, int x, int y)
+{
+	return (ReadMacInt8(base + y * row_bytes + (x >> 3)) >> (7 - (x & 7))) & 1;
+}
+
+static void log_cursor_rows(const char *what, uint32 base, int row_bytes, int rows)
+{
+	char line[2 * VIDEO_CURSOR_MAX * VIDEO_CURSOR_MAX + 1];	// 8 bits a pixel at most
+	int n = 0;
+	for (int y = 0; y < rows; y++)
+		for (int x = 0; x < row_bytes && n < (int)sizeof(line) - 3; x++)
+			n += snprintf(line + n, sizeof(line) - n, "%02x", ReadMacInt8(base + y * row_bytes + x));
+	line[n] = 0;
+	CursorLog("  %s %s", what, line);
+}
+
+// Read the CursorImage at cursor into out. Returns NULL, or why the host
+// cannot show it as QuickDraw would draw it.
+static const char *decode_cursor(uint32 cursor, video_cursor &out, bool &bw)
+{
+	static char why[96];
+	const bool logging = cursor_logging();
+	uint32 pmh = ReadMacInt32(cursor + ciCursorPixMap), bmh = ReadMacInt32(cursor + ciCursorBitMask);
+	if (pmh == 0 || ReadMacInt32(pmh) == 0 || bmh == 0 || ReadMacInt32(bmh) == 0)
+		return "no image or no mask";
+	uint32 pm = ReadMacInt32(pmh), bm = ReadMacInt32(bmh);
+	uint32 data = ReadMacInt32(pm), mask = ReadMacInt32(bm);
+	if (data == 0 || mask == 0)
+		return "no image or no mask";
+	const uint16 rb = ReadMacInt16(pm + 4);
+	const int top = (int16)ReadMacInt16(pm + 6), left = (int16)ReadMacInt16(pm + 8);
+	const int bottom = (int16)ReadMacInt16(pm + 10), right = (int16)ReadMacInt16(pm + 12);
+	const int mask_rb = ReadMacInt16(bm + 4) & 0x3fff;
+	bw = (rb & 0x8000) == 0;
+	int w, h, depth, row_bytes = rb & 0x3fff;
+	uint32 ctab = 0;
+	int entries = 0, ct_flags = 0;
+	if (bw) {
+		// The PixMap's other fields are left over from earlier colour cursors
+		w = h = 16;
+		depth = 1;
+		if (logging)
+			CursorLog(" image 1-bit rowBytes %d bounds %d,%d,%d,%d mask rowBytes %d", row_bytes, top, left, bottom, right, mask_rb);
+	} else {
+		w = right - left;
+		h = bottom - top;
+		depth = ReadMacInt16(pm + 32);
+		const int type = ReadMacInt16(pm + 30);
+		uint32 cth = ReadMacInt32(pm + 42);
+		ctab = cth ? ReadMacInt32(cth) : 0;
+		if (ctab) {
+			ct_flags = ReadMacInt16(ctab + 4);
+			entries = (int16)ReadMacInt16(ctab + 6) + 1;
+		}
+		if (logging) {
+			CursorLog(" image colour %d-bit type %d rowBytes %d bounds %d,%d,%d,%d mask rowBytes %d table %d entries flags %04x",
+				depth, type, row_bytes, top, left, bottom, right, mask_rb, entries, ct_flags);
+			for (int i = 0; i < entries && i < 256; i++)
+				CursorLog("  entry %d: value %d rgb %04x %04x %04x", i, ReadMacInt16(ctab + 8 + i * 8),
+					ReadMacInt16(ctab + 10 + i * 8), ReadMacInt16(ctab + 12 + i * 8), ReadMacInt16(ctab + 14 + i * 8));
+		}
+		if (type != 0 || (depth != 1 && depth != 2 && depth != 4 && depth != 8)) {
+			snprintf(why, sizeof(why), "direct colour (%d bits a pixel, type %d)", depth, type);
+			return why;
+		}
+	}
+	if (w < 1 || h < 1 || w > VIDEO_CURSOR_MAX || h > VIDEO_CURSOR_MAX) {
+		snprintf(why, sizeof(why), "%d x %d", w, h);
+		return why;
+	}
+	if (row_bytes < (w * depth + 7) / 8 || mask_rb < (w + 7) / 8)
+		return "rows too short for the bounds";
+	if (logging) {
+		log_cursor_rows("data", data, row_bytes, h);
+		log_cursor_rows("mask", mask, mask_rb, h);
+	}
+	if (!bw && (ctab == 0 || entries < 1 || entries > 256))
+		return "no colour table";
+	if (!bw && !(video_cursor_caps & VIDEO_CURSOR_COLOR))
+		return "colour, and this back end shows black-and-white cursors only";
+	if (bw && row_bytes != 2)
+		return "rows too long";
+
+	out.width = w;
+	out.height = h;
+	out.hot_x = out.hot_y = 0;
+	out.inverted = 0;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			const bool opaque = cursor_bit(mask, mask_rb, x, y);
+			uint32 rgb;
+			if (bw)
+				rgb = cursor_bit(data, row_bytes, x, y) ? 0x000000 : 0xffffff;
+			else {
+				const int bit = x * depth;
+				const int v = (ReadMacInt8(data + y * row_bytes + (bit >> 3)) >> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
+				int i = -1;
+				if (ct_flags & 0x8000)		// A device's table: entries in pixel order
+					i = v < entries ? v : -1;
+				else
+					for (int j = 0; j < entries; j++)
+						if (ReadMacInt16(ctab + 8 + j * 8) == v) {
+							i = j;
+							break;
+						}
+				if (i < 0) {
+					snprintf(why, sizeof(why), "pixel value %d not in the colour table", v);
+					return why;
+				}
+				const uint32 e = ctab + 8 + i * 8;
+				rgb = (ReadMacInt8(e + 2) << 16) | (ReadMacInt8(e + 4) << 8) | ReadMacInt8(e + 6);
+			}
+			uint32 &p = out.argb[y * w + x];
+			if (opaque)
+				p = 0xff000000 | rgb;
+			else if (rgb == 0xffffff)
+				p = 0;
+			else {
+				p = 0xff000000;		// Inverts what is behind it; black where that cannot be done
+				out.inverted++;
+			}
+		}
+	if (out.inverted && (video_cursor_caps & VIDEO_CURSOR_EXACT)) {
+		snprintf(why, sizeof(why), "%d pixel%s invert the screen", out.inverted, out.inverted == 1 ? "" : "s");
+		return why;
+	}
+	return NULL;
 }
 
 static int size_request_w = 0, size_request_h = 0;
@@ -815,45 +1002,41 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			if (!csSave->cursorHardware)
 				return controlErr;
 
+			// SheepRazor: any format the host can show exactly (see "The
+			// guest's cursor" above); the hot spot comes with the next Draw
+			// that shows it, as QuickDraw does not pass it here.
 			csSave->cursorSet = false;
-			bool changed = false;
-
-			// Image
-			uint32 cursor = ReadMacInt32(param);	// Pointer to CursorImage
-			uint32 pmhandle = ReadMacInt32(cursor + ciCursorPixMap);
-			if (pmhandle == 0 || ReadMacInt32(pmhandle) == 0)
+			const uint32 serial = ++cursor_serial;
+			CursorLog("set #%u", serial);
+			bool bw = true;
+			const char *why = decode_cursor(ReadMacInt32(param), cursor_staged, bw);
+			if (why == NULL && video_cursor_hidden)
+				why = "the host hides its pointer (mouse grabbed)";
+			if (why == NULL && !video_can_change_cursor())
+				why = "the host cannot change its pointer";
+			if (why) {
+				CursorLog(" declined: %s; QuickDraw draws it", why);
+				cursor_is_staged = false;
+				if (MacCursorImage.width) {
+					// Off the host, if a Draw has not hidden it already
+					MacCursorImage.width = 0;
+					if (video_cursor_caps & VIDEO_CURSOR_COLOR)
+						video_set_cursor();
+				}
 				return controlErr;
-			uint32 pixmap = ReadMacInt32(pmhandle);
-
-			// XXX: only certain image formats are handled properly at the moment
-			uint16 rowBytes = ReadMacInt16(pixmap + 4) & 0x7FFF;
-			if (rowBytes != 2)
-				return controlErr;
-
-			// Mask
-			uint32 bmhandle = ReadMacInt32(cursor + ciCursorBitMask);
-			if (bmhandle == 0 || ReadMacInt32(bmhandle) == 0)
-				return controlErr;
-			uint32 bitmap = ReadMacInt32(bmhandle);
-
-			// Get cursor data even on a screen, to set the right cursor image when switching back to a window.
-			// Hotspot is stale, but will be fixed by the next call to DrawHardwareCursor, which is likely to
-			// occur immediately hereafter.
-
-			if (memcmp(MacCursor + 4, Mac2HostAddr(ReadMacInt32(pixmap)), 32)) {
-				memcpy(MacCursor + 4, Mac2HostAddr(ReadMacInt32(pixmap)), 32);
-				changed = true;
 			}
-			if (memcmp(MacCursor + 4 + 32, Mac2HostAddr(ReadMacInt32(bitmap)), 32)) {
-				memcpy(MacCursor + 4 + 32, Mac2HostAddr(ReadMacInt32(bitmap)), 32);
-				changed = true;
+			cursor_staged.serial = serial;
+			cursor_is_staged = true;
+			MacCursorImage.width = 0;		// Not shown until it has its hot spot
+			if (bw) {
+				// For the older back ends
+				uint32 pixmap = ReadMacInt32(ReadMacInt32(ReadMacInt32(param) + ciCursorPixMap));
+				uint32 bitmap = ReadMacInt32(ReadMacInt32(ReadMacInt32(param) + ciCursorBitMask));
+				Mac2Host_memcpy(MacCursor + 4, ReadMacInt32(pixmap), 32);
+				Mac2Host_memcpy(MacCursor + 4 + 32, ReadMacInt32(bitmap), 32);
 			}
-
-			// Set new cursor image
-			if (!video_can_change_cursor())
-				return controlErr;
-			if (changed)
-				video_set_cursor();
+			CursorLog(" accepted: %d x %d%s", cursor_staged.width, cursor_staged.height,
+				cursor_staged.inverted ? ", with inverting pixels shown black" : "");
 
 			csSave->cursorSet = true;
 			csSave->cursorHotFlag = true;
@@ -866,64 +1049,64 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			if (!csSave->cursorHardware)
 				return controlErr;
 
-			int32 oldX = csSave->cursorX;
-			int32 oldY = csSave->cursorY;
 			uint32 oldVisible = csSave->cursorVisible;
 
 			csSave->cursorX = ReadMacInt32(param + csCursorX);
 			csSave->cursorY = ReadMacInt32(param + csCursorY);
 			csSave->cursorVisible = ReadMacInt32(param + csCursorVisible);
 			bool changed = (csSave->cursorVisible != oldVisible);
+			if (changed)
+				CursorLog("draw: %s at %d,%d", csSave->cursorVisible ? "show" : "hide", csSave->cursorX, csSave->cursorY);
 
-			// If this is the first DrawHardwareCursor call since the cursor was last set (via SetHardwareCursor),
-			// attempt to set an appropriate cursor hotspot.  SetHardwareCursor itself does not know what the
-			// hotspot should be; it knows only the cursor image and mask.  The hotspot is known only to the caller,
-			// and we have to try to infer it here.  The usual sequence of calls when changing the cursor is:
-			//
-			//	DrawHardwareCursor with (oldX, oldY, invisible)
-			//	SetHardwareCursor with (cursor)
-			//	DrawHardwareCursor with (newX, newY, visible)
-			//
-			// The key thing to note is that the sequence is intended not to change the current screen pixel location
-			// indicated by the hotspot.  Thus, the difference between (newX, newY) and (oldX, oldY) reflects precisely
-			// the difference between the old cursor hotspot and the new one.  For example, if you change from a
-			// cursor whose hotspot is (1, 1) to one whose hotspot is (7, 4), then you must adjust the cursor position
-			// by (-6, -3) in order for the same screen pixel to remain under the new hotspot.
-			//
-			// Alas, on rare occasions this heuristic can fail, and if you did nothing else you could even get stuck
-			// with the wrong hotspot from then on.  To address that possibility, we force the hotspot to (1, 1)
-			// whenever the cursor being drawn is the standard arrow.  Thus, while it is very unlikely that you will
-			// ever have the wrong hotspot, if you do, it is easy to recover.
-
-			if (csSave->cursorHotFlag) {
-				csSave->cursorHotFlag = false;
-				D(bug("old hotspot (%d, %d)\n", csSave->cursorHotX, csSave->cursorHotY));
-
-				static uint8 arrow[] = {
-					0x00, 0x00, 0x40, 0x00, 0x60, 0x00, 0x70, 0x00, 0x78, 0x00, 0x7C, 0x00, 0x7E, 0x00, 0x7F, 0x00,
-					0x7F, 0x80, 0x7C, 0x00, 0x6C, 0x00, 0x46, 0x00, 0x06, 0x00, 0x03, 0x00, 0x03, 0x00, 0x00, 0x00,
-				};
-				if (memcmp(MacCursor + 4, arrow, 32) == 0) {
-					csSave->cursorHotX = 1;
-					csSave->cursorHotY = 1;
-				} else if (csSave->cursorX != oldX || csSave->cursorY != oldY) {
-					int32 hotX = csSave->cursorHotX + (oldX - csSave->cursorX);
-					int32 hotY = csSave->cursorHotY + (oldY - csSave->cursorY);
-
-					if (0 <= hotX && hotX <= 15 && 0 <= hotY && hotY <= 15) {
-						csSave->cursorHotX = hotX;
-						csSave->cursorHotY = hotY;
+			// SheepRazor: the hot spot. QuickDraw draws the cursor with its
+			// hot spot on the mouse (the low-memory global Mouse, which it
+			// sets before it draws), so the hot spot is the mouse position
+			// less the position drawn at. Taken at the first Draw that shows
+			// a cursor after its Set. Upstream inferred it from the change of
+			// position across the Set, and forced (1, 1) for the arrow.
+			if (csSave->cursorVisible) {
+				const int hot_x = (int16)ReadMacInt16(0x832) - csSave->cursorX;
+				const int hot_y = (int16)ReadMacInt16(0x830) - csSave->cursorY;
+				if (cursor_is_staged) {
+					if (hot_x >= 0 && hot_y >= 0 && hot_x < cursor_staged.width && hot_y < cursor_staged.height) {
+						cursor_is_staged = false;
+						cursor_staged.hot_x = hot_x;
+						cursor_staged.hot_y = hot_y;
+						MacCursorImage = cursor_staged;
+						hot_other_count = 0;
+						changed = true;
+						CursorLog(" #%u hot spot %d,%d: to the host", MacCursorImage.serial, hot_x, hot_y);
+					} else
+						CursorLog(" #%u hot spot %d,%d is outside it; waiting for the next Draw", cursor_staged.serial, hot_x, hot_y);
+				} else if (MacCursorImage.width && (hot_x != MacCursorImage.hot_x || hot_y != MacCursorImage.hot_y)) {
+					// Not expected. Taken if it holds for three Draws in a row
+					if (hot_x == hot_other_x && hot_y == hot_other_y)
+						hot_other_count++;
+					else {
+						hot_other_x = hot_x;
+						hot_other_y = hot_y;
+						hot_other_count = 1;
 					}
-				}
-				if (MacCursor[2] != csSave->cursorHotX || MacCursor[3] != csSave->cursorHotY) {
-					MacCursor[2] = csSave->cursorHotX;
-					MacCursor[3] = csSave->cursorHotY;
+					CursorLog(" #%u hot spot %d,%d here, not %d,%d (%d in a row)", MacCursorImage.serial, hot_x, hot_y,
+						MacCursorImage.hot_x, MacCursorImage.hot_y, hot_other_count);
+					if (hot_other_count >= 3 && hot_x >= 0 && hot_y >= 0 && hot_x < MacCursorImage.width && hot_y < MacCursorImage.height) {
+						MacCursorImage.hot_x = hot_x;
+						MacCursorImage.hot_y = hot_y;
+						hot_other_count = 0;
+						changed = true;
+						CursorLog(" #%u hot spot now %d,%d", MacCursorImage.serial, hot_x, hot_y);
+					}
+				} else
+					hot_other_count = 0;
+				if (MacCursorImage.width && (MacCursor[2] != MacCursorImage.hot_x || MacCursor[3] != MacCursorImage.hot_y)) {
+					MacCursor[2] = csSave->cursorHotX = MacCursorImage.hot_x;
+					MacCursor[3] = csSave->cursorHotY = MacCursorImage.hot_y;
 					changed = true;
 				}
-				D(bug("new hotspot (%d, %d)\n", csSave->cursorHotX, csSave->cursorHotY));
 			}
+			csSave->cursorHotFlag = false;
 
-			if (changed && video_can_change_cursor())
+			if (changed && ((video_cursor_caps & VIDEO_CURSOR_COLOR) || video_can_change_cursor()))
 				video_set_cursor();
 
 			return noErr;

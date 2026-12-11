@@ -1298,30 +1298,155 @@ void update_sdl_video(SDL_Surface *s, Sint32 x, Sint32 y, Sint32 w, Sint32 h)
 }
 
 #ifdef SHEEPSHAVER
-static void MagBits(Uint8 *dst, Uint8 *src, int size) {
-	float s = 16.f / size;
-	for (int y = 0; y < size; y++)
-		for (int x = 0; x < size; x++) {
-			int sa = 16 * int(y * s) + int(x * s);
-			if (src[sa >> 3] & 0x80 >> (sa & 7)) {
-				int da = (size + 7 & ~7) * y + x;
-				dst[da >> 3] |= 0x80 >> (da & 7);
-			}
-		}
+// SheepRazor: the guest's cursor as the host pointer. The driver (video.cpp)
+// decodes each cursor the guest sets, declines those the host cannot show
+// exactly (QuickDraw then draws them into the frame), and calls
+// video_set_cursor() when the cursor, its hot spot or its visibility changes.
+// apply_host_cursor() makes the host match, on the main thread, which SDL's
+// cursor functions need. It alone shows or hides the host pointer over the
+// guest screen: shown while the guest shows a cursor the driver accepted and
+// the mouse is not grabbed; hidden otherwise, when the guest draws its own
+// cursor or shows none. CURSOR_DUMP=directory saves each image given to SDL
+// as a BMP file.
+static SDL_Mutex *cursor_mutex = NULL;
+static video_cursor cursor_want;			// What the driver wants shown
+static bool cursor_want_visible = false;
+static bool cursor_apply_queued = false;
+static video_cursor cursor_built;			// What sdl_cursor shows
+static float cursor_built_scale = 0, cursor_built_density = 0;
+static int cursor_host_shown = -1;
+
+// Window points per guest pixel
+static float cursor_scale(void)
+{
+	int w = 0, h = 0;
+	if (!sdl_window || !drv || !SDL_GetWindowSize(sdl_window, &w, &h) || w <= 0 || h <= 0)
+		return 1;
+	return std::min((float)w / drv->VIDEO_MODE_X, (float)h / drv->VIDEO_MODE_Y);
 }
-static SDL_Cursor *MagCursor(bool hot) {
-	int w, h;
-	SDL_GetWindowSize(sdl_window, &w, &h);
-	float mag = std::min((float)w / drv->VIDEO_MODE_X, (float)h / drv->VIDEO_MODE_Y);
-	int size = ceilf(16 * mag), n = ((size + 7) >> 3) * size;
-	Uint8 *data = (Uint8 *)SDL_calloc(n, 2);
-	Uint8 *mask = (Uint8 *)SDL_calloc(n, 2);
-	MagBits(data, &MacCursor[4], size);
-	MagBits(mask, &MacCursor[36], size);
-	SDL_Cursor *cursor = SDL_CreateCursor(data, mask, size, size, hot ? MacCursor[2] * mag : 0, hot ? MacCursor[3] * mag : 0);
-	SDL_free(data);
-	SDL_free(mask);
-	return cursor;
+
+static bool same_cursor(const video_cursor &a, const video_cursor &b)
+{
+	return a.width == b.width && a.height == b.height && a.hot_x == b.hot_x && a.hot_y == b.hot_y &&
+		memcmp(a.argb, b.argb, a.width * a.height * sizeof(a.argb[0])) == 0;
+}
+
+// The cursor at scale, each guest pixel a block of host pixels
+static SDL_Surface *cursor_surface(const video_cursor &c, float scale)
+{
+	const int w = std::max(1, (int)lroundf(c.width * scale)), h = std::max(1, (int)lroundf(c.height * scale));
+	SDL_Surface *s = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
+	if (!s)
+		return NULL;
+	for (int y = 0; y < h; y++) {
+		Uint32 *row = (Uint32 *)((Uint8 *)s->pixels + y * s->pitch);
+		const int sy = std::min(c.height - 1, (int)(y / scale));
+		for (int x = 0; x < w; x++)
+			row[x] = c.argb[sy * c.width + std::min(c.width - 1, (int)(x / scale))];
+	}
+	return s;
+}
+
+static void dump_cursor_surface(SDL_Surface *s, uint32 serial, const char *kind)
+{
+	static bool tried = false;
+	static const char *dir = NULL;
+	if (!tried) {
+		tried = true;
+		dir = getenv("CURSOR_DUMP");
+	}
+	if (!dir || !s)
+		return;
+	char name[1024];
+	snprintf(name, sizeof(name), "%s/cursor-%u-%s-%dx%d.bmp", dir, serial, kind, s->w, s->h);
+	if (!SDL_SaveBMP(s, name))
+		CursorLog(" could not save %s: %s", name, SDL_GetError());
+}
+
+static bool is_cursor_in_mac_screen();
+
+static void SDLCALL apply_host_cursor(void *)
+{
+	static video_cursor want;		// Large; not on the stack
+	SDL_LockMutex(cursor_mutex);
+	want = cursor_want;
+	const bool visible = cursor_want_visible;
+	cursor_apply_queued = false;
+	SDL_UnlockMutex(cursor_mutex);
+	if (!sdl_window)
+		return;
+
+	bool shown = want.width > 0 && visible && !mouse_grabbed;
+	bool new_image = false;
+	if (want.width > 0) {
+		const float scale = cursor_scale(), density = SDL_GetWindowPixelDensity(sdl_window);
+		if (!sdl_cursor || scale != cursor_built_scale || density != cursor_built_density || !same_cursor(want, cursor_built)) {
+			// At the window's scale, and at its pixel density for sharp
+			// edges on a high-density display
+			SDL_Surface *s = cursor_surface(want, scale);
+			SDL_Surface *alt = density > 1 ? cursor_surface(want, scale * density) : NULL;
+			if (s && alt)
+				SDL_AddSurfaceAlternateImage(s, alt);
+			SDL_Cursor *c = s ? SDL_CreateColorCursor(s, (int)(want.hot_x * scale), (int)(want.hot_y * scale)) : NULL;
+			if (c) {
+				SDL_SetCursor(c);
+				if (sdl_cursor)
+					SDL_DestroyCursor(sdl_cursor);
+				sdl_cursor = c;
+				cursor_built = want;
+				cursor_built_scale = scale;
+				cursor_built_density = density;
+				new_image = true;
+				CursorLog(" #%u on the host: %d x %d at scale %g (density %g), hot spot %d,%d", want.serial,
+					s->w, s->h, scale, density, (int)(want.hot_x * scale), (int)(want.hot_y * scale));
+				dump_cursor_surface(s, want.serial, "1x");
+				dump_cursor_surface(alt, want.serial, "hd");
+			} else {
+				// The guest expects the host to draw this one: say so loudly
+				fprintf(stderr, "Cursor: could not make a host cursor: %s\n", SDL_GetError());
+				CursorLog(" #%u: could not make a host cursor: %s", want.serial, SDL_GetError());
+				shown = false;
+			}
+			SDL_DestroySurface(alt);
+			SDL_DestroySurface(s);
+		}
+	}
+	if (shown)
+		SDL_ShowCursor();
+	else
+		SDL_HideCursor();
+	if ((int)shown != cursor_host_shown) {
+		cursor_host_shown = shown;
+		CursorLog(" host pointer %s over the guest screen", shown ? "shown" : "hidden");
+	}
+#ifdef WIN32
+	// Windows apparently needs a mouse event to show a new cursor image (upstream)
+	if (new_image && shown && is_cursor_in_mac_screen()) {
+		float x, y;
+		SDL_GetMouseState(&x, &y);
+		SDL_WarpMouseInWindow(sdl_window, x, y);
+	}
+#else
+	(void)new_image;
+	(void)is_cursor_in_mac_screen;
+#endif
+}
+
+// Bring the host pointer up to date: now on the main thread, or soon from
+// another thread
+static void request_host_cursor(void)
+{
+	if (!cursor_mutex)
+		return;
+	SDL_LockMutex(cursor_mutex);
+	const bool queue = !cursor_apply_queued;
+	cursor_apply_queued = true;
+	SDL_UnlockMutex(cursor_mutex);
+	if (queue && !SDL_RunOnMainThread(apply_host_cursor, NULL, false)) {
+		SDL_LockMutex(cursor_mutex);
+		cursor_apply_queued = false;
+		SDL_UnlockMutex(cursor_mutex);
+	}
 }
 #endif
 
@@ -1389,7 +1514,7 @@ void driver_base::init()
 	sdl_palette->colors[1] = (SDL_Color){ .r = 0, .g = 0, .b = 0, .a = 255 };
 	SDL_SetSurfacePalette(s, sdl_palette);
 
-	if (PrefsFindBool("init_grab") && !PrefsFindBool("hardcursor")) grab_mouse();
+	if (PrefsFindBool("init_grab")) grab_mouse();	// SheepRazor: with hardcursor too, which no longer rules out a grab
 }
 
 void driver_base::adapt_to_video_mode() {
@@ -1411,18 +1536,21 @@ void driver_base::adapt_to_video_mode() {
 			ExpandMap[i] = SDL_MapRGB(f, NULL, i, i, i);
 
 
-	bool hardware_cursor = false;
 #ifdef SHEEPSHAVER
-	hardware_cursor = video_can_change_cursor();
-	if (hardware_cursor) {
-		// Create cursor
-		if ((sdl_cursor = MagCursor(false)) != NULL) {
-			SDL_SetCursor(sdl_cursor);
-		}
-	}
+	// SheepRazor: colour cursors; in window mode, decline those with pixels
+	// that invert the screen, which the host would draw black. Seamless mode
+	// takes them, black, as its guest windows cannot show a cursor that
+	// QuickDraw draws (see video_can_change_cursor()).
+	if (!cursor_mutex)
+		cursor_mutex = SDL_CreateMutex();
+	video_cursor_caps = VIDEO_CURSOR_COLOR | VIDEO_CURSOR_EXACT;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		video_cursor_caps = VIDEO_CURSOR_COLOR;
+#endif
 	// Tell the video driver there's a change in cursor type
 	if (private_data)
-		private_data->cursorHardware = hardware_cursor;
+		private_data->cursorHardware = video_can_change_cursor();
 #endif
 	SDL_LockMutex(sdl_update_video_mutex);
 	sdl_update_video_rect.x = 0;
@@ -1431,8 +1559,12 @@ void driver_base::adapt_to_video_mode() {
 	sdl_update_video_rect.h = VIDEO_MODE_Y;
 	SDL_UnlockMutex(sdl_update_video_mutex);
 	
-	// Hide cursor
-	hardware_cursor ? SDL_ShowCursor() : SDL_HideCursor();
+	// Show the guest's cursor at the new scale, or hide the host's
+#ifdef SHEEPSHAVER
+	video_set_cursor();
+#else
+	SDL_HideCursor();
+#endif
 
 	// Set window name/class
 	set_window_name();
@@ -1548,6 +1680,13 @@ void driver_base::grab_mouse(void)
 		update_mouse_grab();
 		disable_mouse_accel();
 		ADBSetRelMouseMode(true);
+#ifdef SHEEPSHAVER
+		// SheepRazor: relative mode hides the host pointer, and the guest's
+		// pointer moves apart from it: the guest draws the cursors it sets
+		// from now on
+		video_cursor_hidden = true;
+		request_host_cursor();
+#endif
 	}
 }
 
@@ -1559,6 +1698,10 @@ void driver_base::ungrab_mouse(void)
 		update_mouse_grab();
 		restore_mouse_accel();
 		ADBSetRelMouseMode(false);
+#ifdef SHEEPSHAVER
+		video_cursor_hidden = false;
+		request_host_cursor();
+#endif
 	}
 }
 
@@ -3085,7 +3228,7 @@ bool video_can_change_cursor(void)
 	if (seamless_mode)
 		return true;
 #endif
-	return PrefsFindBool("hardcursor");
+	return PrefsFindBool("hardcursor");		// SheepRazor: true by default (prefs_items.cpp)
 }
 #endif
 
@@ -3095,40 +3238,17 @@ bool video_can_change_cursor(void)
  */
 
 #ifdef SHEEPSHAVER
+// SheepRazor: the driver's cursor, hot spot or visibility changed (see
+// apply_host_cursor())
 void video_set_cursor(void)
 {
-	// Set new cursor image if it was changed
-	if (sdl_cursor) {
-		SDL_DestroyCursor(sdl_cursor);
-		sdl_cursor = MagCursor(true);
-		if (sdl_cursor) {
-			private_data == NULL || private_data->cursorVisible ? SDL_ShowCursor() : SDL_HideCursor();
-			SDL_SetCursor(sdl_cursor);
-
-			// XXX Windows apparently needs an extra mouse event to
-			// make the new cursor image visible.
-			// On Mac, if mouse is grabbed, SDL_ShowCursor() recenters the
-			// mouse, we have to put it back.
-			bool move = false;
-#ifdef WIN32
-			move = true;
-#elif defined(__APPLE__)
-			move = mouse_grabbed;
-#endif
-			if (move) {
-				if (SDL_CursorVisible()) {
-					bool cursor_in_window = is_cursor_in_mac_screen();
-
-					if (cursor_in_window) {
-						float x, y;
-						SDL_GetMouseState(&x, &y);
-						D(bug("WarpMouse to {%d,%d} via video_set_cursor\n", x, y));
-						SDL_WarpMouseInWindow(sdl_window, x, y);
-					}
-				}
-			}
-		}
-	}
+	if (!cursor_mutex)
+		return;
+	SDL_LockMutex(cursor_mutex);
+	cursor_want = MacCursorImage;
+	cursor_want_visible = private_data == NULL || private_data->cursorVisible;
+	SDL_UnlockMutex(cursor_mutex);
+	request_host_cursor();
 }
 #endif
 
@@ -3344,12 +3464,18 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 		seamless_displays_changed = true;
 	}
 #endif
+#ifdef SHEEPSHAVER
+	// SheepRazor: the host cursor follows the window's scale
+	if (event->type == SDL_EVENT_WINDOW_RESIZED || event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+		event->type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
+		request_host_cursor();
+#endif
 	switch (event->type) {
 		case SDL_EVENT_KEY_UP: {
 			SDL_KeyboardEvent const &key = event->key;
 			switch (key.key) {
 				case SDLK_F5: {
-					if (is_hotkey_down(key) && !PrefsFindBool("hardcursor")) {
+					if (is_hotkey_down(key)) {	// SheepRazor: with hardcursor too
 						drv->toggle_mouse_grab();
 						mouse_let_go_by_hand = !mouse_grabbed;
 						return EVENT_DROP_FROM_QUEUE;
@@ -3953,7 +4079,6 @@ static void VideoRefreshInit(void)
 static void auto_mouse_grab(void)
 {
 	static bool auto_grabbed = false, was_replaced = false;
-	static int hardcursor = -1;
 	uint32 system = 0;
 	const bool replaced = ADBMouseHandlerReplaced(&system, true);	// Watch every refresh, to learn the system's handler
 	if (replaced != was_replaced) {
@@ -3962,9 +4087,7 @@ static void auto_mouse_grab(void)
 			replaced ? "put in by a program that reads the mouse itself" : "is the system's again", system);
 		was_replaced = replaced;
 	}
-	if (hardcursor < 0)
-		hardcursor = PrefsFindBool("hardcursor");
-	if (!drv || !sdl_window || hardcursor)
+	if (!drv || !sdl_window)		// SheepRazor: with hardcursor too; while grabbed the guest draws its cursor
 		return;
 	const bool focus = (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
 	if (!replaced || !focus)
