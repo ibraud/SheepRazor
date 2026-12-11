@@ -2545,6 +2545,15 @@ Tests:
     it whole over a whole last frame. Overlay kept it whole and waited
     from the first merge on. Test's 51,597 swaps did not wait and lost
     no picture. Once waited 1,249 times, then went back to early swaps.
+  - Seamless mode (2026-12-11, `--screen seamless`, guest screen
+    3440x1430), one run each:
+    - Paint's late picture left the rectangle to the guest, as in window
+      mode, and the idle shot holds it whole over a whole frame, as with
+      `GL_SWAP_WAIT=1`.
+    - Test's 36,711 swaps did not wait, and none lost its picture.
+
+    The shots are of the guest's pixels. The host windows' own pixels
+    were not captured, and Quake was not run in seamless mode.
 
 Quake timing, **taken under load**: at 22:30 the Mac's load average was
 63 (about 56 at these runs), with two or three other emulators busy at
