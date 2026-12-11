@@ -1734,8 +1734,9 @@ static bool patch_68k_pk(void)
 	*wp = htons(M68K_RTS);
 
 	// _PowerMgrDispatch ($A09E) is empty in the image for the same
-	// reason. ProductInfo's HwCfgWord has hwCbPwrMgr set, so extensions
-	// (AppleShare: PMFeatures) call it; ours answers 0 to every selector
+	// reason. Extensions call it whenever the old Power Manager's bit
+	// (hwCbPwrMgr) is clear in ProductInfo's hardware word, as it is
+	// here (AppleShare: PMFeatures); ours answers 0 to every selector
 	// as well.
 	lp = (uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * 0x9e);
 	if (*lp == 0)

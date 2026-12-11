@@ -2039,11 +2039,13 @@ disk-clean-904.hfv.
       - A smaller gap remains: a block that starts before a flushed
         range and ends inside it hashes outside the walked lines.
     - **AppleShare then stopped with "unimplemented trap".**
-      - AppleShare reads ProductInfo's HwCfgWord (through UnivInfoPtr,
-        $0DD8). Bit 8, hwCbPwrMgr, is set: HWCfgFlags is 0xb3ff at
-        run time.
-      - So AppleShare calls _PowerMgrDispatch ($A09E) selector 1,
-        PMFeatures. The trap image leaves that trap empty as well.
+      - AppleShare reads the word at UnivInfoPtr ($0DD8) + 0x10 and
+        tests bit 8 (hwCbPwrMgr, the old Power Manager). The bit is
+        clear, and HWCfgFlags ($0B22) is 0x6800 at run time.
+      - With the bit clear, AppleShare calls _PowerMgrDispatch ($A09E)
+        selector 1, PMFeatures. This is the 68k at 0x10d5b0e4–0x10d5b0f8
+        and the ring, in which the beq is taken. The trap image leaves
+        that trap empty as well.
       - $A09E now shares the _PowerDispatch stub.
       - $A085 (_PMgrOp) is still empty, and no caller has shown up.
     - **The right fix for all three Power Manager traps** is to load
@@ -2052,9 +2054,20 @@ disk-clean-904.hfv.
       PowerMgrPlugin, in our device tree. That plugin will want Cuda
       power commands.
     - **Next:** find where the Finder launch waits. The PK tick log or a
-      68k ring will show it. The stopped clock suggests interrupts or
-      Time Manager tasks stop being delivered once the desktop is up.
-    - 9.1 and 9.2.1 were not rerun.
+      68k ring will show it.
+      - The stopped clock only shows that nothing in the foreground
+        handles events. Interrupts stopping is a guess.
+      - The first check is to peek Ticks ($016A) twice at the stall. If
+        it still rises, the launch waits on something else. If it is
+        frozen, look at `preempt_alt` and how interrupts are delivered.
+      - With jit true, 9.2.2 reaches the same desktop, sooner. There
+        Ticks stayed at 0x0ed6 over 5 s: it is frozen, so interrupt
+        delivery is the lead. This was not yet measured with jit false.
+    - **9.1 and 9.2.1 now boot to the Finder** from their install CDs
+      (jit false, 45 s). The CD window is open, Macintosh HD is mounted
+      and the menu bar is the Finder's. Their early SysError 2 (items 12
+      and 13) went away with the block cache fix, so it was most likely
+      the same stale code.
     - 9.0.4 still boots to the Finder with jit false and true, on a
       fresh copy of the clean disk.
 
