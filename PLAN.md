@@ -4438,6 +4438,83 @@ main to head: fib 3.52 to 0.85 s, dispatch 3.19 to 0.41 s, mandel 9.84 to
 crashes. Not run on the merged head: the Quake III demo (no full-screen
 game while the owner is at the Mac), and Windows and Linux builds.
 
+### OpenGL: texture coordinates with q, in perspective (branch gl-perspective, 2026-12-11)
+
+The report (owner, hands-on, 2026-12-11): the Oni demo through our OpenGL
+library (seamless, JIT on, a build with no GL changes against main 48bb55a2)
+showed "a lot of distortion in the 3d graphics as i moved around, like
+gridlines looked crooked and changed position as i changed my view". Its
+standard error had "OpenGL: not done yet: fog" and nothing else missing.
+
+What the code does, read through (`gl_context.cpp`):
+
+- Positions: transformed on the CPU, clipped, then sent to the RAVE GPU
+  drawing as pixels with 1/w. The vertex shader multiplies back by w, so
+  the GPU interpolates colours and texture coordinates in perspective.
+  Right for glFrustum, glLoadMatrix and glVertex4 with w.
+- Texture coordinates: `vtx_attribs` divided s and t by q at each vertex,
+  and q was dropped. OpenGL interpolates s, t and q and divides at each
+  pixel. A program that projects its own vertices (positions with w = 1)
+  and puts 1/w in q, as with glTexCoord4f(s/w, t/w, 0, 1/w), got affine
+  texturing: straight texel lines bend at the triangles' edges and move as
+  the view turns. The texture matrix path did the same.
+- Not at fault, by reading: depth range, polygon offset, the glFrustum and
+  glOrtho matrices (float, built as the spec gives them). The JIT could
+  only matter if the game transforms its vertices itself; the launcher
+  below has a `nojit` run for that.
+
+Test: gltest's floor tests (new). A 2-by-2 checker on a floor from 1.5 to
+30 units in front of the eye, one quad, 256 by 160 pixels, drawn several
+ways that OpenGL draws alike. Every pixel more than 0.05 texel from a
+texel edge is checked against the texel the eye's ray through it meets;
+at most 0.5% may differ. Pixels wrong:
+
+| Variant | main | fixed |
+|---|---|---|
+| (a) glFrustum, glTexCoord2f | 0 of 15028 | 0 |
+| (a2) clip coordinates with w, glVertex4f | 0 of 15028 | 0 |
+| (b) projected vertices, glTexCoord4f with q = 1/w | 7519 of 15028 | 0 |
+| (b) the same, cut by the near plane | 3089 of 6686 | 0 |
+| (b) cut, with s, t and q negated | 3089 of 6686 | 0 |
+| (c) as (b), from vertex and texture coordinate arrays | 7519 of 15028 | 0 |
+| (e) q from the texture matrix (r to q) | 7519 of 15028 | 0 |
+
+All 67 older gltest checks pass on both. gltest did not build on main:
+its `video.h` stand-in lacked the SS_FRAME_STATS hooks that `opengl.cpp`
+calls (fixed in its own commit).
+
+Fix, step 1 (`gl_context.cpp` only): s, t and q stay undivided through
+clipping. The GPU divides what it interpolates by its w only, so q goes
+into the 1/w it is given: 1/w' = q/w, u = s/w, v = t/w, which
+interpolate to s/q and t/q at each pixel. A primitive's s, t and q are
+scaled alike so that its largest q is 1. Where q is 1 throughout, as for
+most programs, nothing changes, bit for bit. Untextured, or where q is 0
+or of both signs, s and t are divided by q at the vertices as before.
+
+The cost of step 1: colours (and alpha) across a textured primitive
+whose q varies are weighted by q/w instead of 1/w. For these w = 1
+vertices OpenGL gives colours straight across the screen; step 1 gives
+them in perspective, as glFrustum would. Test (d) draws (b)'s floor
+under a white texture, red at the near edge and blue at the far one.
+Main: off by 0 (1 at most). Step 1: off by 104 of 255 on average, 162 at
+most: visible, a smooth gradient with no seams, mostly red. The worst
+case is 255 (√r − 1)/(√r + 1) of the colour's swing across the
+primitive, where r is its largest q over its smallest:
+
+| r | 1.2 | 1.5 | 2 | 20 (test d) |
+|---|---|---|---|---|
+| Worst, of 255 | 12 | 26 | 44 | 162 |
+
+The exact route: a separate q, divided at each pixel in the shaders. It
+changes `rave_shaders.h`, which `tools/rave/mkshaders.py` makes for
+SPIR-V, Metal and DXIL; DXIL needs a signing dxc, which this Mac lacks.
+
+Oni: not yet shown to take this path. The fix is for q, whatever Oni
+does. A launcher for the owner's VM with GL_LOG (and a `nojit` run)
+records Oni's own calls: whether it projects its own vertices and uses
+q, or uses glFrustum with two texture coordinates (then q is not its
+fault).
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
