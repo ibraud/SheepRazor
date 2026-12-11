@@ -1650,6 +1650,93 @@ the Kid Pix fix is only in the reference build.
 
 The disk images, results and test scripts are outside the repository.
 
+### NewWorld on this tree (branch newworld, 2026-12-10)
+
+Goal: boot Mac OS 9.1 to 9.2.2 from the NewWorld "Mac OS ROM" file,
+with a host PseudoKernel (PK) in place of the ROM's NanoKernel, as
+SheepStation's New Classic does. Its PseudoKernel is GPL-2.0-or-later,
+an independent implementation from traces, Apple's public headers and
+XNU's PseudoKernel.c; it asks modified versions to use another name.
+We write our own, adapted from it, with credit in COPYRIGHT and README.
+
+**The ROM.** The 9.2.2 file (eMac CD, 4 MB decoded) carries NanoKernel
+v02.28. Its ConfigInfo at decoded 0x30d000 tells it apart from the 9.0.4
+file: +0x78 = 0x100 (ECB offset), +0x7c = 0x70, +0x80 = 0xe8b0 (emulator
+entry), +0x84 = 0xe8c0 (KCall trap table); 9.0.4 has 0xe708/0xe740.
+The ROMType string still reads NewWorld. Today PatchROM stops at the
+NanoKernel patch (no sr_init match): "Unsupported ROM type".
+
+**Addresses.**
+
+| Item | SheepStation | Here |
+|---|---|---|
+| Kernel data (KDP) | 0x68ffe000 | same |
+| Emulator data (EDP) | 0x68fff000 | same |
+| Emulator context block (ECB) | EDP+0x100 | same |
+| Second kernel page (InfoRecord, IRP) | 0x5fffe000 | same, unaliased from KDP on POSIX |
+| Emulator code | 0x68060000 (an arena copy) | ROMBase+0x460000, the copy PatchROM already makes |
+| Dispatch table | 0x68080000 | ROMBase+0x480000 |
+| Packed device tree | 0x64000000 | same |
+| mac-io latch | 0xf3000000, 512 KB | same, plain RAM |
+| ROM high shadow | 0xffc00000, 4 MB | same, a copy of the ROM |
+
+The emulator finds its own code from LR and its table through ConfigInfo
++0xa8/+0xac, so it runs relocated, as upstream already runs the 9.0.4
+emulator. A scan of decoded 0x300000-0x400000 for absolute 0x6800xxxx
+words and addis/oris immediates finds only ConfigInfo itself (and text),
+in both ROMs. Windows' MEM_BULK reservation covers 0..0x60000000, so the
+device tree, mac-io latch, ROM shadow and a separate IRP page need another
+plan there; deferred.
+
+**Seams in this tree.**
+
+- KCalls: the 16 trap words at EmulatorCode+0xe8c0 (`twi 31,r31,N`)
+  become one SheepShaver native op, NATIVE_PK_CALL; the handler decodes
+  the slot from pc and sets pc itself. The interpreter, dyngen and the
+  A64 JIT all reach it through execute_sheep (the A64 JIT flushes its
+  registers first and returns to dispatch).
+- `sc`: execute_syscall calls the PK when it is active; sc's decode
+  flags end the block, so the decode cache sees the new pc.
+- Cold entry: pc = EmulatorCode+0xe8b0, r3 = EDP, r4 = DispatchTable,
+  other GPRs 0, instead of jump_to_rom(ROMBase+0x310000).
+- Kernel state: the PK writes KDP, ECB, InfoRecord, NanoKernelInfo,
+  ProcessorInfo, NKSystemInfo, HWInfo and ProductInfo after InitAll's
+  low-memory set-up (which clears 0..0x3000); the stock NewWorld
+  KernelData words are skipped.
+- Interrupts: HandleInterrupt calls the PK (timers, MP wake-ups, a
+  60.15 Hz level-1 post through [KDP+0x67c] and the CR mask
+  [KDP+0x674]) and returns before the NanoKernel paths. The ROM's
+  level-1 dispatcher at 0xed08 is fronted by a stub that calls
+  EMUL_OP_IRQ first.
+- No MSR in our CPU core: mfmsr reads 0xf072, which the PK writes into
+  context blocks.
+
+**68k ROM patches.** Our patch_68k stops at the first miss. In 9.2.2
+these are absent from the whole image: powermac_id, nvram2-7, timek,
+page_size, page_size2, gc_mask, cpu_speed, time_via, open_firmware.
+Many others match only outside their stock windows (reset 0xba,
+univ_info 0xe198, via_init 0xaad8, cuda_init 0x9be2, tm_task 0x10586,
+via_int2 0xbbc8, via_int3 0xec50/0xed08 and more). SheepStation's
+New Classic patches wherever its whole-image search lands, skips misses,
+and has its own choices: the authentic UniversalInfo and AddrMap, no
+name_reg patch (the classic NameRegistry HLE hangs in FindLibSymbol
+there), the ROM's own driver installer (video comes from the device
+tree's ndrv), host Time Manager stubs written into the ROM's trap-table
+image, Egret through EMUL_OP_POWEROFF, Cuda power-off and PRAM stubs.
+So PK mode gets its own patch list here, site by site, rather than
+loosening the stock one.
+
+**Device tree.** The ROM reads a packed tree ("PMR&BGsTree") from
+HWInfo+4. The PK builds it: root (PowerMac3,1), mac-io (Keylargo) with
+via-cuda and disk, chosen (bootpath), options, aliases, openprom, video
+(our video ndrv), and the ROM's own Parcel properties (prcl entries,
+LZSS) matched by compatible name. DecodeROM keeps the parcels for this.
+
+**Order of work.** 1) seams, detection and PatchROM gating, then a
+9.0.4 regression; 2) kernel state, cold entry, KCall and sc handlers;
+3) device tree and video; 4) the boot disk; 5) JIT; 6) sound and the
+test programs.
+
 ### Icons from the logo (2026-12-10)
 
 The application, `.sheepvm` and Windows icons now show the shorn sheep and
