@@ -2155,25 +2155,131 @@ chained exit does.
   - `SS_JIT_SELFTEST=1`: 0 of 33 failed.
   - SRBench with `SS_JIT_CHECK=1`: checksums right, no check failures.
   - The checker build: Graphing Calculator, 1.25 × 10^9 blocks checked,
-    0 differed.
+    and the Quake III demo, 2.44 × 10^9; 0 differed in each.
+  - `SS_JIT_CHECK=1` on the release build: Graphing Calculator and the
+    Quake demo, no check failures.
   - The checker gate proves little here. The checker turns chaining off,
     and with it the jump cache, so it checks the blocks but never the new
     exit. The table checks and the checksums are what cover it.
-- The cache is used. One SRBench run each way, on the same build:
+- The cache is used. SRBench on the same build, two runs each way,
+  alternating, without `SS_JIT_STATS`; means of the two:
 
   | Run | fib | dispatch | mandel | crc | Total |
   |---|---|---|---|---|---|
-  | jump cache on | 3.46 s | 2.50 s | 5.48 s | 6.71 s | 18.15 s |
-  | `SS_JIT_JUMP_CACHE=0` | 6.45 s | 5.01 s | 5.52 s | 6.75 s | 23.73 s |
+  | jump cache on | 1.66 s | 1.24 s | 2.62 s | 2.75 s | 8.27 s |
+  | `SS_JIT_JUMP_CACHE=0` | 2.39 s | 2.84 s | 2.61 s | 2.76 s | 10.59 s |
 
-  fib and dispatch, the two kernels built on `blr` and `bctr`, take half
-  the time. mandel and crc do not change. Load was about 13, with other
-  agents' emulators running.
+  fib and dispatch, the two kernels built on `blr` and `bctr`, are 30%
+  and 56% faster. mandel and crc do not change. Load was 6 to 8, with one
+  other agent's emulator running.
+
+  A first table here, of one run each way, was measured with
+  `SS_JIT_STATS=1`, and is withdrawn: see "`SS_JIT_STATS` skews timings"
+  below.
 - mandel and crc still return to the dispatcher on every iteration of
   their loops, because backward branches are never chained, so that
   loops reach the dispatcher's flag test. A backward chain that tests the
   flags inline, as the jump cache does, would let loops stay in compiled
   code. That is a candidate for a later step.
+
+Step 6, FPRF only where it is read (2869f364, 2026-12-10). Every compiled
+FP arithmetic instruction worked FPSCR[FPRF] out from its result. Now the
+compiler remembers the last such update it emitted in the block. When the
+next one comes, and nothing in between read FPSCR or changed VE, it
+patches the first word of the earlier one into a branch over it.
+
+- This is safe because a block is straight-line code that leaves only at
+  its end, and each update writes all five FPRF bits under the same VE
+  test. The last update before a reader, or before the block's end, stays.
+- `jit_fprf_keeps_pending()` lists what may come in between:
+  - non-FP instructions;
+  - FP arithmetic and `fsel`;
+  - `fcmpu` and `fcmpo`, which rewrite only FPCC;
+  - `frsp`, `fctiwz` and the moves.
+
+  Every other form of opcodes 59 and 63, and every record form, ends the
+  run. An FP instruction compiled later is therefore safe until someone
+  adds it to the list.
+- `SS_JIT_STATS` counts the updates compiled and those jumped over:
+
+  | Workload | Compiled | Jumped over |
+  |---|---|---|
+  | Graphing Calculator | 1,842 | 1,362 |
+  | Quake III demo | 4,792 | 3,708 |
+  | SRBench | 366 | 260 |
+- Gates:
+  - `SS_JIT_SELFTEST=1`: 0 of 33 failed. The FP self-test now also runs
+    its operations back to back with a single `mffs` at the end, so an
+    update dropped before a reader shows. With the barrier before `mffs`
+    removed, 3 of the 33 fail.
+  - The checker build, 0 differed in each:
+
+    | Workload | Blocks checked | Also |
+    |---|---|---|
+    | Graphing Calculator | 1.26 × 10^9 | |
+    | Quake III demo | 2.45 × 10^9 | |
+    | SRBench | 1.94 × 10^9 | checksums right |
+  - Each run shut down cleanly. In the SRBench run, the first power key
+    was lost under the checker's slowness, and a second one shut the
+    guest down.
+
+`SS_JIT_STATS` skews timings (2026-12-10). From step 4, a cache hit with
+`SS_JIT_STATS` set called the 5-second report, which reads the clock. A
+hit comes on every return to the dispatcher, and the clock read doubled
+the cost of one. With it, SRBench's crc took 6.7 s on steps 4 to 6,
+against 3.2 s on step 3, which never reports on a hit. Without it, crc
+takes 2.8 s. The run scripts had set it on every run.
+
+- The timings below are without it.
+- 8c812895 has the hit path try the report once in 1,024 hits.
+- Time with `SS_JIT_STATS` off.
+
+Steps 1 to 6 timed (2026-12-10). The release builds of main and of each
+step from 3 on ran side by side. There were two rounds, the second in
+reverse order, each running SRBench on every build and then the Quake III
+timedemo on every build. `SS_JIT_STATS` was off. Load on the 10-core
+host was 11 to 40 in the first round, with two or three other agents'
+emulators running, and 5 to 11 in the second, with at most one.
+
+SRBench, seconds, means of the two rounds (checksums right in all ten
+runs):
+
+| Build | fib | dispatch | mandel | crc | Total |
+|---|---|---|---|---|---|
+| main | 3.27 | 3.25 | 10.00 | 3.20 | 19.72 |
+| step 3 (c5777a48) | 3.38 | 3.27 | 3.42 | 3.21 | 13.28 |
+| step 4 (f7d08c9f) | 2.33 | 3.49 | 2.57 | 2.76 | 11.15 |
+| step 5 (7e7dbbe0) | 1.62 | 1.24 | 2.60 | 2.76 | 8.21 |
+| step 6 (2869f364) | 1.59 | 1.23 | 2.29 | 2.76 | 7.87 |
+
+- Each kernel's two runs agree within 0.32 s, and most within 0.1 s,
+  despite the change in load between the rounds.
+- Steps 1 to 3 cut mandel from 10.0 s to 3.4 s, with FP arithmetic and
+  FP loads and stores compiled.
+- Step 4 takes 16% off the total. fib, mandel and crc, which return to
+  the dispatcher on every call or iteration, are 14% to 31% faster.
+  dispatch is 7% slower in both rounds, which is unexplained.
+- Step 5 takes 26% off the total: fib and dispatch.
+- Step 6 takes 4% off the total, 12% off mandel.
+- Main to step 6: 19.72 s to 7.87 s, 2.5 times as fast.
+
+Quake III timedemo, frames a second (1,346 frames):
+
+| Build | Round 1 | Round 2 | Mean |
+|---|---|---|---|
+| main | 55.3 | 55.3 | 55.3 |
+| step 3 | 80.2 | 82.5 | 81.4 |
+| step 4 | 83.7 | 86.5 | 85.1 |
+| step 5 | 85.1 | 89.3 | 87.2 |
+| step 6 | 87.2 | 89.5 | 88.4 |
+
+- Main to step 6: 55.3 to 88.4 frames a second, 60% more.
+- Steps 4 to 6 each add 1 to 4 frames a second. The builds come in the
+  same order in both rounds, but each step's gain is within the
+  difference between a build's two rounds, of up to 4.2 frames a
+  second.
+- The demo's frame rate is bounded by the host OpenGL path as well,
+  which is why SRBench is the measure for these steps.
 
 ## 4. Testing
 
