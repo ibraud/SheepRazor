@@ -4397,6 +4397,47 @@ most of it in dispatch (1.23 to 0.40 s) and crc (2.76 to 1.59 s), and
 Quake from 88.4 to 94.3 fps; the steps after 2869f364 are not timed one
 by one. No crashes and no guest faults logged in the batch.
 
+Merge of main 6e54f812 (2026-12-11). faa60de5 brings frame-present,
+arm64-spinlock and seamless-fixes into this branch; no file conflicted.
+Main's `sheepshaver_jit_access_valid()` accepts the other displays'
+frame buffer slots (`video_extra_start` to `video_extra_end`), and is
+kept beside e7a9757c's reserved-area range. The slots lie inside the
+reserved area, from `VIDEO_FIRST_BUFFER` (80 MB) for 3 × 48 MB, so
+compiled loads and stores there were already inline on this branch;
+main's range serves the helpers (`safe_lwz`, `safe_stw`, and lmw and
+stmw away from RAM). With the spinlock, spcflags keeps its layout, and
+the compiled code still only loads the flags word. Checks on the merged
+head, 11:21 to 11:37, under the timing lock:
+
+- `SS_JIT_SELFTEST=1`: 0 of 33 failed.
+- The checker build, side by side, not timed. SRBench: 1,897,713,118
+  blocks checked, 0 differed, checksums right. Graphing Calculator demo,
+  150 s: 1,233,510,239 checked, 0 differed.
+- Seamless, `displays 2` (guest displays 3440×1430 and 1512×949),
+  `jit true`: the Applications window dragged four times on display 1,
+  across, and four times on display 2. Display 2's frame buffer equalled
+  its host canvas (0 of 1512×949 pixels differed), and an 8 s `sample`
+  during the display 2 drags found no `mincore` and no
+  `sheepshaver_jit_page_mapped`. Host instructions over each drag and
+  the 1.5 s after it: 14.6 × 10^9 on display 1, 9.0 × 10^9 on display 2.
+  So a drag on display 2 costs no more than one on display 1.
+- SRBench, main 6e54f812 against the merged head, window 1024×768 made
+  hidden (a scratch patch), one run at a time, two pairs, the second in
+  reverse order:
+
+| Pair | Loads, in run order | main | head | main / head |
+|---|---|---|---|---|
+| 1 | 2.81–3.68, 3.68–3.94 | 19.78 | 5.10 | 3.87 |
+| 2 (head first) | 2.93–3.35, 2.95–3.49 | 19.70 | 5.08 | 3.88 |
+
+All four runs ended under load 4. Pair 2 meets the start rule (load 3 or
+less); pair 1's head run started at 3.68. Means 19.74 s and 5.09 s, 3.88
+times as fast, as before the merge (19.63 and 5.06 s). Kernel means,
+main to head: fib 3.52 to 0.85 s, dispatch 3.19 to 0.41 s, mandel 9.84 to
+2.22 s, crc 3.19 to 1.62 s. Checksums right in all four; no faults, no
+crashes. Not run on the merged head: the Quake III demo (no full-screen
+game while the owner is at the Mac), and Windows and Linux builds.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
