@@ -1987,6 +1987,57 @@ Built (Release, arm64), not yet run in a guest.
 - **Reentrancy:** a tickle that arrives while the driver is already
   running guest code is skipped.
 
+#### First runs in a guest (2026-12-10)
+
+All runs used a copy of the Quake III test disk, in window mode, with the
+probe in Startup Items. The probe passed on the first boot, with `jit
+false` and with `jit true`.
+
+- **Loading:** ISp loads a driver under any fragment name. It calls
+  CheckConfiguration, then FindAndLoadDevices, then asks the metahandler
+  for selectors 1 to 22, all at once.
+  - Selectors 19 to 22 are beyond the 18 we recalled; we answer nil for
+    them. From memory they are ADB re-initialisation and three calibration
+    calls; unconfirmed.
+  - ISp reports version `01728000`, that is 1.7.2.
+- **Layouts:** the device definition and element info read back intact.
+  So did every need (name, kind, label, flags), and the probe's own
+  ISpDevices_Extract lists our device beside Apple's mouse and keyboard,
+  with its 18 elements.
+- **Structure results come back through a pointer in r3.** This holds for
+  ISpUptime's AbsoluteTime and for ISpGetVersion's 4-byte NumVersion,
+  whatever the structure's size. The first cut called ISpGetVersion with
+  no argument, so ISp wrote over whatever r3 held. That was the
+  keepLoaded pointer in the driver, and address 0 in the probe. Fixed.
+- **Lifecycle, as observed:**
+  1. ISpInit calls Init with the needs, then GetState(10000 bytes) and
+     SetState. Tickle and InterruptTickle then arrive.
+  2. A device is active when it is made: ActivateClass sends no
+     SetActive.
+  3. ISpStop calls Stop and SetActive(false); ISpShutdown calls
+     DisposeDevices and unloads us.
+- **Values:** every step matched. Axes rest at 0x7FFFFFFF, and the stick
+  reaches 0 and 0xFFFFFFFF. Buttons read 1, and the pad's up reads 3.
+- **Hotplug:**
+  - unplugging drops the device within a tick;
+  - plugging the pad in again lists a new device;
+  - ISp does not call Init for a device that appears after ISpInit, so
+    the program's needs stay with no controller until it starts ISp
+    again. Plug controllers in before starting the game.
+  - A button held while the pad was pulled stayed down. The driver now
+    lets go of every control before disposing of the device, and the
+    probe checks it (Fire 1, then 0).
+- **The Quake III demo (1.11) cannot use a controller.**
+  - ISp loads our driver beside Apple's, and Quake calls SetActive(false)
+    on our device and never calls Init.
+  - Its console lists only `in_nomouse` and `in_macMouseDivider`: it
+    reads the mouse through ISp, and nothing else.
+  - Pad input in the menu had no effect, as expected. Quake quit cleanly
+    and ISp disposed of the device.
+  - A game that asks ISp for needs is required to test further.
+- **Guest shutdown from a script:** testctl's `key 0x7f` (the power key)
+  brings up the Shut Down alert, and `key 0x24` (Return) confirms it.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

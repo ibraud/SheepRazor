@@ -507,10 +507,13 @@ Device *find_device(Copy &c, uint32 slot)
 	return NULL;
 }
 
+void release_device(uint32 toc, Device &d);
+
 // Take the device out of the list before calling this: ISp may tickle the
 // others meanwhile
-void dispose_device(uint32 toc, const Device &d)
+void dispose_device(uint32 toc, Device &d)
 {
+	release_device(toc, d);
 	for (size_t i = 0; i < d.elements.size(); i++)
 		call_macos1(import(toc, ISP_ELEMENT_DISPOSE), d.elements[i].ref);
 	const int16 err = (int16)call_macos1(import(toc, ISP_DEVICE_DISPOSE), d.ref);
@@ -619,7 +622,7 @@ void sync_devices(uint32 toc, Copy &c)
 	for (size_t i = 0; i < c.devices.size(); ) {
 		const PadState s = read_pad(c.devices[i].slot);
 		if (!s.connected || s.serial != c.devices[i].serial) {
-			const Device gone = c.devices[i];
+			Device gone = c.devices[i];
 			c.devices.erase(c.devices.begin() + i);
 			dispose_device(toc, gone);
 		} else
@@ -771,11 +774,29 @@ void push(uint32 toc, uint32 element, uint32 value)
 	call_macos3(import(toc, ISP_ELEMENT_PUSH_SIMPLE_DATA), element, value, scratch(toc, SCR_TIME));
 }
 
+void push_state(uint32 toc, Device &d, const PadState &s);
+
 void update_device(uint32 toc, Device &d)
 {
 	const PadState s = read_pad(d.slot);
 	if (!s.connected || s.serial != d.serial)
 		return;
+	push_state(toc, d, s);
+}
+
+// A pad that is unplugged lets go of everything: otherwise a button held
+// at that moment stays down in the application
+void release_device(uint32 toc, Device &d)
+{
+	PadState s;
+	memset(&s, 0, sizeof(s));
+	s.connected = true;
+	s.serial = d.serial;
+	push_state(toc, d, s);
+}
+
+void push_state(uint32 toc, Device &d, const PadState &s)
+{
 	const uint64 now = GetTicks_usec();
 	const double dt = d.last_tick_us ? (now - d.last_tick_us) / 1e6 : 0;
 	d.last_tick_us = now;
@@ -872,12 +893,16 @@ void update_device(uint32 toc, Device &d)
 
 const char *selector_name(int sel)
 {
-	static const char *names[19] = {
+	// ISp 1.7 also asks for 19 to 22 (ADB re-initialisation and calibration,
+	// as recalled); we answer nil, which it takes as "not supported"
+	static const char *names[23] = {
 		"?", "Init", "Stop", "GetSize", "HandleEvent", "Show", "Hide", "BeginConfiguration",
 		"EndConfiguration", "GetIcon", "GetState", "SetState", "Dirty", "SetActive", "DialogItemHit",
-		"Tickle", "InterruptTickle", "Draw", "Click"
+		"Tickle", "InterruptTickle", "Draw", "Click",
+		"ADBReInit (not offered)", "GetCalibration (not offered)", "SetCalibration (not offered)",
+		"CalibrateDialog (not offered)"
 	};
-	return sel >= 1 && sel <= 18 ? names[sel] : "?";
+	return sel >= 1 && sel <= 22 ? names[sel] : "?";
 }
 
 uint32 device_call(uint32 toc, Copy &c, int sel, const uint32 *a)
@@ -1057,7 +1082,10 @@ static uint32 dispatch(uint32 call, uint32 toc, const uint32 *a)
 		return OS_NO_ERR;
 	case GAMEPAD_FIND_AND_LOAD_DEVICES:
 		// (Boolean *keep loaded)
-		glog("guest %#x: FindAndLoadDevices (%#x), ISp version %#x", toc, a[0], call_macos(import(toc, ISP_GET_VERSION)));
+		// ISpGetVersion returns a NumVersion, and so, as every structure
+		// result, through a pointer in r3
+		call_macos1(import(toc, ISP_GET_VERSION), scratch(toc, SCR_OUT));
+		glog("guest %#x: FindAndLoadDevices (%#x), ISp version %08x", toc, a[0], ReadMacInt32(scratch(toc, SCR_OUT)));
 		c.loaded = true;
 		sync_devices(toc, c);
 		if (a[0]) WriteMacInt8(a[0], 1);
@@ -1194,7 +1222,8 @@ uint32 probe_main(uint32 toc)
 	const uint32 count_p = s + 4, devices = s + 8, list_p = s + 72, elements = s + 76;
 	const uint32 info = s + 256, needs = s + 1024, virt = s + 1600, value_p = s + 1632, def = s + 1640;
 
-	glog("probe: ISp version %#x", call_macos(p_import(toc, P_ISP_GET_VERSION)));
+	call_macos1(p_import(toc, P_ISP_GET_VERSION), count_p);	// A NumVersion, through a pointer in r3
+	glog("probe: ISp version %08x", ReadMacInt32(count_p));
 	int16 e = (int16)call_macos(p_import(toc, P_ISP_STARTUP));
 	glog("probe: ISpStartup %d", e);
 
@@ -1282,6 +1311,58 @@ uint32 probe_main(uint32 toc)
 	virtual_button(SDL_GAMEPAD_BUTTON_SOUTH, false);
 	virtual_button(SDL_GAMEPAD_BUTTON_EAST, false);
 	virtual_button(SDL_GAMEPAD_BUTTON_DPAD_UP, false);
+
+	// Unplug the pad and plug it in again while the application runs, as
+	// people do: ISp should drop the device and then list it again
+	auto count_ours = [&]() {
+		WriteMacInt32(count_p, 0);
+		call_macos3(p_import(toc, P_ISP_DEVICES_EXTRACT), 16, count_p, devices);
+		int n = 0;
+		for (uint32 i = 0; i < ReadMacInt32(count_p) && i < 16; i++) {
+			Mac_memset(def, 0, DEVICE_DEF_SIZE);
+			call_macos3(p_import(toc, P_ISP_DEVICE_GET_DEFINITION), ReadMacInt32(devices + 4 * i), DEVICE_DEF_SIZE, def);
+			n += ReadMacInt32(def + 68) == OUR_IDENTIFIER;
+		}
+		return n;
+	};
+	auto wait_for = [&](int want) {
+		int n = -1;
+		for (int i = 0; i < 60 && n != want; i++) {
+			p_delay(toc, 1);
+			call_macos(p_import(toc, P_ISP_TICKLE));
+			n = count_ours();
+		}
+		return n;
+	};
+	auto read_need = [&](int i) {
+		WriteMacInt32(value_p, 0xdeadbeef);
+		call_macos2(p_import(toc, P_ISP_ELEMENT_GET_SIMPLE_STATE), ReadMacInt32(virt + 4 * i), value_p);
+		return ReadMacInt32(value_p);
+	};
+	virtual_button(SDL_GAMEPAD_BUTTON_SOUTH, true);	// Held as the pad is pulled out
+	p_delay(toc, 10);
+	call_macos(p_import(toc, P_ISP_TICKLE));
+	const uint32 held = read_need(2);
+	virtual_detach();
+	const int unplugged = wait_for(0);
+	const uint32 let_go = read_need(2);
+	const bool unplug_ok = unplugged == 0 && held == 1 && let_go == 0;
+	glog("probe: unplugged       %s  %d of our devices listed, Fire %u then %u", unplug_ok ? "ok  " : "FAIL",
+		unplugged, held, let_go);
+	failures += !unplug_ok;
+	if (!virtual_attach(err))
+		glog("probe: no virtual gamepad again: %s", err.c_str());
+	const int replugged = wait_for(1);
+	glog("probe: plugged in      %s  %d of our devices listed", replugged == 1 ? "ok  " : "FAIL", replugged);
+	failures += replugged != 1;
+
+	// Whether ISp gives the new device the application's needs is ISp's
+	// business; note what happens
+	virtual_button(SDL_GAMEPAD_BUTTON_SOUTH, true);
+	p_delay(toc, 10);
+	call_macos(p_import(toc, P_ISP_TICKLE));
+	glog("probe: after plugging in, south reads %u on the Fire need (1: the needs followed the device)", read_need(2));
+	virtual_button(SDL_GAMEPAD_BUTTON_SOUTH, false);
 
 	call_macos(p_import(toc, P_ISP_STOP));
 	call_macos2(p_import(toc, P_ISP_ELEMENT_DISPOSE_VIRTUAL), 5, virt);

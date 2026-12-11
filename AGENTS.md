@@ -108,6 +108,7 @@ with those structures' offsets built in. New members go at the end.
 ```
 python3 tools/rave/mkplugin.py     # writes "SheepRazor RAVE.bin"
 python3 tools/gl/mkgllib.py        # writes "SheepRazor OpenGL.bin"
+python3 tools/gamepad/mkdriver.py  # writes "SheepRazor Gamepad.bin" and "Gamepad Probe.bin"
 ```
 
 `mkgllib.py` also rewrites `SheepRazor/src/opengl/gl_functions.inc` from
@@ -172,6 +173,7 @@ has its own redraw path and ignores it.
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
 | JIT | `jit true` | Apple silicon only. Off by default. |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
+| Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
 | Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl.cpp`. |
 
 ## Guest setup
@@ -224,6 +226,18 @@ has its own redraw path and ignores it.
    Never run `hmount` on a disk image an emulator has open.
 5. **Shared folder:** in seamless mode the guest desktop is hidden. Use
    Ctrl-F2 to reach the shared-folder volume, or make an alias to it.
+6. **Game controllers:** with the guest shut down, as in step 4:
+
+   ```
+   hmount disk.hfv
+   hcopy -m "SheepRazor Gamepad.bin" ":System Folder:Extensions:"
+   humount
+   ```
+
+   It needs Apple's InputSprocket Extension, which 9.0.4 installs, and
+   `gamepad true`. Only programs that use InputSprocket see controllers.
+   The Quake III demo is not one of them: it reads only the mouse through
+   InputSprocket.
 
 ## Diagnosis
 
@@ -288,6 +302,19 @@ take a file path.
 - Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
   the host side alone. The build commands are at the top of their
   sources.
+
+### Game controllers
+
+- `GAMEPAD_LOG=FILE`: what InputSprocket asks the driver, each device
+  and element made, and each program's needs with the control given to
+  each.
+- With `testctl` set, `pad attach` adds a virtual controller inside the
+  emulator. `pad axis N VALUE` and `pad button N 0|1` move it. A
+  separate process's virtual controller is not seen.
+- "Gamepad Probe.bin" (from `mkdriver.py`) is a check. Put it in Startup
+  Items on a disk copy. At start it attaches a virtual controller, runs
+  InputSprocket as a game would, unplugs and replugs the controller, and
+  quits. It writes `probe: PASS` or `FAIL` to `GAMEPAD_LOG`.
 
 ### Seamless mode and display
 
