@@ -2064,12 +2064,12 @@ put in place of the old one.
 | Quake menu frames in 5 s | 9.0.4; 8.6 | 454; 454 | 454; 455 |
 
 - Pictures, demo and menu are unchanged.
-- The lower counts come from load on the host. Other work ran on it,
-  including up to two other agents' emulators at about 100% of a core
-  each. With the triangle program, the old emulator and library, run in
-  the same hour, did worse than the new ones.
+- The lower counts probably come from load on the host. Other work ran
+  on it, including up to two other agents' emulators at about 100% of a
+  core each. With the triangle program, the old emulator and library,
+  run in the same hour, did worse than the new ones.
 - The timedemo was then run with old and new taken in turn, each on a
-  fresh copy of the 9.0.4 disk (the same hour, the same load):
+  fresh copy of the 9.0.4 disk, all within one hour:
 
   | Emulator | Library | fps |
   |---|---|---|
@@ -2079,16 +2079,25 @@ put in place of the old one.
   | the same | before | 52.1, 52.6, 54.3 |
   | before the GLU change | GLU change | 51.7, 52.6 |
 
-  - All 16 runs are within 50 to 55 fps, whichever pair ran, while the
-    host's load changed a lot from run to run. The GLU change shows no
-    slowdown beyond that noise.
+  - All 16 runs are within 50 to 55 fps, while the host's load changed a
+    lot from run to run. The load at each start did not follow the
+    rate: one run with no other emulator going gave 52.0, one beside two
+    others gave 54.9.
+  - Taken by library, the eight runs with the new one average 51.7 fps,
+    and the eight with the old one 53.1: about 1.4 fps (under 3%) less.
+    Six of the eight new-library runs are below every old-library run.
+    Taken by emulator there is no such split.
   - The emulator's only change on every call is a copy of the 144-byte
     GLCall. Copying it only for calls through the record changed
     nothing measurable, so that variant was not kept.
   - The library's per-call stub is the same as before. The new library
     has 3 KB more code and 4.6 KB more data (the record, its stubs and
-    their TVECTs).
-  - The comparison was stopped there.
+    their TVECTs), so what loads after it lands at other addresses.
+    Whether that costs Quake anything was not settled.
+  - The triangle program showed no such difference.
+  - The comparison was stopped there. The last run (52.6 in the fourth
+    row) had `SS_JIT_STATS` on. Its pair with the new library was not
+    run, so its JIT counts have nothing to be compared with.
 
 Quake's later menu on 9.0.4 (2026-12-10). Each boot was timed from
 launch. Once a second, testctl read the front application's name
