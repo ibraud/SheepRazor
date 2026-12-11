@@ -1865,7 +1865,8 @@ thread (`main()` jumps to the ROM); `VideoInit` makes the overlay there,
 `SDL_PumpEvents` every 4 ms. The redraw thread only takes events off
 SDL's queue.
 
-Differences from macOS, expected from the code (not yet seen):
+Differences from macOS, expected from the code (the taskbar buttons
+since seen; the rest not yet):
 
 - a click in a background host window brings it forward at once; macOS
   waits for the guest. Fixing it needs the window procedure (answer
@@ -1878,8 +1879,6 @@ Differences from macOS, expected from the code (not yet seen):
 - when SDL resizes a shaped window it sets its own region again, which
   for an all-clear shape is the whole window, until our next region; for
   the overlay that is the next change of a pixel in it;
-- the console window, if the executable keeps one, may count as the
-  emulator being in the foreground;
 - Ctrl-F2 desktop mode (a full-screen Space) is macOS only.
 
 Still unverified: the cost of setting the overlay's region (two
@@ -1919,7 +1918,9 @@ and the screen captured by a DPI-aware `CopyFromScreen` run the same way.
 - `hostcheck.py` takes `--hostlist CMD` for hosts other than macOS;
   `tools/guestwin/winlist.ps1` lists the emulator's windows front to back
   with their regions. Run in the session, it matched the guest with 1, 2
-  and 3 windows, after Cmd-W, and with the overlay up.
+  and 3 windows, after Cmd-W, and with the overlay up. The two folder
+  windows had the same rectangle, so for their order the titles in
+  `winlist.ps1`'s list were compared with `guestwin.py`'s tree: the same.
 - The active state: started from a task, the emulator is never the
   foreground process, so the overlay and guest menu bar stay hidden. To
   test it without taking focus from the person at the machine, testctl
