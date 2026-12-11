@@ -26,7 +26,9 @@
  *    shot PATH            write the guest screen to a 24-bit BMP file
  *    desktop on|off       -> ok (seamless mode: show or hide the guest desktop)
  *    seamless             -> ok win X Y guest X Y opaque 0|1 desktop 0|1 button 0|1 menu 0|1 (host pointer as seamless mode sees it)
- *    debug noraise|nooverlay on|off   seamless mode fault-finding switches
+ *    debug noraise|nooverlay|active on|off   seamless mode fault-finding switches
+ *                         (active, Windows: behave as the foreground application
+ *                         without taking focus from the person at the host)
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
  *    fps X Y W MS         -> ok CHANGES MS (watch W pixels of screen row Y from X for MS
  *                         milliseconds and count how often they change: frames drawn there)
@@ -434,11 +436,12 @@ static std::string handle(const std::string &line)
 	if (!strcmp(cmd, "debug")) {
 		char what[32] = "", val[8] = "";
 		if (sscanf(args, "%31s %7s", what, val) != 2)
-			return "err usage: debug noraise|nooverlay on|off";
+			return "err usage: debug noraise|nooverlay|active on|off";
 		const bool on = !strcmp(val, "on");
 		if (!strcmp(what, "noraise")) seamless::debug_no_raise = on;
 		else if (!strcmp(what, "nooverlay")) seamless::debug_no_overlay = on;
-		else return "err usage: debug noraise|nooverlay on|off";
+		else if (!strcmp(what, "active")) seamless::debug_active = on;
+		else return "err usage: debug noraise|nooverlay|active on|off";
 		return "ok";
 	}
 	if (!strcmp(cmd, "fps")) {

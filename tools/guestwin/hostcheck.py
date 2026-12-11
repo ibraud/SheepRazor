@@ -5,9 +5,12 @@ Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 
 Compares the guest's visible windows (read through testctl) with the
 emulator's host windows as the window server reports them: position, size
-and front-to-back order. macOS only; needs the Swift compiler once.
+and front-to-back order. On macOS it lists them itself (it needs the Swift
+compiler once). On other hosts, --hostlist names a shell command that
+prints them, front to back, one per line as "LAYER X Y W H [...]", LAYER
+0 for ordinary windows.
 
-Usage: hostcheck.py [--port N] [--label TEXT]     exit status 0 = match
+Usage: hostcheck.py [--port N] [--label TEXT] [--hostlist CMD]     exit status 0 = match
 """
 import argparse
 import hashlib
@@ -33,7 +36,14 @@ for w in l {
 '''
 
 
-def host_windows():
+def host_windows(hostlist=None):
+    if hostlist:
+        wins = []
+        for line in subprocess.check_output(hostlist, shell=True, text=True).splitlines():
+            v = line.split()
+            if len(v) >= 5:
+                wins.append(tuple(int(float(x)) for x in v[:5]))
+        return wins
     # Named after its source, so a change to SWIFT gets a fresh build
     tag = hashlib.sha256(SWIFT.encode()).hexdigest()[:12]
     exe = os.path.join(tempfile.gettempdir(), "seamless_hostwin_" + tag)
@@ -121,12 +131,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=5911)
     ap.add_argument("--label", default="")
+    ap.add_argument("--hostlist", help="command printing the host windows (hosts other than macOS)")
     a = ap.parse_args()
     g = guestwin.Guest(a.port)
     info = g.cmd("seamless").split()      # ok win X Y guest X Y opaque N
     ox, oy = int(info[2]), int(info[3])
     want = [(x + ox, y + oy, w, h) for (x, y, w, h) in guest_windows(g)]
-    have = [(x, y, w, h) for (layer, x, y, w, h) in host_windows() if layer == 0]
+    have = [(x, y, w, h) for (layer, x, y, w, h) in host_windows(a.hostlist) if layer == 0]
     ok = want == have
     print(f"{'ok  ' if ok else 'FAIL'} {a.label}: {len(want)} guest windows, {len(have)} host windows")
     if not ok:

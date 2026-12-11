@@ -24,6 +24,7 @@
 
 #include <windows.h>
 #include <SDL3/SDL.h>
+#include "seamless.h"
 #include <string.h>
 #include <vector>
 
@@ -83,6 +84,8 @@ int seamless_window_state(SDL_Window *window)
 // Is the emulator the active host application?
 bool seamless_app_active(void)
 {
+	if (seamless::debug_active)	// testctl "debug active on"
+		return true;
 	HWND f = GetForegroundWindow();
 	return f && is_ours(f);
 }

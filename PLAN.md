@@ -31,7 +31,7 @@ the three source trees on that date.
 | macOS arm64 build against SDL3 | done |
 | Mac OS 9.0.4 installed and booting from a disk image on macOS | done |
 | Scripted control channel (`testctl`) for unattended tests | done |
-| Windows build with MinGW and SDL3 | parked at the owner's request until macOS works. State: `SheepShaver.exe` builds with MSYS2 MINGW32 (installed through scoop) and SDL's own SDL3 MinGW package, since MSYS2 no longer ships 32-bit SDL. It starts, but booting the guest there is unverified (a guest did run there on 2026-12-08: see "Host platforms"). Source, build and a test VM are on the test machine. 2026-12-10: the executable is now `SheepRazor.exe`, with seamless mode built in; see "Windows 11 host track". |
+| Windows build with MinGW and SDL3 | parked at the owner's request until macOS works. State: `SheepShaver.exe` builds with MSYS2 MINGW32 (installed through scoop) and SDL's own SDL3 MinGW package, since MSYS2 no longer ships 32-bit SDL. It starts, but booting the guest there is unverified (a guest did run there on 2026-12-08: see "Host platforms"). Source, build and a test VM are on the test machine. 2026-12-10: the executable is now `SheepRazor.exe`, with seamless mode built in; it booted 9.0.4 there in window and seamless mode, cross-built from the Mac. See "Windows 11 host track". |
 | SDL3 window capability check (`tools/sdlcap`) | macOS done: borderless, transparent, shaped, placed, raised without activating, minimised and restored all work with SDL 3.4.22. Restacking below a sibling is not in SDL3 and needs a shim. Click pass-through outside the shape not yet checked. Windows not run. |
 | Guest extension toolchain | not started |
 | Performance baseline | first figure: guest at 3440 x 1440, 32-bit, no JIT, idle Finder in seamless mode uses about 20% of one core on the development Mac |
@@ -1807,16 +1807,19 @@ cost.
 Goal: SheepRazor on the Windows 11 test machine, booting 9.0.4, then
 seamless mode, then RAVE and OpenGL on the host GPU.
 
-**Not run on Windows in this round.** The test machine answered ping,
-RDP, WinRM and SMB, but its SSH port timed out all day, so nothing was
-copied there or started. What follows was built and checked on the Mac
-only.
+**First built on the Mac only.** The test machine's SSH port timed out
+for most of the day, so the build and design below were made and checked
+on the Mac. When SSH came back the same evening it ran there: see "On the
+machine" below.
 
 **Cross-build from the Mac.** Homebrew's mingw-w64 (i686, GCC 16.2)
 and SDL's SDL3 3.4.22 MinGW package, with `aclocal` given a stub for
 `AM_PATH_GTK_2_0` (AGENTS.md has the steps). This toolchain uses SJLJ
 exceptions, so the executable needs `libgcc_s_sjlj-1.dll` beside it
-with `SDL3.dll`; the native MSYS2 build of 2026-12-08 needed
+with `SDL3.dll`, and that DLL needs the toolchain's 32-bit
+`libwinpthread-1.dll` too. Without the last, Windows loads a 64-bit copy
+found on the path and stops with "The application was unable to start
+correctly (0xc000007b)". The native MSYS2 build of 2026-12-08 needed
 `libgcc_s_dw2-1.dll` and `libwinpthread-1.dll`.
 
 **Main did not link for Windows.** `testctl.cpp` calls
@@ -1879,12 +1882,9 @@ Differences from macOS, expected from the code (not yet seen):
   emulator being in the foreground;
 - Ctrl-F2 desktop mode (a full-screen Space) is macOS only.
 
-Unverified until it runs: transparency of `SDL_WINDOW_TRANSPARENT`
-(DWM blur-behind; a comment in SDL says it fails on some hybrid-GPU
-machines, but inside the regions every pixel is opaque); the cost of setting the
-overlay's region (two region builds and two copies of the overlay per
-change); behaviour on a display scaled above 100%; the default
-`software` renderer, which the host windows get too.
+Still unverified: the cost of setting the overlay's region (two
+region builds and two copies of the overlay per change), and behaviour on
+a display scaled above 100%.
 
 **64-bit.** `./configure --host=x86_64-w64-mingw32 --with-sdl3
 --disable-jit` against the package's `x86_64-w64-mingw32` folder
@@ -1892,9 +1892,49 @@ configures and links. Not run. The JIT's templates on Windows are the
 32-bit precompiled ones, so such a build would have the interpreter
 only. Nothing blocks on 64-bit for now.
 
-**First session on the machine.** `tools/sdlcap` (cross-built as
-`sdlcap.exe`) to check SDL's window features there; boot in window mode;
-then `screen seamless` with `SEAMLESS_LOG`; then RAVE and OpenGL.
+**On the machine (2026-12-10, evening).** Windows 11 (10.0.26200), one
+3440x1440 display, the owner signed in over RDP. The cross-built files
+went over scp into a private folder there, with a copy of the 9.0.4 test
+disk and the ROM. An SSH session sees no desktop, so the emulator was
+started in the signed-in session by a scheduled task (`schtasks /create
+... /it`, running a hidden script), its testctl port forwarded over SSH,
+and the screen captured by a DPI-aware `CopyFromScreen` run the same way.
+
+- `sdlcap.exe`: no failures. Three borderless transparent windows, each
+  with its own `direct3d11` renderer (SDL's default there), placed where
+  asked and shaped; native handles; raise without activating; move,
+  minimise, restore. Placing directly below a sibling is not in SDL3, and
+  input pass-through is not reported by SDL.
+- Window mode, `jit false`: 9.0.4 boots to the Finder.
+- Seamless mode: the guest screen is 3440x1392, the work area without the
+  48-pixel taskbar. The control strip and Finder windows (opened with
+  Cmd-N, Cmd-O through testctl) show as shaped host windows, each with a
+  taskbar button, and Cmd-W takes the host window away.
+- **Fault, fixed:** the host windows came out white, the right shape.
+  `prefs_windows.cpp` makes `sdlrender software` the Windows default, and
+  the software renderer does not draw into a transparent window. With
+  `sdlrender direct3d11` they drew correctly. Seamless mode on Windows now
+  ignores `software` from the prefs and lets SDL choose (Direct3D 11
+  there); window mode keeps the software default.
+- `hostcheck.py` takes `--hostlist CMD` for hosts other than macOS;
+  `tools/guestwin/winlist.ps1` lists the emulator's windows front to back
+  with their regions. Run in the session, it matched the guest with 1, 2
+  and 3 windows, after Cmd-W, and with the overlay up.
+- The active state: started from a task, the emulator is never the
+  foreground process, so the overlay and guest menu bar stay hidden. To
+  test it without taking focus from the person at the machine, testctl
+  `debug active on` makes Windows treat the emulator as the foreground
+  application. Then the overlay is topmost with a region of 3440x20, the
+  menu bar alone, and the guest menu bar shows (File Edit View Special
+  Help, the clock, Finder). Outside its region the overlay takes no
+  clicks, since a window's region decides hit-testing.
+
+Not tried there yet: clicks and drags in the guest windows (testctl
+pointer commands, avoided while someone was at the machine), activation
+by a real click and the raise order it gives, the
+`WM_MOUSEACTIVATE` difference above, display scaling above 100%, and
+RAVE and OpenGL in this build (the MSYS2 build of 2026-12-08 drew RAVE
+through Direct3D 12 and Vulkan).
 
 ## 4. Testing
 

@@ -990,12 +990,22 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 
 	if (!sdl_renderer) {
 		const char *render_driver = PrefsFindString("sdlrender");
+#if defined(WIN32) && defined(ENABLE_SEAMLESS)
+		// Seamless mode's windows are transparent, and the software renderer
+		// (the Windows default, from prefs_windows.cpp) leaves them white.
+		// SDL then picks Direct3D.
+		if (seamless_mode && render_driver && !strcmp(render_driver, "software"))
+			render_driver = NULL;
+#endif
 		if (render_driver) {
 			SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver);
 		}
 		else {
 #ifdef WIN32
-			SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+#ifdef ENABLE_SEAMLESS
+			if (!seamless_mode)
+#endif
+				SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
 #elif defined(SDL_PLATFORM_MACOS)
 			SDL_SetHint(SDL_HINT_RENDER_DRIVER, window_flags & SDL_WINDOW_METAL ? "metal" : "opengl");
 #else

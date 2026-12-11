@@ -246,7 +246,8 @@ SheepShaver names, so existing VMs work unchanged.
 
 The Unix makefile builds `SheepRazor`. Other hosts are as in
 [README.upstream.md](README.upstream.md). The Windows build produces
-`SheepRazor.exe`; its seamless mode has not been run on Windows yet.
+`SheepRazor.exe`; seamless mode runs on Windows 11, with less tested
+there than on macOS (PLAN.md has the state).
 
 ## Settings
 
