@@ -2069,10 +2069,9 @@ host displays, and no host input events.
     windows;
   - partly off display 2's right and bottom edges: 7/7. The old
     hostcheck failed on that layout (host window 352x138 against the
-    guest's 417x247).
-
-  The case first seen, a window off the main display's left edge, was
-  not tried again.
+    guest's 417x247);
+  - partly off the main display's left edge ('Applications' at x = -90):
+    7/7, where the old hostcheck failed.
 - *A background VM taking the mouse* (`6cd887cf`). The earlier entry
   misread the log. In a VM that never came forward the main overlay is
   not on screen: the host hides it (`hidesOnDeactivate`), even though
@@ -2105,6 +2104,32 @@ host displays, and no host input events.
   display 2 appears, 31 s after launch. Mac OS 9.0.4 exports
   `DMSaveScreenPrefs` (`reserved1, saveFlags, reserved2`; selector
   $0632 in Universal Interfaces' Displays.h).
+
+  Fix (`c9d0a6c6`): after a successful move, the guest call also makes
+  `DMSaveScreenPrefs(0, 0, 0)`. Tried on a fresh copy of the test disk:
+  1. First boot: "display arrangement saved: result 0". After shutdown
+     the file is dated that day and holds a second 'scrn' resource (ID
+     2558) with two entries: the main display at 0,0–3440,1430 and
+     display 2 at 3440,481–4952,1430. The old 'scrn' (ID 3114, one
+     entry) stays.
+  2. Second boot: the first "display 2" line reads 3440,481 on the
+     canvas, 13 s after launch. There was no move request, no display
+     call and no second save.
+  3. Window mode (`screen win/1024/768`) on the same disk: 1024x768, the
+     usual desktop, no dialog.
+  4. Seamless with `displays 1` on the same disk: one display,
+     3440x1430, hostcheck 7/7, no dialog. The desktop showed a plain
+     colour without its pattern. A control boot of an unsaved copy with
+     `displays 1` showed the same, so the save did not cause it. Not
+     investigated.
+
+  The new 'scrn' also records the depth mode as $85 (32-bit), where the
+  old one has $83 (8-bit). What that does to a later boot at another
+  depth was not tried. The guest's Display Preferences file is now
+  written whenever the host moves a display, `dm move` included.
+- *hostcheck saw no host windows, twice.* Right after the left-edge
+  drag, hostcheck twice found 0 host windows for the VM over about 15 s.
+  The log had just placed 7, and a third run passed 7/7. Cause unknown.
 
 ## 4. Testing
 
