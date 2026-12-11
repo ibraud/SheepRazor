@@ -8,7 +8,7 @@ Mac OS 9.0.4 and adds:
 
 - seamless mode: guest windows as host windows;
 - a RAVE engine and an OpenGL library for the guest, both drawn on the host GPU;
-- an AArch64 JIT for Apple silicon;
+- an AArch64 JIT, for Apple silicon and Linux on AArch64;
 - a scripted test channel.
 
 Read these alongside this file:
@@ -23,7 +23,8 @@ Read these alongside this file:
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
 | macOS on Intel | Upstream supports it. Not built on this fork. |
-| Linux | `SheepRazor/src/Unix` lists the new sources, but this fork has not been built there. The AArch64 JIT is not wired up on Linux yet. |
+| Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), in window mode, with and without the JIT. Sound, networking, RAVE, OpenGL and seamless mode not tried there. See PLAN.md, "Linux arm64". |
+| Linux on x86-64 | Not built on this fork. |
 | Windows (MinGW, 32-bit) | Built once on this fork. Booting a guest there is unverified, and the build still produces `SheepShaver.exe`. |
 | Haiku | Not ported. |
 
@@ -81,15 +82,35 @@ you keep, so that builds do not overwrite one another.
 The JIT checker build adds `OTHER_CFLAGS=-DPPC_A64_JIT_VERIFY=1`. It is slow
 and meant only for finding miscompiled code (see Diagnosis).
 
-### Linux (untested on this fork)
+### Linux
+
+Checked on AArch64 only (Debian 13 on a Raspberry Pi 5). Build on the
+host itself:
 
 ```
+sudo apt-get install --no-install-recommends autoconf automake libtool \
+    libsdl3-dev libgmp-dev libmpfr-dev
 cd SheepRazor/src/Unix
-./autogen.sh --with-sdl3
-make
+./autogen.sh --with-sdl3 --with-gtk=no
+make -j4
 ```
 
-Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
+The result is `SheepRazor` in that folder.
+
+- Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
+  Debian's SDL 3.2 is enough.
+- `--with-gtk=no` leaves out the prefs editor; use `nogui true`.
+- On AArch64, configure picks direct addressing at 0x400000000000 and
+  builds the AArch64 JIT in. That offset needs 47-bit user addresses;
+  kernels with 39-bit addresses (4 KB pages) are untried.
+- Makefile.in has no header dependencies. After editing a header, or
+  `ppc-jit.cpp` (included by `a64-jit.cpp`), delete the objects that use
+  it.
+- hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
+- Without a display, `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy`
+  runs the guest headless at 1024×768. Use testctl's `shot` to see the
+  screen.
+
 Upstream's notes are in [README.upstream.md](README.upstream.md).
 
 ### Windows
@@ -170,7 +191,7 @@ has its own redraw path and ignores it.
 | More displays | `displays N` (1–4) | Trial: the guest has them, but only the first is shown on the host. |
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
-| JIT | `jit true` | Apple silicon only. Off by default. |
+| JIT | `jit true` | AArch64 hosts: Apple silicon, and Linux on AArch64. Off by default. |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
 | Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl.cpp`. |
 
@@ -243,7 +264,7 @@ take a file path.
 
 ### JIT
 
-- The JIT runs only with `jit true`, on Apple silicon. If a fault goes away
+- The JIT runs only with `jit true`, on AArch64 hosts. If a fault goes away
   with `jit false`, suspect the JIT (or timing).
 - `SS_JIT_STATS=1`: a line of compile and flush counts every 5 seconds.
 - `SS_JIT_SELFTEST=1`: runs the self-modifying-code tests at start and

@@ -331,7 +331,7 @@ possible, with SDL carrying the windowing.
 | macOS x86_64, arm64 | 1 | yes | Full. Development starts here. |
 | Windows (MinGW, x86) | 1 | yes | Full. Tested on the Windows 11 machine. |
 | Haiku x86-64 (your fork) | 2 | none; old BeOS PowerPC port only | Full, after a base port of the emulator. Tested after tier 1. |
-| Linux on X11 | 3 | yes | Expected to work through the SDL3 front end; tested when a host is available. |
+| Linux on X11 | 3 | yes; built and booted on AArch64 (Raspberry Pi 5, window mode, 2026-12-10; see "Linux arm64") | Expected to work through the SDL3 front end; not tried. |
 | Linux on Wayland | 3 | via SDL | Wayland does not let applications place their own windows. Run through XWayland; native support is unverified. |
 | Legacy X11 driver (`video_x.cpp`) | none | old non-SDL code | Not targeted. |
 
@@ -1801,6 +1801,135 @@ Not yet checked: whether Quake's OpenGL output reached the window at
 
 Candidate fix: a default of 1 in this tree, after measuring the idle CPU
 cost.
+
+### Linux arm64 (branch linux-arm64, 2026-12-10)
+
+Goal: build and boot Mac OS 9.0.4 on Linux on AArch64, then run the
+AArch64 JIT there. Test host: Raspberry Pi 5 (Cortex-A76, ARMv8.2, 4
+cores, 8 GB), Debian 13 (trixie), Raspberry Pi kernel 6.18 (the 2712
+build: 16 KB pages, 47-bit user addresses), gcc 14.2, SDL 3.2.10 from
+Debian.
+
+Build, natively on the Pi:
+
+```
+sudo apt-get install --no-install-recommends autoconf automake libtool \
+    libsdl3-dev libgmp-dev libmpfr-dev
+cd SheepRazor/src/Unix
+./autogen.sh --with-sdl3 --with-gtk=no
+make -j4
+```
+
+- Debian's SDL 3.2.10 is enough: the Linux build compiles and links
+  against it with no 3.4 call (the Windows track uses 3.4.22).
+- `--with-gtk=no` leaves out the prefs editor; the VMs use `nogui true`.
+- hfsutils is not packaged in trixie. The test disks were prepared on the
+  Mac and copied over sparsely.
+- Changes needed (commit 119524c8):
+  - configure.ac: Linux does not let a program map page 0
+    (`vm.mmap_min_addr`), so real addressing fails. On aarch64 Linux,
+    direct addressing is now the default, at 0x400000000000, the macOS
+    AArch64 build's offset. The offset test acquired the guest ranges at
+    their own sizes, some of which are not whole 16 KB pages, and failed;
+    it now rounds each range out to host pages.
+  - configure.ac: with the JIT on (the default) and direct addressing,
+    a64-jit.cpp is built and `USE_AARCH64_JIT` defined. The `jit`
+    preference still decides at run time; dyngen is not used.
+  - sheepshaver_glue.cpp: Linux declares mincore's vector as unsigned
+    char.
+  - seamless.cpp: stdarg.h, time.h and sys/time.h, which macOS pulled in
+    by other routes. (testctl and video stand-ins for builds without the
+    SDL3 seamless calls came from main, fb59a25e.)
+
+Run: window mode, under SDL's offscreen video driver with dummy audio
+(no display needed), testctl for clicks and screenshots. The offscreen
+driver has a fixed 1024×768 display and ignores `screen win/W/H`; other
+sizes need Xvfb or a real X11 or Wayland session.
+
+Results:
+
+- Interpreter (`jit false`): boots 9.0.4 to the Finder (13.9 s).
+- JIT (`jit true`): `SS_JIT_SELFTEST=1` passes, 0 of 25 failed, exit
+  0. Boots to the Finder (17.0 s) and runs the Graphing Calculator demo;
+  its screenshots match the interpreter's.
+- The JIT is shared with macOS, not forked. Its only Apple-only code is
+  the code-cache layer, jit-target-cache.hpp. Its non-Apple path, from
+  macemu-jit before the macOS W^X handling was added, works on Linux as
+  it is: an RWX mapping and a DC CVAU / IC IVAU loop. Every instruction the JIT emits is
+  ARMv8.0 base or AdvSIMD, so nothing needs a HWCAP check.
+- CTR_EL0 on the Pi is 0x9444c004: 64-byte instruction and data lines;
+  IDC=1, so the DC CVAU clean is not needed for instruction fetch to
+  see new code; DIC=0, so IC IVAU is. The non-Apple flush loop uses a
+  fixed 64-byte step. That is right here, but would miss lines on a core
+  with smaller lines. Reading CTR_EL0, or `__builtin___clear_cache`,
+  would be safer (open). `jit_sync_written` falls back to flushing the
+  whole used cache after 256 written ranges; on Linux that is a
+  line-by-line loop over megabytes (not measured).
+
+Speed: the Graphing Calculator bench as in the Windows notes, but at
+1024×768 and with the window not zoomed (the offscreen limit). Graphing
+Calculator starts from Startup Items; after 25 s, Demo > Surfaces;
+after 15 s, two 10 s counts of frames. Fresh disk copy each run.
+
+| Host, mode | Boot to Graphing Calculator | Window 1 | Window 2 |
+|---|---|---|---|
+| Pi, interpreter (n=2) | 21.6 s | 25.0–25.2 f/s | 23.2–26.6 f/s |
+| Pi, JIT (n≈6) | 25.5–26.1 s | 24.2–27.5 f/s | 22.3–26.6 f/s |
+| Mac (M-series), interpreter (n=1) | 17.6 s | 36.4 f/s | 40.3 f/s |
+| Mac, JIT (n=2) | 16.3–16.7 s | 53.8–54.9 f/s | 50.6–50.7 f/s |
+
+On the Mac the JIT takes 11.9 ms of CPU a frame against the
+interpreter's 18.1. On the Pi it gives no gain in the demo and boots
+slower. From `perf` on the Pi:
+
+- The block lookup after every return to the dispatcher
+  (ppc-cpu.cpp, `ppc_jit_aarch64_compile`, then `jit_compile_block`,
+  which looks up the same PC again) takes about 14% of the CPU in the
+  demo and 25–30% during boot.
+- Counters (temporary, not committed): about 1.7 billion lookups by the
+  end of boot on the Pi, and 1.57 billion on the Mac, so the count is
+  the same and the difference is the cost of each one. The hash chains
+  are short: 1.54 steps a lookup on average, at most 9 to 10. A better
+  hash (xor-folding the high bits) changed nothing. The cost is the
+  call rate (about 40 million a second during boot) and cache misses
+  on the A76's 512 KB L2 and 2 MB L3.
+- The FP load and store helpers (`sheepshaver_jit_fp_load` and
+  `_store`, with their `access_valid` checks) take about 10% in the
+  demo, and `mathlib_fpclassify` 4%.
+- The redraw thread's `memcmp` in `update_display_static_bbox` takes
+  8%.
+- On the Mac, during the demo, about 4.5 million lookups a second found
+  no block, while only about 2,300 blocks a second were compiled. So
+  most of those PCs go to the interpreter each time. Not yet explained;
+  worth checking which PCs they are.
+
+Leads for the JIT's owner: a small direct-mapped PC-to-code table
+checked before the hash, or an inline lookup in the code emitted for
+indirect branches; one lookup per dispatch instead of two; inline FP
+loads and stores.
+
+Open on Linux:
+
+- Sound and networking (slirp) untried; runs so far used dummy audio.
+  `NATIVE_ETHER_OPEN` in the glue passes a guest pointer on unchanged,
+  which looks wrong under direct addressing (only matters for the
+  native ethernet path).
+- RAVE and OpenGL on the Pi's V3D (Vulkan): not tried. Next: tools/sdlcap,
+  tools/rave/gputest and tools/gl/gltest, then the Quake III demo.
+- The checker build (`-DPPC_A64_JIT_VERIFY=1`) on the Pi: not run.
+- 4 KB pages: untested. The Pi 5 also ships a kernel with 4 KB pages and
+  39-bit user addresses, where 0x400000000000 does not fit; the offset
+  test would stop configure, and `--enable-addressing=direct,OFFSET`
+  with a lower offset would be needed. Code that uses the host page
+  size: the offset test in configure.ac, vm_alloc, `SheepMem::Init`
+  (main_unix.cpp), `sheepshaver_jit_page_mapped` (mincore) and the JIT
+  code-cache mapping. The JIT's own page tables count guest 4 KB pages
+  and do not depend on the host. VOSF is off in this build.
+- Seamless mode on Linux (out of scope here): under X11, SDL3 can place
+  borderless windows and read the global pointer, so the macOS design
+  should carry over. Under Wayland, clients cannot place their own
+  windows or see global coordinates, so it would need XWayland or a
+  compositor-specific protocol. Neither tried.
 
 ## 4. Testing
 

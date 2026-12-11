@@ -7,6 +7,8 @@ A fork of SheepShaver with modern performance improvements including an ARM JIT 
 Status: early. Seamless mode is not fully implemented yet. See [PLAN.md](PLAN.md).
 
 macOS on Apple silicon is the main host; Windows 11 and Haiku come later.
+Linux on AArch64 builds and boots the guest in a window (tried on a
+Raspberry Pi 5), with or without the JIT.
 The guest is Mac OS 9.0.4.
 
 ![Mac OS 9 Finder windows and the guest menu bar among macOS windows and the Dock](docs/screenshots/seamless-mode.jpg)
@@ -186,6 +188,7 @@ Seamless mode
 CPU
 - The AArch64 JIT from macemu-jit, off unless `jit` is on. Changes here:
   - It works within the W^X rules of macOS.
+  - It is built in on Linux on AArch64 too.
   - When guest code changes, only the compiled blocks over that code are
     dropped.
   - A guest store over compiled code drops that code.
@@ -244,7 +247,8 @@ The `SheepRazor/` folder is upstream's
 project and scheme, `.sheepvm` bundles and the prefs file keep their
 SheepShaver names, so existing VMs work unchanged.
 
-The Unix makefile builds `SheepRazor`. Other hosts are as in
+The Unix makefile builds `SheepRazor`; for Linux, see
+[AGENTS.md](AGENTS.md#linux). Other hosts are as in
 [README.upstream.md](README.upstream.md). The Windows build still produces
 `SheepShaver.exe` and has not been checked on this fork lately.
 
