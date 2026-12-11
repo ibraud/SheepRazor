@@ -1858,6 +1858,47 @@ cores. The time since launch makes no difference. The first table's
 measurements agree. Activity Monitor shows figures like the `open -g`
 ones for a VM left in the background.
 
+**The cause: efficiency cores (2026-12-10).** The final build of the
+changes below, window mode, idle, two runs of each, interleaved. A
+scratch reader of `proc_pid_rusage` (flavour 6) gave the share of CPU
+time on performance cores and cycles per CPU nanosecond:
+
+| Launch | CPU, % of a core | Minstr/s | On P-cores | GHz |
+|---|---|---|---|---|
+| binary, `SDL_MAC_BACKGROUND_APP=1` | 3.0, 3.4 | 128, 145 | 100%, 94% | 3.04, 2.96 |
+| `open -g`, `--env SDL_MAC_BACKGROUND_APP=1` | 6.4, 6.5 | 126, 156 | 3%, 16% | 1.86, 2.18 |
+| `open -g` | 5.9, 6.5 | 122, 151 | 4%, 12% | 2.04, 2.10 |
+
+- The work is the same. Started through Launch Services, the app runs
+  on the efficiency cores, where it takes twice the CPU time.
+- These are the same every way:
+  - QoS: 87% user-interactive, 13% legacy;
+  - thread priorities: 46 on the main thread, 31 on the redraw thread;
+  - wakeups: 123 a second.
+
+  App Nap is not slowing it: it would cut the wakeups.
+- The activation policy makes no difference: the hint changes nothing
+  under `open -g`.
+- RunningBoard gives both kinds the same role, user-interactive
+  non-focal.
+- A likely mechanism, not confirmed: a binary started from a shell stays
+  in the shell's coalition. Here that is the frontmost Terminal's, and the
+  scheduler favours a focal coalition's threads. An app started through
+  Launch Services gets a coalition of its own, and at low load the
+  scheduler keeps that on the efficiency cores while it is not frontmost.
+- The emulation thread's `nice(1)` (upstream, main_unix.cpp) applies to
+  all three launches.
+- **Which matches a Finder launch:** a Finder launch is a Launch Services
+  launch, like `open -g`. A VM left idle behind other apps is the
+  `open -g` case. Idle figures from here on use `open -g` with the hint,
+  which keeps the app from taking the focus.
+- Frontmost cannot be measured without taking the focus. For a game
+  being played, the binary launch, in the frontmost Terminal's
+  coalition, is the nearer stand-in, and the Quake runs use it.
+- Instructions a second do not depend on the cores, and are the figure
+  to compare. Efficiency cores also use less energy, so twice the CPU
+  time there is not twice the power.
+
 **The baseline by `frameskip`** (main fabd8e3f, window mode, two runs
 each):
 
