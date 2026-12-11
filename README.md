@@ -193,6 +193,10 @@ CPU
 
 Input and display
 - The mouse is grabbed for programs that read it through InputSprocket.
+- In window mode the host draws the guest's pointer, so it moves at the
+  host's rate. Program cursors go to the host when it can show them
+  exactly, colour ones included; others, such as the I-beam, QuickDraw
+  draws.
 - ADB fixes.
 - SDL3 on macOS.
 - 120 Hz presentation on displays that refresh that fast.
@@ -254,6 +258,7 @@ In the prefs file:
 | `screen seamless/overlay` | The earlier stage: one transparent window carries all guest windows |
 | `screen win/W/H` | The whole guest screen in one window, W by H |
 | `frameskip N` | In window mode, redraw every Nth tick of 60 a second. The default is 1 here; upstream's is 8 (7.5 a second). Seamless mode ignores it |
+| `hardcursor false` | In window mode, QuickDraw draws every pointer into the frame, as upstream does. The default, `true`, lets the host draw each pointer it can show exactly. F5 does not grab the mouse while the host draws the pointer |
 | `displays N` | Guest displays in seamless mode, 1 to 4 (only the first is shown on the host so far) |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |

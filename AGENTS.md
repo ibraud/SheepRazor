@@ -292,6 +292,12 @@ take a file path.
 
 - `SEAMLESS_LOG=FILE`: a time-stamped log of seamless mode.
 - `VIDEO_LOG=FILE`: what the guest asks the video driver.
+- `CURSOR_LOG=FILE`: each cursor the guest sets, accepted for the host or
+  declined and why, and its hot spot. `CURSOR_DUMP=DIR` writes each new
+  image given to the host as a BMP. Those are programs' images: keep
+  them out of the tree. `hardcursor false` makes QuickDraw draw every
+  pointer in window mode; compare the two. PLAN.md, "Hardware cursor",
+  lists the cursors seen and why each is accepted or declined.
 - Compare against `screen seamless/overlay` and window mode. Ctrl-F2
   shows what the guest itself drew.
 - With `testctl` set:

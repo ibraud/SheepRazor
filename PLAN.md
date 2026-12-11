@@ -1802,6 +1802,126 @@ Not yet checked: whether Quake's OpenGL output reached the window at
 Candidate fix: a default of 1 in this tree, after measuring the idle CPU
 cost.
 
+### Hardware cursor (branch `hardcursor`, 2026-12-10)
+
+Decision (the user, 2026-12-10):
+- Window mode uses the host's pointer by default (`hardcursor true`), so
+  the pointer moves at the host's rate, not the frame's.
+- Programs' own cursors must still look right, Kid Pix's stamp among
+  them.
+- Seamless mode keeps its behaviour.
+
+Rule: a cursor goes to the host only if the host can show exactly what
+QuickDraw would draw. Otherwise the driver declines it and QuickDraw draws
+it. Never approximated, never drawn twice, never drawn by nobody.
+
+The protocol, as 9.0.4 uses it:
+- `cscSetHardwareCursor` (22) passes a CursorImage. Its return value is
+  the only switch: after an error, QuickDraw draws that cursor into the
+  frame and sends no Draw for it.
+- `cscDrawHardwareCursor` (23) passes x, y and visible.
+- The hot spot is not passed. It is the low-memory Mouse (0x830) less the
+  Draw position, taken at the first visible Draw after a Set. Upstream
+  guessed it from movement and forced (1, 1) for the arrow.
+- QuickDraw ignores an error from Draw. Tested 2026-12-11: three Draws
+  refused, no new Set, no cursor in the frame.
+- QuickDraw calls neither `cscSupportsHardwareCursor` nor
+  `cscGetHardwareCursorDrawState`: none in a boot plus Finder use.
+
+Accepted:
+- black-and-white 16 x 16 cursors;
+- indexed colour cursors of 1 to 8 bits, through their colour table
+  (seen: 1, 2 and 4 bits).
+
+Declined:
+- cursors with inverting pixels (mask 0 with data 1, or a non-white
+  colour), which no host can draw exactly. Seen: 9.0.4's watch (2 such
+  pixels) and I-beam (24), and Kid Pix's line, rectangle and oval
+  crosshairs (25);
+- every cursor while the mouse is grabbed.
+
+Seamless mode keeps its rule: it shows inverting pixels black.
+
+`CURSOR_LOG=FILE` logs each Set and Draw: accepted or declined and why,
+and the hot spot. `CURSOR_DUMP=DIR` writes each image given to the host
+as BMP. These are guest programs' images: keep them outside the tree.
+
+The grab (fixed 2026-12-11):
+- Relative mode hides the host pointer. A grab taken while the host drew
+  the guest's pointer left no pointer at all until the guest next changed
+  its cursor. In the Finder after boot, 149 s and 398 s passed without a
+  Set in two runs.
+- Upstream allowed no grab with `hardcursor`. That would now cost every
+  InputSprocket game its automatic grab in window mode.
+- Now there is no grab while the guest shows a pointer that the host
+  draws (`video_cursor_on_host`: last Set accepted, last Draw visible).
+  - F5 is refused then, with a line on stderr.
+  - The automatic grab waits until the guest hides its pointer or shows
+    one that QuickDraw draws.
+  - A grab already on lets go if such a pointer shows.
+- While grabbed, every Set is declined, so QuickDraw draws the cursor.
+
+Measured (macOS, Apple silicon, 1024x768 window on a display of density
+1, `jit false`):
+- Exactness, from `CURSOR_LOG` and `CURSOR_DUMP` compared as numbers:
+  - On the first commit (Finder, SimpleText, Kid Pix): 47 host images,
+    all exact (256 of 256 pixels and mask, the hot spot the same as the
+    guest's), and 14 Sets declined.
+  - On the grab fix: 11 host images, all exact, and 7 declined.
+  - A Set of a cursor identical to the one shown reuses the host cursor;
+    one replaced before any visible Draw is never shown.
+- In the frame, at the pointer:
+  - The Finder arrow: no cursor pixels with `hardcursor true`, against
+    54 black and 43 white with `false`.
+  - Kid Pix's pencil is not in the frame (the host draws it).
+  - A declined crosshair has 25 pixels in the frame: drawn once, by
+    QuickDraw.
+  - The I-beam is drawn once, by QuickDraw.
+  - With `init_grab true`: all 30 Sets declined, and the arrow is in the
+    frame.
+- Depths:
+  - Millions and Thousands: the Finder arrow, the watch and SimpleText's
+    I-beam, all as above.
+  - 256 colours: Kid Pix, which requires them.
+- Kid Pix's tools:
+  - the launcher hand: 2 bits, hot spot 6,1;
+  - pencil: 4 bits, 7,15;
+  - brush: 4 bits, 15,15;
+  - bucket: 4 bits, 13,15;
+  - mixer: 4 bits, 9,9;
+  - eraser: 1 bit, 8,8;
+  - eyedropper: 4 bits, 0,14;
+  - text and stamp: a blank 1-bit cursor, 7,7; the host pointer is
+    hidden and Kid Pix draws the stamp itself;
+  - line, rectangle and oval: crosshairs, declined.
+
+  Off the canvas and over the tool palette Kid Pix sets the arrow, which
+  the host shows; after a tool change, the arrow, then that tool's
+  cursor.
+- The stamp's lag behind a jump of the pointer, from testctl move and
+  shot pairs at 100 ms steps:
+  - `hardcursor true`: 400 to 500 ms, 4 of 4, load 6.5 to 7.1;
+  - `hardcursor false`: 700 ms, 4 of 4, load about 8;
+  - on the first commit, under a load near 14: 800 to 1000 ms.
+
+  This is Kid Pix's wake-up interval in window mode (see "Applications
+  that draw their own pointer" above), not the cursor setting.
+- A stamp left on the screen after the pointer jumps straight from the
+  canvas to the tool palette and clicks:
+  - It happens at both settings.
+  - When the pointer is swept off the canvas instead, no stamp is left.
+
+  It is Kid Pix's response to a pointer that teleports.
+
+Not tested:
+- a Retina display (density 2), where the code scales the image;
+- F5 and the automatic grab by hand: the test window never has the focus;
+- Linux and Windows.
+
+Possible follow-up: SDL can show inverting pixels in a monochrome cursor
+on Windows and X11. There the I-beam and the crosshairs could go to the
+host too.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
