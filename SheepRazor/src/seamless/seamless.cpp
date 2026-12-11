@@ -649,9 +649,25 @@ static void display_call(const M68kRegisters *regs)
 		0x30, 0x1f,					// move.w	(sp)+,d0
 		M68K_RTS >> 8, M68K_RTS & 0xff
 	};
+	// A display the guest has no saved place for starts to the right of
+	// the main one, top edges level, and a move made here is not saved by
+	// itself. Saved, the next start puts the display where it was moved to
+	// at once, instead of only once these calls can be made (tens of
+	// seconds after start; see hook_tick).
+	static const uint8 save_template[] = {
+		0x55, 0x8f,					// subq.l	#2,sp
+		0x42, 0xa7,					// clr.l	-(sp)			reserved1
+		0x42, 0xa7,					// clr.l	-(sp)			saveFlags
+		0x42, 0xa7,					// clr.l	-(sp)			reserved2
+		0x30, 0x3c, 0x06, 0x32,		// move.w	#$0632,d0		DMSaveScreenPrefs
+		0xab, 0xeb,					// _DisplayDispatch
+		0x30, 0x1f,					// move.w	(sp)+,d0
+		M68K_RTS >> 8, M68K_RTS & 0xff
+	};
 	BUILD_SHEEPSHAVER_PROCEDURE(depth);
 	BUILD_SHEEPSHAVER_PROCEDURE(move);
 	BUILD_SHEEPSHAVER_PROCEDURE(two);
+	BUILD_SHEEPSHAVER_PROCEDURE(save);
 	if (op == 5) {
 		// The current resolution at depth mode dm_x (0x80 is 1 bit ... 0x85 is 32)
 		M68kRegisters r = *regs;
@@ -673,6 +689,11 @@ static void display_call(const M68kRegisters *regs)
 	Execute68k(op == 1 ? move : two, &r);
 	dm_result = (int16)r.d[0] <= 0 ? (int16)r.d[0] : -32768;
 	DebugLog("display call %d on driver %d (%d,%d) in '%s': result %d", op, dm_refnum, dm_x, dm_y, cur_app_name().c_str(), (int)(int16)r.d[0]);
+	if (op == 1 && dm_result == 0) {
+		M68kRegisters s = *regs;
+		Execute68k(save, &s);
+		DebugLog("display arrangement saved: result %d", (int)(int16)s.d[0]);
+	}
 }
 
 void GuestEventFilter(const M68kRegisters *regs)
