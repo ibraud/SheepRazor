@@ -2093,11 +2093,143 @@ check build, not the committed binary (the same code in window mode).
 - **Where the 2 fps goes (a guess):** the redraw thread takes at most 2%
   of another core, too little to explain it. More likely it is the
   upload and present of each changed frame on the emulation thread,
-  which `frameskip 8` does an eighth as often.
+  which `frameskip 8` does an eighth as often. (Measured in the next
+  section: it is.)
 
 The demo changes every frame, so the quiet compare never engages during
 it. The stale-region check (below) also ran through the demo: 76
 checks, none stale, 2,655 presents.
+
+**Why `frameskip 1` costs the Quake demo 2 fps (2026-12-10).**
+
+*Set-up.*
+- **Build:** branch `frame-present` with `SS_FRAME_STATS=1`, which
+  prints, every 5 seconds, counts and times for each step of showing a
+  frame.
+- **Prefs:** window mode at 1024×768, `jit true`, `opengl true`.
+- **Runs:** four demo runs with the counters, two at `frameskip 1` and
+  two at 8, plus a 10-second `sample` of each.
+- **Under load:** other agents' VMs and builds ran at the same time, at
+  load averages of 14 to 84. These runs' fps (42.6 to 53.0) and times
+  do not show a 4% effect; the counts, and how a frame's time divides
+  between its steps, hold up better.
+- **Still to do:** the quiet reruns (load 4 or less).
+
+*What `frameskip` changes.* Per second during the demo, as the mean of
+the 5-second lines; the range covers the two runs:
+
+| | `frameskip 1` | `frameskip 8` |
+|---|---|---|
+| GL pictures written into the guest frame | 37.6–40.6 | 41.5–42.2 |
+| Compares (redraw thread) | 60 | 6.8–7.6 |
+| Presents (upload and `SDL_RenderPresent`) | 34.9–37.2 | 6.3–7.6 |
+| Bytes uploaded | 108–114 MB | 19–24 MB |
+| Time in presents (under load) | 36–37 ms | 6–8 ms |
+| Time in `VideoVBL()` (under load) | 39–40 ms | 8–10 ms |
+| GL pictures never shown | 3.3–4.3 | 35 |
+| Compares that overlap a GL write | 2.2–2.8 | 0.4–1.4 |
+
+*What it shows.*
+- **The upload:**
+  - Each present uploads about 3 MB, nearly the whole 1024×768 frame:
+    the demo redraws every pixel, and the upload covers the compare's
+    bounding box.
+  - The emulation thread does the upload and the present, in
+    `VideoVBL()` → `present_sdl_video()`; the redraw thread only
+    compares.
+  - Nothing waits on the update mutex (0 µs).
+- **One present (under load):** 0.97 to 1.08 ms at either setting:
+  - `SDL_LockTexture`: 66–92 µs;
+  - the byte-swapping copy into the locked texture: 650–750 µs;
+  - `SDL_UnlockTexture`: 77–96 µs;
+  - `SDL_RenderPresent`: 123–169 µs.
+- **The samples agree:** of the main thread's samples,
+  `present_sdl_video` takes 3.5–3.7% at 1 against 1.0–1.1% at 8, and
+  `SDL_PumpEvents` 0.9–1.6% against 0.4–0.8%.
+- **The cause:** `frameskip 1` adds about 30 ms a second to the
+  emulation thread, 3% of it, with the same work per present.
+  - That fits the 4% gap: 51.4–51.9 fps against 53.1–54.8.
+  - `frameskip 2`, about 30 presents a second, falls between them, at
+    52.3–52.5.
+  - The redraw thread's compares (26–45 ms a second at 1) run on
+    another core and do not hold the guest back.
+- **The OpenGL path costs more, at either setting:** reading each GL
+  frame back takes 71–83 ms a second, and writing it into the guest
+  frame 36–44 ms. Together that is 11–13% of the emulation thread, four
+  times what `frameskip 1` adds.
+- **Pictures that tear or never show:**
+  - The GL swap writes into the guest frame on the emulation thread,
+    and the redraw thread compares at its own tick.
+  - At 1, 2.2–2.8 compares a second (6–8% of presents) overlap a write,
+    so that present shows parts of two pictures.
+  - Another 3–4 pictures a second never show: two came between
+    compares.
+
+*Why the copy is slow.* 3 MB in 700 µs is about 4.5 GB/s. A scratch
+test program (not committed) runs the same loop:
+- **Its set-up:** SDL 3.4.22 from Homebrew, the Metal renderer, a hidden
+  1024×768 window, 240 frames. Load 13 to 14, so only its ratios count.
+- **Fresh memory at each lock:** `SDL_LockTexture` gives the copy new
+  memory every frame, which costs 192 page faults a frame, one for each
+  16 KB page of the 3 MB.
+- **A buffer kept between frames:** the copy takes no faults, and
+  125 µs against 360 µs.
+- **The other upload paths:**
+  - `SDL_UpdateTexture` from the kept buffer moves the faults into SDL:
+    194 a frame, 714 µs.
+  - SDL's `gpu` renderer takes them at unlock: 192 a frame, 755 µs.
+- **So:** the swap loop is fast (about 25 GB/s into kept memory). Most
+  of the cost is page faults on new memory, and every SDL path tried
+  pays them.
+
+*Fixes, by expected gain and risk.* None is made yet.
+1. **Write into memory that stays.**
+   - Small to medium; low risk.
+   - How: create the texture from an IOSurface-backed `CVPixelBuffer`
+     (`SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER`) and write
+     into it directly. Use two in turn, so that the GPU never reads one
+     while it is being written.
+   - Gain: most of the 0.5 to 0.6 ms a present, 20 to 25 ms a second at
+     `frameskip 1`, so most of the 2 fps. Every other present gains
+     too: window and seamless mode, idle or not.
+   - Not checked: whether SDL's Metal renderer takes a BGRA pixel
+     buffer; the property is documented for wrapping an existing one.
+   - Only for macOS; other hosts keep the present path.
+2. **Skip a compare while a write is going on.**
+   - Small; low risk.
+   - How: `frame_write_seq` is odd during a write, so the compare can
+     wait for the next tick.
+   - Gain: removes the 2 to 3 torn presents a second. No speed gain.
+3. **Present from the redraw thread.**
+   - Medium to large; medium risk. The user's call.
+   - Gain: takes the whole millisecond a present off the emulation
+     thread, which is the 2 fps plus the 1% that `frameskip 8` still
+     costs.
+   - Cost: SDL's renderer is used from one thread, so the window code,
+     mode changes and seamless mode would have to move with it or take
+     a lock.
+4. **Show the GL picture on the window without reading it back.**
+   - Large; high risk.
+   - Gain: saves the read-back, the write and the upload, 11 to 13% of
+     the emulation thread in this demo.
+   - Risk: QuickDraw drawn over GL, seamless mode's masks, and anything
+     that reads the guest frame (`shot`, the guest's own screenshots)
+     rely on the picture being there.
+- **Not worth doing:**
+  - A NEON byte swap: the loop already copies at 25 GB/s into kept
+    memory.
+  - A texture format that needs no swap: Metal has none for the guest's
+    A, R, G, B byte order, and SDL's renderer has no shader to swap in.
+  - Fewer presents while GL draws: that is `frameskip 2` by another
+    name.
+
+*Not settled yet:*
+- the quiet reruns: `frameskip 8` and 1 in turn, twice, and a seamless
+  pair, at load 4 or less;
+- whether SDL takes a BGRA pixel buffer (fix 1).
+
+Instructions per frame varied from 162 to 204 million between runs at
+the same setting, so they are not used here.
 
 **Stale regions.** A scratch build (not committed) kept a copy of the
 guest pixels each present uploads to the texture. Each time the compare
@@ -2140,13 +2272,31 @@ the guest frame on the emulation thread.
 - To remove it at the merge: have the GL delivery (and RAVE's `present`)
   bump an atomic counter that `QuietCompare::due()` checks, as it checks
   `host_input_count`. Not tried with the macos86 code.
+- Done on this branch, for the GL code on main (2026-12-10):
+  - `VideoFrameWriteBegin()` and `VideoFrameWriteEnd()` (video.h)
+    bracket each picture written into the guest frame: the swap in
+    opengl.cpp's `present()`, and RAVE's `present()`.
+  - The pair bumps `frame_write_seq`, which `QuietCompare::due()`
+    checks, so the compare after a write is at full rate.
+  - `SS_FRAME_STATS=1` reports the delay from a write's end to the
+    compare after it (`write-to-compare`). Built; not yet measured.
+- **At the merge with macos86:**
+  - wrap that branch's two writes in the same pair:
+    `gl_pixels::put` in `put_picture()`, and `gl_pixels::merge` in
+    `deliver()`, which `GLVBL()` calls;
+  - wrap its `ContextRead` calls in `VideoStatsNow()` and
+    `VideoStatsGLRead()`.
+
+  In video_sdl3.cpp the two branches meet only at `VideoVBL()` (the
+  `GLVBL()` call), and at these timers.
 
 **Not done:**
 
 - Vsync and presenting from the redraw thread: the present runs on the
   emulation thread, from the guest's VBL. Moving it is a larger change
-  with little to gain at idle. Under load it may be where `frameskip 1`
-  costs the Quake demo its 2 fps against 8 (a guess, not measured).
+  with little to gain at idle. The present is where `frameskip 1` costs
+  the Quake demo its 2 fps against 8: see "Why `frameskip 1` costs the
+  Quake demo 2 fps" above.
 - Not measured: wakeups per thread (only per process), the stale-region
   check on the second display (whose compare changed too), and tearing.
   The upload path and its locking are unchanged, so tearing should not
@@ -2164,7 +2314,22 @@ the guest frame on the emulation thread.
   windows (`seamless_window_ranks`, from `HostFrame`) at every sixth
   tick, ten times a second, idle or not, to notice the user raising one.
   The wait shows in the sample above; the window server's own time for
-  it is not in these figures. Not measured.
+  it is not in these figures.
+  - **First figures (2026-12-10, seamless mode, one display, idle):**
+    taken with `SS_FRAME_STATS=1` at load 9 to 11, so the times are
+    under load.
+    - The ranks read ran 8.6–8.8 times a second, at 0.5–0.9 ms each:
+      4.6–7.5 ms a second on the emulation thread.
+    - The event pump ran 55–59 times a second, at 44–68 µs each: 2.5–3.8
+      ms a second.
+    - The emulation thread as a whole used 3.7% of a core, so the ranks
+      read is about a sixth of its idle time.
+  - **What a back-off would have to keep:** the read also puts the
+    guest's order back after a host raise. Reading less often while no
+    host events come in, and at full rate again on any host event or
+    activation, would keep that.
+  - **The pump** already runs only about as often as the guest's
+    interrupts, and backing it off would add input latency.
 
 ## 4. Testing
 
