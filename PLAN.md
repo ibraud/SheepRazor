@@ -1885,8 +1885,17 @@ displays. The other gaps of model C stand: desktop mode shows the main
 display only; the main display is always the host's primary; 3 and 4
 displays and mixed scales are untested; nobody has looked at it. The new
 default puts a guest display on the built-in screen of a two-display
-Mac, at about 9% of a core idle (measured above); the owner decides
-whether it stays the default.
+Mac, at about 9% of a core idle (measured above).
+
+Decided by the owner (2026-12-10): the guest's displays mirror the
+host's, in number and in size, and this stays the default. For now the
+following are acceptable:
+- needing `displays N` where mirroring cannot be automatic;
+- the idle cost of each extra display.
+
+Both are interim. The goal is to mirror the host's displays
+automatically, at no idle cost when nothing changes on an extra
+display.
 
 **Seen, not resolved:**
 - hostcheck fails on a full-screen guest window. With Kid Pix up, the
