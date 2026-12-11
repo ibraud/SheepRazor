@@ -2063,6 +2063,42 @@ The main thread was busy 4.2% of those 5 s, less than its 6.6% over
 the 30 s measured, so the sample caught a quiet stretch. Where the rest
 of the second display's cost goes is not pinned down.
 
+**The second display again, with the ranks back-off (2026-12-11, 05:10
+to 05:14; under load and provisional, load 6 to 16).** Seamless mode,
+the guest idle, 25 s each after 15 s to settle, one and two displays in
+turn (one, two, one, two), each followed by a 5 s `sample`. The timed
+figures are means of the stats lines from 25 s on:
+
+| | 1 display | 2 displays |
+|---|---|---|
+| Emulator CPU, % of a core | 9.5, 9.3 | 15.1, 14.9 |
+| Emulation thread, % | 6.3, 6.1 | 12.1, 12.0 |
+| Redraw thread, % | 3.0, 3.0 | 2.8, 2.7 |
+| Minstr/s | 308, 311 | 941, 964 |
+| `vbl`, ms a second | 14.3, 14.0 | 29.7, 28.9 |
+| `vblservice`, ms a second | 12.4, 11.9 | 12.8, 11.4 |
+
+- **What the timers place:** 15 ms a second, 1.5 of the second
+  display's 5.7 points. That time is in `VideoVBL()` but outside the
+  VBL services. The samples put it in `seamless_host_frame()`, comparing
+  the second display into the canvas: `memcmp` there takes 18 and 23 of
+  about 2775 emulation-thread samples with two displays, 1 with one.
+- **The VBL services:** the guest's VBL services and the Finder search,
+  both inside `vblservice`, cost the same with one display or two.
+  - The samples do show more of the search's `memchr` with two displays:
+    24 and 29 samples, against 9 and 14.
+  - The `vblservice` timer does not show that rise.
+- **The rest,** about 4 points and most of the extra 640 Minstr/s, shows
+  in neither.
+  - The samples come in the 5 s after the measured 25 s.
+  - In them the emulation thread is busy in 5.8% of the samples with two
+    displays, and 3.5 to 4.6% with one: half its measured time.
+  - So either the cost does not show in user stacks, or it falls off
+    after the first minute.
+  - A longer run, sampled during the measurement, would tell which.
+- **The window order:** the ranks reads, 25 samples in the earlier
+  sample, now come 0.8 times a second with one display or two.
+
 The committed code in window mode, without the switches: idle 3.3, 4.1
 and 2.9% (redraw thread 0.3 to 0.4, 125 to 133 Minstr/s). Pointer 9.7
 and 7.7% (redraw thread 1.9 and 1.3, 244 and 257 Minstr/s) against
@@ -2286,11 +2322,22 @@ presents.*
     turn, three rounds at `frameskip` 1 and at 8, then one pair in
     seamless mode (one display, 3440×1430):
 
-    | | Fix 1, fps | `lock`, fps | Ratio |
+    The 1-minute load is given at the demo's start and end, in that
+    order (the runs alternated in this order, top to bottom):
+
+    | | Fix 1, fps (load) | `lock`, fps (load) | Ratio |
     |---|---|---|---|
-    | `frameskip 1` | 52.8, 53.0, 52.9 | 51.5, 52.4, 52.4 | 1.025, 1.011, 1.010; mean 1.015 |
-    | `frameskip 8` | 53.6, 54.7, 54.6 | 54.6, 54.5, 54.2 | 0.982, 1.004, 1.007; mean 0.998 |
-    | Seamless, `frameskip 1` | 41.1 | 40.7 | 1.010 |
+    | `frameskip 1`, round a | 52.8 (7.5, 6.7) | 51.5 (6.9, 7.8) | 1.025 |
+    | `frameskip 8`, round a | 53.6 (6.2, 7.2) | 54.6 (5.4, 5.0) | 0.982 |
+    | `frameskip 1`, round b | 53.0 (6.7, 5.4) | 52.4 (4.7, 4.7) | 1.011 |
+    | `frameskip 8`, round b | 54.7 (4.4, 4.0) | 54.5 (5.8, 5.2) | 1.004 |
+    | `frameskip 1`, round c | 52.9 (5.0, 5.4) | 52.4 (5.2, 4.8) | 1.010 |
+    | `frameskip 8`, round c | 54.6 (7.4, 6.3) | 54.2 (5.7, 6.4) | 1.007 |
+    | Seamless, `frameskip 1` | 41.1 (6.1, 5.6) | 40.7 (5.8, 5.3) | 1.010 |
+
+    Mean ratios: 1.015 at `frameskip 1`, 0.998 at 8. The two ratios
+    furthest from the rest (1.025 and 0.982) come from round a, the
+    round with the highest loads.
 
   - A present at `frameskip 1`: 465 to 487 µs, against 759 to 806 µs;
     the copy 280 to 295 µs against 512 to 523 µs, and no 60 to 90 µs
@@ -2399,7 +2446,19 @@ the guest frame on the emulation thread.
   - The pair bumps `frame_write_seq`, which `QuietCompare::due()`
     checks, so the compare after a write is at full rate.
   - `SS_FRAME_STATS=1` reports the delay from a write's end to the
-    compare after it (`write-to-compare`). Built; not yet measured.
+    compare after it (`write-to-compare`).
+  - *Measured, under load and provisional (2026-12-11, 05:15 to 05:17;
+    load 7 to 14):* the Quake III demo's menu, window mode, `frameskip
+    1`, held to one picture a second with `com_maxfps 1` typed into its
+    console. Each picture then comes after a second with no change, when
+    the compare has backed off.
+    - Over ten 5-second lines: one write and one compare a second. From
+      write to compare took 8.3 to 11.9 ms on average, at most 15.0 ms.
+      No compare waited or was put off.
+    - Before the console command, at about 90 pictures a second: 10.3
+      to 10.5 ms on average, at most 22 to 23 ms.
+    - So the quiet compare's 67 ms does not reach the first picture
+      after a pause.
 - **At the merge with macos86:**
   - wrap that branch's two writes in the same pair:
     `gl_pixels::put` in `put_picture()`, and `gl_pixels::merge` in
@@ -2470,11 +2529,34 @@ the guest frame on the emulation thread.
       first one in seamless mode. In that first line the back-off has
       not yet engaged (2.4 to 2.6 reads a second); from the next on it
       holds, with no host input.
+    - The reads come every 6 and every 60 ticks of `HostFrame`, which
+      runs from the guest's VBL: about 49 times a second here, not 60
+      (the `vbl` figure). So 8.1 and 0.8 reads a second, not 10 and 1.
     - At this load a read took about 0.25 ms, not the 0.5 to 0.9 ms of
       the first figures.
     - So it saves about 1.8 ms a second, 0.2% of a core: below the noise
       of the totals here. The window server's own time for the reads,
       not counted above, falls with them.
+  - **Back to the full rate, under load and provisional (2026-12-11,
+    05:13 to 05:19; load 8 to 16):** two boots of a clean 9.0.4 disk,
+    seamless mode, one display. testctl keys and pointer moves came 15 s
+    apart once the back-off held (0.8 reads a second).
+    - A new guest window brought the full rate back. Typing M and Cmd-O
+      at the Finder opened the desktop's Mail alias, whose alert ("Is
+      your computer set up for Internet access?") came up as a new host
+      window.
+      - That 5-second line had 2.8 reads a second: about the 10 at full
+        rate, then the slow ones.
+      - The line after it was back at 0.8.
+    - These left it at 0.8, as they should:
+      - Cmd-W with only that modal alert up;
+      - Cmd-N and Cmd-W with no Finder window (Cmd-N makes a folder on
+        the hidden desktop);
+      - twenty testctl pointer moves. testctl input goes to the guest
+        without host events, so it does not count as host input.
+    - Not tried: real host input (mouse, keyboard, activation), which
+      agents must not post here. The code resets on any batch of host
+      events (`VideoHostInputCount()`) and on any change of activation.
   - **The pump** already runs only about as often as the guest's
     interrupts, and backing it off would add input latency.
 
