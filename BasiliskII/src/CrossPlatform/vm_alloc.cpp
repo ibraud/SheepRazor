@@ -255,6 +255,14 @@ void *vm_reserved_at(size_t offset) {
 	return (char *)reserved_buf + offset;
 }
 
+// The whole reserved area, NULL if there is none. It is mapped read and
+// write once, by vm_init_reserved(), and stays so: frame buffers are
+// placed in it, never mapped or unmapped.
+void *vm_reserved_area(size_t *size) {
+	*size = reserved_buf ? RESERVED_SIZE : 0;
+	return reserved_buf;
+}
+
 int vm_init_reserved(void *hostAddress) {
     int result = vm_acquire_fixed(hostAddress, RESERVED_SIZE);
     if (result >= 0)
