@@ -1925,8 +1925,20 @@ Measured (macOS, Apple silicon, 1024x768 window on a display of density
     pixels at a time, about 45 moves a second. Three boots per setting,
     alternating `true`, `false`; one to three runs per boot.
   - Under load, provisional: Spotlight held the 1-minute load between
-    3.2 and 22.5, and no run had it at 4 or less at both ends. Only the
-    ratios of adjacent boots count:
+    3.2 and 22.5, and no run had it at 4 or less at both ends. A run
+    with the load above 8 at either end was repeated, at most twice, and
+    kept. The 1-minute load before and after each run, in order:
+    - A1 `true`: 22.5/13.6, 13.6/8.1, 8.1/10.6;
+    - B1 `false`: 15.7/9.2, 9.2/5.9, 5.9/4.2;
+    - A2 `true`: 10.0/15.6, 15.6/11.1, 11.1/6.4;
+    - B2 `false`: 3.2/5.2;
+    - A3 `true`: 15.1/9.0, 9.0/5.9, 5.9/5.3;
+    - B3 `false`: 10.1/6.6, 6.6/3.9.
+  - Only the ratios of adjacent boots count. The table pools every run
+    of a boot; taking only each boot's last run gives 0.99 to 1.03
+    still, 0.92 to 0.955 moving and 0.73 to 0.88 for CPU moving. The
+    moving figures never overlap: 286 to 298 Minstr/s with `true`, 310
+    to 313 with `false`.
 
     | true / false | 5 adjacent pairs | Means, `true` against `false` |
     |---|---|---|
@@ -1963,8 +1975,10 @@ would not have grabbed, where before this branch it did.
   in two shots with the pointer 300 pixels apart the frame has no arrow
   at either place.
 - F5 by hand: not tried (the test window never has the focus). Reasoned
-  from the code: after a declined Set `video_cursor_on_host` is false, so
-  `grab_mouse` no longer refuses.
+  from the code: a declined Set clears `MacCursorImage` and
+  `video_cursor_on_host`, so `grab_mouse` no longer refuses. In the log,
+  each declined blank follows "host pointer hidden", and no "shown"
+  comes until Kid Pix sets the arrow: the cleared state at run time.
 
 Possible follow-up: SDL can show inverting pixels in a monochrome cursor
 on Windows and X11. There the I-beam and the crosshairs could go to the
