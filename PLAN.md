@@ -2037,12 +2037,26 @@ the load average and the redraw thread's share of a core):
 | 2 | 52.5 (load 14, 1.0%) | 52.3 (load 11, 0.8%) |
 | 8 | 53.1 (load 24, 0.3%); 54.8 (load 16, 0.3%) | 48.7 (load 54, 0.4%); 53.8 (load 13, 0.3%) |
 
-The second runs at 8 went in the other order (after, then before).
-Before and after differ by less than runs of one build do. `frameskip 1`
-costs the demo 1 to 3 fps against 8, which is within that noise. The demo
-changes every frame, so the quiet compare never engages during it. The
-stale-region check (below) also ran through the demo: 76 checks, none
-stale, 2,655 presents.
+The second runs at 8 went in the other order (after, then before). The
+"after" runs at 1 are the build with the switches off and the scratch
+check build, not the committed binary (the same code in window mode).
+`frameskip 2` and "before" at 1 have one run each.
+
+- **The changes:** before and after differ by less than runs of one
+  build do.
+- **`frameskip` itself:** leaving out the run at load 54, the demo gives
+  51.4 to 51.9 fps at 1, 52.3 to 52.5 at 2 and 53.1 to 54.8 at 8. The
+  ranges do not overlap and the order holds at similar loads, so
+  `frameskip 1` costs the demo about 2 fps (4%) against 8, and the
+  changes here do not move that.
+- **Where the 2 fps goes (a guess):** the redraw thread takes at most 2%
+  of another core, too little to explain it. More likely it is the
+  upload and present of each changed frame on the emulation thread,
+  which `frameskip 8` does an eighth as often.
+
+The demo changes every frame, so the quiet compare never engages during
+it. The stale-region check (below) also ran through the demo: 76
+checks, none stale, 2,655 presents.
 
 **Stale regions.** A scratch build (not committed) kept a copy of the
 guest pixels each present uploads to the texture. Each time the compare
@@ -2071,11 +2085,13 @@ the guest frame on the emulation thread.
 
 - The compare reads the whole frame against its copy, with no dirty
   tracking and no hash, so it finds those writes as it finds any other.
-- VBLs come from the 60 Hz tick (`INTFLAG_VIA`), not from the redraw
-  thread, so the seamless trigger (change 4) does not hold them back.
+- `VideoVBL()` runs only for the 60 Hz tick (`INTFLAG_VIA`), so the
+  seamless trigger (change 4) does not hold it back. That trigger calls
+  `VideoHostPresentPending()`, which presents and nothing else.
 - `GLVBL()` runs before `present_sdl_video()`, whose rectangle the redraw
-  thread computed earlier. A picture written there goes out at the VBL
-  after the compare that finds it, as on main.
+  thread computed earlier. A picture written there goes out after the
+  compare that finds it: at the next VBL, or in seamless mode at the
+  redraw thread's trigger, as on main.
 - One delay is new. After a quiet spell (15 compares with no change and
   no input: 250 ms in window mode, 125 ms at 120 Hz), the next compare
   can be up to 67 ms away, so the first picture after a pause can be up
@@ -2087,8 +2103,13 @@ the guest frame on the emulation thread.
 **Not done:**
 
 - Vsync and presenting from the redraw thread: the present runs on the
-  emulation thread, from the guest's VBL; moving it is a larger change
-  with little to gain at idle.
+  emulation thread, from the guest's VBL. Moving it is a larger change
+  with little to gain at idle. Under load it may be where `frameskip 1`
+  costs the Quake demo its 2 fps against 8 (a guess, not measured).
+- Not measured: wakeups per thread (only per process), the stale-region
+  check on the second display (whose compare changed too), and tearing.
+  The upload path and its locking are unchanged, so tearing should not
+  have changed either; that is reasoning, not a result.
 - Fewer wakeups: the redraw thread's timer also reads host events, and
   the 60 Hz tick is the guest's time base. 123 wakeups a second cost
   next to nothing.
