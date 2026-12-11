@@ -125,13 +125,15 @@ static void a64_arch_restore(powerpc_registers &r, const a64_arch &a)
 	r.reserve_valid = a.reserve_valid; r.reserve_addr = a.reserve_addr;
 }
 
-// Instructions whose effects cannot be run twice, or that read the clock
+// Instructions whose effects cannot be run twice, or that read the clock.
+// Not isync: the interpreted run flushes any icbi lines pending, so the
+// compiled run finds none and goes on, as the interpreter did.
 static bool a64_verify_excluded(uint32 op)
 {
 	uint32 opc = op >> 26, xo = (op >> 1) & 0x3ff;
 	if (op == 0 || opc == 6 || opc == 17)
 		return true;
-	if (opc == 19 && (xo == 150 || xo == 50))
+	if (opc == 19 && xo == 50)
 		return true;
 	if (opc == 31) {
 		uint32 spr = ((op >> 16) & 0x1f) | ((op >> 6) & 0x3e0);

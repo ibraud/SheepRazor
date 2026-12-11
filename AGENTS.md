@@ -272,7 +272,9 @@ take a file path.
 - The checker build (`-DPPC_A64_JIT_VERIFY=1`) runs each block on the
   interpreter first and compares the result with the compiled code.
   Differences go to standard error. It turns chaining off.
-- isync, lswx and stswx always go to the interpreter.
+- lswx and stswx always go to the interpreter. isync is compiled, and
+  returns to the dispatcher only when the interpreter has run an icbi
+  whose lines are still to be invalidated.
 
 ### GPU, RAVE and OpenGL
 

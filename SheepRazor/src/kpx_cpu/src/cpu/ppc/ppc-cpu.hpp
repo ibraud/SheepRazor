@@ -308,6 +308,11 @@ public:
 	void invalidate_cache_range(uintptr start, uintptr end);
 	// The interpreter's decoded blocks only; compiled code stays
 	void invalidate_decode_cache();
+	// The icbi lines the interpreter has left for isync: [start, end),
+	// two words, empty when they are equal. The compiled isync reads them
+	// and calls the flush only when there are some.
+	const void *pending_icbi_range() const { return &cache_range; }
+	void flush_pending_icbi_range() { execute_invalidate_cache_range(); }
 private:
 	struct { uintptr start, end; } cache_range;
 

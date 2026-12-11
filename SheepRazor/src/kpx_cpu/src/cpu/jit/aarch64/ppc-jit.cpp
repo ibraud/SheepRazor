@@ -76,6 +76,10 @@ extern "C" void sheepshaver_jit_dcbz(uint32_t ea);
 /* icbi: the CPU invalidates its decode cache for the line, which calls
  * ppc_jit_aarch64_invalidate_range() for the compiled blocks. */
 extern "C" void sheepshaver_jit_icbi(uint32_t ea);
+/* isync: the interpreter's pending icbi lines, two 64-bit words [start,
+ * end), and the flush of them. */
+extern "C" const void *sheepshaver_jit_pending_icbi(void);
+extern "C" void sheepshaver_jit_isync(void);
 
 /* ---- Code cache ---- */
 static uint8_t  *jit_cache_base = NULL;
@@ -3866,16 +3870,32 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 				return true;
 			}
 		}
-		case 150: /* isync — serialize execution; icbi performs cache invalidation */
-			/* Left to the interpreter: its icbi batches the lines to
-			 * invalidate, and isync is where they are invalidated */
-			return false;
+		case 150: /* isync */
+		{
+			/* The interpreter's icbi batches its lines, and its isync
+			 * invalidates them. The compiled icbi invalidates at once, so
+			 * lines are pending only when the interpreter ran an icbi.
+			 * None pending: isync does nothing and the block goes on.
+			 * Some: flush them and return to the dispatcher, as icbi
+			 * does, since the flush may drop this block or its chains.
+			 * That exit leaves the block before its end, so an FPRF
+			 * update before the isync must stay. */
+			jit_fprf_barrier();
 			lazy_flush_cr0();
+			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_pending_icbi());
+			emit32(0xA9400000 | (RTMP1 << 10) | (RTMP4 << 5) | RTMP0); /* LDP X0, X1, [X4] */
+			emit32(0xEB00001F | (RTMP1 << 16) | (RTMP0 << 5));         /* CMP X0, X1 */
+			uint32_t *none_pending = jit_code_ptr;
+			emit32(0);                                                 /* B.EQ none_pending */
 			ra_flush_all();
+			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_isync);
+			emit32(0xD63F0000 | (RTMP4 << 5));                         /* BLR isync() */
 			emit_load_imm32(RTMP0, (int32_t)(pc + 4));
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
 			emit_return_to_dispatch();
+			patch_cond_to_here(none_pending, 0x0);                     /* EQ */
 			return true;
+		}
 
 		case 0: /* mcrf crfD,crfS — copy CR field */
 		{
@@ -4809,7 +4829,8 @@ __attribute__((noinline)) static bool jit_compile_block(
 		if (term_opc == 19) {
 			uint32_t term_xo = (op >> 1) & 0x3FF;
 			if (term_xo == 16 || term_xo == 528) is_terminator = true; /* bclr/bcctr */
-			if (term_xo == 150) is_terminator = true; /* isync: serializes + returns to dispatch */
+			/* isync does not end the block: it leaves it only when icbi
+			 * lines are pending, and goes on past it otherwise */
 		}
 		if (term_opc == 31 && ((op >> 1) & 0x3FF) == 982) is_terminator = true; /* icbi: flushes JIT cache + returns to dispatch; MUST end the block so the loop never emits live code (or compile-time chains) past the cache-reset point */
 

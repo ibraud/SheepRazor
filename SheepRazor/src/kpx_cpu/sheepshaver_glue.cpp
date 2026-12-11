@@ -817,6 +817,18 @@ extern "C" void sheepshaver_jit_icbi(uint32 ea)
 	ppc_cpu->invalidate_cache_range(ea, ea + 32);
 }
 
+// isync: where the compiled code finds the icbi lines the interpreter
+// left pending, and the flush it calls when there are some
+extern "C" const void *sheepshaver_jit_pending_icbi(void)
+{
+	return ppc_cpu->pending_icbi_range();
+}
+
+extern "C" void sheepshaver_jit_isync(void)
+{
+	ppc_cpu->flush_pending_icbi_range();
+}
+
 // mftb, as get_tb_ticks() in ppc-execute.cpp
 extern "C" uint64 sheepshaver_jit_get_tb_ticks(void)
 {
