@@ -1802,6 +1802,79 @@ Not yet checked: whether Quake's OpenGL output reached the window at
 Candidate fix: a default of 1 in this tree, after measuring the idle CPU
 cost.
 
+### JIT performance, against SheepStation PR #40 (branch jit-perf, 2026-12-10)
+
+SheepStation's PR #40 (merged 2026-12-10) is a 17-item performance campaign
+on their PowerPC-to-AArch64 JIT, measured on 9.2.2 with MacBench,
+Speedometer, CINEBENCH 2003, Fractal Carbon, Photoshop and iTunes. Their JIT
+has grown apart from ours: it has a soft TLB (XLATE), a 68k DR arena and an
+FP/vector register allocator. Ours has none of these. Read only: no
+comments or reactions there.
+
+How each item maps here:
+
+| PR item | What | Here |
+|---|---|---|
+| #2 | one 128-bit probe for lvx/stvx under XLATE | Not reachable: no soft TLB, and 9.0.4 work hardly uses AltiVec (opcode 4 ends 8 blocks of 2.8 million in the Quake run). |
+| #3, #9 | FP/vector register allocator (V8–V31), NEON lowerings | Later. Our allocator holds GPRs only (x21–x28). First, FP has to be compiled at all (below). |
+| 10.8, 10.9 | SDL3 scanout dirty regions, idle wake-ups | Not the JIT. Our video path is different. |
+| #4 | native scalar FP, dead-FPRF elision, out-of-line special cases, lfd/stfd pairs | Applies, and is the largest gap in code generation: no FP arithmetic is compiled here (below). |
+| 10.5 | XER[CA] kept in the host carry flag within a block | Applies; we store CA to memory after each carrying op. Not measured yet. |
+| 10.6 | integer ALU micro-bloat (divw, sraw, CR logic, rlwinm as UBFX) | Applies in part. Not measured yet. |
+| #1, #7 | AltiVec FP and saturation | Not reachable for 9.0.4 work. |
+| 10.1 | flat jump-cache table for indirect branches | Applies: blr, bctr and bcctr always return to the C dispatcher here. |
+| #5 | cold XLATE flush moved out of line | No XLATE here. |
+| #6 | self-loops keep registers across the backward branch | Applies: backward branches never chain here, so every loop iteration goes through the dispatcher. |
+| #8 | bigger block and site pools, no mid-workload flushes | Applies in spirit. Our pools do not fill (0 sites lost), but the whole code cache is thrown away for another reason (below). |
+| 10.3 | 68k DR arena register, mtlr/blr forwarding | Arena: not here. mtlr-to-blr forwarding: minor. |
+| 10.4, 10.7 | spcflags poll and bail-outs out of line | Only needed once backward branches chain. |
+| 10.2 (dropped) | bigger JIT TLB | No TLB here. |
+
+Baseline (main 7c5d0b18, Quake III demo `timedemo 1; demo demo001` in a
+background VM, 9.0.4, jit on): 47.9 f/s, 1,346 frames in 28.1 s; the
+whole run (boot, demo, shut-down) 110 s, 1.39 × 10^12 host instructions
+retired. Host load 16 on 10 cores and `sample` attached for 10 s of the
+demo, so this is not comparable with the 54–55 f/s measured earlier.
+Instructions retired cover the whole 110 s run, of which the demo is 28 s.
+
+`SS_JIT_STATS` over that run: 2.80 million compiles for at most 58,000
+live blocks; 524 full flushes not caused by a full cache; 567,000 blocks
+ended at an FP arithmetic instruction (opcode 59: 351,000; 63: 216,000),
+other causes 2,300. In 3,772 samples of the CPU thread during the demo:
+
+- 466 (12%) in `ppc_jit_aarch64_flush`, nearly all in
+  `sys_icache_invalidate`, called from `ppc-cpu.cpp:870`;
+- 636 (17%) compiling, most of it compiling again what the flushes threw
+  away;
+- 164 in `sheepshaver_jit_fp_load` and `sheepshaver_jit_fp_store` (every
+  lfs, lfd, stfs and stfd is a C call);
+- the FP arithmetic itself in the interpreter, with the rest of each
+  interpreter block after it.
+
+Line 870 is the interpreter's decode cache (32,768 entries) filling up.
+It resets the interpreter's block cache, which is right, and through
+`invalidate_cache()` also the JIT's whole code cache, which is not
+needed: no guest code changed. The decode cache fills quickly here
+because the JIT hands every FP instruction to the interpreter, which
+decodes a block from there, and because each icbi (473,000 in the run,
+32 bytes each) drops interpreter blocks that are then decoded again.
+
+The plan, one commit each, measured against main:
+
+1. The decode cache resets only the interpreter's caches.
+2. FP arithmetic compiled: opcodes 59 and 63 without Rc (fadd, fsub,
+   fmul, fdiv, fmadd, fmsub, fnmadd, fnmsub, in both precisions), frsp,
+   fctiwz and fcmpu, with FPSCR[FPRF] set exactly as the interpreter sets
+   it. The interpreter runs with `PPC_ENABLE_FPU_EXCEPTIONS` 0, so FPRF
+   is its only FPSCR change, and only when VE is clear. Host FPCR already
+   follows the guest's RN (set at mtfsf, mtfsfi, mtfsb0 and mtfsb1), so
+   no rounding sync per instruction. fsqrt, frsqrte, fres, fctiw and
+   fcmpo stay with the interpreter.
+3. Then, by a new profile: lfs, lfd, stfs and stfd inline instead of C
+   calls, or FPRF computed only when a later instruction can read it.
+4. Later candidates: backward branches that chain (with a spcflags poll),
+   a jump cache for blr and bctr.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
