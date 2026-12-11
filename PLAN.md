@@ -2104,6 +2104,77 @@ samples:
      indirect branches stop returning to the dispatch loop.
   3. Set FPRF only where a later instruction can read it.
 
+SRBench (3cfc3e85, 2026-12-10): a guest program bound by the processor,
+to time the JIT where the Quake demo cannot. `tools/jitbench/mkbench.py`
+writes it as a MacBinary application. It runs four kernels and times each
+with the time base:
+
+| Kernel | What it exercises |
+|---|---|
+| fib | recursive Fibonacci: `bl`, `blr`, stack frames |
+| dispatch | a byte-code loop calling eight handlers through a table (`mtctr`, `bctrl`) |
+| mandel | a Mandelbrot set in double precision |
+| crc | a table-driven CRC-32 over 64 KB |
+
+- It makes no Toolbox calls until it is done. Each kernel's checksum is
+  computed in Python too, so a miscompiled run shows.
+- `tools/jitbench/benchread.py` reads the results over testctl.
+- It runs from the Startup Items of a copy of the 9.0.4 test disk, which
+  then shuts down.
+
+Step 4, one lookup on a cache hit (f7d08c9f, 2026-12-10).
+`ppc_jit_aarch64_compile` now answers a hit itself, and calls
+`jit_compile_block` (now never inlined) only to compile. A hit no longer
+pays for the second lookup, nor for the stack probe and prologue of
+`jit_compile_block`'s large frame.
+
+- `SS_JIT_STATS` counts hits with the compiles, as before; the hit path
+  had first skipped the count and the 5-second report.
+- Gates, all passed:
+  - `SS_JIT_SELFTEST=1`: 0 of 33 failed.
+  - The checker build:
+    - Graphing Calculator: 0 blocks differed;
+    - Quake III demo: 0 differed;
+    - SRBench: 1.90 × 10^9 blocks checked, 0 differed, checksums right.
+  - Each run shut down cleanly.
+
+Step 5, a jump cache for `blr` and `bctr` (7e7dbbe0, 2026-12-10). Every
+`blr` and `bctr` returned to the dispatcher. Now the exit looks the
+target up in a direct-mapped table of 4096 entries. If a block is there
+and no special flag is up, it branches to that block's chain entry, as a
+chained exit does.
+
+- The flags are tested as the dispatcher tests them, so a loop through
+  indirect branches still takes interrupts.
+- An entry is set when a block is inserted or found by the dispatcher. It
+  is cleared when the block is dropped, and on every flush.
+- `SS_JIT_CHECK=1` checks that each entry names a live block.
+- `SS_JIT_JUMP_CACHE=0` turns it off. `SS_DISABLE_JIT_CHAIN` and the
+  checker build turn it off too.
+- Gates:
+  - `SS_JIT_SELFTEST=1`: 0 of 33 failed.
+  - SRBench with `SS_JIT_CHECK=1`: checksums right, no check failures.
+  - The checker build: Graphing Calculator, 1.25 × 10^9 blocks checked,
+    0 differed.
+  - The checker gate proves little here. The checker turns chaining off,
+    and with it the jump cache, so it checks the blocks but never the new
+    exit. The table checks and the checksums are what cover it.
+- The cache is used. One SRBench run each way, on the same build:
+
+  | Run | fib | dispatch | mandel | crc | Total |
+  |---|---|---|---|---|---|
+  | jump cache on | 3.46 s | 2.50 s | 5.48 s | 6.71 s | 18.15 s |
+  | `SS_JIT_JUMP_CACHE=0` | 6.45 s | 5.01 s | 5.52 s | 6.75 s | 23.73 s |
+
+  fib and dispatch, the two kernels built on `blr` and `bctr`, take half
+  the time. mandel and crc do not change. Load was about 13, with other
+  agents' emulators running.
+- mandel and crc still return to the dispatcher on every iteration of
+  their loops, because backward branches are never chained, so that
+  loops reach the dispatcher's flag test. A backward chain that tests the
+  flags inline, as the jump cache does, would let loops stay in compiled
+  code. That is a candidate for a later step.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
