@@ -1675,6 +1675,17 @@ static void update_mouse_grab()
 // Grab mouse, switch to relative mouse mode
 void driver_base::grab_mouse(void)
 {
+#ifdef SHEEPSHAVER
+	// SheepRazor: not while the guest shows a pointer that the host draws.
+	// Relative mode hides the host pointer, and QuickDraw, which has left
+	// that pointer to the host, would draw nothing until the guest next
+	// changes its cursor. A program's grab comes when the guest hides its
+	// pointer or shows one that QuickDraw draws (auto_mouse_grab).
+	if (!mouse_grabbed && video_cursor_on_host) {
+		fprintf(stderr, "Mouse: not grabbed while the host draws the guest's pointer\n");
+		return;
+	}
+#endif
 	if (!mouse_grabbed) {
 		mouse_grabbed = true;
 		update_mouse_grab();
@@ -3476,8 +3487,10 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 			switch (key.key) {
 				case SDLK_F5: {
 					if (is_hotkey_down(key)) {	// SheepRazor: with hardcursor too
+						const bool was_grabbed = mouse_grabbed;
 						drv->toggle_mouse_grab();
-						mouse_let_go_by_hand = !mouse_grabbed;
+						if (mouse_grabbed != was_grabbed)	// SheepRazor: a grab can be refused (grab_mouse)
+							mouse_let_go_by_hand = !mouse_grabbed;
 						return EVENT_DROP_FROM_QUEUE;
 					}
 				} break;
@@ -4096,6 +4109,20 @@ static void auto_mouse_grab(void)
 #ifdef ENABLE_SEAMLESS
 	if (seamless_mode)
 		want = false;
+#endif
+#ifdef SHEEPSHAVER
+	if (video_cursor_on_host) {
+		// SheepRazor: the guest shows a pointer that the host draws (see
+		// grab_mouse); hidden by relative mode, it would not show at all.
+		// Let go of any grab, by hand too; a program's grab comes back
+		// when the guest hides its pointer again.
+		if (mouse_grabbed) {
+			drv->ungrab_mouse();
+			fprintf(stderr, "Mouse: let go (the guest shows a pointer the host draws)\n");
+		}
+		auto_grabbed = false;
+		return;
+	}
 #endif
 	if (want && !mouse_grabbed) {
 		drv->grab_mouse();

@@ -57,6 +57,7 @@ uint8 MacCursor[68] = {16, 1};	// Mac cursor image
 video_cursor MacCursorImage;		// The same in colour, with its size and hot spot
 uint32 video_cursor_caps = 0;		// Set by the back end
 volatile bool video_cursor_hidden = false;
+volatile bool video_cursor_on_host = false;
 
 
 bool keyfile_valid;		// Flag: Keyfile is valid, enable full-screen modes
@@ -1017,6 +1018,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			if (why) {
 				CursorLog(" declined: %s; QuickDraw draws it", why);
 				cursor_is_staged = false;
+				video_cursor_on_host = false;
 				if (MacCursorImage.width) {
 					// Off the host, if a Draw has not hidden it already
 					MacCursorImage.width = 0;
@@ -1028,6 +1030,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			cursor_staged.serial = serial;
 			cursor_is_staged = true;
 			MacCursorImage.width = 0;		// Not shown until it has its hot spot
+			video_cursor_on_host = false;
 			if (bw) {
 				// For the older back ends
 				uint32 pixmap = ReadMacInt32(ReadMacInt32(ReadMacInt32(param) + ciCursorPixMap));
@@ -1105,6 +1108,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 				}
 			}
 			csSave->cursorHotFlag = false;
+			video_cursor_on_host = MacCursorImage.width && csSave->cursorVisible;
 
 			if (changed && ((video_cursor_caps & VIDEO_CURSOR_COLOR) || video_can_change_cursor()))
 				video_set_cursor();

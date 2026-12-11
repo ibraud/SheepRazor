@@ -137,6 +137,7 @@ enum {
 };
 extern uint32 video_cursor_caps;
 extern volatile bool video_cursor_hidden;	// The host hides its pointer now (mouse grabbed): decline every cursor
+extern volatile bool video_cursor_on_host;	// The guest shows a pointer the host draws: no grab now, as relative mode would hide it
 
 extern void CursorLog(const char *fmt, ...);	// CURSOR_LOG=file
 
