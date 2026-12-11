@@ -1723,6 +1723,11 @@ bool ContextRead(Context *c, uint32 *pixels)
 	return c->target && rave_gpu::Finish(c->target, pixels);
 }
 
+bool ContextReadLater(Context *c)
+{
+	return c->target && rave_gpu::FinishLater(c->target);
+}
+
 
 /*
  *  A call

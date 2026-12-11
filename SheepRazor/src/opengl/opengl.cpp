@@ -155,6 +155,12 @@ struct AglContext {
 	std::set<uint32> agl_enabled;	// aglEnable
 	std::map<uint32, std::vector<int32> > agl_ints;	// aglSetInteger
 	uint32 frames = 0;
+	bool swap_waits = false;		// Its program draws over the picture: swaps wait for it
+	struct {						// Rows of the picture as the last swap left them in the window
+		const uint8 *top = NULL;	// The first written pixel; NULL: none kept
+		int row_bytes = 0, width = 0, rows = 0, phase = 0;
+		std::vector<uint8> saved;
+	} kept;
 };
 
 // The state of one application that uses the library: each gets its own
@@ -423,25 +429,10 @@ int gamma_invert(const uint8 *base, int v, int i)
 	return (int)(j - 1 + (double)(v - base[j - 1]) / (base[j] - base[j - 1]) + 0.5);
 }
 
-// Put the picture into the window, where the window shows
-void present(AglContext &c)
+// Where the picture (w by h) goes in the window: the part inside the pixel
+// map, and the guest address of its top left pixel
+bool place(const Port &port, int w, int h, gl_pixels::Rect &b, uint32 &first)
 {
-	Port port;
-	if (!c.gl || !read_port(c.drawable, port))
-		return;
-	if (port.pixel_size != 32 && port.pixel_size != 16) {
-		Missing("drawing in windows of fewer than thousands of colours");
-		return;
-	}
-	if (c.agl_enabled.count(AGL_BUFFER_RECT) || c.agl_enabled.count(AGL_SWAP_RECT))
-		Missing("AGL_BUFFER_RECT and AGL_SWAP_RECT");
-	int w, h;
-	gl::ContextGetSize(c.gl, w, h);
-	picture.resize(w * h);
-	if (w <= 0 || h <= 0 || !gl::ContextRead(c.gl, &picture[0]))
-		return;
-
-	// What of the picture lands in the pixel map
 	const int bytes = port.pixel_size / 8;
 	int x0 = 0, x1 = w, y0 = 0, y1 = h;
 	if (port.pl + x0 < port.bl) x0 = port.bl - port.pl;
@@ -449,26 +440,227 @@ void present(AglContext &c)
 	if (port.pt + y0 < port.bt) y0 = port.bt - port.pt;
 	if (port.pt + y1 > port.bb) y1 = port.bb - port.pt;
 	if (x0 >= x1 || y0 >= y1)
-		return;
-	const uint32 first = port.base + (port.pt + y0 - port.bt) * port.row_bytes + (port.pl + x0 - port.bl) * bytes;
+		return false;
+	first = port.base + (port.pt + y0 - port.bt) * port.row_bytes + (port.pl + x0 - port.bl) * bytes;
 	const uint32 last = port.base + (port.pt + y1 - 1 - port.bt) * port.row_bytes + (port.pl + x1 - port.bl) * bytes;
 	if (port.base == 0 || !writable(first, last - first)) {
 		Note("window pixels at 0x%08x are not where we can write them", first);
-		return;
+		return false;
 	}
+	b.x0 = x0; b.y0 = y0; b.x1 = x1; b.y1 = y1;
+	return true;
+}
 
+// The window as the picture goes into it
+bool read_window(const AglContext &c, Port &port)
+{
+	if (!c.gl || !read_port(c.drawable, port))
+		return false;
+	if (port.pixel_size != 32 && port.pixel_size != 16) {
+		Missing("drawing in windows of fewer than thousands of colours");
+		return false;
+	}
+	return true;
+}
+
+// --- Swaps that do not wait for the GPU ---
+//
+// A swap has to wait for the GPU to draw the frame and for the picture to
+// come back from it: about 1.3 ms a frame in the Quake III demo, with the
+// emulator idle. Instead, when it can, aglSwapBuffers sends the read-back
+// to the GPU and returns, and the picture goes into the window at the
+// program's next call into the library, when the GPU has usually finished.
+// A program that makes no call gets it at the next VBL interrupt, but
+// only if its window is as it was at the swap: the program is somewhere
+// in its own work then. Either way the picture lands in the guest's
+// pixels a little later than it did, after the swap returned.
+//
+// That is the difference a program could see: what it draws into the
+// window itself after a swap is drawn over. Each such swap keeps some rows
+// of what it wrote, a different eighth each time, and the next one
+// compares them. If they changed, that context's swaps wait from then on.
+//
+// Only a window that nothing covers (both regions rectangles) and whose
+// size the context already has is drawn this way, and only when the video
+// driver calls GLVBL(). GL_SWAP_WAIT=1 makes every swap wait.
+
+struct Deferred {
+	AglContext *c = NULL;			// The context whose picture is on its way; NULL: none
+	Port port;						// Its window at the swap
+	int rgn_size[2];				// The window's visible and clip regions then
+	uint8 rgn[2][10];
+};
+Deferred deferred;
+
+bool vbl_seen = false;				// The video driver calls GLVBL()
+bool swap_wait = false;				// GL_SWAP_WAIT
+enum { BY_CALL, BY_VBL, BY_GAMMA };
+uint64 swaps_waited, swaps_sent, delivered[3], vbl_held;
+
+void log_swaps()
+{
+	if (log_file)
+		fprintf(log_file, "-- swaps: %llu waited for the picture, %llu did not; it went in at a call %llu times,"
+			" at a VBL %llu, at a gamma change %llu; %llu VBLs found the window changed\n",
+			(unsigned long long)swaps_waited, (unsigned long long)swaps_sent,
+			(unsigned long long)delivered[BY_CALL], (unsigned long long)delivered[BY_VBL],
+			(unsigned long long)delivered[BY_GAMMA], (unsigned long long)vbl_held);
+}
+
+// A region that is a rectangle (or none) as size and bytes; false for
+// other shapes
+bool rect_region(uint32 handle, int &size, uint8 *bytes)
+{
+	const uint8 *r = region_bytes(handle, size);
+	if (!r) {
+		size = 0;
+		return true;
+	}
+	if (size > 10)
+		return false;
+	memcpy(bytes, r, size);
+	return true;
+}
+
+bool same_port(const Port &a, const Port &b)
+{
+	return a.base == b.base && a.row_bytes == b.row_bytes && a.pixel_size == b.pixel_size
+		&& a.bt == b.bt && a.bl == b.bl && a.bb == b.bb && a.br == b.br
+		&& a.pt == b.pt && a.pl == b.pl && a.pb == b.pb && a.pr == b.pr
+		&& a.vis_rgn == b.vis_rgn && a.clip_rgn == b.clip_rgn;
+}
+
+// Whether the rows the context's last swap kept are still as it left
+// them; true too when they cannot be compared (the window moved)
+bool kept_same(const AglContext &c, const uint8 *top, int row_bytes, int width, int rows)
+{
+	if (c.kept.top != top || c.kept.row_bytes != row_bytes || c.kept.width != width || c.kept.rows != rows)
+		return true;
+	const uint8 *s = c.kept.saved.empty() ? NULL : &c.kept.saved[0];
+	for (int y = c.kept.phase; y < rows; y += 8, s += width)
+		if (memcmp(top + y * row_bytes, s, width) != 0)
+			return false;
+	return true;
+}
+
+void keep_rows(AglContext &c, const uint8 *top, int row_bytes, int width, int rows)
+{
+	c.kept.top = top;
+	c.kept.row_bytes = row_bytes;
+	c.kept.width = width;
+	c.kept.rows = rows;
+	c.kept.phase = (c.kept.phase + 3) & 7;
+	c.kept.saved.resize(rows > c.kept.phase ? (rows - c.kept.phase + 7) / 8 * width : 0);
+	uint8 *s = c.kept.saved.empty() ? NULL : &c.kept.saved[0];
+	for (int y = c.kept.phase; y < rows; y += 8, s += width)
+		memcpy(s, top + y * row_bytes, width);
+}
+
+// Read the context's picture and put it into the window 'port', where the
+// window shows. 'sent': the swap did not wait for it.
+void put_picture(AglContext &c, const Port &port, bool sent)
+{
+	int w, h;
+	gl::ContextGetSize(c.gl, w, h);
+	picture.resize(w * h);
+	if (w <= 0 || h <= 0 || !gl::ContextRead(c.gl, &picture[0]))
+		return;
+	gl_pixels::Rect b;
+	uint32 first;
+	if (!place(port, w, h, b, first))
+		return;
+
+	const int bytes = port.pixel_size / 8;
 	const bool through_gamma = gamma_on && PrefsFindBool("glgamma");
 	const gl_pixels::Writer writer(bytes, through_gamma ? &gamma_ramp[0][0] : NULL);
 	int vis_size, clip_size;
 	const uint8 *vis = region_bytes(port.vis_rgn, vis_size);
 	const uint8 *clip = region_bytes(port.clip_rgn, clip_size);
-	const gl_pixels::Rect b = {x0, y0, x1, y1};
-	gl_pixels::put(&picture[0], w, h, b, Mac2HostAddr(first), port.row_bytes,
+	uint8 *dst = Mac2HostAddr(first);
+
+	// The rows a swap that did not wait keeps, to look at next time
+	gl_pixels::Rect r;
+	const bool rect = sent && gl_pixels::rect_part(b, vis, vis_size, clip, clip_size, port.pl, port.pt, w, h, r)
+		&& r.x0 < r.x1 && r.y0 < r.y1;
+	const uint8 *top = rect ? dst + (r.y0 - b.y0) * port.row_bytes + (r.x0 - b.x0) * bytes : NULL;
+	const int width = rect ? (r.x1 - r.x0) * bytes : 0, rows = rect ? r.y1 - r.y0 : 0;
+	if (rect && !kept_same(c, top, port.row_bytes, width, rows)) {
+		c.swap_waits = true;
+		fprintf(stderr, "OpenGL: the program draws into its window between swaps: its swaps wait for the picture from now on\n");
+		log_note("pixels changed between swaps: swaps wait from now on");
+	}
+
+	gl_pixels::put(&picture[0], w, h, b, dst, port.row_bytes,
 		vis, vis_size, clip, clip_size, port.pl, port.pt, writer, mask);
+
+	if (rect && !c.swap_waits)
+		keep_rows(c, top, port.row_bytes, width, rows);
+	else
+		c.kept.top = NULL;
+}
+
+// The picture a swap sent for goes into its window
+void deliver(int by)
+{
+	AglContext &c = *deferred.c;
+	Port port;
+	const bool readable = read_window(c, port);
+	if (by != BY_CALL) {
+		int size[2];
+		uint8 rgn[2][10];
+		if (!readable || !same_port(port, deferred.port)
+			|| !rect_region(port.vis_rgn, size[0], rgn[0]) || !rect_region(port.clip_rgn, size[1], rgn[1])
+			|| size[0] != deferred.rgn_size[0] || size[1] != deferred.rgn_size[1]
+			|| memcmp(rgn[0], deferred.rgn[0], size[0]) != 0 || memcmp(rgn[1], deferred.rgn[1], size[1]) != 0) {
+			vbl_held++;
+			return;					// The program's next call takes it
+		}
+	}
+	deferred.c = NULL;
+	delivered[by]++;
+	if (readable)
+		put_picture(c, port, true);
+	else if (c.gl) {
+		int w, h;
+		gl::ContextGetSize(c.gl, w, h);
+		if (w > 0 && h > 0) {
+			picture.resize(w * h);
+			gl::ContextRead(c.gl, &picture[0]);		// Only to finish the read-back
+		}
+	}
+}
+
+// The end of a frame: put the picture into the window, where the window shows
+void present(AglContext &c)
+{
+	Port port;
+	if (!read_window(c, port))
+		return;
+	if (c.agl_enabled.count(AGL_BUFFER_RECT) || c.agl_enabled.count(AGL_SWAP_RECT))
+		Missing("AGL_BUFFER_RECT and AGL_SWAP_RECT");
+
+	// The swap returns before the picture is back, if it can
+	int w, h;
+	gl::ContextGetSize(c.gl, w, h);
+	Deferred d;
+	if (vbl_seen && !swap_wait && !c.swap_waits && w == port.pr - port.pl && h == port.pb - port.pt
+		&& rect_region(port.vis_rgn, d.rgn_size[0], d.rgn[0]) && rect_region(port.clip_rgn, d.rgn_size[1], d.rgn[1])
+		&& gl::ContextReadLater(c.gl)) {
+		if (swaps_sent++ == 0)
+			fprintf(stderr, "OpenGL: swaps return before the picture is read back; it goes into the window at the next call or VBL\n");
+		d.c = &c;
+		d.port = port;
+		deferred = d;
+		return;
+	}
+	swaps_waited++;
+	put_picture(c, port, false);
 }
 
 void destroy_context(AglContext &c)
 {
+	if (deferred.c == &c)
+		deferred.c = NULL;
 	gl::ContextDelete(c.gl);
 	c.gl = NULL;
 }
@@ -728,6 +920,7 @@ uint32 agl_call(Process &p, int f, const Arg *a)
 			char when[32];
 			snprintf(when, sizeof(when), "at frame %u", c->frames);
 			log_counts(when);
+			log_swaps();
 		}
 		return 0;
 	}
@@ -888,6 +1081,8 @@ void GLInit(void)
 		const char *max = getenv("GL_LOG_MAX");
 		log_max = max ? atol(max) : 200000;
 	}
+	const char *wait = getenv("GL_SWAP_WAIT");
+	swap_wait = wait && atoi(wait) != 0;
 }
 
 uint32 GLEntry(void)
@@ -910,6 +1105,8 @@ const uint32 TABLE_CALL = 0x1000;
 
 uint32 GLDispatch(uint32 index, const GLCall &guest_call)
 {
+	if (deferred.c)
+		deliver(BY_CALL);
 	GLCall call = guest_call;
 	if (index & TABLE_CALL) {
 		index &= ~TABLE_CALL;
@@ -932,6 +1129,7 @@ uint32 GLDispatch(uint32 index, const GLCall &guest_call)
 		}
 		if (log_file) {
 			log_counts("at unload");
+			log_swaps();
 			fprintf(log_file, "== library unloaded for the application with data at 0x%08x\n", call.toc);
 			fflush(log_file);
 		}
@@ -977,6 +1175,9 @@ uint32 GLDispatch(uint32 index, const GLCall &guest_call)
 
 void GLGammaChanged(void)
 {
+	// A picture on its way goes through the ramp it would have had
+	if (deferred.c)
+		deliver(BY_GAMMA);
 	uint8 ramp[3][256];
 	for (int i = 0; i < 256; i++) {
 		ramp[0][i] = mac_gamma[i].red;
@@ -1016,4 +1217,16 @@ const uint8 *GLGammaBase(void)
 const uint8 *GLGammaRamp(void)
 {
 	return gamma_on && PrefsFindBool("glgamma") ? &gamma_ramp[0][0] : NULL;
+}
+
+
+/*
+ *  VBL
+ */
+
+void GLVBL(void)
+{
+	vbl_seen = true;
+	if (deferred.c)
+		deliver(BY_VBL);
 }

@@ -2,7 +2,7 @@
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 """Make small guest programs that draw through the guest's OpenGLLibrary.
 
-    mkgltest.py [--glu] [out.bin] [seconds]
+    mkgltest.py [--glu | --overlay | --still] [out.bin] [seconds]
 
 Each program opens a 320x240 window at (80, 80) on the guest's screen,
 draws for SECONDS (20 by default), then closes everything and quits by
@@ -25,6 +25,16 @@ quitting on a failed check glClearStencil(100 + the stage), so that GL_LOG
 shows how far it went. It also logs what gluErrorString returned, with
 glClearStencil(address) and glClearStencil(first character), and
 gluBuild2DMipmaps's result.
+
+Two variants of the plain test check how a swap's picture reaches the
+window when the swap does not wait for it:
+- --overlay ("SheepRazor GL Overlay") paints a black rectangle with
+  QuickDraw after each swap, at window rows 10 to 50 and columns 10 to 90
+  (guest points (90, 90) to (170, 130)). Drawn after the swap, it stays
+  over the picture.
+- --still ("SheepRazor GL Still") draws one frame, swaps, and then makes
+  no further call into the library until it quits: the triangle shows
+  all the same.
 
 Output is a MacBinary II application. To run it at start:
     hcopy -m "SheepRazor GL Test.bin" ":System Folder:Startup Items:"
@@ -197,15 +207,21 @@ class Program:
         self.code.name = name
 
 
-def triangle(seconds):
-    p = Program(b"SheepRazor GL Test", b"SRgt", [
+def triangle(seconds, variant=None):
+    name, creator, toolbox = b"SheepRazor GL Test", b"SRgt", TOOLBOX
+    if variant == "overlay":
+        name, creator, toolbox = b"SheepRazor GL Overlay", b"SRgo", TOOLBOX + ["PaintRect"]
+    elif variant == "still":
+        name, creator = b"SheepRazor GL Still", b"SRgs"
+    p = Program(name, creator, [
         # library, its linked (current) and oldest-implementation versions, symbols
-        (b"InterfaceLib", 0, 0, TOOLBOX),
+        (b"InterfaceLib", 0, 0, toolbox),
         (b"OpenGLLibrary", 1, 0, AGL + ["glClearColor", "glClear", "glLoadIdentity",
                                         "glRotatef", "glBegin", "glEnd", "glColor3f",
                                         "glVertex2f"]),
     ])
     c, data = p.code, p.data
+    black = data.add(struct.pack(">4h", 10, 10, 50, 90))
     # r31 window, r30 pixel format, r29 context, r28 the tick to stop at, f31 the angle
     start(c, (AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE), 28)
     c.floats(0.0, 0.25, 0.5, 1.0); c.call("glClearColor")
@@ -226,9 +242,16 @@ def triangle(seconds):
         c.floats(x, y); c.call("glVertex2f")
     c.call("glEnd")
     c.call("aglSwapBuffers", mr(3, 29))
+    if variant == "overlay":
+        c.call("PaintRect", addi(3, 2, black))
     c(lfs(0, data.const(">f", 3.0), 2), fadds(31, 31, 0))
-    c.call("TickCount")
-    c(cmplw(3, 28)); c.bc(BLT, "frame")
+    if variant == "still":
+        c.label("wait")
+        c.call("TickCount")
+        c(cmplw(3, 28)); c.bc(BLT, "wait")
+    else:
+        c.call("TickCount")
+        c(cmplw(3, 28)); c.bc(BLT, "frame")
     finish(c)
     return p
 
@@ -417,6 +440,10 @@ if __name__ == "__main__":
     make = triangle
     if args and args[0] == "--glu":
         make = glu
+        args = args[1:]
+    elif args and args[0] in ("--overlay", "--still"):
+        variant = args[0][2:]
+        make = lambda seconds: triangle(seconds, variant)
         args = args[1:]
     seconds = int(args[1]) if len(args) > 1 else 20
     assert 1 <= seconds <= 500

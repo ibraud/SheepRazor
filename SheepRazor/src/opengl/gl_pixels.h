@@ -204,6 +204,27 @@ private:
 	uint16_t t16[3][256];
 };
 
+// The part of picture pixels 'b' (of w by h) that the visible and clip
+// regions both cover, when both are rectangles (or none); false when one
+// is not. The part can be empty (x0 >= x1 or y0 >= y1).
+inline bool rect_part(const Rect &b, const uint8_t *vis, int vis_size, const uint8_t *clip, int clip_size,
+	int left, int top, int w, int h, Rect &r)
+{
+	Rect v, c;
+	if (!region_rect(vis, vis_size, left, top, w, h, v) || !region_rect(clip, clip_size, left, top, w, h, c))
+		return false;
+	r = b;
+	if (r.x0 < v.x0) r.x0 = v.x0;
+	if (r.x0 < c.x0) r.x0 = c.x0;
+	if (r.x1 > v.x1) r.x1 = v.x1;
+	if (r.x1 > c.x1) r.x1 = c.x1;
+	if (r.y0 < v.y0) r.y0 = v.y0;
+	if (r.y0 < c.y0) r.y0 = c.y0;
+	if (r.y1 > v.y1) r.y1 = v.y1;
+	if (r.y1 > c.y1) r.y1 = c.y1;
+	return true;
+}
+
 // The picture (w by h) into the window's pixels: picture pixels [b.x0,
 // b.x1) by [b.y0, b.y1), the part inside the pixel map, go to rows of
 // 'row_bytes' from 'dst', where the visible and clip regions (NULL: none)
@@ -214,21 +235,12 @@ inline void put(const uint32_t *picture, int w, int h, const Rect &b, uint8_t *d
 	const Writer &wr, std::vector<uint8_t> &mask)
 {
 	const int bytes = wr.pixel_bytes();
-	Rect v, c;
-	if (region_rect(vis, vis_size, left, top, w, h, v) && region_rect(clip, clip_size, left, top, w, h, c)) {
-		int x0 = b.x0, y0 = b.y0, x1 = b.x1, y1 = b.y1;
-		if (x0 < v.x0) x0 = v.x0;
-		if (x0 < c.x0) x0 = c.x0;
-		if (x1 > v.x1) x1 = v.x1;
-		if (x1 > c.x1) x1 = c.x1;
-		if (y0 < v.y0) y0 = v.y0;
-		if (y0 < c.y0) y0 = c.y0;
-		if (y1 > v.y1) y1 = v.y1;
-		if (y1 > c.y1) y1 = c.y1;
-		if (x0 >= x1)
+	Rect r;
+	if (rect_part(b, vis, vis_size, clip, clip_size, left, top, w, h, r)) {
+		if (r.x0 >= r.x1)
 			return;
-		for (int y = y0; y < y1; y++)
-			wr.row(dst + (y - b.y0) * row_bytes + (x0 - b.x0) * bytes, picture + y * w + x0, x1 - x0);
+		for (int y = r.y0; y < r.y1; y++)
+			wr.row(dst + (y - b.y0) * row_bytes + (r.x0 - b.x0) * bytes, picture + y * w + r.x0, r.x1 - r.x0);
 		return;
 	}
 

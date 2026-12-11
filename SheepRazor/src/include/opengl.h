@@ -59,4 +59,10 @@ extern void GLGammaChanged(void);
 extern const uint8 *GLGammaBase(void);
 extern const uint8 *GLGammaRamp(void);
 
+// The guest's VBL interrupt, called by video drivers that support swaps
+// returning before the picture is read back: a picture still on its way
+// goes into its window here if the program made no call since. Without
+// these calls every swap waits for its picture.
+extern void GLVBL(void);
+
 #endif

@@ -2185,22 +2185,33 @@ copying it into the guest's pixels.
   | 16 bits, through a ramp | 1.87 ms | 0.52 ms |
 
 - Quake III demo, demo001 timedemo on 9.0.4 at 1024x768, Millions,
-  builds before and after run in turn. `sample` ran for 5 s from 8 s
-  into the timedemo. Samples are of the emulator thread. "Copy" is the
-  old copy with its region mask, or `gl_pixels::put`. "Wait" is
-  `SDL_WaitForGPUFences`.
+  builds before and after run in turn. `sample` ran for 5 s. Samples
+  are of the emulator thread. "Copy" is the old copy with its region
+  mask, or `gl_pixels::put`. "Wait" is `SDL_WaitForGPUFences`.
 
-  | Run | Build | fps | Thread | present | Copy | Wait |
-  |---|---|---|---|---|---|---|
-  | 1 | before | 51.4 | 2881 | 271 (9.4%) | 150 | 85 |
-  | 2 | after | 54.3 | 2810 | 153 (5.4%) | 41 | 88 |
-  | 3 | before | 50.9 | 2867 | 254 (8.9%) | 151 | 81 |
-  | 4 | after | 53.9 | 2813 | 163 (5.8%) | 58 | 77 |
+  | Run | Sampled from | Build | fps | Thread | present | Copy | Wait |
+  |---|---|---|---|---|---|---|---|
+  | 1 | 8 s | before | 51.4 | 2881 | 271 (9.4%) | 150 | 85 |
+  | 2 | 8 s | after | 54.3 | 2810 | 153 (5.4%) | 41 | 88 |
+  | 3 | 8 s | before | 50.9 | 2867 | 254 (8.9%) | 151 | 81 |
+  | 4 | 8 s | after | 53.9 | 2813 | 163 (5.8%) | 58 | 77 |
+  | 5 | 14 s | before | 45.8 | 2649 | 332 (12.5%) | 179 | 114 |
+  | 6 | 14 s | after | 49.4 | 2698 | 210 (7.8%) | 39 | 131 |
+  | 7 | 14 s | before | 47.9 | 2714 | 396 (14.6%) | 208 | 142 |
+  | 8 | 14 s | after | 47.3 | 2520 | 204 (8.1%) | 9 | 146 |
 
-  - Other emulators were running on the Mac throughout, so the fps may
-    move with load; the sample counts are the firmer measure.
-  - Here present was 9% of the thread, not 19%. The JIT branch's
-    profile was taken elsewhere and its conditions were not compared.
+  - Runs 1 to 4 began sampling 8 s after Return was sent to start the
+    timedemo, and the window overlapped the level loading: timing the
+    calls themselves (below) gave present about 12% of the frame.
+    Runs 5 to 8 began at 14 s, inside the demo, and agree with that.
+  - Other emulators were running on the Mac throughout, three of them
+    busy during runs 5 to 8, so the fps moves with load; the sample
+    counts are the firmer measure.
+  - In the demo proper present went from 12.5–14.6% of the thread to
+    about 8%, nearly all of it the wait for the GPU. The JIT branch's
+    19% was taken elsewhere, with its conditions not compared.
+  - Run 8's copy count (9 against 39 to 58) is unexplained: the gamma
+    ramp was the same as in the other runs.
 - The picture is the same. With `glgamma true` and `false`, testctl took
   shots of Quake's menu at 30, 34 and 38 s after launch, with each build.
   Rows 259 to 767, below the menu's animated part, match pixel for
