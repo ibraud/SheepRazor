@@ -271,6 +271,7 @@ static std::atomic<int> on(-1);					// Read from several threads; -1 until SS_FR
 static std::atomic<uint64> count[N], ns[N];
 static std::atomic<uint64> upload_bytes, upload_faults, compare_bytes, compares_changed;
 static std::atomic<uint64> torn_compares, torn_uploads, uploads_same, writes_skipped;
+static std::atomic<uint64> compares_deferred;		// Compares put off while a picture was being written
 static std::atomic<bool> pending_torn;
 static std::atomic<uint32> compared_writes;		// Writes finished before the last changed compare
 static std::atomic<uint64> first_write_end;		// End of the first write since the last compare, 0 if none
@@ -299,6 +300,13 @@ struct Timer {
 	Timer(int k_) : k(k_), t0(now()) {}
 	~Timer() { add(k, t0); }
 };
+
+// Redraw thread: a compare put off, a picture being written
+static void write_skip(void)
+{
+	if (enabled())
+		compares_deferred.fetch_add(1, std::memory_order_relaxed);
+}
 
 // Emulation thread: a write into the guest frame has ended
 static void written(void)
@@ -399,6 +407,8 @@ static void report(void)
 	snprintf(buf, sizeof(buf), " | upload %.1fMB/s compare-copied %.1fMB/s changed %.1f/s torn-compares %.1f/s torn-uploads %.1f/s uploads-no-new-write %.1f/s writes-never-uploaded %.1f/s",
 		upload_bytes.exchange(0) / 1e6 / s, compare_bytes.exchange(0) / 1e6 / s, compares_changed.exchange(0) / s,
 		torn_compares.exchange(0) / s, torn_uploads.exchange(0) / s, uploads_same.exchange(0) / s, writes_skipped.exchange(0) / s);
+	line += buf;
+	snprintf(buf, sizeof(buf), " compares-deferred %.1f/s", compares_deferred.exchange(0) / s);
 	line += buf;
 	const uint64 uf = upload_faults.exchange(0);
 	if (uploads) {
@@ -4441,6 +4451,13 @@ static void video_refresh_window_static(void)
 	// Update display (static variant)
 	static uint32 tick_counter = 0;
 	if (++tick_counter >= frame_skip) {
+		// SheepRazor: not while OpenGL or RAVE writes a picture into the
+		// frame, which the compare would find half written; the next
+		// refresh tries again
+		if (frame_write_seq.load() & 1) {
+			frame_stats::write_skip();
+			return;
+		}
 		// SheepRazor: less often while the frame stays the same
 		static QuietCompare quiet;
 		if (!quiet.due())
