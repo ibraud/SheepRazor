@@ -1788,6 +1788,22 @@ bool VideoInit(bool classic)
 			seamless_mode = true;
 			seamless_per_window = strncmp(mode_str, "seamless/overlay", 16) != 0;
 			seamless::SetPerWindow(seamless_per_window);
+#ifdef SDL_PLATFORM_MACOS
+			// Without "displays N" the guest gets one display per host
+			// display, up to four, as there are now: the name registry
+			// that gives the guest its displays is built once, at startup.
+			// (macOS only: other hosts have not shown the others yet.)
+			if (seamless_per_window && PrefsFindInt32("displays") == 0) {
+				int n = 0;
+				SDL_DisplayID *ids = SDL_GetDisplays(&n);
+				SDL_free(ids);
+				if (n > 4)
+					n = 4;
+				if (n > 1)
+					PrefsReplaceInt32("displays", n);
+				seamless::DebugLog("displays: %d on the host, so %d for the guest (prefs item \"displays\" not given)", n, n > 1 ? n : 1);
+			}
+#endif
 			display_type = DISPLAY_CHROMAKEY;
 			default_width = sdl_display_width();
 			default_height = sdl_display_height();

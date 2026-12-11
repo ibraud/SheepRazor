@@ -167,7 +167,7 @@ has its own redraw path and ignores it.
 | Feature | Prefs | Notes |
 |---|---|---|
 | Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison; set `frameskip 1` with it. |
-| More displays | `displays N` (1–4) | Trial: the guest has them, but only the first is shown on the host. |
+| More displays | `displays N` (1–4) | macOS. Without it, one guest display per host display at startup; `displays 1` keeps one. Desktop mode (Ctrl-F2) shows the main display only. |
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
 | JIT | `jit true` | Apple silicon only. Off by default. |

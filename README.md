@@ -169,8 +169,8 @@ Seamless mode
 - Clicks outside guest windows go to the host.
 - Ctrl-F2 shows the whole guest screen, desktop included, in a full-screen
   Space, and hides it again.
-- Up to four guest displays in seamless mode (in progress: the guest has
-  them, but only the first is shown on the host so far).
+- Up to four guest displays in seamless mode, one per host display (macOS;
+  the guest's main display is the host's primary one).
 
 3D for the guest
 - A RAVE (QuickDraw 3D Accelerator) drawing engine provided by the
@@ -258,7 +258,7 @@ In the prefs file:
 | `screen seamless/overlay` | The earlier stage: one transparent window carries all guest windows |
 | `screen win/W/H` | The whole guest screen in one window, W by H |
 | `frameskip N` | In window mode, redraw every Nth tick of 60 a second; the default, 8, is slow, so use 1 |
-| `displays N` | Guest displays in seamless mode, 1 to 4 (only the first is shown on the host so far) |
+| `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
 | `jit true` | The AArch64 JIT, on arm64 hosts |
