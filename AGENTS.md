@@ -220,7 +220,9 @@ has its own redraw path and ignores it.
 
    Mac OS 8.6 has no OpenGL of its own, and our library works there
    alone. Apple's OpenGL 1.0, from the 8.6 CD's Macintosh SW folder, also
-   installs; move its OpenGLLibrary out in the same way. Its
+   installs; move its OpenGLLibrary out in the same way. Programs that
+   also import Apple's OpenGLMemory, such as the Quake III demo
+   (`glmGetInteger`), need OpenGL 1.0 installed for it. Its
    OpenGLUtility (GLU) has not been tried with our library (see PLAN.md
    on `glc_cc`).
 

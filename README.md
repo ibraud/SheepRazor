@@ -130,8 +130,10 @@ open -a /path/to/SheepRazor.app --args /path/to/NAME.sheepvm
    moves Apple's out of the Extensions folder. Leave that line out if the
    file is not there. Mac OS 8.6 has no OpenGL of its own, and our library
    works there alone. Apple's OpenGL 1.0, from the 8.6 CD's Macintosh SW
-   folder, also installs; move its OpenGLLibrary out in the same way. Its
-   OpenGLUtility (GLU) has not been tried with our library.
+   folder, also installs; move its OpenGLLibrary out in the same way.
+   Programs that also need Apple's OpenGLMemory, such as the Quake III
+   demo, need OpenGL 1.0 installed for it. Its OpenGLUtility (GLU) has not
+   been tried with our library.
 4. Start the VM again. In the Monitors control panel, choose Thousands or
    Millions of colours: RAVE and OpenGL need them.
 

@@ -1868,7 +1868,8 @@ as on 8.6.
 
 The CD images listed here (8.6, and the 9.0.4 one the VMs came from)
 have no OpenGL program; the 9.0.4 Internal Edition on the share was
-not listed, and the games that use OpenGL are kept out of these tests.
+not listed, and the games that use OpenGL were kept out of these tests
+until the user allowed the Quake III demo (below).
 So `tools/gl/mkgltest.py` makes a program. It opens a 320x240 window,
 turns a triangle on a blue clear for 20 seconds, and quits by itself;
 its docstring says what the screen should show. It imports only
@@ -1897,6 +1898,57 @@ every process named SheepRazor. After the program quit, the emulator
 had one more host window, 368x24 at the bottom left of the screen;
 by size and place it is the Control Strip, which 8.6 shows by default,
 but `guestwin.py` did not list it.
+
+Quake III Arena demo on 8.6 and 9.0.4 (2026-12-10, allowed by the user;
+the game, version 1.11, copied from the user's 9.0.4 VM). It imports
+OpenGLLibrary (87 names), OpenGLMemory (only `glmGetInteger`),
+InputSprocketLib, and DrawSprocketLib weakly. Clean 8.6 has no
+OpenGLMemory and the import is not weak, so on 8.6 Quake needs Apple's
+OpenGL 1.0 installed beside ours, with Apple's OpenGLLibrary moved out.
+That is read from the import table: Quake was not tried on 8.6 without
+1.0.
+
+The set-up for each run:
+
+- The game and its `demoq3` folder in Startup Items, with the user's own
+  `q3config.cfg` (mode 6, 1024x768 fullscreen, `com_maxfps 85`, intro
+  skipped).
+- An `autoexec.cfg` that turns sound off (the VMs run `nosound`) and sets
+  `nextdemo` to `gfxinfo; condump q3td.txt; quit`. Version 1.11 opened
+  `qconsole.log` only at quit, so the console dump is the record.
+- The timedemo typed into Quake's console through testctl `key`:
+  backquote, then `vstr td`, with `td` set to
+  `com_maxfps 0; timedemo 1; demo demo001`.
+- JIT on, window mode, `frameskip 1`, no `GL_LOG`, and a fresh copy of the
+  disk each run. The two guests alternated.
+
+On both guests the main menu draws at 1024x768 and demo001 plays with
+its level, models and status bar; the game then quits to the Finder.
+Quake reports:
+
+- GL_VENDOR "SheepRazor", GL_RENDERER "SheepRazor OpenGL", GL_VERSION 1.1,
+  and no extensions;
+- `PIXELFORMAT: color(24-bits) Z(16-bit) stencil(0-bits)`;
+- rendering primitives `multiple glArrayElement`.
+
+`RAVE_LOG` was set in every run and no log was written, so Quake through
+our OpenGL library never calls the RAVE engine.
+
+| Guest | InputSprocket | demo001 timedemo, 1346 frames | Menu frames in 5 s |
+|---|---|---|---|
+| 8.6, Apple's OpenGL 1.0 with ours | 1.4.1 | 25.3 s, 53.3 fps; 24.8 s, 54.4 fps | 455, 455, 455 |
+| 9.0.4, ours | 1.7.2 | 24.5 s, 55.0 fps; 24.8 s, 54.3 fps | 335, 338 |
+
+- The timedemo is the same on both guests within the spread between runs.
+- A first 8.6 run is left out: it ran before `condump` was added, so its
+  result line went nowhere. From Return to the Finder it took 37 s, like
+  the others.
+- Menu frames were counted with testctl `fps` on a row through the flame
+  logo, with the cap at 85. 8.6 runs at the cap (11 ms frames give 91 a
+  second); 9.0.4 at about 67. Not investigated; the InputSprocket
+  versions differ, but that is only a guess.
+- Load: another agent's emulator ran at 45 to 115% CPU during some runs
+  on each guest.
 
 ## 4. Testing
 
