@@ -23,7 +23,7 @@ Read these alongside this file:
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
 | macOS on Intel | Upstream supports it. Not built on this fork. |
-| Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb) and headless. Not tried on a physical display or under Wayland. Sound, networking, RAVE, OpenGL and seamless mode not tried there. See PLAN.md, "Linux arm64". |
+| Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb) and headless. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display or under Wayland; seamless mode not tried. See PLAN.md, "Linux arm64". |
 | Linux on x86-64 | Not built on this fork. |
 | Windows (MinGW, 32-bit) | Built once on this fork. Booting a guest there is unverified, and the build still produces `SheepShaver.exe`. |
 | Haiku | Not ported. |
@@ -311,7 +311,9 @@ take a file path.
   does standard error say anything?
 - Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
   the host side alone. The build commands are at the top of their
-  sources.
+  sources. On Linux without a display, run them (and the emulator) with
+  `SDL_VIDEO_DRIVER=offscreen`: SDL's GPU API finds no backend with no
+  video driver at all.
 
 ### Seamless mode and display
 

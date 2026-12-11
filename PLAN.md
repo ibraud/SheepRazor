@@ -1923,6 +1923,40 @@ Networking and sound (2026-12-10), with the JIT off and on:
   25500, silence between. Silent until Built-in was selected under
   Output: the test disk had none, as AGENTS.md warns.
 
+RAVE and OpenGL on the GPU (2026-12-10). The Pi's Vulkan drivers are
+Mesa 26.2.7's V3DV (V3D 7.1.7, Vulkan 1.3) and llvmpipe; SDL's GPU API
+takes V3D by default (`SDL_LOGGING=gpu=info` names the device). It
+needs a video driver: with none (no `DISPLAY`) it finds no backend; with
+`SDL_VIDEO_DRIVER=offscreen` it makes a Vulkan device without a display,
+so the runs below were headless.
+
+- `tools/rave/gputest`: all checks pass on V3D, and on llvmpipe
+  (`VK_DRIVER_FILES` set to its ICD file).
+- `tools/gl/gltest`: 0 of 67 checks failed on V3D.
+- `tools/sdlcap` under Xvfb: 0 failures, after it learnt X11 and Wayland
+  window handles (it knew only Cocoa's and Win32's). Xvfb has no window
+  manager, so this says SDL took the calls, not that they worked.
+- The plain test program of `tools/gl/mkgltest.py` (on the macos86
+  branch, not on main; run from a copy) on 9.0.4 with the JIT, with this
+  tree's OpenGL and RAVE plug-ins: the window's edges are (0, 64, 128)
+  and its centre grey, as the program's notes say. 22,167 swaps in its
+  20 s, about 1,100 a second.
+- Quake III demo, on a copy of the Quake disk used for the JIT timings, with this
+  tree's plug-ins, window mode 1024×768, JIT, `nosound`: `timedemo`
+  demo001 ran 1346 frames in 67.5 s, 19.9 fps, drawn correctly
+  (screenshot mid-demo). A second run, with `top` and `perf` sampling
+  part of it, gave 18.4 fps. On the Mac, main's build gives 47.9–55.3
+  fps on the same disk and demo (runs from the JIT work, not yet in this log).
+- The Pi is held back by the processor, not the GPU. In the demo the
+  emulator thread used about 98% of a core and the redraw thread 7%. A
+  15 s `perf` sample (from about 22 s after the keys, so partly the map
+  loading): Mesa and the V3D driver 3%; the block lookup
+  (`ppc_jit_aarch64_compile`, `jit_compile_block`) 14%; generated code
+  22%; the interpreter 6%; `jit_sync_written` 3%; per swap, the copy of
+  the picture into the guest's screen (`memcpy` 7%, `present` 5%) and
+  the window's visible region (`and_region`, 4%); the redraw thread 10%
+  (`memcmp` 6.5%). glibc picks `__memcpy_generic` on this core.
+
 Speed: the Graphing Calculator bench as in the Windows notes, but at
 1024×768 and with the window not zoomed (the offscreen limit). Graphing
 Calculator starts from Startup Items; after 25 s, Demo > Surfaces;
@@ -1974,8 +2008,6 @@ Open on Linux:
 
 - A physical display: the Pi's own desktop session (Wayland, or X11)
   untried; only Xvfb and the offscreen driver so far.
-- RAVE and OpenGL on the Pi's V3D (Vulkan): not tried. Next: tools/sdlcap,
-  tools/rave/gputest and tools/gl/gltest, then the Quake III demo.
 - 4 KB pages: untested. The Pi 5 also ships a kernel with 4 KB pages and
   39-bit user addresses, where 0x400000000000 does not fit; the offset
   test would stop configure, and `--enable-addressing=direct,OFFSET`
