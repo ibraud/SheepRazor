@@ -509,6 +509,10 @@ static bool title_point(const std::vector<Window> &ws, uint32 addr, int width, i
 // other display gets a window here, the size of the display, shown only
 // while a menu is open or the button has been held a moment. It then takes
 // the mouse everywhere, as the main overlay does.
+// Like the main overlay, which the host hides (hidesOnDeactivate), it is
+// shown only while the emulator is the active application. A test press
+// in an emulator running in the background showed it over the whole
+// display, and the user's clicks there went to the emulator.
 struct ExtraOverlay {
 	SDL_Window *win;
 	SDL_Renderer *ren;
@@ -533,7 +537,7 @@ static void overlay_frame(const uint8 *pixels, int pitch, int width, bool swap)
 {
 	const uint8 *mask = Mask();
 	button_ticks = GuestButtonDown() ? button_ticks + 1 : 0;
-	const bool active = mask && pixels && !in_space() && (button_ticks > 6 || MenuOpen());
+	const bool active = mask && pixels && !in_space() && seamless_app_active() && (button_ticks > 6 || MenuOpen());
 	for (size_t k = 1; k < 8; k++) {
 		ExtraOverlay &o = overlays[k];
 		if (k >= disp.size() || (o.win && (o.w != disp[k].w || o.h != disp[k].h))) {
