@@ -1039,8 +1039,9 @@ Not done or not checked:
 - Nothing of this was seen by a person: real clicks and drags on the
   second display, the pointer crossing between displays, how it looks
   when the overlay appears.
-- The guest's displays must be asked for with `displays N`; it does not
-  follow the number of host displays at startup.
+- ~~The guest's displays must be asked for with `displays N`; it does not
+  follow the number of host displays at startup.~~ Fixed 2026-12-10 on
+  macOS: without the item, one per host display at startup.
 - The main guest display is always the host's primary display. If the
   guest makes another display its main one (menu bar moved in Monitors),
   the menu bar is not shown.
@@ -1801,6 +1802,96 @@ Not yet checked: whether Quake's OpenGL output reached the window at
 
 Candidate fix: a default of 1 in this tree, after measuring the idle CPU
 cost.
+
+### Seamless fixes: desktop mode, mouse grab, displays (branch seamless-fixes, 2026-12-10)
+
+Four goals from the owner: the menu bar missing after desktop mode
+(Ctrl-F2) and back; glitches and Finder window order in desktop mode;
+the mouse grab for a full-screen game started from seamless mode; working
+multi-display. Plus the anomaly below. Tested in a background VM (`open
+-g`), so never the real full-screen Space (entering it needs the
+emulator to be the active application); what needs a person is listed at
+the end.
+
+**The anomaly.** After a seamless session with the 0.1.0 build,
+hostcheck counted 5 guest windows against 7 host windows. Two of the
+extra ones were a 3440x1440 "SheepRazor" window at alpha 1 and a 3440x32
+window at alpha 0 at y=-32. That is what macOS shows for a window in a
+full-screen Space: the window at display size, and the title-bar window
+above the screen. So the overlay was still full-screen. That matches the
+missing menu bar: the guest's menu bar is drawn by the overlay. Two
+causes, neither confirmed:
+- The way out of the Space asked to leave once only. If the request was
+  lost (the Space still animating in, the application inactive), the
+  overlay stayed in the Space.
+- hostcheck counted the host windows of every SheepRazor process, and
+  several VMs were running.
+
+Changes:
+- hostcheck now counts only the windows of the process listening on the
+  port (`lsof`), with `--pid` and `--label` to choose by hand, and
+  reports desktop mode.
+- The way out of the Space asks again every 3 seconds until the overlay
+  is out. It also leaves from any state when desktop mode was switched
+  off. On the way back the overlay's collection behaviour is put back as
+  it was before the Space, and its size, position and contents are set
+  again. The log says what the overlay is a second later
+  (`seamless_overlay_describe`).
+
+**Window order in desktop mode.** A window shown while the Space is
+active lands on that Space, over the guest screen, and its host order no
+longer matches the guest's. Now host windows made during desktop mode
+are made but not shown (`HostWin::held`). When desktop mode ends they are
+shown, all windows are placed again, and for 90 ticks host order changes
+are not taken for user raises (`space_quiet`), so restacking sets the
+order. testctl `debug space on|off` makes the host code act as if in
+desktop mode without the Space, for tests. Checked that way: a Finder
+window opened during "desktop mode" was held back (hostcheck 5 guest, 4
+host), shown afterwards (5/5, order right); a back window raised during
+it ended in the right order (6/6); the same with two guest displays.
+
+**Mouse grab.** Seamless mode never grabbed the mouse (`want = false` in
+`auto_mouse_grab`), so a game reading the mouse through its own ADB
+handler (InputSprocket) got no movement. Now the automatic grab works as
+in window mode:
+- "the window has the focus" means any of our windows (the game's host
+  window holds it, seldom the overlay);
+- SDL keeps relative mode per window, in force while that window has the
+  focus, so a grab is set on all our windows, and the VBL tick keeps new
+  ones in step;
+- while grabbed the overlay takes every press over the main display: the
+  hidden host pointer stands still, and a press let through would land in
+  another application;
+- presses skip the seamless filtering and the right-button-as-Control
+  conversion while grabbed.
+
+The host cursor is hidden while grabbed. Seamless mode has no guest
+cursor of its own to draw, so a game that shows the system's arrow
+while it holds the mouse shows none. Grabs and releases go to
+SEAMLESS_LOG with the focus window. Checked only that nothing grabs
+without such a handler: the Finder and Kid Pix Studio Deluxe (full
+screen) keep the system's handler (testctl `adb`). The test disk has no
+InputSprocket game.
+
+**Displays.** Without `displays N`, seamless mode on macOS now gives the
+guest one display per host display at startup, up to four. The count is
+taken in VideoInit, before the guest builds the name registry.
+`displays 1` keeps one. With the development Mac's two displays the
+guest got a second display. It took the built-in display's size less its
+menu bar, 1512x949, and sat at 3440,491 on the host.
+
+**Needs the owner's hands (not checked):**
+- Ctrl-F2 into the Space and out again, a few times: the menu bar should
+  be there after each return. Log lines: "desktop mode: back after",
+  "a second after coming back", and "asking again" if a request was lost.
+- A Finder window opened during desktop mode: after Ctrl-F2 back, it
+  should be in front and in the right order (with the application
+  active, the path that the quiet ticks cover).
+- A full-screen InputSprocket game from seamless mode. Expected: "Mouse:
+  grabbed for the program" in standard error; the pointer moves the
+  game's view; Cmd-Tab away lets go; coming back grabs again; Ctrl-F5
+  lets go and holds; quitting the game lets go ("the program is gone").
+- A window dragged to the second display, and the pointer crossing over.
 
 ## 4. Testing
 
