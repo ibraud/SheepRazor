@@ -25,8 +25,10 @@
  *    key CODE             press and release
  *    shot PATH            write the guest screen to a 24-bit BMP file
  *    desktop on|off       -> ok (seamless mode: show or hide the guest desktop)
- *    seamless             -> ok win X Y guest X Y opaque 0|1 desktop 0|1 button 0|1 menu 0|1 space N (host pointer as seamless mode sees it;
- *                            space: 1 the guest screen is in a full-screen Space or on its way, 2 the test switch below)
+ *    seamless             -> ok win X Y guest X Y opaque 0|1 desktop 0|1 button 0|1 menu 0|1 space N auto N (host pointer as seamless
+ *                            mode sees it; space: 1 the guest screen is in a full-screen Space or on its way, 2 the test
+ *                            switch below; auto: 1 desktop mode is on for a full-screen program, +2 that is enabled)
+ *    autodesktop on|off   -> ok (desktop mode for full-screen programs, as the prefs item autodesktop)
  *    seamless displays    -> ok origin X Y display X Y W H HX HY ... (the displays host windows are cut to, main first:
  *                            canvas origin in guest coordinates, each one's place on the canvas and its host position)
  *    debug noraise|nooverlay|space on|off   seamless mode fault-finding switches (space: the host windows act
@@ -36,6 +38,8 @@
  *    cursor               -> ok guest 0|1 host 0|1 displays D1 D2 ... hot X Y (the guest shows its cursor on
  *                            some display; SDL shows the host cursor; each display's state; the hot spot)
  *    peek ADDR LEN        -> ok HEXBYTES (guest memory, at most 1024 bytes)
+ *    poke ADDR HEXBYTES   -> ok (write guest low memory or RAM, at most 16 bytes; e.g. poke 0xbaa 0000 hides the
+ *                            menu bar as a full-screen game does)
  *    fps X Y W MS         -> ok CHANGES MS (watch W pixels of screen row Y from X for MS
  *                         milliseconds and count how often they change: frames drawn there)
  *    quit                 close this connection
@@ -52,6 +56,7 @@
 #include "seamless.h"
 #include "seamless_host.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -541,10 +546,15 @@ static std::string handle(const std::string &line)
 	if (!strcmp(cmd, "seamless")) {
 		const seamless::TickInfo t = seamless::GetTickInfo();
 		char buf[160];
-		snprintf(buf, sizeof(buf), "ok win %d %d guest %d %d opaque %d desktop %d button %d menu %d space %d", t.win_x, t.win_y, t.guest_x, t.guest_y,
+		snprintf(buf, sizeof(buf), "ok win %d %d guest %d %d opaque %d desktop %d button %d menu %d space %d auto %d", t.win_x, t.win_y, t.guest_x, t.guest_y,
 			(int)t.opaque, (int)seamless::ShowDesktop(), (int)seamless::GuestButtonDown(), (int)seamless::MenuOpen(),
-			(int)seamless::space_mode | (seamless::debug_space ? 2 : 0));
+			(int)seamless::space_mode | (seamless::debug_space ? 2 : 0),
+			(int)seamless::auto_desktop.Owned() | (seamless::auto_desktop.Enabled() ? 2 : 0));
 		return buf;
+	}
+	if (!strcmp(cmd, "autodesktop")) {
+		seamless::auto_desktop.Enable(!strcmp(args, "on"));
+		return "ok";
 	}
 	if (!strcmp(cmd, "debug")) {
 		char what[32] = "", val[8] = "";
@@ -601,6 +611,25 @@ static std::string handle(const std::string &line)
 			r += hex;
 		}
 		return r;
+	}
+	if (!strcmp(cmd, "poke")) {
+		unsigned long addr = 0;
+		char hex[40] = "";
+		if (sscanf(args, "%li %39s", (long *)&addr, hex) != 2 || strlen(hex) % 2 || strlen(hex) > 32)
+			return "err usage: poke ADDR HEXBYTES (1..16 bytes)";
+		const unsigned long len = strlen(hex) / 2, end = addr + len;
+		if (!(end <= 0x3000 || (addr >= RAMBase && end <= (unsigned long)RAMBase + RAMSize)))
+			return "err address not low memory or RAM";
+		uint8 bytes[16];
+		for (unsigned long i = 0; i < len; i++) {
+			unsigned int b;
+			if (!isxdigit((unsigned char)hex[2 * i]) || !isxdigit((unsigned char)hex[2 * i + 1]) || sscanf(hex + 2 * i, "%2x", &b) != 1)
+				return "err bad hex";
+			bytes[i] = (uint8)b;
+		}
+		for (unsigned long i = 0; i < len; i++)
+			WriteMacInt8((uint32)(addr + i), bytes[i]);
+		return "ok";
 	}
 	if (!strcmp(cmd, "regs")) {
 		// regs: pc, lr, ctr, r1, r2, then the return addresses saved along

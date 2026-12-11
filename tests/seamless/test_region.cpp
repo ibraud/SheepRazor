@@ -129,10 +129,137 @@ static int test_raises(void)
 	return fails;
 }
 
+// Desktop mode for full-screen programs: AutoDesktop fed a timeline of the
+// guest's menu bar, hidden or shown, one tick at a time. Desktop mode
+// follows what it says at once; the user may turn it on or off between.
+struct AutoSim {
+	seamless::AutoDesktop a;
+	bool desktop;
+	int ons, offs;
+	AutoSim() : desktop(false), ons(0), offs(0) {}
+	void run(int ticks, bool hidden, bool settled = true)
+	{
+		for (int i = 0; i < ticks; i++) {
+			const int d = a.Tick(hidden, desktop, settled);
+			if (d > 0) { desktop = true; ons++; }
+			if (d < 0) { desktop = false; offs++; }
+		}
+	}
+};
+
+static int test_auto_desktop(void)
+{
+	int fails = 0;
+	#define AUTO_CHECK(cond, what) do { if (!(cond)) { printf("FAIL: auto desktop: %s\n", what); fails++; } } while (0)
+	{	// The Quake III demo: menu bar hidden for the game; at quit back
+		// for 46 ms (3 ticks), hidden again for about a second, then back
+		AutoSim s;
+		s.run(600, false);
+		s.run(29, true);
+		AUTO_CHECK(!s.desktop, "on before half a second");
+		s.run(1, true);
+		AUTO_CHECK(s.desktop && s.a.Owned(), "not on after half a second");
+		s.run(1750, true);
+		s.run(3, false);
+		s.run(62, true);
+		AUTO_CHECK(s.desktop && s.offs == 0, "the 46 ms blip at quit turned it off");
+		s.run(89, false);
+		AUTO_CHECK(s.desktop, "off before a second and a half");
+		s.run(1, false);
+		AUTO_CHECK(!s.desktop && s.ons == 1 && s.offs == 1, "not off after a second and a half");
+	}
+	{	// A blip of hidden: nothing
+		AutoSim s;
+		s.run(3, true);
+		s.run(300, false);
+		AUTO_CHECK(s.ons == 0, "a 3-tick hide turned it on");
+	}
+	{	// On by hand before the program, or during the wait: never turned off
+		AutoSim s;
+		s.desktop = true;
+		s.run(300, true);
+		s.run(300, false);
+		AUTO_CHECK(s.desktop && s.ons == 0 && s.offs == 0, "turned off a desktop mode the user had on");
+		AutoSim t;
+		t.run(10, true);
+		t.desktop = true;
+		t.run(300, true);
+		t.run(300, false);
+		AUTO_CHECK(t.desktop && t.ons == 0 && t.offs == 0, "turned off a desktop mode the user put on during the wait");
+	}
+	{	// Turned off by hand during the program: stays off until the menu
+		// bar is back; the next program gets it again
+		AutoSim s;
+		s.run(30, true);
+		s.desktop = false;
+		s.run(600, true);
+		AUTO_CHECK(!s.desktop && s.ons == 1, "back on after the user turned it off");
+		s.run(3, false);
+		s.run(100, true);
+		AUTO_CHECK(!s.desktop && s.ons == 1, "a blip of menu bar ended the user's choice");
+		s.run(90, false);
+		s.run(30, true);
+		AUTO_CHECK(s.desktop && s.ons == 2, "not on for the next program");
+	}
+	{	// Turned off and on again by hand: the user's, never turned off
+		AutoSim s;
+		s.run(30, true);
+		s.desktop = false;
+		s.run(1, true);
+		s.desktop = true;
+		s.run(300, true);
+		s.run(300, false);
+		AUTO_CHECK(s.desktop && s.offs == 0, "turned off a desktop mode the user turned on again");
+	}
+	{	// The guest restarts during the program: its menu bar counts as not
+		// hidden until it is up again, and desktop mode goes
+		AutoSim s;
+		s.run(30, true);
+		s.run(300, true);
+		s.run(90, false);
+		AUTO_CHECK(!s.desktop && s.offs == 1, "still on after a restart");
+	}
+	{	// The program ends while the emulator is in the background: off
+		// when it is in front again, not before
+		AutoSim s;
+		s.run(30, true);
+		s.run(300, true);
+		s.run(300, false, false);
+		AUTO_CHECK(s.desktop, "off while in the background");
+		s.run(1, false);
+		AUTO_CHECK(!s.desktop, "not off once in front again");
+	}
+	{	// Waits for the Space to settle, and for two seconds after a switch
+		AutoSim s;
+		s.run(100, true, false);
+		AUTO_CHECK(!s.desktop, "on while not settled");
+		s.run(1, true);
+		AUTO_CHECK(s.desktop, "not on once settled");
+		s.run(60, false);
+		s.run(60, false, false);			// Into the Space: not counted
+		s.run(59, false);
+		AUTO_CHECK(s.desktop, "off within two seconds of going on");
+		s.run(1, false);
+		AUTO_CHECK(!s.desktop, "not off two seconds after going on");
+		s.run(119, true);
+		AUTO_CHECK(!s.desktop, "on again within two seconds of going off");
+		s.run(1, true);
+		AUTO_CHECK(s.desktop && s.ons == 2, "not on again two seconds after going off");
+	}
+	{	// Turned off in the prefs: never on
+		AutoSim s;
+		s.a.Enable(false);
+		s.run(600, true);
+		AUTO_CHECK(!s.desktop && s.ons == 0, "on although turned off");
+	}
+	#undef AUTO_CHECK
+	return fails;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "--pure")) {
-		int f = test_raises();
+		int f = test_raises() + test_auto_desktop();
 		printf(f ? "FAILED\n" : "ok\n");
 		return f ? 1 : 0;
 	}

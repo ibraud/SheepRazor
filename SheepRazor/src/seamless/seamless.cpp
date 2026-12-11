@@ -219,6 +219,43 @@ void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy)
 }
 
 
+/*
+ *  Desktop mode for a program that takes the whole screen
+ */
+
+AutoDesktop auto_desktop;
+
+int AutoDesktop::Tick(bool hidden, bool desktop, bool settled)
+{
+	const int most = 1 << 30;
+	hidden_ticks = hidden ? (hidden_ticks < most ? hidden_ticks + 1 : most) : 0;
+	shown_ticks = hidden ? 0 : (shown_ticks < most ? shown_ticks + 1 : most);
+	if (settled && rest > 0)		// The wait after a switch starts once it is over
+		rest--;
+	if (owned && !desktop) {
+		// Turned off by the user, or the Space was left or never reached:
+		// not again for this program
+		owned = false;
+		refused = true;
+	}
+	if (refused && shown_ticks >= LEAVE_TICKS)
+		refused = false;
+	if (!settled || rest > 0)
+		return 0;
+	if (enabled && !owned && !refused && !desktop && hidden_ticks >= ENTER_TICKS) {
+		owned = true;
+		rest = REST_TICKS;
+		return 1;
+	}
+	if (owned && shown_ticks >= LEAVE_TICKS) {
+		owned = false;
+		rest = REST_TICKS;
+		return -1;
+	}
+	return 0;
+}
+
+
 #ifndef SEAMLESS_NO_GUEST
 
 /*

@@ -169,6 +169,7 @@ Seamless mode
 - Clicks outside guest windows go to the host.
 - Ctrl-F2 shows the whole guest screen, desktop included, in a full-screen
   Space, and hides it again.
+- A full-screen game gets that Space on its own while it runs.
 - Up to four guest displays in seamless mode, one per host display (macOS;
   the guest's main display is the host's primary one; not yet checked by
   hand).
@@ -263,6 +264,7 @@ In the prefs file:
 | `screen win/W/H` | The whole guest screen in one window, W by H |
 | `frameskip N` | In window mode, redraw every Nth tick of 60 a second; the default, 8, is slow, so use 1 |
 | `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
+| `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
 | `jit true` | The AArch64 JIT, on arm64 hosts |
@@ -288,6 +290,10 @@ guest's Special > Shut Down.
 The guest desktop and its icons are hidden. Ctrl-F2 (the emulator's hotkey
 modifier plus F2) shows the whole guest screen, desktop included, in a
 full-screen Space of its own (macOS), and Ctrl-F2 again goes back.
+A program that hides the guest's menu bar, as full-screen games do, gets
+the same desktop mode on its own, and the program's end takes it away
+again. Turned on or off by hand meanwhile, desktop mode is left as the
+user set it. `autodesktop false` turns this off.
 
 `screen seamless/overlay` is the simpler earlier stage: one transparent
 host window carries all guest windows. See [PLAN.md](PLAN.md) for what

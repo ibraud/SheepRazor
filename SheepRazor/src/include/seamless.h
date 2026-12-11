@@ -116,6 +116,34 @@ bool ReadGuestDisplays(std::vector<GuestDisplay> &out);
 // Move a raw QuickDraw region by dx,dy in place (unit tested)
 void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy);
 
+// Desktop mode on its own for a program that takes the whole screen, such
+// as a full-screen game: on while the guest's menu bar is hidden, off when
+// it is back (unit tested). Tick() is called once a tick with
+//   hidden   the guest hides the menu bar it has shown since it started
+//            (MBarHeight 0, no menu open),
+//   desktop  desktop mode is on,
+//   settled  a switch may happen now (the application is active, the Space
+//            is neither on its way in nor out, no button held),
+// and says whether to turn desktop mode on (+1) or off (-1). Each way waits
+// for the menu bar to stay so a while, and after a switch the next one
+// waits too: going into the Space and out of it is a visible animation.
+// Desktop mode is turned off only if this turned it on: if the user had
+// it on already, or turns it off or on meanwhile, it is theirs. Turned off
+// by them while the program runs, it stays off until the menu bar is back.
+class AutoDesktop {
+public:
+	enum { ENTER_TICKS = 30, LEAVE_TICKS = 90, REST_TICKS = 120 };
+	AutoDesktop() : enabled(true), owned(false), refused(false), hidden_ticks(0), shown_ticks(0), rest(0) {}
+	int Tick(bool hidden, bool desktop, bool settled);
+	void Enable(bool on) { enabled = on; }
+	bool Enabled(void) const { return enabled; }
+	bool Owned(void) const { return owned; }
+private:
+	bool enabled, owned, refused;
+	int hidden_ticks, shown_ticks, rest;
+};
+extern AutoDesktop auto_desktop;
+
 // Show the whole guest screen, desktop included, in the overlay (any thread).
 void SetShowDesktop(bool on);
 bool ShowDesktop(void);

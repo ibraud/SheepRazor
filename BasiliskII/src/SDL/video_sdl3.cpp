@@ -302,6 +302,14 @@ static void (*video_refresh)(void);
 // Prototypes
 static int redraw_func(void *arg);
 #ifdef ENABLE_SEAMLESS
+// The guest's own menu bar has been up since it last started: then
+// seamless::ResetCount() + 1, else something else. Set at present time,
+// read by desktop mode's switch for full-screen programs, once a tick.
+static std::atomic<uint32> seamless_mbar_up(0);
+// Desktop mode's Space has been reached and not yet left (read by the
+// event loop, set once a tick)
+static std::atomic<bool> seamless_space_reached(false);
+
 // Until the guest has drawn its menu bar, an empty one is shown in its
 // place: the host menu bar is already hidden by then, and the rows above
 // the guest's are already black. Drawn in the grays of the platinum
@@ -349,6 +357,7 @@ static void seamless_draw_blank_menubar(int w, int h)
 	}
 	if (seen && mbar > 0 && !drawn) {
 		drawn = true;
+		seamless_mbar_up = seamless::ResetCount() + 1;
 		seamless::DebugLog("the guest's menu bar is up since it started (height %d)", mbar);
 	}
 	static int last_mbar = 0x10000;		// No height read yet: out of int16's range
@@ -2820,6 +2829,30 @@ static void seamless_tick(void)
 		extern void seamless_overlay_describe(SDL_Window *window, char *buf, size_t size);
 		static int describe_in = 0;			// Ticks to a second look at the overlay after coming back
 		const bool in_space = (seamless_window_state(sdl_window) & 8) != 0;
+		// A program that takes the whole screen, such as a full-screen
+		// game, hides the guest's menu bar: desktop mode for as long as it
+		// is hidden (see AutoDesktop). (The guest also sets its height to
+		// 0 while a contextual menu is open.) The test switch stands in
+		// for the application being active, and keeps the Space away.
+		{
+			static bool pref_read = false;
+			if (!pref_read) {
+				pref_read = true;
+				seamless::auto_desktop.Enable(PrefsFindBool("autodesktop"));
+			}
+			const bool hidden = seamless_mbar_up == seamless::ResetCount() + 1
+				&& ReadMacInt16(0x0baa) == 0 && !seamless::MenuOpen();
+			const bool settled = (space_state == 0 || (space_state == 1 && space_seen))
+				&& (seamless_app_active() || seamless::debug_space) && !seamless::GuestButtonDown();
+			const bool was_owned = seamless::auto_desktop.Owned();
+			const int turn = seamless::auto_desktop.Tick(hidden, seamless::ShowDesktop(), settled);
+			if (turn) {
+				seamless::DebugLog(turn > 0 ? "desktop mode: on, for a program that hides the guest's menu bar"
+					: "desktop mode: off, the guest's menu bar is back");
+				seamless::SetShowDesktop(turn > 0);
+			} else if (was_owned && !seamless::auto_desktop.Owned())
+				seamless::DebugLog("desktop mode: turned off by the user or the host; not on again until the guest's menu bar is back");
+		}
 		const bool want_space = seamless::ShowDesktop();
 		// Out of the Space: through SDL if SDL has the window full-screen
 		// (it would otherwise take it back there), else as the window's own
@@ -2841,7 +2874,7 @@ static void seamless_tick(void)
 			leave();
 			space_state = 2;
 			space_ticks = 0;
-		} else if (space_state == 0 && want_space && seamless_app_active()) {
+		} else if (space_state == 0 && want_space && seamless_app_active() && !seamless::debug_space) {
 			seamless::DebugLog("desktop mode: entering a full-screen Space");
 			seamless_overlay_prepare_space(sdl_window);
 			SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY, "0");	// The guest has a menu bar of its own
@@ -2925,6 +2958,7 @@ static void seamless_tick(void)
 			seamless::DebugLog("desktop mode: a second after coming back, overlay: %s; app %s", desc, seamless_app_active() ? "active" : "inactive");
 		}
 		seamless::space_mode = space_state != 0;
+		seamless_space_reached = space_state == 1 && space_seen;
 	}
 #endif
 	if (space_state != 0)
@@ -3740,7 +3774,9 @@ static void handle_events(void)
 					// outlines, menus) is needed. End desktop mode.
 					// (A window the guest opens meanwhile is held back until
 					// desktop mode is over; see HostFrame.)
-					if (seamless::space_mode && event.button.windowID != SDL_GetWindowID(sdl_window)
+					// (Not while the Space is on its way in: a press then is
+					// no sign the user has gone back)
+					if (seamless::space_mode && seamless_space_reached && event.button.windowID != SDL_GetWindowID(sdl_window)
 					 && !seamless_window_on_active_space(sdl_window)) {
 						seamless::DebugLog("desktop mode: press in a guest window on another Space, leaving");
 						seamless::SetShowDesktop(false);
