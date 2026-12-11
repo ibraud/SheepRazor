@@ -116,6 +116,126 @@ static bool jit_log_ok(struct jit_log *l)
 	return false;
 }
 
+/* SS_JIT_STATS: lookups that found no block and nothing to compile, so
+ * that the interpreter ran the code at that PC. Counted by PC, with the
+ * instruction there, in a small table: a PC that finds no free slot near
+ * its own is counted only in the total. */
+#define JIT_MISS_SLOTS 4096
+static struct jit_miss { uint32_t pc, op; uint64_t n; const uint8_t *at; } jit_miss_tab[JIT_MISS_SLOTS];
+static uint64_t jit_miss_total, jit_miss_untabled, jit_miss_last;
+
+static void jit_miss_note(uint32_t pc, const uint8_t *at)
+{
+	jit_miss_total++;
+	uint32_t h = ((pc >> 2) * 2654435761u) >> 20;
+	for (int k = 0; k < 8; k++, h = (h + 1) & (JIT_MISS_SLOTS - 1)) {
+		struct jit_miss *m = &jit_miss_tab[h];
+		if (m->n == 0) {
+			m->pc = pc;
+			m->op = ((uint32_t)at[0] << 24) | ((uint32_t)at[1] << 16) | ((uint32_t)at[2] << 8) | at[3];
+			m->at = at;
+		}
+		if (m->pc == pc) {
+			m->n++;
+			return;
+		}
+	}
+	jit_miss_untabled++;
+}
+
+/* The instruction's opcode, with its extended opcode for 19, 31, 59 and 63 */
+static uint32_t jit_miss_class(uint32_t op)
+{
+	const uint32_t opc = op >> 26;
+	if (opc == 19 || opc == 31)
+		return opc * 10000 + ((op >> 1) & 0x3FF);
+	if (opc == 59 || opc == 63)
+		return opc * 10000 + (((op >> 1) & 0x1F) >= 16 ? (op >> 1) & 0x1F : (op >> 1) & 0x3FF);
+	return opc * 10000 + 9999;
+}
+
+/* Instructions from at to the end of the interpreter's block: up to and
+ * including a branch, sc, rfi, isync or an emulator op (opcode 6) */
+static int jit_miss_run(const uint8_t *at)
+{
+	for (int n = 1; n <= 64; n++, at += 4) {
+		const uint32_t op = ((uint32_t)at[0] << 24) | ((uint32_t)at[1] << 16) | ((uint32_t)at[2] << 8) | at[3];
+		const uint32_t opc = op >> 26, xo = (op >> 1) & 0x3FF;
+		if (opc == 16 || opc == 18 || opc == 17 || opc == 6
+		    || (opc == 19 && (xo == 16 || xo == 528 || xo == 50 || xo == 150)))
+			return n;
+	}
+	return 65;
+}
+
+static void jit_miss_report(void)
+{
+	static time_t last_time;
+	const time_t now = time(NULL);
+	const uint64_t delta = jit_miss_total - jit_miss_last;
+	const double secs = last_time ? (double)(now - last_time) : 0;
+	jit_miss_last = jit_miss_total;
+	last_time = now;
+	fprintf(stderr, "PPC-JIT-A64-MISS: lookups with no block %llu (%.0f a second), %llu of them at PCs not in the table\n",
+	        (unsigned long long)jit_miss_total, secs > 0 ? delta / secs : 0.0,
+	        (unsigned long long)jit_miss_untabled);
+	if (jit_miss_total == 0)
+		return;
+	/* The ten PCs missed most, and the ten instructions */
+	int top[10];
+	int ntop = 0;
+	for (int i = 0; i < JIT_MISS_SLOTS; i++) {
+		if (jit_miss_tab[i].n == 0)
+			continue;
+		int j;
+		if (ntop < 10)
+			j = ntop++;
+		else if (jit_miss_tab[top[9]].n >= jit_miss_tab[i].n)
+			continue;
+		else
+			j = 9;
+		top[j] = i;
+		for (; j > 0 && jit_miss_tab[top[j - 1]].n < jit_miss_tab[top[j]].n; j--) {
+			const int t = top[j]; top[j] = top[j - 1]; top[j - 1] = t;
+		}
+	}
+	for (int j = 0; j < ntop; j++) {
+		const struct jit_miss *m = &jit_miss_tab[top[j]];
+		fprintf(stderr, "PPC-JIT-A64-MISS:   pc %08x op %08x (%u.%u) %5.1f%%, then %d instructions interpreted\n",
+		        m->pc, m->op, jit_miss_class(m->op) / 10000, jit_miss_class(m->op) % 10000,
+		        m->n * 100.0 / jit_miss_total, jit_miss_run(m->at));
+	}
+	enum { NCLASS = 64 };
+	uint32_t cls[NCLASS];
+	uint64_t cnt[NCLASS];
+	int nc = 0;
+	for (int i = 0; i < JIT_MISS_SLOTS; i++) {
+		if (jit_miss_tab[i].n == 0)
+			continue;
+		const uint32_t c = jit_miss_class(jit_miss_tab[i].op);
+		int k = 0;
+		while (k < nc && cls[k] != c)
+			k++;
+		if (k == nc) {
+			if (nc == NCLASS)
+				continue;
+			cls[nc] = c;
+			cnt[nc++] = 0;
+		}
+		cnt[k] += jit_miss_tab[i].n;
+	}
+	for (int r = 0; r < 10 && r < nc; r++) {
+		int b = r;
+		for (int k = r + 1; k < nc; k++)
+			if (cnt[k] > cnt[b])
+				b = k;
+		const uint32_t tc = cls[b]; cls[b] = cls[r]; cls[r] = tc;
+		const uint64_t tn = cnt[b]; cnt[b] = cnt[r]; cnt[r] = tn;
+		fprintf(stderr, "PPC-JIT-A64-MISS:   instruction %u.%u %5.1f%%\n",
+		        cls[r] / 10000, cls[r] % 10000, cnt[r] * 100.0 / jit_miss_total);
+	}
+}
+
 static void jit_stats_report(void) {
 	if (jit_stats_on < 0) {
 		const char *e = getenv("SS_JIT_STATS");
@@ -139,6 +259,7 @@ static void jit_stats_report(void) {
 	fprintf(stderr, "PPC-JIT-A64-STATS: stores into lines with code %llu, over code %llu; FPRF updates compiled %llu, of them jumped over %llu\n",
 	        (unsigned long long)jit_stats.store_lines, (unsigned long long)jit_stats.store_hits,
 	        (unsigned long long)jit_stats.fprf_updates, (unsigned long long)jit_stats.fprf_dead);
+	jit_miss_report();
 }
 
 /* SS_JIT_DENY: instructions left to the interpreter, for finding a
@@ -4917,18 +5038,24 @@ bool ppc_jit_aarch64_compile(
 			out->complete     = cached->complete;
 			/* Its jump cache slot may hold another PC by now */
 			jit_jc_set(pc, cached->chain_code);
-			/* SS_JIT_STATS counts these with the compiles, as before */
-			if (jit_stats_on > 0) {
-				jit_stats.compiles++;
+			/* SS_JIT_STATS counts these with the compiles. The report reads
+			 * the clock, which on every hit would double the cost of a
+			 * return to the dispatcher, so it is only tried now and then. */
+			if (jit_stats_on > 0 && (++jit_stats.compiles & 1023) == 0)
 				jit_stats_report();
-			}
 			return true;
 		}
 	}
 
 	const uint32_t nc = (pc >> 2) & (JIT_NC_SIZE - 1);
-	if (jit_nc_pc[nc] == (pc | 1))
+	if (jit_nc_pc[nc] == (pc | 1)) {
+		if (jit_stats_on > 0) {
+			jit_miss_note(pc, host_base + (pc - guest_base));
+			if ((jit_miss_total & 1023) == 0)
+				jit_stats_report();
+		}
 		return false;
+	}
 
 	jit_cache_begin_write();
 	jit_writing = true;
@@ -4948,6 +5075,8 @@ bool ppc_jit_aarch64_compile(
 	}
 
 	if (!ok) {
+		if (jit_stats_on > 0 && pc - guest_base < region_size)
+			jit_miss_note(pc, host_base + (pc - guest_base));
 		jit_nc_pc[nc] = pc | 1;
 		if (pc < jit_nc_min) jit_nc_min = pc;
 		if ((uint64_t)pc + 4 > jit_nc_max) jit_nc_max = (uint64_t)pc + 4;

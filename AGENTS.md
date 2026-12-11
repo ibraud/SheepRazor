@@ -245,7 +245,10 @@ take a file path.
 
 - The JIT runs only with `jit true`, on Apple silicon. If a fault goes away
   with `jit false`, suspect the JIT (or timing).
-- `SS_JIT_STATS=1`: a line of compile and flush counts every 5 seconds.
+- `SS_JIT_STATS=1`: compile and flush counts every 5 seconds, and the
+  guest PCs where the dispatcher found no block (`PPC-JIT-A64-MISS`
+  lines), with the instruction at each. It costs a little on every return
+  to the dispatcher, so leave it off when timing.
 - `SS_JIT_SELFTEST=1`: runs the self-modifying-code tests at start and
   exits. Exit status 0 means they passed; it needs `jit true`, and exits 1
   without it.
