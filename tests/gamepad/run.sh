@@ -1,0 +1,9 @@
+#!/bin/sh
+# Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
+# Build and run the gamepad unit tests.
+set -e
+cd "$(dirname "$0")"
+out="${TMPDIR:-/tmp}/gamepad_test_twin"
+c++ -std=c++11 -O1 -Wall -I../../SheepRazor/src/include -o "$out" test_twin.cpp
+echo "== the rule for a controller SDL lists twice"
+"$out"

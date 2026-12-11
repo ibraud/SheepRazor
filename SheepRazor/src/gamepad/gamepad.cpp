@@ -41,6 +41,7 @@
 #include "thunks.h"
 #include "prefs.h"
 #include "gamepad.h"
+#include "gamepad_twin.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -114,6 +115,16 @@ std::string pstring(uint32 addr)
 		const char c = (char)ReadMacInt8(addr + 1 + i);
 		s += (c >= 32 && c < 127) ? c : '?';
 	}
+	return s;
+}
+
+// The program running now, from the low-memory global CurApName, which the
+// Process Manager switches with each program
+std::string program_name(void)
+{
+	std::string s = pstring(0x910);
+	if (s.size() > 31)
+		s.resize(31);
 	return s;
 }
 
@@ -228,6 +239,7 @@ struct HostPad {
 	int16 axis[6];
 	uint32 buttons;					// Bit per SDL gamepad button
 	uint32 serial;					// Counts connections, so a slot's new controller is seen as new
+	GamepadIdentity ident;			// To tell a controller that SDL lists twice
 };
 
 HostPad pads[MAX_PADS];
@@ -266,8 +278,41 @@ uint32 crc32(const void *data, size_t len)
 	return ~c;
 }
 
+// What SDL says of a controller, logged with every decision about it, so
+// that a log shows why a controller was taken or left out
+GamepadIdentity identify(SDL_JoystickID id)
+{
+	GamepadIdentity me;
+	const SDL_GUID guid = SDL_GetGamepadGUIDForID(id);
+	me.backend = (char)guid.data[14];
+	me.vendor = SDL_GetGamepadVendorForID(id);
+	me.product = SDL_GetGamepadProductForID(id);
+	const char *name = SDL_GetGamepadNameForID(id);
+	me.name = name ? name : "";
+	char text[64];
+	SDL_GUIDToString(guid, text, sizeof(text));
+	const char *path = SDL_GetGamepadPathForID(id);
+	glog("host: gamepad %u \"%s\": %s (%#x), vendor %04x, product %04x, path %s, guid %s", (unsigned)id,
+		me.name.c_str(), gamepad_backend_name(me.backend), (unsigned)(uint8)me.backend, me.vendor, me.product,
+		path ? path : "none", text);
+	return me;
+}
+
 void pad_added(SDL_JoystickID id)
 {
+	const GamepadIdentity me = identify(id);
+	SDL_LockMutex(pad_lock);
+	for (int i = 0; i < MAX_PADS; i++)
+		if (pads[i].connected && gamepad_is_mfi_twin(me, pads[i].ident)) {
+			const SDL_JoystickID twin = pads[i].id;
+			const std::string twin_name = pads[i].name;
+			SDL_UnlockMutex(pad_lock);
+			glog("host: gamepad %u dropped: the same controller as gamepad %u \"%s\"", (unsigned)id,
+				(unsigned)twin, twin_name.c_str());
+			return;
+		}
+	SDL_UnlockMutex(pad_lock);
+
 	SDL_Gamepad *gp = SDL_OpenGamepad(id);
 	if (!gp) {
 		glog("host: gamepad %u would not open: %s", (unsigned)id, SDL_GetError());
@@ -280,6 +325,21 @@ void pad_added(SDL_JoystickID id)
 			SDL_UnlockMutex(pad_lock);
 			SDL_CloseGamepad(gp);
 			return;
+		}
+	// An MFi twin of this controller may have come first: it leaves, and
+	// this one takes its slot, so that the slot does not hang on the order
+	// SDL reports them in
+	SDL_Gamepad *twins[MAX_PADS];
+	int twin_count = 0;
+	for (int i = 0; i < MAX_PADS; i++)
+		if (pads[i].connected && gamepad_is_mfi_twin(pads[i].ident, me)) {
+			glog("host: gamepad %u dropped from slot %d: the same controller as gamepad %u \"%s\"",
+				(unsigned)pads[i].id, i, (unsigned)id, me.name.c_str());
+			pads[i].connected = false;
+			twins[twin_count++] = pads[i].gamepad;
+			pads[i].gamepad = NULL;
+			if (slot < 0)
+				slot = i;
 		}
 	for (int i = 0; i < MAX_PADS && slot < 0; i++)
 		if (!pads[i].connected)
@@ -310,8 +370,12 @@ void pad_added(SDL_JoystickID id)
 		if (SDL_GetGamepadButton(gp, (SDL_GamepadButton)b))
 			p.buttons |= 1u << b;
 	p.serial = next_serial++;
+	p.ident = me;
 	SDL_UnlockMutex(pad_lock);
-	glog("host: gamepad %u \"%s\" in slot %d", (unsigned)id, p.name.c_str(), slot);
+	glog("host: gamepad %u \"%s\" kept, in slot %d", (unsigned)id, p.name.c_str(), slot);
+	for (int i = 0; i < twin_count; i++)
+		if (twins[i])
+			SDL_CloseGamepad(twins[i]);
 }
 
 void pad_removed(SDL_JoystickID id)
@@ -460,6 +524,7 @@ struct Device {
 	uint32 serial;
 	uint32 ref;
 	bool active;
+	bool released;					// Its controller went away, and its controls were let go
 	std::vector<Element> elements;
 	std::vector<Binding> bindings;
 	uint64 last_tick_us;
@@ -557,6 +622,7 @@ bool create_device(uint32 toc, Copy &c, int slot)
 	d.serial = serial;
 	d.ref = ReadMacInt32(out);
 	d.active = true;
+	d.released = false;
 	d.last_tick_us = 0;
 	glog("guest %#x: device %#x \"%s\" for slot %d", toc, d.ref, name.c_str(), slot);
 
@@ -737,8 +803,8 @@ uint32 device_init(uint32 toc, Copy &c, const uint32 *a)
 	if (!d)
 		return (uint32)PARAM_ERR;
 	const uint32 count = a[1], needs = a[2], virt = a[3], used = a[4];
-	glog("guest %#x: Init slot %u: %u needs, application %s/%s", toc, a[0], count,
-		fourcc(a[5]).c_str(), fourcc(a[6]).c_str());
+	glog("guest %#x: Init slot %u: %u needs, application %s/%s, program \"%s\"", toc, a[0], count,
+		fourcc(a[5]).c_str(), fourcc(a[6]).c_str(), program_name().c_str());
 	d->bindings.clear();
 	for (uint32 i = 0; i < count && i < 256; i++) {
 		const uint32 n = needs + NEED_SIZE * i;
@@ -781,8 +847,18 @@ void push_state(uint32 toc, Device &d, const PadState &s);
 void update_device(uint32 toc, Device &d)
 {
 	const PadState s = read_pad(d.slot);
-	if (!s.connected || s.serial != d.serial)
+	if (!s.connected || s.serial != d.serial) {
+		// The controller went away. Only the driver's Tickle disposes of the
+		// device, and ISp calls it from the program's ISpTickle, which some
+		// programs never call: let go of every control now, as a held button
+		// would otherwise stay down
+		if (!d.released) {
+			d.released = true;
+			release_device(toc, d);
+			glog("guest %#x: slot %d's controller went away; its controls let go", toc, d.slot);
+		}
 		return;
+	}
 	push_state(toc, d, s);
 }
 
@@ -935,6 +1011,8 @@ uint32 device_call(uint32 toc, Copy &c, int sel, const uint32 *a)
 		if (a[1]) WriteMacInt8(a[1], 0);
 		return OS_NO_ERR;
 	case 13:	// SetActive(refCon, Boolean active)
+		glog("guest %#x: slot %u switched %s by \"%s\"", toc, a[0], (a[1] & 0xff) ? "on" : "off",
+			program_name().c_str());
 		if (d)
 			d->active = (a[1] & 0xff) != 0;
 		return OS_NO_ERR;
@@ -1071,7 +1149,8 @@ static uint32 dispatch(uint32 call, uint32 toc, const uint32 *a)
 	switch (call) {
 	case GAMEPAD_INIT:
 		c = Copy();
-		glog("guest %#x: driver loaded (connection %#x)", toc, a[0] ? ReadMacInt32(a[0] + 4) : 0);
+		glog("guest %#x: driver loaded (connection %#x), program \"%s\"", toc, a[0] ? ReadMacInt32(a[0] + 4) : 0,
+			program_name().c_str());
 		return OS_NO_ERR;
 	case GAMEPAD_TERM:
 		glog("guest %#x: driver unloaded", toc);
@@ -1087,13 +1166,14 @@ static uint32 dispatch(uint32 call, uint32 toc, const uint32 *a)
 		// ISpGetVersion returns a NumVersion, and so, as every structure
 		// result, through a pointer in r3
 		call_macos1(import(toc, ISP_GET_VERSION), scratch(toc, SCR_OUT));
-		glog("guest %#x: FindAndLoadDevices (%#x), ISp version %08x", toc, a[0], ReadMacInt32(scratch(toc, SCR_OUT)));
+		glog("guest %#x: FindAndLoadDevices (%#x), ISp version %08x, program \"%s\"", toc, a[0],
+			ReadMacInt32(scratch(toc, SCR_OUT)), program_name().c_str());
 		c.loaded = true;
 		sync_devices(toc, c);
 		if (a[0]) WriteMacInt8(a[0], 1);
 		return OS_NO_ERR;
 	case GAMEPAD_DISPOSE_DEVICES: {
-		glog("guest %#x: DisposeDevices", toc);
+		glog("guest %#x: DisposeDevices, program \"%s\"", toc, program_name().c_str());
 		std::vector<Device> gone;
 		gone.swap(c.devices);
 		c.loaded = false;

@@ -4767,6 +4767,79 @@ false` and with `jit true`.
   The emulator idled at about 28% of a core (reniced, seamless mode),
   with or without the probe open.
 
+#### The owner's first try, and three fixes (2026-12-11)
+
+The owner tried a Switch Online N64 controller, paired over Bluetooth.
+The driver's log showed four things.
+
+- **One controller, listed twice.** `hidutil list` shows one device,
+  057e:2019. SDL 3.4.22 opened it twice: through HIDAPI, as "Nintendo
+  N64 Controller", and through Apple's GameController framework (SDL's
+  MFi backend), as "N64 Controller". The MFi backend gives a controller
+  it cannot identify Apple's vendor id, 05ac. SDL's own check for a
+  controller that HIDAPI already handles goes by vendor and product, so
+  it misses the twin. Both reached the guest as devices.
+- **The real controller works.** In the probe, its stick values reached
+  a program's needs.
+- **The Oni demo never asks for needs.** Its sessions show ISpStartup,
+  interrupt tickles and ISpShutdown: no ISpInit and no ISpTickle.
+  Published descriptions of the Mac version give its input as keyboard
+  and mouse only. A controller cannot work there through InputSprocket.
+- **A controller pulled out stayed held.** Devices come and go only in
+  the driver's Tickle, which ISp calls from the program's ISpTickle. A
+  program that never calls ISpTickle keeps the device. Its interrupt
+  tickle then returned early and left every control as it was, so a
+  button held at that moment stayed down.
+
+The fixes:
+
+1. **The twin is dropped.** An MFi entry with Apple's vendor id is the
+   same controller as a HIDAPI entry whose name contains its name
+   (`gamepad_twin.h`). Whichever comes second, only the HIDAPI one stays.
+   If the MFi one came first, the HIDAPI one takes its slot, so the slot
+   (and the settings ISp keeps by GUID and slot) does not depend on the
+   order SDL reports them in. Every controller's line in `GAMEPAD_LOG`
+   gives:
+   - SDL's backend, from byte 14 of its GUID, with the raw byte;
+   - vendor, product, path and GUID;
+   - then `kept`, or `dropped` with the controller it duplicates.
+
+   `tests/gamepad/run.sh` tests the rule: the two real names, the same
+   pair the other way round, two different controllers, an MFi entry
+   with a real vendor id, an IOKit entry, the virtual controller and an
+   empty name.
+2. **Controls let go at interrupt time.** When a device's controller
+   has gone, its interrupt tickle pushes every control back to rest,
+   once, and logs it. The device itself still goes in Tickle.
+3. **Driver lines name the program,** from the low-memory global
+   CurApName: driver loaded, FindAndLoadDevices, Init, SetActive (now
+   logged as `switched on` or `off`) and DisposeDevices.
+
+Tested:
+- the unit test: 8 cases pass;
+- one guarded background boot, with only the virtual controller. The
+  scripted check passed. Every driver line named "Gamepad Probe"; the
+  virtual controller was logged as `virtual (0x76)` and kept. The
+  controls were let go 4 ms after the unplug, at interrupt time, before
+  Tickle disposed of the device.
+
+The rule has not met the real controller yet, as test emulators are
+kept off it: neither way of dropping a twin has run. The names in the
+unit test are those SDL gave once the controller was open; the rule uses
+the names SDL gives before. The owner's next log shows both, and kept or
+dropped.
+
+A guest crash in the same session, soon after a program quit, is being
+looked into separately. Our driver's log of that session does not point
+at it:
+- each of its six loads ended with DisposeDevices and the fragment's
+  termination;
+- no interrupt tickle came after any unload. One would have logged a
+  second `first InterruptTickle` for that copy.
+
+The routines ISp calls sit in the driver's data section, in low memory,
+not at the address the crash called.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

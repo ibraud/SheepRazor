@@ -318,7 +318,13 @@ take a file path.
 
 - `GAMEPAD_LOG=FILE`: what InputSprocket asks the driver, each device
   and element made, and each program's needs with the control given to
-  each.
+  each. Driver lines name the program running (`program "..."`).
+- Each host controller gets a line with SDL's backend (HIDAPI, MFi,
+  virtual or other), vendor, product, path and GUID, then `kept` or
+  `dropped`. SDL on macOS can list one controller twice, through HIDAPI
+  and through Apple's GameController framework (MFi) with Apple's vendor
+  id; such an MFi entry whose name the HIDAPI entry's name contains is
+  dropped. `tests/gamepad/run.sh` tests that rule.
 - With `testctl` set, `pad attach` adds a virtual controller inside the
   emulator. `pad axis N VALUE` and `pad button N 0|1` move it. A
   separate process's virtual controller is not seen.
