@@ -7,7 +7,12 @@ Compares the guest's visible windows (read through testctl) with the
 emulator's host windows as the window server reports them: position, size
 and front-to-back order. macOS only; needs the Swift compiler once.
 
-Usage: hostcheck.py [--port N] [--label TEXT]     exit status 0 = match
+Only the windows of the emulator that listens on the port are counted
+(found with lsof; --pid gives it), so that other emulators running at the
+same time do not count. The reply also says whether desktop mode is on:
+the guest screen is then in a window of its own.
+
+Usage: hostcheck.py [--port N] [--pid N] [--label TEXT]     exit status 0 = match
 """
 import argparse
 import hashlib
@@ -27,13 +32,13 @@ for w in l {
     let o = w["kCGWindowOwnerName"] as? String ?? ""
     let b = w["kCGWindowBounds"] as! [String: Any]
     if o == "SheepRazor" {
-        print(w["kCGWindowLayer"]!, b["X"]!, b["Y"]!, b["Width"]!, b["Height"]!, w["kCGWindowNumber"]!)
+        print(w["kCGWindowLayer"]!, b["X"]!, b["Y"]!, b["Width"]!, b["Height"]!, w["kCGWindowNumber"]!, w["kCGWindowOwnerPID"]!)
     }
 }
 '''
 
 
-def host_windows():
+def host_windows(pid=None):
     # Named after its source, so a change to SWIFT gets a fresh build
     tag = hashlib.sha256(SWIFT.encode()).hexdigest()[:12]
     exe = os.path.join(tempfile.gettempdir(), "seamless_hostwin_" + tag)
@@ -44,7 +49,9 @@ def host_windows():
     out = subprocess.check_output([exe], text=True)
     wins = []
     for line in out.splitlines():
-        layer, x, y, w, h, num = [int(float(v)) for v in line.split()]
+        layer, x, y, w, h, num, owner = [int(float(v)) for v in line.split()]
+        if pid is not None and owner != pid:
+            continue
         wins.append((layer, x, y, w, h))
         WINDOW_NUMBERS[(x, y, w, h)] = num
     return wins          # front to back
@@ -117,18 +124,34 @@ def guest_windows(g):
     return list(flat(guestwin.walk(g, guestwin.root_layer(g), [guestwin.MAX_NODES])))
 
 
+def listener_pid(port):
+    """The process listening on the testctl port, or None."""
+    try:
+        out = subprocess.check_output(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], text=True)
+        return int(out.split()[0])
+    except (subprocess.CalledProcessError, FileNotFoundError, IndexError, ValueError):
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=5911)
+    ap.add_argument("--pid", type=int, default=None)
     ap.add_argument("--label", default="")
     a = ap.parse_args()
+    pid = a.pid if a.pid is not None else listener_pid(a.port)
     g = guestwin.Guest(a.port)
-    info = g.cmd("seamless").split()      # ok win X Y guest X Y opaque N
+    info = g.cmd("seamless").split()      # ok win X Y guest X Y opaque N desktop N ...
     ox, oy = int(info[2]), int(info[3])
+    fields = dict(zip(info[7::2], info[8::2]))
     want = [(x + ox, y + oy, w, h) for (x, y, w, h) in guest_windows(g)]
-    have = [(x, y, w, h) for (layer, x, y, w, h) in host_windows() if layer == 0]
+    have = [(x, y, w, h) for (layer, x, y, w, h) in host_windows(pid) if layer == 0]
     ok = want == have
-    print(f"{'ok  ' if ok else 'FAIL'} {a.label}: {len(want)} guest windows, {len(have)} host windows")
+    note = ""
+    if fields.get("space", "0") != "0" or fields.get("desktop", "0") != "0":
+        note = f" (desktop mode: desktop {fields.get('desktop', '?')}, space {fields.get('space', '?')})"
+    print(f"{'ok  ' if ok else 'FAIL'} {a.label}: {len(want)} guest windows, {len(have)} host windows"
+          f"{'' if pid is not None else ' (all emulators: no pid found)'}{note}")
     if not ok:
         print("  guest (front to back, host coordinates):", want)
         print("  host  (front to back):                  ", have)
