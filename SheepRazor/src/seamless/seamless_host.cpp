@@ -40,6 +40,9 @@
 extern void set_mouse_ignore(SDL_Window *window, int flag);
 extern void seamless_setup_window(SDL_Window *window);
 extern void seamless_window_ranks(SDL_Window **wins, int n, int *rank);
+extern uint64 VideoStatsNow(void);				// SS_FRAME_STATS (video_sdl3.cpp)
+extern void VideoStatsRanks(uint64 since);
+extern int VideoHostInputCount(void);			// Batches of host events handled so far (video_sdl3.cpp)
 #define HAVE_WINDOW_RANKS 1
 #else
 static void set_mouse_ignore(SDL_Window *, int) {}
@@ -83,6 +86,12 @@ static int restack_hold = 0;			// Ticks to wait before correcting the stacking
 static int tick_count = 0;
 const uint32 UNDO_TICKS = 30;
 static int order_settle = 0;			// Ticks to wait after restacking before reading the host order
+// The host order is read every RANKS_TICKS ticks; once the reads have found
+// it as we arranged it for RANKS_QUIET_MS (10 seconds), with no host input,
+// activation or restack in between, every RANKS_QUIET_TICKS (about a second)
+const int RANKS_TICKS = 6, RANKS_QUIET_TICKS = 60;
+const Uint64 RANKS_QUIET_MS = 10000;
+static Uint64 ranks_since = 0;			// SDL_GetTicks() when the order last changed or may have; 0 = not yet
 // The guest's displays as last used. A guest window gets a host window for
 // each display it shows on, cut to that display: the host gives a window
 // that reaches across two of its displays to one of them only.
@@ -446,6 +455,7 @@ void HostClickThrough(SDL_Window *win, bool through)
 static void restack(const std::vector<uint32> &want)
 {
 	order_settle = 6;
+	ranks_since = SDL_GetTicks();
 	if (debug_no_raise || in_space()) {
 		host_order = want;
 		return;
@@ -812,15 +822,29 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		since_activation = 0;
 	else if (since_activation < 1000000)
 		since_activation++;
+	// Host input, or the application brought forward or sent back: the host
+	// may have restacked our windows, so read at full rate again
+	static int ranks_input = 0;
+	const int input = VideoHostInputCount();
+	const Uint64 now_ms = SDL_GetTicks();
+	if (ranks_since == 0)
+		ranks_since = now_ms;
+	if (input != ranks_input || app_active != was_app_active) {
+		ranks_input = input;
+		ranks_since = now_ms;
+	}
 	was_app_active = app_active;
+	const int ranks_every = now_ms - ranks_since >= RANKS_QUIET_MS ? RANKS_QUIET_TICKS : RANKS_TICKS;
 	if (order_settle > 0)
 		order_settle--;
-	else if (tick_count % 6 == 0 && raise_phase == 0 && !hosts.empty()) {
+	else if (tick_count % ranks_every == 0 && raise_phase == 0 && !hosts.empty()) {
 		std::vector<SDL_Window *> wins(hosts.size());
 		std::vector<int> rank(hosts.size());
 		for (size_t i = 0; i < hosts.size(); i++)
 			wins[i] = hosts[i]->win;
+		const uint64 stats_ranks = VideoStatsNow();
 		seamless_window_ranks(&wins[0], (int)hosts.size(), &rank[0]);
+		VideoStatsRanks(stats_ranks);
 		std::vector<std::pair<int, uint32> > by_rank;
 		for (size_t i = 0; i < hosts.size(); i++) {
 			// Windows not on screen keep their place in what we last arranged
@@ -843,6 +867,7 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		for (size_t i = 0; i < by_rank.size(); i++)
 			actual.push_back(by_rank[i].second);
 		if (actual != host_order) {
+			ranks_since = SDL_GetTicks();
 			host_order = actual;
 			// The front window that is not a floating one
 			uint32 host_front_normal = 0;

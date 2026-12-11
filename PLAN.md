@@ -1789,7 +1789,9 @@ copies the guest frame to the host only every `frameskip` ticks of the
 since the first import in 2002, so the frame is copied 7.5 times a
 second. The pointer is part of the guest frame (`hardcursor` is off), so
 it moves at that rate too. Seamless mode has its own redraw path and is
-not affected.
+not affected. (Wrong: seamless mode finds what changed through the same
+compare and follows `frameskip` too; see "Frame presentation and idle
+CPU" below.)
 
 With `frameskip 1` in the clone's prefs, the user found the pointer and
 Quake "much better" (2026-12-10). The redraw thread then worked about 15%
@@ -1802,7 +1804,969 @@ Not yet checked: whether Quake's OpenGL output reached the window at
 7.5 frames a second before, or only the pointer did.
 
 Candidate fix: a default of 1 in this tree, after measuring the idle CPU
-cost.
+cost. Done: `frameskip` defaults to 1 since main fabd8e3f (2026-12-10,
+the user's decision; still settable in the prefs). The cost is measured
+below, under "Frame presentation and idle CPU".
+
+### Frame presentation and idle CPU (2026-12-10)
+
+Question: what `frameskip 1` costs, and how to keep the redraw and the
+idle guest cheap.
+
+**The cost of `frameskip 1`, first measurement.** Main fabd8e3f; window
+mode 1024 by 768, `jit true`, `nosound`, `idlewait true`, a fresh copy
+of the clean 9.0.4 disk; idle at the Finder; CPU of the whole process
+over 30 s, starting 90 s after launch.
+
+| Run | frameskip | CPU, % of a core | Load (1/5/15 min) |
+|---|---|---|---|
+| 1 | 1 (default) | 11.9 | 27.2 / 14.1 / 13.4 |
+| 2 | 8 | 7.3 | 18.9 / 19.1 / 15.8 |
+| 3 | 1 (default) | 12.5 | 12.4 / 16.5 / 15.2 |
+| 4 | 8 | 7.3 | 12.5 / 15.4 / 15.0 |
+
+Means: 12.2% at 1, 7.3% at 8. `frameskip 1` costs about 5 points of a
+core with the guest idle, and 7.3% at 8 is itself high for a guest
+doing nothing.
+
+**Method of the measurements that follow.** A script starts the build
+on a fresh copy of the clean 9.0.4 disk, with the prefs above and
+`testctl`, waits for the Finder, waits 20 s more (seamless runs: 15 s)
+and measures 30 s (seamless: 25 s). It reads the process and each
+thread from libproc: CPU time, cycles, instructions and timer wakeups.
+Unless a row says otherwise, the binary is started directly with
+`SDL_MAC_BACKGROUND_APP=1`. "Pointer" has testctl move the guest pointer
+in a circle 30 times a second. Load averages were 8 to 54 throughout:
+other agents' emulators and builds ran at the same time. Instructions a
+second are the steady figure. CPU time also depends on which cores the
+threads run on, as the next table shows.
+
+**Why the first table reads higher.** Same build (main fabd8e3f), idle,
+`frameskip 1`, two runs of each:
+
+| Launch | Wait after the Finder | CPU, % of a core | Redraw thread | Main thread | Mcycles/s | Minstr/s |
+|---|---|---|---|---|---|---|
+| binary | 80 s | 5.8, 6.3 | 2.5, 2.8 | 3.2, 3.4 | 156, 161 | 246, 250 |
+| `open -g` | 80 s | 13.8, 13.2 | 7.3, 6.6 | 6.3, 6.3 | 232, 271 | 246, 258 |
+| `open -g` | 20 s | 14.4, 12.5 | 7.2, 6.4 | 6.9, 5.8 | 242, 253 | 263, 258 |
+
+The same instructions take about 1.6 times the cycles and 2.2 times the
+CPU time when the app is opened in the background with `open -g`: its
+threads run on slower cores or clocks. `ps -M` shows the same thread
+priorities both ways, so the cause is not identified; a guess is that
+macOS puts a hidden app started in the background on the efficiency
+cores. The time since launch makes no difference. The first table's
+12.2% matches this table's `open -g` rows, so the two sets of
+measurements agree. Activity Monitor shows figures like the `open -g`
+ones for a VM left in the background.
+
+**The cause: efficiency cores (2026-12-10).** The final build of the
+changes below, window mode, idle, two runs of each, interleaved. A
+scratch reader of `proc_pid_rusage` (flavour 6) gave the share of CPU
+time on performance cores and cycles per CPU nanosecond:
+
+| Launch | CPU, % of a core | Minstr/s | On P-cores | GHz |
+|---|---|---|---|---|
+| binary, `SDL_MAC_BACKGROUND_APP=1` | 3.0, 3.4 | 128, 145 | 100%, 94% | 3.04, 2.96 |
+| `open -g`, `--env SDL_MAC_BACKGROUND_APP=1` | 6.4, 6.5 | 126, 156 | 3%, 16% | 1.86, 2.18 |
+| `open -g` | 5.9, 6.5 | 122, 151 | 4%, 12% | 2.04, 2.10 |
+
+- The work is the same. Started through Launch Services, the app runs
+  on the efficiency cores, where it takes twice the CPU time.
+- These are the same every way:
+  - QoS: 87% user-interactive, 13% legacy;
+  - thread priorities: 46 on the main thread, 31 on the redraw thread;
+  - wakeups: 123 a second.
+
+  App Nap is not slowing it: it would cut the wakeups.
+- The activation policy makes no difference: the hint changes nothing
+  under `open -g`.
+- RunningBoard gives both kinds the same role, user-interactive
+  non-focal.
+- A likely mechanism, not confirmed: a binary started from a shell stays
+  in the shell's coalition. Here that is the frontmost Terminal's, and the
+  scheduler favours a focal coalition's threads. An app started through
+  Launch Services gets a coalition of its own, and at low load the
+  scheduler keeps that on the efficiency cores while it is not frontmost.
+- The emulation thread's `nice(1)` (upstream, main_unix.cpp) applies to
+  all three launches.
+- **Which matches a Finder launch:** a Finder launch is a Launch Services
+  launch, like `open -g`. A VM left idle behind other apps is the
+  `open -g` case. Idle figures from here on use `open -g` with the hint,
+  which keeps the app from taking the focus.
+- Frontmost cannot be measured without taking the focus. For a game
+  being played, the binary launch, in the frontmost Terminal's
+  coalition, is the nearer stand-in, and the Quake runs use it.
+- Instructions a second do not depend on the cores, and are the figure
+  to compare. Efficiency cores also use less energy, so twice the CPU
+  time there is not twice the power.
+
+**The baseline by `frameskip`** (main fabd8e3f, window mode, two runs
+each):
+
+| Guest | frameskip | CPU, % | Main thread | Redraw thread | Minstr/s |
+|---|---|---|---|---|---|
+| Idle | 1 | 5.1, 5.2 | 3.0, 3.1 | 1.9, 2.0 | 265, 265 |
+| Idle | 2 | 4.9, 3.8 | 3.8, 2.8 | 1.0, 0.9 | 210, 205 |
+| Idle | 8 | 5.3, 3.4 | 4.5, 3.0 | 0.6, 0.3 | 159, 167 |
+| Pointer | 1 | 6.9, 8.0 | 3.9, 4.4 | 1.7, 2.2 | 312, 317 |
+| Pointer | 2 | 6.2, 7.1 | 4.0, 4.7 | 1.0, 1.1 | 259, 261 |
+| Pointer | 8 | 5.2, 7.8 | 4.2, 6.3 | 0.4, 0.7 | 197, 196 |
+
+Going from 8 to 1 adds about 100 million instructions a second: the
+redraw thread compares the whole 1024 by 768 frame with its copy 60
+times a second instead of 7.5. That is 1.3 to 1.7 points of a core
+started as a binary, about 5 started with `open -g`. Wakeups were 123 a
+second in every run: the redraw thread's 60, the guest tick's 60 and a
+few others.
+
+**Seamless mode follows `frameskip`.** It finds what the guest changed
+through the same compare (`video_refresh_window_static`), and on a
+display of 100 Hz or more its redraw thread runs at 120 Hz. With the
+old default of 8 it compared 15 times a second; the VMs here all set
+`frameskip 1`, so they compared 120 times a second. README and AGENTS.md
+said that seamless mode ignores the setting; both are corrected. Idle,
+one guest display, on the 3440 by 1440 120 Hz display, main fabd8e3f:
+
+| frameskip | CPU, % | Redraw thread | Main thread | Minstr/s |
+|---|---|---|---|---|
+| 1 | 25.6, 23.5 | 18.9, 18.0 | 6.6, 5.4 | 1638, 1629 |
+| 8 | 7.1 | 2.4 | 4.6 | 410 |
+
+So the new default of 1 made seamless VMs without a `frameskip` line
+cost about 25% of a core at idle, until the changes below.
+
+**Where the idle time goes** (window mode, `frameskip 1`, before the
+changes; from the runs above and a 5 s `sample`):
+
+- The redraw thread's compare: about 100 Minstr/s (above).
+- The Finder row-bytes search (`patch_finder_row_bytes`, video.cpp):
+  2 MB of guest RAM searched at each 60 Hz tick, about 50 Minstr/s. It
+  is needed only while a display has rows over 8191 bytes.
+- The main thread: the guest's own idle work through the JIT, and the
+  JIT compiling. Over the last minute of a run with `SS_JIT_STATS`, the
+  guest idle, each 5 s count gave 15 to 36 compiles a second (about as
+  many blocks dropped) and 200 to 270 range invalidations a second. The sample
+  put about 1.5% of a core in the compiler. Left to the JIT work.
+- Presenting is cheap at idle: `present_sdl_video` already returns
+  early when nothing changed and uploads only the changed rectangle.
+
+**Changes** (in `video_sdl3.cpp` and `video.cpp`):
+
+1. The Finder search runs only while some display has rows over 8191
+   bytes (wider than 2047 pixels at millions of colours).
+2. The compare looks at whole lines first. In each 64-line band it skips
+   the unchanged lines at the top and bottom with one `memcmp` per line,
+   then compares 64-pixel boxes only between the first and last changed
+   lines. This was 1.4 to 2 times faster on a performance core in a
+   bench of the compare alone.
+3. Quiet compare: after 15 compares in a row find nothing, and while no
+   host event comes in, the frame is compared 15 times a second instead
+   of at every refresh. A change found, or any host event, brings back a
+   compare at every refresh. The extra displays' compare in seamless
+   mode backs off the same way, except when the canvas has just been
+   laid out. (Since 2026-12-11, after 10 seconds instead: see "The quiet
+   threshold" below.)
+4. Seamless mode: the redraw thread wakes the emulation thread to
+   present between guest ticks only when something changed or host
+   events came in, not 120 times a second regardless.
+
+Change 3 costs latency only: a change the guest makes on its own after a
+quiet spell reaches the host up to 1/15 s (67 ms) late; the next ones
+reach it at full rate. Nothing is lost: each compare is against the copy
+of what was last sent, so a skipped refresh's changes are found by the
+next one. With change 4, while nothing changes and no input comes in,
+seamless mode reads host events at the guest's 60 Hz tick rather than
+at 120 Hz. Changes on the extra displays are then presented at the next
+guest tick.
+
+**Before and after**, window mode, `frameskip 1`, two runs each. Change
+4 acts only in seamless mode. The rows for change 1 alone and for
+changes 1 and 2 come from a build with switches to turn changes 2 and 3
+off; the switches are not in the commit:
+
+| Build | Guest | CPU, % | Main thread | Redraw thread | Mcycles/s | Minstr/s |
+|---|---|---|---|---|---|---|
+| Before | Idle | 5.0, 5.1 | 3.1, 2.9 | 1.8, 2.1 | 145, 147 | 270, 261 |
+| Change 1 | Idle | 5.5, 4.4 | 2.9, 2.5 | 2.5, 1.7 | 146, 131 | 217, 215 |
+| Changes 1, 2 | Idle | 3.6, 3.9 | 2.6, 2.6 | 0.9, 1.2 | 106, 110 | 203, 201 |
+| Changes 1 to 3 | Idle | 3.2, 3.0 | 2.8, 2.6 | 0.3, 0.3 | 94, 90 | 133, 127 |
+| Before | Pointer | 6.5, 8.3 | 3.8, 4.8 | 1.7, 2.3 | 190, 235 | 314, 307 |
+| Change 1 | Pointer | 5.9, 6.0 | 3.3, 3.3 | 1.6, 1.7 | 175, 180 | 260, 248 |
+| Changes 1, 2 | Pointer | 5.2, 5.6 | 3.4, 3.7 | 0.9, 0.9 | 152, 169 | 240, 254 |
+| Changes 1 to 3 | Pointer | 5.2, 5.6 | 3.4, 3.5 | 0.9, 0.9 | 152, 163 | 243, 245 |
+| Changes 1 to 3, `hardcursor true` | Pointer | 4.4, 4.2 | 3.8, 3.5 | 0.3, 0.3 | 112, 116 | 151, 151 |
+
+With `open -g`, idle: 12.6 and 12.7% before, 6.1 and 6.3% after (redraw
+thread 6.3 and 6.4% before, 0.6 after; 259 and 264 Minstr/s before, 123
+and 126 after).
+
+The quiet compare does not engage with the pointer moving, as expected:
+the guest draws the pointer into the frame. With `hardcursor true` the
+host draws it and the frame stays the same, but testctl's pointer sends
+no host events; with a real mouse the compare would run at every refresh
+while the mouse moves, so that row is a lower bound.
+
+Seamless mode, idle, on the 3440 by 1440 120 Hz display (the Finder
+search still runs there: the rows are 13,760 bytes):
+
+| Build | Displays | CPU, % | Main thread | Redraw thread | Minstr/s |
+|---|---|---|---|---|---|
+| Before | 1 | 25.6, 23.5 | 6.6, 5.4 | 18.9, 18.0 | 1638, 1629 |
+| After | 1 | 5.2, 5.0 | 3.8, 3.7 | 1.3, 1.2 | 319, 324 |
+| Before | 2 | 35.7 | 14.5 | 21.0 | 2370 |
+| After | 2 | 11.1 | 9.5 | 1.4 | 959 |
+
+The same, a second session later that evening, change by change (the
+switches build for changes 1 to 3; "Changes 1 to 4" is the committed
+code). Two runs each:
+
+| Build | Guest | CPU, % | Main thread | Redraw thread | Minstr/s |
+|---|---|---|---|---|---|
+| Before | Idle | 23.0, 35.3 | 5.5, 6.5 | 17.4, 28.5 | 1630, 1543 |
+| Change 1 | Idle | 21.7, 25.5 | 5.3, 5.8 | 16.3, 19.5 | 1633, 1647 |
+| Changes 1, 2 | Idle | 14.8, 16.5 | 5.5, 5.7 | 9.2, 10.7 | 1430, 1430 |
+| Changes 1 to 3 | Idle | 6.1, 9.2 | 4.5, 7.1 | 1.5, 1.9 | 375, 392 |
+| Changes 1 to 4 | Idle | 6.4, 6.7 | 4.2, 4.7 | 2.1, 1.9 | 311, 323 |
+| Before | Pointer | 32.1, 28.0 | 6.4, 6.1 | 25.4, 21.7 | 1659, 1655 |
+| Change 1 | Pointer | 41.7, 27.2 | 7.2, 6.0 | 34.2, 21.0 | 1639, 1659 |
+| Changes 1, 2 | Pointer | 15.7, 19.1 | 5.8, 6.7 | 9.7, 12.1 | 1455, 1455 |
+| Changes 1 to 3 | Pointer | 7.2, 9.2 | 5.5, 7.1 | 1.4, 1.8 | 402, 395 |
+| Changes 1 to 4 | Pointer | 8.0, 7.7 | 5.9, 5.4 | 1.8, 2.0 | 348, 342 |
+| Before | Idle, 2 displays | 45.1, 33.4 | 14.3, 13.3 | 30.6, 20.0 | 2290, 2290 |
+| Changes 1 to 4 | Idle, 2 displays | 13.6, 12.0 | 11.1, 9.8 | 2.3, 2.1 | 855, 842 |
+| Before, `frameskip 8` | Idle | 7.1, 8.4 | 4.6, 5.4 | 2.4, 2.8 | 410, 413 |
+
+- Change 1 does nothing here: this display's rows are wide, so the
+  Finder search still runs.
+- In seamless mode the host draws the pointer, so the frame stays the
+  same while it moves, and testctl's pointer sends no host events. The
+  pointer rows are therefore close to the idle ones; with a real mouse
+  the compare runs at every refresh while it moves, as in the "Changes
+  1, 2" row.
+- The committed code at `frameskip 1` now takes fewer instructions than
+  the old code at `frameskip 8`.
+- CPU time follows the cores the threads land on, which move with
+  what else runs on the Mac (other emulators ran during both sessions,
+  load average 6 to 42). Instructions a second are steadier: compare
+  those. The 41.7% (change 1, pointer) took the same instructions as
+  its pair at 27.2%.
+- The second display costs about 500 to 650 Minstr/s and 5 to 9 points
+  of main-thread time, before and after alike.
+
+The second display's row compare is not where that time goes.
+A 5 s `sample` of the committed code, two displays, idle (8.0% that
+run; main thread 6.6, redraw thread 1.3) put it at about 0.6% of a core
+(18 of 3157 main-thread samples), which fits a 15 Hz compare of one
+frame. The main thread's busy samples were otherwise the guest's own
+code (44) and the JIT compiling (34), the Finder search (8; it runs
+with one display too), and 25 samples waiting on the window server for
+the host window order (`seamless_window_ranks`, ten times a second).
+The main thread was busy 4.2% of those 5 s, less than its 6.6% over
+the 30 s measured, so the sample caught a quiet stretch. Where the rest
+of the second display's cost goes is not pinned down.
+
+**The second display again, with the ranks back-off (2026-12-11, 05:10
+to 05:14; under load and provisional, load 6 to 16).** Seamless mode,
+the guest idle, 25 s each after 15 s to settle, one and two displays in
+turn (one, two, one, two), each followed by a 5 s `sample`. Every run
+had a load above 8 at one end or both, and none was rerun. The two runs
+of each kind agree within 0.2 points of CPU. The timed figures are means of the stats lines from
+25 s on:
+
+| | 1 display | 2 displays |
+|---|---|---|
+| Emulator CPU, % of a core | 9.5, 9.3 | 15.1, 14.9 |
+| Emulation thread, % | 6.3, 6.1 | 12.1, 12.0 |
+| Redraw thread, % | 3.0, 3.0 | 2.8, 2.7 |
+| Minstr/s | 308, 311 | 941, 964 |
+| `vbl`, ms a second | 14.3, 14.0 | 29.7, 28.9 |
+| `vblservice`, ms a second | 12.4, 11.9 | 12.8, 11.4 |
+
+- **What the timers place:** 15 ms a second, 1.5 of the second
+  display's 5.7 points. That time is in `VideoVBL()` but outside the
+  VBL services.
+  - The samples put it in `seamless_host_frame()`, comparing the second
+    display into the canvas. That function takes 18 and 23 of about
+    2775 emulation-thread samples with two displays, against 1 with
+    one; `memcmp` is 15 and 21 of those.
+  - That comes to about 7 ms a second, half the timed figure. The
+    samples see the thread at half its measured time throughout
+    (below).
+- **The VBL services:** the guest's VBL services and the Finder search,
+  both inside `vblservice`, cost the same with one display or two.
+  - The samples do show more of the search's `memchr` with two displays:
+    24 and 29 samples, against 9 and 14.
+  - The `vblservice` timer does not show that rise.
+- **The rest,** about 4 points and most of the extra 640 Minstr/s, shows
+  in neither.
+  - The samples come in the 5 s after the measured 25 s.
+  - In them the emulation thread is busy in 5.8% of the samples with two
+    displays, and 3.5 to 4.6% with one: half its measured time.
+  - So either the cost does not show in user stacks, or it falls off
+    after the first minute.
+  - A longer run, sampled during the measurement, would tell which.
+- **The window order:** the ranks reads, 25 samples in the earlier
+  sample, now come 0.8 times a second with one display or two.
+
+The committed code in window mode, without the switches: idle 3.3, 4.1
+and 2.9% (redraw thread 0.3 to 0.4, 125 to 133 Minstr/s). Pointer 9.7
+and 7.7% (redraw thread 1.9 and 1.3, 244 and 257 Minstr/s) against
+13.1 and 10.2% before (redraw thread 4.6 and 3.2, 303 and 318 Minstr/s),
+in the second session.
+
+The Quake III demo (window mode, `jit true`, `opengl true`; fps, with
+the load average and the redraw thread's share of a core):
+
+| `frameskip` | Before | After |
+|---|---|---|
+| 1 | 51.4 (load 19, redraw 2.0%) | 51.9 (load 26, 1.1%); 51.5 (load 12, the scratch check build) |
+| 2 | 52.5 (load 14, 1.0%) | 52.3 (load 11, 0.8%) |
+| 8 | 53.1 (load 24, 0.3%); 54.8 (load 16, 0.3%) | 48.7 (load 54, 0.4%); 53.8 (load 13, 0.3%) |
+
+The second runs at 8 went in the other order (after, then before). The
+"after" runs at 1 are the build with the switches off and the scratch
+check build, not the committed binary (the same code in window mode).
+`frameskip 2` and "before" at 1 have one run each.
+
+- **The changes:** before and after differ by less than runs of one
+  build do.
+- **`frameskip` itself:** leaving out the run at load 54, the demo gives
+  51.4 to 51.9 fps at 1, 52.3 to 52.5 at 2 and 53.1 to 54.8 at 8. The
+  ranges do not overlap and the order holds at similar loads, so
+  `frameskip 1` costs the demo about 2 fps (4%) against 8, and the
+  changes here do not move that.
+- **Where the 2 fps goes (a guess):** the redraw thread takes at most 2%
+  of another core, too little to explain it. More likely it is the
+  upload and present of each changed frame on the emulation thread,
+  which `frameskip 8` does an eighth as often. (Measured in the next
+  section: it is.)
+
+The demo changes every frame, so the quiet compare never engages during
+it. The stale-region check (below) also ran through the demo: 76
+checks, none stale, 2,655 presents.
+
+**Why `frameskip 1` costs the Quake demo 2 fps (2026-12-10).**
+
+*Set-up.*
+- **Build:** branch `frame-present` with `SS_FRAME_STATS=1`, which
+  prints, every 5 seconds, counts and times for each step of showing a
+  frame.
+- **Prefs:** window mode at 1024×768, `jit true`, `opengl true`.
+- **Runs:** four demo runs with the counters, two at `frameskip 1` and
+  two at 8, plus a 10-second `sample` of each.
+- **Under load:** other agents' VMs and builds ran at the same time, at
+  load averages of 14 to 84. These runs' fps (42.6 to 53.0) and times
+  do not show a 4% effect; the counts, and how a frame's time divides
+  between its steps, hold up better.
+- **Still to do:** the quiet reruns (load 4 or less).
+
+*What `frameskip` changes.* Per second during the demo, as the mean of
+the 5-second lines; the range covers the two runs:
+
+| | `frameskip 1` | `frameskip 8` |
+|---|---|---|
+| GL pictures written into the guest frame | 37.6–40.6 | 41.5–42.2 |
+| Compares (redraw thread) | 60 | 6.8–7.6 |
+| Presents (upload and `SDL_RenderPresent`) | 34.9–37.2 | 6.3–7.6 |
+| Bytes uploaded | 108–114 MB | 19–24 MB |
+| Time in presents (under load) | 36–37 ms | 6–8 ms |
+| Time in `VideoVBL()` (under load) | 39–40 ms | 8–10 ms |
+| GL pictures never shown | 3.3–4.3 | 35 |
+| Compares that overlap a GL write | 2.2–2.8 | 0.4–1.4 |
+
+*What it shows.*
+- **The upload:**
+  - Each present uploads about 3 MB, nearly the whole 1024×768 frame:
+    the demo redraws every pixel, and the upload covers the compare's
+    bounding box.
+  - The emulation thread does the upload and the present, in
+    `VideoVBL()` → `present_sdl_video()`; the redraw thread only
+    compares.
+  - Nothing waits on the update mutex (0 µs).
+- **One present (under load):** 0.97 to 1.08 ms at either setting:
+  - `SDL_LockTexture`: 66–92 µs;
+  - the byte-swapping copy into the locked texture: 650–750 µs;
+  - `SDL_UnlockTexture`: 77–96 µs;
+  - `SDL_RenderPresent`: 123–169 µs.
+- **The samples agree:** of the main thread's samples,
+  `present_sdl_video` takes 3.5–3.7% at 1 against 1.0–1.1% at 8, and
+  `SDL_PumpEvents` 0.9–1.6% against 0.4–0.8%.
+- **The cause:** `frameskip 1` adds about 30 ms a second to the
+  emulation thread, 3% of it, with the same work per present.
+  - That fits the 4% gap: 51.4–51.9 fps against 53.1–54.8.
+  - `frameskip 2`, about 30 presents a second, falls between them, at
+    52.3–52.5.
+  - The redraw thread's compares (26–45 ms a second at 1) run on
+    another core and do not hold the guest back.
+- **The OpenGL path costs more, at either setting:** reading each GL
+  frame back takes 71–83 ms a second, and writing it into the guest
+  frame 36–44 ms. Together that is 11–13% of the emulation thread, four
+  times what `frameskip 1` adds.
+- **Pictures that tear or never show:**
+  - The GL swap writes into the guest frame on the emulation thread,
+    and the redraw thread compares at its own tick.
+  - At 1, 2.2–2.8 compares a second (6–8% of presents) overlap a write,
+    so that present shows parts of two pictures.
+  - Another 3–4 pictures a second never show: two came between
+    compares.
+
+*Why the copy is slow.* 3 MB in 700 µs is about 4.5 GB/s. A scratch
+test program (not committed) runs the same loop:
+- **Its set-up:** SDL 3.4.22 from Homebrew, the Metal renderer, a hidden
+  1024×768 window, 240 frames. Load 13 to 14, so only its ratios count.
+- **Fresh memory at each lock:** `SDL_LockTexture` gives the copy new
+  memory every frame, which costs 192 page faults a frame, one for each
+  16 KB page of the 3 MB.
+- **A buffer kept between frames:** the copy takes no faults, and
+  125 µs against 360 µs.
+- **The other upload paths:**
+  - `SDL_UpdateTexture` from the kept buffer moves the faults into SDL:
+    194 a frame, 714 µs.
+  - SDL's `gpu` renderer takes them at unlock: 192 a frame, 755 µs.
+- **So:** the swap loop is fast (about 25 GB/s into kept memory). Most
+  of the cost is page faults on new memory, and every SDL path tried
+  pays them.
+
+*Fixes, by expected gain and risk.* Fixes 1 and 2 are made (2026-12-11);
+see "Fix 1 and fix 2, made" below. Fixes 3 and 4 are the user's call.
+
+**The user's decision (2026-12-11):** fixes 3 and 4 stay undone for now.
+- They wait until three pull requests are merged:
+  - #1, this branch;
+  - #4, `jit-perf` (Quake +65%);
+  - #9, `macos86`'s OpenGL merge (Quake +11%), which changes the same
+    `opengl.cpp` as fix 4.
+- Then Quake is timed again.
+- Fix 3 is then judged on what its 2 fps still mean by then.
+
+1. **Write into memory that stays.**
+   - Small to medium; low risk.
+   - How: create the texture from an IOSurface-backed `CVPixelBuffer`
+     (`SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER`) and write
+     into it directly. Use two in turn, so that the GPU never reads one
+     while it is being written.
+   - Gain: most of the 0.5 to 0.6 ms a present, 20 to 25 ms a second at
+     `frameskip 1`, so most of the 2 fps. Every other present gains
+     too: window and seamless mode, idle or not.
+   - SDL's Metal renderer takes a BGRA pixel buffer for an ARGB8888
+     texture (checked 2026-12-11).
+   - Only for macOS; other hosts keep the present path.
+2. **Skip a compare while a write is going on.**
+   - Small; low risk.
+   - How: `frame_write_seq` is odd during a write, so the compare can
+     wait for the next tick.
+   - Gain: removes the 2 to 3 torn presents a second. No speed gain.
+3. **Present from the redraw thread.**
+   - Medium to large; medium risk. The user's call.
+   - Gain: takes the whole millisecond a present off the emulation
+     thread, which is the 2 fps plus the 1% that `frameskip 8` still
+     costs.
+   - Cost: SDL's renderer is used from one thread, so the window code,
+     mode changes and seamless mode would have to move with it or take
+     a lock.
+4. **Show the GL picture on the window without reading it back.**
+   - Large; high risk.
+   - Gain: saves the read-back, the write and the upload, 11 to 13% of
+     the emulation thread in this demo.
+   - Risk: QuickDraw drawn over GL, seamless mode's masks, and anything
+     that reads the guest frame (`shot`, the guest's own screenshots)
+     rely on the picture being there.
+- **Not worth doing:**
+  - A NEON byte swap: the loop already copies at 25 GB/s into kept
+    memory.
+  - A texture format that needs no swap: Metal has none for the guest's
+    A, R, G, B byte order, and SDL's renderer has no shader to swap in.
+  - Fewer presents while GL draws: that is `frameskip 2` by another
+    name.
+
+*Not settled yet:* quiet timing. The runs under "Timing, under load and
+provisional" below had a load of 4 to 8; they want repeating at load 3
+or less.
+
+Instructions per frame varied from 162 to 204 million between runs at
+the same setting, so they are not used here.
+
+**Fix 1 and fix 2, made (2026-12-11).**
+
+*Fix 1: the frame goes to the GPU through pixel buffers kept between
+presents.*
+- **How:** on macOS with SDL's Metal renderer, the window's texture is
+  made from an IOSurface-backed `CVPixelBuffer`
+  (`SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER`).
+  - There are two, used in turn, so that a buffer is not written while
+    the GPU may still read it.
+  - A present writes the byte-swapped rectangle straight into the buffer
+    the GPU did not draw last, together with the rectangle the other
+    buffer got the time before, so each buffer is whole.
+  - A new buffer, at start or after a mode change, gets the whole frame.
+- **Falls back to `SDL_LockTexture`:** with `SS_FRAME_TEXTURE=lock`, with
+  a renderer other than Metal, or if the buffers cannot be made. Other
+  hosts keep the old path.
+- **`SS_FRAME_TEXTURE=check`:**
+  - At each upload it compares the buffer with the guest frame, and with
+    what the old path would have shown.
+  - "Stale" pixels changed in the guest after the compare, and the old
+    path shows them late too. "Wrong" pixels differ from both: they
+    would be a fault.
+  - Presents during an OpenGL or RAVE write are left out.
+  - In window mode it also reads back what the renderer drew
+    (`SDL_RenderReadPixels`), every 5 seconds.
+- **The end-to-end check:** `screencapture -x -o -l` on the emulator's
+  own window failed ("could not create image from window"), although the
+  session has the Screen Recording permission. The read-back above
+  stands in for it. No privacy setting was changed.
+- **Gates,** all with `check`, under load (6 to 22):
+  - window mode, Millions, 1024×768: wrong 0; stale only while the guest
+    draws; read-back 0 pixels differ;
+  - Thousands: stale 0, wrong 0, read-back 0;
+  - a mode change while running, 1024×768 to 1000×700, whose rows are
+    padded (4032 bytes for 4000): wrong 0, read-back 0;
+  - seamless mode, one display at 3440×1430: stale and wrong 0;
+    `hostcheck.py` ok with one window and with two; the guest desktop
+    (`desktop on` and `off`, as Ctrl-F2 does) shows and goes;
+  - the same steps with `lock` and with the buffers, `shot` at each:
+    the pictures are the same apart from the menu-bar clock and icons
+    drawn while the guest started;
+  - the Quake demo: runs to the end.
+- **Page faults:** about 0.1 per upload, against 192 with
+  `SDL_LockTexture` (`upload-faults` in `SS_FRAME_STATS`).
+- **A present** in the Quake demo at `frameskip 1`: about 0.46 to 0.5 ms
+  (the copy into the buffer 0.28 to 0.3 ms), against about 1 ms with
+  `SDL_LockTexture`. Under load, so only roughly.
+- **Timing, under load and provisional (2026-12-11, 03:10 to 03:35).**
+  The shared timing lock was held, but the 1-minute load never came
+  down to 3 (Spotlight indexing, WebKit): it was 4 to 8 at each demo's
+  start and end, so no run was repeated. Only the ratios count.
+  - The Quake demo, window mode, fix 1 and `SS_FRAME_TEXTURE=lock` in
+    turn, three rounds at `frameskip` 1 and at 8, then one pair in
+    seamless mode (one display, 3440×1430):
+
+    The 1-minute load is given at the demo's start and end, in that
+    order (the runs alternated in this order, top to bottom):
+
+    | | Fix 1, fps (load) | `lock`, fps (load) | Ratio |
+    |---|---|---|---|
+    | `frameskip 1`, round a | 52.8 (7.5, 6.7) | 51.5 (6.9, 7.8) | 1.025 |
+    | `frameskip 8`, round a | 53.6 (6.2, 7.2) | 54.6 (5.4, 5.0) | 0.982 |
+    | `frameskip 1`, round b | 53.0 (6.7, 5.4) | 52.4 (4.7, 4.7) | 1.011 |
+    | `frameskip 8`, round b | 54.7 (4.4, 4.0) | 54.5 (5.8, 5.2) | 1.004 |
+    | `frameskip 1`, round c | 52.9 (5.0, 5.4) | 52.4 (5.2, 4.8) | 1.010 |
+    | `frameskip 8`, round c | 54.6 (7.4, 6.3) | 54.2 (5.7, 6.4) | 1.007 |
+    | Seamless, `frameskip 1` | 41.1 (6.1, 5.6) | 40.7 (5.8, 5.3) | 1.010 |
+
+    Mean ratios: 1.015 at `frameskip 1`, 0.998 at 8. The two ratios
+    furthest from the rest (1.025 and 0.982) come from round a, the
+    round with the highest loads.
+
+  - A present at `frameskip 1`: 465 to 487 µs, against 759 to 806 µs;
+    the copy 280 to 295 µs against 512 to 523 µs, and no 60 to 90 µs
+    each to lock and unlock. The emulation thread spends 17.5 to 18.5 ms
+    a second presenting, against 28.4 to 30.7. Page faults 0.0 an
+    upload, against 190.
+  - Seamless mode: an upload 1.24 ms against 1.49 ms, page faults 1.1
+    against 220. A present there takes 5.4 ms either way, of which the
+    upload is the smaller part.
+  - So fix 1 gains about 1.5% at `frameskip 1` (0.8 fps), and nothing
+    measurable at 8, where presents are rare. The gap between
+    `frameskip` 1 and 8 narrows from 2.3 fps to 1.4. The estimate above
+    was most of the 2 fps; the saving is 0.3 ms a present, not 0.5 to
+    0.6, because the old present here took 0.8 ms rather than 1.
+
+*Fix 2: no compare while OpenGL or RAVE writes a picture.*
+- **How (a27372fa):** when the redraw thread's tick finds
+  `frame_write_seq` odd, it leaves the compare to the next tick.
+  `SS_FRAME_STATS` counts those as `compares-deferred`.
+- **Measured:** the Quake demo, window mode, `frameskip 1`, with
+  `SS_FRAME_STATS=1`, fix 1 alone and fix 1 with fix 2 in turn, two runs
+  each. Load 6 to 27, so the counts hold better than the times. Means of
+  the 5-second lines inside the demo:
+
+  | | Fix 1 | Fix 1 and 2 |
+  |---|---|---|
+  | Torn compares a second | 2.7, 3.1 | 0.40, 0.35 |
+  | Compares put off a second | – | 2.4, 2.05 |
+  | Write-to-compare, mean | 9.2, 9.4 ms | 9.8, 9.4 ms |
+  | Write-to-compare, largest in a 5-second line | 25.1, 24.7 ms | 50.0, 45.2 ms |
+  | GL pictures never shown, a second | 7.5, 9.7 | 9.3, 10.7 |
+  | fps (under load) | 50.5, 52.1 | 51.5, 52.1 |
+
+- **What it shows:**
+  - Seven torn compares in eight go. The rest are writes that begin
+    during a compare, which the check before it cannot see.
+  - The mean delay from a write to its compare is the same, but the
+    largest doubles: a compare put off can find the next write going on
+    at the next tick too, and wait another 17 ms. A program writing in
+    step with the redraw thread's ticks could hold the compare back over
+    and over.
+- **So the compare now waits for the write to end** (fc783ee8): up
+  to 4 ms, polling every 0.1 ms, which covers a write of about 1 ms; only
+  past that does it leave the compare to the next tick.
+  - *Who waits for whom:* the redraw thread waits. The writes are
+    OpenGL's swap (`opengl.cpp`) and RAVE's present (`rave.cpp`), both on
+    the emulation thread, called by the guest. Between
+    `VideoFrameWriteBegin()` and `End()` each is a plain copy loop that
+    takes no lock and calls nothing, so it cannot be waiting for the
+    redraw thread. The emulation thread never waits here.
+  - `SS_FRAME_STATS` gives `compares-waited` with the mean wait,
+    `compares-deferred` (now the waits that reached 4 ms) and
+    `wait-max`.
+  - *Measured,* the same demo, four runs, under load (6 to 14): a wait
+    at 1.9 to 2.8 compares a second, 0.56 ms on average, the longest
+    2.4 ms; none reached 4 ms, so no compare was put off. The largest
+    write-to-compare delay is back to 24 to 25 ms (fix 1 alone: 25), and
+    torn compares stay at 0.2 to 0.47 a second (fix 1 alone: 2.7 to
+    3.1). The first two runs had the wait without its timing.
+
+**Stale regions.** A scratch build (not committed) kept a copy of the
+guest pixels each present uploads to the texture. Each time the compare
+had found the frame the same 10 times in a row, it looked at every row
+the compare holds as sent (the frame equal to the compare's copy) and
+checked it against what was uploaded; a row that differed at two checks
+in a row was reported as stale.
+
+- Window mode: a Finder window opened, dragged twice (once held for
+  1.5 s across three points), two menus opened and closed, 150 pointer
+  moves. 85 checks, none stale.
+- Seamless mode, one display, the same steps: 107 checks, none stale.
+  `hostcheck.py` found the host windows where the guest's are after
+  each drag and after the menu (apart from a window of another
+  emulator running on the Mac at the time).
+- The check ends at the texture. Comparing the host windows' pixels
+  with the guest frame (`hostcheck.pixel_check`) needs the Screen
+  Recording permission, which the test session did not have.
+- RAVE (`present` in rave.cpp) and OpenGL (the swap in opengl.cpp) write
+  their pictures into the guest frame, so the same compare finds them.
+
+**OpenGL pictures at the VBL, for the merge with branch `macos86`
+(2026-12-10).** On that branch `VideoVBL()` calls `GLVBL()` after the
+`emerg_quit` check, and `GLVBL()` can write a deferred GL picture into
+the guest frame on the emulation thread.
+
+- The compare reads the whole frame against its copy, with no dirty
+  tracking and no hash, so it finds those writes as it finds any other.
+- `VideoVBL()` runs only for the 60 Hz tick (`INTFLAG_VIA`), so the
+  seamless trigger (change 4) does not hold it back. That trigger calls
+  `VideoHostPresentPending()`, which presents and nothing else.
+- `GLVBL()` runs before `present_sdl_video()`, whose rectangle the redraw
+  thread computed earlier. A picture written there goes out after the
+  compare that finds it: at the next VBL, or in seamless mode at the
+  redraw thread's trigger, as on main.
+- One delay is new. After a quiet spell (15 compares with no change and
+  no input: 250 ms in window mode, 125 ms at 120 Hz), the next compare
+  can be up to 67 ms away, so the first picture after a pause can be up
+  to 67 ms late. The pictures after it come at full rate.
+- To remove it at the merge: have the GL delivery (and RAVE's `present`)
+  bump an atomic counter that `QuietCompare::due()` checks, as it checks
+  `host_input_count`. Not tried with the macos86 code.
+- Done on this branch, for the GL code on main (2026-12-10):
+  - `VideoFrameWriteBegin()` and `VideoFrameWriteEnd()` (video.h)
+    bracket each picture written into the guest frame: the swap in
+    opengl.cpp's `present()`, and RAVE's `present()`.
+  - The pair bumps `frame_write_seq`, which `QuietCompare::due()`
+    checks, so the compare after a write is at full rate.
+  - `SS_FRAME_STATS=1` reports the delay from a write's end to the
+    compare after it (`write-to-compare`).
+  - *Measured, under load and provisional (2026-12-11, 05:15 to 05:17;
+    load 7 to 14):* the Quake III demo's menu, window mode, `frameskip
+    1`, held to one picture a second with `com_maxfps 1` typed into its
+    console. Each picture then comes after a second with no change, when
+    the compare has backed off.
+    - Over ten 5-second lines: one write a second, each one a change the
+      compare found. From write to compare took 8.3 to 11.9 ms on
+      average, at most 15.0 ms. No compare waited or was put off.
+    - The back-off did engage between pictures: 25 compares a second
+      against 60 refreshes. That is about 15 at full rate after each
+      change, then 15 a second for the rest of the second. Before the
+      command the compares ran at all 60.
+    - Before the console command, at about 90 pictures a second: 10.3
+      to 10.5 ms on average, at most 22 to 23 ms.
+    - So the quiet compare's 67 ms does not reach the first picture
+      after a pause.
+- **At the merge with macos86:**
+  - wrap that branch's two writes in the same pair:
+    `gl_pixels::put` in `put_picture()`, and `gl_pixels::merge` in
+    `deliver()`, which `GLVBL()` calls;
+  - wrap its `ContextRead` calls in `VideoStatsNow()` and
+    `VideoStatsGLRead()`.
+
+  In video_sdl3.cpp the two branches meet only at `VideoVBL()` (the
+  `GLVBL()` call), and at these timers.
+
+**Not done:**
+
+- Vsync and presenting from the redraw thread: the present runs on the
+  emulation thread, from the guest's VBL. Moving it is a larger change
+  with little to gain at idle. The present is where `frameskip 1` costs
+  the Quake demo its 2 fps against 8: see "Why `frameskip 1` costs the
+  Quake demo 2 fps" above.
+- Not measured: wakeups per thread (only per process), the stale-region
+  check on the second display (whose compare changed too), and tearing.
+  The upload path and its locking are unchanged, so tearing should not
+  have changed either; that is reasoning, not a result.
+- Fewer wakeups: the redraw thread's timer also reads host events, and
+  the 60 Hz tick is the guest's time base. 123 wakeups a second cost
+  next to nothing.
+- VOSF: off on macOS (the macOS config headers leave `ENABLE_VOSF`
+  undefined) and off by default in upstream's Unix configure since 2020.
+- `hardcursor true` as the default in window mode: it takes the pointer
+  out of the frame, but changes how the pointer looks and behaves. The
+  user's call.
+- The JIT's compiles with the guest idle: a lead for the JIT work.
+- Seamless mode asks the window server for the order of the host
+  windows (`seamless_window_ranks`, from `HostFrame`) at every sixth
+  tick, ten times a second, idle or not, to notice the user raising one.
+  The wait shows in the sample above; the window server's own time for
+  it is not in these figures.
+  - **First figures (2026-12-10, seamless mode, one display, idle):**
+    taken with `SS_FRAME_STATS=1` at load 9 to 11, so the times are
+    under load.
+    - The ranks read ran 8.6–8.8 times a second, at 0.5–0.9 ms each:
+      4.6–7.5 ms a second on the emulation thread.
+    - The event pump ran 55–59 times a second, at 44–68 µs each: 2.5–3.8
+      ms a second.
+    - The emulation thread as a whole used 3.7% of a core, so the ranks
+      read is about a sixth of its idle time.
+  - **What a back-off would have to keep:** the read also puts the
+    guest's order back after a host raise. Reading less often while no
+    host events come in, and at full rate again on any host event or
+    activation, would keep that.
+  - **The back-off, made (2026-12-11):** after 10 reads in a row find
+    the host order as arranged, with no batch of host events, no change
+    of activation and no restack in between, the read comes every 60
+    ticks instead of every 6. Any of those brings back every 6. (Since
+    later that day, after 10 seconds of such reads: see "The quiet
+    threshold" below.)
+    `VideoHostInputCount()` in video_sdl3.cpp gives the count of host
+    event batches.
+  - **Measured, under load and provisional (2026-12-11, 03:34 to
+    03:39):** seamless mode, one display, the guest idle, 25 s each after
+    15 s to settle, with `SS_FRAME_STATS=1`. Three pairs, before (fix 2's
+    build) and after the back-off in turn; load 4 to 7.
+
+    | | Before | After |
+    |---|---|---|
+    | Ranks reads a second | 8.1, 8.1, 7.9 | 0.8, 0.8, 0.8 |
+    | Their time, ms a second | 2.04, 2.04, 1.97 | 0.20, 0.22, 0.19 |
+    | Emulator CPU, % of a core | 8.5, 9.1, 8.7 | 8.7, 8.3, 8.8 |
+    | Emulation thread, % | 5.7, 6.1, 5.9 | 5.7, 5.5, 5.9 |
+
+    - The ranks figures are the means of the 5-second lines after the
+      first one in seamless mode. In that first line the back-off has
+      not yet engaged (2.4 to 2.6 reads a second); from the next on it
+      holds, with no host input.
+    - The reads come every 6 and every 60 ticks of `HostFrame`, which
+      runs from the guest's VBL: about 49 times a second here, not 60
+      (the `vbl` figure). So 8.1 and 0.8 reads a second, not 10 and 1.
+    - At this load a read took about 0.25 ms, not the 0.5 to 0.9 ms of
+      the first figures.
+    - So it saves about 1.8 ms a second, 0.2% of a core: below the noise
+      of the totals here. The window server's own time for the reads,
+      not counted above, falls with them.
+  - **Back to the full rate, under load (2026-12-11, 05:13 to 05:19;
+    load 8 to 16; counts, so the load matters less):** two boots of a
+    clean 9.0.4 disk,
+    seamless mode, one display. testctl keys and pointer moves came 15 s
+    apart once the back-off held (0.8 reads a second).
+    - A new guest window brought the full rate back. Typing M and Cmd-O
+      at the Finder opened the desktop's Mail alias. That put up an
+      alert about Internet set-up, seen in a shot of the guest screen.
+      The host window for it is inferred from the reset, not checked.
+      - That 5-second line had 2.8 reads a second: about the 10 at full
+        rate, then the slow ones.
+      - The line after it was back at 0.8.
+    - These left it at 0.8, as they should:
+      - Cmd-W with only that modal alert up;
+      - Cmd-N and Cmd-W with no Finder window (Cmd-N makes a folder on
+        the hidden desktop);
+      - twenty testctl pointer moves. testctl input goes to the guest
+        without host events, so it does not count as host input.
+    - Not tried: real host input (mouse, keyboard, activation), which
+      agents must not post here. The code resets on any batch of host
+      events (`VideoHostInputCount()`) and on any change of activation.
+  - **The pump** already runs only about as often as the guest's
+    interrupts, and backing it off would add input latency.
+
+**The quiet threshold: 10 seconds (the owner's decision, 2026-12-11).**
+The user found the PR #1 build "kind of micro-stuttery" by hand; the mode
+and what was moving were not noted. A suspect was the quiet compare
+(change 3 above). After a quarter of a second with nothing new, a change
+the guest made on its own could reach the host up to 67 ms late, so
+motion that stopped and started again would come in fits.
+
+The owner decided, whatever the timing showed, that the slow-down should
+start only after 10 seconds with no host input and no frame change:
+
+- **The quiet compare,** for the main display and the extra displays:
+  10 seconds with no host event batch, no OpenGL or RAVE picture written
+  and no change found, then 15 compares a second.
+- **The window-order back-off** (seamless mode): 10 seconds of reads
+  finding the order as arranged, with no host event batch, activation
+  change or restack, then a read every 60 ticks.
+  - There was no reason to keep this one short: its saving, 0.2% of a
+    core, is below the noise.
+- **Unchanged:** any change found, host event batch, picture write,
+  activation change, restack or changed order brings back the full rate
+  at once.
+
+**The pacing measurement (2026-12-11, provisional, under load).** It
+compared three builds:
+
+- main (fabd8e3f);
+- the PR as the user tried it, before the 10 s change;
+- the PR with the 10 s rule (779e34bd), "the 10 s build" below.
+
+Each was a scratch Release build with a pacing log (not committed). Every
+run was one background VM on a fresh clone of a clean 9.0.4 disk, with
+JIT, RAVE and OpenGL on and no GL program running.
+
+- **What moved:**
+  - A thread in the emulator wrote an 8 by 8 marker into the guest frame
+    60 times a second. It came in 2-second bursts after pauses of 0.5, 1,
+    3 and 11 seconds, three times each, after a first wait of 12 seconds.
+    The guest drew nothing, and no host input came: motion the guest
+    makes on its own, as in a game or an animation.
+  - Then testctl pointer moves at 60 a second. These are guest input,
+    not host events.
+- **Onset:** from a burst's first write to the first present that shows
+  any of it. Window mode, 1024×768, 32-bit; 08:55 to 09:13; load 5 to 8,
+  with peaks of 16 and 22 in the a runs of the PR before the change and
+  of the 10 s build. Average/maximum in ms, with the bursts counted. A
+  burst is "quiet" when the compares just before it were about 67 ms
+  apart rather than 17.
+
+  | Build | Full-rate compare | Quiet compare |
+  |---|---|---|
+  | main, a and b | 22/41 (12), 16/25 (12) | none |
+  | PR before the change, a and b | none | 52/92 (12), 51/112 (12) |
+  | 10 s build, a and b | 16/32 (9), 21/31 (9) | 84/90 (3), 61/119 (3) |
+
+  - The PR as the user tried it was quiet at the start of every burst,
+    even after half a second.
+  - The 10 s build was quiet only after the 11 and 12 second pauses, as
+    the owner's rule intends.
+  - Under this load the quiet compares came 67 to 85 ms apart, not 67.
+- **Cause:** the quiet compare at a quarter of a second. Motion that
+  starts on its own after a short pause reached the screen 51 to 52 ms
+  after its first write on average, at most 112 ms, against 16 to 22 ms
+  (at most 41) in main.
+  - That this is what the user saw by hand is inferred, not checked: their
+    mode and what moved were not noted.
+  - Host input brought the full rate back, so a real mouse alone would
+    not meet the delay. The guest's own motion after any quarter-second
+    lull would.
+- **The same in all three builds** (within the run-to-run spread):
+  - **Once moving,** write to present: median 6.7 to 8.3 ms, p99 17 to
+    19 ms, maximum 27 to 43 ms. 24 to 32% of the 1440 writes were never
+    shown, because a newer one came before the next present.
+  - **The present rate** is a separate fault, and main has it too.
+    - VideoVBL, which presents in window mode, ran 48 to 55 times a
+      second.
+    - Its intervals: median 17 ms, p95 33 to 35 ms, and 10 to 25% over
+      25 ms. About one present in five skipped a 60 Hz slot.
+    - So 30 to 40% of the intervals between shown pictures were over
+      25 ms in every build: 304 to 400 of about 1000.
+    - The redraw thread's ticks stayed at 60 a second (p99 21 to 23 ms).
+      That rules out timer throttling and App Nap for these background
+      runs.
+  - **The kept IOSurface buffers (fix 1):**
+    - the upload lock: p99 at most 0.3 ms, maximum 1.9 ms in the PR
+      builds (main's SDL_LockTexture: p99 0.3, maximum 4.9);
+    - SDL_RenderPresent: p99 at most 0.6 ms, maximum 5.5 ms;
+    - the whole present: p99 at most 1.0 ms;
+    - no present blocked.
+  - **Occlusion:** the window was never reported occluded.
+  - **Pointer,** move to present: median 11.7 to 14.4 ms, p99 47 to 56
+    ms.
+  - **The first move of each pointer burst** took 37 to 63 ms on average.
+    This is the guest's own response, and it is too noisy to separate
+    the builds.
+- **Seamless mode, every host window held back** (09:17 to 09:28, load 5
+  to 7, the same order of builds, one display at 3440×1440).
+  - The marker was written into the content of About This Computer, opened
+    from the Apple menu with testctl.
+  - The figures are when the host window's texture got the marker
+    (SDL_UpdateTexture and RenderPresent). They are not when the
+    compositor showed it: the windows were never on screen.
+  - Onset, average/maximum in ms (bursts):
+
+    | Build | Full-rate compare | Quiet compare |
+    |---|---|---|
+    | main, a and b | 15/26 (12), 17/28 (12) | none |
+    | PR before the change, a and b | none | 45/78 (12), 52/75 (12) |
+    | 10 s build, a and b | 14/23 (10), 13/27 (11) | 68/72 (2), 64/64 (1) |
+
+  - **Once moving,** in all builds:
+    - write to present: median 7.4 to 8.9 ms, p99 17 to 21 ms;
+    - 21 to 25% of the intervals between shown pictures over 25 ms, and
+      1% over 40 ms;
+    - the whole present (with the host windows' refresh): p99 3.7 to 6.8
+      ms, maximum 15 to 17.5 ms, main included.
+  - **The window-order back-off:**
+    - A read costs about 0.25 ms on the main thread: 2 ms a second at 8
+      reads a second, measured above.
+    - Coming back to the full rate costs that much per read, nothing that
+      could hold a picture back.
+  - **The builds for these runs** carried scratch changes, the same in
+    all three:
+    - the `debug space` switch from the seamless-fixes branch
+      (7ccf5230), as an uncommitted patch. One line of it, in
+      `restack()`, was applied by hand, because the hunk did not apply to
+      this branch;
+    - a start-up switch in the environment that turns on `debug space`
+      and `debug nooverlay` at launch, and creates the main window
+      hidden;
+    - the pacing log.
+
+    A watcher listed the VM's on-screen windows every 50 ms from launch,
+    ready to stop it. It saw none in any run.
+- **Idle CPU with the 10 s rule** (09:28 to 09:40, load 4 to 9).
+  - Each run: boot, a 20 s settle, then 60 s measured. The order was
+    main, 10 s build, 10 s build, main, in each mode.
+  - Window mode ran with JIT on and RAVE, OpenGL and sound off (the
+    older bench script). Seamless mode (held, 3440×1440) had all four
+    on.
+
+  | | main, a and b | 10 s build, a and b |
+  |---|---|---|
+  | Window: the process | 8.7%, 5.0% | 4.6%, 5.5% |
+  | Window: instructions | 254, 259 M/s | 127, 130 M/s |
+  | Window: the redraw thread | 4.1%, 2.0% | 0.7%, 0.7% |
+  | Seamless held: the process | 35.8%, 33.2% | 10.7%, 11.2% |
+  | Seamless held: the redraw thread | 27.5%, 25.3% | 4.3%, 4.6% |
+
+  - **Window CPU is unsteady:** main's percentage moved with the cores
+    it ran on (23% and 69% of its time on performance cores).
+    Instructions retired are steadier.
+  - **One full-rate stretch per measurement:** each 60 s held one change
+    (probably the menu-bar clock), then 10 s at the full rate, about a
+    fifth of the measurement.
+  - **In the quiet stretches,** window mode:
+    - compares: 13 a second;
+    - the refresh thread: 5.5 to 8.8 ms a second (25 to 31 at the full
+      rate).
+  - **In the quiet stretches,** seamless mode:
+    - compares: 14 a second (120 at the full rate, as the seamless
+      redraw runs 120 times a second);
+    - the refresh: 20 to 47 ms a second (165 to 280 at the full rate);
+    - window-order reads: 0.6 to 1.0 a second from 10 s after the last
+      new window (6 to 8 before).
+  - **What the 10 s rule gives up** (inferred from earlier runs, not
+    measured): a screen that changes on its own at least every 10 s (a
+    blinking insertion point, a clock showing seconds, an animation)
+    keeps the compare at the full rate, as on main. Changes 1 and 2 (the
+    Finder search and the line compare) then give the saving, and in
+    seamless mode change 4 too. In the change-by-change runs of
+    2026-12-10 (the tables above, "Changes 1, 2" against "Changes 1 to
+    3"):
+    - seamless mode at 120 Hz, 3440×1440, idle: 14.8 and 16.5% of a
+      core, against 6.1 and 9.2% with the quiet compare and 23.0 and
+      35.3% before;
+    - window mode, idle: the redraw thread at 0.9 and 1.2% against 0.3%,
+      and 201 to 203 Minstr/s against 127 to 133.
+- **Not covered:** the bounded wait for an OpenGL or RAVE picture
+  (fix 2), with no GL program here. Its earlier figure stands: no
+  timeouts, longest 2.4 ms.
 
 ### Seamless fixes: desktop mode, mouse grab, displays (branch seamless-fixes, 2026-12-10)
 

@@ -98,7 +98,7 @@ void AddPrefsDefaults(void)
 	PrefsAddInt32("bootdriver", 0);
 	PrefsAddInt32("bootdrive", 0);
 	PrefsAddInt32("ramsize", 16 * 1024 * 1024);
-	PrefsAddInt32("frameskip", 8);
+	PrefsAddInt32("frameskip", 1);	// SheepRazor: 60 redraws a second in window mode (upstream: 8, 7.5 a second)
 	PrefsAddBool("gfxaccel", true);
 	PrefsAddBool("rave", false);
 	PrefsAddBool("ravegpu", true);
