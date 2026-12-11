@@ -2297,7 +2297,8 @@ disk-clean-904.hfv.
         `emul_func()` returned. QuitEmulator was not called, nothing
         aborted, there was no error on stderr and no crash report.
       - So the guest's top-level execute loop returned. At depth 1 only
-        the EXEC_RETURN sheep opcode does that: execute_sheep sets
+        the EXEC_RETURN sheep opcode was thought to do that (but jt-2,
+        below, stopped with none reached at depth 1): execute_sheep sets
         SPCFLAG_CPU_EXEC_RETURN (compile1 the same in the dyngen JIT), and
         check_spcflags() then returns false. It is meant to be reached only
         inside Execute68k, through the 68k return address that pushes, and
@@ -2340,6 +2341,7 @@ disk-clean-904.hfv.
         breakpoint on Quit(). It records:
         - the EXEC_RETURN's guest address. pc is left on it, by both the
           interpreter and the A64 JIT, which passes pc to execute_sheep.
+          (jt-2, below: the pc was not on one.)
         - which of the two it is: the 68k opcode table's entry for 0xfe41,
           which patch_68k_emul() also installs under the pseudo-kernel, or
           a trampoline in SheepMem.
@@ -2396,7 +2398,8 @@ disk-clean-904.hfv.
           mirror follows. The interrupt's EXEC_RETURN is then reached at
           depth 1, which is how the runs that stop themselves end. The
           opposite case leaves a nested frame that never returns. Not seen
-          yet.
+          yet, and not the cause of the one failing boot traced so far
+          (jt-2, below).
         - The hunt's test for the Finder was wrong. CurApName flips between
           Finder, Control Strip Extension and Folder Actions at the desktop,
           so the hunt called four boots stalls that were at the Finder:
@@ -2407,6 +2410,75 @@ disk-clean-904.hfv.
           themselves, to catch one with the ring, watching every boot for 300
           s even after the Finder; and a count of unmirrored crossings over
           the whole boot, not only the last 1024 switches.
+      - **What the jit-true switch-trace boots showed** (2026-12-11; 9.2.2,
+        jit true, fresh clones one at a time, each to be watched to 300 s;
+        host load average 4.5 to 5.3 during the boots and 7.9 at the end,
+        so the times are provisional).
+        - The scratch build now also keeps an account of crossings over the
+          whole boot: each crossing is held open until its mirror comes.
+        - jt-1 reached the Finder at 74 s and was still there at 301 s.
+          7,854 crossings, all paired with their mirror, never more than one
+          open at a time; the net shift stayed between 0 and 1.
+        - jt-2 reached the Finder at 111 s and stopped itself at 224 s,
+          exit status 0, through Quit() as before. The hunt ended there, at
+          its first stop.
+          - 7,270 crossings, all paired, none open at the end, never more
+            than one open; the longest wait for a mirror was 104 alternate
+            contexts. No unmirrored crossing came before the end, so the
+            crossing candidate above does not explain this stop.
+          - No EXEC_RETURN was reached at depth 1.
+          - At Quit(), execute_depth was 0. The PPC pc was on the word
+            after the sheep opcode in the 68k opcode table's entry for
+            EMUL_OP_IRQ (0xfe6b): in the 68k level-1 interrupt handler, just
+            after the interrupt's EmulOp came back. The last nest to end was
+            that interrupt's. spcflags held TRIGGER_INTERRUPT, still
+            pending, and JIT_EXEC_RETURN, which every execute sets as it
+            ends. CurApName was Control Strip Extension; no pseudo-kernel
+            alternate context was running.
+          - So the top loop ended on an EXEC_RETURN flag that no EXEC_RETURN
+            at depth 1 had set, just after an EmulOp whose nested executes
+            each end with one.
+        - The candidate now: the special-flag word is not updated
+          atomically on AArch64 hosts. basic_spcflags
+          (kpx_cpu/src/cpu/spcflags.hpp) guards set() and clear() with a
+          spinlock, but Unix/sysdeps.h defines test-and-set only for
+          PowerPC, x86, s390, Alpha, SPARC and 32-bit ARM. On arm64 the
+          spinlock functions are empty, and the built TriggerInterrupt is a
+          plain load, OR and store on the mask. The tick thread, the timer
+          thread and the audio callback call TriggerInterrupt, while the CPU
+          runs on the main thread; the timer thread was still there at
+          jt-2's exit. Suppose the CPU thread clears a nested execute's
+          EXEC_RETURN between another thread's load and its store. The store
+          then writes the flag back, and the next check, in the loop above,
+          ends that loop too. At depth 1 that is a stop with exit status 0
+          and no guest shut-down.
+          - What jt-2 shows fits: the stop came just after an EmulOp whose
+            nested execute ended with EXEC_RETURN, and TRIGGER_INTERRUPT was
+            left pending, since check_spcflags returns on EXEC_RETURN before
+            it looks at the other flags. The write-back itself was not
+            seen. Only jt-2 has registers. The earlier stops (x1 and j2 with
+            jit true, sh-1 with jit false) are consistent with it, the
+            jit-false one included, as the flag code is the same with and
+            without the JIT, but they do not show it.
+          - The same race can also drop a flag: a lost TRIGGER_INTERRUPT or
+            HANDLE_INTERRUPT delays an interrupt. A guess, not checked: a
+            written-back EXEC_RETURN at a nested depth ends that execute
+            early, and a lost interrupt could hold up a wait; either might
+            be behind the stall (g1).
+          - Upstream SheepShaver runs the same code on arm64 hosts, and
+            9.0.4 runs the same flag code. Not checked whether either ever
+            stops this way.
+        - Next, under the timing lock:
+          - the fix as the test: atomic OR and AND on the mask (compiler
+            builtins, or a test-and-set for arm64 in sysdeps.h, which would
+            also cover the other spinlock users), with the member layout
+            unchanged for the Windows build's dyngen offsets, and a path for
+            every host without test-and-set, arm64 Linux among them. Then at
+            least 8 boots of 9.2.2 with jit true, watched to 300 s, and 9.0.4
+            on a clean disk.
+          - or first, a direct sighting: the scratch build counts
+            EXEC_RETURN flags set and taken at each depth. One taken at a
+            depth where none was set is the write-back.
     - **Open: the boot disk is found 20 to 30 s late** (2026-12-11). Every
       9.2.2 boot from the disk image shows the blinking question-mark disk
       from about 10 s to 30 s (above), good boots as well, so the ROM's
@@ -2436,7 +2508,11 @@ disk-clean-904.hfv.
       sh-1), 1 was cut short (sh-2). The switch-trace build's 8 boots
       (above) all reached the Finder, four of them watched only to about 80
       s. So 20 boots in all: 15 at the Finder, 1 stall, 3 stopped, 1 cut
-      short. No stall caught with the hunt yet.
+      short. The jit-true switch-trace boots (above) add jt-1 at the Finder
+      and jt-2, which reached the Finder and then stopped: 22 boots, 16 at
+      the Finder, 1 stall, 4 stopped, 1 cut short. With jit true 3 of 6
+      stopped (x1, j2, jt-2); with jit false 1 of 16 (sh-1). Too few to
+      compare. No stall caught with the hunt yet.
     - **Timing.** After this item, boot times and Ticks rates are to be
       taken under the shared timing lock, with the load average recorded.
       This item's rates were taken without it, under the loads given.
