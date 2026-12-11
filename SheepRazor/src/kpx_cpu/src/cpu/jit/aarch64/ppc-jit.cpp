@@ -100,6 +100,104 @@ static struct {
 } jit_stats;
 static int jit_stats_on = -1;
 
+static bool jit_stats_enabled(void) {
+	if (jit_stats_on < 0) {
+		const char *e = getenv("SS_JIT_STATS");
+		jit_stats_on = e && e[0] && e[0] != '0';
+	}
+	return jit_stats_on > 0;
+}
+
+/* SS_JIT_STATS: the returns to the dispatcher, by the kind of exit that
+ * returned. With the counts on, compiled code stores its exit's kind in
+ * jit_exit_now as it returns. The next lookup counts it, and puts back
+ * JIT_EXIT_NONE, which is what a lookup finds when the interpreter ran
+ * last. Counted by PC and kind too, in a small table like the misses'. */
+enum {
+	JIT_EXIT_NONE, JIT_EXIT_BACKWARD, JIT_EXIT_DIRECT, JIT_EXIT_FALLBACK,
+	JIT_EXIT_INDIRECT, JIT_EXIT_ICBI, JIT_EXIT_ISYNC, JIT_EXIT_SHEEP,
+	JIT_EXIT_OTHER, JIT_EXIT_KINDS
+};
+static const char *const jit_exit_name[JIT_EXIT_KINDS] = {
+	"after the interpreter", "branch back", "direct, unchained", "to code not compiled",
+	"blr/bctr", "icbi", "isync", "emulator op", "other"
+};
+static uint32_t jit_exit_now;
+static int jit_exit_tag = JIT_EXIT_OTHER;	/* what the next emit_return_to_dispatch() stores */
+static uint64_t jit_exits[JIT_EXIT_KINDS], jit_exits_found[JIT_EXIT_KINDS], jit_exits_last;
+#define JIT_EXIT_SLOTS 4096
+static struct jit_exit_slot { uint32_t pc, kind; uint64_t n, found; } jit_exit_tab[JIT_EXIT_SLOTS];
+
+/* A lookup at pc, which found a block or compiled one if found */
+static void jit_exit_note(uint32_t pc, bool found)
+{
+	const uint32_t k = jit_exit_now < JIT_EXIT_KINDS ? jit_exit_now : JIT_EXIT_OTHER;
+	jit_exit_now = JIT_EXIT_NONE;
+	jit_exits[k]++;
+	if (found)
+		jit_exits_found[k]++;
+	uint32_t h = (((pc >> 2) ^ (k << 13)) * 2654435761u) >> 20;
+	for (int i = 0; i < 8; i++, h = (h + 1) & (JIT_EXIT_SLOTS - 1)) {
+		struct jit_exit_slot *s = &jit_exit_tab[h];
+		if (s->n == 0) {
+			s->pc = pc;
+			s->kind = k;
+		}
+		if (s->pc == pc && s->kind == k) {
+			s->n++;
+			if (found)
+				s->found++;
+			return;
+		}
+	}
+}
+
+static void jit_exit_report(void)
+{
+	static time_t last_time;
+	uint64_t total = 0;
+	for (int k = 0; k < JIT_EXIT_KINDS; k++)
+		total += jit_exits[k];
+	const time_t now = time(NULL);
+	const double secs = last_time ? (double)(now - last_time) : 0;
+	const uint64_t delta = total - jit_exits_last;
+	jit_exits_last = total;
+	last_time = now;
+	if (total == 0)
+		return;
+	char line[1024];
+	int len = snprintf(line, sizeof(line), "PPC-JIT-A64-EXITS: lookups %llu (%.0f a second):",
+	                   (unsigned long long)total, secs > 0 ? delta / secs : 0.0);
+	for (int k = 0; k < JIT_EXIT_KINDS && len < (int)sizeof(line) - 100; k++)
+		if (jit_exits[k])
+			len += snprintf(line + len, sizeof(line) - len, " %s %.1f%% (%.0f%% found)", jit_exit_name[k],
+			                jit_exits[k] * 100.0 / total, jit_exits_found[k] * 100.0 / jit_exits[k]);
+	fprintf(stderr, "%s\n", line);
+	/* The twelve PCs and kinds counted most */
+	int top[12];
+	int ntop = 0;
+	for (int i = 0; i < JIT_EXIT_SLOTS; i++) {
+		if (jit_exit_tab[i].n == 0)
+			continue;
+		int j;
+		if (ntop < 12)
+			j = ntop++;
+		else if (jit_exit_tab[top[11]].n >= jit_exit_tab[i].n)
+			continue;
+		else
+			j = 11;
+		top[j] = i;
+		for (; j > 0 && jit_exit_tab[top[j - 1]].n < jit_exit_tab[top[j]].n; j--) {
+			const int t = top[j]; top[j] = top[j - 1]; top[j - 1] = t;
+		}
+	}
+	for (int j = 0; j < ntop; j++) {
+		const struct jit_exit_slot *s = &jit_exit_tab[top[j]];
+		fprintf(stderr, "PPC-JIT-A64-EXITS:   to %08x, %s, %5.1f%%, %.0f%% found\n",
+		        s->pc, jit_exit_name[s->kind], s->n * 100.0 / total, s->found * 100.0 / s->n);
+	}
+}
+
 /* Lines for events that can come in floods: four in every five seconds,
  * and then how many were left out */
 struct jit_log { const char *what; time_t start; int count, skipped; };
@@ -242,11 +340,7 @@ static void jit_miss_report(void)
 }
 
 static void jit_stats_report(void) {
-	if (jit_stats_on < 0) {
-		const char *e = getenv("SS_JIT_STATS");
-		jit_stats_on = e && e[0] && e[0] != '0';
-	}
-	if (!jit_stats_on) return;
+	if (!jit_stats_enabled()) return;
 	static time_t last = 0;
 	time_t now = time(NULL);
 	if (now - last < 5) return;
@@ -265,6 +359,7 @@ static void jit_stats_report(void) {
 	        (unsigned long long)jit_stats.store_lines, (unsigned long long)jit_stats.store_hits,
 	        (unsigned long long)jit_stats.fprf_updates, (unsigned long long)jit_stats.fprf_dead);
 	jit_miss_report();
+	jit_exit_report();
 }
 
 /* SS_JIT_DENY: instructions left to the interpreter, for finding a
@@ -1895,8 +1990,17 @@ static inline uint32_t VR_VA(uint32_t op) { return (op >> 16) & 0x1F; }
 static inline uint32_t VR_VB(uint32_t op) { return (op >> 11) & 0x1F; }
 static inline uint32_t VR_VC(uint32_t op) { return (op >> 6) & 0x1F; }
 
-/* Emit: store next_pc to regs->pc, epilogue, ret */
+/* Emit: store next_pc to regs->pc, epilogue, ret. With SS_JIT_STATS on,
+ * first store jit_exit_tag's kind in jit_exit_now, with x15 and x17,
+ * which nothing holds here. A chained exit's first word becomes a branch
+ * to its target, so the store is made only when the exit returns. */
 static void emit_return_to_dispatch(void) {
+	if (jit_stats_enabled()) {
+		emit_load_imm64(17, (uint64_t)(uintptr_t)&jit_exit_now);
+		emit32(0x52800000 | ((uint32_t)jit_exit_tag << 5) | 15); /* MOVZ W15, #tag */
+		emit32(0xB9000000 | (17 << 5) | 15);                    /* STR W15, [X17] */
+	}
+	jit_exit_tag = JIT_EXIT_OTHER;
 	a64_ldp_post(27, 28, A64_SP, 16);
 	a64_ldp_post(25, 26, A64_SP, 16);
 	a64_ldp_post(23, 24, A64_SP, 16);
@@ -1933,6 +2037,7 @@ static void emit_indirect_exit(void) {
 		*flags_up = 0x35000000 | (((off1 >> 2) & 0x7FFFF) << 5) | RTMP3;
 		*other_pc = 0x54000000 | (((off2 >> 2) & 0x7FFFF) << 5) | 0x1; /* NE */
 	}
+	jit_exit_tag = JIT_EXIT_INDIRECT;
 	emit_return_to_dispatch();
 }
 
@@ -1948,6 +2053,8 @@ static void emit_epilogue_with_pc(uint32_t next_pc) {
 	 * to the dispatch loop so check_spcflags() can observe timer interrupts.
 	 * Without this, chained backward branches spin in native code forever. */
 	const bool allow_chain = next_pc > jit_compiling_block_pc && jit_chain_enabled();
+	if (jit_exit_tag == JIT_EXIT_OTHER)
+		jit_exit_tag = next_pc <= jit_compiling_block_pc ? JIT_EXIT_BACKWARD : JIT_EXIT_DIRECT;
 	/* The standard epilogue is always emitted. An exit that may chain is
 	 * recorded as a site, and linked by replacing its first word with
 	 * B <chain_code> of the target: now if the target is compiled (the
@@ -3147,6 +3254,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit32(0xD63F0000 | (RTMP4 << 5)); /* BLR icbi(ea=w0) */
 			emit_load_imm32(RTMP0, (int32_t)(pc + 4));
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
+			jit_exit_tag = JIT_EXIT_ICBI;
 			emit_return_to_dispatch();
 			return true;
 
@@ -3892,6 +4000,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit32(0xD63F0000 | (RTMP4 << 5));                         /* BLR isync() */
 			emit_load_imm32(RTMP0, (int32_t)(pc + 4));
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
+			jit_exit_tag = JIT_EXIT_ISYNC;
 			emit_return_to_dispatch();
 			patch_cond_to_here(none_pending, 0x0);                     /* EQ */
 			return true;
@@ -4029,6 +4138,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_execute_sheep);
 		emit32(0xD63F0000 | (RTMP4 << 5));
 		ra_reset();
+		jit_exit_tag = JIT_EXIT_SHEEP;
 		emit_return_to_dispatch();
 		return true;
 
@@ -4758,6 +4868,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 	uint32_t *code_start = jit_cache_wp;
 	jit_code_ptr = jit_cache_wp;
 	jit_compiling_block_pc = pc;
+	jit_exit_tag = JIT_EXIT_OTHER;
 	jit_compile_sites = -1;
 	jit_fprf_barrier();
 
@@ -4842,6 +4953,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 				return false; /* don't compile empty blocks */
 			}
 			lazy_flush_cr0();
+			jit_exit_tag = JIT_EXIT_FALLBACK;
 			emit_epilogue_with_pc(cur_pc);
 			emitted_exit = true;
 			n_compiled++;
@@ -4887,6 +4999,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 			if ((op >> 26) == 31) jit_cum_fail_xo31[(op >> 1) & 0x3FF]++;
 			jit_cum_fail_total++;
 			lazy_flush_cr0();
+			jit_exit_tag = JIT_EXIT_FALLBACK;
 			emit_epilogue_with_pc(cur_pc);
 			emitted_exit = true;
 			complete = false;
@@ -5047,6 +5160,8 @@ bool ppc_jit_aarch64_compile(
 	if (cached) {
 		const uint8_t *cc = (const uint8_t *)cached->code;
 		if (cc >= jit_cache_base && cc < jit_cache_base + jit_cache_size) {
+			if (jit_stats_on > 0)
+				jit_exit_note(pc, true);
 #ifdef SS_JIT_BENCH_CENSUS
 			jit_bench_stats.compile_requests++;
 			jit_bench_stats.cache_hits++;
@@ -5072,6 +5187,7 @@ bool ppc_jit_aarch64_compile(
 	const uint32_t nc = (pc >> 2) & (JIT_NC_SIZE - 1);
 	if (jit_nc_pc[nc] == (pc | 1)) {
 		if (jit_stats_on > 0) {
+			jit_exit_note(pc, false);
 			jit_miss_note(pc, host_base + (pc - guest_base));
 			if ((jit_miss_total & 1023) == 0)
 				jit_stats_report();
@@ -5087,6 +5203,8 @@ bool ppc_jit_aarch64_compile(
 	jit_sync_written();
 	jit_stats.compiles++;
 	if (!ok) jit_stats.failed++;
+	if (jit_stats_on > 0)
+		jit_exit_note(pc, ok);
 	jit_stats_report();
 	if (!ok && jit_stats_on > 0 && pc - guest_base < region_size) {
 		static struct jit_log log = { "failed compiles" };
