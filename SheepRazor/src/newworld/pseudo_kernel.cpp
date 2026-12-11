@@ -1501,12 +1501,22 @@ bool PkHandleSyscall(powerpc_registers *r)
 
 
 /*
- *  Interrupts, not there yet
+ *  Interrupts
  */
 
 void PkHandleInterrupt(powerpc_registers *r)
 {
 	timers_poll();
+
+	// Our host interrupt sources reach the 68k as level 1, posted as the
+	// NanoKernel posts one: the level in the emulator's IPL value, and
+	// PostIntMask in its CR. The emulator compares the level with SR's
+	// mask in its slow path; EMUL_OP_IRQ sets the level back to 0. Left
+	// masked, the level is posted again on the next tick.
+	if (InterruptFlags) {
+		WriteMacInt16(ReadMacInt32(PK_KDP + 0x67c), 1);
+		pk_swi_cr |= ReadMacInt32(PK_KDP + 0x674);
+	}
 	deliver_swi(r);
 
 	// For now only a trace, once a second, of where the guest is

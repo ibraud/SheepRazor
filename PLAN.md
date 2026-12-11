@@ -1804,6 +1804,33 @@ disk-clean-904.hfv.
    from 0x500ed3f4. So something jumps to a bad proc pointer, or a heap
    block is corrupt; not yet known which. 9.0.4 still boots to the
    Finder with jit false and true.
+10. The address error came from the Egret stub itself. It ran the
+    completion of special packets (cmdType $FF) at once, and those
+    install a handler: the ADB Manager's, called with d0 its own
+    address as the length, copied 0x6f18 bytes into a 12-byte stack
+    buffer. The stub now leaves special packets alone and answers ADB
+    packets with no reply (byteCnt 0). The ADB Manager then found no
+    device and called `_PowerDispatch`, unimplemented (SysError 12), so
+    `_ADBOp` is replaced and ADBInit's wait taken out, as in the stock
+    list. Next, blue hung in the native `_Delay` (a DelayFor wrapper
+    around MPDelayUntilSys): Ticks stayed 0, since nothing posted an
+    interrupt. The PK now posts our host interrupts as level 1, as the
+    NanoKernel does: level 1 in the emulator's IPL word (pointed to by
+    KDP+0x67c) and PostIntMask (KDP+0x674) in its CR. The stock
+    via_int/60 Hz patches, plus a jump from the CHRP level 1 entries
+    (two copies; 0xed08 is live in 9.2.2), take it to EMUL_OP_IRQ.
+    Ticks now run. Next stop, about a second later: SysError 0x3f2.
+    Native code calls its SysError glue (0x500fb96c, `sc -1` to the
+    68k `_SysError`) from a fatal-error reporter at 0x500ed6a4, which
+    maps internal codes 1000-1004 to 0x3f2/0x3f3. Its callers are five
+    error exits at 0x500ef73c-0x500ef770, in the native-to-68k
+    switching glue (the code around the KCall 0 from 0x500ef238), taken
+    when one of two helper calls (TOC -0xec, -0xf0) fails. The last PK
+    events before it: KCall 1 (RunAlternateContext) refused while an
+    interrupt was pending (CR & r4 = TestIntMask), which the real
+    NanoKernel handles in its pending path at 0x50312cb0. Suspect our
+    refusal leaves the emulator in a state the glue does not expect.
+    9.0.4 still boots to the Finder with jit false and true.
 
 ### Icons from the logo (2026-12-10)
 

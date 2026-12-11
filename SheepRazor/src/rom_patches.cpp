@@ -67,6 +67,7 @@ const uint32 PUT_SCRAP_PATCH_SPACE = 0x2fcfc0;
 const uint32 GET_SCRAP_PATCH_SPACE = 0x2fd100;
 const uint32 ADDR_MAP_PATCH_SPACE = 0x2fd140;
 const uint32 TIME_MANAGER_PATCH_SPACE = 0x2fd240;	// NewWorld v02.28 ROMs
+const uint32 EGRET_PATCH_SPACE = 0x2fd280;			// NewWorld v02.28 ROMs
 
 // Global variables
 int ROMType;				// ROM type
@@ -1592,18 +1593,31 @@ static bool patch_68k_pk(void)
 	// Unlike patch_68k's answer, this one also runs the request's completion
 	// routine, as the real one does: the .BCScreen driver of these ROMs
 	// sends an I2C request and spins until its completion routine has run.
-	// The veneer is followed by padding up to the next routine, 20 bytes on.
+	// Not for special packets (cmdType $FF), though: those install a
+	// handler, such as the ADB Manager's for unsolicited ADB data, which
+	// Egret calls later with a1 = the data and d0 = its length. Called
+	// at once, with d0 its own address, that one copies 0x6f18 bytes
+	// into a 12-byte buffer on the stack. ADB packets (cmdType 0) come
+	// back with no reply (byteCnt 0), as from an absent device; with
+	// their own count left in, every address seemed to answer.
 	// TODO: let a guest power-off through to the host
 	static const uint8 egret_dat[] = {0x2f, 0x30, 0x81, 0xe2, 0x20, 0x10, 0x00, 0x18, 0x4e, 0x75};
 	if ((base = find_rom_data(0x9000, 0x10000, egret_dat, sizeof(egret_dat))) == 0) return false;
 	D(bug("egret %08lx\n", base));
-	for (int i = sizeof(egret_dat); i < 20; i++)
-		if (ROMBaseHost[base + i] != 0) return false;
+	if (!check_rom_patch_space(EGRET_PATCH_SPACE, 0x20)) return false;
 	wp = (uint16 *)(ROMBaseHost + base);
-	*wp++ = htons(0x317c);			// move.w	#0,14(a0)	(pbResult)
-	*wp++ = htons(0x0000);
+	*wp++ = htons(0x4ef9);			// jmp		EGRET_PATCH_SPACE
+	*wp++ = htons((ROMBase + EGRET_PATCH_SPACE) >> 16);
+	*wp = htons((ROMBase + EGRET_PATCH_SPACE) & 0xffff);
+	wp = (uint16 *)(ROMBaseHost + EGRET_PATCH_SPACE);
+	*wp++ = htons(0x4268);			// clr.w	14(a0)		(pbResult)
 	*wp++ = htons(0x000e);
-	*wp++ = htons(0x2028);			// move.l	16(a0),d0	(pbCompletion)
+	*wp++ = htons(0x4a10);			// tst.b	(a0)		(pbCmdType)
+	*wp++ = htons(0x6b10);			// bmi.s	1f
+	*wp++ = htons(0x6604);			// bne.s	2f
+	*wp++ = htons(0x4268);			// clr.w	6(a0)		(pbByteCnt)
+	*wp++ = htons(0x0006);
+	*wp++ = htons(0x2028);			// 2: move.l	16(a0),d0	(pbCompletion)
 	*wp++ = htons(0x0010);
 	*wp++ = htons(0x6704);			// beq.s	1f
 	*wp++ = htons(0x2240);			// movea.l	d0,a1
@@ -1670,6 +1684,59 @@ static bool patch_68k_pk(void)
 			*wp++ = htons(tm_traps[i].op);
 		*wp++ = htons(M68K_RTS);
 	}
+
+	// Level 1 interrupts, as patch_68k does. The pseudo-kernel posts our
+	// host interrupts as level 1; the VIA handler takes each as the 60 Hz
+	// one, which calls EMUL_OP_IRQ first. The level 1 entry of both CHRP
+	// vector sets (the live one at 0xed08 in 9.2.2) goes to the VIA
+	// handler.
+	static const uint8 via_int_dat[] = {0x70, 0x7f, 0xc0, 0x29, 0x1a, 0x00, 0xc0, 0x29, 0x1c, 0x00};
+	if ((base = find_rom_data(0xa000, 0x20000, via_int_dat, sizeof(via_int_dat))) == 0) return false;
+	D(bug("via_int %08lx\n", base));
+	const uint32 level1_int = ROMBase + base;
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x7002);			// moveq	#2,d0 (60Hz interrupt)
+	for (int i = 0; i < 4; i++)
+		*wp++ = htons(M68K_NOP);
+	static const uint8 via_int2_dat[] = {0x13, 0x7c, 0x00, 0x02, 0x1a, 0x00, 0x4e, 0x71, 0x52, 0xb8, 0x01, 0x6a};
+	if ((base = find_rom_data(0xa000, 0x20000, via_int2_dat, sizeof(via_int2_dat))) == 0) return false;
+	D(bug("via_int2 %08lx\n", base));
+	if (ntohs(*(uint16 *)(ROMBaseHost + base - 0x12)) != M68K_RTS) return false;
+	if (ntohs(*(uint16 *)(ROMBaseHost + level1_int - ROMBase - 12)) != 0x48e7) return false;
+	wp = (uint16 *)(ROMBaseHost + base);	// 60Hz handler
+	*wp++ = htons(M68K_EMUL_OP_IRQ);
+	*wp++ = htons(0x4a80);			// tst.l	d0
+	*wp++ = htons(0x6700);			// beq		the rts before it
+	*wp = htons(0xffe8);
+	static const uint8 via_int3_dat[] = {0x48, 0xe7, 0xf0, 0xf0, 0x76, 0x01, 0x60, 0x26};
+	int level1_entries = 0;
+	for (base = 0xa000; (base = find_rom_data(base, 0x20000, via_int3_dat, sizeof(via_int3_dat))) != 0; base += sizeof(via_int3_dat)) {
+		D(bug("via_int3 %08lx\n", base));
+		wp = (uint16 *)(ROMBaseHost + base);	// CHRP level 1 handler
+		*wp++ = htons(M68K_JMP);
+		*wp++ = htons((level1_int - 12) >> 16);
+		*wp = htons((level1_int - 12) & 0xffff);
+		level1_entries++;
+	}
+	if (level1_entries == 0) return false;
+
+	// Replace ADBOp(), as patch_68k does: ADBInit finds our keyboard and
+	// mouse through it. Through Egret, the ROM's ADB Manager found no
+	// device, and after each exchange with address 3 it called
+	// _PowerDispatch, which is not there yet. The routine starts
+	// movem.l d3/a2-a3,-(sp); movea.l $cf8,a3, and is longer than ours.
+	static const uint8 adbop_dat[] = {0x48, 0xe7, 0x10, 0x30, 0x26, 0x78, 0x0c, 0xf8};
+	base = ntohl(*(uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * 0x7c));
+	D(bug("adbop %08lx\n", base));
+	if (base < 0x10000 || base > 0x80000 || memcmp(ROMBaseHost + base, adbop_dat, sizeof(adbop_dat))) return false;
+	memcpy(ROMBaseHost + base, adbop_patch, sizeof(adbop_patch));
+
+	// Don't wait in ADBInit, as patch_68k does
+	static const uint8 adb_init_dat[] = {0x08, 0x2b, 0x00, 0x05, 0x01, 0x5d, 0x66, 0xf8};
+	if ((base = find_rom_data(0x20000, 0x40000, adb_init_dat, sizeof(adb_init_dat))) == 0) return false;
+	D(bug("adb_init %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base + 6);
+	*wp = htons(M68K_NOP);
 
 #if DISABLE_SCSI
 	// Fake SCSI Manager, as patch_68k does: otherwise the ROM's native MESH
