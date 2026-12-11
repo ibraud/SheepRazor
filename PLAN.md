@@ -2031,6 +2031,28 @@ Step 3, FP loads and stores inline (2026-12-10):
   - Both shut down cleanly, with no "Illegal instruction" or bad-access
     lines.
 
+Step 3 (c5777a48), measured 2026-12-10 on the Quake III demo, against
+step 2, in the order step 2, step 3, step 3, step 2:
+
+| Run | Demo | f/s | Whole run | Instructions retired | Compiles (failed) | Other full flushes |
+|---|---|---|---|---|---|---|
+| step 2 | 18.4 s | 73.3 | 96.0 s | 1.292 × 10^12 | 230,911 (474) | 0 |
+| step 3 | 18.1 s | 74.4 | 96.2 s | 1.264 × 10^12 | 250,113 (475) | 0 |
+| step 3 | 18.1 s | 74.4 | 97.4 s | 1.266 × 10^12 | 238,509 (474) | 0 |
+| step 2 | 18.1 s | 74.2 | 96.3 s | 1.328 × 10^12 | 247,863 (475) | 0 |
+
+- Means: 73.8 f/s with step 2 and 74.4 f/s with step 3, a gain of 1%.
+  That is within the spread of the step 2 runs (73.3 to 74.2), so it is
+  no measurable gain on this demo. The demo's FP loads and stores were
+  not a large cost.
+- Step 3 stays in: it is checked, and was never slower. Its runs retired
+  2 to 5% fewer instructions, though that count includes the idle time
+  (see step 1).
+- Three other agents' emulators ran throughout (frame timing, Mac OS
+  8.6, NewWorld 9.1), with load averages of 10 to 15. Step 2's own speed
+  fell from 76.4 to 73.8 f/s against the earlier table: that is the
+  load.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
