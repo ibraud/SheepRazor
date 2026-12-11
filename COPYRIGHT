@@ -120,6 +120,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/include/video.h
   SheepRazor/src/include/xlowmem.h
   SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/block-cache.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
