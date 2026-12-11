@@ -1802,6 +1802,156 @@ Not yet checked: whether Quake's OpenGL output reached the window at
 Candidate fix: a default of 1 in this tree, after measuring the idle CPU
 cost.
 
+### InputSprocket gamepads (branch `gamepad`, 2026-12-10)
+
+Goal: a host game controller, read through SDL3's gamepad API, shows up
+in the guest as a native InputSprocket (ISp) device. ISp games, Quake III
+among them, can then list it and bind its controls.
+
+#### What the 9.0.4 disk has (measured)
+
+Read from a copy of the test disk, with a PEF and resource reader kept in
+the agent's scratch folder. Nothing from the disk is in the tree.
+
+- **One file:** "InputSprocket Extension" in Extensions, type `shlb`,
+  creator `insp`, version 1.7.2. Its `cfrg` resource lists 12 PowerPC
+  fragments, all in the data fork:
+  - the library, InputSprocketLib;
+  - two helpers, InputSprocketGlobals and InputSprocketDeferLib;
+  - nine drivers: Sidewinder, HID, Speech, Mouse, Keyboard, Gravis, CH,
+    Thrustmaster and MacALLY.
+- **Two driver models:**
+  - **HID (USB, the newest) exports four functions:**
+    `ISpDriver_CheckConfiguration`, `ISpDriver_FindAndLoadDevices`,
+    `ISpDriver_DisposeDevices` and `ISpDriver_Tickle`.
+  - **The other eight export nothing.** Their loader headers give zero
+    exports and no main symbol, only init and term routines. They
+    presumably register their devices from the init routine.
+- **What drivers use from InputSprocketLib:**
+  - all of them: `ISpDevice_New`, `ISpDevice_Dispose`, `ISpElement_New`,
+    `ISpElement_Dispose`, `ISpElement_PushSimpleData`,
+    `ISpElement_PushComplexData`, `ISpUptime` and `ISpGetVersion`;
+  - a few: `ISpDevice_IsActive`, `ISpElement_GetInfo`,
+    `ISpElement_GetConfigurationInfo` and `ISpPlotAppIconSuite`.
+
+  No driver looks up the application's virtual elements by name.
+  InputSprocketLib must hand them over when an application starts ISp.
+- **How InputSprocketLib finds drivers:**
+  - It imports FindFolder, PBGetCatInfoSync, FSpOpenResFile,
+    Get1Resource, GetDiskFragment and FindSymbol.
+  - It holds the strings `shlb` + `insp` and the four `ISpDriver_` names.
+  - It also holds a list of 15 driver fragment names, some of them
+    third-party drivers that are not on the disk (Joy, USB, AppleJack,
+    Kensington and others), beside CFM's "Fragment index out of range".
+
+  This fits a scan of Extensions for `shlb`/`insp` files, a walk of each
+  file's `cfrg` members, then GetDiskFragment and FindSymbol. Whether the
+  name list allows or skips drivers is **not known**. The guess: it skips
+  stand-alone copies of drivers that ISp 1.7 now carries. A probe settles
+  it (below).
+- **HID's dependencies:** it needs USBManagerLib, HIDLib and
+  NameRegistryLib, and HIDLib lives in its own "HID Library" file.
+- **Four-character codes the drivers build:**
+  - element kinds `butn`, `dpad`, `axis`, `dlta` and `move`;
+  - device classes `gmpd` and `joys`;
+  - axis labels `xaxi`, `yaxi`, `zaxi`, `rxax`, `ryax`, `rzax`, `thrt`
+    and others;
+  - delta labels `xdlt`, `ydlt`, `zdlt`, `rxdl`, `rydl` and `rzdl`;
+  - pad label `povh`;
+  - button labels `fire`, `optn`, `paus` and `strt`.
+
+#### The driver interface (from the public SDK, recalled; to be checked)
+
+These come from memory of the published InputSprocket interfaces, not
+from the disk. The probe below checks them.
+
+- **A driver fragment:**
+  - `FindAndLoadDevices(Boolean *keepLoaded)` creates its devices;
+  - `CheckConfiguration(Boolean *valid)`;
+  - `DisposeDevices()`;
+  - `Tickle()`.
+- **A device:** `ISpDevice_New(definition, metahandler, refCon, &ref)`.
+  - The definition holds a Pascal name (Str63), class, identifier,
+    permanent ID, flags and reserved words.
+  - The metahandler takes (refCon, selector) and returns the routine for
+    that selector, or nil.
+  - **Selectors 1 to 18:** Init, Stop, GetSize, HandleEvent, Show, Hide,
+    Begin and EndConfiguration, GetIcon, Get and SetState, Dirty,
+    SetActive, DialogItemHit, Tickle, InterruptTickle, Draw and Click.
+  - **Init** receives the application's needs, its virtual elements, a
+    "used" array, and the application's creator codes. The driver picks
+    which of its controls serves each need. Afterwards it pushes values to
+    those virtual elements as well as to its own.
+  - **Show, Hide, Draw, Click and DialogItemHit** drive the device's panel
+    in ISp's configuration dialog. The drivers on the disk build theirs
+    with the Dialog and Control Managers.
+- **An element:** `ISpElement_New(definition, &ref)`.
+  - The definition holds the device, group, Pascal name, kind, label,
+    configuration info, data size and reserved words.
+- **Data:**
+  - `ISpElement_PushSimpleData(ref, value, &time)`, with the time from
+    `ISpUptime`.
+  - Buttons are 0 or 1.
+  - Axes run from 0 to 0xFFFFFFFF, with 0x7FFFFFFF in the middle.
+  - Pads are 0 when idle, then 1 to 8 clockwise from left.
+
+#### Other routes, and why not
+
+- **Emulate a USB controller,** for ISp's own HID driver: SheepShaver has
+  no USB bus or USB Manager to attach one to. Rejected.
+- **Pretend to be ADB devices:** ISp's keyboard and mouse drivers would
+  then see the controller as keys or a mouse, never as a gamepad. Rejected.
+- **Patch InputSprocketLib:** Apple's code would have to be changed or
+  copied. Rejected.
+
+#### Recommendation
+
+Our own driver. Its file is type `shlb`, creator `insp`, and goes in
+Extensions, like the RAVE and OpenGL plug-ins.
+
+- **The generated fragment** (`tools/gamepad/`):
+  - an init stub that reads the emulator's entry from a new low-memory
+    slot (`XLM_GAMEPAD_ENTRY`, 0x28e4);
+  - exported transition vectors for the four `ISpDriver_` names;
+  - a data section holding vectors for the metahandler and the 18
+    selector routines, a scratch area for definitions and times, and the
+    imported InputSprocketLib vectors.
+
+  The emulator fills the vectors at init, as RAVE does. If `gamepad` is
+  off it returns an error, so the fragment does not load and ISp never
+  sees it.
+- **The driver logic is host code** (`SheepRazor/src/gamepad/`):
+  - one ISp device per connected SDL gamepad, with SDL's standard layout;
+  - two sticks as four axes, triggers as two more, a pad, and the face,
+    shoulder, stick and menu buttons;
+  - automatic assignment of the application's needs, by kind and label,
+    with an order-based fallback;
+  - values pushed from the InterruptTickle and Tickle calls, in guest
+    context. The SDL event thread only updates a locked snapshot. Guest
+    code is never called from SDL's thread.
+- **The configuration panel** stays blank at first. That is the part most
+  likely to cost more than expected: native code would have to draw in a
+  guest dialog.
+- **Testing without hardware:**
+  - testctl commands attach an SDL virtual gamepad inside the emulator and
+    set its controls. A separate process's virtual joystick is not
+    visible to the emulator.
+  - `SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS` keeps input flowing to a
+    VM started with `open -g`.
+- **The guest-side check** is a small generated application in Startup
+  Items on a disk copy, with its logic on the host side. It starts ISp,
+  lists devices and elements, reads values back, and quits. No pointer
+  driving is needed. The Quake III demo comes after.
+
+First step: a probe driver whose every entry logs its registers. This
+settles:
+
+- whether ISp loads a driver with an arbitrary fragment name;
+- which entries it calls, and how often Tickle arrives;
+- which selectors it asks the metahandler for;
+- whether the recalled structure layouts read back intact through
+  `ISpDevice_GetDefinition` and `ISpElement_GetInfo`.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
