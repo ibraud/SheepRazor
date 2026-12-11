@@ -2313,6 +2313,16 @@ static void seamless_update_displays(void)
 			SDL_Rect hr;
 			int top = 0;
 			const bool have_host = seamless_host_display(i, hr, top);
+			// While desktop mode lasts, the host gives another display's menu
+			// bar as a row shorter (32 rows for 33 on a built-in display with a
+			// notch) and puts it back on the way out: the guest's display would
+			// be resized and moved twice for each Ctrl-F2. The height it had
+			// before desktop mode holds until desktop mode is over.
+			static int kept_top[4] = { -1, -1, -1, -1 };
+			if (seamless::space_mode && kept_top[i] >= 0)
+				top = kept_top[i];
+			else if (have_host)
+				kept_top[i] = top;
 			// Is it there on the host? If not, the guest's Display Manager
 			// is asked to switch it off (which moves the windows on it to
 			// another display), and on again when a host display comes.
