@@ -7,8 +7,9 @@ A fork of SheepShaver with modern performance improvements including an ARM JIT 
 Status: early. Seamless mode is not fully implemented yet. See [PLAN.md](PLAN.md).
 
 macOS on Apple silicon is the main host; Windows 11 and Haiku come later.
-Linux on AArch64 builds and boots the guest in a window (tried on a
-Raspberry Pi 5), with or without the JIT.
+Linux on AArch64 builds and boots the guest in an X11 window, with or
+without the JIT (tried on a Raspberry Pi 5, under Xvfb; a physical
+display and Wayland are untried).
 The guest is Mac OS 9.0.4.
 
 ![Mac OS 9 Finder windows and the guest menu bar among macOS windows and the Dock](docs/screenshots/seamless-mode.jpg)

@@ -23,7 +23,7 @@ Read these alongside this file:
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
 | macOS on Intel | Upstream supports it. Not built on this fork. |
-| Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), in window mode, with and without the JIT. Sound, networking, RAVE, OpenGL and seamless mode not tried there. See PLAN.md, "Linux arm64". |
+| Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb) and headless. Not tried on a physical display or under Wayland. Sound, networking, RAVE, OpenGL and seamless mode not tried there. See PLAN.md, "Linux arm64". |
 | Linux on x86-64 | Not built on this fork. |
 | Windows (MinGW, 32-bit) | Built once on this fork. Booting a guest there is unverified, and the build still produces `SheepShaver.exe`. |
 | Haiku | Not ported. |
@@ -85,7 +85,8 @@ and meant only for finding miscompiled code (see Diagnosis).
 ### Linux
 
 Checked on AArch64 only (Debian 13 on a Raspberry Pi 5). Build on the
-host itself:
+host itself. The packages below are the ones that host lacked; it
+already had build-essential and pkg-config.
 
 ```
 sudo apt-get install --no-install-recommends autoconf automake libtool \
@@ -109,7 +110,9 @@ The result is `SheepRazor` in that folder.
 - hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
 - Without a display, `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy`
   runs the guest headless at 1024×768. Use testctl's `shot` to see the
-  screen.
+  screen. For other window sizes, or to check the X11 path, run under
+  Xvfb (`apt-get install xvfb`; `Xvfb :99 -screen 0 1280x1024x24`, then
+  `DISPLAY=:99 SDL_VIDEO_DRIVER=x11`).
 
 Upstream's notes are in [README.upstream.md](README.upstream.md).
 

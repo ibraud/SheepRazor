@@ -331,7 +331,7 @@ possible, with SDL carrying the windowing.
 | macOS x86_64, arm64 | 1 | yes | Full. Development starts here. |
 | Windows (MinGW, x86) | 1 | yes | Full. Tested on the Windows 11 machine. |
 | Haiku x86-64 (your fork) | 2 | none; old BeOS PowerPC port only | Full, after a base port of the emulator. Tested after tier 1. |
-| Linux on X11 | 3 | yes; built and booted on AArch64 (Raspberry Pi 5, window mode, 2026-12-10; see "Linux arm64") | Expected to work through the SDL3 front end; not tried. |
+| Linux on X11 | 3 | yes; built and booted on AArch64 (Raspberry Pi 5, window mode on X11 under Xvfb, and headless, 2026-12-10; see "Linux arm64") | Expected to work through the SDL3 front end; not tried. |
 | Linux on Wayland | 3 | via SDL | Wayland does not let applications place their own windows. Run through XWayland; native support is unverified. |
 | Legacy X11 driver (`video_x.cpp`) | none | old non-SDL code | Not targeted. |
 
@@ -1810,7 +1810,8 @@ cores, 8 GB), Debian 13 (trixie), Raspberry Pi kernel 6.18 (the 2712
 build: 16 KB pages, 47-bit user addresses), gcc 14.2, SDL 3.2.10 from
 Debian.
 
-Build, natively on the Pi:
+Build, natively on the Pi (the packages are those the Pi lacked; it
+already had build-essential and pkg-config):
 
 ```
 sudo apt-get install --no-install-recommends autoconf automake libtool \
@@ -1841,10 +1842,15 @@ make -j4
     by other routes. (testctl and video stand-ins for builds without the
     SDL3 seamless calls came from main, fb59a25e.)
 
+The build scripts here ran configure directly; `./autogen.sh` with the
+options above was run afterwards and gives the same configuration.
+
 Run: window mode, under SDL's offscreen video driver with dummy audio
 (no display needed), testctl for clicks and screenshots. The offscreen
-driver has a fixed 1024×768 display and ignores `screen win/W/H`; other
-sizes need Xvfb or a real X11 or Wayland session.
+driver has a fixed 1024×768 display and ignores `screen win/W/H`. One
+boot in each mode was also run on X11, under Xvfb (1280×1024×24,
+`SDL_VIDEO_DRIVER=x11`): the 1024×768 window appeared, and `xwd -root`
+showed the Finder in it. A physical display and Wayland are untried.
 
 Results:
 
@@ -1857,14 +1863,26 @@ Results:
   the Finder in 185 s; 383 million blocks checked, 0 differed, 258,000
   not checked. The shutdown was sent as soon as the Finder came up and
   missed the menu (next point), so this run was stopped by signal.
-- Boot to the Finder on 119524c8, on a fresh copy of the clean disk:
-  interpreter 13.5–15.0 s (n=3), JIT 17.2 s (n=2).
+- Boot to the Finder on 119524c8, on one copy of the clean disk shared
+  by both VMs, each boot after a clean shutdown: interpreter 13.5–14.5 s
+  (n=3, one on X11), JIT 17.2–18.4 s (n=3, one on X11).
+- Mac check of 119524c8 (Release build in its own derived-data folder):
+  `SS_JIT_SELFTEST=1` 0 of 25 failed, exit 0; boots 9.0.4 and runs the
+  Graphing Calculator bench below with and without the JIT.
 - Under testctl, CurApName reads "Finder" some seconds before the
   Finder's menu bar is drawn; a script that shuts down at once misses
   the menu. Wait about 20 s. A guest stopped by signal makes the next
-  boot check the disk (149 s once). In one JIT boot, CurApName read
-  "Finder" 0.8 s after start; a probe of another boot found 0xff bytes
-  there until the system set it. Not explained, not seen again.
+  boot check the disk (149 s once). Early in boot, CurApName holds 0xff
+  bytes.
+- Test-harness fault, not the JIT: one JIT boot seemed to reach the
+  Finder in 0.8 s. An earlier script had been stopped with
+  `ssh host 'pkill -f NAME'`, which also killed the remote shell (its own
+  command line matches) and left that script's emulator running with the
+  same testctl port and disk. The new emulator could not bind the port
+  (testctl only logs that), so the old one answered. Times taken while
+  it ran are left out above. The start script now refuses when the port
+  is listening or the disk is open (`ss`, `fuser`); use
+  `pkill -f '[N]AME'` in such commands.
 - The JIT is shared with macOS, not forked. Its only Apple-only code is
   the code-cache layer, jit-target-cache.hpp. Its non-Apple path, from
   macemu-jit before the macOS W^X handling was added, works on Linux as
@@ -1892,7 +1910,7 @@ the background.
 | Pi, interpreter (n=2) | 21.6–21.8 s (22.8 s CPU) | 25.0 f/s, 36.3–36.5 ms CPU a frame | 26.6 f/s, 33.7–34.1 ms |
 | Pi, JIT (n=2) | 25.5–26.1 s (26.8–27.5 s CPU) | 27.6 f/s, 32.4–32.6 ms | 23.2–23.5 f/s, 38.0–38.4 ms |
 | Mac (M-series), interpreter (n=1) | 17.6 s | 36.4 f/s, 18.1 ms | 40.3 f/s, 17.5 ms |
-| Mac, JIT (n=2) | 16.3–16.7 s | 53.8–54.9 f/s, 11.8–11.9 ms | 50.6–50.7 f/s, 12.7–12.8 ms |
+| Mac, JIT (n=2; one on a build with lookup counters) | 16.3–16.7 s | 53.8–54.9 f/s, 11.8–11.9 ms | 50.6–50.7 f/s, 12.7–12.8 ms |
 
 Earlier JIT runs on the Pi (n≈4, some under `perf`) gave 24.2–27.5 and
 22.3–26.6 f/s, and 25.5–26.1 s to boot. On the Mac the JIT is about 1.5 times the interpreter in the
@@ -1908,8 +1926,9 @@ second, and 4 s slower to boot. From `perf` on the Pi:
   the same and the difference is the cost of each one. The hash chains
   are short: 1.54 steps a lookup on average, at most 9 to 10. A better
   hash (xor-folding the high bits) changed nothing. The cost is the
-  call rate (about 40 million a second during boot) and cache misses
-  on the A76's 512 KB L2 and 2 MB L3.
+  call rate (1.7 billion in a boot of about 26 s, some 65 million a
+  second) and, likely, cache misses on the A76's 512 KB L2 and 2 MB L3
+  (not measured).
 - The FP load and store helpers (`sheepshaver_jit_fp_load` and
   `_store`, with their `access_valid` checks) take about 10% in the
   demo, and `mathlib_fpclassify` 4%.
@@ -1931,6 +1950,8 @@ Open on Linux:
   `NATIVE_ETHER_OPEN` in the glue passes a guest pointer on unchanged,
   which looks wrong under direct addressing (only matters for the
   native ethernet path).
+- A physical display: the Pi's own desktop session (Wayland, or X11)
+  untried; only Xvfb and the offscreen driver so far.
 - RAVE and OpenGL on the Pi's V3D (Vulkan): not tried. Next: tools/sdlcap,
   tools/rave/gputest and tools/gl/gltest, then the Quake III demo.
 - 4 KB pages: untested. The Pi 5 also ships a kernel with 4 KB pages and
