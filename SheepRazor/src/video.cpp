@@ -196,6 +196,12 @@ static int16 extra_mode_change(VidLocals *csSave, uint32 param)
 	return paramErr;
 }
 
+// Only the SDL3 video driver (video_sdl3.cpp) can offer the guest a new
+// size for its display. Builds with another driver offer none.
+#if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
+bool video_new_display_size(int w, int h) { return false; }
+#endif
+
 static ExtraDisplay *extra_display(int index)
 {
 	return index >= 1 && index <= VIDEO_EXTRA_MAX && extras[index - 1].present && extras[index - 1].data ? &extras[index - 1] : NULL;

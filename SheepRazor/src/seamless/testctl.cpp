@@ -95,6 +95,29 @@ static volatile bool running = false;
 
 
 /*
+ *  What a build without seamless mode or SDL3 video lacks
+ *
+ *  Some commands call into the SDL3 video driver (video_sdl3.cpp) and the
+ *  seamless host code (seamless_host.cpp). Both are built only with SDL3,
+ *  and seamless mode only where ENABLE_SEAMLESS is set (macOS). Elsewhere
+ *  these stand in for them, so that the test channel still links. Each
+ *  condition is the opposite of the one round the real definition.
+ */
+
+#if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
+int VideoMouseGrabState(void) { return 0; }
+void VideoMouseLetGo(void) {}
+#endif
+#if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3) && defined(ENABLE_SEAMLESS))
+void SeamlessFakeLayout(bool on, int x, int y, int w, int h, int top) {}
+void seamless_set_fake_extra(int index, int on, int x, int y, int w, int h, int top) {}
+#endif
+#if !(defined(ENABLE_SEAMLESS) && defined(USE_SDL3))
+int seamless::HostOverlayShot(int d, const char *path) { return -1; }
+#endif
+
+
+/*
  *  Screen capture
  */
 
