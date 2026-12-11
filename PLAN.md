@@ -2075,22 +2075,52 @@ configure.ac now defaults to 0x4000000000 (256 GB) on Linux AArch64.
   harness's click on the Demo menu missed, so it has no counts.
 - The 4 KB kernel, without rebooting the Pi: its `kernel8.img` booted
   as a KVM guest on the Pi (QEMU 10.0, `-M virt -cpu host -accel kvm`,
-  2 CPUs, 3 GB, no network), from an initramfs holding busybox, the
-  emulator, its libraries, the ROM and a disk image (window mode,
-  `sdlrender software`, SDL's offscreen video, no sound). Results:
+  2 CPUs, 3 GB at first and 4 GB for the timings, no network), from an
+  initramfs holding busybox, the emulator, its libraries, the ROM and a
+  disk image (window mode, `sdlrender software`, SDL's offscreen video,
+  no sound). Results:
   - page size 4096. A test program maps configure's guest ranges at
     each offset: 0x400000000000 fails (ENOMEM), 0x4000000000 succeeds;
   - JIT self-test: 0 of 25 failed;
-  - interpreter: at the Finder after 15 s (testctl, polled every
-    second), its maps at 0x4000000000, 0x4010000000 and 0x4050000000,
+  - both builds' maps at 0x4000000000, 0x4010000000 and 0x4050000000,
     the stack near 0x7f_dd48_0000;
-  - JIT: at the Finder after 164 and 165 s (n=2), most of it the guest's
-    check of the disk, which it shares with the interpreter's run before
-    it, killed (below). Same maps. Shut down cleanly from Special > Shut
-    Down both times, exit status 0;
-  - In both runs the harness's Shut Down did not reach the
-    interpreter's guest, which was then killed; the picture testctl was
-    to take of it came back empty. Not followed up.
+  - boot to the Finder (testctl, polled every second), each boot from
+    its own copy of a cleanly shut-down disk, compared byte for byte
+    with it before the boot; HFS attributes 0x0100 ("unmounted
+    cleanly") before and after every run; clock set to the host's;
+    interpreter and JIT alternating:
+
+    | Build | Finder | Shut down | Pictures |
+    |---|---|---|---|
+    | Interpreter (n=2) | 15, 16 s | first try, status 0 | Finder, no dialog |
+    | JIT (n=2) | 19, 19 s | first try, status 0 | Finder, no dialog |
+
+    The JIT is 4 s (about 27 %) behind the interpreter, the same ratio
+    as on the 16 KB kernel natively (13.3–14.5 against 17.2–18.4 s,
+    "Linux arm64" above), so nothing in it is particular to 4 KB pages.
+    `SS_JIT_STATS` from boot to shutdown, alike in both JIT runs: about
+    141,000 compiles, one full flush (the block table reached 100,000
+    blocks), no range flushes, 6,800 ranges over code invalidated and
+    2,400 stores over code caught.
+  - Corrected: the first runs gave the JIT 164 and 165 s. That was a
+    guest disk check, not the JIT. The old script gave both builds one
+    disk, and the interpreter's run before each JIT run was killed when
+    its scripted Shut Down missed; a killed run leaves the volume
+    marked in use (attributes 0x0900, bit 11 set), and the next boot
+    checks it.
+  - Harness faults found on the way. The guest's root tmpfs is half its
+    memory and already held the 1 GB clean image, so the per-run copy
+    ran out of space (truncated, though the guest still booted), the
+    emulator's standard error came out empty and testctl's pictures
+    failed. The copy and the logs now go on a tmpfs of their own.
+  - The missed Shut Down: in the first emulator run of each KVM boot
+    with the guest clock left at 1970 (3 of 3; later runs 0 of 3),
+    neither Special > Shut Down nor the power key and Return reached
+    the guest within 60 s each. The guest was running, and CurApName
+    was a 24-character name beginning "Find b", probably Find by
+    Content's indexing (a guess). With the clock set to the host's: 0
+    misses in 7 runs. The script now sets the clock, copies the disk
+    fresh for every run, and kills only after both tries miss.
 
   Not tried on the 4 KB kernel: the GPU, sound, networking and a
   display, and the Pi itself booted on it.
@@ -2115,7 +2145,8 @@ Open on Linux:
   XWayland in a headless labwc so far.
 - 4 KB pages: the offset is now 0x4000000000, which fits 39-bit
   addresses. Tested only with the Pi's 4 KB kernel as a KVM guest
-  (self-test, boot to the Finder; see above), not on a Pi booted on it,
+  (self-test, boot to the Finder, interpreter 15 s and JIT 19 s; see
+  above), not on a Pi booted on it,
   and without GPU, sound or display there. Code that uses the host page
   size: the offset test in configure.ac, vm_alloc, `SheepMem::Init`
   (main_unix.cpp), `sheepshaver_jit_page_mapped` (mincore) and the JIT
