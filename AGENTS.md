@@ -292,6 +292,13 @@ take a file path.
   logged.
 - `GL_EXTENSIONS=...`: replaces the extension string, which is empty by
   default.
+- `GL_SWAP_WAIT=1`: every aglSwapBuffers waits for the picture and puts
+  it into the window before returning. By default a swap into a window it
+  has already drawn into returns before the picture is read back; the
+  picture goes in at the program's next call or at a VBL, and only if the
+  window is as it was. Try it when a window shows a stale or overdrawn
+  frame. `GL_LOG` counts the swaps by route, and standard error says when
+  a context's swaps start to wait because its window was drawn into.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
   does standard error say anything?
@@ -305,7 +312,16 @@ take a file path.
   docstring gives the pixels to expect. `mkgltest.py --glu` makes
   "SheepRazor GLU Test", which also calls Apple's OpenGLUtility (GLU) and
   draws a textured sphere; install it only where Apple's OpenGLUtility
-  is.
+  is. Variants check the swaps that do not wait (the docstring gives what
+  each should show):
+  - `--overlay` paints a black rectangle into its window with QuickDraw
+    after each swap; standard error should then say that its swaps wait.
+  - `--stop` ends on a red frame and makes no more calls, so that picture
+    goes in at a VBL.
+  - `--paint` paints the rectangle once, after its last swap.
+  - `--dispose` closes its window after its last swap, and calls the
+    library 8 seconds later.
+  - `--still` draws one frame and makes no more calls.
 
 ### Seamless mode and display
 

@@ -2,7 +2,8 @@
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 """Make small guest programs that draw through the guest's OpenGLLibrary.
 
-    mkgltest.py [--glu | --overlay | --still] [out.bin] [seconds]
+    mkgltest.py [--glu | --overlay | --still | --stop | --paint | --dispose]
+                [out.bin] [seconds]
 
 Each program opens a 320x240 window at (80, 80) on the guest's screen,
 draws for SECONDS (20 by default), then closes everything and quits by
@@ -26,15 +27,26 @@ shows how far it went. It also logs what gluErrorString returned, with
 glClearStencil(address) and glClearStencil(first character), and
 gluBuild2DMipmaps's result.
 
-Two variants of the plain test check how a swap's picture reaches the
-window when the swap does not wait for it:
-- --overlay ("SheepRazor GL Overlay") paints a black rectangle with
-  QuickDraw after each swap, at window rows 10 to 50 and columns 10 to 90
-  (guest points (90, 90) to (170, 130)). Drawn after the swap, it stays
-  over the picture.
+Variants of the plain test check how a swap's picture reaches the window
+when the swap does not wait for it. The black rectangle below is at window
+rows 10 to 50 and columns 10 to 90 (guest points (90, 90) to (170, 130)).
+- --overlay ("SheepRazor GL Overlay") paints the black rectangle with
+  QuickDraw after each swap. Drawn after the swap, it stays over the
+  picture.
 - --still ("SheepRazor GL Still") draws one frame, swaps, and then makes
   no further call into the library until it quits: the triangle shows
   all the same.
+The last three draw for SECONDS, then do one thing more and make no call
+into the library for 8 seconds:
+- --stop ("SheepRazor GL Stop") draws a last frame on red, without the
+  triangle: the window turns red.
+- --paint ("SheepRazor GL Paint") paints the black rectangle once, after
+  the last swap: it stays. Under it the window keeps the frame before the
+  last, as that swap's picture is dropped; with GL_SWAP_WAIT=1 it is the
+  last frame.
+- --dispose ("SheepRazor GL Dispose") closes its window, and calls
+  aglSetDrawable when the 8 seconds are up: the last picture must not
+  appear on what was behind the window.
 
 Output is a MacBinary II application. To run it at start:
     hcopy -m "SheepRazor GL Test.bin" ":System Folder:Startup Items:"
@@ -184,8 +196,9 @@ def start(c, attribs, regs):
     c.call("aglSetCurrentContext", mr(3, 29))
 
 
-def finish(c):
-    """Labels "end" (context current), "free" and "close": tear down and quit."""
+def finish(c, window=True):
+    """Labels "end" (context current), "free" and "close": tear down and quit.
+    WINDOW false: the window has gone already."""
     c.label("end")
     c.call("aglSetCurrentContext", li(3, 0))
     c.call("aglSetDrawable", mr(3, 29), li(4, 0))
@@ -193,7 +206,8 @@ def finish(c):
     c.label("free")
     c.call("aglDestroyPixelFormat", mr(3, 30))
     c.label("close")
-    c.call("DisposeWindow", mr(3, 31))
+    if window:
+        c.call("DisposeWindow", mr(3, 31))
     c.label("quit")
     c.call("ExitToShell")                                # does not return
 
@@ -207,12 +221,20 @@ class Program:
         self.code.name = name
 
 
+VARIANTS = {                           # name, creator
+    None: (b"SheepRazor GL Test", b"SRgt"),
+    "overlay": (b"SheepRazor GL Overlay", b"SRgo"),
+    "still": (b"SheepRazor GL Still", b"SRgs"),
+    "stop": (b"SheepRazor GL Stop", b"SRgp"),
+    "paint": (b"SheepRazor GL Paint", b"SRgq"),
+    "dispose": (b"SheepRazor GL Dispose", b"SRgd"),
+}
+IDLE = 8                               # seconds the last three wait after drawing
+
+
 def triangle(seconds, variant=None):
-    name, creator, toolbox = b"SheepRazor GL Test", b"SRgt", TOOLBOX
-    if variant == "overlay":
-        name, creator, toolbox = b"SheepRazor GL Overlay", b"SRgo", TOOLBOX + ["PaintRect"]
-    elif variant == "still":
-        name, creator = b"SheepRazor GL Still", b"SRgs"
+    name, creator = VARIANTS[variant]
+    toolbox = TOOLBOX + ["PaintRect"] if variant in ("overlay", "paint") else TOOLBOX
     p = Program(name, creator, [
         # library, its linked (current) and oldest-implementation versions, symbols
         (b"InterfaceLib", 0, 0, toolbox),
@@ -222,12 +244,13 @@ def triangle(seconds, variant=None):
     ])
     c, data = p.code, p.data
     black = data.add(struct.pack(">4h", 10, 10, 50, 90))
-    # r31 window, r30 pixel format, r29 context, r28 the tick to stop at, f31 the angle
-    start(c, (AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE), 28)
+    # r31 window, r30 pixel format, r29 context, r28 the tick to stop drawing
+    # at, r27 the tick to quit at, f31 the angle
+    start(c, (AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE), 27)
     c.floats(0.0, 0.25, 0.5, 1.0); c.call("glClearColor")
     c(lfs(31, data.const(">f", 0.0), 2))
     c.call("TickCount")
-    c(addi(28, 3, 60 * seconds))
+    c(addi(28, 3, 60 * seconds), addi(27, 3, 60 * (seconds + IDLE)))
 
     c.label("frame")
     c.call("glClear", li(3, GL_COLOR_BUFFER_BIT))
@@ -249,10 +272,28 @@ def triangle(seconds, variant=None):
         c.label("wait")
         c.call("TickCount")
         c(cmplw(3, 28)); c.bc(BLT, "wait")
-    else:
+        finish(c)
+        return p
+    c.call("TickCount")
+    c(cmplw(3, 28)); c.bc(BLT, "frame")
+    if variant == "stop":
+        # One last frame on red, then no call until it quits
+        c.floats(1.0, 0.0, 0.0, 1.0); c.call("glClearColor")
+        c.call("glClear", li(3, GL_COLOR_BUFFER_BIT))
+        c.call("aglSwapBuffers", mr(3, 29))
+    elif variant == "paint":
+        c.call("PaintRect", addi(3, 2, black))
+    elif variant == "dispose":
+        # The window goes, VBLs come, then a call: the last picture must not
+        # land on what was behind the window
+        c.call("DisposeWindow", mr(3, 31))
+    if variant in ("stop", "paint", "dispose"):
+        c.label("wait")
         c.call("TickCount")
-        c(cmplw(3, 28)); c.bc(BLT, "frame")
-    finish(c)
+        c(cmplw(3, 27)); c.bc(BLT, "wait")
+    if variant == "dispose":
+        c.call("aglSetDrawable", mr(3, 29), li(4, 0))
+    finish(c, window=variant != "dispose")
     return p
 
 
@@ -441,7 +482,7 @@ if __name__ == "__main__":
     if args and args[0] == "--glu":
         make = glu
         args = args[1:]
-    elif args and args[0] in ("--overlay", "--still"):
+    elif args and args[0][2:] in VARIANTS:
         variant = args[0][2:]
         make = lambda seconds: triangle(seconds, variant)
         args = args[1:]
