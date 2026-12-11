@@ -3558,18 +3558,53 @@ CPU" above: VideoVBL ran 48 to 55 times a second, in main too.
   - **Writes never shown** stay at 11 to 13% with the fix. That is a
     separate loss between the compare and the present, still being
     studied.
+- **JIT off** (`jit false`; 11:04 to 11:10, load 4 to 6: provisional).
+  The same switch, one run off and then one on:
+
+  | | off | on |
+  |---|---|---|
+  | Ticks delivered | 84.4% | 99.9% |
+  | Ticks drift, s an hour | −563 | −2.7 |
+  | VideoVBL a second | 50.4 | 60.1 |
+  | VBL intervals over 25 ms | 1313 | 5 |
+  | Shown-picture intervals over 25 ms | 358 | 386 |
+  | Writes never shown, of 1440 | 397 | 414 |
+
+  - The fix restores the clock with the JIT off as with it on.
+  - Writes never shown did not fall here. The fix moved them:
+    - from "no VBL between the write and the next one": 339 to 73;
+    - to "no compare between the write and the VBL": 58 to 341.
+  - The marker generator and the compare both run on 60.00 Hz host
+    timers, so their phase holds for a whole burst. The loss follows the
+    phase from VBL to compare: 62 to 70% lost at 0 to 2 ms, 20 to 28% at
+    8 to 10 ms. This is why the count varies from run to run.
+  - A guest usually draws from its VBL task. A generator locked to
+    VideoVBL comes next.
 - **Ticks at idle** (11:00 to 11:04, load 4 to 6, the other emulator
   running: provisional). Boot, a 15 s settle, then two windows of 60 s:
   - without the fix (the counter build, from 26f3637b): 52.9 ticks a
     second, drift −434 s an hour, 6.0% of a core;
   - with it (main at 6e54f812, plus the fix): 60.09 ticks a second, drift
     −3.4 s an hour, 9.2% of a core.
-- **Idle CPU, provisional:**
-  - The readings above are one run each, under load, from different trees.
-  - 13.6% more ticks accounts for about 6.8% of a core. That leaves about
-    2.4 points unexplained.
-  - **Still to come:** one binary with the fix switched off, on, on, off,
-    on a quiet host.
+- **Idle CPU, one binary** (11:10 to 11:20). The counter build with the
+  fix as a switch: off, on, on, off. Same boot, settle and windows as
+  above, and no other emulator running. Load was 3.3 to 5.5, so every run
+  but the first is provisional:
+
+  | | off a | on a | on b | off b |
+  |---|---|---|---|---|
+  | Ticks a second | 53.2 | 60.0 | 60.2 | 46.1 |
+  | Ticks drift, s an hour | −413 | −7.6 | +0.4 | −841 |
+  | CPU, % of a core | 5.4 | 6.0 | 6.8 | 8.3 |
+
+  - **On against off:** 6.4% of a core against 6.85% on average, a ratio
+    of 0.93. Pair by pair the ratios are 1.11 and 0.82.
+  - **Noise:** the two 60 s windows of one run differ by up to 1.7 points.
+    That is more than any difference between on and off.
+  - **Result:** the fix's idle cost is below what these runs can measure.
+    The 9.2% against 6.0% above came from single runs of different trees.
+  - Without the fix, the clock lost 12 to 23% of its ticks at idle in this
+    slot.
 
 ## 4. Testing
 
