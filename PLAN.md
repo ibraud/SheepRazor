@@ -4633,7 +4633,7 @@ window on display 2. The table gives the pixels changed:
 | millions | 256 | jit, gfxaccel off | 201 | 0 |
 | 256 | millions | jit, gfxaccel off | 762 | 0 |
 | millions | thousands | jit, gfxaccel off | not measured | 0 |
-| 256 | 256 | jit, gfxaccel off | 0 | 0 |
+| 256 | 256 | jit, gfxaccel off | 0 (with gfxaccel on, table above) | 0 |
 | millions | 256 | jit, gfxaccel on | 291 | 0 |
 | 256 | millions | jit, gfxaccel on | not measured | 0 |
 
