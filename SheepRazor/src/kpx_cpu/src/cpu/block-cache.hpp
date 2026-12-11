@@ -46,6 +46,16 @@ private:
 	entry *						active;
 	entry *						dormant;
 
+	// Blocks are filed under their entry pc, but their code runs from
+	// min_pc to max_pc: up to reach_back bytes past the entry and
+	// reach_ahead bytes before it, over the blocks filed since the cache
+	// was last emptied. clear_range() looks that far around its range.
+	// Static, so that the cache keeps its size: the Windows build's
+	// precompiled JIT templates have the offsets of the CPU's members
+	// that follow it built in.
+	static uintptr				reach_back;
+	static uintptr				reach_ahead;
+
 	uint32 cacheline(uintptr addr) const {
 		return (addr >> 2) & HASH_MASK;
 	}
@@ -93,7 +103,14 @@ void block_cache< block_info, block_allocator >::initialize()
 {
 	for (int i = 0; i < HASH_SIZE; i++)
 		cache_tags[i] = NULL;
+	reach_back = reach_ahead = 0;
 }
+
+template< class block_info, template<class T> class block_allocator >
+uintptr block_cache< block_info, block_allocator >::reach_back = 0;
+
+template< class block_info, template<class T> class block_allocator >
+uintptr block_cache< block_info, block_allocator >::reach_ahead = 0;
 
 template< class block_info, template<class T> class block_allocator >
 void block_cache< block_info, block_allocator >::clear()
@@ -124,13 +141,19 @@ void block_cache< block_info, block_allocator >::clear_range(uintptr start, uint
 		return;
 
 	entry *p, *q;
-	// A range of HASH_SIZE words or more wraps around the hash, and its
-	// end line can still come out above its start line: walking the lines
-	// from start to end would then miss blocks in the middle
-	if (end - start < HASH_SIZE * 4 && cacheline(start) < cacheline(end - 1)) {
+	// The entry pcs of the blocks that can overlap the range lie in
+	// [s, e). Fewer than HASH_SIZE words: walk their lines, wrapping round
+	// the hash. More, and some lines hold blocks from both ends, so the
+	// lines from start to end would miss blocks in the middle.
+	const uintptr s = start > reach_back ? start - reach_back : 0;
+	const uintptr e = end + reach_ahead >= end ? end + reach_ahead : (uintptr)-1;
+	if (e - s < HASH_SIZE * 4) {
 		// Optimize for short ranges flush
-		const int end_cl = cacheline(end - 1);
-		for (int cl = cacheline(start); cl <= end_cl; cl++) {
+		uint32 n = (uint32)(((e - 1) >> 2) - (s >> 2)) + 1;
+		if (n > HASH_SIZE)
+			n = HASH_SIZE;
+		uint32 cl = cacheline(s);
+		for (uint32 i = 0; i < n; i++, cl = (cl + 1) & HASH_MASK) {
 			p = cache_tags[cl];
 			while (p) {
 				q = p;
@@ -226,6 +249,11 @@ void block_cache< block_info, block_allocator >::add_to_cl_list(block_info *bi)
 	
 	cache_tags[cl] = bce;
 	bce->prev_same_cl_p = &cache_tags[cl];
+
+	if (bi->max_pc > bi->pc && bi->max_pc - bi->pc > reach_back)
+		reach_back = bi->max_pc - bi->pc;
+	if (bi->min_pc < bi->pc && bi->pc - bi->min_pc > reach_ahead)
+		reach_ahead = bi->pc - bi->min_pc;
 }
 
 template< class block_info, template<class T> class block_allocator >
