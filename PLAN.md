@@ -1852,6 +1852,19 @@ Results:
 - JIT (`jit true`): `SS_JIT_SELFTEST=1` passes, 0 of 25 failed, exit
   0. Boots to the Finder (17.0 s) and runs the Graphing Calculator demo;
   its screenshots match the interpreter's.
+- Checker build (configure with
+  `CXXFLAGS="-g -O2 -DPPC_A64_JIT_VERIFY=1"`, in its own tree): boots to
+  the Finder in 185 s; 383 million blocks checked, 0 differed, 258,000
+  not checked. The shutdown was sent as soon as the Finder came up and
+  missed the menu (next point), so this run was stopped by signal.
+- Boot to the Finder on 119524c8, on a fresh copy of the clean disk:
+  interpreter 13.5–15.0 s (n=3), JIT 17.2 s (n=2).
+- Under testctl, CurApName reads "Finder" some seconds before the
+  Finder's menu bar is drawn; a script that shuts down at once misses
+  the menu. Wait about 20 s. A guest stopped by signal makes the next
+  boot check the disk (149 s once). In one JIT boot, CurApName read
+  "Finder" 0.8 s after start; a probe of another boot found 0xff bytes
+  there until the system set it. Not explained, not seen again.
 - The JIT is shared with macOS, not forked. Its only Apple-only code is
   the code-cache layer, jit-target-cache.hpp. Its non-Apple path, from
   macemu-jit before the macOS W^X handling was added, works on Linux as
@@ -1869,18 +1882,22 @@ Results:
 Speed: the Graphing Calculator bench as in the Windows notes, but at
 1024×768 and with the window not zoomed (the offscreen limit). Graphing
 Calculator starts from Startup Items; after 25 s, Demo > Surfaces;
-after 15 s, two 10 s counts of frames. Fresh disk copy each run.
+after 15 s, two 10 s counts of frames. Fresh disk copy each run. On
+the Pi, runs alternated interpreter, JIT, interpreter, JIT, on the
+binary of 119524c8; on the Mac, the same bench with a normal window in
+the background.
 
 | Host, mode | Boot to Graphing Calculator | Window 1 | Window 2 |
 |---|---|---|---|
-| Pi, interpreter (n=2) | 21.6 s | 25.0–25.2 f/s | 23.2–26.6 f/s |
-| Pi, JIT (n≈6) | 25.5–26.1 s | 24.2–27.5 f/s | 22.3–26.6 f/s |
-| Mac (M-series), interpreter (n=1) | 17.6 s | 36.4 f/s | 40.3 f/s |
-| Mac, JIT (n=2) | 16.3–16.7 s | 53.8–54.9 f/s | 50.6–50.7 f/s |
+| Pi, interpreter (n=2) | 21.6–21.8 s (22.8 s CPU) | 25.0 f/s, 36.3–36.5 ms CPU a frame | 26.6 f/s, 33.7–34.1 ms |
+| Pi, JIT (n=2) | 25.5–26.1 s (26.8–27.5 s CPU) | 27.6 f/s, 32.4–32.6 ms | 23.2–23.5 f/s, 38.0–38.4 ms |
+| Mac (M-series), interpreter (n=1) | 17.6 s | 36.4 f/s, 18.1 ms | 40.3 f/s, 17.5 ms |
+| Mac, JIT (n=2) | 16.3–16.7 s | 53.8–54.9 f/s, 11.8–11.9 ms | 50.6–50.7 f/s, 12.7–12.8 ms |
 
-On the Mac the JIT takes 11.9 ms of CPU a frame against the
-interpreter's 18.1. On the Pi it gives no gain in the demo and boots
-slower. From `perf` on the Pi:
+Earlier JIT runs on the Pi (n≈4, some under `perf`) gave 24.2–27.5 and
+22.3–26.6 f/s, and 25.5–26.1 s to boot. On the Mac the JIT is about 1.5 times the interpreter in the
+demo. On the Pi it is 10% faster in the first window, 12% slower in the
+second, and 4 s slower to boot. From `perf` on the Pi:
 
 - The block lookup after every return to the dispatcher
   (ppc-cpu.cpp, `ppc_jit_aarch64_compile`, then `jit_compile_block`,
@@ -1916,7 +1933,6 @@ Open on Linux:
   native ethernet path).
 - RAVE and OpenGL on the Pi's V3D (Vulkan): not tried. Next: tools/sdlcap,
   tools/rave/gputest and tools/gl/gltest, then the Quake III demo.
-- The checker build (`-DPPC_A64_JIT_VERIFY=1`) on the Pi: not run.
 - 4 KB pages: untested. The Pi 5 also ships a kernel with 4 KB pages and
   39-bit user addresses, where 0x400000000000 does not fit; the offset
   test would stop configure, and `--enable-addressing=direct,OFFSET`
