@@ -1876,9 +1876,34 @@ InputSprocket game.
 **Displays.** Without `displays N`, seamless mode on macOS now gives the
 guest one display per host display at startup, up to four. The count is
 taken in VideoInit, before the guest builds the name registry.
-`displays 1` keeps one. With the development Mac's two displays the
-guest got a second display. It took the built-in display's size less its
-menu bar, 1512x949, and sat at 3440,491 on the host.
+`displays 1` keeps one (checked: `xd list` gives `ok 0`). With the
+development Mac's two displays the guest got a second display. It took
+the built-in display's size less its menu bar, 1512x949, and sat at
+3440,491 on the host. That is all that was checked for this goal: the
+default count, one log line, `xd list`, and one hold-back test with two
+displays. The other gaps of model C stand: desktop mode shows the main
+display only; the main display is always the host's primary; 3 and 4
+displays and mixed scales are untested; nobody has looked at it. The new
+default puts a guest display on the built-in screen of a two-display
+Mac, at about 9% of a core idle (measured above); the owner decides
+whether it stays the default.
+
+**Seen, not resolved:**
+- hostcheck fails on a full-screen guest window. With Kid Pix up, the
+  guest window was (-6, 8, 3453, 1439), the host window (0, 10, 3440,
+  1430): the host window is clipped to the display. hostcheck should
+  clip as well.
+- Once, on the first boot of the grab build, "Sorry, a system error
+  occurred. unimplemented trap" came up after Disk First Aid. The disk
+  had been left unclean by stopping the emulator. Fresh copies of the
+  disk booted cleanly with the same build and the next one. Cause not
+  established.
+- A background VM's overlay takes the mouse when the user's pointer is
+  in its menu bar strip (SEAMLESS_LOG: "app inactive, overlay visible
+  TAKING-MOUSE" at pointer 3085,35). Known from earlier work on
+  pass-through; it matters when tests run beside the user.
+- The grab changes are not limited to macOS, and were built only there.
+  The Windows build gets them untested.
 
 **Needs the owner's hands (not checked):**
 - Ctrl-F2 into the Space and out again, a few times: the menu bar should
@@ -1886,7 +1911,9 @@ menu bar, 1512x949, and sat at 3440,491 on the host.
   "a second after coming back", and "asking again" if a request was lost.
 - A Finder window opened during desktop mode: after Ctrl-F2 back, it
   should be in front and in the right order (with the application
-  active, the path that the quiet ticks cover).
+  active, the path that the quiet ticks cover). These two first with
+  `displays 1`, then without, since desktop mode shows only the main
+  display.
 - A full-screen InputSprocket game from seamless mode. Expected: "Mouse:
   grabbed for the program" in standard error; the pointer moves the
   game's view; Cmd-Tab away lets go; coming back grabs again; Ctrl-F5

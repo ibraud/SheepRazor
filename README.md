@@ -170,7 +170,8 @@ Seamless mode
 - Ctrl-F2 shows the whole guest screen, desktop included, in a full-screen
   Space, and hides it again.
 - Up to four guest displays in seamless mode, one per host display (macOS;
-  the guest's main display is the host's primary one).
+  the guest's main display is the host's primary one; not yet checked by
+  hand).
 
 3D for the guest
 - A RAVE (QuickDraw 3D Accelerator) drawing engine provided by the
