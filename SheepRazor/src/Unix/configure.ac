@@ -1233,12 +1233,17 @@ else
 fi
 
 dnl Linux on AArch64 does not let a program map page 0 (vm.mmap_min_addr),
-dnl which real addressing needs. Use direct addressing there by default,
-dnl at the offset of the macOS AArch64 build; the AArch64 JIT needs it.
+dnl which real addressing needs. Use direct addressing there by default;
+dnl the AArch64 JIT needs it. The offset, 256 GB, leaves the guest's 4 GB
+dnl inside the smallest user address space in common use, 39 bits (4 KB
+dnl pages, three levels, as in the Raspberry Pi's kernel8), and below the
+dnl program and the libraries, which Linux places from 2/3 of that space
+dnl upwards. One build then runs on 4 KB- and 16 KB-page kernels alike.
+dnl (macOS uses 0x400000000000, which a 39-bit space cannot hold.)
 if [[ "x$WANT_ADDRESSING_DEFAULT" = "xyes" ]]; then
   case "$host" in
     aarch64-*-linux*)
-      WANT_ADDRESSING_MODE="direct"; NATMEM_OFFSET=0x400000000000;;
+      WANT_ADDRESSING_MODE="direct"; NATMEM_OFFSET=0x4000000000;;
   esac
 fi
 

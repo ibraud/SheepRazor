@@ -1830,7 +1830,8 @@ make -j4
   - configure.ac: Linux does not let a program map page 0
     (`vm.mmap_min_addr`), so real addressing fails. On aarch64 Linux,
     direct addressing is now the default, at 0x400000000000, the macOS
-    AArch64 build's offset. The offset test acquired the guest ranges at
+    AArch64 build's offset (since lowered to 0x4000000000: see "4 KB
+    pages and the offset" below). The offset test acquired the guest ranges at
     their own sizes, some of which are not whole 16 KB pages, and failed;
     it now rounds each range out to host pages.
   - configure.ac: with the JIT on (the default) and direct addressing,
@@ -1850,7 +1851,8 @@ Run: window mode, under SDL's offscreen video driver with dummy audio
 driver has a fixed 1024×768 display and ignores `screen win/W/H`. One
 boot in each mode was also run on X11, under Xvfb (1280×1024×24,
 `SDL_VIDEO_DRIVER=x11`): the 1024×768 window appeared, and `xwd -root`
-showed the Finder in it. A physical display and Wayland are untried.
+showed the Finder in it. (Wayland and XWayland: see below. A physical
+display is untried.)
 
 Results:
 
@@ -2041,18 +2043,86 @@ checked before the hash, or an inline lookup in the code emitted for
 indirect branches; one lookup per dispatch instead of two; inline FP
 loads and stores.
 
+### 4 KB pages and the offset (2026-12-10)
+
+All the Linux figures above were taken at the offset 0x400000000000.
+configure.ac now defaults to 0x4000000000 (256 GB) on Linux AArch64.
+
+- Why: a kernel with 4 KB pages and three levels of tables gives a
+  program 39 bits of address space (512 GB), and 0x400000000000 lies far
+  outside it. The Pi 5 ships such a kernel (`kernel8.img`) beside the
+  default 16 KB one. Linux puts the program from 2/3 of the space
+  upwards (0x55_5555_5000 with 39 bits) and the libraries and stack near
+  the top, so 0x4000000000 to 0x4100000000 stays clear on both kernels.
+  One build now serves both. `--enable-addressing=direct,OFFSET` still
+  picks another offset at configure time; there is no run-time choice,
+  as the JIT builds the offset into its code.
+- The default kernel (16 KB pages, 47 bits), new offset: the JIT
+  self-test passes (0 of 25 failed); both the interpreter and the JIT boot
+  to the Finder. `/proc/PID/maps` with the JIT: from 0x4000000000 to
+  0x4100000000 only the guest's ranges, the JIT's code cache and two
+  SysV shared-memory segments; nothing below; the program next, at
+  0x5556_3390_0000.
+- Speed, same kernel, Graphing Calculator bench as above, JIT,
+  alternating old and new offsets, one binary each:
+
+  | Offset | Boot to Graphing Calculator | Window 1 | Window 2 |
+  |---|---|---|---|
+  | 0x400000000000 (n=3) | 25.5–25.6 s | 26.7–27.6 f/s | 21.7–26.7 f/s |
+  | 0x4000000000 (n=3 boots, n=2 counts) | 25.5–26.3 s | 27.5 f/s | 23.6–26.1 f/s |
+
+  No difference beyond the spread. In the third new-offset run the
+  harness's click on the Demo menu missed, so it has no counts.
+- The 4 KB kernel, without rebooting the Pi: its `kernel8.img` booted
+  as a KVM guest on the Pi (QEMU 10.0, `-M virt -cpu host -accel kvm`,
+  2 CPUs, 3 GB, no network), from an initramfs holding busybox, the
+  emulator, its libraries, the ROM and a disk image (window mode,
+  `sdlrender software`, SDL's offscreen video, no sound). Results:
+  - page size 4096. A test program maps configure's guest ranges at
+    each offset: 0x400000000000 fails (ENOMEM), 0x4000000000 succeeds;
+  - JIT self-test: 0 of 25 failed;
+  - interpreter: at the Finder after 15 s (testctl, polled every
+    second), its maps at 0x4000000000, 0x4010000000 and 0x4050000000,
+    the stack near 0x7f_dd48_0000;
+  - JIT: at the Finder after 164 and 165 s (n=2), most of it the guest's
+    check of the disk, which it shares with the interpreter's run before
+    it, killed (below). Same maps. Shut down cleanly from Special > Shut
+    Down both times, exit status 0;
+  - In both runs the harness's Shut Down did not reach the
+    interpreter's guest, which was then killed; the picture testctl was
+    to take of it came back empty. Not followed up.
+
+  Not tried on the 4 KB kernel: the GPU, sound, networking and a
+  display, and the Pi itself booted on it.
+- When no renderer can be made, the emulator quits silently with
+  status 0. On Linux `video_sdl3.cpp` asks SDL for its `opengl` renderer
+  unless `sdlrender` is set; in the KVM guest there is no GL, window or
+  renderer creation fails, and the driver returns without a message.
+  `sdlrender software` got round it. It should print SDL's error. Open.
+- Crash data on the Pi: `core_pattern` is plain `core` (no
+  systemd-coredump), so with `ulimit -c unlimited` a core lands in the
+  working directory. The test scripts start each emulator through a
+  wrapper that records the pid and the exit status, keeps each run's
+  standard error, notes the emulator's own `SIGSEGV` report (it then
+  quits by itself, with no core) and, after a signal, prints
+  `gdb -batch -ex 'thread apply all bt'` from the core. No emulator
+  crashed in this work.
+
 Open on Linux:
 
-- A physical display: the Pi's own desktop session (Wayland, or X11)
-  untried; only Xvfb and the offscreen driver so far.
-- 4 KB pages: untested. The Pi 5 also ships a kernel with 4 KB pages and
-  39-bit user addresses, where 0x400000000000 does not fit; the offset
-  test would stop configure, and `--enable-addressing=direct,OFFSET`
-  with a lower offset would be needed. Code that uses the host page
+- A physical display: untried. The Pi had no desktop session (greeter
+  only, no monitor); Xvfb, the offscreen driver, and Wayland and
+  XWayland in a headless labwc so far.
+- 4 KB pages: the offset is now 0x4000000000, which fits 39-bit
+  addresses. Tested only with the Pi's 4 KB kernel as a KVM guest
+  (self-test, boot to the Finder; see above), not on a Pi booted on it,
+  and without GPU, sound or display there. Code that uses the host page
   size: the offset test in configure.ac, vm_alloc, `SheepMem::Init`
   (main_unix.cpp), `sheepshaver_jit_page_mapped` (mincore) and the JIT
   code-cache mapping. The JIT's own page tables count guest 4 KB pages
   and do not depend on the host. VOSF is off in this build.
+- The silent quit when no renderer can be made (see "4 KB pages and the
+  offset").
 - Seamless mode on Linux (out of scope here): under X11, SDL3 can place
   borderless windows and read the global pointer, so the macOS design
   should carry over. Under Wayland, clients cannot place their own

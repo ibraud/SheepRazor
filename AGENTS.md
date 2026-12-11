@@ -101,9 +101,20 @@ The result is `SheepRazor` in that folder.
 - Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
   Debian's SDL 3.2 is enough.
 - `--with-gtk=no` leaves out the prefs editor; use `nogui true`.
-- On AArch64, configure picks direct addressing at 0x400000000000 and
-  builds the AArch64 JIT in. That offset needs 47-bit user addresses;
-  kernels with 39-bit addresses (4 KB pages) are untried.
+- On AArch64, configure picks direct addressing at 0x4000000000 and
+  builds the AArch64 JIT in. The offset fits kernels with 39-bit user
+  addresses (4 KB pages) as well as 47-bit ones (16 KB pages); the 4 KB
+  case was tested only as a KVM guest. `--enable-addressing=direct,OFFSET`
+  picks another.
+- If the emulator exits at once with status 0 and no message, SDL could
+  not make a window or renderer: on Linux it asks for the `opengl`
+  renderer. Try `sdlrender software` in the prefs.
+- Crash data: with `ulimit -c unlimited`, a core goes where
+  `/proc/sys/kernel/core_pattern` says (the working directory when it is
+  `core`, else `coredumpctl`). Read it with `gdb -batch -ex 'thread
+  apply all bt' BINARY CORE`. A memory fault that the emulator's own
+  handler cannot skip prints `SIGSEGV`, the host pc and the PowerPC
+  registers on standard error, then quits, with no core.
 - Makefile.in has no header dependencies. After editing a header, or
   `ppc-jit.cpp` (included by `a64-jit.cpp`), delete the objects that use
   it.
