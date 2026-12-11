@@ -2035,6 +2035,19 @@ false` and with `jit true`.
   - Pad input in the menu had no effect, as expected. Quake quit cleanly
     and ISp disposed of the device.
   - A game that asks ISp for needs is required to test further.
+- **Off by default:** a boot with `gamepad false` was checked with the
+  driver and the probe still installed. The driver refuses to load and the
+  probe quits without a window. The Finder came up with no alert. The
+  Quake III demo reached its menu and quit cleanly, so ISp starts with a
+  driver that declines.
+- **Not yet run:**
+  - stick or trigger bound to a delta, movement or button need;
+  - needs with flags set;
+  - Stop then Init again, ISpSuspend/ISpResume, and ISpConfigure (the
+    driver has no panel);
+  - seamless mode;
+  - a real controller;
+  - the builds without SDL3 (Unix and Windows Makefile.in).
 - **Guest shutdown from a script:** testctl's `key 0x7f` (the power key)
   brings up the Shut Down alert, and `key 0x24` (Return) confirms it.
 
