@@ -294,6 +294,17 @@ take a file path.
 
 - `SEAMLESS_LOG=FILE`: a time-stamped log of seamless mode.
 - `VIDEO_LOG=FILE`: what the guest asks the video driver.
+- `SS_FRAME_STATS=1` (SDL 3 builds): every 5 seconds, a `frame-stats`
+  line on standard error. It gives counts a second and milliseconds a
+  second for each step of showing a frame, on whichever thread does it:
+  - the redraw thread's compares;
+  - presents and the parts of the texture upload;
+  - OpenGL's read-back, and pictures written into the guest frame;
+  - the event pump;
+  - in seamless mode, the host window order.
+
+  It also counts torn compares and pictures never shown. PLAN.md, under
+  "Frame presentation", shows it in use.
 - Compare against `screen seamless/overlay` and window mode. Ctrl-F2
   shows what the guest itself drew.
 - With `testctl` set:

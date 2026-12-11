@@ -206,16 +206,21 @@ const char KEYCODE_FILE_NAME2[] = DATADIR "/BasiliskII_keycodes";
 // Global variables
 static uint32 frame_skip;							// Prefs items
 // SheepRazor: frames are compared less often while they stay the same and
-// no host input comes in. Input, or a change found, brings back a compare
-// at every refresh.
+// no host input comes in. Input, a picture written by OpenGL or RAVE, or a
+// change found brings back a compare at every refresh.
 static SDL_AtomicInt host_input_count;			// Batches of host events handled (handle_events)
 const uint32 QUIET_AFTER_COMPARES = 15;			// Unchanged compares before slowing down
 const uint32 QUIET_COMPARE_HZ = 15;				// Compares a second while nothing changes
+
+// SheepRazor: pictures the host writes into the guest frame (OpenGL, RAVE).
+// Odd while one is being written; a write adds 2.
+static std::atomic<uint32> frame_write_seq(0);
 
 struct QuietCompare {							// One per frame compared, used by one thread
 	uint32 unchanged = 0;
 	uint64 last = 0;
 	int input = 0;
+	uint32 writes = 0;
 
 	// Is a compare due now?
 	bool due(void)
@@ -226,6 +231,11 @@ struct QuietCompare {							// One per frame compared, used by one thread
 			input = in;
 			unchanged = 0;
 		}
+		const uint32 w = frame_write_seq.load();
+		if (w != writes) {
+			writes = w;
+			unchanged = 0;
+		}
 		if (unchanged >= QUIET_AFTER_COMPARES && now - last < 1000000 / QUIET_COMPARE_HZ)
 			return false;
 		last = now;
@@ -234,6 +244,168 @@ struct QuietCompare {							// One per frame compared, used by one thread
 
 	void result(bool changed) { unchanged = changed ? 0 : unchanged + 1; }
 };
+
+// SheepRazor: SS_FRAME_STATS=1 prints to standard error, every 5 seconds,
+// what putting guest frames on the host costs on each thread: events a
+// second, and milliseconds a second spent. For diagnosis.
+namespace frame_stats {
+enum {
+	VBL, PRESENT, LOCK_WAIT, CONVERT, UPLOAD, CLEAR, RENDER, RENDER_PRESENT, FB_LOCK, VBL_SERVICE,	// Emulation thread
+	REFRESH, EVENTS, COMPARE,			// Redraw thread
+	GL_READ, FRAME_WRITE,				// Emulation thread: OpenGL's read-back, writes into the guest frame
+	UP_LOCK, UP_COPY, UP_UNLOCK,		// Emulation thread: the parts of UPLOAD
+	PUMP, RANKS,						// Emulation thread: SDL_PumpEvents, the host window order (seamless)
+	N
+};
+static const char *const names[N] = {
+	"vbl", "present", "lockwait", "convert", "upload", "clear", "render", "renderpresent", "fblock", "vblservice",
+	"refresh", "events", "compare",
+	"glread", "framewrite",
+	"uplock", "upcopy", "upunlock",
+	"pump", "ranks"
+};
+static std::atomic<int> on(-1);					// Read from several threads; -1 until SS_FRAME_STATS is read
+static std::atomic<uint64> count[N], ns[N];
+static std::atomic<uint64> upload_bytes, compare_bytes, compares_changed;
+static std::atomic<uint64> torn_compares, torn_uploads, uploads_same, writes_skipped;
+static std::atomic<bool> pending_torn;
+static std::atomic<uint32> compared_writes;		// Writes finished before the last changed compare
+static std::atomic<uint64> first_write_end;		// End of the first write since the last compare, 0 if none
+static std::atomic<uint64> write_lat_n, write_lat_ns, write_lat_max;	// From a write's end to the end of the compare after it
+
+static inline bool enabled(void)
+{
+	int o = on.load(std::memory_order_relaxed);
+	if (o < 0) {
+		const char *e = getenv("SS_FRAME_STATS");
+		o = e && *e && strcmp(e, "0") != 0;
+		on.store(o, std::memory_order_relaxed);
+	}
+	return o > 0;
+}
+static inline uint64 now(void) { return enabled() ? SDL_GetTicksNS() : 0; }
+static inline void add(int k, uint64 since)
+{
+	if (since) {
+		count[k].fetch_add(1, std::memory_order_relaxed);
+		ns[k].fetch_add(SDL_GetTicksNS() - since, std::memory_order_relaxed);
+	}
+}
+struct Timer {
+	int k; uint64 t0;
+	Timer(int k_) : k(k_), t0(now()) {}
+	~Timer() { add(k, t0); }
+};
+
+// Emulation thread: a write into the guest frame has ended
+static void written(void)
+{
+	if (!enabled())
+		return;
+	uint64 none = 0;
+	first_write_end.compare_exchange_strong(none, SDL_GetTicksNS());
+}
+
+// Redraw thread: one compare done, begun at t0; s0, s1 = frame_write_seq
+// before and after
+static void compared(bool changed, uint64 t0, uint32 s0, uint32 s1, uint64 bytes)
+{
+	if (!enabled())
+		return;
+	uint64 w = first_write_end;
+	if (w && w <= t0 && first_write_end.compare_exchange_strong(w, 0)) {	// A write ended before this compare began
+		const uint64 lat = SDL_GetTicksNS() - w;
+		write_lat_n.fetch_add(1, std::memory_order_relaxed);
+		write_lat_ns.fetch_add(lat, std::memory_order_relaxed);
+		uint64 m = write_lat_max;
+		while (lat > m && !write_lat_max.compare_exchange_weak(m, lat))
+			;
+	}
+	if (!changed)
+		return;
+	compares_changed.fetch_add(1, std::memory_order_relaxed);
+	compare_bytes.fetch_add(bytes, std::memory_order_relaxed);
+	if ((s0 & 1) || s0 != s1) {		// A write went on during the compare
+		torn_compares.fetch_add(1, std::memory_order_relaxed);
+		pending_torn = true;
+	}
+	compared_writes = s1 >> 1;
+}
+
+// Emulation thread: a texture upload of the given size
+static void uploaded(uint64 bytes)
+{
+	if (!enabled())
+		return;
+	upload_bytes.fetch_add(bytes, std::memory_order_relaxed);
+	if (pending_torn.exchange(false))
+		torn_uploads.fetch_add(1, std::memory_order_relaxed);
+	static uint32 last = 0;
+	const uint32 w = compared_writes;
+	if (w == last)
+		uploads_same.fetch_add(1, std::memory_order_relaxed);
+	else if (w - last > 1)
+		writes_skipped.fetch_add(w - last - 1, std::memory_order_relaxed);
+	last = w;
+}
+
+// Redraw thread: print what was counted, every 5 seconds
+static void report(void)
+{
+	if (!enabled())
+		return;
+	static uint64 last = 0;
+	const uint64 t = SDL_GetTicksNS();
+	if (!last) {
+		last = t;
+		return;
+	}
+	if (t - last < 5000000000ULL)
+		return;
+	const double s = (t - last) / 1e9;
+	last = t;
+	std::string line;
+	char buf[160];
+	snprintf(buf, sizeof(buf), "frame-stats at %.0fs, over %.1fs:", t / 1e9, s);
+	line += buf;
+	for (int k = 0; k < N; k++) {
+		const uint64 n = count[k].exchange(0), d = ns[k].exchange(0);
+		if (!n)
+			continue;
+		snprintf(buf, sizeof(buf), " %s %.1f/s %.2fms/s(%.0fus)", names[k], n / s, d / 1e6 / s, d / 1e3 / n);
+		line += buf;
+	}
+	snprintf(buf, sizeof(buf), " | upload %.1fMB/s compare-copied %.1fMB/s changed %.1f/s torn-compares %.1f/s torn-uploads %.1f/s uploads-no-new-write %.1f/s writes-never-uploaded %.1f/s",
+		upload_bytes.exchange(0) / 1e6 / s, compare_bytes.exchange(0) / 1e6 / s, compares_changed.exchange(0) / s,
+		torn_compares.exchange(0) / s, torn_uploads.exchange(0) / s, uploads_same.exchange(0) / s, writes_skipped.exchange(0) / s);
+	line += buf;
+	const uint64 ln = write_lat_n.exchange(0), lns = write_lat_ns.exchange(0), lmax = write_lat_max.exchange(0);
+	if (ln) {
+		snprintf(buf, sizeof(buf), " | write-to-compare %.1f/s mean %.1fms max %.1fms", ln / s, lns / 1e6 / ln, lmax / 1e6);
+		line += buf;
+	}
+	fprintf(stderr, "%s\n", line.c_str());
+}
+}
+
+// The host is about to write a picture into the guest frame, or has written it
+void VideoFrameWriteBegin(void)
+{
+	frame_write_seq.fetch_add(1);
+}
+
+void VideoFrameWriteEnd(uint64 since)
+{
+	frame_write_seq.fetch_add(1);
+	frame_stats::add(frame_stats::FRAME_WRITE, since);
+	frame_stats::written();
+}
+
+uint64 VideoStatsNow(void) { return frame_stats::now(); }
+void VideoStatsGLRead(uint64 since) { frame_stats::add(frame_stats::GL_READ, since); }
+void VideoStatsPump(uint64 since) { frame_stats::add(frame_stats::PUMP, since); }
+void VideoStatsRanks(uint64 since) { frame_stats::add(frame_stats::RANKS, since); }
+
 static int16 mouse_wheel_mode;
 static int16 mouse_wheel_lines;
 static bool mouse_wheel_reverse;
@@ -1139,6 +1311,8 @@ static int present_sdl_video()
 	// This was added as part of a fix for https://github.com/DavidLudwig/macemu/issues/21
 	// "BasiliskII, Win32: resizing a window does not stretch "
 	SDL_assert(SDL_ThreadID() == sdl_renderer_thread_id);
+	frame_stats::Timer stats_present(frame_stats::PRESENT);
+	uint64 stats_t = frame_stats::now();
 
 	// Make sure the display's internal (to SDL, possibly the OS) buffer gets
 	// cleared.  Not doing so can, if and when letterboxing is applied (whereby
@@ -1146,17 +1320,21 @@ static int present_sdl_video()
 	// correction), the colored bars can be an unknown color.
 	SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 0);	// Use black
 	SDL_RenderClear(sdl_renderer);						// Clear the display
-	
+	frame_stats::add(frame_stats::CLEAR, stats_t);
+
 	// We're about to work with sdl_update_video_rect, so stop other threads from
 	// modifying it!
+	stats_t = frame_stats::now();
 	LOCK_PALETTE;
 	SDL_LockMutex(sdl_update_video_mutex);
+	frame_stats::add(frame_stats::LOCK_WAIT, stats_t);
     // Convert from the guest OS' pixel format, to the host OS' texture, if necessary.
     if (host_surface != guest_surface &&
 		host_surface != NULL &&
 		guest_surface != NULL)
 	{
 		SDL_Rect destRect = sdl_update_video_rect;
+		frame_stats::Timer stats_convert(frame_stats::CONVERT);
 		int result = SDL_BlitSurface(guest_surface, &sdl_update_video_rect, host_surface, &destRect);
 		if (!result) {
 			SDL_UnlockMutex(sdl_update_video_mutex);
@@ -1174,10 +1352,13 @@ static int present_sdl_video()
 		sdl_update_video_rect.y * host_surface->pitch +
 		sdl_update_video_rect.x * SDL_GetPixelFormatDetails(host_surface->format)->bytes_per_pixel);
 	int dstPitch;
+	stats_t = frame_stats::now();
 	if (!SDL_LockTexture(sdl_texture, &sdl_update_video_rect, (void **)&dstPixels, &dstPitch)) {
 		SDL_UnlockMutex(sdl_update_video_mutex);
 		return -1;
 	}
+	frame_stats::add(frame_stats::UP_LOCK, stats_t);
+	const uint64 stats_copy = frame_stats::now();
 #ifdef ENABLE_SEAMLESS
 	uint32_t * const seamless_dst = dstPixels;
 #endif
@@ -1206,6 +1387,7 @@ static int present_sdl_video()
 				srcPixels += host_surface->pitch >> 2;
 				dstPixels += dstPitch >> 2;
 			}
+	frame_stats::add(frame_stats::UP_COPY, stats_copy);
 #ifdef ENABLE_SEAMLESS
 	// Seamless mode: pixels outside guest windows become fully transparent
 	if (seamless_mode) {
@@ -1266,7 +1448,11 @@ static int present_sdl_video()
 		}
 	}
 #endif
+	const uint64 stats_unlock = frame_stats::now();
 	SDL_UnlockTexture(sdl_texture);
+	frame_stats::add(frame_stats::UP_UNLOCK, stats_unlock);
+	frame_stats::add(frame_stats::UPLOAD, stats_t);
+	frame_stats::uploaded((uint64)sdl_update_video_rect.w * sdl_update_video_rect.h * 4);
 
     // We are done working with pixels in host_surface.  Reset sdl_update_video_rect, then let
     // other threads modify it, as-needed.
@@ -1277,6 +1463,7 @@ static int present_sdl_video()
     SDL_UnlockMutex(sdl_update_video_mutex);
 
     // Copy the texture to the display
+	stats_t = frame_stats::now();
 #ifdef ENABLE_SEAMLESS
 	if (seamless_mode && seamless_top > 0) {
 		// The guest menu bar is shorter than the host's. The rows above it
@@ -1300,9 +1487,12 @@ static int present_sdl_video()
 	if (seamless_mode)
 		seamless_draw_blank_menubar(host_surface->w, host_surface->h);
 #endif
+	frame_stats::add(frame_stats::RENDER, stats_t);
 
     // Update the display
+	stats_t = frame_stats::now();
 	SDL_RenderPresent(sdl_renderer);
+	frame_stats::add(frame_stats::RENDER_PRESENT, stats_t);
     
     // Indicate success to the caller!
     return 0;
@@ -2795,6 +2985,7 @@ void VideoVBL(void)
 	// Emergency quit requested? Then quit
 	if (emerg_quit)
 		QuitEmulator();
+	frame_stats::Timer stats_vbl(frame_stats::VBL);
 
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY)
@@ -2813,16 +3004,20 @@ void VideoVBL(void)
 
 	// Temporarily give up frame buffer lock (this is the point where
 	// we are suspended when the user presses Ctrl-Tab)
+	uint64 stats_t = frame_stats::now();
 	UNLOCK_FRAME_BUFFER;
 	LOCK_FRAME_BUFFER;
+	frame_stats::add(frame_stats::FB_LOCK, stats_t);
 
 	// Execute video VBL
+	stats_t = frame_stats::now();
 	if (private_data != NULL && private_data->interruptsEnabled)
 		VSLDoInterruptService(private_data->vslServiceID);
 	{
 		extern void VideoConnectInterrupt(void);
 		VideoConnectInterrupt();
 	}
+	frame_stats::add(frame_stats::VBL_SERVICE, stats_t);
 }
 #else
 void VideoInterrupt(void)
@@ -3795,9 +3990,12 @@ static void update_display_static(driver_base *drv)
 
 // Static display update (fixed frame rate, bounding boxes based)
 // XXX use NQD bounding boxes to help detect dirty areas?
+static uint64 compare_copied;			// Bytes the last compare copied (frame_stats)
+
 static bool update_display_static_bbox(driver_base *drv)
 {
 	const VIDEO_MODE &mode = drv->mode;
+	compare_copied = 0;
 	bool blit = (int)VIDEO_MODE_DEPTH == VIDEO_DEPTH_16BIT;
 
 	// Allocate bounding boxes for SDL_UpdateRects()
@@ -3848,6 +4046,7 @@ static bool update_display_static_bbox(driver_base *drv)
 					memcpy(&the_buffer_copy[yb + xb], &the_buffer[yb + xb], xs);
 					if (blit) Screen_blit((uint8 *)drv->s->pixels + dst_yb + xb, the_buffer + yb + xb, xs);
 					dirty = true;
+					compare_copied += xs;
 				}
 			}
 			if (dirty) {
@@ -3973,10 +4172,14 @@ static void video_refresh_window_static(void)
 		tick_counter = 0;
 		bool changed = true;
 		const VIDEO_MODE &mode = drv->mode;
+		frame_stats::Timer stats_compare(frame_stats::COMPARE);
+		const uint32 s0 = frame_write_seq;
+		compare_copied = 0;
 		if ((int)VIDEO_MODE_DEPTH >= VIDEO_DEPTH_8BIT)
 			changed = update_display_static_bbox(drv);
 		else
 			update_display_static(drv);
+		frame_stats::compared(changed, stats_compare.t0, s0, frame_write_seq, compare_copied);
 		quiet.result(changed);
 	}
 }
@@ -4053,8 +4256,13 @@ static void auto_mouse_grab(void)
 
 static inline void do_video_refresh(void)
 {
+	frame_stats::Timer stats_refresh(frame_stats::REFRESH);
+	frame_stats::report();
+
 	// Handle SDL events
+	uint64 stats_t = frame_stats::now();
 	handle_events();
+	frame_stats::add(frame_stats::EVENTS, stats_t);
 	auto_mouse_grab();
 
 	// Update display

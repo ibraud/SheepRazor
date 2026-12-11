@@ -40,6 +40,8 @@
 extern void set_mouse_ignore(SDL_Window *window, int flag);
 extern void seamless_setup_window(SDL_Window *window);
 extern void seamless_window_ranks(SDL_Window **wins, int n, int *rank);
+extern uint64 VideoStatsNow(void);				// SS_FRAME_STATS (video_sdl3.cpp)
+extern void VideoStatsRanks(uint64 since);
 #define HAVE_WINDOW_RANKS 1
 #else
 static void set_mouse_ignore(SDL_Window *, int) {}
@@ -775,7 +777,9 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		std::vector<int> rank(hosts.size());
 		for (size_t i = 0; i < hosts.size(); i++)
 			wins[i] = hosts[i]->win;
+		const uint64 stats_ranks = VideoStatsNow();
 		seamless_window_ranks(&wins[0], (int)hosts.size(), &rank[0]);
+		VideoStatsRanks(stats_ranks);
 		std::vector<std::pair<int, uint32> > by_rank;
 		for (size_t i = 0; i < hosts.size(); i++) {
 			// Windows not on screen keep their place in what we last arranged
