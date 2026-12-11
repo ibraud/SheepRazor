@@ -30,7 +30,8 @@ Copyright holders
   * Ken Hawkins
       SheepStation (https://github.com/khawkins98/sheepstation). This fork
       uses SheepStation's jit-target-cache.hpp, from its commit 70b399bb,
-      unchanged: the macOS W^X handling for JIT code (MAP_JIT, per-thread
+      changed only to read the cache line sizes from CTR_EL0 on Linux:
+      the macOS W^X handling for JIT code (MAP_JIT, per-thread
       write protection, sys_icache_invalidate) is Ken Hawkins' work, on a
       cache-flush base from macemu-jit. The name and purpose of
       ppc_jit_aarch64_invalidate_range() follow SheepStation's function of
@@ -141,3 +142,7 @@ From rcarmo/macemu-jit at ba4a541f (see the file headers):
   SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp
   SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.h
   SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp  (the JIT helpers)
+
+From khawkins98/sheepstation at 70b399bb:
+
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/jit-target-cache.hpp

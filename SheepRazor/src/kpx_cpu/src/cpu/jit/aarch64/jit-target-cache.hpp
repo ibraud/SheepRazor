@@ -1,11 +1,12 @@
 /*
  *  jit-target-cache.hpp — AArch64 JIT code cache management
  *
- *  From khawkins98/sheepstation at 70b399bb, unchanged. The cache flush
- *  is Rui Carmo's (rcarmo/macemu-jit); the macOS W^X handling (MAP_JIT,
+ *  From khawkins98/sheepstation at 70b399bb. The cache flush is Rui
+ *  Carmo's (rcarmo/macemu-jit); the macOS W^X handling (MAP_JIT,
  *  per-thread write protection, sys_icache_invalidate) is Ken Hawkins'
  *  (SheepStation, https://github.com/khawkins98/sheepstation). GNU GPL,
  *  version 2 or later.
+ *  Changed for SheepRazor: the flush's line sizes come from CTR_EL0.
  *
  *  AArch64 requires explicit cache maintenance after writing code:
  *    1. DC CVAU  — clean data cache line to Point of Unification
@@ -59,6 +60,28 @@ static inline void jit_cache_end_write(void *addr, size_t len) {
 static inline void jit_cache_end_write_only(void) {}
 #endif
 
+#if !defined(__APPLE__)
+/* The smallest data and instruction cache lines, in bytes, read once,
+ * at the first flush, from CTR_EL0: DminLine (bits 19:16) and IminLine
+ * (bits 3:0) are log2 of the line in 4-byte words. A fixed step longer
+ * than a core's lines would skip some of them and leave stale code.
+ * Linux lets user space read CTR_EL0, and where cores differ it gives
+ * the smallest lines of any. */
+struct jit_cache_lines_t { uintptr_t d, i; };
+static inline jit_cache_lines_t jit_cache_read_lines(void) {
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    jit_cache_lines_t l;
+    l.d = (uintptr_t)4 << ((ctr >> 16) & 0xf);
+    l.i = (uintptr_t)4 << (ctr & 0xf);
+    return l;
+}
+static inline const jit_cache_lines_t &jit_cache_lines(void) {
+    static const jit_cache_lines_t l = jit_cache_read_lines();
+    return l;
+}
+#endif
+
 static inline void jit_cache_flush(void *start, size_t length) {
 #if defined(__APPLE__) && defined(__aarch64__)
     /* On Apple, instruction-cache coherence is handled by sys_icache_invalidate()
@@ -69,20 +92,17 @@ static inline void jit_cache_flush(void *start, size_t length) {
 #else
     uintptr_t addr = (uintptr_t)start;
     uintptr_t end = addr + length;
-
-    /* AArch64 cache line size is typically 64 bytes, but query it at runtime
-       for correctness. For now, use 64 as a safe default. */
-    const uintptr_t line_size = 64;
-    const uintptr_t line_mask = ~(line_size - 1);
+    const uintptr_t dline = jit_cache_lines().d;
+    const uintptr_t iline = jit_cache_lines().i;
 
     /* Clean data cache */
-    for (uintptr_t a = addr & line_mask; a < end; a += line_size)
+    for (uintptr_t a = addr & ~(dline - 1); a < end; a += dline)
         __asm__ volatile("dc cvau, %0" :: "r"(a));
 
     __asm__ volatile("dsb ish");
 
     /* Invalidate instruction cache */
-    for (uintptr_t a = addr & line_mask; a < end; a += line_size)
+    for (uintptr_t a = addr & ~(iline - 1); a < end; a += iline)
         __asm__ volatile("ic ivau, %0" :: "r"(a));
 
     __asm__ volatile("dsb ish");
