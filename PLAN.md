@@ -2159,6 +2159,58 @@ A JIT cost seen on the way (for the JIT work, not changed here). A
 - How much that matters outside a wait loop like this one, which
   returns to the dispatcher often, was not measured.
 
+OpenGL's copy into the guest window (2026-12-10). The JIT branch's
+profile of the Quake III demo put `present` (aglSwapBuffers) at 19% of
+the emulator thread: about half waiting for the GPU's picture, half
+copying it into the guest's pixels.
+- The copy went pixel by pixel. For each pixel it tested a mask of the
+  visible and clip regions, built for every frame, and called a gamma
+  function.
+- Now (`opengl/gl_pixels.h`):
+  - When both regions are rectangles, as for a window nothing covers,
+    the rows inside them are copied whole. Other shapes still take a
+    mask, copied in runs.
+  - The ramp is folded into four (32 bits) or three (16 bits) tables of
+    256 entries, one per channel, so that a pixel is the OR of its
+    channels' entries. With no ramp at 32 bits a row is a byte swap.
+- `tests/opengl/run.sh` checks it against the old copy, kept in the test,
+  on random windows, regions, depths and ramps: 100,000 cases, no pixel
+  different. Per 1024x768 frame on this Mac (one run):
+
+  | Case | Before | Now |
+  |---|---|---|
+  | 32 bits, no ramp | 1.32 ms | 0.11 ms |
+  | 32 bits, through a ramp (Quake) | 1.59 ms | 0.58 ms |
+  | 16 bits, no ramp | 1.27 ms | 0.47 ms |
+  | 16 bits, through a ramp | 1.87 ms | 0.52 ms |
+
+- Quake III demo, demo001 timedemo on 9.0.4 at 1024x768, Millions,
+  builds before and after run in turn. `sample` ran for 5 s from 8 s
+  into the timedemo. Samples are of the emulator thread. "Copy" is the
+  old copy with its region mask, or `gl_pixels::put`. "Wait" is
+  `SDL_WaitForGPUFences`.
+
+  | Run | Build | fps | Thread | present | Copy | Wait |
+  |---|---|---|---|---|---|---|
+  | 1 | before | 51.4 | 2881 | 271 (9.4%) | 150 | 85 |
+  | 2 | after | 54.3 | 2810 | 153 (5.4%) | 41 | 88 |
+  | 3 | before | 50.9 | 2867 | 254 (8.9%) | 151 | 81 |
+  | 4 | after | 53.9 | 2813 | 163 (5.8%) | 58 | 77 |
+
+  - Other emulators were running on the Mac throughout, so the fps may
+    move with load; the sample counts are the firmer measure.
+  - Here present was 9% of the thread, not 19%. The JIT branch's
+    profile was taken elsewhere and its conditions were not compared.
+- The picture is the same. With `glgamma true` and `false`, testctl took
+  shots of Quake's menu at 30, 34 and 38 s after launch, with each build.
+  Rows 259 to 767, below the menu's animated part, match pixel for
+  pixel between the builds.
+  - With `glgamma true` the pixels go through Quake's ramp, the table
+    path. With `false` they take the byte swap.
+  - The two settings differ in every lit pixel of those rows (115,523),
+    so the comparison would have shown a wrong ramp.
+  - The pictures were looked at as well.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

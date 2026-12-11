@@ -38,6 +38,7 @@
 #include "video.h"
 #include "opengl.h"
 #include "gl_context.h"
+#include "gl_pixels.h"
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -356,69 +357,20 @@ bool writable(uint32 addr, uint32 size)
 	return addr >= screen_base && addr - screen_base < screen_size && size <= screen_size - (addr - screen_base);
 }
 
-// A QuickDraw region as a mask over w by h pixels from (left, top), ANDed
-// into 'mask'. As in rave.cpp.
-void and_region(uint32 rgn_handle, int left, int top, int w, int h, std::vector<uint8> &mask)
+// A QuickDraw region's bytes (gl_pixels.h reads them), or NULL where there
+// is no region to go by
+const uint8 *region_bytes(uint32 rgn_handle, int &size)
 {
+	size = 0;
 	if (rgn_handle == 0 || !in_ram(rgn_handle, 4))
-		return;
+		return NULL;
 	const uint32 rgn = ReadMacInt32(rgn_handle);
 	if (rgn == 0 || !in_ram(rgn, 10))
-		return;
-	const uint32 size = ReadMacInt16(rgn);
+		return NULL;
+	size = ReadMacInt16(rgn);
 	if (!in_ram(rgn, size))
-		return;
-	const int top_r = (int16)ReadMacInt16(rgn + 2), left_r = (int16)ReadMacInt16(rgn + 4);
-	const int bottom_r = (int16)ReadMacInt16(rgn + 6), right_r = (int16)ReadMacInt16(rgn + 8);
-	static std::vector<uint8> m;
-	m.assign(w * h, 0);
-
-	// Rows y0 to y1 of the window take 'row' (w pixels)
-	auto fill = [&](int y0, int y1, const uint8 *row) {
-		if (y0 < top) y0 = top;
-		if (y1 > top + h) y1 = top + h;
-		for (int y = y0; y < y1; y++)
-			memcpy(&m[(y - top) * w], row, w);
-	};
-
-	if (size <= 10) {			// A rectangle
-		std::vector<uint8> row(w, 0);
-		const int x0 = left_r > left ? left_r - left : 0;
-		const int x1 = right_r < left + w ? right_r - left : w;
-		if (x0 < x1)
-			memset(&row[x0], 1, x1 - x0);
-		fill(top_r, bottom_r, &row[0]);
-	} else {
-		// Rows of (y, x x ... 0x7fff): every x toggles the row from there
-		// on, and a row holds until the next y
-		std::vector<uint8> row(w, 0);
-		uint32 p = rgn + 10;
-		const uint32 end = rgn + size;
-		int y = (int16)ReadMacInt16(p);
-		while (p + 2 <= end && y != 0x7fff) {
-			p += 2;
-			bool done = false;
-			for (;;) {
-				if (p + 2 > end) {
-					done = true;
-					break;
-				}
-				const int x = (int16)ReadMacInt16(p);
-				p += 2;
-				if (x == 0x7fff)
-					break;
-				for (int cx = (x - left < 0 ? 0 : x - left); cx < w; cx++)
-					row[cx] ^= 1;
-			}
-			if (done)
-				break;
-			const int next_y = p + 2 <= end ? (int16)ReadMacInt16(p) : 0x7fff;
-			fill(y, next_y == 0x7fff ? bottom_r : next_y, &row[0]);
-			y = next_y;
-		}
-	}
-	for (size_t i = 0; i < mask.size(); i++)
-		mask[i] &= m[i];
+		return NULL;
+	return Mac2HostAddr(rgn);
 }
 
 // Make the context's drawing size its window's
@@ -471,12 +423,6 @@ int gamma_invert(const uint8 *base, int v, int i)
 	return (int)(j - 1 + (double)(v - base[j - 1]) / (base[j] - base[j - 1]) + 0.5);
 }
 
-uint32 gamma_pixel(uint32 p)
-{
-	return (p & 0xff000000) | (gamma_ramp[0][(p >> 16) & 0xff] << 16)
-		| (gamma_ramp[1][(p >> 8) & 0xff] << 8) | gamma_ramp[2][p & 0xff];
-}
-
 // Put the picture into the window, where the window shows
 void present(AglContext &c)
 {
@@ -495,10 +441,6 @@ void present(AglContext &c)
 	if (w <= 0 || h <= 0 || !gl::ContextRead(c.gl, &picture[0]))
 		return;
 
-	mask.assign(w * h, 1);
-	and_region(port.vis_rgn, port.pl, port.pt, w, h, mask);
-	and_region(port.clip_rgn, port.pl, port.pt, w, h, mask);
-
 	// What of the picture lands in the pixel map
 	const int bytes = port.pixel_size / 8;
 	int x0 = 0, x1 = w, y0 = 0, y1 = h;
@@ -516,22 +458,13 @@ void present(AglContext &c)
 	}
 
 	const bool through_gamma = gamma_on && PrefsFindBool("glgamma");
-	for (int y = y0; y < y1; y++) {
-		uint8 *dst = Mac2HostAddr(first + (y - y0) * port.row_bytes);
-		const uint32 *src = &picture[y * w + x0];
-		const uint8 *m = &mask[y * w + x0];
-		for (int x = x0; x < x1; x++, src++, m++, dst += bytes) {
-			if (!*m)
-				continue;
-			const uint32 p = through_gamma ? gamma_pixel(*src) : *src;
-			if (bytes == 2) {
-				const uint32 q = ((p >> 9) & 0x7c00) | ((p >> 6) & 0x03e0) | ((p >> 3) & 0x001f);
-				dst[0] = q >> 8; dst[1] = q;
-			} else {
-				dst[0] = p >> 24; dst[1] = p >> 16; dst[2] = p >> 8; dst[3] = p;
-			}
-		}
-	}
+	const gl_pixels::Writer writer(bytes, through_gamma ? &gamma_ramp[0][0] : NULL);
+	int vis_size, clip_size;
+	const uint8 *vis = region_bytes(port.vis_rgn, vis_size);
+	const uint8 *clip = region_bytes(port.clip_rgn, clip_size);
+	const gl_pixels::Rect b = {x0, y0, x1, y1};
+	gl_pixels::put(&picture[0], w, h, b, Mac2HostAddr(first), port.row_bytes,
+		vis, vis_size, clip, clip_size, port.pl, port.pt, writer, mask);
 }
 
 void destroy_context(AglContext &c)

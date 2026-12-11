@@ -297,7 +297,8 @@ take a file path.
   does standard error say anything?
 - Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
   the host side alone. The build commands are at the top of their
-  sources.
+  sources. `tests/opengl/run.sh` checks the copy of OpenGL's picture into
+  guest pixels against the plain pixel-by-pixel copy.
 - Inside the guest: `python3 tools/gl/mkgltest.py` makes "SheepRazor GL
   Test", a program that draws a turning triangle through OpenGLLibrary
   for 20 seconds and quits. Put it in Startup Items with `hcopy -m`; its
