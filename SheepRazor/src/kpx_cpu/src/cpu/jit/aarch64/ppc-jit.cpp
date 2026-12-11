@@ -1115,21 +1115,21 @@ static void emit_membase(void) {
 }
 
 /* Register-offset load/store of guest address Wea: [X16, Wea, UXTW], or
- * [Xea] when guest and host addresses are the same. size: 1, 2 or 4. */
+ * [Xea] when guest and host addresses are the same. size: 1, 2, 4 or 8. */
 static void emit_guest_ldr(int size, int ea_reg, int rt) {
 	if (!jit_membase) {
-		emit32((size == 1 ? 0x39400000 : size == 2 ? 0x79400000 : 0xB9400000) | (ea_reg << 5) | rt);
+		emit32((size == 1 ? 0x39400000 : size == 2 ? 0x79400000 : size == 4 ? 0xB9400000 : 0xF9400000) | (ea_reg << 5) | rt);
 		return;
 	}
-	emit32((size == 1 ? 0x38604800 : size == 2 ? 0x78604800 : 0xB8604800) | (ea_reg << 16) | (RMEMBASE << 5) | rt);
+	emit32((size == 1 ? 0x38604800 : size == 2 ? 0x78604800 : size == 4 ? 0xB8604800 : 0xF8604800) | (ea_reg << 16) | (RMEMBASE << 5) | rt);
 }
 
 static void emit_guest_str(int size, int ea_reg, int rt) {
 	if (!jit_membase) {
-		emit32((size == 1 ? 0x39000000 : size == 2 ? 0x79000000 : 0xB9000000) | (ea_reg << 5) | rt);
+		emit32((size == 1 ? 0x39000000 : size == 2 ? 0x79000000 : size == 4 ? 0xB9000000 : 0xF9000000) | (ea_reg << 5) | rt);
 		return;
 	}
-	emit32((size == 1 ? 0x38204800 : size == 2 ? 0x78204800 : 0xB8204800) | (ea_reg << 16) | (RMEMBASE << 5) | rt);
+	emit32((size == 1 ? 0x38204800 : size == 2 ? 0x78204800 : size == 4 ? 0xB8204800 : 0xF8204800) | (ea_reg << 16) | (RMEMBASE << 5) | rt);
 }
 
 static void patch_cond_to_here(uint32_t *loc, uint8_t cond) {
@@ -1268,6 +1268,30 @@ static void emit_guarded_load_zero_invalid(int ea_reg, int dst_reg, int load_kin
 	patch_bcond(done, 14, jit_code_ptr); /* AL */
 }
 
+/* A store into a line that holds compiled code branches to slow, whose
+ * helper drops the blocks it overlaps (see ppc_jit_code_lines). Only the
+ * line of the first byte is looked at, unless cross_size is given: then a
+ * store of that many bytes that runs into the next line branches to slow
+ * too. W3/W4 are free here, as in the range checks. */
+static void emit_code_line_check(int ea_reg, uint32_t *slow, uint32_t cross_size) {
+	if (!jit_store_check_enabled())
+		return;
+	if (cross_size) {
+		emit32(0x12001800 | (ea_reg << 5) | RTMP3);                          /* AND W3,Wea,#0x7F */
+		emit_cmp_w_imm(RTMP3, 128 - cross_size);
+		const int32_t back = (int32_t)(slow - jit_code_ptr);
+		emit32(0x54000008 | (((uint32_t)back & 0x7FFFF) << 5));               /* B.HI slow */
+	}
+	emit32(0x53007C00 | (12 << 16) | (ea_reg << 5) | RTMP3);            /* LSR W3,Wea,#12 */
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)ppc_jit_code_lines);
+	emit32(0xB8607800 | (RTMP3 << 16) | (RTMP4 << 5) | RTMP3);          /* LDR W3,[X4,X3,LSL #2] */
+	emit32(0x34000000 | (4 << 5) | RTMP3);                               /* CBZ W3,.+16 */
+	emit32(0x53007C00 | (7 << 16) | (ea_reg << 5) | RTMP4);             /* LSR W4,Wea,#7 */
+	emit32(0x1AC02400 | (RTMP4 << 16) | (RTMP3 << 5) | RTMP3);          /* LSR W3,W3,W4 (by bits 7-11 of ea) */
+	const int32_t back = (int32_t)(slow - jit_code_ptr);
+	emit32(0x37000000 | (((uint32_t)back & 0x3FFF) << 5) | RTMP3);      /* TBNZ W3,#0,slow */
+}
+
 static void emit_guarded_store_noop_invalid(int ea_reg, int val_reg, int store_kind) {
 	uint32_t *valid_locs[12] = {0};
 	int valid_count = 0;
@@ -1291,21 +1315,9 @@ static void emit_guarded_store_noop_invalid(int ea_reg, int val_reg, int store_k
 	done = jit_code_ptr; emit32(0); /* B done (skip the inline STR) */
 	for (int i = 0; i < valid_count; i++)
 		patch_cond_to_here(valid_locs[i], 3);
-	/* A store into a line that holds compiled code takes the helper path
-	 * above, which drops the blocks it overlaps (see ppc_jit_code_lines).
-	 * Only the line of the first byte is looked at: a store that crosses
-	 * into a line of code from the one before is not seen. W3/W4 are free
-	 * here, as in the range checks. */
-	if (jit_store_check_enabled()) {
-		emit32(0x53007C00 | (12 << 16) | (ea_reg << 5) | RTMP3);            /* LSR W3,Wea,#12 */
-		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)ppc_jit_code_lines);
-		emit32(0xB8607800 | (RTMP3 << 16) | (RTMP4 << 5) | RTMP3);          /* LDR W3,[X4,X3,LSL #2] */
-		emit32(0x34000000 | (4 << 5) | RTMP3);                               /* CBZ W3,.+16 */
-		emit32(0x53007C00 | (7 << 16) | (ea_reg << 5) | RTMP4);             /* LSR W4,Wea,#7 */
-		emit32(0x1AC02400 | (RTMP4 << 16) | (RTMP3 << 5) | RTMP3);          /* LSR W3,W3,W4 (by bits 7-11 of ea) */
-		const int32_t back = (int32_t)(slow - jit_code_ptr);
-		emit32(0x37000000 | (((uint32_t)back & 0x3FFF) << 5) | RTMP3);      /* TBNZ W3,#0,slow */
-	}
+	/* A store that crosses into a line of code from the one before is
+	 * not seen */
+	emit_code_line_check(ea_reg, slow, 0);
 	emit_membase();
 	switch (store_kind) {
 	case 1: emit_guest_str(1, ea_reg, val_reg); break; /* STRB */
@@ -1315,22 +1327,80 @@ static void emit_guarded_store_noop_invalid(int ea_reg, int val_reg, int store_k
 	patch_bcond(done, 14, jit_code_ptr);
 }
 
-static void emit_call_fp_load_helper(int ea_reg, uint32_t fpr, bool is_double) {
+static void emit_call_fp_mem_helper(int ea_reg, uint32_t fpr, bool is_double, void *helper) {
 	if (ea_reg != RTMP1) a64_mov_reg(RTMP1, ea_reg); /* x1 = EA */
 	a64_mov_reg(RTMP0, RSTATE);                      /* x0 = regs */
 	emit_load_imm32(RTMP2, (int32_t)fpr);             /* x2 = FPR index */
 	emit_load_imm32(RTMP3, is_double ? 1 : 0);        /* x3 = is_double */
-	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_fp_load);
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)helper);
 	emit32(0xD63F0000 | (RTMP4 << 5));
 }
 
-static void emit_call_fp_store_helper(int ea_reg, uint32_t fpr, bool is_double) {
-	if (ea_reg != RTMP1) a64_mov_reg(RTMP1, ea_reg); /* x1 = EA */
-	a64_mov_reg(RTMP0, RSTATE);                      /* x0 = regs */
-	emit_load_imm32(RTMP2, (int32_t)fpr);             /* x2 = FPR index */
-	emit_load_imm32(RTMP3, is_double ? 1 : 0);        /* x3 = is_double */
-	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_fp_store);
-	emit32(0xD63F0000 | (RTMP4 << 5));
+/* lfs and lfd, all forms, EA in ea_reg: inline where lwz is (the regions
+ * mapped one to one), else the C helper, which also reads memory mapped
+ * since and leaves frD alone where nothing is mapped. lfs widens with
+ * FCVT, as the interpreter's C does. Clobbers x0-x4, x16 and D0. */
+static void emit_fp_load(int ea_reg, uint32_t fpr, bool is_double) {
+	uint32_t *valid_locs[12] = {0};
+	int valid_count = 0;
+	emit_direct_access_valid_check(ea_reg, is_double ? 8 : 4, true, false, valid_locs, &valid_count);
+	emit_call_fp_mem_helper(ea_reg, fpr, is_double, (void *)sheepshaver_jit_fp_load);
+	uint32_t *done = jit_code_ptr; emit32(0);                                   /* B done */
+	for (int i = 0; i < valid_count; i++)
+		patch_cond_to_here(valid_locs[i], 3);
+	emit_membase();
+	if (is_double) {
+		emit_guest_ldr(8, ea_reg, RTMP1);
+		emit32(0xDAC00C00 | (RTMP1 << 5) | RTMP1);                               /* REV X1,X1 */
+		emit32(0xF9000000 | ((PPCR_FPR(fpr) / 8) << 10) | (RSTATE << 5) | RTMP1); /* STR X1,frD */
+	} else {
+		emit_guest_ldr(4, ea_reg, RTMP1);
+		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1);                               /* REV W1,W1 */
+		emit32(0x1E270000 | (RTMP1 << 5) | 0);                                   /* FMOV S0,W1 */
+		emit32(0x1E22C000 | (0 << 5) | 0);                                        /* FCVT D0,S0 */
+		emit_store_fpr(0, fpr);
+	}
+	patch_bcond(done, 14, jit_code_ptr);
+}
+
+/* stfs and stfd, all forms: inline where stw is, else the C helper. stfs
+ * converts as the interpreter's fp_store_single_convert does: the double's
+ * bits, except for values in the range of single denormals, which FCVT
+ * rounds. A store that runs into a line of compiled code takes the helper,
+ * which drops that code. Clobbers x0-x4, x16 and D0. */
+static void emit_fp_store(int ea_reg, uint32_t fpr, bool is_double) {
+	const uint32_t size = is_double ? 8 : 4;
+	uint32_t *valid_locs[12] = {0};
+	int valid_count = 0;
+	emit_direct_access_valid_check(ea_reg, size, false, true, valid_locs, &valid_count);
+	uint32_t *slow = jit_code_ptr;
+	emit_call_fp_mem_helper(ea_reg, fpr, is_double, (void *)sheepshaver_jit_fp_store);
+	uint32_t *done = jit_code_ptr; emit32(0);                                   /* B done */
+	for (int i = 0; i < valid_count; i++)
+		patch_cond_to_here(valid_locs[i], 3);
+	emit_code_line_check(ea_reg, slow, size);
+	emit32(0xF9400000 | ((PPCR_FPR(fpr) / 8) << 10) | (RSTATE << 5) | RTMP1);     /* LDR X1,frS */
+	if (is_double) {
+		emit32(0xDAC00C00 | (RTMP1 << 5) | RTMP1);                               /* REV X1,X1 */
+	} else {
+		emit32(0xD3400000 | (52 << 16) | (62 << 10) | (RTMP1 << 5) | RTMP2);     /* UBFX X2,X1,#52,#11 */
+		emit32(0x51000000 | (874 << 10) | (RTMP2 << 5) | RTMP2);                 /* SUB W2,W2,#874 */
+		emit_cmp_w_imm(RTMP2, 896 - 874);
+		uint32_t *denormal = jit_code_ptr; emit32(0);                            /* B.LS denormal */
+		emit32(0xD3400000 | (62 << 16) | (63 << 10) | (RTMP1 << 5) | RTMP2);     /* LSR X2,X1,#62 */
+		emit32(0xD3400000 | (29 << 16) | (58 << 10) | (RTMP1 << 5) | RTMP1);     /* UBFX X1,X1,#29,#30 */
+		emit32(0x33000000 | (2 << 16) | (1 << 10) | (RTMP2 << 5) | RTMP1);       /* BFI W1,W2,#30,#2 */
+		uint32_t *swap = jit_code_ptr; emit32(0);                                /* B swap */
+		patch_cond_to_here(denormal, 9);
+		emit32(0x9E670000 | (RTMP1 << 5) | 0);                                   /* FMOV D0,X1 */
+		emit32(0x1E624000 | (0 << 5) | 0);                                        /* FCVT S0,D0 */
+		emit32(0x1E260000 | (0 << 5) | RTMP1);                                   /* FMOV W1,S0 */
+		patch_bcond(swap, 14, jit_code_ptr);
+		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1);                               /* REV W1,W1 */
+	}
+	emit_membase();
+	emit_guest_str(size, ea_reg, RTMP1);
+	patch_bcond(done, 14, jit_code_ptr);
 }
 
 /* ---- Native FP arithmetic, exact against the interpreter ----
@@ -2724,49 +2794,49 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 535: /* lfsx frD,rA,rB */
 			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
 			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_call_fp_load_helper(RTMP0, rd, false);
+			emit_fp_load(RTMP0, rd, false);
 			return true;
 		case 567: /* lfsux frD,rA,rB */
 			emit_load_ea_base(ra); emit_load_gpr(RTMP1, rb);
 			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
 			a64_mov_reg(A64_FP, RTMP0);
-			emit_call_fp_load_helper(RTMP0, rd, false);
+			emit_fp_load(RTMP0, rd, false);
 			emit_store_gpr(A64_FP, ra);
 			return true;
 		case 599: /* lfdx frD,rA,rB */
 			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
 			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_call_fp_load_helper(RTMP0, rd, true);
+			emit_fp_load(RTMP0, rd, true);
 			return true;
 		case 631: /* lfdux frD,rA,rB */
 			emit_load_ea_base(ra); emit_load_gpr(RTMP1, rb);
 			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
 			a64_mov_reg(A64_FP, RTMP0);
-			emit_call_fp_load_helper(RTMP0, rd, true);
+			emit_fp_load(RTMP0, rd, true);
 			emit_store_gpr(A64_FP, ra);
 			return true;
 		case 663: /* stfsx frS,rA,rB */
 			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
 			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_call_fp_store_helper(RTMP0, PPC_RS(op), false);
+			emit_fp_store(RTMP0, PPC_RS(op), false);
 			return true;
 		case 695: /* stfsux frS,rA,rB */
 			emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
 			emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
 			a64_mov_reg(A64_FP, RTMP0);
-			emit_call_fp_store_helper(RTMP0, PPC_RS(op), false);
+			emit_fp_store(RTMP0, PPC_RS(op), false);
 			emit_store_gpr(A64_FP, ra);
 			return true;
 		case 727: /* stfdx frS,rA,rB */
 			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
 			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_call_fp_store_helper(RTMP0, PPC_RS(op), true);
+			emit_fp_store(RTMP0, PPC_RS(op), true);
 			return true;
 		case 759: /* stfdux frS,rA,rB */
 			emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
 			emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
 			a64_mov_reg(A64_FP, RTMP0);
-			emit_call_fp_store_helper(RTMP0, PPC_RS(op), true);
+			emit_fp_store(RTMP0, PPC_RS(op), true);
 			emit_store_gpr(A64_FP, ra);
 			return true;
 		case 1014: /* dcbz rA,rB — zero cache line (32 bytes) */
@@ -3974,7 +4044,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		emit_load_imm32(RTMP1, (int32_t)simm);
 		emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
 		a64_mov_reg(A64_FP, RTMP0);
-		emit_call_fp_load_helper(RTMP0, rd, false);
+		emit_fp_load(RTMP0, rd, false);
 		emit_store_gpr(A64_FP, ra);
 		return true;
 
@@ -3984,7 +4054,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		emit_load_imm32(RTMP1, (int32_t)simm);
 		emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
 		a64_mov_reg(A64_FP, RTMP0);
-		emit_call_fp_load_helper(RTMP0, rd, true);
+		emit_fp_load(RTMP0, rd, true);
 		emit_store_gpr(A64_FP, ra);
 		return true;
 
@@ -3994,7 +4064,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		emit_load_imm32(RTMP2, (int32_t)simm);
 		emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
 		a64_mov_reg(A64_FP, RTMP0);
-		emit_call_fp_store_helper(RTMP0, rd, false);
+		emit_fp_store(RTMP0, rd, false);
 		emit_store_gpr(A64_FP, ra);
 		return true;
 
@@ -4004,7 +4074,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		emit_load_imm32(RTMP2, (int32_t)simm);
 		emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
 		a64_mov_reg(A64_FP, RTMP0);
-		emit_call_fp_store_helper(RTMP0, rd, true);
+		emit_fp_store(RTMP0, rd, true);
 		emit_store_gpr(A64_FP, ra);
 		return true;
 
@@ -4039,28 +4109,28 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 		emit_load_ea_base(ra);
 		if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_call_fp_load_helper(RTMP0, rd, false);
+		emit_fp_load(RTMP0, rd, false);
 		return true;
 
 	case 50: /* lfd frD,d(rA) — load float double */
 		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 		emit_load_ea_base(ra);
 		if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_call_fp_load_helper(RTMP0, rd, true);
+		emit_fp_load(RTMP0, rd, true);
 		return true;
 
 	case 52: /* stfs frS,d(rA) — store float single */
 		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 		emit_load_ea_base(ra);
 		if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_call_fp_store_helper(RTMP0, rd, false);
+		emit_fp_store(RTMP0, rd, false);
 		return true;
 
 	case 54: /* stfd frS,d(rA) — store float double */
 		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 		emit_load_ea_base(ra);
 		if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_call_fp_store_helper(RTMP0, rd, true);
+		emit_fp_store(RTMP0, rd, true);
 		return true;
 
 	case 63: /* double-precision FP ops */

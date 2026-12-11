@@ -1289,6 +1289,9 @@ int sheepshaver_cpu::jit_self_test()
 		bool own;				// It rewrites itself: the target is code + 12
 		bool straddle;			// The target crosses into the next page, and
 								// only its part there is rewritten
+		bool cross;				// The target starts a line, and the store
+								// starts 4 bytes before it, in a line
+								// without code
 	};
 	static const test_case cases[] = {
 		{ "stw",       { 0x90850000, BLR } },							// stw r4,0(r5)
@@ -1300,13 +1303,15 @@ int sheepshaver_cpu::jit_self_test()
 		{ "stmw",      { 0xbf850000, BLR } },							// stmw r28,0(r5)
 		{ "copy loop", { 0x84e60004, 0x94e50004, 0x4200fff8, BLR } },	// lwzu r7,4(r6); stwu r7,4(r5); bdnz
 		{ "stfd",      { 0xc8260000, 0xd8250000, BLR } },				// lfd f1,0(r6); stfd f1,0(r5)
+		{ "stfs",      { 0xc0260000, 0xd0250000, BLR } },				// lfs f1,0(r6); stfs f1,0(r5)
+		{ "stfd cross", { 0xc8260000, 0xd8250000, BLR }, false, false, true },
 		{ "stwcx.",    { 0x7ce02828, 0x7c80292d, BLR } },				// lwarx r7,0,r5; stwcx. r4,0,r5
 		{ "stswi",     { 0x7c8525aa, BLR } },							// stswi r4,r5,4
 		{ "own block", { 0x9085000c, NOP, NOP, LI1, BLR }, true },		// stw r4,12(r5) over the li below
 		{ "page tail", { 0x90850000, BLR }, false, true },				// stw r4,0(r5)
 	};
 	const int n_cases = sizeof(cases) / sizeof(cases[0]);
-	const uint32 area = RAMBase + 0x100000, area_size = 0x40000;
+	const uint32 area = RAMBase + 0x100000, area_size = 0x48000;
 	const uint32 dr_area = KERNEL_DATA_BASE + 0x400, dr_size = 0x400;
 	uint8 *save = (uint8 *)malloc(area_size), *dr_save = (uint8 *)malloc(dr_size);
 	memcpy(save, Mac2HostAddr(area), area_size);
@@ -1323,8 +1328,8 @@ int sheepshaver_cpu::jit_self_test()
 			// kernel data (interpreted)
 			const uint32 page = area + (pass * n_cases + i) * 0x2000;
 			const uint32 rewriter = pass == 0 ? page + 0x100 : dr_area + i * 0x40;
-			const uint32 target = c.own ? rewriter + 12 : c.straddle ? page + 0xff8 : page;
-			const uint32 rewritten = c.straddle ? target + 8 : target;
+			const uint32 target = c.own ? rewriter + 12 : c.straddle ? page + 0xff8 : c.cross ? page + 0x80 : page;
+			const uint32 rewritten = c.straddle ? target + 8 : c.cross ? target - 4 : target;
 			const uint32 caller = page + 0x200, icaller = page + 0x280, data = page + 0x300;
 			for (int k = 0; k < 6; k++)
 				WriteMacInt32(rewriter + 4 * k, c.code[k]);
@@ -1369,8 +1374,12 @@ int sheepshaver_cpu::jit_self_test()
 				gpr(6) = 0x3860, gpr(7) = 0x0002;
 			if (c.code[0] == 0x84e60004)	// copy loop
 				gpr(5) = target - 4, gpr(6) = data - 4, ctr() = 2;
-			if (c.code[0] == 0xc8260000)	// stfd
+			if (c.code[0] == 0xc8260000 || c.code[0] == 0xc0260000)	// stfd, stfs
 				gpr(6) = data;
+			if (c.cross) {					// stfd: a nop, then li r3,2
+				WriteMacInt32(data - 4, NOP);
+				gpr(6) = data - 4;
+			}
 			gpr(28) = LI2; gpr(29) = BLR; gpr(30) = NOP; gpr(31) = NOP;
 			gpr(3) = 0;
 			execute_ppc(rewriter);
@@ -1426,6 +1435,11 @@ int sheepshaver_cpu::jit_self_test()
 			0x39b4484bfeebc2a0ULL,	// f19 1e-30
 			0xb7b16c262777579cULL,	// f20 -1e-40
 			0x3ff2000000000000ULL,	// f21 1.125
+			// For stfs only: exponents at the edges of the single denormals
+			0x3698000000000000ULL,	// f22 1.5 * 2^-150, exponent 873
+			0x36a8000000000000ULL,	// f23 1.5 * 2^-149, exponent 874
+			0x3808000000000000ULL,	// f24 1.5 * 2^-127, exponent 896
+			0xb818000000000000ULL,	// f25 -1.5 * 2^-126, exponent 897
 		};
 		#define FA(o, x, d, a, b, c) (((uint32)(o) << 26) | ((d) << 21) | ((a) << 16) | ((b) << 11) | ((c) << 6) | ((x) << 1))
 		#define FX(x, d, b) FA(63, 0, d, 0, b, 0) | ((x) << 1)
@@ -1458,7 +1472,7 @@ int sheepshaver_cpu::jit_self_test()
 			{ 0x01, FE_TOWARDZERO, "to zero" },
 			{ 0x03, FE_DOWNWARD, "downward" },
 		};
-		const uint32 code = area + 0x38000, out[2] = { area + 0x3a000, area + 0x3b000 };
+		const uint32 code = area + 0x40000, out[2] = { area + 0x42000, area + 0x43000 };	// After the cases' pages
 		uint32 p = code;
 		for (int k = 0; k < n_ops; k++) {
 			const bool cmp = ops[k] >> 26 == 63 && ((ops[k] >> 1) & 0x3ff) % 32 == 0;
@@ -1475,39 +1489,91 @@ int sheepshaver_cpu::jit_self_test()
 			WriteMacInt32(p, 0xfc00048e); p += 4;							// mffs f0
 			WriteMacInt32(p, 0xd8050008 | (k * 16)); p += 4;				// stfd f0,k*16+8(r5)
 		}
+		// Then loads and stores, from LS on in the output: each input
+		// through stfs and lfs, float words through lfs and stfs, and the
+		// indexed, update and unaligned forms. r10 points at the words,
+		// r8 = 8, r9 = output + 0x800; r10 and r9 are stored at the end.
+		static const uint32 words[] = {
+			0x7fa00001, 0x00000001, 0x80400000, 0xff800000,				// SNaN, denormals, -inf
+			0x3f800000, 0x7fc00000, 0x807fffff, 0x38600002,
+		};
+		const int n_words = sizeof(words) / sizeof(words[0]);
+		enum { LS = 0x400 };
+		const uint32 words_at = area + 0x44000;
+		for (int k = 1; k < (int)(sizeof(in) / sizeof(in[0])); k++) {
+			WriteMacInt32(p, 0xd0050000 | (k << 21) | (LS + k * 16)); p += 4;		// stfs fk,LS+k*16(r5)
+			WriteMacInt32(p, 0xc0050000 | (LS + k * 16)); p += 4;				// lfs f0,LS+k*16(r5)
+			WriteMacInt32(p, 0xd8050000 | (LS + k * 16 + 8)); p += 4;			// stfd f0,LS+k*16+8(r5)
+		}
+		for (int j = 0; j < n_words; j++) {
+			const uint32 o = LS + 0x200 + j * 16;
+			WriteMacInt32(p, 0xc00a0000 | (j * 4)); p += 4;						// lfs f0,j*4(r10)
+			WriteMacInt32(p, 0xd8050000 | o); p += 4;							// stfd f0,o(r5)
+			WriteMacInt32(p, 0xd0050000 | (o + 8)); p += 4;					// stfs f0,o+8(r5)
+		}
+		static const uint32 ls_forms[] = {
+			0x7c0a44ae,		// lfdx f0,r10,r8: words 2 and 3
+			0x7c0945ae,		// stfdx f0,r9,r8
+			0x7c2a446e,		// lfsux f1,r10,r8: r10 += 8
+			0xdc290010,		// stfdu f1,16(r9)
+			0xd5e90004,		// stfsu f15,4(r9): r9 4-aligned from here
+			0xcc4a0004,		// lfdu f2,4(r10): unaligned
+			0x7c4945ee,		// stfdux f2,r9,r8: unaligned
+			0x7d69452e,		// stfsx f11,r9,r8: 1e300
+			0x7c69442e,		// lfsx f3,r9,r8
+			0xd8650840,		// stfd f3,0x840(r5)
+			0x7c8944ee,		// lfdux f4,r9,r8
+			0xd8850848,		// stfd f4,0x848(r5)
+			0x91450850,		// stw r10,0x850(r5)
+			0x7d254850,		// subf r9,r5,r9
+			0x91250854,		// stw r9,0x854(r5)
+		};
+		for (int j = 0; j < (int)(sizeof(ls_forms) / sizeof(ls_forms[0])); j++) {
+			WriteMacInt32(p, ls_forms[j]); p += 4;
+		}
+		const uint32 out_size = 0x858;
 		WriteMacInt32(p, BLR);
 		invalidate_cache();
 		const uint32 saved_fpscr = fpscr();
 		for (int m = 0; m < 4; m++) {
 			uint32 end_fpscr[2], end_cr[2];
 			for (int jit = 0; jit < 2; jit++) {
-				Mac_memset(out[jit], 0, n_ops * 16);
+				Mac_memset(out[jit], 0, out_size);
+				for (int j = 0; j < n_words; j++)
+					WriteMacInt32(words_at + j * 4, words[j]);
 				ppc_jit_a64_enabled = jit;
 				for (int i = 0; i < 32; i++)
 					fpr_dw(i) = i < (int)(sizeof(in) / sizeof(in[0])) ? in[i] : 0;
 				fpscr() = modes[m].fpscr;
 				cr().set(0x12345678);
 				gpr(5) = out[jit]; gpr(7) = 0x80000000;
+				gpr(10) = words_at; gpr(8) = 8; gpr(9) = out[jit] + 0x800;
 				fesetround(modes[m].round);
 				execute_ppc(code);
 				fesetround(FE_TONEAREST);
 				end_fpscr[jit] = fpscr(); end_cr[jit] = cr().get();
 			}
 			ppc_jit_a64_enabled = true;
-			int bad = -1;
+			int bad = -1, ls_bad = -1;
 			for (int k = 0; k < n_ops && bad < 0; k++)
 				if (memcmp(Mac2HostAddr(out[0] + k * 16), Mac2HostAddr(out[1] + k * 16), 16))
 					bad = k;
-			const bool ok = bad < 0 && end_fpscr[0] == end_fpscr[1] && end_cr[0] == end_cr[1];
+			for (uint32 o = LS; o < out_size && ls_bad < 0; o += 4)
+				if (ReadMacInt32(out[0] + o) != ReadMacInt32(out[1] + o))
+					ls_bad = o;
+			const bool ok = bad < 0 && ls_bad < 0 && end_fpscr[0] == end_fpscr[1] && end_cr[0] == end_cr[1];
 			fails += !ok;
 			runs++;
+			if (ls_bad >= 0)
+				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s FAILED in the loads and stores at +%03x: interpreted %08x, compiled %08x\n",
+						modes[m].name, ls_bad, ReadMacInt32(out[0] + ls_bad), ReadMacInt32(out[1] + ls_bad));
 			if (bad >= 0)
 				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s FAILED at %08x: interpreted %016llx fpscr %016llx, compiled %016llx fpscr %016llx\n",
 						modes[m].name, ops[bad],
 						(unsigned long long)ReadMacInt64(out[0] + bad * 16), (unsigned long long)ReadMacInt64(out[0] + bad * 16 + 8),
 						(unsigned long long)ReadMacInt64(out[1] + bad * 16), (unsigned long long)ReadMacInt64(out[1] + bad * 16 + 8));
-			else
-				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s %s (%d operations; fpscr %08x/%08x, cr %08x/%08x)\n",
+			else if (ls_bad < 0)
+				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s %s (%d operations, then loads and stores; fpscr %08x/%08x, cr %08x/%08x)\n",
 						modes[m].name, ok ? "ok" : "FAILED", n_ops, end_fpscr[0], end_fpscr[1], end_cr[0], end_cr[1]);
 		}
 		fpscr() = saved_fpscr;

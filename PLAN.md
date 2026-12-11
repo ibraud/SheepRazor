@@ -1981,6 +1981,56 @@ Step 2 (a9511847), measured 2026-12-10 on the Quake III demo as for step
   then NewWorld 9.1 and 9.2.1 work). Every step 2 run beat every step 1
   run.
 
+Step 3, FP loads and stores inline (2026-12-10):
+
+- **What changed.** lfs, lfd, stfs and stfd, in all their forms
+  (indexed, update, unaligned), used to call a C helper every time. Now
+  they load and store inline wherever lwz and stw do: the regions mapped
+  one to one, checked the same way. Elsewhere they still call the
+  helper.
+  - lfs widens with FCVT, as the interpreter's C does.
+  - stfs follows `fp_store_single_convert`: it copies the double's bits,
+    except when the exponent is 874 to 896 (the single denormals), where
+    FCVT rounds.
+- **Stores over compiled code.** An inline store into a line that holds
+  compiled code takes the helper, as for stw. An 8-byte stfd can also
+  start in a line without code and run into the next one, which has
+  code. So FP stores that run into the next line take the helper too.
+  - Integer stores look only at their first line, as before.
+  - The interpreter notes stores that run across a line: the new
+    "stfd cross" case passes interpreted.
+- **Self-test.**
+  - Two new self-modifying-code cases: "stfs", and "stfd cross" (a stfd
+    whose last 4 bytes rewrite the first instruction of a compiled
+    block).
+  - The FP routine gains a load and store section:
+    - each input through stfs and lfs;
+    - float words through lfs, stfd and stfs: a signalling NaN,
+      denormals, -inf;
+    - four inputs at the edges of the stfs exponent window (873, 874,
+      896 and 897);
+    - the indexed, update and unaligned forms.
+
+    Its results are compared under the four FPSCR settings, as before.
+  - The FP routine moved above the cases' pages, which now reach
+    area + 0x3C000.
+  - 0 of 33 failed.
+- **Planted faults.** Two were planted to show the self-test catches
+  them:
+  - With the crossing check left out, "stfd cross compiled" failed: the
+    old code still ran.
+  - With the window's B.LS changed to B.LO, stfs of the exponent-896
+    input failed under all four settings.
+- **Checker runs.** The checker compares registers, and memory at each
+  address the interpreted run wrote. So a wrong stored value would show,
+  but not a stray store elsewhere.
+  - Graphing Calculator, 180 s of Full Demo: 1.33 × 10^9 blocks
+    checked, none different.
+  - Quake III demo, run to the end at 9.6 f/s: 2.46 × 10^9 blocks
+    checked, none different.
+  - Both shut down cleanly, with no "Illegal instruction" or bad-access
+    lines.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
