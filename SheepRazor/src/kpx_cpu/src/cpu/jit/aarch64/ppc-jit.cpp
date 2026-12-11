@@ -709,6 +709,16 @@ static bool jit_chain_enabled(void) {
 	return enabled != 0;
 }
 
+/* SS_JIT_CHAIN_BACK=0: branches back always return to the dispatcher */
+static bool jit_chain_back_enabled(void) {
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_JIT_CHAIN_BACK");
+		on = !(e && e[0] == '0');
+	}
+	return on && jit_chain_enabled();
+}
+
 /* SS_JIT_JUMP_CACHE=0: blr and bctr always return to the dispatcher */
 static bool jit_jump_cache_enabled(void) {
 	static int on = -1;
@@ -2048,19 +2058,34 @@ static void emit_epilogue_with_pc(uint32_t next_pc) {
 	ra_flush_all();
 	emit_load_imm32(RTMP0, (int32_t)next_pc);
 	a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
-	/* NEVER chain backward branches (next_pc <= block start).  Tight polling
-	 * loops like the nanokernel idle loop (lwz/addi/stw/b .-) must return
-	 * to the dispatch loop so check_spcflags() can observe timer interrupts.
-	 * Without this, chained backward branches spin in native code forever. */
-	const bool allow_chain = next_pc > jit_compiling_block_pc && jit_chain_enabled();
+	/* A branch back (to this block's start or before it) closes a loop,
+	 * and a loop chained through it would never come back to the
+	 * dispatcher, which takes interrupts: a polling loop such as the
+	 * nanokernel's idle loop (lwz/addi/stw/b .-) would spin for ever. So
+	 * it first tests the flags as the dispatcher would, as blr and bctr do
+	 * (emit_indirect_exit()), and returns while one is up. That test costs
+	 * a load and a branch; returning costs a lookup in the dispatcher. */
+	const bool backward = next_pc <= jit_compiling_block_pc;
+	const bool allow_chain = backward ? jit_chain_back_enabled() : jit_chain_enabled();
 	if (jit_exit_tag == JIT_EXIT_OTHER)
-		jit_exit_tag = next_pc <= jit_compiling_block_pc ? JIT_EXIT_BACKWARD : JIT_EXIT_DIRECT;
+		jit_exit_tag = backward ? JIT_EXIT_BACKWARD : JIT_EXIT_DIRECT;
 	/* The standard epilogue is always emitted. An exit that may chain is
 	 * recorded as a site, and linked by replacing its first word with
 	 * B <chain_code> of the target: now if the target is compiled (the
 	 * chained block re-uses this block's frame and callee-saved registers),
-	 * or when it is. Dropping the target puts the word back. */
-	uint32_t *site_loc = jit_code_ptr;
+	 * or when it is. Dropping the target puts the word back. A branch
+	 * back's site is a NOP after the flag test, so the epilogue after it
+	 * serves both the flag and the site. */
+	uint32_t *site_loc;
+	if (backward && allow_chain) {
+		a64_ldr_w_imm(RTMP3, RSTATE, PPCR_SPCFLAGS);
+		uint32_t *flags_up = jit_code_ptr;
+		emit32(0);                                         /* CBNZ W3, epilogue */
+		site_loc = jit_code_ptr;
+		emit32(0xD503201F);                                /* NOP, or B chain_code */
+		*flags_up = 0x35000000 | (2 << 5) | RTMP3;         /* CBNZ W3, .+8 */
+	} else
+		site_loc = jit_code_ptr;
 	emit_return_to_dispatch();
 	if (allow_chain) {
 		const int s = jit_site_new(next_pc, site_loc);

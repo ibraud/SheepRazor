@@ -257,9 +257,11 @@ take a file path.
   a primary opcode with its extended opcode. Bisect with it to find a
   miscompiled instruction.
 - `SS_DISABLE_JIT_CHAIN=1`: no direct jumps between blocks. It turns the
-  jump cache off too.
+  jump cache and the chained branches back off too.
 - `SS_JIT_JUMP_CACHE=0`: blr and bctr always return to the dispatcher,
   instead of going on in the target's block when it is compiled.
+- `SS_JIT_CHAIN_BACK=0`: branches back (loops) always return to the
+  dispatcher, instead of testing for interrupts and going on.
 - `SS_JIT_FULL_FLUSH=1`: flush the whole code cache on any code change, as
   before per-block invalidation.
 - `SS_JIT_STORE_CHECK=0`: stop catching guest stores over compiled code.
