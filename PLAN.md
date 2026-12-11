@@ -2531,8 +2531,13 @@ disk-clean-904.hfv.
         - In two of the 12 (sp-6, sp-9) the readings at 300 s failed. The
           stall hunt ends by killing lldb, which sometimes leaves the
           emulator stopped; a log of the process state caught that in sp-9.
-          A fault of the scratch harness, not of the guest. The hunt should
-          detach lldb before it ends.
+          A fault of the scratch harness, not of the guest.
+        - Harness fixed (2026-12-11): lldb now detaches itself before the
+          end readings (an interrupt, after which the batch session quits);
+          a stopped emulator is sent SIGCONT; lldb is killed only after its
+          emulator has ended. On a test process taking 60 Hz timer signals,
+          killing lldb left it stopped in 1 of 8 rounds; the new way left
+          none stopped in 16, 3 of which needed the SIGCONT.
         - The Quake III timedemo against main waits for a timing slot.
       - **9.0.4.** The user has never noticed a 9.0.4 VM closing by itself
         with no error. That is their recollection, not a count. 9.0.4 runs
