@@ -1856,12 +1856,20 @@ surface draws with its checked texture and its axes.
 
 OpenGL 1.0 against our library: Apple's 1.0 OpenGLLibrary has current
 version 1, oldest compatible version 0, and the same 408 exports as
-9.0.4's and ours. Its OpenGLUtility (GLU) imports 24 of them, all of
-which ours exports. So the OpenGL library needs no change for 8.6
-either.
+9.0.4's and ours. So our gl and agl calls need no change for 8.6.
+GLU is open: Apple's OpenGLUtility imports 24 names from OpenGLLibrary,
+the same 24 in 1.0 and in 9.0.4. Ours exports them all, but no program
+has called GLU with our library yet. One of them is `glc_cc`, a data
+word ours exports as zeros (mkgllib.py had it that nothing imports
+it). None of the 24 is a matrix call such as `glOrtho` or
+`glMultMatrixd`, which GLU's own matrix functions need; a guess is that
+GLU reaches those through `glc_cc`, and would fail on ours, on 9.0.4
+as on 8.6.
 
-The media had no OpenGL program apart from games kept out of these
-tests, so `tools/gl/mkgltest.py` makes one. It opens a 320x240 window,
+The CD images listed here (8.6, and the 9.0.4 one the VMs came from)
+have no OpenGL program; the 9.0.4 Internal Edition on the share was
+not listed, and the games that use OpenGL are kept out of these tests.
+So `tools/gl/mkgltest.py` makes a program. It opens a 320x240 window,
 turns a triangle on a blue clear for 20 seconds, and quits by itself;
 its docstring says what the screen should show. It imports only
 InterfaceLib and OpenGLLibrary. Results with it in Startup Items, JIT
@@ -1881,12 +1889,14 @@ renderer drawing the same picture checks the program itself.
 
 Seamless mode on 8.6, noted from one boot with the test program and
 not investigated further: the guest's screen follows the host display,
-the program's window becomes a host window where the guest has it
-(`hostcheck.py` matches the two), and our library draws into it, 46,112
-frames in 25 s with the same pixels. 8.6 shows the Control Strip by
-default, and it becomes a host window too. `hostcheck.py` takes the
-windows of every process named SheepRazor, so another VM running at the
-same time shows up as extra host windows and fails the check.
+the program's window becomes a host window with the guest window's
+rectangle, and our library draws into it, 46,112 frames in 25 s with
+the same pixels. `hostcheck.py` found the two rectangles equal, but
+failed the check on a window of another VM: it takes the windows of
+every process named SheepRazor. After the program quit, the emulator
+had one more host window, 368x24 at the bottom left of the screen;
+by size and place it is the Control Strip, which 8.6 shows by default,
+but `guestwin.py` did not list it.
 
 ## 4. Testing
 

@@ -219,9 +219,10 @@ has its own redraw path and ignores it.
    boot.
 
    Mac OS 8.6 has no OpenGL of its own, and our library works there
-   alone. Programs that also need Apple's OpenGLUtility can have it from
-   the OpenGL 1.0 installer in the 8.6 CD's Macintosh SW folder; then
-   move its OpenGLLibrary out in the same way.
+   alone. Apple's OpenGL 1.0, from the 8.6 CD's Macintosh SW folder, also
+   installs; move its OpenGLLibrary out in the same way. Its
+   OpenGLUtility (GLU) has not been tried with our library (see PLAN.md
+   on `glc_cc`).
 
    For an HFS+ disk, one untested route is to copy the `.bin` files through
    the shared folder and open them in the guest with StuffIt Expander.

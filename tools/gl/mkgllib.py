@@ -84,7 +84,8 @@ def pef(funcs):
     code = struct.pack(">%dI" % len(code), *code)
 
     # Data: TVECTs of init and term, then glc_cc (a word Apple's library
-    # exports; nothing we know of imports it), then a TVECT per call
+    # exports and Apple's OpenGLUtility imports; ours is zero, so GLU
+    # may not work with us: see PLAN.md), then a TVECT per call
     GLC_CC, TVECTS = 16, 24
     data = struct.pack(">4I", INIT, 0, TERM, 0) + bytes(8)
     data += b"".join(struct.pack(">2I", STUBS + 8 * i, 0) for i in range(n))
