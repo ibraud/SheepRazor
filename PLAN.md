@@ -2607,6 +2607,165 @@ start only after 10 seconds with no host input and no frame change:
   activation change, restack or changed order brings back the full rate
   at once.
 
+**The pacing measurement (2026-12-11, provisional, under load).** It
+compared three builds:
+
+- main (fabd8e3f);
+- the PR as the user tried it, before the 10 s change;
+- the PR with the 10 s rule (779e34bd), "the 10 s build" below.
+
+Each was a scratch Release build with a pacing log (not committed). Every
+run was one background VM on a fresh clone of a clean 9.0.4 disk, with
+JIT, RAVE and OpenGL on and no GL program running.
+
+- **What moved:**
+  - A thread in the emulator wrote an 8 by 8 marker into the guest frame
+    60 times a second. It came in 2-second bursts after pauses of 0.5, 1,
+    3 and 11 seconds, three times each, after a first wait of 12 seconds.
+    The guest drew nothing, and no host input came: motion the guest
+    makes on its own, as in a game or an animation.
+  - Then testctl pointer moves at 60 a second. These are guest input,
+    not host events.
+- **Onset:** from a burst's first write to the first present that shows
+  any of it. Window mode, 1024×768, 32-bit; 08:55 to 09:13; load 5 to 8,
+  with peaks of 16 and 22 in the a runs of the PR before the change and
+  of the 10 s build. Average/maximum in ms, with the bursts counted. A
+  burst is "quiet" when the compares just before it were about 67 ms
+  apart rather than 17.
+
+  | Build | Full-rate compare | Quiet compare |
+  |---|---|---|
+  | main, a and b | 22/41 (12), 16/25 (12) | none |
+  | PR before the change, a and b | none | 52/92 (12), 51/112 (12) |
+  | 10 s build, a and b | 16/32 (9), 21/31 (9) | 84/90 (3), 61/119 (3) |
+
+  - The PR as the user tried it was quiet at the start of every burst,
+    even after half a second.
+  - The 10 s build was quiet only after the 11 and 12 second pauses, as
+    the owner's rule intends.
+  - Under this load the quiet compares came 67 to 85 ms apart, not 67.
+- **Cause:** the quiet compare at a quarter of a second. Motion that
+  starts on its own after a short pause reached the screen 51 to 52 ms
+  after its first write on average, at most 112 ms, against 16 to 22 ms
+  (at most 41) in main.
+  - That this is what the user saw by hand is inferred, not checked: their
+    mode and what moved were not noted.
+  - Host input brought the full rate back, so a real mouse alone would
+    not meet the delay. The guest's own motion after any quarter-second
+    lull would.
+- **The same in all three builds** (within the run-to-run spread):
+  - **Once moving,** write to present: median 6.7 to 8.3 ms, p99 17 to
+    19 ms, maximum 27 to 43 ms. 24 to 32% of the 1440 writes were never
+    shown, because a newer one came before the next present.
+  - **The present rate** is a separate fault, and main has it too.
+    - VideoVBL, which presents in window mode, ran 48 to 55 times a
+      second.
+    - Its intervals: median 17 ms, p95 33 to 35 ms, and 10 to 25% over
+      25 ms. About one present in five skipped a 60 Hz slot.
+    - So 30 to 40% of the intervals between shown pictures were over
+      25 ms in every build: 304 to 400 of about 1000.
+    - The redraw thread's ticks stayed at 60 a second (p99 21 to 23 ms).
+      That rules out timer throttling and App Nap for these background
+      runs.
+  - **The kept IOSurface buffers (fix 1):**
+    - the upload lock: p99 at most 0.3 ms, maximum 1.9 ms in the PR
+      builds (main's SDL_LockTexture: p99 0.3, maximum 4.9);
+    - SDL_RenderPresent: p99 at most 0.6 ms, maximum 5.5 ms;
+    - the whole present: p99 at most 1.0 ms;
+    - no present blocked.
+  - **Occlusion:** the window was never reported occluded.
+  - **Pointer,** move to present: median 11.7 to 14.4 ms, p99 47 to 56
+    ms.
+  - **The first move of each pointer burst** took 37 to 63 ms on average.
+    This is the guest's own response, and it is too noisy to separate
+    the builds.
+- **Seamless mode, every host window held back** (09:17 to 09:28, load 5
+  to 7, the same order of builds, one display at 3440×1440).
+  - The marker was written into the content of About This Computer, opened
+    from the Apple menu with testctl.
+  - The figures are when the host window's texture got the marker
+    (SDL_UpdateTexture and RenderPresent). They are not when the
+    compositor showed it: the windows were never on screen.
+  - Onset, average/maximum in ms (bursts):
+
+    | Build | Full-rate compare | Quiet compare |
+    |---|---|---|
+    | main, a and b | 15/26 (12), 17/28 (12) | none |
+    | PR before the change, a and b | none | 45/78 (12), 52/75 (12) |
+    | 10 s build, a and b | 14/23 (10), 13/27 (11) | 68/72 (2), 64/64 (1) |
+
+  - **Once moving,** in all builds:
+    - write to present: median 7.4 to 8.9 ms, p99 17 to 21 ms;
+    - 21 to 25% of the intervals between shown pictures over 25 ms, and
+      1% over 40 ms;
+    - the whole present (with the host windows' refresh): p99 3.7 to 6.8
+      ms, maximum 15 to 17.5 ms, main included.
+  - **The window-order back-off:**
+    - A read costs about 0.25 ms on the main thread: 2 ms a second at 8
+      reads a second, measured above.
+    - Coming back to the full rate costs that much per read, nothing that
+      could hold a picture back.
+  - **The builds for these runs** carried scratch changes, the same in
+    all three:
+    - the `debug space` switch from the seamless-fixes branch
+      (7ccf5230), as an uncommitted patch. One line of it, in
+      `restack()`, was applied by hand, because the hunk did not apply to
+      this branch;
+    - a start-up switch in the environment that turns on `debug space`
+      and `debug nooverlay` at launch, and creates the main window
+      hidden;
+    - the pacing log.
+
+    A watcher listed the VM's on-screen windows every 50 ms from launch,
+    ready to stop it. It saw none in any run.
+- **Idle CPU with the 10 s rule** (09:28 to 09:40, load 4 to 9).
+  - Each run: boot, a 20 s settle, then 60 s measured. The order was
+    main, 10 s build, 10 s build, main, in each mode.
+  - Window mode ran with JIT on and RAVE, OpenGL and sound off (the
+    older bench script). Seamless mode (held, 3440×1440) had all four
+    on.
+
+  | | main, a and b | 10 s build, a and b |
+  |---|---|---|
+  | Window: the process | 8.7%, 5.0% | 4.6%, 5.5% |
+  | Window: instructions | 254, 259 M/s | 127, 130 M/s |
+  | Window: the redraw thread | 4.1%, 2.0% | 0.7%, 0.7% |
+  | Seamless held: the process | 35.8%, 33.2% | 10.7%, 11.2% |
+  | Seamless held: the redraw thread | 27.5%, 25.3% | 4.3%, 4.6% |
+
+  - **Window CPU is unsteady:** main's percentage moved with the cores
+    it ran on (23% and 69% of its time on performance cores).
+    Instructions retired are steadier.
+  - **One full-rate stretch per measurement:** each 60 s held one change
+    (probably the menu-bar clock), then 10 s at the full rate, about a
+    fifth of the measurement.
+  - **In the quiet stretches,** window mode:
+    - compares: 13 a second;
+    - the refresh thread: 5.5 to 8.8 ms a second (25 to 31 at the full
+      rate).
+  - **In the quiet stretches,** seamless mode:
+    - compares: 14 a second (120 at the full rate, as the seamless
+      redraw runs 120 times a second);
+    - the refresh: 20 to 47 ms a second (165 to 280 at the full rate);
+    - window-order reads: 0.6 to 1.0 a second from 10 s after the last
+      new window (6 to 8 before).
+  - **What the 10 s rule gives up** (inferred from earlier runs, not
+    measured): a screen that changes on its own at least every 10 s (a
+    blinking insertion point, a clock showing seconds, an animation)
+    keeps the compare at the full rate, as on main. Changes 1 and 2 (the
+    Finder search and the line compare) then give the saving, and in
+    seamless mode change 4 too. In the change-by-change runs of
+    2026-12-10 (the tables above, "Changes 1, 2" against "Changes 1 to
+    3"):
+    - seamless mode at 120 Hz, 3440×1440, idle: 14.8 and 16.5% of a
+      core, against 6.1 and 9.2% with the quiet compare and 23.0 and
+      35.3% before;
+    - window mode, idle: the redraw thread at 0.9 and 1.2% against 0.3%,
+      and 201 to 203 Minstr/s against 127 to 133.
+- **Not covered:** the bounded wait for an OpenGL or RAVE picture
+  (fix 2), with no GL program here. Its earlier figure stands: no
+  timeouts, longest 2.4 ms.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
