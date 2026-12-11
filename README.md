@@ -9,6 +9,8 @@ images and this file, and is never merged.
   The black rectangle, painted after the last swap, stays whole in both.
 - `overlay.png`: `mkgltest.py --overlay`, 3 s in, while drawing. The
   rectangle is painted after every swap. Left and right as above.
+- `paint-seamless.png`: `--paint` again, in seamless mode, idle. Left and
+  right as above. These are the guest's pixels, not the host window's.
 
 The triangle turns 3 degrees a frame, so its angle differs between shots.
 The shots were taken with testctl `shot`, cropped to the window, 1:1.
