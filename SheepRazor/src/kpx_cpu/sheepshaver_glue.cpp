@@ -800,8 +800,8 @@ uint64 GuestTimebase(void)
  *  (src/cpu/jit/aarch64/ppc-jit.cpp). From rcarmo/macemu-jit at ba4a541f,
  *  by Rui Carmo.
  *  Changed here: SheepShaver opcodes go through execute_sheep() as in the
- *  interpreter; icbi goes through the CPU so the decode cache is flushed
- *  too; guest pages are probed at their host address; stores over
+ *  interpreter; icbi goes through the CPU, which gathers a run of lines
+ *  as the interpreter does, and flushes the decode cache too; guest pages are probed at their host address; stores over
  *  compiled code drop it.
  */
 
@@ -811,14 +811,16 @@ extern "C" void sheepshaver_jit_execute_sheep(void *regs, uint32 opcode, uint32 
 	ppc_cpu->jit_execute_sheep(opcode, pc);
 }
 
+// icbi: the line joins the pending lines, as in the interpreter, and isync
+// invalidates them. A guest that flushes a run of lines then drops its
+// compiled blocks once, not once a line.
 extern "C" void sheepshaver_jit_icbi(uint32 ea)
 {
-	ea &= ~31U;
-	ppc_cpu->invalidate_cache_range(ea, ea + 32);
+	ppc_cpu->add_icbi_line(ea);
 }
 
-// isync: where the compiled code finds the icbi lines the interpreter
-// left pending, and the flush it calls when there are some
+// isync: where the compiled code finds the icbi lines left pending, and
+// the flush it calls when there are some
 extern "C" const void *sheepshaver_jit_pending_icbi(void)
 {
 	return ppc_cpu->pending_icbi_range();

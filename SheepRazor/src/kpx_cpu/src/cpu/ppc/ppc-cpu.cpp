@@ -127,7 +127,8 @@ static void a64_arch_restore(powerpc_registers &r, const a64_arch &a)
 
 // Instructions whose effects cannot be run twice, or that read the clock.
 // Not isync: the interpreted run flushes any icbi lines pending, so the
-// compiled run finds none and goes on, as the interpreter did.
+// compiled run finds none and goes on, as the interpreter did. The
+// compiled isync's own flush and exit are therefore never checked.
 static bool a64_verify_excluded(uint32 op)
 {
 	uint32 opc = op >> 26, xo = (op >> 1) & 0x3ff;

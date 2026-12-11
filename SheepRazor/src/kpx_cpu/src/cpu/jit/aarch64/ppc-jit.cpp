@@ -13,8 +13,8 @@
  *  memory is reached through VMBaseDiff, which is not zero on macOS;
  *  code is written inside the W^X write window macOS requires, through
  *  SheepStation's helpers in jit-target-cache.hpp; icbi
- *  goes through the CPU so the interpreter's decode cache is flushed
- *  as well; lswx and stswx are left to the interpreter. Fixed here: a
+ *  goes through the CPU, which gathers its lines for isync as the
+ *  interpreter does and flushes the decode cache as well; lswx and stswx are left to the interpreter. Fixed here: a
  *  CR0 left pending by a record form was built with XER[SO] as mtxer
  *  had since left it, and not built at all on the not-taken exit of
  *  bdnz and bdz; a full block table was flushed in the middle of a
@@ -72,11 +72,12 @@ extern "C" uint32_t sheepshaver_jit_lwarx(void *regs, uint32_t ea);
 extern "C" uint32_t sheepshaver_jit_stwcx(void *regs, uint32_t ea, uint32_t value);
 extern "C" uint64_t sheepshaver_jit_get_tb_ticks(void);
 extern "C" void sheepshaver_jit_dcbz(uint32_t ea);
-/* icbi: the CPU invalidates its decode cache for the line, which calls
- * ppc_jit_aarch64_invalidate_range() for the compiled blocks. */
+/* icbi: the CPU adds the line to the lines pending for isync, as the
+ * interpreter's icbi does. A line that does not follow on from them
+ * invalidates them first, through ppc_jit_aarch64_invalidate_range(). */
 extern "C" void sheepshaver_jit_icbi(uint32_t ea);
-/* isync: the interpreter's pending icbi lines, two 64-bit words [start,
- * end), and the flush of them. */
+/* isync: the pending icbi lines, two 64-bit words [start, end), and the
+ * flush of them. */
 extern "C" const void *sheepshaver_jit_pending_icbi(void);
 extern "C" void sheepshaver_jit_isync(void);
 
@@ -3258,8 +3259,10 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 982:  /* icbi rA,rB — instruction cache block invalidate */
 			lazy_flush_cr0();
 			ra_flush_all();
-			/* Compute EA = (rA?GPR[rA]:0) + GPR[rB] into w0 and let the helper
-			 * flush only if a compiled block overlaps that 32-byte line. */
+			/* Compute EA = (rA?GPR[rA]:0) + GPR[rB] into w0 and hand the
+			 * line to the helper. It adds the line to the pending run, or
+			 * invalidates the run first when the line does not follow on;
+			 * that may drop this block, so the block ends here. */
 			emit_load_gpr(RTMP0, PPC_RB(op));
 			if (PPC_RA(op) != 0) {
 				emit_load_gpr(RTMP1, PPC_RA(op));
@@ -3995,9 +3998,8 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		}
 		case 150: /* isync */
 		{
-			/* The interpreter's icbi batches its lines, and its isync
-			 * invalidates them. The compiled icbi invalidates at once, so
-			 * lines are pending only when the interpreter ran an icbi.
+			/* icbi, compiled or not, gathers its lines, and isync
+			 * invalidates them.
 			 * None pending: isync does nothing and the block goes on.
 			 * Some: flush them and return to the dispatcher, as icbi
 			 * does, since the flush may drop this block or its chains.
@@ -4958,7 +4960,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 			/* isync does not end the block: it leaves it only when icbi
 			 * lines are pending, and goes on past it otherwise */
 		}
-		if (term_opc == 31 && ((op >> 1) & 0x3FF) == 982) is_terminator = true; /* icbi: flushes JIT cache + returns to dispatch; MUST end the block so the loop never emits live code (or compile-time chains) past the cache-reset point */
+		if (term_opc == 31 && ((op >> 1) & 0x3FF) == 982) is_terminator = true; /* icbi: may invalidate code (the pending lines) + returns to dispatch; MUST end the block so the loop never emits live code (or compile-time chains) past the cache-reset point */
 
 		if (op == 0x00000000) { /* illegal — end of test code / zero-filled memory */
 			if (n_compiled == 0) {

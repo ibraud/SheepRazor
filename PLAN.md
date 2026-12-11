@@ -2511,14 +2511,93 @@ Finder, found three things.
 What can be avoided:
 
 1. Joining the compiled icbi's lines, as the interpreter does, would cut
-   the ranges about a hundredfold but not the recompiles. The ranges
-   cost little at 200 a second, and joining puts the flush off until
-   the isync. Not done for now.
+   the ranges about a hundredfold but not the recompiles. It puts the
+   flush off until the isync, as the interpreter always has. Done next
+   (below).
 2. The recompiles could be avoided only by keeping a dropped block and
    taking it back when its guest words are unchanged. At 15 to 36 a
    second, that is not worth its complexity.
-3. The jump cache slot now folds in the bits above the table's size
-   (next commit). To be measured.
+3. Folding the bits above the table's size into the jump cache slot
+   would part those handlers. To be done after 1, and measured.
+
+icbi joins its lines (2026-12-11). The compiled icbi hands its line to
+the CPU's `add_icbi_line()`, which the interpreter's icbi now calls too:
+a line that follows on from the pending run joins it, any other line
+invalidates the run first and starts a new one, and isync invalidates
+what is left. icbi still ends its block and returns to the dispatcher.
+Counted at the Finder at rest as above, from 22 s to 77 s after the
+Finder came up. Before: build o (e7a9757c, plus the lmw/stmw path and
+jump-cache counts of the next steps, which do not touch icbi). After:
+two boots of the change alone.
+
+| A second | Before | After, boot 1 | After, boot 2 |
+|---|---|---|---|
+| Ranges | 227 | 2.1 | 2.2 |
+| Ranges over code | 12.5 | 2.1 | 2.1 |
+| Blocks dropped | 17.9 | 17.4 | 17.9 |
+| Dispatcher lookups | 49,500 | 46,400 | 47,800 |
+
+No full flushes after the boot in any of them. The ranges fell a
+hundredfold, as with icbi left to the interpreter. The recompiles did
+not change: a run that now arrives as one range drops the same blocks
+its lines dropped one by one. About every 1.6 s the guest flushes the
+same 10 KB or so of code it has not changed.
+
+Gates: the self-test, 0 of 33 failed; the checker over the Graphing
+Calculator demo, 1.13 × 10^9 blocks, none differing; two seamless boots,
+both clean. The checker over the Quake III demo was stopped partway
+through the demo, when another branch's timing took the machine, at
+2.23 × 10^9 blocks with none differing; the full run is still to come. What they do not cover: the checker skips blocks with an icbi,
+and before an isync block's compiled run its interpreted run has
+already flushed the pending lines. So the compiled isync's flush and
+exit, now taken after every run of icbi lines (about twice a second at
+the Finder), are not checked; the boots and the demo runs go through
+them. The risk: code that runs what it has just flushed with icbi, with
+no isync between, runs the old code until the next isync or the next
+icbi elsewhere. The architecture asks for the isync there, and the
+interpreter has always worked this way.
+
+Failed compiles at boot rose from 29 to about 100 with this change. A
+range of 16 KB or more empties the cache of failed compiles, and
+coalesced runs reach that size. That is about 70 more one-instruction
+attempts a boot, not worth changing.
+
+A shut-down that did not finish (2026-12-11). During the Linux port
+work, one power-key shut-down in three on the Mac stayed up over 4
+minutes, with the JIT on and a build of main. The desktop and menus
+were gone, Ticks kept running, and a whole core was busy. A sample of it
+puts 45% in `ppc_jit_aarch64_compile` and `jit_compile_block`, but only
+at the lines that find a compiled block and return it, with no code
+generation. The rest is in three addresses of compiled code. So the
+guest was going round a loop of a few blocks that came back to the
+dispatcher every time; it was not recompiling. What it was waiting for
+is not known. On main, that lookup goes through `jit_compile_block`,
+whose large stack frame is probed on every call: 10% of the sample. On
+this branch the lookup returns without that call.
+
+Tried here with the same disk image, ROM and settings (window
+1024×768, RAVE, sound, slirp, JIT on), SS_JIT_STATS on, each on a fresh
+copy of the disk, with the key 30 s or 5 s after the Finder:
+
+| Build | Shut-downs | Done within 6 s of the key |
+|---|---|---|
+| main | 5 | 5 |
+| e7a9757c (icbi a line at a time) | 3 | 3 |
+| icbi joined | 6 | 6 |
+
+The load was 7 to 24. In two more runs, both on main's build, the key
+came while Graphing Calculator, a startup item on that disk, was still
+opening. No dialog was shown, the shut-down never began, and the guest
+sat idle (93% of its sample in `idle_wait`). That is the script's
+timing, not this fault. During a shut-down about 600 blocks are dropped
+and 6,300 compiled, with or without the icbi change; the ranges are
+2,100 a line at a time, 70 joined. At 1 in 3, 14 clean shut-downs in a
+row would come about 0.3% of the time, so that run differed in some way.
+A guess: its disk had been booted before, while each of these started
+from a fresh copy, as did the repeat that shut down at once. Nothing
+points at the invalidation work. For the next one: a sample with
+`SS_JIT_DUMP` set would map the three addresses back to guest code, and
+a run with `jit false` would show whether it needs the JIT.
 
 ## 4. Testing
 
