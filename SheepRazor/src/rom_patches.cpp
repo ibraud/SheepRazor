@@ -1733,6 +1733,28 @@ static bool patch_68k_pk(void)
 	*wp++ = htons(0x7000);			// moveq	#0,d0
 	*wp = htons(M68K_RTS);
 
+	// _PowerMgrDispatch ($A09E) is empty in the image for the same
+	// reason. ProductInfo's HwCfgWord has hwCbPwrMgr set, so extensions
+	// (AppleShare: PMFeatures) call it; ours answers 0 to every selector
+	// as well.
+	lp = (uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * 0x9e);
+	if (*lp == 0)
+		*lp = htonl(POWER_PATCH_SPACE);
+
+	// _Sleep, _SleepQInstall and _SleepQRemove ($A08A; bits 9-10 of the
+	// trap word select) dispatch through the Power Manager's globals at
+	// PMgrBase ($0D18). NativePowerMgrLib's PMInitialize sets those up,
+	// but that library comes from the device tree (the ROM file's
+	// CodeRegister parcel), which ours does not carry, so PMgrBase stays
+	// 0 and the first SleepQInstall jumps through low memory. With no
+	// Power Manager there is no sleep: answer noErr and keep no queue.
+	static const uint8 sleep_dat[] = {0x02, 0x81, 0x00, 0x00, 0x0f, 0x00, 0xee, 0x49, 0x22, 0x78, 0x0d, 0x18};
+	lp = (uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * 0x8a);
+	base = ntohl(*lp);
+	D(bug("sleep %08lx\n", base));
+	if (base > 0 && base < ROM_SIZE - sizeof(sleep_dat) && !memcmp(ROMBaseHost + base, sleep_dat, sizeof(sleep_dat)))
+		*lp = htonl(POWER_PATCH_SPACE);
+
 	// vCheckLoad, so that rsrc_patches.cpp sees the resources the system
 	// loads, as patch_68k does. Without it the System's 'boot' 3 calls
 	// through the vector table at $205c, which no NewWorld ROM installs

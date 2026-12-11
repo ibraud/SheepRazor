@@ -1985,6 +1985,78 @@ disk-clean-904.hfv.
       with Ticks at 2 to 4, before the System is read. Item 12's next
       step stands.
     - 9.0.4 still boots to the Finder with jit false and true.
+14. 9.2.2 (jit false) now gets through extension loading to the desktop:
+    menu bar, clock and desktop pattern, with the watch cursor. The
+    Finder does not appear in 4 minutes, and the clock stops.
+    - **The address error was _SleepQInstall** ($A08A, selector in bits
+      9 and 10 of the trap word). The dispatcher (0xd4e0 in the 9.2.2
+      ROM) goes through the Power Manager's globals at PMgrBase ($0D18).
+      - In 9.0.4 the ROM's classic init sets them (0x10024fe0). It
+        tests hwCbPwrMgr in HWCfgFlags; with the bit clear it sets
+        $A085, $A09E, $A09F and $A08A to Unimplemented instead.
+      - The 9.2.2 boot clears PMgrBase at 0x28c. At 0x29e it loads
+        NativePowerMgrLib (GetSharedLibrary, 'pwpc') and calls its
+        PMInitialize. On any error it skips this without a word, which
+        is what happens here.
+      - The classic routine is still in the ROM (0xc3c0), but nothing
+        calls it.
+      - So PMgrBase stays 0, and the first extension to install a
+        sleep queue entry (a 10-byte SleepQRec) jumps through low
+        memory.
+      - NativePowerMgrLib comes from the ROM file's "CodeRegister Node
+        Parcel". Its siblings there are AGPLib, EtherPrintfLib and
+        StartLib. The "CodePrepare Node Parcel" carries TimeManagerLib,
+        NVRAMServicesLib and RTCServicesLib.
+      - The library imports ThePluginDispatchTable from PowerMgrPlugin.
+        That is the via-cuda node's 'pef,AAPL,MacOS,PowerPC,register'
+        ndrv.
+      - The ROM's 68k code registers these libraries from device-tree
+        nodes that carry the parcels' properties. Our name registry
+        builds none of those nodes.
+      - For now rom_patches.cpp points $A08A at the _PowerDispatch stub
+        (moveq #0,d0; rts), but only when the trap image holds that
+        dispatcher. Sleep requests succeed and nothing is queued.
+    - **A native runaway came next, and it was an upstream kpx_cpu
+      bug.**
+      - Native code in a just-loaded fragment returned to 0x1044656c.
+        That address is the first word of the Pascal string
+        "\pDelayedEventsLib" on the stack.
+      - The decode cache's block at 0x10cbe764 still held the code of
+        an earlier fragment at that address: an epilogue (lwz r0,0x58(r1);
+        addi r1,r1,0x50; …; blr).
+      - The CFM had flushed the new code with icbi over
+        0x10caebc0–0x10ccf340. `block_cache::clear_range` walks only the
+        hash lines from start to end when `cacheline(start) <
+        cacheline(end - 1)`. The hash has 0x8000 lines of 4 bytes, so a
+        range over 128 KB wraps, and its end line can still land above
+        its start line. Here it walked lines 0x3af0–0x3ccf and missed
+        line 0x79d9.
+      - `clear_range` now takes that path only for ranges under 128 KB.
+        Larger ranges scan the active list.
+      - This affects every interpreter run, 9.0.4 included. The JIT
+        keeps its own tables.
+      - An upstream candidate, not sent.
+      - A smaller gap remains: a block that starts before a flushed
+        range and ends inside it hashes outside the walked lines.
+    - **AppleShare then stopped with "unimplemented trap".**
+      - AppleShare reads ProductInfo's HwCfgWord (through UnivInfoPtr,
+        $0DD8). Bit 8, hwCbPwrMgr, is set: HWCfgFlags is 0xb3ff at
+        run time.
+      - So AppleShare calls _PowerMgrDispatch ($A09E) selector 1,
+        PMFeatures. The trap image leaves that trap empty as well.
+      - $A09E now shares the _PowerDispatch stub.
+      - $A085 (_PMgrOp) is still empty, and no caller has shown up.
+    - **The right fix for all three Power Manager traps** is to load
+      NativePowerMgrLib as the real boot does. That needs the
+      CodePrepare and CodeRegister nodes, and a via-cuda node with
+      PowerMgrPlugin, in our device tree. That plugin will want Cuda
+      power commands.
+    - **Next:** find where the Finder launch waits. The PK tick log or a
+      68k ring will show it. The stopped clock suggests interrupts or
+      Time Manager tasks stop being delivered once the desktop is up.
+    - 9.1 and 9.2.1 were not rerun.
+    - 9.0.4 still boots to the Finder with jit false and true, on a
+      fresh copy of the clean disk.
 
 ### Icons from the logo (2026-12-10)
 
