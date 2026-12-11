@@ -2208,8 +2208,19 @@ copying it into the guest's pixels.
     busy during runs 5 to 8, so the fps moves with load; the sample
     counts are the firmer measure.
   - In the demo proper present went from 12.5–14.6% of the thread to
-    about 8%, nearly all of it the wait for the GPU. The JIT branch's
-    19% was taken elsewhere, with its conditions not compared.
+    about 8%, nearly all of it the wait for the GPU.
+  - The commit (0a7268a7) gave 9% to 5.6%, from runs 1 to 4. Runs 5 to 8
+    replace those figures.
+  - Compared with the JIT branch's 19%, the cost per frame is the same:
+    - That 19% is 731 of 3,789 samples. It was taken on the `jit-perf`
+      branch (its step 3, c5777a48), with `sample` over the whole demo
+      run, at 62.7 f/s under sampling. That is about 3.1 ms of present
+      in a 15.9 ms frame.
+    - Runs 5 and 7 here, with this branch's JIT and the old copy, give
+      2.7 and 3.1 ms of present per frame, in frames of 21 ms.
+    - Present takes about the same time on each branch. The share differs
+      because that branch's JIT makes the rest of the frame shorter. Per
+      frame (share divided by fps), present is now about 1.6 to 1.7 ms.
   - Run 8's copy count (9 against 39 to 58) is unexplained: the gamma
     ramp was the same as in the other runs.
 - The picture is the same. With `glgamma true` and `false`, testctl took
@@ -2221,6 +2232,176 @@ copying it into the guest's pixels.
   - The two settings differ in every lit pixel of those rows (115,523),
     so the comparison would have shown a wrong ramp.
   - The pictures were looked at as well.
+
+Swaps that do not wait for the picture (2026-12-10). After the copy,
+nearly all of present was the wait for the GPU.
+- Timing the calls themselves, with a build that logs each one (9.0.4,
+  demo001 timedemo, as above):
+
+  | | Present | Of which, the wait | GPU work per frame | Frame |
+  |---|---|---|---|---|
+  | Demo proper | about 2.2 ms | 1.26–1.39 ms | 12,500–16,500 vertices in 117–169 batches | 15.5–22 ms |
+  | Menu, capped at 60 f/s | about 1.4 ms | about 0.65 ms | 6 vertices | 16.7 ms |
+
+  - Present was about 12% of the frame, as in runs 5 to 8 above.
+  - About 0.65 ms of the wait is there even for six vertices: it is the
+    round trip, not the drawing.
+  - After a swap Quake's next call (glDrawBuffer) comes at least 3.4 ms
+    later, and usually 5.5 to 15 ms later.
+- So aglSwapBuffers now sends the frame and its read-back to the GPU and
+  returns (`rave_gpu::FinishLater`, which keeps the fence). The picture
+  goes into the window later, by one of three routes:
+  - at the program's next call into the library, waiting for the fence
+    if the GPU is not done;
+  - at a VBL (`GLVBL`, called from the SDL video driver's `VideoVBL`),
+    for a program that makes no call;
+  - before a gamma change, so that the picture goes through the ramp it
+    would have had.
+- What a program can see: until then its window's pixels hold the frame
+  before. A program that reads them back between a swap and its next
+  call gets that frame.
+- A picture written after its swap has returned must not cover what was
+  drawn into the window meanwhile. The first version (3250e36b) checked
+  only that the window's port and regions were unchanged. Two faults were
+  left:
+  - a window closed between a swap and the next call got the picture
+    through its freed port;
+  - a menu or drag outline drawn over the window was covered at the next
+    VBL.
+- So every late write now also checks the window's pixels (25066390):
+  - Each picture put into a window keeps every eighth row of it, a
+    different eighth each time.
+  - A swap returns early only if the last picture went to the same place
+    and size and its kept rows are unchanged. The first swap into a
+    window waits, and so does the first after the window moves or
+    changes size.
+  - When the picture is due, the window's port, regions, place and kept
+    rows must be as they were. If not, a VBL or a gamma change leaves the
+    picture for later, and the program's next call drops it.
+  - If only the kept rows changed, something drew into the window between
+    swaps. That context's swaps then wait from then on, and standard
+    error says so once.
+- A swap still waits when:
+  - the video driver has not called `GLVBL`;
+  - `GL_SWAP_WAIT=1` is set;
+  - the window and the context differ in size;
+  - a region of the window is not a rectangle;
+  - it is the first into its window, or the first since the window
+    changed;
+  - its window has been drawn into between swaps.
+- Limits:
+  - A dropped picture is a lost frame. A program that draws into its
+    window after a swap (the `--paint` test below) keeps, under its
+    drawing, the frame before that swap's. With `GL_SWAP_WAIT=1` it
+    would be that swap's own frame.
+  - Drawing that misses the kept rows goes unseen: a change of fewer than
+    eight rows is caught only if it covers a kept row, so the picture can
+    cover it.
+  - The guest draws its cursor into the screen's pixels. One pass of the
+    pointer over a GL window makes that context's swaps wait for the rest
+    of its life (the pointer test below). In the Quake runs, where
+    nothing moved the pointer, no context switched. Letting a context
+    return to early swaps after some unchanged frames would lift this;
+    not done.
+- `GL_LOG` counts swaps by route, drops and held VBLs every 100 frames
+  and at unload.
+- Tests:
+  - gltest, on the host side, checks each route: the first swap waits;
+    the next goes in at a call or at a VBL; a VBL leaves a picture whose
+    window was drawn over, until the pixels are back; a moved window
+    drops the picture and its next swap waits; a window drawn into makes
+    the swaps wait.
+  - In the guest, `mkgltest.py`'s programs, on 9.0.4 in a 1024x768
+    window, Millions, with the gated build. Each draws for 20 s (Test,
+    Overlay) or 4 s (Stop, Paint, Dispose); a shot was taken 6 s after
+    it came to the front, and looked at.
+
+    | Program | Swaps | Waited | At a call | At a VBL | Dropped | VBLs held | Shot |
+    |---|---|---|---|---|---|---|---|
+    | Test | 51,053 | 1 | 50,885 | 167 | 0 | 0 | the triangle on blue |
+    | Overlay | 50,928 | 50,928 | 0 | 0 | 0 | 0 | the rectangle whole (3,200 of 3,200 pixels black) |
+    | Still | 1 | 1 | 0 | 0 | 0 | 0 | the triangle |
+    | Stop | 11,412 | 1 | 11,384 | 27 | 0 | 0 | red |
+    | Paint | 11,172 | 1 | 11,142 | 28 | 1 | 480 | the rectangle whole, over the frame before the last |
+    | Dispose | 8,821 | 1 | 8,788 | 31 | 1 | 480 | the desktop, nothing where the window was |
+    | Test, pointer moved over it | 55,440 | 46,546 | 8,864 | 30 | 0 | 0 | the triangle |
+
+    - Overlay's second swap found its rectangle in the kept rows and
+      waited, as did every swap after it. Standard error said so once,
+      as it did for Paint and for the pointer.
+    - Paint's last picture was held for its 8 s (480 VBLs) and dropped at
+      its next call. So was Dispose's, whose window was closed: its shot
+      was taken 2 s after the close.
+    - The pointer was moved over the window and away 3 s in. Its swaps
+      waited from then on, and no picture was dropped.
+    - One of the pointer test's three shots is torn: above about row
+      180 it holds one frame, below it the frame before. testctl's `shot`
+      reads the guest's pixels from its own thread, so it can catch a
+      copy half done, in either build; that context's swaps were already
+      waiting. The same test with waiting swaps (0a7268a7) gave three
+      whole shots.
+  - The test VMs boot 9.0.4 with `rave true` and `opengl true`, so each
+    of these runs rechecked that boot. `tools/rave/gputest`, for the
+    change to `rave_gpu`, passed.
+
+- Quake III demo, demo001 timedemo on 9.0.4 at 1024x768, Millions. The
+  build whose swaps wait (the copy alone, 0a7268a7) and the gated build
+  (25066390) ran in turn. `sample` ran for 5 s from 14 s after Return.
+  Samples are of the emulator thread. The share counts present and the
+  delivery of its picture at a later call or VBL (`deliver`). "Copy" is
+  `gl_pixels::put`, "Wait" `SDL_WaitForGPUFences`, both below those
+  functions.
+
+  | Run | Swaps | fps | Thread | Present and delivery | Copy | Wait | Kept rows |
+  |---|---|---|---|---|---|---|---|
+  | 1 | wait | 49.7 | 2447 | 167 (6.8%) | 48 | 85 | – |
+  | 2 | gated | 54.6 | 2614 | 145 (5.5%) | 65 | 12 | 11 |
+  | 3 | wait | 52.8 | 2724 | 233 (8.6%) | 23 | 168 | – |
+  | 4 | gated | 57.5 | 2738 | 156 (5.7%) | 77 | 10 | 8 |
+  | 5 | wait | 52.7 | 2188 | 177 (8.1%) | 44 | 89 | – |
+  | 6 | gated | 54.7 | 2353 | 137 (5.8%) | 72 | 7 | 23 |
+
+  - Per frame (share divided by fps), present and delivery went from
+    1.37–1.63 ms to 0.99–1.06 ms.
+  - Each gated run was 2.0 to 4.9 fps faster than the run before it.
+    Other emulators were busy on the Mac throughout, so the fps moves
+    with load.
+  - The wait went from 85–168 samples to 7–12. Keeping and comparing
+    rows took 8–23.
+  - The copy took more samples in the gated runs (65–77 against 23–48),
+    as it did with the first version (71–79). Not explained.
+  - No gated run's context switched to waiting swaps.
+  - The first version (3250e36b), in two runs on the same day, gave 55.2
+    and 56.6 fps against 50.7 and 54.7 with waiting swaps, and 5.0–5.1%
+    against 7.8–9.6%. The gating costs about half a percent of the
+    thread, mostly the kept rows.
+- The picture is the same. As for the copy, shots of Quake's menu at
+  30, 34 and 38 s, one run of each build with `glgamma true` and one
+  with `false`: rows 259 to 767 match pixel for pixel between the builds,
+  in all twelve shots. They were looked at as well. The two settings
+  still differ in all 115,523 lit pixels of those rows. In the gated
+  build's runs, the context's swaps never switched to waiting, and no
+  picture was dropped or held:
+
+  | `glgamma` | Swaps | Waited | At a call | At a VBL |
+  |---|---|---|---|---|
+  | true | 4,592 | 1 | 2,303 | 2,288 |
+  | false | 4,552 | 1 | 2,165 | 2,386 |
+
+  - About half went in at a VBL, at the same rate all through the run
+    (the log's count every 100 swaps). Quake's next call after a swap
+    comes 3.4 to 15 ms later (above), so a VBL often comes first.
+  - Without `sample`, these four runs' timedemos gave 55.0 (`true`) and
+    57.2 (`false`) fps with waiting swaps, and 62.0 and 62.2 with the
+    gated build.
+- Two ideas were not taken:
+  - Sending each batch to the GPU as it comes, so that less is left at
+    the swap. The 0.65 ms round trip stays, so at most half the wait
+    goes.
+  - Showing the GL surface on the host directly, in seamless and window
+    modes, without the read-back. The guest's pixels would then not hold
+    the picture, and the window, region and overlay checks would have to
+    move into the video drivers. Not done.
 
 ## 4. Testing
 
