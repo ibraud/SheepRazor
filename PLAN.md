@@ -1950,6 +1950,23 @@ our OpenGL library never calls the RAVE engine.
 - Load: another agent's emulator ran at 45 to 115% CPU during some runs
   on each guest.
 
+RAVE under Quake, through Apple's OpenGL instead of ours (one boot):
+8.6 with OpenGL 1.0 as installed, Apple's OpenGLLibrary in place, our
+RAVE plug-in added, `opengl false`.
+
+- Quake stopped before its menu with the alert "Quake 3 Error: Could not
+  initialize OpenGL"; OK quit it to the Finder.
+- `RAVE_LOG` shows something of Apple's querying our engine: gestalt
+  selectors 0 and 1, and six device checks ("screen, depth usable").
+  No draw context was made.
+- At registration our engine answers selector 2 with 1 and selector 3
+  with 5, which is what `OpenGLRendererATI` accepts ("Later: 3D
+  acceleration for the guest" above). So the asker was probably that
+  renderer, the part of Apple's OpenGL that imports RAVE, and it gave up
+  after these calls. That is a guess; not followed further.
+- So for Quake, RAVE applies only by way of Apple's OpenGL, and that
+  does not work; our OpenGL library draws Quake without RAVE.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
