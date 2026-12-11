@@ -1973,19 +1973,60 @@ search still runs there: the rows are 13,760 bytes):
 | Before | 2 | 35.7 | 14.5 | 21.0 | 2370 |
 | After | 2 | 11.1 | 9.5 | 1.4 | 959 |
 
-With two displays, the second display's row compare is not what remains.
+The same, a second session later that evening, change by change (the
+switches build for changes 1 to 3; "Changes 1 to 4" is the committed
+code). Two runs each:
+
+| Build | Guest | CPU, % | Main thread | Redraw thread | Minstr/s |
+|---|---|---|---|---|---|
+| Before | Idle | 23.0, 35.3 | 5.5, 6.5 | 17.4, 28.5 | 1630, 1543 |
+| Change 1 | Idle | 21.7, 25.5 | 5.3, 5.8 | 16.3, 19.5 | 1633, 1647 |
+| Changes 1, 2 | Idle | 14.8, 16.5 | 5.5, 5.7 | 9.2, 10.7 | 1430, 1430 |
+| Changes 1 to 3 | Idle | 6.1, 9.2 | 4.5, 7.1 | 1.5, 1.9 | 375, 392 |
+| Changes 1 to 4 | Idle | 6.4, 6.7 | 4.2, 4.7 | 2.1, 1.9 | 311, 323 |
+| Before | Pointer | 32.1, 28.0 | 6.4, 6.1 | 25.4, 21.7 | 1659, 1655 |
+| Change 1 | Pointer | 41.7, 27.2 | 7.2, 6.0 | 34.2, 21.0 | 1639, 1659 |
+| Changes 1, 2 | Pointer | 15.7, 19.1 | 5.8, 6.7 | 9.7, 12.1 | 1455, 1455 |
+| Changes 1 to 3 | Pointer | 7.2, 9.2 | 5.5, 7.1 | 1.4, 1.8 | 402, 395 |
+| Changes 1 to 4 | Pointer | 8.0, 7.7 | 5.9, 5.4 | 1.8, 2.0 | 348, 342 |
+| Before | Idle, 2 displays | 45.1, 33.4 | 14.3, 13.3 | 30.6, 20.0 | 2290, 2290 |
+| Changes 1 to 4 | Idle, 2 displays | 13.6, 12.0 | 11.1, 9.8 | 2.3, 2.1 | 855, 842 |
+| Before, `frameskip 8` | Idle | 7.1, 8.4 | 4.6, 5.4 | 2.4, 2.8 | 410, 413 |
+
+- Change 1 does nothing here: this display's rows are wide, so the
+  Finder search still runs.
+- In seamless mode the host draws the pointer, so the frame stays the
+  same while it moves, and testctl's pointer sends no host events. The
+  pointer rows are therefore close to the idle ones; with a real mouse
+  the compare runs at every refresh while it moves, as in the "Changes
+  1, 2" row.
+- The committed code at `frameskip 1` now takes fewer instructions than
+  the old code at `frameskip 8`.
+- CPU time follows the cores the threads land on, which move with
+  what else runs on the Mac (other emulators ran during both sessions,
+  load average 6 to 42). Instructions a second are steadier: compare
+  those. The 41.7% (change 1, pointer) took the same instructions as
+  its pair at 27.2%.
+- The second display costs about 500 to 650 Minstr/s and 5 to 9 points
+  of main-thread time, before and after alike.
+
+The second display's row compare is not where that time goes.
 A 5 s `sample` of the committed code, two displays, idle (8.0% that
 run; main thread 6.6, redraw thread 1.3) put it at about 0.6% of a core
 (18 of 3157 main-thread samples), which fits a 15 Hz compare of one
 frame. The main thread's busy samples were otherwise the guest's own
-code (44) and the JIT compiling (34), the Finder search (8: the second
-display's rows are wide too), and 25 samples waiting on the window
-server for the host window order (`seamless_window_ranks`, at each
-present).
+code (44) and the JIT compiling (34), the Finder search (8; it runs
+with one display too), and 25 samples waiting on the window server for
+the host window order (`seamless_window_ranks`, ten times a second).
+The main thread was busy 4.2% of those 5 s, less than its 6.6% over
+the 30 s measured, so the sample caught a quiet stretch. Where the rest
+of the second display's cost goes is not pinned down.
 
-The committed code, without the switches, one run each: window mode
-idle 3.3% (redraw thread 0.3, 133 Minstr/s); seamless mode idle with one
-display 5.3% (redraw thread 1.4, 332 Minstr/s).
+The committed code in window mode, without the switches: idle 3.3, 4.1
+and 2.9% (redraw thread 0.3 to 0.4, 125 to 133 Minstr/s). Pointer 9.7
+and 7.7% (redraw thread 1.9 and 1.3, 244 and 257 Minstr/s) against
+13.1 and 10.2% before (redraw thread 4.6 and 3.2, 303 and 318 Minstr/s),
+in the second session.
 
 The Quake III demo (window mode, `jit true`, `opengl true`, one run
 each): 51.4 fps before, 51.9 after at `frameskip 1`; 53.1 and 48.7 at
@@ -2028,10 +2069,10 @@ in a row was reported as stale.
   user's call.
 - The JIT's compiles with the guest idle: a lead for the JIT work.
 - Seamless mode asks the window server for the order of the host
-  windows (`seamless_window_ranks`) at each present, including the
-  guest tick's present with nothing new, which looks only for moved
-  windows. The wait shows in the sample above; the window server's own
-  time for it is not in these figures. Not measured.
+  windows (`seamless_window_ranks`, from `HostFrame`) at every sixth
+  tick, ten times a second, idle or not, to notice the user raising one.
+  The wait shows in the sample above; the window server's own time for
+  it is not in these figures. Not measured.
 
 ## 4. Testing
 
