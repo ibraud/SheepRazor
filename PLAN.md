@@ -3314,15 +3314,194 @@ display 2 kept its own (102,102,153). Every depth the Display Manager set
 was then listed by `xd list` with the expected row bytes (192, 380, 756,
 1512, 3024, 6048).
 
+**A guest restart with display 2 at 256 colours (2026-12-11).** The guest
+keeps a display's depth in PRAM only when the Display Manager saves the
+screen preferences, as Monitors does on a change. Background VM, testctl:
+
+- `dm depth` alone (no save), then Special > Restart: display 2 came back
+  at millions. That is the guest's own behaviour.
+- `dm depth` to 256 colours, then `dm move` (which saves the screen
+  preferences), then Special > Restart: display 2 came back at 256 colours
+  (mode 0x83, 1512 bytes a row) at the same place, 3440,481. Frame buffer
+  and canvas were identical: 40 colours, desktop 102,102,153. The boot
+  reached the menu bar latch 11 s after the reset, with no stall, and kept
+  display 2.
+- A cold start of the emulator afterwards also brought display 2 back at
+  256 colours.
+
+**After the merge of main (2026-12-11).** Main brought the frame
+presentation work: among other things, the other displays are compared 15
+times a second once nothing has changed for 10 seconds. Commit 4f673ba7
+compares a display at 1 to 8 bits as soon as the guest sets its colours, so
+a fade there starts at once. Checked again on the merged head, in a
+background VM:
+
+- a window dragged across display 2 at 256 colours: frame buffer and
+  canvas identical 2 s later (151,537 pixels changed);
+- display 2 switched to thousands: identical, 101 colours.
+
 Not tested, for the owner:
 
-- Monitors itself, offering the six depths for display 2;
+- Monitors itself, offering the six depths for display 2, and its save
+  over a restart;
 - a game at 256 colours or thousands on display 2;
-- a guest restart with display 2 below millions;
 - a gamma fade on display 2.
 
 The pictures on screen are not tested either: a background VM's windows
 are not on screen.
+
+**Desktop mode for full-screen games (2026-12-11).** The coordinator, after
+the owner's test of PR #3: when a full-screen game starts, switch to desktop
+mode (Ctrl-F2's full-screen Space) on our own, and back when it ends. The
+Space brings the whole screen, and the host's menu bar and Dock out of the
+way.
+
+Choices:
+
+- **Trigger: the guest's menu bar hidden.** That is MBarHeight (0x0BAA) at
+  0 once the guest's own menu bar has been up since it last started (the
+  latch of 8187db13, now kept in an atomic the tick reads), with no menu
+  open. The guest sets the height to 0 while a contextual menu is open, so
+  an open menu does not count.
+  - DrawSprocket games hide the menu bar: the Quake III demo had 0 from
+    its start to its quit.
+  - A game drawing straight to the screen with no window would be missed
+    by a test of windows covering the screen, and in seamless mode such a
+    game shows nothing on the host at all. The menu bar covers it.
+  - DrawSprocket's context going active would be more direct, but it
+    would mean patching DrawSprocket's calls, and it misses games without
+    it. A program hiding the menu bar wants the whole screen in any case.
+- **Debounce both ways** (`seamless::AutoDesktop`, pure and unit tested):
+  - on after 30 ticks (half a second) hidden, short runs of the other
+    value left out (below);
+  - off after 90 ticks (a second and a half) shown. Quake's 46 ms of
+    height 20 at quit, with the screen still black, is 3 ticks;
+  - after any switch, no other for 120 ticks counted while the Space is
+    settled, so the animations in and out cannot churn;
+  - counted only while it is settled: no switch while the Space is on its
+    way in (state 1 before it is reached) or out (state 2), while the
+    application is in the background, or while the guest's button is
+    held. A game that ends while the emulator is in the background leaves
+    the Space when the emulator is in front again.
+- **Leaving only if it turned desktop mode on.** If desktop mode was on
+  when the menu bar went (Ctrl-F2 before or during the half second), it is
+  the user's and stays on. If it goes off while ours (Ctrl-F2, the user
+  taking the window out of the Space, the Space never reached), it is not
+  turned on again until the menu bar has been back for 1.5 s. Off and on
+  again by hand makes it the user's.
+- **A press during the way in** no longer ends desktop mode: the press
+  handler that ends it for a press in a guest window on another Space now
+  waits until the Space has been reached.
+- **The strip above the guest screen.** In the Space the overlay is the
+  display's size and the frame is letterboxed in it. The rows above the
+  guest screen (`seamless_top`) are filled black in present, every frame,
+  and the hint `SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY` is "0", as
+  for Ctrl-F2. From the code: black, never the host's menu bar or desktop.
+  Not seen on a screen.
+- **Display 2.** The Space takes the main display only, as Ctrl-F2 does.
+  The other displays keep their host windows: in the Quake III demo,
+  DrawSprocket's black backdrop window there. Windows the guest opens on
+  them during desktop mode are held back until it ends, as for Ctrl-F2:
+  a known gap.
+- **The pref `autodesktop`**, default true. False keeps a full-screen
+  program among the host's windows, as before; for a test VM on a shared
+  Mac, so that a game cannot move the user's screen into a Space.
+- **testctl:** `poke ADDR HEX` writes guest low memory or RAM (16 bytes at
+  most); `autodesktop on|off` sets the switch; `seamless` adds `auto N` (1
+  desktop mode is ours, +2 the switch is on). With `debug space on`,
+  desktop mode no longer goes into a real Space, and the switch takes the
+  application as active.
+
+**MBarHeight is kept per process.** The Process Manager swaps low-memory
+globals such as MBarHeight at each context switch, and the VBL tick reads
+whichever process is current. Measured in a background VM (process name and
+height sampled through testctl):
+
+- on a fresh boot the Finder and the Control Strip Extension both have 20;
+- background processes get turns of 1 to 3 ticks about every half second;
+- so while a game has 0, the tick reads 20 for a tick or two now and then,
+  and a test's write to 0x0BAA lands in whichever process is current.
+
+Without a filter these turns broke the hidden run about every 30 ticks.
+`AutoDesktop` now leaves out a run of the other value up to 6 ticks long
+(`GLITCH_TICKS`). On the 7th tick the filtered value flips, and its run is
+counted from the start of the contrary run. Three unit tests cover it: a game
+that yields 2 ticks in 30, a background process at 0 behind the Finder, and
+a short run inside a long one.
+
+Tested in a background VM (`debug space on`, so no real Space; testctl
+writes MBarHeight only while the Finder is current, and reads it back),
+before the merge of main:
+
+- on after 0.52, 0.51 and 0.57 s with the menu bar hidden;
+- off after 1.51 and 1.54 s with it back;
+- a 46 ms blip of the menu bar (Quake III's quit) changed nothing;
+- desktop mode set on by hand before the program was left on, not owned;
+- turned off by hand during the program, it stayed off, and came on again
+  for the next program;
+- the pref off (`autodesktop off`) kept it off;
+- a contextual menu (the guest sets MBarHeight 0 itself) opened with no
+  desktop mode;
+- the displays and `xd list` unchanged afterwards; 3 "on" and 2 "off"
+  lines in the log; no Space entered; no host input;
+- during the hidden cases the Control Strip Extension took its turns at
+  20, and the filter left them out.
+
+The same test on the merged head passed but for one wall-clock bound: off
+after 1.82 s against "about 1.5". On after 0.67 s. The switches count guest
+ticks, and the guest's Ticks ran at 45 to 47 a second in this background
+VM at every depth of display 2: 90 ticks at that rate is 1.9 s. Frame
+presentation's notes give VideoVBL 48 to 55 a second in background runs,
+in main as well. The run before the merge implied about 60 a second. Not
+settled: whether the merge or the host's load (load average 5.5 to 7.4)
+lowered it. This belongs with the lost ticks under investigation on the
+`present-rate` branch. It does not hold up desktop mode, whose timings are
+in ticks.
+
+Not tested, for the owner (the switch moves the screen into a Space, so it
+cannot be run in the background while the owner is at the Mac):
+
+- the Space switch itself with the Quake III demo: in at the game's start,
+  out after quitting, once each way;
+- the strip above the guest screen: black, with no host menu bar, also
+  with the pointer at the top edge;
+- the mouse grab in the Space, and Ctrl-F5;
+- Cmd-Tab away and back during the game: which Space comes back, and that
+  the grab comes back;
+- windows held back during desktop mode appearing afterwards (the same
+  path as Ctrl-F2's, not run here: `debug space` keeps the Space away);
+- Ctrl-F2 during the game: out, and not back in until the game ends;
+- display 2 during the game.
+
+**Background test VMs on the owner's screen (2026-12-11).** Two background
+runs showed the guest's Finder windows as host windows on the owner's
+screen, six windows each time, until each VM shut down: 09:54:35 to
+09:59:03, and 10:02:33 to 10:03:05. At 09:55:26 a click of the owner's landed on one: the
+emulator became the active application, and the guest got a 1 s drag. No
+mouse grab and no Space.
+
+- **Cause:** the scripts sent testctl's `debug space on` and `debug
+  nooverlay on` once the guest hooks were in. The Finder opens its windows
+  about 10 s before that, and `debug space` only holds back windows made
+  after it.
+- **Fix:** `SEAMLESS_DEBUG=space,nooverlay` in the environment sets the
+  switches before the overlay window is made. The overlay is then made
+  hidden, and every host window is held back from the first one. The
+  switch is documented in AGENTS.md.
+- **An outside check:** a separate process polls the host's on-screen
+  window list (`CGWindowListCopyWindowInfo` with on-screen-only) every 80
+  ms. It kills the test VM's process at once if that process has any
+  window on screen.
+  - Tested on a throwaway copy of the VM, with a build without the switch
+    and sound off: the overlay was caught and the process killed 15 ms
+    after the guest reset, before any boot screen was drawn. The process
+    was gone 11 ms after the kill, and the slowest poll took 44 ms.
+  - With the switch, from launch to shut-down: 2,808 polls, no window of
+    the VM on screen.
+- From the code, not seen: the overlay's resign-key observer (from the
+  transparent window code) hides and shows the window again. An overlay
+  hidden by testctl while it was the key window could come back. Made
+  hidden from the start, it never becomes key.
 
 ## 4. Testing
 
