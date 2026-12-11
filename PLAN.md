@@ -2493,7 +2493,8 @@ Tests:
   | Still | 1 | 0 | 0 | 1 | 0 | – | the same as with `GL_SWAP_WAIT=1` |
   | Stop | 9,786 | 0 | 9,745 | 41 | 0 | – | the window the same (red) |
   | Paint, 4 runs | 7,862–10,534 | 0 | all but 35–51 | 35–51 | 0 | 3,200 pixels in 2 runs | the rectangle whole, over a whole frame, in all 4 |
-  | Dispose | 10,112 | 0 | 10,077 | 35 | 0 | – | the same as with `GL_SWAP_WAIT=1` |
+  | Dispose, 4 runs | 10,112–10,645 | 0 | the rest | 23–41 | 1, in 3 runs | – | the same as with `GL_SWAP_WAIT=1` in all 4 |
+  | Once, 2 runs | 52,031–52,319 | 1,274–1,318 | the rest | 177–195 | 0 | 3,200 pixels, once | – |
   | Test, pointer moved over it 60 times | 45,040 | 0 | 44,847 | 193 | 0 | – | – |
 
   - Outside the window, the idle shots differ only in the menu bar's
@@ -2505,7 +2506,15 @@ Tests:
     or closes its window. Otherwise it is due at the next VBL, after the
     paint or the close. In the second case Paint's merge leaves the
     rectangle to the guest (2 of the 4 runs), and Dispose's picture is
-    dropped.
+    dropped (3 of 4), with nothing written through the closed window's
+    port.
+  - Once (`--once`) paints the rectangle once, 3 s in, and draws on. Its
+    first picture after the paint left the rectangle to the guest, its
+    swaps went back to waiting, and after 30 calm swaps and 30 VBLs
+    (about 1,300 swaps at its rate) they stopped waiting again. Under
+    `GL_SWAP_WAIT=1` all 55,255 swaps waited. In both builds the frames
+    after the paint cover the rectangle, as the program draws over the
+    whole window.
   - Overlay: its first early swap's picture left the rectangle to the
     guest, and every swap after it waited, as under `GL_SWAP_WAIT=1`.
     Its 6 s shot is torn: rows 90 to 124 hold a frame without the
