@@ -1838,6 +1838,11 @@ Declined:
   colour), which no host can draw exactly. Seen: 9.0.4's watch (2 such
   pixels) and I-beam (24), and Kid Pix's line, rectangle and oval
   crosshairs (25);
+- in window mode, blank cursors (no pixel shown), which programs set while
+  they draw their own pointer. QuickDraw draws nothing for them, as the
+  host would, and the mouse can then be grabbed (2026-12-11). Seen: Kid
+  Pix's stamp tool. Its text tool sets the same blank cursor (seen
+  accepted before the fix);
 - every cursor while the mouse is grabbed.
 
 Seamless mode keeps its rule: it shows inverting pixels black.
@@ -1891,8 +1896,9 @@ Measured (macOS, Apple silicon, 1024x768 window on a display of density
   - mixer: 4 bits, 9,9;
   - eraser: 1 bit, 8,8;
   - eyedropper: 4 bits, 0,14;
-  - text and stamp: a blank 1-bit cursor, 7,7; the host pointer is
-    hidden and Kid Pix draws the stamp itself;
+  - text and stamp: a blank 1-bit cursor, 7,7. Kid Pix draws the stamp
+    itself. Until 2026-12-11 the blank cursor was accepted and the host
+    pointer hidden; now it is declined (see "Open" below, fixed);
   - line, rectangle and oval: crosshairs, declined.
 
   Off the canvas and over the tool palette Kid Pix sets the arrow, which
@@ -1912,20 +1918,53 @@ Measured (macOS, Apple silicon, 1024x768 window on a display of density
   - When the pointer is swept off the canvas instead, no stamp is left.
 
   It is Kid Pix's response to a pointer that teleports.
+- CPU, 2026-12-11, on the blank-cursor fix:
+  - Method: instructions retired by the emulator process, in Minstr/s
+    (`proc_pid_rusage`), in the Finder at Millions. Each run measured
+    20 s with the pointer still, then 20 s while testctl moved it 4
+    pixels at a time, about 45 moves a second. Three boots per setting,
+    alternating `true`, `false`; one to three runs per boot.
+  - Under load, provisional: Spotlight held the 1-minute load between
+    3.2 and 22.5, and no run had it at 4 or less at both ends. Only the
+    ratios of adjacent boots count:
+
+    | true / false | 5 adjacent pairs | Means, `true` against `false` |
+    |---|---|---|
+    | Pointer still, Minstr/s | 0.99 to 1.01 | 248 against 248 |
+    | Pointer moving, Minstr/s | 0.92 to 0.945 | 290 against 312 |
+    | Pointer moving, CPU | 0.76 to 0.85 | 14.2 % against 18.0 % |
+
+  - So the host pointer costs nothing while still and saves about a
+    third of what moving the pointer costs (42 Minstr/s over still,
+    against 64). Presumably because QuickDraw no longer redraws it into
+    the frame, so the frame does not change: reasoned, not profiled.
 
 Not tested:
 - a Retina display (density 2), where the code scales the image;
 - F5 and the automatic grab by hand: the test window never has the focus;
 - Linux and Windows;
-- CPU cost in Minstr/s: not measured (2026-12-11, the host's load stayed
-  between 6 and 18).
+- CPU at a load of 3 or less (above: measured under load only).
 
-Open: an accepted blank cursor (Kid Pix's stamp and text tools) counts as
-a pointer the host draws, though the host shows nothing. So F5 is
-refused and the automatic grab waits while it is set. A game that hides
-its pointer with a blank cursor, not `HideCursor`, would not grab, where
-before this branch it did. Candidate fix: count a cursor as on the host
-only if it has an opaque pixel. Not yet built or tried.
+Open, fixed 2026-12-11: an accepted blank cursor (Kid Pix's stamp and
+text tools) counted as a pointer the host draws, though the host showed
+nothing. So F5 was refused and the automatic grab waited while it was
+set. A game that hides its pointer with a blank cursor, not `HideCursor`,
+would not have grabbed, where before this branch it did.
+- Fix: in window mode `cscSetHardwareCursor` declines a cursor with no
+  pixel shown ("declined: blank" in `CURSOR_LOG`). QuickDraw then draws
+  nothing, which is exact, and `video_cursor_on_host` is false.
+- Kid Pix's stamp tool on the fix: on the canvas the blank Set is
+  declined, 2 of 2. The canvas holds only the stamp (559 pixels, 29 x 31
+  at the pointer) and is the same, pixel for pixel, as on the first
+  commit with the blank accepted, at the same pointer position. Swept off
+  the canvas, Kid Pix sets the arrow, which goes to the host, and the
+  canvas is blank.
+- The Finder arrow on the fix: accepted and on the host, hot spot 1,1;
+  in two shots with the pointer 300 pixels apart the frame has no arrow
+  at either place.
+- F5 by hand: not tried (the test window never has the focus). Reasoned
+  from the code: after a declined Set `video_cursor_on_host` is false, so
+  `grab_mouse` no longer refuses.
 
 Possible follow-up: SDL can show inverting pixels in a monochrome cursor
 on Windows and X11. There the I-beam and the crosshairs could go to the

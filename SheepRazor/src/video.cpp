@@ -406,7 +406,9 @@ static bool cursor_logging(void)
  *  declines a cursor, QuickDraw draws that cursor into the frame itself and
  *  sends no Draw for it. So a cursor goes to the host only if the host can
  *  show exactly what QuickDraw would draw; otherwise it is declined, and the
- *  host hides its pointer over the guest screen. PLAN.md, "Hardware cursor".
+ *  host hides its pointer over the guest screen. In window mode a blank
+ *  cursor is declined too: QuickDraw draws nothing for it either, and the
+ *  mouse can then be grabbed. PLAN.md, "Hardware cursor".
  *
  *  The image: a PixMap and a mask BitMap, 1 = opaque. A black-and-white
  *  cursor (no 0x8000 in rowBytes) is 16 x 16 at 1 bit: where the mask is 1,
@@ -508,6 +510,7 @@ static const char *decode_cursor(uint32 cursor, video_cursor &out, bool &bw)
 	out.height = h;
 	out.hot_x = out.hot_y = 0;
 	out.inverted = 0;
+	int shown = 0;		// Pixels that are not transparent
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {
 			const bool opaque = cursor_bit(mask, mask_rb, x, y);
@@ -542,10 +545,19 @@ static const char *decode_cursor(uint32 cursor, video_cursor &out, bool &bw)
 				p = 0xff000000;		// Inverts what is behind it; black where that cannot be done
 				out.inverted++;
 			}
+			if (p)
+				shown++;
 		}
 	if (out.inverted && (video_cursor_caps & VIDEO_CURSOR_EXACT)) {
 		snprintf(why, sizeof(why), "%d pixel%s invert the screen", out.inverted, out.inverted == 1 ? "" : "s");
 		return why;
+	}
+	if (shown == 0 && (video_cursor_caps & VIDEO_CURSOR_EXACT)) {
+		// A blank cursor, set by programs that draw their own pointer (Kid
+		// Pix's stamp). QuickDraw draws it exactly as the host would:
+		// nothing. Declined, it is not a pointer the host draws, so the mouse
+		// can still be grabbed (video_cursor_on_host).
+		return "blank";
 	}
 	return NULL;
 }

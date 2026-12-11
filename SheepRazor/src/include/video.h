@@ -133,7 +133,7 @@ extern video_cursor MacCursorImage;
 // called only while video_can_change_cursor().
 enum {
 	VIDEO_CURSOR_COLOR = 1,		// Shows MacCursorImage, colour cursors too, and follows every change of it and of cursorVisible
-	VIDEO_CURSOR_EXACT = 2		// Declines cursors with inverting pixels, which the host cannot draw; QuickDraw draws them
+	VIDEO_CURSOR_EXACT = 2		// Declines cursors with inverting pixels, which the host cannot draw, and blank ones; QuickDraw draws them
 };
 extern uint32 video_cursor_caps;
 extern volatile bool video_cursor_hidden;	// The host hides its pointer now (mouse grabbed): decline every cursor
