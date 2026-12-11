@@ -332,7 +332,7 @@ static void seamless_draw_blank_menubar(int w, int h)
 	if (seen && mbar > 0)
 		drawn = true;
 	const bool hidden = drawn && mbar == 0;
-	static int last_mbar = -1;
+	static int last_mbar = 0x10000;		// No height read yet: out of int16's range
 	if (mbar != last_mbar) {
 		seamless::DebugLog("guest menu bar height %d", mbar);
 		last_mbar = mbar;

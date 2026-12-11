@@ -880,6 +880,12 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 				changed = true;
 			}
 
+			// Logged when the picture changes, or another display is given it
+			static const VidLocals *set_on = NULL;
+			if (changed || set_on != csSave)
+				VideoLog("cursor %s on display %d", changed ? "picture set" : "picture given", ctx->x ? (int)(ctx->x - extras) + 2 : 1);
+			set_on = csSave;
+
 			// Set new cursor image
 			if (!video_can_change_cursor())
 				return controlErr;
@@ -900,6 +906,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			int32 oldX = csSave->cursorX;
 			int32 oldY = csSave->cursorY;
 			uint32 oldVisible = csSave->cursorVisible;
+			const int display = ctx->x ? (int)(ctx->x - extras) + 2 : 1;
 
 			csSave->cursorX = ReadMacInt32(param + csCursorX);
 			csSave->cursorY = ReadMacInt32(param + csCursorY);
@@ -907,7 +914,25 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			bool changed = (csSave->cursorVisible != oldVisible);
 			if (changed)
 				VideoLog("cursor %s on display %d at %d,%d (shown on any display: %s)", csSave->cursorVisible ? "shown" : "hidden",
-					ctx->x ? (int)(ctx->x - extras) + 2 : 1, (int)csSave->cursorX, (int)csSave->cursorY, VideoCursorShown() ? "yes" : "no");
+					display, (int)csSave->cursorX, (int)csSave->cursorY, VideoCursorShown() ? "yes" : "no");
+
+			// The display the cursor was last drawn on. Coming from another
+			// one, the cursor is the same, and so is its hotspot: this
+			// display's last position and hotspot are from before, and the
+			// inference below would compare positions on two displays.
+			static const VidLocals *drawn_on = NULL;
+			const bool crossed = csSave->cursorVisible && drawn_on && drawn_on != csSave;
+			if (csSave->cursorVisible)
+				drawn_on = csSave;
+			if (crossed && csSave->cursorHotFlag) {
+				VideoLog("cursor came to display %d at %d,%d: hotspot %d,%d kept (this display had %d,%d, last at %d,%d)", display,
+					(int)csSave->cursorX, (int)csSave->cursorY, MacCursor[2], MacCursor[3], (int)csSave->cursorHotX, (int)csSave->cursorHotY,
+					(int)oldX, (int)oldY);
+				csSave->cursorHotX = MacCursor[2];
+				csSave->cursorHotY = MacCursor[3];
+				oldX = csSave->cursorX;
+				oldY = csSave->cursorY;
+			}
 
 			// If this is the first DrawHardwareCursor call since the cursor was last set (via SetHardwareCursor),
 			// attempt to set an appropriate cursor hotspot.  SetHardwareCursor itself does not know what the
