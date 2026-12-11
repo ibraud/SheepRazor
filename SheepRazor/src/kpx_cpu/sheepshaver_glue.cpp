@@ -838,7 +838,11 @@ static bool sheepshaver_jit_page_mapped(uint32 ea)
 	static uint32 psize = 0;
 	if (!psize) psize = (uint32)getpagesize();
 	uint32 page = ea & ~(psize - 1);
+#ifdef __APPLE__
 	char v = 0;
+#else
+	unsigned char v = 0;	// Linux declares the vector unsigned
+#endif
 	return mincore((void *)Mac2HostAddr(page), psize, &v) == 0;
 }
 

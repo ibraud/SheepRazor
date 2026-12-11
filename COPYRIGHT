@@ -106,6 +106,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/MacOSX/config/config-macosx-aarch64.h
   SheepRazor/src/Unix/Makefile.in
   SheepRazor/src/Unix/autogen.sh
+  SheepRazor/src/Unix/configure.ac
   SheepRazor/src/Unix/main_unix.cpp
   SheepRazor/src/Unix/prefs_editor_gtk.cpp
   SheepRazor/src/Unix/user_strings_unix.cpp
