@@ -949,9 +949,10 @@ Settled before steps 2 to 4 (2026-12-08), from what was seen so far:
   too. So each display's rectangle is read back from the guest after
   every Display Manager call, and a table holds guest rectangle and host
   origin per display.
-- **Millions of colours only on the displays after the first** (built):
-  they have no colour table on the host. The guest starts and resizes
-  with the one depth.
+- **Depths on the displays after the first** (built): at first millions
+  of colours only, with no colour table on the host. Since 2026-12-11 they
+  offer the first display's six depths, each display with its own colour
+  table (see "Display 2 offered only Millions of Colors" in section 3).
 - With one display nothing may change: the main device is at 0,0. First
   thing to check after each step, since the everyday VM runs this code.
 - Known gap to come: menus and drag outlines on a display other than the
@@ -1039,8 +1040,9 @@ Not done or not checked:
 - Nothing of this was seen by a person: real clicks and drags on the
   second display, the pointer crossing between displays, how it looks
   when the overlay appears.
-- The guest's displays must be asked for with `displays N`; it does not
-  follow the number of host displays at startup.
+- ~~The guest's displays must be asked for with `displays N`; it does not
+  follow the number of host displays at startup.~~ Fixed 2026-12-10 on
+  macOS: without the item, one per host display at startup.
 - The main guest display is always the host's primary display. If the
   guest makes another display its main one (menu bar moved in Monitors),
   the menu bar is not shown.
@@ -2765,6 +2767,741 @@ JIT, RAVE and OpenGL on and no GL program running.
 - **Not covered:** the bounded wait for an OpenGL or RAVE picture
   (fix 2), with no GL program here. Its earlier figure stands: no
   timeouts, longest 2.4 ms.
+
+### Seamless fixes: desktop mode, mouse grab, displays (branch seamless-fixes, 2026-12-10)
+
+Four goals from the owner: the menu bar missing after desktop mode
+(Ctrl-F2) and back; glitches and Finder window order in desktop mode;
+the mouse grab for a full-screen game started from seamless mode; working
+multi-display. Plus the anomaly below. Tested first in a background VM
+(`open -g`), so not in the real full-screen Space (entering it needs the
+emulator to be the active application). A foreground run with the Quake
+III demo followed, further down. What needs a person is listed at the
+end.
+
+**The anomaly.** After a seamless session with the 0.1.0 build,
+hostcheck counted 5 guest windows against 7 host windows. Two of the
+extra ones were a 3440x1440 "SheepRazor" window at alpha 1 and a 3440x32
+window at alpha 0 at y=-32. That is what macOS shows for a window in a
+full-screen Space: the window at display size, and the title-bar window
+above the screen. So the overlay was still full-screen. That matches the
+missing menu bar: the guest's menu bar is drawn by the overlay. Two
+causes, neither confirmed:
+- The way out of the Space asked to leave once only. If the request was
+  lost (the Space still animating in, the application inactive), the
+  overlay stayed in the Space.
+- hostcheck counted the host windows of every SheepRazor process, and
+  several VMs were running.
+
+Changes:
+- hostcheck now counts only the windows of the process listening on the
+  port (`lsof`), with `--pid` and `--label` to choose by hand, and
+  reports desktop mode.
+- The way out of the Space asks again every 3 seconds until the overlay
+  is out. It also leaves from any state when desktop mode was switched
+  off. On the way back the overlay's collection behaviour is put back as
+  it was before the Space, and its size, position and contents are set
+  again. The log says what the overlay is a second later
+  (`seamless_overlay_describe`).
+
+**Window order in desktop mode.** A window shown while the Space is
+active lands on that Space, over the guest screen, and its host order no
+longer matches the guest's. Now host windows made during desktop mode
+are made but not shown (`HostWin::held`). When desktop mode ends they are
+shown, all windows are placed again, and for 90 ticks host order changes
+are not taken for user raises (`space_quiet`), so restacking sets the
+order. testctl `debug space on|off` makes the host code act as if in
+desktop mode without the Space, for tests. Checked that way: a Finder
+window opened during "desktop mode" was held back (hostcheck 5 guest, 4
+host), shown afterwards (5/5, order right); a back window raised during
+it ended in the right order (6/6); the same with two guest displays.
+
+**Mouse grab.** Seamless mode never grabbed the mouse (`want = false` in
+`auto_mouse_grab`), so a game reading the mouse through its own ADB
+handler (InputSprocket) got no movement. Now the automatic grab works as
+in window mode:
+- "the window has the focus" means any of our windows (the game's host
+  window holds it, seldom the overlay);
+- SDL keeps relative mode per window, in force while that window has the
+  focus, so a grab is set on all our windows, and the VBL tick keeps new
+  ones in step;
+- while grabbed the overlay takes every press over the main display: the
+  hidden host pointer stands still, and a press let through would land in
+  another application;
+- presses skip the seamless filtering and the right-button-as-Control
+  conversion while grabbed.
+
+The host cursor is hidden while grabbed. Seamless mode has no guest
+cursor of its own to draw, so a game that shows the system's arrow
+while it holds the mouse shows none. Grabs and releases go to
+SEAMLESS_LOG with the focus window. Checked only that nothing grabs
+without such a handler: the Finder and Kid Pix Studio Deluxe (full
+screen) keep the system's handler (testctl `adb`). That test disk has no
+InputSprocket game. The Quake III demo was tried later, in the foreground
+run below.
+
+**Displays.** Without `displays N`, seamless mode on macOS now gives the
+guest one display per host display at startup, up to four. The count is
+taken in VideoInit, before the guest builds the name registry.
+`displays 1` keeps one (checked: `xd list` gives `ok 0`). With the
+development Mac's two displays the guest got a second display. It took
+the built-in display's size less its menu bar, 1512x949, and sat at
+3440,491 on the host. That is all that was checked for this goal: the
+default count, one log line, `xd list`, and one hold-back test with two
+displays. The other gaps of model C stand: desktop mode shows the main
+display only; the main display is always the host's primary; 3 and 4
+displays and mixed scales are untested; nobody has looked at it. The new
+default puts a guest display on the built-in screen of a two-display
+Mac, at about 9% of a core idle (measured above).
+
+Decided by the owner (2026-12-10): the guest's displays mirror the
+host's, in number and in size, and this stays the default. For now the
+following are acceptable:
+- needing `displays N` where mirroring cannot be automatic;
+- the idle cost of each extra display.
+
+Both are interim. The goal is to mirror the host's displays
+automatically, at no idle cost when nothing changes on an extra
+display.
+
+**Seen, not resolved** (three of these were dealt with later that day;
+see "Follow-up in a background VM" below):
+- hostcheck fails on a full-screen guest window. With Kid Pix up, the
+  guest window was (-6, 8, 3453, 1439), the host window (0, 10, 3440,
+  1430): the host window is clipped to the display. hostcheck should
+  clip as well. *Fixed later the same day.*
+- Once, on the first boot of the grab build, "Sorry, a system error
+  occurred. unimplemented trap" came up after Disk First Aid. The disk
+  had been left unclean by stopping the emulator. Fresh copies of the
+  disk booted cleanly with the same build and the next one. Cause not
+  established.
+- A background VM's overlay takes the mouse when the user's pointer is
+  in its menu bar strip (SEAMLESS_LOG: "app inactive, overlay visible
+  TAKING-MOUSE" at pointer 3085,35). Known from earlier work on
+  pass-through; it matters when tests run beside the user. *A misreading:
+  that overlay is not on screen in a background VM. The window that took
+  the mouse was the second display's overlay; fixed later the same day.*
+- The grab changes are not limited to macOS, and were built only there.
+  The Windows build gets them untested.
+
+**Checked in the foreground, with the Quake III demo (2026-12-10, later
+the same day).** The owner allowed a foreground run. Setup:
+- a `cp -c` copy of the Quake VM's disk, with RAVE and OpenGL on and no
+  `displays` line;
+- two host displays: a 3440x1440 primary and the built-in 1512x982;
+- testctl on port 5941, and no host input events of any kind;
+- the application activated with `open -a` on the build's own path,
+  since entering desktop mode needs it active.
+
+Evidence came from SEAMLESS_LOG, hostcheck, a list of our host windows
+(CGWindowList) and `screencapture -l` of our windows only. There were
+three boots:
+- one before the display fix below;
+- two after it. On the last of these, the cycles began only once the
+  guest had placed display 2 ("display call 1 on driver -52 (3440,481)").
+
+1. *Menu bar after desktop mode.* Three round trips with testctl
+   `desktop on|off` (the flag Ctrl-F2 toggles), on each boot. Every
+   time:
+   - "in the Space after 1 ticks";
+   - "back after 46 ticks";
+   - the overlay a second later at level 25, on the active Space, not
+     full-screen, alpha 1, 3440x1440, application active;
+   - hostcheck passing for every guest window (5/5 to 7/7, depending on
+     the windows open);
+   - our windows the overlay plus one per guest window, with no 3440x32
+     title-bar window;
+   - "asking again" never needed.
+
+   A capture of the overlay alone on the fixed build, after the third
+   round trip, shows the guest menu bar (Apple menu, File, Edit, View,
+   Special, Help). It is opaque in rows 10–29, with rows 0–9 black and
+   the rest transparent.
+2. *Window order.* During desktop mode a Finder folder was opened by
+   double-click, then an older window was clicked to the front. The new
+   window was held back ("host window 'Extras' held back"). On return:
+   - "desktop mode over: 7 host windows, 1 of them held back";
+   - hostcheck exit 0, which includes the front-to-back order, at 7/7.
+3. *Mouse grab.* MacQuake3 was started from the Finder, three times.
+   - The grab came 1.0–1.1 s after the double-click. The game's
+     InputSprocket handler goes in at launch, before any game window
+     (`adb` "replaced"). The focus window at that moment was one of ours
+     (a Finder window's, or the overlay).
+   - Relative mode went on for all 8 of our windows, and for Quake's new
+     ones as they came.
+   - Quake drew its 1024x768 picture in a host window of its own
+     (1026x770, in front of black backdrops over both displays). A
+     capture of that window shows the game's id intro.
+   - Typing `quit` in its console: "let go (the program is gone)",
+     relative mode off, the system's handler back, the Finder's windows
+     6/6.
+   - testctl `grab letgo` (new) sets the flag Ctrl-F5 sets; it does not
+     go through the hotkey itself. Result: "let go (by hand)"; still let
+     go 3 s later with the game's handler in; the flag cleared when the
+     game quit.
+   - Focus moved away with `open -a Terminal` (the application in front
+     before ours), then back with `open -a` on our build:
+     - "let go (the window lost the focus)" and relative mode off for all
+       10 windows;
+     - 80 ms after coming back, "grabbed for the program" and relative
+       mode on again.
+
+   The user's pointer was held for at most 10 s each time.
+4. *Second display.* testctl `drag` took 'Quake 3 Demo' by its title bar
+   from the main display onto the second (guest 3440,481, host
+   3440,491).
+   - Its host window came up at 3542,593 on the built-in display.
+   - A capture of that window shows it drawn whole, at 2x.
+   - hostcheck 6/6.
+   - Dragged back, likewise.
+   - Each move to another display makes a new host window.
+
+Afterwards the guest was shut down with the power key (`key 127`) and
+Return. Each time the emulator quit within 3 s, leaving no dialog and no
+Space.
+
+**Found and fixed in that run:** each Ctrl-F2 resized and moved the
+guest's second display twice. The application reads the built-in
+display's menu bar as 33 rows outside desktop mode and 32 inside it
+(`seamless_host_menubar_height_at`). An outside process read 32 both
+outside desktop mode and inside it. So display 2 went 1512x949 →
+1512x950 at 3440,480 and back. On each change the guest remade windows:
+the Control Strip every time, and once the Finder's 'Quake 3 Demo'
+window. Desktop mode then held those back as new windows.
+
+Now each extra display keeps, for the length of desktop mode, the menu
+bar height it had before.
+
+On the first boot after the fix, display 2's one-time placement after
+boot fell inside the first round trip, so that round trip shows an
+"asked to move" line. The later round trips, and all three on the last
+boot, gave:
+- no "rows of menu bar", "asked to move" or "display call" lines;
+- the same host window numbers throughout;
+- "0 of them held back" (in check 2, only the new window).
+
+**Seen in that run, not resolved:**
+- Launched without `-g`, the application was active for 1.5 s, then the
+  Terminal came back in front.
+- After boot, the guest has display 2 at 3440,0 for 20–40 s, until its
+  hooks are alive and it is moved to 3440,481 ("the guest has it at
+  3440,0; asked to move it"). Until then the guest's idea of where
+  display 2 lies differs from the host's.
+- testctl: a menu held open with `down` closes again within about a
+  second, so Special > Shut Down could not be chosen that way.
+- In the Mac OS 9 Finder Cmd-N is New Folder, not a new window. Two empty
+  folders were left in Quake 3 Demo on the test copy.
+- The grab begins while Quake is still loading, before its window shows.
+- testctl calls into `video_sdl3.cpp` (`SeamlessFakeLayout`,
+  `seamless_set_fake_extra`, and now the grab calls) with no stub
+  elsewhere. A Unix build without `--with-sdl3` would miss these symbols
+  at link time. Not tried. *Stand-ins added later the same day.*
+
+**Needs the owner's hands (not checked):**
+- Pressing the real Ctrl-F2 key. testctl set the same flag; what the key
+  adds is the hotkey path and the key's own release.
+- In the game:
+  - the view should follow the mouse (no host input was sent, so no
+    movement reached it);
+  - the real Ctrl-F5 should let go and hold;
+  - Cmd-Tab away and back. The same focus change by `open -a` let go and
+    grabbed again, but the key itself was not pressed.
+- The pointer crossing onto the second display by hand, and a window
+  dragged there with the mouse.
+
+**Follow-up in a background VM (2026-12-10, evening).** The owner was
+away. Every run was `open -g`, with testctl on port 5941, the same two
+host displays, and no host input events.
+
+- *Link failure without SDL3* (`b69cf437`). Stand-ins for the six
+  functions a build without SDL3 video or seamless mode lacks:
+  `VideoMouseGrabState`, `VideoMouseLetGo`, `SeamlessFakeLayout`,
+  `seamless_set_fake_extra` and `seamless::HostOverlayShot` in
+  testctl.cpp, and `video_new_display_size` in video.cpp. Each is
+  defined under the opposite of the condition round the real one.
+  - Checked by compiling the files that use them with `-UUSE_SDL3
+    -UENABLE_SEAMLESS` and reading the symbols with `nm`: all six now
+    resolve.
+  - No Linux configure or link was run.
+- *hostcheck and windows cut by a display* (`b3dd672e`). Each guest
+  window is now cut to each display, as `HostFrame` does, and the pieces
+  are compared display by display. Host windows are assigned to the
+  display whose host rectangle holds them. The displays come from a new
+  testctl command, `seamless displays`. An emulator without that command
+  gets the old check. Checked with 'Quake 3 Demo' dragged by testctl:
+  - plain layout: 7/7;
+  - across the two displays (guest 3300–3717, 592–839): 8 pieces, 8 host
+    windows;
+  - partly off display 2's right and bottom edges: 7/7. The old
+    hostcheck failed on that layout (host window 352x138 against the
+    guest's 417x247);
+  - partly off the main display's left edge ('Applications' at x = -90):
+    7/7, where the old hostcheck failed.
+- *A background VM taking the mouse* (`6cd887cf`). The earlier entry
+  misread the log. In a VM that never came forward the main overlay is
+  not on screen: the host hides it (`hidesOnDeactivate`), even though
+  `isVisible` stays true and the log says "visible". The culprit was
+  the second display's overlay. While a testctl press was held it came
+  up solid over the whole built-in display (1512x949 at 3440,491,
+  layer 0), and clicks there went to the emulator. It is now shown only
+  while the emulator is the active application.
+  - Before the fix it was on screen 0.4 s into the press. After it, no
+    such window in 1.2 s.
+  - Not checked since the change: that it still comes up during a press
+    when the emulator *is* active. That needs the application
+    activated.
+- *Crash once at boot.* On one boot in about nine on this branch
+  (JIT on, before the guest hooks went in), the Finder ran 68k code as
+  PowerPC at 5003187c ("Illegal instruction" lines, then "guest bad
+  access skipped: pc 50031890", Ticks 1040). It jumped to 4e058048. The
+  emulator then died in its own fault report: `dump_disassembly`, called
+  from `sigsegv_handler`, read the unmapped guest address
+  (SheepRazor-2026-12-10-162609.ips). The next boot of the same disk was
+  clean. Not investigated.
+- *Display 2 at 3440,0 after boot.* The cause, from the guest's
+  `Display Preferences` file: its 'scrn' resource, written at install
+  (2026-12-07), holds one display. A display with no saved place starts
+  to the right of the main one, top edges level. `DMMoveDisplay` called
+  with no display state moves it but does not save the arrangement: the
+  file was still dated 2026-12-07 after many moves. The move itself waits
+  for the guest hooks, which go in once windows have been up 600 ticks
+  (installing sooner crashed the guest). That gives about 18 s after
+  display 2 appears, 31 s after launch. Mac OS 9.0.4 exports
+  `DMSaveScreenPrefs` (`reserved1, saveFlags, reserved2`; selector
+  $0632 in Universal Interfaces' Displays.h).
+
+  Fix (`c9d0a6c6`): after a successful move, the guest call also makes
+  `DMSaveScreenPrefs(0, 0, 0)`. Tried on a fresh copy of the test disk:
+  1. First boot: "display arrangement saved: result 0". After shutdown
+     the file is dated that day and holds a second 'scrn' resource (ID
+     2558) with two entries: the main display at 0,0–3440,1430 and
+     display 2 at 3440,481–4952,1430. The old 'scrn' (ID 3114, one
+     entry) stays.
+  2. Second boot: the first "display 2" line reads 3440,481 on the
+     canvas, 13 s after launch. There was no move request, no display
+     call and no second save.
+  3. Window mode (`screen win/1024/768`) on the same disk: 1024x768, the
+     usual desktop, no dialog.
+  4. Seamless with `displays 1` on the same disk: one display,
+     3440x1430, hostcheck 7/7, no dialog. The desktop showed a plain
+     colour without its pattern. A control boot of an unsaved copy with
+     `displays 1` showed the same, so the save did not cause it. Not
+     investigated.
+
+  The new 'scrn' also records the depth mode as $85 (32-bit), where the
+  old one has $83 (8-bit). What that does to a later boot at another
+  depth was not tried. The guest's Display Preferences file is now
+  written whenever the host moves a display, `dm move` included.
+- *hostcheck saw no host windows, twice.* Right after the left-edge
+  drag, hostcheck twice found 0 host windows for the VM over about 15 s.
+  The log had just placed 7, and a third run passed 7/7. Cause unknown.
+
+**The owner's hands-on test of PR #3, and three fixes (2026-12-11).**
+Passed by hand: Ctrl-F2 round trips (the menu bar stays on return), and
+the Quake III demo (it runs; mouse input is good). Not tried, by the
+owner's choice: more than two displays, other hosts. Three faults:
+
+1. *The cursor vanished over guest windows on the second display.* It
+   still worked, unseen. Cause: `video_set_cursor` showed or hid the host
+   cursor by the first display's `cursorVisible` alone. Each display's
+   driver gets its own `cscDrawHardwareCursor`: as the pointer crosses,
+   the display it leaves hides the cursor and the one it reaches shows
+   it. On display 2, display 1's says hidden, and SDL hid the cursor,
+   which on macOS means inside our windows only (cursor rects). Fix: shown
+   while any display shows it (`VideoCursorShown`).
+
+   Checked in a background VM with VIDEO_LOG and the new testctl
+   `cursor` (guest, SDL, each display, hotspot): with the guest pointer
+   moved to display 2, "cursor shown on display 2 at 559,399", display 1
+   hidden, and `ok guest 1 host 1 displays 0 1`. Back on display 1,
+   `displays 1 0`, host still 1. Before the fix SDL's state would have
+   been hidden on display 2. That the cursor is seen there is for the
+   owner to check by hand: a background VM shows no cursor.
+
+   The same crossing broke the hotspot guess. The driver infers a new
+   cursor's hotspot from the move between its hidden and shown draws
+   (`cscDrawHardwareCursor`), per display. On a display the pointer has
+   just reached, the "old" position and hotspot are from its last visit,
+   so a guess could compare positions on two displays. Now, when the
+   pointer comes from another display, the hotspot it had there is kept
+   ("cursor came to display N ... hotspot kept" in VIDEO_LOG). The
+   `cursor` readback gives the hotspot (8,8 for the watch during boot,
+   1,1 for the arrow), but no cursor other than the arrow was moved
+   across displays: that is on the owner's list. In the Quake III demo
+   `cursor` read `guest 0 host 0 displays 0 0` from the game's start to
+   its quit: the game stays cursor-free.
+2. *The empty menu bar stayed on over the full-screen game.* Our
+   placeholder came back whenever the guest's menu-bar rows turned black
+   ("guest screen black" at 07:07:30 in the owner's log, 2 s after the
+   grab), which also happens when a game blanks the screen.
+
+   A first fix kept it off while MBarHeight (0x0BAA) read 0, counting the
+   height only once the guest's menu bar had been seen with a height since
+   the guest last started (`seamless::ResetCount()`): during start-up it
+   reads 0xFFFF, then 0 (07:29:33 to 07:29:42 on the test boot) with no
+   menu bar hidden. In the Quake III demo, in a background VM from
+   07:55:24 to 07:56:30, the height was 0 from the game's start, "guest
+   screen black where its menu bar goes" was logged, and no placeholder
+   was drawn. On quitting, the height went back to 20 at 07:56:29.672
+   with the screen still black, to 0 at 29.718, and to 20 for good when
+   the guest drew its menu bar at 30.755: the placeholder flashed for
+   46 ms.
+
+   So the height is not the test of a hidden menu bar. Kept (8187db13):
+   the placeholder shows only until the guest's own menu bar is first
+   seen, with a height, after each start. Black rows after that are a
+   program's, and when the program is done the guest draws its menu bar
+   again itself, which is what brings one back. The height only guards
+   the start: through a restart the old menu bar stays on the screen (the
+   rows did not turn black in two restarts, so no placeholder shows there,
+   as before), and the height reads -1, then 0, until the guest's own is
+   up. Checked on a boot and a restart with the new log line "the guest's
+   menu bar is up since it started (height 20)": at 08:04:18.974, 10.7 s
+   after the reset, and after the restart at 08:04:42.863, 10.6 s after
+   its reset, not earlier. The Quake run had no reset between the game's
+   start and its quit, so the latch could not have dropped there. This
+   final form was not run against Quake (see below); it is on the
+   owner's list.
+3. *Ctrl-F5 in the Finder left no cursor.* In seamless mode the host
+   cursor is the guest's, and a grab (SDL relative mode) hides it and
+   holds it still. The owner's press at 07:11:55 put relative mode on for
+   all 7 windows. Two ways out were weighed: a cursor shown during the
+   grab, or the hotkey only letting go. The first would mean a hidden but
+   moving pointer drawn by us, against SDL's own warping in relative mode,
+   and risk to Quake's input, which works; and it cannot be checked in a
+   background VM. Chosen: in seamless mode Ctrl-F5 grabs only while a
+   program has replaced the ADB mouse handler (`ADBMouseHandlerReplaced`),
+   as InputSprocket games do; otherwise it only lets go. Window mode
+   grabs as before, since the guest draws its own cursor there.
+
+   Checked with testctl `grab hotkey` (new; it presses the hotkey on the
+   redraw thread) in the Finder: "mouse: hotkey: not grabbed, as no
+   program has replaced the mouse handler", `grabbed 0`, cursor state
+   unchanged. Letting go and grabbing again in a game with the hotkey is
+   left to the owner: a background VM gets no grab.
+
+The test VM ran at 26–33% CPU idle in the Finder (seamless, two
+displays, JIT on), over the 20% asked of a second emulator during another
+branch's timing slot.
+
+*A background VM's full-screen game comes to the front.* The Quake run
+was in a VM opened with `open -g`, reniced, while the owner was at the
+Mac. When the game went full-screen (07:55:28) its black 3440x1430
+window covered the main display, in front of the other apps. Our app was
+then activated, probably by a click on that window, and grabbed the mouse
+twice: 07:55:32.043 to 33.250, and 07:55:36.241 to 42.292, relative mode
+on for all 10 windows; a click at 07:55:34.201 went to the guest. So no
+full-screen game is to be run in a background VM while someone is at the
+host. Whether a game's full-screen window should come in front while the
+emulator is not the active app is a product question, not changed here.
+
+**Windows redrawn slowly on the second display (2026-12-11).** The owner,
+on 9b46ffed: a Finder window dragged on the main display moves with no
+visible redraw; on display 2 it redraws line by line, top to bottom, after
+every move, and once more when it goes back to the main display.
+
+Cause: the JIT's guest loads and stores. Frame-buffer accesses are never
+inlined (ppc-jit.cpp); they call `sheepshaver_jit_safe_load`/`safe_store`
+and the like, which check the address with
+`sheepshaver_jit_access_valid`. That knew RAM, ROM, SheepMem, the kernel
+data and the first display's frame buffer; anything else went to
+`sheepshaver_jit_page_mapped`, a `mincore()` call, at each access. The
+other displays' frame buffers (in the reserved area, mapped read/write
+from the start, `vm_init_reserved`) were not listed, so the guest drew
+there at a system call per load or store. The move back to the main
+display redraws the desktop the window uncovers on display 2, hence the
+once more. Fix: `video.cpp` records where the extras' buffers lie
+(`video_extra_start`/`_end`, from the first extra's initialisation, all
+`VIDEO_EXTRA_MAX` of them) and the check accepts that range. Not the
+interpreter's path, and not frame-present's code.
+
+Measured in background VMs (seamless, two displays, JIT on, both displays
+at Millions: display 1 3440x1430, display 2 1512x949, depth mode 0x85),
+the Finder's Applications window (list view) dragged by testctl 600 pixels
+across, four times on each display, and the time from the release to the
+last frame in which that display changed (a temporary per-display count of
+changed frames in `seamless_host_frame`, since removed):
+
+| | display 1 | display 2 |
+|---|---|---|
+| before, per drag | 33, 43, 82, 94 ms | 229, 235, 240, 243 ms |
+| after | 57, 63, 76, 81 ms | 11, 13, 34, 39 ms |
+| frames changed per drag, before | 23–29 | 33–36 |
+| after | 22–29 | 19–22 |
+
+Before the fix, `sample` during display-2 drags found `mincore` in 2092
+samples under the safe-store and safe-load calls, and none during
+display-1 drags; after it, none. Host instructions per drag (one boot
+each): display 1 3215 M, display 2 5467 M before; display 2 3189 M after.
+That the line-by-line redraw is gone is for the owner to see: a background
+VM's windows are not on screen.
+
+The range accepted is the extras' three fixed slots in the reserved area,
+in use or not. That area is mapped read/write when the emulator starts
+(`vm_init_reserved`, or with the RAM in `vm_acquire_internal`) and never
+released or remapped: on these hosts `vm_release_framebuffer` does
+nothing, and a change of mode, depth or size only rewrites a display's
+mode table, not where its buffer is. So the range cannot go stale while
+the emulator runs. *For the merge:* jit-perf (#4) changes the JIT heavily.
+If it moves or renames `sheepshaver_jit_access_valid` or the safe
+load/store helpers, the merge must keep this check of
+`video_extra_start`/`video_extra_end`; without it display 2's drawing
+falls back to a system call per access.
+
+**Display 2 offered only Millions of Colors (2026-12-11).** The owner, on
+PR #3: Monitors offers display 2 Millions of Colors and nothing else. A
+program that needs 256 colours or thousands must be able to run on either
+display. (Different depths on the two displays already worked.)
+
+Cause: the extras' mode tables (`extra_set_size` in `video.cpp`) listed
+`APPLE_32_BIT` only, and the host copied their frame buffers as 32-bit
+pixels. There was no colour table for them.
+
+Change:
+
+- `extra_set_size` lists the six depths, 1 bit to millions, as the first
+  display does. Row bytes are `TrivialBytesPerRow` rounded up to a
+  multiple of 4: QuickDraw wants an even number, and 1512 pixels at 1 bit
+  would give 189.
+- Each extra keeps its own colour table (`ExtraDisplay::pal`, with
+  `pal_gen` counting changes). SetEntries and GetEntries use the
+  display's own table: `mac_pal` for the first, the extra's for the
+  others. SetEntries on an extra counts a change instead of calling
+  `video_set_palette()`, so the first display's colours are not touched.
+  On every display, SetEntries' sequential form now refuses a start and
+  count past entry 255 instead of writing past the table.
+- cscSetMode on an extra changes the depth at the current resolution,
+  through `extra_mode_change` as cscSwitchMode does.
+- No gamma on the extras: cscSetGamma returns noErr, as before.
+- Host side (`video_sdl3.cpp`): each extra's entry carries its depth mode
+  and row bytes, so a change of either lays the canvas out again. At
+  millions the copy is as before. Below it, `seamless_convert_extra`
+  keeps a copy of the display's frame buffer, compares it row by row, and
+  converts only the changed bytes of each row to 32-bit pixels:
+  - thousands widened as `(v<<3)|(v>>2)`, as SDL's table does for the
+    first display;
+  - 1 to 8 bits through the display's colour table.
+
+  The copy is dropped at every new layout and, at 8 bits or fewer, when
+  the display's colour table changes.
+- testctl:
+  - `xd N shot` writes the extra's frame buffer at any depth, through its
+    own colour table;
+  - `xd N canvas FILE` writes what the host canvas holds for that display,
+    taken on the emulation thread after a frame;
+  - `xd list` gives the row bytes.
+
+  `dm depth REFNUM MODE ID` sets a display's depth, MODE 128 to 133.
+
+Tested in a background VM: seamless, `debug space on`, JIT on, two
+displays (3440x1430 and 1512x949), the Finder's Applications window on
+display 2. For each case, `xd 2 shot` (the guest's frame buffer through
+the guest's colours) was compared with `xd 2 canvas` (what the host shows).
+Every Display Manager call returned 0.
+
+| display 2 | display 1 | frame buffer against canvas | display 2's colours |
+|---|---|---|---|
+| millions | millions | identical | 193; desktop 99,99,156 |
+| 256 | millions | identical | 38; desktop 102,102,153, the 8-bit table's nearest |
+| 256 | thousands | identical | as above; 119 pixels changed, the guest's own redraw of the window's title icon |
+| thousands | 256 | identical | 52; the desktop pattern in 5-bit steps |
+| 16, 4, 2 colours | 256 | identical | 12, 4 and 2 colours |
+| millions | 256 | identical | as in the first row, but for the guest's redraw of the title icon and column header |
+| 256, after a 600-pixel window drag on display 2 | millions | identical | as in the second row |
+
+Display 1 at 256 colours kept its own colours (desktop 135,135,179) while
+display 2 kept its own (102,102,153). Every depth the Display Manager set
+was then listed by `xd list` with the expected row bytes (192, 380, 756,
+1512, 3024, 6048).
+
+**A guest restart with display 2 at 256 colours (2026-12-11).** The guest
+keeps a display's depth in PRAM only when the Display Manager saves the
+screen preferences, as Monitors does on a change. Background VM, testctl:
+
+- `dm depth` alone (no save), then Special > Restart: display 2 came back
+  at millions. That is the guest's own behaviour.
+- `dm depth` to 256 colours, then `dm move` (which saves the screen
+  preferences), then Special > Restart: display 2 came back at 256 colours
+  (mode 0x83, 1512 bytes a row) at the same place, 3440,481. Frame buffer
+  and canvas were identical: 40 colours, desktop 102,102,153. The boot
+  reached the menu bar latch 11 s after the reset, with no stall, and kept
+  display 2.
+- A cold start of the emulator afterwards also brought display 2 back at
+  256 colours.
+
+**After the merge of main (2026-12-11).** Main brought the frame
+presentation work: among other things, the other displays are compared 15
+times a second once nothing has changed for 10 seconds. Commit 4f673ba7
+compares a display at 1 to 8 bits as soon as the guest sets its colours, so
+a fade there starts at once. Checked again on the merged head, in a
+background VM:
+
+- a window dragged across display 2 at 256 colours: frame buffer and
+  canvas identical 2 s later (151,537 pixels changed);
+- display 2 switched to thousands: identical, 101 colours.
+
+Not tested, for the owner:
+
+- Monitors itself, offering the six depths for display 2, and its save
+  over a restart;
+- a game at 256 colours or thousands on display 2;
+- a gamma fade on display 2.
+
+The pictures on screen are not tested either: a background VM's windows
+are not on screen.
+
+**Desktop mode for full-screen games (2026-12-11).** The coordinator, after
+the owner's test of PR #3: when a full-screen game starts, switch to desktop
+mode (Ctrl-F2's full-screen Space) on our own, and back when it ends. The
+Space brings the whole screen, and the host's menu bar and Dock out of the
+way.
+
+Choices:
+
+- **Trigger: the guest's menu bar hidden.** That is MBarHeight (0x0BAA) at
+  0 once the guest's own menu bar has been up since it last started (the
+  latch of 8187db13, now kept in an atomic the tick reads), with no menu
+  open. The guest sets the height to 0 while a contextual menu is open, so
+  an open menu does not count.
+  - DrawSprocket games hide the menu bar: the Quake III demo had 0 from
+    its start to its quit.
+  - A game drawing straight to the screen with no window would be missed
+    by a test of windows covering the screen, and in seamless mode such a
+    game shows nothing on the host at all. The menu bar covers it.
+  - DrawSprocket's context going active would be more direct, but it
+    would mean patching DrawSprocket's calls, and it misses games without
+    it. A program hiding the menu bar wants the whole screen in any case.
+- **Debounce both ways** (`seamless::AutoDesktop`, pure and unit tested):
+  - on after 30 ticks (half a second) hidden, short runs of the other
+    value left out (below);
+  - off after 90 ticks (a second and a half) shown. Quake's 46 ms of
+    height 20 at quit, with the screen still black, is 3 ticks;
+  - after any switch, no other for 120 ticks counted while the Space is
+    settled, so the animations in and out cannot churn;
+  - counted only while it is settled: no switch while the Space is on its
+    way in (state 1 before it is reached) or out (state 2), while the
+    application is in the background, or while the guest's button is
+    held. A game that ends while the emulator is in the background leaves
+    the Space when the emulator is in front again.
+- **Leaving only if it turned desktop mode on.** If desktop mode was on
+  when the menu bar went (Ctrl-F2 before or during the half second), it is
+  the user's and stays on. If it goes off while ours (Ctrl-F2, the user
+  taking the window out of the Space, the Space never reached), it is not
+  turned on again until the menu bar has been back for 1.5 s. Off and on
+  again by hand makes it the user's.
+- **A press during the way in** no longer ends desktop mode: the press
+  handler that ends it for a press in a guest window on another Space now
+  waits until the Space has been reached.
+- **The strip above the guest screen.** In the Space the overlay is the
+  display's size and the frame is letterboxed in it. The rows above the
+  guest screen (`seamless_top`) are filled black in present, every frame,
+  and the hint `SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY` is "0", as
+  for Ctrl-F2. From the code: black, never the host's menu bar or desktop.
+  Not seen on a screen.
+- **Display 2.** The Space takes the main display only, as Ctrl-F2 does.
+  The other displays keep their host windows: in the Quake III demo,
+  DrawSprocket's black backdrop window there. Windows the guest opens on
+  them during desktop mode are held back until it ends, as for Ctrl-F2:
+  a known gap.
+- **The pref `autodesktop`**, default true. False keeps a full-screen
+  program among the host's windows, as before; for a test VM on a shared
+  Mac, so that a game cannot move the user's screen into a Space.
+- **testctl:** `poke ADDR HEX` writes guest low memory or RAM (16 bytes at
+  most); `autodesktop on|off` sets the switch; `seamless` adds `auto N` (1
+  desktop mode is ours, +2 the switch is on). With `debug space on`,
+  desktop mode no longer goes into a real Space, and the switch takes the
+  application as active.
+
+**MBarHeight is kept per process.** The Process Manager swaps low-memory
+globals such as MBarHeight at each context switch, and the VBL tick reads
+whichever process is current. Measured in a background VM (process name and
+height sampled through testctl):
+
+- on a fresh boot the Finder and the Control Strip Extension both have 20;
+- background processes get turns of 1 to 3 ticks about every half second;
+- so while a game has 0, the tick reads 20 for a tick or two now and then,
+  and a test's write to 0x0BAA lands in whichever process is current.
+
+Without a filter these turns broke the hidden run about every 30 ticks.
+`AutoDesktop` now leaves out a run of the other value up to 6 ticks long
+(`GLITCH_TICKS`). On the 7th tick the filtered value flips, and its run is
+counted from the start of the contrary run. Three unit tests cover it: a game
+that yields 2 ticks in 30, a background process at 0 behind the Finder, and
+a short run inside a long one.
+
+Tested in a background VM (`debug space on`, so no real Space; testctl
+writes MBarHeight only while the Finder is current, and reads it back),
+before the merge of main:
+
+- on after 0.52, 0.51 and 0.57 s with the menu bar hidden;
+- off after 1.51 and 1.54 s with it back;
+- a 46 ms blip of the menu bar (Quake III's quit) changed nothing;
+- desktop mode set on by hand before the program was left on, not owned;
+- turned off by hand during the program, it stayed off, and came on again
+  for the next program;
+- the pref off (`autodesktop off`) kept it off;
+- a contextual menu (the guest sets MBarHeight 0 itself) opened with no
+  desktop mode;
+- the displays and `xd list` unchanged afterwards; 3 "on" and 2 "off"
+  lines in the log; no Space entered; no host input;
+- during the hidden cases the Control Strip Extension took its turns at
+  20, and the filter left them out.
+
+The same test on the merged head passed but for one wall-clock bound: off
+after 1.82 s against "about 1.5". On after 0.67 s. The switches count guest
+ticks, and the guest's Ticks ran at 45 to 47 a second in this background
+VM at every depth of display 2: 90 ticks at that rate is 1.9 s. Frame
+presentation's notes give VideoVBL 48 to 55 a second in background runs,
+in main as well. The run before the merge implied about 60 a second. Not
+settled: whether the merge or the host's load (load average 5.5 to 7.4)
+lowered it. This belongs with the lost ticks under investigation on the
+`present-rate` branch. It does not hold up desktop mode, whose timings are
+in ticks.
+
+Not tested, for the owner (the switch moves the screen into a Space, so it
+cannot be run in the background while the owner is at the Mac):
+
+- the Space switch itself with the Quake III demo: in at the game's start,
+  out after quitting, once each way;
+- the strip above the guest screen: black, with no host menu bar, also
+  with the pointer at the top edge;
+- the mouse grab in the Space, and Ctrl-F5;
+- Cmd-Tab away and back during the game: which Space comes back, and that
+  the grab comes back;
+- windows held back during desktop mode appearing afterwards (the same
+  path as Ctrl-F2's, not run here: `debug space` keeps the Space away);
+- Ctrl-F2 during the game: out, and not back in until the game ends;
+- display 2 during the game.
+
+**Background test VMs on the owner's screen (2026-12-11).** Two background
+runs showed the guest's Finder windows as host windows on the owner's
+screen, six windows each time, until each VM shut down: 09:54:35 to
+09:59:03, and 10:02:33 to 10:03:05. At 09:55:26 a click of the owner's landed on one: the
+emulator became the active application, and the guest got a 1 s drag. No
+mouse grab and no Space.
+
+- **Cause:** the scripts sent testctl's `debug space on` and `debug
+  nooverlay on` once the guest hooks were in. The Finder opens its windows
+  about 10 s before that, and `debug space` only holds back windows made
+  after it.
+- **Fix:** `SEAMLESS_DEBUG=space,nooverlay` in the environment sets the
+  switches before the overlay window is made. The overlay is then made
+  hidden, and every host window is held back from the first one. The
+  switch is documented in AGENTS.md.
+- **An outside check:** a separate process polls the host's on-screen
+  window list (`CGWindowListCopyWindowInfo` with on-screen-only) every 80
+  ms. It kills the test VM's process at once if that process has any
+  window on screen.
+  - Tested on a throwaway copy of the VM, with a build without the switch
+    and sound off: the overlay was caught and the process killed 15 ms
+    after the guest reset, before any boot screen was drawn. The process
+    was gone 11 ms after the kill, and the slowest poll took 44 ms.
+  - With the switch, from launch to shut-down: 2,808 polls, no window of
+    the VM on screen.
+- From the code, not seen: the overlay's resign-key observer (from the
+  transparent window code) hides and shows the window again. An overlay
+  hidden by testctl while it was the key window could come back. Made
+  hidden from the start, it never becomes key.
 
 ## 4. Testing
 
