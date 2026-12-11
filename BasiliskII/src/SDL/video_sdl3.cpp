@@ -2903,11 +2903,21 @@ static void seamless_host_frame(bool have_dirty)
 
 	// Bring the canvas up to date. The other displays first: their frames
 	// are compared with it row by row. SheepRazor: less often while they
-	// stay the same, but always when the canvas has just been laid out.
+	// stay the same, but always when the canvas has just been laid out, or
+	// the guest has set the colours of one at 1 to 8 bits: a fade on it is
+	// known without a compare, and starts at once.
 	const int cw = seamless_cw;
 	SDL_Rect changed[4];
 	static QuietCompare quiet;
-	const bool compare = quiet.due() || seamless_canvas_stale;
+	extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
+	bool colours = false;
+	for (size_t i = 0; i < seamless_extras.size(); i++) {
+		const SeamlessExtra &e = seamless_extras[i];
+		int row_bytes;
+		if (e.depth_mode <= APPLE_8_BIT && VideoExtraColours(e.index, row_bytes, NULL) != seamless_shadow[e.index].pal_gen)
+			colours = true;
+	}
+	const bool compare = quiet.due() || seamless_canvas_stale || colours;
 	bool extras_changed = false;
 	for (size_t i = 0; i < seamless_extras.size(); i++) {
 		changed[i] = SDL_Rect{0, 0, 0, 0};
