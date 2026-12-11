@@ -306,6 +306,8 @@ public:
 	// Caches invalidation
 	void invalidate_cache();
 	void invalidate_cache_range(uintptr start, uintptr end);
+	// The interpreter's decoded blocks only; compiled code stays
+	void invalidate_decode_cache();
 private:
 	struct { uintptr start, end; } cache_range;
 

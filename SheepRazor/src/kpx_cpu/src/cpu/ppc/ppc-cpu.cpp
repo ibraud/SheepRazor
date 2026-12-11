@@ -866,8 +866,13 @@ void powerpc_cpu::execute(uint32 entry)
 				}
 #endif
 				if (di >= decode_cache_end_p) {
-					// Invalidate cache and move current code to start
+					// Invalidate cache and move current code to start.
+					// No guest code changed, so compiled code stays.
+#if PPC_A64_JIT
+					invalidate_decode_cache();
+#else
 					invalidate_cache();
+#endif
 					const int blocklen = di - bi->di;
 					memmove(decode_cache_p, bi->di, blocklen * sizeof(*di));
 					bi->di = decode_cache_p;
@@ -1043,18 +1048,23 @@ void powerpc_cpu::kill_decode_cache()
 void powerpc_cpu::invalidate_cache()
 {
 	D(bug("Invalidate all cache blocks\n"));
-#if PPC_DECODE_CACHE || PPC_ENABLE_JIT
-	block_generation++;					// Links between blocks are void
-	my_block_cache.clear();
-	my_block_cache.initialize();
-	spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
-#endif
+	invalidate_decode_cache();
 #if PPC_A64_JIT
 	if (ppc_jit_a64_enabled)
 		ppc_jit_aarch64_flush();
 #endif
 #if PPC_ENABLE_JIT
 	codegen.invalidate_cache();
+#endif
+}
+
+void powerpc_cpu::invalidate_decode_cache()
+{
+#if PPC_DECODE_CACHE || PPC_ENABLE_JIT
+	block_generation++;					// Links between blocks are void
+	my_block_cache.clear();
+	my_block_cache.initialize();
+	spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
 #endif
 #if PPC_DECODE_CACHE
 	decode_cache_p = decode_cache;
