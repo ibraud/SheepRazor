@@ -4631,6 +4631,61 @@ check needs a signed-in user.
 On macOS, the merged content with that fix: the arm64 Release build
 succeeds and `tests/seamless/run.sh` passes 4 of 4. No guest booted.
 
+### Time Manager tasks and an emulator crash (branch `timer-task-fixes`, 2026-12-11)
+
+**The crash (open).** The VM was seamless, with jit, RAVE, OpenGL and
+gamepad on and slirp networking. Opening a StuffIt archive in the
+guest made the emulator exit at once.
+
+The host stack shows the path:
+- the 60 Hz interrupt runs `TimerInterrupt`;
+- `TimerInterrupt` calls a Time Manager task with `Execute68k`;
+- the task's routine descriptor sends Mixed Mode into PowerPC code;
+- Mixed Mode reads the descriptor's transition vector and jumps to it.
+
+The vector held two garbage words, so the jump went to unmapped memory,
+and the emulator died. The descriptor itself is a genuine timer UPP;
+only the vector it names had been overwritten. The task, the descriptor
+and the vector all sat in the application area. Programs run earlier in
+that session had quit. Still open:
+- which program's task it was;
+- why its vector was overwritten.
+
+Expectation, not yet shown by a trace: a real Mac would also jump
+through the overwritten vector, and show a system error instead of
+quitting.
+
+**How the host keeps tasks** (`BasiliskII/src/timer.cpp`, upstream's
+code; this fork only moved it):
+- The host keeps one entry per installed task (`tmDescList`). Only
+  `RmvTime` frees an entry.
+- Nothing ties a task to its application. A task whose application
+  quits without `RmvTime` keeps firing while its guest `qType` has the
+  active bit.
+- The warnings for a task inserted twice, or removed or primed without
+  an entry, go to standard output with `printf`. When standard output
+  is a file, they sit in a buffer, and they are lost if the process
+  dies from a signal. So a missing warning in such a log proves nothing.
+
+**Latent fault in `TimerInterrupt`** (lines 736-758 at 527f7d1e). The
+walk saves `desc->next`, then calls the task with `Execute68k`, then
+goes on to the saved entry. A task that calls `RmvTime` on the next task
+in the list frees that entry (`free_desc`), and the walk then reads freed
+memory.
+
+This is not the path of the crash above: a stale entry can change which
+task fires or when, but not the guest words of a vector. It is to be
+fixed as its own small commit with a unit test, after the crash's cause
+is known. One likely shape: while the walk runs, `RmvTime` unlinks the
+entry and leaves the delete until the walk ends.
+
+**Boot error on the crashed disk.** On 2026-12-11, a copy of the disk
+left unclean by the crash gave the "unimplemented trap" system error at
+boot, over the disk check, with a build of the same source as the one
+that crashed. This is the
+error under "Seen, not resolved" in the seamless-fixes section above.
+It has not been seen on a clean disk.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
