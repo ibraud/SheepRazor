@@ -213,6 +213,10 @@ public:
 	// SS_ALTIVEC_SELFTEST: check AltiVec operations whose destination is
 	// also a source
 	int altivec_self_test();
+
+	// SS_ISA_TEST: the instruction tests (isa_test.inc) set and read the
+	// registers directly
+	friend struct isa_tester;
 };
 
 sheepshaver_cpu::sheepshaver_cpu()
@@ -1905,6 +1909,12 @@ int sheepshaver_cpu::altivec_self_test()
 	fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %d of %d failed\n", fails, checks);
 	return fails;
 }
+
+/*
+ *  SS_ISA_TEST: recorded results for every instruction (tests/isa)
+ */
+
+#include "isa_test.inc"
 
 void init_emul_ppc(void)
 {

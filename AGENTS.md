@@ -330,6 +330,38 @@ take a file path.
   lines, compiled or not, and isync invalidates them; isync returns to
   the dispatcher only when there are lines to invalidate.
 
+### Instruction results
+
+`tests/isa/run.sh` runs every guest instruction on fixed and seeded
+inputs, and compares a digest of each instruction's results with
+`tests/isa/baseline.txt`. It finds changes; it does not say which result
+is right. It needs the built app, but no ROM or disk, and opens no window.
+
+- `tests/isa/run.sh check`: exit 0 when every line matches. It runs the
+  interpreter, alone and inside a block, and, on Apple silicon, the JIT
+  the same two ways. A line that differs prints the inputs and both
+  results of its first differing case.
+- `tests/isa/run.sh dump INSTRUCTION...`: every case's inputs and
+  results. Compare two builds' dumps to see what changed.
+- `tests/isa/run.sh record`: rewrites the baseline from the interpreter.
+  A commit that changes the baseline says, for each changed line, whether
+  it is a fix or a regression, and why.
+- `--only GLOBS` limits the instructions, `--legs` the ways of running,
+  `--jit on|off` the VM's JIT setting, `--bin` the binary.
+- Differences known on one host or way of running go in
+  `tests/isa/exceptions.txt`, each with its reason. Never record a second
+  baseline.
+- `SS_ISA_SHIFT=N` in the environment moves the test code and its memory
+  window N × 16 KB up. The baseline must still match: a result that
+  depends on where the code runs is a fault.
+- Every decode-table entry has rows or a reason in `isa_exclusions` (in
+  `isa_test.inc`); a new entry without either fails the check. Loads and
+  stores run aligned, misaligned and across a page; the interpreter leg
+  also fails if an instruction changes a register or memory it should
+  not.
+- Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
+  and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
+
 ### GPU, RAVE and OpenGL
 
 - `RAVE_LOG=FILE`: a trace of the RAVE engine. Each draw context's line

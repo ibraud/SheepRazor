@@ -1,0 +1,18 @@
+# Part of SheepRazor. Known differences from baseline.txt, each with its
+# reason: a result that is right for one host or way of running, or an
+# open fault that PLAN.md lists. One per line:
+#
+#   ROW CLASS ENGINE REASON
+#
+# ROW and CLASS match a baseline line's first two fields; ENGINE is
+# OS-ARCH/LEG, for example macos-arm64/jit or windows-x86/interp. Each
+# may be a glob ('*' and '?') or a comma list of globs. tests/isa/run.sh
+# check reports an exception that this host and its legs no longer need.
+# An exception hides the whole line for that engine, so keep each narrow.
+
+# Open fault: AltiVec floating point, where the JIT and the interpreter
+# differ (found by this test on 2026-12-11)
+vmaxfp,vminfp fpx *-arm64/jit* Open fault: the interpreter returns a signalling NaN unquieted, the JIT quiets it; with a quiet NaN in vA and a signalling one in vB, the JIT returns vB's
+vmaddfp fpx *-arm64/jit* Open fault: with NaNs in both vA and vC, the interpreter returns vC's (once vA's, negated) and the JIT vA's
+vnmsubfp fp *-arm64/jit* Open fault: when vA*vC equals vB, the interpreter gives -0 and the JIT +0
+vnmsubfp fpx *-arm64/jit* Open fault: the interpreter negates a NaN from vC and the default NaN, the JIT only a NaN from vA; with several NaNs they pick different ones; zeros as in the fp class
