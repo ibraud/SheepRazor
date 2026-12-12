@@ -473,8 +473,7 @@ and what each has left.
   and the other PowerPC instructions are done. 68k leg: declined by the
   owner.
 - #25 isa-x86 (on #23): the tests on Windows 32-bit, Linux and macOS
-  x86-64, with dyngen JIT legs. Left: the Linux JIT legs (need root for
-  real addressing).
+  x86-64, with dyngen JIT legs; all pass.
 
 ## Planned
 
@@ -556,7 +555,7 @@ finds changes; it does not show which result is correct. The work is in
   register and a memory window, over every register-aliasing shape.
 - Ways of running: the interpreter and the JIT (AArch64, or dyngen on
   x86), each alone and inside a block. Passing on macOS arm64, Windows
-  32-bit, Linux x86-64 (interpreter) and macOS x86-64 under Rosetta.
+  32-bit, Linux x86-64 and macOS x86-64 under Rosetta.
 - One baseline, recorded from the interpreter; host differences go in
   `tests/isa/exceptions.txt` with a reason: x87 and SSE NaN rules.
 - Found on x86, not yet changed: the interpreter's multiply-adds

@@ -23,7 +23,7 @@ Read these alongside this file:
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
 | macOS on Intel | Upstream supports it. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon (2026-12-12); not run on Intel hardware or with a guest. |
-| Linux | Built on x86-64 (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter (2026-12-12); no guest run yet. The AArch64 JIT is not wired up on Linux yet. |
+| Linux | Built on x86-64 (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter and the dyngen JIT (2026-12-12); no guest run yet. The AArch64 JIT is not wired up on Linux yet. |
 | Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
 | Haiku | Not ported. |
 
@@ -369,7 +369,8 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   - Windows, 32-bit: build as under Windows, then `sh tests/isa/run.sh
     check` in an MSYS2 shell. Its floating point runs on the x87.
   - Linux on x86-64: build as under Linux, then `run.sh check`. With
-    direct addressing the test skips the dyngen JIT legs and says why.
+    direct addressing the test skips the dyngen JIT legs and says why;
+    with real addressing they run while `vm.mmap_min_addr` is 0.
   - macOS on x86-64: `xcodebuild` as above with `ARCHS=x86_64`, its own
     `-derivedDataPath`, and an x86_64 SDL3 named in `HEADER_SEARCH_PATHS`
     and `OTHER_LDFLAGS`; then `run.sh --bin PATH check`. On Apple silicon

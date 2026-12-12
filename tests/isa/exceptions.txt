@@ -21,28 +21,28 @@ vnmsubfp fpx *-arm64/jit* Open fault: the interpreter negates a NaN from vC and 
 
 # Open fault: the dyngen JIT (x86 hosts) leaves FPSCR unchanged after
 # floating-point arithmetic: no FPRF, FR, FI or exception bits
-fadd*,fsub*,fmul*,fdiv*,fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/jit*,macos-x86_64/jit* Open fault: the dyngen JIT does not update FPSCR after floating-point arithmetic
+fadd*,fsub*,fmul*,fdiv*,fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/jit*,linux-x86_64/jit*,macos-x86_64/jit* Open fault: the dyngen JIT does not update FPSCR after floating-point arithmetic
 
 # Open fault: AltiVec floating point, where the dyngen JIT and the
 # interpreter differ
-vaddfp,vsubfp,vmaddfp,vnmsubfp fp,fpx windows-x86/jit*,macos-x86_64/jit* Open fault: the dyngen JIT rounds vA*vC before adding, treats denormal inputs as zero (VSCR[NJ]) and takes NaNs in SSE's order; the interpreter does none of these
+vaddfp,vsubfp,vmaddfp,vnmsubfp fp,fpx windows-x86/jit*,linux-x86_64/jit*,macos-x86_64/jit* Open fault: the dyngen JIT rounds vA*vC before adding, treats denormal inputs as zero (VSCR[NJ]) and takes NaNs in SSE's order; the interpreter does none of these
 
 # Open faults that show on x86 hosts, where the baseline (recorded on
 # macos-arm64) is the one in the wrong or the code's result is undefined
-fctiw,fctiw[.] fp,fpx windows-x86/*,linux-x86_64/interp*,macos-x86_64/* Open fault in the baseline: without mathlib_lrint (arm64) the interpreter rounds ties away from zero; x86 rounds them to even, as PowerPC does
-vctsxs,vctuxs fp,fpx windows-x86/*,linux-x86_64/interp*,macos-x86_64/* Open fault: op_cvt_fp2si converts to int64 unchecked; from 2^63 up, x86 gives INT64_MIN, so large positive values saturate low (vctsxs to 0x80000000, vctuxs to 0)
-vrfim,vrfip,vrfiz fpx linux-x86_64/interp* Open fault: the interpreter takes these from floorf, ceilf and truncf, and glibc's return a signalling NaN unquieted; PowerPC quiets it
+fctiw,fctiw[.] fp,fpx windows-x86/*,linux-x86_64/*,macos-x86_64/* Open fault in the baseline: without mathlib_lrint (arm64) the interpreter rounds ties away from zero; x86 rounds them to even, as PowerPC does
+vctsxs,vctuxs fp,fpx windows-x86/*,linux-x86_64/*,macos-x86_64/* Open fault: op_cvt_fp2si converts to int64 unchecked; from 2^63 up, x86 gives INT64_MIN, so large positive values saturate low (vctsxs to 0x80000000, vctuxs to 0)
+vrfim,vrfip,vrfiz fpx linux-x86_64/* Open fault: the interpreter and the dyngen JIT take these from floorf, ceilf and truncf, and glibc's return a signalling NaN unquieted; PowerPC quiets it
 
 # SSE2 (x86-64): the interpreter's floating point runs on SSE. The macOS
 # x86-64 results come from Rosetta 2; on these rows they agree with x86-64
 # hardware, except where clang and GCC order commutative operands differently
-vrefp,vrsqrtefp fp,fpx macos-x86_64/jit* the dyngen JIT uses SSE's rcpps and rsqrtps (12 bits, within the 1/4096 PowerPC allows); the default NaN is negative
-fadd*,fsub*,fmul*,fdiv* fpx linux-x86_64/interp*,macos-x86_64/* SSE: the default NaN is negative (fff8...), and of two NaN operands SSE returns the first source, which the compiler may swap
-fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx linux-x86_64/interp*,macos-x86_64/* Open fault: mathlib_fmadd computes a*c+b without fma(), so the product is rounded first and the last bit can differ (on arm64 clang fuses it, so the baseline is right by accident); NaNs as for fadd. Where the zero's sign differs, the baseline is wrong (clang contracts -(a*c+b) into FNMADD)
-frsqrte* fp,fpx linux-x86_64/interp*,macos-x86_64/* SSE: the default NaN is negative (fff8...)
-vaddfp,vsubfp fpx linux-x86_64/interp*,macos-x86_64/* SSE: of two NaN operands SSE returns the first source, which the compiler may swap
-vmaddfp,vnmsubfp fp,fpx linux-x86_64/interp*,macos-x86_64/* Open fault: the interpreter computes x*z+y without fmaf(), so the product is rounded to single before the add (arm64 clang fuses it); NaNs as for vaddfp
-vlogefp,vrsqrtefp fp,fpx linux-x86_64/interp*,macos-x86_64/* SSE: the default NaN is negative (ffc00000); the x86-64 log2f quiets a signalling NaN that Apple's returns as it is (there the baseline is wrong)
+vrefp,vrsqrtefp fp,fpx linux-x86_64/jit*,macos-x86_64/jit* the dyngen JIT uses SSE's rcpps and rsqrtps (12 bits, within the 1/4096 PowerPC allows; AMD's and Intel's tables differ by one step at the 12th bit); the default NaN is negative
+fadd*,fsub*,fmul*,fdiv* fpx linux-x86_64/*,macos-x86_64/* SSE: the default NaN is negative (fff8...), and of two NaN operands SSE returns the first source, which the compiler may swap
+fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx linux-x86_64/*,macos-x86_64/* Open fault: mathlib_fmadd computes a*c+b without fma(), so the product is rounded first and the last bit can differ (on arm64 clang fuses it, so the baseline is right by accident); NaNs as for fadd. Where the zero's sign differs, the baseline is wrong (clang contracts -(a*c+b) into FNMADD)
+frsqrte* fp,fpx linux-x86_64/*,macos-x86_64/* SSE: the default NaN is negative (fff8...)
+vaddfp,vsubfp fpx linux-x86_64/*,macos-x86_64/* SSE: of two NaN operands SSE returns the first source, which the compiler may swap
+vmaddfp,vnmsubfp fp,fpx linux-x86_64/*,macos-x86_64/* Open fault: the interpreter computes x*z+y without fmaf(), so the product is rounded to single before the add (arm64 clang fuses it); NaNs as for vaddfp
+vlogefp,vrsqrtefp fp,fpx linux-x86_64/*,macos-x86_64/* SSE: the default NaN is negative (ffc00000); the x86-64 log2f quiets a signalling NaN that Apple's returns as it is (there the baseline is wrong)
 
 # x87 (32-bit x86): the interpreter's floating point runs on the x87 unit
 fmr*,fabs*,fneg*,fnabs*,fsel* fpx windows-x86/* x87: loading a double (fld) quiets a signalling NaN, so moves and fsel return it quiet
