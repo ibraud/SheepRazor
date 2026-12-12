@@ -4641,6 +4641,42 @@ result first, as PocketShaver's commit `dee0bc7b` (Sierra Burkhart) does.
 interpreted and, with `jit true`, compiled. Next: a normal boot with the
 JIT on; Windows and Linux builds.
 
+### Planned: recorded results for every instruction (branch isa-tests, 2026-12-11)
+
+Goal: a baseline file of every guest instruction's results, so that a
+change to the interpreter or the JIT that alters any result is named.
+It finds changes; it does not show which result is correct. Not started
+in code yet. The design so far:
+
+- **Where it runs:** in the app, before the ROM loads (`SS_ISA_TEST`,
+  hooked after `SheepMem::Init` in `main_unix.cpp`), with a prefs-only
+  VM folder. That needs no ROM and opens no window. A standalone program
+  could not run the JIT leg, because the compiled code calls the
+  `sheepshaver_jit_*` helpers in `sheepshaver_glue.cpp`, and they depend
+  on the emulator's memory layout and globals.
+- **Coverage:** the list of names comes from the CPU's own decode table,
+  `sheep` included. Every name needs a test row or an exclusion with a
+  reason, and every row must decode to its named entry.
+- **AltiVec count:** the table has 159 entries. With dssall, dstt and
+  dststt as variant rows, that makes the 162 instructions.
+- **Lines:** one line per instruction, variant and input class:
+  - classes: edge, random, normal FP and special FP, with NaN, infinity
+    and denormal values kept in their own class;
+  - the register-aliasing shapes are folded into each line's digest;
+  - each case starts from a full preset state, and the digest covers all
+    of it, plus a memory window that spans a page boundary;
+  - the digest leaves out host addresses.
+- **Engines:** a baseline recorded from the interpreter. The interpreter
+  and the JIT are checked against it, the JIT with the instruction alone
+  and inside a block.
+  - Inside a block, the instruction is wrapped in instructions that
+    change nothing: `or.` before it, register moves to itself, `cror`
+    after it. So every engine gives the same digest.
+  - The test reports whether the JIT compiled each instruction, or
+    whether it went to the interpreter.
+- **Host differences:** results that differ by host go in a named
+  exception list, never in a second baseline.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
