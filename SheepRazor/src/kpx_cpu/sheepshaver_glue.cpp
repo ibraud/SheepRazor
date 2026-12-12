@@ -33,6 +33,7 @@
 #include "cpu/ppc/ppc-cpu.hpp"
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
+#include "cpu/ppc/ppc-altivec-fp.hpp"
 #include "thunks.h"
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
@@ -1121,6 +1122,23 @@ extern "C" void sheepshaver_jit_mffs(powerpc_registers *r, uint32 frd, uint32 rc
 	r->fpr[frd].j = r->fpscr;
 	if (rc)
 		sheepshaver_jit_record_cr1(r);
+}
+
+// An AltiVec floating-point instruction whose native result has a NaN in
+// some lane: the instruction again, as the interpreter computes it (the
+// NaN precedence and the default NaN), into vD. The JIT calls this before
+// it stores vD, so the sources are still those of the instruction.
+extern "C" void sheepshaver_jit_vfp(powerpc_registers *r, uint32 opcode)
+{
+	const int kind = altivec_fp::kind_of(opcode);
+	if (!r || kind == altivec_fp::NONE)
+		return;
+	altivec_fp::compute(kind,
+						r->vr[(opcode >> 16) & 31].w,
+						r->vr[(opcode >> 11) & 31].w,
+						r->vr[(opcode >> 6) & 31].w,
+						r->vr[(opcode >> 21) & 31].w,
+						r->vscr.get_nj() != 0);
 }
 
 // lmw and stmw save and restore registers on the stack, in RAM nearly

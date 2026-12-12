@@ -428,10 +428,8 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   panel for the pad. Windows cross-builds but has not run; Linux is
   unbuilt. 2026-12-11.
 - No Intel or universal macOS build; no run on macOS before 27.
-- AltiVec floating point in the JIT differs from the interpreter: NaN
-  quieting in vmaxfp and vminfp, which NaN vmaddfp returns, NaN signs and
-  the sign of a zero in vnmsubfp. Listed in `tests/isa/exceptions.txt`
-  (#23), with a guess at which side is right. 2026-12-11.
+- AltiVec floating point rounds by FPSCR[RN] on every engine, where the
+  AltiVec manual (3.2.3) has it always round to nearest. 2026-12-12.
 
 ## Next steps
 
@@ -537,6 +535,13 @@ finds changes; it does not show which result is correct. The work is in
   opcode, and the unknown-opcode entry). 68k leg: declined by the owner.
 - Fixed: mtfsb1 cleared its bit instead of setting it, on every engine
   (the JIT leaves it to the interpreter).
+- Fixed (altivec-fp): AltiVec floating point follows the AltiVec manual on
+  the interpreter and the AArch64 JIT: VSCR[NJ], NaN quieting and
+  precedence, vnmsubfp's signs, vrfin's ties to even. The dyngen JIT
+  sends these to the interpreter. `tests/isa/altivec_fp.py` checks every
+  leg against a model written from the manual. Kept: with NJ set, a tiny
+  result that rounds up to the smallest normal stays normal; the manual
+  does not say whether NJ looks before or after rounding.
 - Found and not yet changed (the baseline records them; the owner wants
   them fixed, after the AltiVec FP faults): with
   `PPC_ENABLE_FPU_EXCEPTIONS` off, FP instructions set

@@ -64,6 +64,8 @@ extern "C" void sheepshaver_jit_fp_load(void *regs, uint32_t ea, uint32_t fpr, u
 extern "C" void sheepshaver_jit_fp_store(void *regs, uint32_t ea, uint32_t fpr, uint32_t is_double);
 extern "C" void sheepshaver_jit_mtfsf(void *regs, uint32_t fm, uint32_t frb, uint32_t rc);
 extern "C" void sheepshaver_jit_mffs(void *regs, uint32_t frd, uint32_t rc);
+/* An AltiVec floating-point instruction recomputed lane by lane, into vD. */
+extern "C" void sheepshaver_jit_vfp(void *regs, uint32_t opcode);
 extern "C" void sheepshaver_jit_lmw(void *regs, uint32_t ea, uint32_t rd);
 extern "C" void sheepshaver_jit_stmw(void *regs, uint32_t ea, uint32_t rs);
 extern "C" void sheepshaver_jit_lswi(void *regs, uint32_t ea, uint32_t rd, uint32_t nb);
@@ -2023,6 +2025,52 @@ static inline uint32_t VR_VD(uint32_t op) { return (op >> 21) & 0x1F; }
 static inline uint32_t VR_VA(uint32_t op) { return (op >> 16) & 0x1F; }
 static inline uint32_t VR_VB(uint32_t op) { return (op >> 11) & 0x1F; }
 static inline uint32_t VR_VC(uint32_t op) { return (op >> 6) & 0x1F; }
+
+/* AltiVec floating point (AltiVec PEM, chapter 3.2; see ppc-altivec-fp.hpp).
+ * With VSCR[NJ] set, a denormal source or result counts as a zero of the
+ * same sign. A NaN result follows the AltiVec rules (the first NaN source,
+ * quieted, or the default NaN), which NEON does not. So the native op runs
+ * on sources flushed when NJ is set; when a lane of the result is a NaN,
+ * sheepshaver_jit_vfp computes the instruction again from the sources,
+ * which are still those of the instruction since vD is not yet stored.
+ * W0 holds VSCR throughout; v30 and v31 are scratch. */
+#define VSCR_NJ_BIT 16
+static void emit_vfp_load_vscr(void) {
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_OFF(vscr));
+}
+/* When NJ is set, each lane of the registers in mask (bit n for vn) that
+ * is a zero or a denormal becomes a zero of its sign: |x| << 1 below
+ * 0x01000000 means exponent 0. */
+static void emit_vfp_flush(uint32_t mask) {
+	uint32_t *skip = jit_code_ptr; emit32(0);
+	emit32(0x4F00643E);	/* MOVI v30.4s, #0x01, LSL #24 */
+	for (uint32_t n = 0; n < 4; n++) {
+		if (!(mask & (1u << n))) continue;
+		emit32(0x4F215400 | (n << 5) | 31);	/* SHL v31.4s, vn.4s, #1 */
+		emit32(0x6EBF37DF);					/* CMHI v31.4s, v30.4s, v31.4s */
+		emit32(0x6F3F07FF);					/* USHR v31.4s, v31.4s, #1 */
+		emit32(0x4E601C00 | (31 << 16) | (n << 5) | n);	/* BIC vn.16b, vn.16b, v31.16b */
+	}
+	patch_tbz_to_here(skip, 0x36000000 | (VSCR_NJ_BIT << 19) | RTMP0);	/* TBZ w0, #NJ */
+}
+/* Stores the result in vr into vD, or, when one of its lanes is a NaN,
+ * has the helper compute vD. flush_out: flush the result when NJ is set. */
+static void emit_vfp_store(uint32_t op, uint32_t vr, uint32_t vd, bool flush_out) {
+	emit32(0x4E20E400 | (vr << 16) | (vr << 5) | 31);	/* FCMEQ v31.4s, vr.4s, vr.4s */
+	emit32(0x6EB1ABFF);					/* UMINV s31, v31.4s */
+	emit32(0x1E2603E0 | RTMP1);			/* FMOV w1, s31 */
+	uint32_t *fast = jit_code_ptr; emit32(0);
+	a64_mov_reg(RTMP0, RSTATE);
+	emit_load_imm32(RTMP1, (int32_t)op);
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_vfp);
+	emit32(0xD63F0000 | (RTMP4 << 5));	/* BLR x4 */
+	uint32_t *done = jit_code_ptr; emit32(0);
+	patch_cbz_to_here(fast, 0x35000000 | RTMP1);	/* CBNZ w1: no NaN */
+	if (flush_out)
+		emit_vfp_flush(1u << vr);
+	emit_store_vr(vr, vd);
+	patch_b_to_here(done);
+}
 
 /* Emit: store next_pc to regs->pc, epilogue, ret. With SS_JIT_STATS on,
  * first store jit_exit_tag's kind in jit_exit_now, with x15 and x17,
@@ -4199,18 +4247,42 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 0: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E208400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 64: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E608400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 128: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA08400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 10: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E20D400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
+		/* The floating-point ones: see emit_vfp_flush and emit_vfp_store */
+		case 10:   /* vaddfp FADD */
+		case 74:   /* vsubfp FSUB */
+		case 1034: /* vmaxfp FMAX */
+		case 1098: /* vminfp FMIN */
+		{
+			uint32_t insn = vxo == 10 ? 0x4E20D400 : vxo == 74 ? 0x4EA0D400 : vxo == 1034 ? 0x4E20F400 : 0x4EA0F400;
+			emit_vfp_load_vscr();
+			emit_load_vr(0,va); emit_load_vr(1,vb);
+			emit_vfp_flush(3);
+			emit32(insn|(1<<16)|(0<<5)|0);
+			/* The larger or smaller of two flushed sources needs no flush */
+			emit_vfp_store(op, 0, vd, vxo == 10 || vxo == 74);
+			return true;
+		}
+		case 198: /* vcmpeqfp FCMEQ */
+		case 454: /* vcmpgefp FCMGE */
+		case 710: /* vcmpgtfp FCMGT */
+		{
+			/* A NaN compares false, as AltiVec has it; only NJ to honour */
+			uint32_t insn = vxo == 198 ? 0x4E20E400 : vxo == 454 ? 0x6E20E400 : 0x6EA0E400;
+			emit_vfp_load_vscr();
+			emit_load_vr(0,va); emit_load_vr(1,vb);
+			emit_vfp_flush(3);
+			emit32(insn|(1<<16)|(0<<5)|0);
+			emit_store_vr(0,vd);
+			return true;
+		}
 		case 1024: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E208400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 1088: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E608400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 1152: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA08400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 74: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA0D400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 1028: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E201C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 1092: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E601C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 1156: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 1220: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E201C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 1284: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01C00|(1<<16)|(0<<5)|0); emit32(0x6E205800|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1034: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E20F400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1098: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA0F400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 266: /* vrefp — EXCLUDED: hardware reciprocal estimate is not interpreter exact 1/x */
 		case 330: /* vrsqrtefp — EXCLUDED: hardware rsqrt estimate is not interpreter exact 1/sqrt(x) */
 			return false;
@@ -4220,7 +4292,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 6: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E208C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 70: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E608C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 134: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA08C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 198: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E20E400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 908: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s); emit32(0x4E040C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
 		case 844: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFFFF); emit32(0x4E020C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
 		case 780: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFF); emit32(0x4E010C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
@@ -4269,7 +4340,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			return false;
 		case 966: /* vcmpbfp — EXCLUDED: bounded-FP compare semantics not implemented */
 			return false;
-		case 454: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E20E400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgefp FCMGE */
 		case 774: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E203400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsb CMGT.16B (signed) */
 		case 838: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E603400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsh */
 		case 902: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA03400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsw */
@@ -4354,8 +4424,16 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		default: break;
 		}
 		switch (vao) {
-		case 46: emit_load_vr(0,va); emit_load_vr(1,vc); emit_load_vr(2,vb); emit32(0x4E21CC00|(1<<16)|(0<<5)|2); emit_store_vr(2,vd); return true;
-		case 47: emit_load_vr(0,va); emit_load_vr(1,vc); emit_load_vr(2,vb); emit32(0x4EA1CC00|(1<<16)|(0<<5)|2); emit_store_vr(2,vd); return true;
+		case 46: /* vmaddfp: vA*vC + vB, fused (FMLA) */
+		case 47: /* vnmsubfp: -(vA*vC - vB), fused, so an exact zero comes out -0 */
+			emit_vfp_load_vscr();
+			emit_load_vr(0,va); emit_load_vr(1,vc); emit_load_vr(2,vb);
+			emit_vfp_flush(7);
+			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
+			emit32(0x4E20CC00|(1<<16)|(0<<5)|2);			/* FMLA v2.4s, v0.4s, v1.4s */
+			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
+			emit_vfp_store(op, 2, vd, true);
+			return true;
 		case 43: /* vperm — mask control bytes and map PPC architectural lanes to internal lanes before TBL */
 			emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_vr(2,vc);
 			emit32(0x4F00E7E3); /* MOVI v3.16b,#0x1f */
