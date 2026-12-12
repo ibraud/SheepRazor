@@ -567,9 +567,11 @@ finds changes; it does not show which result is correct. The work is in
   low. glibc's floorf, ceilf and truncf leave a signalling NaN unquieted
   (vrfim, vrfip, vrfiz). On Linux x86 the precompiled dyngen templates
   need real addressing; under direct addressing the JIT's memory accesses
-  miss. The arm64 baseline is wrong in fctiw ties (no mathlib_lrint), the
-  zero signs of fnmadd and fnmsub (clang contracts them) and vlogefp of a
-  signalling NaN (Apple's log2f).
+  miss. The arm64 baseline is wrong in fctiw ties (no mathlib_lrint) and
+  vlogefp of a signalling NaN (Apple's log2f). The zero signs and directed
+  rounding of fnmadd and fnmsub, and scalar FP NaN results, follow the
+  architecture since #15 (re-recorded 2026-12-12); the x86 rows written
+  before it are to be checked again.
 
 ### Other planned work
 
