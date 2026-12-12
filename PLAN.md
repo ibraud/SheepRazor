@@ -2873,8 +2873,47 @@ see "Follow-up in a background VM" below):
 - Once, on the first boot of the grab build, "Sorry, a system error
   occurred. unimplemented trap" came up after Disk First Aid. The disk
   had been left unclean by stopping the emulator. Fresh copies of the
-  disk booted cleanly with the same build and the next one. Cause not
-  established.
+  disk booted cleanly with the same build and the next one. *Found and
+  fixed on 2026-12-11 (branch boot-dirty-disk).*
+  - It happens on every seamless boot from a disk left in use (HFS
+    attributes 0x0900 at offset 1034 instead of 0x0100), with the JIT on
+    or off.
+  - The cause was our seamless hooks:
+    - A disk left in use is checked at startup, and the check's window
+      stays up past the hooks' wait of 600 ticks with windows on screen.
+    - So the hooks went in before the Process Manager.
+    - About 120 ticks later, the filter learned the front process with
+      GetCurrentProcess (`_OSDispatch`, A88F, selector $37). A88F's
+      trap-table entry was still `_Unimplemented`'s (A89F), and the guest
+      stopped with SysError 12.
+    - The stack at the SysError shows the return into `_Unimplemented`
+      (100ad4c4), then our getpsn stub just after its A88F (505103ca),
+      then selector $0037.
+    - The fresh copies in the note above booted cleanly because they had
+      been shut down properly.
+    - Window mode and upstream install no hooks, so they never met this.
+  - The fix, in `seamless.cpp`:
+    - The hooks, and the filter's Process Manager calls, wait until
+      A88F's entry differs from A89F's. That is Apple's test for a
+      trap's presence.
+    - Both install waits (600 ticks with windows up, 7200 at most) count
+      only from then. Otherwise a check longer than two minutes let the
+      hooks in the moment the Process Manager appeared, before the
+      Finder: seen once at Ticks 7912.
+  - Checked in hidden, guarded VMs on clones of a disk left in use, main
+    527f7d1e against the branch:
+
+    | JIT | main | branch |
+    |---|---|---|
+    | off | SysError 12 at Ticks 871 | held back at Ticks 148 (A88F = A89F = 100ad4c0); `_OSDispatch` in at 7912; hooks in at once (the fix's first version) |
+    | on | SysError 12 at Ticks 777 | held back at Ticks 61; `_OSDispatch` in at 7619; hooks in at 8465 |
+
+    - In both runs of the branch, GetCurrentProcess in the Finder
+      returned 0, and the guest shut down cleanly, leaving the disk at
+      0x0100.
+    - On a clean disk, the branch installs the hooks after 600 ticks with
+      windows up and 842 readable ticks. An earlier clean boot without
+      the change took 600 and 863.
 - A background VM's overlay takes the mouse when the user's pointer is
   in its menu bar strip (SEAMLESS_LOG: "app inactive, overlay visible
   TAKING-MOUSE" at pointer 3085,35). Known from earlier work on
