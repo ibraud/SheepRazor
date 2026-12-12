@@ -35,12 +35,18 @@
 #include "seamless_host.h"
 #include "adb.h"
 
-// Platform helpers (macOS: utils_macosx.mm)
-#ifdef __APPLE__
+// Platform helpers (macOS: utils_macosx.mm; Windows: seamless_windows.cpp)
+#if defined(__APPLE__) || defined(_WIN32)
 extern void set_mouse_ignore(SDL_Window *window, int flag);
 extern void seamless_setup_window(SDL_Window *window);
 extern void seamless_window_ranks(SDL_Window **wins, int n, int *rank);
+extern uint64 VideoStatsNow(void);				// SS_FRAME_STATS (video_sdl3.cpp)
+extern void VideoStatsRanks(uint64 since);
+extern int VideoHostInputCount(void);			// Batches of host events handled so far (video_sdl3.cpp)
 #define HAVE_WINDOW_RANKS 1
+#ifdef _WIN32
+extern void seamless_window_region(SDL_Window *window, SDL_Surface *shape);
+#endif
 #else
 static void set_mouse_ignore(SDL_Window *, int) {}
 static void seamless_setup_window(SDL_Window *) {}
@@ -72,6 +78,7 @@ struct HostWin {
 	int ignore;					// Last mouse pass-through state set, -1 = none
 	bool fresh;					// No retained pixels yet
 	bool seen;
+	bool held;					// Made during desktop mode: shown when that is over
 };
 
 static std::vector<HostWin *> hosts;
@@ -82,11 +89,24 @@ static int restack_hold = 0;			// Ticks to wait before correcting the stacking
 static int tick_count = 0;
 const uint32 UNDO_TICKS = 30;
 static int order_settle = 0;			// Ticks to wait after restacking before reading the host order
+// The host order is read every RANKS_TICKS ticks; once the reads have found
+// it as we arranged it for RANKS_QUIET_MS (10 seconds), with no host input,
+// activation or restack in between, every RANKS_QUIET_TICKS (about a second)
+const int RANKS_TICKS = 6, RANKS_QUIET_TICKS = 60;
+const Uint64 RANKS_QUIET_MS = 10000;
+static Uint64 ranks_since = 0;			// SDL_GetTicks() when the order last changed or may have; 0 = not yet
 // The guest's displays as last used. A guest window gets a host window for
 // each display it shows on, cut to that display: the host gives a window
 // that reaches across two of its displays to one of them only.
 static std::vector<Display> disp;
 static bool replace_all = false;		// Place every host window again at the next frame
+
+// Desktop mode: the guest screen has a full-screen Space of its own (or a
+// test says to act as if it had)
+static bool in_space(void)
+{
+	return space_mode || debug_space;
+}
 
 // A piece of the window (the first, where there are several)
 static HostWin *find(uint32 addr)
@@ -174,7 +194,7 @@ static HostWin *create(const Window &gw, int d, int x, int y, int w, int hgt)
 	h->x = x; h->y = y;
 	h->w = w; h->h = hgt;
 	h->tex = NULL; h->ren = NULL; h->pix_w = 0;
-	h->id = 0; h->ignore = -1; h->fresh = true; h->seen = true;
+	h->id = 0; h->ignore = -1; h->fresh = true; h->seen = true; h->held = false;
 	h->title = gw.title;
 
 	SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
@@ -282,10 +302,17 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 				// One pixel more all round than what is shown: SDL was seen
 				// to let a click through on the last row of a window at the
 				// bottom edge of the screen. It shows nothing more for it,
-				// the pixels there being transparent.
+				// the pixels there being transparent. (Not on Windows, where
+				// the shape is the region, and the region what shows.)
+#ifdef _WIN32
+				const uint32 *up = d, *dn = d;
+				const bool grow = false;
+#else
 				const uint32 *up = y > 0 ? d - h->w : d, *dn = y < h->h - 1 ? d + h->w : d;
+				const bool grow = true;
+#endif
 				for (int x = 0; x < h->w; x++) {
-					const uint32 any = d[x] | up[x] | dn[x] | (x > 0 ? d[x - 1] : 0) | (x < h->w - 1 ? d[x + 1] : 0);
+					const uint32 any = grow ? d[x] | up[x] | dn[x] | (x > 0 ? d[x - 1] : 0) | (x < h->w - 1 ? d[x + 1] : 0) : d[x];
 					const uint32 v = (any >> 24) ? 0xffffffff : 0;
 					if (sp[x] != v) {
 						sp[x] = v;
@@ -375,6 +402,10 @@ static void set_shape(SDL_Window *win, SDL_Surface *s)
 	if (old)
 		old->refcount++;
 	SDL_SetWindowShape(win, s);
+#ifdef _WIN32
+	// The region, which decides what shows and what takes clicks there
+	seamless_window_region(win, s);
+#endif
 	if (old)
 		SDL_SetPointerPropertyWithCleanup(props, SHAPE_KEPT, old, free_kept_shape, NULL);	// Frees the one kept before
 }
@@ -438,7 +469,8 @@ void HostClickThrough(SDL_Window *win, bool through)
 static void restack(const std::vector<uint32> &want)
 {
 	order_settle = 6;
-	if (debug_no_raise || space_mode) {
+	ranks_since = SDL_GetTicks();
+	if (debug_no_raise || in_space()) {
 		host_order = want;
 		return;
 	}
@@ -501,6 +533,10 @@ static bool title_point(const std::vector<Window> &ws, uint32 addr, int width, i
 // other display gets a window here, the size of the display, shown only
 // while a menu is open or the button has been held a moment. It then takes
 // the mouse everywhere, as the main overlay does.
+// Like the main overlay, which the host hides (hidesOnDeactivate), it is
+// shown only while the emulator is the active application. A test press
+// in an emulator running in the background showed it over the whole
+// display, and the user's clicks there went to the emulator.
 struct ExtraOverlay {
 	SDL_Window *win;
 	SDL_Renderer *ren;
@@ -525,7 +561,7 @@ static void overlay_frame(const uint8 *pixels, int pitch, int width, bool swap)
 {
 	const uint8 *mask = Mask();
 	button_ticks = GuestButtonDown() ? button_ticks + 1 : 0;
-	const bool active = mask && pixels && !space_mode && (button_ticks > 6 || MenuOpen());
+	const bool active = mask && pixels && !in_space() && seamless_app_active() && (button_ticks > 6 || MenuOpen());
 	for (size_t k = 1; k < 8; k++) {
 		ExtraOverlay &o = overlays[k];
 		if (k >= disp.size() || (o.win && (o.w != disp[k].w || o.h != disp[k].h))) {
@@ -650,6 +686,26 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		same_guest = same_guest && now[i].x == disp[i].x && now[i].y == disp[i].y && now[i].w == disp[i].w && now[i].h == disp[i].h;
 		same = same_guest && now[i].host_x == disp[i].host_x && now[i].host_y == disp[i].host_y;
 	}
+	// Desktop mode over: the windows held back meanwhile are shown, all are
+	// placed again (the host may have moved them on the way back), and for
+	// a while a change in the host's order is taken as ours, not the user's
+	// (the windows shown just now come up in front)
+	static bool was_space = false;
+	static int space_quiet = 0;
+	const bool space = in_space();
+	if (was_space && !space) {
+		int held = 0;
+		for (size_t i = 0; i < hosts.size(); i++)
+			held += hosts[i]->held;
+		DebugLog("desktop mode over: %d host windows, %d of them held back until now; all placed again", (int)hosts.size(), held);
+		replace_all = true;
+		space_quiet = 90;
+	} else if (!was_space && space)
+		DebugLog("desktop mode: host windows made from now on are held back");
+	was_space = space;
+	if (space_quiet > 0)
+		space_quiet--;
+
 	bool relaid = false, place_all = false;
 	if (!same || replace_all) {
 		// A display is somewhere else on the host, or the host may have
@@ -740,8 +796,21 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		for (size_t i = 0; i < hosts.size(); i++)
 			refresh(hosts[i], pixels, pitch, width, height, swap, dx, dy, dw, dh, changed);
 
-	for (size_t i = 0; i < shown.size(); i++)		// Shown only once they have content
-		SDL_ShowWindow(shown[i]->win);
+	// Shown only once they have content, and not in desktop mode: the host
+	// would show them in the guest screen's Space, over it, and they would
+	// stay in front of everything there until it is over
+	for (size_t i = 0; i < shown.size(); i++)
+		if (space) {
+			shown[i]->held = true;
+			DebugLog("host window '%s' held back: desktop mode", shown[i]->title.c_str());
+		} else
+			SDL_ShowWindow(shown[i]->win);
+	if (!space)
+		for (size_t i = 0; i < hosts.size(); i++)
+			if (hosts[i]->held) {
+				hosts[i]->held = false;
+				SDL_ShowWindow(hosts[i]->win);
+			}
 	if (disp.size() > 1 || overlays[1].win)
 		overlay_frame(pixels, pitch, width, swap);
 
@@ -767,15 +836,29 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		since_activation = 0;
 	else if (since_activation < 1000000)
 		since_activation++;
+	// Host input, or the application brought forward or sent back: the host
+	// may have restacked our windows, so read at full rate again
+	static int ranks_input = 0;
+	const int input = VideoHostInputCount();
+	const Uint64 now_ms = SDL_GetTicks();
+	if (ranks_since == 0)
+		ranks_since = now_ms;
+	if (input != ranks_input || app_active != was_app_active) {
+		ranks_input = input;
+		ranks_since = now_ms;
+	}
 	was_app_active = app_active;
+	const int ranks_every = now_ms - ranks_since >= RANKS_QUIET_MS ? RANKS_QUIET_TICKS : RANKS_TICKS;
 	if (order_settle > 0)
 		order_settle--;
-	else if (tick_count % 6 == 0 && raise_phase == 0 && !hosts.empty()) {
+	else if (tick_count % ranks_every == 0 && raise_phase == 0 && !hosts.empty()) {
 		std::vector<SDL_Window *> wins(hosts.size());
 		std::vector<int> rank(hosts.size());
 		for (size_t i = 0; i < hosts.size(); i++)
 			wins[i] = hosts[i]->win;
+		const uint64 stats_ranks = VideoStatsNow();
 		seamless_window_ranks(&wins[0], (int)hosts.size(), &rank[0]);
+		VideoStatsRanks(stats_ranks);
 		std::vector<std::pair<int, uint32> > by_rank;
 		for (size_t i = 0; i < hosts.size(); i++) {
 			// Windows not on screen keep their place in what we last arranged
@@ -798,6 +881,7 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		for (size_t i = 0; i < by_rank.size(); i++)
 			actual.push_back(by_rank[i].second);
 		if (actual != host_order) {
+			ranks_since = SDL_GetTicks();
 			host_order = actual;
 			// The front window that is not a floating one
 			uint32 host_front_normal = 0;
@@ -806,7 +890,7 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 				if (h && h->id > 0 && h->id <= ws.size() && !ws[h->id - 1].floating)
 					host_front_normal = actual[i];
 			}
-			if (space_mode)
+			if (space || space_quiet > 0)
 				;
 			else if (host_front_normal && host_front_normal != guest_front && since_activation > 60)
 				DebugLog("host order changed: host front %08x, guest front %08x; not forwarded, we were already active", host_front_normal, guest_front);

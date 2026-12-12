@@ -58,6 +58,13 @@
 #include <fenv.h>
 #include <math.h>
 #endif
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#elif !defined(_WIN32)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #ifdef USE_SDL_VIDEO
 #include "my_sdl.h"
@@ -793,8 +800,8 @@ uint64 GuestTimebase(void)
  *  (src/cpu/jit/aarch64/ppc-jit.cpp). From rcarmo/macemu-jit at ba4a541f,
  *  by Rui Carmo.
  *  Changed here: SheepShaver opcodes go through execute_sheep() as in the
- *  interpreter; icbi goes through the CPU so the decode cache is flushed
- *  too; guest pages are probed at their host address; stores over
+ *  interpreter; icbi goes through the CPU, which gathers a run of lines
+ *  as the interpreter does, and flushes the decode cache too; guest pages are probed at their host address; stores over
  *  compiled code drop it.
  */
 
@@ -804,10 +811,42 @@ extern "C" void sheepshaver_jit_execute_sheep(void *regs, uint32 opcode, uint32 
 	ppc_cpu->jit_execute_sheep(opcode, pc);
 }
 
+// icbi: the line joins the pending lines, as in the interpreter, and isync
+// invalidates them. A guest that flushes a run of lines then drops its
+// compiled blocks once, not once a line.
 extern "C" void sheepshaver_jit_icbi(uint32 ea)
 {
-	ea &= ~31U;
-	ppc_cpu->invalidate_cache_range(ea, ea + 32);
+	ppc_cpu->add_icbi_line(ea);
+}
+
+// isync: where the compiled code finds the icbi lines left pending, and
+// the flush it calls when there are some
+extern "C" const void *sheepshaver_jit_pending_icbi(void)
+{
+	return ppc_cpu->pending_icbi_range();
+}
+
+extern "C" void sheepshaver_jit_isync(void)
+{
+	ppc_cpu->flush_pending_icbi_range();
+}
+
+// The reserved area that holds the frame buffers, in guest addresses: one
+// range, mapped read and write for the emulator's life, wherever in it
+// screen_base is. False if there is none.
+extern void *vm_reserved_area(size_t *size);
+extern "C" bool sheepshaver_jit_reserved_range(uint32 *start, uint32 *size)
+{
+	size_t bytes;
+	void *area = vm_reserved_area(&bytes);
+	if (area == NULL || bytes == 0)
+		return false;
+	uint64 s = Host2MacAddr((uint8 *)area);
+	if (s + bytes > 0x100000000ULL)
+		return false;
+	*start = (uint32)s;
+	*size = (uint32)bytes;
+	return true;
 }
 
 // mftb, as get_tb_ticks() in ppc-execute.cpp
@@ -881,6 +920,11 @@ static inline bool sheepshaver_jit_access_valid(uint32 ea, uint32 size, bool sto
 		if (screen_base && fbsz && sheepshaver_jit_range_contains(ea, size, screen_base, fbsz))
 			return true;
 	}
+	// The other displays' frame buffers: without this, each access there
+	// asked the host whether the page was mapped (mincore), and a window
+	// on display 2 was drawn slowly enough to watch
+	if (video_extra_end && sheepshaver_jit_range_contains(ea, size, video_extra_start, (uint64)video_extra_end - video_extra_start))
+		return true;
 	if (sheepshaver_jit_range_contains(ea, size, 0xffff0000U, 0x10000ULL))
 		return true;
 	return false;
@@ -1041,86 +1085,9 @@ static inline void sheepshaver_jit_record_cr1(powerpc_registers *r)
 	r->cr.set((r->cr.get() & ~0x0f000000U) | ((r->fpscr >> 4) & 0x0f000000U));
 }
 
-static inline bool sheepshaver_jit_fp_is_nan(double v)
-{
-	union { double d; uint64 j; } x;
-	x.d = v;
-	return (((x.j & UVAL64(0x7ff0000000000000)) == UVAL64(0x7ff0000000000000)) &&
-	        ((x.j & UVAL64(0x000fffffffffffff)) != 0));
-}
-
-static inline void sheepshaver_jit_fp_classify(powerpc_registers *r, double v)
-{
-	uint32 c = r->fpscr & ~FPSCR_FPRF_field::mask();
-	switch (fpclassify(v)) {
-	case FP_NAN:
-		c |= FPSCR_FPRF_FU_field::mask() | FPSCR_FPRF_C_field::mask();
-		break;
-	case FP_ZERO:
-		c |= FPSCR_FPRF_FE_field::mask();
-		if (signbit(v))
-			c |= FPSCR_FPRF_C_field::mask();
-		break;
-	case FP_INFINITE:
-		c |= FPSCR_FPRF_FU_field::mask();
-		/* fall through */
-	case FP_SUBNORMAL:
-		if (fpclassify(v) == FP_SUBNORMAL)
-			c |= FPSCR_FPRF_C_field::mask();
-		/* fall through */
-	case FP_NORMAL:
-		if (v < 0)
-			c |= FPSCR_FPRF_FL_field::mask();
-		else
-			c |= FPSCR_FPRF_FG_field::mask();
-		break;
-	}
-	r->fpscr = c;
-}
-
 #if PPC_ENABLE_FPU_EXCEPTIONS
-#error "the AArch64 JIT's floating-point helpers do not record FPU exceptions"
+#error "the AArch64 JIT's floating point does not record FPU exceptions"
 #endif
-
-// fcmpu, fadd, fsub and fdiv
-extern "C" void sheepshaver_jit_fp_op(powerpc_registers *r, uint32 opcode)
-{
-	if (!r)
-		return;
-	uint32 xo10 = (opcode >> 1) & 0x3ff;
-	uint32 xo5 = (opcode >> 1) & 0x1f;
-	if (xo10 == 0) { /* fcmpu crD,frA,frB */
-		uint32 fra = frA_field::extract(opcode);
-		uint32 frb = frB_field::extract(opcode);
-		uint32 crfd = crfD_field::extract(opcode);
-		double a = r->fpr[fra].d;
-		double b = r->fpr[frb].d;
-		uint32 c;
-		if (sheepshaver_jit_fp_is_nan(a) || sheepshaver_jit_fp_is_nan(b))
-			c = 1;
-		else if (isless(a, b))
-			c = 8;
-		else if (isgreater(a, b))
-			c = 4;
-		else
-			c = 2;
-		FPSCR_FPCC_field::insert(r->fpscr, c);
-		r->cr.set(crfd, c);
-		return;
-	}
-	if (xo5 == 18 || xo5 == 20 || xo5 == 21) { /* fdiv/fsub/fadd frD,frA,frB */
-		uint32 frd = frD_field::extract(opcode);
-		uint32 fra = frA_field::extract(opcode);
-		uint32 frb = frB_field::extract(opcode);
-		double a = r->fpr[fra].d;
-		double b = r->fpr[frb].d;
-		fesetround(sheepshaver_jit_ppc_to_native_rounding_mode(FPSCR_RN_field::extract(r->fpscr)));
-		double d = (xo5 == 21) ? (a + b) : ((xo5 == 20) ? (a - b) : (a / b));
-		if (!FPSCR_VE_field::test(r->fpscr))
-			sheepshaver_jit_fp_classify(r, d);
-		r->fpr[frd].d = d;
-	}
-}
 
 extern "C" void sheepshaver_jit_mtfsf(powerpc_registers *r, uint32 fm, uint32 frb, uint32 rc)
 {
@@ -1147,9 +1114,18 @@ extern "C" void sheepshaver_jit_mffs(powerpc_registers *r, uint32 frd, uint32 rc
 		sheepshaver_jit_record_cr1(r);
 }
 
+// lmw and stmw save and restore registers on the stack, in RAM nearly
+// always. When all the words are in RAM, each is valid, so they are moved
+// without asking word by word, and a store is noted once: it covers at
+// most 128 bytes, as the code-line check allows.
 extern "C" void sheepshaver_jit_lmw(powerpc_registers *r, uint32 ea, uint32 rd)
 {
 	if (!r || rd >= 32) return;
+	if (sheepshaver_jit_range_contains(ea, 4 * (32 - rd), RAMBase, RAMSize)) {
+		for (uint32 i = rd; i < 32; i++, ea += 4)
+			r->gpr[i] = ReadMacInt32(ea);
+		return;
+	}
 	for (uint32 i = rd; i < 32; i++, ea += 4)
 		r->gpr[i] = sheepshaver_jit_safe_lwz(ea, r->gpr[i]);
 }
@@ -1157,6 +1133,14 @@ extern "C" void sheepshaver_jit_lmw(powerpc_registers *r, uint32 ea, uint32 rd)
 extern "C" void sheepshaver_jit_stmw(powerpc_registers *r, uint32 ea, uint32 rs)
 {
 	if (!r || rs >= 32) return;
+	const uint32 size = 4 * (32 - rs);
+	if (sheepshaver_jit_range_contains(ea, size, RAMBase, RAMSize)
+	    && !sheepshaver_jit_overlaps_zero_page(ea, size)) {
+		for (uint32 i = rs, a = ea; i < 32; i++, a += 4)
+			WriteMacInt32(a, r->gpr[i]);
+		sheepshaver_jit_note_store(ea, size);
+		return;
+	}
 	for (uint32 i = rs; i < 32; i++, ea += 4)
 		sheepshaver_jit_safe_stw(ea, r->gpr[i]);
 }
@@ -1227,6 +1211,32 @@ static int read_mem(bfd_vma memaddr, bfd_byte *myaddr, int length, struct disass
 	return 0;
 }
 
+// Can the dump below read the guest word at addr? The fault it reports may
+// be at a PC with no memory behind it, and reading there would fault again
+// in the handler, which ends the process before the report is out.
+static bool dump_word_readable(uint32 addr)
+{
+#if defined(__APPLE__)
+	// A copy through the kernel fails, where a load would fault, on a page
+	// that is not mapped or not readable
+	uint32 w;
+	mach_vm_size_t got = 0;
+	return mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(uintptr)Mac2HostAddr(addr), sizeof(w),
+	                              (mach_vm_address_t)(uintptr)&w, &got) == KERN_SUCCESS && got == sizeof(w);
+#elif defined(_WIN32)
+	MEMORY_BASIC_INFORMATION m;
+	if (VirtualQuery(Mac2HostAddr(addr), &m, sizeof(m)) == 0 || m.State != MEM_COMMIT)
+		return false;
+	return !(m.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+#else
+	// Only whether the page is mapped: a mapped page with no access
+	// still faults
+	const uintptr psize = (uintptr)getpagesize();
+	unsigned char v = 0;
+	return mincore((void *)((uintptr)Mac2HostAddr(addr) & ~(psize - 1)), psize, &v) == 0;
+#endif
+}
+
 static void dump_disassembly(const uint32 pc, const int prefix_count, const int suffix_count)
 {
 	struct disassemble_info info;
@@ -1238,7 +1248,10 @@ static void dump_disassembly(const uint32 pc, const int prefix_count, const int 
 	for (int i = 0; i < count; i++) {
 		const bfd_vma addr = base_addr + i * 4;
 		fprintf(stderr, "%s0x%8llx:  ", addr == pc ? " >" : "  ", addr);
-		print_insn_ppc(addr, &info);
+		if (dump_word_readable((uint32)addr))
+			print_insn_ppc(addr, &info);
+		else
+			fprintf(stderr, "unmapped");
 		fprintf(stderr, "\n");
 	}
 }
@@ -1366,6 +1379,9 @@ int sheepshaver_cpu::jit_self_test()
 		bool own;				// It rewrites itself: the target is code + 12
 		bool straddle;			// The target crosses into the next page, and
 								// only its part there is rewritten
+		bool cross;				// The target starts a line, and the store
+								// starts 4 bytes before it, in a line
+								// without code
 	};
 	static const test_case cases[] = {
 		{ "stw",       { 0x90850000, BLR } },							// stw r4,0(r5)
@@ -1377,13 +1393,15 @@ int sheepshaver_cpu::jit_self_test()
 		{ "stmw",      { 0xbf850000, BLR } },							// stmw r28,0(r5)
 		{ "copy loop", { 0x84e60004, 0x94e50004, 0x4200fff8, BLR } },	// lwzu r7,4(r6); stwu r7,4(r5); bdnz
 		{ "stfd",      { 0xc8260000, 0xd8250000, BLR } },				// lfd f1,0(r6); stfd f1,0(r5)
+		{ "stfs",      { 0xc0260000, 0xd0250000, BLR } },				// lfs f1,0(r6); stfs f1,0(r5)
+		{ "stfd cross", { 0xc8260000, 0xd8250000, BLR }, false, false, true },
 		{ "stwcx.",    { 0x7ce02828, 0x7c80292d, BLR } },				// lwarx r7,0,r5; stwcx. r4,0,r5
 		{ "stswi",     { 0x7c8525aa, BLR } },							// stswi r4,r5,4
 		{ "own block", { 0x9085000c, NOP, NOP, LI1, BLR }, true },		// stw r4,12(r5) over the li below
 		{ "page tail", { 0x90850000, BLR }, false, true },				// stw r4,0(r5)
 	};
 	const int n_cases = sizeof(cases) / sizeof(cases[0]);
-	const uint32 area = RAMBase + 0x100000, area_size = 0x40000;
+	const uint32 area = RAMBase + 0x100000, area_size = 0x48000;
 	const uint32 dr_area = KERNEL_DATA_BASE + 0x400, dr_size = 0x400;
 	uint8 *save = (uint8 *)malloc(area_size), *dr_save = (uint8 *)malloc(dr_size);
 	memcpy(save, Mac2HostAddr(area), area_size);
@@ -1400,8 +1418,8 @@ int sheepshaver_cpu::jit_self_test()
 			// kernel data (interpreted)
 			const uint32 page = area + (pass * n_cases + i) * 0x2000;
 			const uint32 rewriter = pass == 0 ? page + 0x100 : dr_area + i * 0x40;
-			const uint32 target = c.own ? rewriter + 12 : c.straddle ? page + 0xff8 : page;
-			const uint32 rewritten = c.straddle ? target + 8 : target;
+			const uint32 target = c.own ? rewriter + 12 : c.straddle ? page + 0xff8 : c.cross ? page + 0x80 : page;
+			const uint32 rewritten = c.straddle ? target + 8 : c.cross ? target - 4 : target;
 			const uint32 caller = page + 0x200, icaller = page + 0x280, data = page + 0x300;
 			for (int k = 0; k < 6; k++)
 				WriteMacInt32(rewriter + 4 * k, c.code[k]);
@@ -1446,8 +1464,12 @@ int sheepshaver_cpu::jit_self_test()
 				gpr(6) = 0x3860, gpr(7) = 0x0002;
 			if (c.code[0] == 0x84e60004)	// copy loop
 				gpr(5) = target - 4, gpr(6) = data - 4, ctr() = 2;
-			if (c.code[0] == 0xc8260000)	// stfd
+			if (c.code[0] == 0xc8260000 || c.code[0] == 0xc0260000)	// stfd, stfs
 				gpr(6) = data;
+			if (c.cross) {					// stfd: a nop, then li r3,2
+				WriteMacInt32(data - 4, NOP);
+				gpr(6) = data - 4;
+			}
 			gpr(28) = LI2; gpr(29) = BLR; gpr(30) = NOP; gpr(31) = NOP;
 			gpr(3) = 0;
 			execute_ppc(rewriter);
@@ -1473,6 +1495,189 @@ int sheepshaver_cpu::jit_self_test()
 				fprintf(stderr, "PPC-JIT-A64-SELFTEST: %-9s %-11s %s (old code %u; new code %u, through bl %u, through bctrl %u)\n",
 						c.name, pass ? "interpreted" : "compiled", ok ? "ok" : "FAILED", before, direct, chained, indirect);
 		}
+	}
+
+	// Floating point: one routine of FP operations on awkward operands, each
+	// followed by stores of its result and of FPSCR (or of CR, for the
+	// compares). It runs interpreted, then compiled, under four FPSCR
+	// settings; the two runs must store the same bits.
+	{
+		static const uint64 in[] = {
+			0,
+			0x3ff8000000000000ULL,	// f1  1.5
+			0xc002000000000000ULL,	// f2  -2.25
+			0x0000000000000000ULL,	// f3  +0
+			0x8000000000000000ULL,	// f4  -0
+			0x7ff0000000000000ULL,	// f5  +inf
+			0xfff0000000000000ULL,	// f6  -inf
+			0x7ff8000000001234ULL,	// f7  quiet NaN
+			0x7ff0000000005678ULL,	// f8  signalling NaN
+			0x0000000000000003ULL,	// f9  double denormal
+			0x37b16c262777579cULL,	// f10 1e-40, a float denormal
+			0x7e37e43c8800759cULL,	// f11 1e300
+			0x41e65a0bc0000000ULL,	// f12 3e9
+			0xc1e65a0bc0000000ULL,	// f13 -3e9
+			0xc1e0000000000000ULL,	// f14 -2^31
+			0x3fd5555555555555ULL,	// f15 1/3
+			0xbfe8000000000000ULL,	// f16 -0.75
+			0x41dfffffffe00000ULL,	// f17 2^31 - 0.5 (just under)
+			0xc1e0000000100000ULL,	// f18 -2^31 - 0.5
+			0x39b4484bfeebc2a0ULL,	// f19 1e-30
+			0xb7b16c262777579cULL,	// f20 -1e-40
+			0x3ff2000000000000ULL,	// f21 1.125
+			// For stfs only: exponents at the edges of the single denormals
+			0x3698000000000000ULL,	// f22 1.5 * 2^-150, exponent 873
+			0x36a8000000000000ULL,	// f23 1.5 * 2^-149, exponent 874
+			0x3808000000000000ULL,	// f24 1.5 * 2^-127, exponent 896
+			0xb818000000000000ULL,	// f25 -1.5 * 2^-126, exponent 897
+		};
+		#define FA(o, x, d, a, b, c) (((uint32)(o) << 26) | ((d) << 21) | ((a) << 16) | ((b) << 11) | ((c) << 6) | ((x) << 1))
+		#define FX(x, d, b) FA(63, 0, d, 0, b, 0) | ((x) << 1)
+		#define FCMP(x, crf, a, b) ((63u << 26) | ((crf) << 23) | ((a) << 16) | ((b) << 11) | ((x) << 1))
+		static const uint32 ops[] = {
+			FA(63, 21, 0, 1, 15, 0), FA(63, 21, 0, 5, 6, 0), FA(63, 21, 0, 7, 8, 0), FA(63, 21, 0, 3, 4, 0),	// fadd
+			FA(63, 20, 0, 1, 1, 0), FA(63, 20, 0, 9, 3, 0), FA(63, 20, 0, 8, 1, 0),						// fsub
+			FA(63, 25, 0, 11, 0, 11), FA(63, 25, 0, 19, 0, 19), FA(63, 25, 0, 4, 0, 5),					// fmul
+			FA(63, 18, 0, 1, 3, 0), FA(63, 18, 0, 3, 3, 0), FA(63, 18, 0, 9, 12, 0), FA(63, 18, 0, 2, 7, 0),	// fdiv
+			FA(63, 29, 0, 1, 2, 15), FA(63, 29, 0, 1, 8, 7), FA(63, 28, 0, 1, 2, 15), FA(63, 28, 0, 1, 21, 16),	// fmadd, fmsub
+			FA(63, 31, 0, 1, 21, 16), FA(63, 31, 0, 7, 1, 8), FA(63, 30, 0, 1, 21, 16), FA(63, 30, 0, 1, 2, 15),	// fnmadd, fnmsub
+			FA(59, 21, 0, 1, 15, 0), FA(59, 21, 0, 11, 3, 0), FA(59, 20, 0, 9, 3, 0), FA(59, 20, 0, 7, 1, 0),	// fadds, fsubs
+			FA(59, 25, 0, 10, 0, 1), FA(59, 25, 0, 20, 0, 1), FA(59, 25, 0, 19, 0, 19),					// fmuls
+			FA(59, 18, 0, 1, 15, 0), FA(59, 18, 0, 2, 3, 0),												// fdivs
+			FA(59, 29, 0, 10, 3, 1), FA(59, 28, 0, 1, 2, 15), FA(59, 31, 0, 10, 3, 1), FA(59, 31, 0, 7, 8, 1),	// fmadds, fmsubs, fnmadds
+			FA(59, 30, 0, 10, 3, 1), FA(59, 30, 0, 1, 2, 15), FA(59, 31, 0, 1, 21, 16),					// fnmsubs, fnmadds
+			FX(12, 0, 15), FX(12, 0, 10), FX(12, 0, 11), FX(12, 0, 8), FX(12, 0, 20),					// frsp
+			FX(15, 0, 16), FX(15, 0, 2), FX(15, 0, 12), FX(15, 0, 13), FX(15, 0, 14),					// fctiwz
+			FX(15, 0, 7), FX(15, 0, 17), FX(15, 0, 18), FX(15, 0, 6), FX(15, 0, 5),
+			FA(63, 23, 0, 2, 15, 1), FA(63, 23, 0, 4, 15, 1), FA(63, 23, 0, 7, 15, 1), FA(63, 23, 0, 3, 15, 1),	// fsel
+			FCMP(0, 1, 1, 2), FCMP(0, 0, 2, 1), FCMP(0, 7, 3, 4), FCMP(32, 3, 7, 1), FCMP(0, 6, 5, 5), FCMP(32, 2, 6, 5),	// fcmpu, fcmpo
+		};
+		#undef FA
+		#undef FX
+		#undef FCMP
+		const int n_ops = sizeof(ops) / sizeof(ops[0]);
+		static const struct { uint32 fpscr; int round; const char *name; } modes[] = {
+			{ 0x00, FE_TONEAREST, "nearest" },
+			{ 0x80, FE_TONEAREST, "VE set" },
+			{ 0x01, FE_TOWARDZERO, "to zero" },
+			{ 0x03, FE_DOWNWARD, "downward" },
+		};
+		const uint32 code = area + 0x40000, out[2] = { area + 0x42000, area + 0x43000 };	// After the cases' pages
+		uint32 p = code;
+		for (int k = 0; k < n_ops; k++) {
+			const bool cmp = ops[k] >> 26 == 63 && ((ops[k] >> 1) & 0x3ff) % 32 == 0;
+			if (cmp && ((ops[k] >> 23) & 7) == 0) {
+				WriteMacInt32(p, 0x7ce73b79); p += 4;						// or. r7,r7,r7: CR0 pending
+			}
+			WriteMacInt32(p, ops[k]); p += 4;
+			if (cmp) {
+				WriteMacInt32(p, 0x7cc00026); p += 4;						// mfcr r6
+				WriteMacInt32(p, 0x90c50000 | (k * 16)); p += 4;			// stw r6,k*16(r5)
+			} else {
+				WriteMacInt32(p, 0xd8050000 | (k * 16)); p += 4;			// stfd f0,k*16(r5)
+			}
+			WriteMacInt32(p, 0xfc00048e); p += 4;							// mffs f0
+			WriteMacInt32(p, 0xd8050008 | (k * 16)); p += 4;				// stfd f0,k*16+8(r5)
+		}
+		// Then loads and stores, from LS on in the output: each input
+		// through stfs and lfs, float words through lfs and stfs, and the
+		// indexed, update and unaligned forms. r10 points at the words,
+		// r8 = 8, r9 = output + 0x800; r10 and r9 are stored at the end.
+		static const uint32 words[] = {
+			0x7fa00001, 0x00000001, 0x80400000, 0xff800000,				// SNaN, denormals, -inf
+			0x3f800000, 0x7fc00000, 0x807fffff, 0x38600002,
+		};
+		const int n_words = sizeof(words) / sizeof(words[0]);
+		enum { LS = 0x400 };
+		const uint32 words_at = area + 0x44000;
+		for (int k = 1; k < (int)(sizeof(in) / sizeof(in[0])); k++) {
+			WriteMacInt32(p, 0xd0050000 | (k << 21) | (LS + k * 16)); p += 4;		// stfs fk,LS+k*16(r5)
+			WriteMacInt32(p, 0xc0050000 | (LS + k * 16)); p += 4;				// lfs f0,LS+k*16(r5)
+			WriteMacInt32(p, 0xd8050000 | (LS + k * 16 + 8)); p += 4;			// stfd f0,LS+k*16+8(r5)
+		}
+		for (int j = 0; j < n_words; j++) {
+			const uint32 o = LS + 0x200 + j * 16;
+			WriteMacInt32(p, 0xc00a0000 | (j * 4)); p += 4;						// lfs f0,j*4(r10)
+			WriteMacInt32(p, 0xd8050000 | o); p += 4;							// stfd f0,o(r5)
+			WriteMacInt32(p, 0xd0050000 | (o + 8)); p += 4;					// stfs f0,o+8(r5)
+		}
+		static const uint32 ls_forms[] = {
+			0x7c0a44ae,		// lfdx f0,r10,r8: words 2 and 3
+			0x7c0945ae,		// stfdx f0,r9,r8
+			0x7c2a446e,		// lfsux f1,r10,r8: r10 += 8
+			0xdc290010,		// stfdu f1,16(r9)
+			0xd5e90004,		// stfsu f15,4(r9): r9 4-aligned from here
+			0xcc4a0004,		// lfdu f2,4(r10): unaligned
+			0x7c4945ee,		// stfdux f2,r9,r8: unaligned
+			0x7d69452e,		// stfsx f11,r9,r8: 1e300
+			0x7c69442e,		// lfsx f3,r9,r8
+			0xd8650840,		// stfd f3,0x840(r5)
+			0x7c8944ee,		// lfdux f4,r9,r8
+			0xd8850848,		// stfd f4,0x848(r5)
+			0x91450850,		// stw r10,0x850(r5)
+			0x7d254850,		// subf r9,r5,r9
+			0x91250854,		// stw r9,0x854(r5)
+		};
+		for (int j = 0; j < (int)(sizeof(ls_forms) / sizeof(ls_forms[0])); j++) {
+			WriteMacInt32(p, ls_forms[j]); p += 4;
+		}
+		// Then the operations again, from RUN on in the output, with no mffs
+		// between them, so that the JIT leaves out the FPRF updates that a
+		// later one overwrites; mffs only at the end.
+		enum { RUN = 0x860 };
+		for (int k = 0; k < n_ops; k++) {
+			WriteMacInt32(p, ops[k]); p += 4;
+			WriteMacInt32(p, 0xd8050000 | (RUN + k * 8)); p += 4;			// stfd f0,RUN+k*8(r5)
+		}
+		WriteMacInt32(p, 0xfc00048e); p += 4;								// mffs f0
+		WriteMacInt32(p, 0xd8050000 | (RUN + n_ops * 8)); p += 4;			// stfd f0,RUN+n_ops*8(r5)
+		const uint32 out_size = RUN + (n_ops + 1) * 8;
+		WriteMacInt32(p, BLR);
+		invalidate_cache();
+		const uint32 saved_fpscr = fpscr();
+		for (int m = 0; m < 4; m++) {
+			uint32 end_fpscr[2], end_cr[2];
+			for (int jit = 0; jit < 2; jit++) {
+				Mac_memset(out[jit], 0, out_size);
+				for (int j = 0; j < n_words; j++)
+					WriteMacInt32(words_at + j * 4, words[j]);
+				ppc_jit_a64_enabled = jit;
+				for (int i = 0; i < 32; i++)
+					fpr_dw(i) = i < (int)(sizeof(in) / sizeof(in[0])) ? in[i] : 0;
+				fpscr() = modes[m].fpscr;
+				cr().set(0x12345678);
+				gpr(5) = out[jit]; gpr(7) = 0x80000000;
+				gpr(10) = words_at; gpr(8) = 8; gpr(9) = out[jit] + 0x800;
+				fesetround(modes[m].round);
+				execute_ppc(code);
+				fesetround(FE_TONEAREST);
+				end_fpscr[jit] = fpscr(); end_cr[jit] = cr().get();
+			}
+			ppc_jit_a64_enabled = true;
+			int bad = -1, ls_bad = -1;
+			for (int k = 0; k < n_ops && bad < 0; k++)
+				if (memcmp(Mac2HostAddr(out[0] + k * 16), Mac2HostAddr(out[1] + k * 16), 16))
+					bad = k;
+			for (uint32 o = LS; o < out_size && ls_bad < 0; o += 4)
+				if (ReadMacInt32(out[0] + o) != ReadMacInt32(out[1] + o))
+					ls_bad = o;
+			const bool ok = bad < 0 && ls_bad < 0 && end_fpscr[0] == end_fpscr[1] && end_cr[0] == end_cr[1];
+			fails += !ok;
+			runs++;
+			if (ls_bad >= 0)
+				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s FAILED in the %s at +%03x: interpreted %08x, compiled %08x\n",
+						modes[m].name, ls_bad < RUN ? "loads and stores" : "run without mffs",
+						ls_bad, ReadMacInt32(out[0] + ls_bad), ReadMacInt32(out[1] + ls_bad));
+			if (bad >= 0)
+				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s FAILED at %08x: interpreted %016llx fpscr %016llx, compiled %016llx fpscr %016llx\n",
+						modes[m].name, ops[bad],
+						(unsigned long long)ReadMacInt64(out[0] + bad * 16), (unsigned long long)ReadMacInt64(out[0] + bad * 16 + 8),
+						(unsigned long long)ReadMacInt64(out[1] + bad * 16), (unsigned long long)ReadMacInt64(out[1] + bad * 16 + 8));
+			else if (ls_bad < 0)
+				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s %s (%d operations, then loads and stores, then the operations without mffs; fpscr %08x/%08x, cr %08x/%08x)\n",
+						modes[m].name, ok ? "ok" : "FAILED", n_ops, end_fpscr[0], end_fpscr[1], end_cr[0], end_cr[1]);
+		}
+		fpscr() = saved_fpscr;
 	}
 
 	memcpy(Mac2HostAddr(area), save, area_size);
@@ -1622,7 +1827,9 @@ void HandleInterrupt(powerpc_registers *r)
 		const uint64 now = SDL_GetTicksNS();
 		if (now - last_pump >= 4000000) {
 			last_pump = now;
+			const uint64 stats_pump = VideoStatsNow();
 			SDL_PumpEvents();
+			VideoStatsPump(stats_pump);
 		}
 	}
 #endif

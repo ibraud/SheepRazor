@@ -31,7 +31,7 @@ prefs_desc common_prefs_items[] = {
 	{"floppy", TYPE_STRING, true,       "device/file name of Mac floppy drive"},
 	{"cdrom", TYPE_STRING, true,        "device/file names of Mac CD-ROM drive"},
 	{"extfs", TYPE_STRING, false,       "root path of ExtFS"},
-	{"displays", TYPE_INT32, false,     "trial: number of guest displays in seamless mode (1 to 4); those after the first are not shown on the host yet"},
+	{"displays", TYPE_INT32, false,     "number of guest displays in seamless mode (1 to 4); not given, one per host display at startup (macOS)"},
 	{"extfsname", TYPE_STRING, false,   "name of the ExtFS volume on the Mac desktop"},
 	{"scsi0", TYPE_STRING, false,       "SCSI target for Mac SCSI ID 0"},
 	{"scsi1", TYPE_STRING, false,       "SCSI target for Mac SCSI ID 1"},
@@ -56,6 +56,7 @@ prefs_desc common_prefs_items[] = {
 	{"ravegpu", TYPE_BOOLEAN, false,    "draw for the RAVE engine on the host's GPU where possible"},
 	{"opengl", TYPE_BOOLEAN, false,     "offer the guest OpenGL (needs our OpenGLLibrary in its Extensions folder)"},
 	{"glgamma", TYPE_BOOLEAN, false,    "draw OpenGL through the gamma ramp programs set, as the video card did"},
+	{"autodesktop", TYPE_BOOLEAN, false, "seamless mode: desktop mode while a program hides the guest's menu bar, as full-screen games do (macOS)"},
 	{"nocdrom", TYPE_BOOLEAN, false,    "don't install CD-ROM driver"},
 	{"nonet", TYPE_BOOLEAN, false,      "don't use Ethernet"},
 	{"nosound", TYPE_BOOLEAN, false,    "don't enable sound output"},
@@ -106,6 +107,7 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("ravegpu", true);
 	PrefsAddBool("opengl", false);
 	PrefsAddBool("glgamma", true);
+	PrefsAddBool("autodesktop", true);
 	PrefsAddBool("nocdrom", false);
 	PrefsAddBool("nonet", false);
 	PrefsAddBool("nosound", false);

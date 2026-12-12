@@ -107,6 +107,8 @@ struct ExtraDisplay {
 	volatile int req_w, req_h;	// Size asked for by the host, 0 = none
 	uint8 reg_entry[16];	// The display's node, from the name registry
 	bool present;
+	rgb_color pal[256];		// Its colours at 1 to 8 bits, as mac_pal is the first display's
+	uint32 pal_gen;			// Times the guest has set them
 };
 
 struct VideoContext {
@@ -119,6 +121,18 @@ struct VideoContext {
 };
 
 static ExtraDisplay extras[VIDEO_EXTRA_MAX];
+
+// Where the others' frame buffers lie, once the first of them is set up (0
+// until then): all VIDEO_EXTRA_MAX slots, whether a display uses its slot or
+// not. Mapped memory all of it, as the first display's is: the JIT's checks
+// of guest loads and stores (sheepshaver_glue.cpp) take it as such, instead
+// of asking the host about the page at each access. The slots are part of
+// the reserved area, mapped read/write at start-up and never released or
+// remapped (vm_alloc.cpp; vm_release_framebuffer does nothing there), so
+// the range holds through changes of mode, depth or size and through
+// displays coming and going.
+uint32 video_extra_start = 0, video_extra_end = 0;
+
 static VideoContext primary_ctx = { VModes, &cur_mode, &screen_base, &save_conf_id, &save_conf_mode, true, NULL };
 static VideoContext extra_ctx[VIDEO_EXTRA_MAX];
 static VideoContext *ctx = &primary_ctx;
@@ -167,11 +181,14 @@ static bool extra_set_size(ExtraDisplay *x, int w, int h)
 	}
 	const uint32 new_id = old_id == APPLE_CUSTOM ? APPLE_CUSTOM2 : APPLE_CUSTOM;
 	memcpy(x->modes, keep, n * sizeof(VideoInfo));
-	// Millions of colours only: these displays have no colour table on the
-	// host, so nothing less could be shown
-	for (int d = APPLE_32_BIT; d <= APPLE_32_BIT; d++, n++) {
+	// The depths the first display offers, 1 bit to millions of colours
+	// (millions last: the first size starts at it). The host side turns the
+	// lower ones into millions of colours itself, with the colours kept in
+	// 'pal'. Rows a multiple of 4 bytes long: QuickDraw wants an even
+	// number, and a width such as 1512 at 1 bit would give 189.
+	for (int d = APPLE_1_BIT; d <= APPLE_32_BIT; d++, n++) {
 		x->modes[n].viType = DIS_WINDOW;
-		x->modes[n].viRowBytes = TrivialBytesPerRow(w, d);
+		x->modes[n].viRowBytes = (TrivialBytesPerRow(w, d) + 3) & ~3;
 		x->modes[n].viXsize = w;
 		x->modes[n].viYsize = h;
 		x->modes[n].viAppleMode = d;
@@ -199,6 +216,12 @@ static int16 extra_mode_change(VidLocals *csSave, uint32 param)
 	}
 	return paramErr;
 }
+
+// Only the SDL3 video driver (video_sdl3.cpp) can offer the guest a new
+// size for its display. Builds with another driver offer none.
+#if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
+bool video_new_display_size(int w, int h) { return false; }
+#endif
 
 static ExtraDisplay *extra_display(int index)
 {
@@ -245,6 +268,48 @@ uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum)
 	depth_mode = x->modes[x->cur].viAppleMode;
 	refnum = x->refnum;
 	return x->base;
+}
+
+// Its bytes per row, and its colours at 1 to 8 bits: copied to 'pal' (256
+// entries) unless that is NULL. Returns a count that changes whenever the
+// guest sets colours on it. Emulation thread only, as the guest's calls
+// that set them.
+uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal)
+{
+	ExtraDisplay *x = extra_display(index);
+	if (!x) {
+		row_bytes = 0;
+		return 0;
+	}
+	row_bytes = x->modes[x->cur].viRowBytes;
+	if (pal)
+		memcpy(pal, x->pal, sizeof(x->pal));
+	return x->pal_gen;
+}
+
+// With a hardware cursor, each display's driver is told whether the cursor is
+// on it: as the pointer goes from one display to another, the display it
+// leaves hides the cursor and the one it reaches shows it. The guest shows
+// its cursor if any display does; hidden on all of them, the guest has hidden
+// it (HideCursor, ObscureCursor). Emulation thread, as the driver calls are.
+bool VideoCursorShown(void)
+{
+	for (int i = 0; i <= VIDEO_EXTRA_MAX; i++)
+		if (VideoCursorShownOn(i) == 1)
+			return true;
+	return false;
+}
+
+int VideoCursorShownOn(int index)
+{
+	const VidLocals *d = NULL;
+	if (index == 0)
+		d = private_data;
+	else if (ExtraDisplay *x = extra_display(index))
+		d = x->data;
+	if (!d)
+		return -1;
+	return d->cursorHardware && d->cursorVisible ? 1 : 0;
 }
 
 
@@ -562,6 +627,53 @@ static const char *decode_cursor(uint32 cursor, video_cursor &out, bool &bw)
 	return NULL;
 }
 
+// The display of the driver call being handled, numbered from 1
+static inline int ctx_display(void)
+{
+	return ctx->x ? (int)(ctx->x - extras) + 2 : 1;
+}
+
+// A sum of a cursor's picture, to tell a new one from the same given again
+static uint32 cursor_sum(const video_cursor &c)
+{
+	uint32 h = 2166136261u ^ (uint32)(c.width << 16 | c.height);
+	for (int i = 0; i < c.width * c.height; i++)
+		h = (h ^ c.argb[i]) * 16777619u;
+	return h;
+}
+
+static inline bool guest_ram(uint32 addr, uint32 len)
+{
+	return addr >= RAMBase && (uint64)addr + len <= (uint64)RAMBase + RAMSize;
+}
+
+// Where a display lies in the guest's global coordinates, those of the
+// low-memory Mouse: the top left of its GDevice's rectangle, the GDevice
+// found by its frame buffer. With one display, (0, 0), the main display's
+// origin; also if the GDevice is not found. A cursor's position in
+// cscDrawHardwareCursor is the display's own (seamless mode's second
+// display drew it at 559,399 while 3440 to the right of the main one).
+static void display_origin(const VidLocals *csSave, int &x, int &y)
+{
+	x = y = 0;
+	if (VideoExtraCount() == 0)
+		return;
+	uint32 gd = ReadMacInt32(0x8a8) & 0x7fffffff;				// DeviceList
+	for (int n = 0; n < 16 && guest_ram(gd, 4); n++) {
+		const uint32 p = ReadMacInt32(gd) & 0x7fffffff;
+		if (!guest_ram(p, 42))
+			return;
+		const uint32 pmh = ReadMacInt32(p + 22) & 0x7fffffff;	// gdPMap
+		const uint32 pm = guest_ram(pmh, 4) ? ReadMacInt32(pmh) & 0x7fffffff : 0;
+		if (guest_ram(pm, 4) && ReadMacInt32(pm) == csSave->saveBaseAddr) {
+			y = (int16)ReadMacInt16(p + 34);						// gdRect
+			x = (int16)ReadMacInt16(p + 36);
+			return;
+		}
+		gd = ReadMacInt32(p + 30) & 0x7fffffff;					// gdNextGD
+	}
+}
+
 static int size_request_w = 0, size_request_h = 0;
 static int connect_generation = 0;
 void VideoDisplaySize(int w, int h)
@@ -591,8 +703,22 @@ void VideoConnectChanged(void)
  *  found: 2 MB of the guest's RAM are searched at each tick, so the whole
  *  of it is gone through every two seconds or so (256 MB), and a Finder
  *  that has been started again is found again. At 8 MB a tick this took
- *  about 2% of a processor core.
+ *  about 2% of a processor core. The search is made only while a display
+ *  has such rows; a display that gets them later finds the routine within
+ *  those two seconds.
  */
+
+static bool any_wide_rows(void)
+{
+	if (primary_ctx.modes[*primary_ctx.cur].viRowBytes > 8191)
+		return true;
+	for (int i = 0; i < VIDEO_EXTRA_MAX; i++) {
+		const ExtraDisplay &x = extras[i];
+		if (x.present && !x.inactive && x.cur >= 0 && x.cur < (int)(sizeof(x.modes) / sizeof(x.modes[0])) && x.modes[x.cur].viRowBytes > 8191)
+			return true;
+	}
+	return false;
+}
 
 static void patch_finder_row_bytes(void)
 {
@@ -600,7 +726,7 @@ static void patch_finder_row_bytes(void)
 	static const uint8 code[16] = { 0xa8,0x85,0x00,0x04, 0xa8,0x05,0x00,0x20, 0x54,0x9b,0x04,0xfe, 0x83,0x85,0x00,0x00 };
 	const uint32 chunk = 2 * 1024 * 1024;
 	static uint32 pos = 0;
-	if (RAMSize < sizeof(code) || RAMBaseHost == NULL)
+	if (RAMSize < sizeof(code) || RAMBaseHost == NULL || !any_wide_rows())
 		return;
 	if (pos >= RAMSize)
 		pos = 0;
@@ -836,13 +962,14 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 	D(bug("VideoControl %d: ", code));
 	uint32 param = ReadMacInt32(pb + csParam);
 	if (!ctx->primary) {
-		// Nothing on the host to pass colours to
+		// No host video mode of their own to change, and no gamma: their
+		// colours (SetEntries, below) go to their own table
 		switch (code) {
-			case cscSetMode:
+			case cscSetMode:			// The depth only, at the current resolution
+				WriteMacInt32(param + csData, csSave->saveData);
+				return extra_mode_change(csSave, param);
 			case cscSwitchMode:
 				return extra_mode_change(csSave, param);
-			case cscSetEntries:
-				return VModes[cur_mode].viAppleMode > APPLE_8_BIT ? controlErr : noErr;
 			case cscSetGamma:
 				return noErr;
 		}
@@ -901,11 +1028,12 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 				}
 			}
 
-			// Set palette
+			// Set palette (the first display's, or this one's own)
+			rgb_color *const pal = ctx->primary ? mac_pal : ctx->x->pal;
 			rgb_color *d_pal;
 			if (start == 0xffff) {			// Indexed
 				for (int i=0; i<=count; i++) {
-					d_pal = mac_pal + (ReadMacInt16(s_pal + csValue) & 0xff);
+					d_pal = pal + (ReadMacInt16(s_pal + csValue) & 0xff);
 					uint8 red = (uint16)ReadMacInt16(s_pal + csRed) >> 8;
 					uint8 green = (uint16)ReadMacInt16(s_pal + csGreen) >> 8;
 					uint8 blue = (uint16)ReadMacInt16(s_pal + csBlue) >> 8;
@@ -922,7 +1050,9 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 					s_pal += 8;
 				}
 			} else {						// Sequential
-				d_pal = mac_pal + start;
+				if (start + count > 255)
+					return paramErr;
+				d_pal = pal + start;
 				for (int i=0; i<=count; i++) {
 					uint8 red = (uint16)ReadMacInt16(s_pal + csRed) >> 8;
 					uint8 green = (uint16)ReadMacInt16(s_pal + csGreen) >> 8;
@@ -941,7 +1071,10 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 					s_pal += 8;
 				}
 			}
-			video_set_palette();
+			if (ctx->primary)
+				video_set_palette();
+			else
+				ctx->x->pal_gen++;		// The host side reads it at its next frame
 			return noErr;
 		}
 
@@ -1023,7 +1156,11 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			CursorLog("set #%u", serial);
 			bool bw = true;
 			const char *why = decode_cursor(ReadMacInt32(param), cursor_staged, bw);
-			if (why == NULL && video_cursor_hidden)
+			// Grabbed in window mode, QuickDraw draws the pointer. Not in
+			// seamless mode (no VIDEO_CURSOR_EXACT), where a cursor drawn into
+			// the frame would be left in guest windows: the host takes every
+			// cursor there, and hides it while grabbed.
+			if (why == NULL && video_cursor_hidden && (video_cursor_caps & VIDEO_CURSOR_EXACT))
 				why = "the host hides its pointer (mouse grabbed)";
 			if (why == NULL && !video_can_change_cursor())
 				why = "the host cannot change its pointer";
@@ -1053,6 +1190,17 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			CursorLog(" accepted: %d x %d%s", cursor_staged.width, cursor_staged.height,
 				cursor_staged.inverted ? ", with inverting pixels shown black" : "");
 
+			// Logged when the picture changes, or another display is given it
+			// (QuickDraw sets each cursor on every display, one after another)
+			static uint32 set_sum = 0;
+			static const VidLocals *set_on = NULL;
+			const uint32 sum = cursor_sum(cursor_staged);
+			const bool changed = sum != set_sum;
+			if (changed || set_on != csSave)
+				VideoLog("cursor %s on display %d", changed ? "picture set" : "picture given", ctx_display());
+			set_sum = sum;
+			set_on = csSave;
+
 			csSave->cursorSet = true;
 			csSave->cursorHotFlag = true;
 			return noErr;
@@ -1065,23 +1213,37 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 				return controlErr;
 
 			uint32 oldVisible = csSave->cursorVisible;
+			const int display = ctx_display();
 
 			csSave->cursorX = ReadMacInt32(param + csCursorX);
 			csSave->cursorY = ReadMacInt32(param + csCursorY);
 			csSave->cursorVisible = ReadMacInt32(param + csCursorVisible);
 			bool changed = (csSave->cursorVisible != oldVisible);
-			if (changed)
-				CursorLog("draw: %s at %d,%d", csSave->cursorVisible ? "show" : "hide", csSave->cursorX, csSave->cursorY);
+			if (changed) {
+				if (display == 1)
+					CursorLog("draw: %s at %d,%d", csSave->cursorVisible ? "show" : "hide", csSave->cursorX, csSave->cursorY);
+				else
+					CursorLog("draw: %s at %d,%d on display %d", csSave->cursorVisible ? "show" : "hide", csSave->cursorX, csSave->cursorY, display);
+				VideoLog("cursor %s on display %d at %d,%d (shown on any display: %s)", csSave->cursorVisible ? "shown" : "hidden",
+					display, (int)csSave->cursorX, (int)csSave->cursorY, VideoCursorShown() ? "yes" : "no");
+			}
 
 			// SheepRazor: the hot spot. QuickDraw draws the cursor with its
 			// hot spot on the mouse (the low-memory global Mouse, which it
 			// sets before it draws), so the hot spot is the mouse position
 			// less the position drawn at. Taken at the first Draw that shows
 			// a cursor after its Set. Upstream inferred it from the change of
-			// position across the Set, and forced (1, 1) for the arrow.
+			// position across the Set, and forced (1, 1) for the arrow. The
+			// position drawn at is the display's own, and Mouse is global: on
+			// a display other than the main one, its origin is added
+			// (display_origin). As QuickDraw sets each cursor on every
+			// display, the Draw that shows it is on the display the pointer
+			// is on, wherever that is.
 			if (csSave->cursorVisible) {
-				const int hot_x = (int16)ReadMacInt16(0x832) - csSave->cursorX;
-				const int hot_y = (int16)ReadMacInt16(0x830) - csSave->cursorY;
+				int origin_x = 0, origin_y = 0;
+				display_origin(csSave, origin_x, origin_y);
+				const int hot_x = (int16)ReadMacInt16(0x832) - (origin_x + csSave->cursorX);
+				const int hot_y = (int16)ReadMacInt16(0x830) - (origin_y + csSave->cursorY);
 				if (cursor_is_staged) {
 					if (hot_x >= 0 && hot_y >= 0 && hot_x < cursor_staged.width && hot_y < cursor_staged.height) {
 						cursor_is_staged = false;
@@ -1120,7 +1282,8 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 				}
 			}
 			csSave->cursorHotFlag = false;
-			video_cursor_on_host = MacCursorImage.width && csSave->cursorVisible;
+			// On any display: crossing, the display left hides the cursor
+			video_cursor_on_host = MacCursorImage.width && VideoCursorShown();
 
 			if (changed && ((video_cursor_caps & VIDEO_CURSOR_COLOR) || video_can_change_cursor()))
 				video_set_cursor();
@@ -1223,7 +1386,8 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 			uint32 d_pal = ReadMacInt32(param + csTable);
 			uint16 start = ReadMacInt16(param + csStart);
 			uint16 count = ReadMacInt16(param + csCount);
-			rgb_color *s_pal;
+			const rgb_color *const pal = ctx->primary ? mac_pal : ctx->x->pal;	// As SetEntries
+			const rgb_color *s_pal;
 			if ((VModes[cur_mode].viAppleMode == APPLE_32_BIT)||
 				(VModes[cur_mode].viAppleMode == APPLE_16_BIT)) {
 				D(bug("ERROR: GetEntries in direct mode \n"));
@@ -1232,7 +1396,7 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 
 			if (start == 0xffff) {		// Indexed
 				for (uint16 i=0;i<count;i++) {
-					s_pal = mac_pal + (ReadMacInt16(d_pal + csValue) & 0xff);
+					s_pal = pal + (ReadMacInt16(d_pal + csValue) & 0xff);
 					uint8 red = (*s_pal).red;
 					uint8 green = (*s_pal).green;
 					uint8 blue = (*s_pal).blue;
@@ -1244,7 +1408,7 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 			} else {					// Sequential
 				if (start + count > 255)
 					return paramErr;
-				s_pal = mac_pal + start;
+				s_pal = pal + start;
 				for (uint16 i=0;i<count;i++) {
 					uint8 red = (*s_pal).red;
 					uint8 green = (*s_pal).green;
@@ -1644,6 +1808,10 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 			uint8 *buffer = (uint8 *)vm_reserved_at(VIDEO_FIRST_BUFFER + (size_t)i * VIDEO_EXTRA_BUFFER);
 			memset(buffer, 0, (size_t)1024 * 768 * 4);
 			x->base = Host2MacAddr(buffer);
+			if (!video_extra_end) {
+				video_extra_start = Host2MacAddr((uint8 *)vm_reserved_at(VIDEO_FIRST_BUFFER));
+				video_extra_end = video_extra_start + (uint32)(VIDEO_EXTRA_MAX * VIDEO_EXTRA_BUFFER);
+			}
 			x->data = d;
 			ctx = outer_ctx;
 			return commandKind == kImmediateIOCommandKind ? noErr : IOCommandIsComplete(commandID, noErr);

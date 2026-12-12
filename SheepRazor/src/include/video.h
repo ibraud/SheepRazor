@@ -136,8 +136,8 @@ enum {
 	VIDEO_CURSOR_EXACT = 2		// Declines cursors with inverting pixels, which the host cannot draw, and blank ones; QuickDraw draws them
 };
 extern uint32 video_cursor_caps;
-extern volatile bool video_cursor_hidden;	// The host hides its pointer now (mouse grabbed): decline every cursor
-extern volatile bool video_cursor_on_host;	// The guest shows a pointer the host draws: no grab now, as relative mode would hide it
+extern volatile bool video_cursor_hidden;	// The host hides its pointer now (mouse grabbed): in window mode, decline every cursor
+extern volatile bool video_cursor_on_host;	// The guest shows a pointer the host draws: in window mode, no grab now, as relative mode would hide it
 
 extern void CursorLog(const char *fmt, ...);	// CURSOR_LOG=file
 
@@ -175,8 +175,28 @@ extern void video_set_palette(void);
 extern void video_set_gamma(int n_colors);
 extern void video_set_cursor(void);
 extern bool video_can_change_cursor(void);
+extern bool VideoCursorShown(void);			// The guest shows its cursor on one display or another
+extern int VideoCursorShownOn(int index);	// On display 'index' (0 the first): 1, 0, or -1 for none
+extern uint32 video_extra_start, video_extra_end;	// The other displays' frame buffers lie between (0 until there are any)
 extern int16 video_mode_change(VidLocals *csSave, uint32 ParamPtr);
 extern void video_set_dirty_area(int x, int y, int w, int h);
+
+// SheepRazor: the host writes a picture into the guest frame (OpenGL,
+// RAVE), and the SS_FRAME_STATS timers: 'since' is what VideoStatsNow()
+// gave before. The SDL 3 video driver has them; elsewhere they do nothing.
+#if defined(USE_SDL_VIDEO) && defined(USE_SDL3)
+extern void VideoFrameWriteBegin(void);
+extern void VideoFrameWriteEnd(uint64 since);
+extern uint64 VideoStatsNow(void);
+extern void VideoStatsGLRead(uint64 since);
+extern void VideoStatsPump(uint64 since);
+#else
+static inline void VideoFrameWriteBegin(void) {}
+static inline void VideoFrameWriteEnd(uint64) {}
+static inline uint64 VideoStatsNow(void) { return 0; }
+static inline void VideoStatsGLRead(uint64) {}
+static inline void VideoStatsPump(uint64) {}
+#endif
 
 extern int16 VSLDoInterruptService(uint32 arg1);
 extern void NQDMisc(uint32 arg1, uintptr arg2);

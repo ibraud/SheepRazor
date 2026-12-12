@@ -335,11 +335,13 @@ uintptr SignalStackBase(void)
 
 // These are called from several threads (the audio thread sets an interrupt
 // flag while the emulation thread clears another), so they must really be
-// atomic. The spinlock below only exists on hosts with a test-and-set
-// primitive in sysdeps.h, which does not include arm64: there the
-// operations used to be plain load/modify/store, and an interrupt flag
-// set by another thread could be lost. A lost audio flag left the audio
-// thread waiting for ever, and the guest's sound (Speech, for one) hung.
+// atomic. Under GCC and Clang they use the compiler's atomics. Before that,
+// on arm64 they were plain load/modify/store: sysdeps.h then had no
+// test-and-set there, so the spinlock fallback below did nothing, and an
+// interrupt flag set by another thread could be lost. A lost audio flag
+// left the audio thread waiting for ever, and the guest's sound (Speech,
+// for one) hung. The fallback is for other compilers; it locks only where
+// sysdeps.h has a test-and-set.
 #if defined(__GNUC__)
 int atomic_add(int *var, int v)
 {
