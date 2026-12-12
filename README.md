@@ -94,8 +94,8 @@ Install onto it, then remove the `bootdriver` line and put
 `screen seamless` back.
 
 hfsutils can also format the disk on the Mac:
-`hformat -l "Macintosh HD" disk.hfv`. The guest mounts such a disk, but
-installing Mac OS onto one has not been tried yet.
+`hformat -l "Macintosh HD" disk.hfv`. Mac OS 8.6 installs onto such a
+disk; installing 9.0.4 onto one has not been tried yet.
 
 If you already have a disk image with Mac OS 9.0.4 installed, put it in the
 folder instead. Step 4 needs it to be HFS too.
@@ -124,7 +124,12 @@ open -a /path/to/SheepRazor.app --args /path/to/NAME.sheepvm
 
    Our OpenGL library replaces Apple's OpenGLLibrary, so the `hrename` line
    moves Apple's out of the Extensions folder. Leave that line out if the
-   file is not there.
+   file is not there. Mac OS 8.6 has no OpenGL of its own, and our library
+   works there alone. Apple's OpenGL 1.0, from the 8.6 CD's Macintosh SW
+   folder, also installs; move its OpenGLLibrary out in the same way.
+   Programs that also need Apple's OpenGLMemory, such as the Quake III
+   demo, need OpenGL 1.0 installed for it. Its OpenGLUtility (GLU) works
+   with our library, as 9.0.4's does.
 4. Start the VM again. In the Monitors control panel, choose Thousands or
    Millions of colours: RAVE and OpenGL need them.
 

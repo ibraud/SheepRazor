@@ -3910,12 +3910,17 @@ bool VideoHostPresentPending(void)
 #endif
 
 #ifdef SHEEPSHAVER
+#include "opengl.h"
+
 void VideoVBL(void)
 {
 	// Emergency quit requested? Then quit
 	if (emerg_quit)
 		QuitEmulator();
 	frame_stats::Timer stats_vbl(frame_stats::VBL);
+
+	// A picture an OpenGL swap did not wait for goes into its window
+	GLVBL();
 
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY)

@@ -207,8 +207,8 @@ and no input comes in, the check slows to 15 a second.
    4. Remove `bootdriver` afterwards.
 
    Instead of step 3's initialization, the file can be formatted on the
-   host: `hformat -l "Macintosh HD" disk.hfv`. The guest mounts such a
-   volume. Installing onto one has not been tried.
+   host: `hformat -l "Macintosh HD" disk.hfv`. Mac OS 8.6 was installed
+   onto such a volume; installing 9.0.4 onto one has not been tried.
 
    README's [Getting started](README.md#getting-started) gives these steps
    for people. Keep the two in step.
@@ -236,6 +236,16 @@ and no input comes in, the check slows to 15 a second.
    Manager in the guest can do that instead. Apple's other OpenGL files
    and QuickDraw 3D stay. Then set `rave true` and/or `opengl true`, and
    boot.
+
+   Mac OS 8.6 has no OpenGL of its own, and our library works there
+   alone. Apple's OpenGL 1.0, from the 8.6 CD's Macintosh SW folder, also
+   installs; move its OpenGLLibrary out in the same way. Programs that
+   also import Apple's OpenGLMemory, such as the Quake III demo
+   (`glmGetInteger`), need OpenGL 1.0 installed for it. Its
+   OpenGLUtility (GLU) works with our library, as 9.0.4's does. GLU
+   needs a library and an emulator from the same commit: it calls
+   through the record that `glc_cc` points to (PLAN.md, "RAVE, OpenGL
+   and the JIT").
 
    For an HFS+ disk, one untested route is to copy the `.bin` files through
    the shared folder and open them in the guest with StuffIt Expander.
@@ -358,12 +368,39 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   logged.
 - `GL_EXTENSIONS=...`: replaces the extension string, which is empty by
   default.
+- `GL_SWAP_WAIT=1`: every aglSwapBuffers waits for the picture and puts
+  it into the window before returning. By default a swap returns before
+  the picture is read back, and the picture goes in at the program's next
+  call or at a VBL, into the pixels nothing drew on since the swap. A
+  context whose window was drawn on in between waits until its window
+  stays unchanged for 30 swaps and 30 VBLs. Try it when a window shows a
+  stale or overdrawn frame. `GL_LOG` counts the swaps by route, and
+  standard error says when a context's swaps first start to wait.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
   does standard error say anything?
 - Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
   the host side alone. The build commands are at the top of their
-  sources.
+  sources. `tests/opengl/run.sh` checks the copy of OpenGL's picture into
+  guest pixels against the plain pixel-by-pixel copy.
+- Inside the guest: `python3 tools/gl/mkgltest.py` makes "SheepRazor GL
+  Test", a program that draws a turning triangle through OpenGLLibrary
+  for 20 seconds and quits. Put it in Startup Items with `hcopy -m`; its
+  docstring gives the pixels to expect. `mkgltest.py --glu` makes
+  "SheepRazor GLU Test", which also calls Apple's OpenGLUtility (GLU) and
+  draws a textured sphere; install it only where Apple's OpenGLUtility
+  is. Variants check the swaps that do not wait (the docstring gives what
+  each should show):
+  - `--overlay` paints a black rectangle into its window with QuickDraw
+    after each swap; standard error should then say that its swaps wait.
+  - `--once` paints the rectangle once, 3 seconds in, and draws on; its
+    swaps should wait for a while and then stop waiting.
+  - `--stop` ends on a red frame and makes no more calls, so that picture
+    goes in at a VBL.
+  - `--paint` paints the rectangle once, after its last swap.
+  - `--dispose` closes its window after its last swap, and calls the
+    library 8 seconds later.
+  - `--still` draws one frame and makes no more calls.
 
 ### Game controllers
 
