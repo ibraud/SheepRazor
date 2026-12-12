@@ -157,7 +157,9 @@ Code and ideas from other projects:
 - **PocketShaver** by Sierra Burkhart ([sierra760/PocketShaver](https://github.com/sierra760/PocketShaver)):
   the fix for AltiVec merges, packs and unpacks (the pixel forms
   included) whose destination is also a source (commit `dee0bc7b`),
-  extended here to vperm, vsldoi and vsro.
+  extended here to vperm, vsldoi and vsro; and the sound output's own
+  answer to the siCompressionFactor query (commit `89e89321`), here
+  written from the Sound Manager's public documentation.
 - **zydeco's rootless mode** for Basilisk II: the idea behind the first,
   single-window stage of seamless mode. No code was taken.
 
