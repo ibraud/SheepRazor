@@ -448,12 +448,21 @@ static std::vector<LayerProcess> layer_processes;
 static std::vector<std::pair<uint32, int> > layer_seen;	// Layer, tick first seen
 static bool req_fronted = false;		// The owning application has been asked to come forward
 
+// Window mode installs only the WaitNextEvent routine (WindowModeTick)
+static bool window_mode = false;		// WindowModeTick runs: this is not seamless mode
+static bool wm_installed = false;
+static int wm_wait = 0;					// As hook_wait and hook_since_reset
+static int wm_since_reset = 0;
+
 static uint32 reset_count = 0;
 uint32 ResetCount(void) { return reset_count; }
 
 void GuestReset(void)
 {
 	reset_count++;
+	wm_installed = false;
+	wm_wait = 0;
+	wm_since_reset = 0;
 	hook_installed = false;
 	hook_age = 1000000;
 	hook_wait = 0;
@@ -462,6 +471,27 @@ void GuestReset(void)
 	DebugLog("guest reset");
 	layer_processes.clear();
 	layer_seen.clear();
+}
+
+// Put our routine ahead of WaitNextEvent (see GuestWaitNextEvent)
+static void install_wne_routine(void)
+{
+	static const uint8 wne_template[] = {
+		M68K_EMUL_OP_SEAMLESS_WNE >> 8, M68K_EMUL_OP_SEAMLESS_WNE & 0xff,
+		0x2f, 0x39, 0, 0, 0, 0,		// move.l	(old_trap).l,-(sp)
+		0x4e, 0x75,					// rts
+		0, 0, 0, 0					// old_trap
+	};
+	const uint32 wne_trap = LM_ToolTable + 4 * (0xA860 & 0x3ff);
+	if (wne_stub == 0) {
+		wne_stub = SheepMem::ReserveProc(sizeof(wne_template));
+		Host2Mac_memcpy(wne_stub, wne_template, sizeof(wne_template));
+		WriteMacInt32(wne_stub + 4, wne_stub + 10);
+	}
+	if (ReadMacInt32(wne_trap) != wne_stub) {
+		WriteMacInt32(wne_stub + 10, ReadMacInt32(wne_trap));
+		WriteMacInt32(wne_trap, wne_stub);
+	}
 }
 
 // Called once per tick while the window tree is readable
@@ -509,22 +539,7 @@ static void hook_tick(void)
 	WriteMacInt32(hook_stub + 10, old);
 	WriteMacInt32(LM_JGNEFilter, hook_stub);
 	// And a routine ahead of WaitNextEvent (see GuestWaitNextEvent)
-	static const uint8 wne_template[] = {
-		M68K_EMUL_OP_SEAMLESS_WNE >> 8, M68K_EMUL_OP_SEAMLESS_WNE & 0xff,
-		0x2f, 0x39, 0, 0, 0, 0,		// move.l	(old_trap).l,-(sp)
-		0x4e, 0x75,					// rts
-		0, 0, 0, 0					// old_trap
-	};
-	const uint32 wne_trap = LM_ToolTable + 4 * (0xA860 & 0x3ff);
-	if (wne_stub == 0) {
-		wne_stub = SheepMem::ReserveProc(sizeof(wne_template));
-		Host2Mac_memcpy(wne_stub, wne_template, sizeof(wne_template));
-		WriteMacInt32(wne_stub + 4, wne_stub + 10);
-	}
-	if (ReadMacInt32(wne_trap) != wne_stub) {
-		WriteMacInt32(wne_stub + 10, ReadMacInt32(wne_trap));
-		WriteMacInt32(wne_trap, wne_stub);
-	}
+	install_wne_routine();
 	// And one ahead of SysError, to record what the guest reports
 	static const uint8 err_template[] = {
 		M68K_EMUL_OP_SEAMLESS_ERR >> 8, M68K_EMUL_OP_SEAMLESS_ERR & 0xff,
@@ -875,10 +890,95 @@ void GuestEventFilter(const M68kRegisters *regs)
  *  Under emulation nothing wakes them when the pointer moves, so the
  *  pointer they draw trails far behind the host's. Keep the front
  *  application's sleep short, and shorter still while the pointer moves.
+ *
+ *  Window mode has no seamless refresh to put the hooks in, and there the
+ *  stamp moved only a few times a second. Window mode installs this
+ *  routine alone (WindowModeTick) and cuts the front application's sleep,
+ *  to one tick, only while the pointer moves: with the pointer still or
+ *  outside the window, applications sleep as they ask and the guest idles
+ *  as before. The first move after a rest still waits out the sleep in
+ *  progress.
  */
+
+const uint32 LM_Ticks = 0x016A;
+const uint32 LM_MTemp = 0x0828;			// Mouse location
+
+static uint32 wm_last_pos = 0;
+static uint32 wm_last_move = 0;			// Guest Ticks at the pointer's last move
+static bool wm_moved = false;
+
+// The front application's layer: that of the frontmost window other than
+// the floating system windows, or 0. The tree is read at most once a tick.
+static uint32 wm_front_layer(void)
+{
+	static uint32 at = 0, layer = 0;
+	static bool valid = false;
+	const uint32 now = ReadMacInt32(LM_Ticks);
+	if (!valid || now != at) {
+		std::vector<Window> ws;
+		layer = 0;
+		if (ReadWindows(ws))
+			for (size_t i = 0; i < ws.size() && !layer; i++)
+				if (!ws[i].floating)
+					layer = ws[i].app_layer;
+		at = now;
+		valid = true;
+	}
+	return layer;
+}
+
+static void window_mode_wait(uint32 sp)
+{
+	const uint32 asked = ReadMacInt32(sp + 8);
+	if (asked <= 1 || !wm_moved || ReadMacInt32(LM_Ticks) - wm_last_move >= 15)
+		return;
+	const uint32 cur_layer = ReadMacInt32(LM_LayerPtr) & 0x7fffffff;
+	if (!cur_layer || cur_layer != wm_front_layer())
+		return;
+	WriteMacInt32(sp + 8, 1);
+	static uint32 logged_layer = 0, logged_sleep = 0;
+	if (cur_layer != logged_layer || asked != logged_sleep) {
+		logged_layer = cur_layer;
+		logged_sleep = asked;
+		DebugLog("window mode: '%s' asks WaitNextEvent to sleep %u ticks, mouse region %08x: one tick while the pointer moves",
+			cur_app_name().c_str(), (unsigned)asked, (unsigned)ReadMacInt32(sp + 4));
+	}
+}
+
+void WindowModeTick(void)
+{
+	window_mode = true;
+	const uint32 pos = ReadMacInt32(LM_MTemp);
+	if (pos != wm_last_pos) {
+		wm_last_pos = pos;
+		wm_last_move = ReadMacInt32(LM_Ticks);
+		wm_moved = true;
+	}
+	if (wm_installed)
+		return;
+	// When, as in hook_tick
+	std::vector<Window> ws;
+	if (!ReadWindows(ws))
+		return;
+	wm_since_reset++;
+	if (ws.empty())
+		wm_wait = 0;
+	else
+		wm_wait++;
+	if (wm_wait < 600 && wm_since_reset < 7200)
+		return;
+	DebugLog("window mode: installing the WaitNextEvent routine: windows up %d ticks, tree readable %d ticks, guest Ticks %u",
+		wm_wait, wm_since_reset, (unsigned)ReadMacInt32(LM_Ticks));
+	install_wne_routine();
+	wm_installed = true;
+}
 
 void GuestWaitNextEvent(uint32 sp)
 {
+	if (window_mode) {
+		window_mode_wait(sp);
+		return;
+	}
 	static uint32 last_pos = 0;
 	static int last_move = -1000;
 	const uint32 pos = ReadMacInt32(0x828);			// Mouse location

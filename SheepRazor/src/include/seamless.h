@@ -187,6 +187,11 @@ void GuestSysError(const M68kRegisters *regs);
 // pointer the application draws itself follows the host pointer.
 void GuestWaitNextEvent(uint32 sp);
 
+// Window mode (any screen but seamless): once a tick, from the guest's
+// 60 Hz interrupt. Installs the WaitNextEvent routine alone, once the
+// guest is up, and notes the pointer's moves for it.
+void WindowModeTick(void);
+
 // Has the hook run recently? Requests are only carried out if so.
 bool GuestHookAlive(void);
 

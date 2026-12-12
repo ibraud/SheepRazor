@@ -86,8 +86,10 @@
 void make_window_transparent(SDL_Window *window);
 void set_mouse_ignore(SDL_Window *window, int flag);
 
+#ifdef SHEEPSHAVER
+#include "seamless.h"			// SheepRazor: window mode's guest hook too (VideoVBL)
+#endif
 #ifdef ENABLE_SEAMLESS
-#include "seamless.h"
 #include "testctl.h"
 #include "seamless_host.h"
 void seamless_setup_overlay(SDL_Window *window);
@@ -3957,6 +3959,12 @@ void VideoVBL(void)
 #endif
 	if (toggle_fullscreen)
 		do_toggle_fullscreen();
+	// SheepRazor: outside seamless mode, keep the front application awake
+	// while the pointer moves (seamless.cpp, GuestWaitNextEvent)
+#ifdef ENABLE_SEAMLESS
+	if (!seamless_mode)
+#endif
+		seamless::WindowModeTick();
 
 	present_sdl_video();
 
