@@ -4,7 +4,7 @@
 
 A fork of SheepShaver with modern performance improvements including an ARM JIT compiler, GPU-accelerated RAVE and OpenGL graphics, and an experimental seamless/rootless mode with multi-monitor support.
 
-Status: early. Seamless mode is not fully implemented yet. See [PLAN.md](PLAN.md).
+Status: early. Seamless mode is not fully implemented yet. [PLAN.md](PLAN.md) has what is done, the open faults and what is planned.
 
 macOS on Apple silicon is the main host; Windows 11 and Haiku come later.
 The guest is Mac OS 9.0.4.
@@ -252,7 +252,7 @@ SheepShaver names, so existing VMs work unchanged.
 The Unix makefile builds `SheepRazor`. Other hosts are as in
 [README.upstream.md](README.upstream.md). The Windows build produces
 `SheepRazor.exe`; seamless mode runs on Windows 11, with less tested
-there than on macOS (PLAN.md has the state).
+there than on macOS (PLAN.md, "Host platforms").
 
 ## Settings
 
@@ -269,6 +269,7 @@ In the prefs file:
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
+| `gamepad true` | Trial: offer the host's game controllers to InputSprocket games |
 | `jit true` | The AArch64 JIT, on arm64 hosts |
 | `extfsname NAME` | Name of the shared-folder volume |
 | `testctl PORT` | The test control channel on 127.0.0.1; off by default |
@@ -278,6 +279,11 @@ RAVE and OpenGL each need a file in the guest's Extensions folder:
 makes "SheepRazor OpenGL". The OpenGL library replaces Apple's
 OpenGLLibrary, which must be taken out. Both refuse to load without the
 emulator.
+
+Game controllers need "SheepRazor Gamepad" in Extensions too, from
+`tools/gamepad/mkdriver.py`. It is an InputSprocket driver and sits beside
+Apple's InputSprocket Extension. Make it at the commit the app was built
+from: the emulator refuses a driver whose layout differs from its own.
 
 ## Seamless mode
 
@@ -298,8 +304,8 @@ again. Turned on or off by hand meanwhile, desktop mode is left as the
 user set it. `autodesktop false` turns this off.
 
 `screen seamless/overlay` is the simpler earlier stage: one transparent
-host window carries all guest windows. See [PLAN.md](PLAN.md) for what
-works and what does not yet.
+host window carries all guest windows. [PLAN.md](PLAN.md) lists what is
+done and the open faults.
 
 Tests: `tests/seamless/run.sh`. `tools/guestwin/guestwin.py` prints the
 guest's window tree from a running emulator.
