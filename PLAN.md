@@ -4438,6 +4438,66 @@ main to head: fib 3.52 to 0.85 s, dispatch 3.19 to 0.41 s, mandel 9.84 to
 crashes. Not run on the merged head: the Quake III demo (no full-screen
 game while the owner is at the Mac), and Windows and Linux builds.
 
+### AltiVec: a destination that is also a source (branch altivec-alias, 2026-12-11)
+
+Found in the PocketShaver review: its commit `dee0bc7b` (Sierra Burkhart)
+fixes AltiVec operations in the interpreter that write vD before they have
+read all their sources. When vD is also a source, later reads see the new
+value. `vmrghw v3,v3,v4` with v3 = 00..0f and v4 = 10..1f gave
+`00010203 10111213 10111213 14151617`; the processor gives
+`00010203 10111213 04050607 14151617`.
+
+**Audit of ppc-execute.cpp.**
+
+| Operations | Wrong when | Why |
+|---|---|---|
+| vmrghb, vmrghh, vmrghw | vD = vA or vD = vB | element 2i written before element i of the sources is read |
+| the 8 packs | vD = vB | vB's elements are read after vD's first half is written |
+| vupkhsb, vupkhsh, vupkhpx | vD = vB | the wider results overwrite elements still to be read |
+| vpkpx | vD = vA or vD = vB | as the packs |
+| vperm | vD = vA or vD = vB | any byte may be read after it is written |
+| vsldoi, sh 1 to 15 | vD = vB | vB[i − 16 + sh] is read after it is written |
+| vsro | vD = vA | vA[i − sh] is read after it is written |
+
+Safe as they were: the low merges and unpacks and vupklpx (they write
+only elements already read), vslo, the sums (vsumsws builds its result
+first; vsum2sws and vsum4* write only elements already read), vsl and
+vsr (sh is read first, then each word in place), the splats, vperm with
+vD = vC, the packs with vD = vA only, and every element-wise operation.
+PocketShaver's commit fixes the merges, packs, unpacks and both pixel
+forms; vperm, vsldoi and vsro are fixed here the same way. Each fixed
+function builds its result in a local register value, then writes vD.
+The AArch64 JIT compiles vperm (TBL, which reads its sources first) and
+none of the others, so the interpreter's fix covers both.
+
+**The test.** `SS_ALTIVEC_SELFTEST=1` runs 62 checks (merges, packs,
+unpacks, vperm, vsldoi with six shifts, the octet and bit shifts, the
+sums, splats and a sample of element-wise and three-source operations).
+Each runs with distinct registers, then with vD = vA, vD = vB, vD = vC and
+vD = vA = vB as the operation has them, on two input sets (one that
+saturates), and the results and VSCR must match. vmrghw v3,v3,v4 is also
+checked against the figures above. With `jit true` everything runs
+interpreted, then compiled. It sits in the app because the kpx_cpu
+harness (`test-powerpc.cpp`) needs a results file from a real PowerPC
+and assumes host addresses fit 32 bits, and a separate program could not
+run the JIT. The first version loaded the registers with lvx; the JIT
+does not compile lvx, so nothing after it in the block was compiled and
+the compiled leg only repeated the interpreter. Each routine is now the
+operation and blr, with the registers set and read from the host side.
+
+**Results** (Release arm64, hidden VMs with no disk, guarded):
+
+- Before the fix, `jit false`: 23 of 62 failed, exactly the operations in
+  the table, with the forms listed there, and vmrghw v3,v3,v4 gave the
+  wrong figures above. `jit true`: 45 of 124; the compiled leg failed the
+  same list except vperm.
+- After the fix: `jit false` 0 of 62, `jit true` 0 of 124, and
+  `SS_JIT_SELFTEST=1` 0 of 33.
+
+Not done: no guest program known to hit these forms was run; Windows and
+Linux builds not tried. The change is plain C++ in upstream's file and
+could go upstream after review.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
