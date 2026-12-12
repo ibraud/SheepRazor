@@ -431,6 +431,17 @@ static bool hook_installed = false;
 static int hook_age = 1000000;			// Ticks since the filter last ran
 static int hook_wait = 0;				// Ticks windows have been on screen
 static int hook_since_reset = 0;		// Ticks the window tree has been readable since the guest started
+static int os_dispatch_seen = 0;		// Whether _OSDispatch was implemented at the last look: 0 not yet looked, 1 no, 2 yes
+
+// Has the Process Manager put in _OSDispatch (A88F)? The filter calls it
+// (GetCurrentProcess, SetFrontProcess). Before the Process Manager starts,
+// A88F's entry in the trap table is _Unimplemented's (A89F), and a call
+// ends the boot with SysError 12, "unimplemented trap". The test is the one
+// Apple documents for a trap's presence.
+static bool os_dispatch_ready(void)
+{
+	return ReadMacInt32(LM_ToolTable + 4 * (0xA88F & 0x3ff)) != ReadMacInt32(LM_ToolTable + 4 * (0xA89F & 0x3ff));
+}
 
 static uint32 req_window = 0;			// Pending select request
 static uint32 req_layer = 0;
@@ -453,6 +464,7 @@ void GuestReset(void)
 	hook_age = 1000000;
 	hook_wait = 0;
 	hook_since_reset = 0;
+	os_dispatch_seen = 0;
 	req_window = 0;
 	DebugLog("guest reset");
 	layer_processes.clear();
@@ -476,14 +488,32 @@ static void hook_tick(void)
 	// here: the guest's own tick count survives a restart for a while, and
 	// went by it, the hooks would go in at the very start of the next boot.
 	hook_since_reset++;
+	// Nor before the Process Manager is up (see os_dispatch_ready). A boot
+	// from a disk that was not shut down cleanly checks the disk first, and
+	// that check's window stays up long enough for the wait below: the
+	// hooks went in, and the filter's first GetCurrentProcess ended the boot.
+	const uint32 a88f = ReadMacInt32(LM_ToolTable + 4 * (0xA88F & 0x3ff));
+	const uint32 a89f = ReadMacInt32(LM_ToolTable + 4 * (0xA89F & 0x3ff));
+	if (!os_dispatch_ready()) {
+		if (os_dispatch_seen != 1 && !Windows().empty()) {
+			DebugLog("guest hooks held back: windows up, but _OSDispatch is not in yet (A88F %08x, A89F %08x), guest Ticks %u",
+				a88f, a89f, (unsigned)ReadMacInt32(0x16a));
+			os_dispatch_seen = 1;
+		}
+		hook_wait = 0;
+		return;
+	}
+	if (os_dispatch_seen == 1)
+		DebugLog("_OSDispatch is in (A88F %08x), guest Ticks %u", a88f, (unsigned)ReadMacInt32(0x16a));
+	os_dispatch_seen = 2;
 	if (Windows().empty())
 		hook_wait = 0;
 	else
 		hook_wait++;
 	if (hook_wait < 600 && hook_since_reset < 7200)
 		return;
-	DebugLog("installing guest hooks: windows up %d ticks, tree readable %d ticks, guest Ticks %u",
-		hook_wait, hook_since_reset, (unsigned)ReadMacInt32(0x16a));
+	DebugLog("installing guest hooks: windows up %d ticks, tree readable %d ticks, guest Ticks %u, A88F %08x, A89F %08x",
+		hook_wait, hook_since_reset, (unsigned)ReadMacInt32(0x16a), a88f, a89f);
 	const uint32 old = ReadMacInt32(LM_JGNEFilter);
 	if (old == 0)
 		return;							// Nothing to chain to; leave it alone
@@ -748,6 +778,8 @@ void GuestEventFilter(const M68kRegisters *regs)
 	hook_age = 0;
 	if (dm_op)
 		display_call(regs);
+	if (!os_dispatch_ready())
+		return;							// The calls below need the Process Manager
 	const uint32 cur_layer = ReadMacInt32(LM_LayerPtr) & 0x7fffffff;
 	const uint32 psn = guest_scratch();
 
@@ -786,7 +818,8 @@ void GuestEventFilter(const M68kRegisters *regs)
 		M68kRegisters r = *regs;
 		r.a[2] = psn;
 		Execute68k(getpsn, &r);
-		DebugLog("guest call GetCurrentProcess in '%s' (layer %08x): result %d", cur_app_name().c_str(), (unsigned)cur_layer, (int)(int16)r.d[0]);
+		DebugLog("guest call GetCurrentProcess in '%s' (layer %08x): result %d (code at %08x, serial number at %08x)",
+			cur_app_name().c_str(), (unsigned)cur_layer, (int)(int16)r.d[0], (unsigned)getpsn, (unsigned)psn);
 		if ((int16)r.d[0] == 0) {
 			const LayerProcess lp = { cur_layer, ReadMacInt32(psn), ReadMacInt32(psn + 4), hook_ticks };
 			layer_processes.push_back(lp);
