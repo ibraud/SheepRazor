@@ -438,7 +438,14 @@ and what each has left.
 - #15 fp-nan-sign (on #5): AltiVec float operations, x86, Windows.
 - #16 sound-compression: Diablo II itself; small conflicts with #13.
 - #17 fullscreen-modes: windows drift a few points per round trip; Windows.
-- #18 present-vblwake (on #11): a guest that draws late after its VBL.
+- #18 present-vblwake (on #11), window mode: the compare runs 4 ms after
+  each VBL's present, and while the guest draws every VBL presents the
+  whole frame, once more after the last change (`SS_PRESENT_REPEAT`).
+  Test pictures never shown fell from 25–55% to 1–2% (provisional runs);
+  with whole presents the wake did no better than the timer. Cost: about
+  0.85 ms of the emulation thread a present at 1024×768 Millions, while
+  the guest draws. Left: the wake or the timer; a real game at Millions
+  and Thousands by hand; Windows.
 - #19 boot-dirty-disk: a Windows link and run.
 - #20 tm-crash (`timer.cpp`: the task walk, new tasks' wake-up times,
   `tests/timer`): the hands-on checklist. Found and not fixed:

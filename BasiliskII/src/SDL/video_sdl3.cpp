@@ -521,6 +521,34 @@ static volatile bool thread_stop_req = false;
 static volatile bool thread_stop_ack = false;		// Acknowledge for thread_stop_req
 #endif
 
+#if defined(SHEEPSHAVER) && !defined(USE_CPU_EMUL_SERVICES)
+// SheepRazor: in window mode the redraw thread compares the frame a set time
+// after VideoVBL has presented, not on its own 60 Hz timer. VBLs come about
+// 60.1 times a second, so on the timer the compare drifted through the whole
+// frame. When it fell just before the guest drew, the picture was compared
+// only after the next VBL's present, and was often replaced before it was
+// shown. With a guest drawing just after its VBL, 10 to 17% of frames were
+// never shown on the timer, and 0.3 to 1.3% with the compare 4 ms after the
+// present; 8 ms did no better than the timer. In one run with a writer on
+// its own clock, writes just after the compare (6 to 10 ms after the VBL)
+// were lost more often than on the timer, and those elsewhere less often;
+// present_repeat_check below covers those. SS_FRAME_WAKE=timer keeps the timer.
+static SDL_Semaphore *vbl_wake_sem = NULL;			// VideoVBL has presented (kept for the process's life)
+static const int VBL_WAKE_OFFSET = 4000;			// From that present to the compare, in us
+static const int VBL_WAKE_TIMEOUT = 20;				// No VBL for this long (ms): compare anyway
+
+static bool vbl_wake_on(void)
+{
+	if (!vbl_wake_sem || display_type != DISPLAY_WINDOW)
+		return false;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		return false;
+#endif
+	return true;
+}
+#endif
+
 #ifdef ENABLE_VOSF
 static bool use_vosf = false;						// Flag: VOSF enabled
 #else
@@ -2573,6 +2601,13 @@ bool SDL_monitor_desc::video_open(void)
 
 	// Start redraw/input thread
 #ifndef USE_CPU_EMUL_SERVICES
+#ifdef SHEEPSHAVER
+	if (!vbl_wake_sem) {
+		const char *e = getenv("SS_FRAME_WAKE");
+		if (!(e && strcmp(e, "timer") == 0))
+			vbl_wake_sem = SDL_CreateSemaphore(0);
+	}
+#endif
 	redraw_thread_cancel = false;
 	redraw_thread_active = ((redraw_thread = SDL_CreateThread(redraw_func, "Redraw Thread", NULL)) != NULL);
 	if (!redraw_thread_active) {
@@ -3910,6 +3945,56 @@ bool VideoHostPresentPending(void)
 #endif
 
 #ifdef SHEEPSHAVER
+// SheepRazor: in window mode, while the guest draws, each VBL presents the
+// whole frame as it is now, and the VBL after the last change presents it once
+// more. A picture the guest draws just after the compare is otherwise first
+// compared after the next VBL's present, and is often replaced before the VBL
+// after that: such pictures are never shown. The repeat shows them one VBL
+// late. Presenting the whole live frame, not the compare's rectangle, shows a
+// picture that moved since the compare where it went. Millions, Thousands and
+// 256 colours, without VOSF; a repeat does not arm another, so an idle screen
+// costs nothing. SS_PRESENT_REPEAT=1 keeps the repeat alone, 0 neither.
+static bool present_repeat_armed = false;			// The last VBL presented a change
+
+static void present_repeat_check(void)
+{
+	static int mode = -1;		// 0 off; 1 the repeat; 2 the repeat and whole presents
+	if (mode < 0) {
+		const char *e = getenv("SS_PRESENT_REPEAT");
+		mode = e && strcmp(e, "0") == 0 ? 0 : e && strcmp(e, "1") == 0 ? 1 : 2;
+	}
+	bool on = mode && display_type == DISPLAY_WINDOW && !use_vosf && drv && guest_surface && the_buffer;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		on = false;
+#endif
+	bool convert = false;		// Thousands: guest_surface is a copy, made from the frame here
+	if (on && guest_surface->pixels != the_buffer) {
+		const VIDEO_MODE &mode = drv->mode;
+		convert = (int)VIDEO_MODE_DEPTH == VIDEO_DEPTH_16BIT && guest_surface->w == (int)VIDEO_MODE_X &&
+			guest_surface->h == (int)VIDEO_MODE_Y && Screen_blit;
+		on = convert;
+	}
+	SDL_LockMutex(sdl_update_video_mutex);
+	const bool fresh = !SDL_RectEmpty(&sdl_update_video_rect);
+	const bool whole = on && (fresh ? mode == 2 : present_repeat_armed);
+	SDL_UnlockMutex(sdl_update_video_mutex);
+	present_repeat_armed = fresh;
+	if (!whole)
+		return;
+	if (convert) {
+		// The frame changes only on this thread, so it is the same here as
+		// for any compare that copies it meanwhile
+		const VIDEO_MODE &mode = drv->mode;
+		const uint32 row_bytes = VIDEO_MODE_ROW_BYTES, line_bytes = VIDEO_MODE_X * 2;
+		for (uint32 y = 0; y < VIDEO_MODE_Y; y++)
+			Screen_blit((uint8 *)guest_surface->pixels + (size_t)y * guest_surface->pitch, the_buffer + (size_t)y * row_bytes, line_bytes);
+	}
+	SDL_LockMutex(sdl_update_video_mutex);
+	sdl_update_video_rect = SDL_Rect{0, 0, guest_surface->w, guest_surface->h};
+	SDL_UnlockMutex(sdl_update_video_mutex);
+}
+
 void VideoVBL(void)
 {
 	// Emergency quit requested? Then quit
@@ -3930,7 +4015,12 @@ void VideoVBL(void)
 	if (toggle_fullscreen)
 		do_toggle_fullscreen();
 
+	present_repeat_check();
 	present_sdl_video();
+#ifndef USE_CPU_EMUL_SERVICES
+	if (vbl_wake_on())
+		SDL_SignalSemaphore(vbl_wake_sem);		// The redraw thread compares a set time from now
+#endif
 
 	// Temporarily give up frame buffer lock (this is the point where
 	// we are suspended when the user presses Ctrl-Tab)
@@ -5278,12 +5368,25 @@ static int redraw_func(void *arg)
 #else
 		const int refresh_delay = VIDEO_REFRESH_DELAY;
 #endif
-		next += refresh_delay;
-		int32 delay = int32(next - GetTicks_usec());
-		if (delay > 0)
-			Delay_usec(delay);
-		else if (delay < -refresh_delay)
+#ifdef SHEEPSHAVER
+		if (vbl_wake_on()) {
+			// A set time after VideoVBL's present (see vbl_wake_sem)
+			if (SDL_WaitSemaphoreTimeout(vbl_wake_sem, VBL_WAKE_TIMEOUT)) {
+				while (SDL_TryWaitSemaphore(vbl_wake_sem))
+					;
+				Delay_usec(VBL_WAKE_OFFSET);
+			}
 			next = GetTicks_usec();
+		} else
+#endif
+		{
+			next += refresh_delay;
+			int32 delay = int32(next - GetTicks_usec());
+			if (delay > 0)
+				Delay_usec(delay);
+			else if (delay < -refresh_delay)
+				next = GetTicks_usec();
+		}
 		ticks++;
 
 		// Pause if requested (during video mode switches)
