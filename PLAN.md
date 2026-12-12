@@ -4635,11 +4635,17 @@ succeeds and `tests/seamless/run.sh` passes 4 of 4. No guest booted.
 
 **Found on Linux.** On the branch `linux-arm64`, after main was merged
 in, the JIT self-test failed 4 of 33 on a Raspberry Pi 5. All 4 were
-fnmadd with a signalling NaN in frC. The Mac passed. The interpreter
-wrote fnmadd as `-(a * c + b)`. Both compilers turn that into the host's
-FNMADD, but GCC and clang give it the operands in different orders. FNMADD
-negates its operands before it picks a NaN, so the NaN's sign depended on
-the compiler.
+fnmadd with a signalling NaN in frC. The interpreter negated that NaN and
+the JIT did not. The Mac passed.
+
+The interpreter wrote fnmadd as `-(a * c + b)`. Both compilers turn that
+into the host's FNMADD, which computes −addend − Rn × Rm. FNMADD negates
+the addend and Rn before it picks a NaN, but not Rm. The old JIT put frA
+in Rn and frC in Rm. The likely cause is that GCC gave the interpreter's
+FNMADD the two factors the other way round, so a NaN in frC was negated.
+That is inferred, not seen: the old binary's code was not disassembled,
+and in a small test function GCC 14.2 and clang put the factors in the
+same order.
 
 **The rule.** From *PowerPC User Instruction Set Architecture, Book I*,
 version 2.01. It has not been run on PowerPC hardware here.
@@ -4656,7 +4662,7 @@ version 2.01. It has not been run on PowerPC hardware here.
   - A quiet NaN keeps its sign.
   - A signalling NaN made quiet keeps its sign.
   - The generated quiet NaN is positive.
-- **Single precision** (section 4.2, page 82): if a single-precision
+- **Single precision** (section 4.2.1, page 83): if a single-precision
   instruction gets an input that single format cannot hold, the result is
   undefined. A NaN with any of its low 29 fraction bits set is such an
   input. The tests use NaNs whose low 29 bits are zero.
@@ -4698,8 +4704,9 @@ version 2.01. It has not been run on PowerPC hardware here.
 - **Self-test** (`sheepshaver_glue.cpp`). A second set, `fp-nan`, has 57
   operations.
   - Each of fmadd, fmsub, fnmadd and fnmsub, double and single, is run
-    with a quiet NaN and with a signalling NaN, each of both signs, in
-    each operand position.
+    with a quiet NaN and with a signalling NaN of the other sign, in each
+    operand position. The double forms use a negative signalling NaN and
+    a positive quiet one. The single forms use the reverse.
   - Some operations have two or three NaNs at once.
   - infinity × 0 is run with and without a NaN addend.
   - The set runs in the same 4 FPSCR modes as the first set. Runs rise
@@ -4721,8 +4728,11 @@ version 2.01. It has not been run on PowerPC hardware here.
 
 **Not done.**
 
-- **The dyngen JIT** (x86 hosts and Windows) has its own unfused
-  `(x * y) + z` in `ppc-dyngen-ops.cpp`. It is unchanged.
+- **Other hosts.** The change was built only on arm64, with clang on the
+  Mac and GCC on the Pi. It was not built for x86 or for Windows (MinGW).
+  On those hosts the interpreter should now follow the rule. The dyngen
+  JIT there has its own unfused `(x * y) + z`, in `ppc-dyngen-ops.cpp`,
+  which is unchanged.
 - **fadd, fsub, fmul and fdiv** have the same signalling-first choice on
   AArch64. Take a quiet NaN in frA and a signalling NaN in the other
   operand: by ARM's pseudo-code, ARM returns the second operand, while
