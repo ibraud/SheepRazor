@@ -4631,7 +4631,7 @@ check needs a signed-in user.
 On macOS, the merged content with that fix: the arm64 Release build
 succeeds and `tests/seamless/run.sh` passes 4 of 4. No guest booted.
 
-### Multiply-add NaN and zero results (branch `fp-nan-sign`, 2026-12-11)
+### Arithmetic NaN results and multiply-add zeros (branch `fp-nan-sign`, 2026-12-11)
 
 **Found on Linux.** On the branch `linux-arm64`, after main was merged
 in, the JIT self-test failed 4 of 33 on a Raspberry Pi 5. All 4 were
@@ -4687,6 +4687,10 @@ version 2.01. It has not been run on PowerPC hardware here.
 
 **What changed.**
 
+The first version is described here; the same day it was extended to
+fadd, fsub, fmul and fdiv and reworked to test the result instead of the
+operands (below, "fadd, fsub, fmul and fdiv").
+
 - **Interpreter** (`ppc-operations.hpp`). fmadd, fmsub, fnmadd, fnmsub,
   fnmadds and fnmsubs check their operands for NaNs first. They return the
   first NaN in the order frA, frB, frC, made quiet with its sign kept. If
@@ -4726,20 +4730,117 @@ version 2.01. It has not been run on PowerPC hardware here.
   - Two boots with the JIT reached the Finder, in 9.0 s each, and shut
     down cleanly.
 
+**fadd, fsub, fmul and fdiv** (the same day). The rule in section 4.3.2
+covers every arithmetic instruction, not only the multiply-adds. For fadd,
+fsub and fdiv the operands are frA and frB, for fmul frA and frC.
+
+- **The fault.** AArch64's FADD, FSUB, FMUL and FDIV take a signalling
+  NaN before a quiet one: with a quiet NaN in frA and a signalling NaN in
+  frB, they return frB, made quiet. PowerPC returns frA. With two quiet
+  NaNs ARM returns its first operand, and a compiler may swap the operands
+  of a commutative add or multiply.
+- **Red first.** Two new self-test sets (below) were run on the Pi before
+  the fix, on this branch's head merged with `linux-arm64`. Both failed in
+  all 4 FPSCR modes:
+  - `fp-nan2`: the rule check failed for fadd of a quiet NaN in frA and a
+    signalling NaN in frB (`fadd f0,f29,f27`: the interpreter gave
+    0xFFFA000000000000, frB made quiet; the rule wants frA,
+    0x7FFC000000000000).
+  - The interpreter and the JIT also differed for fadd of two quiet NaNs
+    (`fadd f0,f29,f26`): the interpreter gave frB, the JIT frA. So GCC
+    probably gave the interpreter's FADD its operands swapped (inferred
+    from the result; the binary was not disassembled). This was a fault
+    before this branch, which the old tests did not cover.
+  - `fp-nan2s`: the same two cases failed for the single forms
+    (`fadds f0,f26,f28` the rule check, `fadds f0,f26,f29` the
+    comparison). Their values were not kept: the log was overwritten by
+    the run after the fix.
+- **Interpreter.** Every arithmetic operation now keeps the host's result
+  unless it is a NaN. It is a NaN exactly when an operand is one or the
+  operation is invalid. Only then is the NaN chosen by the rule:
+  `fp_nan_result(frA, frB, frC)` returns the first NaN, made quiet with
+  its sign kept, or 0x7FF8000000000000. The multiply-adds work the same way
+  now instead of testing their operands first, and a NaN is still not
+  negated.
+- **JIT, cheap on the common path.** Each operation is compiled as the
+  host's instruction followed by `FCMP D0,D0` and `B.VS`: two
+  instructions, the branch not taken unless the result is a NaN. The
+  branch goes to a fix-up after the block's last exit, at most 12
+  instructions:
+  1. FCMP and FCSEL on each operand register, frC first and frA last, so
+     the earliest NaN wins. D0 keeps the host's default NaN, PowerPC's
+     too, when no operand is a NaN.
+  2. ORR sets bit 51 to make it quiet.
+  3. For the single forms, FCVT to single and back.
+  4. A branch back past the rounding and the negation.
+
+  The multiply-adds lose the operand select they had on every operation:
+  10 instructions besides the FMADD (3 FCMP, 3 FCSEL, 3 FMOV and an ORR),
+  and 2 more (FCMP, FCSEL) to keep fnmadd and fnmsub from negating a
+  NaN. A block keeps a list of its fix-ups, one per arithmetic
+  instruction, and ends early if their code would not fit in the cache or
+  the first B.VS would be out of range. The FPRF dead-update pass is
+  unaffected: a fix-up returns before the operation's FPRF update.
+- **The other floating-point instructions** raise no question of order.
+  Of those the JIT compiles, fmr, fneg, fabs and fnabs move bits, frsp
+  has one operand, fsel selects, and fctiwz, fcmpu and fcmpo return no
+  NaN. fsqrt, fres and frsqrte take one operand and go to the
+  interpreter.
+- **Self-test.** Two new sets of 37 operations, `fp-nan2` (double) and
+  `fp-nan2s` (single, signs the other way). For each of fadd, fsub, fmul
+  and fdiv:
+  - a signalling NaN and a quiet NaN in each operand;
+  - a quiet NaN in frA with a signalling NaN in the other operand;
+  - the reverse;
+  - two quiet NaNs, and two signalling NaNs, of different signs.
+
+  Then 5 invalid operations: ∞ − ∞ by fadd and fsub, 0 × ∞, 0 ÷ 0 and
+  ∞ ÷ ∞. `fp-nan` gains 2 multiply-adds with a quiet NaN in frA and a
+  signalling NaN in frC, for 59 operations. With the 4 modes, the
+  self-test now has 45 runs. Guests seldom take a fix-up, so only the
+  self-test runs them. A set runs its 37 or 59 operations
+  straight through, twice, with no branch between them, so one block
+  holds dozens of fix-ups (a block stops at 512 instructions), and
+  `fp-nan` mixes double and single forms in a block.
+- **Results.**
+  - Raspberry Pi 5 (Debian 13, kernel 6.18, 16 KB pages, GCC 14.2):
+    commit e019a73d with `linux-arm64` applied, the tree compared file by
+    file with that commit plus the patch.
+    - Self-test: 0 of 45 failed.
+    - Two JIT boots from fresh copies of a clean 9.0.4 disk reached the
+      Finder in 9.6 s and 9.0 s and shut down cleanly.
+  - Mac (Apple silicon, macOS 27.2), commit e019a73d:
+    - Self-test: 0 of 45 failed, including fadd of two quiet NaNs, where
+      frA is now chosen. It was not run red first on the Mac.
+    - One hidden JIT boot from a fresh copy of a clean 9.0.4 disk reached
+      the Finder and shut down cleanly (volume attributes 0x0100 before
+      and after). Graphing Calculator, opened from Startup Items, drew
+      its 3D graph.
+- **Cost.** SRBench on the Mac, JIT on, hidden: main 527f7d1e against
+  e019a73d, in 3 alternating pairs (main first, branch first, main first).
+  - mandel, the floating-point kernel (fmul, fadd, fsub, fmadd), took
+    2.187 to 2.200 s on main and 2.202 to 2.216 s on the branch: 0.7%
+    longer on average, 0.5%, 1.1% and 0.7% in the three pairs.
+  - The integer kernels moved by −0.6% (fib), +0.2% (dispatch) and 0.0%
+    (crc), which is the noise. The whole run took 0.2% longer.
+  - Provisional: three of the six runs started at a load of 3.1 to 4.6,
+    on 10 cores.
+  - Main has neither the fix-ups nor the earlier operand select, so this
+    is the whole cost of following the rule.
+
 **Not done.**
 
+- **AltiVec.** The JIT compiles vaddfp and vsubfp (FADD.4S, FSUB.4S),
+  vmaxfp and vminfp, and vmaddfp and vnmsubfp (FMLA, FMLS). The
+  interpreter does the same operations with host float arithmetic. Their
+  NaN results are the host's. The vector NaN rule is in the AltiVec
+  manual, which has not been checked here. They are unchanged.
 - **Other hosts.** The change was built only on arm64, with clang on the
   Mac and GCC on the Pi. It was not built for x86 or for Windows (MinGW).
   On those hosts the interpreter should now follow the rule. The dyngen
-  JIT there has its own unfused `(x * y) + z`, in `ppc-dyngen-ops.cpp`,
-  which is unchanged.
-- **fadd, fsub, fmul and fdiv** have the same signalling-first choice on
-  AArch64. Take a quiet NaN in frA and a signalling NaN in the other
-  operand: by ARM's pseudo-code, ARM returns the second operand, while
-  PowerPC returns frA. This is not tested. The interpreter and the JIT
-  both use the host instruction, so they would agree with each other and
-  the self-test could not see the difference. It is not fixed here.
-- No boot on the Mac with the change.
+  JIT there has its own arithmetic, including an unfused `(x * y) + z`,
+  in `ppc-dyngen-ops.cpp`, which is unchanged.
+- Not run on PowerPC hardware.
 
 ## 4. Testing
 
