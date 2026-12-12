@@ -215,7 +215,7 @@ Guest displays mirror the host displays, in number and size.
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
 | macOS x86_64 | Upstream supports it; not built on this fork. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
-| Windows (MinGW, x86-64) | Cross-built from macOS, interpreter only; the dyngen JIT is being ported (win64-jit). |
+| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT is being ported (win64-jit): templates made at build time, code cache below 2 GB and W^X, every instruction left to the interpreter by default. |
 | Linux on X11 | x86-64: expected to work through SDL3; built only for the instruction tests (#25). AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
@@ -227,7 +227,8 @@ hardened runtime refuses a library signed by someone else.
 
 **Windows, what has run.** 2026-12-08: RAVE drew through Direct3D 12 and
 Vulkan. 2026-12-10: 9.0.4 booted in window and seamless mode on Windows 11.
-A 64-bit build links (interpreter only) and has not been run.
+A 64-bit build passes the instruction tests (interpreter, and the JIT with
+every instruction left to the interpreter); it has not booted Mac OS yet.
 
 **Windows notes.**
 
@@ -564,7 +565,9 @@ finds changes; it does not show which result is correct. The work is in
 - Ways of running: the interpreter and the JIT (AArch64, or dyngen on
   x86), each alone and inside a block. Passing on macOS arm64, Windows
   32-bit, Linux x86-64 and macOS x86-64 under Rosetta; on Windows x86-64,
-  the interpreter.
+  the interpreter, and the JIT with every instruction left to the
+  interpreter (its own code fails fadd, fsub, fmul and fdiv, all forms:
+  result and FPSCR).
 - One baseline, recorded from the interpreter; host differences go in
   `tests/isa/exceptions.txt` with a reason: x87 precision and NaN rules,
   SSE's default NaN.
@@ -589,6 +592,12 @@ finds changes; it does not show which result is correct. The work is in
 
 ### Other planned work
 
+- The dyngen JIT on Windows x86-64 (win64-jit): compile a few
+  instructions more at a time, through the default `SS_JIT_DENY`, with
+  the instruction tests after each; then AltiVec through AVX2 (128-bit
+  VEX, FMA3 checked apart) against SSE, for results, speed and code size.
+  The executable is linked at 0x10000000 without ASLR, because compiled
+  code reaches the emulator's data with 32-bit addresses.
 - The AArch64 JIT on Linux: runs on a Raspberry Pi 5 in #5; next a
   physical display, other boards, and seamless mode on Linux.
 - Frame presentation fix 3 (present from the redraw thread) and fix 4 (show

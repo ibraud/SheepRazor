@@ -33,6 +33,8 @@
 #endif
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define DEBUG 1
 #include "debug.h"
@@ -46,6 +48,86 @@
 #define FOLLOW_CONST_JUMPS 1
 
 #if PPC_ENABLE_JIT
+/*
+ *  Instructions compiled as calls to the interpreter's handlers. SS_JIT_DENY
+ *  sets them, a comma list: "all"; "63", a primary opcode; "31.266", a
+ *  primary opcode with its extended opcode (bits 1-10; for 59 and 63 also
+ *  tried as bits 1-5); "none". An entry starting with '-' is compiled
+ *  even if an earlier one denies it: "all,-14" compiles addi only.
+ *  On 64-bit Windows the default is JIT_DENY_DEFAULT, while the x86-64
+ *  code generation is checked a few instructions at a time.
+ */
+#ifdef _WIN64
+static const char JIT_DENY_DEFAULT[] = "all";
+#else
+static const char JIT_DENY_DEFAULT[] = "none";
+#endif
+
+struct jit_deny_entry {
+	int primary, extended;		// extended: -1 for the whole primary opcode
+	bool allow;
+};
+static jit_deny_entry jit_deny_list[64];
+static int jit_deny_count = -1;
+
+static void jit_deny_parse(void)
+{
+	const char *e = getenv("SS_JIT_DENY");
+	if (e)
+		fprintf(stderr, "JIT: SS_JIT_DENY=%s\n", e);
+	else {
+		e = JIT_DENY_DEFAULT;
+		if (getenv("SS_JIT_STATS"))
+			fprintf(stderr, "JIT: left to the interpreter by default: %s\n", e);
+	}
+	jit_deny_count = 0;
+	while (e && *e) {
+		jit_deny_entry d = { -1, -1, false };
+		if (*e == '-') {
+			d.allow = true;
+			e++;
+		}
+		if (!strncmp(e, "all", 3))
+			d.primary = 64;
+		else if (strncmp(e, "none", 4)) {
+			char *end;
+			d.primary = (int)strtoul(e, &end, 10);
+			if (*end == '.')
+				d.extended = (int)strtoul(end + 1, &end, 10);
+			if (d.primary > 63 || end == e)
+				d.primary = -1;
+		}
+		if (d.primary >= 0 && jit_deny_count < 64)
+			jit_deny_list[jit_deny_count++] = d;
+		const char *c = strchr(e, ',');
+		e = c ? c + 1 : NULL;
+	}
+}
+
+static bool jit_denied(uint32 opcode)
+{
+	if (jit_deny_count < 0)
+		jit_deny_parse();
+	const int opc = opcode >> 26;
+	bool denied = false;
+	for (int i = 0; i < jit_deny_count; i++) {
+		const jit_deny_entry &d = jit_deny_list[i];
+		bool match;
+		if (d.primary == 64)
+			match = true;
+		else if (d.primary != opc)
+			match = false;
+		else if (d.extended < 0)
+			match = true;
+		else
+			match = (int)((opcode >> 1) & 0x3ff) == d.extended
+				|| ((opc == 59 || opc == 63) && (int)((opcode >> 1) & 0x1f) == d.extended);
+		if (match)
+			denied = !d.allow;
+	}
+	return denied;
+}
+
 // FIXME: define ROM areas
 static inline bool is_read_only_memory(uintptr addr)
 {
@@ -206,6 +288,9 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			} jmp;
 		};
 		operands_t op;
+
+		if (jit_denied(opcode))
+			goto do_generic;
 
 		switch (ii->mnemo) {
 		case PPC_I(LBZ):		// Load Byte and Zero

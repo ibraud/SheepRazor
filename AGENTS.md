@@ -387,6 +387,11 @@ take a file path.
   the pages being written are writable, and those are not executable
   meanwhile. `SS_JIT_WX=0` leaves it writable and executable.
   `SS_JIT_STATS=1` prints where the cache and the executable are.
+- The dyngen JIT (Windows) reads `SS_JIT_DENY` too, which also takes
+  `none`, and entries starting with `-`, compiled even when an earlier
+  entry denies them: `all,-14` compiles addi only. On 64-bit Windows the
+  default is `all`, while the x86-64 code is checked a few instructions
+  at a time; `SS_JIT_DENY=none` compiles everything.
 
 ### Instruction results
 
