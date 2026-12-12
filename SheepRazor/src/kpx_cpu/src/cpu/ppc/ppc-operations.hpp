@@ -2,6 +2,7 @@
  *  ppc-operations.cpp - PowerPC specific operations
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor: multiply-add NaN results follow the PowerPC rules
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -132,15 +133,46 @@ DEFINE_OP1(fnop, double, x);
 DEFINE_OP1(fabs, double, fabs(x));
 DEFINE_OP2(fadd, double, x + y);
 DEFINE_OP2(fdiv, double, x / y);
-DEFINE_OP3(fmadd, double, mathlib_fmadd(x, y, z));
-DEFINE_OP3(fmsub, double, mathlib_fmsub(x, y, z));
+
+// Multiply-add: x = frA, y = frC, z = frB. If an operand is a NaN, the
+// result is the first NaN of frA, frB and frC, in that order, made quiet
+// and with its own sign. A NaN that an invalid operation produces (such as
+// infinity * 0) is the default quiet NaN, positive. fnmadd and fnmsub do
+// not negate a NaN. Done here, not left to the host's fused instruction,
+// whose choice of NaN depends on the order its operands come in.
+static inline uint64 fp_madd_bits(double v) { union { double d; uint64 i; } u; u.d = v; return u.i; }
+static inline double fp_madd_double(uint64 v) { union { double d; uint64 i; } u; u.i = v; return u.d; }
+static inline bool fp_madd_is_nan(double v) { return (fp_madd_bits(v) << 1) > (0x7ff0000000000000ULL << 1); }
+static inline double fp_madd_nan(double x, double y, double z) {	// One of them is a NaN
+	const double n = fp_madd_is_nan(x) ? x : fp_madd_is_nan(z) ? z : y;
+	return fp_madd_double(fp_madd_bits(n) | 0x0008000000000000ULL);	// Quiet, sign kept
+}
+static inline double fp_madd_default_nan(void) { return fp_madd_double(0x7ff8000000000000ULL); }
+// -v, after v is rounded: an exact zero comes out negated. Compilers turn
+// -(x * y + z) into the host's negated fused instruction, which rounds
+// -(x * y) - z and gives +0 there instead; the volatile stops that.
+static inline double fp_madd_negate(double v) { volatile double r = v; return -r; }
+
+#define DEFINE_MADD_OP(NAME, FUSED, RESULT, NAN_RESULT)													\
+struct op_##NAME {																					\
+	static inline double apply(double x, double y, double z) {										\
+		if (fp_madd_is_nan(x) || fp_madd_is_nan(y) || fp_madd_is_nan(z))							\
+			return NAN_RESULT;																			\
+		const double v = FUSED;																		\
+		return RESULT;																				\
+	}																								\
+}
+
+DEFINE_MADD_OP(fmadd, mathlib_fmadd(x, y, z), fp_madd_is_nan(v) ? fp_madd_default_nan() : v, fp_madd_nan(x, y, z));
+DEFINE_MADD_OP(fmsub, mathlib_fmsub(x, y, z), fp_madd_is_nan(v) ? fp_madd_default_nan() : v, fp_madd_nan(x, y, z));
 DEFINE_OP2(fmul, double, x * y);
 DEFINE_OP1(fnabs, double, -fabs(x));
 DEFINE_OP1(fneg, double, -x);
-DEFINE_OP3(fnmadd, double, -mathlib_fmadd(x, y, z));
-DEFINE_OP3(fnmsub, double, -mathlib_fmsub(x, y, z));
-DEFINE_OP3(fnmadds, double, -(float)mathlib_fmadd(x, y, z));
-DEFINE_OP3(fnmsubs, double, -(float)mathlib_fmsub(x, y, z));
+DEFINE_MADD_OP(fnmadd, mathlib_fmadd(x, y, z), fp_madd_is_nan(v) ? fp_madd_default_nan() : fp_madd_negate(v), fp_madd_nan(x, y, z));
+DEFINE_MADD_OP(fnmsub, mathlib_fmsub(x, y, z), fp_madd_is_nan(v) ? fp_madd_default_nan() : fp_madd_negate(v), fp_madd_nan(x, y, z));
+// The single-precision forms round to single, then negate
+DEFINE_MADD_OP(fnmadds, mathlib_fmadd(x, y, z), fp_madd_is_nan(v) ? fp_madd_default_nan() : fp_madd_negate((float)v), (double)(float)fp_madd_nan(x, y, z));
+DEFINE_MADD_OP(fnmsubs, mathlib_fmsub(x, y, z), fp_madd_is_nan(v) ? fp_madd_default_nan() : fp_madd_negate((float)v), (double)(float)fp_madd_nan(x, y, z));
 DEFINE_OP2(fsub, double, x - y);
 DEFINE_OP3(fsel, double, (x >= 0.0) ? y : z);
 DEFINE_OP1(frim, double, floor(x));

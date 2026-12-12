@@ -1500,7 +1500,8 @@ int sheepshaver_cpu::jit_self_test()
 	// Floating point: one routine of FP operations on awkward operands, each
 	// followed by stores of its result and of FPSCR (or of CR, for the
 	// compares). It runs interpreted, then compiled, under four FPSCR
-	// settings; the two runs must store the same bits.
+	// settings; the two runs must store the same bits. Then a second set:
+	// multiply-adds on NaNs, whose results must also follow the PowerPC rules.
 	{
 		static const uint64 in[] = {
 			0,
@@ -1530,11 +1531,16 @@ int sheepshaver_cpu::jit_self_test()
 			0x36a8000000000000ULL,	// f23 1.5 * 2^-149, exponent 874
 			0x3808000000000000ULL,	// f24 1.5 * 2^-127, exponent 896
 			0xb818000000000000ULL,	// f25 -1.5 * 2^-126, exponent 897
+			// NaNs whose payloads single precision keeps
+			0xfff8400000000000ULL,	// f26 quiet NaN, negative
+			0xfff2000000000000ULL,	// f27 signalling NaN, negative
+			0x7ff1000000000000ULL,	// f28 signalling NaN
+			0x7ffc000000000000ULL,	// f29 quiet NaN
 		};
 		#define FA(o, x, d, a, b, c) (((uint32)(o) << 26) | ((d) << 21) | ((a) << 16) | ((b) << 11) | ((c) << 6) | ((x) << 1))
 		#define FX(x, d, b) FA(63, 0, d, 0, b, 0) | ((x) << 1)
 		#define FCMP(x, crf, a, b) ((63u << 26) | ((crf) << 23) | ((a) << 16) | ((b) << 11) | ((x) << 1))
-		static const uint32 ops[] = {
+		static const uint32 ops_main[] = {
 			FA(63, 21, 0, 1, 15, 0), FA(63, 21, 0, 5, 6, 0), FA(63, 21, 0, 7, 8, 0), FA(63, 21, 0, 3, 4, 0),	// fadd
 			FA(63, 20, 0, 1, 1, 0), FA(63, 20, 0, 9, 3, 0), FA(63, 20, 0, 8, 1, 0),						// fsub
 			FA(63, 25, 0, 11, 0, 11), FA(63, 25, 0, 19, 0, 19), FA(63, 25, 0, 4, 0, 5),					// fmul
@@ -1552,132 +1558,171 @@ int sheepshaver_cpu::jit_self_test()
 			FA(63, 23, 0, 2, 15, 1), FA(63, 23, 0, 4, 15, 1), FA(63, 23, 0, 7, 15, 1), FA(63, 23, 0, 3, 15, 1),	// fsel
 			FCMP(0, 1, 1, 2), FCMP(0, 0, 2, 1), FCMP(0, 7, 3, 4), FCMP(32, 3, 7, 1), FCMP(0, 6, 5, 5), FCMP(32, 2, 6, 5),	// fcmpu, fcmpo
 		};
+		// Multiply-adds on NaNs, checked against the PowerPC rules as well:
+		// a NaN in each operand, of each sign, signalling (s) and quiet (q)
+		#define NAN6(o, x, s, q) FA(o, x, 0, s, 1, 21), FA(o, x, 0, q, 1, 21), FA(o, x, 0, 1, s, 21), FA(o, x, 0, 1, q, 21), FA(o, x, 0, 1, 21, s), FA(o, x, 0, 1, 21, q)
+		static const uint32 ops_nan[] = {
+			NAN6(63, 29, 27, 29), NAN6(63, 28, 27, 29), NAN6(63, 31, 27, 29), NAN6(63, 30, 27, 29),	// fmadd, fmsub, fnmadd, fnmsub
+			NAN6(59, 29, 28, 26), NAN6(59, 28, 28, 26), NAN6(59, 31, 28, 26), NAN6(59, 30, 28, 26),	// and their single forms
+			// More than one NaN: frA's, then frB's, then frC's, signalling or not
+			FA(63, 31, 0, 29, 27, 28), FA(63, 30, 0, 1, 29, 27), FA(59, 29, 0, 1, 26, 28), FA(63, 28, 0, 26, 28, 27),
+			// Invalid operations: the default NaN, positive; but a NaN in frB still wins
+			FA(63, 31, 0, 5, 1, 3), FA(63, 30, 0, 5, 5, 1), FA(59, 31, 0, 5, 1, 3), FA(63, 31, 0, 5, 29, 3), FA(59, 30, 0, 3, 26, 5),
+		};
+		#undef NAN6
 		#undef FA
 		#undef FX
 		#undef FCMP
-		const int n_ops = sizeof(ops) / sizeof(ops[0]);
-		static const struct { uint32 fpscr; int round; const char *name; } modes[] = {
-			{ 0x00, FE_TONEAREST, "nearest" },
-			{ 0x80, FE_TONEAREST, "VE set" },
-			{ 0x01, FE_TOWARDZERO, "to zero" },
-			{ 0x03, FE_DOWNWARD, "downward" },
-		};
-		const uint32 code = area + 0x40000, out[2] = { area + 0x42000, area + 0x43000 };	// After the cases' pages
-		uint32 p = code;
-		for (int k = 0; k < n_ops; k++) {
-			const bool cmp = ops[k] >> 26 == 63 && ((ops[k] >> 1) & 0x3ff) % 32 == 0;
-			if (cmp && ((ops[k] >> 23) & 7) == 0) {
-				WriteMacInt32(p, 0x7ce73b79); p += 4;						// or. r7,r7,r7: CR0 pending
+		const int n_in = sizeof(in) / sizeof(in[0]);
+		for (int set = 0; set < 2; set++) {
+		const uint32 *ops = set ? ops_nan : ops_main;
+		const int n_ops = set ? sizeof(ops_nan) / sizeof(ops_nan[0]) : sizeof(ops_main) / sizeof(ops_main[0]);
+		const char *set_name = set ? "fp-nan" : "fp";
+			static const struct { uint32 fpscr; int round; const char *name; } modes[] = {
+				{ 0x00, FE_TONEAREST, "nearest" },
+				{ 0x80, FE_TONEAREST, "VE set" },
+				{ 0x01, FE_TOWARDZERO, "to zero" },
+				{ 0x03, FE_DOWNWARD, "downward" },
+			};
+			const uint32 code = area + 0x40000, out[2] = { area + 0x42000, area + 0x43000 };	// After the cases' pages
+			uint32 p = code;
+			for (int k = 0; k < n_ops; k++) {
+				const bool cmp = ops[k] >> 26 == 63 && ((ops[k] >> 1) & 0x3ff) % 32 == 0;
+				if (cmp && ((ops[k] >> 23) & 7) == 0) {
+					WriteMacInt32(p, 0x7ce73b79); p += 4;						// or. r7,r7,r7: CR0 pending
+				}
+				WriteMacInt32(p, ops[k]); p += 4;
+				if (cmp) {
+					WriteMacInt32(p, 0x7cc00026); p += 4;						// mfcr r6
+					WriteMacInt32(p, 0x90c50000 | (k * 16)); p += 4;			// stw r6,k*16(r5)
+				} else {
+					WriteMacInt32(p, 0xd8050000 | (k * 16)); p += 4;			// stfd f0,k*16(r5)
+				}
+				WriteMacInt32(p, 0xfc00048e); p += 4;							// mffs f0
+				WriteMacInt32(p, 0xd8050008 | (k * 16)); p += 4;				// stfd f0,k*16+8(r5)
 			}
-			WriteMacInt32(p, ops[k]); p += 4;
-			if (cmp) {
-				WriteMacInt32(p, 0x7cc00026); p += 4;						// mfcr r6
-				WriteMacInt32(p, 0x90c50000 | (k * 16)); p += 4;			// stw r6,k*16(r5)
-			} else {
-				WriteMacInt32(p, 0xd8050000 | (k * 16)); p += 4;			// stfd f0,k*16(r5)
+			// Then loads and stores, from LS on in the output: each input
+			// through stfs and lfs, float words through lfs and stfs, and the
+			// indexed, update and unaligned forms. r10 points at the words,
+			// r8 = 8, r9 = output + 0x800; r10 and r9 are stored at the end.
+			static const uint32 words[] = {
+				0x7fa00001, 0x00000001, 0x80400000, 0xff800000,				// SNaN, denormals, -inf
+				0x3f800000, 0x7fc00000, 0x807fffff, 0x38600002,
+			};
+			const int n_words = sizeof(words) / sizeof(words[0]);
+			enum { LS = 0x400 };
+			const uint32 words_at = area + 0x44000;
+			for (int k = 1; k < (int)(sizeof(in) / sizeof(in[0])); k++) {
+				WriteMacInt32(p, 0xd0050000 | (k << 21) | (LS + k * 16)); p += 4;		// stfs fk,LS+k*16(r5)
+				WriteMacInt32(p, 0xc0050000 | (LS + k * 16)); p += 4;				// lfs f0,LS+k*16(r5)
+				WriteMacInt32(p, 0xd8050000 | (LS + k * 16 + 8)); p += 4;			// stfd f0,LS+k*16+8(r5)
 			}
-			WriteMacInt32(p, 0xfc00048e); p += 4;							// mffs f0
-			WriteMacInt32(p, 0xd8050008 | (k * 16)); p += 4;				// stfd f0,k*16+8(r5)
-		}
-		// Then loads and stores, from LS on in the output: each input
-		// through stfs and lfs, float words through lfs and stfs, and the
-		// indexed, update and unaligned forms. r10 points at the words,
-		// r8 = 8, r9 = output + 0x800; r10 and r9 are stored at the end.
-		static const uint32 words[] = {
-			0x7fa00001, 0x00000001, 0x80400000, 0xff800000,				// SNaN, denormals, -inf
-			0x3f800000, 0x7fc00000, 0x807fffff, 0x38600002,
-		};
-		const int n_words = sizeof(words) / sizeof(words[0]);
-		enum { LS = 0x400 };
-		const uint32 words_at = area + 0x44000;
-		for (int k = 1; k < (int)(sizeof(in) / sizeof(in[0])); k++) {
-			WriteMacInt32(p, 0xd0050000 | (k << 21) | (LS + k * 16)); p += 4;		// stfs fk,LS+k*16(r5)
-			WriteMacInt32(p, 0xc0050000 | (LS + k * 16)); p += 4;				// lfs f0,LS+k*16(r5)
-			WriteMacInt32(p, 0xd8050000 | (LS + k * 16 + 8)); p += 4;			// stfd f0,LS+k*16+8(r5)
-		}
-		for (int j = 0; j < n_words; j++) {
-			const uint32 o = LS + 0x200 + j * 16;
-			WriteMacInt32(p, 0xc00a0000 | (j * 4)); p += 4;						// lfs f0,j*4(r10)
-			WriteMacInt32(p, 0xd8050000 | o); p += 4;							// stfd f0,o(r5)
-			WriteMacInt32(p, 0xd0050000 | (o + 8)); p += 4;					// stfs f0,o+8(r5)
-		}
-		static const uint32 ls_forms[] = {
-			0x7c0a44ae,		// lfdx f0,r10,r8: words 2 and 3
-			0x7c0945ae,		// stfdx f0,r9,r8
-			0x7c2a446e,		// lfsux f1,r10,r8: r10 += 8
-			0xdc290010,		// stfdu f1,16(r9)
-			0xd5e90004,		// stfsu f15,4(r9): r9 4-aligned from here
-			0xcc4a0004,		// lfdu f2,4(r10): unaligned
-			0x7c4945ee,		// stfdux f2,r9,r8: unaligned
-			0x7d69452e,		// stfsx f11,r9,r8: 1e300
-			0x7c69442e,		// lfsx f3,r9,r8
-			0xd8650840,		// stfd f3,0x840(r5)
-			0x7c8944ee,		// lfdux f4,r9,r8
-			0xd8850848,		// stfd f4,0x848(r5)
-			0x91450850,		// stw r10,0x850(r5)
-			0x7d254850,		// subf r9,r5,r9
-			0x91250854,		// stw r9,0x854(r5)
-		};
-		for (int j = 0; j < (int)(sizeof(ls_forms) / sizeof(ls_forms[0])); j++) {
-			WriteMacInt32(p, ls_forms[j]); p += 4;
-		}
-		// Then the operations again, from RUN on in the output, with no mffs
-		// between them, so that the JIT leaves out the FPRF updates that a
-		// later one overwrites; mffs only at the end.
-		enum { RUN = 0x860 };
-		for (int k = 0; k < n_ops; k++) {
-			WriteMacInt32(p, ops[k]); p += 4;
-			WriteMacInt32(p, 0xd8050000 | (RUN + k * 8)); p += 4;			// stfd f0,RUN+k*8(r5)
-		}
-		WriteMacInt32(p, 0xfc00048e); p += 4;								// mffs f0
-		WriteMacInt32(p, 0xd8050000 | (RUN + n_ops * 8)); p += 4;			// stfd f0,RUN+n_ops*8(r5)
-		const uint32 out_size = RUN + (n_ops + 1) * 8;
-		WriteMacInt32(p, BLR);
-		invalidate_cache();
-		const uint32 saved_fpscr = fpscr();
-		for (int m = 0; m < 4; m++) {
-			uint32 end_fpscr[2], end_cr[2];
-			for (int jit = 0; jit < 2; jit++) {
-				Mac_memset(out[jit], 0, out_size);
-				for (int j = 0; j < n_words; j++)
-					WriteMacInt32(words_at + j * 4, words[j]);
-				ppc_jit_a64_enabled = jit;
-				for (int i = 0; i < 32; i++)
-					fpr_dw(i) = i < (int)(sizeof(in) / sizeof(in[0])) ? in[i] : 0;
-				fpscr() = modes[m].fpscr;
-				cr().set(0x12345678);
-				gpr(5) = out[jit]; gpr(7) = 0x80000000;
-				gpr(10) = words_at; gpr(8) = 8; gpr(9) = out[jit] + 0x800;
-				fesetround(modes[m].round);
-				execute_ppc(code);
-				fesetround(FE_TONEAREST);
-				end_fpscr[jit] = fpscr(); end_cr[jit] = cr().get();
+			for (int j = 0; j < n_words; j++) {
+				const uint32 o = LS + 0x200 + j * 16;
+				WriteMacInt32(p, 0xc00a0000 | (j * 4)); p += 4;						// lfs f0,j*4(r10)
+				WriteMacInt32(p, 0xd8050000 | o); p += 4;							// stfd f0,o(r5)
+				WriteMacInt32(p, 0xd0050000 | (o + 8)); p += 4;					// stfs f0,o+8(r5)
 			}
-			ppc_jit_a64_enabled = true;
-			int bad = -1, ls_bad = -1;
-			for (int k = 0; k < n_ops && bad < 0; k++)
-				if (memcmp(Mac2HostAddr(out[0] + k * 16), Mac2HostAddr(out[1] + k * 16), 16))
-					bad = k;
-			for (uint32 o = LS; o < out_size && ls_bad < 0; o += 4)
-				if (ReadMacInt32(out[0] + o) != ReadMacInt32(out[1] + o))
-					ls_bad = o;
-			const bool ok = bad < 0 && ls_bad < 0 && end_fpscr[0] == end_fpscr[1] && end_cr[0] == end_cr[1];
-			fails += !ok;
-			runs++;
-			if (ls_bad >= 0)
-				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s FAILED in the %s at +%03x: interpreted %08x, compiled %08x\n",
-						modes[m].name, ls_bad < RUN ? "loads and stores" : "run without mffs",
-						ls_bad, ReadMacInt32(out[0] + ls_bad), ReadMacInt32(out[1] + ls_bad));
-			if (bad >= 0)
-				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s FAILED at %08x: interpreted %016llx fpscr %016llx, compiled %016llx fpscr %016llx\n",
-						modes[m].name, ops[bad],
-						(unsigned long long)ReadMacInt64(out[0] + bad * 16), (unsigned long long)ReadMacInt64(out[0] + bad * 16 + 8),
-						(unsigned long long)ReadMacInt64(out[1] + bad * 16), (unsigned long long)ReadMacInt64(out[1] + bad * 16 + 8));
-			else if (ls_bad < 0)
-				fprintf(stderr, "PPC-JIT-A64-SELFTEST: fp %-8s %s (%d operations, then loads and stores, then the operations without mffs; fpscr %08x/%08x, cr %08x/%08x)\n",
-						modes[m].name, ok ? "ok" : "FAILED", n_ops, end_fpscr[0], end_fpscr[1], end_cr[0], end_cr[1]);
+			static const uint32 ls_forms[] = {
+				0x7c0a44ae,		// lfdx f0,r10,r8: words 2 and 3
+				0x7c0945ae,		// stfdx f0,r9,r8
+				0x7c2a446e,		// lfsux f1,r10,r8: r10 += 8
+				0xdc290010,		// stfdu f1,16(r9)
+				0xd5e90004,		// stfsu f15,4(r9): r9 4-aligned from here
+				0xcc4a0004,		// lfdu f2,4(r10): unaligned
+				0x7c4945ee,		// stfdux f2,r9,r8: unaligned
+				0x7d69452e,		// stfsx f11,r9,r8: 1e300
+				0x7c69442e,		// lfsx f3,r9,r8
+				0xd8650840,		// stfd f3,0x840(r5)
+				0x7c8944ee,		// lfdux f4,r9,r8
+				0xd8850848,		// stfd f4,0x848(r5)
+				0x91450850,		// stw r10,0x850(r5)
+				0x7d254850,		// subf r9,r5,r9
+				0x91250854,		// stw r9,0x854(r5)
+			};
+			for (int j = 0; j < (int)(sizeof(ls_forms) / sizeof(ls_forms[0])); j++) {
+				WriteMacInt32(p, ls_forms[j]); p += 4;
+			}
+			// Then the operations again, from RUN on in the output, with no mffs
+			// between them, so that the JIT leaves out the FPRF updates that a
+			// later one overwrites; mffs only at the end.
+			enum { RUN = 0x860 };
+			for (int k = 0; k < n_ops; k++) {
+				WriteMacInt32(p, ops[k]); p += 4;
+				WriteMacInt32(p, 0xd8050000 | (RUN + k * 8)); p += 4;			// stfd f0,RUN+k*8(r5)
+			}
+			WriteMacInt32(p, 0xfc00048e); p += 4;								// mffs f0
+			WriteMacInt32(p, 0xd8050000 | (RUN + n_ops * 8)); p += 4;			// stfd f0,RUN+n_ops*8(r5)
+			const uint32 out_size = RUN + (n_ops + 1) * 8;
+			WriteMacInt32(p, BLR);
+			invalidate_cache();
+			const uint32 saved_fpscr = fpscr();
+			for (int m = 0; m < 4; m++) {
+				uint32 end_fpscr[2], end_cr[2];
+				for (int jit = 0; jit < 2; jit++) {
+					Mac_memset(out[jit], 0, out_size);
+					for (int j = 0; j < n_words; j++)
+						WriteMacInt32(words_at + j * 4, words[j]);
+					ppc_jit_a64_enabled = jit;
+					for (int i = 0; i < 32; i++)
+						fpr_dw(i) = i < n_in ? in[i] : 0;
+					fpscr() = modes[m].fpscr;
+					cr().set(0x12345678);
+					gpr(5) = out[jit]; gpr(7) = 0x80000000;
+					gpr(10) = words_at; gpr(8) = 8; gpr(9) = out[jit] + 0x800;
+					fesetround(modes[m].round);
+					execute_ppc(code);
+					fesetround(FE_TONEAREST);
+					end_fpscr[jit] = fpscr(); end_cr[jit] = cr().get();
+				}
+				ppc_jit_a64_enabled = true;
+				int bad = -1, ls_bad = -1;
+				for (int k = 0; k < n_ops && bad < 0; k++)
+					if (memcmp(Mac2HostAddr(out[0] + k * 16), Mac2HostAddr(out[1] + k * 16), 16))
+						bad = k;
+				for (uint32 o = LS; o < out_size && ls_bad < 0; o += 4)
+					if (ReadMacInt32(out[0] + o) != ReadMacInt32(out[1] + o))
+						ls_bad = o;
+				// The NaN set: the interpreted result is the first NaN of frA,
+				// frB and frC, made quiet, sign kept, or else the default NaN
+				int rule_bad = -1;
+				uint64 rule_want = 0;
+				for (int k = 0; set && k < n_ops && rule_bad < 0; k++) {
+					static const int field[3] = { 16, 11, 6 };	// frA, frB, frC
+					rule_want = 0x7ff8000000000000ULL;
+					for (int f = 0; f < 3; f++) {
+						const int r = (ops[k] >> field[f]) & 31;
+						const uint64 v = r < n_in ? in[r] : 0;
+						if ((v << 1) > (0x7ff0000000000000ULL << 1)) {
+							rule_want = v | 0x0008000000000000ULL;
+							break;
+						}
+					}
+					if (ReadMacInt64(out[0] + k * 16) != rule_want)
+						rule_bad = k;
+				}
+				if (rule_bad >= 0)
+					fprintf(stderr, "PPC-JIT-A64-SELFTEST: %s %-8s FAILED the PowerPC rule at %08x: interpreted %016llx, want %016llx\n",
+							set_name, modes[m].name, ops[rule_bad],
+							(unsigned long long)ReadMacInt64(out[0] + rule_bad * 16), (unsigned long long)rule_want);
+				const bool ok = bad < 0 && ls_bad < 0 && rule_bad < 0 && end_fpscr[0] == end_fpscr[1] && end_cr[0] == end_cr[1];
+				fails += !ok;
+				runs++;
+				if (ls_bad >= 0)
+					fprintf(stderr, "PPC-JIT-A64-SELFTEST: %s %-8s FAILED in the %s at +%03x: interpreted %08x, compiled %08x\n",
+							set_name, modes[m].name, ls_bad < RUN ? "loads and stores" : "run without mffs",
+							ls_bad, ReadMacInt32(out[0] + ls_bad), ReadMacInt32(out[1] + ls_bad));
+				if (bad >= 0)
+					fprintf(stderr, "PPC-JIT-A64-SELFTEST: %s %-8s FAILED at %08x: interpreted %016llx fpscr %016llx, compiled %016llx fpscr %016llx\n",
+							set_name, modes[m].name, ops[bad],
+							(unsigned long long)ReadMacInt64(out[0] + bad * 16), (unsigned long long)ReadMacInt64(out[0] + bad * 16 + 8),
+							(unsigned long long)ReadMacInt64(out[1] + bad * 16), (unsigned long long)ReadMacInt64(out[1] + bad * 16 + 8));
+				else if (ls_bad < 0)
+					fprintf(stderr, "PPC-JIT-A64-SELFTEST: %s %-8s %s (%d operations, then loads and stores, then the operations without mffs; fpscr %08x/%08x, cr %08x/%08x)\n",
+							set_name, modes[m].name, ok ? "ok" : "FAILED", n_ops, end_fpscr[0], end_fpscr[1], end_cr[0], end_cr[1]);
+			}
+			fpscr() = saved_fpscr;
 		}
-		fpscr() = saved_fpscr;
 	}
 
 	memcpy(Mac2HostAddr(area), save, area_size);

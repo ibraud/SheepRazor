@@ -1849,7 +1849,7 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 	const uint32_t frd = (op >> 21) & 0x1F, fra = (op >> 16) & 0x1F;
 	const uint32_t frb = (op >> 11) & 0x1F, frc = (op >> 6) & 0x1F;
 	const uint32_t xo5 = (op >> 1) & 0x1F;
-	bool negate = false;	/* fnmadds, fnmsubs: negate the single, classify it as a double */
+	bool negate = false;	/* fnmadd, fnmsub; fnmadds and fnmsubs are classified as doubles */
 	switch (xo5) {
 	case 21: case 20: case 18: /* fadd, fsub, fdiv: D0 = A op B */
 		emit_load_fpr(0, fra);
@@ -1862,30 +1862,44 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 		emit32(0x1E600800 | (1 << 16) | (0 << 5) | 0);
 		break;
 	case 29: case 28: case 31: case 30:
+		/* PowerPC NaN rules, as the interpreter's op_fmadd: a NaN operand
+		 * gives the first NaN of A, B and C, quiet and with its sign; an
+		 * invalid operation gives the default NaN (AArch64's, positive);
+		 * fnmadd and fnmsub do not negate a NaN. FMADD's own choice
+		 * depends on operand order and on which are signalling. */
 		emit_load_fpr(0, fra);
 		emit_load_fpr(1, frc);
 		emit_load_fpr(2, frb);
-		if (xo5 == 29 || (single && xo5 == 31))
-			emit32(0x1F400000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FMADD D0,D0,D1,D2: A*C+B */
-		else if (xo5 == 28 || (single && xo5 == 30))
-			emit32(0x1F608000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FNMSUB D0,D0,D1,D2: A*C-B */
-		else if (xo5 == 31)
-			emit32(0x1F600000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FNMADD D0,D0,D1,D2: -(A*C)-B */
-		else {
-			emit32(0x1E614000 | (2 << 5) | 2);								/* FNEG D2,D2 */
-			emit32(0x1F600000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FNMADD D0,D0,D1,D2: -(A*C)+B */
-		}
-		negate = single && (xo5 == 31 || xo5 == 30);
+		emit32(0x1E604000 | (1 << 5) | 3);								/* FMOV D3,D1: C */
+		emit32(0x1E602000 | (2 << 16) | (2 << 5));						/* FCMP D2,D2 */
+		emit32(0x1E600C00 | (3 << 16) | (6 << 12) | (2 << 5) | 3);		/* FCSEL D3,D2,D3,VS: B if NaN */
+		emit32(0x1E602000 | (0 << 16) | (0 << 5));						/* FCMP D0,D0 */
+		emit32(0x1E600C00 | (3 << 16) | (6 << 12) | (0 << 5) | 3);		/* FCSEL D3,D0,D3,VS: A if NaN */
+		if (xo5 == 29 || xo5 == 31)
+			emit32(0x1F400000 | (1 << 16) | (2 << 10) | (0 << 5) | 4);	/* FMADD D4,D0,D1,D2: A*C+B */
+		else
+			emit32(0x1F608000 | (1 << 16) | (2 << 10) | (0 << 5) | 4);	/* FNMSUB D4,D0,D1,D2: A*C-B */
+		emit32(0x1E602000 | (3 << 16) | (3 << 5));						/* FCMP D3,D3: a NaN operand? */
+		emit32(0x9E660000 | (3 << 5) | RTMP1);							/* FMOV X1,D3 */
+		emit32(0xB2400000 | (13 << 16) | (0 << 10) | (RTMP1 << 5) | RTMP1);	/* ORR X1,X1,#1<<51: quiet */
+		emit32(0x9E670000 | (RTMP1 << 5) | 3);							/* FMOV D3,X1 */
+		emit32(0x1E600C00 | (4 << 16) | (6 << 12) | (3 << 5) | 0);		/* FCSEL D0,D3,D4,VS */
+		negate = xo5 == 31 || xo5 == 30;
 		break;
 	default:
 		return false;
 	}
-	if (single) {
+	if (single)
 		emit32(0x1E624000 | (0 << 5) | 0);			/* FCVT S0,D0 */
-		if (negate)
-			emit32(0x1E214000 | (0 << 5) | 0);		/* FNEG S0,S0 */
-		emit32(0x1E22C000 | (0 << 5) | 0);			/* FCVT D0,S0 */
+	if (negate) {	/* Negate unless a NaN: after rounding to single */
+		const uint32_t ftype = single ? 0 : 1 << 22;
+		emit32(0x1E214000 | ftype | (0 << 5) | 5);					/* FNEG S5/D5,S0/D0 */
+		emit32(0x1E202000 | ftype | (0 << 16) | (0 << 5));			/* FCMP S0/D0 itself */
+		emit32(0x1E200C00 | ftype | (5 << 16) | (6 << 12) | (0 << 5) | 0);	/* FCSEL 0,0,5,VS */
 	}
+	if (single)
+		emit32(0x1E22C000 | (0 << 5) | 0);			/* FCVT D0,S0 */
+	negate = single && negate;
 	emit_fprf_from_d0(single && !negate);
 	emit_store_fpr(0, frd);
 	return true;
