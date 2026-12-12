@@ -5375,6 +5375,19 @@ fsub and fdiv the operands are frA and frB, for fmul frA and frC.
       disk reached the Finder and shut down cleanly (volume attributes
       0x0100 before and after). That disk opens Graphing Calculator from
       Startup Items, and it drew its 3D graph.
+  - Combined with `linux-arm64` (2026-12-11): 40bea268, the merge of
+    `linux-arm64` ef7e9859 into this branch, which the pull request for
+    this branch now builds on. Clean builds on both hosts.
+    - Raspberry Pi 5 (Debian 13, kernel 6.18, 16 KB pages, GCC 14.2):
+      self-test 0 of 45 failed, so the four fnmadd cases that fail on
+      `linux-arm64` alone pass here. One JIT boot from a fresh copy of a
+      clean 9.0.4 disk reached the Finder in 9.6 s and shut down cleanly.
+    - Mac: self-test 0 of 45 failed. One hidden seamless JIT boot reached
+      the Finder and shut down cleanly (0x0100 before and after).
+    - On both, `fp`, `fp-nan`, `fp-nan2` and `fp-nan2s` passed in all four
+      FPSCR modes. The self-test needs the JIT; in it the interpreter's
+      results are checked against the rule as well as compared with the
+      JIT's, so this covers the interpreter too.
 - **Cost.** SRBench on the Mac, JIT on, hidden: main 527f7d1e against
   e019a73d, in 3 alternating pairs (main first, branch first, main first).
   - mandel, the floating-point kernel (fmul, fadd, fsub, fmadd), took
