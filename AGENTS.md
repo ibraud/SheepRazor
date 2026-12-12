@@ -8,7 +8,7 @@ Mac OS 9.0.4 and adds:
 
 - seamless mode: guest windows as host windows;
 - a RAVE engine and an OpenGL library for the guest, both drawn on the host GPU;
-- an AArch64 JIT for Apple silicon;
+- an AArch64 JIT, for Apple silicon and Linux on AArch64;
 - a scripted test channel.
 
 Read these alongside this file:
@@ -22,9 +22,10 @@ Read these alongside this file:
 | Host | State |
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
-| macOS on Intel | Upstream supports it. Not built on this fork. |
-| Linux | `SheepRazor/src/Unix` lists the new sources, but this fork has not been built there. The AArch64 JIT is not wired up on Linux yet. |
-| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. |
+| macOS on Intel | Upstream supports it. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon (2026-12-12); not run on Intel hardware or with a guest. |
+| Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
+| Linux on x86-64 | Built (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter and the dyngen JIT (2026-12-12); no guest run yet. |
+| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -81,15 +82,60 @@ you keep, so that builds do not overwrite one another.
 The JIT checker build adds `OTHER_CFLAGS=-DPPC_A64_JIT_VERIFY=1`. It is slow
 and meant only for finding miscompiled code (see Diagnosis).
 
-### Linux (untested on this fork)
+### Linux
+
+Checked on AArch64 (Debian 13 on a Raspberry Pi 5); on x86-64, built
+only for the instruction tests (WSL2 Ubuntu). Build on the host itself.
+The packages below are the ones the Pi lacked; it already had
+build-essential and pkg-config.
 
 ```
+sudo apt-get install --no-install-recommends autoconf automake libtool \
+    libsdl3-dev libgmp-dev libmpfr-dev
 cd SheepRazor/src/Unix
-./autogen.sh --with-sdl3
-make
+./autogen.sh --with-sdl3 --with-gtk=no
+make -j4
 ```
 
-Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
+The result is `SheepRazor` in that folder.
+
+- Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
+  Debian's SDL 3.2 is enough.
+- `--with-gtk=no` leaves out the prefs editor; use `nogui true`.
+- On x86-64, the default real addressing maps page zero, which needs
+  `vm.mmap_min_addr` at 0 (set as root). Otherwise configure with
+  `--enable-addressing=direct` and keep `jit false`: the dyngen JIT's
+  precompiled templates assume real addressing.
+- On AArch64, configure picks direct addressing at 0x4000000000 and
+  builds the AArch64 JIT in. The offset fits kernels with 39-bit user
+  addresses (4 KB pages) as well as 47-bit ones (16 KB pages); the 4 KB
+  case was tested only as a KVM guest. `--enable-addressing=direct,OFFSET`
+  picks another.
+- If the emulator exits at once with status 1 and `ERROR: Cannot create
+  the SDL renderer` (or window) on standard error, SDL could not make it: on
+  Linux it asks for the `opengl` renderer. Try `sdlrender software` in
+  the prefs. SDL2 builds still exit with status 0 and no message.
+- Crash data: with `ulimit -c unlimited`, a core goes where
+  `/proc/sys/kernel/core_pattern` says (the working directory when it is
+  `core`, else `coredumpctl`). Read it with `gdb -batch -ex 'thread
+  apply all bt' BINARY CORE`. A memory fault that the emulator's own
+  handler cannot skip prints `SIGSEGV`, the host pc and the PowerPC
+  registers on standard error, then quits, with no core.
+- Makefile.in has no header dependencies. After editing a header, or
+  `ppc-jit.cpp` (included by `a64-jit.cpp`), delete the objects that use
+  it.
+- hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
+- Without a display, `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy`
+  runs the guest headless at 1024×768. Use testctl's `shot` to see the
+  screen. To check the X11 path without a display, run under Xvfb
+  (`apt-get install xvfb`; `Xvfb :99 -screen 0 1280x1024x24`, then
+  `DISPLAY=:99 SDL_VIDEO_DRIVER=x11`). For Wayland and XWayland, run a
+  compositor of your own with wlroots' headless back end, for example
+  `WLR_BACKENDS=headless labwc -s COMMAND`, with `SDL_VIDEO_DRIVER`
+  `wayland` or `x11` inside it; `grim` takes its picture. Give it a
+  runtime directory of its own (`XDG_RUNTIME_DIR`) when a VNC server
+  attaches to the desktop user's compositors.
+
 Upstream's notes are in [README.upstream.md](README.upstream.md).
 
 ### Windows
@@ -188,7 +234,7 @@ and no input comes in, the check slows to 15 a second.
 | More displays | `displays N` (1–4) | macOS. Without it, one guest display per host display at startup; `displays 1` keeps one. Desktop mode (Ctrl-F2) shows the main display only. |
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
-| JIT | `jit true` | Apple silicon only. Off by default. |
+| JIT | `jit true` | AArch64 hosts: Apple silicon, and Linux on AArch64. Off by default. |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
 | Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
 | Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl.cpp`. |
@@ -289,7 +335,7 @@ take a file path.
 
 ### JIT
 
-- The JIT runs only with `jit true`, on Apple silicon. If a fault goes away
+- The JIT runs only with `jit true`, on AArch64 hosts. If a fault goes away
   with `jit false`, suspect the JIT (or timing).
 - `SS_JIT_STATS=1`: compile and flush counts every 5 seconds, and the
   guest PCs where the dispatcher found no block (`PPC-JIT-A64-MISS`
@@ -338,8 +384,8 @@ inputs, and compares a digest of each instruction's results with
 is right. It needs the built app, but no ROM or disk, and opens no window.
 
 - `tests/isa/run.sh check`: exit 0 when every line matches. It runs the
-  interpreter, alone and inside a block, and, on Apple silicon, the JIT
-  the same two ways. A line that differs prints the inputs and both
+  interpreter, alone and inside a block, and the JIT the same two ways
+  where the build has one: the AArch64 JIT, or dyngen on x86. A line that differs prints the inputs and both
   results of its first differing case.
 - `tests/isa/run.sh dump INSTRUCTION...`: every case's inputs and
   results. Compare two builds' dumps to see what changed.
@@ -365,6 +411,16 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   saved dump or one it makes with `run.sh`. Exit 0 when all match.
 - Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
   and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
+- Hosts. The baseline is recorded on macOS on Apple silicon.
+  - Windows, 32-bit: build as under Windows, then `sh tests/isa/run.sh
+    check` in an MSYS2 shell. Its floating point runs on the x87.
+  - Linux on x86-64: build as under Linux, then `run.sh check`. With
+    direct addressing the test skips the dyngen JIT legs and says why;
+    with real addressing they run while `vm.mmap_min_addr` is 0.
+  - macOS on x86-64: `xcodebuild` as above with `ARCHS=x86_64`, its own
+    `-derivedDataPath`, and an x86_64 SDL3 named in `HEADER_SEARCH_PATHS`
+    and `OTHER_LDFLAGS`; then `run.sh --bin PATH check`. On Apple silicon
+    it runs under Rosetta 2, not on Intel hardware.
 
 ### GPU, RAVE and OpenGL
 
@@ -393,8 +449,10 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   does standard error say anything?
 - Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
   the host side alone. The build commands are at the top of their
-  sources. `tests/opengl/run.sh` checks the copy of OpenGL's picture into
-  guest pixels against the plain pixel-by-pixel copy.
+  sources. On Linux without a display, run them (and the emulator) with
+  `SDL_VIDEO_DRIVER=offscreen`: SDL's GPU API finds no backend with no
+  video driver at all. `tests/opengl/run.sh` checks the copy of OpenGL's
+  picture into guest pixels against the plain pixel-by-pixel copy.
 - Inside the guest: `python3 tools/gl/mkgltest.py` makes "SheepRazor GL
   Test", a program that draws a turning triangle through OpenGLLibrary
   for 20 seconds and quits. Put it in Startup Items with `hcopy -m`; its
