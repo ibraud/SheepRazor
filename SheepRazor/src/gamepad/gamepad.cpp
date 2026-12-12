@@ -1141,10 +1141,13 @@ static bool stub_matches(uint32 layout, uint32 call, uint32 toc)
 	}
 	static std::set<uint32> told;
 	if (call == GAMEPAD_INIT || call == GAMEPAD_PROBE_MAIN || told.insert(toc).second) {
+		char header[64] = "";
+		if (layout == GAMEPAD_STUB_LAYOUT)
+			snprintf(header, sizeof(header), " but its header reads %08x %08x", magic, version);
 		char line[320];
-		snprintf(line, sizeof(line), "guest %#x: refused the %s (call %u): its stub layout is %u, header %08x %08x; "
+		snprintf(line, sizeof(line), "guest %#x: refused the %s (call %u): its stub layout is %u%s; "
 			"this build takes layout %u. Use the driver and probe made by tools/gamepad/mkdriver.py at this build's commit",
-			toc, call == GAMEPAD_PROBE_MAIN ? "probe" : "driver", call, layout, magic, version, (unsigned)GAMEPAD_STUB_LAYOUT);
+			toc, call == GAMEPAD_PROBE_MAIN ? "probe" : "driver", call, layout, header, (unsigned)GAMEPAD_STUB_LAYOUT);
 		glog("%s", line);
 		fprintf(stderr, "gamepad: %s\n", line);
 	}

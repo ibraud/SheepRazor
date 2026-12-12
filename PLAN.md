@@ -4890,6 +4890,12 @@ Tested:
   - with the 345e73fa probe, the emulator logged `refused the probe ...
     its stub layout is 0` and nothing else for it. Ticks kept advancing
     for 12 s after, and the guest shut down cleanly.
+- A third boot, after the line's header part was limited to stubs whose
+  layout matched, which are the only ones whose header is read: the new
+  probe with the 345e73fa driver. One `refused the driver (call 0)` line;
+  InputSprocket listed only Apple's mouse and keyboard. The probe ran to
+  its end and reported FAIL, as it should with no device of ours. Ticks
+  advanced; the guest shut down cleanly.
 
 ## 4. Testing
 
