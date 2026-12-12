@@ -534,10 +534,13 @@ finds changes; it does not show which result is correct. The work is in
   exclusion with a reason. Done: all 336 entries, 333 with rows (464
   rows with the variants) and 3 excluded (`sc`, the emulator's own
   opcode, and the unknown-opcode entry). Next: a 68k proposal.
-- Found and not changed (the baseline records them): the interpreter
-  skips FPRF whenever VE is set; with `PPC_ENABLE_FPU_EXCEPTIONS` off, FP
-  instructions set none of FPSCR's exception bits, nor FI or FR; `sc`
-  skips the next instruction; tw and twi are not in the decode table.
+- Found and not changed (the baseline records them): mtfsb1 clears its
+  bit instead of setting it, on every engine (the JIT leaves it to the
+  interpreter). With `PPC_ENABLE_FPU_EXCEPTIONS` off, FP instructions set
+  none of FPSCR's exception bits, nor FI or FR, and mtfsf, mtfsfi, mtfsb0
+  and mcrfs leave VX and FEX cleared or stale instead of recomputing
+  them. FPRF is skipped whenever VE is set. `sc` skips the next
+  instruction. tw and twi are not in the decode table.
 - One line per instruction, variant and input class (edge, rand, fp,
   fpx); each case starts from a full state, and the digest covers every
   register and a memory window, over every register-aliasing shape.
