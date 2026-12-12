@@ -430,7 +430,7 @@ const uint32 LM_ToolTable = 0x0E00;		// Toolbox trap table
 static bool hook_installed = false;
 static int hook_age = 1000000;			// Ticks since the filter last ran
 static int hook_wait = 0;				// Ticks windows have been on screen
-static int hook_since_reset = 0;		// Ticks the window tree has been readable since the guest started
+static int hook_since_reset = 0;		// Ticks the window tree has been readable since the guest started (and _OSDispatch was in)
 static int os_dispatch_seen = 0;		// Whether _OSDispatch was implemented at the last look: 0 not yet looked, 1 no, 2 yes
 
 // Has the Process Manager put in _OSDispatch (A88F)? The filter calls it
@@ -492,6 +492,9 @@ static void hook_tick(void)
 	// from a disk that was not shut down cleanly checks the disk first, and
 	// that check's window stays up long enough for the wait below: the
 	// hooks went in, and the filter's first GetCurrentProcess ended the boot.
+	// Both waits start again once it is up: a long check runs past the
+	// two minutes, and the hooks would go in while the Process Manager is
+	// still starting, before the Finder.
 	const uint32 a88f = ReadMacInt32(LM_ToolTable + 4 * (0xA88F & 0x3ff));
 	const uint32 a89f = ReadMacInt32(LM_ToolTable + 4 * (0xA89F & 0x3ff));
 	if (!os_dispatch_ready()) {
@@ -501,6 +504,7 @@ static void hook_tick(void)
 			os_dispatch_seen = 1;
 		}
 		hook_wait = 0;
+		hook_since_reset = 0;
 		return;
 	}
 	if (os_dispatch_seen == 1)
