@@ -44,6 +44,10 @@ vaddfp,vsubfp fpx linux-x86_64/*,macos-x86_64/* SSE: of two NaN operands SSE ret
 vmaddfp,vnmsubfp fp,fpx linux-x86_64/*,macos-x86_64/* Open fault: the interpreter computes x*z+y without fmaf(), so the product is rounded to single before the add (arm64 clang fuses it); NaNs as for vaddfp
 vlogefp,vrsqrtefp fp,fpx linux-x86_64/*,macos-x86_64/* SSE: the default NaN is negative (ffc00000); the x86-64 log2f quiets a signalling NaN that Apple's returns as it is (there the baseline is wrong)
 
+# glibc (Linux on arm64): the same AArch64 floating point as macOS, but
+# another C library
+vlogefp fpx linux-arm64/* glibc's log2f quiets a signalling NaN that Apple's returns as it is (there the baseline is wrong)
+
 # x87 (32-bit x86): the interpreter's floating point runs on the x87 unit
 fmr*,fabs*,fneg*,fnabs*,fsel* fpx windows-x86/* x87: loading a double (fld) quiets a signalling NaN, so moves and fsel return it quiet
 f*,lf*,stf* * windows-x86/interp-block x87: the long routine's fmr copies quiet a signalling NaN in any FPR, as the fmr row shows
