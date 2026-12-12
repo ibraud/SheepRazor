@@ -2,6 +2,7 @@
  *  ppc-operations.cpp - PowerPC specific operations
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor: NaN results of the arithmetic follow the PowerPC rules
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -130,18 +131,58 @@ DEFINE_ALIAS_OP(xor_64, xor, uint64);
 
 DEFINE_OP1(fnop, double, x);
 DEFINE_OP1(fabs, double, fabs(x));
-DEFINE_OP2(fadd, double, x + y);
-DEFINE_OP2(fdiv, double, x / y);
-DEFINE_OP3(fmadd, double, mathlib_fmadd(x, y, z));
-DEFINE_OP3(fmsub, double, mathlib_fmsub(x, y, z));
-DEFINE_OP2(fmul, double, x * y);
+// NaN results (PowerPC User ISA, Book I, section 4.3.2): if an operand is
+// a NaN, the result is the first NaN of frA, frB and frC, in that order,
+// made quiet and with its own sign. An invalid operation (such as
+// infinity * 0) gives the default quiet NaN, 0x7ff8000000000000, which is
+// positive. Hosts choose otherwise: AArch64 takes a signalling NaN before
+// a quiet one, and a multiply-add looks at its operands in its own order.
+// The host's result is kept unless it is a NaN, which it is exactly when an
+// operand is one or the operation is invalid; then it is chosen here.
+static inline uint64 fp_nan_bits(double v) { union { double d; uint64 i; } u; u.d = v; return u.i; }
+static inline double fp_nan_double(uint64 v) { union { double d; uint64 i; } u; u.i = v; return u.d; }
+static inline bool fp_is_nan(double v) { return (fp_nan_bits(v) << 1) > (0x7ff0000000000000ULL << 1); }
+static inline double fp_nan_result(double a, double b, double c) {	// frA, frB, frC
+	const double n = fp_is_nan(a) ? a : fp_is_nan(b) ? b : fp_is_nan(c) ? c : fp_nan_double(0x7ff8000000000000ULL);
+	return fp_nan_double(fp_nan_bits(n) | 0x0008000000000000ULL);	// Quiet, sign kept
+}
+// -v, after v is rounded: an exact zero comes out negated. Compilers turn
+// -(x * y + z) into the host's negated fused instruction, which rounds
+// -(x * y) - z and gives +0 there instead; the volatile stops that.
+static inline double fp_negate_rounded(double v) { volatile double r = v; return -r; }
+
+// x = frA, y = frB (frC for fmul); the single forms round this result
+#define DEFINE_FP_OP2(NAME, EXPR)													\
+struct op_##NAME {																\
+	static inline double apply(double x, double y) {							\
+		const double v = EXPR;													\
+		return fp_is_nan(v) ? fp_nan_result(x, y, 0.0) : v;						\
+	}																			\
+}
+
+// x = frA, y = frC, z = frB
+#define DEFINE_MADD_OP(NAME, FUSED, RESULT, NAN_RESULT)							\
+struct op_##NAME {																\
+	static inline double apply(double x, double y, double z) {					\
+		const double v = FUSED;													\
+		return fp_is_nan(v) ? NAN_RESULT : RESULT;								\
+	}																			\
+}
+
+DEFINE_FP_OP2(fadd, x + y);
+DEFINE_FP_OP2(fdiv, x / y);
+DEFINE_MADD_OP(fmadd, mathlib_fmadd(x, y, z), v, fp_nan_result(x, z, y));
+DEFINE_MADD_OP(fmsub, mathlib_fmsub(x, y, z), v, fp_nan_result(x, z, y));
+DEFINE_FP_OP2(fmul, x * y);
 DEFINE_OP1(fnabs, double, -fabs(x));
 DEFINE_OP1(fneg, double, -x);
-DEFINE_OP3(fnmadd, double, -mathlib_fmadd(x, y, z));
-DEFINE_OP3(fnmsub, double, -mathlib_fmsub(x, y, z));
-DEFINE_OP3(fnmadds, double, -(float)mathlib_fmadd(x, y, z));
-DEFINE_OP3(fnmsubs, double, -(float)mathlib_fmsub(x, y, z));
-DEFINE_OP2(fsub, double, x - y);
+// fnmadd and fnmsub do not negate a NaN (section 4.6.5.2)
+DEFINE_MADD_OP(fnmadd, mathlib_fmadd(x, y, z), fp_negate_rounded(v), fp_nan_result(x, z, y));
+DEFINE_MADD_OP(fnmsub, mathlib_fmsub(x, y, z), fp_negate_rounded(v), fp_nan_result(x, z, y));
+// The single-precision forms round to single, then negate
+DEFINE_MADD_OP(fnmadds, mathlib_fmadd(x, y, z), fp_negate_rounded((float)v), (double)(float)fp_nan_result(x, z, y));
+DEFINE_MADD_OP(fnmsubs, mathlib_fmsub(x, y, z), fp_negate_rounded((float)v), (double)(float)fp_nan_result(x, z, y));
+DEFINE_FP_OP2(fsub, x - y);
 DEFINE_OP3(fsel, double, (x >= 0.0) ? y : z);
 DEFINE_OP1(frim, double, floor(x));
 DEFINE_OP1(frin, double, round(x));
