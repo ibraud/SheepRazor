@@ -2,6 +2,7 @@
  *  main_windows.cpp - Emulation core, Windows implementation
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -126,6 +127,7 @@ static void jump_to_rom(uint32 entry);
 extern void emul_ppc(uint32 start);
 extern void init_emul_ppc(void);
 extern void exit_emul_ppc(void);
+extern int isa_test_run(void);
 sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
 static LRESULT CALLBACK low_level_keyboard_hook(int nCode, WPARAM wParam, LPARAM lParam);
 
@@ -379,6 +381,14 @@ int main(int argc, char **argv)
 		sprintf(str, GetString(STR_SHEEP_MEM_MMAP_ERR), strerror(errno));
 		ErrorAlert(str);
 		goto quit;
+	}
+
+	// SS_ISA_TEST: the instruction tests (tests/isa), which need no ROM
+	if (getenv("SS_ISA_TEST")) {
+		const int status = isa_test_run();
+		fflush(stdout);
+		fflush(stderr);
+		_exit(status);
 	}
 
 	// Load Mac ROM

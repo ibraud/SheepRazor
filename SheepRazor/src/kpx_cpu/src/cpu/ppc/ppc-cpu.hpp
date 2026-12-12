@@ -335,6 +335,12 @@ protected:
 	// Init decoder with one instruction info
 	void init_decoder_entry(const instr_info_t * ii);
 
+	// The decode table and its lookup, read-only, for the instruction
+	// tests (tests/isa). Methods only: the Windows build's dyngen
+	// templates have this class's member offsets built in.
+	const std::vector<instr_info_t> & decode_table() const { return ii_table; }
+	const instr_info_t *decode_entry(uint32 opcode) { return decode(opcode); }
+
 #if PPC_ENABLE_JIT
 	// Dynamic translation engine
 	struct codegen_context_t {

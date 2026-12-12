@@ -286,6 +286,7 @@ static void *tick_func(void *arg);
 extern void emul_ppc(uint32 start);
 extern void init_emul_ppc(void);
 extern void exit_emul_ppc(void);
+extern int isa_test_run(void);
 sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
 #else
 extern "C" void sigusr2_handler_init(int sig, siginfo_t *sip, void *scp);
@@ -1191,6 +1192,16 @@ int main(int argc, char **argv)
 		ErrorAlert(str);
 		goto quit;
 	}
+
+#if EMULATED_PPC
+	// SS_ISA_TEST: the instruction tests (tests/isa), which need no ROM
+	if (getenv("SS_ISA_TEST")) {
+		const int status = isa_test_run();
+		fflush(stdout);
+		fflush(stderr);
+		_exit(status);
+	}
+#endif
 	
 	// Load Mac ROM
 	if (!load_mac_rom())
