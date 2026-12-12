@@ -7,7 +7,7 @@
  *  whether SDL accepted the request and what it read back. It stays up for
  *  a few seconds so the result can also be checked by eye or screenshot.
  *
- *  Build (macOS, Homebrew):
+ *  Build (macOS with Homebrew, or Linux with the distribution's SDL3):
  *    cc sdlcap.c -o sdlcap $(pkg-config --cflags --libs sdl3)
  *  Run:
  *    ./sdlcap [seconds]
@@ -102,6 +102,9 @@ int main(int argc, char **argv)
 	if (props) {
 		native = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
 		if (!native) native = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+		if (!native) native = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
+		if (!native && SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0))
+			native = (void *)1;	/* An X11 window is a number, not a pointer */
 	}
 	report("native window handle available", native != NULL);
 

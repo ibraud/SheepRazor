@@ -216,7 +216,7 @@ Guest displays mirror the host displays, in number and size.
 | macOS x86_64 | Upstream supports it; not built on this fork. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
 | Windows (MinGW, x86-64) | Cross-built from macOS, interpreter only; the dyngen JIT is being ported (win64-jit). |
-| Linux on X11 | Expected to work through SDL3; not built on main. Linux on AArch64 is #5. |
+| Linux on X11 | x86-64: expected to work through SDL3; built only for the instruction tests (#25). AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
 
@@ -407,8 +407,8 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   window gamma.
 - A boot crash once in about nine (JIT, RAVE, OpenGL, seamless), before
   the hooks went in. 2026-12-10; not seen in 40 boots with other settings.
-- A shut-down did not finish, one in three with the JIT on. 2026-12-11; 14
-  later shut-downs finished.
+- A shut-down did not finish, one in three with the JIT on. 2026-12-11; 17
+  later shut-downs finished, the last 3 with the JIT on #5 (#15 in it).
 - The RAVE CPU rasteriser runs at half speed with the JIT on (22.5 against
   46.7 f/s). Unexplained. 2026-12-09.
 - The JIT compiles and drops blocks at an idle Finder. Accepted.
@@ -426,8 +426,8 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Gamepads: the N64 controller's Capture and fourth C button (misc1,
   misc2) have elements, but their values are unchecked in the probe; no
   need binds to the extra buttons; InputSprocket's configure dialog has no
-  panel for the pad. Windows cross-builds but has not run; Linux is
-  unbuilt. 2026-12-11.
+  panel for the pad. Windows cross-builds and Linux (#5, AArch64) builds,
+  but neither has run. 2026-12-11.
 - No Intel or universal macOS build (an x86_64 one passes the instruction
   tests under Rosetta); no run on macOS before 27.
 - AltiVec floating point in the JIT differs from the interpreter: NaN
@@ -442,8 +442,9 @@ and what each has left.
 
 - Gamepads (#2, merged): the hands-on checklist in #2, then a game that
   asks InputSprocket for needs (the Quake III and Oni demos ask none).
-- #5 linux-arm64: 4 of 33 JIT self-tests fail on the Pi (fixed in #15), a
-  physical display.
+- #5 linux-arm64 (#15 merged in on 2026-12-12): a physical display;
+  from #15, AltiVec float NaNs and a run on x86 or Windows (it
+  cross-builds for Windows).
 - #7 newworld (9.1–9.2.2 to the Finder): 1 boot in 22 stalls, a 25 s
   question-mark disk; programs, sound, network, seamless mode on 9.x.
 - #8 hardcursor: window mode on the merged build, Retina, a second display.
@@ -455,7 +456,6 @@ and what each has left.
 - #12 seamless-polish: the items that need a full-screen game by hand.
 - #13 altivec-alias: a normal boot with the JIT on; Windows and Linux.
 - #14 gl-perspective: Direct3D shaders rebuilt with a signing dxc.
-- #15 fp-nan-sign (on #5): AltiVec float operations, x86, Windows.
 - #16 sound-compression: the sound output answers siCompressionFactor
   ('cmfa') with its own uncompressed format, after PocketShaver's
   89e89321. Left: the hands-on check with real output, Diablo II
@@ -569,13 +569,16 @@ finds changes; it does not show which result is correct. The work is in
   low. glibc's floorf, ceilf and truncf leave a signalling NaN unquieted
   (vrfim, vrfip, vrfiz). On Linux x86 the precompiled dyngen templates
   need real addressing; under direct addressing the JIT's memory accesses
-  miss. The arm64 baseline is wrong in fctiw ties (no mathlib_lrint), the
-  zero signs of fnmadd and fnmsub (clang contracts them) and vlogefp of a
-  signalling NaN (Apple's log2f).
+  miss. The arm64 baseline is wrong in fctiw ties (no mathlib_lrint) and
+  vlogefp of a signalling NaN (Apple's log2f). The zero signs and directed
+  rounding of fnmadd and fnmsub, and scalar FP NaN results, follow the
+  architecture since #15 (re-recorded 2026-12-12); the x86 rows written
+  before it are to be checked again.
 
 ### Other planned work
 
-- The AArch64 JIT on Linux (#5), then the Raspberry Pi.
+- The AArch64 JIT on Linux: runs on a Raspberry Pi 5 in #5; next a
+  physical display, other boards, and seamless mode on Linux.
 - Frame presentation fix 3 (present from the redraw thread) and fix 4 (show
   OpenGL pictures without reading them back). Deferred by the owner until
   #9 is merged and Quake III is timed again.
