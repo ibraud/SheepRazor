@@ -56,6 +56,7 @@ prefs_desc common_prefs_items[] = {
 	{"ravegpu", TYPE_BOOLEAN, false,    "draw for the RAVE engine on the host's GPU where possible"},
 	{"opengl", TYPE_BOOLEAN, false,     "offer the guest OpenGL (needs our OpenGLLibrary in its Extensions folder)"},
 	{"glgamma", TYPE_BOOLEAN, false,    "draw OpenGL through the gamma ramp programs set, as the video card did"},
+	{"gamepad", TYPE_BOOLEAN, false,    "offer the host's game controllers to InputSprocket (needs our driver in its Extensions folder)"},
 	{"autodesktop", TYPE_BOOLEAN, false, "seamless mode: desktop mode while a program hides the guest's menu bar, as full-screen games do (macOS)"},
 	{"nocdrom", TYPE_BOOLEAN, false,    "don't install CD-ROM driver"},
 	{"nonet", TYPE_BOOLEAN, false,      "don't use Ethernet"},
@@ -104,6 +105,7 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("ravegpu", true);
 	PrefsAddBool("opengl", false);
 	PrefsAddBool("glgamma", true);
+	PrefsAddBool("gamepad", false);
 	PrefsAddBool("autodesktop", true);
 	PrefsAddBool("nocdrom", false);
 	PrefsAddBool("nonet", false);

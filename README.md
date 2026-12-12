@@ -264,6 +264,7 @@ In the prefs file:
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
+| `gamepad true` | Trial: offer the host's game controllers to InputSprocket games |
 | `jit true` | The AArch64 JIT, on arm64 hosts |
 | `extfsname NAME` | Name of the shared-folder volume |
 | `testctl PORT` | The test control channel on 127.0.0.1; off by default |
@@ -273,6 +274,11 @@ RAVE and OpenGL each need a file in the guest's Extensions folder:
 makes "SheepRazor OpenGL". The OpenGL library replaces Apple's
 OpenGLLibrary, which must be taken out. Both refuse to load without the
 emulator.
+
+Game controllers need "SheepRazor Gamepad" in Extensions too, from
+`tools/gamepad/mkdriver.py`. It is an InputSprocket driver and sits beside
+Apple's InputSprocket Extension. Make it at the commit the app was built
+from: the emulator refuses a driver whose layout differs from its own.
 
 ## Seamless mode
 

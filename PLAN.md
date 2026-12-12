@@ -4631,6 +4631,34 @@ check needs a signed-in user.
 On macOS, the merged content with that fix: the arm64 Release build
 succeeds and `tests/seamless/run.sh` passes 4 of 4. No guest booted.
 
+### InputSprocket gamepads (branch `gamepad`, PR #2, 2026-12-11)
+
+- **Done:** each SDL3 gamepad is an InputSprocket device in the guest.
+  The driver, `SheepRazor Gamepad.bin` from `tools/gamepad/mkdriver.py`,
+  goes in Extensions and jumps into `gamepad/gamepad.cpp`. Its elements
+  are the 18 of SDL's standard layout, then any misc, paddle or touchpad
+  buttons; a game's needs are bound by kind and label. Hotplug works, a
+  pad that SDL lists twice reaches the guest once, and a driver or probe
+  from another build is refused (`GAMEPAD_STUB_LAYOUT`).
+  `Gamepad Probe.bin` shows the values live; `GAMEPAD_PROBE=test` runs a
+  scripted check with testctl's virtual pad. Fixed for good:
+  `XLM_GAMEPAD_ENTRY` (0x28e4) and `NATIVE_GAMEPAD`, last of the native
+  ops.
+- **Off by default** (`gamepad false`): the driver then refuses to load.
+- **Open:**
+  - The owner's N64 controller: Capture and the fourth C button (misc1,
+    misc2) have elements now, but their values have not been checked in
+    the probe.
+  - No need binds to the extra buttons.
+  - No game seen yet asks InputSprocket for needs: the Quake III and Oni
+    demos read none.
+  - Windows cross-builds (MinGW) but has not run on a host; Linux has not
+    been built.
+  - InputSprocket's configure dialog has no panel for the pad.
+- **Next:** the hands-on checklist in PR #2, then a game that binds needs.
+
+Detail: git history and PR #2.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
