@@ -92,7 +92,7 @@ Notice of modification (GPL version 2, section 2(a))
 ----------------------------------------------------
 
 Isaac Braud changed the files below, taken from kanjitalk755/macemu at
-cd4d1505 unless noted otherwise, between 2026-12-07 and 2026-12-11. The git
+cd4d1505 unless noted otherwise, between 2026-12-07 and 2026-12-12. The git
 history records the date and content of each change. Source files among
 them say so in their header. Files that are new in this fork are not
 listed; their headers name their authors. Upstream's SheepShaver/ folder
@@ -123,6 +123,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/Unix/Makefile.in
   SheepRazor/src/Unix/autogen.sh
   SheepRazor/src/Unix/configure.ac
+  SheepRazor/src/Unix/dyngen_precompiled/ppc-execute-impl.cpp  (generated list)
   SheepRazor/src/Unix/main_unix.cpp
   SheepRazor/src/Unix/prefs_editor_gtk.cpp
   SheepRazor/src/Unix/sysdeps.h
@@ -130,6 +131,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/Unix/video_x.cpp
   SheepRazor/src/Windows/Makefile.in
   SheepRazor/src/Windows/configure.ac
+  SheepRazor/src/Windows/main_windows.cpp
   SheepRazor/src/Windows/user_strings_windows.cpp
   SheepRazor/src/Windows/SheepShaver.ico  (new art)
   SheepRazor/src/emul_op.cpp
@@ -145,8 +147,10 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-translate.cpp
   SheepRazor/src/kpx_cpu/src/cpu/vm.hpp
   SheepRazor/src/kpx_cpu/src/test/test-powerpc.cpp
   SheepRazor/src/main.cpp

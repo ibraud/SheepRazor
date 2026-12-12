@@ -33,6 +33,7 @@
 #include "cpu/ppc/ppc-operands.hpp"
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-execute.hpp"
+#include "cpu/ppc/ppc-altivec-fp.hpp"
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -1145,8 +1146,11 @@ void powerpc_cpu::execute_mtfsb(uint32 opcode)
 	uint32 m = 1 << (31 - crbD_field::extract(opcode));
 	m &= ~(FPSCR_FEX_field::mask() | FPSCR_VX_field::mask());
 
-	// Bit crbD of the FPSCR is set or clear
+	// Bit crbD of the FPSCR is set or clear. mtfsb1 sets it here, for
+	// record_fpscr() does nothing unless PPC_ENABLE_FPU_EXCEPTIONS is on
 	fpscr() &= ~m;
+	if (set_bit)
+		fpscr() |= m;
 
 	// Update FPSCR exception bits
 	record_fpscr(set_bit ? m : 0);
@@ -1423,6 +1427,29 @@ void powerpc_cpu::execute_vector_arith(uint32 opcode)
 	// Propagate all conditions to CR6
 	if (Rc::test(opcode))
 		record_cr6(vD, C1);
+
+	increment_pc(4);
+}
+
+/**
+ *	Vector floating-point arithmetic and compares, with VSCR[NJ], NaN
+ *	precedence and the default NaN as the AltiVec manual gives them (see
+ *	ppc-altivec-fp.hpp). The AArch64 JIT's helper computes them there too.
+ **/
+
+void powerpc_cpu::execute_vector_fp(uint32 opcode)
+{
+	const int kind = altivec_fp::kind_of(opcode);
+	powerpc_vr & vD = vr(vD_field::extract(opcode));
+	altivec_fp::compute(kind,
+						vr(vA_field::extract(opcode)).w,
+						vr(vB_field::extract(opcode)).w,
+						vr(vC_field::extract(opcode)).w,
+						vD.w, vscr().get_nj() != 0);
+
+	// vcmpbfp. sets only the all-zero bit of CR6
+	if (altivec_fp::is_compare(kind) && vRc_field::test(opcode))
+		record_cr6(vD, kind != altivec_fp::VCMPBFP);
 
 	increment_pc(4);
 }

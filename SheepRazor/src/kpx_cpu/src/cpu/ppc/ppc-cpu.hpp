@@ -335,6 +335,15 @@ protected:
 	// Init decoder with one instruction info
 	void init_decoder_entry(const instr_info_t * ii);
 
+	// The decode table and its lookup, read-only, for the instruction
+	// tests (tests/isa). Methods only: the Windows build's dyngen
+	// templates have this class's member offsets built in.
+	const std::vector<instr_info_t> & decode_table() const { return ii_table; }
+	const instr_info_t *decode_entry(uint32 opcode) { return decode(opcode); }
+	// The reservation lwarx makes and stwcx. uses, for the same tests
+	uint32 & reservation_valid() { return regs().reserve_valid; }
+	uint32 & reservation_addr() { return regs().reserve_addr; }
+
 #if PPC_ENABLE_JIT
 	// Dynamic translation engine
 	struct codegen_context_t {
@@ -357,6 +366,17 @@ protected:
 		COMPILE_EPILOGUE_OK		// generated code, including basic block epilogue
 	};
 	virtual int compile1(codegen_context_t & cg_context) { return COMPILE_FAILURE; }
+
+	// For the instruction tests: whether the block filed at pc is the
+	// dyngen JIT's code and runs as far as last. A method, as above.
+	bool dyngen_block_reaches(uint32 pc, uint32 last) {
+		const block_info *bi = my_block_cache.find(pc);
+#if PPC_DECODE_CACHE
+		if (bi && bi->di)
+			return false;
+#endif
+		return bi && bi->entry_point && bi->end_pc >= last;
+	}
 
 	bool use_jit;
 public:
@@ -496,6 +516,7 @@ private:
 	void execute_mtvscr(uint32 opcode);
 	template< class OP, class VD, class VA, class VB, class VC, class Rc, int C1 >
 	void execute_vector_arith(uint32 opcode);
+	void execute_vector_fp(uint32 opcode);
 	template< class OP, class VD, class VA, class VB, class VC >
 	void execute_vector_arith_mixed(uint32 opcode);
 	template< int ODD, class OP, class VD, class VA, class VB, class VC >
