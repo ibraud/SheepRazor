@@ -430,6 +430,66 @@ static void check_floor(const Port &p, const char *what, const char *picture, do
 	save_picture(p, picture);
 }
 
+// A floor drawn as (b) draws it, with a 1 by 1 texture bound, its near
+// corners coloured near_col and its far ones far_col. With no projection w
+// is 1, so OpenGL interpolates the colours straight across the screen, and
+// the pixels should run from want_near to want_far (0xrrggbb) likewise. The
+// shaders divide out the q that interpolates the texture coordinates (see
+// projective() in gl_context.cpp), but Direct3D's do only once dxc has
+// rebuilt them, so there the result is only reported. far_q replaces q at
+// the far corners, when given.
+static void floor_colours(uint32 ctx, const Port &fp, const char *what, const char *picture,
+	const float *near_col, const float *far_col, uint32 want_near, uint32 want_far,
+	double near = F_NEAR, double far_q = 0)
+{
+	clear(0, 0, 0);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const FloorCorner v = floor_corner(i, near);
+		const double q = 1 / v.c[3], tq = i >= 2 && far_q ? far_q : q;
+		const float *col = i < 2 ? near_col : far_col;
+		C(glColor4f, col[0], col[1], col[2], col[3]);
+		C(glTexCoord4f, (float)(v.s * tq), (float)(v.t * tq), 0.0f, (float)tq);
+		C(glVertex3f, (float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q));
+	}
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+
+	const FloorCorner n = floor_corner(0, near), f = floor_corner(3, near);
+	const double yn = (n.c[1] / n.c[3] + 1) * FH / 2, yf = (f.c[1] / f.c[3] + 1) * FH / 2;
+	int compared = 0, worst = 0;
+	double sum = 0;
+	for (int y = 0; y < FH; y++)
+		for (int x = 0; x < FW; x++) {
+			double s, t, wy;
+			if (!floor_texcoords(x, y, s, t, wy, near))
+				continue;
+			const double k = (wy - yn) / (yf - yn);
+			const uint32 got = pixel(fp, x, y);
+			int d = 0;
+			for (int shift = 0; shift < 24; shift += 8) {
+				const double a = (want_near >> shift) & 0xff, b = (want_far >> shift) & 0xff;
+				const int e = abs((int)((got >> shift) & 0xff) - (int)lround(a + (b - a) * k));
+				d = e > d ? e : d;
+			}
+			worst = d > worst ? d : worst;
+			sum += d;
+			compared++;
+		}
+	const bool ok = compared > 1000 && worst <= 2;
+	if (!strcmp(rave_gpu::DriverName(), "direct3d12"))
+		printf("info  %-46s %d pixels: off by %.1f on average, %d at most\n",
+			what, compared, compared ? sum / compared : 0.0, worst);
+	else {
+		checks++;
+		if (!ok)
+			failures++;
+		printf("%s  %-46s %d pixels: off by %.1f on average, %d at most%s\n", ok ? "ok  " : "FAIL",
+			what, compared, compared ? sum / compared : 0.0, worst, ok ? "" : " (wrong)");
+	}
+	save_picture(fp, picture);
+}
+
 static void floor_tests(uint32 ctx)
 {
 	Port fp = make_port(200, 250, FW, FH);
@@ -541,49 +601,30 @@ static void floor_tests(uint32 ctx)
 	C(glMatrixMode, GL_TEXTURE); C(glLoadIdentity);
 	C(glMatrixMode, GL_MODELVIEW);
 
-	// (d) Colours as (b) draws them: red at the near edge, blue at the far
-	// one, under a white texture. With no projection w is 1, so OpenGL
-	// interpolates the colours straight across the screen: how far they are
-	// from that, in steps of 255
+	// (d) Colours as (b) draws them, through each way the texture
+	// environment takes them, and cut by the near plane
+	const float red[4] = {1, 0, 0, 1}, blue[4] = {0, 0, 1, 1}, green[4] = {0, 1, 0, 1};
+	const float opaque[4] = {1, 1, 1, 1}, clear_white[4] = {1, 1, 1, 0};
 	texture(1, 1, {{0xffffffff}});
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-	clear(0, 0, 0);
-	C(glBegin, GL_QUADS);
-	for (int i = 0; i < 4; i++) {
-		const FloorCorner v = floor_corner(i);
-		const double q = 1 / v.c[3];
-		if (i < 2)
-			C(glColor3f, 1.0f, 0.0f, 0.0f);
-		else
-			C(glColor3f, 0.0f, 0.0f, 1.0f);
-		C(glTexCoord4f, (float)(v.s * q), (float)(v.t * q), 0.0f, (float)q);
-		C(glVertex3f, (float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q));
-	}
-	C(glEnd);
-	C(aglSwapBuffers, ctx);
-	{
-		const FloorCorner n = floor_corner(0), f = floor_corner(3);
-		const double yn = (n.c[1] / n.c[3] + 1) * FH / 2, yf = (f.c[1] / f.c[3] + 1) * FH / 2;
-		int compared = 0, worst = 0;
-		double sum = 0;
-		for (int y = 0; y < FH; y++)
-			for (int x = 0; x < FW; x++) {
-				double s, t, wy;
-				if (!floor_texcoords(x, y, s, t, wy))
-					continue;
-				const double k = (wy - yn) / (yf - yn);
-				const int want_r = (int)lround(255 * (1 - k)), want_b = (int)lround(255 * k);
-				const uint32 got = pixel(fp, x, y);
-				const int dr = abs((int)(got >> 16 & 0xff) - want_r), db = abs((int)(got & 0xff) - want_b);
-				const int d = dr > db ? dr : db;
-				worst = d > worst ? d : worst;
-				sum += d;
-				compared++;
-			}
-		printf("info  floor (d): colours with q = 1/w, %d pixels: off by %.1f on average, %d at most\n",
-			compared, compared ? sum / compared : 0.0, worst);
-		save_picture(fp, "floor-d-colours");
-	}
+	floor_colours(ctx, fp, "floor (d): colours, MODULATE", "floor-d-colours", red, blue, 0xff0000, 0x0000ff);
+	floor_colours(ctx, fp, "floor (d): colours, clipped", "floor-d-clipped", red, blue, 0xff0000, 0x0000ff, 3);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	floor_colours(ctx, fp, "floor (d): alpha, blended over black", "floor-d-alpha", opaque, clear_white, 0xffffff, 0x000000);
+	C(glDisable, GL_BLEND);
+	texture(1, 1, {{0xffffff40}});				// A quarter white over the vertex colour
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+	floor_colours(ctx, fp, "floor (d): colours, DECAL", "floor-d-decal", red, blue, 0xff4040, 0x4040ff);
+	texture(1, 1, {{0x000000ff}});				// The vertex colour added to black
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
+	floor_colours(ctx, fp, "floor (d): colours, ADD", "floor-d-add", red, blue, 0xff0000, 0x0000ff);
+
+	// q down to 1e-35 of the near one at the far edge: 1/q is too large for
+	// the colours to be multiplied by it, and they stay as they are
+	texture(1, 1, {{0xffffffff}});
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	floor_colours(ctx, fp, "floor (d): q from 1 to 1e-35", "floor-d-tiny-q", green, green, 0x00ff00, 0x00ff00, F_NEAR, 1e-35);
 
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	reset_state();

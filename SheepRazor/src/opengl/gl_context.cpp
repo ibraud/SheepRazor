@@ -274,6 +274,7 @@ struct Vtx {
 // its 1/w: see projective().
 struct WinV {
 	float x, y, z, inv_w, s, t, q;
+	float rq;		// 1/q where projective() put q into 1/w, else 0
 	const float *col;
 };
 
@@ -942,6 +943,7 @@ void to_window(Context *c, const Vtx &v, WinV &w)
 	w.s = v.stq[0];
 	w.t = v.stq[1];
 	w.q = v.stq[2];
+	w.rq = 0;
 	w.col = v.col;
 }
 
@@ -951,9 +953,14 @@ void to_window(Context *c, const Vtx &v, WinV &w)
 // pixel. Scaling all of a primitive's s, t and q alike changes nothing, so
 // they are scaled to make the largest q 1. Where q is 1 throughout, as for
 // most programs, nothing changes. Untextured, or where q is 0 or of both
-// signs, s and t are divided by q at the vertices instead, as before; so
-// colours are interpolated as OpenGL does, by 1/w, except across textured
-// primitives whose q varies, where q/w weighs them too.
+// signs, s and t are divided by q at the vertices instead, as before.
+//
+// q/w would weigh the colours too, where OpenGL has 1/w. So each vertex
+// also gets rq = 1/q, and the shaders multiply its colours by it and divide
+// what they interpolate by rq interpolated: colours by 1/w again. Where the
+// smallest q is 1e-30 of the largest or less, rq stays 0 and q/w weighs the
+// colours. So it does on Direct3D until dxc has rebuilt its shaders, which
+// do not read rq before (see rave_gpu.cpp).
 void projective(WinV *v, int n, const Env &env)
 {
 	bool ones = true;
@@ -970,11 +977,16 @@ void projective(WinV *v, int n, const Env &env)
 		apart = (v[i].q > 0) == (qmax > 0) && v[i].q != 0;
 	if (apart) {
 		const float k = 1 / qmax;
+		bool rq = true;
 		for (int i = 0; i < n; i++) {
 			v[i].s *= k;
 			v[i].t *= k;
+			v[i].rq = qmax / v[i].q;
+			rq = rq && v[i].rq < 1e30f;		// Else the colours times rq could overflow
 			v[i].q = v[i].q == qmax ? 1 : v[i].q * k;
 		}
+		for (int i = 0; i < n && !rq; i++)
+			v[i].rq = 0;
 		return;
 	}
 	for (int i = 0; i < n; i++) {
@@ -997,6 +1009,7 @@ void emit(Context *c, const WinV &w, const float *col, const Env &env, float z_o
 	o.a = env.alpha_one ? 1 : col[3];
 	o.u = w.s * w.inv_w;
 	o.v = w.t * w.inv_w;
+	o.rq = w.rq;
 	if (env.kd_color) {
 		o.kr = col[0]; o.kg = col[1]; o.kb = col[2];
 	} else
