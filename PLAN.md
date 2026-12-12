@@ -582,6 +582,10 @@ finds changes; it does not show which result is correct. The work is in
   then, and the scalar NaN rows went; after #24 the AltiVec FP rows went
   too, except those for MinGW's exp2f and log2f and for x87 precision in
   vrsqrtefp.
+- Open question: the precompiled Linux x86-64 dyngen templates keep T0 in
+  r12, while the non-Apple REG_T0_ID in dyngen-target-exec.h says rbx.
+  Which code reads REG_T0_ID there, and is this a latent fault or harmless
+  (Linux x86-64's JIT legs pass)?
 
 ### Other planned work
 
