@@ -3724,17 +3724,15 @@ bool VideoHostPresentPending(void)
 #endif
 
 #ifdef SHEEPSHAVER
-// SheepRazor: in window mode, a VBL with no change to present, after one that
-// presented a change, presents the whole frame once more, as it is now. A
-// picture the guest draws just after the compare is otherwise first compared
-// after the next VBL's present, and is often replaced before the VBL after
-// that: such pictures are never shown. The repeat shows them one VBL late.
-// It reads the live frame, so a moving picture is shown where it is now, not
-// where the last compare saw it. Millions, Thousands and 256 colours, without
-// VOSF; a repeat does not arm another. SS_PRESENT_REPEAT=0 turns it off.
-// SS_PRESENT_REPEAT=2 also presents the whole frame, as it is now, at every VBL
-// with a change: a picture that moved since the compare is shown where it went
-// even when the compare saw only the picture before (for measurement).
+// SheepRazor: in window mode, while the guest draws, each VBL presents the
+// whole frame as it is now, and the VBL after the last change presents it once
+// more. A picture the guest draws just after the compare is otherwise first
+// compared after the next VBL's present, and is often replaced before the VBL
+// after that: such pictures are never shown. The repeat shows them one VBL
+// late. Presenting the whole live frame, not the compare's rectangle, shows a
+// picture that moved since the compare where it went. Millions, Thousands and
+// 256 colours, without VOSF; a repeat does not arm another, so an idle screen
+// costs nothing. SS_PRESENT_REPEAT=1 keeps the repeat alone, 0 neither.
 static bool present_repeat_armed = false;			// The last VBL presented a change
 
 static void present_repeat_check(void)
@@ -3742,7 +3740,7 @@ static void present_repeat_check(void)
 	static int mode = -1;		// 0 off; 1 the repeat; 2 the repeat and whole presents
 	if (mode < 0) {
 		const char *e = getenv("SS_PRESENT_REPEAT");
-		mode = e && strcmp(e, "0") == 0 ? 0 : e && strcmp(e, "2") == 0 ? 2 : 1;
+		mode = e && strcmp(e, "0") == 0 ? 0 : e && strcmp(e, "1") == 0 ? 1 : 2;
 	}
 	bool on = mode && display_type == DISPLAY_WINDOW && !use_vosf && drv && guest_surface && the_buffer;
 #ifdef ENABLE_SEAMLESS
