@@ -737,14 +737,15 @@ void TimerInterrupt(void)
 	tm_time_t now;
 	timer_current_time(now);
 	// A task's routine may call InsTime, PrimeTime and RmvTime, which add and
-	// free descriptors, so no descriptor is kept across a call: list the tasks
-	// due now, then find each one again before calling it.
-	std::vector<uint32> due;
+	// free descriptors, so no descriptor is kept across a call: list the tasks,
+	// then find each one again when its turn comes. A task that an earlier one
+	// primes still runs in this pass if it is due; one inserted meanwhile waits
+	// for the next interrupt.
+	std::vector<uint32> tasks;
 	for (TMDesc *d = tmDescList; d; d = d->next)
-		if ((ReadMacInt16(d->task + qType) & 0x8000) && timer_cmp_time(d->wakeup, now) <= 0)
-			due.push_back(d->task);
-	for (size_t i = 0; i < due.size(); i++) {
-		uint32 tm = due[i];
+		tasks.push_back(d->task);
+	for (size_t i = 0; i < tasks.size(); i++) {
+		uint32 tm = tasks[i];
 		TMDesc *desc = find_desc(tm);
 		if (desc && (ReadMacInt16(tm + qType) & 0x8000) && timer_cmp_time(desc->wakeup, now) <= 0) {
 
