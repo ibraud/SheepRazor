@@ -411,6 +411,10 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   stores run aligned, misaligned and across a page; the interpreter leg
   also fails if an instruction changes a register or memory it should
   not.
+- `python3 -I tests/isa/altivec_fp.py [DUMP]` says which result is right
+  for the AltiVec floating-point instructions: it checks every leg's vD,
+  CR6 and VSCR against a model written from the AltiVec manual, from a
+  saved dump or one it makes with `run.sh`. Exit 0 when all match.
 - Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
   and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
 - Hosts. The baseline is recorded on macOS on Apple silicon.

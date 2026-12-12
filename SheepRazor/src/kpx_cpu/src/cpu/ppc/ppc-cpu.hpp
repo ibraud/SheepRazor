@@ -516,6 +516,7 @@ private:
 	void execute_mtvscr(uint32 opcode);
 	template< class OP, class VD, class VA, class VB, class VC, class Rc, int C1 >
 	void execute_vector_arith(uint32 opcode);
+	void execute_vector_fp(uint32 opcode);
 	template< class OP, class VD, class VA, class VB, class VC >
 	void execute_vector_arith_mixed(uint32 opcode);
 	template< int ODD, class OP, class VD, class VA, class VB, class VC >

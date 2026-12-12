@@ -2,6 +2,7 @@
  *  ppc-decode.cpp - PowerPC instructions decoder
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -1086,7 +1087,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 384, CFLOW_NORMAL
 	},
 	{ "vaddfp",
-	  EXECUTE_VECTOR_ARITH(fadds, V4SF, V4SF, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VADDFP),
 	  VX_form, 4, 10, CFLOW_NORMAL
 	},
@@ -1186,12 +1187,12 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 778, CFLOW_NORMAL
 	},
 	{ "vcmpbfp",
-	  EXECUTE_VECTOR_COMPARE(cmpbfp, V4SI, V4SF, V4SF, 0),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VCMPBFP),
 	  VXR_form, 4, 966, CFLOW_NORMAL
 	},
 	{ "vcmpeqfp",
-	  EXECUTE_VECTOR_COMPARE(cmp_eq<float>, V4SI, V4SF, V4SF, 1),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VCMPEQFP),
 	  VXR_form, 4, 198, CFLOW_NORMAL
 	},
@@ -1211,12 +1212,12 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VXR_form, 4, 134, CFLOW_NORMAL
 	},
 	{ "vcmpgefp",
-	  EXECUTE_VECTOR_COMPARE(cmp_ge<float>, V4SI, V4SF, V4SF, 1),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VCMPGEFP),
 	  VXR_form, 4, 454, CFLOW_NORMAL
 	},
 	{ "vcmpgtfp",
-	  EXECUTE_VECTOR_COMPARE(cmp_gt<float>, V4SI, V4SF, V4SF, 1),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VCMPGTFP),
 	  VXR_form, 4, 710, CFLOW_NORMAL
 	},
@@ -1261,22 +1262,22 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 906, CFLOW_NORMAL
 	},
 	{ "vexptefp",
-	  EXECUTE_VECTOR_ARITH(exp2, V4SF, NONE, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VEXPTEFP),
 	  VX_form, 4, 394, CFLOW_NORMAL
 	},
 	{ "vlogefp",
-	  EXECUTE_VECTOR_ARITH(log2, V4SF, NONE, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VLOGEFP),
 	  VX_form, 4, 458, CFLOW_NORMAL
 	},
 	{ "vmaddfp",
-	  EXECUTE_VECTOR_ARITH(vmaddfp, V4SF, V4SF, V4SF, V4SF),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VMADDFP),
 	  VA_form, 4, 46, CFLOW_NORMAL
 	},
 	{ "vmaxfp",
-	  EXECUTE_VECTOR_ARITH(max<float>, V4SF, V4SF, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VMAXFP),
 	  VX_form, 4, 1034, CFLOW_NORMAL
 	},
@@ -1321,7 +1322,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VA_form, 4, 33, CFLOW_NORMAL
 	},
 	{ "vminfp",
-	  EXECUTE_VECTOR_ARITH(min<float>, V4SF, V4SF, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VMINFP),
 	  VX_form, 4, 1098, CFLOW_NORMAL
 	},
@@ -1461,7 +1462,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 72, CFLOW_NORMAL
 	},
 	{ "vnmsubfp",
-	  EXECUTE_VECTOR_ARITH(vnmsubfp, V4SF, V4SF, V4SF, V4SF),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VNMSUBFP),
 	  VA_form, 4, 47, CFLOW_NORMAL
 	},
@@ -1526,27 +1527,27 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 206, CFLOW_NORMAL
 	},
 	{ "vrefp",
-	  EXECUTE_VECTOR_ARITH(fres, V4SF, NONE, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VREFP),
 	  VX_form, 4, 266, CFLOW_NORMAL
 	},
 	{ "vrfim",
-	  EXECUTE_VECTOR_ARITH(frsim, V4SF, NONE, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VRFIM),
 	  VX_form, 4, 714, CFLOW_NORMAL
 	},
 	{ "vrfin",
-	  EXECUTE_VECTOR_ARITH(frsin, V4SF, NONE, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VRFIN),
 	  VX_form, 4, 522, CFLOW_NORMAL
 	},
 	{ "vrfip",
-	  EXECUTE_VECTOR_ARITH(frsip, V4SF, NONE, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VRFIP),
 	  VX_form, 4, 650, CFLOW_NORMAL
 	},
 	{ "vrfiz",
-	  EXECUTE_VECTOR_ARITH(frsiz, V4SF, NONE, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VRFIZ),
 	  VX_form, 4, 586, CFLOW_NORMAL
 	},
@@ -1566,7 +1567,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 132, CFLOW_NORMAL
 	},
 	{ "vrsqrtefp",
-	  EXECUTE_VECTOR_ARITH(frsqrte, V4SF, NONE, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VRSQRTEFP),
 	  VX_form, 4, 330, CFLOW_NORMAL
 	},
@@ -1681,7 +1682,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 1408, CFLOW_NORMAL
 	},
 	{ "vsubfp",
-	  EXECUTE_VECTOR_ARITH(fsubs, V4SF, V4SF, V4SF, NONE),
+	  EXECUTE_0(vector_fp),
 	  PPC_I(VSUBFP),
 	  VX_form, 4, 74, CFLOW_NORMAL
 	},

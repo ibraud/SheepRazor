@@ -430,10 +430,8 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   but neither has run. 2026-12-11.
 - No Intel or universal macOS build (an x86_64 one passes the instruction
   tests under Rosetta); no run on macOS before 27.
-- AltiVec floating point in the JIT differs from the interpreter: NaN
-  quieting in vmaxfp and vminfp, which NaN vmaddfp returns, NaN signs and
-  the sign of a zero in vnmsubfp. Listed in `tests/isa/exceptions.txt`
-  (#23), with a guess at which side is right. 2026-12-11.
+- AltiVec floating point rounds by FPSCR[RN] on every engine, where the
+  AltiVec manual (3.2.3) has it always round to nearest. 2026-12-12.
 
 ## Next steps
 
@@ -473,6 +471,8 @@ and what each has left.
 - #23 isa-tests (on #13): recorded results for every instruction. AltiVec
   and the other PowerPC instructions are done. 68k leg: declined by the
   owner.
+- #24 altivec-fp (on #23): AltiVec floating point by the manual. Left: an
+  AltiVec program by hand, x86 and Windows runs, the NJ case.
 - #25 isa-x86 (on #23): the tests on Windows 32-bit, Linux and macOS
   x86-64, with dyngen JIT legs; all pass.
 
@@ -544,6 +544,13 @@ finds changes; it does not show which result is correct. The work is in
   opcode, and the unknown-opcode entry). 68k leg: declined by the owner.
 - Fixed: mtfsb1 cleared its bit instead of setting it, on every engine
   (the JIT leaves it to the interpreter).
+- Fixed (altivec-fp): AltiVec floating point follows the AltiVec manual on
+  the interpreter and the AArch64 JIT: VSCR[NJ], NaN quieting and
+  precedence, vnmsubfp's signs, vrfin's ties to even. The dyngen JIT
+  sends these to the interpreter. `tests/isa/altivec_fp.py` checks every
+  leg against a model written from the manual. Kept: with NJ set, a tiny
+  result that rounds up to the smallest normal stays normal; the manual
+  does not say whether NJ looks before or after rounding.
 - Found and not yet changed (the baseline records them; the owner wants
   them fixed, after the AltiVec FP faults): with
   `PPC_ENABLE_FPU_EXCEPTIONS` off, FP instructions set
@@ -559,21 +566,22 @@ finds changes; it does not show which result is correct. The work is in
   32-bit, Linux x86-64 and macOS x86-64 under Rosetta; on Windows x86-64,
   the interpreter.
 - One baseline, recorded from the interpreter; host differences go in
-  `tests/isa/exceptions.txt` with a reason: x87 and SSE NaN rules.
-- Found on x86, not yet changed: the interpreter's multiply-adds
-  (mathlib_fmadd, vmaddfp) never call fma(), so they round twice where
-  clang does not fuse them, as on x86. The dyngen JIT leaves FPSCR unchanged
-  after FP arithmetic, and in AltiVec FP rounds vA*vC before adding,
-  flushes denormal inputs and takes NaNs in SSE's order. op_cvt_fp2si
-  converts to int64 unchecked, so vctsxs and vctuxs saturate large values
-  low. glibc's floorf, ceilf and truncf leave a signalling NaN unquieted
-  (vrfim, vrfip, vrfiz). On Linux x86 the precompiled dyngen templates
-  need real addressing; under direct addressing the JIT's memory accesses
-  miss. The arm64 baseline is wrong in fctiw ties (no mathlib_lrint) and
-  vlogefp of a signalling NaN (Apple's log2f). The zero signs and directed
-  rounding of fnmadd and fnmsub, and scalar FP NaN results, follow the
-  architecture since #15 (re-recorded 2026-12-12); the x86 rows written
-  before it are to be checked again.
+  `tests/isa/exceptions.txt` with a reason: x87 precision and NaN rules,
+  SSE's default NaN.
+- Found on x86, not yet changed: the interpreter's mathlib_fmadd (fmadd
+  and its kin) never calls fma(), so it rounds twice where clang does not
+  fuse it, as on x86 (vmaddfp calls fmaf since #24); GCC's x87 code rounds
+  fdiv twice (64-bit precision, then double). The dyngen JIT leaves FPSCR
+  unchanged after FP arithmetic. op_cvt_fp2si converts to int64 unchecked,
+  so vctsxs and vctuxs saturate large values low. On Linux x86 the
+  precompiled dyngen templates need real addressing; under direct
+  addressing the JIT's memory accesses miss. The arm64 baseline is wrong
+  in fctiw ties (no mathlib_lrint). The zero signs and directed rounding
+  of fnmadd and fnmsub, and scalar FP NaN results, follow the architecture
+  since #15 (re-recorded 2026-12-12); the x86 rows were checked again
+  then, and the scalar NaN rows went; after #24 the AltiVec FP rows went
+  too, except those for MinGW's exp2f and log2f and for x87 precision in
+  vrsqrtefp.
 
 ### Other planned work
 
