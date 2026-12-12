@@ -81,7 +81,7 @@ you keep, so that builds do not overwrite one another.
 The JIT checker build adds `OTHER_CFLAGS=-DPPC_A64_JIT_VERIFY=1`. It is slow
 and meant only for finding miscompiled code (see Diagnosis).
 
-### Linux (untested on this fork)
+### Linux (built on x86-64 for the instruction tests; no guest run yet)
 
 ```
 cd SheepRazor/src/Unix

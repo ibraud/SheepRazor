@@ -38,17 +38,17 @@ vrfim,vrfip,vrfiz fpx linux-x86_64/interp* Open fault: the interpreter takes the
 # hardware, except where clang and GCC order commutative operands differently
 vrefp,vrsqrtefp fp,fpx macos-x86_64/jit* the dyngen JIT uses SSE's rcpps and rsqrtps (12 bits, within the 1/4096 PowerPC allows); the default NaN is negative
 fadd*,fsub*,fmul*,fdiv* fpx linux-x86_64/interp*,macos-x86_64/* SSE: the default NaN is negative (fff8...), and of two NaN operands SSE returns the first source, which the compiler may swap
-fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx linux-x86_64/interp*,macos-x86_64/* SSE: the x86-64 base set has no fused multiply-add (the product is rounded first), so the last bit can differ; NaNs as for fadd. Where the zero's sign differs, the baseline is wrong (clang contracts -(a*c+b) into FNMADD)
+fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx linux-x86_64/interp*,macos-x86_64/* Open fault: mathlib_fmadd computes a*c+b without fma(), so the product is rounded first and the last bit can differ (on arm64 clang fuses it, so the baseline is right by accident); NaNs as for fadd. Where the zero's sign differs, the baseline is wrong (clang contracts -(a*c+b) into FNMADD)
 frsqrte* fp,fpx linux-x86_64/interp*,macos-x86_64/* SSE: the default NaN is negative (fff8...)
 vaddfp,vsubfp fpx linux-x86_64/interp*,macos-x86_64/* SSE: of two NaN operands SSE returns the first source, which the compiler may swap
-vmaddfp,vnmsubfp fp,fpx linux-x86_64/interp*,macos-x86_64/* SSE: no fused multiply-add, so the product is rounded to single before the add; NaNs as for vaddfp
+vmaddfp,vnmsubfp fp,fpx linux-x86_64/interp*,macos-x86_64/* Open fault: the interpreter computes x*z+y without fmaf(), so the product is rounded to single before the add (arm64 clang fuses it); NaNs as for vaddfp
 vlogefp,vrsqrtefp fp,fpx linux-x86_64/interp*,macos-x86_64/* SSE: the default NaN is negative (ffc00000); the x86-64 log2f quiets a signalling NaN that Apple's returns as it is (there the baseline is wrong)
 
 # x87 (32-bit x86): the interpreter's floating point runs on the x87 unit
 fmr*,fabs*,fneg*,fnabs*,fsel* fpx windows-x86/* x87: loading a double (fld) quiets a signalling NaN, so moves and fsel return it quiet
 f*,lf*,stf* * windows-x86/interp-block x87: the long routine's fmr copies quiet a signalling NaN in any FPR, as the fmr row shows
 fadd*,fsub*,fmul*,fdiv* fpx windows-x86/* x87: of two NaN operands the one with the larger significand wins, not frA's
-fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/* x87: no fused multiply-add (the product is rounded to long double), so the last bit can differ; NaNs as for fadd. Where the zero's sign differs, x87 is right and the baseline wrong (clang contracts -(a*c+b) into FNMADD)
+fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/* Open fault: mathlib_fmadd computes a*c+b in long double without fma(), so it rounds twice and the last bit can differ (arm64 clang fuses it); NaNs as for fadd. Where the zero's sign differs, x87 is right and the baseline wrong (clang contracts -(a*c+b) into FNMADD)
 fres*,frsqrte* fp,fpx windows-x86/* x87: GCC keeps excess precision, so the result is not rounded to single (nor overflows to infinity); the default NaN is negative (fff8...)
 vaddfp,vsubfp,vmaddfp,vnmsubfp fpx windows-x86/interp* x87: of two NaN operands the one with the larger significand wins
 vexptefp,vlogefp fp,fpx windows-x86/* estimates from the C library's exp2f and log2f: MinGW's differ from Apple's in the last bit, and its log2f quiets a signalling NaN that Apple's returns as it is

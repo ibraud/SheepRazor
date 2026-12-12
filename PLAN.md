@@ -472,6 +472,9 @@ and what each has left.
 - #23 isa-tests (on #13): recorded results for every instruction. AltiVec
   and the other PowerPC instructions are done. 68k leg: declined by the
   owner.
+- #25 isa-x86 (on #23): the tests on Windows 32-bit, Linux and macOS
+  x86-64, with dyngen JIT legs. Left: the Linux JIT legs (need root for
+  real addressing).
 
 ## Planned
 
@@ -555,9 +558,10 @@ finds changes; it does not show which result is correct. The work is in
   x86), each alone and inside a block. Passing on macOS arm64, Windows
   32-bit, Linux x86-64 (interpreter) and macOS x86-64 under Rosetta.
 - One baseline, recorded from the interpreter; host differences go in
-  `tests/isa/exceptions.txt` with a reason: x87 and SSE NaN rules, and
-  no fused multiply-add on x86.
-- Found on x86, not yet changed: the dyngen JIT leaves FPSCR unchanged
+  `tests/isa/exceptions.txt` with a reason: x87 and SSE NaN rules.
+- Found on x86, not yet changed: the interpreter's multiply-adds
+  (mathlib_fmadd, vmaddfp) never call fma(), so they round twice where
+  clang does not fuse them, as on x86. The dyngen JIT leaves FPSCR unchanged
   after FP arithmetic, and in AltiVec FP rounds vA*vC before adding,
   flushes denormal inputs and takes NaNs in SSE's order. op_cvt_fp2si
   converts to int64 unchecked, so vctsxs and vctuxs saturate large values
