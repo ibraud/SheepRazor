@@ -421,8 +421,7 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   - Windows, 32-bit: build as under Windows, then `sh tests/isa/run.sh
     check` in an MSYS2 shell. Its floating point runs on the x87.
   - Windows, 64-bit: the same. Its floating point runs on SSE, and its
-    interpreter gives Linux x86-64's results, except that MinGW-w64's
-    roundf leaves a signalling NaN unquieted (vrfin).
+    interpreter gives Linux x86-64's results.
   - Linux on x86-64: build as under Linux, then `run.sh check`. With
     direct addressing the test skips the dyngen JIT legs and says why;
     with real addressing they run while `vm.mmap_min_addr` is 0.
