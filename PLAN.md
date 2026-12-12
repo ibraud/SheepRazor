@@ -469,6 +469,8 @@ and what each has left.
 - #23 isa-tests (on #13): recorded results for every instruction. AltiVec
   and the other PowerPC instructions are done. 68k leg: declined by the
   owner.
+- #24 altivec-fp (on #23): AltiVec floating point by the manual. Left: an
+  AltiVec program by hand, x86 and Windows runs, the NJ case.
 
 ## Planned
 
