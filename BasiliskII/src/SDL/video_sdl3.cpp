@@ -3945,6 +3945,8 @@ bool VideoHostPresentPending(void)
 #endif
 
 #ifdef SHEEPSHAVER
+#include "opengl.h"
+
 // SheepRazor: in window mode, while the guest draws, each VBL presents the
 // whole frame as it is now, and the VBL after the last change presents it once
 // more. A picture the guest draws just after the compare is otherwise first
@@ -4001,6 +4003,9 @@ void VideoVBL(void)
 	if (emerg_quit)
 		QuitEmulator();
 	frame_stats::Timer stats_vbl(frame_stats::VBL);
+
+	// A picture an OpenGL swap did not wait for goes into its window
+	GLVBL();
 
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY)
