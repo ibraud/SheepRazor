@@ -2906,11 +2906,15 @@ see "Follow-up in a background VM" below):
     | JIT | main | branch |
     |---|---|---|
     | off | SysError 12 at Ticks 871 | held back at Ticks 148 (A88F = A89F = 100ad4c0); `_OSDispatch` in at 7912; hooks in at once (the fix's first version) |
+    | off | | held back at Ticks 146; `_OSDispatch` in at 7900; hooks in at 8851 |
     | on | SysError 12 at Ticks 777 | held back at Ticks 61; `_OSDispatch` in at 7619; hooks in at 8465 |
 
-    - In both runs of the branch, GetCurrentProcess in the Finder
+    - In all three runs of the branch, GetCurrentProcess in the Finder
       returned 0, and the guest shut down cleanly, leaving the disk at
       0x0100.
+    - For Windows, `seamless.cpp` was compiled on its own with the MinGW
+      32-bit cross compiler and SDL3: no errors or warnings, as on main.
+      Not linked or run there.
     - On a clean disk, the branch installs the hooks after 600 ticks with
       windows up and 842 readable ticks. An earlier clean boot without
       the change took 600 and 863.
