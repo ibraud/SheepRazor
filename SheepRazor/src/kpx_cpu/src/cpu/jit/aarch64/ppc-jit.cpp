@@ -66,6 +66,8 @@ extern "C" void sheepshaver_jit_mtfsf(void *regs, uint32_t fm, uint32_t frb, uin
 extern "C" void sheepshaver_jit_mffs(void *regs, uint32_t frd, uint32_t rc);
 extern "C" void sheepshaver_jit_vec_load(void *regs, uint32_t ea, uint32_t vr);
 extern "C" void sheepshaver_jit_vec_store(void *regs, uint32_t ea, uint32_t vr);
+extern "C" void sheepshaver_jit_vec_elem_load(void *regs, uint32_t ea, uint32_t vr, uint32_t size);
+extern "C" void sheepshaver_jit_vec_elem_store(void *regs, uint32_t ea, uint32_t vr, uint32_t size);
 extern "C" void sheepshaver_jit_lmw(void *regs, uint32_t ea, uint32_t rd);
 extern "C" void sheepshaver_jit_stmw(void *regs, uint32_t ea, uint32_t rs);
 extern "C" void sheepshaver_jit_lswi(void *regs, uint32_t ea, uint32_t rd, uint32_t nb);
@@ -2142,6 +2144,90 @@ static void emit_vec_ldst(uint32_t op, bool store) {
 	patch_bcond(done, 14, jit_code_ptr);
 }
 
+static_assert(offsetof(powerpc_registers, vr) + 32 * 16 <= 4096, "VR elements in ADD #imm12 range");
+
+/* lvebx, lvehx and lvewx, and stvebx, stvehx and stvewx: one element of
+ * size bytes, at EA = (rA|0) + rB with its low bits cleared to the
+ * element's size; the element is the one at EA's offset within its 16
+ * bytes (AltiVec PEM, the lvebx, lvehx and lvewx pages, 6-14 to 6-17, and
+ * stvebx, stvehx and stvewx, 6-25 to 6-27). The other elements of vD are
+ * left as they were, as the interpreter does; the manual leaves them
+ * undefined. A VR in regs is four host-endian words, so the element at
+ * byte offset e of the 16 lies at e ^ 3 for a byte, e ^ 2 for a halfword
+ * and e for a word. Inline where lwz is, else the C helper, as lvx.
+ * Clobbers x0-x4 and x16. */
+static void emit_vec_elem_ldst(uint32_t op, uint32_t size, bool store) {
+	const uint32_t ra = PPC_RA(op), rb = PPC_RB(op), vr = PPC_RD(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (size == 2)
+		emit32(0x121F7800 | (RTMP0 << 5) | RTMP0);                /* AND W0,W0,#0xFFFFFFFE */
+	else if (size == 4)
+		emit32(0x121E7400 | (RTMP0 << 5) | RTMP0);                /* AND W0,W0,#0xFFFFFFFC */
+	uint32_t *valid_locs[12] = {0};
+	int valid_count = 0;
+	emit_direct_access_valid_check(RTMP0, size, !store, store, valid_locs, &valid_count);
+	uint32_t *slow = jit_code_ptr;
+	a64_mov_reg(RTMP1, RTMP0);                                    /* x1 = EA */
+	a64_mov_reg(RTMP0, RSTATE);                                   /* x0 = regs */
+	emit_load_imm32(RTMP2, (int32_t)vr);                          /* x2 = VR */
+	emit_load_imm32(RTMP3, (int32_t)size);                        /* x3 = size */
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)(store ? (void *)sheepshaver_jit_vec_elem_store : (void *)sheepshaver_jit_vec_elem_load));
+	emit32(0xD63F0000 | (RTMP4 << 5));                            /* BLR x4 */
+	uint32_t *done = jit_code_ptr; emit32(0);                     /* B done */
+	for (int i = 0; i < valid_count; i++)
+		patch_cond_to_here(valid_locs[i], 3);
+	if (store)
+		emit_code_line_check(RTMP0, slow, 0);
+	/* x2 = the element's offset in regs */
+	emit32(0x12000C00 | (RTMP0 << 5) | RTMP2);                    /* AND W2,W0,#15 */
+	if (size == 1)
+		emit32(0x52000400 | (RTMP2 << 5) | RTMP2);                /* EOR W2,W2,#3 */
+	else if (size == 2)
+		emit32(0x521F0000 | (RTMP2 << 5) | RTMP2);                /* EOR W2,W2,#2 */
+	emit_add_w_imm(RTMP2, RTMP2, PPCR_VR(vr));
+	/* STRB/STRH/STR W1,[X20,X2]; with bit 22, the load */
+	const uint32_t regs_str = (size == 1 ? 0x38206800 : size == 2 ? 0x78206800 : 0xB8206800) | (RTMP2 << 16) | (RSTATE << 5) | RTMP1;
+	const uint32_t rev = size == 2 ? 0x5AC00400 | (RTMP1 << 5) | RTMP1 /* REV16 W1,W1 */
+	                   : size == 4 ? 0x5AC00800 | (RTMP1 << 5) | RTMP1 /* REV W1,W1 */ : 0;
+	emit_membase();
+	if (store) {
+		emit32(regs_str | 0x00400000);                            /* LDR* W1,[X20,X2] */
+		if (rev) emit32(rev);
+		emit_guest_str(size, RTMP0, RTMP1);
+	} else {
+		emit_guest_ldr(size, RTMP0, RTMP1);
+		if (rev) emit32(rev);
+		emit32(regs_str);
+	}
+	patch_bcond(done, 14, jit_code_ptr);
+	if (!store)
+		jit_vr_flushed &= ~(1u << vr);
+}
+
+/* lvsl and lvsr: byte element i of vD is sh + i, where sh is EA & 15 for
+ * lvsl and 16 - (EA & 15) for lvsr, EA = (rA|0) + rB (AltiVec PEM, 6-18
+ * and 6-20); nothing is read. In regs byte element i lies at i ^ 3, so the
+ * bytes of the low half, from the first, are 3, 2, 1, 0, 7, 6, 5, 4, and
+ * those of the high half 8 more. Clobbers x0-x2, v0 and v1. */
+static void emit_vec_lvs(uint32_t op, bool left) {
+	const uint32_t ra = PPC_RA(op), rb = PPC_RB(op), vd = PPC_RD(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit32(0x12000C00 | (RTMP0 << 5) | RTMP0);                    /* AND W0,W0,#15 */
+	if (!left) {
+		emit_load_imm32(RTMP1, 16);
+		emit32(0x4B000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* SUB W0,W1,W0 */
+	}
+	emit_load_imm64(RTMP1, 0x0405060700010203ULL);
+	emit32(0xB205C000 | (RTMP1 << 5) | RTMP2);                    /* ORR X2,X1,#0x0808080808080808 */
+	emit32(0x9E670000 | (RTMP1 << 5) | 0);                        /* FMOV D0,X1 */
+	emit32(0x4E181C00 | (RTMP2 << 5) | 0);                        /* INS V0.D[1],X2 */
+	emit32(0x4E010C00 | (RTMP0 << 5) | 1);                        /* DUP V1.16B,W0 */
+	emit32(0x4E218400);                                           /* ADD V0.16B,V0.16B,V1.16B */
+	emit_store_vr(0, vd);
+}
+
 /* AltiVec field extraction */
 static inline uint32_t VR_VD(uint32_t op) { return (op >> 21) & 0x1F; }
 static inline uint32_t VR_VA(uint32_t op) { return (op >> 16) & 0x1F; }
@@ -3103,6 +3189,20 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 231: /* stvx vS,rA,rB */
 		case 487: /* stvxl */
 			emit_vec_ldst(op, true);
+			return true;
+		case 7: /* lvebx vD,rA,rB */
+		case 39: /* lvehx */
+		case 71: /* lvewx */
+			emit_vec_elem_ldst(op, xo == 7 ? 1 : xo == 39 ? 2 : 4, false);
+			return true;
+		case 135: /* stvebx vS,rA,rB */
+		case 167: /* stvehx */
+		case 199: /* stvewx */
+			emit_vec_elem_ldst(op, xo == 135 ? 1 : xo == 167 ? 2 : 4, true);
+			return true;
+		case 6: /* lvsl vD,rA,rB */
+		case 38: /* lvsr */
+			emit_vec_lvs(op, xo == 6);
 			return true;
 
 		case 151: /* stwx rS,rA,rB */

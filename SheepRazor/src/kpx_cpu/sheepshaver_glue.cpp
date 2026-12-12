@@ -1152,6 +1152,44 @@ extern "C" void sheepshaver_jit_vec_store(powerpc_registers *r, uint32 ea, uint3
 	sheepshaver_jit_note_store(ea, 16);
 }
 
+// lvebx, lvehx and lvewx, and stvebx, stvehx and stvewx, likewise: one
+// element of size bytes, ea aligned to it. The element is the one at ea's
+// offset within its 16 bytes; a VR is four host-endian words (this host is
+// little-endian), so byte element e is b[e ^ 3] and halfword e is h[e ^ 1],
+// as the interpreter's mixed-endian operands have them.
+extern "C" void sheepshaver_jit_vec_elem_load(powerpc_registers *r, uint32 ea, uint32 vr, uint32 size)
+{
+	if (!r || vr >= 32)
+		return;
+	if (!sheepshaver_jit_access_valid(ea, size, false) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	powerpc_vr &v = r->vr[vr];
+	if (size == 1)
+		v.b[(ea & 15) ^ 3] = vm_read_memory_1(ea);
+	else if (size == 2)
+		v.h[((ea >> 1) & 7) ^ 1] = vm_read_memory_2(ea);
+	else
+		v.w[(ea >> 2) & 3] = vm_read_memory_4(ea);
+}
+
+extern "C" void sheepshaver_jit_vec_elem_store(powerpc_registers *r, uint32 ea, uint32 vr, uint32 size)
+{
+	if (!r || vr >= 32)
+		return;
+	if (sheepshaver_jit_overlaps_zero_page(ea, size))
+		return;
+	if (!sheepshaver_jit_access_valid(ea, size, true) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	const powerpc_vr &v = r->vr[vr];
+	if (size == 1)
+		vm_write_memory_1(ea, v.b[(ea & 15) ^ 3]);
+	else if (size == 2)
+		vm_write_memory_2(ea, v.h[((ea >> 1) & 7) ^ 1]);
+	else
+		vm_write_memory_4(ea, v.w[(ea >> 2) & 3]);
+	sheepshaver_jit_note_store(ea, size);
+}
+
 // lmw and stmw save and restore registers on the stack, in RAM nearly
 // always. When all the words are in RAM, each is valid, so they are moved
 // without asking word by word, and a store is noted once: it covers at

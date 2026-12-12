@@ -35,8 +35,9 @@
  *            (vcmpgtfp. and a branch on CR6), as programs do
  *    vnan    as vfrz, without vsel: escaped points go on to infinity and
  *            NaN, so the NaN results' path is timed
- *    op-*    one instruction, eight times in a bdnz loop; "-nan" forms
- *            have a NaN in one lane of a source
+ *    op-*    one instruction, eight times in a bdnz loop (or eight of a
+ *            few, such as op-lve-stve's element loads and stores); "-nan"
+ *            forms have a NaN in one lane of a source
  *
  *  Each line gives the counts' checksum (the same on every engine, and
  *  for scalar, vfrz and vrec), the final z's checksum, and with
@@ -79,6 +80,8 @@ enum {
 	VADDFP = 10, VSUBFP = 74, VCMPGTFP = 710, VCMP_RC = 1024, VANDC = 1092, VOR = 1156,
 	VXOR = 1220, VADDUWM = 128, VMRGHW = 140, VMADDFP = 46, VSEL = 42,
 	VCFSX = 842, VCTSXS = 970, VCMPBFP = 966,
+	// opcode 31
+	LVSL = 6, LVSR = 38, LVEBX = 7, LVEHX = 39, LVEWX = 71, STVEBX = 135, STVEHX = 167, STVEWX = 199,
 	FADDS = 21, FSUBS = 20, FMULS = 25, FMADDS = 29,
 	BO_TRUE = 12, BO_FALSE = 4, BO_DNZ = 16
 };
@@ -243,6 +246,19 @@ class isa_bench_cpu : public sheepshaver_cpu {
 	struct g_vx { uint32 xo; uint32 operator()(int i) const { return isa_bench_enc::eVX(16 + i, 1, 2, xo); } };
 	struct g_va { uint32 xo; uint32 operator()(int i) const { return isa_bench_enc::eVA(16 + i, 1, 2, 3, xo); } };
 	struct g_lvx { uint32 operator()(int i) const { return i & 1 ? isa_bench_enc::eSTVX(16 + i / 2, 11) : isa_bench_enc::eLVX(16 + i / 2, 10); } };
+	// lvsl and lvsr, in turn, at an EA of 5 past a multiple of 16
+	struct g_lvs { uint32 operator()(int i) const { return isa_bench_enc::eX31(16 + i, 12, 10, i & 1 ? isa_bench_enc::LVSR : isa_bench_enc::LVSL); } };
+	// The element loads from r10 + 5, then the element stores to r11 + 5,
+	// read back
+	struct g_lve {
+		uint32 operator()(int i) const
+		{
+			using namespace isa_bench_enc;
+			static const uint32 xo[8] = { LVEBX, LVEHX, LVEWX, STVEWX, STVEHX, STVEBX, LVEWX, LVEHX };
+			static const uint32 vr[8] = { 16, 17, 18, 16, 17, 18, 19, 20 };
+			return eX31(vr[i], 12, i < 3 ? 10 : 11, xo[i]);
+		}
+	};
 	struct g_fadds { uint32 operator()(int i) const { return isa_bench_enc::eA59(16 + i, 1, 2, 0, isa_bench_enc::FADDS); } };
 	struct g_fmadds { uint32 operator()(int i) const { return isa_bench_enc::eA59(16 + i, 1, 2, 3, isa_bench_enc::FMADDS); } };
 
@@ -296,7 +312,7 @@ class isa_bench_cpu : public sheepshaver_cpu {
 			}
 		} else {
 			const uint32 reps = 4096;
-			gpr(7) = reps; gpr(10) = buf_a; gpr(11) = buf_a + 16;
+			gpr(7) = reps; gpr(10) = buf_a; gpr(11) = buf_a + 16; gpr(12) = 5;
 			execute(it.entry);
 			sum = zsum = 0x811c9dc5u;
 			for (int r = 16; r < 24; r++)
@@ -362,6 +378,8 @@ public:
 		add_op("op-vcfsx", false, false, vcfsx);
 		add_op("op-vctsxs", false, false, vctsxs);
 		add_op("op-vcmpbfp", false, false, vcmpbfp);
+		add_op("op-lvsl-lvsr", false, false, g_lvs());
+		add_op("op-lve-stve", false, false, g_lve());
 
 		const char *secs_env = getenv("SS_BENCH_SECS");
 		const double secs = secs_env && *secs_env ? atof(secs_env) : 0;
