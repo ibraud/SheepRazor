@@ -16,4 +16,8 @@ typedef struct rgb_color {
 	uint8 red, green, blue, alpha;
 } rgb_color;
 extern rgb_color mac_gamma[256];
+static inline void VideoFrameWriteBegin(void) {}
+static inline void VideoFrameWriteEnd(uint64) {}
+static inline uint64 VideoStatsNow(void) { return 0; }
+static inline void VideoStatsGLRead(uint64) {}
 #endif
