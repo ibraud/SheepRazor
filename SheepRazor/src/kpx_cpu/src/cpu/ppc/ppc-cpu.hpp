@@ -367,6 +367,17 @@ protected:
 	};
 	virtual int compile1(codegen_context_t & cg_context) { return COMPILE_FAILURE; }
 
+	// For the instruction tests: whether the block filed at pc is the
+	// dyngen JIT's code and runs as far as last. A method, as above.
+	bool dyngen_block_reaches(uint32 pc, uint32 last) {
+		const block_info *bi = my_block_cache.find(pc);
+#if PPC_DECODE_CACHE
+		if (bi && bi->di)
+			return false;
+#endif
+		return bi && bi->entry_point && bi->end_pc >= last;
+	}
+
 	bool use_jit;
 public:
 	void enable_jit(uint32 cache_size = 0);

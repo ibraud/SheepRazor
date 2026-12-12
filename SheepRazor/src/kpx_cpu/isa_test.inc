@@ -38,8 +38,8 @@
  *
  *  Ways to run each case (legs):
  *    interp        the interpreter; the routine is [op, EXEC_RETURN]
- *    jit           the AArch64 JIT, the same routine, so the op starts
- *                  its own block
+ *    jit           the JIT (AArch64, or dyngen on x86 hosts), the same
+ *                  routine, so the op starts its own block
  *    jit-block     the JIT, with the op inside a longer block whose
  *                  other instructions change nothing
  *    interp-block  the longer routine, interpreted; it must leave the
@@ -1228,8 +1228,14 @@ static void isa_print_diff(const char *an, const isa_state &a, const char *bn, c
 	}
 }
 
-// The host's rounding mode, numbered as FPSCR[RN] numbers it
+// The host's rounding mode, numbered as FPSCR[RN] numbers it. A 32-bit x86
+// build without HAVE_FENV_H (Windows) links mathlib's own fesetround, which
+// takes the x87 control word's bits, not those of the compiler's <fenv.h>.
+#if defined(__i386__) && !defined(HAVE_FENV_H)
+static const int isa_fe_modes[4] = { 0x000, 0xc00, 0x800, 0x400 };
+#else
 static const int isa_fe_modes[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
+#endif
 static uint32 isa_host_rn()
 {
 	const int m = fegetround();
@@ -1348,9 +1354,7 @@ struct isa_tester {
 	// end its last EXEC_RETURN's
 	void run(int leg, uint32 routine, uint32 op, uint32 end, const isa_state &in, isa_state &out)
 	{
-#if PPC_A64_JIT
-		ppc_jit_a64_enabled = jit_avail && leg >= LEG_JIT;
-#endif
+		select_jit(jit_avail && leg >= LEG_JIT);
 		cur_op = op;
 		cur_end = end;
 		lr_off = cur_lr_rel ? op : 0;
@@ -1367,8 +1371,27 @@ struct isa_tester {
 		ppc_jit_block blk;
 		return ppc_jit_aarch64_compile(routine, (const uint8 *)Mac2HostAddr(RAMBase), RAMBase, RAMSize, &blk)
 			&& blk.n_insns > op_index;
+#elif PPC_ENABLE_JIT
+		// Did the routine just run as one dyngen block, up to op_index?
+		return cpu->dyngen_block_reaches(routine, routine + 4 * op_index);
 #else
 		return false;
+#endif
+	}
+
+	// The next routines run on the JIT, or on the interpreter
+	void select_jit(bool on)
+	{
+#if PPC_A64_JIT
+		ppc_jit_a64_enabled = on;
+#endif
+#if PPC_ENABLE_JIT
+		// The decode cache and the dyngen JIT file their blocks in the
+		// same table: empty it on each change from one to the other
+		if (cpu->use_jit != on) {
+			cpu->use_jit = on;
+			cpu->invalidate_cache();
+		}
 #endif
 	}
 
@@ -1881,15 +1904,10 @@ int isa_tester::main(const char *mode_name)
 
 #if PPC_A64_JIT
 	jit_avail = ppc_jit_a64_enabled;
+#elif PPC_ENABLE_JIT
+	jit_avail = cpu->use_jit;		// prefs: jit
 #else
 	jit_avail = false;
-#endif
-#if PPC_ENABLE_JIT
-	// The interp legs must be the interpreter. The dyngen JIT has no
-	// leg of its own yet.
-	if (cpu->use_jit)
-		fprintf(stderr, "ISA-TEST: the dyngen JIT is not tested; its legs are still to be written\n");
-	cpu->use_jit = false;
 #endif
 
 	// This host, and the legs to run
@@ -1954,9 +1972,7 @@ int isa_tester::main(const char *mode_name)
 	for (int l = 0; l < LEG_COUNT; l++) {
 		if (!legs[l])
 			continue;
-#if PPC_A64_JIT
-		ppc_jit_a64_enabled = jit_avail && l >= LEG_JIT;
-#endif
+		select_jit(jit_avail && l >= LEG_JIT);
 		cpu->execute(code);
 		if (cpu->pc() != code + 4) {
 			fprintf(stderr, "ISA-TEST: TEST FAULT: %s stops with pc %08x after an EXEC_RETURN at %08x\n",
@@ -2210,16 +2226,22 @@ int isa_tester::main(const char *mode_name)
 			}
 		}
 	}
-#if PPC_A64_JIT
-	ppc_jit_a64_enabled = jit_avail;
-#endif
+	select_jit(jit_avail);
 	fprintf(stderr, "ISA-TEST: %d rows, %d cases\n", rows_run, total_cases);
+#if PPC_ENABLE_JIT
+	// A dyngen block runs every op: as its own code, or as a call to the
+	// interpreter's handler for the ops it does not translate
+	const char *jit_name = "the dyngen JIT ran", *jit_left = "ran no JIT block for it";
+#else
+	const char *jit_name = "the JIT compiled", *jit_left = "left it to the interpreter";
+#endif
 	for (int l = LEG_JIT; l <= LEG_JIT_BLOCK; l++) {
 		if (!legs[l])
 			continue;
-		fprintf(stderr, "ISA-TEST: %s: of %d rows, the JIT compiled the op %s in %d, in some routines in %d, "
-				"and left it to the interpreter in %d\n", isa_leg_names[l], rows_run,
-				l == LEG_JIT ? "alone in its block" : "inside a longer block", jit_rows[l][0], jit_rows[l][1], jit_rows[l][2]);
+		fprintf(stderr, "ISA-TEST: %s: of %d rows, %s the op %s in %d, in some routines in %d, "
+				"and %s in %d\n", isa_leg_names[l], rows_run, jit_name,
+				l == LEG_JIT ? "alone in its block" : "inside a longer block", jit_rows[l][0], jit_rows[l][1],
+				jit_left, jit_rows[l][2]);
 		if (!jit_some[l].empty())
 			fprintf(stderr, "ISA-TEST: %s: some routines:%s\n", isa_leg_names[l], jit_some[l].c_str());
 		if (!jit_none[l].empty())
@@ -2387,12 +2409,29 @@ int isa_tester::main(const char *mode_name)
 #undef ISA_CROR
 #undef ISA_FMR
 
+#if PPC_ENABLE_JIT
+// The dyngen JIT's EXEC_RETURN leaves pc() where the block last synced it:
+// the emulator's callers save and restore pc() around execute(), but the
+// tests check where each routine stopped. Sync it here, in the tests only.
+class isa_test_cpu : public sheepshaver_cpu {
+public:
+	virtual int compile1(codegen_context_t & cg_context)
+	{
+		if (cg_context.instr_info->mnemo == PPC_I(SHEEP) && (cg_context.opcode & 0x3f) == 1)
+			cg_context.codegen.gen_set_PC_im(cg_context.pc);
+		return sheepshaver_cpu::compile1(cg_context);
+	}
+};
+#else
+typedef sheepshaver_cpu isa_test_cpu;
+#endif
+
 // Called from main(), before the ROM is loaded: SS_ISA_TEST is set
 int isa_test_run(void)
 {
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
 	PVR = 0x000c0000;		// A 7400, as mfspr reads it
-	ppc_cpu = new sheepshaver_cpu();
+	ppc_cpu = new isa_test_cpu();
 	isa_tester t(ppc_cpu);
 	const int status = t.main(getenv("SS_ISA_TEST"));
 	fesetround(FE_TONEAREST);
