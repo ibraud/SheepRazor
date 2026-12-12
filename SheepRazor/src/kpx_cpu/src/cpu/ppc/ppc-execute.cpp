@@ -515,24 +515,75 @@ static uint32 fp_store_single_quiet(uint64 v)
 	return r;
 }
 
+// The operation of KIND in double precision, in the current rounding mode
+static double fp_kind_compute(uint32 kind, double a, double b, double c)
+{
+	volatile double va = a, vb = b, vc = c;
+	switch (kind & ~PPC_FP_SINGLE) {
+	case PPC_FP_ADD:	return va + vb;
+	case PPC_FP_SUB:	return va - vb;
+	case PPC_FP_MUL:	return va * vb;
+	case PPC_FP_DIV:	return va / vb;
+	case PPC_FP_MADD:	return mathlib_fmadd(va, vb, vc);
+	case PPC_FP_MSUB:	return mathlib_fmsub(va, vb, vc);
+	default:			return va;	// PPC_FP_FRSP rounds in fp_record_compute
+	}
+}
+
+// The single-precision operation of KIND, rounded once. It is computed in
+// double rounded toward zero, its last bit set if that was inexact
+// ("rounding to odd"), then rounded to single in the current mode: a
+// double holds a single's 24 bits and two more, so that the second
+// rounding gives the result of one (S. Boldo and G. Melquiond, "Emulation
+// of FMA and correctly rounded sums: proved algorithms using rounding to
+// odd", IEEE Transactions on Computers 57(4), 2008). The flags raised are
+// those of the operation in single, tininess included.
+static double __attribute__((noinline)) fp_round_single_odd(uint32 kind, double a, double b, double c)
+{
+	const int had_inexact = fetestexcept(FE_INEXACT);
+	const int round = fegetround();
+	feclearexcept(FE_INEXACT);
+	fesetround(FE_TOWARDZERO);
+	volatile double t = fp_kind_compute(kind, a, b, c);
+	febarrier();
+	const bool inexact = fetestexcept(FE_INEXACT) != 0;
+	fesetround(round);
+	if (had_inexact)
+		feraiseexcept(FE_INEXACT);
+	union { double d; uint64 i; } u;
+	u.d = t;
+	if (inexact)
+		u.i |= 1;
+	volatile double odd = u.d;
+	volatile float s = odd;
+	return s;
+}
+
+// The single-precision instructions compute in double, then round to
+// single. Rounding twice gives the result of rounding once except where
+// the double result lies halfway between two singles (round to nearest
+// then breaks a tie that was none), or is tiny in single (the first
+// rounding can leave the second exact, and UX unset): those go through
+// fp_round_single_odd. A double's low 29 bits are what a single drops.
+static inline double fp_round_single(double v, uint32 kind, double a, double b, double c)
+{
+	union { double d; uint64 i; } u;
+	u.d = v;
+	const uint32 e = (u.i >> 52) & 0x7ff;
+	if ((e <= 1023 - 126 && (u.i << 1) != 0) || ((u.i & 0x1fffffff) == 0x10000000 && e != 0x7ff))
+		return fp_round_single_odd(kind, a, b, c);
+	return (float)v;
+}
+
 // The last rounding operation again, for FI and FR
 static double __attribute__((noinline)) fp_record_compute(uint32 kind, double a, double b, double c)
 {
-	volatile double va = a, vb = b, vc = c;
-	double r;
-	switch (kind & ~PPC_FP_SINGLE) {
-	case PPC_FP_ADD:	r = va + vb; break;
-	case PPC_FP_SUB:	r = va - vb; break;
-	case PPC_FP_MUL:	r = va * vb; break;
-	case PPC_FP_DIV:	r = va / vb; break;
-	case PPC_FP_MADD:	r = mathlib_fmadd(va, vb, vc); break;
-	case PPC_FP_MSUB:	r = mathlib_fmsub(va, vb, vc); break;
-	default:			r = va; break;	// PPC_FP_FRSP rounds below
-	}
-	volatile double vr = r;
+	if (kind & PPC_FP_SINGLE)
+		return fp_round_single_odd(kind, a, b, c);
+	volatile double vr = fp_kind_compute(kind, a, b, c);
 	// Through memory, so that the compiler cannot convert to single
 	// whatever the kind and then choose: the conversion raises flags
-	if ((kind & PPC_FP_SINGLE) || (kind & ~PPC_FP_SINGLE) == PPC_FP_FRSP) {
+	if (kind == PPC_FP_FRSP) {
 		volatile float vs = vr;
 		vr = vs;
 	}
@@ -638,6 +689,11 @@ template<> struct fp_record_kind<op_fnmsub> { static const uint32 value = PPC_FP
 template<> struct fp_record_kind<op_fnmadds> { static const uint32 value = PPC_FP_MADD | PPC_FP_SINGLE; };
 template<> struct fp_record_kind<op_fnmsubs> { static const uint32 value = PPC_FP_MSUB | PPC_FP_SINGLE; };
 
+// fnmadds and fnmsubs negate their result after rounding it to single
+template< class OP > struct fp_negates_single { static const bool value = false; };
+template<> struct fp_negates_single<op_fnmadds> { static const bool value = true; };
+template<> struct fp_negates_single<op_fnmsubs> { static const bool value = true; };
+
 // The estimates: their result stays as it was computed, and their own
 // flags are worked out apart from it. 1 for fres, 2 for frsqrte.
 template< class OP > struct fp_is_estimate { static const int value = 0; };
@@ -672,6 +728,8 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 	// Invalid operations and zero divides are found before the operation
 	uint32 x = op_apply<uint32, fp_exception_condition<OP>, RA, RB, RC>::apply(a, b, c);
 	const bool suppressed = x && fp_exception_suppresses(x, fpscr());
+	// The record of the operation; with PPC_FP_SINGLE, rounded to single
+	const uint32 kind = fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0);
 
 	FP d = 0;
 	if (fp_is_estimate<OP>::value) {
@@ -697,8 +755,15 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 				x |= PPC_FPSCR_UX;
 		}
 	}
-	else if (!suppressed)
-		d = op_apply<double, OP, RA, RB, RC>::apply(a, b, c);
+	else if (!suppressed) {
+		const double v = op_apply<double, OP, RA, RB, RC>::apply(a, b, c);
+		if (kind & PPC_FP_SINGLE) {
+			const double s = fp_round_single(v, kind, a, b, c);
+			d = fp_negates_single<OP>::value && !fp_is_nan(s) ? fp_negate_rounded(s) : s;
+		}
+		else
+			d = v;
+	}
 
 	if (x) {
 		fpscr_raise(x);
@@ -708,7 +773,7 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 	else if (fp_is_estimate<OP>::value)
 		fp_last.kind = PPC_FP_CLEAR;
 	else
-		fp_note(fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0), a, b, c);
+		fp_note(kind, a, b, c);
 
 	if (!suppressed) {
 		// FPSCR[FPRF] is set to the class and sign of the result; for

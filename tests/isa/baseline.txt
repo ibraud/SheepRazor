@@ -150,7 +150,7 @@ fadd fpx 192 b9df366a2b7c5676
 fadd[.] fp 192 dc10ef479995bdd7
 fadd[.] fpx 192 3a5e1cdab83d1e95
 fadds fp 192 f627f6b465cff276
-fadds fpx 192 ec40ce4b9424dd42
+fadds fpx 192 b8a11ac50e01e27a
 fadds[.] fp 192 c677729c4f7e5d30
 fadds[.] fpx 192 ea0e4fbb9d663cd4
 fcmpo fp 128 5039290fefaf4592
@@ -180,7 +180,7 @@ fmadd[.] fpx 288 5baef2e85ed6e02a
 fmadds fp 288 b1ee550f1d4e0b16
 fmadds fpx 288 5917584ffd594565
 fmadds[.] fp 288 545394bee08e3db6
-fmadds[.] fpx 288 e190e6f031595b51
+fmadds[.] fpx 288 2be13a7892419429
 fmr fp 96 8607c9a0535f041c
 fmr fpx 96 d0c5b13e45e930a7
 fmr[.] fp 96 4f6f7c2747f52563
@@ -190,9 +190,9 @@ fmsub fpx 288 00dd9c4bbffb4040
 fmsub[.] fp 288 c5fdcc34cdcdaca9
 fmsub[.] fpx 288 1e2ba4b511a6339c
 fmsubs fp 288 12c19fd803392f43
-fmsubs fpx 288 cf56967fc13fb9bc
+fmsubs fpx 288 d718c27773e8e1dc
 fmsubs[.] fp 288 df60d9a72fbfa981
-fmsubs[.] fpx 288 3f90752f32e237c7
+fmsubs[.] fpx 288 483dddd826ba507f
 fmul fp 192 26674f6a7123d783
 fmul fpx 192 e4b3284a39005b7a
 fmul[.] fp 192 8a6bb8701445cfb2
@@ -214,7 +214,7 @@ fnmadd fpx 288 9c1220531ebd64e6
 fnmadd[.] fp 288 f6d470df22a6d5da
 fnmadd[.] fpx 288 ee5c043e234fb4e0
 fnmadds fp 288 3e081db4db499df7
-fnmadds fpx 288 24581617b7516669
+fnmadds fpx 288 691df23905f665c9
 fnmadds[.] fp 288 37b8d3b48285a12e
 fnmadds[.] fpx 288 c10a808d20b30d46
 fnmsub fp 288 dbb76810f8dfb7c4
@@ -222,9 +222,9 @@ fnmsub fpx 288 24e0fbc228228233
 fnmsub[.] fp 288 c7f0219a26a9b491
 fnmsub[.] fpx 288 6b1d3b2ce1fa4a4d
 fnmsubs fp 288 f7f95768f8453ab1
-fnmsubs fpx 288 94c27f6338829ef9
+fnmsubs fpx 288 35e9fdc16aab53f9
 fnmsubs[.] fp 288 99d815e4f49e3f27
-fnmsubs[.] fpx 288 2ca215c9153c8a02
+fnmsubs[.] fpx 288 293091a080db255e
 fres fp 96 b3fd5523725573b8
 fres fpx 96 9738ed58c3944323
 fres[.] fp 96 64bfb2c2754ca69e
@@ -246,9 +246,9 @@ fsub fpx 192 91c7a195f4062efb
 fsub[.] fp 192 8ec62ff06f05d0e9
 fsub[.] fpx 192 816d440a49a98d51
 fsubs fp 192 c2646b7692e527d3
-fsubs fpx 192 d6aae6d7f9a844e7
+fsubs fpx 192 ece64e9d7ef88467
 fsubs[.] fp 192 2c6c55ae648d49e1
-fsubs[.] fpx 192 4cf7c6800a5d8a59
+fsubs[.] fpx 192 73829ad361620cfd
 icbi rand 96 0be106acf912fbff
 isync rand 32 7019cb31ec3426b3
 lbz align 240 83535e0700d3e1ab

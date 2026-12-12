@@ -179,9 +179,10 @@ DEFINE_OP1(fneg, double, -x);
 // fnmadd and fnmsub do not negate a NaN (section 4.6.5.2)
 DEFINE_MADD_OP(fnmadd, mathlib_fmadd(x, y, z), fp_negate_rounded(v), fp_nan_result(x, z, y));
 DEFINE_MADD_OP(fnmsub, mathlib_fmsub(x, y, z), fp_negate_rounded(v), fp_nan_result(x, z, y));
-// The single-precision forms round to single, then negate
-DEFINE_MADD_OP(fnmadds, mathlib_fmadd(x, y, z), fp_negate_rounded((float)v), (double)(float)fp_nan_result(x, z, y));
-DEFINE_MADD_OP(fnmsubs, mathlib_fmsub(x, y, z), fp_negate_rounded((float)v), (double)(float)fp_nan_result(x, z, y));
+// The single-precision forms round to single, then negate: that is done
+// in powerpc_cpu::execute_fp_arith, which rounds to single only once
+struct op_fnmadds : op_fmadd { };
+struct op_fnmsubs : op_fmsub { };
 DEFINE_FP_OP2(fsub, x - y);
 DEFINE_OP3(fsel, double, (x >= 0.0) ? y : z);
 DEFINE_OP1(frim, double, floor(x));
