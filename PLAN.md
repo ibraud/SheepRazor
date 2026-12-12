@@ -4947,8 +4947,10 @@ Checks on the merged head (4cac73f5), Raspberry Pi 5, Debian 13, kernel
 - Two JIT boots to the Finder from fresh copies of the clean 9.0.4 disk,
   offscreen video: the Finder in 9.6 s both times; shut down from the
   guest, the volume clean, exit status 0.
-- `SS_JIT_SELFTEST=1`: 4 of 33 failed, exit status 1. The four are
-  main's new floating-point cases, one routine run interpreted and
+- `SS_JIT_SELFTEST=1`: 4 of 33 failed, exit status 1. Before the merge
+  this branch had 25 cases and passed them all on the Pi; main brings
+  eight more, with the compiled floating-point arithmetic. The four are
+  its floating-point cases, one routine run interpreted and
   compiled under four FPSCR settings. All four stop at the same
   instruction, `fnmadd f0,f7,f8,f1` (fc070a3e), with frA a quiet NaN
   (7ff8000000001234), frC a signalling one (7ff0000000005678) and frB
@@ -4965,10 +4967,11 @@ comes out negated from the interpreter only. The Mac passes the same
 test, so clang presumably orders them as the JIT does (not checked: the
 Release build keeps no local symbols). A throwaway patch on the Pi that
 swapped Rn and Rm in the JIT's two FNMADD emits (fnmadd and fnmsub,
-double) gave 0 of 33 failed, so nothing else differs. It was not kept:
-it would only move the mismatch to the Mac.
+double) gave 0 of 33 failed, so nothing else in the self-test differs.
+It was not kept: it would only move the mismatch to the Mac.
 
-A PowerPC gives neither: it takes frA's NaN first (then frB, then frC)
+By the architecture description (not run on PowerPC hardware here), a
+PowerPC gives neither: it takes frA's NaN first (then frB, then frC)
 and leaves a NaN's sign alone in fnmadd and fnmsub. One way that does
 not depend on the compiler: in both the interpreter and the JIT, negate
 the fused result unless it is a NaN. Left to the JIT track.
