@@ -700,6 +700,36 @@ template< class OP > struct fp_is_estimate { static const int value = 0; };
 template<> struct fp_is_estimate<op_fres> { static const int value = 1; };
 template<> struct fp_is_estimate<op_frsqrte> { static const int value = 2; };
 
+// The invalid operations of the add, subtract, multiply and multiply-add
+// instructions all need a NaN or an infinite operand; fdiv's need one or a
+// zero divisor, as does its zero divide. Their full checks are skipped
+// without one. 0: always checked; 1: a NaN or an infinity; 2: or a zero
+// divisor.
+template< class OP > struct fp_check_filter { static const int value = 0; };
+template<> struct fp_check_filter<op_fadd> { static const int value = 1; };
+template<> struct fp_check_filter<op_fsub> { static const int value = 1; };
+template<> struct fp_check_filter<op_fmul> { static const int value = 1; };
+template<> struct fp_check_filter<op_fmadd> { static const int value = 1; };
+template<> struct fp_check_filter<op_fmsub> { static const int value = 1; };
+template<> struct fp_check_filter<op_fnmadd> { static const int value = 1; };
+template<> struct fp_check_filter<op_fnmsub> { static const int value = 1; };
+template<> struct fp_check_filter<op_fnmadds> { static const int value = 1; };
+template<> struct fp_check_filter<op_fnmsubs> { static const int value = 1; };
+template<> struct fp_check_filter<op_fdiv> { static const int value = 2; };
+
+// The operands that are not used are zero here (null_operand)
+template< class OP >
+static inline bool fp_may_except(double a, double b, double c)
+{
+	if (fp_check_filter<OP>::value == 0)
+		return true;
+	union { double d; uint64 i; } ua, ub, uc;
+	ua.d = a; ub.d = b; uc.d = c;
+	const uint64 exp = UVAL64(0x7ff0000000000000);
+	const bool special = ((ua.i & exp) == exp) | ((ub.i & exp) == exp) | ((uc.i & exp) == exp);
+	return special || (fp_check_filter<OP>::value == 2 && (ub.i << 1) == 0);
+}
+
 // Whether the exceptions X keep frD and FPRF unchanged: an invalid
 // operation with VE set, a zero divide with ZE set (section 3.3.6.1)
 static inline bool fp_exception_suppresses(uint32 x, uint32 fpscr)
@@ -726,7 +756,7 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 	}
 
 	// Invalid operations and zero divides are found before the operation
-	uint32 x = op_apply<uint32, fp_exception_condition<OP>, RA, RB, RC>::apply(a, b, c);
+	uint32 x = fp_may_except<OP>(a, b, c) ? op_apply<uint32, fp_exception_condition<OP>, RA, RB, RC>::apply(a, b, c) : 0;
 	const bool suppressed = x && fp_exception_suppresses(x, fpscr());
 	// The record of the operation; with PPC_FP_SINGLE, rounded to single
 	const uint32 kind = fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0);
