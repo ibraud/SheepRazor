@@ -4541,6 +4541,131 @@ CPU" above: VideoVBL ran 48 to 55 times a second, in main too.
   - Without the fix, the clock lost 12 to 23% of its ticks at idle in this
     slot.
 
+### Pictures replaced before they are shown: the compare after VBL (branch present-vblwake, 2026-12-11)
+
+With the lost ticks fixed (above), 10 to 25% of the marker writes in the
+pace runs were still never shown. This is the "writes never shown" left
+over in that section.
+
+- **Cause** (from the pace logs: VBL, compare, write and present times):
+  - VideoVBL presents only if a compare since the last present found a
+    change, and it uploads the live frame.
+  - The redraw thread compares on its own 60.00 Hz timer; VBLs come 60.1
+    times a second. The phase between the two drifts through the whole
+    frame, a frame every ten seconds.
+  - When the compare falls just before the guest draws, the picture waits
+    for the compare after the next VBL. If the guest draws again before
+    that compare, the first picture is never shown.
+  - Losses follow the phase from VBL to compare: 62 to 70% lost at 0 to 2
+    ms, 20 to 28% at 8 to 10 ms (JIT-off runs above). That is why the
+    count changes from run to run and from slot to slot.
+- **Fix** (video_sdl3.cpp, SheepShaver builds, window mode only): VideoVBL
+  signals a semaphore after its present. The redraw thread waits for it
+  (20 ms at most, so it still compares without VBLs), waits 4 ms more,
+  then compares. `SS_FRAME_WAKE=timer` keeps the timer, for comparison.
+- **Seamless mode is not covered yet.** It refreshes at its own 120 Hz
+  and presents on its own path, so the phase is different. Measuring it
+  needs the pace hooks on that path, a seamless VM whose windows stay off
+  the owner's screen, and a study of the write and present phases there.
+- **How it was measured:**
+  - Scratch Release builds with the pace hooks (not committed), window
+    mode 1024×768, JIT on, a fresh clone of a clean 9.0.4 disk per run.
+    Windows were created hidden (checked with lldb at SDL_CreateWindow)
+    and an outside on-screen guard ran; it killed nothing.
+  - Two writers: one on its own 60.00 Hz host timer (it drifts against
+    the VBLs and so covers every phase), and one locked to VideoVBL, 1 ms
+    after each present, as a guest drawing from its VBL task.
+  - Sessions 4 to 6 used a scratch wake with the offset as a switch;
+    session 7 the branch's own code with the pace hooks added. The
+    branch's code without them was built, not timed.
+  - Load rose above 3 during most runs (Spotlight, other agents' VMs):
+    those runs are provisional, and only the ratios between alternating
+    runs count.
+- **Session 4** (12:03 to 12:35), wake 8 ms after the present:
+  - VBL-locked writer: 252.5 of 1448 lost without the wake, 175.5 with it
+    (−30%). The wake removed the losses with the compare before the write
+    (80 and 94 to 0 and 2), but the compare came 12.2 ms after the VBL
+    (median), and 12.4% of VBL intervals then had no compare.
+  - A replay of the logs with the compare moved earlier predicted about a
+    sixth of the losses at 4 to 6 ms sooner. A model, measured in session 6.
+  - Timer writer: 341.5 lost on average without the wake, 168.5 with it,
+    but the two runs without it differed 2.3 times. No conclusion.
+- **Session 5** (12:48 to 13:21): PR #11's own build against its head with
+  main merged, timer writer, no wake. Each build gave both 10 and 25%
+  lost. The high runs were the two where the writer's timer kept landing
+  within 2 ms of the compare: two 60 Hz timers beating. Owner VMs ran
+  through the last two runs, so only the first is not provisional.
+- **Session 6** (14:04 to 14:38), VBL-locked writer:
+
+  | | build before jit-perf a | merged a | merged b | before jit-perf b |
+  |---|---|---|---|---|
+  | Lost, of about 1450 | 11.1% | 10.7% | 16.5% | 16.6% |
+
+  jit-perf changes nothing: the loss follows the time slot. Then the wake
+  offset on the merged build:
+
+  | | 4 ms a | 8 ms a | 8 ms b | 4 ms b |
+  |---|---|---|---|---|
+  | Lost, of about 1450 | 0.3% | 11.4% | 10.8% | 1.3% |
+  | VBL to wake, median ms | 5.8 | 10.8 | 10.8 | 6.0 |
+
+  - 4 ms cuts the loss about fifteen-fold; 8 ms is no better than the
+    timer.
+  - At idle the compare rate is unchanged: 60 a second between bursts
+    with and without the wake, timeouts 0.3 a second.
+- **Session 7** (17:42 to 18:04), the branch's own code with the pace
+  hooks added. Three runs started at load 3.1 to 3.2 and are provisional;
+  the others started at 2.0 to 2.9.
+
+  | | VBL-locked writer, timer | VBL-locked writer, wake | timer writer, wake | timer writer, timer |
+  |---|---|---|---|---|
+  | Lost, of about 1445 | 9.9% | 1.2% | 17.1% | 26.1% |
+
+  - VBL-locked writer: the wake cuts the loss about eightfold (fifteenfold
+    in session 6). VBL to wake 5.7 ms (median, p95 6.9), wake to compare
+    0.3 ms.
+  - Timer writer, one pair (n=1), read by phase. The writer's own timer
+    woke late, 3.8 ms (median, p90 5.4) in the wake run and 1.9 ms (p90
+    2.7) in the timer run, so its writes did not keep a steady phase. In
+    both arms the writes that land just after a compare are lost most
+    often (44 to 46% of those 16 ms or more before the next compare).
+  - Lost, by the write's time after the VBL:
+
+    | | 0–6 ms | 6–10 ms | 10 ms on |
+    |---|---|---|---|
+    | Wake | 34, 22, 15% | 36, 30% | 10, 1, 2, 1% |
+    | Timer | 44, 34, 28% | 16, 23% | 27, 21, 24, 17% |
+
+    - With the wake the compare sits about 6 ms after the VBL, and the
+      writer drifts past it (60.00 against 60.1 Hz). The wake does better
+      at most phases, and worse at 6 to 10 ms, just after its compare.
+    - On the timer, the writer and the compare both run at 60.00 Hz and
+      keep one phase all run. Here 36% of the writes came within 2 ms
+      before a compare, a bad phase. Session 5 had 10% and 25% from the
+      same cause.
+    - By class (two writes in one VBL interval; a VBL interval with no
+      compare; the compare before the write): 101, 12 and 142 with the
+      wake, 80, 72 and 233 on the timer. No compare timing can save the
+      first class.
+    - The wake's smoke test with this writer, before the slot, lost 11.2%
+      (load 8 to 13, provisional).
+  - **Open:** a guest that draws at a steady time just after the compare,
+    about 6 to 10 ms after its VBL, would meet it every frame, where on
+    the timer the phase drifts. It could lose more than on the timer. A
+    VBL-locked writer about 5 ms after the present, wake against timer,
+    would measure it.
+  - Measured on macOS only. On Windows `Delay_usec` sleeps with `Sleep()`,
+    so unless the timer resolution is raised, the 4 ms can stretch to a
+    scheduler tick, where session 6 found no gain at 8 ms. Not measured.
+  - Idle, no writer, one minute each, alternating: CPU 6.7% and 6.7% with
+    the wake, 6.7% and 6.4% on the timer; ticks 60.10 to 60.13 a second.
+    `SS_FRAME_STATS` was on in all four, so the CPU figures do not compare
+    with the earlier tick runs. Refreshes 60.2 a second with the wake (it
+    follows the VBLs) and 60.0 on the timer; compares 13 a second in both
+    (the idle slow-down).
+  - In the pace runs the wait timed out 0 to 0.5 times a second, only
+    before the first burst.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
