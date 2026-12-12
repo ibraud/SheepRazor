@@ -198,6 +198,10 @@ Input and display
   In seamless mode the grab hotkey, Ctrl-F5, grabs only for such a
   program and otherwise only lets go: there the host cursor is the
   guest's, and a grab would hide it.
+- In window mode the host draws the guest's pointer, so it moves at the
+  host's rate. Program cursors go to the host when it can show them
+  exactly, colour ones included; others, such as the I-beam, QuickDraw
+  draws.
 - ADB fixes.
 - SDL3 on macOS.
 - 120 Hz presentation on displays that refresh that fast.
@@ -260,6 +264,7 @@ In the prefs file:
 | `screen seamless/overlay` | The earlier stage: one transparent window carries all guest windows |
 | `screen win/W/H` | The whole guest screen in one window, W by H |
 | `frameskip N` | Look for changes in the guest's screen every Nth refresh: 60 a second in window mode, 120 in seamless mode on a display of 100 Hz or more. The default is 1 here; upstream's is 8 (7.5 a second in window mode) |
+| `hardcursor false` | In window mode, QuickDraw draws every pointer into the frame, as upstream does. The default, `true`, lets the host draw each pointer it can show exactly. Ctrl-F5 does not grab the mouse while the host draws the pointer |
 | `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |

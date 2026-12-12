@@ -100,6 +100,9 @@ void AddPrefsDefaults(void)
 	PrefsAddInt32("bootdrive", 0);
 	PrefsAddInt32("ramsize", 16 * 1024 * 1024);
 	PrefsAddInt32("frameskip", 1);	// SheepRazor: 60 redraws a second in window mode (upstream: 8, 7.5 a second)
+#ifdef USE_SDL3
+	PrefsAddBool("hardcursor", true);	// SheepRazor: the host draws the guest's pointer in window mode too, where it can show it exactly (upstream: false)
+#endif
 	PrefsAddBool("gfxaccel", true);
 	PrefsAddBool("rave", false);
 	PrefsAddBool("ravegpu", true);

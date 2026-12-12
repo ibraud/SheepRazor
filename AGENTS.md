@@ -383,6 +383,12 @@ take a file path.
   user's screen. Sending the testctl commands after boot is too late:
   the Finder's windows are already up.
 - `VIDEO_LOG=FILE`: what the guest asks the video driver.
+- `CURSOR_LOG=FILE`: each cursor the guest sets, accepted for the host or
+  declined and why, and its hot spot. `CURSOR_DUMP=DIR` writes each new
+  image given to the host as a BMP. Those are programs' images: keep
+  them out of the tree. `hardcursor false` makes QuickDraw draw every
+  pointer in window mode; compare the two. PLAN.md, "Hardware cursor",
+  lists the cursors seen and why each is accepted or declined.
 - `SS_FRAME_STATS=1` (SDL 3 builds): every 5 seconds, a `frame-stats`
   line on standard error. It gives counts a second and milliseconds a
   second for each step of showing a frame, on whichever thread does it:
