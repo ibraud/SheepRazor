@@ -14,7 +14,7 @@ Mac OS 9.0.4 and adds:
 Read these alongside this file:
 
 - [README.md](README.md): the feature list and the settings table.
-- [PLAN.md](PLAN.md): the project log, with design notes, measurements and known faults. Search it before you investigate anything.
+- [PLAN.md](PLAN.md): the plan: architecture, what is done, open faults, next steps, planned work and decisions. Read it before you investigate anything. The full log up to 2026-12-11, with measurements and session notes, is in git history: `git show 527f7d1e:PLAN.md`.
 - [COPYRIGHT](COPYRIGHT): credits, and the list of files changed from upstream.
 
 ## Where it runs
@@ -24,7 +24,7 @@ Read these alongside this file:
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
 | macOS on Intel | Upstream supports it. Not built on this fork. |
 | Linux | `SheepRazor/src/Unix` lists the new sources, but this fork has not been built there. The AArch64 JIT is not wired up on Linux yet. |
-| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode (PLAN.md, "Windows 11 host track"). |
+| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -252,7 +252,8 @@ Start by narrowing a fault down:
    seamless.
 3. Try a fresh copy of a clean disk, and if possible upstream SheepShaver,
    to tell this fork's faults from upstream ones.
-4. Check PLAN.md, which records known faults and what was found about them.
+4. Check PLAN.md's "Open faults". What was found about older faults is in
+   the full log: `git show 527f7d1e:PLAN.md`.
 
 Capture standard error each time: run the binary directly, or use
 `open --stderr FILE --stdout FILE`. The logging environment variables below
@@ -337,8 +338,9 @@ take a file path.
   - in seamless mode, the host window order.
 
   It also counts torn compares and pictures never shown, and the page
-  faults per texture upload. PLAN.md, under "Frame presentation", shows it
-  in use.
+  faults per texture upload. PLAN.md, under "Frame presentation", says
+  what the steps are; the runs that used it are in the full log
+  (`git show 527f7d1e:PLAN.md`).
 - On macOS the frame reaches the GPU through two pixel-buffer textures,
   written in turn. Standard output says so at each screen set-up
   (`Frame upload: ...`), or why it fell back to `SDL_LockTexture`.
@@ -463,8 +465,10 @@ serial numbers or network addresses.
   - A file changed from upstream gets a "Changed for SheepRazor" line under
     its copyright and an entry in COPYRIGHT.
   - New files say "Part of SheepRazor".
-- **Records:** PLAN.md is the project log. Record findings, measurements
-  and decisions there, with dates.
+- **Records:** PLAN.md holds the plan: architecture, done, open faults,
+  next steps, planned work and decisions. Keep dated entries there to a few
+  lines. Measurements and run-by-run detail go in `<details>` blocks in
+  pull request bodies, and in commit messages, not in PLAN.md.
 - **The user's computer:**
   - While the user is at it, do not post host mouse or keyboard events or
     take focus. Start the emulator in the background (`open -g` on macOS)
