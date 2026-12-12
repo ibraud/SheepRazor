@@ -149,6 +149,9 @@ Code and ideas from other projects:
   `70b399bb`, unchanged). SheepStation was also read as a reference for the
   JIT's code invalidation and for NewWorld ROM support. No other
   SheepStation code is in this tree.
+- **PocketShaver** by Sierra Burkhart ([sierra760/PocketShaver](https://github.com/sierra760/PocketShaver)):
+  the sound output's own answer to the siCompressionFactor query (commit
+  `89e89321`), here written from the Sound Manager's public documentation.
 - **zydeco's rootless mode** for Basilisk II: the idea behind the first,
   single-window stage of seamless mode. No code was taken.
 

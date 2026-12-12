@@ -2,6 +2,7 @@
  *  audio_defs.h - Definitions for MacOS audio components
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -73,6 +74,7 @@ const uint32 siHardwareVolume		= FOURCC('h','v','o','l');	// volume level of all
 const uint32 siHardwareVolumeSteps	= FOURCC('h','s','t','p');	// number of volume steps for hardware
 const uint32 siHardwareBusy			= FOURCC('h','w','b','s');	// sound hardware is in use
 const uint32 siHardwareFormat       = FOURCC('h','w','f','m');  // hardware format
+const uint32 siCompressionFactor	= FOURCC('c','m','f','a');	// current compression type, as a CompressionInfo struct
 const uint32 siHeadphoneMute		= FOURCC('p','m','u','t');	// mute state of headphone
 const uint32 siHeadphoneVolume		= FOURCC('p','v','o','l');	// volume level of headphone
 const uint32 siHeadphoneVolumeSteps	= FOURCC('h','d','s','t');	// number of volume steps for headphone
@@ -153,5 +155,19 @@ enum {	// SoundInfoList struct
 	sil_count = 0,
 	sil_infoHandle = 2
 };
+
+enum {	// CompressionInfo struct
+	ci_recordSize = 0,
+	ci_format = 4,
+	ci_compressionID = 8,
+	ci_samplesPerPacket = 10,
+	ci_bytesPerPacket = 12,
+	ci_bytesPerFrame = 14,
+	ci_bytesPerSample = 16,
+	ci_futureUse1 = 18,
+	SIZEOF_ci = 20
+};
+
+const int16 notCompressed = 0;		// compressionID of uncompressed samples
 
 #endif
