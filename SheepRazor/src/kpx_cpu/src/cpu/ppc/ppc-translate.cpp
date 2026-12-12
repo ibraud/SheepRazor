@@ -62,6 +62,146 @@ static const char JIT_DENY_DEFAULT[] = "all"
 	",-7,-8,-10,-11,-12,-13,-14,-15,-20,-21,-23,-24,-25,-26,-27,-28,-29"	// integer immediates, compares, rotates
 	",-32,-33,-34,-35,-36,-37,-38,-39,-40,-41,-42,-43,-44,-45,-46,-47";	// integer loads and stores
 #else
+static const char JIT_DENY_DEFAULT[] = "none";
+#endif
+
+struct jit_deny_entry {
+	int primary, extended;		// extended: -1 for the whole primary opcode
+	bool allow;
+};
+static jit_deny_entry jit_deny_list[64];
+static int jit_deny_count = -1;
+
+static void jit_deny_parse(void)
+{
+	const char *e = getenv("SS_JIT_DENY");
+	if (e)
+		fprintf(stderr, "JIT: SS_JIT_DENY=%s\n", e);
+	else {
+		e = JIT_DENY_DEFAULT;
+		if (getenv("SS_JIT_STATS"))
+			fprintf(stderr, "JIT: left to the interpreter by default: %s\n", e);
+	}
+	jit_deny_count = 0;
+	while (e && *e) {
+		jit_deny_entry d = { -1, -1, false };
+		if (*e == '-') {
+			d.allow = true;
+			e++;
+		}
+		if (!strncmp(e, "all", 3))
+			d.primary = 64;
+		else if (strncmp(e, "none", 4)) {
+			char *end;
+			d.primary = (int)strtoul(e, &end, 10);
+			if (*end == '.')
+				d.extended = (int)strtoul(end + 1, &end, 10);
+			if (d.primary > 63 || end == e)
+				d.primary = -1;
+		}
+		if (d.primary >= 0 && jit_deny_count < 64)
+			jit_deny_list[jit_deny_count++] = d;
+		const char *c = strchr(e, ',');
+		e = c ? c + 1 : NULL;
+	}
+}
+
+static bool jit_denied(uint32 opcode)
+{
+	if (jit_deny_count < 0)
+		jit_deny_parse();
+	const int opc = opcode >> 26;
+	bool denied = false;
+	for (int i = 0; i < jit_deny_count; i++) {
+		const jit_deny_entry &d = jit_deny_list[i];
+		bool match;
+		if (d.primary == 64)
+			match = true;
+		else if (d.primary != opc)
+			match = false;
+		else if (d.extended < 0)
+			match = true;
+		else
+			match = (int)((opcode >> 1) & 0x3ff) == d.extended
+				|| ((opc == 59 || opc == 63) && (int)((opcode >> 1) & 0x1f) == d.extended);
+		if (match)
+			denied = !d.allow;
+	}
+	return denied;
+}
+
+// FIXME: define ROM areas
+static inline bool is_read_only_memory(uintptr addr)
+{
+#ifdef SHEEPSHAVER
+	if ((addr - ROMBase) < ROM_AREA_SIZE)
+		return true;
+#endif
+	return false;
+}
+#endif
+
+#if DYNGEN_DIRECT_BLOCK_CHAINING
+// Returns TRUE if we can directly generate a jump to the target block
+// XXX mixing front-end and back-end conditions is not a very good idea...
+static inline bool direct_chaining_possible(uint32 bpc, uint32 tpc)
+{
+#ifndef DYNGEN_FAST_DISPATCH
+	return false;
+#endif
+	return ((bpc ^ tpc) >> 12) == 0 || is_read_only_memory(tpc);
+}
+#endif
+
+/**
+ *		Basic block disassemblers
+ **/
+
+#define TARGET_M68K		0
+#define TARGET_POWERPC	1
+#define TARGET_X86		2
+#define TARGET_AMD64	3
+#if defined(i386) || defined(__i386__)
+#define TARGET_NATIVE	TARGET_X86
+#endif
+#if defined(x86_64) || defined(__x86_64__)
+#define TARGET_NATIVE	TARGET_AMD64
+#endif
+#if defined(powerpc) || defined(__powerpc__) || defined(__ppc__)
+#define TARGET_NATIVE	TARGET_POWERPC
+#endif
+
+#if PPC_ENABLE_JIT
+static void disasm_block(int target, uint8 *start, uint32 length)
+{
+#if ENABLE_MON
+	char disasm_str[200];
+	sprintf(disasm_str, "%s $%x $%x",
+			target == TARGET_M68K ? "d68" :
+			target == TARGET_X86 ? "d86" :
+			target == TARGET_AMD64 ? "d8664" :
+			target == TARGET_POWERPC ? "d" : "x",
+			start, start + length - 1);
+
+	const char *arg[] = {"mon",
+#ifdef SHEEPSHAVER
+				   "-m",
+#endif
+				   "-r", disasm_str, NULL};
+	mon(sizeof(arg)/sizeof(arg[0]) - 1, arg);
+#endif
+}
+
+static void disasm_translation(uint32 src_addr, uint32 src_len,
+							   uint8* dst_addr, uint32 dst_len)
+{
+	printf("### Block at %08x translated to %p (%d bytes)\n", src_addr, dst_addr, dst_len);
+	printf("IN:\n");
+	disasm_block(TARGET_POWERPC, vm_do_get_real_address(src_addr), src_len);
+	printf("OUT:\n");
+#ifdef TARGET_NATIVE
+	disasm_block(TARGET_NATIVE, dst_addr, dst_len);
+#else
 	printf("unsupported disassembler for this architecture\n");
 #endif
 }
