@@ -12,42 +12,20 @@
 # ENGINE OS-ARCH/interp-block covers the test's own check that the long
 # routine leaves what the op alone leaves.
 
-# Open fault: AltiVec floating point, where the JIT and the interpreter
-# differ (found by this test on 2026-12-11)
-vmaxfp,vminfp fpx *-arm64/jit* Open fault: the interpreter returns a signalling NaN unquieted, the JIT quiets it; with a quiet NaN in vA and a signalling one in vB, the JIT returns vB's
-vmaddfp fpx *-arm64/jit* Open fault: with NaNs in both vA and vC, the interpreter returns vC's (once vA's, negated) and the JIT vA's
-vnmsubfp fp *-arm64/jit* Open fault: when vA*vC equals vB, the interpreter gives -0 and the JIT +0
-vnmsubfp fpx *-arm64/jit* Open fault: the interpreter negates a NaN from vC and the default NaN, the JIT only a NaN from vA; with several NaNs they pick different ones; zeros as in the fp class
-
 # Open fault: the dyngen JIT (x86 hosts) leaves FPSCR unchanged after
 # floating-point arithmetic: no FPRF, FR, FI or exception bits
 fadd*,fsub*,fmul*,fdiv*,fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/jit*,linux-x86_64/jit*,macos-x86_64/jit* Open fault: the dyngen JIT does not update FPSCR after floating-point arithmetic
-
-# Open fault: AltiVec floating point, where the dyngen JIT and the
-# interpreter differ
-vaddfp,vsubfp,vmaddfp,vnmsubfp fp,fpx windows-x86/jit*,linux-x86_64/jit*,macos-x86_64/jit* Open fault: the dyngen JIT rounds vA*vC before adding, treats denormal inputs as zero (VSCR[NJ]) and takes NaNs in SSE's order; the interpreter does none of these
 
 # Open faults that show on x86 hosts, where the baseline (recorded on
 # macos-arm64) is the one in the wrong or the code's result is undefined
 fctiw,fctiw[.] fp,fpx windows-x86/*,linux-x86_64/*,macos-x86_64/* Open fault in the baseline: without mathlib_lrint (arm64) the interpreter rounds ties away from zero; x86 rounds them to even, as PowerPC does
 vctsxs,vctuxs fp,fpx windows-x86/*,linux-x86_64/*,macos-x86_64/* Open fault: op_cvt_fp2si converts to int64 unchecked; from 2^63 up, x86 gives INT64_MIN, so large positive values saturate low (vctsxs to 0x80000000, vctuxs to 0)
-vrfim,vrfip,vrfiz fpx linux-x86_64/* Open fault: the interpreter and the dyngen JIT take these from floorf, ceilf and truncf, and glibc's return a signalling NaN unquieted; PowerPC quiets it
 
 # SSE2 (x86-64): the interpreter's floating point runs on SSE. The macOS
 # x86-64 results come from Rosetta 2; on these rows they agree with x86-64
-# hardware, except where clang and GCC order commutative operands differently
-vrefp,vrsqrtefp fp,fpx linux-x86_64/jit*,macos-x86_64/jit* the dyngen JIT uses SSE's rcpps and rsqrtps (12 bits, within the 1/4096 PowerPC allows; AMD's and Intel's tables differ by one step at the 12th bit); the default NaN is negative
+# hardware
 fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx linux-x86_64/*,macos-x86_64/* Open fault: mathlib_fmadd computes a*c+b without fma(), so the product is rounded first and the last bit can differ, and under a directed rounding an exact cancellation gives a zero where the fused remainder rounds to the other zero (on arm64 clang fuses it, so the baseline is right by accident)
 frsqrte* fp,fpx linux-x86_64/*,macos-x86_64/* SSE: the default NaN is negative (fff8...)
-vaddfp,vsubfp fpx linux-x86_64/*,macos-x86_64/* SSE: of two NaN operands SSE returns the first source, which the compiler may swap
-vmaddfp,vnmsubfp fp,fpx linux-x86_64/*,macos-x86_64/* Open fault: the interpreter computes x*z+y without fmaf(), so the product is rounded to single before the add (arm64 clang fuses it); NaNs as for vaddfp
-vlogefp,vrsqrtefp fp,fpx linux-x86_64/*,macos-x86_64/* SSE: the default NaN is negative (ffc00000); the x86-64 log2f quiets a signalling NaN that Apple's returns as it is (there the baseline is wrong)
-
-# Linux on arm64: the same AArch64 floating point as macOS, but another
-# C library (glibc) and compiler (GCC)
-vlogefp fpx linux-arm64/* glibc's log2f quiets a signalling NaN that Apple's returns as it is (there the baseline is wrong)
-vaddfp fpx linux-arm64/interp* Open fault, fixed by #24: GCC puts vB first in the fadd and AArch64 returns the first operand's NaN, so with NaNs in both vA and vB the interpreter returns vB's
-vnmsubfp fp,fpx linux-arm64/interp* Open fault, fixed by #24: GCC contracts -((x*z)-y) into one fmsub (vB - vA*vC, fused), so when vA*vC equals vB it gives +0 where the baseline has -0, and NaN results differ
 
 # x87 (32-bit x86): the interpreter's floating point runs on the x87 unit
 fmr*,fabs*,fneg*,fnabs*,fsel* fpx windows-x86/* x87: loading a double (fld) quiets a signalling NaN, so moves and fsel return it quiet
@@ -55,6 +33,6 @@ f*,lf*,stf* * windows-x86/interp-block x87: the long routine's fmr copies quiet 
 fdiv[.] fpx windows-x86/* Open fault: GCC divides on the x87 in 64-bit precision and then rounds the quotient to double, so it rounds twice: 0.5/(1-2^-53) gives 0.5, not 0.5+2^-53
 fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/* Open fault: mathlib_fmadd computes a*c+b in long double without fma(), so it rounds twice and the last bit can differ (arm64 clang fuses it)
 fres*,frsqrte* fp,fpx windows-x86/* x87: GCC keeps excess precision, so the result is not rounded to single (nor overflows to infinity); the default NaN is negative (fff8...)
-vaddfp,vsubfp,vmaddfp,vnmsubfp fpx windows-x86/interp* x87: of two NaN operands the one with the larger significand wins
-vexptefp,vlogefp fp,fpx windows-x86/* estimates from the C library's exp2f and log2f: MinGW's differ from Apple's in the last bit, and its log2f quiets a signalling NaN that Apple's returns as it is
-vrefp,vrsqrtefp fp,fpx windows-x86/* estimates: the interpreter divides in x87 precision, with a negative default NaN; the dyngen JIT uses SSE's rcpps and rsqrtps (12 bits, within the 1/4096 PowerPC allows) and treats denormal inputs as zero
+vexptefp fp,fpx windows-x86/* estimate from the C library's exp2f: MinGW's is one off in the last bit on some inputs, where Apple's rounds correctly
+vlogefp fp windows-x86/* estimate from the C library's log2f: MinGW's is one off in the last bit on some inputs, where Apple's rounds correctly
+vrsqrtefp fp,fpx windows-x86/* estimate (PowerPC allows 1/4096): GCC keeps sqrtf's result in x87 precision, so 1.0f/sqrtf(x) rounds once, where the baseline rounds the root to single first

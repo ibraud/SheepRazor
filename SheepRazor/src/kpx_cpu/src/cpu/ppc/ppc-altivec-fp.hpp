@@ -1,0 +1,260 @@
+/*
+ *  ppc-altivec-fp.hpp - AltiVec floating-point instructions, lane by lane
+ *
+ *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud.
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  The interpreter (ppc-execute.cpp) and the AArch64 JIT's helper
+ *  (sheepshaver_glue.cpp) both compute these instructions here, so that
+ *  they agree. The rules follow the AltiVec Technology Programming
+ *  Environments Manual (Rev. 3), cited by section and page:
+ *
+ *  - VSCR[NJ] = 1 (3.2.1.2, p. 3-11): a denormal source counts as a zero
+ *    of its own sign, and a denormal result is replaced by a zero of its
+ *    sign. The manual detects underflow before rounding (3.2.4.6, p. 3-14);
+ *    here a result is flushed after rounding, so a tiny result that rounds
+ *    up to the smallest normal number stays normal (see PLAN.md).
+ *  - NaN sources (3.2.4.1, p. 3-12; 3.2.5.1 and 3.2.5.2, p. 3-15): the
+ *    result is the first NaN of vA, vB and vC, in that order, with an SNaN
+ *    made quiet. It is never negated.
+ *  - Invalid operations (3.2.4.2, p. 3-13; 3.2.5.5, p. 3-15) give the
+ *    positive quiet NaN 0x7FC00000, whatever NaN the host would make.
+ *  - A floating-point compare with a NaN is false; vcmpbfp gives
+ *    0xC0000000 for it (3.2.4.1, p. 3-13).
+ *  - vrfin rounds to the nearest integer, ties to even (Table 6-2, p. 6-4).
+ *
+ *  Open: the manual has AltiVec arithmetic always round to nearest (3.2.3,
+ *  p. 3-12); here, as in the JIT, it follows the host's rounding mode,
+ *  which follows FPSCR[RN].
+ */
+
+#ifndef PPC_ALTIVEC_FP_H
+#define PPC_ALTIVEC_FP_H
+
+#include <stdint.h>
+#include <string.h>
+#include <math.h>
+
+namespace altivec_fp {
+
+enum {
+	VADDFP, VSUBFP, VMAXFP, VMINFP, VMADDFP, VNMSUBFP,
+	VREFP, VRSQRTEFP, VEXPTEFP, VLOGEFP,
+	VRFIN, VRFIZ, VRFIP, VRFIM,
+	VCMPEQFP, VCMPGEFP, VCMPGTFP, VCMPBFP,
+	NONE
+};
+
+static const uint32_t SIGN = 0x80000000;
+static const uint32_t QUIET = 0x00400000;
+static const uint32_t DEFAULT_NAN = 0x7fc00000;
+
+static inline float to_f(uint32_t x) { float f; memcpy(&f, &x, sizeof f); return f; }
+static inline uint32_t to_u(float f) { uint32_t x; memcpy(&x, &f, sizeof x); return x; }
+static inline bool is_nan(uint32_t x) { return (x & 0x7fffffff) > 0x7f800000; }
+static inline bool is_denormal(uint32_t x) { return (x & 0x7f800000) == 0 && (x & 0x007fffff) != 0; }
+
+/* Under NJ, a denormal becomes a zero of its sign. */
+static inline uint32_t flush(uint32_t x, bool nj)
+{
+	return (nj && is_denormal(x)) ? (x & SIGN) : x;
+}
+
+/* The result of an operation whose sources were all numbers: a NaN can
+ * only come from an invalid operation. */
+static inline uint32_t result(uint32_t x, bool nj)
+{
+	return is_nan(x) ? DEFAULT_NAN : flush(x, nj);
+}
+
+/* The first NaN of the sources, quieted. */
+static inline bool first_nan(uint32_t &r, uint32_t a, uint32_t b)
+{
+	if (is_nan(a)) { r = a | QUIET; return true; }
+	if (is_nan(b)) { r = b | QUIET; return true; }
+	return false;
+}
+
+static inline bool first_nan(uint32_t &r, uint32_t a, uint32_t b, uint32_t c)
+{
+	if (first_nan(r, a, b))
+		return true;
+	if (is_nan(c)) { r = c | QUIET; return true; }
+	return false;
+}
+
+/* Round to the nearest integer, ties to even, in any host rounding mode. */
+static inline uint32_t round_nearest_even(uint32_t x)
+{
+	const uint32_t e = (x >> 23) & 0xff;
+	if (e >= 150)				/* an integer already, an infinity or a NaN */
+		return x;
+	if (e < 126)				/* below 0.5 in magnitude */
+		return x & SIGN;
+	const float f = to_f(x);
+	const float lo = floorf(f);
+	const float frac = f - lo;	/* exact */
+	float r = lo;
+	if (frac > 0.5f || (frac == 0.5f && ((int32_t)lo & 1)))
+		r = lo + 1.0f;
+	return r == 0.0f ? (x & SIGN) : to_u(r);
+}
+
+/* One lane. vD = vA op vB for the two-source forms, vA * vC + vB for
+ * vmaddfp, -(vA * vC - vB) for vnmsubfp, and op(vB) for the one-source
+ * forms. */
+static inline uint32_t lane(int kind, uint32_t a, uint32_t b, uint32_t c, bool nj)
+{
+	uint32_t n;
+	switch (kind) {
+	case VADDFP:
+	case VSUBFP:
+	{
+		if (first_nan(n, a, b))
+			return n;
+		const float x = to_f(flush(a, nj)), y = to_f(flush(b, nj));
+		return result(to_u(kind == VADDFP ? x + y : x - y), nj);
+	}
+	case VMAXFP:
+	case VMINFP:
+	{
+		if (first_nan(n, a, b))
+			return n;
+		a = flush(a, nj);
+		b = flush(b, nj);
+		if (((a | b) & ~SIGN) == 0)	/* two zeros: +0 is the greater */
+			return kind == VMAXFP ? (a & b) : (a | b);
+		const float x = to_f(a), y = to_f(b);
+		return (kind == VMAXFP ? x > y : x < y) ? a : b;
+	}
+	case VMADDFP:
+	{
+		if (first_nan(n, a, b, c))
+			return n;
+		const float r = fmaf(to_f(flush(a, nj)), to_f(flush(c, nj)), to_f(flush(b, nj)));
+		return result(to_u(r), nj);
+	}
+	case VNMSUBFP:
+	{
+		if (first_nan(n, a, b, c))
+			return n;
+		/* The negation of the rounded vA * vC - vB, so that an exact
+		 * zero comes out as -0 (4.2.2.3, p. 4-16; vnmsubfp, p. 6-109). */
+		const uint32_t t = to_u(fmaf(to_f(flush(a, nj)), to_f(flush(c, nj)), to_f(flush(b, nj) ^ SIGN)));
+		if (is_nan(t))
+			return DEFAULT_NAN;
+		return flush(t, nj) ^ SIGN;
+	}
+	case VREFP:
+		if (is_nan(b))
+			return b | QUIET;
+		return result(to_u(1.0f / to_f(flush(b, nj))), nj);
+	case VRSQRTEFP:		/* -0 gives -inf, a negative number the default NaN */
+		if (is_nan(b))
+			return b | QUIET;
+		return result(to_u(1.0f / sqrtf(to_f(flush(b, nj)))), nj);
+	case VEXPTEFP:
+		if (is_nan(b))
+			return b | QUIET;
+		return result(to_u(exp2f(to_f(flush(b, nj)))), nj);
+	case VLOGEFP:		/* +-0 gives -inf, a negative number the default NaN */
+		if (is_nan(b))
+			return b | QUIET;
+		return result(to_u(log2f(to_f(flush(b, nj)))), nj);
+	case VRFIN:
+		if (is_nan(b))
+			return b | QUIET;
+		return round_nearest_even(flush(b, nj));
+	case VRFIZ:
+		if (is_nan(b))
+			return b | QUIET;
+		return to_u(truncf(to_f(flush(b, nj))));
+	case VRFIP:
+		if (is_nan(b))
+			return b | QUIET;
+		return to_u(ceilf(to_f(flush(b, nj))));
+	case VRFIM:
+		if (is_nan(b))
+			return b | QUIET;
+		return to_u(floorf(to_f(flush(b, nj))));
+	case VCMPEQFP:
+	case VCMPGEFP:
+	case VCMPGTFP:
+	{
+		if (is_nan(a) || is_nan(b))
+			return 0;
+		const float x = to_f(flush(a, nj)), y = to_f(flush(b, nj));
+		const bool t = kind == VCMPEQFP ? x == y : kind == VCMPGEFP ? x >= y : x > y;
+		return t ? 0xffffffff : 0;
+	}
+	case VCMPBFP:
+	{
+		if (is_nan(a) || is_nan(b))
+			return 0xc0000000;
+		const float x = to_f(flush(a, nj)), y = to_f(flush(b, nj));
+		return (x <= y ? 0 : 0x80000000) | (x >= -y ? 0 : 0x40000000);
+	}
+	}
+	return 0;
+}
+
+/* The instruction's kind, from its opcode (primary opcode 4). */
+static inline int kind_of(uint32_t opcode)
+{
+	if ((opcode >> 26) != 4)
+		return NONE;
+	switch (opcode & 0x3f) {
+	case 46: return VMADDFP;
+	case 47: return VNMSUBFP;
+	}
+	switch (opcode & 0x7ff) {
+	case 10:   return VADDFP;
+	case 74:   return VSUBFP;
+	case 1034: return VMAXFP;
+	case 1098: return VMINFP;
+	case 266:  return VREFP;
+	case 330:  return VRSQRTEFP;
+	case 394:  return VEXPTEFP;
+	case 458:  return VLOGEFP;
+	case 522:  return VRFIN;
+	case 586:  return VRFIZ;
+	case 650:  return VRFIP;
+	case 714:  return VRFIM;
+	}
+	switch (opcode & 0x3ff) {	/* the compares; 0x400 is Rc */
+	case 198: return VCMPEQFP;
+	case 454: return VCMPGEFP;
+	case 710: return VCMPGTFP;
+	case 966: return VCMPBFP;
+	}
+	return NONE;
+}
+
+static inline bool is_compare(int kind)
+{
+	return kind >= VCMPEQFP && kind <= VCMPBFP;
+}
+
+/* All four lanes. d may be any of the sources. */
+static inline void compute(int kind, const uint32_t *a, const uint32_t *b, const uint32_t *c,
+						   uint32_t *d, bool nj)
+{
+	uint32_t r[4];
+	for (int i = 0; i < 4; i++)
+		r[i] = lane(kind, a[i], b[i], c[i], nj);
+	for (int i = 0; i < 4; i++)
+		d[i] = r[i];
+}
+
+} // namespace altivec_fp
+
+#endif /* PPC_ALTIVEC_FP_H */
