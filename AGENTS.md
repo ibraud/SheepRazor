@@ -14,7 +14,7 @@ Mac OS 9.0.4 and adds:
 Read these alongside this file:
 
 - [README.md](README.md): the feature list and the settings table.
-- [PLAN.md](PLAN.md): the project log, with design notes, measurements and known faults. Search it before you investigate anything.
+- [PLAN.md](PLAN.md): the plan: architecture, what is done, open faults, next steps, planned work and decisions. Read it before you investigate anything. The full log up to 2026-12-11, with measurements and session notes, is in git history: `git show 527f7d1e:PLAN.md`.
 - [COPYRIGHT](COPYRIGHT): credits, and the list of files changed from upstream.
 
 ## Where it runs
@@ -24,7 +24,7 @@ Read these alongside this file:
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
 | macOS on Intel | Upstream supports it. Not built on this fork. |
 | Linux | `SheepRazor/src/Unix` lists the new sources, but this fork has not been built there. The AArch64 JIT is not wired up on Linux yet. |
-| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode (PLAN.md, "Windows 11 host track"). |
+| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -124,6 +124,7 @@ with those structures' offsets built in. New members go at the end.
 ```
 python3 tools/rave/mkplugin.py     # writes "SheepRazor RAVE.bin"
 python3 tools/gl/mkgllib.py        # writes "SheepRazor OpenGL.bin"
+python3 tools/gamepad/mkdriver.py  # writes "SheepRazor Gamepad.bin" and "Gamepad Probe.bin"
 ```
 
 `mkgllib.py` also rewrites `SheepRazor/src/opengl/gl_functions.inc` from
@@ -189,6 +190,7 @@ and no input comes in, the check slows to 15 a second.
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
 | JIT | `jit true` | Apple silicon only. Off by default. |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
+| Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
 | Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl.cpp`. |
 
 ## Guest setup
@@ -241,6 +243,22 @@ and no input comes in, the check slows to 15 a second.
    Never run `hmount` on a disk image an emulator has open.
 5. **Shared folder:** in seamless mode the guest desktop is hidden. Use
    Ctrl-F2 to reach the shared-folder volume, or make an alias to it.
+6. **Game controllers:** with the guest shut down, as in step 4:
+
+   ```
+   hmount disk.hfv
+   hcopy -m "SheepRazor Gamepad.bin" ":System Folder:Extensions:"
+   humount
+   ```
+
+   It needs Apple's InputSprocket Extension, which 9.0.4 installs, and
+   `gamepad true`. Only programs that use InputSprocket see controllers.
+   The Quake III demo is not one of them: it reads only the mouse through
+   InputSprocket.
+
+   Make the driver, and Gamepad Probe if you use it, at the commit the app
+   was built from. The emulator refuses those of another layout (see
+   Diagnosis).
 
 ## Diagnosis
 
@@ -252,7 +270,8 @@ Start by narrowing a fault down:
    seamless.
 3. Try a fresh copy of a clean disk, and if possible upstream SheepShaver,
    to tell this fork's faults from upstream ones.
-4. Check PLAN.md, which records known faults and what was found about them.
+4. Check PLAN.md's "Open faults". What was found about older faults is in
+   the full log: `git show 527f7d1e:PLAN.md`.
 
 Capture standard error each time: run the binary directly, or use
 `open --stderr FILE --stdout FILE`. The logging environment variables below
@@ -346,6 +365,43 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   the host side alone. The build commands are at the top of their
   sources.
 
+### Game controllers
+
+- `GAMEPAD_LOG=FILE`: what InputSprocket asks the driver, each device
+  and element made, and each program's needs with the control given to
+  each. Driver lines name the program running (`program "..."`).
+- Each host controller gets a line with SDL's backend (HIDAPI, MFi,
+  virtual or other), vendor, product, path and GUID, then `kept` or
+  `dropped`. SDL on macOS can list one controller twice, through HIDAPI
+  and through Apple's GameController framework (MFi) with Apple's vendor
+  id; such an MFi entry whose name the HIDAPI entry's name contains is
+  dropped. `tests/gamepad/run.sh` tests that rule.
+- With `testctl` set, `pad attach` adds a virtual controller inside the
+  emulator. `pad axis N VALUE` and `pad button N 0|1` move it. A
+  separate process's virtual controller is not seen.
+- "Gamepad Probe.bin" (from `mkdriver.py`) is a check.
+  - Opened by hand, it lists InputSprocket's devices and shows each host
+    controller's sticks, triggers and buttons live, as a game would read
+    them. A key, File > Quit or the close box quits it. Changes also go
+    to `GAMEPAD_LOG`.
+  - With `GAMEPAD_PROBE=test` in the emulator's environment, put it in
+    Startup Items on a disk copy. At start it attaches a virtual
+    controller, runs InputSprocket as a game would, unplugs and replugs
+    the controller, and quits. It writes `probe: PASS` or `FAIL` to
+    `GAMEPAD_LOG`.
+- The driver and the probe are stubs whose data layout must match the
+  emulator's. Each carries its layout (`GAMEPAD_STUB_LAYOUT` in
+  `gamepad.h`), and the emulator refuses another one without calling the
+  guest. It logs `refused the driver` or `refused the probe` to standard
+  error and `GAMEPAD_LOG`. A refused driver fails to load, as with
+  `gamepad false`; a refused probe quits at once. Rebuild both with
+  `mkdriver.py` at the app's commit. `mkdriver.py` reads `gamepad.h`. It stops if the stubs
+  change while the layout number stays the same; the fix is to raise
+  `GAMEPAD_STUB_LAYOUT` and record the new fingerprint.
+- To keep a test emulator off the host's real controllers, start it with
+  `SDL_JOYSTICK_HIDAPI=0 SDL_JOYSTICK_IOKIT=0 SDL_JOYSTICK_MFI=0` in its
+  environment: SDL then sees only the virtual one.
+
 ### Seamless mode and display
 
 - `SEAMLESS_LOG=FILE`: a time-stamped log of seamless mode.
@@ -357,6 +413,12 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   user's screen. Sending the testctl commands after boot is too late:
   the Finder's windows are already up.
 - `VIDEO_LOG=FILE`: what the guest asks the video driver.
+- `CURSOR_LOG=FILE`: each cursor the guest sets, accepted for the host or
+  declined and why, and its hot spot. `CURSOR_DUMP=DIR` writes each new
+  image given to the host as a BMP. Those are programs' images: keep
+  them out of the tree. `hardcursor false` makes QuickDraw draw every
+  pointer in window mode; compare the two. PLAN.md, "Hardware cursor",
+  lists the cursors seen and why each is accepted or declined.
 - `SS_FRAME_STATS=1` (SDL 3 builds): every 5 seconds, a `frame-stats`
   line on standard error. It gives counts a second and milliseconds a
   second for each step of showing a frame, on whichever thread does it:
@@ -367,8 +429,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   - in seamless mode, the host window order.
 
   It also counts torn compares and pictures never shown, and the page
-  faults per texture upload. PLAN.md, under "Frame presentation", shows it
-  in use.
+  faults per texture upload. PLAN.md, under "Frame presentation", says
+  what the steps are; the runs that used it are in the full log
+  (`git show 527f7d1e:PLAN.md`).
 - On macOS the frame reaches the GPU through two pixel-buffer textures,
   written in turn. Standard output says so at each screen set-up
   (`Frame upload: ...`), or why it fell back to `SDL_LockTexture`.
@@ -493,8 +556,10 @@ serial numbers or network addresses.
   - A file changed from upstream gets a "Changed for SheepRazor" line under
     its copyright and an entry in COPYRIGHT.
   - New files say "Part of SheepRazor".
-- **Records:** PLAN.md is the project log. Record findings, measurements
-  and decisions there, with dates.
+- **Records:** PLAN.md holds the plan: architecture, done, open faults,
+  next steps, planned work and decisions. Keep dated entries there to a few
+  lines. Measurements and run-by-run detail go in `<details>` blocks in
+  pull request bodies, and in commit messages, not in PLAN.md.
 - **The user's computer:**
   - While the user is at it, do not post host mouse or keyboard events or
     take focus. Start the emulator in the background (`open -g` on macOS)

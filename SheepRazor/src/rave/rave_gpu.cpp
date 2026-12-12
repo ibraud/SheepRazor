@@ -24,6 +24,7 @@
 #include "prefs.h"
 #include "rave_gpu.h"
 
+#include <cstddef>
 #include <map>
 #include <string>
 #include <vector>
@@ -52,6 +53,7 @@ namespace {
 SDL_GPUDevice *device = NULL;
 bool tried = false;
 std::string why_not = "not tried";
+SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_INVALID;
 SDL_GPUShader *vertex_shader = NULL, *fragment_shader = NULL;
 std::map<uint32, SDL_GPUSampler *> samplers;
 SDL_GPUTexture *white = NULL;
@@ -186,6 +188,7 @@ bool init()
 	const SDL_GPUShaderFormat format = (takes & SDL_GPU_SHADERFORMAT_MSL) ? SDL_GPU_SHADERFORMAT_MSL
 		: (takes & SDL_GPU_SHADERFORMAT_DXIL & have) ? SDL_GPU_SHADERFORMAT_DXIL
 		: (takes & SDL_GPU_SHADERFORMAT_SPIRV) ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_INVALID;
+	shader_format = format;
 
 	vertex_shader = make_shader(format, true, 0);
 	fragment_shader = make_shader(format, false, 1);
@@ -274,14 +277,20 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 	vb.slot = 0;
 	vb.pitch = sizeof(Vertex);
 	vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
-	SDL_GPUVertexAttribute at[5];
+	SDL_GPUVertexAttribute at[6];
 	SDL_zeroa(at);
-	static const SDL_GPUVertexElementFormat formats[5] = {
+	static const SDL_GPUVertexElementFormat formats[6] = {
 		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,
-		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3
+		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT
 	};
-	static const uint32 offsets[5] = { 0, 16, 32, 40, 52 };
-	for (int k = 0; k < 5; k++) {
+	static const uint32 offsets[6] = { 0, 16, 32, 40, 52, 64 };
+	static_assert(offsetof(Vertex, rq) == 64 && sizeof(Vertex) == 68, "Vertex is laid out as the shaders read it");
+	// The DXIL in rave_shaders.h may be older than the shaders' source, and
+	// not read rq; Direct3D is then told of the other five only. Once dxc has
+	// rebuilt the DXIL (tools/rave/mkshaders.py --dxc), RAVE_SHADERS_DXIL_RQ
+	// is 1 and Direct3D gets all six, as it must.
+	const int attributes = shader_format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_RQ ? 5 : 6;
+	for (int k = 0; k < attributes; k++) {
 		at[k].location = k;
 		at[k].format = formats[k];
 		at[k].offset = offsets[k];
@@ -310,7 +319,7 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 	ci.vertex_input_state.vertex_buffer_descriptions = &vb;
 	ci.vertex_input_state.num_vertex_buffers = 1;
 	ci.vertex_input_state.vertex_attributes = at;
-	ci.vertex_input_state.num_vertex_attributes = 5;
+	ci.vertex_input_state.num_vertex_attributes = attributes;
 	ci.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
 	ci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
 	ci.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;

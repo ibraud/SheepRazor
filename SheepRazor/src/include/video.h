@@ -113,6 +113,34 @@ extern rgb_color mac_gamma[256];
 extern uint8 remap_mac_be[256];
 extern uint8 MacCursor[68];
 
+// SheepRazor: the guest's cursor as the host should show it. The driver
+// fills it when the cursor has its hot spot, at the first time the guest
+// shows it after setting it; width 0 means no cursor for the host to show
+// (none set, or the last one set was declined and QuickDraw draws it).
+// MacCursor keeps the 16 x 16 black-and-white form for the older back ends.
+const int VIDEO_CURSOR_MAX = 32;	// Larger cursors are declined
+struct video_cursor {
+	uint32 serial;			// Counts the cursors the guest sets, as CURSOR_LOG numbers them
+	int width, height;
+	int hot_x, hot_y;
+	int inverted;			// Pixels meant to invert the screen behind them; shown black
+	uint32 argb[VIDEO_CURSOR_MAX * VIDEO_CURSOR_MAX];	// 0xAARRGGBB, rows of width pixels; alpha 0 or 255
+};
+extern video_cursor MacCursorImage;
+
+// What the back end does with the guest's cursor. 0, the default, is
+// upstream's behaviour: 16 x 16 black-and-white cursors only, video_set_cursor()
+// called only while video_can_change_cursor().
+enum {
+	VIDEO_CURSOR_COLOR = 1,		// Shows MacCursorImage, colour cursors too, and follows every change of it and of cursorVisible
+	VIDEO_CURSOR_EXACT = 2		// Declines cursors with inverting pixels, which the host cannot draw, and blank ones; QuickDraw draws them
+};
+extern uint32 video_cursor_caps;
+extern volatile bool video_cursor_hidden;	// The host hides its pointer now (mouse grabbed): in window mode, decline every cursor
+extern volatile bool video_cursor_on_host;	// The guest shows a pointer the host draws: in window mode, no grab now, as relative mode would hide it
+
+extern void CursorLog(const char *fmt, ...);	// CURSOR_LOG=file
+
 struct VidLocals{
 	uint16	saveMode;
 	uint32	saveData;

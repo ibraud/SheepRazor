@@ -101,7 +101,7 @@ int seamless_host_menubar_height(void)
 // window a pop-up with no caption or sizing frame, so the host draws no
 // shadow for it and offers no way to move it or snap it. A click in it
 // still brings it to the front at once, where macOS waits for the guest
-// (see PLAN.md, the Windows 11 host track).
+// (see PLAN.md, "Host platforms").
 void seamless_setup_window(SDL_Window *)
 {
 }
