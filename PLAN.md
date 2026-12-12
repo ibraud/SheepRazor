@@ -2586,6 +2586,26 @@ disk-clean-904.hfv.
     - **Timing.** After this item, boot times and Ticks rates are to be
       taken under the shared timing lock, with the load average recorded.
       This item's rates were taken without it, under the loads given.
+18. **main merged into newworld (2026-12-11).** newworld was 26 commits
+    ahead of main and 90 behind; main came in with a merge commit, with no
+    rebase. There were no conflicts: git merged COPYRIGHT, PLAN.md,
+    README.md, the Xcode project, main_unix.cpp, sheepshaver_glue.cpp,
+    ppc-cpu.cpp, ppc-cpu.hpp and ppc-execute.cpp by itself. The files both
+    sides changed were then read by hand:
+    - powerpc_cpu: newworld adds a method (`registers()`) and no member, so
+      the layout the Windows dyngen templates depend on is unchanged.
+    - The JIT still sends opcode 6 (EmulOps and EXEC_NATIVE) through
+      execute_sheep, where the pseudo-kernel's trap is caught, and leaves sc
+      to the interpreter. main's JIT changes (native floating point, icbi
+      held until isync, the frame-buffer range, block dispatch) touch
+      neither path.
+    - icbi: main's JIT now keeps icbi lines pending until isync, as the
+      interpreter already did. The only guest code the pseudo-kernel
+      writes, the ROM shadow, is written at start, before anything is
+      compiled.
+    - main carries the spinlock fix (#10), so newworld builds no longer need
+      it cherry-picked.
+    - The merged build's boots: not run yet.
 
 ### Icons from the logo (2026-12-10)
 
