@@ -36,6 +36,12 @@ Copyright holders
       ppc_jit_aarch64_invalidate_range() follow SheepStation's function of
       that name; the code behind it is written here. SheepStation was
       otherwise read as a reference and is not merged into this tree.
+  * Sierra Burkhart
+      PocketShaver (https://github.com/sierra760/PocketShaver). The video
+      driver's status calls in video.cpp (GetNextResolution,
+      GetVideoParameters, GetModeTiming) clear the flag and reserved fields
+      they return, as in PocketShaver's commit 0c30b2f4, instead of leaving
+      what the caller had there. The idea only; the code is written here.
   * Isaac Braud
       SheepRazor: seamless mode, multiple guest displays, testctl, the RAVE
       engine, the OpenGL library for the guest, the InputSprocket gamepad

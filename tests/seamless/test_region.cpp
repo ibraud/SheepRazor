@@ -270,6 +270,20 @@ static int test_auto_desktop(void)
 		for (int i = 0; i < 40; i++) { s.run(28, false); s.run(2, true); }
 		AUTO_CHECK(s.ons == 0, "on for a background process's menu bar");
 	}
+	{	// Program mode over with the menu bar still hidden (a DrawSprocket
+		// game quitting): handed over, it ends once with the menu bar's
+		// return, not turned on again in between
+		AutoSim s;
+		s.desktop = true;				// On for program mode
+		s.run(600, true);
+		AUTO_CHECK(s.a.Hidden() && !s.a.Owned() && s.ons == 0, "took desktop mode for program mode's");
+		s.a.Adopt();
+		s.run(17, true);
+		s.run(seamless::AutoDesktop::LEAVE_TICKS - 1, false);
+		AUTO_CHECK(s.desktop, "off before a second and a half with the menu bar back");
+		s.run(1, false);
+		AUTO_CHECK(!s.desktop && s.ons == 0 && s.offs == 1, "not off once with the menu bar back");
+	}
 	{	// A run longer than GLITCH_TICKS counts from its start, and a short
 		// one inside it as more of the same
 		AutoSim s;
@@ -285,10 +299,54 @@ static int test_auto_desktop(void)
 	return fails;
 }
 
+// Smaller standard sizes for programs, and how a guest screen of one is
+// placed on a display-sized window and the pointer mapped into it
+static int test_program_modes(void)
+{
+	int fails = 0;
+	#define MODE_CHECK(cond, what) do { if (!(cond)) { printf("FAIL: program modes: %s\n", what); fails++; } } while (0)
+	int ws[8], hs[8];
+	MODE_CHECK(seamless::StandardModes(3440, 1418, ws, hs, 8) == 6 && ws[5] == 1600 && hs[5] == 1200, "3440x1418: not all six");
+	MODE_CHECK(seamless::StandardModes(1470, 926, ws, hs, 8) == 4 && ws[3] == 1152 && hs[3] == 870, "1470x926: not 640x480 to 1152x870");
+	MODE_CHECK(seamless::StandardModes(1024, 768, ws, hs, 8) == 2 && ws[1] == 800, "1024x768: the display's own size offered again");
+	MODE_CHECK(seamless::StandardModes(1280, 800, ws, hs, 8) == 3, "1280x800: not 640x480, 800x600 and 1024x768");
+	MODE_CHECK(seamless::StandardModes(3440, 1418, ws, hs, 2) == 2, "more than asked for");
+	MODE_CHECK(seamless::StandardModes(600, 400, ws, hs, 8) == 0, "a size that does not fit");
+
+	// 640x480 on a 3440x1430 window: fills the height, centred
+	seamless::FitRect f = seamless::FitScreen(3440, 1430, 1, 640, 480, false);
+	MODE_CHECK(f.x == 767 && f.y == 0 && f.w == 1906 && f.h == 1430, "640x480 on 3440x1430 not 1906x1430 at 767,0");
+	int gx, gy;
+	seamless::FitToGuest(f, 640, 480, 1720, 715, gx, gy);
+	MODE_CHECK(gx == 320 && gy == 240, "the middle of the window not the middle of the screen");
+	seamless::FitToGuest(f, 640, 480, 0, 0, gx, gy);
+	MODE_CHECK(gx == 0 && gy == 0, "the band on the left not clamped to the first column");
+	seamless::FitToGuest(f, 640, 480, 3439, 1429, gx, gy);
+	MODE_CHECK(gx == 639 && gy == 479, "the band on the right not clamped to the last column");
+	seamless::FitToGuest(f, 640, 480, f.x + f.w, f.y + f.h, gx, gy);
+	MODE_CHECK(gx == 639 && gy == 479, "the edge of the picture beyond the screen");
+
+	// scale_integer: twice, centred both ways
+	f = seamless::FitScreen(3440, 1430, 1, 640, 480, true);
+	MODE_CHECK(f.x == 1080 && f.y == 235 && f.w == 1280 && f.h == 960, "integer 640x480 on 3440x1430 not 1280x960 at 1080,235");
+
+	// A Retina display, 2 pixels a point: 1512x945 points, 3024x1890 pixels
+	f = seamless::FitScreen(1512, 945, 2, 640, 480, false);
+	MODE_CHECK(f.x == 126 && f.y == 0 && f.w == 1260 && f.h == 945, "640x480 at density 2 not 1260x945 points at 126,0");
+	f = seamless::FitScreen(1512, 945, 2, 640, 480, true);
+	MODE_CHECK(f.w == 960 && f.h == 720 && f.x == 276 && f.y == 112.5f, "integer 640x480 at density 2 not 3x in pixels");
+
+	// A wide guest screen on a tall window: fills the width
+	f = seamless::FitScreen(800, 800, 1, 640, 480, false);
+	MODE_CHECK(f.x == 0 && f.y == 100 && f.w == 800 && f.h == 600, "640x480 on 800x800 not 800x600 at 0,100");
+	#undef MODE_CHECK
+	return fails;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "--pure")) {
-		int f = test_raises() + test_auto_desktop();
+		int f = test_raises() + test_auto_desktop() + test_program_modes();
 		printf(f ? "FAILED\n" : "ok\n");
 		return f ? 1 : 0;
 	}

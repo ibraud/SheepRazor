@@ -149,6 +149,9 @@ Code and ideas from other projects:
   `70b399bb`, unchanged). SheepStation was also read as a reference for the
   JIT's code invalidation and for NewWorld ROM support. No other
   SheepStation code is in this tree.
+- **PocketShaver** by Sierra Burkhart ([sierra760/PocketShaver](https://github.com/sierra760/PocketShaver)):
+  the video driver's status calls clear the flag and reserved fields they
+  return (commit `0c30b2f4`). The idea only; the code is written here.
 - **zydeco's rootless mode** for Basilisk II: the idea behind the first,
   single-window stage of seamless mode. No code was taken.
 
@@ -267,6 +270,7 @@ In the prefs file:
 | `hardcursor false` | In window mode, QuickDraw draws every pointer into the frame, as upstream does. The default, `true`, lets the host draw each pointer it can show exactly. Ctrl-F5 does not grab the mouse while the host draws the pointer |
 | `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
+| `seamlessmodes false` | In seamless mode, offer only the display's size, not the standard smaller ones (640x480 to 1600x1200) shown scaled to fit (macOS; not yet on Windows) |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
 | `gamepad true` | Trial: offer the host's game controllers to InputSprocket games |
@@ -302,6 +306,18 @@ A program that hides the guest's menu bar, as full-screen games do, gets
 the same desktop mode on its own, and the program's end takes it away
 again. Turned on or off by hand meanwhile, desktop mode is left as the
 user set it. `autodesktop false` turns this off.
+
+Besides the display's own size, the main display offers the standard
+sizes smaller than it: 640x480, 800x600, 1024x768, 1152x870, 1280x1024
+and 1600x1200. A game or the Monitors control panel can pick one. The
+guest screen is then shown in desktop mode, scaled to fit the display with
+its proportions kept (black bands at the sides or top and bottom;
+`scale_integer true` scales by whole steps only), and the pointer is kept
+to it. Ctrl-F2 does nothing meanwhile, except after the program's
+full-screen Space was left from the host side, where it goes back there.
+Back at the display's size, seamless
+mode is as before. At start-up the guest always takes the display's size.
+`seamlessmodes false` offers the display's size only.
 
 `screen seamless/overlay` is the simpler earlier stage: one transparent
 host window carries all guest windows. [PLAN.md](PLAN.md) lists what is

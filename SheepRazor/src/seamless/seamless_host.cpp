@@ -102,10 +102,11 @@ static std::vector<Display> disp;
 static bool replace_all = false;		// Place every host window again at the next frame
 
 // Desktop mode: the guest screen has a full-screen Space of its own (or a
-// test says to act as if it had)
+// test says to act as if it had), or a program has the guest's main display
+// at its own size (program mode), shown in the overlay
 static bool in_space(void)
 {
-	return space_mode || debug_space;
+	return space_mode || debug_space || program_mode;
 }
 
 // A piece of the window (the first, where there are several)
