@@ -1,5 +1,6 @@
 dnl Process this file with autoconf to produce a configure script.
 dnl Written in 2002 by Christian Bauer
+dnl Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
 
 AC_INIT([SheepShaver], 2.3, [Christian.Bauer@uni-mainz.de], SheepShaver)
 AC_CONFIG_SRCDIR(main_windows.cpp)
@@ -288,6 +289,7 @@ if [[ "x$WANT_SDL_VERSION_MAJOR" = "x3" ]]; then
   SDL_CFLAGS=`pkg-config sdl3 --cflags`
   SDL_LIBS=`pkg-config sdl3 --libs | sed -e 's/-lSDL3/-lSDL3.dll/'`
   AC_DEFINE([USE_SDL3], [1], [Use SDL3])
+  AC_DEFINE([ENABLE_SEAMLESS], [1], [Define to build seamless mode (needs SDL3)])
 else
   SDL_CFLAGS=`sdl2-config --cflags`
   SDL_LIBS=`sdl2-config --static-libs`
