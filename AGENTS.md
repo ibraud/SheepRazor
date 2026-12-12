@@ -335,6 +335,11 @@ take a file path.
   Presents during which OpenGL or RAVE wrote into the frame are left out.
   In window mode it also reads back what was drawn, every 5 seconds, and
   compares that with the frame, where the window shows it one to one.
+- In window mode the frame is checked for changes 4 ms after each VBL's
+  present, so a picture the guest draws just after its VBL is shown at the
+  next one. `SS_FRAME_WAKE=timer` checks on the redraw thread's own 60 Hz
+  timer instead, as before, which drifts against the VBLs. Compare the two
+  when pictures go missing or come late in window mode.
 - Compare against `screen seamless/overlay` and window mode. Ctrl-F2
   shows what the guest itself drew.
 - With `testctl` set:
