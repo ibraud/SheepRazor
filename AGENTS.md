@@ -22,9 +22,9 @@ Read these alongside this file:
 | Host | State |
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
-| macOS on Intel | Upstream supports it. Not built on this fork. |
-| Linux | `SheepRazor/src/Unix` lists the new sources, but this fork has not been built there. The AArch64 JIT is not wired up on Linux yet. |
-| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. |
+| macOS on Intel | Upstream supports it. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon (2026-12-12); not run on Intel hardware or with a guest. |
+| Linux | Built on x86-64 (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter (2026-12-12); no guest run yet. The AArch64 JIT is not wired up on Linux yet. |
+| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -90,6 +90,10 @@ make
 ```
 
 Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
+The default real addressing maps page zero, which needs `vm.mmap_min_addr`
+at 0 (set as root). Otherwise configure with `--enable-addressing=direct`
+and keep `jit false`: on x86 the dyngen JIT's precompiled templates assume
+real addressing.
 Upstream's notes are in [README.upstream.md](README.upstream.md).
 
 ### Windows
@@ -338,8 +342,8 @@ inputs, and compares a digest of each instruction's results with
 is right. It needs the built app, but no ROM or disk, and opens no window.
 
 - `tests/isa/run.sh check`: exit 0 when every line matches. It runs the
-  interpreter, alone and inside a block, and, on Apple silicon, the JIT
-  the same two ways. A line that differs prints the inputs and both
+  interpreter, alone and inside a block, and the JIT the same two ways
+  where the build has one: the AArch64 JIT, or dyngen on x86. A line that differs prints the inputs and both
   results of its first differing case.
 - `tests/isa/run.sh dump INSTRUCTION...`: every case's inputs and
   results. Compare two builds' dumps to see what changed.
@@ -361,6 +365,15 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   not.
 - Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
   and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
+- Hosts. The baseline is recorded on macOS on Apple silicon.
+  - Windows, 32-bit: build as under Windows, then `sh tests/isa/run.sh
+    check` in an MSYS2 shell. Its floating point runs on the x87.
+  - Linux on x86-64: build as under Linux, then `run.sh check`. With
+    direct addressing the test skips the dyngen JIT legs and says why.
+  - macOS on x86-64: `xcodebuild` as above with `ARCHS=x86_64`, its own
+    `-derivedDataPath`, and an x86_64 SDL3 named in `HEADER_SEARCH_PATHS`
+    and `OTHER_LDFLAGS`; then `run.sh --bin PATH check`. On Apple silicon
+    it runs under Rosetta 2, not on Intel hardware.
 
 ### GPU, RAVE and OpenGL
 

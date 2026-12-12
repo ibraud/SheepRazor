@@ -427,7 +427,8 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   need binds to the extra buttons; InputSprocket's configure dialog has no
   panel for the pad. Windows cross-builds but has not run; Linux is
   unbuilt. 2026-12-11.
-- No Intel or universal macOS build; no run on macOS before 27.
+- No Intel or universal macOS build (an x86_64 one passes the instruction
+  tests under Rosetta); no run on macOS before 27.
 - AltiVec floating point in the JIT differs from the interpreter: NaN
   quieting in vmaxfp and vminfp, which NaN vmaddfp returns, NaN signs and
   the sign of a zero in vnmsubfp. Listed in `tests/isa/exceptions.txt`
@@ -550,13 +551,22 @@ finds changes; it does not show which result is correct. The work is in
 - One line per instruction, variant and input class (edge, rand, fp,
   fpx); each case starts from a full state, and the digest covers every
   register and a memory window, over every register-aliasing shape.
-- Ways of running: the interpreter and the AArch64 JIT, each alone and
-  inside a block. The dyngen JIT has no leg yet.
+- Ways of running: the interpreter and the JIT (AArch64, or dyngen on
+  x86), each alone and inside a block. Passing on macOS arm64, Windows
+  32-bit, Linux x86-64 (interpreter) and macOS x86-64 under Rosetta.
 - One baseline, recorded from the interpreter; host differences go in
-  `tests/isa/exceptions.txt` with a reason. On 32-bit x86, the
-  interpreter's vmaddfp and vnmsubfp may round twice where Apple silicon
-  fuses them, and x87 registers may quiet signalling NaNs that pass
-  through FP moves and loads; not yet run on Windows.
+  `tests/isa/exceptions.txt` with a reason: x87 and SSE NaN rules, and
+  no fused multiply-add on x86.
+- Found on x86, not yet changed: the dyngen JIT leaves FPSCR unchanged
+  after FP arithmetic, and in AltiVec FP rounds vA*vC before adding,
+  flushes denormal inputs and takes NaNs in SSE's order. op_cvt_fp2si
+  converts to int64 unchecked, so vctsxs and vctuxs saturate large values
+  low. glibc's floorf, ceilf and truncf leave a signalling NaN unquieted
+  (vrfim, vrfip, vrfiz). On Linux x86 the precompiled dyngen templates
+  need real addressing; under direct addressing the JIT's memory accesses
+  miss. The arm64 baseline is wrong in fctiw ties (no mathlib_lrint), the
+  zero signs of fnmadd and fnmsub (clang contracts them) and vlogefp of a
+  signalling NaN (Apple's log2f).
 
 ### Other planned work
 

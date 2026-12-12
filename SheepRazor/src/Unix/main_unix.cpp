@@ -1025,7 +1025,7 @@ int main(int argc, char **argv)
 	SysInit();
 
 #ifdef ENABLE_GTK3
-	if (!gui_connection) {
+	if (!gui_connection && !getenv("SS_ISA_TEST")) {	// the instruction tests need no display
 		// Init GTK
 		app = gtk_application_new (GetString(STR_APP_ID), G_APPLICATION_FLAGS_NONE);
 		g_set_prgname (GetString(STR_APP_DISPLAY_NAME));
@@ -1035,7 +1035,7 @@ int main(int argc, char **argv)
 		ret = g_application_run (G_APPLICATION (app), argc, argv);
 	}
 #elif defined(ENABLE_GTK)
-	if (!gui_connection) {
+	if (!gui_connection && !getenv("SS_ISA_TEST")) {
 	// Init GTK
 		gtk_set_locale();
 		gtk_init(&argc, &argv);
@@ -2475,6 +2475,10 @@ void ErrorAlert(const char *text)
 			return;
 	}
 #ifdef ENABLE_GTK
+	if (getenv("SS_ISA_TEST")) {	// no display for the instruction tests
+		printf(GetString(STR_SHELL_ERROR_PREFIX), text);
+		return;
+	}
 #ifndef USE_SDL_VIDEO
 	if (x_display == NULL) {
 		printf(GetString(STR_SHELL_ERROR_PREFIX), text);
@@ -2501,6 +2505,10 @@ void WarningAlert(const char *text)
 			return;
 	}
 #ifdef ENABLE_GTK
+	if (getenv("SS_ISA_TEST")) {	// no display for the instruction tests
+		printf(GetString(STR_SHELL_WARNING_PREFIX), text);
+		return;
+	}
 #ifndef USE_SDL_VIDEO
 	if (x_display == NULL) {
 		printf(GetString(STR_SHELL_WARNING_PREFIX), text);
