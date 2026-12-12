@@ -9,6 +9,8 @@
 # may be a glob ('*' and '?') or a comma list of globs. tests/isa/run.sh
 # check reports an exception that this host and its legs no longer need.
 # An exception hides the whole line for that engine, so keep each narrow.
+# ENGINE OS-ARCH/interp-block covers the test's own check that the long
+# routine leaves what the op alone leaves.
 
 # Open fault: AltiVec floating point, where the JIT and the interpreter
 # differ (found by this test on 2026-12-11)
@@ -16,3 +18,26 @@ vmaxfp,vminfp fpx *-arm64/jit* Open fault: the interpreter returns a signalling 
 vmaddfp fpx *-arm64/jit* Open fault: with NaNs in both vA and vC, the interpreter returns vC's (once vA's, negated) and the JIT vA's
 vnmsubfp fp *-arm64/jit* Open fault: when vA*vC equals vB, the interpreter gives -0 and the JIT +0
 vnmsubfp fpx *-arm64/jit* Open fault: the interpreter negates a NaN from vC and the default NaN, the JIT only a NaN from vA; with several NaNs they pick different ones; zeros as in the fp class
+
+# Open fault: the dyngen JIT (x86 hosts) leaves FPSCR unchanged after
+# floating-point arithmetic: no FPRF, FR, FI or exception bits
+fadd*,fsub*,fmul*,fdiv*,fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/jit* Open fault: the dyngen JIT does not update FPSCR after floating-point arithmetic
+
+# Open fault: AltiVec floating point, where the dyngen JIT and the
+# interpreter differ
+vaddfp,vsubfp,vmaddfp,vnmsubfp fp,fpx windows-x86/jit* Open fault: the dyngen JIT rounds vA*vC before adding, treats denormal inputs as zero (VSCR[NJ]) and takes NaNs in SSE's order; the interpreter does none of these
+
+# Open faults that show on x86 hosts, where the baseline (recorded on
+# macos-arm64) is the one in the wrong or the code's result is undefined
+fctiw,fctiw[.] fp,fpx windows-x86/* Open fault in the baseline: without mathlib_lrint (arm64) the interpreter rounds ties away from zero; x86 rounds them to even, as PowerPC does
+vctsxs,vctuxs fp,fpx windows-x86/* Open fault: op_cvt_fp2si converts to int64 unchecked; from 2^63 up, x86 gives INT64_MIN, so large positive values saturate low (vctsxs to 0x80000000, vctuxs to 0)
+
+# x87 (32-bit x86): the interpreter's floating point runs on the x87 unit
+fmr*,fabs*,fneg*,fnabs*,fsel* fpx windows-x86/* x87: loading a double (fld) quiets a signalling NaN, so moves and fsel return it quiet
+f*,lf*,stf* * windows-x86/interp-block x87: the long routine's fmr copies quiet a signalling NaN in any FPR, as the fmr row shows
+fadd*,fsub*,fmul*,fdiv* fpx windows-x86/* x87: of two NaN operands the one with the larger significand wins, not frA's
+fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/* x87: no fused multiply-add (the product is rounded to long double), so the last bit can differ; NaNs as for fadd. Where the zero's sign differs, x87 is right and the baseline wrong (clang contracts -(a*c+b) into FNMADD)
+fres*,frsqrte* fp,fpx windows-x86/* x87: GCC keeps excess precision, so the result is not rounded to single (nor overflows to infinity); the default NaN is negative (fff8...)
+vaddfp,vsubfp,vmaddfp,vnmsubfp fpx windows-x86/interp* x87: of two NaN operands the one with the larger significand wins
+vexptefp,vlogefp fp,fpx windows-x86/* estimates from the C library's exp2f and log2f: MinGW's differ from Apple's in the last bit, and its log2f quiets a signalling NaN that Apple's returns as it is
+vrefp,vrsqrtefp fp,fpx windows-x86/* estimates: the interpreter divides in x87 precision, with a negative default NaN; the dyngen JIT uses SSE's rcpps and rsqrtps (12 bits, within the 1/4096 PowerPC allows) and treats denormal inputs as zero

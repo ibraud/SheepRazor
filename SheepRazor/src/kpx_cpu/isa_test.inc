@@ -1844,6 +1844,20 @@ static void isa_read_exceptions(const char *path, std::vector<isa_exception> &ou
 	fclose(f);
 }
 
+// The exception for KEY ("ROW CLASS") on ENG ("HOST/LEG"), or NULL
+static const isa_exception *isa_find_exception(std::vector<isa_exception> &exc, const std::string &key, const std::string &eng)
+{
+	const size_t sp = key.find(' ');
+	const std::string row = key.substr(0, sp), cls = key.substr(sp + 1);
+	for (size_t e = 0; e < exc.size(); e++)
+		if (isa_glob_list(exc[e].row.c_str(), row.c_str()) && isa_glob_list(exc[e].cls.c_str(), cls.c_str())
+			&& isa_glob_list(exc[e].engine.c_str(), eng.c_str())) {
+			exc[e].used = true;
+			return &exc[e];
+		}
+	return NULL;
+}
+
 static std::string isa_line_text(const isa_line &l)
 {
 	char buf[40];
@@ -1952,6 +1966,15 @@ int isa_tester::main(const char *mode_name)
 	}
 
 	int errors = coverage();
+
+	// Exceptions cover the legs compared with the baseline, and the long
+	// routine's own check (HOST/interp-block): a host whose interpreter
+	// changes what the routine's fmr copies, for one
+	std::vector<isa_exception> exc;
+	if (mode != RECORD && exc_file && *exc_file)
+		isa_read_exceptions(exc_file, exc);
+	std::map<std::string, const isa_exception *> block_excepted;
+	size_t block_details = 0;	// the long routine's faults have their own room in details
 
 	// The absolute branches' target, in low memory
 	{
@@ -2148,10 +2171,19 @@ int isa_tester::main(const char *mode_name)
 							}
 							if (l != LEG_INTERP && memcmp(&out[l], &out[LEG_INTERP], sizeof(isa_state))) {
 								const std::string dk = key + " " + isa_leg_names[l];
-								if (l == LEG_INTERP_BLOCK)
-									errors++;
-								if (!detail_seen[dk] && details.size() < 64) {
+								const isa_exception *bx = NULL;
+								if (l == LEG_INTERP_BLOCK) {
+									bx = isa_find_exception(exc, key, engine + "/" + isa_leg_names[l]);
+									if (bx)
+										block_excepted[key] = bx;
+									else
+										errors++;
+								}
+								const bool room = l == LEG_INTERP_BLOCK ? block_details < 32 : details.size() - block_details < 64;
+								if (!bx && !detail_seen[dk] && room) {
 									detail_seen[dk] = true;
+									if (l == LEG_INTERP_BLOCK)
+										block_details++;
 									isa_detail dt;
 									dt.key = key;
 									dt.leg = l;
@@ -2260,6 +2292,9 @@ int isa_tester::main(const char *mode_name)
 		print_inputs("ISA-TEST:      ", isa_rows[dt.row], shapes[dt.shape], dt.op, dt.in, dt.bias_in);
 		isa_print_diff("alone", dt.ref, "long", dt.got, dt.bias_out);
 	}
+	for (std::map<std::string, const isa_exception *>::const_iterator i = block_excepted.begin(); i != block_excepted.end(); ++i)
+		fprintf(stderr, "ISA-TEST: excepted %s %s/%s: %s\n", i->first.c_str(), engine.c_str(),
+				isa_leg_names[LEG_INTERP_BLOCK], i->second->reason.c_str());
 
 	if (mode == DUMP)
 		return errors ? 2 : 0;
@@ -2309,9 +2344,6 @@ int isa_tester::main(const char *mode_name)
 		fprintf(stderr, "ISA-TEST: cannot read %s\n", file);
 		return 2;
 	}
-	std::vector<isa_exception> exc;
-	if (exc_file && *exc_file)
-		isa_read_exceptions(exc_file, exc);
 	int fails = 0;
 	bool hint = false;
 	for (int l = 0; l < LEG_COUNT; l++) {
@@ -2330,15 +2362,7 @@ int isa_tester::main(const char *mode_name)
 				match++;
 				continue;
 			}
-			const size_t sp = i->first.find(' ');
-			const std::string row = i->first.substr(0, sp), cls = i->first.substr(sp + 1);
-			const isa_exception *ex = NULL;
-			for (size_t e = 0; e < exc.size() && !ex; e++)
-				if (isa_glob_list(exc[e].row.c_str(), row.c_str()) && isa_glob_list(exc[e].cls.c_str(), cls.c_str())
-					&& isa_glob_list(exc[e].engine.c_str(), eng.c_str())) {
-					exc[e].used = true;
-					ex = &exc[e];
-				}
+			const isa_exception *ex = isa_find_exception(exc, i->first, eng);
 			if (ex) {
 				fprintf(stderr, "ISA-TEST: excepted %s %s: %s\n", i->first.c_str(), eng.c_str(), ex->reason.c_str());
 				excepted++;
@@ -2379,7 +2403,7 @@ int isa_tester::main(const char *mode_name)
 			continue;
 		bool here = false;
 		for (int l = 0; l < LEG_COUNT; l++)
-			if (legs[l] && l != LEG_INTERP_BLOCK)
+			if (legs[l])
 				here |= isa_glob_list(exc[e].engine.c_str(), (engine + "/" + isa_leg_names[l]).c_str());
 		if (here)
 			fprintf(stderr, "ISA-TEST: exception not needed here: %s %s %s\n",
