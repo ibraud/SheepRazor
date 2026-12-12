@@ -4813,6 +4813,46 @@ Possible follow-up: SDL can show inverting pixels in a monochrome cursor
 on Windows and X11. There the I-beam and the crosshairs could go to the
 host too.
 
+Merged with main `527f7d1e`, 2026-12-11 (more guest displays, the
+seamless grab, Ctrl-F5):
+- Hot spot: still the low-memory `Mouse` less the Draw position. Draw
+  positions are the display's own and `Mouse` is global (main saw the
+  cursor drawn at 559,399 on a display 3440 pixels to the right), so on
+  another display the GDevice's origin is added: the device whose pixel
+  map is the display's frame, from the device list. Main's "hotspot
+  kept" lines are gone with the guess they watched.
+- The host pointer shows while the guest shows its cursor on any
+  display (`VideoCursorShown`), as main does.
+- Grab: the refusal while the host draws the pointer, the let-go and the
+  decline of every Set while grabbed are window mode only. Seamless mode
+  keeps main's rule: Ctrl-F5 and the automatic grab only for a program
+  that replaced the mouse handler. The hotkey goes through main's
+  `hotkey_mouse_grab` with `hardcursor` too, and a refused grab no longer
+  counts as letting go by hand.
+- Checked on the merge (`3a7f97d4`): built, `tests/seamless/run.sh`
+  passes. Window mode could not be booted hidden. On macOS, SDL's
+  offscreen driver makes no window: with `SDL_WINDOW_METAL`, which the
+  window gets whenever Metal is available, "Metal support is either not
+  configured in SDL or not available in current SDL video driver"; without
+  it, "Could not initialize OpenGL / GLES library". So one hidden seamless
+  boot, `jit false`, with two guest displays (3440 x 1430, and 1512 x 949
+  at 3440,215):
+  - 69 Sets, all accepted (seamless mode takes the watch, its 2 inverting
+    pixels black); 25 Draws shown, all on display 1;
+  - hot spots 1,1 (arrow) and 8,8 (watch); the 3 host images exact,
+    pixel for pixel;
+  - testctl `cursor`: guest 1, host 1, displays 1 0, hot 1 1; not
+    grabbed; no arrow in the frame at the pointer;
+  - `VIDEO_LOG`: each cursor given to display 2 as well (30 times), never
+    drawn there;
+  - shut down by the guest; the outside guard killed nothing.
+- With two displays the origin search ran and gave 0,0 for display 1.
+  The origin of another display is not exercised: the pointer never went
+  there.
+- Not tested after the merge: window mode itself, this branch's subject;
+  a cursor on a second display; the seamless grab for a program that
+  replaced the mouse handler; Ctrl-F5 by hand.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
