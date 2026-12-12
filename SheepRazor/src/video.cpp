@@ -215,8 +215,14 @@ static int16 extra_mode_change(VidLocals *csSave, uint32 param)
 
 // Only the SDL3 video driver (video_sdl3.cpp) can offer the guest a new
 // size for its display. Builds with another driver offer none.
+// video_display_size_id() is the ID of the resolution that is the size of
+// the host display, in seamless mode, which also offers smaller standard
+// ones: that one is marked the default. 0 when there is no such mode.
 #if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
 bool video_new_display_size(int w, int h) { return false; }
+uint32 video_display_size_id(void) { return 0; }
+#else
+extern uint32 video_display_size_id(void);
 #endif
 
 static ExtraDisplay *extra_display(int index)
@@ -403,6 +409,22 @@ static bool UseHardwareCursor(void)
 // the guest asks the driver.
 static uint32 hidden_mode_id = 0;		// The mode of the previous display size: still in use, no longer offered
 static inline uint32 ctx_hidden_id(void) { return ctx->x ? ctx->x->hidden_id : hidden_mode_id; }
+
+// The smaller standard sizes seamless mode offers (see video_display_size_id)
+// are held back while the Display Manager picks a mode for the main display:
+// from start-up, and from a change of the display's size, until it saves its
+// pick (SavePreferredConfiguration). Offered then, they made it pick
+// 1152x870 at start-up, whatever was saved: the size Apple's display of the
+// kind the driver reports (kMultiModeCRT3Connect) starts at. Held back, it
+// sees what it has always seen, the display's size alone.
+static bool standard_held = true;
+static inline bool mode_held(uint32 id)
+{
+	if (!standard_held || !ctx->primary)
+		return false;
+	const uint32 size_id = video_display_size_id();
+	return size_id && id != size_id;
+}
 static uint32 connect_service_id = 0;
 static volatile bool connect_pending = false;
 static FILE *video_log = NULL;
@@ -541,6 +563,10 @@ void VideoConnectInterrupt(void)
 			return;
 		hidden_mode_id = old_id;
 		connect_generation++;
+		if (video_display_size_id() && !standard_held) {
+			standard_held = true;
+			VideoLog("standard sizes held back until the Display Manager has picked a mode");
+		}
 	}
 	int16 err = VSLDoInterruptService(connect_service_id);
 	VideoLog("connect interrupt raised, result %d", err);
@@ -549,6 +575,7 @@ void VideoConnectInterrupt(void)
 static int16 VideoOpen(uint32 pb, VidLocals *csSave)
 {
 	D(bug("Video Open\n"));
+	standard_held = true;			// Until the Display Manager has picked a mode (see mode_held)
 
 	// Set up VidLocals
 	csSave->saveBaseAddr = screen_base;
@@ -893,6 +920,11 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			D(bug("SavePreferredConfiguration\n"));
 			save_conf_id = ReadMacInt32(param + csData);
 			save_conf_mode = ReadMacInt16(param + csMode);
+			VideoLog("preferred configuration saved: mode %02x, depth %02x", (unsigned)save_conf_id, (unsigned)save_conf_mode);
+			if (ctx->primary && standard_held && video_display_size_id()) {
+				standard_held = false;
+				VideoLog("standard sizes offered from now on");
+			}
 			return noErr;
 
 		case cscSetHardwareCursor: {
@@ -1076,7 +1108,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 // Search for given AppleID in mode table
 static bool has_mode(uint32 id)
 {
-	if (id == ctx_hidden_id())
+	if (id == ctx_hidden_id() || mode_held(id))
 		return false;
 	VideoInfo *p = VModes;
 	while (p->viType != DIS_INVALID) {
@@ -1249,6 +1281,11 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 
 		case cscGetNextResolution: {
 			D(bug("GetNextResolution \n"));
+			// The flags and the reserved field after them are ours to fill:
+			// nothing set (as PocketShaver does, see COPYRIGHT), whatever
+			// the caller left there
+			WriteMacInt32(param + csResolutionFlags, 0);
+			WriteMacInt32(param + csResolutionFlags + 4, 0);
 			unsigned int work_id = ReadMacInt32(param + csPreviousDisplayModeID);
 			switch (work_id) {
 				case kDisplayModeIDCurrent:
@@ -1338,6 +1375,18 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 					break;
 				}
 			}
+			{
+				// The size is the mode table's, where it has the ID: seamless
+				// mode gives 1152x870 the ID of 1152x900 (APPLE_1152x900)
+				uint32 x, y;
+				get_size_of_resolution(work_id, x, y);
+				if (x && y) {
+					WriteMacInt32(param + csHorizontalPixels, x);
+					WriteMacInt32(param + csVerticalLines, y);
+				}
+			}
+			VideoLog("resolution %02x: %dx%d, depths to %d", work_id, (int)ReadMacInt32(param + csHorizontalPixels),
+				(int)ReadMacInt32(param + csVerticalLines), (int)ReadMacInt16(param + csMaxDepthMode));
 			return noErr;
 		}
 
@@ -1408,6 +1457,7 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 							break;
 					}
 					WriteMacInt32(param + csPageCount, 1);
+					WriteMacInt32(param + csDeviceType + 4, 0);	// csReserved (as PocketShaver)
 					return noErr;
 				}
 			}
@@ -1416,9 +1466,11 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 		case cscGetModeTiming:
 			D(bug("GetModeTiming mode %08lx\n", ReadMacInt32(param + csTimingMode)));
 			WriteMacInt32(param + csTimingFormat, kDeclROMtables);
+			WriteMacInt32(param + csTimingReserved, 0);		// (as PocketShaver)
 			WriteMacInt32(param + csTimingFlags, (1<<kModeValid)|(1<<kModeSafe)|(1<<kShowModeNow));		// Mode valid, safe, default and shown in Monitors panel
 			for (int i=0; VModes[i].viType!=DIS_INVALID; i++) {
-				if (ReadMacInt32(param + csTimingMode) == VModes[i].viAppleID && VModes[i].viAppleID != ctx_hidden_id()) {
+				if (ReadMacInt32(param + csTimingMode) == VModes[i].viAppleID && VModes[i].viAppleID != ctx_hidden_id()
+				 && !mode_held(VModes[i].viAppleID)) {
 					uint32 timing = timingUnknown;
 					uint32 flags = (1<<kModeValid) | (1<<kShowModeNow);
 					switch (VModes[i].viAppleID) {
@@ -1457,6 +1509,12 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 							timing = timingUnknown;
 							break;
 					}
+					// Seamless mode offers standard sizes smaller than the
+					// display beside the display's own: that one is the
+					// default, the one the Display Manager goes to when the
+					// display changes
+					if (ctx->primary && VModes[i].viAppleID == video_display_size_id())
+						flags |= (1<<kModeDefault);
 					WriteMacInt32(param + csTimingData, timing);
 					WriteMacInt32(param + csTimingFlags, flags);
 					return noErr;

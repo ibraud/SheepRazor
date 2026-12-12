@@ -57,6 +57,7 @@ prefs_desc common_prefs_items[] = {
 	{"opengl", TYPE_BOOLEAN, false,     "offer the guest OpenGL (needs our OpenGLLibrary in its Extensions folder)"},
 	{"glgamma", TYPE_BOOLEAN, false,    "draw OpenGL through the gamma ramp programs set, as the video card did"},
 	{"autodesktop", TYPE_BOOLEAN, false, "seamless mode: desktop mode while a program hides the guest's menu bar, as full-screen games do (macOS)"},
+	{"seamlessmodes", TYPE_BOOLEAN, false, "seamless mode: offer programs the standard smaller screen sizes, shown scaled to fit (macOS)"},
 	{"nocdrom", TYPE_BOOLEAN, false,    "don't install CD-ROM driver"},
 	{"nonet", TYPE_BOOLEAN, false,      "don't use Ethernet"},
 	{"nosound", TYPE_BOOLEAN, false,    "don't enable sound output"},
@@ -105,6 +106,7 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("opengl", false);
 	PrefsAddBool("glgamma", true);
 	PrefsAddBool("autodesktop", true);
+	PrefsAddBool("seamlessmodes", true);
 	PrefsAddBool("nocdrom", false);
 	PrefsAddBool("nonet", false);
 	PrefsAddBool("nosound", false);

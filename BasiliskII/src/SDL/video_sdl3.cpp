@@ -182,6 +182,14 @@ static volatile bool seamless_shape_reset = false;	// Set the overlay's shape af
 static volatile bool seamless_shape_fill = false;	// The overlay's shape is new and still to be written
 static volatile bool seamless_shape_whole = false;	// The overlay's shape is solid all over (button held, menu open)
 static bool seamless_fast_refresh = false;	// Redraw the host side at 120 Hz
+static uint32 seamless_size_id = 0;		// The resolution the size of the display; others offered are smaller standard ones
+// Program mode: the guest's main display is at one of those smaller sizes,
+// a program's (a game at 640x480, say). The overlay stays the display's
+// size, and shows the guest screen scaled to fit, aspect kept, in desktop
+// mode; per-window host windows are held back (seamless::program_mode).
+// Set where the frame is set up (init_sdl_video), read on every thread.
+static std::atomic<bool> seamless_program(false);
+static bool seamless_program_desktop = false;	// Desktop mode was turned on for it (main thread)
 static volatile bool seamless_present_pending = false;	// The redraw thread asks the emulation thread to present
 static bool seamless_present_only = false;	// A present between two ticks is under way
 static bool seamless_f2_hotkey = false;		// F2 went down as a hotkey; swallow its release
@@ -660,7 +668,8 @@ static void seamless_draw_blank_menubar(int w, int h)
 	if (!show)
 		return;
 
-	const float top = (float)(seamless_top > 0 ? seamless_top : 0), fw = (float)w;
+	// (In program mode the logical screen is the guest's alone: no rows above it)
+	const float top = (float)(seamless_top > 0 && !seamless_program ? seamless_top : 0), fw = (float)w;
 	struct Band { int y, rows; uint8 gray; };
 	static const Band bands[] = { {0, 1, 0xff}, {1, 17, 0xdd}, {18, 1, 0x99}, {19, 1, 0x00} };
 	for (size_t i = 0; i < sizeof(bands) / sizeof(bands[0]); i++) {
@@ -877,6 +886,15 @@ static int find_apple_resolution(int xsize, int ysize)
 		return APPLE_1152x768;
 	if (xsize == 1152 && ysize == 900)
 		return APPLE_1152x900;
+#ifdef ENABLE_SEAMLESS
+	// The standard sizes seamless mode offers each need an ID of their own,
+	// beside the display's (usually APPLE_CUSTOM). This one is Apple's
+	// 1152x870 (timingApple_1152x870_75hz), under the ID that is otherwise
+	// 1152x900. Elsewhere it stays APPLE_CUSTOM, as before, so that a mode
+	// the guest has saved in window mode keeps its ID.
+	if (xsize == 1152 && ysize == 870 && seamless_mode)
+		return APPLE_1152x900;
+#endif
 	if (xsize == 1280 && ysize == 1024)
 		return APPLE_1280x1024;
 	if (xsize == 1600 && ysize == 1200)
@@ -1024,6 +1042,41 @@ static void add_mode(int type, int width, int height, int resolution_id, int byt
 	VIDEO_MODE_DEPTH = (video_depth)depth;
 	VideoModes.push_back(mode);
 }
+
+#if defined(ENABLE_SEAMLESS) && defined(SHEEPSHAVER)
+// Seamless mode (prefs item "seamlessmodes"): besides the display's own
+// size, the standard sizes that fit on it, for programs that switch to one
+// (a game at 640x480, say). While the guest is at one of them its screen
+// is shown scaled to fit the display, in desktop mode ("program mode", see
+// seamless_program). At the depths the display's size has.
+static void add_seamless_standard_modes(int type, int dw, int dh, int max_depth)
+{
+	if (!PrefsFindBool("seamlessmodes"))
+		return;
+	int ws[8], hs[8];
+	const int n = seamless::StandardModes(dw, dh, ws, hs, 8);
+	for (int k = 0; k < n; k++) {
+		const uint32 id = find_apple_resolution(ws[k], hs[k]);
+		bool taken = false;
+		for (size_t i = 0; i < VideoModes.size(); i++)
+			taken |= VideoModes[i].viAppleID == id;
+		if (taken) {		// An ID stands for one size only
+			seamless::DebugLog("modes: %dx%d left out, its ID %02x is in use", ws[k], hs[k], (unsigned)id);
+			continue;
+		}
+		for (int d = VIDEO_DEPTH_1BIT; d <= max_depth; d++)
+			add_mode(type, ws[k], hs[k], id, TrivialBytesPerRow(ws[k], (video_depth)d), d);
+	}
+	char list[256];
+	int len = 0;
+	list[0] = 0;
+	for (size_t i = 0; i < VideoModes.size() && len < (int)sizeof(list) - 24; i++)
+		if (i == 0 || VideoModes[i].viAppleID != VideoModes[i - 1].viAppleID)
+			len += snprintf(list + len, sizeof(list) - len, " %02x %dx%d", (unsigned)VideoModes[i].viAppleID,
+				(int)VideoModes[i].viXsize, (int)VideoModes[i].viYsize);
+	seamless::DebugLog("modes for a %dx%d display, to depth mode %02x:%s", dw, dh, max_depth, list);
+}
+#endif
 
 // Set Mac frame layout and base address (uses the_buffer/MacFrameBaseMac)
 static void set_mac_frame_buffer(SDL_monitor_desc &monitor, int depth, bool native_byte_order)
@@ -1300,8 +1353,25 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 	int window_width = width;
 	int window_height = height;
 #ifdef ENABLE_SEAMLESS
-	if (seamless_mode)
+	if (seamless_mode) {
+		// Program mode: any size but the display's (offered only with
+		// prefs item "seamlessmodes", see add_seamless_standard_modes)
+		const bool program = seamless_size_id && (width != seamless_layout.w || height != seamless_layout.h);
+		if (program != seamless_program.load()) {
+			seamless_program = program;
+			seamless::program_mode = program;
+			if (program)
+				seamless::DebugLog("program mode: the guest is at %dx%d, shown scaled to fit the %dx%d display in desktop mode",
+					width, height, seamless_layout.w, seamless_layout.h);
+			else
+				seamless::DebugLog("program mode over: the guest is back at the display's size, %dx%d", width, height);
+		}
+		if (program) {
+			window_width = seamless_layout.w;	// The overlay stays the display's size
+			window_height = seamless_layout.h;
+		}
 		window_height += seamless_top;	// Rows above the guest screen, filled in by present_sdl_video()
+	}
 #endif
 	Uint32 window_flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
 	const int window_flags_to_monitor = SDL_WINDOW_FULLSCREEN;
@@ -1478,8 +1548,17 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 
 	int logical_height = height;
 #ifdef ENABLE_SEAMLESS
-	if (seamless_mode)
+	if (seamless_mode && !seamless_program)
 		logical_height += seamless_top;
+	if (seamless_program) {
+		// The guest screen alone, letterboxed in the display-sized overlay
+		int ww = 0, wh = 0;
+		SDL_GetWindowSize(sdl_window, &ww, &wh);
+		const seamless::FitRect f = seamless::FitScreen(ww, wh, SDL_GetWindowPixelDensity(sdl_window), width, height,
+			PrefsFindBool("scale_integer"));
+		seamless::DebugLog("program mode: overlay %dx%d points, density %.2f; guest screen %dx%d shown at %.1f,%.1f %.1fx%.1f points",
+			ww, wh, SDL_GetWindowPixelDensity(sdl_window), width, height, f.x, f.y, f.w, f.h);
+	}
 #endif
 	if (!SDL_SetRenderLogicalPresentation(sdl_renderer, width, logical_height,
 		PrefsFindBool("scale_integer") ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_LETTERBOX)) {
@@ -1488,6 +1567,13 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		shutdown_sdl_video();
 		return NULL;
 	}
+#ifdef ENABLE_SEAMLESS
+	if (seamless_program) {
+		SDL_FRect r = { 0, 0, 0, 0 };
+		if (SDL_GetRenderLogicalPresentationRect(sdl_renderer, &r))
+			seamless::DebugLog("program mode: SDL's letterbox at %.1f,%.1f %.1fx%.1f pixels", r.x, r.y, r.w, r.h);
+	}
+#endif
 	if (PrefsFindBool("scale_nearest"))
 		SDL_SetTextureScaleMode(sdl_texture, SDL_SCALEMODE_NEAREST);
 #ifdef SDL_PLATFORM_MACOS
@@ -1805,8 +1891,9 @@ static int present_sdl_video()
 		} else if (shape && mask && shape->w >= mask_w && shape->h >= host_surface->h + seamless_top) {
 			int sx = sdl_update_video_rect.x, sy = sdl_update_video_rect.y, sw = sdl_update_video_rect.w, sh = sdl_update_video_rect.h;
 			// While the button is held or a menu is open, the overlay takes
-			// the mouse everywhere: the whole shape is solid then
-			const bool hold = seamless::GuestButtonDown() || seamless::MenuOpen();
+			// the mouse everywhere: the whole shape is solid then. So it is
+			// in program mode, where the guest screen is all the program's.
+			const bool hold = seamless::GuestButtonDown() || seamless::MenuOpen() || seamless_program;
 			if (hold) {
 				if (!seamless_shape_whole || seamless_shape_fill)
 					memset(shape->pixels, 0xff, (size_t)shape->pitch * shape->h);
@@ -1844,7 +1931,7 @@ static int present_sdl_video()
     // Copy the texture to the display
 	stats_t = frame_stats::now();
 #ifdef ENABLE_SEAMLESS
-	if (seamless_mode && seamless_top > 0) {
+	if (seamless_mode && seamless_top > 0 && !seamless_program) {
 		// The guest menu bar is shorter than the host's. The rows above it
 		// are filled with black, so that the host menu bar is covered
 		// completely; the guest menu bar itself is shown as it is.
@@ -2559,11 +2646,17 @@ bool VideoInit(bool classic)
 				continue;
 #ifdef ENABLE_SEAMLESS
 			if (i > 0 && seamless_mode)
-				continue;		// The guest screen must stay the size of the display
+				continue;		// The display's own size, then the standard ones that fit (below)
 #endif
 			for (int d = VIDEO_DEPTH_1BIT; d <= default_depth; d++)
 				add_mode(display_type, w, h, video_modes[i].resolution_id, TrivialBytesPerRow(w, (video_depth)d), d);
 		}
+#if defined(ENABLE_SEAMLESS) && defined(SHEEPSHAVER)
+		if (seamless_mode && !VideoModes.empty()) {
+			seamless_size_id = VideoModes[0].viAppleID;
+			add_seamless_standard_modes(display_type, default_width, default_height, default_depth);
+		}
+#endif
 	}
 
 	if (VideoModes.empty()) {
@@ -3138,7 +3231,9 @@ static void seamless_update_displays(void)
 				continue;				// Not there, or not as it will be
 			// Where it should be: as the host's displays lie to each other
 			const int tx = hr.x - seamless_layout.x, ty = hr.y + top - (seamless_layout.y + seamless_top);
-			if (hooks && move_wait == 0 && seamless::DisplayCallResult() != 1 && (g->left != tx || g->top != ty)
+			// (Not in program mode: the guest's arrangement around a main
+			// display at a program's size is its own)
+			if (hooks && move_wait == 0 && !seamless_program && seamless::DisplayCallResult() != 1 && (g->left != tx || g->top != ty)
 			 && (!moved_set[i] || moved_x[i] != tx || moved_y[i] != ty)) {
 				moved_set[i] = 1; moved_x[i] = tx; moved_y[i] = ty;
 				move_wait = 120;
@@ -3191,6 +3286,58 @@ static void seamless_update_displays(void)
 	update_sdl_video(NULL, 0, 0, mw, mh);		// The overlay's mask is laid out anew
 }
 
+// Program mode: where the guest screen is shown in the overlay, in points
+// from its top left, as SDL letterboxes it
+static seamless::FitRect seamless_program_fit(void)
+{
+	const VIDEO_MODE &mode = drv->mode;
+	int ww = 0, wh = 0;
+	SDL_GetWindowSize(sdl_window, &ww, &wh);
+	return seamless::FitScreen(ww, wh, SDL_GetWindowPixelDensity(sdl_window), VIDEO_MODE_X, VIDEO_MODE_Y,
+		PrefsFindBool("scale_integer"));
+}
+
+// Program mode: the guest screen pixel under a point on the host
+// (global coordinates), the letterbox clamped to the screen's edges
+static void seamless_program_point(float gx, float gy, int &x, int &y)
+{
+	const VIDEO_MODE &mode = drv->mode;
+	int wx = 0, wy = 0;
+	SDL_GetWindowPosition(sdl_window, &wx, &wy);
+	seamless::FitToGuest(seamless_program_fit(), VIDEO_MODE_X, VIDEO_MODE_Y, gx - wx, gy - wy, x, y);
+}
+
+// Program mode: keep the host pointer over the guest screen, not in the
+// bands of the letterbox around it, while the overlay has the keyboard
+// focus (SDL applies the rect then only) and the mouse is not grabbed (a
+// grab holds the pointer still anyway). Emulation thread, once a tick.
+static bool seamless_confined = false;
+static SDL_Rect seamless_confined_rect = { 0, 0, 0, 0 };
+
+static void seamless_confine_pointer(bool on)
+{
+	if (!sdl_window)
+		return;
+	SDL_Rect r = { 0, 0, 0, 0 };
+	if (on) {
+		const seamless::FitRect f = seamless_program_fit();
+		r.x = (int)ceilf(f.x);
+		r.y = (int)ceilf(f.y);
+		r.w = std::max((int)floorf(f.x + f.w) - r.x, 1);
+		r.h = std::max((int)floorf(f.y + f.h) - r.y, 1);
+	}
+	if (on == seamless_confined && (!on || (r.x == seamless_confined_rect.x && r.y == seamless_confined_rect.y
+	 && r.w == seamless_confined_rect.w && r.h == seamless_confined_rect.h)))
+		return;
+	seamless_confined = on;
+	seamless_confined_rect = r;
+	SDL_SetWindowMouseRect(sdl_window, on ? &r : NULL);
+	if (on)
+		seamless::DebugLog("mouse: kept to the guest screen at %d,%d %dx%d points", r.x, r.y, r.w, r.h);
+	else
+		seamless::DebugLog("mouse: no longer kept to the guest screen");
+}
+
 // Tell the guest where the host pointer is. Seamless mode does not use
 // window-relative motion events: there are many windows, and a window gets
 // no motion events while it lets the mouse through.
@@ -3201,6 +3348,12 @@ static void seamless_feed_pointer(void)
 	float gx, gy;
 	int wx, wy;
 	SDL_GetGlobalMouseState(&gx, &gy);
+	if (seamless_program) {
+		int px, py;
+		seamless_program_point(gx, gy, px, py);
+		drv->mouse_moved(px, py);
+		return;
+	}
 	int ex, ey;
 	if (seamless_pointer_extra(gx, gy, ex, ey)) {
 		drv->mouse_moved(ex + seamless::OriginX(), ey + seamless::OriginY());
@@ -3220,7 +3373,7 @@ static void seamless_feed_pointer(void)
 // click there is not the guest's, even if a host window of ours received it.
 static bool seamless_pointer_on_guest(void)
 {
-	if (!sdl_window || !drv || mouse_grabbed)
+	if (!sdl_window || !drv || mouse_grabbed || seamless_program)
 		return true;
 	if (seamless::GuestButtonDown() || seamless::MenuOpen())
 		return true;
@@ -3386,6 +3539,7 @@ static void seamless_tick(void)
 	//   0 not in a Space, 1 entering or in it, 2 leaving it
 	static int space_state = 0, space_ticks = 0;
 	static bool space_seen = false;
+	static bool program_was = false, program_parked = false;	// Program mode as last seen, and parked (below)
 	static int redraw_again = 0;			// Ticks to a second full redraw of the overlay
 #ifdef SDL_PLATFORM_MACOS
 	if (seamless_per_window) {
@@ -3411,16 +3565,57 @@ static void seamless_tick(void)
 			}
 			const bool hidden = seamless_mbar_up == seamless::ResetCount() + 1
 				&& ReadMacInt16(0x0baa) == 0 && !seamless::MenuOpen();
+			// (Not while program mode is parked, below: the user left its
+			// Space, and it is not taken back there unasked)
 			const bool settled = (space_state == 0 || (space_state == 1 && space_seen))
-				&& (seamless_app_active() || seamless::debug_space) && !seamless::GuestButtonDown();
+				&& (seamless_app_active() || seamless::debug_space) && !seamless::GuestButtonDown()
+				&& !(seamless_program && program_parked);
 			const bool was_owned = seamless::auto_desktop.Owned();
 			const int turn = seamless::auto_desktop.Tick(hidden, seamless::ShowDesktop(), settled);
-			if (turn) {
+			if (turn < 0 && seamless_program) {
+				// The guest's menu bar is back, but not the guest's size: desktop
+				// mode stays on, and program mode turns it off when it is over
+				seamless_program_desktop = true;
+				seamless::DebugLog("desktop mode: kept on for program mode, though the guest's menu bar is back");
+			} else if (turn) {
 				seamless::DebugLog(turn > 0 ? "desktop mode: on, for a program that hides the guest's menu bar"
 					: "desktop mode: off, the guest's menu bar is back");
 				seamless::SetShowDesktop(turn > 0);
 			} else if (was_owned && !seamless::auto_desktop.Owned())
 				seamless::DebugLog("desktop mode: turned off by the user or the host; not on again until the guest's menu bar is back");
+		}
+		// Program mode (see seamless_program): desktop mode is turned on as it
+		// starts, unless already on, and off as it ends if it was turned on
+		// for it. Left by the user from the host side (or never reached), it
+		// is "parked": the overlay shows the program on the desktop, and
+		// hotkey-F2 takes it back into the Space; nothing else does.
+		{
+			const bool program = seamless_program;
+			const bool shown = seamless::ShowDesktop();
+			if (program && !program_was) {
+				program_parked = false;
+				seamless_program_desktop = !shown;
+				if (!shown)
+					seamless::SetShowDesktop(true);
+				seamless::DebugLog(shown ? "desktop mode: already on as program mode starts" : "desktop mode: on, for program mode");
+			} else if (program) {
+				if (!shown && !program_parked) {
+					program_parked = true;
+					seamless::DebugLog("program mode: parked, desktop mode was left; hotkey-F2 goes back to it");
+				} else if (shown && program_parked) {
+					program_parked = false;
+					seamless_program_desktop = true;
+					seamless::DebugLog("program mode: desktop mode on again");
+				}
+			} else if (program_was) {
+				if (seamless_program_desktop && shown) {
+					seamless::SetShowDesktop(false);
+					seamless::DebugLog("desktop mode: off, program mode is over");
+				}
+				seamless_program_desktop = false;
+				program_parked = false;
+			}
+			program_was = program;
 		}
 		const bool want_space = seamless::ShowDesktop();
 		// Out of the Space: through SDL if SDL has the window full-screen
@@ -3596,20 +3791,29 @@ static void seamless_tick(void)
 	int wx, wy;
 	SDL_GetGlobalMouseState(&gx, &gy);
 	SDL_GetWindowPosition(sdl_window, &wx, &wy);
-	wy += seamless_top;					// Where the guest screen starts
-	const float m = get_mag_rate();
-	seamless_px = (int)((gx - wx) / m);
-	seamless_py = (int)floorf((gy - wy) / m);
-	// The rows above the guest screen belong to the guest menu bar
-	if (seamless_py < 0 && seamless_py >= -seamless_top && seamless_px >= 0 && seamless_px < VIDEO_MODE_X)
-		seamless_py = 0;
-	// From here on they are canvas coordinates
-	seamless_px += seamless_mx;
-	seamless_py += seamless_my;
-	(void)seamless_pointer_extra(gx, gy, seamless_px, seamless_py);
+	const bool program = seamless_program;
+	if (program) {
+		// The guest screen, scaled to fit the overlay
+		seamless_program_point(gx, gy, seamless_px, seamless_py);
+		seamless_px += seamless_mx;
+		seamless_py += seamless_my;
+	} else {
+		wy += seamless_top;					// Where the guest screen starts
+		const float m = get_mag_rate();
+		seamless_px = (int)((gx - wx) / m);
+		seamless_py = (int)floorf((gy - wy) / m);
+		// The rows above the guest screen belong to the guest menu bar
+		if (seamless_py < 0 && seamless_py >= -seamless_top && seamless_px >= 0 && seamless_px < VIDEO_MODE_X)
+			seamless_py = 0;
+		// From here on they are canvas coordinates
+		seamless_px += seamless_mx;
+		seamless_py += seamless_my;
+		(void)seamless_pointer_extra(gx, gy, seamless_px, seamless_py);
+	}
 	// The overlay takes the mouse over what it shows, during a drag, and
 	// everywhere while a menu is open (a click elsewhere must close it).
-	const bool opaque = seamless::GuestButtonDown() || seamless::MenuOpen() || seamless::OpaqueAt(seamless_px, seamless_py);
+	// In program mode it takes it everywhere.
+	const bool opaque = program || seamless::GuestButtonDown() || seamless::MenuOpen() || seamless::OpaqueAt(seamless_px, seamless_py);
 	{
 		// Diagnostics: log every change of what decides where clicks go
 		extern int seamless_window_state(SDL_Window *window);
@@ -3642,8 +3846,10 @@ static void seamless_tick(void)
 	last_gx = ti.guest_x;
 	last_gy = ti.guest_y;
 	// (not from another Space, while the guest screen has one of its own)
+	// (in program mode, only while we are the active application: the
+	// pointer elsewhere would be pinned to the edge of the guest screen)
 	if (moved && !mouse_grabbed && !TestCtlHoldsPointer() && (opaque || seamless::HitAt(seamless_px, seamless_py))
-	 && (space_state == 0 || seamless_app_active()))
+	 && ((space_state == 0 && !program) || seamless_app_active()))
 		drv->mouse_moved(ti.guest_x + seamless::OriginX(), ti.guest_y + seamless::OriginY());
 
 	// Applied on every tick (see HostClickThrough for why). While the mouse
@@ -3652,6 +3858,8 @@ static void seamless_tick(void)
 	// land in whatever is under it, perhaps another application.
 	seamless::HostClickThrough(sdl_window, !opaque && !mouse_grabbed);
 	seamless_relative_everywhere(mouse_grabbed);
+	seamless_confine_pointer(program && !mouse_grabbed && seamless_app_active() && !seamless::debug_no_overlay
+		&& SDL_GetKeyboardFocus() == sdl_window);
 
 	// A right button press on its way to the guest as Control-click
 	if (!seamless_right_queue.empty()) {
@@ -3891,6 +4099,16 @@ bool video_new_display_size(int w, int h)
 	const VideoInfo cur = VModes[cur_mode];
 	if ((int)cur.viXsize == w && (int)cur.viYsize == h)
 		return false;
+#ifdef ENABLE_SEAMLESS
+	// Not while a program has the guest at a smaller standard size: the
+	// modes kept below would be that size's, and the one hidden from the
+	// guest the one it is in. The size is asked for again once it is back
+	// at the display's (seamless_follow_display()).
+	if (seamless_mode && seamless_size_id && cur.viAppleID != seamless_size_id) {
+		seamless::DebugLog("modes: display size %dx%d not offered, the guest is at %dx%d (a program's)", w, h, (int)cur.viXsize, (int)cur.viYsize);
+		return false;
+	}
+#endif
 	const uint32 new_id = cur.viAppleID == APPLE_CUSTOM ? APPLE_CUSTOM2 : APPLE_CUSTOM;
 	std::vector<VIDEO_MODE> keep;
 	int max_depth = VIDEO_DEPTH_1BIT;
@@ -3908,12 +4126,21 @@ bool video_new_display_size(int w, int h)
 	while (!thread_stop_ack) ;
 
 	VideoModes = keep;
+	bool added = false;
 	for (int d = VIDEO_DEPTH_1BIT; d <= max_depth; d++) {
 		const size_t before = VideoModes.size();
 		add_mode(cur.viType, w, h, 0, TrivialBytesPerRow(w, (video_depth)d), d);
-		if (VideoModes.size() > before)
+		if (VideoModes.size() > before) {
 			VideoModes.back().viAppleID = new_id;
+			added = true;
+		}
 	}
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode && added) {
+		seamless_size_id = new_id;
+		add_seamless_standard_modes(cur.viType, w, h, max_depth);	// Those that fit on this display
+	}
+#endif
 	for (size_t i = 0; i < VideoModes.size(); i++) {
 		VModes[i] = VideoModes[i];
 		if (VModes[i].viAppleID == cur.viAppleID && VModes[i].viAppleMode == cur.viAppleMode)
@@ -3926,7 +4153,19 @@ bool video_new_display_size(int w, int h)
 	p->viAppleMode = 0;
 	p->viAppleID = 0;
 	thread_stop_req = false;
-	return VideoModes.size() > keep.size();		// False: nothing new to offer, the table is as it was
+	return added;		// False: nothing new to offer, the table is as it was
+}
+
+// The resolution the size of the host display, marked the default in the
+// mode list (video.cpp, GetModeTiming): in seamless mode with smaller
+// standard sizes offered beside it, else 0 (nothing marked, as before).
+uint32 video_display_size_id(void)
+{
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode && PrefsFindBool("seamlessmodes"))
+		return seamless_size_id;
+#endif
+	return 0;
 }
 
 int16 video_mode_change(VidLocals *csSave, uint32 ParamPtr)
@@ -4455,6 +4694,12 @@ static void handle_events(void)
 				// do, missed it whenever Control was let go first.
 				if (seamless_mode && event.key.key == SDLK_F2 && is_hotkey_down(event.key)) {
 					seamless_f2_hotkey = true;
+					if (seamless_program && seamless::ShowDesktop()) {
+						// A program has the guest screen at its own size:
+						// desktop mode is the only way it is shown
+						seamless::DebugLog("hotkey-F2: ignored, the guest is at a program's size");
+						break;
+					}
 					seamless::SetShowDesktop(!seamless::ShowDesktop());
 					seamless::DebugLog("hotkey-F2: desktop %s", seamless::ShowDesktop() ? "shown" : "hidden");
 					break;

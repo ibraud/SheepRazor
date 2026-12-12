@@ -37,6 +37,7 @@ typedef uint32_t uint32; typedef uint64_t uint64;
 #endif
 #include "seamless.h"
 
+#include <math.h>
 #include <string.h>
 
 #ifndef SEAMLESS_NO_GUEST
@@ -216,6 +217,67 @@ void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy)
 		}
 		pos += 2;
 	}
+}
+
+
+/*
+ *  Smaller screen sizes for programs ("program mode"; prefs item
+ *  seamlessmodes)
+ */
+
+int StandardModes(int dw, int dh, int *ws, int *hs, int max)
+{
+	static const int sizes[][2] = { { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1152, 870 }, { 1280, 1024 }, { 1600, 1200 } };
+	int n = 0;
+	for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]) && n < max; i++) {
+		const int w = sizes[i][0], h = sizes[i][1];
+		if (w <= dw && h <= dh && (w != dw || h != dh)) {
+			ws[n] = w;
+			hs[n] = h;
+			n++;
+		}
+	}
+	return n;
+}
+
+// As SDL 3's logical presentation (UpdateLogicalPresentation() in
+// SDL_render.c) places it: worked out in pixels, here returned in points
+FitRect FitScreen(int win_w, int win_h, float density, int gw, int gh, bool integer)
+{
+	FitRect r = { 0, 0, (float)win_w, (float)win_h };
+	if (!(density > 0))
+		density = 1;
+	if (win_w <= 0 || win_h <= 0 || gw <= 0 || gh <= 0)
+		return r;
+	const float ow = win_w * density, oh = win_h * density;
+	const float want = (float)gw / gh, real = ow / oh;
+	float w, h;
+	if (integer) {
+		float s = want > real ? (float)((int)ow / gw) : (float)((int)oh / gh);
+		if (s < 1)
+			s = 1;
+		w = floorf(gw * s);
+		h = floorf(gh * s);
+	} else if (want > real) {
+		w = floorf(ow);
+		h = floorf(gh * (ow / gw));
+	} else {
+		h = floorf(oh);
+		w = floorf(gw * (oh / gh));
+	}
+	r.x = (ow - w) / 2 / density;
+	r.y = (oh - h) / 2 / density;
+	r.w = w / density;
+	r.h = h / density;
+	return r;
+}
+
+void FitToGuest(const FitRect &fit, int gw, int gh, float px, float py, int &gx, int &gy)
+{
+	gx = fit.w > 0 ? (int)floorf((px - fit.x) * gw / fit.w) : 0;
+	gy = fit.h > 0 ? (int)floorf((py - fit.y) * gh / fit.h) : 0;
+	gx = gx < 0 ? 0 : gx >= gw ? gw - 1 : gx;
+	gy = gy < 0 ? 0 : gy >= gh ? gh - 1 : gy;
 }
 
 
@@ -1227,6 +1289,7 @@ bool debug_no_raise = false;
 bool debug_no_overlay = false;
 bool space_mode = false;
 bool debug_space = false;
+volatile bool program_mode = false;
 bool host_pixels_only = false;
 
 void DebugSwitchesFromEnv(void)

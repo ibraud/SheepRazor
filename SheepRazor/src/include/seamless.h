@@ -51,6 +51,23 @@ bool RasteriseRegion(const uint8 *rgn, size_t size, int width, int height, SpanF
 // ones left alone stay where they are.
 std::vector<uint32> PlanRaises(const std::vector<uint32> &have, const std::vector<uint32> &want);
 
+// The standard screen sizes (640x480 to 1600x1200) that fit on a guest
+// screen of dw x dh without being that size: written to ws/hs, smallest
+// first, at most 'max' of them; their number is returned.
+int StandardModes(int dw, int dh, int *ws, int *hs, int max);
+
+// A guest screen of gw x gh shown on a host window of win_w x win_h points
+// at 'density' pixels a point, scaled to fit with its aspect kept and
+// centred (letterboxed), as SDL's logical presentation does it; with
+// 'integer', at a whole number of pixels per guest pixel. The result is in
+// window points.
+struct FitRect { float x, y, w, h; };
+FitRect FitScreen(int win_w, int win_h, float density, int gw, int gh, bool integer);
+
+// A host point (window coordinates, points) to the guest pixel under it,
+// clamped to the guest screen
+void FitToGuest(const FitRect &fit, int gw, int gh, float px, float py, int &gx, int &gy);
+
 // --- Guest-facing API (emulation thread only) ---
 
 // Read the guest window tree. Fills 'out' front to back with visible
@@ -213,6 +230,10 @@ extern bool debug_no_overlay;	// Keep the overlay window hidden
 // over the guest screen.
 extern bool space_mode;
 extern bool debug_space;		// For tests: the host windows act as if space_mode were on
+// The guest's main display is at a program's size, smaller than the host
+// display's (a game at 640x480): the guest screen is shown scaled in the
+// overlay, and the host windows are left alone as with space_mode
+extern volatile bool program_mode;
 
 // The SEAMLESS_DEBUG environment variable sets the switches above from the
 // start, before any host window is made: a comma list of noraise, nooverlay
