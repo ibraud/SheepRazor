@@ -215,6 +215,7 @@ Guest displays mirror the host displays, in number and size.
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
 | macOS x86_64 | Upstream supports it; not built on this fork. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
+| Windows (MinGW, x86-64) | Cross-built from macOS, interpreter only; the dyngen JIT is being ported (win64-jit). |
 | Linux on X11 | Expected to work through SDL3; not built on main. Linux on AArch64 is #5. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
@@ -555,7 +556,8 @@ finds changes; it does not show which result is correct. The work is in
   register and a memory window, over every register-aliasing shape.
 - Ways of running: the interpreter and the JIT (AArch64, or dyngen on
   x86), each alone and inside a block. Passing on macOS arm64, Windows
-  32-bit, Linux x86-64 and macOS x86-64 under Rosetta.
+  32-bit, Linux x86-64 and macOS x86-64 under Rosetta; on Windows x86-64,
+  the interpreter.
 - One baseline, recorded from the interpreter; host differences go in
   `tests/isa/exceptions.txt` with a reason: x87 and SSE NaN rules.
 - Found on x86, not yet changed: the interpreter's multiply-adds

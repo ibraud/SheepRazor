@@ -25,6 +25,7 @@ Read these alongside this file:
 | macOS on Intel | Upstream supports it. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon (2026-12-12); not run on Intel hardware or with a guest. |
 | Linux | Built on x86-64 (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter and the dyngen JIT (2026-12-12); no guest run yet. The AArch64 JIT is not wired up on Linux yet. |
 | Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
+| Windows (MinGW, x86-64) | Cross-built from macOS; no JIT yet. The instruction tests pass on its interpreter (2026-12-12). Not booted. |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -118,6 +119,11 @@ toolchain links `libgcc_s_sjlj-1.dll`, which needs the toolchain's
 32-bit `libwinpthread-1.dll` beside it too (a 64-bit one found on the
 path gives error 0xc000007b at start); a native MSYS2 MINGW32 build needs
 `libgcc_s_dw2-1.dll` and `libwinpthread-1.dll`.
+
+A 64-bit build cross-builds the same way with `x86_64-w64-mingw32` in place
+of `i686-w64-mingw32`. It has no JIT yet. Beside it go the package's
+64-bit `SDL3.dll` and the toolchain's `libgcc_s_seh-1.dll` and
+`libwinpthread-1.dll`.
 
 Do not add members in front of existing ones in `powerpc_cpu` or
 `powerpc_block_info`. The Windows build uses precompiled dyngen templates
@@ -368,6 +374,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
 - Hosts. The baseline is recorded on macOS on Apple silicon.
   - Windows, 32-bit: build as under Windows, then `sh tests/isa/run.sh
     check` in an MSYS2 shell. Its floating point runs on the x87.
+  - Windows, 64-bit: the same. Its floating point runs on SSE, and its
+    interpreter gives Linux x86-64's results, except that MinGW-w64's
+    roundf leaves a signalling NaN unquieted (vrfin).
   - Linux on x86-64: build as under Linux, then `run.sh check`. With
     direct addressing the test skips the dyngen JIT legs and says why;
     with real addressing they run while `vm.mmap_min_addr` is 0.
