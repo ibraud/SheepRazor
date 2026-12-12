@@ -4641,41 +4641,41 @@ result first, as PocketShaver's commit `dee0bc7b` (Sierra Burkhart) does.
 interpreted and, with `jit true`, compiled. Next: a normal boot with the
 JIT on; Windows and Linux builds.
 
-### Planned: recorded results for every instruction (branch isa-tests, 2026-12-11)
+### Recorded results for every instruction (branch isa-tests, 2026-12-11)
 
-Goal: a baseline file of every guest instruction's results, so that a
-change to the interpreter or the JIT that alters any result is named.
-It finds changes; it does not show which result is correct. Not started
-in code yet. The design so far:
+`tests/isa/run.sh check` compares a digest of every instruction's results
+with `tests/isa/baseline.txt` (AGENTS.md, "Instruction results"). It finds
+changes; it does not show which result is correct.
 
-- **Where it runs:** in the app, before the ROM loads (`SS_ISA_TEST`,
-  hooked after `SheepMem::Init` in `main_unix.cpp`), with a prefs-only
-  VM folder. That needs no ROM and opens no window. A standalone program
-  could not run the JIT leg, because the compiled code calls the
-  `sheepshaver_jit_*` helpers in `sheepshaver_glue.cpp`, and they depend
-  on the emulator's memory layout and globals.
-- **Coverage:** the list of names comes from the CPU's own decode table,
-  `sheep` included. Every name needs a test row or an exclusion with a
-  reason, and every row must decode to its named entry.
-- **AltiVec count:** the table has 159 entries. With dssall, dstt and
-  dststt as variant rows, that makes the 162 instructions.
-- **Lines:** one line per instruction, variant and input class:
-  - classes: edge, random, normal FP and special FP, with NaN, infinity
-    and denormal values kept in their own class;
-  - the register-aliasing shapes are folded into each line's digest;
-  - each case starts from a full preset state, and the digest covers all
-    of it, plus a memory window that spans a page boundary;
-  - the digest leaves out host addresses.
-- **Engines:** a baseline recorded from the interpreter. The interpreter
-  and the JIT are checked against it, the JIT with the instruction alone
-  and inside a block.
-  - Inside a block, the instruction is wrapped in instructions that
-    change nothing: `or.` before it, register moves to itself, `cror`
-    after it. So every engine gives the same digest.
-  - The test reports whether the JIT compiled each instruction, or
-    whether it went to the interpreter.
-- **Host differences:** results that differ by host go in a named
-  exception list, never in a second baseline.
+- **Runs** in the app before the ROM loads (`SS_ISA_TEST`, hooked after
+  `SheepMem::Init` in `main_unix.cpp` and `main_windows.cpp`), with a
+  prefs-only VM folder: no ROM, no window, about a second.
+- **Coverage** comes from the CPU's decode table: each entry has a row or
+  an exclusion with a reason. Done: AltiVec, 159 entries as 175 rows
+  (`dssall`, `dstt`, `dststt` and the `vcmp*.` forms as variants).
+  Excluded: `invalid`, `sheep`. Next: the 175 integer, FP, load and store,
+  branch, CR and SPR entries; then a proposal for the 68k.
+- **Lines:** one per instruction, variant and input class (edge, rand, fp,
+  fpx). Each case starts from a full preset state; the digest covers all
+  registers and a memory window across a page boundary, over every
+  register-aliasing shape.
+- **Ways of running:** the interpreter alone and inside a block (the
+  wrapper changes nothing), and the JIT the same two ways. The JIT
+  compiles 54 of the 175 AltiVec rows and leaves 121 to the interpreter,
+  as its exclusion list says. The dyngen JIT has no leg yet.
+- **Open faults** it found, the JIT against the interpreter (listed in
+  `tests/isa/exceptions.txt`; which side is right is a guess):
+  - vmaxfp, vminfp: the interpreter returns a signalling NaN unquieted
+    (the JIT is likely right).
+  - vmaddfp: with NaNs in vA and vC they return different ones (the JIT's
+    vA is likely right).
+  - vnmsubfp: the interpreter negates most NaN results, the JIT only vA's
+    (PowerPC's fnmsub keeps a NaN's sign; neither always does); when
+    vA*vC equals vB, the interpreter gives -0 and the JIT +0 (the
+    interpreter is likely right).
+- **Host risk:** the interpreter's vmaddfp and vnmsubfp are fused on
+  Apple silicon by the compiler; on 32-bit x86 they may round twice. Not
+  yet run on Windows; it compiles there.
 
 ## 4. Testing
 
