@@ -381,9 +381,10 @@ take a file path.
 - lswx and stswx always go to the interpreter. icbi gathers a run of
   lines, compiled or not, and isync invalidates them; isync returns to
   the dispatcher only when there are lines to invalidate.
-- On 64-bit Windows the dyngen JIT's code reaches the emulator's data with
-  32-bit addresses, so the executable is linked at 0x10000000 without
-  ASLR, and the code cache is placed below 2 GB. The cache is W^X: only
+- On 64-bit Windows the dyngen JIT's code reaches the emulator's code and
+  data relative to rip, and guest memory with a 32-bit displacement. The
+  executable keeps ASLR; the code cache and the JIT's data are placed
+  within 1 GB of it, and guest memory below 2 GB. The cache is W^X: only
   the pages being written are writable, and those are not executable
   meanwhile. `SS_JIT_WX=0` leaves it writable and executable.
   `SS_JIT_STATS=1` prints where the cache and the executable are.

@@ -42,16 +42,18 @@ const int JIT_CACHE_SIZE_GUARD = 4096;
 #ifdef _WIN64
 #include <windows.h>
 
-// The x86-64 code generator reaches its data pool and the emulator's
-// globals with 32-bit displacements, and dyngen's templates reach globals
-// relative to rip. On x86-64 Linux the executable and MAP_32BIT memory lie
-// in the low 2 GB. On 64-bit Windows the executable is linked there
-// (configure.ac), and the cache and the data pool are placed there here.
+// dyngen's templates reach the emulator's functions and globals relative
+// to rip, and the x86-64 code generator reaches its data pool relative to
+// rip or, failing that, at an absolute 32-bit address. On x86-64 Linux the
+// executable and MAP_32BIT memory lie in the low 2 GB. On 64-bit Windows,
+// where ASLR places the executable anywhere, the cache and the data pool
+// are placed within 1 GB of it, so that any two of the three are within
+// 2 GB of each other.
 // The cache is W^X: executable, and only the pages named between
 // begin_write() and end_write() are writable, as a single range. Changing
 // the protection of the whole cache at each compile took longer than the
 // compile. SS_JIT_WX=0 leaves the cache writable and executable.
-static const uintptr WIN64_JIT_LIMIT = 0x80000000;
+static const uintptr WIN64_JIT_SPAN = 0x40000000;
 static const uintptr WIN64_PAGE = 4096;
 static uint8 *wx_start;
 static uint32 wx_size;
@@ -59,17 +61,39 @@ static int wx_depth;
 static bool wx_on = true;
 static uint8 *wx_lo, *wx_hi;	// the writable pages
 
-static void *win64_alloc_low(size_t size, DWORD prot)
+// Free memory within WIN64_JIT_SPAN of the executable: stepping down from
+// it, then up
+static void *win64_alloc_near(size_t size, DWORD prot)
 {
 	SYSTEM_INFO si;
 	GetSystemInfo(&si);
 	const uintptr gran = si.dwAllocationGranularity;
-	uintptr p = (uintptr)si.lpMinimumApplicationAddress;
+	const uintptr image = (uintptr)GetModuleHandle(NULL);
+	const uintptr min_addr = (uintptr)si.lpMinimumApplicationAddress;
+	const uintptr lo = image > min_addr + WIN64_JIT_SPAN ? image - WIN64_JIT_SPAN : min_addr;
+	const uintptr hi = image + WIN64_JIT_SPAN;
 	MEMORY_BASIC_INFORMATION mbi;
-	while (p < WIN64_JIT_LIMIT && VirtualQuery((void *)p, &mbi, sizeof(mbi)) == sizeof(mbi)) {
+	uintptr p = image - 1;
+	while (p >= lo && VirtualQuery((void *)p, &mbi, sizeof(mbi)) == sizeof(mbi)) {
+		const uintptr base = (uintptr)mbi.BaseAddress;
+		const uintptr end = base + mbi.RegionSize;
+		if (mbi.State == MEM_FREE && end - base >= size) {
+			const uintptr a = (end - size) & ~(gran - 1);
+			if (a >= base && a >= lo) {
+				void *r = VirtualAlloc((void *)a, size, MEM_RESERVE | MEM_COMMIT, prot);
+				if (r)
+					return r;
+			}
+		}
+		if (base <= lo)
+			break;
+		p = base - 1;
+	}
+	p = image;
+	while (p < hi && VirtualQuery((void *)p, &mbi, sizeof(mbi)) == sizeof(mbi)) {
 		const uintptr end = (uintptr)mbi.BaseAddress + mbi.RegionSize;
 		const uintptr a = ((uintptr)mbi.BaseAddress + gran - 1) & ~(gran - 1);
-		if (mbi.State == MEM_FREE && a + size <= end && a + size <= WIN64_JIT_LIMIT) {
+		if (mbi.State == MEM_FREE && a + size <= end && a + size <= hi) {
 			void *r = VirtualAlloc((void *)a, size, MEM_RESERVE | MEM_COMMIT, prot);
 			if (r)
 				return r;
@@ -176,9 +200,9 @@ basic_jit_cache::init_translation_cache(uint32 size)
 #ifdef _WIN64
 	const char *wx = getenv("SS_JIT_WX");
 	wx_on = !(wx && wx[0] == '0');
-	tcode_start = (uint8 *)win64_alloc_low(cache_size, wx_on ? PAGE_EXECUTE_READ : PAGE_EXECUTE_READWRITE);
+	tcode_start = (uint8 *)win64_alloc_near(cache_size, wx_on ? PAGE_EXECUTE_READ : PAGE_EXECUTE_READWRITE);
 	if (tcode_start == NULL) {
-		fprintf(stderr, "JIT: no room for a %u KB translation cache below 2 GB\n", cache_size / 1024);
+		fprintf(stderr, "JIT: no room for a %u KB translation cache within 1 GB of the executable\n", cache_size / 1024);
 		return false;
 	}
 	wx_start = tcode_start;
@@ -262,7 +286,7 @@ basic_jit_cache::copy_data(const uint8 *block, uint32 size)
 
 		D(bug("basic_jit_cache: Allocate data pool (%d KB)\n", to_alloc / 1024));
 #ifdef _WIN64
-		ptr = (uint8 *)win64_alloc_low(to_alloc, PAGE_READWRITE);
+		ptr = (uint8 *)win64_alloc_near(to_alloc, PAGE_READWRITE);
 		if (ptr == NULL) {
 #else
 		ptr = (uint8 *)vm_acquire(to_alloc, VM_MAP_PRIVATE | VM_MAP_32BIT);

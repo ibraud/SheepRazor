@@ -2,6 +2,7 @@
  *  ppc-jit.cpp - PowerPC dynamic translation (mid-level)
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -237,6 +238,16 @@ bool powerpc_jit::initialize(void)
 		if (cpuinfo_check_ssse3()) {
 			for (int i = 0; i < sizeof(ssse3_vector) / sizeof(ssse3_vector[0]); i++)
 				jit_info[ssse3_vector[i].mnemo] = &ssse3_vector[i];
+		}
+#endif
+
+#if defined(__x86_64__) || defined(_M_X64)
+		// lvx and stvx reach guest memory at VMBaseDiff plus a 32-bit
+		// displacement: left to the generic code when it lies beyond
+		if ((uintptr)VMBaseDiff > 0x7fff0000) {
+			fprintf(stderr, "JIT: guest memory at %p is beyond 2 GB: lvx and stvx are not compiled\n", (void *)VMBaseDiff);
+			jit_info[PPC_I(LVX)] = jit_info[PPC_I(LVXL)] = &jit_not_available;
+			jit_info[PPC_I(STVX)] = jit_info[PPC_I(STVXL)] = &jit_not_available;
 		}
 #endif
 	}
@@ -864,7 +875,6 @@ uintptr powerpc_jit::gen_ssse3_vswap_mask(void)
 			0x0b, 0x0a, 0x09, 0x08, 0x0f, 0x0e, 0x0d, 0x0c
 		};
 		control_mask = (uintptr)copy_data(value, sizeof(value));
-		assert(control_mask <= 0xffffffff);
 	}
 	return control_mask;
 }
@@ -909,7 +919,6 @@ bool powerpc_jit::gen_ssse3_vperm(int mnemo, int vD, int vA, int vB, int vC)
 			0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80
 		};
 		zero_mask = (uintptr)copy_data(value, sizeof(value));
-		assert(zero_mask <= 0xffffffff);
 	}
 
 	static uintptr index_mask = 0;
@@ -919,7 +928,6 @@ bool powerpc_jit::gen_ssse3_vperm(int mnemo, int vD, int vA, int vB, int vC)
 			0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f
 		};
 		index_mask = (uintptr)copy_data(value, sizeof(value));
-		assert(index_mask <= 0xffffffff);
 	};
 
 	/*
