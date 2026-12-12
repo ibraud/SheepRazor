@@ -71,9 +71,14 @@
  *	Illegal & NOP instructions
  **/
 
+void (*powerpc_cpu::illegal_observer)(powerpc_cpu *cpu, uint32 opcode) = NULL;
+
 void powerpc_cpu::execute_illegal(uint32 opcode)
 {
-	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x\n", pc(), opcode);
+	if (illegal_observer)
+		illegal_observer(this, opcode);
+	else
+		fprintf(stderr, "Illegal instruction at %08x, opcode = %08x\n", pc(), opcode);
 
 #ifdef SHEEPSHAVER
 	if (PrefsFindBool("ignoreillegal")) {
@@ -1026,6 +1031,32 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 	cr().set_so(0, execute_do_syscall && !execute_do_syscall(this));
 	increment_pc(4);
 #endif
+}
+
+/**
+ *	Trap word (tw) and trap word immediate (twi)
+ *
+ *	The TO field picks the comparisons of rA with rB or SIMM that trap:
+ *	0x10 signed less, 0x08 signed greater, 0x04 equal, 0x02 unsigned
+ *	less, 0x01 unsigned greater. With none of them true, nothing happens.
+ *	A trap goes the way of an illegal instruction: no program interrupt
+ *	reaches the guest here.
+ **/
+
+void powerpc_cpu::execute_trap(uint32 opcode)
+{
+	const uint32 a = operand_RA::get(this, opcode);
+	const uint32 b = (opcode >> 26) == 3 ? operand_SIMM::get(this, opcode) : operand_RB::get(this, opcode);
+	const uint32 to = TO_field::extract(opcode);
+	const bool trap = ((to & 0x10) && (int32)a < (int32)b)
+		|| ((to & 0x08) && (int32)a > (int32)b)
+		|| ((to & 0x04) && a == b)
+		|| ((to & 0x02) && a < b)
+		|| ((to & 0x01) && a > b);
+	if (trap)
+		execute_illegal(opcode);
+	else
+		increment_pc(4);
 }
 
 /**

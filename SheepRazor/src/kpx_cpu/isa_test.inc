@@ -71,7 +71,9 @@ struct isa_state {
 	uint32 cr, xer, lr, ctr, fpscr, vscr;
 	// The integer and FP rows' extra state: VRSAVE, the reservation (its
 	// address relative to the window), where the routine ended (0 at its
-	// own end; a branch's targets are 1 to 3; 0xff anywhere else) and the
+	// own end; a branch's targets are 1 to 3; 4 at its end, through the
+	// illegal instruction's path, as a trap taken goes; 0xff anywhere
+	// else) and the
 	// host's rounding mode, numbered as FPSCR[RN] numbers it (4 for none
 	// of the four), which mtfsf and its kind change. All 0 in the AltiVec
 	// rows, and not in their digest.
@@ -197,6 +199,8 @@ enum {
 	IL_RLWNM,		// rA, rS, rB, MB, ME
 	IL_CMP,			// crfD, rA, rB
 	IL_CMPI,		// crfD, rA, SIMM or UIMM
+	IL_TW,			// TO, rA, rB
+	IL_TWI,			// TO, rA, SIMM
 	IL_CRL,			// crbD, crbA, crbB
 	IL_MCRF,		// crfD, crfS
 	IL_MCRXR,		// crfD
@@ -404,6 +408,11 @@ static const isa_row isa_rows[] = {
 	ISA_E("cmp", NULL, ISA_X(0), IL_CMP, II_NONE, ISA_CI, 0), ISA_E("cmpl", NULL, ISA_X(32), IL_CMP, II_NONE, ISA_CI, 0),
 	ISA_E("cmpi", NULL, ISA_PO(11), IL_CMPI, II_SIMM, ISA_CI, 0),
 	ISA_E("cmpli", NULL, ISA_PO(10), IL_CMPI, II_SIMM, ISA_CI, 0),
+	// Traps: the TO field is in the shape
+	ISA_E("tw", NULL, ISA_X(4), IL_TW, II_NONE, ISA_CI, 0),
+	ISA_E("twi", NULL, ISA_PO(3), IL_TWI, II_SIMM, ISA_CI, 0),
+	// System call: SheepShaver runs it as an illegal instruction
+	ISA_E("sc", NULL, ISA_PO(17) | 2, IL_NONE, II_NONE, ISA_CR, 0),
 	// CR
 	ISA_E("crand", NULL, ISA_XL(257), IL_CRL, II_NONE, ISA_CR, 0), ISA_E("crandc", NULL, ISA_XL(129), IL_CRL, II_NONE, ISA_CR, 0),
 	ISA_E("creqv", NULL, ISA_XL(289), IL_CRL, II_NONE, ISA_CR, 0), ISA_E("crnand", NULL, ISA_XL(225), IL_CRL, II_NONE, ISA_CR, 0),
@@ -523,8 +532,6 @@ static const isa_row isa_rows[] = {
 static const struct { const char *name, *reason; } isa_exclusions[] = {
 	{ "invalid", "not an instruction: the decoder's entry for unknown opcodes" },
 	{ "sheep", "the emulator's own opcode; its EXEC_RETURN form ends every routine here" },
-	{ "sc", "SheepShaver runs it as an illegal instruction, which prints a message and steps over it "
-	  "(ignoreillegal) or stops; under SheepShaver the guest never runs sc" },
 };
 
 // The roles of the integer and FP rows' operand fields
@@ -562,6 +569,8 @@ static const uint8 isa_roles[IL_COUNT - IL_EXT_FIRST][5] = {
 	{ FR_GS, FR_GD, FR_GS, FR_NO, MK_NONE },		// RLWNM
 	{ FR_NO, FR_GS, FR_GS, FR_NO, MK_NONE },		// CMP
 	{ FR_NO, FR_GS, FR_NO, FR_NO, MK_NONE },		// CMPI
+	{ FR_NO, FR_GS, FR_GS, FR_NO, MK_NONE },		// TW
+	{ FR_NO, FR_GS, FR_NO, FR_NO, MK_NONE },		// TWI
 	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// CRL
 	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// MCRF
 	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// MCRXR
@@ -653,6 +662,18 @@ static const isa_shape isa_shapes_cmp[] = {
 	{ "cr0", 0, 3, 4, -1 }, { "cr7", 28, 31, 0, -1 }, { "cr3,a=b", 12, 5, 5, -1 }, { "cr1", 4, 30, 28, -1 },
 };
 static const isa_shape isa_shapes_cmpi[] = { { "cr0", 0, 3, -1, -1 }, { "cr7", 28, 31, -1, -1 }, { "cr5", 20, 0, -1, -1 } };
+// The traps': d is the TO field, its bits lt, gt, eq, ltu, gtu
+static const isa_shape isa_shapes_tw[] = {
+	{ "0", 0, 3, 4, -1 }, { "lt", 16, 3, 4, -1 }, { "gt", 8, 3, 4, -1 }, { "eq", 4, 3, 4, -1 },
+	{ "eq,a=b", 4, 5, 5, -1 }, { "ltu", 2, 3, 4, -1 }, { "gtu", 1, 3, 4, -1 }, { "ne", 24, 3, 4, -1 },
+	{ "ne,a=b", 24, 5, 5, -1 }, { "le,hi", 20, 31, 30, -1 }, { "ge,r0", 12, 0, 31, -1 }, { "leu", 6, 3, 4, -1 },
+	{ "geu,a=b", 5, 6, 6, -1 }, { "31", 31, 3, 4, -1 },
+};
+static const isa_shape isa_shapes_twi[] = {
+	{ "0", 0, 3, -1, -1 }, { "lt", 16, 3, -1, -1 }, { "gt", 8, 3, -1, -1 }, { "eq", 4, 3, -1, -1 },
+	{ "ltu", 2, 3, -1, -1 }, { "gtu", 1, 3, -1, -1 }, { "ne", 24, 3, -1, -1 }, { "le,hi", 20, 31, -1, -1 },
+	{ "ge,r0", 12, 0, -1, -1 }, { "leu", 6, 3, -1, -1 }, { "geu", 5, 3, -1, -1 }, { "31", 31, 3, -1, -1 },
+};
 static const isa_shape isa_shapes_crl[] = {
 	{ "distinct", 1, 6, 13, -1 }, { "hi", 31, 0, 30, -1 }, { "d=a", 6, 6, 13, -1 }, { "d=b", 13, 6, 13, -1 },
 	{ "a=b", 2, 9, 9, -1 }, { "d=a=b", 9, 9, 9, -1 }, { "cr0", 0, 1, 3, -1 },
@@ -704,6 +725,8 @@ static const isa_shape *isa_layout_shapes(int layout, int *n)
 	case IL_G_DA0I: ISA_SH(isa_shapes_da0);
 	case IL_CMP: case IL_F_CMP: ISA_SH(isa_shapes_cmp);
 	case IL_CMPI: ISA_SH(isa_shapes_cmpi);
+	case IL_TW: ISA_SH(isa_shapes_tw);
+	case IL_TWI: ISA_SH(isa_shapes_twi);
 	case IL_CRL: ISA_SH(isa_shapes_crl);
 	case IL_MCRF: case IL_MCRXR: case IL_MCRFS: ISA_SH(isa_shapes_crf);
 	case IL_GD: case IL_MFTB: case IL_MTCRF: case IL_MTSPR: case IL_MFFS: ISA_SH(isa_shapes_reg);
@@ -1240,7 +1263,22 @@ static uint32 isa_host_rn()
 }
 
 // Where a routine ended, as isa_state::exit numbers it
-enum { ISA_EXIT_END, ISA_EXIT_FWD, ISA_EXIT_BACK, ISA_EXIT_ABS, ISA_EXIT_ELSE = 0xff };
+enum { ISA_EXIT_END, ISA_EXIT_FWD, ISA_EXIT_BACK, ISA_EXIT_ABS, ISA_EXIT_ILLEGAL, ISA_EXIT_ELSE = 0xff };
+
+// The illegal instructions run, a taken trap among them: counted in place
+// of their messages while the test runs
+static uint32 isa_illegal_count;
+static void isa_illegal_seen(powerpc_cpu *, uint32)
+{
+	isa_illegal_count++;
+}
+
+// Whether a trap's TO field traps for a and b, as the architecture says
+static bool isa_trap_taken(uint32 to, uint32 a, uint32 b)
+{
+	return ((to & 0x10) && (int32)a < (int32)b) || ((to & 0x08) && (int32)a > (int32)b)
+		|| ((to & 0x04) && a == b) || ((to & 0x02) && a < b) || ((to & 0x01) && a > b);
+}
 
 /*
  *  The test
@@ -1280,9 +1318,11 @@ struct isa_tester {
 	uint32 cur_op, cur_end, lr_off, ctr_off;
 	bool cur_ext;
 	int cur_mftb;
+	// isa_illegal_count when the case started
+	uint32 illegal_mark;
 
 	isa_tester(sheepshaver_cpu *c) : cpu(c), cur_win(0), cur_lr_rel(false), cur_ctr_rel(false),
-		cur_op(0), cur_end(0), lr_off(0), ctr_off(0), cur_ext(false), cur_mftb(-1) { }
+		cur_op(0), cur_end(0), lr_off(0), ctr_off(0), cur_ext(false), cur_mftb(-1), illegal_mark(0) { }
 
 	// For each row, before its cases
 	void begin_row(const isa_row &r)
@@ -1313,6 +1353,7 @@ struct isa_tester {
 		fesetround(isa_fe_modes[s.fpscr & 3]);
 		feclearexcept(FE_ALL_EXCEPT);
 		memcpy(Mac2HostAddr(cur_win), s.mem, ISA_WIN_SIZE);
+		illegal_mark = isa_illegal_count;
 	}
 
 	void get(isa_state &s)
@@ -1337,6 +1378,8 @@ struct isa_tester {
 			const uint32 pc = cpu->pc();
 			s.exit = pc == cur_end ? ISA_EXIT_END : pc == cur_op + 0x48 ? ISA_EXIT_FWD
 				: pc == cur_op - 0x38 ? ISA_EXIT_BACK : pc == ISA_ABS + 8 ? ISA_EXIT_ABS : ISA_EXIT_ELSE;
+			if (isa_illegal_count != illegal_mark)
+				s.exit = s.exit == ISA_EXIT_END && isa_illegal_count == illegal_mark + 1 ? ISA_EXIT_ILLEGAL : ISA_EXIT_ELSE;
 			s.hostrn = isa_host_rn();
 			if (cur_mftb >= 0)
 				s.gpr[cur_mftb] = 0;
@@ -1692,6 +1735,15 @@ struct isa_tester {
 			return "a VR changed";
 		if (!isa_writes_mem(r) && memcmp(out.mem, in.mem, sizeof(in.mem)))
 			return "memory changed, and it does not store";
+		if (r.layout == IL_TW || r.layout == IL_TWI) {
+			const uint32 b = r.layout == IL_TW ? in.gpr[s.b] : (uint32)(int32)(int16)isa_edge16[imm];
+			const bool taken = isa_trap_taken(s.d, in.gpr[s.a], b);
+			if (out.exit != (taken ? ISA_EXIT_ILLEGAL : ISA_EXIT_END))
+				return taken ? "it did not trap, and its condition holds" : "it trapped, and its condition does not hold";
+			return NULL;
+		}
+		if (strcmp(r.name, "sc") == 0)
+			return out.exit == ISA_EXIT_ILLEGAL ? NULL : "it did not step over itself as an illegal instruction";
 		if (!isa_branch(r) && out.exit != ISA_EXIT_END)
 			return "it did not end at the instruction after it";
 		return NULL;
@@ -1932,6 +1984,15 @@ int isa_tester::main(const char *mode_name)
 				l += std::string(" ") + isa_leg_names[i];
 		fprintf(stderr, "ISA-TEST: %s on %s; legs:%s\n", mode_name, engine.c_str(), l.c_str());
 	}
+
+	// A taken trap and sc go the illegal instruction's way, which stops the
+	// emulator without ignoreillegal. Counted here; the emulator exits
+	// after the test.
+	if (!PrefsFindBool("ignoreillegal")) {
+		fprintf(stderr, "ISA-TEST: needs ignoreillegal (prefs), for the traps and sc\n");
+		return 2;
+	}
+	sheepshaver_cpu::illegal_observer = isa_illegal_seen;
 
 	int errors = coverage();
 

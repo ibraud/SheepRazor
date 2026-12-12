@@ -3520,11 +3520,10 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 214: /* stdcx. */
 			return false;
 
-		case 4: /* tw — trap word */
-			/* In SheepShaver boot ROM paths these trap words are used as guard rails
-			 * with ignoreillegal enabled.  Treat them as non-trapping so direct JIT can
-			 * keep compiling the surrounding threaded-dispatch blocks. */
-			return true;
+		case 4: /* tw — trap word: to the interpreter, which tests the trap
+			 * condition. This used to compile as nothing, trap or not. Mac OS
+			 * 9.0.4 runs no tw while booting, so no block of it ends here. */
+			return false;
 
 									default:
 			jit_xo_miss[(op >> 1) & 0x3FF]++;

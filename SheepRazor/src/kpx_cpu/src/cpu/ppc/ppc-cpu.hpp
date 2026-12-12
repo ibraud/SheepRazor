@@ -343,6 +343,10 @@ protected:
 	// The reservation lwarx makes and stwcx. uses, for the same tests
 	uint32 & reservation_valid() { return regs().reserve_valid; }
 	uint32 & reservation_addr() { return regs().reserve_addr; }
+	// Called, when set, for each illegal instruction (a taken trap is
+	// one) in place of its message, so that the same tests can count
+	// them. Static, for the same reason.
+	static void (*illegal_observer)(powerpc_cpu *cpu, uint32 opcode);
 
 #if PPC_ENABLE_JIT
 	// Dynamic translation engine
@@ -479,6 +483,7 @@ private:
 	template< class OP, class RD, class RA, class SH, class SO, class CA, class Rc >
 	void execute_shift(uint32 opcode);
 	void execute_syscall(uint32 opcode);
+	void execute_trap(uint32 opcode);
 	template< bool OC >
 	void execute_fp_compare(uint32 opcode);
  	template< class RA, class RB, bool LD, bool DB, bool UP >

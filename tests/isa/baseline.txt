@@ -416,6 +416,7 @@ rlwnm edge 360 e9e1b7b83bfca454
 rlwnm rand 360 490488217a4056d0
 rlwnm[.] edge 360 cba2165cedfdc2ea
 rlwnm[.] rand 360 7a6ab8498758d838
+sc rand 32 0218737f20869bc5
 slw edge 192 de203170007db67e
 slw rand 192 fb95105691fa93ef
 slw[.] edge 192 1caced1b58dc157b
@@ -539,6 +540,10 @@ subfze[o.] rand 96 2d8e20a67793f8e9
 subfze[o] edge 96 86d4ac5cef548d98
 subfze[o] rand 96 1cb3d70c65608e4e
 sync rand 32 7daa4d1edc18eba9
+tw edge 448 094997c9830bbeea
+tw rand 448 9d8e4ab238508a82
+twi edge 624 8f86ca80c3b8d23a
+twi rand 624 1ceb8414d7cf5430
 vaddcuw edge 192 f11926610fcc47ac
 vaddcuw rand 192 86e0ab8dc80ddd38
 vaddfp fp 192 5c36ce78574c12c9
