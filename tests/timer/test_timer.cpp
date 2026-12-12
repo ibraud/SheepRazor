@@ -1,0 +1,347 @@
+/*
+ *  test_timer.cpp - unit test for the Time Manager's task list
+ *
+ *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud.
+ *  GNU GPL, version 2 or later.
+ *
+ *  Builds BasiliskII/src/timer.cpp unchanged against the stand-ins in
+ *  stubs/: guest memory is an array here, the clock is set by the test,
+ *  and Execute68k calls the test's own task routines by address. The tests
+ *  are about TimerInterrupt's walk while a task's routine calls InsTime,
+ *  PrimeTime or RmvTime.
+ *
+ *  Build with -DKEEP_FREED to make operator delete keep the memory as it
+ *  was, so that a walk through a freed descriptor shows as a wrong task
+ *  call instead of depending on the allocator; build with
+ *  -fsanitize=address to have such a read reported where it happens.
+ */
+
+#include "sysdeps.h"
+#include "timer.h"
+#include "main.h"
+#include "cpu_emulation.h"
+#include "macos_util.h"
+
+#include <string.h>
+#include <functional>
+#include <map>
+#include <new>
+#include <string>
+#include <vector>
+
+#ifdef KEEP_FREED
+void operator delete(void *) noexcept {}
+void operator delete(void *, size_t) noexcept {}
+#endif
+
+// TMTask fields (as in timer.cpp)
+enum { tmAddr = 6, tmCount = 10, tmWakeUp = 14, tmReserved = 18 };
+
+// Traps InsTime takes its flags from
+enum { TRAP_INSTIME = 0xa058, TRAP_INSXTIME = 0xa458 };
+
+
+// Guest memory
+
+static const uint32 MEM_SIZE = 0x10000;
+static uint8 mem[MEM_SIZE];
+static int failures;
+static std::string current_test;
+
+static void fail(const char *what)
+{
+	printf("FAIL %s: %s\n", current_test.c_str(), what);
+	failures++;
+}
+
+static bool in_mem(uint32 addr, uint32 size)
+{
+	if (addr <= MEM_SIZE && size <= MEM_SIZE - addr)
+		return true;
+	char msg[80];
+	snprintf(msg, sizeof(msg), "guest access outside memory at %08x", addr);
+	fail(msg);
+	return false;
+}
+
+uint32 ReadMacInt16(uint32 a)
+{
+	if (!in_mem(a, 2)) return 0;
+	return (mem[a] << 8) | mem[a + 1];
+}
+
+uint32 ReadMacInt32(uint32 a)
+{
+	if (!in_mem(a, 4)) return 0;
+	return ((uint32)mem[a] << 24) | (mem[a + 1] << 16) | (mem[a + 2] << 8) | mem[a + 3];
+}
+
+void WriteMacInt16(uint32 a, uint32 v)
+{
+	if (!in_mem(a, 2)) return;
+	mem[a] = v >> 8; mem[a + 1] = v;
+}
+
+void WriteMacInt32(uint32 a, uint32 v)
+{
+	if (!in_mem(a, 4)) return;
+	mem[a] = v >> 24; mem[a + 1] = v >> 16; mem[a + 2] = v >> 8; mem[a + 3] = v;
+}
+
+
+// Clock, in microseconds
+
+static int64 clock_us;
+
+void timer_current_time(tm_time_t &t) { t = clock_us; }
+void timer_add_time(tm_time_t &res, tm_time_t a, tm_time_t b) { res = a + b; }
+void timer_sub_time(tm_time_t &res, tm_time_t a, tm_time_t b) { res = a - b; }
+int timer_cmp_time(tm_time_t a, tm_time_t b) { return a < b ? -1 : a > b ? 1 : 0; }
+
+void timer_mac2host_time(tm_time_t &res, int32 mactime)
+{
+	res = mactime > 0 ? (int64)mactime * 1000 : -(int64)mactime;	// ms, or -us
+}
+
+int32 timer_host2mac_time(tm_time_t hosttime)
+{
+	if (hosttime < 0)
+		return 0;
+	return hosttime > 0x7fffffff ? (int32)(hosttime / 1000) : (int32)-hosttime;
+}
+
+void SetInterruptFlag(uint32) {}
+void TriggerInterrupt(void) {}
+
+
+// Task routines, called by address
+
+struct Call { uint32 addr, task; };
+static std::vector<Call> calls;
+static std::map<uint32, std::function<void(uint32)> > routines;
+
+void Execute68k(uint32 addr, M68kRegisters *r)
+{
+	Call c = { addr, r->a[1] };
+	calls.push_back(c);
+	std::map<uint32, std::function<void(uint32)> >::iterator i = routines.find(addr);
+	if (i == routines.end()) {
+		char msg[80];
+		snprintf(msg, sizeof(msg), "called unknown routine %08x for task %08x", addr, r->a[1]);
+		fail(msg);
+		return;
+	}
+	i->second(r->a[1]);
+}
+
+
+// Helpers
+
+static const uint32 POISON = 0xdead0000;	// a routine address nobody installed
+
+static uint32 task(int i) { return 0x1000 + i * 0x40; }
+static uint32 routine(int i) { return 0x8000 + i * 0x10; }
+
+static void reset(const char *name)
+{
+	current_test = name;
+	TimerReset();
+	memset(mem, 0, sizeof(mem));
+	routines.clear();
+	calls.clear();
+	clock_us = 1000000;
+}
+
+// Install task i with routine i (which does nothing unless the test sets it)
+static void ins(int i, uint16 trap = TRAP_INSTIME)
+{
+	WriteMacInt32(task(i) + tmAddr, routine(i));
+	if (!routines.count(routine(i)))
+		routines[routine(i)] = [](uint32) {};
+	InsTime(task(i), trap);
+}
+
+static void on_call(int i, std::function<void(uint32)> f) { routines[routine(i)] = f; }
+
+// Advance the clock, run the interrupt, and give the tasks called, as "A B ..."
+static std::string tick(int64 us)
+{
+	clock_us += us;
+	calls.clear();
+	TimerInterrupt();
+	std::string s;
+	for (size_t i = 0; i < calls.size(); i++) {
+		char n[16];
+		if (calls[i].addr >= routine(0) && calls[i].addr < routine(26) && (calls[i].addr - routine(0)) % 0x10 == 0)
+			snprintf(n, sizeof(n), "%c", 'A' + (calls[i].addr - routine(0)) / 0x10);
+		else
+			snprintf(n, sizeof(n), "?%08x", calls[i].addr);
+		if (!s.empty()) s += ' ';
+		s += n;
+	}
+	return s;
+}
+
+static void expect(const std::string &got, const char *want, const char *step)
+{
+	if (got != want) {
+		char msg[200];
+		snprintf(msg, sizeof(msg), "%s: called [%s], expected [%s]", step, got.c_str(), want);
+		fail(msg);
+	}
+}
+
+enum { A, B, C };
+
+
+// Tests
+
+// Expired tasks run in list order (last inserted first); others wait.
+static void test_basic()
+{
+	reset("basic");
+	ins(C); ins(B); ins(A);			// list A, B, C
+	PrimeTime(task(A), 1);
+	PrimeTime(task(B), 5);
+	PrimeTime(task(C), 1);
+	expect(tick(2000), "A C", "after 2 ms");
+	expect(tick(5000), "B", "after 7 ms");
+	expect(tick(5000), "", "after 12 ms");
+}
+
+// A's routine removes B, the next entry, and the program then reuses B's
+// memory: the record now looks active and names a routine nobody installed.
+static void test_remove_next_then_reuse()
+{
+	reset("remove next, then its memory is reused");
+	ins(B); ins(A);					// list A, B
+	PrimeTime(task(A), 1);
+	PrimeTime(task(B), 1);
+	on_call(A, [](uint32) {
+		RmvTime(task(B));
+		WriteMacInt16(task(B) + qType, 0x8000);
+		WriteMacInt32(task(B) + tmAddr, POISON);
+	});
+	expect(tick(2000), "A", "first pass");
+	expect(tick(2000), "", "second pass");
+}
+
+// A's routine removes itself.
+static void test_remove_self()
+{
+	reset("remove self");
+	ins(B); ins(A);					// list A, B
+	PrimeTime(task(A), 1);
+	PrimeTime(task(B), 1);
+	on_call(A, [](uint32 tm) { RmvTime(tm); });
+	expect(tick(2000), "A B", "first pass");
+	expect(tick(2000), "", "second pass");
+}
+
+// A's routine removes B, inserts it again and primes it.
+static void test_remove_next_reinsert()
+{
+	reset("remove next, insert and prime it again");
+	ins(B); ins(A);					// list A, B
+	PrimeTime(task(A), 1);
+	PrimeTime(task(B), 1);
+	on_call(A, [](uint32) {
+		RmvTime(task(B));
+		InsTime(task(B), TRAP_INSTIME);
+		PrimeTime(task(B), 1);
+	});
+	expect(tick(2000), "A", "first pass");
+	expect(tick(2000), "B", "second pass");
+}
+
+// A's routine removes B and inserts and primes a new task C.
+static void test_remove_next_insert_other()
+{
+	reset("remove next, insert another");
+	ins(B); ins(A);					// list A, B
+	PrimeTime(task(A), 1);
+	PrimeTime(task(B), 1);
+	WriteMacInt32(task(C) + tmAddr, routine(C));
+	routines[routine(C)] = [](uint32) {};
+	on_call(A, [](uint32) {
+		RmvTime(task(B));
+		InsTime(task(C), TRAP_INSTIME);
+		PrimeTime(task(C), 0);
+	});
+	expect(tick(2000), "A", "first pass");
+	expect(tick(2000), "C", "second pass");
+}
+
+// A's routine inserts and primes a new task C.
+static void test_insert_other()
+{
+	reset("insert and prime another");
+	ins(A);
+	PrimeTime(task(A), 1);
+	WriteMacInt32(task(C) + tmAddr, routine(C));
+	routines[routine(C)] = [](uint32) {};
+	on_call(A, [](uint32) {
+		InsTime(task(C), TRAP_INSTIME);
+		PrimeTime(task(C), 1);
+	});
+	expect(tick(2000), "A", "first pass");
+	expect(tick(2000), "C", "second pass");
+}
+
+// A's routine primes itself again, as a periodic task does.
+static void test_reprime_self()
+{
+	reset("prime self again");
+	ins(B); ins(A);					// list A, B
+	PrimeTime(task(A), 1);
+	PrimeTime(task(B), 1);
+	on_call(A, [](uint32 tm) { PrimeTime(tm, 1); });
+	expect(tick(2000), "A B", "first pass");
+	expect(tick(2000), "A", "second pass");
+	expect(tick(2000), "A", "third pass");
+}
+
+// An extended task behind time primes itself from its last wake-up, which
+// is still due: it runs once a pass, and catches up over later passes.
+static void test_extended_catch_up()
+{
+	reset("extended task catching up");
+	ins(A, TRAP_INSXTIME);
+	PrimeTime(task(A), 1);
+	on_call(A, [](uint32 tm) { PrimeTime(tm, 1); });
+	expect(tick(10000), "A", "first pass, 9 ms behind");
+	expect(tick(0), "A", "second pass, same time");
+}
+
+// Removing a task twice warns and changes nothing.
+static void test_remove_twice()
+{
+	reset("remove twice");
+	ins(B); ins(A);
+	PrimeTime(task(A), 1);
+	PrimeTime(task(B), 1);
+	if (RmvTime(task(B)) != 0 || RmvTime(task(B)) != 0)
+		fail("RmvTime did not return 0");
+	expect(tick(2000), "A", "first pass");
+}
+
+int main()
+{
+	setvbuf(stdout, NULL, _IONBF, 0);
+	test_basic();
+	test_remove_self();
+	test_reprime_self();
+	test_extended_catch_up();
+	test_insert_other();
+	test_remove_twice();
+	test_remove_next_then_reuse();
+	test_remove_next_reinsert();
+	test_remove_next_insert_other();
+	TimerReset();
+	if (failures) {
+		printf("%d failure(s)\n", failures);
+		return 1;
+	}
+	printf("all passed\n");
+	return 0;
+}
