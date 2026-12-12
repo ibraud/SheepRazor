@@ -4599,12 +4599,13 @@ function; `block_cache`, a member of `powerpc_cpu`, gained two static
 members (`reach_back`, `reach_ahead`), which take no room in it. Nothing
 moved, so the precompiled templates' offsets stand.
 
-The merge built on macOS but not for Windows: main's `ppc-cpu.cpp` now
+The merge did not build for Windows: main's `ppc-cpu.cpp` now
 includes `<fenv.h>` for the JIT checker's `fegetround` and `fesetround`.
 The Windows build has no `HAVE_FENV_H`, so `mathlib/ieeefp-i386.hpp`
 declares the `FE_` names itself, and the header's macros turned them into
 numbers: `ppc-cpu.o` failed. The include now sits inside `#if
-PPC_A64_JIT_VERIFY`, its only user.
+PPC_A64_JIT_VERIFY`, its only user. The JIT checker build, the only one
+that still includes it, was not built.
 
 Checked after the merge and that fix, on the Windows 11 host. Nobody was
 signed in there, so the earlier launch through a scheduled task on the
@@ -4619,13 +4620,16 @@ baseline. Both reach the Finder (the low-memory `CurApName` reads
 - `screen seamless`: `seamless` reports `space 0`, and `seamless
   displays` gives one 1024x768 display.
 
-In seamless mode no host windows are made in session 0, before the merge
-as after (the log says "0 of them", and `winlist.ps1` lists none), so
+Host windows are unchecked since the merge. In seamless mode in session
+0, `winlist.ps1` lists no host windows, before the merge as after, so
 `hostcheck.py --hostlist` fails there with the Control Strip unmatched.
-Why is not established. The host-window check needs a signed-in user.
+Yet the merged build's `seamless.log` shows a host window raised (at
+14:47:41), so the emulator may have made windows that the lister cannot
+see from that session. The cause is not established. The host-window
+check needs a signed-in user.
 
-On macOS, at the same commit: the arm64 Release build succeeds and
-`tests/seamless/run.sh` passes 4 of 4. No guest booted.
+On macOS, the merged content with that fix: the arm64 Release build
+succeeds and `tests/seamless/run.sh` passes 4 of 4. No guest booted.
 
 ## 4. Testing
 
