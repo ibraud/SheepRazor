@@ -4652,6 +4652,18 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_vfp_store(2, vd, true, src, 3);
 			return true;
 		}
+		case 44: { /* vsldoi (AltiVec PEM, p. 6-136): bytes SH to SH+15 of vA || vB */
+			/* REV32 gives the architectural byte order (byte element e of a
+			 * VR in regs is lane e^3), in which this is EXT; then back. */
+			const uint32_t sh = (op >> 6) & 15;
+			emit_load_vr(0, va); emit_load_vr(1, vb);
+			emit32(0x6E200800 | (0 << 5) | 0);						/* REV32 v0.16b, v0.16b */
+			emit32(0x6E200800 | (1 << 5) | 1);						/* REV32 v1.16b, v1.16b */
+			emit32(0x6E000000 | (1 << 16) | (sh << 11) | (0 << 5) | 0);	/* EXT v0.16b, v0.16b, v1.16b, #sh */
+			emit32(0x6E200800 | (0 << 5) | 0);						/* REV32 v0.16b, v0.16b */
+			emit_store_vr(0, vd);
+			return true;
+		}
 		case 43: /* vperm — mask control bytes and map PPC architectural lanes to internal lanes before TBL */
 			emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_vr(2,vc);
 			emit32(0x4F00E7E3); /* MOVI v3.16b,#0x1f */
