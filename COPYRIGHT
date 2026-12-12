@@ -34,7 +34,10 @@ Copyright holders
       write protection, sys_icache_invalidate) is Ken Hawkins' work, on a
       cache-flush base from macemu-jit. The name and purpose of
       ppc_jit_aarch64_invalidate_range() follow SheepStation's function of
-      that name; the code behind it is written here. SheepStation was
+      that name; the code behind it is written here. The NewWorld
+      pseudo-kernel (SheepRazor/src/newworld) follows the design of
+      SheepStation's PseudoKernel for NanoKernel v02.28 ROMs, read at the
+      same commit; it is written here, not copied. SheepStation was
       otherwise read as a reference and is not merged into this tree.
   * Isaac Braud
       SheepRazor: seamless mode, multiple guest displays, testctl, the RAVE
@@ -129,12 +132,14 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
   SheepRazor/src/kpx_cpu/src/cpu/vm.hpp
   SheepRazor/src/kpx_cpu/src/test/test-powerpc.cpp
   SheepRazor/src/main.cpp
   SheepRazor/src/name_registry.cpp
   SheepRazor/src/prefs_items.cpp
+  SheepRazor/src/rom_patches.cpp
   SheepRazor/src/thunks.cpp
   SheepRazor/src/user_strings.cpp
   SheepRazor/src/video.cpp

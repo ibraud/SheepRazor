@@ -1652,6 +1652,974 @@ the Kid Pix fix is only in the reference build.
 
 The disk images, results and test scripts are outside the repository.
 
+### NewWorld on this tree (branch newworld, 2026-12-10)
+
+Goal: boot Mac OS 9.1 to 9.2.2 from the NewWorld "Mac OS ROM" file,
+with a host PseudoKernel (PK) in place of the ROM's NanoKernel, as
+SheepStation's New Classic does. Its PseudoKernel is GPL-2.0-or-later,
+an independent implementation from traces, Apple's public headers and
+XNU's PseudoKernel.c; it asks modified versions to use another name.
+We write our own, adapted from it, with credit in COPYRIGHT and README.
+
+**The ROM.** The 9.2.2 file (eMac CD, 4 MB decoded) carries NanoKernel
+v02.28. Its ConfigInfo at decoded 0x30d000 tells it apart from the 9.0.4
+file: +0x78 = 0x100 (ECB offset), +0x7c = 0x70, +0x80 = 0xe8b0 (emulator
+entry), +0x84 = 0xe8c0 (KCall trap table); 9.0.4 has 0xe708/0xe740.
+The ROMType string still reads NewWorld. Today PatchROM stops at the
+NanoKernel patch (no sr_init match): "Unsupported ROM type".
+
+**Addresses.**
+
+| Item | SheepStation | Here |
+|---|---|---|
+| Kernel data (KDP) | 0x68ffe000 | same |
+| Emulator data (EDP) | 0x68fff000 | same |
+| Emulator context block (ECB) | EDP+0x100 | same |
+| Second kernel page (InfoRecord, IRP) | 0x5fffe000 | same, unaliased from KDP on POSIX |
+| Emulator code | 0x68060000 (an arena copy) | ROMBase+0x460000, the copy PatchROM already makes |
+| Dispatch table | 0x68080000 | ROMBase+0x480000 |
+| Packed device tree | 0x64000000 | same |
+| mac-io latch | 0xf3000000, 512 KB | same, plain RAM |
+| ROM high shadow | 0xffc00000, 4 MB | same, a copy of the ROM |
+
+The emulator finds its own code from LR and its table through ConfigInfo
++0xa8/+0xac, so it runs relocated, as upstream already runs the 9.0.4
+emulator. A scan of decoded 0x300000-0x400000 for absolute 0x6800xxxx
+words and addis/oris immediates finds only ConfigInfo itself (and text),
+in both ROMs. Windows' MEM_BULK reservation covers 0..0x60000000, so the
+device tree, mac-io latch, ROM shadow and a separate IRP page need another
+plan there; deferred.
+
+**Seams in this tree.**
+
+- KCalls: the 17 trap words at EmulatorCode+0xe8c0 (`twi 31,r31,N`)
+  become one SheepShaver native op, NATIVE_PK_CALL; the handler decodes
+  the slot from pc and sets pc itself. The interpreter, dyngen and the
+  A64 JIT all reach it through execute_sheep (the A64 JIT flushes its
+  registers first and returns to dispatch).
+- `sc`: execute_syscall calls the PK when it is active; sc's decode
+  flags end the block, so the decode cache sees the new pc.
+- Cold entry: pc = EmulatorCode+0xe8b0, r3 = EDP, r4 = DispatchTable,
+  other GPRs 0, instead of jump_to_rom(ROMBase+0x310000).
+- Kernel state: the PK writes KDP, ECB, InfoRecord, NanoKernelInfo,
+  ProcessorInfo, NKSystemInfo, HWInfo and ProductInfo after InitAll's
+  low-memory set-up (which clears 0..0x3000); the stock NewWorld
+  KernelData words are skipped.
+- Interrupts: HandleInterrupt calls the PK (timers, MP wake-ups, a
+  60.15 Hz level-1 post through [KDP+0x67c] and the CR mask
+  [KDP+0x674]) and returns before the NanoKernel paths. The ROM's
+  level-1 dispatcher at 0xed08 is fronted by a stub that calls
+  EMUL_OP_IRQ first.
+- No MSR in our CPU core: mfmsr reads 0xf072, which the PK writes into
+  context blocks.
+
+**68k ROM patches.** Our patch_68k stops at the first miss. In 9.2.2
+these are absent from the whole image: powermac_id, nvram2-7, timek,
+page_size, page_size2, gc_mask, cpu_speed, time_via, open_firmware.
+Many others match only outside their stock windows (reset 0xba,
+univ_info 0xe198, via_init 0xaad8, cuda_init 0x9be2, tm_task 0x10586,
+via_int2 0xbbc8, via_int3 0xec50/0xed08 and more). SheepStation's
+New Classic patches wherever its whole-image search lands, skips misses,
+and has its own choices: the authentic UniversalInfo and AddrMap, no
+name_reg patch (the classic NameRegistry HLE hangs in FindLibSymbol
+there), the ROM's own driver installer (video comes from the device
+tree's ndrv), host Time Manager stubs written into the ROM's trap-table
+image, Egret through EMUL_OP_POWEROFF, Cuda power-off and PRAM stubs.
+So PK mode gets its own patch list here, site by site, rather than
+loosening the stock one.
+
+**Device tree.** The ROM reads a packed tree ("PMR&BGsTree") from
+HWInfo+4. The PK builds it: root (PowerMac3,1), mac-io (Keylargo) with
+via-cuda and disk, chosen (bootpath), options, aliases, openprom, video
+(our video ndrv), and the ROM's own Parcel properties (prcl entries,
+LZSS) matched by compatible name. DecodeROM keeps the parcels for this.
+
+**Order of work.** 1) seams, detection and PatchROM gating, then a
+9.0.4 regression; 2) kernel state, cold entry, KCall and sc handlers;
+3) device tree and video; 4) the boot disk; 5) JIT; 6) sound and the
+test programs.
+
+**Progress (2026-12-10).** Each step below was run on a fresh `cp -c`
+of macos922-apps.img with the eMac 9.2.2 ROM file, `jit false`, and
+`PK_LOG=FILE`, which traces every KCall and sc, plus, once a second,
+the guest pc and the 68k registers (d0-d7 = r8-r15, a0-a6 = r16-r22,
+a7 = r1, 68k pc = r24). After each step 9.0.4 still booted to the
+Finder, with jit false and with jit true, on a fresh copy of
+disk-clean-904.hfv.
+
+1. Seams, the PK and a short patch list (reset, UniversalInfo, AddrMap,
+   RunDiags): the first ReturnFromException resumes the emulator; the
+   68k code then stops in `moveq #$30,d7; bra.s *` at ROM+0x9754, the
+   timeout of a Cuda handshake that polls the VIA shift register
+   (btst #2,$1a00(a1)). Our mac-io area is plain RAM, so it never
+   answers. SheepStation answers with VIA and Cuda models; we patch
+   the hardware set-up out instead, as the stock list does.
+2. via_init, via_init2, via_init3 and cuda_init, from the stock list
+   with wider windows (the 9.2.2 sites are 0xaad8, 0x9584, 0x9630,
+   0x9be2): the boot then walks a heap block chain forever
+   (ROM+0x365d2..0x3666a, a0 = 0x2800). That is the system zone at its
+   default place, 0x2800, which our XLM low memory overlaps.
+   nvram1 is left out: in these ROMs its pattern (0x75d0) is a SANE
+   routine, as SheepStation found.
+3. The 60 Hz tick thread checked XLM_IRQ_NEST, which 9.2.2 code now
+   overwrites; with the PK active it always signals, and the PK decides.
+4. mem_top, sys_zone and boot_stack (stock windows, same code): the zone
+   moves to RAMBase (0x10000000 on this host) and the boot gets to
+   _EgretDispatch ($A092), whose Cuda byte exchange (ROM+0x9800..0x9866)
+   waits on the VIA forever.
+5. The Egret veneer (`move.l ([$2010],$18),-(sp)`, at 0x98ac in 9.2.2)
+   answers noErr, as in the stock list (power-off still to do): the boot
+   runs VMDispatch 0x0a, RunAlternateContext into native code and back
+   three times, and reaches the first MP service call: `sc 63`
+   (r3 0x00050001) from 0x500cf0e8, in the alternate context. The PK
+   halts there; the MP calls are next.
+6. An MP core in the PK: one CPU; blue (the 68k emulator's task) never
+   blocks, and a wait it cannot meet returns kMPBlueBlockingErr; other
+   tasks are cooperative coroutines run round robin when blue idles or
+   waits; queues, semaphores, critical regions, event groups, timers
+   and notifications; software interrupts go through ECB+0xd0 and the
+   EDP level table. Durations: 0x7fffffff is forever, > 0 ms, < 0 -µs.
+   The boot then stops in SysError 12 (unimplemented trap) at `_InsTime`.
+7. These ROMs have no 68k Time Manager: the trap-table image leaves
+   InsTime, RmvTime, PrimeTime and Microseconds for a native one
+   installed later, but Enable60HzInts calls InsTime first. PK mode
+   writes the stock EMUL_OP stubs into free ROM space (0x2fd240) and
+   points the image's four entries at them, as SheepStation does. Next
+   stop: SysError 25.
+8. SysError 25 came from the native MESH SCSI SIM: its DMA set-up calls
+   GetPhysical, which fails for any logical address above the logical
+   RAM size, and our RAM sits at logical 0x10000000. The stock fake
+   SCSI Manager patches (DISABLE_SCSI) are now in the PK list too, with
+   wider windows. Real GetPhysical answers are still to do, for drivers
+   that need them. Next stop: the boot spins at 0x500ca5d0 in .BCScreen,
+   which sends an I2C request through _EgretDispatch and waits for its
+   completion routine to run.
+9. The PK Egret stub now sets pbResult and calls pbCompletion, as the
+   real Egret Manager does at 0x905e. Next stop, within the first
+   second: a 68k address error (vector 3; DSErrCode 2) with pc
+   0x49610063, then the SysError hang (`bra.s *` at 0x500047ae, no
+   DSAlertTab yet). A temporary hook on the vector stub at 0x49b2
+   showed the frame: SR 0x2700, PC 0x49610063, format B; on the stack
+   below it, 0x49610060, 0x49610063 and a return into the Memory
+   Manager at 0x500370ac. The last PK events before it are `sc -1`
+   calls from Memory Manager glue and a KCall 0 (RunAlternateContext)
+   from 0x500ed3f4. So something jumps to a bad proc pointer, or a heap
+   block is corrupt; not yet known which. 9.0.4 still boots to the
+   Finder with jit false and true.
+10. The address error came from the Egret stub itself. It ran the
+    completion of special packets (cmdType $FF) at once, and those
+    install a handler: the ADB Manager's, called with d0 its own
+    address as the length, copied 0x6f18 bytes into a 12-byte stack
+    buffer. The stub now leaves special packets alone and answers ADB
+    packets with no reply (byteCnt 0). The ADB Manager then found no
+    device and called `_PowerDispatch`, unimplemented (SysError 12), so
+    `_ADBOp` is replaced and ADBInit's wait taken out, as in the stock
+    list. Next, blue hung in the native `_Delay` (a DelayFor wrapper
+    around MPDelayUntilSys): Ticks stayed 0, since nothing posted an
+    interrupt. The PK now posts our host interrupts as level 1, as the
+    NanoKernel does: level 1 in the emulator's IPL word (pointed to by
+    KDP+0x67c) and PostIntMask (KDP+0x674) in its CR. The stock
+    via_int/60 Hz patches, plus a jump from the CHRP level 1 entries
+    (two copies; 0xed08 is live in 9.2.2), take it to EMUL_OP_IRQ.
+    Ticks now run. Next stop, about a second later: SysError 0x3f2.
+    Native code calls its SysError glue (0x500fb96c, `sc -1` to the
+    68k `_SysError`) from a fatal-error reporter at 0x500ed6a4, which
+    maps internal codes 1000-1004 to 0x3f2/0x3f3. Its callers are five
+    error exits at 0x500ef73c-0x500ef770, in the native-to-68k
+    switching glue (the code around the KCall 0 from 0x500ef238), taken
+    when one of two helper calls (TOC -0xec, -0xf0) fails. The last PK
+    events before it: KCall 1 (RunAlternateContext) refused while an
+    interrupt was pending (CR & r4 = TestIntMask), which the real
+    NanoKernel handles in its pending path at 0x50312cb0. Suspect our
+    refusal leaves the emulator in a state the glue does not expect.
+    9.0.4 still boots to the Finder with jit false and true.
+11. 9.1 and 9.2.1, each booted from its install CD onto a blank 1 GB
+    HFS disk (`bootdriver -62`, jit false). Both now stop where 9.2.2
+    does, so the SysError 0x3f2 is common to the whole line.
+
+    | Release | Media | "Mac OS ROM" | NanoKernel |
+    |---|---|---|---|
+    | 9.1 | Mac OS 9.1 Install CD (691-2746-A).dmg | 2,448,456 bytes, parcels | v02.21, info 0x140 bytes |
+    | 9.2.1 | macos921.iso; MacOS921_Internal.iso holds the same ROM file | 2,552,508 bytes, parcels | v02.24, info 0x160 bytes |
+    | 9.2.2 | the 9.2.2 test images (an eMac ROM) | 2,782,462 bytes, parcels | v02.28, info 0x160 bytes |
+
+    - The 9.1 .dmg is a raw CD image with 2352-byte MODE1 sectors; it
+      has to be cut to 2048-byte sectors before the emulator can use
+      it. Its ROM's boot script says `lzss-offset`, but the data there
+      is a parcels image. The `Apple Mac OS 9.2.1.7z` archive was not
+      unpacked, as the two 9.2.1 ISOs already give the ROM. No plain
+      9.2 media has turned up.
+    - All three ROMs match the PK's ConfigInfo detector. The PK now
+      reads the NanoKernel version from the ROM (`li r12,v; sth
+      r12,0xfe4(r1)`) and reports it in the NanoKernel info record.
+    - What 9.1 and 9.2.1 needed: the Cuda send and PRAM routines are
+      found by search (0x9bfa/0x76bc in 9.2.2, 0x9b2a/0x75fc in 9.2.1,
+      0xa85a/0x80c0 in 9.1); 9.1's RunDiags call sits right before the
+      pattern rather than 8 bytes before, and its MemTop fix at 0x11a;
+      9.1's KCall trap table has 16 twi slots, not 17; and ConfigInfo
+      +0xb0 gives the start of a list of (address, value) pairs for
+      low memory, at +0xff4 in 9.2.x (only the 68k reset pc) and at
+      +0xfd4 in 9.1 (reset pc, then 0xc20, 0x104, 0x824 and 0x1d4).
+      The PK writes the whole list. 9.1 also makes MP call 11 (is task
+      r3 the blue task), which the PK now answers as the NanoKernel
+      does.
+    - 9.1: the 68k `_SysError` spin at 0x50004850, d0 = 0x3f2. Last PK
+      events: alternating KCall 0/1 around `sc -1` calls from
+      0x50114c84 and 0x501154fc, then `sc -1 lr 50106c58 r3 50004a80`
+      (the SysError glue) and `kcall 0 lr 500fa728 r3 000000ff r4
+      00001002 ctx alt`.
+    - 9.2.1: the spin at 0x500046f0, d0 = 0x3f2. Last events: the same
+      pattern with `sc -1` from 0x50109184 and 0x501099fc, then `sc -1
+      lr 500fb114 r3 50004920` and `kcall 0 lr 500eea78 r3 000000ff r4
+      00001002 ctx alt`.
+    - 9.2.2 unchanged: spin at 0x500047b0, last `sc -1 lr 500fb988 r3
+      500049e0`, `kcall 0 lr 500ef238 ... r4 00001002 ctx alt`.
+
+    9.0.4 still boots to the Finder with jit false and true.
+12. The SysError 0x3f2, found and fixed; 9.2.2 now runs on to a black
+    screen (2026-12-10, jit false).
+    - Cause: DriverServicesLib's initialisation (the PEF container at
+      ROM 0x182fa0 in 9.2.2) returned -108. CFM turned that into -2821
+      (cfragInitFunctionErr), the boot into internal error 1003, and
+      that into SysError 0x3f2. DSL's CurrentExecutionLevel returns 6
+      (hardware interrupt) whenever the interrupt nesting count at
+      ExpandMem+0x31c is nonzero, and DSL's allocator refuses to work
+      at any level but task level.
+    - The count was negative. Each CHRP level entry (`movem.l
+      d0-d3/a0-a3,-(sp); moveq #N,d3; bra`, six per vector set) goes on
+      to `addq.l #1,([$2b6].w,$31c)`. The VIA handler returns through
+      the common CHRP exit, which takes one off. Our level 1 patch
+      jumped from the entry straight to the VIA handler, which skipped
+      the increment but kept the decrement.
+    - Fix: the entries now jump to a stub at ROM 0x2fd2a0 that does the
+      increment and then jumps to the VIA handler. Watched over testctl,
+      the count stays at 0 through the boot.
+    - 9.2.2 then reached SysError 12 (unimplemented trap): `moveq #$22,d0;
+      _PowerDispatch` at 0x500022f2 (PMgrStateQInstall). The ROM's trap
+      table image leaves $A09F empty, like the Time Manager traps, for a
+      native Power Manager that is not loaded here. A stub at 0x2fd2c0
+      now answers 0 (noErr, no features) to every selector.
+    - 9.2.2 now runs on: no SysError after 40 s, a black screen, the 68k
+      pc moving. The PK log grows by about 8 MB a second with KCall 0/1
+      pairs around `sc -1` calls into 68k code at 0x50033726,
+      0x500336fe and 0x50044ff0 (16383 each in the last 200,000
+      lines) and 0x5002c382, 0x500337e4 and 0x50033806 (8192 each).
+      This is a loop, or a long wait, still to identify. The display
+      driver may not be up yet.
+      Without PK_LOG it is the same: after 100 s, a black screen, no
+      SysError, Ticks at 0x2e9c and rising.
+    - 9.1 and 9.2.1 no longer reach the 0x3f2 either, but they now stop
+      at another SysError, after fewer PK events than before (9.1: 818
+      KCall and `sc` lines against 1257; 9.2.1: 987 against 1411).
+      Whether that is a new fault further on or a regression from the
+      level 1 stub is not settled. The count stayed at 0 on 9.1, but
+      only through Ticks 0 to 2. 9.1's ROM has two increment sites, not
+      three, so the stub's assumptions are checked on 9.2.2 only. Their
+      runs boot an install CD onto a blank disk, while 9.2.2 boots an
+      installed disk, so the CD path may also differ.
+      - 9.1: spin at 0x50004850, d0 = 3 (illegal instruction) with the
+        `_PowerDispatch` stub, d0 = 2 (address error) without it, one
+        run each. The PK log follows the old run until about line 750
+        of 970, then takes another path (`sc -1 lr 50114f40 r3
+        50034f46`).
+      - 9.2.1: spin at 0x500046f0, d0 = 2, a7 17ffe782. The long at a7,
+        0x50004974, is 0xc0 below the one at a7 in 9.2.2's SysError 12
+        (0x50004a34), as the spin addresses are, so it is probably the
+        SysError routine's own return address. The faulting pc is not
+        known yet.
+      - Next: re-key the 68k ring on 0x50004850 and 0x500046f0, and
+        bisect the level 1 stub on these two releases.
+
+    9.0.4 still boots to the Finder with jit false and true after this
+    change.
+
+13. 9.2.2 reaches the "Mac OS 9.2 / Starting Up…" screen on our video
+    driver and starts loading extensions, then stops at an address
+    error (2026-12-10, jit false).
+    - Where the black screen waited: the 68k ring, keyed on the
+      SysError routine's mouse wait (0x50004d5e), showed the boot
+      looking for a startup disk. patch_68k_pk installed none of our
+      drivers. They now go into free ROM space at 0x2fb000 (no DRVR 4
+      to replace in these ROMs). EMUL_OP_INSTALL_DRIVERS runs through a
+      stub at 0x2fd2d0, just before the routine after the unit table
+      set-up (0x9c4 in 9.2.2), which still opens .Sound, .EDisk and
+      the other ROM drivers. The driver copy is now `copy_drivers()`,
+      shared with patch_68k.
+    - SysError 10 (line F) next: the System's 'boot' 3 called through
+      the vector table at $205c, which no NewWorld ROM installs (it is
+      ffffffff on 9.0.4 at the Finder too). rsrc_patches.cpp's patch 8
+      branches over that call for NewWorld ROMs, but resource patches
+      need the vCheckLoad hook, which patch_68k_pk did not install. It
+      does now. The site is below the stock search window: 0x66328 in
+      9.2.2, 0x661c8 in 9.2.1, 0x6b808 in 9.1 (0x7a148 in 9.0.4).
+    - SysError 102 (dsOldSystem) next, from 'boot' 3's machine check.
+      It reads "compatible" from Devices:device-tree in the Name
+      Registry and looks for it in the System's 'btbl' list (MacRISC,
+      iMac,1, PowerMac1,1, PowerMac2,1, PowerMac3,1, …); only a
+      System whose 'vers' 1 stage is alpha or earlier skips the check.
+      patch_68k_pk had not installed EMUL_OP_NAME_REGISTRY either, so
+      there was no device tree at all, and so no video node: no display
+      driver was ever opened and VIDEO_LOG stayed empty. The patch is
+      now installed (0x2fa in 9.2.2 and 9.2.1, 0x2e8 in 9.1, below the
+      stock window), and on pseudo-kernel ROMs only the device tree
+      gets "compatible" = PowerMac1,1, MacRISC, Power Macintosh (a Blue
+      and White G3, which every 9.x release supports).
+    - With that, the "Starting Up…" screen draws, through our video
+      driver, and VIDEO_LOG shows the usual opens and controls. Ticks
+      then froze at about 0x730 with the CPU at 100%. A native ring
+      showed the USB expert (the ROM's PEF container at 0x1e8a90,
+      INIT_USBExpert) polling TickCount in an alternate context. The
+      pseudo-kernel only posted interrupts to the emulator's CR, which
+      it never sees while an alternate context runs.
+    - The NanoKernel ends a running alternate context when an interrupt
+      is posted that the context's CR mask (RunAlternateContext's r4,
+      0x00200000) covers. The emulator code after the RunAlternateContext
+      call shows how: with exception code 0 in the context block and the
+      posted bit in its CR, it backs the 68k pc up over the mixed-mode
+      instruction, takes the interrupt, and runs the context again from
+      its saved state. The pseudo-kernel now does this (`preempt_alt`).
+    - 9.2.2 then runs on: Ticks rise, the first extension icon draws,
+      and after about 90 s an "address error" alert (DSErrCode 2) is up.
+      That is the same code at which 9.1 and 9.2.1 stop, but 9.2.2 gets
+      there much later, during extension loading. Next: key the ring on
+      the address error and find the faulting code.
+    - 9.1 and 9.2.1 (install CDs) are unchanged by all this: SysError 2
+      with Ticks at 2 to 4, before the System is read. Item 12's next
+      step stands.
+    - 9.0.4 still boots to the Finder with jit false and true.
+14. 9.2.2 (jit false) now gets through extension loading to the desktop:
+    menu bar, clock and desktop pattern, with the watch cursor. The
+    Finder does not appear in 4 minutes, and the clock stops.
+    - **The address error was _SleepQInstall** ($A08A, selector in bits
+      9 and 10 of the trap word). The dispatcher (0xd4e0 in the 9.2.2
+      ROM) goes through the Power Manager's globals at PMgrBase ($0D18).
+      - In 9.0.4 the ROM's classic init sets them (0x10024fe0). It
+        tests hwCbPwrMgr in HWCfgFlags; with the bit clear it sets
+        $A085, $A09E, $A09F and $A08A to Unimplemented instead.
+      - The 9.2.2 boot clears PMgrBase at 0x28c. At 0x29e it loads
+        NativePowerMgrLib (GetSharedLibrary, 'pwpc') and calls its
+        PMInitialize. On any error it skips this without a word, which
+        is what happens here.
+      - The classic routine is still in the ROM (0xc3c0), but nothing
+        calls it.
+      - So PMgrBase stays 0, and the first extension to install a
+        sleep queue entry (a 10-byte SleepQRec) jumps through low
+        memory.
+      - NativePowerMgrLib comes from the ROM file's "CodeRegister Node
+        Parcel". Its siblings there are AGPLib, EtherPrintfLib and
+        StartLib. The "CodePrepare Node Parcel" carries TimeManagerLib,
+        NVRAMServicesLib and RTCServicesLib.
+      - The library imports ThePluginDispatchTable from PowerMgrPlugin.
+        That is the via-cuda node's 'pef,AAPL,MacOS,PowerPC,register'
+        ndrv.
+      - The ROM's 68k code registers these libraries from device-tree
+        nodes that carry the parcels' properties. Our name registry
+        builds none of those nodes.
+      - For now rom_patches.cpp points $A08A at the _PowerDispatch stub
+        (moveq #0,d0; rts), but only when the trap image holds that
+        dispatcher. Sleep requests succeed and nothing is queued.
+    - **A native runaway came next, and it was an upstream kpx_cpu
+      bug.**
+      - Native code in a just-loaded fragment returned to 0x1044656c.
+        That address is the first word of the Pascal string
+        "\pDelayedEventsLib" on the stack.
+      - The decode cache's block at 0x10cbe764 still held the code of
+        an earlier fragment at that address: an epilogue (lwz r0,0x58(r1);
+        addi r1,r1,0x50; …; blr).
+      - The CFM had flushed the new code with icbi over
+        0x10caebc0–0x10ccf340. `block_cache::clear_range` walks only the
+        hash lines from start to end when `cacheline(start) <
+        cacheline(end - 1)`. The hash has 0x8000 lines of 4 bytes, so a
+        range over 128 KB wraps, and its end line can still land above
+        its start line. Here it walked lines 0x3af0–0x3ccf and missed
+        line 0x79d9.
+      - `clear_range` now takes that path only for ranges under 128 KB.
+        Larger ranges scan the active list.
+      - This affects every interpreter run, 9.0.4 included. The JIT
+        keeps its own tables.
+      - An upstream candidate, not sent.
+      - A smaller gap remains: a block that starts before a flushed
+        range and ends inside it hashes outside the walked lines.
+    - **AppleShare then stopped with "unimplemented trap".**
+      - AppleShare reads the word at UnivInfoPtr ($0DD8) + 0x10 and
+        tests bit 8 (hwCbPwrMgr, the old Power Manager). The bit is
+        clear, and HWCfgFlags ($0B22) is 0x6800 at run time.
+      - With the bit clear, AppleShare calls _PowerMgrDispatch ($A09E)
+        selector 1, PMFeatures. This is the 68k at 0x10d5b0e4–0x10d5b0f8
+        and the ring, in which the beq is taken. The trap image leaves
+        that trap empty as well.
+      - $A09E now shares the _PowerDispatch stub.
+      - $A085 (_PMgrOp) is still empty, and no caller has shown up.
+    - **The right fix for all three Power Manager traps** is to load
+      NativePowerMgrLib as the real boot does. That needs the
+      CodePrepare and CodeRegister nodes, and a via-cuda node with
+      PowerMgrPlugin, in our device tree. That plugin will want Cuda
+      power commands.
+    - **Next:** find where the Finder launch waits. The PK tick log or a
+      68k ring will show it.
+      - The stopped clock only shows that nothing in the foreground
+        handles events. Interrupts stopping is a guess.
+      - The first check is to peek Ticks ($016A) twice at the stall. If
+        it still rises, the launch waits on something else. If it is
+        frozen, look at `preempt_alt` and how interrupts are delivered.
+      - With jit true, 9.2.2 reaches the same desktop, sooner. There
+        Ticks stayed at 0x0ed6 over 5 s: it is frozen, so interrupt
+        delivery is the lead. This was not yet measured with jit false.
+    - **9.1 and 9.2.1 now boot to the Finder** from their install CDs
+      (jit false, 45 s). The CD window is open, Macintosh HD is mounted
+      and the menu bar is the Finder's. Their early SysError 2 (items 12
+      and 13) went away with the block cache fix, so it was most likely
+      the same stale code.
+    - 9.0.4 still boots to the Finder with jit false and true, on a
+      fresh copy of the clean disk.
+15. **9.2.2 boots to the Finder, with jit false and jit true** (2026-12-10,
+    macos922-apps.img, fresh copy; about 90 s with jit true, under 120 s
+    with jit false).
+    - **Ticks was frozen with jit false too** (0x0c87 over 5 s, 170 s
+      after boot). Each once-a-second PK tick line showed the same place:
+      - the emulator at 0x5046e1a0, right after its RunAlternateContext
+        KCall, with 68k pc on a mixed-mode return frame ($FE02) on the
+        stack;
+      - a native alternate context preempted at 0x10f5d42c, about 60
+        times a second at the stall (46 a second over the whole run).
+    - **The interrupts were posted but never taken.** A temporary count
+      in EMUL_OP_IRQ stopped at 3000 while InterruptFlags stayed set and
+      the IPL value stayed 1. r25, the emulator's status word, read 0x807
+      at the stall and 0 or 0x800 before it: its low three bits are the
+      68k interrupt mask, 7 here. So 68k code at mask 7 had called native
+      code that never returned, and the emulator rightly re-ran the
+      context after each preemption.
+    - **The native loop** walks a queue whose head is the first long at
+      [TimeVars] ($0B30), removing every task whose record or routine
+      (+6, tmAddr) lies in a range of code being unloaded. It ends only on
+      a nil link. TimeVars was 0xFFFFFFFF, so it read through -1 forever.
+    - **Nothing sets TimeVars under the pseudo-kernel.** The Time Manager
+      is ours, on the host (timer.cpp), since these ROMs have no 68k one
+      (item 7 and patch_68k_pk). 9.1's install CD has -1 there too and
+      boots, so its boot never unloads such code. Under 9.0.4, TimeVars
+      points to a system heap block whose queue head is 0: timer.cpp keeps
+      the tasks and the guest sees an empty queue (its TM_QUEUE code is
+      off, and its `dequeue_tm` would loop, as `p` never advances).
+      Presumably the native TimeManagerLib, a CodePrepare parcel we do not
+      load, sets it on real machines; not checked.
+    - **Fix:** under the pseudo-kernel, each InsTime sets TimeVars to
+      XLM_TIME_VARS (0x2900, 0x20 bytes, zeroed) if it does not point
+      into RAM. The walker then finds an empty queue, as under 9.0.4.
+      - Tasks of unloaded code still stay in timer.cpp's queue, as under
+        9.0.4.
+      - What was being unloaded at the desktop is not known.
+    - **Results:**
+      - 9.2.2, jit false: the Finder at 120 s. Menu bar with Finder
+        menus, desktop icons and the Control Strip. Ticks rose 0xb7 in
+        3 s, OP_IRQ kept counting, and the ExpandMem +0x31c count varied
+        from 0 to 4 across samples.
+      - 9.2.2, jit true: the same Finder at 90 s; Ticks rose 0x10a
+        between two samples whose interval was not timed.
+      - 9.0.4: the Finder with jit false and true, on a fresh copy of the
+        clean disk.
+    - Not done: the test apps on 9.2.2, and 9.1 and 9.2.1 with jit true.
+16. **Crash reports from these runs, and the fault handler's ranges**
+    (2026-12-10). Ten crash reports from 2026-12-10 came from this
+    branch's 9.2.2 runs. Each was matched to its run by launch and capture
+    time (the report's `procLaunch` and `captureTime`) and by that run's
+    standard error.
+    - **Six reports, pids 35466, 35910, 36480 and 37369 (18:33–18:39) and
+      40341 and 40590 (21:15–21:16): runs d3 to d8.**
+      - The guest jumped to an unmapped pc, with r1 = 0, after running
+        stale decoded code: 0xfed61000 five times and 0x4000 once.
+        sigsegv_handler rightly found that fatal and printed its dump.
+      - `dump_disassembly` then read the same pc and faulted again inside
+        the handler. The report says "exc handler", with memmove on top.
+      - Both faults are gone:
+        - the jumps stopped with 23d58a13 (stale decoded blocks over
+          invalidated ranges), and no run since has had one;
+        - 46507c55, from the JIT work, makes the dump print "unmapped"
+          instead of faulting.
+    - **Four reports, pids 45930, 48760, 50066 and 51219 (21:27–21:53):
+      runs f1 and g1 to g3, item 15's stall.**
+      - The handler did not refuse a fault here: standard error has no
+        SIGSEGV dump. The reports give the termination as "Terminated:
+        15, by pkill": I stopped each run while its main thread was inside
+        a guest fault.
+      - The walker of item 15 loads 4 bytes at guest 0xFFFFFFFF. That load
+        crosses the end of the 4 GB guest window: host 0x400100000000,
+        right after the ROM copy at 0xffc00000, is not mapped.
+      - The walker faulted on every pass, and each fault was skipped (pc
+        in RAM, ignoresegv). A SIGTERM that arrives while such a Mach
+        exception is pending leaves the system to report the pending
+        EXC_BAD_ACCESS as a crash.
+      - 8e94bade ends the stream of faults, and with it these reports. The
+        runs after it (g4, j2, r1, s1) left none.
+      - Any guest stuck in a faulting loop will do the same when killed.
+    - **None of the ten came from code outside mac_fault's ranges.**
+    - **Where NewWorld guests run code.** A temporary check in the
+      interpreter's block decoder logged each 4 KB page holding the start
+      of a new block outside ROMBase..+ROM_AREA_SIZE, RAM and the DR
+      cache.
+      - Over 9.2.2 to the Finder and 9.1's CD to the Finder, both with jit
+        false, it logged one page: 0x5058f000, with pc 0x5058fe48 called
+        from ROM at lr 0x500e11c4.
+      - That page is SheepMem (ROM_BASE + ROM_AREA_SIZE + SIG_STACK_SIZE
+        onwards), where upstream's resource-manager thunks (thunks.cpp)
+        live. Every guest runs them.
+      - Under the pseudo-kernel, the NanoKernel's areas hold only data:
+        KDP 0x68ffe000, the InfoRecord page 0x5fffe000 and the ROM copy
+        at 0xffc00000. The emulator code runs from ROMBase+0x460000,
+        inside the ROM area.
+      - So mac_fault needs no NewWorld range, and is unchanged. A fault
+        inside a SheepMem thunk is still fatal with the interpreter (the
+        JIT build counts SheepMem already), as upstream has it.
+        0x74000030 did not appear in these runs.
+    - The scratch run scripts now record each emulator's pid and set
+      SEAMLESS_LOG.
+17. **Ticks, the ROM's 60 Hz Time Manager task, and interrupts at the
+    9.2.2 Finder** (2026-12-10).
+    - **Ticks rose twice as fast during boot.** With jit false, OP_IRQ ran
+      about 60 times a second, and Ticks ($016A) rose 118 to 120 times a
+      second.
+    - **Why.** These ROMs run the 60 Hz handler (the Ticks increment, VBL
+      tasks and the cursor) from a Time Manager task when $0DD4 bit 6 is
+      set, as it is here ($0DD4 = c3 01 bf 06). Otherwise they run it from
+      the VIA's 60 Hz interrupt.
+      - The task is the 16 bytes just before the handler that EMUL_OP_IRQ
+        patches: it primes itself again for -16626 (16626 us) through
+        `jsr ($0568)` and branches into the handler at its Ticks increment.
+      - It is at 0xbbb8 in 9.2.2's ROM. The same code is at 0x117f8 in
+        the 9.0.4 machines' ROM, where the bit is clear.
+      - EMUL_OP_IRQ also runs the handler, from our host tick (d0 = 1), so
+        it ran twice.
+    - **Fix.** PkPatchROM finds the task by its bytes and keeps its
+      address. OP_PRIMETIME notes each time that task primes itself.
+      While it has primed itself within the last second, EMUL_OP_IRQ
+      returns d0 = 0, and the patched handler's `beq` skips to the `rts`
+      in front of it. If the task stops, the host tick takes the handler
+      back after a second. Both hooks are behind PkActive(), so 9.0.4 is
+      unchanged.
+    - **Result** (9.2.2, jit false, a fresh clone each run). Ticks against
+      host time over 10 s windows. Taken with the host's load average
+      between 9 and 16, so these are not timings (n=2):
+
+      | Run | +15 s | +25 s | +35 s | +120 to +141 s (Finder) |
+      |---|---|---|---|---|
+      | p1 | 60.1 | 60.2 | 59.4 | 56.8, 69.8, 69.6 |
+      | k1 | 54.2 | 119.6 | 60.2 | not measured |
+
+      - In p1 a temporary print showed OP_PRIMETIME seeing the task (its
+        TMTask at 0x1002b720, tmAddr ROMBase+0xbbb8) prime itself all
+        through boot, past the 3000th PrimeTime call.
+      - k1's second window still counted twice. A guess, not checked:
+        the task went more than a second without priming itself, under
+        load, and the host tick took the handler back while the task's
+        late firings caught up.
+      - k1 quit before its later windows. Its binary was rebuilt while it
+        ran, so that exit is not counted below.
+      - At the Finder Ticks rise 48 to 75 a second in 5 and 10 s windows (p1
+        and the gate below), as before the fix: the Time Manager's catch-up,
+        below.
+    - **At the Finder, Ticks rise about 60 a second, but level 1 runs only
+      about 4.5 times a second.** Measured with temporary counters, with
+      the host's load average between 43 and 63, so the rates are rough
+      (n=2).
+      - After about 31 s, OP_IRQ's VIA branch ran about 4.5 times a second
+        (600 calls in 74 to 160 s). Ticks rose 64 to 67 a second.
+      - The Time Manager keeps Ticks up. TimerInterrupt runs only from
+        OP_IRQ, and fires a late task once per call. The 60 Hz task primes
+        itself relative to its last wake-up, so it stays due and fires
+        again on the next calls, catching up in bursts.
+      - The guest's interrupt mask, sampled on each host tick: 0 for 10
+        to 17% of samples, 1 for 26 to 40%, 7 for 28 to 40%. So the 68k
+        runs with level 1 masked about 80% of the time, and the level 1
+        interrupt waits.
+      - Alternate (native) contexts were running in 8 to 27% of the
+        samples.
+      - The level 1 chain itself is whole: $64 → the 'Lvl1' patch → our
+        LEVEL1_PATCH_SPACE stub → the VIA handler → $196 = EMUL_OP_IRQ.
+        Every level 1 interrupt that is taken reaches OP_IRQ.
+      - Which code runs at masks 1 and 7 is not known yet. ADB, the
+        cursor and VBL tasks run at the lower rate. The Finder still
+        works.
+    - **Guests stop by themselves.** Two 9.2.2 runs with jit false (s1,
+      t1) quit about 7 and 2 minutes after launch, and a 9.1 CD run with
+      jit true (j1) about 2 minutes after launch, before its first
+      screenshot, so whether it reached the Finder is not known. None left
+      a crash report or a fault.
+      - In the 9.1 run, the emulator's execute loop returned with a
+        pointer on the 68k stack to the System's alert text saying that
+        main power is lost, the machine runs on its UPS, and it will soon
+        go into a low power state.
+      - Presumably the System's power monitor reads battery or UPS state
+        from the Power Manager, gets our stub's answers, decides it is on
+        reserve power, and shuts down. Not checked: which call it makes.
+      - Not every run stops: 9.2.1's CD with jit true ran 423 s and was
+        still at the Finder, and p1 above was still running at 141 s.
+      - The fix is the one in item 14: load NativePowerMgrLib, which
+        needs the CodePrepare and CodeRegister nodes and a via-cuda node
+        with PowerMgrPlugin.
+    - **The AArch64 JIT on the CDs.** 9.2.1 with jit true reached the
+      Finder by 90 s; at 423 s it was still there, with the right time in
+      the menu bar. 9.1 with jit true is the run above that stopped itself.
+    - **Other changes on this branch.**
+      - f934d47c and 7ad6c0d7 were cherry-picked from jit-perf: decoded
+        blocks die when any of their code is invalidated, and the fault
+        dump does not read guest code that is not there.
+      - The branch is pushed to GitHub as `newworld`, with draft pull
+        request 7. Its screenshots are on the orphan branch
+        `screenshots/newworld`.
+    - **9.0.4 Ticks** rose 42 to 44 a second in one run (jit false).
+      Probably upstream's interrupt nesting (XLM_IRQ_NEST); not pursued.
+    - **A skipped fault every 120 s** on 9.2.2 (ignoresegv): pc 0x102211e4
+      and 0x102211f0 in RAM, lr 0x10221604, loading from 0x15038 and
+      0x1503c. The current application was Control Strip Extension or
+      Folder Actions. Control Strip carries the battery and power modules,
+      so this may belong with the stops above. Not investigated.
+    - **Gate for this change** (the build without its temporary prints;
+      host load average 6 to 10).
+      - 9.0.4 on a fresh copy of the clean disk reached the Finder with
+        jit false and with jit true.
+      - The 9.1 and 9.2.1 CDs reached the Finder with jit false.
+      - 9.2.2 on fresh clones, jit false: five boots (g2, then h1 and h2
+        with two emulators at once) reached the Finder in 60 to 90 s. g2
+        was still there at 240 s, its Ticks rising 48 to 71 a second.
+      - One 9.2.2 boot (g1) was still on the start-up screen at 130 s, with
+        a single extension icon. Cause unknown. Whether this change plays a
+        part is not known: too few boots before it to compare.
+      - No new crash reports.
+    - **Who ends a 9.2.2 run that stops by itself** (2026-12-11; fresh
+      clones, one emulator at a time, host load average 9 to 21).
+      - Runs. With jit true: x1 stopped at about 39 s, j2 at about 100 s;
+        x2 and x3 reached the Finder by 70 s and were still there when
+        stopped, at 300 and 150 s. With jit false: sh-1, the first boot of
+        the stall hunt below, stopped at about 120 s. So it is not the
+        JIT's doing.
+      - x1 ran under `lldb --batch`, with breakpoints on exit, _exit,
+        abort, QuitEmulator and SDL_Quit that print `bt all` and go on.
+        lldb did not keep it from stopping.
+      - Exit status 0. Only exit was hit, from Quit()
+        (main_unix.cpp:1376), from main() (main_unix.cpp:1257) after
+        `emul_func()` returned. QuitEmulator was not called, nothing
+        aborted, there was no error on stderr and no crash report.
+      - So the guest's top-level execute loop returned. At depth 1 only
+        the EXEC_RETURN sheep opcode was thought to do that (but jt-2,
+        below, stopped with none reached at depth 1): execute_sheep sets
+        SPCFLAG_CPU_EXEC_RETURN (compile1 the same in the dyngen JIT), and
+        check_spcflags() then returns false. It is meant to be reached only
+        inside Execute68k, through the 68k return address that pushes, and
+        ExecutePPC, through its trampoline in SheepMem. Which guest code
+        reached it is not known yet. The pseudo-kernel does not patch
+        PowerOff or the Shutdown Manager, as patch_68k() does for the old
+        kernel, so a guest shut-down has no EMUL_RETURN to end in. Not
+        checked: whether a guest shut-down ends this way.
+      - x1 stopped at the point of boot where g1 stalled: after the
+        blinking question-mark disk (10 to 30 s), when the start-up screen
+        shows its first extension icon. x2 was at that point at 40 s.
+      - The blinking question-mark disk is in every 9.2.2 boot shot at
+        10 s intervals, not only in those that stop or stall. x1
+        (stopped), x2 and x3 (reached the Finder) show the same two
+        pictures, plain disk and disk with "?", by md5, at 10, 20 and 30 s.
+        So the ROM does not find the boot disk at its first probes in any
+        9.2.2 boot from the disk image, and finds it 20 to 30 s later. The
+        probe's timing does not tell the bad boots from the good. Those 30
+        s are a boot-time cost of their own, still to be explained. The
+        9.2.2 VM boots its disk with no `bootdriver`; the 9.1 and 9.2.1 CD
+        VMs use `bootdriver -62`. No early shots of a 9.1 or 9.2.1 boot
+        exist yet to compare.
+      - A candidate, from reading the code and not yet seen in a run:
+        the pseudo-kernel's scheduler (`schedule()` in
+        newworld/pseudo_kernel.cpp) loads the next task's registers into
+        the running CPU whatever the host's execute depth. If blue blocks
+        (MPDelayUntilSys, a wait) inside a nested execute, such as an
+        Execute68k from an EmulOp or an interrupt, a task, or blue at
+        another depth, goes on in that host frame. An EXEC_RETURN meant
+        for one depth can then end another, the top one included. The
+        same mismatch, the other way round, could leave a nested execute
+        that never returns, which would look like the stall.
+      - Every run, stopping or not, takes the skipped fault of the item
+        below at that point too, at Ticks 1820 to 2218: 1 s before x1
+        stopped, 65 s before j2 did.
+      - SS_JIT_STATS at x1's last report: 44655 compiles, 101 failed,
+        39866 live blocks, 23 MB of code, 3551 stores over code, no full
+        flushes. Nothing out of the ordinary.
+      - Next, with the timing lock free, these runs again, with a
+        breakpoint on Quit(). It records:
+        - the EXEC_RETURN's guest address. pc is left on it, by both the
+          interpreter and the A64 JIT, which passes pc to execute_sheep.
+          (jt-2, below: the pc was not on one.)
+        - which of the two it is: the 68k opcode table's entry for 0xfe41,
+          which patch_68k_emul() also installs under the pseudo-kernel, or
+          a trampoline in SheepMem.
+        - the 68k pc and stack, and the PPC back chain, with ROM addresses
+          as offsets.
+        - the pseudo-kernel task whose registers are live, and
+          execute_depth.
+        - CurApName.
+
+        A scratch build then tests the candidate above (2026-12-11). It keeps
+        the host execute depth with each saved pseudo-kernel context, and a
+        ring of the last 1024 switches: why (blue delays, a task waits or
+        ends, an alternate context ends or is preempted), the call that made
+        it (KCall slot or sc selector, or the interrupt path), old and new
+        task with their pc and lr, the depth each was saved at and the depth
+        now, and the glue's nesting of Execute68k, ExecuteMacOS and
+        ExecutePPC with the EmulOp or native op that started each. A load at
+        another depth than the save is counted and logged at once, up to 40
+        lines; the ring is written to the PK log at exit and by a testctl
+        command. It also records any EXEC_RETURN reached at depth 1. It
+        stays off the branch.
+      - **What the switch trace showed** (2026-12-11; 9.2.2, jit false,
+        8 fresh clones one at a time, host load average 6 to 15).
+        - No pseudo-kernel task switch loaded a context at another host
+          depth than the one it was saved at: none in any boot, blue's
+          included. None left a nested execute for another context. So the
+          candidate above, in its scheduler form, was not seen in these
+          boots. All of them reached the Finder; a failing boot may still
+          show it.
+        - Alternate contexts do cross depths, in every boot. Of 284,000 to
+          354,000 that ended per boot (counted up to the dump at the
+          Finder), 5,500 to 7,000 resumed the emulator's context at another
+          depth than RunAlternateContext saved it at.
+          They come in mirrored pairs:
+          - an alternate context ends at depth 3, inside the ExecuteMacOS of
+            the video VBL native op, inside the Execute68k of the 68k
+            interrupt, and resumes the emulator's context saved at depth 2;
+          - the next one ends at depth 2 and resumes the one saved at
+            depth 3.
+
+          Fewer pairs are 3 and 4 (two interrupts nested) and, early in the
+          boot, 1 and 2. In the last 1024 switches of each boot, every
+          crossing had its mirror within 8 switches, and the net shift was
+          0. The host frames are used out of order, but they come out even.
+        - No EXEC_RETURN was reached at depth 1, and none of the 8 stopped
+          itself or stalled while it was watched. All reached the Finder,
+          where seen by 66 to 80 s. But only four were watched for 140 to
+          240 s. The other four were stopped at the Finder at 70 to 82 s,
+          and of the earlier stops, j2's came at about 100 s and sh-1's at
+          about 120 s. No failing boot has been traced, and these boots are
+          too few and too short to say whether the trace changes the odds.
+        - The candidate now: a crossing that misses its mirror. Suppose the
+          emulator's context saved at depth 2 resumes at depth 1 and no
+          mirror follows. The interrupt's EXEC_RETURN is then reached at
+          depth 1, which is how the runs that stop themselves end. The
+          opposite case leaves a nested frame that never returns. Not seen
+          yet, and not the cause of the one failing boot traced so far
+          (jt-2, below).
+        - The hunt's test for the Finder was wrong. CurApName flips between
+          Finder, Control Strip Extension and Folder Actions at the desktop,
+          so the hunt called four boots stalls that were at the Finder:
+          three by their shots, one by its later CurApName readings. The
+          hunt now counts one Finder reading. g1's stall was judged from a
+          shot, so it stands.
+        - Next: the same build with jit true, where 2 of 4 boots stopped
+          themselves, to catch one with the ring, watching every boot for 300
+          s even after the Finder; and a count of unmirrored crossings over
+          the whole boot, not only the last 1024 switches.
+      - **What the jit-true switch-trace boots showed** (2026-12-11; 9.2.2,
+        jit true, fresh clones one at a time, each to be watched to 300 s;
+        host load average 4.5 to 5.6 before each boot and after jt-1, 7.8
+        to 9.7 at the end, so the times are provisional).
+        - The scratch build now also keeps an account of crossings over the
+          whole boot: each crossing is held open until its mirror comes.
+        - jt-1 reached the Finder at 74 s and was still there at 301 s.
+          7,854 crossings, all paired with their mirror, never more than one
+          open at a time; the net shift stayed between 0 and 1.
+        - jt-2 reached the Finder at 111 s and stopped itself at 224 s,
+          exit status 0, through Quit() as before. The hunt ended there, at
+          its first stop.
+          - 7,270 crossings, all paired, none open at the end, never more
+            than one open; the longest wait for a mirror was 104 alternate
+            contexts. No unmirrored crossing came before the end, so the
+            crossing candidate above does not explain this stop.
+          - No EXEC_RETURN was reached at depth 1.
+          - At Quit(), execute_depth was 0. The PPC pc was on the word
+            after the sheep opcode in the 68k opcode table's entry for
+            EMUL_OP_IRQ (0xfe6b): in the 68k level-1 interrupt handler, just
+            after the interrupt's EmulOp came back. The last nest to end was
+            that interrupt's. spcflags held TRIGGER_INTERRUPT, still
+            pending, and JIT_EXEC_RETURN, which is set when code is
+            invalidated. CurApName was Control Strip Extension; no pseudo-kernel
+            alternate context was running.
+          - So the top loop ended on an EXEC_RETURN flag that no EXEC_RETURN
+            at depth 1 had set, just after an EmulOp whose nested executes
+            each end with one.
+        - The candidate now: the special-flag word is not updated
+          atomically on AArch64 hosts. basic_spcflags
+          (kpx_cpu/src/cpu/spcflags.hpp) guards set() and clear() with a
+          spinlock, but Unix/sysdeps.h defines test-and-set only for
+          PowerPC, x86, s390, Alpha, SPARC and 32-bit ARM. On arm64 the
+          spinlock functions are empty, and the built TriggerInterrupt is a
+          plain load, OR and store on the mask. The tick thread, the timer
+          thread and the audio callback call TriggerInterrupt, while the CPU
+          runs on the main thread; the timer thread was still there at
+          jt-2's exit. Suppose the CPU thread clears a nested execute's
+          EXEC_RETURN between another thread's load and its store. The store
+          then writes the flag back, and the next check, in the loop above,
+          ends that loop too. At depth 1 that is a stop with exit status 0
+          and no guest shut-down.
+          - What jt-2 shows fits: the stop came just after an EmulOp whose
+            nested execute ended with EXEC_RETURN, and TRIGGER_INTERRUPT was
+            left pending, since check_spcflags returns on EXEC_RETURN before
+            it looks at the other flags. The write-back itself was not
+            seen. Only jt-2 has registers. The earlier stops (x1 and j2 with
+            jit true, sh-1 with jit false) are consistent with it, the
+            jit-false one included, as the flag code is the same with and
+            without the JIT, but they do not show it.
+          - The same race can also drop a flag: a lost TRIGGER_INTERRUPT or
+            HANDLE_INTERRUPT delays an interrupt. A guess, not checked: a
+            written-back EXEC_RETURN at a nested depth ends that execute
+            early, and a lost interrupt could hold up a wait; either might
+            be behind the stall (g1).
+          - Upstream SheepShaver runs the same code on arm64 hosts, and
+            9.0.4 runs the same flag code. Not checked whether either ever
+            stops this way.
+          - Open: no silent stop of a 9.0.4 guest is recorded here, though
+            9.0.4 runs long sessions on this host. If the race is the
+            cause, the pseudo-kernel must widen its window, for instance by
+            slower interrupt handling, so that triggers come as an
+            interrupt's nested executes end (jt-2's pending trigger fits
+            that). Otherwise the cause is the pseudo-kernel's own.
+        - Next, under the timing lock:
+          - first, a direct sighting: the scratch build keeps, on the CPU
+            thread only and apart from the mask, a count of EXEC_RETURN
+            flags set less those taken, and prints it when the depth-1 loop
+            ends. 0 there means another thread wrote the flag back, the
+            race; 1 means a real one went untaken, a logic path. One failing
+            boot decides it; eight clean boots after a fix would not, since
+            at a true rate nearer 1 in 5 they come about one time in six by
+            chance.
+          - then the fix: atomic OR and AND on the mask (compiler builtins,
+            or a test-and-set for arm64 in sysdeps.h, which would also cover
+            the other spinlock users), with the member layout unchanged for
+            the Windows build's dyngen offsets, and a path for every host
+            without test-and-set, arm64 Linux among them. Then at least 8
+            boots of 9.2.2 with jit true, watched to 300 s, and 9.0.4 on a
+            clean disk.
+      - **The race, seen** (2026-12-11; 9.2.2, jit true, fresh clones one
+        at a time under the timing lock, host load average 6 to 8).
+        - The scratch build now also counts, on the CPU thread and apart
+          from the mask, the EXEC_RETURN flags execute_sheep sets and those
+          check_spcflags takes, and prints both when the depth-1 loop ends.
+        - xr-1 to xr-3 reached the Finder by 73 to 80 s and were still
+          there at 300 s. Sets equalled takes (28,110 to 28,484), and
+          nothing was taken that had not been set.
+        - xr-4 reached the Finder at 106 s and stopped itself at 248 s,
+          exit status 0 through Quit() as before. At the end: 23,959 sets,
+          23,960 takes, none pending. The extra take was at depth 1, with
+          the mask at 3 (EXEC_RETURN and TRIGGER_INTERRUPT). pc was on the
+          word after EMUL_OP_IRQ's sheep opcode in the 68k opcode table, as
+          in jt-2.
+        - So the stop is the race above. The CPU thread cleared a nested
+          execute's EXEC_RETURN between TriggerInterrupt's load and store on
+          another thread. That store put the flag back with the interrupt
+          bit, and the top loop took it. 1 boot in 4 here. All crossings
+          were paired in all four boots, so the crossing candidate plays no
+          part.
+      - **The fix** is on its own branch from main, `arm64-spinlock`, with
+        draft pull request 10, as it is not NewWorld's.
+        - Unix/sysdeps.h gives every GCC or Clang host with no test-and-set
+          of its own one built on `__sync_lock_test_and_set`, and unlocks
+          there with a release store (`__sync_lock_release`). Hosts with
+          their own assembly keep it. No layout changes.
+        - The A64 JIT reads and writes no flags inline, so it needs no
+          change.
+        - The pull request has the audit of every spinlock user.
+        - Gates. The fix's commit on main ran the JIT self-test (0 of 25
+          failed) and 3 seamless 9.0.4 boots, each to the Finder and shut
+          down. For 9.2.2, the fix was cherry-picked onto the counting build
+          (scratch, not on any pushed branch). 12 boots of 9.2.2 with jit
+          true, each watched to 300 s, one at a time for most of the run:
+          all 12 at the Finder by 62 to 100 s and still running at 300 s,
+          with no stops and no stalls. Where read (10 of 12), sets equalled
+          takes (28,419 to 28,780). No new crash reports. Host load average
+          5 to 18. Before the fix, 4 of 10 such boots had stopped.
+        - In two of the 12 (sp-6, sp-9) the readings at 300 s failed. The
+          stall hunt ends by killing lldb, which sometimes leaves the
+          emulator stopped; a log of the process state caught that in sp-9.
+          A fault of the scratch harness, not of the guest.
+        - Harness fixed (2026-12-11): lldb now detaches itself before the
+          end readings (an interrupt, after which the batch session quits);
+          a stopped emulator is sent SIGCONT; lldb is killed only after its
+          emulator has ended. On a test process taking 60 Hz timer signals,
+          killing lldb left it stopped in 1 of 8 rounds; the new way left
+          none stopped in 16, 3 of which needed the SIGCONT.
+        - The Quake III timedemo against main waits for a timing slot.
+      - **9.0.4.** The user has never noticed a 9.0.4 VM closing by itself
+        with no error. That is their recollection, not a count. 9.0.4 runs
+        the same flag code. Not known: why 9.2.2 under the pseudo-kernel
+        meets the race so much more often. Not measured: how often 9.0.4
+        sets EXEC_RETURN and triggers interrupts.
+    - **Open: the boot disk is found 20 to 30 s late** (2026-12-11). Every
+      9.2.2 boot from the disk image shows the blinking question-mark disk
+      from about 10 s to 30 s (above), good boots as well, so the ROM's
+      first probes for a boot disk fail and a later one succeeds. That is
+      about 30 s of every 9.2.2 boot. Not yet known: whether the delay is in
+      our disk driver's answers to the ROM (driver install, the first
+      reads, the drive queue), in the ROM waiting for a device that never
+      answers before it falls back to the disk, or in what we report about
+      the boot device. Not checked: whether 9.0.4 boots show it.
+      - A 9.1 CD boot (`bootdriver -62`, jit true, a blank disk beside it;
+        shots every 3 s) shows it too. The plain disk and the disk with
+        "?", with the same md5s as in 9.2.2, alternate from 6 to 27 s. The
+        Mac OS 9.1 start-up screen is up at 33 s, and the CD's Finder by
+        39 s. So the wait is neither the 9.2.2 disk image's nor a missing
+        `bootdriver`'s: the ROM probes for about 25 s before it boots from
+        either device.
+      - Next: a trace of the disk and CD drivers' calls, and of the ROM's
+        device probes, in the first 30 s.
+    - **The early 9.2.2 stall** (jit false). The hunt boots single fresh
+      clones and, if one is not at the Finder at 130 s, samples the
+      emulator for 10 s, reads CurApName and Ticks twice, takes shots and
+      the pseudo-kernel's once-a-second pc lines, to tell a stuck guest
+      from a slow one. Its first boot stopped itself (above); the second
+      was stopped early because the timing lock was taken. Since the
+      Ticks fix, 12 boots of 9.2.2: 7 reached the Finder (g2, h1 and h2 in
+      pairs, x2, x3), 1 stalled (g1), 3 stopped by themselves (j2, x1,
+      sh-1), 1 was cut short (sh-2). The switch-trace build's 8 boots
+      (above) all reached the Finder, four of them watched only to about 80
+      s. So 20 boots in all: 15 at the Finder, 1 stall, 3 stopped, 1 cut
+      short. The jit-true switch-trace boots (above) add jt-1 at the Finder
+      and jt-2, which reached the Finder and then stopped: 22 boots, 16 at
+      the Finder, 1 stall, 4 stopped, 1 cut short. With jit true 3 of 6
+      stopped (x1, j2, jt-2); with jit false 1 of 16 (sh-1). Too few to
+      compare. No stall caught with the hunt yet. The counting boots
+      (xr-1 to xr-4, above) add three at the Finder and one stop: 26 boots,
+      19 at the Finder, 1 stall, 5 stopped, 1 cut short; with jit true 4
+      of 10 stopped. All before the spinlock fix.
+    - **Timing.** After this item, boot times and Ticks rates are to be
+      taken under the shared timing lock, with the load average recorded.
+      This item's rates were taken without it, under the loads given.
+18. **main merged into newworld (2026-12-11).** newworld was 26 commits
+    ahead of main and 90 behind; main came in with a merge commit, with no
+    rebase. There were no conflicts: git merged COPYRIGHT, PLAN.md,
+    README.md, the Xcode project, main_unix.cpp, sheepshaver_glue.cpp,
+    ppc-cpu.cpp, ppc-cpu.hpp and ppc-execute.cpp by itself. The files both
+    sides changed were then read by hand:
+    - powerpc_cpu: newworld adds a method (`registers()`) and no member, so
+      the layout the Windows dyngen templates depend on is unchanged.
+    - The JIT still sends opcode 6 (EmulOps and EXEC_NATIVE) through
+      execute_sheep, where the pseudo-kernel's trap is caught, and leaves sc
+      to the interpreter. main's JIT changes (native floating point, icbi
+      held until isync, the frame-buffer range, block dispatch) touch
+      neither path.
+    - icbi: main's JIT now keeps icbi lines pending until isync, as the
+      interpreter already did. The only guest code the pseudo-kernel
+      writes, the ROM shadow, is written at start, before anything is
+      compiled.
+    - main carries the spinlock fix (#10), so newworld builds no longer need
+      it cherry-picked.
+    - The merged build's boots (Release, `screen win/1024/768`, fresh disk
+      clones, two at a time, untimed; host load 13, then 4 to 6). Seconds
+      from launch to the Finder in front, then how long it was left running:
+
+      | Guest | jit false | jit true |
+      |---|---|---|
+      | 9.2.2, installed disk | 35 s; ran 240 s | 37 s; ran 300 s, no quit |
+      | 9.2.1 install CD | 33 s; ran 90 s | not run |
+      | 9.1 install CD | 32 s; ran 90 s | not run |
+      | 9.0.4, its own ROM | 9 s; ran 90 s | 7 s; ran 90 s |
+
+      No crash reports. The build carried one local line, not committed, that
+      creates the window hidden, so that the runs stayed off the screen. The
+      Quake III demo on this build is still to run.
+
 ### Icons from the logo (2026-12-10)
 
 The application, `.sheepvm` and Windows icons now show the shorn sheep and

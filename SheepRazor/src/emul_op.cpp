@@ -48,6 +48,7 @@
 #include "emul_op.h"
 #include "thunks.h"
 #include "seamless.h"
+#include "pseudo_kernel.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -219,12 +220,27 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 
 		case OP_INSTIME:			// InsTime() replacement
+			// TimeVars ($B30) points to the Time Manager's globals, whose
+			// first long heads its queue of tasks. Under the pseudo-kernel
+			// nothing sets it up (the native Time Manager that would is not
+			// loaded) and it stays at -1. Code that removes the tasks of
+			// code it is unloading walks that queue, and spun on -1 for good
+			// (9.2.2 at the desktop). Ours, like the 68k Time Manager's
+			// under the old ROMs, holds an empty queue: the tasks are kept
+			// here, in timer.cpp.
+			if (PkActive() && ReadMacInt32(0xb30) - RAMBase >= RAMSize) {
+				for (int i = 0; i < XLM_TIME_VARS_SIZE; i += 4)
+					WriteMacInt32(XLM_TIME_VARS + i, 0);
+				WriteMacInt32(0xb30, XLM_TIME_VARS);
+			}
 			r->d[0] = InsTime(r->a[0], r->d[1]);
 			break;
 		case OP_RMVTIME:			// RmvTime() replacement
 			r->d[0] = RmvTime(r->a[0]);
 			break;
 		case OP_PRIMETIME:			// PrimeTime() replacement
+			if (PkActive())
+				PkNotePrimeTime(r->a[0]);
 			r->d[0] = PrimeTime(r->a[0], r->d[0]);
 			break;
 
@@ -274,10 +290,14 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			// Patch MakeExecutable()
 			MakeExecutableTvec = FindLibSymbol("\023PrivateInterfaceLib", "\016MakeExecutable");
 			D(bug("MakeExecutable TVECT at %08x\n", MakeExecutableTvec));
-			WriteMacInt32(MakeExecutableTvec, NativeFunction(NATIVE_MAKE_EXECUTABLE));
+			if (MakeExecutableTvec == 0)
+				fprintf(stderr, "InstallDrivers: no MakeExecutable in PrivateInterfaceLib\n");
+			else {
+				WriteMacInt32(MakeExecutableTvec, NativeFunction(NATIVE_MAKE_EXECUTABLE));
 #if !EMULATED_PPC
-			WriteMacInt32(MakeExecutableTvec + 4, (uint32)TOC);
+				WriteMacInt32(MakeExecutableTvec + 4, (uint32)TOC);
 #endif
+			}
 
 			// Patch DebugStr()
 			static const uint8 proc_template[] = {
@@ -343,6 +363,8 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					}
 
 					r->d[0] = 1;		// Flag: 68k interrupt routine executes VBLTasks etc.
+					if (PkActive() && PkTickTaskRuns())
+						r->d[0] = 0;	// The ROM's 60 Hz Time Manager task runs that routine
 				}
 				if (InterruptFlags & INTFLAG_SERIAL) {
 					ClearInterruptFlag(INTFLAG_SERIAL);

@@ -2,6 +2,7 @@
  *  ppc-decode.cpp - PowerPC instructions decoder
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -848,7 +849,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	{ "sc",
 	  EXECUTE_0(syscall),
 	  PPC_I(SC),
-	  SC_form, 17, 0, CFLOW_NORMAL
+	  SC_form, 17, 0, CFLOW_JUMP | CFLOW_TRAP
 	},
 	{ "slw",
 	  EXECUTE_SHIFT(shll, RA, RS, RB, andi<0x3f>, CA_BIT_0, RC_BIT_G),

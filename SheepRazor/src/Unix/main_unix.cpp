@@ -110,6 +110,7 @@
 #include "sys.h"
 #include "macos_util.h"
 #include "rom_patches.h"
+#include "pseudo_kernel.h"
 #include "user_strings.h"
 #include "vm_alloc.h"
 #include "sigsegv.h"
@@ -1642,7 +1643,7 @@ static void *tick_func(void *arg)
 		}
 
 		// Trigger 60Hz interrupt
-		if (ReadMacInt32(XLM_IRQ_NEST) == 0) {
+		if (PkActive() || ReadMacInt32(XLM_IRQ_NEST) == 0) {	// the pseudo-kernel masks its own
 			SetInterruptFlag(INTFLAG_VIA);
 			TriggerInterrupt();
 		}

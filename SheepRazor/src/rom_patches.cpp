@@ -2,6 +2,7 @@
  *  rom_patches.cpp - ROM patches
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -41,6 +42,7 @@
 #include "serial.h"
 #include "macos_util.h"
 #include "thunks.h"
+#include "pseudo_kernel.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -64,6 +66,12 @@ const uint32 ZERO_SCRAP_PATCH_SPACE = 0x2fcf80;
 const uint32 PUT_SCRAP_PATCH_SPACE = 0x2fcfc0;
 const uint32 GET_SCRAP_PATCH_SPACE = 0x2fd100;
 const uint32 ADDR_MAP_PATCH_SPACE = 0x2fd140;
+const uint32 TIME_MANAGER_PATCH_SPACE = 0x2fd240;	// NewWorld v02.28 ROMs
+const uint32 EGRET_PATCH_SPACE = 0x2fd280;			// NewWorld v02.28 ROMs
+const uint32 LEVEL1_PATCH_SPACE = 0x2fd2a0;			// NewWorld v02.28 ROMs
+const uint32 POWER_PATCH_SPACE = 0x2fd2c0;			// NewWorld v02.28 ROMs
+const uint32 DRIVER_STUB_PATCH_SPACE = 0x2fd2d0;		// NewWorld v02.28 ROMs
+const uint32 DRIVER_PATCH_SPACE = 0x2fb000;			// NewWorld v02.28 ROMs: our drivers and icons
 
 // Global variables
 int ROMType;				// ROM type
@@ -74,6 +82,8 @@ static bool patch_nanokernel_boot(void);
 static bool patch_68k_emul(void);
 static bool patch_nanokernel(void);
 static bool patch_68k(void);
+static bool patch_68k_pk(void);
+static void copy_drivers(void);
 
 
 // Decode LZSS data
@@ -707,10 +717,18 @@ bool PatchROM(void)
 		return false;
 
 	// Apply patches
-	if (!patch_nanokernel_boot()) return false;
-	if (!patch_68k_emul()) return false;
-	if (!patch_nanokernel()) return false;
-	if (!patch_68k()) return false;
+	if (ROMType == ROMTYPE_NEWWORLD && PkDetect()) {
+		// NanoKernel v02.28 (Mac OS 9.1 and later): it never runs, the host
+		// pseudo-kernel stands in for it, with its own 68k patch list
+		if (!patch_68k_emul()) return false;
+		if (!patch_68k_pk()) return false;
+		if (!PkPatchROM()) return false;
+	} else {
+		if (!patch_nanokernel_boot()) return false;
+		if (!patch_68k_emul()) return false;
+		if (!patch_nanokernel()) return false;
+		if (!patch_68k()) return false;
+	}
 
 #ifdef M68K_BREAK_POINT
 	// Install 68k breakpoint
@@ -1059,7 +1077,9 @@ static bool patch_68k_emul(void)
 	uint32 *lp;
 	uint32 base, loc;
 
-	// Overwrite twi instructions
+	// Overwrite twi instructions (with the pseudo-kernel, PkPatchROM
+	// turns them into its own calls; the routines below are not used)
+	if (PkActive()) goto opcodes;
 	static const uint8 twi_dat[] = {0x0f, 0xff, 0x00, 0x00, 0x0f, 0xff, 0x00, 0x01, 0x0f, 0xff, 0x00, 0x02};
 	if ((base = find_rom_data(0x36e600, 0x36ea00, twi_dat, sizeof(twi_dat))) == 0) return false;
 	D(bug("twi %08lx\n", base));
@@ -1081,6 +1101,7 @@ static bool patch_68k_emul(void)
 	*lp++ = htonl(POWERPC_ILLEGAL);
 	*lp = htonl(POWERPC_ILLEGAL);
 
+opcodes:
 #if EMULATED_PPC
 	// Install EMUL_RETURN, EXEC_RETURN, EXEC_NATIVE and EMUL_OP opcodes
 	lp = (uint32 *)(ROMBaseHost + 0x380000 + (M68K_EMUL_RETURN << 3));
@@ -1117,6 +1138,8 @@ static bool patch_68k_emul(void)
 	*lp++ = htonl(0x7c0803a6);						// mtlr	r0
 	*lp = htonl(0x4e800020);						// blr
 #endif
+
+	if (PkActive()) goto dr_patch;
 
 	// Extra routine for 68k emulator start
 	lp = (uint32 *)(ROMBaseHost + 0x36f900);
@@ -1268,6 +1291,7 @@ static bool patch_68k_emul(void)
 	*lp++ = htonl(0x50e7deb4);					// rlwimi	r7,r7,27,$00000020
 	*lp = htonl(0x4e800020);					// blr
 
+dr_patch:
 	// Patch DR emulator to jump to right address when an interrupt occurs
 	lp = (uint32 *)(ROMBaseHost + 0x370000);
 	while (lp < (uint32 *)(ROMBaseHost + 0x380000)) {
@@ -1470,6 +1494,434 @@ static bool patch_nanokernel(void)
 	*lp++ = htonl(POWERPC_NOP);
 	*lp += 8;
 */
+	return true;
+}
+
+
+/*
+ *  68k boot routine patches for NewWorld ROMs run by the pseudo-kernel
+ *  (Mac OS 9.1 and later). These ROMs keep the machine's own identity
+ *  (UniversalInfo 0x3035) and most of their hardware set-up; many of the
+ *  stock patches below do not apply, or apply elsewhere.
+ */
+
+// Our drivers and their icons, at sony_offset (0x1000 bytes)
+static void copy_drivers(void)
+{
+	memcpy((void *)(ROMBaseHost + sony_offset), sony_driver, sizeof(sony_driver));
+
+	// Install .Disk and .AppleCD drivers
+	memcpy((void *)(ROMBaseHost + sony_offset + 0x100), disk_driver, sizeof(disk_driver));
+	memcpy((void *)(ROMBaseHost + sony_offset + 0x200), cdrom_driver, sizeof(cdrom_driver));
+
+	// Install serial drivers
+	gen_ain_driver( ROMBase + sony_offset + 0x300);
+	gen_aout_driver(ROMBase + sony_offset + 0x400);
+	gen_bin_driver( ROMBase + sony_offset + 0x500);
+	gen_bout_driver(ROMBase + sony_offset + 0x600);
+
+	// Copy icons to ROM
+	SonyDiskIconAddr = ROMBase + sony_offset + 0x800;
+	memcpy(ROMBaseHost + sony_offset + 0x800, SonyDiskIcon, sizeof(SonyDiskIcon));
+	SonyDriveIconAddr = ROMBase + sony_offset + 0xa00;
+	memcpy(ROMBaseHost + sony_offset + 0xa00, SonyDriveIcon, sizeof(SonyDriveIcon));
+	DiskIconAddr = ROMBase + sony_offset + 0xc00;
+	memcpy(ROMBaseHost + sony_offset + 0xc00, DiskIcon, sizeof(DiskIcon));
+	CDROMIconAddr = ROMBase + sony_offset + 0xe00;
+	memcpy(ROMBaseHost + sony_offset + 0xe00, CDROMIcon, sizeof(CDROMIcon));
+}
+
+static bool patch_68k_pk(void)
+{
+	uint32 *lp;
+	uint16 *wp;
+	uint32 base;
+
+	// Remove 68k RESET instruction
+	static const uint8 reset_dat[] = {0x4e, 0x70};
+	if ((base = find_rom_data(0xb0, 0x120, reset_dat, sizeof(reset_dat))) == 0) return false;
+	D(bug("reset %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp = htons(M68K_NOP);
+
+	// UniversalInfo: the machine's own record, linked to our AddrMap
+	base = 0;
+	for (uint32 ofs = 0x14; ofs < 0x30000; ofs += 2) {
+		if (ntohl(*(uint32 *)(ROMBaseHost + ofs)) == 0x3fff0400
+		 && (ntohl(*(uint32 *)(ROMBaseHost + ofs - 0x14 + 0x58)) >> 16) == 0x3035) {
+			base = ofs;
+			break;
+		}
+	}
+	if (base == 0) return false;
+	D(bug("universal_info %08lx\n", base));
+	lp = (uint32 *)(ROMBaseHost + base - 0x14);
+	lp[0x00 >> 2] = htonl(ADDR_MAP_PATCH_SPACE - (base - 0x14));
+
+	// Construct AddrMap
+	lp = (uint32 *)(ROMBaseHost + ADDR_MAP_PATCH_SPACE);
+	memset(lp - 10, 0, 0x128);
+	lp[-10] = htonl(0x0300001c);
+	lp[-9] = htonl(0x000108c4);
+	lp[-4] = htonl(0x00300000);
+	lp[-2] = htonl(0x11010000);
+	lp[-1] = htonl(0xf8000000);
+	lp[0] = htonl(0xffc00000);
+	lp[2] = htonl(0xf3016000);
+	lp[3] = htonl(0xf3012000);
+	lp[4] = htonl(0xf3012000);
+	lp[24] = htonl(0xf3018000);
+	lp[25] = htonl(0xf3010000);
+	lp[34] = htonl(0xf3011000);
+	lp[38] = htonl(0xf3015000);
+	lp[39] = htonl(0xf3014000);
+	lp[43] = htonl(0xf3000000);
+	lp[48] = htonl(0xf8000000);
+
+	// Don't RunDiags, get BootGlobs pointer directly. In 9.2.x the
+	// instruction after the call reloads a6 from the stack, so it goes
+	// too; in 9.1 the call comes right before the pattern.
+	static const uint8 run_diags_dat[] = {0x74, 0x00, 0x2f, 0x0e};
+	if ((base = find_rom_data(0xc0, 0xf0, run_diags_dat, sizeof(run_diags_dat))) == 0) return false;
+	if (ntohs(*(uint16 *)(ROMBaseHost + base - 6)) == 0x60ff)	// bra.l
+		base -= 6;
+	else if (ntohs(*(uint16 *)(ROMBaseHost + base - 8)) == 0x60ff && ntohs(*(uint16 *)(ROMBaseHost + base - 2)) == 0x2c57)
+		base -= 8;
+	else
+		return false;
+	D(bug("run_diags %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x4df9);			// lea	xxx,a6
+	*wp++ = htons((RAMBase + RAMSize - 0x1c) >> 16);
+	*wp++ = htons((RAMBase + RAMSize - 0x1c) & 0xffff);
+	if (ntohs(*wp) == 0x2c57)		// movea.l (a7),a6
+		*wp = htons(M68K_NOP);
+
+	// Don't initialize VIA: there is no VIA, and its Cuda handshakes would
+	// time out into a halt loop
+	static const uint8 via_init_dat[] = {0x08, 0x00, 0x00, 0x02, 0x67, 0x00, 0x00, 0x2c, 0x24, 0x68, 0x00, 0x08};
+	if ((base = find_rom_data(0xa000, 0x15000, via_init_dat, sizeof(via_init_dat))) == 0) return false;
+	D(bug("via_init %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base + 4);
+	*wp = htons(0x6000);			// bra
+
+	static const uint8 via_init2_dat[] = {0x24, 0x68, 0x00, 0x08, 0x00, 0x12, 0x00, 0x30, 0x4e, 0x71};
+	if ((base = find_rom_data(0x9000, 0x10000, via_init2_dat, sizeof(via_init2_dat))) == 0) return false;
+	D(bug("via_init2 %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp = htons(0x4ed6);			// jmp	(a6)
+
+	static const uint8 via_init3_dat[] = {0x22, 0x68, 0x00, 0x08, 0x28, 0x3c, 0x20, 0x00, 0x01, 0x00};
+	if ((base = find_rom_data(0x9000, 0x10000, via_init3_dat, sizeof(via_init3_dat))) == 0) return false;
+	D(bug("via_init3 %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp = htons(0x4ed6);			// jmp	(a6)
+
+	// Don't initialize Cuda
+	static const uint8 cuda_init_dat[] = {0x08, 0xa9, 0x00, 0x04, 0x16, 0x00, 0x4e, 0x71, 0x13, 0x7c, 0x00, 0x84, 0x1c, 0x00, 0x4e, 0x71};
+	if ((base = find_rom_data(0x9000, 0x12000, cuda_init_dat, sizeof(cuda_init_dat))) == 0) return false;
+	D(bug("cuda_init %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	for (int i = 0; i < 7; i++)
+		*wp++ = htons(M68K_NOP);
+
+	// Disable Egret Manager (_EgretDispatch answers noErr): there is no Cuda.
+	// Unlike patch_68k's answer, this one also runs the request's completion
+	// routine, as the real one does: the .BCScreen driver of these ROMs
+	// sends an I2C request and spins until its completion routine has run.
+	// Not for special packets (cmdType $FF), though: those install a
+	// handler, such as the ADB Manager's for unsolicited ADB data, which
+	// Egret calls later with a1 = the data and d0 = its length. Called
+	// at once, with d0 its own address, that one copies 0x6f18 bytes
+	// into a 12-byte buffer on the stack. ADB packets (cmdType 0) come
+	// back with no reply (byteCnt 0), as from an absent device; with
+	// their own count left in, every address seemed to answer.
+	// TODO: let a guest power-off through to the host
+	static const uint8 egret_dat[] = {0x2f, 0x30, 0x81, 0xe2, 0x20, 0x10, 0x00, 0x18, 0x4e, 0x75};
+	if ((base = find_rom_data(0x9000, 0x10000, egret_dat, sizeof(egret_dat))) == 0) return false;
+	D(bug("egret %08lx\n", base));
+	if (!check_rom_patch_space(EGRET_PATCH_SPACE, 0x20)) return false;
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x4ef9);			// jmp		EGRET_PATCH_SPACE
+	*wp++ = htons((ROMBase + EGRET_PATCH_SPACE) >> 16);
+	*wp = htons((ROMBase + EGRET_PATCH_SPACE) & 0xffff);
+	wp = (uint16 *)(ROMBaseHost + EGRET_PATCH_SPACE);
+	*wp++ = htons(0x4268);			// clr.w	14(a0)		(pbResult)
+	*wp++ = htons(0x000e);
+	*wp++ = htons(0x4a10);			// tst.b	(a0)		(pbCmdType)
+	*wp++ = htons(0x6b10);			// bmi.s	1f
+	*wp++ = htons(0x6604);			// bne.s	2f
+	*wp++ = htons(0x4268);			// clr.w	6(a0)		(pbByteCnt)
+	*wp++ = htons(0x0006);
+	*wp++ = htons(0x2028);			// 2: move.l	16(a0),d0	(pbCompletion)
+	*wp++ = htons(0x0010);
+	*wp++ = htons(0x6704);			// beq.s	1f
+	*wp++ = htons(0x2240);			// movea.l	d0,a1
+	*wp++ = htons(0x4e91);			// jsr		(a1)
+	*wp++ = htons(0x7000);			// 1: moveq	#0,d0
+	*wp = htons(M68K_RTS);
+
+	// Not nvram1: its pattern matches a SANE routine in these ROMs, not
+	// the NVRAM code (PkPatchROM replaces the PRAM routines instead)
+
+	// Fix MemTop/BootGlobs during system startup
+	static const uint8 mem_top_dat[] = {0x2c, 0x6c, 0xff, 0xec, 0x2a, 0x4c, 0xdb, 0xec, 0xff, 0xf4};
+	if ((base = find_rom_data(0x100, 0x180, mem_top_dat, sizeof(mem_top_dat))) == 0) return false;
+	D(bug("mem_top %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(M68K_EMUL_OP_FIX_MEMTOP);
+	*wp = htons(M68K_NOP);
+
+	// Create SysZone at 0x3000, above our own low memory (XLM) at 0x2800
+	static const uint8 sys_zone_dat[] = {0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x40, 0x00};
+	if ((base = find_rom_data(0x600, 0x900, sys_zone_dat, sizeof(sys_zone_dat))) == 0) return false;
+	D(bug("sys_zone %08lx\n", base));
+	lp = (uint32 *)(ROMBaseHost + base);
+	*lp++ = htonl(RAMBase ? RAMBase : 0x3000);
+	*lp = htonl(RAMBase ? RAMBase + 0x1800 : 0x4800);
+
+	// Set boot stack at RAMBase+4MB and fix logical/physical RAM size
+	static const uint8 boot_stack_dat[] = {0x08, 0x38, 0x00, 0x06, 0x24, 0x0b};
+	if ((base = find_rom_data(0x580, 0x800, boot_stack_dat, sizeof(boot_stack_dat))) == 0) return false;
+	D(bug("boot_stack %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x207c);			// move.l	#RAMBase+0x3ffffe,a0
+	*wp++ = htons((RAMBase + 0x3ffffe) >> 16);
+	*wp++ = htons((RAMBase + 0x3ffffe) & 0xffff);
+	*wp++ = htons(M68K_EMUL_OP_FIX_MEMSIZE);
+	*wp = htons(M68K_RTS);
+
+	// Time Manager on the host. These ROMs have no 68k Time Manager: the
+	// trap-table image leaves InsTime, RmvTime, PrimeTime and Microseconds
+	// empty for a native one installed later, but the boot calls InsTime
+	// first (Enable60HzInts). Our stubs go into the image, which the boot
+	// copies to the trap table.
+	if (!check_rom_patch_space(TIME_MANAGER_PATCH_SPACE, 0x40)) return false;
+	static const struct { uint16 trap; uint16 op; bool masked; } tm_traps[] = {
+		{0xa058, M68K_EMUL_OP_INSTIME, false},
+		{0xa059, M68K_EMUL_OP_RMVTIME, true},
+		{0xa05a, M68K_EMUL_OP_PRIMETIME, true},
+		{0xa093, M68K_EMUL_OP_MICROSECONDS, false},
+	};
+	const uint32 trap_image = ReadMacInt32(ROMBase + 0x22);
+	wp = (uint16 *)(ROMBaseHost + TIME_MANAGER_PATCH_SPACE);
+	for (int i = 0; i < 4; i++) {
+		lp = (uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * (tm_traps[i].trap & 0xff));
+		if (*lp != 0) return false;		// a 68k one after all
+		*lp = htonl((uint8 *)wp - ROMBaseHost);
+		D(bug("tm trap %04x %08lx\n", tm_traps[i].trap, (uint8 *)wp - ROMBaseHost));
+		if (tm_traps[i].masked) {
+			*wp++ = htons(0x40e7);		// move	sr,-(sp)
+			*wp++ = htons(0x007c);		// ori	#$0700,sr
+			*wp++ = htons(0x0700);
+			*wp++ = htons(tm_traps[i].op);
+			*wp++ = htons(0x46df);		// move	(sp)+,sr
+		} else
+			*wp++ = htons(tm_traps[i].op);
+		*wp++ = htons(M68K_RTS);
+	}
+
+	// _PowerDispatch. The trap-table image leaves it empty too, for a
+	// native Power Manager that is not loaded here, and the boot calls
+	// it (PMgrStateQInstall, from the boot disk code). Ours answers 0 to
+	// every selector: no selectors, no features, noErr.
+	if (!check_rom_patch_space(POWER_PATCH_SPACE, 0x10)) return false;
+	lp = (uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * 0x9f);
+	if (*lp != 0) return false;
+	*lp = htonl(POWER_PATCH_SPACE);
+	wp = (uint16 *)(ROMBaseHost + POWER_PATCH_SPACE);
+	*wp++ = htons(0x7000);			// moveq	#0,d0
+	*wp = htons(M68K_RTS);
+
+	// _PowerMgrDispatch ($A09E) is empty in the image for the same
+	// reason. Extensions call it whenever the old Power Manager's bit
+	// (hwCbPwrMgr) is clear in ProductInfo's hardware word, as it is
+	// here (AppleShare: PMFeatures); ours answers 0 to every selector
+	// as well.
+	lp = (uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * 0x9e);
+	if (*lp == 0)
+		*lp = htonl(POWER_PATCH_SPACE);
+
+	// _Sleep, _SleepQInstall and _SleepQRemove ($A08A; bits 9-10 of the
+	// trap word select) dispatch through the Power Manager's globals at
+	// PMgrBase ($0D18). NativePowerMgrLib's PMInitialize sets those up,
+	// but that library comes from the device tree (the ROM file's
+	// CodeRegister parcel), which ours does not carry, so PMgrBase stays
+	// 0 and the first SleepQInstall jumps through low memory. With no
+	// Power Manager there is no sleep: answer noErr and keep no queue.
+	static const uint8 sleep_dat[] = {0x02, 0x81, 0x00, 0x00, 0x0f, 0x00, 0xee, 0x49, 0x22, 0x78, 0x0d, 0x18};
+	lp = (uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * 0x8a);
+	base = ntohl(*lp);
+	D(bug("sleep %08lx\n", base));
+	if (base > 0 && base < ROM_SIZE - sizeof(sleep_dat) && !memcmp(ROMBaseHost + base, sleep_dat, sizeof(sleep_dat)))
+		*lp = htonl(POWER_PATCH_SPACE);
+
+	// vCheckLoad, so that rsrc_patches.cpp sees the resources the system
+	// loads, as patch_68k does. Without it the System's 'boot' 3 calls
+	// through the vector table at $205c, which no NewWorld ROM installs
+	// (rsrc_patches.cpp patch 8), and the boot ends in SysError 10.
+	// The site is at 0x66328 in 9.2.2, 0x661c8 in 9.2.1 and 0x6b808 in
+	// 9.1, below the stock window.
+	static const uint8 check_load_dat[] = {0x20, 0x78, 0x07, 0xf0, 0x4e, 0xd0};
+	if ((base = find_rom_data(0x60000, 0x8c000, check_load_dat, sizeof(check_load_dat))) == 0) return false;
+	D(bug("check_load %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(M68K_JMP);
+	*wp++ = htons((ROMBase + CHECK_LOAD_PATCH_SPACE) >> 16);
+	*wp = htons((ROMBase + CHECK_LOAD_PATCH_SPACE) & 0xffff);
+	wp = (uint16 *)(ROMBaseHost + CHECK_LOAD_PATCH_SPACE);
+	*wp++ = htons(0x2f03);			// move.l	d3,-(a7)
+	*wp++ = htons(0x2078);			// move.l	$07f0,a0
+	*wp++ = htons(0x07f0);
+	*wp++ = htons(M68K_JSR_A0);
+	*wp++ = htons(M68K_EMUL_OP_CHECKLOAD);
+	*wp = htons(M68K_RTS);
+
+	// Our .Sony, .Disk, .AppleCD and serial drivers, as patch_68k
+	// installs them. These ROMs have no DRVR 4 to put them in, so they go
+	// into free ROM space. patch_68k replaces the routine that opens the
+	// ROM's floppy driver with EMUL_OP_INSTALL_DRIVERS; here the routine
+	// after the unit table set-up opens .Sound, .EDisk, .Backlight,
+	// .BCScreen and the nsrd drivers, so it is kept, and the drivers are
+	// installed just before it, through a stub that runs its first six
+	// bytes (lea -50(sp),sp; movea.l sp,a0) and jumps back.
+	if (!check_rom_patch_space(DRIVER_PATCH_SPACE, 0x1000)) return false;
+	sony_offset = DRIVER_PATCH_SPACE;
+	copy_drivers();
+	static const uint8 drvr_install_dat[] = {0xa7, 0x1e, 0x21, 0xc8, 0x01, 0x1c, 0x4e, 0x75};
+	static const uint8 drvr_open_dat[] = {0x4f, 0xef, 0xff, 0xce, 0x20, 0x4f};
+	if ((base = find_rom_data(0x900, 0xd00, drvr_install_dat, sizeof(drvr_install_dat))) == 0) return false;
+	base += sizeof(drvr_install_dat);
+	D(bug("drvr_open %08lx\n", base));
+	if (memcmp(ROMBaseHost + base, drvr_open_dat, sizeof(drvr_open_dat))) return false;
+	if (!check_rom_patch_space(DRIVER_STUB_PATCH_SPACE, 0x10)) return false;
+	wp = (uint16 *)(ROMBaseHost + DRIVER_STUB_PATCH_SPACE);
+	*wp++ = htons(M68K_EMUL_OP_INSTALL_DRIVERS);
+	memcpy(wp, drvr_open_dat, sizeof(drvr_open_dat));
+	wp += sizeof(drvr_open_dat) / 2;
+	*wp++ = htons(M68K_JMP);
+	*wp++ = htons((ROMBase + base + 6) >> 16);
+	*wp = htons((ROMBase + base + 6) & 0xffff);
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(M68K_JMP);
+	*wp++ = htons((ROMBase + DRIVER_STUB_PATCH_SPACE) >> 16);
+	*wp = htons((ROMBase + DRIVER_STUB_PATCH_SPACE) & 0xffff);
+
+	// Name Registry, as patch_68k does: our device tree, with the video
+	// and Ethernet nodes and their drivers. The site is at 0x2fa in 9.2.2
+	// and 9.2.1 and 0x2e8 in 9.1, below the stock window.
+	static const uint8 name_reg_dat[] = {0x70, 0xff, 0xab, 0xeb};
+	if ((base = find_rom_data(0x280, 0x380, name_reg_dat, sizeof(name_reg_dat))) == 0) return false;
+	D(bug("name_reg %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp = htons(M68K_EMUL_OP_NAME_REGISTRY);
+
+	// Level 1 interrupts, as patch_68k does. The pseudo-kernel posts our
+	// host interrupts as level 1; the VIA handler takes each as the 60 Hz
+	// one, which calls EMUL_OP_IRQ first. The level 1 entry of both CHRP
+	// vector sets (the live one at 0xed08 in 9.2.2) goes to the VIA
+	// handler, through a stub that counts the interrupt in ExpandMem
+	// +0x31c as the CHRP entries do: the VIA handler returns through the
+	// CHRP exit, which takes one off. Without it the count went negative,
+	// and DriverServicesLib, taking any nonzero count for hardware
+	// interrupt level, refused to allocate memory in its init.
+	static const uint8 via_int_dat[] = {0x70, 0x7f, 0xc0, 0x29, 0x1a, 0x00, 0xc0, 0x29, 0x1c, 0x00};
+	if ((base = find_rom_data(0xa000, 0x20000, via_int_dat, sizeof(via_int_dat))) == 0) return false;
+	D(bug("via_int %08lx\n", base));
+	const uint32 level1_int = ROMBase + base;
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x7002);			// moveq	#2,d0 (60Hz interrupt)
+	for (int i = 0; i < 4; i++)
+		*wp++ = htons(M68K_NOP);
+	static const uint8 via_int2_dat[] = {0x13, 0x7c, 0x00, 0x02, 0x1a, 0x00, 0x4e, 0x71, 0x52, 0xb8, 0x01, 0x6a};
+	if ((base = find_rom_data(0xa000, 0x20000, via_int2_dat, sizeof(via_int2_dat))) == 0) return false;
+	D(bug("via_int2 %08lx\n", base));
+	if (ntohs(*(uint16 *)(ROMBaseHost + base - 0x12)) != M68K_RTS) return false;
+	if (ntohs(*(uint16 *)(ROMBaseHost + level1_int - ROMBase - 12)) != 0x48e7) return false;
+	wp = (uint16 *)(ROMBaseHost + base);	// 60Hz handler
+	*wp++ = htons(M68K_EMUL_OP_IRQ);
+	*wp++ = htons(0x4a80);			// tst.l	d0
+	*wp++ = htons(0x6700);			// beq		the rts before it
+	*wp = htons(0xffe8);
+	if (!check_rom_patch_space(LEVEL1_PATCH_SPACE, 0x20)) return false;
+	wp = (uint16 *)(ROMBaseHost + LEVEL1_PATCH_SPACE);
+	*wp++ = htons(0x52b0);			// addq.l	#1,([$2b6].w,$31c)
+	*wp++ = htons(0x81e2);
+	*wp++ = htons(0x02b6);
+	*wp++ = htons(0x031c);
+	*wp++ = htons(M68K_JMP);		// jmp		the VIA handler
+	*wp++ = htons((level1_int - 12) >> 16);
+	*wp = htons((level1_int - 12) & 0xffff);
+	static const uint8 via_int3_dat[] = {0x48, 0xe7, 0xf0, 0xf0, 0x76, 0x01, 0x60, 0x26};
+	int level1_entries = 0;
+	for (base = 0xa000; (base = find_rom_data(base, 0x20000, via_int3_dat, sizeof(via_int3_dat))) != 0; base += sizeof(via_int3_dat)) {
+		D(bug("via_int3 %08lx\n", base));
+		wp = (uint16 *)(ROMBaseHost + base);	// CHRP level 1 handler
+		*wp++ = htons(M68K_JMP);
+		*wp++ = htons((ROMBase + LEVEL1_PATCH_SPACE) >> 16);
+		*wp = htons((ROMBase + LEVEL1_PATCH_SPACE) & 0xffff);
+		level1_entries++;
+	}
+	if (level1_entries == 0) return false;
+
+	// Replace ADBOp(), as patch_68k does: ADBInit finds our keyboard and
+	// mouse through it. Through Egret, the ROM's ADB Manager found no
+	// device, and after each exchange with address 3 it called
+	// _PowerDispatch, which is not there yet. The routine starts
+	// movem.l d3/a2-a3,-(sp); movea.l $cf8,a3, and is longer than ours.
+	static const uint8 adbop_dat[] = {0x48, 0xe7, 0x10, 0x30, 0x26, 0x78, 0x0c, 0xf8};
+	base = ntohl(*(uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * 0x7c));
+	D(bug("adbop %08lx\n", base));
+	if (base < 0x10000 || base > 0x80000 || memcmp(ROMBaseHost + base, adbop_dat, sizeof(adbop_dat))) return false;
+	memcpy(ROMBaseHost + base, adbop_patch, sizeof(adbop_patch));
+
+	// Don't wait in ADBInit, as patch_68k does
+	static const uint8 adb_init_dat[] = {0x08, 0x2b, 0x00, 0x05, 0x01, 0x5d, 0x66, 0xf8};
+	if ((base = find_rom_data(0x20000, 0x40000, adb_init_dat, sizeof(adb_init_dat))) == 0) return false;
+	D(bug("adb_init %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base + 6);
+	*wp = htons(M68K_NOP);
+
+#if DISABLE_SCSI
+	// Fake SCSI Manager, as patch_68k does: otherwise the ROM's native MESH
+	// SIM starts, and its DMA set-up fails on GetPhysical (our RAM is not at
+	// logical 0) with SysError 25. The code is the same, further down.
+	static const uint8 scsi_mgr_dat[] = {0x4e, 0x56, 0x00, 0x00, 0x20, 0x3c, 0x00, 0x00, 0x04, 0x0c, 0xa7, 0x1e};
+	if ((base = find_rom_data(0x10000, 0x28000, scsi_mgr_dat, sizeof(scsi_mgr_dat))) == 0) return false;
+	D(bug("scsi_mgr %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x21fc);			// move.l	#xxx,0x624	(SCSIAtomic)
+	*wp++ = htons((ROMBase + base + 18) >> 16);
+	*wp++ = htons((ROMBase + base + 18) & 0xffff);
+	*wp++ = htons(0x0624);
+	*wp++ = htons(0x21fc);			// move.l	#xxx,0xe54	(SCSIDispatch)
+	*wp++ = htons((ROMBase + base + 22) >> 16);
+	*wp++ = htons((ROMBase + base + 22) & 0xffff);
+	*wp++ = htons(0x0e54);
+	*wp++ = htons(M68K_RTS);
+	*wp++ = htons(M68K_EMUL_OP_SCSI_ATOMIC);
+	*wp++ = htons(M68K_RTS);
+	*wp++ = htons(M68K_EMUL_OP_SCSI_DISPATCH);
+	*wp = htons(0x4ed0);			// jmp		(a0)
+	wp = (uint16 *)(ROMBaseHost + base + 0x20);
+	*wp++ = htons(0x7000);			// moveq	#0,d0
+	*wp = htons(M68K_RTS);
+
+	// Don't access SCSI variables
+	static const uint8 scsi_var_dat[] = {0x70, 0x01, 0xa0, 0x89, 0x4a, 0x6e, 0xfe, 0xac, 0x4f, 0xef, 0x00, 0x10, 0x66, 0x00};
+	if ((base = find_rom_data(0x10000, 0x28000, scsi_var_dat, sizeof(scsi_var_dat))) == 0) return false;
+	D(bug("scsi_var %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base + 12);
+	*wp = htons(0x6000);			// bra
+
+	static const uint8 scsi_var2_dat[] = {0x4e, 0x56, 0xfc, 0x58, 0x48, 0xe7, 0x1f, 0x38};
+	if ((base = find_rom_data(0x10000, 0x28000, scsi_var2_dat, sizeof(scsi_var2_dat))) == 0) return false;
+	D(bug("scsi_var2 %08lx\n", base));
+	wp = (uint16 *)(ROMBaseHost + base);
+	*wp++ = htons(0x7000);			// moveq	#0,d0
+	*wp = htons(M68K_RTS);
+#endif
+
 	return true;
 }
 
@@ -2152,27 +2604,7 @@ static bool patch_68k(void)
 		*wp = htons(4);
 	}
 	D(bug("sony_offset %08lx\n", sony_offset));
-	memcpy((void *)(ROMBaseHost + sony_offset), sony_driver, sizeof(sony_driver));
-
-	// Install .Disk and .AppleCD drivers
-	memcpy((void *)(ROMBaseHost + sony_offset + 0x100), disk_driver, sizeof(disk_driver));
-	memcpy((void *)(ROMBaseHost + sony_offset + 0x200), cdrom_driver, sizeof(cdrom_driver));
-
-	// Install serial drivers
-	gen_ain_driver( ROMBase + sony_offset + 0x300);
-	gen_aout_driver(ROMBase + sony_offset + 0x400);
-	gen_bin_driver( ROMBase + sony_offset + 0x500);
-	gen_bout_driver(ROMBase + sony_offset + 0x600);
-
-	// Copy icons to ROM
-	SonyDiskIconAddr = ROMBase + sony_offset + 0x800;
-	memcpy(ROMBaseHost + sony_offset + 0x800, SonyDiskIcon, sizeof(SonyDiskIcon));
-	SonyDriveIconAddr = ROMBase + sony_offset + 0xa00;
-	memcpy(ROMBaseHost + sony_offset + 0xa00, SonyDriveIcon, sizeof(SonyDriveIcon));
-	DiskIconAddr = ROMBase + sony_offset + 0xc00;
-	memcpy(ROMBaseHost + sony_offset + 0xc00, DiskIcon, sizeof(DiskIcon));
-	CDROMIconAddr = ROMBase + sony_offset + 0xe00;
-	memcpy(ROMBaseHost + sony_offset + 0xe00, CDROMIcon, sizeof(CDROMIcon));
+	copy_drivers();
 
 	// Patch driver install routine
 	static const uint8 drvr_install_dat[] = {0xa7, 0x1e, 0x21, 0xc8, 0x01, 0x1c, 0x4e, 0x75};
