@@ -340,6 +340,10 @@ take a file path.
   next one. `SS_FRAME_WAKE=timer` checks on the redraw thread's own 60 Hz
   timer instead, as before, which drifts against the VBLs. Compare the two
   when pictures go missing or come late in window mode.
+- In window mode, a VBL with nothing new to show, after one that showed a
+  change, shows the whole frame once more as it is then: a picture drawn
+  just after a check is shown one VBL late instead of never.
+  `SS_PRESENT_REPEAT=0` turns this off.
 - Compare against `screen seamless/overlay` and window mode. Ctrl-F2
   shows what the guest itself drew.
 - With `testctl` set:

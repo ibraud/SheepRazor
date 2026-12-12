@@ -3724,6 +3724,55 @@ bool VideoHostPresentPending(void)
 #endif
 
 #ifdef SHEEPSHAVER
+// SheepRazor: in window mode, a VBL with no change to present, after one that
+// presented a change, presents the whole frame once more, as it is now. A
+// picture the guest draws just after the compare is otherwise first compared
+// after the next VBL's present, and is often replaced before the VBL after
+// that: such pictures are never shown. The repeat shows them one VBL late.
+// It reads the live frame, so a moving picture is shown where it is now, not
+// where the last compare saw it. Millions, Thousands and 256 colours, without
+// VOSF; a repeat does not arm another. SS_PRESENT_REPEAT=0 turns it off.
+static bool present_repeat_armed = false;			// The last VBL presented a change
+
+static void present_repeat_check(void)
+{
+	static int enabled = -1;
+	if (enabled < 0) {
+		const char *e = getenv("SS_PRESENT_REPEAT");
+		enabled = !(e && strcmp(e, "0") == 0);
+	}
+	bool on = enabled && display_type == DISPLAY_WINDOW && !use_vosf && drv && guest_surface && the_buffer;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		on = false;
+#endif
+	bool convert = false;		// Thousands: guest_surface is a copy, made from the frame here
+	if (on && guest_surface->pixels != the_buffer) {
+		const VIDEO_MODE &mode = drv->mode;
+		convert = (int)VIDEO_MODE_DEPTH == VIDEO_DEPTH_16BIT && guest_surface->w == (int)VIDEO_MODE_X &&
+			guest_surface->h == (int)VIDEO_MODE_Y && Screen_blit;
+		on = convert;
+	}
+	SDL_LockMutex(sdl_update_video_mutex);
+	const bool fresh = !SDL_RectEmpty(&sdl_update_video_rect);
+	const bool repeat = on && !fresh && present_repeat_armed;
+	SDL_UnlockMutex(sdl_update_video_mutex);
+	present_repeat_armed = fresh;
+	if (!repeat)
+		return;
+	if (convert) {
+		// The frame changes only on this thread, so it is the same here as
+		// for any compare that copies it meanwhile
+		const VIDEO_MODE &mode = drv->mode;
+		const uint32 row_bytes = VIDEO_MODE_ROW_BYTES, line_bytes = VIDEO_MODE_X * 2;
+		for (uint32 y = 0; y < VIDEO_MODE_Y; y++)
+			Screen_blit((uint8 *)guest_surface->pixels + (size_t)y * guest_surface->pitch, the_buffer + (size_t)y * row_bytes, line_bytes);
+	}
+	SDL_LockMutex(sdl_update_video_mutex);
+	sdl_update_video_rect = SDL_Rect{0, 0, guest_surface->w, guest_surface->h};
+	SDL_UnlockMutex(sdl_update_video_mutex);
+}
+
 void VideoVBL(void)
 {
 	// Emergency quit requested? Then quit
@@ -3744,6 +3793,7 @@ void VideoVBL(void)
 	if (toggle_fullscreen)
 		do_toggle_fullscreen();
 
+	present_repeat_check();
 	present_sdl_video();
 #ifndef USE_CPU_EMUL_SERVICES
 	if (vbl_wake_on())
