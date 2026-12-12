@@ -38,8 +38,9 @@ Copyright holders
       otherwise read as a reference and is not merged into this tree.
   * Isaac Braud
       SheepRazor: seamless mode, multiple guest displays, testctl, the RAVE
-      engine, the OpenGL library for the guest, the changes to the AArch64
-      JIT and the other changes listed below. Copyright (C) 2026.
+      engine, the OpenGL library for the guest, the InputSprocket gamepad
+      driver, the changes to the AArch64 JIT and the other changes listed
+      below. Copyright (C) 2026.
 
 Other sources
 -------------
@@ -47,9 +48,9 @@ Other sources
   * tools/gl/functions.txt lists the calls of Mac OS 9's OpenGLLibrary. The
     argument types were read from Mesa's include/GL/gl.h and glext.h (MIT
     licence); no Mesa code is included.
-  * The RAVE engine and the OpenGL library implement interfaces that Apple
-    (QuickDraw 3D RAVE, OpenGL for Mac OS) and ATI (its RAVE extensions)
-    published. Constants, structure layouts and names they share with
+  * The RAVE engine, the OpenGL library and the gamepad driver implement
+    interfaces that Apple (QuickDraw 3D RAVE, OpenGL for Mac OS,
+    InputSprocket) and ATI (its RAVE extensions) published. Constants, structure layouts and names they share with
     those interfaces are needed to work with existing programs. No Apple
     or ATI code, header text or ROM is included in this repository.
   * No Macintosh ROM and no Mac OS software is included. You need your own.
@@ -97,6 +98,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   BasiliskII/src/adb.cpp
   BasiliskII/src/extfs.cpp
   BasiliskII/src/include/adb.h
+  BasiliskII/src/timer.cpp
   README.md  (replaced; upstream's is README.upstream.md)
   SheepRazor/src/MacOSX/Info.plist.in
   SheepRazor/src/MacOSX/SheepShaver.entitlements
@@ -115,6 +117,8 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/Unix/user_strings_unix.cpp
   SheepRazor/src/Unix/video_x.cpp
   SheepRazor/src/Windows/Makefile.in
+  SheepRazor/src/Windows/configure.ac
+  SheepRazor/src/Windows/user_strings_windows.cpp
   SheepRazor/src/Windows/SheepShaver.ico  (new art)
   SheepRazor/src/emul_op.cpp
   SheepRazor/src/include/cpu_emulation.h
