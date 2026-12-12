@@ -1728,9 +1728,10 @@ static void emit_fp_store(int ea_reg, uint32_t fpr, bool is_double) {
  * Built without PPC_ENABLE_FPU_EXCEPTIONS, the interpreter changes only
  * FPSCR[FPRF] for these, and only while FPSCR[VE] is clear; the host FPCR
  * already carries the guest's rounding mode. The emitters use the host
- * operations, in the operand order, that the interpreter's own code compiles
- * to, so NaN payloads, signed zeros and the double rounding of
- * single-precision results come out bit for bit the same. */
+ * operations that the interpreter's own code compiles to, so signed zeros
+ * and the double rounding of single-precision results come out bit for bit
+ * the same. A NaN result is chosen by the PowerPC rule in both, not left to
+ * the host (see jit_nan_fixups). */
 
 static void patch_cbz_to_here(uint32_t *loc, uint32_t insn) {	/* CBZ/CBNZ, imm19 */
 	int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)loc) >> 2;
@@ -1752,7 +1753,8 @@ static void patch_b_to_here(uint32_t *loc) {
  * comes and nothing between read FPSCR or changed VE (jit_fprf_barrier()),
  * the first is dead, and becomes a branch over itself: FPRF is worked out
  * only where something can read it, at the last update before a reader
- * or the block's end. */
+ * or the block's end. (The NaN fix-ups after the block's end read no FPSCR
+ * and come back before the update.) */
 static uint32_t *jit_fprf_start, *jit_fprf_end;
 
 /* Something about to read or write FPSCR other than through an FPRF update */
@@ -1843,49 +1845,103 @@ static void emit_fprf_update(bool single) {
 	patch_tbz_to_here(ve, 0x37000000 | (7 << 19) | RTMP2);
 }
 
+/* NaN results, out of line. PowerPC's result, when an operand is a NaN, is
+ * the first NaN of frA, frB and frC, made quiet, with its sign; for an
+ * invalid operation it is the default NaN, 0x7FF8000000000000 (User ISA,
+ * Book I, section 4.3.2). AArch64 takes a signalling NaN before a quiet
+ * one, and its multiply-adds look at the operands in their own order; its
+ * default NaN is PowerPC's. So an operation is compiled as the host's
+ * instruction and a test of its result, FCMP D0,D0 and B.VS: two
+ * instructions on the common path, the branch not taken. The branch goes
+ * to a fix-up after the block's last exit, which picks the NaN again (D0
+ * stays the host's default NaN when no operand is one), makes it quiet,
+ * rounds it to single for the single forms and branches back past the
+ * rounding and the negation, which a NaN does not get. */
+enum { JIT_NAN_FIXUP_MAX_WORDS = 12 };	/* three operands, single */
+static struct {
+	uint32_t *branch;	/* the B.VS */
+	uint32_t *back;		/* where the fix-up returns */
+	uint8_t reg[3];		/* D registers holding frA, frB, frC; 0 for none */
+	bool single;
+} jit_nan_fixups[512];
+static int jit_n_nan_fixups;	/* pending in the block being compiled */
+
+/* The pending fix-ups, here: after the block's last exit */
+static void emit_nan_fixups(void) {
+	for (int i = 0; i < jit_n_nan_fixups; i++) {
+		patch_cond_to_here(jit_nan_fixups[i].branch, 6);			/* B.VS here */
+		for (int k = 2; k >= 0; k--) {	/* frC, frB, frA: the earliest NaN wins */
+			const uint32_t r = jit_nan_fixups[i].reg[k];
+			if (!r)
+				continue;
+			emit32(0x1E602000 | (r << 16) | (r << 5));						/* FCMP Dr,Dr */
+			emit32(0x1E600C00 | (0 << 16) | (6 << 12) | (r << 5) | 0);	/* FCSEL D0,Dr,D0,VS */
+		}
+		emit32(0x9E660000 | (0 << 5) | RTMP1);								/* FMOV X1,D0 */
+		emit32(0xB2400000 | (13 << 16) | (0 << 10) | (RTMP1 << 5) | RTMP1);	/* ORR X1,X1,#1<<51: quiet */
+		emit32(0x9E670000 | (RTMP1 << 5) | 0);								/* FMOV D0,X1 */
+		if (jit_nan_fixups[i].single) {
+			emit32(0x1E624000 | (0 << 5) | 0);								/* FCVT S0,D0 */
+			emit32(0x1E22C000 | (0 << 5) | 0);								/* FCVT D0,S0 */
+		}
+		emit32(0x14000000 | ((uint32_t)(jit_nan_fixups[i].back - jit_code_ptr) & 0x3FFFFFF));	/* B back */
+	}
+	jit_n_nan_fixups = 0;
+}
+
 /* fadd, fsub, fmul, fdiv, fmadd, fmsub, fnmadd and fnmsub, and their
  * single-precision forms (opcode 59), without Rc. */
 static bool emit_fp_arith(uint32_t op, bool single) {
 	const uint32_t frd = (op >> 21) & 0x1F, fra = (op >> 16) & 0x1F;
 	const uint32_t frb = (op >> 11) & 0x1F, frc = (op >> 6) & 0x1F;
 	const uint32_t xo5 = (op >> 1) & 0x1F;
-	bool negate = false;	/* fnmadds, fnmsubs: negate the single, classify it as a double */
+	if (jit_n_nan_fixups >= (int)(sizeof(jit_nan_fixups) / sizeof(jit_nan_fixups[0])))
+		return false;
+	uint8_t rb = 0, rc = 0;	/* frA is in D1 */
+	bool negate = false;	/* fnmadd, fnmsub; fnmadds and fnmsubs are classified as doubles */
 	switch (xo5) {
 	case 21: case 20: case 18: /* fadd, fsub, fdiv: D0 = A op B */
-		emit_load_fpr(0, fra);
-		emit_load_fpr(1, frb);
-		emit32((xo5 == 21 ? 0x1E602800 : xo5 == 20 ? 0x1E603800 : 0x1E601800) | (1 << 16) | (0 << 5) | 0);
+		emit_load_fpr(1, fra);
+		emit_load_fpr(2, frb);
+		rb = 2;
+		emit32((xo5 == 21 ? 0x1E602800 : xo5 == 20 ? 0x1E603800 : 0x1E601800) | (2 << 16) | (1 << 5) | 0);
 		break;
 	case 25: /* fmul: D0 = A * C */
-		emit_load_fpr(0, fra);
-		emit_load_fpr(1, frc);
-		emit32(0x1E600800 | (1 << 16) | (0 << 5) | 0);
+		emit_load_fpr(1, fra);
+		emit_load_fpr(2, frc);
+		rc = 2;
+		emit32(0x1E600800 | (2 << 16) | (1 << 5) | 0);
 		break;
 	case 29: case 28: case 31: case 30:
-		emit_load_fpr(0, fra);
-		emit_load_fpr(1, frc);
-		emit_load_fpr(2, frb);
-		if (xo5 == 29 || (single && xo5 == 31))
-			emit32(0x1F400000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FMADD D0,D0,D1,D2: A*C+B */
-		else if (xo5 == 28 || (single && xo5 == 30))
-			emit32(0x1F608000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FNMSUB D0,D0,D1,D2: A*C-B */
-		else if (xo5 == 31)
-			emit32(0x1F600000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FNMADD D0,D0,D1,D2: -(A*C)-B */
-		else {
-			emit32(0x1E614000 | (2 << 5) | 2);								/* FNEG D2,D2 */
-			emit32(0x1F600000 | (1 << 16) | (2 << 10) | (0 << 5) | 0);	/* FNMADD D0,D0,D1,D2: -(A*C)+B */
-		}
-		negate = single && (xo5 == 31 || xo5 == 30);
+		emit_load_fpr(1, fra);
+		emit_load_fpr(2, frc);
+		emit_load_fpr(3, frb);
+		rc = 2;
+		rb = 3;
+		if (xo5 == 29 || xo5 == 31)
+			emit32(0x1F400000 | (2 << 16) | (3 << 10) | (1 << 5) | 0);	/* FMADD D0,D1,D2,D3: A*C+B */
+		else
+			emit32(0x1F608000 | (2 << 16) | (3 << 10) | (1 << 5) | 0);	/* FNMSUB D0,D1,D2,D3: A*C-B */
+		negate = xo5 == 31 || xo5 == 30;
 		break;
 	default:
 		return false;
 	}
-	if (single) {
-		emit32(0x1E624000 | (0 << 5) | 0);			/* FCVT S0,D0 */
-		if (negate)
-			emit32(0x1E214000 | (0 << 5) | 0);		/* FNEG S0,S0 */
-		emit32(0x1E22C000 | (0 << 5) | 0);			/* FCVT D0,S0 */
-	}
+	emit32(0x1E602000 | (0 << 16) | (0 << 5));					/* FCMP D0,D0 */
+	uint32_t *nan = jit_code_ptr; emit32(0);						/* B.VS fix-up */
+	if (single)
+		emit32(0x1E624000 | (0 << 5) | 0);							/* FCVT S0,D0 */
+	if (negate)	/* After rounding to single */
+		emit32(0x1E214000 | (single ? 0 : 1 << 22) | (0 << 5) | 0);	/* FNEG S0/D0 */
+	if (single)
+		emit32(0x1E22C000 | (0 << 5) | 0);							/* FCVT D0,S0 */
+	const int n = jit_n_nan_fixups++;
+	jit_nan_fixups[n].branch = nan;
+	jit_nan_fixups[n].back = jit_code_ptr;
+	jit_nan_fixups[n].reg[0] = 1;
+	jit_nan_fixups[n].reg[1] = rb;
+	jit_nan_fixups[n].reg[2] = rc;
+	jit_nan_fixups[n].single = single;
 	emit_fprf_from_d0(single && !negate);
 	emit_store_fpr(0, frd);
 	return true;
@@ -4907,6 +4963,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 	jit_exit_tag = JIT_EXIT_OTHER;
 	jit_compile_sites = -1;
 	jit_fprf_barrier();
+	jit_n_nan_fixups = 0;
 
 	/* Prologue: save callee-saved regs, set x20 = regs ptr from x0 */
 	a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
@@ -4941,8 +4998,11 @@ __attribute__((noinline)) static bool jit_compile_block(
 		/* Per-instruction overflow guard: never let a block's emitted code cross
 		 * jit_cache_end. A single PPC instruction can expand to several KB: the
 		 * runtime-count lswx generator emits >1024 words in the worst case, so use
-		 * the same 2048-word (8KB) margin as the fresh-block cache-full pre-check. */
-		if (n_compiled > 0 && jit_code_ptr >= jit_cache_end - 2048) {
+		 * the same 2048-word (8KB) margin as the fresh-block cache-full pre-check.
+		 * The NaN fix-ups still to come after the block's exit count too, and
+		 * the first must stay in reach of its B.VS (2^18 words). */
+		if (n_compiled > 0 && (jit_code_ptr + jit_n_nan_fixups * JIT_NAN_FIXUP_MAX_WORDS >= jit_cache_end - 2048
+		    || (jit_n_nan_fixups > 0 && jit_code_ptr - jit_nan_fixups[0].branch >= (1 << 18) - 16384))) {
 			lazy_flush_cr0();
 			emit_epilogue_with_pc(cur_pc);
 			emitted_exit = true;
@@ -5071,6 +5131,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 		emit_epilogue_with_pc(cur_pc);
 		complete = false;
 	}
+	emit_nan_fixups();	/* After the last exit: reached only through their B.VS */
 
 	size_t code_bytes = (uint8_t *)jit_code_ptr - (uint8_t *)code_start;
 	jit_note_written(code_start, code_bytes);
