@@ -2,6 +2,11 @@
 // Stands in for the emulator's sysdeps.h when the OpenGL code is built into gltest
 #ifndef SYSDEPS_H
 #define SYSDEPS_H
+// The emulator's builds define USE_SDL3 when they use SDL3; this one always
+// does, and rave_gpu.cpp leaves the GPU out without it
+#ifndef USE_SDL3
+#define USE_SDL3 1
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

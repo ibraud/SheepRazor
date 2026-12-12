@@ -214,7 +214,7 @@ Guest displays mirror the host displays, in number and size.
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
 | macOS x86_64 | Upstream supports it; not built on this fork. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
-| Linux on X11 | Expected to work through SDL3; not built on main. Linux on AArch64 is #5. |
+| Linux on X11 | x86-64: expected to work through SDL3; not built. AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
 
@@ -390,8 +390,8 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   window gamma.
 - A boot crash once in about nine (JIT, RAVE, OpenGL, seamless), before
   the hooks went in. 2026-12-10; not seen in 40 boots with other settings.
-- A shut-down did not finish, one in three with the JIT on. 2026-12-11; 14
-  later shut-downs finished.
+- A shut-down did not finish, one in three with the JIT on. 2026-12-11; 17
+  later shut-downs finished, the last 3 with the JIT on #5 with #15.
 - The RAVE CPU rasteriser runs at half speed with the JIT on (22.5 against
   46.7 f/s). Unexplained. 2026-12-09.
 - The JIT compiles and drops blocks at an idle Finder. Accepted.
@@ -409,8 +409,8 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Gamepads: the N64 controller's Capture and fourth C button (misc1,
   misc2) have elements, but their values are unchecked in the probe; no
   need binds to the extra buttons; InputSprocket's configure dialog has no
-  panel for the pad. Windows cross-builds but has not run; Linux is
-  unbuilt. 2026-12-11.
+  panel for the pad. Windows cross-builds and Linux (#5, AArch64) builds,
+  but neither has run. 2026-12-11.
 - No Intel or universal macOS build; no run on macOS before 27.
 
 ## Next steps
@@ -420,8 +420,8 @@ and what each has left.
 
 - Gamepads (#2, merged): the hands-on checklist in #2, then a game that
   asks InputSprocket for needs (the Quake III and Oni demos ask none).
-- #5 linux-arm64: 4 of 33 JIT self-tests fail on the Pi (fixed in #15), a
-  physical display.
+- #5 linux-arm64: a physical display. Its 4 failing JIT self-tests
+  (fnmadd) are fixed by #15, to be merged into it first.
 - #7 newworld (9.1–9.2.2 to the Finder): 1 boot in 22 stalls, a 25 s
   question-mark disk; programs, sound, network, seamless mode on 9.x.
 - #8 hardcursor: window mode on the merged build, Retina, a second display.
@@ -496,7 +496,8 @@ Comparing with New Classic found two gaps: Restart, and sound completions
 
 ### Other planned work
 
-- The AArch64 JIT on Linux (#5), then the Raspberry Pi.
+- The AArch64 JIT on Linux: runs on a Raspberry Pi 5 in #5; next a
+  physical display, other boards, and seamless mode on Linux.
 - Frame presentation fix 3 (present from the redraw thread) and fix 4 (show
   OpenGL pictures without reading them back). Deferred by the owner until
   #9 is merged and Quake III is timed again.

@@ -8,7 +8,7 @@ Mac OS 9.0.4 and adds:
 
 - seamless mode: guest windows as host windows;
 - a RAVE engine and an OpenGL library for the guest, both drawn on the host GPU;
-- an AArch64 JIT for Apple silicon;
+- an AArch64 JIT, for Apple silicon and Linux on AArch64;
 - a scripted test channel.
 
 Read these alongside this file:
@@ -23,7 +23,8 @@ Read these alongside this file:
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
 | macOS on Intel | Upstream supports it. Not built on this fork. |
-| Linux | `SheepRazor/src/Unix` lists the new sources, but this fork has not been built there. The AArch64 JIT is not wired up on Linux yet. |
+| Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
+| Linux on x86-64 | Not built on this fork. |
 | Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. |
 | Haiku | Not ported. |
 
@@ -81,15 +82,55 @@ you keep, so that builds do not overwrite one another.
 The JIT checker build adds `OTHER_CFLAGS=-DPPC_A64_JIT_VERIFY=1`. It is slow
 and meant only for finding miscompiled code (see Diagnosis).
 
-### Linux (untested on this fork)
+### Linux
+
+Checked on AArch64 only (Debian 13 on a Raspberry Pi 5). Build on the
+host itself. The packages below are the ones that host lacked; it
+already had build-essential and pkg-config.
 
 ```
+sudo apt-get install --no-install-recommends autoconf automake libtool \
+    libsdl3-dev libgmp-dev libmpfr-dev
 cd SheepRazor/src/Unix
-./autogen.sh --with-sdl3
-make
+./autogen.sh --with-sdl3 --with-gtk=no
+make -j4
 ```
 
-Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
+The result is `SheepRazor` in that folder.
+
+- Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
+  Debian's SDL 3.2 is enough.
+- `--with-gtk=no` leaves out the prefs editor; use `nogui true`.
+- On AArch64, configure picks direct addressing at 0x4000000000 and
+  builds the AArch64 JIT in. The offset fits kernels with 39-bit user
+  addresses (4 KB pages) as well as 47-bit ones (16 KB pages); the 4 KB
+  case was tested only as a KVM guest. `--enable-addressing=direct,OFFSET`
+  picks another.
+- If the emulator exits at once with status 1 and `ERROR: Cannot create
+  the SDL renderer` (or window) on standard error, SDL could not make it: on
+  Linux it asks for the `opengl` renderer. Try `sdlrender software` in
+  the prefs. SDL2 builds still exit with status 0 and no message.
+- Crash data: with `ulimit -c unlimited`, a core goes where
+  `/proc/sys/kernel/core_pattern` says (the working directory when it is
+  `core`, else `coredumpctl`). Read it with `gdb -batch -ex 'thread
+  apply all bt' BINARY CORE`. A memory fault that the emulator's own
+  handler cannot skip prints `SIGSEGV`, the host pc and the PowerPC
+  registers on standard error, then quits, with no core.
+- Makefile.in has no header dependencies. After editing a header, or
+  `ppc-jit.cpp` (included by `a64-jit.cpp`), delete the objects that use
+  it.
+- hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
+- Without a display, `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy`
+  runs the guest headless at 1024×768. Use testctl's `shot` to see the
+  screen. To check the X11 path without a display, run under Xvfb
+  (`apt-get install xvfb`; `Xvfb :99 -screen 0 1280x1024x24`, then
+  `DISPLAY=:99 SDL_VIDEO_DRIVER=x11`). For Wayland and XWayland, run a
+  compositor of your own with wlroots' headless back end, for example
+  `WLR_BACKENDS=headless labwc -s COMMAND`, with `SDL_VIDEO_DRIVER`
+  `wayland` or `x11` inside it; `grim` takes its picture. Give it a
+  runtime directory of its own (`XDG_RUNTIME_DIR`) when a VNC server
+  attaches to the desktop user's compositors.
+
 Upstream's notes are in [README.upstream.md](README.upstream.md).
 
 ### Windows
@@ -188,7 +229,7 @@ and no input comes in, the check slows to 15 a second.
 | More displays | `displays N` (1–4) | macOS. Without it, one guest display per host display at startup; `displays 1` keeps one. Desktop mode (Ctrl-F2) shows the main display only. |
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
-| JIT | `jit true` | Apple silicon only. Off by default. |
+| JIT | `jit true` | AArch64 hosts: Apple silicon, and Linux on AArch64. Off by default. |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
 | Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
 | Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl.cpp`. |
@@ -279,7 +320,7 @@ take a file path.
 
 ### JIT
 
-- The JIT runs only with `jit true`, on Apple silicon. If a fault goes away
+- The JIT runs only with `jit true`, on AArch64 hosts. If a fault goes away
   with `jit false`, suspect the JIT (or timing).
 - `SS_JIT_STATS=1`: compile and flush counts every 5 seconds, and the
   guest PCs where the dispatcher found no block (`PPC-JIT-A64-MISS`
@@ -333,7 +374,9 @@ take a file path.
   does standard error say anything?
 - Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
   the host side alone. The build commands are at the top of their
-  sources.
+  sources. On Linux without a display, run them (and the emulator) with
+  `SDL_VIDEO_DRIVER=offscreen`: SDL's GPU API finds no backend with no
+  video driver at all.
 
 ### Game controllers
 
