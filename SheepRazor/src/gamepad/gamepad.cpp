@@ -20,7 +20,8 @@
  *
  *  The guest's InputSprocket (ISp) loads our driver fragment, whose every
  *  entry comes here. Each SDL gamepad becomes one ISp device with six
- *  axes, a pad and eleven buttons, in SDL's standard layout. When an
+ *  axes, a pad and eleven buttons, in SDL's standard layout, then any
+ *  misc, paddle or touchpad buttons the controller has. When an
  *  application starts ISp with a list of needs, the device's Init routine
  *  picks a control for each need it can serve; from then on the values are
  *  pushed both to the device's own elements and to the application's
@@ -30,8 +31,9 @@
  *  controller under a lock; the emulation thread reads it whenever ISp
  *  gives the driver time, and is the only one to call guest code.
  *
- *  ISp's structures and constants are described in PLAN.md
- *  ("InputSprocket gamepads"), in our own words.
+ *  ISp's structures and constants are described where they are defined
+ *  below, in our own words. How they were found is in the history of
+ *  PLAN.md's gamepad section.
  */
 
 #include "sysdeps.h"
@@ -139,7 +141,7 @@ void write_pstring(uint32 addr, const std::string &s, int max)
 	}
 }
 
-// --- ISp's values (see PLAN.md) ---
+// --- ISp's values ---
 
 const uint32 KIND_BUTTON = FOURCC('b','u','t','n');
 const uint32 KIND_DPAD = FOURCC('d','p','a','d');
