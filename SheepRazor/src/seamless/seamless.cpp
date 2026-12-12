@@ -224,6 +224,53 @@ void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy)
 }
 
 
+/*
+ *  Desktop mode for a program that takes the whole screen
+ */
+
+AutoDesktop auto_desktop;
+
+int AutoDesktop::Tick(bool hidden_now, bool desktop, bool settled)
+{
+	// A run of the other value counts once it is longer than GLITCH_TICKS,
+	// from its start; a shorter one counts as more of the same
+	if (hidden_now == hidden)
+		contrary = 0;
+	else if (++contrary > GLITCH_TICKS) {
+		hidden = hidden_now;
+		run = contrary - 1;
+		contrary = 0;
+	}
+	if (run < (1 << 30))
+		run++;
+	const int hidden_ticks = hidden ? run : 0;
+	const int shown_ticks = hidden ? 0 : run;
+	if (settled && rest > 0)		// The wait after a switch starts once it is over
+		rest--;
+	if (owned && !desktop) {
+		// Turned off by the user, or the Space was left or never reached:
+		// not again for this program
+		owned = false;
+		refused = true;
+	}
+	if (refused && shown_ticks >= LEAVE_TICKS)
+		refused = false;
+	if (!settled || rest > 0)
+		return 0;
+	if (enabled && !owned && !refused && !desktop && hidden_ticks >= ENTER_TICKS) {
+		owned = true;
+		rest = REST_TICKS;
+		return 1;
+	}
+	if (owned && shown_ticks >= LEAVE_TICKS) {
+		owned = false;
+		rest = REST_TICKS;
+		return -1;
+	}
+	return 0;
+}
+
+
 #ifndef SEAMLESS_NO_GUEST
 
 /*
@@ -654,9 +701,25 @@ static void display_call(const M68kRegisters *regs)
 		0x30, 0x1f,					// move.w	(sp)+,d0
 		M68K_RTS >> 8, M68K_RTS & 0xff
 	};
+	// A display the guest has no saved place for starts to the right of
+	// the main one, top edges level, and a move made here is not saved by
+	// itself. Saved, the next start puts the display where it was moved to
+	// at once, instead of only once these calls can be made (tens of
+	// seconds after start; see hook_tick).
+	static const uint8 save_template[] = {
+		0x55, 0x8f,					// subq.l	#2,sp
+		0x42, 0xa7,					// clr.l	-(sp)			reserved1
+		0x42, 0xa7,					// clr.l	-(sp)			saveFlags
+		0x42, 0xa7,					// clr.l	-(sp)			reserved2
+		0x30, 0x3c, 0x06, 0x32,		// move.w	#$0632,d0		DMSaveScreenPrefs
+		0xab, 0xeb,					// _DisplayDispatch
+		0x30, 0x1f,					// move.w	(sp)+,d0
+		M68K_RTS >> 8, M68K_RTS & 0xff
+	};
 	BUILD_SHEEPSHAVER_PROCEDURE(depth);
 	BUILD_SHEEPSHAVER_PROCEDURE(move);
 	BUILD_SHEEPSHAVER_PROCEDURE(two);
+	BUILD_SHEEPSHAVER_PROCEDURE(save);
 	if (op == 5) {
 		// The current resolution at depth mode dm_x (0x80 is 1 bit ... 0x85 is 32)
 		M68kRegisters r = *regs;
@@ -678,6 +741,11 @@ static void display_call(const M68kRegisters *regs)
 	Execute68k(op == 1 ? move : two, &r);
 	dm_result = (int16)r.d[0] <= 0 ? (int16)r.d[0] : -32768;
 	DebugLog("display call %d on driver %d (%d,%d) in '%s': result %d", op, dm_refnum, dm_x, dm_y, cur_app_name().c_str(), (int)(int16)r.d[0]);
+	if (op == 1 && dm_result == 0) {
+		M68kRegisters s = *regs;
+		Execute68k(save, &s);
+		DebugLog("display arrangement saved: result %d", (int)(int16)s.d[0]);
+	}
 }
 
 void GuestEventFilter(const M68kRegisters *regs)
@@ -895,11 +963,31 @@ static bool had_drag_ref = false;
 static std::vector<Display> displays;		// Main display first; empty: one display, the whole canvas
 static int origin_x = 0, origin_y = 0;		// Guest global coordinates of the canvas's top left corner
 
+// For DisplaysCopy(): a fixed array, which a reader on another thread can
+// copy while it changes without reading freed memory, as it could a vector
+static const int SHARED_MAX = 8;
+static Display shared_displays[SHARED_MAX];
+static volatile int shared_count = 0;
+
 void SetDisplays(const std::vector<Display> &d, int ox, int oy)
 {
 	displays = d;
 	origin_x = ox;
 	origin_y = oy;
+	const int n = (int)std::min(d.size(), (size_t)SHARED_MAX);
+	for (int i = 0; i < n; i++)
+		shared_displays[i] = d[i];
+	shared_count = n;
+}
+
+int DisplaysCopy(Display *out, int max, int &ox, int &oy)
+{
+	const int n = std::min((int)shared_count, max);
+	for (int i = 0; i < n; i++)
+		out[i] = shared_displays[i];
+	ox = origin_x;
+	oy = origin_y;
+	return n;
 }
 const std::vector<Display> &Displays(void) { return displays; }
 int OriginX(void) { return origin_x; }
@@ -1143,7 +1231,34 @@ bool HitAt(int x, int y)
 bool debug_no_raise = false;
 bool debug_no_overlay = false;
 bool space_mode = false;
+bool debug_space = false;
 bool host_pixels_only = false;
+
+void DebugSwitchesFromEnv(void)
+{
+	static bool done = false;
+	if (done)
+		return;
+	done = true;
+	const char *e = getenv("SEAMLESS_DEBUG");
+	if (!e || !*e)
+		return;
+	std::string s(e);
+	size_t start = 0;
+	while (start <= s.size()) {
+		size_t end = s.find(',', start);
+		if (end == std::string::npos)
+			end = s.size();
+		const std::string w = s.substr(start, end - start);
+		if (w == "noraise") debug_no_raise = true;
+		else if (w == "nooverlay") debug_no_overlay = true;
+		else if (w == "space") debug_space = true;
+		else if (!w.empty()) fprintf(stderr, "SEAMLESS_DEBUG: unknown switch '%s'\n", w.c_str());
+		start = end + 1;
+	}
+	DebugLog("switches from SEAMLESS_DEBUG: noraise %d nooverlay %d space %d",
+		(int)debug_no_raise, (int)debug_no_overlay, (int)debug_space);
+}
 
 void DebugLog(const char *fmt, ...)
 {

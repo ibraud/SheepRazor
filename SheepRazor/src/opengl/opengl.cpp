@@ -492,8 +492,10 @@ void present(AglContext &c)
 	int w, h;
 	gl::ContextGetSize(c.gl, w, h);
 	picture.resize(w * h);
+	const uint64 stats_read = VideoStatsNow();
 	if (w <= 0 || h <= 0 || !gl::ContextRead(c.gl, &picture[0]))
 		return;
+	VideoStatsGLRead(stats_read);
 
 	mask.assign(w * h, 1);
 	and_region(port.vis_rgn, port.pl, port.pt, w, h, mask);
@@ -516,6 +518,8 @@ void present(AglContext &c)
 	}
 
 	const bool through_gamma = gamma_on && PrefsFindBool("glgamma");
+	const uint64 stats_write = VideoStatsNow();
+	VideoFrameWriteBegin();
 	for (int y = y0; y < y1; y++) {
 		uint8 *dst = Mac2HostAddr(first + (y - y0) * port.row_bytes);
 		const uint32 *src = &picture[y * w + x0];
@@ -532,6 +536,7 @@ void present(AglContext &c)
 			}
 		}
 	}
+	VideoFrameWriteEnd(stats_write);
 }
 
 void destroy_context(AglContext &c)

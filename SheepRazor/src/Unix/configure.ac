@@ -648,6 +648,7 @@ AC_CHECK_FRAMEWORK(AudioUnit, [#include <AudioUnit/AudioUnit.h>])
 AC_CHECK_FRAMEWORK(AudioToolbox, [#include <AudioToolbox/AudioToolbox.h>])
 AC_CHECK_FRAMEWORK(AppKit, [])
 AC_CHECK_FRAMEWORK(Metal, [])
+AC_CHECK_FRAMEWORK(CoreVideo, [#include <CoreVideo/CoreVideo.h>])
 
 dnl Select system-dependant sources.
 SERIALSRC=serial_unix.cpp
