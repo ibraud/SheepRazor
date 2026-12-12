@@ -38,6 +38,11 @@ typedef uint32_t uint32; typedef uint64_t uint64;
 #include "seamless.h"
 
 #include <string.h>
+#include <stdarg.h>
+#include <time.h>
+#if !defined(_WIN32)
+#include <sys/time.h>
+#endif
 
 #ifndef SEAMLESS_NO_GUEST
 #include "main.h"
