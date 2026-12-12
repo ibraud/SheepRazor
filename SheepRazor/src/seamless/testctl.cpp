@@ -31,9 +31,11 @@
  *    autodesktop on|off   -> ok (desktop mode for full-screen programs, as the prefs item autodesktop)
  *    seamless displays    -> ok origin X Y display X Y W H HX HY ... (the displays host windows are cut to, main first:
  *                            canvas origin in guest coordinates, each one's place on the canvas and its host position)
- *    debug noraise|nooverlay|space on|off   seamless mode fault-finding switches (space: the host windows act
- *                            as in desktop mode, without the Space; SEAMLESS_DEBUG=space,nooverlay in the
- *                            environment sets them from start-up, before any host window is made)
+ *    debug noraise|nooverlay|space|active on|off   seamless mode fault-finding switches (space: the host windows
+ *                            act as in desktop mode, without the Space; SEAMLESS_DEBUG=space,nooverlay in the
+ *                            environment sets them from start-up, before any host window is made; active,
+ *                            Windows: behave as the foreground application without taking focus from the
+ *                            person at the host)
  *    grab [letgo|hotkey]  -> ok grabbed 0|1 letgo 0|1 (the mouse grab; letgo lets go as the hotkey does;
  *                            hotkey presses the hotkey, Ctrl-F5)
  *    cursor               -> ok guest 0|1 host 0|1 displays D1 D2 ... hot X Y (the guest shows its cursor on
@@ -568,12 +570,13 @@ static std::string handle(const std::string &line)
 	if (!strcmp(cmd, "debug")) {
 		char what[32] = "", val[8] = "";
 		if (sscanf(args, "%31s %7s", what, val) != 2)
-			return "err usage: debug noraise|nooverlay|space on|off";
+			return "err usage: debug noraise|nooverlay|space|active on|off";
 		const bool on = !strcmp(val, "on");
 		if (!strcmp(what, "noraise")) seamless::debug_no_raise = on;
 		else if (!strcmp(what, "nooverlay")) seamless::debug_no_overlay = on;
 		else if (!strcmp(what, "space")) seamless::debug_space = on;
-		else return "err usage: debug noraise|nooverlay|space on|off";
+		else if (!strcmp(what, "active")) seamless::debug_active = on;
+		else return "err usage: debug noraise|nooverlay|space|active on|off";
 		return "ok";
 	}
 	if (!strcmp(cmd, "fps")) {
