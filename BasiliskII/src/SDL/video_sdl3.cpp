@@ -3732,16 +3732,19 @@ bool VideoHostPresentPending(void)
 // It reads the live frame, so a moving picture is shown where it is now, not
 // where the last compare saw it. Millions, Thousands and 256 colours, without
 // VOSF; a repeat does not arm another. SS_PRESENT_REPEAT=0 turns it off.
+// SS_PRESENT_REPEAT=2 also presents the whole frame, as it is now, at every VBL
+// with a change: a picture that moved since the compare is shown where it went
+// even when the compare saw only the picture before (for measurement).
 static bool present_repeat_armed = false;			// The last VBL presented a change
 
 static void present_repeat_check(void)
 {
-	static int enabled = -1;
-	if (enabled < 0) {
+	static int mode = -1;		// 0 off; 1 the repeat; 2 the repeat and whole presents
+	if (mode < 0) {
 		const char *e = getenv("SS_PRESENT_REPEAT");
-		enabled = !(e && strcmp(e, "0") == 0);
+		mode = e && strcmp(e, "0") == 0 ? 0 : e && strcmp(e, "2") == 0 ? 2 : 1;
 	}
-	bool on = enabled && display_type == DISPLAY_WINDOW && !use_vosf && drv && guest_surface && the_buffer;
+	bool on = mode && display_type == DISPLAY_WINDOW && !use_vosf && drv && guest_surface && the_buffer;
 #ifdef ENABLE_SEAMLESS
 	if (seamless_mode)
 		on = false;
@@ -3755,10 +3758,10 @@ static void present_repeat_check(void)
 	}
 	SDL_LockMutex(sdl_update_video_mutex);
 	const bool fresh = !SDL_RectEmpty(&sdl_update_video_rect);
-	const bool repeat = on && !fresh && present_repeat_armed;
+	const bool whole = on && (fresh ? mode == 2 : present_repeat_armed);
 	SDL_UnlockMutex(sdl_update_video_mutex);
 	present_repeat_armed = fresh;
-	if (!repeat)
+	if (!whole)
 		return;
 	if (convert) {
 		// The frame changes only on this thread, so it is the same here as

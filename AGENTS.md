@@ -343,7 +343,9 @@ take a file path.
 - In window mode, a VBL with nothing new to show, after one that showed a
   change, shows the whole frame once more as it is then: a picture drawn
   just after a check is shown one VBL late instead of never.
-  `SS_PRESENT_REPEAT=0` turns this off.
+  `SS_PRESENT_REPEAT=0` turns this off. `SS_PRESENT_REPEAT=2` also shows
+  the whole frame at every VBL with a change, so that a picture which
+  moved after the check is shown where it went.
 - Compare against `screen seamless/overlay` and window mode. Ctrl-F2
   shows what the guest itself drew.
 - With `testctl` set:
