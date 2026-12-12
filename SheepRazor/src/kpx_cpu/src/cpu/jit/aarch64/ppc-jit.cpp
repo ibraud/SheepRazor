@@ -2088,9 +2088,17 @@ static void emit_load_vr(int qd, int vr_num) {
 	emit32(0x3DC00000 | ((off / 16) << 10) | (RSTATE << 5) | qd);
 }
 
+/* The VRs last written in this block by a vector floating-point
+ * instruction, which leaves no denormal in them when VSCR[NJ] is set: they
+ * need no flush as sources. NJ cannot change within a block, since mtvscr
+ * and every instruction not compiled end it, and a block runs straight
+ * from its entry. Cleared at the block's start and by every store of a VR. */
+static uint32_t jit_vr_flushed;
+
 /* Store ARM64 Q register into VR[n] */
 static void emit_store_vr(int qs, int vr_num) {
 	uint32_t off = PPCR_VR(vr_num);
+	jit_vr_flushed &= ~(1u << vr_num);
 	emit32(0x3D800000 | ((off / 16) << 10) | (RSTATE << 5) | qs);
 }
 
@@ -2146,26 +2154,31 @@ static inline uint32_t VR_VC(uint32_t op) { return (op >> 6) & 0x1F; }
  * on sources flushed when NJ is set; when a lane of the result is a NaN,
  * an out-of-line fix-up after the block's exit (emit_vfp_nan_fixup) puts
  * the AltiVec NaN in that lane, from the sources, which are still those of
- * the instruction since vD is not yet stored. W0 holds VSCR throughout;
- * v28 to v31 are scratch. */
+ * the instruction since vD is not yet stored. W0 holds VSCR throughout,
+ * when something is to be flushed; v28 to v31 are scratch. */
 #define VSCR_NJ_BIT 16
 static void emit_vfp_load_vscr(void) {
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_OFF(vscr));
 }
 /* When NJ is set, each lane of the registers in mask (bit n for vn) that
- * is a zero or a denormal becomes a zero of its sign: |x| << 1 below
- * 0x01000000 means exponent 0. */
+ * is a zero or a denormal becomes a zero of its sign: one whose magnitude
+ * is below the smallest normal, 0x00800000. A NaN compares false and stays. */
 static void emit_vfp_flush(uint32_t mask) {
+	if (!mask)
+		return;
 	uint32_t *skip = jit_code_ptr; emit32(0);
-	emit32(0x4F00643E);	/* MOVI v30.4s, #0x01, LSL #24 */
+	emit32(0x4F04441E);	/* MOVI v30.4s, #0x80, LSL #16 */
 	for (uint32_t n = 0; n < 4; n++) {
 		if (!(mask & (1u << n))) continue;
-		emit32(0x4F215400 | (n << 5) | 31);	/* SHL v31.4s, vn.4s, #1 */
-		emit32(0x6EBF37DF);					/* CMHI v31.4s, v30.4s, v31.4s */
+		emit32(0x6EA0EC00 | (n << 16) | (30 << 5) | 31);	/* FACGT v31.4s, v30.4s, vn.4s */
 		emit32(0x6F3F07FF);					/* USHR v31.4s, v31.4s, #1 */
 		emit32(0x4E601C00 | (31 << 16) | (n << 5) | n);	/* BIC vn.16b, vn.16b, v31.16b */
 	}
 	patch_tbz_to_here(skip, 0x36000000 | (VSCR_NJ_BIT << 19) | RTMP0);	/* TBZ w0, #NJ */
+}
+/* Bit q, for host register vq, when VR vr may hold a denormal */
+static uint32_t vfp_to_flush(uint32_t vr, uint32_t q) {
+	return (jit_vr_flushed >> vr) & 1 ? 0 : 1u << q;
 }
 /* Room for one more NaN fix-up in the block */
 static bool jit_nan_fixup_room(void) {
@@ -2189,6 +2202,7 @@ static void emit_vfp_store(uint32_t vr, uint32_t vd, bool flush_out, const uint3
 	if (flush_out)
 		emit_vfp_flush(1u << vr);
 	emit_store_vr(vr, vd);
+	jit_vr_flushed |= 1u << vd;
 }
 /* The fix-up: each lane of the result that is a NaN becomes the first
  * source of that lane that is a NaN, made quiet, or, when none is, the
@@ -4424,12 +4438,14 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			uint32_t insn = vxo == 10 ? 0x4E20D400 : vxo == 74 ? 0x4EA0D400 : vxo == 1034 ? 0x4E20F400 : 0x4EA0F400;
 			if (!jit_nan_fixup_room()) return false;
 			const uint32_t src[2] = { va, vb };
-			emit_vfp_load_vscr();
-			emit_load_vr(0,va); emit_load_vr(1,vb);
-			emit_vfp_flush(3);
-			emit32(insn|(1<<16)|(0<<5)|0);
 			/* The larger or smaller of two flushed sources needs no flush */
-			emit_vfp_store(0, vd, vxo == 10 || vxo == 74, src, 2);
+			const bool out = vxo == 10 || vxo == 74;
+			const uint32_t fl = vfp_to_flush(va, 0) | vfp_to_flush(vb, 1);
+			if (fl || out) emit_vfp_load_vscr();
+			emit_load_vr(0,va); emit_load_vr(1,vb);
+			emit_vfp_flush(fl);
+			emit32(insn|(1<<16)|(0<<5)|0);
+			emit_vfp_store(0, vd, out, src, 2);
 			return true;
 		}
 		case 198: case 198 | 0x400: /* vcmpeqfp[.] FCMEQ */
@@ -4439,11 +4455,13 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			/* A NaN compares false, as AltiVec has it; only NJ to honour */
 			const uint32_t xo = vxo & 0x3FF;
 			uint32_t insn = xo == 198 ? 0x4E20E400 : xo == 454 ? 0x6E20E400 : 0x6EA0E400;
-			emit_vfp_load_vscr();
+			const uint32_t fl = vfp_to_flush(va, 0) | vfp_to_flush(vb, 1);
+			if (fl) emit_vfp_load_vscr();
 			emit_load_vr(0,va); emit_load_vr(1,vb);
-			emit_vfp_flush(3);
+			emit_vfp_flush(fl);
 			emit32(insn|(1<<16)|(0<<5)|0);
 			emit_store_vr(0,vd);
+			jit_vr_flushed |= 1u << vd;	/* all ones or zeros */
 			if (vxo & 0x400) emit_vcmp_cr6(0);
 			return true;
 		}
@@ -4614,7 +4632,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			const uint32_t src[3] = { va, vb, vc };	/* the order of the fields */
 			emit_vfp_load_vscr();
 			emit_load_vr(0,va); emit_load_vr(1,vc); emit_load_vr(2,vb);
-			emit_vfp_flush(7);
+			emit_vfp_flush(vfp_to_flush(va, 0) | vfp_to_flush(vc, 1) | vfp_to_flush(vb, 2));
 			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
 			emit32(0x4E20CC00|(1<<16)|(0<<5)|2);			/* FMLA v2.4s, v0.4s, v1.4s */
 			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
@@ -5197,6 +5215,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 	insn_count = 0;
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
+	jit_vr_flushed = 0;
 	ra_reset();
 	ra_enabled = block_allows_register_allocation(pc, host_base, guest_base, region_size);
 	const uint64_t guest_end = (uint64_t)guest_base + region_size;

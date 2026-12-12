@@ -1807,7 +1807,10 @@ int sheepshaver_cpu::jit_self_test()
  *  source (vD = vA, vD = vB, vD = vC, vD = vA = vB), on the same values.
  *  The processor reads all of an instruction's sources before it writes
  *  vD, so both runs must store the same bytes and leave the same VSCR.
- *  vmrghw v3,v3,v4 is also checked against fixed figures. Each routine
+ *  vmrghw v3,v3,v4 is also checked against fixed figures, and so is a
+ *  sequence under VSCR[NJ]: a VR written by vaddfp, then by vor with
+ *  denormals, must be flushed again when vcmpgtfp reads it (the JIT keeps
+ *  track of the VRs it has flushed within a block). Each routine
  *  is the operation alone, then blr, so that with the JIT on it starts a
  *  block and is compiled if the JIT can compile it; the registers are set
  *  and read here. With the JIT on, every run is made interpreted, then
@@ -1912,11 +1915,25 @@ int sheepshaver_cpu::altivec_self_test()
 			WriteMacInt32(p, 0x4e800020);			// blr
 		}
 	}
+	// The NJ sequence, and what it must give: of a denormal of each sign,
+	// the largest denormal and 1.0, only 1.0 is above zero
+	static const uint32 nj_seq[] = {
+		0x10a3200a,		// vaddfp v5,v3,v4
+		0x10a63484,		// vor v5,v6,v6
+		0x10e54ac6,		// vcmpgtfp v7,v5,v9
+		0x4e800020,		// blr
+	};
+	static const uint32 nj_v6[4] = { 0x00000001, 0x80000001, 0x007fffff, 0x3f800000 };
+	static const uint32 nj_want[4] = { 0, 0, 0, 0xffffffff };
+	const uint32 nj_code = area + 0x3000;
+	for (int k = 0; k < 4; k++)
+		WriteMacInt32(nj_code + 4 * k, nj_seq[k]);
 	invalidate_cache();
 
 	powerpc_vr saved_vr[4];
 	for (int k = 0; k < 4; k++)
 		saved_vr[k] = vr(3 + k);
+	const powerpc_vr saved_v7 = vr(7), saved_v9 = vr(9);
 	const uint32 saved_vscr = vscr().get();
 #if PPC_A64_JIT
 	const bool jit_on = ppc_jit_a64_enabled;
@@ -1998,6 +2015,26 @@ int sheepshaver_cpu::altivec_self_test()
 			} else
 				fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %-10s %-11s ok\n", ops[i].name, leg_names[leg]);
 		}
+		for (int w = 0; w < 4; w++) {
+			vr(3).w[w] = vr(4).w[w] = 0x3f800000;
+			vr(6).w[w] = nj_v6[w];
+			vr(7).w[w] = 0x5a5a5a5a;
+			vr(9).w[w] = 0;
+		}
+		vscr().set(0x00010000);		// NJ
+		execute_ppc(nj_code);
+		bool nj_ok = true;
+		char nj_got[40];
+		uint8 nj_res[16];
+		for (int w = 0; w < 4; w++) {
+			nj_ok &= vr(7).w[w] == nj_want[w];
+			WriteMacInt32(out + w * 4, vr(7).w[w]);
+		}
+		Mac2Host_memcpy(nj_res, out, 16);
+		altivec_self_test_text(nj_got, nj_res);
+		fails += !nj_ok;
+		checks++;
+		fprintf(stderr, "PPC-ALTIVEC-SELFTEST: NJ sequence %-11s %s (%s)\n", leg_names[leg], nj_ok ? "ok" : "FAILED", nj_got);
 	}
 #if PPC_A64_JIT
 	ppc_jit_a64_enabled = jit_on;
@@ -2005,6 +2042,8 @@ int sheepshaver_cpu::altivec_self_test()
 
 	for (int k = 0; k < 4; k++)
 		vr(3 + k) = saved_vr[k];
+	vr(7) = saved_v7;
+	vr(9) = saved_v9;
 	vscr().set(saved_vscr);
 	memcpy(Mac2HostAddr(area), save, area_size);
 	free(save);
