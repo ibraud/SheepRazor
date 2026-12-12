@@ -4631,6 +4631,86 @@ check needs a signed-in user.
 On macOS, the merged content with that fix: the arm64 Release build
 succeeds and `tests/seamless/run.sh` passes 4 of 4. No guest booted.
 
+### Time Manager tasks and an emulator crash (branch `tm-crash`, 2026-12-11)
+
+**The crash (open).** The VM was seamless, with jit, RAVE, OpenGL and
+gamepad on and slirp networking. Opening a StuffIt archive in the
+guest made the emulator exit at once.
+
+The host stack shows the path:
+- the timer thread in `timer.cpp` finds a task due and raises the timer
+  interrupt;
+- the guest's level 1 interrupt (`OP_IRQ` in `emul_op.cpp`) runs
+  `TimerInterrupt`;
+- `TimerInterrupt` calls a Time Manager task with `Execute68k`;
+- the task's routine descriptor sends Mixed Mode into PowerPC code;
+- Mixed Mode reads the descriptor's transition vector and jumps to it.
+
+What the crash report and the session's logs show:
+- The vector held two garbage words, so the jump went to unmapped
+  memory, and the emulator died.
+- The descriptor is a genuine Time Manager UPP (its procInfo is the
+  timer task's convention: one parameter, in A1). Only the vector it
+  names had been overwritten.
+- The task, the descriptor and the vector all sat in the application
+  area, not the system heap.
+- The interrupted program was most likely the archive expander, the
+  program in front. Its partition (512 KB) holds none of the three
+  addresses; its temporary memory could.
+- Two Carbon programs ran earlier in that session: a game demo whose
+  gamepad session ended about seven minutes before the crash (it had
+  most likely quit), and a network browser launched two minutes before.
+  Placed by their sizes and the addresses they used (an inference), the
+  demo's partition covered all three addresses. The browser's memory is
+  not known. Both are candidates, equally.
+- While the gamepad probe runs (twice in that session), InputSprocket
+  installs one task, in the system heap, and removes it before the probe
+  quits (two runs traced here). Our guest code (plug-ins, gamepad
+  driver) installs no Time Manager task.
+
+Still open:
+- which program's task it was;
+- why its vector was overwritten.
+
+Expectation, not yet shown by a trace: a real Mac would also jump
+through the overwritten vector, and show a system error instead of
+quitting.
+
+Under way: a scratch build that logs every task's install, prime,
+removal and firing, with the program in front, and the warnings below;
+first an offline run of the same archive in the same expander.
+
+**How the host keeps tasks** (`BasiliskII/src/timer.cpp`, upstream's
+code; this fork only moved it):
+- The host keeps one entry per installed task (`tmDescList`). Only
+  `RmvTime` frees an entry.
+- Nothing ties a task to its application. A task whose application
+  quits without `RmvTime` keeps firing while its guest `qType` has the
+  active bit.
+- The warnings for a task inserted twice, or removed or primed without
+  an entry, go to standard output with `printf`. When standard output
+  is a file, they sit in a buffer, and they are lost if the process
+  dies from a signal. So a missing warning in such a log proves nothing.
+
+**Latent fault in `TimerInterrupt`** (lines 736-758 at 527f7d1e). The
+walk saves `desc->next`, then calls the task with `Execute68k`, then
+goes on to the saved entry. A task that calls `RmvTime` on the next task
+in the list frees that entry (`free_desc`), and the walk then reads freed
+memory.
+
+This is not the path of the crash above: a stale entry can change which
+task fires or when, but not the guest words of a vector. It is to be
+fixed as its own small commit with a unit test, after the crash's cause
+is known. One likely shape: while the walk runs, `RmvTime` unlinks the
+entry and leaves the delete until the walk ends.
+
+**Boot error on the crashed disk.** On 2026-12-11, a copy of the disk
+left unclean by the crash gave the "unimplemented trap" system error at
+boot, over the disk check, with a build of the same source as the one
+that crashed. This is the
+error under "Seen, not resolved" in the seamless-fixes section above.
+It has not been seen on a clean disk.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
