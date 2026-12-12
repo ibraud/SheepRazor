@@ -515,8 +515,8 @@ static volatile bool thread_stop_ack = false;		// Acknowledge for thread_stop_re
 // never shown on the timer, and 0.3 to 1.3% with the compare 4 ms after the
 // present; 8 ms did no better than the timer. In one run with a writer on
 // its own clock, writes just after the compare (6 to 10 ms after the VBL)
-// were lost more often than on the timer, and those elsewhere less often
-// (PLAN.md, 2026-12-11). SS_FRAME_WAKE=timer keeps the timer.
+// were lost more often than on the timer, and those elsewhere less often;
+// present_repeat_check below covers those. SS_FRAME_WAKE=timer keeps the timer.
 static SDL_Semaphore *vbl_wake_sem = NULL;			// VideoVBL has presented (kept for the process's life)
 static const int VBL_WAKE_OFFSET = 4000;			// From that present to the compare, in us
 static const int VBL_WAKE_TIMEOUT = 20;				// No VBL for this long (ms): compare anyway
