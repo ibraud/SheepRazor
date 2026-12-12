@@ -116,6 +116,8 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/Unix/user_strings_unix.cpp
   SheepRazor/src/Unix/video_x.cpp
   SheepRazor/src/Windows/Makefile.in
+  SheepRazor/src/Windows/configure.ac
+  SheepRazor/src/Windows/user_strings_windows.cpp
   SheepRazor/src/Windows/SheepShaver.ico  (new art)
   SheepRazor/src/emul_op.cpp
   SheepRazor/src/include/cpu_emulation.h

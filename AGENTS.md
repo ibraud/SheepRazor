@@ -25,7 +25,7 @@ Read these alongside this file:
 | macOS on Intel | Upstream supports it. Not built on this fork. |
 | Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Linux arm64". |
 | Linux on x86-64 | Not built on this fork. |
-| Windows (MinGW, 32-bit) | Built once on this fork. Booting a guest there is unverified, and the build still produces `SheepShaver.exe`. |
+| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode (PLAN.md, "Windows 11 host track"). |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -139,6 +139,22 @@ MinGW32 under MSYS2, as in README.upstream.md. After a checkout on
 Windows, the symbolic links in `SheepRazor/src/Windows` come out as
 one-line text files. Replace them with their targets; `make links` does not
 cover them all.
+
+Cross-building from macOS also works:
+
+- Homebrew's `mingw-w64` and SDL's own SDL3 MinGW development package
+  (`SDL3-devel-*-mingw.tar.gz`), unpacked outside the tree;
+- `PKG_CONFIG_LIBDIR` set to the package's `i686-w64-mingw32/lib/pkgconfig`;
+- in `SheepRazor/src/Windows`: `aclocal`, `autoconf`, `autoheader`, then
+  `./configure --host=i686-w64-mingw32 --with-sdl3` and `make`.
+  `aclocal` needs a definition of `AM_PATH_GTK_2_0`; without GTK, a stub
+  `AC_DEFUN([AM_PATH_GTK_2_0],[$3])` in an `-I` folder will do.
+
+Put `SDL3.dll` beside the executable, with the compiler's runtime: that
+toolchain links `libgcc_s_sjlj-1.dll`, which needs the toolchain's
+32-bit `libwinpthread-1.dll` beside it too (a 64-bit one found on the
+path gives error 0xc000007b at start); a native MSYS2 MINGW32 build needs
+`libgcc_s_dw2-1.dll` and `libwinpthread-1.dll`.
 
 Do not add members in front of existing ones in `powerpc_cpu` or
 `powerpc_block_info`. The Windows build uses precompiled dyngen templates
@@ -383,7 +399,9 @@ take a file path.
 - With `testctl` set:
   - `tools/guestwin/guestwin.py --port N` prints the guest's window tree;
   - `tools/guestwin/hostcheck.py --port N` checks the host windows against
-    it (exit 0 means they match);
+    it (exit 0 means they match). On Windows add `--hostlist` with
+    `tools/guestwin/winlist.ps1` (the command is at the top of that file),
+    run in the desktop session that shows the emulator;
   - the testctl `shot PATH` command saves the guest screen.
 - `tests/seamless/run.sh` runs the unit tests.
 - `tools/sdlcap` checks which SDL3 window features a new host supports.
