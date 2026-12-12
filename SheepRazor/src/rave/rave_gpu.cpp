@@ -78,6 +78,7 @@ struct Target {
 	std::vector<Batch> batches;
 	bool clear_color, clear_depth;
 	float bg[4];					// a r g b
+	SDL_GPUFence *fence;			// A read-back FinishLater() sent, not yet waited for
 };
 
 std::vector<SDL_GPUTexture *> dead_textures;	// Deleted by the guest, perhaps still in a batch
@@ -351,9 +352,36 @@ bool same_state(const State &a, const State &b)
 		&& (!a.scissor || (a.sx == b.sx && a.sy == b.sy && a.sw == b.sw && a.sh == b.sh));
 }
 
-// Send what is pending to the GPU; with pixels, wait for it and read the picture back
-bool flush(Target *t, uint32 *pixels)
+// Wait for the read-back FinishLater() sent and copy the picture to
+// 'pixels' (NULL: only wait)
+bool collect(Target *t, uint32 *pixels)
 {
+	SDL_GPUFence *fence = t->fence;
+	t->fence = NULL;
+	SDL_WaitForGPUFences(device, true, &fence, 1);
+	SDL_ReleaseGPUFence(device, fence);
+	if (!pixels)
+		return true;
+	const uint32 *p = (const uint32 *)SDL_MapGPUTransferBuffer(device, t->download, false);
+	if (!p)
+		return false;
+#if SDL_BYTEORDER == SDL_LIL_ENDIAN
+	memcpy(pixels, p, t->w * t->h * 4);
+#else
+	for (int i = 0; i < t->w * t->h; i++)
+		pixels[i] = SDL_Swap32LE(p[i]);
+#endif
+	SDL_UnmapGPUTransferBuffer(device, t->download);
+	return true;
+}
+
+// Send what is pending to the GPU. With pixels, wait for it and read the
+// picture back; with 'later', send the read-back too but leave the waiting
+// to collect().
+bool flush(Target *t, uint32 *pixels, bool later = false)
+{
+	if (t->fence)
+		collect(t, NULL);			// The download buffer is about to be used again
 	const uint32 nverts = t->verts.size();
 	if (nverts > t->vcapacity) {
 		if (t->vbuf) SDL_ReleaseGPUBuffer(device, t->vbuf);
@@ -452,7 +480,7 @@ bool flush(Target *t, uint32 *pixels)
 	t->batches.clear();
 
 	bool ok = true;
-	if (pixels) {
+	if (pixels || later) {
 		SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
 		SDL_GPUTextureRegion src;
 		SDL_zero(src);
@@ -466,23 +494,11 @@ bool flush(Target *t, uint32 *pixels)
 		SDL_DownloadFromGPUTexture(copy, &src, &dst);
 		SDL_EndGPUCopyPass(copy);
 
-		SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
-		if (fence) {
-			SDL_WaitForGPUFences(device, true, &fence, 1);
-			SDL_ReleaseGPUFence(device, fence);
-			const uint32 *p = (const uint32 *)SDL_MapGPUTransferBuffer(device, t->download, false);
-			if (p) {
-#if SDL_BYTEORDER == SDL_LIL_ENDIAN
-				memcpy(pixels, p, t->w * t->h * 4);
-#else
-				for (int i = 0; i < t->w * t->h; i++)
-					pixels[i] = SDL_Swap32LE(p[i]);
-#endif
-				SDL_UnmapGPUTransferBuffer(device, t->download);
-			} else
-				ok = false;
-		} else
+		t->fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+		if (!t->fence)
 			ok = false;
+		else if (!later)
+			ok = collect(t, pixels);
 	} else
 		SDL_SubmitGPUCommandBuffer(cmd);
 
@@ -525,6 +541,7 @@ void *TargetNew(int w, int h)
 	tci.size = w * h * 4;
 	t->download = SDL_CreateGPUTransferBuffer(device, &tci);
 	t->vbuf = NULL; t->vupload = NULL; t->vcapacity = 0;
+	t->fence = NULL;
 	t->clear_color = t->clear_depth = true;
 	t->bg[0] = 1; t->bg[1] = t->bg[2] = t->bg[3] = 0;
 	if (!t->color || !t->depth || !t->download) {
@@ -546,6 +563,8 @@ void TargetDelete(void *target)
 			targets.erase(targets.begin() + i);
 			break;
 		}
+	if (t->fence)
+		collect(t, NULL);
 	if (t->color) SDL_ReleaseGPUTexture(device, t->color);
 	if (t->depth) SDL_ReleaseGPUTexture(device, t->depth);
 	if (t->download) SDL_ReleaseGPUTransferBuffer(device, t->download);
@@ -639,7 +658,17 @@ void Discard(void *target)
 
 bool Finish(void *target, uint32 *pixels)
 {
-	return flush((Target *)target, pixels);
+	Target *t = (Target *)target;
+	// The read-back FinishLater() sent still holds the picture if nothing
+	// was drawn or cleared since
+	if (t->fence && t->batches.empty() && !t->clear_color && !t->clear_depth)
+		return collect(t, pixels);
+	return flush(t, pixels);
+}
+
+bool FinishLater(void *target)
+{
+	return flush((Target *)target, NULL, true);
 }
 
 #else	// No GPU API in this build
@@ -657,6 +686,7 @@ void Draw(void *, const State &, const Vertex *, int) {}
 void Clear(void *, bool, bool, const float *) {}
 void Discard(void *) {}
 bool Finish(void *, uint32 *) { return false; }
+bool FinishLater(void *) { return false; }
 
 #endif
 

@@ -63,6 +63,10 @@ bool ContextDrawsToFront(const Context *c);
 // top row first
 bool ContextRead(Context *c, uint32 *pixels);
 
+// Draw what is pending and send for the picture without waiting for it:
+// ContextRead() returns it, if no call came in between
+bool ContextReadLater(Context *c);
+
 // Provided by opengl.cpp: a line in the log under the call being made,
 // and a note (once per text) that the guest asked for something we do
 // not do
