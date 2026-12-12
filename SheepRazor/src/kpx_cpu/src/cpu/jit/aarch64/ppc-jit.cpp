@@ -2137,6 +2137,26 @@ static void emit_vfp_store(uint32_t op, uint32_t vr, uint32_t vd, bool flush_out
 	patch_b_to_here(done);
 }
 
+/* The record forms of the vector compares (Rc, 0x400 in the extended
+ * opcode) set CR6 from the result in vq, whose lanes are all ones or all
+ * zeros: 8 when every lane is true, 2 when none is, 0 otherwise (AltiVec
+ * PEM, 2.4.1, Table 2-3, p. 2-7). Uses w1 to w3. */
+static void emit_vcmp_cr6(int q) {
+	emit32(0x4E083C00 | (q << 5) | RTMP1);	/* UMOV x1, vq.d[0] */
+	emit32(0x4E183C00 | (q << 5) | RTMP2);	/* UMOV x2, vq.d[1] */
+	emit32(0x8A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP3);	/* AND x3, x1, x2 */
+	emit32(0xAA000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);	/* ORR x1, x1, x2 */
+	emit32(0xB100047F | (RTMP3 << 5));		/* CMN x3, #1: all ones */
+	emit32(0x1A9F17E0 | RTMP3);				/* CSET w3, EQ */
+	emit32(0xF100001F | (RTMP1 << 5));		/* CMP x1, #0: all zeros */
+	emit32(0x1A9F17E0 | RTMP1);				/* CSET w1, EQ */
+	emit32(0x0B000800 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP3);	/* ADD w3, w1, w3, LSL #2 */
+	emit32(0x531F7800 | (RTMP3 << 5) | RTMP3);	/* LSL w3, w3, #1 */
+	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_CR);
+	emit32(0x331C0C00 | (RTMP3 << 5) | RTMP2);	/* BFI w2, w3, #4, #4 */
+	a64_str_w_imm(RTMP2, RSTATE, PPCR_CR);
+}
+
 /* Emit: store next_pc to regs->pc, epilogue, ret. With SS_JIT_STATS on,
  * first store jit_exit_tag's kind in jit_exit_now, with x15 and x17,
  * which nothing holds here. A chained exit's first word becomes a branch
@@ -4327,17 +4347,39 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_vfp_store(op, 0, vd, vxo == 10 || vxo == 74);
 			return true;
 		}
-		case 198: /* vcmpeqfp FCMEQ */
-		case 454: /* vcmpgefp FCMGE */
-		case 710: /* vcmpgtfp FCMGT */
+		case 198: case 198 | 0x400: /* vcmpeqfp[.] FCMEQ */
+		case 454: case 454 | 0x400: /* vcmpgefp[.] FCMGE */
+		case 710: case 710 | 0x400: /* vcmpgtfp[.] FCMGT */
 		{
 			/* A NaN compares false, as AltiVec has it; only NJ to honour */
-			uint32_t insn = vxo == 198 ? 0x4E20E400 : vxo == 454 ? 0x6E20E400 : 0x6EA0E400;
+			const uint32_t xo = vxo & 0x3FF;
+			uint32_t insn = xo == 198 ? 0x4E20E400 : xo == 454 ? 0x6E20E400 : 0x6EA0E400;
 			emit_vfp_load_vscr();
 			emit_load_vr(0,va); emit_load_vr(1,vb);
 			emit_vfp_flush(3);
 			emit32(insn|(1<<16)|(0<<5)|0);
 			emit_store_vr(0,vd);
+			if (vxo & 0x400) emit_vcmp_cr6(0);
+			return true;
+		}
+		/* The integer compares, and their record forms */
+		case 6:   case 6 | 0x400:   /* vcmpequb[.] CMEQ.16B */
+		case 70:  case 70 | 0x400:  /* vcmpequh[.] CMEQ.8H */
+		case 134: case 134 | 0x400: /* vcmpequw[.] CMEQ.4S */
+		case 518: case 518 | 0x400: /* vcmpgtub[.] CMHI.16B */
+		case 582: case 582 | 0x400: /* vcmpgtuh[.] CMHI.8H */
+		case 646: case 646 | 0x400: /* vcmpgtuw[.] CMHI.4S */
+		case 774: case 774 | 0x400: /* vcmpgtsb[.] CMGT.16B */
+		case 838: case 838 | 0x400: /* vcmpgtsh[.] CMGT.8H */
+		case 902: case 902 | 0x400: /* vcmpgtsw[.] CMGT.4S */
+		{
+			const uint32_t xo = vxo & 0x3FF;
+			const uint32_t size = (xo >> 6) & 3;	/* 0, 1, 2: bytes, halfwords, words */
+			const uint32_t insn = (xo < 512 ? 0x6E208C00 : xo < 768 ? 0x6E203400 : 0x4E203400) | (size << 22);
+			emit_load_vr(0,va); emit_load_vr(1,vb);
+			emit32(insn|(1<<16)|(0<<5)|0);
+			emit_store_vr(0,vd);
+			if (vxo & 0x400) emit_vcmp_cr6(0);
 			return true;
 		}
 		case 1024: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E208400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
@@ -4354,9 +4396,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 394: /* vexptefp — EXCLUDED: native FRINTN is the wrong function */
 		case 458: /* vlogefp — EXCLUDED: native FRINTZ is the wrong function */
 			return false;
-		case 6: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E208C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 70: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E608C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 134: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA08C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 908: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s); emit32(0x4E040C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
 		case 844: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFFFF); emit32(0x4E020C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
 		case 780: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFF); emit32(0x4E010C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
@@ -4405,12 +4444,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			return false;
 		case 966: /* vcmpbfp — EXCLUDED: bounded-FP compare semantics not implemented */
 			return false;
-		case 774: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E203400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsb CMGT.16B (signed) */
-		case 838: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E603400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsh */
-		case 902: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA03400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsw */
-		case 518: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E203400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtub CMHI.16B (unsigned) */
-		case 582: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E603400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtuh */
-		case 646: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA03400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtuw */
 		case 1026: /* vavgub — EXCLUDED: rounded-average semantics not proven native */
 		case 1090: /* vavguh — EXCLUDED: rounded-average semantics not proven native */
 		case 1154: /* vavguw — EXCLUDED: rounded-average semantics not proven native */
