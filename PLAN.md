@@ -4840,6 +4840,57 @@ at it:
 The routines ISp calls sit in the driver's data section, in low memory,
 not at the address the crash called.
 
+#### A probe from another build, and the stub layout (2026-12-11)
+
+A guest hang after Gamepad Probe quit came from a mismatch: a 44-import
+probe (made at 345e73fa) run under a 75969099 app.
+- That app expects 24 imports, with InputSprocket's from slot 9, so its
+  InputSprocket calls went to NewCWindow, SetPort, WaitNextEvent,
+  NewMenu and the rest, with InputSprocket's arguments.
+- Its QuickDraw globals, at the old offset, overlaid import slots 30 to
+  43.
+- The guest ran away at VBL time within a second of the probe's end,
+  with `jit` on and off.
+
+Nothing let either side tell. The owner's own runs had matched; a test
+reused the newer disk with the older app.
+
+The emulator now refuses a stub of another layout.
+- `gamepad.h` has `GAMEPAD_STUB_LAYOUT` (now 1) and a magic, 'SRgp'.
+- Each stub puts its layout above its number in r12, as
+  `(layout << 8) | number`.
+- Each data section holds the magic and the layout. They come after the
+  last word the loader relocates (the driver at 248, the probe at 184),
+  so the relocations are unchanged.
+- `GamepadDispatch` checks both before anything else, for every call. On a
+  mismatch it returns paramErr without calling the guest, and logs a
+  line to standard error and to `GAMEPAD_LOG`. It logs every refused
+  initialisation and probe, and other calls once per data section.
+- Stubs from before carry layout 0, and are refused. Apps from before
+  answer any number of 25 or more except 100 with paramErr, so they
+  refuse the new stubs: the driver fails to load, and the probe quits
+  through its own ExitToShell import.
+
+`mkdriver.py` now reads `gamepad.h`'s enums and `xlowmem.h`'s entry
+address instead of copying them, and checks its import lists name by
+name against gamepad.h's ISP_ list and gamepad.cpp's P_ list. It also
+keeps a fingerprint of each layout's two PEF containers, and stops when
+the stubs change but `GAMEPAD_STUB_LAYOUT` does not. Its MacBinary dates
+were UTC, which hfsutils showed 10 hours off (the "02:31" probe); they
+are now local time.
+
+Tested:
+- `tests/gamepad/test_stubs.py`, run by `run.sh`, passes. It checks:
+  - the script reads gamepad.h's 42 constants as the C++ compiler does;
+  - both headers are in place, past the relocated words;
+  - every stub carries layout 1.
+- Two guarded background boots of the new app, only the virtual
+  controller:
+  - with the new probe and driver, the scripted check passed;
+  - with the 345e73fa probe, the emulator logged `refused the probe ...
+    its stub layout is 0` and nothing else for it. Ticks kept advancing
+    for 12 s after, and the guest shut down cleanly.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

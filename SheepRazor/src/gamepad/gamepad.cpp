@@ -47,6 +47,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1123,8 +1124,38 @@ bool GamepadEvent(const SDL_Event *e)
 
 static uint32 dispatch(uint32 call, uint32 toc, const uint32 *a);
 
-uint32 GamepadDispatch(uint32 call, uint32 toc, const uint32 *a, uint32 sp)
+// Whether a stub has this build's layout (gamepad.h). A stub from another
+// build has its imports and data elsewhere, so a refused one gets paramErr
+// and nothing else: no call into the guest. Each refusal of a driver's
+// initialisation or of the probe is logged, other calls once per data
+// section, both to GAMEPAD_LOG and to standard error.
+static bool stub_matches(uint32 layout, uint32 call, uint32 toc)
 {
+	uint32 magic = 0, version = 0;
+	if (layout == GAMEPAD_STUB_LAYOUT) {
+		const uint32 header = toc + (call == GAMEPAD_PROBE_MAIN ? GAMEPAD_PROBE_STUB_HEADER : GAMEPAD_DATA_STUB_HEADER);
+		magic = ReadMacInt32(header);
+		version = ReadMacInt32(header + 4);
+		if (magic == GAMEPAD_STUB_MAGIC && version == GAMEPAD_STUB_LAYOUT)
+			return true;
+	}
+	static std::set<uint32> told;
+	if (call == GAMEPAD_INIT || call == GAMEPAD_PROBE_MAIN || told.insert(toc).second) {
+		char line[320];
+		snprintf(line, sizeof(line), "guest %#x: refused the %s (call %u): its stub layout is %u, header %08x %08x; "
+			"this build takes layout %u. Use the driver and probe made by tools/gamepad/mkdriver.py at this build's commit",
+			toc, call == GAMEPAD_PROBE_MAIN ? "probe" : "driver", call, layout, magic, version, (unsigned)GAMEPAD_STUB_LAYOUT);
+		glog("%s", line);
+		fprintf(stderr, "gamepad: %s\n", line);
+	}
+	return false;
+}
+
+uint32 GamepadDispatch(uint32 r12, uint32 toc, const uint32 *a, uint32 sp)
+{
+	const uint32 layout = r12 >> GAMEPAD_STUB_LAYOUT_SHIFT, call = r12 & ((1u << GAMEPAD_STUB_LAYOUT_SHIFT) - 1);
+	if (!stub_matches(layout, call, toc))
+		return (uint32)PARAM_ERR;
 	if (call == GAMEPAD_PROBE_MAIN)
 		return probe_main(toc);
 	if (call >= GAMEPAD_CALL_COUNT)
@@ -1260,9 +1291,11 @@ enum {
 	P_ISP_ELEMENT_GET_SIMPLE_STATE, P_ISP_TICKLE, P_ISP_DEVICES_ACTIVATE_CLASS,
 	P_IMPORT_COUNT
 };
+// mkdriver.py reads this list and checks its own names against it
 static_assert(P_EXIT_TO_SHELL == 8, "mkdriver.py's stub calls the ninth import");
 static_assert(P_IMPORT_COUNT == GAMEPAD_PROBE_IMPORT_COUNT, "gamepad.h counts the probe's imports");
-static_assert(GAMEPAD_PROBE_IMPORTS + 4 * GAMEPAD_PROBE_IMPORT_COUNT <= GAMEPAD_PROBE_QD &&
+static_assert(GAMEPAD_PROBE_IMPORTS + 4 * GAMEPAD_PROBE_IMPORT_COUNT <= GAMEPAD_PROBE_STUB_HEADER &&
+	GAMEPAD_PROBE_STUB_HEADER + 8 <= GAMEPAD_PROBE_QD &&
 	GAMEPAD_PROBE_QD + 206 <= GAMEPAD_PROBE_SCRATCH, "the probe's data section overlaps");
 
 // Its scratch room

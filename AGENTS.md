@@ -240,6 +240,10 @@ and no input comes in, the check slows to 15 a second.
    The Quake III demo is not one of them: it reads only the mouse through
    InputSprocket.
 
+   Make the driver, and Gamepad Probe if you use it, at the commit the app
+   was built from. The emulator refuses those of another layout (see
+   Diagnosis).
+
 ## Diagnosis
 
 Start by narrowing a fault down:
@@ -338,6 +342,15 @@ take a file path.
     controller, runs InputSprocket as a game would, unplugs and replugs
     the controller, and quits. It writes `probe: PASS` or `FAIL` to
     `GAMEPAD_LOG`.
+- The driver and the probe are stubs whose data layout must match the
+  emulator's. Each carries its layout (`GAMEPAD_STUB_LAYOUT` in
+  `gamepad.h`), and the emulator refuses another one without calling the
+  guest. It logs `refused the driver` or `refused the probe` to standard
+  error and `GAMEPAD_LOG`. A refused driver fails to load, as with
+  `gamepad false`; a refused probe quits at once. Rebuild both with
+  `mkdriver.py` at the app's commit. `mkdriver.py` reads `gamepad.h`. It stops if the stubs
+  change while the layout number stays the same; the fix is to raise
+  `GAMEPAD_STUB_LAYOUT` and record the new fingerprint.
 - To keep a test emulator off the host's real controllers, start it with
   `SDL_JOYSTICK_HIDAPI=0 SDL_JOYSTICK_IOKIT=0 SDL_JOYSTICK_MFI=0` in its
   environment: SDL then sees only the virtual one.

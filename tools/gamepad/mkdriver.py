@@ -23,12 +23,14 @@ writes into OUTDIR (default: here)
                             what it sees to GAMEPAD_LOG and quits; put it
                             in Startup Items for that.
 
-Both hold only stubs: each puts its number in r12 and jumps to the address
-the emulator keeps at XLM_GAMEPAD_ENTRY. The driver itself is
-SheepRazor/src/gamepad/gamepad.cpp; the numbers and the data layout must
-agree with SheepRazor/src/include/gamepad.h. Without the emulator's entry
-(the "gamepad" pref off) the driver fails to load and the probe quits at
-once.
+Both hold only stubs: each puts its layout and number in r12 and jumps to
+the address the emulator keeps at XLM_GAMEPAD_ENTRY. The driver itself is
+SheepRazor/src/gamepad/gamepad.cpp. The numbers and the data layout come
+from SheepRazor/src/include/gamepad.h, read here; the import lists here are
+checked against its ISP_ list and against gamepad.cpp's P_ list. The
+emulator refuses stubs of another layout (gamepad.h says how). Without the
+emulator's entry (the "gamepad" pref off) the driver fails to load and the
+probe quits at once.
 
 Both are MacBinary II files. Put them into a disk image with
     hcopy -m "SheepRazor Gamepad.bin" ":System Folder:Extensions:"
@@ -36,35 +38,100 @@ Both are MacBinary II files. Put them into a disk image with
 (or ":System Folder:Startup Items:" for the scripted test).
 """
 
+import calendar
+import hashlib
 import os
+import re
 import struct
 import sys
 import time
 
-XLM_GAMEPAD_ENTRY = 0x28e4
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "SheepRazor", "src")
 
-# The driver (gamepad.h)
-CALL_INIT, CALL_TERM, CALL_CHECK, CALL_FIND, CALL_DISPOSE, CALL_TICKLE, CALL_META = range(7)
-CALL_SELECTOR_1 = 7
-CALL_COUNT = CALL_SELECTOR_1 + 18
+
+def read_source(*path):
+    with open(os.path.join(SRC, *path), encoding="utf-8") as f:
+        text = f.read()
+    return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
+
+
+def c_enums(text, having=None):
+    """The anonymous enums of C source without comments, or only those that
+    name having: a list of [(name, value)] each, and a dictionary of all the
+    names."""
+    enums, names = [], {}
+    for body in re.findall(r"\benum\s*\{([^}]*)\}", text):
+        if having and having not in re.findall(r"\w+", body):
+            continue
+        members, value = [], 0
+        for item in body.split(","):
+            name, _, expr = (s.strip() for s in item.partition("="))
+            if not name:
+                continue
+            if expr:
+                value = eval(expr, {"__builtins__": {}}, dict(names))     # C's + - * ( ) and numbers
+            names[name] = value
+            members.append((name, value))
+            value += 1
+        enums.append(members)
+    return enums, names
+
+
+def enum_with(enums, name):
+    return next(e for e in enums if any(n == name for n, _ in e))
+
+
+HEADER_ENUMS, H = c_enums(read_source("include", "gamepad.h"))
+XLM_GAMEPAD_ENTRY = int(re.search(r"#define\s+XLM_GAMEPAD_ENTRY\s+(\w+)",
+                                  read_source("include", "xlowmem.h")).group(1), 0)
+STUB_MAGIC = H["GAMEPAD_STUB_MAGIC"]
+STUB_LAYOUT = H["GAMEPAD_STUB_LAYOUT"]
+
+# The fingerprint of each layout's stubs. The emulator tells layouts apart by
+# GAMEPAD_STUB_LAYOUT alone, so any change to the stubs below must come with
+# a new number there and its fingerprint here.
+LAYOUT_FINGERPRINTS = {
+    1: "ef7a2f22925b8fcb",
+}
+
+
+def r12(call):
+    """What a stub puts in r12: its layout and its number"""
+    v = (STUB_LAYOUT << H["GAMEPAD_STUB_LAYOUT_SHIFT"]) | call
+    assert call < 1 << H["GAMEPAD_STUB_LAYOUT_SHIFT"] and v < 0x8000     # for li
+    return v
+
+
+def same_name(symbol, constant):
+    # ISpDevice_GetDefinition and ISP_DEVICE_GET_DEFINITION
+    return symbol.decode().replace("_", "").upper() == constant.replace("_", "")
+
+
+# The driver
+CALL_INIT = H["GAMEPAD_INIT"]
+CALL_TERM = H["GAMEPAD_TERM"]
+CALL_COUNT = H["GAMEPAD_CALL_COUNT"]
 DRIVER_EXPORTS = [                        # call, name
-    (CALL_CHECK, b"ISpDriver_CheckConfiguration"),
-    (CALL_FIND, b"ISpDriver_FindAndLoadDevices"),
-    (CALL_DISPOSE, b"ISpDriver_DisposeDevices"),
-    (CALL_TICKLE, b"ISpDriver_Tickle"),
+    (H["GAMEPAD_CHECK_CONFIGURATION"], b"ISpDriver_CheckConfiguration"),
+    (H["GAMEPAD_FIND_AND_LOAD_DEVICES"], b"ISpDriver_FindAndLoadDevices"),
+    (H["GAMEPAD_DISPOSE_DEVICES"], b"ISpDriver_DisposeDevices"),
+    (H["GAMEPAD_TICKLE"], b"ISpDriver_Tickle"),
 ]
 DRIVER_IMPORTS = [(b"InputSprocketLib", [
     b"ISpDevice_New", b"ISpDevice_Dispose", b"ISpElement_New", b"ISpElement_Dispose",
     b"ISpElement_PushSimpleData", b"ISpElement_PushComplexData", b"ISpUptime", b"ISpGetVersion",
     b"ISpDevice_GetDefinition", b"ISpElement_GetInfo", b"ISpDevice_IsActive", b"ISpDevice_GetElementList",
 ])]
-DATA_IMPORTS = 16
-DATA_TVECTS = DATA_IMPORTS + 4 * 12
-DATA_SCRATCH = DATA_TVECTS + 8 * (CALL_COUNT - 2)
-SCRATCH_SIZE = 1024
+DATA_INIT_TVECT = H["GAMEPAD_DATA_INIT_TVECT"]
+DATA_TERM_TVECT = H["GAMEPAD_DATA_TERM_TVECT"]
+DATA_IMPORTS = H["GAMEPAD_DATA_IMPORTS"]
+DATA_TVECTS = H["GAMEPAD_DATA_TVECTS"]
+DATA_STUB_HEADER = H["GAMEPAD_DATA_STUB_HEADER"]
+DATA_SCRATCH = H["GAMEPAD_DATA_SCRATCH"]
+DATA_SIZE = H["GAMEPAD_DATA_SIZE"]
 
-# The probe (gamepad.h, and the P_ list in gamepad.cpp)
-PROBE_MAIN = 100
+# The probe
+PROBE_MAIN = H["GAMEPAD_PROBE_MAIN"]
 PROBE_IMPORTS = [
     (b"InterfaceLib", [b"InitGraf", b"InitFonts", b"InitWindows", b"InitMenus", b"TEInit",
                        b"InitDialogs", b"InitCursor", b"Delay", b"ExitToShell",
@@ -79,12 +146,28 @@ PROBE_IMPORTS = [
                            b"ISpStop", b"ISpElement_GetSimpleState", b"ISpTickle",
                            b"ISpDevices_ActivateClass"]),
 ]
-PROBE_EXIT_TO_SHELL = 8                   # Its place among the imports
-PROBE_IMPORT_COUNT = 44
-PROBE_DATA_IMPORTS = 8
-PROBE_DATA_QD = 256                       # QuickDraw's globals, kept by the emulator
-PROBE_DATA_SCRATCH = 512
-PROBE_SCRATCH_SIZE = 4096
+PROBE_LIST = [n for n, _ in c_enums(read_source("gamepad", "gamepad.cpp"), "P_IMPORT_COUNT")[0][0]]
+PROBE_EXIT_TO_SHELL = PROBE_LIST.index("P_EXIT_TO_SHELL")   # Its place among the imports
+PROBE_IMPORT_COUNT = H["GAMEPAD_PROBE_IMPORT_COUNT"]
+PROBE_DATA_MAIN_TVECT = H["GAMEPAD_PROBE_MAIN_TVECT"]
+PROBE_DATA_IMPORTS = H["GAMEPAD_PROBE_IMPORTS"]
+PROBE_DATA_STUB_HEADER = H["GAMEPAD_PROBE_STUB_HEADER"]
+PROBE_DATA_QD = H["GAMEPAD_PROBE_QD"]     # QuickDraw's globals, kept by the emulator
+PROBE_DATA_SIZE = H["GAMEPAD_PROBE_DATA_SIZE"]
+
+
+def check_imports():
+    """The import lists here against gamepad.h's ISP_ list and gamepad.cpp's P_ list"""
+    driver = [s for _, names in DRIVER_IMPORTS for s in names]
+    isp = [n for n, _ in enum_with(HEADER_ENUMS, "ISP_DEVICE_NEW")]
+    assert len(driver) == len(isp) == H["GAMEPAD_IMPORT_COUNT"], "the driver's imports"
+    for s, n in zip(driver, isp):
+        assert same_name(s, n), "driver import %s is %s in gamepad.h" % (s.decode(), n)
+    probe = [s for _, names in PROBE_IMPORTS for s in names]
+    assert PROBE_LIST[-1] == "P_IMPORT_COUNT"
+    assert len(probe) == len(PROBE_LIST) - 1 == PROBE_IMPORT_COUNT, "the probe's imports"
+    for s, n in zip(probe, PROBE_LIST):
+        assert same_name(s, n[2:]), "probe import %s is %s in gamepad.cpp" % (s.decode(), n)
 
 
 def pad(b, n):
@@ -188,31 +271,33 @@ CHECK = [
 def driver():
     stubs = 4 * len(CHECK)
     code = list(CHECK)
-    for i in range(CALL_COUNT):                          # stub i: li r12,i; b check
-        code += [0x39800000 | i, branch(stubs + 8 * i + 4, 0)]
+    for i in range(CALL_COUNT):                          # stub i: li r12,r12(i); b check
+        code += [0x39800000 | r12(i), branch(stubs + 8 * i + 4, 0)]
     code = struct.pack(">%dI" % len(code), *code)
 
-    # Data: TVECTs of init and term, the imports, a TVECT per call from 2 on
+    # Data: TVECTs of init and term, the imports, a TVECT per call from 2 on,
+    # then the stub header. The loader relocates all but the header.
+    assert (DATA_INIT_TVECT, DATA_TERM_TVECT, DATA_IMPORTS) == (0, 8, 16)
     data = struct.pack(">4I", stubs + 8 * CALL_INIT, 0, stubs + 8 * CALL_TERM, 0)
     data += bytes(4 * len(DRIVER_IMPORTS[0][1]))
     assert len(data) == DATA_TVECTS
     for call in range(2, CALL_COUNT):
         data += struct.pack(">2I", stubs + 8 * call, 0)
+    assert len(data) == DATA_STUB_HEADER
+    data += struct.pack(">2I", STUB_MAGIC, STUB_LAYOUT)
     assert len(data) == DATA_SCRATCH
     relocs = (tvect_relocs(2) + struct.pack(">H", 0x4a00 | (len(DRIVER_IMPORTS[0][1]) - 1)) +
               tvect_relocs(CALL_COUNT - 2))
     exports = [(name, DATA_TVECTS + 8 * (call - 2)) for call, name in DRIVER_EXPORTS]
-    return container(code, data, DATA_SCRATCH + SCRATCH_SIZE, relocs, DRIVER_IMPORTS, exports,
-                     init=0, term=8)
+    return container(code, data, DATA_SIZE, relocs, DRIVER_IMPORTS, exports,
+                     init=DATA_INIT_TVECT, term=DATA_TERM_TVECT)
 
 
 def probe():
-    n_imports = sum(len(names) for _, names in PROBE_IMPORTS)
-    assert n_imports == PROBE_IMPORT_COUNT and PROBE_DATA_IMPORTS + 4 * n_imports <= PROBE_DATA_QD
-    assert PROBE_IMPORTS[0][1][PROBE_EXIT_TO_SHELL] == b"ExitToShell"
     exit_import = PROBE_DATA_IMPORTS + 4 * PROBE_EXIT_TO_SHELL
+    assert PROBE_IMPORTS[0][1][PROBE_EXIT_TO_SHELL] == b"ExitToShell"
     code = struct.pack(">11I",
-        0x39800000 | PROBE_MAIN,          # main: li r12,PROBE_MAIN
+        0x39800000 | r12(PROBE_MAIN),     # main: li r12,r12(PROBE_MAIN)
         0x81600000 | XLM_GAMEPAD_ENTRY,   #       lwz r11,XLM_GAMEPAD_ENTRY(0)
         0x280b0000,                       #       cmplwi r11,0
         0x4182000c,                       #       beq quit
@@ -223,10 +308,19 @@ def probe():
         0x804c0004,                       #       lwz r2,4(r12)
         0x7c0903a6,                       #       mtctr r0
         0x4e800420)                       #       bctr   (no return)
-    data = struct.pack(">2I", 0, 0) + bytes(4 * n_imports)
-    relocs = tvect_relocs(1) + struct.pack(">H", 0x4a00 | (n_imports - 1))
-    return container(code, data, PROBE_DATA_SCRATCH + PROBE_SCRATCH_SIZE, relocs, PROBE_IMPORTS, [],
-                     main=0)
+
+    # Data: the main TVECT, the imports, then the stub header. The loader
+    # relocates all but the header.
+    assert (PROBE_DATA_MAIN_TVECT, PROBE_DATA_IMPORTS) == (0, 8)
+    data = struct.pack(">2I", 0, 0) + bytes(4 * PROBE_IMPORT_COUNT)
+    assert len(data) == PROBE_DATA_STUB_HEADER and PROBE_DATA_STUB_HEADER + 8 <= PROBE_DATA_QD
+    data += struct.pack(">2I", STUB_MAGIC, STUB_LAYOUT)
+    relocs = tvect_relocs(1) + struct.pack(">H", 0x4a00 | (PROBE_IMPORT_COUNT - 1))
+    return container(code, data, PROBE_DATA_SIZE, relocs, PROBE_IMPORTS, [], main=PROBE_DATA_MAIN_TVECT)
+
+
+def fingerprint(fragments):
+    return hashlib.sha256(b"".join(fragments)).hexdigest()[:16]
 
 
 def cfrg(name, usage):
@@ -265,7 +359,7 @@ def crc16(b):
 
 
 def macbinary(name, ftype, creator, data, rsrc):
-    stamp = int(time.time()) + 2082844800          # seconds since 1904
+    stamp = calendar.timegm(time.localtime()) + 2082844800     # local seconds since 1904
     h = bytearray(128)
     h[1] = len(name); h[2:2 + len(name)] = name
     h[65:69] = ftype; h[69:73] = creator
@@ -278,10 +372,17 @@ def macbinary(name, ftype, creator, data, rsrc):
 
 if __name__ == "__main__":
     outdir = sys.argv[1] if len(sys.argv) > 1 else "."
+    check_imports()
+    drv, prb = driver(), probe()
+    fp = fingerprint([drv, prb])
+    if LAYOUT_FINGERPRINTS.get(STUB_LAYOUT) != fp:
+        sys.exit("mkdriver.py: the stubs of layout %d have fingerprint %s, not %s. If they changed, give "
+                 "GAMEPAD_STUB_LAYOUT in gamepad.h a new number and record this fingerprint for it in "
+                 "LAYOUT_FINGERPRINTS." % (STUB_LAYOUT, fp, LAYOUT_FINGERPRINTS.get(STUB_LAYOUT)))
     files = [
-        ("SheepRazor Gamepad", b"shlb", b"insp", driver(),
+        ("SheepRazor Gamepad", b"shlb", b"insp", drv,
          [(b"cfrg", 0, cfrg(b"SheepRazor Gamepad", 0))]),
-        ("Gamepad Probe", b"APPL", b"SRpb", probe(),
+        ("Gamepad Probe", b"APPL", b"SRpb", prb,
          [(b"SIZE", -1, struct.pack(">HII", 0x0080, 6 << 20, 4 << 20)),   # 32-bit clean; ISp and its drivers load into it
           (b"cfrg", 0, cfrg(b"Gamepad Probe", 1))]),
     ]
@@ -289,4 +390,5 @@ if __name__ == "__main__":
         path = os.path.join(outdir, name + ".bin")
         with open(path, "wb") as f:
             f.write(macbinary(name.encode("mac_roman"), ftype, creator, data, resource_fork(resources)))
-        print("wrote", path)
+        sys.stdout.write("wrote %s\n" % path)
+    sys.stdout.write("stub layout %d, fingerprint %s\n" % (STUB_LAYOUT, fp))
