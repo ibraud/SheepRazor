@@ -52,6 +52,11 @@ Other sources
     published. Constants, structure layouts and names they share with
     those interfaces are needed to work with existing programs. No Apple
     or ATI code, header text or ROM is included in this repository.
+  * PocketShaver, by sierra760, commit 0c30b2f4: the video driver's status
+    calls (GetNextResolution, GetVideoParameters, GetModeTiming) clear the
+    flag and reserved fields they return, as PocketShaver's do, instead of
+    leaving what the caller had there (SheepRazor/src/video.cpp). The idea
+    only; the code is written here.
   * No Macintosh ROM and no Mac OS software is included. You need your own.
 
 Trademarks

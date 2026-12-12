@@ -149,6 +149,9 @@ Code and ideas from other projects:
   `70b399bb`, unchanged). SheepStation was also read as a reference for the
   JIT's code invalidation and for NewWorld ROM support. No other
   SheepStation code is in this tree.
+- **PocketShaver** by sierra760 (commit `0c30b2f4`): the video driver's
+  status calls clear the flag and reserved fields they return. The idea
+  only; no PocketShaver code is in this tree.
 - **zydeco's rootless mode** for Basilisk II: the idea behind the first,
   single-window stage of seamless mode. No code was taken.
 
@@ -299,7 +302,9 @@ and 1600x1200. A game or the Monitors control panel can pick one. The
 guest screen is then shown in desktop mode, scaled to fit the display with
 its proportions kept (black bands at the sides or top and bottom;
 `scale_integer true` scales by whole steps only), and the pointer is kept
-to it. Ctrl-F2 does nothing meanwhile. Back at the display's size, seamless
+to it. Ctrl-F2 does nothing meanwhile, except after the program's
+full-screen Space was left from the host side, where it goes back there.
+Back at the display's size, seamless
 mode is as before. At start-up the guest always takes the display's size.
 `seamlessmodes false` offers the display's size only.
 

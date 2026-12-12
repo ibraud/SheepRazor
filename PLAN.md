@@ -4631,6 +4631,129 @@ check needs a signed-in user.
 On macOS, the merged content with that fix: the arm64 Release build
 succeeds and `tests/seamless/run.sh` passes 4 of 4. No guest booted.
 
+### Full-screen modes in seamless mode (branch fullscreen-modes, 2026-12-11)
+
+**Goal.** Before this, seamless mode offered the guest one resolution: the
+host display's own size. Games that switch to 640x480 or another standard
+size through DrawSprocket or the Display Manager could not do so. Oni, for
+one, offered only the display's size.
+
+**What changed.**
+
+- **Offered sizes.** The main display now also offers the standard sizes no
+  larger than the host display: 640x480, 800x600, 1024x768, 1152x870,
+  1280x1024 and 1600x1200, at the depths the display's size has.
+  - `seamless::StandardModes` picks them.
+  - Prefs item `seamlessmodes`, default true. It is off on Windows until
+    program mode has been tried there (`seamless_modes_on`).
+- **Program mode.** While the guest is at one of these sizes:
+  - desktop mode is on, and the overlay stays the display's size;
+  - the guest screen is scaled to fit with its proportions kept, through
+    SDL's letterbox presentation (`scale_integer true` gives integer scale);
+  - per-window host windows are held back;
+  - the pointer is confined to the picture;
+  - follow-display is held;
+  - Ctrl-F2 is ignored.
+- **1152x870's mode ID.** 1152x870 takes Apple's 1152x900 ID in seamless
+  mode only, because each standard size needs its own ID. In window mode it
+  keeps APPLE_CUSTOM, so that a mode saved there keeps its ID.
+- **Status fields.** The status calls (GetNextResolution,
+  GetVideoParameters, GetModeTiming) clear the flag and reserved fields they
+  return. The idea is from PocketShaver (sierra760, 0c30b2f4); see COPYRIGHT.
+- **srmodes tool.** `tools/srmodes` builds a small guest program, SRModes,
+  and a reader for it. SRModes walks DrawSprocket's contexts, switches to
+  640x480, reads DSpGetMouse and switches back, each step on a testctl go.
+
+**Approval notes, answered.**
+
+1. **Start-up.** Offered at start-up, the standard sizes made the Display
+   Manager pick 1152x870 whatever was saved. That is the size Apple's
+   display of the kind the driver reports (kMultiModeCRT3Connect) starts
+   at.
+   - kModeDefault, set on the display's size (and kept), did not stop
+     this on its own.
+   - The sizes are therefore held back on the main display from start-up,
+     and after a change of the display's size, until the Display Manager
+     saves its pick (SavePreferredConfiguration).
+   - Seen at boot: "preferred configuration saved: mode 8a", then
+     "standard sizes offered from now on".
+   - A saved ID not offered at boot (NVRAM byte 0x1381 = 0x8b) boots
+     cleanly and saves 8a.
+   - The guest always starts at the display's size. A size picked in
+     Monitors is not kept across a restart.
+2. **Fit, and high-density displays.** The fit is worked out in points
+   times the window's pixel density.
+   - On the 3440x1440 display at density 1.00, 640x480 is shown at
+     760,0 1920x1440 (scale 3), and 800x600 at scale 2.4. SDL's letterbox
+     matches the fit exactly.
+   - On a Retina display, the same picture is drawn at twice the points'
+     pixels. That has not been seen on one here.
+3. **Window positions after a round trip** (guestwin, two round trips to
+   640x480 and back):
+   - Kid Pix: 203,440 → 200,435 → 197,430.
+   - Applications: 44,413 → 41,408 → 38,403.
+   - The guest scales window positions down and back up, and each round
+     trip moves windows about 3 points left and 5 up.
+   - Proposed, not built: save the positions as program mode starts, and
+     put back those that are unmoved when it ends.
+4. **Window mode at 1152x870 across a restart:** not tried. It needs an
+   on-screen window, so it is left to the hands-on.
+
+**Found on the way.**
+
+- **Leaving program mode made the Space flicker.** A DrawSprocket program
+  switching back still hides the menu bar for about 280 ms, so desktop mode
+  went off, autodesktop turned it on 28 ms later, and it went off again
+  2.2 s later. Now program mode hands desktop mode to autodesktop
+  (`AutoDesktop::Adopt`), which ends it once, when the menu bar is back.
+  - Unit test in `test_region.cpp`.
+  - SRModes run: "kept on after program mode", then one "off, the guest's
+    menu bar is back" 2.1 s later.
+- **Parked.** If the user leaves desktop mode from the host side while in
+  program mode, it stays off: the overlay shows the program on the
+  desktop, and Ctrl-F2 takes it back. The guest is not pulled back into the
+  Space unasked. Risk: the opaque, display-sized overlay sits on the
+  desktop meanwhile.
+- **The overlay in the Space.** In program mode the overlay is kept in its
+  Space, not made again.
+- **SysError 12 ("unimplemented trap") at boot,** at ticks 911–917. It is
+  pre-existing, not this branch's:
+  - Main 527f7d1e, built alone, does the same on the same disk.
+  - The disk's HFS attributes read 0x0900: bit 11 says the volume was
+    left in use, so the guest checks it at boot. The emulator had been
+    stopped, not shut down.
+  - Copies of a cleanly shut-down disk (0x0100) boot cleanly on both builds.
+  - The note of 2026-12-10 ("unimplemented trap" after Disk First Aid) is
+    the same fault.
+  - Background test VMs now shut down through the power key and Return
+    (testctl `key 0x7f`, `key 0x24`), which leaves their disks clean.
+
+**Tested** on build fsm4, which has main 527f7d1e merged in, in background
+VMs:
+- unit tests pass;
+- SRModes:
+  - DrawSprocket lists the six sizes at 75 Hz (32 contexts, its cap);
+  - FindBestContext finds exact matches at 640x480 and 1024x768;
+  - Reserve and SetState active switch within 6 ticks: front buffer
+    640x480 at 32 bits, row bytes 2560;
+  - the switch back and the desktop-mode handover work as described;
+- `dm depth` switches to 640x480 and 800x600, and a depth change while in
+  program mode;
+- `seamlessmodes false`: only the display sizes are listed (8a, 8b).
+
+**Not tested:**
+- the pointer confinement itself, which acts only with the emulator in
+  front;
+- Monitors and the Control Strip;
+- Oni;
+- the parked state;
+- Retina displays;
+- Windows;
+- window mode at 1152x870.
+
+All of these are left to the hands-on, which has its own clone of the Oni
+VM.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
