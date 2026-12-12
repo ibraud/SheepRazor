@@ -250,8 +250,9 @@ project and scheme, `.sheepvm` bundles and the prefs file keep their
 SheepShaver names, so existing VMs work unchanged.
 
 The Unix makefile builds `SheepRazor`. Other hosts are as in
-[README.upstream.md](README.upstream.md). The Windows build still produces
-`SheepShaver.exe` and has not been checked on this fork lately.
+[README.upstream.md](README.upstream.md). The Windows build produces
+`SheepRazor.exe`; seamless mode runs on Windows 11, with less tested
+there than on macOS (PLAN.md has the state).
 
 ## Settings
 

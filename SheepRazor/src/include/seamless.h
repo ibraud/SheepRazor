@@ -205,6 +205,7 @@ bool GuestButtonDown(void);
 void DebugLog(const char *fmt, ...);
 extern bool debug_no_raise;		// Never raise host windows or forward host raises
 extern bool debug_no_overlay;	// Keep the overlay window hidden
+extern bool debug_active;		// Windows: act as the foreground application without being it (tests)
 
 // The whole guest screen is being shown in a full-screen Space of its own.
 // The per-window host windows are left alone meanwhile: no restacking, no
