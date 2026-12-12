@@ -433,6 +433,12 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   tests under Rosetta); no run on macOS before 27.
 - AltiVec floating point rounds by FPSCR[RN] on every engine, where the
   AltiVec manual (3.2.3) has it always round to nearest. 2026-12-12.
+- The dyngen JIT (every x86 host) leaves FPSCR unchanged after fadd,
+  fsub, fmul, fdiv and fmadd and its kin, all forms, and gives SSE's
+  negative default NaN (`tests/isa/exceptions.txt`, the dyngen and
+  mathlib_fmadd lines). On Windows x86-64 these stay on the interpreter.
+  The fix follows #28's interpreter FPSCR change, in its own PR.
+  2026-12-12.
 
 ## Next steps
 
@@ -564,10 +570,10 @@ finds changes; it does not show which result is correct. The work is in
   register and a memory window, over every register-aliasing shape.
 - Ways of running: the interpreter and the JIT (AArch64, or dyngen on
   x86), each alone and inside a block. Passing on macOS arm64, Windows
-  32-bit, Linux x86-64 and macOS x86-64 under Rosetta; on Windows x86-64,
-  the interpreter, and the JIT with every instruction left to the
-  interpreter (its own code fails fadd, fsub, fmul and fdiv, all forms:
-  result and FPSCR).
+  32-bit, Linux x86-64, macOS x86-64 under Rosetta and Windows x86-64.
+  With every instruction compiled, the Windows x86-64 JIT gives Linux
+  x86-64's result on every line, FP arithmetic's FPSCR fault included
+  (Open faults).
 - One baseline, recorded from the interpreter; host differences go in
   `tests/isa/exceptions.txt` with a reason: x87 precision and NaN rules,
   SSE's default NaN.
@@ -594,7 +600,8 @@ finds changes; it does not show which result is correct. The work is in
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compile a few
   instructions more at a time, through the default `SS_JIT_DENY`, with
-  the instruction tests after each; then AltiVec through AVX2 (128-bit
+  the instruction tests and a boot after each. FP arithmetic stays on
+  the interpreter there until the dyngen FPSCR fix. Then AltiVec through AVX2 (128-bit
   VEX, FMA3 checked apart) against SSE, for results, speed and code size.
 - The AArch64 JIT on Linux: runs on a Raspberry Pi 5 in #5; next a
   physical display, other boards, and seamless mode on Linux.
