@@ -30,7 +30,8 @@
 #include "cpu/ppc/ppc-bitfields.hpp"
 #include "cpu/ppc/ppc-blockinfo.hpp"
 #include "cpu/ppc/ppc-registers.hpp"
-#if PPC_ENABLE_JIT 
+#include "cpu/ppc/ppc-fpscr.hpp"
+#if PPC_ENABLE_JIT
 #include "cpu/ppc/ppc-jit.hpp"
 #endif
 #include "cpu/ppc/ppc-instructions.hpp"
@@ -125,8 +126,7 @@ protected:
 	void record_cr0(int32 value)
 		{ record_cr(0, value); }
 	void record_cr1()
-		{ cr().set((cr().get() & ~CR_field<1>::mask()) | ((fpscr() >> 4) & 0x0f000000)); }
-	void record_fpscr(int exceptions);
+		{ fpscr_sync(); cr().set((cr().get() & ~CR_field<1>::mask()) | ((fpscr() >> 4) & 0x0f000000)); }
 	void record_cr6(powerpc_vr const & vS, bool check_one) {
 		if (check_one && (vS.j[0] == UVAL64(0xffffffffffffffff) &&
 						  vS.j[1] == UVAL64(0xffffffffffffffff)))
@@ -327,7 +327,40 @@ public:
 	// only when there are some.
 	const void *pending_icbi_range() const { return &cache_range; }
 	void flush_pending_icbi_range() { execute_invalidate_cache_range(); }
+
+	// FPSCR status bits (see ppc-fpscr.hpp). The guest's FP operations
+	// leave the host's overflow, underflow, zero divide and inexact flags
+	// raised, and the last one that rounds leaves its record in fp_last.
+	// fpscr_sync() brings OX, UX, ZX, XX, FI, FR, FX, VX and FEX up to date
+	// from them, and clears both; it comes before anything reads or
+	// replaces the FPSCR, and before host code that may raise flags of its
+	// own runs. fpscr_discard() drops such host code's flags afterwards.
+	void fpscr_sync() {
+		if (fp_last.kind != PPC_FP_NONE || fp_host_flags_raised())
+			fpscr_sync_slow();
+	}
+	void fpscr_discard();
+	// Sets BITS, and FX if one of them was clear
+	void fpscr_raise(uint32 bits) { fpscr() = ppc_fpscr_raise(fpscr(), bits); }
+	// VX and FEX again, after the FPSCR was written whole
+	void fpscr_update_summary() { fpscr() = ppc_fpscr_summary(fpscr()); }
+	// Where the AArch64 JIT writes the record, from the registers
+	ptrdiff_t fp_last_offset() const { return (const char *)&fp_last - (const char *)regs_ptr(); }
+	// Notes an FP operation that rounds, for FI and FR
+	void fp_note(uint32 kind, double a, double b = 0.0, double c = 0.0) {
+		fp_last.kind = kind;
+		fp_last.a = a;
+		fp_last.b = b;
+		fp_last.c = c;
+#if PPC_ENABLE_JIT
+		// The dyngen JIT's own FP code leaves no record: keep none
+		if (use_jit)
+			fpscr_sync();
+#endif
+	}
+	static bool fp_host_flags_raised();
 private:
+	void fpscr_sync_slow();
 	struct { uintptr start, end; } cache_range;
 
 protected:
@@ -556,6 +589,10 @@ private:
 	// Kept last: the Windows build's precompiled JIT templates have the
 	// offsets of the members above built in.
 	uint32 block_generation;
+
+	// The last FP operation that rounds (see fpscr_sync). After
+	// block_generation, for the same reason.
+	ppc_fp_record fp_last;
 };
 
 

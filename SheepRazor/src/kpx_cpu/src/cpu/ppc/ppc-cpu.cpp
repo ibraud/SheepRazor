@@ -791,6 +791,8 @@ void powerpc_cpu::execute(uint32 entry)
 {
 	bool invalidated_cache = false;
 	pc() = entry;
+	// The host's FP flags so far are not the guest's
+	fpscr_discard();
 #if PPC_EXECUTE_DUMP_STATE
 	const bool dump_state = true;
 #endif
@@ -1020,6 +1022,8 @@ void powerpc_cpu::execute(uint32 entry)
 			goto return_site;
 	}
   return_site:
+	// The guest's last FP operations, into the FPSCR, before host code runs
+	fpscr_sync();
 	// Tell upper level we invalidated cache?
 	if (invalidated_cache)
 		spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
