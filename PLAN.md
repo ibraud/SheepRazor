@@ -4565,11 +4565,30 @@ Step 2 tested on this Mac, Metal and Vulkan alike:
   to 14). The nearest of the rest differ in 685 pixels or more, by up to
   146 of 255: the next angle round, not a rounding.
 
-Oni: not yet shown to take this path. The fix is for q, whatever Oni
-does. A launcher for the owner's VM with GL_LOG (and a `nojit` run)
-records Oni's own calls: whether it projects its own vertices and uses
-q, or uses glFrustum with two texture coordinates (then q is not its
-fault).
+Oni takes this path, and the fix mends it (2026-12-11):
+
+- The owner played the Oni demo on a copy of the hands-on VM in an app
+  built from this branch: seamless mode, `jit true`, our OpenGL library.
+  "oni perspective correction looks perfect". A run with `jit false` is
+  still to do.
+- That session's GL_LOG trace (the first 4,000,000 calls, 413 of its
+  4,166 frames, then counts only):
+  - Oni sets the matrices once: glOrtho(0, 640, 480, 0, 0, 1) and an
+    identity modelview. There is no glFrustum, no matrix loaded or
+    multiplied, and no texture matrix. It projects its own vertices and
+    sends them in window coordinates.
+  - 314,219 of its 338,096 glBegin primitives (93 %) carry glTexCoord4f
+    with texturing on, and q varies across 312,674 of them. q runs from
+    0.00055 to 0.243.
+  - Largest q over smallest within one primitive: median 1.021, 90th
+    percentile 1.087, 99th 1.53, at most 4.18. Main interpolated s/q
+    and t/q straight across the screen in all of these: the bent and
+    shifting lines the owner saw.
+- On Direct3D, until the DXIL is rebuilt: the vertex colours differ
+  within 82 % of these primitives, so their colours are weighted by
+  q/w there. By the formula above, that is off by at most 1.3/255 of
+  the colour's change across the primitive at the median, and 27/255
+  at the 99th percentile.
 
 ## 4. Testing
 
