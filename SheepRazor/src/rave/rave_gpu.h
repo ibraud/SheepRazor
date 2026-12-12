@@ -15,7 +15,7 @@
 
 namespace rave_gpu {
 
-// One corner of a triangle, in pixels of the target. 64 bytes, and the
+// One corner of a triangle, in pixels of the target. 68 bytes, and the
 // layout the vertex shader reads.
 struct Vertex {
 	float x, y, z, inv_w;			// inv_w must be 1 where the guest gave none
@@ -23,6 +23,7 @@ struct Vertex {
 	float u, v;						// Both divided by w
 	float kr, kg, kb;				// Scale for the texture colour
 	float sr, sg, sb;				// Highlight added to it
+	float rq = 0;					// OpenGL: 1/q where inv_w has q in it, else 0 (see rave.vert.hlsl)
 };
 
 // Blend factors, for OpenGL's arbitrary ones
@@ -90,6 +91,12 @@ void Discard(void *target);			// Forget what was drawn since the last Finish()
 
 // Draw what is pending and read the picture back as 0xAARRGGBB
 bool Finish(void *target, uint32 *pixels);
+
+// Draw what is pending and send for the picture, without waiting for it.
+// The next Finish() waits for it and returns it, if nothing was drawn or
+// cleared since; anything else that sends work to the GPU for the target
+// waits for it first.
+bool FinishLater(void *target);
 
 }
 

@@ -1225,6 +1225,7 @@ bool HitAt(int x, int y)
 
 bool debug_no_raise = false;
 bool debug_no_overlay = false;
+bool debug_active = false;
 bool space_mode = false;
 bool debug_space = false;
 bool host_pixels_only = false;

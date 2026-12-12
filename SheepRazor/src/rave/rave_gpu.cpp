@@ -24,6 +24,7 @@
 #include "prefs.h"
 #include "rave_gpu.h"
 
+#include <cstddef>
 #include <map>
 #include <string>
 #include <vector>
@@ -52,6 +53,7 @@ namespace {
 SDL_GPUDevice *device = NULL;
 bool tried = false;
 std::string why_not = "not tried";
+SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_INVALID;
 SDL_GPUShader *vertex_shader = NULL, *fragment_shader = NULL;
 std::map<uint32, SDL_GPUSampler *> samplers;
 SDL_GPUTexture *white = NULL;
@@ -76,6 +78,7 @@ struct Target {
 	std::vector<Batch> batches;
 	bool clear_color, clear_depth;
 	float bg[4];					// a r g b
+	SDL_GPUFence *fence;			// A read-back FinishLater() sent, not yet waited for
 };
 
 std::vector<SDL_GPUTexture *> dead_textures;	// Deleted by the guest, perhaps still in a batch
@@ -186,6 +189,7 @@ bool init()
 	const SDL_GPUShaderFormat format = (takes & SDL_GPU_SHADERFORMAT_MSL) ? SDL_GPU_SHADERFORMAT_MSL
 		: (takes & SDL_GPU_SHADERFORMAT_DXIL & have) ? SDL_GPU_SHADERFORMAT_DXIL
 		: (takes & SDL_GPU_SHADERFORMAT_SPIRV) ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_INVALID;
+	shader_format = format;
 
 	vertex_shader = make_shader(format, true, 0);
 	fragment_shader = make_shader(format, false, 1);
@@ -274,14 +278,20 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 	vb.slot = 0;
 	vb.pitch = sizeof(Vertex);
 	vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
-	SDL_GPUVertexAttribute at[5];
+	SDL_GPUVertexAttribute at[6];
 	SDL_zeroa(at);
-	static const SDL_GPUVertexElementFormat formats[5] = {
+	static const SDL_GPUVertexElementFormat formats[6] = {
 		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,
-		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3
+		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT
 	};
-	static const uint32 offsets[5] = { 0, 16, 32, 40, 52 };
-	for (int k = 0; k < 5; k++) {
+	static const uint32 offsets[6] = { 0, 16, 32, 40, 52, 64 };
+	static_assert(offsetof(Vertex, rq) == 64 && sizeof(Vertex) == 68, "Vertex is laid out as the shaders read it");
+	// The DXIL in rave_shaders.h may be older than the shaders' source, and
+	// not read rq; Direct3D is then told of the other five only. Once dxc has
+	// rebuilt the DXIL (tools/rave/mkshaders.py --dxc), RAVE_SHADERS_DXIL_RQ
+	// is 1 and Direct3D gets all six, as it must.
+	const int attributes = shader_format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_RQ ? 5 : 6;
+	for (int k = 0; k < attributes; k++) {
 		at[k].location = k;
 		at[k].format = formats[k];
 		at[k].offset = offsets[k];
@@ -310,7 +320,7 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 	ci.vertex_input_state.vertex_buffer_descriptions = &vb;
 	ci.vertex_input_state.num_vertex_buffers = 1;
 	ci.vertex_input_state.vertex_attributes = at;
-	ci.vertex_input_state.num_vertex_attributes = 5;
+	ci.vertex_input_state.num_vertex_attributes = attributes;
 	ci.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
 	ci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
 	ci.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
@@ -342,9 +352,36 @@ bool same_state(const State &a, const State &b)
 		&& (!a.scissor || (a.sx == b.sx && a.sy == b.sy && a.sw == b.sw && a.sh == b.sh));
 }
 
-// Send what is pending to the GPU; with pixels, wait for it and read the picture back
-bool flush(Target *t, uint32 *pixels)
+// Wait for the read-back FinishLater() sent and copy the picture to
+// 'pixels' (NULL: only wait)
+bool collect(Target *t, uint32 *pixels)
 {
+	SDL_GPUFence *fence = t->fence;
+	t->fence = NULL;
+	SDL_WaitForGPUFences(device, true, &fence, 1);
+	SDL_ReleaseGPUFence(device, fence);
+	if (!pixels)
+		return true;
+	const uint32 *p = (const uint32 *)SDL_MapGPUTransferBuffer(device, t->download, false);
+	if (!p)
+		return false;
+#if SDL_BYTEORDER == SDL_LIL_ENDIAN
+	memcpy(pixels, p, t->w * t->h * 4);
+#else
+	for (int i = 0; i < t->w * t->h; i++)
+		pixels[i] = SDL_Swap32LE(p[i]);
+#endif
+	SDL_UnmapGPUTransferBuffer(device, t->download);
+	return true;
+}
+
+// Send what is pending to the GPU. With pixels, wait for it and read the
+// picture back; with 'later', send the read-back too but leave the waiting
+// to collect().
+bool flush(Target *t, uint32 *pixels, bool later = false)
+{
+	if (t->fence)
+		collect(t, NULL);			// The download buffer is about to be used again
 	const uint32 nverts = t->verts.size();
 	if (nverts > t->vcapacity) {
 		if (t->vbuf) SDL_ReleaseGPUBuffer(device, t->vbuf);
@@ -443,7 +480,7 @@ bool flush(Target *t, uint32 *pixels)
 	t->batches.clear();
 
 	bool ok = true;
-	if (pixels) {
+	if (pixels || later) {
 		SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
 		SDL_GPUTextureRegion src;
 		SDL_zero(src);
@@ -457,23 +494,11 @@ bool flush(Target *t, uint32 *pixels)
 		SDL_DownloadFromGPUTexture(copy, &src, &dst);
 		SDL_EndGPUCopyPass(copy);
 
-		SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
-		if (fence) {
-			SDL_WaitForGPUFences(device, true, &fence, 1);
-			SDL_ReleaseGPUFence(device, fence);
-			const uint32 *p = (const uint32 *)SDL_MapGPUTransferBuffer(device, t->download, false);
-			if (p) {
-#if SDL_BYTEORDER == SDL_LIL_ENDIAN
-				memcpy(pixels, p, t->w * t->h * 4);
-#else
-				for (int i = 0; i < t->w * t->h; i++)
-					pixels[i] = SDL_Swap32LE(p[i]);
-#endif
-				SDL_UnmapGPUTransferBuffer(device, t->download);
-			} else
-				ok = false;
-		} else
+		t->fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+		if (!t->fence)
 			ok = false;
+		else if (!later)
+			ok = collect(t, pixels);
 	} else
 		SDL_SubmitGPUCommandBuffer(cmd);
 
@@ -516,6 +541,7 @@ void *TargetNew(int w, int h)
 	tci.size = w * h * 4;
 	t->download = SDL_CreateGPUTransferBuffer(device, &tci);
 	t->vbuf = NULL; t->vupload = NULL; t->vcapacity = 0;
+	t->fence = NULL;
 	t->clear_color = t->clear_depth = true;
 	t->bg[0] = 1; t->bg[1] = t->bg[2] = t->bg[3] = 0;
 	if (!t->color || !t->depth || !t->download) {
@@ -537,6 +563,8 @@ void TargetDelete(void *target)
 			targets.erase(targets.begin() + i);
 			break;
 		}
+	if (t->fence)
+		collect(t, NULL);
 	if (t->color) SDL_ReleaseGPUTexture(device, t->color);
 	if (t->depth) SDL_ReleaseGPUTexture(device, t->depth);
 	if (t->download) SDL_ReleaseGPUTransferBuffer(device, t->download);
@@ -630,7 +658,17 @@ void Discard(void *target)
 
 bool Finish(void *target, uint32 *pixels)
 {
-	return flush((Target *)target, pixels);
+	Target *t = (Target *)target;
+	// The read-back FinishLater() sent still holds the picture if nothing
+	// was drawn or cleared since
+	if (t->fence && t->batches.empty() && !t->clear_color && !t->clear_depth)
+		return collect(t, pixels);
+	return flush(t, pixels);
+}
+
+bool FinishLater(void *target)
+{
+	return flush((Target *)target, NULL, true);
 }
 
 #else	// No GPU API in this build
@@ -648,6 +686,7 @@ void Draw(void *, const State &, const Vertex *, int) {}
 void Clear(void *, bool, bool, const float *) {}
 void Discard(void *) {}
 bool Finish(void *, uint32 *) { return false; }
+bool FinishLater(void *) { return false; }
 
 #endif
 

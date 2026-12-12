@@ -2,6 +2,7 @@
  *  timer.cpp - Time Manager emulation
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -23,6 +24,8 @@
 #include "macos_util.h"
 #include "main.h"
 #include "cpu_emulation.h"
+
+#include <vector>
 
 #if PRECISE_TIMING_POSIX
 #include <pthread.h>
@@ -58,6 +61,17 @@ struct TMDesc {
 };
 
 static TMDesc *tmDescList;
+
+// Wake-up times of the tasks removed last. While an extended task's tmWakeUp
+// is set, PrimeTime counts the delay from the task's last wake-up time, which
+// has to outlive RmvTime for a task that is inserted again.
+struct RemovedTask {
+	uint32 task;
+	tm_time_t wakeup;
+};
+static const int REMOVED_TASKS = 16;
+static RemovedTask removed_tasks[REMOVED_TASKS];
+static int removed_next;
 
 #if PRECISE_TIMING
 #if PRECISE_TIMING_BEOS
@@ -362,6 +376,9 @@ void TimerReset(void)
 		desc = next;
 	}
 	tmDescList = NULL;
+	for (int i = 0; i < REMOVED_TASKS; i++)
+		removed_tasks[i].task = 0;
+	removed_next = 0;
 }
 
 
@@ -378,6 +395,16 @@ int16 InsTime(uint32 tm, uint16 trap)
 	else {
 		TMDesc *desc = new TMDesc;
 		desc->task = tm;
+		// The wake-up time it had if it was removed lately, otherwise now
+		timer_current_time(desc->wakeup);
+		for (int i = 1; i <= REMOVED_TASKS; i++) {
+			RemovedTask &r = removed_tasks[(removed_next + REMOVED_TASKS - i) % REMOVED_TASKS];
+			if (r.task == tm) {
+				desc->wakeup = r.wakeup;
+				r.task = 0;
+				break;
+			}
+		}
 		desc->next = tmDescList;
 		tmDescList = desc;
 	}
@@ -461,7 +488,10 @@ int16 RmvTime(uint32 tm)
 	SetEvent(wakeup_event);
 #endif
 
-	// Free descriptor
+	// Keep its wake-up time, in case it is inserted again, and free descriptor
+	removed_tasks[removed_next].task = tm;
+	removed_tasks[removed_next].wakeup = desc->wakeup;
+	removed_next = (removed_next + 1) % REMOVED_TASKS;
 	free_desc(desc);
 	return 0;
 }
@@ -733,11 +763,18 @@ void TimerInterrupt(void)
 	// Look for active TMTasks that have expired
 	tm_time_t now;
 	timer_current_time(now);
-	TMDesc *desc = tmDescList;
-	while (desc) {
-		TMDesc *next = desc->next;
-		uint32 tm = desc->task;
-		if ((ReadMacInt16(tm + qType) & 0x8000) && timer_cmp_time(desc->wakeup, now) <= 0) {
+	// A task's routine may call InsTime, PrimeTime and RmvTime, which add and
+	// free descriptors, so no descriptor is kept across a call: list the tasks,
+	// then find each one again when its turn comes. A task that an earlier one
+	// primes still runs in this pass if it is due; one inserted meanwhile waits
+	// for the next interrupt.
+	std::vector<uint32> tasks;
+	for (TMDesc *d = tmDescList; d; d = d->next)
+		tasks.push_back(d->task);
+	for (size_t i = 0; i < tasks.size(); i++) {
+		uint32 tm = tasks[i];
+		TMDesc *desc = find_desc(tm);
+		if (desc && (ReadMacInt16(tm + qType) & 0x8000) && timer_cmp_time(desc->wakeup, now) <= 0) {
 
 			// Found one, mark as inactive and remove it from the Time Manager queue
 			WriteMacInt16(tm + qType, ReadMacInt16(tm + qType) & 0x7fff);
@@ -754,7 +791,6 @@ void TimerInterrupt(void)
 				D(bug(" returned from TimeTask\n"));
 			}
 		}
-		desc = next;
 	}
 
 #if PRECISE_TIMING

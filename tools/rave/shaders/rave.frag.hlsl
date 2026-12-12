@@ -19,6 +19,7 @@ struct FIn
 	float3 ks : TEXCOORD3;
 	noperspective float inv_w : TEXCOORD4;
 	noperspective float z : TEXCOORD5;
+	float rq : TEXCOORD6;		// 0, or 1/q: see the vertex shader
 };
 
 struct FOut
@@ -30,6 +31,13 @@ struct FOut
 FOut main(FIn i)
 {
 	float4 c = i.color;
+	float3 kd = i.kd, ks = i.ks;
+	if (i.rq > 0.5) {
+		float k = 1.0 / i.rq;
+		c *= k;
+		kd *= k;
+		ks *= k;
+	}
 	if (a.x > 0.5) {
 		float4 t = tex.Sample(smp, i.uv);
 		int op = int(a.y);
@@ -40,9 +48,9 @@ FOut main(FIn i)
 		else
 			alpha *= t.a;
 		if (op & 1)
-			rgb *= i.kd;
+			rgb *= kd;
 		if (op & 2)
-			rgb += i.ks;
+			rgb += ks;
 		c = float4(rgb, alpha);
 	}
 

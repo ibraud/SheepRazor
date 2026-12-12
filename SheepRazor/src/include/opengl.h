@@ -26,7 +26,9 @@
 // Ours (tools/gl/mkgllib.py makes it) has the same exports as Apple's, but
 // each is a stub that jumps to the address found at XLM_OPENGL_ENTRY with
 // the number of the call in r12. The emulator does the call and returns
-// to the application.
+// to the application. Calls made through the record that the library's
+// glc_cc points to, as Apple's GLU makes them, have 0x1000 added to the
+// number and an extra first argument.
 
 // A call as the guest made it
 struct GLCall {
@@ -56,5 +58,16 @@ extern void GLGammaChanged(void);
 // OpenGL's pixels go through (NULL when they go as they are)
 extern const uint8 *GLGammaBase(void);
 extern const uint8 *GLGammaRamp(void);
+
+// The guest's VBL interrupt, called by video drivers that support swaps
+// returning before the picture is read back: a picture still on its way
+// goes into its window here if the program made no call since. Without
+// these calls every swap waits for its picture.
+extern void GLVBL(void);
+
+// How many pictures OpenGL has written into the guest's pixels so far, at a
+// swap or later. Any thread may read it: a video driver that skips its
+// compare of an unchanged frame can look here for writes it did not see.
+extern uint32 GLPicturesWritten(void);
 
 #endif

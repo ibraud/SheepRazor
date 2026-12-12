@@ -22,7 +22,6 @@
 #include "sysdeps.h"
 #include <stdlib.h>
 #include <assert.h>
-#include <fenv.h>
 #include "vm_alloc.h"
 #include "cpu/vm.hpp"
 #include "cpu/ppc/ppc-cpu.hpp"
@@ -62,6 +61,10 @@ static bool a64_jit_region(uint32 pc, const uint8 **host_base, uint32 *guest_bas
 #endif
 
 #if PPC_A64_JIT_VERIFY
+// Here only: without HAVE_FENV_H, as in the Windows build, mathlib's
+// ieeefp headers define the FE_ names themselves, and <fenv.h> clashes
+#include <fenv.h>
+
 /*
  *  Checker for the AArch64 JIT (debug builds with PPC_A64_JIT_VERIFY):
  *  each compiled block is first run by the interpreter with guest memory

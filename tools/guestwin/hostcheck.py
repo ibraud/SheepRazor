@@ -7,14 +7,18 @@ Compares the guest's visible windows (read through testctl) with the
 emulator's host windows as the window server reports them: position, size
 and front-to-back order. A guest window is cut to each display it shows on,
 as the emulator cuts it, and the order is compared display by display.
-macOS only; needs the Swift compiler once.
+On macOS it lists the host windows itself (it needs the Swift compiler
+once). On other hosts, --hostlist names a shell command that prints them,
+front to back, one per line as "LAYER X Y W H [...]", LAYER 0 for ordinary
+windows.
 
-Only the windows of the emulator that listens on the port are counted
-(found with lsof; --pid gives it), so that other emulators running at the
-same time do not count. The reply also says whether desktop mode is on:
-the guest screen is then in a window of its own.
+On macOS only the windows of the emulator that listens on the port are
+counted (found with lsof; --pid gives it), so that other emulators running
+at the same time do not count. With --hostlist the command chooses the
+windows. The reply also says whether desktop mode is on: the guest screen
+is then in a window of its own.
 
-Usage: hostcheck.py [--port N] [--pid N] [--label TEXT]     exit status 0 = match
+Usage: hostcheck.py [--port N] [--pid N] [--label TEXT] [--hostlist CMD]     exit status 0 = match
 """
 import argparse
 import hashlib
@@ -40,7 +44,14 @@ for w in l {
 '''
 
 
-def host_windows(pid=None):
+def host_windows(pid=None, hostlist=None):
+    if hostlist:
+        wins = []
+        for line in subprocess.check_output(hostlist, shell=True, text=True).splitlines():
+            v = line.split()
+            if len(v) >= 5:
+                wins.append(tuple(int(float(x)) for x in v[:5]))
+        return wins
     # Named after its source, so a change to SWIFT gets a fresh build
     tag = hashlib.sha256(SWIFT.encode()).hexdigest()[:12]
     exe = os.path.join(tempfile.gettempdir(), "seamless_hostwin_" + tag)
@@ -192,15 +203,18 @@ def main():
     ap.add_argument("--port", type=int, default=5911)
     ap.add_argument("--pid", type=int, default=None)
     ap.add_argument("--label", default="")
+    ap.add_argument("--hostlist", help="command printing the host windows (hosts other than macOS)")
     a = ap.parse_args()
-    pid = a.pid if a.pid is not None else listener_pid(a.port)
+    # With --hostlist the command chooses the windows: the port may be a
+    # tunnel, whose listener is not the emulator
+    pid = None if a.hostlist else a.pid if a.pid is not None else listener_pid(a.port)
     g = guestwin.Guest(a.port)
     info = g.cmd("seamless").split()      # ok win X Y guest X Y opaque N desktop N ...
     ox, oy = int(info[2]), int(info[3])
     fields = dict(zip(info[7::2], info[8::2]))
     orig_x, orig_y, ds = displays(g, ox, oy)
     want = pieces(guest_windows(g), orig_x, orig_y, ds) + [[]]
-    have = by_display([(x, y, w, h) for (layer, x, y, w, h) in host_windows(pid) if layer == 0], ds)
+    have = by_display([(x, y, w, h) for (layer, x, y, w, h) in host_windows(pid, a.hostlist) if layer == 0], ds)
     ok = want == have
     note = ""
     if fields.get("space", "0") != "0" or fields.get("desktop", "0") != "0":
@@ -208,7 +222,7 @@ def main():
     n_want, n_have = sum(len(p) for p in want), sum(len(p) for p in have)
     print(f"{'ok  ' if ok else 'FAIL'} {a.label}: {n_want} guest window pieces, {n_have} host windows, "
           f"{len(ds)} display{'s' if len(ds) != 1 else ''}"
-          f"{'' if pid is not None else ' (all emulators: no pid found)'}{note}")
+          f"{'' if pid is not None or a.hostlist else ' (all emulators: no pid found)'}{note}")
     if not ok:
         for k in range(len(ds) + 1):
             if want[k] == have[k]:

@@ -38,7 +38,9 @@
 #include "video.h"
 #include "opengl.h"
 #include "gl_context.h"
+#include "gl_pixels.h"
 
+#include <atomic>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -154,6 +156,14 @@ struct AglContext {
 	std::set<uint32> agl_enabled;	// aglEnable
 	std::map<uint32, std::vector<int32> > agl_ints;	// aglSetInteger
 	uint32 frames = 0;
+	bool swap_waits = false;		// Its window was drawn into before a picture went in: swaps wait for the picture
+	int calm = 0;					// Swaps in a row since then that found the window as the last picture left it
+	uint32 calm_vbl = 0;			// The VBL count when the window last changed
+	struct {						// The window's pixels, as a swap found them or a picture left them
+		uint8 *top = NULL;			// The first one; NULL: none taken
+		int row_bytes = 0, width = 0, rows = 0;
+		std::vector<uint8> pixels;
+	} taken;
 };
 
 // The state of one application that uses the library: each gets its own
@@ -356,69 +366,20 @@ bool writable(uint32 addr, uint32 size)
 	return addr >= screen_base && addr - screen_base < screen_size && size <= screen_size - (addr - screen_base);
 }
 
-// A QuickDraw region as a mask over w by h pixels from (left, top), ANDed
-// into 'mask'. As in rave.cpp.
-void and_region(uint32 rgn_handle, int left, int top, int w, int h, std::vector<uint8> &mask)
+// A QuickDraw region's bytes (gl_pixels.h reads them), or NULL where there
+// is no region to go by
+const uint8 *region_bytes(uint32 rgn_handle, int &size)
 {
+	size = 0;
 	if (rgn_handle == 0 || !in_ram(rgn_handle, 4))
-		return;
+		return NULL;
 	const uint32 rgn = ReadMacInt32(rgn_handle);
 	if (rgn == 0 || !in_ram(rgn, 10))
-		return;
-	const uint32 size = ReadMacInt16(rgn);
+		return NULL;
+	size = ReadMacInt16(rgn);
 	if (!in_ram(rgn, size))
-		return;
-	const int top_r = (int16)ReadMacInt16(rgn + 2), left_r = (int16)ReadMacInt16(rgn + 4);
-	const int bottom_r = (int16)ReadMacInt16(rgn + 6), right_r = (int16)ReadMacInt16(rgn + 8);
-	static std::vector<uint8> m;
-	m.assign(w * h, 0);
-
-	// Rows y0 to y1 of the window take 'row' (w pixels)
-	auto fill = [&](int y0, int y1, const uint8 *row) {
-		if (y0 < top) y0 = top;
-		if (y1 > top + h) y1 = top + h;
-		for (int y = y0; y < y1; y++)
-			memcpy(&m[(y - top) * w], row, w);
-	};
-
-	if (size <= 10) {			// A rectangle
-		std::vector<uint8> row(w, 0);
-		const int x0 = left_r > left ? left_r - left : 0;
-		const int x1 = right_r < left + w ? right_r - left : w;
-		if (x0 < x1)
-			memset(&row[x0], 1, x1 - x0);
-		fill(top_r, bottom_r, &row[0]);
-	} else {
-		// Rows of (y, x x ... 0x7fff): every x toggles the row from there
-		// on, and a row holds until the next y
-		std::vector<uint8> row(w, 0);
-		uint32 p = rgn + 10;
-		const uint32 end = rgn + size;
-		int y = (int16)ReadMacInt16(p);
-		while (p + 2 <= end && y != 0x7fff) {
-			p += 2;
-			bool done = false;
-			for (;;) {
-				if (p + 2 > end) {
-					done = true;
-					break;
-				}
-				const int x = (int16)ReadMacInt16(p);
-				p += 2;
-				if (x == 0x7fff)
-					break;
-				for (int cx = (x - left < 0 ? 0 : x - left); cx < w; cx++)
-					row[cx] ^= 1;
-			}
-			if (done)
-				break;
-			const int next_y = p + 2 <= end ? (int16)ReadMacInt16(p) : 0x7fff;
-			fill(y, next_y == 0x7fff ? bottom_r : next_y, &row[0]);
-			y = next_y;
-		}
-	}
-	for (size_t i = 0; i < mask.size(); i++)
-		mask[i] &= m[i];
+		return NULL;
+	return Mac2HostAddr(rgn);
 }
 
 // Make the context's drawing size its window's
@@ -471,37 +432,10 @@ int gamma_invert(const uint8 *base, int v, int i)
 	return (int)(j - 1 + (double)(v - base[j - 1]) / (base[j] - base[j - 1]) + 0.5);
 }
 
-uint32 gamma_pixel(uint32 p)
+// Where the picture (w by h) goes in the window: the part inside the pixel
+// map, and the guest address of its top left pixel
+bool place(const Port &port, int w, int h, gl_pixels::Rect &b, uint32 &first)
 {
-	return (p & 0xff000000) | (gamma_ramp[0][(p >> 16) & 0xff] << 16)
-		| (gamma_ramp[1][(p >> 8) & 0xff] << 8) | gamma_ramp[2][p & 0xff];
-}
-
-// Put the picture into the window, where the window shows
-void present(AglContext &c)
-{
-	Port port;
-	if (!c.gl || !read_port(c.drawable, port))
-		return;
-	if (port.pixel_size != 32 && port.pixel_size != 16) {
-		Missing("drawing in windows of fewer than thousands of colours");
-		return;
-	}
-	if (c.agl_enabled.count(AGL_BUFFER_RECT) || c.agl_enabled.count(AGL_SWAP_RECT))
-		Missing("AGL_BUFFER_RECT and AGL_SWAP_RECT");
-	int w, h;
-	gl::ContextGetSize(c.gl, w, h);
-	picture.resize(w * h);
-	const uint64 stats_read = VideoStatsNow();
-	if (w <= 0 || h <= 0 || !gl::ContextRead(c.gl, &picture[0]))
-		return;
-	VideoStatsGLRead(stats_read);
-
-	mask.assign(w * h, 1);
-	and_region(port.vis_rgn, port.pl, port.pt, w, h, mask);
-	and_region(port.clip_rgn, port.pl, port.pt, w, h, mask);
-
-	// What of the picture lands in the pixel map
 	const int bytes = port.pixel_size / 8;
 	int x0 = 0, x1 = w, y0 = 0, y1 = h;
 	if (port.pl + x0 < port.bl) x0 = port.bl - port.pl;
@@ -509,38 +443,318 @@ void present(AglContext &c)
 	if (port.pt + y0 < port.bt) y0 = port.bt - port.pt;
 	if (port.pt + y1 > port.bb) y1 = port.bb - port.pt;
 	if (x0 >= x1 || y0 >= y1)
-		return;
-	const uint32 first = port.base + (port.pt + y0 - port.bt) * port.row_bytes + (port.pl + x0 - port.bl) * bytes;
+		return false;
+	first = port.base + (port.pt + y0 - port.bt) * port.row_bytes + (port.pl + x0 - port.bl) * bytes;
 	const uint32 last = port.base + (port.pt + y1 - 1 - port.bt) * port.row_bytes + (port.pl + x1 - port.bl) * bytes;
 	if (port.base == 0 || !writable(first, last - first)) {
 		Note("window pixels at 0x%08x are not where we can write them", first);
+		return false;
+	}
+	b.x0 = x0; b.y0 = y0; b.x1 = x1; b.y1 = y1;
+	return true;
+}
+
+// The window as the picture goes into it
+bool read_window(const AglContext &c, Port &port)
+{
+	if (!c.gl || !read_port(c.drawable, port))
+		return false;
+	if (port.pixel_size != 32 && port.pixel_size != 16) {
+		Missing("drawing in windows of fewer than thousands of colours");
+		return false;
+	}
+	return true;
+}
+
+// --- Swaps that do not wait for the GPU ---
+//
+// A swap has to wait for the GPU to draw the frame and for the picture to
+// come back from it: about 1.3 ms a frame in the Quake III demo, with the
+// emulator idle. Instead, when it can, aglSwapBuffers takes a copy of the
+// window's pixels, sends the read-back to the GPU and returns. The picture
+// goes into the window at the program's next call into the library, when
+// the GPU has usually finished; a program that makes no call gets it at the
+// next VBL interrupt, and a gamma change puts it in first. Either way it
+// lands in the guest's pixels a little later than it did, after the swap
+// returned.
+//
+// Anything drawn into the window in between, by the program or by the
+// system (a menu, a drag outline, the pointer), came after the swap and
+// stays on top: the picture goes only into pixels that still equal the
+// copy. A pixel drawn with the value it already had cannot be told apart,
+// and gets the picture.
+//
+// That matters for a program that draws over its window after every swap,
+// text over a game say: from its second frame on, it draws the values the
+// copy already holds. So once a picture has had to leave pixels alone,
+// that context's swaps wait for the picture again. They return early again
+// once the window has stayed as the pictures left it for CALM_SWAPS swaps
+// in a row and CALM_VBLS VBLs.
+//
+// A picture whose window moved, went, or changed its regions before it
+// went in is dropped; the next swap's goes in. Only a window that nothing
+// covers (both regions rectangles) and whose size the context already has
+// is drawn this way, and only when the video driver calls GLVBL().
+// GL_SWAP_WAIT=1 makes every swap wait.
+
+const int CALM_SWAPS = 30, CALM_VBLS = 30;
+
+// The pixels of a picture (w by h) in its window, where the window shows,
+// when both regions are rectangles: 'rows' rows of 'width' bytes from
+// 'top', which shows the picture's pixel (x, y)
+struct Placement {
+	uint8 *top;
+	int row_bytes, width, rows, x, y;
+};
+
+struct Deferred {
+	AglContext *c = NULL;			// The context whose picture is on its way; NULL: none
+	Port port;						// Its window at the swap
+	int rgn_size[2];				// The window's visible and clip regions then
+	uint8 rgn[2][10];
+	Placement at;					// Where the picture goes
+};
+Deferred deferred;
+
+bool vbl_seen = false;				// The video driver calls GLVBL()
+uint32 vbl_count = 0;
+bool swap_wait = false;				// GL_SWAP_WAIT
+enum { BY_CALL, BY_VBL, BY_GAMMA };
+uint64 swaps_waited, swaps_sent, delivered[3], dropped, merged, pixels_kept, to_wait, re_armed;
+std::vector<uint8> merge_room;
+std::atomic<uint32> pictures_written(0);	// For GLPicturesWritten(), read by other threads
+
+void log_swaps()
+{
+	if (log_file)
+		fprintf(log_file, "-- swaps: %llu waited for the picture, %llu did not; it went in at a call %llu times,"
+			" at a VBL %llu, at a gamma change %llu, and was dropped %llu times; %llu pictures left %llu pixels"
+			" to the guest; swaps went back to waiting %llu times and stopped %llu times\n",
+			(unsigned long long)swaps_waited, (unsigned long long)swaps_sent,
+			(unsigned long long)delivered[BY_CALL], (unsigned long long)delivered[BY_VBL],
+			(unsigned long long)delivered[BY_GAMMA], (unsigned long long)dropped,
+			(unsigned long long)merged, (unsigned long long)pixels_kept,
+			(unsigned long long)to_wait, (unsigned long long)re_armed);
+}
+
+// A region that is a rectangle (or none) as size and bytes; false for
+// other shapes
+bool rect_region(uint32 handle, int &size, uint8 *bytes)
+{
+	const uint8 *r = region_bytes(handle, size);
+	if (!r) {
+		size = 0;
+		return true;
+	}
+	if (size > 10)
+		return false;
+	memcpy(bytes, r, size);
+	return true;
+}
+
+bool same_port(const Port &a, const Port &b)
+{
+	return a.base == b.base && a.row_bytes == b.row_bytes && a.pixel_size == b.pixel_size
+		&& a.bt == b.bt && a.bl == b.bl && a.bb == b.bb && a.br == b.br
+		&& a.pt == b.pt && a.pl == b.pl && a.pb == b.pb && a.pr == b.pr
+		&& a.vis_rgn == b.vis_rgn && a.clip_rgn == b.clip_rgn;
+}
+
+bool placement(const Port &port, int w, int h, Placement &p)
+{
+	gl_pixels::Rect b, r;
+	uint32 first;
+	if (w <= 0 || h <= 0 || !place(port, w, h, b, first))
+		return false;
+	int vis_size, clip_size;
+	const uint8 *vis = region_bytes(port.vis_rgn, vis_size);
+	const uint8 *clip = region_bytes(port.clip_rgn, clip_size);
+	if (!gl_pixels::rect_part(b, vis, vis_size, clip, clip_size, port.pl, port.pt, w, h, r) || r.x0 >= r.x1 || r.y0 >= r.y1)
+		return false;
+	const int bytes = port.pixel_size / 8;
+	p.top = Mac2HostAddr(first) + (r.y0 - b.y0) * port.row_bytes + (r.x0 - b.x0) * bytes;
+	p.row_bytes = port.row_bytes;
+	p.width = (r.x1 - r.x0) * bytes;
+	p.rows = r.y1 - r.y0;
+	p.x = r.x0;
+	p.y = r.y0;
+	return true;
+}
+
+bool same_placement(const Placement &a, const Placement &b)
+{
+	return a.top == b.top && a.row_bytes == b.row_bytes && a.width == b.width && a.rows == b.rows && a.x == b.x && a.y == b.y;
+}
+
+// Whether the context holds a copy of the window's pixels at p
+bool taken_at(const AglContext &c, const Placement &p)
+{
+	return c.taken.top && c.taken.top == p.top && c.taken.row_bytes == p.row_bytes
+		&& c.taken.width == p.width && c.taken.rows == p.rows;
+}
+
+// A copy of the window's pixels at p
+void take(AglContext &c, const Placement &p)
+{
+	c.taken.top = p.top;
+	c.taken.row_bytes = p.row_bytes;
+	c.taken.width = p.width;
+	c.taken.rows = p.rows;
+	c.taken.pixels.resize((size_t)p.width * p.rows);
+	for (int y = 0; y < p.rows; y++)
+		memcpy(&c.taken.pixels[(size_t)y * p.width], p.top + y * p.row_bytes, p.width);
+}
+
+// Whether the window's pixels still equal the copy
+bool same_as_taken(const AglContext &c)
+{
+	for (int y = 0; y < c.taken.rows; y++)
+		if (memcmp(c.taken.top + y * c.taken.row_bytes, &c.taken.pixels[(size_t)y * c.taken.width], c.taken.width) != 0)
+			return false;
+	return true;
+}
+
+gl_pixels::Writer writer_for(const Port &port)
+{
+	const bool through_gamma = gamma_on && PrefsFindBool("glgamma");
+	return gl_pixels::Writer(port.pixel_size / 8, through_gamma ? &gamma_ramp[0][0] : NULL);
+}
+
+// Read the context's picture and put it into the window 'port', where the
+// window shows
+void put_picture(AglContext &c, const Port &port)
+{
+	int w, h;
+	gl::ContextGetSize(c.gl, w, h);
+	picture.resize(w * h);
+	const uint64 stats_read = VideoStatsNow();
+	if (w <= 0 || h <= 0 || !gl::ContextRead(c.gl, &picture[0]))
+		return;
+	VideoStatsGLRead(stats_read);
+	gl_pixels::Rect b;
+	uint32 first;
+	if (!place(port, w, h, b, first))
+		return;
+
+	const gl_pixels::Writer writer = writer_for(port);
+	int vis_size, clip_size;
+	const uint8 *vis = region_bytes(port.vis_rgn, vis_size);
+	const uint8 *clip = region_bytes(port.clip_rgn, clip_size);
+	const uint64 stats_write = VideoStatsNow();
+	VideoFrameWriteBegin();
+	gl_pixels::put(&picture[0], w, h, b, Mac2HostAddr(first), port.row_bytes,
+		vis, vis_size, clip, clip_size, port.pl, port.pt, writer, mask);
+	VideoFrameWriteEnd(stats_write);
+	pictures_written.fetch_add(1, std::memory_order_relaxed);
+}
+
+// The picture a swap sent for goes into its window, into the pixels the
+// guest has not drawn on since
+void deliver(int by)
+{
+	AglContext &c = *deferred.c;
+	deferred.c = NULL;
+	Port port;
+	int w = 0, h = 0, size[2];
+	uint8 rgn[2][10];
+	Placement p;
+	if (c.gl)
+		gl::ContextGetSize(c.gl, w, h);
+	bool same = read_window(c, port) && same_port(port, deferred.port)
+		&& rect_region(port.vis_rgn, size[0], rgn[0]) && rect_region(port.clip_rgn, size[1], rgn[1])
+		&& size[0] == deferred.rgn_size[0] && size[1] == deferred.rgn_size[1]
+		&& memcmp(rgn[0], deferred.rgn[0], size[0]) == 0 && memcmp(rgn[1], deferred.rgn[1], size[1]) == 0
+		&& placement(port, w, h, p) && same_placement(p, deferred.at) && taken_at(c, p);
+	if (w > 0 && h > 0) {
+		picture.resize(w * h);
+		const uint64 stats_read = VideoStatsNow();
+		if (!gl::ContextRead(c.gl, &picture[0]))	// Also finishes a read-back that is dropped
+			same = false;
+		else
+			VideoStatsGLRead(stats_read);
+	}
+	if (!same) {
+		dropped++;
+		c.taken.top = NULL;
 		return;
 	}
 
-	const bool through_gamma = gamma_on && PrefsFindBool("glgamma");
+	const gl_pixels::Writer writer = writer_for(port);
 	const uint64 stats_write = VideoStatsNow();
 	VideoFrameWriteBegin();
-	for (int y = y0; y < y1; y++) {
-		uint8 *dst = Mac2HostAddr(first + (y - y0) * port.row_bytes);
-		const uint32 *src = &picture[y * w + x0];
-		const uint8 *m = &mask[y * w + x0];
-		for (int x = x0; x < x1; x++, src++, m++, dst += bytes) {
-			if (!*m)
-				continue;
-			const uint32 p = through_gamma ? gamma_pixel(*src) : *src;
-			if (bytes == 2) {
-				const uint32 q = ((p >> 9) & 0x7c00) | ((p >> 6) & 0x03e0) | ((p >> 3) & 0x001f);
-				dst[0] = q >> 8; dst[1] = q;
-			} else {
-				dst[0] = p >> 24; dst[1] = p >> 16; dst[2] = p >> 8; dst[3] = p;
-			}
+	const size_t kept = gl_pixels::merge(&picture[p.y * w + p.x], w, p.width / writer.pixel_bytes(), p.rows,
+		p.top, p.row_bytes, &c.taken.pixels[0], writer, merge_room);
+	VideoFrameWriteEnd(stats_write);
+	pictures_written.fetch_add(1, std::memory_order_relaxed);
+	delivered[by]++;
+	if (!kept)
+		return;
+	merged++;
+	pixels_kept += kept;
+	take(c, p);						// For the next swap to compare with
+	if (!c.swap_waits) {
+		c.swap_waits = true;
+		c.calm = 0;
+		c.calm_vbl = vbl_count;
+		if (to_wait++ == 0)
+			fprintf(stderr, "OpenGL: a window was drawn into between a swap and its picture: its swaps wait for the picture until it stays as they leave it\n");
+		log_note("%llu pixels drawn between a swap and its picture: swaps wait", (unsigned long long)kept);
+	}
+}
+
+// The end of a frame: put the picture into the window, where the window shows
+void present(AglContext &c)
+{
+	Port port;
+	if (!read_window(c, port))
+		return;
+	if (c.agl_enabled.count(AGL_BUFFER_RECT) || c.agl_enabled.count(AGL_SWAP_RECT))
+		Missing("AGL_BUFFER_RECT and AGL_SWAP_RECT");
+
+	int w, h;
+	gl::ContextGetSize(c.gl, w, h);
+	Deferred d;
+	Placement p;
+	const bool can = vbl_seen && !swap_wait && w == port.pr - port.pl && h == port.pb - port.pt
+		&& rect_region(port.vis_rgn, d.rgn_size[0], d.rgn[0]) && rect_region(port.clip_rgn, d.rgn_size[1], d.rgn[1])
+		&& placement(port, w, h, p);
+
+	// Swaps that wait return early again once the window stays as the
+	// pictures leave it
+	if (can && c.swap_waits && taken_at(c, p)) {
+		if (!same_as_taken(c)) {
+			c.calm = 0;
+			c.calm_vbl = vbl_count;
+		} else if (++c.calm >= CALM_SWAPS && vbl_count - c.calm_vbl >= (uint32)CALM_VBLS) {
+			c.swap_waits = false;
+			re_armed++;
+			log_note("window unchanged for %d swaps and %u VBLs: swaps return early again", c.calm, vbl_count - c.calm_vbl);
 		}
 	}
-	VideoFrameWriteEnd(stats_write);
+
+	// The swap returns before the picture is back, if it can
+	if (can && !c.swap_waits && gl::ContextReadLater(c.gl)) {
+		if (swaps_sent++ == 0)
+			fprintf(stderr, "OpenGL: swaps return before the picture is read back; it goes into the window at the next call or VBL\n");
+		take(c, p);
+		d.c = &c;
+		d.port = port;
+		d.at = p;
+		deferred = d;
+		return;
+	}
+	swaps_waited++;
+	put_picture(c, port);
+	if (can && c.swap_waits)
+		take(c, p);					// For the next swap to compare with
+	else
+		c.taken.top = NULL;
 }
 
 void destroy_context(AglContext &c)
 {
+	if (deferred.c == &c)
+		deferred.c = NULL;
 	gl::ContextDelete(c.gl);
 	c.gl = NULL;
 }
@@ -800,6 +1014,7 @@ uint32 agl_call(Process &p, int f, const Arg *a)
 			char when[32];
 			snprintf(when, sizeof(when), "at frame %u", c->frames);
 			log_counts(when);
+			log_swaps();
 		}
 		return 0;
 	}
@@ -960,6 +1175,8 @@ void GLInit(void)
 		const char *max = getenv("GL_LOG_MAX");
 		log_max = max ? atol(max) : 200000;
 	}
+	const char *wait = getenv("GL_SWAP_WAIT");
+	swap_wait = wait && atoi(wait) != 0;
 }
 
 uint32 GLEntry(void)
@@ -975,8 +1192,23 @@ uint32 GLEntry(void)
  *  A call from the guest
  */
 
-uint32 GLDispatch(uint32 index, const GLCall &call)
+// Added to the number by the stubs behind glc_cc's record (tools/gl/mkgllib.py),
+// which Apple's GLU calls through: their first argument is the record's
+// first word, and the call's own arguments follow it
+const uint32 TABLE_CALL = 0x1000;
+
+uint32 GLDispatch(uint32 index, const GLCall &guest_call)
 {
+	if (deferred.c)
+		deliver(BY_CALL);
+	GLCall call = guest_call;
+	if (index & TABLE_CALL) {
+		index &= ~TABLE_CALL;
+		for (int i = 0; i < 7; i++)
+			call.gpr[i] = call.gpr[i + 1];
+		call.gpr[7] = arg_word(guest_call, 8);
+		call.sp += 4;
+	}
 	if (index == F_INIT) {
 		destroy_process(processes[call.toc]);
 		if (log_file)
@@ -991,6 +1223,7 @@ uint32 GLDispatch(uint32 index, const GLCall &call)
 		}
 		if (log_file) {
 			log_counts("at unload");
+			log_swaps();
 			fprintf(log_file, "== library unloaded for the application with data at 0x%08x\n", call.toc);
 			fflush(log_file);
 		}
@@ -1036,6 +1269,9 @@ uint32 GLDispatch(uint32 index, const GLCall &call)
 
 void GLGammaChanged(void)
 {
+	// A picture on its way goes through the ramp it would have had
+	if (deferred.c)
+		deliver(BY_GAMMA);
 	uint8 ramp[3][256];
 	for (int i = 0; i < 256; i++) {
 		ramp[0][i] = mac_gamma[i].red;
@@ -1075,4 +1311,22 @@ const uint8 *GLGammaBase(void)
 const uint8 *GLGammaRamp(void)
 {
 	return gamma_on && PrefsFindBool("glgamma") ? &gamma_ramp[0][0] : NULL;
+}
+
+
+/*
+ *  VBL
+ */
+
+void GLVBL(void)
+{
+	vbl_seen = true;
+	vbl_count++;
+	if (deferred.c)
+		deliver(BY_VBL);
+}
+
+uint32 GLPicturesWritten(void)
+{
+	return pictures_written.load(std::memory_order_relaxed);
 }
