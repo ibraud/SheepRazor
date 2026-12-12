@@ -1018,11 +1018,14 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 void powerpc_cpu::execute_syscall(uint32 opcode)
 {
 #ifdef SHEEPSHAVER
+	// An illegal instruction here: execute_illegal() steps over it (with
+	// ignoreillegal) or stops. It used to step 4 more, skipping the next
+	// instruction.
 	execute_illegal(opcode);
 #else
 	cr().set_so(0, execute_do_syscall && !execute_do_syscall(this));
-#endif
 	increment_pc(4);
+#endif
 }
 
 /**

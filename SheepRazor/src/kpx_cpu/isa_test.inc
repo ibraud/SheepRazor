@@ -523,8 +523,8 @@ static const isa_row isa_rows[] = {
 static const struct { const char *name, *reason; } isa_exclusions[] = {
 	{ "invalid", "not an instruction: the decoder's entry for unknown opcodes" },
 	{ "sheep", "the emulator's own opcode; its EXEC_RETURN form ends every routine here" },
-	{ "sc", "the interpreter runs it as an illegal instruction and then steps 4 more, so it skips the "
-	  "instruction after it; under SheepShaver the guest never runs sc" },
+	{ "sc", "SheepShaver runs it as an illegal instruction, which prints a message and steps over it "
+	  "(ignoreillegal) or stops; under SheepShaver the guest never runs sc" },
 };
 
 // The roles of the integer and FP rows' operand fields
