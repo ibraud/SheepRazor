@@ -149,9 +149,9 @@ Code and ideas from other projects:
   `70b399bb`, unchanged). SheepStation was also read as a reference for the
   JIT's code invalidation and for NewWorld ROM support. No other
   SheepStation code is in this tree.
-- **PocketShaver** by sierra760 (commit `0c30b2f4`): the video driver's
-  status calls clear the flag and reserved fields they return. The idea
-  only; no PocketShaver code is in this tree.
+- **PocketShaver** by Sierra Burkhart ([sierra760/PocketShaver](https://github.com/sierra760/PocketShaver)):
+  the video driver's status calls clear the flag and reserved fields they
+  return (commit `0c30b2f4`). The idea only; the code is written here.
 - **zydeco's rootless mode** for Basilisk II: the idea behind the first,
   single-window stage of seamless mode. No code was taken.
 
