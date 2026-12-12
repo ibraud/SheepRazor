@@ -431,7 +431,8 @@ and what each has left.
 - #12 seamless-polish: the items that need a full-screen game by hand.
 - #13 altivec-alias: `SS_ALTIVEC_SELFTEST` with `jit true`, a normal boot.
 - #14 gl-perspective: Direct3D shaders rebuilt with a signing dxc.
-- #15 fp-nan-sign (on #5): AltiVec float operations, x86, Windows.
+- #15 fp-nan-sign (on #5): AltiVec float NaNs; a run on x86 or Windows
+  (it cross-builds for Windows).
 - #16 sound-compression: Diablo II itself; small conflicts with #13.
 - #17 fullscreen-modes: windows drift a few points per round trip; Windows.
 - #18 present-vblwake (on #11): a guest that draws late after its VBL.
