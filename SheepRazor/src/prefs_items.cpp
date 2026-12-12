@@ -56,6 +56,7 @@ prefs_desc common_prefs_items[] = {
 	{"ravegpu", TYPE_BOOLEAN, false,    "draw for the RAVE engine on the host's GPU where possible"},
 	{"opengl", TYPE_BOOLEAN, false,     "offer the guest OpenGL (needs our OpenGLLibrary in its Extensions folder)"},
 	{"glgamma", TYPE_BOOLEAN, false,    "draw OpenGL through the gamma ramp programs set, as the video card did"},
+	{"gamepad", TYPE_BOOLEAN, false,    "offer the host's game controllers to InputSprocket (needs our driver in its Extensions folder)"},
 	{"autodesktop", TYPE_BOOLEAN, false, "seamless mode: desktop mode while a program hides the guest's menu bar, as full-screen games do (macOS)"},
 	{"seamlessmodes", TYPE_BOOLEAN, false, "seamless mode: offer programs the standard smaller screen sizes, shown scaled to fit (macOS)"},
 	{"nocdrom", TYPE_BOOLEAN, false,    "don't install CD-ROM driver"},
@@ -100,11 +101,15 @@ void AddPrefsDefaults(void)
 	PrefsAddInt32("bootdrive", 0);
 	PrefsAddInt32("ramsize", 16 * 1024 * 1024);
 	PrefsAddInt32("frameskip", 1);	// SheepRazor: 60 redraws a second in window mode (upstream: 8, 7.5 a second)
+#ifdef USE_SDL3
+	PrefsAddBool("hardcursor", true);	// SheepRazor: the host draws the guest's pointer in window mode too, where it can show it exactly (upstream: false)
+#endif
 	PrefsAddBool("gfxaccel", true);
 	PrefsAddBool("rave", false);
 	PrefsAddBool("ravegpu", true);
 	PrefsAddBool("opengl", false);
 	PrefsAddBool("glgamma", true);
+	PrefsAddBool("gamepad", false);
 	PrefsAddBool("autodesktop", true);
 	PrefsAddBool("seamlessmodes", true);
 	PrefsAddBool("nocdrom", false);
