@@ -32,8 +32,8 @@
  *  gives the driver time, and is the only one to call guest code.
  *
  *  ISp's structures and constants are described where they are defined
- *  below, in our own words. How they were found is in the history of
- *  PLAN.md's gamepad section.
+ *  below, in our own words. How they were found is in PLAN.md's gamepad
+ *  section before it was shortened: git show d2c3d858:PLAN.md.
  */
 
 #include "sysdeps.h"
