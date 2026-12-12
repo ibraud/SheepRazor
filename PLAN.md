@@ -427,7 +427,11 @@ and what each has left.
 - #8 hardcursor: window mode on the merged build, Retina, a second display.
 - #9 macos86 (8.6 guests, GLU): conflicts with main in `opengl.cpp`;
   Linux, Windows, seamless mode.
-- #11 present-rate (guest clock): window and seamless runs, sound, idle CPU.
+- #11 present-rate (guest clock): an idle guest with a tick pending takes
+  it instead of sleeping (`emul_op.cpp`). Ticks drift fell from 4–14
+  minutes an hour to under 8 s, in hidden window-mode runs only, most of
+  them provisional (load). Left: window and seamless runs by hand, sound,
+  idle CPU (the hands-on checklist in #11).
 - #12 seamless-polish: the items that need a full-screen game by hand.
 - #13 altivec-alias: `SS_ALTIVEC_SELFTEST` with `jit true`, a normal boot.
 - #14 gl-perspective: Direct3D shaders rebuilt with a signing dxc.
