@@ -1016,7 +1016,9 @@ static const uint32 isa_fpx_values[] = {
 
 static uint32 isa_fp_normal(isa_rng &g)
 {
-	return (g.below(2) << 31) | ((64 + g.below(127)) << 23) | (g.u32() & 0x7fffff);
+	const uint32 s = g.below(2) << 31;
+	const uint32 e = (64 + g.below(127)) << 23;
+	return s | e | (g.u32() & 0x7fffff);
 }
 
 // The integer rows' edge values: isa_edge32 and shift counts
@@ -1072,15 +1074,25 @@ static uint64 isa_gen_fpr(isa_rng &g, int cls)
 	if (cls == IC_FPX) {
 		switch (g.below(8)) {
 		case 0: return g.next();
-		case 1: return ((uint64)g.below(2) << 63) | (g.next() & frac);		// A denormal
-		case 2:		// In the range of single precision's denormals
-			return ((uint64)g.below(2) << 63) | ((uint64)(1023 - 127 - g.below(24)) << 52) | (g.next() & frac);
+		case 1: {		// A denormal
+			const uint64 s = (uint64)g.below(2) << 63;
+			return s | (g.next() & frac);
+		}
+		case 2: {		// In the range of single precision's denormals
+			const uint64 s = (uint64)g.below(2) << 63;
+			const uint64 e = (uint64)(1023 - 127 - g.below(24)) << 52;
+			return s | e | (g.next() & frac);
+		}
 		case 3: return isa_s2d(isa_fpx_values[g.below(ISA_N(isa_fpx_values))]);
 		default: return isa_fpd_values[g.below(ISA_N(isa_fpd_values))];
 		}
 	}
 	switch (g.below(4)) {
-	case 0: case 1: return ((uint64)g.below(2) << 63) | ((uint64)(1023 - 64 + g.below(129)) << 52) | (g.next() & frac);
+	case 0: case 1: {
+		const uint64 s = (uint64)g.below(2) << 63;
+		const uint64 e = (uint64)(1023 - 64 + g.below(129)) << 52;
+		return s | e | (g.next() & frac);
+	}
 	case 2: return isa_s2d(isa_fp_values[g.below(ISA_N(isa_fp_values))]);
 	default: {
 		// A single, with bits below single precision now and then
@@ -1142,9 +1154,10 @@ static void isa_gen_vr(isa_rng &g, int cls, uint32 v[4])
 			const uint32 c = g.below(8);
 			if (c == 0)
 				v[k] = g.u32();
-			else if (c == 1)
-				v[k] = (g.below(2) << 31) | (g.u32() & 0x7fffff);	// A denormal
-			else if (c == 2)
+			else if (c == 1) {		// A denormal
+				const uint32 s = g.below(2) << 31;
+				v[k] = s | (g.u32() & 0x7fffff);
+			} else if (c == 2)
 				v[k] = isa_fp_normal(g);
 			else
 				v[k] = isa_fpx_values[g.below(ISA_N(isa_fpx_values))];
@@ -1401,10 +1414,12 @@ struct isa_tester {
 		// with the low bits set now and then; bc's and bclr's CTR at the
 		// edges of its count half the time
 		if (isa_branch(r)) {
-			st.lr = (g.below(2) ? 0x40 : (uint32)-0x40) + g.below(4);
-			if (r.layout == IL_BCCTR)
-				st.ctr = (g.below(2) ? 0x40 : (uint32)-0x40) + g.below(4);
-			else if (g.below(2)) {
+			const uint32 lr_base = g.below(2) ? 0x40 : (uint32)-0x40;
+			st.lr = lr_base + g.below(4);
+			if (r.layout == IL_BCCTR) {
+				const uint32 ctr_base = g.below(2) ? 0x40 : (uint32)-0x40;
+				st.ctr = ctr_base + g.below(4);
+			} else if (g.below(2)) {
 				static const uint32 ctrs[] = { 0, 1, 2, 0xffffffff, 0x80000000 };
 				st.ctr = ctrs[g.below(ISA_N(ctrs))];
 			}

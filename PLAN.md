@@ -466,7 +466,8 @@ and what each has left.
   and the emulator quit. Which program owned the task is not known; the
   timer's warnings go to buffered standard output, so a crash can lose them.
 - #23 isa-tests (on #13): recorded results for every instruction. AltiVec
-  and the other PowerPC instructions are done; next a 68k proposal.
+  and the other PowerPC instructions are done. 68k leg: declined by the
+  owner.
 
 ## Planned
 
@@ -533,10 +534,12 @@ finds changes; it does not show which result is correct. The work is in
 - Rows come from the CPU's decode table; each entry has a row or an
   exclusion with a reason. Done: all 336 entries, 333 with rows (464
   rows with the variants) and 3 excluded (`sc`, the emulator's own
-  opcode, and the unknown-opcode entry). Next: a 68k proposal.
-- Found and not changed (the baseline records them): mtfsb1 clears its
-  bit instead of setting it, on every engine (the JIT leaves it to the
-  interpreter). With `PPC_ENABLE_FPU_EXCEPTIONS` off, FP instructions set
+  opcode, and the unknown-opcode entry). 68k leg: declined by the owner.
+- Fixed: mtfsb1 cleared its bit instead of setting it, on every engine
+  (the JIT leaves it to the interpreter).
+- Found and not yet changed (the baseline records them; the owner wants
+  them fixed, after the AltiVec FP faults): with
+  `PPC_ENABLE_FPU_EXCEPTIONS` off, FP instructions set
   none of FPSCR's exception bits, nor FI or FR, and mtfsf, mtfsfi, mtfsb0
   and mcrfs leave VX and FEX cleared or stale instead of recomputing
   them. FPRF is skipped whenever VE is set. `sc` skips the next

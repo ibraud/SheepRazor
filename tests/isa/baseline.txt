@@ -345,8 +345,8 @@ mfvscr rand 64 45f06062df1e3e07
 mtcrf rand 180 e0e8482616d62f63
 mtfsb0 rand 128 8422b1d6fa4f6844
 mtfsb0[.] rand 128 0a0c334328f66eda
-mtfsb1 rand 128 ba039180cb640f71
-mtfsb1[.] rand 128 53ad6569de2f0d3b
+mtfsb1 rand 128 261f1bc8e7415a55
+mtfsb1[.] rand 128 701c9ec57c309fbf
 mtfsf rand 120 139659008a330e86
 mtfsf[.] rand 120 126fd6b15c5533d6
 mtfsfi rand 60 efb620d6804ed7e7

@@ -1145,8 +1145,11 @@ void powerpc_cpu::execute_mtfsb(uint32 opcode)
 	uint32 m = 1 << (31 - crbD_field::extract(opcode));
 	m &= ~(FPSCR_FEX_field::mask() | FPSCR_VX_field::mask());
 
-	// Bit crbD of the FPSCR is set or clear
+	// Bit crbD of the FPSCR is set or clear. mtfsb1 sets it here, for
+	// record_fpscr() does nothing unless PPC_ENABLE_FPU_EXCEPTIONS is on
 	fpscr() &= ~m;
+	if (set_bit)
+		fpscr() |= m;
 
 	// Update FPSCR exception bits
 	record_fpscr(set_bit ? m : 0);
