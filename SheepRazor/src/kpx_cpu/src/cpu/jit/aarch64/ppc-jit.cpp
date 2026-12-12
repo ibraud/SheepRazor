@@ -2090,9 +2090,10 @@ static void emit_load_vr(int qd, int vr_num) {
 
 /* The VRs last written in this block by a vector floating-point
  * instruction, which leaves no denormal in them when VSCR[NJ] is set: they
- * need no flush as sources. NJ cannot change within a block, since mtvscr
- * and every instruction not compiled end it, and a block runs straight
- * from its entry. Cleared at the block's start and by every store of a VR. */
+ * need no flush as sources. Within a block NJ changes only at mtvscr,
+ * which clears this, since every instruction not compiled ends the block
+ * and a block runs straight from its entry. Cleared at the block's start
+ * too, and a VR's bit by every store of it. */
 static uint32_t jit_vr_flushed;
 
 /* Store ARM64 Q register into VR[n] */
@@ -4622,9 +4623,20 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 1036: /* vslo — EXCLUDED: octet shift needs exact byte-count semantics */
 		case 1100: /* vsro — EXCLUDED: octet shift needs exact byte-count semantics */
 			return false;
-		case 1604: /* mtvscr — EXCLUDED: must update architectural VSCR */
-		case 1540: /* mfvscr — EXCLUDED: must read architectural VSCR */
-			return false;
+		case 1540: /* mfvscr (AltiVec PEM, p. 6-23): vD = 96 zero bits || VSCR */
+			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_OFF(vscr));
+			emit32(0x6F00E400);										/* MOVI v0.2d, #0 */
+			emit32(0x4E1C1C00 | (RTMP0 << 5) | 0);					/* INS v0.s[3], w0 */
+			emit_store_vr(0, vd);
+			return true;
+		case 1604: /* mtvscr (AltiVec PEM, p. 6-24): VSCR = the last word of vB */
+			emit_load_vr(0, vb);
+			emit32(0x0E1C3C00 | (0 << 5) | RTMP0);					/* UMOV w0, v0.s[3] */
+			a64_str_w_imm(RTMP0, RSTATE, PPCR_OFF(vscr));
+			/* The instructions after it run in the new NJ mode (AltiVec PEM,
+			 * 2.3.2, p. 2-6): no VR is known to be flushed for that mode */
+			jit_vr_flushed = 0;
+			return true;
 		case 782: /* vpkpx — EXCLUDED: approximate narrow is not exact pixel pack semantics */
 			return false;
 		case 974: /* vupklpx — EXCLUDED: pixel unpack expands 1/5/5/5 fields, not just zero-extend */
