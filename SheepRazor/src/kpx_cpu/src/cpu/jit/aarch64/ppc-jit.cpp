@@ -2229,21 +2229,40 @@ static void emit_vfp_nan_fixup(int i) {
 /* The record forms of the vector compares (Rc, 0x400 in the extended
  * opcode) set CR6 from the result in vq, whose lanes are all ones or all
  * zeros: 8 when every lane is true, 2 when none is, 0 otherwise (AltiVec
- * PEM, 2.4.1, Table 2-3, p. 2-7). Uses w1 to w3. */
-static void emit_vcmp_cr6(int q) {
+ * PEM, 2.4.1, Table 2-3, p. 2-7). vcmpbfp. sets only the 2, when every
+ * lane is zero (ones false). Uses w1 to w3. */
+static void emit_vcmp_cr6(int q, bool ones = true) {
 	emit32(0x4E083C00 | (q << 5) | RTMP1);	/* UMOV x1, vq.d[0] */
 	emit32(0x4E183C00 | (q << 5) | RTMP2);	/* UMOV x2, vq.d[1] */
-	emit32(0x8A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP3);	/* AND x3, x1, x2 */
+	if (ones) emit32(0x8A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP3);	/* AND x3, x1, x2 */
 	emit32(0xAA000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);	/* ORR x1, x1, x2 */
-	emit32(0xB100047F | (RTMP3 << 5));		/* CMN x3, #1: all ones */
-	emit32(0x1A9F17E0 | RTMP3);				/* CSET w3, EQ */
+	if (ones) {
+		emit32(0xB100047F | (RTMP3 << 5));	/* CMN x3, #1: all ones */
+		emit32(0x1A9F17E0 | RTMP3);			/* CSET w3, EQ */
+	}
 	emit32(0xF100001F | (RTMP1 << 5));		/* CMP x1, #0: all zeros */
 	emit32(0x1A9F17E0 | RTMP1);				/* CSET w1, EQ */
-	emit32(0x0B000800 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP3);	/* ADD w3, w1, w3, LSL #2 */
-	emit32(0x531F7800 | (RTMP3 << 5) | RTMP3);	/* LSL w3, w3, #1 */
+	if (ones) {
+		emit32(0x0B000800 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP3);	/* ADD w3, w1, w3, LSL #2 */
+		emit32(0x531F7800 | (RTMP3 << 5) | RTMP3);	/* LSL w3, w3, #1 */
+	} else
+		emit32(0x531F7800 | (RTMP1 << 5) | RTMP3);	/* LSL w3, w1, #1 */
 	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_CR);
 	emit32(0x331C0C00 | (RTMP3 << 5) | RTMP2);	/* BFI w2, w3, #4, #4 */
 	a64_str_w_imm(RTMP2, RSTATE, PPCR_CR);
+}
+
+/* Sets VSCR[SAT] when a lane of vq is not zero, and otherwise leaves it
+ * (AltiVec PEM, 2.3.2, p. 2-6: only an instruction that saturates sets it;
+ * none clears it). Clobbers vq, w1 and w2. */
+static void emit_vsat(int q) {
+	emit32(0x6EB0A800 | (q << 5) | q);					/* UMAXV sq, vq.4s */
+	emit32(0x1E260000 | (q << 5) | RTMP1);				/* FMOV w1, sq */
+	uint32_t *skip = jit_code_ptr; emit32(0);
+	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_OFF(vscr));
+	emit32(0x32000000 | (RTMP2 << 5) | RTMP2);			/* ORR w2, w2, #1: SAT */
+	a64_str_w_imm(RTMP2, RSTATE, PPCR_OFF(vscr));
+	patch_cbz_to_here(skip, 0x34000000 | RTMP1);		/* CBZ w1 */
 }
 
 /* Emit: store next_pc to regs->pc, epilogue, ret. With SS_JIT_STATS on,
@@ -4546,8 +4565,27 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 650: /* vrfip — EXCLUDED until exact rounding/FPCR semantics are proven */
 		case 714: /* vrfim — EXCLUDED until exact rounding/FPCR semantics are proven */
 			return false;
-		case 966: /* vcmpbfp — EXCLUDED: bounded-FP compare semantics not implemented */
-			return false;
+		case 966: case 966 | 0x400: {
+			/* vcmpbfp[.] (AltiVec PEM, p. 6-52): bit 0 of a word is set when
+			 * not vA <= vB, bit 1 when not vA >= -vB; a NaN sets both (3.2.4.1,
+			 * p. 3-13), as a compare with it is false. NJ as the others. */
+			const uint32_t fl = vfp_to_flush(va, 0) | vfp_to_flush(vb, 1);
+			if (fl) emit_vfp_load_vscr();
+			emit_load_vr(0, va); emit_load_vr(1, vb);
+			emit_vfp_flush(fl);
+			emit32(0x6E20E400 | (0 << 16) | (1 << 5) | 2);		/* FCMGE v2.4s, v1.4s, v0.4s: vB >= vA */
+			emit32(0x6EA0F800 | (1 << 5) | 3);					/* FNEG v3.4s, v1.4s */
+			emit32(0x6E20E400 | (3 << 16) | (0 << 5) | 3);		/* FCMGE v3.4s, v0.4s, v3.4s: vA >= -vB */
+			emit32(0x4F046404);									/* MOVI v4.4s, #0x80, LSL #24 */
+			emit32(0x4F026405);									/* MOVI v5.4s, #0x40, LSL #24 */
+			emit32(0x4E601C00 | (2 << 16) | (4 << 5) | 4);		/* BIC v4.16b, v4.16b, v2.16b */
+			emit32(0x4E601C00 | (3 << 16) | (5 << 5) | 5);		/* BIC v5.16b, v5.16b, v3.16b */
+			emit32(0x4EA01C00 | (5 << 16) | (4 << 5) | 4);		/* ORR v4.16b, v4.16b, v5.16b */
+			emit_store_vr(4, vd);
+			jit_vr_flushed |= 1u << vd;	/* 0, -0, 2 or -2 */
+			if (vxo & 0x400) emit_vcmp_cr6(4, false);
+			return true;
+		}
 		case 1026: /* vavgub — EXCLUDED: rounded-average semantics not proven native */
 		case 1090: /* vavguh — EXCLUDED: rounded-average semantics not proven native */
 		case 1154: /* vavguw — EXCLUDED: rounded-average semantics not proven native */
@@ -4588,12 +4626,49 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			return true;
 		}
 
-		case 778: /* vcfux — EXCLUDED: UIMM scale/VSCR.SAT semantics not implemented */
-		case 842: /* vcfsx — EXCLUDED: UIMM scale/VSCR.SAT semantics not implemented */
+		case 778: case 842: {
+			/* vcfux, vcfsx (AltiVec PEM, pp. 6-50, 6-49): vB's words as
+			 * fixed-point numbers with UIMM fraction bits. SCVTF and UCVTF
+			 * round once, by the host's mode as the interpreter does; the
+			 * result is never a NaN or a denormal. */
+			const uint32_t uimm = va;
+			const bool u = vxo == 778;
+			emit_load_vr(0, vb);
+			if (uimm)
+				emit32((u ? 0x6F00E400 : 0x4F00E400) | ((64 - uimm) << 16));	/* UCVTF/SCVTF v0.4s, v0.4s, #UIMM */
+			else
+				emit32(u ? 0x6E21D800 : 0x4E21D800);						/* UCVTF/SCVTF v0.4s, v0.4s */
+			emit_store_vr(0, vd);
+			jit_vr_flushed |= 1u << vd;
+			return true;
+		}
 		case 846: /* vupkhpx — EXCLUDED: pixel unpack expands 1/5/5/5 fields, not just zero-extend */
-		case 906: /* vctuxs — EXCLUDED: UIMM scale/VSCR.SAT semantics not implemented */
-		case 970: /* vctsxs — EXCLUDED: UIMM scale/VSCR.SAT semantics not implemented */
 			return false;
+		case 906: case 970: {
+			/* vctuxs, vctsxs (AltiVec PEM, pp. 6-66, 6-65): vB times 2^UIMM,
+			 * rounded toward zero and saturated, as FCVTZU and FCVTZS do; a
+			 * NaN gives 0 and leaves SAT (3.2.4.1, p. 3-13). SAT is set for a
+			 * lane at least 2^31 (2^32) or, rounded, below -2^31 (0): vB at
+			 * least 2^(31-UIMM) (2^(32-UIMM)) or below -2^(31-UIMM) (at most
+			 * -2^-UIMM), compares that a NaN fails. */
+			const uint32_t uimm = va;
+			const bool u = vxo == 906;
+			emit_load_vr(0, vb);
+			if (uimm)
+				emit32((u ? 0x6F00FC00 : 0x4F00FC00) | ((64 - uimm) << 16) | (0 << 5) | 1);	/* FCVTZU/FCVTZS v1.4s, v0.4s, #UIMM */
+			else
+				emit32((u ? 0x6EA1B800 : 0x4EA1B800) | (0 << 5) | 1);						/* FCVTZU/FCVTZS v1.4s, v0.4s */
+			emit_load_imm32(RTMP0, (int32_t)(((u ? 159u : 158u) - uimm) << 23));
+			emit32(0x4E040C00 | (RTMP0 << 5) | 2);						/* DUP v2.4s, w0: the upper bound */
+			emit_load_imm32(RTMP0, (int32_t)(0x80000000u | (((u ? 127u : 158u) - uimm) << 23)));
+			emit32(0x4E040C00 | (RTMP0 << 5) | 3);						/* DUP v3.4s, w0: the lower bound */
+			emit32(0x6E20E400 | (2 << 16) | (0 << 5) | 2);				/* FCMGE v2.4s, v0.4s, v2.4s */
+			emit32((u ? 0x6E20E400 : 0x6EA0E400) | (0 << 16) | (3 << 5) | 3);	/* FCMGE (u) or FCMGT v3.4s, v3.4s, v0.4s */
+			emit32(0x4EA01C00 | (3 << 16) | (2 << 5) | 2);				/* ORR v2.16b, v2.16b, v3.16b */
+			emit_vsat(2);
+			emit_store_vr(1, vd);
+			return true;
+		}
 		case 8:   /* vmuloub — EXCLUDED: hardcoded encoding is narrow MUL, not odd-lane UMULL */
 		case 72:  /* vmulouh — EXCLUDED: hardcoded encoding is SMLSL-like, not odd-lane UMULL */
 		case 264: /* vmulosb — EXCLUDED: hardcoded encoding is SMLSL-like, not odd-lane SMULL */

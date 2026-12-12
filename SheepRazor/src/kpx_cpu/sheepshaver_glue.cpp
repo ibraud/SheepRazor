@@ -1812,7 +1812,9 @@ int sheepshaver_cpu::jit_self_test()
  *  denormals, must be flushed again when vcmpgtfp reads it (the JIT keeps
  *  track of the VRs it has flushed within a block), and so is a sequence
  *  that sets NJ with mtvscr between vaddfp and vcmpgtfp, then reads it
- *  back with mfvscr. Each routine is the operation alone, then blr, so
+ *  back with mfvscr. vctsxs and vctuxs are also checked against fixed
+ *  figures at their saturation bounds, for vD and VSCR[SAT]. Each routine
+ *  is the operation alone, then blr, so
  *  that with the JIT on it starts a block and is compiled if the JIT can
  *  compile it (the sequences are one block each); the registers are set
  *  and read here. With the JIT on, every run is made interpreted, then
@@ -1943,6 +1945,40 @@ int sheepshaver_cpu::altivec_self_test()
 	const uint32 mt_code = area + 0x3100;
 	for (int k = 0; k < 5; k++)
 		WriteMacInt32(mt_code + 4 * k, mt_seq[k]);
+	// The conversions to fixed point at their bounds: one lane of vB holds
+	// b, the others 0. The product b * 2^UIMM, rounded toward zero, is
+	// clamped and sets SAT; a NaN gives 0 and leaves SAT (AltiVec PEM,
+	// pp. 6-65, 6-66; 3.2.4.1, p. 3-13).
+	static const struct { uint8 u, uimm; uint32 b, d; uint8 sat; } cvt[] = {
+		{ 0,  0, 0x4f000000, 0x7fffffff, 1 },		// vctsxs: 2^31
+		{ 0,  0, 0x4effffff, 0x7fffff80, 0 },		// just below it
+		{ 0,  0, 0xcf000000, 0x80000000, 0 },		// -2^31
+		{ 0,  0, 0xcf000001, 0x80000000, 1 },		// just below it
+		{ 0,  5, 0x4c800000, 0x7fffffff, 1 },		// 2^26, scaled by 2^5
+		{ 0,  5, 0x4c7fffff, 0x7fffff80, 0 },
+		{ 0, 31, 0x3f800000, 0x7fffffff, 1 },		// 1.0, scaled by 2^31
+		{ 0, 31, 0xbf800000, 0x80000000, 0 },
+		{ 0,  0, 0x7fc00000, 0x00000000, 0 },		// NaN
+		{ 0,  0, 0xff800000, 0x80000000, 1 },		// -infinity
+		{ 0, 31, 0x7f7fffff, 0x7fffffff, 1 },		// a product past single precision
+		{ 1,  0, 0x4f800000, 0xffffffff, 1 },		// vctuxs: 2^32
+		{ 1,  0, 0x4f7fffff, 0xffffff00, 0 },		// just below it
+		{ 1,  0, 0xbf800000, 0x00000000, 1 },		// -1.0
+		{ 1,  0, 0xbf7fffff, 0x00000000, 0 },		// just above it: rounds to 0
+		{ 1,  1, 0xbf000000, 0x00000000, 1 },		// -0.5, scaled by 2
+		{ 1,  1, 0xbeffffff, 0x00000000, 0 },
+		{ 1, 31, 0x40000000, 0xffffffff, 1 },		// 2.0, scaled by 2^31
+		{ 1, 31, 0x3fffffff, 0xffffff00, 0 },
+		{ 1,  0, 0xffc00000, 0x00000000, 0 },		// NaN
+		{ 1,  0, 0x7f800000, 0xffffffff, 1 },		// infinity
+		{ 1, 31, 0xff7fffff, 0x00000000, 1 },
+	};
+	const int n_cvt = sizeof(cvt) / sizeof(cvt[0]);
+	const uint32 cvt_code = area + 0x3200;
+	for (int k = 0; k < n_cvt; k++) {
+		WriteMacInt32(cvt_code + 8 * k, (4u << 26) | (5 << 21) | (cvt[k].uimm << 16) | (4 << 11) | (cvt[k].u ? 906 : 970));
+		WriteMacInt32(cvt_code + 8 * k + 4, 0x4e800020);		// blr
+	}
 	invalidate_cache();
 
 	powerpc_vr saved_vr[4];
@@ -2068,6 +2104,31 @@ int sheepshaver_cpu::altivec_self_test()
 		fprintf(stderr, "PPC-ALTIVEC-SELFTEST: mtvscr sequence %-11s %s (v7 %08x %08x %08x %08x, v8 %08x %08x %08x %08x)\n",
 				leg_names[leg], mt_ok ? "ok" : "FAILED", vr(7).w[0], vr(7).w[1], vr(7).w[2], vr(7).w[3],
 				vr(8).w[0], vr(8).w[1], vr(8).w[2], vr(8).w[3]);
+
+		// The conversions' bounds, b in each lane in turn, NJ off and on
+		int cvt_bad = 0;
+		char cvt_detail[120] = "";
+		for (int k = 0; k < n_cvt; k++)
+			for (int nj = 0; nj < 2; nj++) {
+				const int lane = k % 4;
+				for (int w = 0; w < 4; w++) {
+					vr(4).w[w] = w == lane ? cvt[k].b : 0;
+					vr(5).w[w] = 0x5a5a5a5a;
+				}
+				const uint32 vscr_in = nj ? 0x00010000 : 0;
+				vscr().set(vscr_in);
+				execute_ppc(cvt_code + 8 * k);
+				bool ok = vscr().get() == (vscr_in | cvt[k].sat);
+				for (int w = 0; w < 4; w++)
+					ok &= vr(5).w[w] == (w == lane ? cvt[k].d : 0u);
+				if (!ok && !cvt_bad++)
+					snprintf(cvt_detail, sizeof(cvt_detail), " (first: %s %d of %08x, NJ %d: %08x, vscr %08x)",
+							 cvt[k].u ? "vctuxs" : "vctsxs", cvt[k].uimm, cvt[k].b, nj, vr(5).w[lane], vscr().get());
+			}
+		fails += cvt_bad != 0;
+		checks++;
+		fprintf(stderr, "PPC-ALTIVEC-SELFTEST: vct* bounds %-11s %s, %d runs%s\n",
+				leg_names[leg], cvt_bad ? "FAILED" : "ok", 2 * n_cvt, cvt_detail);
 	}
 #if PPC_A64_JIT
 	ppc_jit_a64_enabled = jit_on;

@@ -78,6 +78,7 @@ static inline uint32 eFMR(uint32 d, uint32 b) { return (63u << 26) | (d << 21) |
 enum {
 	VADDFP = 10, VSUBFP = 74, VCMPGTFP = 710, VCMP_RC = 1024, VANDC = 1092, VOR = 1156,
 	VXOR = 1220, VADDUWM = 128, VMRGHW = 140, VMADDFP = 46, VSEL = 42,
+	VCFSX = 842, VCTSXS = 970, VCMPBFP = 966,
 	FADDS = 21, FSUBS = 20, FMULS = 25, FMADDS = 29,
 	BO_TRUE = 12, BO_FALSE = 4, BO_DNZ = 16
 };
@@ -344,6 +345,7 @@ public:
 		add_mandel("vnan", false, false, false);
 		g_vx vaddfp = { VADDFP }, vcmp = { VCMPGTFP }, vcmpr = { VCMPGTFP | VCMP_RC };
 		g_vx vadduwm = { VADDUWM }, vmrghw = { VMRGHW };
+		g_vx vcfsx = { VCFSX }, vctsxs = { VCTSXS }, vcmpbfp = { VCMPBFP };
 		g_va vmaddfp = { VMADDFP };
 		add_op("op-vaddfp", false, false, vaddfp);
 		add_op("op-vaddfp-nan", true, false, vaddfp);
@@ -356,6 +358,10 @@ public:
 		add_op("op-lvx-stvx", false, false, g_lvx());
 		add_op("op-fadds", false, true, g_fadds());
 		add_op("op-fmadds", false, true, g_fmadds());
+		// Added later: after the others, whose sums take the VRs they leave
+		add_op("op-vcfsx", false, false, vcfsx);
+		add_op("op-vctsxs", false, false, vctsxs);
+		add_op("op-vcmpbfp", false, false, vcmpbfp);
 
 		const char *secs_env = getenv("SS_BENCH_SECS");
 		const double secs = secs_env && *secs_env ? atof(secs_env) : 0;
