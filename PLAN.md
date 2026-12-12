@@ -444,7 +444,10 @@ and what each has left.
 - #13 altivec-alias: `SS_ALTIVEC_SELFTEST` with `jit true`, a normal boot.
 - #14 gl-perspective: Direct3D shaders rebuilt with a signing dxc.
 - #15 fp-nan-sign (on #5): AltiVec float operations, x86, Windows.
-- #16 sound-compression: Diablo II itself; small conflicts with #13.
+- #16 sound-compression: the sound output answers siCompressionFactor
+  ('cmfa') with its own uncompressed format, after PocketShaver's
+  89e89321. Left: the hands-on check with real output, Diablo II
+  itself; small conflicts with #13.
 - #17 fullscreen-modes: windows drift a few points per round trip; Windows.
 - #18 present-vblwake (on #11): a guest that draws late after its VBL.
 - #19 boot-dirty-disk: a Windows link and run.

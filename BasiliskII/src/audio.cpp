@@ -3,6 +3,7 @@
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
  *  Portions written by Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -165,6 +166,20 @@ static int32 AudioGetInfo(uint32 infoPtr, uint32 selector, uint32 sourceID)
 			WriteMacInt32(infoPtr + scd_buffer, 0);
 			WriteMacInt32(infoPtr + scd_reserved, 0);
 			break;
+
+		case siCompressionFactor: {
+			// The output takes uncompressed samples, one byte per 8 bits
+			const uint32 bytes = AudioStatus.sample_size >> 3;
+			WriteMacInt32(infoPtr + ci_recordSize, SIZEOF_ci);
+			WriteMacInt32(infoPtr + ci_format, AudioStatus.sample_size == 16 ? FOURCC('t','w','o','s') : FOURCC('r','a','w',' '));
+			WriteMacInt16(infoPtr + ci_compressionID, notCompressed);
+			WriteMacInt16(infoPtr + ci_samplesPerPacket, 1);
+			WriteMacInt16(infoPtr + ci_bytesPerPacket, bytes);
+			WriteMacInt16(infoPtr + ci_bytesPerFrame, bytes * AudioStatus.channels);
+			WriteMacInt16(infoPtr + ci_bytesPerSample, bytes);
+			WriteMacInt16(infoPtr + ci_futureUse1, 0);
+			break;
+		}
 
 		default:	// Delegate to Apple Mixer
 			if (AudioStatus.mixer == 0)
