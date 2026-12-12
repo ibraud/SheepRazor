@@ -1500,8 +1500,8 @@ int sheepshaver_cpu::jit_self_test()
 	// Floating point: one routine of FP operations on awkward operands, each
 	// followed by stores of its result and of FPSCR (or of CR, for the
 	// compares). It runs interpreted, then compiled, under four FPSCR
-	// settings; the two runs must store the same bits. Then a second set:
-	// multiply-adds on NaNs, whose results must also follow the PowerPC rules.
+	// settings; the two runs must store the same bits. Then sets of
+	// arithmetic on NaNs, whose results must also follow the PowerPC rules.
 	{
 		static const uint64 in[] = {
 			0,
@@ -1568,16 +1568,43 @@ int sheepshaver_cpu::jit_self_test()
 			FA(63, 31, 0, 29, 27, 28), FA(63, 30, 0, 1, 29, 27), FA(59, 29, 0, 1, 26, 28), FA(63, 28, 0, 26, 28, 27),
 			// Invalid operations: the default NaN, positive; but a NaN in frB still wins
 			FA(63, 31, 0, 5, 1, 3), FA(63, 30, 0, 5, 5, 1), FA(59, 31, 0, 5, 1, 3), FA(63, 31, 0, 5, 29, 3), FA(59, 30, 0, 3, 26, 5),
+			// A quiet NaN in frA and a signalling one in frC only
+			FA(63, 29, 0, 29, 1, 27), FA(59, 31, 0, 26, 1, 28),
+		};
+		// fadd, fsub and fdiv on NaNs (frA, frB), and fmul (frA, frC): a NaN in
+		// each operand; a quiet NaN in frA with a signalling one in the other,
+		// which the host would take; and pairs of distinct NaNs, for operands
+		// swapped. s and q are a signalling and a quiet NaN, s2 and q2 others.
+		#define NAN8(o, x, s, q, s2, q2) FA(o, x, 0, s, 1, 0), FA(o, x, 0, q, 1, 0), FA(o, x, 0, 1, s, 0), FA(o, x, 0, 1, q, 0), \
+			FA(o, x, 0, q, s, 0), FA(o, x, 0, s, q, 0), FA(o, x, 0, q, q2, 0), FA(o, x, 0, s, s2, 0)
+		#define NAN8C(o, s, q, s2, q2) FA(o, 25, 0, s, 0, 1), FA(o, 25, 0, q, 0, 1), FA(o, 25, 0, 1, 0, s), FA(o, 25, 0, 1, 0, q), \
+			FA(o, 25, 0, q, 0, s), FA(o, 25, 0, s, 0, q), FA(o, 25, 0, q, 0, q2), FA(o, 25, 0, s, 0, s2)
+		static const uint32 ops_nan2[] = {
+			NAN8(63, 21, 27, 29, 28, 26), NAN8(63, 20, 27, 29, 28, 26), NAN8C(63, 27, 29, 28, 26), NAN8(63, 18, 27, 29, 28, 26),
+			// Invalid operations: inf - inf, 0 * inf, 0 / 0, inf / inf
+			FA(63, 21, 0, 5, 6, 0), FA(63, 20, 0, 5, 5, 0), FA(63, 25, 0, 3, 0, 5), FA(63, 18, 0, 3, 3, 0), FA(63, 18, 0, 5, 6, 0),
+		};
+		static const uint32 ops_nan2s[] = {	// The same in single precision, the signs the other way
+			NAN8(59, 21, 28, 26, 27, 29), NAN8(59, 20, 28, 26, 27, 29), NAN8C(59, 28, 26, 27, 29), NAN8(59, 18, 28, 26, 27, 29),
+			FA(59, 21, 0, 6, 5, 0), FA(59, 20, 0, 6, 6, 0), FA(59, 25, 0, 5, 0, 4), FA(59, 18, 0, 4, 3, 0), FA(59, 18, 0, 6, 5, 0),
+		};
+		static const struct { const uint32 *ops; int n; const char *name; } sets[] = {
+			{ ops_main, sizeof(ops_main) / sizeof(ops_main[0]), "fp" },
+			{ ops_nan, sizeof(ops_nan) / sizeof(ops_nan[0]), "fp-nan" },
+			{ ops_nan2, sizeof(ops_nan2) / sizeof(ops_nan2[0]), "fp-nan2" },
+			{ ops_nan2s, sizeof(ops_nan2s) / sizeof(ops_nan2s[0]), "fp-nan2s" },
 		};
 		#undef NAN6
+		#undef NAN8
+		#undef NAN8C
 		#undef FA
 		#undef FX
 		#undef FCMP
 		const int n_in = sizeof(in) / sizeof(in[0]);
-		for (int set = 0; set < 2; set++) {
-		const uint32 *ops = set ? ops_nan : ops_main;
-		const int n_ops = set ? sizeof(ops_nan) / sizeof(ops_nan[0]) : sizeof(ops_main) / sizeof(ops_main[0]);
-		const char *set_name = set ? "fp-nan" : "fp";
+		for (int set = 0; set < (int)(sizeof(sets) / sizeof(sets[0])); set++) {
+		const uint32 *ops = sets[set].ops;
+		const int n_ops = sets[set].n;	// At most 63: 16 bytes each below LS
+		const char *set_name = sets[set].name;
 			static const struct { uint32 fpscr; int round; const char *name; } modes[] = {
 				{ 0x00, FE_TONEAREST, "nearest" },
 				{ 0x80, FE_TONEAREST, "VE set" },
@@ -1683,8 +1710,9 @@ int sheepshaver_cpu::jit_self_test()
 				for (uint32 o = LS; o < out_size && ls_bad < 0; o += 4)
 					if (ReadMacInt32(out[0] + o) != ReadMacInt32(out[1] + o))
 						ls_bad = o;
-				// The NaN set: the interpreted result is the first NaN of frA,
-				// frB and frC, made quiet, sign kept, or else the default NaN
+				// The NaN sets: the interpreted result is the first NaN of frA,
+				// frB and frC, made quiet, sign kept, or else the default NaN.
+				// An operand an operation does not have is f0, here +0.
 				int rule_bad = -1;
 				uint64 rule_want = 0;
 				for (int k = 0; set && k < n_ops && rule_bad < 0; k++) {
