@@ -351,6 +351,14 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
 - Differences known on one host or way of running go in
   `tests/isa/exceptions.txt`, each with its reason. Never record a second
   baseline.
+- `SS_ISA_SHIFT=N` in the environment moves the test code and its memory
+  window N × 16 KB up. The baseline must still match: a result that
+  depends on where the code runs is a fault.
+- Every decode-table entry has rows or a reason in `isa_exclusions` (in
+  `isa_test.inc`); a new entry without either fails the check. Loads and
+  stores run aligned, misaligned and across a page; the interpreter leg
+  also fails if an instruction changes a register or memory it should
+  not.
 - Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
   and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
 

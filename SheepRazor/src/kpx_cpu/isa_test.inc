@@ -51,11 +51,17 @@
  *  The test detects change; it does not say which result is right.
  */
 
+#include <fenv.h>
 #include <string>
 #include <map>
 #include <vector>
 
 enum { ISA_WIN_SIZE = 0x400 };		// The memory window, around a 16 KB boundary
+
+// Guest addresses in low memory (mapped on every host, as RAM or as the
+// low-memory area): the target of the absolute branches, and the windows
+// of the rA = 0 shapes, whose address is the displacement itself or 0
+enum { ISA_ABS = 0x1000, ISA_LWIN = 0x1e00, ISA_ZWIN = 0 };
 
 // The state a case sets and reads back
 struct isa_state {
@@ -63,6 +69,13 @@ struct isa_state {
 	uint64 fpr[32];
 	uint32 vr[32][4];		// Words in guest order
 	uint32 cr, xer, lr, ctr, fpscr, vscr;
+	// The integer and FP rows' extra state: VRSAVE, the reservation (its
+	// address relative to the window), where the routine ended (0 at its
+	// own end; a branch's targets are 1 to 3; 0xff anywhere else) and the
+	// host's rounding mode, numbered as FPSCR[RN] numbers it (4 for none
+	// of the four), which mtfsf and its kind change. All 0 in the AltiVec
+	// rows, and not in their digest.
+	uint32 vrsave, rsv_valid, rsv_addr, exit, hostrn;
 	uint8 mem[ISA_WIN_SIZE];
 };
 
@@ -95,8 +108,10 @@ static uint64 isa_fnv_str(const char *s)
 	return h;
 }
 
-// The state's digest; bias[i] is taken from GPR i, which held an address
-static uint64 isa_digest(uint64 h, const isa_state &s, const uint32 *bias)
+// The state's digest; bias[i] is taken from GPR i, which held an address.
+// ext: an integer or FP row, whose extra state is always in the digest
+// (the AltiVec rows' digests are as they were before it existed).
+static uint64 isa_digest(uint64 h, const isa_state &s, const uint32 *bias, bool ext)
 {
 	for (int i = 0; i < 32; i++)
 		h = isa_fnv32(h, s.gpr[i] - bias[i]);
@@ -112,6 +127,11 @@ static uint64 isa_digest(uint64 h, const isa_state &s, const uint32 *bias)
 	h = isa_fnv32(h, s.fpscr); h = isa_fnv32(h, s.vscr);
 	for (int i = 0; i < ISA_WIN_SIZE; i++)
 		h = isa_fnv8(h, s.mem[i]);
+	if (ext || s.vrsave || s.rsv_valid || s.rsv_addr || s.exit || s.hostrn) {
+		h = isa_fnv32(h, s.vrsave); h = isa_fnv32(h, s.rsv_valid);
+		h = isa_fnv32(h, s.rsv_addr); h = isa_fnv32(h, s.exit);
+		h = isa_fnv32(h, s.hostrn);
+	}
 	return h;
 }
 
@@ -161,10 +181,77 @@ enum {
 	IL_DSS,			// STRM
 	IL_MFVSCR,		// vD
 	IL_MTVSCR,		// vB
+	// The integer, FP, load and store, branch, CR and SPR rows. Their
+	// operands' roles are in isa_roles.
+	IL_EXT_FIRST,
+	IL_G_DAB = IL_EXT_FIRST,	// rD, rA, rB
+	IL_G_DA,		// rD, rA
+	IL_G_DAI,		// rD, rA, SIMM
+	IL_G_DA0I,		// rD, rA|0, SIMM
+	IL_G_ASB,		// rA, rS, rB
+	IL_G_AS,		// rA, rS
+	IL_G_ASH,		// rA, rS, SH
+	IL_G_ASI,		// rA, rS, UIMM
+	IL_RLWINM,		// rA, rS, SH, MB, ME
+	IL_RLWIMI,		// the same, and rA is read
+	IL_RLWNM,		// rA, rS, rB, MB, ME
+	IL_CMP,			// crfD, rA, rB
+	IL_CMPI,		// crfD, rA, SIMM or UIMM
+	IL_CRL,			// crbD, crbA, crbB
+	IL_MCRF,		// crfD, crfS
+	IL_MCRXR,		// crfD
+	IL_GD,			// rD
+	IL_MFTB,		// rD, which holds a time: not compared
+	IL_MTCRF,		// FXM, rS
+	IL_MTSPR,		// rS
+	IL_MFFS,		// frD
+	IL_MTFSF,		// FM, frB
+	IL_MTFSFI,		// crfD, IMM
+	IL_MTFSB,		// crbD
+	IL_MCRFS,		// crfD, crfS
+	IL_F_DAB,		// frD, frA, frB
+	IL_F_DAC,		// frD, frA, frC
+	IL_F_DACB,		// frD, frA, frC, frB
+	IL_F_DB,		// frD, frB
+	IL_F_CMP,		// crfD, frA, frB
+	IL_LD, IL_LDU, IL_LDX, IL_LDUX,		// rD, d(rA|0) or (rA|0, rB); the u forms update rA
+	IL_ST, IL_STU, IL_STX, IL_STUX,		// rS
+	IL_FLD, IL_FLDU, IL_FLDX, IL_FLDUX,	// frD
+	IL_FST, IL_FSTU, IL_FSTX, IL_FSTUX,	// frS
+	IL_LWARX,		// rD, rA|0, rB
+	IL_STWCX,		// rS, rA|0, rB
+	IL_ECIWX,		// rD, rA|0, rB, but rD is never written here
+	IL_LMW, IL_STMW,	// rD to r31, d(rA|0)
+	IL_LSWI, IL_STSWI,	// rD and on, rA|0, NB
+	IL_LSWX, IL_STSWX,	// rD and on, rA|0, rB, XER's byte count
+	IL_CACHE,		// rA|0, rB: a 32-byte line
+	IL_NONE,		// no operands
+	IL_B,			// LI
+	IL_BC,			// BO, BI, BD
+	IL_BCLR,		// BO, BI
+	IL_BCCTR,		// BO, BI
+	IL_COUNT
 };
 
 // Immediates: each value gets its own routine
-enum { II_NONE, II_U2, II_U3, II_U4, II_U5, II_S5, II_SH4, II_STRM };
+enum {
+	II_NONE, II_U2, II_U3, II_U4, II_U5, II_S5, II_SH4, II_STRM,
+	II_SIMM,		// isa_edge16, as SIMM or UIMM
+	II_DISP,		// isa_disp; with rA = 0, an address in the low window
+	II_SH5,			// 0 to 31 in the rB field
+	II_RLW,			// isa_rlw: SH, MB, ME
+	II_RLWNM,		// isa_rlwnm: MB, ME
+	II_FXM, II_FM,	// isa_fxm, as mtcrf's FXM or mtfsf's FM
+	II_FSFI,		// isa_fsfi: crfD, IMM
+	II_FSB,			// 0 to 31: the FPSCR bit
+	II_NB,			// isa_nb
+	II_CRFS,		// 0 to 7
+	II_BRL,			// LI +0x40, -0x40
+	II_BRA,			// LI ISA_ABS
+	II_BCR,			// isa_bo13, each with BD +0x40 and -0x40
+	II_BCA,			// isa_bo13, BD ISA_ABS
+	II_BO13, II_BO7	// isa_bo13, isa_bo7
+};
 
 // Input classes
 enum { IC_EDGE, IC_RAND, IC_FP, IC_FPX, IC_ALIGN, IC_PAGE, IC_EA, IC_ANY, IC_COUNT };
@@ -177,6 +264,7 @@ struct isa_row {
 	const char *variant;	// Or NULL
 	uint32 op;				// The opcode with no operand fields
 	uint8 layout, imm, classes;
+	uint8 size;				// Bytes a load or store moves; a cache line's 32
 };
 
 #define ISA_V(xo)		((4u << 26) | (xo))
@@ -184,11 +272,22 @@ struct isa_row {
 #define ISA_CI			((1 << IC_EDGE) | (1 << IC_RAND))
 #define ISA_CF			((1 << IC_FP) | (1 << IC_FPX))
 #define ISA_CM			((1 << IC_ALIGN) | (1 << IC_PAGE))
+#define ISA_CR			(1 << IC_RAND)
+#define ISA_CB			(1 << IC_ANY)
+#define ISA_PO(p)		((uint32)(p) << 26)
+#define ISA_XL(xo)		((19u << 26) | ((xo) << 1))
+#define ISA_XF(xo)		((63u << 26) | ((xo) << 1))
+#define ISA_AS(xo)		((59u << 26) | ((xo) << 1))
+#define ISA_SPRF(n)		((((n) & 0x1f) << 16) | (((n) >> 5) << 11))
 #define ISA_ROW(n, xo, l, i, c)	{ n, NULL, ISA_V(xo), l, i, c }
 #define ISA_INT(n, xo)	ISA_ROW(n, xo, IL_DAB, II_NONE, ISA_CI)
 #define ISA_FP(n, xo)	ISA_ROW(n, xo, IL_DAB, II_NONE, ISA_CF)
 #define ISA_CMP(n, xo, c)	ISA_ROW(n, xo, IL_DAB, II_NONE, c), { n, ".", ISA_V(xo) | 0x400, IL_DAB, II_NONE, c }
 #define ISA_MEM(n, xo, l, c)	{ n, NULL, ISA_X(xo), l, II_NONE, c }
+#define ISA_E(n, v, op, l, i, c, sz)	{ n, v, op, l, i, c, sz }
+#define ISA_E2(n, op, l, i, c)	ISA_E(n, NULL, op, l, i, c, 0), ISA_E(n, ".", (op) | 1, l, i, c, 0)
+#define ISA_E4(n, op, l)		ISA_E2(n, op, l, II_NONE, ISA_CI), ISA_E(n, "o", (op) | 0x400, l, II_NONE, ISA_CI, 0), \
+								ISA_E(n, "o.", (op) | 0x401, l, II_NONE, ISA_CI, 0)
 
 static const isa_row isa_rows[] = {
 	// AltiVec: integer, two sources
@@ -268,6 +367,147 @@ static const isa_row isa_rows[] = {
 	// VSCR
 	ISA_ROW("mfvscr", 1540, IL_MFVSCR, II_NONE, 1 << IC_RAND),
 	ISA_ROW("mtvscr", 1604, IL_MTVSCR, II_NONE, 1 << IC_RAND),
+
+	// Integer arithmetic: without and with OE and Rc
+	ISA_E4("add", ISA_X(266), IL_G_DAB), ISA_E4("addc", ISA_X(10), IL_G_DAB), ISA_E4("adde", ISA_X(138), IL_G_DAB),
+	ISA_E4("divw", ISA_X(491), IL_G_DAB), ISA_E4("divwu", ISA_X(459), IL_G_DAB), ISA_E4("mullw", ISA_X(235), IL_G_DAB),
+	ISA_E4("subf", ISA_X(40), IL_G_DAB), ISA_E4("subfc", ISA_X(8), IL_G_DAB), ISA_E4("subfe", ISA_X(136), IL_G_DAB),
+	ISA_E4("addme", ISA_X(234), IL_G_DA), ISA_E4("addze", ISA_X(202), IL_G_DA), ISA_E4("neg", ISA_X(104), IL_G_DA),
+	ISA_E4("subfme", ISA_X(232), IL_G_DA), ISA_E4("subfze", ISA_X(200), IL_G_DA),
+	ISA_E2("mulhw", ISA_X(75), IL_G_DAB, II_NONE, ISA_CI), ISA_E2("mulhwu", ISA_X(11), IL_G_DAB, II_NONE, ISA_CI),
+	// With an immediate
+	ISA_E("addi", NULL, ISA_PO(14), IL_G_DA0I, II_SIMM, ISA_CI, 0),
+	ISA_E("addis", NULL, ISA_PO(15), IL_G_DA0I, II_SIMM, ISA_CI, 0),
+	ISA_E("addic", NULL, ISA_PO(12), IL_G_DAI, II_SIMM, ISA_CI, 0),
+	ISA_E("addic.", NULL, ISA_PO(13), IL_G_DAI, II_SIMM, ISA_CI, 0),
+	ISA_E("mulli", NULL, ISA_PO(7), IL_G_DAI, II_SIMM, ISA_CI, 0),
+	ISA_E("subfic", NULL, ISA_PO(8), IL_G_DAI, II_SIMM, ISA_CI, 0),
+	ISA_E("andi.", NULL, ISA_PO(28), IL_G_ASI, II_SIMM, ISA_CI, 0),
+	ISA_E("andis.", NULL, ISA_PO(29), IL_G_ASI, II_SIMM, ISA_CI, 0),
+	ISA_E("ori", NULL, ISA_PO(24), IL_G_ASI, II_SIMM, ISA_CI, 0),
+	ISA_E("oris", NULL, ISA_PO(25), IL_G_ASI, II_SIMM, ISA_CI, 0),
+	ISA_E("xori", NULL, ISA_PO(26), IL_G_ASI, II_SIMM, ISA_CI, 0),
+	ISA_E("xoris", NULL, ISA_PO(27), IL_G_ASI, II_SIMM, ISA_CI, 0),
+	// Logical, shifts and rotates, without and with Rc
+	ISA_E2("and", ISA_X(28), IL_G_ASB, II_NONE, ISA_CI), ISA_E2("andc", ISA_X(60), IL_G_ASB, II_NONE, ISA_CI),
+	ISA_E2("eqv", ISA_X(284), IL_G_ASB, II_NONE, ISA_CI), ISA_E2("nand", ISA_X(476), IL_G_ASB, II_NONE, ISA_CI),
+	ISA_E2("nor", ISA_X(124), IL_G_ASB, II_NONE, ISA_CI), ISA_E2("or", ISA_X(444), IL_G_ASB, II_NONE, ISA_CI),
+	ISA_E2("orc", ISA_X(412), IL_G_ASB, II_NONE, ISA_CI), ISA_E2("xor", ISA_X(316), IL_G_ASB, II_NONE, ISA_CI),
+	ISA_E2("slw", ISA_X(24), IL_G_ASB, II_NONE, ISA_CI), ISA_E2("srw", ISA_X(536), IL_G_ASB, II_NONE, ISA_CI),
+	ISA_E2("sraw", ISA_X(792), IL_G_ASB, II_NONE, ISA_CI),
+	ISA_E2("cntlzw", ISA_X(26), IL_G_AS, II_NONE, ISA_CI), ISA_E2("extsb", ISA_X(954), IL_G_AS, II_NONE, ISA_CI),
+	ISA_E2("extsh", ISA_X(922), IL_G_AS, II_NONE, ISA_CI),
+	ISA_E2("srawi", ISA_X(824), IL_G_ASH, II_SH5, ISA_CI),
+	ISA_E2("rlwinm", ISA_PO(21), IL_RLWINM, II_RLW, ISA_CI), ISA_E2("rlwimi", ISA_PO(20), IL_RLWIMI, II_RLW, ISA_CI),
+	ISA_E2("rlwnm", ISA_PO(23), IL_RLWNM, II_RLWNM, ISA_CI),
+	// Compares
+	ISA_E("cmp", NULL, ISA_X(0), IL_CMP, II_NONE, ISA_CI, 0), ISA_E("cmpl", NULL, ISA_X(32), IL_CMP, II_NONE, ISA_CI, 0),
+	ISA_E("cmpi", NULL, ISA_PO(11), IL_CMPI, II_SIMM, ISA_CI, 0),
+	ISA_E("cmpli", NULL, ISA_PO(10), IL_CMPI, II_SIMM, ISA_CI, 0),
+	// CR
+	ISA_E("crand", NULL, ISA_XL(257), IL_CRL, II_NONE, ISA_CR, 0), ISA_E("crandc", NULL, ISA_XL(129), IL_CRL, II_NONE, ISA_CR, 0),
+	ISA_E("creqv", NULL, ISA_XL(289), IL_CRL, II_NONE, ISA_CR, 0), ISA_E("crnand", NULL, ISA_XL(225), IL_CRL, II_NONE, ISA_CR, 0),
+	ISA_E("crnor", NULL, ISA_XL(33), IL_CRL, II_NONE, ISA_CR, 0), ISA_E("cror", NULL, ISA_XL(449), IL_CRL, II_NONE, ISA_CR, 0),
+	ISA_E("crorc", NULL, ISA_XL(417), IL_CRL, II_NONE, ISA_CR, 0), ISA_E("crxor", NULL, ISA_XL(193), IL_CRL, II_NONE, ISA_CR, 0),
+	ISA_E("mcrf", NULL, ISA_XL(0), IL_MCRF, II_CRFS, ISA_CR, 0),
+	ISA_E("mcrxr", NULL, ISA_X(512), IL_MCRXR, II_NONE, ISA_CR, 0),
+	ISA_E("mfcr", NULL, ISA_X(19), IL_GD, II_NONE, ISA_CR, 0),
+	ISA_E("mtcrf", NULL, ISA_X(144), IL_MTCRF, II_FXM, ISA_CR, 0),
+	// SPRs, the MSR and the time base: one row for each register
+	ISA_E("mfmsr", NULL, ISA_X(83), IL_GD, II_NONE, ISA_CR, 0),
+	ISA_E("mfspr", "xer", ISA_X(339) | ISA_SPRF(1), IL_GD, II_NONE, ISA_CR, 0),
+	ISA_E("mfspr", "lr", ISA_X(339) | ISA_SPRF(8), IL_GD, II_NONE, ISA_CR, 0),
+	ISA_E("mfspr", "ctr", ISA_X(339) | ISA_SPRF(9), IL_GD, II_NONE, ISA_CR, 0),
+	ISA_E("mfspr", "dec", ISA_X(339) | ISA_SPRF(22), IL_GD, II_NONE, ISA_CR, 0),
+	ISA_E("mfspr", "sdr1", ISA_X(339) | ISA_SPRF(25), IL_GD, II_NONE, ISA_CR, 0),
+	ISA_E("mfspr", "vrsave", ISA_X(339) | ISA_SPRF(256), IL_GD, II_NONE, ISA_CR, 0),
+	ISA_E("mfspr", "sprg0", ISA_X(339) | ISA_SPRF(272), IL_GD, II_NONE, ISA_CR, 0),
+	ISA_E("mfspr", "pvr", ISA_X(339) | ISA_SPRF(287), IL_GD, II_NONE, ISA_CR, 0),
+	ISA_E("mfspr", "hid0", ISA_X(339) | ISA_SPRF(1008), IL_GD, II_NONE, ISA_CR, 0),
+	ISA_E("mtspr", "xer", ISA_X(467) | ISA_SPRF(1), IL_MTSPR, II_NONE, ISA_CR, 0),
+	ISA_E("mtspr", "lr", ISA_X(467) | ISA_SPRF(8), IL_MTSPR, II_NONE, ISA_CR, 0),
+	ISA_E("mtspr", "ctr", ISA_X(467) | ISA_SPRF(9), IL_MTSPR, II_NONE, ISA_CR, 0),
+	ISA_E("mtspr", "dec", ISA_X(467) | ISA_SPRF(22), IL_MTSPR, II_NONE, ISA_CR, 0),
+	ISA_E("mtspr", "vrsave", ISA_X(467) | ISA_SPRF(256), IL_MTSPR, II_NONE, ISA_CR, 0),
+	ISA_E("mtspr", "sprg0", ISA_X(467) | ISA_SPRF(272), IL_MTSPR, II_NONE, ISA_CR, 0),
+	ISA_E("mftb", "tbl", ISA_X(371) | ISA_SPRF(268), IL_MFTB, II_NONE, ISA_CR, 0),
+	ISA_E("mftb", "tbu", ISA_X(371) | ISA_SPRF(269), IL_MFTB, II_NONE, ISA_CR, 0),
+	// FPSCR
+	ISA_E2("mffs", ISA_XF(583), IL_MFFS, II_NONE, ISA_CR), ISA_E2("mtfsf", ISA_XF(711), IL_MTFSF, II_FM, ISA_CR),
+	ISA_E2("mtfsfi", ISA_XF(134), IL_MTFSFI, II_FSFI, ISA_CR),
+	ISA_E2("mtfsb0", ISA_XF(70), IL_MTFSB, II_FSB, ISA_CR), ISA_E2("mtfsb1", ISA_XF(38), IL_MTFSB, II_FSB, ISA_CR),
+	ISA_E("mcrfs", NULL, ISA_XF(64), IL_MCRFS, II_CRFS, ISA_CR, 0),
+	// Floating point, without and with Rc
+	ISA_E2("fadd", ISA_XF(21), IL_F_DAB, II_NONE, ISA_CF), ISA_E2("fadds", ISA_AS(21), IL_F_DAB, II_NONE, ISA_CF),
+	ISA_E2("fsub", ISA_XF(20), IL_F_DAB, II_NONE, ISA_CF), ISA_E2("fsubs", ISA_AS(20), IL_F_DAB, II_NONE, ISA_CF),
+	ISA_E2("fdiv", ISA_XF(18), IL_F_DAB, II_NONE, ISA_CF), ISA_E2("fdivs", ISA_AS(18), IL_F_DAB, II_NONE, ISA_CF),
+	ISA_E2("fmul", ISA_XF(25), IL_F_DAC, II_NONE, ISA_CF), ISA_E2("fmuls", ISA_AS(25), IL_F_DAC, II_NONE, ISA_CF),
+	ISA_E2("fmadd", ISA_XF(29), IL_F_DACB, II_NONE, ISA_CF), ISA_E2("fmadds", ISA_AS(29), IL_F_DACB, II_NONE, ISA_CF),
+	ISA_E2("fmsub", ISA_XF(28), IL_F_DACB, II_NONE, ISA_CF), ISA_E2("fmsubs", ISA_AS(28), IL_F_DACB, II_NONE, ISA_CF),
+	ISA_E2("fnmadd", ISA_XF(31), IL_F_DACB, II_NONE, ISA_CF), ISA_E2("fnmadds", ISA_AS(31), IL_F_DACB, II_NONE, ISA_CF),
+	ISA_E2("fnmsub", ISA_XF(30), IL_F_DACB, II_NONE, ISA_CF), ISA_E2("fnmsubs", ISA_AS(30), IL_F_DACB, II_NONE, ISA_CF),
+	ISA_E2("fsel", ISA_XF(23), IL_F_DACB, II_NONE, ISA_CF),
+	ISA_E2("fabs", ISA_XF(264), IL_F_DB, II_NONE, ISA_CF), ISA_E2("fmr", ISA_XF(72), IL_F_DB, II_NONE, ISA_CF),
+	ISA_E2("fnabs", ISA_XF(136), IL_F_DB, II_NONE, ISA_CF), ISA_E2("fneg", ISA_XF(40), IL_F_DB, II_NONE, ISA_CF),
+	ISA_E2("frsp", ISA_XF(12), IL_F_DB, II_NONE, ISA_CF), ISA_E2("fctiw", ISA_XF(14), IL_F_DB, II_NONE, ISA_CF),
+	ISA_E2("fctiwz", ISA_XF(15), IL_F_DB, II_NONE, ISA_CF), ISA_E2("fres", ISA_AS(24), IL_F_DB, II_NONE, ISA_CF),
+	ISA_E2("frsqrte", ISA_XF(26), IL_F_DB, II_NONE, ISA_CF),
+	ISA_E("fcmpu", NULL, ISA_XF(0), IL_F_CMP, II_NONE, ISA_CF, 0),
+	ISA_E("fcmpo", NULL, ISA_XF(32), IL_F_CMP, II_NONE, ISA_CF, 0),
+	// Integer loads and stores
+	ISA_E("lbz", NULL, ISA_PO(34), IL_LD, II_DISP, ISA_CM, 1), ISA_E("lhz", NULL, ISA_PO(40), IL_LD, II_DISP, ISA_CM, 2),
+	ISA_E("lha", NULL, ISA_PO(42), IL_LD, II_DISP, ISA_CM, 2), ISA_E("lwz", NULL, ISA_PO(32), IL_LD, II_DISP, ISA_CM, 4),
+	ISA_E("lbzu", NULL, ISA_PO(35), IL_LDU, II_DISP, ISA_CM, 1), ISA_E("lhzu", NULL, ISA_PO(41), IL_LDU, II_DISP, ISA_CM, 2),
+	ISA_E("lhau", NULL, ISA_PO(43), IL_LDU, II_DISP, ISA_CM, 2), ISA_E("lwzu", NULL, ISA_PO(33), IL_LDU, II_DISP, ISA_CM, 4),
+	ISA_E("lbzx", NULL, ISA_X(87), IL_LDX, II_NONE, ISA_CM, 1), ISA_E("lhzx", NULL, ISA_X(279), IL_LDX, II_NONE, ISA_CM, 2),
+	ISA_E("lhax", NULL, ISA_X(343), IL_LDX, II_NONE, ISA_CM, 2), ISA_E("lwzx", NULL, ISA_X(23), IL_LDX, II_NONE, ISA_CM, 4),
+	ISA_E("lhbrx", NULL, ISA_X(790), IL_LDX, II_NONE, ISA_CM, 2), ISA_E("lwbrx", NULL, ISA_X(534), IL_LDX, II_NONE, ISA_CM, 4),
+	ISA_E("lbzux", NULL, ISA_X(119), IL_LDUX, II_NONE, ISA_CM, 1), ISA_E("lhzux", NULL, ISA_X(311), IL_LDUX, II_NONE, ISA_CM, 2),
+	ISA_E("lhaux", NULL, ISA_X(375), IL_LDUX, II_NONE, ISA_CM, 2), ISA_E("lwzux", NULL, ISA_X(55), IL_LDUX, II_NONE, ISA_CM, 4),
+	ISA_E("stb", NULL, ISA_PO(38), IL_ST, II_DISP, ISA_CM, 1), ISA_E("sth", NULL, ISA_PO(44), IL_ST, II_DISP, ISA_CM, 2),
+	ISA_E("stw", NULL, ISA_PO(36), IL_ST, II_DISP, ISA_CM, 4),
+	ISA_E("stbu", NULL, ISA_PO(39), IL_STU, II_DISP, ISA_CM, 1), ISA_E("sthu", NULL, ISA_PO(45), IL_STU, II_DISP, ISA_CM, 2),
+	ISA_E("stwu", NULL, ISA_PO(37), IL_STU, II_DISP, ISA_CM, 4),
+	ISA_E("stbx", NULL, ISA_X(215), IL_STX, II_NONE, ISA_CM, 1), ISA_E("sthx", NULL, ISA_X(407), IL_STX, II_NONE, ISA_CM, 2),
+	ISA_E("stwx", NULL, ISA_X(151), IL_STX, II_NONE, ISA_CM, 4), ISA_E("sthbrx", NULL, ISA_X(918), IL_STX, II_NONE, ISA_CM, 2),
+	ISA_E("stwbrx", NULL, ISA_X(662), IL_STX, II_NONE, ISA_CM, 4),
+	ISA_E("stbux", NULL, ISA_X(247), IL_STUX, II_NONE, ISA_CM, 1), ISA_E("sthux", NULL, ISA_X(439), IL_STUX, II_NONE, ISA_CM, 2),
+	ISA_E("stwux", NULL, ISA_X(183), IL_STUX, II_NONE, ISA_CM, 4),
+	ISA_E("lmw", NULL, ISA_PO(46), IL_LMW, II_DISP, ISA_CM, 0), ISA_E("stmw", NULL, ISA_PO(47), IL_STMW, II_DISP, ISA_CM, 0),
+	ISA_E("lswi", NULL, ISA_X(597), IL_LSWI, II_NB, ISA_CM, 0), ISA_E("stswi", NULL, ISA_X(725), IL_STSWI, II_NB, ISA_CM, 0),
+	ISA_E("lswx", NULL, ISA_X(533), IL_LSWX, II_NONE, ISA_CM, 0), ISA_E("stswx", NULL, ISA_X(661), IL_STSWX, II_NONE, ISA_CM, 0),
+	ISA_E("lwarx", NULL, ISA_X(20), IL_LWARX, II_NONE, ISA_CM, 4),
+	ISA_E("stwcx.", NULL, ISA_X(150) | 1, IL_STWCX, II_NONE, ISA_CM, 4),
+	ISA_E("eciwx", NULL, ISA_X(310), IL_ECIWX, II_NONE, ISA_CM, 4),
+	ISA_E("ecowx", NULL, ISA_X(438), IL_STX, II_NONE, ISA_CM, 4),
+	// FP loads and stores
+	ISA_E("lfs", NULL, ISA_PO(48), IL_FLD, II_DISP, ISA_CM, 4), ISA_E("lfd", NULL, ISA_PO(50), IL_FLD, II_DISP, ISA_CM, 8),
+	ISA_E("lfsu", NULL, ISA_PO(49), IL_FLDU, II_DISP, ISA_CM, 4), ISA_E("lfdu", NULL, ISA_PO(51), IL_FLDU, II_DISP, ISA_CM, 8),
+	ISA_E("lfsx", NULL, ISA_X(535), IL_FLDX, II_NONE, ISA_CM, 4), ISA_E("lfdx", NULL, ISA_X(599), IL_FLDX, II_NONE, ISA_CM, 8),
+	ISA_E("lfsux", NULL, ISA_X(567), IL_FLDUX, II_NONE, ISA_CM, 4), ISA_E("lfdux", NULL, ISA_X(631), IL_FLDUX, II_NONE, ISA_CM, 8),
+	ISA_E("stfs", NULL, ISA_PO(52), IL_FST, II_DISP, ISA_CM, 4), ISA_E("stfd", NULL, ISA_PO(54), IL_FST, II_DISP, ISA_CM, 8),
+	ISA_E("stfsu", NULL, ISA_PO(53), IL_FSTU, II_DISP, ISA_CM, 4), ISA_E("stfdu", NULL, ISA_PO(55), IL_FSTU, II_DISP, ISA_CM, 8),
+	ISA_E("stfsx", NULL, ISA_X(663), IL_FSTX, II_NONE, ISA_CM, 4), ISA_E("stfdx", NULL, ISA_X(727), IL_FSTX, II_NONE, ISA_CM, 8),
+	ISA_E("stfiwx", NULL, ISA_X(983), IL_FSTX, II_NONE, ISA_CM, 4),
+	ISA_E("stfsux", NULL, ISA_X(695), IL_FSTUX, II_NONE, ISA_CM, 4), ISA_E("stfdux", NULL, ISA_X(759), IL_FSTUX, II_NONE, ISA_CM, 8),
+	// Cache lines; only dcbz changes anything here
+	ISA_E("dcbz", NULL, ISA_X(1014), IL_CACHE, II_NONE, ISA_CM, 32),
+	ISA_E("dcba", NULL, ISA_X(758), IL_CACHE, II_NONE, ISA_CR, 32), ISA_E("dcbf", NULL, ISA_X(86), IL_CACHE, II_NONE, ISA_CR, 32),
+	ISA_E("dcbi", NULL, ISA_X(470), IL_CACHE, II_NONE, ISA_CR, 32), ISA_E("dcbst", NULL, ISA_X(54), IL_CACHE, II_NONE, ISA_CR, 32),
+	ISA_E("dcbt", NULL, ISA_X(278), IL_CACHE, II_NONE, ISA_CR, 32),
+	ISA_E("dcbtst", NULL, ISA_X(246), IL_CACHE, II_NONE, ISA_CR, 32),
+	ISA_E("icbi", NULL, ISA_X(982), IL_CACHE, II_NONE, ISA_CR, 32),
+	ISA_E("eieio", NULL, ISA_X(854), IL_NONE, II_NONE, ISA_CR, 0), ISA_E("sync", NULL, ISA_X(598), IL_NONE, II_NONE, ISA_CR, 0),
+	ISA_E("isync", NULL, ISA_XL(150), IL_NONE, II_NONE, ISA_CR, 0),
+	// Branches: AA and LK variants
+	ISA_E("b", NULL, ISA_PO(18), IL_B, II_BRL, ISA_CR, 0), ISA_E("b", "l", ISA_PO(18) | 1, IL_B, II_BRL, ISA_CR, 0),
+	ISA_E("b", "a", ISA_PO(18) | 2, IL_B, II_BRA, ISA_CR, 0), ISA_E("b", "la", ISA_PO(18) | 3, IL_B, II_BRA, ISA_CR, 0),
+	ISA_E("bc", NULL, ISA_PO(16), IL_BC, II_BCR, ISA_CR, 0), ISA_E("bc", "l", ISA_PO(16) | 1, IL_BC, II_BCR, ISA_CR, 0),
+	ISA_E("bc", "a", ISA_PO(16) | 2, IL_BC, II_BCA, ISA_CR, 0), ISA_E("bc", "la", ISA_PO(16) | 3, IL_BC, II_BCA, ISA_CR, 0),
+	ISA_E("bclr", NULL, ISA_XL(16), IL_BCLR, II_BO13, ISA_CR, 0),
+	ISA_E("bclr", "l", ISA_XL(16) | 1, IL_BCLR, II_BO13, ISA_CR, 0),
+	ISA_E("bcctr", NULL, ISA_XL(528), IL_BCCTR, II_BO7, ISA_CR, 0),
+	ISA_E("bcctr", "l", ISA_XL(528) | 1, IL_BCCTR, II_BO7, ISA_CR, 0),
 };
 
 #undef ISA_ROW
@@ -275,14 +515,112 @@ static const isa_row isa_rows[] = {
 #undef ISA_FP
 #undef ISA_CMP
 #undef ISA_MEM
+#undef ISA_E
+#undef ISA_E2
+#undef ISA_E4
 
 // Decode-table entries with no row, and why
 static const struct { const char *name, *reason; } isa_exclusions[] = {
 	{ "invalid", "not an instruction: the decoder's entry for unknown opcodes" },
 	{ "sheep", "the emulator's own opcode; its EXEC_RETURN form ends every routine here" },
+	{ "sc", "the interpreter runs it as an illegal instruction and then steps 4 more, so it skips the "
+	  "instruction after it; under SheepShaver the guest never runs sc" },
 };
 
+// The roles of the integer and FP rows' operand fields
+enum {
+	FR_NO,			// Not a register, or not there
+	FR_GS,			// A GPR read
+	FR_GD,			// A GPR written
+	FR_GSD,			// A GPR read and written
+	FR_GS0,			// rA|0, a value
+	FR_GA0,			// rA|0, an address
+	FR_GAU,			// rA, an address, written with the effective address
+	FR_GX,			// rB, an address
+	FR_GR,			// The first GPR of a range written
+	FR_GRS,			// The first GPR of a range read
+	FR_FS,			// An FPR read
+	FR_FD			// An FPR written
+};
+
+// How they reach memory
+enum { MK_NONE, MK_D, MK_X, MK_MULT, MK_STRI, MK_STRX };
+
+// For each layout from IL_EXT_FIRST: the roles of the fields d, a, b
+// and c, then MK_*
+static const uint8 isa_roles[IL_COUNT - IL_EXT_FIRST][5] = {
+	{ FR_GD, FR_GS, FR_GS, FR_NO, MK_NONE },		// G_DAB
+	{ FR_GD, FR_GS, FR_NO, FR_NO, MK_NONE },		// G_DA
+	{ FR_GD, FR_GS, FR_NO, FR_NO, MK_NONE },		// G_DAI
+	{ FR_GD, FR_GS0, FR_NO, FR_NO, MK_NONE },		// G_DA0I
+	{ FR_GS, FR_GD, FR_GS, FR_NO, MK_NONE },		// G_ASB
+	{ FR_GS, FR_GD, FR_NO, FR_NO, MK_NONE },		// G_AS
+	{ FR_GS, FR_GD, FR_NO, FR_NO, MK_NONE },		// G_ASH
+	{ FR_GS, FR_GD, FR_NO, FR_NO, MK_NONE },		// G_ASI
+	{ FR_GS, FR_GD, FR_NO, FR_NO, MK_NONE },		// RLWINM
+	{ FR_GS, FR_GSD, FR_NO, FR_NO, MK_NONE },		// RLWIMI
+	{ FR_GS, FR_GD, FR_GS, FR_NO, MK_NONE },		// RLWNM
+	{ FR_NO, FR_GS, FR_GS, FR_NO, MK_NONE },		// CMP
+	{ FR_NO, FR_GS, FR_NO, FR_NO, MK_NONE },		// CMPI
+	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// CRL
+	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// MCRF
+	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// MCRXR
+	{ FR_GD, FR_NO, FR_NO, FR_NO, MK_NONE },		// GD
+	{ FR_GD, FR_NO, FR_NO, FR_NO, MK_NONE },		// MFTB
+	{ FR_GS, FR_NO, FR_NO, FR_NO, MK_NONE },		// MTCRF
+	{ FR_GS, FR_NO, FR_NO, FR_NO, MK_NONE },		// MTSPR
+	{ FR_FD, FR_NO, FR_NO, FR_NO, MK_NONE },		// MFFS
+	{ FR_NO, FR_NO, FR_FS, FR_NO, MK_NONE },		// MTFSF
+	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// MTFSFI
+	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// MTFSB
+	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// MCRFS
+	{ FR_FD, FR_FS, FR_FS, FR_NO, MK_NONE },		// F_DAB
+	{ FR_FD, FR_FS, FR_NO, FR_FS, MK_NONE },		// F_DAC
+	{ FR_FD, FR_FS, FR_FS, FR_FS, MK_NONE },		// F_DACB
+	{ FR_FD, FR_NO, FR_FS, FR_NO, MK_NONE },		// F_DB
+	{ FR_NO, FR_FS, FR_FS, FR_NO, MK_NONE },		// F_CMP
+	{ FR_GD, FR_GA0, FR_NO, FR_NO, MK_D },			// LD
+	{ FR_GD, FR_GAU, FR_NO, FR_NO, MK_D },			// LDU
+	{ FR_GD, FR_GA0, FR_GX, FR_NO, MK_X },			// LDX
+	{ FR_GD, FR_GAU, FR_GX, FR_NO, MK_X },			// LDUX
+	{ FR_GS, FR_GA0, FR_NO, FR_NO, MK_D },			// ST
+	{ FR_GS, FR_GAU, FR_NO, FR_NO, MK_D },			// STU
+	{ FR_GS, FR_GA0, FR_GX, FR_NO, MK_X },			// STX
+	{ FR_GS, FR_GAU, FR_GX, FR_NO, MK_X },			// STUX
+	{ FR_FD, FR_GA0, FR_NO, FR_NO, MK_D },			// FLD
+	{ FR_FD, FR_GAU, FR_NO, FR_NO, MK_D },			// FLDU
+	{ FR_FD, FR_GA0, FR_GX, FR_NO, MK_X },			// FLDX
+	{ FR_FD, FR_GAU, FR_GX, FR_NO, MK_X },			// FLDUX
+	{ FR_FS, FR_GA0, FR_NO, FR_NO, MK_D },			// FST
+	{ FR_FS, FR_GAU, FR_NO, FR_NO, MK_D },			// FSTU
+	{ FR_FS, FR_GA0, FR_GX, FR_NO, MK_X },			// FSTX
+	{ FR_FS, FR_GAU, FR_GX, FR_NO, MK_X },			// FSTUX
+	{ FR_GD, FR_GA0, FR_GX, FR_NO, MK_X },			// LWARX
+	{ FR_GS, FR_GA0, FR_GX, FR_NO, MK_X },			// STWCX
+	{ FR_GD, FR_GA0, FR_GX, FR_NO, MK_X },			// ECIWX
+	{ FR_GR, FR_GA0, FR_NO, FR_NO, MK_MULT },		// LMW
+	{ FR_GRS, FR_GA0, FR_NO, FR_NO, MK_MULT },		// STMW
+	{ FR_GR, FR_GA0, FR_NO, FR_NO, MK_STRI },		// LSWI
+	{ FR_GRS, FR_GA0, FR_NO, FR_NO, MK_STRI },		// STSWI
+	{ FR_GR, FR_GA0, FR_GX, FR_NO, MK_STRX },		// LSWX
+	{ FR_GRS, FR_GA0, FR_GX, FR_NO, MK_STRX },		// STSWX
+	{ FR_NO, FR_GA0, FR_GX, FR_NO, MK_X },			// CACHE
+	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// NONE
+	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// B
+	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// BC
+	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// BCLR
+	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// BCCTR
+};
+
+static inline bool isa_ext(const isa_row &r) { return r.layout >= IL_EXT_FIRST; }
+static inline const uint8 *isa_role(const isa_row &r) { return isa_roles[r.layout - IL_EXT_FIRST]; }
+static inline bool isa_branch(const isa_row &r) { return r.layout >= IL_B && r.layout <= IL_BCCTR; }
+static inline bool isa_fp_load(const isa_row &r) { return r.layout >= IL_FLD && r.layout <= IL_FLDUX; }
+static inline bool isa_fp_store(const isa_row &r) { return r.layout >= IL_FST && r.layout <= IL_FSTUX; }
+
 // Register shapes: VR numbers (GPR numbers for rA and rB), -1 for none.
+// In the integer and FP rows, the numbers that go in the fields d, a, b
+// and c, as isa_roles says (a CR field n is 4n, as crfD is written).
 // r29 is kept for the long routine.
 struct isa_shape { const char *name; int d, a, b, c; };
 static const isa_shape isa_shapes_dab[] = {
@@ -304,32 +642,179 @@ static const isa_shape isa_shapes_mem[] = {
 };
 static const isa_shape isa_shapes_dst[] = { { "distinct", -1, 3, 4, -1 }, { "hi", -1, 31, 30, -1 } };
 static const isa_shape isa_shapes_none[] = { { "-", -1, -1, -1, -1 } };
+// The integer and FP rows'
+static const isa_shape isa_shapes_da[] = {
+	{ "distinct", 5, 3, -1, -1 }, { "hi", 31, 0, -1, -1 }, { "d=a", 3, 3, -1, -1 },
+};
+static const isa_shape isa_shapes_da0[] = {
+	{ "distinct", 5, 3, -1, -1 }, { "hi", 31, 30, -1, -1 }, { "d=a", 3, 3, -1, -1 }, { "a=0", 5, 0, -1, -1 },
+};
+static const isa_shape isa_shapes_cmp[] = {
+	{ "cr0", 0, 3, 4, -1 }, { "cr7", 28, 31, 0, -1 }, { "cr3,a=b", 12, 5, 5, -1 }, { "cr1", 4, 30, 28, -1 },
+};
+static const isa_shape isa_shapes_cmpi[] = { { "cr0", 0, 3, -1, -1 }, { "cr7", 28, 31, -1, -1 }, { "cr5", 20, 0, -1, -1 } };
+static const isa_shape isa_shapes_crl[] = {
+	{ "distinct", 1, 6, 13, -1 }, { "hi", 31, 0, 30, -1 }, { "d=a", 6, 6, 13, -1 }, { "d=b", 13, 6, 13, -1 },
+	{ "a=b", 2, 9, 9, -1 }, { "d=a=b", 9, 9, 9, -1 }, { "cr0", 0, 1, 3, -1 },
+};
+static const isa_shape isa_shapes_crf[] = { { "cr0", 0, -1, -1, -1 }, { "cr7", 28, -1, -1, -1 }, { "cr3", 12, -1, -1, -1 } };
+static const isa_shape isa_shapes_reg[] = { { "5", 5, -1, -1, -1 }, { "31", 31, -1, -1, -1 }, { "0", 0, -1, -1, -1 } };
+static const isa_shape isa_shapes_dac[] = {
+	{ "distinct", 5, 3, -1, 6 }, { "hi", 31, 0, -1, 30 }, { "d=a", 3, 3, -1, 6 }, { "d=c", 6, 3, -1, 6 },
+	{ "a=c", 5, 3, -1, 3 }, { "d=a=c", 3, 3, -1, 3 },
+};
+static const isa_shape isa_shapes_ld[] = {
+	{ "distinct", 5, 3, -1, -1 }, { "hi", 31, 30, -1, -1 }, { "d=a", 3, 3, -1, -1 }, { "a=0", 5, 0, -1, -1 },
+};
+static const isa_shape isa_shapes_st[] = { { "distinct", 5, 3, -1, -1 }, { "hi", 31, 30, -1, -1 }, { "a=0", 5, 0, -1, -1 } };
+static const isa_shape isa_shapes_upd[] = { { "distinct", 5, 3, -1, -1 }, { "hi", 31, 30, -1, -1 } };
+static const isa_shape isa_shapes_ldx[] = {
+	{ "distinct", 5, 3, 4, -1 }, { "hi", 31, 30, 28, -1 }, { "d=a", 3, 3, 4, -1 }, { "d=b", 4, 3, 4, -1 },
+	{ "a=0", 5, 0, 4, -1 },
+};
+static const isa_shape isa_shapes_stx[] = { { "distinct", 5, 3, 4, -1 }, { "hi", 31, 30, 28, -1 }, { "a=0", 5, 0, 4, -1 } };
+static const isa_shape isa_shapes_ldux[] = { { "distinct", 5, 3, 4, -1 }, { "hi", 31, 30, 28, -1 }, { "d=b", 4, 3, 4, -1 } };
+static const isa_shape isa_shapes_stux[] = { { "distinct", 5, 3, 4, -1 }, { "hi", 31, 30, 28, -1 } };
+static const isa_shape isa_shapes_mult[] = {
+	{ "r26", 26, 3, -1, -1 }, { "r31", 31, 30, -1, -1 }, { "r8", 8, 3, -1, -1 }, { "a=0", 8, 0, -1, -1 },
+};
+static const isa_shape isa_shapes_stri[] = { { "r5", 5, 3, -1, -1 }, { "wrap", 30, 10, -1, -1 }, { "a=0", 5, 0, -1, -1 } };
+static const isa_shape isa_shapes_strx[] = { { "r5", 5, 3, 4, -1 }, { "wrap", 30, 10, 11, -1 }, { "a=0", 5, 0, 4, -1 } };
+static const isa_shape isa_shapes_cache[] = { { "distinct", -1, 3, 4, -1 }, { "hi", -1, 30, 28, -1 }, { "a=0", -1, 0, 4, -1 } };
+static const isa_shape isa_shapes_bi[] = {
+	{ "bi0", -1, 0, -1, -1 }, { "bi2", -1, 2, -1, -1 }, { "bi3", -1, 3, -1, -1 }, { "bi6", -1, 6, -1, -1 },
+	{ "bi13", -1, 13, -1, -1 }, { "bi31", -1, 31, -1, -1 },
+};
 
 #define ISA_N(a) ((int)(sizeof(a) / sizeof(a[0])))
 
 static const isa_shape *isa_layout_shapes(int layout, int *n)
 {
+#define ISA_SH(a) *n = ISA_N(a); return a
 	switch (layout) {
-	case IL_DAB: case IL_SLDOI: *n = ISA_N(isa_shapes_dab); return isa_shapes_dab;
-	case IL_DB: case IL_DUB: *n = ISA_N(isa_shapes_db); return isa_shapes_db;
-	case IL_DABC: *n = ISA_N(isa_shapes_dabc); return isa_shapes_dabc;
-	case IL_DSI: case IL_MFVSCR: *n = ISA_N(isa_shapes_d); return isa_shapes_d;
-	case IL_MTVSCR: *n = ISA_N(isa_shapes_b); return isa_shapes_b;
-	case IL_LOAD: case IL_STORE: case IL_LVS: *n = ISA_N(isa_shapes_mem); return isa_shapes_mem;
-	case IL_DST: *n = ISA_N(isa_shapes_dst); return isa_shapes_dst;
-	default: *n = ISA_N(isa_shapes_none); return isa_shapes_none;
+	case IL_DAB: case IL_SLDOI: case IL_G_DAB: case IL_G_ASB: case IL_RLWNM: case IL_F_DAB: ISA_SH(isa_shapes_dab);
+	case IL_DB: case IL_DUB: case IL_F_DB: ISA_SH(isa_shapes_db);
+	case IL_DABC: case IL_F_DACB: ISA_SH(isa_shapes_dabc);
+	case IL_DSI: case IL_MFVSCR: ISA_SH(isa_shapes_d);
+	case IL_MTVSCR: case IL_MTFSF: ISA_SH(isa_shapes_b);
+	case IL_LOAD: case IL_STORE: case IL_LVS: ISA_SH(isa_shapes_mem);
+	case IL_DST: ISA_SH(isa_shapes_dst);
+	case IL_G_DA: case IL_G_DAI: case IL_G_AS: case IL_G_ASH: case IL_G_ASI: case IL_RLWINM: case IL_RLWIMI:
+		ISA_SH(isa_shapes_da);
+	case IL_G_DA0I: ISA_SH(isa_shapes_da0);
+	case IL_CMP: case IL_F_CMP: ISA_SH(isa_shapes_cmp);
+	case IL_CMPI: ISA_SH(isa_shapes_cmpi);
+	case IL_CRL: ISA_SH(isa_shapes_crl);
+	case IL_MCRF: case IL_MCRXR: case IL_MCRFS: ISA_SH(isa_shapes_crf);
+	case IL_GD: case IL_MFTB: case IL_MTCRF: case IL_MTSPR: case IL_MFFS: ISA_SH(isa_shapes_reg);
+	case IL_F_DAC: ISA_SH(isa_shapes_dac);
+	case IL_LD: ISA_SH(isa_shapes_ld);
+	case IL_ST: case IL_FLD: case IL_FST: ISA_SH(isa_shapes_st);
+	case IL_LDU: case IL_STU: case IL_FLDU: case IL_FSTU: ISA_SH(isa_shapes_upd);
+	case IL_LDX: case IL_LWARX: ISA_SH(isa_shapes_ldx);
+	case IL_STX: case IL_FLDX: case IL_FSTX: case IL_STWCX: case IL_ECIWX: ISA_SH(isa_shapes_stx);
+	case IL_LDUX: ISA_SH(isa_shapes_ldux);
+	case IL_STUX: case IL_FLDUX: case IL_FSTUX: ISA_SH(isa_shapes_stux);
+	case IL_LMW: case IL_STMW: ISA_SH(isa_shapes_mult);
+	case IL_LSWI: case IL_STSWI: ISA_SH(isa_shapes_stri);
+	case IL_LSWX: case IL_STSWX: ISA_SH(isa_shapes_strx);
+	case IL_CACHE: ISA_SH(isa_shapes_cache);
+	case IL_BC: case IL_BCLR: case IL_BCCTR: ISA_SH(isa_shapes_bi);
+	default: ISA_SH(isa_shapes_none);
 	}
+#undef ISA_SH
 }
+
+// The immediates of the integer and FP rows (isa_edge16 is also a lane
+// value of the AltiVec rows)
+static const uint32 isa_edge16[] = {
+	0x0000, 0x0001, 0x0002, 0x007f, 0x0080, 0x00ff, 0x0100, 0x7ffe, 0x7fff, 0x8000, 0x8001, 0xfffe, 0xffff
+};
+static const uint32 isa_disp[] = { 0, 1, 3, 4, 0x7fff, 0x7ffc, 0x8000, 0xfffc, 0xffff, 0x0100 };
+// With rA = 0: offsets in the low window, which crosses a page at 0x200
+static const uint32 isa_low[] = { 0x40, 0x100, 0x1fc, 0x1fd, 0x1fe, 0x1ff, 0x200, 0x201, 0x202, 0x3f8 };
+static const uint8 isa_rlw[][3] = {
+	{ 0, 0, 31 }, { 0, 16, 31 }, { 0, 0, 15 }, { 1, 0, 30 }, { 31, 1, 31 }, { 8, 24, 31 }, { 16, 0, 15 },
+	{ 16, 16, 31 }, { 24, 0, 7 }, { 4, 28, 3 }, { 0, 31, 0 }, { 5, 10, 10 }, { 31, 0, 0 }, { 1, 31, 31 },
+	{ 13, 7, 22 }, { 0, 1, 0 }, { 3, 0, 28 }, { 29, 3, 31 }, { 2, 0, 29 }, { 27, 5, 31 }, { 16, 8, 23 },
+	{ 0, 0, 0 }, { 0, 31, 31 }, { 9, 12, 4 },
+};
+static const uint8 isa_rlwnm[][2] = {
+	{ 0, 31 }, { 0, 15 }, { 16, 31 }, { 24, 31 }, { 0, 0 }, { 31, 31 }, { 31, 0 }, { 4, 27 }, { 28, 3 }, { 8, 23 },
+};
+static const uint8 isa_fxm[] = { 0, 1, 0x80, 0xff, 0x0f, 0xf0, 0x55, 0xaa, 0x81, 0x18, 0x40, 0x02 };
+static const uint8 isa_fsfi[][2] = {
+	{ 0, 0 }, { 0, 0xf }, { 0, 8 }, { 1, 5 }, { 2, 0xa }, { 3, 0xf }, { 4, 0 }, { 5, 3 }, { 6, 0xc }, { 7, 0 },
+	{ 7, 1 }, { 7, 3 },
+};
+static const uint8 isa_nb[] = { 0, 1, 2, 3, 4, 5, 7, 8, 13, 16, 31 };
+static const uint8 isa_bo13[] = { 0, 1, 2, 3, 4, 6, 8, 10, 12, 13, 16, 18, 20 };
+static const uint8 isa_bo7[] = { 4, 5, 12, 13, 20, 21, 28 };
 
 static int isa_imm_count(int imm)
 {
 	switch (imm) {
 	case II_U2: case II_STRM: return 4;
-	case II_U3: return 8;
+	case II_U3: case II_CRFS: return 8;
 	case II_U4: case II_SH4: return 16;
-	case II_U5: case II_S5: return 32;
+	case II_U5: case II_S5: case II_SH5: case II_FSB: return 32;
+	case II_SIMM: return ISA_N(isa_edge16);
+	case II_DISP: return ISA_N(isa_disp);
+	case II_RLW: return ISA_N(isa_rlw);
+	case II_RLWNM: return ISA_N(isa_rlwnm);
+	case II_FXM: case II_FM: return ISA_N(isa_fxm);
+	case II_FSFI: return ISA_N(isa_fsfi);
+	case II_NB: return ISA_N(isa_nb);
+	case II_BRL: return 2;
+	case II_BCR: return 2 * ISA_N(isa_bo13);
+	case II_BCA: case II_BO13: return ISA_N(isa_bo13);
+	case II_BO7: return ISA_N(isa_bo7);
 	default: return 1;
 	}
+}
+
+// The bytes an integer or FP row's instruction reaches (xer for the
+// count of lswx and stswx)
+static uint32 isa_mem_size(const isa_row &r, const isa_shape &s, int imm, uint32 xer)
+{
+	switch (isa_role(r)[4]) {
+	case MK_MULT: return 4 * (32 - s.d);
+	case MK_STRI: return isa_nb[imm] ? isa_nb[imm] : 32;
+	case MK_STRX: return xer & 0x7f;
+	default: return r.size;
+	}
+}
+
+// lwarx, stwcx., lmw and stmw get word-aligned addresses
+static bool isa_align4(const isa_row &r)
+{
+	return r.layout == IL_LWARX || r.layout == IL_STWCX || r.layout == IL_LMW || r.layout == IL_STMW;
+}
+
+// With rA = 0, the offset in the low window of a D-form access
+static uint32 isa_low_off(const isa_row &r, const isa_shape &s, int imm)
+{
+	const uint32 size = isa_mem_size(r, s, imm, 0);
+	uint32 e = isa_low[imm];
+	if (e > ISA_WIN_SIZE - size)
+		e = ISA_WIN_SIZE - size;
+	if (isa_align4(r))
+		e &= ~3u;
+	return e;
+}
+
+// The window a shape's memory is in: the low windows for the D forms and
+// lswi and stswi with rA = 0, whose address is the displacement or 0
+static uint32 isa_cwin(const isa_row &r, const isa_shape &s, uint32 win)
+{
+	if (isa_ext(r) && s.a == 0 && isa_role(r)[1] == FR_GA0) {
+		const int mk = isa_role(r)[4];
+		if (mk == MK_D || mk == MK_MULT)
+			return ISA_LWIN;
+		if (mk == MK_STRI)
+			return ISA_ZWIN;
+	}
+	return win;
 }
 
 static bool isa_gpr_layout(int layout)
@@ -348,14 +833,114 @@ static uint32 isa_encode(const isa_row &r, const isa_shape &s, int imm)
 	case II_U2: case II_U3: case II_U4: case II_U5: case II_S5: op |= imm << 16; break;
 	case II_SH4: op |= imm << 6; break;
 	case II_STRM: op |= imm << 21; break;
+	case II_SIMM: op |= isa_edge16[imm]; break;
+	case II_DISP:
+		if (isa_cwin(r, s, 0) == ISA_LWIN)
+			op |= ISA_LWIN + isa_low_off(r, s, imm);
+		else
+			op |= isa_disp[imm];
+		break;
+	case II_SH5: op |= imm << 11; break;
+	case II_RLW: op |= (isa_rlw[imm][0] << 11) | (isa_rlw[imm][1] << 6) | (isa_rlw[imm][2] << 1); break;
+	case II_RLWNM: op |= (isa_rlwnm[imm][0] << 6) | (isa_rlwnm[imm][1] << 1); break;
+	case II_FXM: op |= isa_fxm[imm] << 12; break;
+	case II_FM: op |= isa_fxm[imm] << 17; break;
+	case II_FSFI: op |= (isa_fsfi[imm][0] << 23) | (isa_fsfi[imm][1] << 12); break;
+	case II_FSB: op |= imm << 21; break;
+	case II_NB: op |= isa_nb[imm] << 11; break;
+	case II_CRFS: op |= imm << 18; break;
+	case II_BRL: op |= (imm ? -0x40 : 0x40) & 0x03fffffc; break;
+	case II_BRA: op |= ISA_ABS; break;
+	case II_BCR: op |= (isa_bo13[imm / 2] << 21) | ((imm & 1 ? -0x40 : 0x40) & 0xfffc); break;
+	case II_BCA: op |= (isa_bo13[imm] << 21) | ISA_ABS; break;
+	case II_BO13: op |= isa_bo13[imm] << 21; break;
+	case II_BO7: op |= isa_bo7[imm] << 21; break;
 	}
 	return op;
+}
+
+// The registers an integer or FP row reads and writes
+struct isa_ops {
+	int gv[4], ngv;		// GPRs read as values, in operand order
+	int ga[4], nga;		// Every GPR read, addresses too (a range: its first)
+	int fv[4], nfv;		// FPRs read, in operand order (frA, frC, frB)
+	int gd[2], ngd;		// GPRs written (a range: its first)
+	int fd;				// The FPR written, or -1
+};
+
+static void isa_ext_ops(const isa_row &r, const isa_shape &s, isa_ops &o)
+{
+	o.ngv = o.nga = o.nfv = o.ngd = 0;
+	o.fd = -1;
+	const uint8 *role = isa_role(r);
+	// The fields in operand order, d, a, c, b, and their roles' places
+	const int field[4] = { s.d, s.a, s.c, s.b }, place[4] = { 0, 1, 3, 2 };
+	for (int i = 0; i < 4; i++) {
+		const int v = field[i];
+		switch (role[place[i]]) {
+		case FR_GS: o.gv[o.ngv++] = v; o.ga[o.nga++] = v; break;
+		case FR_GSD: o.gv[o.ngv++] = v; o.ga[o.nga++] = v; o.gd[o.ngd++] = v; break;
+		case FR_GS0: if (v) { o.gv[o.ngv++] = v; o.ga[o.nga++] = v; } break;
+		case FR_GA0: if (v) o.ga[o.nga++] = v; break;
+		case FR_GAU: o.ga[o.nga++] = v; o.gd[o.ngd++] = v; break;
+		case FR_GX: case FR_GRS: o.ga[o.nga++] = v; break;
+		case FR_GD: case FR_GR: o.gd[o.ngd++] = v; break;
+		case FR_FS: o.fv[o.nfv++] = v; break;
+		case FR_FD: o.fd = v; break;
+		}
+	}
+}
+
+// The GPRs an integer or FP row may write, ranges whole (xer: the
+// count of lswx)
+static void isa_written(const isa_row &r, const isa_shape &s, int imm, uint32 xer, bool w[32])
+{
+	memset(w, 0, 32 * sizeof(bool));
+	const uint8 *role = isa_role(r);
+	const int field[4] = { s.d, s.a, s.b, s.c };
+	for (int i = 0; i < 4; i++) {
+		switch (role[i]) {
+		case FR_GD: case FR_GSD: case FR_GAU:
+			w[field[i]] = true;
+			break;
+		case FR_GR: {
+			const int n = role[4] == MK_MULT ? 32 - s.d : (int)(isa_mem_size(r, s, imm, xer) + 3) / 4;
+			for (int j = 0; j < n; j++)
+				w[(s.d + j) & 31] = true;
+			break;
+		}
+		}
+	}
+}
+
+// May it write memory? (Of the cache instructions, dcbz only.)
+static bool isa_writes_mem(const isa_row &r)
+{
+	const uint8 *role = isa_role(r);
+	if (r.layout == IL_CACHE)
+		return strcmp(r.name, "dcbz") == 0;
+	return role[4] != MK_NONE && (role[0] == FR_GS || role[0] == FR_FS || role[0] == FR_GRS);
+}
+
+// The effective address of an integer or FP row's access, from the
+// state before it
+static uint32 isa_ext_ea(const isa_row &r, const isa_shape &s, uint32 op, const isa_state &in)
+{
+	const uint32 base = s.a > 0 ? in.gpr[s.a] : 0;
+	switch (isa_role(r)[4]) {
+	case MK_D: case MK_MULT: return base + (uint32)(int32)(int16)(op & 0xffff);
+	case MK_STRI: return base;
+	case MK_X: case MK_STRX: return base + in.gpr[s.b];
+	default: return 0;
+	}
 }
 
 // The VRs the instruction reads
 static int isa_vr_sources(const isa_row &r, const isa_shape &s, int out[4])
 {
 	int n = 0;
+	if (isa_ext(r))
+		return 0;
 	switch (r.layout) {
 	case IL_LOAD: case IL_LVS: case IL_DST: case IL_DSS: case IL_DSI: case IL_MFVSCR:
 		break;
@@ -385,6 +970,8 @@ static int isa_gpr_sources(const isa_row &r, const isa_shape &s, int out[2])
 // The VR it writes, or -1
 static int isa_vr_dest(const isa_row &r, const isa_shape &s)
 {
+	if (isa_ext(r))
+		return -1;
 	switch (r.layout) {
 	case IL_STORE: case IL_DST: case IL_DSS: case IL_MTVSCR:
 		return -1;
@@ -406,9 +993,6 @@ static std::string isa_row_key(const isa_row &r)
 
 // Operand values for each class
 static const uint32 isa_edge8[] = { 0x00, 0x01, 0x02, 0x7e, 0x7f, 0x80, 0x81, 0xfe, 0xff };
-static const uint32 isa_edge16[] = {
-	0x0000, 0x0001, 0x0002, 0x007f, 0x0080, 0x00ff, 0x0100, 0x7ffe, 0x7fff, 0x8000, 0x8001, 0xfffe, 0xffff
-};
 static const uint32 isa_edge32[] = {
 	0x00000000, 0x00000001, 0x00000002, 0x0000007f, 0x00000080, 0x000000ff, 0x00000100,
 	0x00007fff, 0x00008000, 0x0000ffff, 0x00010000, 0x7ffffffe, 0x7fffffff, 0x80000000,
@@ -434,6 +1018,95 @@ static uint32 isa_fp_normal(isa_rng &g)
 {
 	return (g.below(2) << 31) | ((64 + g.below(127)) << 23) | (g.u32() & 0x7fffff);
 }
+
+// The integer rows' edge values: isa_edge32 and shift counts
+static const uint32 isa_edge_gpr[] = {
+	0x00000000, 0x00000001, 0x00000002, 0x0000001f, 0x00000020, 0x00000021, 0x0000003f, 0x00000040,
+	0x0000007f, 0x00000080, 0x000000ff, 0x00000100, 0x00007fff, 0x00008000, 0x0000ffff, 0x00010000,
+	0x7ffffffe, 0x7fffffff, 0x80000000, 0x80000001, 0xfffffffe, 0xffffffff
+};
+
+// Doubles: zeros, infinities, quiet and signalling NaNs, denormals,
+// extremes, single precision's limits, the limits of fctiw, halves
+static const uint64 isa_fpd_values[] = {
+	0x0000000000000000ULL, 0x8000000000000000ULL, 0x7ff0000000000000ULL, 0xfff0000000000000ULL,
+	0x7ff8000000000000ULL, 0xfff8000000000000ULL, 0x7ff8000000012345ULL, 0x7ff0000000000001ULL,
+	0xfff4000000000000ULL, 0x7ff7ffffffffffffULL,
+	0x0000000000000001ULL, 0x8000000000000001ULL, 0x000fffffffffffffULL, 0x0010000000000000ULL,
+	0x7fefffffffffffffULL, 0xffefffffffffffffULL, 0x3ff0000000000000ULL, 0xbff0000000000000ULL,
+	0x47efffffe0000000ULL, 0x47efffffffffffffULL, 0x47f0000000000000ULL,		// FLT_MAX, above it, 2^128
+	0x3810000000000000ULL, 0x380fffffffffffffULL, 0x36a0000000000000ULL,		// FLT_MIN, below it, 2^-149
+	0x3690000000000000ULL, 0x36a8000000000000ULL,								// 2^-150, 1.5 * 2^-149
+	0x41e0000000000000ULL, 0xc1e0000000000000ULL, 0x41dfffffffc00000ULL,		// 2^31, -2^31, 2^31 - 1
+	0xc1e0000000200000ULL, 0x41efffffffe00000ULL,								// -2^31 - 1, 2^32 - 1
+	0x3fe0000000000000ULL, 0x3ff8000000000000ULL, 0x4004000000000000ULL,		// 0.5, 1.5, 2.5
+	0x3ff0000000000001ULL, 0x3fefffffffffffffULL,								// 1 + ulp, 1 - ulp
+};
+
+// A single as the double of the same value, bit for bit (NaN payloads
+// kept, denormals normalised)
+static uint64 isa_s2d(uint32 x)
+{
+	const uint64 s = (uint64)(x >> 31) << 63;
+	const uint32 e = (x >> 23) & 0xff, m = x & 0x7fffff;
+	if (e == 0xff)
+		return s | 0x7ff0000000000000ULL | ((uint64)m << 29);
+	if (e == 0) {
+		if (m == 0)
+			return s;
+		uint32 mm = m;
+		int sh = 0;
+		while (!(mm & 0x800000)) {
+			mm <<= 1;
+			sh++;
+		}
+		return s | ((uint64)(897 - sh) << 52) | ((uint64)(mm & 0x7fffff) << 29);
+	}
+	return s | ((uint64)(e - 127 + 1023) << 52) | ((uint64)m << 29);
+}
+
+// An FPR's value for the fp and fpx classes
+static uint64 isa_gen_fpr(isa_rng &g, int cls)
+{
+	const uint64 frac = 0x000fffffffffffffULL;
+	if (cls == IC_FPX) {
+		switch (g.below(8)) {
+		case 0: return g.next();
+		case 1: return ((uint64)g.below(2) << 63) | (g.next() & frac);		// A denormal
+		case 2:		// In the range of single precision's denormals
+			return ((uint64)g.below(2) << 63) | ((uint64)(1023 - 127 - g.below(24)) << 52) | (g.next() & frac);
+		case 3: return isa_s2d(isa_fpx_values[g.below(ISA_N(isa_fpx_values))]);
+		default: return isa_fpd_values[g.below(ISA_N(isa_fpd_values))];
+		}
+	}
+	switch (g.below(4)) {
+	case 0: case 1: return ((uint64)g.below(2) << 63) | ((uint64)(1023 - 64 + g.below(129)) << 52) | (g.next() & frac);
+	case 2: return isa_s2d(isa_fp_values[g.below(ISA_N(isa_fp_values))]);
+	default: {
+		// A single, with bits below single precision now and then
+		uint64 d = isa_s2d(isa_fp_normal(g));
+		if (g.below(2))
+			d |= g.next() & 0x1fffffff;
+		return d;
+	}
+	}
+}
+
+// The first cases of the fpx class: operands in order (frA, frC, frB)
+static const uint64 isa_fp_pinned[][3] = {
+	{ 0x7ff0000000000000ULL, 0x7ff0000000000000ULL, 0xfff0000000000000ULL },	// inf, inf, -inf
+	{ 0x7ff0000000000000ULL, 0xfff0000000000000ULL, 0x3ff0000000000000ULL },	// inf, -inf, 1
+	{ 0x0000000000000000ULL, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL },	// 0, inf, 1
+	{ 0x0000000000000000ULL, 0x0000000000000000ULL, 0x8000000000000000ULL },	// 0, 0, -0
+	{ 0x7ff4000000000000ULL, 0x7ff8000000000000ULL, 0x3ff0000000000000ULL },	// SNaN, QNaN, 1
+	{ 0x7ff8000000000abcULL, 0xfff4000000000defULL, 0x3ff0000000000000ULL },	// QNaN, SNaN, 1
+	{ 0x3ff8000000000000ULL, 0x0000000000000000ULL, 0x3ff8000000000000ULL },	// 1.5, 0, 1.5
+	{ 0xbff0000000000000ULL, 0x4000000000000000ULL, 0x0000000000000000ULL },	// -1, 2, 0
+};
+// And of the integer edge class
+static const uint32 isa_gpr_pinned[][3] = {
+	{ 0x80000000, 0xffffffff, 0 }, { 0x7fffffff, 0, 0 }, { 0, 0, 0 },
+};
 
 static void isa_gen_vr(isa_rng &g, int cls, uint32 v[4])
 {
@@ -485,17 +1158,19 @@ static void isa_gen_vr(isa_rng &g, int cls, uint32 v[4])
 }
 
 // A state element as text, for the reports: 0-31 GPRs, 32-63 FPRs, 64-95
-// VRs, then CR, XER, LR, CTR, FPSCR, VSCR, then the window in 16 bytes
+// VRs, then CR, XER, LR, CTR, FPSCR, VSCR, the extra state, then the
+// window in 16 bytes
 enum {
 	ISA_EL_GPR = 0, ISA_EL_FPR = 32, ISA_EL_VR = 64, ISA_EL_CR = 96, ISA_EL_XER, ISA_EL_LR,
-	ISA_EL_CTR, ISA_EL_FPSCR, ISA_EL_VSCR, ISA_EL_MEM, ISA_EL_COUNT = ISA_EL_MEM + ISA_WIN_SIZE / 16
+	ISA_EL_CTR, ISA_EL_FPSCR, ISA_EL_VSCR, ISA_EL_VRSAVE, ISA_EL_RSV, ISA_EL_EXIT, ISA_EL_HOSTRN,
+	ISA_EL_MEM, ISA_EL_COUNT = ISA_EL_MEM + ISA_WIN_SIZE / 16
 };
 
 enum { ISA_NAME_SIZE = 16, ISA_VALUE_SIZE = 48 };
 
 static void isa_element(const isa_state &s, const uint32 *bias, int e, char *name, char *value)
 {
-	static const char *const sprs[] = { "cr", "xer", "lr", "ctr", "fpscr", "vscr" };
+	static const char *const sprs[] = { "cr", "xer", "lr", "ctr", "fpscr", "vscr", "vrsave", "rsv", "exit", "hostrn" };
 	if (e < ISA_EL_FPR) {
 		snprintf(name, ISA_NAME_SIZE, "r%d", e);
 		snprintf(value, ISA_VALUE_SIZE, bias[e] ? "%08x(win)" : "%08x", s.gpr[e] - bias[e]);
@@ -507,8 +1182,14 @@ static void isa_element(const isa_state &s, const uint32 *bias, int e, char *nam
 		const int i = e - ISA_EL_VR;
 		snprintf(name, ISA_NAME_SIZE, "v%d", i);
 		snprintf(value, ISA_VALUE_SIZE, "%08x %08x %08x %08x", s.vr[i][0], s.vr[i][1], s.vr[i][2], s.vr[i][3]);
+	} else if (e == ISA_EL_RSV) {
+		snprintf(name, ISA_NAME_SIZE, "rsv");
+		if (s.rsv_valid)
+			snprintf(value, ISA_VALUE_SIZE, "%08x(win)", s.rsv_addr);
+		else
+			snprintf(value, ISA_VALUE_SIZE, "none");
 	} else if (e < ISA_EL_MEM) {
-		const uint32 v[] = { s.cr, s.xer, s.lr, s.ctr, s.fpscr, s.vscr };
+		const uint32 v[] = { s.cr, s.xer, s.lr, s.ctr, s.fpscr, s.vscr, s.vrsave, 0, s.exit, s.hostrn };
 		snprintf(name, ISA_NAME_SIZE, "%s", sprs[e - ISA_EL_CR]);
 		snprintf(value, ISA_VALUE_SIZE, "%08x", v[e - ISA_EL_CR]);
 	} else {
@@ -521,17 +1202,32 @@ static void isa_element(const isa_state &s, const uint32 *bias, int e, char *nam
 	}
 }
 
-// Each element that differs between a and b
-static void isa_print_diff(const char *an, const isa_state &a, const char *bn, const isa_state &b, const uint32 *bias)
+// Each element that differs between a and b (b_bias: b's, if not a's)
+static void isa_print_diff(const char *an, const isa_state &a, const char *bn, const isa_state &b, const uint32 *bias,
+						   const uint32 *b_bias = NULL)
 {
 	char name[ISA_NAME_SIZE], va[ISA_VALUE_SIZE], vb[ISA_VALUE_SIZE];
 	for (int e = 0; e < ISA_EL_COUNT; e++) {
 		isa_element(a, bias, e, name, va);
-		isa_element(b, bias, e, name, vb);
+		isa_element(b, b_bias ? b_bias : bias, e, name, vb);
 		if (strcmp(va, vb))
 			fprintf(stderr, "ISA-TEST:       %-8s %s: %s, %s: %s\n", name, an, va, bn, vb);
 	}
 }
+
+// The host's rounding mode, numbered as FPSCR[RN] numbers it
+static const int isa_fe_modes[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
+static uint32 isa_host_rn()
+{
+	const int m = fegetround();
+	for (int i = 0; i < 4; i++)
+		if (m == isa_fe_modes[i])
+			return i;
+	return 4;
+}
+
+// Where a routine ended, as isa_state::exit numbers it
+enum { ISA_EXIT_END, ISA_EXIT_FWD, ISA_EXIT_BACK, ISA_EXIT_ABS, ISA_EXIT_ELSE = 0xff };
 
 /*
  *  The test
@@ -550,7 +1246,7 @@ struct isa_detail {
 	uint32 op;
 	int row, shape;
 	isa_state in, ref, got;
-	uint32 bias[32];
+	uint32 bias_in[32], bias_out[32];
 };
 
 struct isa_exception {
@@ -562,8 +1258,27 @@ struct isa_tester {
 	sheepshaver_cpu *cpu;
 	uint32 win, code;
 	bool jit_avail;
+	// The row and routine running: the window its memory is in; whether
+	// LR and CTR hold addresses relative to the op (the branches'
+	// targets); the op's address and the routine's last EXEC_RETURN; an
+	// integer or FP row; mftb's rD, or -1
+	uint32 cur_win;
+	bool cur_lr_rel, cur_ctr_rel;
+	uint32 cur_op, cur_end, lr_off, ctr_off;
+	bool cur_ext;
+	int cur_mftb;
 
-	isa_tester(sheepshaver_cpu *c) : cpu(c) { }
+	isa_tester(sheepshaver_cpu *c) : cpu(c), cur_win(0), cur_lr_rel(false), cur_ctr_rel(false),
+		cur_op(0), cur_end(0), lr_off(0), ctr_off(0), cur_ext(false), cur_mftb(-1) { }
+
+	// For each row, before its cases
+	void begin_row(const isa_row &r)
+	{
+		cur_ext = isa_ext(r);
+		cur_lr_rel = isa_branch(r);
+		cur_ctr_rel = r.layout == IL_BCCTR;
+		cur_win = win;
+	}
 
 	void set(const isa_state &s)
 	{
@@ -575,11 +1290,16 @@ struct isa_tester {
 		}
 		cpu->cr().set(s.cr);
 		cpu->xer().set(s.xer);
-		cpu->lr() = s.lr;
-		cpu->ctr() = s.ctr;
+		cpu->lr() = s.lr + lr_off;
+		cpu->ctr() = s.ctr + ctr_off;
 		cpu->fpscr() = s.fpscr;
 		cpu->vscr().set(s.vscr);
-		memcpy(Mac2HostAddr(win), s.mem, ISA_WIN_SIZE);
+		cpu->vrsave() = s.vrsave;
+		cpu->reservation_valid() = s.rsv_valid;
+		cpu->reservation_addr() = cur_win + s.rsv_addr;
+		fesetround(isa_fe_modes[s.fpscr & 3]);
+		feclearexcept(FE_ALL_EXCEPT);
+		memcpy(Mac2HostAddr(cur_win), s.mem, ISA_WIN_SIZE);
 	}
 
 	void get(isa_state &s)
@@ -592,18 +1312,36 @@ struct isa_tester {
 		}
 		s.cr = cpu->cr().get();
 		s.xer = cpu->xer().get();
-		s.lr = cpu->lr();
-		s.ctr = cpu->ctr();
+		s.lr = cpu->lr() - lr_off;
+		s.ctr = cpu->ctr() - ctr_off;
 		s.fpscr = cpu->fpscr();
 		s.vscr = cpu->vscr().get();
-		memcpy(s.mem, Mac2HostAddr(win), ISA_WIN_SIZE);
+		s.vrsave = s.rsv_valid = s.rsv_addr = s.exit = s.hostrn = 0;
+		if (cur_ext) {
+			s.vrsave = cpu->vrsave();
+			s.rsv_valid = cpu->reservation_valid();
+			s.rsv_addr = s.rsv_valid ? cpu->reservation_addr() - cur_win : 0;
+			const uint32 pc = cpu->pc();
+			s.exit = pc == cur_end ? ISA_EXIT_END : pc == cur_op + 0x48 ? ISA_EXIT_FWD
+				: pc == cur_op - 0x38 ? ISA_EXIT_BACK : pc == ISA_ABS + 8 ? ISA_EXIT_ABS : ISA_EXIT_ELSE;
+			s.hostrn = isa_host_rn();
+			if (cur_mftb >= 0)
+				s.gpr[cur_mftb] = 0;
+		}
+		memcpy(s.mem, Mac2HostAddr(cur_win), ISA_WIN_SIZE);
 	}
 
-	void run(int leg, uint32 routine, const isa_state &in, isa_state &out)
+	// Run the routine from routine; op is the instruction's address in it,
+	// end its last EXEC_RETURN's
+	void run(int leg, uint32 routine, uint32 op, uint32 end, const isa_state &in, isa_state &out)
 	{
 #if PPC_A64_JIT
 		ppc_jit_a64_enabled = jit_avail && leg >= LEG_JIT;
 #endif
+		cur_op = op;
+		cur_end = end;
+		lr_off = cur_lr_rel ? op : 0;
+		ctr_off = cur_ctr_rel ? op : 0;
 		set(in);
 		cpu->execute(routine);
 		get(out);
@@ -629,8 +1367,156 @@ struct isa_tester {
 		cpu->invalidate_cache();
 	}
 
+	// The integer and FP rows' part of preset(): after the draws every row
+	// makes, so that the AltiVec rows' cases stay as they were
+	void preset_ext(const isa_row &r, const isa_shape &s, int cls, int k, int imm, isa_rng &g, isa_state &st, uint32 *bias)
+	{
+		isa_ops o;
+		isa_ext_ops(r, s, o);
+
+		// VRSAVE, and a reservation now and then
+		st.vrsave = g.u32();
+		st.rsv_valid = g.below(2);
+		st.rsv_addr = st.rsv_valid ? g.below(ISA_WIN_SIZE) : 0;
+
+		// FPSCR: a rounding mode, and VX as its causes say. A quarter of the
+		// cases enable exceptions, with FEX as the enables and causes say.
+		st.fpscr |= g.below(4);
+		if (st.fpscr & 0x01f80700)
+			st.fpscr |= 0x20000000;
+		if (g.below(4) == 0) {
+			st.fpscr |= g.u32() & 0xfc;
+			const uint32 f = st.fpscr;
+			if (((f >> 29) & (f >> 7) & 1) | ((f >> 28) & (f >> 6) & 1) | ((f >> 27) & (f >> 5) & 1)
+				| ((f >> 26) & (f >> 4) & 1) | ((f >> 25) & (f >> 3) & 1))
+				st.fpscr |= 0x40000000;
+		}
+		st.hostrn = st.fpscr & 3;		// As set() leaves the host, for the reports
+
+		// r29, whose CR0 the long routine sets first, is 0 now and then
+		if (g.below(3) == 0)
+			st.gpr[29] = 0;
+
+		// The branches: LR (and bcctr's CTR) 0x40 before or after the op,
+		// with the low bits set now and then; bc's and bclr's CTR at the
+		// edges of its count half the time
+		if (isa_branch(r)) {
+			st.lr = (g.below(2) ? 0x40 : (uint32)-0x40) + g.below(4);
+			if (r.layout == IL_BCCTR)
+				st.ctr = (g.below(2) ? 0x40 : (uint32)-0x40) + g.below(4);
+			else if (g.below(2)) {
+				static const uint32 ctrs[] = { 0, 1, 2, 0xffffffff, 0x80000000 };
+				st.ctr = ctrs[g.below(ISA_N(ctrs))];
+			}
+		}
+
+		// Operands: the edge class's GPRs, the first cases pinned
+		if (cls == IC_EDGE)
+			for (int i = 0; i < o.ngv; i++) {
+				if (k < ISA_N(isa_gpr_pinned))
+					st.gpr[o.gv[i]] = isa_gpr_pinned[k][i < 3 ? i : 2];
+				else if (g.below(8))
+					st.gpr[o.gv[i]] = isa_edge_gpr[g.below(ISA_N(isa_edge_gpr))];
+				else
+					st.gpr[o.gv[i]] = g.u32();
+			}
+		// The FP classes' FPRs, the fpx class's first cases pinned
+		if (cls == IC_FP || cls == IC_FPX)
+			for (int i = 0; i < o.nfv; i++) {
+				if (cls == IC_FPX && k < ISA_N(isa_fp_pinned))
+					st.fpr[o.fv[i]] = isa_fp_pinned[k][i < 3 ? i : 2];
+				else
+					st.fpr[o.fv[i]] = isa_gen_fpr(g, cls);
+			}
+		// An FP store's value: half the time one of the FP classes'
+		if (isa_fp_store(r) && g.below(2)) {
+			const int c = g.below(2) ? IC_FP : IC_FPX;
+			st.fpr[s.d] = isa_gen_fpr(g, c);
+		}
+
+		// Memory: the address, in the window
+		const int mk = isa_role(r)[4];
+		if (mk == MK_NONE)
+			return;
+		if (mk == MK_STRX) {
+			// lswx and stswx: a count that stops short of rA and rB
+			int regs = 0;
+			while (regs < 32) {
+				const int reg = (s.d + regs) & 31;
+				if ((s.a != 0 && reg == s.a) || reg == s.b)
+					break;
+				regs++;
+			}
+			uint32 count = g.below(4 * regs + 1);
+			if (count > 0x7f)
+				count = 0x7f;
+			st.xer = (st.xer & ~0x7fu) | count;
+		}
+		const uint32 size = isa_mem_size(r, s, imm, st.xer);
+		uint32 e;
+		if (cur_win != win)		// rA = 0: the D forms' address is the displacement, lswi's and stswi's 0
+			e = mk == MK_STRI ? 0 : isa_low_off(r, s, imm);
+		else {
+			if (cls == IC_PAGE)		// Across the 16 KB boundary at ISA_WIN_SIZE / 2, or next to it
+				e = ISA_WIN_SIZE / 2 - size - 4 + g.below(size + 8);
+			else {
+				e = 0x40 + g.below(ISA_WIN_SIZE - 0x80 - size);
+				const uint32 nat = size == 1 || size == 2 || size == 4 || size == 8 || size == 32 ? size : 4;
+				if (g.below(2))
+					e &= ~(nat - 1);
+			}
+			if (isa_align4(r))
+				e &= ~3u;
+		}
+		switch (mk) {
+		case MK_D: case MK_MULT: case MK_STRI:
+			if (s.a != 0) {
+				const uint32 disp = mk == MK_STRI ? 0 : (uint32)(int32)(int16)isa_disp[imm];
+				st.gpr[s.a] = cur_win + e - disp;
+				bias[s.a] = cur_win;
+			}
+			break;
+		case MK_X: case MK_STRX:
+			if (s.a == 0) {
+				st.gpr[s.b] = cur_win + e;
+				bias[s.b] = cur_win;
+			} else {
+				// Split between rA and rB, either one the base
+				const uint32 d = g.u32();
+				const int base = g.below(2) ? s.a : s.b, other = base == s.a ? s.b : s.a;
+				st.gpr[other] = d;
+				st.gpr[base] = cur_win + e - d;
+				bias[base] = cur_win;
+			}
+			break;
+		}
+
+		// stwcx.: a reservation, mostly of the address
+		if (r.layout == IL_STWCX) {
+			st.rsv_valid = g.below(4) != 0;
+			st.rsv_addr = 0;
+			if (st.rsv_valid) {
+				static const int32 near_ea[] = { 0, 0, 0, 4, -4, 8, 1 };
+				st.rsv_addr = e + near_ea[g.below(ISA_N(near_ea))];
+			}
+		}
+
+		// FP loads: a special value at the address, half the time
+		if (isa_fp_load(r) && g.below(2)) {
+			if (r.size == 4) {
+				const uint32 x = isa_fpx_values[g.below(ISA_N(isa_fpx_values))];
+				for (int i = 0; i < 4; i++)
+					st.mem[e + i] = (uint8)(x >> (24 - 8 * i));
+			} else {
+				const uint64 x = isa_fpd_values[g.below(ISA_N(isa_fpd_values))];
+				for (int i = 0; i < 8; i++)
+					st.mem[e + i] = (uint8)(x >> (56 - 8 * i));
+			}
+		}
+	}
+
 	// The state before a case
-	void preset(const isa_row &r, const isa_shape &s, int cls, int k, isa_rng &g, isa_state &st, uint32 *bias)
+	void preset(const isa_row &r, const isa_shape &s, int cls, int k, int imm, isa_rng &g, isa_state &st, uint32 *bias)
 	{
 		for (int i = 0; i < 32; i++) {
 			st.gpr[i] = g.u32();
@@ -649,6 +1535,7 @@ struct isa_tester {
 			const uint32 x = g.u32();
 			st.mem[i] = x >> 24; st.mem[i + 1] = x >> 16; st.mem[i + 2] = x >> 8; st.mem[i + 3] = x;
 		}
+		st.vrsave = st.rsv_valid = st.rsv_addr = st.exit = st.hostrn = 0;
 
 		int vs[4];
 		const int nvs = isa_vr_sources(r, s, vs);
@@ -680,6 +1567,8 @@ struct isa_tester {
 			break;
 		}
 		}
+		if (isa_ext(r))
+			preset_ext(r, s, cls, k, imm, g, st, bias);
 
 		// The long routine starts with or. r29,r29,r29: CR0 as it leaves it
 		const int32 v = (int32)st.gpr[29];
@@ -689,9 +1578,53 @@ struct isa_tester {
 		st.cr = (st.cr & 0x0fffffff) | (f << 28);
 	}
 
-	void print_inputs(const char *pfx, const isa_row &r, const isa_shape &s, const isa_state &in, const uint32 *bias)
+	void print_inputs(const char *pfx, const isa_row &r, const isa_shape &s, uint32 op, const isa_state &in, const uint32 *bias)
 	{
 		char name[ISA_NAME_SIZE], value[ISA_VALUE_SIZE];
+		if (isa_ext(r)) {
+			isa_ops o;
+			isa_ext_ops(r, s, o);
+			bool shown[32] = { false };
+			for (int i = 0; i < o.nga + o.ngd; i++) {
+				const int reg = i < o.nga ? o.ga[i] : o.gd[i - o.nga];
+				if (shown[reg])
+					continue;
+				shown[reg] = true;
+				isa_element(in, bias, ISA_EL_GPR + reg, name, value);
+				fprintf(stderr, "%s in %-5s %s%s\n", pfx, name, value, i < o.nga ? "" : " (the old value)");
+			}
+			bool fshown[32] = { false };
+			for (int i = 0; i < o.nfv + (o.fd >= 0); i++) {
+				const int reg = i < o.nfv ? o.fv[i] : o.fd;
+				if (fshown[reg])
+					continue;
+				fshown[reg] = true;
+				isa_element(in, bias, ISA_EL_FPR + reg, name, value);
+				fprintf(stderr, "%s in %-5s %s%s\n", pfx, name, value, i < o.nfv ? "" : " (the old value)");
+			}
+			const int mk = isa_role(r)[4];
+			if (mk != MK_NONE) {
+				const uint32 cw = isa_cwin(r, s, win), off = isa_ext_ea(r, s, op, in) - cw;
+				const uint32 nb = (op >> 11) & 31;
+				const uint32 size = mk == MK_STRI ? (nb ? nb : 32) : isa_mem_size(r, s, 0, in.xer);
+				if (off < ISA_WIN_SIZE) {
+					const uint32 last = off + (size ? size - 1 : 0);
+					for (uint32 l = off / 16; l <= last / 16 && l < ISA_WIN_SIZE / 16; l++) {
+						isa_element(in, bias, ISA_EL_MEM + l, name, value);
+						if (l == off / 16)
+							fprintf(stderr, "%s in %-7s %s (ea +%03x, %u bytes)\n", pfx, name, value, off, size);
+						else
+							fprintf(stderr, "%s in %-7s %s\n", pfx, name, value);
+					}
+				} else
+					fprintf(stderr, "%s ea %08x: outside the window\n", pfx, off + cw);
+			}
+			fprintf(stderr, "%s in cr %08x xer %08x fpscr %08x lr %08x ctr %08x%s\n", pfx, in.cr, in.xer, in.fpscr,
+					in.lr, in.ctr, isa_branch(r) ? " (lr and bcctr's ctr from the op)" : "");
+			isa_element(in, bias, ISA_EL_RSV, name, value);
+			fprintf(stderr, "%s in vrsave %08x rsv %s\n", pfx, in.vrsave, value);
+			return;
+		}
 		int regs[4], n;
 		n = isa_vr_sources(r, s, regs);
 		const int d = isa_vr_dest(r, s);
@@ -725,6 +1658,30 @@ struct isa_tester {
 		fprintf(stderr, "%s in cr %08x xer %08x vscr %08x\n", pfx, in.cr, in.xer, in.vscr);
 	}
 
+	// The interpreter's result of an integer or FP row, checked against
+	// what the row says the instruction may change: a fault in the test
+	// (a wrong row or shape), or NULL
+	const char *guard(const isa_row &r, const isa_shape &s, int imm, const isa_state &in, const isa_state &out)
+	{
+		bool w[32];
+		isa_written(r, s, imm, in.xer, w);
+		for (int i = 0; i < 32; i++)
+			if (!w[i] && out.gpr[i] != in.gpr[i])
+				return "a GPR it does not write changed";
+		isa_ops o;
+		isa_ext_ops(r, s, o);
+		for (int i = 0; i < 32; i++)
+			if (i != o.fd && out.fpr[i] != in.fpr[i])
+				return "an FPR it does not write changed";
+		if (memcmp(out.vr, in.vr, sizeof(in.vr)))
+			return "a VR changed";
+		if (!isa_writes_mem(r) && memcmp(out.mem, in.mem, sizeof(in.mem)))
+			return "memory changed, and it does not store";
+		if (!isa_branch(r) && out.exit != ISA_EXIT_END)
+			return "it did not end at the instruction after it";
+		return NULL;
+	}
+
 	int coverage();
 	int main(const char *mode_name);
 };
@@ -736,7 +1693,7 @@ int isa_tester::coverage()
 	typedef sheepshaver_cpu::instr_info_t info;
 	const std::vector<info> &tab = cpu->decode_table();
 	const int n_rows = ISA_N(isa_rows);
-	int covered = 0, excluded = 0, pending = 0, bad = 0;
+	int covered = 0, excluded = 0, bad = 0;
 	for (size_t i = 0; i < tab.size(); i++) {
 		const info &ii = tab[i];
 		bool has_row = false;
@@ -753,26 +1710,33 @@ int isa_tester::coverage()
 		if (reason) {
 			excluded++;
 			fprintf(stderr, "ISA-TEST: excluded %s: %s\n", ii.name, reason);
-		} else if (ii.format == sheepshaver_cpu::VX_form || ii.format == sheepshaver_cpu::VXR_form
-				   || ii.format == sheepshaver_cpu::VA_form) {
+		} else {
 			bad++;
-			fprintf(stderr, "ISA-TEST: no row for %s\n", ii.name);
-		} else
-			pending++;		// Phase (b): integer, FP, load and store, branch, CR, SPR
+			fprintf(stderr, "ISA-TEST: no row for %s, and no reason in isa_exclusions\n", ii.name);
+		}
 	}
+	// Every routine's instruction, in every shape and with every
+	// immediate, decodes to its row's entry
 	for (int j = 0; j < n_rows; j++) {
 		const isa_row &r = isa_rows[j];
 		int n;
 		const isa_shape *shapes = isa_layout_shapes(r.layout, &n);
-		const info *ii = cpu->decode_entry(isa_encode(r, shapes[0], 0));
-		if (ii == NULL || strcmp(ii->name, r.name)) {
-			bad++;
-			fprintf(stderr, "ISA-TEST: row %s decodes as %s\n", isa_row_key(r).c_str(), ii ? ii->name : "nothing");
-		}
+		const int n_imm = isa_imm_count(r.imm);
+		bool ok = true;
+		for (int s = 0; s < n && ok; s++)
+			for (int i = 0; i < n_imm && ok; i++) {
+				const uint32 op = isa_encode(r, shapes[s], i);
+				const info *ii = cpu->decode_entry(op);
+				if (ii == NULL || strcmp(ii->name, r.name)) {
+					bad++;
+					ok = false;
+					fprintf(stderr, "ISA-TEST: row %s, shape %s, imm %d: %08x decodes as %s\n", isa_row_key(r).c_str(),
+							shapes[s].name, i, op, ii ? ii->name : "nothing");
+				}
+			}
 	}
 	fprintf(stderr, "ISA-TEST: coverage: %d of %d decode-table entries have rows (%d rows with the variants); "
-			"%d excluded; %d not yet written (phase b: integer, FP, load and store, branch, CR, SPR)\n",
-			covered, (int)tab.size(), n_rows, excluded, pending);
+			"%d excluded\n", covered, (int)tab.size(), n_rows, excluded);
 	return bad;
 }
 
@@ -849,6 +1813,17 @@ static std::string isa_line_text(const isa_line &l)
 	return buf;
 }
 
+// Instructions of the routines that change nothing
+#define ISA_OR(a) ((31u << 26) | ((a) << 21) | ((a) << 16) | ((a) << 11) | (444 << 1))
+#define ISA_VOR(v) (ISA_V(1156) | ((v) << 21) | ((v) << 16) | ((v) << 11))
+#define ISA_CROR(b) ((19u << 26) | ((b) << 21) | ((b) << 16) | ((b) << 11) | (449 << 1))
+#define ISA_FMR(f) ((63u << 26) | ((f) << 21) | ((f) << 11) | (72 << 1))
+
+// A routine's slot: filled with EXEC_RETURN; the op alone at +0x100, the
+// long routine at +0x280, and for a branch, a stub 0x40 before and after
+// each op
+enum { ISA_SLOT = 0x400, ISA_ALONE = 0x100, ISA_LONG = 0x280 };
+
 int isa_tester::main(const char *mode_name)
 {
 	enum { CHECK, RECORD, DUMP } mode;
@@ -876,12 +1851,18 @@ int isa_tester::main(const char *mode_name)
 		fprintf(stderr, "ISA-TEST: dump needs SS_ISA_ONLY (instructions, as globs)\n");
 		return 2;
 	}
-	if (RAMSize < 0x400000) {
-		fprintf(stderr, "ISA-TEST: needs 4 MB of RAM or more\n");
+	// SS_ISA_SHIFT=n moves the code and the window up n * 16 KB: the
+	// results must not change
+	const char *shift_env = getenv("SS_ISA_SHIFT");
+	const uint32 shift = shift_env && *shift_env ? (uint32)strtoul(shift_env, NULL, 0) * 0x4000 : 0;
+	if (RAMSize < 0x400000 || shift > RAMSize - 0x400000) {
+		fprintf(stderr, "ISA-TEST: needs 4 MB of RAM or more, beyond SS_ISA_SHIFT's\n");
 		return 2;
 	}
-	win = RAMBase + 0x204000 - ISA_WIN_SIZE / 2;
-	code = RAMBase + 0x100000;
+	win = RAMBase + shift + 0x204000 - ISA_WIN_SIZE / 2;
+	code = RAMBase + shift + 0x100000;
+	if (shift)
+		fprintf(stderr, "ISA-TEST: SS_ISA_SHIFT: code and window %u KB up\n", shift / 1024);
 
 #if PPC_A64_JIT
 	jit_avail = ppc_jit_a64_enabled;
@@ -939,6 +1920,36 @@ int isa_tester::main(const char *mode_name)
 
 	int errors = coverage();
 
+	// The absolute branches' target, in low memory
+	{
+		const uint32 stub[] = { ISA_CROR(2), ISA_CROR(26), POWERPC_EXEC_RETURN };
+		for (int i = 0; i < 3; i++)
+			WriteMacInt32(ISA_ABS + 4 * i, stub[i]);
+		for (int i = 0; i < 3; i++)
+			if (ReadMacInt32(ISA_ABS + 4 * i) != stub[i]) {
+				fprintf(stderr, "ISA-TEST: TEST FAULT: low memory at %08x does not keep what is written there\n", ISA_ABS);
+				return 2;
+			}
+	}
+	// Every leg must stop with pc at the EXEC_RETURN: isa_state::exit
+	// depends on it
+	WriteMacInt32(code, ISA_CROR(2));
+	WriteMacInt32(code + 4, POWERPC_EXEC_RETURN);
+	flush();
+	for (int l = 0; l < LEG_COUNT; l++) {
+		if (!legs[l])
+			continue;
+#if PPC_A64_JIT
+		ppc_jit_a64_enabled = jit_avail && l >= LEG_JIT;
+#endif
+		cpu->execute(code);
+		if (cpu->pc() != code + 4) {
+			fprintf(stderr, "ISA-TEST: TEST FAULT: %s stops with pc %08x after an EXEC_RETURN at %08x\n",
+					isa_leg_names[l], cpu->pc(), code + 4);
+			return 2;
+		}
+	}
+
 	isa_lines got[LEG_COUNT];
 	std::vector<isa_detail> details;
 	std::map<std::string, bool> detail_seen;
@@ -957,49 +1968,92 @@ int isa_tester::main(const char *mode_name)
 		const isa_shape *shapes = isa_layout_shapes(r.layout, &n_shapes);
 		const int n_imm = isa_imm_count(r.imm);
 		const int n_cases = n_imm == 1 ? 32 : (64 / n_imm > 4 ? 64 / n_imm : 4);
+		const bool ext = isa_ext(r);
+		begin_row(r);
 
-		// The routines: [op, EXEC_RETURN] at +0, the long one at +0x20
+		// The routines, a slot each, filled with EXEC_RETURN: [op] at
+		// ISA_ALONE, the long one at ISA_LONG
 		const int n_routines = n_shapes * n_imm;
-		std::vector<uint32> ops(n_routines);
+		if ((uint32)n_routines * ISA_SLOT > win - code) {
+			fprintf(stderr, "ISA-TEST: TEST FAULT %s: its %d routines do not fit below the window\n", rkey.c_str(), n_routines);
+			return 2;
+		}
+		std::vector<uint32> ops(n_routines), long_op(n_routines), long_end(n_routines);
 		std::vector<int> op_index(n_routines);
 		for (int s = 0; s < n_shapes; s++) {
 			for (int i = 0; i < n_imm; i++) {
 				const int ix = s * n_imm + i;
-				const uint32 slot = code + ix * 0x80;
+				const uint32 slot = code + ix * ISA_SLOT;
 				const uint32 op = isa_encode(r, shapes[s], i);
 				ops[ix] = op;
-				WriteMacInt32(slot, op);
-				WriteMacInt32(slot + 4, POWERPC_EXEC_RETURN);
-				uint32 p = slot + 0x20;
+				for (uint32 a = 0; a < ISA_SLOT; a += 4)
+					WriteMacInt32(slot + a, POWERPC_EXEC_RETURN);
+				WriteMacInt32(slot + ISA_ALONE, op);
+				uint32 p = slot + ISA_LONG;
 				#define ISA_EMIT(x) do { WriteMacInt32(p, (x)); p += 4; } while (0)
-				#define ISA_OR(a) ((31u << 26) | ((a) << 21) | ((a) << 16) | ((a) << 11) | (444 << 1))
-				#define ISA_VOR(v) (ISA_V(1156) | ((v) << 21) | ((v) << 16) | ((v) << 11))
-				#define ISA_CROR(b) ((19u << 26) | ((b) << 21) | ((b) << 16) | ((b) << 11) | (449 << 1))
 				ISA_EMIT(ISA_OR(29) | 1);			// or. r29,r29,r29
-				int vs[4], gs[2];
-				const int nvs = isa_vr_sources(r, shapes[s], vs), ngs = isa_gpr_sources(r, shapes[s], gs);
-				for (int j = 0; j < nvs; j++) {
-					bool dup = false;
-					for (int m = 0; m < j; m++)
-						dup |= vs[m] == vs[j];
-					if (!dup)
-						ISA_EMIT(ISA_VOR(vs[j]));
+				if (ext) {
+					// or rX,rX,rX for each GPR read, fmr for each FPR; the
+					// op; the same for what it writes
+					isa_ops o;
+					isa_ext_ops(r, shapes[s], o);
+					bool done[32] = { false };
+					for (int j = 0; j < o.nga; j++)
+						if (!done[o.ga[j]]) {
+							done[o.ga[j]] = true;
+							ISA_EMIT(ISA_OR(o.ga[j]));
+						}
+					bool fdone[32] = { false };
+					for (int j = 0; j < o.nfv; j++)
+						if (!fdone[o.fv[j]]) {
+							fdone[o.fv[j]] = true;
+							ISA_EMIT(ISA_FMR(o.fv[j]));
+						}
+					op_index[ix] = (p - (slot + ISA_LONG)) / 4;
+					long_op[ix] = p;
+					ISA_EMIT(op);
+					for (int j = 0; j < o.ngd; j++)
+						if (j == 0 || o.gd[j] != o.gd[0])
+							ISA_EMIT(ISA_OR(o.gd[j]));
+					if (o.fd >= 0)
+						ISA_EMIT(ISA_FMR(o.fd));
+				} else {
+					int vs[4], gs[2];
+					const int nvs = isa_vr_sources(r, shapes[s], vs), ngs = isa_gpr_sources(r, shapes[s], gs);
+					for (int j = 0; j < nvs; j++) {
+						bool dup = false;
+						for (int m = 0; m < j; m++)
+							dup |= vs[m] == vs[j];
+						if (!dup)
+							ISA_EMIT(ISA_VOR(vs[j]));
+					}
+					for (int j = 0; j < ngs; j++)
+						if (j == 0 || gs[1] != gs[0])
+							ISA_EMIT(ISA_OR(gs[j]));
+					op_index[ix] = (p - (slot + ISA_LONG)) / 4;
+					long_op[ix] = p;
+					ISA_EMIT(op);
+					const int d = isa_vr_dest(r, shapes[s]);
+					if (d >= 0)
+						ISA_EMIT(ISA_VOR(d));
 				}
-				for (int j = 0; j < ngs; j++)
-					if (j == 0 || gs[1] != gs[0])
-						ISA_EMIT(ISA_OR(gs[j]));
-				op_index[ix] = (p - (slot + 0x20)) / 4;
-				ISA_EMIT(op);
-				const int d = isa_vr_dest(r, shapes[s]);
-				if (d >= 0)
-					ISA_EMIT(ISA_VOR(d));
 				ISA_EMIT(ISA_CROR(2));
 				ISA_EMIT(ISA_CROR(26));
+				long_end[ix] = p;
 				ISA_EMIT(POWERPC_EXEC_RETURN);
 				#undef ISA_EMIT
-				#undef ISA_OR
-				#undef ISA_VOR
-				#undef ISA_CROR
+				// A branch's targets: 0x40 after and before the op, in both
+				// routines
+				if (isa_branch(r)) {
+					const uint32 at[2] = { slot + ISA_ALONE, long_op[ix] };
+					for (int m = 0; m < 2; m++)
+						for (int dir = 0; dir < 2; dir++) {
+							const uint32 t = dir ? at[m] - 0x40 : at[m] + 0x40;
+							WriteMacInt32(t, ISA_CROR(2));
+							WriteMacInt32(t + 4, ISA_CROR(26));
+							WriteMacInt32(t + 8, POWERPC_EXEC_RETURN);
+						}
+				}
 			}
 		}
 		flush();
@@ -1018,22 +2072,49 @@ int isa_tester::main(const char *mode_name)
 				h[l] = ISA_FNV_BASIS;
 			int total = 0;
 			for (int s = 0; s < n_shapes; s++) {
+				cur_win = isa_cwin(r, shapes[s], win);
+				cur_mftb = r.layout == IL_MFTB ? shapes[s].d : -1;
 				for (int i = 0; i < n_imm; i++) {
 					const int ix = s * n_imm + i;
-					const uint32 alone = code + ix * 0x80, block = alone + 0x20;
+					const uint32 alone = code + ix * ISA_SLOT + ISA_ALONE, block = code + ix * ISA_SLOT + ISA_LONG;
 					char seed[128];
 					snprintf(seed, sizeof(seed), "%s %s %d", key.c_str(), shapes[s].name, i);
 					isa_rng g;
 					g.s = isa_fnv_str(seed);
 					for (int k = 0; k < n_cases; k++) {
 						static isa_state in, out[LEG_COUNT];
-						uint32 bias[32];
-						preset(r, shapes[s], c, k, g, in, bias);
+						// The GPRs that hold window addresses, before and after
+						uint32 bias_in[32], bias_out[32];
+						preset(r, shapes[s], c, k, i, g, in, bias_in);
+						memcpy(bias_out, bias_in, sizeof(bias_out));
+						if (ext) {
+							bool w[32];
+							isa_written(r, shapes[s], i, in.xer, w);
+							for (int m = 0; m < 32; m++)
+								if (w[m])
+									bias_out[m] = 0;
+							if (isa_role(r)[1] == FR_GAU)
+								bias_out[shapes[s].a] = cur_win;
+						}
 						for (int l = 0; l < LEG_COUNT; l++) {
 							if (!legs[l])
 								continue;
-							run(l, l == LEG_INTERP || l == LEG_JIT ? alone : block, in, out[l]);
-							h[l] = isa_digest(h[l], out[l], bias);
+							const bool lone = l == LEG_INTERP || l == LEG_JIT;
+							run(l, lone ? alone : block, lone ? alone : long_op[ix], lone ? alone + 4 : long_end[ix], in, out[l]);
+							h[l] = isa_digest(h[l], out[l], bias_out, ext);
+							if (l == LEG_INTERP && ext) {
+								const char *why = guard(r, shapes[s], i, in, out[l]);
+								if (why) {
+									errors++;
+									if (!detail_seen[key + " guard"]) {
+										detail_seen[key + " guard"] = true;
+										fprintf(stderr, "ISA-TEST: TEST FAULT %s: %s (shape %s, imm %d, case %d, op %08x)\n",
+												key.c_str(), why, shapes[s].name, i, k, ops[ix]);
+										print_inputs("ISA-TEST:      ", r, shapes[s], ops[ix], in, bias_in);
+										isa_print_diff("in", in, "out", out[l], bias_in, bias_out);
+									}
+								}
+							}
 							if (l != LEG_INTERP && memcmp(&out[l], &out[LEG_INTERP], sizeof(isa_state))) {
 								const std::string dk = key + " " + isa_leg_names[l];
 								if (l == LEG_INTERP_BLOCK)
@@ -1052,7 +2133,8 @@ int isa_tester::main(const char *mode_name)
 									dt.in = in;
 									dt.ref = out[LEG_INTERP];
 									dt.got = out[l];
-									memcpy(dt.bias, bias, sizeof(bias));
+									memcpy(dt.bias_in, bias_in, sizeof(bias_in));
+									memcpy(dt.bias_out, bias_out, sizeof(bias_out));
 									details.push_back(dt);
 								}
 							}
@@ -1066,14 +2148,14 @@ int isa_tester::main(const char *mode_name)
 						if (mode == DUMP) {
 							char name[ISA_NAME_SIZE], va[ISA_VALUE_SIZE], vb[ISA_VALUE_SIZE];
 							fprintf(stderr, "ISA-DUMP: %s %s #%d op %08x\n", key.c_str(), seed + key.size() + 1, k, ops[ix]);
-							print_inputs("ISA-DUMP:  ", r, shapes[s], in, bias);
+							print_inputs("ISA-DUMP:  ", r, shapes[s], ops[ix], in, bias_in);
 							for (int l = 0; l < LEG_COUNT; l++) {
 								if (!legs[l])
 									continue;
 								std::string changes;
 								for (int e = 0; e < ISA_EL_COUNT; e++) {
-									isa_element(in, bias, e, name, va);
-									isa_element(out[l], bias, e, name, vb);
+									isa_element(in, bias_in, e, name, va);
+									isa_element(out[l], bias_out, e, name, vb);
 									if (strcmp(va, vb)) {
 										changes += " ";
 										changes += name;
@@ -1136,7 +2218,10 @@ int isa_tester::main(const char *mode_name)
 			continue;
 		fprintf(stderr, "ISA-TEST: TEST FAULT %s: the long routine, interpreted, differs from the op alone (%s, op %08x)\n",
 				dt.key.c_str(), dt.where.c_str(), dt.op);
-		isa_print_diff("alone", dt.ref, "long", dt.got, dt.bias);
+		int ns;
+		const isa_shape *shapes = isa_layout_shapes(isa_rows[dt.row].layout, &ns);
+		print_inputs("ISA-TEST:      ", isa_rows[dt.row], shapes[dt.shape], dt.op, dt.in, dt.bias_in);
+		isa_print_diff("alone", dt.ref, "long", dt.got, dt.bias_out);
 	}
 
 	if (mode == DUMP)
@@ -1232,8 +2317,8 @@ int isa_tester::main(const char *mode_name)
 				int ns;
 				const isa_shape *shapes = isa_layout_shapes(isa_rows[dt.row].layout, &ns);
 				fprintf(stderr, "ISA-TEST:     first case that differs from interp: %s, op %08x\n", dt.where.c_str(), dt.op);
-				print_inputs("ISA-TEST:      ", isa_rows[dt.row], shapes[dt.shape], dt.in, dt.bias);
-				isa_print_diff("interp", dt.ref, isa_leg_names[l], dt.got, dt.bias);
+				print_inputs("ISA-TEST:      ", isa_rows[dt.row], shapes[dt.shape], dt.op, dt.in, dt.bias_in);
+				isa_print_diff("interp", dt.ref, isa_leg_names[l], dt.got, dt.bias_out);
 			}
 			if (l == LEG_INTERP)
 				hint = true;
@@ -1275,14 +2360,28 @@ int isa_tester::main(const char *mode_name)
 #undef ISA_CI
 #undef ISA_CF
 #undef ISA_CM
+#undef ISA_CR
+#undef ISA_CB
+#undef ISA_PO
+#undef ISA_XL
+#undef ISA_XF
+#undef ISA_AS
+#undef ISA_SPRF
+#undef ISA_OR
+#undef ISA_VOR
+#undef ISA_CROR
+#undef ISA_FMR
 
 // Called from main(), before the ROM is loaded: SS_ISA_TEST is set
 int isa_test_run(void)
 {
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
+	PVR = 0x000c0000;		// A 7400, as mfspr reads it
 	ppc_cpu = new sheepshaver_cpu();
 	isa_tester t(ppc_cpu);
 	const int status = t.main(getenv("SS_ISA_TEST"));
+	fesetround(FE_TONEAREST);
+	feclearexcept(FE_ALL_EXCEPT);
 	fflush(stdout);
 	fflush(stderr);
 	return status;

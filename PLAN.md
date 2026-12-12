@@ -466,7 +466,7 @@ and what each has left.
   and the emulator quit. Which program owned the task is not known; the
   timer's warnings go to buffered standard output, so a crash can lose them.
 - #23 isa-tests (on #13): recorded results for every instruction. AltiVec
-  is done; next the other PowerPC instructions, then a 68k proposal.
+  and the other PowerPC instructions are done; next a 68k proposal.
 
 ## Planned
 
@@ -531,8 +531,13 @@ finds changes; it does not show which result is correct. The work is in
   window, about a second. A standalone program could not run the JIT,
   whose compiled code calls the `sheepshaver_jit_*` helpers.
 - Rows come from the CPU's decode table; each entry has a row or an
-  exclusion with a reason. Done: the 159 AltiVec entries (175 rows).
-  Next: the other 175 entries; then a 68k proposal.
+  exclusion with a reason. Done: all 336 entries, 333 with rows (464
+  rows with the variants) and 3 excluded (`sc`, the emulator's own
+  opcode, and the unknown-opcode entry). Next: a 68k proposal.
+- Found and not changed (the baseline records them): the interpreter
+  skips FPRF whenever VE is set; with `PPC_ENABLE_FPU_EXCEPTIONS` off, FP
+  instructions set none of FPSCR's exception bits, nor FI or FR; `sc`
+  skips the next instruction; tw and twi are not in the decode table.
 - One line per instruction, variant and input class (edge, rand, fp,
   fpx); each case starts from a full state, and the digest covers every
   register and a memory window, over every register-aliasing shape.
@@ -541,7 +546,8 @@ finds changes; it does not show which result is correct. The work is in
 - One baseline, recorded from the interpreter; host differences go in
   `tests/isa/exceptions.txt` with a reason. On 32-bit x86, the
   interpreter's vmaddfp and vnmsubfp may round twice where Apple silicon
-  fuses them; not yet run on Windows.
+  fuses them, and x87 registers may quiet signalling NaNs that pass
+  through FP moves and loads; not yet run on Windows.
 
 ### Other planned work
 
