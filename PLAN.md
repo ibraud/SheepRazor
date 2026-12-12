@@ -4555,6 +4555,15 @@ Step 2 tested on this Mac, Metal and Vulkan alike:
   OpenGL's blend factors; 40662 distinct pixel values) read back the same,
   every byte, before and after, on Metal and on Vulkan. gputest passes on
   both.
+- RAVE in the guest, unchanged too: Graphing Calculator's z = xy, Metal,
+  seamless, `jit true`, in an app built from main 48bb55a2 and in one from
+  this branch. The graph spins on its own and starts again from the same
+  angle at Reset Graph, so each build took five bursts of 40 shots of the
+  graph after a Reset. 42 of the 176 distinct frames from this branch were
+  identical, pixel for pixel, to frames from main: 9 to 13 of each burst's
+  40, the same share as one of main's bursts finds among main's others (6
+  to 14). The nearest of the rest differ in 685 pixels or more, by up to
+  146 of 255: the next angle round, not a rounding.
 
 Oni: not yet shown to take this path. The fix is for q, whatever Oni
 does. A launcher for the owner's VM with GL_LOG (and a `nojit` run)
