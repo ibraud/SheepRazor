@@ -304,7 +304,7 @@ W^X helper (70b399bb). Off unless `jit true`.
 
 ## Done
 
-On main at 527f7d1e. Dates are those of the merge or commit.
+On main at 83c63796. Dates are those of the merge or commit.
 
 - 2026-12-07: the fork of kanjitalk755/macemu (GPL-2.0); a macOS arm64
   build against SDL3 booting 9.0.4; the testctl channel.
@@ -348,6 +348,17 @@ On main at 527f7d1e. Dates are those of the merge or commit.
 - 2026-12-11, #6 (527f7d1e): Windows 11. `SheepRazor.exe` with seamless
   mode (`seamless_windows.cpp`), the cross-build from macOS, testctl
   `debug active`, `hostcheck.py --hostlist`.
+- 2026-12-11, #2 (83c63796): game controllers. Each SDL3 gamepad is an
+  InputSprocket device in the guest, off by default (`gamepad false`, and
+  the driver then refuses to load). The driver, `SheepRazor Gamepad.bin`
+  from `tools/gamepad/mkdriver.py`, jumps into `gamepad/gamepad.cpp`
+  through `XLM_GAMEPAD_ENTRY` (0x28e4) and `NATIVE_GAMEPAD`, the last
+  native op; both are fixed for good. Its elements are SDL's 18 standard
+  ones, then any misc, paddle or touchpad buttons; a game's needs are bound
+  by kind and label. Hotplug works, a pad SDL lists twice reaches the guest
+  once, and a driver or probe from another build is refused
+  (`GAMEPAD_STUB_LAYOUT`). `Gamepad Probe.bin` shows the values live, and
+  `GAMEPAD_PROBE=test` runs a scripted check with testctl's virtual pad.
 
 ## Open faults
 
@@ -395,14 +406,20 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - testctl: a menu held open with `down` closes within about a second.
 - `host_scenario.py`'s pixel compare of the front window fails on the
   current set-up; not looked into. 2026-12-08.
+- Gamepads: the N64 controller's Capture and fourth C button (misc1,
+  misc2) have elements, but their values are unchecked in the probe; no
+  need binds to the extra buttons; InputSprocket's configure dialog has no
+  panel for the pad. Windows cross-builds but has not run; Linux is
+  unbuilt. 2026-12-11.
 - No Intel or universal macOS build; no run on macOS before 27.
 
 ## Next steps
 
-The open pull requests on 2026-12-11, and what each has left.
+What merged work still needs, then the open pull requests on 2026-12-11
+and what each has left.
 
-- #2 gamepad (controllers through SDL3): a game that binds needs, two
-  controllers, Linux, Windows.
+- Gamepads (#2, merged): the hands-on checklist in #2, then a game that
+  asks InputSprocket for needs (the Quake III and Oni demos ask none).
 - #5 linux-arm64: 4 of 33 JIT self-tests fail on the Pi (fixed in #15), a
   physical display.
 - #7 newworld (9.1–9.2.2 to the Finder): 1 boot in 22 stalls, a 25 s

@@ -65,5 +65,6 @@
 #define XLM_VIDEO_DOIO 0x28d8			// Pointer to video DoDriverIO() function
 #define XLM_RAVE_ENTRY 0x28dc			// Address the RAVE engine plug-in jumps to when the guest loads it
 #define XLM_OPENGL_ENTRY 0x28e0		// Address the OpenGL library jumps to for each of its calls
+#define XLM_GAMEPAD_ENTRY 0x28e4	// Address the InputSprocket gamepad driver jumps to
 
 #endif
