@@ -14,7 +14,8 @@
  *        SheepRazor/src/opengl/gl_context.cpp SheepRazor/src/rave/rave_gpu.cpp \
  *        $(pkg-config --cflags --libs sdl3) -o gltest
  *
- *  GL_LOG=file traces the calls as in the emulator.
+ *  GL_LOG=file traces the calls as in the emulator. GLTEST_PICTURES=folder
+ *  saves what the floor tests drew there, as PPM files.
  *
  *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
  */
@@ -265,7 +266,7 @@ enum {
 	GL_CULL_FACE = 0xb44, GL_DEPTH_TEST = 0xb71, GL_VIEWPORT = 0xba2, GL_ALPHA_TEST = 0xbc0,
 	GL_BLEND = 0xbe2, GL_SCISSOR_TEST = 0xc11, GL_UNPACK_ALIGNMENT = 0xcf5, GL_TEXTURE_2D = 0xde1,
 	GL_UNSIGNED_BYTE = 0x1401, GL_UNSIGNED_SHORT = 0x1403, GL_UNSIGNED_INT = 0x1405, GL_FLOAT = 0x1406,
-	GL_MODELVIEW = 0x1700, GL_PROJECTION = 0x1701, GL_RGB = 0x1907, GL_RGBA = 0x1908,
+	GL_MODELVIEW = 0x1700, GL_PROJECTION = 0x1701, GL_TEXTURE = 0x1702, GL_RGB = 0x1907, GL_RGBA = 0x1908,
 	GL_LINE = 0x1b01, GL_FILL = 0x1b02, GL_FRONT_AND_BACK = 0x408, GL_FLAT = 0x1d00, GL_SMOOTH = 0x1d01,
 	GL_REPLACE = 0x1e01, GL_ADD = 0x104,
 	GL_MODULATE = 0x2100, GL_DECAL = 0x2101, GL_TEXTURE_ENV_MODE = 0x2200, GL_TEXTURE_ENV = 0x2300,
@@ -326,6 +327,308 @@ static uint32 texture(int w, int h, std::initializer_list<std::vector<uint32> > 
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	return t;
+}
+
+// --- A floor in perspective ---
+//
+// A checkered floor that goes away from the eye, drawn in ways that OpenGL
+// draws alike, and each pixel checked against the texel that the eye's ray
+// through it meets. Engines that transform their own vertices hand OpenGL
+// positions already projected and put 1/w in the texture coordinates' q;
+// OpenGL interpolates s, t and q and divides at each pixel.
+
+const int FW = 256, FH = 160;			// The window
+const double F_TOP = (double)FH / FW;	// glFrustum(-1, 1, -F_TOP, F_TOP, F_NEAR, F_FAR)
+const double F_NEAR = 1, F_FAR = 100;
+const double F_X0 = -6, F_X1 = 6, F_Z0 = -1.5, F_Z1 = -30, F_Y = -1;	// The floor, in eye coordinates
+const double F_S = 6, F_T = 14;			// Its texture coordinates at the far corner
+
+// A corner of the floor: eye position, clip coordinates and texture coordinates
+struct FloorCorner { double ex, ez, c[4], s, t; };
+
+static FloorCorner floor_corner(int i, double near = F_NEAR)
+{
+	static const double xs[4] = {F_X0, F_X1, F_X1, F_X0}, zs[4] = {F_Z0, F_Z0, F_Z1, F_Z1};
+	FloorCorner v;
+	v.ex = xs[i];
+	v.ez = zs[i];
+	v.c[0] = F_NEAR * v.ex;
+	v.c[1] = F_NEAR * F_Y / F_TOP;
+	v.c[2] = (-(F_FAR + near) * v.ez - 2 * F_FAR * near) / (F_FAR - near);	// A farther near plane cuts the floor
+	v.c[3] = -v.ez;
+	v.s = i == 1 || i == 2 ? F_S : 0;
+	v.t = i >= 2 ? F_T : 0;
+	return v;
+}
+
+// The pixels of a window into a PPM file in the folder GLTEST_PICTURES names
+static void save_picture(const Port &p, const char *name)
+{
+	const char *dir = getenv("GLTEST_PICTURES");
+	if (!dir || !*dir)
+		return;
+	char path[1024];
+	snprintf(path, sizeof(path), "%s/%s.ppm", dir, name);
+	FILE *f = fopen(path, "wb");
+	if (!f)
+		return;
+	fprintf(f, "P6\n%d %d\n255\n", p.w, p.h);
+	for (int y = 0; y < p.h; y++)
+		for (int x = 0; x < p.w; x++) {
+			const uint32 c = pixel(p, x, y);
+			const uint8 rgb[3] = {(uint8)(c >> 16), (uint8)(c >> 8), (uint8)c};
+			fwrite(rgb, 1, 3, f);
+		}
+	fclose(f);
+}
+
+// Where the eye's ray through the centre of pixel x, y (y down) meets the
+// floor, in texture coordinates; false if it misses or lands near an edge
+static bool floor_texcoords(int x, int y, double &s, double &t, double &wy, double near = F_NEAR)
+{
+	const double nx = 2 * (x + 0.5) / FW - 1, ny = 2 * (FH - y - 0.5) / FH - 1;
+	wy = FH - y - 0.5;
+	if (ny >= 0)
+		return false;
+	const double k = F_Y / (ny * F_TOP);		// The ray is (nx, ny * F_TOP, -1) times k
+	const double ex = k * nx, ez = -k;
+	const double margin = 0.05;
+	const double z0 = -near < F_Z0 ? -near : F_Z0;
+	if (ex < F_X0 + margin || ex > F_X1 - margin || ez > z0 - margin || ez < F_Z1 + margin)
+		return false;
+	s = (ex - F_X0) / (F_X1 - F_X0) * F_S;
+	t = (ez - F_Z0) / (F_Z1 - F_Z0) * F_T;
+	return true;
+}
+
+// The floor drawn by the caller against the checker of 2 by 2 texels: how
+// many of the pixels away from texel edges show the wrong texel
+static void check_floor(const Port &p, const char *what, const char *picture, double near = F_NEAR)
+{
+	int compared = 0, wrong = 0;
+	for (int y = 0; y < FH; y++)
+		for (int x = 0; x < FW; x++) {
+			double s, t, wy;
+			if (!floor_texcoords(x, y, s, t, wy, near))
+				continue;
+			const double u = s * 2, v = t * 2;			// In texels
+			const double fu = u - floor(u), fv = v - floor(v);
+			const double eps = 0.05;
+			if (fu < eps || fu > 1 - eps || fv < eps || fv > 1 - eps)
+				continue;
+			const bool white = (((int)floor(u) + (int)floor(v)) & 1) == 0;
+			const uint32 got = pixel(p, x, y);
+			compared++;
+			if (got != (white ? 0xffffffu : 0x000000u))
+				wrong++;
+		}
+	checks++;
+	const bool ok = compared > 1000 && wrong * 200 <= compared;		// At most 0.5%
+	printf("%s  %-46s %d of %d pixels wrong%s\n", ok ? "ok  " : "FAIL", what, wrong, compared, ok ? "" : " (wrong)");
+	if (!ok)
+		failures++;
+	save_picture(p, picture);
+}
+
+// A floor drawn as (b) draws it, with a 1 by 1 texture bound, its near
+// corners coloured near_col and its far ones far_col. With no projection w
+// is 1, so OpenGL interpolates the colours straight across the screen, and
+// the pixels should run from want_near to want_far (0xrrggbb) likewise. The
+// shaders divide out the q that interpolates the texture coordinates (see
+// projective() in gl_context.cpp), but Direct3D's do only once dxc has
+// rebuilt them, so there the result is only reported. far_q replaces q at
+// the far corners, when given.
+static void floor_colours(uint32 ctx, const Port &fp, const char *what, const char *picture,
+	const float *near_col, const float *far_col, uint32 want_near, uint32 want_far,
+	double near = F_NEAR, double far_q = 0)
+{
+	clear(0, 0, 0);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const FloorCorner v = floor_corner(i, near);
+		const double q = 1 / v.c[3], tq = i >= 2 && far_q ? far_q : q;
+		const float *col = i < 2 ? near_col : far_col;
+		C(glColor4f, col[0], col[1], col[2], col[3]);
+		C(glTexCoord4f, (float)(v.s * tq), (float)(v.t * tq), 0.0f, (float)tq);
+		C(glVertex3f, (float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q));
+	}
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+
+	const FloorCorner n = floor_corner(0, near), f = floor_corner(3, near);
+	const double yn = (n.c[1] / n.c[3] + 1) * FH / 2, yf = (f.c[1] / f.c[3] + 1) * FH / 2;
+	int compared = 0, worst = 0;
+	double sum = 0;
+	for (int y = 0; y < FH; y++)
+		for (int x = 0; x < FW; x++) {
+			double s, t, wy;
+			if (!floor_texcoords(x, y, s, t, wy, near))
+				continue;
+			const double k = (wy - yn) / (yf - yn);
+			const uint32 got = pixel(fp, x, y);
+			int d = 0;
+			for (int shift = 0; shift < 24; shift += 8) {
+				const double a = (want_near >> shift) & 0xff, b = (want_far >> shift) & 0xff;
+				const int e = abs((int)((got >> shift) & 0xff) - (int)lround(a + (b - a) * k));
+				d = e > d ? e : d;
+			}
+			worst = d > worst ? d : worst;
+			sum += d;
+			compared++;
+		}
+	const bool ok = compared > 1000 && worst <= 2;
+	if (!strcmp(rave_gpu::DriverName(), "direct3d12"))
+		printf("info  %-46s %d pixels: off by %.1f on average, %d at most\n",
+			what, compared, compared ? sum / compared : 0.0, worst);
+	else {
+		checks++;
+		if (!ok)
+			failures++;
+		printf("%s  %-46s %d pixels: off by %.1f on average, %d at most%s\n", ok ? "ok  " : "FAIL",
+			what, compared, compared ? sum / compared : 0.0, worst, ok ? "" : " (wrong)");
+	}
+	save_picture(fp, picture);
+}
+
+static void floor_tests(uint32 ctx)
+{
+	Port fp = make_port(200, 250, FW, FH);
+	C(aglSetDrawable, ctx, fp.port);
+	reset_state();
+	C(glViewport, 0, 0, FW, FH);
+	const uint32 checker = texture(2, 2, {{0xffffffff, 0x000000ff, 0x000000ff, 0xffffffff}});
+	C(glEnable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+
+	// (a) As most programs draw: glFrustum and the floor in eye coordinates
+	clear(0, 0, 1);
+	C(glMatrixMode, GL_PROJECTION);
+	C(glFrustum, -1.0, 1.0, -F_TOP, F_TOP, F_NEAR, F_FAR);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const FloorCorner v = floor_corner(i);
+		C(glTexCoord2f, (float)v.s, (float)v.t);
+		C(glVertex3f, (float)v.ex, (float)F_Y, (float)v.ez);
+	}
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	check_floor(fp, "floor (a): glFrustum", "floor-a-frustum");
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+
+	// (a2) Clip coordinates given whole, w and all, with no projection
+	clear(0, 0, 1);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const FloorCorner v = floor_corner(i);
+		C(glTexCoord2f, (float)v.s, (float)v.t);
+		C(glVertex4f, (float)v.c[0], (float)v.c[1], (float)v.c[2], (float)v.c[3]);
+	}
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	check_floor(fp, "floor (a2): glVertex4f with w", "floor-a2-vertex4");
+
+	// (b) Projected vertices, with 1/w in q
+	clear(0, 0, 1);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const FloorCorner v = floor_corner(i);
+		const double q = 1 / v.c[3];
+		C(glTexCoord4f, (float)(v.s * q), (float)(v.t * q), 0.0f, (float)q);
+		C(glVertex3f, (float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q));
+	}
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	check_floor(fp, "floor (b): glTexCoord4f, q = 1/w", "floor-b-texcoord4");
+
+	// (b) cut by the near plane, so that clipping makes vertices between
+	// the given ones, then with s, t and q all negated, which changes nothing
+	for (int negate = 0; negate < 2; negate++) {
+		const double near = 3, sign = negate ? -1 : 1;
+		clear(0, 0, 1);
+		C(glBegin, GL_QUADS);
+		for (int i = 0; i < 4; i++) {
+			const FloorCorner v = floor_corner(i, near);
+			const double q = 1 / v.c[3];
+			C(glTexCoord4f, (float)(sign * v.s * q), (float)(sign * v.t * q), 0.0f, (float)(sign * q));
+			C(glVertex3f, (float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q));
+		}
+		C(glEnd);
+		C(aglSwapBuffers, ctx);
+		check_floor(fp, negate ? "floor (b): clipped, s, t and q negated" : "floor (b): clipped by the near plane",
+			negate ? "floor-b-negated" : "floor-b-clipped", near);
+	}
+
+	// (c) The same from arrays
+	{
+		const uint32 xyz = alloc(4 * 3 * 4), stq = alloc(4 * 4 * 4);
+		for (int i = 0; i < 4; i++) {
+			const FloorCorner v = floor_corner(i);
+			const double q = 1 / v.c[3];
+			const float pos[3] = {(float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q)};
+			const float tex[4] = {(float)(v.s * q), (float)(v.t * q), 0, (float)q};
+			for (int k = 0; k < 3; k++) { uint32 u; memcpy(&u, &pos[k], 4); WriteMacInt32(xyz + 12 * i + 4 * k, u); }
+			for (int k = 0; k < 4; k++) { uint32 u; memcpy(&u, &tex[k], 4); WriteMacInt32(stq + 16 * i + 4 * k, u); }
+		}
+		clear(0, 0, 1);
+		C(glVertexPointer, 3, GL_FLOAT, 0, xyz);
+		C(glTexCoordPointer, 4, GL_FLOAT, 0, stq);
+		C(glEnableClientState, GL_VERTEX_ARRAY);
+		C(glEnableClientState, GL_TEXTURE_COORD_ARRAY);
+		C(glDrawArrays, GL_QUADS, 0, 4);
+		C(glDisableClientState, GL_TEXTURE_COORD_ARRAY);
+		C(glDisableClientState, GL_VERTEX_ARRAY);
+		C(aglSwapBuffers, ctx);
+		check_floor(fp, "floor (c): arrays of 4 texture coordinates", "floor-c-arrays");
+	}
+
+	// (e) q from the texture matrix: r goes to q
+	clear(0, 0, 1);
+	C(glMatrixMode, GL_TEXTURE);
+	C(glLoadMatrixf, put_floats({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0}));
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const FloorCorner v = floor_corner(i);
+		const double q = 1 / v.c[3];
+		C(glTexCoord3f, (float)(v.s * q), (float)(v.t * q), (float)q);
+		C(glVertex3f, (float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q));
+	}
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	check_floor(fp, "floor (e): q from the texture matrix", "floor-e-texmatrix");
+	C(glMatrixMode, GL_TEXTURE); C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+
+	// (d) Colours as (b) draws them, through each way the texture
+	// environment takes them, and cut by the near plane
+	const float red[4] = {1, 0, 0, 1}, blue[4] = {0, 0, 1, 1}, green[4] = {0, 1, 0, 1};
+	const float opaque[4] = {1, 1, 1, 1}, clear_white[4] = {1, 1, 1, 0};
+	texture(1, 1, {{0xffffffff}});
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	floor_colours(ctx, fp, "floor (d): colours, MODULATE", "floor-d-colours", red, blue, 0xff0000, 0x0000ff);
+	floor_colours(ctx, fp, "floor (d): colours, clipped", "floor-d-clipped", red, blue, 0xff0000, 0x0000ff, 3);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	floor_colours(ctx, fp, "floor (d): alpha, blended over black", "floor-d-alpha", opaque, clear_white, 0xffffff, 0x000000);
+	C(glDisable, GL_BLEND);
+	texture(1, 1, {{0xffffff40}});				// A quarter white over the vertex colour
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+	floor_colours(ctx, fp, "floor (d): colours, DECAL", "floor-d-decal", red, blue, 0xff4040, 0x4040ff);
+	texture(1, 1, {{0x000000ff}});				// The vertex colour added to black
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
+	floor_colours(ctx, fp, "floor (d): colours, ADD", "floor-d-add", red, blue, 0xff0000, 0x0000ff);
+
+	// q down to 1e-35 of the near one at the far edge: 1/q is too large for
+	// the colours to be multiplied by it, and they stay as they are
+	texture(1, 1, {{0xffffffff}});
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	floor_colours(ctx, fp, "floor (d): q from 1 to 1e-35", "floor-d-tiny-q", green, green, 0x00ff00, 0x00ff00, F_NEAR, 1e-35);
+
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	reset_state();
+	(void)checker;
 }
 
 int main(int, char **)
@@ -656,6 +959,8 @@ int main(int, char **)
 	clear(0.25f, 0.25f, 0.25f);
 	C(aglSwapBuffers, ctx);
 	expect("gamma: quarter grey as it is", win, 32, 32, 0x404040);
+
+	floor_tests(ctx);
 
 	// An offscreen pixel map of thousands of colours
 	Port off = make_port(0, 0, 32, 32, true, 16);
