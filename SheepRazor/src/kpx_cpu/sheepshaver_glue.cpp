@@ -2006,9 +2006,11 @@ int sheepshaver_cpu::altivec_self_test()
 }
 
 /*
- *  SS_ISA_TEST: recorded results for every instruction (tests/isa)
+ *  SS_ISA_TEST: recorded results for every instruction (tests/isa), and
+ *  with SS_ISA_TEST=bench the floating-point and AltiVec speed test
  */
 
+#include "isa_bench.inc"
 #include "isa_test.inc"
 
 void init_emul_ppc(void)

@@ -8,6 +8,9 @@
 #   run.sh check            every leg against the baseline (exit 0: all match)
 #   run.sh record           record the baseline from the interpreter
 #   run.sh dump INSN...     print each case's inputs and results (globs)
+#   run.sh bench            AltiVec and scalar floating-point speed (see
+#                           SheepRazor/src/kpx_cpu/isa_bench.inc; SS_BENCH_SECS
+#                           and the other SS_BENCH_ settings pass through)
 #
 # Options, before the command:
 #   --bin PATH      the emulator binary (default: this host's usual build:
@@ -41,13 +44,13 @@ while [ $# -gt 0 ]; do
 done
 mode="$1"
 case "$mode" in
-check|record) shift ;;
+check|record|bench) shift ;;
 dump)
 	shift
 	[ $# -gt 0 ] || { echo "run.sh dump: name the instructions" >&2; exit 2; }
 	only="$(echo "$@" | tr ' ' ',')"
 	;;
-*) sed -n '4,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+*) sed -n '4,24p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
 [ -x "$bin" ] || { echo "run.sh: no emulator at $bin (--bin)" >&2; exit 2; }
 case "${jit:-on}" in on) jit=true ;; off) jit=false ;; esac
@@ -79,6 +82,12 @@ if [ "$host" != macos ]; then
 	export SDL_VIDEO_DRIVER="${SDL_VIDEO_DRIVER:-dummy}" SDL_AUDIO_DRIVER="${SDL_AUDIO_DRIVER:-dummy}"
 fi
 
+if [ "$mode" = bench ]; then
+	out="$(dirname "$vm")/bench.out"
+	SS_ISA_TEST=bench SDL_MAC_BACKGROUND_APP=1 "$bin" "$@" > "$out" && status=0 || status=$?
+	grep '^ISA-BENCH' "$out" || true
+	exit $status
+fi
 SS_ISA_TEST="$mode" SS_ISA_FILE="$file" SS_ISA_EXCEPTIONS="$exc" \
 SS_ISA_ONLY="$only" SS_ISA_LEGS="$legs" SDL_MAC_BACKGROUND_APP=1 \
 	"$bin" "$@" > /dev/null && status=0 || status=$?

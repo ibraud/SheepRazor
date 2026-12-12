@@ -2462,6 +2462,8 @@ typedef sheepshaver_cpu isa_test_cpu;
 // Called from main(), before the ROM is loaded: SS_ISA_TEST is set
 int isa_test_run(void)
 {
+	if (strcmp(getenv("SS_ISA_TEST"), "bench") == 0)
+		return isa_bench_run();
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
 	PVR = 0x000c0000;		// A 7400, as mfspr reads it
 	ppc_cpu = new isa_test_cpu();

@@ -261,6 +261,8 @@ static uint32_t jit_miss_class(uint32_t op)
 		return opc * 10000 + ((op >> 1) & 0x3FF);
 	if (opc == 59 || opc == 63)
 		return opc * 10000 + (((op >> 1) & 0x1F) >= 16 ? (op >> 1) & 0x1F : (op >> 1) & 0x3FF);
+	if (opc == 4)	/* AltiVec: the VA forms' 6 bits, or the VX forms' 11 (with Rc) */
+		return opc * 10000 + ((op & 0x30) ? op & 0x3F : op & 0x7FF);
 	return opc * 10000 + 9999;
 }
 
@@ -405,7 +407,14 @@ static bool jit_denied(uint32_t op) {
 	if (jit_deny_primary[opc]) return true;
 	for (int i = 0; i < jit_deny_pairs; i++) {
 		uint32_t p = jit_deny_pair[i] >> 16, x = jit_deny_pair[i] & 0xffff;
-		if (p == opc && (((op >> 1) & 0x3ff) == x || ((opc == 59 || opc == 63) && ((op >> 1) & 0x1f) == x)))
+		if (p != opc)
+			continue;
+		if (opc == 4) {
+			/* AltiVec: the VA forms' 6 bits (4.46 vmaddfp), or the VX forms'
+			 * 11, with Rc (4.1734 vcmpgtfp.) */
+			if (((op & 0x30) ? op & 0x3f : op & 0x7ff) == x)
+				return true;
+		} else if (((op >> 1) & 0x3ff) == x || ((opc == 59 || opc == 63) && ((op >> 1) & 0x1f) == x))
 			return true;
 	}
 	return false;
@@ -5229,6 +5238,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 			fwrite(hdr, sizeof(hdr), 1, dump);
 			fwrite(&at, sizeof(at), 1, dump);
 			fwrite(code_start, 1, code_bytes, dump);
+			fflush(dump);	/* the tests leave through _exit */
 		}
 	}
 	jit_cache_wp = jit_code_ptr;
@@ -5319,6 +5329,8 @@ __attribute__((noinline)) static bool jit_compile_block(
 	return n_compiled > 0;
 }
 
+uint64_t ppc_jit_aarch64_lookups, ppc_jit_aarch64_misses;
+
 bool ppc_jit_aarch64_compile(
 	uint32_t pc,
 	const uint8_t *host_base,
@@ -5331,6 +5343,7 @@ bool ppc_jit_aarch64_compile(
 	 * every block that returns, so this is the hot path. An entry whose
 	 * code is outside the cache goes on to jit_compile_block(), which
 	 * flushes and compiles afresh. */
+	ppc_jit_aarch64_lookups++;
 	const struct jit_bc_entry *cached = jit_bc_lookup(pc);
 	if (cached) {
 		const uint8_t *cc = (const uint8_t *)cached->code;
@@ -5367,6 +5380,7 @@ bool ppc_jit_aarch64_compile(
 
 	const uint32_t nc = (pc >> 2) & (JIT_NC_SIZE - 1);
 	if (jit_nc_pc[nc] == (pc | 1)) {
+		ppc_jit_aarch64_misses++;
 		if (jit_stats_on > 0) {
 			jit_exit_note(pc, false);
 			jit_miss_note(pc, host_base + (pc - guest_base));
@@ -5396,6 +5410,7 @@ bool ppc_jit_aarch64_compile(
 	}
 
 	if (!ok) {
+		ppc_jit_aarch64_misses++;
 		if (jit_stats_on > 0 && pc - guest_base < region_size)
 			jit_miss_note(pc, host_base + (pc - guest_base));
 		jit_nc_pc[nc] = pc | 1;
