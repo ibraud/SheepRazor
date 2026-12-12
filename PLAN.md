@@ -4903,10 +4903,13 @@ Tested:
   running. Ticks advanced for 12 s after three minutes up, and the guest
   shut down cleanly.
 
-Next (owner's hands-on, 2026-12-11, Switch Online N64 controller):
-SDL's own mapping covers every button, but misc1 (Capture) and misc2 (a
-C button) have no guest element. Plan: after the 18, one button element
-for each misc or paddle button the pad has (`SDL_GamepadHasButton`).
+Extra buttons (2026-12-11, after the owner's Switch Online N64
+controller): SDL maps all its buttons, but Capture (misc1) and one C
+button (misc2) had no guest element. Now each misc, paddle or touchpad
+button the pad has (`SDL_GamepadHasButton`) gets an element after the 18,
+which keep their places; no need is bound to them yet. The test pad has
+misc1 and misc2, and the probe checks both. ISp's saved record for the
+device (same permanent ID; GetState keeps 0 bytes) still loads with 20.
 
 ## 4. Testing
 

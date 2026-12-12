@@ -174,8 +174,14 @@ enum Source {
 	S_DPAD,
 	S_SOUTH, S_EAST, S_WEST, S_NORTH, S_LEFT_SHOULDER, S_RIGHT_SHOULDER,
 	S_LEFT_STICK, S_RIGHT_STICK, S_START, S_BACK, S_GUIDE,
+	S_STANDARD,				// Every controller has the controls above
+	// Then the buttons only some controllers have, after the others so that
+	// those keep their places in the element list
+	S_MISC1 = S_STANDARD, S_RIGHT_PADDLE1, S_LEFT_PADDLE1, S_RIGHT_PADDLE2, S_LEFT_PADDLE2, S_TOUCHPAD,
+	S_MISC2, S_MISC3, S_MISC4, S_MISC5, S_MISC6,
 	S_COUNT
 };
+static_assert(S_COUNT <= 32, "a controller's controls are a bit mask");
 
 struct Control {
 	Source source;
@@ -205,6 +211,17 @@ const Control controls[S_COUNT] = {
 	{S_START, KIND_BUTTON, FOURCC('p','a','u','s'), 0, "Start", SDL_GAMEPAD_BUTTON_START},
 	{S_BACK, KIND_BUTTON, FOURCC('o','p','t','n'), 0, "Back", SDL_GAMEPAD_BUTTON_BACK},
 	{S_GUIDE, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Guide", SDL_GAMEPAD_BUTTON_GUIDE},
+	{S_MISC1, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 1", SDL_GAMEPAD_BUTTON_MISC1},
+	{S_RIGHT_PADDLE1, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Right Paddle 1", SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1},
+	{S_LEFT_PADDLE1, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Left Paddle 1", SDL_GAMEPAD_BUTTON_LEFT_PADDLE1},
+	{S_RIGHT_PADDLE2, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Right Paddle 2", SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2},
+	{S_LEFT_PADDLE2, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Left Paddle 2", SDL_GAMEPAD_BUTTON_LEFT_PADDLE2},
+	{S_TOUCHPAD, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Touchpad", SDL_GAMEPAD_BUTTON_TOUCHPAD},
+	{S_MISC2, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 2", SDL_GAMEPAD_BUTTON_MISC2},
+	{S_MISC3, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 3", SDL_GAMEPAD_BUTTON_MISC3},
+	{S_MISC4, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 4", SDL_GAMEPAD_BUTTON_MISC4},
+	{S_MISC5, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 5", SDL_GAMEPAD_BUTTON_MISC5},
+	{S_MISC6, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 6", SDL_GAMEPAD_BUTTON_MISC6},
 };
 
 // The face buttons' names follow the controller's own labels where SDL knows them
@@ -236,6 +253,7 @@ struct HostPad {
 	SDL_Gamepad *gamepad;			// Event thread only
 	std::string name;
 	std::string control_names[S_COUNT];
+	uint32 has;						// Bit per Source: the controls it has
 	uint32 permanent_id;
 	int16 axis[6];
 	uint32 buttons;					// Bit per SDL gamepad button
@@ -359,6 +377,14 @@ void pad_added(SDL_JoystickID id)
 	p.name = name ? name : "Gamepad";
 	for (int i = 0; i < S_COUNT; i++)
 		p.control_names[i] = (i >= S_SOUTH && i <= S_NORTH) ? face_name(gp, (Source)i) : controls[i].name;
+	p.has = (1u << S_STANDARD) - 1;
+	std::string extras;
+	for (int i = S_STANDARD; i < S_COUNT; i++)
+		if (SDL_GamepadHasButton(gp, (SDL_GamepadButton)controls[i].sdl)) {
+			p.has |= 1u << i;
+			extras += extras.empty() ? ", with " : ", ";
+			extras += controls[i].name;
+		}
 	// ISp keeps settings per device under this number: the same model in
 	// the same slot gets them back
 	char guid[64];
@@ -373,7 +399,7 @@ void pad_added(SDL_JoystickID id)
 	p.serial = next_serial++;
 	p.ident = me;
 	SDL_UnlockMutex(pad_lock);
-	glog("host: gamepad %u \"%s\" kept, in slot %d", (unsigned)id, p.name.c_str(), slot);
+	glog("host: gamepad %u \"%s\" kept, in slot %d%s", (unsigned)id, p.name.c_str(), slot, extras.c_str());
 	for (int i = 0; i < twin_count; i++)
 		if (twins[i])
 			SDL_CloseGamepad(twins[i]);
@@ -400,6 +426,13 @@ void pad_removed(SDL_JoystickID id)
 SDL_JoystickID virtual_id = 0;
 SDL_Joystick *virtual_joystick = NULL;
 
+// South to the pad's right, then two of the buttons only some controllers
+// have, and not the others between them: SDL's buttons for a controller
+// like Nintendo's N64 one
+const uint32 VIRTUAL_BUTTONS = ((1u << (SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1)) - 1) |
+	(1u << SDL_GAMEPAD_BUTTON_MISC1) | (1u << SDL_GAMEPAD_BUTTON_MISC2);
+const char VIRTUAL_NAME[] = "SheepRazor Test Gamepad";
+
 bool virtual_attach(std::string &err)
 {
 	if (virtual_id)
@@ -408,10 +441,12 @@ bool virtual_attach(std::string &err)
 	SDL_INIT_INTERFACE(&desc);
 	desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
 	desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
-	desc.nbuttons = SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1;	// South to the pad's right, in SDL's order
+	desc.nbuttons = 0;
+	for (int b = 0; b < 32; b++)
+		desc.nbuttons += (VIRTUAL_BUTTONS >> b) & 1;
 	desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
-	desc.button_mask = (1u << desc.nbuttons) - 1;
-	desc.name = "SheepRazor Test Gamepad";
+	desc.button_mask = VIRTUAL_BUTTONS;
+	desc.name = VIRTUAL_NAME;	// SDL makes its GUID from this, so ISp's saved settings for it stay
 	virtual_id = SDL_AttachVirtualJoystick(&desc);
 	if (!virtual_id) {
 		err = SDL_GetError();
@@ -444,9 +479,16 @@ bool virtual_axis(int axis, int value)
 	return virtual_joystick && SDL_SetJoystickVirtualAxis(virtual_joystick, axis, (Sint16)value);
 }
 
+// button: an SDL gamepad button. SDL numbers the joystick's own buttons in
+// the mask's order, leaving out those it does not have.
 bool virtual_button(int button, bool down)
 {
-	return virtual_joystick && SDL_SetJoystickVirtualButton(virtual_joystick, button, down);
+	if (!virtual_joystick || button < 0 || button >= 32 || !((VIRTUAL_BUTTONS >> button) & 1))
+		return false;
+	int index = 0;
+	for (int b = 0; b < button; b++)
+		index += (VIRTUAL_BUTTONS >> b) & 1;
+	return SDL_SetJoystickVirtualButton(virtual_joystick, index, down);
 }
 
 // --- Values in ISp's terms ---
@@ -591,7 +633,7 @@ void dispose_device(uint32 toc, Device &d)
 bool create_device(uint32 toc, Copy &c, int slot)
 {
 	std::string name, names[S_COUNT];
-	uint32 permanent_id, serial;
+	uint32 has, permanent_id, serial;
 	SDL_LockMutex(pad_lock);
 	if (!pads[slot].connected) {
 		SDL_UnlockMutex(pad_lock);
@@ -600,6 +642,7 @@ bool create_device(uint32 toc, Copy &c, int slot)
 	name = pads[slot].name;
 	for (int i = 0; i < S_COUNT; i++)
 		names[i] = pads[slot].control_names[i];
+	has = pads[slot].has;
 	permanent_id = pads[slot].permanent_id;
 	serial = pads[slot].serial;
 	SDL_UnlockMutex(pad_lock);
@@ -635,7 +678,10 @@ bool create_device(uint32 toc, Copy &c, int slot)
 		pstring(back).c_str(), fourcc(ReadMacInt32(back + 64)).c_str(), fourcc(ReadMacInt32(back + 68)).c_str(),
 		ReadMacInt32(back + 72));
 
+	int buttons = 0;
 	for (int i = 0; i < S_COUNT; i++) {
+		if (!((has >> i) & 1))
+			continue;
 		const Control &ctl = controls[i];
 		const uint32 el = scratch(toc, SCR_ELEMENT_DEF);
 		Mac_memset(el, 0, ELEMENT_DEF_SIZE);
@@ -654,7 +700,7 @@ bool create_device(uint32 toc, Copy &c, int slot)
 			WriteMacInt32(el + 80, config);
 			WriteMacInt32(el + 84, 1);
 		} else if (ctl.kind == KIND_BUTTON) {
-			WriteMacInt32(config, i - S_SOUTH);
+			WriteMacInt32(config, buttons++);
 			WriteMacInt32(el + 80, config);
 			WriteMacInt32(el + 84, 4);
 		} else if (ctl.kind == KIND_DPAD) {
@@ -674,7 +720,7 @@ bool create_device(uint32 toc, Copy &c, int slot)
 		e.last = 0;
 		e.pushed = false;
 		d.elements.push_back(e);
-		if (i == 0 || i == S_DPAD || i == S_SOUTH) {
+		if (i == 0 || i == S_DPAD || i == S_SOUTH || i >= S_STANDARD) {
 			Mac_memset(back, 0, ELEMENT_INFO_SIZE);
 			err = (int16)call_macos2(import(toc, ISP_ELEMENT_GET_INFO), e.ref, back);
 			glog("guest %#x: element %#x read back (%d): label %s kind %s \"%s\"", toc, e.ref, err,
@@ -1547,11 +1593,17 @@ uint32 probe_live(uint32 toc)
 	int16 e = (int16)call_macos(p_import(toc, P_ISP_STARTUP));
 	glog("probe: live view; ISpStartup %d", e);
 
-	// Below the menu bar, with a title bar and a close box
+	// Below the menu bar, with a title bar and a close box. Room for every
+	// button a controller may have is more than a 640 by 480 screen holds:
+	// the window stops at the screen's foot (qd.screenBits.bounds.bottom)
 	const uint32 r = l.s + PS_RECT, title = l.s + PS_TEXT;
+	const int screen_bottom = (int16)ReadMacInt16(toc + GAMEPAD_PROBE_QD + 90);
+	int bottom = 60 + LIVE_HEIGHT;
+	if (screen_bottom > 200 && bottom > screen_bottom - 4)
+		bottom = screen_bottom - 4;
 	WriteMacInt16(r, 60);
 	WriteMacInt16(r + 2, 40);
-	WriteMacInt16(r + 4, 60 + LIVE_HEIGHT);
+	WriteMacInt16(r + 4, bottom);
 	WriteMacInt16(r + 6, 40 + LIVE_WIDTH);
 	write_pstring(title, "Gamepad Probe", 63);
 	const uint32 NO_GROW_DOC_PROC = 4, IN_FRONT = 0xffffffff;
@@ -1773,6 +1825,43 @@ uint32 probe_test(uint32 toc)
 	virtual_button(SDL_GAMEPAD_BUTTON_SOUTH, false);
 	virtual_button(SDL_GAMEPAD_BUTTON_EAST, false);
 	virtual_button(SDL_GAMEPAD_BUTTON_DPAD_UP, false);
+
+	// The buttons only some controllers have: the test pad has Misc 1 and
+	// Misc 2, which follow the 18 in its device's list, and no paddles or
+	// touchpad. No need takes them, so read the device's own elements.
+	const ProbeDevice *mine = NULL;
+	for (size_t i = 0; i < listed.size(); i++)
+		if (listed[i].identifier == OUR_IDENTIFIER && listed[i].name == VIRTUAL_NAME)
+			mine = &listed[i];
+	const size_t want_elements = S_STANDARD + 2;
+	const bool count_ok = mine && mine->elements.size() == want_elements;
+	glog("probe: extra buttons   %s  %d elements on the test pad's device (%d expected)", count_ok ? "ok  " : "FAIL",
+		mine ? (int)mine->elements.size() : -1, (int)want_elements);
+	failures += !count_ok;
+	static const struct { const char *name; int button; } extra[2] = {
+		{"Misc 1", SDL_GAMEPAD_BUTTON_MISC1}, {"Misc 2", SDL_GAMEPAD_BUTTON_MISC2}
+	};
+	for (int x = 0; x < 2; x++) {
+		uint32 element = 0;
+		for (size_t k = 0; mine && k < mine->elements.size(); k++)
+			if (mine->names[k] == extra[x].name)
+				element = mine->elements[k];
+		uint32 v[3];
+		for (int phase = 0; phase < 3; phase++) {		// Up, down, up
+			if (phase)
+				virtual_button(extra[x].button, phase == 1);
+			p_delay(toc, 10);
+			call_macos(p_import(toc, P_ISP_TICKLE));
+			WriteMacInt32(value_p, 0xdeadbeef);
+			if (element)
+				call_macos2(p_import(toc, P_ISP_ELEMENT_GET_SIMPLE_STATE), element, value_p);
+			v[phase] = ReadMacInt32(value_p);
+		}
+		const bool ok = element && v[0] == 0 && v[1] == 1 && v[2] == 0;
+		glog("probe: %-16s %s  element %#x reads %u, %u when pressed, %u when let go", extra[x].name, ok ? "ok  " : "FAIL",
+			element, v[0], v[1], v[2]);
+		failures += !ok;
+	}
 
 	// Unplug the pad and plug it in again while the application runs, as
 	// people do: ISp should drop the device and then list it again
