@@ -267,12 +267,14 @@ namespace {
 struct Vtx {
 	float c[4];		// Clip coordinates
 	float col[4];
-	float st[2];	// Texture coordinates, divided by q
+	float stq[3];	// Texture coordinates s, t and q, after the texture matrix
 };
 
-// A vertex in window coordinates (y up, as OpenGL's)
+// A vertex in window coordinates (y up, as OpenGL's). The GPU takes q into
+// its 1/w: see projective().
 struct WinV {
-	float x, y, z, inv_w, s, t;
+	float x, y, z, inv_w, s, t, q;
+	float rq;		// 1/q where projective() put q into 1/w, else 0
 	const float *col;
 };
 
@@ -815,21 +817,19 @@ void vtx_attribs(Context *c, const float *col, const float *tex, Vtx &v)
 {
 	for (int i = 0; i < 4; i++)
 		v.col[i] = clamp01(col[i]);
+	// s, t and q are interpolated across a primitive and divided at each
+	// pixel. Engines that transform their own vertices give positions
+	// already projected and 1/w in q, for textures in perspective.
 	if (c->texture_identity) {
-		const float q = tex[3];
-		if (q == 1 || q == 0) {
-			v.st[0] = tex[0];
-			v.st[1] = tex[1];
-		} else {
-			v.st[0] = tex[0] / q;
-			v.st[1] = tex[1] / q;
-		}
+		v.stq[0] = tex[0];
+		v.stq[1] = tex[1];
+		v.stq[2] = tex[3];
 	} else {
 		float t[4];
 		transform(c->stacks[2].back(), tex, t);
-		const float q = t[3] == 0 ? 1 : t[3];
-		v.st[0] = t[0] / q;
-		v.st[1] = t[1] / q;
+		v.stq[0] = t[0];
+		v.stq[1] = t[1];
+		v.stq[2] = t[3];
 	}
 }
 
@@ -931,8 +931,8 @@ void lerp(const Vtx &a, const Vtx &b, float t, Vtx &r)
 		r.c[i] = a.c[i] + t * (b.c[i] - a.c[i]);
 		r.col[i] = a.col[i] + t * (b.col[i] - a.col[i]);
 	}
-	r.st[0] = a.st[0] + t * (b.st[0] - a.st[0]);
-	r.st[1] = a.st[1] + t * (b.st[1] - a.st[1]);
+	for (int i = 0; i < 3; i++)
+		r.stq[i] = a.stq[i] + t * (b.stq[i] - a.stq[i]);
 }
 
 void to_window(Context *c, const Vtx &v, WinV &w)
@@ -943,9 +943,62 @@ void to_window(Context *c, const Vtx &v, WinV &w)
 	w.y = vp[1] + (v.c[1] * inv_w + 1) * vp[3] * 0.5f;
 	w.z = (float)(c->a.depth_near + (v.c[2] * inv_w + 1) * 0.5 * (c->a.depth_far - c->a.depth_near));
 	w.inv_w = inv_w;
-	w.s = v.st[0];
-	w.t = v.st[1];
+	w.s = v.stq[0];
+	w.t = v.stq[1];
+	w.q = v.stq[2];
+	w.rq = 0;
 	w.col = v.col;
+}
+
+// The texture coordinates of a primitive's vertices, ready for emit. The GPU
+// divides what it interpolates by w only, so q goes into the 1/w it is
+// given: u = s/w, v = t/w and 1/w' = q/w interpolate to s/q and t/q at each
+// pixel. Scaling all of a primitive's s, t and q alike changes nothing, so
+// they are scaled to make the largest q 1. Where q is 1 throughout, as for
+// most programs, nothing changes. Untextured, or where q is 0 or of both
+// signs, s and t are divided by q at the vertices instead, as before.
+//
+// q/w would weigh the colours too, where OpenGL has 1/w. So each vertex
+// also gets rq = 1/q, and the shaders multiply its colours by it and divide
+// what they interpolate by rq interpolated: colours by 1/w again. Where the
+// smallest q is 1e-30 of the largest or less, rq stays 0 and q/w weighs the
+// colours. So it does on Direct3D until dxc has rebuilt its shaders, which
+// do not read rq before (see rave_gpu.cpp).
+void projective(WinV *v, int n, const Env &env)
+{
+	bool ones = true;
+	float qmax = 0;
+	for (int i = 0; i < n; i++) {
+		ones = ones && v[i].q == 1;
+		if (fabsf(v[i].q) > fabsf(qmax))
+			qmax = v[i].q;
+	}
+	if (ones)
+		return;
+	bool apart = env.textured && qmax != 0 && std::isfinite(qmax);
+	for (int i = 0; i < n && apart; i++)
+		apart = (v[i].q > 0) == (qmax > 0) && v[i].q != 0;
+	if (apart) {
+		const float k = 1 / qmax;
+		bool rq = true;
+		for (int i = 0; i < n; i++) {
+			v[i].s *= k;
+			v[i].t *= k;
+			v[i].rq = qmax / v[i].q;
+			rq = rq && v[i].rq < 1e30f;		// Else the colours times rq could overflow
+			v[i].q = v[i].q == qmax ? 1 : v[i].q * k;
+		}
+		for (int i = 0; i < n && !rq; i++)
+			v[i].rq = 0;
+		return;
+	}
+	for (int i = 0; i < n; i++) {
+		if (v[i].q != 0) {
+			v[i].s /= v[i].q;
+			v[i].t /= v[i].q;
+		}
+		v[i].q = 1;
+	}
 }
 
 void emit(Context *c, const WinV &w, const float *col, const Env &env, float z_offset)
@@ -954,11 +1007,12 @@ void emit(Context *c, const WinV &w, const float *col, const Env &env, float z_o
 	o.x = w.x;
 	o.y = c->h - w.y;
 	o.z = w.z + z_offset;
-	o.inv_w = w.inv_w;
+	o.inv_w = w.inv_w * w.q;
 	o.r = col[0]; o.g = col[1]; o.b = col[2];
 	o.a = env.alpha_one ? 1 : col[3];
 	o.u = w.s * w.inv_w;
 	o.v = w.t * w.inv_w;
+	o.rq = w.rq;
 	if (env.kd_color) {
 		o.kr = col[0]; o.kg = col[1]; o.kb = col[2];
 	} else
@@ -1040,9 +1094,11 @@ void draw_line(Context *c, const Vtx &a0, const Vtx &b0, const float *flat, cons
 			b = t;
 		}
 	}
-	WinV wa, wb;
-	to_window(c, a, wa);
-	to_window(c, b, wb);
+	WinV wv[2];
+	to_window(c, a, wv[0]);
+	to_window(c, b, wv[1]);
+	projective(wv, 2, env);
+	const WinV &wa = wv[0], &wb = wv[1];
 	draw_segment(c, wa, wb, flat ? flat : a.col, flat ? flat : b.col, env, c->a.line_width);
 }
 
@@ -1052,6 +1108,7 @@ void draw_point(Context *c, const Vtx &v, const Env &env)
 		return;
 	WinV w;
 	to_window(c, v, w);
+	projective(&w, 1, env);
 	draw_point_win(c, w, v.col, env);
 }
 
@@ -1101,6 +1158,7 @@ void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, co
 			to_window(c, *in[i], win[i]);
 	}
 	const int m = (int)win.size();
+	projective(&win[0], m, env);
 
 	// Which way it faces, from its area in window coordinates
 	float area = 0;

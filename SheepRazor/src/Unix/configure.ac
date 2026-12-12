@@ -1,5 +1,6 @@
 dnl Process this file with autoconf to produce a configure script.
 dnl Written in 2002 by Christian Bauer
+dnl Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
 
 AC_INIT([SheepShaver], 2.4, [Christian.Bauer@uni-mainz.de], SheepShaver)
 AC_CONFIG_SRCDIR(main_unix.cpp)
@@ -647,6 +648,7 @@ AC_CHECK_FRAMEWORK(AudioUnit, [#include <AudioUnit/AudioUnit.h>])
 AC_CHECK_FRAMEWORK(AudioToolbox, [#include <AudioToolbox/AudioToolbox.h>])
 AC_CHECK_FRAMEWORK(AppKit, [])
 AC_CHECK_FRAMEWORK(Metal, [])
+AC_CHECK_FRAMEWORK(CoreVideo, [#include <CoreVideo/CoreVideo.h>])
 
 dnl Select system-dependant sources.
 SERIALSRC=serial_unix.cpp

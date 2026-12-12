@@ -15,7 +15,7 @@
 
 namespace rave_gpu {
 
-// One corner of a triangle, in pixels of the target. 64 bytes, and the
+// One corner of a triangle, in pixels of the target. 68 bytes, and the
 // layout the vertex shader reads.
 struct Vertex {
 	float x, y, z, inv_w;			// inv_w must be 1 where the guest gave none
@@ -23,6 +23,7 @@ struct Vertex {
 	float u, v;						// Both divided by w
 	float kr, kg, kb;				// Scale for the texture colour
 	float sr, sg, sb;				// Highlight added to it
+	float rq = 0;					// OpenGL: 1/q where inv_w has q in it, else 0 (see rave.vert.hlsl)
 };
 
 // Blend factors, for OpenGL's arbitrary ones

@@ -627,8 +627,10 @@ void put_picture(AglContext &c, const Port &port)
 	int w, h;
 	gl::ContextGetSize(c.gl, w, h);
 	picture.resize(w * h);
+	const uint64 stats_read = VideoStatsNow();
 	if (w <= 0 || h <= 0 || !gl::ContextRead(c.gl, &picture[0]))
 		return;
+	VideoStatsGLRead(stats_read);
 	gl_pixels::Rect b;
 	uint32 first;
 	if (!place(port, w, h, b, first))
@@ -638,8 +640,11 @@ void put_picture(AglContext &c, const Port &port)
 	int vis_size, clip_size;
 	const uint8 *vis = region_bytes(port.vis_rgn, vis_size);
 	const uint8 *clip = region_bytes(port.clip_rgn, clip_size);
+	const uint64 stats_write = VideoStatsNow();
+	VideoFrameWriteBegin();
 	gl_pixels::put(&picture[0], w, h, b, Mac2HostAddr(first), port.row_bytes,
 		vis, vis_size, clip, clip_size, port.pl, port.pt, writer, mask);
+	VideoFrameWriteEnd(stats_write);
 	pictures_written.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -662,8 +667,11 @@ void deliver(int by)
 		&& placement(port, w, h, p) && same_placement(p, deferred.at) && taken_at(c, p);
 	if (w > 0 && h > 0) {
 		picture.resize(w * h);
+		const uint64 stats_read = VideoStatsNow();
 		if (!gl::ContextRead(c.gl, &picture[0]))	// Also finishes a read-back that is dropped
 			same = false;
+		else
+			VideoStatsGLRead(stats_read);
 	}
 	if (!same) {
 		dropped++;
@@ -672,8 +680,11 @@ void deliver(int by)
 	}
 
 	const gl_pixels::Writer writer = writer_for(port);
+	const uint64 stats_write = VideoStatsNow();
+	VideoFrameWriteBegin();
 	const size_t kept = gl_pixels::merge(&picture[p.y * w + p.x], w, p.width / writer.pixel_bytes(), p.rows,
 		p.top, p.row_bytes, &c.taken.pixels[0], writer, merge_room);
+	VideoFrameWriteEnd(stats_write);
 	pictures_written.fetch_add(1, std::memory_order_relaxed);
 	delivered[by]++;
 	if (!kept)

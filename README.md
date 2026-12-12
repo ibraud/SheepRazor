@@ -4,7 +4,7 @@
 
 A fork of SheepShaver with modern performance improvements including an ARM JIT compiler, GPU-accelerated RAVE and OpenGL graphics, and an experimental seamless/rootless mode with multi-monitor support.
 
-Status: early. Seamless mode is not fully implemented yet. See [PLAN.md](PLAN.md).
+Status: early. Seamless mode is not fully implemented yet. [PLAN.md](PLAN.md) has what is done, the open faults and what is planned.
 
 macOS on Apple silicon is the main host; Windows 11 and Haiku come later.
 The guest is Mac OS 9.0.4.
@@ -49,7 +49,6 @@ rom /path/to/NAME.sheepvm/ROM
 disk /path/to/NAME.sheepvm/disk.hfv
 ramsize 268435456
 screen seamless
-frameskip 1
 jit true
 rave true
 opengl true
@@ -58,9 +57,6 @@ opengl true
 - `ramsize` is in bytes: 256 MB here.
 - `screen seamless` shows each guest window as its own window on the Mac.
   Ctrl-F2 shows the whole guest screen and switches back.
-- `frameskip 1` redraws a window-mode screen (`screen win/…`) 60 times a
-  second. The default, 8, gives 7.5, so the pointer and games move in
-  jumps. Seamless mode does not use it.
 - `jit true` turns on the arm64 JIT, which is off by default.
 - `rave true` and `opengl true` offer the guest 3D drawing. Each needs its
   extension in the guest (step 4).
@@ -174,8 +170,10 @@ Seamless mode
 - Clicks outside guest windows go to the host.
 - Ctrl-F2 shows the whole guest screen, desktop included, in a full-screen
   Space, and hides it again.
-- Up to four guest displays in seamless mode (in progress: the guest has
-  them, but only the first is shown on the host so far).
+- A full-screen game gets that Space on its own while it runs.
+- Up to four guest displays in seamless mode, one per host display (macOS;
+  the guest's main display is the host's primary one; not yet checked by
+  hand).
 
 3D for the guest
 - A RAVE (QuickDraw 3D Accelerator) drawing engine provided by the
@@ -202,6 +200,13 @@ CPU
 
 Input and display
 - The mouse is grabbed for programs that read it through InputSprocket.
+  In seamless mode the grab hotkey, Ctrl-F5, grabs only for such a
+  program and otherwise only lets go: there the host cursor is the
+  guest's, and a grab would hide it.
+- In window mode the host draws the guest's pointer, so it moves at the
+  host's rate. Program cursors go to the host when it can show them
+  exactly, colour ones included; others, such as the I-beam, QuickDraw
+  draws.
 - ADB fixes.
 - SDL3 on macOS.
 - 120 Hz presentation on displays that refresh that fast.
@@ -250,8 +255,9 @@ project and scheme, `.sheepvm` bundles and the prefs file keep their
 SheepShaver names, so existing VMs work unchanged.
 
 The Unix makefile builds `SheepRazor`. Other hosts are as in
-[README.upstream.md](README.upstream.md). The Windows build still produces
-`SheepShaver.exe` and has not been checked on this fork lately.
+[README.upstream.md](README.upstream.md). The Windows build produces
+`SheepRazor.exe`; seamless mode runs on Windows 11, with less tested
+there than on macOS (PLAN.md, "Host platforms").
 
 ## Settings
 
@@ -262,10 +268,13 @@ In the prefs file:
 | `screen seamless` | Seamless mode: one host window per guest window |
 | `screen seamless/overlay` | The earlier stage: one transparent window carries all guest windows |
 | `screen win/W/H` | The whole guest screen in one window, W by H |
-| `frameskip N` | In window mode, redraw every Nth tick of 60 a second; the default, 8, is slow, so use 1 |
-| `displays N` | Guest displays in seamless mode, 1 to 4 (only the first is shown on the host so far) |
+| `frameskip N` | Look for changes in the guest's screen every Nth refresh: 60 a second in window mode, 120 in seamless mode on a display of 100 Hz or more. The default is 1 here; upstream's is 8 (7.5 a second in window mode) |
+| `hardcursor false` | In window mode, QuickDraw draws every pointer into the frame, as upstream does. The default, `true`, lets the host draw each pointer it can show exactly. Ctrl-F5 does not grab the mouse while the host draws the pointer |
+| `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
+| `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
+| `gamepad true` | Trial: offer the host's game controllers to InputSprocket games |
 | `jit true` | The AArch64 JIT, on arm64 hosts |
 | `extfsname NAME` | Name of the shared-folder volume |
 | `testctl PORT` | The test control channel on 127.0.0.1; off by default |
@@ -275,6 +284,11 @@ RAVE and OpenGL each need a file in the guest's Extensions folder:
 makes "SheepRazor OpenGL". The OpenGL library replaces Apple's
 OpenGLLibrary, which must be taken out. Both refuse to load without the
 emulator.
+
+Game controllers need "SheepRazor Gamepad" in Extensions too, from
+`tools/gamepad/mkdriver.py`. It is an InputSprocket driver and sits beside
+Apple's InputSprocket Extension. Make it at the commit the app was built
+from: the emulator refuses a driver whose layout differs from its own.
 
 ## Seamless mode
 
@@ -289,10 +303,14 @@ guest's Special > Shut Down.
 The guest desktop and its icons are hidden. Ctrl-F2 (the emulator's hotkey
 modifier plus F2) shows the whole guest screen, desktop included, in a
 full-screen Space of its own (macOS), and Ctrl-F2 again goes back.
+A program that hides the guest's menu bar, as full-screen games do, gets
+the same desktop mode on its own, and the program's end takes it away
+again. Turned on or off by hand meanwhile, desktop mode is left as the
+user set it. `autodesktop false` turns this off.
 
 `screen seamless/overlay` is the simpler earlier stage: one transparent
-host window carries all guest windows. See [PLAN.md](PLAN.md) for what
-works and what does not yet.
+host window carries all guest windows. [PLAN.md](PLAN.md) lists what is
+done and the open faults.
 
 Tests: `tests/seamless/run.sh`. `tools/guestwin/guestwin.py` prints the
 guest's window tree from a running emulator.
