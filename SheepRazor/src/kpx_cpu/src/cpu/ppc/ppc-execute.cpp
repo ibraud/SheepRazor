@@ -1293,19 +1293,7 @@ template< class RA, class RB >
 void powerpc_cpu::execute_icbi(uint32 opcode)
 {
 	const uint32 ea = RA::get(this, opcode) + RB::get(this, opcode);
-	const uint32 block_start = ea - (ea % 32);
-
-	if (block_start == cache_range.end) {
-		// Extend region to invalidate
-		cache_range.end += 32;
-	}
-	else {
-		// New region to invalidate
-		execute_invalidate_cache_range();
-		cache_range.start = block_start;
-		cache_range.end = cache_range.start + 32;
-	}
-
+	add_icbi_line(ea);
 	increment_pc(4);
 }
 
