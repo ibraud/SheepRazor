@@ -15,6 +15,11 @@ the emulator needs none of the tools used here.
 
 dxc must be one that signs its output (Microsoft's Windows build, which
 has dxil.dll beside it); Direct3D refuses unsigned DXIL.
+
+The header also says, in RAVE_SHADERS_DXIL_RQ, whether its DXIL reads the
+vertex's rq: 1 once dxc has compiled it from these sources, which do.
+Until then the DXIL is older, and rave_gpu.cpp leaves rq out of what it
+declares to Direct3D.
 """
 
 import argparse
@@ -62,12 +67,24 @@ def old_dxil(stage):
     return text[start:text.index("};", start) + 2] + "\n"
 
 
+def old_dxil_rq():
+    """RAVE_SHADERS_DXIL_RQ as the header has it now; 0 if it has none"""
+    try:
+        text = open(OUT).read()
+    except OSError:
+        return 0
+    key = "#define RAVE_SHADERS_DXIL_RQ "
+    start = text.find(key)
+    return int(text[start + len(key):].split()[0]) if start >= 0 else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dxc", help="DirectX shader compiler, for DXIL")
     args = ap.parse_args()
 
     parts = []
+    dxil_rq = 1 if args.dxc else old_dxil_rq()
     with tempfile.TemporaryDirectory() as tmp:
         for stage, short, profile in STAGES:
             src = os.path.join(HERE, "shaders", "rave.%s.hlsl" % short)
@@ -87,7 +104,9 @@ def main():
     with open(OUT, "w") as f:
         f.write("// Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.\n")
         f.write("// Made by tools/rave/mkshaders.py from tools/rave/shaders/*.hlsl. Do not edit.\n\n")
-        f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n\n" % (1 if "_dxil[]" in "".join(parts) else 0))
+        have_dxil = "_dxil[]" in "".join(parts)
+        f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n" % (1 if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_RQ %d\n\n" % (dxil_rq if have_dxil else 0))
         f.write("\n".join(parts))
     print("wrote", os.path.normpath(OUT))
     if not args.dxc:
