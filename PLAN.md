@@ -4438,6 +4438,83 @@ main to head: fib 3.52 to 0.85 s, dispatch 3.19 to 0.41 s, mandel 9.84 to
 crashes. Not run on the merged head: the Quake III demo (no full-screen
 game while the owner is at the Mac), and Windows and Linux builds.
 
+### Sound output: siCompressionFactor (branch sound-compression, 2026-12-11)
+
+From the review of PocketShaver: its commit 89e89321 (Sierra Burkhart)
+makes the sound output answer siCompressionFactor itself. Its message
+gives the reason: Diablo II's splash polled the selector until it got a
+valid answer, and the Apple Mixer's siUnknownInfoType kept it there
+forever. Diablo II is not tested here.
+
+- **The selector.** Inside Macintosh: Sound (sound components, "Sound
+  Component Information Selectors") defines siCompressionFactor
+  ('cmfa') as "get information about the current compression type": the
+  info pointer points to a CompressionInfo record of 20 bytes. Its fields
+  are recordSize (long), format (OSType), compressionID,
+  samplesPerPacket, bytesPerPacket, bytesPerFrame, bytesPerSample and
+  futureUse1 (each a word, the last set to 0). notCompressed is 0.
+  - **The record is filled where the info pointer points.** The data
+    structures page says the component must "return a pointer to a
+    compression information record", which could be read as writing a
+    pointer there. The selector page says the parameter points to the
+    record. PocketShaver's tested answer also fills it in place, and
+    over 180 such writes in the run below did no visible harm.
+  - **Not to be confused with the Sound Input Manager's 'cmfa',** which
+    is a 2-byte compression factor (3 for MACE 3:1). That one is for
+    input drivers, through SPBGetDeviceInfo. Ours arrives through the
+    output component's GetInfo.
+- **Before.** AudioGetInfo did not know the selector and passed it to the
+  Apple Mixer. The mixer answered -231, siUnknownInfoType. PocketShaver's
+  message gives that name; the pages fetched do not give the number.
+- **Now.** audio.cpp answers it, as the output's own format:
+  - recordSize 20;
+  - format 'twos' at 16 bits, 'raw ' at 8, the same as the
+    siHardwareFormat answer;
+  - compressionID notCompressed;
+  - samplesPerPacket 1;
+  - bytesPerPacket and bytesPerSample, the sample size in bytes;
+  - bytesPerFrame, that times the number of channels;
+  - futureUse1 0.
+
+  The answer is written from the documentation. PocketShaver's is
+  credited in COPYRIGHT and README.
+
+**Measured.** A scratch print logged every selector reaching
+AudioGetInfo, with the answer. Set-up:
+- a 9.0.4 disk copy, with Built-in output selected;
+- seamless mode, hidden under the outside guard;
+- `jit false`, `SDL_AUDIO_DRIVER=dummy`;
+- the programs opened from the Finder with testctl keys.
+
+| Step | Selectors, fixed build | Baseline: the new case compiled out |
+|---|---|---|
+| Boot to the Finder | 'hvol' once | 'hvol' once |
+| Kid Pix, launch to its 256-colour question | 'cmfa' 137 times, 'hvol' and 'hmut' once each | 'cmfa' 64 times, 'hvol' and 'hmut' once each |
+| Kid Pix, to its main menu | 'cmfa' 178 times in all | 'cmfa' 178 times in all |
+| Graphing Calculator, launch and quit | none | not run |
+| The power key's shut-down question (its alert sound) | 'hvol', 'hmut', 'cmfa' once each | the same |
+
+- **siCompressionFactor arrives whenever a sound starts:** Kid Pix's
+  sounds, and the system's alert sound. The counts at the 256-colour
+  question depend on when they were read: 20 s after opening in the fixed
+  build, 15 s in the baseline.
+- **The fixed build's answer** was result 0 and the record `00000014
+  'twos' 0000 0001 0002 0004 0002 0000` (16-bit stereo). The baseline's
+  was -231 each time.
+- **Kid Pix reached its main menu and quit cleanly in both builds,** so
+  this test shows no difference in behaviour. The dummy driver plays
+  nothing, so nothing was heard. What the guest does with the answer was
+  not traced.
+- **Graphing Calculator** sent no sound selectors at all.
+- **The committed tree builds,** with no scratch print in it.
+
+**Not done:**
+- listening through real output;
+- opening a Kid Pix module, which needs the pointer;
+- the 8-bit answer ('raw '): only 16-bit stereo ran;
+- other programs, Diablo II among them;
+- a JIT-on run. The answer is host code, outside the JIT's reach.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
