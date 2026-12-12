@@ -4903,6 +4903,11 @@ Tested:
   running. Ticks advanced for 12 s after three minutes up, and the guest
   shut down cleanly.
 
+Next (owner's hands-on, 2026-12-11, Switch Online N64 controller):
+SDL's own mapping covers every button, but misc1 (Capture) and misc2 (a
+C button) have no guest element. Plan: after the 18, one button element
+for each misc or paddle button the pad has (`SDL_GamepadHasButton`).
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
