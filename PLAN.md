@@ -4976,6 +4976,27 @@ and leaves a NaN's sign alone in fnmadd and fnmsub. One way that does
 not depend on the compiler: in both the interpreter and the JIT, negate
 the fused result unless it is a NaN. Left to the JIT track.
 
+### Merge of main 527f7d1e into linux-arm64 (2026-12-11)
+
+Main 527f7d1e (the Windows 11 host track, 8 commits) merged into
+linux-arm64 as 3398772d. Three files conflicted, all text: the host
+table in AGENTS.md and the build note in README.md take this branch's
+Linux lines and main's Windows ones; PLAN.md keeps both new sections.
+Read afterwards: main's `ppc-cpu.cpp` moves `<fenv.h>` inside
+`PPC_A64_JIT_VERIFY`, where its only uses are; `video_sdl3.cpp`,
+`seamless.cpp` and `seamless_host.cpp` merged without a conflict.
+
+Checks on 3398772d:
+
+- Raspberry Pi 5, Debian 13, kernel 6.18, 16 KB pages: configure
+  regenerated and a clean build, no errors. `SS_JIT_SELFTEST=1`: 4 of 33
+  failed, the same four as after the last merge (`fnmadd f0,f7,f8,f1`,
+  interpreted fff8000000005678, compiled 7ff8000000005678). Branch
+  `fp-nan-sign` fixes them. One JIT boot from a fresh copy of the clean
+  9.0.4 disk, offscreen video: the Finder in 9.6 s; shut down from the
+  guest, exit status 0, volume attributes 0x0100 before and after.
+- Mac (Apple silicon): the arm64 Release build succeeds. Not run.
+
 ### Windows 11 host track (branch `windows11`, 2026-12-10)
 
 Goal: SheepRazor on the Windows 11 test machine, booting 9.0.4, then
