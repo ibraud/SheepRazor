@@ -253,6 +253,12 @@ take a file path.
 - `SS_JIT_SELFTEST=1`: runs the self-modifying-code tests at start and
   exits. Exit status 0 means they passed; it needs `jit true`, and exits 1
   without it.
+- `SS_ALTIVEC_SELFTEST=1`: runs AltiVec operations at start, each with
+  distinct registers and then with its destination shared with a source,
+  and exits. Exit status 0 means every pair stored the same result. With
+  `jit true` each runs interpreted, then compiled (operations the JIT
+  leaves to the interpreter run interpreted both times); with `jit false`,
+  interpreted only.
 - `SS_JIT_DENY=...`: opcodes left to the interpreter. `all` compiles
   nothing. Otherwise give a comma list: `63` is a primary opcode, `31.266`
   a primary opcode with its extended opcode. Bisect with it to find a
