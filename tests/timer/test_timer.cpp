@@ -8,11 +8,13 @@
  *  stubs/: guest memory is an array here, the clock is set by the test,
  *  and Execute68k calls the test's own task routines by address. The tests
  *  are about TimerInterrupt's walk while a task's routine calls InsTime,
- *  PrimeTime or RmvTime.
+ *  PrimeTime or RmvTime, and about the wake-up time of a task inserted
+ *  again.
  *
  *  Build with -DKEEP_FREED to make operator delete keep the memory as it
  *  was, so that a walk through a freed descriptor shows as a wrong task
- *  call instead of depending on the allocator; build with
+ *  call instead of depending on the allocator, and operator new fill new
+ *  memory with 0xbe, as AddressSanitizer does; build with
  *  -fsanitize=address to have such a read reported where it happens.
  */
 
@@ -30,6 +32,14 @@
 #include <vector>
 
 #ifdef KEEP_FREED
+void *operator new(size_t n)
+{
+	void *p = malloc(n ? n : 1);
+	if (!p)
+		throw std::bad_alloc();
+	memset(p, 0xbe, n);
+	return p;
+}
 void operator delete(void *) noexcept {}
 void operator delete(void *, size_t) noexcept {}
 #endif
@@ -313,6 +323,50 @@ static void test_extended_catch_up()
 	expect(tick(0), "A", "second pass, same time");
 }
 
+// A's routine primes C, an extended task later in the list, from C's last
+// wake-up, so that C is due at once: C runs in the same pass.
+static void test_prime_later_due()
+{
+	reset("prime a later task that is due at once");
+	ins(C, TRAP_INSXTIME); ins(A);	// list A, C
+	PrimeTime(task(C), 1);
+	expect(tick(2000), "C", "at 2 ms");
+	PrimeTime(task(A), 1);
+	on_call(A, [](uint32) { PrimeTime(task(C), 1); });	// due at 2 ms
+	expect(tick(10000), "A C", "at 12 ms");
+	expect(tick(10000), "", "at 22 ms");
+}
+
+// An extended task removed before it ran, while another is removed too, then
+// inserted again: tmWakeUp is still set, so PrimeTime counts the delay from
+// the wake-up time the task had (10 ms).
+static void test_reinsert_extended()
+{
+	reset("extended task removed and inserted again");
+	ins(B, TRAP_INSXTIME); ins(A, TRAP_INSXTIME);
+	PrimeTime(task(A), 10);
+	PrimeTime(task(B), 50);
+	expect(tick(4000), "", "at 4 ms");
+	RmvTime(task(A));
+	RmvTime(task(B));
+	InsTime(task(A), TRAP_INSXTIME);
+	PrimeTime(task(A), 20);
+	expect(tick(25000), "", "at 29 ms");
+	expect(tick(1000), "A", "at 30 ms");
+}
+
+// A new extended task whose record has tmWakeUp set already counts its delay
+// from the time it was inserted.
+static void test_new_extended_wakeup_set()
+{
+	reset("new extended task with tmWakeUp set");
+	WriteMacInt32(task(A) + tmWakeUp, 0x12345678);
+	ins(A, TRAP_INSXTIME);
+	PrimeTime(task(A), 10);
+	expect(tick(9000), "", "at 9 ms");
+	expect(tick(1000), "A", "at 10 ms");
+}
+
 // Removing a task twice warns and changes nothing.
 static void test_remove_twice()
 {
@@ -337,6 +391,9 @@ int main()
 	test_remove_next_then_reuse();
 	test_remove_next_reinsert();
 	test_remove_next_insert_other();
+	test_prime_later_due();
+	test_reinsert_extended();
+	test_new_extended_wakeup_set();
 	TimerReset();
 	if (failures) {
 		printf("%d failure(s)\n", failures);
