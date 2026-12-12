@@ -261,6 +261,7 @@ In the prefs file:
 | `frameskip N` | Look for changes in the guest's screen every Nth refresh: 60 a second in window mode, 120 in seamless mode on a display of 100 Hz or more. The default is 1 here; upstream's is 8 (7.5 a second in window mode) |
 | `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
+| `seamlessmodes false` | In seamless mode, offer only the display's size, not the standard smaller ones (640x480 to 1600x1200) shown scaled to fit (macOS) |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
 | `jit true` | The AArch64 JIT, on arm64 hosts |
@@ -290,6 +291,16 @@ A program that hides the guest's menu bar, as full-screen games do, gets
 the same desktop mode on its own, and the program's end takes it away
 again. Turned on or off by hand meanwhile, desktop mode is left as the
 user set it. `autodesktop false` turns this off.
+
+Besides the display's own size, the main display offers the standard
+sizes smaller than it: 640x480, 800x600, 1024x768, 1152x870, 1280x1024
+and 1600x1200. A game or the Monitors control panel can pick one. The
+guest screen is then shown in desktop mode, scaled to fit the display with
+its proportions kept (black bands at the sides or top and bottom;
+`scale_integer true` scales by whole steps only), and the pointer is kept
+to it. Ctrl-F2 does nothing meanwhile. Back at the display's size, seamless
+mode is as before. At start-up the guest always takes the display's size.
+`seamlessmodes false` offers the display's size only.
 
 `screen seamless/overlay` is the simpler earlier stage: one transparent
 host window carries all guest windows. See [PLAN.md](PLAN.md) for what

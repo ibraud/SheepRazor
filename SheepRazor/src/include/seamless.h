@@ -158,6 +158,11 @@ public:
 	void Enable(bool on) { enabled = on; }
 	bool Enabled(void) const { return enabled; }
 	bool Owned(void) const { return owned; }
+	// The menu bar as Tick sees it, short runs of the other value left out
+	bool Hidden(void) const { return hidden; }
+	// Desktop mode, on for another reason, is to end as if turned on here:
+	// once the menu bar is back (program mode handing over as it ends)
+	void Adopt(void) { owned = true; refused = false; }
 private:
 	bool enabled, owned, refused;
 	bool hidden;			// The menu bar, short runs of the other value left out

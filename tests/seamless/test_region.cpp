@@ -270,6 +270,20 @@ static int test_auto_desktop(void)
 		for (int i = 0; i < 40; i++) { s.run(28, false); s.run(2, true); }
 		AUTO_CHECK(s.ons == 0, "on for a background process's menu bar");
 	}
+	{	// Program mode over with the menu bar still hidden (a DrawSprocket
+		// game quitting): handed over, it ends once with the menu bar's
+		// return, not turned on again in between
+		AutoSim s;
+		s.desktop = true;				// On for program mode
+		s.run(600, true);
+		AUTO_CHECK(s.a.Hidden() && !s.a.Owned() && s.ons == 0, "took desktop mode for program mode's");
+		s.a.Adopt();
+		s.run(17, true);
+		s.run(seamless::AutoDesktop::LEAVE_TICKS - 1, false);
+		AUTO_CHECK(s.desktop, "off before a second and a half with the menu bar back");
+		s.run(1, false);
+		AUTO_CHECK(!s.desktop && s.ons == 0 && s.offs == 1, "not off once with the menu bar back");
+	}
 	{	// A run longer than GLITCH_TICKS counts from its start, and a short
 		// one inside it as more of the same
 		AutoSim s;

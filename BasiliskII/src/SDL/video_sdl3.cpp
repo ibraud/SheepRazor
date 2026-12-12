@@ -3623,7 +3623,16 @@ static void seamless_tick(void)
 					seamless::DebugLog("program mode: desktop mode on again");
 				}
 			} else if (program_was) {
-				if (seamless_program_desktop && shown) {
+				if (seamless_program_desktop && shown && seamless::auto_desktop.Enabled() && seamless::auto_desktop.Hidden()) {
+					// The program still hides the guest's menu bar, as a game
+					// does for a moment as it quits (DrawSprocket puts it
+					// back a quarter of a second after the switch): desktop
+					// mode is left on and ends with the menu bar's return, as
+					// for a program at the display's size, so that the Space
+					// is not left and entered again
+					seamless::auto_desktop.Adopt();
+					seamless::DebugLog("desktop mode: kept on after program mode, until the guest's menu bar is back");
+				} else if (seamless_program_desktop && shown) {
 					seamless::SetShowDesktop(false);
 					seamless::DebugLog("desktop mode: off, program mode is over");
 				}
