@@ -64,7 +64,7 @@ AC_ARG_ENABLE(addressing,
    direct)      WANT_ADDRESSING_MODE="direct";;
    direct,0x*)  WANT_ADDRESSING_MODE="direct"; NATMEM_OFFSET=`echo "$enableval" | sed -n '/direct,\(0[[xX]][[0-9A-Fa-f]]*\([[UuLl]]\{1,2\}\)\?\)$/s//\1/p'`;;
    esac],
-  [WANT_ADDRESSING_MODE="real"]
+  [WANT_ADDRESSING_MODE="real"; WANT_ADDRESSING_DEFAULT=yes]
 )
 
 dnl SDL options.
@@ -1233,6 +1233,21 @@ else
     WANT_VOSF=no
 fi
 
+dnl Linux on AArch64 does not let a program map page 0 (vm.mmap_min_addr),
+dnl which real addressing needs. Use direct addressing there by default;
+dnl the AArch64 JIT needs it. The offset, 256 GB, leaves the guest's 4 GB
+dnl inside the smallest user address space in common use, 39 bits (4 KB
+dnl pages, three levels, as in the Raspberry Pi's kernel8), and below the
+dnl program and the libraries, which Linux places from 2/3 of that space
+dnl upwards. One build then runs on 4 KB- and 16 KB-page kernels alike.
+dnl (macOS uses 0x400000000000, which a 39-bit space cannot hold.)
+if [[ "x$WANT_ADDRESSING_DEFAULT" = "xyes" ]]; then
+  case "$host" in
+    aarch64-*-linux*)
+      WANT_ADDRESSING_MODE="direct"; NATMEM_OFFSET=0x4000000000;;
+  esac
+fi
+
 dnl Check addressing mode to use
 AC_MSG_CHECKING([for addressing mode to use])
 if [[ "$EMULATED_PPC" != "yes" ]]; then
@@ -1251,6 +1266,7 @@ if [[ "$WANT_ADDRESSING_MODE" = "direct" ]]; then
   cat >> conftest.$ac_ext << EOF
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #include "../CrossPlatform/vm_alloc.cpp"
 
 int main(void)
@@ -1279,11 +1295,15 @@ int main(void)
 	for (unsigned long ofs = 0x10000000; ofs <= 0x90000000; ofs += 0x10000000)
 #endif
 	for (int i = 0; i < n_ranges; i++) {
-		char *m = (char *)(ranges[[i]].base + ofs);
-		if (vm_acquire_fixed(m, ranges[[i]].size) != 0)
+		// Whole host pages: some ranges are not aligned to 16 KB pages
+		unsigned long page = getpagesize();
+		unsigned long base = ranges[[i]].base & ~(page - 1);
+		unsigned long size = (ranges[[i]].base + ranges[[i]].size - base + page - 1) & ~(page - 1);
+		char *m = (char *)(base + ofs);
+		if (vm_acquire_fixed(m, size) != 0)
 			break;
-		memset(m, 0, ranges[[i]].size);
-		vm_release(m, ranges[[i]].size);
+		memset(m, 0, size);
+		vm_release(m, size);
 		if (i == n_ranges - 1) {
 			if (sizeof(void *) == 8 && ofs > 0xffffffff)
 				printf("0x%lxul\n", ofs);
@@ -1589,6 +1609,17 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
     ../kpx_cpu/src/utils/utils-cpuinfo.cpp"
   CPPFLAGS="$CPPFLAGS -I../kpx_cpu/include -I../kpx_cpu/src"
 
+  dnl On AArch64, the direct PowerPC to AArch64 JIT (cpu/jit/aarch64)
+  dnl instead of dyngen. Its code reaches guest memory at a constant
+  dnl offset, so it needs direct addressing.
+  WANT_AARCH64_JIT=no
+  if [[ "x$WANT_JIT" = "xyes" -a "x$host_cpu" = "xaarch64" ]]; then
+    case "$WANT_ADDRESSING_MODE" in
+      direct,*) WANT_AARCH64_JIT=yes;;
+      *) AC_MSG_WARN([The AArch64 JIT needs direct addressing; building without it.]);;
+    esac
+  fi
+
   dnl Enable JIT compiler, if possible
   if [[ "x$WANT_JIT" = "xyes" ]]; then
     ac_cv_use_dyngen_precompiled=no
@@ -1705,6 +1736,13 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
     fi
   fi
   CPUSRCS="$CPUSRCS ../kpx_cpu/sheepshaver_glue.cpp ../kpx_cpu/ppc-dis.c"
+  if [[ "x$WANT_AARCH64_JIT" = "xyes" ]]; then
+    dnl Built in; it runs only when the "jit" preference is on, which is
+    dnl off by default as on macOS (USE_JIT stays undefined)
+    AC_DEFINE(USE_AARCH64_JIT, 1, [Define to build the direct PowerPC to AArch64 JIT.])
+    CPUSRCS="$CPUSRCS ../kpx_cpu/src/cpu/jit/aarch64/a64-jit.cpp"
+    WANT_JIT="aarch64 (off unless the jit preference is on)"
+  fi
 else
   WANT_JIT=no
 fi

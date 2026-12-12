@@ -385,6 +385,7 @@ int main(int argc, char **argv)
 
 	// SS_ISA_TEST: the instruction tests (tests/isa), which need no ROM
 	if (getenv("SS_ISA_TEST")) {
+		timer_init();	// mftb reads the time base: without it, a division by zero
 		const int status = isa_test_run();
 		fflush(stdout);
 		fflush(stderr);

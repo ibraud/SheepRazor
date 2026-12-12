@@ -243,6 +243,7 @@ static volatile bool tick_thread_cancel;	// Flag: Cancel 60Hz thread
 static pthread_t tick_thread;				// 60Hz thread
 static pthread_t emul_thread;				// MacOS thread
 static int use_gui = -1;   					// Override prefs and show gui
+static int quit_status = 0;					// Exit status of Quit(): 1 when InitAll() failed
 
 static bool ready_for_signals = false;		// Handler installed, signals can be sent
 
@@ -1025,7 +1026,7 @@ int main(int argc, char **argv)
 	SysInit();
 
 #ifdef ENABLE_GTK3
-	if (!gui_connection) {
+	if (!gui_connection && !getenv("SS_ISA_TEST")) {	// the instruction tests need no display
 		// Init GTK
 		app = gtk_application_new (GetString(STR_APP_ID), G_APPLICATION_FLAGS_NONE);
 		g_set_prgname (GetString(STR_APP_DISPLAY_NAME));
@@ -1035,7 +1036,7 @@ int main(int argc, char **argv)
 		ret = g_application_run (G_APPLICATION (app), argc, argv);
 	}
 #elif defined(ENABLE_GTK)
-	if (!gui_connection) {
+	if (!gui_connection && !getenv("SS_ISA_TEST")) {
 	// Init GTK
 		gtk_set_locale();
 		gtk_init(&argc, &argv);
@@ -1207,9 +1208,12 @@ int main(int argc, char **argv)
 	if (!load_mac_rom())
 		goto quit;
 
-	// Initialize everything
-	if (!InitAll(vmdir))
+	// Initialize everything. A failure here (no window or renderer, among
+	// others) ends the run before the guest starts: exit with status 1.
+	if (!InitAll(vmdir)) {
+		quit_status = 1;
 		goto quit;
+	}
 	D(bug("Initialization complete\n"));
 
 	// Clear caches (as we loaded and patched code) and write protect ROM
@@ -1385,7 +1389,7 @@ static void Quit(void)
 			rpc_method_wait_for_reply(gui_connection, RPC_TYPE_INVALID);
 	}
 
-	exit(0);
+	exit(quit_status);
 }
 
 #if !defined(__APPLE__) || !defined(__x86_64__)
@@ -2475,6 +2479,10 @@ void ErrorAlert(const char *text)
 			return;
 	}
 #ifdef ENABLE_GTK
+	if (getenv("SS_ISA_TEST")) {	// no display for the instruction tests
+		printf(GetString(STR_SHELL_ERROR_PREFIX), text);
+		return;
+	}
 #ifndef USE_SDL_VIDEO
 	if (x_display == NULL) {
 		printf(GetString(STR_SHELL_ERROR_PREFIX), text);
@@ -2501,6 +2509,10 @@ void WarningAlert(const char *text)
 			return;
 	}
 #ifdef ENABLE_GTK
+	if (getenv("SS_ISA_TEST")) {	// no display for the instruction tests
+		printf(GetString(STR_SHELL_WARNING_PREFIX), text);
+		return;
+	}
 #ifndef USE_SDL_VIDEO
 	if (x_display == NULL) {
 		printf(GetString(STR_SHELL_WARNING_PREFIX), text);

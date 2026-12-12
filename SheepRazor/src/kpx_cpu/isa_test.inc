@@ -38,8 +38,8 @@
  *
  *  Ways to run each case (legs):
  *    interp        the interpreter; the routine is [op, EXEC_RETURN]
- *    jit           the AArch64 JIT, the same routine, so the op starts
- *                  its own block
+ *    jit           the JIT (AArch64, or dyngen on x86 hosts), the same
+ *                  routine, so the op starts its own block
  *    jit-block     the JIT, with the op inside a longer block whose
  *                  other instructions change nothing
  *    interp-block  the longer routine, interpreted; it must leave the
@@ -1251,8 +1251,14 @@ static void isa_print_diff(const char *an, const isa_state &a, const char *bn, c
 	}
 }
 
-// The host's rounding mode, numbered as FPSCR[RN] numbers it
+// The host's rounding mode, numbered as FPSCR[RN] numbers it. A 32-bit x86
+// build without HAVE_FENV_H (Windows) links mathlib's own fesetround, which
+// takes the x87 control word's bits, not those of the compiler's <fenv.h>.
+#if defined(__i386__) && !defined(HAVE_FENV_H)
+static const int isa_fe_modes[4] = { 0x000, 0xc00, 0x800, 0x400 };
+#else
 static const int isa_fe_modes[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
+#endif
 static uint32 isa_host_rn()
 {
 	const int m = fegetround();
@@ -1391,9 +1397,7 @@ struct isa_tester {
 	// end its last EXEC_RETURN's
 	void run(int leg, uint32 routine, uint32 op, uint32 end, const isa_state &in, isa_state &out)
 	{
-#if PPC_A64_JIT
-		ppc_jit_a64_enabled = jit_avail && leg >= LEG_JIT;
-#endif
+		select_jit(jit_avail && leg >= LEG_JIT);
 		cur_op = op;
 		cur_end = end;
 		lr_off = cur_lr_rel ? op : 0;
@@ -1410,8 +1414,27 @@ struct isa_tester {
 		ppc_jit_block blk;
 		return ppc_jit_aarch64_compile(routine, (const uint8 *)Mac2HostAddr(RAMBase), RAMBase, RAMSize, &blk)
 			&& blk.n_insns > op_index;
+#elif PPC_ENABLE_JIT
+		// Did the routine just run as one dyngen block, up to op_index?
+		return cpu->dyngen_block_reaches(routine, routine + 4 * op_index);
 #else
 		return false;
+#endif
+	}
+
+	// The next routines run on the JIT, or on the interpreter
+	void select_jit(bool on)
+	{
+#if PPC_A64_JIT
+		ppc_jit_a64_enabled = on;
+#endif
+#if PPC_ENABLE_JIT
+		// The decode cache and the dyngen JIT file their blocks in the
+		// same table: empty it on each change from one to the other
+		if (cpu->use_jit != on) {
+			cpu->use_jit = on;
+			cpu->invalidate_cache();
+		}
 #endif
 	}
 
@@ -1873,6 +1896,20 @@ static void isa_read_exceptions(const char *path, std::vector<isa_exception> &ou
 	fclose(f);
 }
 
+// The exception for KEY ("ROW CLASS") on ENG ("HOST/LEG"), or NULL
+static const isa_exception *isa_find_exception(std::vector<isa_exception> &exc, const std::string &key, const std::string &eng)
+{
+	const size_t sp = key.find(' ');
+	const std::string row = key.substr(0, sp), cls = key.substr(sp + 1);
+	for (size_t e = 0; e < exc.size(); e++)
+		if (isa_glob_list(exc[e].row.c_str(), row.c_str()) && isa_glob_list(exc[e].cls.c_str(), cls.c_str())
+			&& isa_glob_list(exc[e].engine.c_str(), eng.c_str())) {
+			exc[e].used = true;
+			return &exc[e];
+		}
+	return NULL;
+}
+
 static std::string isa_line_text(const isa_line &l)
 {
 	char buf[40];
@@ -1933,15 +1970,19 @@ int isa_tester::main(const char *mode_name)
 
 #if PPC_A64_JIT
 	jit_avail = ppc_jit_a64_enabled;
+#elif PPC_ENABLE_JIT
+	jit_avail = cpu->use_jit;		// prefs: jit
+#if defined(__linux__) && defined(NATMEM_OFFSET) && (defined(__i386__) || defined(__x86_64__))
+	// Linux on x86 takes the precompiled dyngen templates, which add no
+	// offset to guest addresses: under direct addressing every load and
+	// store of the JIT goes astray
+	if (jit_avail) {
+		fprintf(stderr, "ISA-TEST: no JIT legs: the dyngen JIT needs real addressing, and this build uses direct addressing\n");
+		jit_avail = false;
+	}
+#endif
 #else
 	jit_avail = false;
-#endif
-#if PPC_ENABLE_JIT
-	// The interp legs must be the interpreter. The dyngen JIT has no
-	// leg of its own yet.
-	if (cpu->use_jit)
-		fprintf(stderr, "ISA-TEST: the dyngen JIT is not tested; its legs are still to be written\n");
-	cpu->use_jit = false;
 #endif
 
 	// This host, and the legs to run
@@ -1996,6 +2037,15 @@ int isa_tester::main(const char *mode_name)
 
 	int errors = coverage();
 
+	// Exceptions cover the legs compared with the baseline, and the long
+	// routine's own check (HOST/interp-block): a host whose interpreter
+	// changes what the routine's fmr copies, for one
+	std::vector<isa_exception> exc;
+	if (mode != RECORD && exc_file && *exc_file)
+		isa_read_exceptions(exc_file, exc);
+	std::map<std::string, const isa_exception *> block_excepted;
+	size_t block_details = 0;	// the long routine's faults have their own room in details
+
 	// The absolute branches' target, in low memory
 	{
 		const uint32 stub[] = { ISA_CROR(2), ISA_CROR(26), POWERPC_EXEC_RETURN };
@@ -2015,9 +2065,7 @@ int isa_tester::main(const char *mode_name)
 	for (int l = 0; l < LEG_COUNT; l++) {
 		if (!legs[l])
 			continue;
-#if PPC_A64_JIT
-		ppc_jit_a64_enabled = jit_avail && l >= LEG_JIT;
-#endif
+		select_jit(jit_avail && l >= LEG_JIT);
 		cpu->execute(code);
 		if (cpu->pc() != code + 4) {
 			fprintf(stderr, "ISA-TEST: TEST FAULT: %s stops with pc %08x after an EXEC_RETURN at %08x\n",
@@ -2193,10 +2241,19 @@ int isa_tester::main(const char *mode_name)
 							}
 							if (l != LEG_INTERP && memcmp(&out[l], &out[LEG_INTERP], sizeof(isa_state))) {
 								const std::string dk = key + " " + isa_leg_names[l];
-								if (l == LEG_INTERP_BLOCK)
-									errors++;
-								if (!detail_seen[dk] && details.size() < 64) {
+								const isa_exception *bx = NULL;
+								if (l == LEG_INTERP_BLOCK) {
+									bx = isa_find_exception(exc, key, engine + "/" + isa_leg_names[l]);
+									if (bx)
+										block_excepted[key] = bx;
+									else
+										errors++;
+								}
+								const bool room = l == LEG_INTERP_BLOCK ? block_details < 32 : details.size() - block_details < 64;
+								if (!bx && !detail_seen[dk] && room) {
 									detail_seen[dk] = true;
+									if (l == LEG_INTERP_BLOCK)
+										block_details++;
 									isa_detail dt;
 									dt.key = key;
 									dt.leg = l;
@@ -2271,16 +2328,22 @@ int isa_tester::main(const char *mode_name)
 			}
 		}
 	}
-#if PPC_A64_JIT
-	ppc_jit_a64_enabled = jit_avail;
-#endif
+	select_jit(jit_avail);
 	fprintf(stderr, "ISA-TEST: %d rows, %d cases\n", rows_run, total_cases);
+#if PPC_ENABLE_JIT
+	// A dyngen block runs every op: as its own code, or as a call to the
+	// interpreter's handler for the ops it does not translate
+	const char *jit_name = "the dyngen JIT ran", *jit_left = "ran no JIT block for it";
+#else
+	const char *jit_name = "the JIT compiled", *jit_left = "left it to the interpreter";
+#endif
 	for (int l = LEG_JIT; l <= LEG_JIT_BLOCK; l++) {
 		if (!legs[l])
 			continue;
-		fprintf(stderr, "ISA-TEST: %s: of %d rows, the JIT compiled the op %s in %d, in some routines in %d, "
-				"and left it to the interpreter in %d\n", isa_leg_names[l], rows_run,
-				l == LEG_JIT ? "alone in its block" : "inside a longer block", jit_rows[l][0], jit_rows[l][1], jit_rows[l][2]);
+		fprintf(stderr, "ISA-TEST: %s: of %d rows, %s the op %s in %d, in some routines in %d, "
+				"and %s in %d\n", isa_leg_names[l], rows_run, jit_name,
+				l == LEG_JIT ? "alone in its block" : "inside a longer block", jit_rows[l][0], jit_rows[l][1],
+				jit_left, jit_rows[l][2]);
 		if (!jit_some[l].empty())
 			fprintf(stderr, "ISA-TEST: %s: some routines:%s\n", isa_leg_names[l], jit_some[l].c_str());
 		if (!jit_none[l].empty())
@@ -2299,6 +2362,9 @@ int isa_tester::main(const char *mode_name)
 		print_inputs("ISA-TEST:      ", isa_rows[dt.row], shapes[dt.shape], dt.op, dt.in, dt.bias_in);
 		isa_print_diff("alone", dt.ref, "long", dt.got, dt.bias_out);
 	}
+	for (std::map<std::string, const isa_exception *>::const_iterator i = block_excepted.begin(); i != block_excepted.end(); ++i)
+		fprintf(stderr, "ISA-TEST: excepted %s %s/%s: %s\n", i->first.c_str(), engine.c_str(),
+				isa_leg_names[LEG_INTERP_BLOCK], i->second->reason.c_str());
 
 	if (mode == DUMP)
 		return errors ? 2 : 0;
@@ -2348,9 +2414,6 @@ int isa_tester::main(const char *mode_name)
 		fprintf(stderr, "ISA-TEST: cannot read %s\n", file);
 		return 2;
 	}
-	std::vector<isa_exception> exc;
-	if (exc_file && *exc_file)
-		isa_read_exceptions(exc_file, exc);
 	int fails = 0;
 	bool hint = false;
 	for (int l = 0; l < LEG_COUNT; l++) {
@@ -2369,15 +2432,7 @@ int isa_tester::main(const char *mode_name)
 				match++;
 				continue;
 			}
-			const size_t sp = i->first.find(' ');
-			const std::string row = i->first.substr(0, sp), cls = i->first.substr(sp + 1);
-			const isa_exception *ex = NULL;
-			for (size_t e = 0; e < exc.size() && !ex; e++)
-				if (isa_glob_list(exc[e].row.c_str(), row.c_str()) && isa_glob_list(exc[e].cls.c_str(), cls.c_str())
-					&& isa_glob_list(exc[e].engine.c_str(), eng.c_str())) {
-					exc[e].used = true;
-					ex = &exc[e];
-				}
+			const isa_exception *ex = isa_find_exception(exc, i->first, eng);
 			if (ex) {
 				fprintf(stderr, "ISA-TEST: excepted %s %s: %s\n", i->first.c_str(), eng.c_str(), ex->reason.c_str());
 				excepted++;
@@ -2418,7 +2473,7 @@ int isa_tester::main(const char *mode_name)
 			continue;
 		bool here = false;
 		for (int l = 0; l < LEG_COUNT; l++)
-			if (legs[l] && l != LEG_INTERP_BLOCK)
+			if (legs[l])
 				here |= isa_glob_list(exc[e].engine.c_str(), (engine + "/" + isa_leg_names[l]).c_str());
 		if (here)
 			fprintf(stderr, "ISA-TEST: exception not needed here: %s %s %s\n",
@@ -2448,12 +2503,29 @@ int isa_tester::main(const char *mode_name)
 #undef ISA_CROR
 #undef ISA_FMR
 
+#if PPC_ENABLE_JIT
+// The dyngen JIT's EXEC_RETURN leaves pc() where the block last synced it:
+// the emulator's callers save and restore pc() around execute(), but the
+// tests check where each routine stopped. Sync it here, in the tests only.
+class isa_test_cpu : public sheepshaver_cpu {
+public:
+	virtual int compile1(codegen_context_t & cg_context)
+	{
+		if (cg_context.instr_info->mnemo == PPC_I(SHEEP) && (cg_context.opcode & 0x3f) == 1)
+			cg_context.codegen.gen_set_PC_im(cg_context.pc);
+		return sheepshaver_cpu::compile1(cg_context);
+	}
+};
+#else
+typedef sheepshaver_cpu isa_test_cpu;
+#endif
+
 // Called from main(), before the ROM is loaded: SS_ISA_TEST is set
 int isa_test_run(void)
 {
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
 	PVR = 0x000c0000;		// A 7400, as mfspr reads it
-	ppc_cpu = new sheepshaver_cpu();
+	ppc_cpu = new isa_test_cpu();
 	isa_tester t(ppc_cpu);
 	const int status = t.main(getenv("SS_ISA_TEST"));
 	fesetround(FE_TONEAREST);

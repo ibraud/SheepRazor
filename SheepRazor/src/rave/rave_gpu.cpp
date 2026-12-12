@@ -29,15 +29,18 @@
 #include <string>
 #include <vector>
 
-#if defined(__has_include)
-#if __has_include(<SDL3/SDL.h>)
+// The build's own choice of SDL (USE_SDL3, from configure or the Xcode
+// project), not whichever headers are installed: an SDL2 build on a
+// machine that also has SDL3's headers links no SDL3 library. The
+// version test stays inside: with no SDL header, SDL_VERSION_ATLEAST is
+// not a macro and the preprocessor cannot read the call.
+#if defined(USE_SDL3)
 #include <SDL3/SDL.h>
-#endif
-#endif
-
-#if defined(SDL_VERSION_ATLEAST) && SDL_VERSION_ATLEAST(3, 2, 0)
+#if SDL_VERSION_ATLEAST(3, 2, 0)
 #define RAVE_HAVE_GPU 1
-#else
+#endif
+#endif
+#ifndef RAVE_HAVE_GPU
 #define RAVE_HAVE_GPU 0
 #endif
 
