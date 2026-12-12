@@ -276,7 +276,8 @@ emulator.
 
 Game controllers need "SheepRazor Gamepad" in Extensions too, from
 `tools/gamepad/mkdriver.py`. It is an InputSprocket driver and sits beside
-Apple's InputSprocket Extension.
+Apple's InputSprocket Extension. Make it at the commit the app was built
+from: the emulator refuses a driver whose layout differs from its own.
 
 ## Seamless mode
 

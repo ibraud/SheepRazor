@@ -4896,6 +4896,12 @@ Tested:
   InputSprocket listed only Apple's mouse and keyboard. The probe ran to
   its end and reported FAIL, as it should with no device of ours. Ticks
   advanced; the guest shut down cleanly.
+- The matching pair again, on the app built at 92b3cf63: PASS.
+- The new driver and probe under the 345e73fa app, the direction of the
+  original hang: gamepad.log had no driver or probe line, so the old
+  app's paramErr kept the driver from loading and the probe from
+  running. Ticks advanced for 12 s after three minutes up, and the guest
+  shut down cleanly.
 
 ## 4. Testing
 
