@@ -64,8 +64,6 @@ extern "C" void sheepshaver_jit_fp_load(void *regs, uint32_t ea, uint32_t fpr, u
 extern "C" void sheepshaver_jit_fp_store(void *regs, uint32_t ea, uint32_t fpr, uint32_t is_double);
 extern "C" void sheepshaver_jit_mtfsf(void *regs, uint32_t fm, uint32_t frb, uint32_t rc);
 extern "C" void sheepshaver_jit_mffs(void *regs, uint32_t frd, uint32_t rc);
-/* An AltiVec floating-point instruction recomputed lane by lane, into vD. */
-extern "C" void sheepshaver_jit_vfp(void *regs, uint32_t opcode);
 extern "C" void sheepshaver_jit_vec_load(void *regs, uint32_t ea, uint32_t vr);
 extern "C" void sheepshaver_jit_vec_store(void *regs, uint32_t ea, uint32_t vr);
 extern "C" void sheepshaver_jit_lmw(void *regs, uint32_t ea, uint32_t rd);
@@ -1869,20 +1867,28 @@ static void emit_fprf_update(bool single) {
  * to a fix-up after the block's last exit, which picks the NaN again (D0
  * stays the host's default NaN when no operand is one), makes it quiet,
  * rounds it to single for the single forms and branches back past the
- * rounding and the negation, which a NaN does not get. */
-enum { JIT_NAN_FIXUP_MAX_WORDS = 12 };	/* three operands, single */
+ * rounding and the negation, which a NaN does not get. The AltiVec
+ * floating-point instructions have theirs too (see emit_vfp_store). */
+enum { JIT_NAN_FIXUP_MAX_WORDS = 18 };	/* vmaddfp: three sources */
 static struct {
 	uint32_t *branch;	/* the B.VS */
 	uint32_t *back;		/* where the fix-up returns */
-	uint8_t reg[3];		/* D registers holding frA, frB, frC; 0 for none */
+	uint8_t reg[3];		/* D registers holding frA, frB, frC, 0 for none; or vA, vB, vC */
 	bool single;
+	uint8_t vsrc;		/* AltiVec: the number of sources in reg (2 or 3); 0 for scalar */
+	uint8_t vres;		/* AltiVec: the Q register holding the result */
 } jit_nan_fixups[512];
 static int jit_n_nan_fixups;	/* pending in the block being compiled */
 
 /* The pending fix-ups, here: after the block's last exit */
+static void emit_vfp_nan_fixup(int i);
 static void emit_nan_fixups(void) {
 	for (int i = 0; i < jit_n_nan_fixups; i++) {
 		patch_cond_to_here(jit_nan_fixups[i].branch, 6);			/* B.VS here */
+		if (jit_nan_fixups[i].vsrc) {
+			emit_vfp_nan_fixup(i);
+			continue;
+		}
 		for (int k = 2; k >= 0; k--) {	/* frC, frB, frA: the earliest NaN wins */
 			const uint32_t r = jit_nan_fixups[i].reg[k];
 			if (!r)
@@ -1955,6 +1961,7 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 	jit_nan_fixups[n].reg[1] = rb;
 	jit_nan_fixups[n].reg[2] = rc;
 	jit_nan_fixups[n].single = single;
+	jit_nan_fixups[n].vsrc = 0;
 	emit_fprf_from_d0(single && !negate);
 	emit_store_fpr(0, frd);
 	return true;
@@ -2137,9 +2144,10 @@ static inline uint32_t VR_VC(uint32_t op) { return (op >> 6) & 0x1F; }
  * same sign. A NaN result follows the AltiVec rules (the first NaN source,
  * quieted, or the default NaN), which NEON does not. So the native op runs
  * on sources flushed when NJ is set; when a lane of the result is a NaN,
- * sheepshaver_jit_vfp computes the instruction again from the sources,
- * which are still those of the instruction since vD is not yet stored.
- * W0 holds VSCR throughout; v30 and v31 are scratch. */
+ * an out-of-line fix-up after the block's exit (emit_vfp_nan_fixup) puts
+ * the AltiVec NaN in that lane, from the sources, which are still those of
+ * the instruction since vD is not yet stored. W0 holds VSCR throughout;
+ * v28 to v31 are scratch. */
 #define VSCR_NJ_BIT 16
 static void emit_vfp_load_vscr(void) {
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_OFF(vscr));
@@ -2159,23 +2167,48 @@ static void emit_vfp_flush(uint32_t mask) {
 	}
 	patch_tbz_to_here(skip, 0x36000000 | (VSCR_NJ_BIT << 19) | RTMP0);	/* TBZ w0, #NJ */
 }
-/* Stores the result in vr into vD, or, when one of its lanes is a NaN,
- * has the helper compute vD. flush_out: flush the result when NJ is set. */
-static void emit_vfp_store(uint32_t op, uint32_t vr, uint32_t vd, bool flush_out) {
-	emit32(0x4E20E400 | (vr << 16) | (vr << 5) | 31);	/* FCMEQ v31.4s, vr.4s, vr.4s */
-	emit32(0x6EB1ABFF);					/* UMINV s31, v31.4s */
-	emit32(0x1E2603E0 | RTMP1);			/* FMOV w1, s31 */
-	uint32_t *fast = jit_code_ptr; emit32(0);
-	a64_mov_reg(RTMP0, RSTATE);
-	emit_load_imm32(RTMP1, (int32_t)op);
-	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_vfp);
-	emit32(0xD63F0000 | (RTMP4 << 5));	/* BLR x4 */
-	uint32_t *done = jit_code_ptr; emit32(0);
-	patch_cbz_to_here(fast, 0x35000000 | RTMP1);	/* CBNZ w1: no NaN */
+/* Room for one more NaN fix-up in the block */
+static bool jit_nan_fixup_room(void) {
+	return jit_n_nan_fixups < (int)(sizeof(jit_nan_fixups) / sizeof(jit_nan_fixups[0]));
+}
+/* Stores the result in vr into vD. A lane of it that is a NaN goes first
+ * through the fix-up, which returns here. src: vA, vB and vC, in the
+ * order of precedence of their NaNs, nsrc of them. flush_out: flush the
+ * result when NJ is set. The caller has checked jit_nan_fixup_room. */
+static void emit_vfp_store(uint32_t vr, uint32_t vd, bool flush_out, const uint32_t *src, int nsrc) {
+	emit32(0x6EB0F800 | (vr << 5) | 31);	/* FMINV s31, vr.4s: a NaN if any lane is */
+	emit32(0x1E3F23E0);						/* FCMP s31, s31 */
+	const int n = jit_n_nan_fixups++;
+	jit_nan_fixups[n].branch = jit_code_ptr; emit32(0);	/* B.VS fix-up */
+	jit_nan_fixups[n].back = jit_code_ptr;
+	for (int k = 0; k < 3; k++)
+		jit_nan_fixups[n].reg[k] = k < nsrc ? (uint8_t)src[k] : 0;
+	jit_nan_fixups[n].single = false;
+	jit_nan_fixups[n].vsrc = (uint8_t)nsrc;
+	jit_nan_fixups[n].vres = (uint8_t)vr;
 	if (flush_out)
 		emit_vfp_flush(1u << vr);
 	emit_store_vr(vr, vd);
-	patch_b_to_here(done);
+}
+/* The fix-up: each lane of the result that is a NaN becomes the first
+ * source of that lane that is a NaN, made quiet, or, when none is, the
+ * default NaN 0x7FC00000 (AltiVec PEM, 3.2.4.1, p. 3-12, and 3.2.4.2,
+ * p. 3-13; see ppc-altivec-fp.hpp). The sources are taken from regs, last
+ * first, so that the first NaN is the one left. */
+static void emit_vfp_nan_fixup(int i) {
+	const uint32_t vr = jit_nan_fixups[i].vres;
+	emit32(0x4F0367FD);	/* MOVI v29.4s, #0x7F, LSL #24 */
+	emit32(0x4F06541D);	/* ORR v29.4s, #0xC0, LSL #16: the default NaN */
+	emit32(0x4F02441C);	/* MOVI v28.4s, #0x40, LSL #16: the quiet bit */
+	for (int k = jit_nan_fixups[i].vsrc - 1; k >= 0; k--) {
+		emit_load_vr(30, jit_nan_fixups[i].reg[k]);
+		emit32(0x4E3EE7DF);	/* FCMEQ v31.4s, v30.4s, v30.4s: not a NaN */
+		emit32(0x4EBC1FDE);	/* ORR v30.16b, v30.16b, v28.16b */
+		emit32(0x6EFF1FDD);	/* BIF v29.16b, v30.16b, v31.16b: the NaN lanes of v30 */
+	}
+	emit32(0x4E20E400 | (vr << 16) | (vr << 5) | 31);	/* FCMEQ v31.4s, vr.4s, vr.4s */
+	emit32(0x6EE01C00 | (31 << 16) | (29 << 5) | vr);	/* BIF vr.16b, v29.16b, v31.16b */
+	emit32(0x14000000 | ((uint32_t)(jit_nan_fixups[i].back - jit_code_ptr) & 0x3FFFFFF));	/* B back */
 }
 
 /* The record forms of the vector compares (Rc, 0x400 in the extended
@@ -4389,12 +4422,14 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 1098: /* vminfp FMIN */
 		{
 			uint32_t insn = vxo == 10 ? 0x4E20D400 : vxo == 74 ? 0x4EA0D400 : vxo == 1034 ? 0x4E20F400 : 0x4EA0F400;
+			if (!jit_nan_fixup_room()) return false;
+			const uint32_t src[2] = { va, vb };
 			emit_vfp_load_vscr();
 			emit_load_vr(0,va); emit_load_vr(1,vb);
 			emit_vfp_flush(3);
 			emit32(insn|(1<<16)|(0<<5)|0);
 			/* The larger or smaller of two flushed sources needs no flush */
-			emit_vfp_store(op, 0, vd, vxo == 10 || vxo == 74);
+			emit_vfp_store(0, vd, vxo == 10 || vxo == 74, src, 2);
 			return true;
 		}
 		case 198: case 198 | 0x400: /* vcmpeqfp[.] FCMEQ */
@@ -4574,14 +4609,18 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		switch (vao) {
 		case 46: /* vmaddfp: vA*vC + vB, fused (FMLA) */
 		case 47: /* vnmsubfp: -(vA*vC - vB), fused, so an exact zero comes out -0 */
+		{
+			if (!jit_nan_fixup_room()) return false;
+			const uint32_t src[3] = { va, vb, vc };	/* the order of the fields */
 			emit_vfp_load_vscr();
 			emit_load_vr(0,va); emit_load_vr(1,vc); emit_load_vr(2,vb);
 			emit_vfp_flush(7);
 			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
 			emit32(0x4E20CC00|(1<<16)|(0<<5)|2);			/* FMLA v2.4s, v0.4s, v1.4s */
 			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
-			emit_vfp_store(op, 2, vd, true);
+			emit_vfp_store(2, vd, true, src, 3);
 			return true;
+		}
 		case 43: /* vperm — mask control bytes and map PPC architectural lanes to internal lanes before TBL */
 			emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_vr(2,vc);
 			emit32(0x4F00E7E3); /* MOVI v3.16b,#0x1f */
