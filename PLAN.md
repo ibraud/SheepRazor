@@ -4741,7 +4741,8 @@ fsub and fdiv the operands are frA and frB, for fmul frA and frC.
   of a commutative add or multiply.
 - **Red first.** Two new self-test sets (below) were run on the Pi before
   the fix, on this branch's head merged with `linux-arm64`. Both failed in
-  all 4 FPSCR modes:
+  all 4 FPSCR modes. The run after the fix overwrote that log; the values
+  below were noted from it at the time.
   - `fp-nan2`: the rule check failed for fadd of a quiet NaN in frA and a
     signalling NaN in frB (`fadd f0,f29,f27`: the interpreter gave
     0xFFFA000000000000, frB made quiet; the rule wants frA,
@@ -4753,8 +4754,7 @@ fsub and fdiv the operands are frA and frB, for fmul frA and frC.
     before this branch, which the old tests did not cover.
   - `fp-nan2s`: the same two cases failed for the single forms
     (`fadds f0,f26,f28` the rule check, `fadds f0,f26,f29` the
-    comparison). Their values were not kept: the log was overwritten by
-    the run after the fix.
+    comparison). Their values were not noted.
 - **Interpreter.** Every arithmetic operation now keeps the host's result
   unless it is a NaN. It is a NaN exactly when an operand is one or the
   operation is invalid. Only then is the NaN chosen by the rule:
@@ -4812,10 +4812,10 @@ fsub and fdiv the operands are frA and frB, for fmul frA and frC.
   - Mac (Apple silicon, macOS 27.2), commit e019a73d:
     - Self-test: 0 of 45 failed, including fadd of two quiet NaNs, where
       frA is now chosen. It was not run red first on the Mac.
-    - One hidden JIT boot from a fresh copy of a clean 9.0.4 disk reached
-      the Finder and shut down cleanly (volume attributes 0x0100 before
-      and after). Graphing Calculator, opened from Startup Items, drew
-      its 3D graph.
+    - One hidden JIT boot from a fresh copy of a cleanly unmounted 9.0.4
+      disk reached the Finder and shut down cleanly (volume attributes
+      0x0100 before and after). That disk opens Graphing Calculator from
+      Startup Items, and it drew its 3D graph.
 - **Cost.** SRBench on the Mac, JIT on, hidden: main 527f7d1e against
   e019a73d, in 3 alternating pairs (main first, branch first, main first).
   - mandel, the floating-point kernel (fmul, fadd, fsub, fmadd), took
