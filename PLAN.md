@@ -452,7 +452,10 @@ and what each has left.
   89e89321. Left: the hands-on check with real output, Diablo II
   itself; small conflicts with #13.
 - #17 fullscreen-modes: windows drift a few points per round trip; Windows.
-- #18 present-vblwake (on #11): a guest that draws late after its VBL.
+- #18 present-vblwake (merged into #11, to be tested with it), window
+  mode: the compare runs 4 ms after each VBL's present, and while the
+  guest draws each VBL presents the whole frame (`SS_PRESENT_REPEAT`).
+  Left: a game at Millions and Thousands by hand; Windows.
 - #19 boot-dirty-disk: a Windows link and run.
 - #20 tm-crash (`timer.cpp`: the task walk, new tasks' wake-up times,
   `tests/timer`): the hands-on checklist. Found and not fixed:
