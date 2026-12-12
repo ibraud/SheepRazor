@@ -2605,7 +2605,20 @@ disk-clean-904.hfv.
       compiled.
     - main carries the spinlock fix (#10), so newworld builds no longer need
       it cherry-picked.
-    - The merged build's boots: not run yet.
+    - The merged build's boots (Release, `screen win/1024/768`, fresh disk
+      clones, two at a time, untimed; host load 13, then 4 to 6). Seconds
+      from launch to the Finder in front, then how long it was left running:
+
+      | Guest | jit false | jit true |
+      |---|---|---|
+      | 9.2.2, installed disk | 35 s; ran 240 s | 37 s; ran 300 s, no quit |
+      | 9.2.1 install CD | 33 s; ran 90 s | not run |
+      | 9.1 install CD | 32 s; ran 90 s | not run |
+      | 9.0.4, its own ROM | 9 s; ran 90 s | 7 s; ran 90 s |
+
+      No crash reports. The build carried one local line, not committed, that
+      creates the window hidden, so that the runs stayed off the screen. The
+      Quake III demo on this build is still to run.
 
 ### Icons from the logo (2026-12-10)
 
