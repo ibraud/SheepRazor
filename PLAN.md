@@ -4649,11 +4649,9 @@ over in that section.
       first class.
     - The wake's smoke test with this writer, before the slot, lost 11.2%
       (load 8 to 13, provisional).
-  - **Open:** a guest that draws at a steady time just after the compare,
-    about 6 to 10 ms after its VBL, would meet it every frame, where on
-    the timer the phase drifts. It could lose more than on the timer. A
-    VBL-locked writer about 5 ms after the present, wake against timer,
-    would measure it.
+  - A guest that draws at a steady time near the compare, about 6 ms
+    after its VBL, meets it every frame, where on the timer the phase
+    drifts. Session 8 measured it.
   - Measured on macOS only. On Windows `Delay_usec` sleeps with `Sleep()`,
     so unless the timer resolution is raised, the 4 ms can stretch to a
     scheduler tick, where session 6 found no gain at 8 ms. Not measured.
@@ -4665,6 +4663,107 @@ over in that section.
     (the idle slow-down).
   - In the pace runs the wait timed out 0 to 0.5 times a second, only
     before the first burst.
+- **Session 8** (18:19 to 18:26), one pair: the VBL-locked writer 5 ms
+  after the present, so that its writes land at the wake's compare. Both
+  runs started below load 3.
+
+  | | Timer | Wake |
+  |---|---|---|
+  | Lost, of about 1450 | 22.9% | 26.3% |
+
+  - The pair probed the case. The writes came 6.2 ms after the VBL
+    (median; p10 5.3, p90 7.2). With the wake they came 0.1 ms before
+    the compare (median; p10 0.5 ms before, p90 0.7 ms after). VBL to
+    wake 5.6 ms, wake to compare 0.15 ms.
+  - With the wake, 45% of the writes just after the compare were lost
+    (245 of 540), and 14% of those just before it (129 of 901).
+  - So a guest that draws about 6 ms after its VBL loses a little more
+    with the wake than on the timer: 1.15 times, one pair (n=1).
+  - By class (two writes in one VBL interval; a VBL interval with no
+    compare; the compare before the write): 0, 176 and 159 on the timer;
+    1, 7 and 377 with the wake. The wake removes the intervals with no
+    compare, and loses as many again to compares just before the write.
+- **Proposal, not built (2026-12-11): present once more after a
+  change.** For the pictures lost because the compare came before the
+  write, at any phase of the guest's drawing.
+  - Why a second compare is not enough:
+    - VideoVBL presents if a compare in the VBL interval before found a
+      change, and each compare finds the writes since the compare before
+      it. So the present at a VBL covers the writes from the last
+      compare of the interval before to the last compare of this one.
+    - A guest whose write falls just before that last compare once, and
+      just after it the next time, loses the second picture: no compare
+      in its interval sees it, and the next picture replaces it.
+    - A second compare 4 ms after the first moves that point from about
+      6 ms after the VBL to about 10 ms. It helps a guest that draws at
+      6 to 10 ms and hurts one that draws at 10 to 12.
+    - Made to run only when the first compare found a change, it leaves
+      the point at 6 ms: in the failing case the first compare found
+      nothing, since the write came just after it.
+    - "The guest wrote late" cannot be the trigger either. Without VOSF
+      (off by default on every host) QuickDraw drawing leaves no trace
+      in window mode but the change itself.
+  - **The rule:** when VideoVBL has nothing to present, but its present
+    at the VBL before showed a change found by a compare, it presents
+    once more. It takes the rectangle of that present from the live
+    frame. An extra present does not count as showing a change, so the
+    rule never repeats itself.
+    - A guest that animates usually draws its next picture over the
+      same rectangle. Parts of it outside wait for the next compare, as
+      now.
+    - The extra present leaves the compare's copy alone, so the
+      compares and the other presents stay as they are.
+  - **Replayed on the pace logs** (the rule applied to the logged VBL,
+    write and present times; the replay without it gives back the
+    measured losses exactly):
+
+    | Run | Lost | Lost with the rule | Extra presents a second while the writer runs |
+    |---|---|---|---|
+    | S7, VBL-locked writer, timer | 9.9% | 0.4% | 5.8 |
+    | S7, VBL-locked writer, wake | 1.2% | 0.7% | 0.4 |
+    | S7, timer writer, wake | 17.1% | 3.4% | 6.3 |
+    | S7, timer writer, timer | 26.1% | 1.7% | 13.9 |
+    | S8, writer 5 ms after the present, timer | 22.9% | 0.2% | 13.4 |
+    | S8, writer 5 ms after the present, wake | 26.3% | 0.1% | 15.4 |
+
+    - A replay, not a measurement. It puts the extra present 0.5 ms
+      after the VBL and assumes the upload reads the marker whole.
+    - With the rule, the timer does about as well as the wake (0.2 to
+      1.7% lost, against 0.1 to 3.4%). The wake would still bring
+      pictures out sooner.
+  - **Depth:** at Millions (the test VM's depth) and at 256 colours the
+    present reads the live frame. At Thousands, and below 256 colours,
+    it reads a surface that only the compare writes, so the extra
+    present would show the old picture. There it would first have to
+    convert that rectangle from the frame, on the emulation thread,
+    into a surface the redraw thread also writes. Not costed.
+  - **Expected cost,** on the emulation thread, which presents:
+    - A whole-frame present at 1024×768 takes about 0.47 ms with the
+      pixel-buffer textures (macOS), and about 0.78 ms through
+      `SDL_LockTexture` (Windows and other hosts): "fix 1", above.
+    - While a guest draws at 60 pictures a second: about one extra
+      present for each picture lost now. In the runs above, up to 15 a
+      second: about 7 ms a second on macOS, 12 ms elsewhere (0.7 to 1.2%
+      of the emulation thread).
+    - A guest that draws on every other VBL, 30 pictures a second: 30
+      more a second, each a repeat. About 14 ms a second on macOS,
+      23 ms elsewhere.
+    - Idle: one small present after each change (0 to 6 changes a
+      second in session 7's idle runs).
+  - **Other ways, and why not:**
+    - A second compare 4 ms after the first: about 0.4 ms of the redraw
+      thread each (0.35 to 0.45 ms for a whole 1024×768 compare that
+      finds nothing, session 7's idle runs). At most 24 ms a second
+      while the guest draws, nothing at idle. It moves the losing phase
+      rather than removing it (above).
+    - The compare in VideoVBL, just before the present: the present
+      then covers exactly the VBL interval. But it costs the emulation
+      thread 0.4 ms at every VBL, about 24 ms a second, idle too.
+    - For OpenGL and RAVE pictures, `frame_write_seq` already tells
+      VideoVBL that a picture was written since the last present, so it
+      could present on that with no guess.
+  - **To test it:** the pace pairs above, with `SS_FRAME_STATS` for the
+    presents a second, at Millions and at Thousands.
 
 ## 4. Testing
 
