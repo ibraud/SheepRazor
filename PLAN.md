@@ -194,7 +194,8 @@ Guest displays mirror the host displays, in number and size.
   event and no OpenGL or RAVE picture, the compare runs 15 times a second.
   Any of those brings back the full rate.
 - OpenGL and RAVE wrap writes into the frame in `VideoFrameWriteBegin()`
-  and `VideoFrameWriteEnd()`. A compare that meets a write waits a tick.
+  and `VideoFrameWriteEnd()`, OpenGL's late pictures from `GLVBL()`
+  included. A compare that meets a write waits a tick.
 - Upload and present run on the emulation thread, from `VideoVBL`. On macOS
   the texture is two IOSurface pixel buffers written in turn
   (`SS_FRAME_TEXTURE`). Other hosts use `SDL_LockTexture`. On macOS its
@@ -280,7 +281,16 @@ vertices on the CPU and triangles through `rave_gpu`.
 
 - At each swap the picture is read back into the guest frame, limited to
   the port's visRgn and clipRgn. QuickDraw over GL, seamless masks and
-  screenshots depend on that.
+  screenshots depend on that. The copy is `gl_pixels.h`.
+- Early swaps (#9): where it can, a swap sends the read-back with a fence
+  (`rave_gpu::FinishLater`) and returns. The picture goes in at the
+  program's next call, a VBL (`GLVBL()`) or a gamma change, only into
+  pixels the guest has not drawn since. Swaps still wait for the first
+  frame, a size mismatch, a region that is not a rectangle, and after a
+  picture had to leave pixels to the guest. A window moved or closed in
+  between loses that one picture. `GL_SWAP_WAIT=1` makes every swap wait.
+- Apple's GLU calls through `glc_cc`, a record of calls in Apple's order,
+  which our library provides (#9).
 - What is not done (lighting, fog, display lists, the stencil buffer and
   more) is listed at the top of `gl_context.cpp`. Each is logged once when
   used (`Missing()`).
@@ -425,8 +435,10 @@ and what each has left.
 - #7 newworld (9.1–9.2.2 to the Finder): 1 boot in 22 stalls, a 25 s
   question-mark disk; programs, sound, network, seamless mode on 9.x.
 - #8 hardcursor: window mode on the merged build, Retina, a second display.
-- #9 macos86 (8.6 guests, GLU): conflicts with main in `opengl.cpp`;
-  Linux, Windows, seamless mode.
+- #9 macos86 (8.6 guests, GLU, early swaps): main merged in on
+  2026-12-11. Left: Linux, Windows, seamless mode on 8.6, the hands-on
+  checklist. On 8.6, programs that import OpenGLMemory (Quake III) need
+  Apple's OpenGL 1.0 installed beside our library.
 - #11 present-rate (guest clock): window and seamless runs, sound, idle CPU.
 - #12 seamless-polish: the items that need a full-screen game by hand.
 - #13 altivec-alias: `SS_ALTIVEC_SELFTEST` with `jit true`, a normal boot.
