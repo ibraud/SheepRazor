@@ -557,10 +557,12 @@ finds changes; it does not show which result is correct. The work is in
   x86), each alone and inside a block. Passing on macOS arm64, Windows
   32-bit, Linux x86-64 and macOS x86-64 under Rosetta.
 - One baseline, recorded from the interpreter; host differences go in
-  `tests/isa/exceptions.txt` with a reason: x87 and SSE NaN rules.
+  `tests/isa/exceptions.txt` with a reason: x87 precision and NaN rules,
+  SSE's default NaN.
 - Found on x86, not yet changed: the interpreter's multiply-adds
   (mathlib_fmadd, vmaddfp) never call fma(), so they round twice where
-  clang does not fuse them, as on x86. The dyngen JIT leaves FPSCR unchanged
+  clang does not fuse them, as on x86; GCC's x87 code rounds fdiv twice
+  (64-bit precision, then double). The dyngen JIT leaves FPSCR unchanged
   after FP arithmetic, and in AltiVec FP rounds vA*vC before adding,
   flushes denormal inputs and takes NaNs in SSE's order. op_cvt_fp2si
   converts to int64 unchecked, so vctsxs and vctuxs saturate large values
@@ -570,8 +572,8 @@ finds changes; it does not show which result is correct. The work is in
   miss. The arm64 baseline is wrong in fctiw ties (no mathlib_lrint) and
   vlogefp of a signalling NaN (Apple's log2f). The zero signs and directed
   rounding of fnmadd and fnmsub, and scalar FP NaN results, follow the
-  architecture since #15 (re-recorded 2026-12-12); the x86 rows written
-  before it are to be checked again.
+  architecture since #15 (re-recorded 2026-12-12); the x86 rows were
+  checked again then, and the scalar NaN rows went.
 
 ### Other planned work
 
