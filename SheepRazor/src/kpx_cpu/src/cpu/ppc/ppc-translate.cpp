@@ -163,6 +163,7 @@ powerpc_cpu::compile_block(uint32 entry_point)
 	codegen_context_t cg_context(dg);
 	cg_context.entry_point = entry_point;
   again:
+	jit_write_scope write_scope(dg.code_ptr(), dg.WRITE_WINDOW);
 	block_info *bi = my_block_cache.new_blockinfo();
 	bi->init(entry_point);
 	bi->entry_point = dg.gen_start(entry_point);
@@ -1555,6 +1556,7 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			invalidate_cache();
 			goto again;
 		}
+		dg.make_writable(dg.code_ptr(), dg.WRITE_WINDOW);
 	}
 	// Do nothing if block has special epilogue code generated already
 	assert(compile_status != COMPILE_FAILURE);

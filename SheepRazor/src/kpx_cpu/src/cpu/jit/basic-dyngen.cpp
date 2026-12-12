@@ -2,6 +2,7 @@
  *  dyngen-glue.hpp - Glue to QEMU dyngen infrastructure
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -42,6 +43,7 @@ basic_dyngen::initialize(void)
 	if (!jit_codegen::initialize())
 		return false;
 
+	jit_write_scope write_scope;
 	execute_func = gen_start();
 	gen_op_execute();
 	gen_end();

@@ -258,6 +258,9 @@ if [[ "x$WANT_JIT" = "xyes" ]]; then
     dnl reaching data in the emulator only by 64-bit or rip-relative
     dnl addresses (the code cache lies near the image)
     DYNGEN_OP_FLAGS="-fomit-frame-pointer -mcmodel=small -fno-align-functions -fno-stack-protector -finline-functions -fno-exceptions -fno-jump-tables -fno-asynchronous-unwind-tables -fno-reorder-blocks-and-partition"
+    dnl The JIT's code reaches the executable's data with 32-bit
+    dnl displacements: link it low, at a fixed address (jit-cache.cpp)
+    LDFLAGS="$LDFLAGS -Wl,--image-base,0x10000000 -Wl,--disable-dynamicbase"
     dnl dyngen is built without the emulator's headers, so that a cross
     dnl build can make it for the build machine
     HOST_CPPFLAGS="-I../kpx_cpu/include -I../kpx_cpu/src -DCONFIG_WIN64 -DDYNGEN_NO_SYSDEPS"

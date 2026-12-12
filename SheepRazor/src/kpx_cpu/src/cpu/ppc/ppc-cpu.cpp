@@ -782,6 +782,7 @@ void * PF_CONVENTION powerpc_cpu::compile_chain_block(block_info *sbi)
 		tbi = compile_block(tpc);
 	assert(tbi && tbi->pc == tpc);
 
+	jit_write_scope write_scope(sbi->li[n].jmp_addr, 4);
 	dg_set_jmp_target(sbi->li[n].jmp_addr, tbi->entry_point);
 	return tbi->entry_point;
 }
@@ -1100,8 +1101,10 @@ void powerpc_block_info::invalidate()
 		uint32 tpc = tli->jmp_pc;
 		// For any jump within page boundaries, reset the jump address
 		// to the target block resolver (trampoline)
-		if (tpc != INVALID_PC && ((tpc ^ pc) >> 12) == 0)
+		if (tpc != INVALID_PC && ((tpc ^ pc) >> 12) == 0) {
+			jit_write_scope write_scope(tli->jmp_addr, 4);
 			dg_set_jmp_target(tli->jmp_addr, tli->jmp_resolve_addr);
+		}
 	}
 #endif
 }
