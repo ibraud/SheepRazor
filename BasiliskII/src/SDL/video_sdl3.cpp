@@ -190,6 +190,8 @@ static uint32 seamless_size_id = 0;		// The resolution the size of the display; 
 // Set where the frame is set up (init_sdl_video), read on every thread.
 static std::atomic<bool> seamless_program(false);
 static bool seamless_program_desktop = false;	// Desktop mode was turned on for it (main thread)
+static bool seamless_confined = false;		// The pointer is kept to the guest screen (seamless_confine_pointer)
+static SDL_Rect seamless_confined_rect = { 0, 0, 0, 0 };
 static volatile bool seamless_present_pending = false;	// The redraw thread asks the emulation thread to present
 static bool seamless_present_only = false;	// A present between two ticks is under way
 static bool seamless_f2_hotkey = false;		// F2 went down as a hotkey; swallow its release
@@ -1388,14 +1390,21 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		old_window_flags = SDL_GetWindowFlags(sdl_window);
 		float m = get_mag_rate();
 #ifdef ENABLE_SEAMLESS
-		if (seamless_mode && (old_window_width != m * window_width || old_window_height != m * window_height)
-		 && (old_window_flags & window_flags_to_monitor) == (window_flags & window_flags_to_monitor)) {
+		if (seamless_mode && !(window_flags & SDL_WINDOW_FULLSCREEN)) {
 			// The overlay is resized, not made anew: a new window would
 			// show at once, whether or not the emulator is the active
-			// application, and would have to be set up from scratch
-			SDL_SetWindowSize(sdl_window, (int)(m * window_width), (int)(m * window_height));
-			SDL_SetWindowPosition(sdl_window, seamless_layout.x, seamless_layout.y);
-			SDL_SyncWindow(sdl_window);
+			// application, and would have to be set up from scratch. In
+			// desktop mode's full-screen Space (SDL's full-screen flag) it is
+			// left as it is, display-sized: it was made anew there, when
+			// the flag was taken for a change, and a program entering or
+			// leaving program mode switches there. Back from the Space it is
+			// given its size (seamless_tick).
+			if ((old_window_width != m * window_width || old_window_height != m * window_height)
+			 && !(old_window_flags & SDL_WINDOW_FULLSCREEN)) {
+				SDL_SetWindowSize(sdl_window, (int)(m * window_width), (int)(m * window_height));
+				SDL_SetWindowPosition(sdl_window, seamless_layout.x, seamless_layout.y);
+				SDL_SyncWindow(sdl_window);
+			}
 		} else
 #endif
 		if (old_window_width != m * window_width ||
@@ -2137,6 +2146,11 @@ driver_base::~driver_base()
 
 	delete_sdl_video_surfaces();	// This deletes instances of SDL_Surface and SDL_Texture
 #ifdef ENABLE_SEAMLESS
+	// The pointer is let go of until the next tick has the new mode
+	if (seamless_mode && sdl_window && seamless_confined) {
+		SDL_SetWindowMouseRect(sdl_window, NULL);
+		seamless_confined = false;
+	}
 	// The overlay outlives a change of mode: init_sdl_video() resizes it.
 	// VideoExit() deletes it.
 	if (!seamless_mode)
@@ -3311,9 +3325,6 @@ static void seamless_program_point(float gx, float gy, int &x, int &y)
 // bands of the letterbox around it, while the overlay has the keyboard
 // focus (SDL applies the rect then only) and the mouse is not grabbed (a
 // grab holds the pointer still anyway). Emulation thread, once a tick.
-static bool seamless_confined = false;
-static SDL_Rect seamless_confined_rect = { 0, 0, 0, 0 };
-
 static void seamless_confine_pointer(bool on)
 {
 	if (!sdl_window)
@@ -3448,6 +3459,10 @@ static void seamless_follow_display(void)
 	static bool replace = false;
 	static SeamlessLayout seen = { 0, 0, 0, 0, 0, false };
 
+	// Program mode: the guest's size is a program's, not the display's.
+	// What changed is followed once it is over (the flag stays set)
+	if (seamless_program)
+		return;
 	if (seamless_displays_changed) {
 		seamless_displays_changed = false;
 		replace = true;				// The host may have moved our windows
@@ -3762,7 +3777,7 @@ static void seamless_tick(void)
 	} else if (active && redraw_again > 0 && --redraw_again == 0) {
 		seamless_shape_reset = true;
 		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
-	} else if (seamless_shape_fill || seamless_shape_whole != (seamless::GuestButtonDown() || seamless::MenuOpen()))
+	} else if (seamless_shape_fill || seamless_shape_whole != (seamless::GuestButtonDown() || seamless::MenuOpen() || seamless_program))
 		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
 	was_active = active;
 #endif
