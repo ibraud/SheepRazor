@@ -436,6 +436,13 @@ and what each has left.
 - #17 fullscreen-modes: windows drift a few points per round trip; Windows.
 - #18 present-vblwake (on #11): a guest that draws late after its VBL.
 - #19 boot-dirty-disk: a Windows link and run.
+- #20 tm-crash (`timer.cpp`: the task walk, new tasks' wake-up times,
+  `tests/timer`): the hands-on checklist. Found and not fixed:
+  `PrimeTime(0)` reads the 32-bit `tmCount` as 16 bits. The crash that led
+  there is set aside: on 2026-12-11 Mixed Mode jumped through a Time
+  Manager task's overwritten transition vector, in the application area,
+  and the emulator quit. Which program owned the task is not known; the
+  timer's warnings go to buffered standard output, so a crash can lose them.
 
 ## Planned
 

@@ -98,6 +98,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   BasiliskII/src/adb.cpp
   BasiliskII/src/extfs.cpp
   BasiliskII/src/include/adb.h
+  BasiliskII/src/timer.cpp
   README.md  (replaced; upstream's is README.upstream.md)
   SheepRazor/src/MacOSX/Info.plist.in
   SheepRazor/src/MacOSX/SheepShaver.entitlements
