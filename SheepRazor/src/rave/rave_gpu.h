@@ -92,6 +92,12 @@ void Discard(void *target);			// Forget what was drawn since the last Finish()
 // Draw what is pending and read the picture back as 0xAARRGGBB
 bool Finish(void *target, uint32 *pixels);
 
+// Draw what is pending and send for the picture, without waiting for it.
+// The next Finish() waits for it and returns it, if nothing was drawn or
+// cleared since; anything else that sends work to the GPU for the target
+// waits for it first.
+bool FinishLater(void *target);
+
 }
 
 #endif
