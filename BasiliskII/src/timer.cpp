@@ -2,6 +2,7 @@
  *  timer.cpp - Time Manager emulation
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -23,6 +24,8 @@
 #include "macos_util.h"
 #include "main.h"
 #include "cpu_emulation.h"
+
+#include <vector>
 
 #if PRECISE_TIMING_POSIX
 #include <pthread.h>
@@ -733,11 +736,17 @@ void TimerInterrupt(void)
 	// Look for active TMTasks that have expired
 	tm_time_t now;
 	timer_current_time(now);
-	TMDesc *desc = tmDescList;
-	while (desc) {
-		TMDesc *next = desc->next;
-		uint32 tm = desc->task;
-		if ((ReadMacInt16(tm + qType) & 0x8000) && timer_cmp_time(desc->wakeup, now) <= 0) {
+	// A task's routine may call InsTime, PrimeTime and RmvTime, which add and
+	// free descriptors, so no descriptor is kept across a call: list the tasks
+	// due now, then find each one again before calling it.
+	std::vector<uint32> due;
+	for (TMDesc *d = tmDescList; d; d = d->next)
+		if ((ReadMacInt16(d->task + qType) & 0x8000) && timer_cmp_time(d->wakeup, now) <= 0)
+			due.push_back(d->task);
+	for (size_t i = 0; i < due.size(); i++) {
+		uint32 tm = due[i];
+		TMDesc *desc = find_desc(tm);
+		if (desc && (ReadMacInt16(tm + qType) & 0x8000) && timer_cmp_time(desc->wakeup, now) <= 0) {
 
 			// Found one, mark as inactive and remove it from the Time Manager queue
 			WriteMacInt16(tm + qType, ReadMacInt16(tm + qType) & 0x7fff);
@@ -754,7 +763,6 @@ void TimerInterrupt(void)
 				D(bug(" returned from TimeTask\n"));
 			}
 		}
-		desc = next;
 	}
 
 #if PRECISE_TIMING
