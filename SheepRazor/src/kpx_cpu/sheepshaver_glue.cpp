@@ -877,7 +877,11 @@ static bool sheepshaver_jit_page_mapped(uint32 ea)
 	static uint32 psize = 0;
 	if (!psize) psize = (uint32)getpagesize();
 	uint32 page = ea & ~(psize - 1);
+#ifdef __APPLE__
 	char v = 0;
+#else
+	unsigned char v = 0;	// Linux declares the vector unsigned
+#endif
 	return mincore((void *)Mac2HostAddr(page), psize, &v) == 0;
 }
 
@@ -1897,7 +1901,13 @@ void HandleInterrupt(powerpc_registers *r)
 	// thread's time in a profile. Every 4 ms is ample for input.
 	{
 		static uint64 last_pump = 0;
+#if SDL_VERSION_ATLEAST(3, 0, 0)
 		const uint64 now = SDL_GetTicksNS();
+#else
+		// SDL2 and 1.2 count whole milliseconds; a wrap after 49 days
+		// only brings one pump early
+		const uint64 now = (uint64)SDL_GetTicks() * 1000000;
+#endif
 		if (now - last_pump >= 4000000) {
 			last_pump = now;
 			const uint64 stats_pump = VideoStatsNow();
