@@ -2025,6 +2025,12 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 	case NATIVE_NQD_FILLRECT:
 		NQD_fillrect(gpr(3));
 		break;
+	case NATIVE_ICON_DEPTH:
+		// In place of Icon Services' read of the current device's pixel size: the
+		// depth to draw an icon at. The routine keeps the icon's rectangle in r23,
+		// and the device and port from GetGWorld at 312 and 316 on its stack (video.cpp)
+		gpr(22) = (int32)IconDrawDepth((int16)ReadMacInt16(gpr(3) + 32), ReadMacInt32(gpr(1) + 312), ReadMacInt32(gpr(1) + 316), gpr(23));
+		break;
 	case NATIVE_SERIAL_NOTHING:
 	case NATIVE_SERIAL_OPEN:
 	case NATIVE_SERIAL_PRIME_IN:

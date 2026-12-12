@@ -4438,6 +4438,275 @@ main to head: fib 3.52 to 0.85 s, dispatch 3.19 to 0.41 s, mandel 9.84 to
 crashes. Not run on the merged head: the Quake III demo (no full-screen
 game while the owner is at the Mac), and Windows and Linux builds.
 
+### Seamless polish: after the owner's test of PR #3 (branch seamless-polish, 2026-12-11)
+
+The owner tested 789eff47 by hand with the Quake III demo and two
+displays. Passed: clicks and drags on display 2, the redraw delay gone,
+Ctrl-F5 grabbing again in Quake, the grab back after Cmd-Tab. Found:
+
+1. **Restart:** the guest's menu bar goes, and a black strip shows with
+   the Mac's menu bar under it.
+2. **256 colours on display 2:** selecting and deselecting Finder icons
+   leaves a shading on them until the window is redrawn. Display 1 not
+   tried.
+3. **Ctrl-F5 in Quake:** it lets go and grabs again, but the pointer is
+   not reliably visible.
+4. **Spaces:** Ctrl-Left and Ctrl-Right show the game in the desktop Space
+   as well as in its full-screen Space.
+5. **Cmd-Tab from the game** showed the switcher on display 2.
+6. **Cmd-Tab back:** the grab comes back, but the full-screen Space does
+   not; the Dock and the Mac's menu bar stay.
+7. **Ctrl-F2 during the game:** out of full screen, with the Dock and a
+   half-covered Mac menu bar.
+8. **Display 2 during the game** was black.
+9. **Back into the game:** sometimes "the desktop" for a couple of seconds
+   before the game's picture.
+10. **Ctrl-F5 in the Finder** selects an item, as plain F5 does.
+
+**Design: one window, in one Space, while a game has the screen.** In
+desktop mode the overlay, full-screen in its Space on the main display, is
+the emulator's only window on that display. Today only host windows made
+during desktop mode are held back. Those already shown stay on the desktop
+Space, and one of them is the game's own window: DrawSprocket's window is
+up before AutoDesktop's half second. That accounts for item 4. It is a
+likely cause of 6 as well: Cmd-Tab brings back the key window, here the
+game's window on the desktop Space.
+
+- **What is held back is decided again each tick**, by a pure function
+  of the piece's display and two states. That replaces "held when made,
+  shown when desktop mode ends":
+  - desktop mode on: every piece on the main display is held, those
+    already shown included. The Space shows them in the guest screen;
+  - a program hiding the menu bar (AutoDesktop's filtered state, not
+    desktop mode itself): every piece on the other displays is held too
+    (item 8, by the owner's choice: the Mac's desktop and other
+    applications there, not DrawSprocket's black backdrop). This is
+    keyed on the menu bar, not on desktop mode, so that Ctrl-F2 during
+    the game does not bring the backdrop back. Every piece is held, not
+    the backdrop alone, so no window has to be recognised.
+  - A held piece that the guest closes is destroyed without being shown.
+    When the game ends, AutoDesktop waits 1.5 s with the menu bar back
+    before it leaves. DrawSprocket has removed its windows by then, so
+    the backdrop does not come back. The log line at the end of desktop
+    mode counts the windows shown again, to check this.
+- **The overlay becomes the key window before the game's window is
+  hidden.** Otherwise the automatic grab sees no focus and lets go.
+  Cmd-Tab back then returns to the overlay's Space.
+- **The pure part is unit tested.** A background VM cannot show it: the
+  outside guard kills a VM that puts a window on screen. The rest is for
+  the hands-on run.
+- **Not coded on a guess:**
+  - Item 5 may be how macOS places the switcher for any full-screen
+    Space on the main display. The checklist compares it with a native
+    full-screen application first.
+  - Item 9: "the desktop" may be the host's or the guest's. It is looked
+    at again once 4 to 6 are fixed. (Later the same day: the owner
+    believes it was the guest's, so see below.)
+- **The hands-on VM logs** (`SEAMLESS_LOG`, set by its launcher). After
+  the owner's run of PR #3 there was no log of the Space changes, and a
+  Space cannot be entered from a background VM.
+
+**Items 1 and 7: one fault, from the code.** Outside the Space, present
+paints the rows above the guest screen (`seamless_top`, the host menu
+bar's height less the guest's) black. Below them, the guest's own menu
+bar rows are taken only for MBarHeight rows (`seamless.cpp`, the mask). A
+game sets MBarHeight to 0. So, it seems, does the guest while it restarts.
+Then the strip is black and the host's menu bar shows under it, through
+the overlay. The fix, if a restart log confirms it: outside the Space, the
+overlay always covers the host's menu bar in full on the main display.
+Over a game after Ctrl-F2 it shows the guest's top rows (the game's
+picture). Through a restart it shows the guest's top rows, or the empty
+bar where that is already drawn.
+
+Restart log, background VM, 2026-12-11: after "guest reset", MBarHeight
+is -1 for about 0.5 s, then 0 for about 8 s (the "Starting up" screen,
+the desktop pattern up to the top row), then 20 with the guest's bar
+drawn. So the mask fix above applies. A second fault: the empty menu bar
+was shown on the first start but not after one of two restarts. It goes
+by a menu bar seen on the guest screen, and in that restart the old bar
+stayed seen, as the screen never went black. The empty bar is now shown
+until the guest's own is up, a bar seen counting only while MBarHeight is
+above 0 (`BlankMenuBar()`, unit tested). Checked on the final build, with
+the old bar still seen through the reset (no "screen black" line before
+it, as in the faulty restart): "an empty menu bar is shown" 0.5 s after
+the reset, until the guest's own bar 10 s later. A restart where the
+screen goes black first does not test the change, as the old rule shows
+the empty bar then too.
+
+**Item 10.** The hotkey acts on F5's release, and its press falls through
+to `case SDLK_F5: return 0x60`, so the guest gets F5 down with no up. Ctrl-F5
+now does as Ctrl-F2 does: it acts on the press, and the press and release
+are both kept from the guest. Plain F5 stays the guest's F5 (key code
+0x60). The Finder selecting an item on F5 looks like its type-to-select on
+the function key's character; this is checked in a background VM before it
+is taken as so.
+
+Checked, 2026-12-11, in a Finder window in icon view: F5 (0x60) and F6
+(0x61) each selected the first item by name; F1 (0x7a) selected nothing. It is the Finder's type-to-select on
+the character the function keys share, so the guest's own behaviour.
+
+**Item 3.** The game hides the guest's cursor, and in seamless mode the
+host's cursor is the guest's. After a let-go with the hotkey, while a
+program has the mouse handler, the host shows its arrow whatever the guest
+asks. The cursor code takes the same test, so the guest's next cursor
+change cannot hide it again.
+
+**Item 2** is looked at first on display 2, where the guest frame is
+copied and compared on its own, and at 256 colours on display 1 in the same
+background run.
+
+Results, background VM, 2026-12-11, selecting then deselecting one icon
+in a Finder window and comparing the guest frame before and after:
+
+| Display with the window | Other display | gfxaccel | Pixels changed |
+|---|---|---|---|
+| 2 at 256, not main | 1 at millions, main | on / off | 291 / 201 |
+| 1 at 256, main | 2 at 256 | on | 0 |
+| 1 at 256, main | 2 at millions | off | 0 |
+| 2 at 256, not main | 1 at 256, main | on | 0 |
+| 1 at 256, not main (`dm main` to display 2) | 2 at millions, main | off | 201 |
+
+The host's copy is not at fault: display 2's frame and the canvas it gives
+the host were the same. The selected icon is drawn darker in grey, and on
+deselecting a light band and some edge pixels stay, until the window is
+redrawn. It follows the setup, a display at 256 colours that is not the
+main one beside a main display at millions, whichever driver it is
+(display 1 is upstream's), and gfxaccel does not change it. It was first
+taken as the guest's own behaviour and left. The owner asked for the cause.
+
+Traced, 2026-12-11. First a watch on display 2's frame rows under the
+icon, then a trace of Icon Services' calls, with jit and gfxaccel off:
+
+- **Two paths draw the icon, at two depths.**
+  - Selecting and deselecting draw the icon straight into the window.
+    Icon Services' quick path takes the depth from the current device's
+    pixel map: one instruction reads its pixel size. It
+    does not go through DeviceLoop and does not look at the other devices.
+  - For a window drawn on directly, the current device is the main display,
+    whichever display the window is on. The port's pixel map is the main
+    screen's, with the global origin as its bounds.
+  - So with the main display at millions, the quick path draws from the
+    icon's 32-bit data. Display 2 at 256 colours gets those colours through
+    its inverse table, each rounded to the nearest of its 256.
+  - The Finder's own redraw (shading or unshading the window, or an
+    update) makes the window's display the current device. It draws
+    through an offscreen world at 8 bits, from the icon's 8-bit data.
+  - Deselecting leaves 201 pixels where the two differ. A redraw puts them
+    right.
+  - Icon Services' slow path does go device by device, through DeviceLoop,
+    with the right depth for each: 8 for display 2's device, 32 for the
+    main one. It is taken only when the quick path cannot draw (no data for
+    the depth, some transforms).
+- **The reverse** (main display at 256, display 2 at millions): the quick
+  path draws from the 8-bit data on display 2, the redraw from the 32-bit
+  data. That leaves 762 pixels after deselecting and none after a redraw.
+- **Our driver is not the cause.** Display 2 at 256 colours is a
+  colour-table device, its colour table seed and inverse table seed in
+  step. The `dm main` row above shows the same 201 pixels with upstream's
+  driver as the display that is not the main one.
+- The window's proxy icon in the title bar is drawn by the same quick path
+  at the main display's depth. Nothing else draws it, so it leaves nothing
+  behind.
+
+**Fix.** The narrowest place to make the two paths agree is the quick
+path's depth:
+
+- **The patch.** In memory, the instruction that reads the current
+  device's pixel size is replaced by a native operation
+  (`NATIVE_ICON_DEPTH`, in `video.cpp` and `icon_depth.h`).
+- **What it gives.** When the current device is a screen device and the
+  port draws straight on its frame buffer, the pixel size of the screen
+  device that holds most of the icon. Otherwise (offscreen worlds,
+  printing), the depth read as before.
+- **Finding the routine.** The same search of the guest's RAM as the
+  Finder row-bytes patch, 2 MB a tick, made only while the displays differ
+  in depth. It looks for the one instruction replaced. Three words at set
+  distances from it are checked: the places the native operation reads
+  from. In RAM dumps of the VM with two displays and with one (`displays
+  1`), the instruction is at two places, and any one of the checks leaves
+  only Icon Services'. The routine moves between set-ups (1072e574 with
+  two displays, 1072faa4 with one), which is why it is searched for. (The
+  first version looked for seven words; it was cut down so as to carry as
+  little of Apple's code as it can.)
+- **Unit test.** The pure part, `tests/seamless/test_icon_depth.cpp`, has
+  17 cases and runs in `run.sh`.
+
+Before and after, background VM: select, then deselect, an icon in a Finder
+window on display 2. The table gives the pixels changed:
+
+| Main display | Display 2 | Settings | Before | After |
+|---|---|---|---|---|
+| millions | 256 | jit, gfxaccel off | 201 | 0 |
+| 256 | millions | jit, gfxaccel off | 762 | 0 |
+| millions | thousands | jit, gfxaccel off | not measured | 0 |
+| 256 | 256 | jit, gfxaccel off | 0 (with gfxaccel on, table above) | 0 |
+| millions | 256 | jit, gfxaccel on | 291 | 0 |
+| 256 | millions | jit, gfxaccel on | not measured | 0 |
+
+The selected icon still draws darker, with its name highlighted. The patch
+was in place within the 4 s waited after the depth change.
+
+More coverage, 2026-12-11, background VM, jit and gfxaccel on, the build
+before the fix against the build with it. A run compares the screen before
+selecting with the screen after deselecting. A repeat run in place shows
+nothing even before the fix, since both of its pictures come from the quick
+path. So the first run after the Finder has redrawn the window is the one
+that counts.
+
+| Case | Main display / display 2 | Before | After |
+|---|---|---|---|
+| Icon on the main display | millions / 256 | 0 | 0 |
+| Icon on the main display | 256 / millions | 0 | 0 |
+| Icon across both displays (8 px on 1, 24 on 2) | millions / 256 | 152 on display 2 in both first runs after the move; 0 on a repeat | 0 (first run after the move) |
+| Icon across both displays | 256 / millions | 609 on display 2, first run after the move; 0 in 2 runs after a depth change, the window already across | 0 (first run after the move, and a repeat) |
+| List view on display 2, SimpleText row | millions / 256 | 0 | 0 (2 runs) |
+| List view on display 2 | 256 / millions | 0 | 0 (2 runs) |
+
+- The main display was never affected: there the current device is the
+  window's own.
+- The list view's small icons were not affected either. Which path draws
+  them was not traced.
+- For the icon across both displays, the part on display 1 was right both
+  before and after. The patch takes the depth of the display with more of
+  the icon, so the smaller part could in principle still be off. None was
+  seen with 8 pixels on display 1.
+- Two runs of the harness misfired under load (a click taken where the
+  previous one was, once opening a document and putting up an alert, which
+  was dismissed). They were rerun with pauses and are not counted.
+
+**Item 9, from the code.** The owner believes the desktop seen on the way
+back into the game was the guest's. A game switched away from gives the
+screen back to the guest's desktop while it is in the background, so
+MBarHeight is back to 20 then. AutoDesktop did not act on the menu bar
+while the emulator was in the background, but it went on counting the
+ticks the bar was up. At the first tick in front again the count was past
+LEAVE_TICKS, so desktop mode ended at once. The game then hid the menu bar
+again, and desktop mode came back after REST_TICKS and ENTER_TICKS (2.5
+s). Now a shown menu bar counts only on settled ticks (in front, not
+between Spaces, no button down). The game has 1.5 s in front to take the
+screen back. A game that ended in the background ends desktop mode 1.5 s
+after the emulator is in front again, instead of at once.
+
+**Coded** (unit tests pass; built, and run in a background VM, which
+cannot enter a Space, so items 3 to 9 are for the hands-on run):
+- `HoldPiece()` and `AutoDesktop::ProgramHasScreen()` (`seamless.cpp`),
+  with tests for both. `HostFrame` applies the hold to every piece on
+  every tick. A held piece is not raised in a restack, because raising it
+  could show it. Display 2's overlay for drags and menus stays hidden
+  while a program has the screen.
+- Before the piece with the keyboard is hidden, the overlay takes the
+  keyboard (`seamless_window_make_key`, which calls `makeKeyWindow` and
+  does not activate the application).
+- Items 1 and 7: the mask keeps the guest's top rows at MBarHeight 0, at
+  the height the bar last had (`MenuBarRows()`, unit tested).
+- Item 1: the empty menu bar through a restart (`BlankMenuBar()`, unit
+  tested).
+- Item 10: hotkey-F5 is now handled in `handle_events`, on the press. It
+  is no longer in the event watch on the release.
+- Item 3: `host_arrow()` in `video_sdl3.cpp`. It runs on the redraw thread
+  and `video_set_cursor` on the emulation thread, so both take a spin lock
+  (SDL's, as `std::mutex` is used nowhere else in the tree).
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region

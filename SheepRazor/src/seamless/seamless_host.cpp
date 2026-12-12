@@ -43,10 +43,12 @@ extern void seamless_window_ranks(SDL_Window **wins, int n, int *rank);
 extern uint64 VideoStatsNow(void);				// SS_FRAME_STATS (video_sdl3.cpp)
 extern void VideoStatsRanks(uint64 since);
 extern int VideoHostInputCount(void);			// Batches of host events handled so far (video_sdl3.cpp)
+extern void VideoOverlayMakeKey(void);			// The overlay takes the keyboard (video_sdl3.cpp)
 #define HAVE_WINDOW_RANKS 1
 #else
 static void set_mouse_ignore(SDL_Window *, int) {}
 static void seamless_setup_window(SDL_Window *) {}
+static void VideoOverlayMakeKey(void) {}
 #endif
 
 bool seamless_app_active(void);
@@ -75,7 +77,9 @@ struct HostWin {
 	int ignore;					// Last mouse pass-through state set, -1 = none
 	bool fresh;					// No retained pixels yet
 	bool seen;
-	bool held;					// Made during desktop mode: shown when that is over
+	bool ready;					// Has had its first refresh: may be shown
+	bool visible;				// Shown on the host (else held back: see HoldPiece)
+	bool made_in_space;			// Made during this desktop mode
 };
 
 static std::vector<HostWin *> hosts;
@@ -191,7 +195,8 @@ static HostWin *create(const Window &gw, int d, int x, int y, int w, int hgt)
 	h->x = x; h->y = y;
 	h->w = w; h->h = hgt;
 	h->tex = NULL; h->ren = NULL; h->pix_w = 0;
-	h->id = 0; h->ignore = -1; h->fresh = true; h->seen = true; h->held = false;
+	h->id = 0; h->ignore = -1; h->fresh = true; h->seen = true;
+	h->ready = false; h->visible = false; h->made_in_space = in_space();
 	h->title = gw.title;
 
 	SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
@@ -464,7 +469,7 @@ static void restack(const std::vector<uint32> &want)
 	for (size_t i = 0; i < raise.size(); i++)
 		for (size_t k = 0; k < hosts.size(); k++) {
 			HostWin *h = hosts[k];
-			if (h->addr != raise[i])
+			if (h->addr != raise[i] || !h->visible)	// (a held piece is not raised: that could show it)
 				continue;
 			DebugLog("restack: raise host window of %08x '%s'", h->addr, h->title.c_str());
 			SDL_RaiseWindow(h->win);
@@ -547,7 +552,10 @@ static void overlay_frame(const uint8 *pixels, int pitch, int width, bool swap)
 {
 	const uint8 *mask = Mask();
 	button_ticks = GuestButtonDown() ? button_ticks + 1 : 0;
-	const bool active = mask && pixels && !in_space() && seamless_app_active() && (button_ticks > 6 || MenuOpen());
+	// (not while a program has the whole screen: the other displays show
+	// the host's desktop then, and this would take the mouse there)
+	const bool active = mask && pixels && !in_space() && !auto_desktop.ProgramHasScreen() && seamless_app_active()
+		&& (button_ticks > 6 || MenuOpen());
 	for (size_t k = 1; k < 8; k++) {
 		ExtraOverlay &o = overlays[k];
 		if (k >= disp.size() || (o.win && (o.w != disp[k].w || o.h != disp[k].h))) {
@@ -676,19 +684,24 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 	// placed again (the host may have moved them on the way back), and for
 	// a while a change in the host's order is taken as ours, not the user's
 	// (the windows shown just now come up in front)
-	static bool was_space = false;
+	static bool was_space = false, was_program = false;
 	static int space_quiet = 0;
 	const bool space = in_space();
+	const bool program = auto_desktop.ProgramHasScreen();
 	if (was_space && !space) {
 		int held = 0;
 		for (size_t i = 0; i < hosts.size(); i++)
-			held += hosts[i]->held;
+			held += !hosts[i]->visible;
 		DebugLog("desktop mode over: %d host windows, %d of them held back until now; all placed again", (int)hosts.size(), held);
 		replace_all = true;
 		space_quiet = 90;
 	} else if (!was_space && space)
-		DebugLog("desktop mode: host windows made from now on are held back");
+		DebugLog("desktop mode: the main display's host windows are held back, and those made from now on");
+	if (program != was_program)
+		DebugLog(program ? "a program has the whole screen: the other displays' host windows are held back"
+			: "no program has the whole screen now");
 	was_space = space;
+	was_program = program;
 	if (space_quiet > 0)
 		space_quiet--;
 
@@ -782,21 +795,47 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 		for (size_t i = 0; i < hosts.size(); i++)
 			refresh(hosts[i], pixels, pitch, width, height, swap, dx, dy, dw, dh, changed);
 
-	// Shown only once they have content, and not in desktop mode: the host
-	// would show them in the guest screen's Space, over it, and they would
-	// stay in front of everything there until it is over
+	// Shown once they have content, unless held back (HoldPiece). In desktop
+	// mode the Space alone shows the main display: a piece shown there
+	// would also be on the desktop's Space, and Mission Control and the
+	// window switcher would take the user to it. A piece made then would go
+	// into the Space, over the guest screen, and stay in front there. While
+	// a program has the whole screen, the other displays show the host's
+	// desktop, not the backdrop the program covers them with.
 	for (size_t i = 0; i < shown.size(); i++)
-		if (space) {
-			shown[i]->held = true;
-			DebugLog("host window '%s' held back: desktop mode", shown[i]->title.c_str());
-		} else
-			SDL_ShowWindow(shown[i]->win);
-	if (!space)
-		for (size_t i = 0; i < hosts.size(); i++)
-			if (hosts[i]->held) {
-				hosts[i]->held = false;
-				SDL_ShowWindow(hosts[i]->win);
+		shown[i]->ready = true;
+	std::vector<HostWin *> to_hide;
+	for (size_t i = 0; i < hosts.size(); i++) {
+		HostWin *h = hosts[i];
+		if (!space)
+			h->made_in_space = false;
+		if (!h->ready)
+			continue;
+		const bool hold = HoldPiece(h->disp, space, program, h->made_in_space);
+		if (hold && h->visible)
+			to_hide.push_back(h);
+		else if (!hold && !h->visible) {
+			h->visible = true;
+			SDL_ShowWindow(h->win);
+		} else if (hold && !h->visible && std::find(shown.begin(), shown.end(), h) != shown.end())
+			DebugLog("host window '%s' (display %d) held back from the start", h->title.c_str(), h->disp + 1);
+	}
+	if (!to_hide.empty()) {
+		// The keyboard first goes to the overlay, if one of these has it: the
+		// host would give it to whichever window is behind
+		SDL_Window *focus = SDL_GetKeyboardFocus();
+		for (size_t i = 0; i < to_hide.size(); i++)
+			if (to_hide[i]->win == focus) {
+				DebugLog("host window '%s' has the keyboard: to the overlay first", to_hide[i]->title.c_str());
+				VideoOverlayMakeKey();
+				break;
 			}
+		for (size_t i = 0; i < to_hide.size(); i++) {
+			to_hide[i]->visible = false;
+			SDL_HideWindow(to_hide[i]->win);
+		}
+		DebugLog("%d host windows held back (desktop mode %d, program %d)", (int)to_hide.size(), (int)space, (int)program);
+	}
 	if (disp.size() > 1 || overlays[1].win)
 		overlay_frame(pixels, pitch, width, swap);
 

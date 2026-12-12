@@ -236,10 +236,17 @@ int AutoDesktop::Tick(bool hidden_now, bool desktop, bool settled)
 		run = contrary - 1;
 		contrary = 0;
 	}
-	if (run < (1 << 30))
+	// The menu bar shown counts only in front and settled: a game in the
+	// background, and one just switched back to, shows the guest's desktop
+	// until it has the screen again, and must not end desktop mode by it
+	if (run < (1 << 30) && (hidden || settled))
 		run++;
 	const int hidden_ticks = hidden ? run : 0;
 	const int shown_ticks = hidden ? 0 : run;
+	if (hidden_ticks >= ENTER_TICKS)
+		screen = true;
+	else if (shown_ticks >= LEAVE_TICKS)
+		screen = false;
 	if (settled && rest > 0)		// The wait after a switch starts once it is over
 		rest--;
 	if (owned && !desktop) {
@@ -263,6 +270,28 @@ int AutoDesktop::Tick(bool hidden_now, bool desktop, bool settled)
 		return -1;
 	}
 	return 0;
+}
+
+bool HoldPiece(int display, bool space, bool program, bool made_in_space)
+{
+	if (display == 0)
+		return space;
+	return program || (space && made_in_space);
+}
+
+int MenuBarRows(int mbar_height, int &last)
+{
+	if (mbar_height < 0 || mbar_height > 64)
+		mbar_height = 20;
+	if (mbar_height == 0)
+		return last;
+	last = mbar_height;
+	return mbar_height;
+}
+
+bool BlankMenuBar(bool drawn, bool seen, int mbar_height)
+{
+	return !drawn && (!seen || mbar_height <= 0);
 }
 
 
@@ -1117,15 +1146,13 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 			menus[i].left -= origin_x; menus[i].right -= origin_x;
 		}
 	// The guest sets the menu bar height to 0 while a contextual menu is
-	// open (seen with the Finder's); the menu bar is still on screen then.
+	// open (seen with the Finder's), while a program such as a full-screen
+	// game hides the menu bar, and through a restart. The overlay shows the
+	// guest's top rows all the same, as high as the menu bar last was: the
+	// host's menu bar is under them, and with the rows above them black
+	// (video_sdl3.cpp), its lower part showed through.
 	static int shown_mbar_height = 20;
-	mbar_height = ReadMacInt16(LM_MBarHeight);
-	if (mbar_height < 0 || mbar_height > 64)
-		mbar_height = 20;
-	if (mbar_height == 0 && !menus.empty())
-		mbar_height = shown_mbar_height;
-	else
-		shown_mbar_height = mbar_height;
+	mbar_height = MenuBarRows((int16)ReadMacInt16(LM_MBarHeight), shown_mbar_height);
 
 	uint32 sig = 2166136261u;
 	for (size_t i = 0; i < windows.size(); i++) {
