@@ -4566,13 +4566,26 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 1856: /* vsubshs — EXCLUDED: native path does not update VSCR.SAT */
 		case 1920: /* vsubsws — EXCLUDED: native path does not update VSCR.SAT */
 			return false;
-		case 12:  /* vmrghb — EXCLUDED: hardcoded encoding is FMAXNM, not ZIP1 */
-		case 76:  /* vmrghh — EXCLUDED: hardcoded encoding is FMAXNM, not ZIP1 */
-		case 140: /* vmrghw — EXCLUDED: hardcoded encoding is FMINNM, not ZIP1 */
-		case 268: /* vmrglb — EXCLUDED: hardcoded encoding is FCVTAS, not ZIP2 */
-		case 332: /* vmrglh — EXCLUDED: hardcoded encoding is FCVTAS, not ZIP2 */
-		case 396: /* vmrglw — EXCLUDED: hardcoded encoding is URECPE, not ZIP2 */
-			return false;
+		/* vmrghb, vmrghh, vmrghw, vmrglb, vmrglh, vmrglw (AltiVec PEM,
+		 * pp. 6-89 to 6-94): vD takes elements of vA and vB in turn, from
+		 * the high (first) or the low half. In a VR in regs, word element e
+		 * is lane e, halfword element e lane e^1, byte element e lane e^3.
+		 * Words are ZIP1/ZIP2 of vA, vB. Halfwords and bytes are ZIP1/ZIP2
+		 * of vB, vA, which puts each pair of elements in the right word but
+		 * swaps the words of each doubleword: REV64 .4S puts them back. */
+		case 12: case 76: case 140: case 268: case 332: case 396: {
+			const uint32_t size = (vxo >> 6) & 3;						/* 0 bytes, 1 halfwords, 2 words */
+			const uint32_t zip = ((vxo & 256) ? 0x4E007800 : 0x4E003800) | (size << 22);	/* ZIP2 : ZIP1 */
+			emit_load_vr(0, va); emit_load_vr(1, vb);
+			if (size == 2)
+				emit32(zip | (1 << 16) | (0 << 5) | 2);				/* ZIP v2.4s, v0.4s, v1.4s */
+			else {
+				emit32(zip | (0 << 16) | (1 << 5) | 2);				/* ZIP v2, v1, v0 */
+				emit32(0x4EA00800 | (2 << 5) | 2);					/* REV64 v2.4s, v2.4s */
+			}
+			emit_store_vr(2, vd);
+			return true;
+		}
 
 		case 778: /* vcfux — EXCLUDED: UIMM scale/VSCR.SAT semantics not implemented */
 		case 842: /* vcfsx — EXCLUDED: UIMM scale/VSCR.SAT semantics not implemented */
