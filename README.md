@@ -14,3 +14,6 @@ images and this file, and is never merged.
 
 The triangle turns 3 degrees a frame, so its angle differs between shots.
 The shots were taken with testctl `shot`, cropped to the window, 1:1.
+- `paint-merge.png` and `paint-merge-seamless.png`: the same check after
+  main (`7f2b46d2`) was merged in, window mode and seamless mode, 6 s in,
+  idle. Left: `GL_SWAP_WAIT=1`. Right: early swaps.
