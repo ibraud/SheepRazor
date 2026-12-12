@@ -22,10 +22,10 @@ Read these alongside this file:
 | Host | State |
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
-| macOS on Intel | Upstream supports it. Not built on this fork. |
+| macOS on Intel | Upstream supports it. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon (2026-12-12); not run on Intel hardware or with a guest. |
 | Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
-| Linux on x86-64 | Not built on this fork. |
-| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. |
+| Linux on x86-64 | Built (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter and the dyngen JIT (2026-12-12); no guest run yet. |
+| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -84,9 +84,10 @@ and meant only for finding miscompiled code (see Diagnosis).
 
 ### Linux
 
-Checked on AArch64 only (Debian 13 on a Raspberry Pi 5). Build on the
-host itself. The packages below are the ones that host lacked; it
-already had build-essential and pkg-config.
+Checked on AArch64 (Debian 13 on a Raspberry Pi 5); on x86-64, built
+only for the instruction tests (WSL2 Ubuntu). Build on the host itself.
+The packages below are the ones the Pi lacked; it already had
+build-essential and pkg-config.
 
 ```
 sudo apt-get install --no-install-recommends autoconf automake libtool \
@@ -101,6 +102,10 @@ The result is `SheepRazor` in that folder.
 - Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
   Debian's SDL 3.2 is enough.
 - `--with-gtk=no` leaves out the prefs editor; use `nogui true`.
+- On x86-64, the default real addressing maps page zero, which needs
+  `vm.mmap_min_addr` at 0 (set as root). Otherwise configure with
+  `--enable-addressing=direct` and keep `jit false`: the dyngen JIT's
+  precompiled templates assume real addressing.
 - On AArch64, configure picks direct addressing at 0x4000000000 and
   builds the AArch64 JIT in. The offset fits kernels with 39-bit user
   addresses (4 KB pages) as well as 47-bit ones (16 KB pages); the 4 KB
@@ -339,6 +344,12 @@ take a file path.
 - `SS_JIT_SELFTEST=1`: runs the self-modifying-code tests at start and
   exits. Exit status 0 means they passed; it needs `jit true`, and exits 1
   without it.
+- `SS_ALTIVEC_SELFTEST=1`: runs AltiVec operations at start, each with
+  distinct registers and then with its destination shared with a source,
+  and exits. Exit status 0 means every pair stored the same result. With
+  `jit true` each runs interpreted, then compiled (operations the JIT
+  leaves to the interpreter run interpreted both times); with `jit false`,
+  interpreted only.
 - `SS_JIT_DENY=...`: opcodes left to the interpreter. `all` compiles
   nothing. Otherwise give a comma list: `63` is a primary opcode, `31.266`
   a primary opcode with its extended opcode. Bisect with it to find a
@@ -364,6 +375,52 @@ take a file path.
 - lswx and stswx always go to the interpreter. icbi gathers a run of
   lines, compiled or not, and isync invalidates them; isync returns to
   the dispatcher only when there are lines to invalidate.
+
+### Instruction results
+
+`tests/isa/run.sh` runs every guest instruction on fixed and seeded
+inputs, and compares a digest of each instruction's results with
+`tests/isa/baseline.txt`. It finds changes; it does not say which result
+is right. It needs the built app, but no ROM or disk, and opens no window.
+
+- `tests/isa/run.sh check`: exit 0 when every line matches. It runs the
+  interpreter, alone and inside a block, and the JIT the same two ways
+  where the build has one: the AArch64 JIT, or dyngen on x86. A line that differs prints the inputs and both
+  results of its first differing case.
+- `tests/isa/run.sh dump INSTRUCTION...`: every case's inputs and
+  results. Compare two builds' dumps to see what changed.
+- `tests/isa/run.sh record`: rewrites the baseline from the interpreter.
+  A commit that changes the baseline says, for each changed line, whether
+  it is a fix or a regression, and why.
+- `--only GLOBS` limits the instructions, `--legs` the ways of running,
+  `--jit on|off` the VM's JIT setting, `--bin` the binary.
+- Differences known on one host or way of running go in
+  `tests/isa/exceptions.txt`, each with its reason. Never record a second
+  baseline.
+- `SS_ISA_SHIFT=N` in the environment moves the test code and its memory
+  window N × 16 KB up. The baseline must still match: a result that
+  depends on where the code runs is a fault.
+- Every decode-table entry has rows or a reason in `isa_exclusions` (in
+  `isa_test.inc`); a new entry without either fails the check. Loads and
+  stores run aligned, misaligned and across a page; the interpreter leg
+  also fails if an instruction changes a register or memory it should
+  not.
+- `python3 -I tests/isa/altivec_fp.py [DUMP]` says which result is right
+  for the AltiVec floating-point instructions: it checks every leg's vD,
+  CR6 and VSCR against a model written from the AltiVec manual, from a
+  saved dump or one it makes with `run.sh`. Exit 0 when all match.
+- Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
+  and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
+- Hosts. The baseline is recorded on macOS on Apple silicon.
+  - Windows, 32-bit: build as under Windows, then `sh tests/isa/run.sh
+    check` in an MSYS2 shell. Its floating point runs on the x87.
+  - Linux on x86-64: build as under Linux, then `run.sh check`. With
+    direct addressing the test skips the dyngen JIT legs and says why;
+    with real addressing they run while `vm.mmap_min_addr` is 0.
+  - macOS on x86-64: `xcodebuild` as above with `ARCHS=x86_64`, its own
+    `-derivedDataPath`, and an x86_64 SDL3 named in `HEADER_SEARCH_PATHS`
+    and `OTHER_LDFLAGS`; then `run.sh --bin PATH check`. On Apple silicon
+    it runs under Rosetta 2, not on Intel hardware.
 
 ### GPU, RAVE and OpenGL
 

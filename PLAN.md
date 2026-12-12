@@ -215,7 +215,7 @@ Guest displays mirror the host displays, in number and size.
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
 | macOS x86_64 | Upstream supports it; not built on this fork. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
-| Linux on X11 | x86-64: expected to work through SDL3; not built. AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
+| Linux on X11 | x86-64: expected to work through SDL3; built only for the instruction tests (#25). AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
 
@@ -369,6 +369,12 @@ On main at 83c63796. Dates are those of the merge or commit.
   once, and a driver or probe from another build is refused
   (`GAMEPAD_STUB_LAYOUT`). `Gamepad Probe.bin` shows the values live, and
   `GAMEPAD_PROBE=test` runs a scripted check with testctl's virtual pad.
+- 2026-12-11, #13 (altivec-alias): 23 AltiVec operations in the
+  interpreter (merges, packs, high unpacks, vpkpx, vperm, vsldoi, vsro)
+  wrote vD before reading every source, so `vmrghw v3,v3,v4` and the like
+  gave wrong results. Each now builds its result first, as PocketShaver's
+  commit `dee0bc7b` (Sierra Burkhart) does. `SS_ALTIVEC_SELFTEST=1` checks
+  62 cases with vD aliased to each source.
 
 ## Open faults
 
@@ -421,7 +427,10 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   need binds to the extra buttons; InputSprocket's configure dialog has no
   panel for the pad. Windows cross-builds and Linux (#5, AArch64) builds,
   but neither has run. 2026-12-11.
-- No Intel or universal macOS build; no run on macOS before 27.
+- No Intel or universal macOS build (an x86_64 one passes the instruction
+  tests under Rosetta); no run on macOS before 27.
+- AltiVec floating point rounds by FPSCR[RN] on every engine, where the
+  AltiVec manual (3.2.3) has it always round to nearest. 2026-12-12.
 
 ## Next steps
 
@@ -442,7 +451,7 @@ and what each has left.
   Apple's OpenGL 1.0 installed beside our library.
 - #11 present-rate (guest clock): window and seamless runs, sound, idle CPU.
 - #12 seamless-polish: the items that need a full-screen game by hand.
-- #13 altivec-alias: `SS_ALTIVEC_SELFTEST` with `jit true`, a normal boot.
+- #13 altivec-alias: a normal boot with the JIT on; Windows and Linux.
 - #14 gl-perspective: Direct3D shaders rebuilt with a signing dxc.
 - #16 sound-compression: the sound output answers siCompressionFactor
   ('cmfa') with its own uncompressed format, after PocketShaver's
@@ -458,6 +467,13 @@ and what each has left.
   Manager task's overwritten transition vector, in the application area,
   and the emulator quit. Which program owned the task is not known; the
   timer's warnings go to buffered standard output, so a crash can lose them.
+- #23 isa-tests (on #13): recorded results for every instruction. AltiVec
+  and the other PowerPC instructions are done. 68k leg: declined by the
+  owner.
+- #24 altivec-fp (on #23): AltiVec floating point by the manual. Left: an
+  AltiVec program by hand, x86 and Windows runs, the NJ case.
+- #25 isa-x86 (on #23): the tests on Windows 32-bit, Linux and macOS
+  x86-64, with dyngen JIT legs; all pass.
 
 ## Planned
 
@@ -508,6 +524,62 @@ reference to read, not code to merge: it is one squashed commit, ties to
 Darwin and arm64, and asks modified versions to use another name.
 Comparing with New Classic found two gaps: Restart, and sound completions
 (Kid Pix). The work is in #7.
+
+### Recorded results for every instruction
+
+`tests/isa/run.sh check` compares a digest of every instruction's results
+with `tests/isa/baseline.txt` (AGENTS.md, "Instruction results"), so a
+change to the interpreter or the JIT that alters any result is named. It
+finds changes; it does not show which result is correct. The work is in
+#23.
+
+- It runs in the app before the ROM loads (`SS_ISA_TEST`, after
+  `SheepMem::Init` in `main_unix.cpp` and `main_windows.cpp`): no ROM, no
+  window, about a second. A standalone program could not run the JIT,
+  whose compiled code calls the `sheepshaver_jit_*` helpers.
+- Rows come from the CPU's decode table; each entry has a row or an
+  exclusion with a reason. Done: all 336 entries, 333 with rows (464
+  rows with the variants) and 3 excluded (`sc`, the emulator's own
+  opcode, and the unknown-opcode entry). 68k leg: declined by the owner.
+- Fixed: mtfsb1 cleared its bit instead of setting it, on every engine
+  (the JIT leaves it to the interpreter).
+- Fixed (altivec-fp): AltiVec floating point follows the AltiVec manual on
+  the interpreter and the AArch64 JIT: VSCR[NJ], NaN quieting and
+  precedence, vnmsubfp's signs, vrfin's ties to even. The dyngen JIT
+  sends these to the interpreter. `tests/isa/altivec_fp.py` checks every
+  leg against a model written from the manual. Kept: with NJ set, a tiny
+  result that rounds up to the smallest normal stays normal; the manual
+  does not say whether NJ looks before or after rounding.
+- Found and not yet changed (the baseline records them; the owner wants
+  them fixed, after the AltiVec FP faults): with
+  `PPC_ENABLE_FPU_EXCEPTIONS` off, FP instructions set
+  none of FPSCR's exception bits, nor FI or FR, and mtfsf, mtfsfi, mtfsb0
+  and mcrfs leave VX and FEX cleared or stale instead of recomputing
+  them. FPRF is skipped whenever VE is set. `sc` skips the next
+  instruction. tw and twi are not in the decode table.
+- One line per instruction, variant and input class (edge, rand, fp,
+  fpx); each case starts from a full state, and the digest covers every
+  register and a memory window, over every register-aliasing shape.
+- Ways of running: the interpreter and the JIT (AArch64, or dyngen on
+  x86), each alone and inside a block. Passing on macOS arm64, Windows
+  32-bit, Linux x86-64 and macOS x86-64 under Rosetta.
+- One baseline, recorded from the interpreter; host differences go in
+  `tests/isa/exceptions.txt` with a reason: x87 precision and NaN rules,
+  SSE's default NaN.
+- Found on x86, not yet changed: the interpreter's mathlib_fmadd (fmadd
+  and its kin) never calls fma(), so it rounds twice where clang does not
+  fuse it, as on x86 (vmaddfp calls fmaf since #24); GCC's x87 code rounds
+  fdiv twice (64-bit precision, then double). The dyngen JIT leaves FPSCR
+  unchanged after FP arithmetic. op_cvt_fp2si converts to int64 unchecked,
+  so vctsxs and vctuxs saturate large values low. On Linux x86 the
+  precompiled dyngen templates need real addressing; under direct
+  addressing the JIT's memory accesses miss. The arm64 baseline is wrong
+  in fctiw ties (no mathlib_lrint). The zero signs and directed rounding
+  of fnmadd and fnmsub, and scalar FP NaN results, follow the architecture
+  since #15 (re-recorded 2026-12-12); the x86 rows were checked again
+  then, and the scalar NaN rows went; after #24 the AltiVec FP rows went
+  too, except those for MinGW's exp2f and log2f and for x87 precision in
+  vrsqrtefp.
 
 ### Other planned work
 

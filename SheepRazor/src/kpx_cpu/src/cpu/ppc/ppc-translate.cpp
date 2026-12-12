@@ -2,6 +2,7 @@
  *  ppc-translate.cpp - PowerPC dynamic translation
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -1407,12 +1408,13 @@ powerpc_cpu::compile_block(uint32 entry_point)
 				goto do_generic;
 			break;
 		}
-		case PPC_I(VCMPEQFP):
+		// The floating-point vector instructions (vaddfp, vsubfp, vmaddfp,
+		// vnmsubfp, vrefp, vrsqrtefp and the vcmp*fp compares) go to the
+		// interpreter's execute_vector_fp, which honours VSCR[NJ] and the
+		// AltiVec NaN rules; the native ops here do not.
 		case PPC_I(VCMPEQUB):
 		case PPC_I(VCMPEQUH):
 		case PPC_I(VCMPEQUW):
-		case PPC_I(VCMPGEFP):
-		case PPC_I(VCMPGTFP):
 		case PPC_I(VCMPGTSB):
 		case PPC_I(VCMPGTSH):
 		case PPC_I(VCMPGTSW):
@@ -1424,7 +1426,6 @@ powerpc_cpu::compile_block(uint32 entry_point)
 				goto do_generic;
 			break;
 		}
-		case PPC_I(VADDFP):
 		case PPC_I(VADDUBM):
 		case PPC_I(VADDUHM):
 		case PPC_I(VADDUWM):
@@ -1438,13 +1439,10 @@ powerpc_cpu::compile_block(uint32 entry_point)
 		case PPC_I(VMINUB):
 		case PPC_I(VNOR):
 		case PPC_I(VOR):
-		case PPC_I(VSUBFP):
 		case PPC_I(VSUBUBM):
 		case PPC_I(VSUBUHM):
 		case PPC_I(VSUBUWM):
 		case PPC_I(VXOR):
-		case PPC_I(VREFP):
-		case PPC_I(VRSQRTEFP):
 		{
 			const int vD = vD_field::extract(opcode);
 			const int vA = vA_field::extract(opcode);
@@ -1455,8 +1453,6 @@ powerpc_cpu::compile_block(uint32 entry_point)
 		}
 		case PPC_I(VSEL):
 		case PPC_I(VPERM):
-		case PPC_I(VMADDFP):
-		case PPC_I(VNMSUBFP):
 		{
 			const int vD = vD_field::extract(opcode);
 			const int vA = vA_field::extract(opcode);

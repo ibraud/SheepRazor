@@ -33,6 +33,7 @@
 #include "cpu/ppc/ppc-operands.hpp"
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-execute.hpp"
+#include "cpu/ppc/ppc-altivec-fp.hpp"
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -1145,8 +1146,11 @@ void powerpc_cpu::execute_mtfsb(uint32 opcode)
 	uint32 m = 1 << (31 - crbD_field::extract(opcode));
 	m &= ~(FPSCR_FEX_field::mask() | FPSCR_VX_field::mask());
 
-	// Bit crbD of the FPSCR is set or clear
+	// Bit crbD of the FPSCR is set or clear. mtfsb1 sets it here, for
+	// record_fpscr() does nothing unless PPC_ENABLE_FPU_EXCEPTIONS is on
 	fpscr() &= ~m;
+	if (set_bit)
+		fpscr() |= m;
 
 	// Update FPSCR exception bits
 	record_fpscr(set_bit ? m : 0);
@@ -1428,6 +1432,29 @@ void powerpc_cpu::execute_vector_arith(uint32 opcode)
 }
 
 /**
+ *	Vector floating-point arithmetic and compares, with VSCR[NJ], NaN
+ *	precedence and the default NaN as the AltiVec manual gives them (see
+ *	ppc-altivec-fp.hpp). The AArch64 JIT's helper computes them there too.
+ **/
+
+void powerpc_cpu::execute_vector_fp(uint32 opcode)
+{
+	const int kind = altivec_fp::kind_of(opcode);
+	powerpc_vr & vD = vr(vD_field::extract(opcode));
+	altivec_fp::compute(kind,
+						vr(vA_field::extract(opcode)).w,
+						vr(vB_field::extract(opcode)).w,
+						vr(vC_field::extract(opcode)).w,
+						vD.w, vscr().get_nj() != 0);
+
+	// vcmpbfp. sets only the all-zero bit of CR6
+	if (altivec_fp::is_compare(kind) && vRc_field::test(opcode))
+		record_cr6(vD, kind != altivec_fp::VCMPBFP);
+
+	increment_pc(4);
+}
+
+/**
  *	Vector mixed arithmetic
  *
  *		OP		Operation to perform on element
@@ -1515,10 +1542,13 @@ void powerpc_cpu::execute_vector_merge(uint32 opcode)
 	typename VD::type & vD = VD::ref(this, opcode);
 	const int n_elements = 16 / VD::element_size;
 
+	// vD may also be a source: build the result, then write it
+	typename VD::type r;
 	for (int i = 0; i < n_elements; i += 2) {
-		VD::set_element(vD, i    , VA::get_element(vA, (i / 2) + LO * (n_elements / 2)));
-		VD::set_element(vD, i + 1, VB::get_element(vB, (i / 2) + LO * (n_elements / 2)));
+		VD::set_element(r, i    , VA::get_element(vA, (i / 2) + LO * (n_elements / 2)));
+		VD::set_element(r, i + 1, VB::get_element(vB, (i / 2) + LO * (n_elements / 2)));
 	}
+	vD = r;
 
 	increment_pc(4);
 }
@@ -1543,6 +1573,8 @@ void powerpc_cpu::execute_vector_pack(uint32 opcode)
 	const int n_elements = 16 / VD::element_size;
 	const int n_pivot = n_elements / 2;
 
+	// vD may also be a source: build the result, then write it
+	typename VD::type r;
 	for (int i = 0; i < n_elements; i++) {
 		typename VD::element_type d;
 		if (i < n_pivot)
@@ -1551,8 +1583,9 @@ void powerpc_cpu::execute_vector_pack(uint32 opcode)
 			d = VB::get_element(vB, i - n_pivot);
 		if (VD::saturate(d))
 			vscr().set_sat(1);
-		VD::set_element(vD, i, d);
+		VD::set_element(r, i, d);
 	}
+	vD = r;
 
 	increment_pc(4);
 }
@@ -1564,8 +1597,11 @@ void powerpc_cpu::execute_vector_unpack(uint32 opcode)
 	typename VD::type & vD = VD::ref(this, opcode);
 	const int n_elements = 16 / VD::element_size;
 
+	// vD may also be a source: build the result, then write it
+	typename VD::type r;
 	for (int i = 0; i < n_elements; i++)
-		VD::set_element(vD, i, VA::get_element(vA, i + LO * n_elements));
+		VD::set_element(r, i, VA::get_element(vA, i + LO * n_elements));
+	vD = r;
 
 	increment_pc(4);
 }
@@ -1576,12 +1612,15 @@ void powerpc_cpu::execute_vector_pack_pixel(uint32 opcode)
 	powerpc_vr const & vB = vr(vB_field::extract(opcode));
 	powerpc_vr & vD = vr(vD_field::extract(opcode));
 
+	// vD may also be a source: build the result, then write it
+	powerpc_vr r;
 	for (int i = 0; i < 4; i++) {
 		const uint32 a = vA.w[i];
-		vD.h[ev_mixed::half_element(i)] = ((a >> 9) & 0xfc00) | ((a >> 6) & 0x03e0) | ((a >> 3) & 0x001f);
+		r.h[ev_mixed::half_element(i)] = ((a >> 9) & 0xfc00) | ((a >> 6) & 0x03e0) | ((a >> 3) & 0x001f);
 		const uint32 b = vB.w[i];
-		vD.h[ev_mixed::half_element(i + 4)] = ((b >> 9) & 0xfc00) | ((b >> 6) & 0x03e0) | ((b >> 3) & 0x001f);
+		r.h[ev_mixed::half_element(i + 4)] = ((b >> 9) & 0xfc00) | ((b >> 6) & 0x03e0) | ((b >> 3) & 0x001f);
 	}
+	vD = r;
 
 	increment_pc(4);
 }
@@ -1592,13 +1631,16 @@ void powerpc_cpu::execute_vector_unpack_pixel(uint32 opcode)
 	powerpc_vr const & vB = vr(vB_field::extract(opcode));
 	powerpc_vr & vD = vr(vD_field::extract(opcode));
 
+	// vD may also be a source: build the result, then write it
+	powerpc_vr r;
 	for (int i = 0; i < 4; i++) {
 		const uint32 h = vB.h[ev_mixed::half_element(i + LO * 4)];
-		vD.w[i] = (((h & 0x8000) ? 0xff000000 : 0) |
-				   ((h & 0x7c00) << 6) |
-				   ((h & 0x03e0) << 3) |
-				   (h & 0x001f));
+		r.w[i] = (((h & 0x8000) ? 0xff000000 : 0) |
+				  ((h & 0x7c00) << 6) |
+				  ((h & 0x03e0) << 3) |
+				  (h & 0x001f));
 	}
+	vD = r;
 
 	increment_pc(4);
 }
@@ -1659,22 +1701,25 @@ void powerpc_cpu::execute_vector_shift_octet(uint32 opcode)
 	typename VD::type & vD = VD::ref(this, opcode);
 
 	const int sh = SH::get(this, opcode);
+	// vD may also be a source: build the result, then write it
+	typename VD::type r;
 	if (SD < 0) {
 		for (int i = 0; i < 16; i++) {
 			if (i + sh < 16)
-				VD::set_element(vD, i, VA::get_element(vA, i + sh));
+				VD::set_element(r, i, VA::get_element(vA, i + sh));
 			else
-				VD::set_element(vD, i, VB::get_element(vB, i - (16 - sh)));
+				VD::set_element(r, i, VB::get_element(vB, i - (16 - sh)));
 		}
 	}
 	else if (SD > 0) {
 		for (int i = 0; i < 16; i++) {
 			if (i < sh)
-				VD::set_element(vD, i, VB::get_element(vB, 16 - (i - sh)));
+				VD::set_element(r, i, VB::get_element(vB, 16 - (i - sh)));
 			else
-				VD::set_element(vD, i, VA::get_element(vA, i - sh));
+				VD::set_element(r, i, VA::get_element(vA, i - sh));
 		}
 	}
+	vD = r;
 
 	increment_pc(4);
 }
@@ -1779,12 +1824,15 @@ void powerpc_cpu::execute_vector_permute(uint32 opcode)
 	powerpc_vr const & vC = vr(vC_field::extract(opcode));
 	powerpc_vr & vD = vr(vD_field::extract(opcode));
 
+	// vD may also be a source: build the result, then write it
+	powerpc_vr r;
 	for (int i = 0; i < 16; i++) {
 		const int ei = ev_mixed::byte_element(i);
 		const int n  = vC.b[ei] & 0x1f;
 		const int en = ev_mixed::byte_element(n & 0xf);
-		vD.b[ei] = (n & 0x10) ? vB.b[en] : vA.b[en];
+		r.b[ei] = (n & 0x10) ? vB.b[en] : vA.b[en];
 	}
+	vD = r;
 
 	increment_pc(4);
 }
