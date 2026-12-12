@@ -501,7 +501,7 @@ static void search_ram(uint32 &pos, const uint8 *code, uint32 size, void (*found
 static void finder_row_bytes_found(uint32 at)
 {
 	const uint32 addr = at + 8;
-	WriteMacInt32(addr, 0x549b04be);	// clrlwi r27,r4,18: all 14 bits
+	WriteMacInt32(addr, 0x549b04be);	// The same mask, keeping all 14 bits
 	FlushCodeCache(addr, addr + 4);
 	VideoLog("Finder row bytes mask put right at %08x", addr);
 	fprintf(stderr, "video: Finder row bytes mask put right at %08x\n", (unsigned)addr);
@@ -509,7 +509,8 @@ static void finder_row_bytes_found(uint32 at)
 
 static void patch_finder_row_bytes(void)
 {
-	// lha r4,4(r5); lha r0,0x20(r5); clrlwi r27,r4,19; lwz r28,0(r5)
+	// Where the routine takes the row bytes and pixel size from the pixel
+	// map, and keeps 13 bits of the row bytes (the third word, put right)
 	static const uint8 code[16] = { 0xa8,0x85,0x00,0x04, 0xa8,0x05,0x00,0x20, 0x54,0x9b,0x04,0xfe, 0x83,0x85,0x00,0x00 };
 	static uint32 pos = 0;
 	if (any_wide_rows())
@@ -528,10 +529,13 @@ static void patch_finder_row_bytes(void)
  *  depth's data when it was selected and deselected, and pixels of it were
  *  left a shade off (see icon_depth.h).
  *
- *  The instruction that reads the depth, lha r22,32(r3), is replaced by a
- *  native operation (NATIVE_ICON_DEPTH) that gives the depth of the screen
- *  device under the icon. The routine is searched for in the same way as
- *  the Finder's above, and only while the displays have different depths.
+ *  The instruction that reads the depth, from the current device's pixel
+ *  map, is replaced by a native operation (NATIVE_ICON_DEPTH) that gives
+ *  the depth of the screen device under the icon. It is searched for in the
+ *  same way as the Finder's routine above, and only while the displays have
+ *  different depths. The search looks for that one instruction, and three
+ *  words at set distances from it make sure it is in Icon Services' routine
+ *  and that what the native operation reads is where it looks.
  *  Once put right it stays so: with the depths the same again it gives the
  *  depth it gave before.
  */
@@ -566,15 +570,16 @@ int16 IconDrawDepth(int16 depth, uint32 cur_gdh, uint32 port, uint32 rect)
 }
 
 #if EMULATED_PPC
-static void icon_depth_found(uint32 at)
+static void icon_depth_found(uint32 addr)
 {
 	// What the native operation reads must be where it looks: the icon's
-	// rectangle kept in r23 at the routine's start (addi r23,r3,0, 80 bytes
-	// before), the port and device from GetGWorld(r1+316, r1+312), 44 bytes before
-	if (at - RAMBase < 80 || ReadMacInt32(at - 80) != 0x3ae30000
-	 || ReadMacInt32(at - 44) != 0x3861013c || ReadMacInt32(at - 40) != 0x38810138)
+	// rectangle, which the routine keeps in a register from its start (the
+	// word 100 bytes before), and the port and device it saves on its stack
+	// through GetGWorld (the two words 64 and 60 bytes before, the call's
+	// arguments)
+	if (addr - RAMBase < 100 || ReadMacInt32(addr - 100) != 0x3ae30000
+	 || ReadMacInt32(addr - 64) != 0x3861013c || ReadMacInt32(addr - 60) != 0x38810138)
 		return;
-	const uint32 addr = at + 20;
 	WriteMacInt32(addr, NativeOpcode(NATIVE_ICON_DEPTH));
 	FlushCodeCache(addr, addr + 4);
 	VideoLog("Icon Services depth read put right at %08x", addr);
@@ -585,10 +590,9 @@ static void icon_depth_found(uint32 at)
 static void patch_icon_depth(void)
 {
 #if EMULATED_PPC
-	// lwz r3,312(r1); cmpwi r28,2; lwz r3,0(r3); lwz r3,22(r3); lwz r3,0(r3);
-	// lha r22,32(r3); beq: the current device's pixel size
-	static const uint8 code[28] = { 0x80,0x61,0x01,0x38, 0x2c,0x1c,0x00,0x02, 0x80,0x63,0x00,0x00, 0x80,0x63,0x00,0x16,
-		0x80,0x63,0x00,0x00, 0xaa,0xc3,0x00,0x20, 0x41,0x82,0x00,0x0c };
+	// Icon Services' quick plot routine, where it reads the current device's
+	// pixel size (checked further by icon_depth_found)
+	static const uint8 code[4] = { 0xaa,0xc3,0x00,0x20 };
 	static uint32 pos = 0;
 	if (displays_differ_in_depth())
 		search_ram(pos, code, sizeof(code), icon_depth_found);

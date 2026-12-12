@@ -4580,7 +4580,7 @@ icon, then a trace of Icon Services' calls, with jit and gfxaccel off:
 - **Two paths draw the icon, at two depths.**
   - Selecting and deselecting draw the icon straight into the window.
     Icon Services' quick path takes the depth from the current device's
-    pixel map: one instruction, `lha r22,32(r3)`, reads its pixel size. It
+    pixel map: one instruction reads its pixel size. It
     does not go through DeviceLoop and does not look at the other devices.
   - For a window drawn on directly, the current device is the main display,
     whichever display the window is on. The port's pixel map is the main
@@ -4620,8 +4620,14 @@ path's depth:
   printing), the depth read as before.
 - **Finding the routine.** The same search of the guest's RAM as the
   Finder row-bytes patch, 2 MB a tick, made only while the displays differ
-  in depth. Three words around the routine are checked: the places the
-  native operation reads from.
+  in depth. It looks for the one instruction replaced. Three words at set
+  distances from it are checked: the places the native operation reads
+  from. In RAM dumps of the VM with two displays and with one (`displays
+  1`), the instruction is at two places, and any one of the checks leaves
+  only Icon Services'. The routine moves between set-ups (1072e574 with
+  two displays, 1072faa4 with one), which is why it is searched for. (The
+  first version looked for seven words; it was cut down so as to carry as
+  little of Apple's code as it can.)
 - **Unit test.** The pure part, `tests/seamless/test_icon_depth.cpp`, has
   17 cases and runs in `run.sh`.
 
@@ -4639,6 +4645,34 @@ window on display 2. The table gives the pixels changed:
 
 The selected icon still draws darker, with its name highlighted. The patch
 was in place within the 4 s waited after the depth change.
+
+More coverage, 2026-12-11, background VM, jit and gfxaccel on, the build
+before the fix against the build with it. A run compares the screen before
+selecting with the screen after deselecting. A repeat run in place shows
+nothing even before the fix, since both of its pictures come from the quick
+path. So the first run after the Finder has redrawn the window is the one
+that counts.
+
+| Case | Main display / display 2 | Before | After |
+|---|---|---|---|
+| Icon on the main display | millions / 256 | 0 | 0 |
+| Icon on the main display | 256 / millions | 0 | 0 |
+| Icon across both displays (8 px on 1, 24 on 2) | millions / 256 | 152 on display 2 in both first runs after the move; 0 on a repeat | 0 (first run after the move) |
+| Icon across both displays | 256 / millions | 609 on display 2, first run after the move; 0 in 2 runs after a depth change, the window already across | 0 (first run after the move, and a repeat) |
+| List view on display 2, SimpleText row | millions / 256 | 0 | 0 (2 runs) |
+| List view on display 2 | 256 / millions | 0 | 0 (2 runs) |
+
+- The main display was never affected: there the current device is the
+  window's own.
+- The list view's small icons were not affected either. Which path draws
+  them was not traced.
+- For the icon across both displays, the part on display 1 was right both
+  before and after. The patch takes the depth of the display with more of
+  the icon, so the smaller part could in principle still be off. None was
+  seen with 8 pixels on display 1.
+- Two runs of the harness misfired under load (a click taken where the
+  previous one was, once opening a document and putting up an alert, which
+  was dismissed). They were rerun with pauses and are not counted.
 
 **Item 9, from the code.** The owner believes the desktop seen on the way
 back into the game was the guest's. A game switched away from gives the
