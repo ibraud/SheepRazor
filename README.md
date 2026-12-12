@@ -246,8 +246,9 @@ project and scheme, `.sheepvm` bundles and the prefs file keep their
 SheepShaver names, so existing VMs work unchanged.
 
 The Unix makefile builds `SheepRazor`. Other hosts are as in
-[README.upstream.md](README.upstream.md). The Windows build still produces
-`SheepShaver.exe` and has not been checked on this fork lately.
+[README.upstream.md](README.upstream.md). The Windows build produces
+`SheepRazor.exe`; seamless mode runs on Windows 11, with less tested
+there than on macOS (PLAN.md has the state).
 
 ## Settings
 
@@ -261,7 +262,7 @@ In the prefs file:
 | `frameskip N` | Look for changes in the guest's screen every Nth refresh: 60 a second in window mode, 120 in seamless mode on a display of 100 Hz or more. The default is 1 here; upstream's is 8 (7.5 a second in window mode) |
 | `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
-| `seamlessmodes false` | In seamless mode, offer only the display's size, not the standard smaller ones (640x480 to 1600x1200) shown scaled to fit (macOS) |
+| `seamlessmodes false` | In seamless mode, offer only the display's size, not the standard smaller ones (640x480 to 1600x1200) shown scaled to fit (macOS; not yet on Windows) |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
 | `jit true` | The AArch64 JIT, on arm64 hosts |

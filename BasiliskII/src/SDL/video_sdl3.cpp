@@ -181,7 +181,6 @@ static bool seamless_swallowed[8];		// Button presses not passed to the guest
 static volatile bool seamless_shape_reset = false;	// Set the overlay's shape afresh at the next redraw
 static volatile bool seamless_shape_fill = false;	// The overlay's shape is new and still to be written
 static volatile bool seamless_shape_whole = false;	// The overlay's shape is solid all over (button held, menu open)
-static bool seamless_fast_refresh = false;	// Redraw the host side at 120 Hz
 static uint32 seamless_size_id = 0;		// The resolution the size of the display; others offered are smaller standard ones
 // Program mode: the guest's main display is at one of those smaller sizes,
 // a program's (a game at 640x480, say). The overlay stays the display's
@@ -189,6 +188,21 @@ static uint32 seamless_size_id = 0;		// The resolution the size of the display; 
 // mode; per-window host windows are held back (seamless::program_mode).
 // Set where the frame is set up (init_sdl_video), read on every thread.
 static std::atomic<bool> seamless_program(false);
+// Is the overlay's shape to be solid all over (it takes the mouse everywhere
+// while the button is held or a menu is open, and in program mode, where the
+// guest screen is all the program's)? Not on Windows, where the shape is the
+// window's region and decides what shows as well: solid, the overlay would
+// show its transparent pixels over the whole display. A drag there goes on
+// reaching us through SDL's mouse capture.
+static bool seamless_shape_held(void)
+{
+#ifdef SDL_PLATFORM_WINDOWS
+	return false;
+#else
+	return seamless::GuestButtonDown() || seamless::MenuOpen() || seamless_program;
+#endif
+}
+static bool seamless_fast_refresh = false;	// Redraw the host side at 120 Hz
 static bool seamless_program_desktop = false;	// Desktop mode was turned on for it (main thread)
 static bool seamless_confined = false;		// The pointer is kept to the guest screen (seamless_confine_pointer)
 static SDL_Rect seamless_confined_rect = { 0, 0, 0, 0 };
@@ -1045,6 +1059,19 @@ static void add_mode(int type, int width, int height, int resolution_id, int byt
 	VideoModes.push_back(mode);
 }
 
+#ifdef ENABLE_SEAMLESS
+// Are the standard sizes offered (below)? macOS only for now: program mode
+// has not been tried on Windows.
+static bool seamless_modes_on(void)
+{
+#ifdef SDL_PLATFORM_WINDOWS
+	return false;
+#else
+	return PrefsFindBool("seamlessmodes");
+#endif
+}
+#endif
+
 #if defined(ENABLE_SEAMLESS) && defined(SHEEPSHAVER)
 // Seamless mode (prefs item "seamlessmodes"): besides the display's own
 // size, the standard sizes that fit on it, for programs that switch to one
@@ -1053,7 +1080,7 @@ static void add_mode(int type, int width, int height, int resolution_id, int byt
 // seamless_program). At the depths the display's size has.
 static void add_seamless_standard_modes(int type, int dw, int dh, int max_depth)
 {
-	if (!PrefsFindBool("seamlessmodes"))
+	if (!seamless_modes_on())
 		return;
 	int ws[8], hs[8];
 	const int n = seamless::StandardModes(dw, dh, ws, hs, 8);
@@ -1463,12 +1490,22 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 
 	if (!sdl_renderer) {
 		const char *render_driver = PrefsFindString("sdlrender");
+#if defined(WIN32) && defined(ENABLE_SEAMLESS)
+		// Seamless mode's windows are transparent, and the software renderer
+		// (the Windows default, from prefs_windows.cpp) leaves them white.
+		// SDL then picks Direct3D.
+		if (seamless_mode && render_driver && !strcmp(render_driver, "software"))
+			render_driver = NULL;
+#endif
 		if (render_driver) {
 			SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver);
 		}
 		else {
 #ifdef WIN32
-			SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+#ifdef ENABLE_SEAMLESS
+			if (!seamless_mode)
+#endif
+				SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
 #elif defined(SDL_PLATFORM_MACOS)
 			SDL_SetHint(SDL_HINT_RENDER_DRIVER, window_flags & SDL_WINDOW_METAL ? "metal" : "opengl");
 #else
@@ -1892,7 +1929,13 @@ static int present_sdl_video()
 		// it next presents: a new shape is left alone for one redraw.
 		const int mask_w = host_surface->w;
 		static int last_shape = -1;
+#ifdef SDL_PLATFORM_WINDOWS
+		// Clear until written: a solid region shows the whole overlay
+		SDL_Surface *shape = seamless::HostShape(sdl_window, false, seamless_shape_reset);
+		bool shape_changed = false;
+#else
 		SDL_Surface *shape = seamless::HostShape(sdl_window, true, seamless_shape_reset);
+#endif
 		seamless_shape_reset = false;
 		if (seamless::HostShapeGeneration(sdl_window) != last_shape) {
 			last_shape = seamless::HostShapeGeneration(sdl_window);
@@ -1900,9 +1943,9 @@ static int present_sdl_video()
 		} else if (shape && mask && shape->w >= mask_w && shape->h >= host_surface->h + seamless_top) {
 			int sx = sdl_update_video_rect.x, sy = sdl_update_video_rect.y, sw = sdl_update_video_rect.w, sh = sdl_update_video_rect.h;
 			// While the button is held or a menu is open, the overlay takes
-			// the mouse everywhere: the whole shape is solid then. So it is
-			// in program mode, where the guest screen is all the program's.
-			const bool hold = seamless::GuestButtonDown() || seamless::MenuOpen() || seamless_program;
+			// the mouse everywhere: the whole shape is solid then (and in
+			// program mode, see seamless_shape_held)
+			const bool hold = seamless_shape_held();
 			if (hold) {
 				if (!seamless_shape_whole || seamless_shape_fill)
 					memset(shape->pixels, 0xff, (size_t)shape->pitch * shape->h);
@@ -1922,9 +1965,20 @@ static int present_sdl_video()
 			for (int y = sy; y < sy + sh; y++) {
 				const uint8 *m = mask + (size_t)y * mask_stride;
 				uint32_t *sp = (uint32_t *)((uint8 *)shape->pixels + (size_t)(y + seamless_top) * shape->pitch);
-				for (int x = sx; x < sx + sw; x++)
-					sp[x] = m[x] ? 0xffffffff : 0;
+				for (int x = sx; x < sx + sw; x++) {
+					const uint32_t v = m[x] ? 0xffffffff : 0;
+#ifdef SDL_PLATFORM_WINDOWS
+					if (sp[x] != v)
+						shape_changed = true;
+#endif
+					sp[x] = v;
+				}
 			}
+#ifdef SDL_PLATFORM_WINDOWS
+			// The region is made from the shape only when it is set
+			if (shape_changed)
+				seamless::HostShapeCommit(sdl_window);
+#endif
 		}
 	}
 #endif
@@ -3414,8 +3468,14 @@ static bool seamless_read_layout(SeamlessLayout &l)
 	}
 	SDL_Rect r = { 0, 0, 0, 0 };
 	const SDL_DisplayID id = SDL_GetPrimaryDisplay();
+#ifdef SDL_PLATFORM_WINDOWS
+	// The work area: the guest screen leaves the taskbar alone
+	if (!id || !SDL_GetDisplayUsableBounds(id, &r) || r.w <= 0 || r.h <= 0)
+		return false;
+#else
 	if (!id || !SDL_GetDisplayBounds(id, &r) || r.w <= 0 || r.h <= 0)
 		return false;
+#endif
 	l.x = r.x;
 	l.y = r.y;
 	l.top = 0;
@@ -3765,7 +3825,7 @@ static void seamless_tick(void)
 
 	const VIDEO_MODE &mode = drv->mode;
 	const bool depth32 = VIDEO_MODE_DEPTH == VIDEO_DEPTH_32BIT;
-#ifdef SDL_PLATFORM_MACOS
+#if defined(SDL_PLATFORM_MACOS) || defined(SDL_PLATFORM_WINDOWS)
 	// The overlay is hidden while another application is active, and what
 	// was drawn to it meanwhile is lost. Redraw it all when it comes back.
 	static bool was_active = false;
@@ -3786,7 +3846,7 @@ static void seamless_tick(void)
 	} else if (active && redraw_again > 0 && --redraw_again == 0) {
 		seamless_shape_reset = true;
 		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
-	} else if (seamless_shape_fill || seamless_shape_whole != (seamless::GuestButtonDown() || seamless::MenuOpen() || seamless_program))
+	} else if (seamless_shape_fill || seamless_shape_whole != seamless_shape_held())
 		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
 	was_active = active;
 #endif
@@ -4186,7 +4246,7 @@ bool video_new_display_size(int w, int h)
 uint32 video_display_size_id(void)
 {
 #ifdef ENABLE_SEAMLESS
-	if (seamless_mode && PrefsFindBool("seamlessmodes"))
+	if (seamless_mode && seamless_modes_on())
 		return seamless_size_id;
 #endif
 	return 0;
