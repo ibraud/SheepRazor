@@ -36,6 +36,12 @@ Copyright holders
       ppc_jit_aarch64_invalidate_range() follow SheepStation's function of
       that name; the code behind it is written here. SheepStation was
       otherwise read as a reference and is not merged into this tree.
+  * Sierra Burkhart
+      PocketShaver (https://github.com/sierra760/PocketShaver). The AltiVec
+      merges, packs and unpacks in ppc-execute.cpp, the pixel forms
+      included, build their result before writing vD, so that vD may also
+      be a source, as in PocketShaver's commit dee0bc7b. The same fix for
+      vperm, vsldoi and vsro is written here.
   * Isaac Braud
       SheepRazor: seamless mode, multiple guest displays, testctl, the RAVE
       engine, the OpenGL library for the guest, the InputSprocket gamepad

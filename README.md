@@ -154,6 +154,10 @@ Code and ideas from other projects:
   `70b399bb`, unchanged). SheepStation was also read as a reference for the
   JIT's code invalidation and for NewWorld ROM support. No other
   SheepStation code is in this tree.
+- **PocketShaver** by Sierra Burkhart ([sierra760/PocketShaver](https://github.com/sierra760/PocketShaver)):
+  the fix for AltiVec merges, packs and unpacks (the pixel forms
+  included) whose destination is also a source (commit `dee0bc7b`),
+  extended here to vperm, vsldoi and vsro.
 - **zydeco's rootless mode** for Basilisk II: the idea behind the first,
   single-window stage of seamless mode. No code was taken.
 

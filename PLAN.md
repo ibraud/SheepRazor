@@ -369,6 +369,12 @@ On main at 83c63796. Dates are those of the merge or commit.
   once, and a driver or probe from another build is refused
   (`GAMEPAD_STUB_LAYOUT`). `Gamepad Probe.bin` shows the values live, and
   `GAMEPAD_PROBE=test` runs a scripted check with testctl's virtual pad.
+- 2026-12-11, #13 (altivec-alias): 23 AltiVec operations in the
+  interpreter (merges, packs, high unpacks, vpkpx, vperm, vsldoi, vsro)
+  wrote vD before reading every source, so `vmrghw v3,v3,v4` and the like
+  gave wrong results. Each now builds its result first, as PocketShaver's
+  commit `dee0bc7b` (Sierra Burkhart) does. `SS_ALTIVEC_SELFTEST=1` checks
+  62 cases with vD aliased to each source.
 
 ## Open faults
 
@@ -441,7 +447,7 @@ and what each has left.
   Apple's OpenGL 1.0 installed beside our library.
 - #11 present-rate (guest clock): window and seamless runs, sound, idle CPU.
 - #12 seamless-polish: the items that need a full-screen game by hand.
-- #13 altivec-alias: `SS_ALTIVEC_SELFTEST` with `jit true`, a normal boot.
+- #13 altivec-alias: a normal boot with the JIT on; Windows and Linux.
 - #14 gl-perspective: Direct3D shaders rebuilt with a signing dxc.
 - #15 fp-nan-sign (on #5): AltiVec float operations, x86, Windows.
 - #16 sound-compression: Diablo II itself; small conflicts with #13.

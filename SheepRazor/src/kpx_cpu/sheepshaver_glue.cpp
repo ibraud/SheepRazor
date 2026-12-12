@@ -209,6 +209,10 @@ public:
 	// SS_JIT_SELFTEST: check that stores over compiled code reach the JIT
 	int jit_self_test();
 #endif
+
+	// SS_ALTIVEC_SELFTEST: check AltiVec operations whose destination is
+	// also a source
+	int altivec_self_test();
 };
 
 sheepshaver_cpu::sheepshaver_cpu()
@@ -1690,6 +1694,218 @@ int sheepshaver_cpu::jit_self_test()
 }
 #endif
 
+/*
+ *  SS_ALTIVEC_SELFTEST=1, before the ROM starts: each AltiVec operation
+ *  runs with distinct registers, then with its destination shared with a
+ *  source (vD = vA, vD = vB, vD = vC, vD = vA = vB), on the same values.
+ *  The processor reads all of an instruction's sources before it writes
+ *  vD, so both runs must store the same bytes and leave the same VSCR.
+ *  vmrghw v3,v3,v4 is also checked against fixed figures. Each routine
+ *  is the operation alone, then blr, so that with the JIT on it starts a
+ *  block and is compiled if the JIT can compile it; the registers are set
+ *  and read here. With the JIT on, every run is made interpreted, then
+ *  compiled. One line per operation on standard error; the emulator then
+ *  exits, with status 1 if any check failed.
+ */
+static void altivec_self_test_text(char *s, const uint8 *v)
+{
+	for (int i = 0; i < 16; i += 4)
+		sprintf(s + i / 4 * 9, "%02x%02x%02x%02x%s", v[i], v[i + 1], v[i + 2], v[i + 3], i < 12 ? " " : "");
+}
+
+int sheepshaver_cpu::altivec_self_test()
+{
+	enum { A = 1, B = 2, C = 4 };		// The register operands an operation has
+	#define AV_VX(xo) ((4u << 26) | (xo))
+	#define AV_VXI(xo, imm) ((4u << 26) | ((imm) << 16) | (xo))
+	#define AV_SLDOI(sh) ((4u << 26) | ((sh) << 6) | 44)
+	static const struct { const char *name; uint32 op; int regs; } ops[] = {
+		// Merges
+		{ "vmrghb", AV_VX(12), A|B }, { "vmrghh", AV_VX(76), A|B }, { "vmrghw", AV_VX(140), A|B },
+		{ "vmrglb", AV_VX(268), A|B }, { "vmrglh", AV_VX(332), A|B }, { "vmrglw", AV_VX(396), A|B },
+		// Packs
+		{ "vpkuhum", AV_VX(14), A|B }, { "vpkuwum", AV_VX(78), A|B }, { "vpkuhus", AV_VX(142), A|B },
+		{ "vpkuwus", AV_VX(206), A|B }, { "vpkshus", AV_VX(270), A|B }, { "vpkswus", AV_VX(334), A|B },
+		{ "vpkshss", AV_VX(398), A|B }, { "vpkswss", AV_VX(462), A|B }, { "vpkpx", AV_VX(782), A|B },
+		// Unpacks
+		{ "vupkhsb", AV_VX(526), B }, { "vupkhsh", AV_VX(590), B }, { "vupklsb", AV_VX(654), B },
+		{ "vupklsh", AV_VX(718), B }, { "vupkhpx", AV_VX(846), B }, { "vupklpx", AV_VX(974), B },
+		// Permute and shifts
+		{ "vperm", AV_VX(43), A|B|C },
+		{ "vsldoi 0", AV_SLDOI(0), A|B }, { "vsldoi 1", AV_SLDOI(1), A|B }, { "vsldoi 4", AV_SLDOI(4), A|B },
+		{ "vsldoi 8", AV_SLDOI(8), A|B }, { "vsldoi 13", AV_SLDOI(13), A|B }, { "vsldoi 15", AV_SLDOI(15), A|B },
+		{ "vslo", AV_VX(1036), A|B }, { "vsro", AV_VX(1100), A|B }, { "vsl", AV_VX(452), A|B }, { "vsr", AV_VX(708), A|B },
+		// Sums
+		{ "vsumsws", AV_VX(1928), A|B }, { "vsum2sws", AV_VX(1672), A|B }, { "vsum4sbs", AV_VX(1800), A|B },
+		{ "vsum4ubs", AV_VX(1544), A|B }, { "vsum4shs", AV_VX(1608), A|B },
+		// Splats
+		{ "vspltb", AV_VXI(524, 5), B }, { "vsplth", AV_VXI(588, 3), B }, { "vspltw", AV_VXI(652, 1), B },
+		// Element by element: some of each kind
+		{ "vaddubm", AV_VX(0), A|B }, { "vadduhs", AV_VX(576), A|B }, { "vsubsws", AV_VX(1920), A|B },
+		{ "vavgsh", AV_VX(1346), A|B }, { "vmaxsw", AV_VX(386), A|B }, { "vrlw", AV_VX(132), A|B },
+		{ "vslw", AV_VX(388), A|B }, { "vcmpequb", AV_VX(6), A|B }, { "vand", AV_VX(1028), A|B },
+		{ "vnor", AV_VX(1284), A|B }, { "vaddfp", AV_VX(10), A|B }, { "vrefp", AV_VX(266), B },
+		{ "vctsxs", AV_VXI(970, 3), B }, { "vmuleub", AV_VX(520), A|B }, { "vmulosh", AV_VX(328), A|B },
+		{ "vsel", AV_VX(42), A|B|C }, { "vmsumubm", AV_VX(36), A|B|C }, { "vmsumshs", AV_VX(41), A|B|C },
+		{ "vmhraddshs", AV_VX(33), A|B|C }, { "vmaddfp", AV_VX(46), A|B|C }, { "vmladduhm", AV_VX(34), A|B|C },
+	};
+	#undef AV_VX
+	#undef AV_VXI
+	#undef AV_SLDOI
+	const int n_ops = sizeof(ops) / sizeof(ops[0]);
+
+	// Registers: vA = v3, vB = v4, vC = v6, and vD = v5 when distinct
+	static const struct { const char *name; int d, a, b, c, needs; } shapes[] = {
+		{ "distinct", 5, 3, 4, 6, 0 },
+		{ "vD=vA", 3, 3, 4, 6, A },
+		{ "vD=vB", 4, 3, 4, 6, B },
+		{ "vD=vC", 6, 3, 4, 6, C },
+		{ "vD=vA=vB", 3, 3, 3, 6, A|B },
+	};
+	const int n_shapes = sizeof(shapes) / sizeof(shapes[0]);
+
+	// Two sets of vA, vB, vC and vD's old value
+	static const uint8 in[2][4][16] = {
+		{	// Counting bytes; as vperm's control, it reads both sources backwards
+			{ 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f },
+			{ 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f },
+			{ 0x0f, 0x1e, 0x0d, 0x1c, 0x0b, 0x1a, 0x09, 0x18, 0x07, 0x16, 0x05, 0x14, 0x03, 0x12, 0x01, 0x10 },
+			{ 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5 },
+		},
+		{	// High bits set, so that the saturating forms saturate, and
+			// vperm's control has bits it must ignore
+			{ 0x80, 0x00, 0x7f, 0xff, 0x00, 0x00, 0x01, 0x00, 0xff, 0xff, 0x80, 0x00, 0x12, 0x34, 0x56, 0x78 },
+			{ 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x7f, 0xff, 0x80, 0x00, 0x00, 0x00, 0xfe, 0xdc, 0xba, 0x68 },
+			{ 0xff, 0xe0, 0x4d, 0xbc, 0x2b, 0xfa, 0x09, 0xd8, 0x67, 0xf6, 0x25, 0x94, 0xe3, 0x52, 0xa1, 0x30 },
+			{ 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a },
+		},
+	};
+	// vmrghw v3,v3,v4 on the first set
+	static const uint8 vmrghw_v3_v3_v4[16] = {
+		0x00, 0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13, 0x04, 0x05, 0x06, 0x07, 0x14, 0x15, 0x16, 0x17
+	};
+
+	// Each operation and shape gets its own routine: the operation, then blr
+	const uint32 area = RAMBase + 0x100000, area_size = 0x4000;
+	const uint32 data = area, out = area + 0x100, code = area + 0x1000, blob = 0x10;
+	uint8 *save = (uint8 *)malloc(area_size);
+	memcpy(save, Mac2HostAddr(area), area_size);
+	for (int s = 0; s < 2; s++)
+		for (int k = 0; k < 4; k++)
+			Host2Mac_memcpy(data + s * 0x40 + k * 0x10, in[s][k], 16);
+	for (int i = 0; i < n_ops; i++) {
+		for (int j = 0; j < n_shapes; j++) {
+			uint32 p = code + (i * n_shapes + j) * blob;
+			const int d = shapes[j].d;
+			uint32 op = ops[i].op | (d << 21);
+			if (ops[i].regs & A) op |= shapes[j].a << 16;
+			if (ops[i].regs & B) op |= shapes[j].b << 11;
+			if (ops[i].regs & C) op |= shapes[j].c << 6;
+			WriteMacInt32(p, op); p += 4;
+			WriteMacInt32(p, 0x4e800020);			// blr
+		}
+	}
+	invalidate_cache();
+
+	powerpc_vr saved_vr[4];
+	for (int k = 0; k < 4; k++)
+		saved_vr[k] = vr(3 + k);
+	const uint32 saved_vscr = vscr().get();
+#if PPC_A64_JIT
+	const bool jit_on = ppc_jit_a64_enabled;
+#else
+	const bool jit_on = false;
+#endif
+	static const char *const leg_names[] = { "interpreted", "compiled" };
+
+	int fails = 0, checks = 0;
+	for (int leg = 0; leg < (jit_on ? 2 : 1); leg++) {
+#if PPC_A64_JIT
+		ppc_jit_a64_enabled = leg == 1;
+#endif
+		for (int i = 0; i < n_ops; i++) {
+			int bad_shapes = 0;
+			char detail[200] = "";
+			for (int s = 0; s < 2; s++) {
+				// Run 0: distinct registers; run 1: the same, with vB = vA's
+				// value (the reference for vD=vA=vB); then the shared ones
+				uint8 res[2 + 4][16];
+				uint32 res_vscr[2 + 4];
+				for (int r = 0; r < 2 + n_shapes - 1; r++) {
+					const int j = r < 2 ? 0 : r - 1;
+					if ((ops[i].regs & shapes[j].needs) != shapes[j].needs)
+						continue;
+					if (r == 1 && (ops[i].regs & (A|B)) != (A|B))
+						continue;
+					const bool same_ab = r == 1 || shapes[j].a == shapes[j].b;
+					// v3 = vA, v4 = vB, v6 = vC, v5 = vD's old value; as lvx
+					// would load them
+					for (int k = 0; k < 4; k++) {
+						const uint32 src = data + s * 0x40 + (k == 1 && same_ab ? 0 : k * 0x10);
+						const int reg = k == 2 ? 6 : k == 3 ? 5 : 3 + k;
+						for (int w = 0; w < 4; w++)
+							vr(reg).w[w] = ReadMacInt32(src + w * 4);
+					}
+					vscr().set(0);
+					execute_ppc(code + (i * n_shapes + j) * blob);
+					// Store vD as stvx would
+					for (int w = 0; w < 4; w++)
+						WriteMacInt32(out + w * 4, vr(shapes[j].d).w[w]);
+					Mac2Host_memcpy(res[r], out, 16);
+					res_vscr[r] = vscr().get();
+					if (r < 2)
+						continue;
+					const int ref = same_ab ? 1 : 0;
+					if (memcmp(res[r], res[ref], 16) || res_vscr[r] != res_vscr[ref]) {
+						if (!detail[0]) {
+							char got[40], want[40];
+							altivec_self_test_text(got, res[r]);
+							altivec_self_test_text(want, res[ref]);
+							snprintf(detail, sizeof(detail), "set %d, %s: %s vscr %08x; distinct: %s vscr %08x",
+									 s + 1, shapes[j].name, got, res_vscr[r], want, res_vscr[ref]);
+						}
+						bad_shapes |= 1 << j;
+					}
+					if (strcmp(ops[i].name, "vmrghw") == 0 && s == 0 && j == 1) {
+						char got[40];
+						altivec_self_test_text(got, res[r]);
+						const bool ok = memcmp(res[r], vmrghw_v3_v3_v4, 16) == 0 && memcmp(res[0], vmrghw_v3_v3_v4, 16) == 0;
+						fails += !ok;
+						checks++;
+						fprintf(stderr, "PPC-ALTIVEC-SELFTEST: vmrghw v3,v3,v4 %-11s %s (%s)\n",
+								leg_names[leg], ok ? "ok" : "FAILED", got);
+					}
+				}
+			}
+			fails += bad_shapes != 0;
+			checks++;
+			if (bad_shapes) {
+				char which[64] = "";
+				for (int j = 1; j < n_shapes; j++)
+					if (bad_shapes & (1 << j)) {
+						strcat(which, " ");
+						strcat(which, shapes[j].name);
+					}
+				fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %-10s %-11s FAILED with%s (first: %s)\n",
+						ops[i].name, leg_names[leg], which, detail);
+			} else
+				fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %-10s %-11s ok\n", ops[i].name, leg_names[leg]);
+		}
+	}
+#if PPC_A64_JIT
+	ppc_jit_a64_enabled = jit_on;
+#endif
+
+	for (int k = 0; k < 4; k++)
+		vr(3 + k) = saved_vr[k];
+	vscr().set(saved_vscr);
+	memcpy(Mac2HostAddr(area), save, area_size);
+	free(save);
+	invalidate_cache();
+	fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %d of %d failed\n", fails, checks);
+	return fails;
+}
+
 void init_emul_ppc(void)
 {
 	// Get pointer to KernelData in host address space
@@ -1703,6 +1919,12 @@ void init_emul_ppc(void)
 	ppc_cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)ROMBase + 0x30d000));
 	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
 	WriteMacInt32(XLM_RUN_MODE, MODE_68K);
+
+	if (getenv("SS_ALTIVEC_SELFTEST") && getenv("SS_ALTIVEC_SELFTEST")[0] == '1') {
+		const int fails = ppc_cpu->altivec_self_test();
+		fflush(stderr);
+		_exit(fails ? 1 : 0);
+	}
 
 #if PPC_A64_JIT
 	if (getenv("SS_JIT_SELFTEST") && getenv("SS_JIT_SELFTEST")[0] == '1') {
