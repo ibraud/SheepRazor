@@ -1145,6 +1145,31 @@ extern "C" void sheepshaver_jit_vfp(powerpc_registers *r, uint32 opcode)
 						r->vscr.get_nj() != 0);
 }
 
+// lvx and stvx where the JIT does not reach memory inline. ea is aligned
+// to 16, so the access lies in one page.
+extern "C" void sheepshaver_jit_vec_load(powerpc_registers *r, uint32 ea, uint32 vr)
+{
+	if (!r || vr >= 32)
+		return;
+	if (!sheepshaver_jit_access_valid(ea, 16, false) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	for (int i = 0; i < 4; i++)
+		r->vr[vr].w[i] = vm_read_memory_4(ea + 4 * i);
+}
+
+extern "C" void sheepshaver_jit_vec_store(powerpc_registers *r, uint32 ea, uint32 vr)
+{
+	if (!r || vr >= 32)
+		return;
+	if (sheepshaver_jit_overlaps_zero_page(ea, 16))
+		return;
+	if (!sheepshaver_jit_access_valid(ea, 16, true) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	for (int i = 0; i < 4; i++)
+		vm_write_memory_4(ea + 4 * i, r->vr[vr].w[i]);
+	sheepshaver_jit_note_store(ea, 16);
+}
+
 // lmw and stmw save and restore registers on the stack, in RAM nearly
 // always. When all the words are in RAM, each is valid, so they are moved
 // without asking word by word, and a store is noted once: it covers at
@@ -1426,6 +1451,7 @@ int sheepshaver_cpu::jit_self_test()
 		{ "stfd",      { 0xc8260000, 0xd8250000, BLR } },				// lfd f1,0(r6); stfd f1,0(r5)
 		{ "stfs",      { 0xc0260000, 0xd0250000, BLR } },				// lfs f1,0(r6); stfs f1,0(r5)
 		{ "stfd cross", { 0xc8260000, 0xd8250000, BLR }, false, false, true },
+		{ "stvx",      { 0x7c2030ce, 0x7c2029ce, BLR } },				// lvx v1,0,r6; stvx v1,0,r5
 		{ "stwcx.",    { 0x7ce02828, 0x7c80292d, BLR } },				// lwarx r7,0,r5; stwcx. r4,0,r5
 		{ "stswi",     { 0x7c8525aa, BLR } },							// stswi r4,r5,4
 		{ "own block", { 0x9085000c, NOP, NOP, LI1, BLR }, true },		// stw r4,12(r5) over the li below
@@ -1495,7 +1521,7 @@ int sheepshaver_cpu::jit_self_test()
 				gpr(6) = 0x3860, gpr(7) = 0x0002;
 			if (c.code[0] == 0x84e60004)	// copy loop
 				gpr(5) = target - 4, gpr(6) = data - 4, ctr() = 2;
-			if (c.code[0] == 0xc8260000 || c.code[0] == 0xc0260000)	// stfd, stfs
+			if (c.code[0] == 0xc8260000 || c.code[0] == 0xc0260000 || c.code[0] == 0x7c2030ce)	// stfd, stfs, stvx
 				gpr(6) = data;
 			if (c.cross) {					// stfd: a nop, then li r3,2
 				WriteMacInt32(data - 4, NOP);

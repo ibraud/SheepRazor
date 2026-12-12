@@ -66,6 +66,8 @@ extern "C" void sheepshaver_jit_mtfsf(void *regs, uint32_t fm, uint32_t frb, uin
 extern "C" void sheepshaver_jit_mffs(void *regs, uint32_t frd, uint32_t rc);
 /* An AltiVec floating-point instruction recomputed lane by lane, into vD. */
 extern "C" void sheepshaver_jit_vfp(void *regs, uint32_t opcode);
+extern "C" void sheepshaver_jit_vec_load(void *regs, uint32_t ea, uint32_t vr);
+extern "C" void sheepshaver_jit_vec_store(void *regs, uint32_t ea, uint32_t vr);
 extern "C" void sheepshaver_jit_lmw(void *regs, uint32_t ea, uint32_t rd);
 extern "C" void sheepshaver_jit_stmw(void *regs, uint32_t ea, uint32_t rs);
 extern "C" void sheepshaver_jit_lswi(void *regs, uint32_t ea, uint32_t rd, uint32_t nb);
@@ -2085,6 +2087,45 @@ static void emit_store_vr(int qs, int vr_num) {
 	emit32(0x3D800000 | ((off / 16) << 10) | (RSTATE << 5) | qs);
 }
 
+/* lvx, lvxl, stvx and stvxl: EA is (rA|0) + rB with the low four bits
+ * cleared (AltiVec PEM, the lvx and stvx pages of chapter 6), so the 16
+ * bytes stay within one page and one 128-byte line. Inline where lwz is
+ * (the regions mapped one to one), else the C helper, which also reaches
+ * memory mapped since and otherwise leaves vD alone or drops the store, as
+ * the scalar forms do. A VR in regs is four host-endian words, so the bytes
+ * are swapped within each word (REV32). Clobbers x0-x4, x16 and v0. */
+static void emit_vec_ldst(uint32_t op, bool store) {
+	const uint32_t ra = PPC_RA(op), rb = PPC_RB(op), vr = PPC_RD(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit32(0x121C6C00 | (RTMP0 << 5) | RTMP0);                    /* AND W0,W0,#0xFFFFFFF0 */
+	uint32_t *valid_locs[12] = {0};
+	int valid_count = 0;
+	emit_direct_access_valid_check(RTMP0, 16, !store, store, valid_locs, &valid_count);
+	uint32_t *slow = jit_code_ptr;
+	a64_mov_reg(RTMP1, RTMP0);                                    /* x1 = EA */
+	a64_mov_reg(RTMP0, RSTATE);                                   /* x0 = regs */
+	emit_load_imm32(RTMP2, (int32_t)vr);                          /* x2 = VR */
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)(store ? (void *)sheepshaver_jit_vec_store : (void *)sheepshaver_jit_vec_load));
+	emit32(0xD63F0000 | (RTMP4 << 5));                            /* BLR x4 */
+	uint32_t *done = jit_code_ptr; emit32(0);                     /* B done */
+	for (int i = 0; i < valid_count; i++)
+		patch_cond_to_here(valid_locs[i], 3);
+	if (store) {
+		emit_code_line_check(RTMP0, slow, 0);
+		emit_load_vr(0, vr);
+		emit32(0x6E200800);                                       /* REV32 V0.16B,V0.16B */
+		emit_membase();
+		emit32(jit_membase ? 0x3CA04800 | (RTMP0 << 16) | (RMEMBASE << 5) : 0x3D800000 | (RTMP0 << 5)); /* STR Q0,[X16,W0,UXTW] */
+	} else {
+		emit_membase();
+		emit32(jit_membase ? 0x3CE04800 | (RTMP0 << 16) | (RMEMBASE << 5) : 0x3DC00000 | (RTMP0 << 5)); /* LDR Q0,[X16,W0,UXTW] */
+		emit32(0x6E200800);                                       /* REV32 V0.16B,V0.16B */
+		emit_store_vr(0, vr);
+	}
+	patch_bcond(done, 14, jit_code_ptr);
+}
+
 /* AltiVec field extraction */
 static inline uint32_t VR_VD(uint32_t op) { return (op >> 21) & 0x1F; }
 static inline uint32_t VR_VA(uint32_t op) { return (op >> 16) & 0x1F; }
@@ -2986,6 +3027,15 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
 			emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
 			emit_store_gpr(RTMP1, rd);
+			return true;
+
+		case 103: /* lvx vD,rA,rB */
+		case 359: /* lvxl: as lvx; the LRU hint means nothing here */
+			emit_vec_ldst(op, false);
+			return true;
+		case 231: /* stvx vS,rA,rB */
+		case 487: /* stvxl */
+			emit_vec_ldst(op, true);
 			return true;
 
 		case 151: /* stwx rS,rA,rB */
@@ -4968,8 +5018,6 @@ static bool opcode_may_touch_guest_memory(uint32_t op) {
 	uint32_t opc = op >> 26;
 	if ((opc >= 32 && opc <= 56) || opc == 58 || opc == 62)
 		return true; /* D/DS-form scalar/FP/string/64-bit load-store family */
-	if (opc == 4)
-		return true; /* AltiVec includes faultable lvx/stvx forms; keep conservative */
 	if (opc == 31) {
 		uint32_t xo = (op >> 1) & 0x3FF;
 		switch (xo) {
@@ -4978,6 +5026,9 @@ static bool opcode_may_touch_guest_memory(uint32_t op) {
 		case 247: case 279: case 311: case 343: case 375: case 407: case 439:
 		case 535: case 567: case 597: case 599: case 631: case 663: case 695:
 		case 725: case 727: case 759: case 1014:
+		/* The AltiVec loads and stores. Opcode 4 touches only VRs and VSCR */
+		case 7: case 39: case 71: case 103: case 135: case 167: case 199: case 231:
+		case 359: case 487:
 			return true;
 		default:
 			break;
