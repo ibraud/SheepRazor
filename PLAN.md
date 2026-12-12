@@ -4631,6 +4631,106 @@ check needs a signed-in user.
 On macOS, the merged content with that fix: the arm64 Release build
 succeeds and `tests/seamless/run.sh` passes 4 of 4. No guest booted.
 
+### Multiply-add NaN and zero results (branch `fp-nan-sign`, 2026-12-11)
+
+**Found on Linux.** On the branch `linux-arm64`, after main was merged
+in, the JIT self-test failed 4 of 33 on a Raspberry Pi 5. All 4 were
+fnmadd with a signalling NaN in frC. The Mac passed. The interpreter
+wrote fnmadd as `-(a * c + b)`. Both compilers turn that into the host's
+FNMADD, but GCC and clang give it the operands in different orders. FNMADD
+negates its operands before it picks a NaN, so the NaN's sign depended on
+the compiler.
+
+**The rule.** From *PowerPC User Instruction Set Architecture, Book I*,
+version 2.01. It has not been run on PowerPC hardware here.
+
+- **Which NaN** (section 4.3.2, page 87): the result is frA if frA is a
+  NaN. Otherwise it is frB, then frC. Otherwise, for an invalid operation
+  such as infinity × 0, it is the generated quiet NaN,
+  0x7FF8_0000_0000_0000, which is positive.
+- **Quieting** (section 4.3.2): the NaN stored has its high fraction bit
+  set, so a signalling NaN becomes quiet. Its sign and its other bits are
+  kept.
+- **Sign** (fnmadd and fnmsub, section 4.6.5.2, page 108): these are
+  fmadd and fmsub with the result negated, but a NaN is not negated.
+  - A quiet NaN keeps its sign.
+  - A signalling NaN made quiet keeps its sign.
+  - The generated quiet NaN is positive.
+- **Single precision** (section 4.2, page 82): if a single-precision
+  instruction gets an input that single format cannot hold, the result is
+  undefined. A NaN with any of its low 29 fraction bits set is such an
+  input. The tests use NaNs whose low 29 bits are zero.
+
+**What AArch64 does instead.**
+
+- **Which NaN:** FMADD, FMSUB, FNMADD and FNMSUB take a signalling NaN
+  first, then a quiet one, each in the order addend, Rn, Rm. PowerPC
+  ignores whether a NaN is signalling.
+- **Sign:** FNMADD and FNMSUB negate operands before they pick, so the
+  NaN's sign depends on its register.
+- **infinity × 0 + quiet NaN:** ARM gives the default NaN. PowerPC gives
+  frB.
+- **Exact zero:** FNMADD rounds (−a×c) − b. That gives +0 where PowerPC's
+  "round, then negate" gives −0 in round-to-nearest. Example: fnmadd with
+  frA = 1.5, frC = 1.0 and frB = −1.5.
+
+  Before this branch, double fnmadd and fnmsub gave +0 on the Mac in both
+  the old JIT (FNMADD) and the interpreter (folded by the compiler into
+  the host's fused instructions). The
+  self-test compared the two, so it passed although both were wrong.
+
+**What changed.**
+
+- **Interpreter** (`ppc-operations.hpp`). fmadd, fmsub, fnmadd, fnmsub,
+  fnmadds and fnmsubs check their operands for NaNs first. They return the
+  first NaN in the order frA, frB, frC, made quiet with its sign kept. If
+  the fused result is a NaN, they return 0x7FF8000000000000. Negation is
+  done through a `volatile`, so the compiler can no longer fold it into the
+  host's negated instruction. The single-precision negated forms round to
+  single first, then negate. fmadds and fmsubs share the double ops.
+- **JIT** (`jit/aarch64/ppc-jit.cpp`, `emit_fp_arith`).
+  1. FMADD computes A×C+B, or FNMSUB computes A×C−B.
+  2. FCMP and FCSEL pick the NaN, in the order frA, frB, frC.
+  3. ORR sets bit 51, which makes it quiet.
+  4. FCSEL then chooses it over the fused result.
+  5. fnmadd and fnmsub negate afterwards with FNEG, after the FCVT to
+     single for the single forms. A NaN is not negated.
+- **Self-test** (`sheepshaver_glue.cpp`). A second set, `fp-nan`, has 57
+  operations.
+  - Each of fmadd, fmsub, fnmadd and fnmsub, double and single, is run
+    with a quiet NaN and with a signalling NaN, each of both signs, in
+    each operand position.
+  - Some operations have two or three NaNs at once.
+  - infinity × 0 is run with and without a NaN addend.
+  - The set runs in the same 4 FPSCR modes as the first set. Runs rise
+    from 33 to 37.
+  - Besides comparing the interpreter with the JIT, it checks the
+    interpreter's NaN results against the rule above, and prints "FAILED
+    the PowerPC rule" if one differs.
+
+**Results.**
+
+- **Mac** (Apple silicon, macOS 27.2): the branch merged with main
+  527f7d1e gives `PPC-JIT-A64-SELFTEST: 0 of 37 failed`.
+- **Raspberry Pi 5** (Debian 13, kernel 6.18, 16 KB pages, GCC 14.2): the
+  build was `linux-arm64` with this branch's change, without main's
+  527f7d1e.
+  - Self-test: 0 of 37 failed, exit status 0.
+  - Two boots with the JIT reached the Finder, in 9.0 s each, and shut
+    down cleanly.
+
+**Not done.**
+
+- **The dyngen JIT** (x86 hosts and Windows) has its own unfused
+  `(x * y) + z` in `ppc-dyngen-ops.cpp`. It is unchanged.
+- **fadd, fsub, fmul and fdiv** have the same signalling-first choice on
+  AArch64. Take a quiet NaN in frA and a signalling NaN in the other
+  operand: by ARM's pseudo-code, ARM returns the second operand, while
+  PowerPC returns frA. This is not tested. The interpreter and the JIT
+  both use the host instruction, so they would agree with each other and
+  the self-test could not see the difference. It is not fixed here.
+- No boot on the Mac with the change.
+
 ## 4. Testing
 
 - Unit tests for the core with fixtures captured from real guests: region
