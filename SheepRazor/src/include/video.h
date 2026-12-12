@@ -147,8 +147,28 @@ extern void video_set_palette(void);
 extern void video_set_gamma(int n_colors);
 extern void video_set_cursor(void);
 extern bool video_can_change_cursor(void);
+extern bool VideoCursorShown(void);			// The guest shows its cursor on one display or another
+extern int VideoCursorShownOn(int index);	// On display 'index' (0 the first): 1, 0, or -1 for none
+extern uint32 video_extra_start, video_extra_end;	// The other displays' frame buffers lie between (0 until there are any)
 extern int16 video_mode_change(VidLocals *csSave, uint32 ParamPtr);
 extern void video_set_dirty_area(int x, int y, int w, int h);
+
+// SheepRazor: the host writes a picture into the guest frame (OpenGL,
+// RAVE), and the SS_FRAME_STATS timers: 'since' is what VideoStatsNow()
+// gave before. The SDL 3 video driver has them; elsewhere they do nothing.
+#if defined(USE_SDL_VIDEO) && defined(USE_SDL3)
+extern void VideoFrameWriteBegin(void);
+extern void VideoFrameWriteEnd(uint64 since);
+extern uint64 VideoStatsNow(void);
+extern void VideoStatsGLRead(uint64 since);
+extern void VideoStatsPump(uint64 since);
+#else
+static inline void VideoFrameWriteBegin(void) {}
+static inline void VideoFrameWriteEnd(uint64) {}
+static inline uint64 VideoStatsNow(void) { return 0; }
+static inline void VideoStatsGLRead(uint64) {}
+static inline void VideoStatsPump(uint64) {}
+#endif
 
 extern int16 VSLDoInterruptService(uint32 arg1);
 extern void NQDMisc(uint32 arg1, uintptr arg2);

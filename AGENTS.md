@@ -149,7 +149,6 @@ rom /path/to/NAME.sheepvm/ROM
 disk /path/to/NAME.sheepvm/disk.hfv
 ramsize 268435456
 screen seamless
-frameskip 1
 gfxaccel true
 idlewait true
 nogui true
@@ -159,15 +158,17 @@ ether slirp
 `ramsize` is in bytes. The default is 16 MB, which is too little; the
 VMs here use 256 MB.
 
-`frameskip 1` matters only in window mode (`screen win/W/H`). There the
-guest frame is copied to the window every `frameskip` ticks of 60 a
-second, and the default, 8, gives 7.5 frames a second. Seamless mode
-has its own redraw path and ignores it.
+`frameskip` sets how often the guest frame is checked for changes, which
+are then copied to the host: every `frameskip` refreshes, 60 a second in
+window mode (`screen win/W/H`), and in seamless mode 120 a second on a
+display of 100 Hz or more. This fork's default is 1; upstream's, 8,
+gives 7.5 frames a second in window mode. While the frame stays the same
+and no input comes in, the check slows to 15 a second.
 
 | Feature | Prefs | Notes |
 |---|---|---|
-| Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison; set `frameskip 1` with it. |
-| More displays | `displays N` (1–4) | Trial: the guest has them, but only the first is shown on the host. |
+| Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. A program that hides the guest's menu bar (a full-screen game) gets this desktop mode on its own until it shows the menu bar again; `autodesktop false` turns that off. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
+| More displays | `displays N` (1–4) | macOS. Without it, one guest display per host display at startup; `displays 1` keeps one. Desktop mode (Ctrl-F2) shows the main display only. |
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
 | JIT | `jit true` | Apple silicon only. Off by default. |
@@ -245,7 +246,10 @@ take a file path.
 
 - The JIT runs only with `jit true`, on Apple silicon. If a fault goes away
   with `jit false`, suspect the JIT (or timing).
-- `SS_JIT_STATS=1`: a line of compile and flush counts every 5 seconds.
+- `SS_JIT_STATS=1`: compile and flush counts every 5 seconds, and the
+  guest PCs where the dispatcher found no block (`PPC-JIT-A64-MISS`
+  lines), with the instruction at each. It costs a little on every return
+  to the dispatcher, so leave it off when timing.
 - `SS_JIT_SELFTEST=1`: runs the self-modifying-code tests at start and
   exits. Exit status 0 means they passed; it needs `jit true`, and exits 1
   without it.
@@ -253,7 +257,12 @@ take a file path.
   nothing. Otherwise give a comma list: `63` is a primary opcode, `31.266`
   a primary opcode with its extended opcode. Bisect with it to find a
   miscompiled instruction.
-- `SS_DISABLE_JIT_CHAIN=1`: no direct jumps between blocks.
+- `SS_DISABLE_JIT_CHAIN=1`: no direct jumps between blocks. It turns the
+  jump cache and the chained branches back off too.
+- `SS_JIT_JUMP_CACHE=0`: blr and bctr always return to the dispatcher,
+  instead of going on in the target's block when it is compiled.
+- `SS_JIT_CHAIN_BACK=0`: branches back (loops) always return to the
+  dispatcher, instead of testing for interrupts and going on.
 - `SS_JIT_FULL_FLUSH=1`: flush the whole code cache on any code change, as
   before per-block invalidation.
 - `SS_JIT_STORE_CHECK=0`: stop catching guest stores over compiled code.
@@ -266,7 +275,9 @@ take a file path.
 - The checker build (`-DPPC_A64_JIT_VERIFY=1`) runs each block on the
   interpreter first and compares the result with the compiled code.
   Differences go to standard error. It turns chaining off.
-- isync, lswx and stswx always go to the interpreter.
+- lswx and stswx always go to the interpreter. icbi gathers a run of
+  lines, compiled or not, and isync invalidates them; isync returns to
+  the dispatcher only when there are lines to invalidate.
 
 ### GPU, RAVE and OpenGL
 
@@ -292,7 +303,38 @@ take a file path.
 ### Seamless mode and display
 
 - `SEAMLESS_LOG=FILE`: a time-stamped log of seamless mode.
+- `SEAMLESS_DEBUG=space,nooverlay`: the testctl `debug` switches, on from
+  start-up (a comma list of `noraise`, `nooverlay` and `space`). With
+  `nooverlay` the overlay window is made hidden. With `space` every guest
+  window's host window is held back from the first one. Start every
+  background test VM with both, so that nothing of it shows on the
+  user's screen. Sending the testctl commands after boot is too late:
+  the Finder's windows are already up.
 - `VIDEO_LOG=FILE`: what the guest asks the video driver.
+- `SS_FRAME_STATS=1` (SDL 3 builds): every 5 seconds, a `frame-stats`
+  line on standard error. It gives counts a second and milliseconds a
+  second for each step of showing a frame, on whichever thread does it:
+  - the redraw thread's compares;
+  - presents and the parts of the texture upload;
+  - OpenGL's read-back, and pictures written into the guest frame;
+  - the event pump;
+  - in seamless mode, the host window order.
+
+  It also counts torn compares and pictures never shown, and the page
+  faults per texture upload. PLAN.md, under "Frame presentation", shows it
+  in use.
+- On macOS the frame reaches the GPU through two pixel-buffer textures,
+  written in turn. Standard output says so at each screen set-up
+  (`Frame upload: ...`), or why it fell back to `SDL_LockTexture`.
+  `SS_FRAME_TEXTURE=lock` forces that fallback, the path other hosts take.
+  `SS_FRAME_TEXTURE=check` converts the whole frame again after each upload
+  and, every 5 seconds, reports on standard error the pixels of the pixel
+  buffer that differ from it. "Stale" pixels changed after the last
+  compare; `SDL_LockTexture` shows them late too. "Wrong" pixels also
+  differ from what `SDL_LockTexture` would show, and should never appear.
+  Presents during which OpenGL or RAVE wrote into the frame are left out.
+  In window mode it also reads back what was drawn, every 5 seconds, and
+  compares that with the frame, where the window shows it one to one.
 - Compare against `screen seamless/overlay` and window mode. Ctrl-F2
   shows what the guest itself drew.
 - With `testctl` set:

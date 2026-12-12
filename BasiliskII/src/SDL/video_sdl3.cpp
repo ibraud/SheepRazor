@@ -54,6 +54,9 @@
 #ifdef SDL_PLATFORM_MACOS
 #include "utils_macosx.h"
 #endif
+#ifdef __APPLE__
+#include <mach/mach.h>		// task_info(), for SS_FRAME_STATS's page fault count
+#endif
 
 #ifdef WIN32
 #include <malloc.h> /* alloca() */
@@ -124,13 +127,27 @@ struct SeamlessExtra {
 	uint32 base;				// Its frame buffer (guest address)
 	int host_x, host_y;			// Host position of its top left corner
 	int host_top;				// Rows of the host display above it
+	int depth_mode;				// APPLE_1_BIT to APPLE_32_BIT
+	int row_bytes;				// Of its frame buffer
 };
-static std::vector<uint32> seamless_canvas;		// Bytes A,R,G,B in memory, as the guest has them
+// (all of it int-sized: entries are compared with memcmp)
+static std::vector<uint32> seamless_canvas;		// Bytes A,R,G,B in memory, as the guest has them at millions of colours
 static int seamless_cw = 0, seamless_ch = 0;	// Its size
 static int seamless_mx = 0, seamless_my = 0;	// Where the main display is on it
 static int seamless_cmw = 0, seamless_cmh = 0;	// The size of the main display it was laid out for
 static bool seamless_canvas_stale = false;		// Copy all of the main display at the next frame
+static uint32 seamless_canvas_layouts = 0;		// Times the canvas has been laid out
 static std::vector<SeamlessExtra> seamless_extras;
+// A display after the first at fewer than millions of colours is converted
+// to the canvas's form. Its frame as last converted is kept, to find the
+// rows and bytes that have changed since.
+struct SeamlessShadow {
+	std::vector<uint8> raw;		// The frame buffer's rows
+	uint32 layout;				// seamless_canvas_layouts when they were taken
+	uint32 pal_gen;				// The display's colours then (VideoExtraColours)
+	uint32 pal[256];			// Those colours, in the canvas's form
+};
+static SeamlessShadow seamless_shadow[4];		// By display index
 struct SeamlessFakeDisplay { int on; int x, y, w, h, top; };	// on: 0 the real one, 1 this one, 2 none
 static SeamlessFakeDisplay seamless_fake_extra[4];	// From testctl, in place of a real host display
 static void seamless_update_displays(void);
@@ -205,6 +222,273 @@ const char KEYCODE_FILE_NAME2[] = DATADIR "/BasiliskII_keycodes";
 
 // Global variables
 static uint32 frame_skip;							// Prefs items
+// SheepRazor: frames are compared less often once they have stayed the same,
+// with no host input, for 10 seconds. Input, a picture written by OpenGL or
+// RAVE, or a change found brings back a compare at every refresh. (After a
+// quarter of a second, as first made, motion the guest started on its own
+// after a short pause could come up to 67 ms late.)
+static SDL_AtomicInt host_input_count;			// Batches of host events handled (handle_events)
+const uint64 QUIET_AFTER_USEC = 10000000;		// Time with nothing new before slowing down
+const uint32 QUIET_COMPARE_HZ = 15;				// Compares a second while nothing changes
+
+// SheepRazor: pictures the host writes into the guest frame (OpenGL, RAVE).
+// Odd while one is being written; a write adds 2.
+static std::atomic<uint32> frame_write_seq(0);
+
+struct QuietCompare {							// One per frame compared, used by one thread
+	uint64 since = 0;							// Last change, input or picture written; 0 before the first compare
+	uint64 last = 0;
+	int input = 0;
+	uint32 writes = 0;
+
+	// Is a compare due now?
+	bool due(void)
+	{
+		const uint64 now = GetTicks_usec();
+		if (since == 0)
+			since = now;
+		const int in = SDL_GetAtomicInt(&host_input_count);
+		if (in != input) {
+			input = in;
+			since = now;
+		}
+		const uint32 w = frame_write_seq.load();
+		if (w != writes) {
+			writes = w;
+			since = now;
+		}
+		if (now - since >= QUIET_AFTER_USEC && now - last < 1000000 / QUIET_COMPARE_HZ)
+			return false;
+		last = now;
+		return true;
+	}
+
+	void result(bool changed)
+	{
+		if (changed)
+			since = GetTicks_usec();
+	}
+};
+
+// SheepRazor: SS_FRAME_STATS=1 prints to standard error, every 5 seconds,
+// what putting guest frames on the host costs on each thread: events a
+// second, and milliseconds a second spent. For diagnosis.
+namespace frame_stats {
+enum {
+	VBL, PRESENT, LOCK_WAIT, CONVERT, UPLOAD, CLEAR, RENDER, RENDER_PRESENT, FB_LOCK, VBL_SERVICE,	// Emulation thread
+	REFRESH, EVENTS, COMPARE,			// Redraw thread
+	GL_READ, FRAME_WRITE,				// Emulation thread: OpenGL's read-back, writes into the guest frame
+	UP_LOCK, UP_COPY, UP_UNLOCK,		// Emulation thread: the parts of UPLOAD
+	PUMP, RANKS,						// Emulation thread: SDL_PumpEvents, the host window order (seamless)
+	N
+};
+static const char *const names[N] = {
+	"vbl", "present", "lockwait", "convert", "upload", "clear", "render", "renderpresent", "fblock", "vblservice",
+	"refresh", "events", "compare",
+	"glread", "framewrite",
+	"uplock", "upcopy", "upunlock",
+	"pump", "ranks"
+};
+static std::atomic<int> on(-1);					// Read from several threads; -1 until SS_FRAME_STATS is read
+static std::atomic<uint64> count[N], ns[N];
+static std::atomic<uint64> upload_bytes, upload_faults, compare_bytes, compares_changed;
+static std::atomic<uint64> torn_compares, torn_uploads, uploads_same, writes_skipped;
+static std::atomic<uint64> compares_deferred;		// Compares put off while a picture was being written
+static std::atomic<uint64> compares_waited, wait_us;	// Compares that waited for a write to end, and their waits
+static std::atomic<uint64> wait_us_max;			// The longest wait, ended or not
+static std::atomic<bool> pending_torn;
+static std::atomic<uint32> compared_writes;		// Writes finished before the last changed compare
+static std::atomic<uint64> first_write_end;		// End of the first write since the last compare, 0 if none
+static std::atomic<uint64> write_lat_n, write_lat_ns, write_lat_max;	// From a write's end to the end of the compare after it
+
+static inline bool enabled(void)
+{
+	int o = on.load(std::memory_order_relaxed);
+	if (o < 0) {
+		const char *e = getenv("SS_FRAME_STATS");
+		o = e && *e && strcmp(e, "0") != 0;
+		on.store(o, std::memory_order_relaxed);
+	}
+	return o > 0;
+}
+static inline uint64 now(void) { return enabled() ? SDL_GetTicksNS() : 0; }
+static inline void add(int k, uint64 since)
+{
+	if (since) {
+		count[k].fetch_add(1, std::memory_order_relaxed);
+		ns[k].fetch_add(SDL_GetTicksNS() - since, std::memory_order_relaxed);
+	}
+}
+struct Timer {
+	int k; uint64 t0;
+	Timer(int k_) : k(k_), t0(now()) {}
+	~Timer() { add(k, t0); }
+};
+
+// Redraw thread, the only one to set it: the longest wait for a write
+static void wait_max(uint64 us)
+{
+	if (us > wait_us_max.load(std::memory_order_relaxed))
+		wait_us_max.store(us, std::memory_order_relaxed);
+}
+
+// Redraw thread: a compare put off, a picture still being written after
+// waiting us microseconds
+static void write_skip(uint64 us)
+{
+	if (enabled()) {
+		compares_deferred.fetch_add(1, std::memory_order_relaxed);
+		wait_max(us);
+	}
+}
+
+// Redraw thread: a compare that waited us microseconds for a write to end
+static void write_wait(uint64 us)
+{
+	if (enabled()) {
+		compares_waited.fetch_add(1, std::memory_order_relaxed);
+		wait_us.fetch_add(us, std::memory_order_relaxed);
+		wait_max(us);
+	}
+}
+
+// Emulation thread: a write into the guest frame has ended
+static void written(void)
+{
+	if (!enabled())
+		return;
+	uint64 none = 0;
+	first_write_end.compare_exchange_strong(none, SDL_GetTicksNS());
+}
+
+// Redraw thread: one compare done, begun at t0; s0, s1 = frame_write_seq
+// before and after
+static void compared(bool changed, uint64 t0, uint32 s0, uint32 s1, uint64 bytes)
+{
+	if (!enabled())
+		return;
+	uint64 w = first_write_end;
+	if (w && w <= t0 && first_write_end.compare_exchange_strong(w, 0)) {	// A write ended before this compare began
+		const uint64 lat = SDL_GetTicksNS() - w;
+		write_lat_n.fetch_add(1, std::memory_order_relaxed);
+		write_lat_ns.fetch_add(lat, std::memory_order_relaxed);
+		uint64 m = write_lat_max;
+		while (lat > m && !write_lat_max.compare_exchange_weak(m, lat))
+			;
+	}
+	if (!changed)
+		return;
+	compares_changed.fetch_add(1, std::memory_order_relaxed);
+	compare_bytes.fetch_add(bytes, std::memory_order_relaxed);
+	if ((s0 & 1) || s0 != s1) {		// A write went on during the compare
+		torn_compares.fetch_add(1, std::memory_order_relaxed);
+		pending_torn = true;
+	}
+	compared_writes = s1 >> 1;
+}
+
+// Page faults so far, in the whole process (0 when off or not counted here)
+static uint64 faults(void)
+{
+#ifdef __APPLE__
+	if (!enabled())
+		return 0;
+	task_events_info_data_t info;
+	mach_msg_type_number_t n = TASK_EVENTS_INFO_COUNT;
+	if (task_info(mach_task_self(), TASK_EVENTS_INFO, (task_info_t)&info, &n) == KERN_SUCCESS)
+		return (uint32)info.faults;
+#endif
+	return 0;
+}
+
+// Emulation thread: a texture upload of the given size; faults0 = faults()
+// before it
+static void uploaded(uint64 bytes, uint64 faults0)
+{
+	if (!enabled())
+		return;
+	upload_bytes.fetch_add(bytes, std::memory_order_relaxed);
+	if (faults0)
+		upload_faults.fetch_add((uint32)(faults() - faults0), std::memory_order_relaxed);
+	if (pending_torn.exchange(false))
+		torn_uploads.fetch_add(1, std::memory_order_relaxed);
+	static uint32 last = 0;
+	const uint32 w = compared_writes;
+	if (w == last)
+		uploads_same.fetch_add(1, std::memory_order_relaxed);
+	else if (w - last > 1)
+		writes_skipped.fetch_add(w - last - 1, std::memory_order_relaxed);
+	last = w;
+}
+
+// Redraw thread: print what was counted, every 5 seconds
+static void report(void)
+{
+	if (!enabled())
+		return;
+	static uint64 last = 0;
+	const uint64 t = SDL_GetTicksNS();
+	if (!last) {
+		last = t;
+		return;
+	}
+	if (t - last < 5000000000ULL)
+		return;
+	const double s = (t - last) / 1e9;
+	last = t;
+	std::string line;
+	char buf[160];
+	snprintf(buf, sizeof(buf), "frame-stats at %.0fs, over %.1fs:", t / 1e9, s);
+	line += buf;
+	const uint64 uploads = count[UPLOAD].load(std::memory_order_relaxed);
+	for (int k = 0; k < N; k++) {
+		const uint64 n = count[k].exchange(0), d = ns[k].exchange(0);
+		if (!n)
+			continue;
+		snprintf(buf, sizeof(buf), " %s %.1f/s %.2fms/s(%.0fus)", names[k], n / s, d / 1e6 / s, d / 1e3 / n);
+		line += buf;
+	}
+	snprintf(buf, sizeof(buf), " | upload %.1fMB/s compare-copied %.1fMB/s changed %.1f/s torn-compares %.1f/s torn-uploads %.1f/s uploads-no-new-write %.1f/s writes-never-uploaded %.1f/s",
+		upload_bytes.exchange(0) / 1e6 / s, compare_bytes.exchange(0) / 1e6 / s, compares_changed.exchange(0) / s,
+		torn_compares.exchange(0) / s, torn_uploads.exchange(0) / s, uploads_same.exchange(0) / s, writes_skipped.exchange(0) / s);
+	line += buf;
+	const uint64 waited = compares_waited.exchange(0), waited_us = wait_us.exchange(0);
+	snprintf(buf, sizeof(buf), " compares-waited %.1f/s (%.2fms) compares-deferred %.1f/s wait-max %.2fms",
+		waited / s, waited ? waited_us / 1e3 / waited : 0.0, compares_deferred.exchange(0) / s, wait_us_max.exchange(0) / 1e3);
+	line += buf;
+	const uint64 uf = upload_faults.exchange(0);
+	if (uploads) {
+		snprintf(buf, sizeof(buf), " | upload-faults %.1f/upload", (double)uf / uploads);
+		line += buf;
+	}
+	const uint64 ln = write_lat_n.exchange(0), lns = write_lat_ns.exchange(0), lmax = write_lat_max.exchange(0);
+	if (ln) {
+		snprintf(buf, sizeof(buf), " | write-to-compare %.1f/s mean %.1fms max %.1fms", ln / s, lns / 1e6 / ln, lmax / 1e6);
+		line += buf;
+	}
+	fprintf(stderr, "%s\n", line.c_str());
+}
+}
+
+// The host is about to write a picture into the guest frame, or has written it
+void VideoFrameWriteBegin(void)
+{
+	frame_write_seq.fetch_add(1);
+}
+
+void VideoFrameWriteEnd(uint64 since)
+{
+	frame_write_seq.fetch_add(1);
+	frame_stats::add(frame_stats::FRAME_WRITE, since);
+	frame_stats::written();
+}
+
+uint64 VideoStatsNow(void) { return frame_stats::now(); }
+void VideoStatsGLRead(uint64 since) { frame_stats::add(frame_stats::GL_READ, since); }
+void VideoStatsPump(uint64 since) { frame_stats::add(frame_stats::PUMP, since); }
+void VideoStatsRanks(uint64 since) { frame_stats::add(frame_stats::RANKS, since); }
+int VideoHostInputCount(void) { return SDL_GetAtomicInt(&host_input_count); }
+
 static int16 mouse_wheel_mode;
 static int16 mouse_wheel_lines;
 static bool mouse_wheel_reverse;
@@ -248,6 +532,21 @@ static SDL_ThreadID sdl_renderer_thread_id = 0;		// Thread ID where the SDL_rend
 static SDL_Texture * sdl_texture = NULL;			// Handle to a GPU texture, with which to draw guest_surface to
 static SDL_Rect sdl_update_video_rect = {0,0,0,0};  // Union of all rects to update, when updating sdl_texture
 static SDL_Mutex * sdl_update_video_mutex = NULL;   // Mutex to protect sdl_update_video_rect
+#ifdef SDL_PLATFORM_MACOS
+// SheepRazor: on macOS the frame reaches the GPU through two textures made
+// from pixel buffers, written in turn, in place of sdl_texture. The memory
+// SDL_LockTexture hands out is new at every lock, and writing it faults on
+// every page; a pixel buffer stays mapped. The GPU may still be reading the
+// one presented last while the other is written. The one written has missed
+// what the last present wrote into the other, so it gets that rectangle too.
+// Made by kept_textures_create(); where they can't be, sdl_texture is used.
+static void *kept_buffer[2];						// CVPixelBufferRef
+static SDL_Texture *kept_texture[2];
+static bool kept_whole[2];							// Not written yet: write all of it
+static int kept_next;								// The one to write next
+static SDL_Rect kept_last;							// What the last present wrote
+static bool kept_check;								// SS_FRAME_TEXTURE=check
+#endif
 static int screen_depth;							// Depth of current screen
 #ifdef SHEEPSHAVER
 static SDL_Cursor *sdl_cursor = NULL;				// Copy of Mac cursor
@@ -288,6 +587,14 @@ static void (*video_refresh)(void);
 // Prototypes
 static int redraw_func(void *arg);
 #ifdef ENABLE_SEAMLESS
+// The guest's own menu bar has been up since it last started: then
+// seamless::ResetCount() + 1, else something else. Set at present time,
+// read by desktop mode's switch for full-screen programs, once a tick.
+static std::atomic<uint32> seamless_mbar_up(0);
+// Desktop mode's Space has been reached and not yet left (read by the
+// event loop, set once a tick)
+static std::atomic<bool> seamless_space_reached(false);
+
 // Until the guest has drawn its menu bar, an empty one is shown in its
 // place: the host menu bar is already hidden by then, and the rows above
 // the guest's are already black. Drawn in the grays of the platinum
@@ -297,8 +604,26 @@ static void seamless_draw_blank_menubar(int w, int h)
 	// The guest's own menu bar is there when, near its left end, one colour
 	// runs down it and a black line closes it. (Before that the guest shows
 	// black, then the gray pattern of its startup screen.) Once seen it is
-	// taken to stay, until the screen is black again: the guest starting anew.
+	// taken to stay, until the screen is black again.
 	static bool seen = false;
+	// The empty one is shown only until the guest first draws its own after
+	// it starts. Once it has, rows black there are a program's, such as a
+	// full-screen game's, and the guest draws its menu bar again itself when
+	// the program is done; until then none is drawn in its place, as the
+	// game's black screen used to bring this one back over the game. The
+	// guest's menu bar counts as drawn when it is seen while its height,
+	// MBarHeight, is set: through a restart the menu bar of before can stay
+	// on the screen, and the height is 0 or -1 until the guest's own is up.
+	// The height alone is no test of a menu bar hidden: a game hiding it sets
+	// it to 0, but the Quake III demo, quitting, set it back to 20 for 46 ms
+	// before it was 0 again, with the screen still black.
+	static bool drawn = false;
+	static uint32 resets = 0;
+	if (resets != seamless::ResetCount()) {
+		resets = seamless::ResetCount();
+		drawn = false;
+	}
+	const int mbar = (int16)ReadMacInt16(0x0baa);
 	if (host_surface && host_surface->pixels && SDL_BYTESPERPIXEL(host_surface->format) == 4 && w >= 32 && h > SEAMLESS_GUEST_MBAR) {
 		const int x = 3;
 		#define MBAR_PIXEL(y) (*(const uint32 *)((const uint8 *)host_surface->pixels + (size_t)(y) * host_surface->pitch + x * 4) & 0xffffff)
@@ -312,10 +637,27 @@ static void seamless_draw_blank_menubar(int w, int h)
 		else if (same && body == 0 && MBAR_PIXEL(1) == 0)
 			seen = false;
 		if (seen != was)
-			seamless::DebugLog(seen ? "the guest has drawn its menu bar" : "guest screen black: an empty menu bar is shown until the guest draws its own");
+			seamless::DebugLog(seen ? "the guest has drawn its menu bar" : "guest screen black where its menu bar goes");
 		#undef MBAR_PIXEL
 	}
-	if (seen || w < 32)
+	if (seen && mbar > 0 && !drawn) {
+		drawn = true;
+		seamless_mbar_up = seamless::ResetCount() + 1;
+		seamless::DebugLog("the guest's menu bar is up since it started (height %d)", mbar);
+	}
+	static int last_mbar = 0x10000;		// No height read yet: out of int16's range
+	if (mbar != last_mbar) {
+		seamless::DebugLog("guest menu bar height %d", mbar);
+		last_mbar = mbar;
+	}
+	static int shown = -1;
+	const bool show = !seen && !drawn && w >= 32;
+	if ((int)show != shown) {
+		seamless::DebugLog(show ? "an empty menu bar is shown until the guest draws its own"
+			: !seen && drawn ? "no empty menu bar: the guest drew its own since it started" : "no empty menu bar");
+		shown = show;
+	}
+	if (!show)
 		return;
 
 	const float top = (float)(seamless_top > 0 ? seamless_top : 0), fw = (float)w;
@@ -828,13 +1170,71 @@ driver_base::driver_base(SDL_monitor_desc &m)
 	the_buffer_copy = NULL;
 }
 
+#ifdef SDL_PLATFORM_MACOS
+static void kept_textures_destroy(void)
+{
+	for (int i = 0; i < 2; i++) {
+		if (kept_texture[i])
+			SDL_DestroyTexture(kept_texture[i]);
+		kept_texture[i] = NULL;
+		if (kept_buffer[i])
+			frame_buffer_release_osx(kept_buffer[i]);
+		kept_buffer[i] = NULL;
+	}
+}
+
+// Make the two textures, or none, and say which way frames are uploaded
+static void kept_textures_create(int width, int height)
+{
+	std::string why;
+	const char *e = getenv("SS_FRAME_TEXTURE");
+	kept_check = e && strcmp(e, "check") == 0;
+	if (e && strcmp(e, "lock") == 0)
+		why = "SS_FRAME_TEXTURE=lock";
+	else if (strcmp(SDL_GetRendererName(sdl_renderer), "metal") != 0)
+		why = "not the Metal renderer";
+	for (int i = 0; i < 2 && why.empty(); i++) {
+		kept_buffer[i] = frame_buffer_create_osx(width, height);
+		if (!kept_buffer[i]) {
+			why = "no pixel buffer";
+			break;
+		}
+		SDL_PropertiesID p = SDL_CreateProperties();
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_ARGB8888);
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, width);
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, height);
+		SDL_SetPointerProperty(p, SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER, kept_buffer[i]);
+		kept_texture[i] = SDL_CreateTextureWithProperties(sdl_renderer, p);
+		SDL_DestroyProperties(p);
+		if (!kept_texture[i]) {
+			why = std::string("no texture from a pixel buffer: ") + SDL_GetError();
+			break;
+		}
+		SDL_SetTextureBlendMode(kept_texture[i], SDL_BLENDMODE_NONE);
+		if (PrefsFindBool("scale_nearest"))
+			SDL_SetTextureScaleMode(kept_texture[i], SDL_SCALEMODE_NEAREST);
+		kept_whole[i] = true;
+	}
+	if (!why.empty())
+		kept_textures_destroy();
+	kept_next = 0;
+	kept_last = SDL_Rect{0, 0, 0, 0};
+	printf("Frame upload: %s%s%s\n", why.empty() ? (kept_check ? "pixel buffers, checked" : "pixel buffers") :
+		"SDL_LockTexture (", why.c_str(), why.empty() ? "" : ")");
+}
+#endif
+
 static void delete_sdl_video_surfaces()
 {
+#ifdef SDL_PLATFORM_MACOS
+	kept_textures_destroy();
+#endif
 	if (sdl_texture) {
 		SDL_DestroyTexture(sdl_texture);
 		sdl_texture = NULL;
 	}
-	
+
 	if (host_surface) {
 		if (host_surface == guest_surface) {
 			guest_surface = NULL;
@@ -948,17 +1348,24 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
 		}
 #endif
+		SDL_WindowFlags create_flags = window_flags;
 #ifdef ENABLE_SEAMLESS
 		if (seamless_mode) {
 			window_flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT;
 			SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+			create_flags = window_flags;
+			// Test switches from the environment, before the overlay is made:
+			// with nooverlay it is never shown at all
+			seamless::DebugSwitchesFromEnv();
+			if (seamless::debug_no_overlay)
+				create_flags |= SDL_WINDOW_HIDDEN;
 		}
 #endif
 		sdl_window = SDL_CreateWindow(
 			"",
 			m * window_width,
 			m * window_height,
-			window_flags);
+			create_flags);
 		if (!sdl_window) {
 			shutdown_sdl_video();
 			return NULL;
@@ -1083,9 +1490,166 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 	}
 	if (PrefsFindBool("scale_nearest"))
 		SDL_SetTextureScaleMode(sdl_texture, SDL_SCALEMODE_NEAREST);
+#ifdef SDL_PLATFORM_MACOS
+	kept_textures_create(width, height);
+#endif
 
     return guest_surface;
 }
+
+// Copy one rectangle of the frame into texture memory, dst being where its
+// top left pixel goes. In seamless mode, pixels outside guest windows become
+// fully transparent; mask is the seamless mask at this display's top left.
+static void upload_rect(const SDL_Rect &r, uint8 *dst, int dstPitch, const uint8 *mask, int mask_stride)
+{
+	const uint32_t *srcPixels = (const uint32_t *)((const uint8_t *)host_surface->pixels +
+		r.y * host_surface->pitch +
+		r.x * SDL_GetPixelFormatDetails(host_surface->format)->bytes_per_pixel);
+	uint32_t *dstPixels = (uint32_t *)dst;
+#ifdef VIDEO_CHROMAKEY
+	if (display_type == DISPLAY_CHROMAKEY && host_surface == guest_surface)
+		for (int y = 0; y < r.h; y++) {
+			for (int x = 0; x < r.w; x++) {
+				uint32 d = srcPixels[x];
+				dstPixels[x] = __builtin_bswap32(d | (d == VIDEO_CHROMAKEY ? 0 : 0xff)); // alpha value
+			}
+			srcPixels += host_surface->pitch >> 2;
+			dstPixels += dstPitch >> 2;
+		}
+	else
+#endif
+		if (host_surface == guest_surface)
+			for (int y = 0; y < r.h; y++) {
+				for (int x = 0; x < r.w; x++)
+					dstPixels[x] = __builtin_bswap32(srcPixels[x]);
+				srcPixels += host_surface->pitch >> 2;
+				dstPixels += dstPitch >> 2;
+			}
+		else
+			for (int y = 0; y < r.h; y++) {
+				memcpy(dstPixels, srcPixels, r.w << 2);
+				srcPixels += host_surface->pitch >> 2;
+				dstPixels += dstPitch >> 2;
+			}
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode) {
+		uint32_t *row = (uint32_t *)dst;
+		for (int y = 0; y < r.h; y++) {
+			const uint8 *m = mask ? mask + (size_t)(r.y + y) * mask_stride + r.x : NULL;
+			for (int x = 0; x < r.w; x++)
+				row[x] = (m && m[x]) ? (row[x] | 0xff000000) : 0;
+			row += dstPitch >> 2;
+		}
+	}
+#endif
+}
+
+#ifdef SDL_PLATFORM_MACOS
+// Whether a holds all of b
+static bool rect_holds(const SDL_Rect &a, const SDL_Rect &b)
+{
+	return b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h;
+}
+
+// SS_FRAME_TEXTURE=check: convert the whole frame again and compare the
+// pixel buffer just written with it. A pixel that differs is stale: the
+// frame changed after the compare that found this present's rectangle, as
+// with SDL_LockTexture. A pixel is wrong if it also differs from what
+// SDL_LockTexture would show, which is kept here in 'old' (restart: the
+// first present after the buffers were made, which writes the whole frame).
+// Not counted when OpenGL or RAVE wrote into the frame meanwhile (seq0 =
+// frame_write_seq before the upload): the frame changed under the upload.
+static void kept_check_frame(const uint8 *base, int pitch, const uint8 *mask, int mask_stride, uint32 seq0,
+	const SDL_Rect &rect, bool restart)
+{
+	static std::vector<uint8> want, old;
+	static uint64 presents, stale, stale_px, wrong, wrong_px, skipped, last_report;
+	const int w = host_surface->w, h = host_surface->h;
+	want.resize((size_t)pitch * h);
+	const SDL_Rect all = { 0, 0, w, h };
+	upload_rect(all, want.data(), pitch, mask, mask_stride);
+	if (restart || old.size() != want.size()) {
+		old = want;
+		fprintf(stderr, "frame-check: pixel buffers %dx%d, %d bytes a row\n", w, h, pitch);
+	} else
+		for (int y = rect.y; y < rect.y + rect.h; y++)
+			memcpy(&old[(size_t)y * pitch + rect.x * 4], &want[(size_t)y * pitch + rect.x * 4], (size_t)rect.w * 4);
+	uint64 n = 0, m = 0;
+	for (int y = 0; y < h; y++) {
+		const uint32_t *a = (const uint32_t *)(base + (size_t)y * pitch);
+		const uint32_t *b = (const uint32_t *)(want.data() + (size_t)y * pitch);
+		const uint32_t *o = (const uint32_t *)(old.data() + (size_t)y * pitch);
+		if (memcmp(a, b, (size_t)w * 4) != 0)
+			for (int x = 0; x < w; x++)
+				if (a[x] != b[x]) {
+					n++;
+					m += a[x] != o[x];
+				}
+	}
+	if ((seq0 & 1) || frame_write_seq.load() != seq0)
+		skipped++;
+	else {
+		presents++;
+		stale += n != 0;
+		stale_px += n;
+		wrong += m != 0;
+		wrong_px += m;
+	}
+	const uint64 t = SDL_GetTicks();
+	if (t - last_report >= 5000) {
+		fprintf(stderr, "frame-check at %.0fs: %llu presents; stale: %llu, %llu pixels; wrong: %llu, %llu pixels; "
+			"%llu not counted (a picture written meanwhile)\n", t / 1e3, (unsigned long long)presents,
+			(unsigned long long)stale, (unsigned long long)stale_px, (unsigned long long)wrong,
+			(unsigned long long)wrong_px, (unsigned long long)skipped);
+		presents = stale = stale_px = wrong = wrong_px = skipped = 0;
+		last_report = t;
+	}
+}
+
+// SS_FRAME_TEXTURE=check, window mode: every 5 seconds, read back what the
+// renderer drew from the pixel buffer and compare it with the frame. Only
+// where the window shows the frame one to one
+static void kept_check_readback(void)
+{
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		return;
+#endif
+	static uint64 last;
+	static std::vector<uint32_t> want;
+	const uint64 t = SDL_GetTicks();
+	if (t - last < 5000)
+		return;
+	last = t;
+	const uint32 seq0 = frame_write_seq.load();
+	SDL_Surface *got = SDL_RenderReadPixels(sdl_renderer, NULL);
+	SDL_Surface *g = got && got->format != SDL_PIXELFORMAT_ARGB8888 ? SDL_ConvertSurface(got, SDL_PIXELFORMAT_ARGB8888) : got;
+	const int w = host_surface->w, h = host_surface->h;
+	if (!g)
+		fprintf(stderr, "frame-readback at %.0fs: no read-back: %s\n", t / 1e3, SDL_GetError());
+	else if (g->w != w || g->h != h)
+		fprintf(stderr, "frame-readback at %.0fs: not compared: drawn %dx%d, frame %dx%d\n", t / 1e3, g->w, g->h, w, h);
+	else {
+		want.resize((size_t)w * h);
+		const SDL_Rect all = { 0, 0, w, h };
+		upload_rect(all, (uint8 *)want.data(), w * 4, NULL, 0);
+		uint64 n = 0;
+		for (int y = 0; y < h; y++) {
+			const uint32_t *a = (const uint32_t *)((const uint8 *)g->pixels + (size_t)y * g->pitch);
+			const uint32_t *b = want.data() + (size_t)y * w;
+			for (int x = 0; x < w; x++)
+				n += ((a[x] ^ b[x]) & 0xffffff) != 0;
+		}
+		const bool torn = (seq0 & 1) || frame_write_seq.load() != seq0;
+		fprintf(stderr, "frame-readback at %.0fs: %dx%d, %llu pixels differ%s\n", t / 1e3, w, h,
+			(unsigned long long)n, torn ? " (a picture was written meanwhile)" : "");
+	}
+	if (g && g != got)
+		SDL_DestroySurface(g);
+	if (got)
+		SDL_DestroySurface(got);
+}
+#endif
 
 static int present_sdl_video()
 {
@@ -1110,6 +1674,8 @@ static int present_sdl_video()
 	// This was added as part of a fix for https://github.com/DavidLudwig/macemu/issues/21
 	// "BasiliskII, Win32: resizing a window does not stretch "
 	SDL_assert(SDL_ThreadID() == sdl_renderer_thread_id);
+	frame_stats::Timer stats_present(frame_stats::PRESENT);
+	uint64 stats_t = frame_stats::now();
 
 	// Make sure the display's internal (to SDL, possibly the OS) buffer gets
 	// cleared.  Not doing so can, if and when letterboxing is applied (whereby
@@ -1117,17 +1683,21 @@ static int present_sdl_video()
 	// correction), the colored bars can be an unknown color.
 	SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 0);	// Use black
 	SDL_RenderClear(sdl_renderer);						// Clear the display
-	
+	frame_stats::add(frame_stats::CLEAR, stats_t);
+
 	// We're about to work with sdl_update_video_rect, so stop other threads from
 	// modifying it!
+	stats_t = frame_stats::now();
 	LOCK_PALETTE;
 	SDL_LockMutex(sdl_update_video_mutex);
+	frame_stats::add(frame_stats::LOCK_WAIT, stats_t);
     // Convert from the guest OS' pixel format, to the host OS' texture, if necessary.
     if (host_surface != guest_surface &&
 		host_surface != NULL &&
 		guest_surface != NULL)
 	{
 		SDL_Rect destRect = sdl_update_video_rect;
+		frame_stats::Timer stats_convert(frame_stats::CONVERT);
 		int result = SDL_BlitSurface(guest_surface, &sdl_update_video_rect, host_surface, &destRect);
 		if (!result) {
 			SDL_UnlockMutex(sdl_update_video_mutex);
@@ -1141,66 +1711,91 @@ static int present_sdl_video()
 #endif
 	
 	// Update the host OS' texture
-	uint32_t *dstPixels, *srcPixels = (uint32_t *)((uint8_t *)host_surface->pixels +
-		sdl_update_video_rect.y * host_surface->pitch +
-		sdl_update_video_rect.x * SDL_GetPixelFormatDetails(host_surface->format)->bytes_per_pixel);
-	int dstPitch;
-	if (!SDL_LockTexture(sdl_texture, &sdl_update_video_rect, (void **)&dstPixels, &dstPitch)) {
-		SDL_UnlockMutex(sdl_update_video_mutex);
-		return -1;
-	}
+	const SDL_Rect rect = sdl_update_video_rect;
+	const uint8 *mask = NULL;		// Seamless mode: the mask at this display's top left, or none
+	int mask_stride = 0;
 #ifdef ENABLE_SEAMLESS
-	uint32_t * const seamless_dst = dstPixels;
-#endif
-#ifdef VIDEO_CHROMAKEY
-	if (display_type == DISPLAY_CHROMAKEY && host_surface == guest_surface)
-		for (int y = 0; y < sdl_update_video_rect.h; y++) {
-			for (int x = 0; x < sdl_update_video_rect.w; x++) {
-				uint32 d = srcPixels[x];
-				dstPixels[x] = __builtin_bswap32(d | (d == VIDEO_CHROMAKEY ? 0 : 0xff)); // alpha value
-			}
-			srcPixels += host_surface->pitch >> 2;
-			dstPixels += dstPitch >> 2;
-		}
-	else
-#endif
-		if (host_surface == guest_surface)
-			for (int y = 0; y < sdl_update_video_rect.h; y++) {
-				for (int x = 0; x < sdl_update_video_rect.w; x++)
-					dstPixels[x] = __builtin_bswap32(srcPixels[x]);
-				srcPixels += host_surface->pitch >> 2;
-				dstPixels += dstPitch >> 2;
-			}
-		else
-			for (int y = 0; y < sdl_update_video_rect.h; y++) {
-				memcpy(dstPixels, srcPixels, sdl_update_video_rect.w << 2);
-				srcPixels += host_surface->pitch >> 2;
-				dstPixels += dstPitch >> 2;
-			}
-#ifdef ENABLE_SEAMLESS
-	// Seamless mode: pixels outside guest windows become fully transparent
 	if (seamless_mode) {
 		// The mask covers the canvas; this window shows the main display
-		const int mask_stride = seamless_canvas.empty() ? host_surface->w : seamless_cw;
-		const uint8 *mask = seamless::Mask();
+		mask_stride = seamless_canvas.empty() ? host_surface->w : seamless_cw;
+		mask = seamless::Mask();
 		if (!seamless_canvas.empty() && (host_surface->w != seamless_cmw || host_surface->h != seamless_cmh))
 			mask = NULL;			// The main display is changing size; the canvas follows at the next tick
 		if (mask)
 			mask += (size_t)seamless_my * mask_stride + seamless_mx;
-		const int mask_w = host_surface->w;
-		uint32_t *row = seamless_dst;
-		for (int y = 0; y < sdl_update_video_rect.h; y++) {
-			const uint8 *m = mask ? mask + (size_t)(sdl_update_video_rect.y + y) * mask_stride + sdl_update_video_rect.x : NULL;
-			for (int x = 0; x < sdl_update_video_rect.w; x++)
-				row[x] = (m && m[x]) ? (row[x] | 0xff000000) : 0;
-			row += dstPitch >> 2;
+	}
+#endif
+	SDL_Texture *texture = sdl_texture;
+	uint64 bytes = (uint64)rect.w * rect.h * 4;
+	const uint64 stats_faults = frame_stats::faults();
+	stats_t = frame_stats::now();
+#ifdef SDL_PLATFORM_MACOS
+	if (kept_texture[0]) {
+		const int i = kept_next;
+		int pitch;
+		uint8 *base = (uint8 *)frame_buffer_lock_osx(kept_buffer[i], &pitch);
+		if (!base) {
+			SDL_UnlockMutex(sdl_update_video_mutex);
+			return -1;
 		}
-
+		frame_stats::add(frame_stats::UP_LOCK, stats_t);
+		const uint64 stats_copy = frame_stats::now();
+		const uint32 seq0 = frame_write_seq.load();
+		bytes = 0;
+		auto put = [&](const SDL_Rect &r) {
+			upload_rect(r, base + (size_t)r.y * pitch + r.x * 4, pitch, mask, mask_stride);
+			bytes += (uint64)r.w * r.h * 4;
+		};
+		const bool restart = kept_whole[0] && kept_whole[1];
+		if (kept_whole[i]) {
+			put(SDL_Rect{0, 0, host_surface->w, host_surface->h});
+			kept_whole[i] = false;
+		} else if (SDL_RectEmpty(&kept_last) || rect_holds(rect, kept_last))
+			put(rect);
+		else if (rect_holds(kept_last, rect))
+			put(kept_last);
+		else {
+			// What the last present wrote into the other one, then this
+			// present's rectangle
+			put(kept_last);
+			put(rect);
+		}
+		if (kept_check)
+			kept_check_frame(base, pitch, mask, mask_stride, seq0, rect, restart);
+		frame_stats::add(frame_stats::UP_COPY, stats_copy);
+		const uint64 stats_unlock = frame_stats::now();
+		frame_buffer_unlock_osx(kept_buffer[i]);
+		frame_stats::add(frame_stats::UP_UNLOCK, stats_unlock);
+		kept_last = rect;
+		kept_next = i ^ 1;
+		texture = kept_texture[i];
+	} else
+#endif
+	{
+		uint8 *dst;
+		int pitch;
+		if (!SDL_LockTexture(sdl_texture, &rect, (void **)&dst, &pitch)) {
+			SDL_UnlockMutex(sdl_update_video_mutex);
+			return -1;
+		}
+		frame_stats::add(frame_stats::UP_LOCK, stats_t);
+		const uint64 stats_copy = frame_stats::now();
+		upload_rect(rect, dst, pitch, mask, mask_stride);
+		frame_stats::add(frame_stats::UP_COPY, stats_copy);
+		const uint64 stats_unlock = frame_stats::now();
+		SDL_UnlockTexture(sdl_texture);
+		frame_stats::add(frame_stats::UP_UNLOCK, stats_unlock);
+	}
+	frame_stats::add(frame_stats::UPLOAD, stats_t);
+	frame_stats::uploaded(bytes, stats_faults);
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode) {
 		// The overlay takes clicks where the mask is set, and in the
 		// padding above the guest menu bar. It may show anything anywhere
 		// (drag outlines, menus), so its shape is set solid, and changed
 		// only after the renderer has taken it over, which it does when
 		// it next presents: a new shape is left alone for one redraw.
+		const int mask_w = host_surface->w;
 		static int last_shape = -1;
 		SDL_Surface *shape = seamless::HostShape(sdl_window, true, seamless_shape_reset);
 		seamless_shape_reset = false;
@@ -1237,7 +1832,6 @@ static int present_sdl_video()
 		}
 	}
 #endif
-	SDL_UnlockTexture(sdl_texture);
 
     // We are done working with pixels in host_surface.  Reset sdl_update_video_rect, then let
     // other threads modify it, as-needed.
@@ -1248,6 +1842,7 @@ static int present_sdl_video()
     SDL_UnlockMutex(sdl_update_video_mutex);
 
     // Copy the texture to the display
+	stats_t = frame_stats::now();
 #ifdef ENABLE_SEAMLESS
 	if (seamless_mode && seamless_top > 0) {
 		// The guest menu bar is shorter than the host's. The rows above it
@@ -1257,23 +1852,30 @@ static int present_sdl_video()
 		const float out_w = (float)host_surface->w, out_h = (float)(host_surface->h + seamless_top);
 		const float top = (float)seamless_top;
 		const SDL_FRect dst = { 0, top, out_w, out_h - top };
-		if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, &dst))
+		if (!SDL_RenderTexture(sdl_renderer, texture, NULL, &dst))
 			return -1;
 		const SDL_FRect band = { 0, 0, out_w, top };
 		SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
 		SDL_RenderFillRect(sdl_renderer, &band);
 	} else
 #endif
-    if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, NULL)) {
+    if (!SDL_RenderTexture(sdl_renderer, texture, NULL, NULL)) {
 		return -1;
 	}
 #ifdef ENABLE_SEAMLESS
 	if (seamless_mode)
 		seamless_draw_blank_menubar(host_surface->w, host_surface->h);
 #endif
+	frame_stats::add(frame_stats::RENDER, stats_t);
+#ifdef SDL_PLATFORM_MACOS
+	if (kept_check && texture != sdl_texture)
+		kept_check_readback();
+#endif
 
     // Update the display
+	stats_t = frame_stats::now();
 	SDL_RenderPresent(sdl_renderer);
+	frame_stats::add(frame_stats::RENDER_PRESENT, stats_t);
     
     // Indicate success to the caller!
     return 0;
@@ -1527,12 +2129,87 @@ void driver_base::toggle_mouse_grab(void)
 // main thread gets to it, so a grab and a release in quick succession end
 // right; not waited for, as the main thread may itself be waiting for the
 // redraw thread.
+#ifdef ENABLE_SEAMLESS
+// Seamless mode has many windows, and SDL keeps relative mode per window,
+// in force while that window has the keyboard focus. A grab has to hold
+// whichever of ours the user is in, so it goes on all of them; the VBL tick
+// calls this too, for windows made while the mouse is grabbed. Main thread.
+static void seamless_relative_everywhere(bool on)
+{
+	int n = 0, changed = 0;
+	SDL_Window **ws = SDL_GetWindows(&n);
+	if (!ws)
+		return;
+	for (int i = 0; i < n; i++)
+		if (SDL_GetWindowRelativeMouseMode(ws[i]) != on) {
+			SDL_SetWindowRelativeMouseMode(ws[i], on);
+			changed++;
+		}
+	SDL_free(ws);
+	if (changed)
+		seamless::DebugLog("mouse: relative mode %s for %d of our %d windows", on ? "on" : "off", changed, n);
+}
+#endif
+
 static void SDLCALL apply_mouse_grab(void *)
 {
 	if (!sdl_window)
 		return;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		seamless_relative_everywhere(mouse_grabbed);
+	else
+#endif
 	SDL_SetWindowRelativeMouseMode(sdl_window, mouse_grabbed);
 	set_window_name();
+}
+
+// For testctl: the grab as it is (bit 0 grabbed, bit 1 let go with the
+// hotkey), and letting go as the hotkey does
+int VideoMouseGrabState(void)
+{
+	return (mouse_grabbed ? 1 : 0) | (mouse_let_go_by_hand ? 2 : 0);
+}
+
+void VideoMouseLetGo(void)
+{
+	mouse_let_go_by_hand = true;
+}
+
+// For testctl: whether SDL shows the host cursor over our windows
+int VideoHostCursorShown(void)
+{
+	return SDL_CursorVisible() ? 1 : 0;
+}
+
+// The hotkey: grab the mouse, or let go. In seamless mode the host cursor is
+// the guest's own, and a grab hides it and holds it still, leaving nothing on
+// screen to show where the guest's pointer is. So there the hotkey only lets
+// go, unless a program has replaced the ADB mouse handler: it reads the mouse
+// itself (and draws its own pointer, if any), and is grabbed again after a
+// let-go. Window mode grabs as before: the guest draws its cursor in the
+// window then. Redraw thread, where the events are handled.
+static void hotkey_mouse_grab(void)
+{
+	if (!drv)
+		return;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode && !mouse_grabbed && !ADBMouseHandlerReplaced()) {
+		fprintf(stderr, "Mouse: not grabbed: in seamless mode the hotkey grabs only for a program that reads the mouse itself\n");
+		seamless::DebugLog("mouse: hotkey: not grabbed, as no program has replaced the mouse handler");
+		return;
+	}
+#endif
+	drv->toggle_mouse_grab();
+	mouse_let_go_by_hand = !mouse_grabbed;
+}
+
+// For testctl: press the hotkey, at the redraw thread's next refresh
+static volatile bool hotkey_grab_requested = false;
+
+void VideoMouseHotkey(void)
+{
+	hotkey_grab_requested = true;
 }
 
 static void update_mouse_grab()
@@ -1765,6 +2442,22 @@ bool VideoInit(bool classic)
 			seamless_mode = true;
 			seamless_per_window = strncmp(mode_str, "seamless/overlay", 16) != 0;
 			seamless::SetPerWindow(seamless_per_window);
+#ifdef SDL_PLATFORM_MACOS
+			// Without "displays N" the guest gets one display per host
+			// display, up to four, as there are now: the name registry
+			// that gives the guest its displays is built once, at startup.
+			// (macOS only: other hosts have not shown the others yet.)
+			if (seamless_per_window && PrefsFindInt32("displays") == 0) {
+				int n = 0;
+				SDL_DisplayID *ids = SDL_GetDisplays(&n);
+				SDL_free(ids);
+				if (n > 4)
+					n = 4;
+				if (n > 1)
+					PrefsReplaceInt32("displays", n);
+				seamless::DebugLog("displays: %d on the host, so %d for the guest (prefs item \"displays\" not given)", n, n > 1 ? n : 1);
+			}
+#endif
 			display_type = DISPLAY_CHROMAKEY;
 			default_width = sdl_display_width();
 			default_height = sdl_display_height();
@@ -2090,6 +2783,116 @@ static bool is_fullscreen(SDL_Window * window)
 }
 
 #if defined(SHEEPSHAVER) && defined(ENABLE_SEAMLESS)
+// A display after the first at 1 to 16 bits: bring its part of the canvas up
+// to date. Only the rows that differ from the shadow are converted, and in
+// them only the pixels from the first byte that differs to the last. All of
+// it after the canvas has been laid out anew, and at 1 to 8 bits after the
+// guest has set the display's colours. x0..x1 and y0..y1 grow to take in
+// what changed, in the display's own coordinates.
+static void seamless_convert_extra(const SeamlessExtra &e, const uint8 *src, int &x0, int &x1, int &y0, int &y1)
+{
+	extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
+	SeamlessShadow &s = seamless_shadow[e.index];
+	const size_t size = (size_t)e.row_bytes * e.h;
+	bool all = s.layout != seamless_canvas_layouts || s.raw.size() != size;
+	if (all) {
+		s.raw.assign(size, 0);
+		s.layout = seamless_canvas_layouts;
+	}
+	const int bits = 1 << (e.depth_mode - APPLE_1_BIT);		// 1, 2, 4, 8 or 16
+	if (bits <= 8) {
+		int row_bytes = 0;
+		if (all || VideoExtraColours(e.index, row_bytes, NULL) != s.pal_gen) {
+			rgb_color p[256];
+			s.pal_gen = VideoExtraColours(e.index, row_bytes, p);
+			for (int k = 0; k < 256; k++) {
+				uint8 *c = (uint8 *)&s.pal[k];
+				c[0] = 0; c[1] = p[k].red; c[2] = p[k].green; c[3] = p[k].blue;
+			}
+			all = true;
+		}
+	}
+	const int used = (e.w * bits + 7) / 8;		// Bytes of a row that hold pixels
+	const int per = bits <= 8 ? 8 / bits : 1, mask = (1 << bits) - 1;
+	uint8 *raw = &s.raw[0];
+	for (int y = 0; y < e.h; y++, src += e.row_bytes, raw += e.row_bytes) {
+		int l = 0, r = used - 1;
+		if (!all) {
+			if (memcmp(raw, src, used) == 0)
+				continue;
+			while (raw[l] == src[l]) l++;
+			while (raw[r] == src[r]) r--;
+		}
+		memcpy(raw + l, src + l, r - l + 1);
+		// The pixels those bytes hold
+		const int l_px = l * 8 / bits, r_px = std::min(e.w - 1, (r * 8 + 7) / bits);
+		uint32 *dst = &seamless_canvas[(size_t)(e.y + y) * seamless_cw + e.x];
+		if (bits == 16) {						// xRRRRRGG GGGBBBBB, big-endian
+			for (int x = l_px; x <= r_px; x++) {
+				const int v = (raw[x * 2] << 8) | raw[x * 2 + 1];
+				const int cr = (v >> 10) & 0x1f, cg = (v >> 5) & 0x1f, cb = v & 0x1f;
+				uint8 *c = (uint8 *)(dst + x);
+				c[0] = 0;
+				c[1] = (cr << 3) | (cr >> 2);	// As SDL widens 5 bits for the first display
+				c[2] = (cg << 3) | (cg >> 2);
+				c[3] = (cb << 3) | (cb >> 2);
+			}
+		} else									// Indexed, the leftmost pixel in the high bits
+			for (int x = l_px; x <= r_px; x++)
+				dst[x] = s.pal[(raw[x / per] >> ((per - 1 - x % per) * bits)) & mask];
+		if (l_px < x0) x0 = l_px;
+		if (r_px > x1) x1 = r_px;
+		if (y < y0) y0 = y;
+		y1 = y;
+	}
+}
+
+// Test channel (testctl "xd N canvas"): what the host is given for display
+// 'index' (1 to 3), its part of the canvas, as a PPM file. Taken on the
+// emulation thread at its next frame; the caller, on another thread, waits.
+// Returns 0, or less when it could not be taken.
+static std::atomic<int> seamless_shot_index(0);	// 0: nothing asked
+static std::atomic<int> seamless_shot_result(0);	// 1 while it is to be taken
+static char seamless_shot_path[1024];
+int seamless_canvas_shot(int index, const char *path)
+{
+	if (index < 1 || index > 3 || seamless_shot_index.load())
+		return -1;
+	snprintf(seamless_shot_path, sizeof(seamless_shot_path), "%s", path);
+	seamless_shot_result = 1;
+	seamless_shot_index = index;
+	for (int i = 0; i < 300 && seamless_shot_result.load() == 1; i++)
+		SDL_Delay(10);
+	int asked = index;
+	if (seamless_shot_index.compare_exchange_strong(asked, 0))
+		return -2;								// No frame came
+	return seamless_shot_result;
+}
+static void seamless_canvas_shot_take(void)
+{
+	const int index = seamless_shot_index.load();
+	if (!index)
+		return;
+	int result = -3;							// Not on the canvas
+	for (size_t i = 0; i < seamless_extras.size(); i++) {
+		const SeamlessExtra &e = seamless_extras[i];
+		if (e.index != index)
+			continue;
+		FILE *f = fopen(seamless_shot_path, "wb");
+		result = -4;
+		if (!f)
+			break;
+		fprintf(f, "P6\n%d %d\n255\n", e.w, e.h);
+		for (int y = 0; y < e.h; y++)
+			for (int x = 0; x < e.w; x++)
+				fwrite((const uint8 *)&seamless_canvas[(size_t)(e.y + y) * seamless_cw + e.x + x] + 1, 1, 3, f);
+		result = fclose(f) == 0 ? 0 : -4;
+		break;
+	}
+	seamless_shot_index = 0;					// First: the caller then knows it was taken
+	seamless_shot_result = result;
+}
+
 // Per-window mode: update the host windows from the current frame
 static void seamless_host_frame(bool have_dirty)
 {
@@ -2106,14 +2909,33 @@ static void seamless_host_frame(bool have_dirty)
 	}
 
 	// Bring the canvas up to date. The other displays first: their frames
-	// are compared with it row by row.
+	// are compared with it row by row. SheepRazor: less often while they
+	// stay the same, but always when the canvas has just been laid out, or
+	// the guest has set the colours of one at 1 to 8 bits: a fade on it is
+	// known without a compare, and starts at once.
 	const int cw = seamless_cw;
 	SDL_Rect changed[4];
+	static QuietCompare quiet;
+	extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
+	bool colours = false;
 	for (size_t i = 0; i < seamless_extras.size(); i++) {
+		const SeamlessExtra &e = seamless_extras[i];
+		int row_bytes;
+		if (e.depth_mode <= APPLE_8_BIT && VideoExtraColours(e.index, row_bytes, NULL) != seamless_shadow[e.index].pal_gen)
+			colours = true;
+	}
+	const bool compare = quiet.due() || seamless_canvas_stale || colours;
+	bool extras_changed = false;
+	for (size_t i = 0; i < seamless_extras.size(); i++) {
+		changed[i] = SDL_Rect{0, 0, 0, 0};
+		if (!compare)
+			continue;
 		const SeamlessExtra &e = seamless_extras[i];
 		const uint8 *src = Mac2HostAddr(e.base);
 		int x0 = e.w, x1 = -1, y0 = e.h, y1 = -1;
-		for (int y = 0; y < e.h; y++, src += (size_t)e.w * 4) {
+		if (e.depth_mode != APPLE_32_BIT)
+			seamless_convert_extra(e, src, x0, x1, y0, y1);
+		else for (int y = 0; y < e.h; y++, src += e.row_bytes) {
 			uint32 *dst = &seamless_canvas[(size_t)(e.y + y) * cw + e.x];
 			if (memcmp(dst, src, (size_t)e.w * 4) == 0)
 				continue;
@@ -2127,8 +2949,14 @@ static void seamless_host_frame(bool have_dirty)
 			if (y < y0) y0 = y;
 			y1 = y;
 		}
-		changed[i] = y1 < 0 ? SDL_Rect{0, 0, 0, 0} : SDL_Rect{e.x + x0, e.y + y0, x1 - x0 + 1, y1 - y0 + 1};
+		if (y1 >= 0) {
+			changed[i] = SDL_Rect{e.x + x0, e.y + y0, x1 - x0 + 1, y1 - y0 + 1};
+			extras_changed = true;
+		}
 	}
+	if (compare)
+		quiet.result(extras_changed);
+	seamless_canvas_shot_take();
 	// The main display: what the host surface is known to have new
 	// (not while it is changing size: the canvas is laid out again at the next tick)
 	if (host_surface->w != seamless_cmw || host_surface->h != seamless_cmh)
@@ -2228,6 +3056,7 @@ static void seamless_update_displays(void)
 	extern int VideoExtraCount(void);
 	extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
 	extern void VideoExtraSize(int index, int w, int h);
+	extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
 	const VIDEO_MODE &mode = drv->mode;
 	const int mw = VIDEO_MODE_X, mh = VIDEO_MODE_Y;
 	std::vector<SeamlessExtra> ex;
@@ -2258,6 +3087,16 @@ static void seamless_update_displays(void)
 			SDL_Rect hr;
 			int top = 0;
 			const bool have_host = seamless_host_display(i, hr, top);
+			// While desktop mode lasts, the host gives another display's menu
+			// bar as a row shorter (32 rows for 33 on a built-in display with a
+			// notch) and puts it back on the way out: the guest's display would
+			// be resized and moved twice for each Ctrl-F2. The height it had
+			// before desktop mode holds until desktop mode is over.
+			static int kept_top[4] = { -1, -1, -1, -1 };
+			if (seamless::space_mode && kept_top[i] >= 0)
+				top = kept_top[i];
+			else if (have_host)
+				kept_top[i] = top;
 			// Is it there on the host? If not, the guest's Display Manager
 			// is asked to switch it off (which moves the windows on it to
 			// another display), and on again when a host display comes.
@@ -2289,8 +3128,13 @@ static void seamless_update_displays(void)
 					main_l = gd[k].left; main_t = gd[k].top;
 				}
 			}
-			if (!g || !g->active || g->base != base || g->depth != 32 || g->right - g->left != w || g->bottom - g->top != h
-			 || w != want_w || h != want_h)
+			// The guest's view of it at the driver's depth and row length,
+			// as the frame is read: during a change of depth the two differ
+			int row_bytes = 0;
+			VideoExtraColours(i, row_bytes, NULL);
+			if (!g || !g->active || g->base != base || depth < APPLE_1_BIT || depth > APPLE_32_BIT
+			 || g->depth != 1 << (depth - APPLE_1_BIT) || g->row_bytes != row_bytes
+			 || g->right - g->left != w || g->bottom - g->top != h || w != want_w || h != want_h)
 				continue;				// Not there, or not as it will be
 			// Where it should be: as the host's displays lie to each other
 			const int tx = hr.x - seamless_layout.x, ty = hr.y + top - (seamless_layout.y + seamless_top);
@@ -2301,7 +3145,7 @@ static void seamless_update_displays(void)
 				seamless::RequestDisplayCall(1, refnum, tx, ty);
 				seamless::DebugLog("display %d: the guest has it at %d,%d; asked to move it to %d,%d", i + 1, g->left, g->top, tx, ty);
 			}
-			const SeamlessExtra e = { i, g->left, g->top, w, h, base, hr.x, hr.y + top, top };
+			const SeamlessExtra e = { i, g->left, g->top, w, h, base, hr.x, hr.y + top, top, depth, row_bytes };
 			ex.push_back(e);
 		}
 	}
@@ -2329,6 +3173,7 @@ static void seamless_update_displays(void)
 	if (same)
 		return;
 	seamless_extras = ex;
+	seamless_canvas_layouts++;					// The others' shadows count no more
 	seamless_mx = -x0; seamless_my = -y0;
 	seamless_cmw = mw; seamless_cmh = mh;
 	if (ex.empty()) {
@@ -2341,7 +3186,7 @@ static void seamless_update_displays(void)
 		seamless_canvas_stale = true;
 		seamless::DebugLog("displays: %d, canvas %dx%d, main display at %d,%d on it", (int)ex.size() + 1, seamless_cw, seamless_ch, seamless_mx, seamless_my);
 		for (size_t i = 0; i < ex.size(); i++)
-			seamless::DebugLog("  display %d: %dx%d at %d,%d on the canvas, on the host at %d,%d", ex[i].index + 1, ex[i].w, ex[i].h, ex[i].x, ex[i].y, ex[i].host_x, ex[i].host_y);
+			seamless::DebugLog("  display %d: %dx%d at %d,%d on the canvas, on the host at %d,%d; depth mode %02x, %d bytes a row", ex[i].index + 1, ex[i].w, ex[i].h, ex[i].x, ex[i].y, ex[i].host_x, ex[i].host_y, ex[i].depth_mode, ex[i].row_bytes);
 	}
 	update_sdl_video(NULL, 0, 0, mw, mh);		// The overlay's mask is laid out anew
 }
@@ -2541,14 +3386,64 @@ static void seamless_tick(void)
 	//   0 not in a Space, 1 entering or in it, 2 leaving it
 	static int space_state = 0, space_ticks = 0;
 	static bool space_seen = false;
+	static int redraw_again = 0;			// Ticks to a second full redraw of the overlay
 #ifdef SDL_PLATFORM_MACOS
 	if (seamless_per_window) {
 		extern int seamless_window_state(SDL_Window *window);
 		extern void seamless_overlay_prepare_space(SDL_Window *window);
 		extern void seamless_overlay_toggle_space(SDL_Window *window);
+		extern void seamless_overlay_restore(SDL_Window *window);
+		extern void seamless_overlay_describe(SDL_Window *window, char *buf, size_t size);
+		static int describe_in = 0;			// Ticks to a second look at the overlay after coming back
 		const bool in_space = (seamless_window_state(sdl_window) & 8) != 0;
+		// A program that takes the whole screen, such as a full-screen
+		// game, hides the guest's menu bar: desktop mode for as long as it
+		// is hidden (see AutoDesktop). (The guest also sets its height to
+		// 0 while a contextual menu is open.) The height read is the
+		// current process's, and background processes get short turns:
+		// AutoDesktop leaves out short runs. The test switch stands in
+		// for the application being active, and keeps the Space away.
+		{
+			static bool pref_read = false;
+			if (!pref_read) {
+				pref_read = true;
+				seamless::auto_desktop.Enable(PrefsFindBool("autodesktop"));
+			}
+			const bool hidden = seamless_mbar_up == seamless::ResetCount() + 1
+				&& ReadMacInt16(0x0baa) == 0 && !seamless::MenuOpen();
+			const bool settled = (space_state == 0 || (space_state == 1 && space_seen))
+				&& (seamless_app_active() || seamless::debug_space) && !seamless::GuestButtonDown();
+			const bool was_owned = seamless::auto_desktop.Owned();
+			const int turn = seamless::auto_desktop.Tick(hidden, seamless::ShowDesktop(), settled);
+			if (turn) {
+				seamless::DebugLog(turn > 0 ? "desktop mode: on, for a program that hides the guest's menu bar"
+					: "desktop mode: off, the guest's menu bar is back");
+				seamless::SetShowDesktop(turn > 0);
+			} else if (was_owned && !seamless::auto_desktop.Owned())
+				seamless::DebugLog("desktop mode: turned off by the user or the host; not on again until the guest's menu bar is back");
+		}
 		const bool want_space = seamless::ShowDesktop();
-		if (space_state == 0 && want_space && seamless_app_active()) {
+		// Out of the Space: through SDL if SDL has the window full-screen
+		// (it would otherwise take it back there), else as the window's own
+		// button does
+		auto leave = []() {
+			if (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_FULLSCREEN)
+				SDL_SetWindowFullscreen(sdl_window, false);
+			else
+				seamless_overlay_toggle_space(sdl_window);
+		};
+		if (space_state == 0 && in_space) {
+			// Full-screen without desktop mode (a direct toggle that came
+			// late, or something else): not where the overlay belongs
+			char desc[256];
+			seamless_overlay_describe(sdl_window, desc, sizeof(desc));
+			seamless::DebugLog("desktop mode: the overlay is in a full-screen Space without desktop mode (%s); taking it out", desc);
+			seamless_overlay_prepare_space(sdl_window);	// Until it is out: not above the host menu bar
+			seamless::SetShowDesktop(false);
+			leave();
+			space_state = 2;
+			space_ticks = 0;
+		} else if (space_state == 0 && want_space && seamless_app_active() && !seamless::debug_space) {
 			seamless::DebugLog("desktop mode: entering a full-screen Space");
 			seamless_overlay_prepare_space(sdl_window);
 			SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY, "0");	// The guest has a menu bar of its own
@@ -2561,7 +3456,9 @@ static void seamless_tick(void)
 			if (in_space && !space_seen) {
 				space_seen = true;
 				seamless_shape_reset = true;
-				seamless::DebugLog("desktop mode: in the Space after %d ticks", space_ticks);
+				char desc[256];
+				seamless_overlay_describe(sdl_window, desc, sizeof(desc));
+				seamless::DebugLog("desktop mode: in the Space after %d ticks; overlay: %s", space_ticks, desc);
 			}
 			if (!space_seen && space_ticks == 120) {
 				// SDL did something else (a window covering the screen); ask the window itself
@@ -2574,23 +3471,63 @@ static void seamless_tick(void)
 				seamless::DebugLog("desktop mode: leaving the Space (%s)", !want_space ? "asked to" : space_seen ? "the window left it" : "it was never entered");
 				seamless::SetShowDesktop(false);
 				if (in_space)
-					SDL_SetWindowFullscreen(sdl_window, false);
+					leave();
 				space_state = 2;
 				space_ticks = 0;
 			}
 		} else if (space_state == 2) {
 			space_ticks++;
-			if (in_space && space_ticks == 180) {
-				seamless::DebugLog("desktop mode: still in the Space, toggling the window directly");
-				seamless_overlay_toggle_space(sdl_window);
+			if (in_space && space_ticks % 180 == 0) {
+				// Still there: ask again, and again, for as long as it takes
+				// (it used to be asked once; an overlay that stayed full-screen
+				// kept desktop mode on with no way out)
+				if (space_ticks <= 900) {
+					char desc[256];
+					seamless_overlay_describe(sdl_window, desc, sizeof(desc));
+					seamless::DebugLog("desktop mode: still in the Space after %d ticks, asking again (%s)", space_ticks, desc);
+				}
+				if (space_ticks % 360 == 0)
+					seamless_overlay_toggle_space(sdl_window);
+				else
+					leave();
 			}
-			if (!in_space && space_ticks > 30) {
-				seamless::DebugLog("desktop mode: back after %d ticks", space_ticks);
+			// Back once the window has been out of it a while: the host's
+			// animation back to the desktop takes about half a second, and
+			// windows shown before it is over can end up in the Space
+			if (!in_space && space_ticks > 45) {
 				space_state = 0;
+				seamless_overlay_restore(sdl_window);
+				seamless_setup_overlay(sdl_window);
+				char desc[256];
+				seamless_overlay_describe(sdl_window, desc, sizeof(desc));
+				seamless::DebugLog("desktop mode: back after %d ticks; overlay: %s; SDL full-screen flag %d", space_ticks, desc,
+					(SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_FULLSCREEN) ? 1 : 0);
+				// Where and how big it belongs (the host may have kept the
+				// window below its menu bar, or at another size, on the way
+				// out), and drawn anew in full: what was drawn on the way out
+				// went to a window still changing
+				int ow = 0, oh = 0;
+				SDL_GetWindowSize(sdl_window, &ow, &oh);
+				if (ow != seamless_layout.w || oh != seamless_layout.h + seamless_top) {
+					seamless::DebugLog("desktop mode: overlay is %dx%d, belongs %dx%d", ow, oh, seamless_layout.w, seamless_layout.h + seamless_top);
+					SDL_SetWindowSize(sdl_window, seamless_layout.w, seamless_layout.h + seamless_top);
+				}
+				SDL_SetWindowPosition(sdl_window, seamless_layout.x, seamless_layout.y);
 				seamless_shape_reset = true;
+				const VIDEO_MODE &mode = drv->mode;
+				update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
+				redraw_again = 15;
+				seamless::HostReplaceAll();
+				describe_in = 60;
 			}
 		}
+		if (describe_in > 0 && --describe_in == 0) {
+			char desc[256];
+			seamless_overlay_describe(sdl_window, desc, sizeof(desc));
+			seamless::DebugLog("desktop mode: a second after coming back, overlay: %s; app %s", desc, seamless_app_active() ? "active" : "inactive");
+		}
 		seamless::space_mode = space_state != 0;
+		seamless_space_reached = space_state == 1 && space_seen;
 	}
 #endif
 	if (space_state != 0)
@@ -2614,7 +3551,6 @@ static void seamless_tick(void)
 	// was drawn to it meanwhile is lost. Redraw it all when it comes back.
 	static bool was_active = false;
 	const bool active = seamless_app_active();
-	static int redraw_again = 0;
 	if (active && !was_active) {
 		seamless_shape_reset = true;		// The window was hidden and is shown again
 		update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
@@ -2710,8 +3646,12 @@ static void seamless_tick(void)
 	 && (space_state == 0 || seamless_app_active()))
 		drv->mouse_moved(ti.guest_x + seamless::OriginX(), ti.guest_y + seamless::OriginY());
 
-	// Applied on every tick (see HostClickThrough for why)
-	seamless::HostClickThrough(sdl_window, !opaque);
+	// Applied on every tick (see HostClickThrough for why). While the mouse
+	// is grabbed the overlay takes every press over the main display: the
+	// hidden host pointer stands still, and a press let through there would
+	// land in whatever is under it, perhaps another application.
+	seamless::HostClickThrough(sdl_window, !opaque && !mouse_grabbed);
+	seamless_relative_everywhere(mouse_grabbed);
 
 	// A right button press on its way to the guest as Control-click
 	if (!seamless_right_queue.empty()) {
@@ -2754,6 +3694,7 @@ void VideoVBL(void)
 	// Emergency quit requested? Then quit
 	if (emerg_quit)
 		QuitEmulator();
+	frame_stats::Timer stats_vbl(frame_stats::VBL);
 
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY)
@@ -2772,16 +3713,20 @@ void VideoVBL(void)
 
 	// Temporarily give up frame buffer lock (this is the point where
 	// we are suspended when the user presses Ctrl-Tab)
+	uint64 stats_t = frame_stats::now();
 	UNLOCK_FRAME_BUFFER;
 	LOCK_FRAME_BUFFER;
+	frame_stats::add(frame_stats::FB_LOCK, stats_t);
 
 	// Execute video VBL
+	stats_t = frame_stats::now();
 	if (private_data != NULL && private_data->interruptsEnabled)
 		VSLDoInterruptService(private_data->vslServiceID);
 	{
 		extern void VideoConnectInterrupt(void);
 		VideoConnectInterrupt();
 	}
+	frame_stats::add(frame_stats::VBL_SERVICE, stats_t);
 }
 #else
 void VideoInterrupt(void)
@@ -3102,7 +4047,9 @@ void video_set_cursor(void)
 		SDL_DestroyCursor(sdl_cursor);
 		sdl_cursor = MagCursor(true);
 		if (sdl_cursor) {
-			private_data == NULL || private_data->cursorVisible ? SDL_ShowCursor() : SDL_HideCursor();
+			// Shown while the guest shows it on any of its displays: on
+			// another display than the first, the first has it hidden
+			private_data == NULL || VideoCursorShown() ? SDL_ShowCursor() : SDL_HideCursor();
 			SDL_SetCursor(sdl_cursor);
 
 			// XXX Windows apparently needs an extra mouse event to
@@ -3350,8 +4297,7 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 			switch (key.key) {
 				case SDLK_F5: {
 					if (is_hotkey_down(key) && !PrefsFindBool("hardcursor")) {
-						drv->toggle_mouse_grab();
-						mouse_let_go_by_hand = !mouse_grabbed;
+						hotkey_mouse_grab();
 						return EVENT_DROP_FROM_QUEUE;
 					}
 				} break;
@@ -3375,6 +4321,7 @@ static void handle_events(void)
 	int n_events;
 
 	while ((n_events = SDL_PeepEvents(events, n_max_events, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST)) > 0) {
+		SDL_AddAtomicInt(&host_input_count, 1);
 		for (int i = 0; i < n_events; i++) {
 			SDL_Event & event = events[i];
 			
@@ -3384,7 +4331,7 @@ static void handle_events(void)
 			case SDL_EVENT_MOUSE_BUTTON_DOWN: {
 				unsigned int button = event.button.button;
 #ifdef ENABLE_SEAMLESS
-				if (seamless_mode) {
+				if (seamless_mode && !mouse_grabbed) {	// (grabbed, every press is the program's, as in a window)
 					// A press away from everything the guest shows is not for
 					// the guest (seen when the overlay took a click it was
 					// supposed to let through)
@@ -3400,10 +4347,11 @@ static void handle_events(void)
 					// whole guest screen is away in its Space: the user is
 					// back on the ordinary desktop, where the overlay (drag
 					// outlines, menus) is needed. End desktop mode.
-					// (A window the guest opens or resizes meanwhile comes
-					// up on the Space the user is on, over the guest screen:
-					// a press in it there is an ordinary one.)
-					if (seamless::space_mode && event.button.windowID != SDL_GetWindowID(sdl_window)
+					// (A window the guest opens meanwhile is held back until
+					// desktop mode is over; see HostFrame.)
+					// (Not while the Space is on its way in: a press then is
+					// no sign the user has gone back)
+					if (seamless::space_mode && seamless_space_reached && event.button.windowID != SDL_GetWindowID(sdl_window)
 					 && !seamless_window_on_active_space(sdl_window)) {
 						seamless::DebugLog("desktop mode: press in a guest window on another Space, leaving");
 						seamless::SetShowDesktop(false);
@@ -3753,9 +4701,12 @@ static void update_display_static(driver_base *drv)
 
 // Static display update (fixed frame rate, bounding boxes based)
 // XXX use NQD bounding boxes to help detect dirty areas?
-static void update_display_static_bbox(driver_base *drv)
+static uint64 compare_copied;			// Bytes the last compare copied (frame_stats)
+
+static bool update_display_static_bbox(driver_base *drv)
 {
 	const VIDEO_MODE &mode = drv->mode;
+	compare_copied = 0;
 	bool blit = (int)VIDEO_MODE_DEPTH == VIDEO_DEPTH_16BIT;
 
 	// Allocate bounding boxes for SDL_UpdateRects()
@@ -3772,11 +4723,26 @@ static void update_display_static_bbox(driver_base *drv)
 	// Update the surface from Mac screen
 	const uint32 bytes_per_row = VIDEO_MODE_ROW_BYTES;
 	const uint32 bytes_per_pixel = bytes_per_row / VIDEO_MODE_X;
+	const uint32 line_bytes = VIDEO_MODE_X * bytes_per_pixel;
 	const uint32 dst_bytes_per_row = drv->s->pitch;
 	for (uint32 y = 0; y < VIDEO_MODE_Y; y += N_PIXELS) {
 		uint32 h = N_PIXELS;
 		if (h > VIDEO_MODE_Y - y)
 			h = VIDEO_MODE_Y - y;
+		// SheepRazor: most lines are unchanged from one refresh to the
+		// next. One compare per whole line finds the changed lines of this
+		// band, 1.4 to 2 times faster on a performance core than the
+		// compares per box piece below (more on an efficiency core); those
+		// then look only at the lines from the first changed one to the
+		// last. The guest draws meanwhile, so the line found changed first
+		// can be the same again by the time the last is looked for.
+		uint32 j0 = y, j1 = y + h;
+		while (j0 < j1 && memcmp(&the_buffer[j0 * bytes_per_row], &the_buffer_copy[j0 * bytes_per_row], line_bytes) == 0)
+			j0++;
+		if (j0 == j1)
+			continue;
+		while (j1 > j0 + 1 && memcmp(&the_buffer[(j1 - 1) * bytes_per_row], &the_buffer_copy[(j1 - 1) * bytes_per_row], line_bytes) == 0)
+			j1--;
 		for (uint32 x = 0; x < VIDEO_MODE_X; x += N_PIXELS) {
 			uint32 w = N_PIXELS;
 			if (w > VIDEO_MODE_X - x)
@@ -3784,13 +4750,14 @@ static void update_display_static_bbox(driver_base *drv)
 			const int xs = w * bytes_per_pixel;
 			const int xb = x * bytes_per_pixel;
 			bool dirty = false;
-			for (uint32 j = y; j < (y + h); j++) {
+			for (uint32 j = j0; j < j1; j++) {
 				const uint32 yb = j * bytes_per_row;
 				const uint32 dst_yb = j * dst_bytes_per_row;
 				if (memcmp(&the_buffer[yb + xb], &the_buffer_copy[yb + xb], xs) != 0) {
 					memcpy(&the_buffer_copy[yb + xb], &the_buffer[yb + xb], xs);
 					if (blit) Screen_blit((uint8 *)drv->s->pixels + dst_yb + xb, the_buffer + yb + xb, xs);
 					dirty = true;
+					compare_copied += xs;
 				}
 			}
 			if (dirty) {
@@ -3810,6 +4777,7 @@ static void update_display_static_bbox(driver_base *drv)
 	// Refresh display
 	if (nr_boxes)
 		update_sdl_video(drv->s, nr_boxes, boxes);
+	return nr_boxes != 0;
 }
 
 
@@ -3908,12 +4876,41 @@ static void video_refresh_window_static(void)
 	// Update display (static variant)
 	static uint32 tick_counter = 0;
 	if (++tick_counter >= frame_skip) {
+		// SheepRazor: not while OpenGL or RAVE writes a picture into the
+		// frame, which the compare would find half written. A write takes
+		// about a millisecond: wait for its end, for at most 4 ms, and then
+		// leave the compare to the next refresh. Only waiting a refresh
+		// each time, a program that writes in step with the refresh would
+		// hold the compare back again and again. This is the redraw
+		// thread; the writes are copy loops on the emulation thread that
+		// take no lock, so nothing in them waits for this thread.
+		if (frame_write_seq.load() & 1) {
+			const uint64 t0 = GetTicks_usec(), until = t0 + 4000;
+			while ((frame_write_seq.load() & 1) && GetTicks_usec() < until)
+				Delay_usec(100);
+			const uint64 waited = GetTicks_usec() - t0;
+			if (frame_write_seq.load() & 1) {
+				frame_stats::write_skip(waited);
+				return;
+			}
+			frame_stats::write_wait(waited);
+		}
+		// SheepRazor: less often while the frame stays the same
+		static QuietCompare quiet;
+		if (!quiet.due())
+			return;
 		tick_counter = 0;
+		bool changed = true;
 		const VIDEO_MODE &mode = drv->mode;
+		frame_stats::Timer stats_compare(frame_stats::COMPARE);
+		const uint32 s0 = frame_write_seq;
+		compare_copied = 0;
 		if ((int)VIDEO_MODE_DEPTH >= VIDEO_DEPTH_8BIT)
-			update_display_static_bbox(drv);
+			changed = update_display_static_bbox(drv);
 		else
 			update_display_static(drv);
+		frame_stats::compared(changed, stats_compare.t0, s0, frame_write_seq, compare_copied);
+		quiet.result(changed);
 	}
 }
 
@@ -3949,7 +4946,11 @@ static void VideoRefreshInit(void)
 // focus. Letting go with the hotkey holds until the window loses the focus
 // or the game is gone. Other ways of letting go do not hold: a change of
 // screen mode lets go as it rebuilds the driver, and the grab comes back on
-// the new one.
+// the new one. In seamless mode "the window" is any of ours: the game's
+// own host window has the focus, seldom the overlay. The host cursor is
+// hidden while grabbed there, as seamless mode has no cursor of the guest's
+// own to draw; the game draws its own, if any. For that reason the hotkey
+// grabs there only while such a handler is in place (hotkey_mouse_grab).
 static void auto_mouse_grab(void)
 {
 	static bool auto_grabbed = false, was_replaced = false;
@@ -3966,31 +4967,57 @@ static void auto_mouse_grab(void)
 		hardcursor = PrefsFindBool("hardcursor");
 	if (!drv || !sdl_window || hardcursor)
 		return;
-	const bool focus = (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+	bool focus = (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+#ifdef ENABLE_SEAMLESS
+	SDL_Window *const kf = seamless_mode ? SDL_GetKeyboardFocus() : NULL;
+	if (seamless_mode)
+		focus = kf != NULL;
+#endif
 	if (!replaced || !focus)
 		mouse_let_go_by_hand = false;
-	bool want = replaced && focus && !mouse_let_go_by_hand;
-#ifdef ENABLE_SEAMLESS
-	if (seamless_mode)
-		want = false;
-#endif
+	const bool want = replaced && focus && !mouse_let_go_by_hand;
 	if (want && !mouse_grabbed) {
 		drv->grab_mouse();
 		auto_grabbed = true;
 		fprintf(stderr, "Mouse: grabbed for the program\n");
+#ifdef ENABLE_SEAMLESS
+		if (seamless_mode) {
+			int w = 0, h = 0;
+			if (kf)
+				SDL_GetWindowSize(kf, &w, &h);
+			const char *t = kf ? SDL_GetWindowTitle(kf) : NULL;
+			seamless::DebugLog("mouse: grabbed for the program; focus in SDL window %u '%s' %dx%d%s",
+				kf ? (unsigned)SDL_GetWindowID(kf) : 0, t ? t : "", w, h, kf == sdl_window ? " (the overlay)" : "");
+		}
+#endif
 	} else if (want)
 		auto_grabbed = true;		// Grabbed by hand while the program has the mouse: let go with it too
 	else if (!want && auto_grabbed) {
 		drv->ungrab_mouse();
 		auto_grabbed = false;
-		fprintf(stderr, "Mouse: let go (%s)\n", !replaced ? "the program is gone" : !focus ? "the window lost the focus" : "by hand");
+		const char *why = !replaced ? "the program is gone" : !focus ? "the window lost the focus" : "by hand";
+		fprintf(stderr, "Mouse: let go (%s)\n", why);
+#ifdef ENABLE_SEAMLESS
+		if (seamless_mode)
+			seamless::DebugLog("mouse: let go (%s)", why);
+#endif
 	}
 }
 
 static inline void do_video_refresh(void)
 {
+	frame_stats::Timer stats_refresh(frame_stats::REFRESH);
+	frame_stats::report();
+
 	// Handle SDL events
+	uint64 stats_t = frame_stats::now();
 	handle_events();
+	frame_stats::add(frame_stats::EVENTS, stats_t);
+	if (hotkey_grab_requested) {		// testctl's press of the hotkey
+		hotkey_grab_requested = false;
+		if (!PrefsFindBool("hardcursor"))
+			hotkey_mouse_grab();
+	}
 	auto_mouse_grab();
 
 	// Update display
@@ -4048,10 +5075,22 @@ static int redraw_func(void *arg)
 		// Process pending events and update display
 		do_video_refresh();
 #ifdef ENABLE_SEAMLESS
-		// Have what changed presented now and not at the guest's next tick
+		// Have what changed presented now and not at the guest's next tick.
+		// SheepRazor: only when something changed, or host input came in
+		// (the interrupt also has host events read sooner). Otherwise it
+		// would only wake the emulation thread, 120 times a second.
 		if (seamless_fast_refresh && seamless_mode) {
-			seamless_present_pending = true;
-			TriggerInterrupt();
+			SDL_LockMutex(sdl_update_video_mutex);
+			const bool changed = !SDL_RectEmpty(&sdl_update_video_rect);
+			SDL_UnlockMutex(sdl_update_video_mutex);
+			static int last_input = 0;
+			const int input = SDL_GetAtomicInt(&host_input_count);
+			const bool active = input != last_input;
+			last_input = input;
+			if (changed || active) {
+				seamless_present_pending = true;
+				TriggerInterrupt();
+			}
 		}
 #endif
 	}

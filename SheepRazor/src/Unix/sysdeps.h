@@ -2,6 +2,7 @@
  *  sysdeps.h - System dependent definitions for Linux
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -371,6 +372,21 @@ static inline int testandset(volatile int *p)
 }
 #endif
 
+// Any other CPU (AArch64, RISC-V and so on): the compiler's atomic
+// exchange, which orders like an acquire. Without it such hosts had no
+// spinlocks at all, and the CPU's special flags (spcflags.hpp), which the
+// timer, tick and audio threads set while the emulation thread clears
+// them, were updated by plain loads and stores, so one thread could undo
+// another's change. The unlock below then needs a release store.
+#ifndef HAVE_TEST_AND_SET
+#define HAVE_TEST_AND_SET 1
+#define HAVE_TEST_AND_SET_BUILTIN 1
+static inline int testandset(volatile int *p)
+{
+	return __sync_lock_test_and_set(p, 1);
+}
+#endif
+
 #endif /* __GNUC__ */
 
 typedef volatile int spinlock_t;
@@ -387,7 +403,11 @@ static inline void spin_lock(spinlock_t *lock)
 
 static inline void spin_unlock(spinlock_t *lock)
 {
+#ifdef HAVE_TEST_AND_SET_BUILTIN
+	__sync_lock_release(lock);
+#else
 	*lock = 0;
+#endif
 }
 
 static inline int spin_trylock(spinlock_t *lock)

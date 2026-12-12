@@ -22,6 +22,7 @@
 #include "sysdeps.h"
 #include <stdlib.h>
 #include <assert.h>
+#include <fenv.h>
 #include "vm_alloc.h"
 #include "cpu/vm.hpp"
 #include "cpu/ppc/ppc-cpu.hpp"
@@ -124,13 +125,16 @@ static void a64_arch_restore(powerpc_registers &r, const a64_arch &a)
 	r.reserve_valid = a.reserve_valid; r.reserve_addr = a.reserve_addr;
 }
 
-// Instructions whose effects cannot be run twice, or that read the clock
+// Instructions whose effects cannot be run twice, or that read the clock.
+// Not isync: the interpreted run flushes any icbi lines pending, so the
+// compiled run finds none and goes on, as the interpreter did. The
+// compiled isync's own flush and exit are therefore never checked.
 static bool a64_verify_excluded(uint32 op)
 {
 	uint32 opc = op >> 26, xo = (op >> 1) & 0x3ff;
 	if (op == 0 || opc == 6 || opc == 17)
 		return true;
-	if (opc == 19 && (xo == 150 || xo == 50))
+	if (opc == 19 && xo == 50)
 		return true;
 	if (opc == 31) {
 		uint32 spr = ((op >> 16) & 0x1f) | ((op >> 6) & 0x3e0);
@@ -156,6 +160,10 @@ void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 
 	a64_arch before, interp, native;
 	a64_arch_save(regs(), before);
+	// The host rounding mode follows FPSCR[RN], and an mtfsf in the block
+	// changes it: put it back with the registers, or the compiled run
+	// computes under the mode the interpreted run left
+	const int round = fegetround();
 
 	// Interpreter
 	a64_wlog_n = 0;
@@ -178,6 +186,7 @@ void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 	for (int k = a64_wlog_n - 1; k >= 0; k--)
 		memcpy(vm_do_get_real_address(a64_wlog[k].addr), a64_wlog[k].old, a64_wlog[k].size);
 	a64_arch_restore(regs(), before);
+	fesetround(round);
 
 	// Compiled code
 	fn((void *)regs_ptr());
@@ -866,8 +875,13 @@ void powerpc_cpu::execute(uint32 entry)
 				}
 #endif
 				if (di >= decode_cache_end_p) {
-					// Invalidate cache and move current code to start
+					// Invalidate cache and move current code to start.
+					// No guest code changed, so compiled code stays.
+#if PPC_A64_JIT
+					invalidate_decode_cache();
+#else
 					invalidate_cache();
+#endif
 					const int blocklen = di - bi->di;
 					memmove(decode_cache_p, bi->di, blocklen * sizeof(*di));
 					bi->di = decode_cache_p;
@@ -1047,18 +1061,23 @@ void powerpc_cpu::kill_decode_cache()
 void powerpc_cpu::invalidate_cache()
 {
 	D(bug("Invalidate all cache blocks\n"));
-#if PPC_DECODE_CACHE || PPC_ENABLE_JIT
-	block_generation++;					// Links between blocks are void
-	my_block_cache.clear();
-	my_block_cache.initialize();
-	spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
-#endif
+	invalidate_decode_cache();
 #if PPC_A64_JIT
 	if (ppc_jit_a64_enabled)
 		ppc_jit_aarch64_flush();
 #endif
 #if PPC_ENABLE_JIT
 	codegen.invalidate_cache();
+#endif
+}
+
+void powerpc_cpu::invalidate_decode_cache()
+{
+#if PPC_DECODE_CACHE || PPC_ENABLE_JIT
+	block_generation++;					// Links between blocks are void
+	my_block_cache.clear();
+	my_block_cache.initialize();
+	spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
 #endif
 #if PPC_DECODE_CACHE
 	decode_cache_p = decode_cache;
