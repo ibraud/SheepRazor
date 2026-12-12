@@ -62,6 +62,17 @@ struct TMDesc {
 
 static TMDesc *tmDescList;
 
+// Wake-up times of the tasks removed last. While an extended task's tmWakeUp
+// is set, PrimeTime counts the delay from the task's last wake-up time, which
+// has to outlive RmvTime for a task that is inserted again.
+struct RemovedTask {
+	uint32 task;
+	tm_time_t wakeup;
+};
+static const int REMOVED_TASKS = 16;
+static RemovedTask removed_tasks[REMOVED_TASKS];
+static int removed_next;
+
 #if PRECISE_TIMING
 #if PRECISE_TIMING_BEOS
 static thread_id timer_thread = -1;
@@ -365,6 +376,9 @@ void TimerReset(void)
 		desc = next;
 	}
 	tmDescList = NULL;
+	for (int i = 0; i < REMOVED_TASKS; i++)
+		removed_tasks[i].task = 0;
+	removed_next = 0;
 }
 
 
@@ -381,6 +395,16 @@ int16 InsTime(uint32 tm, uint16 trap)
 	else {
 		TMDesc *desc = new TMDesc;
 		desc->task = tm;
+		// The wake-up time it had if it was removed lately, otherwise now
+		timer_current_time(desc->wakeup);
+		for (int i = 1; i <= REMOVED_TASKS; i++) {
+			RemovedTask &r = removed_tasks[(removed_next + REMOVED_TASKS - i) % REMOVED_TASKS];
+			if (r.task == tm) {
+				desc->wakeup = r.wakeup;
+				r.task = 0;
+				break;
+			}
+		}
 		desc->next = tmDescList;
 		tmDescList = desc;
 	}
@@ -464,7 +488,10 @@ int16 RmvTime(uint32 tm)
 	SetEvent(wakeup_event);
 #endif
 
-	// Free descriptor
+	// Keep its wake-up time, in case it is inserted again, and free descriptor
+	removed_tasks[removed_next].task = tm;
+	removed_tasks[removed_next].wakeup = desc->wakeup;
+	removed_next = (removed_next + 1) % REMOVED_TASKS;
 	free_desc(desc);
 	return 0;
 }
