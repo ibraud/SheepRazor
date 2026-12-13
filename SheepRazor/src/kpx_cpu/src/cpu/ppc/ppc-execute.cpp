@@ -789,14 +789,41 @@ static inline bool fp_may_except(double a, double b, double c)
 	return special || (fp_check_filter<OP>::value == 2 && (ub.i << 1) == 0);
 }
 
-// Whether operand R is an FPR that holds a signalling NaN, from the
-// register's bits (see is_SNaN_bits); operand_fp_NONE is none
-template< class R > struct fp_operand_snan {
-	static inline bool test(powerpc_cpu *, uint32) { return false; }
+// The bits of FP operand R, never through a host double (see
+// is_SNaN_bits); operand_fp_NONE gives 0
+template< class R > struct fp_operand_bits {
+	static inline uint64 get(powerpc_cpu *, uint32) { return 0; }
 };
-template< class field > struct fp_operand_snan< fpr_operand<field> > {
-	static inline bool test(powerpc_cpu * cpu, uint32 opcode) { return is_SNaN_bits(cpu->fpr_dw(field::extract(opcode))); }
+template< class field > struct fp_operand_bits< fpr_operand<field> > {
+	static inline uint64 get(powerpc_cpu * cpu, uint32 opcode) { return cpu->fpr_dw(field::extract(opcode)); }
+	static inline void set(powerpc_cpu * cpu, uint32 opcode, uint64 v) { cpu->fpr_dw(field::extract(opcode)) = v; }
 };
+
+// fmr, fabs, fneg, fnabs and fsel on the registers' bits: they copy a
+// register, changing at most its sign, and touch no FPSCR bit (section
+// 4.2.2.6, p. 4-28; fsel, p. 4-23), so a signalling NaN stays one
+template< class OP > struct fp_bits_op {
+	static const bool value = false;
+	static inline uint64 apply(uint64, uint64, uint64) { return 0; }
+};
+#define DEFINE_FP_BITS_OP(OP, EXPR) \
+template<> struct fp_bits_op<op_##OP> { \
+	static const bool value = true; \
+	static inline uint64 apply(uint64 x, uint64 y, uint64 z) { return EXPR; } \
+}
+// fsel's frA >= 0: a zero of either sign, or a positive number; not a NaN
+static inline bool fp_bits_ge_zero(uint64 x)
+{
+	if ((x & UVAL64(0x7fffffffffffffff)) > UVAL64(0x7ff0000000000000))
+		return false;
+	return (x >> 63) == 0 || (x << 1) == 0;
+}
+DEFINE_FP_BITS_OP(fnop, x);
+DEFINE_FP_BITS_OP(fabs, x & UVAL64(0x7fffffffffffffff));
+DEFINE_FP_BITS_OP(fnabs, x | UVAL64(0x8000000000000000));
+DEFINE_FP_BITS_OP(fneg, x ^ UVAL64(0x8000000000000000));
+DEFINE_FP_BITS_OP(fsel, fp_bits_ge_zero(x) ? y : z);
+#undef DEFINE_FP_BITS_OP
 
 // Whether the exceptions X keep frD and FPRF unchanged: an invalid
 // operation with VE set, a zero divide with ZE set (section 3.3.6.1)
@@ -825,6 +852,18 @@ struct fp_usual_compute<OP, RA, RB, RC, false> {
 template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc, bool FPSCR >
 void powerpc_cpu::execute_fp_arith(uint32 opcode)
 {
+	if (!FPSCR && fp_bits_op<OP>::value) {
+		// fmr, fneg, fabs, fnabs and fsel change no FPSCR bit
+		const uint64 d = fp_bits_op<OP>::apply(fp_operand_bits<RA>::get(this, opcode),
+											   fp_operand_bits<RB>::get(this, opcode),
+											   fp_operand_bits<RC>::get(this, opcode));
+		if (Rc::test(opcode))
+			record_cr1();
+		fp_operand_bits<RD>::set(this, opcode, d);
+		increment_pc(4);
+		return;
+	}
+
 	const double a = RA::get(this, opcode);
 	const double b = RB::get(this, opcode);
 	const double c = RC::get(this, opcode);
@@ -881,8 +920,8 @@ void __attribute__((noinline)) powerpc_cpu::execute_fp_arith_full(uint32 opcode,
 	// Invalid operations and zero divides are found before the operation
 	uint32 x = fp_may_except<OP>(a, b, c) ? op_apply<uint32, fp_exception_condition<OP>, RA, RB, RC>::apply(a, b, c) : 0;
 	// Each of these instructions finds a signalling NaN operand invalid
-	if (fp_operand_snan<RA>::test(this, opcode) || fp_operand_snan<RB>::test(this, opcode) ||
-		fp_operand_snan<RC>::test(this, opcode))
+	if (is_SNaN_bits(fp_operand_bits<RA>::get(this, opcode)) || is_SNaN_bits(fp_operand_bits<RB>::get(this, opcode)) ||
+		is_SNaN_bits(fp_operand_bits<RC>::get(this, opcode)))
 		x |= PPC_FPSCR_VXSNAN;
 	const bool suppressed = x && fp_exception_suppresses(x, fpscr());
 	// The record of the operation; with PPC_FP_SINGLE, rounded to single
