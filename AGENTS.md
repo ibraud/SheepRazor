@@ -513,12 +513,20 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
 
 - `SEAMLESS_LOG=FILE`: a time-stamped log of seamless mode.
 - `SEAMLESS_DEBUG=space,nooverlay`: the testctl `debug` switches, on from
-  start-up (a comma list of `noraise`, `nooverlay` and `space`). With
+  start-up (a comma list of `noraise`, `nooverlay`, `space` and
+  `dragcheck`). With
   `nooverlay` the overlay window is made hidden. With `space` every guest
   window's host window is held back from the first one. Start every
   background test VM with both, so that nothing of it shows on the
   user's screen. Sending the testctl commands after boot is too late:
   the Finder's windows are already up.
+  `dragcheck` tests the mask made while the mouse button is held: it is
+  brought up to date only where the frame changed, and with this switch
+  each call also works it out over the whole frame and counts the pixels
+  that differ, in a `seamless dragcheck` line on standard error every 60
+  such calls. Late pixels (not yet reported by the frame compare) are
+  normal; pixels "missed for 8 calls" should stay at 0. The line also
+  gives the most pixels the drag added to the mask.
 - `VIDEO_LOG=FILE`: what the guest asks the video driver.
 - `CURSOR_LOG=FILE`: each cursor the guest sets, accepted for the host or
   declined and why, and its hot spot. `CURSOR_DUMP=DIR` writes each new

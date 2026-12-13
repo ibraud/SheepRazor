@@ -548,6 +548,12 @@ static SDL_ThreadID sdl_renderer_thread_id = 0;		// Thread ID where the SDL_rend
 static SDL_Texture * sdl_texture = NULL;			// Handle to a GPU texture, with which to draw guest_surface to
 static SDL_Rect sdl_update_video_rect = {0,0,0,0};  // Union of all rects to update, when updating sdl_texture
 static SDL_Mutex * sdl_update_video_mutex = NULL;   // Mutex to protect sdl_update_video_rect
+#ifdef ENABLE_SEAMLESS
+// Seamless mode: the union of all rects to update since seamless_tick() last
+// asked, under the same mutex. It bounds the frame compare made while the
+// mouse button is held (seamless::Update).
+static SDL_Rect seamless_changed_rect = {0,0,0,0};
+#endif
 #ifdef SDL_PLATFORM_MACOS
 // SheepRazor: on macOS the frame reaches the GPU through two textures made
 // from pixel buffers, written in turn, in place of sdl_texture. The memory
@@ -1955,6 +1961,9 @@ void update_sdl_video(SDL_Surface *s, int numrects, SDL_Rect *rects)
     SDL_LockMutex(sdl_update_video_mutex);
     for (int i = 0; i < numrects; ++i) {
 		SDL_GetRectUnion(&sdl_update_video_rect, &rects[i], &sdl_update_video_rect);
+#ifdef ENABLE_SEAMLESS
+		SDL_GetRectUnion(&seamless_changed_rect, &rects[i], &seamless_changed_rect);
+#endif
     }
     SDL_UnlockMutex(sdl_update_video_mutex);
 }
@@ -2225,6 +2234,9 @@ void driver_base::adapt_to_video_mode() {
 	sdl_update_video_rect.y = 0;
 	sdl_update_video_rect.w = VIDEO_MODE_X;
 	sdl_update_video_rect.h = VIDEO_MODE_Y;
+#ifdef ENABLE_SEAMLESS
+	seamless_changed_rect = sdl_update_video_rect;
+#endif
 	SDL_UnlockMutex(sdl_update_video_mutex);
 	
 	// Show the guest's cursor at the new scale, or hide the host's
@@ -2297,6 +2309,9 @@ void driver_base::update_palette(void)
 		sdl_update_video_rect.y = 0;
 		sdl_update_video_rect.w = VIDEO_MODE_X;
 		sdl_update_video_rect.h = VIDEO_MODE_Y;
+#ifdef ENABLE_SEAMLESS
+		seamless_changed_rect = sdl_update_video_rect;
+#endif
 		SDL_UnlockMutex(sdl_update_video_mutex);
 	}
 }
@@ -3821,10 +3836,23 @@ static void seamless_tick(void)
 	const bool have32 = host_surface && host_surface->w == VIDEO_MODE_X && host_surface->h == VIDEO_MODE_Y;
 	seamless_update_displays();
 	seamless::Rect d;
-	if (seamless_canvas.empty())
+	if (seamless_canvas.empty()) {
+		// Where the frame may have changed since the last call. The rects
+		// of the call before count once more: below millions of colours
+		// their pixels reach the host surface only at the present that
+		// follows this.
+		static SDL_Rect before = {0,0,0,0};
+		SDL_LockMutex(sdl_update_video_mutex);
+		const SDL_Rect since = seamless_changed_rect;
+		seamless_changed_rect.x = seamless_changed_rect.y = seamless_changed_rect.w = seamless_changed_rect.h = 0;
+		SDL_UnlockMutex(sdl_update_video_mutex);
+		SDL_Rect both;
+		SDL_GetRectUnion(&before, &since, &both);
+		before = since;
+		const seamless::Rect changed = {both.x, both.y, both.w, both.h};
 		d = seamless::Update(VIDEO_MODE_X, VIDEO_MODE_Y,
-			have32 ? (const uint8 *)host_surface->pixels : NULL, have32 ? host_surface->pitch : 0);
-	else {
+			have32 ? (const uint8 *)host_surface->pixels : NULL, have32 ? host_surface->pitch : 0, &changed);
+	} else {
 		d = seamless::Update(seamless_cw, seamless_ch, (const uint8 *)&seamless_canvas[0], seamless_cw * 4);
 		// Of that, what is on the main display
 		const int x0 = std::max(d.x - seamless_mx, 0), y0 = std::max(d.y - seamless_my, 0);

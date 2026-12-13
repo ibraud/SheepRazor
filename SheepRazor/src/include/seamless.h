@@ -51,6 +51,11 @@ bool RasteriseRegion(const uint8 *rgn, size_t size, int width, int height, SpanF
 // ones left alone stay where they are.
 std::vector<uint32> PlanRaises(const std::vector<uint32> &have, const std::vector<uint32> &want);
 
+// The opacity mask inside one rectangle, with what a drag has drawn (see
+// seamless.cpp). Returns the bounding box of the mask pixels that changed.
+Rect MaskRect(int width, int rx0, int ry0, int rx1, int ry1, const uint8 *base, uint8 *mask, uint8 *prev,
+	const uint8 *fb, int pitch, const uint32 *ref, const uint16 *own, const uint16 *was, bool per_win);
+
 // --- Guest-facing API (emulation thread only) ---
 
 // Read the guest window tree. Fills 'out' front to back with visible
@@ -61,8 +66,10 @@ bool ReadWindows(std::vector<Window> &out);
 // Rebuild the opacity mask for a guest screen of the given size.
 // 'fb' is the guest frame buffer (32 bits per pixel) and 'pitch' its row
 // size in bytes; pass NULL if the depth is not 32 bits.
+// 'changed', if given, bounds what may differ in 'fb' from the call before;
+// during a drag only that part of the frame is compared again.
 // Returns the bounding rectangle of mask pixels that changed.
-Rect Update(int width, int height, const uint8 *fb, int pitch);
+Rect Update(int width, int height, const uint8 *fb, int pitch, const Rect *changed = NULL);
 
 // Mask of the last Update(): one byte per pixel, 0 = transparent.
 const uint8 *Mask(void);
@@ -205,6 +212,7 @@ bool GuestButtonDown(void);
 void DebugLog(const char *fmt, ...);
 extern bool debug_no_raise;		// Never raise host windows or forward host raises
 extern bool debug_no_overlay;	// Keep the overlay window hidden
+extern bool debug_drag_check;	// Check the drag mask made by rectangle against the whole frame
 extern bool debug_active;		// Windows: act as the foreground application without being it (tests)
 
 // The whole guest screen is being shown in a full-screen Space of its own.

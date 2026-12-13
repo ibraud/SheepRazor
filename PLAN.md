@@ -206,6 +206,13 @@ Guest displays mirror the host displays, in number and size.
 - Why: an idle seamless VM went from about 25% of a core to 5–7%.
   `frameskip 1` costs the Quake III demo about 2 fps against 8, because
   presents run on the emulation thread (fix 3, under Planned).
+- While the mouse button is held, seamless mode also shows what the guest
+  draws outside its windows (drag outlines). That mask is brought up to
+  date only inside the rectangles the redraw thread found changed
+  (`seamless::MaskRect`), not by a compare of the whole frame at every
+  VBL, which took 14 to 40% of the emulation thread during a drag.
+  `SEAMLESS_DEBUG=dragcheck` checks it against the whole frame. More than
+  one display still compares the whole canvas.
 - `SS_FRAME_STATS=1` reports each step (AGENTS.md).
 
 ### Host platforms
@@ -396,6 +403,9 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Untested: displays of different scale, three or four displays, Windows
   displays scaled above 100%; on display 2, Monitors' depths, a game and a
   gamma fade.
+- Seamless mode with more than one display compares the whole canvas at
+  every VBL while the mouse button is held (one display: only what
+  changed). 2026-12-12.
 - hostcheck twice found no host windows for about 15 s after a drag, then
   passed. Cause unknown. 2026-12-10.
 - `SelectWindow` from the filter with a modal window up: not known to be
