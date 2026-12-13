@@ -227,7 +227,7 @@ Guest displays mirror the host displays, in number and size.
 | Host | State |
 |---|---|
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
-| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests and the JIT self-test under Rosetta 2 only; no Intel Mac has run it. |
+| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs differ on 8 `lfs` rows: Open faults); no Intel Mac has run it. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
 | Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled but FP arithmetic, which stays on the interpreter (Open faults). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
 | Linux on X11 | x86-64: expected to work through SDL3; built only for the instruction tests (#25). AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
@@ -239,6 +239,11 @@ Guest displays mirror the host displays, in number and size.
 left out. A universal macOS app, a Windows x64 zip. The arm64 JIT's FPSCR
 status-bit work (#28) is correct but about 5% slower on SRBench (12% on its
 Mandelbrot part) until its planned fix.
+
+**v0.2.1** (branch release-0.2.1): v0.2.0's source (the 0.2.0 draft was
+never published) and the arm64 JIT saving the vector FP flags once a block
+instead of at each operation, which gives back most of that speed. A
+universal macOS app and a Windows x64 zip, as in 0.2.0.
 
 **The signed macOS build** (v0.1.0): Developer ID, hardened runtime,
 notarized, with `allow-jit` for the JIT's `MAP_JIT`. SDL3 is built from
@@ -463,6 +468,12 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   mathlib_fmadd lines). On Windows x86-64 these stay on the interpreter.
   The fix follows #28's interpreter FPSCR change, in its own PR.
   2026-12-12.
+- Without the JIT (the default), floating point is slower than in v0.1.0.
+  AltiVec Fractal Carbon with AltiVec on gives 133 MFLOPS against 1,448,
+  and with it off 190 against 260 (scalar FP). The planned fix is the draft
+  PR on branch altivec-interp-speed. 2026-12-12.
+- A shut-down did not finish within 90 s in 2 of about 20 benchmark runs.
+  Not investigated. 2026-12-12.
 - The dyngen JIT (every x86 host) quiets a signalling-NaN single on lfs,
   lfsu, lfsx and lfsux, where the interpreter and the AArch64 JIT keep it
   signalling (#28). The JIT's code is as in v0.1.0, which had no x86-64
