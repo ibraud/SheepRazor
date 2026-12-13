@@ -391,8 +391,10 @@ take a file path.
 - The dyngen JIT (Windows) reads `SS_JIT_DENY` too, which also takes
   `none`, and entries starting with `-`, compiled even when an earlier
   entry denies them: `all,-14` compiles addi only. On 64-bit Windows the
-  default is `all`, while the x86-64 code is checked a few instructions
-  at a time; `SS_JIT_DENY=none` compiles everything.
+  default leaves FP arithmetic to the interpreter (59 and 63 .18, .20,
+  .21, .25, .28 to .31: fdiv, fsub, fadd, fmul and fmadd and its kin),
+  which the dyngen JIT gets wrong (PLAN.md, Open faults);
+  `SS_JIT_DENY=none` compiles everything.
 
 ### Instruction results
 
