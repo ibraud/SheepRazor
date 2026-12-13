@@ -403,8 +403,9 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Untested: displays of different scale, three or four displays, Windows
   displays scaled above 100%; on display 2, Monitors' depths, a game and a
   gamma fade.
-- The bounded drag compare (#30) has not run with more than one display:
-  the test host had one. `SEAMLESS_DEBUG=dragcheck` checks it. 2026-12-12.
+- The bounded drag compare (#30) has run with two displays only with a
+  stand-in for the second host display (testctl `xd 2 host`), not with two
+  real ones. `SEAMLESS_DEBUG=dragcheck` checks it. 2026-12-12.
 - hostcheck twice found no host windows for about 15 s after a drag, then
   passed. Cause unknown. 2026-12-10.
 - `SelectWindow` from the filter with a modal window up: not known to be
