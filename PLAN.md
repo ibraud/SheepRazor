@@ -699,6 +699,34 @@ finds changes; it does not show which result is correct. The work is in
   aliases; guest menus as a native menu bar where the host has one; file
   drag and drop from the host through the shared volume.
 - An Intel or universal macOS build; a hand-drawn 16-pixel icon.
+- AltiVec without the JIT (`altivec-interp-speed`). It builds on
+  release-0.2.1 (#28 and #29's code), which is not in main yet.
+  - The cost: Fractal's Start runs at 133 MFLOPS, against 1,448 in 0.1.0.
+    `execute_vector_fp` reads the host flags before each vector FP
+    instruction and clears them after (fetestexcept and feclearexcept:
+    78k samples, against 13.7k for the arithmetic).
+  - The design:
+    - Save the flags at the first vector FP instruction of a run, and put
+      them back once, where they are next read or raised:
+      - in `fpscr_sync`;
+      - before the scalar instructions that raise them (`execute_fp_arith`
+        with FPSCR, `execute_fp_round`, `execute_fp_int_convert`);
+      - before compiled code runs.
+    - `fpscr_discard` drops the save. The FP forms of
+      `execute_vector_arith` work the same way.
+    - Only while the AArch64 JIT and dyngen's `use_jit` are both off; the
+      JIT keeps its save once a block.
+    - New members go after `fp_last`.
+  - Tests: the selftest's "vector flags" segments already run interpreted.
+    Add two segments: a vector instruction followed by an inexact frsp, and
+    one followed by an fmuls that overflows (the full path). A mutant
+    without the put-back in `execute_fp_arith` must fail the interpreted
+    leg.
+  - This change alone may give about 600 MFLOPS. Reaching 1,448 may also
+    need the lane model's `kind` switch hoisted out of the lane loop.
+  - A separate fault: scalar FP without the JIT is slower than in 0.1.0
+    (Tendril with AltiVec off: 190 MFLOPS against 260). The sample shows
+    no flag calls there; the cause is not found.
 
 Out of scope for now: Basilisk II, and moving single guest windows between
 virtual desktops.
