@@ -6,7 +6,9 @@ A fork of SheepShaver with modern performance improvements including an ARM JIT 
 
 Status: early. Seamless mode is not fully implemented yet. [PLAN.md](PLAN.md) has what is done, the open faults and what is planned.
 
-macOS on Apple silicon is the main host; Windows 11 and Haiku come later.
+macOS on Apple silicon is the main host. Releases from 0.2.0 also have a
+macOS build for Intel Macs and a Windows 11 build for x64, both tested less;
+Haiku comes later.
 Linux on AArch64 builds and boots the guest in a window, on X11 or
 Wayland, with or without the JIT, with sound, networking, and RAVE and
 OpenGL on the GPU (tried on a Raspberry Pi 5, under Xvfb, in a headless
@@ -27,8 +29,9 @@ SheepRazor's OpenGL library, with the JIT on.*
 
 Ready-to-run builds are on the
 [Releases](https://github.com/ibraud/SheepRazor/releases) page. The macOS
-build is for Apple silicon and is signed and notarized. Its zip also holds
-the RAVE and OpenGL extensions for the guest. You still need your own ROM
+build is universal (Apple silicon and Intel) and is signed and notarized;
+the Windows build is for 64-bit Windows 11. Each zip also holds the RAVE and
+OpenGL extensions for the guest. You still need your own ROM
 and Mac OS 9.0.4 (see [Requirements](#requirements)). To build from source,
 see [Build](#build). Either way, continue with
 [Getting started](#getting-started).
@@ -37,11 +40,16 @@ see [Build](#build). Either way, continue with
 
 The release zip holds:
 
-- `SheepRazor.app`;
+- `SheepRazor.app` (macOS) or `SheepRazor.exe` with its DLLs (Windows x64);
 - `Guest Extensions`: `SheepRazor RAVE.bin` and `SheepRazor OpenGL.bin`,
   in MacBinary format, for the guest's Extensions folder;
-- this README, COPYRIGHT and SDL3's licence. SDL3 is bundled inside the
+- this README, COPYRIGHT and SDL3's licence. SDL3 is bundled with the
   app.
+
+The steps below are for macOS; the Windows differences are under
+[Start the VM](#3-start-the-vm). The `jit true` line turns on the AArch64
+JIT on an Apple silicon Mac; the Intel and Windows builds have their own
+JIT, which is the same setting.
 
 ### 1. The VM folder
 
@@ -109,6 +117,14 @@ folder instead. Step 4 needs it to be HFS too.
 ```
 open -a /path/to/SheepRazor.app --args /path/to/NAME.sheepvm
 ```
+
+On Windows 11 (x64) there is no `.sheepvm` folder: `SheepRazor.exe` reads
+the file `SheepShaver_prefs` in the folder it is started from, or the file
+named by `--config PATH`. It takes the same settings as above, with
+Windows paths in `rom` and `disk`. Make the disk image on a Mac, or with
+any tool that makes a blank file, and format it HFS in the guest as in
+step 2; copying the 3D extensions in (step 4) needs hfsutils, which has not
+been tried on Windows.
 
 ### 4. The 3D extensions
 
