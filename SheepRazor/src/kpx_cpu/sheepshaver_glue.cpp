@@ -271,6 +271,9 @@ void sheepshaver_cpu::call_execute_emul_op(powerpc_cpu * cpu, uint32 emul_op) {
 // Execute EMUL_OP routine
 void sheepshaver_cpu::execute_emul_op(uint32 emul_op)
 {
+	// Host code: the guest's FP status goes into the FPSCR first, and the
+	// host's own FP flags are dropped afterwards (also in execute_native_op)
+	fpscr_sync();
 	M68kRegisters r68;
 	WriteMacInt32(XLM_68K_R25, gpr(25));
 	WriteMacInt32(XLM_RUN_MODE, MODE_EMUL_OP);
@@ -290,6 +293,7 @@ void sheepshaver_cpu::execute_emul_op(uint32 emul_op)
 		gpr(16 + i) = r68.a[i];
 	gpr(1) = r68.a[7];
 	WriteMacInt32(XLM_RUN_MODE, MODE_68K);
+	fpscr_discard();
 }
 
 // Execute SheepShaver instruction
@@ -2269,6 +2273,7 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 	native_exec_count++;
 	const clock_t native_exec_start = clock();
 #endif
+	fpscr_sync();
 
 	switch (selector) {
 	case NATIVE_PATCH_NAME_REGISTRY:
@@ -2416,6 +2421,7 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		QuitEmulator();
 		break;
 	}
+	fpscr_discard();
 
 #if EMUL_TIME_STATS
 	native_exec_time += (clock() - native_exec_start);

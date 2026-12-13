@@ -162,6 +162,9 @@ void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 	}
 
 	a64_arch before, interp, native;
+	// FP status left pending by earlier code goes into the FPSCR first,
+	// and each run's own into the FPSCR it is compared with
+	fpscr_sync();
 	a64_arch_save(regs(), before);
 	// The host rounding mode follows FPSCR[RN], and an mtfsf in the block
 	// changes it: put it back with the registers, or the compiled run
@@ -178,6 +181,7 @@ void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 		ii->execute(this, op);
 	}
 	vm_wlog_on = 0;
+	fpscr_sync();
 	a64_arch_save(regs(), interp);
 	if (a64_wlog_overflow) {
 		// Cannot be undone: keep the interpreter's results
@@ -193,6 +197,7 @@ void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 
 	// Compiled code
 	fn((void *)regs_ptr());
+	fpscr_sync();
 	a64_arch_save(regs(), native);
 	checked++;
 
@@ -296,7 +301,7 @@ void powerpc_cpu::set_register(int id, any_register const & value)
 	}
 	switch (id) {
 	case powerpc_registers::CR:			cr().set(value.i);		break;
-	case powerpc_registers::FPSCR:		fpscr() = value.i;		break;
+	case powerpc_registers::FPSCR:		fpscr_discard(); fpscr() = value.i;		break;
 	case powerpc_registers::XER:		xer().set(value.i);		break;
 	case powerpc_registers::LR:			lr() = value.i;			break;
 	case powerpc_registers::CTR:		ctr() = value.i;		break;
@@ -349,6 +354,7 @@ void powerpc_cpu::init_registers()
 	}
 	cr().set(0);
 	fpscr() = 0;
+	fpscr_discard();
 	xer().set(0);
 	lr() = 0;
 	ctr() = 0;
@@ -733,10 +739,14 @@ bool powerpc_cpu::check_spcflags()
 		static bool processing_interrupt = false;
 		if (!processing_interrupt) {
 			processing_interrupt = true;
+			// The handler's guest code starts with no FP status pending,
+			// and the host code around it raises none for the guest
+			fpscr_sync();
 			powerpc_registers r;
 			powerpc_registers::interrupt_copy(r, regs());
 			HandleInterrupt(&r);
 			powerpc_registers::interrupt_copy(regs(), r);
+			fpscr_discard();
 			processing_interrupt = false;
 		}
 	}
