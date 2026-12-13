@@ -150,6 +150,8 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-jit.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-jit.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-translate.cpp
   SheepRazor/src/kpx_cpu/src/cpu/vm.hpp

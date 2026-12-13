@@ -145,6 +145,31 @@ powerpc_cpu::call_execute_illegal(powerpc_cpu * cpu, uint32 param1) {
 	cpu->execute_illegal(param1);
 }
 
+#if defined(__i386__) || defined(__x86_64__)
+// stfs and its kin, for a value in single precision's denormal range (see
+// do_fp_store): a stub that runs the interpreter's store, then goes back to
+// the code after the compiled store
+typedef void (*single_store_func_t)(dyngen_cpu_base, uint32);
+struct single_store {
+	uint8 *jump;				// the end of the test's jump to the stub
+	uint8 *resume;				// the end of the compiled store
+	uint32 opcode;
+	single_store_func_t func;	// the interpreter's handler
+};
+
+// At most this many stubs go after a block's code: their bytes (about 40
+// each) come after the last test for a full cache, and must fit in its guard
+const int MAX_SINGLE_STORES = 32;
+
+static void gen_single_store_stub(powerpc_jit &dg, const single_store &s)
+{
+	dg.gen_x86_set_jump_target(s.jump);
+	dg.gen_invoke_CPU_im(s.func, s.opcode);
+	dg.gen_inc_PC(-4);	// The handler steps the PC; the compiled store leaves it
+	dg.gen_x86_jump(s.resume);
+}
+#endif
+
 powerpc_cpu::block_info *
 powerpc_cpu::compile_block(uint32 entry_point)
 {
@@ -162,7 +187,22 @@ powerpc_cpu::compile_block(uint32 entry_point)
 	powerpc_jit & dg = codegen;
 	codegen_context_t cg_context(dg);
 	cg_context.entry_point = entry_point;
+#if defined(__i386__) || defined(__x86_64__)
+	single_store single_stores[MAX_SINGLE_STORES];
+	int n_single_stores;
+	// The FPRs that hold a single-precision value here, from a compiled
+	// load or single-precision operation earlier in the block: stfs
+	// converts them exactly, which raises no flag, and needs no test. The
+	// precompiled single-precision ops (x86-64, i386 and Windows) all round
+	// through single precision; one that did not would only leave stfs as
+	// it was before the test, raising the flags it used to
+	uint32 single_fprs;
+#endif
   again:
+#if defined(__i386__) || defined(__x86_64__)
+	n_single_stores = 0;
+	single_fprs = 0;
+#endif
 	block_info *bi = my_block_cache.new_blockinfo();
 	bi->init(entry_point);
 	bi->entry_point = dg.gen_start(entry_point);
@@ -182,6 +222,18 @@ powerpc_cpu::compile_block(uint32 entry_point)
 		const instr_info_t *ii = decode(opcode);
 		if (ii->cflow & CFLOW_END_BLOCK)
 			done_compile = true;
+
+#if defined(__i386__) || defined(__x86_64__)
+		// An FP load or operation (they write frD only) drops frD from
+		// single_fprs; the compiled ones that leave a single-precision value
+		// put it back below. Handler calls drop them all (do_invoke).
+		{
+			const uint32 po = opcode >> 26, xo = (opcode >> 1) & 0x3ff;
+			if ((po >= 48 && po <= 51) || po == 59 || po == 63
+				|| (po == 31 && (xo == 535 || xo == 567 || xo == 599 || xo == 631)))
+				single_fprs &= ~(1u << frD_field::extract(opcode));
+		}
+#endif
 
 		// Assume we can compile this opcode
 		compile_status = COMPILE_CODE_OK;
@@ -1225,6 +1277,10 @@ powerpc_cpu::compile_block(uint32 entry_point)
 
 			// Commit result
 			dg.gen_store_FD_FPR(frD_field::extract(opcode));
+#if defined(__i386__) || defined(__x86_64__)
+			if (op.mem.size == 4)
+				single_fprs |= 1u << frD_field::extract(opcode);
+#endif
 
 			// Update RA
 			if (op.mem.do_update) {
@@ -1257,16 +1313,47 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			op.mem.do_indexed = 1;
 			goto do_fp_store;
 		case PPC_I(STFS):		// Store Floating-Point Single
+			op.mem.size = 4;
+			op.mem.do_update = 0;
+			op.mem.do_indexed = 0;
+			goto do_fp_store;
 		case PPC_I(STFSU):		// Store Floating-Point Single with Update
+			op.mem.size = 4;
+			op.mem.do_update = 1;
+			op.mem.do_indexed = 0;
+			goto do_fp_store;
 		case PPC_I(STFSUX):		// Store Floating-Point Single with Update Indexed
+			op.mem.size = 4;
+			op.mem.do_update = 1;
+			op.mem.do_indexed = 1;
+			goto do_fp_store;
 		case PPC_I(STFSX):		// Store Floating-Point Single Indexed
-			// The interpreter's store. The precompiled op converts a value
-			// below the single range with the host's conversion, which
-			// raises the underflow and inexact flags that the FPSCR takes
-			// its exception bits from; a store sets none.
-			goto do_generic;
+			op.mem.size = 4;
+			op.mem.do_update = 0;
+			op.mem.do_indexed = 1;
+			goto do_fp_store;
 		{
 		  do_fp_store:
+			// stfs and its kin: the precompiled op converts a value in
+			// single precision's denormal range with the host's conversion,
+			// which raises the underflow and inexact flags that the FPSCR
+			// takes its exception bits from; a store sets none. Such a value
+			// takes the interpreter's store, which keeps the flags: on x86
+			// after a test of its exponent, through a stub after the block's
+			// code (single_stores), unless frS holds a single-precision
+			// value (single_fprs); elsewhere every value.
+#if defined(__i386__) || defined(__x86_64__)
+			uint8 *to_interpreter = NULL;
+#endif
+			if (op.mem.size == 4) {
+#if defined(__i386__) || defined(__x86_64__)
+				if (!(single_fprs & (1u << frS_field::extract(opcode))))
+					to_interpreter = dg.gen_x86_jump_if_single_denormal(frS_field::extract(opcode));
+#else
+				goto do_generic;
+#endif
+			}
+
 			// Extract RZ operand
 			const int rA = rA_field::extract(opcode);
 			if (rA == 0 && !op.mem.do_update)
@@ -1281,11 +1368,19 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			// Load register to commit to memory
 			dg.gen_load_F0_FPR(frS_field::extract(opcode));
 
-			// Store floating point data (stfd only; stfs* are generic)
-			if (op.mem.do_indexed)
-				dg.gen_store_double_F0_T1_T2();
-			else
-				dg.gen_store_double_F0_T1_im(operand_D::get(this, opcode));
+			// Store floating point data
+			if (op.mem.size == 8) {
+				if (op.mem.do_indexed)
+					dg.gen_store_double_F0_T1_T2();
+				else
+					dg.gen_store_double_F0_T1_im(operand_D::get(this, opcode));
+			}
+			else {
+				if (op.mem.do_indexed)
+					dg.gen_store_single_F0_T1_T2();
+				else
+					dg.gen_store_single_F0_T1_im(operand_D::get(this, opcode));
+			}
 
 			// Update RA
 			if (op.mem.do_update) {
@@ -1295,6 +1390,24 @@ powerpc_cpu::compile_block(uint32 entry_point)
 					dg.gen_add_32_T1_im(operand_D::get(this, opcode));
 				dg.gen_store_T1_GPR(rA);
 			}
+#if defined(__i386__) || defined(__x86_64__)
+			if (to_interpreter) {
+#ifdef __MINGW32__
+				single_store_func_t func = (single_store_func_t)ii->execute.default_call_conv_ptr();
+#else
+				single_store_func_t func = (single_store_func_t)ii->execute.ptr();
+#endif
+				const single_store s = { to_interpreter, dg.code_ptr(), opcode, func };
+				if (n_single_stores < MAX_SINGLE_STORES)
+					single_stores[n_single_stores++] = s;
+				else {
+					// Past the stubs the cache's guard holds: the stub in line
+					uint8 *to_end = dg.gen_x86_jump();
+					gen_single_store_stub(dg, s);
+					dg.gen_x86_set_jump_target(to_end);
+				}
+			}
+#endif
 			break;
 		}
 #if PPC_ENABLE_FPU_EXCEPTIONS == 0
@@ -1340,6 +1453,11 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			case PPC_I(FDIVS): dg.gen_fdivs_FD_F0_F1(); break;
 			}
 			dg.gen_store_FD_FPR(frD_field::extract(opcode));
+#if defined(__i386__) || defined(__x86_64__)
+			if (ii->mnemo == PPC_I(FADDS) || ii->mnemo == PPC_I(FSUBS)
+				|| ii->mnemo == PPC_I(FMULS) || ii->mnemo == PPC_I(FDIVS))
+				single_fprs |= 1u << frD_field::extract(opcode);	// The op's result is a float
+#endif
 			if (Rc_field::test(opcode))
 				dg.gen_record_cr1();
 			break;
@@ -1367,6 +1485,11 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			case PPC_I(FNMSUBS): dg.gen_fnmsubs_FD_F0_F1_F2(); break;
 			}
 			dg.gen_store_FD_FPR(frD_field::extract(opcode));
+#if defined(__i386__) || defined(__x86_64__)
+			if (ii->mnemo == PPC_I(FMADDS) || ii->mnemo == PPC_I(FMSUBS)
+				|| ii->mnemo == PPC_I(FNMADDS) || ii->mnemo == PPC_I(FNMSUBS))
+				single_fprs |= 1u << frD_field::extract(opcode);	// The op's result is a float
+#endif
 			if (Rc_field::test(opcode))
 				dg.gen_record_cr1();
 			break;
@@ -1501,6 +1624,9 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			func = &powerpc_cpu::call_execute_illegal;
 			goto do_invoke;	
 		  do_invoke:
+#if defined(__i386__) || defined(__x86_64__)
+			single_fprs = 0;	// A handler may write any FPR
+#endif
 #if PPC_PROFILE_GENERIC_CALLS
 			if (ii->mnemo <= PPC_I(MAX)) {
 				uintptr mem = (uintptr)&generic_calls_count[ii->mnemo];
@@ -1549,6 +1675,10 @@ powerpc_cpu::compile_block(uint32 entry_point)
 		}
 		dg.gen_exec_return();
 	}
+#if defined(__i386__) || defined(__x86_64__)
+	for (int i = 0; i < n_single_stores; i++)
+		gen_single_store_stub(dg, single_stores[i]);
+#endif
 	bi->end_pc = dpc;
 	if (dpc < min_pc)
 		min_pc = dpc;
