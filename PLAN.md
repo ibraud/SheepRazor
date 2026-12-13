@@ -254,6 +254,12 @@ never published) and the arm64 JIT saving the vector FP flags once a block
 instead of at each operation, which gives back most of that speed. A
 universal macOS app and a Windows x64 zip, as in 0.2.0.
 
+**v0.2.2** (branch release-0.2.2): v0.2.1 and the desktop-scale-fix branch
+(desktop mode below a camera housing, and clicks in scaled full-screen
+modes). One pre-release carries the macOS universal zip, the Windows x64
+zip and, for the first time, a Linux arm64 tarball (built on a Raspberry Pi
+5 at the tag commit).
+
 **The signed macOS build** (v0.1.0): Developer ID, hardened runtime,
 notarized, with `allow-jit` for the JIT's `MAP_JIT`. SDL3 is built from
 source for macOS 12 and bundled, since Homebrew's needs macOS 27 and the
@@ -417,6 +423,10 @@ On main at 83c63796. Dates are those of the merge or commit.
 Each line gives the fault, then when it was last seen or what covers it.
 The detail is in `git show 527f7d1e:PLAN.md`.
 
+- When desktop mode resizes the guest below a camera housing, a window that
+  reaches past the shorter height moves up to fit and comes back 1 point
+  higher, and the Finder's front window becomes inactive at each switch.
+  2026-12-13.
 - Seamless mode on Windows has had no real input; clicks may land wrongly.
   Open since #6.
 - Host windows on Windows are unchecked since the merge of main: in
