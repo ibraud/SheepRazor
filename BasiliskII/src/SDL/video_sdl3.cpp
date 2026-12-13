@@ -120,7 +120,7 @@ static int seamless_next_age = 0;				// Ticks since it was asked
 static SeamlessLayout seamless_fake;			// From testctl, in place of the real display
 static bool seamless_fake_on = false;
 static volatile bool seamless_displays_changed = false;	// A display event came in
-static bool seamless_read_layout(SeamlessLayout &l, int space_w = 0, int space_h = 0);
+static bool seamless_read_layout(SeamlessLayout &l);
 const int SEAMLESS_GUEST_MBAR = 20;				// Menu bar height of the guest
 // More than one guest display (SheepShaver, prefs item "displays"). The
 // seamless code then works on a canvas: a copy of every display's frame,
@@ -3824,10 +3824,8 @@ static bool seamless_pointer_on_guest(void)
 }
 
 // The layout the host calls for now: the primary display, less the rows
-// the host menu bar is taller than the guest's. In desktop mode's Space,
-// space_w x space_h (the overlay's size there): a guest screen that does
-// not fit it takes its size (seamless::SpaceLayout()).
-static bool seamless_read_layout(SeamlessLayout &l, int space_w, int space_h)
+// the host menu bar is taller than the guest's.
+static bool seamless_read_layout(SeamlessLayout &l)
 {
 	if (seamless_fake_on) {
 		l = seamless_fake;
@@ -3854,9 +3852,6 @@ static bool seamless_read_layout(SeamlessLayout &l, int space_w, int space_h)
 	l.top = seamless::LayoutRows(r.h, seamless_host_menubar_height(), SEAMLESS_GUEST_MBAR, l.h);
 #endif
 	l.w = r.w;
-	// Desktop mode's Space, below a camera housing: the guest screen the
-	// Space's size, shown 1:1 there
-	l.top = seamless::SpaceLayout(space_w, space_h, l.top, l.w, l.h);
 	const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(id);
 	l.fast = dm && dm->refresh_rate >= 100.0f;
 	return l.h >= 240 && l.w >= 320;
@@ -3918,8 +3913,14 @@ static void seamless_follow_display(int space_w, int space_h)
 		return;
 	wait = 30;
 
+	// In the Space, the layout in use, made to fit it: the display is not
+	// read again there, where the host's menu bar is hidden and what is read
+	// of it may differ (it would switch the guest on any display)
 	SeamlessLayout l;
-	if (!seamless_read_layout(l, space_w, space_h))
+	if (space) {
+		l = seamless_layout;
+		l.top = seamless::SpaceLayout(space_w, space_h, l.top, l.w, l.h);
+	} else if (!seamless_read_layout(l))
 		return;
 	if (seamless_next_valid && l.same(seamless_next))
 		return;						// Already asked of the guest

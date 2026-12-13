@@ -552,7 +552,9 @@ static int test_desktop_scale(const DeskSteps &s, bool quiet)
 
 	// Desktop mode: the guest screen takes the Space's size where it does
 	// not fit the Space (below a camera housing), and keeps seamless mode's
-	// size, with its rows, where it does
+	// size, with its rows, where it does. The Space starts from seamless
+	// mode's layout as it was read out of the Space (the host's menu bar is
+	// hidden in it), and once the guest is at the Space's size it stays.
 	struct Size { int display_w, display_h, mbar, inset, space_w, space_h, w, h, top; const char *what; };
 	const Size sizes[] = {
 		{ 1800, 1169, 39, 38, 1800, 1131, 1800, 1131, 0, "the Space below a camera housing" },
@@ -569,6 +571,12 @@ static int test_desktop_scale(const DeskSteps &s, bool quiet)
 		top = s.space(p.space_w, p.space_h, top, w, h);
 		DESK_CHECK(w == p.w && h == p.h && top == p.top, "desktop mode, %s: guest screen %dx%d with %d rows above it, not %dx%d with %d",
 			p.what, w, h, top, p.w, p.h, p.top);
+		if (p.space_w > 0) {
+			const int w1 = w, h1 = h, top1 = top;
+			top = s.space(p.space_w, p.space_h, top, w, h);
+			DESK_CHECK(w == w1 && h == h1 && top == top1, "desktop mode, %s: switched again, to %dx%d with %d rows above it",
+				p.what, w, h, top);
+		}
 	}
 
 	// What the guest screen's size follows: the display out of the Space,
