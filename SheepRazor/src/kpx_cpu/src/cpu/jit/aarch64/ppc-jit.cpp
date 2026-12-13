@@ -56,6 +56,44 @@
 static const uint64_t jit_membase = (uint64_t)VMBaseDiff;
 #define RMEMBASE 16	/* x16: scratch, never live across a helper call */
 
+/* The host's FPSR flags stand for the FPSCR's sticky bits (fpscr_sync).
+ * AltiVec arithmetic changes no FPSCR bit, so what the NEON instructions
+ * raise must go. The first vector floating-point instruction of a block
+ * saves the FPSR in x9. What the vector instructions raise after that is
+ * dropped once, by putting x9 back, at the next point that reads or
+ * raises the FPSCR's flags: before a scalar FP instruction (opcode 59 or
+ * 63), around each helper call, and at each exit, before a chained
+ * branch can be taken. While a block is compiled, jit_vfp_saved says
+ * that x9 holds the FPSR as the guest's flags have it at that point. A
+ * block is entered only at its start, with nothing saved. */
+#define RVFPSR 9
+static bool jit_vfp_saved;
+static void emit_vfp_flags_save(void) {
+	if (jit_vfp_saved)
+		return;
+	emit32(0xD53B4420 | RVFPSR);	/* MRS X9,FPSR */
+	jit_vfp_saved = true;
+}
+/* Put the saved FPSR back on this path, which leaves the block or calls:
+ * the state stays for the code after it */
+static void emit_vfp_flags_put_back(void) {
+	if (jit_vfp_saved)
+		emit32(0xD51B4420 | RVFPSR);	/* MSR FPSR,X9 */
+}
+/* Put it back for the rest of the block */
+static void emit_vfp_flags_settle(void) {
+	emit_vfp_flags_put_back();
+	jit_vfp_saved = false;
+}
+/* BLR Xn. The callee may read or fold the FPSR, and need not keep x9:
+ * the guest's FPSR goes in, and is saved again after. */
+static void emit_blr(int rn) {
+	emit_vfp_flags_put_back();
+	emit32(0xD63F0000 | (rn << 5));	/* BLR Xn */
+	if (jit_vfp_saved)
+		emit32(0xD53B4420 | RVFPSR);	/* MRS X9,FPSR */
+}
+
 extern "C" void sheepshaver_jit_execute_sheep(void *regs, uint32_t opcode, uint32_t pc);
 extern "C" bool sheepshaver_jit_reserved_range(uint32_t *start, uint32_t *size);
 extern "C" uint32_t sheepshaver_jit_safe_load(uint32_t ea, uint32_t old_value, uint32_t load_kind);
@@ -1596,7 +1634,7 @@ static void emit_guarded_load_zero_invalid(int ea_reg, int dst_reg, int load_kin
 	emit_load_gpr(dst_reg, ppc_dst_reg);                     /* x1 = old_value (helper arg1) */
 	emit_load_imm32(RTMP2, (int32_t)load_kind);              /* x2 = load_kind */
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_load);
-	emit32(0xD63F0000 | (RTMP4 << 5));                       /* BLR x4 (ea=x0, old=x1, kind=x2) */
+	emit_blr(RTMP4);                       /* BLR x4 (ea=x0, old=x1, kind=x2) */
 	if (dst_reg != RTMP0) a64_mov_reg(dst_reg, RTMP0);       /* result -> dst */
 	done = jit_code_ptr; emit32(0); /* B done (skip the inline LDR) */
 	for (int i = 0; i < valid_count; i++)
@@ -1654,7 +1692,7 @@ static void emit_guarded_store_noop_invalid(int ea_reg, int val_reg, int store_k
 		emit32(0x5AC00400 | (val_reg << 5) | val_reg); /* REV16 back to PPC value for helper */
 	emit_load_imm32(RTMP2, (int32_t)store_kind);            /* x2 = store_kind */
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_store);
-	emit32(0xD63F0000 | (RTMP4 << 5));                      /* BLR x4 */
+	emit_blr(RTMP4);                      /* BLR x4 */
 	done = jit_code_ptr; emit32(0); /* B done (skip the inline STR) */
 	for (int i = 0; i < valid_count; i++)
 		patch_cond_to_here(valid_locs[i], 3);
@@ -1676,7 +1714,7 @@ static void emit_call_fp_mem_helper(int ea_reg, uint32_t fpr, bool is_double, vo
 	emit_load_imm32(RTMP2, (int32_t)fpr);             /* x2 = FPR index */
 	emit_load_imm32(RTMP3, is_double ? 1 : 0);        /* x3 = is_double */
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)helper);
-	emit32(0xD63F0000 | (RTMP4 << 5));
+	emit_blr(RTMP4);
 }
 
 static bool jit_add_load_single_fixup(uint32_t *branch, uint32_t *back);
@@ -1956,6 +1994,7 @@ static struct {
 	uint32_t *back;
 	uint32_t opcode;
 	bool load_single;	/* lfs: the word, in W1, is a NaN */
+	bool vfp_saved;		/* jit_vfp_saved where it branches from */
 } jit_fp_stubs[512];
 static int jit_n_fp_stubs;	/* pending in the block being compiled */
 
@@ -1974,6 +2013,7 @@ static int jit_add_fp_stub(uint32_t *b0, uint8_t c0, uint32_t *b1, uint8_t c1, u
 	jit_fp_stubs[n].back = NULL;
 	jit_fp_stubs[n].opcode = opcode;
 	jit_fp_stubs[n].load_single = false;
+	jit_fp_stubs[n].vfp_saved = jit_vfp_saved;
 	return n;
 }
 
@@ -1991,12 +2031,14 @@ static void emit_fp_interp_call(uint32_t op) {
 	a64_mov_reg(RTMP0, RSTATE);
 	emit_load_imm32(RTMP1, (int32_t)op);
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_fp_interp);
-	emit32(0xD63F0000 | (RTMP4 << 5));	/* BLR x4 */
+	emit_blr(RTMP4);	/* BLR x4 */
 }
 
 /* The pending stubs, here: after the block's last exit */
 static void emit_fp_stubs(void) {
+	const bool vfp_saved = jit_vfp_saved;
 	for (int i = 0; i < jit_n_fp_stubs; i++) {
+		jit_vfp_saved = jit_fp_stubs[i].vfp_saved;
 		for (int k = 0; k < 2; k++)
 			if (jit_fp_stubs[i].branch[k])
 				patch_cond_to_here(jit_fp_stubs[i].branch[k], jit_fp_stubs[i].cond[k]);
@@ -2006,6 +2048,7 @@ static void emit_fp_stubs(void) {
 			emit_fp_interp_call(jit_fp_stubs[i].opcode);
 		emit32(0x14000000 | ((uint32_t)(jit_fp_stubs[i].back - jit_code_ptr) & 0x3FFFFFF));	/* B back */
 	}
+	jit_vfp_saved = vfp_saved;
 	jit_n_fp_stubs = 0;
 }
 
@@ -2265,7 +2308,7 @@ static void emit_vec_ldst(uint32_t op, bool store) {
 	a64_mov_reg(RTMP0, RSTATE);                                   /* x0 = regs */
 	emit_load_imm32(RTMP2, (int32_t)vr);                          /* x2 = VR */
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)(store ? (void *)sheepshaver_jit_vec_store : (void *)sheepshaver_jit_vec_load));
-	emit32(0xD63F0000 | (RTMP4 << 5));                            /* BLR x4 */
+	emit_blr(RTMP4);                            /* BLR x4 */
 	uint32_t *done = jit_code_ptr; emit32(0);                     /* B done */
 	for (int i = 0; i < valid_count; i++)
 		patch_cond_to_here(valid_locs[i], 3);
@@ -2313,7 +2356,7 @@ static void emit_vec_elem_ldst(uint32_t op, uint32_t size, bool store) {
 	emit_load_imm32(RTMP2, (int32_t)vr);                          /* x2 = VR */
 	emit_load_imm32(RTMP3, (int32_t)size);                        /* x3 = size */
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)(store ? (void *)sheepshaver_jit_vec_elem_store : (void *)sheepshaver_jit_vec_elem_load));
-	emit32(0xD63F0000 | (RTMP4 << 5));                            /* BLR x4 */
+	emit_blr(RTMP4);                            /* BLR x4 */
 	uint32_t *done = jit_code_ptr; emit32(0);                     /* B done */
 	for (int i = 0; i < valid_count; i++)
 		patch_cond_to_here(valid_locs[i], 3);
@@ -2409,15 +2452,6 @@ static void emit_vfp_flush(uint32_t mask) {
 	}
 	patch_tbz_to_here(skip, 0x36000000 | (VSCR_NJ_BIT << 19) | RTMP0);	/* TBZ w0, #NJ */
 }
-/* The host's flags stand for the FPSCR's, which AltiVec arithmetic leaves
- * alone (the interpreter clears what its vector operations raise): saved
- * in x2 before the native operation and put back after it. */
-static void emit_vfp_flags_save(void) {
-	emit32(0xD53B4420 | RTMP2);	/* MRS X2,FPSR */
-}
-static void emit_vfp_flags_restore(void) {
-	emit32(0xD51B4420 | RTMP2);	/* MSR FPSR,X2 */
-}
 /* Bit q, for host register vq, when VR vr may hold a denormal */
 static uint32_t vfp_to_flush(uint32_t vr, uint32_t q) {
 	return (jit_vr_flushed >> vr) & 1 ? 0 : 1u << q;
@@ -2489,7 +2523,7 @@ static void emit_vfp_model_call(uint32_t op, uint32_t vd) {
 	a64_mov_reg(RTMP0, RSTATE);					/* x0 = regs */
 	emit_load_imm32(RTMP1, (int32_t)op);			/* w1 = the instruction */
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)jit_vfp_model);
-	emit32(0xD63F0000 | (RTMP4 << 5));			/* BLR x4 */
+	emit_blr(RTMP4);			/* BLR x4 */
 	jit_vr_flushed |= 1u << vd;
 }
 
@@ -2578,8 +2612,10 @@ static void emit_vsat(int q) {
 /* Emit: store next_pc to regs->pc, epilogue, ret. With SS_JIT_STATS on,
  * first store jit_exit_tag's kind in jit_exit_now, with x15 and x17,
  * which nothing holds here. A chained exit's first word becomes a branch
- * to its target, so the store is made only when the exit returns. */
+ * to its target, so the store is made only when the exit returns; and
+ * the saved FPSR goes back before that word (emit_exit_put_back). */
 static void emit_return_to_dispatch(void) {
+	emit_vfp_flags_put_back();
 	if (jit_stats_enabled()) {
 		emit_load_imm64(17, (uint64_t)(uintptr_t)&jit_exit_now);
 		emit32(0x52800000 | ((uint32_t)jit_exit_tag << 5) | 15); /* MOVZ W15, #tag */
@@ -2602,7 +2638,9 @@ static void emit_return_to_dispatch(void) {
  * are tested here as the dispatcher would test them, so code that loops
  * through indirect branches still takes interrupts. The target is read
  * back from regs->pc because the flushes may use the temporaries. */
+static bool emit_exit_put_back(void);
 static void emit_indirect_exit(void) {
+	const bool vfp_saved = emit_exit_put_back();
 	if (jit_jump_cache_enabled()) {
 		a64_ldr_w_imm(RTMP3, RSTATE, PPCR_SPCFLAGS);
 		uint32_t *flags_up = jit_code_ptr;
@@ -2625,11 +2663,24 @@ static void emit_indirect_exit(void) {
 	}
 	jit_exit_tag = JIT_EXIT_INDIRECT;
 	emit_return_to_dispatch();
+	jit_vfp_saved = vfp_saved;
+}
+
+/* For an exit that may go on in another block without returning: the
+ * saved FPSR goes back here, before the branch. The state is cleared
+ * while the exit is emitted, so that it is not put back twice, and
+ * returned, for the caller to set again: the path that does not take
+ * the exit still has it. */
+static bool emit_exit_put_back(void) {
+	const bool vfp_saved = jit_vfp_saved;
+	emit_vfp_flags_settle();
+	return vfp_saved;
 }
 
 static uint32_t jit_compiling_block_pc = 0; /* set at block compile start */
 
 static void emit_epilogue_with_pc(uint32_t next_pc) {
+	const bool vfp_saved = emit_exit_put_back();
 	/* Flush register allocator: write all dirty cached GPRs back to struct */
 	ra_flush_all();
 	emit_load_imm32(RTMP0, (int32_t)next_pc);
@@ -2669,6 +2720,7 @@ static void emit_epilogue_with_pc(uint32_t next_pc) {
 		if (target)
 			jit_site_link(&chain_site_pool[s], target->chain_code, false);
 	}
+	jit_vfp_saved = vfp_saved;
 }
 
 /* Emit: if lk=1, save pc+4 to PPCR_LR (bcl / bctrl / blrl semantics) */
@@ -3681,7 +3733,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			 * Raw CNTVCT_EL0 has host-specific frequency/epoch and diverges from the
 			 * emulated PPC timebase. TBR 268 is TBL (low 32), TBR 269 is TBU (high 32). */
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_get_tb_ticks);
-			emit32(0xD63F0000 | (RTMP4 << 5)); /* BLR x4 -> X0 ticks */
+			emit_blr(RTMP4); /* BLR x4 -> X0 ticks */
 			if (tbr == 269)
 				emit32(0xD360FC00 | (RTMP0 << 5) | RTMP0); /* LSR Xd,Xn,#32 */
 			emit_store_gpr(RTMP0, rd);
@@ -3756,7 +3808,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_load_gpr(RTMP1, rd);
 			emit_load_imm32(RTMP2, 2);
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_load_reversed);
-			emit32(0xD63F0000 | (RTMP4 << 5));
+			emit_blr(RTMP4);
 			emit_store_gpr(RTMP0, rd);
 			return true;
 		case 918: /* sthbrx rS,rA,rB */
@@ -3765,7 +3817,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
 			emit_load_imm32(RTMP2, 2);
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_store_reversed);
-			emit32(0xD63F0000 | (RTMP4 << 5));
+			emit_blr(RTMP4);
 			return true;
 		case 534: /* lwbrx rD,rA,rB */
 			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
@@ -3773,7 +3825,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_load_gpr(RTMP1, rd);
 			emit_load_imm32(RTMP2, 4);
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_load_reversed);
-			emit32(0xD63F0000 | (RTMP4 << 5));
+			emit_blr(RTMP4);
 			emit_store_gpr(RTMP0, rd);
 			return true;
 		case 662: /* stwbrx rS,rA,rB */
@@ -3782,7 +3834,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
 			emit_load_imm32(RTMP2, 4);
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_store_reversed);
-			emit32(0xD63F0000 | (RTMP4 << 5));
+			emit_blr(RTMP4);
 			return true;
 
 		case 535: /* lfsx frD,rA,rB */
@@ -3839,7 +3891,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
 			/* Use the same memory-layer primitive as the interpreter instead of raw host stores. */
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_dcbz);
-			emit32(0xD63F0000 | (RTMP4 << 5)); /* BLR dcbz(ea=w0) */
+			emit_blr(RTMP4); /* BLR dcbz(ea=w0) */
 			return true;
 		}
 
@@ -3862,7 +3914,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 				emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ADD W0,W0,W1 */
 			}
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_icbi);
-			emit32(0xD63F0000 | (RTMP4 << 5)); /* BLR icbi(ea=w0) */
+			emit_blr(RTMP4); /* BLR icbi(ea=w0) */
 			emit_load_imm32(RTMP0, (int32_t)(pc + 4));
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
 			jit_exit_tag = JIT_EXIT_ICBI;
@@ -3913,7 +3965,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			a64_mov_reg(RTMP1, RTMP0);  /* x1 = ea */
 			a64_mov_reg(RTMP0, RSTATE); /* x0 = regs */
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_lwarx);
-			emit32(0xD63F0000 | (RTMP4 << 5));
+			emit_blr(RTMP4);
 			ra_reset();
 			emit_store_gpr(RTMP0, rd);
 			return true;
@@ -3931,7 +3983,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			a64_mov_reg(RTMP1, RTMP0);  /* x1 = ea */
 			a64_mov_reg(RTMP0, RSTATE); /* x0 = regs */
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_stwcx);
-			emit32(0xD63F0000 | (RTMP4 << 5)); /* RTMP0 = ok (0/1) */
+			emit_blr(RTMP4); /* RTMP0 = ok (0/1) */
 			ra_reset();
 			/* CR0 = clear; EQ = ok; SO = XER.SO (mirrors execute_stwcx). Build the
 			 * 4-bit field (ok<<1)|SO then shift into CR0 position and merge — same
@@ -3981,7 +4033,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_load_imm32(RTMP3, nb);
 			ra_flush_all();
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_lswi);
-			emit32(0xD63F0000 | (RTMP4 << 5));
+			emit_blr(RTMP4);
 			ra_reset();
 			return true;
 		}
@@ -3996,7 +4048,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_load_imm32(RTMP3, nb);
 			ra_flush_all();
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_stswi);
-			emit32(0xD63F0000 | (RTMP4 << 5));
+			emit_blr(RTMP4);
 			ra_reset();
 			return true;
 		}
@@ -4606,7 +4658,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit32(0);                                                 /* B.EQ none_pending */
 			ra_flush_all();
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_isync);
-			emit32(0xD63F0000 | (RTMP4 << 5));                         /* BLR isync() */
+			emit_blr(RTMP4);                         /* BLR isync() */
 			emit_load_imm32(RTMP0, (int32_t)(pc + 4));
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
 			jit_exit_tag = JIT_EXIT_ISYNC;
@@ -4745,7 +4797,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		emit_load_imm32(RTMP1, (int32_t)op);
 		emit_load_imm32(RTMP2, (int32_t)pc);
 		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_execute_sheep);
-		emit32(0xD63F0000 | (RTMP4 << 5));
+		emit_blr(RTMP4);
 		ra_reset();
 		jit_exit_tag = JIT_EXIT_SHEEP;
 		emit_return_to_dispatch();
@@ -4791,7 +4843,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_vfp_flush(fl);
 			emit_vfp_flags_save();
 			emit32(insn|(1<<16)|(0<<5)|0);
-			emit_vfp_flags_restore();
 			emit_vfp_store(0, vd, out, src, 2);
 			return true;
 		}
@@ -4861,7 +4912,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			if (vxo == 330) emit32(0x6EA1F800);	/* FSQRT v0.4s, v0.4s */
 			emit32(0x4F03F601);					/* FMOV v1.4s, #1.0 */
 			emit32(0x6E20FC20);					/* FDIV v0.4s, v1.4s, v0.4s */
-			emit_vfp_flags_restore();
 			emit_vfp_store(0, vd, true, src, 1);
 			return true;
 		}
@@ -5037,7 +5087,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 				emit32((u ? 0x6F00E400 : 0x4F00E400) | ((64 - uimm) << 16));	/* UCVTF/SCVTF v0.4s, v0.4s, #UIMM */
 			else
 				emit32(u ? 0x6E21D800 : 0x4E21D800);						/* UCVTF/SCVTF v0.4s, v0.4s */
-			emit_vfp_flags_restore();
 			emit_store_vr(0, vd);
 			jit_vr_flushed |= 1u << vd;
 			return true;
@@ -5084,7 +5133,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 				emit32((u ? 0x6F00FC00 : 0x4F00FC00) | ((64 - uimm) << 16) | (0 << 5) | 1);	/* FCVTZU/FCVTZS v1.4s, v0.4s, #UIMM */
 			else
 				emit32((u ? 0x6EA1B800 : 0x4EA1B800) | (0 << 5) | 1);						/* FCVTZU/FCVTZS v1.4s, v0.4s */
-			emit_vfp_flags_restore();
 			emit_load_imm32(RTMP0, (int32_t)(((u ? 159u : 158u) - uimm) << 23));
 			emit32(0x4E040C00 | (RTMP0 << 5) | 2);						/* DUP v2.4s, w0: the upper bound */
 			emit_load_imm32(RTMP0, (int32_t)(0x80000000u | (((u ? 127u : 158u) - uimm) << 23)));
@@ -5316,7 +5364,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
 			emit_vfp_flags_save();
 			emit32(0x4E20CC00|(1<<16)|(0<<5)|2);			/* FMLA v2.4s, v0.4s, v1.4s */
-			emit_vfp_flags_restore();
 			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
 			emit_vfp_store(2, vd, true, src, 3);
 			return true;
@@ -5555,7 +5602,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		emit_load_imm32(RTMP2, rd);
 		ra_flush_all();
 		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_lmw);
-		emit32(0xD63F0000 | (RTMP4 << 5));
+		emit_blr(RTMP4);
 		ra_reset();
 		return true;
 
@@ -5568,7 +5615,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		emit_load_imm32(RTMP2, rd);
 		ra_flush_all();
 		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_stmw);
-		emit32(0xD63F0000 | (RTMP4 << 5));
+		emit_blr(RTMP4);
 		ra_reset();
 		return true;
 
@@ -5936,6 +5983,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 	jit_n_fp_stubs = 0;
 	jit_n_nan_fixups = 0;
 	jit_rn_tested = false;
+	jit_vfp_saved = false;
 
 	/* Prologue: save callee-saved regs, set x20 = regs ptr from x0 */
 	a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
@@ -6059,6 +6107,11 @@ __attribute__((noinline)) static bool jit_compile_block(
 		if ((op >> 26) == 31 && ((op & 0x400)
 		    || (((op >> 1) & 0x3FF) == 467 && (((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0)) == 1)))
 			lazy_flush_cr0();
+
+		/* A scalar FP instruction raises or reads the host's flags: the
+		 * vector instructions' go first */
+		if ((op >> 26) == 59 || (op >> 26) == 63)
+			emit_vfp_flags_settle();
 
 		if (!jit_fp_record_keeps_pending(op))
 			jit_fp_record_barrier();

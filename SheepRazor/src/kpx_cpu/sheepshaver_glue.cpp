@@ -1876,6 +1876,107 @@ int sheepshaver_cpu::jit_self_test()
 		}
 	}
 
+	// The vector floating-point instructions' host flags: AltiVec arithmetic
+	// sets no FPSCR bit, and the JIT drops what its NEON instructions raise
+	// once, at the next point that reads or raises the FPSCR's flags. Each
+	// segment clears the FPSCR, mixes vector operations that raise
+	// overflow, underflow and divide by zero with scalar ones that raise
+	// their own (fdiv by zero through its stub, which calls the
+	// interpreter; fadd and fmul in the compiled code), across a helper
+	// call (mftb), a block exit (b), a call and return (bl, blr) and a
+	// loop (bdnz), then stores the FPSCR. Its
+	// exception bits OX, UX, ZX and XX must be those of the scalar
+	// operations alone, interpreted and compiled; the compiled leg runs
+	// twice, the second time through the chains and the jump cache.
+	{
+		enum { OX = 0x10000000, UX = 0x08000000, ZX = 0x04000000, XX = 0x02000000 };
+		#define FA(o, x, d, a, b, c) (((uint32)(o) << 26) | ((d) << 21) | ((a) << 16) | ((b) << 11) | ((c) << 6) | ((x) << 1))
+		const uint32 V_OX = (4u << 26) | (3 << 21) | (1 << 16) | (0 << 11) | (1 << 6) | 46;	// vmaddfp v3,v1,v1,v0: 3e38 squared
+		const uint32 V_UX = (4u << 26) | (3 << 21) | (2 << 16) | (0 << 11) | (2 << 6) | 46;	// vmaddfp v3,v2,v2,v0: 1e-30 squared
+		const uint32 V_ZX = (4u << 26) | (3 << 21) | (0 << 11) | 266;							// vrefp v3,v0: 1 / 0
+		const uint32 S_ZX = FA(63, 18, 5, 1, 2, 0);	// fdiv f5,f1,f2: 1 / 0
+		const uint32 S_XX = FA(63, 21, 5, 1, 3, 0);	// fadd f5,f1,f3: 1 + 1e-30
+		const uint32 S_OX = FA(63, 25, 5, 4, 0, 4);	// fmul f5,f4,f4: 1e300 squared
+		#undef FA
+		enum { CLEAR = 0xfdfefd8e,	// mtfsf 0xff,f31 (f31 = +0)
+		       MFTB = 0x7ccc42e6,	// mftb r6
+		       B4 = 0x48000004,		// b .+4
+		       LI4 = 0x38c00004,	// li r6,4
+		       MTCTR = 0x7cc903a6,	// mtctr r6
+		       MFFS = 0xfc00048e };	// mffs f0
+		static const struct { const char *name; uint32 want; } segs[] = {
+			{ "vector, vector, scalar", ZX },
+			{ "scalar, vector, vector", OX | XX },
+			{ "across mftb", ZX },
+			{ "across b", ZX },
+			{ "across bl and blr", ZX },
+			{ "across bdnz", XX },
+			{ "interleaved, then mftb", XX | ZX },
+			{ "vector, scalar inexact", XX },
+		};
+		const int n_segs = sizeof(segs) / sizeof(segs[0]);
+		const uint32 code = area + 0x45000, sub = area + 0x45800;
+		const uint32 out[3] = { area + 0x46000, area + 0x46800, area + 0x47000 };
+		uint32 p = code;
+		int seg = 0;
+		auto put = [&](uint32 w) { WriteMacInt32(p, w); p += 4; };
+		auto check = [&]() { put(MFFS); put(0xd8050000 | (seg++ * 8)); put(CLEAR); };	// stfd f0,seg*8(r5)
+		put(0x7d8802a6);	// mflr r12
+		put(CLEAR);
+		put(V_OX); put(V_UX); put(S_ZX); check();
+		put(S_OX); put(V_ZX); put(V_UX); check();
+		put(V_OX); put(MFTB); put(S_ZX); check();
+		put(V_UX); put(B4); put(S_ZX); check();
+		put(V_OX); put(0x48000001 | ((sub - p) & 0x03fffffc)); put(S_ZX); check();	// bl sub
+		put(LI4); put(MTCTR);
+		const uint32 loop = p;
+		put(V_OX); put(V_ZX); put(0x42000000 | ((loop - p) & 0xfffc));	// bdnz loop
+		put(S_XX); check();
+		put(S_XX); put(V_OX); put(S_ZX); put(V_UX); put(MFTB); check();
+		put(V_OX); put(S_XX); check();
+		put(0x7d8803a6);	// mtlr r12
+		put(BLR);
+		WriteMacInt32(sub, V_UX);
+		WriteMacInt32(sub + 4, BLR);
+		invalidate_cache();
+
+		const powerpc_vr saved_v[5] = { vr(0), vr(1), vr(2), vr(3), vr(4) };
+		const uint32 saved_vscr = vscr().get(), saved_fpscr = fpscr();
+		static const uint32 v_in[5] = { 0, 0x7f61b1e6, 0x0da24260, 0, 0x3f800000 };	// +0, 3e38, 1e-30, -, 1
+		static const uint64 f_in[6] = { 0, 0x3ff0000000000000ULL, 0, 0x39b4484bfeebc2a0ULL, 0x7e37e43c8800759cULL, 0 };	// f1 1, f2 +0, f3 1e-30, f4 1e300
+		for (int run = 0; run < 3; run++) {	// interpreted, compiled, compiled again
+			for (int r = 0; r < 5; r++)
+				for (int w = 0; w < 4; w++)
+					vr(r).w[w] = v_in[r];
+			for (int i = 0; i < 6; i++)
+				fpr_dw(i) = f_in[i];
+			fpr_dw(31) = 0;
+			vscr().set(0);
+			fpscr() = 0;
+			Mac_memset(out[run], 0, n_segs * 8);
+			gpr(5) = out[run];
+			ppc_jit_a64_enabled = run > 0;
+			execute_ppc(code);
+		}
+		ppc_jit_a64_enabled = true;
+		for (int s = 0; s < n_segs; s++) {
+			uint32 got[3];
+			for (int run = 0; run < 3; run++)
+				got[run] = ReadMacInt32(out[run] + s * 8 + 4);
+			const bool ok = (got[0] & (OX | UX | ZX | XX)) == segs[s].want && got[1] == got[0] && got[2] == got[0];
+			fails += !ok;
+			runs++;
+			fprintf(stderr, "PPC-JIT-A64-SELFTEST: vector flags %-22s %s (fpscr %08x, compiled %08x, again %08x; want %s%s%s%s)\n",
+					segs[s].name, ok ? "ok" : "FAILED", got[0], got[1], got[2],
+					segs[s].want & OX ? "OX " : "", segs[s].want & UX ? "UX " : "",
+					segs[s].want & ZX ? "ZX " : "", segs[s].want & XX ? "XX " : "");
+		}
+		for (int r = 0; r < 5; r++)
+			vr(r) = saved_v[r];
+		vscr().set(saved_vscr);
+		fpscr() = saved_fpscr;
+	}
+
 	memcpy(Mac2HostAddr(area), save, area_size);
 	memcpy(Mac2HostAddr(dr_area), dr_save, dr_size);
 	free(save); free(dr_save);
