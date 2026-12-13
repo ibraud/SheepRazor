@@ -439,6 +439,11 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   mathlib_fmadd lines). On Windows x86-64 these stay on the interpreter.
   The fix follows #28's interpreter FPSCR change, in its own PR.
   2026-12-12.
+- Windows x86-64: one shut-down in about 60 crashed (0xC0000005) after
+  the CPU had been deleted: the fault handler then read the CPU through
+  a null pointer. The handler now logs such a fault's own address
+  (`SIGSEGV with no CPU`). Pauses between Quit's steps did not bring it
+  back (0 in 20), so the cause is not known yet. 2026-12-12.
 
 ## Next steps
 
