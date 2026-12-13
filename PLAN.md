@@ -211,8 +211,8 @@ Guest displays mirror the host displays, in number and size.
   date only inside the rectangles the redraw thread found changed
   (`seamless::MaskRect`), not by a compare of the whole frame at every
   VBL, which took 14 to 40% of the emulation thread during a drag.
-  `SEAMLESS_DEBUG=dragcheck` checks it against the whole frame. More than
-  one display still compares the whole canvas.
+  `SEAMLESS_DEBUG=dragcheck` checks it against the whole frame. With more
+  than one display the rectangles are those written into the canvas.
 - `SS_FRAME_STATS=1` reports each step (AGENTS.md).
 
 ### Host platforms
@@ -403,9 +403,8 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Untested: displays of different scale, three or four displays, Windows
   displays scaled above 100%; on display 2, Monitors' depths, a game and a
   gamma fade.
-- Seamless mode with more than one display compares the whole canvas at
-  every VBL while the mouse button is held (one display: only what
-  changed). 2026-12-12.
+- The bounded drag compare (#30) has not run with more than one display:
+  the test host had one. `SEAMLESS_DEBUG=dragcheck` checks it. 2026-12-12.
 - hostcheck twice found no host windows for about 15 s after a drag, then
   passed. Cause unknown. 2026-12-10.
 - `SelectWindow` from the filter with a modal window up: not known to be
