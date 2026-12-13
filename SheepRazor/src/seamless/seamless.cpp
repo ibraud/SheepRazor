@@ -362,6 +362,54 @@ bool BlankMenuBar(bool drawn, bool seen, int mbar_height)
 }
 
 
+// Work out the mask again inside one rectangle of a screen 'width' wide:
+// 'mask' becomes 'base' plus, during a drag ('fb' and 'ref' given), every
+// pixel of the frame 'fb' that differs from the frame 'ref' captured when
+// the button went down. Not where a window is now ('own', with
+// 'per_window') or was then ('was', may be NULL): there a change is that
+// window going away or moving (a pop-up Finder window closes when
+// something is dragged out of it), which uncovers the guest desktop, not
+// something to show. 'prev' is brought up to date; the bounding box of
+// what changed in it is returned.
+Rect MaskRect(int width, int rx0, int ry0, int rx1, int ry1, const uint8 *base, uint8 *mask, uint8 *prev,
+	const uint8 *fb, int pitch, const uint32 *ref, const uint16 *own, const uint16 *was, bool per_win)
+{
+	Rect dirty = {0, 0, 0, 0};
+	if (rx1 <= rx0 || ry1 <= ry0)
+		return dirty;
+	const size_t rw = (size_t)(rx1 - rx0);
+	int x0 = width, y0 = 0, x1 = -1, y1 = -1;
+	for (int y = ry0; y < ry1; y++) {
+		const size_t at = (size_t)y * width + rx0;
+		uint8 *m = mask + at;
+		memcpy(m, base + at, rw);
+		if (fb && ref) {
+			const uint8 *row = fb + (size_t)y * pitch + (size_t)rx0 * 4;
+			const uint32 *r = ref + at;
+			if (memcmp(row, r, rw * 4) != 0)
+				for (size_t x = 0; x < rw; x++)
+					if (!m[x] && !(per_win && own[at + x]) && !(was && was[at + x]) && memcmp(row + x * 4, &r[x], 4) != 0)
+						m[x] = 0xff;
+		}
+		uint8 *b = prev + at;
+		if (memcmp(m, b, rw) == 0)
+			continue;
+		if (y1 < 0) y0 = y;
+		y1 = y;
+		int l = 0, r = (int)rw - 1;
+		while (m[l] == b[l]) l++;
+		while (m[r] == b[r]) r--;
+		if (rx0 + l < x0) x0 = rx0 + l;
+		if (rx0 + r > x1) x1 = rx0 + r;
+		memcpy(b, m, rw);
+	}
+	if (y1 >= 0) {
+		dirty.x = x0; dirty.y = y0; dirty.w = x1 - x0 + 1; dirty.h = y1 - y0 + 1;
+	}
+	return dirty;
+}
+
+
 #ifndef SEAMLESS_NO_GUEST
 
 /*
@@ -1187,6 +1235,7 @@ static std::vector<uint32> drag_ref;		// Frame at the moment the button went dow
 static std::vector<uint16> drag_owner;		// Which window owned each pixel at that moment
 static int mask_w = 0, mask_h = 0;
 static bool had_drag_ref = false;
+static bool drag_mask_valid = false;		// final_mask holds a drag's mask, made from the current drag_ref
 
 static std::vector<Display> displays;		// Main display first; empty: one display, the whole canvas
 static int origin_x = 0, origin_y = 0;		// Guest global coordinates of the canvas's top left corner
@@ -1311,7 +1360,55 @@ static void build_base(void)
 		fill_rect(menus[i].top - 1, menus[i].left - 1, menus[i].bottom + 2, menus[i].right + 2);
 }
 
-Rect Update(int width, int height, const uint8 *fb, int pitch)
+// SEAMLESS_DEBUG=dragcheck: after a drag's mask was brought up to date in
+// one rectangle only, work it out over the whole frame too and count the
+// pixels where the two differ. A pixel may differ for a call or two (the
+// guest has drawn it and the frame compare has not reported it yet); one
+// that goes on differing was missed. A line every 60 such calls on standard
+// error, with the most pixels the drag added to the mask in that time.
+static void drag_check(int width, int height, const uint8 *fb, int pitch, const uint16 *was)
+{
+	static std::vector<uint8> whole, scratch, age;
+	static unsigned calls = 0, late_calls = 0, late_pixels = 0, missed = 0, most = 0;
+	const size_t n = (size_t)width * height;
+	if (age.size() != n)
+		age.assign(n, 0);
+	whole.resize(n);
+	scratch.assign(n, 0);
+	MaskRect(width, 0, 0, width, height, &base_mask[0], &whole[0], &scratch[0], fb, pitch, &drag_ref[0], &owner_map[0], was, per_window);
+	unsigned late = 0, added = 0;
+	for (int y = 0; y < height; y++) {
+		const size_t at = (size_t)y * width;
+		if (memcmp(&final_mask[at], &base_mask[at], width) != 0)
+			for (int x = 0; x < width; x++)
+				added += final_mask[at + x] != base_mask[at + x];
+		if (memcmp(&whole[at], &final_mask[at], width) == 0) {
+			memset(&age[at], 0, width);
+			continue;
+		}
+		for (int x = 0; x < width; x++) {
+			if (whole[at + x] == final_mask[at + x])
+				age[at + x] = 0;
+			else {
+				late++;
+				if (age[at + x] < 255 && ++age[at + x] == 8)
+					missed++;
+			}
+		}
+	}
+	late_pixels += late;
+	if (added > most)
+		most = added;
+	if (late)
+		late_calls++;
+	if (++calls % 60 == 0) {
+		fprintf(stderr, "seamless dragcheck: %u calls, %u with late pixels (%u pixel-calls), %u pixels missed for 8 calls, most pixels shown for a drag %u\n",
+			calls, late_calls, late_pixels, missed, most);
+		most = 0;
+	}
+}
+
+Rect Update(int width, int height, const uint8 *fb, int pitch, const Rect *changed)
 {
 	Rect dirty = {0, 0, 0, 0};
 	if (width <= 0 || height <= 0)
@@ -1326,6 +1423,7 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 		prev_mask.assign((size_t)width * height, 0);
 		drag_ref.clear();
 		had_drag_ref = false;
+		drag_mask_valid = false;
 		base_sig = 0;
 		rebuilt = true;
 	}
@@ -1384,7 +1482,9 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 	// when the button went down.
 	const bool button = GuestButtonDown();
 	const bool can_ref = fb != NULL && pitch >= width * 4;
+	bool new_ref = false;
 	if (button && can_ref && !had_drag_ref) {
+		new_ref = true;
 		drag_ref.resize((size_t)width * height);
 		for (int y = 0; y < height; y++)
 			memcpy(&drag_ref[(size_t)y * width], fb + (size_t)y * pitch, (size_t)width * 4);
@@ -1395,47 +1495,34 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 		rebuilt = true;						// Drop whatever the drag added
 	}
 
-	if (!rebuilt && !had_drag_ref)
+	if (!rebuilt && !had_drag_ref) {
+		drag_mask_valid = false;
 		return dirty;						// Nothing can have changed
-
-	final_mask = base_mask;
-	if (had_drag_ref && menus.empty()) {
-		for (int y = 0; y < height; y++) {
-			const uint8 *row = fb + (size_t)y * pitch;
-			const uint32 *ref = &drag_ref[(size_t)y * width];
-			if (memcmp(row, ref, (size_t)width * 4) == 0)
-				continue;
-			uint8 *m = &final_mask[(size_t)y * width];
-			const uint16 *own = &owner_map[(size_t)y * width];
-			// Where a window was when the button went down, a change is
-			// that window going away or moving (a pop-up Finder window
-			// closes when something is dragged out of it), which uncovers
-			// the guest desktop: not something to show.
-			const uint16 *was = drag_owner.size() == owner_map.size() ? &drag_owner[(size_t)y * width] : NULL;
-			for (int x = 0; x < width; x++)
-				if (!m[x] && !(per_window && own[x]) && !(was && was[x]) && memcmp(row + x * 4, &ref[x], 4) != 0)
-					m[x] = 0xff;
-		}
 	}
 
-	// Bounding box of what changed since last time
-	int x0 = width, y0 = height, x1 = -1, y1 = -1;
-	for (int y = 0; y < height; y++) {
-		const uint8 *a = &final_mask[(size_t)y * width], *b = &prev_mask[(size_t)y * width];
-		if (memcmp(a, b, width) == 0)
-			continue;
-		if (y < y0) y0 = y;
-		y1 = y;
-		int l = 0, r = width - 1;
-		while (a[l] == b[l]) l++;
-		while (a[r] == b[r]) r--;
-		if (l < x0) x0 = l;
-		if (r > x1) x1 = r;
+	// The part of the mask to work out again. All of it, unless the last
+	// call left a drag's mask behind and nothing it was built from has
+	// changed but the frame: then only where the caller says the frame may
+	// have changed. A whole-frame compare at each call cost 14 to 40% of
+	// the emulation thread while the button was held.
+	const bool drag_now = had_drag_ref && menus.empty() && can_ref;
+	int rx0 = 0, ry0 = 0, rx1 = width, ry1 = height;
+	if (!rebuilt && !new_ref && drag_now && drag_mask_valid && changed != NULL) {
+		rx0 = changed->x < 0 ? 0 : changed->x;
+		ry0 = changed->y < 0 ? 0 : changed->y;
+		rx1 = changed->x + changed->w > width ? width : changed->x + changed->w;
+		ry1 = changed->y + changed->h > height ? height : changed->y + changed->h;
+		if (changed->w <= 0 || changed->h <= 0 || rx1 <= rx0 || ry1 <= ry0)
+			return dirty;					// The frame is as it was
 	}
-	if (y1 >= 0) {
-		dirty.x = x0; dirty.y = y0; dirty.w = x1 - x0 + 1; dirty.h = y1 - y0 + 1;
-		prev_mask = final_mask;
-	}
+	const bool part = rx1 - rx0 < width || ry1 - ry0 < height;
+	drag_mask_valid = drag_now;
+
+	const uint16 *was = drag_owner.size() == owner_map.size() ? &drag_owner[0] : NULL;
+	dirty = MaskRect(width, rx0, ry0, rx1, ry1, &base_mask[0], &final_mask[0], &prev_mask[0],
+		drag_now ? fb : NULL, pitch, drag_now ? &drag_ref[0] : NULL, &owner_map[0], was, per_window);
+	if (debug_drag_check && part)
+		drag_check(width, height, fb, pitch, was);
 	return dirty;
 }
 
@@ -1456,6 +1543,7 @@ bool HitAt(int x, int y)
 
 bool debug_no_raise = false;
 bool debug_no_overlay = false;
+bool debug_drag_check = false;
 bool debug_active = false;
 bool space_mode = false;
 bool debug_space = false;
@@ -1481,6 +1569,7 @@ void DebugSwitchesFromEnv(void)
 		if (w == "noraise") debug_no_raise = true;
 		else if (w == "nooverlay") debug_no_overlay = true;
 		else if (w == "space") debug_space = true;
+		else if (w == "dragcheck") debug_drag_check = true;
 		else if (!w.empty()) fprintf(stderr, "SEAMLESS_DEBUG: unknown switch '%s'\n", w.c_str());
 		start = end + 1;
 	}

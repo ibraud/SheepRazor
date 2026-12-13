@@ -400,10 +400,68 @@ static int test_program_modes(void)
 	return fails;
 }
 
+static unsigned rnd(unsigned &seed) { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7fff; }
+static uint32 rnd32(unsigned &seed) { const uint32 a = rnd(seed); return a | (rnd(seed) << 15); }
+
+// The drag mask worked out rectangle by rectangle, as the frame changes,
+// must equal the mask worked out over the whole frame each time; and the
+// rectangles reported must cover every mask pixel that changed.
+static int test_mask_rect(void)
+{
+	const int w = 97, h = 61, pitch = w * 4 + 8;
+	int fails = 0;
+	unsigned seed = 12345;
+	for (int round = 0; round < 4; round++) {
+		const bool per_win = round & 1, with_was = round & 2;
+		std::vector<uint8> base(w * h), fb(pitch * h), full(w * h), fprev(w * h), part(w * h), pprev(w * h), shown(w * h);
+		std::vector<uint32> ref(w * h);
+		std::vector<uint16> own(w * h), was(w * h);
+		for (int i = 0; i < w * h; i++) {
+			base[i] = rnd(seed) % 5 == 0 ? 0xff : 0;
+			own[i] = rnd(seed) % 7 == 0;
+			was[i] = rnd(seed) % 9 == 0;
+			ref[i] = rnd32(seed);
+		}
+		for (int y = 0; y < h; y++)
+			memcpy(&fb[y * pitch], &ref[y * w], w * 4);
+		const uint16 *wp = with_was ? &was[0] : NULL;
+		seamless::MaskRect(w, 0, 0, w, h, &base[0], &full[0], &fprev[0], &fb[0], pitch, &ref[0], &own[0], wp, per_win);
+		part = full; pprev = fprev; shown = full;
+		for (int step = 0; step < 300; step++) {
+			// Change a small box of the frame: new pixels, or back to the reference
+			int bx = rnd(seed) % w, by = rnd(seed) % h, bw = 1 + rnd(seed) % 12, bh = 1 + rnd(seed) % 9;
+			if (bx + bw > w) bw = w - bx;
+			if (by + bh > h) bh = h - by;
+			const bool back = rnd(seed) % 3 == 0;
+			for (int y = by; y < by + bh; y++)
+				for (int x = bx; x < bx + bw; x++) {
+					uint32 v = back ? ref[y * w + x] : rnd32(seed);
+					memcpy(&fb[y * pitch + x * 4], &v, 4);
+				}
+			seamless::MaskRect(w, 0, 0, w, h, &base[0], &full[0], &fprev[0], &fb[0], pitch, &ref[0], &own[0], wp, per_win);
+			seamless::Rect d = seamless::MaskRect(w, bx, by, bx + bw, by + bh, &base[0], &part[0], &pprev[0], &fb[0], pitch, &ref[0], &own[0], wp, per_win);
+			if (part != full || pprev != fprev) {
+				printf("FAILED: mask by rectangle differs from the whole at round %d step %d\n", round, step);
+				fails++;
+				break;
+			}
+			// What a viewer would hold after redrawing only the reported box
+			for (int y = d.y; y < d.y + d.h; y++)
+				memcpy(&shown[y * w + d.x], &part[y * w + d.x], d.w);
+			if (shown != full) {
+				printf("FAILED: reported box %d,%d %dx%d misses a change at round %d step %d\n", d.x, d.y, d.w, d.h, round, step);
+				fails++;
+				break;
+			}
+		}
+	}
+	return fails;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "--pure")) {
-		int f = test_raises() + test_auto_desktop() + test_program_modes();
+		int f = test_raises() + test_auto_desktop() + test_program_modes() + test_mask_rect();
 		printf(f ? "FAILED\n" : "ok\n");
 		return f ? 1 : 0;
 	}

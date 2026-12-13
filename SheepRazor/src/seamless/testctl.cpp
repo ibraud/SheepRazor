@@ -31,7 +31,8 @@
  *    autodesktop on|off   -> ok (desktop mode for full-screen programs, as the prefs item autodesktop)
  *    seamless displays    -> ok origin X Y display X Y W H HX HY ... (the displays host windows are cut to, main first:
  *                            canvas origin in guest coordinates, each one's place on the canvas and its host position)
- *    debug noraise|nooverlay|space|active on|off   seamless mode fault-finding switches (space: the host windows
+ *    debug noraise|nooverlay|space|dragcheck|active on|off   seamless mode fault-finding switches (dragcheck: see
+ *                            AGENTS.md; space: the host windows
  *                            act as in desktop mode, without the Space; SEAMLESS_DEBUG=space,nooverlay in the
  *                            environment sets them from start-up, before any host window is made; active,
  *                            Windows: behave as the foreground application without taking focus from the
@@ -570,13 +571,14 @@ static std::string handle(const std::string &line)
 	if (!strcmp(cmd, "debug")) {
 		char what[32] = "", val[8] = "";
 		if (sscanf(args, "%31s %7s", what, val) != 2)
-			return "err usage: debug noraise|nooverlay|space|active on|off";
+			return "err usage: debug noraise|nooverlay|space|dragcheck|active on|off";
 		const bool on = !strcmp(val, "on");
 		if (!strcmp(what, "noraise")) seamless::debug_no_raise = on;
 		else if (!strcmp(what, "nooverlay")) seamless::debug_no_overlay = on;
 		else if (!strcmp(what, "space")) seamless::debug_space = on;
+		else if (!strcmp(what, "dragcheck")) seamless::debug_drag_check = on;
 		else if (!strcmp(what, "active")) seamless::debug_active = on;
-		else return "err usage: debug noraise|nooverlay|space|active on|off";
+		else return "err usage: debug noraise|nooverlay|space|dragcheck|active on|off";
 		return "ok";
 	}
 	if (!strcmp(cmd, "fps")) {
