@@ -2,6 +2,7 @@
  *  ppc-jit.hpp - PowerPC dynamic translation (mid-level)
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -37,6 +38,14 @@ struct powerpc_jit
 	bool gen_vector_2(int mnemo, int vD, int vA, int vB);
 	bool gen_vector_3(int mnemo, int vD, int vA, int vB, int vC);
 	bool gen_vector_compare(int mnemo, int vD, int vA, int vB, bool Rc);
+
+#if defined(__i386__) || defined(__x86_64__)
+	// stfs and its kin: a test that sends a value in single precision's
+	// denormal range to the interpreter's store, and the jumps around it
+	uint8 *gen_x86_jump_if_single_denormal(int frS);
+	uint8 *gen_x86_jump(uint8 *target = NULL);
+	void gen_x86_set_jump_target(uint8 *jump_end);
+#endif
 
 private:
 	// Mid-level code generator info

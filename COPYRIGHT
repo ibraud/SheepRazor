@@ -165,10 +165,14 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-dyngen-ops.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-dyngen.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-jit.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-jit.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-translate.cpp
   SheepRazor/src/kpx_cpu/src/cpu/vm.hpp
+  SheepRazor/src/kpx_cpu/src/mathlib/ieeefp-i386.cpp
+  SheepRazor/src/kpx_cpu/src/mathlib/ieeefp.hpp
   SheepRazor/src/kpx_cpu/src/test/test-powerpc.cpp
   SheepRazor/src/main.cpp
   SheepRazor/src/name_registry.cpp

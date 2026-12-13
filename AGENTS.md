@@ -429,6 +429,10 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   for the AltiVec floating-point instructions: it checks every leg's vD,
   CR6 and VSCR against a model written from the AltiVec manual, from a
   saved dump or one it makes with `run.sh`. Exit 0 when all match.
+- `python3 -I tests/isa/fp_estimate.py [DUMP]` does the same for fres and
+  frsqrte against the 32-bit PowerPC manual: the error bounds, special
+  values, FPSCR bits, FPRF and CR1. By itself it checks the interpreter
+  leg; give `run.sh`'s options after `--` for more.
 - Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
   and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
 - Hosts. The baseline is recorded on macOS on Apple silicon.

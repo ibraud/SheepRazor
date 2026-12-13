@@ -151,12 +151,17 @@ static inline double fp_nan_result(double a, double b, double c) {	// frA, frB, 
 // -(x * y) - z and gives +0 there instead; the volatile stops that.
 static inline double fp_negate_rounded(double v) { volatile double r = v; return -r; }
 
-// x = frA, y = frB (frC for fmul); the single forms round this result
+// x = frA, y = frB (frC for fmul); the single forms round this result.
+// raw() leaves a NaN result as the host gave it, for callers that do not
+// keep NaNs.
 #define DEFINE_FP_OP2(NAME, EXPR)													\
 struct op_##NAME {																\
 	static inline double apply(double x, double y) {							\
 		const double v = EXPR;													\
 		return fp_is_nan(v) ? fp_nan_result(x, y, 0.0) : v;						\
+	}																			\
+	static inline double raw(double x, double y) {								\
+		return EXPR;															\
 	}																			\
 }
 
@@ -166,6 +171,10 @@ struct op_##NAME {																\
 	static inline double apply(double x, double y, double z) {					\
 		const double v = FUSED;													\
 		return fp_is_nan(v) ? NAN_RESULT : RESULT;								\
+	}																			\
+	static inline double raw(double x, double y, double z) {					\
+		const double v = FUSED;													\
+		return RESULT;															\
 	}																			\
 }
 
@@ -179,9 +188,10 @@ DEFINE_OP1(fneg, double, -x);
 // fnmadd and fnmsub do not negate a NaN (section 4.6.5.2)
 DEFINE_MADD_OP(fnmadd, mathlib_fmadd(x, y, z), fp_negate_rounded(v), fp_nan_result(x, z, y));
 DEFINE_MADD_OP(fnmsub, mathlib_fmsub(x, y, z), fp_negate_rounded(v), fp_nan_result(x, z, y));
-// The single-precision forms round to single, then negate
-DEFINE_MADD_OP(fnmadds, mathlib_fmadd(x, y, z), fp_negate_rounded((float)v), (double)(float)fp_nan_result(x, z, y));
-DEFINE_MADD_OP(fnmsubs, mathlib_fmsub(x, y, z), fp_negate_rounded((float)v), (double)(float)fp_nan_result(x, z, y));
+// The single-precision forms round to single, then negate: that is done
+// in powerpc_cpu::execute_fp_arith, which rounds to single only once
+struct op_fnmadds : op_fmadd { };
+struct op_fnmsubs : op_fmsub { };
 DEFINE_FP_OP2(fsub, x - y);
 DEFINE_OP3(fsel, double, (x >= 0.0) ? y : z);
 DEFINE_OP1(frim, double, floor(x));

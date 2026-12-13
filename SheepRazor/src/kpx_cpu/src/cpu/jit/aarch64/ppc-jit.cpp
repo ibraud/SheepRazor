@@ -38,6 +38,7 @@
 #include <stddef.h>
 #include <sys/mman.h>
 #include <time.h>
+#include <fenv.h>
 #include "cpu/vm.hpp"
 #include "cpu/ppc/ppc-registers.hpp"
 #include "thunks.h"
@@ -62,8 +63,12 @@ extern "C" uint32_t sheepshaver_jit_safe_load_reversed(uint32_t ea, uint32_t old
 extern "C" void sheepshaver_jit_safe_store_reversed(uint32_t ea, uint32_t value, uint32_t access_size);
 extern "C" void sheepshaver_jit_fp_load(void *regs, uint32_t ea, uint32_t fpr, uint32_t is_double);
 extern "C" void sheepshaver_jit_fp_store(void *regs, uint32_t ea, uint32_t fpr, uint32_t is_double);
-extern "C" void sheepshaver_jit_mtfsf(void *regs, uint32_t fm, uint32_t frb, uint32_t rc);
-extern "C" void sheepshaver_jit_mffs(void *regs, uint32_t frd, uint32_t rc);
+/* An FP instruction the compiled code leaves to the interpreter as it runs:
+ * the cases not handled in line, and mffs and mtfsf. pc is not changed. */
+extern "C" void sheepshaver_jit_fp_interp(void *regs, uint32_t opcode);
+/* Where the compiled FP operations write their record (the interpreter's
+ * fp_last) from the registers, or -1 before the CPU is made */
+extern "C" ptrdiff_t sheepshaver_jit_fp_last_offset(void);
 /* An AltiVec floating-point instruction recomputed lane by lane, into vD. */
 extern "C" void sheepshaver_jit_vfp(void *regs, uint32_t opcode);
 extern "C" void sheepshaver_jit_lmw(void *regs, uint32_t ea, uint32_t rd);
@@ -97,7 +102,7 @@ static struct {
 	uint64_t compiles, failed, flush_full, flush_range, flush_other, ranges, range_bytes;
 	uint64_t range_hits, dropped, links, unlinks, sites_full, checks;
 	uint64_t store_lines, store_hits;
-	uint64_t fprf_updates, fprf_dead;
+	uint64_t fp_records, fp_records_dead;
 	uint32_t last_flush_start, last_flush_end;
 } jit_stats;
 static int jit_stats_on = -1;
@@ -347,12 +352,23 @@ static void jit_miss_report(void)
 	}
 }
 
+static void jit_stats_report_now(void);
+
+/* The report's own FP arithmetic raises host flags, which are the guest's
+ * FPSCR bits until fpscr_sync() reads them: they are put back as they were */
 static void jit_stats_report(void) {
 	if (!jit_stats_enabled()) return;
 	static time_t last = 0;
 	time_t now = time(NULL);
 	if (now - last < 5) return;
 	last = now;
+	fexcept_t flags;
+	fegetexceptflag(&flags, FE_ALL_EXCEPT);
+	jit_stats_report_now();
+	fesetexceptflag(&flags, FE_ALL_EXCEPT);
+}
+
+static void jit_stats_report_now(void) {
 	fprintf(stderr, "PPC-JIT-A64-STATS: compiles %llu failed %llu flushes: full %llu range %llu other %llu; ranges %llu (%llu bytes), last range flush %08x-%08x\n",
 	        (unsigned long long)jit_stats.compiles, (unsigned long long)jit_stats.failed,
 	        (unsigned long long)jit_stats.flush_full, (unsigned long long)jit_stats.flush_range,
@@ -363,9 +379,9 @@ static void jit_stats_report(void) {
 	        (unsigned long long)jit_stats.range_hits, (unsigned long long)jit_stats.dropped,
 	        (unsigned long long)jit_stats.links, (unsigned long long)jit_stats.unlinks,
 	        (unsigned long long)jit_stats.sites_full, (unsigned long long)jit_stats.checks);
-	fprintf(stderr, "PPC-JIT-A64-STATS: stores into lines with code %llu, over code %llu; FPRF updates compiled %llu, of them jumped over %llu\n",
+	fprintf(stderr, "PPC-JIT-A64-STATS: stores into lines with code %llu, over code %llu; FP records compiled %llu, of them jumped over %llu\n",
 	        (unsigned long long)jit_stats.store_lines, (unsigned long long)jit_stats.store_hits,
-	        (unsigned long long)jit_stats.fprf_updates, (unsigned long long)jit_stats.fprf_dead);
+	        (unsigned long long)jit_stats.fp_records, (unsigned long long)jit_stats.fp_records_dead);
 	jit_miss_report();
 	jit_exit_report();
 }
@@ -1240,14 +1256,6 @@ static void gpr_out_commit(int n, int reg) {
 	if (!ra_enabled) a64_str_w_imm(reg, RSTATE, PPCR_GPR(n));
 }
 
-/* Emit LSL Xd,Xn,#imm (64-bit logical shift left, 1 <= imm <= 63) */
-static void emit_lsl64_imm(int rd, int rn, int imm) {
-	if (imm <= 0 || imm >= 64) return;
-	int immr = (64 - imm) & 63;
-	int imms = 63 - imm;
-	emit32(0xD3400000 | (immr << 16) | (imms << 10) | (rn << 5) | rd);
-}
-
 /* Emit LSR Xd,Xn,#imm (64-bit logical shift right, 1 <= imm <= 63) */
 static void emit_lsr64_imm(int rd, int rn, int imm) {
 	if (imm <= 0 || imm >= 64) return;
@@ -1659,10 +1667,29 @@ static void emit_call_fp_mem_helper(int ea_reg, uint32_t fpr, bool is_double, vo
 	emit32(0xD63F0000 | (RTMP4 << 5));
 }
 
+static bool jit_add_load_single_fixup(uint32_t *branch, uint32_t *back);
+
+/* lfs's result for a word in W1 that is a NaN, into D0: the word's bits, widened, as the interpreter's
+ * fp_load_single_convert does (FCVT would quiet a signalling NaN, and set
+ * FPSR.IOC). Clobbers x2 and x3. */
+static void emit_load_single_special(void) {
+	emit32(0xD3400000 | (35 << 16) | (22 << 10) | (RTMP1 << 5) | RTMP2);     /* UBFIZ X2,X1,#29,#23 */
+	emit32(0xB2400000 | (12 << 16) | (10 << 10) | (RTMP2 << 5) | RTMP2);     /* ORR X2,X2,#0x7FF0000000000000 */
+	emit32(0x53007C00 | (31 << 16) | (RTMP1 << 5) | RTMP3);                  /* LSR W3,W1,#31 */
+	emit32(0xAA000000 | (RTMP3 << 16) | (63 << 10) | (RTMP2 << 5) | RTMP2);  /* ORR X2,X2,X3,LSL #63 */
+	emit32(0x9E670000 | (RTMP2 << 5) | 0);                                   /* FMOV D0,X2 */
+}
+
 /* lfs and lfd, all forms, EA in ea_reg: inline where lwz is (the regions
  * mapped one to one), else the C helper, which also reads memory mapped
- * since and leaves frD alone where nothing is mapped. lfs widens with
- * FCVT, as the interpreter's C does. Clobbers x0-x4, x16 and D0. */
+ * since and leaves frD alone where nothing is mapped. lfs widens with FCVT,
+ * except for a NaN, which goes to a fix-up after the block's
+ * last exit (see jit_fp_stubs) and is widened by its bits there, so that
+ * a signalling NaN stays one (32-bit PowerPC Programming Environments
+ * Manual, section D.6). The test is FCMP S0,S0, which sets FPSR.IOC for a
+ * signalling NaN; nothing reads IOC (FP_HOST_FLAGS leaves FE_INVALID out,
+ * and the invalid-operation bits come from the operands' bits). Clobbers
+ * x0-x4, x16 and D0. */
 static void emit_fp_load(int ea_reg, uint32_t fpr, bool is_double) {
 	uint32_t *valid_locs[12] = {0};
 	int valid_count = 0;
@@ -1680,7 +1707,16 @@ static void emit_fp_load(int ea_reg, uint32_t fpr, bool is_double) {
 		emit_guest_ldr(4, ea_reg, RTMP1);
 		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1);                               /* REV W1,W1 */
 		emit32(0x1E270000 | (RTMP1 << 5) | 0);                                   /* FMOV S0,W1 */
+		emit32(0x1E202000 | (0 << 16) | (0 << 5));                                /* FCMP S0,S0 */
+		uint32_t *special = jit_code_ptr; emit32(0);                             /* B.VS fix-up */
 		emit32(0x1E22C000 | (0 << 5) | 0);                                        /* FCVT D0,S0 */
+		if (!jit_add_load_single_fixup(special, jit_code_ptr)) {
+			/* No room for a fix-up: the special case in line */
+			uint32_t *store = jit_code_ptr; emit32(0);                           /* B store */
+			patch_cond_to_here(special, 6);                                       /* B.VS here */
+			emit_load_single_special();
+			patch_bcond(store, 14, jit_code_ptr);
+		}
 		emit_store_fpr(0, fpr);
 	}
 	patch_bcond(done, 14, jit_code_ptr);
@@ -1689,7 +1725,7 @@ static void emit_fp_load(int ea_reg, uint32_t fpr, bool is_double) {
 /* stfs and stfd, all forms: inline where stw is, else the C helper. stfs
  * converts as the interpreter's fp_store_single_convert does: the double's
  * bits, except for values in the range of single denormals, which FCVT
- * rounds. A store that runs into a line of compiled code takes the helper,
+ * rounds, with the host's flags saved around it. A store that runs into a line of compiled code takes the helper,
  * which drops that code. Clobbers x0-x4, x16 and D0. */
 static void emit_fp_store(int ea_reg, uint32_t fpr, bool is_double) {
 	const uint32_t size = is_double ? 8 : 4;
@@ -1715,9 +1751,13 @@ static void emit_fp_store(int ea_reg, uint32_t fpr, bool is_double) {
 		emit32(0x33000000 | (2 << 16) | (1 << 10) | (RTMP2 << 5) | RTMP1);       /* BFI W1,W2,#30,#2 */
 		uint32_t *swap = jit_code_ptr; emit32(0);                                /* B swap */
 		patch_cond_to_here(denormal, 9);
+		/* A store raises no exception: the host's flags, which stand for
+		 * the FPSCR's, are kept as they were (fp_store_single_quiet) */
+		emit32(0xD53B4420 | RTMP2);                                              /* MRS X2,FPSR */
 		emit32(0x9E670000 | (RTMP1 << 5) | 0);                                   /* FMOV D0,X1 */
 		emit32(0x1E624000 | (0 << 5) | 0);                                        /* FCVT S0,D0 */
 		emit32(0x1E260000 | (0 << 5) | RTMP1);                                   /* FMOV W1,S0 */
+		emit32(0xD51B4420 | RTMP2);                                              /* MSR FPSR,X2 */
 		patch_bcond(swap, 14, jit_code_ptr);
 		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1);                               /* REV W1,W1 */
 	}
@@ -1727,13 +1767,23 @@ static void emit_fp_store(int ea_reg, uint32_t fpr, bool is_double) {
 }
 
 /* ---- Native FP arithmetic, exact against the interpreter ----
- * Built without PPC_ENABLE_FPU_EXCEPTIONS, the interpreter changes only
- * FPSCR[FPRF] for these, and only while FPSCR[VE] is clear; the host FPCR
- * already carries the guest's rounding mode. The emitters use the host
- * operations that the interpreter's own code compiles to, so signed zeros
- * and the double rounding of single-precision results come out bit for bit
- * the same. A NaN result is chosen by the PowerPC rule in both, not left to
- * the host (see jit_nan_fixups). */
+ * Built without PPC_ENABLE_FPU_EXCEPTIONS, the interpreter keeps the FPSCR
+ * status bits in the host's flags and in a record of the last operation
+ * that rounds, and brings the FPSCR up to date from both before anything
+ * reads it (ppc-cpu.hpp, fpscr_sync). Its usual case for an arithmetic
+ * instruction (ppc-execute.cpp, execute_fp_arith) has no operand that is a
+ * NaN or an infinity, and a normal result that one rounding gives: it
+ * writes frD, FPRF from the result's sign alone and the record, and leaves
+ * the host's flags raised. The compiled code does the same, with the host
+ * operations that the interpreter's code compiles to, so that results and
+ * flags come out bit for bit the same; the host FPCR already carries the
+ * guest's rounding mode. It tests the result only: whenever an operand is a
+ * NaN or an infinity, or fdiv's divisor a zero, the result is out of the
+ * usual range too. Every other case, and mffs and mtfsf, which read or
+ * write the FPSCR whole, call the interpreter's own instruction
+ * (sheepshaver_jit_fp_interp), the other cases from a stub after the
+ * block's last exit (see jit_fp_stubs). Nothing reads the host's invalid
+ * flag (FPSR.IOC): the invalid-operation bits come from the operands. */
 
 static void patch_cbz_to_here(uint32_t *loc, uint32_t insn) {	/* CBZ/CBNZ, imm19 */
 	int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)loc) >> 2;
@@ -1748,29 +1798,56 @@ static void patch_b_to_here(uint32_t *loc) {
 	*loc = 0x14000000 | ((uint32_t)off & 0x3FFFFFF);
 }
 
-/* The last FPRF update emitted in the block being compiled, [start, end),
- * while nothing has read FPSCR since; start is NULL otherwise. A block is
- * straight-line code that leaves only at its end, and each update writes
- * all five FPRF bits, under the same VE test. So when a second update
- * comes and nothing between read FPSCR or changed VE (jit_fprf_barrier()),
- * the first is dead, and becomes a branch over itself: FPRF is worked out
- * only where something can read it, at the last update before a reader
- * or the block's end. (The NaN fix-ups after the block's end read no FPSCR
- * and come back before the update.) */
-static uint32_t *jit_fprf_start, *jit_fprf_end;
+/* The record's kinds (ppc-fpscr.hpp) */
+enum {
+	JIT_FP_ADD = 2, JIT_FP_SUB = 3, JIT_FP_MUL = 4, JIT_FP_DIV = 5,
+	JIT_FP_MADD = 6, JIT_FP_MSUB = 7, JIT_FP_FRSP = 8, JIT_FP_FCTIWZ = 9,
+	JIT_FP_SINGLE = 0x10
+};
 
-/* Something about to read or write FPSCR other than through an FPRF update */
-static inline void jit_fprf_barrier(void) {
-	jit_fprf_start = NULL;
+/* Where the record is, from RSTATE: fetched when the first FP operation is
+ * compiled, since the CPU is made after the JIT. -2: not yet; -1: out of
+ * reach, and the operations are left to the interpreter. */
+static ptrdiff_t jit_fp_last_off = -2;
+
+static bool jit_fp_record_ready(void) {
+	if (jit_fp_last_off == -2) {
+		const ptrdiff_t off = sheepshaver_jit_fp_last_offset();
+		if (off < 0)
+			return false;
+		jit_fp_last_off = (off < (1 << 24) && (off & 7) == 0) ? off : -1;
+		if (jit_stats_enabled())
+			fprintf(stderr, "PPC-JIT-A64: the FP record is at the registers + %ld%s\n",
+			        (long)off, jit_fp_last_off < 0 ? ", out of reach: FP arithmetic left to the interpreter" : "");
+	}
+	return jit_fp_last_off >= 0;
 }
 
-/* Whether op, compiled, leaves a pending FPRF update dead-able: it does not
- * touch FPSCR, or (fcmpu, fcmpo) only rewrites FPCC, which the next update
- * overwrites, or it is an update itself. Non-FP instructions qualify: only
- * the mtfsf and mffs helpers read or write FPSCR in the middle of a block.
- * Every other opcode 59 or 63 form is a barrier, so that one compiled later
- * is safe until it is added here. Mirrors the case 59 and 63 decoding. */
-static bool jit_fprf_keeps_pending(uint32_t op) {
+/* The record emitted last in the block being compiled, [start, end), while
+ * nothing since can have read it; start is NULL otherwise. A block is
+ * straight-line code that leaves only at its end. The record is read only
+ * when the FPSCR is (fpscr_sync), and each operation that writes one
+ * writes it whole, in compiled code or in the interpreter's instruction
+ * that its stub calls. So when a second record comes and nothing between
+ * reads the FPSCR (jit_fp_record_barrier()), the first is dead, and
+ * becomes a branch over itself. FPRF is written every time: an
+ * operation whose stub finds an invalid operation with VE set leaves FPRF
+ * as it was. */
+static uint32_t *jit_rec_start, *jit_rec_end;
+
+/* Something about to read or write the FPSCR other than through a record */
+static inline void jit_fp_record_barrier(void) {
+	jit_rec_start = NULL;
+}
+
+/* Whether op, compiled, leaves a pending record dead-able: it reads no
+ * FPSCR status bit, as non-FP instructions, fsel and the moves, and fcmpu
+ * and fcmpo, whose stubs raise VXSNAN and VXVC but read no record; or it
+ * writes a record itself. Every other opcode 59 or 63 form is a barrier
+ * (mffs and mtfsf, and those left to the interpreter), so that one
+ * compiled later is safe until it is added here. Mirrors the case 59 and
+ * 63 decoding. */
+static bool jit_fp_record_keeps_pending(uint32_t op) {
 	const uint32_t opc = op >> 26;
 	if (opc != 59 && opc != 63)
 		return true;
@@ -1792,202 +1869,244 @@ static bool jit_fprf_keeps_pending(uint32_t op) {
 	return false;
 }
 
-static void emit_fprf_update(bool single);
-
-/* FPSCR[FPRF] from the double in D0, as fp_classify() does: of a double, or
- * (single) of the float D0 holds exactly. Clobbers x0-x4 and the flags. */
-static void emit_fprf_from_d0(bool single) {
-	if (jit_fprf_start) {
-		*jit_fprf_start = 0x14000000 | ((uint32_t)(jit_fprf_end - jit_fprf_start) & 0x3FFFFFF); /* B end */
-		jit_stats.fprf_dead++;
+/* The record of an operation: kind, and its operands a, b and c from D1,
+ * D2 and D3, as many as it has. Clobbers x3 and x4. */
+static void emit_fp_record(uint32_t kind, int operands) {
+	if (jit_rec_start) {
+		*jit_rec_start = 0x14000000 | ((uint32_t)(jit_rec_end - jit_rec_start) & 0x3FFFFFF); /* B end */
+		jit_stats.fp_records_dead++;
 	}
-	jit_fprf_start = jit_code_ptr;
-	emit_fprf_update(single);
-	jit_fprf_end = jit_code_ptr;
-	jit_stats.fprf_updates++;
+	jit_rec_start = jit_code_ptr;
+	const uint32_t lo = (uint32_t)jit_fp_last_off & 0xFFF, hi = ((uint32_t)jit_fp_last_off >> 12) & 0xFFF;
+	a64_movz(RTMP3, kind, 0);
+	emit32(0x91000000 | (lo << 10) | (RSTATE << 5) | RTMP4);				/* ADD X4,X20,#lo */
+	if (hi)
+		emit32(0x91400000 | (hi << 10) | (RTMP4 << 5) | RTMP4);			/* ADD X4,X4,#hi,LSL #12 */
+	emit32(0xB9000000 | (RTMP4 << 5) | RTMP3);								/* STR W3,[X4] (kind) */
+	if (operands == 1)
+		emit32(0xFD000000 | (1 << 10) | (RTMP4 << 5) | 1);				/* STR D1,[X4,#8] */
+	else
+		emit32(0x6D000000 | (1 << 15) | (2 << 10) | (RTMP4 << 5) | 1);	/* STP D1,D2,[X4,#8] */
+	if (operands == 3)
+		emit32(0xFD000000 | (3 << 10) | (RTMP4 << 5) | 3);				/* STR D3,[X4,#24] */
+	jit_rec_end = jit_code_ptr;
+	jit_stats.fp_records++;
 }
 
-static void emit_fprf_update(bool single) {
-	/* Normal: biased exponent in [lo, lo + span] */
-	const uint32_t lo = single ? 0x381 : 1, span = single ? 0xFD : 0x7FD;
-	emit32(0x9E660000 | (0 << 5) | RTMP1);                              /* FMOV X1,D0 */
-	emit32(0xD3400000 | (52 << 16) | (62 << 10) | (RTMP1 << 5) | RTMP2); /* UBFX X2,X1,#52,#11 */
-	emit32(0x51000000 | (lo << 10) | (RTMP2 << 5) | RTMP3);              /* SUB W3,W2,#lo */
-	emit_cmp_w_imm(RTMP3, span);
-	uint32_t *special = jit_code_ptr; emit32(0);                         /* B.HI special */
-	emit_lsr64_imm(RTMP3, RTMP1, 63);                                    /* sign */
-	a64_movz(RTMP4, 0x04, 0);                                            /* +normal 0x04, -normal 0x08 */
-	emit32(0x1AC02000 | (RTMP3 << 16) | (RTMP4 << 5) | RTMP4);           /* LSL W4,W4,W3 */
-	uint32_t *b1 = jit_code_ptr; emit32(0);                              /* B commit */
-	patch_cond_to_here(special, 8);
+/* FPRF for a normal result whose sign is bit 63 of X1: FL (0x08) when
+ * negative, else FG (0x04); negate: the sign is the other one. Clobbers
+ * x2-x4. */
+static void emit_fprf_normal(bool negate) {
 	emit_lsr64_imm(RTMP3, RTMP1, 63);
-	emit_cmp_w_imm(RTMP2, 0x7FF);
-	uint32_t *not_inf = jit_code_ptr; emit32(0);                         /* B.NE not_inf */
-	emit_lsl64_imm(RTMP0, RTMP1, 12);                                    /* fraction */
-	a64_movz(RTMP4, 0x11, 0);                                            /* NaN */
-	uint32_t *b2 = jit_code_ptr; emit32(0);                              /* CBNZ X0,commit */
-	a64_movz(RTMP4, 0x05, 0);                                            /* +inf 0x05, -inf 0x09 */
-	emit32(0x0B000000 | (RTMP3 << 16) | (2 << 10) | (RTMP4 << 5) | RTMP4); /* ADD W4,W4,W3,LSL #2 */
-	uint32_t *b3 = jit_code_ptr; emit32(0);                              /* B commit */
-	patch_cond_to_here(not_inf, 1);
-	emit_lsl64_imm(RTMP0, RTMP1, 1);                                     /* all but the sign */
-	a64_movz(RTMP4, 0x02, 0);                                            /* +0 0x02, -0 0x12 */
-	emit32(0x0B000000 | (RTMP3 << 16) | (4 << 10) | (RTMP4 << 5) | RTMP4); /* ADD W4,W4,W3,LSL #4 */
-	uint32_t *b4 = jit_code_ptr; emit32(0);                              /* CBZ X0,commit */
-	a64_movz(RTMP4, 0x14, 0);                                            /* +denormal 0x14, -denormal 0x18 */
-	emit32(0x0B000000 | (RTMP3 << 16) | (2 << 10) | (RTMP4 << 5) | RTMP4); /* ADD W4,W4,W3,LSL #2 */
-	patch_b_to_here(b1);
-	patch_cbz_to_here(b2, 0xB5000000 | RTMP0);
-	patch_b_to_here(b3);
-	patch_cbz_to_here(b4, 0xB4000000 | RTMP0);
+	a64_movz(RTMP4, negate ? 0x08 : 0x04, 0);
+	emit32((negate ? 0x1AC02400 : 0x1AC02000) | (RTMP3 << 16) | (RTMP4 << 5) | RTMP4);	/* LSRV/LSLV W4,W4,W3 */
 	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_FPSCR);
-	uint32_t *ve = jit_code_ptr; emit32(0);                              /* TBNZ W2,#7 (VE),skip */
-	emit32(0x33000000 | (20 << 16) | (4 << 10) | (RTMP4 << 5) | RTMP2);  /* BFI W2,W4,#12,#5 */
+	emit32(0x33000000 | (20 << 16) | (4 << 10) | (RTMP4 << 5) | RTMP2);	/* BFI W2,W4,#12,#5 */
 	a64_str_w_imm(RTMP2, RSTATE, PPCR_FPSCR);
-	patch_tbz_to_here(ve, 0x37000000 | (7 << 19) | RTMP2);
 }
 
-/* NaN results, out of line. PowerPC's result, when an operand is a NaN, is
- * the first NaN of frA, frB and frC, made quiet, with its sign; for an
- * invalid operation it is the default NaN, 0x7FF8000000000000 (User ISA,
- * Book I, section 4.3.2). AArch64 takes a signalling NaN before a quiet
- * one, and its multiply-adds look at the operands in their own order; its
- * default NaN is PowerPC's. So an operation is compiled as the host's
- * instruction and a test of its result, FCMP D0,D0 and B.VS: two
- * instructions on the common path, the branch not taken. The branch goes
- * to a fix-up after the block's last exit, which picks the NaN again (D0
- * stays the host's default NaN when no operand is one), makes it quiet,
- * rounds it to single for the single forms and branches back past the
- * rounding and the negation, which a NaN does not get. */
-enum { JIT_NAN_FIXUP_MAX_WORDS = 12 };	/* three operands, single */
+/* Stubs, after the block's last exit, for the cases the compiled code
+ * leaves: a call to the interpreter's instruction, or for lfs
+ * (load_single), a NaN word widened by its bits. Each is reached from one
+ * or two conditional branches, and returns to back. lfs's comes from
+ * emit_fp_load. */
+enum { JIT_FP_STUB_MAX_WORDS = 12 };	/* MOV, two MOVs, four MOVs, BLR, B */
 static struct {
-	uint32_t *branch;	/* the B.VS */
-	uint32_t *back;		/* where the fix-up returns */
-	uint8_t reg[3];		/* D registers holding frA, frB, frC; 0 for none */
-	bool single;
-} jit_nan_fixups[512];
-static int jit_n_nan_fixups;	/* pending in the block being compiled */
+	uint32_t *branch[2];	/* NULL for none */
+	uint8_t cond[2];
+	uint32_t *back;
+	uint32_t opcode;
+	bool load_single;	/* lfs: the word, in W1, is a NaN */
+} jit_fp_stubs[512];
+static int jit_n_fp_stubs;	/* pending in the block being compiled */
 
-/* The pending fix-ups, here: after the block's last exit */
-static void emit_nan_fixups(void) {
-	for (int i = 0; i < jit_n_nan_fixups; i++) {
-		patch_cond_to_here(jit_nan_fixups[i].branch, 6);			/* B.VS here */
-		for (int k = 2; k >= 0; k--) {	/* frC, frB, frA: the earliest NaN wins */
-			const uint32_t r = jit_nan_fixups[i].reg[k];
-			if (!r)
-				continue;
-			emit32(0x1E602000 | (r << 16) | (r << 5));						/* FCMP Dr,Dr */
-			emit32(0x1E600C00 | (0 << 16) | (6 << 12) | (r << 5) | 0);	/* FCSEL D0,Dr,D0,VS */
-		}
-		emit32(0x9E660000 | (0 << 5) | RTMP1);								/* FMOV X1,D0 */
-		emit32(0xB2400000 | (13 << 16) | (0 << 10) | (RTMP1 << 5) | RTMP1);	/* ORR X1,X1,#1<<51: quiet */
-		emit32(0x9E670000 | (RTMP1 << 5) | 0);								/* FMOV D0,X1 */
-		if (jit_nan_fixups[i].single) {
-			emit32(0x1E624000 | (0 << 5) | 0);								/* FCVT S0,D0 */
-			emit32(0x1E22C000 | (0 << 5) | 0);								/* FCVT D0,S0 */
-		}
-		emit32(0x14000000 | ((uint32_t)(jit_nan_fixups[i].back - jit_code_ptr) & 0x3FFFFFF));	/* B back */
+static bool jit_fp_stubs_full(void) {
+	return jit_n_fp_stubs >= (int)(sizeof(jit_fp_stubs) / sizeof(jit_fp_stubs[0]));
+}
+
+/* A stub for opcode, reached from b0 (and b1) on c0 (and c1); its back is
+ * set when the instruction's code is done. The table must have room. */
+static int jit_add_fp_stub(uint32_t *b0, uint8_t c0, uint32_t *b1, uint8_t c1, uint32_t opcode) {
+	const int n = jit_n_fp_stubs++;
+	jit_fp_stubs[n].branch[0] = b0;
+	jit_fp_stubs[n].cond[0] = c0;
+	jit_fp_stubs[n].branch[1] = b1;
+	jit_fp_stubs[n].cond[1] = c1;
+	jit_fp_stubs[n].back = NULL;
+	jit_fp_stubs[n].opcode = opcode;
+	jit_fp_stubs[n].load_single = false;
+	return n;
+}
+
+static bool jit_add_load_single_fixup(uint32_t *branch, uint32_t *back) {
+	if (jit_fp_stubs_full())
+		return false;
+	const int n = jit_add_fp_stub(branch, 6, NULL, 0, 0);	/* B.VS */
+	jit_fp_stubs[n].back = back;
+	jit_fp_stubs[n].load_single = true;
+	return true;
+}
+
+/* The interpreter's instruction op, here. Clobbers what a call does. */
+static void emit_fp_interp_call(uint32_t op) {
+	a64_mov_reg(RTMP0, RSTATE);
+	emit_load_imm32(RTMP1, (int32_t)op);
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_fp_interp);
+	emit32(0xD63F0000 | (RTMP4 << 5));	/* BLR x4 */
+}
+
+/* The pending stubs, here: after the block's last exit */
+static void emit_fp_stubs(void) {
+	for (int i = 0; i < jit_n_fp_stubs; i++) {
+		for (int k = 0; k < 2; k++)
+			if (jit_fp_stubs[i].branch[k])
+				patch_cond_to_here(jit_fp_stubs[i].branch[k], jit_fp_stubs[i].cond[k]);
+		if (jit_fp_stubs[i].load_single)
+			emit_load_single_special();
+		else
+			emit_fp_interp_call(jit_fp_stubs[i].opcode);
+		emit32(0x14000000 | ((uint32_t)(jit_fp_stubs[i].back - jit_code_ptr) & 0x3FFFFFF));	/* B back */
 	}
-	jit_n_nan_fixups = 0;
+	jit_n_fp_stubs = 0;
 }
 
 /* fadd, fsub, fmul, fdiv, fmadd, fmsub, fnmadd and fnmsub, and their
- * single-precision forms (opcode 59), without Rc. */
+ * single-precision forms (opcode 59), without Rc. The usual case, as the
+ * interpreter has it: a double result with a biased exponent from 2 to
+ * 0x7fe; for the single forms, from 898 to 1149 (2^-125 up to 2^127) and
+ * not halfway between two singles (its low 29 bits not 0x10000000), so
+ * that rounding it to single gives the result of one rounding, normal and
+ * tiny in no way. The record's operands are in decode order: frA, then
+ * frB (frC for fmul); for the multiply-adds frA, frC, frB. */
 static bool emit_fp_arith(uint32_t op, bool single) {
 	const uint32_t frd = (op >> 21) & 0x1F, fra = (op >> 16) & 0x1F;
 	const uint32_t frb = (op >> 11) & 0x1F, frc = (op >> 6) & 0x1F;
 	const uint32_t xo5 = (op >> 1) & 0x1F;
-	if (jit_n_nan_fixups >= (int)(sizeof(jit_nan_fixups) / sizeof(jit_nan_fixups[0])))
+	if (jit_fp_stubs_full() || !jit_fp_record_ready())
 		return false;
-	uint8_t rb = 0, rc = 0;	/* frA is in D1 */
-	bool negate = false;	/* fnmadd, fnmsub; fnmadds and fnmsubs are classified as doubles */
+	uint32_t kind;
+	int operands = 2;
+	bool negate = false;	/* fnmadd, fnmsub: after rounding to single */
 	switch (xo5) {
 	case 21: case 20: case 18: /* fadd, fsub, fdiv: D0 = A op B */
 		emit_load_fpr(1, fra);
 		emit_load_fpr(2, frb);
-		rb = 2;
 		emit32((xo5 == 21 ? 0x1E602800 : xo5 == 20 ? 0x1E603800 : 0x1E601800) | (2 << 16) | (1 << 5) | 0);
+		kind = xo5 == 21 ? JIT_FP_ADD : xo5 == 20 ? JIT_FP_SUB : JIT_FP_DIV;
 		break;
 	case 25: /* fmul: D0 = A * C */
 		emit_load_fpr(1, fra);
 		emit_load_fpr(2, frc);
-		rc = 2;
 		emit32(0x1E600800 | (2 << 16) | (1 << 5) | 0);
+		kind = JIT_FP_MUL;
 		break;
 	case 29: case 28: case 31: case 30:
 		emit_load_fpr(1, fra);
 		emit_load_fpr(2, frc);
 		emit_load_fpr(3, frb);
-		rc = 2;
-		rb = 3;
 		if (xo5 == 29 || xo5 == 31)
 			emit32(0x1F400000 | (2 << 16) | (3 << 10) | (1 << 5) | 0);	/* FMADD D0,D1,D2,D3: A*C+B */
 		else
 			emit32(0x1F608000 | (2 << 16) | (3 << 10) | (1 << 5) | 0);	/* FNMSUB D0,D1,D2,D3: A*C-B */
+		kind = (xo5 == 29 || xo5 == 31) ? JIT_FP_MADD : JIT_FP_MSUB;
+		operands = 3;
 		negate = xo5 == 31 || xo5 == 30;
 		break;
 	default:
 		return false;
 	}
-	emit32(0x1E602000 | (0 << 16) | (0 << 5));					/* FCMP D0,D0 */
-	uint32_t *nan = jit_code_ptr; emit32(0);						/* B.VS fix-up */
+	if (single)
+		kind |= JIT_FP_SINGLE;
+	emit32(0x9E660000 | (0 << 5) | RTMP1);								/* FMOV X1,D0 */
+	emit32(0xD3400000 | (52 << 16) | (62 << 10) | (RTMP1 << 5) | RTMP2);	/* UBFX X2,X1,#52,#11 */
+	uint32_t *b0, *b1 = NULL;
+	if (single) {
+		emit32(0x51000000 | (898 << 10) | (RTMP2 << 5) | RTMP2);			/* SUB W2,W2,#898 */
+		emit_cmp_w_imm(RTMP2, 1149 - 898);
+		b0 = jit_code_ptr; emit32(0);										/* B.HI stub */
+		emit32(0xEB0003FF | (RTMP1 << 16) | (35 << 10));					/* NEGS XZR,X1,LSL #35: V when the low 29 bits are 0x10000000 */
+		b1 = jit_code_ptr; emit32(0);										/* B.VS stub */
+	} else {
+		emit32(0x51000000 | (2 << 10) | (RTMP2 << 5) | RTMP2);			/* SUB W2,W2,#2 */
+		emit_cmp_w_imm(RTMP2, 0x7FE - 2);
+		b0 = jit_code_ptr; emit32(0);										/* B.HI stub */
+	}
+	const int n = jit_add_fp_stub(b0, 8, b1, 6, op);
+	emit_fprf_normal(negate);
+	emit_fp_record(kind, operands);
 	if (single)
 		emit32(0x1E624000 | (0 << 5) | 0);							/* FCVT S0,D0 */
-	if (negate)	/* After rounding to single */
+	if (negate)
 		emit32(0x1E214000 | (single ? 0 : 1 << 22) | (0 << 5) | 0);	/* FNEG S0/D0 */
 	if (single)
 		emit32(0x1E22C000 | (0 << 5) | 0);							/* FCVT D0,S0 */
-	const int n = jit_n_nan_fixups++;
-	jit_nan_fixups[n].branch = nan;
-	jit_nan_fixups[n].back = jit_code_ptr;
-	jit_nan_fixups[n].reg[0] = 1;
-	jit_nan_fixups[n].reg[1] = rb;
-	jit_nan_fixups[n].reg[2] = rc;
-	jit_nan_fixups[n].single = single;
-	emit_fprf_from_d0(single && !negate);
 	emit_store_fpr(0, frd);
+	jit_fp_stubs[n].back = jit_code_ptr;
 	return true;
 }
 
-/* frsp: the double rounded to single, classified as a float */
-static void emit_frsp(uint32_t op) {
-	emit_load_fpr(0, (op >> 11) & 0x1F);
-	emit32(0x1E624000 | (0 << 5) | 0);				/* FCVT S0,D0 */
-	emit32(0x1E22C000 | (0 << 5) | 0);				/* FCVT D0,S0 */
-	emit_fprf_from_d0(true);
+/* frsp: in line for frB from 2^-126 up to 2^127 (biased exponent 897 to
+ * 1149), whose single is normal and no overflow; the interpreter's
+ * otherwise (zeros, denormals, overflow, NaNs, infinities). */
+static bool emit_frsp(uint32_t op) {
+	if (jit_fp_stubs_full() || !jit_fp_record_ready())
+		return false;
+	emit_load_fpr(1, (op >> 11) & 0x1F);
+	emit32(0x9E660000 | (1 << 5) | RTMP1);								/* FMOV X1,D1 */
+	emit32(0xD3400000 | (52 << 16) | (62 << 10) | (RTMP1 << 5) | RTMP2);	/* UBFX X2,X1,#52,#11 */
+	emit32(0x51000000 | (897 << 10) | (RTMP2 << 5) | RTMP2);				/* SUB W2,W2,#897 */
+	emit_cmp_w_imm(RTMP2, 1149 - 897);
+	uint32_t *b0 = jit_code_ptr; emit32(0);									/* B.HI stub */
+	const int n = jit_add_fp_stub(b0, 8, NULL, 0, op);
+	emit_fprf_normal(false);
+	emit_fp_record(JIT_FP_FRSP, 1);
+	emit32(0x1E624000 | (1 << 5) | 0);									/* FCVT S0,D1 */
+	emit32(0x1E22C000 | (0 << 5) | 0);									/* FCVT D0,S0 */
 	emit_store_fpr(0, (op >> 21) & 0x1F);
+	jit_fp_stubs[n].back = jit_code_ptr;
+	return true;
 }
 
-/* fctiwz: in [-2^31, 2^31-1] the truncated word, sign-extended; above it
- * 0x7fffffff; below it, or NaN, 0x80000000 with the upper word clear.
- * FPSCR does not change. */
-static void emit_fctiwz(uint32_t op) {
-	emit_load_fpr(0, (op >> 11) & 0x1F);
-	emit32(0x1E780000 | (0 << 5) | RTMP1);							/* FCVTZS W1,D0 (saturates) */
-	emit32(0x93407C00 | (RTMP1 << 5) | RTMP1);						/* SXTW X1,W1 */
-	a64_movz(RTMP2, 0xC1E0, 3);									/* -2^31 */
-	emit32(0x9E670000 | (RTMP2 << 5) | 1);							/* FMOV D1,X2 */
-	emit32(0x1E602000 | (1 << 16) | (0 << 5));						/* FCMP D0,D1 */
-	a64_movz(RTMP2, 0x8000, 1);									/* X2 = 0x80000000 */
-	emit32(0x9A800000 | (RTMP1 << 16) | (0xB << 12) | (RTMP2 << 5) | RTMP1);	/* CSEL X1,X2,X1,LT (less or unordered) */
-	emit32(0x9E670000 | (RTMP1 << 5) | 0);							/* FMOV D0,X1 */
+/* fctiwz: in line for |frB| up to 2^31-1, the truncated word,
+ * sign-extended; inexact, the host's flag stands for XX and the record
+ * gives FI. FPRF does not change. The interpreter's otherwise (out of
+ * range, NaNs). */
+static bool emit_fctiwz(uint32_t op) {
+	if (jit_fp_stubs_full() || !jit_fp_record_ready())
+		return false;
+	emit_load_fpr(1, (op >> 11) & 0x1F);
+	emit32(0x1E60C000 | (1 << 5) | 0);									/* FABS D0,D1 */
+	emit_load_imm64(RTMP2, 0x41DFFFFFFFC00000ULL);						/* 2^31-1 */
+	emit32(0x9E670000 | (RTMP2 << 5) | 2);								/* FMOV D2,X2 */
+	emit32(0x1E602000 | (2 << 16) | (0 << 5));								/* FCMP D0,D2 */
+	uint32_t *b0 = jit_code_ptr; emit32(0);									/* B.HI stub (greater or unordered) */
+	const int n = jit_add_fp_stub(b0, 8, NULL, 0, op);
+	emit32(0x1E780000 | (1 << 5) | RTMP1);								/* FCVTZS W1,D1 */
+	emit32(0x93407C00 | (RTMP1 << 5) | RTMP1);							/* SXTW X1,W1 */
+	emit_fp_record(JIT_FP_FCTIWZ, 1);
+	emit32(0x9E670000 | (RTMP1 << 5) | 0);								/* FMOV D0,X1 */
 	emit_store_fpr(0, (op >> 21) & 0x1F);
+	jit_fp_stubs[n].back = jit_code_ptr;
+	return true;
 }
 
-/* fcmpu: c = 1 unordered, 8 less, 4 greater, 2 equal, into FPSCR[FPCC]
- * and CR field crfD. CR0 must have been materialised. */
-static void emit_fcmpu(uint32_t op) {
+/* fcmpu and fcmpo: c = 8 less, 4 greater, 2 equal, into FPSCR[FPCC] and CR
+ * field crfD; unordered, the interpreter's, for VXSNAN and VXVC. CR0 must
+ * have been materialised. */
+static bool emit_fcmpu(uint32_t op) {
+	if (jit_fp_stubs_full())
+		return false;
 	const uint32_t crfd = (op >> 23) & 7;
 	emit_load_fpr(0, (op >> 16) & 0x1F);
 	emit_load_fpr(1, (op >> 11) & 0x1F);
 	emit32(0x1E602000 | (1 << 16) | (0 << 5));						/* FCMP D0,D1 */
+	uint32_t *b0 = jit_code_ptr; emit32(0);							/* B.VS stub */
+	const int n = jit_add_fp_stub(b0, 6, NULL, 0, op);
 	a64_movz(RTMP4, 2, 0);
 	a64_movz(RTMP3, 4, 0);
 	emit32(0x1A800000 | (RTMP4 << 16) | (0xC << 12) | (RTMP3 << 5) | RTMP4);	/* CSEL W4,W3,W4,GT */
 	a64_movz(RTMP3, 8, 0);
 	emit32(0x1A800000 | (RTMP4 << 16) | (0x4 << 12) | (RTMP3 << 5) | RTMP4);	/* CSEL W4,W3,W4,MI */
-	a64_movz(RTMP3, 1, 0);
-	emit32(0x1A800000 | (RTMP4 << 16) | (0x6 << 12) | (RTMP3 << 5) | RTMP4);	/* CSEL W4,W3,W4,VS */
 	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_FPSCR);
 	emit32(0x33000000 | (20 << 16) | (3 << 10) | (RTMP4 << 5) | RTMP2);		/* BFI W2,W4,#12,#4 */
 	a64_str_w_imm(RTMP2, RSTATE, PPCR_FPSCR);
@@ -1995,6 +2114,8 @@ static void emit_fcmpu(uint32_t op) {
 	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_CR);
 	emit32(0x33000000 | (((32 - lsb) & 31) << 16) | (3 << 10) | (RTMP4 << 5) | RTMP2);	/* BFI W2,W4,#lsb,#4 */
 	a64_str_w_imm(RTMP2, RSTATE, PPCR_CR);
+	jit_fp_stubs[n].back = jit_code_ptr;
+	return true;
 }
 
 static void emit_lsl_w_imm(int rd, int rn, uint32_t sh) {
@@ -2108,6 +2229,15 @@ static void emit_vfp_flush(uint32_t mask) {
 		emit32(0x4E601C00 | (31 << 16) | (n << 5) | n);	/* BIC vn.16b, vn.16b, v31.16b */
 	}
 	patch_tbz_to_here(skip, 0x36000000 | (VSCR_NJ_BIT << 19) | RTMP0);	/* TBZ w0, #NJ */
+}
+/* The host's flags stand for the FPSCR's, which AltiVec arithmetic leaves
+ * alone (the interpreter clears what its vector operations raise): saved
+ * in x2 before the native operation and put back after it. */
+static void emit_vfp_flags_save(void) {
+	emit32(0xD53B4420 | RTMP2);	/* MRS X2,FPSR */
+}
+static void emit_vfp_flags_restore(void) {
+	emit32(0xD51B4420 | RTMP2);	/* MSR FPSR,X2 */
 }
 /* Stores the result in vr into vD, or, when one of its lanes is a NaN,
  * has the helper compute vD. flush_out: flush the result when NJ is set. */
@@ -3576,11 +3706,10 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 214: /* stdcx. */
 			return false;
 
-		case 4: /* tw — trap word */
-			/* In SheepShaver boot ROM paths these trap words are used as guard rails
-			 * with ignoreillegal enabled.  Treat them as non-trapping so direct JIT can
-			 * keep compiling the surrounding threaded-dispatch blocks. */
-			return true;
+		case 4: /* tw — trap word: to the interpreter, which tests the trap
+			 * condition. This used to compile as nothing, trap or not. Mac OS
+			 * 9.0.4 runs no tw while booting, so no block of it ends here. */
+			return false;
 
 									default:
 			jit_xo_miss[(op >> 1) & 0x3FF]++;
@@ -4128,7 +4257,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			 * does, since the flush may drop this block or its chains.
 			 * That exit leaves the block before its end, so an FPRF
 			 * update before the isync must stay. */
-			jit_fprf_barrier();
+			jit_fp_record_barrier();
 			lazy_flush_cr0();
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_pending_icbi());
 			emit32(0xA9400000 | (RTMP1 << 10) | (RTMP4 << 5) | RTMP0); /* LDP X0, X1, [X4] */
@@ -4313,7 +4442,9 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_vfp_load_vscr();
 			emit_load_vr(0,va); emit_load_vr(1,vb);
 			emit_vfp_flush(3);
+			emit_vfp_flags_save();
 			emit32(insn|(1<<16)|(0<<5)|0);
+			emit_vfp_flags_restore();
 			/* The larger or smaller of two flushed sources needs no flush */
 			emit_vfp_store(op, 0, vd, vxo == 10 || vxo == 74);
 			return true;
@@ -4486,7 +4617,9 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_load_vr(0,va); emit_load_vr(1,vc); emit_load_vr(2,vb);
 			emit_vfp_flush(7);
 			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
+			emit_vfp_flags_save();
 			emit32(0x4E20CC00|(1<<16)|(0<<5)|2);			/* FMLA v2.4s, v0.4s, v1.4s */
+			emit_vfp_flags_restore();
 			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
 			emit_vfp_store(op, 2, vd, true);
 			return true;
@@ -4743,12 +4876,10 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 0:  /* fcmpu crD,frA,frB */
 		case 32: /* fcmpo crD,frA,frB: the same without FPU exceptions */
 			lazy_flush_cr0(); /* it may write CR0 */
-			emit_fcmpu(op);
-			return true;
+			return emit_fcmpu(op);
 
 		case 12: /* frsp frD,frB */
-			emit_frsp(op);
-			return true;
+			return emit_frsp(op);
 
 		case 14: /* fctiw frD,frB — EXCLUDED: FPSCR.RN rounding/exception semantics not exact */
 			/* The old native handler used FCVTZS (round toward zero), which is fctiwz
@@ -4757,32 +4888,12 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			return false;
 
 		case 15: /* fctiwz frD,frB */
-			emit_fctiwz(op);
-			return true;
+			return emit_fctiwz(op);
 
-		case 711: /* mtfsf FM,frB — helper implements interpreter FPSCR field/summary/RN/CR1 semantics */
-		{
-			uint32_t fm = (op >> 17) & 0xff;
-			uint32_t rc = op & 1;
-			a64_mov_reg(RTMP0, RSTATE);
-			emit_load_imm32(RTMP1, (int32_t)fm);
-			emit_load_imm32(RTMP2, (int32_t)frb);
-			emit_load_imm32(RTMP3, (int32_t)rc);
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_mtfsf);
-			emit32(0xD63F0000 | (RTMP4 << 5));
+		case 711: /* mtfsf FM,frB: the interpreter's, which writes the FPSCR whole, RN into the host, and CR1 for Rc */
+		case 583: /* mffs frD: the interpreter's, which brings the FPSCR up to date first */
+			emit_fp_interp_call(op);
 			return true;
-		}
-
-		case 583: /* mffs frD — helper implements FPSCR->FPR plus optional CR1/Rc semantics */
-		{
-			uint32_t rc = op & 1;
-			a64_mov_reg(RTMP0, RSTATE);
-			emit_load_imm32(RTMP1, (int32_t)frd);
-			emit_load_imm32(RTMP2, (int32_t)rc);
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_mffs);
-			emit32(0xD63F0000 | (RTMP4 << 5));
-			return true;
-		}
 
 		case 70:  /* mtfsb0 — EXCLUDED: record_fpscr/CR1 semantics not exact */
 		case 38:  /* mtfsb1 — EXCLUDED: record_fpscr/CR1 semantics not exact */
@@ -5040,8 +5151,8 @@ __attribute__((noinline)) static bool jit_compile_block(
 	jit_compiling_block_pc = pc;
 	jit_exit_tag = JIT_EXIT_OTHER;
 	jit_compile_sites = -1;
-	jit_fprf_barrier();
-	jit_n_nan_fixups = 0;
+	jit_fp_record_barrier();
+	jit_n_fp_stubs = 0;
 
 	/* Prologue: save callee-saved regs, set x20 = regs ptr from x0 */
 	a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
@@ -5079,8 +5190,8 @@ __attribute__((noinline)) static bool jit_compile_block(
 		 * the same 2048-word (8KB) margin as the fresh-block cache-full pre-check.
 		 * The NaN fix-ups still to come after the block's exit count too, and
 		 * the first must stay in reach of its B.VS (2^18 words). */
-		if (n_compiled > 0 && (jit_code_ptr + jit_n_nan_fixups * JIT_NAN_FIXUP_MAX_WORDS >= jit_cache_end - 2048
-		    || (jit_n_nan_fixups > 0 && jit_code_ptr - jit_nan_fixups[0].branch >= (1 << 18) - 16384))) {
+		if (n_compiled > 0 && (jit_code_ptr + jit_n_fp_stubs * JIT_FP_STUB_MAX_WORDS >= jit_cache_end - 2048
+		    || (jit_n_fp_stubs > 0 && jit_code_ptr - jit_fp_stubs[0].branch[0] >= (1 << 18) - 16384))) {
 			lazy_flush_cr0();
 			emit_epilogue_with_pc(cur_pc);
 			emitted_exit = true;
@@ -5163,8 +5274,8 @@ __attribute__((noinline)) static bool jit_compile_block(
 		    || (((op >> 1) & 0x3FF) == 467 && (((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0)) == 1)))
 			lazy_flush_cr0();
 
-		if (!jit_fprf_keeps_pending(op))
-			jit_fprf_barrier();
+		if (!jit_fp_record_keeps_pending(op))
+			jit_fp_record_barrier();
 
 		if (jit_denied(op) || !compile_one(op, cur_pc)) {
 			jit_total_miss++;
@@ -5209,7 +5320,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 		emit_epilogue_with_pc(cur_pc);
 		complete = false;
 	}
-	emit_nan_fixups();	/* After the last exit: reached only through their B.VS */
+	emit_fp_stubs();	/* After the last exit: reached only through their conditional branches */
 
 	size_t code_bytes = (uint8_t *)jit_code_ptr - (uint8_t *)code_start;
 	jit_note_written(code_start, code_bytes);

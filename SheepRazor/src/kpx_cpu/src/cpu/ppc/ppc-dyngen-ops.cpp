@@ -254,7 +254,16 @@ DEFINE_REG(31);
 #endif
 
 #ifndef do_load_single
-#define do_load_single(REG, EA) REG##_dw = fp_load_single_convert(vm_read_memory_4(EA))
+// The host's conversion, as the precompiled templates have it. Unlike
+// fp_load_single_convert, it quiets a signalling NaN.
+static inline uint64 fp_load_single_convert_host(uint32 v)
+{
+	any_register x;
+	x.i = v;
+	x.d = (double)x.f;
+	return x.j;
+}
+#define do_load_single(REG, EA) REG##_dw = fp_load_single_convert_host(vm_read_memory_4(EA))
 #endif
 
 #ifndef do_store_single

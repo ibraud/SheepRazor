@@ -410,6 +410,47 @@ bool powerpc_jit::gen_x86_mfvscr(int mnemo, int vB)
 	return true;
 }
 
+// stfs and its kin. The precompiled store converts a value whose exponent
+// is in single precision's denormal range (874 to 896, as in
+// fp_store_single_convert) with the host's conversion, which raises the
+// host's underflow and inexact flags; the FPSCR takes its exception bits
+// from those flags, and a store sets none. Such a value takes the
+// interpreter's store, which keeps the flags. This tests the same range as
+// the op, from frS's upper word, and jumps when the value is in it. It
+// returns the jump's end, for gen_x86_set_jump_target.
+uint8 *powerpc_jit::gen_x86_jump_if_single_denormal(int frS)
+{
+	gen_mov_32(x86_memory_operand(xPPC_FIELD(fpr(frS)) + 4, REG_CPU_ID), REG_T0_ID);
+	gen_and_32(x86_immediate_operand(0x7ff00000), REG_T0_ID);
+	gen_sub_32(x86_immediate_operand(874 << 20), REG_T0_ID);
+	gen_cmp_32(x86_immediate_operand((896 - 874) << 20), REG_T0_ID);
+	emit_8(0x0f);		// jbe rel32
+	emit_8(0x80 | X86_CC_BE);
+	emit_32(0);
+	return code_ptr();
+}
+
+// A jump to TARGET, or with none, one whose target gen_x86_set_jump_target
+// sets later. It returns the jump's end.
+uint8 *powerpc_jit::gen_x86_jump(uint8 *target)
+{
+	emit_8(0xe9);		// jmp rel32
+	emit_32(0);
+	uint8 *jump_end = code_ptr();
+	if (target) {
+		const int32 offset = (int32)(target - jump_end);
+		memcpy(jump_end - 4, &offset, 4);
+	}
+	return jump_end;
+}
+
+// Point the jump that ends at JUMP_END here
+void powerpc_jit::gen_x86_set_jump_target(uint8 *jump_end)
+{
+	const int32 offset = (int32)(code_ptr() - jump_end);
+	memcpy(jump_end - 4, &offset, 4);
+}
+
 // lvx, lvxl
 bool powerpc_jit::gen_x86_lvx(int mnemo, int vD, int rA, int rB)
 {

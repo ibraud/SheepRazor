@@ -491,8 +491,10 @@ and what each has left.
 - #23 isa-tests (on #13): recorded results for every instruction. AltiVec
   and the other PowerPC instructions are done. 68k leg: declined by the
   owner.
-- #24 altivec-fp (on #23): AltiVec floating point by the manual. Left: an
-  AltiVec program by hand, x86 and Windows runs, the NJ case.
+- #24 altivec-fp (merged): AltiVec floating point by the manual. Done:
+  `run.sh check` on every leg of the three x86 hosts and the Pi, and an
+  AltiVec program by hand with the JIT on and off. `altivec_fp.py` has run
+  on macOS arm64 only. Left: the NJ case.
 - #25 isa-x86 (on #23): the tests on Windows 32-bit, Linux and macOS
   x86-64, with dyngen JIT legs; all pass.
 
