@@ -40,6 +40,7 @@
 #include <time.h>
 #include "cpu/vm.hpp"
 #include "cpu/ppc/ppc-registers.hpp"
+#include "cpu/ppc/ppc-altivec-fp.hpp"
 #include "thunks.h"
 #include "ppc-jit.h"
 #include "ppc-codegen-aarch64.h"
@@ -2316,6 +2317,25 @@ static void emit_vfp_nan_fixup(int i) {
 	emit32(0x4E20E400 | (vr << 16) | (vr << 5) | 31);	/* FCMEQ v31.4s, vr.4s, vr.4s */
 	emit32(0x6EE01C00 | (31 << 16) | (29 << 5) | vr);	/* BIF vr.16b, v29.16b, v31.16b */
 	emit32(0x14000000 | ((uint32_t)(jit_nan_fixups[i].back - jit_code_ptr) & 0x3FFFFFF));	/* B back */
+}
+
+/* The vector FP instructions that compiled code leaves to the
+ * interpreter's model (ppc-altivec-fp.hpp), lane by lane, as the
+ * interpreter runs it: the same flush, NaNs and host rounding. */
+static void jit_vfp_model(powerpc_registers *r, uint32_t op)
+{
+	altivec_fp::compute(altivec_fp::kind_of(op), r->vr[VR_VA(op)].w, r->vr[VR_VB(op)].w,
+						r->vr[VR_VC(op)].w, r->vr[VR_VD(op)].w, r->vscr.get_nj() != 0);
+}
+/* The call, for an instruction writing VR vd. It reads and writes only
+ * the VRs and VSCR in regs; x19 to x28, with the cached GPRs, survive it.
+ * Under NJ the model leaves no denormal in vD. */
+static void emit_vfp_model_call(uint32_t op, uint32_t vd) {
+	a64_mov_reg(RTMP0, RSTATE);					/* x0 = regs */
+	emit_load_imm32(RTMP1, (int32_t)op);			/* w1 = the instruction */
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)jit_vfp_model);
+	emit32(0xD63F0000 | (RTMP4 << 5));			/* BLR x4 */
+	jit_vr_flushed |= 1u << vd;
 }
 
 /* The record forms of the vector compares (Rc, 0x400 in the extended
@@ -4619,12 +4639,17 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 1156: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 1220: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E201C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 1284: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01C00|(1<<16)|(0<<5)|0); emit32(0x6E205800|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 266: /* vrefp — EXCLUDED: hardware reciprocal estimate is not interpreter exact 1/x */
-		case 330: /* vrsqrtefp — EXCLUDED: hardware rsqrt estimate is not interpreter exact 1/sqrt(x) */
-			return false;
-		case 394: /* vexptefp — EXCLUDED: native FRINTN is the wrong function */
-		case 458: /* vlogefp — EXCLUDED: native FRINTZ is the wrong function */
-			return false;
+		/* The estimates, vrefp, vrsqrtefp, vexptefp and vlogefp (AltiVec
+		 * PEM, pp. 6-124, 6-132, 6-68, 6-70), and the roundings to an
+		 * integer, vrfin, vrfiz, vrfip and vrfim (pp. 6-125 to 6-128): the
+		 * manual leaves the estimates' precision open, and the interpreter's
+		 * model gives the single-precision function, exactly rounded by the
+		 * host. FRECPE and FRSQRTE are other functions, so these call the
+		 * model. */
+		case 266: case 330: case 394: case 458:
+		case 522: case 586: case 650: case 714:
+			emit_vfp_model_call(op, vd);
+			return true;
 		case 908: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s); emit32(0x4E040C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
 		case 844: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFFFF); emit32(0x4E020C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
 		case 780: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFF); emit32(0x4E010C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
@@ -4684,11 +4709,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_load_vr(0,vb); emit32(0x4E020400|((idx*4+2)<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		} /* vsplth DUP.8H */
 		case 652: { uint32_t idx=va & 3; emit_load_vr(0,vb); emit32(0x4E040400|((idx*8+4)<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; } /* vspltw DUP.4S */
-		case 522: /* vrfin — EXCLUDED: native case used +inf rounding, not nearest */
-		case 586: /* vrfiz — EXCLUDED: native case used -inf rounding, not toward zero */
-		case 650: /* vrfip — EXCLUDED until exact rounding/FPCR semantics are proven */
-		case 714: /* vrfim — EXCLUDED until exact rounding/FPCR semantics are proven */
-			return false;
 		case 966: case 966 | 0x400: {
 			/* vcmpbfp[.] (AltiVec PEM, p. 6-52): bit 0 of a word is set when
 			 * not vA <= vB, bit 1 when not vA >= -vB; a NaN sets both (3.2.4.1,

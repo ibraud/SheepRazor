@@ -38,7 +38,9 @@
  *    op-*    one instruction, eight times in a bdnz loop (or eight of a
  *            few, such as op-lve-stve's element loads and stores and
  *            op-vshift's shifts and rotates); "-nan" forms have a NaN in
- *            one lane of a source
+ *            one lane of a source. op-vest-mix puts vlogefp and
+ *            vexptefp, which the JIT runs through a C call, among a
+ *            vector load, inline vector FP and a GPR in use across them
  *
  *  Each line gives the counts' checksum (the same on every engine, and
  *  for scalar, vfrz and vrec), the final z's checksum, and with
@@ -80,7 +82,7 @@ static inline uint32 eFMR(uint32 d, uint32 b) { return (63u << 26) | (d << 21) |
 enum {
 	VADDFP = 10, VSUBFP = 74, VCMPGTFP = 710, VCMP_RC = 1024, VANDC = 1092, VOR = 1156,
 	VXOR = 1220, VADDUWM = 128, VMRGHW = 140, VMADDFP = 46, VSEL = 42,
-	VCFSX = 842, VCTSXS = 970, VCMPBFP = 966,
+	VCFSX = 842, VCTSXS = 970, VCMPBFP = 966, VEXPTEFP = 394, VLOGEFP = 458,
 	// opcode 31
 	LVSL = 6, LVSR = 38, LVEBX = 7, LVEHX = 39, LVEWX = 71, STVEBX = 135, STVEHX = 167, STVEWX = 199,
 	FADDS = 21, FSUBS = 20, FMULS = 25, FMADDS = 29,
@@ -247,6 +249,26 @@ class isa_bench_cpu : public sheepshaver_cpu {
 	struct g_vx { uint32 xo; uint32 operator()(int i) const { return isa_bench_enc::eVX(16 + i, 1, 2, xo); } };
 	// Eight of a group, as g_vx
 	struct g_vxs { const uint32 *xo; uint32 operator()(int i) const { return isa_bench_enc::eVX(16 + i, 1, 2, xo[i]); } };
+	// Eight of a group of one-source forms (vB only)
+	struct g_vx1s { const uint32 *xo; uint32 operator()(int i) const { return isa_bench_enc::eVX(16 + i, 0, 2, xo[i]); } };
+	// vlogefp and vexptefp among a vector load, inline vector FP and a GPR
+	// changed before the first and read after it
+	struct g_vest_mix {
+		uint32 operator()(int i) const
+		{
+			using namespace isa_bench_enc;
+			switch (i) {
+			case 0: return eLVX(16, 10);					// lvx v16,0,r10
+			case 1: return eD(14, 12, 12, 1);				// addi r12,r12,1
+			case 2: return eVX(17, 16, 2, VADDFP);
+			case 3: return eVX(18, 0, 17, VLOGEFP);
+			case 4: return eX31(19, 12, 10, LVSL);			// lvsl v19,r12,r10
+			case 5: return eVA(20, 18, 1, 2, VMADDFP);		// v18 * v2 + v1
+			case 6: return eVX(21, 0, 20, VEXPTEFP);
+			default: return eD(14, 12, 12, -1);			// addi r12,r12,-1
+			}
+		}
+	};
 	struct g_va { uint32 xo; uint32 operator()(int i) const { return isa_bench_enc::eVA(16 + i, 1, 2, 3, xo); } };
 	struct g_lvx { uint32 operator()(int i) const { return i & 1 ? isa_bench_enc::eSTVX(16 + i / 2, 11) : isa_bench_enc::eLVX(16 + i / 2, 10); } };
 	// lvsl and lvsr, in turn, at an EA of 5 past a multiple of 16
@@ -395,6 +417,11 @@ public:
 		static const uint32 vpack_xo[8] = { 14, 398, 334, 206, 526, 718, 782, 846 };
 		g_vxs vpack = { vpack_xo };
 		add_op("op-vpack", false, false, vpack);
+		// vrefp, vrsqrtefp, vexptefp, vlogefp, vrfin, vrfiz, vrfip, vrfim
+		static const uint32 vest_xo[8] = { 266, 330, 394, 458, 522, 586, 650, 714 };
+		g_vx1s vest = { vest_xo };
+		add_op("op-vest", false, false, vest);
+		add_op("op-vest-mix", false, false, g_vest_mix());
 
 		const char *secs_env = getenv("SS_BENCH_SECS");
 		const double secs = secs_env && *secs_env ? atof(secs_env) : 0;

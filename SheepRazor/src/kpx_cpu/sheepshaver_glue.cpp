@@ -53,10 +53,10 @@
 #ifdef HAVE_MALLOC_H
 #include <malloc.h>
 #endif
+#include <fenv.h>
 #if PPC_A64_JIT
 #include <sys/mman.h>
 #include <unistd.h>
-#include <fenv.h>
 #include <math.h>
 #endif
 #if defined(__APPLE__)
@@ -1908,6 +1908,9 @@ int sheepshaver_cpu::altivec_self_test()
 		{ "vaddubs", AV_VX(512), A|B }, { "vaddsbs", AV_VX(768), A|B }, { "vaddsws", AV_VX(896), A|B },
 		{ "vsububs", AV_VX(1536), A|B }, { "vsubshs", AV_VX(1856), A|B }, { "vrlb", AV_VX(4), A|B },
 		{ "vsrh", AV_VX(580), A|B }, { "vsrab", AV_VX(772), A|B }, { "vsraw", AV_VX(900), A|B },
+		// The other one-source floating-point forms
+		{ "vrsqrtefp", AV_VX(330), B }, { "vexptefp", AV_VX(394), B }, { "vlogefp", AV_VX(458), B },
+		{ "vrfin", AV_VX(522), B }, { "vrfiz", AV_VX(586), B }, { "vrfip", AV_VX(650), B }, { "vrfim", AV_VX(714), B },
 	};
 	#undef AV_VX
 	#undef AV_VXI
@@ -2039,13 +2042,107 @@ int sheepshaver_cpu::altivec_self_test()
 		WriteMacInt32(cvt_code + 8 * k, (4u << 26) | (5 << 21) | (cvt[k].uimm << 16) | (4 << 11) | (cvt[k].u ? 906 : 970));
 		WriteMacInt32(cvt_code + 8 * k + 4, 0x4e800020);		// blr
 	}
+	// The one-source floating-point forms over a table of values, four at a
+	// time in vB, with NJ off and on and in each rounding mode: the compiled
+	// results must equal the interpreted ones bit for bit. In round to
+	// nearest, the one mode AltiVec has (3.2.3, p. 3-12), both must also give
+	// the manual's figures where those are exact: an SNaN made quiet and a
+	// NaN kept (3.2.4.1, p. 3-12); the estimates' zeros, infinities and
+	// default NaNs (pp. 6-68, 6-70, 6-124, 6-132) and their values at powers
+	// of two; and the roundings to an integer (pp. 6-125 to 6-128).
+	static const struct { const char *name; uint32 xo; } vfp1_ops[] = {
+		{ "vrefp", 266 }, { "vrsqrtefp", 330 }, { "vexptefp", 394 }, { "vlogefp", 458 },
+		{ "vrfin", 522 }, { "vrfiz", 586 }, { "vrfip", 650 }, { "vrfim", 714 },
+	};
+	const int n_vfp1_ops = sizeof(vfp1_ops) / sizeof(vfp1_ops[0]);
+	static const uint32 vfp1_in[] = {
+		0x00000000, 0x80000000, 0x7f800000, 0xff800000,		// +-0, +-infinity
+		0x7fc12345, 0x7f812345, 0xffc00001, 0xff800001,		// quiet and signalling NaNs
+		0x00000001, 0x80000001, 0x007fffff, 0x807fffff,		// the least and greatest denormals
+		0x000116c2, 0x00800000, 0x80800000, 0x3f800000,		// a denormal, +-the least normal, 1.0
+		0xbf800000, 0x3f000000, 0xbf000000, 0x3fc00000,		// -1.0, +-0.5, 1.5
+		0x40200000, 0xc0200000, 0x7f7fffff, 0xff7fffff,		// +-2.5, +-the greatest
+		0x7e800000, 0x7f000000, 0xc3020000, 0x43000000,		// 2^126, 2^127, -130.0, 128.0
+		0x3e99999a, 0xbe99999a, 0x406ccccd, 0xc06ccccd,		// +-0.3, +-3.7
+		0x3effffff, 0x3f7fffff, 0x4affffff, 0x4b000000,		// below 0.5, below 1.0, 2^23 - 0.5, 2^23
+		0x3e800000, 0x40000000, 0xc0000000, 0x40800000,		// 0.25, +-2.0, 4.0
+	};
+	const int n_vfp1_groups = sizeof(vfp1_in) / sizeof(vfp1_in[0]) / 4;
+	// The exact figures, for NJ off (0), on (1) or both (2); a NaN source
+	// is checked by rule
+	static const struct { uint8 op, nj; uint32 b, d; } vfp1_want[] = {
+		// vrefp
+		{ 0, 2, 0x00000000, 0x7f800000 }, { 0, 2, 0x80000000, 0xff800000 },
+		{ 0, 2, 0x7f800000, 0x00000000 }, { 0, 2, 0xff800000, 0x80000000 },
+		{ 0, 2, 0x3f800000, 0x3f800000 }, { 0, 2, 0xbf800000, 0xbf800000 },
+		{ 0, 2, 0x3f000000, 0x40000000 }, { 0, 2, 0x40000000, 0x3f000000 },
+		{ 0, 2, 0x40800000, 0x3e800000 }, { 0, 2, 0x7e800000, 0x00800000 },
+		{ 0, 0, 0x7f000000, 0x00400000 }, { 0, 1, 0x7f000000, 0x00000000 },		// 2^-127, a denormal
+		{ 0, 1, 0x00000001, 0x7f800000 }, { 0, 1, 0x80000001, 0xff800000 },
+		// vrsqrtefp
+		{ 1, 2, 0x00000000, 0x7f800000 }, { 1, 2, 0x80000000, 0xff800000 },
+		{ 1, 2, 0x7f800000, 0x00000000 }, { 1, 2, 0xff800000, 0x7fc00000 },
+		{ 1, 2, 0xbf800000, 0x7fc00000 }, { 1, 2, 0x3f800000, 0x3f800000 },
+		{ 1, 2, 0x40800000, 0x3f000000 }, { 1, 2, 0x3e800000, 0x40000000 },
+		{ 1, 0, 0x80000001, 0x7fc00000 }, { 1, 1, 0x80000001, 0xff800000 },
+		{ 1, 1, 0x00000001, 0x7f800000 },
+		// vexptefp
+		{ 2, 2, 0x00000000, 0x3f800000 }, { 2, 2, 0x80000000, 0x3f800000 },
+		{ 2, 2, 0x7f800000, 0x7f800000 }, { 2, 2, 0xff800000, 0x00000000 },
+		{ 2, 2, 0x3f800000, 0x40000000 }, { 2, 2, 0xbf800000, 0x3f000000 },
+		{ 2, 2, 0x40000000, 0x40800000 }, { 2, 2, 0xc0000000, 0x3e800000 },
+		{ 2, 1, 0xc3020000, 0x00000000 },										// 2^-130, flushed
+		// vlogefp
+		{ 3, 2, 0x3f800000, 0x00000000 }, { 3, 2, 0x40000000, 0x3f800000 },
+		{ 3, 2, 0x3f000000, 0xbf800000 }, { 3, 2, 0x40800000, 0x40000000 },
+		{ 3, 2, 0x3e800000, 0xc0000000 }, { 3, 2, 0x7f000000, 0x42fe0000 },
+		{ 3, 2, 0x00800000, 0xc2fc0000 }, { 3, 2, 0x00000000, 0xff800000 },
+		{ 3, 2, 0x80000000, 0xff800000 }, { 3, 2, 0x7f800000, 0x7f800000 },
+		{ 3, 2, 0xff800000, 0x7fc00000 }, { 3, 2, 0xbf800000, 0x7fc00000 },
+		{ 3, 0, 0x00000001, 0xc3150000 }, { 3, 1, 0x00000001, 0xff800000 },		// -149, or -infinity
+		{ 3, 0, 0x80000001, 0x7fc00000 }, { 3, 1, 0x80000001, 0xff800000 },
+		// vrfin: to nearest, ties to even
+		{ 4, 2, 0x40200000, 0x40000000 }, { 4, 2, 0xc0200000, 0xc0000000 },
+		{ 4, 2, 0x3fc00000, 0x40000000 }, { 4, 2, 0x3f000000, 0x00000000 },
+		{ 4, 2, 0xbf000000, 0x80000000 }, { 4, 2, 0xbe99999a, 0x80000000 },
+		{ 4, 2, 0x406ccccd, 0x40800000 }, { 4, 2, 0xc06ccccd, 0xc0800000 },
+		{ 4, 2, 0x3effffff, 0x00000000 }, { 4, 2, 0x3f7fffff, 0x3f800000 },
+		{ 4, 2, 0x4affffff, 0x4b000000 }, { 4, 2, 0x7f7fffff, 0x7f7fffff },
+		{ 4, 2, 0x00000001, 0x00000000 }, { 4, 2, 0x80000001, 0x80000000 },
+		// vrfiz
+		{ 5, 2, 0x406ccccd, 0x40400000 }, { 5, 2, 0xc06ccccd, 0xc0400000 },
+		{ 5, 2, 0xbe99999a, 0x80000000 }, { 5, 2, 0x3f7fffff, 0x00000000 },
+		{ 5, 2, 0x4affffff, 0x4afffffe }, { 5, 2, 0x80000001, 0x80000000 },
+		// vrfip
+		{ 6, 2, 0x3e99999a, 0x3f800000 }, { 6, 2, 0xbe99999a, 0x80000000 },
+		{ 6, 2, 0x406ccccd, 0x40800000 }, { 6, 2, 0xc06ccccd, 0xc0400000 },
+		{ 6, 2, 0x40200000, 0x40400000 }, { 6, 2, 0x4affffff, 0x4b000000 },
+		{ 6, 0, 0x00000001, 0x3f800000 }, { 6, 1, 0x00000001, 0x00000000 },
+		{ 6, 2, 0x80000001, 0x80000000 },
+		// vrfim
+		{ 7, 2, 0x3e99999a, 0x00000000 }, { 7, 2, 0xbe99999a, 0xbf800000 },
+		{ 7, 2, 0x406ccccd, 0x40400000 }, { 7, 2, 0xc06ccccd, 0xc0800000 },
+		{ 7, 2, 0xc0200000, 0xc0400000 }, { 7, 2, 0x4affffff, 0x4afffffe },
+		{ 7, 0, 0x80000001, 0xbf800000 }, { 7, 1, 0x80000001, 0x80000000 },
+		{ 7, 2, 0x00000001, 0x00000000 },
+	};
+	const int n_vfp1_want = sizeof(vfp1_want) / sizeof(vfp1_want[0]);
+	static const int vfp1_round[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };	// by FPSCR[RN]
+	const uint32 vfp1_code = area + 0x3400;
+	for (int k = 0; k < n_vfp1_ops; k++) {
+		WriteMacInt32(vfp1_code + 8 * k, (4u << 26) | (5 << 21) | (4 << 11) | vfp1_ops[k].xo);
+		WriteMacInt32(vfp1_code + 8 * k + 4, 0x4e800020);		// blr
+	}
+	// The interpreted runs' vD and VSCR: per operation, rounding mode, NJ
+	// and group
+	uint32 *vfp1_res = (uint32 *)malloc(n_vfp1_ops * 4 * 2 * n_vfp1_groups * 5 * sizeof(uint32));
 	invalidate_cache();
 
 	powerpc_vr saved_vr[4];
 	for (int k = 0; k < 4; k++)
 		saved_vr[k] = vr(3 + k);
-	const powerpc_vr saved_v7 = vr(7), saved_v8 = vr(8), saved_v9 = vr(9), saved_v10 = vr(10);
-	const uint32 saved_vscr = vscr().get();
+	const powerpc_vr saved_v0 = vr(0), saved_v7 = vr(7), saved_v8 = vr(8), saved_v9 = vr(9), saved_v10 = vr(10);
+	const uint32 saved_vscr = vscr().get(), saved_fpscr = fpscr();
 #if PPC_A64_JIT
 	const bool jit_on = ppc_jit_a64_enabled;
 #else
@@ -2210,6 +2307,67 @@ int sheepshaver_cpu::altivec_self_test()
 		checks++;
 		fprintf(stderr, "PPC-ALTIVEC-SELFTEST: vct* bounds %-11s %s, %d runs%s\n",
 				leg_names[leg], cvt_bad ? "FAILED" : "ok", 2 * n_cvt, cvt_detail);
+
+		// The one-source forms' table. v0, which the vA field names, holds
+		// 2.0, so that reading it in place of vB shows.
+		for (int o = 0; o < n_vfp1_ops; o++) {
+			int bad = 0, runs = 0;
+			char vfp1_detail[160] = "";
+			bool hit[sizeof(vfp1_want) / sizeof(vfp1_want[0])] = {};
+			for (int m = 0; m < 4; m++) {
+				fpscr() = (saved_fpscr & ~3u) | m;
+				fesetround(vfp1_round[m]);
+				for (int nj = 0; nj < 2; nj++)
+					for (int g = 0; g < n_vfp1_groups; g++) {
+						for (int w = 0; w < 4; w++) {
+							vr(0).w[w] = 0x40000000;
+							vr(4).w[w] = vfp1_in[g * 4 + w];
+							vr(5).w[w] = 0x5a5a5a5a;
+						}
+						const uint32 vscr_in = nj ? 0x00010000 : 0;
+						vscr().set(vscr_in);
+						execute_ppc(vfp1_code + 8 * o);
+						runs++;
+						uint32 *const ir = vfp1_res + (((o * 4 + m) * 2 + nj) * n_vfp1_groups + g) * 5;
+						if (leg == 0) {
+							for (int w = 0; w < 4; w++)
+								ir[w] = vr(5).w[w];
+							ir[4] = vscr().get();
+						}
+						for (int w = 0; w < 4; w++) {
+							const uint32 b = vfp1_in[g * 4 + w], got = vr(5).w[w];
+							const char *what = NULL;
+							uint32 want = 0;
+							if (vscr().get() != vscr_in)
+								what = "VSCR changed", want = vscr_in;
+							else if (got != ir[w])
+								what = "interpreted", want = ir[w];
+							else if ((b & 0x7fffffff) > 0x7f800000) {
+								if (got != (b | 0x00400000))
+									what = "the NaN made quiet", want = b | 0x00400000;
+							} else if (m == 0)
+								for (int k = 0; k < n_vfp1_want; k++)
+									if (vfp1_want[k].op == o && vfp1_want[k].b == b && (vfp1_want[k].nj == 2 || vfp1_want[k].nj == nj)) {
+										hit[k] = true;
+										if (got != vfp1_want[k].d)
+											what = "the manual's figure", want = vfp1_want[k].d;
+									}
+							if (what && !bad++)
+								snprintf(vfp1_detail, sizeof(vfp1_detail), " (first: %08x, RN %d, NJ %d: %08x, vscr %08x; %s: %08x)",
+										 b, m, nj, got, vscr().get(), what, want);
+						}
+					}
+			}
+			for (int k = 0; k < n_vfp1_want; k++)
+				if (vfp1_want[k].op == o && !hit[k] && !bad++)
+					snprintf(vfp1_detail, sizeof(vfp1_detail), " (figure for %08x never reached)", vfp1_want[k].b);
+			fails += bad != 0;
+			checks++;
+			fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %s table %-11s %s, %d runs%s\n",
+					vfp1_ops[o].name, leg_names[leg], bad ? "FAILED" : "ok", runs, vfp1_detail);
+		}
+		fpscr() = saved_fpscr;
+		fesetround(vfp1_round[saved_fpscr & 3]);
 	}
 #if PPC_A64_JIT
 	ppc_jit_a64_enabled = jit_on;
@@ -2217,6 +2375,7 @@ int sheepshaver_cpu::altivec_self_test()
 
 	for (int k = 0; k < 4; k++)
 		vr(3 + k) = saved_vr[k];
+	vr(0) = saved_v0;
 	vr(7) = saved_v7;
 	vr(8) = saved_v8;
 	vr(9) = saved_v9;
@@ -2224,6 +2383,7 @@ int sheepshaver_cpu::altivec_self_test()
 	vscr().set(saved_vscr);
 	free(interp_res);
 	free(interp_vscr);
+	free(vfp1_res);
 	memcpy(Mac2HostAddr(area), save, area_size);
 	free(save);
 	invalidate_cache();
