@@ -271,11 +271,21 @@ bool powerpc_jit::initialize(void)
 			{ PPC_I(VSRAW),	(gen_handler_t)&powerpc_jit::gen_x86_vshift, },
 			{ PPC_I(VRLW),	(gen_handler_t)&powerpc_jit::gen_x86_vshift, }
 		};
+		// Without AVX2, SS_JIT_SSE_SPLAT=1 splats in the vector unit
+		static const jit_info_t sse2_splat[] = {
+			{ PPC_I(VSPLTW),	(gen_handler_t)&powerpc_jit::gen_sse2_vspltw_mem, }
+		};
+		static const jit_info_t ssse3_splat[] = {
+			{ PPC_I(VSPLTB),	(gen_handler_t)&powerpc_jit::gen_ssse3_vspltb, },
+			{ PPC_I(VSPLTH),	(gen_handler_t)&powerpc_jit::gen_ssse3_vsplth, }
+		};
 
 		const char *avx2_env = getenv("SS_JIT_AVX2");
 		const char *scalar_env = getenv("SS_JIT_SCALAR_SHIFTS");
+		const char *splat_env = getenv("SS_JIT_SSE_SPLAT");
 		const bool avx2_cpu = cpuinfo_check_avx2();
 		const bool avx2 = avx2_cpu && !(avx2_env && strcmp(avx2_env, "0") == 0);
+		const bool sse_splat = !avx2 && splat_env && strcmp(splat_env, "1") == 0;
 		if (avx2) {
 			for (int i = 0; i < sizeof(avx2_vector) / sizeof(avx2_vector[0]); i++)
 				jit_info[avx2_vector[i].mnemo] = &avx2_vector[i];
@@ -284,9 +294,18 @@ bool powerpc_jit::initialize(void)
 			for (int i = 0; i < sizeof(x86_vshift) / sizeof(x86_vshift[0]); i++)
 				jit_info[x86_vshift[i].mnemo] = &x86_vshift[i];
 		}
-		fprintf(stderr, "JIT: AVX2 templates %s (%s)%s\n", avx2 ? "on" : "off",
+		if (sse_splat) {
+			for (int i = 0; i < sizeof(sse2_splat) / sizeof(sse2_splat[0]); i++)
+				jit_info[sse2_splat[i].mnemo] = &sse2_splat[i];
+			if (cpuinfo_check_ssse3()) {
+				for (int i = 0; i < sizeof(ssse3_splat) / sizeof(ssse3_splat[0]); i++)
+					jit_info[ssse3_splat[i].mnemo] = &ssse3_splat[i];
+			}
+		}
+		fprintf(stderr, "JIT: AVX2 templates %s (%s)%s%s\n", avx2 ? "on" : "off",
 				!avx2_cpu ? "no AVX2 on this CPU or system" : avx2 ? "the CPU has AVX2" : "SS_JIT_AVX2=0",
-				(!avx2 && scalar_env && strcmp(scalar_env, "1") == 0) ? "; word shifts on the integer unit" : "");
+				(!avx2 && scalar_env && strcmp(scalar_env, "1") == 0) ? "; word shifts on the integer unit" : "",
+				sse_splat ? (cpuinfo_check_ssse3() ? "; splats by pshufd and pshufb" : "; vspltw by pshufd") : "");
 #endif
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -1004,6 +1023,55 @@ bool powerpc_jit::gen_ssse3_vperm(int mnemo, int vD, int vA, int vB, int vC)
 	gen_insn(X86_INSN_SSE_3P, X86_SSSE3_PSHUFB, REG_V1_ID, REG_V2_ID);
 	gen_por(REG_V2_ID, REG_V0_ID);
 	gen_insn(X86_INSN_SSE_3P, X86_SSSE3_PSHUFB, REG_V3_ID, REG_V0_ID);
+	gen_movdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+/*
+ *	Splats in the vector unit: vspltw as one pshufd from the register in
+ *	memory (word i is at offset 4i), vsplth and vspltb as a pshufb with a
+ *	mask that names the element's bytes in every lane
+ */
+
+bool powerpc_jit::gen_sse2_vspltw_mem(int mnemo, int vD, int UIMM, int vB)
+{
+	const int N = UIMM & 3;
+	gen_pshufd(x86_immediate_operand(N * 0x55), x86_memory_operand(xPPC_VR(vB), REG_CPU_ID), REG_V0_ID);
+	gen_movdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+bool powerpc_jit::gen_ssse3_vspltb(int mnemo, int vD, int UIMM, int vB)
+{
+	static uintptr masks[16];
+	const int N = UIMM & 15;
+	if (masks[N] == 0) {
+		uint8 value[16];
+		for (int i = 0; i < 16; i++)
+			value[i] = ev_mixed::byte_element(N);
+		masks[N] = (uintptr)copy_data(value, sizeof(value));
+	}
+	gen_movdqa(x86_memory_operand(xPPC_VR(vB), REG_CPU_ID), REG_V0_ID);
+	gen_insn(X86_INSN_SSE_3P, X86_SSSE3_PSHUFB, x86_memory_operand(masks[N], X86_NOREG), REG_V0_ID);
+	gen_movdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+bool powerpc_jit::gen_ssse3_vsplth(int mnemo, int vD, int UIMM, int vB)
+{
+	static uintptr masks[8];
+	const int N = UIMM & 7;
+	if (masks[N] == 0) {
+		const int offset = ev_mixed::half_element(N) * 2;
+		uint8 value[16];
+		for (int i = 0; i < 16; i += 2) {
+			value[i] = offset;
+			value[i + 1] = offset + 1;
+		}
+		masks[N] = (uintptr)copy_data(value, sizeof(value));
+	}
+	gen_movdqa(x86_memory_operand(xPPC_VR(vB), REG_CPU_ID), REG_V0_ID);
+	gen_insn(X86_INSN_SSE_3P, X86_SSSE3_PSHUFB, x86_memory_operand(masks[N], X86_NOREG), REG_V0_ID);
 	gen_movdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
 	return true;
 }

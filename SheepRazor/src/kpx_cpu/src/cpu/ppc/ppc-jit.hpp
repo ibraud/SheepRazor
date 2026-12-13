@@ -101,6 +101,9 @@ private:
 	bool gen_ssse3_lvx(int mnemo, int vD, int rA, int rB);
 	bool gen_ssse3_stvx(int mnemo, int vS, int rA, int rB);
 	bool gen_ssse3_vperm(int mnemo, int vD, int vA, int vB, int vC);
+	bool gen_sse2_vspltw_mem(int mnemo, int vD, int UIMM, int vB);
+	bool gen_ssse3_vspltb(int mnemo, int vD, int UIMM, int vB);
+	bool gen_ssse3_vsplth(int mnemo, int vD, int UIMM, int vB);
 	bool gen_x86_vshift(int mnemo, int vD, int vA, int vB);
 	uintptr gen_avx2_constant(uint32 value);
 	bool gen_avx2_arith_2(int mnemo, int vD, int vA, int vB);
