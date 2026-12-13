@@ -391,6 +391,10 @@ public:
 		static const uint32 vsat_xo[8] = { 512, 832, 640, 1920, 1536, 768, 1600, 896 };
 		g_vxs vsat = { vsat_xo };
 		add_op("op-vsat", false, false, vsat);
+		// vpkuhum, vpkshss, vpkswus, vpkuwus, vupkhsb, vupklsh, vpkpx, vupkhpx
+		static const uint32 vpack_xo[8] = { 14, 398, 334, 206, 526, 718, 782, 846 };
+		g_vxs vpack = { vpack_xo };
+		add_op("op-vpack", false, false, vpack);
 
 		const char *secs_env = getenv("SS_BENCH_SECS");
 		const double secs = secs_env && *secs_env ? atof(secs_env) : 0;

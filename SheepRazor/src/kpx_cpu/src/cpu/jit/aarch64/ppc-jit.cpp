@@ -4774,8 +4774,33 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			jit_vr_flushed |= 1u << vd;
 			return true;
 		}
-		case 846: /* vupkhpx — EXCLUDED: pixel unpack expands 1/5/5/5 fields, not just zero-extend */
-			return false;
+		case 846: case 974: {
+			/* vupkhpx, vupklpx (AltiVec PEM, pp. 6-171, 6-174): each of
+			 * halfword elements 0-3 (4-7) of vB, a 1/5/5/5 pixel, becomes a
+			 * word: its first bit spread over the first byte, each 5-bit
+			 * field zero-extended to a byte. Halfword element e is at lane
+			 * e ^ 1, so SXTL gives word lane w element w ^ 1 sign-extended,
+			 * and REV64 puts each in its place; the sign extension is the
+			 * first byte, and the fields go to bits 16, 8 and 0. */
+			emit_load_vr(0, vb);
+			emit32(0x0F10A400 | (vxo == 974 ? 0x40000000 : 0) | (0 << 5) | 1);	/* SXTL or SXTL2 v1.4s, v0 */
+			emit32(0x4EA00800 | (1 << 5) | 1);						/* REV64 v1.4s, v1.4s */
+			emit32(0x4F0767E0 | 4);									/* MOVI v4.4s, #0xff, LSL #24 */
+			emit32(0x4E201C00 | (4 << 16) | (1 << 5) | 3);			/* AND v3.16b, v1.16b, v4.16b */
+			emit32(0x4F0007E0 | 4);									/* MOVI v4.4s, #0x1f */
+			emit32(0x4E201C00 | (4 << 16) | (1 << 5) | 2);			/* AND v2.16b, v1.16b, v4.16b */
+			emit32(0x4EA01C00 | (2 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v2.16b */
+			emit32(0x4F005400 | ((32 + 3) << 16) | (1 << 5) | 2);	/* SHL v2.4s, v1.4s, #3 */
+			emit32(0x4F0027E0 | 4);									/* MOVI v4.4s, #0x1f, LSL #8 */
+			emit32(0x4E201C00 | (4 << 16) | (2 << 5) | 2);			/* AND v2.16b, v2.16b, v4.16b */
+			emit32(0x4EA01C00 | (2 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v2.16b */
+			emit32(0x4F005400 | ((32 + 6) << 16) | (1 << 5) | 2);	/* SHL v2.4s, v1.4s, #6 */
+			emit32(0x4F0047E0 | 4);									/* MOVI v4.4s, #0x1f, LSL #16 */
+			emit32(0x4E201C00 | (4 << 16) | (2 << 5) | 2);			/* AND v2.16b, v2.16b, v4.16b */
+			emit32(0x4EA01C00 | (2 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v2.16b */
+			emit_store_vr(3, vd);
+			return true;
+		}
 		case 906: case 970: {
 			/* vctuxs, vctsxs (AltiVec PEM, pp. 6-66, 6-65): vB times 2^UIMM,
 			 * rounded toward zero and saturated, as FCVTZU and FCVTZS do; a
@@ -4810,21 +4835,51 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 776: /* vmulesb — EXCLUDED: hardcoded encoding is narrow MUL, not even-lane SMULL2 */
 		case 840: /* vmulesh — EXCLUDED until exact even-lane SMULL2 encoding is verified */
 			return false;
-		case 14: /* vpkuhum — EXCLUDED: current native path ignores vA and only narrows vB */
-		case 78: /* vpkuwum — EXCLUDED: current native path ignores vA and only narrows vB */
-			return false;
-		case 270: /* vpkshus — EXCLUDED: saturating pack needs exact signedness/lane order and VSCR.SAT */
-		case 334: /* vpkswus — EXCLUDED: saturating pack needs exact signedness/lane order and VSCR.SAT */
-		case 398: /* vpkshss — EXCLUDED: hardcoded encoding/comment mismatch; VSCR.SAT not updated */
-		case 462: /* vpkswss — EXCLUDED: hardcoded encoding/comment mismatch; VSCR.SAT not updated */
-		case 142: /* vpkuhus — EXCLUDED: saturating pack needs exact unsigned semantics and VSCR.SAT */
-		case 206: /* vpkuwus — EXCLUDED: saturating pack needs exact unsigned semantics and VSCR.SAT */
-			return false;
-		case 526: /* vupkhsb — EXCLUDED: hardcoded encoding is XTN, not signed unpack/widen */
-		case 590: /* vupkhsh — EXCLUDED: hardcoded encoding is XTN, not signed unpack/widen */
-		case 654: /* vupklsb — EXCLUDED: hardcoded encoding is XTN2, not signed unpack/widen */
-		case 718: /* vupklsh — EXCLUDED: hardcoded encoding is XTN2, not signed unpack/widen */
-			return false;
+		case 14: case 78: case 142: case 206: case 270: case 334: case 398: case 462: {
+			/* The packs: vpkuhum, vpkuwum (AltiVec PEM, pp. 6-119, 6-121)
+			 * keep the low half of each element; vpkuhus, vpkuwus (pp. 6-120,
+			 * 6-122), vpkshus, vpkswus (pp. 6-116, 6-118) and vpkshss, vpkswss
+			 * (pp. 6-115, 6-117) saturate it, as UQXTN, SQXTUN and SQXTN do,
+			 * and set SAT when an element saturates: when the narrowed
+			 * element, widened again, differs from the source. vA's elements
+			 * make the first half of vD, vB's the second. XTN puts the
+			 * narrowed lane L at lane L; the source held element L ^ 1 (bytes)
+			 * or L (halfwords) there, and vD wants element E at L ^ 3 (bytes)
+			 * or L ^ 1 (halfwords): REV32 on halfwords moves each one so. */
+			const uint32_t size = (vxo >> 6) & 1;	/* 0 halfwords to bytes, 1 words to halfwords */
+			const uint32_t kind = vxo >> 7;			/* 0 modulo, 1 unsigned, 2 signed to unsigned, 3 signed */
+			static const uint32_t narrow[4] = { 0x0E212800, 0x2E214800, 0x2E212800, 0x0E214800 };	/* XTN, UQXTN, SQXTUN, SQXTN */
+			emit_load_vr(0, va); emit_load_vr(1, vb);
+			emit32(narrow[kind] | (size << 22) | (0 << 5) | 2);				/* v2's low half from vA */
+			emit32(narrow[kind] | 0x40000000 | (size << 22) | (1 << 5) | 2);	/* the "2" form: v2's high half from vB */
+			if (kind) {
+				const uint32_t xtl = (kind == 3 ? 0x0F00A400 : 0x2F00A400) | ((8u << size) << 16);	/* SXTL or UXTL */
+				emit32(xtl | (2 << 5) | 3);								/* v3: v2's low half widened */
+				emit32(xtl | 0x40000000 | (2 << 5) | 4);				/* v4: its high half */
+				emit32(0x6E201C00 | (0 << 16) | (3 << 5) | 3);			/* EOR v3.16b, v3.16b, v0.16b */
+				emit32(0x6E201C00 | (1 << 16) | (4 << 5) | 4);			/* EOR v4.16b, v4.16b, v1.16b */
+				emit32(0x4EA01C00 | (4 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v4.16b */
+				emit_vsat(3);
+			}
+			emit32(0x6E600800 | (2 << 5) | 2);						/* REV32 v2.8h, v2.8h */
+			emit_store_vr(2, vd);
+			return true;
+		}
+		case 526: case 590: case 654: case 718: {
+			/* vupkhsb, vupkhsh, vupklsb, vupklsh (AltiVec PEM, pp. 6-172,
+			 * 6-173, 6-175, 6-176): the first (vupkh*) or last half of vB's
+			 * elements, sign-extended to twice their size. The first half
+			 * sits in the low 8 bytes of regs, the last in the high 8: SXTL or
+			 * SXTL2 widens lane L to lane L, which held element L ^ 3 (bytes)
+			 * or L ^ 1 (halfwords), and vD wants element E at L ^ 1 (halfwords)
+			 * or L (words): REV64 on words moves each one so. */
+			const uint32_t size = (vxo >> 6) & 1;	/* 0 bytes to halfwords, 1 halfwords to words */
+			emit_load_vr(0, vb);
+			emit32(0x0F00A400 | ((vxo & 128) ? 0x40000000 : 0) | ((8u << size) << 16) | (0 << 5) | 1);	/* SXTL or SXTL2 v1, v0 */
+			emit32(0x4EA00800 | (1 << 5) | 1);						/* REV64 v1.4s, v1.4s */
+			emit_store_vr(1, vd);
+			return true;
+		}
 		case 452: case 708: {
 			/* vsl, vsr (AltiVec PEM, pp. 6-134, 6-147): vA, all 128 bits,
 			 * shifted left or right by sh, the low 3 bits of vB's last byte
@@ -4889,10 +4944,29 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			 * 2.3.2, p. 2-6): no VR is known to be flushed for that mode */
 			jit_vr_flushed = 0;
 			return true;
-		case 782: /* vpkpx — EXCLUDED: approximate narrow is not exact pixel pack semantics */
-			return false;
-		case 974: /* vupklpx — EXCLUDED: pixel unpack expands 1/5/5/5 fields, not just zero-extend */
-			return false;
+		case 782: {
+			/* vpkpx (AltiVec PEM, pp. 6-113, 6-114): each word of vA, then of
+			 * vB, becomes a 1/5/5/5 halfword: the last bit of the word's first
+			 * byte, then the top 5 bits of each of its other three bytes.
+			 * Counting from the least significant bit: word >> 3 gives bits
+			 * 0-4, and SLI puts word >> 11 at bit 5 and word >> 19 (the first
+			 * byte's last bit included) at bit 10, keeping the bits below.
+			 * XTN keeps the low 16 bits; REV32 puts halfword E at lane E ^ 1. */
+			emit_load_vr(0, va); emit_load_vr(1, vb);
+			for (uint32_t src = 0; src < 2; src++) {
+				const uint32_t dst = src ? 4 : 2;
+				emit32(0x6F000400 | ((64 - 3) << 16) | (src << 5) | dst);	/* USHR vdst.4s, vsrc.4s, #3 */
+				emit32(0x6F000400 | ((64 - 11) << 16) | (src << 5) | 3);	/* USHR v3.4s, vsrc.4s, #11 */
+				emit32(0x6F005400 | ((32 + 5) << 16) | (3 << 5) | dst);	/* SLI vdst.4s, v3.4s, #5 */
+				emit32(0x6F000400 | ((64 - 19) << 16) | (src << 5) | 3);	/* USHR v3.4s, vsrc.4s, #19 */
+				emit32(0x6F005400 | ((32 + 10) << 16) | (3 << 5) | dst);	/* SLI vdst.4s, v3.4s, #10 */
+			}
+			emit32(0x0E612800 | (2 << 5) | 5);						/* XTN v5.4h, v2.4s */
+			emit32(0x4E612800 | (4 << 5) | 5);						/* XTN2 v5.8h, v4.4s */
+			emit32(0x6E600800 | (5 << 5) | 5);						/* REV32 v5.8h, v5.8h */
+			emit_store_vr(5, vd);
+			return true;
+		}
 		case 1544: /* vsum4ubs — EXCLUDED: vector sum exactness/VSCR.SAT not implemented */
 		case 1608: /* vsum4shs — EXCLUDED: vector sum exactness/VSCR.SAT not implemented */
 		case 1672: /* vsum2sws — EXCLUDED: vector sum exactness/VSCR.SAT not implemented */
