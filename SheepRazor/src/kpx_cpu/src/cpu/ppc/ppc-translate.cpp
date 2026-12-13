@@ -1257,25 +1257,14 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			op.mem.do_indexed = 1;
 			goto do_fp_store;
 		case PPC_I(STFS):		// Store Floating-Point Single
-			op.mem.size = 4;
-			op.mem.do_update = 0;
-			op.mem.do_indexed = 0;
-			goto do_fp_store;
 		case PPC_I(STFSU):		// Store Floating-Point Single with Update
-			op.mem.size = 4;
-			op.mem.do_update = 1;
-			op.mem.do_indexed = 0;
-			goto do_fp_store;
 		case PPC_I(STFSUX):		// Store Floating-Point Single with Update Indexed
-			op.mem.size = 4;
-			op.mem.do_update = 1;
-			op.mem.do_indexed = 1;
-			goto do_fp_store;
 		case PPC_I(STFSX):		// Store Floating-Point Single Indexed
-			op.mem.size = 4;
-			op.mem.do_update = 0;
-			op.mem.do_indexed = 1;
-			goto do_fp_store;
+			// The interpreter's store. The precompiled op converts a value
+			// below the single range with the host's conversion, which
+			// raises the underflow and inexact flags that the FPSCR takes
+			// its exception bits from; a store sets none.
+			goto do_generic;
 		{
 		  do_fp_store:
 			// Extract RZ operand
@@ -1292,19 +1281,11 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			// Load register to commit to memory
 			dg.gen_load_F0_FPR(frS_field::extract(opcode));
 
-			// Store floating point data
-			if (op.mem.size == 8) {
-				if (op.mem.do_indexed)
-					dg.gen_store_double_F0_T1_T2();
-				else
-					dg.gen_store_double_F0_T1_im(operand_D::get(this, opcode));
-			}
-			else {
-				if (op.mem.do_indexed)
-					dg.gen_store_single_F0_T1_T2();
-				else
-					dg.gen_store_single_F0_T1_im(operand_D::get(this, opcode));
-			}
+			// Store floating point data (stfd only; stfs* are generic)
+			if (op.mem.do_indexed)
+				dg.gen_store_double_F0_T1_T2();
+			else
+				dg.gen_store_double_F0_T1_im(operand_D::get(this, opcode));
 
 			// Update RA
 			if (op.mem.do_update) {

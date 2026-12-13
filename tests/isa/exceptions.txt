@@ -12,9 +12,11 @@
 # ENGINE OS-ARCH/interp-block covers the test's own check that the long
 # routine leaves what the op alone leaves.
 
-# Open fault: the dyngen JIT (x86 hosts) leaves FPSCR unchanged after
-# floating-point arithmetic: no FPRF, FR, FI or exception bits
-fadd*,fsub*,fmul*,fdiv*,fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/jit*,linux-x86_64/jit*,macos-x86_64/jit* Open fault: the dyngen JIT does not update FPSCR after floating-point arithmetic
+# Open fault: the dyngen JIT's own floating-point arithmetic (x86 hosts)
+# leaves FPRF, FR, FI and the invalid-operation bits unchanged. Its
+# overflow, underflow, zero-divide and inexact bits come from the host's
+# flags, with the host's tininess rule.
+fadd*,fsub*,fmul*,fdiv*,fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/jit*,linux-x86_64/jit*,macos-x86_64/jit* Open fault: the dyngen JIT sets only the FPSCR's overflow, underflow, zero-divide and inexact bits after floating-point arithmetic
 
 # Open faults that show on x86 hosts, where the baseline (recorded on
 # macos-arm64) is the one in the wrong or the code's result is undefined
@@ -22,10 +24,8 @@ fctiw,fctiw[.] fp,fpx windows-x86/*,linux-x86_64/*,macos-x86_64/* Open fault in 
 vctsxs,vctuxs fp,fpx windows-x86/*,linux-x86_64/*,macos-x86_64/* Open fault: op_cvt_fp2si converts to int64 unchecked; from 2^63 up, x86 gives INT64_MIN, so large positive values saturate low (vctsxs to 0x80000000, vctuxs to 0)
 
 # SSE2 (x86-64): the interpreter's floating point runs on SSE. The macOS
-# x86-64 results come from Rosetta 2; on these rows they agree with x86-64
-# hardware
+# x86-64 results come from x86-64 hardware
 fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx linux-x86_64/*,macos-x86_64/* Open fault: mathlib_fmadd computes a*c+b without fma(), so the product is rounded first and the last bit can differ, and under a directed rounding an exact cancellation gives a zero where the fused remainder rounds to the other zero (on arm64 clang fuses it, so the baseline is right by accident)
-frsqrte* fp,fpx linux-x86_64/*,macos-x86_64/* SSE: the default NaN is negative (fff8...)
 
 # x87 (32-bit x86): the interpreter's floating point runs on the x87 unit
 fmr*,fabs*,fneg*,fnabs*,fsel* fpx windows-x86/* x87: loading a double (fld) quiets a signalling NaN, so moves and fsel return it quiet

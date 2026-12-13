@@ -23,6 +23,7 @@
 
 #include <stdio.h>
 #include <math.h>
+#include <float.h>
 #include <time.h>
 #ifdef __MINGW64__
 #include <fenv.h>
@@ -556,7 +557,26 @@ static double __attribute__((noinline)) fp_round_single_odd(uint32 kind, double 
 		u.i |= 1;
 	volatile double odd = u.d;
 	volatile float s = odd;
+	// A result below the least normal single that rounds up to it is tiny
+	// (section 3.3.6.2.2: tininess is detected before rounding); x86 hosts
+	// detect it after rounding, and raise no underflow
+	if (fabs((double)s) == FLT_MIN && fabs((double)odd) < FLT_MIN)
+		feraiseexcept(FE_UNDERFLOW);
 	return s;
+}
+
+// The same for a double-precision result rounded up to the least normal
+// double: the operation again, rounded toward zero, raises the underflow
+// flag exactly when it was tiny before rounding
+static inline void fp_tiny_before_rounding(double d, uint32 kind, double a, double b, double c)
+{
+	if (fabs(d) == DBL_MIN) {
+		const int round = fegetround();
+		fesetround(FE_TOWARDZERO);
+		volatile double t = fp_kind_compute(kind, a, b, c);
+		(void)t;
+		fesetround(round);
+	}
 }
 
 // The single-precision instructions compute in double, then round to
@@ -700,6 +720,45 @@ template< class OP > struct fp_is_estimate { static const int value = 0; };
 template<> struct fp_is_estimate<op_fres> { static const int value = 1; };
 template<> struct fp_is_estimate<op_frsqrte> { static const int value = 2; };
 
+// The estimates themselves (section 8.2, fres and frsqrte). As before, frB
+// is rounded to single first while it is a single-precision number; out of
+// that range the rounding would change its class (above FLT_MAX it becomes
+// an infinity, a double denormal zero), so the estimate is worked out from
+// frB itself: rounded to single for fres, double for frsqrte, whose result
+// is a double-precision estimate. A NaN operand gives itself, made quiet,
+// and for fres, a single-precision instruction, with the low-order 29
+// fraction bits cleared (section 3.3.4); an invalid frsqrte gives the
+// default quiet NaN.
+template< class OP, int E = fp_is_estimate<OP>::value >
+struct fp_estimate {
+	static inline double apply(double b, uint32 x)
+	{
+		if (fp_is_nan(b) || (x & PPC_FPSCR_VXSQRT)) {
+			union { double d; uint64 i; } n;
+			n.d = fp_nan_result(b, b, b);
+			if (E == 1)
+				n.i &= ~UVAL64(0x1fffffff);
+			return n.d;
+		}
+		volatile double vb = b;
+		const double m = fabs(b);
+		if (m == 0 || m == HUGE_VAL || (m >= FLT_MIN && m <= FLT_MAX)) {
+			volatile float r = OP::apply(vb);
+			return r;
+		}
+		if (E == 1) {
+			volatile float r = (float)(1.0 / vb);
+			return r;
+		}
+		volatile double r = 1.0 / sqrt(vb);
+		return r;
+	}
+};
+template< class OP >
+struct fp_estimate<OP, 0> {
+	static inline double apply(double, uint32) { return 0; }
+};
+
 // The invalid operations of the add, subtract, multiply and multiply-add
 // instructions all need a NaN or an infinite operand; fdiv's need one or a
 // zero divisor, as does its zero divide. Their full checks are skipped
@@ -772,11 +831,12 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 	}
 
 	// The usual case, kept short: no invalid operation or zero divide can
-	// occur, and the result is a normal number that one rounding gives.
-	// For the single-precision instructions, a double result between
-	// 2^-125 and 2^127 that is not halfway between two singles (see
-	// fp_round_single). Anything else goes through execute_fp_arith_full,
-	// which computes the operation again.
+	// occur, and the result is a normal number that one rounding gives,
+	// from 2^-1021 up (the least normal can be a tiny result rounded up:
+	// see fp_tiny_before_rounding). For the single-precision instructions,
+	// a double result between 2^-125 and 2^127 that is not halfway between
+	// two singles (see fp_round_single). Anything else goes through
+	// execute_fp_arith_full, which computes the operation again.
 	if (!fp_is_estimate<OP>::value && !fp_may_except<OP>(a, b, c)) {
 		const uint32 kind = fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0);
 		const double v = fp_usual_compute<OP, RA, RB, RC>::apply(a, b, c);
@@ -785,7 +845,7 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 		const uint64 m = u.i << 1;
 		const bool usual = (kind & PPC_FP_SINGLE) ?
 			m - (UVAL64(1023 - 125) << 53) < (UVAL64(127 + 125) << 53) && (u.i & 0x1fffffff) != 0x10000000 :
-			m - (UVAL64(1) << 53) < (UVAL64(0x7fe) << 53);
+			m - (UVAL64(2) << 53) < (UVAL64(0x7fd) << 53);
 		if (usual) {
 			FP d;
 			if (kind & PPC_FP_SINGLE)
@@ -819,11 +879,8 @@ void __attribute__((noinline)) powerpc_cpu::execute_fp_arith_full(uint32 opcode,
 	if (fp_is_estimate<OP>::value) {
 		// The estimate's own computation raises flags of its own
 		fp_host_flags_guard g;
-		if (!suppressed) {
-			volatile double va = a;
-			volatile FP vd = op_apply<double, OP, RA, RB, RC>::apply(va, b, c);
-			d = vd;
-		}
+		if (!suppressed)
+			d = fp_estimate<OP>::apply(a, x);
 		g.take();
 		// fres: overflow and underflow as for the exact reciprocal,
 		// rounded to single; no inexact (section 8.2, fres)
@@ -835,7 +892,8 @@ void __attribute__((noinline)) powerpc_cpu::execute_fp_arith_full(uint32 opcode,
 			const int raised = p.take();
 			if (raised & FE_OVERFLOW)
 				x |= PPC_FPSCR_OX;
-			if (raised & FE_UNDERFLOW)
+			// Tiny before rounding, as in fp_round_single_odd
+			if ((raised & FE_UNDERFLOW) || (fabs((double)qs) == FLT_MIN && fabs((double)q) < FLT_MIN))
 				x |= PPC_FPSCR_UX;
 		}
 	}
@@ -845,8 +903,10 @@ void __attribute__((noinline)) powerpc_cpu::execute_fp_arith_full(uint32 opcode,
 			const double s = fp_round_single(v, kind, a, b, c);
 			d = fp_negates_single<OP>::value && !fp_is_nan(s) ? fp_negate_rounded(s) : s;
 		}
-		else
+		else {
 			d = v;
+			fp_tiny_before_rounding(v, kind, a, b, c);
+		}
 	}
 
 	if (x) {
@@ -863,8 +923,9 @@ void __attribute__((noinline)) powerpc_cpu::execute_fp_arith_full(uint32 opcode,
 		// FPSCR[FPRF] is set to the class and sign of the result; for
 		// the single-precision instructions, of the single-precision
 		// result (section 3.3.4, page 3-23). fnmadds
-		// and fnmsubs compute in double, to negate after rounding.
-		if (sizeof(FP) == 8 && (fp_record_kind<OP>::value & PPC_FP_SINGLE))
+		// and fnmsubs compute in double, to negate after rounding, and
+		// fres keeps its single result in a double.
+		if (sizeof(FP) == 8 && ((fp_record_kind<OP>::value & PPC_FP_SINGLE) || fp_is_estimate<OP>::value == 1))
 			fp_classify((float)d);
 		else
 			fp_classify(d);
@@ -1327,6 +1388,9 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 	}
 
 	float d = (float)b;
+	// Tiny before rounding, as in fp_round_single_odd
+	if (fabs((double)d) == FLT_MIN && fabs(b) < FLT_MIN)
+		feraiseexcept(FE_UNDERFLOW);
 	if (!snan)
 		fp_note(PPC_FP_FRSP, b);
 
