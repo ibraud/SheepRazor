@@ -54,17 +54,14 @@
  *  primary opcode with its extended opcode (bits 1-10; for 59 and 63 also
  *  tried as bits 1-5); "none". An entry starting with '-' is compiled
  *  even if an earlier one denies it: "all,-14" compiles addi only.
- *  On 64-bit Windows the default is JIT_DENY_DEFAULT, while the x86-64
- *  code generation is checked a few instructions at a time.
+ *  On 64-bit Windows the default leaves FP arithmetic (fadd, fsub, fmul,
+ *  fdiv, fmadd and its kin) to the interpreter: the dyngen JIT does not
+ *  set FPSCR after it as the interpreter does (PLAN.md, Open faults).
  */
 #ifdef _WIN64
-static const char JIT_DENY_DEFAULT[] = "all"
-	",-7,-8,-10,-11,-12,-13,-14,-15,-20,-21,-23,-24,-25,-26,-27,-28,-29"	// integer immediates, compares, rotates
-	",-32,-33,-34,-35,-36,-37,-38,-39,-40,-41,-42,-43,-44,-45,-46,-47"	// integer loads and stores
-	",-16,-18,-19"	// branches, condition register
-	",-31"	// integer X forms, indexed loads and stores, SPRs, caches
-	",-48,-49,-50,-51,-52,-53,-54,-55,-63,63.18,63.20,63.21,63.25,63.28,63.29,63.30,63.31"	// FP loads, stores, moves, compares, conversions
-	",-4";	// AltiVec
+static const char JIT_DENY_DEFAULT[] =
+	"59.18,59.20,59.21,59.25,59.28,59.29,59.30,59.31,"
+	"63.18,63.20,63.21,63.25,63.28,63.29,63.30,63.31";
 #else
 static const char JIT_DENY_DEFAULT[] = "none";
 #endif
