@@ -264,6 +264,16 @@ static inline bool is_SNaN(float v)
 	return is_NaN(v) && !is_QNaN(v);
 }
 
+// A signalling NaN, from a register's bits. The x87 (i386 hosts, such as
+// the Windows build) quiets one as it loads a double, so a double that has
+// been through it can no longer show one: the instructions that look for a
+// signalling NaN operand test the register's bits.
+static inline bool is_SNaN_bits(uint64 v)
+{
+	return (v & UVAL64(0x7ff8000000000000)) == UVAL64(0x7ff0000000000000) &&
+		   (v & UVAL64(0x0007ffffffffffff)) != 0;
+}
+
 /**
  *		Check for FP Exception Conditions
  **/

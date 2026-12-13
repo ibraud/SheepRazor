@@ -32,7 +32,8 @@ fmr*,fabs*,fneg*,fnabs*,fsel* fpx windows-x86/* x87: loading a double (fld) quie
 f*,lf*,stf* * windows-x86/interp-block x87: the long routine's fmr copies quiet a signalling NaN in any FPR, as the fmr row shows
 fdiv[.] fpx windows-x86/* Open fault: GCC divides on the x87 in 64-bit precision and then rounds the quotient to double, so it rounds twice: 0.5/(1-2^-53) gives 0.5, not 0.5+2^-53
 fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/* Open fault: mathlib_fmadd computes a*c+b in long double without fma(), so it rounds twice and the last bit can differ (arm64 clang fuses it)
-fres*,frsqrte* fp,fpx windows-x86/* x87: GCC keeps excess precision, so the result is not rounded to single (nor overflows to infinity); the default NaN is negative (fff8...)
+fres fpx windows-x86/* estimate: the x87 divides in 64-bit precision and then rounds to double, so 1/frB for an frB just below 2^128 comes to exactly 2^-128 and UX stays clear; an estimate may leave it (fp_estimate.py checks the bounds)
+frsqrte* fp,fpx windows-x86/* estimate (PowerPC allows 1/32): GCC keeps sqrt's result in x87 precision, so 1/sqrt(x) rounds once, where the baseline rounds the root to single first (fp_estimate.py checks the bounds)
 vexptefp fp,fpx windows-x86/* estimate from the C library's exp2f: MinGW's is one off in the last bit on some inputs, where Apple's rounds correctly
 vlogefp fp windows-x86/* estimate from the C library's log2f: MinGW's is one off in the last bit on some inputs, where Apple's rounds correctly
 vrsqrtefp fp,fpx windows-x86/* estimate (PowerPC allows 1/4096): GCC keeps sqrtf's result in x87 precision, so 1.0f/sqrtf(x) rounds once, where the baseline rounds the root to single first

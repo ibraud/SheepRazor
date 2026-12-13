@@ -789,6 +789,15 @@ static inline bool fp_may_except(double a, double b, double c)
 	return special || (fp_check_filter<OP>::value == 2 && (ub.i << 1) == 0);
 }
 
+// Whether operand R is an FPR that holds a signalling NaN, from the
+// register's bits (see is_SNaN_bits); operand_fp_NONE is none
+template< class R > struct fp_operand_snan {
+	static inline bool test(powerpc_cpu *, uint32) { return false; }
+};
+template< class field > struct fp_operand_snan< fpr_operand<field> > {
+	static inline bool test(powerpc_cpu * cpu, uint32 opcode) { return is_SNaN_bits(cpu->fpr_dw(field::extract(opcode))); }
+};
+
 // Whether the exceptions X keep frD and FPRF unchanged: an invalid
 // operation with VE set, a zero divide with ZE set (section 3.3.6.1)
 static inline bool fp_exception_suppresses(uint32 x, uint32 fpscr)
@@ -871,6 +880,10 @@ void __attribute__((noinline)) powerpc_cpu::execute_fp_arith_full(uint32 opcode,
 {
 	// Invalid operations and zero divides are found before the operation
 	uint32 x = fp_may_except<OP>(a, b, c) ? op_apply<uint32, fp_exception_condition<OP>, RA, RB, RC>::apply(a, b, c) : 0;
+	// Each of these instructions finds a signalling NaN operand invalid
+	if (fp_operand_snan<RA>::test(this, opcode) || fp_operand_snan<RB>::test(this, opcode) ||
+		fp_operand_snan<RC>::test(this, opcode))
+		x |= PPC_FPSCR_VXSNAN;
 	const bool suppressed = x && fp_exception_suppresses(x, fpscr());
 	// The record of the operation; with PPC_FP_SINGLE, rounded to single
 	const uint32 kind = fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0);
@@ -1230,12 +1243,12 @@ void powerpc_cpu::execute_fp_compare(uint32 opcode)
 	// Invalid operations (section 8.2, fcmpo and fcmpu). FR and FI stay
 	// as the last operation left them.
 	uint32 x = 0;
-	if (is_SNaN(a) || is_SNaN(b)) {
+	if (is_SNaN_bits(operand_fp_dw_RA::get(this, opcode)) || is_SNaN_bits(operand_fp_dw_RB::get(this, opcode))) {
 		x = PPC_FPSCR_VXSNAN;
 		if (OC && !FPSCR_VE_field::test(fpscr()))
 			x |= PPC_FPSCR_VXVC;
 	}
-	else if (OC && (is_QNaN(a) || is_QNaN(b)))
+	else if (OC && c == 1)	// A quiet NaN
 		x = PPC_FPSCR_VXVC;
 	if (x)
 		fpscr_raise(x);
@@ -1303,7 +1316,7 @@ void powerpc_cpu::execute_fp_int_convert(uint32 opcode)
 		else
 			d.j = 0x80000000;
 		x = PPC_FPSCR_VXCVI;
-		if (is_SNaN(b))
+		if (is_SNaN_bits(operand_fp_dw_RB::get(this, opcode)))
 			x |= PPC_FPSCR_VXSNAN;
 	}
 
@@ -1375,7 +1388,7 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 	const double b = operand_fp_RB::get(this, opcode);
 
 	// A signalling NaN is invalid; with VE set, frD and FPRF stay
-	const bool snan = is_SNaN(b);
+	const bool snan = is_SNaN_bits(operand_fp_dw_RB::get(this, opcode));
 	if (snan) {
 		fpscr_raise(PPC_FPSCR_VXSNAN);
 		fp_last.kind = PPC_FP_CLEAR;
