@@ -114,10 +114,19 @@ static inline uint32_t round_nearest_even(uint32_t x)
 	return r == 0.0f ? (x & SIGN) : to_u(r);
 }
 
+#if defined(__GNUC__)
+#define ALTIVEC_FP_NOINLINE __attribute__((noinline))
+#define ALTIVEC_FP_INLINE __attribute__((always_inline))
+#else
+#define ALTIVEC_FP_NOINLINE
+#define ALTIVEC_FP_INLINE
+#endif
+
 /* One lane. vD = vA op vB for the two-source forms, vA * vC + vB for
  * vmaddfp, -(vA * vC - vB) for vnmsubfp, and op(vB) for the one-source
- * forms. */
-static inline uint32_t lane(int kind, uint32_t a, uint32_t b, uint32_t c, bool nj)
+ * forms. It and lanes are inlined in each caller: a call costs about as
+ * much as the arithmetic. */
+static inline ALTIVEC_FP_INLINE uint32_t lane(int kind, uint32_t a, uint32_t b, uint32_t c, bool nj)
 {
 	uint32_t n;
 	switch (kind) {
@@ -256,8 +265,8 @@ static inline bool rounds(int kind)
 }
 
 /* All four lanes. d may be any of the sources. */
-static inline void lanes(int kind, const uint32_t *a, const uint32_t *b, const uint32_t *c,
-						 uint32_t *d, bool nj)
+static inline ALTIVEC_FP_INLINE void lanes(int kind, const uint32_t *a, const uint32_t *b,
+										   const uint32_t *c, uint32_t *d, bool nj)
 {
 	uint32_t r[4];
 	for (int i = 0; i < 4; i++)
@@ -266,11 +275,18 @@ static inline void lanes(int kind, const uint32_t *a, const uint32_t *b, const u
 		d[i] = r[i];
 }
 
-#if defined(__GNUC__)
-#define ALTIVEC_FP_NOINLINE __attribute__((noinline))
+/* Whether the host rounds to nearest. On AArch64, from FPCR[RMode]
+ * (bits 23:22, 0 for nearest) without a call; elsewhere, fegetround. */
+static inline bool host_rounds_to_nearest(void)
+{
+#if defined(__aarch64__) && defined(__GNUC__)
+	uint64_t fpcr;
+	__asm__ __volatile__("mrs %0, fpcr" : "=r" (fpcr));
+	return (fpcr & (3u << 22)) == 0;
 #else
-#define ALTIVEC_FP_NOINLINE
+	return fegetround() == FE_TONEAREST;
 #endif
+}
 
 /* The lanes in round to nearest, then the host's mode back. Neither
  * function is inlined, so that the compiler cannot move the arithmetic
@@ -291,11 +307,12 @@ static inline ALTIVEC_FP_NOINLINE void lanes_to_nearest(int kind, const uint32_t
 }
 
 /* The instruction: rounded to nearest in any host mode. With the host in
- * round to nearest, the usual case, this costs a read of the mode. */
+ * round to nearest, the usual case, this costs one read of the mode an
+ * instruction. */
 static inline void compute(int kind, const uint32_t *a, const uint32_t *b, const uint32_t *c,
 						   uint32_t *d, bool nj)
 {
-	if (rounds(kind) && fegetround() != FE_TONEAREST)
+	if (rounds(kind) && !host_rounds_to_nearest())
 		lanes_to_nearest(kind, a, b, c, d, nj);
 	else
 		lanes(kind, a, b, c, d, nj);
