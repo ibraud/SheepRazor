@@ -31,10 +31,14 @@
  *  - A floating-point compare with a NaN is false; vcmpbfp gives
  *    0xC0000000 for it (3.2.4.1, p. 3-13).
  *  - vrfin rounds to the nearest integer, ties to even (Table 6-2, p. 6-4).
- *
- *  Open: the manual has AltiVec arithmetic always round to nearest (3.2.3,
- *  p. 3-12); here, as in the JIT, it follows the host's rounding mode,
- *  which follows FPSCR[RN].
+ *  - The arithmetic rounds to nearest, ties to even, whatever FPSCR[RN]
+ *    says (3.2.3, p. 3-12), and so do vcfsx and vcfux (pp. 6-49, 6-50).
+ *    The host's rounding mode follows RN, for the scalar instructions; so
+ *    compute() puts it to nearest while it runs an operation that rounds,
+ *    when it is not already, and to_float() rounds in integers. vrfiz,
+ *    vrfip and vrfim round by their own definition (pp. 6-126 to 6-128),
+ *    as vctsxs and vctuxs do (toward zero, pp. 6-65, 6-66); the compares,
+ *    vmaxfp and vminfp do not round.
  */
 
 #ifndef PPC_ALTIVEC_FP_H
@@ -43,6 +47,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#include "mathlib/ieeefp.hpp"	/* fegetround and fesetround, on every host */
 
 namespace altivec_fp {
 
@@ -244,15 +249,75 @@ static inline bool is_compare(int kind)
 	return kind >= VCMPEQFP && kind <= VCMPBFP;
 }
 
+/* Whether the kind's result is rounded, by the host's rounding mode */
+static inline bool rounds(int kind)
+{
+	return kind <= VLOGEFP && kind != VMAXFP && kind != VMINFP;
+}
+
 /* All four lanes. d may be any of the sources. */
-static inline void compute(int kind, const uint32_t *a, const uint32_t *b, const uint32_t *c,
-						   uint32_t *d, bool nj)
+static inline void lanes(int kind, const uint32_t *a, const uint32_t *b, const uint32_t *c,
+						 uint32_t *d, bool nj)
 {
 	uint32_t r[4];
 	for (int i = 0; i < 4; i++)
 		r[i] = lane(kind, a[i], b[i], c[i], nj);
 	for (int i = 0; i < 4; i++)
 		d[i] = r[i];
+}
+
+#if defined(__GNUC__)
+#define ALTIVEC_FP_NOINLINE __attribute__((noinline))
+#else
+#define ALTIVEC_FP_NOINLINE
+#endif
+
+/* The lanes in round to nearest, then the host's mode back. Neither
+ * function is inlined, so that the compiler cannot move the arithmetic
+ * across the changes of mode. */
+static inline ALTIVEC_FP_NOINLINE void lanes_noinline(int kind, const uint32_t *a, const uint32_t *b,
+													   const uint32_t *c, uint32_t *d, bool nj)
+{
+	lanes(kind, a, b, c, d, nj);
+}
+
+static inline ALTIVEC_FP_NOINLINE void lanes_to_nearest(int kind, const uint32_t *a, const uint32_t *b,
+														 const uint32_t *c, uint32_t *d, bool nj)
+{
+	const int mode = fegetround();
+	fesetround(FE_TONEAREST);
+	lanes_noinline(kind, a, b, c, d, nj);
+	fesetround(mode);
+}
+
+/* The instruction: rounded to nearest in any host mode. With the host in
+ * round to nearest, the usual case, this costs a read of the mode. */
+static inline void compute(int kind, const uint32_t *a, const uint32_t *b, const uint32_t *c,
+						   uint32_t *d, bool nj)
+{
+	if (rounds(kind) && fegetround() != FE_TONEAREST)
+		lanes_to_nearest(kind, a, b, c, d, nj);
+	else
+		lanes(kind, a, b, c, d, nj);
+}
+
+/* vcfsx and vcfux: v / 2^uimm, rounded to nearest, ties to even, in any
+ * host mode (pp. 6-49, 6-50). v is rounded to 24 significant bits here,
+ * in integers; its conversion is then exact, and so is the division by a
+ * power of two, whose result is never a denormal. */
+static inline float to_float(int64_t v, uint32_t uimm)
+{
+	const bool neg = v < 0;
+	uint64_t m = neg ? 0 - (uint64_t)v : (uint64_t)v;
+	int s = 0;
+	while ((m >> s) >= (1u << 24))
+		s++;
+	if (s) {
+		const uint64_t q = m >> s, rest = m & ((1ull << s) - 1), half = 1ull << (s - 1);
+		m = (q + (rest > half || (rest == half && (q & 1)))) << s;
+	}
+	const float f = (float)m / (float)(1u << uimm);
+	return neg ? -f : f;
 }
 
 } // namespace altivec_fp
