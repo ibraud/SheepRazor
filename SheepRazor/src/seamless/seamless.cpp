@@ -39,6 +39,7 @@ typedef uint32_t uint32; typedef uint64_t uint64;
 
 #include <math.h>
 #include <string.h>
+#include <algorithm>
 #include <stdarg.h>
 #include <time.h>
 #if !defined(_WIN32)
@@ -283,6 +284,38 @@ void FitToGuest(const FitRect &fit, int gw, int gh, float px, float py, int &gx,
 	gy = fit.h > 0 ? (int)floorf((py - fit.y) * gh / fit.h) : 0;
 	gx = gx < 0 ? 0 : gx >= gw ? gw - 1 : gx;
 	gy = gy < 0 ? 0 : gy >= gh ? gh - 1 : gy;
+}
+
+int LayoutRows(int display_h, int host_mbar, int guest_mbar, int inset, int &h)
+{
+	const int top = host_mbar > guest_mbar ? host_mbar - guest_mbar : 0;
+	// Below a camera housing, a full-screen Space starts below the band
+	// beside it or below the menu bar, whichever is lower (the window server
+	// decides; the guest screen fits either way)
+	const int below = inset > 0 ? std::max(inset, host_mbar) : 0;
+	h = display_h - std::max(top, below);
+	return top;
+}
+
+int BandRows(int win_h, int gh, int top)
+{
+	const int room = win_h - gh;
+	return room < 0 ? 0 : room < top ? room : top > 0 ? top : 0;
+}
+
+void OverlayToGuest(int win_w, int win_h, float density, int gw, int gh, int rows, bool integer,
+	float px, float py, int &gx, int &gy)
+{
+	if (rows < 0)
+		rows = 0;
+	const FitRect f = FitScreen(win_w, win_h, density, gw, gh + rows, integer);
+	// (At 1:1 the factors are exactly 1, and this is the plain offset)
+	const double sx = f.w > 0 ? (double)gw / f.w : 1, sy = f.h > 0 ? (double)(gh + rows) / f.h : 1;
+	const double x = (px - f.x) * sx, y = (py - f.y) * sy - rows;
+	gx = (int)x;					// (Towards zero, as before scaling was allowed for)
+	gy = (int)floor(y);
+	if (gy < 0 && gy >= -rows && gx >= 0 && gx < gw)
+		gy = 0;
 }
 
 

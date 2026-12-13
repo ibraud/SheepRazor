@@ -68,6 +68,32 @@ FitRect FitScreen(int win_w, int win_h, float density, int gw, int gh, bool inte
 // clamped to the guest screen
 void FitToGuest(const FitRect &fit, int gw, int gh, float px, float py, int &gx, int &gy);
 
+// The guest screen on a display display_h points tall whose host menu bar
+// is host_mbar points tall, and the guest's guest_mbar. Returns the rows
+// of the overlay above the guest screen, so that both menu bars end on the
+// same row, and sets 'h' to the guest screen's height. 'inset' is the
+// height of the band beside a camera housing at the top of the display (0
+// for none). A full-screen Space there, desktop mode's, is only the display
+// below that band and the menu bar: the guest screen is left that short,
+// so that desktop mode shows it 1:1; the rows go at its bottom, and seamless
+// mode keeps both menu bars ending on the same row.
+int LayoutRows(int display_h, int host_mbar, int guest_mbar, int inset, int &h);
+
+// The rows of the overlay shown above the guest screen in a window
+// win_h points tall: 'top' at the overlay's own size, as many as there is
+// room for in a window not that tall (desktop mode's full-screen Space), so
+// that the guest screen is not scaled to make room for them.
+int BandRows(int win_h, int gh, int top);
+
+// A point of the overlay (window points from its top left) on the guest
+// screen. The overlay shows the guest screen of gw x gh with 'rows' rows
+// above it, scaled to fit its win_w x win_h points as FitScreen() places a
+// screen of gw x (gh + rows). Not clamped: a point off the guest screen
+// gives coordinates off it. A point in the rows above the guest screen,
+// within its width, is on its first row (the guest menu bar).
+void OverlayToGuest(int win_w, int win_h, float density, int gw, int gh, int rows, bool integer,
+	float px, float py, int &gx, int &gy);
+
 // The opacity mask inside one rectangle, with what a drag has drawn (see
 // seamless.cpp). Returns the bounding box of the mask pixels that changed.
 Rect MaskRect(int width, int rx0, int ry0, int rx1, int ry1, const uint8 *base, uint8 *mask, uint8 *prev,

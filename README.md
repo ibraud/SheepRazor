@@ -337,7 +337,10 @@ full-screen Space of its own (macOS), and Ctrl-F2 again goes back.
 A program that hides the guest's menu bar, as full-screen games do, gets
 the same desktop mode on its own, and the program's end takes it away
 again. Turned on or off by hand meanwhile, desktop mode is left as the
-user set it. `autodesktop false` turns this off.
+user set it. `autodesktop false` turns this off. Desktop mode shows the
+guest screen at its own size. On a display with a camera housing, whose
+full-screen Space starts below the housing, the guest screen is as tall as
+that Space, so it stops 20 points short of the display's bottom.
 
 Besides the display's own size, the main display offers the standard
 sizes smaller than it: 640x480, 800x600, 1024x768, 1152x870, 1280x1024

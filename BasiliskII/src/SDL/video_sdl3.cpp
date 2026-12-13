@@ -96,6 +96,7 @@ void seamless_setup_overlay(SDL_Window *window);
 int seamless_host_menubar_height(void);
 #ifdef SDL_PLATFORM_MACOS
 bool seamless_window_on_active_space(SDL_Window *window);
+int seamless_host_top_inset(void);
 #else
 static bool seamless_window_on_active_space(SDL_Window *) { return false; }
 #endif
@@ -663,11 +664,26 @@ static std::atomic<uint32> seamless_mbar_up(0);
 // event loop, set once a tick)
 static std::atomic<bool> seamless_space_reached(false);
 
+// The rows of the overlay above a guest screen gh rows tall, as the overlay
+// shows it now: all of seamless_top at the overlay's own size, as many as
+// there is room for in desktop mode's full-screen Space (none below a
+// camera housing, see seamless::LayoutRows()), none in program mode, where
+// the overlay shows the guest screen alone. What present_sdl_video() draws,
+// the overlay's shape and the pointer all go by this.
+static int seamless_rows(int gh)
+{
+	if (!sdl_window || seamless_program)
+		return 0;
+	int ww = 0, wh = 0;
+	SDL_GetWindowSize(sdl_window, &ww, &wh);
+	return seamless::BandRows(wh, gh, seamless_top);
+}
+
 // Until the guest has drawn its menu bar, an empty one is shown in its
 // place: the host menu bar is already hidden by then, and the rows above
 // the guest's are already black. Drawn in the grays of the platinum
 // appearance, corners rounded into black as the guest's are.
-static void seamless_draw_blank_menubar(int w, int h)
+static void seamless_draw_blank_menubar(int w, int h, int rows)
 {
 	// The guest's own menu bar is there when, near its left end, one colour
 	// runs down it and a black line closes it. (Before that the guest shows
@@ -731,8 +747,9 @@ static void seamless_draw_blank_menubar(int w, int h)
 	if (!show)
 		return;
 
-	// (In program mode the logical screen is the guest's alone: no rows above it)
-	const float top = (float)(seamless_top > 0 && !seamless_program ? seamless_top : 0), fw = (float)w;
+	// (Logical coordinates: the guest screen with 'rows' rows above it, none
+	// in program mode, see seamless_rows())
+	const float top = (float)rows, fw = (float)w;
 	struct Band { int y, rows; uint8 gray; };
 	static const Band bands[] = { {0, 1, 0xff}, {1, 17, 0xdd}, {18, 1, 0x99}, {19, 1, 0x00} };
 	for (size_t i = 0; i < sizeof(bands) / sizeof(bands[0]); i++) {
@@ -1665,7 +1682,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 	int logical_height = height;
 #ifdef ENABLE_SEAMLESS
 	if (seamless_mode && !seamless_program)
-		logical_height += seamless_top;
+		logical_height += seamless_rows(height);	// (Kept up to date by seamless_present_rows())
 	if (seamless_program) {
 		// The guest screen alone, letterboxed in the display-sized overlay
 		int ww = 0, wh = 0;
@@ -1873,6 +1890,38 @@ static void kept_check_readback(void)
 }
 #endif
 
+#ifdef ENABLE_SEAMLESS
+// Before a present in seamless mode: the rows above the guest screen as the
+// overlay is now (seamless_rows()), and SDL's logical presentation set to
+// match, the guest screen and those rows scaled to fit the window. The
+// window changes size on its way into desktop mode's Space and out of it.
+// Each change is logged with where the guest screen is shown.
+static int seamless_present_rows(void)
+{
+	const int gw = host_surface->w, gh = host_surface->h;
+	const int rows = seamless_rows(gh);
+	int lw = 0, lh = 0;
+	SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_LETTERBOX;
+	SDL_GetRenderLogicalPresentation(sdl_renderer, &lw, &lh, &mode);
+	if (mode == SDL_LOGICAL_PRESENTATION_DISABLED)
+		mode = PrefsFindBool("scale_integer") ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_LETTERBOX;
+	if (lw != gw || lh != gh + rows)
+		SDL_SetRenderLogicalPresentation(sdl_renderer, gw, gh + rows, mode);
+	static int last[5] = { -1, -1, -1, -1, -1 };
+	int ww = 0, wh = 0;
+	SDL_GetWindowSize(sdl_window, &ww, &wh);
+	const int now[5] = { ww, wh, gw, gh, rows };
+	if (memcmp(now, last, sizeof(now)) != 0) {
+		memcpy(last, now, sizeof(now));
+		const seamless::FitRect f = seamless::FitScreen(ww, wh, SDL_GetWindowPixelDensity(sdl_window), gw, gh + rows,
+			mode == SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
+		seamless::DebugLog("overlay %dx%d points: guest screen %dx%d with %d rows above it, shown at %.2f,%.2f %.2fx%.2f, scale %.3f",
+			ww, wh, gw, gh, rows, f.x, f.y, f.w, f.h, gw > 0 ? f.w / gw : 0.0f);
+	}
+	return rows;
+}
+#endif
+
 static int present_sdl_video()
 {
 #ifdef ENABLE_SEAMLESS
@@ -1898,6 +1947,9 @@ static int present_sdl_video()
 	SDL_assert(SDL_ThreadID() == sdl_renderer_thread_id);
 	frame_stats::Timer stats_present(frame_stats::PRESENT);
 	uint64 stats_t = frame_stats::now();
+#ifdef ENABLE_SEAMLESS
+	const int seamless_shown_rows = seamless_mode && host_surface ? seamless_present_rows() : 0;
+#endif
 
 	// Make sure the display's internal (to SDL, possibly the OS) buffer gets
 	// cleared.  Not doing so can, if and when letterboxing is applied (whereby
@@ -2030,7 +2082,7 @@ static int present_sdl_video()
 		if (seamless::HostShapeGeneration(sdl_window) != last_shape) {
 			last_shape = seamless::HostShapeGeneration(sdl_window);
 			seamless_shape_fill = true;				// Ask for another redraw
-		} else if (shape && mask && shape->w >= mask_w && shape->h >= host_surface->h + seamless_top) {
+		} else if (shape && mask && shape->w >= mask_w && shape->h >= host_surface->h + seamless_shown_rows) {
 			int sx = sdl_update_video_rect.x, sy = sdl_update_video_rect.y, sw = sdl_update_video_rect.w, sh = sdl_update_video_rect.h;
 			// While the button is held or a menu is open, the overlay takes
 			// the mouse everywhere: the whole shape is solid then (and in
@@ -2049,12 +2101,12 @@ static int present_sdl_video()
 			if (seamless_shape_fill) {				// New shape: fill all of it
 				seamless_shape_fill = false;
 				sx = 0; sy = 0; sw = mask_w; sh = host_surface->h;
-				for (int y = 0; y < seamless_top; y++)
+				for (int y = 0; y < seamless_shown_rows; y++)
 					memset((uint8 *)shape->pixels + (size_t)y * shape->pitch, 0xff, (size_t)shape->w * 4);
 			}
 			for (int y = sy; y < sy + sh; y++) {
 				const uint8 *m = mask + (size_t)y * mask_stride;
-				uint32_t *sp = (uint32_t *)((uint8 *)shape->pixels + (size_t)(y + seamless_top) * shape->pitch);
+				uint32_t *sp = (uint32_t *)((uint8 *)shape->pixels + (size_t)(y + seamless_shown_rows) * shape->pitch);
 				for (int x = sx; x < sx + sw; x++) {
 					const uint32_t v = m[x] ? 0xffffffff : 0;
 #ifdef SDL_PLATFORM_WINDOWS
@@ -2084,13 +2136,14 @@ static int present_sdl_video()
     // Copy the texture to the display
 	stats_t = frame_stats::now();
 #ifdef ENABLE_SEAMLESS
-	if (seamless_mode && seamless_top > 0 && !seamless_program) {
+	if (seamless_mode && seamless_shown_rows > 0) {
 		// The guest menu bar is shorter than the host's. The rows above it
 		// are filled with black, so that the host menu bar is covered
 		// completely; the guest menu bar itself is shown as it is.
 		// Coordinates are logical: the guest screen plus the rows above it
-		const float out_w = (float)host_surface->w, out_h = (float)(host_surface->h + seamless_top);
-		const float top = (float)seamless_top;
+		// (fewer or none in desktop mode's Space, see seamless_rows())
+		const float out_w = (float)host_surface->w, out_h = (float)(host_surface->h + seamless_shown_rows);
+		const float top = (float)seamless_shown_rows;
 		const SDL_FRect dst = { 0, top, out_w, out_h - top };
 		if (!SDL_RenderTexture(sdl_renderer, texture, NULL, &dst))
 			return -1;
@@ -2104,7 +2157,7 @@ static int present_sdl_video()
 	}
 #ifdef ENABLE_SEAMLESS
 	if (seamless_mode)
-		seamless_draw_blank_menubar(host_surface->w, host_surface->h);
+		seamless_draw_blank_menubar(host_surface->w, host_surface->h, seamless_shown_rows);
 #endif
 	frame_stats::add(frame_stats::RENDER, stats_t);
 #ifdef SDL_PLATFORM_MACOS
@@ -2169,6 +2222,14 @@ static float cursor_scale(void)
 	int w = 0, h = 0;
 	if (!sdl_window || !drv || !SDL_GetWindowSize(sdl_window, &w, &h) || w <= 0 || h <= 0)
 		return 1;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode && drv->VIDEO_MODE_X > 0) {
+		// The overlay shows the rows above the guest screen too
+		const seamless::FitRect f = seamless::FitScreen(w, h, SDL_GetWindowPixelDensity(sdl_window), drv->VIDEO_MODE_X,
+			drv->VIDEO_MODE_Y + seamless_rows(drv->VIDEO_MODE_Y), PrefsFindBool("scale_integer"));
+		return f.w / drv->VIDEO_MODE_X;
+	}
+#endif
 	return std::min((float)w / drv->VIDEO_MODE_X, (float)h / drv->VIDEO_MODE_Y);
 }
 
@@ -3701,6 +3762,22 @@ static void seamless_confine_pointer(bool on)
 		seamless::DebugLog("mouse: no longer kept to the guest screen");
 }
 
+// Seamless mode, not program mode: the main display's guest pixel under a
+// point on the host (global coordinates), through the overlay as SDL shows
+// it: the rows above the guest screen and any scaling, with its bands
+// (desktop mode's Space can be smaller than the overlay, see
+// seamless_rows()). Not clamped; the rows above the guest screen count as
+// its first row.
+static void seamless_overlay_point(float gx, float gy, int &x, int &y)
+{
+	const VIDEO_MODE &mode = drv->mode;
+	int wx = 0, wy = 0, ww = 0, wh = 0;
+	SDL_GetWindowPosition(sdl_window, &wx, &wy);
+	SDL_GetWindowSize(sdl_window, &ww, &wh);
+	seamless::OverlayToGuest(ww, wh, SDL_GetWindowPixelDensity(sdl_window), VIDEO_MODE_X, VIDEO_MODE_Y,
+		seamless_rows(VIDEO_MODE_Y), PrefsFindBool("scale_integer"), gx - wx, gy - wy, x, y);
+}
+
 // Tell the guest where the host pointer is. Seamless mode does not use
 // window-relative motion events: there are many windows, and a window gets
 // no motion events while it lets the mouse through.
@@ -3709,7 +3786,6 @@ static void seamless_feed_pointer(void)
 	if (!sdl_window || !drv || mouse_grabbed || TestCtlHoldsPointer())
 		return;
 	float gx, gy;
-	int wx, wy;
 	SDL_GetGlobalMouseState(&gx, &gy);
 	if (seamless_program) {
 		int px, py;
@@ -3722,13 +3798,9 @@ static void seamless_feed_pointer(void)
 		drv->mouse_moved(ex + seamless::OriginX(), ey + seamless::OriginY());
 		return;
 	}
-	SDL_GetWindowPosition(sdl_window, &wx, &wy);
-	wy += seamless_top;
-	const float m = get_mag_rate();
-	int y = (int)floorf((gy - wy) / m);
-	if (y < 0 && y >= -seamless_top)
-		y = 0;
-	drv->mouse_moved((int)((gx - wx) / m), y);
+	int x, y;
+	seamless_overlay_point(gx, gy, x, y);
+	drv->mouse_moved(x, y);
 }
 
 // Is the host pointer over something the guest shows (a window, the menu
@@ -3741,18 +3813,12 @@ static bool seamless_pointer_on_guest(void)
 	if (seamless::GuestButtonDown() || seamless::MenuOpen())
 		return true;
 	float gx, gy;
-	int wx, wy;
 	SDL_GetGlobalMouseState(&gx, &gy);
 	int ex, ey;
 	if (seamless_pointer_extra(gx, gy, ex, ey))
 		return seamless::OpaqueAt(ex, ey) || seamless::HitAt(ex, ey);
-	SDL_GetWindowPosition(sdl_window, &wx, &wy);
-	wy += seamless_top;
-	const float m = get_mag_rate();
-	int y = (int)floorf((gy - wy) / m);
-	if (y < 0 && y >= -seamless_top)
-		y = 0;
-	const int x = (int)((gx - wx) / m);
+	int x, y;
+	seamless_overlay_point(gx, gy, x, y);
 	return seamless::OpaqueAt(x + seamless_mx, y + seamless_my) || seamless::HitAt(x + seamless_mx, y + seamless_my);
 }
 
@@ -3777,16 +3843,19 @@ static bool seamless_read_layout(SeamlessLayout &l)
 	l.x = r.x;
 	l.y = r.y;
 	l.top = 0;
+	l.h = r.h;
 #ifdef SDL_PLATFORM_MACOS
 	// The host keeps ordinary windows below its menu bar, which is taller
 	// than the guest's. The guest screen starts far enough down that both
-	// menu bars end on the same row.
-	l.top = seamless_host_menubar_height() - SEAMLESS_GUEST_MBAR;
-	if (l.top < 0)
-		l.top = 0;
+	// menu bars end on the same row. Below a camera housing it stops short
+	// of the display's bottom, so that desktop mode's Space, which starts
+	// below the housing, shows it 1:1 (seamless::LayoutRows()).
+	l.top = seamless::LayoutRows(r.h, seamless_host_menubar_height(), SEAMLESS_GUEST_MBAR,
+		seamless_host_top_inset(), l.h);
+#else
+	l.h = r.h - l.top;
 #endif
 	l.w = r.w;
-	l.h = r.h - l.top;
 	const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(id);
 	l.fast = dm && dm->refresh_rate >= 100.0f;
 	return l.h >= 240 && l.w >= 320;
@@ -4139,6 +4208,19 @@ static void seamless_tick(void)
 
 	const VIDEO_MODE &mode = drv->mode;
 	const bool depth32 = VIDEO_MODE_DEPTH == VIDEO_DEPTH_32BIT;
+	{
+		// The overlay changed size (into desktop mode's Space or out of it):
+		// drawn anew in full, with the rows above the guest screen and the
+		// scaling as it is now (see seamless_present_rows())
+		static int last_w = -1, last_h = -1;
+		int ow = 0, oh = 0;
+		SDL_GetWindowSize(sdl_window, &ow, &oh);
+		if (ow != last_w || oh != last_h) {
+			last_w = ow;
+			last_h = oh;
+			update_sdl_video(NULL, 0, 0, VIDEO_MODE_X, VIDEO_MODE_Y);
+		}
+	}
 #if defined(SDL_PLATFORM_MACOS) || defined(SDL_PLATFORM_WINDOWS)
 	// The overlay is hidden while another application is active, and what
 	// was drawn to it meanwhile is lost. Redraw it all when it comes back.
@@ -4212,13 +4294,10 @@ static void seamless_tick(void)
 		seamless_px += seamless_mx;
 		seamless_py += seamless_my;
 	} else {
-		wy += seamless_top;					// Where the guest screen starts
-		const float m = get_mag_rate();
-		seamless_px = (int)((gx - wx) / m);
-		seamless_py = (int)floorf((gy - wy) / m);
-		// The rows above the guest screen belong to the guest menu bar
-		if (seamless_py < 0 && seamless_py >= -seamless_top && seamless_px >= 0 && seamless_px < VIDEO_MODE_X)
-			seamless_py = 0;
+		// Through the overlay as it is shown; the rows above the guest
+		// screen belong to the guest menu bar
+		seamless_overlay_point(gx, gy, seamless_px, seamless_py);
+		wy += seamless_rows(VIDEO_MODE_Y);	// Where the guest screen starts (for testctl)
 		// From here on they are canvas coordinates
 		seamless_px += seamless_mx;
 		seamless_py += seamless_my;

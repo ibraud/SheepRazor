@@ -170,6 +170,19 @@ int seamless_host_menubar_height(void)
 	return (int)(NSMaxY(s.frame) - NSMaxY(s.visibleFrame) + 0.5);
 }
 
+// Height of the band at the top of the main display that a camera housing
+// takes, 0 without one. A full-screen window there (desktop mode's Space)
+// starts below it; SDL takes the inset rounded up, as here.
+int seamless_host_top_inset(void)
+{
+	NSScreen *s = [[NSScreen screens] firstObject];
+	if (!s)
+		return 0;
+	if (@available(macOS 12.0, *))
+		return (int)ceil(s.safeAreaInsets.top);
+	return 0;
+}
+
 // Height of the host menu bar on the display that has the point x,y
 // (coordinates as SDL has them: from the top left of the primary display)
 int seamless_host_menubar_height_at(int x, int y)
