@@ -219,15 +219,72 @@ static int test_auto_desktop(void)
 		s.run(90, false);
 		AUTO_CHECK(!s.desktop && s.offs == 1, "still on after a restart");
 	}
-	{	// The program ends while the emulator is in the background: off
-		// when it is in front again, not before
+	{	// A game switched away from shows the guest's desktop while in the
+		// background, and for a moment after it is switched back to: only
+		// the menu bar seen in front counts, so desktop mode stays. If the
+		// game has ended, off a second and a half after coming to the front
 		AutoSim s;
 		s.run(30, true);
 		s.run(300, true);
 		s.run(300, false, false);
-		AUTO_CHECK(s.desktop, "off while in the background");
+		AUTO_CHECK(s.desktop && s.a.ProgramHasScreen(), "off while in the background");
+		s.run(60, false);
+		AUTO_CHECK(s.desktop && s.a.ProgramHasScreen(), "off within a second of coming to the front");
+		s.run(30, true);
+		s.run(300, false, false);
+		s.run(60, false);
+		AUTO_CHECK(s.desktop && s.offs == 0, "off after a second switch");
+		s.run(30, false);
+		AUTO_CHECK(!s.desktop && !s.a.ProgramHasScreen() && s.offs == 1, "not off a second and a half after coming to the front");
+	}
+	{	// "A program has the screen": from half a second of the menu bar
+		// hidden to a second and a half of it back, whatever desktop mode
+		// does (turned off by hand, or never on), and never while disabled
+		AutoSim s;
+		s.run(29, true);
+		AUTO_CHECK(!s.a.ProgramHasScreen(), "program before half a second");
+		s.run(1, true);
+		AUTO_CHECK(s.a.ProgramHasScreen(), "no program after half a second");
+		s.desktop = false;
+		s.run(300, true);
+		AUTO_CHECK(s.a.ProgramHasScreen(), "program ended by Ctrl-F2");
+		s.run(3, false);
+		s.run(10, true);
+		s.run(89, false);
+		AUTO_CHECK(s.a.ProgramHasScreen(), "program ended before a second and a half");
 		s.run(1, false);
-		AUTO_CHECK(!s.desktop, "not off once in front again");
+		AUTO_CHECK(!s.a.ProgramHasScreen(), "program still on a second and a half on");
+		AutoSim t;
+		t.a.Enable(false);
+		t.run(300, true);
+		AUTO_CHECK(!t.a.ProgramHasScreen(), "program while disabled");
+	}
+	{	// Which host window pieces are held back
+		using seamless::HoldPiece;
+		AUTO_CHECK(!HoldPiece(0, false, false, false) && !HoldPiece(1, false, false, false), "held with nothing going on");
+		AUTO_CHECK(HoldPiece(0, true, false, false) && HoldPiece(0, true, true, false), "main display shown in desktop mode (item 4)");
+		AUTO_CHECK(!HoldPiece(0, false, true, false), "main display held after Ctrl-F2 out of desktop mode");
+		AUTO_CHECK(HoldPiece(1, false, true, false) && HoldPiece(1, true, true, false), "display 2 shown while a program has the screen (item 8)");
+		AUTO_CHECK(!HoldPiece(1, true, false, false), "display 2 held in desktop mode without a program");
+		AUTO_CHECK(HoldPiece(1, true, false, true), "display 2 piece made in desktop mode shown into the Space");
+	}
+	{	// The menu bar rows kept at MBarHeight 0 (items 1 and 7)
+		using seamless::MenuBarRows;
+		int last = 20;
+		AUTO_CHECK(MenuBarRows(0, last) == 20, "no menu bar rows at 0 before any bar");
+		AUTO_CHECK(MenuBarRows(22, last) == 22 && last == 22, "bar height not taken");
+		AUTO_CHECK(MenuBarRows(0, last) == 22, "a game's hidden bar uncovered the host's menu bar");
+		AUTO_CHECK(MenuBarRows(0, last) == 22 && last == 22, "the kept height drifted");
+		AUTO_CHECK(MenuBarRows(-1, last) == 20 && MenuBarRows(200, last) == 20, "a wild height not taken as 20");
+		AUTO_CHECK(MenuBarRows(20, last) == 20 && last == 20, "the bar back at 20 not taken");
+	}
+	{	// The empty menu bar through a start and a restart (item 1)
+		using seamless::BlankMenuBar;
+		AUTO_CHECK(BlankMenuBar(false, false, -1) && BlankMenuBar(false, false, 0), "none while the guest starts");
+		AUTO_CHECK(BlankMenuBar(false, true, -1) && BlankMenuBar(false, true, 0), "none after a restart, the old bar still on the screen");
+		AUTO_CHECK(BlankMenuBar(false, false, 20), "none with the height set but no bar drawn yet");
+		AUTO_CHECK(!BlankMenuBar(false, true, 20), "shown over the guest's own bar");
+		AUTO_CHECK(!BlankMenuBar(true, false, 0) && !BlankMenuBar(true, true, 0), "brought back over a game's black screen");
 	}
 	{	// Waits for the Space to settle, and for two seconds after a switch
 		AutoSim s;

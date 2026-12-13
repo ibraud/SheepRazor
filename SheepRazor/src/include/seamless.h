@@ -133,22 +133,52 @@ void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy);
 // Desktop mode is turned off only if this turned it on: if the user had
 // it on already, or turns it off or on meanwhile, it is theirs. Turned off
 // by them while the program runs, it stays off until the menu bar is back.
+// ProgramHasScreen() says whether a program has the whole screen: from the
+// menu bar hidden ENTER_TICKS to it shown LEAVE_TICKS, whatever desktop
+// mode does (Ctrl-F2 out of it does not end it), and never while disabled.
 class AutoDesktop {
 public:
 	enum { ENTER_TICKS = 30, LEAVE_TICKS = 90, REST_TICKS = 120, GLITCH_TICKS = 6 };
-	AutoDesktop() : enabled(true), owned(false), refused(false), hidden(false), run(0), contrary(0), rest(0) {}
+	AutoDesktop() : enabled(true), owned(false), refused(false), hidden(false), screen(false), run(0), contrary(0), rest(0) {}
 	int Tick(bool hidden_now, bool desktop, bool settled);
 	void Enable(bool on) { enabled = on; }
 	bool Enabled(void) const { return enabled; }
 	bool Owned(void) const { return owned; }
+	bool ProgramHasScreen(void) const { return enabled && screen; }
 private:
 	bool enabled, owned, refused;
 	bool hidden;			// The menu bar, short runs of the other value left out
+	bool screen;			// A program has the whole screen
 	int run;				// Ticks it has been so
 	int contrary;			// Ticks the other value has been read in a row
 	int rest;
 };
 extern AutoDesktop auto_desktop;
+
+// Is a host window piece held back (made, but not shown)? (unit tested)
+//   display        the piece's display, 0 the main one
+//   space          desktop mode: the main display's guest screen is in a
+//                  full-screen Space, and the Space alone shows it there
+//   program        a program has the whole screen (ProgramHasScreen()):
+//                  the other displays show the host's desktop, not what the
+//                  program covers them with (DrawSprocket's black)
+//   made_in_space  the piece was made during this desktop mode (the host
+//                  would put a window shown now into the Space)
+bool HoldPiece(int display, bool space, bool program, bool made_in_space);
+
+// How many of the guest's top rows the overlay keeps for its menu bar
+// (unit tested), from MBarHeight. At 0 (a contextual menu open, a program
+// hiding the bar, a restart) it is the height the bar last had: those rows
+// cover the host's menu bar. last is that height, kept by the caller
+// (start it at 20).
+int MenuBarRows(int mbar_height, int &last);
+
+// Whether the overlay shows an empty menu bar in the guest's place (unit
+// tested). drawn: the guest's own has been up since it started; seen: a menu
+// bar is on the guest screen. Through a restart (Mac OS 9.0.4) the bar of
+// before can stay seen while the guest paints its desktop over the rows with
+// MBarHeight -1 or 0, so a bar seen counts only once the height is set.
+bool BlankMenuBar(bool drawn, bool seen, int mbar_height);
 
 // Show the whole guest screen, desktop included, in the overlay (any thread).
 void SetShowDesktop(bool on);
