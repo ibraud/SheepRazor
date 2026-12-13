@@ -2342,6 +2342,44 @@ enum {
 #define MOVLPSrm(RS, MD, MB, MI, MS)	__SSELrm(      0x13, RS,_rX, MD, MB, MI, MS)
 
 
+/* --- VEX-encoded 128-bit instructions (AVX, AVX2) ------------------------ */
+
+/* The VEX prefix. R, X and B extend ModRM.reg, SIB.index and ModRM.rm
+   (or SIB.base); MAP is 1 (0F), 2 (0F38) or 3 (0F3A); V is the extra
+   source register (vvvv), 0 when unused; PP is the implied prefix: 0
+   none, 1 66, 2 F3, 3 F2. L is 0: 128 bits. The two-byte form needs map
+   0F with X, B and W clear. Operands go source first, as above: in
+   VOPmrr(mem, S1, D), D = S1 OP mem; in VOPrrr(S2, S1, D), D = S1 OP S2. */
+#define _VEX3(R,X,B,MAP,W,V,PP)	(_B(0xc4), _B((((R)^1)<<7)|(((X)^1)<<6)|(((B)^1)<<5)|(MAP)), _B(((W)<<7)|((~(V)&15)<<3)|(PP)))
+#define _VEX2(R,V,PP)		(_B(0xc5), _B((((R)^1)<<7)|((~(V)&15)<<3)|(PP)))
+#define _VEX(R,X,B,MAP,W,V,PP)	(((MAP) == 1 && !(X) && !(B) && !(W)) ? _VEX2(R,V,PP) : _VEX3(R,X,B,MAP,W,V,PP))
+
+#define _VEXBP(MB)		_BIT(_rIP(MB) ? 0 : _rXP(MB))
+#define _VEX128rrr(PP,MAP,OP,S2,S1,D)		(_VEX(_rXP(D),0,_rXP(S2),MAP,0,_rR(S1),PP), _B(OP), _Mrm(_b11,_rN(D),_rN(S2)))
+#define _VEX128mrr(PP,MAP,OP,MD,MB,MI,MS,S1,D)	(_VEX(_rXP(D),_rXP(MI),_VEXBP(MB),MAP,0,_rR(S1),PP), _B(OP), _r_X(_rN(D),MD,MB,MI,MS,0))
+#define _VEX128rm(PP,MAP,OP,S,MD,MB,MI,MS)	(_VEX(_rXP(S),_rXP(MI),_VEXBP(MB),MAP,0,0,PP), _B(OP), _r_X(_rN(S),MD,MB,MI,MS,0))
+
+#define VMOVDQAmr(MD, MB, MI, MS, RD)		_VEX128mrr(1, 1, 0x6f, MD, MB, MI, MS, 0, RD)
+#define VMOVDQArm(RS, MD, MB, MI, MS)		_VEX128rm (1, 1, 0x7f, RS, MD, MB, MI, MS)
+
+/* VEX.128.66.0F integer ops: OP as for the SSE2 form (X86_SSE_PAND...) */
+#define VPOPrrr(OP, RS2, RS1, RD)		_VEX128rrr(1, 1, OP, RS2, RS1, RD)
+#define VPOPmrr(OP, MD, MB, MI, MS, RS1, RD)	_VEX128mrr(1, 1, OP, MD, MB, MI, MS, RS1, RD)
+
+/* AVX2: per-element shifts by the counts in the second source */
+#define VPSLLVDrrr(RS2, RS1, RD)		_VEX128rrr(1, 2, 0x47, RS2, RS1, RD)
+#define VPSLLVDmrr(MD, MB, MI, MS, RS1, RD)	_VEX128mrr(1, 2, 0x47, MD, MB, MI, MS, RS1, RD)
+#define VPSRLVDrrr(RS2, RS1, RD)		_VEX128rrr(1, 2, 0x45, RS2, RS1, RD)
+#define VPSRLVDmrr(MD, MB, MI, MS, RS1, RD)	_VEX128mrr(1, 2, 0x45, MD, MB, MI, MS, RS1, RD)
+#define VPSRAVDrrr(RS2, RS1, RD)		_VEX128rrr(1, 2, 0x46, RS2, RS1, RD)
+#define VPSRAVDmrr(MD, MB, MI, MS, RS1, RD)	_VEX128mrr(1, 2, 0x46, MD, MB, MI, MS, RS1, RD)
+
+/* AVX2: one element from memory to every element */
+#define VPBROADCASTBmr(MD, MB, MI, MS, RD)	_VEX128mrr(1, 2, 0x78, MD, MB, MI, MS, 0, RD)
+#define VPBROADCASTWmr(MD, MB, MI, MS, RD)	_VEX128mrr(1, 2, 0x79, MD, MB, MI, MS, 0, RD)
+#define VPBROADCASTDmr(MD, MB, MI, MS, RD)	_VEX128mrr(1, 2, 0x58, MD, MB, MI, MS, 0, RD)
+
+
 /* --- Floating-Point instructions ----------------------------------------- */
 
 enum {

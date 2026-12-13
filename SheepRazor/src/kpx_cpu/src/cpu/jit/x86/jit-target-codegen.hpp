@@ -533,6 +533,39 @@ public:
 
 public:
 
+	// VEX-encoded 128-bit forms (AVX, AVX2); the caller checks the CPU.
+	// Three operands: d = s1 OP s2 (or OP mem)
+	void gen_vmovdqa(x86_memory_operand const & mem, int d)
+		{ GEN_CODE(VMOVDQAmr(mem.MD, mem.MB, mem.MI, mem.MS, d)); }
+	void gen_vmovdqa(int s, x86_memory_operand const & mem)
+		{ GEN_CODE(VMOVDQArm(s, mem.MD, mem.MB, mem.MI, mem.MS)); }
+	void gen_vpop(int op, int s2, int s1, int d)
+		{ GEN_CODE(VPOPrrr(op, s2, s1, d)); }
+	void gen_vpop(int op, x86_memory_operand const & mem, int s1, int d)
+		{ GEN_CODE(VPOPmrr(op, mem.MD, mem.MB, mem.MI, mem.MS, s1, d)); }
+
+#define DEFINE_OP(NAME, OP)													\
+	void gen_##NAME(int s2, int s1, int d)									\
+		{ GEN_CODE(OP##rrr(s2, s1, d)); }									\
+	void gen_##NAME(x86_memory_operand const & mem, int s1, int d)			\
+		{ GEN_CODE(OP##mrr(mem.MD, mem.MB, mem.MI, mem.MS, s1, d)); }
+
+	DEFINE_OP(vpsllvd, VPSLLVD);
+	DEFINE_OP(vpsrlvd, VPSRLVD);
+	DEFINE_OP(vpsravd, VPSRAVD);
+
+#undef DEFINE_OP
+
+#define DEFINE_OP(NAME, OP)													\
+	void gen_##NAME(x86_memory_operand const & mem, int d)					\
+		{ GEN_CODE(OP##mr(mem.MD, mem.MB, mem.MI, mem.MS, d)); }
+
+	DEFINE_OP(vpbroadcastb, VPBROADCASTB);
+	DEFINE_OP(vpbroadcastw, VPBROADCASTW);
+	DEFINE_OP(vpbroadcastd, VPBROADCASTD);
+
+#undef DEFINE_OP
+
 #define DEFINE_OP(NAME, OP)											\
 	void gen_##NAME(int s, int d)									\
 		{ GEN_CODE(OP##rr(s, d)); }									\

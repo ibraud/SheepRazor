@@ -2,6 +2,7 @@
  *  utils-cpuinfo.hpp - Processor capability information
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -44,6 +45,15 @@ extern bool cpuinfo_check_sse4_1(void);
 
 // Check for x86 feature SSE4_2
 extern bool cpuinfo_check_sse4_2(void);
+
+// Check for x86 feature AVX (with the system's support)
+extern bool cpuinfo_check_avx(void);
+
+// Check for x86 feature AVX2 (with the system's support)
+extern bool cpuinfo_check_avx2(void);
+
+// Check for x86 feature FMA3 (with the system's support)
+extern bool cpuinfo_check_fma(void);
 
 // Check for ppc feature VMX (Altivec)
 extern bool cpuinfo_check_altivec(void);

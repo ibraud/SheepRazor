@@ -2,6 +2,7 @@
  *  utils-cpuinfo.cpp - Processor capability information
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -21,6 +22,9 @@
 #include "sysdeps.h"
 #include "utils/utils-cpuinfo.hpp"
 #include "utils/utils-sentinel.hpp"
+#if defined(__i386__) || defined(__x86_64__)
+#include <cpuid.h>
+#endif
 
 // x86 CPU features
 static uint32 x86_cpu_features = 0;
@@ -36,6 +40,15 @@ enum {
 	HWCAP_I386_SSE4_1		= 1 << 19,
 	HWCAP_I386_SSE4_2		= 1 << 20,
 	HWCAP_I386_ECX_FLAGS	= (HWCAP_I386_SSE3|HWCAP_I386_SSSE3|HWCAP_I386_SSE4_1|HWCAP_I386_SSE4_2)
+};
+
+// AVX and later, usable only with the system's support
+static uint32 x86_avx_features = 0;
+
+enum {
+	HWCAP_X86_AVX			= 1 << 0,
+	HWCAP_X86_AVX2			= 1 << 1,
+	HWCAP_X86_FMA			= 1 << 2
 };
 
 // Determine x86 CPU features
@@ -79,7 +92,43 @@ static void init_x86_cpu_features(void)
 #endif
 
 	x86_cpu_features = (fl1 & HWCAP_I386_ECX_FLAGS) | (fl2 & HWCAP_I386_EDX_FLAGS);
+
+	/* AVX needs the system to save the YMM state (OSXSAVE, and XCR0
+	   bits 1 and 2); AVX2 is CPUID(7,0) %ebx bit 5 */
+	if ((fl1 & (1 << 27)) && (fl1 & (1 << 28))) {
+		unsigned int xcr0_lo, xcr0_hi;
+		__asm__ __volatile__ (".byte 0x0f, 0x01, 0xd0" : "=a" (xcr0_lo), "=d" (xcr0_hi) : "c" (0));
+		if ((xcr0_lo & 6) == 6) {
+			x86_avx_features |= HWCAP_X86_AVX;
+			if (fl1 & (1 << 12))
+				x86_avx_features |= HWCAP_X86_FMA;
+			unsigned int a, b, c, d;
+			if (__get_cpuid_max(0, NULL) >= 7) {
+				__cpuid_count(7, 0, a, b, c, d);
+				if (b & (1 << 5))
+					x86_avx_features |= HWCAP_X86_AVX2;
+			}
+		}
+	}
 #endif
+}
+
+// Check for x86 feature AVX (with the system's support)
+bool cpuinfo_check_avx(void)
+{
+	return x86_avx_features & HWCAP_X86_AVX;
+}
+
+// Check for x86 feature AVX2
+bool cpuinfo_check_avx2(void)
+{
+	return x86_avx_features & HWCAP_X86_AVX2;
+}
+
+// Check for x86 feature FMA (FMA3)
+bool cpuinfo_check_fma(void)
+{
+	return x86_avx_features & HWCAP_X86_FMA;
 }
 
 // Check for x86 feature CMOV

@@ -2,6 +2,7 @@
  *  ppc-jit.hpp - PowerPC dynamic translation (mid-level)
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -100,6 +101,15 @@ private:
 	bool gen_ssse3_lvx(int mnemo, int vD, int rA, int rB);
 	bool gen_ssse3_stvx(int mnemo, int vS, int rA, int rB);
 	bool gen_ssse3_vperm(int mnemo, int vD, int vA, int vB, int vC);
+	bool gen_x86_vshift(int mnemo, int vD, int vA, int vB);
+	uintptr gen_avx2_constant(uint32 value);
+	bool gen_avx2_arith_2(int mnemo, int vD, int vA, int vB);
+	bool gen_avx2_vsel(int mnemo, int vD, int vA, int vB, int vC);
+	bool gen_avx2_vspltb(int mnemo, int vD, int UIMM, int vB);
+	bool gen_avx2_vsplth(int mnemo, int vD, int UIMM, int vB);
+	bool gen_avx2_vspltw(int mnemo, int vD, int UIMM, int vB);
+	bool gen_avx2_vshift(int mnemo, int vD, int vA, int vB);
+	bool gen_avx2_vrlw(int mnemo, int vD, int vA, int vB);
 #endif
 };
 

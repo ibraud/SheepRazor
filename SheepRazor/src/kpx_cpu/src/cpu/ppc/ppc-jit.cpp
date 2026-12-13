@@ -241,6 +241,54 @@ bool powerpc_jit::initialize(void)
 		}
 #endif
 
+#if defined(__x86_64__)
+		// AVX2 handlers, chosen at start-up: on by default where the CPU
+		// and system have AVX2; SS_JIT_AVX2=0 keeps the SSE ones.
+		// Without AVX2, SS_JIT_SCALAR_SHIFTS=1 compiles the word shifts
+		// on the integer unit (for comparison)
+		static const jit_info_t avx2_vector[] = {
+#define DEFINE_OP(MNEMO, GEN_OP, SSE_OP) \
+			{ PPC_I(MNEMO), (gen_handler_t)&powerpc_jit::gen_avx2_##GEN_OP, X86_SSE_##SSE_OP }
+			DEFINE_OP(VADDUWM,	arith_2, PADDD),
+			DEFINE_OP(VAND,		arith_2, PAND),
+			DEFINE_OP(VXOR,		arith_2, PXOR),
+#undef DEFINE_OP
+#define DEFINE_OP(MNEMO, GEN_OP) \
+			{ PPC_I(MNEMO), (gen_handler_t)&powerpc_jit::gen_avx2_##GEN_OP, }
+			DEFINE_OP(VSEL,		vsel),
+			DEFINE_OP(VSPLTB,	vspltb),
+			DEFINE_OP(VSPLTH,	vsplth),
+			DEFINE_OP(VSPLTW,	vspltw),
+			DEFINE_OP(VSLW,		vshift),
+			DEFINE_OP(VSRW,		vshift),
+			DEFINE_OP(VSRAW,	vshift),
+			DEFINE_OP(VRLW,		vrlw)
+#undef DEFINE_OP
+		};
+		static const jit_info_t x86_vshift[] = {
+			{ PPC_I(VSLW),	(gen_handler_t)&powerpc_jit::gen_x86_vshift, },
+			{ PPC_I(VSRW),	(gen_handler_t)&powerpc_jit::gen_x86_vshift, },
+			{ PPC_I(VSRAW),	(gen_handler_t)&powerpc_jit::gen_x86_vshift, },
+			{ PPC_I(VRLW),	(gen_handler_t)&powerpc_jit::gen_x86_vshift, }
+		};
+
+		const char *avx2_env = getenv("SS_JIT_AVX2");
+		const char *scalar_env = getenv("SS_JIT_SCALAR_SHIFTS");
+		const bool avx2_cpu = cpuinfo_check_avx2();
+		const bool avx2 = avx2_cpu && !(avx2_env && strcmp(avx2_env, "0") == 0);
+		if (avx2) {
+			for (int i = 0; i < sizeof(avx2_vector) / sizeof(avx2_vector[0]); i++)
+				jit_info[avx2_vector[i].mnemo] = &avx2_vector[i];
+		}
+		else if (scalar_env && strcmp(scalar_env, "1") == 0) {
+			for (int i = 0; i < sizeof(x86_vshift) / sizeof(x86_vshift[0]); i++)
+				jit_info[x86_vshift[i].mnemo] = &x86_vshift[i];
+		}
+		fprintf(stderr, "JIT: AVX2 templates %s (%s)%s\n", avx2 ? "on" : "off",
+				!avx2_cpu ? "no AVX2 on this CPU or system" : avx2 ? "the CPU has AVX2" : "SS_JIT_AVX2=0",
+				(!avx2 && scalar_env && strcmp(scalar_env, "1") == 0) ? "; word shifts on the integer unit" : "");
+#endif
+
 #if defined(__x86_64__) || defined(_M_X64)
 		// lvx and stvx reach guest memory at VMBaseDiff plus a 32-bit
 		// displacement: left to the generic code when it lies beyond
@@ -957,6 +1005,124 @@ bool powerpc_jit::gen_ssse3_vperm(int mnemo, int vD, int vA, int vB, int vC)
 	gen_por(REG_V2_ID, REG_V0_ID);
 	gen_insn(X86_INSN_SSE_3P, X86_SSSE3_PSHUFB, REG_V3_ID, REG_V0_ID);
 	gen_movdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+/*
+ *	vslw, vsrw, vsraw and vrlw on the integer unit, a word at a time:
+ *	x86 takes the count in %cl modulo 32, as AltiVec does. Each word is
+ *	read before it is written, so vD may be vA or vB.
+ */
+
+bool powerpc_jit::gen_x86_vshift(int mnemo, int vD, int vA, int vB)
+{
+	for (int i = 0; i < 4; i++) {
+		gen_mov_32(x86_memory_operand(xPPC_VR(vB) + 4 * i, REG_CPU_ID), X86_ECX);
+		gen_mov_32(x86_memory_operand(xPPC_VR(vA) + 4 * i, REG_CPU_ID), REG_T0_ID);
+		switch (mnemo) {
+		case PPC_I(VSLW):	gen_shl_32(X86_CL, REG_T0_ID); break;
+		case PPC_I(VSRW):	gen_shr_32(X86_CL, REG_T0_ID); break;
+		case PPC_I(VSRAW):	gen_sar_32(X86_CL, REG_T0_ID); break;
+		case PPC_I(VRLW):	gen_rol_32(X86_CL, REG_T0_ID); break;
+		default:			abort();
+		}
+		gen_mov_32(REG_T0_ID, x86_memory_operand(xPPC_VR(vD) + 4 * i, REG_CPU_ID));
+	}
+	return true;
+}
+
+/*
+ *	AVX2: VEX three-operand forms, per-element shifts and broadcasts.
+ *	VEX.128 forms clear the upper halves of the ymm registers, so the
+ *	legacy SSE code that follows pays no transition penalty.
+ */
+
+// Four words of VALUE in the constant pool
+uintptr powerpc_jit::gen_avx2_constant(uint32 value)
+{
+	const uint32 words[4] = { value, value, value, value };
+	return (uintptr)copy_data((const uint8 *)words, sizeof(words));
+}
+
+// vadduwm, vand, vxor: the SSE2 op in its VEX form (no move saved)
+bool powerpc_jit::gen_avx2_arith_2(int mnemo, int vD, int vA, int vB)
+{
+	gen_vmovdqa(x86_memory_operand(xPPC_VR(vA), REG_CPU_ID), REG_V0_ID);
+	gen_vpop(jit_info[mnemo]->o.value & 0xff, x86_memory_operand(xPPC_VR(vB), REG_CPU_ID), REG_V0_ID, REG_V0_ID);
+	gen_vmovdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+// vsel: (vB & vC) | (vA & ~vC)
+bool powerpc_jit::gen_avx2_vsel(int mnemo, int vD, int vA, int vB, int vC)
+{
+	gen_vmovdqa(x86_memory_operand(xPPC_VR(vC), REG_CPU_ID), REG_V0_ID);
+	gen_vpop(X86_SSE_PAND, x86_memory_operand(xPPC_VR(vB), REG_CPU_ID), REG_V0_ID, REG_V1_ID);
+	gen_vpop(X86_SSE_PANDN, x86_memory_operand(xPPC_VR(vA), REG_CPU_ID), REG_V0_ID, REG_V0_ID);
+	gen_vpop(X86_SSE_POR, REG_V1_ID, REG_V0_ID, REG_V0_ID);
+	gen_vmovdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+// vspltb, vsplth, vspltw: every element is the same, so the order of
+// the elements in memory does not matter
+bool powerpc_jit::gen_avx2_vspltb(int mnemo, int vD, int UIMM, int vB)
+{
+	gen_vpbroadcastb(x86_memory_operand(xPPC_VR(vB) + ev_mixed::byte_element(UIMM & 15), REG_CPU_ID), REG_V0_ID);
+	gen_vmovdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+bool powerpc_jit::gen_avx2_vsplth(int mnemo, int vD, int UIMM, int vB)
+{
+	gen_vpbroadcastw(x86_memory_operand(xPPC_VR(vB) + ev_mixed::half_element(UIMM & 7) * 2, REG_CPU_ID), REG_V0_ID);
+	gen_vmovdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+bool powerpc_jit::gen_avx2_vspltw(int mnemo, int vD, int UIMM, int vB)
+{
+	gen_vpbroadcastd(x86_memory_operand(xPPC_VR(vB) + (UIMM & 3) * 4, REG_CPU_ID), REG_V0_ID);
+	gen_vmovdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+// vslw, vsrw, vsraw: counts are taken modulo 32
+bool powerpc_jit::gen_avx2_vshift(int mnemo, int vD, int vA, int vB)
+{
+	static uintptr mask31 = 0;
+	if (mask31 == 0)
+		mask31 = gen_avx2_constant(31);
+	gen_vmovdqa(x86_memory_operand(mask31, X86_NOREG), REG_V1_ID);
+	gen_vpop(X86_SSE_PAND, x86_memory_operand(xPPC_VR(vB), REG_CPU_ID), REG_V1_ID, REG_V1_ID);
+	gen_vmovdqa(x86_memory_operand(xPPC_VR(vA), REG_CPU_ID), REG_V0_ID);
+	switch (mnemo) {
+	case PPC_I(VSLW):	gen_vpsllvd(REG_V1_ID, REG_V0_ID, REG_V0_ID); break;
+	case PPC_I(VSRW):	gen_vpsrlvd(REG_V1_ID, REG_V0_ID, REG_V0_ID); break;
+	case PPC_I(VSRAW):	gen_vpsravd(REG_V1_ID, REG_V0_ID, REG_V0_ID); break;
+	default:			abort();
+	}
+	gen_vmovdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+// vrlw: (x << n) | (x >> (32 - n)); a count of 32 gives 0, so n = 0 holds
+bool powerpc_jit::gen_avx2_vrlw(int mnemo, int vD, int vA, int vB)
+{
+	static uintptr mask31 = 0, thirty_two = 0;
+	if (mask31 == 0)
+		mask31 = gen_avx2_constant(31);
+	if (thirty_two == 0)
+		thirty_two = gen_avx2_constant(32);
+	gen_vmovdqa(x86_memory_operand(mask31, X86_NOREG), REG_V1_ID);
+	gen_vpop(X86_SSE_PAND, x86_memory_operand(xPPC_VR(vB), REG_CPU_ID), REG_V1_ID, REG_V1_ID);
+	gen_vmovdqa(x86_memory_operand(thirty_two, X86_NOREG), REG_V2_ID);
+	gen_vpop(X86_SSE_PSUBD, REG_V1_ID, REG_V2_ID, REG_V2_ID);
+	gen_vmovdqa(x86_memory_operand(xPPC_VR(vA), REG_CPU_ID), REG_V0_ID);
+	gen_vpsrlvd(REG_V2_ID, REG_V0_ID, REG_V2_ID);
+	gen_vpsllvd(REG_V1_ID, REG_V0_ID, REG_V0_ID);
+	gen_vpop(X86_SSE_POR, REG_V2_ID, REG_V0_ID, REG_V0_ID);
+	gen_vmovdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
 	return true;
 }
 #endif

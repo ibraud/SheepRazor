@@ -1532,6 +1532,10 @@ powerpc_cpu::compile_block(uint32 entry_point)
 		case PPC_I(VSUBUHM):
 		case PPC_I(VSUBUWM):
 		case PPC_I(VXOR):
+		case PPC_I(VSLW):
+		case PPC_I(VSRW):
+		case PPC_I(VSRAW):
+		case PPC_I(VRLW):
 		{
 			const int vD = vD_field::extract(opcode);
 			const int vA = vA_field::extract(opcode);
