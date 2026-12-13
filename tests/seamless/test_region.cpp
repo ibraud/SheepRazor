@@ -515,6 +515,17 @@ static int space_always(int space_w, int space_h, int top, int &w, int &h)
 	return 0;
 }
 
+// The display read again in the Space, where the host's menu bar is hidden:
+// no rows above the guest screen, which grows into them
+static int space_reread(int space_w, int space_h, int top, int &w, int &h)
+{
+	if (space_w > 0 && space_h > 0) {
+		h += top;
+		top = 0;
+	}
+	return seamless::SpaceLayout(space_w, space_h, top, w, h);
+}
+
 // The Space followed while a program has set its own resolution, for
 // desktop mode turned on for a program, or on the way in and out
 static seamless::Follow follows_program(int space, bool by_user, bool)
@@ -724,6 +735,7 @@ static int test_desktop_scale_mutants(void)
 		{ "the Space never followed", layout_now, SpaceLayout, old_follows, BandRows, OverlayToGuest },
 		{ "the seamless guest screen left short below a camera housing", short_layout, SpaceLayout, LayoutFollows, BandRows, OverlayToGuest },
 		{ "the Space's size on every display", layout_now, space_always, LayoutFollows, BandRows, OverlayToGuest },
+		{ "the display read again in the Space", layout_now, space_reread, LayoutFollows, BandRows, OverlayToGuest },
 		{ "followed in program mode", layout_now, SpaceLayout, follows_program, BandRows, OverlayToGuest },
 		{ "followed while a program has the whole screen", layout_now, SpaceLayout, follows_auto, BandRows, OverlayToGuest },
 		{ "the Space followed on the way in and out", layout_now, SpaceLayout, follows_moving, BandRows, OverlayToGuest },
