@@ -13,6 +13,7 @@
  *
  *  Adaptations and enhancements for AMD64 support, Copyright 2003-2008
  *    Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
  *  
@@ -423,14 +424,18 @@ typedef unsigned int	_ul;
 #define _r_DB(  R, D,B    )	((_s0P(D) && (!_rbp13P(B)) ? _r_0B  (R,  B    ) : (_s8P(D) ? _r_1B(  R,D,B    ) : _r_4B(  R,D,B    ))))
 #define _r_DBIS(R, D,B,I,S)	((_s0P(D) && (!_rbp13P(B)) ? _r_0BIS(R,  B,I,S) : (_s8P(D) ? _r_1BIS(R,D,B,I,S) : _r_4BIS(R,D,B,I,S))))
 
-/* Use RIP-addressing in 64-bit mode, if possible */
+/* Use RIP-addressing in 64-bit mode, if possible: the displacement must
+   fit in 32 bits, signed. Otherwise the address itself must (below 2 GB). */
+#define _x86_RIP_disp(D,O)	((long long)((uintptr)(D) - ((uintptr)x86_get_target() + 4 + (O))))
 #define _x86_RIP_addressing_possible(D,O)	(X86_RIP_RELATIVE_ADDR && \
-						((uintptr)x86_get_target() + 4 + (O) - (D) <= 0xffffffff))
+						_x86_RIP_disp(D,O) == (long long)(int)_x86_RIP_disp(D,O))
+#define _x86_abs32_possible(D)	((uintptr)(D) <= 0x7fffffff)
 
 #define _r_X(   R, D,B,I,S,O)	(_r0P(I) ? (_r0P(B)    ? (!X86_TARGET_64BIT ? _r_D(R,D) : \
 					                 (_x86_RIP_addressing_possible(D, O) ? \
 				                          _r_D(R, (D) - ((uintptr)x86_get_target() + 4 + (O))) : \
-				                          _r_DSIB(R,D))) : \
+				                          (_x86_abs32_possible(D) ? _r_DSIB(R,D) : \
+				                           x86_emit_failure("address beyond 32-bit reach")))) : \
 				           (_rIP(B)    ? _r_D   (R,D                )   : \
 				           (_rsp12P(B) ? _r_DBIS(R,D,_rSP(),_rSP(),1)   : \
 						         _r_DB  (R,D,     B       ))))  : \

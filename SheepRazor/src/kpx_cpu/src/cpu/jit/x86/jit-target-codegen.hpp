@@ -2,6 +2,7 @@
  *  jit-target-codegen.hpp - Target specific code generator
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -47,13 +48,15 @@ struct x86_immediate_operand {
 		{ }
 };
 
+// MD is pointer-sized: an operand without base or index is an absolute
+// address, which on x86-64 is reached relative to rip (codegen_x86.h)
 struct x86_memory_operand {
-	const int32 MD;
+	const intptr MD;
 	const int8 MB;
 	const int8 MI;
 	const int8 MS;
 
-	x86_memory_operand(int32 d, int b, int i = X86_NOREG, int s = 1)
+	x86_memory_operand(intptr d, int b, int i = X86_NOREG, int s = 1)
 		: MD(d), MB(b), MI(i), MS(s)
 		{ }
 };

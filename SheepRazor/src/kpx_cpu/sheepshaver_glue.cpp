@@ -1304,6 +1304,11 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 
 	// Get program counter of target CPU
 	sheepshaver_cpu * const cpu = ppc_cpu;
+	if (cpu == NULL) {
+		// After exit_emul_ppc(): a host fault, not the guest's
+		fprintf(stderr, "SIGSEGV with no CPU: pc %p, address %p\n", sigsegv_get_fault_instruction_address(sip), (void *)addr);
+		return SIGSEGV_RETURN_FAILURE;
+	}
 	const uint32 pc = cpu->pc();
 	
 	// Fault in Mac ROM or RAM?
@@ -2084,8 +2089,11 @@ void exit_emul_ppc(void)
 	printf("\n");
 #endif
 
-	delete ppc_cpu;
+	// Cleared first: a fault in another thread meanwhile must not find a
+	// CPU half deleted
+	sheepshaver_cpu *cpu = ppc_cpu;
 	ppc_cpu = NULL;
+	delete cpu;
 }
 
 #if PPC_ENABLE_JIT && PPC_REENTRANT_JIT

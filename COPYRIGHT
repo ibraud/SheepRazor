@@ -145,14 +145,27 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/include/thunks.h
   SheepRazor/src/include/video.h
   SheepRazor/src/include/xlowmem.h
+  SheepRazor/src/kpx_cpu/include/nvmemfun.hpp
   SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp
   SheepRazor/src/kpx_cpu/src/cpu/block-cache.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/basic-dyngen-ops.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/basic-dyngen.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/basic-dyngen.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/dyngen-exec.h
+  SheepRazor/src/kpx_cpu/src/cpu/jit/dyngen.c
+  SheepRazor/src/kpx_cpu/src/cpu/jit/jit-cache.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/jit-cache.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/x86/codegen_x86.h
+  SheepRazor/src/kpx_cpu/src/cpu/jit/x86/jit-target-codegen.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-dyngen-ops.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-dyngen.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-jit.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-translate.cpp
   SheepRazor/src/kpx_cpu/src/cpu/vm.hpp

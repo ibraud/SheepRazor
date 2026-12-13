@@ -58,6 +58,8 @@ HOST_CXX = g++
 HOST_CFLAGS = -O2
 HOST_CXXFLAGS = -O2
 HOST_LDFLAGS =
+# Flags for the build machine's compiler, which builds dyngen
+HOST_CPPFLAGS = @HOST_CPPFLAGS@
 
 ## Files
 XPLATSRCS = vm_alloc.cpp vm_alloc.h sigsegv.cpp sigsegv.h video_vosf.h video_blit.cpp video_blit.h
@@ -157,9 +159,9 @@ depend dep:
 	makedepend $(CPPFLAGS) -pobj/ -Y. $(SRCS) -f- 2>/dev/null | sed 's#^obj/.*/\(.*\.o\):#obj/\1:#' >> Makefile
 
 $(OBJ_DIR)/%.ho : %.c
-	$(HOST_CC) $(CPPFLAGS) $(DEFS) $(HOST_CFLAGS) -c $< -o $@
+	$(HOST_CC) $(HOST_CPPFLAGS) $(HOST_CFLAGS) -c $< -o $@
 $(OBJ_DIR)/%.ho : %.cpp
-	$(HOST_CXX) $(CPPFLAGS) $(DEFS) $(HOST_CXXFLAGS) -c $< -o $@
+	$(HOST_CXX) $(HOST_CPPFLAGS) $(HOST_CXXFLAGS) -c $< -o $@
 $(OBJ_DIR)/slirp-%.o : ../slirp/%.c
 	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) $(SLIRP_CFLAGS) -c $< -o $@
 $(OBJ_DIR)/%.o : %.c
@@ -185,6 +187,8 @@ GENEXECPL = $(kpxsrcdir)/cpu/ppc/genexec.pl
 DYNGEN    = dyngen.exe
 
 ifeq ($(USE_DYNGEN),yes)
+# A failed dyngen run leaves no partial header behind
+.DELETE_ON_ERROR:
 DYNGENDEPS = basic-dyngen-ops.hpp ppc-dyngen-ops.hpp
 dyngendeps: $(DYNGENDEPS)
 
@@ -203,7 +207,7 @@ ppc-dyngen-ops.hpp: cygwin_precompiled_dyngen/ppc-dyngen-ops.hpp
 else
 # Only GCC is supported for generating synthetic opcodes
 $(DYNGEN): $(DYNGENOBJS)
-	$(HOST_CXX) -o $@ $(LDFLAGS) $(DYNGENOBJS)
+	$(HOST_CXX) -o $@ $(HOST_LDFLAGS) $(DYNGENOBJS)
 
 $(OBJ_DIR)/basic-dyngen-ops.o: $(kpxsrcdir)/cpu/jit/basic-dyngen-ops.cpp
 	$(DYNGEN_CC) $(CPPFLAGS) $(DEFS) $(CXXFLAGS) $(DYNGEN_OP_FLAGS) -c $< -o $@

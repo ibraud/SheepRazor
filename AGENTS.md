@@ -26,6 +26,7 @@ Read these alongside this file:
 | Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
 | Linux on x86-64 | Built (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter and the dyngen JIT (2026-12-12); no guest run yet. |
 | Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
+| Windows (MinGW, x86-64) | Cross-built from macOS; no JIT yet. The instruction tests pass on its interpreter (2026-12-12). Not booted. |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -160,6 +161,11 @@ toolchain links `libgcc_s_sjlj-1.dll`, which needs the toolchain's
 32-bit `libwinpthread-1.dll` beside it too (a 64-bit one found on the
 path gives error 0xc000007b at start); a native MSYS2 MINGW32 build needs
 `libgcc_s_dw2-1.dll` and `libwinpthread-1.dll`.
+
+A 64-bit build cross-builds the same way with `x86_64-w64-mingw32` in place
+of `i686-w64-mingw32`. It has no JIT yet. Beside it go the package's
+64-bit `SDL3.dll` and the toolchain's `libgcc_s_seh-1.dll` and
+`libwinpthread-1.dll`.
 
 Do not add members in front of existing ones in `powerpc_cpu` or
 `powerpc_block_info`. The Windows build uses precompiled dyngen templates
@@ -375,6 +381,20 @@ take a file path.
 - lswx and stswx always go to the interpreter. icbi gathers a run of
   lines, compiled or not, and isync invalidates them; isync returns to
   the dispatcher only when there are lines to invalidate.
+- On 64-bit Windows the dyngen JIT's code reaches the emulator's code and
+  data relative to rip, and guest memory with a 32-bit displacement. The
+  executable keeps ASLR; the code cache and the JIT's data are placed
+  within 1 GB of it, and guest memory below 2 GB. The cache is W^X: only
+  the pages being written are writable, and those are not executable
+  meanwhile. `SS_JIT_WX=0` leaves it writable and executable.
+  `SS_JIT_STATS=1` prints where the cache and the executable are.
+- The dyngen JIT (Windows) reads `SS_JIT_DENY` too, which also takes
+  `none`, and entries starting with `-`, compiled even when an earlier
+  entry denies them: `all,-14` compiles addi only. On 64-bit Windows the
+  default leaves FP arithmetic to the interpreter (59 and 63 .18, .20,
+  .21, .25, .28 to .31: fdiv, fsub, fadd, fmul and fmadd and its kin),
+  which the dyngen JIT gets wrong (PLAN.md, Open faults);
+  `SS_JIT_DENY=none` compiles everything.
 
 ### Instruction results
 
@@ -414,6 +434,8 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
 - Hosts. The baseline is recorded on macOS on Apple silicon.
   - Windows, 32-bit: build as under Windows, then `sh tests/isa/run.sh
     check` in an MSYS2 shell. Its floating point runs on the x87.
+  - Windows, 64-bit: the same. Its floating point runs on SSE, and its
+    interpreter gives Linux x86-64's results.
   - Linux on x86-64: build as under Linux, then `run.sh check`. With
     direct addressing the test skips the dyngen JIT legs and says why;
     with real addressing they run while `vm.mmap_min_addr` is 0.

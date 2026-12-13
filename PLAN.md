@@ -216,6 +216,7 @@ Guest displays mirror the host displays, in number and size.
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
 | macOS x86_64 | Upstream supports it; not built on this fork. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
+| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT is being ported (win64-jit): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled but FP arithmetic, which stays on the interpreter (Open faults). |
 | Linux on X11 | x86-64: expected to work through SDL3; built only for the instruction tests (#25). AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
@@ -227,7 +228,8 @@ hardened runtime refuses a library signed by someone else.
 
 **Windows, what has run.** 2026-12-08: RAVE drew through Direct3D 12 and
 Vulkan. 2026-12-10: 9.0.4 booted in window and seamless mode on Windows 11.
-A 64-bit build links (interpreter only) and has not been run.
+A 64-bit build passes the instruction tests (interpreter, and the JIT with
+every instruction left to the interpreter); it has not booted Mac OS yet.
 
 **Windows notes.**
 
@@ -433,6 +435,17 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   tests under Rosetta); no run on macOS before 27.
 - AltiVec floating point rounds by FPSCR[RN] on every engine, where the
   AltiVec manual (3.2.3) has it always round to nearest. 2026-12-12.
+- The dyngen JIT (every x86 host) leaves FPSCR unchanged after fadd,
+  fsub, fmul, fdiv and fmadd and its kin, all forms, and gives SSE's
+  negative default NaN (`tests/isa/exceptions.txt`, the dyngen and
+  mathlib_fmadd lines). On Windows x86-64 these stay on the interpreter.
+  The fix follows #28's interpreter FPSCR change, in its own PR.
+  2026-12-12.
+- Windows x86-64: one shut-down in about 60 crashed (0xC0000005) after
+  the CPU had been deleted: the fault handler then read the CPU through
+  a null pointer. The handler now logs such a fault's own address
+  (`SIGSEGV with no CPU`). Pauses between Quit's steps did not bring it
+  back (0 in 20), so the cause is not known yet. 2026-12-12.
 
 ## Next steps
 
@@ -570,7 +583,10 @@ finds changes; it does not show which result is correct. The work is in
   register and a memory window, over every register-aliasing shape.
 - Ways of running: the interpreter and the JIT (AArch64, or dyngen on
   x86), each alone and inside a block. Passing on macOS arm64, Windows
-  32-bit, Linux x86-64 and macOS x86-64 under Rosetta.
+  32-bit, Linux x86-64, macOS x86-64 under Rosetta and Windows x86-64.
+  With every instruction compiled, the Windows x86-64 JIT gives Linux
+  x86-64's result on every line, FP arithmetic's FPSCR fault included
+  (Open faults).
 - One baseline, recorded from the interpreter; host differences go in
   `tests/isa/exceptions.txt` with a reason: x87 precision and NaN rules,
   SSE's default NaN.
@@ -588,9 +604,18 @@ finds changes; it does not show which result is correct. The work is in
   then, and the scalar NaN rows went; after #24 the AltiVec FP rows went
   too, except those for MinGW's exp2f and log2f and for x87 precision in
   vrsqrtefp.
+- Open question: the precompiled Linux x86-64 dyngen templates keep T0 in
+  r12, while the non-Apple REG_T0_ID in dyngen-target-exec.h says rbx.
+  Which code reads REG_T0_ID there, and is this a latent fault or harmless
+  (Linux x86-64's JIT legs pass)?
 
 ### Other planned work
 
+- The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
+  FP arithmetic, turned on in seven batches, each with the instruction
+  tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:
+  AltiVec through AVX2 (128-bit VEX, FMA3 checked apart) against SSE,
+  for results, speed and code size.
 - The AArch64 JIT on Linux: runs on a Raspberry Pi 5 in #5; next a
   physical display, other boards, and seamless mode on Linux.
 - Frame presentation fix 3 (present from the redraw thread) and fix 4 (show
