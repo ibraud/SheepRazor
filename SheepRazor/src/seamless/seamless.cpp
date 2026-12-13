@@ -39,7 +39,6 @@ typedef uint32_t uint32; typedef uint64_t uint64;
 
 #include <math.h>
 #include <string.h>
-#include <algorithm>
 #include <stdarg.h>
 #include <time.h>
 #if !defined(_WIN32)
@@ -286,15 +285,27 @@ void FitToGuest(const FitRect &fit, int gw, int gh, float px, float py, int &gx,
 	gy = gy < 0 ? 0 : gy >= gh ? gh - 1 : gy;
 }
 
-int LayoutRows(int display_h, int host_mbar, int guest_mbar, int inset, int &h)
+int LayoutRows(int display_h, int host_mbar, int guest_mbar, int &h)
 {
 	const int top = host_mbar > guest_mbar ? host_mbar - guest_mbar : 0;
-	// Below a camera housing, a full-screen Space starts below the band
-	// beside it or below the menu bar, whichever is lower (the window server
-	// decides; the guest screen fits either way)
-	const int below = inset > 0 ? std::max(inset, host_mbar) : 0;
-	h = display_h - std::max(top, below);
+	h = display_h - top;
 	return top;
+}
+
+Follow LayoutFollows(int space, bool by_user, bool program)
+{
+	if (program || !by_user)
+		return FOLLOW_NONE;
+	return space == 0 ? FOLLOW_DISPLAY : space == 1 ? FOLLOW_SPACE : FOLLOW_NONE;
+}
+
+int SpaceLayout(int space_w, int space_h, int top, int &w, int &h)
+{
+	if (space_w <= 0 || space_h <= 0 || (space_w >= w && space_h >= h))
+		return top;
+	w = space_w;
+	h = space_h;
+	return 0;
 }
 
 int BandRows(int win_h, int gh, int top)

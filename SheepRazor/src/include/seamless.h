@@ -71,13 +71,33 @@ void FitToGuest(const FitRect &fit, int gw, int gh, float px, float py, int &gx,
 // The guest screen on a display display_h points tall whose host menu bar
 // is host_mbar points tall, and the guest's guest_mbar. Returns the rows
 // of the overlay above the guest screen, so that both menu bars end on the
-// same row, and sets 'h' to the guest screen's height. 'inset' is the
-// height of the band beside a camera housing at the top of the display (0
-// for none). A full-screen Space there, desktop mode's, is only the display
-// below that band and the menu bar: the guest screen is left that short,
-// so that desktop mode shows it 1:1; the rows go at its bottom, and seamless
-// mode keeps both menu bars ending on the same row.
-int LayoutRows(int display_h, int host_mbar, int guest_mbar, int inset, int &h);
+// same row, and sets 'h' to the guest screen's height: the rest of the
+// display, to its bottom edge. (Below a camera housing, part of the guest's
+// menu bar is then behind it; desktop mode gives the guest a size of its
+// own there, see SpaceLayout().)
+int LayoutRows(int display_h, int host_mbar, int guest_mbar, int &h);
+
+// What the guest screen's size follows (unit tested):
+//   space    desktop mode's full-screen Space: 0 the overlay is not in it,
+//            1 it is there (reached), 2 it is on its way in or out
+//   by_user  no program has the whole screen, and desktop mode, if on, is
+//            the user's (hotkey-F2), not turned on for a program that
+//            hides the guest's menu bar
+//   program  a program has set the guest's resolution (program mode)
+// FOLLOW_NONE leaves the guest's size as it is: a program's, or the one a
+// program took the whole screen at (it is not switched under the program,
+// in desktop mode or out of it), or on the way into the Space or out of it.
+enum Follow { FOLLOW_NONE, FOLLOW_DISPLAY, FOLLOW_SPACE };
+Follow LayoutFollows(int space, bool by_user, bool program);
+
+// The guest screen in desktop mode's full-screen Space (unit tested), from
+// seamless mode's (w x h with 'top' rows above it) and the Space's size as
+// the overlay has it there (space_w x space_h points, 0 not known yet).
+// Kept where the Space has room for it; else the Space's size, with no rows
+// above it: below a camera housing, where the Space starts below the
+// housing, the guest is shown 1:1 with its menu bar below it. Returns the
+// rows above the guest screen, and sets w, h.
+int SpaceLayout(int space_w, int space_h, int top, int &w, int &h);
 
 // The rows of the overlay shown above the guest screen in a window
 // win_h points tall: 'top' at the overlay's own size, as many as there is

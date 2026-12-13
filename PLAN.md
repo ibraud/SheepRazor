@@ -98,9 +98,13 @@ the guest screen fills the work area.
 screen in a full-screen Space on macOS. Host windows made meanwhile are
 held back (`HostWin::held`). For 90 ticks after it ends a change in host
 order is not taken for a raise. Leaving the Space is asked again every 3 s
-until done. On a display with a camera housing the Space starts below it,
-so the guest screen is that much shorter (`seamless::LayoutRows`) and fits
-the Space 1:1. What the overlay shows, its shape and the pointer go by the
+until done. On a display with a camera housing the Space starts below it.
+Seamless mode keeps the guest screen at the display's full height; in the
+Space, desktop mode the user turned on switches the guest to the Space's
+size through the display-follow path, and back on leaving
+(`seamless::LayoutFollows`, `seamless::SpaceLayout`). Program mode, and
+desktop mode for a program that has the screen, keep the guest's size,
+shown scaled. What the overlay shows, its shape and the pointer go by the
 rows above the guest screen that fit the window as it is
 (`seamless_rows`), and the pointer goes through SDL's scaling and bands
 (`seamless::OverlayToGuest`).

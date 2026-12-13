@@ -437,26 +437,48 @@ static int test_program_modes(void)
 	return fails;
 }
 
-// Desktop mode on a display with a camera housing, and the pointer through
-// any scaling of the guest screen. The three steps (the guest screen's
-// size, the rows shown above it, a point of the overlay to the guest) are
-// passed in, so that each step as it was can be put in and shown to fail.
+// The guest screen's size in seamless mode and in desktop mode, what it
+// follows, and the pointer through any scaling of the guest screen. The
+// steps (seamless mode's size, desktop mode's, what the size follows, the
+// rows shown above the guest screen, a point of the overlay to the guest)
+// are passed in, so that each step done otherwise can be put in and shown
+// to fail.
 struct DeskSteps {
 	const char *name;
+	// 'inset': the band beside a camera housing (0 for none), which must
+	// not shorten the guest screen in seamless mode
 	int (*layout)(int display_h, int host_mbar, int guest_mbar, int inset, int &h);
+	int (*space)(int space_w, int space_h, int top, int &w, int &h);
+	seamless::Follow (*follows)(int space, bool by_user, bool program);
 	int (*band)(int win_h, int gh, int top);
 	void (*to_guest)(int win_w, int win_h, float density, int gw, int gh, int rows, bool integer,
 		float px, float py, int &gx, int &gy);
 };
 
-// The steps as they were: no camera housing allowed for, all the rows
-// shown whatever the window's height, and the overlay taken to show the
-// guest screen 1:1 from its top left
+static int layout_now(int display_h, int host_mbar, int guest_mbar, int, int &h)
+{
+	return seamless::LayoutRows(display_h, host_mbar, guest_mbar, h);
+}
+
+// The steps as they were before desktop mode allowed for a camera housing:
+// the same size in seamless mode and desktop mode, all the rows shown
+// whatever the window's height, and the overlay taken to show the guest
+// screen 1:1 from its top left
 static int old_layout(int display_h, int host_mbar, int guest_mbar, int, int &h)
 {
 	const int top = host_mbar > guest_mbar ? host_mbar - guest_mbar : 0;
 	h = display_h - top;
 	return top;
+}
+
+static int old_space(int, int, int top, int &, int &)
+{
+	return top;
+}
+
+static seamless::Follow old_follows(int space, bool, bool program)
+{
+	return !program && space == 0 ? seamless::FOLLOW_DISPLAY : seamless::FOLLOW_NONE;
 }
 
 static int old_band(int, int, int top)
@@ -472,22 +494,124 @@ static void old_to_guest(int, int, float, int gw, int, int rows, bool, float px,
 		gy = 0;
 }
 
+// Steps done otherwise. The guest screen left short in seamless mode, so
+// that the Space below a camera housing shows it 1:1 (the first try: the
+// bottom of the display was then out of the guest's reach)
+static int short_layout(int display_h, int host_mbar, int guest_mbar, int inset, int &h)
+{
+	const int top = host_mbar > guest_mbar ? host_mbar - guest_mbar : 0;
+	const int below = inset > 0 ? (inset > host_mbar ? inset : host_mbar) : 0;
+	h = display_h - (top > below ? top : below);
+	return top;
+}
+
+// The Space's size taken on every display, with room or without
+static int space_always(int space_w, int space_h, int top, int &w, int &h)
+{
+	if (space_w <= 0 || space_h <= 0)
+		return top;
+	w = space_w;
+	h = space_h;
+	return 0;
+}
+
+// The Space followed while a program has set its own resolution, for
+// desktop mode turned on for a program, or on the way in and out
+static seamless::Follow follows_program(int space, bool by_user, bool)
+{
+	return seamless::LayoutFollows(space, by_user, false);
+}
+
+static seamless::Follow follows_auto(int space, bool, bool program)
+{
+	return seamless::LayoutFollows(space, true, program);
+}
+
+static seamless::Follow follows_moving(int space, bool by_user, bool program)
+{
+	return seamless::LayoutFollows(space == 2 ? 1 : space, by_user, program);
+}
+
 static int test_desktop_scale(const DeskSteps &s, bool quiet)
 {
 	int fails = 0;
 	#define DESK_CHECK(cond, ...) do { if (!(cond)) { if (!quiet) { printf("FAIL: desktop scale: "); printf(__VA_ARGS__); printf("\n"); } fails++; } } while (0)
 	const int GMBAR = 20;
 
-	// The guest screen's size. A 14-inch MacBook Pro at 1800x1169 points:
-	// menu bar 39 points, camera housing band 38
+	// Seamless mode: the guest screen goes to the display's bottom edge,
+	// both menu bars ending on the same row. A 14-inch MacBook Pro at
+	// 1800x1169 points: menu bar 39 points, camera housing band 38
 	int h = 0, top = s.layout(1169, 39, GMBAR, 38, h);
-	DESK_CHECK(top == 19 && h == 1130, "camera housing: %d rows above a guest screen %d tall, not 19 above 1130", top, h);
+	DESK_CHECK(top == 19 && h == 1150, "seamless mode, camera housing: %d rows above a guest screen %d tall, not 19 above 1150, to the display's bottom", top, h);
 	top = s.layout(1440, 24, GMBAR, 0, h);
-	DESK_CHECK(top == 4 && h == 1436, "no camera housing: %d rows above %d, not 4 above 1436", top, h);
+	DESK_CHECK(top == 4 && h == 1436, "seamless mode, no camera housing: %d rows above %d, not 4 above 1436", top, h);
 	top = s.layout(1169, 0, GMBAR, 38, h);
-	DESK_CHECK(top == 0 && h == 1131, "camera housing, menu bar hidden: %d rows above %d, not 0 above 1131", top, h);
+	DESK_CHECK(top == 0 && h == 1169, "seamless mode, camera housing, menu bar hidden: %d rows above %d, not 0 above 1169", top, h);
 	top = s.layout(1080, 0, GMBAR, 0, h);
-	DESK_CHECK(top == 0 && h == 1080, "no menu bar: %d rows above %d, not 0 above 1080", top, h);
+	DESK_CHECK(top == 0 && h == 1080, "seamless mode, no menu bar: %d rows above %d, not 0 above 1080", top, h);
+
+	// Desktop mode: the guest screen takes the Space's size where it does
+	// not fit the Space (below a camera housing), and keeps seamless mode's
+	// size, with its rows, where it does
+	struct Size { int display_w, display_h, mbar, inset, space_w, space_h, w, h, top; const char *what; };
+	const Size sizes[] = {
+		{ 1800, 1169, 39, 38, 1800, 1131, 1800, 1131, 0, "the Space below a camera housing" },
+		{ 1800, 1169, 39, 38, 1800, 1130, 1800, 1130, 0, "the Space below the menu bar, camera housing" },
+		{ 1800, 1169, 0, 38, 1800, 1131, 1800, 1131, 0, "the Space below a camera housing, menu bar hidden" },
+		{ 1800, 1169, 39, 0, 1800, 1169, 1800, 1150, 19, "a display of that size without a camera housing" },
+		{ 2560, 1440, 24, 0, 2560, 1440, 2560, 1436, 4, "a display without a camera housing" },
+		{ 1800, 1169, 39, 38, 0, 0, 1800, 1150, 19, "the Space's size not known yet" },
+	};
+	for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+		const Size &p = sizes[i];
+		int w = p.display_w;
+		top = s.layout(p.display_h, p.mbar, GMBAR, p.inset, h);
+		top = s.space(p.space_w, p.space_h, top, w, h);
+		DESK_CHECK(w == p.w && h == p.h && top == p.top, "desktop mode, %s: guest screen %dx%d with %d rows above it, not %dx%d with %d",
+			p.what, w, h, top, p.w, p.h, p.top);
+	}
+
+	// What the guest screen's size follows: the display out of the Space,
+	// the Space once there with desktop mode the user's; nothing while a
+	// program has set its own resolution or has the whole screen (desktop
+	// mode for it shows the guest scaled), or on the way in or out
+	struct Follows { int space; bool by_user, program; seamless::Follow want; const char *what; };
+	const Follows follows[] = {
+		{ 0, true, false, seamless::FOLLOW_DISPLAY, "seamless mode" },
+		{ 0, false, false, seamless::FOLLOW_NONE, "seamless mode, a program has the whole screen" },
+		{ 1, true, false, seamless::FOLLOW_SPACE, "desktop mode, the user's" },
+		{ 1, false, false, seamless::FOLLOW_NONE, "desktop mode for a program" },
+		{ 2, true, false, seamless::FOLLOW_NONE, "on the way into the Space or out of it" },
+		{ 2, false, false, seamless::FOLLOW_NONE, "on the way, for a program" },
+		{ 0, true, true, seamless::FOLLOW_NONE, "program mode, out of the Space" },
+		{ 1, true, true, seamless::FOLLOW_NONE, "program mode in desktop mode, the user's" },
+		{ 1, false, true, seamless::FOLLOW_NONE, "program mode in desktop mode for it" },
+		{ 2, true, true, seamless::FOLLOW_NONE, "program mode, on the way" },
+	};
+	for (size_t i = 0; i < sizeof(follows) / sizeof(follows[0]); i++) {
+		const Follows &p = follows[i];
+		const seamless::Follow f = s.follows(p.space, p.by_user, p.program);
+		DESK_CHECK(f == p.want, "%s: follows %d, not %d", p.what, (int)f, (int)p.want);
+	}
+
+	// Desktop mode for a program that keeps seamless mode's size, in the
+	// Space below a camera housing: the rows above the guest screen go, as
+	// many as there is no room for, and the guest screen is shown as large
+	// as fits
+	struct Band { int win_h, gh, top, rows; const char *what; };
+	const Band bands[] = {
+		{ 1131, 1150, 19, 0, "the Space below a camera housing, no room" },
+		{ 1160, 1150, 19, 10, "room for some of the rows" },
+		{ 1169, 1150, 19, 19, "the overlay's own size" },
+		{ 1440, 1436, 4, 4, "a display without a camera housing" },
+		{ 1131, 1131, 0, 0, "the guest at the Space's size" },
+	};
+	for (size_t i = 0; i < sizeof(bands) / sizeof(bands[0]); i++) {
+		const Band &p = bands[i];
+		const int rows = s.band(p.win_h, p.gh, p.top);
+		DESK_CHECK(rows == p.rows, "%s: %d rows above a guest screen %d tall in a window %d tall, not %d",
+			p.what, rows, p.gh, p.win_h, p.rows);
+	}
 
 	// Desktop mode shows the guest screen 1:1: the full-screen Space is the
 	// display below the camera housing (or, for all we know, below the menu
@@ -499,27 +623,31 @@ static int test_desktop_scale(const DeskSteps &s, bool quiet)
 		{ 1169, 39, 38, 1130, false, "below the menu bar, camera housing" },
 		{ 1169, 39, 38, 1131, true, "below the camera housing, scale_integer" },
 		{ 1169, 0, 38, 1131, false, "below the camera housing, menu bar hidden" },
+		{ 1169, 39, 0, 1169, false, "a display of that size without a camera housing" },
 		{ 1440, 24, 0, 1440, false, "a display without a camera housing" },
 		{ 1169, 39, 38, 0, false, "seamless mode, camera housing" },
 		{ 1440, 24, 0, 0, false, "seamless mode, no camera housing" },
 	};
 	for (size_t i = 0; i < sizeof(spaces) / sizeof(spaces[0]); i++) {
 		const Space &p = spaces[i];
+		int w = 1800;
 		top = s.layout(p.display_h, p.mbar, GMBAR, p.inset, h);
+		if (p.win_h)
+			top = s.space(1800, p.win_h, top, w, h);
 		const int win_h = p.win_h ? p.win_h : h + top;	// (0: the overlay's own size)
 		const int rows = s.band(win_h, h, top);
-		const seamless::FitRect f = seamless::FitScreen(1800, win_h, 2, 1800, h + rows, p.integer);
-		DESK_CHECK(f.x == 0 && f.y == 0 && f.w == 1800 && f.h == win_h,
-			"%s: guest screen 1800x%d with %d rows above it shown at %.2f,%.2f %.2fx%.2f in a window 1800x%d, not 1:1",
-			p.what, h, rows, f.x, f.y, f.w, f.h, win_h);
+		const seamless::FitRect f = seamless::FitScreen(1800, win_h, 2, w, h + rows, p.integer);
+		DESK_CHECK(w == 1800 && f.x == 0 && f.y == 0 && f.w == 1800 && f.h == win_h,
+			"%s: guest screen %dx%d with %d rows above it shown at %.2f,%.2f %.2fx%.2f in a window 1800x%d, not 1:1",
+			p.what, w, h, rows, f.x, f.y, f.w, f.h, win_h);
 		// ... and the pointer at 1:1 as it always was
 		const float xs[] = { -3.5f, -0.5f, 0, 0.25f, 17.75f, 899.5f, 1799.9f, 1800, 1850 };
 		const float ys[] = { -30, -1, 0, 3.5f, 18.99f, 19, 19.5f, 600, 1129.9f, 1131, 1200 };
 		for (size_t a = 0; a < sizeof(xs) / sizeof(xs[0]); a++)
 			for (size_t b = 0; b < sizeof(ys) / sizeof(ys[0]); b++) {
 				int gx, gy, wx, wy;
-				s.to_guest(1800, win_h, 2, 1800, h, rows, p.integer, xs[a], ys[b], gx, gy);
-				old_to_guest(1800, win_h, 2, 1800, h, rows, p.integer, xs[a], ys[b], wx, wy);
+				s.to_guest(1800, win_h, 2, w, h, rows, p.integer, xs[a], ys[b], gx, gy);
+				old_to_guest(1800, win_h, 2, w, h, rows, p.integer, xs[a], ys[b], wx, wy);
 				DESK_CHECK(gx == wx && gy == wy, "%s: %.2f,%.2f to %d,%d, not %d,%d as at 1:1", p.what, xs[a], ys[b], gx, gy, wx, wy);
 			}
 	}
@@ -581,11 +709,18 @@ static int test_desktop_scale(const DeskSteps &s, bool quiet)
 // Each step as it was, alone and all together, must fail the checks above
 static int test_desktop_scale_mutants(void)
 {
+	using namespace seamless;
 	const DeskSteps mutants[] = {
-		{ "everything as it was", old_layout, old_band, old_to_guest },
-		{ "the guest screen as tall as before", old_layout, seamless::BandRows, seamless::OverlayToGuest },
-		{ "all the rows above it always", seamless::LayoutRows, old_band, seamless::OverlayToGuest },
-		{ "the pointer taken at 1:1", seamless::LayoutRows, seamless::BandRows, old_to_guest },
+		{ "everything as it was", old_layout, old_space, old_follows, old_band, old_to_guest },
+		{ "desktop mode at seamless mode's size", layout_now, old_space, LayoutFollows, BandRows, OverlayToGuest },
+		{ "the Space never followed", layout_now, SpaceLayout, old_follows, BandRows, OverlayToGuest },
+		{ "the seamless guest screen left short below a camera housing", short_layout, SpaceLayout, LayoutFollows, BandRows, OverlayToGuest },
+		{ "the Space's size on every display", layout_now, space_always, LayoutFollows, BandRows, OverlayToGuest },
+		{ "followed in program mode", layout_now, SpaceLayout, follows_program, BandRows, OverlayToGuest },
+		{ "followed while a program has the whole screen", layout_now, SpaceLayout, follows_auto, BandRows, OverlayToGuest },
+		{ "the Space followed on the way in and out", layout_now, SpaceLayout, follows_moving, BandRows, OverlayToGuest },
+		{ "all the rows above it always", layout_now, SpaceLayout, LayoutFollows, old_band, OverlayToGuest },
+		{ "the pointer taken at 1:1", layout_now, SpaceLayout, LayoutFollows, BandRows, old_to_guest },
 	};
 	int fails = 0;
 	for (size_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i++) {
@@ -660,7 +795,8 @@ static int test_mask_rect(void)
 int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "--pure")) {
-		const DeskSteps now = { "now", seamless::LayoutRows, seamless::BandRows, seamless::OverlayToGuest };
+		const DeskSteps now = { "now", layout_now, seamless::SpaceLayout, seamless::LayoutFollows,
+			seamless::BandRows, seamless::OverlayToGuest };
 		int f = test_raises() + test_auto_desktop() + test_program_modes() + test_mask_rect()
 			+ test_desktop_scale(now, false) + test_desktop_scale_mutants();
 		printf(f ? "FAILED\n" : "ok\n");

@@ -96,7 +96,6 @@ void seamless_setup_overlay(SDL_Window *window);
 int seamless_host_menubar_height(void);
 #ifdef SDL_PLATFORM_MACOS
 bool seamless_window_on_active_space(SDL_Window *window);
-int seamless_host_top_inset(void);
 #else
 static bool seamless_window_on_active_space(SDL_Window *) { return false; }
 #endif
@@ -121,7 +120,7 @@ static int seamless_next_age = 0;				// Ticks since it was asked
 static SeamlessLayout seamless_fake;			// From testctl, in place of the real display
 static bool seamless_fake_on = false;
 static volatile bool seamless_displays_changed = false;	// A display event came in
-static bool seamless_read_layout(SeamlessLayout &l);
+static bool seamless_read_layout(SeamlessLayout &l, int space_w = 0, int space_h = 0);
 const int SEAMLESS_GUEST_MBAR = 20;				// Menu bar height of the guest
 // More than one guest display (SheepShaver, prefs item "displays"). The
 // seamless code then works on a canvas: a copy of every display's frame,
@@ -179,7 +178,7 @@ static bool seamless_mode = false;				// Flag: "screen seamless" selected
 static bool seamless_per_window = false;		// Flag: one host window per guest window
 static int seamless_px = -1, seamless_py = -1;	// Host pointer in guest coordinates
 static void seamless_tick(void);
-static void seamless_follow_display(void);
+static void seamless_follow_display(int space_w, int space_h);
 static void seamless_host_frame(bool have_dirty);
 static void seamless_feed_pointer(void);
 static bool seamless_pointer_on_guest(void);
@@ -667,7 +666,7 @@ static std::atomic<bool> seamless_space_reached(false);
 // The rows of the overlay above a guest screen gh rows tall, as the overlay
 // shows it now: all of seamless_top at the overlay's own size, as many as
 // there is room for in desktop mode's full-screen Space (none below a
-// camera housing, see seamless::LayoutRows()), none in program mode, where
+// camera housing, see seamless::SpaceLayout()), none in program mode, where
 // the overlay shows the guest screen alone. What present_sdl_video() draws,
 // the overlay's shape and the pointer all go by this.
 static int seamless_rows(int gh)
@@ -1505,13 +1504,15 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			// The overlay is resized, not made anew: a new window would
 			// show at once, whether or not the emulator is the active
 			// application, and would have to be set up from scratch. In
-			// desktop mode's full-screen Space (SDL's full-screen flag) it is
+			// desktop mode's full-screen Space (SDL's full-screen flag, or
+			// space_mode where the window was put there directly) it is
 			// left as it is, display-sized: it was made anew there, when
 			// the flag was taken for a change, and a program entering or
-			// leaving program mode switches there. Back from the Space it is
-			// given its size (seamless_tick).
+			// leaving program mode switches there, as the guest does to
+			// the Space's size. Back from the Space it is given its size
+			// (seamless_tick).
 			if ((old_window_width != m * window_width || old_window_height != m * window_height)
-			 && !(old_window_flags & SDL_WINDOW_FULLSCREEN)) {
+			 && !(old_window_flags & SDL_WINDOW_FULLSCREEN) && !seamless::space_mode) {
 				SDL_SetWindowSize(sdl_window, (int)(m * window_width), (int)(m * window_height));
 				SDL_SetWindowPosition(sdl_window, seamless_layout.x, seamless_layout.y);
 				SDL_SyncWindow(sdl_window);
@@ -3823,8 +3824,10 @@ static bool seamless_pointer_on_guest(void)
 }
 
 // The layout the host calls for now: the primary display, less the rows
-// the host menu bar is taller than the guest's.
-static bool seamless_read_layout(SeamlessLayout &l)
+// the host menu bar is taller than the guest's. In desktop mode's Space,
+// space_w x space_h (the overlay's size there): a guest screen that does
+// not fit it takes its size (seamless::SpaceLayout()).
+static bool seamless_read_layout(SeamlessLayout &l, int space_w, int space_h)
 {
 	if (seamless_fake_on) {
 		l = seamless_fake;
@@ -3847,15 +3850,13 @@ static bool seamless_read_layout(SeamlessLayout &l)
 #ifdef SDL_PLATFORM_MACOS
 	// The host keeps ordinary windows below its menu bar, which is taller
 	// than the guest's. The guest screen starts far enough down that both
-	// menu bars end on the same row. Below a camera housing it stops short
-	// of the display's bottom, so that desktop mode's Space, which starts
-	// below the housing, shows it 1:1 (seamless::LayoutRows()).
-	l.top = seamless::LayoutRows(r.h, seamless_host_menubar_height(), SEAMLESS_GUEST_MBAR,
-		seamless_host_top_inset(), l.h);
-#else
-	l.h = r.h - l.top;
+	// menu bars end on the same row, and goes on to the display's bottom.
+	l.top = seamless::LayoutRows(r.h, seamless_host_menubar_height(), SEAMLESS_GUEST_MBAR, l.h);
 #endif
 	l.w = r.w;
+	// Desktop mode's Space, below a camera housing: the guest screen the
+	// Space's size, shown 1:1 there
+	l.top = seamless::SpaceLayout(space_w, space_h, l.top, l.w, l.h);
 	const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(id);
 	l.fast = dm && dm->refresh_rate >= 100.0f;
 	return l.h >= 240 && l.w >= 320;
@@ -3878,9 +3879,13 @@ void SeamlessFakeLayout(bool on, int x, int y, int w, int h, int top)
 // size, its place among the displays, its menu bar), follow it. A size the
 // guest is not at is asked of the guest, and the layout is taken into use
 // when the guest has switched (see init_sdl_video()); anything else is
-// taken into use at once.
-static void seamless_follow_display(void)
+// taken into use at once. In desktop mode's Space (space_w x space_h, the
+// overlay's size there; 0 out of it) the guest screen follows the Space
+// instead (seamless::SpaceLayout()); the overlay is left where the Space
+// has it, and display events wait until it is out.
+static void seamless_follow_display(int space_w, int space_h)
 {
+	const bool space = space_w > 0 && space_h > 0;
 	extern void VideoDisplaySize(int w, int h);
 	static int wait = 30, stable = 0, again = 0;
 	static bool replace = false;
@@ -3890,7 +3895,7 @@ static void seamless_follow_display(void)
 	// What changed is followed once it is over (the flag stays set)
 	if (seamless_program)
 		return;
-	if (seamless_displays_changed) {
+	if (seamless_displays_changed && !space) {
 		seamless_displays_changed = false;
 		replace = true;				// The host may have moved our windows
 		wait = 0;
@@ -3901,7 +3906,7 @@ static void seamless_follow_display(void)
 		seamless::DebugLog("overlay at %d,%d %dx%d, belongs at %d,%d %dx%d", ox, oy, ow, oh,
 			seamless_layout.x, seamless_layout.y, seamless_layout.w, seamless_layout.h + seamless_layout.top);
 	}
-	if (again > 0 && --again == 0) {
+	if (again > 0 && !space && --again == 0) {
 		seamless::HostReplaceAll();
 		seamless_shape_reset = true;
 	}
@@ -3914,13 +3919,13 @@ static void seamless_follow_display(void)
 	wait = 30;
 
 	SeamlessLayout l;
-	if (!seamless_read_layout(l))
+	if (!seamless_read_layout(l, space_w, space_h))
 		return;
 	if (seamless_next_valid && l.same(seamless_next))
 		return;						// Already asked of the guest
 	if (l.same(seamless_layout)) {
 		stable = 0;
-		if (replace) {
+		if (replace && !space) {
 			replace = false;
 			seamless::HostReplaceAll();
 			seamless_shape_reset = true;
@@ -3939,11 +3944,13 @@ static void seamless_follow_display(void)
 	if (++stable < 2)
 		return;
 	stable = 0;
-	replace = false;
+	if (!space)
+		replace = false;
 
 	const VIDEO_MODE &mode = drv->mode;
-	seamless::DebugLog("layout: display now at %d,%d, guest screen to be %dx%d with %d rows above it (was %d,%d %dx%d, %d)",
-		l.x, l.y, l.w, l.h, l.top, seamless_layout.x, seamless_layout.y, VIDEO_MODE_X, VIDEO_MODE_Y, seamless_layout.top);
+	seamless::DebugLog("layout: %s at %d,%d, guest screen to be %dx%d with %d rows above it (was %d,%d %dx%d, %d)",
+		space ? "desktop mode's Space" : "display now", l.x, l.y, l.w, l.h, l.top,
+		seamless_layout.x, seamless_layout.y, VIDEO_MODE_X, VIDEO_MODE_Y, seamless_layout.top);
 	if (l.w != VIDEO_MODE_X || l.h != VIDEO_MODE_Y) {
 		seamless_next = l;
 		seamless_next_valid = true;
@@ -3957,7 +3964,7 @@ static void seamless_follow_display(void)
 	seamless_layout = l;
 	seamless_top = l.top;
 	seamless_fast_refresh = l.fast;
-	if (resize) {
+	if (resize && !space) {
 		SDL_SetWindowSize(sdl_window, l.w, l.h + l.top);
 		SDL_SetRenderLogicalPresentation(sdl_renderer, l.w, l.h + l.top,
 			PrefsFindBool("scale_integer") ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_LETTERBOX);
@@ -4198,8 +4205,24 @@ static void seamless_tick(void)
 		seamless_setup_overlay(sdl_window);
 	else
 		make_window_transparent(sdl_window);
+	{
+		// What the guest screen's size follows: the display, or desktop
+		// mode's Space while the user has desktop mode on; neither while a
+		// program has set its own resolution or has the whole screen
+		// (seamless::LayoutFollows())
+		const int space = space_state == 0 ? 0 : space_state == 1 && space_seen ? 1 : 2;
+		const bool by_user = !seamless::auto_desktop.Owned() && !seamless_program_desktop
+			&& !seamless::auto_desktop.ProgramHasScreen();
+		const seamless::Follow follow = seamless::LayoutFollows(space, by_user, seamless_program);
+		if (follow == seamless::FOLLOW_DISPLAY)
+			seamless_follow_display(0, 0);
+		else if (follow == seamless::FOLLOW_SPACE) {
+			int sw = 0, sh = 0;
+			if (SDL_GetWindowSize(sdl_window, &sw, &sh) && sw > 0 && sh > 0)
+				seamless_follow_display(sw, sh);
+		}
+	}
 	if (space_state == 0) {
-		seamless_follow_display();
 		int ox, oy;
 		SDL_GetWindowPosition(sdl_window, &ox, &oy);
 		if (ox != seamless_layout.x || oy != seamless_layout.y)
