@@ -113,6 +113,11 @@ private:
 	bool gen_avx2_vspltw(int mnemo, int vD, int UIMM, int vB);
 	bool gen_avx2_vshift(int mnemo, int vD, int vA, int vB);
 	bool gen_avx2_vrlw(int mnemo, int vD, int vA, int vB);
+	uintptr gen_sse_words(uint32 w0, uint32 w1, uint32 w2, uint32 w3);
+	bool gen_sse_vshift_lane(int mnemo, int vD, int vA, int vB);
+	bool gen_sse_vshift_mul(int mnemo, int vD, int vA, int vB);
+	bool gen_sse2_vsplth_lw(int mnemo, int vD, int UIMM, int vB);
+	bool gen_ssse3_vspltb_zero(int mnemo, int vD, int UIMM, int vB);
 #endif
 };
 

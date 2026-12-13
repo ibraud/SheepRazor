@@ -45,6 +45,27 @@ static x86_memory_operand vm_memory_operand(int32 d, int b, int i = X86_NOREG, i
 	return x86_memory_operand(d + VMBaseDiff, b, i, s);
 }
 
+// Experiment: the SSE word-shift form SS_JIT_VSHIFT chose
+enum { VS_NONE, VS_SCALAR, VS_LANE2, VS_LANE41, VS_MUL, VS_MUL41 };
+static int jit_vshift_mode = VS_NONE;
+// Experiment: vspltb by an unaligned movd that puts the byte first (SS_JIT_VSPLTB=zero2)
+static bool jit_vspltb_unaligned = false;
+
+// SSSE3 and SSE4.1 as the JIT sees them. SS_JIT_SSSE3=0 compiles as for
+// a CPU without SSSE3 (so without SSE4.1 either), to test that path
+static bool jit_has_ssse3(void)
+{
+	const char *e = getenv("SS_JIT_SSSE3");
+	return cpuinfo_check_ssse3() && !(e && strcmp(e, "0") == 0);
+}
+
+#if defined(__x86_64__)
+static bool jit_has_sse4_1(void)
+{
+	return jit_has_ssse3() && cpuinfo_check_sse4_1();
+}
+#endif
+
 bool powerpc_jit::initialize(void)
 {
 	if (!powerpc_dyngen::initialize())
@@ -235,7 +256,7 @@ bool powerpc_jit::initialize(void)
 #undef DEFINE_OP
 		};
 
-		if (cpuinfo_check_ssse3()) {
+		if (jit_has_ssse3()) {
 			for (int i = 0; i < sizeof(ssse3_vector) / sizeof(ssse3_vector[0]); i++)
 				jit_info[ssse3_vector[i].mnemo] = &ssse3_vector[i];
 		}
@@ -284,7 +305,7 @@ bool powerpc_jit::initialize(void)
 		const char *scalar_env = getenv("SS_JIT_SCALAR_SHIFTS");
 		const char *splat_env = getenv("SS_JIT_SSE_SPLAT");
 		const bool avx2_cpu = cpuinfo_check_avx2();
-		const bool avx2 = avx2_cpu && !(avx2_env && strcmp(avx2_env, "0") == 0);
+		const bool avx2 = avx2_cpu && jit_has_ssse3() && !(avx2_env && strcmp(avx2_env, "0") == 0);
 		const bool sse_splat = !avx2 && splat_env && strcmp(splat_env, "1") == 0;
 		if (avx2) {
 			for (int i = 0; i < sizeof(avx2_vector) / sizeof(avx2_vector[0]); i++)
@@ -297,15 +318,83 @@ bool powerpc_jit::initialize(void)
 		if (sse_splat) {
 			for (int i = 0; i < sizeof(sse2_splat) / sizeof(sse2_splat[0]); i++)
 				jit_info[sse2_splat[i].mnemo] = &sse2_splat[i];
-			if (cpuinfo_check_ssse3()) {
+			if (jit_has_ssse3()) {
 				for (int i = 0; i < sizeof(ssse3_splat) / sizeof(ssse3_splat[0]); i++)
 					jit_info[ssse3_splat[i].mnemo] = &ssse3_splat[i];
 			}
 		}
-		fprintf(stderr, "JIT: AVX2 templates %s (%s)%s%s\n", avx2 ? "on" : "off",
+		fprintf(stderr, "JIT: AVX2 templates %s (%s)%s%s%s\n", avx2 ? "on" : "off",
 				!avx2_cpu ? "no AVX2 on this CPU or system" : avx2 ? "the CPU has AVX2" : "SS_JIT_AVX2=0",
 				(!avx2 && scalar_env && strcmp(scalar_env, "1") == 0) ? "; word shifts on the integer unit" : "",
-				sse_splat ? (cpuinfo_check_ssse3() ? "; splats by pshufd and pshufb" : "; vspltw by pshufd") : "");
+				sse_splat ? (jit_has_ssse3() ? "; splats by pshufd and pshufb" : "; vspltw by pshufd") : "",
+				!jit_has_ssse3() ? (cpuinfo_check_ssse3() ? "; SSSE3 off (SS_JIT_SSSE3=0)" : "; no SSSE3") :
+				!jit_has_sse4_1() ? "; no SSE4.1" : "");
+
+		// Experiment: SSE variants, set one at a time over whatever is above
+		static const jit_info_t exp_lane[] = {
+			{ PPC_I(VSLW),	(gen_handler_t)&powerpc_jit::gen_sse_vshift_lane, },
+			{ PPC_I(VSRW),	(gen_handler_t)&powerpc_jit::gen_sse_vshift_lane, },
+			{ PPC_I(VSRAW),	(gen_handler_t)&powerpc_jit::gen_sse_vshift_lane, }
+		};
+		static const jit_info_t exp_mul[] = {
+			{ PPC_I(VSLW),	(gen_handler_t)&powerpc_jit::gen_sse_vshift_mul, },
+			{ PPC_I(VSRW),	(gen_handler_t)&powerpc_jit::gen_sse_vshift_mul, },
+			{ PPC_I(VSRAW),	(gen_handler_t)&powerpc_jit::gen_sse_vshift_mul, },
+			{ PPC_I(VRLW),	(gen_handler_t)&powerpc_jit::gen_sse_vshift_mul, }
+		};
+		static const jit_info_t exp_splat[] = {
+			{ PPC_I(VSPLTH),	(gen_handler_t)&powerpc_jit::gen_ssse3_vsplth, },
+			{ PPC_I(VSPLTH),	(gen_handler_t)&powerpc_jit::gen_sse2_vsplth_lw, },
+			{ PPC_I(VSPLTB),	(gen_handler_t)&powerpc_jit::gen_ssse3_vspltb, },
+			{ PPC_I(VSPLTB),	(gen_handler_t)&powerpc_jit::gen_ssse3_vspltb_zero, }
+		};
+		// Forms that need SSSE3 or SSE4.1 are refused without it
+		const bool ssse3 = jit_has_ssse3(), sse41 = jit_has_sse4_1();
+		const char *e;
+		if ((e = getenv("SS_JIT_VSHIFT")) != NULL && *e) {
+			const jit_info_t *tab = NULL;
+			if (strcmp(e, "scalar") == 0)		{ jit_vshift_mode = VS_SCALAR; tab = x86_vshift; }
+			else if (strcmp(e, "lane2") == 0)	{ jit_vshift_mode = VS_LANE2; tab = exp_lane; }
+			else if (strcmp(e, "lane41") == 0 && sse41)	{ jit_vshift_mode = VS_LANE41; tab = exp_lane; }
+			else if (strcmp(e, "mul") == 0)		{ jit_vshift_mode = VS_MUL; tab = exp_mul; }
+			else if (strcmp(e, "mul41") == 0 && sse41)	{ jit_vshift_mode = VS_MUL41; tab = exp_mul; }
+			else fprintf(stderr, "JIT: experiment VSHIFT=%s refused\n", e);
+			if (tab) {
+				for (int i = 0; i < 3; i++)
+					jit_info[tab[i].mnemo] = &tab[i];
+			}
+		}
+		if ((e = getenv("SS_JIT_VROT")) != NULL && *e) {
+			if (strcmp(e, "scalar") == 0)
+				jit_info[PPC_I(VRLW)] = &x86_vshift[3];
+			else if (strcmp(e, "mul") == 0)
+				jit_info[PPC_I(VRLW)] = &exp_mul[3];
+		}
+		if ((e = getenv("SS_JIT_VSPLTH")) != NULL && *e) {
+			if (strcmp(e, "pshufb") == 0 && ssse3)
+				jit_info[PPC_I(VSPLTH)] = &exp_splat[0];
+			else if (strcmp(e, "lw") == 0)
+				jit_info[PPC_I(VSPLTH)] = &exp_splat[1];
+			else
+				fprintf(stderr, "JIT: experiment VSPLTH=%s refused\n", e);
+		}
+		if ((e = getenv("SS_JIT_VSPLTB")) != NULL && *e) {
+			if (strcmp(e, "pshufb") == 0 && ssse3)
+				jit_info[PPC_I(VSPLTB)] = &exp_splat[2];
+			else if (strcmp(e, "zero") == 0 && ssse3)
+				jit_info[PPC_I(VSPLTB)] = &exp_splat[3];
+			else if (strcmp(e, "zero2") == 0 && ssse3) {
+				jit_info[PPC_I(VSPLTB)] = &exp_splat[3];
+				jit_vspltb_unaligned = true;
+			}
+			else
+				fprintf(stderr, "JIT: experiment VSPLTB=%s refused\n", e);
+		}
+		fprintf(stderr, "JIT: experiment VSHIFT=%s VROT=%s VSPLTH=%s VSPLTB=%s\n",
+				getenv("SS_JIT_VSHIFT") ? getenv("SS_JIT_VSHIFT") : "-",
+				getenv("SS_JIT_VROT") ? getenv("SS_JIT_VROT") : "-",
+				getenv("SS_JIT_VSPLTH") ? getenv("SS_JIT_VSPLTH") : "-",
+				getenv("SS_JIT_VSPLTB") ? getenv("SS_JIT_VSPLTB") : "-");
 #endif
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -1191,6 +1280,157 @@ bool powerpc_jit::gen_avx2_vrlw(int mnemo, int vD, int vA, int vB)
 	gen_vpsllvd(REG_V1_ID, REG_V0_ID, REG_V0_ID);
 	gen_vpop(X86_SSE_POR, REG_V2_ID, REG_V0_ID, REG_V0_ID);
 	gen_vmovdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+/*
+ *	Experiment: SSE forms of the word shifts, vrlw and the splats,
+ *	chosen by SS_JIT_VSHIFT, SS_JIT_VROT, SS_JIT_VSPLTH, SS_JIT_VSPLTB
+ */
+
+uintptr powerpc_jit::gen_sse_words(uint32 w0, uint32 w1, uint32 w2, uint32 w3)
+{
+	const uint32 words[4] = { w0, w1, w2, w3 };
+	return (uintptr)copy_data((const uint8 *)words, sizeof(words));
+}
+
+// vslw, vsrw, vsraw: the whole of vA shifted by each word's count in
+// turn, and that word kept (pblendw with SSE4.1, masks with SSE2)
+bool powerpc_jit::gen_sse_vshift_lane(int mnemo, int vD, int vA, int vB)
+{
+	static uintptr c31 = 0, lanes[4];
+	if (c31 == 0) {
+		c31 = gen_sse_words(31, 0, 0, 0);
+		for (int i = 0; i < 4; i++)
+			lanes[i] = gen_sse_words(i == 0 ? ~0u : 0, i == 1 ? ~0u : 0, i == 2 ? ~0u : 0, i == 3 ? ~0u : 0);
+	}
+	const bool blend = jit_vshift_mode == VS_LANE41;
+	gen_movdqa(x86_memory_operand(xPPC_VR(vA), REG_CPU_ID), REG_V0_ID);
+	for (int i = 0; i < 4; i++) {
+		const int dst = i == 0 ? REG_V3_ID : REG_V2_ID;
+		gen_movd_lx(x86_memory_operand(xPPC_VR(vB) + 4 * i, REG_CPU_ID), REG_V1_ID);
+		gen_pand(x86_memory_operand(c31, X86_NOREG), REG_V1_ID);
+		gen_movdqa(REG_V0_ID, dst);
+		switch (mnemo) {
+		case PPC_I(VSLW):	gen_pslld(REG_V1_ID, dst); break;
+		case PPC_I(VSRW):	gen_psrld(REG_V1_ID, dst); break;
+		case PPC_I(VSRAW):	gen_psrad(REG_V1_ID, dst); break;
+		default:			abort();
+		}
+		if (blend) {
+			if (i > 0)
+				gen_pblendw(x86_immediate_operand(3 << (2 * i)), REG_V2_ID, REG_V3_ID);
+		}
+		else {
+			gen_pand(x86_memory_operand(lanes[i], X86_NOREG), dst);
+			if (i > 0)
+				gen_por(REG_V2_ID, REG_V3_ID);
+		}
+	}
+	gen_movdqa(REG_V3_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+// vslw, vsrw, vsraw, vrlw by multiplication: 2^n (left) or 2^(31-n)
+// (right) is made as a float and converted (2^31 comes out as
+// 0x80000000, which is right), then pmuludq gives the 64-bit products
+// of the even and the odd words. vslw takes the low halves, vrlw ORs
+// the halves, vsrw takes bits 31-62; vsraw does vsrw on x ^ sign and
+// XORs the sign back. With SS_JIT_VSHIFT=mul41, vslw is one pmulld.
+bool powerpc_jit::gen_sse_vshift_mul(int mnemo, int vD, int vA, int vB)
+{
+	static uintptr c31 = 0, one = 0, two31 = 0;
+	if (c31 == 0) {
+		c31 = gen_avx2_constant(31);
+		one = gen_avx2_constant(0x3f800000);
+		two31 = gen_avx2_constant(0x4f000000);
+	}
+	const bool left = mnemo == PPC_I(VSLW) || mnemo == PPC_I(VRLW);
+	if (left) {
+		gen_movdqa(x86_memory_operand(xPPC_VR(vB), REG_CPU_ID), REG_V1_ID);
+		gen_pand(x86_memory_operand(c31, X86_NOREG), REG_V1_ID);
+		gen_pslld(x86_immediate_operand(23), REG_V1_ID);
+		gen_paddd(x86_memory_operand(one, X86_NOREG), REG_V1_ID);
+	}
+	else {
+		gen_movdqa(x86_memory_operand(xPPC_VR(vB), REG_CPU_ID), REG_V2_ID);
+		gen_pand(x86_memory_operand(c31, X86_NOREG), REG_V2_ID);
+		gen_pslld(x86_immediate_operand(23), REG_V2_ID);
+		gen_movdqa(x86_memory_operand(two31, X86_NOREG), REG_V1_ID);
+		gen_psubd(REG_V2_ID, REG_V1_ID);
+	}
+	gen_cvttps2dq(REG_V1_ID, REG_V1_ID);
+	if (mnemo == PPC_I(VSLW) && jit_vshift_mode == VS_MUL41) {
+		gen_pmulld(x86_memory_operand(xPPC_VR(vA), REG_CPU_ID), REG_V1_ID);
+		gen_movdqa(REG_V1_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+		return true;
+	}
+	gen_movdqa(x86_memory_operand(xPPC_VR(vA), REG_CPU_ID), REG_V0_ID);
+	if (mnemo == PPC_I(VSRAW)) {
+		gen_movdqa(REG_V0_ID, REG_V3_ID);
+		gen_psrad(x86_immediate_operand(31), REG_V3_ID);
+		gen_pxor(REG_V3_ID, REG_V0_ID);
+	}
+	gen_pshufd(x86_immediate_operand(0xf5), REG_V0_ID, REG_V2_ID);
+	gen_pmuludq(REG_V1_ID, REG_V0_ID);
+	gen_pshufd(x86_immediate_operand(0xf5), REG_V1_ID, REG_V1_ID);
+	gen_pmuludq(REG_V1_ID, REG_V2_ID);
+	switch (mnemo) {
+	case PPC_I(VSLW):
+		gen_shufps(x86_immediate_operand(0x88), REG_V2_ID, REG_V0_ID);
+		break;
+	case PPC_I(VRLW):
+		gen_movdqa(REG_V0_ID, REG_V1_ID);
+		gen_shufps(x86_immediate_operand(0x88), REG_V2_ID, REG_V0_ID);
+		gen_shufps(x86_immediate_operand(0xdd), REG_V2_ID, REG_V1_ID);
+		gen_por(REG_V1_ID, REG_V0_ID);
+		break;
+	default:
+		gen_psrlq(x86_immediate_operand(31), REG_V0_ID);
+		gen_psrlq(x86_immediate_operand(31), REG_V2_ID);
+		gen_shufps(x86_immediate_operand(0x88), REG_V2_ID, REG_V0_ID);
+		break;
+	}
+	gen_pshufd(x86_immediate_operand(0xd8), REG_V0_ID, REG_V0_ID);
+	if (mnemo == PPC_I(VSRAW))
+		gen_pxor(REG_V3_ID, REG_V0_ID);
+	gen_movdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+// vsplth: pshuflw or pshufhw from memory, then pshufd
+bool powerpc_jit::gen_sse2_vsplth_lw(int mnemo, int vD, int UIMM, int vB)
+{
+	const int h = ev_mixed::half_element(UIMM & 7);
+	if (h < 4) {
+		gen_pshuflhw(x86_immediate_operand((h & 3) * 0x55), x86_memory_operand(xPPC_VR(vB), REG_CPU_ID), REG_V0_ID);
+		gen_pshufd(x86_immediate_operand(0x00), REG_V0_ID, REG_V0_ID);
+	}
+	else {
+		gen_pshufhw(x86_immediate_operand((h & 3) * 0x55), x86_memory_operand(xPPC_VR(vB), REG_CPU_ID), REG_V0_ID);
+		gen_pshufd(x86_immediate_operand(0xaa), REG_V0_ID, REG_V0_ID);
+	}
+	gen_movdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
+	return true;
+}
+
+// vspltb: the byte's word by movd, the byte moved to the bottom, and
+// pshufb by a zero mask (no constant to load)
+bool powerpc_jit::gen_ssse3_vspltb_zero(int mnemo, int vD, int UIMM, int vB)
+{
+	const int off = ev_mixed::byte_element(UIMM & 15);
+	// zero2: four bytes from the byte on (up to three past vB's end,
+	// still in the registers), so the byte is first and needs no shift
+	if (jit_vspltb_unaligned)
+		gen_movd_lx(x86_memory_operand(xPPC_VR(vB) + off, REG_CPU_ID), REG_V0_ID);
+	else {
+		gen_movd_lx(x86_memory_operand(xPPC_VR(vB) + (off & ~3), REG_CPU_ID), REG_V0_ID);
+		if (off & 3)
+			gen_psrld(x86_immediate_operand(8 * (off & 3)), REG_V0_ID);
+	}
+	gen_pxor(REG_V1_ID, REG_V1_ID);
+	gen_insn(X86_INSN_SSE_3P, X86_SSSE3_PSHUFB, REG_V1_ID, REG_V0_ID);
+	gen_movdqa(REG_V0_ID, x86_memory_operand(xPPC_VR(vD), REG_CPU_ID));
 	return true;
 }
 #endif

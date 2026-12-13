@@ -712,6 +712,21 @@ private:
 	void gen_ssse3_arith(int op1, int op2, x86_immediate_operand const & imm, x86_memory_operand const & mem, int d)
 		{ GEN_CODE(_SSSE3Limr(op1, op2, imm.value, mem.MD, mem.MB, mem.MI, mem.MS, d)); }
 
+public:
+
+	// SSE4.1: pmulld (66 0f 38 40), pblendw (66 0f 3a 0e ib)
+	void gen_pmulld(int s, int d)
+		{ gen_ssse3_arith(0x38, 0x40, s, d); }
+	void gen_pmulld(x86_memory_operand const & mem, int d)
+		{ gen_ssse3_arith(0x38, 0x40, mem, d); }
+	void gen_pblendw(x86_immediate_operand const & imm, int s, int d)
+		{ gen_ssse3_arith(0x3a, 0x0e, imm, s, d); }
+	// SSE2: cvttps2dq (f3 0f 5b); SSE: shufps (0f c6 ib)
+	void gen_cvttps2dq(int s, int d)
+		{ gen_sse_arith(0xf3, 0x5b, s, d); }
+	void gen_shufps(x86_immediate_operand const & imm, int s, int d)
+		{ GEN_CODE(__SSELirr(0xc6, imm.value, s, d)); }
+
 };
 
 enum {
