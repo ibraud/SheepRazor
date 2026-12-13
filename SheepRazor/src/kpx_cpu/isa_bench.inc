@@ -387,6 +387,10 @@ public:
 		static const uint32 vshift_xo[8] = { 388, 644, 900, 132, 324, 772, 452, 1036 };
 		g_vxs vshift = { vshift_xo };
 		add_op("op-vshift", false, false, vshift);
+		// vaddubs, vaddshs, vadduws, vsubsws, vsububs, vaddsbs, vsubuhs, vaddsws
+		static const uint32 vsat_xo[8] = { 512, 832, 640, 1920, 1536, 768, 1600, 896 };
+		g_vxs vsat = { vsat_xo };
+		add_op("op-vsat", false, false, vsat);
 
 		const char *secs_env = getenv("SS_BENCH_SECS");
 		const double secs = secs_env && *secs_env ? atof(secs_env) : 0;

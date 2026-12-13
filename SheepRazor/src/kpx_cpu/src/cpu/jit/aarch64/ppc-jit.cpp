@@ -4716,19 +4716,27 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 1282: /* vavgsb — EXCLUDED until signed average encoding/lane order is verified */
 		case 1346: /* vavgsh — EXCLUDED until signed average encoding/lane order is verified */
 		case 1410: /* vavgsw — EXCLUDED until signed average encoding/lane order is verified */
-		case 512:  /* vaddubs — EXCLUDED: native path does not update VSCR.SAT */
-		case 576:  /* vadduhs — EXCLUDED: native path does not update VSCR.SAT */
-		case 640:  /* vadduws — EXCLUDED: native path does not update VSCR.SAT */
-		case 768:  /* vaddsbs — EXCLUDED: native path does not update VSCR.SAT */
-		case 832:  /* vaddshs — EXCLUDED: native path does not update VSCR.SAT */
-		case 896:  /* vaddsws — EXCLUDED: native path does not update VSCR.SAT */
-		case 1536: /* vsububs — EXCLUDED: native path does not update VSCR.SAT */
-		case 1600: /* vsubuhs — EXCLUDED: native path does not update VSCR.SAT */
-		case 1664: /* vsubuws — EXCLUDED: native path does not update VSCR.SAT */
-		case 1792: /* vsubsbs — EXCLUDED: native path does not update VSCR.SAT */
-		case 1856: /* vsubshs — EXCLUDED: native path does not update VSCR.SAT */
-		case 1920: /* vsubsws — EXCLUDED: native path does not update VSCR.SAT */
 			return false;
+		/* The saturating adds and subtracts: vaddsbs, vaddshs, vaddsws,
+		 * vaddubs, vadduhs, vadduws (AltiVec PEM, pp. 6-32 to 6-34, 6-36,
+		 * 6-38, 6-40), vsubsbs, vsubshs, vsubsws, vsububs, vsubuhs, vsubuws
+		 * (pp. 6-157 to 6-159, 6-161, 6-163, 6-165): the result clamped to
+		 * the element's range, and SAT set when a lane is clamped. SQADD,
+		 * UQADD, SQSUB and UQSUB clamp the same way; a lane's clamped result
+		 * differs from the wrapped one exactly when it was clamped, since the
+		 * true result is then out of range by less than the range's size. */
+		case 512: case 576: case 640: case 768: case 832: case 896:
+		case 1536: case 1600: case 1664: case 1792: case 1856: case 1920: {
+			const uint32_t size = (vxo >> 6) & 3;			/* 0 bytes, 1 halfwords, 2 words */
+			const bool sgn = vxo & 256, sub = vxo & 1024;
+			emit_load_vr(0, va); emit_load_vr(1, vb);
+			emit32((sgn ? 0x4E200C00 : 0x6E200C00) | (sub ? 0x2000 : 0) | (size << 22) | (1 << 16) | (0 << 5) | 2);	/* SQADD, UQADD, SQSUB or UQSUB v2, v0, v1 */
+			emit32((sub ? 0x6E208400 : 0x4E208400) | (size << 22) | (1 << 16) | (0 << 5) | 3);	/* SUB or ADD v3, v0, v1 */
+			emit32(0x6E201C00 | (2 << 16) | (3 << 5) | 3);			/* EOR v3.16b, v3.16b, v2.16b */
+			emit_vsat(3);
+			emit_store_vr(2, vd);
+			return true;
+		}
 		/* vmrghb, vmrghh, vmrghw, vmrglb, vmrglh, vmrglw (AltiVec PEM,
 		 * pp. 6-89 to 6-94): vD takes elements of vA and vB in turn, from
 		 * the high (first) or the low half. In a VR in regs, word element e
