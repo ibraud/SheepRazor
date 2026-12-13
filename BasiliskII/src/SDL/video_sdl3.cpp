@@ -3911,6 +3911,9 @@ void VideoOverlayMakeKey(void)
 	if (sdl_window)
 		seamless_window_make_key(sdl_window);
 }
+#else
+// No desktop mode on other hosts (seamless_host.cpp calls it all the same)
+void VideoOverlayMakeKey(void) {}
 #endif
 
 static void seamless_tick(void)
