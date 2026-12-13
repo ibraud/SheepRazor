@@ -1659,10 +1659,29 @@ static void emit_call_fp_mem_helper(int ea_reg, uint32_t fpr, bool is_double, vo
 	emit32(0xD63F0000 | (RTMP4 << 5));
 }
 
+static bool jit_add_load_single_fixup(uint32_t *branch, uint32_t *back);
+
+/* lfs's result for a word in W1 that is a NaN, into D0: the word's bits, widened, as the interpreter's
+ * fp_load_single_convert does (FCVT would quiet a signalling NaN, and set
+ * FPSR.IOC). Clobbers x2 and x3. */
+static void emit_load_single_special(void) {
+	emit32(0xD3400000 | (35 << 16) | (22 << 10) | (RTMP1 << 5) | RTMP2);     /* UBFIZ X2,X1,#29,#23 */
+	emit32(0xB2400000 | (12 << 16) | (10 << 10) | (RTMP2 << 5) | RTMP2);     /* ORR X2,X2,#0x7FF0000000000000 */
+	emit32(0x53007C00 | (31 << 16) | (RTMP1 << 5) | RTMP3);                  /* LSR W3,W1,#31 */
+	emit32(0xAA000000 | (RTMP3 << 16) | (63 << 10) | (RTMP2 << 5) | RTMP2);  /* ORR X2,X2,X3,LSL #63 */
+	emit32(0x9E670000 | (RTMP2 << 5) | 0);                                   /* FMOV D0,X2 */
+}
+
 /* lfs and lfd, all forms, EA in ea_reg: inline where lwz is (the regions
  * mapped one to one), else the C helper, which also reads memory mapped
- * since and leaves frD alone where nothing is mapped. lfs widens with
- * FCVT, as the interpreter's C does. Clobbers x0-x4, x16 and D0. */
+ * since and leaves frD alone where nothing is mapped. lfs widens with FCVT,
+ * except for a NaN, which goes to a fix-up after the block's
+ * last exit (see jit_nan_fixups) and is widened by its bits there, so that
+ * a signalling NaN stays one (32-bit PowerPC Programming Environments
+ * Manual, section D.6). The test is FCMP S0,S0, which sets FPSR.IOC for a
+ * signalling NaN; nothing reads IOC (FP_HOST_FLAGS leaves FE_INVALID out,
+ * and the invalid-operation bits come from the operands' bits). Clobbers
+ * x0-x4, x16 and D0. */
 static void emit_fp_load(int ea_reg, uint32_t fpr, bool is_double) {
 	uint32_t *valid_locs[12] = {0};
 	int valid_count = 0;
@@ -1680,7 +1699,16 @@ static void emit_fp_load(int ea_reg, uint32_t fpr, bool is_double) {
 		emit_guest_ldr(4, ea_reg, RTMP1);
 		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1);                               /* REV W1,W1 */
 		emit32(0x1E270000 | (RTMP1 << 5) | 0);                                   /* FMOV S0,W1 */
+		emit32(0x1E202000 | (0 << 16) | (0 << 5));                                /* FCMP S0,S0 */
+		uint32_t *special = jit_code_ptr; emit32(0);                             /* B.VS fix-up */
 		emit32(0x1E22C000 | (0 << 5) | 0);                                        /* FCVT D0,S0 */
+		if (!jit_add_load_single_fixup(special, jit_code_ptr)) {
+			/* No room for a fix-up: the special case in line */
+			uint32_t *store = jit_code_ptr; emit32(0);                           /* B store */
+			patch_cond_to_here(special, 6);                                       /* B.VS here */
+			emit_load_single_special();
+			patch_bcond(store, 14, jit_code_ptr);
+		}
 		emit_store_fpr(0, fpr);
 	}
 	patch_bcond(done, 14, jit_code_ptr);
@@ -1858,19 +1886,39 @@ static void emit_fprf_update(bool single) {
  * to a fix-up after the block's last exit, which picks the NaN again (D0
  * stays the host's default NaN when no operand is one), makes it quiet,
  * rounds it to single for the single forms and branches back past the
- * rounding and the negation, which a NaN does not get. */
+ * rounding and the negation, which a NaN does not get. lfs's NaNs come here
+ * too (see emit_fp_load). */
 enum { JIT_NAN_FIXUP_MAX_WORDS = 12 };	/* three operands, single */
 static struct {
 	uint32_t *branch;	/* the B.VS */
 	uint32_t *back;		/* where the fix-up returns */
 	uint8_t reg[3];		/* D registers holding frA, frB, frC; 0 for none */
 	bool single;
+	bool load_single;	/* lfs: the word, in W1, is a NaN */
 } jit_nan_fixups[512];
 static int jit_n_nan_fixups;	/* pending in the block being compiled */
+
+static bool jit_add_load_single_fixup(uint32_t *branch, uint32_t *back) {
+	if (jit_n_nan_fixups >= (int)(sizeof(jit_nan_fixups) / sizeof(jit_nan_fixups[0])))
+		return false;
+	const int n = jit_n_nan_fixups++;
+	jit_nan_fixups[n].branch = branch;
+	jit_nan_fixups[n].back = back;
+	jit_nan_fixups[n].reg[0] = jit_nan_fixups[n].reg[1] = jit_nan_fixups[n].reg[2] = 0;
+	jit_nan_fixups[n].single = false;
+	jit_nan_fixups[n].load_single = true;
+	return true;
+}
 
 /* The pending fix-ups, here: after the block's last exit */
 static void emit_nan_fixups(void) {
 	for (int i = 0; i < jit_n_nan_fixups; i++) {
+		if (jit_nan_fixups[i].load_single) {
+			patch_cond_to_here(jit_nan_fixups[i].branch, 6);		/* B.VS here */
+			emit_load_single_special();
+			emit32(0x14000000 | ((uint32_t)(jit_nan_fixups[i].back - jit_code_ptr) & 0x3FFFFFF));	/* B back */
+			continue;
+		}
 		patch_cond_to_here(jit_nan_fixups[i].branch, 6);			/* B.VS here */
 		for (int k = 2; k >= 0; k--) {	/* frC, frB, frA: the earliest NaN wins */
 			const uint32_t r = jit_nan_fixups[i].reg[k];
@@ -1944,6 +1992,7 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 	jit_nan_fixups[n].reg[1] = rb;
 	jit_nan_fixups[n].reg[2] = rc;
 	jit_nan_fixups[n].single = single;
+	jit_nan_fixups[n].load_single = false;
 	emit_fprf_from_d0(single && !negate);
 	emit_store_fpr(0, frd);
 	return true;

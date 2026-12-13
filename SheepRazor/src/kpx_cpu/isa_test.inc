@@ -1773,6 +1773,7 @@ struct isa_tester {
 	}
 
 	int coverage();
+	int check_snan_loads(const bool *legs, uint32 code, uint32 win);
 	int main(const char *mode_name);
 };
 
@@ -1928,6 +1929,76 @@ static std::string isa_line_text(const isa_line &l)
 // each op
 enum { ISA_SLOT = 0x400, ISA_ALONE = 0x100, ISA_LONG = 0x280 };
 
+// lfs+mffs: lfs or lfsx of a signalling NaN, then mffs, on every leg. The
+// load widens the word by its bits, keeping the NaN signalling, and changes
+// no FPSCR bit (32-bit PowerPC Programming Environments Manual, section
+// D.6), so mffs and the FPSCR afterwards give the FPSCR from before. The
+// expected values are worked out here, not taken from the baseline. Also
+// a check that a host-side test for the NaN leaves no host flag behind
+// for the FPSCR. Returns the cases that fail.
+int isa_tester::check_snan_loads(const bool *legs, uint32 code, uint32 win)
+{
+	static const uint32 snans[] = { 0x7f800001, 0xff800001, 0x7fa00000, 0xffbfffff };
+	// Self-consistent: VX and FEX as their causes and enables say
+	static const uint32 fpscrs[] = {
+		0x00000000, 0x00000080, 0x000000f8, 0x82064001, 0xc2064008, 0xa1071003, 0xe1071083,
+	};
+	const uint32 ea = win + 0x40;
+	const uint32 loads[2] = {
+		(48u << 26) | (1 << 21) | (3 << 16),					// lfs f1,0(r3)
+		(31u << 26) | (1 << 21) | (3 << 16) | (4 << 11) | (535 << 1),	// lfsx f1,r3,r4
+	};
+	const uint32 mffs = (63u << 26) | (2 << 21) | (583 << 1);	// mffs f2
+	int failed = 0, n = 0;
+	for (int li = 0; li < 2; li++) {
+		// [load, mffs], and the same inside a longer block
+		const uint32 alone = code, longer = code + ISA_LONG;
+		for (uint32 a = 0; a < ISA_SLOT; a += 4)
+			WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+		WriteMacInt32(alone, loads[li]);
+		WriteMacInt32(alone + 4, mffs);
+		const uint32 seq[] = { ISA_OR(3), ISA_FMR(1), loads[li], mffs, ISA_CROR(2), ISA_CROR(26) };
+		for (int i = 0; i < ISA_N(seq); i++)
+			WriteMacInt32(longer + 4 * i, seq[i]);
+		flush();
+		for (int l = 0; l < LEG_COUNT; l++) {
+			if (!legs[l])
+				continue;
+			const bool lone = l == LEG_INTERP || l == LEG_JIT;
+			const uint32 routine = lone ? alone : longer, end = routine + (lone ? 8 : 4 * ISA_N(seq));
+			for (int s = 0; s < ISA_N(snans); s++)
+				for (int f = 0; f < ISA_N(fpscrs); f++) {
+					n++;
+					select_jit(jit_avail && l >= LEG_JIT);
+					for (int i = 0; i < 32; i++)
+						cpu->fpr_dw(i) = 0x3ff0000000000000ULL + i;
+					cpu->gpr(3) = li ? win : ea;
+					cpu->gpr(4) = li ? ea - win : 0;
+					cpu->fpscr() = fpscrs[f];
+					fesetround(isa_fe_modes[fpscrs[f] & 3]);
+					feclearexcept(FE_ALL_EXCEPT);
+					WriteMacInt32(ea, snans[s]);
+					cpu->execute(routine);
+					const uint64 f1 = cpu->fpr_dw(1), f2 = cpu->fpr_dw(2);
+					const uint32 after = cpu->fpscr();
+					if (cpu->pc() == end && f1 == isa_s2d(snans[s]) && f2 == fpscrs[f] && after == fpscrs[f])
+						continue;
+					if (failed++ < 8)
+						fprintf(stderr, "ISA-TEST: FAIL lfs+mffs %s, %s of %08x with fpscr %08x: f1 %08x%08x (want %08x%08x), "
+								"mffs %08x%08x, fpscr after %08x, pc %08x (want %08x)\n",
+								isa_leg_names[l], li ? "lfsx" : "lfs", snans[s], fpscrs[f],
+								(uint32)(f1 >> 32), (uint32)f1, (uint32)(isa_s2d(snans[s]) >> 32), (uint32)isa_s2d(snans[s]),
+								(uint32)(f2 >> 32), (uint32)f2, after, cpu->pc(), end);
+				}
+		}
+	}
+	for (uint32 a = 0; a < ISA_SLOT; a += 4)
+		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+	flush();
+	fprintf(stderr, "ISA-TEST: lfs+mffs: %d cases, %d fail\n", n, failed);
+	return failed;
+}
+
 int isa_tester::main(const char *mode_name)
 {
 	enum { CHECK, RECORD, DUMP } mode;
@@ -2073,6 +2144,9 @@ int isa_tester::main(const char *mode_name)
 			return 2;
 		}
 	}
+
+	const int seq_fails = mode != DUMP && (!only || isa_glob_list(only, "lfs+mffs"))
+		? check_snan_loads(legs, code, win) : 0;
 
 	isa_lines got[LEG_COUNT];
 	std::vector<isa_detail> details;
@@ -2374,6 +2448,10 @@ int isa_tester::main(const char *mode_name)
 			fprintf(stderr, "ISA-TEST: %d faults in the test itself; nothing recorded\n", errors);
 			return 2;
 		}
+		if (seq_fails) {
+			fprintf(stderr, "ISA-TEST: lfs+mffs fails on the interpreter; nothing recorded\n");
+			return 1;
+		}
 		isa_lines old, out;
 		const bool had = isa_read_lines(file, old);
 		if (only)
@@ -2414,7 +2492,7 @@ int isa_tester::main(const char *mode_name)
 		fprintf(stderr, "ISA-TEST: cannot read %s\n", file);
 		return 2;
 	}
-	int fails = 0;
+	int fails = seq_fails;
 	bool hint = false;
 	for (int l = 0; l < LEG_COUNT; l++) {
 		if (!legs[l] || l == LEG_INTERP_BLOCK)

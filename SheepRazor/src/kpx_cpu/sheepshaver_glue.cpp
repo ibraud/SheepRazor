@@ -1028,12 +1028,23 @@ extern "C" void sheepshaver_jit_safe_store_reversed(uint32 ea, uint32 value, uin
 	sheepshaver_jit_note_store(ea, access_size);
 }
 
+// By bits, as the interpreter's fp_load_single_convert (ppc-execute.hpp):
+// a signalling NaN stays signalling, where the host's conversion quiets it
 static uint64 sheepshaver_jit_fp_load_single_convert(uint32 v)
 {
-	union { uint32 i; float f; double d; uint64 j; } x;
-	x.i = v;
-	x.d = (double)x.f;
-	return x.j;
+	const uint64 sign = (uint64)(v & 0x80000000) << 32;
+	const uint32 exp = (v >> 23) & 0xff;
+	const uint32 frac = v & 0x007fffff;
+	if (exp == 0) {
+		if (frac == 0)
+			return sign;
+		const int shift = __builtin_clz(frac) - 8;
+		return sign | ((uint64)(1023 - 126 - shift) << 52) |
+			((uint64)((frac << shift) & 0x007fffff) << 29);
+	}
+	if (exp == 0xff)
+		return sign | UVAL64(0x7ff0000000000000) | ((uint64)frac << 29);
+	return sign | ((uint64)(exp + 1023 - 127) << 52) | ((uint64)frac << 29);
 }
 
 static uint32 sheepshaver_jit_fp_store_single_convert(uint64 v)

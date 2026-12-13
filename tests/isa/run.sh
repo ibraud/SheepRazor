@@ -52,15 +52,20 @@ esac
 [ -x "$bin" ] || { echo "run.sh: no emulator at $bin (--bin)" >&2; exit 2; }
 case "${jit:-on}" in on) jit=true ;; off) jit=false ;; esac
 
-# A VM folder with prefs only
+# A VM folder with prefs only, and an empty folder beside it for the
+# shared folder, which would otherwise be the host's root
 vm="$(mktemp -d "${TMPDIR:-/tmp}/isa.XXXXXX")/isa.sheepvm"
 mkdir "$vm"
 trap 'rm -rf "$(dirname "$vm")"' EXIT
+share="$(dirname "$vm")/share"
+mkdir "$share"
+[ "$host" = windows ] && share="$(cygpath -m "$share")"
 cat > "$vm/prefs" <<EOF
 ramsize 268435456
 jit $jit
 nogui true
 nosound true
+extfs $share
 EOF
 
 # The VM: a folder, or on Windows its prefs file. The test opens no
