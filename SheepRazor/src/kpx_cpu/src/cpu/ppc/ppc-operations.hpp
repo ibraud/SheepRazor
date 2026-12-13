@@ -151,12 +151,17 @@ static inline double fp_nan_result(double a, double b, double c) {	// frA, frB, 
 // -(x * y) - z and gives +0 there instead; the volatile stops that.
 static inline double fp_negate_rounded(double v) { volatile double r = v; return -r; }
 
-// x = frA, y = frB (frC for fmul); the single forms round this result
+// x = frA, y = frB (frC for fmul); the single forms round this result.
+// raw() leaves a NaN result as the host gave it, for callers that do not
+// keep NaNs.
 #define DEFINE_FP_OP2(NAME, EXPR)													\
 struct op_##NAME {																\
 	static inline double apply(double x, double y) {							\
 		const double v = EXPR;													\
 		return fp_is_nan(v) ? fp_nan_result(x, y, 0.0) : v;						\
+	}																			\
+	static inline double raw(double x, double y) {								\
+		return EXPR;															\
 	}																			\
 }
 
@@ -166,6 +171,10 @@ struct op_##NAME {																\
 	static inline double apply(double x, double y, double z) {					\
 		const double v = FUSED;													\
 		return fp_is_nan(v) ? NAN_RESULT : RESULT;								\
+	}																			\
+	static inline double raw(double x, double y, double z) {					\
+		const double v = FUSED;													\
+		return RESULT;															\
 	}																			\
 }
 

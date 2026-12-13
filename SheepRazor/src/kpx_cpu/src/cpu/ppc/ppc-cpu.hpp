@@ -489,6 +489,8 @@ private:
 	void execute_divide(uint32 opcode);
 	template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc, bool FPSCR >
 	void execute_fp_arith(uint32 opcode);
+	template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc >
+	void execute_fp_arith_full(uint32 opcode, double a, double b, double c);
  	template< class OP, class RA, class RB, bool LD, int SZ, bool UP, bool RX >
 	void execute_loadstore(uint32 opcode);
 	template< class RA, class DP, bool LD >

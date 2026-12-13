@@ -738,6 +738,22 @@ static inline bool fp_exception_suppresses(uint32 x, uint32 fpscr)
 		   ((x & PPC_FPSCR_ZX) && FPSCR_ZE_field::test(fpscr));
 }
 
+// The operation as the host computes it, NaNs left as they come: for the
+// usual case below, which takes no NaN result
+template< class OP >
+struct op_fp_raw {
+	static inline double apply(double x, double y) { return OP::raw(x, y); }
+	static inline double apply(double x, double y, double z) { return OP::raw(x, y, z); }
+};
+template< class OP, class RA, class RB, class RC, bool RAW = (fp_check_filter<OP>::value != 0) >
+struct fp_usual_compute {
+	static inline double apply(double a, double b, double c) { return op_apply<double, op_fp_raw<OP>, RA, RB, RC>::apply(a, b, c); }
+};
+template< class OP, class RA, class RB, class RC >
+struct fp_usual_compute<OP, RA, RB, RC, false> {
+	static inline double apply(double a, double b, double c) { return op_apply<double, OP, RA, RB, RC>::apply(a, b, c); }
+};
+
 template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc, bool FPSCR >
 void powerpc_cpu::execute_fp_arith(uint32 opcode)
 {
@@ -755,6 +771,44 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 		return;
 	}
 
+	// The usual case, kept short: no invalid operation or zero divide can
+	// occur, and the result is a normal number that one rounding gives.
+	// For the single-precision instructions, a double result between
+	// 2^-125 and 2^127 that is not halfway between two singles (see
+	// fp_round_single). Anything else goes through execute_fp_arith_full,
+	// which computes the operation again.
+	if (!fp_is_estimate<OP>::value && !fp_may_except<OP>(a, b, c)) {
+		const uint32 kind = fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0);
+		const double v = fp_usual_compute<OP, RA, RB, RC>::apply(a, b, c);
+		union { double d; uint64 i; } u;
+		u.d = v;
+		const uint64 m = u.i << 1;
+		const bool usual = (kind & PPC_FP_SINGLE) ?
+			m - (UVAL64(1023 - 125) << 53) < (UVAL64(127 + 125) << 53) && (u.i & 0x1fffffff) != 0x10000000 :
+			m - (UVAL64(1) << 53) < (UVAL64(0x7fe) << 53);
+		if (usual) {
+			FP d;
+			if (kind & PPC_FP_SINGLE)
+				d = fp_negates_single<OP>::value ? -(double)(float)v : (float)v;
+			else
+				d = v;
+			fp_note(kind, a, b, c);
+			const bool negative = (u.i >> 63) ^ fp_negates_single<OP>::value;
+			fpscr() = (fpscr() & ~FPSCR_FPRF_field::mask()) |
+				(negative ? FPSCR_FPRF_FL_field::mask() : FPSCR_FPRF_FG_field::mask());
+			if (Rc::test(opcode))
+				record_cr1();
+			RD::set(this, opcode, d);
+			increment_pc(4);
+			return;
+		}
+	}
+	execute_fp_arith_full<FP, OP, RD, RA, RB, RC, Rc>(opcode, a, b, c);
+}
+
+template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc >
+void __attribute__((noinline)) powerpc_cpu::execute_fp_arith_full(uint32 opcode, double a, double b, double c)
+{
 	// Invalid operations and zero divides are found before the operation
 	uint32 x = fp_may_except<OP>(a, b, c) ? op_apply<uint32, fp_exception_condition<OP>, RA, RB, RC>::apply(a, b, c) : 0;
 	const bool suppressed = x && fp_exception_suppresses(x, fpscr());
