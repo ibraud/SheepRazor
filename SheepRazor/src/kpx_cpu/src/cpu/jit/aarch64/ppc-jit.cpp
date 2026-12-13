@@ -2205,11 +2205,20 @@ static void emit_vec_elem_ldst(uint32_t op, uint32_t size, bool store) {
 		jit_vr_flushed &= ~(1u << vr);
 }
 
+/* Each byte lane L of vq gets the number of the byte element it holds in
+ * regs, L ^ 3: from the first, 3, 2, 1, 0, 7, 6, 5, 4, then those 8 more.
+ * Clobbers x1 and x2. */
+static void emit_byte_lanes(int q) {
+	emit_load_imm64(RTMP1, 0x0405060700010203ULL);
+	emit32(0xB205C000 | (RTMP1 << 5) | RTMP2);                    /* ORR X2,X1,#0x0808080808080808 */
+	emit32(0x9E670000 | (RTMP1 << 5) | q);                        /* FMOV Dq,X1 */
+	emit32(0x4E181C00 | (RTMP2 << 5) | q);                        /* INS Vq.D[1],X2 */
+}
+
 /* lvsl and lvsr: byte element i of vD is sh + i, where sh is EA & 15 for
  * lvsl and 16 - (EA & 15) for lvsr, EA = (rA|0) + rB (AltiVec PEM, 6-18
- * and 6-20); nothing is read. In regs byte element i lies at i ^ 3, so the
- * bytes of the low half, from the first, are 3, 2, 1, 0, 7, 6, 5, 4, and
- * those of the high half 8 more. Clobbers x0-x2, v0 and v1. */
+ * and 6-20); nothing is read. In regs byte element i lies at i ^ 3, so
+ * lane L gets (L ^ 3) + sh. Clobbers x0-x2, v0 and v1. */
 static void emit_vec_lvs(uint32_t op, bool left) {
 	const uint32_t ra = PPC_RA(op), rb = PPC_RB(op), vd = PPC_RD(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
@@ -2219,10 +2228,7 @@ static void emit_vec_lvs(uint32_t op, bool left) {
 		emit_load_imm32(RTMP1, 16);
 		emit32(0x4B000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* SUB W0,W1,W0 */
 	}
-	emit_load_imm64(RTMP1, 0x0405060700010203ULL);
-	emit32(0xB205C000 | (RTMP1 << 5) | RTMP2);                    /* ORR X2,X1,#0x0808080808080808 */
-	emit32(0x9E670000 | (RTMP1 << 5) | 0);                        /* FMOV D0,X1 */
-	emit32(0x4E181C00 | (RTMP2 << 5) | 0);                        /* INS V0.D[1],X2 */
+	emit_byte_lanes(0);
 	emit32(0x4E010C00 | (RTMP0 << 5) | 1);                        /* DUP V1.16B,W0 */
 	emit32(0x4E218400);                                           /* ADD V0.16B,V0.16B,V1.16B */
 	emit_store_vr(0, vd);
@@ -4635,20 +4641,38 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 514: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E206C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminub UMIN.16B */
 		case 578: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E606C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminuh UMIN.8H */
 		case 642: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA06C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminuw UMIN.4S */
-		case 260: /* vslb — EXCLUDED: hardcoded encoding is SRSHL, not logical USHL */
-		case 324: /* vslh — EXCLUDED: hardcoded encoding is SRSHL, not logical USHL */
-		case 388: /* vslw — EXCLUDED: hardcoded encoding is SRSHL, not logical USHL */
-		case 516: /* vsrb — EXCLUDED: hardcoded encoding is SSHL, not logical right shift */
-		case 580: /* vsrh — EXCLUDED: hardcoded encoding is NEG+SSHL, not logical right shift */
-		case 644: /* vsrw — EXCLUDED: hardcoded encoding is NEG+SSHL, not logical right shift */
-		case 772: /* vsrab — EXCLUDED until arithmetic-shift signedness/count semantics are explicitly proven */
-		case 836: /* vsrah — EXCLUDED until arithmetic-shift signedness/count semantics are explicitly proven */
-		case 900: /* vsraw — EXCLUDED until arithmetic-shift signedness/count semantics are explicitly proven */
-			return false;
-		case 4:   /* vrlb — EXCLUDED: rotate-left was mapped to shift */
-		case 68:  /* vrlh — EXCLUDED: rotate-left was mapped to shift */
-		case 132: /* vrlw — EXCLUDED: rotate-left was mapped to shift */
-			return false;
+		/* The element shifts and rotates: vslb, vslh, vslw (AltiVec PEM,
+		 * pp. 6-135, 6-137, 6-139), vsrb, vsrh, vsrw (pp. 6-151, 6-152,
+		 * 6-154), vsrab, vsrah, vsraw (pp. 6-148 to 6-150), vrlb, vrlh, vrlw
+		 * (pp. 6-129 to 6-131). Each element of vA moves by the low 3, 4 or
+		 * 5 bits of the same element of vB. USHL and SSHL shift each element
+		 * by the low byte of the same element of the second source, read as
+		 * signed: left when positive, right when negative, and USHL gives 0
+		 * for a shift of the element's size or more either way. So the count
+		 * is masked in every byte, then negated for a right shift. A rotate
+		 * is v << n | v >> (size - n): ORN of n with the mask gives n - size
+		 * in the low byte, and for n = 0 that right shift gives 0. */
+		case 260: case 324: case 388: case 516: case 580: case 644:
+		case 772: case 836: case 900: case 4: case 68: case 132: {
+			const uint32_t size = (vxo >> 6) & 3;			/* 0 bytes, 1 halfwords, 2 words */
+			const uint32_t kind = vxo >> 8;				/* 0 rotate, 1 left, 2 right, 3 algebraic right */
+			const uint32_t mask = (8u << size) - 1;
+			emit_load_vr(0, va); emit_load_vr(1, vb);
+			emit32(0x4F00E400 | (mask << 5) | 2);					/* MOVI v2.16b, #mask */
+			emit32(0x4E201C00 | (2 << 16) | (1 << 5) | 1);			/* AND v1.16b, v1.16b, v2.16b */
+			if (kind == 0) {
+				emit32(0x4EE01C00 | (2 << 16) | (1 << 5) | 3);		/* ORN v3.16b, v1.16b, v2.16b */
+				emit32(0x6E204400 | (size << 22) | (1 << 16) | (0 << 5) | 4);	/* USHL v4, v0, v1 */
+				emit32(0x6E204400 | (size << 22) | (3 << 16) | (0 << 5) | 0);	/* USHL v0, v0, v3 */
+				emit32(0x4EA01C00 | (4 << 16) | (0 << 5) | 0);		/* ORR v0.16b, v0.16b, v4.16b */
+			} else {
+				if (kind >= 2)
+					emit32(0x6E20B800 | (1 << 5) | 1);				/* NEG v1.16b, v1.16b */
+				emit32((kind == 3 ? 0x4E204400 : 0x6E204400) | (size << 22) | (1 << 16) | (0 << 5) | 0);	/* SSHL or USHL v0, v0, v1 */
+			}
+			emit_store_vr(0, vd);
+			return true;
+		}
 		case 524: {
 			static const uint8_t lane_map[16] = { 3,2,1,0, 7,6,5,4, 11,10,9,8, 15,14,13,12 };
 			uint32_t idx = lane_map[va & 15]; /* source is V16QIm/ev_mixed */
@@ -4793,11 +4817,56 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 654: /* vupklsb — EXCLUDED: hardcoded encoding is XTN2, not signed unpack/widen */
 		case 718: /* vupklsh — EXCLUDED: hardcoded encoding is XTN2, not signed unpack/widen */
 			return false;
-		case 452:  /* vsl — EXCLUDED: whole-vector bit shift was mapped to byte extract */
-		case 708:  /* vsr — EXCLUDED: whole-vector bit shift was mapped to per-byte shift */
-		case 1036: /* vslo — EXCLUDED: octet shift needs exact byte-count semantics */
-		case 1100: /* vsro — EXCLUDED: octet shift needs exact byte-count semantics */
-			return false;
+		case 452: case 708: {
+			/* vsl, vsr (AltiVec PEM, pp. 6-134, 6-147): vA, all 128 bits,
+			 * shifted left or right by sh, the low 3 bits of vB's last byte
+			 * (byte element 15, at +12 in regs; the manual leaves vD undefined
+			 * when the other bytes differ, and the interpreter reads only that
+			 * one). Word w of vD is word w of vA shifted by sh, ORed with the
+			 * next word (vsl) or the one before (vsr) shifted by 32 - sh the
+			 * other way; EXT with zero gives that neighbour in lane w, and for
+			 * sh = 0 its shift by 32 gives 0. */
+			const bool left = vxo == 452;
+			emit32(0x39400000 | ((PPCR_VR(vb) + 12) << 10) | (RSTATE << 5) | RTMP1);	/* LDRB w1, vB's byte element 15 */
+			emit32(0x12000800 | (RTMP1 << 5) | RTMP1);				/* AND w1, w1, #7 */
+			emit32(0x51008000 | (RTMP1 << 5) | RTMP2);				/* SUB w2, w1, #32 */
+			if (!left) {
+				emit32(0x4B0003E0 | (RTMP1 << 16) | RTMP1);			/* NEG w1, w1 */
+				emit32(0x4B0003E0 | (RTMP2 << 16) | RTMP2);			/* NEG w2, w2 */
+			}
+			emit32(0x4E040C00 | (RTMP1 << 5) | 1);					/* DUP v1.4s, w1 */
+			emit32(0x4E040C00 | (RTMP2 << 5) | 2);					/* DUP v2.4s, w2 */
+			emit_load_vr(0, va);
+			emit32(0x6F00E404);										/* MOVI v4.2d, #0 */
+			if (left)
+				emit32(0x6E000000 | (4 << 16) | (4 << 11) | (0 << 5) | 3);	/* EXT v3, v0, v4, #4: lane w = word w + 1 */
+			else
+				emit32(0x6E000000 | (0 << 16) | (12 << 11) | (4 << 5) | 3);	/* EXT v3, v4, v0, #12: lane w = word w - 1 */
+			emit32(0x6EA04400 | (1 << 16) | (0 << 5) | 0);			/* USHL v0.4s, v0.4s, v1.4s */
+			emit32(0x6EA04400 | (2 << 16) | (3 << 5) | 3);			/* USHL v3.4s, v3.4s, v2.4s */
+			emit32(0x4EA01C00 | (3 << 16) | (0 << 5) | 0);			/* ORR v0.16b, v0.16b, v3.16b */
+			emit_store_vr(0, vd);
+			return true;
+		}
+		case 1036: case 1100: {
+			/* vslo, vsro (AltiVec PEM, pp. 6-138, 6-153): vA shifted left or
+			 * right by sh bytes, bits 1-4 of vB's last byte, with zeros in.
+			 * Byte element i of vD is element i + sh (i - sh) of vA. Lane L
+			 * of vD holds element L ^ 3, so its TBL index is ((L ^ 3) + sh) ^ 3
+			 * (or - sh); one out of range, 16 or more, gives 0, and ^ 3 keeps
+			 * it so. */
+			emit32(0x39400000 | ((PPCR_VR(vb) + 12) << 10) | (RSTATE << 5) | RTMP0);	/* LDRB w0, vB's byte element 15 */
+			emit32(0x53031800 | (RTMP0 << 5) | RTMP0);				/* UBFX w0, w0, #3, #4 */
+			emit_byte_lanes(1);
+			emit32(0x4E010C00 | (RTMP0 << 5) | 2);					/* DUP v2.16b, w0 */
+			emit32((vxo == 1036 ? 0x4E208400 : 0x6E208400) | (2 << 16) | (1 << 5) | 1);	/* ADD or SUB v1.16b, v1.16b, v2.16b */
+			emit32(0x4F00E462);										/* MOVI v2.16b, #3 */
+			emit32(0x6E201C00 | (2 << 16) | (1 << 5) | 1);			/* EOR v1.16b, v1.16b, v2.16b */
+			emit_load_vr(0, va);
+			emit32(0x4E000000 | (1 << 16) | (0 << 5) | 0);			/* TBL v0.16b, {v0.16b}, v1.16b */
+			emit_store_vr(0, vd);
+			return true;
+		}
 		case 1540: /* mfvscr (AltiVec PEM, p. 6-23): vD = 96 zero bits || VSCR */
 			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_OFF(vscr));
 			emit32(0x6F00E400);										/* MOVI v0.2d, #0 */

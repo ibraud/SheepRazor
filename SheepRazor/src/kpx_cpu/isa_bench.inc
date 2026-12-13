@@ -36,8 +36,9 @@
  *    vnan    as vfrz, without vsel: escaped points go on to infinity and
  *            NaN, so the NaN results' path is timed
  *    op-*    one instruction, eight times in a bdnz loop (or eight of a
- *            few, such as op-lve-stve's element loads and stores); "-nan"
- *            forms have a NaN in one lane of a source
+ *            few, such as op-lve-stve's element loads and stores and
+ *            op-vshift's shifts and rotates); "-nan" forms have a NaN in
+ *            one lane of a source
  *
  *  Each line gives the counts' checksum (the same on every engine, and
  *  for scalar, vfrz and vrec), the final z's checksum, and with
@@ -244,6 +245,8 @@ class isa_bench_cpu : public sheepshaver_cpu {
 	}
 
 	struct g_vx { uint32 xo; uint32 operator()(int i) const { return isa_bench_enc::eVX(16 + i, 1, 2, xo); } };
+	// Eight of a group, as g_vx
+	struct g_vxs { const uint32 *xo; uint32 operator()(int i) const { return isa_bench_enc::eVX(16 + i, 1, 2, xo[i]); } };
 	struct g_va { uint32 xo; uint32 operator()(int i) const { return isa_bench_enc::eVA(16 + i, 1, 2, 3, xo); } };
 	struct g_lvx { uint32 operator()(int i) const { return i & 1 ? isa_bench_enc::eSTVX(16 + i / 2, 11) : isa_bench_enc::eLVX(16 + i / 2, 10); } };
 	// lvsl and lvsr, in turn, at an EA of 5 past a multiple of 16
@@ -380,6 +383,10 @@ public:
 		add_op("op-vcmpbfp", false, false, vcmpbfp);
 		add_op("op-lvsl-lvsr", false, false, g_lvs());
 		add_op("op-lve-stve", false, false, g_lve());
+		// vslw, vsrw, vsraw, vrlw, vslh, vsrab, vsl, vslo
+		static const uint32 vshift_xo[8] = { 388, 644, 900, 132, 324, 772, 452, 1036 };
+		g_vxs vshift = { vshift_xo };
+		add_op("op-vshift", false, false, vshift);
 
 		const char *secs_env = getenv("SS_BENCH_SECS");
 		const double secs = secs_env && *secs_env ? atof(secs_env) : 0;

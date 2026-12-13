@@ -1856,8 +1856,13 @@ int sheepshaver_cpu::jit_self_test()
  *  that with the JIT on it starts a block and is compiled if the JIT can
  *  compile it (the sequences are one block each); the registers are set
  *  and read here. With the JIT on, every run is made interpreted, then
- *  compiled. One line per operation on standard error; the emulator then
- *  exits, with status 1 if any check failed.
+ *  compiled, and the compiled run with distinct registers must give the
+ *  interpreted one's vD and VSCR. Of the three sets of values, the third
+ *  has every element of vA in range for the packs and the saturating
+ *  forms and only some of vB's out of range, so that SAT must come from
+ *  vB alone, and vB's bytes differ, for vsl and vsr. One line per
+ *  operation on standard error; the emulator then exits, with status 1 if
+ *  any check failed.
  */
 static void altivec_self_test_text(char *s, const uint8 *v)
 {
@@ -1900,6 +1905,9 @@ int sheepshaver_cpu::altivec_self_test()
 		{ "vctsxs", AV_VXI(970, 3), B }, { "vmuleub", AV_VX(520), A|B }, { "vmulosh", AV_VX(328), A|B },
 		{ "vsel", AV_VX(42), A|B|C }, { "vmsumubm", AV_VX(36), A|B|C }, { "vmsumshs", AV_VX(41), A|B|C },
 		{ "vmhraddshs", AV_VX(33), A|B|C }, { "vmaddfp", AV_VX(46), A|B|C }, { "vmladduhm", AV_VX(34), A|B|C },
+		{ "vaddubs", AV_VX(512), A|B }, { "vaddsbs", AV_VX(768), A|B }, { "vaddsws", AV_VX(896), A|B },
+		{ "vsububs", AV_VX(1536), A|B }, { "vsubshs", AV_VX(1856), A|B }, { "vrlb", AV_VX(4), A|B },
+		{ "vsrh", AV_VX(580), A|B }, { "vsrab", AV_VX(772), A|B }, { "vsraw", AV_VX(900), A|B },
 	};
 	#undef AV_VX
 	#undef AV_VXI
@@ -1916,8 +1924,9 @@ int sheepshaver_cpu::altivec_self_test()
 	};
 	const int n_shapes = sizeof(shapes) / sizeof(shapes[0]);
 
-	// Two sets of vA, vB, vC and vD's old value
-	static const uint8 in[2][4][16] = {
+	// Three sets of vA, vB, vC and vD's old value
+	enum { n_sets = 3 };
+	static const uint8 in[n_sets][4][16] = {
 		{	// Counting bytes; as vperm's control, it reads both sources backwards
 			{ 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f },
 			{ 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f },
@@ -1931,6 +1940,15 @@ int sheepshaver_cpu::altivec_self_test()
 			{ 0xff, 0xe0, 0x4d, 0xbc, 0x2b, 0xfa, 0x09, 0xd8, 0x67, 0xf6, 0x25, 0x94, 0xe3, 0x52, 0xa1, 0x30 },
 			{ 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a },
 		},
+		{	// vA's halfwords and words all fit a signed byte; of vB's,
+			// halfwords 0x0100 and 0xffff and words -2 and 0x0001002b do
+			// not, and its last byte holds a shift of 3 bits (vsl) and 5
+			// bytes (vslo) that its first and thirteenth do not
+			{ 0x00, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x34, 0x00, 0x00, 0x00, 0x56, 0x00, 0x00, 0x00, 0x78 },
+			{ 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x05, 0xff, 0xff, 0xff, 0xfe, 0x00, 0x01, 0x00, 0x2b },
+			{ 0x1f, 0x03, 0x10, 0x0e, 0x07, 0x18, 0x00, 0x15, 0x09, 0x1c, 0x02, 0x11, 0x0b, 0x14, 0x06, 0x1d },
+			{ 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3 },
+		},
 	};
 	// vmrghw v3,v3,v4 on the first set
 	static const uint8 vmrghw_v3_v3_v4[16] = {
@@ -1942,7 +1960,11 @@ int sheepshaver_cpu::altivec_self_test()
 	const uint32 data = area, out = area + 0x100, code = area + 0x1000, blob = 0x10;
 	uint8 *save = (uint8 *)malloc(area_size);
 	memcpy(save, Mac2HostAddr(area), area_size);
-	for (int s = 0; s < 2; s++)
+	// The interpreted runs' vD and VSCR with distinct registers, for the
+	// compiled ones
+	uint8 *interp_res = (uint8 *)malloc(n_ops * n_sets * 16);
+	uint32 *interp_vscr = (uint32 *)malloc(n_ops * n_sets * sizeof(uint32));
+	for (int s = 0; s < n_sets; s++)
 		for (int k = 0; k < 4; k++)
 			Host2Mac_memcpy(data + s * 0x40 + k * 0x10, in[s][k], 16);
 	for (int i = 0; i < n_ops; i++) {
@@ -2038,8 +2060,9 @@ int sheepshaver_cpu::altivec_self_test()
 #endif
 		for (int i = 0; i < n_ops; i++) {
 			int bad_shapes = 0;
-			char detail[200] = "";
-			for (int s = 0; s < 2; s++) {
+			bool differs = false;
+			char detail[200] = "", differs_detail[160] = "";
+			for (int s = 0; s < n_sets; s++) {
 				// Run 0: distinct registers; run 1: the same, with vB = vA's
 				// value (the reference for vD=vA=vB); then the shared ones
 				uint8 res[2 + 4][16];
@@ -2066,6 +2089,23 @@ int sheepshaver_cpu::altivec_self_test()
 						WriteMacInt32(out + w * 4, vr(shapes[j].d).w[w]);
 					Mac2Host_memcpy(res[r], out, 16);
 					res_vscr[r] = vscr().get();
+					if (r == 0) {
+						uint8 *const ires = interp_res + (i * n_sets + s) * 16;
+						uint32 &ivscr = interp_vscr[i * n_sets + s];
+						if (leg == 0) {
+							memcpy(ires, res[0], 16);
+							ivscr = res_vscr[0];
+						} else if (memcmp(res[0], ires, 16) || res_vscr[0] != ivscr) {
+							if (!differs) {
+								char got[40], want[40];
+								altivec_self_test_text(got, res[0]);
+								altivec_self_test_text(want, ires);
+								snprintf(differs_detail, sizeof(differs_detail), "set %d: %s vscr %08x; interpreted: %s vscr %08x",
+										 s + 1, got, res_vscr[0], want, ivscr);
+							}
+							differs = true;
+						}
+					}
 					if (r < 2)
 						continue;
 					const int ref = same_ab ? 1 : 0;
@@ -2090,8 +2130,11 @@ int sheepshaver_cpu::altivec_self_test()
 					}
 				}
 			}
-			fails += bad_shapes != 0;
+			fails += bad_shapes != 0 || differs;
 			checks++;
+			if (differs)
+				fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %-10s %-11s FAILED: differs from interpreted (first: %s)\n",
+						ops[i].name, leg_names[leg], differs_detail);
 			if (bad_shapes) {
 				char which[64] = "";
 				for (int j = 1; j < n_shapes; j++)
@@ -2101,7 +2144,7 @@ int sheepshaver_cpu::altivec_self_test()
 					}
 				fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %-10s %-11s FAILED with%s (first: %s)\n",
 						ops[i].name, leg_names[leg], which, detail);
-			} else
+			} else if (!differs)
 				fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %-10s %-11s ok\n", ops[i].name, leg_names[leg]);
 		}
 		for (int w = 0; w < 4; w++) {
@@ -2179,6 +2222,8 @@ int sheepshaver_cpu::altivec_self_test()
 	vr(9) = saved_v9;
 	vr(10) = saved_v10;
 	vscr().set(saved_vscr);
+	free(interp_res);
+	free(interp_vscr);
 	memcpy(Mac2HostAddr(area), save, area_size);
 	free(save);
 	invalidate_cache();
