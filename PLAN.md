@@ -98,7 +98,16 @@ the guest screen fills the work area.
 screen in a full-screen Space on macOS. Host windows made meanwhile are
 held back (`HostWin::held`). For 90 ticks after it ends a change in host
 order is not taken for a raise. Leaving the Space is asked again every 3 s
-until done.
+until done. On a display with a camera housing the Space starts below it.
+Seamless mode keeps the guest screen at the display's full height; in the
+Space, desktop mode the user turned on switches the guest to the Space's
+size through the display-follow path, and back on leaving
+(`seamless::LayoutFollows`, `seamless::SpaceLayout`). Program mode, and
+desktop mode for a program that has the screen, keep the guest's size,
+shown scaled. What the overlay shows, its shape and the pointer go by the
+rows above the guest screen that fit the window as it is
+(`seamless_rows`), and the pointer goes through SDL's scaling and bands
+(`seamless::OverlayToGuest`).
 
 **`autodesktop`** (default true, `seamless::AutoDesktop`, constants in
 `seamless.h`) enters desktop mode after the guest menu bar has been hidden
@@ -244,6 +253,12 @@ Mandelbrot part) until its planned fix.
 never published) and the arm64 JIT saving the vector FP flags once a block
 instead of at each operation, which gives back most of that speed. A
 universal macOS app and a Windows x64 zip, as in 0.2.0.
+
+**v0.2.2** (branch release-0.2.2): v0.2.1 and the desktop-scale-fix branch
+(desktop mode below a camera housing, and clicks in scaled full-screen
+modes). One pre-release carries the macOS universal zip, the Windows x64
+zip and, for the first time, a Linux arm64 tarball (built on a Raspberry Pi
+5 at the tag commit).
 
 **The signed macOS build** (v0.1.0): Developer ID, hardened runtime,
 notarized, with `allow-jit` for the JIT's `MAP_JIT`. SDL3 is built from
@@ -408,6 +423,10 @@ On main at 83c63796. Dates are those of the merge or commit.
 Each line gives the fault, then when it was last seen or what covers it.
 The detail is in `git show 527f7d1e:PLAN.md`.
 
+- When desktop mode resizes the guest below a camera housing, a window that
+  reaches past the shorter height moves up to fit and comes back 1 point
+  higher, and the Finder's front window becomes inactive at each switch.
+  2026-12-13.
 - Seamless mode on Windows has had no real input; clicks may land wrongly.
   Open since #6.
 - Host windows on Windows are unchecked since the merge of main: in

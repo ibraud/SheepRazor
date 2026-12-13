@@ -337,7 +337,13 @@ full-screen Space of its own (macOS), and Ctrl-F2 again goes back.
 A program that hides the guest's menu bar, as full-screen games do, gets
 the same desktop mode on its own, and the program's end takes it away
 again. Turned on or off by hand meanwhile, desktop mode is left as the
-user set it. `autodesktop false` turns this off.
+user set it. `autodesktop false` turns this off. On a display with a
+camera housing, whose full-screen Space starts below the housing, Ctrl-F2
+switches the guest to the Space's size, so that its menu bar shows below
+the housing, and back to the display's size on the way out. In seamless
+mode the guest screen reaches the display's bottom edge, and part of its
+menu bar is behind the housing. Desktop mode for a full-screen program
+leaves the program's resolution alone and shows it scaled to fit.
 
 Besides the display's own size, the main display offers the standard
 sizes smaller than it: 640x480, 800x600, 1024x768, 1152x870, 1280x1024

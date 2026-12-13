@@ -68,6 +68,52 @@ FitRect FitScreen(int win_w, int win_h, float density, int gw, int gh, bool inte
 // clamped to the guest screen
 void FitToGuest(const FitRect &fit, int gw, int gh, float px, float py, int &gx, int &gy);
 
+// The guest screen on a display display_h points tall whose host menu bar
+// is host_mbar points tall, and the guest's guest_mbar. Returns the rows
+// of the overlay above the guest screen, so that both menu bars end on the
+// same row, and sets 'h' to the guest screen's height: the rest of the
+// display, to its bottom edge. (Below a camera housing, part of the guest's
+// menu bar is then behind it; desktop mode gives the guest a size of its
+// own there, see SpaceLayout().)
+int LayoutRows(int display_h, int host_mbar, int guest_mbar, int &h);
+
+// What the guest screen's size follows (unit tested):
+//   space    desktop mode's full-screen Space: 0 the overlay is not in it,
+//            1 it is there (reached), 2 it is on its way in or out
+//   by_user  no program has the whole screen, and desktop mode, if on, is
+//            the user's (hotkey-F2), not turned on for a program that
+//            hides the guest's menu bar
+//   program  a program has set the guest's resolution (program mode)
+// FOLLOW_NONE leaves the guest's size as it is: a program's, or the one a
+// program took the whole screen at (it is not switched under the program,
+// in desktop mode or out of it), or on the way into the Space or out of it.
+enum Follow { FOLLOW_NONE, FOLLOW_DISPLAY, FOLLOW_SPACE };
+Follow LayoutFollows(int space, bool by_user, bool program);
+
+// The guest screen in desktop mode's full-screen Space (unit tested), from
+// seamless mode's (w x h with 'top' rows above it) and the Space's size as
+// the overlay has it there (space_w x space_h points, 0 not known yet).
+// Kept where the Space has room for it; else the Space's size, with no rows
+// above it: below a camera housing, where the Space starts below the
+// housing, the guest is shown 1:1 with its menu bar below it. Returns the
+// rows above the guest screen, and sets w, h.
+int SpaceLayout(int space_w, int space_h, int top, int &w, int &h);
+
+// The rows of the overlay shown above the guest screen in a window
+// win_h points tall: 'top' at the overlay's own size, as many as there is
+// room for in a window not that tall (desktop mode's full-screen Space), so
+// that the guest screen is not scaled to make room for them.
+int BandRows(int win_h, int gh, int top);
+
+// A point of the overlay (window points from its top left) on the guest
+// screen. The overlay shows the guest screen of gw x gh with 'rows' rows
+// above it, scaled to fit its win_w x win_h points as FitScreen() places a
+// screen of gw x (gh + rows). Not clamped: a point off the guest screen
+// gives coordinates off it. A point in the rows above the guest screen,
+// within its width, is on its first row (the guest menu bar).
+void OverlayToGuest(int win_w, int win_h, float density, int gw, int gh, int rows, bool integer,
+	float px, float py, int &gx, int &gy);
+
 // The opacity mask inside one rectangle, with what a drag has drawn (see
 // seamless.cpp). Returns the bounding box of the mask pixels that changed.
 Rect MaskRect(int width, int rx0, int ry0, int rx1, int ry1, const uint8 *base, uint8 *mask, uint8 *prev,
