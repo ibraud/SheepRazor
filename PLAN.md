@@ -449,7 +449,10 @@ and what each has left.
   2026-12-11. Left: Linux, Windows, seamless mode on 8.6, the hands-on
   checklist. On 8.6, programs that import OpenGLMemory (Quake III) need
   Apple's OpenGL 1.0 installed beside our library.
-- #11 present-rate (guest clock): window and seamless runs, sound, idle CPU.
+- #11 present-rate (guest clock): an idle guest with a tick pending takes
+  it instead of sleeping (`emul_op.cpp`). Ticks drift fell from 4–14
+  minutes an hour to under 8 s, in hidden window-mode runs. Left: the
+  hands-on checklist in #11 (window, seamless, sound, idle CPU).
 - #12 seamless-polish: the items that need a full-screen game by hand.
 - #13 altivec-alias: a normal boot with the JIT on; Windows and Linux.
 - #14 gl-perspective: Direct3D shaders rebuilt with a signing dxc.
@@ -458,7 +461,10 @@ and what each has left.
   89e89321. Left: the hands-on check with real output, Diablo II
   itself; small conflicts with #13.
 - #17 fullscreen-modes: windows drift a few points per round trip; Windows.
-- #18 present-vblwake (on #11): a guest that draws late after its VBL.
+- #18 present-vblwake (merged into #11, to be tested with it), window
+  mode: the compare runs 4 ms after each VBL's present, and while the
+  guest draws each VBL presents the whole frame (`SS_PRESENT_REPEAT`).
+  Left: a game at Millions and Thousands by hand; Windows.
 - #19 boot-dirty-disk: a Windows link and run.
 - #20 tm-crash (`timer.cpp`: the task walk, new tasks' wake-up times,
   `tests/timer`): the hands-on checklist. Found and not fixed:

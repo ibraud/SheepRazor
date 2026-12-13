@@ -61,6 +61,26 @@ static uint32 MakeExecutableTvec;
 
 
 /*
+ *  Idle until the next interrupt, unless one is already pending.
+ *
+ *  An interrupt can already be pending when the guest gets here: the tick
+ *  that raised it woke idle_wait() before anyone waited, or HandleInterrupt
+ *  let it pass while IRQ_NEST was set. Sleeping then lasts until the next
+ *  tick, which finds INTFLAG_VIA still set and is lost, so the guest's
+ *  Ticks and VBL tasks fall behind (up to one tick in five on an otherwise
+ *  quiet host). Trigger the pending interrupt instead.
+ */
+
+static void idle_unless_pending(void)
+{
+	if (InterruptFlags)
+		TriggerInterrupt();
+	else
+		idle_wait();
+}
+
+
+/*
  *  Execute EMUL_OP opcode (called by 68k emulator)
  */
 
@@ -501,14 +521,14 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 		case OP_IDLE_TIME:
 			// Sleep if no events pending
 			if (ReadMacInt32(0x14c) == 0)
-				idle_wait();
+				idle_unless_pending();
 			r->a[0] = ReadMacInt32(0x2b6);
 			break;
 
 		case OP_IDLE_TIME_2:
 			// Sleep if no events pending
 			if (ReadMacInt32(0x14c) == 0)
-				idle_wait();
+				idle_unless_pending();
 			r->d[0] = (uint32)-2;
 			break;
 
