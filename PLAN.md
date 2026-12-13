@@ -497,6 +497,11 @@ and what each has left.
   on macOS arm64 only. Left: the NJ case.
 - #25 isa-x86 (on #23): the tests on Windows 32-bit, Linux and macOS
   x86-64, with dyngen JIT legs; all pass.
+- #29 altivec-speed: AltiVec code stays in the arm64 JIT's compiled code
+  (vector compare record forms, lvx/stvx, merges, vsldoi, mfvscr and
+  mtvscr; NaN lanes and NJ without a C call), and `tests/isa/run.sh
+  bench` measures it without a ROM. Left: timed figures, and an AltiVec
+  program by hand.
 
 ## Planned
 

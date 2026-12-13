@@ -358,7 +358,9 @@ take a file path.
   interpreted only.
 - `SS_JIT_DENY=...`: opcodes left to the interpreter. `all` compiles
   nothing. Otherwise give a comma list: `63` is a primary opcode, `31.266`
-  a primary opcode with its extended opcode. Bisect with it to find a
+  a primary opcode with its extended opcode. For AltiVec (4) the extended
+  opcode is the low 11 bits, Rc included (`4.1734` is vcmpgtfp.), or a
+  VA form's low 6 (`4.46` is vmaddfp). Bisect with it to find a
   miscompiled instruction.
 - `SS_DISABLE_JIT_CHAIN=1`: no direct jumps between blocks. It turns the
   jump cache and the chained branches back off too.

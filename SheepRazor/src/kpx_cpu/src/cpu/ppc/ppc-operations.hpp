@@ -2,7 +2,8 @@
  *  ppc-operations.cpp - PowerPC specific operations
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
- *  Changed for SheepRazor: NaN results of the arithmetic follow the PowerPC rules
+ *  Changed for SheepRazor: NaN results of the arithmetic follow the PowerPC rules,
+ *  and vcfsx and vcfux round to nearest
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -24,6 +25,7 @@
 
 #include <math.h>
 #include "mathlib/mathlib.hpp"
+#include "cpu/ppc/ppc-altivec-fp.hpp"
 
 /**
  *	Define an unary/binary/trinary operation
@@ -254,10 +256,12 @@ struct op_cvt_fp2si {
 	}
 };
 
+// vcfsx and vcfux round to nearest, whatever FPSCR[RN] says (AltiVec PEM,
+// pp. 6-49, 6-50)
 template< class TYPE >
 struct op_cvt_si2fp {
 	static inline float apply(uint32 a, TYPE b) {
-		return ((float)b) / ((float)(1U << a));
+		return altivec_fp::to_float((int64)b, a);
 	}
 };
 

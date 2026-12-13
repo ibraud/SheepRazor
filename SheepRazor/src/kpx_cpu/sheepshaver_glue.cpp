@@ -33,7 +33,6 @@
 #include "cpu/ppc/ppc-cpu.hpp"
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
-#include "cpu/ppc/ppc-altivec-fp.hpp"
 #include "thunks.h"
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
@@ -54,10 +53,10 @@
 #ifdef HAVE_MALLOC_H
 #include <malloc.h>
 #endif
+#include <fenv.h>
 #if PPC_A64_JIT
 #include <sys/mman.h>
 #include <unistd.h>
-#include <fenv.h>
 #include <math.h>
 #endif
 #if defined(__APPLE__)
@@ -1132,24 +1131,67 @@ extern "C" ptrdiff_t sheepshaver_jit_fp_last_offset(void)
 	return ppc_cpu ? ppc_cpu->fp_last_offset() : -1;
 }
 
-// An AltiVec floating-point instruction whose native result has a NaN in
-// some lane: the instruction again, as the interpreter computes it (the
-// NaN precedence and the default NaN), into vD. The JIT calls this before
-// it stores vD, so the sources are still those of the instruction. The
-// vector instructions change no FPSCR bit: their host flags go.
-extern "C" void sheepshaver_jit_vfp(powerpc_registers *r, uint32 opcode)
+// lvx and stvx where the JIT does not reach memory inline. ea is aligned
+// to 16, so the access lies in one page.
+extern "C" void sheepshaver_jit_vec_load(powerpc_registers *r, uint32 ea, uint32 vr)
 {
-	const int kind = altivec_fp::kind_of(opcode);
-	if (!r || kind == altivec_fp::NONE)
+	if (!r || vr >= 32)
 		return;
-	sheepshaver_jit_flags_guard g;
-	altivec_fp::compute(kind,
-						r->vr[(opcode >> 16) & 31].w,
-						r->vr[(opcode >> 11) & 31].w,
-						r->vr[(opcode >> 6) & 31].w,
-						r->vr[(opcode >> 21) & 31].w,
-						r->vscr.get_nj() != 0);
-	g.take();
+	if (!sheepshaver_jit_access_valid(ea, 16, false) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	for (int i = 0; i < 4; i++)
+		r->vr[vr].w[i] = vm_read_memory_4(ea + 4 * i);
+}
+
+extern "C" void sheepshaver_jit_vec_store(powerpc_registers *r, uint32 ea, uint32 vr)
+{
+	if (!r || vr >= 32)
+		return;
+	if (sheepshaver_jit_overlaps_zero_page(ea, 16))
+		return;
+	if (!sheepshaver_jit_access_valid(ea, 16, true) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	for (int i = 0; i < 4; i++)
+		vm_write_memory_4(ea + 4 * i, r->vr[vr].w[i]);
+	sheepshaver_jit_note_store(ea, 16);
+}
+
+// lvebx, lvehx and lvewx, and stvebx, stvehx and stvewx, likewise: one
+// element of size bytes, ea aligned to it. The element is the one at ea's
+// offset within its 16 bytes; a VR is four host-endian words (this host is
+// little-endian), so byte element e is b[e ^ 3] and halfword e is h[e ^ 1],
+// as the interpreter's mixed-endian operands have them.
+extern "C" void sheepshaver_jit_vec_elem_load(powerpc_registers *r, uint32 ea, uint32 vr, uint32 size)
+{
+	if (!r || vr >= 32)
+		return;
+	if (!sheepshaver_jit_access_valid(ea, size, false) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	powerpc_vr &v = r->vr[vr];
+	if (size == 1)
+		v.b[(ea & 15) ^ 3] = vm_read_memory_1(ea);
+	else if (size == 2)
+		v.h[((ea >> 1) & 7) ^ 1] = vm_read_memory_2(ea);
+	else
+		v.w[(ea >> 2) & 3] = vm_read_memory_4(ea);
+}
+
+extern "C" void sheepshaver_jit_vec_elem_store(powerpc_registers *r, uint32 ea, uint32 vr, uint32 size)
+{
+	if (!r || vr >= 32)
+		return;
+	if (sheepshaver_jit_overlaps_zero_page(ea, size))
+		return;
+	if (!sheepshaver_jit_access_valid(ea, size, true) && !sheepshaver_jit_page_mapped(ea))
+		return;
+	const powerpc_vr &v = r->vr[vr];
+	if (size == 1)
+		vm_write_memory_1(ea, v.b[(ea & 15) ^ 3]);
+	else if (size == 2)
+		vm_write_memory_2(ea, v.h[((ea >> 1) & 7) ^ 1]);
+	else
+		vm_write_memory_4(ea, v.w[(ea >> 2) & 3]);
+	sheepshaver_jit_note_store(ea, size);
 }
 
 // lmw and stmw save and restore registers on the stack, in RAM nearly
@@ -1438,6 +1480,7 @@ int sheepshaver_cpu::jit_self_test()
 		{ "stfd",      { 0xc8260000, 0xd8250000, BLR } },				// lfd f1,0(r6); stfd f1,0(r5)
 		{ "stfs",      { 0xc0260000, 0xd0250000, BLR } },				// lfs f1,0(r6); stfs f1,0(r5)
 		{ "stfd cross", { 0xc8260000, 0xd8250000, BLR }, false, false, true },
+		{ "stvx",      { 0x7c2030ce, 0x7c2029ce, BLR } },				// lvx v1,0,r6; stvx v1,0,r5
 		{ "stwcx.",    { 0x7ce02828, 0x7c80292d, BLR } },				// lwarx r7,0,r5; stwcx. r4,0,r5
 		{ "stswi",     { 0x7c8525aa, BLR } },							// stswi r4,r5,4
 		{ "own block", { 0x9085000c, NOP, NOP, LI1, BLR }, true },		// stw r4,12(r5) over the li below
@@ -1507,7 +1550,7 @@ int sheepshaver_cpu::jit_self_test()
 				gpr(6) = 0x3860, gpr(7) = 0x0002;
 			if (c.code[0] == 0x84e60004)	// copy loop
 				gpr(5) = target - 4, gpr(6) = data - 4, ctr() = 2;
-			if (c.code[0] == 0xc8260000 || c.code[0] == 0xc0260000)	// stfd, stfs
+			if (c.code[0] == 0xc8260000 || c.code[0] == 0xc0260000 || c.code[0] == 0x7c2030ce)	// stfd, stfs, stvx
 				gpr(6) = data;
 			if (c.cross) {					// stfd: a nop, then li r3,2
 				WriteMacInt32(data - 4, NOP);
@@ -1848,12 +1891,28 @@ int sheepshaver_cpu::jit_self_test()
  *  source (vD = vA, vD = vB, vD = vC, vD = vA = vB), on the same values.
  *  The processor reads all of an instruction's sources before it writes
  *  vD, so both runs must store the same bytes and leave the same VSCR.
- *  vmrghw v3,v3,v4 is also checked against fixed figures. Each routine
- *  is the operation alone, then blr, so that with the JIT on it starts a
- *  block and is compiled if the JIT can compile it; the registers are set
+ *  vmrghw v3,v3,v4 is also checked against fixed figures, and so is a
+ *  sequence under VSCR[NJ]: a VR written by vaddfp, then by vor with
+ *  denormals, must be flushed again when vcmpgtfp reads it (the JIT keeps
+ *  track of the VRs it has flushed within a block), and so is a sequence
+ *  that sets NJ with mtvscr between vaddfp and vcmpgtfp, then reads it
+ *  back with mfvscr. vctsxs and vctuxs are also checked against fixed
+ *  figures at their saturation bounds, for vD and VSCR[SAT]; the one-source
+ *  floating-point forms over a table of values, in each mode of FPSCR[RN];
+ *  and the arithmetic, vrefp, vcfsx and vcfux, in each mode of RN, against
+ *  figures rounded to nearest, alone and in a sequence with integer,
+ *  memory and branch instructions (one block, with the JIT). Each routine
+ *  is the operation alone, then blr, so
+ *  that with the JIT on it starts a block and is compiled if the JIT can
+ *  compile it (the sequences are one block each); the registers are set
  *  and read here. With the JIT on, every run is made interpreted, then
- *  compiled. One line per operation on standard error; the emulator then
- *  exits, with status 1 if any check failed.
+ *  compiled, and the compiled run with distinct registers must give the
+ *  interpreted one's vD and VSCR. Of the three sets of values, the third
+ *  has every element of vA in range for the packs and the saturating
+ *  forms and only some of vB's out of range, so that SAT must come from
+ *  vB alone, and vB's bytes differ, for vsl and vsr. One line per
+ *  operation on standard error; the emulator then exits, with status 1 if
+ *  any check failed.
  */
 static void altivec_self_test_text(char *s, const uint8 *v)
 {
@@ -1886,6 +1945,11 @@ int sheepshaver_cpu::altivec_self_test()
 		// Sums
 		{ "vsumsws", AV_VX(1928), A|B }, { "vsum2sws", AV_VX(1672), A|B }, { "vsum4sbs", AV_VX(1800), A|B },
 		{ "vsum4ubs", AV_VX(1544), A|B }, { "vsum4shs", AV_VX(1608), A|B },
+		// The multiplies and multiply-sums not among those below
+		{ "vmuloub", AV_VX(8), A|B }, { "vmulouh", AV_VX(72), A|B }, { "vmulosb", AV_VX(264), A|B },
+		{ "vmuleuh", AV_VX(584), A|B }, { "vmulesb", AV_VX(776), A|B }, { "vmulesh", AV_VX(840), A|B },
+		{ "vmhaddshs", AV_VX(32), A|B|C }, { "vmsummbm", AV_VX(37), A|B|C }, { "vmsumuhm", AV_VX(38), A|B|C },
+		{ "vmsumuhs", AV_VX(39), A|B|C }, { "vmsumshm", AV_VX(40), A|B|C },
 		// Splats
 		{ "vspltb", AV_VXI(524, 5), B }, { "vsplth", AV_VXI(588, 3), B }, { "vspltw", AV_VXI(652, 1), B },
 		// Element by element: some of each kind
@@ -1896,6 +1960,12 @@ int sheepshaver_cpu::altivec_self_test()
 		{ "vctsxs", AV_VXI(970, 3), B }, { "vmuleub", AV_VX(520), A|B }, { "vmulosh", AV_VX(328), A|B },
 		{ "vsel", AV_VX(42), A|B|C }, { "vmsumubm", AV_VX(36), A|B|C }, { "vmsumshs", AV_VX(41), A|B|C },
 		{ "vmhraddshs", AV_VX(33), A|B|C }, { "vmaddfp", AV_VX(46), A|B|C }, { "vmladduhm", AV_VX(34), A|B|C },
+		{ "vaddubs", AV_VX(512), A|B }, { "vaddsbs", AV_VX(768), A|B }, { "vaddsws", AV_VX(896), A|B },
+		{ "vsububs", AV_VX(1536), A|B }, { "vsubshs", AV_VX(1856), A|B }, { "vrlb", AV_VX(4), A|B },
+		{ "vsrh", AV_VX(580), A|B }, { "vsrab", AV_VX(772), A|B }, { "vsraw", AV_VX(900), A|B },
+		// The other one-source floating-point forms
+		{ "vrsqrtefp", AV_VX(330), B }, { "vexptefp", AV_VX(394), B }, { "vlogefp", AV_VX(458), B },
+		{ "vrfin", AV_VX(522), B }, { "vrfiz", AV_VX(586), B }, { "vrfip", AV_VX(650), B }, { "vrfim", AV_VX(714), B },
 	};
 	#undef AV_VX
 	#undef AV_VXI
@@ -1912,8 +1982,9 @@ int sheepshaver_cpu::altivec_self_test()
 	};
 	const int n_shapes = sizeof(shapes) / sizeof(shapes[0]);
 
-	// Two sets of vA, vB, vC and vD's old value
-	static const uint8 in[2][4][16] = {
+	// Three sets of vA, vB, vC and vD's old value
+	enum { n_sets = 3 };
+	static const uint8 in[n_sets][4][16] = {
 		{	// Counting bytes; as vperm's control, it reads both sources backwards
 			{ 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f },
 			{ 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f },
@@ -1927,6 +1998,15 @@ int sheepshaver_cpu::altivec_self_test()
 			{ 0xff, 0xe0, 0x4d, 0xbc, 0x2b, 0xfa, 0x09, 0xd8, 0x67, 0xf6, 0x25, 0x94, 0xe3, 0x52, 0xa1, 0x30 },
 			{ 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a },
 		},
+		{	// vA's halfwords and words all fit a signed byte; of vB's,
+			// halfwords 0x0100 and 0xffff and words -2 and 0x0001002b do
+			// not, and its last byte holds a shift of 3 bits (vsl) and 5
+			// bytes (vslo) that its first and thirteenth do not
+			{ 0x00, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x34, 0x00, 0x00, 0x00, 0x56, 0x00, 0x00, 0x00, 0x78 },
+			{ 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x05, 0xff, 0xff, 0xff, 0xfe, 0x00, 0x01, 0x00, 0x2b },
+			{ 0x1f, 0x03, 0x10, 0x0e, 0x07, 0x18, 0x00, 0x15, 0x09, 0x1c, 0x02, 0x11, 0x0b, 0x14, 0x06, 0x1d },
+			{ 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3 },
+		},
 	};
 	// vmrghw v3,v3,v4 on the first set
 	static const uint8 vmrghw_v3_v3_v4[16] = {
@@ -1938,7 +2018,11 @@ int sheepshaver_cpu::altivec_self_test()
 	const uint32 data = area, out = area + 0x100, code = area + 0x1000, blob = 0x10;
 	uint8 *save = (uint8 *)malloc(area_size);
 	memcpy(save, Mac2HostAddr(area), area_size);
-	for (int s = 0; s < 2; s++)
+	// The interpreted runs' vD and VSCR with distinct registers, for the
+	// compiled ones
+	uint8 *interp_res = (uint8 *)malloc(n_ops * n_sets * 16);
+	uint32 *interp_vscr = (uint32 *)malloc(n_ops * n_sets * sizeof(uint32));
+	for (int s = 0; s < n_sets; s++)
 		for (int k = 0; k < 4; k++)
 			Host2Mac_memcpy(data + s * 0x40 + k * 0x10, in[s][k], 16);
 	for (int i = 0; i < n_ops; i++) {
@@ -1953,12 +2037,284 @@ int sheepshaver_cpu::altivec_self_test()
 			WriteMacInt32(p, 0x4e800020);			// blr
 		}
 	}
+	// The NJ sequence, and what it must give: of a denormal of each sign,
+	// the largest denormal and 1.0, only 1.0 is above zero
+	static const uint32 nj_seq[] = {
+		0x10a3200a,		// vaddfp v5,v3,v4
+		0x10a63484,		// vor v5,v6,v6
+		0x10e54ac6,		// vcmpgtfp v7,v5,v9
+		0x4e800020,		// blr
+	};
+	static const uint32 nj_v6[4] = { 0x00000001, 0x80000001, 0x007fffff, 0x3f800000 };
+	static const uint32 nj_want[4] = { 0, 0, 0, 0xffffffff };
+	const uint32 nj_code = area + 0x3000;
+	for (int k = 0; k < 4; k++)
+		WriteMacInt32(nj_code + 4 * k, nj_seq[k]);
+	// The mtvscr sequence: vaddfp with NJ off keeps the same values in v5,
+	// mtvscr sets NJ, so vcmpgtfp must flush v5 and give nj_want; mfvscr
+	// reads the new VSCR back. vB's other words are all ones.
+	static const uint32 mt_seq[] = {
+		0x10a3200a,		// vaddfp v5,v3,v4
+		0x10005644,		// mtvscr v10
+		0x10e54ac6,		// vcmpgtfp v7,v5,v9
+		0x11000604,		// mfvscr v8
+		0x4e800020,		// blr
+	};
+	const uint32 mt_code = area + 0x3100;
+	for (int k = 0; k < 5; k++)
+		WriteMacInt32(mt_code + 4 * k, mt_seq[k]);
+	// The conversions to fixed point at their bounds: one lane of vB holds
+	// b, the others 0. The product b * 2^UIMM, rounded toward zero, is
+	// clamped and sets SAT; a NaN gives 0 and leaves SAT (AltiVec PEM,
+	// pp. 6-65, 6-66; 3.2.4.1, p. 3-13).
+	static const struct { uint8 u, uimm; uint32 b, d; uint8 sat; } cvt[] = {
+		{ 0,  0, 0x4f000000, 0x7fffffff, 1 },		// vctsxs: 2^31
+		{ 0,  0, 0x4effffff, 0x7fffff80, 0 },		// just below it
+		{ 0,  0, 0xcf000000, 0x80000000, 0 },		// -2^31
+		{ 0,  0, 0xcf000001, 0x80000000, 1 },		// just below it
+		{ 0,  5, 0x4c800000, 0x7fffffff, 1 },		// 2^26, scaled by 2^5
+		{ 0,  5, 0x4c7fffff, 0x7fffff80, 0 },
+		{ 0, 31, 0x3f800000, 0x7fffffff, 1 },		// 1.0, scaled by 2^31
+		{ 0, 31, 0xbf800000, 0x80000000, 0 },
+		{ 0,  0, 0x7fc00000, 0x00000000, 0 },		// NaN
+		{ 0,  0, 0xff800000, 0x80000000, 1 },		// -infinity
+		{ 0, 31, 0x7f7fffff, 0x7fffffff, 1 },		// a product past single precision
+		{ 1,  0, 0x4f800000, 0xffffffff, 1 },		// vctuxs: 2^32
+		{ 1,  0, 0x4f7fffff, 0xffffff00, 0 },		// just below it
+		{ 1,  0, 0xbf800000, 0x00000000, 1 },		// -1.0
+		{ 1,  0, 0xbf7fffff, 0x00000000, 0 },		// just above it: rounds to 0
+		{ 1,  1, 0xbf000000, 0x00000000, 1 },		// -0.5, scaled by 2
+		{ 1,  1, 0xbeffffff, 0x00000000, 0 },
+		{ 1, 31, 0x40000000, 0xffffffff, 1 },		// 2.0, scaled by 2^31
+		{ 1, 31, 0x3fffffff, 0xffffff00, 0 },
+		{ 1,  0, 0xffc00000, 0x00000000, 0 },		// NaN
+		{ 1,  0, 0x7f800000, 0xffffffff, 1 },		// infinity
+		{ 1, 31, 0xff7fffff, 0x00000000, 1 },
+	};
+	const int n_cvt = sizeof(cvt) / sizeof(cvt[0]);
+	const uint32 cvt_code = area + 0x3200;
+	for (int k = 0; k < n_cvt; k++) {
+		WriteMacInt32(cvt_code + 8 * k, (4u << 26) | (5 << 21) | (cvt[k].uimm << 16) | (4 << 11) | (cvt[k].u ? 906 : 970));
+		WriteMacInt32(cvt_code + 8 * k + 4, 0x4e800020);		// blr
+	}
+	// The one-source floating-point forms over a table of values and
+	// pseudo-random words, four at a time in vB, with NJ off and on and in
+	// each mode of FPSCR[RN]: the
+	// compiled results must equal the interpreted ones bit for bit, and in
+	// every mode both must give the results of round to nearest, the one
+	// mode AltiVec has (3.2.3, p. 3-12), and the manual's figures where those
+	// are exact: an SNaN made quiet and a
+	// NaN kept (3.2.4.1, p. 3-12); the estimates' zeros, infinities and
+	// default NaNs (pp. 6-68, 6-70, 6-124, 6-132) and their values at powers
+	// of two; and the roundings to an integer (pp. 6-125 to 6-128).
+	static const struct { const char *name; uint32 xo; } vfp1_ops[] = {
+		{ "vrefp", 266 }, { "vrsqrtefp", 330 }, { "vexptefp", 394 }, { "vlogefp", 458 },
+		{ "vrfin", 522 }, { "vrfiz", 586 }, { "vrfip", 650 }, { "vrfim", 714 },
+	};
+	const int n_vfp1_ops = sizeof(vfp1_ops) / sizeof(vfp1_ops[0]);
+	static const uint32 vfp1_in[] = {
+		0x00000000, 0x80000000, 0x7f800000, 0xff800000,		// +-0, +-infinity
+		0x7fc12345, 0x7f812345, 0xffc00001, 0xff800001,		// quiet and signalling NaNs
+		0x00000001, 0x80000001, 0x007fffff, 0x807fffff,		// the least and greatest denormals
+		0x000116c2, 0x00800000, 0x80800000, 0x3f800000,		// a denormal, +-the least normal, 1.0
+		0xbf800000, 0x3f000000, 0xbf000000, 0x3fc00000,		// -1.0, +-0.5, 1.5
+		0x40200000, 0xc0200000, 0x7f7fffff, 0xff7fffff,		// +-2.5, +-the greatest
+		0x7e800000, 0x7f000000, 0xc3020000, 0x43000000,		// 2^126, 2^127, -130.0, 128.0
+		0x3e99999a, 0xbe99999a, 0x406ccccd, 0xc06ccccd,		// +-0.3, +-3.7
+		0x3effffff, 0x3f7fffff, 0x4affffff, 0x4b000000,		// below 0.5, below 1.0, 2^23 - 0.5, 2^23
+		0x3e800000, 0x40000000, 0xc0000000, 0x40800000,		// 0.25, +-2.0, 4.0
+	};
+	// Then pseudo-random words, a quarter of them anywhere, a quarter of
+	// magnitude 2^-7 to 2^32 (fractions to round), a quarter denormal or
+	// just above, a quarter near the greatest (reciprocals denormal)
+	const int n_vfp1_fixed = sizeof(vfp1_in) / sizeof(vfp1_in[0]) / 4;
+	const int n_vfp1_groups = n_vfp1_fixed + 64;
+	uint32 *vfp1_vals = (uint32 *)malloc(n_vfp1_groups * 4 * sizeof(uint32));
+	memcpy(vfp1_vals, vfp1_in, sizeof(vfp1_in));
+	uint32 x = 0x2545f491;
+	for (int k = n_vfp1_fixed * 4; k < n_vfp1_groups * 4; k++) {
+		x ^= x << 13; x ^= x >> 17; x ^= x << 5;		// xorshift32
+		uint32 w = x;
+		static const uint32 e0[4] = { 0, 120, 0, 250 }, ne[4] = { 256, 40, 3, 5 };
+		if (k & 3)		// the lane: anywhere, fractions, tiny, huge
+			w = (w & 0x807fffff) | ((e0[k & 3] + ((w >> 23) & 0xff) % ne[k & 3]) << 23);
+		vfp1_vals[k] = w;
+	}
+	// The exact figures, for NJ off (0), on (1) or both (2); a NaN source
+	// is checked by rule
+	static const struct { uint8 op, nj; uint32 b, d; } vfp1_want[] = {
+		// vrefp
+		{ 0, 2, 0x00000000, 0x7f800000 }, { 0, 2, 0x80000000, 0xff800000 },
+		{ 0, 2, 0x7f800000, 0x00000000 }, { 0, 2, 0xff800000, 0x80000000 },
+		{ 0, 2, 0x3f800000, 0x3f800000 }, { 0, 2, 0xbf800000, 0xbf800000 },
+		{ 0, 2, 0x3f000000, 0x40000000 }, { 0, 2, 0x40000000, 0x3f000000 },
+		{ 0, 2, 0x40800000, 0x3e800000 }, { 0, 2, 0x7e800000, 0x00800000 },
+		{ 0, 0, 0x7f000000, 0x00400000 }, { 0, 1, 0x7f000000, 0x00000000 },		// 2^-127, a denormal
+		{ 0, 1, 0x00000001, 0x7f800000 }, { 0, 1, 0x80000001, 0xff800000 },
+		// vrsqrtefp
+		{ 1, 2, 0x00000000, 0x7f800000 }, { 1, 2, 0x80000000, 0xff800000 },
+		{ 1, 2, 0x7f800000, 0x00000000 }, { 1, 2, 0xff800000, 0x7fc00000 },
+		{ 1, 2, 0xbf800000, 0x7fc00000 }, { 1, 2, 0x3f800000, 0x3f800000 },
+		{ 1, 2, 0x40800000, 0x3f000000 }, { 1, 2, 0x3e800000, 0x40000000 },
+		{ 1, 0, 0x80000001, 0x7fc00000 }, { 1, 1, 0x80000001, 0xff800000 },
+		{ 1, 1, 0x00000001, 0x7f800000 },
+		// vexptefp
+		{ 2, 2, 0x00000000, 0x3f800000 }, { 2, 2, 0x80000000, 0x3f800000 },
+		{ 2, 2, 0x7f800000, 0x7f800000 }, { 2, 2, 0xff800000, 0x00000000 },
+		{ 2, 2, 0x3f800000, 0x40000000 }, { 2, 2, 0xbf800000, 0x3f000000 },
+		{ 2, 2, 0x40000000, 0x40800000 }, { 2, 2, 0xc0000000, 0x3e800000 },
+		{ 2, 1, 0xc3020000, 0x00000000 },										// 2^-130, flushed
+		// vlogefp
+		{ 3, 2, 0x3f800000, 0x00000000 }, { 3, 2, 0x40000000, 0x3f800000 },
+		{ 3, 2, 0x3f000000, 0xbf800000 }, { 3, 2, 0x40800000, 0x40000000 },
+		{ 3, 2, 0x3e800000, 0xc0000000 }, { 3, 2, 0x7f000000, 0x42fe0000 },
+		{ 3, 2, 0x00800000, 0xc2fc0000 }, { 3, 2, 0x00000000, 0xff800000 },
+		{ 3, 2, 0x80000000, 0xff800000 }, { 3, 2, 0x7f800000, 0x7f800000 },
+		{ 3, 2, 0xff800000, 0x7fc00000 }, { 3, 2, 0xbf800000, 0x7fc00000 },
+		{ 3, 0, 0x00000001, 0xc3150000 }, { 3, 1, 0x00000001, 0xff800000 },		// -149, or -infinity
+		{ 3, 0, 0x80000001, 0x7fc00000 }, { 3, 1, 0x80000001, 0xff800000 },
+		// vrfin: to nearest, ties to even
+		{ 4, 2, 0x40200000, 0x40000000 }, { 4, 2, 0xc0200000, 0xc0000000 },
+		{ 4, 2, 0x3fc00000, 0x40000000 }, { 4, 2, 0x3f000000, 0x00000000 },
+		{ 4, 2, 0xbf000000, 0x80000000 }, { 4, 2, 0xbe99999a, 0x80000000 },
+		{ 4, 2, 0x406ccccd, 0x40800000 }, { 4, 2, 0xc06ccccd, 0xc0800000 },
+		{ 4, 2, 0x3effffff, 0x00000000 }, { 4, 2, 0x3f7fffff, 0x3f800000 },
+		{ 4, 2, 0x4affffff, 0x4b000000 }, { 4, 2, 0x7f7fffff, 0x7f7fffff },
+		{ 4, 2, 0x00000001, 0x00000000 }, { 4, 2, 0x80000001, 0x80000000 },
+		{ 4, 2, 0x80000000, 0x80000000 }, { 4, 2, 0x7f800000, 0x7f800000 },
+		// vrfiz
+		{ 5, 2, 0x406ccccd, 0x40400000 }, { 5, 2, 0xc06ccccd, 0xc0400000 },
+		{ 5, 2, 0xbe99999a, 0x80000000 }, { 5, 2, 0x3f7fffff, 0x00000000 },
+		{ 5, 2, 0x4affffff, 0x4afffffe }, { 5, 2, 0x80000001, 0x80000000 },
+		{ 5, 2, 0x00000000, 0x00000000 }, { 5, 2, 0xff800000, 0xff800000 },
+		// vrfip
+		{ 6, 2, 0x3e99999a, 0x3f800000 }, { 6, 2, 0xbe99999a, 0x80000000 },
+		{ 6, 2, 0x406ccccd, 0x40800000 }, { 6, 2, 0xc06ccccd, 0xc0400000 },
+		{ 6, 2, 0x40200000, 0x40400000 }, { 6, 2, 0x4affffff, 0x4b000000 },
+		{ 6, 0, 0x00000001, 0x3f800000 }, { 6, 1, 0x00000001, 0x00000000 },
+		{ 6, 2, 0x80000001, 0x80000000 }, { 6, 2, 0x80000000, 0x80000000 },
+		{ 6, 2, 0xff800000, 0xff800000 },
+		// vrfim
+		{ 7, 2, 0x3e99999a, 0x00000000 }, { 7, 2, 0xbe99999a, 0xbf800000 },
+		{ 7, 2, 0x406ccccd, 0x40400000 }, { 7, 2, 0xc06ccccd, 0xc0800000 },
+		{ 7, 2, 0xc0200000, 0xc0400000 }, { 7, 2, 0x4affffff, 0x4afffffe },
+		{ 7, 0, 0x80000001, 0xbf800000 }, { 7, 1, 0x80000001, 0x80000000 },
+		{ 7, 2, 0x00000001, 0x00000000 }, { 7, 2, 0x80000000, 0x80000000 },
+		{ 7, 2, 0x7f800000, 0x7f800000 },
+	};
+	const int n_vfp1_want = sizeof(vfp1_want) / sizeof(vfp1_want[0]);
+	static const int vfp1_round[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };	// by FPSCR[RN]
+	const uint32 vfp1_code = area + 0x3400;
+	for (int k = 0; k < n_vfp1_ops; k++) {
+		WriteMacInt32(vfp1_code + 8 * k, (4u << 26) | (5 << 21) | (4 << 11) | vfp1_ops[k].xo);
+		WriteMacInt32(vfp1_code + 8 * k + 4, 0x4e800020);		// blr
+	}
+	// The operations that round, in each mode of FPSCR[RN], which the host's
+	// rounding mode follows for the scalar instructions: AltiVec rounds to
+	// nearest whatever RN says (3.2.3, p. 3-12), and so do vcfsx and vcfux
+	// (pp. 6-49, 6-50). In each, every other mode would round some lane
+	// differently; the figures are the exact results rounded to nearest, ties
+	// to even. vA = v3, vB = v4, vC = v6, vD = v5; vmaddfp is vA * vC + vB.
+	#define AV_RN(xo, a, c) ((4u << 26) | (5 << 21) | ((a) << 16) | (4 << 11) | ((c) << 6) | (xo))
+	static const struct { const char *name; uint32 op; uint32 a[4], b[4], c[4], d[4]; } rn_ops[] = {
+		{ "vaddfp", AV_RN(10, 3, 0),
+		  { 0x3f800000, 0x3f800000, 0xbf800000, 0xbf800000 }, { 0x33c00000, 0x33000000, 0xb3c00000, 0xb3000000 }, {},
+		  { 0x3f800001, 0x3f800000, 0xbf800001, 0xbf800000 } },	// 1 + 1.5 or 0.5 units of the last place below
+		{ "vsubfp", AV_RN(74, 3, 0),
+		  { 0x3f800000, 0x3f800000, 0xbf800000, 0xbf800000 }, { 0x33c00000, 0x33000000, 0xb3c00000, 0xb3000000 }, {},
+		  { 0x3f7ffffe, 0x3f800000, 0xbf7ffffe, 0xbf800000 } },	// the second and fourth are ties
+		{ "vmaddfp", AV_RN(46, 3, 6),
+		  { 0x3f800801, 0x3f800001, 0xbf800801, 0xbf800001 }, { 0x00000000, 0x34000000, 0x00000000, 0xb4000000 },
+		  { 0x3f800801, 0x3f800001, 0x3f800801, 0x3f800001 }, { 0x3f801003, 0x3f800003, 0xbf801003, 0xbf800003 } },
+		{ "vnmsubfp", AV_RN(47, 3, 6),
+		  { 0x3f800801, 0x3f800001, 0xbf800801, 0xbf800001 }, { 0x00000000, 0x34000000, 0x00000000, 0xb4000000 },
+		  { 0x3f800801, 0x3f800001, 0x3f800801, 0x3f800001 }, { 0xbf801003, 0xbf800001, 0x3f801003, 0x3f800001 } },
+		{ "vrefp", AV_RN(266, 0, 0),
+		  {}, { 0x40400000, 0x41300000, 0xc0400000, 0xc1300000 }, {},
+		  { 0x3eaaaaab, 0x3dba2e8c, 0xbeaaaaab, 0xbdba2e8c } },	// 1/3, 1/11, -1/3, -1/11
+		{ "vcfsx 4", AV_RN(842, 4, 0),
+		  {}, { 0x02000003, 0x02000001, 0xfdfffffd, 0xfdffffff }, {},
+		  { 0x4a000001, 0x4a000000, 0xca000001, 0xca000000 } },
+		{ "vcfux 0", AV_RN(778, 0, 0),
+		  {}, { 0xffffffff, 0x80000001, 0xfffffe80, 0x7fffffbf }, {},
+		  { 0x4f800000, 0x4f000000, 0x4f7ffffe, 0x4effffff } },
+	};
+	#undef AV_RN
+	const int n_rn_ops = sizeof(rn_ops) / sizeof(rn_ops[0]);
+	const uint32 rn_code = area + 0x3500;
+	for (int k = 0; k < n_rn_ops; k++) {
+		WriteMacInt32(rn_code + 8 * k, rn_ops[k].op);
+		WriteMacInt32(rn_code + 8 * k + 4, 0x4e800020);		// blr
+	}
+	// The same in one block, under NJ, so that compiled code takes the path
+	// for RN between other instructions and goes on: CR0 set before it and
+	// branched on after, a store and a load through guest memory, and
+	// vmaddfp reading what vaddfp and vcfsx wrote. vaddfp's third lane is
+	// flushed to zero. In every mode of RN: r6 = r8 = -1, r9 = 1 (blt taken)
+	// and CR0 LT; the vectors, rounded to nearest, are below.
+	static const uint32 rn_seq[] = {
+		0x7cc42a15,		// add. r6,r4,r5
+		0x10a3200a,		// vaddfp v5,v3,v4
+		0x10e4434a,		// vcfsx v7,v8,4
+		0x90c70000,		// stw r6,0(r7)
+		0x81070000,		// lwz r8,0(r7)
+		0x112539ae,		// vmaddfp v9,v5,v6,v7
+		0x4180000c,		// blt +12
+		0x39200000,		// li r9,0
+		0x4e800020,		// blr
+		0x39200001,		// li r9,1
+		0x4e800020,		// blr
+	};
+	static const uint32 rn_seq_v3[4] = { 0x3f800000, 0xbf800000, 0x00000001, 0x3f800000 };
+	static const uint32 rn_seq_v4[4] = { 0x33c00000, 0xb3c00000, 0x00000001, 0x33000000 };
+	static const uint32 rn_seq_v8[4] = { 0x02000003, 0xfdfffffd, 0x00000010, 0x00000000 };
+	static const uint32 rn_seq_want[3][4] = {
+		{ 0x3f800001, 0xbf800001, 0x00000000, 0x3f800000 },		// v5
+		{ 0x4a000001, 0xca000001, 0x3f800000, 0x00000000 },		// v7
+		{ 0x4a000005, 0xca000005, 0x3f800000, 0x3f800000 },		// v9 = v5 * 1.0 + v7
+	};
+	const uint32 rn_seq_code = area + 0x3600;
+	for (int k = 0; k < (int)(sizeof(rn_seq) / sizeof(rn_seq[0])); k++)
+		WriteMacInt32(rn_seq_code + 4 * k, rn_seq[k]);
+	// RN changed to round toward zero between two vaddfp, by mtfsf in the
+	// block (compiled, so the second tests RN again) and by mtfsfi (not
+	// compiled: it ends the block, and b starts the next at the second
+	// vaddfp). Both sums round to nearest, from each mode at the start.
+	static const uint32 rn_mt[2][5] = {
+		{ 0x10a3200a,		// vaddfp v5,v3,v4
+		  0xfc020d8e,		// mtfsf 0x01,f1: field 7 from f1, RN = 1
+		  0x10e3200a,		// vaddfp v7,v3,v4
+		  0x4e800020,		// blr
+		  0x4e800020 },
+		{ 0x10a3200a,		// vaddfp v5,v3,v4
+		  0xff80110c,		// mtfsfi 7,1: RN = 1
+		  0x48000004,		// b +4
+		  0x10e3200a,		// vaddfp v7,v3,v4
+		  0x4e800020 },		// blr
+	};
+	static const char *const rn_mt_names[2] = { "mtfsf", "mtfsfi" };
+	static const uint32 rn_mt_v3[4] = { 0x3f800000, 0x3f800000, 0xbf800000, 0xbf800000 };
+	static const uint32 rn_mt_v4[4] = { 0x33c00000, 0x33000000, 0xb3c00000, 0xb3000000 };
+	static const uint32 rn_mt_want[4] = { 0x3f800001, 0x3f800000, 0xbf800001, 0xbf800000 };
+	const uint32 rn_mt_code = area + 0x3700;
+	for (int t = 0; t < 2; t++)
+		for (int k = 0; k < 5; k++)
+			WriteMacInt32(rn_mt_code + 0x80 * t + 4 * k, rn_mt[t][k]);
+	// The interpreted runs' vD and VSCR: per operation, rounding mode, NJ
+	// and group
+	uint32 *vfp1_res = (uint32 *)malloc(n_vfp1_ops * 4 * 2 * n_vfp1_groups * 5 * sizeof(uint32));
 	invalidate_cache();
 
 	powerpc_vr saved_vr[4];
 	for (int k = 0; k < 4; k++)
 		saved_vr[k] = vr(3 + k);
-	const uint32 saved_vscr = vscr().get();
+	const powerpc_vr saved_v0 = vr(0), saved_v7 = vr(7), saved_v8 = vr(8), saved_v9 = vr(9), saved_v10 = vr(10);
+	const uint64 saved_f1 = fpr_dw(1);
+	const uint32 saved_vscr = vscr().get(), saved_fpscr = fpscr();
+	const uint32 saved_cr = cr().get(), saved_xer = xer().get();
+	uint32 saved_gpr[6];
+	for (int k = 0; k < 6; k++)
+		saved_gpr[k] = gpr(4 + k);
 #if PPC_A64_JIT
 	const bool jit_on = ppc_jit_a64_enabled;
 #else
@@ -1973,8 +2329,9 @@ int sheepshaver_cpu::altivec_self_test()
 #endif
 		for (int i = 0; i < n_ops; i++) {
 			int bad_shapes = 0;
-			char detail[200] = "";
-			for (int s = 0; s < 2; s++) {
+			bool differs = false;
+			char detail[200] = "", differs_detail[160] = "";
+			for (int s = 0; s < n_sets; s++) {
 				// Run 0: distinct registers; run 1: the same, with vB = vA's
 				// value (the reference for vD=vA=vB); then the shared ones
 				uint8 res[2 + 4][16];
@@ -2001,6 +2358,23 @@ int sheepshaver_cpu::altivec_self_test()
 						WriteMacInt32(out + w * 4, vr(shapes[j].d).w[w]);
 					Mac2Host_memcpy(res[r], out, 16);
 					res_vscr[r] = vscr().get();
+					if (r == 0) {
+						uint8 *const ires = interp_res + (i * n_sets + s) * 16;
+						uint32 &ivscr = interp_vscr[i * n_sets + s];
+						if (leg == 0) {
+							memcpy(ires, res[0], 16);
+							ivscr = res_vscr[0];
+						} else if (memcmp(res[0], ires, 16) || res_vscr[0] != ivscr) {
+							if (!differs) {
+								char got[40], want[40];
+								altivec_self_test_text(got, res[0]);
+								altivec_self_test_text(want, ires);
+								snprintf(differs_detail, sizeof(differs_detail), "set %d: %s vscr %08x; interpreted: %s vscr %08x",
+										 s + 1, got, res_vscr[0], want, ivscr);
+							}
+							differs = true;
+						}
+					}
 					if (r < 2)
 						continue;
 					const int ref = same_ab ? 1 : 0;
@@ -2025,8 +2399,11 @@ int sheepshaver_cpu::altivec_self_test()
 					}
 				}
 			}
-			fails += bad_shapes != 0;
+			fails += bad_shapes != 0 || differs;
 			checks++;
+			if (differs)
+				fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %-10s %-11s FAILED: differs from interpreted (first: %s)\n",
+						ops[i].name, leg_names[leg], differs_detail);
 			if (bad_shapes) {
 				char which[64] = "";
 				for (int j = 1; j < n_shapes; j++)
@@ -2036,9 +2413,259 @@ int sheepshaver_cpu::altivec_self_test()
 					}
 				fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %-10s %-11s FAILED with%s (first: %s)\n",
 						ops[i].name, leg_names[leg], which, detail);
-			} else
+			} else if (!differs)
 				fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %-10s %-11s ok\n", ops[i].name, leg_names[leg]);
 		}
+		for (int w = 0; w < 4; w++) {
+			vr(3).w[w] = vr(4).w[w] = 0x3f800000;
+			vr(6).w[w] = nj_v6[w];
+			vr(7).w[w] = 0x5a5a5a5a;
+			vr(9).w[w] = 0;
+		}
+		vscr().set(0x00010000);		// NJ
+		execute_ppc(nj_code);
+		bool nj_ok = true;
+		char nj_got[40];
+		uint8 nj_res[16];
+		for (int w = 0; w < 4; w++) {
+			nj_ok &= vr(7).w[w] == nj_want[w];
+			WriteMacInt32(out + w * 4, vr(7).w[w]);
+		}
+		Mac2Host_memcpy(nj_res, out, 16);
+		altivec_self_test_text(nj_got, nj_res);
+		fails += !nj_ok;
+		checks++;
+		fprintf(stderr, "PPC-ALTIVEC-SELFTEST: NJ sequence %-11s %s (%s)\n", leg_names[leg], nj_ok ? "ok" : "FAILED", nj_got);
+
+		for (int w = 0; w < 4; w++) {
+			vr(3).w[w] = nj_v6[w];
+			vr(4).w[w] = 0;
+			vr(7).w[w] = vr(8).w[w] = 0x5a5a5a5a;
+			vr(9).w[w] = 0;
+			vr(10).w[w] = w == 3 ? 0x00010000 : 0xffffffff;
+		}
+		vscr().set(0);
+		execute_ppc(mt_code);
+		bool mt_ok = vscr().get() == 0x00010000;
+		for (int w = 0; w < 4; w++)
+			mt_ok &= vr(7).w[w] == nj_want[w] && vr(8).w[w] == (w == 3 ? 0x00010000u : 0u);
+		fails += !mt_ok;
+		checks++;
+		fprintf(stderr, "PPC-ALTIVEC-SELFTEST: mtvscr sequence %-11s %s (v7 %08x %08x %08x %08x, v8 %08x %08x %08x %08x)\n",
+				leg_names[leg], mt_ok ? "ok" : "FAILED", vr(7).w[0], vr(7).w[1], vr(7).w[2], vr(7).w[3],
+				vr(8).w[0], vr(8).w[1], vr(8).w[2], vr(8).w[3]);
+
+		// The conversions' bounds, b in each lane in turn, NJ off and on
+		int cvt_bad = 0;
+		char cvt_detail[120] = "";
+		for (int k = 0; k < n_cvt; k++)
+			for (int nj = 0; nj < 2; nj++) {
+				const int lane = k % 4;
+				for (int w = 0; w < 4; w++) {
+					vr(4).w[w] = w == lane ? cvt[k].b : 0;
+					vr(5).w[w] = 0x5a5a5a5a;
+				}
+				const uint32 vscr_in = nj ? 0x00010000 : 0;
+				vscr().set(vscr_in);
+				execute_ppc(cvt_code + 8 * k);
+				bool ok = vscr().get() == (vscr_in | cvt[k].sat);
+				for (int w = 0; w < 4; w++)
+					ok &= vr(5).w[w] == (w == lane ? cvt[k].d : 0u);
+				if (!ok && !cvt_bad++)
+					snprintf(cvt_detail, sizeof(cvt_detail), " (first: %s %d of %08x, NJ %d: %08x, vscr %08x)",
+							 cvt[k].u ? "vctuxs" : "vctsxs", cvt[k].uimm, cvt[k].b, nj, vr(5).w[lane], vscr().get());
+			}
+		fails += cvt_bad != 0;
+		checks++;
+		fprintf(stderr, "PPC-ALTIVEC-SELFTEST: vct* bounds %-11s %s, %d runs%s\n",
+				leg_names[leg], cvt_bad ? "FAILED" : "ok", 2 * n_cvt, cvt_detail);
+
+		// The one-source forms' table. v0, which the vA field names, holds
+		// 2.0, so that reading it in place of vB shows.
+		for (int o = 0; o < n_vfp1_ops; o++) {
+			int bad = 0, runs = 0;
+			char vfp1_detail[160] = "";
+			bool hit[sizeof(vfp1_want) / sizeof(vfp1_want[0])] = {};
+			for (int m = 0; m < 4; m++) {
+				fpscr() = (saved_fpscr & ~3u) | m;
+				fesetround(vfp1_round[m]);
+				for (int nj = 0; nj < 2; nj++)
+					for (int g = 0; g < n_vfp1_groups; g++) {
+						for (int w = 0; w < 4; w++) {
+							vr(0).w[w] = 0x40000000;
+							vr(4).w[w] = vfp1_vals[g * 4 + w];
+							vr(5).w[w] = 0x5a5a5a5a;
+						}
+						const uint32 vscr_in = nj ? 0x00010000 : 0;
+						vscr().set(vscr_in);
+						execute_ppc(vfp1_code + 8 * o);
+						runs++;
+						uint32 *const ir = vfp1_res + (((o * 4 + m) * 2 + nj) * n_vfp1_groups + g) * 5;
+						if (leg == 0) {
+							for (int w = 0; w < 4; w++)
+								ir[w] = vr(5).w[w];
+							ir[4] = vscr().get();
+						}
+						for (int w = 0; w < 4; w++) {
+							const uint32 b = vfp1_vals[g * 4 + w], got = vr(5).w[w];
+							const uint32 nearest = vfp1_res[((o * 4 * 2 + nj) * n_vfp1_groups + g) * 5 + w];	// interpreted, RN 0
+							const char *what = NULL;
+							uint32 want = 0;
+							if (vscr().get() != vscr_in)
+								what = "VSCR changed", want = vscr_in;
+							else if (got != ir[w])
+								what = "interpreted", want = ir[w];
+							else if (got != nearest)
+								what = "round to nearest", want = nearest;
+							else if ((b & 0x7fffffff) > 0x7f800000) {
+								if (got != (b | 0x00400000))
+									what = "the NaN made quiet", want = b | 0x00400000;
+							} else
+								for (int k = 0; k < n_vfp1_want; k++)
+									if (vfp1_want[k].op == o && vfp1_want[k].b == b && (vfp1_want[k].nj == 2 || vfp1_want[k].nj == nj)) {
+										hit[k] = true;
+										if (got != vfp1_want[k].d)
+											what = "the manual's figure", want = vfp1_want[k].d;
+									}
+							if (what && !bad++)
+								snprintf(vfp1_detail, sizeof(vfp1_detail), " (first: %08x, RN %d, NJ %d: %08x, vscr %08x; %s: %08x)",
+										 b, m, nj, got, vscr().get(), what, want);
+						}
+					}
+			}
+			for (int k = 0; k < n_vfp1_want; k++)
+				if (vfp1_want[k].op == o && !hit[k] && !bad++)
+					snprintf(vfp1_detail, sizeof(vfp1_detail), " (figure for %08x never reached)", vfp1_want[k].b);
+			fails += bad != 0;
+			checks++;
+			fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %s table %-11s %s, %d runs%s\n",
+					vfp1_ops[o].name, leg_names[leg], bad ? "FAILED" : "ok", runs, vfp1_detail);
+		}
+
+		// The operations that round, in each mode of RN, NJ off and on: vD
+		// rounded to nearest, and VSCR, FPSCR and the host's mode unchanged
+		for (int o = 0; o < n_rn_ops; o++) {
+			int bad = 0, runs = 0;
+			char rn_detail[160] = "";
+			for (int m = 0; m < 4; m++)
+				for (int nj = 0; nj < 2; nj++) {
+					const uint32 fpscr_in = (saved_fpscr & ~3u) | m, vscr_in = nj ? 0x00010000 : 0;
+					fpscr() = fpscr_in;
+					fesetround(vfp1_round[m]);
+					for (int w = 0; w < 4; w++) {
+						vr(3).w[w] = rn_ops[o].a[w];
+						vr(4).w[w] = rn_ops[o].b[w];
+						vr(6).w[w] = rn_ops[o].c[w];
+						vr(5).w[w] = 0x5a5a5a5a;
+					}
+					vscr().set(vscr_in);
+					execute_ppc(rn_code + 8 * o);
+					runs++;
+					const char *what = NULL;
+					int lane = 0;
+					if (vscr().get() != vscr_in)
+						what = "VSCR changed";
+					else if (fpscr() != fpscr_in)
+						what = "FPSCR changed";
+					else if (fegetround() != vfp1_round[m])
+						what = "the host's mode changed";
+					else
+						for (int w = 0; w < 4 && !what; w++)
+							if (vr(5).w[w] != rn_ops[o].d[w])
+								what = "not rounded to nearest", lane = w;
+					if (what && !bad++)
+						snprintf(rn_detail, sizeof(rn_detail), " (first: RN %d, NJ %d, lane %d: %08x, vscr %08x; %s, nearest %08x)",
+								 m, nj, lane, vr(5).w[lane], vscr().get(), what, rn_ops[o].d[lane]);
+				}
+			fails += bad != 0;
+			checks++;
+			fprintf(stderr, "PPC-ALTIVEC-SELFTEST: %s in each RN %-11s %s, %d runs%s\n",
+					rn_ops[o].name, leg_names[leg], bad ? "FAILED" : "ok", runs, rn_detail);
+		}
+		{
+			int bad = 0;
+			char seq_detail[200] = "";
+			for (int m = 0; m < 4; m++) {
+				const uint32 fpscr_in = (saved_fpscr & ~3u) | m;
+				fpscr() = fpscr_in;
+				fesetround(vfp1_round[m]);
+				for (int w = 0; w < 4; w++) {
+					vr(3).w[w] = rn_seq_v3[w];
+					vr(4).w[w] = rn_seq_v4[w];
+					vr(6).w[w] = 0x3f800000;
+					vr(8).w[w] = rn_seq_v8[w];
+					vr(5).w[w] = vr(7).w[w] = vr(9).w[w] = 0x5a5a5a5a;
+				}
+				gpr(4) = 1;
+				gpr(5) = (uint32)-2;
+				gpr(6) = gpr(8) = gpr(9) = 0x5a5a5a5a;
+				gpr(7) = out;
+				cr().set(0x12345678);
+				xer().set(0);
+				vscr().set(0x00010000);		// NJ
+				execute_ppc(rn_seq_code);
+				const char *what = NULL;
+				if (vscr().get() != 0x00010000)
+					what = "VSCR changed";
+				else if (fpscr() != fpscr_in)
+					what = "FPSCR changed";
+				else if (fegetround() != vfp1_round[m])
+					what = "the host's mode changed";
+				else if (gpr(6) != 0xffffffff || gpr(8) != 0xffffffff || gpr(9) != 1 || cr().get() != 0x82345678)
+					what = "the integer results";
+				else
+					for (int k = 0; k < 3 && !what; k++)
+						for (int w = 0; w < 4; w++)
+							if (vr(k == 0 ? 5 : k == 1 ? 7 : 9).w[w] != rn_seq_want[k][w])
+								what = "not rounded to nearest";
+				if (what && !bad++)
+					snprintf(seq_detail, sizeof(seq_detail), " (first: RN %d: %s; v5 %08x %08x, v7 %08x %08x, v9 %08x %08x, r6 %08x r8 %08x r9 %d cr %08x)",
+							 m, what, vr(5).w[0], vr(5).w[3], vr(7).w[0], vr(7).w[1], vr(9).w[0], vr(9).w[1],
+							 gpr(6), gpr(8), gpr(9), cr().get());
+			}
+			fails += bad != 0;
+			checks++;
+			fprintf(stderr, "PPC-ALTIVEC-SELFTEST: RN sequence %-11s %s, 4 runs%s\n", leg_names[leg], bad ? "FAILED" : "ok", seq_detail);
+		}
+		for (int t = 0; t < 2; t++) {
+			int bad = 0;
+			char mt_detail[200] = "";
+			for (int m = 0; m < 4; m++) {
+				fpscr() = m;
+				fesetround(vfp1_round[m]);
+				fpr_dw(1) = 1;		// FPSCR field 7: RN = 1, NI and XE clear
+				for (int w = 0; w < 4; w++) {
+					vr(3).w[w] = rn_mt_v3[w];
+					vr(4).w[w] = rn_mt_v4[w];
+					vr(5).w[w] = vr(7).w[w] = 0x5a5a5a5a;
+				}
+				vscr().set(0);
+				execute_ppc(rn_mt_code + 0x80 * t);
+				const char *what = NULL;
+				if (vscr().get() != 0)
+					what = "VSCR changed";
+				else if (fpscr() != 1)
+					what = "FPSCR not RN 1";
+				else if (fegetround() != FE_TOWARDZERO)
+					what = "the host's mode not toward zero";
+				else
+					for (int w = 0; w < 4 && !what; w++)
+						if (vr(5).w[w] != rn_mt_want[w])
+							what = "first not rounded to nearest";
+						else if (vr(7).w[w] != rn_mt_want[w])
+							what = "second not rounded to nearest";
+				if (what && !bad++)
+					snprintf(mt_detail, sizeof(mt_detail), " (first: RN %d: %s; v5 %08x %08x %08x %08x, v7 %08x %08x %08x %08x, fpscr %08x)",
+							 m, what, vr(5).w[0], vr(5).w[1], vr(5).w[2], vr(5).w[3],
+							 vr(7).w[0], vr(7).w[1], vr(7).w[2], vr(7).w[3], fpscr());
+			}
+			fails += bad != 0;
+			checks++;
+			fprintf(stderr, "PPC-ALTIVEC-SELFTEST: RN %-6s mid-block %-11s %s, 4 runs%s\n",
+					rn_mt_names[t], leg_names[leg], bad ? "FAILED" : "ok", mt_detail);
+		}
+		fpscr() = saved_fpscr;
+		fesetround(vfp1_round[saved_fpscr & 3]);
 	}
 #if PPC_A64_JIT
 	ppc_jit_a64_enabled = jit_on;
@@ -2046,7 +2673,21 @@ int sheepshaver_cpu::altivec_self_test()
 
 	for (int k = 0; k < 4; k++)
 		vr(3 + k) = saved_vr[k];
+	vr(0) = saved_v0;
+	vr(7) = saved_v7;
+	vr(8) = saved_v8;
+	vr(9) = saved_v9;
+	vr(10) = saved_v10;
+	fpr_dw(1) = saved_f1;
 	vscr().set(saved_vscr);
+	cr().set(saved_cr);
+	xer().set(saved_xer);
+	for (int k = 0; k < 6; k++)
+		gpr(4 + k) = saved_gpr[k];
+	free(interp_res);
+	free(interp_vscr);
+	free(vfp1_res);
+	free(vfp1_vals);
 	memcpy(Mac2HostAddr(area), save, area_size);
 	free(save);
 	invalidate_cache();
@@ -2055,9 +2696,11 @@ int sheepshaver_cpu::altivec_self_test()
 }
 
 /*
- *  SS_ISA_TEST: recorded results for every instruction (tests/isa)
+ *  SS_ISA_TEST: recorded results for every instruction (tests/isa), and
+ *  with SS_ISA_TEST=bench the floating-point and AltiVec speed test
  */
 
+#include "isa_bench.inc"
 #include "isa_test.inc"
 
 void init_emul_ppc(void)
