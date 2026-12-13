@@ -2230,6 +2230,30 @@ int sheepshaver_cpu::altivec_self_test()
 	const uint32 rn_seq_code = area + 0x3600;
 	for (int k = 0; k < (int)(sizeof(rn_seq) / sizeof(rn_seq[0])); k++)
 		WriteMacInt32(rn_seq_code + 4 * k, rn_seq[k]);
+	// RN changed to round toward zero between two vaddfp, by mtfsf in the
+	// block (compiled, so the second tests RN again) and by mtfsfi (not
+	// compiled: it ends the block, and b starts the next at the second
+	// vaddfp). Both sums round to nearest, from each mode at the start.
+	static const uint32 rn_mt[2][5] = {
+		{ 0x10a3200a,		// vaddfp v5,v3,v4
+		  0xfc020d8e,		// mtfsf 0x01,f1: field 7 from f1, RN = 1
+		  0x10e3200a,		// vaddfp v7,v3,v4
+		  0x4e800020,		// blr
+		  0x4e800020 },
+		{ 0x10a3200a,		// vaddfp v5,v3,v4
+		  0xff80110c,		// mtfsfi 7,1: RN = 1
+		  0x48000004,		// b +4
+		  0x10e3200a,		// vaddfp v7,v3,v4
+		  0x4e800020 },		// blr
+	};
+	static const char *const rn_mt_names[2] = { "mtfsf", "mtfsfi" };
+	static const uint32 rn_mt_v3[4] = { 0x3f800000, 0x3f800000, 0xbf800000, 0xbf800000 };
+	static const uint32 rn_mt_v4[4] = { 0x33c00000, 0x33000000, 0xb3c00000, 0xb3000000 };
+	static const uint32 rn_mt_want[4] = { 0x3f800001, 0x3f800000, 0xbf800001, 0xbf800000 };
+	const uint32 rn_mt_code = area + 0x3700;
+	for (int t = 0; t < 2; t++)
+		for (int k = 0; k < 5; k++)
+			WriteMacInt32(rn_mt_code + 0x80 * t + 4 * k, rn_mt[t][k]);
 	// The interpreted runs' vD and VSCR: per operation, rounding mode, NJ
 	// and group
 	uint32 *vfp1_res = (uint32 *)malloc(n_vfp1_ops * 4 * 2 * n_vfp1_groups * 5 * sizeof(uint32));
@@ -2239,6 +2263,7 @@ int sheepshaver_cpu::altivec_self_test()
 	for (int k = 0; k < 4; k++)
 		saved_vr[k] = vr(3 + k);
 	const powerpc_vr saved_v0 = vr(0), saved_v7 = vr(7), saved_v8 = vr(8), saved_v9 = vr(9), saved_v10 = vr(10);
+	const uint64 saved_f1 = fpr_dw(1);
 	const uint32 saved_vscr = vscr().get(), saved_fpscr = fpscr();
 	const uint32 saved_cr = cr().get(), saved_xer = xer().get();
 	uint32 saved_gpr[6];
@@ -2556,6 +2581,43 @@ int sheepshaver_cpu::altivec_self_test()
 			checks++;
 			fprintf(stderr, "PPC-ALTIVEC-SELFTEST: RN sequence %-11s %s, 4 runs%s\n", leg_names[leg], bad ? "FAILED" : "ok", seq_detail);
 		}
+		for (int t = 0; t < 2; t++) {
+			int bad = 0;
+			char mt_detail[200] = "";
+			for (int m = 0; m < 4; m++) {
+				fpscr() = m;
+				fesetround(vfp1_round[m]);
+				fpr_dw(1) = 1;		// FPSCR field 7: RN = 1, NI and XE clear
+				for (int w = 0; w < 4; w++) {
+					vr(3).w[w] = rn_mt_v3[w];
+					vr(4).w[w] = rn_mt_v4[w];
+					vr(5).w[w] = vr(7).w[w] = 0x5a5a5a5a;
+				}
+				vscr().set(0);
+				execute_ppc(rn_mt_code + 0x80 * t);
+				const char *what = NULL;
+				if (vscr().get() != 0)
+					what = "VSCR changed";
+				else if (fpscr() != 1)
+					what = "FPSCR not RN 1";
+				else if (fegetround() != FE_TOWARDZERO)
+					what = "the host's mode not toward zero";
+				else
+					for (int w = 0; w < 4 && !what; w++)
+						if (vr(5).w[w] != rn_mt_want[w])
+							what = "first not rounded to nearest";
+						else if (vr(7).w[w] != rn_mt_want[w])
+							what = "second not rounded to nearest";
+				if (what && !bad++)
+					snprintf(mt_detail, sizeof(mt_detail), " (first: RN %d: %s; v5 %08x %08x %08x %08x, v7 %08x %08x %08x %08x, fpscr %08x)",
+							 m, what, vr(5).w[0], vr(5).w[1], vr(5).w[2], vr(5).w[3],
+							 vr(7).w[0], vr(7).w[1], vr(7).w[2], vr(7).w[3], fpscr());
+			}
+			fails += bad != 0;
+			checks++;
+			fprintf(stderr, "PPC-ALTIVEC-SELFTEST: RN %-6s mid-block %-11s %s, 4 runs%s\n",
+					rn_mt_names[t], leg_names[leg], bad ? "FAILED" : "ok", mt_detail);
+		}
 		fpscr() = saved_fpscr;
 		fesetround(vfp1_round[saved_fpscr & 3]);
 	}
@@ -2570,6 +2632,7 @@ int sheepshaver_cpu::altivec_self_test()
 	vr(8) = saved_v8;
 	vr(9) = saved_v9;
 	vr(10) = saved_v10;
+	fpr_dw(1) = saved_f1;
 	vscr().set(saved_vscr);
 	cr().set(saved_cr);
 	xer().set(saved_xer);

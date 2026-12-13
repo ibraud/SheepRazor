@@ -121,11 +121,11 @@ static bool jit_stats_enabled(void) {
 enum {
 	JIT_EXIT_NONE, JIT_EXIT_BACKWARD, JIT_EXIT_DIRECT, JIT_EXIT_FALLBACK,
 	JIT_EXIT_INDIRECT, JIT_EXIT_ICBI, JIT_EXIT_ISYNC, JIT_EXIT_SHEEP,
-	JIT_EXIT_OTHER, JIT_EXIT_KINDS
+	JIT_EXIT_RN, JIT_EXIT_OTHER, JIT_EXIT_KINDS
 };
 static const char *const jit_exit_name[JIT_EXIT_KINDS] = {
 	"after the interpreter", "branch back", "direct, unchained", "to code not compiled",
-	"blr/bctr", "icbi", "isync", "emulator op", "other"
+	"blr/bctr", "icbi", "isync", "emulator op", "FPSCR[RN] not nearest", "other"
 };
 static uint32_t jit_exit_now;
 static int jit_exit_tag = JIT_EXIT_OTHER;	/* what the next emit_return_to_dispatch() stores */
@@ -1880,22 +1880,13 @@ static struct {
 	bool single;
 	uint8_t vsrc;		/* AltiVec: the number of sources in reg (2 or 3); 0 for scalar */
 	uint8_t vres;		/* AltiVec: the Q register holding the result */
-	bool rn;			/* not a NaN fix-up: the path taken when FPSCR[RN] is not round
-						 * to nearest (emit_vfp_rn_guard), for the instruction op */
-	uint32_t op;
 } jit_nan_fixups[512];
 static int jit_n_nan_fixups;	/* pending in the block being compiled */
 
 /* The pending fix-ups, here: after the block's last exit */
 static void emit_vfp_nan_fixup(int i);
-static void emit_vfp_rn_path(int i);
 static void emit_nan_fixups(void) {
 	for (int i = 0; i < jit_n_nan_fixups; i++) {
-		if (jit_nan_fixups[i].rn) {
-			patch_cond_to_here(jit_nan_fixups[i].branch, 1);		/* B.NE here */
-			emit_vfp_rn_path(i);
-			continue;
-		}
 		patch_cond_to_here(jit_nan_fixups[i].branch, 6);			/* B.VS here */
 		if (jit_nan_fixups[i].vsrc) {
 			emit_vfp_nan_fixup(i);
@@ -1974,7 +1965,6 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 	jit_nan_fixups[n].reg[2] = rc;
 	jit_nan_fixups[n].single = single;
 	jit_nan_fixups[n].vsrc = 0;
-	jit_nan_fixups[n].rn = false;
 	emit_fprf_from_d0(single && !negate);
 	emit_store_fpr(0, frd);
 	return true;
@@ -2284,9 +2274,9 @@ static void emit_vfp_flush(uint32_t mask) {
 static uint32_t vfp_to_flush(uint32_t vr, uint32_t q) {
 	return (jit_vr_flushed >> vr) & 1 ? 0 : 1u << q;
 }
-/* Room for n more NaN fix-ups, or paths for RN, in the block */
-static bool jit_nan_fixup_room(int n = 1) {
-	return jit_n_nan_fixups + n <= (int)(sizeof(jit_nan_fixups) / sizeof(jit_nan_fixups[0]));
+/* Room for one more NaN fix-up in the block */
+static bool jit_nan_fixup_room(void) {
+	return jit_n_nan_fixups < (int)(sizeof(jit_nan_fixups) / sizeof(jit_nan_fixups[0]));
 }
 /* Stores the result in vr into vD. A lane of it that is a NaN goes first
  * through the fix-up, which returns here. src: vA, vB and vC, in the
@@ -2303,7 +2293,6 @@ static void emit_vfp_store(uint32_t vr, uint32_t vd, bool flush_out, const uint3
 	jit_nan_fixups[n].single = false;
 	jit_nan_fixups[n].vsrc = (uint8_t)nsrc;
 	jit_nan_fixups[n].vres = (uint8_t)vr;
-	jit_nan_fixups[n].rn = false;
 	if (flush_out)
 		emit_vfp_flush(1u << vr);
 	emit_store_vr(vr, vd);
@@ -2351,50 +2340,45 @@ static void emit_vfp_model_call(uint32_t op, uint32_t vd) {
 
 /* AltiVec arithmetic rounds to nearest, whatever FPSCR[RN] says (AltiVec
  * PEM, 3.2.3, p. 3-12), and so do vcfsx and vcfux (pp. 6-49, 6-50). NEON
- * rounds by FPCR, which follows RN for the scalar instructions. So each
- * compiled instruction that rounds tests RN first: LDR, TST and B.NE, the
- * branch not taken in round to nearest. It goes to a path after the
- * block's last exit, which runs the instruction on the interpreter's model
- * (it rounds to nearest in any mode) and returns past the compiled code.
- * The model leaves vD as the compiled code does: flushed under NJ. */
-static void jit_vfp_nearest(powerpc_registers *r, uint32_t op)
-{
-	const uint32_t xo = op & 0x7FF;
-	if (xo == 778 || xo == 842) {	/* vcfux, vcfsx */
-		const uint32_t *b = r->vr[VR_VB(op)].w;
-		uint32_t *d = r->vr[VR_VD(op)].w, t[4];
-		for (int i = 0; i < 4; i++)
-			t[i] = altivec_fp::to_u(altivec_fp::to_float(xo == 778 ? (int64_t)b[i] : (int64_t)(int32_t)b[i], VR_VA(op)));
-		for (int i = 0; i < 4; i++)
-			d[i] = t[i];
+ * rounds by FPCR, which follows RN for the scalar instructions. So the
+ * first compiled instruction of a block that rounds tests RN: LDR, TST
+ * and B.EQ, taken in round to nearest. In another mode the block returns
+ * to the dispatcher at that instruction, and the interpreter, whose model
+ * rounds to nearest in any mode, runs the block from there
+ * (jit_rn_interp_pc).
+ *
+ * Within the block RN can change only by mtfsf, which is compiled: the
+ * next instruction that rounds tests again (jit_rn_tested). mtfsfi,
+ * mtfsb0, mtfsb1 and mcrfs are not compiled, so they end the block, and
+ * mcrfs leaves RN alone. A block is entered only at its start, and
+ * conditional branches leave it, so no path reaches an instruction past
+ * the test without going through it. */
+static bool jit_rn_tested;				/* the block being compiled has tested RN */
+static uint32_t jit_rn_interp_pc = 1;	/* the PC the last such return left at; 1 is no PC */
+static void emit_return_to_dispatch(void);
+static void lazy_flush_cr0(void);
+/* Before an instruction at pc that rounds, once its checks have passed.
+ * It uses W0 and X1. */
+static void emit_vfp_rn_test(uint32_t pc) {
+	if (jit_rn_tested)
 		return;
-	}
-	jit_vfp_model(r, op);
-}
-/* The test, before the instruction op; the caller has checked
- * jit_nan_fixup_room for it. It uses W0. Returns the path's index, for
- * emit_vfp_rn_join after the instruction's compiled code. */
-static int emit_vfp_rn_guard(uint32_t op) {
+	jit_rn_tested = true;
+	/* As isync's return: the block's lazy state, here on both paths */
+	jit_fprf_barrier();
+	lazy_flush_cr0();
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_FPSCR);
-	emit32(0x7200041F | (RTMP0 << 5));		/* TST w0, #3: FPSCR[RN] */
-	const int n = jit_n_nan_fixups++;
-	jit_nan_fixups[n].branch = jit_code_ptr; emit32(0);	/* B.NE the path */
-	jit_nan_fixups[n].back = NULL;
-	jit_nan_fixups[n].single = false;
-	jit_nan_fixups[n].vsrc = 0;
-	jit_nan_fixups[n].rn = true;
-	jit_nan_fixups[n].op = op;
-	return n;
-}
-static void emit_vfp_rn_join(int n) {
-	jit_nan_fixups[n].back = jit_code_ptr;
-}
-static void emit_vfp_rn_path(int i) {
-	a64_mov_reg(RTMP0, RSTATE);								/* x0 = regs */
-	emit_load_imm32(RTMP1, (int32_t)jit_nan_fixups[i].op);	/* w1 = the instruction */
-	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)jit_vfp_nearest);
-	emit32(0xD63F0000 | (RTMP4 << 5));						/* BLR x4 */
-	emit32(0x14000000 | ((uint32_t)(jit_nan_fixups[i].back - jit_code_ptr) & 0x3FFFFFF));	/* B back */
+	emit32(0x7200041F | (RTMP0 << 5));			/* TST w0, #3: FPSCR[RN] */
+	uint32_t *nearest = jit_code_ptr;
+	emit32(0);									/* B.EQ nearest */
+	ra_flush_all();
+	emit_load_imm32(RTMP0, (int32_t)pc);
+	a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
+	emit_load_imm64(RTMP1, (uint64_t)(uintptr_t)&jit_rn_interp_pc);
+	a64_str_w_imm(RTMP0, RTMP1, 0);
+	/* Never chained: a block starting at pc would come back here */
+	jit_exit_tag = JIT_EXIT_RN;
+	emit_return_to_dispatch();
+	patch_cond_to_here(nearest, 0x0);			/* EQ */
 }
 
 /* The record forms of the vector compares (Rc, 0x400 in the extended
@@ -4644,8 +4628,8 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			/* The larger or smaller of two flushed sources needs no flush,
 			 * and no rounding */
 			const bool out = vxo == 10 || vxo == 74;
-			if (!jit_nan_fixup_room(out ? 2 : 1)) return false;
-			const int rn = out ? emit_vfp_rn_guard(op) : -1;
+			if (!jit_nan_fixup_room()) return false;
+			if (out) emit_vfp_rn_test(pc);
 			const uint32_t src[2] = { va, vb };
 			const uint32_t fl = vfp_to_flush(va, 0) | vfp_to_flush(vb, 1);
 			if (fl || out) emit_vfp_load_vscr();
@@ -4653,7 +4637,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_vfp_flush(fl);
 			emit32(insn|(1<<16)|(0<<5)|0);
 			emit_vfp_store(0, vd, out, src, 2);
-			if (out) emit_vfp_rn_join(rn);
 			return true;
 		}
 		case 198: case 198 | 0x400: /* vcmpeqfp[.] FCMEQ */
@@ -4712,8 +4695,8 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 266: /* vrefp */
 		case 330: /* vrsqrtefp */
 		{
-			if (!jit_nan_fixup_room(2)) return false;
-			const int rn = emit_vfp_rn_guard(op);
+			if (!jit_nan_fixup_room()) return false;
+			emit_vfp_rn_test(pc);
 			const uint32_t src[1] = { vb };
 			emit_vfp_load_vscr();
 			emit_load_vr(0, vb);
@@ -4722,7 +4705,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit32(0x4F03F601);					/* FMOV v1.4s, #1.0 */
 			emit32(0x6E20FC20);					/* FDIV v0.4s, v1.4s, v0.4s */
 			emit_vfp_store(0, vd, true, src, 1);
-			emit_vfp_rn_join(rn);
 			return true;
 		}
 		/* vexptefp and vlogefp: exp2f and log2f have no NEON form, so
@@ -4886,19 +4868,17 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			/* vcfux, vcfsx (AltiVec PEM, pp. 6-50, 6-49): vB's words as
 			 * fixed-point numbers with UIMM fraction bits, rounded to
 			 * nearest. SCVTF and UCVTF round once, by FPCR, so they run
-			 * behind the test of RN (emit_vfp_rn_guard); the result is never
+			 * behind the test of RN (emit_vfp_rn_test); the result is never
 			 * a NaN or a denormal. */
 			const uint32_t uimm = va;
 			const bool u = vxo == 778;
-			if (!jit_nan_fixup_room()) return false;
-			const int rn = emit_vfp_rn_guard(op);
+			emit_vfp_rn_test(pc);
 			emit_load_vr(0, vb);
 			if (uimm)
 				emit32((u ? 0x6F00E400 : 0x4F00E400) | ((64 - uimm) << 16));	/* UCVTF/SCVTF v0.4s, v0.4s, #UIMM */
 			else
 				emit32(u ? 0x6E21D800 : 0x4E21D800);						/* UCVTF/SCVTF v0.4s, v0.4s */
 			emit_store_vr(0, vd);
-			emit_vfp_rn_join(rn);
 			jit_vr_flushed |= 1u << vd;
 			return true;
 		}
@@ -5165,8 +5145,8 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 46: /* vmaddfp: vA*vC + vB, fused (FMLA) */
 		case 47: /* vnmsubfp: -(vA*vC - vB), fused, so an exact zero comes out -0 */
 		{
-			if (!jit_nan_fixup_room(2)) return false;
-			const int rn = emit_vfp_rn_guard(op);
+			if (!jit_nan_fixup_room()) return false;
+			emit_vfp_rn_test(pc);
 			const uint32_t src[3] = { va, vb, vc };	/* the order of the fields */
 			emit_vfp_load_vscr();
 			emit_load_vr(0,va); emit_load_vr(1,vc); emit_load_vr(2,vb);
@@ -5175,7 +5155,6 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit32(0x4E20CC00|(1<<16)|(0<<5)|2);			/* FMLA v2.4s, v0.4s, v1.4s */
 			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
 			emit_vfp_store(2, vd, true, src, 3);
-			emit_vfp_rn_join(rn);
 			return true;
 		}
 		case 44: { /* vsldoi (AltiVec PEM, p. 6-136): bytes SH to SH+15 of vA || vB */
@@ -5539,6 +5518,7 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_load_imm32(RTMP3, (int32_t)rc);
 			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_mtfsf);
 			emit32(0xD63F0000 | (RTMP4 << 5));
+			jit_rn_tested = false;	/* RN may have changed: test it again */
 			return true;
 		}
 
@@ -5812,6 +5792,7 @@ __attribute__((noinline)) static bool jit_compile_block(
 	jit_compile_sites = -1;
 	jit_fprf_barrier();
 	jit_n_nan_fixups = 0;
+	jit_rn_tested = false;
 
 	/* Prologue: save callee-saved regs, set x20 = regs ptr from x0 */
 	a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
@@ -6105,6 +6086,16 @@ bool ppc_jit_aarch64_compile(
 	 * every block that returns, so this is the hot path. An entry whose
 	 * code is outside the cache goes on to jit_compile_block(), which
 	 * flushes and compiles afresh. */
+	/* A block that has just returned at pc because FPSCR[RN] is not round
+	 * to nearest (emit_vfp_rn_test): the interpreter runs from pc, once.
+	 * The mark is cleared on the next call whatever its PC, so it cannot
+	 * hold back a later one. */
+	if (__builtin_expect(jit_rn_interp_pc != 1, 0)) {
+		const bool here = pc == jit_rn_interp_pc;
+		jit_rn_interp_pc = 1;
+		if (here)
+			return false;
+	}
 	ppc_jit_aarch64_lookups++;
 	const struct jit_bc_entry *cached = jit_bc_lookup(pc);
 	if (cached) {
