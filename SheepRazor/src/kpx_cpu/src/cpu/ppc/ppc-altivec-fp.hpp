@@ -48,6 +48,9 @@
 #include <string.h>
 #include <math.h>
 #include "mathlib/ieeefp.hpp"	/* fegetround and fesetround, on every host */
+#ifdef __MINGW64__
+#include <fenv.h>	/* ieeefp.hpp only declares the functions there: FE_TONEAREST */
+#endif
 
 namespace altivec_fp {
 
