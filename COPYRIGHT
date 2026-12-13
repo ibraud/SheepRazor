@@ -45,7 +45,11 @@ Copyright holders
       vperm, vsldoi and vsro is written here. The sound output in
       audio.cpp answers siCompressionFactor itself, with an uncompressed
       format, as in PocketShaver's commit 89e89321; the answer here is
-      written from the Sound Manager's public documentation.
+      written from the Sound Manager's public documentation. The video
+      driver's status calls in video.cpp (GetNextResolution,
+      GetVideoParameters, GetModeTiming) clear the flag and reserved fields
+      they return, as in PocketShaver's commit 0c30b2f4, instead of leaving
+      what the caller had there. That idea only; the code is written here.
   * Isaac Braud
       SheepRazor: seamless mode, multiple guest displays, testctl, the RAVE
       engine, the OpenGL library for the guest, the InputSprocket gamepad
@@ -141,17 +145,34 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/include/thunks.h
   SheepRazor/src/include/video.h
   SheepRazor/src/include/xlowmem.h
+  SheepRazor/src/kpx_cpu/include/nvmemfun.hpp
   SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp
   SheepRazor/src/kpx_cpu/src/cpu/block-cache.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/basic-dyngen-ops.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/basic-dyngen.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/basic-dyngen.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/dyngen-exec.h
+  SheepRazor/src/kpx_cpu/src/cpu/jit/dyngen.c
+  SheepRazor/src/kpx_cpu/src/cpu/jit/jit-cache.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/jit-cache.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/x86/codegen_x86.h
+  SheepRazor/src/kpx_cpu/src/cpu/jit/x86/jit-target-codegen.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-dyngen-ops.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-dyngen.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-jit.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-jit.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-translate.cpp
   SheepRazor/src/kpx_cpu/src/cpu/vm.hpp
+  SheepRazor/src/kpx_cpu/src/mathlib/ieeefp-i386.cpp
+  SheepRazor/src/kpx_cpu/src/mathlib/ieeefp.hpp
   SheepRazor/src/kpx_cpu/src/test/test-powerpc.cpp
   SheepRazor/src/main.cpp
   SheepRazor/src/name_registry.cpp

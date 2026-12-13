@@ -143,6 +143,32 @@ static inline DWORD align_size_segment(LPVOID addr, DWORD size)
 {
 	return size + ((vm_uintptr_t)addr - (vm_uintptr_t)align_addr_segment(addr));
 }
+
+#ifdef _WIN64
+// VM_MAP_32BIT on 64-bit Windows: below 2 GB, where the x86-64 JIT reaches
+// guest memory with a signed 32-bit displacement. With ASLR, VirtualAlloc
+// alone places memory anywhere.
+static LPVOID win64_alloc_low(size_t size, DWORD alloc_type)
+{
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+	const vm_uintptr_t gran = si.dwAllocationGranularity;
+	const vm_uintptr_t limit = 0x80000000;
+	vm_uintptr_t p = (vm_uintptr_t)si.lpMinimumApplicationAddress;
+	MEMORY_BASIC_INFORMATION mbi;
+	while (p < limit && VirtualQuery((LPCVOID)p, &mbi, sizeof(mbi)) == sizeof(mbi)) {
+		const vm_uintptr_t end = (vm_uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+		const vm_uintptr_t a = ((vm_uintptr_t)mbi.BaseAddress + gran - 1) & ~(gran - 1);
+		if (mbi.State == MEM_FREE && a + size <= end && a + size <= limit) {
+			LPVOID r = VirtualAlloc((LPVOID)a, size, alloc_type, PAGE_EXECUTE_READWRITE);
+			if (r)
+				return r;
+		}
+		p = end;
+	}
+	return NULL;
+}
+#endif
 #endif
 
 /* Translate generic VM prot flags to host values.  */
@@ -218,7 +244,11 @@ int vm_init(void)
 #endif
 
 #ifdef MEM_BULK
+#ifdef _WIN64
+	VMBaseDiff = (vm_uintptr_t)vm_acquire_internal(0x60000000, VM_MAP_DEFAULT | VM_MAP_32BIT);
+#else
 	VMBaseDiff = (vm_uintptr_t)vm_acquire_internal(0x60000000, VM_MAP_DEFAULT);
+#endif
 	mapAddr = 0;
 #endif
 	return 0;
@@ -321,7 +351,12 @@ static void *vm_acquire_internal(size_t size, int options)
 	if (options & VM_MAP_WRITE_WATCH)
 	  alloc_type |= MEM_WRITE_WATCH;
 
-	if ((addr = VirtualAlloc(NULL, size, alloc_type, PAGE_EXECUTE_READWRITE)) == NULL)
+	addr = NULL;
+#ifdef _WIN64
+	if (options & VM_MAP_32BIT)
+		addr = win64_alloc_low(size, alloc_type);
+#endif
+	if (addr == NULL && (addr = VirtualAlloc(NULL, size, alloc_type, PAGE_EXECUTE_READWRITE)) == NULL)
 		return VM_MAP_FAILED;
 #else
 	if ((addr = calloc(size, 1)) == 0)

@@ -39,6 +39,7 @@
 #include "user_strings.h"
 #include "version.h"
 #include "thunks.h"
+#include "icon_depth.h"
 #include "opengl.h"
 
 #define DEBUG 0
@@ -219,8 +220,14 @@ static int16 extra_mode_change(VidLocals *csSave, uint32 param)
 
 // Only the SDL3 video driver (video_sdl3.cpp) can offer the guest a new
 // size for its display. Builds with another driver offer none.
+// video_display_size_id() is the ID of the resolution that is the size of
+// the host display, in seamless mode, which also offers smaller standard
+// ones: that one is marked the default. 0 when there is no such mode.
 #if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
 bool video_new_display_size(int w, int h) { return false; }
+uint32 video_display_size_id(void) { return 0; }
+#else
+extern uint32 video_display_size_id(void);
 #endif
 
 static ExtraDisplay *extra_display(int index)
@@ -407,6 +414,22 @@ static bool UseHardwareCursor(void)
 // the guest asks the driver.
 static uint32 hidden_mode_id = 0;		// The mode of the previous display size: still in use, no longer offered
 static inline uint32 ctx_hidden_id(void) { return ctx->x ? ctx->x->hidden_id : hidden_mode_id; }
+
+// The smaller standard sizes seamless mode offers (see video_display_size_id)
+// are held back while the Display Manager picks a mode for the main display:
+// from start-up, and from a change of the display's size, until it saves its
+// pick (SavePreferredConfiguration). Offered then, they made it pick
+// 1152x870 at start-up, whatever was saved: the size Apple's display of the
+// kind the driver reports (kMultiModeCRT3Connect) starts at. Held back, it
+// sees what it has always seen, the display's size alone.
+static bool standard_held = true;
+static inline bool mode_held(uint32 id)
+{
+	if (!standard_held || !ctx->primary)
+		return false;
+	const uint32 size_id = video_display_size_id();
+	return size_id && id != size_id;
+}
 static uint32 connect_service_id = 0;
 static volatile bool connect_pending = false;
 static FILE *video_log = NULL;
@@ -720,39 +743,136 @@ static bool any_wide_rows(void)
 	return false;
 }
 
-static void patch_finder_row_bytes(void)
+// Search the next 2 MB of the guest's RAM, going round from POS, for the code
+// given, at word boundaries, and pass FOUND the guest address of each place
+// it is
+static void search_ram(uint32 &pos, const uint8 *code, uint32 size, void (*found)(uint32 addr))
 {
-	// lha r4,4(r5); lha r0,0x20(r5); clrlwi r27,r4,19; lwz r28,0(r5)
-	static const uint8 code[16] = { 0xa8,0x85,0x00,0x04, 0xa8,0x05,0x00,0x20, 0x54,0x9b,0x04,0xfe, 0x83,0x85,0x00,0x00 };
 	const uint32 chunk = 2 * 1024 * 1024;
-	static uint32 pos = 0;
-	if (RAMSize < sizeof(code) || RAMBaseHost == NULL || !any_wide_rows())
+	if (RAMSize < size || RAMBaseHost == NULL)
 		return;
 	if (pos >= RAMSize)
 		pos = 0;
 	uint32 len = RAMSize - pos;
-	if (len > chunk + sizeof(code))
-		len = chunk + sizeof(code);			// The chunks overlap by the length of what is looked for
+	if (len > chunk + size)
+		len = chunk + size;			// The chunks overlap by the length of what is looked for
 	const uint8 *end = RAMBaseHost + pos + len;
-	for (const uint8 *p = RAMBaseHost + pos; (size_t)(end - p) >= sizeof(code); p++) {
-		p = (const uint8 *)memchr(p, code[0], (size_t)(end - p) - sizeof(code) + 1);
+	for (const uint8 *p = RAMBaseHost + pos; (size_t)(end - p) >= size; p++) {
+		p = (const uint8 *)memchr(p, code[0], (size_t)(end - p) - size + 1);
 		if (p == NULL)
 			break;
-		if (((p - RAMBaseHost) & 3) == 0 && memcmp(p, code, sizeof(code)) == 0) {
-			const uint32 addr = RAMBase + (uint32)(p - RAMBaseHost) + 8;
-			WriteMacInt32(addr, 0x549b04be);	// clrlwi r27,r4,18: all 14 bits
-			FlushCodeCache(addr, addr + 4);
-			VideoLog("Finder row bytes mask put right at %08x", addr);
-			fprintf(stderr, "video: Finder row bytes mask put right at %08x\n", (unsigned)addr);
-		}
+		if (((p - RAMBaseHost) & 3) == 0 && memcmp(p, code, size) == 0)
+			found(RAMBase + (uint32)(p - RAMBaseHost));
 	}
 	pos += chunk;
+}
+
+static void finder_row_bytes_found(uint32 at)
+{
+	const uint32 addr = at + 8;
+	WriteMacInt32(addr, 0x549b04be);	// The same mask, keeping all 14 bits
+	FlushCodeCache(addr, addr + 4);
+	VideoLog("Finder row bytes mask put right at %08x", addr);
+	fprintf(stderr, "video: Finder row bytes mask put right at %08x\n", (unsigned)addr);
+}
+
+static void patch_finder_row_bytes(void)
+{
+	// Where the routine takes the row bytes and pixel size from the pixel
+	// map, and keeps 13 bits of the row bytes (the third word, put right)
+	static const uint8 code[16] = { 0xa8,0x85,0x00,0x04, 0xa8,0x05,0x00,0x20, 0x54,0x9b,0x04,0xfe, 0x83,0x85,0x00,0x00 };
+	static uint32 pos = 0;
+	if (any_wide_rows())
+		search_ram(pos, code, sizeof(code), finder_row_bytes_found);
+}
+
+/*
+ *  Icon Services and displays of different depths
+ *
+ *  Icon Services (seen in 9.0.4) draws an icon the quick way, when it can,
+ *  from its colour data for one depth: that of the current device, which
+ *  for a window drawn on directly is the main display, whichever display
+ *  the window is on. The Finder's own redraw makes the window's display the
+ *  current device and draws through an offscreen world. With the displays
+ *  at different depths, an icon on another display was drawn from the other
+ *  depth's data when it was selected and deselected, and pixels of it were
+ *  left a shade off (see icon_depth.h).
+ *
+ *  The instruction that reads the depth, from the current device's pixel
+ *  map, is replaced by a native operation (NATIVE_ICON_DEPTH) that gives
+ *  the depth of the screen device under the icon. It is searched for in the
+ *  same way as the Finder's routine above, and only while the displays have
+ *  different depths. The search looks for that one instruction, and three
+ *  words at set distances from it make sure it is in Icon Services' routine
+ *  and that what the native operation reads is where it looks.
+ *  Once put right it stays so: with the depths the same again it gives the
+ *  depth it gave before.
+ */
+
+static bool displays_differ_in_depth(void)
+{
+	const uint32 depth = primary_ctx.modes[*primary_ctx.cur].viAppleMode;
+	for (int i = 0; i < VIDEO_EXTRA_MAX; i++) {
+		const ExtraDisplay &x = extras[i];
+		if (x.present && !x.inactive && x.cur >= 0 && x.cur < (int)(sizeof(x.modes) / sizeof(x.modes[0])) && x.modes[x.cur].viAppleMode != depth)
+			return true;
+	}
+	return false;
+}
+
+namespace {
+struct GuestMemory {
+	bool ok(uint32 a, uint32 n) const
+	{
+		if (a < 0x3000)
+			return n <= 0x3000 - a;			// Low memory
+		return a >= RAMBase && a - RAMBase < RAMSize && n <= RAMSize - (a - RAMBase);
+	}
+	uint16 r16(uint32 a) const { return ReadMacInt16(a); }
+	uint32 r32(uint32 a) const { return ReadMacInt32(a); }
+};
+}
+
+int16 IconDrawDepth(int16 depth, uint32 cur_gdh, uint32 port, uint32 rect)
+{
+	return icon_depth::icon_draw_depth(GuestMemory(), depth, cur_gdh, port, rect);
+}
+
+#if EMULATED_PPC
+static void icon_depth_found(uint32 addr)
+{
+	// What the native operation reads must be where it looks: the icon's
+	// rectangle, which the routine keeps in a register from its start (the
+	// word 100 bytes before), and the port and device it saves on its stack
+	// through GetGWorld (the two words 64 and 60 bytes before, the call's
+	// arguments)
+	if (addr - RAMBase < 100 || ReadMacInt32(addr - 100) != 0x3ae30000
+	 || ReadMacInt32(addr - 64) != 0x3861013c || ReadMacInt32(addr - 60) != 0x38810138)
+		return;
+	WriteMacInt32(addr, NativeOpcode(NATIVE_ICON_DEPTH));
+	FlushCodeCache(addr, addr + 4);
+	VideoLog("Icon Services depth read put right at %08x", addr);
+	fprintf(stderr, "video: Icon Services depth read put right at %08x\n", (unsigned)addr);
+}
+#endif
+
+static void patch_icon_depth(void)
+{
+#if EMULATED_PPC
+	// Icon Services' quick plot routine, where it reads the current device's
+	// pixel size (checked further by icon_depth_found)
+	static const uint8 code[4] = { 0xaa,0xc3,0x00,0x20 };
+	static uint32 pos = 0;
+	if (displays_differ_in_depth())
+		search_ram(pos, code, sizeof(code), icon_depth_found);
+#endif
 }
 
 // From the VBL interrupt
 void VideoConnectInterrupt(void)
 {
 	patch_finder_row_bytes();
+	patch_icon_depth();
 	for (int i = 0; i < VIDEO_EXTRA_MAX; i++) {
 		ExtraDisplay *x = &extras[i];
 		if (!x->present || !x->data)
@@ -788,6 +908,10 @@ void VideoConnectInterrupt(void)
 			return;
 		hidden_mode_id = old_id;
 		connect_generation++;
+		if (video_display_size_id() && !standard_held) {
+			standard_held = true;
+			VideoLog("standard sizes held back until the Display Manager has picked a mode");
+		}
 	}
 	int16 err = VSLDoInterruptService(connect_service_id);
 	VideoLog("connect interrupt raised, result %d", err);
@@ -796,6 +920,7 @@ void VideoConnectInterrupt(void)
 static int16 VideoOpen(uint32 pb, VidLocals *csSave)
 {
 	D(bug("Video Open\n"));
+	standard_held = true;			// Until the Display Manager has picked a mode (see mode_held)
 
 	// Set up VidLocals
 	csSave->saveBaseAddr = screen_base;
@@ -1140,6 +1265,11 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			D(bug("SavePreferredConfiguration\n"));
 			save_conf_id = ReadMacInt32(param + csData);
 			save_conf_mode = ReadMacInt16(param + csMode);
+			VideoLog("preferred configuration saved: mode %02x, depth %02x", (unsigned)save_conf_id, (unsigned)save_conf_mode);
+			if (ctx->primary && standard_held && video_display_size_id()) {
+				standard_held = false;
+				VideoLog("standard sizes offered from now on");
+			}
 			return noErr;
 
 		case cscSetHardwareCursor: {
@@ -1324,7 +1454,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 // Search for given AppleID in mode table
 static bool has_mode(uint32 id)
 {
-	if (id == ctx_hidden_id())
+	if (id == ctx_hidden_id() || mode_held(id))
 		return false;
 	VideoInfo *p = VModes;
 	while (p->viType != DIS_INVALID) {
@@ -1497,6 +1627,11 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 
 		case cscGetNextResolution: {
 			D(bug("GetNextResolution \n"));
+			// The flags and the reserved field after them are ours to fill:
+			// nothing set (as PocketShaver does, see COPYRIGHT), whatever
+			// the caller left there
+			WriteMacInt32(param + csResolutionFlags, 0);
+			WriteMacInt32(param + csResolutionFlags + 4, 0);
 			unsigned int work_id = ReadMacInt32(param + csPreviousDisplayModeID);
 			switch (work_id) {
 				case kDisplayModeIDCurrent:
@@ -1586,6 +1721,18 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 					break;
 				}
 			}
+			{
+				// The size is the mode table's, where it has the ID: seamless
+				// mode gives 1152x870 the ID of 1152x900 (APPLE_1152x900)
+				uint32 x, y;
+				get_size_of_resolution(work_id, x, y);
+				if (x && y) {
+					WriteMacInt32(param + csHorizontalPixels, x);
+					WriteMacInt32(param + csVerticalLines, y);
+				}
+			}
+			VideoLog("resolution %02x: %dx%d, depths to %d", work_id, (int)ReadMacInt32(param + csHorizontalPixels),
+				(int)ReadMacInt32(param + csVerticalLines), (int)ReadMacInt16(param + csMaxDepthMode));
 			return noErr;
 		}
 
@@ -1656,6 +1803,7 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 							break;
 					}
 					WriteMacInt32(param + csPageCount, 1);
+					WriteMacInt32(param + csDeviceType + 4, 0);	// csReserved (as PocketShaver)
 					return noErr;
 				}
 			}
@@ -1664,9 +1812,11 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 		case cscGetModeTiming:
 			D(bug("GetModeTiming mode %08lx\n", ReadMacInt32(param + csTimingMode)));
 			WriteMacInt32(param + csTimingFormat, kDeclROMtables);
+			WriteMacInt32(param + csTimingReserved, 0);		// (as PocketShaver)
 			WriteMacInt32(param + csTimingFlags, (1<<kModeValid)|(1<<kModeSafe)|(1<<kShowModeNow));		// Mode valid, safe, default and shown in Monitors panel
 			for (int i=0; VModes[i].viType!=DIS_INVALID; i++) {
-				if (ReadMacInt32(param + csTimingMode) == VModes[i].viAppleID && VModes[i].viAppleID != ctx_hidden_id()) {
+				if (ReadMacInt32(param + csTimingMode) == VModes[i].viAppleID && VModes[i].viAppleID != ctx_hidden_id()
+				 && !mode_held(VModes[i].viAppleID)) {
 					uint32 timing = timingUnknown;
 					uint32 flags = (1<<kModeValid) | (1<<kShowModeNow);
 					switch (VModes[i].viAppleID) {
@@ -1705,6 +1855,12 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 							timing = timingUnknown;
 							break;
 					}
+					// Seamless mode offers standard sizes smaller than the
+					// display beside the display's own: that one is the
+					// default, the one the Display Manager goes to when the
+					// display changes
+					if (ctx->primary && VModes[i].viAppleID == video_display_size_id())
+						flags |= (1<<kModeDefault);
 					WriteMacInt32(param + csTimingData, timing);
 					WriteMacInt32(param + csTimingFlags, flags);
 					return noErr;

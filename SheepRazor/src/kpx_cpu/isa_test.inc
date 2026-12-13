@@ -71,7 +71,9 @@ struct isa_state {
 	uint32 cr, xer, lr, ctr, fpscr, vscr;
 	// The integer and FP rows' extra state: VRSAVE, the reservation (its
 	// address relative to the window), where the routine ended (0 at its
-	// own end; a branch's targets are 1 to 3; 0xff anywhere else) and the
+	// own end; a branch's targets are 1 to 3; 4 at its end, through the
+	// illegal instruction's path, as a trap taken goes; 0xff anywhere
+	// else) and the
 	// host's rounding mode, numbered as FPSCR[RN] numbers it (4 for none
 	// of the four), which mtfsf and its kind change. All 0 in the AltiVec
 	// rows, and not in their digest.
@@ -197,6 +199,8 @@ enum {
 	IL_RLWNM,		// rA, rS, rB, MB, ME
 	IL_CMP,			// crfD, rA, rB
 	IL_CMPI,		// crfD, rA, SIMM or UIMM
+	IL_TW,			// TO, rA, rB
+	IL_TWI,			// TO, rA, SIMM
 	IL_CRL,			// crbD, crbA, crbB
 	IL_MCRF,		// crfD, crfS
 	IL_MCRXR,		// crfD
@@ -404,6 +408,11 @@ static const isa_row isa_rows[] = {
 	ISA_E("cmp", NULL, ISA_X(0), IL_CMP, II_NONE, ISA_CI, 0), ISA_E("cmpl", NULL, ISA_X(32), IL_CMP, II_NONE, ISA_CI, 0),
 	ISA_E("cmpi", NULL, ISA_PO(11), IL_CMPI, II_SIMM, ISA_CI, 0),
 	ISA_E("cmpli", NULL, ISA_PO(10), IL_CMPI, II_SIMM, ISA_CI, 0),
+	// Traps: the TO field is in the shape
+	ISA_E("tw", NULL, ISA_X(4), IL_TW, II_NONE, ISA_CI, 0),
+	ISA_E("twi", NULL, ISA_PO(3), IL_TWI, II_SIMM, ISA_CI, 0),
+	// System call: SheepShaver runs it as an illegal instruction
+	ISA_E("sc", NULL, ISA_PO(17) | 2, IL_NONE, II_NONE, ISA_CR, 0),
 	// CR
 	ISA_E("crand", NULL, ISA_XL(257), IL_CRL, II_NONE, ISA_CR, 0), ISA_E("crandc", NULL, ISA_XL(129), IL_CRL, II_NONE, ISA_CR, 0),
 	ISA_E("creqv", NULL, ISA_XL(289), IL_CRL, II_NONE, ISA_CR, 0), ISA_E("crnand", NULL, ISA_XL(225), IL_CRL, II_NONE, ISA_CR, 0),
@@ -523,8 +532,6 @@ static const isa_row isa_rows[] = {
 static const struct { const char *name, *reason; } isa_exclusions[] = {
 	{ "invalid", "not an instruction: the decoder's entry for unknown opcodes" },
 	{ "sheep", "the emulator's own opcode; its EXEC_RETURN form ends every routine here" },
-	{ "sc", "the interpreter runs it as an illegal instruction and then steps 4 more, so it skips the "
-	  "instruction after it; under SheepShaver the guest never runs sc" },
 };
 
 // The roles of the integer and FP rows' operand fields
@@ -562,6 +569,8 @@ static const uint8 isa_roles[IL_COUNT - IL_EXT_FIRST][5] = {
 	{ FR_GS, FR_GD, FR_GS, FR_NO, MK_NONE },		// RLWNM
 	{ FR_NO, FR_GS, FR_GS, FR_NO, MK_NONE },		// CMP
 	{ FR_NO, FR_GS, FR_NO, FR_NO, MK_NONE },		// CMPI
+	{ FR_NO, FR_GS, FR_GS, FR_NO, MK_NONE },		// TW
+	{ FR_NO, FR_GS, FR_NO, FR_NO, MK_NONE },		// TWI
 	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// CRL
 	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// MCRF
 	{ FR_NO, FR_NO, FR_NO, FR_NO, MK_NONE },		// MCRXR
@@ -653,6 +662,18 @@ static const isa_shape isa_shapes_cmp[] = {
 	{ "cr0", 0, 3, 4, -1 }, { "cr7", 28, 31, 0, -1 }, { "cr3,a=b", 12, 5, 5, -1 }, { "cr1", 4, 30, 28, -1 },
 };
 static const isa_shape isa_shapes_cmpi[] = { { "cr0", 0, 3, -1, -1 }, { "cr7", 28, 31, -1, -1 }, { "cr5", 20, 0, -1, -1 } };
+// The traps': d is the TO field, its bits lt, gt, eq, ltu, gtu
+static const isa_shape isa_shapes_tw[] = {
+	{ "0", 0, 3, 4, -1 }, { "lt", 16, 3, 4, -1 }, { "gt", 8, 3, 4, -1 }, { "eq", 4, 3, 4, -1 },
+	{ "eq,a=b", 4, 5, 5, -1 }, { "ltu", 2, 3, 4, -1 }, { "gtu", 1, 3, 4, -1 }, { "ne", 24, 3, 4, -1 },
+	{ "ne,a=b", 24, 5, 5, -1 }, { "le,hi", 20, 31, 30, -1 }, { "ge,r0", 12, 0, 31, -1 }, { "leu", 6, 3, 4, -1 },
+	{ "geu,a=b", 5, 6, 6, -1 }, { "31", 31, 3, 4, -1 },
+};
+static const isa_shape isa_shapes_twi[] = {
+	{ "0", 0, 3, -1, -1 }, { "lt", 16, 3, -1, -1 }, { "gt", 8, 3, -1, -1 }, { "eq", 4, 3, -1, -1 },
+	{ "ltu", 2, 3, -1, -1 }, { "gtu", 1, 3, -1, -1 }, { "ne", 24, 3, -1, -1 }, { "le,hi", 20, 31, -1, -1 },
+	{ "ge,r0", 12, 0, -1, -1 }, { "leu", 6, 3, -1, -1 }, { "geu", 5, 3, -1, -1 }, { "31", 31, 3, -1, -1 },
+};
 static const isa_shape isa_shapes_crl[] = {
 	{ "distinct", 1, 6, 13, -1 }, { "hi", 31, 0, 30, -1 }, { "d=a", 6, 6, 13, -1 }, { "d=b", 13, 6, 13, -1 },
 	{ "a=b", 2, 9, 9, -1 }, { "d=a=b", 9, 9, 9, -1 }, { "cr0", 0, 1, 3, -1 },
@@ -704,6 +725,8 @@ static const isa_shape *isa_layout_shapes(int layout, int *n)
 	case IL_G_DA0I: ISA_SH(isa_shapes_da0);
 	case IL_CMP: case IL_F_CMP: ISA_SH(isa_shapes_cmp);
 	case IL_CMPI: ISA_SH(isa_shapes_cmpi);
+	case IL_TW: ISA_SH(isa_shapes_tw);
+	case IL_TWI: ISA_SH(isa_shapes_twi);
 	case IL_CRL: ISA_SH(isa_shapes_crl);
 	case IL_MCRF: case IL_MCRXR: case IL_MCRFS: ISA_SH(isa_shapes_crf);
 	case IL_GD: case IL_MFTB: case IL_MTCRF: case IL_MTSPR: case IL_MFFS: ISA_SH(isa_shapes_reg);
@@ -1246,7 +1269,22 @@ static uint32 isa_host_rn()
 }
 
 // Where a routine ended, as isa_state::exit numbers it
-enum { ISA_EXIT_END, ISA_EXIT_FWD, ISA_EXIT_BACK, ISA_EXIT_ABS, ISA_EXIT_ELSE = 0xff };
+enum { ISA_EXIT_END, ISA_EXIT_FWD, ISA_EXIT_BACK, ISA_EXIT_ABS, ISA_EXIT_ILLEGAL, ISA_EXIT_ELSE = 0xff };
+
+// The illegal instructions run, a taken trap among them: counted in place
+// of their messages while the test runs
+static uint32 isa_illegal_count;
+static void isa_illegal_seen(powerpc_cpu *, uint32)
+{
+	isa_illegal_count++;
+}
+
+// Whether a trap's TO field traps for a and b, as the architecture says
+static bool isa_trap_taken(uint32 to, uint32 a, uint32 b)
+{
+	return ((to & 0x10) && (int32)a < (int32)b) || ((to & 0x08) && (int32)a > (int32)b)
+		|| ((to & 0x04) && a == b) || ((to & 0x02) && a < b) || ((to & 0x01) && a > b);
+}
 
 /*
  *  The test
@@ -1286,9 +1324,11 @@ struct isa_tester {
 	uint32 cur_op, cur_end, lr_off, ctr_off;
 	bool cur_ext;
 	int cur_mftb;
+	// isa_illegal_count when the case started
+	uint32 illegal_mark;
 
 	isa_tester(sheepshaver_cpu *c) : cpu(c), cur_win(0), cur_lr_rel(false), cur_ctr_rel(false),
-		cur_op(0), cur_end(0), lr_off(0), ctr_off(0), cur_ext(false), cur_mftb(-1) { }
+		cur_op(0), cur_end(0), lr_off(0), ctr_off(0), cur_ext(false), cur_mftb(-1), illegal_mark(0) { }
 
 	// For each row, before its cases
 	void begin_row(const isa_row &r)
@@ -1319,6 +1359,7 @@ struct isa_tester {
 		fesetround(isa_fe_modes[s.fpscr & 3]);
 		feclearexcept(FE_ALL_EXCEPT);
 		memcpy(Mac2HostAddr(cur_win), s.mem, ISA_WIN_SIZE);
+		illegal_mark = isa_illegal_count;
 	}
 
 	void get(isa_state &s)
@@ -1343,6 +1384,8 @@ struct isa_tester {
 			const uint32 pc = cpu->pc();
 			s.exit = pc == cur_end ? ISA_EXIT_END : pc == cur_op + 0x48 ? ISA_EXIT_FWD
 				: pc == cur_op - 0x38 ? ISA_EXIT_BACK : pc == ISA_ABS + 8 ? ISA_EXIT_ABS : ISA_EXIT_ELSE;
+			if (isa_illegal_count != illegal_mark)
+				s.exit = s.exit == ISA_EXIT_END && isa_illegal_count == illegal_mark + 1 ? ISA_EXIT_ILLEGAL : ISA_EXIT_ELSE;
 			s.hostrn = isa_host_rn();
 			if (cur_mftb >= 0)
 				s.gpr[cur_mftb] = 0;
@@ -1715,12 +1758,23 @@ struct isa_tester {
 			return "a VR changed";
 		if (!isa_writes_mem(r) && memcmp(out.mem, in.mem, sizeof(in.mem)))
 			return "memory changed, and it does not store";
+		if (r.layout == IL_TW || r.layout == IL_TWI) {
+			const uint32 b = r.layout == IL_TW ? in.gpr[s.b] : (uint32)(int32)(int16)isa_edge16[imm];
+			const bool taken = isa_trap_taken(s.d, in.gpr[s.a], b);
+			if (out.exit != (taken ? ISA_EXIT_ILLEGAL : ISA_EXIT_END))
+				return taken ? "it did not trap, and its condition holds" : "it trapped, and its condition does not hold";
+			return NULL;
+		}
+		if (strcmp(r.name, "sc") == 0)
+			return out.exit == ISA_EXIT_ILLEGAL ? NULL : "it did not step over itself as an illegal instruction";
 		if (!isa_branch(r) && out.exit != ISA_EXIT_END)
 			return "it did not end at the instruction after it";
 		return NULL;
 	}
 
 	int coverage();
+	int check_snan_loads(const bool *legs, uint32 code, uint32 win);
+	int check_fp_records(const bool *legs, uint32 code);
 	int main(const char *mode_name);
 };
 
@@ -1876,6 +1930,194 @@ static std::string isa_line_text(const isa_line &l)
 // each op
 enum { ISA_SLOT = 0x400, ISA_ALONE = 0x100, ISA_LONG = 0x280 };
 
+// lfs+mffs: lfs or lfsx of a signalling NaN, then mffs, on every leg. The
+// load widens the word by its bits, keeping the NaN signalling, and changes
+// no FPSCR bit (32-bit PowerPC Programming Environments Manual, section
+// D.6), so mffs and the FPSCR afterwards give the FPSCR from before. The
+// expected values are worked out here, not taken from the baseline. Also
+// a check that a host-side test for the NaN leaves no host flag behind
+// for the FPSCR. Returns the cases that fail.
+int isa_tester::check_snan_loads(const bool *legs, uint32 code, uint32 win)
+{
+	static const uint32 snans[] = { 0x7f800001, 0xff800001, 0x7fa00000, 0xffbfffff };
+	// Self-consistent: VX and FEX as their causes and enables say
+	static const uint32 fpscrs[] = {
+		0x00000000, 0x00000080, 0x000000f8, 0x82064001, 0xc2064008, 0xa1071003, 0xe1071083,
+	};
+	const uint32 ea = win + 0x40;
+	const uint32 loads[2] = {
+		(48u << 26) | (1 << 21) | (3 << 16),					// lfs f1,0(r3)
+		(31u << 26) | (1 << 21) | (3 << 16) | (4 << 11) | (535 << 1),	// lfsx f1,r3,r4
+	};
+	const uint32 mffs = (63u << 26) | (2 << 21) | (583 << 1);	// mffs f2
+	int failed = 0, n = 0;
+	for (int li = 0; li < 2; li++) {
+		// [load, mffs], and the same inside a longer block
+		const uint32 alone = code, longer = code + ISA_LONG;
+		for (uint32 a = 0; a < ISA_SLOT; a += 4)
+			WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+		WriteMacInt32(alone, loads[li]);
+		WriteMacInt32(alone + 4, mffs);
+		const uint32 seq[] = { ISA_OR(3), ISA_FMR(1), loads[li], mffs, ISA_CROR(2), ISA_CROR(26) };
+		for (int i = 0; i < ISA_N(seq); i++)
+			WriteMacInt32(longer + 4 * i, seq[i]);
+		flush();
+		for (int l = 0; l < LEG_COUNT; l++) {
+			if (!legs[l])
+				continue;
+			const bool lone = l == LEG_INTERP || l == LEG_JIT;
+			const uint32 routine = lone ? alone : longer, end = routine + (lone ? 8 : 4 * ISA_N(seq));
+			for (int s = 0; s < ISA_N(snans); s++)
+				for (int f = 0; f < ISA_N(fpscrs); f++) {
+					n++;
+					select_jit(jit_avail && l >= LEG_JIT);
+					for (int i = 0; i < 32; i++)
+						cpu->fpr_dw(i) = 0x3ff0000000000000ULL + i;
+					cpu->gpr(3) = li ? win : ea;
+					cpu->gpr(4) = li ? ea - win : 0;
+					cpu->fpscr() = fpscrs[f];
+					fesetround(isa_fe_modes[fpscrs[f] & 3]);
+					feclearexcept(FE_ALL_EXCEPT);
+					WriteMacInt32(ea, snans[s]);
+					cpu->execute(routine);
+					const uint64 f1 = cpu->fpr_dw(1), f2 = cpu->fpr_dw(2);
+					const uint32 after = cpu->fpscr();
+					if (cpu->pc() == end && f1 == isa_s2d(snans[s]) && f2 == fpscrs[f] && after == fpscrs[f])
+						continue;
+					if (failed++ < 8)
+						fprintf(stderr, "ISA-TEST: FAIL lfs+mffs %s, %s of %08x with fpscr %08x: f1 %08x%08x (want %08x%08x), "
+								"mffs %08x%08x, fpscr after %08x, pc %08x (want %08x)\n",
+								isa_leg_names[l], li ? "lfsx" : "lfs", snans[s], fpscrs[f],
+								(uint32)(f1 >> 32), (uint32)f1, (uint32)(isa_s2d(snans[s]) >> 32), (uint32)isa_s2d(snans[s]),
+								(uint32)(f2 >> 32), (uint32)f2, after, cpu->pc(), end);
+				}
+		}
+	}
+	for (uint32 a = 0; a < ISA_SLOT; a += 4)
+		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+	flush();
+	fprintf(stderr, "ISA-TEST: lfs+mffs: %d cases, %d fail\n", n, failed);
+	return failed;
+}
+
+// fp-pairs: an inexact operation, then one that writes FR and FI over its
+// or keeps them, then mffs, on every leg. The compiled code leaves out a
+// record of FR and FI that a later operation overwrites, and calls the
+// interpreter for the cases it does not compile; this checks the two
+// together. Each leg must leave what the interpreter's leg leaves, and
+// these bits as the 32-bit PowerPC Programming Environments Manual says:
+// a zero divide or an invalid operation clears FR and FI, and with its
+// enable set leaves frD as it was (3.3.6.1.1, Table 3-12; 3.3.6.1.2); a
+// compare leaves FR and FI (3.3.6.1.1); XX stays from the first operation.
+// Returns the cases that fail.
+int isa_tester::check_fp_records(const bool *legs, uint32 code)
+{
+	const uint32 FX = 0x80000000, FEX = 0x40000000, VX = 0x20000000, ZX = 0x04000000, XX = 0x02000000,
+		VXSNAN = 0x01000000, VXCVI = 0x00000100, FR = 0x00040000, FI = 0x00020000, FU = 0x00001000,
+		VE = 0x80, ZE = 0x10;
+	static const uint64 in[] = {
+		0x3ff0000000000000ULL,	// f0 1 (frD's value before)
+		0x3fd5555555555555ULL,	// f1 1/3
+		0x4008000000000000ULL,	// f2 3
+		0x0000000000000000ULL,	// f3 +0
+		0x7ff0000000000001ULL,	// f4 signalling NaN
+		0x7ff8000000000000ULL,	// f5 quiet NaN
+		0x3ff0000000000000ULL,	// f6 1
+	};
+	#define ISA_FA(o, x, d, a, b, c) (((uint32)(o) << 26) | ((d) << 21) | ((a) << 16) | ((b) << 11) | ((c) << 6) | ((x) << 1))
+	const uint32 fadd = ISA_FA(63, 21, 7, 1, 2, 0);	// fadd f7,f1,f2: 3 + 1/3, inexact
+	const uint32 fmul = ISA_FA(63, 25, 7, 1, 0, 2);	// fmul f7,f1,f2: 1 - 2^-54, rounded up to 1
+	static const struct {
+		bool mul;		// fmul first, else fadd
+		uint32 second;	// into f0, or a compare into cr1
+		uint32 set;		// bits the second sets (FX and VX worked out)
+		bool keeps;		// keeps FR and FI from the first (a compare)
+		uint64 result;	// f0 when not kept; for fctiwz, its low word
+		const char *name;
+	} pairs[] = {
+		{ false, ISA_FA(63, 18, 0, 6, 3, 0), ZX, false, 0x7ff0000000000000ULL, "fadd, fdiv by 0" },
+		{ false, ISA_FA(63, 21, 0, 1, 4, 0), VXSNAN, false, 0x7ff8000000000001ULL, "fadd, fadd of a signalling NaN" },
+		{ false, ISA_FA(63, 21, 0, 6, 6, 0), 0, false, 0x4000000000000000ULL, "fadd, exact fadd" },
+		{ false, ISA_FA(63, 15, 0, 0, 5, 0), VXCVI, false, 0x80000000ULL, "fadd, fctiwz of a quiet NaN" },
+		{ true, (63u << 26) | (1 << 23) | (1 << 16) | (5 << 11), 0, true, 0, "fmul, fcmpu with a quiet NaN" },
+		{ true, (63u << 26) | (1 << 23) | (1 << 16) | (4 << 11), VXSNAN, true, 0, "fmul, fcmpu with a signalling NaN" },
+	};
+	#undef ISA_FA
+	const uint32 fpscrs[] = { 0, ZE, VE, VE | ZE };
+	const uint32 mffs = (63u << 26) | (8 << 21) | (583 << 1);	// mffs f8
+	int failed = 0, n = 0;
+	for (int p = 0; p < ISA_N(pairs); p++) {
+		const uint32 first = pairs[p].mul ? fmul : fadd;
+		const uint32 alone = code, longer = code + ISA_LONG;
+		for (uint32 a = 0; a < ISA_SLOT; a += 4)
+			WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+		WriteMacInt32(alone, first);
+		WriteMacInt32(alone + 4, pairs[p].second);
+		WriteMacInt32(alone + 8, mffs);
+		const uint32 seq[] = { ISA_OR(3), ISA_FMR(1), first, pairs[p].second, mffs, ISA_CROR(2), ISA_CROR(26) };
+		for (int i = 0; i < ISA_N(seq); i++)
+			WriteMacInt32(longer + 4 * i, seq[i]);
+		flush();
+		const bool cmp = pairs[p].keeps, cvt = pairs[p].set == VXCVI;
+		for (int f = 0; f < ISA_N(fpscrs); f++) {
+			uint64 ref_f0 = 0, ref_f8 = 0;
+			uint32 ref_cr = 0;
+			for (int l = 0; l < LEG_COUNT; l++) {
+				if (!legs[l])
+					continue;
+				n++;
+				const bool lone = l == LEG_INTERP || l == LEG_JIT;
+				const uint32 routine = lone ? alone : longer, end = routine + (lone ? 12 : 4 * ISA_N(seq));
+				select_jit(jit_avail && l >= LEG_JIT);
+				for (int i = 0; i < 32; i++)
+					cpu->fpr_dw(i) = i < ISA_N(in) ? in[i] : 0x3ff0000000000000ULL + i;
+				cpu->gpr(3) = 0;
+				cpu->cr().set(0);
+				cpu->fpscr() = fpscrs[f];
+				fesetround(isa_fe_modes[0]);
+				feclearexcept(FE_ALL_EXCEPT);
+				cpu->execute(routine);
+				const uint64 f0 = cpu->fpr_dw(0), f8 = cpu->fpr_dw(8);
+				const uint32 cr = cpu->cr().get(), after = cpu->fpscr();
+				// The manual's bits
+				const uint32 set = pairs[p].set;
+				const bool invalid = (set & (VXSNAN | VXCVI)) != 0;
+				const bool enabled = ((set & ZX) && (fpscrs[f] & ZE)) || (invalid && (fpscrs[f] & VE));
+				uint32 want = XX | FX | set | (invalid ? VX : 0) | (enabled ? FEX : 0);
+				if (cmp)
+					want |= FR | FI;	// fmul's, rounded up
+				const uint32 mask = FX | FEX | VX | ZX | XX | VXSNAN | VXCVI | FR | FI;
+				bool ok = cpu->pc() == end && (after & mask) == want && (uint32)f8 == after;
+				if (cmp)
+					ok = ok && f0 == in[0] && ((cr >> 24) & 15) == 1 && (after & 0x0000f000) == FU;
+				else if (enabled)
+					ok = ok && f0 == in[0];
+				else if (cvt)
+					ok = ok && (uint32)f0 == (uint32)pairs[p].result;
+				else
+					ok = ok && f0 == pairs[p].result;
+				// And the interpreter's leg, bit for bit
+				if (l == LEG_INTERP) {
+					ref_f0 = f0; ref_f8 = f8; ref_cr = cr;
+				} else if (legs[LEG_INTERP])
+					ok = ok && f0 == ref_f0 && f8 == ref_f8 && cr == ref_cr;
+				if (ok)
+					continue;
+				if (failed++ < 8)
+					fprintf(stderr, "ISA-TEST: FAIL fp-pairs %s, %s with fpscr %08x: f0 %08x%08x, fpscr %08x (want %08x in %08x), "
+							"mffs %08x%08x, cr %08x, pc %08x (want %08x)\n",
+							isa_leg_names[l], pairs[p].name, fpscrs[f], (uint32)(f0 >> 32), (uint32)f0, after, want, mask,
+							(uint32)(f8 >> 32), (uint32)f8, cr, cpu->pc(), end);
+			}
+		}
+	}
+	for (uint32 a = 0; a < ISA_SLOT; a += 4)
+		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+	flush();
+	fprintf(stderr, "ISA-TEST: fp-pairs: %d cases, %d fail\n", n, failed);
+	return failed;
+}
+
 int isa_tester::main(const char *mode_name)
 {
 	enum { CHECK, RECORD, DUMP } mode;
@@ -1974,6 +2216,15 @@ int isa_tester::main(const char *mode_name)
 		fprintf(stderr, "ISA-TEST: %s on %s; legs:%s\n", mode_name, engine.c_str(), l.c_str());
 	}
 
+	// A taken trap and sc go the illegal instruction's way, which stops the
+	// emulator without ignoreillegal. Counted here; the emulator exits
+	// after the test.
+	if (!PrefsFindBool("ignoreillegal")) {
+		fprintf(stderr, "ISA-TEST: needs ignoreillegal (prefs), for the traps and sc\n");
+		return 2;
+	}
+	sheepshaver_cpu::illegal_observer = isa_illegal_seen;
+
 	int errors = coverage();
 
 	// Exceptions cover the legs compared with the baseline, and the long
@@ -2012,6 +2263,10 @@ int isa_tester::main(const char *mode_name)
 			return 2;
 		}
 	}
+
+	const int seq_fails = (mode != DUMP && (!only || isa_glob_list(only, "lfs+mffs"))
+		? check_snan_loads(legs, code, win) : 0)
+		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-pairs")) ? check_fp_records(legs, code) : 0);
 
 	isa_lines got[LEG_COUNT];
 	std::vector<isa_detail> details;
@@ -2313,6 +2568,10 @@ int isa_tester::main(const char *mode_name)
 			fprintf(stderr, "ISA-TEST: %d faults in the test itself; nothing recorded\n", errors);
 			return 2;
 		}
+		if (seq_fails) {
+			fprintf(stderr, "ISA-TEST: lfs+mffs or fp-pairs fails on the interpreter; nothing recorded\n");
+			return 1;
+		}
 		isa_lines old, out;
 		const bool had = isa_read_lines(file, old);
 		if (only)
@@ -2353,7 +2612,7 @@ int isa_tester::main(const char *mode_name)
 		fprintf(stderr, "ISA-TEST: cannot read %s\n", file);
 		return 2;
 	}
-	int fails = 0;
+	int fails = seq_fails;
 	bool hint = false;
 	for (int l = 0; l < LEG_COUNT; l++) {
 		if (!legs[l] || l == LEG_INTERP_BLOCK)
@@ -2462,6 +2721,8 @@ typedef sheepshaver_cpu isa_test_cpu;
 // Called from main(), before the ROM is loaded: SS_ISA_TEST is set
 int isa_test_run(void)
 {
+	if (strcmp(getenv("SS_ISA_TEST"), "bench") == 0)
+		return isa_bench_run();
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
 	PVR = 0x000c0000;		// A 7400, as mfspr reads it
 	ppc_cpu = new isa_test_cpu();

@@ -33,6 +33,8 @@
 #endif
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define DEBUG 1
 #include "debug.h"
@@ -46,6 +48,89 @@
 #define FOLLOW_CONST_JUMPS 1
 
 #if PPC_ENABLE_JIT
+/*
+ *  Instructions compiled as calls to the interpreter's handlers. SS_JIT_DENY
+ *  sets them, a comma list: "all"; "63", a primary opcode; "31.266", a
+ *  primary opcode with its extended opcode (bits 1-10; for 59 and 63 also
+ *  tried as bits 1-5); "none". An entry starting with '-' is compiled
+ *  even if an earlier one denies it: "all,-14" compiles addi only.
+ *  On 64-bit Windows the default leaves FP arithmetic (fadd, fsub, fmul,
+ *  fdiv, fmadd and its kin) to the interpreter: the dyngen JIT does not
+ *  set FPSCR after it as the interpreter does (PLAN.md, Open faults).
+ */
+#ifdef _WIN64
+static const char JIT_DENY_DEFAULT[] =
+	"59.18,59.20,59.21,59.25,59.28,59.29,59.30,59.31,"
+	"63.18,63.20,63.21,63.25,63.28,63.29,63.30,63.31";
+#else
+static const char JIT_DENY_DEFAULT[] = "none";
+#endif
+
+struct jit_deny_entry {
+	int primary, extended;		// extended: -1 for the whole primary opcode
+	bool allow;
+};
+static jit_deny_entry jit_deny_list[64];
+static int jit_deny_count = -1;
+
+static void jit_deny_parse(void)
+{
+	const char *e = getenv("SS_JIT_DENY");
+	if (e)
+		fprintf(stderr, "JIT: SS_JIT_DENY=%s\n", e);
+	else {
+		e = JIT_DENY_DEFAULT;
+		if (getenv("SS_JIT_STATS"))
+			fprintf(stderr, "JIT: left to the interpreter by default: %s\n", e);
+	}
+	jit_deny_count = 0;
+	while (e && *e) {
+		jit_deny_entry d = { -1, -1, false };
+		if (*e == '-') {
+			d.allow = true;
+			e++;
+		}
+		if (!strncmp(e, "all", 3))
+			d.primary = 64;
+		else if (strncmp(e, "none", 4)) {
+			char *end;
+			d.primary = (int)strtoul(e, &end, 10);
+			if (*end == '.')
+				d.extended = (int)strtoul(end + 1, &end, 10);
+			if (d.primary > 63 || end == e)
+				d.primary = -1;
+		}
+		if (d.primary >= 0 && jit_deny_count < 64)
+			jit_deny_list[jit_deny_count++] = d;
+		const char *c = strchr(e, ',');
+		e = c ? c + 1 : NULL;
+	}
+}
+
+static bool jit_denied(uint32 opcode)
+{
+	if (jit_deny_count < 0)
+		jit_deny_parse();
+	const int opc = opcode >> 26;
+	bool denied = false;
+	for (int i = 0; i < jit_deny_count; i++) {
+		const jit_deny_entry &d = jit_deny_list[i];
+		bool match;
+		if (d.primary == 64)
+			match = true;
+		else if (d.primary != opc)
+			match = false;
+		else if (d.extended < 0)
+			match = true;
+		else
+			match = (int)((opcode >> 1) & 0x3ff) == d.extended
+				|| ((opc == 59 || opc == 63) && (int)((opcode >> 1) & 0x1f) == d.extended);
+		if (match)
+			denied = !d.allow;
+	}
+	return denied;
+}
+
 // FIXME: define ROM areas
 static inline bool is_read_only_memory(uintptr addr)
 {
@@ -145,6 +230,31 @@ powerpc_cpu::call_execute_illegal(powerpc_cpu * cpu, uint32 param1) {
 	cpu->execute_illegal(param1);
 }
 
+#if defined(__i386__) || defined(__x86_64__)
+// stfs and its kin, for a value in single precision's denormal range (see
+// do_fp_store): a stub that runs the interpreter's store, then goes back to
+// the code after the compiled store
+typedef void (*single_store_func_t)(dyngen_cpu_base, uint32);
+struct single_store {
+	uint8 *jump;				// the end of the test's jump to the stub
+	uint8 *resume;				// the end of the compiled store
+	uint32 opcode;
+	single_store_func_t func;	// the interpreter's handler
+};
+
+// At most this many stubs go after a block's code: their bytes (about 40
+// each) come after the last test for a full cache, and must fit in its guard
+const int MAX_SINGLE_STORES = 32;
+
+static void gen_single_store_stub(powerpc_jit &dg, const single_store &s)
+{
+	dg.gen_x86_set_jump_target(s.jump);
+	dg.gen_invoke_CPU_im(s.func, s.opcode);
+	dg.gen_inc_PC(-4);	// The handler steps the PC; the compiled store leaves it
+	dg.gen_x86_jump(s.resume);
+}
+#endif
+
 powerpc_cpu::block_info *
 powerpc_cpu::compile_block(uint32 entry_point)
 {
@@ -162,7 +272,23 @@ powerpc_cpu::compile_block(uint32 entry_point)
 	powerpc_jit & dg = codegen;
 	codegen_context_t cg_context(dg);
 	cg_context.entry_point = entry_point;
+#if defined(__i386__) || defined(__x86_64__)
+	single_store single_stores[MAX_SINGLE_STORES];
+	int n_single_stores;
+	// The FPRs that hold a single-precision value here, from a compiled
+	// load or single-precision operation earlier in the block: stfs
+	// converts them exactly, which raises no flag, and needs no test. The
+	// precompiled single-precision ops (x86-64, i386 and Windows) all round
+	// through single precision; one that did not would only leave stfs as
+	// it was before the test, raising the flags it used to
+	uint32 single_fprs;
+#endif
   again:
+	jit_write_scope write_scope(dg.code_ptr(), dg.WRITE_WINDOW);
+#if defined(__i386__) || defined(__x86_64__)
+	n_single_stores = 0;
+	single_fprs = 0;
+#endif
 	block_info *bi = my_block_cache.new_blockinfo();
 	bi->init(entry_point);
 	bi->entry_point = dg.gen_start(entry_point);
@@ -182,6 +308,18 @@ powerpc_cpu::compile_block(uint32 entry_point)
 		const instr_info_t *ii = decode(opcode);
 		if (ii->cflow & CFLOW_END_BLOCK)
 			done_compile = true;
+
+#if defined(__i386__) || defined(__x86_64__)
+		// An FP load or operation (they write frD only) drops frD from
+		// single_fprs; the compiled ones that leave a single-precision value
+		// put it back below. Handler calls drop them all (do_invoke).
+		{
+			const uint32 po = opcode >> 26, xo = (opcode >> 1) & 0x3ff;
+			if ((po >= 48 && po <= 51) || po == 59 || po == 63
+				|| (po == 31 && (xo == 535 || xo == 567 || xo == 599 || xo == 631)))
+				single_fprs &= ~(1u << frD_field::extract(opcode));
+		}
+#endif
 
 		// Assume we can compile this opcode
 		compile_status = COMPILE_CODE_OK;
@@ -205,6 +343,9 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			} jmp;
 		};
 		operands_t op;
+
+		if (jit_denied(opcode))
+			goto do_generic;
 
 		switch (ii->mnemo) {
 		case PPC_I(LBZ):		// Load Byte and Zero
@@ -1225,6 +1366,10 @@ powerpc_cpu::compile_block(uint32 entry_point)
 
 			// Commit result
 			dg.gen_store_FD_FPR(frD_field::extract(opcode));
+#if defined(__i386__) || defined(__x86_64__)
+			if (op.mem.size == 4)
+				single_fprs |= 1u << frD_field::extract(opcode);
+#endif
 
 			// Update RA
 			if (op.mem.do_update) {
@@ -1278,6 +1423,26 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			goto do_fp_store;
 		{
 		  do_fp_store:
+			// stfs and its kin: the precompiled op converts a value in
+			// single precision's denormal range with the host's conversion,
+			// which raises the underflow and inexact flags that the FPSCR
+			// takes its exception bits from; a store sets none. Such a value
+			// takes the interpreter's store, which keeps the flags: on x86
+			// after a test of its exponent, through a stub after the block's
+			// code (single_stores), unless frS holds a single-precision
+			// value (single_fprs); elsewhere every value.
+#if defined(__i386__) || defined(__x86_64__)
+			uint8 *to_interpreter = NULL;
+#endif
+			if (op.mem.size == 4) {
+#if defined(__i386__) || defined(__x86_64__)
+				if (!(single_fprs & (1u << frS_field::extract(opcode))))
+					to_interpreter = dg.gen_x86_jump_if_single_denormal(frS_field::extract(opcode));
+#else
+				goto do_generic;
+#endif
+			}
+
 			// Extract RZ operand
 			const int rA = rA_field::extract(opcode);
 			if (rA == 0 && !op.mem.do_update)
@@ -1314,6 +1479,24 @@ powerpc_cpu::compile_block(uint32 entry_point)
 					dg.gen_add_32_T1_im(operand_D::get(this, opcode));
 				dg.gen_store_T1_GPR(rA);
 			}
+#if defined(__i386__) || defined(__x86_64__)
+			if (to_interpreter) {
+#ifdef __MINGW32__
+				single_store_func_t func = (single_store_func_t)ii->execute.default_call_conv_ptr();
+#else
+				single_store_func_t func = (single_store_func_t)ii->execute.ptr();
+#endif
+				const single_store s = { to_interpreter, dg.code_ptr(), opcode, func };
+				if (n_single_stores < MAX_SINGLE_STORES)
+					single_stores[n_single_stores++] = s;
+				else {
+					// Past the stubs the cache's guard holds: the stub in line
+					uint8 *to_end = dg.gen_x86_jump();
+					gen_single_store_stub(dg, s);
+					dg.gen_x86_set_jump_target(to_end);
+				}
+			}
+#endif
 			break;
 		}
 #if PPC_ENABLE_FPU_EXCEPTIONS == 0
@@ -1359,6 +1542,11 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			case PPC_I(FDIVS): dg.gen_fdivs_FD_F0_F1(); break;
 			}
 			dg.gen_store_FD_FPR(frD_field::extract(opcode));
+#if defined(__i386__) || defined(__x86_64__)
+			if (ii->mnemo == PPC_I(FADDS) || ii->mnemo == PPC_I(FSUBS)
+				|| ii->mnemo == PPC_I(FMULS) || ii->mnemo == PPC_I(FDIVS))
+				single_fprs |= 1u << frD_field::extract(opcode);	// The op's result is a float
+#endif
 			if (Rc_field::test(opcode))
 				dg.gen_record_cr1();
 			break;
@@ -1386,6 +1574,11 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			case PPC_I(FNMSUBS): dg.gen_fnmsubs_FD_F0_F1_F2(); break;
 			}
 			dg.gen_store_FD_FPR(frD_field::extract(opcode));
+#if defined(__i386__) || defined(__x86_64__)
+			if (ii->mnemo == PPC_I(FMADDS) || ii->mnemo == PPC_I(FMSUBS)
+				|| ii->mnemo == PPC_I(FNMADDS) || ii->mnemo == PPC_I(FNMSUBS))
+				single_fprs |= 1u << frD_field::extract(opcode);	// The op's result is a float
+#endif
 			if (Rc_field::test(opcode))
 				dg.gen_record_cr1();
 			break;
@@ -1520,6 +1713,9 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			func = &powerpc_cpu::call_execute_illegal;
 			goto do_invoke;	
 		  do_invoke:
+#if defined(__i386__) || defined(__x86_64__)
+			single_fprs = 0;	// A handler may write any FPR
+#endif
 #if PPC_PROFILE_GENERIC_CALLS
 			if (ii->mnemo <= PPC_I(MAX)) {
 				uintptr mem = (uintptr)&generic_calls_count[ii->mnemo];
@@ -1555,6 +1751,7 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			invalidate_cache();
 			goto again;
 		}
+		dg.make_writable(dg.code_ptr(), dg.WRITE_WINDOW);
 	}
 	// Do nothing if block has special epilogue code generated already
 	assert(compile_status != COMPILE_FAILURE);
@@ -1568,6 +1765,10 @@ powerpc_cpu::compile_block(uint32 entry_point)
 		}
 		dg.gen_exec_return();
 	}
+#if defined(__i386__) || defined(__x86_64__)
+	for (int i = 0; i < n_single_stores; i++)
+		gen_single_store_stub(dg, single_stores[i]);
+#endif
 	bi->end_pc = dpc;
 	if (dpc < min_pc)
 		min_pc = dpc;

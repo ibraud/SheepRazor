@@ -2,6 +2,7 @@
  *  ieeefp.hpp - IEEE754 Floating-Point Math library
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -43,6 +44,11 @@
 // Rounding control
 extern "C" int fegetround(void);
 extern "C" int fesetround(int);
+
+// Exception flags (the interpreter's FPSCR status bits read them)
+extern "C" int fetestexcept(int);
+extern "C" int feclearexcept(int);
+extern "C" int feraiseexcept(int);
 
 #endif /* FENV_H */
 

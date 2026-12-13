@@ -2,7 +2,8 @@
  *  ppc-operations.cpp - PowerPC specific operations
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
- *  Changed for SheepRazor: NaN results of the arithmetic follow the PowerPC rules
+ *  Changed for SheepRazor: NaN results of the arithmetic follow the PowerPC rules,
+ *  and vcfsx and vcfux round to nearest
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -24,6 +25,7 @@
 
 #include <math.h>
 #include "mathlib/mathlib.hpp"
+#include "cpu/ppc/ppc-altivec-fp.hpp"
 
 /**
  *	Define an unary/binary/trinary operation
@@ -151,12 +153,17 @@ static inline double fp_nan_result(double a, double b, double c) {	// frA, frB, 
 // -(x * y) - z and gives +0 there instead; the volatile stops that.
 static inline double fp_negate_rounded(double v) { volatile double r = v; return -r; }
 
-// x = frA, y = frB (frC for fmul); the single forms round this result
+// x = frA, y = frB (frC for fmul); the single forms round this result.
+// raw() leaves a NaN result as the host gave it, for callers that do not
+// keep NaNs.
 #define DEFINE_FP_OP2(NAME, EXPR)													\
 struct op_##NAME {																\
 	static inline double apply(double x, double y) {							\
 		const double v = EXPR;													\
 		return fp_is_nan(v) ? fp_nan_result(x, y, 0.0) : v;						\
+	}																			\
+	static inline double raw(double x, double y) {								\
+		return EXPR;															\
 	}																			\
 }
 
@@ -166,6 +173,10 @@ struct op_##NAME {																\
 	static inline double apply(double x, double y, double z) {					\
 		const double v = FUSED;													\
 		return fp_is_nan(v) ? NAN_RESULT : RESULT;								\
+	}																			\
+	static inline double raw(double x, double y, double z) {					\
+		const double v = FUSED;													\
+		return RESULT;															\
 	}																			\
 }
 
@@ -179,9 +190,10 @@ DEFINE_OP1(fneg, double, -x);
 // fnmadd and fnmsub do not negate a NaN (section 4.6.5.2)
 DEFINE_MADD_OP(fnmadd, mathlib_fmadd(x, y, z), fp_negate_rounded(v), fp_nan_result(x, z, y));
 DEFINE_MADD_OP(fnmsub, mathlib_fmsub(x, y, z), fp_negate_rounded(v), fp_nan_result(x, z, y));
-// The single-precision forms round to single, then negate
-DEFINE_MADD_OP(fnmadds, mathlib_fmadd(x, y, z), fp_negate_rounded((float)v), (double)(float)fp_nan_result(x, z, y));
-DEFINE_MADD_OP(fnmsubs, mathlib_fmsub(x, y, z), fp_negate_rounded((float)v), (double)(float)fp_nan_result(x, z, y));
+// The single-precision forms round to single, then negate: that is done
+// in powerpc_cpu::execute_fp_arith, which rounds to single only once
+struct op_fnmadds : op_fmadd { };
+struct op_fnmsubs : op_fmsub { };
 DEFINE_FP_OP2(fsub, x - y);
 DEFINE_OP3(fsel, double, (x >= 0.0) ? y : z);
 DEFINE_OP1(frim, double, floor(x));
@@ -244,10 +256,12 @@ struct op_cvt_fp2si {
 	}
 };
 
+// vcfsx and vcfux round to nearest, whatever FPSCR[RN] says (AltiVec PEM,
+// pp. 6-49, 6-50)
 template< class TYPE >
 struct op_cvt_si2fp {
 	static inline float apply(uint32 a, TYPE b) {
-		return ((float)b) / ((float)(1U << a));
+		return altivec_fp::to_float((int64)b, a);
 	}
 };
 

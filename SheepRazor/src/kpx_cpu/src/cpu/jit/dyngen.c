@@ -2,6 +2,7 @@
  *  Generic Dynamic compiler generator
  * 
  *  Copyright (c) 2003-2004 Fabrice Bellard
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  The COFF object format support was extracted from Kazu's QEMU port
  *  to Win32.
@@ -30,10 +31,27 @@
 #include <unistd.h>
 #include <fcntl.h>
 
+#ifdef DYNGEN_NO_SYSDEPS
+/* Built for a cross-build's build machine, without the emulator's own
+   system definitions */
+#include <assert.h>
+#define bswap_16(x) __builtin_bswap16(x)
+#define bswap_32(x) __builtin_bswap32(x)
+#define bswap_64(x) __builtin_bswap64(x)
+#else
 #include "sysdeps.h"
+#endif
 #include "cxxdemangle.h"
 
 /* object file format defs */
+#ifndef CONFIG_WIN64
+#if defined(_WIN64)
+#define CONFIG_WIN64 1
+#endif
+#endif
+#if defined(CONFIG_WIN64) && !defined(CONFIG_WIN32)
+#define CONFIG_WIN32 1
+#endif
 #ifndef CONFIG_WIN32
 #if defined(__CYGWIN__) || defined(_WIN32)
 #define CONFIG_WIN32 1
@@ -46,7 +64,9 @@
 #endif
 
 /* host cpu defs */
-#if CONFIG_WIN32
+#if CONFIG_WIN64
+#define HOST_X86_64 1
+#elif CONFIG_WIN32
 #define HOST_I386 1
 #elif defined(__i386__)
 #define HOST_I386 1
@@ -291,7 +311,7 @@ typedef struct coff_sym {
     uint32_t st_value;
     int  st_size;
     uint8_t st_type;
-    uint8_t st_shndx;
+    uint16_t st_shndx;
 } coff_Sym;
 
 typedef struct coff_rel {
@@ -495,6 +515,16 @@ static int is_op_gen_label(const char *sym_name, const char **ptr)
 {
 	return strstart(sym_name, "__op_gen_label", ptr) || strstart(sym_name, "_op_gen_label", ptr);
 }
+
+/* The type of an op's parameters in the code generator, and of an address
+   there: a pointer's size (long has 32 bits on 64-bit Windows) */
+#ifdef CONFIG_WIN64
+#define GEN_PARAM_TYPE "intptr"
+#define GEN_ADDR_CAST "(intptr)"
+#else
+#define GEN_PARAM_TYPE "long"
+#define GEN_ADDR_CAST "(long)"
+#endif
 
 /* generate op code */
 void gen_code(const char *name, const char *demangled_name,
@@ -940,13 +970,20 @@ int coff_text_shndx, coff_data_shndx;
 #define DIR32   0x06
 #define DISP32  0x14
 
+/* AMD64 COFF (64-bit Windows) */
+#define AMD64MAGIC                  0x8664
+#define IMAGE_REL_AMD64_ADDR64      0x01
+#define IMAGE_REL_AMD64_REL32       0x04
+#define IMAGE_REL_AMD64_REL32_5     0x09
+#define COFF_C_STAT                 3
+
 #define T_FUNCTION  0x20
 #define C_EXTERNAL  2
 
 void sym_ent_name(struct external_syment *ext_sym, EXE_SYM *sym)
 {
     char *q;
-    int c, i, len;
+    int c, i;
     
     if (ext_sym->e.e.e_zeroes != 0) {
         q = sym->st_name;
@@ -961,12 +998,24 @@ void sym_ent_name(struct external_syment *ext_sym, EXE_SYM *sym)
         pstrcpy(sym->st_name, sizeof(sym->st_name), strtab + ext_sym->e.e.e_offset);
     }
 
-    /* now convert the name to a C name (suppress the leading '_') */
+    /* now convert the name to a C name (suppress the leading '_'; 64-bit
+       Windows adds none) */
+#ifndef CONFIG_WIN64
     if (sym->st_name[0] == '_') {
-        len = strlen(sym->st_name);
+        int len = strlen(sym->st_name);
         memmove(sym->st_name, sym->st_name + 1, len - 1);
         sym->st_name[len - 1] = '\0';
     }
+#endif
+}
+
+/* A section's own symbol: static, at 0, with one auxiliary entry */
+static int coff_is_section_sym(EXE_SYM *sym)
+{
+    return sym->st_name[0] == '.' && sym->st_value == 0 &&
+        *(uint8_t *)sym->st_syment->e_sclass == COFF_C_STAT &&
+        *(uint8_t *)sym->st_syment->e_numaux == 1 &&
+        sym->st_shndx > 0 && sym->st_shndx <= fhdr.f_nscns;
 }
 
 char *name_for_dotdata(struct coff_rel *rel)
@@ -1051,7 +1100,11 @@ int load_object(const char *filename, FILE *outfile)
         error("unable to read file header");
 
     /* Check COFF identification.  */
+#ifdef CONFIG_WIN64
+    if ((uint16_t)fhdr.f_magic != AMD64MAGIC) {
+#else
     if (fhdr.f_magic != I386MAGIC) {
+#endif
         error("bad COFF header");
     }
     do_swap = 0;
@@ -1086,63 +1139,48 @@ int load_object(const char *filename, FILE *outfile)
     data = sdata[coff_data_shndx];
     
     coff_symtab = load_data(fd, fhdr.f_symptr, fhdr.f_nsyms*SYMESZ);
-    for (i = 0, ext_sym = coff_symtab; i < nb_syms; i++, ext_sym++) {
-        for(j=0;j<8;j++)
-            printf(" %02x", ((uint8_t *)ext_sym->e.e_name)[j]);
-        printf("\n");
-    }
-
     nb_syms = fhdr.f_nsyms;
     n_strtab = load_data(fd, (fhdr.f_symptr + fhdr.f_nsyms*SYMESZ), STRTAB_SIZE);
-    strtab = load_data(fd, (fhdr.f_symptr + fhdr.f_nsyms*SYMESZ), *n_strtab); 
-    
-    for (i = 0, ext_sym = coff_symtab; i < nb_syms; i++, ext_sym++) {
-      if (strstart(ext_sym->e.e_name, ".text", NULL))
-		  text_shndx = ext_sym->e_scnum;
-	  if (strstart(ext_sym->e.e_name, ".data", NULL))
-		  data_shndx = ext_sym->e_scnum;
-    }
+    strtab = load_data(fd, (fhdr.f_symptr + fhdr.f_nsyms*SYMESZ), *n_strtab);
 
-	/* set coff symbol */
+    /* the sections of the code and of the data */
+    text_shndx = coff_text_shndx + 1;
+    data_shndx = coff_data_shndx + 1;
+
+	/* set coff symbol: an auxiliary entry keeps its slot, with no name, so
+	   that the relocations' symbol indexes stay valid */
 	symtab = malloc(sizeof(struct coff_sym) * nb_syms);
-
-	int aux_size;
+	memset(symtab, 0, sizeof(struct coff_sym) * nb_syms);
 	for (i = 0, ext_sym = coff_symtab, sym = symtab; i < nb_syms; i++, ext_sym++, sym++) {
-		memset(sym, 0, sizeof(*sym));
+		int aux_size = *(uint8_t *)ext_sym->e_numaux;
 		sym->st_syment = ext_sym;
 		sym_ent_name(ext_sym, sym);
 		sym->st_value = ext_sym->e_value;
-
-		aux_size = *(int8_t *)ext_sym->e_numaux;
-		if (ext_sym->e_scnum == text_shndx && ext_sym->e_type == T_FUNCTION) {
-			for (j = aux_size + 1; j < nb_syms - i; j++) {
-				if ((ext_sym + j)->e_scnum == text_shndx &&
-					(ext_sym + j)->e_type == T_FUNCTION ){
-					sym->st_size = (ext_sym + j)->e_value - ext_sym->e_value;
-					break;
-				} else if (j == nb_syms - i - 1) {
-					sec = &shdr[coff_text_shndx];
-					sym->st_size = sec->s_size - ext_sym->e_value;
-					break;
-				}
-			}
-		} else if (ext_sym->e_scnum == data_shndx && *(uint8_t *)ext_sym->e_sclass == C_EXTERNAL) {
-			for (j = aux_size + 1; j < nb_syms - i; j++) {
-				if ((ext_sym + j)->e_scnum == data_shndx) {
-					sym->st_size = (ext_sym + j)->e_value - ext_sym->e_value;
-					break;
-				} else if (j == nb_syms - i - 1) {
-					sec = &shdr[coff_data_shndx];
-					sym->st_size = sec->s_size - ext_sym->e_value;
-					break;
-				}
-			}
-		} else {
-			sym->st_size = 0;
-		}
-		
 		sym->st_type = ext_sym->e_type;
 		sym->st_shndx = ext_sym->e_scnum;
+		for (j = 0; j < aux_size && i + 1 < nb_syms; j++) {
+			i++, ext_sym++, sym++;
+			sym->st_syment = ext_sym;
+		}
+	}
+
+	/* A function runs up to the next function in its section, and an
+	   external data symbol up to the next data symbol */
+	for (i = 0, sym = symtab; i < nb_syms; i++, sym++) {
+		int is_func = sym->st_shndx == text_shndx && sym->st_type == T_FUNCTION;
+		int is_data = sym->st_shndx == data_shndx && *(uint8_t *)sym->st_syment->e_sclass == C_EXTERNAL;
+		uint32_t end;
+		if (!sym->st_name[0] || !(is_func || is_data))
+			continue;
+		end = shdr[sym->st_shndx - 1].s_size;
+		for (j = 0; j < nb_syms; j++) {
+			EXE_SYM *o = &symtab[j];
+			if (o->st_name[0] && o->st_shndx == sym->st_shndx &&
+				o->st_value > sym->st_value && o->st_value < end &&
+				(!is_func || o->st_type == T_FUNCTION))
+				end = o->st_value;
+		}
+		sym->st_size = end - sym->st_value;
 	}
 
 		
@@ -1160,6 +1198,36 @@ int load_object(const char *filename, FILE *outfile)
         rel->r_offset = *(uint32_t *)ext_rel->r_vaddr;
         rel->r_type = *(uint16_t *)ext_rel->r_type;
     }
+
+#ifdef CONFIG_WIN64
+    /* Constants: a read-only section that the code refers to is copied
+       once into the code generator's data */
+    {
+        uint8_t *done = calloc(fhdr.f_nscns + 1, 1);
+        for (i = 0, rel = relocs; i < nb_relocs; i++, rel++) {
+            EXE_SYM *rs = symtab + *(uint32_t *)rel->r_reloc->r_symndx;
+            if (!coff_is_section_sym(rs) || done[rs->st_shndx])
+                continue;
+            done[rs->st_shndx] = 1;
+            sec = &shdr[rs->st_shndx - 1];
+            if (!strstart(sec->s_name, ".rdata", NULL) || !sdata[rs->st_shndx - 1])
+                continue;	/* gen_code refuses it */
+            char sec_name[32];
+            snprintf(sec_name, sizeof(sec_name), "sec%d", rs->st_shndx);
+            fprintf(outfile, "DEFINE_GEN(gen_const_%s,uint8 *,(void))\n", sec_name);
+            fprintf(outfile, "#ifdef DYNGEN_IMPL\n");
+            fprintf(outfile, "{\n");
+            print_data(outfile, sec_name, sdata[rs->st_shndx - 1], sec->s_size);
+            fprintf(outfile, "    static uint8 *data_p = NULL;\n");
+            fprintf(outfile, "    if (data_p == NULL)\n");
+            fprintf(outfile, "        data_p = copy_data(%s, %d);\n", sec_name, (int)sec->s_size);
+            fprintf(outfile, "    return data_p;\n");
+            fprintf(outfile, "}\n");
+            fprintf(outfile, "#endif\n\n");
+        }
+        free(done);
+    }
+#endif
     return 0;
 }
 
@@ -1628,7 +1696,7 @@ void get_reloc_expr(char *name, int name_size, const char *sym_name)
     } else if (is_op_gen_label(sym_name, &p)) {
         snprintf(name, name_size, "gen_labels[param%s]", p);
     } else if (strstart(sym_name, ".LC", NULL)) {
-        snprintf(name, name_size, "(long)(gen_const_%s())", gen_dot_prefix(sym_name));	
+        snprintf(name, name_size, GEN_ADDR_CAST "(gen_const_%s())", gen_dot_prefix(sym_name));	
     } else {
 #ifdef HOST_SPARC
         if (sym_name[0] == '.')
@@ -1637,7 +1705,7 @@ void get_reloc_expr(char *name, int name_size, const char *sym_name)
                      sym_name + 1);
         else
 #endif
-            snprintf(name, name_size, "(long)(&%s)", sym_name);
+            snprintf(name, name_size, GEN_ADDR_CAST "(&%s)", sym_name);
     }
 }
 
@@ -1798,6 +1866,16 @@ void gen_code(const char *name, const char *demangled_name,
             if (p <= p_start)
                 error("ret or jmp expected at the end of %s", name);
         }
+#ifdef CONFIG_WIN64
+        {
+            /* An op must end in its last ret: code laid out after the ret
+               (a jump) would be lost */
+            uint8_t *q;
+            for (q = p + 1; q < p_end; q++)
+                if (*q != 0x90 && *q != 0xcc)
+                    error("code after the last ret of %s", name);
+        }
+#endif
         copy_size = p - p_start;
     }
 #elif defined(HOST_PPC)
@@ -1995,7 +2073,7 @@ void gen_code(const char *name, const char *demangled_name,
             for(i = 0; i < nb_args; i++) {
                 if (i != 0)
                     fprintf(outfile, ", ");
-                fprintf(outfile, "long param%d", i + 1);
+                fprintf(outfile, GEN_PARAM_TYPE " param%d", i + 1);
             }
         }
         fprintf(outfile, "))\n");
@@ -2015,11 +2093,15 @@ void gen_code(const char *name, const char *demangled_name,
                 demangled = cxx_demangle(sym_name, demangled_buf, &nd, &status);
                 if (!status && demangled)
                     sym_name = demangled;
+#ifndef CONFIG_WIN64
+                /* (64-bit Windows code reaches the emulator's own symbols
+                   relative to rip) */
                 if (*sym_name && 
                     !is_op_param(sym_name, NULL) &&
                     !is_op_jmp(sym_name, NULL) &&
                     !strstart(sym_name, ".LC", NULL))
                   error("unexpected external symbol %s", sym_name);
+#endif
             }
         }
 
@@ -2402,6 +2484,62 @@ void patch_relocations(FILE *outfile, const char *name, host_ulong size, host_ul
 				break;
 			default:
 				error("unsupported AMD64 relocation (%d)", type);
+			}
+		}
+	}
+#elif defined(CONFIG_FORMAT_COFF)
+	/* 64-bit Windows: 64-bit addresses, and 32-bit addresses relative to
+	   rip, which the code cache's place near the emulator's image keeps in
+	   range. The addends are stored in place. */
+	char final_sym_name[256];
+	const char *sym_name;
+	const char *p;
+	int type, slide;
+	for(i = 0, rel = relocs;i < nb_relocs; i++, rel++) {
+		if (rel->r_offset >= start_offset &&
+			rel->r_offset < start_offset + copy_size) {
+			EXE_SYM *rsym = symtab + *(uint32_t *)(rel->r_reloc->r_symndx);
+			const uint8_t *place = text + rel->r_offset;
+			int32_t a32;
+			int64_t a64;
+			slide = rel->r_offset - start_offset;
+			type = rel->r_type;
+			sym_name = coff_is_section_sym(rsym) ? rsym->st_name : get_rel_sym_name(rel);
+			if (!sym_name)
+				error("unknown symbol in a relocation of %s", name);
+			if (!coff_is_section_sym(rsym) && is_op_jmp(sym_name, &p)) {
+				int n;
+				n = strtol(p, NULL, 10);
+				if (type != IMAGE_REL_AMD64_REL32)
+					error("unsupported jump relocation (%d) in %s", type, name);
+				/* __op_jmp relocations are done at
+					runtime to do translated block
+					chaining: the offset of the instruction
+					needs to be stored */
+				fprintf(outfile, "    jmp_addr[%d] = code_ptr() + %d;\n", n, slide);
+				continue;
+			}
+			if (coff_is_section_sym(rsym)) {
+				struct external_scnhdr *sec = &shdr[rsym->st_shndx - 1];
+				if (!strstart(sec->s_name, ".rdata", NULL) || sec->s_nreloc != 0)
+					error("%s refers to section %s, which holds more than constants", name, sym_name);
+				snprintf(final_sym_name, sizeof(final_sym_name), "(intptr)gen_const_sec%d()", rsym->st_shndx);
+			} else
+				get_reloc_expr(final_sym_name, sizeof(final_sym_name), sym_name);
+			switch(type) {
+			case IMAGE_REL_AMD64_ADDR64:
+				memcpy(&a64, place, sizeof(a64));
+				fprintf(outfile, "    *(uint64_t *)(code_ptr() + %d) = (uint64_t)(%s) + %lldLL;\n",
+					slide, final_sym_name, (long long)a64);
+				break;
+			default:
+				if (type < IMAGE_REL_AMD64_REL32 || type > IMAGE_REL_AMD64_REL32_5)
+					error("unsupported AMD64 COFF relocation (%d) in %s", type, name);
+				/* REL32_k: k bytes of the instruction follow the field */
+				memcpy(&a32, place, sizeof(a32));
+				fprintf(outfile, "    *(uint32_t *)(code_ptr() + %d) = (uint32_t)((intptr)(%s) - (intptr)(code_ptr() + %d) + %d);\n",
+					slide, final_sym_name, slide + 4 + (type - IMAGE_REL_AMD64_REL32), a32);
+				break;
 			}
 		}
 	}

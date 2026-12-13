@@ -41,6 +41,12 @@ void ppc_jit_aarch64_invalidate_range(uint32_t start, uint32_t end);
 extern uint32_t ppc_jit_code_lines[];
 bool ppc_jit_aarch64_store_hits_code(uint32_t ea, uint32_t size);
 
+/* Calls of ppc_jit_aarch64_compile() (the dispatcher's lookups after
+ * compiled code returns), and those that found no code, so that the
+ * interpreter ran the next block. Counted always; read by the bench. */
+extern uint64_t ppc_jit_aarch64_lookups, ppc_jit_aarch64_misses;
+#define PPC_JIT_AARCH64_LOOKUPS 1
+
 static inline bool ppc_jit_aarch64_store_in_code_lines(uint32_t ea, uint32_t size) {
 	const uint32_t last = ea + size - 1;
 	return ((ppc_jit_code_lines[ea >> 12] >> ((ea >> 7) & 31)) & 1)

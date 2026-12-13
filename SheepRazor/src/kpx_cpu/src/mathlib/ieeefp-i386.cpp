@@ -3,6 +3,7 @@
  *  Code largely derived from GNU libc
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -106,6 +107,73 @@ int fesetround(int round)
 		xcw |= round << 3;
 		__asm__ __volatile__("ldmxcsr %0" : : "m" (*&xcw));
 	}
+
+	return 0;
+}
+
+
+/*
+ *  Exception flags: those of the x87 status word and, with SSE, of MXCSR.
+ *  The FE_ values are the bits of both.
+ */
+
+// The exceptions in EXCEPTS that are raised
+int fetestexcept(int excepts)
+{
+	unsigned short sw;
+	__asm__ __volatile__("fnstsw %0" : "=m" (*&sw));
+	int raised = sw;
+
+	if (has_cpu_features(HWCAP_I386_SSE) != 0) {
+		uint32 xcw;
+		__asm__ __volatile__("stmxcsr %0" : "=m" (*&xcw));
+		raised |= xcw;
+	}
+
+	return raised & excepts & FE_ALL_EXCEPT;
+}
+
+// Clear the exceptions in EXCEPTS
+int feclearexcept(int excepts)
+{
+	excepts &= FE_ALL_EXCEPT;
+	if (excepts == 0)
+		return 0;
+
+	if (excepts == FE_ALL_EXCEPT)
+		__asm__ __volatile__("fnclex");
+	else {
+		// The status word is the second of the environment's 7 words
+		uint32 env[7];
+		__asm__ __volatile__("fnstenv %0" : "=m" (*&env));
+		env[1] &= ~excepts;
+		__asm__ __volatile__("fldenv %0" : : "m" (*&env));
+	}
+
+	if (has_cpu_features(HWCAP_I386_SSE) != 0) {
+		uint32 xcw;
+		__asm__ __volatile__("stmxcsr %0" : "=m" (*&xcw));
+		xcw &= ~excepts;
+		__asm__ __volatile__("ldmxcsr %0" : : "m" (*&xcw));
+	}
+
+	return 0;
+}
+
+// Raise the exceptions in EXCEPTS: set their flags in the x87 status
+// word, which fetestexcept reads with MXCSR. A masked exception takes no
+// trap; the emulator runs with all of them masked.
+int feraiseexcept(int excepts)
+{
+	excepts &= FE_ALL_EXCEPT;
+	if (excepts == 0)
+		return 0;
+
+	uint32 env[7];
+	__asm__ __volatile__("fnstenv %0" : "=m" (*&env));
+	env[1] |= excepts;
+	__asm__ __volatile__("fldenv %0" : : "m" (*&env));
+	__asm__ __volatile__("fwait");
 
 	return 0;
 }

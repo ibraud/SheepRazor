@@ -25,6 +25,7 @@
 #include "vm_alloc.h"
 #include "cpu/vm.hpp"
 #include "cpu/ppc/ppc-cpu.hpp"
+#include "mathlib/ieeefp.hpp"
 #ifndef SHEEPSHAVER
 #include "basic-kernel.hpp"
 #endif
@@ -147,14 +148,36 @@ static bool a64_verify_excluded(uint32 op)
 	return false;
 }
 
+// The AltiVec FP instructions before which compiled code tests FPSCR[RN]
+// and, when it is not round to nearest, returns to the dispatcher for the
+// interpreter to go on: vaddfp, vsubfp, vrefp, vrsqrtefp, vcfux, vcfsx,
+// vmaddfp and vnmsubfp. Such a block stops early, where the interpreted run
+// went on, so it is not checked when RN is not nearest at its start or an
+// mtfsf in it may change RN.
+static bool a64_verify_rn_tested(uint32 op)
+{
+	if (op >> 26 != 4)
+		return false;
+	const uint32 vx = op & 0x7ff, va = op & 0x3f;
+	return va == 46 || va == 47 || vx == 10 || vx == 74 || vx == 266
+		|| vx == 330 || vx == 778 || vx == 842;
+}
+
 void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 {
 	static uint64 checked = 0, skipped = 0, bad = 0, reported = 0;
 	const uint32 start = pc();
 	bool eligible = n > 0 && n <= 512;
-	for (uint32 i = 0; eligible && i < n; i++)
-		if (a64_verify_excluded(vm_read_memory_4(start + 4 * i)))
+	bool rn_tested = false, mtfsf = false;
+	for (uint32 i = 0; eligible && i < n; i++) {
+		const uint32 op = vm_read_memory_4(start + 4 * i);
+		if (a64_verify_excluded(op))
 			eligible = false;
+		rn_tested |= a64_verify_rn_tested(op);
+		mtfsf |= op >> 26 == 63 && ((op >> 1) & 0x3ff) == 711;
+	}
+	if (rn_tested && ((fpscr() & 3) || mtfsf))
+		eligible = false;
 	if (!eligible) {
 		skipped++;
 		fn((void *)regs_ptr());
@@ -162,6 +185,9 @@ void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 	}
 
 	a64_arch before, interp, native;
+	// FP status left pending by earlier code goes into the FPSCR first,
+	// and each run's own into the FPSCR it is compared with
+	fpscr_sync();
 	a64_arch_save(regs(), before);
 	// The host rounding mode follows FPSCR[RN], and an mtfsf in the block
 	// changes it: put it back with the registers, or the compiled run
@@ -178,6 +204,7 @@ void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 		ii->execute(this, op);
 	}
 	vm_wlog_on = 0;
+	fpscr_sync();
 	a64_arch_save(regs(), interp);
 	if (a64_wlog_overflow) {
 		// Cannot be undone: keep the interpreter's results
@@ -193,6 +220,7 @@ void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 
 	// Compiled code
 	fn((void *)regs_ptr());
+	fpscr_sync();
 	a64_arch_save(regs(), native);
 	checked++;
 
@@ -296,7 +324,7 @@ void powerpc_cpu::set_register(int id, any_register const & value)
 	}
 	switch (id) {
 	case powerpc_registers::CR:			cr().set(value.i);		break;
-	case powerpc_registers::FPSCR:		fpscr() = value.i;		break;
+	case powerpc_registers::FPSCR:		fpscr_discard(); fpscr() = value.i;		break;
 	case powerpc_registers::XER:		xer().set(value.i);		break;
 	case powerpc_registers::LR:			lr() = value.i;			break;
 	case powerpc_registers::CTR:		ctr() = value.i;		break;
@@ -349,6 +377,7 @@ void powerpc_cpu::init_registers()
 	}
 	cr().set(0);
 	fpscr() = 0;
+	fpscr_discard();
 	xer().set(0);
 	lr() = 0;
 	ctr() = 0;
@@ -733,10 +762,20 @@ bool powerpc_cpu::check_spcflags()
 		static bool processing_interrupt = false;
 		if (!processing_interrupt) {
 			processing_interrupt = true;
+			// The handler's guest code starts with no FP status pending,
+			// and the host code around it raises none for the guest
+			fpscr_sync();
 			powerpc_registers r;
 			powerpc_registers::interrupt_copy(r, regs());
 			HandleInterrupt(&r);
 			powerpc_registers::interrupt_copy(regs(), r);
+			fpscr_discard();
+			// The host's rounding mode follows FPSCR[RN], which the copy has
+			// put back as it was; code run by the handler may have changed it.
+			// Compiled AltiVec code counts on the two agreeing.
+			static const int host_mode[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
+			if (fegetround() != host_mode[fpscr() & 3])
+				fesetround(host_mode[fpscr() & 3]);
 			processing_interrupt = false;
 		}
 	}
@@ -782,6 +821,7 @@ void * PF_CONVENTION powerpc_cpu::compile_chain_block(block_info *sbi)
 		tbi = compile_block(tpc);
 	assert(tbi && tbi->pc == tpc);
 
+	jit_write_scope write_scope(sbi->li[n].jmp_addr, 4);
 	dg_set_jmp_target(sbi->li[n].jmp_addr, tbi->entry_point);
 	return tbi->entry_point;
 }
@@ -791,6 +831,8 @@ void powerpc_cpu::execute(uint32 entry)
 {
 	bool invalidated_cache = false;
 	pc() = entry;
+	// The host's FP flags so far are not the guest's
+	fpscr_discard();
 #if PPC_EXECUTE_DUMP_STATE
 	const bool dump_state = true;
 #endif
@@ -1020,6 +1062,8 @@ void powerpc_cpu::execute(uint32 entry)
 			goto return_site;
 	}
   return_site:
+	// The guest's last FP operations, into the FPSCR, before host code runs
+	fpscr_sync();
 	// Tell upper level we invalidated cache?
 	if (invalidated_cache)
 		spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
@@ -1100,8 +1144,10 @@ void powerpc_block_info::invalidate()
 		uint32 tpc = tli->jmp_pc;
 		// For any jump within page boundaries, reset the jump address
 		// to the target block resolver (trampoline)
-		if (tpc != INVALID_PC && ((tpc ^ pc) >> 12) == 0)
+		if (tpc != INVALID_PC && ((tpc ^ pc) >> 12) == 0) {
+			jit_write_scope write_scope(tli->jmp_addr, 4);
 			dg_set_jmp_target(tli->jmp_addr, tli->jmp_resolve_addr);
+		}
 	}
 #endif
 }

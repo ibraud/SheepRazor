@@ -219,15 +219,72 @@ static int test_auto_desktop(void)
 		s.run(90, false);
 		AUTO_CHECK(!s.desktop && s.offs == 1, "still on after a restart");
 	}
-	{	// The program ends while the emulator is in the background: off
-		// when it is in front again, not before
+	{	// A game switched away from shows the guest's desktop while in the
+		// background, and for a moment after it is switched back to: only
+		// the menu bar seen in front counts, so desktop mode stays. If the
+		// game has ended, off a second and a half after coming to the front
 		AutoSim s;
 		s.run(30, true);
 		s.run(300, true);
 		s.run(300, false, false);
-		AUTO_CHECK(s.desktop, "off while in the background");
+		AUTO_CHECK(s.desktop && s.a.ProgramHasScreen(), "off while in the background");
+		s.run(60, false);
+		AUTO_CHECK(s.desktop && s.a.ProgramHasScreen(), "off within a second of coming to the front");
+		s.run(30, true);
+		s.run(300, false, false);
+		s.run(60, false);
+		AUTO_CHECK(s.desktop && s.offs == 0, "off after a second switch");
+		s.run(30, false);
+		AUTO_CHECK(!s.desktop && !s.a.ProgramHasScreen() && s.offs == 1, "not off a second and a half after coming to the front");
+	}
+	{	// "A program has the screen": from half a second of the menu bar
+		// hidden to a second and a half of it back, whatever desktop mode
+		// does (turned off by hand, or never on), and never while disabled
+		AutoSim s;
+		s.run(29, true);
+		AUTO_CHECK(!s.a.ProgramHasScreen(), "program before half a second");
+		s.run(1, true);
+		AUTO_CHECK(s.a.ProgramHasScreen(), "no program after half a second");
+		s.desktop = false;
+		s.run(300, true);
+		AUTO_CHECK(s.a.ProgramHasScreen(), "program ended by Ctrl-F2");
+		s.run(3, false);
+		s.run(10, true);
+		s.run(89, false);
+		AUTO_CHECK(s.a.ProgramHasScreen(), "program ended before a second and a half");
 		s.run(1, false);
-		AUTO_CHECK(!s.desktop, "not off once in front again");
+		AUTO_CHECK(!s.a.ProgramHasScreen(), "program still on a second and a half on");
+		AutoSim t;
+		t.a.Enable(false);
+		t.run(300, true);
+		AUTO_CHECK(!t.a.ProgramHasScreen(), "program while disabled");
+	}
+	{	// Which host window pieces are held back
+		using seamless::HoldPiece;
+		AUTO_CHECK(!HoldPiece(0, false, false, false) && !HoldPiece(1, false, false, false), "held with nothing going on");
+		AUTO_CHECK(HoldPiece(0, true, false, false) && HoldPiece(0, true, true, false), "main display shown in desktop mode (item 4)");
+		AUTO_CHECK(!HoldPiece(0, false, true, false), "main display held after Ctrl-F2 out of desktop mode");
+		AUTO_CHECK(HoldPiece(1, false, true, false) && HoldPiece(1, true, true, false), "display 2 shown while a program has the screen (item 8)");
+		AUTO_CHECK(!HoldPiece(1, true, false, false), "display 2 held in desktop mode without a program");
+		AUTO_CHECK(HoldPiece(1, true, false, true), "display 2 piece made in desktop mode shown into the Space");
+	}
+	{	// The menu bar rows kept at MBarHeight 0 (items 1 and 7)
+		using seamless::MenuBarRows;
+		int last = 20;
+		AUTO_CHECK(MenuBarRows(0, last) == 20, "no menu bar rows at 0 before any bar");
+		AUTO_CHECK(MenuBarRows(22, last) == 22 && last == 22, "bar height not taken");
+		AUTO_CHECK(MenuBarRows(0, last) == 22, "a game's hidden bar uncovered the host's menu bar");
+		AUTO_CHECK(MenuBarRows(0, last) == 22 && last == 22, "the kept height drifted");
+		AUTO_CHECK(MenuBarRows(-1, last) == 20 && MenuBarRows(200, last) == 20, "a wild height not taken as 20");
+		AUTO_CHECK(MenuBarRows(20, last) == 20 && last == 20, "the bar back at 20 not taken");
+	}
+	{	// The empty menu bar through a start and a restart (item 1)
+		using seamless::BlankMenuBar;
+		AUTO_CHECK(BlankMenuBar(false, false, -1) && BlankMenuBar(false, false, 0), "none while the guest starts");
+		AUTO_CHECK(BlankMenuBar(false, true, -1) && BlankMenuBar(false, true, 0), "none after a restart, the old bar still on the screen");
+		AUTO_CHECK(BlankMenuBar(false, false, 20), "none with the height set but no bar drawn yet");
+		AUTO_CHECK(!BlankMenuBar(false, true, 20), "shown over the guest's own bar");
+		AUTO_CHECK(!BlankMenuBar(true, false, 0) && !BlankMenuBar(true, true, 0), "brought back over a game's black screen");
 	}
 	{	// Waits for the Space to settle, and for two seconds after a switch
 		AutoSim s;
@@ -270,6 +327,20 @@ static int test_auto_desktop(void)
 		for (int i = 0; i < 40; i++) { s.run(28, false); s.run(2, true); }
 		AUTO_CHECK(s.ons == 0, "on for a background process's menu bar");
 	}
+	{	// Program mode over with the menu bar still hidden (a DrawSprocket
+		// game quitting): handed over, it ends once with the menu bar's
+		// return, not turned on again in between
+		AutoSim s;
+		s.desktop = true;				// On for program mode
+		s.run(600, true);
+		AUTO_CHECK(s.a.Hidden() && !s.a.Owned() && s.ons == 0, "took desktop mode for program mode's");
+		s.a.Adopt();
+		s.run(17, true);
+		s.run(seamless::AutoDesktop::LEAVE_TICKS - 1, false);
+		AUTO_CHECK(s.desktop, "off before a second and a half with the menu bar back");
+		s.run(1, false);
+		AUTO_CHECK(!s.desktop && s.ons == 0 && s.offs == 1, "not off once with the menu bar back");
+	}
 	{	// A run longer than GLITCH_TICKS counts from its start, and a short
 		// one inside it as more of the same
 		AutoSim s;
@@ -285,10 +356,112 @@ static int test_auto_desktop(void)
 	return fails;
 }
 
+// Smaller standard sizes for programs, and how a guest screen of one is
+// placed on a display-sized window and the pointer mapped into it
+static int test_program_modes(void)
+{
+	int fails = 0;
+	#define MODE_CHECK(cond, what) do { if (!(cond)) { printf("FAIL: program modes: %s\n", what); fails++; } } while (0)
+	int ws[8], hs[8];
+	MODE_CHECK(seamless::StandardModes(3440, 1418, ws, hs, 8) == 6 && ws[5] == 1600 && hs[5] == 1200, "3440x1418: not all six");
+	MODE_CHECK(seamless::StandardModes(1470, 926, ws, hs, 8) == 4 && ws[3] == 1152 && hs[3] == 870, "1470x926: not 640x480 to 1152x870");
+	MODE_CHECK(seamless::StandardModes(1024, 768, ws, hs, 8) == 2 && ws[1] == 800, "1024x768: the display's own size offered again");
+	MODE_CHECK(seamless::StandardModes(1280, 800, ws, hs, 8) == 3, "1280x800: not 640x480, 800x600 and 1024x768");
+	MODE_CHECK(seamless::StandardModes(3440, 1418, ws, hs, 2) == 2, "more than asked for");
+	MODE_CHECK(seamless::StandardModes(600, 400, ws, hs, 8) == 0, "a size that does not fit");
+
+	// 640x480 on a 3440x1430 window: fills the height, centred
+	seamless::FitRect f = seamless::FitScreen(3440, 1430, 1, 640, 480, false);
+	MODE_CHECK(f.x == 767 && f.y == 0 && f.w == 1906 && f.h == 1430, "640x480 on 3440x1430 not 1906x1430 at 767,0");
+	int gx, gy;
+	seamless::FitToGuest(f, 640, 480, 1720, 715, gx, gy);
+	MODE_CHECK(gx == 320 && gy == 240, "the middle of the window not the middle of the screen");
+	seamless::FitToGuest(f, 640, 480, 0, 0, gx, gy);
+	MODE_CHECK(gx == 0 && gy == 0, "the band on the left not clamped to the first column");
+	seamless::FitToGuest(f, 640, 480, 3439, 1429, gx, gy);
+	MODE_CHECK(gx == 639 && gy == 479, "the band on the right not clamped to the last column");
+	seamless::FitToGuest(f, 640, 480, f.x + f.w, f.y + f.h, gx, gy);
+	MODE_CHECK(gx == 639 && gy == 479, "the edge of the picture beyond the screen");
+
+	// scale_integer: twice, centred both ways
+	f = seamless::FitScreen(3440, 1430, 1, 640, 480, true);
+	MODE_CHECK(f.x == 1080 && f.y == 235 && f.w == 1280 && f.h == 960, "integer 640x480 on 3440x1430 not 1280x960 at 1080,235");
+
+	// A Retina display, 2 pixels a point: 1512x945 points, 3024x1890 pixels
+	f = seamless::FitScreen(1512, 945, 2, 640, 480, false);
+	MODE_CHECK(f.x == 126 && f.y == 0 && f.w == 1260 && f.h == 945, "640x480 at density 2 not 1260x945 points at 126,0");
+	f = seamless::FitScreen(1512, 945, 2, 640, 480, true);
+	MODE_CHECK(f.w == 960 && f.h == 720 && f.x == 276 && f.y == 112.5f, "integer 640x480 at density 2 not 3x in pixels");
+
+	// A wide guest screen on a tall window: fills the width
+	f = seamless::FitScreen(800, 800, 1, 640, 480, false);
+	MODE_CHECK(f.x == 0 && f.y == 100 && f.w == 800 && f.h == 600, "640x480 on 800x800 not 800x600 at 0,100");
+	#undef MODE_CHECK
+	return fails;
+}
+
+static unsigned rnd(unsigned &seed) { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7fff; }
+static uint32 rnd32(unsigned &seed) { const uint32 a = rnd(seed); return a | (rnd(seed) << 15); }
+
+// The drag mask worked out rectangle by rectangle, as the frame changes,
+// must equal the mask worked out over the whole frame each time; and the
+// rectangles reported must cover every mask pixel that changed.
+static int test_mask_rect(void)
+{
+	const int w = 97, h = 61, pitch = w * 4 + 8;
+	int fails = 0;
+	unsigned seed = 12345;
+	for (int round = 0; round < 4; round++) {
+		const bool per_win = round & 1, with_was = round & 2;
+		std::vector<uint8> base(w * h), fb(pitch * h), full(w * h), fprev(w * h), part(w * h), pprev(w * h), shown(w * h);
+		std::vector<uint32> ref(w * h);
+		std::vector<uint16> own(w * h), was(w * h);
+		for (int i = 0; i < w * h; i++) {
+			base[i] = rnd(seed) % 5 == 0 ? 0xff : 0;
+			own[i] = rnd(seed) % 7 == 0;
+			was[i] = rnd(seed) % 9 == 0;
+			ref[i] = rnd32(seed);
+		}
+		for (int y = 0; y < h; y++)
+			memcpy(&fb[y * pitch], &ref[y * w], w * 4);
+		const uint16 *wp = with_was ? &was[0] : NULL;
+		seamless::MaskRect(w, 0, 0, w, h, &base[0], &full[0], &fprev[0], &fb[0], pitch, &ref[0], &own[0], wp, per_win);
+		part = full; pprev = fprev; shown = full;
+		for (int step = 0; step < 300; step++) {
+			// Change a small box of the frame: new pixels, or back to the reference
+			int bx = rnd(seed) % w, by = rnd(seed) % h, bw = 1 + rnd(seed) % 12, bh = 1 + rnd(seed) % 9;
+			if (bx + bw > w) bw = w - bx;
+			if (by + bh > h) bh = h - by;
+			const bool back = rnd(seed) % 3 == 0;
+			for (int y = by; y < by + bh; y++)
+				for (int x = bx; x < bx + bw; x++) {
+					uint32 v = back ? ref[y * w + x] : rnd32(seed);
+					memcpy(&fb[y * pitch + x * 4], &v, 4);
+				}
+			seamless::MaskRect(w, 0, 0, w, h, &base[0], &full[0], &fprev[0], &fb[0], pitch, &ref[0], &own[0], wp, per_win);
+			seamless::Rect d = seamless::MaskRect(w, bx, by, bx + bw, by + bh, &base[0], &part[0], &pprev[0], &fb[0], pitch, &ref[0], &own[0], wp, per_win);
+			if (part != full || pprev != fprev) {
+				printf("FAILED: mask by rectangle differs from the whole at round %d step %d\n", round, step);
+				fails++;
+				break;
+			}
+			// What a viewer would hold after redrawing only the reported box
+			for (int y = d.y; y < d.y + d.h; y++)
+				memcpy(&shown[y * w + d.x], &part[y * w + d.x], d.w);
+			if (shown != full) {
+				printf("FAILED: reported box %d,%d %dx%d misses a change at round %d step %d\n", d.x, d.y, d.w, d.h, round, step);
+				fails++;
+				break;
+			}
+		}
+	}
+	return fails;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "--pure")) {
-		int f = test_raises() + test_auto_desktop();
+		int f = test_raises() + test_auto_desktop() + test_program_modes() + test_mask_rect();
 		printf(f ? "FAILED\n" : "ok\n");
 		return f ? 1 : 0;
 	}

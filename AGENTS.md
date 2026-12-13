@@ -26,6 +26,7 @@ Read these alongside this file:
 | Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
 | Linux on x86-64 | Built (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter and the dyngen JIT (2026-12-12); no guest run yet. |
 | Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
+| Windows (MinGW, x86-64) | Cross-built from macOS, with the dyngen JIT (W^X code cache). The instruction tests pass on its interpreter and its JIT (2026-12-12). On Windows 11, 9.0.4 reached the Finder 3 of 3 times, with and without the JIT. |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -161,6 +162,11 @@ toolchain links `libgcc_s_sjlj-1.dll`, which needs the toolchain's
 path gives error 0xc000007b at start); a native MSYS2 MINGW32 build needs
 `libgcc_s_dw2-1.dll` and `libwinpthread-1.dll`.
 
+A 64-bit build cross-builds the same way with `x86_64-w64-mingw32` in place
+of `i686-w64-mingw32`. It has the dyngen JIT (see Diagnosis, JIT). Beside it go the package's
+64-bit `SDL3.dll` and the toolchain's `libgcc_s_seh-1.dll` and
+`libwinpthread-1.dll`.
+
 Do not add members in front of existing ones in `powerpc_cpu` or
 `powerpc_block_info`. The Windows build uses precompiled dyngen templates
 with those structures' offsets built in. New members go at the end.
@@ -230,7 +236,7 @@ and no input comes in, the check slows to 15 a second.
 
 | Feature | Prefs | Notes |
 |---|---|---|
-| Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. A program that hides the guest's menu bar (a full-screen game) gets this desktop mode on its own until it shows the menu bar again; `autodesktop false` turns that off. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
+| Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. A program that hides the guest's menu bar (a full-screen game) gets this desktop mode on its own until it shows the menu bar again; `autodesktop false` turns that off. The main display also offers the standard sizes below the display's (640x480 to 1600x1200), shown scaled to fit in desktop mode; `seamlessmodes false` offers the display's size only. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
 | More displays | `displays N` (1–4) | macOS. Without it, one guest display per host display at startup; `displays 1` keeps one. Desktop mode (Ctrl-F2) shows the main display only. |
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
@@ -352,7 +358,9 @@ take a file path.
   interpreted only.
 - `SS_JIT_DENY=...`: opcodes left to the interpreter. `all` compiles
   nothing. Otherwise give a comma list: `63` is a primary opcode, `31.266`
-  a primary opcode with its extended opcode. Bisect with it to find a
+  a primary opcode with its extended opcode. For AltiVec (4) the extended
+  opcode is the low 11 bits, Rc included (`4.1734` is vcmpgtfp.), or a
+  VA form's low 6 (`4.46` is vmaddfp). Bisect with it to find a
   miscompiled instruction.
 - `SS_DISABLE_JIT_CHAIN=1`: no direct jumps between blocks. It turns the
   jump cache and the chained branches back off too.
@@ -375,6 +383,20 @@ take a file path.
 - lswx and stswx always go to the interpreter. icbi gathers a run of
   lines, compiled or not, and isync invalidates them; isync returns to
   the dispatcher only when there are lines to invalidate.
+- On 64-bit Windows the dyngen JIT's code reaches the emulator's code and
+  data relative to rip, and guest memory with a 32-bit displacement. The
+  executable keeps ASLR; the code cache and the JIT's data are placed
+  within 1 GB of it, and guest memory below 2 GB. The cache is W^X: only
+  the pages being written are writable, and those are not executable
+  meanwhile. `SS_JIT_WX=0` leaves it writable and executable.
+  `SS_JIT_STATS=1` prints where the cache and the executable are.
+- The dyngen JIT (Windows) reads `SS_JIT_DENY` too, which also takes
+  `none`, and entries starting with `-`, compiled even when an earlier
+  entry denies them: `all,-14` compiles addi only. On 64-bit Windows the
+  default leaves FP arithmetic to the interpreter (59 and 63 .18, .20,
+  .21, .25, .28 to .31: fdiv, fsub, fadd, fmul and fmadd and its kin),
+  which the dyngen JIT gets wrong (PLAN.md, Open faults);
+  `SS_JIT_DENY=none` compiles everything.
 
 ### Instruction results
 
@@ -409,11 +431,17 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   for the AltiVec floating-point instructions: it checks every leg's vD,
   CR6 and VSCR against a model written from the AltiVec manual, from a
   saved dump or one it makes with `run.sh`. Exit 0 when all match.
+- `python3 -I tests/isa/fp_estimate.py [DUMP]` does the same for fres and
+  frsqrte against the 32-bit PowerPC manual: the error bounds, special
+  values, FPSCR bits, FPRF and CR1. By itself it checks the interpreter
+  leg; give `run.sh`'s options after `--` for more.
 - Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
   and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
 - Hosts. The baseline is recorded on macOS on Apple silicon.
   - Windows, 32-bit: build as under Windows, then `sh tests/isa/run.sh
     check` in an MSYS2 shell. Its floating point runs on the x87.
+  - Windows, 64-bit: the same. Its floating point runs on SSE, and its
+    interpreter gives Linux x86-64's results.
   - Linux on x86-64: build as under Linux, then `run.sh check`. With
     direct addressing the test skips the dyngen JIT legs and says why;
     with real addressing they run while `vm.mmap_min_addr` is 0.
@@ -513,12 +541,20 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
 
 - `SEAMLESS_LOG=FILE`: a time-stamped log of seamless mode.
 - `SEAMLESS_DEBUG=space,nooverlay`: the testctl `debug` switches, on from
-  start-up (a comma list of `noraise`, `nooverlay` and `space`). With
+  start-up (a comma list of `noraise`, `nooverlay`, `space` and
+  `dragcheck`). With
   `nooverlay` the overlay window is made hidden. With `space` every guest
   window's host window is held back from the first one. Start every
   background test VM with both, so that nothing of it shows on the
   user's screen. Sending the testctl commands after boot is too late:
   the Finder's windows are already up.
+  `dragcheck` tests the mask made while the mouse button is held: it is
+  brought up to date only where the frame changed, and with this switch
+  each call also works it out over the whole frame and counts the pixels
+  that differ, in a `seamless dragcheck` line on standard error every 60
+  such calls. Late pixels (not yet reported by the frame compare) are
+  normal; pixels "missed for 8 calls" should stay at 0. The line also
+  gives the most pixels the drag added to the mask.
 - `VIDEO_LOG=FILE`: what the guest asks the video driver.
 - `CURSOR_LOG=FILE`: each cursor the guest sets, accepted for the host or
   declined and why, and its hot spot. `CURSOR_DUMP=DIR` writes each new
@@ -551,6 +587,17 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   Presents during which OpenGL or RAVE wrote into the frame are left out.
   In window mode it also reads back what was drawn, every 5 seconds, and
   compares that with the frame, where the window shows it one to one.
+- In window mode the frame is checked for changes 4 ms after each VBL's
+  present, so a picture the guest draws just after its VBL is shown at the
+  next one. `SS_FRAME_WAKE=timer` checks on the redraw thread's own 60 Hz
+  timer instead, as before, which drifts against the VBLs. Compare the two
+  when pictures go missing or come late in window mode.
+- In window mode, each VBL with a change shows the whole frame as it is
+  then, and the VBL after the last change shows it once more: a picture
+  drawn just after a check is shown one VBL late instead of never, and
+  where it went if it moved. `SS_PRESENT_REPEAT=1` keeps only the showing
+  once more; `SS_PRESENT_REPEAT=0` turns both off, to compare when
+  pictures go missing or the emulation thread is short of time.
 - Compare against `screen seamless/overlay` and window mode. Ctrl-F2
   shows what the guest itself drew.
 - With `testctl` set:

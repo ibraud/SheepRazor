@@ -147,7 +147,8 @@ its guest title (MacRoman to UTF-8) and clipped to its display.
 - `OP_SEAMLESS_WNE`, ahead of `WaitNextEvent` (`A860`), limits the front
   application's sleep to 3 ticks, or 1 while the pointer has moved in the
   last 15. Programs that draw their own pointer on null events (Kid Pix)
-  need it.
+  need it. Window mode installs this routine alone, with the same wait,
+  and there it only cuts the sleep to 1 tick while the pointer moves.
 - SysError (`A9C9`) is patched too, and its calls go to `SEAMLESS_LOG`.
 - The hooks go in once windows have been up for 600 ticks, or at the latest
   7,200 ticks after the tree became readable. Installed during extension
@@ -206,6 +207,19 @@ Guest displays mirror the host displays, in number and size.
 - Why: an idle seamless VM went from about 25% of a core to 5–7%.
   `frameskip 1` costs the Quake III demo about 2 fps against 8, because
   presents run on the emulation thread (fix 3, under Planned).
+- While the mouse button is held, seamless mode also shows what the guest
+  draws outside its windows (drag outlines). That mask is brought up to
+  date only inside the rectangles the redraw thread found changed
+  (`seamless::MaskRect`), not by a compare of the whole frame at every
+  VBL, which took 14 to 40% of the emulation thread during a drag.
+  `SEAMLESS_DEBUG=dragcheck` checks it against the whole frame. With more
+  than one display the rectangles are those written into the canvas.
+- In seamless mode the copy into the texture applies the mask in the same
+  pass, with no branch in it.
+- Apple's Accelerate (vImage) was measured against these loops on
+  2026-12-12 and not adopted: on one thread it is no faster than a plain
+  loop the compiler makes vector code of, and its larger gains come from
+  using more cores.
 - `SS_FRAME_STATS=1` reports each step (AGENTS.md).
 
 ### Host platforms
@@ -213,11 +227,23 @@ Guest displays mirror the host displays, in number and size.
 | Host | State |
 |---|---|
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
-| macOS x86_64 | Upstream supports it; not built on this fork. |
+| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs differ on 8 `lfs` rows: Open faults); no Intel Mac has run it. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
+| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled but FP arithmetic, which stays on the interpreter (Open faults). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
 | Linux on X11 | x86-64: expected to work through SDL3; built only for the instruction tests (#25). AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
+
+**v0.2.0** (branch release-0.2.0, a draft pre-release): #11, #12, #17, #19,
+#26, #27, #28, #29, #30 and #31 merged, NewWorld (#7) and win64-avx2-exp
+left out. A universal macOS app, a Windows x64 zip. The arm64 JIT's FPSCR
+status-bit work (#28) is correct but about 5% slower on SRBench (12% on its
+Mandelbrot part) until its planned fix.
+
+**v0.2.1** (branch release-0.2.1): v0.2.0's source (the 0.2.0 draft was
+never published) and the arm64 JIT saving the vector FP flags once a block
+instead of at each operation, which gives back most of that speed. A
+universal macOS app and a Windows x64 zip, as in 0.2.0.
 
 **The signed macOS build** (v0.1.0): Developer ID, hardened runtime,
 notarized, with `allow-jit` for the JIT's `MAP_JIT`. SDL3 is built from
@@ -226,7 +252,8 @@ hardened runtime refuses a library signed by someone else.
 
 **Windows, what has run.** 2026-12-08: RAVE drew through Direct3D 12 and
 Vulkan. 2026-12-10: 9.0.4 booted in window and seamless mode on Windows 11.
-A 64-bit build links (interpreter only) and has not been run.
+A 64-bit build passes the instruction tests on its interpreter and its JIT,
+and booted 9.0.4 to the Finder (see the host table).
 
 **Windows notes.**
 
@@ -396,12 +423,16 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Untested: displays of different scale, three or four displays, Windows
   displays scaled above 100%; on display 2, Monitors' depths, a game and a
   gamma fade.
+- The bounded drag compare (#30) has run with two displays only with a
+  stand-in for the second host display (testctl `xd 2 host`), not with two
+  real ones. `SEAMLESS_DEBUG=dragcheck` checks it. 2026-12-12.
 - hostcheck twice found no host windows for about 15 s after a drag, then
   passed. Cause unknown. 2026-12-10.
 - `SelectWindow` from the filter with a modal window up: not known to be
   safe; probably should be refused. 2026-12-07.
-- Kid Pix's stamp trails the pointer by about 0.6 s in window mode; the
-  `WaitNextEvent` limit is seamless only.
+- Window mode: after the pointer rests, the first move of a pointer that a
+  program draws itself (Kid Pix's stamp) still waits out the sleep in
+  progress. Moving it after that follows at once. 2026-12-12.
 - Guest gamma ramps apply to OpenGL's pixels only (`glgamma`): SDL3 has no
   window gamma.
 - A boot crash once in about nine (JIT, RAVE, OpenGL, seamless), before
@@ -431,6 +462,29 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   tests under Rosetta); no run on macOS before 27.
 - AltiVec floating point rounds by FPSCR[RN] on every engine, where the
   AltiVec manual (3.2.3) has it always round to nearest. 2026-12-12.
+- The dyngen JIT (every x86 host) leaves FPSCR unchanged after fadd,
+  fsub, fmul, fdiv and fmadd and its kin, all forms, and gives SSE's
+  negative default NaN (`tests/isa/exceptions.txt`, the dyngen and
+  mathlib_fmadd lines). On Windows x86-64 these stay on the interpreter.
+  The fix follows #28's interpreter FPSCR change, in its own PR.
+  2026-12-12.
+- Without the JIT (the default), floating point is slower than in v0.1.0.
+  AltiVec Fractal Carbon with AltiVec on gives 133 MFLOPS against 1,448,
+  and with it off 190 against 260 (scalar FP). The planned fix is the draft
+  PR on branch altivec-interp-speed. 2026-12-12.
+- A shut-down did not finish within 90 s in 2 of about 20 benchmark runs.
+  Not investigated. 2026-12-12.
+- The dyngen JIT (every x86 host) quiets a signalling-NaN single on lfs,
+  lfsu, lfsx and lfsux, where the interpreter and the AArch64 JIT keep it
+  signalling (#28). The JIT's code is as in v0.1.0, which had no x86-64
+  build; the interpreter changed. `tests/isa` shows it as 8 differing rows
+  on the x86-64 jit legs (run under Rosetta 2, 2026-12-12). The fix is in
+  progress.
+- Windows x86-64: one shut-down in about 60 crashed (0xC0000005) after
+  the CPU had been deleted: the fault handler then read the CPU through
+  a null pointer. The handler now logs such a fault's own address
+  (`SIGSEGV with no CPU`). Pauses between Quit's steps did not bring it
+  back (0 in 20), so the cause is not known yet. 2026-12-12.
 
 ## Next steps
 
@@ -449,7 +503,10 @@ and what each has left.
   2026-12-11. Left: Linux, Windows, seamless mode on 8.6, the hands-on
   checklist. On 8.6, programs that import OpenGLMemory (Quake III) need
   Apple's OpenGL 1.0 installed beside our library.
-- #11 present-rate (guest clock): window and seamless runs, sound, idle CPU.
+- #11 present-rate (guest clock): an idle guest with a tick pending takes
+  it instead of sleeping (`emul_op.cpp`). Ticks drift fell from 4–14
+  minutes an hour to under 8 s, in hidden window-mode runs. Left: the
+  hands-on checklist in #11 (window, seamless, sound, idle CPU).
 - #12 seamless-polish: the items that need a full-screen game by hand.
 - #13 altivec-alias: a normal boot with the JIT on; Windows and Linux.
 - #14 gl-perspective: Direct3D shaders rebuilt with a signing dxc.
@@ -458,7 +515,10 @@ and what each has left.
   89e89321. Left: the hands-on check with real output, Diablo II
   itself; small conflicts with #13.
 - #17 fullscreen-modes: windows drift a few points per round trip; Windows.
-- #18 present-vblwake (on #11): a guest that draws late after its VBL.
+- #18 present-vblwake (merged into #11, to be tested with it), window
+  mode: the compare runs 4 ms after each VBL's present, and while the
+  guest draws each VBL presents the whole frame (`SS_PRESENT_REPEAT`).
+  Left: a game at Millions and Thousands by hand; Windows.
 - #19 boot-dirty-disk: a Windows link and run.
 - #20 tm-crash (`timer.cpp`: the task walk, new tasks' wake-up times,
   `tests/timer`): the hands-on checklist. Found and not fixed:
@@ -470,10 +530,17 @@ and what each has left.
 - #23 isa-tests (on #13): recorded results for every instruction. AltiVec
   and the other PowerPC instructions are done. 68k leg: declined by the
   owner.
-- #24 altivec-fp (on #23): AltiVec floating point by the manual. Left: an
-  AltiVec program by hand, x86 and Windows runs, the NJ case.
+- #24 altivec-fp (merged): AltiVec floating point by the manual. Done:
+  `run.sh check` on every leg of the three x86 hosts and the Pi, and an
+  AltiVec program by hand with the JIT on and off. `altivec_fp.py` has run
+  on macOS arm64 only. Left: the NJ case.
 - #25 isa-x86 (on #23): the tests on Windows 32-bit, Linux and macOS
   x86-64, with dyngen JIT legs; all pass.
+- #29 altivec-speed: AltiVec code stays in the arm64 JIT's compiled code
+  (vector compare record forms, lvx/stvx, merges, vsldoi, mfvscr and
+  mtvscr; NaN lanes and NJ without a C call), and `tests/isa/run.sh
+  bench` measures it without a ROM. Left: timed figures, and an AltiVec
+  program by hand.
 
 ## Planned
 
@@ -562,7 +629,10 @@ finds changes; it does not show which result is correct. The work is in
   register and a memory window, over every register-aliasing shape.
 - Ways of running: the interpreter and the JIT (AArch64, or dyngen on
   x86), each alone and inside a block. Passing on macOS arm64, Windows
-  32-bit, Linux x86-64 and macOS x86-64 under Rosetta.
+  32-bit, Linux x86-64, macOS x86-64 under Rosetta and Windows x86-64.
+  With every instruction compiled, the Windows x86-64 JIT gives Linux
+  x86-64's result on every line, FP arithmetic's FPSCR fault included
+  (Open faults).
 - One baseline, recorded from the interpreter; host differences go in
   `tests/isa/exceptions.txt` with a reason: x87 precision and NaN rules,
   SSE's default NaN.
@@ -580,9 +650,18 @@ finds changes; it does not show which result is correct. The work is in
   then, and the scalar NaN rows went; after #24 the AltiVec FP rows went
   too, except those for MinGW's exp2f and log2f and for x87 precision in
   vrsqrtefp.
+- Open question: the precompiled Linux x86-64 dyngen templates keep T0 in
+  r12, while the non-Apple REG_T0_ID in dyngen-target-exec.h says rbx.
+  Which code reads REG_T0_ID there, and is this a latent fault or harmless
+  (Linux x86-64's JIT legs pass)?
 
 ### Other planned work
 
+- The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
+  FP arithmetic, turned on in seven batches, each with the instruction
+  tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:
+  AltiVec through AVX2 (128-bit VEX, FMA3 checked apart) against SSE,
+  for results, speed and code size.
 - The AArch64 JIT on Linux: runs on a Raspberry Pi 5 in #5; next a
   physical display, other boards, and seamless mode on Linux.
 - Frame presentation fix 3 (present from the redraw thread) and fix 4 (show

@@ -2,6 +2,7 @@
  *  ppc-dyngen-ops.hpp - PowerPC synthetic instructions
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -253,7 +254,16 @@ DEFINE_REG(31);
 #endif
 
 #ifndef do_load_single
-#define do_load_single(REG, EA) REG##_dw = fp_load_single_convert(vm_read_memory_4(EA))
+// The host's conversion, as the precompiled templates have it. Unlike
+// fp_load_single_convert, it quiets a signalling NaN.
+static inline uint64 fp_load_single_convert_host(uint32 v)
+{
+	any_register x;
+	x.i = v;
+	x.d = (double)x.f;
+	return x.j;
+}
+#define do_load_single(REG, EA) REG##_dw = fp_load_single_convert_host(vm_read_memory_4(EA))
 #endif
 
 #ifndef do_store_single
@@ -1376,7 +1386,13 @@ void OPPROTO op_jump_next_A0(void)
 	powerpc_block_info *bi = (powerpc_block_info *)A0;
 	uint32 pc = powerpc_dyngen_helper::get_pc();
 	if (likely(bi->pc == pc) || likely((bi = powerpc_dyngen_helper::find_block(pc)) != NULL))
+#ifdef _WIN64
+		// GCC would place a computed goto after the ret, where dyngen
+		// cannot keep it: jump through a register in line instead
+		asm volatile ("jmp *%0" : : "r" (bi->entry_point));
+#else
 		goto *(bi->entry_point);
+#endif
 	dyngen_barrier();
 }
 
