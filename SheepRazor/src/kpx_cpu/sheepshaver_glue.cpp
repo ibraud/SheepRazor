@@ -206,6 +206,9 @@ public:
 #if PPC_A64_JIT
 	// For the AArch64 JIT's generated code
 	void jit_execute_sheep(uint32 opcode, uint32 at) { pc() = at; execute_sheep(opcode); }
+	// An FP instruction the generated code leaves to the interpreter as it
+	// runs; pc stays where it was
+	void jit_execute_fp(uint32 opcode) { const uint32 at = pc(); decode_entry(opcode)->execute(this, opcode); pc() = at; }
 
 	// SS_JIT_SELFTEST: check that stores over compiled code reach the JIT
 	int jit_self_test();
@@ -1047,14 +1050,35 @@ static uint64 sheepshaver_jit_fp_load_single_convert(uint32 v)
 	return sign | ((uint64)(exp + 1023 - 127) << 52) | ((uint64)frac << 29);
 }
 
+// Host FP code of the glue's own keeps the flags it raises out of the
+// FPSCR, as the interpreter's fp_host_flags_guard does (ppc-execute.cpp):
+// the guest's compiled FP operations leave theirs for fpscr_sync(), and
+// those raised before stay
+struct sheepshaver_jit_flags_guard {
+	int before;
+	sheepshaver_jit_flags_guard() : before(fetestexcept(FE_ALL_EXCEPT)) { }
+	void take() {
+		febarrier();
+		const int raised = fetestexcept(FE_ALL_EXCEPT) & ~before;
+		if (raised)
+			feclearexcept(raised);
+	}
+};
+
+// stfs: converting a double that is denormal in single raises the host's
+// underflow and inexact flags, which are no FPSCR bits (section 8.2, stfs)
 static uint32 sheepshaver_jit_fp_store_single_convert(uint64 v)
 {
 	int exp = (v >> 52) & 0x7ff;
 	if (exp < 874 || exp > 896)
 		return (uint32)(((v >> 32) & 0xc0000000) | ((v >> 29) & 0x3fffffff));
+	sheepshaver_jit_flags_guard g;
 	union { uint32 i; float f; double d; uint64 j; } x;
 	x.j = v;
-	x.f = (float)x.d;
+	volatile double in = x.d;
+	volatile float out = (float)in;
+	x.f = out;
+	g.take();
 	return x.i;
 }
 
@@ -1084,80 +1108,48 @@ extern "C" void sheepshaver_jit_fp_store(powerpc_registers *r, uint32 ea, uint32
 	sheepshaver_jit_note_store(ea, size);
 }
 
-static inline int sheepshaver_jit_ppc_to_native_rounding_mode(int round)
-{
-	switch (round) {
-	case 0: return FE_TONEAREST;
-	case 1: return FE_TOWARDZERO;
-	case 2: return FE_UPWARD;
-	case 3: return FE_DOWNWARD;
-	}
-	return FE_TONEAREST;
-}
-
-static inline uint32 sheepshaver_jit_field2mask(uint32 f)
-{
-	uint32 mask = 0;
-	if (f & 0x01) mask |= 0x0000000f;
-	if (f & 0x02) mask |= 0x000000f0;
-	if (f & 0x04) mask |= 0x00000f00;
-	if (f & 0x08) mask |= 0x0000f000;
-	if (f & 0x10) mask |= 0x000f0000;
-	if (f & 0x20) mask |= 0x00f00000;
-	if (f & 0x40) mask |= 0x0f000000;
-	if (f & 0x80) mask |= 0xf0000000;
-	return mask;
-}
-
-static inline void sheepshaver_jit_record_cr1(powerpc_registers *r)
-{
-	r->cr.set((r->cr.get() & ~0x0f000000U) | ((r->fpscr >> 4) & 0x0f000000U));
-}
-
 #if PPC_ENABLE_FPU_EXCEPTIONS
-#error "the AArch64 JIT's floating point does not record FPU exceptions"
+#error "the AArch64 JIT's floating point does not take FPU exceptions"
 #endif
 
-extern "C" void sheepshaver_jit_mtfsf(powerpc_registers *r, uint32 fm, uint32 frb, uint32 rc)
+// The FPSCR status bits with the AArch64 JIT are kept as the interpreter
+// keeps them (ppc-execute.cpp, fpscr_sync): the compiled FP operations
+// leave the host's flags raised and write their record into fp_last, and
+// whatever reads the FPSCR brings it up to date from both. Those cases the
+// compiled code does not handle in line (a NaN, infinity, zero or denormal
+// among the operands or the result, a single-precision result that would
+// round twice, an unordered compare, a conversion out of range) come here,
+// to the interpreter's own instruction, as do mffs and mtfsf.
+extern "C" void sheepshaver_jit_fp_interp(powerpc_registers *r, uint32 opcode)
 {
-	if (!r || frb >= 32)
-		return;
-	uint32 m = sheepshaver_jit_field2mask(fm & 0xff);
-	if ((fm & 0x80) == 0)
-		m &= ~FPSCR_FX_field::mask();
-	uint32 exceptions = (uint32)r->fpr[frb].j & m;
-	exceptions &= ~(FPSCR_FEX_field::mask() | FPSCR_VX_field::mask());
-	r->fpscr = (r->fpscr & ~m) | exceptions;
-	if (m & FPSCR_RN_field::mask())
-		fesetround(sheepshaver_jit_ppc_to_native_rounding_mode(FPSCR_RN_field::extract(r->fpscr)));
-	if (rc)
-		sheepshaver_jit_record_cr1(r);
+	(void)r;
+	ppc_cpu->jit_execute_fp(opcode);
 }
 
-extern "C" void sheepshaver_jit_mffs(powerpc_registers *r, uint32 frd, uint32 rc)
+// Where the compiled FP operations write their record, from the registers
+extern "C" ptrdiff_t sheepshaver_jit_fp_last_offset(void)
 {
-	if (!r || frd >= 32)
-		return;
-	r->fpr[frd].j = r->fpscr;
-	if (rc)
-		sheepshaver_jit_record_cr1(r);
+	return ppc_cpu ? ppc_cpu->fp_last_offset() : -1;
 }
 
 // An AltiVec floating-point instruction whose native result has a NaN in
 // some lane: the instruction again, as the interpreter computes it (the
 // NaN precedence and the default NaN), into vD. The JIT calls this before
-// it stores vD, so the sources are still those of the instruction.
+// it stores vD, so the sources are still those of the instruction. The
+// vector instructions change no FPSCR bit: their host flags go.
 extern "C" void sheepshaver_jit_vfp(powerpc_registers *r, uint32 opcode)
 {
 	const int kind = altivec_fp::kind_of(opcode);
 	if (!r || kind == altivec_fp::NONE)
 		return;
+	sheepshaver_jit_flags_guard g;
 	altivec_fp::compute(kind,
 						r->vr[(opcode >> 16) & 31].w,
 						r->vr[(opcode >> 11) & 31].w,
 						r->vr[(opcode >> 6) & 31].w,
 						r->vr[(opcode >> 21) & 31].w,
 						r->vscr.get_nj() != 0);
+	g.take();
 }
 
 // lmw and stmw save and restore registers on the stack, in RAM nearly
@@ -1758,20 +1750,57 @@ int sheepshaver_cpu::jit_self_test()
 						ls_bad = o;
 				// The NaN sets: the interpreted result is the first NaN of frA,
 				// frB and frC, made quiet, sign kept, or else the default NaN.
-				// An operand an operation does not have is f0, here +0.
+				// An operand an operation does not have is f0, here +0. With
+				// VE set, an invalid operation leaves frD as it was (32-bit
+				// PowerPC Programming Environments Manual, 3.3.6.1.1 and its
+				// Table 3-12): f0, which is the mffs of the operation before.
+				// Invalid there: a signalling NaN operand; and, with no NaN,
+				// inf - inf by add or subtract, inf / inf, 0 / 0 and inf * 0;
+				// inf * 0 in a multiply-add whatever its addend.
 				int rule_bad = -1;
 				uint64 rule_want = 0;
 				for (int k = 0; set && k < n_ops && rule_bad < 0; k++) {
 					static const int field[3] = { 16, 11, 6 };	// frA, frB, frC
+					const uint32 xo = (ops[k] >> 1) & 31;
+					const bool fma = xo >= 28;
+					// The operands this operation has: frA and frB, or frA and frC
+					// for fmul, or all three
+					const bool has[3] = { true, xo != 25, fma || xo == 25 };
+					uint64 v[3];
+					bool any_nan = false, any_snan = false;
 					rule_want = 0x7ff8000000000000ULL;
 					for (int f = 0; f < 3; f++) {
 						const int r = (ops[k] >> field[f]) & 31;
-						const uint64 v = r < n_in ? in[r] : 0;
-						if ((v << 1) > (0x7ff0000000000000ULL << 1)) {
-							rule_want = v | 0x0008000000000000ULL;
-							break;
+						v[f] = r < n_in ? in[r] : 0;
+						if (!has[f] || (v[f] << 1) <= (0x7ff0000000000000ULL << 1))
+							continue;
+						if (!any_nan)
+							rule_want = v[f] | 0x0008000000000000ULL;
+						any_nan = true;
+						any_snan |= !(v[f] & 0x0008000000000000ULL);
+					}
+					#define F_INF(x) (((x) << 1) == (0x7ff0000000000000ULL << 1))
+					#define F_ZERO(x) (((x) << 1) == 0)
+					#define F_NEG(x) ((x) >> 63)
+					const uint64 a = v[0], b = v[1], c = v[2];
+					const bool inf_zero = (F_INF(a) && F_ZERO(c)) || (F_ZERO(a) && F_INF(c));
+					bool invalid = any_snan || (fma && inf_zero);
+					if (!any_nan) {
+						switch (xo) {
+						case 21: invalid |= F_INF(a) && F_INF(b) && F_NEG(a) != F_NEG(b); break;	// fadd
+						case 20: invalid |= F_INF(a) && F_INF(b) && F_NEG(a) == F_NEG(b); break;	// fsub
+						case 25: invalid |= inf_zero; break;										// fmul
+						case 18: invalid |= (F_INF(a) && F_INF(b)) || (F_ZERO(a) && F_ZERO(b)); break;	// fdiv
+						default:	// The multiply-adds: an infinite product less an infinite frB
+							if ((F_INF(a) || F_INF(c)) && !inf_zero && F_INF(b))
+								invalid |= (F_NEG(a) ^ F_NEG(c) ^ F_NEG(b)) != (xo == 28 || xo == 30);
 						}
 					}
+					#undef F_INF
+					#undef F_ZERO
+					#undef F_NEG
+					if (invalid && (modes[m].fpscr & 0x80))
+						rule_want = k ? ReadMacInt64(out[0] + (k - 1) * 16 + 8) : in[0];
 					if (ReadMacInt64(out[0] + k * 16) != rule_want)
 						rule_bad = k;
 				}

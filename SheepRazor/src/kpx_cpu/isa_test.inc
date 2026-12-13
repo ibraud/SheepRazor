@@ -1774,6 +1774,7 @@ struct isa_tester {
 
 	int coverage();
 	int check_snan_loads(const bool *legs, uint32 code, uint32 win);
+	int check_fp_records(const bool *legs, uint32 code);
 	int main(const char *mode_name);
 };
 
@@ -1999,6 +2000,124 @@ int isa_tester::check_snan_loads(const bool *legs, uint32 code, uint32 win)
 	return failed;
 }
 
+// fp-pairs: an inexact operation, then one that writes FR and FI over its
+// or keeps them, then mffs, on every leg. The compiled code leaves out a
+// record of FR and FI that a later operation overwrites, and calls the
+// interpreter for the cases it does not compile; this checks the two
+// together. Each leg must leave what the interpreter's leg leaves, and
+// these bits as the 32-bit PowerPC Programming Environments Manual says:
+// a zero divide or an invalid operation clears FR and FI, and with its
+// enable set leaves frD as it was (3.3.6.1.1, Table 3-12; 3.3.6.1.2); a
+// compare leaves FR and FI (3.3.6.1.1); XX stays from the first operation.
+// Returns the cases that fail.
+int isa_tester::check_fp_records(const bool *legs, uint32 code)
+{
+	const uint32 FX = 0x80000000, FEX = 0x40000000, VX = 0x20000000, ZX = 0x04000000, XX = 0x02000000,
+		VXSNAN = 0x01000000, VXCVI = 0x00000100, FR = 0x00040000, FI = 0x00020000, FU = 0x00001000,
+		VE = 0x80, ZE = 0x10;
+	static const uint64 in[] = {
+		0x3ff0000000000000ULL,	// f0 1 (frD's value before)
+		0x3fd5555555555555ULL,	// f1 1/3
+		0x4008000000000000ULL,	// f2 3
+		0x0000000000000000ULL,	// f3 +0
+		0x7ff0000000000001ULL,	// f4 signalling NaN
+		0x7ff8000000000000ULL,	// f5 quiet NaN
+		0x3ff0000000000000ULL,	// f6 1
+	};
+	#define ISA_FA(o, x, d, a, b, c) (((uint32)(o) << 26) | ((d) << 21) | ((a) << 16) | ((b) << 11) | ((c) << 6) | ((x) << 1))
+	const uint32 fadd = ISA_FA(63, 21, 7, 1, 2, 0);	// fadd f7,f1,f2: 3 + 1/3, inexact
+	const uint32 fmul = ISA_FA(63, 25, 7, 1, 0, 2);	// fmul f7,f1,f2: 1 - 2^-54, rounded up to 1
+	static const struct {
+		bool mul;		// fmul first, else fadd
+		uint32 second;	// into f0, or a compare into cr1
+		uint32 set;		// bits the second sets (FX and VX worked out)
+		bool keeps;		// keeps FR and FI from the first (a compare)
+		uint64 result;	// f0 when not kept; for fctiwz, its low word
+		const char *name;
+	} pairs[] = {
+		{ false, ISA_FA(63, 18, 0, 6, 3, 0), ZX, false, 0x7ff0000000000000ULL, "fadd, fdiv by 0" },
+		{ false, ISA_FA(63, 21, 0, 1, 4, 0), VXSNAN, false, 0x7ff8000000000001ULL, "fadd, fadd of a signalling NaN" },
+		{ false, ISA_FA(63, 21, 0, 6, 6, 0), 0, false, 0x4000000000000000ULL, "fadd, exact fadd" },
+		{ false, ISA_FA(63, 15, 0, 0, 5, 0), VXCVI, false, 0x80000000ULL, "fadd, fctiwz of a quiet NaN" },
+		{ true, (63u << 26) | (1 << 23) | (1 << 16) | (5 << 11), 0, true, 0, "fmul, fcmpu with a quiet NaN" },
+		{ true, (63u << 26) | (1 << 23) | (1 << 16) | (4 << 11), VXSNAN, true, 0, "fmul, fcmpu with a signalling NaN" },
+	};
+	#undef ISA_FA
+	const uint32 fpscrs[] = { 0, ZE, VE, VE | ZE };
+	const uint32 mffs = (63u << 26) | (8 << 21) | (583 << 1);	// mffs f8
+	int failed = 0, n = 0;
+	for (int p = 0; p < ISA_N(pairs); p++) {
+		const uint32 first = pairs[p].mul ? fmul : fadd;
+		const uint32 alone = code, longer = code + ISA_LONG;
+		for (uint32 a = 0; a < ISA_SLOT; a += 4)
+			WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+		WriteMacInt32(alone, first);
+		WriteMacInt32(alone + 4, pairs[p].second);
+		WriteMacInt32(alone + 8, mffs);
+		const uint32 seq[] = { ISA_OR(3), ISA_FMR(1), first, pairs[p].second, mffs, ISA_CROR(2), ISA_CROR(26) };
+		for (int i = 0; i < ISA_N(seq); i++)
+			WriteMacInt32(longer + 4 * i, seq[i]);
+		flush();
+		const bool cmp = pairs[p].keeps, cvt = pairs[p].set == VXCVI;
+		for (int f = 0; f < ISA_N(fpscrs); f++) {
+			uint64 ref_f0 = 0, ref_f8 = 0;
+			uint32 ref_cr = 0;
+			for (int l = 0; l < LEG_COUNT; l++) {
+				if (!legs[l])
+					continue;
+				n++;
+				const bool lone = l == LEG_INTERP || l == LEG_JIT;
+				const uint32 routine = lone ? alone : longer, end = routine + (lone ? 12 : 4 * ISA_N(seq));
+				select_jit(jit_avail && l >= LEG_JIT);
+				for (int i = 0; i < 32; i++)
+					cpu->fpr_dw(i) = i < ISA_N(in) ? in[i] : 0x3ff0000000000000ULL + i;
+				cpu->gpr(3) = 0;
+				cpu->cr().set(0);
+				cpu->fpscr() = fpscrs[f];
+				fesetround(isa_fe_modes[0]);
+				feclearexcept(FE_ALL_EXCEPT);
+				cpu->execute(routine);
+				const uint64 f0 = cpu->fpr_dw(0), f8 = cpu->fpr_dw(8);
+				const uint32 cr = cpu->cr().get(), after = cpu->fpscr();
+				// The manual's bits
+				const uint32 set = pairs[p].set;
+				const bool invalid = (set & (VXSNAN | VXCVI)) != 0;
+				const bool enabled = ((set & ZX) && (fpscrs[f] & ZE)) || (invalid && (fpscrs[f] & VE));
+				uint32 want = XX | FX | set | (invalid ? VX : 0) | (enabled ? FEX : 0);
+				if (cmp)
+					want |= FR | FI;	// fmul's, rounded up
+				const uint32 mask = FX | FEX | VX | ZX | XX | VXSNAN | VXCVI | FR | FI;
+				bool ok = cpu->pc() == end && (after & mask) == want && (uint32)f8 == after;
+				if (cmp)
+					ok = ok && f0 == in[0] && ((cr >> 24) & 15) == 1 && (after & 0x0000f000) == FU;
+				else if (enabled)
+					ok = ok && f0 == in[0];
+				else if (cvt)
+					ok = ok && (uint32)f0 == (uint32)pairs[p].result;
+				else
+					ok = ok && f0 == pairs[p].result;
+				// And the interpreter's leg, bit for bit
+				if (l == LEG_INTERP) {
+					ref_f0 = f0; ref_f8 = f8; ref_cr = cr;
+				} else if (legs[LEG_INTERP])
+					ok = ok && f0 == ref_f0 && f8 == ref_f8 && cr == ref_cr;
+				if (ok)
+					continue;
+				if (failed++ < 8)
+					fprintf(stderr, "ISA-TEST: FAIL fp-pairs %s, %s with fpscr %08x: f0 %08x%08x, fpscr %08x (want %08x in %08x), "
+							"mffs %08x%08x, cr %08x, pc %08x (want %08x)\n",
+							isa_leg_names[l], pairs[p].name, fpscrs[f], (uint32)(f0 >> 32), (uint32)f0, after, want, mask,
+							(uint32)(f8 >> 32), (uint32)f8, cr, cpu->pc(), end);
+			}
+		}
+	}
+	for (uint32 a = 0; a < ISA_SLOT; a += 4)
+		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+	flush();
+	fprintf(stderr, "ISA-TEST: fp-pairs: %d cases, %d fail\n", n, failed);
+	return failed;
+}
+
 int isa_tester::main(const char *mode_name)
 {
 	enum { CHECK, RECORD, DUMP } mode;
@@ -2145,8 +2264,9 @@ int isa_tester::main(const char *mode_name)
 		}
 	}
 
-	const int seq_fails = mode != DUMP && (!only || isa_glob_list(only, "lfs+mffs"))
-		? check_snan_loads(legs, code, win) : 0;
+	const int seq_fails = (mode != DUMP && (!only || isa_glob_list(only, "lfs+mffs"))
+		? check_snan_loads(legs, code, win) : 0)
+		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-pairs")) ? check_fp_records(legs, code) : 0);
 
 	isa_lines got[LEG_COUNT];
 	std::vector<isa_detail> details;
@@ -2449,7 +2569,7 @@ int isa_tester::main(const char *mode_name)
 			return 2;
 		}
 		if (seq_fails) {
-			fprintf(stderr, "ISA-TEST: lfs+mffs fails on the interpreter; nothing recorded\n");
+			fprintf(stderr, "ISA-TEST: lfs+mffs or fp-pairs fails on the interpreter; nothing recorded\n");
 			return 1;
 		}
 		isa_lines old, out;
