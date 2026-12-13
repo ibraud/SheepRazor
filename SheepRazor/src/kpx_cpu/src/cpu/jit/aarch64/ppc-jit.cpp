@@ -4701,17 +4701,59 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		case 1156: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 1220: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E201C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
 		case 1284: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01C00|(1<<16)|(0<<5)|0); emit32(0x6E205800|(0<<5)|0); emit_store_vr(0,vd); return true;
-		/* The estimates, vrefp, vrsqrtefp, vexptefp and vlogefp (AltiVec
-		 * PEM, pp. 6-124, 6-132, 6-68, 6-70), and the roundings to an
-		 * integer, vrfin, vrfiz, vrfip and vrfim (pp. 6-125 to 6-128): the
-		 * manual leaves the estimates' precision open, and the interpreter's
-		 * model gives the single-precision function, rounded to nearest in
-		 * any mode. FRECPE and FRSQRTE are other functions, so these call
-		 * the model. */
-		case 266: case 330: case 394: case 458:
-		case 522: case 586: case 650: case 714:
+		/* The estimates (AltiVec PEM, pp. 6-124, 6-132, 6-68, 6-70): the
+		 * manual leaves their precision open, and the interpreter's model
+		 * gives the single-precision function, rounded to nearest in any
+		 * mode. FRECPE and FRSQRTE are other functions. vrefp is 1 / x, one
+		 * FDIV; vrsqrtefp is 1 / sqrt(x), FSQRT then FDIV, rounded twice as
+		 * the model rounds it. Both round by FPCR, so they run behind the
+		 * test of RN. A NaN source gives itself, made quiet; a negative
+		 * number under vrsqrtefp gives the default NaN (emit_vfp_store). */
+		case 266: /* vrefp */
+		case 330: /* vrsqrtefp */
+		{
+			if (!jit_nan_fixup_room(2)) return false;
+			const int rn = emit_vfp_rn_guard(op);
+			const uint32_t src[1] = { vb };
+			emit_vfp_load_vscr();
+			emit_load_vr(0, vb);
+			emit_vfp_flush(vfp_to_flush(vb, 0));
+			if (vxo == 330) emit32(0x6EA1F800);	/* FSQRT v0.4s, v0.4s */
+			emit32(0x4F03F601);					/* FMOV v1.4s, #1.0 */
+			emit32(0x6E20FC20);					/* FDIV v0.4s, v1.4s, v0.4s */
+			emit_vfp_store(0, vd, true, src, 1);
+			emit_vfp_rn_join(rn);
+			return true;
+		}
+		/* vexptefp and vlogefp: exp2f and log2f have no NEON form, so
+		 * these call the model, as the interpreter runs it. */
+		case 394: case 458:
 			emit_vfp_model_call(op, vd);
 			return true;
+		/* The roundings to an integer (pp. 6-125 to 6-128) each name their
+		 * own rounding: vrfin to nearest, ties to even (Table 6-2, p. 6-4),
+		 * vrfiz toward zero, vrfip toward +infinity and vrfim toward
+		 * -infinity. FRINTN, FRINTZ, FRINTP and FRINTM round so whatever
+		 * FPCR says, so these need no test of RN. The result is an integer,
+		 * a zero of the source's sign, an infinity or a NaN: never a
+		 * denormal, so there is nothing to flush after. */
+		case 522: /* vrfin FRINTN */
+		case 586: /* vrfiz FRINTZ */
+		case 650: /* vrfip FRINTP */
+		case 714: /* vrfim FRINTM */
+		{
+			const uint32_t insn = vxo == 522 ? 0x4E218800 : vxo == 586 ? 0x4EA19800
+								: vxo == 650 ? 0x4EA18800 : 0x4E219800;
+			if (!jit_nan_fixup_room()) return false;
+			const uint32_t src[1] = { vb };
+			const uint32_t fl = vfp_to_flush(vb, 0);
+			if (fl) emit_vfp_load_vscr();
+			emit_load_vr(0, vb);
+			emit_vfp_flush(fl);
+			emit32(insn);						/* FRINTx v0.4s, v0.4s */
+			emit_vfp_store(0, vd, false, src, 1);
+			return true;
+		}
 		case 908: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s); emit32(0x4E040C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
 		case 844: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFFFF); emit32(0x4E020C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
 		case 780: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFF); emit32(0x4E010C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }

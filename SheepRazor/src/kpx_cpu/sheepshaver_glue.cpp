@@ -2046,8 +2046,9 @@ int sheepshaver_cpu::altivec_self_test()
 		WriteMacInt32(cvt_code + 8 * k, (4u << 26) | (5 << 21) | (cvt[k].uimm << 16) | (4 << 11) | (cvt[k].u ? 906 : 970));
 		WriteMacInt32(cvt_code + 8 * k + 4, 0x4e800020);		// blr
 	}
-	// The one-source floating-point forms over a table of values, four at a
-	// time in vB, with NJ off and on and in each mode of FPSCR[RN]: the
+	// The one-source floating-point forms over a table of values and
+	// pseudo-random words, four at a time in vB, with NJ off and on and in
+	// each mode of FPSCR[RN]: the
 	// compiled results must equal the interpreted ones bit for bit, and in
 	// every mode both must give the results of round to nearest, the one
 	// mode AltiVec has (3.2.3, p. 3-12), and the manual's figures where those
@@ -2072,7 +2073,22 @@ int sheepshaver_cpu::altivec_self_test()
 		0x3effffff, 0x3f7fffff, 0x4affffff, 0x4b000000,		// below 0.5, below 1.0, 2^23 - 0.5, 2^23
 		0x3e800000, 0x40000000, 0xc0000000, 0x40800000,		// 0.25, +-2.0, 4.0
 	};
-	const int n_vfp1_groups = sizeof(vfp1_in) / sizeof(vfp1_in[0]) / 4;
+	// Then pseudo-random words, a quarter of them anywhere, a quarter of
+	// magnitude 2^-7 to 2^32 (fractions to round), a quarter denormal or
+	// just above, a quarter near the greatest (reciprocals denormal)
+	const int n_vfp1_fixed = sizeof(vfp1_in) / sizeof(vfp1_in[0]) / 4;
+	const int n_vfp1_groups = n_vfp1_fixed + 64;
+	uint32 *vfp1_vals = (uint32 *)malloc(n_vfp1_groups * 4 * sizeof(uint32));
+	memcpy(vfp1_vals, vfp1_in, sizeof(vfp1_in));
+	uint32 x = 0x2545f491;
+	for (int k = n_vfp1_fixed * 4; k < n_vfp1_groups * 4; k++) {
+		x ^= x << 13; x ^= x >> 17; x ^= x << 5;		// xorshift32
+		uint32 w = x;
+		static const uint32 e0[4] = { 0, 120, 0, 250 }, ne[4] = { 256, 40, 3, 5 };
+		if (k & 3)		// the lane: anywhere, fractions, tiny, huge
+			w = (w & 0x807fffff) | ((e0[k & 3] + ((w >> 23) & 0xff) % ne[k & 3]) << 23);
+		vfp1_vals[k] = w;
+	}
 	// The exact figures, for NJ off (0), on (1) or both (2); a NaN source
 	// is checked by rule
 	static const struct { uint8 op, nj; uint32 b, d; } vfp1_want[] = {
@@ -2114,22 +2130,26 @@ int sheepshaver_cpu::altivec_self_test()
 		{ 4, 2, 0x3effffff, 0x00000000 }, { 4, 2, 0x3f7fffff, 0x3f800000 },
 		{ 4, 2, 0x4affffff, 0x4b000000 }, { 4, 2, 0x7f7fffff, 0x7f7fffff },
 		{ 4, 2, 0x00000001, 0x00000000 }, { 4, 2, 0x80000001, 0x80000000 },
+		{ 4, 2, 0x80000000, 0x80000000 }, { 4, 2, 0x7f800000, 0x7f800000 },
 		// vrfiz
 		{ 5, 2, 0x406ccccd, 0x40400000 }, { 5, 2, 0xc06ccccd, 0xc0400000 },
 		{ 5, 2, 0xbe99999a, 0x80000000 }, { 5, 2, 0x3f7fffff, 0x00000000 },
 		{ 5, 2, 0x4affffff, 0x4afffffe }, { 5, 2, 0x80000001, 0x80000000 },
+		{ 5, 2, 0x00000000, 0x00000000 }, { 5, 2, 0xff800000, 0xff800000 },
 		// vrfip
 		{ 6, 2, 0x3e99999a, 0x3f800000 }, { 6, 2, 0xbe99999a, 0x80000000 },
 		{ 6, 2, 0x406ccccd, 0x40800000 }, { 6, 2, 0xc06ccccd, 0xc0400000 },
 		{ 6, 2, 0x40200000, 0x40400000 }, { 6, 2, 0x4affffff, 0x4b000000 },
 		{ 6, 0, 0x00000001, 0x3f800000 }, { 6, 1, 0x00000001, 0x00000000 },
-		{ 6, 2, 0x80000001, 0x80000000 },
+		{ 6, 2, 0x80000001, 0x80000000 }, { 6, 2, 0x80000000, 0x80000000 },
+		{ 6, 2, 0xff800000, 0xff800000 },
 		// vrfim
 		{ 7, 2, 0x3e99999a, 0x00000000 }, { 7, 2, 0xbe99999a, 0xbf800000 },
 		{ 7, 2, 0x406ccccd, 0x40400000 }, { 7, 2, 0xc06ccccd, 0xc0800000 },
 		{ 7, 2, 0xc0200000, 0xc0400000 }, { 7, 2, 0x4affffff, 0x4afffffe },
 		{ 7, 0, 0x80000001, 0xbf800000 }, { 7, 1, 0x80000001, 0x80000000 },
-		{ 7, 2, 0x00000001, 0x00000000 },
+		{ 7, 2, 0x00000001, 0x00000000 }, { 7, 2, 0x80000000, 0x80000000 },
+		{ 7, 2, 0x7f800000, 0x7f800000 },
 	};
 	const int n_vfp1_want = sizeof(vfp1_want) / sizeof(vfp1_want[0]);
 	static const int vfp1_round[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };	// by FPSCR[RN]
@@ -2397,7 +2417,7 @@ int sheepshaver_cpu::altivec_self_test()
 					for (int g = 0; g < n_vfp1_groups; g++) {
 						for (int w = 0; w < 4; w++) {
 							vr(0).w[w] = 0x40000000;
-							vr(4).w[w] = vfp1_in[g * 4 + w];
+							vr(4).w[w] = vfp1_vals[g * 4 + w];
 							vr(5).w[w] = 0x5a5a5a5a;
 						}
 						const uint32 vscr_in = nj ? 0x00010000 : 0;
@@ -2411,7 +2431,7 @@ int sheepshaver_cpu::altivec_self_test()
 							ir[4] = vscr().get();
 						}
 						for (int w = 0; w < 4; w++) {
-							const uint32 b = vfp1_in[g * 4 + w], got = vr(5).w[w];
+							const uint32 b = vfp1_vals[g * 4 + w], got = vr(5).w[w];
 							const uint32 nearest = vfp1_res[((o * 4 * 2 + nj) * n_vfp1_groups + g) * 5 + w];	// interpreted, RN 0
 							const char *what = NULL;
 							uint32 want = 0;
@@ -2553,6 +2573,7 @@ int sheepshaver_cpu::altivec_self_test()
 	free(interp_res);
 	free(interp_vscr);
 	free(vfp1_res);
+	free(vfp1_vals);
 	memcpy(Mac2HostAddr(area), save, area_size);
 	free(save);
 	invalidate_cache();
