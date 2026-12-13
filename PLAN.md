@@ -463,6 +463,12 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   mathlib_fmadd lines). On Windows x86-64 these stay on the interpreter.
   The fix follows #28's interpreter FPSCR change, in its own PR.
   2026-12-12.
+- The dyngen JIT (every x86 host) quiets a signalling-NaN single on lfs,
+  lfsu, lfsx and lfsux, where the interpreter and the AArch64 JIT keep it
+  signalling (#28). The JIT's code is as in v0.1.0, which had no x86-64
+  build; the interpreter changed. `tests/isa` shows it as 8 differing rows
+  on the x86-64 jit legs (run under Rosetta 2, 2026-12-12). The fix is in
+  progress.
 - Windows x86-64: one shut-down in about 60 crashed (0xC0000005) after
   the CPU had been deleted: the fault handler then read the CPU through
   a null pointer. The handler now logs such a fault's own address
