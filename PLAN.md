@@ -147,7 +147,8 @@ its guest title (MacRoman to UTF-8) and clipped to its display.
 - `OP_SEAMLESS_WNE`, ahead of `WaitNextEvent` (`A860`), limits the front
   application's sleep to 3 ticks, or 1 while the pointer has moved in the
   last 15. Programs that draw their own pointer on null events (Kid Pix)
-  need it.
+  need it. Window mode installs this routine alone, with the same wait,
+  and there it only cuts the sleep to 1 tick while the pointer moves.
 - SysError (`A9C9`) is patched too, and its calls go to `SEAMLESS_LOG`.
 - The hooks go in once windows have been up for 600 ticks, or at the latest
   7,200 ticks after the tree became readable. Installed during extension
@@ -400,8 +401,9 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   passed. Cause unknown. 2026-12-10.
 - `SelectWindow` from the filter with a modal window up: not known to be
   safe; probably should be refused. 2026-12-07.
-- Kid Pix's stamp trails the pointer by about 0.6 s in window mode; the
-  `WaitNextEvent` limit is seamless only.
+- Window mode: after the pointer rests, the first move of a pointer that a
+  program draws itself (Kid Pix's stamp) still waits out the sleep in
+  progress. Moving it after that follows at once. 2026-12-12.
 - Guest gamma ramps apply to OpenGL's pixels only (`glgamma`): SDL3 has no
   window gamma.
 - A boot crash once in about nine (JIT, RAVE, OpenGL, seamless), before
