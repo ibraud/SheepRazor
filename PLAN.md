@@ -206,6 +206,12 @@ Guest displays mirror the host displays, in number and size.
 - Why: an idle seamless VM went from about 25% of a core to 5–7%.
   `frameskip 1` costs the Quake III demo about 2 fps against 8, because
   presents run on the emulation thread (fix 3, under Planned).
+- In seamless mode the copy into the texture applies the mask in the same
+  pass, with no branch in it.
+- Apple's Accelerate (vImage) was measured against these loops on
+  2026-12-12 and not adopted: on one thread it is no faster than a plain
+  loop the compiler makes vector code of, and its larger gains come from
+  using more cores.
 - `SS_FRAME_STATS=1` reports each step (AGENTS.md).
 
 ### Host platforms
