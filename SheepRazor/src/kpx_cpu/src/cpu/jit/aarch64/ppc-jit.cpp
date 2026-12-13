@@ -4954,15 +4954,24 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_store_vr(1, vd);
 			return true;
 		}
-		case 8:   /* vmuloub — EXCLUDED: hardcoded encoding is narrow MUL, not odd-lane UMULL */
-		case 72:  /* vmulouh — EXCLUDED: hardcoded encoding is SMLSL-like, not odd-lane UMULL */
-		case 264: /* vmulosb — EXCLUDED: hardcoded encoding is SMLSL-like, not odd-lane SMULL */
-		case 328: /* vmulosh — EXCLUDED until exact odd-lane SMULL encoding is verified */
-		case 520: /* vmuleub — EXCLUDED until exact even-lane UMULL2 encoding is verified */
-		case 584: /* vmuleuh — EXCLUDED until exact even-lane UMULL2 encoding is verified */
-		case 776: /* vmulesb — EXCLUDED: hardcoded encoding is narrow MUL, not even-lane SMULL2 */
-		case 840: /* vmulesh — EXCLUDED until exact even-lane SMULL2 encoding is verified */
-			return false;
+		/* The even and odd multiplies: vmulesb, vmulesh, vmuleub, vmuleuh,
+		 * vmulosb, vmulosh, vmuloub, vmulouh (AltiVec PEM, pp. 6-101 to
+		 * 6-108): the full product of each even (or odd) element pair, in
+		 * the element twice as wide. An odd element is the low half of a
+		 * host lane twice as wide (byte element e is lane e^3, halfword
+		 * element e lane e^1, word element e lane e), and an even one its
+		 * high half: XTN or SHRN puts them in order, and UMULL or SMULL
+		 * multiplies them into the wide lanes, in that order too. */
+		case 8: case 72: case 264: case 328: case 520: case 584: case 776: case 840: {
+			const bool even = vxo & 512, sgn = vxo & 256, half = vxo & 64;
+			emit_load_vr(0, va); emit_load_vr(1, vb);
+			const uint32_t narrow = even ? (half ? 0x0F108400 : 0x0F088400) : (half ? 0x0E612800 : 0x0E212800);
+			emit32(narrow | (0 << 5) | 0);				/* SHRN #16, SHRN #8 or XTN v0, v0 */
+			emit32(narrow | (1 << 5) | 1);				/* the same of v1 */
+			emit32((sgn ? 0x0E20C000 : 0x2E20C000) | (half ? 0x400000 : 0) | (1 << 16) | (0 << 5) | 2);	/* SMULL or UMULL v2, v0, v1 */
+			emit_store_vr(2, vd);
+			return true;
+		}
 		case 14: case 78: case 142: case 206: case 270: case 334: case 398: case 462: {
 			/* The packs: vpkuhum, vpkuwum (AltiVec PEM, pp. 6-119, 6-121)
 			 * keep the low half of each element; vpkuhus, vpkuwus (pp. 6-120,
@@ -5095,12 +5104,61 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_store_vr(5, vd);
 			return true;
 		}
-		case 1544: /* vsum4ubs — EXCLUDED: vector sum exactness/VSCR.SAT not implemented */
-		case 1608: /* vsum4shs — EXCLUDED: vector sum exactness/VSCR.SAT not implemented */
-		case 1672: /* vsum2sws — EXCLUDED: vector sum exactness/VSCR.SAT not implemented */
-		case 1800: /* vsum4sbs — EXCLUDED: vector sum exactness/VSCR.SAT not implemented */
-		case 1928: /* vsumsws — EXCLUDED: vector sum exactness/VSCR.SAT not implemented */
-			return false;
+		/* vsum4ubs, vsum4sbs, vsum4shs (AltiVec PEM, pp. 6-170, 6-168,
+		 * 6-169): each word of vB plus the elements of vA's word, clamped,
+		 * with SAT. A word's elements are the lanes of that host word, so
+		 * pairwise adds (UADDLP, SADDLP) sum them; then UQADD or SQADD. As
+		 * in the saturating adds, the clamped sum differs from the wrapped
+		 * one exactly when it was clamped: vA's part is at most 1,020, or
+		 * 65,536 in size, far less than the range. */
+		case 1544: case 1800: case 1608: {
+			const bool sgn = vxo != 1544;
+			emit_load_vr(0, va); emit_load_vr(1, vb);
+			if (vxo != 1608)
+				emit32((sgn ? 0x4E202800 : 0x6E202800) | (0 << 5) | 3);	/* SADDLP or UADDLP v3.8h, v0.16b */
+			emit32((sgn ? 0x4E602800 : 0x6E602800) | ((vxo != 1608 ? 3 : 0) << 5) | 3);	/* SADDLP or UADDLP v3.4s, v3 or v0.8h */
+			emit32((sgn ? 0x4EA00C00 : 0x6EA00C00) | (1 << 16) | (3 << 5) | 4);	/* SQADD or UQADD v4.4s, v3.4s, v1.4s */
+			emit32(0x4EA08400 | (1 << 16) | (3 << 5) | 5);			/* ADD v5.4s, v3.4s, v1.4s */
+			emit32(0x6E201C00 | (4 << 16) | (5 << 5) | 5);			/* EOR v5.16b, v5.16b, v4.16b */
+			emit_vsat(5);
+			emit_store_vr(4, vd);
+			return true;
+		}
+		/* vsum2sws (p. 6-167): words 1 and 3 are words 0 and 1 (2 and 3)
+		 * of vA plus word 1 (3) of vB, clamped, with SAT; words 0 and 2 are
+		 * 0. Word element e is lane e, so each doubleword holds one sum's
+		 * words, vB's in its high half. The sums take 34 bits: SAT is the
+		 * clamped sum, sign-extended, differing from the sum. */
+		case 1672:
+			emit_load_vr(0, va); emit_load_vr(1, vb);
+			emit32(0x4EA02800 | (0 << 5) | 3);					/* SADDLP v3.2d, v0.4s */
+			emit32(0x4F600400 | (1 << 5) | 4);					/* SSHR v4.2d, v1.2d, #32 */
+			emit32(0x4EE08400 | (4 << 16) | (3 << 5) | 3);		/* ADD v3.2d, v3.2d, v4.2d */
+			emit32(0x0EA14800 | (3 << 5) | 5);					/* SQXTN v5.2s, v3.2d */
+			emit32(0x6F00E400 | 6);								/* MOVI v6.2d, #0 */
+			emit32(0x4E803800 | (5 << 16) | (6 << 5) | 7);		/* ZIP1 v7.4s, v6.4s, v5.4s */
+			emit32(0x0F20A400 | (5 << 5) | 6);					/* SXTL v6.2d, v5.2s */
+			emit32(0x6E201C00 | (3 << 16) | (6 << 5) | 6);		/* EOR v6.16b, v6.16b, v3.16b */
+			emit_vsat(6);
+			emit_store_vr(7, vd);
+			return true;
+		/* vsumsws (p. 6-166): word 3 is the four words of vA plus word 3
+		 * of vB, clamped, with SAT; the others are 0. In scalar registers,
+		 * whose writes clear the rest of the vector; then EXT moves the
+		 * result from word 0 to word 3. */
+		case 1928:
+			emit_load_vr(0, va); emit_load_vr(1, vb);
+			emit32(0x4EB03800 | (0 << 5) | 3);					/* SADDLV d3, v0.4s */
+			emit32(0x4F20A400 | (1 << 5) | 4);					/* SXTL2 v4.2d, v1.4s */
+			emit32(0x5E180400 | (4 << 5) | 4);					/* DUP d4, v4.d[1] */
+			emit32(0x5EE08400 | (4 << 16) | (3 << 5) | 3);		/* ADD d3, d3, d4 */
+			emit32(0x5EA14800 | (3 << 5) | 5);					/* SQXTN s5, d3 */
+			emit32(0x6E002000 | (5 << 16) | (5 << 5) | 6);		/* EXT v6.16b, v5.16b, v5.16b, #4 */
+			emit32(0x0F20A400 | (5 << 5) | 7);					/* SXTL v7.2d, v5.2s */
+			emit32(0x6E201C00 | (3 << 16) | (7 << 5) | 7);		/* EOR v7.16b, v7.16b, v3.16b */
+			emit_vsat(7);
+			emit_store_vr(6, vd);
+			return true;
 		default: break;
 		}
 		switch (vao) {
@@ -5142,18 +5200,87 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 			emit_store_vr(0,vd); return true;
 		case 42: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_vr(2,vc); emit32(0x6E601C00|(0<<16)|(1<<5)|2); emit_store_vr(2,vd); return true; /* vsel: BSL mask=vc, true=vb, false=va */
 
-		case 32: /* vmhaddshs — EXCLUDED: FMLA approximation is not exact saturated halfword semantics */
-		case 33: /* vmhraddshs — EXCLUDED: approximation is not exact rounded saturated semantics */
-			return false;
-		case 34: /* vmladduhm — EXCLUDED: native operand order used vA*vC+vB, interpreter is vA*vB+vC */
-			return false;
-		case 36: /* vmsumubm — EXCLUDED: native sequence is approximate/wrong vector-sum semantics */
-		case 37: /* vmsummbm — EXCLUDED: native sequence is approximate/wrong vector-sum semantics */
-		case 38: /* vmsumuhm — EXCLUDED: old native sequence emitted undefined AArch64 for this XO */
-		case 39: /* vmsumuhs — EXCLUDED: saturated vector sum must update VSCR.SAT exactly */
-		case 40: /* vmsumshm — EXCLUDED: native sequence is approximate/wrong vector-sum semantics */
-		case 41: /* vmsumshs — EXCLUDED: saturated vector sum must update VSCR.SAT exactly */
-			return false;
+		/* vmhaddshs, vmhraddshs (AltiVec PEM, pp. 6-79, 6-80): bits 0-16
+		 * of each halfword product (with 0x4000 added first, in the second),
+		 * plus vC's halfword, clamped, with SAT. SMULL, SSHR #15 (SRSHR #15
+		 * adds the 0x4000), SADDW, SQXTN. The sum is within +-65,535, so
+		 * its low half differs from the clamped one exactly when clamped. */
+		case 32: case 33:
+			emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
+			emit32(0x0E60C000 | (1 << 16) | (0 << 5) | 3);		/* SMULL v3.4s, v0.4h, v1.4h */
+			emit32(0x4E60C000 | (1 << 16) | (0 << 5) | 4);		/* SMULL2 v4.4s, v0.8h, v1.8h */
+			emit32((vao == 33 ? 0x4F312400 : 0x4F310400) | (3 << 5) | 3);	/* SRSHR or SSHR v3.4s, v3.4s, #15 */
+			emit32((vao == 33 ? 0x4F312400 : 0x4F310400) | (4 << 5) | 4);	/* the same of v4 */
+			emit32(0x0E601000 | (2 << 16) | (3 << 5) | 3);		/* SADDW v3.4s, v3.4s, v2.4h */
+			emit32(0x4E601000 | (2 << 16) | (4 << 5) | 4);		/* SADDW2 v4.4s, v4.4s, v2.8h */
+			emit32(0x0E614800 | (3 << 5) | 5);					/* SQXTN v5.4h, v3.4s */
+			emit32(0x4E614800 | (4 << 5) | 5);					/* SQXTN2 v5.8h, v4.4s */
+			emit32(0x4E401800 | (4 << 16) | (3 << 5) | 6);		/* UZP1 v6.8h, v3.8h, v4.8h: the low halves */
+			emit32(0x6E201C00 | (5 << 16) | (6 << 5) | 6);		/* EOR v6.16b, v6.16b, v5.16b */
+			emit_vsat(6);
+			emit_store_vr(5, vd);
+			return true;
+		case 34: /* vmladduhm (p. 6-88): the low half of vA * vB + vC */
+			emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
+			emit32(0x4E609400 | (1 << 16) | (0 << 5) | 2);		/* MLA v2.8h, v0.8h, v1.8h */
+			emit_store_vr(2, vd);
+			return true;
+		/* The multiply-sums: vmsumubm, vmsummbm, vmsumuhm, vmsumshm
+		 * (pp. 6-98, 6-95, 6-99, 6-96), modulo 2^32; vmsumuhs, vmsumshs
+		 * (pp. 6-100, 6-97) clamped, with SAT. A word element's halfwords
+		 * or bytes are the lanes of that host word, so the widening
+		 * multiplies and pairwise adds keep each word's products together.
+		 * vmsummbm multiplies signed bytes of vA by unsigned bytes of vB:
+		 * each product fits a signed halfword. */
+		case 36: case 37: case 38: case 40:
+			emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
+			if (vao == 36) {
+				emit32(0x2E20C000 | (1 << 16) | (0 << 5) | 3);	/* UMULL v3.8h, v0.8b, v1.8b */
+				emit32(0x6E20C000 | (1 << 16) | (0 << 5) | 4);	/* UMULL2 v4.8h, v0.16b, v1.16b */
+			} else if (vao == 37) {
+				emit32(0x0F08A400 | (0 << 5) | 3);				/* SXTL v3.8h, v0.8b */
+				emit32(0x4F08A400 | (0 << 5) | 4);				/* SXTL2 v4.8h, v0.16b */
+				emit32(0x2F08A400 | (1 << 5) | 5);				/* UXTL v5.8h, v1.8b */
+				emit32(0x6F08A400 | (1 << 5) | 6);				/* UXTL2 v6.8h, v1.16b */
+				emit32(0x4E609C00 | (5 << 16) | (3 << 5) | 3);	/* MUL v3.8h, v3.8h, v5.8h */
+				emit32(0x4E609C00 | (6 << 16) | (4 << 5) | 4);	/* MUL v4.8h, v4.8h, v6.8h */
+			} else {
+				emit32((vao == 38 ? 0x2E60C000 : 0x0E60C000) | (1 << 16) | (0 << 5) | 3);	/* UMULL or SMULL v3.4s, v0.4h, v1.4h */
+				emit32((vao == 38 ? 0x6E60C000 : 0x4E60C000) | (1 << 16) | (0 << 5) | 4);	/* UMULL2 or SMULL2 v4.4s, v0.8h, v1.8h */
+			}
+			if (vao == 36 || vao == 37) {
+				emit32((vao == 36 ? 0x6E602800 : 0x4E602800) | (3 << 5) | 3);	/* UADDLP or SADDLP v3.4s, v3.8h */
+				emit32((vao == 36 ? 0x6E602800 : 0x4E602800) | (4 << 5) | 4);	/* the same of v4 */
+			}
+			emit32(0x4EA0BC00 | (4 << 16) | (3 << 5) | 3);		/* ADDP v3.4s, v3.4s, v4.4s */
+			emit32(0x4EA08400 | (3 << 16) | (2 << 5) | 2);		/* ADD v2.4s, v2.4s, v3.4s */
+			emit_store_vr(2, vd);
+			return true;
+		/* vmsumuhs and vmsumshs take the sums in doublewords. Unsigned,
+		 * SAT is a high word not zero; signed, the sum is within 2^32 of
+		 * zero, so its low word differs from the clamped one exactly when
+		 * clamped. */
+		case 39: case 41: {
+			const bool u = vao == 39;
+			emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
+			emit32((u ? 0x2E60C000 : 0x0E60C000) | (1 << 16) | (0 << 5) | 3);	/* UMULL or SMULL v3.4s, v0.4h, v1.4h */
+			emit32((u ? 0x6E60C000 : 0x4E60C000) | (1 << 16) | (0 << 5) | 4);	/* UMULL2 or SMULL2 v4.4s, v0.8h, v1.8h */
+			emit32((u ? 0x6EA02800 : 0x4EA02800) | (3 << 5) | 3);				/* UADDLP or SADDLP v3.2d, v3.4s */
+			emit32((u ? 0x6EA02800 : 0x4EA02800) | (4 << 5) | 4);				/* the same of v4 */
+			emit32((u ? 0x2EA01000 : 0x0EA01000) | (2 << 16) | (3 << 5) | 3);	/* UADDW or SADDW v3.2d, v3.2d, v2.2s */
+			emit32((u ? 0x6EA01000 : 0x4EA01000) | (2 << 16) | (4 << 5) | 4);	/* UADDW2 or SADDW2 v4.2d, v4.2d, v2.4s */
+			emit32((u ? 0x2EA14800 : 0x0EA14800) | (3 << 5) | 5);				/* UQXTN or SQXTN v5.2s, v3.2d */
+			emit32((u ? 0x6EA14800 : 0x4EA14800) | (4 << 5) | 5);				/* UQXTN2 or SQXTN2 v5.4s, v4.2d */
+			if (u)
+				emit32(0x4E805800 | (4 << 16) | (3 << 5) | 6);	/* UZP2 v6.4s, v3.4s, v4.4s: the high words */
+			else {
+				emit32(0x4E801800 | (4 << 16) | (3 << 5) | 6);	/* UZP1 v6.4s, v3.4s, v4.4s: the low words */
+				emit32(0x6E201C00 | (5 << 16) | (6 << 5) | 6);	/* EOR v6.16b, v6.16b, v5.16b */
+			}
+			emit_vsat(6);
+			emit_store_vr(5, vd);
+			return true;
+		}
 		default: return false;
 		}
 	}

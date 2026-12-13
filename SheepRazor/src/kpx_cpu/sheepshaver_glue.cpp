@@ -1899,6 +1899,11 @@ int sheepshaver_cpu::altivec_self_test()
 		// Sums
 		{ "vsumsws", AV_VX(1928), A|B }, { "vsum2sws", AV_VX(1672), A|B }, { "vsum4sbs", AV_VX(1800), A|B },
 		{ "vsum4ubs", AV_VX(1544), A|B }, { "vsum4shs", AV_VX(1608), A|B },
+		// The multiplies and multiply-sums not among those below
+		{ "vmuloub", AV_VX(8), A|B }, { "vmulouh", AV_VX(72), A|B }, { "vmulosb", AV_VX(264), A|B },
+		{ "vmuleuh", AV_VX(584), A|B }, { "vmulesb", AV_VX(776), A|B }, { "vmulesh", AV_VX(840), A|B },
+		{ "vmhaddshs", AV_VX(32), A|B|C }, { "vmsummbm", AV_VX(37), A|B|C }, { "vmsumuhm", AV_VX(38), A|B|C },
+		{ "vmsumuhs", AV_VX(39), A|B|C }, { "vmsumshm", AV_VX(40), A|B|C },
 		// Splats
 		{ "vspltb", AV_VXI(524, 5), B }, { "vsplth", AV_VXI(588, 3), B }, { "vspltw", AV_VXI(652, 1), B },
 		// Element by element: some of each kind
