@@ -26,7 +26,7 @@ Read these alongside this file:
 | Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
 | Linux on x86-64 | Built (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter and the dyngen JIT (2026-12-12); no guest run yet. |
 | Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
-| Windows (MinGW, x86-64) | Cross-built from macOS; no JIT yet. The instruction tests pass on its interpreter (2026-12-12). Not booted. |
+| Windows (MinGW, x86-64) | Cross-built from macOS, with the dyngen JIT (W^X code cache). The instruction tests pass on its interpreter and its JIT (2026-12-12). On Windows 11, 9.0.4 reached the Finder 3 of 3 times, with and without the JIT. |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -163,7 +163,7 @@ path gives error 0xc000007b at start); a native MSYS2 MINGW32 build needs
 `libgcc_s_dw2-1.dll` and `libwinpthread-1.dll`.
 
 A 64-bit build cross-builds the same way with `x86_64-w64-mingw32` in place
-of `i686-w64-mingw32`. It has no JIT yet. Beside it go the package's
+of `i686-w64-mingw32`. It has the dyngen JIT (see Diagnosis, JIT). Beside it go the package's
 64-bit `SDL3.dll` and the toolchain's `libgcc_s_seh-1.dll` and
 `libwinpthread-1.dll`.
 
