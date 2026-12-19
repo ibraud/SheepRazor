@@ -2085,11 +2085,23 @@ static inline void msum_sse2_shm(const powerpc_vr &a, const powerpc_vr &b, const
 	_mm_storeu_si128((__m128i *)d.w, s);
 }
 
+// vmsumuhm: unsigned halfwords. The low and high halves of each product
+// make its 32 bits (unsigned), and the pairs of products are summed.
+static inline void msum_sse2_uhm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.h), vb = _mm_loadu_si128((const __m128i *)b.h);
+	const __m128i lo = _mm_mullo_epi16(va, vb), hi = _mm_mulhi_epu16(va, vb);
+	const __m128i p0 = _mm_unpacklo_epi16(lo, hi), p1 = _mm_unpackhi_epi16(lo, hi);
+	const __m128i s = _mm_add_epi32(msum_sse2_fold(p0, p1), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
 // Which SSE2 routine a mixed-arithmetic instantiation uses: 0 for none
 template< class VD, class VA, class VB > struct msum_sse2_kind { enum { value = 0 }; };
 template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V16QI, operand_vB_V16QI> { enum { value = 1 }; };
 template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<uint8>> { enum { value = 2 }; };
 template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V8HI_SAT<int16>, operand_vB_V8HI_SAT<int16>> { enum { value = 3 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V8HI, operand_vB_V8HI> { enum { value = 4 }; };
 #endif
 
 /**
@@ -2126,7 +2138,8 @@ void powerpc_cpu::execute_vector_arith_mixed(uint32 opcode)
 		switch (sse2) {
 		case 1: msum_sse2_ubm(vA, vB, vC, vD); break;
 		case 2: msum_sse2_mbm(vA, vB, vC, vD); break;
-		default: msum_sse2_shm(vA, vB, vC, vD); break;
+		case 3: msum_sse2_shm(vA, vB, vC, vD); break;
+		default: msum_sse2_uhm(vA, vB, vC, vD); break;
 		}
 		increment_pc(4);
 		return;
