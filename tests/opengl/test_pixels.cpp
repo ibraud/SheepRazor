@@ -284,7 +284,7 @@ int check_merge(int cases)
 int check_swap()
 {
 	int bad = 0, cases = 0;
-	std::vector<uint32_t> picture(70 * 3);
+	std::vector<uint32_t> picture((70 + 3 + 2) * 3);	// w by 3 for the widest w (n + x0 + 2)
 	for (size_t i = 0; i < picture.size(); i++)
 		picture[i] = rnd();
 	std::vector<uint8_t> rect;
