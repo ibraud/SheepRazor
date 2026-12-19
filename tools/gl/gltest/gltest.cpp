@@ -292,7 +292,9 @@ enum {
 	GL_NEAREST = 0x2600, GL_LINEAR = 0x2601, GL_NEAREST_MIPMAP_NEAREST = 0x2700,
 	GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801,
 	GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_TEXTURE_COORD_ARRAY = 0x8078,
-	GL_CLIP_PLANE0 = 0x3000, GL_CLIP_PLANE2 = 0x3002, GL_INVALID_ENUM = 0x500
+	GL_FALSE = 0, GL_TRUE = 1, GL_INVALID_ENUM = 0x500, GL_INVALID_VALUE = 0x501, GL_INVALID_OPERATION = 0x502,
+	GL_COMPILE = 0x1300, GL_COMPILE_AND_EXECUTE = 0x1301, GL_S_COORD = 0x2000, GL_OBJECT_PLANE = 0x2501,
+	GL_CLIP_PLANE0 = 0x3000, GL_CLIP_PLANE2 = 0x3002
 };
 
 enum { AGL_NONE = 0, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_DEPTH_SIZE = 12, AGL_STENCIL_SIZE = 13 };
@@ -839,6 +841,288 @@ static void floor_tests(uint32 ctx)
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	reset_state();
 	(void)checker;
+}
+
+// --- Display lists ---
+
+// Writes floats at a guest address, as the program would
+static void set_floats(uint32 at, std::initializer_list<float> v)
+{
+	for (float x : v) {
+		uint32 u;
+		memcpy(&u, &x, 4);
+		WriteMacInt32(at, u);
+		at += 4;
+	}
+}
+
+// Left half of the window: x from -1 to 0. Right half: 0 to 1. Each list
+// is made, run and checked in a frame of its own.
+static uint32 put_doubles(std::initializer_list<double> v)
+{
+	const uint32 a = alloc(8 * v.size());
+	uint32 p = a;
+	for (double x : v) {
+		uint64 bits;
+		memcpy(&bits, &x, 8);
+		WriteMacInt32(p, (uint32)(bits >> 32));
+		WriteMacInt32(p + 4, (uint32)bits);
+		p += 8;
+	}
+	return a;
+}
+
+static float read_float(uint32 at)
+{
+	const uint32 u = ReadMacInt32(at);
+	float f;
+	memcpy(&f, &u, 4);
+	return f;
+}
+
+static void display_list_tests(uint32 ctx)
+{
+	Port dl = make_port(120, 80, 64, 64);
+	expect_value("display lists: aglSetDrawable", C(aglSetDrawable, ctx, dl.port), 1);
+	reset_state();
+	C(glGetError);
+
+	// Names: glGenLists reserves them, glNewList makes a list
+	const uint32 base = C(glGenLists, 3);
+	expect_value("glGenLists(3) gives a name", base != 0, 1);
+	expect_value("glGenLists(0) gives 0", C(glGenLists, 0), 0);
+	expect_value("a reserved name is not a list", C(glIsList, base), GL_FALSE);
+	C(glNewList, base, GL_COMPILE);
+	C(glEndList);
+	expect_value("a made list is a list", C(glIsList, base), GL_TRUE);
+	expect_value("the next name is not", C(glIsList, base + 1), GL_FALSE);
+	expect_value("glGenLists does not hand out a name twice", C(glGenLists, 1) != base, 1);
+	const uint32 L0 = C(glGenLists, 12);		// Names for the rest of the tests
+	expect_value("names for the tests", L0 != 0, 1);
+	C(glGetError);
+
+	// Errors
+	C(glEndList);
+	expect_value("glEndList outside a list: INVALID_OPERATION", C(glGetError), 0x502);
+	C(glNewList, 0, GL_COMPILE);
+	expect_value("glNewList(0): INVALID_VALUE", C(glGetError), GL_INVALID_VALUE);
+	C(glNewList, L0 + 11, 0x1234);
+	expect_value("glNewList with a bad mode: INVALID_ENUM", C(glGetError), GL_INVALID_ENUM);
+	expect_value("...and the name is not made", C(glIsList, L0 + 11), GL_FALSE);
+	C(glNewList, L0 + 11, GL_COMPILE);
+	C(glNewList, L0 + 10, GL_COMPILE);
+	expect_value("glNewList inside a list: INVALID_OPERATION", C(glGetError), 0x502);
+	C(glEndList);
+	C(glDeleteLists, L0, -1);
+	expect_value("negative range to glDeleteLists: INVALID_VALUE", C(glGetError), GL_INVALID_VALUE);
+	expect_value("glGenLists(-1) gives 0", C(glGenLists, -1), 0);
+	expect_value("...INVALID_VALUE", C(glGetError), GL_INVALID_VALUE);
+
+	// GL_COMPILE: the calls are kept, not run, and do not change the state
+	C(glNewList, L0, GL_COMPILE);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	clear(0, 0, 1);
+	quad(0, -1, 1, 1);				// The current colour is still white
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("compiled, not run: the left half is untouched", dl, 10, 10, 0x0000ff);
+	expect("compiled: the colour is still white", dl, 50, 10, 0xffffff);
+
+	clear(0, 0, 1);
+	C(glCallList, L0);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glCallList runs the list: red on the left", dl, 10, 10, 0xff0000);
+	expect("...and what it set stays: the right half is blue", dl, 50, 10, 0x0000ff);
+
+	// GL_COMPILE_AND_EXECUTE: drawn while it is made, and again when run
+	clear(1, 0, 1);
+	C(glNewList, L0 + 1, GL_COMPILE_AND_EXECUTE);
+	C(glColor3f, 0, 1, 0);
+	quad(0, -1, 1, 1);
+	C(glEndList);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("compile and execute: drawn while it is made", dl, 50, 10, 0x00ff00);
+	expect("...and the left half is the clear colour", dl, 10, 10, 0xff00ff);
+	clear(1, 1, 0);
+	C(glColor3f, 0, 0, 1);
+	C(glCallList, L0 + 1);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("replayed list sets its own colour: right half green", dl, 50, 10, 0x00ff00);
+	expect("...and the left half stays yellow", dl, 10, 10, 0xffff00);
+
+	// A list that calls a list, made while the other is made
+	C(glNewList, L0 + 2, GL_COMPILE);
+	C(glCallList, L0);
+	C(glCallList, L0 + 1);
+	C(glEndList);
+	clear(0, 0, 0);
+	C(glCallList, L0 + 2);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("nested list: red on the left", dl, 10, 10, 0xff0000);
+	expect("...green on the right", dl, 50, 10, 0x00ff00);
+
+	// Vertex arrays are copied when their list is made: the program may
+	// change its data after that. The strip covers the left half.
+	const uint32 coords = put_floats({-1, -1, 0, -1, -1, 1, 0, 1});
+	C(glVertexPointer, 2, GL_FLOAT, 0, coords);
+	C(glEnableClientState, GL_VERTEX_ARRAY);
+	C(glNewList, L0 + 3, GL_COMPILE);
+	C(glColor3f, 1, 1, 0);
+	C(glDrawArrays, GL_TRIANGLE_STRIP, 0, 4);
+	C(glEndList);
+	const uint32 indices = put_bytes({0, 1, 2, 3});
+	C(glNewList, L0 + 4, GL_COMPILE);
+	C(glColor3f, 0, 1, 1);
+	C(glDrawElements, GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, indices);
+	C(glEndList);
+	set_floats(coords, {0, -1, 1, -1, 0, 1, 1, 1});		// The right half, now
+	clear(0, 0, 1);
+	C(glCallList, L0 + 3);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glDrawArrays in a list: the data as it was", dl, 10, 10, 0xffff00);
+	expect("...and the right half stays blue", dl, 50, 10, 0x0000ff);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 4);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glDrawElements in a list: the data as it was", dl, 10, 10, 0x00ffff);
+	expect("...and the right half stays blue", dl, 50, 10, 0x0000ff);
+	C(glDisableClientState, GL_VERTEX_ARRAY);
+
+	// glCallLists with bytes for names, from the list base
+	C(glNewList, L0 + 6, GL_COMPILE);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	C(glNewList, L0 + 7, GL_COMPILE);
+	C(glColor3f, 0, 1, 0);
+	quad(0, -1, 1, 1);
+	C(glEndList);
+	C(glListBase, L0 + 6);
+	const uint32 names = put_bytes({0, 1});
+	clear(0, 0, 1);
+	C(glCallLists, 2, GL_UNSIGNED_BYTE, names);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glCallLists from the list base: red on the left", dl, 10, 10, 0xff0000);
+	expect("...green on the right", dl, 50, 10, 0x00ff00);
+
+	// The names a list calls with are copied too
+	C(glNewList, L0 + 8, GL_COMPILE);
+	C(glCallLists, 2, GL_UNSIGNED_BYTE, names);
+	C(glEndList);
+	WriteMacInt8(names, 1);		// The program changes its names after the list is made
+	WriteMacInt8(names + 1, 1);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 8);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("names copied when made: red on the left", dl, 10, 10, 0xff0000);
+	expect("...green on the right", dl, 50, 10, 0x00ff00);
+	C(glListBase, 0);
+
+	// Data of an immediate call with a pointer, copied when made
+	const uint32 colour = put_floats({0, 0, 1});
+	C(glNewList, L0 + 10, GL_COMPILE);
+	C(glColor3fv, colour);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	set_floats(colour, {0, 1, 0});
+	clear(1, 1, 1);
+	C(glCallList, L0 + 10);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glColor3fv in a list: blue as it was", dl, 10, 10, 0x0000ff);
+	expect("...the right half stays white", dl, 50, 10, 0xffffff);
+
+	// A texture image in a list, copied when made: magenta texels, then
+	// cyan written over them
+	const uint32 texels = alloc(16);
+	for (int i = 0; i < 4; i++) {
+		WriteMacInt8(texels + 4 * i, 0xff);
+		WriteMacInt8(texels + 4 * i + 1, 0);
+		WriteMacInt8(texels + 4 * i + 2, 0xff);
+		WriteMacInt8(texels + 4 * i + 3, 0xff);
+	}
+	const uint32 tname = alloc(4);
+	C(glGenTextures, 1, tname);
+	C(glBindTexture, GL_TEXTURE_2D, ReadMacInt32(tname));
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glNewList, L0 + 9, GL_COMPILE);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	for (int i = 0; i < 4; i++) {
+		WriteMacInt8(texels + 4 * i, 0);
+		WriteMacInt8(texels + 4 * i + 1, 0xff);
+		WriteMacInt8(texels + 4 * i + 2, 0xff);
+	}
+	clear(0, 0, 1);
+	C(glCallList, L0 + 9);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glTexImage2D in a list: the texels as they were", dl, 10, 10, 0xff00ff);
+	expect("...and the right half stays blue", dl, 50, 10, 0x0000ff);
+	C(glDisable, GL_TEXTURE_2D);
+
+	// Deleted lists do nothing
+	C(glNewList, L0 + 5, GL_COMPILE);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	C(glDeleteLists, L0 + 5, 1);
+	expect_value("a deleted list is not a list", C(glIsList, L0 + 5), GL_FALSE);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 5);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("a deleted list does nothing", dl, 10, 10, 0x0000ff);
+
+	// A clip plane in a list: its equation is copied when the list is made
+	const uint32 plane = put_doubles({1, 0, 0, 0});		// Keeps x >= 0
+	C(glNewList, L0 + 12, GL_COMPILE);
+	C(glEnable, GL_CLIP_PLANE0);
+	C(glClipPlane, GL_CLIP_PLANE0, plane);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 1, 1);
+	C(glDisable, GL_CLIP_PLANE0);
+	C(glEndList);
+	WriteMacInt32(plane, 0xbff00000);	// -1, the high word, now: keeps x <= 0
+	WriteMacInt32(plane + 4, 0);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 12);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("clip plane in a list: the right half, as made", dl, 50, 10, 0xff0000);
+	expect("...and the left half is clipped", dl, 10, 10, 0x0000ff);
+
+	// Texture generation in a list: the plane is copied when the list is made
+	const uint32 gen = put_floats({0.25f, 0, 0, 0});
+	C(glNewList, L0 + 13, GL_COMPILE);
+	C(glTexGenfv, GL_S_COORD, GL_OBJECT_PLANE, gen);
+	C(glEndList);
+	set_floats(gen, {0.75f, 0, 0, 0});
+	C(glCallList, L0 + 13);
+	const uint32 back = alloc(16);
+	C(glGetTexGenfv, GL_S_COORD, GL_OBJECT_PLANE, back);
+	char what[80];
+	snprintf(what, sizeof(what), "texgen in a list: the plane as made (%.2f)", read_float(back));
+	expect_value(what, read_float(back) == 0.25f, 1);
+	C(glTexGenfv, GL_S_COORD, GL_OBJECT_PLANE, put_floats({1, 0, 0, 0}));
+
+	C(glGetError);
+	reset_state();
 }
 
 // --- Raster images: glDrawPixels, glBitmap, glRasterPos and glPixelZoom ---
@@ -1651,6 +1935,7 @@ int main(int, char **)
 	expect("gamma change: the picture went in before it", win, 32, 20, 0x404040);
 	set_gamma(mac_ramp);
 
+	display_list_tests(ctx);
 	stencil_tests(ctx);
 
 	C(aglSetCurrentContext, 0);
