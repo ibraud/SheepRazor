@@ -1670,16 +1670,42 @@ bool PkHandleSyscall(powerpc_registers *r)
  *  Interrupts
  */
 
+// Host interrupt flags the 68k has not taken yet. PkHandleInterrupt takes
+// them over from InterruptFlags, and EMUL_OP_IRQ acknowledges each one it
+// handles. Until then they wait here, as they did in InterruptFlags. They
+// used to stay in InterruptFlags, where a flag the 68k never acknowledged
+// (masked, or before the Mac started) kept schedule() from sleeping, so
+// blue returned at once on every poll: 2000+ wakes at boot.
+static uint32 pk_irq_pending;
+
+uint32 PkIrqPending(void)
+{
+	return pk_irq_pending;
+}
+
+void PkIrqAcknowledge(uint32 flag)
+{
+	pk_irq_pending &= ~flag;
+}
+
 void PkHandleInterrupt(powerpc_registers *r)
 {
 	timers_poll();
+
+	// Take the new host flags over. Clearing InterruptFlags here means
+	// schedule() wakes blue only for flags that arrived since the last one.
+	if (InterruptFlags) {
+		const uint32 flags = InterruptFlags;
+		pk_irq_pending |= flags;
+		ClearInterruptFlag(flags);
+	}
 
 	// Our host interrupt sources reach the 68k as level 1, posted as the
 	// NanoKernel posts one: the level in the emulator's IPL value, and
 	// PostIntMask in its CR. The emulator compares the level with SR's
 	// mask in its slow path; EMUL_OP_IRQ sets the level back to 0. Left
 	// masked, the level is posted again on the next tick.
-	if (InterruptFlags) {
+	if (pk_irq_pending) {
 		WriteMacInt16(ReadMacInt32(PK_KDP + 0x67c), 1);
 		pk_swi_cr |= ReadMacInt32(PK_KDP + 0x674);
 	}

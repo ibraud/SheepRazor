@@ -57,6 +57,8 @@ extern bool PkHandleSyscall(powerpc_registers *r);
 
 // A host interrupt (60 Hz tick and the like) for the guest
 extern void PkHandleInterrupt(powerpc_registers *r);
+extern uint32 PkIrqPending(void);
+extern void PkIrqAcknowledge(uint32 flag);
 
 // The ROM's own 60 Hz Time Manager task: PrimeTime reports each priming
 // of a task, and EMUL_OP_IRQ asks whether that one primed itself lately

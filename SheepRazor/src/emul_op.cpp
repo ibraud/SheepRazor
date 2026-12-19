@@ -62,6 +62,25 @@ static uint32 MakeExecutableTvec;
 
 
 /*
+ *  Interrupt flags taken by EMUL_OP_IRQ: with the pseudo-kernel, the ones it
+ *  has taken over from InterruptFlags, else InterruptFlags itself
+ */
+
+static inline uint32 IrqPending(void)
+{
+	return PkActive() ? PkIrqPending() : InterruptFlags;
+}
+
+static inline void IrqAcknowledge(uint32 flag)
+{
+	if (PkActive())
+		PkIrqAcknowledge(flag);
+	else
+		ClearInterruptFlag(flag);
+}
+
+
+/*
  *  Idle until the next interrupt, unless one is already pending.
  *
  *  An interrupt can already be pending when the guest gets here: the tick
@@ -367,8 +386,8 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			WriteMacInt16(ReadMacInt32(KernelDataAddr + 0x67c), 0);	// Clear interrupt
 			r->d[0] = 0;
 			if (HasMacStarted()) {
-				if (InterruptFlags & INTFLAG_VIA) {
-					ClearInterruptFlag(INTFLAG_VIA);
+				if (IrqPending() & INTFLAG_VIA) {
+					IrqAcknowledge(INTFLAG_VIA);
 #if !PRECISE_TIMING
 					TimerInterrupt();
 #endif
@@ -386,24 +405,24 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					if (PkActive() && PkTickTaskRuns())
 						r->d[0] = 0;	// The ROM's 60 Hz Time Manager task runs that routine
 				}
-				if (InterruptFlags & INTFLAG_SERIAL) {
-					ClearInterruptFlag(INTFLAG_SERIAL);
+				if (IrqPending() & INTFLAG_SERIAL) {
+					IrqAcknowledge(INTFLAG_SERIAL);
 					SerialInterrupt();
 				}
-				if (InterruptFlags & INTFLAG_ETHER) {
-					ClearInterruptFlag(INTFLAG_ETHER);
+				if (IrqPending() & INTFLAG_ETHER) {
+					IrqAcknowledge(INTFLAG_ETHER);
 					ExecuteNative(NATIVE_ETHER_IRQ);
 				}
-				if (InterruptFlags & INTFLAG_TIMER) {
-					ClearInterruptFlag(INTFLAG_TIMER);
+				if (IrqPending() & INTFLAG_TIMER) {
+					IrqAcknowledge(INTFLAG_TIMER);
 					TimerInterrupt();
 				}
-				if (InterruptFlags & INTFLAG_AUDIO) {
-					ClearInterruptFlag(INTFLAG_AUDIO);
+				if (IrqPending() & INTFLAG_AUDIO) {
+					IrqAcknowledge(INTFLAG_AUDIO);
 					AudioInterrupt();
 				}
-				if (InterruptFlags & INTFLAG_ADB) {
-					ClearInterruptFlag(INTFLAG_ADB);
+				if (IrqPending() & INTFLAG_ADB) {
+					IrqAcknowledge(INTFLAG_ADB);
 					ADBInterrupt();
 				}
 			} else
