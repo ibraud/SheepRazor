@@ -107,7 +107,7 @@ class isa_bench_cpu : public sheepshaver_cpu {
 	};
 	uint32 code, cr_a, ci_a, cnt_a, z_a, buf_a;
 	bool jit_avail;
-	item items[32];
+	item items[48];
 	int n_items;
 	uint32 pc_;
 
@@ -246,6 +246,7 @@ class isa_bench_cpu : public sheepshaver_cpu {
 		it.setup = 1; it.inner = 9; it.tail = 0;
 	}
 
+	struct g_vperm { uint32 operator()(int i) const { return isa_bench_enc::eVA(16 + i, 1, 2, 3, 43); } };
 	struct g_vx { uint32 xo; uint32 operator()(int i) const { return isa_bench_enc::eVX(16 + i, 1, 2, xo); } };
 	// Eight of a group, as g_vx
 	struct g_vxs { const uint32 *xo; uint32 operator()(int i) const { return isa_bench_enc::eVX(16 + i, 1, 2, xo[i]); } };
@@ -392,6 +393,15 @@ public:
 		add_op("op-vaddfp-nan", true, false, vaddfp);
 		add_op("op-vmaddfp", false, false, vmaddfp);
 		add_op("op-vmaddfp-nan", true, false, vmaddfp);
+		// The multiply-sums: vA and vB's elements, summed into vC
+		g_va vmsumubm = { 36 }, vmsummbm = { 37 }, vmsumuhm = { 38 }, vmsumuhs = { 39 };
+		g_va vmsumshm = { 40 }, vmsumshs = { 41 };
+		add_op("op-vmsumubm", false, false, vmsumubm);
+		add_op("op-vmsummbm", false, false, vmsummbm);
+		add_op("op-vmsumuhm", false, false, vmsumuhm);
+		add_op("op-vmsumuhs", false, false, vmsumuhs);
+		add_op("op-vmsumshm", false, false, vmsumshm);
+		add_op("op-vmsumshs", false, false, vmsumshs);
 		add_op("op-vcmpgtfp", false, false, vcmp);
 		add_op("op-vcmpgtfp.", false, false, vcmpr);
 		add_op("op-vadduwm", false, false, vadduwm);
@@ -403,6 +413,15 @@ public:
 		add_op("op-vcfsx", false, false, vcfsx);
 		add_op("op-vctsxs", false, false, vctsxs);
 		add_op("op-vcmpbfp", false, false, vcmpbfp);
+		// vsubfp, vmaxfp, vminfp, vrfin and vrfiz: the lane-wise FP helpers
+		g_vx vsubfp = { 74 }, vmaxfp = { 1034 }, vminfp = { 1098 };
+		g_vx vrfin = { 522 }, vrfiz = { 586 };
+		add_op("op-vsubfp", false, false, vsubfp);
+		add_op("op-vsubfp-nan", true, false, vsubfp);
+		add_op("op-vmaxfp", false, false, vmaxfp);
+		add_op("op-vminfp", false, false, vminfp);
+		add_op("op-vrfin", false, false, vrfin);
+		add_op("op-vrfiz", false, false, vrfiz);
 		add_op("op-lvsl-lvsr", false, false, g_lvs());
 		add_op("op-lve-stve", false, false, g_lve());
 		// vslw, vsrw, vsraw, vrlw, vslh, vsrab, vsl, vslo
@@ -417,11 +436,18 @@ public:
 		static const uint32 vpack_xo[8] = { 14, 398, 334, 206, 526, 718, 782, 846 };
 		g_vxs vpack = { vpack_xo };
 		add_op("op-vpack", false, false, vpack);
+		// The eight packs alone (no unpacks or vpkpx): vpkuhum, vpkuhus, vpkshss,
+		// vpkshus, vpkuwum, vpkuwus, vpkswss, vpkswus
+		static const uint32 vpack_mod_xo[8] = { 14, 142, 398, 270, 78, 206, 462, 334 };
+		g_vxs vpack_mod = { vpack_mod_xo };
+		add_op("op-vpack-mod", false, false, vpack_mod);
 		// vrefp, vrsqrtefp, vexptefp, vlogefp, vrfin, vrfiz, vrfip, vrfim
 		static const uint32 vest_xo[8] = { 266, 330, 394, 458, 522, 586, 650, 714 };
 		g_vx1s vest = { vest_xo };
 		add_op("op-vest", false, false, vest);
 		add_op("op-vest-mix", false, false, g_vest_mix());
+		// vperm v16..v23 = v1, v2, control v3 (VA form, xo 43)
+		add_op("op-vperm", false, false, g_vperm());
 
 		const char *secs_env = getenv("SS_BENCH_SECS");
 		const double secs = secs_env && *secs_env ? atof(secs_env) : 0;

@@ -309,12 +309,90 @@ static inline ALTIVEC_FP_NOINLINE void lanes_to_nearest(int kind, const uint32_t
 	fesetround(mode);
 }
 
+#if defined(__SSE2__)
+#define ALTIVEC_FP_SSE2 1
+#include <emmintrin.h>
+
+/* The same lanes four at a time with SSE2, for the kinds it does exactly
+ * as lane() does. The NaN rules and VSCR[NJ] are masks on the lanes:
+ * SSE's default NaN is 0xFFC00000, not 0x7FC00000, and MXCSR's
+ * flush-to-zero is not NJ. vmaddfp, vnmsubfp and the estimates stay in
+ * lane(), which computes them with fmaf and the exact divide and root. */
+static inline __m128i sse_vi(uint32_t x) { return _mm_set1_epi32((int)x); }
+static inline __m128i sse_sel(__m128i m, __m128i a, __m128i b)
+{
+	return _mm_or_si128(_mm_and_si128(m, a), _mm_andnot_si128(m, b));
+}
+static inline __m128i sse_isnan(__m128i x)
+{
+	return _mm_cmpgt_epi32(_mm_and_si128(x, sse_vi(0x7fffffff)), sse_vi(0x7f800000));
+}
+/* A denormal lane becomes a zero of its sign, as flush() does */
+static inline __m128i sse_flush(__m128i x)
+{
+	const __m128i mant = sse_vi(0x7fffffff);
+	const __m128i t = _mm_and_si128(x, mant);
+	const __m128i den = _mm_and_si128(_mm_cmpgt_epi32(t, _mm_setzero_si128()),
+									  _mm_cmplt_epi32(t, sse_vi(0x00800000)));
+	return _mm_andnot_si128(_mm_and_si128(den, mant), x);
+}
+static inline __m128i sse_load(const uint32_t *p)
+{
+	return _mm_loadu_si128((const __m128i *)p);
+}
+/* The first NaN of a and b, quieted, where there is one (first_nan) */
+static inline __m128i sse_nan_sources(__m128i a, __m128i b, __m128i r)
+{
+	r = sse_sel(sse_isnan(b), _mm_or_si128(b, sse_vi(QUIET)), r);
+	return sse_sel(sse_isnan(a), _mm_or_si128(a, sse_vi(QUIET)), r);
+}
+/* result(): the arithmetic's result r from flushed sources, with the
+ * default NaN for an invalid operation, then VSCR[NJ] on the result */
+static inline __m128i sse_result(__m128i a, __m128i b, __m128i r, bool nj)
+{
+	r = sse_sel(sse_isnan(r), sse_vi(DEFAULT_NAN), r);
+	r = sse_nan_sources(a, b, r);
+	return nj ? sse_flush(r) : r;
+}
+
+static inline bool sse_kind(int kind)
+{
+	return kind == VADDFP || kind == VSUBFP;
+}
+
+/* Four lanes of a kind sse_kind() accepts. The caller has checked that
+ * MXCSR rounds to nearest where the kind adds (vaddfp and vsubfp). */
+static inline ALTIVEC_FP_INLINE void sse_lanes(int kind, const uint32_t *a, const uint32_t *b,
+											   uint32_t *d, bool nj)
+{
+	const __m128i va = sse_load(a), vb = sse_load(b);
+	const __m128i fa = nj ? sse_flush(va) : va, fb = nj ? sse_flush(vb) : vb;
+	const __m128 x = _mm_castsi128_ps(fa), y = _mm_castsi128_ps(fb);
+	__m128i r;
+	switch (kind) {
+	case VADDFP:
+		r = sse_result(va, vb, _mm_castps_si128(_mm_add_ps(x, y)), nj);
+		break;
+	case VSUBFP:
+		r = sse_result(va, vb, _mm_castps_si128(_mm_sub_ps(x, y)), nj);
+		break;
+	}
+	_mm_storeu_si128((__m128i *)d, r);
+}
+#endif
+
 /* The instruction: rounded to nearest in any host mode. With the host in
  * round to nearest, the usual case, this costs one read of the mode an
  * instruction. */
 static inline void compute(int kind, const uint32_t *a, const uint32_t *b, const uint32_t *c,
 						   uint32_t *d, bool nj)
 {
+#if defined(ALTIVEC_FP_SSE2)
+	if (sse_kind(kind) && (kind != VADDFP && kind != VSUBFP || (_mm_getcsr() & 0x6000) == 0)) {
+		sse_lanes(kind, a, b, d, nj);
+		return;
+	}
+#endif
 	if (rounds(kind) && !host_rounds_to_nearest())
 		lanes_to_nearest(kind, a, b, c, d, nj);
 	else
