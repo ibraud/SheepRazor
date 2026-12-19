@@ -370,12 +370,102 @@ void timing()
 		copy_ms / frames, merge_ms / frames);
 }
 
+// --- glDrawPixels and glBitmap images, from hand-worked values ---
+
+int check_raster()
+{
+	using namespace gl_pixels;
+	int bad = 0;
+	auto expect = [&](const char *what, uint32_t got, uint32_t want) {
+		if (got != want) {
+			printf("raster %s: got %08x, want %08x\n", what, got, want);
+			bad++;
+		}
+	};
+	uint32_t out[16];
+
+	const uint8_t rgb[3] = {255, 0, 0};
+	raster_unpack(rgb, 1, 1, 3, RASTER_RGB, RASTER_UNSIGNED_BYTE, false, out);
+	expect("RGB ubyte", out[0], 0xffff0000);
+
+	const uint8_t bgra[4] = {10, 20, 30, 40};
+	raster_unpack(bgra, 1, 1, 4, RASTER_BGRA, RASTER_UNSIGNED_BYTE, false, out);
+	expect("BGRA ubyte", out[0], 0x281e140a);
+
+	const uint8_t rgba[4] = {1, 2, 3, 4};
+	raster_unpack(rgba, 1, 1, 4, RASTER_RGBA, RASTER_UNSIGNED_BYTE, true, out);
+	expect("RGBA ubyte (swap ignored)", out[0], 0x04010203);
+
+	// 5_6_5, big-endian in guest memory
+	const uint8_t red565[2] = {0xf8, 0x00}, green565[2] = {0x07, 0xe0}, blue565[2] = {0x00, 0x1f};
+	raster_unpack(red565, 1, 1, 2, RASTER_RGB, RASTER_UNSIGNED_SHORT_565, false, out);
+	expect("565 red", out[0], 0xffff0000);
+	raster_unpack(green565, 1, 1, 2, RASTER_RGB, RASTER_UNSIGNED_SHORT_565, false, out);
+	expect("565 green", out[0], 0xff00ff00);
+	raster_unpack(blue565, 1, 1, 2, RASTER_RGB, RASTER_UNSIGNED_SHORT_565, false, out);
+	expect("565 blue", out[0], 0xff0000ff);
+	// Swapped bytes {0x00, 0xf8} are the value 0xf800, red
+	const uint8_t swapped_red[2] = {0x00, 0xf8};
+	raster_unpack(swapped_red, 1, 1, 2, RASTER_RGB, RASTER_UNSIGNED_SHORT_565, true, out);
+	expect("565 swapped red", out[0], 0xffff0000);
+
+	// 4_4_4_4: 0x1234 is 1, 2, 3, 4 in four nibbles
+	const uint8_t v4444[2] = {0x12, 0x34};
+	raster_unpack(v4444, 1, 1, 2, RASTER_RGBA, RASTER_UNSIGNED_SHORT_4444, false, out);
+	expect("4444 RGBA", out[0], 0x44112233);
+	raster_unpack(v4444, 1, 1, 2, RASTER_BGRA, RASTER_UNSIGNED_SHORT_4444, false, out);
+	expect("4444 BGRA", out[0], 0x44332211);
+
+	// 5_5_5_1: 0x0800 is red 1 (scaled to 8), 0xffff all white and opaque, 0x0001 only alpha
+	const uint8_t v5551a[2] = {0x08, 0x00}, v5551b[2] = {0xff, 0xff}, v5551c[2] = {0x00, 0x01};
+	raster_unpack(v5551a, 1, 1, 2, RASTER_RGBA, RASTER_UNSIGNED_SHORT_5551, false, out);
+	expect("5551 red 1", out[0], 0x00080000);
+	raster_unpack(v5551b, 1, 1, 2, RASTER_RGBA, RASTER_UNSIGNED_SHORT_5551, false, out);
+	expect("5551 white", out[0], 0xffffffff);
+	raster_unpack(v5551c, 1, 1, 2, RASTER_RGBA, RASTER_UNSIGNED_SHORT_5551, false, out);
+	expect("5551 alpha only", out[0], 0xff000000);
+
+	// Rows are row_bytes apart: two pixels of 5_6_5 in rows padded to 4 bytes
+	const uint8_t rows[8] = {0xf8, 0x00, 0, 0, 0x07, 0xe0, 0, 0};
+	raster_unpack(rows, 1, 2, 4, RASTER_RGB, RASTER_UNSIGNED_SHORT_565, false, out);
+	expect("565 row 0", out[0], 0xffff0000);
+	expect("565 row 1", out[1], 0xff00ff00);
+
+	// Bitmaps: 10 bits in a row of 2 bytes, most significant bit first
+	const uint8_t bits[4] = {0xa0, 0x40, 0x01, 0x80};
+	uint8_t cov[20];
+	bitmap_unpack(bits, 10, 2, 2, 0, false, cov);
+	const uint8_t want0[10] = {1, 0, 1, 0, 0, 0, 0, 0, 0, 1}, want1[10] = {0, 0, 0, 0, 0, 0, 0, 1, 1, 0};
+	for (int x = 0; x < 10; x++) {
+		if (cov[x] != want0[x]) { printf("bitmap row 0 bit %d: %d\n", x, cov[x]); bad++; }
+		if (cov[10 + x] != want1[x]) { printf("bitmap row 1 bit %d: %d\n", x, cov[10 + x]); bad++; }
+	}
+	// Least significant bit first: row 0 is 0xa0 then 0x40, so pixels 5 and 7 (and 9 is clear);
+	// row 1 is 0x01 then 0x80, so only pixel 0
+	bitmap_unpack(bits, 10, 2, 2, 0, true, cov);
+	const uint8_t lsb0[10] = {0, 0, 0, 0, 0, 1, 0, 1, 0, 0}, lsb1[10] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+	bool lsb_ok = true;
+	for (int x = 0; x < 10; x++)
+		lsb_ok = lsb_ok && cov[x] == lsb0[x] && cov[10 + x] == lsb1[x];
+	if (!lsb_ok) {
+		printf("bitmap lsb first: wrong bits\n");
+		bad++;
+	}
+	// Skipping 2 bits starts at bit 2: 0xa0 has bit 2 set, bit 3 clear
+	bitmap_unpack(bits, 2, 1, 2, 2, false, cov);
+	if (cov[0] != 1 || cov[1] != 0) {
+		printf("bitmap skip 2: %d %d\n", cov[0], cov[1]);
+		bad++;
+	}
+	return bad;
+}
+
 }	// namespace
 
 int main(int argc, char **argv)
 {
 	const int cases = argc > 1 ? atoi(argv[1]) : 20000;
-	const int bad = check(cases) + check_merge(cases) + check_swap();
+	const int bad = check(cases) + check_merge(cases) + check_swap() + check_raster();
 	timing();
 	return bad ? 1 : 0;
 }

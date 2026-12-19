@@ -24,20 +24,23 @@
  *  texture coordinate generation (glTexGen), fog, clipping against the near and
  *  far planes, w and the user clip planes, culling, and polygon offset happen
  *  here. What is left is triangles in pixels, and those go to the RAVE
- *  engine's GPU drawing (rave_gpu.h) as they are.
+ *  engine's GPU drawing (rave_gpu.h) as they are. Raster images (glDrawPixels,
+ *  glBitmap) are textures drawn as rectangles there.
  *
  *  The stencil buffer is on the GPU with the depth buffer, per context:
  *  see rave_gpu::TargetNew.
  *
- *  Not done yet: lighting, display lists, glDrawPixels and glBitmap, and
- *  more than one texture unit. Each is noted once in the log when the
- *  guest asks for it.
+ *  Not done yet: lighting, display lists, colour-index and luminance images
+ *  and pixel transfer maps for glDrawPixels (and the other formats and packed
+ *  types it does not read), and more than one texture unit. Each is noted
+ *  once in the log when the guest asks for it.
  */
 
 #include "sysdeps.h"
 #include "cpu_emulation.h"
 #include "../rave/rave_gpu.h"
 #include "gl_context.h"
+#include "gl_pixels.h"
 #include "gl_texgen.h"
 
 #include <math.h>
@@ -387,6 +390,10 @@ struct Attribs {
 	float color[4] = {1, 1, 1, 1};
 	float texcoord[4] = {0, 0, 0, 1};
 	float normal[3] = {0, 0, 1};
+	bool raster_valid = true;			// glRasterPos was inside the clip volume
+	float raster_pos[3] = {0, 0, 0};	// Window coordinates, y up, as glRasterPos left them
+	float raster_color[4] = {1, 1, 1, 1};
+	float zoom[2] = {1, 1};				// glPixelZoom
 	TexGen texgen[4] = {TexGen(0), TexGen(1), TexGen(2), TexGen(3)};	// s, t, r, q
 	bool fog = false;
 	uint32 fog_mode = GL_EXP;
@@ -401,7 +408,7 @@ struct ClientAttribs {
 	int32 unpack_alignment = 4, unpack_row_length = 0, unpack_skip_rows = 0, unpack_skip_pixels = 0;
 	int32 pack_alignment = 4, pack_row_length = 0, pack_skip_rows = 0, pack_skip_pixels = 0;
 	bool unpack_swap = false, pack_swap = false;
-	bool unpack_lsb = false, pack_lsb = false;           // kept for queries; bitmaps are not drawn
+	bool unpack_lsb = false, pack_lsb = false;           // unpack_lsb: the bit order of glBitmap
 };
 
 // How the texture environment colours a vertex
@@ -1993,6 +2000,8 @@ int immediate_values(const Immediate &im, const Arg *a, float *v)
 	return im.count;
 }
 
+void raster_pos(Context *c, const float *v);
+
 void call_immediate(Context *c, int f, const Arg *a)
 {
 	const Immediate &im = immediate[f];
@@ -2031,7 +2040,8 @@ void call_immediate(Context *c, int f, const Arg *a)
 			memcpy(c->a.normal, v, sizeof(c->a.normal));
 		break;
 	case IM_RASTERPOS:
-		Missing("glRasterPos");
+		if (immediate_values(im, a, v))
+			raster_pos(c, v);
 		break;
 	case IM_INDEX:
 		break;
@@ -2101,6 +2111,182 @@ void read_pixels(Context *c, const Arg *a)
 			}
 		}
 	}
+}
+
+// --- Raster position, glDrawPixels and glBitmap ---
+
+// glRasterPos: the position through the matrices into window coordinates.
+// It is valid only inside the clip volume; the colour is the current one.
+void raster_pos(Context *c, const float *v)
+{
+	Vtx x;
+	make_vtx(c, v, c->a.normal, c->a.color, c->a.texcoord, x);
+	const float *q = x.c;
+	const bool inside = q[3] > 0 && fabsf(q[0]) <= q[3] && fabsf(q[1]) <= q[3] && fabsf(q[2]) <= q[3];
+	c->a.raster_valid = inside;
+	if (!inside)
+		return;
+	WinV w;
+	to_window(c, x, w);
+	c->a.raster_pos[0] = w.x;
+	c->a.raster_pos[1] = w.y;
+	c->a.raster_pos[2] = w.z;
+	memcpy(c->a.raster_color, c->a.color, sizeof(c->a.raster_color));
+}
+
+// A rectangle of window pixels from (x0, y0) to (x1, y1), y up, at depth z,
+// with the texture stretched over it: (0, 0) at (x0, y0), (1, 1) at (x1, y1).
+// Each vertex has colour 'col' (r, g, b, a) and the colour scale 'kd'.
+void draw_texture_rect(Context *c, const rave_gpu::State &s, float x0, float y0, float x1, float y1, float z,
+	const float *col, const float *kd)
+{
+	const float xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
+	const float us[4] = {0, 1, 1, 0}, vs[4] = {0, 0, 1, 1};
+	rave_gpu::Vertex q[4];
+	memset(q, 0, sizeof(q));
+	for (int i = 0; i < 4; i++) {
+		q[i].x = xs[i];
+		q[i].y = c->h - ys[i];
+		q[i].z = z;
+		q[i].inv_w = 1;
+		q[i].r = col[0]; q[i].g = col[1]; q[i].b = col[2]; q[i].a = col[3];
+		q[i].u = us[i];
+		q[i].v = vs[i];
+		q[i].kr = kd[0]; q[i].kg = kd[1]; q[i].kb = kd[2];
+	}
+	const rave_gpu::Vertex tri[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
+	rave_gpu::Draw(c->target, s, tri, 6);
+}
+
+// glDrawPixels: the image becomes a texture, drawn over its zoomed
+// rectangle from the raster position with the guest's blending, depth and
+// alpha tests. Nearest sampling gives the pixels back unchanged.
+void draw_pixels(Context *c, const Arg *a)
+{
+	const int w = (int32)a[0].u, h = (int32)a[1].u;
+	const uint32 format = a[2].u, type = a[3].u, pixels = a[4].u;
+	if (w < 0 || h < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+	const int bytes = gl_pixels::raster_pixel_bytes(format, type);
+	if (bytes == 0) {
+		Missing("glDrawPixels of this format or type");
+		Note("format 0x%x, type 0x%x", format, type);
+		return;
+	}
+	if (!c->target || c->list_mode == GL_COMPILE || w == 0 || h == 0 || !c->a.raster_valid || pixels == 0)
+		return;
+	if (c->ca.unpack_row_length < 0 || c->ca.unpack_skip_rows < 0 || c->ca.unpack_skip_pixels < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+
+	const int row_length = c->ca.unpack_row_length > 0 ? c->ca.unpack_row_length : w;
+	const uint32 align = c->ca.unpack_alignment;
+	const uint32 row_bytes = ((uint32)row_length * bytes + align - 1) / align * align;
+	const uint32 start = pixels + c->ca.unpack_skip_rows * row_bytes + c->ca.unpack_skip_pixels * bytes;
+	if (!readable(start, (h - 1) * row_bytes + w * bytes))
+		return;
+
+	const float zx = c->a.zoom[0], zy = c->a.zoom[1];
+	if (zx == 0 || zy == 0)
+		return;
+	std::vector<uint32> &image = c->pixels;
+	image.resize(w * h);
+	gl_pixels::raster_unpack(Mac2HostAddr(start), w, h, row_bytes, format, type, c->ca.unpack_swap, &image[0]);
+
+	void *tex = rave_gpu::TextureNew(w, h, &image[0]);
+	if (!tex)
+		return;
+	rave_gpu::State s;
+	Env env;
+	if (make_state(c, s, env)) {
+		// The guest's texture, if any, does not apply: the image is the texture, unmodulated.
+		// The viewport does not clip pixels; the scissor box does.
+		set_scissor(c, s, false);
+		s.texture = tex;
+		s.tex_op = 0;
+		s.filter = false;
+		s.sample = 0;
+		s.max_level = 0;
+		const float x0 = floorf(c->a.raster_pos[0] + 0.5f), y0 = floorf(c->a.raster_pos[1] + 0.5f);
+		const float white4[4] = {1, 1, 1, 1}, white3[3] = {1, 1, 1};
+		draw_texture_rect(c, s, x0, y0, x0 + w * zx, y0 + h * zy, c->a.raster_pos[2], white4, white3);
+	}
+	rave_gpu::TextureDelete(tex);
+}
+
+// glBitmap: the bits become a texture of white pixels that are opaque where
+// a bit is set. Each fragment is the raster colour with the raster alpha,
+// so the guest's blending applies as it does to any fragment. Where a bit
+// is clear the shader discards it, and the guest's alpha test is decided
+// once here, as the raster alpha is the same for every fragment. The raster
+// position then moves by (xmove, ymove), whether or not it is valid.
+void draw_bitmap(Context *c, const Arg *a)
+{
+	const int w = (int32)a[0].u, h = (int32)a[1].u;
+	const float xorig = (float)a[2].d, yorig = (float)a[3].d, xmove = (float)a[4].d, ymove = (float)a[5].d;
+	const uint32 bitmap = a[6].u;
+	if (w < 0 || h < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+	if (c->target && c->list_mode != GL_COMPILE && c->a.raster_valid && w > 0 && h > 0 && bitmap != 0) {
+		if (c->ca.unpack_row_length < 0 || c->ca.unpack_skip_rows < 0 || c->ca.unpack_skip_pixels < 0) {
+			set_error(c, GL_INVALID_VALUE);
+			return;
+		}
+		const int row_length = c->ca.unpack_row_length > 0 ? c->ca.unpack_row_length : w;
+		const uint32 align = c->ca.unpack_alignment;
+		const uint32 row_bytes = ((row_length + 7) / 8 + align - 1) / align * align;
+		const int skip = c->ca.unpack_skip_pixels;
+		const uint32 start = bitmap + c->ca.unpack_skip_rows * row_bytes;
+		if (readable(start, (h - 1) * row_bytes + (skip + w + 7) / 8)) {
+			rave_gpu::State s;
+			Env env;
+			if (make_state(c, s, env)) {
+				// The guest's alpha test, on the raster alpha, decides the whole bitmap
+				const float ra = c->a.raster_color[3];
+				bool pass = true;
+				switch (s.alpha_func) {
+				case 1: pass = ra < s.alpha_ref; break;
+				case 2: pass = ra == s.alpha_ref; break;
+				case 3: pass = ra <= s.alpha_ref; break;
+				case 4: pass = ra > s.alpha_ref; break;
+				case 5: pass = ra != s.alpha_ref; break;
+				case 6: pass = ra >= s.alpha_ref; break;
+				case 8: pass = false; break;
+				}
+				if (pass) {
+					std::vector<uint8> cov(w * h);
+					gl_pixels::bitmap_unpack(Mac2HostAddr(start), w, h, row_bytes, skip, c->ca.unpack_lsb, &cov[0]);
+					std::vector<uint32> image(w * h);
+					for (int i = 0; i < w * h; i++)
+						image[i] = cov[i] ? 0xffffffffu : 0x00ffffffu;
+					void *tex = rave_gpu::TextureNew(w, h, &image[0]);
+					if (tex) {
+						// Where a bit is clear the alpha is zero, and the shader discards it
+						set_scissor(c, s, false);
+						s.texture = tex;
+						s.tex_op = 1;				// Modulated: white texels times the raster colour
+						s.filter = false;
+						s.sample = 0;
+						s.max_level = 0;
+						s.alpha_func = 4;			// Discard where the alpha is not above zero
+						s.alpha_ref = 0;
+						const float x0 = floorf(c->a.raster_pos[0] - xorig + 0.5f);
+						const float y0 = floorf(c->a.raster_pos[1] - yorig + 0.5f);
+						const float col[4] = {1, 1, 1, ra}, *kd = c->a.raster_color;
+						draw_texture_rect(c, s, x0, y0, x0 + w, y0 + h, c->a.raster_pos[2], col, kd);
+						rave_gpu::TextureDelete(tex);
+					}
+				}
+			}
+		}
+	}
+	c->a.raster_pos[0] += xmove;
+	c->a.raster_pos[1] += ymove;
 }
 
 }	// namespace
@@ -2898,10 +3084,14 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		read_pixels(c, a);
 		return 0;
 	case F_glDrawPixels:
-		Missing("glDrawPixels");
+		draw_pixels(c, a);
 		return 0;
 	case F_glBitmap:
-		Missing("glBitmap");
+		draw_bitmap(c, a);
+		return 0;
+	case F_glPixelZoom:
+		st.zoom[0] = (float)a[0].d;
+		st.zoom[1] = (float)a[1].d;
 		return 0;
 	case F_glCopyPixels:
 		Missing("glCopyPixels");
@@ -2912,7 +3102,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glLightModelf: case F_glLightModelfv: case F_glLightModeli: case F_glLightModeliv:
 	case F_glMaterialf: case F_glMaterialfv: case F_glMateriali: case F_glMaterialiv: case F_glColorMaterial:
 	case F_glLineStipple: case F_glPolygonStipple: case F_glLogicOp: case F_glIndexMask:
-	case F_glPixelTransferf: case F_glPixelTransferi: case F_glPixelZoom:
+	case F_glPixelTransferf: case F_glPixelTransferi:
 	case F_glPixelMapfv: case F_glPixelMapuiv: case F_glPixelMapusv:
 	case F_glBlendColorEXT: case F_glBlendEquationEXT:
 		return 0;
