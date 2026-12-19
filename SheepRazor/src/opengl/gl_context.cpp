@@ -27,6 +27,12 @@
  *  engine's GPU drawing (rave_gpu.h) as they are. Raster images (glDrawPixels,
  *  glBitmap) are textures drawn as rectangles there.
  *
+  *  Two texture units, as ARB_multitexture names them (GL_TEXTURE0_ARB and
+ *  GL_TEXTURE1_ARB; the engine's count is rave_gpu::TextureUnits()). Each
+ *  has its own enable, binding, environment, texture matrix, current
+ *  coordinates, texture generation and client array. Unit 1 is drawn after
+ *  unit 0, as the environments say; see make_state().
+ *
  *  Lighting (gl_light.h) is worked out per vertex here, from the eye-space
  *  position and normal, and its colours feed the same path as glColor.
  *
@@ -35,12 +41,13 @@
  *  and a list runs with those copies in place of the guest's memory.
  *
  *  The stencil buffer is on the GPU with the depth buffer, per context:
- *  see rave_gpu::TargetNew.
+ *  see rave_gpu::TargetNew. Raster images (glDrawPixels, glBitmap) are
+ *  textures drawn as rectangles there.
  *
  *  Not done yet: colour-index and luminance images and pixel
  *  transfer maps for glDrawPixels (and the other formats and packed types it
- *  does not read), and more than one texture unit. Each is noted once in the
- *  log when the guest asks for it.
+ *  does not read), and more. Each is noted once in the log when the guest
+ *  asks for it.
  */
 
 #include "sysdeps.h"
@@ -154,6 +161,7 @@ enum {
 	GL_BGR_EXT = 0x80E0, GL_BGRA_EXT,
 	GL_CLAMP_TO_EDGE = 0x812F,
 	GL_TEXTURE0_ARB = 0x84C0,
+	GL_ACTIVE_TEXTURE_ARB = 0x84E0, GL_CLIENT_ACTIVE_TEXTURE_ARB = 0x84E1,
 	GL_MAX_TEXTURE_UNITS_ARB = 0x84E2,
 	GL_COMPILE = 0x1300, GL_COMPILE_AND_EXECUTE,
 	GL_LIGHT_MODEL_LOCAL_VIEWER = 0x0B51, GL_LIGHT_MODEL_TWO_SIDE, GL_LIGHT_MODEL_AMBIENT,
@@ -167,6 +175,7 @@ enum {
 const int MAX_TEXTURE_SIZE = 1024;
 const int MAX_LEVELS = 11;					// Down from MAX_TEXTURE_SIZE
 const size_t STACK_DEPTH[3] = {32, 2, 2};	// Modelview, projection, texture
+const int MAX_UNITS = 2;					// Texture units the state has
 const size_t ATTRIB_DEPTH = 16;
 
 // Names of the calls, for the variants of glVertex, glColor and so on
@@ -363,7 +372,8 @@ struct Vtx {
 	float c[4];		// Clip coordinates
 	float col[4];
 	float bcol[4];	// The back colour, for two-sided lighting; else col
-	float stq[3];	// Texture coordinates s, t and q, after the texture matrix
+	float stq[3];	// Texture coordinates s, t and q of unit 0, after its texture matrix
+	float st1[3];	// The same for unit 1
 	float ez;		// Eye coordinate z, for fog; linear in clip coordinates, so clipping keeps it
 };
 
@@ -372,6 +382,7 @@ struct Vtx {
 struct WinV {
 	float x, y, z, inv_w, s, t, q;
 	float rq;		// 1/q where projective() put q into 1/w, else 0
+	float s1, t1, q1;	// Unit 1's, which projective() leaves alone
 	float fog;		// The fog factor at this vertex, 1 where there is no fog
 	const float *col, *bcol;
 };
@@ -400,9 +411,20 @@ struct TexGen {
 };
 
 // The state glPushAttrib saves, all of it whatever the mask says
+// What a texture unit keeps: its enable, binding, environment and current
+// coordinates
+struct TexUnit {
+	bool texture_2d = false;
+	uint32 bound_2d = 0;
+	uint32 env_mode = GL_MODULATE;
+	float env_color[4] = {0, 0, 0, 0};
+	float texcoord[4] = {0, 0, 0, 1};
+	TexGen texgen[4] = {TexGen(0), TexGen(1), TexGen(2), TexGen(3)};	// s, t, r, q
+};
+
 struct Attribs {
 	std::set<uint32> enabled;			// For glIsEnabled; the flags below are the ones we use
-	bool depth_test = false, blend = false, alpha_test = false, cull = false, texture_2d = false;
+	bool depth_test = false, blend = false, alpha_test = false, cull = false;
 	bool scissor_test = false, offset_fill = false, offset_line = false, offset_point = false;
 	uint32 depth_func = GL_LESS;
 	bool depth_mask = true;
@@ -425,14 +447,11 @@ struct Attribs {
 	uint32 stencil_writemask = 0xffffffff;
 	int32 clear_stencil = 0;
 	uint32 draw_buffer = GL_BACK, read_buffer = GL_BACK;
-	uint32 tex_env_mode = GL_MODULATE;
-	float tex_env_color[4] = {0, 0, 0, 0};
-	uint32 bound_2d = 0;
+	TexUnit tu[MAX_UNITS];
 	int32 viewport[4] = {0, 0, 0, 0};
 	double depth_near = 0, depth_far = 1;
 	int32 scissor_box[4] = {0, 0, 0, 0};
 	float color[4] = {1, 1, 1, 1};
-	float texcoord[4] = {0, 0, 0, 1};
 	float normal[3] = {0, 0, 1};
 	bool normalize = false;				// GL_NORMALIZE
 	light::State lit;					// Lighting and colour material
@@ -440,7 +459,6 @@ struct Attribs {
 	float raster_pos[3] = {0, 0, 0};	// Window coordinates, y up, as glRasterPos left them
 	float raster_color[4] = {1, 1, 1, 1};
 	float zoom[2] = {1, 1};				// glPixelZoom
-	TexGen texgen[4] = {TexGen(0), TexGen(1), TexGen(2), TexGen(3)};	// s, t, r, q
 	bool fog = false;
 	uint32 fog_mode = GL_EXP;
 	float fog_density = 1, fog_start = 0, fog_end = 1;
@@ -450,7 +468,9 @@ struct Attribs {
 };
 
 struct ClientAttribs {
-	ArrayPtr vertex, color, texcoord, normal;
+	ArrayPtr vertex, color, normal;
+	ArrayPtr texcoord[MAX_UNITS];
+	int client_unit = 0;				// glClientActiveTextureARB
 	int32 unpack_alignment = 4, unpack_row_length = 0, unpack_skip_rows = 0, unpack_skip_pixels = 0;
 	int32 pack_alignment = 4, pack_row_length = 0, pack_skip_rows = 0, pack_skip_pixels = 0;
 	bool unpack_swap = false, pack_swap = false;
@@ -515,12 +535,15 @@ struct Context {
 	bool stencil_ok = false;			// The target has stencil bits (see ContextSetSize)
 	uint32 error = GL_NO_ERROR;
 
-	std::vector<Matrix> stacks[3];		// Modelview, projection, texture; back() is current
+	// Modelview, projection, then each unit's texture; back() is current.
+	// matrix_mode 2 is the active unit's texture stack (stack_index()).
+	std::vector<Matrix> stacks[2 + MAX_UNITS];
 	int matrix_mode = 0;
 	Matrix mvp;
 	bool mvp_valid = false;
 	uint32 mvp_serial = 1;				// Changes with mvp
-	bool texture_identity = true;
+	bool texture_identity[MAX_UNITS] = {true, true};
+	int active_unit = 0;				// glActiveTextureARB; not part of the attribute stacks
 
 	Attribs a;
 	ClientAttribs ca;
@@ -559,15 +582,21 @@ void set_error(Context *c, uint32 e)
 		c->error = e;
 }
 
+// The stack a matrix mode means now
+int stack_index(const Context *c, int mode)
+{
+	return mode == 2 ? 2 + c->active_unit : mode;
+}
+
 Matrix &current_matrix(Context *c)
 {
-	return c->stacks[c->matrix_mode].back();
+	return c->stacks[stack_index(c, c->matrix_mode)].back();
 }
 
 void matrix_changed(Context *c)
 {
 	if (c->matrix_mode == 2)
-		c->texture_identity = is_identity(c->stacks[2].back());
+		c->texture_identity[c->active_unit] = is_identity(c->stacks[stack_index(c, 2)].back());
 	else {
 		c->mvp_valid = false;
 		c->mvp_serial++;
@@ -615,7 +644,7 @@ Texture *find_texture(Context *c, uint32 name)
 
 Texture &bound_texture(Context *c)
 {
-	return c->shared->textures[c->a.bound_2d];
+	return c->shared->textures[c->a.tu[c->active_unit].bound_2d];
 }
 
 // The base format of an internal format, or 0 for one that is not
@@ -841,8 +870,9 @@ void delete_texture(Context *c, uint32 name)
 		rave_gpu::TextureDelete(i->second.gpu);
 	c->shared->textures.erase(i);
 	for (std::set<Context *>::iterator k = c->shared->contexts.begin(); k != c->shared->contexts.end(); ++k)
-		if ((*k)->a.bound_2d == name)
-			(*k)->a.bound_2d = 0;
+		for (int u = 0; u < MAX_UNITS; u++)
+			if ((*k)->a.tu[u].bound_2d == name)
+				(*k)->a.tu[u].bound_2d = 0;
 }
 
 
@@ -915,6 +945,47 @@ void set_scissor(Context *c, rave_gpu::State &s, bool viewport)
 	s.sh = y1 - y0;
 }
 
+// The texture a unit samples: its texture if the unit is enabled and the
+// texture has a level to draw (an incomplete one draws nothing, as before)
+const Texture *unit_texture(Context *c, int u)
+{
+	const TexUnit &t = c->a.tu[u];
+	if (!t.texture_2d)
+		return NULL;
+	const Texture *x = find_texture(c, t.bound_2d);
+	return x && x->gpu && (x->defined & 1) ? x : NULL;
+}
+
+// How a texture is sampled, in the engine's terms
+void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_level)
+{
+	const bool mip = t->min_filter != GL_NEAREST && t->min_filter != GL_LINEAR;
+	int levels = 0;
+	if (mip)
+		while (levels + 1 < t->levels && (t->defined & (2u << levels)))
+			levels++;
+	filter = t->mag_filter == GL_LINEAR;
+	sample = rave_gpu::SAMPLE_GIVEN;
+	if (t->min_filter == GL_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_NEAREST || t->min_filter == GL_LINEAR_MIPMAP_LINEAR)
+		sample |= rave_gpu::SAMPLE_MIN_LINEAR;
+	if (t->min_filter == GL_NEAREST_MIPMAP_NEAREST || t->min_filter == GL_LINEAR_MIPMAP_NEAREST)
+		sample |= rave_gpu::SAMPLE_MIP_NEAREST;
+	if (t->min_filter == GL_NEAREST_MIPMAP_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_LINEAR)
+		sample |= rave_gpu::SAMPLE_MIP_LINEAR;
+	if (t->wrap_s != GL_REPEAT)
+		sample |= rave_gpu::SAMPLE_CLAMP_S;
+	if (t->wrap_t != GL_REPEAT)
+		sample |= rave_gpu::SAMPLE_CLAMP_T;
+	max_level = (uint8)levels;
+}
+
+// The units the engine draws: the second only where its shaders sample it
+int units_available()
+{
+	const int n = rave_gpu::TextureUnits();
+	return n < MAX_UNITS ? n : MAX_UNITS;
+}
+
 // The state to draw with now. False if nothing would be drawn.
 bool make_state(Context *c, rave_gpu::State &s, Env &env)
 {
@@ -952,33 +1023,35 @@ bool make_state(Context *c, rave_gpu::State &s, Env &env)
 	env.fog = a.fog;
 	for (int i = 0; i < 3; i++)
 		env.fog_rgb[i] = clamp01(a.fog_color[i]);
-	if (!a.texture_2d)
+
+	// Unit 1 is applied to what unit 0 made (or to the colour, if unit 0
+	// draws nothing), in the shader: see rave.frag.hlsl
+	if (a.tu[1].texture_2d && units_available() < 2)
+		Missing("texture unit 1 (this build's Direct3D shaders have one sampler)");
+	else if (const Texture *t1 = unit_texture(c, 1)) {
+		s.texture1 = t1->gpu;
+		sampling(t1, s.sample1, s.filter1, s.max_level1);
+		switch (a.tu[1].env_mode) {
+		case GL_REPLACE: s.env1 = 2; break;
+		case GL_DECAL: s.env1 = 4; break;
+		case GL_ADD: s.env1 = 3; break;
+		case GL_BLEND:
+			Missing("GL_BLEND texture environment on unit 1 (drawn as GL_MODULATE)");
+			// Fall through
+		default:
+			s.env1 = 1;
+			break;
+		}
+	}
+
+	const Texture *t = unit_texture(c, 0);
+	if (!t)
 		return true;
-	const Texture *t = find_texture(c, a.bound_2d);
-	if (!t || !t->gpu || !(t->defined & 1))
-		return true;
-	const bool mip = t->min_filter != GL_NEAREST && t->min_filter != GL_LINEAR;
-	int max_level = 0;
-	if (mip)
-		while (max_level + 1 < t->levels && (t->defined & (2u << max_level)))
-			max_level++;
 	s.texture = t->gpu;
-	s.filter = t->mag_filter == GL_LINEAR;
-	s.sample = rave_gpu::SAMPLE_GIVEN;
-	if (t->min_filter == GL_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_NEAREST || t->min_filter == GL_LINEAR_MIPMAP_LINEAR)
-		s.sample |= rave_gpu::SAMPLE_MIN_LINEAR;
-	if (t->min_filter == GL_NEAREST_MIPMAP_NEAREST || t->min_filter == GL_LINEAR_MIPMAP_NEAREST)
-		s.sample |= rave_gpu::SAMPLE_MIP_NEAREST;
-	if (t->min_filter == GL_NEAREST_MIPMAP_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_LINEAR)
-		s.sample |= rave_gpu::SAMPLE_MIP_LINEAR;
-	if (t->wrap_s != GL_REPEAT)
-		s.sample |= rave_gpu::SAMPLE_CLAMP_S;
-	if (t->wrap_t != GL_REPEAT)
-		s.sample |= rave_gpu::SAMPLE_CLAMP_T;
-	s.max_level = max_level;
+	sampling(t, s.sample, s.filter, s.max_level);
 
 	env.textured = true;
-	switch (a.tex_env_mode) {
+	switch (a.tu[0].env_mode) {
 	case GL_REPLACE:
 		s.tex_op = t->base == GL_ALPHA ? 1 : 0;
 		env.kd_color = t->base == GL_ALPHA;
@@ -1009,11 +1082,12 @@ bool make_state(Context *c, rave_gpu::State &s, Env &env)
 
 // --- Vertices ---
 
+
 // Whether any of s, t, r and q is generated
-bool texgen_on(const Context *c)
+bool texgen_on(const Context *c, int u)
 {
 	for (int i = 0; i < 4; i++)
-		if (c->a.texgen[i].on)
+		if (c->a.tu[u].texgen[i].on)
 			return true;
 	return false;
 }
@@ -1023,7 +1097,7 @@ bool texgen_on(const Context *c)
 // normal nrm. OpenGL 1.1, section 2.10. Sphere mapping gives s and t; a
 // coordinate it is set for keeps its current value in r and q, which the
 // spec does not define for it.
-void gen_texcoords(Context *c, const float *pos, const float *nrm, float *tex)
+void gen_texcoords(Context *c, int u, const float *pos, const float *nrm, float *tex)
 {
 	const Attribs &a = c->a;
 	const Matrix &mv = c->stacks[0].back();
@@ -1032,7 +1106,7 @@ void gen_texcoords(Context *c, const float *pos, const float *nrm, float *tex)
 
 	bool sphere = false;
 	for (int i = 0; i < 2; i++)
-		if (a.texgen[i].on && a.texgen[i].mode == GL_SPHERE_MAP)
+		if (a.tu[u].texgen[i].on && a.tu[u].texgen[i].mode == GL_SPHERE_MAP)
 			sphere = true;
 	float s = 0, t = 0;
 	if (sphere) {
@@ -1041,7 +1115,7 @@ void gen_texcoords(Context *c, const float *pos, const float *nrm, float *tex)
 		gl_texgen::sphere_map(eye, n, s, t);
 	}
 	for (int i = 0; i < 4; i++) {
-		const TexGen &g = a.texgen[i];
+		const TexGen &g = a.tu[u].texgen[i];
 		if (!g.on)
 			continue;
 		switch (g.mode) {
@@ -1061,32 +1135,36 @@ void gen_texcoords(Context *c, const float *pos, const float *nrm, float *tex)
 	}
 }
 
-// A vertex's colour and texture coordinates. pos and nrm are the object
-// coordinates and normal, for texture coordinate generation.
-void vtx_attribs(Context *c, const float *pos, const float *nrm, const float *col, const float *tex, Vtx &v)
+// A vertex's colour and the texture coordinates of both units. pos and nrm
+// are the object coordinates and normal, for texture coordinate generation.
+void vtx_attribs(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v)
 {
 	for (int i = 0; i < 4; i++)
 		v.col[i] = clamp01(col[i]);
 	memcpy(v.bcol, v.col, sizeof(v.bcol));
-	float gen[4];
-	if (texgen_on(c)) {
-		memcpy(gen, tex, sizeof(gen));
-		gen_texcoords(c, pos, nrm, gen);
-		tex = gen;
-	}
-	// s, t and q are interpolated across a primitive and divided at each
-	// pixel. Engines that transform their own vertices give positions
-	// already projected and 1/w in q, for textures in perspective.
-	if (c->texture_identity) {
-		v.stq[0] = tex[0];
-		v.stq[1] = tex[1];
-		v.stq[2] = tex[3];
-	} else {
-		float t[4];
-		transform(c->stacks[2].back(), tex, t);
-		v.stq[0] = t[0];
-		v.stq[1] = t[1];
-		v.stq[2] = t[3];
+	for (int u = 0; u < MAX_UNITS; u++) {
+		float gen[4];
+		const float *in = tex[u];
+		if (texgen_on(c, u)) {
+			memcpy(gen, tex[u], sizeof(gen));
+			gen_texcoords(c, u, pos, nrm, gen);
+			in = gen;
+		}
+		// s, t and q are interpolated across a primitive and divided at each
+		// pixel. Engines that transform their own vertices give positions
+		// already projected and 1/w in q, for textures in perspective.
+		float *stq = u == 0 ? v.stq : v.st1;
+		if (c->texture_identity[u]) {
+			stq[0] = in[0];
+			stq[1] = in[1];
+			stq[2] = in[3];
+		} else {
+			float t[4];
+			transform(c->stacks[2 + u].back(), in, t);
+			stq[0] = t[0];
+			stq[1] = t[1];
+			stq[2] = t[3];
+		}
 	}
 }
 
@@ -1108,9 +1186,8 @@ void light_vtx(Context *c, const float *pos, const float *nrm, const float *cur,
 }
 
 // A vertex from the current values and a position in object coordinates
-void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *tex, Vtx &v)
+void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v)
 {
-	transform(get_mvp(c), pos, v.c);
 	transform(get_mvp(c), pos, v.c);
 	float eye[4];
 	transform(c->stacks[0].back(), pos, eye);
@@ -1140,22 +1217,26 @@ bool read_array(const ArrayPtr &p, int i, float *out, bool normalize)
 // Element i of the enabled arrays; false if there is no vertex
 bool array_element(Context *c, int i, Vtx &v, bool update_current)
 {
-	float col[4], tex[4], nrm_a[4] = {0, 0, 0, 0};
-	const float *colp = c->a.color, *texp = c->a.texcoord, *nrmp = c->a.normal;
+	float col[4], tex[MAX_UNITS][4], nrm_a[4] = {0, 0, 0, 0};
+	const float *colp = c->a.color, *nrmp = c->a.normal;
+	const float *texp[MAX_UNITS];
 	if (c->ca.color.on) {
 		col[3] = 1;
 		if (read_array(c->ca.color, i, col, true))
 			colp = col;
 	}
-	if (c->ca.texcoord.on) {
-		tex[1] = tex[2] = 0;
-		tex[3] = 1;
-		if (read_array(c->ca.texcoord, i, tex, false))
-			texp = tex;
+	for (int u = 0; u < MAX_UNITS; u++) {
+		texp[u] = c->a.tu[u].texcoord;
+		if (c->ca.texcoord[u].on) {
+			tex[u][1] = tex[u][2] = 0;
+			tex[u][3] = 1;
+			if (read_array(c->ca.texcoord[u], i, tex[u], false))
+				texp[u] = tex[u];
+		}
 	}
 	// The normal is needed for texture coordinate generation and lighting,
 	// and it is the current normal when update_current says so
-	const bool gen = texgen_on(c);
+	const bool gen = texgen_on(c, 0) || texgen_on(c, 1);
 	if (c->ca.normal.on && (gen || c->a.lit.lighting || update_current)
 		&& read_array(c->ca.normal, i, nrm_a, true))
 		nrmp = nrm_a;
@@ -1164,8 +1245,9 @@ bool array_element(Context *c, int i, Vtx &v, bool update_current)
 			memcpy(c->a.color, col, sizeof(col));
 			light::track_colour(c->a.lit, c->a.color);
 		}
-		if (texp == tex)
-			memcpy(c->a.texcoord, tex, sizeof(tex));
+		for (int u = 0; u < MAX_UNITS; u++)
+			if (texp[u] == tex[u])
+				memcpy(c->a.tu[u].texcoord, tex[u], sizeof(tex[u]));
 		if (nrmp == nrm_a)
 			memcpy(c->a.normal, nrm_a, sizeof(nrm_a));
 	}
@@ -1240,8 +1322,10 @@ void lerp(const Vtx &a, const Vtx &b, float t, Vtx &r)
 		r.col[i] = a.col[i] + t * (b.col[i] - a.col[i]);
 		r.bcol[i] = a.bcol[i] + t * (b.bcol[i] - a.bcol[i]);
 	}
-	for (int i = 0; i < 3; i++)
+	for (int i = 0; i < 3; i++) {
 		r.stq[i] = a.stq[i] + t * (b.stq[i] - a.stq[i]);
+		r.st1[i] = a.st1[i] + t * (b.st1[i] - a.st1[i]);
+	}
 	r.ez = a.ez + t * (b.ez - a.ez);
 }
 
@@ -1264,6 +1348,7 @@ float fog_factor(const Attribs &a, float ez)
 	return f >= 0 ? clamp01(f) : 0;		// NaN gives 0
 }
 
+
 void to_window(Context *c, const Vtx &v, WinV &w)
 {
 	const float inv_w = 1.0f / v.c[3];
@@ -1275,6 +1360,9 @@ void to_window(Context *c, const Vtx &v, WinV &w)
 	w.s = v.stq[0];
 	w.t = v.stq[1];
 	w.q = v.stq[2];
+	w.s1 = v.st1[0];
+	w.t1 = v.st1[1];
+	w.q1 = v.st1[2];
 	w.rq = 0;
 	w.fog = c->a.fog ? fog_factor(c->a, v.ez) : 1;
 	w.col = v.col;
@@ -1344,6 +1432,11 @@ void emit(Context *c, const WinV &w, const float *col, const Env &env, float z_o
 	o.u = w.s * w.inv_w;
 	o.v = w.t * w.inv_w;
 	o.rq = w.rq;
+	// Unit 1 is not folded by projective(): s/w, t/w and q/w are interpolated
+	// without perspective, and the shader divides s by q
+	o.u1 = w.s1 * w.inv_w;
+	o.v1 = w.t1 * w.inv_w;
+	o.g1 = w.q1 * w.inv_w;
 	if (env.kd_color) {
 		o.kr = col[0]; o.kg = col[1]; o.kb = col[2];
 	} else
@@ -1726,6 +1819,14 @@ void clear(Context *c, uint32 mask)
 
 // --- Queries ---
 
+// Whether a capability is on: GL_TEXTURE_2D is per unit
+bool capability(const Context *c, uint32 cap)
+{
+	if (cap == GL_TEXTURE_2D)
+		return c->a.tu[c->active_unit].texture_2d;
+	return c->a.enabled.count(cap) != 0;
+}
+
 // Values of a glGet query, and whether they are colours (which glGetIntegerv
 // scales). Returns how many, or 0 for a name we do not know.
 int get_values(Context *c, uint32 pname, double *v, bool &is_color)
@@ -1758,7 +1859,9 @@ int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 	case GL_MAX_PROJECTION_STACK_DEPTH: v[0] = STACK_DEPTH[1]; return 1;
 	case GL_MAX_TEXTURE_STACK_DEPTH: v[0] = STACK_DEPTH[2]; return 1;
 	case GL_MAX_VIEWPORT_DIMS: v[0] = v[1] = 2048; return 2;
-	case GL_MAX_TEXTURE_UNITS_ARB: v[0] = 1; return 1;
+	case GL_MAX_TEXTURE_UNITS_ARB: v[0] = units_available(); return 1;
+	case GL_ACTIVE_TEXTURE_ARB: v[0] = GL_TEXTURE0_ARB + c->active_unit; return 1;
+	case GL_CLIENT_ACTIVE_TEXTURE_ARB: v[0] = GL_TEXTURE0_ARB + c->ca.client_unit; return 1;
 	case GL_SUBPIXEL_BITS: v[0] = 4; return 1;
 	case GL_INDEX_BITS: v[0] = 0; return 1;
 	case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: v[0] = color_bits; return 1;
@@ -1784,15 +1887,15 @@ int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 	case GL_DEPTH_RANGE: v[0] = a.depth_near; v[1] = a.depth_far; return 2;
 	case GL_MATRIX_MODE: v[0] = GL_MODELVIEW + c->matrix_mode; return 1;
 	case GL_MODELVIEW_MATRIX: case GL_PROJECTION_MATRIX: case GL_TEXTURE_MATRIX: {
-		const Matrix &m = c->stacks[pname - GL_MODELVIEW_MATRIX].back();
+		const Matrix &m = c->stacks[stack_index(c, pname - GL_MODELVIEW_MATRIX)].back();
 		for (int i = 0; i < 16; i++)
 			v[i] = m.m[i];
 		return 16;
 	}
 	case GL_MODELVIEW_STACK_DEPTH: case GL_PROJECTION_STACK_DEPTH: case GL_TEXTURE_STACK_DEPTH:
-		v[0] = (double)c->stacks[pname - GL_MODELVIEW_STACK_DEPTH].size(); return 1;
+		v[0] = (double)c->stacks[stack_index(c, pname - GL_MODELVIEW_STACK_DEPTH)].size(); return 1;
 	case GL_CURRENT_COLOR: is_color = true; for (int i = 0; i < 4; i++) v[i] = a.color[i]; return 4;
-	case GL_CURRENT_TEXTURE_COORDS: for (int i = 0; i < 4; i++) v[i] = a.texcoord[i]; return 4;
+	case GL_CURRENT_TEXTURE_COORDS: for (int i = 0; i < 4; i++) v[i] = a.tu[c->active_unit].texcoord[i]; return 4;
 	case GL_COLOR_CLEAR_VALUE: is_color = true; for (int i = 0; i < 4; i++) v[i] = a.clear_color[i]; return 4;
 	case GL_COLOR_WRITEMASK: for (int i = 0; i < 4; i++) v[i] = a.color_mask[i]; return 4;
 	case GL_DEPTH_CLEAR_VALUE: v[0] = a.clear_depth; return 1;
@@ -1812,7 +1915,7 @@ int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 	case GL_POINT_SIZE: v[0] = a.point_size; return 1;
 	case GL_DRAW_BUFFER: v[0] = a.draw_buffer; return 1;
 	case GL_READ_BUFFER: v[0] = a.read_buffer; return 1;
-	case GL_TEXTURE_BINDING_2D: v[0] = a.bound_2d; return 1;
+	case GL_TEXTURE_BINDING_2D: v[0] = a.tu[c->active_unit].bound_2d; return 1;
 	case GL_TEXTURE_BINDING_1D: v[0] = 0; return 1;
 	case GL_UNPACK_SWAP_BYTES: v[0] = c->ca.unpack_swap; return 1;
 	case GL_UNPACK_LSB_FIRST: v[0] = c->ca.unpack_lsb; return 1;
@@ -1832,7 +1935,7 @@ int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 		|| pname == GL_TEXTURE_2D || pname == GL_SCISSOR_TEST || pname == GL_LIGHTING || pname == GL_FOG
 		|| pname == GL_STENCIL_TEST || pname == GL_POLYGON_OFFSET_FILL || (pname >= GL_VERTEX_ARRAY && pname <= GL_EDGE_FLAG_ARRAY)
 		|| (pname >= GL_TEXTURE_GEN_S && pname <= GL_TEXTURE_GEN_Q)) {
-		v[0] = a.enabled.count(pname) ? 1 : 0;
+		v[0] = capability(c, pname) ? 1 : 0;
 		return 1;
 	}
 	return 0;
@@ -2080,6 +2183,10 @@ void set_fog(Context *c, uint32 pname, float v, uint32 e)
 void set_enabled(Context *c, uint32 cap, bool on)
 {
 	Attribs &a = c->a;
+	if (cap == GL_TEXTURE_2D) {
+		a.tu[c->active_unit].texture_2d = on;
+		return;
+	}
 	if (on)
 		a.enabled.insert(cap);
 	else
@@ -2094,7 +2201,6 @@ void set_enabled(Context *c, uint32 cap, bool on)
 	case GL_BLEND: a.blend = on; break;
 	case GL_ALPHA_TEST: a.alpha_test = on; break;
 	case GL_CULL_FACE: a.cull = on; break;
-	case GL_TEXTURE_2D: a.texture_2d = on; break;
 	case GL_SCISSOR_TEST: a.scissor_test = on; break;
 	case GL_POLYGON_OFFSET_FILL: a.offset_fill = on; break;
 	case GL_POLYGON_OFFSET_LINE: a.offset_line = on; break;
@@ -2106,7 +2212,7 @@ void set_enabled(Context *c, uint32 cap, bool on)
 		light::track_colour(a.lit, a.color);
 		break;
 	case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T: case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q:
-		a.texgen[cap - GL_TEXTURE_GEN_S].on = on;
+		a.tu[c->active_unit].texgen[cap - GL_TEXTURE_GEN_S].on = on;
 		break;
 	case GL_FOG: a.fog = on; break;
 	default:
@@ -2146,7 +2252,7 @@ void tex_gen(Context *c, int f, const Arg *a)
 		set_error(c, GL_INVALID_ENUM);
 		return;
 	}
-	TexGen &g = c->a.texgen[coord - GL_S];
+	TexGen &g = c->a.tu[c->active_unit].texgen[coord - GL_S];
 	const int n = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
 	double v[4] = {0, 0, 0, 0};
 	if (vec) {
@@ -2189,7 +2295,7 @@ void tex_gen_get(Context *c, int f, const Arg *a)
 		set_error(c, GL_INVALID_ENUM);
 		return;
 	}
-	const TexGen &g = c->a.texgen[coord - GL_S];
+	const TexGen &g = c->a.tu[c->active_unit].texgen[coord - GL_S];
 	double v[4] = {0, 0, 0, 0};
 	int n = 1;
 	if (pname == GL_TEXTURE_GEN_MODE)
@@ -2216,7 +2322,7 @@ ArrayPtr *client_array(Context *c, uint32 array)
 	switch (array) {
 	case GL_VERTEX_ARRAY: return &c->ca.vertex;
 	case GL_COLOR_ARRAY: return &c->ca.color;
-	case GL_TEXTURE_COORD_ARRAY: return &c->ca.texcoord;
+	case GL_TEXTURE_COORD_ARRAY: return &c->ca.texcoord[c->ca.client_unit];
 	case GL_NORMAL_ARRAY: return &c->ca.normal;
 	}
 	return NULL;
@@ -2308,7 +2414,8 @@ void call_immediate(Context *c, int f, const Arg *a)
 		if (!c->in_begin)
 			return;
 		Vtx x;
-		make_vtx(c, v, c->a.normal, c->a.color, c->a.texcoord, x);
+		const float *cur[MAX_UNITS] = {c->a.tu[0].texcoord, c->a.tu[1].texcoord};
+		make_vtx(c, v, c->a.normal, c->a.color, cur, x);
 		c->prim.push_back(x);
 		break;
 	}
@@ -2320,16 +2427,17 @@ void call_immediate(Context *c, int f, const Arg *a)
 			light::track_colour(c->a.lit, c->a.color);
 		}
 		break;
-	case IM_TEXCOORD:
+	case IM_TEXCOORD:		// Unit 0, as ARB_multitexture has it
 		if (immediate_values(im, a, v))
-			memcpy(c->a.texcoord, v, sizeof(v));
+			memcpy(c->a.tu[0].texcoord, v, sizeof(v));
 		break;
 	case IM_MULTITEXCOORD:
 		if (immediate_values(im, a + 1, v)) {
-			if (a[0].u == GL_TEXTURE0_ARB)
-				memcpy(c->a.texcoord, v, sizeof(v));
+			const uint32 unit = a[0].u - GL_TEXTURE0_ARB;
+			if (a[0].u >= GL_TEXTURE0_ARB && unit < (uint32)units_available())
+				memcpy(c->a.tu[unit].texcoord, v, sizeof(v));
 			else
-				Missing("more than one texture unit");
+				set_error(c, GL_INVALID_ENUM);
 		}
 		break;
 	case IM_NORMAL:
@@ -2429,8 +2537,8 @@ uint32 copy_guest(DisplayList &L, uint32 addr, uint64 size)
 void snapshot_arrays(Context *c, DisplayList &L, Command &cmd, uint32 lo, uint32 hi)
 {
 	ClientAttribs s = c->ca;
-	ArrayPtr *arrays[4] = {&s.vertex, &s.color, &s.texcoord, &s.normal};
-	for (int k = 0; k < 4; k++) {
+	ArrayPtr *arrays[3 + MAX_UNITS] = {&s.vertex, &s.color, &s.texcoord[0], &s.texcoord[1], &s.normal};
+	for (int k = 0; k < 3 + MAX_UNITS; k++) {
 		ArrayPtr &p = *arrays[k];
 		const uint32 size = type_size(p.type) * p.size;
 		if (!p.on || size == 0)
@@ -2734,7 +2842,8 @@ void read_pixels(Context *c, const Arg *a)
 void raster_pos(Context *c, const float *v)
 {
 	Vtx x;
-	make_vtx(c, v, c->a.normal, c->a.color, c->a.texcoord, x);
+	const float *cur[MAX_UNITS] = {c->a.tu[0].texcoord, c->a.tu[1].texcoord};
+	make_vtx(c, v, c->a.normal, c->a.color, cur, x);
 	const float *q = x.c;
 	const bool inside = q[3] > 0 && fabsf(q[0]) <= q[3] && fabsf(q[1]) <= q[3] && fabsf(q[2]) <= q[3];
 	c->a.raster_valid = inside;
@@ -2934,7 +3043,7 @@ Context *ContextNew(Shared *s, const Format &f)
 	Context *c = new Context;
 	c->shared = s;
 	c->format = f;
-	for (int i = 0; i < 3; i++)
+	for (size_t i = 0; i < sizeof(c->stacks) / sizeof(c->stacks[0]); i++)
 		c->stacks[i].push_back(IDENTITY);
 	c->a.draw_buffer = c->a.read_buffer = f.double_buffer ? GL_BACK : GL_FRONT;
 	s->contexts.insert(c);
@@ -3042,7 +3151,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		switch (a[0].u) {
 		case GL_VERTEX_ARRAY_POINTER: p = c->ca.vertex.ptr; break;
 		case GL_COLOR_ARRAY_POINTER: p = c->ca.color.ptr; break;
-		case GL_TEXTURE_COORD_ARRAY_POINTER: p = c->ca.texcoord.ptr; break;
+		case GL_TEXTURE_COORD_ARRAY_POINTER: p = c->ca.texcoord[c->ca.client_unit].ptr; break;
 		case GL_NORMAL_ARRAY_POINTER: p = c->ca.normal.ptr; break;
 		}
 		if (a[1].u && readable(a[1].u, 4))
@@ -3074,7 +3183,8 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 
 	// Arrays
 	case F_glVertexPointer: case F_glColorPointer: case F_glTexCoordPointer: {
-		ArrayPtr &p = f == F_glVertexPointer ? c->ca.vertex : f == F_glColorPointer ? c->ca.color : c->ca.texcoord;
+		ArrayPtr &p = f == F_glVertexPointer ? c->ca.vertex : f == F_glColorPointer ? c->ca.color
+			: c->ca.texcoord[c->ca.client_unit];
 		p.size = (int32)a[0].u;
 		p.type = a[1].u;
 		p.stride = (int32)a[2].u;
@@ -3208,7 +3318,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		return 0;
 	}
 	case F_glPushMatrix: {
-		std::vector<Matrix> &s = c->stacks[c->matrix_mode];
+		std::vector<Matrix> &s = c->stacks[stack_index(c, c->matrix_mode)];
 		if (s.size() >= STACK_DEPTH[c->matrix_mode])
 			set_error(c, GL_STACK_OVERFLOW);
 		else
@@ -3216,7 +3326,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		return 0;
 	}
 	case F_glPopMatrix: {
-		std::vector<Matrix> &s = c->stacks[c->matrix_mode];
+		std::vector<Matrix> &s = c->stacks[stack_index(c, c->matrix_mode)];
 		if (s.size() <= 1)
 			set_error(c, GL_STACK_UNDERFLOW);
 		else {
@@ -3357,7 +3467,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		set_enabled(c, a[0].u, f == F_glEnable);
 		return 0;
 	case F_glIsEnabled:
-		return st.enabled.count(a[0].u) ? GL_TRUE : GL_FALSE;
+		return capability(c, a[0].u) ? GL_TRUE : GL_FALSE;
 	case F_glDepthFunc:
 		st.depth_func = a[0].u;
 		return 0;
@@ -3494,7 +3604,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	}
 	case F_glBindTexture:
 		if (a[0].u == GL_TEXTURE_2D) {
-			st.bound_2d = a[1].u;
+			st.tu[c->active_unit].bound_2d = a[1].u;
 			c->shared->textures[a[1].u];		// Made at its first binding
 		} else if (a[0].u != GL_TEXTURE_1D)
 			set_error(c, GL_INVALID_ENUM);
@@ -3580,25 +3690,26 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		return 0;
 	case F_glTexEnvf: case F_glTexEnvi:
 		if (a[0].u == GL_TEXTURE_ENV && a[1].u == GL_TEXTURE_ENV_MODE)
-			st.tex_env_mode = f == F_glTexEnvf ? (uint32)a[2].d : a[2].u;
+			st.tu[c->active_unit].env_mode = f == F_glTexEnvf ? (uint32)a[2].d : a[2].u;
 		return 0;
 	case F_glTexEnvfv: case F_glTexEnviv: {
 		if (a[0].u != GL_TEXTURE_ENV || a[2].u == 0 || !readable(a[2].u, 16))
 			return 0;
 		const uint8 *p = host_addr(a[2].u);
+		TexUnit &unit = st.tu[c->active_unit];
 		if (a[1].u == GL_TEXTURE_ENV_MODE)
-			st.tex_env_mode = f == F_glTexEnvfv ? (uint32)bef(p) : be32(p);
+			unit.env_mode = f == F_glTexEnvfv ? (uint32)bef(p) : be32(p);
 		else if (a[1].u == GL_TEXTURE_ENV_COLOR)
 			for (int i = 0; i < 4; i++)
-				st.tex_env_color[i] = f == F_glTexEnvfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0);
+				unit.env_color[i] = f == F_glTexEnvfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0);
 		return 0;
 	}
 	case F_glGetTexEnvfv: case F_glGetTexEnviv:
 		if (a[1].u == GL_TEXTURE_ENV_MODE && a[2].u && readable(a[2].u, 4)) {
 			if (f == F_glGetTexEnvfv)
-				write_float(a[2].u, (float)st.tex_env_mode);
+				write_float(a[2].u, (float)st.tu[c->active_unit].env_mode);
 			else
-				WriteMacInt32(a[2].u, st.tex_env_mode);
+				WriteMacInt32(a[2].u, st.tu[c->active_unit].env_mode);
 		}
 		return 0;
 	case F_glPixelStorei: case F_glPixelStoref: {
@@ -3621,12 +3732,16 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		return 0;
 	}
 	case F_glActiveTextureARB:
-		if (a[0].u != GL_TEXTURE0_ARB)
-			Missing("more than one texture unit");
+		if (a[0].u >= GL_TEXTURE0_ARB && a[0].u - GL_TEXTURE0_ARB < (uint32)units_available())
+			c->active_unit = a[0].u - GL_TEXTURE0_ARB;
+		else
+			set_error(c, GL_INVALID_ENUM);
 		return 0;
 	case F_glClientActiveTextureARB:
-		if (a[0].u != GL_TEXTURE0_ARB)
-			Missing("more than one texture unit");
+		if (a[0].u >= GL_TEXTURE0_ARB && a[0].u - GL_TEXTURE0_ARB < (uint32)units_available())
+			c->ca.client_unit = a[0].u - GL_TEXTURE0_ARB;
+		else
+			set_error(c, GL_INVALID_ENUM);
 		return 0;
 
 	// Rectangles
@@ -3637,9 +3752,10 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 			r[i] = fl ? (float)a[i].d : (float)(f == F_glRects ? (int16)a[i].u : (int32)a[i].u);
 		Vtx v[4];
 		const float xs[4] = {r[0], r[2], r[2], r[0]}, ys[4] = {r[1], r[1], r[3], r[3]};
+		const float *cur[MAX_UNITS] = {st.tu[0].texcoord, st.tu[1].texcoord};
 		for (int i = 0; i < 4; i++) {
 			const float pos[4] = {xs[i], ys[i], 0, 1};
-			make_vtx(c, pos, st.normal, st.color, st.texcoord, v[i]);
+			make_vtx(c, pos, st.normal, st.color, cur, v[i]);
 		}
 		draw_prims(c, GL_POLYGON, v, 4);
 		return 0;

@@ -296,6 +296,9 @@ enum {
 	GL_LIGHTING = 0xb50, GL_COLOR_MATERIAL = 0xb57, GL_POSITION = 0x1203, GL_AMBIENT_AND_DIFFUSE = 0x1602,
 	GL_FALSE = 0, GL_TRUE = 1, GL_INVALID_ENUM = 0x500, GL_INVALID_VALUE = 0x501, GL_INVALID_OPERATION = 0x502,
 	GL_COMPILE = 0x1300, GL_COMPILE_AND_EXECUTE = 0x1301, GL_S_COORD = 0x2000, GL_OBJECT_PLANE = 0x2501,
+	GL_TEXTURE0_ARB = 0x84c0, GL_TEXTURE1_ARB = 0x84c1, GL_TEXTURE2_ARB = 0x84c2,
+	GL_ACTIVE_TEXTURE_ARB = 0x84e0, GL_CLIENT_ACTIVE_TEXTURE_ARB = 0x84e1, GL_MAX_TEXTURE_UNITS_ARB = 0x84e2,
+	GL_TEXTURE_BINDING_2D = 0x8069,
 	GL_CLIP_PLANE0 = 0x3000, GL_CLIP_PLANE2 = 0x3002
 };
 
@@ -330,6 +333,21 @@ static void reset_state()
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	C(glShadeModel, GL_SMOOTH);
 	C(glPolygonMode, GL_FRONT_AND_BACK, GL_FILL);
+}
+
+// A quad as quad() draws it, with unit 0's coordinates as the corners of the
+// texture, and unit 1's the same, or all (0, 0) if unit1_zero
+static void quad_units(float x0, float y0, float x1, float y1, bool unit1_zero)
+{
+	const float s[4] = {0, 1, 1, 0}, t[4] = {0, 0, 1, 1};
+	const float x[4] = {x0, x1, x1, x0}, y[4] = {y0, y0, y1, y1};
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		C(glMultiTexCoord2fARB, GL_TEXTURE0_ARB, s[i], t[i]);
+		C(glMultiTexCoord2fARB, GL_TEXTURE1_ARB, unit1_zero ? 0.0f : s[i], unit1_zero ? 0.0f : t[i]);
+		C(glVertex3f, x[i], y[i], 0);
+	}
+	C(glEnd);
 }
 
 // The stencil buffer: a context with 8 stencil bits and its own window,
@@ -1563,6 +1581,123 @@ int main(int, char **)
 	expect("mipmap level 2", win, 24, 63, 0x0000ff);
 	expect("mipmap level 3", win, 32, 63, 0xffffff);
 	reset_state();
+
+	// Two texture units (ARB_multitexture's names, as OpenGL 1.1 programs
+	// use them). Unit 0 is the red, green / blue, white checker of above;
+	// unit 1 is a grey texel, or the same checker. Each unit has its own
+	// enable, binding, environment and texture matrix.
+	C(glGetError);
+	uint32 ints = alloc(8);
+	C(glGetIntegerv, GL_MAX_TEXTURE_UNITS_ARB, ints);
+	expect_value("two texture units: GL_MAX_TEXTURE_UNITS_ARB", ReadMacInt32(ints), 2);
+	C(glActiveTextureARB, GL_TEXTURE2_ARB);
+	expect_value("two texture units: glActiveTextureARB past them", C(glGetError), GL_INVALID_ENUM);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glGetIntegerv, GL_ACTIVE_TEXTURE_ARB, ints);
+	expect_value("two texture units: GL_ACTIVE_TEXTURE_ARB is unit 1", ReadMacInt32(ints), GL_TEXTURE1_ARB);
+	C(glGetIntegerv, GL_TEXTURE_BINDING_2D, ints);
+	expect_value("two texture units: unit 1 has no texture bound yet", ReadMacInt32(ints), 0);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	const uint32 checker2 = texture(2, 2, {{0xff0000ff, 0x00ff00ff, 0x0000ffff, 0xffffffff}});
+
+	// Unit 1 modulates the checker: its grey texel halves each colour
+	const uint32 grey1 = (C(glActiveTextureARB, GL_TEXTURE1_ARB), texture(1, 1, {{0x808080ff}}));
+	C(glEnable, GL_TEXTURE_2D);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	C(glBindTexture, GL_TEXTURE_2D, checker2);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glIsEnabled, GL_TEXTURE_2D);
+	expect_value("two texture units: unit 0 enabled", C(glIsEnabled, GL_TEXTURE_2D), 1);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	expect_value("two texture units: unit 1 enabled", C(glIsEnabled, GL_TEXTURE_2D), 1);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	clear(0, 0, 0);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: MODULATE, unit 0 then unit 1 (red)", win, 16, 48, 0x800000);
+	expect("units: MODULATE, unit 0 then unit 1 (green)", win, 48, 48, 0x008000);
+
+	// Unit 1 with its own coordinates: all at the texel (0, 0), which is red
+	// on unit 1, so only the red texel of unit 0 survives
+	clear(0, 0, 0);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glBindTexture, GL_TEXTURE_2D, checker2);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, true);
+	C(aglSwapBuffers, ctx);
+	expect("units: unit 1 coordinates of its own (red)", win, 16, 48, 0xff0000);
+	expect("units: unit 1 coordinates of its own (green)", win, 48, 48, 0x000000);
+
+	// ADD on unit 1: the grey added to the red
+	clear(0, 0, 0);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glBindTexture, GL_TEXTURE_2D, grey1);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: ADD on unit 1", win, 16, 48, 0xff8080);
+
+	// REPLACE on unit 1: the grey alone
+	clear(0, 0, 0);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: REPLACE on unit 1", win, 16, 48, 0x808080);
+	expect("units: REPLACE on unit 1, the same everywhere", win, 48, 16, 0x808080);
+
+	// DECAL on unit 1 with the grey's alpha of one half: the red stays where
+	// the texel is clear, and mixes in the grey by its alpha
+	clear(0, 0, 0);
+	const uint32 grey_a = (C(glActiveTextureARB, GL_TEXTURE1_ARB), texture(1, 1, {{0x80808080}}));
+	C(glBindTexture, GL_TEXTURE_2D, grey_a);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: DECAL on unit 1, half grey", win, 16, 48, 0xbf4040);
+
+	// Unit 0 off, unit 1 alone: its texture on the vertex colour
+	clear(0, 0, 0);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glBindTexture, GL_TEXTURE_2D, grey1);
+	C(glColor3f, 1, 0, 0);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: unit 1 alone, MODULATE on red", win, 32, 32, 0x800000);
+
+	// Unit 1's texture matrix shifts its checker by half a texture; unit 0's
+	// matrix is not touched. Unit 0 is off here, so REPLACE shows the texels.
+	clear(0, 0, 0);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glBindTexture, GL_TEXTURE_2D, checker2);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glMatrixMode, GL_TEXTURE);
+	C(glLoadIdentity);
+	C(glTranslatef, 0.5f, 0, 0);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glColor3f, 1, 1, 1);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: unit 1's texture matrix, shifted (green)", win, 16, 48, 0x00ff00);
+	expect("units: unit 1's texture matrix, shifted (red)", win, 48, 48, 0xff0000);
+
+	// Back to the defaults: unit 1 off, its matrix at identity, unit 0 active
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glMatrixMode, GL_TEXTURE);
+	C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	C(glEnable, GL_TEXTURE_2D);
+	reset_state();
+	expect_value("two texture units: no error left behind", C(glGetError), 0);
 
 	// Scissor: a clear of part of the window
 	clear(0, 0, 0);
