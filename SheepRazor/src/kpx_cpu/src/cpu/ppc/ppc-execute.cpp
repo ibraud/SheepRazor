@@ -2178,7 +2178,7 @@ struct vector_pack_neon {
 	static inline bool run(D &, A const &, B const &) { return false; }
 };
 
-#if PPC_ALTIVEC_SAT_NEON
+#if PPC_ALTIVEC_SAT_SIMD
 #define VECTOR_PACK_NEON(VD, VA, VB, FN, PERM) \
 template<> struct vector_pack_neon<VD, VA, VB> { \
 	static const bool value = true; \
