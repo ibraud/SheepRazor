@@ -21,12 +21,13 @@
 
 /*
  *  OpenGL 1.1 on the CPU as far as the vertices go: transformation,
- *  clipping against the near and far planes and w, culling, and polygon
- *  offset happen here. What is left is triangles in pixels, and those go
- *  to the RAVE engine's GPU drawing (rave_gpu.h) as they are.
+ *  clipping against the near and far planes, w and the user clip planes,
+ *  culling, and polygon offset happen here. What is left is triangles in
+ *  pixels, and those go to the RAVE engine's GPU drawing (rave_gpu.h) as
+ *  they are.
  *
- *  Not done yet: lighting, fog, texture coordinate generation, clip
- *  planes, the stencil buffer, display lists, glDrawPixels and glBitmap,
+ *  Not done yet: lighting, fog, texture coordinate generation, the
+ *  stencil buffer, display lists, glDrawPixels and glBitmap,
  *  and more than one texture unit. Each is noted once in the log when the
  *  guest asks for it.
  */
@@ -239,6 +240,42 @@ bool is_identity(const Matrix &a)
 	return memcmp(&a, &IDENTITY, sizeof(a)) == 0;
 }
 
+// The determinant of the 3 by 3 minor of a (column-major) matrix that is
+// left when row 'row' and column 'col' are removed
+double minor3(const float *m, int row, int col)
+{
+	double s[3][3];
+	for (int r = 0, rr = 0; r < 4; r++) {
+		if (r == row)
+			continue;
+		for (int c = 0, cc = 0; c < 4; c++) {
+			if (c != col)
+				s[rr][cc++] = m[c * 4 + r];
+		}
+		rr++;
+	}
+	return s[0][0] * (s[1][1] * s[2][2] - s[1][2] * s[2][1])
+		- s[0][1] * (s[1][0] * s[2][2] - s[1][2] * s[2][0])
+		+ s[0][2] * (s[1][0] * s[2][1] - s[1][1] * s[2][0]);
+}
+
+// The inverse of a, by cofactors. False if a is singular.
+bool invert(const Matrix &a, Matrix &r)
+{
+	double det = 0;
+	for (int c = 0; c < 4; c++)
+		det += a.m[c * 4] * ((c & 1) ? -1 : 1) * minor3(a.m, 0, c);
+	if (det == 0 || !std::isfinite(det))
+		return false;
+	for (int row = 0; row < 4; row++)
+		for (int col = 0; col < 4; col++) {
+			// Inverse[row][col] is the cofactor of [col][row] over the determinant
+			const double cof = (((row + col) & 1) ? -1 : 1) * minor3(a.m, col, row);
+			r.m[col * 4 + row] = (float)(cof / det);
+		}
+	return true;
+}
+
 
 // --- Objects ---
 
@@ -315,6 +352,8 @@ struct Attribs {
 	float color[4] = {1, 1, 1, 1};
 	float texcoord[4] = {0, 0, 0, 1};
 	float normal[3] = {0, 0, 1};
+	float clip_plane[6][4] = {};	// User clip planes in eye coordinates, as glClipPlane left them
+	bool clip_on[6] = {};
 };
 
 struct ClientAttribs {
@@ -331,6 +370,9 @@ struct Env {
 	bool kd_color;			// Scale the texture by the vertex colour, or by one
 	bool ks_color;			// Add the vertex colour
 	bool alpha_one;			// The vertex's alpha is one
+	// The enabled user clip planes, in clip coordinates (see user_planes)
+	int nuser = 0;
+	float user[6][4];
 };
 
 // What the variants of glVertex, glColor and the rest are
@@ -910,19 +952,29 @@ bool array_element(Context *c, int i, Vtx &v, bool update_current)
 
 const float W_MIN = 1e-5f;
 
-// Distance of a vertex inside each clipping plane
-inline float plane_dist(const Vtx &v, int plane)
+// Distance of a vertex inside each clipping plane: 0 to 2 are w, near and
+// far; from 3 on, the user clip planes of env, in order
+inline float plane_dist(const Vtx &v, int plane, const Env &env)
 {
 	switch (plane) {
 	case 0: return v.c[3] - W_MIN;		// w > 0
 	case 1: return v.c[2] + v.c[3];		// z >= -w
-	default: return v.c[3] - v.c[2];	// z <= w
+	case 2: return v.c[3] - v.c[2];		// z <= w
+	default: {
+		const float *p = env.user[plane - 3];
+		return p[0] * v.c[0] + p[1] * v.c[1] + p[2] * v.c[2] + p[3] * v.c[3];
+	}
 	}
 }
 
-inline bool needs_clip(const Vtx &v)
+inline bool needs_clip(const Vtx &v, const Env &env)
 {
-	return v.c[3] < W_MIN || v.c[2] < -v.c[3] || v.c[2] > v.c[3];
+	if (v.c[3] < W_MIN || v.c[2] < -v.c[3] || v.c[2] > v.c[3])
+		return true;
+	for (int i = 0; i < env.nuser; i++)
+		if (plane_dist(v, 3 + i, env) < 0)
+			return true;
+	return false;
 }
 
 void lerp(const Vtx &a, const Vtx &b, float t, Vtx &r)
@@ -1080,8 +1132,8 @@ void draw_point_win(Context *c, const WinV &p, const float *col, const Env &env)
 void draw_line(Context *c, const Vtx &a0, const Vtx &b0, const float *flat, const Env &env)
 {
 	Vtx a = a0, b = b0;
-	for (int plane = 0; plane < 3; plane++) {
-		const float da = plane_dist(a, plane), db = plane_dist(b, plane);
+	for (int plane = 0; plane < 3 + env.nuser; plane++) {
+		const float da = plane_dist(a, plane, env), db = plane_dist(b, plane, env);
 		if (da < 0 && db < 0)
 			return;
 		if (da < 0) {
@@ -1104,7 +1156,7 @@ void draw_line(Context *c, const Vtx &a0, const Vtx &b0, const float *flat, cons
 
 void draw_point(Context *c, const Vtx &v, const Env &env)
 {
-	if (needs_clip(v))
+	if (needs_clip(v, env))
 		return;
 	WinV w;
 	to_window(c, v, w);
@@ -1119,7 +1171,7 @@ void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, co
 		return;
 	bool clip = false;
 	for (int i = 0; i < n; i++)
-		if (needs_clip(*in[i])) {
+		if (needs_clip(*in[i], env)) {
 			clip = true;
 			break;
 		}
@@ -1131,11 +1183,11 @@ void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, co
 		src.clear();
 		for (int i = 0; i < n; i++)
 			src.push_back(*in[i]);
-		for (int plane = 0; plane < 3 && src.size() >= 3; plane++) {
+		for (int plane = 0; plane < 3 + env.nuser && src.size() >= 3; plane++) {
 			dst.clear();
 			for (size_t i = 0; i < src.size(); i++) {
 				const Vtx &p = src[i], &q = src[(i + 1) % src.size()];
-				const float dp = plane_dist(p, plane), dq = plane_dist(q, plane);
+				const float dp = plane_dist(p, plane, env), dq = plane_dist(q, plane, env);
 				if (dp >= 0)
 					dst.push_back(p);
 				if ((dp >= 0) != (dq >= 0)) {
@@ -1203,6 +1255,35 @@ void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, co
 	}
 }
 
+// The enabled user clip planes for this drawing, in clip coordinates. A plane
+// is kept in eye coordinates, as glClipPlane left it, and the eye coordinates
+// of a vertex are its clip coordinates with the inverse projection applied.
+// So the plane is p' times the inverse of the projection in effect now.
+void user_planes(Context *c, Env &env)
+{
+	env.nuser = 0;
+	Matrix pinv;
+	bool have_inverse = false;
+	for (int i = 0; i < 6; i++) {
+		if (!c->a.clip_on[i])
+			continue;
+		if (!have_inverse) {
+			// A singular projection maps everything onto a plane; there is no clipping then
+			if (!invert(c->stacks[1].back(), pinv))
+				return;
+			have_inverse = true;
+		}
+		const float *p = c->a.clip_plane[i];
+		float *q = env.user[env.nuser++];
+		for (int j = 0; j < 4; j++) {
+			float s = 0;
+			for (int k = 0; k < 4; k++)
+				s += p[k] * pinv.m[j * 4 + k];
+			q[j] = s;
+		}
+	}
+}
+
 // Vertices as glBegin's mode puts them together
 void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 {
@@ -1212,6 +1293,7 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 	Env env;
 	if (!make_state(c, s, env))
 		return;
+	user_planes(c, env);
 	const bool flat = c->a.shade_model == GL_FLAT;
 	c->out.clear();
 	const Vtx *p[4];
@@ -1470,6 +1552,10 @@ void set_enabled(Context *c, uint32 cap, bool on)
 		a.enabled.insert(cap);
 	else
 		a.enabled.erase(cap);
+	if (cap >= GL_CLIP_PLANE0 && cap < GL_CLIP_PLANE0 + 6) {
+		a.clip_on[cap - GL_CLIP_PLANE0] = on;
+		return;
+	}
 	switch (cap) {
 	case GL_DEPTH_TEST: a.depth_test = on; break;
 	case GL_BLEND: a.blend = on; break;
@@ -1488,7 +1574,6 @@ void set_enabled(Context *c, uint32 cap, bool on)
 		else if (cap == GL_STENCIL_TEST) Missing("the stencil buffer");
 		else if (cap == GL_TEXTURE_1D) Missing("1D textures");
 		else if (cap >= GL_TEXTURE_GEN_S && cap <= GL_TEXTURE_GEN_Q) Missing("texture coordinate generation");
-		else if (cap >= GL_CLIP_PLANE0 && cap < GL_CLIP_PLANE0 + 6) Missing("clip planes");
 		else if (cap == GL_COLOR_LOGIC_OP) Missing("logic ops");
 		break;
 	}
@@ -2085,6 +2170,49 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		st.read_buffer = a[0].u;
 		return 0;
 
+	// User clip planes
+	case F_glClipPlane: {
+		const uint32 i = a[0].u - GL_CLIP_PLANE0;
+		if (i >= 6) {
+			set_error(c, GL_INVALID_ENUM);
+			return 0;
+		}
+		if (!readable(a[1].u, 32))
+			return 0;
+		const uint8 *src = Mac2HostAddr(a[1].u);
+		double eq[4];
+		for (int k = 0; k < 4; k++)
+			eq[k] = bed(src + 8 * k);
+		// The equation is transformed by the inverse of the modelview matrix
+		// now: p' = p M^-1. A singular M leaves it as given.
+		Matrix minv;
+		const bool ok = invert(c->stacks[0].back(), minv);
+		for (int j = 0; j < 4; j++) {
+			double s = 0;
+			for (int k = 0; k < 4; k++)
+				s += eq[k] * (ok ? minv.m[j * 4 + k] : (j == k ? 1 : 0));
+			c->a.clip_plane[i][j] = (float)s;
+		}
+		return 0;
+	}
+	case F_glGetClipPlane: {
+		const uint32 i = a[0].u - GL_CLIP_PLANE0;
+		if (i >= 6) {
+			set_error(c, GL_INVALID_ENUM);
+			return 0;
+		}
+		if (!readable(a[1].u, 32))
+			return 0;
+		for (int k = 0; k < 4; k++) {
+			const double x = c->a.clip_plane[i][k];
+			uint64 bits;
+			memcpy(&bits, &x, 8);
+			WriteMacInt32(a[1].u + 8 * k, (uint32)(bits >> 32));
+			WriteMacInt32(a[1].u + 8 * k + 4, (uint32)bits);
+		}
+		return 0;
+	}
+
 	// Fragments
 	case F_glEnable: case F_glDisable:
 		set_enabled(c, a[0].u, f == F_glEnable);
@@ -2396,7 +2524,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glLightModelf: case F_glLightModelfv: case F_glLightModeli: case F_glLightModeliv:
 	case F_glMaterialf: case F_glMaterialfv: case F_glMateriali: case F_glMaterialiv: case F_glColorMaterial:
 	case F_glTexGend: case F_glTexGendv: case F_glTexGenf: case F_glTexGenfv: case F_glTexGeni: case F_glTexGeniv:
-	case F_glClipPlane: case F_glStencilFunc: case F_glStencilMask: case F_glStencilOp:
+	case F_glStencilFunc: case F_glStencilMask: case F_glStencilOp:
 	case F_glLineStipple: case F_glPolygonStipple: case F_glLogicOp: case F_glIndexMask:
 	case F_glPixelTransferf: case F_glPixelTransferi: case F_glPixelZoom:
 	case F_glPixelMapfv: case F_glPixelMapuiv: case F_glPixelMapusv:
