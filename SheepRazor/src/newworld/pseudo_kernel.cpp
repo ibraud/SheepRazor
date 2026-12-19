@@ -915,7 +915,15 @@ static void schedule(powerpc_registers *r)
 			deliver_swi(r);
 			return;
 		}
-		Delay_usec(200);
+		// Sleep no longer than blue's delay has left, so the wake-up is
+		// on time; 200 us at most, as a poll for the other tasks.
+		uint64 wait_us = 200;
+		if (pk_blue_due > now) {
+			const uint64 left = (pk_blue_due - now) * 1000000 / tps;
+			if (left < wait_us)
+				wait_us = left ? left : 1;
+		}
+		Delay_usec(wait_us);
 	}
 }
 
