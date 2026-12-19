@@ -34,9 +34,99 @@
 #define PPC_ALTIVEC_SAT_NEON 0
 #endif
 
+// SSE2 is the x86-64 baseline; 32-bit builds take it only with -msse2
+#if !PPC_ALTIVEC_SAT_NEON && defined(__SSE2__)
+#include <emmintrin.h>
+#define PPC_ALTIVEC_SAT_SSE2 1
+#else
+#define PPC_ALTIVEC_SAT_SSE2 0
+#endif
+
+#define PPC_ALTIVEC_SAT_SIMD (PPC_ALTIVEC_SAT_NEON || PPC_ALTIVEC_SAT_SSE2)
+
 namespace altivec_sat {
 
 typedef bool (*fn_t)(uint8 *d, const uint8 *a, const uint8 *b);
+
+#if PPC_ALTIVEC_SAT_SSE2
+// SSE2 has the saturating 8- and 16-bit forms. The 32-bit ones are worked
+// out from the wrapping result: an overflowing lane takes its saturated
+// value. Either way the lanes are compared with the wrapping result (below).
+static inline bool sse2_store_sat(uint8 *d, __m128i s, __m128i w)
+{
+	_mm_storeu_si128((__m128i *)d, s);
+	return _mm_movemask_epi8(_mm_cmpeq_epi8(s, w)) != 0xffff;
+}
+
+#define SAT_SSE2_FN(NAME, QOP, WOP)										\
+static bool NAME(uint8 *d, const uint8 *a, const uint8 *b)				\
+{																		\
+	const __m128i va = _mm_loadu_si128((const __m128i *)a);				\
+	const __m128i vb = _mm_loadu_si128((const __m128i *)b);				\
+	return sse2_store_sat(d, QOP(va, vb), WOP(va, vb));					\
+}
+
+SAT_SSE2_FN(u8_add,  _mm_adds_epu8,  _mm_add_epi8)
+SAT_SSE2_FN(s8_add,  _mm_adds_epi8,  _mm_add_epi8)
+SAT_SSE2_FN(u16_add, _mm_adds_epu16, _mm_add_epi16)
+SAT_SSE2_FN(s16_add, _mm_adds_epi16, _mm_add_epi16)
+SAT_SSE2_FN(u8_sub,  _mm_subs_epu8,  _mm_sub_epi8)
+SAT_SSE2_FN(s8_sub,  _mm_subs_epi8,  _mm_sub_epi8)
+SAT_SSE2_FN(u16_sub, _mm_subs_epu16, _mm_sub_epi16)
+SAT_SSE2_FN(s16_sub, _mm_subs_epi16, _mm_sub_epi16)
+#undef SAT_SSE2_FN
+
+// Signed 32-bit overflow: the saturated value is 0x7fffffff for a
+// non-negative a, 0x80000000 for a negative one; ovf is all ones where it
+// overflowed
+static inline __m128i sse2_s32_clamp(__m128i a, __m128i s, __m128i ovf)
+{
+	const __m128i sat = _mm_xor_si128(_mm_srai_epi32(a, 31), _mm_set1_epi32(0x7fffffff));
+	return _mm_or_si128(_mm_and_si128(ovf, sat), _mm_andnot_si128(ovf, s));
+}
+
+static bool u32_add(uint8 *d, const uint8 *a, const uint8 *b)
+{
+	const __m128i va = _mm_loadu_si128((const __m128i *)a);
+	const __m128i vb = _mm_loadu_si128((const __m128i *)b);
+	const __m128i flip = _mm_set1_epi32((int)0x80000000u);
+	const __m128i s = _mm_add_epi32(va, vb);
+	// the sum wrapped: s <u a
+	const __m128i ovf = _mm_cmplt_epi32(_mm_xor_si128(s, flip), _mm_xor_si128(va, flip));
+	return sse2_store_sat(d, _mm_or_si128(s, ovf), s);
+}
+
+static bool s32_add(uint8 *d, const uint8 *a, const uint8 *b)
+{
+	const __m128i va = _mm_loadu_si128((const __m128i *)a);
+	const __m128i vb = _mm_loadu_si128((const __m128i *)b);
+	const __m128i s = _mm_add_epi32(va, vb);
+	// both operands' signs are the same and the sum's is not
+	const __m128i ovf = _mm_srai_epi32(_mm_and_si128(_mm_xor_si128(va, s), _mm_xor_si128(vb, s)), 31);
+	return sse2_store_sat(d, sse2_s32_clamp(va, s, ovf), s);
+}
+
+static bool u32_sub(uint8 *d, const uint8 *a, const uint8 *b)
+{
+	const __m128i va = _mm_loadu_si128((const __m128i *)a);
+	const __m128i vb = _mm_loadu_si128((const __m128i *)b);
+	const __m128i flip = _mm_set1_epi32((int)0x80000000u);
+	const __m128i s = _mm_sub_epi32(va, vb);
+	// a <u b: the difference wrapped, and the result is 0
+	const __m128i ovf = _mm_cmplt_epi32(_mm_xor_si128(va, flip), _mm_xor_si128(vb, flip));
+	return sse2_store_sat(d, _mm_andnot_si128(ovf, s), s);
+}
+
+static bool s32_sub(uint8 *d, const uint8 *a, const uint8 *b)
+{
+	const __m128i va = _mm_loadu_si128((const __m128i *)a);
+	const __m128i vb = _mm_loadu_si128((const __m128i *)b);
+	const __m128i s = _mm_sub_epi32(va, vb);
+	// a and b have different signs, and the difference's is not a's
+	const __m128i ovf = _mm_srai_epi32(_mm_and_si128(_mm_xor_si128(va, vb), _mm_xor_si128(va, s)), 31);
+	return sse2_store_sat(d, sse2_s32_clamp(va, s, ovf), s);
+}
+#endif
 
 #if PPC_ALTIVEC_SAT_NEON
 // NAME(d, a, b): d = a OP b elementwise with saturation; true if any saturated
