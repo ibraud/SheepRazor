@@ -107,7 +107,7 @@ class isa_bench_cpu : public sheepshaver_cpu {
 	};
 	uint32 code, cr_a, ci_a, cnt_a, z_a, buf_a;
 	bool jit_avail;
-	item items[32];
+	item items[48];
 	int n_items;
 	uint32 pc_;
 
@@ -392,6 +392,15 @@ public:
 		add_op("op-vaddfp-nan", true, false, vaddfp);
 		add_op("op-vmaddfp", false, false, vmaddfp);
 		add_op("op-vmaddfp-nan", true, false, vmaddfp);
+		// The multiply-sums: vA and vB's elements, summed into vC
+		g_va vmsumubm = { 36 }, vmsummbm = { 37 }, vmsumuhm = { 38 }, vmsumuhs = { 39 };
+		g_va vmsumshm = { 40 }, vmsumshs = { 41 };
+		add_op("op-vmsumubm", false, false, vmsumubm);
+		add_op("op-vmsummbm", false, false, vmsummbm);
+		add_op("op-vmsumuhm", false, false, vmsumuhm);
+		add_op("op-vmsumuhs", false, false, vmsumuhs);
+		add_op("op-vmsumshm", false, false, vmsumshm);
+		add_op("op-vmsumshs", false, false, vmsumshs);
 		add_op("op-vcmpgtfp", false, false, vcmp);
 		add_op("op-vcmpgtfp.", false, false, vcmpr);
 		add_op("op-vadduwm", false, false, vadduwm);
