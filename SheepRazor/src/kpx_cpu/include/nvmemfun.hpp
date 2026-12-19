@@ -2,6 +2,7 @@
  *  nvmemfun.hpp - Non-virtual member function wrappers
  *
  *  Kheperix (C) 2003 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -101,7 +102,7 @@ class nv_mem_fun1_t : public std::binary_function<T, A, R> {
 	pf_t pf;
 public:
 	nv_mem_fun1_t(pmf_t pmf) : pf(nv_mem_fun_of<pmf_t, pf_t>(pmf)) {
-	#ifdef __MINGW32__
+	#if defined(__MINGW32__) && !defined(__MINGW64__)
 		init_func();				
 	#endif
 	}
@@ -211,7 +212,16 @@ private:
 	
 public:
 
-	default_call_conv_pf_t default_call_conv_ptr() const { return (default_call_conv_pf_t) do_convention_call_instance_copy; }
+	default_call_conv_pf_t default_call_conv_ptr() const {
+	#ifdef __MINGW64__
+		// x86-64 has one calling convention, so pf is called directly. (The
+		// thunk's size scan stopped at the jmp's first byte and dropped its
+		// ModRM byte.)
+		return (default_call_conv_pf_t) pf;
+	#else
+		return (default_call_conv_pf_t) do_convention_call_instance_copy;
+	#endif
+	}
 	
 	#else 
 

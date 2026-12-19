@@ -1,1129 +1,598 @@
-# Plan: SheepShaver with seamless windows
+# Plan: SheepRazor
 
-Goal: a SheepShaver fork where classic Mac OS windows appear on the host
-desktop as individual windows, with no emulator frame and no guest desktop,
-in the manner of the Classic environment in early Mac OS X.
+The full log up to this rewrite, with every measurement and session note,
+is in git history: `git show 527f7d1e:PLAN.md`.
 
-Requirements (from the project owner):
+Dated entries here are kept to a few lines. Measurements and run-by-run
+detail go in pull request bodies and commit messages.
 
-- Works on every host platform SheepShaver runs on, not macOS alone.
-- Guest windows are not wrapped in host title bars or borders. They keep the
-  classic Mac OS decorations the guest draws.
-- The functions of those decorations (close, zoom, collapse, drag, grow) map
-  to the host's equivalent behaviour, or to a similar built-in behaviour
-  where the host has no equivalent.
-- Every window has its own backing store, or appears to. A guest-side system
-  extension is acceptable to achieve this.
-- SDL3 if SDL is used at all.
-- Guest target is Mac OS 9.0.4. Mac OS 8.6 and older are later milestones.
-- Host order: get it working on macOS first, then expand to Windows, then
-  Haiku. Linux follows from the shared SDL3 front end.
-- All windows may belong to the one SheepShaver Dock or taskbar entry at
-  first. Later, each guest application should appear as its own host
-  application owning its windows.
+Goal: a SheepShaver fork in which classic Mac OS windows appear on the host
+desktop as host windows, with no emulator frame and no guest desktop, as
+the Classic environment did in early Mac OS X. Guest windows keep the
+decorations the guest draws, and their functions (close, zoom, collapse,
+drag, grow) map to the host's. It works on every host SheepShaver runs on.
+The owner's other requirements are under "Decisions".
 
-Status (2026-12-07): phase 0 under way. Section 1 findings come from reading
-the three source trees on that date.
-
-| Phase 0 item | State |
-|---|---|
-| Upstream merged with history, GPL-2.0 licence | done |
-| macOS arm64 build against SDL3 | done |
-| Mac OS 9.0.4 installed and booting from a disk image on macOS | done |
-| Scripted control channel (`testctl`) for unattended tests | done |
-| Windows build with MinGW and SDL3 | parked at the owner's request until macOS works. State: `SheepShaver.exe` builds with MSYS2 MINGW32 (installed through scoop) and SDL's own SDL3 MinGW package, since MSYS2 no longer ships 32-bit SDL. It starts, but booting the guest there is unverified. Source, build and a test VM are on the test machine. |
-| SDL3 window capability check (`tools/sdlcap`) | macOS done: borderless, transparent, shaped, placed, raised without activating, minimised and restored all work with SDL 3.4.22. Restacking below a sibling is not in SDL3 and needs a shim. Click pass-through outside the shape not yet checked. Windows not run. |
-| Guest extension toolchain | not started |
-| Performance baseline | first figure: guest at 3440 x 1440, 32-bit, no JIT, idle Finder in seamless mode uses about 20% of one core on the development Mac |
-| M1 overlay mode on macOS | working; see M1 below |
-
-Known issue: the guest froze once at the first-run Setup Assistant, right
-after scripted key events were sent. Not reproduced since; key injection
-needs a closer look before tests rely on it.
-
-## 1. Findings that shape the plan
-
-### Base tree
-
-| | cebix/macemu (`0fc600a`) | kanjitalk755/macemu (`cd4d150`) |
-|---|---|---|
-| SheepShaver on arm64 | none (no arm64 code under `SheepShaver/`) | yes, interpreter only (no JIT) |
-| macOS Xcode project | 32-bit only (`ARCHS_STANDARD_32_BIT`, target 10.6) | `x86_64 arm64`, targets 10.7 and 10.13 |
-| SDL | 1 or 2 | 2 by default, 3 optional |
-| Transparency prior art | none | `VIDEO_CHROMAKEY` mode in `video_sdl3.cpp` |
-
-The development machine is arm64 on macOS 27.2, so cebix's SheepShaver cannot
-be built here as it stands. cebix's own README points to kanjitalk755 as the
-more current tree. **Decided: fork kanjitalk755/macemu and keep cebix as a second remote.**
-
-### Prior art
-
-- **zydeco/macemu, branch `rootless`** (last commit 2024-03-05). Basilisk II
-  only, on SDL2. One transparent, borderless, screen-sized window with a mask
-  rebuilt every tick; clicks outside the mask are not sent to the guest.
-  - Transparent area = the visible region of the guest's desktop port, which
-    is the desktop minus every window. This also hides desktop icons.
-  - Opaque additions: menu bar, open menus (from the menu save area), cursor,
-    and drag outlines (by patching `PaintRgn` and `DragGrayRgn`).
-  - It needs a 68k stub to walk the process list, private Process Manager
-    entry offsets, and the Process Manager's `lmem` resource to find the front
-    process's saved low memory. These are the parts most tied to System 7.
-  - Core is `BasiliskII/src/SDL/video_rootless.cpp` (540 lines), with hooks in
-    `video_sdl2.cpp`, `emul_op.cpp`, `video.cpp` and `utils_macosx.mm`.
-- **kanjitalk755 `VIDEO_CHROMAKEY`**. Derived from the above but simpler: any
-  pixel equal to a key colour is transparent. SDL3 only, off by default. The
-  SheepShaver Xcode project does not build `video_sdl3.cpp`, and the code
-  calls `ADBGetPosition`, which SheepShaver's `adb.cpp` does not have. It is
-  not usable for SheepShaver without porting.
-- Neither covers SheepShaver or gives one host window per guest window.
+## Architecture
 
 ### The hard constraint
 
-Classic Mac OS has no per-window backing store. Every application draws only
-the visible parts of its windows into one shared framebuffer. Pixels hidden
-behind another guest window do not exist anywhere. Left alone, a host window
-could only be a masked view of that framebuffer, with holes wherever another
-guest window covers it. Section 2, "Backing store", is how the plan removes
-this limit.
+Classic Mac OS has no per-window backing store. Applications draw only the
+visible parts of their windows into one shared frame buffer, and covered
+pixels exist nowhere. The guest decides where a click lands from its own
+geometry. So:
 
-Two rules hold even with a backing store, because the guest decides which
-window a click lands on from its own positions and stacking:
-
-- A guest window's host position equals its guest position, so the guest
-  screen is the size of the host display. Host-initiated moves and resizes
-  are forwarded to the guest.
-- Guest stacking follows host stacking. Raising a window on the host raises
-  it in the guest.
-
-Moving a single guest window to another virtual desktop cannot be made
-coherent, because the guest still treats it as on screen.
-
-### Hook points in the existing code
-
-- Frame presentation and input: `BasiliskII/src/SDL/video_sdl2.cpp`, shared by
-  SheepShaver. Mouse goes in through `ADBMouseMoved` and `ADBMouseDown`.
-- SheepShaver's platform video contract is small: `VideoInit`, `VideoExit`,
-  `VideoVBL`, `VideoInstallAccel`, `VideoQuitFullScreen`, `video_mode_change`,
-  `video_set_palette`, `video_set_gamma`, `video_set_cursor`,
-  `video_can_change_cursor` and `video_set_dirty_area`.
-- Per-tick hook: `OP_IRQ` in `SheepRazor/src/emul_op.cpp` runs
-  `NATIVE_VIDEO_VBL` 60 times a second.
-- Calling the guest: `Execute68kTrap`, `Execute68k`, and `CallMacOS*` with
-  `FindLibSymbol` for native InterfaceLib routines.
-- Patching the guest: `rsrc_patches.cpp` (resources as they load),
-  `PatchNativeResourceManager` (native transition vectors), and the `NATIVE_*`
-  thunk table in `thunks.h`.
-- The emulator currently knows nothing about the guest Window Manager.
-
-## 2. Design
+- A guest window's host position equals its guest position, and each guest
+  display is the size of a host display (see "Display changes").
+- Guest stacking follows host stacking: a raise on the host is forwarded to
+  the guest.
+- A single guest window cannot be moved coherently to another virtual
+  desktop, because the guest still treats it as on screen.
 
 ### Where window geometry comes from
 
-Three options were compared.
+The host reads the Window Manager's layer tree straight from guest memory
+at each tick (`seamless.cpp`), with no guest code. This was chosen over
+trap patches and a guest agent after the phase 1 spike (2026-12-07).
+`tools/guestwin/guestwin.py` reads the same tree; its fixture is
+`tools/guestwin/fixtures/os904-finder-stickies.json`. Verified on 9.0.4
+only:
 
-1. **Host reads guest memory each tick** (the zydeco approach). No guest code.
-   Relies on private Layer Manager and Process Manager layouts that were
-   worked out for the 68k systems Basilisk II runs. Whether they hold on
-   Mac OS 8.5 to 9.0.4 is unknown; my assumption is that they changed, and
-   the spike tests it. Reading at interrupt time can catch a region
-   mid-update.
-2. **Host-installed trap patches** on the Window Manager routines that change
-   geometry or order. Event-driven and runs at safe times. Whether native
-   callers in 8.5+ always go through patchable entry points is unverified.
-3. **Guest-side agent** (code the host injects into the system heap, run from
-   an event-loop hook) that uses public Toolbox calls and reports through a
-   new `NATIVE_SEAMLESS_*` thunk. Most robust across OS versions, most work.
-
-**Decision, revised after the phase 1 spike: option 1 for Mac OS 9.0.4.**
-The host reads the Window Manager's layer tree directly, for both overlay and
-per-window mode. It needs no guest code, and the spike showed it gives every
-application's windows, in stacking order, with exact shapes and titles. The
-guest extension is kept for the real backing store (layer 2) and for older
-guests whose structures differ.
-
-What the spike established on 9.0.4 (tool: `tools/guestwin/guestwin.py`,
-sample: `tools/guestwin/fixtures/os904-finder-stickies.json`):
-
-- Low memory `0x0A90` always points at a layer: either the layer holding all
-  application layers or the current application's own layer. Following
-  parent pointers from it reaches the root. `WindowList` (`0x9D6`) is not
-  usable for this; it changes with the running process and usually points
-  at a plain window.
-- Tree shape: root layer, then a layer of system and floating windows
-  (Control Strip), then a layer holding one layer per application, front
-  application first. Children run front to back.
+- Low memory `0x0A90` points at a layer: the one holding all application
+  layers, or the current application's own. Parent pointers lead to the
+  root.
+- The tree: the root; the layer of system and floating windows (Control
+  Strip); then a layer holding one layer per application, front application
+  first. Children run front to back.
 - Record offsets: `+0x4A` int16 `0xDEAD` marks a layer; `+0x6C` windowKind
-  (layers and some windows both use 8, so it cannot tell them apart);
-  `+0x6E` visible; `+0x6F` hilited; `+0x72` structure region handle; `+0x76`
-  content region handle; `+0x82` parent (layers); `+0x86` title handle
-  (windows); `+0x90` next sibling; `+0x94` first child (layers).
-- Regions are ordinary QuickDraw regions and include each window's drop
-  shadow. A layer's structure region is the union of its visible children,
-  so the root layer's region is the union of all visible windows.
-- Menus are not windows: the tree is unchanged while a menu is open.
-- `CurApName` (`0x910`) names the running process, not the front one, so it
-  cannot be used to find the front application.
-- Bringing another application forward moves its layer to the front of the
-  application layers; its windows keep their order.
-- Hiding an application clears the visible flag of its layer and empties
-  its windows' regions. The windows' own visible flags stay set, so the
-  layer's flag is the one to test.
-- Open menus are found through the handle at low memory `0xB5C`: the first
-  word is the offset of the innermost open menu's entry (0 when no menu is
-  open), entries are 28 bytes starting at offset 28, and each begins with
-  the menu's rectangle.
+  (8 for layers and for some windows alike); `+0x6E` visible; `+0x6F`
+  hilited; `+0x72` structure region; `+0x76` content region; `+0x82` parent
+  (layers); `+0x86` title handle (windows); `+0x90` next sibling; `+0x94`
+  first child (layers).
+- Regions include the drop shadow. A layer's structure region is the union
+  of its visible children.
+- A hidden application clears its layer's visible flag and empties its
+  windows' regions; the windows' own flags stay set, so test the layer's.
+- Menus are not windows. The handle at `0xB5C` lists the open menus: its
+  first word is the innermost one's offset (0 when none), and entries are
+  28 bytes from offset 28, each starting with the menu's rectangle.
+- Unusable: `WindowList` (`0x9D6`) follows the running process, and
+  `CurApName` (`0x910`) names the running process, not the front one.
+- `MBarHeight` (`0x0BAA`) is swapped per process, so a read at the tick gets
+  whichever process is current.
 
 ### Backing store
 
-Two layers. The first guarantees the appearance for every application. The
-second makes it real where the application allows it.
+**Layer 1 (built): pixels the host keeps.** Each host window has a buffer
+of its guest window's size. Visible parts are copied in from the frame
+buffer; covered parts keep the last pixels seen there. With position and
+stacking in step, a covered part is covered on the host too, so stale
+pixels show only where the host shows a window on its own (Mission
+Control, thumbnails, minimise animations). It needs no guest code.
 
-**Layer 1: host-side retained pixels (always on).**
-The host keeps a full-size pixel buffer for each guest window. The parts
-currently visible in the guest are copied in live from the framebuffer. The
-parts hidden behind another guest window keep the last pixels seen there.
-Each host window is shaped to the window's whole structure region and drawn
-from this buffer, so it never has holes.
+**Layer 2 (research, M3): a guest extension, working name "Seamless
+Enabler".** It gives each window an offscreen port, makes the Window
+Manager treat every window as unobscured, and talks to the host through a
+`NATIVE_SEAMLESS_*` thunk. An application that draws straight to the screen
+drops back to layer 1, remembered per application. Layer 1 stays
+underneath in any case.
 
-- With position and stacking kept in sync, hidden parts are normally also
-  hidden on the host, so the staleness is not seen in ordinary use.
-- It is seen when the host shows whole windows apart from each other:
-  Mission Control, Alt-Tab and taskbar thumbnails, minimise animations, and
-  during a host-driven drag. There the hidden parts show old content until
-  the guest redraws.
-- Needs no guest code and works for every application.
+### What the overlay shows
 
-**Layer 2: real per-window buffers through a guest extension.**
-A system extension (working name "Seamless Enabler") loaded at guest startup:
+One transparent, borderless window per display. In `screen seamless`
+(per-window mode) it carries the guest menu bar while the emulator is
+active, open menus, drag outlines, and changed pixels while the button is
+down or a menu is open (so pop-ups nobody announces, such as Control Strip
+menus, show). The desktop port's visible region stays transparent, which
+hides the desktop pattern and icons. In `screen seamless/overlay` (M1)
+everything but the desktop shows in the overlay. The idea is from zydeco's
+rootless mode for Basilisk II (README, "Origin").
 
-- gives each window an offscreen pixel buffer and points the window's
-  drawing port at it instead of the screen;
-- (window geometry itself comes from host reads, not from the extension);
-- makes the Window Manager treat every window as unobscured, so applications
-  draw their whole content and no update events come from overlap;
-- redirects the drawing of window frames into the same buffer;
-- takes host requests (move, size, select, collapse, close) through a new
-  `NATIVE_SEAMLESS_*` thunk;
-- shares each buffer with the host without copying, the way the framebuffer
-  is shared today.
+**Menu bar.** On macOS the guest menu bar covers the host's, as Classic's
+did. The guest screen starts below the top of the display by the
+difference in menu-bar heights, so both end on the same row. The rows
+above are black, and a click there goes to the guest menu bar. On Windows
+the guest screen fills the work area.
 
-The real framebuffer then carries only what is not a window: menus, drag
-outlines and software that writes to the screen directly. It becomes the
-overlay.
+**Desktop mode** (Ctrl-F2; testctl `desktop on|off`) shows the whole guest
+screen in a full-screen Space on macOS. Host windows made meanwhile are
+held back (`HostWin::held`). For 90 ticks after it ends a change in host
+order is not taken for a raise. Leaving the Space is asked again every 3 s
+until done. On a display with a camera housing the Space starts below it.
+Seamless mode keeps the guest screen at the display's full height; in the
+Space, desktop mode the user turned on switches the guest to the Space's
+size through the display-follow path, and back on leaving
+(`seamless::LayoutFollows`, `seamless::SpaceLayout`). Program mode, and
+desktop mode for a program that has the screen, keep the guest's size,
+shown scaled. What the overlay shows, its shape and the pointer go by the
+rows above the guest screen that fit the window as it is
+(`seamless_rows`), and the pointer goes through SDL's scaling and bands
+(`seamless::OverlayToGuest`).
 
-Per-window fallback: if the framebuffer changes inside a redirected window's
-area, that application is drawing directly to the screen. The window drops to
-layer 1, and the choice is remembered per application.
-
-**How sure this is.** Layer 1 is ordinary engineering. Layer 2 is research. I
-know of no existing implementation for classic Mac OS, and it depends on
-Window Manager and QuickDraw internals in 9.0.4 that I have not examined.
-The expected outcome is that well-behaved applications work and some do not,
-which is why layer 1 stays underneath. Phase 1 builds a one-window prototype
-before the rest of the design is committed.
-
-The extension is built from source in this repository with a classic Mac OS
-toolchain (candidates: Retro68, or MPW run inside the guest); phase 0 picks
-one. It is delivered to the guest through the existing host-directory volume
-or injected by the emulator at boot, to be decided in phase 1.
-
-### What is opaque and what is not
-
-This is the recipe for overlay mode. In per-window mode the residual overlay
-starts fully transparent and uses only steps 3 and 4, since windows are
-drawn by their own host windows.
-
-The mask is built in this order.
-
-1. Start fully opaque, then make the desktop port's visible region
-   transparent. This removes the desktop pattern and desktop icons without
-   needing to recognise either.
-2. Add the menu bar rectangle, only while the emulator is the active host
-   application. (In M1 the menu bar is part of the overlay; from M2 it is a
-   window of its own.)
-3. Add open menus, the drag outline and the cursor, each found explicitly as
-   zydeco does.
-4. Add a generic fallback for drawing nobody announced: areas inside the
-   desktop region that the video driver reports as changed while the mouse
-   button is down or a menu is open. The exact rule is an M1 design item.
-
-No key colour or special desktop pattern is required, so the user does not
-have to configure the guest. A "show guest desktop" toggle is the escape
-hatch for software that draws straight to the screen.
-
-### Menu bar and desktop
-
-- The guest menu bar is a host window of its own, shown at the top of the
-  screen while a guest window has focus. On macOS it covers the host menu
-  bar, as Classic did; notched displays need the guest screen to start below
-  the notch. On Windows and Linux it sits at the top edge of the work area.
-- The Finder desktop and its icons are hidden in seamless mode. Disks stay
-  reachable through Finder windows.
-
-### Decoration functions
-
-The guest draws every title bar and control. Clicks on them go to the guest
-unchanged, so each control first does what it always did. The host side then
-mirrors or replaces the result:
-
-| Guest control | Guest does | Host mapping |
-|---|---|---|
-| Close box | Closes the window | Host window is destroyed. A host close request (taskbar, Alt-F4, Mission Control) is forwarded as a close-box click. |
-| Collapse box, or double-click on title bar | WindowShade to the title bar | Minimise to the Dock, taskbar or Deskbar instead; restoring from the host expands it. |
-| Zoom box | Toggles user and standard size | Guest behaviour kept; the standard size is limited to the host work area so it clears the Dock or taskbar. A host maximise request is forwarded as a zoom. |
-| Title bar drag | Outline drag, then `MoveWindow` | Phase A: guest drag as is. Phase B: the host's own interactive move runs, with snapping, and the final position is sent to the guest. |
-| Grow box | Outline resize, then `SizeWindow` | Same two phases as drag. |
-| Click on an inactive window | `SelectWindow` | Host window is raised and focused; host activation is forwarded as a click or `SelectWindow`. |
-| Application switch | Process Manager brings a layer forward | All of that application's host windows are raised together. |
-| Host focus leaves the guest | Nothing; the front window still draws as active | Menu bar window hides. Whether to make the guest draw its windows inactive is a phase 1 question. |
-
-Which guest calls exist for the forwarded actions on each OS version, and
-whether phase B is achievable without visible glitches, is settled in the
-phase 1 spike. Each row has a guest-only fallback if host mapping fails.
+**`autodesktop`** (default true, `seamless::AutoDesktop`, constants in
+`seamless.h`) enters desktop mode after the guest menu bar has been hidden
+(`MBarHeight` 0, no menu open) for 30 ticks, and leaves after it has been
+back for 90, only if it was the one that entered. Runs of 6 ticks or less
+are ignored, because `MBarHeight` is per process.
 
 ### Host architecture
 
-Cross-platform support decides the structure: as little per-platform code as
-possible, with SDL carrying the windowing.
+- `SheepRazor/src/seamless/`: the platform-neutral core (tree reading,
+  region decoding, masks, `AutoDesktop`), with unit tests in
+  `tests/seamless/run.sh`. `seamless_host.cpp` is the SDL3 host side.
+  `MacOSX/utils_macosx.mm` and `Windows/seamless_windows.cpp` are the
+  platform shims. Guest state is captured on the emulation thread and
+  handed on as a snapshot.
+- Everything sits behind `ENABLE_SEAMLESS` and `screen seamless`, in new
+  files where possible, to keep upstream merges cheap.
+- The source folder was renamed from `SheepShaver/` to `SheepRazor/`
+  (74d93b12). Upstream merges need `merge.directoryRenames=true`, and
+  patches for upstream must be made on its layout. The Xcode project,
+  scheme and entitlements keep their old names.
 
-- **Core** in `SheepRazor/src/seamless/`, platform-neutral and unit-tested:
-  guest window snapshot, QuickDraw region decoding, mask building, diffing,
-  and the decoration mapping rules.
-- **Front-end interface** between the core and the host: create, destroy,
-  shape, place, restack and update a window, and deliver input and window
-  requests back. It passes plain data (a snapshot plus shared pixel buffers)
-  so that a front end can later live in a separate process. That is what
-  per-application Dock and taskbar entries will need.
-- **SDL3 front end** for macOS, Windows and Linux: one borderless, shaped
-  window per guest window, one for the menu bar, and a transparent overlay.
-  SDL2 and SDL1 paths are not extended. The macOS Xcode project builds
-  SheepShaver against SDL2 today, so moving it to SDL3 is phase 0 work.
-- **Haiku.** Tier 2, on x86-64. The host is your fork of Haiku itself (Mac
-  hardware support, hardware-accelerated OpenGL), so SheepShaver has to be
-  ported to it: the tree's `SheepRazor/src/BeOS` is the old PowerPC-only
-  port and nothing under `SheepRazor/` mentions Haiku. The planned route is
-  the Unix build with the SDL3 front end, with a small Interface Kit shim
-  where SDL3's Haiku support falls short. Both are unverified until M5.
-- **Capabilities needed from SDL3 or a shim**, all unverified until phase 0:
-  - borderless windows with per-window shapes and transparency;
-  - absolute positioning;
-  - input pass-through outside the shape;
-  - placing a window directly below a given sibling. I believe SDL offers
-    only "raise", so this probably needs a shim on every host; check first;
-  - showing a window without activating it;
-  - keeping helper windows (menu bar, overlay) out of the taskbar and
-    window switcher;
-  - minimise and restore;
-  - dozens of windows, each with its own renderer, at acceptable speed.
-- **Platform shims**, small and only where SDL3 falls short: window levels
-  and menu-bar covering on macOS (`utils_macosx.mm` already holds this kind
-  of code), taskbar grouping and extended styles on Windows, window-manager
-  hints on X11.
-- Guest state is captured on the emulation thread and handed to the UI
-  thread as an immutable snapshot.
-- Everything sits behind `ENABLE_SEAMLESS` and a `screen seamless` pref, in
-  new files where possible, so upstream merges stay cheap.
+**Host windows.** One borderless SDL window per guest window, titled with
+its guest title (MacRoman to UTF-8) and clipped to its display.
+
+- Every window has an SDL shape (`HostShape()`). SDL sets mouse
+  pass-through from the shape on each mouse move, and clears it on a window
+  without one. On macOS the shape decides hit-testing only and the pixels'
+  alpha decides what shows; on Windows the shape is the window region and
+  decides both.
+- `SeamlessPool` wraps each tick's seamless work in a release pool on
+  macOS. Without it, closed host windows stayed alive.
+- Host order is read (`seamless_window_ranks`) every 6 ticks, and every 60
+  after 10 s with no input, activation change or restack.
+- A host raise is forwarded only within 60 ticks of the emulator's
+  activation; while it is active, the guest orders the windows. If the
+  guest refuses a raise (a modal dialog is up), the host window is put
+  back.
+
+**Calls into the guest.**
+
+- A routine chained into `jGNEFilter` (`0x29A`) is one emulator opcode,
+  `OP_SEAMLESS_GNE`. There, inside the application fetching an event and
+  with the filter's registers, the host calls `GetCurrentProcess`,
+  `SetFrontProcess`, `SelectWindow` and Display Manager routines.
+- `OP_SEAMLESS_WNE`, ahead of `WaitNextEvent` (`A860`), limits the front
+  application's sleep to 3 ticks, or 1 while the pointer has moved in the
+  last 15. Programs that draw their own pointer on null events (Kid Pix)
+  need it. Window mode installs this routine alone, with the same wait,
+  and there it only cuts the sleep to 1 tick while the pointer moves.
+- SysError (`A9C9`) is patched too, and its calls go to `SEAMLESS_LOG`.
+- The hooks go in once windows have been up for 600 ticks, or at the latest
+  7,200 ticks after the tree became readable. Installed during extension
+  loading, they crashed about one boot in six.
+
+**Mouse grab.** Only when a program replaces the system's ADB mouse
+handler (InputSprocket). The grab covers all our windows; Ctrl-F5 lets go.
+
+### Display changes
+
+Guest displays mirror the host displays, in number and size.
+
+- `displays N` (1–4). Without it, macOS gives one guest display per host
+  display at start-up, counted in `VideoInit` before the guest builds its
+  name registry.
+- All guest displays lie on one canvas. Each extra display has its own
+  overlay, frame buffer and depth (six depths, with colour tables).
+- The frame buffers sit in a reserved area (`video.cpp`): 80 MB for the
+  first display and 48 MB for each of three more. The JIT's inline accesses
+  and `sheepshaver_jit_access_valid()` accept that area.
+- On a host display change, `seamless_read_layout` reads the layout; a
+  second interrupt service tells the guest its display changed, and
+  `VideoDisplaySize()` offers the new size through two custom mode IDs used
+  in turn. `seamless_follow_display` moves the guest screen to the display
+  it is on.
+- From the event filter, `seamless_update_displays` places, enables and
+  disables guest displays through the Display Manager, then calls
+  `DMSaveScreenPrefs` so the arrangement survives a restart.
+- The guest's display nodes are made at start-up, so their number is
+  fixed until the guest restarts.
+- `patch_finder_row_bytes` (`video.cpp`): Finder 9.0.4 keeps 13 bits of row
+  bytes (`clrlwi r27,r4,19`), so on rows over 8191 bytes its drag highlight
+  stayed on screen. The patch makes it 14 bits, and only runs while such a
+  display exists.
+
+### Frame presentation
+
+- The redraw thread compares the guest frame with a copy of what was last
+  sent: whole lines first, then 64-pixel boxes in each 64-line band between
+  the first and last changed lines. It runs every `frameskip` refreshes
+  (default 1: 60 a second in window mode, 120 in seamless mode on a display
+  of 100 Hz or more).
+- `QuietCompare` (`video_sdl3.cpp`): after 10 s with no change, no host
+  event and no OpenGL or RAVE picture, the compare runs 15 times a second.
+  Any of those brings back the full rate.
+- OpenGL and RAVE wrap writes into the frame in `VideoFrameWriteBegin()`
+  and `VideoFrameWriteEnd()`, OpenGL's late pictures from `GLVBL()`
+  included. A compare that meets a write waits a tick.
+- Upload and present run on the emulation thread, from `VideoVBL`. On macOS
+  the texture is two IOSurface pixel buffers written in turn
+  (`SS_FRAME_TEXTURE`). Other hosts use `SDL_LockTexture`. On macOS its
+  fresh memory at each lock cost a page fault per page, most of a
+  present's time.
+- In seamless mode the redraw thread wakes the emulation thread to present
+  only when something changed or host events came in.
+- Why: an idle seamless VM went from about 25% of a core to 5–7%.
+  `frameskip 1` costs the Quake III demo about 2 fps against 8, because
+  presents run on the emulation thread (fix 3, under Planned).
+- While the mouse button is held, seamless mode also shows what the guest
+  draws outside its windows (drag outlines). That mask is brought up to
+  date only inside the rectangles the redraw thread found changed
+  (`seamless::MaskRect`), not by a compare of the whole frame at every
+  VBL, which took 14 to 40% of the emulation thread during a drag.
+  `SEAMLESS_DEBUG=dragcheck` checks it against the whole frame. With more
+  than one display the rectangles are those written into the canvas.
+- In seamless mode the copy into the texture applies the mask in the same
+  pass, with no branch in it.
+- Apple's Accelerate (vImage) was measured against these loops on
+  2026-12-12 and not adopted: on one thread it is no faster than a plain
+  loop the compiler makes vector code of, and its larger gains come from
+  using more cores.
+- `SS_FRAME_STATS=1` reports each step (AGENTS.md).
 
 ### Host platforms
 
-| Host | Tier | Fork support today | Seamless plan |
-|---|---|---|---|
-| macOS x86_64, arm64 | 1 | yes | Full. Development starts here. |
-| Windows (MinGW, x86) | 1 | yes | Full. Tested on the Windows 11 machine. |
-| Haiku x86-64 (your fork) | 2 | none; old BeOS PowerPC port only | Full, after a base port of the emulator. Tested after tier 1. |
-| Linux on X11 | 3 | yes | Expected to work through the SDL3 front end; tested when a host is available. |
-| Linux on Wayland | 3 | via SDL | Wayland does not let applications place their own windows. Run through XWayland; native support is unverified. |
-| Legacy X11 driver (`video_x.cpp`) | none | old non-SDL code | Not targeted. |
-
-Windows notes (2026-12-08, MinGW32 build on the Windows 11 machine).
-
-Building there after a `git checkout`: the files in `src/Windows` that
-are symbolic links in the repository come out as one-line text files
-and must be replaced by their targets (`make links` does not cover
-them all).
-
-JIT and structure layout: the Windows Makefile does not build the JIT's
-code templates, it takes `cygwin_precompiled_dyngen/*.hpp`, which have
-offsets into `powerpc_block_info` and `powerpc_cpu` built in. The block
-links added on 2026-12-07 sat in front of `entry_point`, so translated
-code jumped through an empty field to address 0 and the emulator died
-at start with `jit true`. The links and the generation counter are now
-the last members of their structures. Nothing may be added in front of
-existing members of those two structures.
-
-## 3. Milestones
-
-### Phase 0: fork and baseline
-
-- Add remotes `upstream` (kanjitalk755) and `cebix`; merge upstream history
-  into this repository with the whole macemu tree, since SheepShaver symlinks
-  into `BasiliskII/src`.
-- Replace the placeholder `LICENSE` with GPL-2.0. The sources are
-  "version 2 or later", so the fork has to be GPL as well.
-- Guest media: a network share holds a Mac OS 9.0.4 image, a `Mac OS ROM`
-  file and a prepared disk image. They stay on the share and never enter the
-  repository.
-- macOS arm64: build SheepShaver against SDL3 (new Xcode work), with static
-  GMP and MPFR, and boot 9.0.4.
-- Windows: build with MinGW and SDL3 and boot 9.0.4 on the Windows 11
-  machine, driven over SSH. Seeing the result still needs someone at its
-  screen or a screenshot step in the test script.
-- Build and test scripts for macOS and Windows, run locally. There is no CI.
-- SDL3 capability check: a throwaway program that exercises every item in
-  the capability list on macOS and Windows, to fix the list of shims.
-- Choose the toolchain for the guest extension and build a do-nothing
-  extension that loads in 9.0.4.
-- Read the SDL3 video driver end to end, including its `SHEEPSHAVER`
-  branches.
-- Record a performance baseline. arm64 has no JIT, and seamless mode implies
-  a display-sized guest screen.
-
-Exit: unmodified SDL3 builds boot 9.0.4 on macOS and Windows; an empty
-extension loads; the shim list is known.
-
-### Phase 1: guest spike on 9.0.4
-
-- Dump the guest window list with structure and visible regions, owning
-  process, front process and menu state, with Finder, a 68k application, a
-  PowerPC application, a floating palette, a modal dialog and an open menu.
-- Test whether Window Manager patches fire for native callers.
-- Find the guest calls for the decoration table: collapse and expand, zoom,
-  move, size, select, close.
-- **Backing store prototype:** redirect one application window to an
-  offscreen buffer, make it draw while fully covered, and show it in a host
-  window. Try it with the compatibility set in section 4.
-
-- Check whether reading guest structures directly (option 1) works on 9.0.4.
-
-Exit: a go, partial-go or no-go on layer 2 with the reasons written down,
-the geometry source for overlay mode, the extension's hook list, and a
-confirmed or revised decoration table.
-
-### M1: overlay seamless mode (macOS, Windows)
-
-A stepping stone that proves the screen sizing, input mapping and overlay
-that per-window mode reuses.
-
-- Guest screen sized to the host display; resolution follows display changes.
-- One transparent borderless window with the mask from section 2;
-  click-through outside it.
-- Guest cursor shown as the host cursor; absolute mouse mapping.
-- Guest menu bar shown while the guest is active; show-desktop toggle.
-
-Exit: Finder, SimpleText and one PowerPC application usable alongside host
-applications on macOS and Windows.
-
-State on macOS: working as `screen seamless`. Checked with real host mouse
-events: pointer mapping, dragging a guest window, clicks reaching the macOS
-desktop through the hidden guest desktop, one cursor at a time. Guest
-windows, their shadows, the menu bar, open menus and the Control Strip
-show; the guest desktop and its icons do not. Idle load at 3440 x 1440 is
-about 20% of one core.
-
-Not done yet: the cursor is the guest's own drawing rather than a host
-cursor; no show-desktop toggle; no reaction to display changes; depth
-switches untested; the compatibility applications not run. The overlay
-takes the host menu bar's place while the emulator is the active
-application and drops behind other windows when it is not (inherited from
-the existing transparent mode). Unix and Windows makefiles list the new
-source file but have not been built with it.
-
-### M2: one host window per guest window, with retained pixels
-
-- The host reads the guest window tree each tick and creates, moves,
-  reshapes and destroys borderless windows to match. No host title bar or
-  border.
-- Backing store layer 1: each host window is whole, drawn from its retained
-  buffer.
-- Host and guest stacking kept in step in both directions.
-- Menu bar window and residual overlay.
-- Window titles from the guest, so the taskbar, Alt-Tab and Mission Control
-  show real names. All windows belong to the SheepShaver application.
-
-Exit: on macOS and Windows, guest windows are listed individually by the
-host's window switcher, interleave with host windows, and never show holes.
-
-State on macOS: first cut working as `screen seamless` (the single overlay
-of M1 remains as `screen seamless/overlay`). Code:
-`SheepRazor/src/seamless/seamless_host.cpp`. Checked with real host mouse
-events on Finder and Stickies: each guest window is its own host window
-between other applications' windows; a click on a back window activates
-the emulator, the guest raises the window and the host order follows; a
-title bar drag shows the guest's outline and the host window moves on
-release; covered parts of a window keep their last pixels. The overlay now
-carries only the guest menu bar, open menus and drag outlines, and is
-hidden while another application is active.
-
-Also in place:
-- A window the host raises (a click, or without one: tried with an
-  accessibility raise plus activation, which is what the window switcher
-  and Mission Control amount to) is found by reading the real host window
-  order ten times a second. If the guest has not raised it too within
-  three quarters of a second, the guest is asked to, through the event
-  filter hook described below; it followed in about 0.9 s in every trial,
-  without the guest pointer moving. If the hook is not running, a click on
-  a visible part of the window's title bar is used instead. If the guest
-  still does not follow (a modal dialog is up), the host window is put
-  back.
-- Calls into the guest. Seamless mode installs its own routine in the
-  guest's event filter vector (low memory `jGNEFilter`, `0x29A`), five
-  seconds after the window tree first becomes readable, chained to the
-  filter that was there. The routine is one emulator opcode
-  (`OP_SEAMLESS_GNE`), so the host gets control inside whichever
-  application is fetching an event, which is where Window Manager calls
-  are safe. There it learns each application's process serial number
-  (`GetCurrentProcess`), keyed by the application's layer, and carries out
-  requests: `SetFrontProcess` from any application's context, then
-  `SelectWindow` in the owner's. A guest reset clears the hook. This is the
-  basis for the rest of M4 (move, size, hide, close on the host's request)
-  and for the guest side of M3; only window selection uses it so far.
-- Applications that draw their own pointer. Kid Pix draws the stamp under
-  the pointer itself, on null events, and calls `WaitNextEvent` with a
-  sleep of `0x7FFFFFFF` and no mouse region. Under emulation it was woken
-  about three times a second whether or not the pointer moved, so the
-  stamp trailed the host pointer by about 0.6 s (the same in an ordinary
-  1024x768 window, with `idlewait` on or off, at any audio buffer size and
-  with a grabbed mouse: it is not specific to seamless mode). What wakes it
-  on real hardware is not known. Seamless mode now puts a routine ahead of
-  `WaitNextEvent` (trap table entry for `A860`, emulator opcode
-  `OP_SEAMLESS_WNE`) that limits the front application's sleep to 3 ticks,
-  and to 1 tick while the pointer has moved in the last quarter second.
-  Measured stamp lag after that: about 0.05 s. Ordinary windowed mode does
-  not have this yet.
-- The event filter and the `WaitNextEvent` routine are installed once
-  windows have been on screen for ten seconds (the Finder is up), or after
-  two minutes. Installed five seconds after the window tree first became
-  readable, during extension loading, the guest crashed in about one boot
-  in six (emulator SIGSEGV on a jump to `0x61be647c`, or "Finder has
-  unexpectedly quit"). Eight boots since were clean; that is not yet proof.
-- The hook runs guest code (`GetCurrentProcess`) once per application
-  layer, two seconds after first seeing it, and otherwise only to carry
-  out a request.
-- Test scripts: pointer commands on the testctl channel take priority over
-  the host pointer for three seconds, so a script can drive the guest
-  while somebody is using the host.
-- Kid Pix needs a sound output selected in the guest (Sound control panel,
-  Built-in); a system installed with `nosound` has none and Kid Pix's paint
-  program then stops with "Couldn't create a required sound channel".
-- Click-through and SDL. With the emulator in front, clicks on other
-  applications' windows were sometimes taken by our overlay: the user had
-  to click twice to raise a native window, and a drag there started a
-  selection in the guest. Cause: SDL manages a window's "ignores mouse
-  events" setting itself. On every mouse-moved event it sets it from the
-  window's shape (`SDL_SetWindowShape`) at the pointer, and clears it for
-  a window without a shape, so our own setting lasted only until the real
-  pointer moved. Tests that warp the pointer generate no such events and
-  passed throughout; a sweep with posted mouse-moved events showed the
-  overlay wrongly taking the mouse for 4.9 s of about 8 s.
-  Fix: every window has a shape, the size of the window (`HostShape()`).
-  SDL uses the shape twice: its renderer masks what the window shows with
-  the shape as it was when the renderer first presented after the shape
-  was set, and the mouse handling reads the shape as it is now. A
-  one-pixel or all-clear shape therefore made the windows blank.
-  Per-window windows: shape = where the window has pixels, set again
-  whenever that changes. Overlay: set solid, so that it can show anything
-  (drag outlines, menus), left alone for one redraw, then written in
-  place with the mask, which only affects clicks. Writing the mask
-  before that first redraw lost the drag outlines (reported by the user). Our own per-tick setting stays, for the time between
-  mouse-moved events (menu open, button held). After the fix the same
-  sweep shows no wrong time, and the scenario's pixel check passes.
-  A button press that is not over anything the guest shows is also not
-  passed to the guest, whichever window received it.
-  Lesson for tests: move the pointer with posted mouse-moved events
-  (`glide`), not by warping it.
-- Sound hang (not a seamless matter; upstream, arm64). The user played a
-  voice in the Speech control panel and the guest's front application
-  hung, with the pointer and clock still running. In the hung emulator:
-  the audio thread was waiting for the guest to acknowledge an audio
-  interrupt, the audio interrupt flag was clear and the semaphore at 0,
-  so the request had been lost. `atomic_or/and/add` in `main_unix.cpp`
-  rely on a spinlock that exists only where `sysdeps.h` has a
-  test-and-set, which excludes arm64; there they compiled to a plain
-  load/modify/store (checked in the disassembly), so a flag set by the
-  audio thread could be overwritten by the emulation thread clearing
-  another. Now compiler atomics. Not reproduced on demand: six plays
-  worked on both the old and the new build, as expected of a rare race.
-- Guest crashes ("Finder has unexpectedly quit", emulator SIGSEGV at
-  pc 61be647c on a guest restart), under investigation 2026-12-07.
-  Two defects found by reading, neither yet shown to be the cause:
-  (1) calls into the guest from the event filter (GetCurrentProcess,
-  SetFrontProcess, SelectWindow) were made with all 68k registers zero,
-  so A5 was 0 while SelectWindow drew; they now use the registers the
-  filter was called with. (2) The hook delay's two-minute limit went by
-  the guest's Ticks, which survive a restart for a while; it is now
-  counted on the host and restarts with OP_RESET.
-  Tracing added (all to the SEAMLESS_LOG file): guest reset, hook
-  install, every call we make into the guest with the application's
-  name, the guest's SysError calls (code, registers, stack; trap A9C9
-  is patched with the other hooks), and bad guest memory accesses that
-  `ignoresegv` skips silently (first 400). The test VM's prefs have
-  `ignoresegv true` and `ignoreillegal true`, so a guest fault does not
-  stop the emulator; illegal instructions are printed to stderr.
-- Finder hang caused by raise forwarding (2026-12-07, from the log). The
-  user opened a file the Finder had no application for; the Finder put
-  up its "select an alternate program" alert. The new host window came
-  up in front on the host before the guest's window list showed it in
-  front, which the order check took for a raise made by the host; 0.75 s
-  later the hook called SelectWindow on the alert from inside the
-  Finder's event loop, and the Finder never fetched another event (busy
-  loop, clock and pointer alive). Now a host order change is forwarded
-  only within a second of our application being brought forward; while
-  it is already active the guest is the one reordering windows. A raise
-  made by Mission Control while we are already active is therefore not
-  forwarded. Still open: whether SelectWindow from the filter is safe at
-  all when a modal window is up; the request should also be refused then.
-  One skipped bad access by the Finder (pc 1085aa88, address 00004000)
-  was logged just before, as the alert came up; not explained.
-- Profile, 2026-12-07 (macOS arm64, Graphing Calculator demo running in
-  seamless mode on a 3440x1440 display, `sample` for 10 s). Emulation
-  thread: 72% running guest code in the interpreter (44% instruction
-  handlers, 23% the dispatch loop in `powerpc_cpu::execute`, 5% floating
-  point), 14% idle, 9% per-frame video and seamless work (`VideoVBL`:
-  `seamless::Update` 3.5%, `HostFrame` 2.5%), 4.5% `SDL_PumpEvents`
-  called on every interrupt. Redraw thread: 13% of a second core
-  comparing the whole frame (`update_display_static_bbox`). About 50
-  threads, most of them idle work-queue threads.
-  Done: events pumped at most every 4 ms; no main-queue block per window
-  per tick unless the mouse-ignore setting changes.
-  By source line, the dispatch loop's 23% is mostly the per-instruction
-  indirect calls (14%); finding the next block was 2.5 to 2.8%.
-  Blocks are now linked to the two blocks that last followed them
-  (`link[]`, void when `block_generation` changes). Measured with a
-  background boot of a 640x480 non-seamless VM on the clean disk, time
-  until the Finder is the front application, three alternating runs:
-  10.5 s before, 9.5 s after, every time (a benchmark script and
-  VM kept outside the repository). More than the profile
-  suggested; the marker is coarse, so treat it as "not slower, probably
-  some percent faster".
-  The larger step for the interpreter would be threaded dispatch: each
-  handler jumping to the next one, which removes a call and return per
-  instruction and gives each handler its own indirect branch.
-  Candidates, largest first: (1) the interpreter: there is no JIT on
-  arm64; try an x86_64 build with the JIT under Rosetta and measure, and
-  look at chaining cached blocks to cut the dispatch loop; (2) read the
-  window tree and rebuild the mask less often than every tick when
-  nothing changed; (3) dirty tracking for the redraw thread in place of
-  a full-frame compare.
-- Shared folder: `extfs <dir>` in prefs; the volume ("Unix") is on the
-  guest desktop, which seamless mode hides, so it was added to the
-  guest's Favorites (Apple menu > Favorites) with the Finder's
-  File > Add To Favorites. A general way to reach desktop items in
-  seamless mode is still needed.
-- Diagnostics: with `SEAMLESS_LOG=<file>` in the environment the emulator
-  logs activation, overlay state, button presses and raises with
-  millisecond time stamps. testctl `debug noraise|nooverlay on|off` are
-  fault-finding switches.
-- Hotkey-F2 (Ctrl-F2 by default) shows the whole guest screen, desktop and
-  icons included, in the overlay, and hides it again. Tried through
-  testctl (`desktop on|off`) and with a real Ctrl-F2 on the development
-  Mac. macOS has a system shortcut on Ctrl-F2 (move focus to the menu
-  bar); where that is switched on, the key will need changing.
-- Window titles are converted from MacRoman to UTF-8.
-- A window resized by the guest keeps its retained pixels, aligned at the
-  top left corner.
-
-Not done yet:
-- Shapes are not passed to the host for hit testing; clicks are routed by
-  switching pass-through on the window under the pointer.
-- Pop-ups that are neither windows nor menu-bar menus (the Control Strip's
-  module menus) show only while the mouse button is held, through the
-  changed-pixel detection. Clicked open and left open, they would not show.
-
-Colour depths: thousands and 256 colours were tried through the Control
-Strip; windows, menu bar and pop-ups show correctly and the host windows
-still match. Resolution switches are not offered in seamless mode.
-
-Checks that pass on macOS (`tests/seamless/host_scenario.py`, which
-compares host windows with guest windows after each step, in position,
-size, order and the pixels of the front window): open, switch
-application by clicking a back window, move, resize, zoom, collapse,
-expand, hide others, show all, close. Also checked by hand with real host
-events: typing into a guest window, Cmd-W reaching the guest, a modal
-dialog as its own window, and the stacking correction when the guest
-refuses a raise. The guest cursor is shown as the host cursor.
-
-The guest screen starts below the top of the display by the difference
-between the host and guest menu bar heights (10 rows on the development
-Mac), so that both menu bars end on the same row. The owner's decision
-(2026-12-07): the guest menu bar overlays the host's, and the rows above it
-are filled with black (the user's choice on 2026-12-07; earlier the menu
-bar's top edge was stretched up over them); the overlay does
-this, and a click in the padding goes to the guest menu bar. macOS will not place an
-ordinary window under its menu bar, and without this a guest window near
-the top was drawn off its guest position.
-
-### Display changes and more than one display (research, 2026-12-08)
-
-Reported: after the Mac was taken off an external display and used on its
-own panel, seamless windows could not be clicked.
-
-**What the code does today.** Everything about the display is read once,
-at start: the size of the primary display (the guest screen's size), the
-host menu bar's height (`seamless_top`), the refresh rate, and the sizes of
-the mask and the overlay. No SDL display event is handled. Two things then
-go wrong when the display changes:
-
-- The guest screen keeps the old display's size, so guest windows can sit
-  outside the new one.
-- Host windows are placed from a fixed origin (the top left of the primary
-  display) and a host window is only placed again when the guest moves it.
-  When a display goes away the host moves the windows that were on it;
-  after that a host window is no longer where the guest has its window,
-  and a click on it reaches the guest at a point where there is nothing.
-
-The second point is read from the code (`HostFrame()` in
-`seamless_host.cpp`); what macOS did to the windows was not observed. It
-fits the report but was not reproduced: there was no log of that run, and
-reproducing it means unplugging a display.
-
-**Guest side, tried in a background VM (Mac OS 9.0.4).** The guest can be
-given a new screen size while it runs, with no guest software:
-
-- The driver registers a second interrupt service, `'dci '` (connection
-  change), beside `'vbl '`. Raising it makes the Display Manager ask the
-  driver again within about five ticks: current mode, connection, mode
-  timing, video parameters.
-- If the connection is the same as before, nothing more happens, even
-  when the current mode is no longer offered.
-- If the connection reports tagging (flag bit 2) and its tagged data
-  differ from last time, the Display Manager lists the resolutions again
-  and calls `cscSwitchMode` itself. With one resolution on offer, that is
-  the one it takes.
-- Sizes tried in a row, each taking 6 to 9 ticks from interrupt to switch:
-  1280x960 to 900x700, 1500x1000, 1800x1131, 1000x700, 1700x1100 and back.
-  The menu bar, the Control Strip and the desktop follow each time.
-- Windows: one left partly outside a smaller screen stays where it is. One
-  left wholly outside is brought back far enough to reach its title bar.
-- Desktop icons are moved in when the screen shrinks, on top of each
-  other, and are not put back when it grows. Seamless mode hides the
-  desktop, so this shows only in desktop mode.
-- The depth is kept: each switch asked for millions again.
-- The new resolution needs an ID the guest is not already in; two custom
-  IDs take turns. The mode the guest is in must stay valid, unlisted,
-  until it has switched.
-
-Two defects found on the way, both fixed on the branch: the running
-driver held a reference into the mode table, which crashed the redraw
-thread when the table changed (it now keeps a copy, and the redraw thread
-is stopped while the table is rewritten); and listing resolutions looped
-for ever when there was none to offer.
-
-Not tried: a size larger than the host display (window mode refuses it),
-a guest set to fewer colours than millions, Mac OS 8.6, a change while a menu is open or a
-drag is under way, and the same switch with the seamless overlay and host
-windows.
-
-The test commands are `vsize W H` and `dci` in testctl; `VIDEO_LOG=file`
-logs the driver's calls.
-
-**Host side.** SDL 3.4 turns macOS display changes into events (read from
-its source, not yet observed here):
-
-| Change | Events |
+| Host | State |
 |---|---|
-| Display unplugged or plugged | `DISPLAY_REMOVED`, `DISPLAY_ADDED` |
-| Arrangement changed, or another display made the main one | `DISPLAY_MOVED` |
-| Resolution changed, including scaled against native | `DISPLAY_DESKTOP_MODE_CHANGED`, `DISPLAY_CURRENT_MODE_CHANGED` |
-| Menu bar or Dock changed the usable area | `DISPLAY_USABLE_BOUNDS_CHANGED` |
-| A window's display has another scale factor | `WINDOW_DISPLAY_SCALE_CHANGED`, `WINDOW_PIXEL_SIZE_CHANGED` |
+| macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
+| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs differ on 8 `lfs` rows: Open faults); no Intel Mac has run it. |
+| Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
+| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled but FP arithmetic, which stays on the interpreter (Open faults). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
+| Linux on X11 | x86-64: expected to work through SDL3; built only for the instruction tests (#25). AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
+| Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
+| Haiku x86-64 | Not ported (M5). |
 
-They come in bursts, so the emulator should wait for them to settle
-(a few hundred milliseconds) and then compare the layout with the one in
-use.
+**v0.2.0** (branch release-0.2.0, a draft pre-release): #11, #12, #17, #19,
+#26, #27, #28, #29, #30 and #31 merged, NewWorld (#7) and win64-avx2-exp
+left out. A universal macOS app, a Windows x64 zip. The arm64 JIT's FPSCR
+status-bit work (#28) is correct but about 5% slower on SRBench (12% on its
+Mandelbrot part) until its planned fix.
 
-On macOS, SDL positions and sizes are in points, and the guest is drawn
-one guest pixel to one point. A change between a scaled and the native
-mode is therefore only a change of size; the scale factor matters to the
-textures alone. The menu bar's height differs between displays (39 points
-on the notched panel), so `seamless_top` has to be read again too.
+**v0.2.1** (branch release-0.2.1): v0.2.0's source (the 0.2.0 draft was
+never published) and the arm64 JIT saving the vector FP flags once a block
+instead of at each operation, which gives back most of that speed. A
+universal macOS app and a Windows x64 zip, as in 0.2.0.
 
-On Windows, positions are in pixels and each display has its own scale.
-One guest pixel to one host pixel is small on a dense display, so a whole
-number scale per display is needed there, and a guest window moved between
-displays of different scale changes size on the host. Seamless mode has
-not been brought up on Windows yet; this is for when it is.
+**v0.2.2** (branch release-0.2.2): v0.2.1 and the desktop-scale-fix branch
+(desktop mode below a camera housing, and clicks in scaled full-screen
+modes). One pre-release carries the macOS universal zip, the Windows x64
+zip and, for the first time, a Linux arm64 tarball (built on a Raspberry Pi
+5 at the tag commit).
 
-**What a fix needs, whatever the model below.**
+**The signed macOS build** (v0.1.0): Developer ID, hardened runtime,
+notarized, with `allow-jit` for the JIT's `MAP_JIT`. SDL3 is built from
+source for macOS 12 and bundled, since Homebrew's needs macOS 27 and the
+hardened runtime refuses a library signed by someone else.
 
-1. One function that gives the layout: for each host display its bounds,
-   usable bounds, scale and menu bar height, and from those the guest
-   screen's size and its origin on the host.
-2. Display events, settled, lead to a new layout. If the size differs, the
-   guest is switched as above; in any case the overlay is resized and
-   every host window is placed again from the new origin.
-3. The pointer mapping and the window placement use the same origin.
-4. A testctl command that pretends a layout, so that this can be tested
-   without touching real displays, and one real unplug test at the end.
+**Windows, what has run.** 2026-12-08: RAVE drew through Direct3D 12 and
+Vulkan. 2026-12-10: 9.0.4 booted in window and seamless mode on Windows 11.
+A 64-bit build passes the instruction tests on its interpreter and its JIT,
+and booted 9.0.4 to the Finder (see the host table).
 
-**More than one display: three models.**
+**Windows notes.**
 
-- **A. One guest screen on one host display.** The guest screen follows
-  one display (the main one, or one the user picks). Guest windows cannot
-  go to another display. Needs only the steps above.
-- **B. One guest screen over all displays.** The guest screen is the
-  bounding box of the host displays. Cheap after A, but the guest knows
-  nothing of the gaps and seams: the menu bar spans the whole width,
-  zoomed windows and centred dialogs straddle displays or land where
-  there is no display, and the frame buffer and the cost of comparing it
-  grow with the box.
-- **C. One guest display per host display.** What Mac OS does natively:
-  each display is a device with its own rectangle, windows zoom to the
-  display they are on, the menu bar is on one of them. The emulator has
-  one video node, one driver instance, one frame buffer and one overlay
-  throughout, and the seamless mask assumes one screen; all of that would
-  become per display. Displays would have to exist from boot and be
-  switched active and inactive, and their arrangement set from the host
-  through the Display Manager. None of this has been tried.
+- `seamless_windows.cpp` is the Win32 counterpart of the Cocoa helpers in
+  `utils_macosx.mm`. The shape becomes the window region; SDL gives an
+  all-clear shape no region at all, so `seamless_window_region` sets it
+  again after SDL has.
+- The overlay is topmost while the emulator is the foreground process and
+  hidden otherwise. The guest screen fills the work area. Host order comes
+  from the z-order.
+- Expected differences from macOS, not all seen yet: a click in a
+  background host window brings it forward at once, where macOS waits for
+  the guest (the fix needs `WM_MOUSEACTIVATE` answered with
+  `MA_NOACTIVATE`, which SDL does not expose); each guest window has a
+  taskbar button; with a guest menu open, a click outside the guest's
+  windows goes to whatever is beneath; desktop mode is macOS only.
+- Seamless mode ignores `sdlrender software`, which cannot draw into
+  transparent windows. The emulation runs on the main thread, where the
+  windows are made and their messages pumped.
+- The build rules (dyngen offsets, symbolic links) are in AGENTS.md,
+  "Windows".
 
-Decided (owner, 2026-12-08): A first, on the main line; then C on a branch
-of its own, without the RAVE work. B is not wanted. Changed (owner,
-2026-12-09): the branches, C and the RAVE work included, are merged into
-main.
+### Hook points
 
-**Model A as built.** `seamless_read_layout()` in `video_sdl3.cpp` gives
-the layout: the primary display's place and size, and the rows its menu
-bar is taller than the guest's. `seamless_follow_display()` looks at it
-twice a second, and at once after any SDL display event. A layout that
-differs has to be seen unchanged three times, a fifth of a second apart,
-before it is acted on.
+- Frame and input: `BasiliskII/src/SDL/video_sdl3.cpp`, shared with
+  SheepShaver; the mouse goes in through `ADBMouseMoved`, `ADBMouseDown`.
+- The platform video contract: `VideoInit`, `VideoExit`, `VideoVBL`,
+  `VideoInstallAccel`, `video_mode_change`, `video_set_palette`,
+  `video_set_gamma`, `video_set_cursor` and a few more.
+- The tick: `OP_IRQ` (`emul_op.cpp`) runs `NATIVE_VIDEO_VBL` 60 times a
+  second.
+- Calling the guest: `Execute68kTrap`, `Execute68k`, `CallMacOS*` with
+  `FindLibSymbol`. Patching it: `rsrc_patches.cpp`,
+  `PatchNativeResourceManager`, the `NATIVE_*` thunks in `thunks.h`.
 
-- Another size: the guest is asked to switch (as above). The layout comes
-  into use when the guest has switched: the overlay is resized in place,
-  and every host window is placed again from the new origin.
-- Same size somewhere else: taken into use at once.
-- Any display event, even with the layout unchanged: every host window is
-  placed again, since the host may have moved them.
-- The overlay window is now kept across changes of mode. It used to be
-  destroyed and made anew on each, and the old windows stayed in the
-  window server's list.
-- Display events, layouts and re-placements go to the seamless log.
+### RAVE, OpenGL and the JIT
 
-Tried in the background VM in seamless mode with `layout X Y W H TOP`
-in testctl, which stands in for the display (`layout off` goes back to the
-real one): smaller, moved without a change of size, a taller menu bar,
-back to the real display, and sixteen changes within three seconds
-(one switch, to the last). After each, the guest screen had the size
-asked for and the host windows were at the guest's positions from the new
-origin. One host window was captured after a change and drew correctly.
+**RAVE** (`rave.cpp`, `rave_gpu.cpp`). The guest plug-in, from
+`tools/rave/mkplugin.py`, only jumps into the emulator: `NATIVE_RAVE`, with
+the method number in r12. One engine is registered, as vendor 1 (ATI),
+engine 5: Graphing Calculator uses only an ATI engine, and only if there is
+exactly one. It draws through SDL's GPU API (Metal, Vulkan, Direct3D 12),
+with shaders compiled from HLSL into `rave_shaders.h` by
+`tools/rave/mkshaders.py`, and a CPU rasteriser as fallback. Prefs: `rave`
+(default false), `ravegpu`.
 
-Colour depth, tried with the `multi-display` build, which has a test call
-for it: switching the guest to 256 colours and back keeps the one overlay
-window, and a guest at 256 colours stays at 256 through a change of
-layout. What the host windows show at 256 colours after a change was not
-looked at.
+**OpenGL.** The guest library, from `tools/gl/mkgllib.py`, has the fragment
+name `OpenGLLibrary`, so Apple's library must leave Extensions. Calls go
+through `NATIVE_OPENGL` to a dispatch table (`gl_functions.inc`, made from
+`tools/gl/functions.txt`). `gl_context.cpp` implements OpenGL 1.1, with
+vertices on the CPU and triangles through `rave_gpu`.
 
-`tests/seamless/host_scenario.py`, run against the background VM, reports
-the same before and after this work: window positions and sizes agree at
-every step, and the comparison of the front window's pixels fails from
-the first step on (also with the build from before). The test was written
-on a display at scale 1 with another disk; why the pixels differ here was
-not looked into.
+- At each swap the picture is read back into the guest frame, limited to
+  the port's visRgn and clipRgn. QuickDraw over GL, seamless masks and
+  screenshots depend on that. The copy is `gl_pixels.h`.
+- Early swaps (#9): where it can, a swap sends the read-back with a fence
+  (`rave_gpu::FinishLater`) and returns. The picture goes in at the
+  program's next call, a VBL (`GLVBL()`) or a gamma change, only into
+  pixels the guest has not drawn since. Swaps still wait for the first
+  frame, a size mismatch, a region that is not a rectangle, and after a
+  picture had to leave pixels to the guest. A window moved or closed in
+  between loses that one picture. `GL_SWAP_WAIT=1` makes every swap wait.
+- Apple's GLU calls through `glc_cc`, a record of calls in Apple's order,
+  which our library provides (#9).
+- What is not done (lighting, fog, display lists, the stencil buffer and
+  more) is listed at the top of `gl_context.cpp`. Each is logged once when
+  used (`Missing()`).
 
-Not tried: a real display being unplugged, plugged in or rearranged; a
-change while a menu is open, a drag is under way or desktop mode is on (a
-change is held back while desktop mode is on); what the overlay shows after
-a resize (it is hidden while the emulator is not the active application,
-as it was throughout these tests).
+**The AArch64 JIT.** From rcarmo/macemu-jit (ba4a541f), with SheepStation's
+W^X helper (70b399bb). Off unless `jit true`.
 
-First real test (owner, 2026-12-08, external display plugged in while the
-guest ran): the guest went from 1800x1150 to 3440x1430, and the log shows
-what was assumed: macOS had moved all four host windows (280 rows down),
-and they were put back.
+- A page index finds the blocks a code change touches. The cache is reset
+  only when it, or a pool (65,536 blocks), fills. A store check catches
+  guest stores over compiled code (Quake III writes code without flushing).
+- Blocks chain directly; blr and bctr go through a 16,384-slot jump cache;
+  loops chain after a test for interrupts. FP and every display's frame
+  buffer are compiled inline.
+- The checker build (`-DPPC_A64_JIT_VERIFY=1`) runs each block on the
+  interpreter too and compares.
+- The guest time base counts from the emulator's start (b7a9dfa1). Counted
+  from host boot, Quake III hung once the host had been up 24.8 days.
+- Hosts with no `testandset` of their own, AArch64 among them, take their
+  spinlocks from the compiler's atomics (#10). Before that, `spcflags`
+  updates could be lost.
 
-Found in that test: a guest window dragged more than half way off the
-screen towards the neighbouring display vanished. The host gave the window
-to that display (it showed up 33 rows below that display's top in the
-log), where only the part beyond the guest screen was, which has no
-pixels. A host window is now only the part of the guest window that is on
-the guest screen, so it never reaches onto another display. Checked in the
-background VM by its frame: 647 wide on screen, 343 wide when dragged past
-the right edge, 647 again when dragged back.
+## Done
 
-A guest window larger than the new screen keeps its size and runs off the
-bottom or the right, as on a real Mac.
+On main at 83c63796. Dates are those of the merge or commit.
 
-### Known guest fault on wide screens: the drag highlight stays (2026-12-08)
+- 2026-12-07: the fork of kanjitalk755/macemu (GPL-2.0); a macOS arm64
+  build against SDL3 booting 9.0.4; the testctl channel.
+- 2026-12-07: M1, overlay mode (`screen seamless/overlay`, 7f27bb56); M2,
+  one host window per guest window with retained pixels (`screen
+  seamless`, 17a51b39), with raise forwarding and the guest hooks.
+  `tests/seamless/host_scenario.py` passes its window steps.
+- 2026-12-07: desktop mode in a full-screen Space (d88f78f8); 120 Hz
+  presents (e4f2c511); interpreter block links (fa4f6a58); compiler
+  atomics in `main_unix.cpp` (02cd7c23). Stickies and TaskMaker (256
+  colours) work, Graphing Calculator launches, the Kid Pix installer runs.
+- 2026-12-08: seamless mode follows the host display (945ebb64); the
+  Finder's drag highlight on wide screens (92db4c8b); closed host windows
+  freed (e335884b); JIT structure offsets on Windows (83a573cf); the
+  shared-folder volume named after its folder (779c9bdf, 8e2a27db).
+- 2026-12-09: the AArch64 JIT with per-block invalidation and the checker
+  (b270ac1a); one guest display per host display, "model C" (6d632a84);
+  the RAVE engine on the GPU (f6de6470); the guest time base from the
+  emulator's start (b7a9dfa1).
+- 2026-12-10: OpenGL for the guest, and the SheepRazor name (54dc2e30);
+  AGENTS.md (0a7db776); icons from the logo (1188d63b).
+- 2026-12-10: a signed, notarized build with allow-jit (5201cf96); v0.1.0
+  tagged on 9a6cbcc9 as a pre-release; the source folder renamed to
+  `SheepRazor/` (74d93b12); the repository made public on GitHub.
+- 2026-12-11, #10 (b6c00c97): spinlocks from compiler atomics on AArch64.
+  Interrupt flags were being lost, and 9.2.2 guests quit on their own.
+- 2026-12-11, #1 (26f3637b): frame presentation. `frameskip` 1 by default,
+  a cheaper compare, the quiet compare, pixel buffers on macOS, no torn
+  compares during OpenGL writes, a slower window-order read when quiet,
+  `SS_FRAME_STATS`.
+- 2026-12-11, #3 (6e54f812): seamless fixes. Desktop mode leaves its Space
+  reliably and holds windows back; the mouse grab for InputSprocket games;
+  one guest display per host display by default, with six depths on extra
+  displays; `autodesktop`; the arrangement saved; `SEAMLESS_DEBUG`;
+  hostcheck per display and per process.
+- 2026-12-11, #4 (48bb55a2): JIT performance. FP compiled, the jump cache,
+  chained loops, inline frame buffers, icbi gathering; two block-cache
+  fixes that apply to the interpreter too; SRBench in `tools/jitbench`.
+  Before the merge, SRBench ran 3.9 times as fast as on main and the
+  Quake III demo went from 57 to 94 fps.
+- 2026-12-11, #6 (527f7d1e): Windows 11. `SheepRazor.exe` with seamless
+  mode (`seamless_windows.cpp`), the cross-build from macOS, testctl
+  `debug active`, `hostcheck.py --hostlist`.
+- 2026-12-11, #2 (83c63796): game controllers. Each SDL3 gamepad is an
+  InputSprocket device in the guest, off by default (`gamepad false`, and
+  the driver then refuses to load). The driver, `SheepRazor Gamepad.bin`
+  from `tools/gamepad/mkdriver.py`, jumps into `gamepad/gamepad.cpp`
+  through `XLM_GAMEPAD_ENTRY` (0x28e4) and `NATIVE_GAMEPAD`, the last
+  native op; both are fixed for good. Its elements are SDL's 18 standard
+  ones, then any misc, paddle or touchpad buttons; a game's needs are bound
+  by kind and label. Hotplug works, a pad SDL lists twice reaches the guest
+  once, and a driver or probe from another build is refused
+  (`GAMEPAD_STUB_LAYOUT`). `Gamepad Probe.bin` shows the values live, and
+  `GAMEPAD_PROBE=test` runs a scripted check with testctl's virtual pad.
+- 2026-12-11, #13 (altivec-alias): 23 AltiVec operations in the
+  interpreter (merges, packs, high unpacks, vpkpx, vperm, vsldoi, vsro)
+  wrote vD before reading every source, so `vmrghw v3,v3,v4` and the like
+  gave wrong results. Each now builds its result first, as PocketShaver's
+  commit `dee0bc7b` (Sierra Burkhart) does. `SS_ALTIVEC_SELFTEST=1` checks
+  62 cases with vD aliased to each source.
 
-Owner's report: in the Finder, the highlight a window gets while something
-is dragged over it stays when the drag leaves or ends, until the window is
-redrawn (collapsing it and back clears it).
+## Open faults
 
-It is in the guest's own frame buffer, so the display path shows what the
-guest has. Reproduced in the background VM on a copy of the owner's disk,
-with test input, and narrowed down:
+Each line gives the fault, then when it was last seen or what covers it.
+The detail is in `git show 527f7d1e:PLAN.md`.
 
-- It needs a guest screen wider than 2048 pixels (row bytes above 0x2000
-  at millions of colours): fine at 2040 by 1100, stuck at 2060 by 1100,
-  2600 by 1100, 3200 by 1000 and 3440 by 1430.
-- It does not need seamless mode (plain window mode shows it), the guest
-  hooks, the accelerated drawing (`gfxaccel false` shows it), or any of
-  this branch's changes (the build from before 2026-12-08 shows it).
-  Twice the guest memory makes no difference.
-- It does need something on the owner's disk: the test disk, with the
-  default highlight colour and no desktop picture, clears the highlight at
-  3440 by 1430. The owner's disk has an orange highlight colour and a
-  desktop picture; which of these (or what else) matters was not found.
+- When desktop mode resizes the guest below a camera housing, a window that
+  reaches past the shorter height moves up to fit and comes back 1 point
+  higher, and the Finder's front window becomes inactive at each switch.
+  2026-12-13.
+- Seamless mode on Windows has had no real input; clicks may land wrongly.
+  Open since #6.
+- Host windows on Windows are unchecked since the merge of main: in
+  session 0 the window lister sees none. 2026-12-11.
+- The main guest display is always the host's primary, so a menu bar the
+  guest moves to another display is not shown.
+- A host display added after start-up, beyond `displays N`, gets no guest
+  display until the guest restarts.
+- Desktop mode shows the main display only; windows opened on other
+  displays meanwhile are held back until it ends.
+- A display with no host display stays on, unseen, at 1024×768 until the
+  hooks are in (about 10 s after the desktop appears). 2026-12-09.
+- Untested: displays of different scale, three or four displays, Windows
+  displays scaled above 100%; on display 2, Monitors' depths, a game and a
+  gamma fade.
+- The bounded drag compare (#30) has run with two displays only with a
+  stand-in for the second host display (testctl `xd 2 host`), not with two
+  real ones. `SEAMLESS_DEBUG=dragcheck` checks it. 2026-12-12.
+- hostcheck twice found no host windows for about 15 s after a drag, then
+  passed. Cause unknown. 2026-12-10.
+- `SelectWindow` from the filter with a modal window up: not known to be
+  safe; probably should be refused. 2026-12-07.
+- Window mode: after the pointer rests, the first move of a pointer that a
+  program draws itself (Kid Pix's stamp) still waits out the sleep in
+  progress. Moving it after that follows at once. 2026-12-12.
+- Guest gamma ramps apply to OpenGL's pixels only (`glgamma`): SDL3 has no
+  window gamma.
+- A boot crash once in about nine (JIT, RAVE, OpenGL, seamless), before
+  the hooks went in. 2026-12-10; not seen in 40 boots with other settings.
+- A shut-down did not finish, one in three with the JIT on. 2026-12-11; 17
+  later shut-downs finished, the last 3 with the JIT on #5 (#15 in it).
+- The RAVE CPU rasteriser runs at half speed with the JIT on (22.5 against
+  46.7 f/s). Unexplained. 2026-12-09.
+- The JIT compiles and drops blocks at an idle Finder. Accepted.
+- The guest's Ticks run at 45–47 a second in background VMs. Addressed by
+  #11 (open).
+- "Unimplemented trap" at boot from a disk left in use. Addressed by #19
+  (open).
+- The Finder made a bad access at pc 1085aa88 as an alert came up. Seen
+  once, 2026-12-07.
+- The first-run Setup Assistant froze once after scripted keys. Not
+  reproduced; 2026-12-07.
+- testctl: a menu held open with `down` closes within about a second.
+- `host_scenario.py`'s pixel compare of the front window fails on the
+  current set-up; not looked into. 2026-12-08.
+- Gamepads: the N64 controller's Capture and fourth C button (misc1,
+  misc2) have elements, but their values are unchecked in the probe; no
+  need binds to the extra buttons; InputSprocket's configure dialog has no
+  panel for the pad. Windows cross-builds and Linux (#5, AArch64) builds,
+  but neither has run. 2026-12-11.
+- No Intel or universal macOS build (an x86_64 one passes the instruction
+  tests under Rosetta); no run on macOS before 27.
+- AltiVec floating point rounds by FPSCR[RN] on every engine, where the
+  AltiVec manual (3.2.3) has it always round to nearest. 2026-12-12.
+- The dyngen JIT (every x86 host) leaves FPSCR unchanged after fadd,
+  fsub, fmul, fdiv and fmadd and its kin, all forms, and gives SSE's
+  negative default NaN (`tests/isa/exceptions.txt`, the dyngen and
+  mathlib_fmadd lines). On Windows x86-64 these stay on the interpreter.
+  The fix follows #28's interpreter FPSCR change, in its own PR.
+  2026-12-12.
+- Without the JIT (the default), floating point is slower than in v0.1.0.
+  AltiVec Fractal Carbon with AltiVec on gives 133 MFLOPS against 1,448,
+  and with it off 190 against 260 (scalar FP). The planned fix is the draft
+  PR on branch altivec-interp-speed. 2026-12-12.
+- A shut-down did not finish within 90 s in 2 of about 20 benchmark runs.
+  Not investigated. 2026-12-12.
+- The dyngen JIT (every x86 host) quiets a signalling-NaN single on lfs,
+  lfsu, lfsx and lfsux, where the interpreter and the AArch64 JIT keep it
+  signalling (#28). The JIT's code is as in v0.1.0, which had no x86-64
+  build; the interpreter changed. `tests/isa` shows it as 8 differing rows
+  on the x86-64 jit legs (run under Rosetta 2, 2026-12-12). The fix is in
+  progress.
+- Windows x86-64: one shut-down in about 60 crashed (0xC0000005) after
+  the CPU had been deleted: the fault handler then read the CPU through
+  a null pointer. The handler now logs such a fault's own address
+  (`SIGSEGV with no CPU`). Pauses between Quit's steps did not bring it
+  back (0 in 20), so the cause is not known yet. 2026-12-12.
 
-So: something in the guest's drawing of that highlight does not work with
-row bytes above 0x2000, in a case the test disk does not reach. Not
-looked into further.
-### One guest display per host display (model C; branch `multi-display`, merged into main 2026-12-09)
+## Next steps
 
-Started 2026-12-08. What it stands on was tried first, in the background
-VM with Mac OS 9.0.4, and holds:
+What merged work still needs, then the open pull requests on 2026-12-11
+and what each has left.
 
-- **A second display at start.** A second video node in the device tree
-  (then prefs item `display2 W/H`, now `displays N`) gives the guest a second device: it starts
-  with two displays side by side, the desktop on both, and a window
-  dragged across draws on both. One driver serves both nodes; it tells
-  them apart by the node at initialisation and by the driver reference
-  number after that.
-- **Arrangement from the host.** `DMMoveDisplay`, called in the guest
-  where an application fetches an event (the seamless event-filter hook),
-  moves the second display, also to negative coordinates. The desktop
-  region follows.
-- **A display going away and coming back.** `DMDisableDisplay` takes the
-  device off the desktop (its active flag clears, the desktop region
-  shrinks to the other display) and `DMEnableDisplay` puts it back.
-  Reporting the connection as not in use through the connection-change
-  interrupt does not do this: the Display Manager asks both drivers again
-  and leaves the display on.
-- **Size.** Not tried on the second display; the first display's way (see
-  above) goes through the same driver code.
+- Gamepads (#2, merged): the hands-on checklist in #2, then a game that
+  asks InputSprocket for needs (the Quake III and Oni demos ask none).
+- #5 linux-arm64 (#15 merged in on 2026-12-12): a physical display;
+  from #15, AltiVec float NaNs and a run on x86 or Windows (it
+  cross-builds for Windows).
+- #7 newworld (9.1–9.2.2 to the Finder): 1 boot in 22 stalls, a 25 s
+  question-mark disk; programs, sound, network, seamless mode on 9.x.
+- #8 hardcursor: window mode on the merged build, Retina, a second display.
+- #9 macos86 (8.6 guests, GLU, early swaps): main merged in on
+  2026-12-11. Left: Linux, Windows, seamless mode on 8.6, the hands-on
+  checklist. On 8.6, programs that import OpenGLMemory (Quake III) need
+  Apple's OpenGL 1.0 installed beside our library.
+- #11 present-rate (guest clock): an idle guest with a tick pending takes
+  it instead of sleeping (`emul_op.cpp`). Ticks drift fell from 4–14
+  minutes an hour to under 8 s, in hidden window-mode runs. Left: the
+  hands-on checklist in #11 (window, seamless, sound, idle CPU).
+- #12 seamless-polish: the items that need a full-screen game by hand.
+- #13 altivec-alias: a normal boot with the JIT on; Windows and Linux.
+- #14 gl-perspective: Direct3D shaders rebuilt with a signing dxc.
+- #16 sound-compression: the sound output answers siCompressionFactor
+  ('cmfa') with its own uncompressed format, after PocketShaver's
+  89e89321. Left: the hands-on check with real output, Diablo II
+  itself; small conflicts with #13.
+- #17 fullscreen-modes: windows drift a few points per round trip; Windows.
+- #18 present-vblwake (merged into #11, to be tested with it), window
+  mode: the compare runs 4 ms after each VBL's present, and while the
+  guest draws each VBL presents the whole frame (`SS_PRESENT_REPEAT`).
+  Left: a game at Millions and Thousands by hand; Windows.
+- #19 boot-dirty-disk: a Windows link and run.
+- #20 tm-crash (`timer.cpp`: the task walk, new tasks' wake-up times,
+  `tests/timer`): the hands-on checklist. Found and not fixed:
+  `PrimeTime(0)` reads the 32-bit `tmCount` as 16 bits. The crash that led
+  there is set aside: on 2026-12-11 Mixed Mode jumped through a Time
+  Manager task's overwritten transition vector, in the application area,
+  and the emulator quit. Which program owned the task is not known; the
+  timer's warnings go to buffered standard output, so a crash can lose them.
+- #23 isa-tests (on #13): recorded results for every instruction. AltiVec
+  and the other PowerPC instructions are done. 68k leg: declined by the
+  owner.
+- #24 altivec-fp (merged): AltiVec floating point by the manual. Done:
+  `run.sh check` on every leg of the three x86 hosts and the Pi, and an
+  AltiVec program by hand with the JIT on and off. `altivec_fp.py` has run
+  on macOS arm64 only. Left: the NJ case.
+- #25 isa-x86 (on #23): the tests on Windows 32-bit, Linux and macOS
+  x86-64, with dyngen JIT legs; all pass.
+- #29 altivec-speed: AltiVec code stays in the arm64 JIT's compiled code
+  (vector compare record forms, lvx/stvx, merges, vsldoi, mfvscr and
+  mtvscr; NaN lanes and NJ without a C call), and `tests/isa/run.sh
+  bench` measures it without a ROM. Left: timed figures, and an AltiVec
+  program by hand.
 
-Test commands: `dm move|disable|enable|main|depth REFNUM [X Y]`, and for
-the displays after the first, numbered from 2: `xd list`, `xd N on|off`,
-`xd N size W H`, `xd N shot FILE` (its frame buffer as a picture). The
-guest hooks are only installed in seamless mode, so `dm` needs
-`screen seamless`.
-
-**A display that is there from start but off: not found.** A display has
-to have its node when the guest starts, and one with no host display
-should then be off the desktop. Nothing the driver reports at start keeps
-it off (tried on the second display, Mac OS 9.0.4): the connection flagged
-as not in use, with and without the tagging and hot-plugging flags; an
-unknown connection type; an error from the connection status call; no
-resolutions offered. In every case the guest started with the display on
-the desktop at 1024 by 768. So a display without a host display is on
-from start until the guest hooks are in (ten seconds or so after the
-desktop is up) and is switched off then with `DMDisableDisplay`. Whether
-the guest remembers a display as switched off over a restart was not
-tried. The other way out, nodes only for the host displays present at
-start, would leave a display plugged in later without a guest display
-until the guest restarts.
-
-**Step 1 as built** (2026-12-08). Prefs item `displays N` (1 to 4), in
-seamless mode only; window and full-screen modes have one display
-whatever it says. The displays after the first each have their own mode
-table, connection interrupt, hidden previous mode and frame buffer; they
-start at 1024 by 768 and still have nothing on the host. The reserved
-area for frame buffers grew from 80 MB to 224 MB: 80 for the first
-display, 48 for each of the others (3840 by 2160 at 32 bits fits, 5K does
-not). It lies between the ROM and the emulator's own data in the guest's
-address space, where there are about 250 MB, so this is the limit.
-
-Tried in the background VM: four displays listed by the guest at start;
-displays 3 and 4 resized through their own interrupts (to 1600x900 and
-800x600; the guest switched, and the picture of display 3's frame buffer
-showed the desktop at the new size); displays 2 and 4 disabled and
-enabled; display 3 moved to the left of the first. In window mode with
-`displays 4` the guest had one display. Not tried: a guest restart with
-several displays; depth changes on the others; Mac OS 8.6.
-
-**What is left, in order.**
-
-1. Done, see above. Left of it: switching displays without a host display
-   off as soon as the hooks are in (belongs with step 4).
-Settled before steps 2 to 4 (2026-12-08), from what was seen so far:
-
-- **A host window per guest window and display.** macOS, with a Space per
-  display, gives a window that straddles two displays to one of them
-  (that is why host windows are clipped to the guest screen). A guest
-  window across two guest displays therefore gets one host window for
-  each, cut to that display's rectangle; the pieces of one window are
-  stacked together.
-- **Guest to host per display, not from one origin.** The Display Manager
-  does not put displays just where it is told: moving display 3 shifted
-  display 4 as well, and disabling display 2 slid display 3 over. The
-  rows above the guest menu bar and the scale differ per host display
-  too. So each display's rectangle is read back from the guest after
-  every Display Manager call, and a table holds guest rectangle and host
-  origin per display.
-- **Depths on the displays after the first** (built): at first millions
-  of colours only, with no colour table on the host. Since 2026-12-11 they
-  offer the first display's six depths, each display with its own colour
-  table (see "Display 2 offered only Millions of Colors" in section 3).
-- With one display nothing may change: the main device is at 0,0. First
-  thing to check after each step, since the everyday VM runs this code.
-- Known gap to come: menus and drag outlines on a display other than the
-  main one need an overlay there as well.
-- The frame comparison for a 4K display every tick has a cost: compare
-  enabled displays only, and measure.
-
-(Steps 2 to 5 below are as first planned; see "Steps 2 to 5 as built".)
-
-2. Host video: what is now one of everything becomes one per display: the
-   frame buffer copy and comparison, the texture, the redraw. Colour
-   tables and the cursor stay with the main display.
-3. Seamless core: the mask, the owner map and the changed-pixel detection
-   cover the bounding box of the displays, in guest global coordinates,
-   which can be negative. A host window takes its pixels from every
-   display it touches.
-4. Layout: `seamless_read_layout()` returns every host display. The
-   guest's displays are sized (connection interrupt), arranged
-   (`DMMoveDisplay`), switched on and off (`DMEnableDisplay`,
-   `DMDisableDisplay`) and the main one chosen (`DMSetMainDisplay`) to
-   match. The menu bar overlay goes to the main display.
-5. Pointer: the host pointer anywhere on any display, as guest global
-   coordinates.
-6. Not seamless: window and full-screen modes keep one display.
-
-**Displays added and removed while the guest runs** (2026-12-08, the
-owner's point that Mac OS can do this). It can, for a display whose
-driver node was in the name registry at startup: `DMRemoveDisplay` takes
-it off the device list and the desktop, and `DMNewDisplay` with the
-driver's reference number and a depth mode (133, millions) puts it back
-(`dm remove`, `dm new` in testctl; with mode 0 the call never returned).
-`DMDisableDisplay` and `DMEnableDisplay` do the same less drastically.
-So the limit is ours and is only this: the nodes are made at startup,
-`displays N` of them, and a display beyond N cannot be added later. A
-node made after startup would need the guest to open a native driver
-for it then; not tried. What "not found" above stands for is narrower:
-a display that is there from the first moment but off.
-
-**Steps 2 to 5 as built** (same day), differently cut than planned:
-
-- The seamless core works on a canvas: the box round the guest's
-  displays, in guest global coordinates less its origin (`SetDisplays`,
-  `OriginX/Y`; window regions and menu rectangles are moved to canvas
-  coordinates as they are read). With one display there is no canvas:
-  the frame is the host surface as before, origin 0,0, one entry in the
-  display table. That path was checked after the change (window places,
-  a drag, the highlight test).
-- The host video code keeps the canvas: the main display's changed part
-  is copied from the host surface, the others' frame buffers are compared
-  with it row by row (`seamless_host_frame`).
-- A host window per guest window and display (`HostWin::disp`), stacked
-  together; seen with a window half on each display.
-- Each display after the first has an overlay window of its own for
-  menus and what a drag draws, shown while a menu is open or the button
-  has been held for 6 ticks (`overlay_frame`).
-- Once a tick `seamless_update_displays()` reads the guest's device list
-  and matches the guest's displays after the first to the host's
-  displays other than the primary, in the host's order: size (host
-  display less its menu bar rows), there or not (`DMDisableDisplay`,
-  `DMEnableDisplay`), position relative to the main one
-  (`DMMoveDisplay`), and what the guest made of it is what is used.
-  After a guest restart it is all asked again.
-- The pointer on another host display is mapped through that display's
-  rectangle; the other displays use the host pointer too.
-
-Tried in the background VM with the real second display (1512 by 982,
-right of the main one, lower) and with stand-ins (`xd N host X Y W H
-[TOP]`, `nohost`, `realhost`): a window dragged to display 2 shows
-there (seen in a capture of the host display); across the edge it shows
-in two pieces; a drag outline and a contextual menu show in display 2's
-overlay (read from the overlay's buffer, the host being locked by
-then); display 2 switched off moves its window to the main display, on
-again at another size, moved left of the main display (negative
-coordinates, canvas origin -1280); guest restart. Idle cost of the
-second display (1512 by 949): about 9% of a processor core.
-
-Also tried: `displays 3` with two host displays (display 3 is switched
-off when the hooks are in; given a stand-in above display 2 it comes on,
-and where the Display Manager would not put it as asked it is used where
-it is); the main display resized and back with three displays live; the
-main display at thousands of colours with the others live (no fault; the
-picture not looked at); a window moved across the edge ten times.
-
-Not done or not checked:
-- Nothing of this was seen by a person: real clicks and drags on the
-  second display, the pointer crossing between displays, how it looks
-  when the overlay appears.
-- ~~The guest's displays must be asked for with `displays N`; it does not
-  follow the number of host displays at startup.~~ Fixed 2026-12-10 on
-  macOS: without the item, one per host display at startup.
-- The main guest display is always the host's primary display. If the
-  guest makes another display its main one (menu bar moved in Monitors),
-  the menu bar is not shown.
-- Until the hooks are in (some 10 s after the desktop), a display with
-  no host display is on, 1024 by 768, with nothing showing it.
-- Desktop mode (hotkey-F2) shows the main display only.
-- Displays of different scale; Windows; lower depths on the others.
-- Three and four displays with the new code.
-
-Open questions: whether Mac OS 8.6 behaves the same; what the guest does
-with windows on a display that is disabled (expected: moved to another,
-not checked); whether accelerated drawing (`gfxaccel`), which compares
-against the one frame buffer address, needs to know about the others;
-displays of different scale on Windows.
-
-Owner, same day: neither the highlight colour nor the desktop picture
-matters; it is the depth. At thousands of colours or less the highlight
-clears on the 3440 wide screen, which agrees with the row bytes (6880 at
-thousands). Thousands of colours is the way round it for screens up to
-4096 wide. Why the test disk clears it at millions is still not known.
-
-**Found and put right** (same day). With a watch on writes to the
-highlight's pixels: the highlight is drawn by QuickDraw, but taken away
-by the Finder itself, which saves what was under it and copies that back
-with a routine of its own. That routine reads the screen's row bytes from
-the pixel map and keeps 13 bits of them (`clrlwi r27,r4,19`), where the
-field has 14. Above 8191 it copies to the wrong rows. (Why the first
-tests on the test disk seemed to clear it is not known; with the same
-steps it sticks there too.) Mac OS 9's displays never had such rows,
-which is the owner's guess as well.
-
-The emulator now puts that one instruction right in the guest's memory
-(`patch_finder_row_bytes()` in `video.cpp`): it looks for the four
-instructions around it, 2 MB of guest RAM at each tick, and changes the
-mask to 14 bits. Tried on the test disk at 2600 by 1100 in window mode and
-on a copy of the owner's disk at 3440 by 1430 in seamless mode, both at
-millions of colours: the highlight clears. Only this one place in the
-Finder 9.0.4 has that mask; other software may make the same assumption
-elsewhere. The debug watch used to find it is on the branch `dbg-hilite`,
-which is not merged into main (`watch ADDR LEN` in testctl,
-`WATCH_LOG=file`).
-
-**Closed host windows stayed alive** (2026-12-08). The emulator's main
-thread never returns to the host's event loop, so objects that macOS
-calls leave for later release were never released, and every host window
-that had been closed stayed in the window server's list (not on screen):
-eight guest windows opened and closed left eight. The seamless work of
-each tick now runs inside a release pool (`SeamlessPool` in
-`video_sdl3.cpp`); the same test leaves none.
+## Planned
 
 ### M3: real backing store
 
-Research, time-boxed. M4 does not depend on it and can run ahead of it or
-alongside it.
-
-- Backing store layer 2 in the extension, as far as phase 1 showed possible.
-- Direct-drawing detection and per-application fallback to layer 1.
-- Host compositing straight from the per-window buffers.
-
-Exit: for the applications in the test set, a covered window keeps updating
-in host thumbnails and Mission Control; the others fall back without
-visible breakage.
+Research, time-boxed; M4 does not depend on it. Layer 2 in a guest
+extension, with direct-drawing detection and per-application fallback to
+layer 1, and host compositing from the per-window buffers. First choose the
+guest toolchain (Retro68, or MPW in the guest) and the delivery (the shared
+volume, or injected at boot). Start with the one-window prototype phase 1
+planned: a window redirected to an offscreen buffer keeps drawing while
+fully covered. Exit: on the compatibility set, a covered window keeps
+updating in host thumbnails and Mission Control, and the others fall back
+without visible breakage; or a written no-go.
 
 ### M4: decoration mapping and focus
 
-- The decoration table, phase A rows first: close, collapse to minimise,
-  zoom limits, activation in both directions, application switch.
-- Phase B: host-driven move and resize with snapping.
-- Keyboard focus rules: guest shortcuts go to the guest while a guest window
-  has focus; host-global shortcuts stay with the host.
-- Multiple displays (SheepShaver models one screen; start with the primary).
-  See "Display changes and more than one display" above.
-
-Exit: every row of the table behaves as specified on macOS and Windows, or
-has a documented fallback.
+Phase A (the guest's own controls) first: collapse minimises to the Dock or
+taskbar, zoom is limited to the work area, activation is forwarded both
+ways (an application switch raises all its windows together), host close
+and maximise are forwarded as clicks. Phase B: the host moves and
+resizes, with snapping, and sends the final rectangle to the guest.
+Keyboard: guest shortcuts go to the guest while a guest window has focus;
+host-wide ones stay with the host. Decide whether the guest draws its
+windows inactive when host focus leaves it. Exit: each decoration behaves
+as specified on macOS and Windows, or has a written fallback.
 
 ### M5: Haiku
 
-- Port SheepShaver to Haiku x86-64 through the Unix and SDL3 build, on your
-  fork. Check SDL3's Haiku window support against the capability list.
-- Bring the seamless front end up, then run the M1 to M4 exit checks there.
+Haiku x86-64 (the owner's fork). The tree's `BeOS` port is PowerPC only, so
+port the emulator through the Unix build and SDL3, with a small Interface
+Kit shim where SDL3 falls short (or a native front end if SDL3 fails).
+Then the seamless front end, and the M1–M4 checks.
 
 ### M6: guest applications as host applications
 
@@ -5479,3 +4948,141 @@ Settled:
   later.
 
 Open questions: none blocking phase 0.
+Each guest application gets its own Dock, taskbar or Deskbar entry, icon
+and window group, and can be launched and quit from the host. Likely one
+helper process per guest application on macOS and Haiku, fed through the
+front-end interface, which passes plain data for that reason.
+
+### NewWorld ROMs and Mac OS 9.2.2
+
+Mac OS 9.1 to 9.2.2 need NewWorld machine support. Decided 2026-12-09
+(option B): our own, portable across hosts and architectures, modelled on
+SheepStation's New Classic machine (no NanoKernel). SheepStation is a
+reference to read, not code to merge: it is one squashed commit, ties to
+Darwin and arm64, and asks modified versions to use another name.
+Comparing with New Classic found two gaps: Restart, and sound completions
+(Kid Pix). The work is in #7.
+
+### Recorded results for every instruction
+
+`tests/isa/run.sh check` compares a digest of every instruction's results
+with `tests/isa/baseline.txt` (AGENTS.md, "Instruction results"), so a
+change to the interpreter or the JIT that alters any result is named. It
+finds changes; it does not show which result is correct. The work is in
+#23.
+
+- It runs in the app before the ROM loads (`SS_ISA_TEST`, after
+  `SheepMem::Init` in `main_unix.cpp` and `main_windows.cpp`): no ROM, no
+  window, about a second. A standalone program could not run the JIT,
+  whose compiled code calls the `sheepshaver_jit_*` helpers.
+- Rows come from the CPU's decode table; each entry has a row or an
+  exclusion with a reason. Done: all 336 entries, 333 with rows (464
+  rows with the variants) and 3 excluded (`sc`, the emulator's own
+  opcode, and the unknown-opcode entry). 68k leg: declined by the owner.
+- Fixed: mtfsb1 cleared its bit instead of setting it, on every engine
+  (the JIT leaves it to the interpreter).
+- Fixed (altivec-fp): AltiVec floating point follows the AltiVec manual on
+  the interpreter and the AArch64 JIT: VSCR[NJ], NaN quieting and
+  precedence, vnmsubfp's signs, vrfin's ties to even. The dyngen JIT
+  sends these to the interpreter. `tests/isa/altivec_fp.py` checks every
+  leg against a model written from the manual. Kept: with NJ set, a tiny
+  result that rounds up to the smallest normal stays normal; the manual
+  does not say whether NJ looks before or after rounding.
+- Found and not yet changed (the baseline records them; the owner wants
+  them fixed, after the AltiVec FP faults): with
+  `PPC_ENABLE_FPU_EXCEPTIONS` off, FP instructions set
+  none of FPSCR's exception bits, nor FI or FR, and mtfsf, mtfsfi, mtfsb0
+  and mcrfs leave VX and FEX cleared or stale instead of recomputing
+  them. FPRF is skipped whenever VE is set. `sc` skips the next
+  instruction. tw and twi are not in the decode table.
+- One line per instruction, variant and input class (edge, rand, fp,
+  fpx); each case starts from a full state, and the digest covers every
+  register and a memory window, over every register-aliasing shape.
+- Ways of running: the interpreter and the JIT (AArch64, or dyngen on
+  x86), each alone and inside a block. Passing on macOS arm64, Windows
+  32-bit, Linux x86-64, macOS x86-64 under Rosetta and Windows x86-64.
+  With every instruction compiled, the Windows x86-64 JIT gives Linux
+  x86-64's result on every line, FP arithmetic's FPSCR fault included
+  (Open faults).
+- One baseline, recorded from the interpreter; host differences go in
+  `tests/isa/exceptions.txt` with a reason: x87 precision and NaN rules,
+  SSE's default NaN.
+- Found on x86, not yet changed: the interpreter's mathlib_fmadd (fmadd
+  and its kin) never calls fma(), so it rounds twice where clang does not
+  fuse it, as on x86 (vmaddfp calls fmaf since #24); GCC's x87 code rounds
+  fdiv twice (64-bit precision, then double). The dyngen JIT leaves FPSCR
+  unchanged after FP arithmetic. op_cvt_fp2si converts to int64 unchecked,
+  so vctsxs and vctuxs saturate large values low. On Linux x86 the
+  precompiled dyngen templates need real addressing; under direct
+  addressing the JIT's memory accesses miss. The arm64 baseline is wrong
+  in fctiw ties (no mathlib_lrint). The zero signs and directed rounding
+  of fnmadd and fnmsub, and scalar FP NaN results, follow the architecture
+  since #15 (re-recorded 2026-12-12); the x86 rows were checked again
+  then, and the scalar NaN rows went; after #24 the AltiVec FP rows went
+  too, except those for MinGW's exp2f and log2f and for x87 precision in
+  vrsqrtefp.
+- Open question: the precompiled Linux x86-64 dyngen templates keep T0 in
+  r12, while the non-Apple REG_T0_ID in dyngen-target-exec.h says rbx.
+  Which code reads REG_T0_ID there, and is this a latent fault or harmless
+  (Linux x86-64's JIT legs pass)?
+
+### Other planned work
+
+- The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
+  FP arithmetic, turned on in seven batches, each with the instruction
+  tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:
+  AltiVec through AVX2 (128-bit VEX, FMA3 checked apart) against SSE,
+  for results, speed and code size.
+- The AArch64 JIT on Linux: runs on a Raspberry Pi 5 in #5; next a
+  physical display, other boards, and seamless mode on Linux.
+- Frame presentation fix 3 (present from the redraw thread) and fix 4 (show
+  OpenGL pictures without reading them back). Deferred by the owner until
+  #9 is merged and Quake III is timed again.
+- Displays: follow the host's displays automatically, with no idle cost
+  for an extra display where nothing changes.
+- Windows: the `WM_MOUSEACTIVATE` difference, scaled displays, RAVE and
+  OpenGL in the SDL3 build, 64-bit.
+- Linux on X11: a build and a test; Wayland through XWayland.
+- Older guests: Mac OS 8.6 (#9), then older.
+- Compatibility: play TaskMaker; paint in Kid Pix with sound; a covered
+  Graphing Calculator window that keeps redrawing; a soak test; unit tests
+  for mask building and stacking.
+- Seamless mode: a way to reach desktop items other than Ctrl-F2 and
+  aliases; guest menus as a native menu bar where the host has one; file
+  drag and drop from the host through the shared volume.
+- An Intel or universal macOS build; a hand-drawn 16-pixel icon.
+
+Out of scope for now: Basilisk II, and moving single guest windows between
+virtual desktops.
+
+## Decisions
+
+- **Base:** kanjitalk755/macemu, with cebix/macemu as a second remote
+  (2026-12-07). GPL-2.0.
+- **Guests:** 9.0.4 first; 8.6 and older later; 9.1–9.2.2 through our own
+  NewWorld support (2026-12-09).
+- **Hosts:** macOS, then Windows, then Haiku x86-64; Linux through SDL3.
+  SDL3 only, wherever SDL is used.
+- **Testing:** no CI; builds and tests run locally, and on Windows over
+  SSH. No ROM or system software in the repository. The compatibility set:
+  TaskMaker (direct drawing), Kid Pix (painting, sound), Graphing
+  Calculator (a covered window that keeps redrawing), Stickies (many small
+  windows with their own frame).
+- **Window geometry:** read from the guest's layer tree (option 1, after
+  the phase 1 spike).
+- **Windows:** per-window mode, with the guest's decorations and their
+  functions mapped; the collapse box will minimise.
+- **Backing store:** layer 1 always; a guest extension is allowed for
+  layer 2.
+- **Applications:** one host application owns all windows at first;
+  per-application ownership later.
+- **Displays** (2026-12-10): guest displays mirror host displays in number
+  and size by default. `displays N`, and the idle cost of each extra
+  display, are accepted for now.
+- **Quiet threshold** (2026-12-11): the compare and the window-order read
+  slow down only after 10 s with no input and no change.
+- **JIT:** off by default.
+- **Repository** (2026-12-10): GitHub ibraud/SheepRazor, public, with
+  Actions off, immutable releases, and rulesets protecting `main` and `v*`
+  tags. Release notes list only what changed since the previous tag.
+- **Upstream:** nothing is sent upstream before the owner has reviewed it.

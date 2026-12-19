@@ -30,7 +30,8 @@ Copyright holders
   * Ken Hawkins
       SheepStation (https://github.com/khawkins98/sheepstation). This fork
       uses SheepStation's jit-target-cache.hpp, from its commit 70b399bb,
-      unchanged: the macOS W^X handling for JIT code (MAP_JIT, per-thread
+      changed only to read the cache line sizes from CTR_EL0 on Linux:
+      the macOS W^X handling for JIT code (MAP_JIT, per-thread
       write protection, sys_icache_invalidate) is Ken Hawkins' work, on a
       cache-flush base from macemu-jit. The name and purpose of
       ppc_jit_aarch64_invalidate_range() follow SheepStation's function of
@@ -39,10 +40,24 @@ Copyright holders
       SheepStation's PseudoKernel for NanoKernel v02.28 ROMs, read at the
       same commit; it is written here, not copied. SheepStation was
       otherwise read as a reference and is not merged into this tree.
+  * Sierra Burkhart
+      PocketShaver (https://github.com/sierra760/PocketShaver). The AltiVec
+      merges, packs and unpacks in ppc-execute.cpp, the pixel forms
+      included, build their result before writing vD, so that vD may also
+      be a source, as in PocketShaver's commit dee0bc7b. The same fix for
+      vperm, vsldoi and vsro is written here. The sound output in
+      audio.cpp answers siCompressionFactor itself, with an uncompressed
+      format, as in PocketShaver's commit 89e89321; the answer here is
+      written from the Sound Manager's public documentation. The video
+      driver's status calls in video.cpp (GetNextResolution,
+      GetVideoParameters, GetModeTiming) clear the flag and reserved fields
+      they return, as in PocketShaver's commit 0c30b2f4, instead of leaving
+      what the caller had there. That idea only; the code is written here.
   * Isaac Braud
       SheepRazor: seamless mode, multiple guest displays, testctl, the RAVE
-      engine, the OpenGL library for the guest, the changes to the AArch64
-      JIT and the other changes listed below. Copyright (C) 2026.
+      engine, the OpenGL library for the guest, the InputSprocket gamepad
+      driver, the changes to the AArch64 JIT and the other changes listed
+      below. Copyright (C) 2026.
 
 Other sources
 -------------
@@ -50,9 +65,9 @@ Other sources
   * tools/gl/functions.txt lists the calls of Mac OS 9's OpenGLLibrary. The
     argument types were read from Mesa's include/GL/gl.h and glext.h (MIT
     licence); no Mesa code is included.
-  * The RAVE engine and the OpenGL library implement interfaces that Apple
-    (QuickDraw 3D RAVE, OpenGL for Mac OS) and ATI (its RAVE extensions)
-    published. Constants, structure layouts and names they share with
+  * The RAVE engine, the OpenGL library and the gamepad driver implement
+    interfaces that Apple (QuickDraw 3D RAVE, OpenGL for Mac OS,
+    InputSprocket) and ATI (its RAVE extensions) published. Constants, structure layouts and names they share with
     those interfaces are needed to work with existing programs. No Apple
     or ATI code, header text or ROM is included in this repository.
   * No Macintosh ROM and no Mac OS software is included. You need your own.
@@ -84,7 +99,7 @@ Notice of modification (GPL version 2, section 2(a))
 ----------------------------------------------------
 
 Isaac Braud changed the files below, taken from kanjitalk755/macemu at
-cd4d1505 unless noted otherwise, between 2026-12-07 and 2026-12-11. The git
+cd4d1505 unless noted otherwise, between 2026-12-07 and 2026-12-12. The git
 history records the date and content of each change. Source files among
 them say so in their header. Files that are new in this fork are not
 listed; their headers name their authors. Upstream's SheepShaver/ folder
@@ -98,8 +113,11 @@ is named SheepRazor/ here, and the paths below use the new name.
   BasiliskII/src/Unix/configure.ac
   BasiliskII/src/Unix/prefs_editor_gtk3.cpp
   BasiliskII/src/adb.cpp
+  BasiliskII/src/audio.cpp
   BasiliskII/src/extfs.cpp
   BasiliskII/src/include/adb.h
+  BasiliskII/src/include/audio_defs.h
+  BasiliskII/src/timer.cpp
   README.md  (replaced; upstream's is README.upstream.md)
   SheepRazor/src/MacOSX/Info.plist.in
   SheepRazor/src/MacOSX/SheepShaver.entitlements
@@ -112,12 +130,16 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/Unix/Makefile.in
   SheepRazor/src/Unix/autogen.sh
   SheepRazor/src/Unix/configure.ac
+  SheepRazor/src/Unix/dyngen_precompiled/ppc-execute-impl.cpp  (generated list)
   SheepRazor/src/Unix/main_unix.cpp
   SheepRazor/src/Unix/prefs_editor_gtk.cpp
   SheepRazor/src/Unix/sysdeps.h
   SheepRazor/src/Unix/user_strings_unix.cpp
   SheepRazor/src/Unix/video_x.cpp
   SheepRazor/src/Windows/Makefile.in
+  SheepRazor/src/Windows/configure.ac
+  SheepRazor/src/Windows/main_windows.cpp
+  SheepRazor/src/Windows/user_strings_windows.cpp
   SheepRazor/src/Windows/SheepShaver.ico  (new art)
   SheepRazor/src/emul_op.cpp
   SheepRazor/src/include/cpu_emulation.h
@@ -126,15 +148,34 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/include/thunks.h
   SheepRazor/src/include/video.h
   SheepRazor/src/include/xlowmem.h
+  SheepRazor/src/kpx_cpu/include/nvmemfun.hpp
   SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp
   SheepRazor/src/kpx_cpu/src/cpu/block-cache.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/basic-dyngen-ops.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/basic-dyngen.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/basic-dyngen.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/dyngen-exec.h
+  SheepRazor/src/kpx_cpu/src/cpu/jit/dyngen.c
+  SheepRazor/src/kpx_cpu/src/cpu/jit/jit-cache.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/jit-cache.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/x86/codegen_x86.h
+  SheepRazor/src/kpx_cpu/src/cpu/jit/x86/jit-target-codegen.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-dyngen-ops.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-dyngen.hpp
   SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-jit.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-jit.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
+  SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-translate.cpp
   SheepRazor/src/kpx_cpu/src/cpu/vm.hpp
+  SheepRazor/src/kpx_cpu/src/mathlib/ieeefp-i386.cpp
+  SheepRazor/src/kpx_cpu/src/mathlib/ieeefp.hpp
   SheepRazor/src/kpx_cpu/src/test/test-powerpc.cpp
   SheepRazor/src/main.cpp
   SheepRazor/src/name_registry.cpp
@@ -150,3 +191,7 @@ From rcarmo/macemu-jit at ba4a541f (see the file headers):
   SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp
   SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.h
   SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp  (the JIT helpers)
+
+From khawkins98/sheepstation at 70b399bb:
+
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/jit-target-cache.hpp

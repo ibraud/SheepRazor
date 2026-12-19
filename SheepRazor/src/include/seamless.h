@@ -51,6 +51,74 @@ bool RasteriseRegion(const uint8 *rgn, size_t size, int width, int height, SpanF
 // ones left alone stay where they are.
 std::vector<uint32> PlanRaises(const std::vector<uint32> &have, const std::vector<uint32> &want);
 
+// The standard screen sizes (640x480 to 1600x1200) that fit on a guest
+// screen of dw x dh without being that size: written to ws/hs, smallest
+// first, at most 'max' of them; their number is returned.
+int StandardModes(int dw, int dh, int *ws, int *hs, int max);
+
+// A guest screen of gw x gh shown on a host window of win_w x win_h points
+// at 'density' pixels a point, scaled to fit with its aspect kept and
+// centred (letterboxed), as SDL's logical presentation does it; with
+// 'integer', at a whole number of pixels per guest pixel. The result is in
+// window points.
+struct FitRect { float x, y, w, h; };
+FitRect FitScreen(int win_w, int win_h, float density, int gw, int gh, bool integer);
+
+// A host point (window coordinates, points) to the guest pixel under it,
+// clamped to the guest screen
+void FitToGuest(const FitRect &fit, int gw, int gh, float px, float py, int &gx, int &gy);
+
+// The guest screen on a display display_h points tall whose host menu bar
+// is host_mbar points tall, and the guest's guest_mbar. Returns the rows
+// of the overlay above the guest screen, so that both menu bars end on the
+// same row, and sets 'h' to the guest screen's height: the rest of the
+// display, to its bottom edge. (Below a camera housing, part of the guest's
+// menu bar is then behind it; desktop mode gives the guest a size of its
+// own there, see SpaceLayout().)
+int LayoutRows(int display_h, int host_mbar, int guest_mbar, int &h);
+
+// What the guest screen's size follows (unit tested):
+//   space    desktop mode's full-screen Space: 0 the overlay is not in it,
+//            1 it is there (reached), 2 it is on its way in or out
+//   by_user  no program has the whole screen, and desktop mode, if on, is
+//            the user's (hotkey-F2), not turned on for a program that
+//            hides the guest's menu bar
+//   program  a program has set the guest's resolution (program mode)
+// FOLLOW_NONE leaves the guest's size as it is: a program's, or the one a
+// program took the whole screen at (it is not switched under the program,
+// in desktop mode or out of it), or on the way into the Space or out of it.
+enum Follow { FOLLOW_NONE, FOLLOW_DISPLAY, FOLLOW_SPACE };
+Follow LayoutFollows(int space, bool by_user, bool program);
+
+// The guest screen in desktop mode's full-screen Space (unit tested), from
+// seamless mode's (w x h with 'top' rows above it) and the Space's size as
+// the overlay has it there (space_w x space_h points, 0 not known yet).
+// Kept where the Space has room for it; else the Space's size, with no rows
+// above it: below a camera housing, where the Space starts below the
+// housing, the guest is shown 1:1 with its menu bar below it. Returns the
+// rows above the guest screen, and sets w, h.
+int SpaceLayout(int space_w, int space_h, int top, int &w, int &h);
+
+// The rows of the overlay shown above the guest screen in a window
+// win_h points tall: 'top' at the overlay's own size, as many as there is
+// room for in a window not that tall (desktop mode's full-screen Space), so
+// that the guest screen is not scaled to make room for them.
+int BandRows(int win_h, int gh, int top);
+
+// A point of the overlay (window points from its top left) on the guest
+// screen. The overlay shows the guest screen of gw x gh with 'rows' rows
+// above it, scaled to fit its win_w x win_h points as FitScreen() places a
+// screen of gw x (gh + rows). Not clamped: a point off the guest screen
+// gives coordinates off it. A point in the rows above the guest screen,
+// within its width, is on its first row (the guest menu bar).
+void OverlayToGuest(int win_w, int win_h, float density, int gw, int gh, int rows, bool integer,
+	float px, float py, int &gx, int &gy);
+
+// The opacity mask inside one rectangle, with what a drag has drawn (see
+// seamless.cpp). Returns the bounding box of the mask pixels that changed.
+Rect MaskRect(int width, int rx0, int ry0, int rx1, int ry1, const uint8 *base, uint8 *mask, uint8 *prev,
+	const uint8 *fb, int pitch, const uint32 *ref, const uint16 *own, const uint16 *was, bool per_win);
+
 // --- Guest-facing API (emulation thread only) ---
 
 // Read the guest window tree. Fills 'out' front to back with visible
@@ -61,8 +129,10 @@ bool ReadWindows(std::vector<Window> &out);
 // Rebuild the opacity mask for a guest screen of the given size.
 // 'fb' is the guest frame buffer (32 bits per pixel) and 'pitch' its row
 // size in bytes; pass NULL if the depth is not 32 bits.
+// 'changed', if given, bounds what may differ in 'fb' from the call before;
+// during a drag only that part of the frame is compared again.
 // Returns the bounding rectangle of mask pixels that changed.
-Rect Update(int width, int height, const uint8 *fb, int pitch);
+Rect Update(int width, int height, const uint8 *fb, int pitch, const Rect *changed = NULL);
 
 // Mask of the last Update(): one byte per pixel, 0 = transparent.
 const uint8 *Mask(void);
@@ -133,22 +203,57 @@ void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy);
 // Desktop mode is turned off only if this turned it on: if the user had
 // it on already, or turns it off or on meanwhile, it is theirs. Turned off
 // by them while the program runs, it stays off until the menu bar is back.
+// ProgramHasScreen() says whether a program has the whole screen: from the
+// menu bar hidden ENTER_TICKS to it shown LEAVE_TICKS, whatever desktop
+// mode does (Ctrl-F2 out of it does not end it), and never while disabled.
 class AutoDesktop {
 public:
 	enum { ENTER_TICKS = 30, LEAVE_TICKS = 90, REST_TICKS = 120, GLITCH_TICKS = 6 };
-	AutoDesktop() : enabled(true), owned(false), refused(false), hidden(false), run(0), contrary(0), rest(0) {}
+	AutoDesktop() : enabled(true), owned(false), refused(false), hidden(false), screen(false), run(0), contrary(0), rest(0) {}
 	int Tick(bool hidden_now, bool desktop, bool settled);
 	void Enable(bool on) { enabled = on; }
 	bool Enabled(void) const { return enabled; }
 	bool Owned(void) const { return owned; }
+	bool ProgramHasScreen(void) const { return enabled && screen; }
+	// The menu bar as Tick sees it, short runs of the other value left out
+	bool Hidden(void) const { return hidden; }
+	// Desktop mode, on for another reason, is to end as if turned on here:
+	// once the menu bar is back (program mode handing over as it ends)
+	void Adopt(void) { owned = true; refused = false; }
 private:
 	bool enabled, owned, refused;
 	bool hidden;			// The menu bar, short runs of the other value left out
+	bool screen;			// A program has the whole screen
 	int run;				// Ticks it has been so
 	int contrary;			// Ticks the other value has been read in a row
 	int rest;
 };
 extern AutoDesktop auto_desktop;
+
+// Is a host window piece held back (made, but not shown)? (unit tested)
+//   display        the piece's display, 0 the main one
+//   space          desktop mode: the main display's guest screen is in a
+//                  full-screen Space, and the Space alone shows it there
+//   program        a program has the whole screen (ProgramHasScreen()):
+//                  the other displays show the host's desktop, not what the
+//                  program covers them with (DrawSprocket's black)
+//   made_in_space  the piece was made during this desktop mode (the host
+//                  would put a window shown now into the Space)
+bool HoldPiece(int display, bool space, bool program, bool made_in_space);
+
+// How many of the guest's top rows the overlay keeps for its menu bar
+// (unit tested), from MBarHeight. At 0 (a contextual menu open, a program
+// hiding the bar, a restart) it is the height the bar last had: those rows
+// cover the host's menu bar. last is that height, kept by the caller
+// (start it at 20).
+int MenuBarRows(int mbar_height, int &last);
+
+// Whether the overlay shows an empty menu bar in the guest's place (unit
+// tested). drawn: the guest's own has been up since it started; seen: a menu
+// bar is on the guest screen. Through a restart (Mac OS 9.0.4) the bar of
+// before can stay seen while the guest paints its desktop over the rows with
+// MBarHeight -1 or 0, so a bar seen counts only once the height is set.
+bool BlankMenuBar(bool drawn, bool seen, int mbar_height);
 
 // Show the whole guest screen, desktop included, in the overlay (any thread).
 void SetShowDesktop(bool on);
@@ -187,6 +292,11 @@ void GuestSysError(const M68kRegisters *regs);
 // pointer the application draws itself follows the host pointer.
 void GuestWaitNextEvent(uint32 sp);
 
+// Window mode (any screen but seamless): once a tick, from the guest's
+// 60 Hz interrupt. Installs the WaitNextEvent routine alone, once the
+// guest is up, and notes the pointer's moves for it.
+void WindowModeTick(void);
+
 // Has the hook run recently? Requests are only carried out if so.
 bool GuestHookAlive(void);
 
@@ -205,6 +315,8 @@ bool GuestButtonDown(void);
 void DebugLog(const char *fmt, ...);
 extern bool debug_no_raise;		// Never raise host windows or forward host raises
 extern bool debug_no_overlay;	// Keep the overlay window hidden
+extern bool debug_drag_check;	// Check the drag mask made by rectangle against the whole frame
+extern bool debug_active;		// Windows: act as the foreground application without being it (tests)
 
 // The whole guest screen is being shown in a full-screen Space of its own.
 // The per-window host windows are left alone meanwhile: no restacking, no
@@ -213,6 +325,10 @@ extern bool debug_no_overlay;	// Keep the overlay window hidden
 // over the guest screen.
 extern bool space_mode;
 extern bool debug_space;		// For tests: the host windows act as if space_mode were on
+// The guest's main display is at a program's size, smaller than the host
+// display's (a game at 640x480): the guest screen is shown scaled in the
+// overlay, and the host windows are left alone as with space_mode
+extern volatile bool program_mode;
 
 // The SEAMLESS_DEBUG environment variable sets the switches above from the
 // start, before any host window is made: a comma list of noraise, nooverlay

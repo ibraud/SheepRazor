@@ -23,16 +23,34 @@
 
 #include <stdio.h>
 #include <math.h>
+#include <float.h>
 #include <time.h>
 #ifdef __MINGW64__
 #include <fenv.h>
 #endif
 #include "cpu/vm.hpp"
+#include <type_traits>
 #include "cpu/ppc/ppc-cpu.hpp"
 #include "cpu/ppc/ppc-bitfields.hpp"
 #include "cpu/ppc/ppc-operands.hpp"
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-execute.hpp"
+#include "cpu/ppc/ppc-altivec-fp.hpp"
+#include "cpu/ppc/ppc-altivec-sat.hpp"
+#include "cpu/ppc/ppc-altivec-int.hpp"
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#define PPC_MSUM_NEON 1
+#else
+#define PPC_MSUM_NEON 0
+#endif
+// SSE2 is part of the x86-64 baseline, so its intrinsics need no flags.
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(__aarch64__)
+#include <emmintrin.h>
+#define PPC_MSUM_SSE2 1
+#else
+#define PPC_MSUM_SSE2 0
+#endif
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -70,9 +88,14 @@
  *	Illegal & NOP instructions
  **/
 
+void (*powerpc_cpu::illegal_observer)(powerpc_cpu *cpu, uint32 opcode) = NULL;
+
 void powerpc_cpu::execute_illegal(uint32 opcode)
 {
-	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x\n", pc(), opcode);
+	if (illegal_observer)
+		illegal_observer(this, opcode);
+	else
+		fprintf(stderr, "Illegal instruction at %08x, opcode = %08x\n", pc(), opcode);
 
 #ifdef SHEEPSHAVER
 	if (PrefsFindBool("ignoreillegal")) {
@@ -455,37 +478,198 @@ void powerpc_cpu::execute_multiply(uint32 opcode)
 }
 
 /**
- *  Record FPSCR
+ *  FPSCR status bits (see ppc-fpscr.hpp)
  *
- *		Update FP exception bits
+ *		The host's overflow, underflow, zero divide and inexact flags
+ *		stand for OX, UX, ZX and XX until fpscr_sync() reads them; the
+ *		invalid flag stands for nothing, as the invalid operations are
+ *		found before the operation.
  **/
 
-void powerpc_cpu::record_fpscr(int exceptions)
+#define FP_HOST_FLAGS (FE_OVERFLOW | FE_UNDERFLOW | FE_DIVBYZERO | FE_INEXACT)
+
+bool powerpc_cpu::fp_host_flags_raised()
 {
-#if PPC_ENABLE_FPU_EXCEPTIONS
-	// Reset non-sticky bits
-	fpscr() &= ~(FPSCR_VX_field::mask() | FPSCR_FEX_field::mask());
+	return fetestexcept(FP_HOST_FLAGS) != 0;
+}
 
-	// Always update FX if any exception bit was set
-	if (exceptions)
-		fpscr() |= FPSCR_FX_field::mask() | exceptions;
+void powerpc_cpu::fpscr_discard()
+{
+	feclearexcept(FE_ALL_EXCEPT);
+	fp_last.kind = PPC_FP_NONE;
+}
 
-	// Always update VX
-	if (fpscr() & (FPSCR_VXSNAN_field::mask() | FPSCR_VXISI_field::mask() |
-				   FPSCR_VXISI_field::mask() | FPSCR_VXIDI_field::mask() |
-				   FPSCR_VXZDZ_field::mask() | FPSCR_VXIMZ_field::mask() |
-				   FPSCR_VXVC_field::mask() | FPSCR_VXSOFT_field::mask() |
-				   FPSCR_VXSQRT_field::mask() | FPSCR_VXCVI_field::mask()))
-		fpscr() |= FPSCR_VX_field::mask();
+// Host code that computes in floating point for itself, not for the guest,
+// keeps the flags it raises out of the FPSCR this way. Flags raised before
+// stay. The volatile accesses keep the computation between the two calls.
+struct fp_host_flags_guard {
+	int before;
+	fp_host_flags_guard() : before(fetestexcept(FP_HOST_FLAGS)) { }
+	// The flags raised since, which are then cleared
+	int take() {
+		febarrier();
+		const int raised = fetestexcept(FP_HOST_FLAGS) & ~before;
+		if (raised)
+			feclearexcept(raised);
+		return raised;
+	}
+};
 
-	// Always update FEX
-	if (((fpscr() & FPSCR_VX_field::mask()) && (fpscr() & FPSCR_VE_field::mask())) ||
-		((fpscr() & FPSCR_OX_field::mask()) && (fpscr() & FPSCR_OE_field::mask())) ||
-		((fpscr() & FPSCR_UX_field::mask()) && (fpscr() & FPSCR_UE_field::mask())) ||
-		((fpscr() & FPSCR_ZX_field::mask()) && (fpscr() & FPSCR_ZE_field::mask())) ||
-		((fpscr() & FPSCR_XX_field::mask()) && (fpscr() & FPSCR_XE_field::mask())))
-		fpscr() |= FPSCR_FEX_field::mask();
-#endif
+// stfs and its kin: converting a double that is denormal in single raises
+// the host's underflow and inexact flags, which are no FPSCR bits
+// (section 8.2, stfs: no FPSCR bit changes)
+static uint32 fp_store_single_quiet(uint64 v)
+{
+	const int exp = (v >> 52) & 0x7ff;
+	if (exp < 874 || exp > 896)
+		return fp_store_single_convert(v);
+	fp_host_flags_guard g;
+	volatile uint64 in = v;
+	volatile uint32 out = fp_store_single_convert(in);
+	const uint32 r = out;
+	g.take();
+	return r;
+}
+
+// The operation of KIND in double precision, in the current rounding mode
+static double fp_kind_compute(uint32 kind, double a, double b, double c)
+{
+	volatile double va = a, vb = b, vc = c;
+	switch (kind & ~PPC_FP_SINGLE) {
+	case PPC_FP_ADD:	return va + vb;
+	case PPC_FP_SUB:	return va - vb;
+	case PPC_FP_MUL:	return va * vb;
+	case PPC_FP_DIV:	return va / vb;
+	case PPC_FP_MADD:	return mathlib_fmadd(va, vb, vc);
+	case PPC_FP_MSUB:	return mathlib_fmsub(va, vb, vc);
+	default:			return va;	// PPC_FP_FRSP rounds in fp_record_compute
+	}
+}
+
+// The single-precision operation of KIND, rounded once. It is computed in
+// double rounded toward zero, its last bit set if that was inexact
+// ("rounding to odd"), then rounded to single in the current mode: a
+// double holds a single's 24 bits and two more, so that the second
+// rounding gives the result of one (S. Boldo and G. Melquiond, "Emulation
+// of FMA and correctly rounded sums: proved algorithms using rounding to
+// odd", IEEE Transactions on Computers 57(4), 2008). The flags raised are
+// those of the operation in single, tininess included.
+static double __attribute__((noinline)) fp_round_single_odd(uint32 kind, double a, double b, double c)
+{
+	const int had_inexact = fetestexcept(FE_INEXACT);
+	const int round = fegetround();
+	feclearexcept(FE_INEXACT);
+	fesetround(FE_TOWARDZERO);
+	volatile double t = fp_kind_compute(kind, a, b, c);
+	febarrier();
+	const bool inexact = fetestexcept(FE_INEXACT) != 0;
+	fesetround(round);
+	if (had_inexact)
+		feraiseexcept(FE_INEXACT);
+	union { double d; uint64 i; } u;
+	u.d = t;
+	if (inexact)
+		u.i |= 1;
+	volatile double odd = u.d;
+	volatile float s = odd;
+	// A result below the least normal single that rounds up to it is tiny
+	// (section 3.3.6.2.2: tininess is detected before rounding); x86 hosts
+	// detect it after rounding, and raise no underflow
+	if (fabs((double)s) == FLT_MIN && fabs((double)odd) < FLT_MIN)
+		feraiseexcept(FE_UNDERFLOW);
+	return s;
+}
+
+// The same for a double-precision result rounded up to the least normal
+// double: the operation again, rounded toward zero, raises the underflow
+// flag exactly when it was tiny before rounding
+static inline void fp_tiny_before_rounding(double d, uint32 kind, double a, double b, double c)
+{
+	if (fabs(d) == DBL_MIN) {
+		const int round = fegetround();
+		fesetround(FE_TOWARDZERO);
+		volatile double t = fp_kind_compute(kind, a, b, c);
+		(void)t;
+		fesetround(round);
+	}
+}
+
+// The single-precision instructions compute in double, then round to
+// single. Rounding twice gives the result of rounding once except where
+// the double result lies halfway between two singles (round to nearest
+// then breaks a tie that was none), or is tiny in single (the first
+// rounding can leave the second exact, and UX unset): those go through
+// fp_round_single_odd. A double's low 29 bits are what a single drops.
+static inline double fp_round_single(double v, uint32 kind, double a, double b, double c)
+{
+	union { double d; uint64 i; } u;
+	u.d = v;
+	const uint32 e = (u.i >> 52) & 0x7ff;
+	if ((e <= 1023 - 126 && (u.i << 1) != 0) || ((u.i & 0x1fffffff) == 0x10000000 && e != 0x7ff))
+		return fp_round_single_odd(kind, a, b, c);
+	return (float)v;
+}
+
+// The last rounding operation again, for FI and FR
+static double __attribute__((noinline)) fp_record_compute(uint32 kind, double a, double b, double c)
+{
+	if (kind & PPC_FP_SINGLE)
+		return fp_round_single_odd(kind, a, b, c);
+	volatile double vr = fp_kind_compute(kind, a, b, c);
+	// Through memory, so that the compiler cannot convert to single
+	// whatever the kind and then choose: the conversion raises flags
+	if (kind == PPC_FP_FRSP) {
+		volatile float vs = vr;
+		vr = vs;
+	}
+	return vr;
+}
+
+// FI: the operation was inexact. FR: it rounded away from zero, which is
+// how it can increment the fraction; the same operation rounded toward
+// zero tells. An overflow with OE clear is inexact, as its default result
+// (Table 3-15) differs from the exact one; FR is then left undefined by
+// the architecture, and comes out as for any other rounding here.
+static uint32 fp_rounding_bits(const ppc_fp_record & rec)
+{
+	// Conversion toward zero never increments the magnitude
+	if (rec.kind == PPC_FP_FCTIWZ)
+		return trunc(rec.a) != rec.a ? PPC_FPSCR_FI : 0;
+	feclearexcept(FE_INEXACT);
+	const double r = fp_record_compute(rec.kind, rec.a, rec.b, rec.c);
+	febarrier();
+	if (!fetestexcept(FE_INEXACT) || mathlib_isnan(r))
+		return 0;
+	const int round = fegetround();
+	fesetround(FE_TOWARDZERO);
+	const double t = fp_record_compute(rec.kind, rec.a, rec.b, rec.c);
+	fesetround(round);
+	return r != t ? PPC_FPSCR_FI | PPC_FPSCR_FR : PPC_FPSCR_FI;
+}
+
+void powerpc_cpu::fpscr_sync_slow()
+{
+	febarrier();
+	const int raised = fetestexcept(FP_HOST_FLAGS);
+	uint32 f = fpscr();
+	if (fp_last.kind != PPC_FP_NONE) {
+		const ppc_fp_record rec = fp_last;
+		fp_last.kind = PPC_FP_NONE;
+		f &= ~(PPC_FPSCR_FI | PPC_FPSCR_FR);
+		if (rec.kind != PPC_FP_CLEAR)
+			f |= fp_rounding_bits(rec);
+	}
+	uint32 x = 0;
+	if (raised & FE_OVERFLOW)
+		x |= PPC_FPSCR_OX;
+	if (raised & FE_UNDERFLOW)
+		x |= PPC_FPSCR_UX;
+	if (raised & FE_DIVBYZERO)
+		x |= PPC_FPSCR_ZX;
+	if (raised & FE_INEXACT)
+		x |= PPC_FPSCR_XX;
+	feclearexcept(FE_ALL_EXCEPT);
+	fpscr() = ppc_fpscr_raise(f, x);
 }
 
 /**
@@ -501,52 +685,326 @@ void powerpc_cpu::record_fpscr(int exceptions)
  *		FPSCR	Predicate to compute FPSCR bits
  **/
 
+// The single-precision multiply-adds with negation round inside the
+// operation, and so have FP double: their invalid operations are those of
+// the double forms
+template<> struct fp_exception_condition<op_fnmadds> : fp_fma_exception_condition<double, false> { };
+template<> struct fp_exception_condition<op_fnmsubs> : fp_fma_exception_condition<double, true> { };
+
+// fres and frsqrte (section 8.2, their tables): a zero operand divides by
+// zero, a signalling NaN is invalid, and so is a negative operand of
+// frsqrte, -infinity included
+template<> struct fp_exception_condition<op_fres> {
+	static inline uint32 apply(double b) {
+		if (b == 0)
+			return PPC_FPSCR_ZX;
+		return is_SNaN(b) ? PPC_FPSCR_VXSNAN : 0;
+	}
+};
+template<> struct fp_exception_condition<op_frsqrte> {
+	static inline uint32 apply(double b) {
+		if (b == 0)
+			return PPC_FPSCR_ZX;
+		if (is_SNaN(b))
+			return PPC_FPSCR_VXSNAN;
+		return !is_NaN(b) && signbit(b) ? PPC_FPSCR_VXSQRT : 0;
+	}
+};
+
+// What fpscr_sync() computes again for FI and FR
+template< class OP > struct fp_record_kind { static const uint32 value = PPC_FP_CLEAR; };
+template<> struct fp_record_kind<op_fadd> { static const uint32 value = PPC_FP_ADD; };
+template<> struct fp_record_kind<op_fsub> { static const uint32 value = PPC_FP_SUB; };
+template<> struct fp_record_kind<op_fmul> { static const uint32 value = PPC_FP_MUL; };
+template<> struct fp_record_kind<op_fdiv> { static const uint32 value = PPC_FP_DIV; };
+template<> struct fp_record_kind<op_fmadd> { static const uint32 value = PPC_FP_MADD; };
+template<> struct fp_record_kind<op_fmsub> { static const uint32 value = PPC_FP_MSUB; };
+template<> struct fp_record_kind<op_fnmadd> { static const uint32 value = PPC_FP_MADD; };
+template<> struct fp_record_kind<op_fnmsub> { static const uint32 value = PPC_FP_MSUB; };
+template<> struct fp_record_kind<op_fnmadds> { static const uint32 value = PPC_FP_MADD | PPC_FP_SINGLE; };
+template<> struct fp_record_kind<op_fnmsubs> { static const uint32 value = PPC_FP_MSUB | PPC_FP_SINGLE; };
+
+// fnmadds and fnmsubs negate their result after rounding it to single
+template< class OP > struct fp_negates_single { static const bool value = false; };
+template<> struct fp_negates_single<op_fnmadds> { static const bool value = true; };
+template<> struct fp_negates_single<op_fnmsubs> { static const bool value = true; };
+
+// The estimates: their result stays as it was computed, and their own
+// flags are worked out apart from it. 1 for fres, 2 for frsqrte.
+template< class OP > struct fp_is_estimate { static const int value = 0; };
+template<> struct fp_is_estimate<op_fres> { static const int value = 1; };
+template<> struct fp_is_estimate<op_frsqrte> { static const int value = 2; };
+
+// The estimates themselves (section 8.2, fres and frsqrte). As before, frB
+// is rounded to single first while it is a single-precision number; out of
+// that range the rounding would change its class (above FLT_MAX it becomes
+// an infinity, a double denormal zero), so the estimate is worked out from
+// frB itself: rounded to single for fres, double for frsqrte, whose result
+// is a double-precision estimate. A NaN operand gives itself, made quiet,
+// and for fres, a single-precision instruction, with the low-order 29
+// fraction bits cleared (section 3.3.4); an invalid frsqrte gives the
+// default quiet NaN.
+template< class OP, int E = fp_is_estimate<OP>::value >
+struct fp_estimate {
+	static inline double apply(double b, uint32 x)
+	{
+		if (fp_is_nan(b) || (x & PPC_FPSCR_VXSQRT)) {
+			union { double d; uint64 i; } n;
+			n.d = fp_nan_result(b, b, b);
+			if (E == 1)
+				n.i &= ~UVAL64(0x1fffffff);
+			return n.d;
+		}
+		volatile double vb = b;
+		const double m = fabs(b);
+		if (m == 0 || m == HUGE_VAL || (m >= FLT_MIN && m <= FLT_MAX)) {
+			volatile float r = OP::apply(vb);
+			return r;
+		}
+		if (E == 1) {
+			volatile float r = (float)(1.0 / vb);
+			return r;
+		}
+		volatile double r = 1.0 / sqrt(vb);
+		return r;
+	}
+};
+template< class OP >
+struct fp_estimate<OP, 0> {
+	static inline double apply(double, uint32) { return 0; }
+};
+
+// The invalid operations of the add, subtract, multiply and multiply-add
+// instructions all need a NaN or an infinite operand; fdiv's need one or a
+// zero divisor, as does its zero divide. Their full checks are skipped
+// without one. 0: always checked; 1: a NaN or an infinity; 2: or a zero
+// divisor.
+template< class OP > struct fp_check_filter { static const int value = 0; };
+template<> struct fp_check_filter<op_fadd> { static const int value = 1; };
+template<> struct fp_check_filter<op_fsub> { static const int value = 1; };
+template<> struct fp_check_filter<op_fmul> { static const int value = 1; };
+template<> struct fp_check_filter<op_fmadd> { static const int value = 1; };
+template<> struct fp_check_filter<op_fmsub> { static const int value = 1; };
+template<> struct fp_check_filter<op_fnmadd> { static const int value = 1; };
+template<> struct fp_check_filter<op_fnmsub> { static const int value = 1; };
+template<> struct fp_check_filter<op_fnmadds> { static const int value = 1; };
+template<> struct fp_check_filter<op_fnmsubs> { static const int value = 1; };
+template<> struct fp_check_filter<op_fdiv> { static const int value = 2; };
+
+// The operands that are not used are zero here (null_operand)
+template< class OP >
+static inline bool fp_may_except(double a, double b, double c)
+{
+	if (fp_check_filter<OP>::value == 0)
+		return true;
+	union { double d; uint64 i; } ua, ub, uc;
+	ua.d = a; ub.d = b; uc.d = c;
+	const uint64 exp = UVAL64(0x7ff0000000000000);
+	const bool special = ((ua.i & exp) == exp) | ((ub.i & exp) == exp) | ((uc.i & exp) == exp);
+	return special || (fp_check_filter<OP>::value == 2 && (ub.i << 1) == 0);
+}
+
+// The bits of FP operand R, never through a host double (see
+// is_SNaN_bits); operand_fp_NONE gives 0
+template< class R > struct fp_operand_bits {
+	static inline uint64 get(powerpc_cpu *, uint32) { return 0; }
+};
+template< class field > struct fp_operand_bits< fpr_operand<field> > {
+	static inline uint64 get(powerpc_cpu * cpu, uint32 opcode) { return cpu->fpr_dw(field::extract(opcode)); }
+	static inline void set(powerpc_cpu * cpu, uint32 opcode, uint64 v) { cpu->fpr_dw(field::extract(opcode)) = v; }
+};
+
+// fmr, fabs, fneg, fnabs and fsel on the registers' bits: they copy a
+// register, changing at most its sign, and touch no FPSCR bit (section
+// 4.2.2.6, p. 4-28; fsel, p. 4-23), so a signalling NaN stays one
+template< class OP > struct fp_bits_op {
+	static const bool value = false;
+	static inline uint64 apply(uint64, uint64, uint64) { return 0; }
+};
+#define DEFINE_FP_BITS_OP(OP, EXPR) \
+template<> struct fp_bits_op<op_##OP> { \
+	static const bool value = true; \
+	static inline uint64 apply(uint64 x, uint64 y, uint64 z) { return EXPR; } \
+}
+// fsel's frA >= 0: a zero of either sign, or a positive number; not a NaN
+static inline bool fp_bits_ge_zero(uint64 x)
+{
+	if ((x & UVAL64(0x7fffffffffffffff)) > UVAL64(0x7ff0000000000000))
+		return false;
+	return (x >> 63) == 0 || (x << 1) == 0;
+}
+DEFINE_FP_BITS_OP(fnop, x);
+DEFINE_FP_BITS_OP(fabs, x & UVAL64(0x7fffffffffffffff));
+DEFINE_FP_BITS_OP(fnabs, x | UVAL64(0x8000000000000000));
+DEFINE_FP_BITS_OP(fneg, x ^ UVAL64(0x8000000000000000));
+DEFINE_FP_BITS_OP(fsel, fp_bits_ge_zero(x) ? y : z);
+#undef DEFINE_FP_BITS_OP
+
+// Whether the exceptions X keep frD and FPRF unchanged: an invalid
+// operation with VE set, a zero divide with ZE set (section 3.3.6.1)
+static inline bool fp_exception_suppresses(uint32 x, uint32 fpscr)
+{
+	return ((x & PPC_FPSCR_VX_ALL) && FPSCR_VE_field::test(fpscr)) ||
+		   ((x & PPC_FPSCR_ZX) && FPSCR_ZE_field::test(fpscr));
+}
+
+// The operation as the host computes it, NaNs left as they come: for the
+// usual case below, which takes no NaN result
+template< class OP >
+struct op_fp_raw {
+	static inline double apply(double x, double y) { return OP::raw(x, y); }
+	static inline double apply(double x, double y, double z) { return OP::raw(x, y, z); }
+};
+template< class OP, class RA, class RB, class RC, bool RAW = (fp_check_filter<OP>::value != 0) >
+struct fp_usual_compute {
+	static inline double apply(double a, double b, double c) { return op_apply<double, op_fp_raw<OP>, RA, RB, RC>::apply(a, b, c); }
+};
+template< class OP, class RA, class RB, class RC >
+struct fp_usual_compute<OP, RA, RB, RC, false> {
+	static inline double apply(double a, double b, double c) { return op_apply<double, OP, RA, RB, RC>::apply(a, b, c); }
+};
+
 template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc, bool FPSCR >
 void powerpc_cpu::execute_fp_arith(uint32 opcode)
 {
+	if (!FPSCR && fp_bits_op<OP>::value) {
+		// fmr, fneg, fabs, fnabs and fsel change no FPSCR bit
+		const uint64 d = fp_bits_op<OP>::apply(fp_operand_bits<RA>::get(this, opcode),
+											   fp_operand_bits<RB>::get(this, opcode),
+											   fp_operand_bits<RC>::get(this, opcode));
+		if (Rc::test(opcode))
+			record_cr1();
+		fp_operand_bits<RD>::set(this, opcode, d);
+		increment_pc(4);
+		return;
+	}
+
 	const double a = RA::get(this, opcode);
 	const double b = RB::get(this, opcode);
 	const double c = RC::get(this, opcode);
 
-#if PPC_ENABLE_FPU_EXCEPTIONS
-	int exceptions;
-	if (FPSCR) {
-		exceptions = op_apply<uint32, fp_exception_condition<OP>, RA, RB, RC>::apply(a, b, c);
-		feclearexcept(FE_ALL_EXCEPT);
-		febarrier();
+	if (!FPSCR) {
+		// fmr, fneg, fabs, fnabs and fsel change no FPSCR bit
+		FP d = op_apply<double, OP, RA, RB, RC>::apply(a, b, c);
+		if (Rc::test(opcode))
+			record_cr1();
+		RD::set(this, opcode, d);
+		increment_pc(4);
+		return;
 	}
-#endif
 
-	FP d = op_apply<double, OP, RA, RB, RC>::apply(a, b, c);
+	// The usual case, kept short: no invalid operation or zero divide can
+	// occur, and the result is a normal number that one rounding gives,
+	// from 2^-1021 up (the least normal can be a tiny result rounded up:
+	// see fp_tiny_before_rounding). For the single-precision instructions,
+	// a double result between 2^-125 and 2^127 that is not halfway between
+	// two singles (see fp_round_single). Anything else goes through
+	// execute_fp_arith_full, which computes the operation again.
+	if (!fp_is_estimate<OP>::value && !fp_may_except<OP>(a, b, c)) {
+		const uint32 kind = fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0);
+		const double v = fp_usual_compute<OP, RA, RB, RC>::apply(a, b, c);
+		union { double d; uint64 i; } u;
+		u.d = v;
+		const uint64 m = u.i << 1;
+		const bool usual = (kind & PPC_FP_SINGLE) ?
+			m - (UVAL64(1023 - 125) << 53) < (UVAL64(127 + 125) << 53) && (u.i & 0x1fffffff) != 0x10000000 :
+			m - (UVAL64(2) << 53) < (UVAL64(0x7fd) << 53);
+		if (usual) {
+			FP d;
+			if (kind & PPC_FP_SINGLE)
+				d = fp_negates_single<OP>::value ? -(double)(float)v : (float)v;
+			else
+				d = v;
+			fp_note(kind, a, b, c);
+			const bool negative = (u.i >> 63) ^ fp_negates_single<OP>::value;
+			fpscr() = (fpscr() & ~FPSCR_FPRF_field::mask()) |
+				(negative ? FPSCR_FPRF_FL_field::mask() : FPSCR_FPRF_FG_field::mask());
+			if (Rc::test(opcode))
+				record_cr1();
+			RD::set(this, opcode, d);
+			increment_pc(4);
+			return;
+		}
+	}
+	execute_fp_arith_full<FP, OP, RD, RA, RB, RC, Rc>(opcode, a, b, c);
+}
 
-	if (FPSCR) {
+template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc >
+void __attribute__((noinline)) powerpc_cpu::execute_fp_arith_full(uint32 opcode, double a, double b, double c)
+{
+	// Invalid operations and zero divides are found before the operation
+	uint32 x = fp_may_except<OP>(a, b, c) ? op_apply<uint32, fp_exception_condition<OP>, RA, RB, RC>::apply(a, b, c) : 0;
+	// Each of these instructions finds a signalling NaN operand invalid
+	if (is_SNaN_bits(fp_operand_bits<RA>::get(this, opcode)) || is_SNaN_bits(fp_operand_bits<RB>::get(this, opcode)) ||
+		is_SNaN_bits(fp_operand_bits<RC>::get(this, opcode)))
+		x |= PPC_FPSCR_VXSNAN;
+	const bool suppressed = x && fp_exception_suppresses(x, fpscr());
+	// The record of the operation; with PPC_FP_SINGLE, rounded to single
+	const uint32 kind = fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0);
 
-		// Update FPSCR exception bits
-#if PPC_ENABLE_FPU_EXCEPTIONS
-		febarrier();
-		int raised = fetestexcept(FE_ALL_EXCEPT);
-		if (raised & FE_INEXACT)
-			exceptions |= FPSCR_XX_field::mask();
-		if (raised & FE_DIVBYZERO)
-			exceptions |= FPSCR_ZX_field::mask();
-		if (raised & FE_UNDERFLOW)
-			exceptions |= FPSCR_UX_field::mask();
-		if (raised & FE_OVERFLOW)
-			exceptions |= FPSCR_OX_field::mask();
-		record_fpscr(exceptions);
-#endif
+	FP d = 0;
+	if (fp_is_estimate<OP>::value) {
+		// The estimate's own computation raises flags of its own
+		fp_host_flags_guard g;
+		if (!suppressed)
+			d = fp_estimate<OP>::apply(a, x);
+		g.take();
+		// fres: overflow and underflow as for the exact reciprocal,
+		// rounded to single; no inexact (section 8.2, fres)
+		if (fp_is_estimate<OP>::value == 1 && !x) {
+			fp_host_flags_guard p;
+			volatile double q = 1.0 / a;
+			volatile float qs = (float)q;
+			(void)qs;
+			const int raised = p.take();
+			if (raised & FE_OVERFLOW)
+				x |= PPC_FPSCR_OX;
+			// Tiny before rounding, as in fp_round_single_odd
+			if ((raised & FE_UNDERFLOW) || (fabs((double)qs) == FLT_MIN && fabs((double)q) < FLT_MIN))
+				x |= PPC_FPSCR_UX;
+		}
+	}
+	else if (!suppressed) {
+		const double v = op_apply<double, OP, RA, RB, RC>::apply(a, b, c);
+		if (kind & PPC_FP_SINGLE) {
+			const double s = fp_round_single(v, kind, a, b, c);
+			d = fp_negates_single<OP>::value && !fp_is_nan(s) ? fp_negate_rounded(s) : s;
+		}
+		else {
+			d = v;
+			fp_tiny_before_rounding(v, kind, a, b, c);
+		}
+	}
 
-		// FPSCR[FPRF] is set to the class and sign of the result
-		if (!FPSCR_VE_field::test(fpscr()))
+	if (x) {
+		fpscr_raise(x);
+		// FR and FI are cleared, as the estimates' are here
+		fp_last.kind = PPC_FP_CLEAR;
+	}
+	else if (fp_is_estimate<OP>::value)
+		fp_last.kind = PPC_FP_CLEAR;
+	else
+		fp_note(kind, a, b, c);
+
+	if (!suppressed) {
+		// FPSCR[FPRF] is set to the class and sign of the result; for
+		// the single-precision instructions, of the single-precision
+		// result (section 3.3.4, page 3-23). fnmadds
+		// and fnmsubs compute in double, to negate after rounding, and
+		// fres keeps its single result in a double.
+		if (sizeof(FP) == 8 && ((fp_record_kind<OP>::value & PPC_FP_SINGLE) || fp_is_estimate<OP>::value == 1))
+			fp_classify((float)d);
+		else
 			fp_classify(d);
 	}
-	
+
 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
 	if (Rc::test(opcode))
 		record_cr1();
 
 	// Commit result to output operand
-	RD::set(this, opcode, d);
+	if (!suppressed)
+		RD::set(this, opcode, d);
 	increment_pc(4);
 }
 
@@ -664,7 +1122,7 @@ void powerpc_cpu::execute_fp_loadstore(uint32 opcode)
 		if (DB)
 			vm_write_memory_8(ea, v);
 		else
-			vm_write_memory_4(ea, fp_store_single_convert(v));
+			vm_write_memory_4(ea, fp_store_single_quiet(v));
 		NOTE_STORE(ea, DB ? 8 : 4);
 	}
 
@@ -836,18 +1294,18 @@ void powerpc_cpu::execute_fp_compare(uint32 opcode)
 	FPSCR_FPCC_field::insert(fpscr(), c);
 	cr().set(crfd, c);
 
-	// Update FPSCR exception bits
-#if PPC_ENABLE_FPU_EXCEPTIONS
-	int exceptions = 0;
-	if (is_SNaN(a) || is_SNaN(b)) {
-		exceptions |= FPSCR_VXSNAN_field::mask();
+	// Invalid operations (section 8.2, fcmpo and fcmpu). FR and FI stay
+	// as the last operation left them.
+	uint32 x = 0;
+	if (is_SNaN_bits(operand_fp_dw_RA::get(this, opcode)) || is_SNaN_bits(operand_fp_dw_RB::get(this, opcode))) {
+		x = PPC_FPSCR_VXSNAN;
 		if (OC && !FPSCR_VE_field::test(fpscr()))
-			exceptions |= FPSCR_VXVC_field::mask();
+			x |= PPC_FPSCR_VXVC;
 	}
-	else if (OC && (is_QNaN(a) || is_QNaN(b)))
-		exceptions |= FPSCR_VXVC_field::mask();
-	record_fpscr(exceptions);
-#endif
+	else if (OC && c == 1)	// A quiet NaN
+		x = PPC_FPSCR_VXVC;
+	if (x)
+		fpscr_raise(x);
 
 	increment_pc(4);
 }
@@ -866,60 +1324,70 @@ void powerpc_cpu::execute_fp_int_convert(uint32 opcode)
 	const uint32 r = RN::get(this, opcode);
 	any_register d;
 
-#if PPC_ENABLE_FPU_EXCEPTIONS
-	int exceptions = 0;
-	if (is_NaN(b)) {
-		exceptions |= FPSCR_VXCVI_field::mask();
-		if (is_SNaN(b))
-			exceptions |= FPSCR_VXSNAN_field::mask();
-	}
-	if (isinf(b))
-		exceptions |= FPSCR_VXCVI_field::mask();
-
-	feclearexcept(FE_ALL_EXCEPT);
-	febarrier();
-#endif
-
-	// Convert to integer word if operand fits bounds
+	// Section 3.3.6.1.1 and 8.2, fctiw: a NaN, an infinity or a rounded
+	// value out of range is invalid (VXCVI), and FI and FR are then
+	// cleared. Otherwise FI says the conversion was inexact, which sets XX,
+	// and FR that it increased the magnitude. FPRF is left as it was.
+	uint32 x = 0;
+	uint32 fi = 0;
+	double rv = 0;
+	bool in_range = false;
 	if (b >= -(double)0x80000000 && b <= (double)0x7fffffff) {
+		// The rounding's own flags are not the guest's
+		fp_host_flags_guard g;
+		volatile double vb = b;
+		volatile double vr;
 #if defined mathlib_lrint
 		int old_round = fegetround();
 		fesetround(ppc_to_native_rounding_mode(r));
-		d.j = (int32)mathlib_lrint(b);
+		vr = (double)mathlib_lrint(vb);
 		fesetround(old_round);
 #else
 		switch (r) {
-		case 0: d.j = (int32)op_frin::apply(b); break; // near
-		case 1: d.j = (int32)op_friz::apply(b); break; // zero
-		case 2: d.j = (int32)op_frip::apply(b); break; // +inf
-		case 3: d.j = (int32)op_frim::apply(b); break; // -inf
+		case 0: vr = op_frin::apply(vb); break; // near
+		case 1: vr = op_friz::apply(vb); break; // zero
+		case 2: vr = op_frip::apply(vb); break; // +inf
+		case 3: vr = op_frim::apply(vb); break; // -inf
 		}
 #endif
+		rv = vr;
+		g.take();
+		in_range = rv >= -(double)0x80000000 && rv <= (double)0x7fffffff;
+	}
+	if (in_range) {
+		d.j = (int32)rv;
+		if (rv != b) {
+			fi = PPC_FPSCR_FI;
+			if (fabs(rv) > fabs(b))
+				fi |= PPC_FPSCR_FR;
+			x = PPC_FPSCR_XX;
+		}
+	}
+	else {
+		// NOTE: this catches infinity and NaN operands
+		if (b > 0)
+			d.j = 0x7fffffff;
+		else
+			d.j = 0x80000000;
+		x = PPC_FPSCR_VXCVI;
+		if (is_SNaN_bits(operand_fp_dw_RB::get(this, opcode)))
+			x |= PPC_FPSCR_VXSNAN;
 	}
 
-	// NOTE: this catches infinity and NaN operands
-	else if (b > 0)
-		d.j = 0x7fffffff;
-	else
-		d.j = 0x80000000;
-
-	// Update FPSCR exception bits
-#if PPC_ENABLE_FPU_EXCEPTIONS
-	febarrier();
-	int raised = fetestexcept(FE_ALL_EXCEPT);
-	if (raised & FE_UNDERFLOW)
-		exceptions |= FPSCR_UX_field::mask();
-	if (raised & FE_INEXACT)
-		exceptions |= FPSCR_XX_field::mask();
-	record_fpscr(exceptions);
-#endif
+	// FI and FR are this instruction's, not the last operation's
+	fp_last.kind = PPC_FP_NONE;
+	fpscr() = (fpscr() & ~(PPC_FPSCR_FI | PPC_FPSCR_FR)) | fi;
+	if (x)
+		fpscr_raise(x);
 
 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
 	if (Rc::test(opcode))
 		record_cr1();
 
-	// Commit result to output operand
-	operand_fp_RD::set(this, opcode, d.d);
+	// Commit result to output operand, unless the invalid operation is
+	// enabled
+	if (!((x & PPC_FPSCR_VX_ALL) && FPSCR_VE_field::test(fpscr())))
+		operand_fp_RD::set(this, opcode, d.d);
 	increment_pc(4);
 }
 
@@ -973,33 +1441,28 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 {
 	const double b = operand_fp_RB::get(this, opcode);
 
-#if PPC_ENABLE_FPU_EXCEPTIONS
-	int exceptions =
-		fp_invalid_operation_condition<double>::
-		apply(FPSCR_VXSNAN_field::mask(), b);
-
-	feclearexcept(FE_ALL_EXCEPT);
-	febarrier();
-#endif
+	// A signalling NaN is invalid; with VE set, frD and FPRF stay
+	const bool snan = is_SNaN_bits(operand_fp_dw_RB::get(this, opcode));
+	if (snan) {
+		fpscr_raise(PPC_FPSCR_VXSNAN);
+		fp_last.kind = PPC_FP_CLEAR;
+		if (FPSCR_VE_field::test(fpscr())) {
+			if (Rc::test(opcode))
+				record_cr1();
+			increment_pc(4);
+			return;
+		}
+	}
 
 	float d = (float)b;
-
-	// Update FPSCR exception bits
-#if PPC_ENABLE_FPU_EXCEPTIONS
-	febarrier();
-	int raised = fetestexcept(FE_ALL_EXCEPT);
-	if (raised & FE_UNDERFLOW)
-		exceptions |= FPSCR_UX_field::mask();
-	if (raised & FE_OVERFLOW)
-		exceptions |= FPSCR_OX_field::mask();
-	if (raised & FE_INEXACT)
-		exceptions |= FPSCR_XX_field::mask();
-	record_fpscr(exceptions);
-#endif
+	// Tiny before rounding, as in fp_round_single_odd
+	if (fabs((double)d) == FLT_MIN && fabs(b) < FLT_MIN)
+		feraiseexcept(FE_UNDERFLOW);
+	if (!snan)
+		fp_note(PPC_FP_FRSP, b);
 
 	// FPSCR[FPRF] is set to the class and sign of the result
-	if (!FPSCR_VE_field::test(fpscr()))
-		fp_classify(d);
+	fp_classify(d);
 
 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
 	if (Rc::test(opcode))
@@ -1020,11 +1483,40 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 	// The NewWorld pseudo-kernel takes sc when it runs; it then sets pc itself
 	if (execute_do_syscall && execute_do_syscall(this))
 		return;
+	// An illegal instruction here: execute_illegal() steps over it (with
+	// ignoreillegal) or stops. It used to step 4 more, skipping the next
+	// instruction.
 	execute_illegal(opcode);
 #else
 	cr().set_so(0, execute_do_syscall && !execute_do_syscall(this));
-#endif
 	increment_pc(4);
+#endif
+}
+
+/**
+ *	Trap word (tw) and trap word immediate (twi)
+ *
+ *	The TO field picks the comparisons of rA with rB or SIMM that trap:
+ *	0x10 signed less, 0x08 signed greater, 0x04 equal, 0x02 unsigned
+ *	less, 0x01 unsigned greater. With none of them true, nothing happens.
+ *	A trap goes the way of an illegal instruction: no program interrupt
+ *	reaches the guest here.
+ **/
+
+void powerpc_cpu::execute_trap(uint32 opcode)
+{
+	const uint32 a = operand_RA::get(this, opcode);
+	const uint32 b = (opcode >> 26) == 3 ? operand_SIMM::get(this, opcode) : operand_RB::get(this, opcode);
+	const uint32 to = TO_field::extract(opcode);
+	const bool trap = ((to & 0x10) && (int32)a < (int32)b)
+		|| ((to & 0x08) && (int32)a > (int32)b)
+		|| ((to & 0x04) && a == b)
+		|| ((to & 0x02) && a < b)
+		|| ((to & 0x01) && a > b);
+	if (trap)
+		execute_illegal(opcode);
+	else
+		increment_pc(4);
 }
 
 /**
@@ -1045,17 +1537,13 @@ void powerpc_cpu::execute_mcrfs(uint32 opcode)
 	const int crfD = crfD_field::extract(opcode);
 
 	// The contents of FPSCR field crfS are copied to CR field crfD
+	fpscr_sync();
 	const uint32 m = 0xf << (28 - 4 * crfS);
 	cr().set(crfD, (fpscr() & m) >> (28 - 4 * crfS));
 
-	// All exception bits copied (except FEX and VX) are cleared in the FPSCR
-	fpscr() &= ~(m & (FPSCR_FX_field::mask() | FPSCR_OX_field::mask() |
-					  FPSCR_UX_field::mask() | FPSCR_ZX_field::mask() |
-					  FPSCR_XX_field::mask() | FPSCR_VXSNAN_field::mask() |
-					  FPSCR_VXISI_field::mask() | FPSCR_VXIDI_field::mask() |
-					  FPSCR_VXZDZ_field::mask() | FPSCR_VXIMZ_field::mask() |
-					  FPSCR_VXVC_field::mask() | FPSCR_VXSOFT_field::mask() |
-					  FPSCR_VXSQRT_field::mask() | FPSCR_VXCVI_field::mask()));
+	// All exception bits copied (except FEX and VX) are cleared in the
+	// FPSCR, and FEX and VX follow
+	fpscr() = ppc_fpscr_summary(fpscr() & ~(m & (PPC_FPSCR_FX | PPC_FPSCR_X_ALL)));
 
 	increment_pc(4);
 }
@@ -1083,19 +1571,19 @@ void powerpc_cpu::execute_mtfsf(uint32 opcode)
 	const uint32 f = FM::get(this, opcode);
 	uint32 m = field2mask[f];
 
+	// New FR and FI replace the last operation's
+	if (m & (PPC_FPSCR_FR | PPC_FPSCR_FI))
+		fp_last.kind = PPC_FP_NONE;
+	fpscr_sync();
+
 	// FPSCR[FX] is altered only if FM[0] = 1
 	if ((f & 0x80) == 0)
 		m &= ~FPSCR_FX_field::mask();
 
-	// The mtfsf instruction cannot alter FPSCR[FEX] nor FPSCR[VX] explicitly
-	int exceptions = fsf & m;
-	exceptions &= ~(FPSCR_FEX_field::mask() | FPSCR_VX_field::mask());
-
-	// Move frB bits to FPSCR according to field mask
-	fpscr() = (fpscr() & ~m) | exceptions;
-
-	// Update FPSCR exception bits (don't implicitly update FX)
-	record_fpscr(0);
+	// The mtfsf instruction cannot alter FPSCR[FEX] nor FPSCR[VX]
+	// explicitly: they follow the other bits. FX is not set implicitly.
+	const uint32 v = fsf & m & ~(PPC_FPSCR_FEX | PPC_FPSCR_VX);
+	fpscr() = ppc_fpscr_summary((fpscr() & ~m) | v);
 
 	// Update native FP control word
 	if (m & FPSCR_RN_field::mask())
@@ -1112,25 +1600,22 @@ template< class RB, class Rc >
 void powerpc_cpu::execute_mtfsfi(uint32 opcode)
 {
 	const uint32 crfD = crfD_field::extract(opcode);
-	uint32 m = 0xf << (4 * (7 - crfD));
+	const uint32 m = 0xf << (4 * (7 - crfD));
 
-	// FPSCR[FX] is altered only if crfD = 0
-	if (crfD == 0)
-		m &= ~FPSCR_FX_field::mask();
+	// New FR and FI replace the last operation's
+	if (m & (PPC_FPSCR_FR | PPC_FPSCR_FI))
+		fp_last.kind = PPC_FP_NONE;
+	fpscr_sync();
 
-	// The mtfsfi instruction cannot alter FPSCR[FEX] nor FPSCR[VX] explicitly
-	int exceptions = RB::get(this, opcode) & m;
-	exceptions &= ~(FPSCR_FEX_field::mask() | FPSCR_VX_field::mask());
-
-	// Move immediate to FPSCR according to field crfD
-	fpscr() = (fpscr() & ~m) | exceptions;
+	// FPSCR[FX] is altered only if crfD = 0, and then set from IMM[0]
+	// (section 8.2, mtfsfi). FEX and VX cannot be set explicitly: they
+	// follow the other bits.
+	const uint32 v = RB::get(this, opcode) & m & ~(PPC_FPSCR_FEX | PPC_FPSCR_VX);
+	fpscr() = ppc_fpscr_summary((fpscr() & ~m) | v);
 
 	// Update native FP control word
 	if (m & FPSCR_RN_field::mask())
 		fesetround(ppc_to_native_rounding_mode(FPSCR_RN_field::extract(fpscr())));
-
-	// Update FPSCR exception bits (don't implicitly update FX)
-	record_fpscr(0);
 
 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
 	if (Rc::test(opcode))
@@ -1148,11 +1633,13 @@ void powerpc_cpu::execute_mtfsb(uint32 opcode)
 	uint32 m = 1 << (31 - crbD_field::extract(opcode));
 	m &= ~(FPSCR_FEX_field::mask() | FPSCR_VX_field::mask());
 
-	// Bit crbD of the FPSCR is set or clear
-	fpscr() &= ~m;
-
-	// Update FPSCR exception bits
-	record_fpscr(set_bit ? m : 0);
+	// Bit crbD of the FPSCR is set or clear. mtfsb1 also sets FX when an
+	// exception bit goes from 0 to 1 (section 8.2, mtfsb1).
+	fpscr_sync();
+	if (set_bit)
+		fpscr_raise(m);
+	else
+		fpscr() = ppc_fpscr_summary(fpscr() & ~m);
 
 	// Update native FP control word if FPSCR[RN] changed
 	if (m & FPSCR_RN_field::mask())
@@ -1169,6 +1656,7 @@ template< class Rc >
 void powerpc_cpu::execute_mffs(uint32 opcode)
 {
 	// Move FPSCR to FPR(FRD)
+	fpscr_sync();
 	operand_fp_dw_RD::set(this, opcode, fpscr());
 
 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
@@ -1404,6 +1892,67 @@ void powerpc_cpu::execute_vector_store(uint32 opcode)
  *		C1		If recording CR6, do we check for '1' bits in vD?
  **/
 
+/**
+ *	Element-wise saturating add and subtract by NEON, where the host has
+ *	it (ppc-altivec-sat.hpp): value is set for the operand types that have a
+ *	routine, and run() then does the instruction. Elsewhere, and for the
+ *	other instructions, the scalar loop does it.
+ **/
+
+template< class OP, class VD, class VA, class VB >
+struct vector_sat_neon {
+	static const bool value = false;
+	template< class D, class A, class B >
+	static inline bool run(D &, A const &, B const &) { return false; }
+};
+
+#if PPC_ALTIVEC_SAT_SIMD
+#define VECTOR_SAT_NEON(OP, VD, VA, VB, FN) \
+template<> struct vector_sat_neon<OP, VD, VA, VB> { \
+	static const bool value = true; \
+	static inline bool run(powerpc_vr &d, powerpc_vr const &a, powerpc_vr const &b) \
+		{ return altivec_sat::FN(d.b, a.b, b.b); } \
+}
+VECTOR_SAT_NEON(op_add, operand_vD_V16QI_SAT<uint8>, operand_vA_V16QI_SAT<uint8>, operand_vB_V16QI_SAT<uint8>, u8_add);
+VECTOR_SAT_NEON(op_add, operand_vD_V16QI_SAT<int8>, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<int8>, s8_add);
+VECTOR_SAT_NEON(op_add, operand_vD_V8HI_SAT<uint16>, operand_vA_V8HI_SAT<uint16>, operand_vB_V8HI_SAT<uint16>, u16_add);
+VECTOR_SAT_NEON(op_add, operand_vD_V8HI_SAT<int16>, operand_vA_V8HI_SAT<int16>, operand_vB_V8HI_SAT<int16>, s16_add);
+VECTOR_SAT_NEON(op_add_64, operand_vD_V4SI_SAT<uint32>, operand_vA_V4SI_SAT<uint32>, operand_vB_V4SI_SAT<uint32>, u32_add);
+VECTOR_SAT_NEON(op_add_64, operand_vD_V4SI_SAT<int32>, operand_vA_V4SI_SAT<int32>, operand_vB_V4SI_SAT<int32>, s32_add);
+VECTOR_SAT_NEON(op_sub, operand_vD_V16QI_SAT<uint8>, operand_vA_V16QI_SAT<uint8>, operand_vB_V16QI_SAT<uint8>, u8_sub);
+VECTOR_SAT_NEON(op_sub, operand_vD_V16QI_SAT<int8>, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<int8>, s8_sub);
+VECTOR_SAT_NEON(op_sub, operand_vD_V8HI_SAT<uint16>, operand_vA_V8HI_SAT<uint16>, operand_vB_V8HI_SAT<uint16>, u16_sub);
+VECTOR_SAT_NEON(op_sub, operand_vD_V8HI_SAT<int16>, operand_vA_V8HI_SAT<int16>, operand_vB_V8HI_SAT<int16>, s16_sub);
+VECTOR_SAT_NEON(op_sub_64, operand_vD_V4SI_SAT<uint32>, operand_vA_V4SI_SAT<uint32>, operand_vB_V4SI_SAT<uint32>, u32_sub);
+VECTOR_SAT_NEON(op_sub_64, operand_vD_V4SI_SAT<int32>, operand_vA_V4SI_SAT<int32>, operand_vB_V4SI_SAT<int32>, s32_sub);
+#undef VECTOR_SAT_NEON
+#endif
+
+/**
+ *	Element-wise integer add, subtract, logic and compare by SSE2, where
+ *	the host has it (ppc-altivec-int.hpp): as for the NEON routines above,
+ *	value is set for the operand types that have a routine. CR6 is still
+ *	recorded from the result by execute_vector_arith.
+ **/
+
+template< class OP, class VD, class VA, class VB >
+struct vector_int_sse2 {
+	static const bool value = false;
+	template< class D, class A, class B >
+	static inline void run(D &, A const &, B const &) { }
+};
+
+#if PPC_ALTIVEC_INT_SSE2
+#define VECTOR_INT_SSE2(OP, VD, VA, VB, FN) \
+template<> struct vector_int_sse2<OP, VD, VA, VB> { \
+	static const bool value = true; \
+	static inline void run(powerpc_vr &d, powerpc_vr const &a, powerpc_vr const &b) \
+		{ altivec_int::FN(d.b, a.b, b.b); } \
+}
+VECTOR_INT_SSE2(op_add, operand_vD_V4SI, operand_vA_V4SI, operand_vB_V4SI, add_w);
+#undef VECTOR_INT_SSE2
+#endif
+
 template< class OP, class VD, class VA, class VB, class VC, class Rc, int C1 >
 void powerpc_cpu::execute_vector_arith(uint32 opcode)
 {
@@ -1413,6 +1962,19 @@ void powerpc_cpu::execute_vector_arith(uint32 opcode)
 	typename VD::type & vD = VD::ref(this, opcode);
 	const int n_elements = 16 / VD::element_size;
 
+	// vcfsx, vcfux, vctsxs and vctuxs: their host flags are no FPSCR bits
+	// (the vector instructions change none)
+	const bool fp = std::is_floating_point<typename VD::element_type>::value ||
+		std::is_floating_point<typename VA::element_type>::value ||
+		std::is_floating_point<typename VB::element_type>::value;
+	const int flags_before = fp ? fetestexcept(FP_HOST_FLAGS) : 0;
+
+	if (vector_sat_neon<OP, VD, VA, VB>::value) {
+		if (vector_sat_neon<OP, VD, VA, VB>::run(vD, vA, vB))
+			vscr().set_sat(1);
+	} else if (vector_int_sse2<OP, VD, VA, VB>::value) {
+		vector_int_sse2<OP, VD, VA, VB>::run(vD, vA, vB);
+	} else
 	for (int i = 0; i < n_elements; i++) {
 		const typename VA::element_type a = VA::get_element(vA, i);
 		const typename VB::element_type b = VB::get_element(vB, i);
@@ -1422,6 +1984,12 @@ void powerpc_cpu::execute_vector_arith(uint32 opcode)
 			vscr().set_sat(1);
 		VD::set_element(vD, i, d);
 	}
+	if (fp) {
+		febarrier();
+		const int raised = fetestexcept(FP_HOST_FLAGS) & ~flags_before;
+		if (raised)
+			feclearexcept(raised);
+	}
 
 	// Propagate all conditions to CR6
 	if (Rc::test(opcode))
@@ -1429,6 +1997,143 @@ void powerpc_cpu::execute_vector_arith(uint32 opcode)
 
 	increment_pc(4);
 }
+
+/**
+ *	Vector floating-point arithmetic and compares, with VSCR[NJ], NaN
+ *	precedence and the default NaN as the AltiVec manual gives them (see
+ *	ppc-altivec-fp.hpp). The AArch64 JIT's helper computes them there too.
+ **/
+
+void powerpc_cpu::execute_vector_fp(uint32 opcode)
+{
+	const int kind = altivec_fp::kind_of(opcode);
+	powerpc_vr & vD = vr(vD_field::extract(opcode));
+	// The vector instructions change no FPSCR bit: their host flags go
+	fp_host_flags_guard g;
+	altivec_fp::compute(kind,
+						vr(vA_field::extract(opcode)).w,
+						vr(vB_field::extract(opcode)).w,
+						vr(vC_field::extract(opcode)).w,
+						vD.w, vscr().get_nj() != 0);
+	g.take();
+
+	// vcmpbfp. sets only the all-zero bit of CR6
+	if (altivec_fp::is_compare(kind) && vRc_field::test(opcode))
+		record_cr6(vD, kind != altivec_fp::VCMPBFP);
+
+	increment_pc(4);
+}
+
+#if PPC_MSUM_NEON
+/* The non-saturating multiply-sums on NEON. Element i of a source is
+ * the i-th byte or halfword in memory, as the scalar loop reads it, and
+ * a word of the result sums the four (or two) products of its own
+ * elements, modulo 2^32, as the scalar loop does. The inputs are all
+ * loaded before the result is stored, so vD may be vA, vB or vC. */
+
+// vmsumubm: unsigned bytes; products fit 16 bits, sums 32
+static inline void msum_neon_ubm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const uint8x16_t va = vld1q_u8(a.b), vb = vld1q_u8(b.b);
+	const uint16x8_t lo = vmull_u8(vget_low_u8(va), vget_low_u8(vb));
+	const uint16x8_t hi = vmull_high_u8(va, vb);
+	const uint32x4_t s = vpaddq_u32(vpaddlq_u16(lo), vpaddlq_u16(hi));
+	vst1q_u32(d.w, vaddq_u32(s, vld1q_u32(c.w)));
+}
+
+// vmsummbm: signed bytes of vA, unsigned bytes of vB. Both widen to
+// signed halfwords, whose products (within 16 bits) fit 32 bits.
+static inline void msum_neon_mbm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const int8x16_t va = vld1q_s8((const int8_t *)a.b);
+	const uint8x16_t vb = vld1q_u8(b.b);
+	const int16x8_t a_lo = vmovl_s8(vget_low_s8(va)), a_hi = vmovl_high_s8(va);
+	const int16x8_t b_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vb)));
+	const int16x8_t b_hi = vreinterpretq_s16_u16(vmovl_high_u8(vb));
+	const int32x4_t p0 = vmull_s16(vget_low_s16(a_lo), vget_low_s16(b_lo));
+	const int32x4_t p1 = vmull_high_s16(a_lo, b_lo);
+	const int32x4_t p2 = vmull_s16(vget_low_s16(a_hi), vget_low_s16(b_hi));
+	const int32x4_t p3 = vmull_high_s16(a_hi, b_hi);
+	const int32x4_t s = vpaddq_s32(vpaddq_s32(p0, p1), vpaddq_s32(p2, p3));
+	vst1q_u32(d.w, vaddq_u32(vreinterpretq_u32_s32(s), vld1q_u32(c.w)));
+}
+
+// Which NEON routine a mixed-arithmetic instantiation uses: 0 for none.
+// The destination must be a plain word vector too: the saturating forms
+// (vmsumuhs, vmsumshs) share their sources' types, and take the scalar loop.
+template< class VD, class VA, class VB > struct msum_neon_kind { enum { value = 0 }; };
+template<> struct msum_neon_kind<operand_vD_V4SI, operand_vA_V16QI, operand_vB_V16QI> { enum { value = 1 }; };
+template<> struct msum_neon_kind<operand_vD_V4SI, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<uint8>> { enum { value = 4 }; };
+#endif
+
+#if PPC_MSUM_SSE2
+/* The same sums on SSE2. Byte products go through pmaddwd on zero- or
+ * sign-extended halfwords: a byte product fits 16 bits and the pair sums
+ * fit 32, so the result is exact. Words of the result are the sums of
+ * the four bytes of each group; the pair sums of two halves of 8 halfwords
+ * come out as q_lo = [p0+p1, p2+p3, p4+p5, p6+p7] and q_hi likewise,
+ * and the even and odd lanes of the two are added to give the words. */
+
+// Words 0..3 from the pair sums of the low and high 8 halfwords (see above)
+static inline __m128i msum_sse2_fold(__m128i q_lo, __m128i q_hi)
+{
+	const __m128i ev = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(q_lo), _mm_castsi128_ps(q_hi), _MM_SHUFFLE(2, 0, 2, 0)));
+	const __m128i od = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(q_lo), _mm_castsi128_ps(q_hi), _MM_SHUFFLE(3, 1, 3, 1)));
+	return _mm_add_epi32(ev, od);
+}
+
+// vmsumubm: unsigned bytes
+static inline void msum_sse2_ubm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i z = _mm_setzero_si128();
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.b), vb = _mm_loadu_si128((const __m128i *)b.b);
+	const __m128i q_lo = _mm_madd_epi16(_mm_unpacklo_epi8(va, z), _mm_unpacklo_epi8(vb, z));
+	const __m128i q_hi = _mm_madd_epi16(_mm_unpackhi_epi8(va, z), _mm_unpackhi_epi8(vb, z));
+	const __m128i s = _mm_add_epi32(msum_sse2_fold(q_lo, q_hi), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
+// vmsummbm: signed bytes of vA, unsigned bytes of vB
+static inline void msum_sse2_mbm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i z = _mm_setzero_si128();
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.b), vb = _mm_loadu_si128((const __m128i *)b.b);
+	// Sign-extend vA's bytes: x*256 + x, arithmetic shift back down
+	const __m128i a_lo = _mm_srai_epi16(_mm_unpacklo_epi8(va, va), 8);
+	const __m128i a_hi = _mm_srai_epi16(_mm_unpackhi_epi8(va, va), 8);
+	const __m128i q_lo = _mm_madd_epi16(a_lo, _mm_unpacklo_epi8(vb, z));
+	const __m128i q_hi = _mm_madd_epi16(a_hi, _mm_unpackhi_epi8(vb, z));
+	const __m128i s = _mm_add_epi32(msum_sse2_fold(q_lo, q_hi), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
+// vmsumshm: signed halfwords. Each word is the pair sum pmaddwd gives;
+// its one overflow (both products 2^30) wraps as the modular sum does.
+static inline void msum_sse2_shm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.h), vb = _mm_loadu_si128((const __m128i *)b.h);
+	const __m128i s = _mm_add_epi32(_mm_madd_epi16(va, vb), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
+// vmsumuhm: unsigned halfwords. The low and high halves of each product
+// make its 32 bits (unsigned), and the pairs of products are summed.
+static inline void msum_sse2_uhm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.h), vb = _mm_loadu_si128((const __m128i *)b.h);
+	const __m128i lo = _mm_mullo_epi16(va, vb), hi = _mm_mulhi_epu16(va, vb);
+	const __m128i p0 = _mm_unpacklo_epi16(lo, hi), p1 = _mm_unpackhi_epi16(lo, hi);
+	const __m128i s = _mm_add_epi32(msum_sse2_fold(p0, p1), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
+// Which SSE2 routine a mixed-arithmetic instantiation uses: 0 for none
+template< class VD, class VA, class VB > struct msum_sse2_kind { enum { value = 0 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V16QI, operand_vB_V16QI> { enum { value = 1 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<uint8>> { enum { value = 2 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V8HI_SAT<int16>, operand_vB_V8HI_SAT<int16>> { enum { value = 3 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V8HI, operand_vB_V8HI> { enum { value = 4 }; };
+#endif
 
 /**
  *	Vector mixed arithmetic
@@ -1447,6 +2152,31 @@ void powerpc_cpu::execute_vector_arith_mixed(uint32 opcode)
 	typename VB::type const & vB = VB::const_ref(this, opcode);
 	typename VC::type const & vC = VC::const_ref(this, opcode);
 	typename VD::type & vD = VD::ref(this, opcode);
+#if PPC_MSUM_NEON
+	const int neon = msum_neon_kind<VD, VA, VB>::value;
+	if (neon != 0) {
+		switch (neon) {
+		case 1: msum_neon_ubm(vA, vB, vC, vD); break;
+		default: msum_neon_mbm(vA, vB, vC, vD); break;
+		}
+		increment_pc(4);
+		return;
+	}
+#endif
+#if PPC_MSUM_SSE2
+	const int sse2 = msum_sse2_kind<VD, VA, VB>::value;
+	if (sse2 != 0) {
+		switch (sse2) {
+		case 1: msum_sse2_ubm(vA, vB, vC, vD); break;
+		case 2: msum_sse2_mbm(vA, vB, vC, vD); break;
+		case 3: msum_sse2_shm(vA, vB, vC, vD); break;
+		default: msum_sse2_uhm(vA, vB, vC, vD); break;
+		}
+		increment_pc(4);
+		return;
+	}
+#endif
+
 	const int n_elements = 16 / VD::element_size;
 	const int n_sub_elements = 4 / VA::element_size;
 
@@ -1518,10 +2248,13 @@ void powerpc_cpu::execute_vector_merge(uint32 opcode)
 	typename VD::type & vD = VD::ref(this, opcode);
 	const int n_elements = 16 / VD::element_size;
 
+	// vD may also be a source: build the result, then write it
+	typename VD::type r;
 	for (int i = 0; i < n_elements; i += 2) {
-		VD::set_element(vD, i    , VA::get_element(vA, (i / 2) + LO * (n_elements / 2)));
-		VD::set_element(vD, i + 1, VB::get_element(vB, (i / 2) + LO * (n_elements / 2)));
+		VD::set_element(r, i    , VA::get_element(vA, (i / 2) + LO * (n_elements / 2)));
+		VD::set_element(r, i + 1, VB::get_element(vB, (i / 2) + LO * (n_elements / 2)));
 	}
+	vD = r;
 
 	increment_pc(4);
 }
@@ -1537,6 +2270,52 @@ void powerpc_cpu::execute_vector_merge(uint32 opcode)
  *		LO		Flag: use lower part of element
  **/
 
+/**
+ *	The NEON routines for the packs (ppc-altivec-sat.hpp). A pack's lanes
+ *	are narrowed in host order; the permutations below put each byte where
+ *	the register's mapping (ev_mixed) wants it. Elsewhere the loop does it.
+ **/
+
+struct vector_pack_perms {
+	uint8 h2b[16];		// bytes from halves: byte j of vD from element j of vA, vB
+	uint8 w2h[16];		// halves from words: half j of vD from word j of vA, vB
+	vector_pack_perms() {
+		for (int j = 0; j < 16; j++)
+			h2b[ev_mixed::byte_element(j)] = (uint8)(j < 8 ? ev_mixed::half_element(j) : 8 + ev_mixed::half_element(j - 8));
+		for (int j = 0; j < 8; j++) {
+			const int h = ev_mixed::half_element(j);
+			w2h[2 * h] = (uint8)(2 * j);
+			w2h[2 * h + 1] = (uint8)(2 * j + 1);
+		}
+	}
+};
+static const vector_pack_perms pack_perms;
+
+template< class VD, class VA, class VB >
+struct vector_pack_neon {
+	static const bool value = false;
+	template< class D, class A, class B >
+	static inline bool run(D &, A const &, B const &) { return false; }
+};
+
+#if PPC_ALTIVEC_SAT_SIMD
+#define VECTOR_PACK_NEON(VD, VA, VB, FN, PERM) \
+template<> struct vector_pack_neon<VD, VA, VB> { \
+	static const bool value = true; \
+	static inline bool run(powerpc_vr &d, powerpc_vr const &a, powerpc_vr const &b) \
+		{ return altivec_sat::FN(d.b, a.b, b.b, pack_perms.PERM); } \
+}
+VECTOR_PACK_NEON(operand_vD_V16QIm, operand_vA_V8HIm, operand_vB_V8HIm, pk_uh_um, h2b);
+VECTOR_PACK_NEON(operand_vD_V16QIm_SAT<int8>, operand_vA_V8HIm, operand_vB_V8HIm, pk_sh_ss, h2b);
+VECTOR_PACK_NEON(operand_vD_V16QIm_SAT<uint8>, operand_vA_V8HIm, operand_vB_V8HIm, pk_sh_us, h2b);
+VECTOR_PACK_NEON(operand_vD_V16QIm_USAT<uint8>, operand_vA_V8HIm, operand_vB_V8HIm, pk_uh_us, h2b);
+VECTOR_PACK_NEON(operand_vD_V8HIm, operand_vA_V4SI, operand_vB_V4SI, pk_uw_um, w2h);
+VECTOR_PACK_NEON(operand_vD_V8HIm_SAT<int16>, operand_vA_V4SI, operand_vB_V4SI, pk_sw_ss, w2h);
+VECTOR_PACK_NEON(operand_vD_V8HIm_SAT<uint16>, operand_vA_V4SI, operand_vB_V4SI, pk_sw_us, w2h);
+VECTOR_PACK_NEON(operand_vD_V8HIm_USAT<uint16>, operand_vA_V4SI, operand_vB_V4SI, pk_uw_us, w2h);
+#undef VECTOR_PACK_NEON
+#endif
+
 template< class VD, class VA, class VB >
 void powerpc_cpu::execute_vector_pack(uint32 opcode)
 {
@@ -1546,15 +2325,23 @@ void powerpc_cpu::execute_vector_pack(uint32 opcode)
 	const int n_elements = 16 / VD::element_size;
 	const int n_pivot = n_elements / 2;
 
-	for (int i = 0; i < n_elements; i++) {
-		typename VD::element_type d;
-		if (i < n_pivot)
-			d = VA::get_element(vA, i);
-		else
-			d = VB::get_element(vB, i - n_pivot);
-		if (VD::saturate(d))
+	if (vector_pack_neon<VD, VA, VB>::value) {
+		if (vector_pack_neon<VD, VA, VB>::run(vD, vA, vB))
 			vscr().set_sat(1);
-		VD::set_element(vD, i, d);
+	} else {
+		// vD may also be a source: build the result, then write it
+		typename VD::type r;
+		for (int i = 0; i < n_elements; i++) {
+			typename VD::element_type d;
+			if (i < n_pivot)
+				d = VA::get_element(vA, i);
+			else
+				d = VB::get_element(vB, i - n_pivot);
+			if (VD::saturate(d))
+				vscr().set_sat(1);
+			VD::set_element(r, i, d);
+		}
+		vD = r;
 	}
 
 	increment_pc(4);
@@ -1567,8 +2354,11 @@ void powerpc_cpu::execute_vector_unpack(uint32 opcode)
 	typename VD::type & vD = VD::ref(this, opcode);
 	const int n_elements = 16 / VD::element_size;
 
+	// vD may also be a source: build the result, then write it
+	typename VD::type r;
 	for (int i = 0; i < n_elements; i++)
-		VD::set_element(vD, i, VA::get_element(vA, i + LO * n_elements));
+		VD::set_element(r, i, VA::get_element(vA, i + LO * n_elements));
+	vD = r;
 
 	increment_pc(4);
 }
@@ -1579,12 +2369,15 @@ void powerpc_cpu::execute_vector_pack_pixel(uint32 opcode)
 	powerpc_vr const & vB = vr(vB_field::extract(opcode));
 	powerpc_vr & vD = vr(vD_field::extract(opcode));
 
+	// vD may also be a source: build the result, then write it
+	powerpc_vr r;
 	for (int i = 0; i < 4; i++) {
 		const uint32 a = vA.w[i];
-		vD.h[ev_mixed::half_element(i)] = ((a >> 9) & 0xfc00) | ((a >> 6) & 0x03e0) | ((a >> 3) & 0x001f);
+		r.h[ev_mixed::half_element(i)] = ((a >> 9) & 0xfc00) | ((a >> 6) & 0x03e0) | ((a >> 3) & 0x001f);
 		const uint32 b = vB.w[i];
-		vD.h[ev_mixed::half_element(i + 4)] = ((b >> 9) & 0xfc00) | ((b >> 6) & 0x03e0) | ((b >> 3) & 0x001f);
+		r.h[ev_mixed::half_element(i + 4)] = ((b >> 9) & 0xfc00) | ((b >> 6) & 0x03e0) | ((b >> 3) & 0x001f);
 	}
+	vD = r;
 
 	increment_pc(4);
 }
@@ -1595,13 +2388,16 @@ void powerpc_cpu::execute_vector_unpack_pixel(uint32 opcode)
 	powerpc_vr const & vB = vr(vB_field::extract(opcode));
 	powerpc_vr & vD = vr(vD_field::extract(opcode));
 
+	// vD may also be a source: build the result, then write it
+	powerpc_vr r;
 	for (int i = 0; i < 4; i++) {
 		const uint32 h = vB.h[ev_mixed::half_element(i + LO * 4)];
-		vD.w[i] = (((h & 0x8000) ? 0xff000000 : 0) |
-				   ((h & 0x7c00) << 6) |
-				   ((h & 0x03e0) << 3) |
-				   (h & 0x001f));
+		r.w[i] = (((h & 0x8000) ? 0xff000000 : 0) |
+				  ((h & 0x7c00) << 6) |
+				  ((h & 0x03e0) << 3) |
+				  (h & 0x001f));
 	}
+	vD = r;
 
 	increment_pc(4);
 }
@@ -1662,22 +2458,25 @@ void powerpc_cpu::execute_vector_shift_octet(uint32 opcode)
 	typename VD::type & vD = VD::ref(this, opcode);
 
 	const int sh = SH::get(this, opcode);
+	// vD may also be a source: build the result, then write it
+	typename VD::type r;
 	if (SD < 0) {
 		for (int i = 0; i < 16; i++) {
 			if (i + sh < 16)
-				VD::set_element(vD, i, VA::get_element(vA, i + sh));
+				VD::set_element(r, i, VA::get_element(vA, i + sh));
 			else
-				VD::set_element(vD, i, VB::get_element(vB, i - (16 - sh)));
+				VD::set_element(r, i, VB::get_element(vB, i - (16 - sh)));
 		}
 	}
 	else if (SD > 0) {
 		for (int i = 0; i < 16; i++) {
 			if (i < sh)
-				VD::set_element(vD, i, VB::get_element(vB, 16 - (i - sh)));
+				VD::set_element(r, i, VB::get_element(vB, 16 - (i - sh)));
 			else
-				VD::set_element(vD, i, VA::get_element(vA, i - sh));
+				VD::set_element(r, i, VA::get_element(vA, i - sh));
 		}
 	}
+	vD = r;
 
 	increment_pc(4);
 }
@@ -1775,6 +2574,40 @@ void powerpc_cpu::execute_vector_sum(uint32 opcode)
  *		Misc vector instructions
  **/
 
+#if defined(__aarch64__) && !defined(WORDS_BIGENDIAN)
+#include <arm_neon.h>
+#endif
+
+#if defined(__x86_64__) && !defined(WORDS_BIGENDIAN) && (defined(__GNUC__) || defined(__clang__))
+#define PPC_VPERM_SSSE3 1
+#include <tmmintrin.h>
+
+// SSSE3 pshufb for vperm, compiled for SSSE3 alone so that the build needs
+// no -mssse3; the caller checks the CPU first.
+// The table is vA:vB, one pshufb per half, with the index (n ^ 3) & 0x1f
+// as in the AArch64 path; bit 4 of the index picks the half.
+__attribute__((target("ssse3")))
+static void vperm_ssse3(const powerpc_vr & vA, const powerpc_vr & vB, const powerpc_vr & vC, powerpc_vr & vD)
+{
+	const __m128i a = _mm_loadu_si128((const __m128i *)vA.b);
+	const __m128i b = _mm_loadu_si128((const __m128i *)vB.b);
+	const __m128i c = _mm_loadu_si128((const __m128i *)vC.b);
+	const __m128i idx = _mm_xor_si128(_mm_and_si128(c, _mm_set1_epi8(0x1f)), _mm_set1_epi8(0x03));
+	const __m128i lo = _mm_shuffle_epi8(a, idx);
+	const __m128i hi = _mm_shuffle_epi8(b, idx);
+	const __m128i sel = _mm_cmpeq_epi8(_mm_and_si128(idx, _mm_set1_epi8(0x10)), _mm_set1_epi8(0x10));
+	// All inputs are loaded before vD is stored, so vD may be a source
+	const __m128i r = _mm_or_si128(_mm_and_si128(sel, hi), _mm_andnot_si128(sel, lo));
+	_mm_storeu_si128((__m128i *)vD.b, r);
+}
+
+static bool vperm_cpu_has_ssse3()
+{
+	static const bool have = (__builtin_cpu_init(), __builtin_cpu_supports("ssse3"));
+	return have;
+}
+#endif
+
 void powerpc_cpu::execute_vector_permute(uint32 opcode)
 {
 	powerpc_vr const & vA = vr(vA_field::extract(opcode));
@@ -1782,12 +2615,34 @@ void powerpc_cpu::execute_vector_permute(uint32 opcode)
 	powerpc_vr const & vC = vr(vC_field::extract(opcode));
 	powerpc_vr & vD = vr(vD_field::extract(opcode));
 
+#if defined(__aarch64__) && !defined(WORDS_BIGENDIAN)
+	// TBL over vA:vB. A host lane holds PPC byte i ^ 3 (ev_mixed), so the
+	// table index for control byte n is (n ^ 3) & 0x1f: the same lane of
+	// vA or vB as the loop below picks. All inputs load before vD is stored,
+	// so vD may be a source.
+	uint8x16x2_t table;
+	table.val[0] = vld1q_u8(vA.b);
+	table.val[1] = vld1q_u8(vB.b);
+	const uint8x16_t control = vandq_u8(vld1q_u8(vC.b), vdupq_n_u8(0x1f));
+	vst1q_u8(vD.b, vqtbl2q_u8(table, veorq_u8(control, vdupq_n_u8(0x03))));
+#else
+#ifdef PPC_VPERM_SSSE3
+	if (vperm_cpu_has_ssse3()) {
+		vperm_ssse3(vA, vB, vC, vD);
+		increment_pc(4);
+		return;
+	}
+#endif
+	// vD may also be a source: build the result, then write it
+	powerpc_vr r;
 	for (int i = 0; i < 16; i++) {
 		const int ei = ev_mixed::byte_element(i);
 		const int n  = vC.b[ei] & 0x1f;
 		const int en = ev_mixed::byte_element(n & 0xf);
-		vD.b[ei] = (n & 0x10) ? vB.b[en] : vA.b[en];
+		r.b[ei] = (n & 0x10) ? vB.b[en] : vA.b[en];
 	}
+	vD = r;
+#endif
 
 	increment_pc(4);
 }

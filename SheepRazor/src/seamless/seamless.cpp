@@ -37,7 +37,13 @@ typedef uint32_t uint32; typedef uint64_t uint64;
 #endif
 #include "seamless.h"
 
+#include <math.h>
 #include <string.h>
+#include <stdarg.h>
+#include <time.h>
+#if !defined(_WIN32)
+#include <sys/time.h>
+#endif
 
 #ifndef SEAMLESS_NO_GUEST
 #include "main.h"
@@ -220,6 +226,111 @@ void OffsetRegion(std::vector<uint8> &rgn, int dx, int dy)
 
 
 /*
+ *  Smaller screen sizes for programs ("program mode"; prefs item
+ *  seamlessmodes)
+ */
+
+int StandardModes(int dw, int dh, int *ws, int *hs, int max)
+{
+	static const int sizes[][2] = { { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1152, 870 }, { 1280, 1024 }, { 1600, 1200 } };
+	int n = 0;
+	for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]) && n < max; i++) {
+		const int w = sizes[i][0], h = sizes[i][1];
+		if (w <= dw && h <= dh && (w != dw || h != dh)) {
+			ws[n] = w;
+			hs[n] = h;
+			n++;
+		}
+	}
+	return n;
+}
+
+// As SDL 3's logical presentation (UpdateLogicalPresentation() in
+// SDL_render.c) places it: worked out in pixels, here returned in points
+FitRect FitScreen(int win_w, int win_h, float density, int gw, int gh, bool integer)
+{
+	FitRect r = { 0, 0, (float)win_w, (float)win_h };
+	if (!(density > 0))
+		density = 1;
+	if (win_w <= 0 || win_h <= 0 || gw <= 0 || gh <= 0)
+		return r;
+	const float ow = win_w * density, oh = win_h * density;
+	const float want = (float)gw / gh, real = ow / oh;
+	float w, h;
+	if (integer) {
+		float s = want > real ? (float)((int)ow / gw) : (float)((int)oh / gh);
+		if (s < 1)
+			s = 1;
+		w = floorf(gw * s);
+		h = floorf(gh * s);
+	} else if (want > real) {
+		w = floorf(ow);
+		h = floorf(gh * (ow / gw));
+	} else {
+		h = floorf(oh);
+		w = floorf(gw * (oh / gh));
+	}
+	r.x = (ow - w) / 2 / density;
+	r.y = (oh - h) / 2 / density;
+	r.w = w / density;
+	r.h = h / density;
+	return r;
+}
+
+void FitToGuest(const FitRect &fit, int gw, int gh, float px, float py, int &gx, int &gy)
+{
+	gx = fit.w > 0 ? (int)floorf((px - fit.x) * gw / fit.w) : 0;
+	gy = fit.h > 0 ? (int)floorf((py - fit.y) * gh / fit.h) : 0;
+	gx = gx < 0 ? 0 : gx >= gw ? gw - 1 : gx;
+	gy = gy < 0 ? 0 : gy >= gh ? gh - 1 : gy;
+}
+
+int LayoutRows(int display_h, int host_mbar, int guest_mbar, int &h)
+{
+	const int top = host_mbar > guest_mbar ? host_mbar - guest_mbar : 0;
+	h = display_h - top;
+	return top;
+}
+
+Follow LayoutFollows(int space, bool by_user, bool program)
+{
+	if (program || !by_user)
+		return FOLLOW_NONE;
+	return space == 0 ? FOLLOW_DISPLAY : space == 1 ? FOLLOW_SPACE : FOLLOW_NONE;
+}
+
+int SpaceLayout(int space_w, int space_h, int top, int &w, int &h)
+{
+	if (space_w <= 0 || space_h <= 0 || (space_w >= w && space_h >= h))
+		return top;
+	w = space_w;
+	h = space_h;
+	return 0;
+}
+
+int BandRows(int win_h, int gh, int top)
+{
+	const int room = win_h - gh;
+	return room < 0 ? 0 : room < top ? room : top > 0 ? top : 0;
+}
+
+void OverlayToGuest(int win_w, int win_h, float density, int gw, int gh, int rows, bool integer,
+	float px, float py, int &gx, int &gy)
+{
+	if (rows < 0)
+		rows = 0;
+	const FitRect f = FitScreen(win_w, win_h, density, gw, gh + rows, integer);
+	// (At 1:1 the factors are exactly 1, and this is the plain offset)
+	const double sx = f.w > 0 ? (double)gw / f.w : 1, sy = f.h > 0 ? (double)(gh + rows) / f.h : 1;
+	const double x = (px - f.x) * sx, y = (py - f.y) * sy - rows;
+	gx = (int)x;					// (Towards zero, as before scaling was allowed for)
+	gy = (int)floor(y);
+	if (gy < 0 && gy >= -rows && gx >= 0 && gx < gw)
+		gy = 0;
+}
+
+
+/*
  *  Desktop mode for a program that takes the whole screen
  */
 
@@ -236,10 +347,17 @@ int AutoDesktop::Tick(bool hidden_now, bool desktop, bool settled)
 		run = contrary - 1;
 		contrary = 0;
 	}
-	if (run < (1 << 30))
+	// The menu bar shown counts only in front and settled: a game in the
+	// background, and one just switched back to, shows the guest's desktop
+	// until it has the screen again, and must not end desktop mode by it
+	if (run < (1 << 30) && (hidden || settled))
 		run++;
 	const int hidden_ticks = hidden ? run : 0;
 	const int shown_ticks = hidden ? 0 : run;
+	if (hidden_ticks >= ENTER_TICKS)
+		screen = true;
+	else if (shown_ticks >= LEAVE_TICKS)
+		screen = false;
 	if (settled && rest > 0)		// The wait after a switch starts once it is over
 		rest--;
 	if (owned && !desktop) {
@@ -263,6 +381,76 @@ int AutoDesktop::Tick(bool hidden_now, bool desktop, bool settled)
 		return -1;
 	}
 	return 0;
+}
+
+bool HoldPiece(int display, bool space, bool program, bool made_in_space)
+{
+	if (display == 0)
+		return space;
+	return program || (space && made_in_space);
+}
+
+int MenuBarRows(int mbar_height, int &last)
+{
+	if (mbar_height < 0 || mbar_height > 64)
+		mbar_height = 20;
+	if (mbar_height == 0)
+		return last;
+	last = mbar_height;
+	return mbar_height;
+}
+
+bool BlankMenuBar(bool drawn, bool seen, int mbar_height)
+{
+	return !drawn && (!seen || mbar_height <= 0);
+}
+
+
+// Work out the mask again inside one rectangle of a screen 'width' wide:
+// 'mask' becomes 'base' plus, during a drag ('fb' and 'ref' given), every
+// pixel of the frame 'fb' that differs from the frame 'ref' captured when
+// the button went down. Not where a window is now ('own', with
+// 'per_window') or was then ('was', may be NULL): there a change is that
+// window going away or moving (a pop-up Finder window closes when
+// something is dragged out of it), which uncovers the guest desktop, not
+// something to show. 'prev' is brought up to date; the bounding box of
+// what changed in it is returned.
+Rect MaskRect(int width, int rx0, int ry0, int rx1, int ry1, const uint8 *base, uint8 *mask, uint8 *prev,
+	const uint8 *fb, int pitch, const uint32 *ref, const uint16 *own, const uint16 *was, bool per_win)
+{
+	Rect dirty = {0, 0, 0, 0};
+	if (rx1 <= rx0 || ry1 <= ry0)
+		return dirty;
+	const size_t rw = (size_t)(rx1 - rx0);
+	int x0 = width, y0 = 0, x1 = -1, y1 = -1;
+	for (int y = ry0; y < ry1; y++) {
+		const size_t at = (size_t)y * width + rx0;
+		uint8 *m = mask + at;
+		memcpy(m, base + at, rw);
+		if (fb && ref) {
+			const uint8 *row = fb + (size_t)y * pitch + (size_t)rx0 * 4;
+			const uint32 *r = ref + at;
+			if (memcmp(row, r, rw * 4) != 0)
+				for (size_t x = 0; x < rw; x++)
+					if (!m[x] && !(per_win && own[at + x]) && !(was && was[at + x]) && memcmp(row + x * 4, &r[x], 4) != 0)
+						m[x] = 0xff;
+		}
+		uint8 *b = prev + at;
+		if (memcmp(m, b, rw) == 0)
+			continue;
+		if (y1 < 0) y0 = y;
+		y1 = y;
+		int l = 0, r = (int)rw - 1;
+		while (m[l] == b[l]) l++;
+		while (m[r] == b[r]) r--;
+		if (rx0 + l < x0) x0 = rx0 + l;
+		if (rx0 + r > x1) x1 = rx0 + r;
+		memcpy(b, m, rw);
+	}
+	if (y1 >= 0) {
+		dirty.x = x0; dirty.y = y0; dirty.w = x1 - x0 + 1; dirty.h = y1 - y0 + 1;
+	}
+	return dirty;
 }
 
 
@@ -430,7 +618,18 @@ const uint32 LM_ToolTable = 0x0E00;		// Toolbox trap table
 static bool hook_installed = false;
 static int hook_age = 1000000;			// Ticks since the filter last ran
 static int hook_wait = 0;				// Ticks windows have been on screen
-static int hook_since_reset = 0;		// Ticks the window tree has been readable since the guest started
+static int hook_since_reset = 0;		// Ticks the window tree has been readable since the guest started (and _OSDispatch was in)
+static int os_dispatch_seen = 0;		// Whether _OSDispatch was implemented at the last look: 0 not yet looked, 1 no, 2 yes
+
+// Has the Process Manager put in _OSDispatch (A88F)? The filter calls it
+// (GetCurrentProcess, SetFrontProcess). Before the Process Manager starts,
+// A88F's entry in the trap table is _Unimplemented's (A89F), and a call
+// ends the boot with SysError 12, "unimplemented trap". The test is the one
+// Apple documents for a trap's presence.
+static bool os_dispatch_ready(void)
+{
+	return ReadMacInt32(LM_ToolTable + 4 * (0xA88F & 0x3ff)) != ReadMacInt32(LM_ToolTable + 4 * (0xA89F & 0x3ff));
+}
 
 static uint32 req_window = 0;			// Pending select request
 static uint32 req_layer = 0;
@@ -443,20 +642,51 @@ static std::vector<LayerProcess> layer_processes;
 static std::vector<std::pair<uint32, int> > layer_seen;	// Layer, tick first seen
 static bool req_fronted = false;		// The owning application has been asked to come forward
 
+// Window mode installs only the WaitNextEvent routine (WindowModeTick)
+static bool window_mode = false;		// WindowModeTick runs: this is not seamless mode
+static bool wm_installed = false;
+static int wm_wait = 0;					// As hook_wait and hook_since_reset
+static int wm_since_reset = 0;
+
 static uint32 reset_count = 0;
 uint32 ResetCount(void) { return reset_count; }
 
 void GuestReset(void)
 {
 	reset_count++;
+	wm_installed = false;
+	wm_wait = 0;
+	wm_since_reset = 0;
 	hook_installed = false;
 	hook_age = 1000000;
 	hook_wait = 0;
 	hook_since_reset = 0;
+	os_dispatch_seen = 0;
 	req_window = 0;
 	DebugLog("guest reset");
 	layer_processes.clear();
 	layer_seen.clear();
+}
+
+// Put our routine ahead of WaitNextEvent (see GuestWaitNextEvent)
+static void install_wne_routine(void)
+{
+	static const uint8 wne_template[] = {
+		M68K_EMUL_OP_SEAMLESS_WNE >> 8, M68K_EMUL_OP_SEAMLESS_WNE & 0xff,
+		0x2f, 0x39, 0, 0, 0, 0,		// move.l	(old_trap).l,-(sp)
+		0x4e, 0x75,					// rts
+		0, 0, 0, 0					// old_trap
+	};
+	const uint32 wne_trap = LM_ToolTable + 4 * (0xA860 & 0x3ff);
+	if (wne_stub == 0) {
+		wne_stub = SheepMem::ReserveProc(sizeof(wne_template));
+		Host2Mac_memcpy(wne_stub, wne_template, sizeof(wne_template));
+		WriteMacInt32(wne_stub + 4, wne_stub + 10);
+	}
+	if (ReadMacInt32(wne_trap) != wne_stub) {
+		WriteMacInt32(wne_stub + 10, ReadMacInt32(wne_trap));
+		WriteMacInt32(wne_trap, wne_stub);
+	}
 }
 
 // Called once per tick while the window tree is readable
@@ -476,14 +706,36 @@ static void hook_tick(void)
 	// here: the guest's own tick count survives a restart for a while, and
 	// went by it, the hooks would go in at the very start of the next boot.
 	hook_since_reset++;
+	// Nor before the Process Manager is up (see os_dispatch_ready). A boot
+	// from a disk that was not shut down cleanly checks the disk first, and
+	// that check's window stays up long enough for the wait below: the
+	// hooks went in, and the filter's first GetCurrentProcess ended the boot.
+	// Both waits start again once it is up: a long check runs past the
+	// two minutes, and the hooks would go in while the Process Manager is
+	// still starting, before the Finder.
+	const uint32 a88f = ReadMacInt32(LM_ToolTable + 4 * (0xA88F & 0x3ff));
+	const uint32 a89f = ReadMacInt32(LM_ToolTable + 4 * (0xA89F & 0x3ff));
+	if (!os_dispatch_ready()) {
+		if (os_dispatch_seen != 1 && !Windows().empty()) {
+			DebugLog("guest hooks held back: windows up, but _OSDispatch is not in yet (A88F %08x, A89F %08x), guest Ticks %u",
+				a88f, a89f, (unsigned)ReadMacInt32(0x16a));
+			os_dispatch_seen = 1;
+		}
+		hook_wait = 0;
+		hook_since_reset = 0;
+		return;
+	}
+	if (os_dispatch_seen == 1)
+		DebugLog("_OSDispatch is in (A88F %08x), guest Ticks %u", a88f, (unsigned)ReadMacInt32(0x16a));
+	os_dispatch_seen = 2;
 	if (Windows().empty())
 		hook_wait = 0;
 	else
 		hook_wait++;
 	if (hook_wait < 600 && hook_since_reset < 7200)
 		return;
-	DebugLog("installing guest hooks: windows up %d ticks, tree readable %d ticks, guest Ticks %u",
-		hook_wait, hook_since_reset, (unsigned)ReadMacInt32(0x16a));
+	DebugLog("installing guest hooks: windows up %d ticks, tree readable %d ticks, guest Ticks %u, A88F %08x, A89F %08x",
+		hook_wait, hook_since_reset, (unsigned)ReadMacInt32(0x16a), a88f, a89f);
 	const uint32 old = ReadMacInt32(LM_JGNEFilter);
 	if (old == 0)
 		return;							// Nothing to chain to; leave it alone
@@ -504,22 +756,7 @@ static void hook_tick(void)
 	WriteMacInt32(hook_stub + 10, old);
 	WriteMacInt32(LM_JGNEFilter, hook_stub);
 	// And a routine ahead of WaitNextEvent (see GuestWaitNextEvent)
-	static const uint8 wne_template[] = {
-		M68K_EMUL_OP_SEAMLESS_WNE >> 8, M68K_EMUL_OP_SEAMLESS_WNE & 0xff,
-		0x2f, 0x39, 0, 0, 0, 0,		// move.l	(old_trap).l,-(sp)
-		0x4e, 0x75,					// rts
-		0, 0, 0, 0					// old_trap
-	};
-	const uint32 wne_trap = LM_ToolTable + 4 * (0xA860 & 0x3ff);
-	if (wne_stub == 0) {
-		wne_stub = SheepMem::ReserveProc(sizeof(wne_template));
-		Host2Mac_memcpy(wne_stub, wne_template, sizeof(wne_template));
-		WriteMacInt32(wne_stub + 4, wne_stub + 10);
-	}
-	if (ReadMacInt32(wne_trap) != wne_stub) {
-		WriteMacInt32(wne_stub + 10, ReadMacInt32(wne_trap));
-		WriteMacInt32(wne_trap, wne_stub);
-	}
+	install_wne_routine();
 	// And one ahead of SysError, to record what the guest reports
 	static const uint8 err_template[] = {
 		M68K_EMUL_OP_SEAMLESS_ERR >> 8, M68K_EMUL_OP_SEAMLESS_ERR & 0xff,
@@ -748,6 +985,8 @@ void GuestEventFilter(const M68kRegisters *regs)
 	hook_age = 0;
 	if (dm_op)
 		display_call(regs);
+	if (!os_dispatch_ready())
+		return;							// The calls below need the Process Manager
 	const uint32 cur_layer = ReadMacInt32(LM_LayerPtr) & 0x7fffffff;
 	const uint32 psn = guest_scratch();
 
@@ -786,7 +1025,8 @@ void GuestEventFilter(const M68kRegisters *regs)
 		M68kRegisters r = *regs;
 		r.a[2] = psn;
 		Execute68k(getpsn, &r);
-		DebugLog("guest call GetCurrentProcess in '%s' (layer %08x): result %d", cur_app_name().c_str(), (unsigned)cur_layer, (int)(int16)r.d[0]);
+		DebugLog("guest call GetCurrentProcess in '%s' (layer %08x): result %d (code at %08x, serial number at %08x)",
+			cur_app_name().c_str(), (unsigned)cur_layer, (int)(int16)r.d[0], (unsigned)getpsn, (unsigned)psn);
 		if ((int16)r.d[0] == 0) {
 			const LayerProcess lp = { cur_layer, ReadMacInt32(psn), ReadMacInt32(psn + 4), hook_ticks };
 			layer_processes.push_back(lp);
@@ -870,10 +1110,95 @@ void GuestEventFilter(const M68kRegisters *regs)
  *  Under emulation nothing wakes them when the pointer moves, so the
  *  pointer they draw trails far behind the host's. Keep the front
  *  application's sleep short, and shorter still while the pointer moves.
+ *
+ *  Window mode has no seamless refresh to put the hooks in, and there the
+ *  stamp moved only a few times a second. Window mode installs this
+ *  routine alone (WindowModeTick) and cuts the front application's sleep,
+ *  to one tick, only while the pointer moves: with the pointer still or
+ *  outside the window, applications sleep as they ask and the guest idles
+ *  as before. The first move after a rest still waits out the sleep in
+ *  progress.
  */
+
+const uint32 LM_Ticks = 0x016A;
+const uint32 LM_MTemp = 0x0828;			// Mouse location
+
+static uint32 wm_last_pos = 0;
+static uint32 wm_last_move = 0;			// Guest Ticks at the pointer's last move
+static bool wm_moved = false;
+
+// The front application's layer: that of the frontmost window other than
+// the floating system windows, or 0. The tree is read at most once a tick.
+static uint32 wm_front_layer(void)
+{
+	static uint32 at = 0, layer = 0;
+	static bool valid = false;
+	const uint32 now = ReadMacInt32(LM_Ticks);
+	if (!valid || now != at) {
+		std::vector<Window> ws;
+		layer = 0;
+		if (ReadWindows(ws))
+			for (size_t i = 0; i < ws.size() && !layer; i++)
+				if (!ws[i].floating)
+					layer = ws[i].app_layer;
+		at = now;
+		valid = true;
+	}
+	return layer;
+}
+
+static void window_mode_wait(uint32 sp)
+{
+	const uint32 asked = ReadMacInt32(sp + 8);
+	if (asked <= 1 || !wm_moved || ReadMacInt32(LM_Ticks) - wm_last_move >= 15)
+		return;
+	const uint32 cur_layer = ReadMacInt32(LM_LayerPtr) & 0x7fffffff;
+	if (!cur_layer || cur_layer != wm_front_layer())
+		return;
+	WriteMacInt32(sp + 8, 1);
+	static uint32 logged_layer = 0, logged_sleep = 0;
+	if (cur_layer != logged_layer || asked != logged_sleep) {
+		logged_layer = cur_layer;
+		logged_sleep = asked;
+		DebugLog("window mode: '%s' asks WaitNextEvent to sleep %u ticks, mouse region %08x: one tick while the pointer moves",
+			cur_app_name().c_str(), (unsigned)asked, (unsigned)ReadMacInt32(sp + 4));
+	}
+}
+
+void WindowModeTick(void)
+{
+	window_mode = true;
+	const uint32 pos = ReadMacInt32(LM_MTemp);
+	if (pos != wm_last_pos) {
+		wm_last_pos = pos;
+		wm_last_move = ReadMacInt32(LM_Ticks);
+		wm_moved = true;
+	}
+	if (wm_installed)
+		return;
+	// When, as in hook_tick
+	std::vector<Window> ws;
+	if (!ReadWindows(ws))
+		return;
+	wm_since_reset++;
+	if (ws.empty())
+		wm_wait = 0;
+	else
+		wm_wait++;
+	if (wm_wait < 600 && wm_since_reset < 7200)
+		return;
+	DebugLog("window mode: installing the WaitNextEvent routine: windows up %d ticks, tree readable %d ticks, guest Ticks %u",
+		wm_wait, wm_since_reset, (unsigned)ReadMacInt32(LM_Ticks));
+	install_wne_routine();
+	wm_installed = true;
+}
 
 void GuestWaitNextEvent(uint32 sp)
 {
+	if (window_mode) {
+		window_mode_wait(sp);
+		return;
+	}
 	static uint32 last_pos = 0;
 	static int last_move = -1000;
 	const uint32 pos = ReadMacInt32(0x828);			// Mouse location
@@ -954,6 +1279,7 @@ static std::vector<uint32> drag_ref;		// Frame at the moment the button went dow
 static std::vector<uint16> drag_owner;		// Which window owned each pixel at that moment
 static int mask_w = 0, mask_h = 0;
 static bool had_drag_ref = false;
+static bool drag_mask_valid = false;		// final_mask holds a drag's mask, made from the current drag_ref
 
 static std::vector<Display> displays;		// Main display first; empty: one display, the whole canvas
 static int origin_x = 0, origin_y = 0;		// Guest global coordinates of the canvas's top left corner
@@ -1078,7 +1404,55 @@ static void build_base(void)
 		fill_rect(menus[i].top - 1, menus[i].left - 1, menus[i].bottom + 2, menus[i].right + 2);
 }
 
-Rect Update(int width, int height, const uint8 *fb, int pitch)
+// SEAMLESS_DEBUG=dragcheck: after a drag's mask was brought up to date in
+// one rectangle only, work it out over the whole frame too and count the
+// pixels where the two differ. A pixel may differ for a call or two (the
+// guest has drawn it and the frame compare has not reported it yet); one
+// that goes on differing was missed. A line every 60 such calls on standard
+// error, with the most pixels the drag added to the mask in that time.
+static void drag_check(int width, int height, const uint8 *fb, int pitch, const uint16 *was)
+{
+	static std::vector<uint8> whole, scratch, age;
+	static unsigned calls = 0, late_calls = 0, late_pixels = 0, missed = 0, most = 0;
+	const size_t n = (size_t)width * height;
+	if (age.size() != n)
+		age.assign(n, 0);
+	whole.resize(n);
+	scratch.assign(n, 0);
+	MaskRect(width, 0, 0, width, height, &base_mask[0], &whole[0], &scratch[0], fb, pitch, &drag_ref[0], &owner_map[0], was, per_window);
+	unsigned late = 0, added = 0;
+	for (int y = 0; y < height; y++) {
+		const size_t at = (size_t)y * width;
+		if (memcmp(&final_mask[at], &base_mask[at], width) != 0)
+			for (int x = 0; x < width; x++)
+				added += final_mask[at + x] != base_mask[at + x];
+		if (memcmp(&whole[at], &final_mask[at], width) == 0) {
+			memset(&age[at], 0, width);
+			continue;
+		}
+		for (int x = 0; x < width; x++) {
+			if (whole[at + x] == final_mask[at + x])
+				age[at + x] = 0;
+			else {
+				late++;
+				if (age[at + x] < 255 && ++age[at + x] == 8)
+					missed++;
+			}
+		}
+	}
+	late_pixels += late;
+	if (added > most)
+		most = added;
+	if (late)
+		late_calls++;
+	if (++calls % 60 == 0) {
+		fprintf(stderr, "seamless dragcheck: %u calls, %u with late pixels (%u pixel-calls), %u pixels missed for 8 calls, most pixels shown for a drag %u\n",
+			calls, late_calls, late_pixels, missed, most);
+		most = 0;
+	}
+}
+
+Rect Update(int width, int height, const uint8 *fb, int pitch, const Rect *changed)
 {
 	Rect dirty = {0, 0, 0, 0};
 	if (width <= 0 || height <= 0)
@@ -1093,6 +1467,7 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 		prev_mask.assign((size_t)width * height, 0);
 		drag_ref.clear();
 		had_drag_ref = false;
+		drag_mask_valid = false;
 		base_sig = 0;
 		rebuilt = true;
 	}
@@ -1117,15 +1492,13 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 			menus[i].left -= origin_x; menus[i].right -= origin_x;
 		}
 	// The guest sets the menu bar height to 0 while a contextual menu is
-	// open (seen with the Finder's); the menu bar is still on screen then.
+	// open (seen with the Finder's), while a program such as a full-screen
+	// game hides the menu bar, and through a restart. The overlay shows the
+	// guest's top rows all the same, as high as the menu bar last was: the
+	// host's menu bar is under them, and with the rows above them black
+	// (video_sdl3.cpp), its lower part showed through.
 	static int shown_mbar_height = 20;
-	mbar_height = ReadMacInt16(LM_MBarHeight);
-	if (mbar_height < 0 || mbar_height > 64)
-		mbar_height = 20;
-	if (mbar_height == 0 && !menus.empty())
-		mbar_height = shown_mbar_height;
-	else
-		shown_mbar_height = mbar_height;
+	mbar_height = MenuBarRows((int16)ReadMacInt16(LM_MBarHeight), shown_mbar_height);
 
 	uint32 sig = 2166136261u;
 	for (size_t i = 0; i < windows.size(); i++) {
@@ -1153,7 +1526,9 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 	// when the button went down.
 	const bool button = GuestButtonDown();
 	const bool can_ref = fb != NULL && pitch >= width * 4;
+	bool new_ref = false;
 	if (button && can_ref && !had_drag_ref) {
+		new_ref = true;
 		drag_ref.resize((size_t)width * height);
 		for (int y = 0; y < height; y++)
 			memcpy(&drag_ref[(size_t)y * width], fb + (size_t)y * pitch, (size_t)width * 4);
@@ -1164,47 +1539,34 @@ Rect Update(int width, int height, const uint8 *fb, int pitch)
 		rebuilt = true;						// Drop whatever the drag added
 	}
 
-	if (!rebuilt && !had_drag_ref)
+	if (!rebuilt && !had_drag_ref) {
+		drag_mask_valid = false;
 		return dirty;						// Nothing can have changed
-
-	final_mask = base_mask;
-	if (had_drag_ref && menus.empty()) {
-		for (int y = 0; y < height; y++) {
-			const uint8 *row = fb + (size_t)y * pitch;
-			const uint32 *ref = &drag_ref[(size_t)y * width];
-			if (memcmp(row, ref, (size_t)width * 4) == 0)
-				continue;
-			uint8 *m = &final_mask[(size_t)y * width];
-			const uint16 *own = &owner_map[(size_t)y * width];
-			// Where a window was when the button went down, a change is
-			// that window going away or moving (a pop-up Finder window
-			// closes when something is dragged out of it), which uncovers
-			// the guest desktop: not something to show.
-			const uint16 *was = drag_owner.size() == owner_map.size() ? &drag_owner[(size_t)y * width] : NULL;
-			for (int x = 0; x < width; x++)
-				if (!m[x] && !(per_window && own[x]) && !(was && was[x]) && memcmp(row + x * 4, &ref[x], 4) != 0)
-					m[x] = 0xff;
-		}
 	}
 
-	// Bounding box of what changed since last time
-	int x0 = width, y0 = height, x1 = -1, y1 = -1;
-	for (int y = 0; y < height; y++) {
-		const uint8 *a = &final_mask[(size_t)y * width], *b = &prev_mask[(size_t)y * width];
-		if (memcmp(a, b, width) == 0)
-			continue;
-		if (y < y0) y0 = y;
-		y1 = y;
-		int l = 0, r = width - 1;
-		while (a[l] == b[l]) l++;
-		while (a[r] == b[r]) r--;
-		if (l < x0) x0 = l;
-		if (r > x1) x1 = r;
+	// The part of the mask to work out again. All of it, unless the last
+	// call left a drag's mask behind and nothing it was built from has
+	// changed but the frame: then only where the caller says the frame may
+	// have changed. A whole-frame compare at each call cost 14 to 40% of
+	// the emulation thread while the button was held.
+	const bool drag_now = had_drag_ref && menus.empty() && can_ref;
+	int rx0 = 0, ry0 = 0, rx1 = width, ry1 = height;
+	if (!rebuilt && !new_ref && drag_now && drag_mask_valid && changed != NULL) {
+		rx0 = changed->x < 0 ? 0 : changed->x;
+		ry0 = changed->y < 0 ? 0 : changed->y;
+		rx1 = changed->x + changed->w > width ? width : changed->x + changed->w;
+		ry1 = changed->y + changed->h > height ? height : changed->y + changed->h;
+		if (changed->w <= 0 || changed->h <= 0 || rx1 <= rx0 || ry1 <= ry0)
+			return dirty;					// The frame is as it was
 	}
-	if (y1 >= 0) {
-		dirty.x = x0; dirty.y = y0; dirty.w = x1 - x0 + 1; dirty.h = y1 - y0 + 1;
-		prev_mask = final_mask;
-	}
+	const bool part = rx1 - rx0 < width || ry1 - ry0 < height;
+	drag_mask_valid = drag_now;
+
+	const uint16 *was = drag_owner.size() == owner_map.size() ? &drag_owner[0] : NULL;
+	dirty = MaskRect(width, rx0, ry0, rx1, ry1, &base_mask[0], &final_mask[0], &prev_mask[0],
+		drag_now ? fb : NULL, pitch, drag_now ? &drag_ref[0] : NULL, &owner_map[0], was, per_window);
+	if (debug_drag_check && part)
+		drag_check(width, height, fb, pitch, was);
 	return dirty;
 }
 
@@ -1225,8 +1587,11 @@ bool HitAt(int x, int y)
 
 bool debug_no_raise = false;
 bool debug_no_overlay = false;
+bool debug_drag_check = false;
+bool debug_active = false;
 bool space_mode = false;
 bool debug_space = false;
+volatile bool program_mode = false;
 bool host_pixels_only = false;
 
 void DebugSwitchesFromEnv(void)
@@ -1248,6 +1613,7 @@ void DebugSwitchesFromEnv(void)
 		if (w == "noraise") debug_no_raise = true;
 		else if (w == "nooverlay") debug_no_overlay = true;
 		else if (w == "space") debug_space = true;
+		else if (w == "dragcheck") debug_drag_check = true;
 		else if (!w.empty()) fprintf(stderr, "SEAMLESS_DEBUG: unknown switch '%s'\n", w.c_str());
 		start = end + 1;
 	}

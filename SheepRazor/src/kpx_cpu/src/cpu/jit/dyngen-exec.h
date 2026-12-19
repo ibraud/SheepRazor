@@ -2,6 +2,7 @@
  *  dyngen defines for micro operation code
  *
  *  Copyright (c) 2003-2004-2004 Fabrice Bellard
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -96,6 +97,14 @@ extern int __op_PARAM3 __hidden;
 #define PARAM1 PARAMN(1)
 #define PARAM2 PARAMN(2)
 #define PARAM3 PARAMN(3)
+#elif defined(_WIN64)
+// 64-bit Windows: GCC would reach the parameters' symbols relative to rip,
+// so each is loaded whole, as a 64-bit address that dyngen patches
+#define PARAMN(index) ({ long long _r; \
+		asm("movabsq $__op_PARAM" #index ",%0" : "=r"(_r)); _r; })
+#define PARAM1 PARAMN(1)
+#define PARAM2 PARAMN(2)
+#define PARAM3 PARAMN(3)
 #else
 #if defined(__APPLE__) && defined(__MACH__)
 static int __op_PARAM1, __op_PARAM2, __op_PARAM3;
@@ -131,7 +140,12 @@ extern int __op_jmp0, __op_jmp1;
 #define ASM_DATA_SECTION		".section .data\n"
 #define ASM_PREVIOUS_SECTION	".section .text\n"
 #define ASM_GLOBAL				".global"
+#if defined(_WIN64)
+// 64-bit Windows puts no underscore in front of C names
+#define ASM_NAME(NAME)			#NAME
+#else
 #define ASM_NAME(NAME)			"_" #NAME
+#endif
 #define ASM_SIZE(NAME)			""
 #elif defined(__APPLE__) && defined(__MACH__)
 #define ASM_DATA_SECTION		".data\n"

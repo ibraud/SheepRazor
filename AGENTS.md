@@ -8,13 +8,13 @@ Mac OS 9.0.4 and adds:
 
 - seamless mode: guest windows as host windows;
 - a RAVE engine and an OpenGL library for the guest, both drawn on the host GPU;
-- an AArch64 JIT for Apple silicon;
+- an AArch64 JIT, for Apple silicon and Linux on AArch64;
 - a scripted test channel.
 
 Read these alongside this file:
 
 - [README.md](README.md): the feature list and the settings table.
-- [PLAN.md](PLAN.md): the project log, with design notes, measurements and known faults. Search it before you investigate anything.
+- [PLAN.md](PLAN.md): the plan: architecture, what is done, open faults, next steps, planned work and decisions. Read it before you investigate anything. The full log up to 2026-12-11, with measurements and session notes, is in git history: `git show 527f7d1e:PLAN.md`.
 - [COPYRIGHT](COPYRIGHT): credits, and the list of files changed from upstream.
 
 ## Where it runs
@@ -22,9 +22,11 @@ Read these alongside this file:
 | Host | State |
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
-| macOS on Intel | Upstream supports it. Not built on this fork. |
-| Linux | `SheepRazor/src/Unix` lists the new sources, but this fork has not been built there. The AArch64 JIT is not wired up on Linux yet. |
-| Windows (MinGW, 32-bit) | Built once on this fork. Booting a guest there is unverified, and the build still produces `SheepShaver.exe`. |
+| macOS on Intel | Upstream supports it. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon (2026-12-12); not run on Intel hardware or with a guest. |
+| Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
+| Linux on x86-64 | Built (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter and the dyngen JIT (2026-12-12); no guest run yet. |
+| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
+| Windows (MinGW, x86-64) | Cross-built from macOS, with the dyngen JIT (W^X code cache). The instruction tests pass on its interpreter and its JIT (2026-12-12). On Windows 11, 9.0.4 reached the Finder 3 of 3 times, with and without the JIT. |
 | Haiku | Not ported. |
 
 Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
@@ -81,15 +83,60 @@ you keep, so that builds do not overwrite one another.
 The JIT checker build adds `OTHER_CFLAGS=-DPPC_A64_JIT_VERIFY=1`. It is slow
 and meant only for finding miscompiled code (see Diagnosis).
 
-### Linux (untested on this fork)
+### Linux
+
+Checked on AArch64 (Debian 13 on a Raspberry Pi 5); on x86-64, built
+only for the instruction tests (WSL2 Ubuntu). Build on the host itself.
+The packages below are the ones the Pi lacked; it already had
+build-essential and pkg-config.
 
 ```
+sudo apt-get install --no-install-recommends autoconf automake libtool \
+    libsdl3-dev libgmp-dev libmpfr-dev
 cd SheepRazor/src/Unix
-./autogen.sh --with-sdl3
-make
+./autogen.sh --with-sdl3 --with-gtk=no
+make -j4
 ```
 
-Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
+The result is `SheepRazor` in that folder.
+
+- Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
+  Debian's SDL 3.2 is enough.
+- `--with-gtk=no` leaves out the prefs editor; use `nogui true`.
+- On x86-64, the default real addressing maps page zero, which needs
+  `vm.mmap_min_addr` at 0 (set as root). Otherwise configure with
+  `--enable-addressing=direct` and keep `jit false`: the dyngen JIT's
+  precompiled templates assume real addressing.
+- On AArch64, configure picks direct addressing at 0x4000000000 and
+  builds the AArch64 JIT in. The offset fits kernels with 39-bit user
+  addresses (4 KB pages) as well as 47-bit ones (16 KB pages); the 4 KB
+  case was tested only as a KVM guest. `--enable-addressing=direct,OFFSET`
+  picks another.
+- If the emulator exits at once with status 1 and `ERROR: Cannot create
+  the SDL renderer` (or window) on standard error, SDL could not make it: on
+  Linux it asks for the `opengl` renderer. Try `sdlrender software` in
+  the prefs. SDL2 builds still exit with status 0 and no message.
+- Crash data: with `ulimit -c unlimited`, a core goes where
+  `/proc/sys/kernel/core_pattern` says (the working directory when it is
+  `core`, else `coredumpctl`). Read it with `gdb -batch -ex 'thread
+  apply all bt' BINARY CORE`. A memory fault that the emulator's own
+  handler cannot skip prints `SIGSEGV`, the host pc and the PowerPC
+  registers on standard error, then quits, with no core.
+- Makefile.in has no header dependencies. After editing a header, or
+  `ppc-jit.cpp` (included by `a64-jit.cpp`), delete the objects that use
+  it.
+- hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
+- Without a display, `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy`
+  runs the guest headless at 1024×768. Use testctl's `shot` to see the
+  screen. To check the X11 path without a display, run under Xvfb
+  (`apt-get install xvfb`; `Xvfb :99 -screen 0 1280x1024x24`, then
+  `DISPLAY=:99 SDL_VIDEO_DRIVER=x11`). For Wayland and XWayland, run a
+  compositor of your own with wlroots' headless back end, for example
+  `WLR_BACKENDS=headless labwc -s COMMAND`, with `SDL_VIDEO_DRIVER`
+  `wayland` or `x11` inside it; `grim` takes its picture. Give it a
+  runtime directory of its own (`XDG_RUNTIME_DIR`) when a VNC server
+  attaches to the desktop user's compositors.
+
 Upstream's notes are in [README.upstream.md](README.upstream.md).
 
 ### Windows
@@ -98,6 +145,27 @@ MinGW32 under MSYS2, as in README.upstream.md. After a checkout on
 Windows, the symbolic links in `SheepRazor/src/Windows` come out as
 one-line text files. Replace them with their targets; `make links` does not
 cover them all.
+
+Cross-building from macOS also works:
+
+- Homebrew's `mingw-w64` and SDL's own SDL3 MinGW development package
+  (`SDL3-devel-*-mingw.tar.gz`), unpacked outside the tree;
+- `PKG_CONFIG_LIBDIR` set to the package's `i686-w64-mingw32/lib/pkgconfig`;
+- in `SheepRazor/src/Windows`: `aclocal`, `autoconf`, `autoheader`, then
+  `./configure --host=i686-w64-mingw32 --with-sdl3` and `make`.
+  `aclocal` needs a definition of `AM_PATH_GTK_2_0`; without GTK, a stub
+  `AC_DEFUN([AM_PATH_GTK_2_0],[$3])` in an `-I` folder will do.
+
+Put `SDL3.dll` beside the executable, with the compiler's runtime: that
+toolchain links `libgcc_s_sjlj-1.dll`, which needs the toolchain's
+32-bit `libwinpthread-1.dll` beside it too (a 64-bit one found on the
+path gives error 0xc000007b at start); a native MSYS2 MINGW32 build needs
+`libgcc_s_dw2-1.dll` and `libwinpthread-1.dll`.
+
+A 64-bit build cross-builds the same way with `x86_64-w64-mingw32` in place
+of `i686-w64-mingw32`. It has the dyngen JIT (see Diagnosis, JIT). Beside it go the package's
+64-bit `SDL3.dll` and the toolchain's `libgcc_s_seh-1.dll` and
+`libwinpthread-1.dll`.
 
 Do not add members in front of existing ones in `powerpc_cpu` or
 `powerpc_block_info`. The Windows build uses precompiled dyngen templates
@@ -108,6 +176,7 @@ with those structures' offsets built in. New members go at the end.
 ```
 python3 tools/rave/mkplugin.py     # writes "SheepRazor RAVE.bin"
 python3 tools/gl/mkgllib.py        # writes "SheepRazor OpenGL.bin"
+python3 tools/gamepad/mkdriver.py  # writes "SheepRazor Gamepad.bin" and "Gamepad Probe.bin"
 ```
 
 `mkgllib.py` also rewrites `SheepRazor/src/opengl/gl_functions.inc` from
@@ -167,12 +236,13 @@ and no input comes in, the check slows to 15 a second.
 
 | Feature | Prefs | Notes |
 |---|---|---|
-| Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. A program that hides the guest's menu bar (a full-screen game) gets this desktop mode on its own until it shows the menu bar again; `autodesktop false` turns that off. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
+| Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. A program that hides the guest's menu bar (a full-screen game) gets this desktop mode on its own until it shows the menu bar again; `autodesktop false` turns that off. The main display also offers the standard sizes below the display's (640x480 to 1600x1200), shown scaled to fit in desktop mode; `seamlessmodes false` offers the display's size only. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
 | More displays | `displays N` (1–4) | macOS. Without it, one guest display per host display at startup; `displays 1` keeps one. Desktop mode (Ctrl-F2) shows the main display only. |
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
-| JIT | `jit true` | Apple silicon only. Off by default. |
+| JIT | `jit true` | AArch64 hosts: Apple silicon, and Linux on AArch64. Off by default. |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
+| Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
 | Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl.cpp`. |
 
 ## Guest setup
@@ -189,8 +259,8 @@ and no input comes in, the check slows to 15 a second.
    4. Remove `bootdriver` afterwards.
 
    Instead of step 3's initialization, the file can be formatted on the
-   host: `hformat -l "Macintosh HD" disk.hfv`. The guest mounts such a
-   volume. Installing onto one has not been tried.
+   host: `hformat -l "Macintosh HD" disk.hfv`. Mac OS 8.6 was installed
+   onto such a volume; installing 9.0.4 onto one has not been tried.
 
    README's [Getting started](README.md#getting-started) gives these steps
    for people. Keep the two in step.
@@ -219,12 +289,38 @@ and no input comes in, the check slows to 15 a second.
    and QuickDraw 3D stay. Then set `rave true` and/or `opengl true`, and
    boot.
 
+   Mac OS 8.6 has no OpenGL of its own, and our library works there
+   alone. Apple's OpenGL 1.0, from the 8.6 CD's Macintosh SW folder, also
+   installs; move its OpenGLLibrary out in the same way. Programs that
+   also import Apple's OpenGLMemory, such as the Quake III demo
+   (`glmGetInteger`), need OpenGL 1.0 installed for it. Its
+   OpenGLUtility (GLU) works with our library, as 9.0.4's does. GLU
+   needs a library and an emulator from the same commit: it calls
+   through the record that `glc_cc` points to (PLAN.md, "RAVE, OpenGL
+   and the JIT").
+
    For an HFS+ disk, one untested route is to copy the `.bin` files through
    the shared folder and open them in the guest with StuffIt Expander.
 
    Never run `hmount` on a disk image an emulator has open.
 5. **Shared folder:** in seamless mode the guest desktop is hidden. Use
    Ctrl-F2 to reach the shared-folder volume, or make an alias to it.
+6. **Game controllers:** with the guest shut down, as in step 4:
+
+   ```
+   hmount disk.hfv
+   hcopy -m "SheepRazor Gamepad.bin" ":System Folder:Extensions:"
+   humount
+   ```
+
+   It needs Apple's InputSprocket Extension, which 9.0.4 installs, and
+   `gamepad true`. Only programs that use InputSprocket see controllers.
+   The Quake III demo is not one of them: it reads only the mouse through
+   InputSprocket.
+
+   Make the driver, and Gamepad Probe if you use it, at the commit the app
+   was built from. The emulator refuses those of another layout (see
+   Diagnosis).
 
 ## Diagnosis
 
@@ -236,7 +332,8 @@ Start by narrowing a fault down:
    seamless.
 3. Try a fresh copy of a clean disk, and if possible upstream SheepShaver,
    to tell this fork's faults from upstream ones.
-4. Check PLAN.md, which records known faults and what was found about them.
+4. Check PLAN.md's "Open faults". What was found about older faults is in
+   the full log: `git show 527f7d1e:PLAN.md`.
 
 Capture standard error each time: run the binary directly, or use
 `open --stderr FILE --stdout FILE`. The logging environment variables below
@@ -244,7 +341,7 @@ take a file path.
 
 ### JIT
 
-- The JIT runs only with `jit true`, on Apple silicon. If a fault goes away
+- The JIT runs only with `jit true`, on AArch64 hosts. If a fault goes away
   with `jit false`, suspect the JIT (or timing).
 - `SS_JIT_STATS=1`: compile and flush counts every 5 seconds, and the
   guest PCs where the dispatcher found no block (`PPC-JIT-A64-MISS`
@@ -253,9 +350,17 @@ take a file path.
 - `SS_JIT_SELFTEST=1`: runs the self-modifying-code tests at start and
   exits. Exit status 0 means they passed; it needs `jit true`, and exits 1
   without it.
+- `SS_ALTIVEC_SELFTEST=1`: runs AltiVec operations at start, each with
+  distinct registers and then with its destination shared with a source,
+  and exits. Exit status 0 means every pair stored the same result. With
+  `jit true` each runs interpreted, then compiled (operations the JIT
+  leaves to the interpreter run interpreted both times); with `jit false`,
+  interpreted only.
 - `SS_JIT_DENY=...`: opcodes left to the interpreter. `all` compiles
   nothing. Otherwise give a comma list: `63` is a primary opcode, `31.266`
-  a primary opcode with its extended opcode. Bisect with it to find a
+  a primary opcode with its extended opcode. For AltiVec (4) the extended
+  opcode is the low 11 bits, Rc included (`4.1734` is vcmpgtfp.), or a
+  VA form's low 6 (`4.46` is vmaddfp). Bisect with it to find a
   miscompiled instruction.
 - `SS_DISABLE_JIT_CHAIN=1`: no direct jumps between blocks. It turns the
   jump cache and the chained branches back off too.
@@ -278,6 +383,72 @@ take a file path.
 - lswx and stswx always go to the interpreter. icbi gathers a run of
   lines, compiled or not, and isync invalidates them; isync returns to
   the dispatcher only when there are lines to invalidate.
+- On 64-bit Windows the dyngen JIT's code reaches the emulator's code and
+  data relative to rip, and guest memory with a 32-bit displacement. The
+  executable keeps ASLR; the code cache and the JIT's data are placed
+  within 1 GB of it, and guest memory below 2 GB. The cache is W^X: only
+  the pages being written are writable, and those are not executable
+  meanwhile. `SS_JIT_WX=0` leaves it writable and executable.
+  `SS_JIT_STATS=1` prints where the cache and the executable are.
+- The dyngen JIT (Windows) reads `SS_JIT_DENY` too, which also takes
+  `none`, and entries starting with `-`, compiled even when an earlier
+  entry denies them: `all,-14` compiles addi only. On 64-bit Windows the
+  default leaves FP arithmetic to the interpreter (59 and 63 .18, .20,
+  .21, .25, .28 to .31: fdiv, fsub, fadd, fmul and fmadd and its kin),
+  which the dyngen JIT gets wrong (PLAN.md, Open faults);
+  `SS_JIT_DENY=none` compiles everything.
+
+### Instruction results
+
+`tests/isa/run.sh` runs every guest instruction on fixed and seeded
+inputs, and compares a digest of each instruction's results with
+`tests/isa/baseline.txt`. It finds changes; it does not say which result
+is right. It needs the built app, but no ROM or disk, and opens no window.
+
+- `tests/isa/run.sh check`: exit 0 when every line matches. It runs the
+  interpreter, alone and inside a block, and the JIT the same two ways
+  where the build has one: the AArch64 JIT, or dyngen on x86. A line that differs prints the inputs and both
+  results of its first differing case.
+- `tests/isa/run.sh dump INSTRUCTION...`: every case's inputs and
+  results. Compare two builds' dumps to see what changed.
+- `tests/isa/run.sh record`: rewrites the baseline from the interpreter.
+  A commit that changes the baseline says, for each changed line, whether
+  it is a fix or a regression, and why.
+- `--only GLOBS` limits the instructions, `--legs` the ways of running,
+  `--jit on|off` the VM's JIT setting, `--bin` the binary.
+- Differences known on one host or way of running go in
+  `tests/isa/exceptions.txt`, each with its reason. Never record a second
+  baseline.
+- `SS_ISA_SHIFT=N` in the environment moves the test code and its memory
+  window N × 16 KB up. The baseline must still match: a result that
+  depends on where the code runs is a fault.
+- Every decode-table entry has rows or a reason in `isa_exclusions` (in
+  `isa_test.inc`); a new entry without either fails the check. Loads and
+  stores run aligned, misaligned and across a page; the interpreter leg
+  also fails if an instruction changes a register or memory it should
+  not.
+- `python3 -I tests/isa/altivec_fp.py [DUMP]` says which result is right
+  for the AltiVec floating-point instructions: it checks every leg's vD,
+  CR6 and VSCR against a model written from the AltiVec manual, from a
+  saved dump or one it makes with `run.sh`. Exit 0 when all match.
+- `python3 -I tests/isa/fp_estimate.py [DUMP]` does the same for fres and
+  frsqrte against the 32-bit PowerPC manual: the error bounds, special
+  values, FPSCR bits, FPRF and CR1. By itself it checks the interpreter
+  leg; give `run.sh`'s options after `--` for more.
+- Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
+  and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
+- Hosts. The baseline is recorded on macOS on Apple silicon.
+  - Windows, 32-bit: build as under Windows, then `sh tests/isa/run.sh
+    check` in an MSYS2 shell. Its floating point runs on the x87.
+  - Windows, 64-bit: the same. Its floating point runs on SSE, and its
+    interpreter gives Linux x86-64's results.
+  - Linux on x86-64: build as under Linux, then `run.sh check`. With
+    direct addressing the test skips the dyngen JIT legs and says why;
+    with real addressing they run while `vm.mmap_min_addr` is 0.
+  - macOS on x86-64: `xcodebuild` as above with `ARCHS=x86_64`, its own
+    `-derivedDataPath`, and an x86_64 SDL3 named in `HEADER_SEARCH_PATHS`
+    and `OTHER_LDFLAGS`; then `run.sh --bin PATH check`. On Apple silicon
+    it runs under Rosetta 2, not on Intel hardware.
 
 ### GPU, RAVE and OpenGL
 
@@ -293,24 +464,104 @@ take a file path.
   logged.
 - `GL_EXTENSIONS=...`: replaces the extension string, which is empty by
   default.
+- `GL_SWAP_WAIT=1`: every aglSwapBuffers waits for the picture and puts
+  it into the window before returning. By default a swap returns before
+  the picture is read back, and the picture goes in at the program's next
+  call or at a VBL, into the pixels nothing drew on since the swap. A
+  context whose window was drawn on in between waits until its window
+  stays unchanged for 30 swaps and 30 VBLs. Try it when a window shows a
+  stale or overdrawn frame. `GL_LOG` counts the swaps by route, and
+  standard error says when a context's swaps first start to wait.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
   does standard error say anything?
 - Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
   the host side alone. The build commands are at the top of their
-  sources.
+  sources. On Linux without a display, run them (and the emulator) with
+  `SDL_VIDEO_DRIVER=offscreen`: SDL's GPU API finds no backend with no
+  video driver at all. `tests/opengl/run.sh` checks the copy of OpenGL's
+  picture into guest pixels against the plain pixel-by-pixel copy.
+- Inside the guest: `python3 tools/gl/mkgltest.py` makes "SheepRazor GL
+  Test", a program that draws a turning triangle through OpenGLLibrary
+  for 20 seconds and quits. Put it in Startup Items with `hcopy -m`; its
+  docstring gives the pixels to expect. `mkgltest.py --glu` makes
+  "SheepRazor GLU Test", which also calls Apple's OpenGLUtility (GLU) and
+  draws a textured sphere; install it only where Apple's OpenGLUtility
+  is. Variants check the swaps that do not wait (the docstring gives what
+  each should show):
+  - `--overlay` paints a black rectangle into its window with QuickDraw
+    after each swap; standard error should then say that its swaps wait.
+  - `--once` paints the rectangle once, 3 seconds in, and draws on; its
+    swaps should wait for a while and then stop waiting.
+  - `--stop` ends on a red frame and makes no more calls, so that picture
+    goes in at a VBL.
+  - `--paint` paints the rectangle once, after its last swap.
+  - `--dispose` closes its window after its last swap, and calls the
+    library 8 seconds later.
+  - `--still` draws one frame and makes no more calls.
+
+### Game controllers
+
+- `GAMEPAD_LOG=FILE`: what InputSprocket asks the driver, each device
+  and element made, and each program's needs with the control given to
+  each. Driver lines name the program running (`program "..."`).
+- Each host controller gets a line with SDL's backend (HIDAPI, MFi,
+  virtual or other), vendor, product, path and GUID, then `kept` or
+  `dropped`. SDL on macOS can list one controller twice, through HIDAPI
+  and through Apple's GameController framework (MFi) with Apple's vendor
+  id; such an MFi entry whose name the HIDAPI entry's name contains is
+  dropped. `tests/gamepad/run.sh` tests that rule.
+- With `testctl` set, `pad attach` adds a virtual controller inside the
+  emulator. `pad axis N VALUE` and `pad button N 0|1` move it. A
+  separate process's virtual controller is not seen.
+- "Gamepad Probe.bin" (from `mkdriver.py`) is a check.
+  - Opened by hand, it lists InputSprocket's devices and shows each host
+    controller's sticks, triggers and buttons live, as a game would read
+    them. A key, File > Quit or the close box quits it. Changes also go
+    to `GAMEPAD_LOG`.
+  - With `GAMEPAD_PROBE=test` in the emulator's environment, put it in
+    Startup Items on a disk copy. At start it attaches a virtual
+    controller, runs InputSprocket as a game would, unplugs and replugs
+    the controller, and quits. It writes `probe: PASS` or `FAIL` to
+    `GAMEPAD_LOG`.
+- The driver and the probe are stubs whose data layout must match the
+  emulator's. Each carries its layout (`GAMEPAD_STUB_LAYOUT` in
+  `gamepad.h`), and the emulator refuses another one without calling the
+  guest. It logs `refused the driver` or `refused the probe` to standard
+  error and `GAMEPAD_LOG`. A refused driver fails to load, as with
+  `gamepad false`; a refused probe quits at once. Rebuild both with
+  `mkdriver.py` at the app's commit. `mkdriver.py` reads `gamepad.h`. It stops if the stubs
+  change while the layout number stays the same; the fix is to raise
+  `GAMEPAD_STUB_LAYOUT` and record the new fingerprint.
+- To keep a test emulator off the host's real controllers, start it with
+  `SDL_JOYSTICK_HIDAPI=0 SDL_JOYSTICK_IOKIT=0 SDL_JOYSTICK_MFI=0` in its
+  environment: SDL then sees only the virtual one.
 
 ### Seamless mode and display
 
 - `SEAMLESS_LOG=FILE`: a time-stamped log of seamless mode.
 - `SEAMLESS_DEBUG=space,nooverlay`: the testctl `debug` switches, on from
-  start-up (a comma list of `noraise`, `nooverlay` and `space`). With
+  start-up (a comma list of `noraise`, `nooverlay`, `space` and
+  `dragcheck`). With
   `nooverlay` the overlay window is made hidden. With `space` every guest
   window's host window is held back from the first one. Start every
   background test VM with both, so that nothing of it shows on the
   user's screen. Sending the testctl commands after boot is too late:
   the Finder's windows are already up.
+  `dragcheck` tests the mask made while the mouse button is held: it is
+  brought up to date only where the frame changed, and with this switch
+  each call also works it out over the whole frame and counts the pixels
+  that differ, in a `seamless dragcheck` line on standard error every 60
+  such calls. Late pixels (not yet reported by the frame compare) are
+  normal; pixels "missed for 8 calls" should stay at 0. The line also
+  gives the most pixels the drag added to the mask.
 - `VIDEO_LOG=FILE`: what the guest asks the video driver.
+- `CURSOR_LOG=FILE`: each cursor the guest sets, accepted for the host or
+  declined and why, and its hot spot. `CURSOR_DUMP=DIR` writes each new
+  image given to the host as a BMP. Those are programs' images: keep
+  them out of the tree. `hardcursor false` makes QuickDraw draw every
+  pointer in window mode; compare the two. PLAN.md, "Hardware cursor",
+  lists the cursors seen and why each is accepted or declined.
 - `SS_FRAME_STATS=1` (SDL 3 builds): every 5 seconds, a `frame-stats`
   line on standard error. It gives counts a second and milliseconds a
   second for each step of showing a frame, on whichever thread does it:
@@ -321,8 +572,9 @@ take a file path.
   - in seamless mode, the host window order.
 
   It also counts torn compares and pictures never shown, and the page
-  faults per texture upload. PLAN.md, under "Frame presentation", shows it
-  in use.
+  faults per texture upload. PLAN.md, under "Frame presentation", says
+  what the steps are; the runs that used it are in the full log
+  (`git show 527f7d1e:PLAN.md`).
 - On macOS the frame reaches the GPU through two pixel-buffer textures,
   written in turn. Standard output says so at each screen set-up
   (`Frame upload: ...`), or why it fell back to `SDL_LockTexture`.
@@ -335,12 +587,25 @@ take a file path.
   Presents during which OpenGL or RAVE wrote into the frame are left out.
   In window mode it also reads back what was drawn, every 5 seconds, and
   compares that with the frame, where the window shows it one to one.
+- In window mode the frame is checked for changes 4 ms after each VBL's
+  present, so a picture the guest draws just after its VBL is shown at the
+  next one. `SS_FRAME_WAKE=timer` checks on the redraw thread's own 60 Hz
+  timer instead, as before, which drifts against the VBLs. Compare the two
+  when pictures go missing or come late in window mode.
+- In window mode, each VBL with a change shows the whole frame as it is
+  then, and the VBL after the last change shows it once more: a picture
+  drawn just after a check is shown one VBL late instead of never, and
+  where it went if it moved. `SS_PRESENT_REPEAT=1` keeps only the showing
+  once more; `SS_PRESENT_REPEAT=0` turns both off, to compare when
+  pictures go missing or the emulation thread is short of time.
 - Compare against `screen seamless/overlay` and window mode. Ctrl-F2
   shows what the guest itself drew.
 - With `testctl` set:
   - `tools/guestwin/guestwin.py --port N` prints the guest's window tree;
   - `tools/guestwin/hostcheck.py --port N` checks the host windows against
-    it (exit 0 means they match);
+    it (exit 0 means they match). On Windows add `--hostlist` with
+    `tools/guestwin/winlist.ps1` (the command is at the top of that file),
+    run in the desktop session that shows the emulator;
   - the testctl `shot PATH` command saves the guest screen.
 - `tests/seamless/run.sh` runs the unit tests.
 - `tools/sdlcap` checks which SDL3 window features a new host supports.
@@ -445,8 +710,10 @@ serial numbers or network addresses.
   - A file changed from upstream gets a "Changed for SheepRazor" line under
     its copyright and an entry in COPYRIGHT.
   - New files say "Part of SheepRazor".
-- **Records:** PLAN.md is the project log. Record findings, measurements
-  and decisions there, with dates.
+- **Records:** PLAN.md holds the plan: architecture, done, open faults,
+  next steps, planned work and decisions. Keep dated entries there to a few
+  lines. Measurements and run-by-run detail go in `<details>` blocks in
+  pull request bodies, and in commit messages, not in PLAN.md.
 - **The user's computer:**
   - While the user is at it, do not post host mouse or keyboard events or
     take focus. Start the emulator in the background (`open -g` on macOS)

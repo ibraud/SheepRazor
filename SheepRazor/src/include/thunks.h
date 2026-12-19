@@ -71,6 +71,8 @@ enum {
   NATIVE_RAVE,
   NATIVE_OPENGL,
   NATIVE_PK_CALL,				// NewWorld pseudo-kernel trap (newworld/pseudo_kernel.cpp)
+  NATIVE_GAMEPAD,
+  NATIVE_ICON_DEPTH,
   NATIVE_OP_MAX
 };
 

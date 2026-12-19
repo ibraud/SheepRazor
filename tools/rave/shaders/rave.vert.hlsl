@@ -5,6 +5,12 @@
 // Positions arrive in pixels of the target. The position goes out
 // multiplied by w so that the GPU interpolates colours and texture
 // coordinates the way the guest's 1/w asks for.
+//
+// OpenGL's texture coordinate q also goes into that 1/w (see projective() in
+// SheepRazor/src/opengl/gl_context.cpp), which would weigh the colours by q
+// too. Where it does, rq is 1/q, 1 or more, and the colours go out
+// multiplied by it; the fragment shader divides them by rq as interpolated,
+// which leaves them weighed by 1/w alone. RAVE leaves rq 0.
 
 cbuffer VU : register(b0, space1)
 {
@@ -18,6 +24,9 @@ struct VIn
 	float2 uv : TEXCOORD2;		// Divided by w
 	float3 kd : TEXCOORD3;
 	float3 ks : TEXCOORD4;
+	float rq : TEXCOORD5;		// 0, or 1/q
+	float2 uv1 : TEXCOORD6;		// Texture unit 1: s/w, t/w (see rave_gpu.h)
+	float g1 : TEXCOORD7;		// Texture unit 1: q/w, which uv1 is divided by
 };
 
 struct VOut
@@ -28,6 +37,9 @@ struct VOut
 	float3 ks : TEXCOORD3;
 	noperspective float inv_w : TEXCOORD4;
 	noperspective float z : TEXCOORD5;
+	float rq : TEXCOORD6;
+	noperspective float2 uv1 : TEXCOORD7;
+	noperspective float g1 : TEXCOORD8;
 	float4 position : SV_Position;
 };
 
@@ -38,11 +50,15 @@ VOut main(VIn i)
 	float2 ndc = float2(i.pos.x * inv_size.x * 2.0 - 1.0, 1.0 - i.pos.y * inv_size.y * 2.0);
 	float z = clamp(i.pos.z, 0.0, 1.0);
 	o.position = float4(ndc * w, z * w, w);
-	o.color = i.color;
+	float k = i.rq > 0.5 ? i.rq : 1.0;
+	o.color = i.color * k;
 	o.uv = i.uv * w;
-	o.kd = i.kd;
-	o.ks = i.ks;
+	o.kd = i.kd * k;
+	o.ks = i.ks * k;
 	o.inv_w = i.pos.w;
 	o.z = z;
+	o.rq = i.rq;
+	o.uv1 = i.uv1;
+	o.g1 = i.g1;
 	return o;
 }

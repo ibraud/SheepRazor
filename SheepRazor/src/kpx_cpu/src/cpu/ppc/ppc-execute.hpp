@@ -195,14 +195,28 @@ DEFINE_HELPER(do_execute_divide, (uint32 RA, uint32 RB))
  *		FP load/store
  **/
 
-// C.6 Floating-Point Load Instructions
+// C.6 Floating-Point Load Instructions. By bits, as the 32-bit PowerPC
+// Programming Environments Manual gives the conversion (section D.6,
+// pp. D-15 and D-16): a normal single keeps its sign, fraction and
+// exponent value; a denormal is normalized; an infinity, a zero or a NaN
+// keeps its bits, widened, so a signalling NaN stays signalling. A host's
+// conversion would quiet it (and the x87 would, just to load the double).
 static inline uint64 fp_load_single_convert(uint32 v)
 {
-	// XXX we currently use the native floating-point capabilities
-	any_register x;
-	x.i = v;
-	x.d = (double)x.f;
-	return x.j;
+	const uint64 sign = (uint64)(v & 0x80000000) << 32;
+	const uint32 exp = (v >> 23) & 0xff;
+	const uint32 frac = v & 0x007fffff;
+	if (exp == 0) {
+		if (frac == 0)
+			return sign;
+		// Denormal: shift the fraction's leading one into the hidden bit
+		const int shift = __builtin_clz(frac) - 8;
+		return sign | ((uint64)(1023 - 126 - shift) << 52) |
+			((uint64)((frac << shift) & 0x007fffff) << 29);
+	}
+	if (exp == 0xff)
+		return sign | UVAL64(0x7ff0000000000000) | ((uint64)frac << 29);
+	return sign | ((uint64)(exp + 1023 - 127) << 52) | ((uint64)frac << 29);
 }
 
 // C.7 Floating-Point Store Instructions
@@ -262,6 +276,16 @@ static inline bool is_QNaN(float v)
 static inline bool is_SNaN(float v)
 {
 	return is_NaN(v) && !is_QNaN(v);
+}
+
+// A signalling NaN, from a register's bits. The x87 (i386 hosts, such as
+// the Windows build) quiets one as it loads a double, so a double that has
+// been through it can no longer show one: the instructions that look for a
+// signalling NaN operand test the register's bits.
+static inline bool is_SNaN_bits(uint64 v)
+{
+	return (v & UVAL64(0x7ff8000000000000)) == UVAL64(0x7ff0000000000000) &&
+		   (v & UVAL64(0x0007ffffffffffff)) != 0;
 }
 
 /**

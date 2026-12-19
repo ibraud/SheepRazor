@@ -66,6 +66,7 @@ uint32 NativeOpcode(int selector)
 	case NATIVE_NQD_INVRECT:
 	case NATIVE_NQD_FILLRECT:
 	case NATIVE_PK_CALL:
+	case NATIVE_ICON_DEPTH:
 		opcode = POWERPC_NATIVE_OP(0, selector);
 		break;
   	case NATIVE_PATCH_NAME_REGISTRY:
@@ -100,6 +101,7 @@ uint32 NativeOpcode(int selector)
   	case NATIVE_MAKE_EXECUTABLE:
 	case NATIVE_RAVE:
 	case NATIVE_OPENGL:
+	case NATIVE_GAMEPAD:
 		opcode = POWERPC_NATIVE_OP(1, selector);
 		break;
 	default:

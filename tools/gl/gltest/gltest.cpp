@@ -14,7 +14,8 @@
  *        SheepRazor/src/opengl/gl_context.cpp SheepRazor/src/rave/rave_gpu.cpp \
  *        $(pkg-config --cflags --libs sdl3) -o gltest
  *
- *  GL_LOG=file traces the calls as in the emulator.
+ *  GL_LOG=file traces the calls as in the emulator. GLTEST_PICTURES=folder
+ *  saves what the floor tests drew there, as PPM files.
  *
  *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
  */
@@ -210,6 +211,23 @@ static void fill_screen(uint32 rgb)
 		WriteMacInt32(screen_base + 4 * i, 0xff000000 | rgb);
 }
 
+// Rows y0 to y1 - 1 of a window on the screen in one colour, as QuickDraw
+// or a menu would draw them
+static void paint(const Port &p, int y0, int y1, uint32 rgb)
+{
+	for (int y = y0; y < y1; y++)
+		for (int x = 0; x < p.w; x++)
+			WriteMacInt32(p.base + (p.gy + y) * p.row_bytes + 4 * (p.gx + x), 0xff000000 | rgb);
+}
+
+// A window on the screen moves to gx, gy
+static void move_port(Port &p, int gx, int gy)
+{
+	p.gx = gx; p.gy = gy;
+	WriteMacInt16(p.pixmap + 6, -gy); WriteMacInt16(p.pixmap + 8, -gx);
+	WriteMacInt16(p.pixmap + 10, SH - gy); WriteMacInt16(p.pixmap + 12, SW - gx);
+}
+
 // What the guest sees at x, y of the window, as 0xRRGGBB
 static uint32 pixel(const Port &p, int x, int y)
 {
@@ -265,16 +283,34 @@ enum {
 	GL_CULL_FACE = 0xb44, GL_DEPTH_TEST = 0xb71, GL_VIEWPORT = 0xba2, GL_ALPHA_TEST = 0xbc0,
 	GL_BLEND = 0xbe2, GL_SCISSOR_TEST = 0xc11, GL_UNPACK_ALIGNMENT = 0xcf5, GL_TEXTURE_2D = 0xde1,
 	GL_UNSIGNED_BYTE = 0x1401, GL_UNSIGNED_SHORT = 0x1403, GL_UNSIGNED_INT = 0x1405, GL_FLOAT = 0x1406,
-	GL_MODELVIEW = 0x1700, GL_PROJECTION = 0x1701, GL_RGB = 0x1907, GL_RGBA = 0x1908,
+	GL_MODELVIEW = 0x1700, GL_PROJECTION = 0x1701, GL_TEXTURE = 0x1702, GL_RGB = 0x1907, GL_RGBA = 0x1908,
 	GL_LINE = 0x1b01, GL_FILL = 0x1b02, GL_FRONT_AND_BACK = 0x408, GL_FLAT = 0x1d00, GL_SMOOTH = 0x1d01,
 	GL_REPLACE = 0x1e01, GL_ADD = 0x104,
+	GL_FOG = 0xb60, GL_FOG_DENSITY = 0xb62, GL_FOG_START, GL_FOG_END, GL_FOG_MODE, GL_FOG_COLOR,
+	GL_EXP = 0x800, GL_EXP2,
 	GL_MODULATE = 0x2100, GL_DECAL = 0x2101, GL_TEXTURE_ENV_MODE = 0x2200, GL_TEXTURE_ENV = 0x2300,
 	GL_NEAREST = 0x2600, GL_LINEAR = 0x2601, GL_NEAREST_MIPMAP_NEAREST = 0x2700,
 	GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801,
-	GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_TEXTURE_COORD_ARRAY = 0x8078
+	GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_TEXTURE_COORD_ARRAY = 0x8078,
+	GL_LIGHT0 = 0x4000, GL_LIGHT_MODEL_TWO_SIDE = 0xb52, GL_LIGHT_MODEL_AMBIENT = 0xb53,
+	GL_LIGHTING = 0xb50, GL_COLOR_MATERIAL = 0xb57, GL_POSITION = 0x1203, GL_AMBIENT_AND_DIFFUSE = 0x1602,
+	GL_FALSE = 0, GL_TRUE = 1, GL_INVALID_ENUM = 0x500, GL_INVALID_VALUE = 0x501, GL_INVALID_OPERATION = 0x502,
+	GL_COMPILE = 0x1300, GL_COMPILE_AND_EXECUTE = 0x1301, GL_S_COORD = 0x2000, GL_OBJECT_PLANE = 0x2501,
+	GL_TEXTURE0_ARB = 0x84c0, GL_TEXTURE1_ARB = 0x84c1, GL_TEXTURE2_ARB = 0x84c2,
+	GL_ACTIVE_TEXTURE_ARB = 0x84e0, GL_CLIENT_ACTIVE_TEXTURE_ARB = 0x84e1, GL_MAX_TEXTURE_UNITS_ARB = 0x84e2,
+	GL_TEXTURE_BINDING_2D = 0x8069,
+	GL_CLIP_PLANE0 = 0x3000, GL_CLIP_PLANE2 = 0x3002
 };
 
-enum { AGL_NONE = 0, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_DEPTH_SIZE = 12 };
+enum { AGL_NONE = 0, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_DEPTH_SIZE = 12, AGL_STENCIL_SIZE = 13 };
+
+enum {
+	GL_NEVER = 0x200, GL_EQUAL = 0x202, GL_GREATER = 0x204, GL_ALWAYS = 0x207,
+	GL_KEEP = 0x1e00, GL_INCR = 0x1e02, GL_INVERT = 0x150a,
+	GL_STENCIL_BUFFER_BIT = 0x400, GL_STENCIL_TEST = 0xb90, GL_STENCIL_CLEAR_VALUE = 0xb91,
+	GL_STENCIL_FUNC = 0xb92, GL_STENCIL_VALUE_MASK = 0xb93, GL_STENCIL_REF = 0xb97,
+	GL_STENCIL_WRITEMASK = 0xb98, GL_STENCIL_BITS = 0xd57
+};
 
 static void quad(float x0, float y0, float x1, float y1, float z = 0)
 {
@@ -297,6 +333,203 @@ static void reset_state()
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	C(glShadeModel, GL_SMOOTH);
 	C(glPolygonMode, GL_FRONT_AND_BACK, GL_FILL);
+}
+
+// A quad as quad() draws it, with unit 0's coordinates as the corners of the
+// texture, and unit 1's the same, or all (0, 0) if unit1_zero
+static void quad_units(float x0, float y0, float x1, float y1, bool unit1_zero)
+{
+	const float s[4] = {0, 1, 1, 0}, t[4] = {0, 0, 1, 1};
+	const float x[4] = {x0, x1, x1, x0}, y[4] = {y0, y0, y1, y1};
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		C(glMultiTexCoord2fARB, GL_TEXTURE0_ARB, s[i], t[i]);
+		C(glMultiTexCoord2fARB, GL_TEXTURE1_ARB, unit1_zero ? 0.0f : s[i], unit1_zero ? 0.0f : t[i]);
+		C(glVertex3f, x[i], y[i], 0);
+	}
+	C(glEnd);
+}
+
+// The stencil buffer: a context with 8 stencil bits and its own window,
+// and the picture it makes. The stencil must survive draws, colour clears
+// and swaps, and clears to a partial write mask must leave the rest alone.
+static void stencil_tests(uint32 ctx)
+{
+	const uint32 out = alloc(8);
+	const Port sw = make_port(200, 50, 64, 64);
+	fill_screen(0x404040);
+	const uint32 spix = C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, 16,
+		AGL_STENCIL_SIZE, 8, AGL_NONE}));
+	const uint32 sctx = C(aglCreateContext, spix, 0);
+	expect_value("stencil: aglSetDrawable", C(aglSetDrawable, sctx, sw.port), 1);
+	expect_value("stencil: aglSetCurrentContext", C(aglSetCurrentContext, sctx), 1);
+
+	// Bits: 8 with the stencil asked for, and 0 for the context without it
+	C(glGetIntegerv, GL_STENCIL_BITS, out);
+	expect_value("stencil: GL_STENCIL_BITS with a stencil", ReadMacInt32(out), 8);
+	C(aglSetCurrentContext, ctx);
+	C(glGetIntegerv, GL_STENCIL_BITS, out);
+	expect_value("stencil: GL_STENCIL_BITS without one", ReadMacInt32(out), 0);
+	C(aglSetCurrentContext, sctx);
+
+	// Left half 1 in the stencil; green where it is 1
+	reset_state();
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glEnable, GL_STENCIL_TEST);
+	C(glStencilFunc, GL_ALWAYS, 1, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 1, 0, 0); quad(-1, -1, 0, 1);
+	C(glStencilFunc, GL_EQUAL, 1, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: drawn where the stencil is 1", sw, 16, 32, 0x00ff00);
+	expect("stencil: not where it is 0", sw, 48, 32, 0x000000);
+
+	// Left 2, right 1 after an INCR. A colour clear between draws (a new
+	// pass) keeps the stencil: EQUAL 2 draws on the left only
+	C(glStencilFunc, GL_ALWAYS, 0, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_INCR);
+	C(glColor3f, 0, 0, 1); quad(-1, -1, 1, 1);
+	C(glClearColor, 0, 0, 0, 1); C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glStencilFunc, GL_EQUAL, 2, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 1, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: kept across a colour clear and a pass", sw, 16, 32, 0xffff00);
+	expect("stencil: INCR left the right half at 1", sw, 48, 32, 0x000000);
+
+	// A write mask of 0 leaves the stencil alone
+	C(glClearColor, 0, 0, 0, 1); C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glStencilMask, 0); C(glStencilFunc, GL_ALWAYS, 7, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 1, 0, 1); quad(-1, -1, 1, 1);
+	C(glStencilMask, 0xff);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glStencilFunc, GL_EQUAL, 2, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 1, 1); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: write mask 0 keeps the stencil", sw, 16, 32, 0x00ffff);
+
+	// glClear of the stencil, whole: nothing is 2 any more
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glColor3f, 1, 1, 1); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: a clear sets it to the clear value", sw, 16, 32, 0x000000);
+
+	// Partial write mask: the clear keeps the high nibble, 0xf0 | 0x05
+	C(glStencilFunc, GL_ALWAYS, 0xf0, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 0, 0, 0); quad(-1, -1, 1, 1);
+	C(glStencilMask, 0x0f); C(glClearStencil, 5);
+	C(glClear, GL_STENCIL_BUFFER_BIT);
+	C(glStencilMask, 0xff);
+	expect_value("stencil: clear value queried", (C(glGetIntegerv, GL_STENCIL_CLEAR_VALUE, out), ReadMacInt32(out)), 5);
+	C(glClearColor, 0, 0, 0, 1); C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glStencilFunc, GL_EQUAL, 0xf5, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: partial clear kept the high bits", sw, 48, 32, 0x00ff00);
+
+	// REPLACE stores the whole reference, whatever the value mask; the
+	// compare under a mask looks only at the masked bits
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glStencilFunc, GL_ALWAYS, 0xf5, 0x0f); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 0, 0, 1); quad(-1, -1, 1, 1);
+	C(glStencilFunc, GL_EQUAL, 0xf5, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("REPLACE stored all of 0xf5 (green)", sw, 16, 32, 0x00ff00);
+	C(glStencilFunc, GL_EQUAL, 0x05, 0x0f);
+	C(glColor3f, 1, 0, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("compare under mask 0x0f passes (red)", sw, 48, 32, 0xff0000);
+
+	// Stencil only: a draw with no colour written still writes the stencil
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glColorMask, 0, 0, 0, 0);
+	C(glStencilFunc, GL_ALWAYS, 3, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 1, 1, 1); quad(-1, -1, 0, 1);
+	C(glColorMask, 1, 1, 1, 1);
+	C(glStencilFunc, GL_EQUAL, 3, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 1, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("stencil only: the stencil was written (yellow)", sw, 16, 32, 0xffff00);
+	expect("stencil only: and not on the right", sw, 48, 32, 0x000000);
+
+	// Depth fails: the depth-fail operation runs. A blue quad nearer, then a
+	// red one behind it with INCR on depth failure: the stencil is 1 everywhere
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glEnable, GL_DEPTH_TEST); C(glDepthFunc, GL_LESS);
+	C(glStencilFunc, GL_ALWAYS, 0, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 0, 1); quad(-1, -1, 1, 1, -0.5f);
+	C(glStencilOp, GL_KEEP, GL_INCR, GL_KEEP);
+	C(glColor3f, 1, 0, 0); quad(-1, -1, 1, 1, 0.5f);
+	C(glDisable, GL_DEPTH_TEST);
+	C(glStencilFunc, GL_EQUAL, 1, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("depth fail: the depth-fail operation ran (left)", sw, 16, 32, 0x00ff00);
+	expect("depth fail: and on the right", sw, 48, 32, 0x00ff00);
+
+	// Compare directions: 1 on the left, 0 on the right. GREATER 0 draws
+	// nowhere; LESS 0 draws where the stencil is 1
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glStencilFunc, GL_ALWAYS, 1, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 1, 1, 1); quad(-1, -1, 0, 1);
+	C(glStencilFunc, GL_GREATER, 0, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 1, 0, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("GREATER 0 against 1 draws nowhere (left stays white)", sw, 16, 32, 0xffffff);
+	expect("GREATER 0 against 0 draws nowhere (right black)", sw, 48, 32, 0x000000);
+	C(glStencilFunc, GL_LESS, 0, 0xff);
+	C(glColor3f, 1, 0, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("LESS 0 against 1 draws (left red)", sw, 16, 32, 0xff0000);
+	expect("LESS 0 against 0 does not (right black)", sw, 48, 32, 0x000000);
+
+	// Queries
+	C(glStencilFunc, GL_LEQUAL, 3, 0x0f);
+	C(glGetIntegerv, GL_STENCIL_FUNC, out);
+	expect_value("stencil: GL_STENCIL_FUNC", ReadMacInt32(out), GL_LEQUAL);
+	C(glGetIntegerv, GL_STENCIL_REF, out);
+	expect_value("stencil: GL_STENCIL_REF", ReadMacInt32(out), 3);
+	C(glGetIntegerv, GL_STENCIL_VALUE_MASK, out);
+	expect_value("stencil: GL_STENCIL_VALUE_MASK", ReadMacInt32(out), 0x0f);
+	C(glGetIntegerv, GL_STENCIL_WRITEMASK, out);
+	expect_value("stencil: GL_STENCIL_WRITEMASK", ReadMacInt32(out), 0xff);
+	expect_value("stencil: an unknown function is an invalid enum", (C(glStencilFunc, 0x1234, 0, 0xff), C(glGetError)),
+		GL_INVALID_ENUM);
+	expect_value("stencil: an unknown operation is an invalid enum", (C(glStencilOp, GL_INCR, 0x1234, GL_KEEP), C(glGetError)),
+		GL_INVALID_ENUM);
+	expect_value("stencil: glIsEnabled on", C(glIsEnabled, GL_STENCIL_TEST), 1);
+
+	// Test off: the stencil is ignored and the picture is the plain one
+	C(glDisable, GL_STENCIL_TEST);
+	C(glStencilFunc, GL_EQUAL, 0, 0xff);
+	C(glClearColor, 0, 0, 0, 1); C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glColor3f, 1, 1, 1); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: off, the stencil is ignored", sw, 16, 32, 0xffffff);
+	expect("stencil: off, on the right too", sw, 48, 32, 0xffffff);
+	expect_value("stencil: GL_STENCIL_TEST off", (C(glGetIntegerv, GL_STENCIL_TEST, out), ReadMacInt32(out)), 0);
+
+	reset_state();
+	C(aglSetCurrentContext, 0);
+	C(aglDestroyContext, sctx);
+	C(aglDestroyPixelFormat, spix);
 }
 
 static void clear(float r, float g, float b)
@@ -326,6 +559,802 @@ static uint32 texture(int w, int h, std::initializer_list<std::vector<uint32> > 
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	return t;
+}
+
+// --- A floor in perspective ---
+//
+// A checkered floor that goes away from the eye, drawn in ways that OpenGL
+// draws alike, and each pixel checked against the texel that the eye's ray
+// through it meets. Engines that transform their own vertices hand OpenGL
+// positions already projected and put 1/w in the texture coordinates' q;
+// OpenGL interpolates s, t and q and divides at each pixel.
+
+const int FW = 256, FH = 160;			// The window
+const double F_TOP = (double)FH / FW;	// glFrustum(-1, 1, -F_TOP, F_TOP, F_NEAR, F_FAR)
+const double F_NEAR = 1, F_FAR = 100;
+const double F_X0 = -6, F_X1 = 6, F_Z0 = -1.5, F_Z1 = -30, F_Y = -1;	// The floor, in eye coordinates
+const double F_S = 6, F_T = 14;			// Its texture coordinates at the far corner
+
+// A corner of the floor: eye position, clip coordinates and texture coordinates
+struct FloorCorner { double ex, ez, c[4], s, t; };
+
+static FloorCorner floor_corner(int i, double near = F_NEAR)
+{
+	static const double xs[4] = {F_X0, F_X1, F_X1, F_X0}, zs[4] = {F_Z0, F_Z0, F_Z1, F_Z1};
+	FloorCorner v;
+	v.ex = xs[i];
+	v.ez = zs[i];
+	v.c[0] = F_NEAR * v.ex;
+	v.c[1] = F_NEAR * F_Y / F_TOP;
+	v.c[2] = (-(F_FAR + near) * v.ez - 2 * F_FAR * near) / (F_FAR - near);	// A farther near plane cuts the floor
+	v.c[3] = -v.ez;
+	v.s = i == 1 || i == 2 ? F_S : 0;
+	v.t = i >= 2 ? F_T : 0;
+	return v;
+}
+
+// The pixels of a window into a PPM file in the folder GLTEST_PICTURES names
+static void save_picture(const Port &p, const char *name)
+{
+	const char *dir = getenv("GLTEST_PICTURES");
+	if (!dir || !*dir)
+		return;
+	char path[1024];
+	snprintf(path, sizeof(path), "%s/%s.ppm", dir, name);
+	FILE *f = fopen(path, "wb");
+	if (!f)
+		return;
+	fprintf(f, "P6\n%d %d\n255\n", p.w, p.h);
+	for (int y = 0; y < p.h; y++)
+		for (int x = 0; x < p.w; x++) {
+			const uint32 c = pixel(p, x, y);
+			const uint8 rgb[3] = {(uint8)(c >> 16), (uint8)(c >> 8), (uint8)c};
+			fwrite(rgb, 1, 3, f);
+		}
+	fclose(f);
+}
+
+// Where the eye's ray through the centre of pixel x, y (y down) meets the
+// floor, in texture coordinates; false if it misses or lands near an edge
+static bool floor_texcoords(int x, int y, double &s, double &t, double &wy, double near = F_NEAR)
+{
+	const double nx = 2 * (x + 0.5) / FW - 1, ny = 2 * (FH - y - 0.5) / FH - 1;
+	wy = FH - y - 0.5;
+	if (ny >= 0)
+		return false;
+	const double k = F_Y / (ny * F_TOP);		// The ray is (nx, ny * F_TOP, -1) times k
+	const double ex = k * nx, ez = -k;
+	const double margin = 0.05;
+	const double z0 = -near < F_Z0 ? -near : F_Z0;
+	if (ex < F_X0 + margin || ex > F_X1 - margin || ez > z0 - margin || ez < F_Z1 + margin)
+		return false;
+	s = (ex - F_X0) / (F_X1 - F_X0) * F_S;
+	t = (ez - F_Z0) / (F_Z1 - F_Z0) * F_T;
+	return true;
+}
+
+// The floor drawn by the caller against the checker of 2 by 2 texels: how
+// many of the pixels away from texel edges show the wrong texel
+static void check_floor(const Port &p, const char *what, const char *picture, double near = F_NEAR)
+{
+	int compared = 0, wrong = 0;
+	for (int y = 0; y < FH; y++)
+		for (int x = 0; x < FW; x++) {
+			double s, t, wy;
+			if (!floor_texcoords(x, y, s, t, wy, near))
+				continue;
+			const double u = s * 2, v = t * 2;			// In texels
+			const double fu = u - floor(u), fv = v - floor(v);
+			const double eps = 0.05;
+			if (fu < eps || fu > 1 - eps || fv < eps || fv > 1 - eps)
+				continue;
+			const bool white = (((int)floor(u) + (int)floor(v)) & 1) == 0;
+			const uint32 got = pixel(p, x, y);
+			compared++;
+			if (got != (white ? 0xffffffu : 0x000000u))
+				wrong++;
+		}
+	checks++;
+	const bool ok = compared > 1000 && wrong * 200 <= compared;		// At most 0.5%
+	printf("%s  %-46s %d of %d pixels wrong%s\n", ok ? "ok  " : "FAIL", what, wrong, compared, ok ? "" : " (wrong)");
+	if (!ok)
+		failures++;
+	save_picture(p, picture);
+}
+
+// A floor drawn as (b) draws it, with a 1 by 1 texture bound, its near
+// corners coloured near_col and its far ones far_col. With no projection w
+// is 1, so OpenGL interpolates the colours straight across the screen, and
+// the pixels should run from want_near to want_far (0xrrggbb) likewise. The
+// shaders divide out the q that interpolates the texture coordinates (see
+// projective() in gl_context.cpp), but Direct3D's do only once dxc has
+// rebuilt them, so there the result is only reported. far_q replaces q at
+// the far corners, when given.
+static void floor_colours(uint32 ctx, const Port &fp, const char *what, const char *picture,
+	const float *near_col, const float *far_col, uint32 want_near, uint32 want_far,
+	double near = F_NEAR, double far_q = 0)
+{
+	clear(0, 0, 0);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const FloorCorner v = floor_corner(i, near);
+		const double q = 1 / v.c[3], tq = i >= 2 && far_q ? far_q : q;
+		const float *col = i < 2 ? near_col : far_col;
+		C(glColor4f, col[0], col[1], col[2], col[3]);
+		C(glTexCoord4f, (float)(v.s * tq), (float)(v.t * tq), 0.0f, (float)tq);
+		C(glVertex3f, (float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q));
+	}
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+
+	const FloorCorner n = floor_corner(0, near), f = floor_corner(3, near);
+	const double yn = (n.c[1] / n.c[3] + 1) * FH / 2, yf = (f.c[1] / f.c[3] + 1) * FH / 2;
+	int compared = 0, worst = 0;
+	double sum = 0;
+	for (int y = 0; y < FH; y++)
+		for (int x = 0; x < FW; x++) {
+			double s, t, wy;
+			if (!floor_texcoords(x, y, s, t, wy, near))
+				continue;
+			const double k = (wy - yn) / (yf - yn);
+			const uint32 got = pixel(fp, x, y);
+			int d = 0;
+			for (int shift = 0; shift < 24; shift += 8) {
+				const double a = (want_near >> shift) & 0xff, b = (want_far >> shift) & 0xff;
+				const int e = abs((int)((got >> shift) & 0xff) - (int)lround(a + (b - a) * k));
+				d = e > d ? e : d;
+			}
+			worst = d > worst ? d : worst;
+			sum += d;
+			compared++;
+		}
+	const bool ok = compared > 1000 && worst <= 2;
+	if (!strcmp(rave_gpu::DriverName(), "direct3d12"))
+		printf("info  %-46s %d pixels: off by %.1f on average, %d at most\n",
+			what, compared, compared ? sum / compared : 0.0, worst);
+	else {
+		checks++;
+		if (!ok)
+			failures++;
+		printf("%s  %-46s %d pixels: off by %.1f on average, %d at most%s\n", ok ? "ok  " : "FAIL",
+			what, compared, compared ? sum / compared : 0.0, worst, ok ? "" : " (wrong)");
+	}
+	save_picture(fp, picture);
+}
+
+static void floor_tests(uint32 ctx)
+{
+	Port fp = make_port(200, 250, FW, FH);
+	C(aglSetDrawable, ctx, fp.port);
+	reset_state();
+	C(glViewport, 0, 0, FW, FH);
+	const uint32 checker = texture(2, 2, {{0xffffffff, 0x000000ff, 0x000000ff, 0xffffffff}});
+	C(glEnable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+
+	// (a) As most programs draw: glFrustum and the floor in eye coordinates
+	clear(0, 0, 1);
+	C(glMatrixMode, GL_PROJECTION);
+	C(glFrustum, -1.0, 1.0, -F_TOP, F_TOP, F_NEAR, F_FAR);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const FloorCorner v = floor_corner(i);
+		C(glTexCoord2f, (float)v.s, (float)v.t);
+		C(glVertex3f, (float)v.ex, (float)F_Y, (float)v.ez);
+	}
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	check_floor(fp, "floor (a): glFrustum", "floor-a-frustum");
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+
+	// (a2) Clip coordinates given whole, w and all, with no projection
+	clear(0, 0, 1);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const FloorCorner v = floor_corner(i);
+		C(glTexCoord2f, (float)v.s, (float)v.t);
+		C(glVertex4f, (float)v.c[0], (float)v.c[1], (float)v.c[2], (float)v.c[3]);
+	}
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	check_floor(fp, "floor (a2): glVertex4f with w", "floor-a2-vertex4");
+
+	// (b) Projected vertices, with 1/w in q
+	clear(0, 0, 1);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const FloorCorner v = floor_corner(i);
+		const double q = 1 / v.c[3];
+		C(glTexCoord4f, (float)(v.s * q), (float)(v.t * q), 0.0f, (float)q);
+		C(glVertex3f, (float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q));
+	}
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	check_floor(fp, "floor (b): glTexCoord4f, q = 1/w", "floor-b-texcoord4");
+
+	// (b) cut by the near plane, so that clipping makes vertices between
+	// the given ones, then with s, t and q all negated, which changes nothing
+	for (int negate = 0; negate < 2; negate++) {
+		const double near = 3, sign = negate ? -1 : 1;
+		clear(0, 0, 1);
+		C(glBegin, GL_QUADS);
+		for (int i = 0; i < 4; i++) {
+			const FloorCorner v = floor_corner(i, near);
+			const double q = 1 / v.c[3];
+			C(glTexCoord4f, (float)(sign * v.s * q), (float)(sign * v.t * q), 0.0f, (float)(sign * q));
+			C(glVertex3f, (float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q));
+		}
+		C(glEnd);
+		C(aglSwapBuffers, ctx);
+		check_floor(fp, negate ? "floor (b): clipped, s, t and q negated" : "floor (b): clipped by the near plane",
+			negate ? "floor-b-negated" : "floor-b-clipped", near);
+	}
+
+	// (c) The same from arrays
+	{
+		const uint32 xyz = alloc(4 * 3 * 4), stq = alloc(4 * 4 * 4);
+		for (int i = 0; i < 4; i++) {
+			const FloorCorner v = floor_corner(i);
+			const double q = 1 / v.c[3];
+			const float pos[3] = {(float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q)};
+			const float tex[4] = {(float)(v.s * q), (float)(v.t * q), 0, (float)q};
+			for (int k = 0; k < 3; k++) { uint32 u; memcpy(&u, &pos[k], 4); WriteMacInt32(xyz + 12 * i + 4 * k, u); }
+			for (int k = 0; k < 4; k++) { uint32 u; memcpy(&u, &tex[k], 4); WriteMacInt32(stq + 16 * i + 4 * k, u); }
+		}
+		clear(0, 0, 1);
+		C(glVertexPointer, 3, GL_FLOAT, 0, xyz);
+		C(glTexCoordPointer, 4, GL_FLOAT, 0, stq);
+		C(glEnableClientState, GL_VERTEX_ARRAY);
+		C(glEnableClientState, GL_TEXTURE_COORD_ARRAY);
+		C(glDrawArrays, GL_QUADS, 0, 4);
+		C(glDisableClientState, GL_TEXTURE_COORD_ARRAY);
+		C(glDisableClientState, GL_VERTEX_ARRAY);
+		C(aglSwapBuffers, ctx);
+		check_floor(fp, "floor (c): arrays of 4 texture coordinates", "floor-c-arrays");
+	}
+
+	// (e) q from the texture matrix: r goes to q
+	clear(0, 0, 1);
+	C(glMatrixMode, GL_TEXTURE);
+	C(glLoadMatrixf, put_floats({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0}));
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const FloorCorner v = floor_corner(i);
+		const double q = 1 / v.c[3];
+		C(glTexCoord3f, (float)(v.s * q), (float)(v.t * q), (float)q);
+		C(glVertex3f, (float)(v.c[0] * q), (float)(v.c[1] * q), (float)(v.c[2] * q));
+	}
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	check_floor(fp, "floor (e): q from the texture matrix", "floor-e-texmatrix");
+	C(glMatrixMode, GL_TEXTURE); C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+
+	// (d) Colours as (b) draws them, through each way the texture
+	// environment takes them, and cut by the near plane
+	const float red[4] = {1, 0, 0, 1}, blue[4] = {0, 0, 1, 1}, green[4] = {0, 1, 0, 1};
+	const float opaque[4] = {1, 1, 1, 1}, clear_white[4] = {1, 1, 1, 0};
+	texture(1, 1, {{0xffffffff}});
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	floor_colours(ctx, fp, "floor (d): colours, MODULATE", "floor-d-colours", red, blue, 0xff0000, 0x0000ff);
+	floor_colours(ctx, fp, "floor (d): colours, clipped", "floor-d-clipped", red, blue, 0xff0000, 0x0000ff, 3);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	floor_colours(ctx, fp, "floor (d): alpha, blended over black", "floor-d-alpha", opaque, clear_white, 0xffffff, 0x000000);
+	C(glDisable, GL_BLEND);
+	texture(1, 1, {{0xffffff40}});				// A quarter white over the vertex colour
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+	floor_colours(ctx, fp, "floor (d): colours, DECAL", "floor-d-decal", red, blue, 0xff4040, 0x4040ff);
+	texture(1, 1, {{0x000000ff}});				// The vertex colour added to black
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
+	floor_colours(ctx, fp, "floor (d): colours, ADD", "floor-d-add", red, blue, 0xff0000, 0x0000ff);
+
+	// q down to 1e-35 of the near one at the far edge: 1/q is too large for
+	// the colours to be multiplied by it, and they stay as they are
+	texture(1, 1, {{0xffffffff}});
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	floor_colours(ctx, fp, "floor (d): q from 1 to 1e-35", "floor-d-tiny-q", green, green, 0x00ff00, 0x00ff00, F_NEAR, 1e-35);
+
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	reset_state();
+	(void)checker;
+}
+
+// --- Display lists ---
+
+// Writes floats at a guest address, as the program would
+static void set_floats(uint32 at, std::initializer_list<float> v)
+{
+	for (float x : v) {
+		uint32 u;
+		memcpy(&u, &x, 4);
+		WriteMacInt32(at, u);
+		at += 4;
+	}
+}
+
+// Left half of the window: x from -1 to 0. Right half: 0 to 1. Each list
+// is made, run and checked in a frame of its own.
+static uint32 put_doubles(std::initializer_list<double> v)
+{
+	const uint32 a = alloc(8 * v.size());
+	uint32 p = a;
+	for (double x : v) {
+		uint64 bits;
+		memcpy(&bits, &x, 8);
+		WriteMacInt32(p, (uint32)(bits >> 32));
+		WriteMacInt32(p + 4, (uint32)bits);
+		p += 8;
+	}
+	return a;
+}
+
+static float read_float(uint32 at)
+{
+	const uint32 u = ReadMacInt32(at);
+	float f;
+	memcpy(&f, &u, 4);
+	return f;
+}
+
+static void display_list_tests(uint32 ctx)
+{
+	Port dl = make_port(120, 80, 64, 64);
+	expect_value("display lists: aglSetDrawable", C(aglSetDrawable, ctx, dl.port), 1);
+	reset_state();
+	C(glGetError);
+
+	// Names: glGenLists reserves them, glNewList makes a list
+	const uint32 base = C(glGenLists, 3);
+	expect_value("glGenLists(3) gives a name", base != 0, 1);
+	expect_value("glGenLists(0) gives 0", C(glGenLists, 0), 0);
+	expect_value("a reserved name is not a list", C(glIsList, base), GL_FALSE);
+	C(glNewList, base, GL_COMPILE);
+	C(glEndList);
+	expect_value("a made list is a list", C(glIsList, base), GL_TRUE);
+	expect_value("the next name is not", C(glIsList, base + 1), GL_FALSE);
+	expect_value("glGenLists does not hand out a name twice", C(glGenLists, 1) != base, 1);
+	const uint32 L0 = C(glGenLists, 12);		// Names for the rest of the tests
+	expect_value("names for the tests", L0 != 0, 1);
+	C(glGetError);
+
+	// Errors
+	C(glEndList);
+	expect_value("glEndList outside a list: INVALID_OPERATION", C(glGetError), 0x502);
+	C(glNewList, 0, GL_COMPILE);
+	expect_value("glNewList(0): INVALID_VALUE", C(glGetError), GL_INVALID_VALUE);
+	C(glNewList, L0 + 11, 0x1234);
+	expect_value("glNewList with a bad mode: INVALID_ENUM", C(glGetError), GL_INVALID_ENUM);
+	expect_value("...and the name is not made", C(glIsList, L0 + 11), GL_FALSE);
+	C(glNewList, L0 + 11, GL_COMPILE);
+	C(glNewList, L0 + 10, GL_COMPILE);
+	expect_value("glNewList inside a list: INVALID_OPERATION", C(glGetError), 0x502);
+	C(glEndList);
+	C(glDeleteLists, L0, -1);
+	expect_value("negative range to glDeleteLists: INVALID_VALUE", C(glGetError), GL_INVALID_VALUE);
+	expect_value("glGenLists(-1) gives 0", C(glGenLists, -1), 0);
+	expect_value("...INVALID_VALUE", C(glGetError), GL_INVALID_VALUE);
+
+	// GL_COMPILE: the calls are kept, not run, and do not change the state
+	C(glNewList, L0, GL_COMPILE);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	clear(0, 0, 1);
+	quad(0, -1, 1, 1);				// The current colour is still white
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("compiled, not run: the left half is untouched", dl, 10, 10, 0x0000ff);
+	expect("compiled: the colour is still white", dl, 50, 10, 0xffffff);
+
+	clear(0, 0, 1);
+	C(glCallList, L0);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glCallList runs the list: red on the left", dl, 10, 10, 0xff0000);
+	expect("...and what it set stays: the right half is blue", dl, 50, 10, 0x0000ff);
+
+	// GL_COMPILE_AND_EXECUTE: drawn while it is made, and again when run
+	clear(1, 0, 1);
+	C(glNewList, L0 + 1, GL_COMPILE_AND_EXECUTE);
+	C(glColor3f, 0, 1, 0);
+	quad(0, -1, 1, 1);
+	C(glEndList);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("compile and execute: drawn while it is made", dl, 50, 10, 0x00ff00);
+	expect("...and the left half is the clear colour", dl, 10, 10, 0xff00ff);
+	clear(1, 1, 0);
+	C(glColor3f, 0, 0, 1);
+	C(glCallList, L0 + 1);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("replayed list sets its own colour: right half green", dl, 50, 10, 0x00ff00);
+	expect("...and the left half stays yellow", dl, 10, 10, 0xffff00);
+
+	// A list that calls a list, made while the other is made
+	C(glNewList, L0 + 2, GL_COMPILE);
+	C(glCallList, L0);
+	C(glCallList, L0 + 1);
+	C(glEndList);
+	clear(0, 0, 0);
+	C(glCallList, L0 + 2);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("nested list: red on the left", dl, 10, 10, 0xff0000);
+	expect("...green on the right", dl, 50, 10, 0x00ff00);
+
+	// Vertex arrays are copied when their list is made: the program may
+	// change its data after that. The strip covers the left half.
+	const uint32 coords = put_floats({-1, -1, 0, -1, -1, 1, 0, 1});
+	C(glVertexPointer, 2, GL_FLOAT, 0, coords);
+	C(glEnableClientState, GL_VERTEX_ARRAY);
+	C(glNewList, L0 + 3, GL_COMPILE);
+	C(glColor3f, 1, 1, 0);
+	C(glDrawArrays, GL_TRIANGLE_STRIP, 0, 4);
+	C(glEndList);
+	const uint32 indices = put_bytes({0, 1, 2, 3});
+	C(glNewList, L0 + 4, GL_COMPILE);
+	C(glColor3f, 0, 1, 1);
+	C(glDrawElements, GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, indices);
+	C(glEndList);
+	set_floats(coords, {0, -1, 1, -1, 0, 1, 1, 1});		// The right half, now
+	clear(0, 0, 1);
+	C(glCallList, L0 + 3);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glDrawArrays in a list: the data as it was", dl, 10, 10, 0xffff00);
+	expect("...and the right half stays blue", dl, 50, 10, 0x0000ff);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 4);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glDrawElements in a list: the data as it was", dl, 10, 10, 0x00ffff);
+	expect("...and the right half stays blue", dl, 50, 10, 0x0000ff);
+	C(glDisableClientState, GL_VERTEX_ARRAY);
+
+	// glCallLists with bytes for names, from the list base
+	C(glNewList, L0 + 6, GL_COMPILE);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	C(glNewList, L0 + 7, GL_COMPILE);
+	C(glColor3f, 0, 1, 0);
+	quad(0, -1, 1, 1);
+	C(glEndList);
+	C(glListBase, L0 + 6);
+	const uint32 names = put_bytes({0, 1});
+	clear(0, 0, 1);
+	C(glCallLists, 2, GL_UNSIGNED_BYTE, names);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glCallLists from the list base: red on the left", dl, 10, 10, 0xff0000);
+	expect("...green on the right", dl, 50, 10, 0x00ff00);
+
+	// The names a list calls with are copied too
+	C(glNewList, L0 + 8, GL_COMPILE);
+	C(glCallLists, 2, GL_UNSIGNED_BYTE, names);
+	C(glEndList);
+	WriteMacInt8(names, 1);		// The program changes its names after the list is made
+	WriteMacInt8(names + 1, 1);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 8);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("names copied when made: red on the left", dl, 10, 10, 0xff0000);
+	expect("...green on the right", dl, 50, 10, 0x00ff00);
+	C(glListBase, 0);
+
+	// Data of an immediate call with a pointer, copied when made
+	const uint32 colour = put_floats({0, 0, 1});
+	C(glNewList, L0 + 10, GL_COMPILE);
+	C(glColor3fv, colour);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	set_floats(colour, {0, 1, 0});
+	clear(1, 1, 1);
+	C(glCallList, L0 + 10);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glColor3fv in a list: blue as it was", dl, 10, 10, 0x0000ff);
+	expect("...the right half stays white", dl, 50, 10, 0xffffff);
+
+	// A texture image in a list, copied when made: magenta texels, then
+	// cyan written over them
+	const uint32 texels = alloc(16);
+	for (int i = 0; i < 4; i++) {
+		WriteMacInt8(texels + 4 * i, 0xff);
+		WriteMacInt8(texels + 4 * i + 1, 0);
+		WriteMacInt8(texels + 4 * i + 2, 0xff);
+		WriteMacInt8(texels + 4 * i + 3, 0xff);
+	}
+	const uint32 tname = alloc(4);
+	C(glGenTextures, 1, tname);
+	C(glBindTexture, GL_TEXTURE_2D, ReadMacInt32(tname));
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glNewList, L0 + 9, GL_COMPILE);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	for (int i = 0; i < 4; i++) {
+		WriteMacInt8(texels + 4 * i, 0);
+		WriteMacInt8(texels + 4 * i + 1, 0xff);
+		WriteMacInt8(texels + 4 * i + 2, 0xff);
+	}
+	clear(0, 0, 1);
+	C(glCallList, L0 + 9);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glTexImage2D in a list: the texels as they were", dl, 10, 10, 0xff00ff);
+	expect("...and the right half stays blue", dl, 50, 10, 0x0000ff);
+	C(glDisable, GL_TEXTURE_2D);
+
+	// Deleted lists do nothing
+	C(glNewList, L0 + 5, GL_COMPILE);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	C(glDeleteLists, L0 + 5, 1);
+	expect_value("a deleted list is not a list", C(glIsList, L0 + 5), GL_FALSE);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 5);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("a deleted list does nothing", dl, 10, 10, 0x0000ff);
+
+	// A clip plane in a list: its equation is copied when the list is made
+	const uint32 plane = put_doubles({1, 0, 0, 0});		// Keeps x >= 0
+	C(glNewList, L0 + 12, GL_COMPILE);
+	C(glEnable, GL_CLIP_PLANE0);
+	C(glClipPlane, GL_CLIP_PLANE0, plane);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 1, 1);
+	C(glDisable, GL_CLIP_PLANE0);
+	C(glEndList);
+	WriteMacInt32(plane, 0xbff00000);	// -1, the high word, now: keeps x <= 0
+	WriteMacInt32(plane + 4, 0);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 12);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("clip plane in a list: the right half, as made", dl, 50, 10, 0xff0000);
+	expect("...and the left half is clipped", dl, 10, 10, 0x0000ff);
+
+	// Texture generation in a list: the plane is copied when the list is made
+	const uint32 gen = put_floats({0.25f, 0, 0, 0});
+	C(glNewList, L0 + 13, GL_COMPILE);
+	C(glTexGenfv, GL_S_COORD, GL_OBJECT_PLANE, gen);
+	C(glEndList);
+	set_floats(gen, {0.75f, 0, 0, 0});
+	C(glCallList, L0 + 13);
+	const uint32 back = alloc(16);
+	C(glGetTexGenfv, GL_S_COORD, GL_OBJECT_PLANE, back);
+	char what[80];
+	snprintf(what, sizeof(what), "texgen in a list: the plane as made (%.2f)", read_float(back));
+	expect_value(what, read_float(back) == 0.25f, 1);
+	C(glTexGenfv, GL_S_COORD, GL_OBJECT_PLANE, put_floats({1, 0, 0, 0}));
+
+	C(glGetError);
+	reset_state();
+}
+
+// --- Raster images: glDrawPixels, glBitmap, glRasterPos and glPixelZoom ---
+
+// One pixel of the target, read back with glReadPixels, as 0xRRGGBB
+static uint32 read_pixel(int x, int y)
+{
+	const uint32 buf = alloc(4);
+	C(glReadPixels, x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+	return ReadMacInt8(buf) << 16 | ReadMacInt8(buf + 1) << 8 | ReadMacInt8(buf + 2);
+}
+
+static void expect_pixel(const char *what, int x, int y, uint32 want)
+{
+	const uint32 got = read_pixel(x, y);
+	checks++;
+	const bool ok = got == want;
+	printf("%s  %-46s at %2d,%2d: %06x%s\n", ok ? "ok  " : "FAIL", what, x, y, got, ok ? "" : " (wrong)");
+	if (!ok) {
+		printf("      wanted %06x\n", want);
+		failures++;
+	}
+}
+
+static void raster_tests()
+{
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);		// Window coordinates, one unit a pixel
+	C(glMatrixMode, GL_MODELVIEW); C(glLoadIdentity);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 4);
+
+	// Orientation: the first row of the image is the bottom one
+	const uint32 img = put_bytes({255, 0, 0, 255,  0, 255, 0, 255,   0, 0, 255, 255,  255, 255, 255, 255});
+	clear(0, 0, 0);
+	C(glRasterPos2i, 4, 4);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_pixel("glDrawPixels RGBA: bottom left is red", 4, 4, 0xff0000);
+	expect_pixel("...bottom right green", 5, 4, 0x00ff00);
+	expect_pixel("...top left blue", 4, 5, 0x0000ff);
+	expect_pixel("...top right white", 5, 5, 0xffffff);
+
+	// Zoom 2 from (10, 10): each pixel is a 2 by 2 block
+	clear(0, 0, 0);
+	C(glPixelZoom, 2.0f, 2.0f);
+	C(glRasterPos2i, 10, 10);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	C(glPixelZoom, 1.0f, 1.0f);
+	expect_pixel("zoom 2: block at the corner is red", 11, 11, 0xff0000);
+	expect_pixel("...next block green", 12, 10, 0x00ff00);
+	expect_pixel("...block above blue", 10, 12, 0x0000ff);
+	expect_pixel("...far corner white", 13, 13, 0xffffff);
+
+	// Zoom -1 in x: the image goes to the left of the raster position
+	clear(0, 0, 0);
+	C(glPixelZoom, -1.0f, 1.0f);
+	C(glRasterPos2i, 20, 20);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	C(glPixelZoom, 1.0f, 1.0f);
+	expect_pixel("zoom -1: pixel left of the position is red", 19, 20, 0xff0000);
+	expect_pixel("...and the next to it green", 18, 20, 0x00ff00);
+
+	// 5_6_5: one green pixel
+	clear(0, 0, 0);
+	C(glRasterPos2i, 40, 40);
+	C(glDrawPixels, 1, 1, GL_RGB, 0x8363, put_bytes({0x07, 0xe0}));
+	expect_pixel("glDrawPixels RGB 5_6_5: green", 40, 40, 0x00ff00);
+
+	// Rounding: a position that comes out a little short of 7 still draws at 7
+	clear(0, 0, 0);
+	C(glRasterPos2i, 7, 7);
+	C(glDrawPixels, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, put_bytes({255, 255, 255, 255}));
+	expect_pixel("glRasterPos2i(7, 7): pixel drawn at 7,7", 7, 7, 0xffffff);
+	expect_pixel("...and not at 6,6", 6, 6, 0x000000);
+
+	// A position outside the clip volume is invalid: nothing is drawn
+	clear(0, 0, 0);
+	C(glRasterPos2i, 2000, 5);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_pixel("invalid glRasterPos: nothing drawn", 4, 5, 0x000000);
+
+	// The scissor box clips: 4 by 4 image pixels from (8, 8), the columns left of 10 stay black
+	clear(0, 0, 0);
+	C(glEnable, GL_SCISSOR_TEST);
+	C(glScissor, 10, 0, 54, 64);
+	C(glPixelZoom, 2.0f, 2.0f);
+	C(glRasterPos2i, 8, 8);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	C(glPixelZoom, 1.0f, 1.0f);
+	C(glDisable, GL_SCISSOR_TEST);
+	expect_pixel("scissor: column left of the box stays black", 9, 8, 0x000000);
+	expect_pixel("...and inside it, the next image column", 10, 8, 0x00ff00);
+
+	// glBitmap: an 8 by 2 glyph, one bit a pixel, rows 1 byte apart. The bottom row sets the
+	// leftmost pixel and the top row the rightmost; the raster colour is green.
+	const uint32 glyph = put_bytes({0x80, 0x01});
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	clear(1, 0, 0);				// Red behind it: the clear bits must keep it
+	C(glColor3f, 0, 1, 0);
+	C(glRasterPos2i, 30, 30);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 10.0f, 0.0f, glyph);
+	expect_pixel("glBitmap: set bit is the raster colour", 30, 30, 0x00ff00);
+	expect_pixel("...clear bit keeps what was there", 31, 30, 0xff0000);
+	expect_pixel("...top row's set bit at the right", 37, 31, 0x00ff00);
+	// The raster position moved by 10: the glyph comes again at x = 40
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	expect_pixel("glBitmap: the raster position moved by xmove", 40, 30, 0x00ff00);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 4);
+
+	// Depth: the glyph's raster position is at depth 0.5, a quad behind it at 0.8. Its
+	// clear bits write no depth, so the quad shows through them; its set bit does not.
+	clear(1, 0, 0);
+	C(glEnable, GL_DEPTH_TEST);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	C(glColor3f, 0, 1, 0);
+	C(glRasterPos3i, 50, 30, 0);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 4);
+	C(glColor3f, 0, 0, 1);
+	quad(50, 30, 58, 32, -0.6f);		// glOrtho(-1, 1) takes z as -z: this is depth 0.8
+	C(glDisable, GL_DEPTH_TEST);
+	expect_pixel("depth: the quad shows through the clear bits", 51, 30, 0x0000ff);
+	expect_pixel("...and the glyph's set bit stays in front", 50, 30, 0x00ff00);
+
+	C(glColor3f, 1, 1, 1);
+	C(glPixelZoom, 1.0f, 1.0f);
+	reset_state();
+}
+
+// --- Fog ---
+
+// A white quad over the window at object depth z; with the identity matrices
+// the eye depth is |z|. The centre pixel is checked after the swap.
+static void fog_check(uint32 ctx, const Port &win, const char *what, float z, uint32 want, int tolerance = 3)
+{
+	reset_state();
+	clear(0, 0, 0);
+	C(glColor4f, 1, 1, 1, 1);
+	quad(-1, -1, 1, 1, z);
+	C(aglSwapBuffers, ctx);
+	expect(what, win, 32, 32, want, tolerance);
+}
+
+static void fog_tests(uint32 ctx, const Port &win)
+{
+	printf("\nFog\n");
+	C(glEnable, GL_FOG);
+	C(glFogi, GL_FOG_MODE, GL_LINEAR);
+	C(glFogf, GL_FOG_START, 0);
+	C(glFogf, GL_FOG_END, 1);
+	C(glFogfv, GL_FOG_COLOR, put_floats({0, 0, 0, 0}));
+	fog_check(ctx, win, "fog linear 0..1, eye depth 0.5: half", -0.5f, 0x808080);
+
+	C(glDisable, GL_FOG);
+	fog_check(ctx, win, "fog off: the colour as it is", -0.5f, 0xffffff, 0);
+	C(glEnable, GL_FOG);
+
+	C(glFogi, GL_FOG_MODE, GL_EXP);
+	C(glFogf, GL_FOG_DENSITY, 1);
+	fog_check(ctx, win, "fog EXP density 1, depth 0.5: exp(-0.5)", -0.5f, 0x9b9b9b);
+	C(glFogi, GL_FOG_MODE, GL_EXP2);
+	fog_check(ctx, win, "fog EXP2 density 1, depth 0.5: exp(-0.25)", -0.5f, 0xc6c6c6);
+	C(glFogi, GL_FOG_MODE, GL_LINEAR);
+
+	C(glFogfv, GL_FOG_COLOR, put_floats({0, 0, 1, 0}));
+	fog_check(ctx, win, "fog colour blue, depth 0.5: half blue", -0.5f, 0x8080ff);
+	C(glFogfv, GL_FOG_COLOR, put_floats({0, 0, 0, 0}));
+
+	C(glFogf, GL_FOG_START, 0.25f);
+	C(glFogf, GL_FOG_END, 0.75f);
+	fog_check(ctx, win, "fog linear 0.25..0.75, depth 0.5: half", -0.5f, 0x808080);
+	C(glFogf, GL_FOG_END, 0.25f);
+	fog_check(ctx, win, "fog linear 0..0.25, depth 0.5: clamped to fog", -0.5f, 0x000000, 0);
+	C(glFogf, GL_FOG_START, 0);
+	C(glFogf, GL_FOG_END, 1);
+
+	// Per vertex: the factor is 1 at the left edge (depth 0) and 0 at the right (depth 1)
+	reset_state();
+	clear(0, 0, 0);
+	C(glColor4f, 1, 1, 1, 1);
+	C(glBegin, GL_QUADS);
+	C(glVertex3f, -1, -1, 0); C(glVertex3f, 1, -1, -1); C(glVertex3f, 1, 1, -1); C(glVertex3f, -1, 1, 0);
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	expect("fog per vertex: half at the middle", win, 32, 32, 0x808080);
+	expect("fog per vertex: nearly white at the left", win, 1, 32, 0xf9f9f9);
+
+	// Textured: MODULATE and DECAL take the fog after the texture
+	reset_state();
+	C(glEnable, GL_TEXTURE_2D);
+	texture(1, 1, {{0xffffffff}});
+	C(glColor4f, 1, 0, 0, 1);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1, -0.5f);
+	C(aglSwapBuffers, ctx);
+	expect("fog textured MODULATE: red at half", win, 32, 32, 0x800000);
+
+	reset_state();
+	C(glEnable, GL_TEXTURE_2D);
+	texture(1, 1, {{0xffffffff}});
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+	C(glColor4f, 1, 0, 0, 1);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1, -0.5f);
+	C(aglSwapBuffers, ctx);
+	expect("fog textured DECAL: white at half", win, 32, 32, 0x808080);
+
+	// Untextured again, and off
+	C(glDisable, GL_FOG);
+	fog_check(ctx, win, "fog off again: the colour as it is", -0.5f, 0xffffff, 0);
+	C(glDisable, GL_TEXTURE_2D);
+	reset_state();
 }
 
 int main(int, char **)
@@ -427,6 +1456,85 @@ int main(int, char **)
 	expect("blend: half red over blue", win, 32, 32, 0x800080);
 	reset_state();
 
+	// Lighting. The quad's pixels are the lit colour, whatever glColor says.
+	// The light is head on, so a white 0.8 diffuse material shows 0.2 * 0.2
+	// ambient plus 0.8 * N.L = 0.84, grey, 0xd6d6d6.
+	reset_state();
+	C(glNormal3f, 0, 0, 1);
+	C(glEnable, GL_LIGHTING);
+	C(glEnable, GL_LIGHT0);
+	clear(0, 0, 0);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("lighting: head-on light, glColor ignored", win, 32, 32, 0xd6d6d6);
+
+	// The light's position is taken at glLight, with the modelview then: the
+	// light stays at (0, -sin 60, cos 60) after the modelview is reset, so
+	// N.L is cos 60 = 0.5, 0.04 + 0.4, 0x70
+	C(glLoadIdentity);
+	C(glRotatef, 60, 1, 0, 0);
+	C(glLightfv, GL_LIGHT0, GL_POSITION, put_floats({0, 0, 1, 0}));
+	C(glLoadIdentity);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("lighting: position taken with the modelview at glLight", win, 32, 32, 0x707070);
+	C(glLightfv, GL_LIGHT0, GL_POSITION, put_floats({0, 0, 1, 0}));
+
+	// Two-sided: a clockwise quad (its back to the viewer) with its normal
+	// pointing away from the light shows the back colour, lit, 0xd6d6d6;
+	// one-sided, it shows the front colour, 0.04, 0x0a0a0a
+	C(glNormal3f, 0, 0, -1);
+	for (int two = 1; two >= 0; two--) {
+		C(glLightModeli, GL_LIGHT_MODEL_TWO_SIDE, two);
+		clear(0, 0, 0);
+		C(glBegin, GL_QUADS);
+		C(glVertex3f, -1, -1, 0); C(glVertex3f, -1, 1, 0); C(glVertex3f, 1, 1, 0); C(glVertex3f, 1, -1, 0);
+		C(glEnd);
+		C(aglSwapBuffers, ctx);
+		C(glGetError);
+		C(glGetError);
+		if (two)
+			expect("two-sided: the back colour of a back face", win, 32, 32, 0xd6d6d6);
+		else
+			expect("one-sided: the front colour of a back face", win, 32, 32, 0x0a0a0a);
+	}
+	C(glLightModeli, GL_LIGHT_MODEL_TWO_SIDE, 0);
+	C(glNormal3f, 0, 0, 1);
+
+	// Colour material: glColor sets the ambient and diffuse material, so
+	// (0.5, 0.25, 0) comes out as 0.2 * c + c = 1.2 c: 0.6, 0.3, 0 (0x994c00).
+	// Once it is off, the material keeps that colour, so blue glColor is
+	// still 0x994c00 with the light on.
+	C(glEnable, GL_COLOR_MATERIAL);
+	clear(0, 0, 0);
+	C(glColor3f, 0.5f, 0.25f, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("colour material: glColor lit", win, 32, 32, 0x994c00);
+	C(glDisable, GL_COLOR_MATERIAL);
+	clear(0, 0, 0);
+	C(glColor3f, 0, 0, 1);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("colour material: the material keeps it", win, 32, 32, 0x994c00);
+
+	// Lighting off: glColor again, as before
+	C(glDisable, GL_LIGHTING);
+	C(glDisable, GL_LIGHT0);
+	clear(0, 0, 0);
+	C(glColor3f, 0, 1, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("lighting off: glColor", win, 32, 32, 0x00ff00);
+	reset_state();
+
 	// Texture, nearest: red, green / blue, white with t = 0 at the bottom
 	clear(0, 0, 0);
 	const uint32 checker = texture(2, 2, {{0xff0000ff, 0x00ff00ff, 0x0000ffff, 0xffffffff}});
@@ -473,6 +1581,123 @@ int main(int, char **)
 	expect("mipmap level 2", win, 24, 63, 0x0000ff);
 	expect("mipmap level 3", win, 32, 63, 0xffffff);
 	reset_state();
+
+	// Two texture units (ARB_multitexture's names, as OpenGL 1.1 programs
+	// use them). Unit 0 is the red, green / blue, white checker of above;
+	// unit 1 is a grey texel, or the same checker. Each unit has its own
+	// enable, binding, environment and texture matrix.
+	C(glGetError);
+	uint32 ints = alloc(8);
+	C(glGetIntegerv, GL_MAX_TEXTURE_UNITS_ARB, ints);
+	expect_value("two texture units: GL_MAX_TEXTURE_UNITS_ARB", ReadMacInt32(ints), 2);
+	C(glActiveTextureARB, GL_TEXTURE2_ARB);
+	expect_value("two texture units: glActiveTextureARB past them", C(glGetError), GL_INVALID_ENUM);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glGetIntegerv, GL_ACTIVE_TEXTURE_ARB, ints);
+	expect_value("two texture units: GL_ACTIVE_TEXTURE_ARB is unit 1", ReadMacInt32(ints), GL_TEXTURE1_ARB);
+	C(glGetIntegerv, GL_TEXTURE_BINDING_2D, ints);
+	expect_value("two texture units: unit 1 has no texture bound yet", ReadMacInt32(ints), 0);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	const uint32 checker2 = texture(2, 2, {{0xff0000ff, 0x00ff00ff, 0x0000ffff, 0xffffffff}});
+
+	// Unit 1 modulates the checker: its grey texel halves each colour
+	const uint32 grey1 = (C(glActiveTextureARB, GL_TEXTURE1_ARB), texture(1, 1, {{0x808080ff}}));
+	C(glEnable, GL_TEXTURE_2D);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	C(glBindTexture, GL_TEXTURE_2D, checker2);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glIsEnabled, GL_TEXTURE_2D);
+	expect_value("two texture units: unit 0 enabled", C(glIsEnabled, GL_TEXTURE_2D), 1);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	expect_value("two texture units: unit 1 enabled", C(glIsEnabled, GL_TEXTURE_2D), 1);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	clear(0, 0, 0);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: MODULATE, unit 0 then unit 1 (red)", win, 16, 48, 0x800000);
+	expect("units: MODULATE, unit 0 then unit 1 (green)", win, 48, 48, 0x008000);
+
+	// Unit 1 with its own coordinates: all at the texel (0, 0), which is red
+	// on unit 1, so only the red texel of unit 0 survives
+	clear(0, 0, 0);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glBindTexture, GL_TEXTURE_2D, checker2);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, true);
+	C(aglSwapBuffers, ctx);
+	expect("units: unit 1 coordinates of its own (red)", win, 16, 48, 0xff0000);
+	expect("units: unit 1 coordinates of its own (green)", win, 48, 48, 0x000000);
+
+	// ADD on unit 1: the grey added to the red
+	clear(0, 0, 0);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glBindTexture, GL_TEXTURE_2D, grey1);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: ADD on unit 1", win, 16, 48, 0xff8080);
+
+	// REPLACE on unit 1: the grey alone
+	clear(0, 0, 0);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: REPLACE on unit 1", win, 16, 48, 0x808080);
+	expect("units: REPLACE on unit 1, the same everywhere", win, 48, 16, 0x808080);
+
+	// DECAL on unit 1 with the grey's alpha of one half: the red stays where
+	// the texel is clear, and mixes in the grey by its alpha
+	clear(0, 0, 0);
+	const uint32 grey_a = (C(glActiveTextureARB, GL_TEXTURE1_ARB), texture(1, 1, {{0x80808080}}));
+	C(glBindTexture, GL_TEXTURE_2D, grey_a);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: DECAL on unit 1, half grey", win, 16, 48, 0xbf4040);
+
+	// Unit 0 off, unit 1 alone: its texture on the vertex colour
+	clear(0, 0, 0);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glBindTexture, GL_TEXTURE_2D, grey1);
+	C(glColor3f, 1, 0, 0);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: unit 1 alone, MODULATE on red", win, 32, 32, 0x800000);
+
+	// Unit 1's texture matrix shifts its checker by half a texture; unit 0's
+	// matrix is not touched. Unit 0 is off here, so REPLACE shows the texels.
+	clear(0, 0, 0);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glBindTexture, GL_TEXTURE_2D, checker2);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glMatrixMode, GL_TEXTURE);
+	C(glLoadIdentity);
+	C(glTranslatef, 0.5f, 0, 0);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glColor3f, 1, 1, 1);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	quad_units(-1, -1, 1, 1, false);
+	C(aglSwapBuffers, ctx);
+	expect("units: unit 1's texture matrix, shifted (green)", win, 16, 48, 0x00ff00);
+	expect("units: unit 1's texture matrix, shifted (red)", win, 48, 48, 0xff0000);
+
+	// Back to the defaults: unit 1 off, its matrix at identity, unit 0 active
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glMatrixMode, GL_TEXTURE);
+	C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	C(glEnable, GL_TEXTURE_2D);
+	reset_state();
+	expect_value("two texture units: no error left behind", C(glGetError), 0);
 
 	// Scissor: a clear of part of the window
 	clear(0, 0, 0);
@@ -657,6 +1882,164 @@ int main(int, char **)
 	C(aglSwapBuffers, ctx);
 	expect("gamma: quarter grey as it is", win, 32, 32, 0x404040);
 
+	fog_tests(ctx, win);
+	// User clip planes, in an ortho view of 0 to 64 on both axes, so that
+	// window pixel (x, y) is the point (x + 0.5, 63.5 - y) of the view
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+	const uint32 eqn = alloc(32);
+	auto put_eqn = [&](double a, double b, double c2, double d) {
+		const double v[4] = {a, b, c2, d};
+		for (int k = 0; k < 4; k++) {
+			uint64 bits;
+			memcpy(&bits, &v[k], 8);
+			WriteMacInt32(eqn + 8 * k, (uint32)(bits >> 32));
+			WriteMacInt32(eqn + 8 * k + 4, (uint32)bits);
+		}
+	};
+	auto get_eqn = [&](uint32 at, int k) {
+		uint64 bits = ((uint64)ReadMacInt32(at + 8 * k) << 32) | ReadMacInt32(at + 8 * k + 4);
+		double v;
+		memcpy(&v, &bits, 8);
+		return v;
+	};
+	C(glColor3f, 1, 0, 0);
+
+	// The plane x >= 32 in object coordinates, with the modelview as it is
+	put_eqn(1, 0, 0, -32);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glEnable, GL_CLIP_PLANE0);
+	expect_value("clip: glIsEnabled", C(glIsEnabled, GL_CLIP_PLANE0), 1);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: left of the plane not drawn", win, 16, 32, 0x0000ff);
+	expect("clip: right of it drawn", win, 48, 32, 0xff0000);
+	C(glDisable, GL_CLIP_PLANE0);
+	expect_value("clip: glIsEnabled after glDisable", C(glIsEnabled, GL_CLIP_PLANE0), 0);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: disabled, the whole quad drawn", win, 16, 32, 0xff0000);
+
+	// The plane is taken in eye coordinates at glClipPlane time: made under
+	// a translation by 32 it is x >= 0 in object coordinates then, so
+	// x >= 32 in the view; drawn under a scale of 2 it is x >= 16 then
+	C(glLoadIdentity);
+	C(glTranslatef, 32, 0, 0);
+	put_eqn(1, 0, 0, 0);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glLoadIdentity);
+	C(glEnable, GL_CLIP_PLANE0);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: plane made under a translation", win, 16, 32, 0x0000ff);
+	expect("...right of it drawn", win, 48, 32, 0xff0000);
+	C(glLoadIdentity);
+	C(glScalef, 2, 1, 1);
+	put_eqn(1, 0, 0, -16);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glLoadIdentity);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: plane made under a scale", win, 16, 32, 0x0000ff);
+	expect("...right of it drawn", win, 48, 32, 0xff0000);
+
+	// A diagonal: x + y >= 64, in the view's coordinates
+	C(glDisable, GL_CLIP_PLANE0);
+	put_eqn(1, 1, 0, -64);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glEnable, GL_CLIP_PLANE0);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: diagonal, the upper right kept", win, 48, 16, 0xff0000);
+	expect("...and the lower left cut", win, 16, 48, 0x0000ff);
+
+	// Two planes: 16 <= x <= 48
+	C(glDisable, GL_CLIP_PLANE0);
+	put_eqn(1, 0, 0, -16);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glEnable, GL_CLIP_PLANE0);
+	put_eqn(-1, 0, 0, 48);
+	C(glClipPlane, GL_CLIP_PLANE0 + 1, eqn);
+	C(glEnable, GL_CLIP_PLANE0 + 1);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: two planes, left of both", win, 8, 32, 0x0000ff);
+	expect("...inside both", win, 32, 32, 0xff0000);
+	expect("...right of the second", win, 56, 32, 0x0000ff);
+	C(glDisable, GL_CLIP_PLANE0);
+	C(glDisable, GL_CLIP_PLANE0 + 1);
+
+	// Under a perspective projection the plane is still in eye coordinates:
+	// y >= 0 with the eye at the origin keeps the upper half of the screen
+	C(glMatrixMode, GL_PROJECTION);
+	C(glLoadIdentity);
+	C(glFrustum, -1, 1, -1, 1, 1, 100);
+	C(glMatrixMode, GL_MODELVIEW);
+	put_eqn(0, 1, 0, 0);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glEnable, GL_CLIP_PLANE0);
+	clear(0, 0, 1);
+	C(glBegin, GL_QUADS);
+	C(glVertex3f, -10, -10, -5); C(glVertex3f, 10, -10, -5);
+	C(glVertex3f, 10, 10, -5); C(glVertex3f, -10, 10, -5);
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	expect("clip: perspective, the upper half kept", win, 32, 16, 0xff0000);
+	expect("...and the lower half cut", win, 32, 48, 0x0000ff);
+	C(glDisable, GL_CLIP_PLANE0);
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+
+	// Points and lines are clipped too
+	put_eqn(1, 0, 0, -32);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glEnable, GL_CLIP_PLANE0);
+	C(glColor3f, 1, 0, 0);
+	clear(0, 0, 1);
+	C(glPointSize, 4);
+	C(glBegin, GL_POINTS);
+	C(glVertex2f, 10, 32);
+	C(glVertex2f, 50, 32);
+	C(glEnd);
+	C(glPointSize, 1);
+	C(glBegin, GL_LINES);
+	C(glVertex2f, 0, 10.5f);
+	C(glVertex2f, 64, 10.5f);
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	expect("clip: point left of the plane not drawn", win, 10, 32, 0x0000ff);
+	expect("...point right of it drawn", win, 50, 32, 0xff0000);
+	expect("clip: line left of the plane not drawn", win, 16, 53, 0x0000ff);
+	expect("...line right of it drawn", win, 48, 53, 0xff0000);
+	C(glDisable, GL_CLIP_PLANE0);
+
+	// glGetClipPlane gives the equation as glClipPlane left it; the plane
+	// number is checked
+	put_eqn(0.5, -1, 0.25, 3);
+	C(glClipPlane, GL_CLIP_PLANE2, eqn);
+	const uint32 back = alloc(32);
+	C(glGetClipPlane, GL_CLIP_PLANE2, back);
+	expect_value("glGetClipPlane: x", get_eqn(back, 0) == 0.5, 1);
+	expect_value("glGetClipPlane: y", get_eqn(back, 1) == -1, 1);
+	expect_value("glGetClipPlane: z", get_eqn(back, 2) == 0.25, 1);
+	expect_value("glGetClipPlane: w", get_eqn(back, 3) == 3, 1);
+	C(glClipPlane, GL_CLIP_PLANE0 + 6, eqn);
+	expect_value("clip: plane 6 is an invalid enum", C(glGetError), GL_INVALID_ENUM);
+	reset_state();
+
+	floor_tests(ctx);
+	raster_tests();
+
 	// An offscreen pixel map of thousands of colours
 	Port off = make_port(0, 0, 32, 32, true, 16);
 	C(aglSetDrawable, ctx, off.port);
@@ -674,6 +2057,102 @@ int main(int, char **)
 	C(aglSwapBuffers, ctx);
 	expect("shrunk window: drawn", win, 10, 30, 0x00ff00);
 	expect("shrunk window: not past its bottom", win, 10, 40, 0x404040);
+
+	// Swaps that return before the picture is back, once the video driver
+	// calls GLVBL(): the picture goes in at the program's next call, or at
+	// a VBL if it makes none
+	GLVBL();
+	clear(1, 0, 0);
+	uint32 written = GLPicturesWritten();
+	C(aglSwapBuffers, ctx);
+	expect("early swaps: the swap returns first", win, 10, 10, 0x00ff00, 0);
+	expect_value("...and has not counted a picture written", GLPicturesWritten() - written, 0);
+	C(glGetError);
+	expect("...and the picture goes in at the next call", win, 10, 10, 0xff0000, 0);
+	expect_value("...and is counted then", GLPicturesWritten() - written, 1);
+	clear(0, 1, 0);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("...or at a VBL", win, 10, 10, 0x00ff00, 0);
+	expect_value("...and is counted there", GLPicturesWritten() - written, 2);
+
+	// Something drawn over the window before the picture goes in (a menu, a
+	// rectangle) stays on top, the picture goes in around it, and the
+	// context's swaps wait from then on
+	clear(1, 1, 0);
+	C(aglSwapBuffers, ctx);
+	paint(win, 8, 24, 0x123456);
+	GLVBL();
+	expect("drawn over: the drawing stays", win, 10, 10, 0x123456, 0);
+	expect("...and the picture goes in above it", win, 10, 4, 0xffff00, 0);
+	expect("...and below", win, 10, 28, 0xffff00, 0);
+	clear(0, 0, 1);
+	written = GLPicturesWritten();
+	C(aglSwapBuffers, ctx);
+	expect("drawn over: the next swap waits", win, 10, 10, 0x0000ff, 0);
+	expect_value("...and its picture is counted at the swap", GLPicturesWritten() - written, 1);
+
+	// The program draws the same thing over every frame after its swap: it
+	// stays on top of each picture
+	for (int i = 0; i < 6; i++) {
+		const uint32 rgb = i & 1 ? 0xff00ff : 0x00ffff;
+		clear(i & 1 ? 1 : 0, i & 1 ? 0 : 1, 1);
+		C(aglSwapBuffers, ctx);
+		paint(win, 8, 24, 0x123456);
+		C(glGetError);
+		GLVBL();
+		char what[80];
+		snprintf(what, sizeof(what), "drawn over every frame: frame %d keeps the drawing", i + 1);
+		expect(what, win, 10, 10, 0x123456, 0);
+		snprintf(what, sizeof(what), "drawn over every frame: frame %d around it", i + 1);
+		expect(what, win, 10, 4, rgb, 0);
+	}
+
+	// Once the window stays as the pictures leave it for 30 swaps and 30
+	// VBLs, swaps return early again
+	for (int i = 0; i < 30; i++) {
+		clear(0, i & 1 ? 1 : 0, i & 1 ? 0 : 1);
+		C(aglSwapBuffers, ctx);
+		if (i == 29)
+			expect("calm: the 30th swap still waits", win, 10, 10, 0x00ff00, 0);
+		GLVBL();
+	}
+	clear(1, 0, 1);
+	C(aglSwapBuffers, ctx);
+	expect("calm: the 31st returns first", win, 10, 10, 0x00ff00, 0);
+	C(glGetError);
+	expect("...and goes in at the next call", win, 10, 10, 0xff00ff, 0);
+
+	// The window moves before the picture goes in: the picture is dropped,
+	// at a call or a VBL, and the next swap's goes in
+	clear(0, 1, 1);
+	C(aglSwapBuffers, ctx);
+	move_port(win, 300, 200);
+	C(glGetError);
+	expect("moved: the next call drops the picture", win, 10, 10, 0x404040, 0);
+	clear(1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("moved: the next swap's goes in", win, 10, 10, 0xffffff, 0);
+	clear(1, 0, 0);
+	C(aglSwapBuffers, ctx);
+	move_port(win, 400, 300);
+	GLVBL();
+	expect("moved: a VBL drops the picture", win, 10, 10, 0x404040, 0);
+	clear(0, 0, 1);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("moved: the next one goes in at a VBL", win, 10, 10, 0x0000ff, 0);
+
+	// A gamma change puts the picture in first, through the ramp it went with
+	clear(0.25f, 0.25f, 0.25f);
+	C(aglSwapBuffers, ctx);
+	set_gamma(game_ramp);
+	expect("gamma change: the picture went in before it", win, 32, 20, 0x404040);
+	set_gamma(mac_ramp);
+
+	display_list_tests(ctx);
+	stencil_tests(ctx);
 
 	C(aglSetCurrentContext, 0);
 	C(aglDestroyContext, ctx);

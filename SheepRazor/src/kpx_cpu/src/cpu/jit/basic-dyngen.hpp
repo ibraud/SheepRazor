@@ -2,6 +2,7 @@
  *  basic-dyngen.hpp - Basic code generator
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -23,6 +24,21 @@
 
 #include "cpu/jit/jit-config.hpp"
 #include "cpu/jit/jit-codegen.hpp"
+
+// The type of an op's parameters: a pointer's size (long has 32 bits on
+// 64-bit Windows)
+#ifdef _WIN64
+typedef intptr gen_param_t;
+#else
+typedef long gen_param_t;
+#endif
+
+#if defined(_WIN64) && defined(MEM_BULK)
+// The ops reach the emulator's own data relative to rip (see vm.hpp), and
+// the code generators name it
+extern uintptr VMBaseDiff;
+extern uint8 gKernelData[0x2000];
+#endif
 
 // Set jump target address
 static inline void dg_set_jmp_target_noflush(uint8 *jmp_addr, uint8 *addr)
@@ -126,9 +142,9 @@ public:
 	void gen_##NAME ARGLIST { gen_op_##NAME ARGS; }
 
 #define DEFINE_ALIAS_0(NAME)	DEFINE_ALIAS_RAW(NAME,(),())
-#define DEFINE_ALIAS_1(NAME)	DEFINE_ALIAS_RAW(NAME,(long p1),(p1))
-#define DEFINE_ALIAS_2(NAME)	DEFINE_ALIAS_RAW(NAME,(long p1,long p2),(p1,p2))
-#define DEFINE_ALIAS_3(NAME)	DEFINE_ALIAS_RAW(NAME,(long p1,long p2,long p3),(p1,p2,p3))
+#define DEFINE_ALIAS_1(NAME)	DEFINE_ALIAS_RAW(NAME,(gen_param_t p1),(p1))
+#define DEFINE_ALIAS_2(NAME)	DEFINE_ALIAS_RAW(NAME,(gen_param_t p1,gen_param_t p2),(p1,p2))
+#define DEFINE_ALIAS_3(NAME)	DEFINE_ALIAS_RAW(NAME,(gen_param_t p1,gen_param_t p2,gen_param_t p3),(p1,p2,p3))
 #define DEFINE_ALIAS(NAME, N)	DEFINE_ALIAS_##N(NAME)
 
 	// Register moves
@@ -250,8 +266,9 @@ basic_dyngen::direct_jump_possible(uintptr target) const
 	return true;
 #endif
 #if defined(__x86_64__)
+	// within a signed 32-bit displacement, with a margin for the instruction
 	const intptr offset = (intptr)target - (intptr)code_ptr() - sizeof(void *);
-	return offset <= 0xffffffff;
+	return offset >= -(intptr)0x7fff0000 && offset <= (intptr)0x7fff0000;
 #endif
 	return false;
 }
@@ -292,8 +309,9 @@ basic_dyngen::direct_call_possible(uintptr target) const
 	return true;
 #endif
 #if defined(__x86_64__)
+	// within a signed 32-bit displacement, with a margin for the instruction
 	const intptr offset = (intptr)target - (intptr)code_ptr() - sizeof(void *);
-	return offset <= 0xffffffff;
+	return offset >= -(intptr)0x7fff0000 && offset <= (intptr)0x7fff0000;
 #endif
 	return false;
 }

@@ -30,7 +30,8 @@
 #include "cpu/ppc/ppc-bitfields.hpp"
 #include "cpu/ppc/ppc-blockinfo.hpp"
 #include "cpu/ppc/ppc-registers.hpp"
-#if PPC_ENABLE_JIT 
+#include "cpu/ppc/ppc-fpscr.hpp"
+#if PPC_ENABLE_JIT
 #include "cpu/ppc/ppc-jit.hpp"
 #endif
 #include "cpu/ppc/ppc-instructions.hpp"
@@ -127,8 +128,7 @@ protected:
 	void record_cr0(int32 value)
 		{ record_cr(0, value); }
 	void record_cr1()
-		{ cr().set((cr().get() & ~CR_field<1>::mask()) | ((fpscr() >> 4) & 0x0f000000)); }
-	void record_fpscr(int exceptions);
+		{ fpscr_sync(); cr().set((cr().get() & ~CR_field<1>::mask()) | ((fpscr() >> 4) & 0x0f000000)); }
 	void record_cr6(powerpc_vr const & vS, bool check_one) {
 		if (check_one && (vS.j[0] == UVAL64(0xffffffffffffffff) &&
 						  vS.j[1] == UVAL64(0xffffffffffffffff)))
@@ -329,13 +329,59 @@ public:
 	// only when there are some.
 	const void *pending_icbi_range() const { return &cache_range; }
 	void flush_pending_icbi_range() { execute_invalidate_cache_range(); }
+
+	// FPSCR status bits (see ppc-fpscr.hpp). The guest's FP operations
+	// leave the host's overflow, underflow, zero divide and inexact flags
+	// raised, and the last one that rounds leaves its record in fp_last.
+	// fpscr_sync() brings OX, UX, ZX, XX, FI, FR, FX, VX and FEX up to date
+	// from them, and clears both; it comes before anything reads or
+	// replaces the FPSCR, and before host code that may raise flags of its
+	// own runs. fpscr_discard() drops such host code's flags afterwards.
+	void fpscr_sync() {
+		if (fp_last.kind != PPC_FP_NONE || fp_host_flags_raised())
+			fpscr_sync_slow();
+	}
+	void fpscr_discard();
+	// Sets BITS, and FX if one of them was clear
+	void fpscr_raise(uint32 bits) { fpscr() = ppc_fpscr_raise(fpscr(), bits); }
+	// VX and FEX again, after the FPSCR was written whole
+	void fpscr_update_summary() { fpscr() = ppc_fpscr_summary(fpscr()); }
+	// Where the AArch64 JIT writes the record, from the registers
+	ptrdiff_t fp_last_offset() const { return (const char *)&fp_last - (const char *)regs_ptr(); }
+	// Notes an FP operation that rounds, for FI and FR
+	void fp_note(uint32 kind, double a, double b = 0.0, double c = 0.0) {
+		fp_last.kind = kind;
+		fp_last.a = a;
+		fp_last.b = b;
+		fp_last.c = c;
+#if PPC_ENABLE_JIT
+		// The dyngen JIT's own FP code leaves no record: keep none
+		if (use_jit)
+			fpscr_sync();
+#endif
+	}
+	static bool fp_host_flags_raised();
 private:
+	void fpscr_sync_slow();
 	struct { uintptr start, end; } cache_range;
 
 protected:
 
 	// Init decoder with one instruction info
 	void init_decoder_entry(const instr_info_t * ii);
+
+	// The decode table and its lookup, read-only, for the instruction
+	// tests (tests/isa). Methods only: the Windows build's dyngen
+	// templates have this class's member offsets built in.
+	const std::vector<instr_info_t> & decode_table() const { return ii_table; }
+	const instr_info_t *decode_entry(uint32 opcode) { return decode(opcode); }
+	// The reservation lwarx makes and stwcx. uses, for the same tests
+	uint32 & reservation_valid() { return regs().reserve_valid; }
+	uint32 & reservation_addr() { return regs().reserve_addr; }
+	// Called, when set, for each illegal instruction (a taken trap is
+	// one) in place of its message, so that the same tests can count
+	// them. Static, for the same reason.
+	static void (*illegal_observer)(powerpc_cpu *cpu, uint32 opcode);
 
 #if PPC_ENABLE_JIT
 	// Dynamic translation engine
@@ -359,6 +405,17 @@ protected:
 		COMPILE_EPILOGUE_OK		// generated code, including basic block epilogue
 	};
 	virtual int compile1(codegen_context_t & cg_context) { return COMPILE_FAILURE; }
+
+	// For the instruction tests: whether the block filed at pc is the
+	// dyngen JIT's code and runs as far as last. A method, as above.
+	bool dyngen_block_reaches(uint32 pc, uint32 last) {
+		const block_info *bi = my_block_cache.find(pc);
+#if PPC_DECODE_CACHE
+		if (bi && bi->di)
+			return false;
+#endif
+		return bi && bi->entry_point && bi->end_pc >= last;
+	}
 
 	bool use_jit;
 public:
@@ -434,6 +491,8 @@ private:
 	void execute_divide(uint32 opcode);
 	template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc, bool FPSCR >
 	void execute_fp_arith(uint32 opcode);
+	template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc >
+	void execute_fp_arith_full(uint32 opcode, double a, double b, double c);
  	template< class OP, class RA, class RB, bool LD, int SZ, bool UP, bool RX >
 	void execute_loadstore(uint32 opcode);
 	template< class RA, class DP, bool LD >
@@ -472,6 +531,7 @@ private:
 	template< class OP, class RD, class RA, class SH, class SO, class CA, class Rc >
 	void execute_shift(uint32 opcode);
 	void execute_syscall(uint32 opcode);
+	void execute_trap(uint32 opcode);
 	template< bool OC >
 	void execute_fp_compare(uint32 opcode);
  	template< class RA, class RB, bool LD, bool DB, bool UP >
@@ -498,6 +558,7 @@ private:
 	void execute_mtvscr(uint32 opcode);
 	template< class OP, class VD, class VA, class VB, class VC, class Rc, int C1 >
 	void execute_vector_arith(uint32 opcode);
+	void execute_vector_fp(uint32 opcode);
 	template< class OP, class VD, class VA, class VB, class VC >
 	void execute_vector_arith_mixed(uint32 opcode);
 	template< int ODD, class OP, class VD, class VA, class VB, class VC >
@@ -532,6 +593,10 @@ private:
 	// Kept last: the Windows build's precompiled JIT templates have the
 	// offsets of the members above built in.
 	uint32 block_generation;
+
+	// The last FP operation that rounds (see fpscr_sync). After
+	// block_generation, for the same reason.
+	ppc_fp_record fp_last;
 };
 
 

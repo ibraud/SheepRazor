@@ -44,6 +44,7 @@
 #include "prefs.h"
 #include "rave.h"
 #include "rave_gpu.h"
+#include "rave_pixels.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -667,7 +668,7 @@ void present(Context *c)
 		return;
 
 	uint32 base;
-	int row_bytes, tw, th, bytes_pp;
+	int row_bytes, tw, th;
 	bool is_16;
 	if (c->to_screen) {
 		const VideoInfo &vi = VModes[cur_mode];
@@ -679,35 +680,10 @@ void present(Context *c)
 		base = c->mem_base; row_bytes = c->mem_row_bytes; tw = c->mem_w; th = c->mem_h;
 		is_16 = c->mem_pixel_type == Px_RGB16 || c->mem_pixel_type == Px_ARGB16;
 	}
-	bytes_pp = is_16 ? 2 : 4;
-	const bool has_clip = !c->clip.empty();
-
 	const uint64 stats_write = VideoStatsNow();
 	VideoFrameWriteBegin();			// The redraw thread compares again at full rate
-	for (int y = 0; y < c->h; y++) {
-		const int ty = c->top + y;
-		if (ty < 0 || ty >= th)
-			continue;
-		int x0 = 0, x1 = c->w;
-		if (c->left < 0) x0 = -c->left;
-		if (c->left + x1 > tw) x1 = tw - c->left;
-		if (x0 >= x1)
-			continue;
-		uint8 *dst = Mac2HostAddr(base + ty * row_bytes + (c->left + x0) * bytes_pp);
-		const uint32 *src = &c->color[y * c->w + x0];
-		const uint8 *clip = has_clip ? &c->clip[y * c->w + x0] : NULL;
-		for (int x = x0; x < x1; x++, src++, dst += bytes_pp) {
-			if (clip && !*clip++)
-				continue;
-			const uint32 p = *src;
-			if (is_16) {
-				const uint32 q = ((p >> 9) & 0x7c00) | ((p >> 6) & 0x03e0) | ((p >> 3) & 0x001f);
-				dst[0] = q >> 8; dst[1] = q;
-			} else {
-				dst[0] = p >> 24; dst[1] = p >> 16; dst[2] = p >> 8; dst[3] = p;
-			}
-		}
-	}
+	rave_present_rows(Mac2HostAddr, base, row_bytes, tw, th, c->left, c->top, c->w, c->h,
+		&c->color[0], c->clip.empty() ? nullptr : &c->clip[0], is_16);
 	VideoFrameWriteEnd(stats_write);
 }
 

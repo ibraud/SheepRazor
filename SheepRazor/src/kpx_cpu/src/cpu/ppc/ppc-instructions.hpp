@@ -2,6 +2,7 @@
  *  ppc-instructions.hpp - PowerPC instructions IDs
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -363,6 +364,9 @@ enum powerpc_instruction {
 	PPC_I(VUPKLSB),
 	PPC_I(VUPKLSH),
 	PPC_I(VXOR),
+	// Added after the others, so that their numbers stay the same
+	PPC_I(TW),
+	PPC_I(TWI),
 	PPC_I(MAX) // Total number of instruction types
 };
 

@@ -4,9 +4,15 @@
 
 A fork of SheepShaver with modern performance improvements including an ARM JIT compiler, GPU-accelerated RAVE and OpenGL graphics, and an experimental seamless/rootless mode with multi-monitor support.
 
-Status: early. Seamless mode is not fully implemented yet. See [PLAN.md](PLAN.md).
+Status: early. Seamless mode is not fully implemented yet. [PLAN.md](PLAN.md) has what is done, the open faults and what is planned.
 
-macOS on Apple silicon is the main host; Windows 11 and Haiku come later.
+macOS on Apple silicon is the main host. Releases from 0.2.0 also have a
+macOS build for Intel Macs and a Windows 11 build for x64, both tested less;
+Haiku comes later.
+Linux on AArch64 builds and boots the guest in a window, on X11 or
+Wayland, with or without the JIT, with sound, networking, and RAVE and
+OpenGL on the GPU (tried on a Raspberry Pi 5, under Xvfb, in a headless
+Wayland compositor and with no display; a physical display is untried).
 The guest is Mac OS 9.0.4.
 
 ![Mac OS 9 Finder windows and the guest menu bar among macOS windows and the Dock](docs/screenshots/seamless-mode.jpg)
@@ -23,8 +29,9 @@ SheepRazor's OpenGL library, with the JIT on.*
 
 Ready-to-run builds are on the
 [Releases](https://github.com/ibraud/SheepRazor/releases) page. The macOS
-build is for Apple silicon and is signed and notarized. Its zip also holds
-the RAVE and OpenGL extensions for the guest. You still need your own ROM
+build is universal (Apple silicon and Intel) and is signed and notarized;
+the Windows build is for 64-bit Windows 11. Each zip also holds the RAVE and
+OpenGL extensions for the guest. You still need your own ROM
 and Mac OS 9.0.4 (see [Requirements](#requirements)). To build from source,
 see [Build](#build). Either way, continue with
 [Getting started](#getting-started).
@@ -33,11 +40,16 @@ see [Build](#build). Either way, continue with
 
 The release zip holds:
 
-- `SheepRazor.app`;
+- `SheepRazor.app` (macOS) or `SheepRazor.exe` with its DLLs (Windows x64);
 - `Guest Extensions`: `SheepRazor RAVE.bin` and `SheepRazor OpenGL.bin`,
   in MacBinary format, for the guest's Extensions folder;
-- this README, COPYRIGHT and SDL3's licence. SDL3 is bundled inside the
+- this README, COPYRIGHT and SDL3's licence. SDL3 is bundled with the
   app.
+
+The steps below are for macOS; the Windows differences are under
+[Start the VM](#3-start-the-vm). The `jit true` line turns on the AArch64
+JIT on an Apple silicon Mac; the Intel and Windows builds have their own
+JIT, which is the same setting.
 
 ### 1. The VM folder
 
@@ -94,8 +106,8 @@ Install onto it, then remove the `bootdriver` line and put
 `screen seamless` back.
 
 hfsutils can also format the disk on the Mac:
-`hformat -l "Macintosh HD" disk.hfv`. The guest mounts such a disk, but
-installing Mac OS onto one has not been tried yet.
+`hformat -l "Macintosh HD" disk.hfv`. Mac OS 8.6 installs onto such a
+disk; installing 9.0.4 onto one has not been tried yet.
 
 If you already have a disk image with Mac OS 9.0.4 installed, put it in the
 folder instead. Step 4 needs it to be HFS too.
@@ -105,6 +117,14 @@ folder instead. Step 4 needs it to be HFS too.
 ```
 open -a /path/to/SheepRazor.app --args /path/to/NAME.sheepvm
 ```
+
+On Windows 11 (x64) there is no `.sheepvm` folder: `SheepRazor.exe` reads
+the file `SheepShaver_prefs` in the folder it is started from, or the file
+named by `--config PATH`. It takes the same settings as above, with
+Windows paths in `rom` and `disk`. Make the disk image on a Mac, or with
+any tool that makes a blank file, and format it HFS in the guest as in
+step 2; copying the 3D extensions in (step 4) needs hfsutils, which has not
+been tried on Windows.
 
 ### 4. The 3D extensions
 
@@ -124,7 +144,12 @@ open -a /path/to/SheepRazor.app --args /path/to/NAME.sheepvm
 
    Our OpenGL library replaces Apple's OpenGLLibrary, so the `hrename` line
    moves Apple's out of the Extensions folder. Leave that line out if the
-   file is not there.
+   file is not there. Mac OS 8.6 has no OpenGL of its own, and our library
+   works there alone. Apple's OpenGL 1.0, from the 8.6 CD's Macintosh SW
+   folder, also installs; move its OpenGLLibrary out in the same way.
+   Programs that also need Apple's OpenGLMemory, such as the Quake III
+   demo, need OpenGL 1.0 installed for it. Its OpenGLUtility (GLU) works
+   with our library, as 9.0.4's does.
 4. Start the VM again. In the Monitors control panel, choose Thousands or
    Millions of colours: RAVE and OpenGL need them.
 
@@ -150,6 +175,14 @@ Code and ideas from other projects:
   JIT's code invalidation and for NewWorld ROM support: the NewWorld
   pseudo-kernel follows the design of its PseudoKernel, written anew here.
   No other SheepStation code is in this tree.
+- **PocketShaver** by Sierra Burkhart ([sierra760/PocketShaver](https://github.com/sierra760/PocketShaver)):
+  the fix for AltiVec merges, packs and unpacks (the pixel forms
+  included) whose destination is also a source (commit `dee0bc7b`),
+  extended here to vperm, vsldoi and vsro; the sound output's own
+  answer to the siCompressionFactor query (commit `89e89321`), here
+  written from the Sound Manager's public documentation; and the video
+  driver's status calls clearing the flag and reserved fields they
+  return (commit `0c30b2f4`), the idea only, written here.
 - **zydeco's rootless mode** for Basilisk II: the idea behind the first,
   single-window stage of seamless mode. No code was taken.
 
@@ -185,6 +218,7 @@ Seamless mode
 CPU
 - The AArch64 JIT from macemu-jit, off unless `jit` is on. Changes here:
   - It works within the W^X rules of macOS.
+  - It is built in on Linux on AArch64 too.
   - When guest code changes, only the compiled blocks over that code are
     dropped.
   - A guest store over compiled code drops that code.
@@ -199,6 +233,10 @@ Input and display
   In seamless mode the grab hotkey, Ctrl-F5, grabs only for such a
   program and otherwise only lets go: there the host cursor is the
   guest's, and a grab would hide it.
+- In window mode the host draws the guest's pointer, so it moves at the
+  host's rate. Program cursors go to the host when it can show them
+  exactly, colour ones included; others, such as the I-beam, QuickDraw
+  draws.
 - ADB fixes.
 - SDL3 on macOS.
 - 120 Hz presentation on displays that refresh that fast.
@@ -246,9 +284,11 @@ The `SheepRazor/` folder is upstream's
 project and scheme, `.sheepvm` bundles and the prefs file keep their
 SheepShaver names, so existing VMs work unchanged.
 
-The Unix makefile builds `SheepRazor`. Other hosts are as in
-[README.upstream.md](README.upstream.md). The Windows build still produces
-`SheepShaver.exe` and has not been checked on this fork lately.
+The Unix makefile builds `SheepRazor`; for Linux, see
+[AGENTS.md](AGENTS.md#linux). Other hosts are as in
+[README.upstream.md](README.upstream.md). The Windows build produces
+`SheepRazor.exe`; seamless mode runs on Windows 11, with less tested
+there than on macOS (PLAN.md, "Host platforms").
 
 ## Settings
 
@@ -260,10 +300,13 @@ In the prefs file:
 | `screen seamless/overlay` | The earlier stage: one transparent window carries all guest windows |
 | `screen win/W/H` | The whole guest screen in one window, W by H |
 | `frameskip N` | Look for changes in the guest's screen every Nth refresh: 60 a second in window mode, 120 in seamless mode on a display of 100 Hz or more. The default is 1 here; upstream's is 8 (7.5 a second in window mode) |
+| `hardcursor false` | In window mode, QuickDraw draws every pointer into the frame, as upstream does. The default, `true`, lets the host draw each pointer it can show exactly. Ctrl-F5 does not grab the mouse while the host draws the pointer |
 | `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
+| `seamlessmodes false` | In seamless mode, offer only the display's size, not the standard smaller ones (640x480 to 1600x1200) shown scaled to fit (macOS; not yet on Windows) |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
+| `gamepad true` | Trial: offer the host's game controllers to InputSprocket games |
 | `jit true` | The AArch64 JIT, on arm64 hosts |
 | `extfsname NAME` | Name of the shared-folder volume |
 | `testctl PORT` | The test control channel on 127.0.0.1; off by default |
@@ -273,6 +316,11 @@ RAVE and OpenGL each need a file in the guest's Extensions folder:
 makes "SheepRazor OpenGL". The OpenGL library replaces Apple's
 OpenGLLibrary, which must be taken out. Both refuse to load without the
 emulator.
+
+Game controllers need "SheepRazor Gamepad" in Extensions too, from
+`tools/gamepad/mkdriver.py`. It is an InputSprocket driver and sits beside
+Apple's InputSprocket Extension. Make it at the commit the app was built
+from: the emulator refuses a driver whose layout differs from its own.
 
 ## Seamless mode
 
@@ -290,11 +338,29 @@ full-screen Space of its own (macOS), and Ctrl-F2 again goes back.
 A program that hides the guest's menu bar, as full-screen games do, gets
 the same desktop mode on its own, and the program's end takes it away
 again. Turned on or off by hand meanwhile, desktop mode is left as the
-user set it. `autodesktop false` turns this off.
+user set it. `autodesktop false` turns this off. On a display with a
+camera housing, whose full-screen Space starts below the housing, Ctrl-F2
+switches the guest to the Space's size, so that its menu bar shows below
+the housing, and back to the display's size on the way out. In seamless
+mode the guest screen reaches the display's bottom edge, and part of its
+menu bar is behind the housing. Desktop mode for a full-screen program
+leaves the program's resolution alone and shows it scaled to fit.
+
+Besides the display's own size, the main display offers the standard
+sizes smaller than it: 640x480, 800x600, 1024x768, 1152x870, 1280x1024
+and 1600x1200. A game or the Monitors control panel can pick one. The
+guest screen is then shown in desktop mode, scaled to fit the display with
+its proportions kept (black bands at the sides or top and bottom;
+`scale_integer true` scales by whole steps only), and the pointer is kept
+to it. Ctrl-F2 does nothing meanwhile, except after the program's
+full-screen Space was left from the host side, where it goes back there.
+Back at the display's size, seamless
+mode is as before. At start-up the guest always takes the display's size.
+`seamlessmodes false` offers the display's size only.
 
 `screen seamless/overlay` is the simpler earlier stage: one transparent
-host window carries all guest windows. See [PLAN.md](PLAN.md) for what
-works and what does not yet.
+host window carries all guest windows. [PLAN.md](PLAN.md) lists what is
+done and the open faults.
 
 Tests: `tests/seamless/run.sh`. `tools/guestwin/guestwin.py` prints the
 guest's window tree from a running emulator.

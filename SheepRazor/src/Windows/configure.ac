@@ -1,5 +1,6 @@
 dnl Process this file with autoconf to produce a configure script.
 dnl Written in 2002 by Christian Bauer
+dnl Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
 
 AC_INIT([SheepShaver], 2.3, [Christian.Bauer@uni-mainz.de], SheepShaver)
 AC_CONFIG_SRCDIR(main_windows.cpp)
@@ -234,13 +235,14 @@ CPPFLAGS="$CPPFLAGS -I../kpx_cpu/include -I../kpx_cpu/src"
 case "$target_cpu" in
 x86_64* )
   CXXFLAGS="$CXXFLAGS -DMEM_BULK -fpermissive"
-  WANT_JIT="no"
   ;;
 esac
 
 dnl Enable JIT compiler, if possible
 USE_DYNGEN="no"
 USE_PREGENERATED_DYNGEN="no"
+dnl dyngen runs on the build machine: by default with the target's flags
+HOST_CPPFLAGS='$(CPPFLAGS) $(DEFS)'
 if [[ "x$WANT_JIT" = "xyes" ]]; then
   case $host_cpu in
   i?86)
@@ -251,6 +253,15 @@ if [[ "x$WANT_JIT" = "xyes" ]]; then
       DYNGEN_OP_FLAGS="$DYNGEN_OP_FLAGS -malign-functions=0"
     fi
     ;;
+  x86_64)
+    dnl Each op must be one straight piece of code that ends in its ret,
+    dnl reaching data in the emulator only by 64-bit or rip-relative
+    dnl addresses (the code cache lies near the image)
+    DYNGEN_OP_FLAGS="-fomit-frame-pointer -mcmodel=small -fno-align-functions -fno-stack-protector -finline-functions -fno-exceptions -fno-jump-tables -fno-asynchronous-unwind-tables -fno-reorder-blocks-and-partition"
+    dnl dyngen is built without the emulator's headers, so that a cross
+    dnl build can make it for the build machine
+    HOST_CPPFLAGS="-I../kpx_cpu/include -I../kpx_cpu/src -DCONFIG_WIN64 -DDYNGEN_NO_SYSDEPS"
+    ;;
   esac
 
   case $host_os in
@@ -258,7 +269,12 @@ if [[ "x$WANT_JIT" = "xyes" ]]; then
 	USE_PREGENERATED_DYNGEN="no"
 	;;
   *)
-	USE_PREGENERATED_DYNGEN="yes"
+	dnl 64-bit Windows makes its ops at build time
+	if [[ "x$host_cpu" = "xx86_64" ]]; then
+	  USE_PREGENERATED_DYNGEN="no"
+	else
+	  USE_PREGENERATED_DYNGEN="yes"
+	fi
 	;;
   esac
 
@@ -288,6 +304,7 @@ if [[ "x$WANT_SDL_VERSION_MAJOR" = "x3" ]]; then
   SDL_CFLAGS=`pkg-config sdl3 --cflags`
   SDL_LIBS=`pkg-config sdl3 --libs | sed -e 's/-lSDL3/-lSDL3.dll/'`
   AC_DEFINE([USE_SDL3], [1], [Use SDL3])
+  AC_DEFINE([ENABLE_SEAMLESS], [1], [Define to build seamless mode (needs SDL3)])
 else
   SDL_CFLAGS=`sdl2-config --cflags`
   SDL_LIBS=`sdl2-config --static-libs`
@@ -311,6 +328,7 @@ AC_SUBST(USE_DYNGEN)
 AC_SUBST(USE_PREGENERATED_DYNGEN)
 AC_SUBST(DYNGENSRCS)
 AC_SUBST(DYNGEN_OP_FLAGS)
+AC_SUBST(HOST_CPPFLAGS)
 AC_SUBST(CPUSRCS)
 AC_SUBST(EXTRASRCS)
 AC_OUTPUT([Makefile])

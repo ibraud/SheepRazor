@@ -2,6 +2,7 @@
  *  user_strings_windows.cpp - Localizable strings, Windows specific strings
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -36,7 +37,7 @@ user_string_def platform_strings[] = {
 	{STR_RAM_MMAP_ERR, "Cannot map RAM: %s."},
 	{STR_DR_CACHE_MMAP_ERR, "Cannot map DR Cache: %s."},
 	{STR_DR_EMULATOR_MMAP_ERR, "Cannot map DR Emulator: %s."},
-	{STR_SHEEP_MEM_MMAP_ERR, "Cannot map SheepShaver Data area: %s."},
+	{STR_SHEEP_MEM_MMAP_ERR, "Cannot map SheepRazor Data area: %s."},
 	{STR_NO_XVISUAL_ERR, "Cannot obtain appropriate X visual."},
 	{STR_SLIRP_NO_DNS_FOUND_WARN, "Cannot get DNS address. Ethernet will not be available."},
 	{STR_NO_AUDIO_WARN, "No audio device found, audio output will be disabled."},
@@ -45,15 +46,15 @@ user_string_def platform_strings[] = {
 	{STR_VOSF_INIT_ERR, "Cannot initialize Video on SEGV signals."},
 
 	{STR_OPEN_WINDOW_ERR, "Cannot open Mac window."},
-	{STR_NO_WIN32_NT_4, "SheepShaver does not run on Windows NT versions less than 4.0"},
+	{STR_NO_WIN32_NT_4, "SheepRazor does not run on Windows NT versions less than 4.0"},
 
 	{STR_PREFS_MENU_FILE_GTK, "/_File"},
-	{STR_PREFS_ITEM_START_GTK, "/File/_Start SheepShaver"},
+	{STR_PREFS_ITEM_START_GTK, "/File/_Start SheepRazor"},
 	{STR_PREFS_ITEM_ZAP_PRAM_GTK, "/File/_Zap PRAM File"},
 	{STR_PREFS_ITEM_SEPL_GTK, "/File/sepl"},
-	{STR_PREFS_ITEM_QUIT_GTK, "/File/_Quit SheepShaver"},
+	{STR_PREFS_ITEM_QUIT_GTK, "/File/_Quit SheepRazor"},
 	{STR_HELP_MENU_GTK, "/_Help"},
-	{STR_HELP_ITEM_ABOUT_GTK, "/Help/_About SheepShaver"},
+	{STR_HELP_ITEM_ABOUT_GTK, "/Help/_About SheepRazor"},
 
 	{STR_FILE_CTRL, "File"},
 	{STR_BROWSE_TITLE, "Browse file"},

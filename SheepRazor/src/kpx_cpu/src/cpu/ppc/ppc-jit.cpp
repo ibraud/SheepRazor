@@ -2,6 +2,7 @@
  *  ppc-jit.cpp - PowerPC dynamic translation (mid-level)
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -239,6 +240,16 @@ bool powerpc_jit::initialize(void)
 				jit_info[ssse3_vector[i].mnemo] = &ssse3_vector[i];
 		}
 #endif
+
+#if defined(__x86_64__) || defined(_M_X64)
+		// lvx and stvx reach guest memory at VMBaseDiff plus a 32-bit
+		// displacement: left to the generic code when it lies beyond
+		if ((uintptr)VMBaseDiff > 0x7fff0000) {
+			fprintf(stderr, "JIT: guest memory at %p is beyond 2 GB: lvx and stvx are not compiled\n", (void *)VMBaseDiff);
+			jit_info[PPC_I(LVX)] = jit_info[PPC_I(LVXL)] = &jit_not_available;
+			jit_info[PPC_I(STVX)] = jit_info[PPC_I(STVXL)] = &jit_not_available;
+		}
+#endif
 	}
 
 	return true;
@@ -397,6 +408,47 @@ bool powerpc_jit::gen_x86_mfvscr(int mnemo, int vB)
 	gen_mov_32(REG_T0_ID, x86_memory_operand(xPPC_VR(vB) + 2*4, REG_CPU_ID));
 	gen_mov_32(REG_T1_ID, x86_memory_operand(xPPC_VR(vB) + 3*4, REG_CPU_ID));
 	return true;
+}
+
+// stfs and its kin. The precompiled store converts a value whose exponent
+// is in single precision's denormal range (874 to 896, as in
+// fp_store_single_convert) with the host's conversion, which raises the
+// host's underflow and inexact flags; the FPSCR takes its exception bits
+// from those flags, and a store sets none. Such a value takes the
+// interpreter's store, which keeps the flags. This tests the same range as
+// the op, from frS's upper word, and jumps when the value is in it. It
+// returns the jump's end, for gen_x86_set_jump_target.
+uint8 *powerpc_jit::gen_x86_jump_if_single_denormal(int frS)
+{
+	gen_mov_32(x86_memory_operand(xPPC_FIELD(fpr(frS)) + 4, REG_CPU_ID), REG_T0_ID);
+	gen_and_32(x86_immediate_operand(0x7ff00000), REG_T0_ID);
+	gen_sub_32(x86_immediate_operand(874 << 20), REG_T0_ID);
+	gen_cmp_32(x86_immediate_operand((896 - 874) << 20), REG_T0_ID);
+	emit_8(0x0f);		// jbe rel32
+	emit_8(0x80 | X86_CC_BE);
+	emit_32(0);
+	return code_ptr();
+}
+
+// A jump to TARGET, or with none, one whose target gen_x86_set_jump_target
+// sets later. It returns the jump's end.
+uint8 *powerpc_jit::gen_x86_jump(uint8 *target)
+{
+	emit_8(0xe9);		// jmp rel32
+	emit_32(0);
+	uint8 *jump_end = code_ptr();
+	if (target) {
+		const int32 offset = (int32)(target - jump_end);
+		memcpy(jump_end - 4, &offset, 4);
+	}
+	return jump_end;
+}
+
+// Point the jump that ends at JUMP_END here
+void powerpc_jit::gen_x86_set_jump_target(uint8 *jump_end)
+{
+	const int32 offset = (int32)(code_ptr() - jump_end);
+	memcpy(jump_end - 4, &offset, 4);
 }
 
 // lvx, lvxl
@@ -864,7 +916,6 @@ uintptr powerpc_jit::gen_ssse3_vswap_mask(void)
 			0x0b, 0x0a, 0x09, 0x08, 0x0f, 0x0e, 0x0d, 0x0c
 		};
 		control_mask = (uintptr)copy_data(value, sizeof(value));
-		assert(control_mask <= 0xffffffff);
 	}
 	return control_mask;
 }
@@ -909,7 +960,6 @@ bool powerpc_jit::gen_ssse3_vperm(int mnemo, int vD, int vA, int vB, int vC)
 			0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80
 		};
 		zero_mask = (uintptr)copy_data(value, sizeof(value));
-		assert(zero_mask <= 0xffffffff);
 	}
 
 	static uintptr index_mask = 0;
@@ -919,7 +969,6 @@ bool powerpc_jit::gen_ssse3_vperm(int mnemo, int vD, int vA, int vB, int vC)
 			0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f
 		};
 		index_mask = (uintptr)copy_data(value, sizeof(value));
-		assert(index_mask <= 0xffffffff);
 	};
 
 	/*

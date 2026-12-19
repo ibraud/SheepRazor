@@ -1,0 +1,41 @@
+# Part of SheepRazor. Known differences from baseline.txt, each with its
+# reason: a result that is right for one host or way of running, or an
+# open fault that PLAN.md lists. One per line:
+#
+#   ROW CLASS ENGINE REASON
+#
+# ROW and CLASS match a baseline line's first two fields; ENGINE is
+# OS-ARCH/LEG, for example macos-arm64/jit or windows-x86/interp. Each
+# may be a glob ('*' and '?') or a comma list of globs. tests/isa/run.sh
+# check reports an exception that this host and its legs no longer need.
+# An exception hides the whole line for that engine, so keep each narrow.
+# ENGINE OS-ARCH/interp-block covers the test's own check that the long
+# routine leaves what the op alone leaves.
+
+# Open fault: the dyngen JIT's own floating-point arithmetic (x86 hosts)
+# leaves FPRF, FR, FI and the invalid-operation bits unchanged. Its
+# overflow, underflow, zero-divide and inexact bits come from the host's
+# flags, with the host's tininess rule.
+fadd*,fsub*,fmul*,fdiv*,fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/jit*,linux-x86_64/jit*,macos-x86_64/jit* Open fault: the dyngen JIT sets only the FPSCR's overflow, underflow, zero-divide and inexact bits after floating-point arithmetic
+
+# Open faults that show on x86 hosts, where the baseline (recorded on
+# macos-arm64) is the one in the wrong or the code's result is undefined
+fctiw,fctiw[.] fp,fpx windows-x86/*,windows-x86_64/*,linux-x86_64/*,macos-x86_64/* Open fault in the baseline: without mathlib_lrint (arm64) the interpreter rounds ties away from zero; x86 rounds them to even, as PowerPC does
+vctsxs,vctuxs fp,fpx windows-x86/*,windows-x86_64/*,linux-x86_64/*,macos-x86_64/* Open fault: op_cvt_fp2si converts to int64 unchecked; from 2^63 up, x86 gives INT64_MIN, so large positive values saturate low (vctsxs to 0x80000000, vctuxs to 0)
+
+# SSE2 (x86-64): the interpreter's floating point runs on SSE. The macOS
+# x86-64 results come from x86-64 hardware.
+# Windows x86-64 (MinGW-w64): its interpreter gives Linux's results on the rows
+# that name it.
+fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx linux-x86_64/*,windows-x86_64/*,macos-x86_64/* Open fault: mathlib_fmadd computes a*c+b without fma(), so the product is rounded first and the last bit can differ, and under a directed rounding an exact cancellation gives a zero where the fused remainder rounds to the other zero (on arm64 clang fuses it, so the baseline is right by accident)
+
+# x87 (32-bit x86): the interpreter's floating point runs on the x87 unit
+fmr*,fabs*,fneg*,fnabs*,fsel* fpx windows-x86/* x87: loading a double (fld) quiets a signalling NaN, so moves and fsel return it quiet
+f*,lf*,stf* * windows-x86/interp-block x87: the long routine's fmr copies quiet a signalling NaN in any FPR, as the fmr row shows
+fdiv[.] fpx windows-x86/* Open fault: GCC divides on the x87 in 64-bit precision and then rounds the quotient to double, so it rounds twice: 0.5/(1-2^-53) gives 0.5, not 0.5+2^-53
+fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/* Open fault: mathlib_fmadd computes a*c+b in long double without fma(), so it rounds twice and the last bit can differ (arm64 clang fuses it)
+fres fpx windows-x86/* estimate: the x87 divides in 64-bit precision and then rounds to double, so 1/frB for an frB just below 2^128 comes to exactly 2^-128 and UX stays clear; an estimate may leave it (fp_estimate.py checks the bounds)
+frsqrte* fp,fpx windows-x86/* estimate (PowerPC allows 1/32): GCC keeps sqrt's result in x87 precision, so 1/sqrt(x) rounds once, where the baseline rounds the root to single first (fp_estimate.py checks the bounds)
+vexptefp fp,fpx windows-x86/* estimate from the C library's exp2f: MinGW's is one off in the last bit on some inputs, where Apple's rounds correctly
+vlogefp fp windows-x86/* estimate from the C library's log2f: MinGW's is one off in the last bit on some inputs, where Apple's rounds correctly
+vrsqrtefp fp,fpx windows-x86/* estimate (PowerPC allows 1/4096): GCC keeps sqrtf's result in x87 precision, so 1.0f/sqrtf(x) rounds once, where the baseline rounds the root to single first

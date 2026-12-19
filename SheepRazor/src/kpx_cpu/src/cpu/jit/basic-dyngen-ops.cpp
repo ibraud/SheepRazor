@@ -2,6 +2,7 @@
  *  dyngen-ops.hpp - Synthetic opcodes
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -247,6 +248,42 @@ DEFINE_OP(8,T0,1,T2);
 #endif
 
 extern "C" void OPPROTO op_execute(uint8 *entry_point, basic_cpu *this_cpu);
+#ifdef _WIN64
+// 64-bit Windows: the ops keep the emulator's registers in registers that a
+// Windows function must preserve (rbx, rbp, rsi, rdi, r12-r15, xmm6-xmm15),
+// so op_execute saves them all. It sets CPU (rbp), leaves rsp as at a
+// function's entry (8 modulo 16), as each op expects, and holds no
+// relocation, since it is copied into the code cache.
+asm(".text\n"
+	".globl op_execute\n"
+	".def op_execute; .scl 2; .type 32; .endef\n"
+	"op_execute:\n"
+	"\tpush %rbp\n\tpush %rbx\n\tpush %rsi\n\tpush %rdi\n"
+	"\tpush %r12\n\tpush %r13\n\tpush %r14\n\tpush %r15\n"
+	"\tsub $176,%rsp\n"
+	"\tmovaps %xmm6,8(%rsp)\n\tmovaps %xmm7,24(%rsp)\n"
+	"\tmovaps %xmm8,40(%rsp)\n\tmovaps %xmm9,56(%rsp)\n"
+	"\tmovaps %xmm10,72(%rsp)\n\tmovaps %xmm11,88(%rsp)\n"
+	"\tmovaps %xmm12,104(%rsp)\n\tmovaps %xmm13,120(%rsp)\n"
+	"\tmovaps %xmm14,136(%rsp)\n\tmovaps %xmm15,152(%rsp)\n"
+	"\tmov %rdx,%rbp\n"
+	"\tjmp *%rcx\n"
+	".Lop_exec_return:\n"
+	"\tmovaps 8(%rsp),%xmm6\n\tmovaps 24(%rsp),%xmm7\n"
+	"\tmovaps 40(%rsp),%xmm8\n\tmovaps 56(%rsp),%xmm9\n"
+	"\tmovaps 72(%rsp),%xmm10\n\tmovaps 88(%rsp),%xmm11\n"
+	"\tmovaps 104(%rsp),%xmm12\n\tmovaps 120(%rsp),%xmm13\n"
+	"\tmovaps 136(%rsp),%xmm14\n\tmovaps 152(%rsp),%xmm15\n"
+	"\tadd $176,%rsp\n"
+	"\tpop %r15\n\tpop %r14\n\tpop %r13\n\tpop %r12\n"
+	"\tpop %rdi\n\tpop %rsi\n\tpop %rbx\n\tpop %rbp\n"
+	"\tret\n"
+	".data\n"
+	".globl op_exec_return_offset\n"
+	"op_exec_return_offset:\n"
+	"\t.long .Lop_exec_return-op_execute\n"
+	".text\n");
+#else
 void OPPROTO op_execute(uint8 *entry_point, basic_cpu *this_cpu)
 {
 	typedef void (*func_t)(void);
@@ -276,6 +313,7 @@ void OPPROTO op_execute(uint8 *entry_point, basic_cpu *this_cpu)
 	A0 = stk[n_slots - 2];
 	CPU = (basic_cpu *)stk[n_slots - 1];
 }
+#endif
 
 void OPPROTO op_jmp_slow(void)
 {

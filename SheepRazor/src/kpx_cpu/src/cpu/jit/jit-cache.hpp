@@ -2,6 +2,7 @@
  *  jit-cache.hpp - Translation cache management
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -58,6 +59,21 @@ protected:
 	void inc_code_ptr(int offset)	{ code_p += offset; }
 	void set_code_ptr(uint8 *ptr)	{ code_p = ptr; }
 public:
+
+	// Around writes to the translation cache; calls nest. On 64-bit
+	// Windows the cache is executable, and between them the pages named
+	// (or all of it, without a start) are writable instead (W^X).
+	// make_writable() adds pages while compiling.
+	enum { WRITE_WINDOW = 16 * 1024 };	// at least one instruction's code
+#ifdef _WIN64
+	static void begin_write(uint8 *start = NULL, uint32 len = 0);
+	static void end_write();
+	static void make_writable(uint8 *start, uint32 len);
+#else
+	static void begin_write(uint8 *start = NULL, uint32 len = 0) { }
+	static void end_write() { }
+	static void make_writable(uint8 *start, uint32 len) { }
+#endif
 	uint8 *code_ptr() const			{ return code_p; }
 
 public:
@@ -87,6 +103,12 @@ public:
 
 	// Emit data to constant pool
 	uint8 *copy_data(const uint8 *block, uint32 size);
+};
+
+// Makes the translation cache writable for the scope
+struct jit_write_scope {
+	jit_write_scope(uint8 *start = NULL, uint32 len = 0) { basic_jit_cache::begin_write(start, len); }
+	~jit_write_scope() { basic_jit_cache::end_write(); }
 };
 
 inline void

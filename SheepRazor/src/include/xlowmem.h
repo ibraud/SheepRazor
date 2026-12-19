@@ -67,5 +67,6 @@
 #define XLM_OPENGL_ENTRY 0x28e0		// Address the OpenGL library jumps to for each of its calls
 #define XLM_TIME_VARS 0x2900			// Time Manager globals that TimeVars ($B30) points to under the pseudo-kernel: an empty queue
 #define XLM_TIME_VARS_SIZE 0x20
+#define XLM_GAMEPAD_ENTRY 0x28e4	// Address the InputSprocket gamepad driver jumps to
 
 #endif
