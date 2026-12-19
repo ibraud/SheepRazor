@@ -291,7 +291,8 @@ enum {
 	GL_MODULATE = 0x2100, GL_DECAL = 0x2101, GL_TEXTURE_ENV_MODE = 0x2200, GL_TEXTURE_ENV = 0x2300,
 	GL_NEAREST = 0x2600, GL_LINEAR = 0x2601, GL_NEAREST_MIPMAP_NEAREST = 0x2700,
 	GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801,
-	GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_TEXTURE_COORD_ARRAY = 0x8078
+	GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_TEXTURE_COORD_ARRAY = 0x8078,
+	GL_CLIP_PLANE0 = 0x3000, GL_CLIP_PLANE2 = 0x3002, GL_INVALID_ENUM = 0x500
 };
 
 enum { AGL_NONE = 0, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_DEPTH_SIZE = 12 };
@@ -1065,6 +1066,160 @@ int main(int, char **)
 	expect("gamma: quarter grey as it is", win, 32, 32, 0x404040);
 
 	fog_tests(ctx, win);
+	// User clip planes, in an ortho view of 0 to 64 on both axes, so that
+	// window pixel (x, y) is the point (x + 0.5, 63.5 - y) of the view
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+	const uint32 eqn = alloc(32);
+	auto put_eqn = [&](double a, double b, double c2, double d) {
+		const double v[4] = {a, b, c2, d};
+		for (int k = 0; k < 4; k++) {
+			uint64 bits;
+			memcpy(&bits, &v[k], 8);
+			WriteMacInt32(eqn + 8 * k, (uint32)(bits >> 32));
+			WriteMacInt32(eqn + 8 * k + 4, (uint32)bits);
+		}
+	};
+	auto get_eqn = [&](uint32 at, int k) {
+		uint64 bits = ((uint64)ReadMacInt32(at + 8 * k) << 32) | ReadMacInt32(at + 8 * k + 4);
+		double v;
+		memcpy(&v, &bits, 8);
+		return v;
+	};
+	C(glColor3f, 1, 0, 0);
+
+	// The plane x >= 32 in object coordinates, with the modelview as it is
+	put_eqn(1, 0, 0, -32);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glEnable, GL_CLIP_PLANE0);
+	expect_value("clip: glIsEnabled", C(glIsEnabled, GL_CLIP_PLANE0), 1);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: left of the plane not drawn", win, 16, 32, 0x0000ff);
+	expect("clip: right of it drawn", win, 48, 32, 0xff0000);
+	C(glDisable, GL_CLIP_PLANE0);
+	expect_value("clip: glIsEnabled after glDisable", C(glIsEnabled, GL_CLIP_PLANE0), 0);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: disabled, the whole quad drawn", win, 16, 32, 0xff0000);
+
+	// The plane is taken in eye coordinates at glClipPlane time: made under
+	// a translation by 32 it is x >= 0 in object coordinates then, so
+	// x >= 32 in the view; drawn under a scale of 2 it is x >= 16 then
+	C(glLoadIdentity);
+	C(glTranslatef, 32, 0, 0);
+	put_eqn(1, 0, 0, 0);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glLoadIdentity);
+	C(glEnable, GL_CLIP_PLANE0);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: plane made under a translation", win, 16, 32, 0x0000ff);
+	expect("...right of it drawn", win, 48, 32, 0xff0000);
+	C(glLoadIdentity);
+	C(glScalef, 2, 1, 1);
+	put_eqn(1, 0, 0, -16);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glLoadIdentity);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: plane made under a scale", win, 16, 32, 0x0000ff);
+	expect("...right of it drawn", win, 48, 32, 0xff0000);
+
+	// A diagonal: x + y >= 64, in the view's coordinates
+	C(glDisable, GL_CLIP_PLANE0);
+	put_eqn(1, 1, 0, -64);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glEnable, GL_CLIP_PLANE0);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: diagonal, the upper right kept", win, 48, 16, 0xff0000);
+	expect("...and the lower left cut", win, 16, 48, 0x0000ff);
+
+	// Two planes: 16 <= x <= 48
+	C(glDisable, GL_CLIP_PLANE0);
+	put_eqn(1, 0, 0, -16);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glEnable, GL_CLIP_PLANE0);
+	put_eqn(-1, 0, 0, 48);
+	C(glClipPlane, GL_CLIP_PLANE0 + 1, eqn);
+	C(glEnable, GL_CLIP_PLANE0 + 1);
+	clear(0, 0, 1);
+	quad(0, 0, 64, 64);
+	C(aglSwapBuffers, ctx);
+	expect("clip: two planes, left of both", win, 8, 32, 0x0000ff);
+	expect("...inside both", win, 32, 32, 0xff0000);
+	expect("...right of the second", win, 56, 32, 0x0000ff);
+	C(glDisable, GL_CLIP_PLANE0);
+	C(glDisable, GL_CLIP_PLANE0 + 1);
+
+	// Under a perspective projection the plane is still in eye coordinates:
+	// y >= 0 with the eye at the origin keeps the upper half of the screen
+	C(glMatrixMode, GL_PROJECTION);
+	C(glLoadIdentity);
+	C(glFrustum, -1, 1, -1, 1, 1, 100);
+	C(glMatrixMode, GL_MODELVIEW);
+	put_eqn(0, 1, 0, 0);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glEnable, GL_CLIP_PLANE0);
+	clear(0, 0, 1);
+	C(glBegin, GL_QUADS);
+	C(glVertex3f, -10, -10, -5); C(glVertex3f, 10, -10, -5);
+	C(glVertex3f, 10, 10, -5); C(glVertex3f, -10, 10, -5);
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	expect("clip: perspective, the upper half kept", win, 32, 16, 0xff0000);
+	expect("...and the lower half cut", win, 32, 48, 0x0000ff);
+	C(glDisable, GL_CLIP_PLANE0);
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+
+	// Points and lines are clipped too
+	put_eqn(1, 0, 0, -32);
+	C(glClipPlane, GL_CLIP_PLANE0, eqn);
+	C(glEnable, GL_CLIP_PLANE0);
+	C(glColor3f, 1, 0, 0);
+	clear(0, 0, 1);
+	C(glPointSize, 4);
+	C(glBegin, GL_POINTS);
+	C(glVertex2f, 10, 32);
+	C(glVertex2f, 50, 32);
+	C(glEnd);
+	C(glPointSize, 1);
+	C(glBegin, GL_LINES);
+	C(glVertex2f, 0, 10.5f);
+	C(glVertex2f, 64, 10.5f);
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	expect("clip: point left of the plane not drawn", win, 10, 32, 0x0000ff);
+	expect("...point right of it drawn", win, 50, 32, 0xff0000);
+	expect("clip: line left of the plane not drawn", win, 16, 53, 0x0000ff);
+	expect("...line right of it drawn", win, 48, 53, 0xff0000);
+	C(glDisable, GL_CLIP_PLANE0);
+
+	// glGetClipPlane gives the equation as glClipPlane left it; the plane
+	// number is checked
+	put_eqn(0.5, -1, 0.25, 3);
+	C(glClipPlane, GL_CLIP_PLANE2, eqn);
+	const uint32 back = alloc(32);
+	C(glGetClipPlane, GL_CLIP_PLANE2, back);
+	expect_value("glGetClipPlane: x", get_eqn(back, 0) == 0.5, 1);
+	expect_value("glGetClipPlane: y", get_eqn(back, 1) == -1, 1);
+	expect_value("glGetClipPlane: z", get_eqn(back, 2) == 0.25, 1);
+	expect_value("glGetClipPlane: w", get_eqn(back, 3) == 3, 1);
+	C(glClipPlane, GL_CLIP_PLANE0 + 6, eqn);
+	expect_value("clip: plane 6 is an invalid enum", C(glGetError), GL_INVALID_ENUM);
+	reset_state();
+
 	floor_tests(ctx);
 
 	// An offscreen pixel map of thousands of colours
