@@ -258,16 +258,17 @@ enum {
 };
 
 // Input classes
-enum { IC_EDGE, IC_RAND, IC_FP, IC_FPX, IC_ALIGN, IC_PAGE, IC_EA, IC_ANY, IC_COUNT };
+enum { IC_EDGE, IC_RAND, IC_FP, IC_FPX, IC_ALIGN, IC_PAGE, IC_EA, IC_ANY, IC_MSUM, IC_COUNT };
 static const char *const isa_class_names[IC_COUNT] = {
-	"edge", "rand", "fp", "fpx", "align", "page", "ea", "any"
+	"edge", "rand", "fp", "fpx", "align", "page", "ea", "any", "msum"
 };
 
 struct isa_row {
 	const char *name;		// As the decode table names it
 	const char *variant;	// Or NULL
 	uint32 op;				// The opcode with no operand fields
-	uint8 layout, imm, classes;
+	uint8 layout, imm;
+	uint16 classes;
 	uint8 size;				// Bytes a load or store moves; a cache line's 32
 };
 
@@ -345,6 +346,11 @@ static const isa_row isa_rows[] = {
 	ISA_ROW("vmsumuhs", 39, IL_DABC, II_NONE, ISA_CI), ISA_ROW("vmsumshm", 40, IL_DABC, II_NONE, ISA_CI),
 	ISA_ROW("vmsumshs", 41, IL_DABC, II_NONE, ISA_CI), ISA_ROW("vsel", 42, IL_DABC, II_NONE, ISA_CI),
 	ISA_ROW("vperm", 43, IL_DABC, II_NONE, ISA_CI),
+	// The multiply-sums and the halfword multiply-adds, with their edges (class msum)
+	ISA_ROW("vmhaddshs", 32, IL_DABC, II_NONE, 1 << IC_MSUM), ISA_ROW("vmhraddshs", 33, IL_DABC, II_NONE, 1 << IC_MSUM),
+	ISA_ROW("vmsumubm", 36, IL_DABC, II_NONE, 1 << IC_MSUM), ISA_ROW("vmsummbm", 37, IL_DABC, II_NONE, 1 << IC_MSUM),
+	ISA_ROW("vmsumuhm", 38, IL_DABC, II_NONE, 1 << IC_MSUM), ISA_ROW("vmsumuhs", 39, IL_DABC, II_NONE, 1 << IC_MSUM),
+	ISA_ROW("vmsumshm", 40, IL_DABC, II_NONE, 1 << IC_MSUM), ISA_ROW("vmsumshs", 41, IL_DABC, II_NONE, 1 << IC_MSUM),
 	ISA_ROW("vmaddfp", 46, IL_DABC, II_NONE, ISA_CF), ISA_ROW("vnmsubfp", 47, IL_DABC, II_NONE, ISA_CF),
 	ISA_ROW("vsldoi", 44, IL_SLDOI, II_SH4, ISA_CI),
 	// Compares, without and with Rc
@@ -1143,6 +1149,66 @@ static const uint32 isa_gpr_pinned[][3] = {
 	{ 0x80000000, 0xffffffff, 0 }, { 0x7fffffff, 0, 0 }, { 0, 0, 0 },
 };
 
+// The saturating and pack rows: the first cases' two sources, pinned to
+// vectors that clip at either end, clip in some lanes only, or clip in none
+// (so VSCR[SAT] stays clear). Each word is read as its bytes, halves and
+// the whole word, so one pair covers the three widths.
+static const uint32 isa_sat_pinned[][2][4] = {
+	// 0: no lane clips, add or subtract, signed or unsigned
+	{ { 0x10203040, 0x50607040, 0x0a141e28, 0x32465a6e }, { 0x01020304, 0x05060708, 0x00010002, 0x00030004 } },
+	{ { 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff }, { 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff } },	// unsigned add: max
+	{ { 0x00000000, 0x00000000, 0x00000000, 0x00000000 }, { 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff } },	// unsigned subtract: min
+	{ { 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f }, { 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f } },	// signed add: max
+	{ { 0x80808080, 0x80808080, 0x80808080, 0x80808080 }, { 0x80808080, 0x80808080, 0x80808080, 0x80808080 } },	// signed add: min
+	{ { 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f }, { 0x80808080, 0x80808080, 0x80808080, 0x80808080 } },	// signed subtract: max
+	{ { 0x80808080, 0x80808080, 0x80808080, 0x80808080 }, { 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f } },	// signed subtract: min
+	// 7 to 9: lanes that clip and lanes that do not, in one register
+	{ { 0x7f018000, 0x7f018000, 0x7f018000, 0x7f018000 }, { 0x017f807f, 0x017f807f, 0x017f807f, 0x017f807f } },
+	{ { 0x7fff8000, 0x00017ffe, 0x8000fffe, 0x7fff0001 }, { 0x7fff7fff, 0x80000001, 0x7fff8000, 0x00017fff } },
+	{ { 0x7fffffff, 0x80000000, 0x00000001, 0xffffffff }, { 0x00000001, 0xffffffff, 0x7fffffff, 0x80000000 } },
+	// 10: halves that clip at both ends (signed) and the values that do not
+	{ { 0x007f0080, 0xff80ff7f, 0x00000100, 0xfe00ffff }, { 0x00010080, 0xff7f007f, 0x7fff8000, 0x00080800 } },
+	// 11: words that clip at both ends (signed), and the values that do not
+	{ { 0x00007fff, 0x00008000, 0xffff8000, 0xffff7fff }, { 0x00010000, 0xffff0000, 0x7fffffff, 0x80000000 } },
+	// 12, 13: unsigned halves and words that clip at the top and the bottom
+	{ { 0x00ff0100, 0xffff0080, 0x00010000, 0x00000001 }, { 0xff000001, 0x0100ff00, 0x80008000, 0x7fff0100 } },
+	{ { 0x0000ffff, 0x00010000, 0xffffffff, 0x00000000 }, { 0x0000ffff, 0x0000ffff, 0x80000000, 0x7fffffff } },
+	// 14, 15: no lane clips when packed: halves and words in range at both ends
+	{ { 0x007f0001, 0x00100020, 0x00300040, 0x007e0005 }, { 0x00010002, 0x00030004, 0x00500060, 0x00700001 } },
+	{ { 0x00000001, 0x00007fff, 0x00001000, 0x00000100 }, { 0x00000002, 0x00002000, 0x00007000, 0x00000f00 } },
+};
+
+// The rows whose inputs isa_sat_pinned sets
+static bool isa_sat_row(const isa_row &r)
+{
+	static const char *const names[] = {
+		"vaddubs", "vaddsbs", "vadduhs", "vaddshs", "vadduws", "vaddsws",
+		"vsububs", "vsubsbs", "vsubuhs", "vsubshs", "vsubuws", "vsubsws",
+		"vpkshss", "vpkshus", "vpkswss", "vpkswus", "vpkuhus", "vpkuwus",
+	};
+	for (size_t i = 0; i < ISA_N(names); i++)
+		if (!strcmp(r.name, names[i]))
+			return true;
+	return false;
+}
+
+// The msum class: the first cases fill each source with one word in every
+// lane, the edges of the multiply-sums (zero, all ones, the signed and
+// unsigned halfword and byte limits, sums that overflow 32 bits, the
+// rounding constant of vmhraddshs); the rest are the edge class's
+static const uint32 isa_msum_pinned[][3] = {
+	{ 0x00000000, 0x00000000, 0x00000000 },		// Zero vectors
+	{ 0xffffffff, 0xffffffff, 0xffffffff },		// Bytes 0xff, halves 0xffff, words -1
+	{ 0x80808080, 0x80808080, 0x80000000 },		// Bytes 0x80, the least word
+	{ 0x80008000, 0x80008000, 0x80000000 },		// Halves -0x8000: products 2^30 each
+	{ 0x7fff7fff, 0x7fff7fff, 0x7fffffff },		// Halves 0x7fff, the greatest word
+	{ 0xffffffff, 0x80008000, 0x7fffffff },		// Unsigned maxima against signed minima
+	{ 0x00010001, 0x00010001, 0xfffffffe },		// Ones, and -2 in the accumulator
+	{ 0x80008000, 0x7fff7fff, 0x80000000 },		// Mixed signs, the least word
+	{ 0x00020002, 0x40004000, 0x0000ffff },		// vmhraddshs: products at the rounding constant
+	{ 0x80008000, 0x80008000, 0x00000000 },		// Products 2^30 with a zero accumulator
+};
+
 static void isa_gen_vr(isa_rng &g, int cls, uint32 v[4])
 {
 	switch (cls) {
@@ -1620,8 +1686,19 @@ struct isa_tester {
 
 		int vs[4];
 		const int nvs = isa_vr_sources(r, s, vs);
-		for (int i = 0; i < nvs; i++)
-			isa_gen_vr(g, cls, st.vr[vs[i]]);
+		for (int i = 0; i < nvs; i++) {
+			if (cls == IC_MSUM && k < ISA_N(isa_msum_pinned)) {
+				for (int w = 0; w < 4; w++)
+					st.vr[vs[i]][w] = isa_msum_pinned[k][i < 3 ? i : 2];
+			} else
+				isa_gen_vr(g, cls == IC_MSUM ? IC_EDGE : cls, st.vr[vs[i]]);
+		}
+		// The saturating and pack rows' first cases: their sources pinned
+		if (cls == IC_EDGE && nvs >= 2 && k < ISA_N(isa_sat_pinned) && isa_sat_row(r))
+			for (int w = 0; w < 4; w++) {
+				st.vr[vs[0]][w] = isa_sat_pinned[k][0][w];
+				st.vr[vs[1]][w] = isa_sat_pinned[k][1][w];
+			}
 
 		switch (r.layout) {
 		case IL_LOAD:
