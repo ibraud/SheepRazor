@@ -2486,6 +2486,36 @@ void powerpc_cpu::execute_vector_sum(uint32 opcode)
 #include <arm_neon.h>
 #endif
 
+#if defined(__x86_64__) && !defined(WORDS_BIGENDIAN) && (defined(__GNUC__) || defined(__clang__))
+#define PPC_VPERM_SSSE3 1
+#include <tmmintrin.h>
+
+// SSSE3 pshufb for vperm, compiled for SSSE3 alone so that the build needs
+// no -mssse3; the caller checks the CPU first.
+// The table is vA:vB, one pshufb per half, with the index (n ^ 3) & 0x1f
+// as in the AArch64 path; bit 4 of the index picks the half.
+__attribute__((target("ssse3")))
+static void vperm_ssse3(const powerpc_vr & vA, const powerpc_vr & vB, const powerpc_vr & vC, powerpc_vr & vD)
+{
+	const __m128i a = _mm_loadu_si128((const __m128i *)vA.b);
+	const __m128i b = _mm_loadu_si128((const __m128i *)vB.b);
+	const __m128i c = _mm_loadu_si128((const __m128i *)vC.b);
+	const __m128i idx = _mm_xor_si128(_mm_and_si128(c, _mm_set1_epi8(0x1f)), _mm_set1_epi8(0x03));
+	const __m128i lo = _mm_shuffle_epi8(a, idx);
+	const __m128i hi = _mm_shuffle_epi8(b, idx);
+	const __m128i sel = _mm_cmpeq_epi8(_mm_and_si128(idx, _mm_set1_epi8(0x10)), _mm_set1_epi8(0x10));
+	// All inputs are loaded before vD is stored, so vD may be a source
+	const __m128i r = _mm_or_si128(_mm_and_si128(sel, hi), _mm_andnot_si128(sel, lo));
+	_mm_storeu_si128((__m128i *)vD.b, r);
+}
+
+static bool vperm_cpu_has_ssse3()
+{
+	static const bool have = (__builtin_cpu_init(), __builtin_cpu_supports("ssse3"));
+	return have;
+}
+#endif
+
 void powerpc_cpu::execute_vector_permute(uint32 opcode)
 {
 	powerpc_vr const & vA = vr(vA_field::extract(opcode));
@@ -2504,6 +2534,13 @@ void powerpc_cpu::execute_vector_permute(uint32 opcode)
 	const uint8x16_t control = vandq_u8(vld1q_u8(vC.b), vdupq_n_u8(0x1f));
 	vst1q_u8(vD.b, vqtbl2q_u8(table, veorq_u8(control, vdupq_n_u8(0x03))));
 #else
+#ifdef PPC_VPERM_SSSE3
+	if (vperm_cpu_has_ssse3()) {
+		vperm_ssse3(vA, vB, vC, vD);
+		increment_pc(4);
+		return;
+	}
+#endif
 	// vD may also be a source: build the result, then write it
 	powerpc_vr r;
 	for (int i = 0; i < 16; i++) {
