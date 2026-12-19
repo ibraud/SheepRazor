@@ -1367,10 +1367,15 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 		PkObj *e = lookup(g[3], ID_EVENT);
 		if (!e)
 			FAIL(kMPInvalidIDErr);
-		e->b = 0x10 | ((g[4] == 0 || g[4] > 8) ? 1 : g[4]);
+		// Levels are the 68k's interrupt priorities, 1 to 7: 0 was always 1,
+		// and 8 (never reached by the scan of cells 0 to 7) is now 7
+		e->b = 0x10 | (g[4] == 0 ? 1 : g[4] > 7 ? 7 : g[4]);
 		OK();
 	}
 
+	case 58:		// Not documented (NKMPCalls.s names it MPCall_58 but has no handler).
+					// Met with noErr and no results, as 59 is; a guess, see PLAN.md
+		OK();
 	case 59:		// a queue ID for the processor's records
 		OK();
 
@@ -1392,11 +1397,42 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 		g[4] = make_id(ID_NOTIFY);
 		OK();
 
-	case 66:		// MPModifyNotification
-	case 67:		// MPCauseNotification: targets are not kept yet
-		if (!lookup(g[3], ID_NOTIFY))
+	case 66: {		// MPModifyNotification(notify r3, anID r4, p1 r5, p2 r6, p3 r7)
+		// Its simple notifications are set as MPSetTimerNotify sets a timer's
+		// (fields tq/tmsg, tsem, tev/tflags): one of each kind at most.
+		PkObj *n = lookup(g[3], ID_NOTIFY);
+		if (!n)
+			FAIL(kMPInvalidIDErr);
+		if (lookup(g[4], ID_QUEUE)) {
+			n->tq = g[4];
+			n->tmsg[0] = g[5];
+			n->tmsg[1] = g[6];
+			n->tmsg[2] = g[7];
+		} else if (lookup(g[4], ID_SEMAPHORE))
+			n->tsem = g[4];
+		else if (lookup(g[4], ID_EVENT)) {
+			n->tev = g[4];
+			n->tflags = g[5];
+		} else
 			FAIL(kMPInvalidIDErr);
 		OK();
+	}
+
+	case 67: {		// MPCauseNotification(notify r3): fires what it holds; it stays
+		PkObj *n = lookup(g[3], ID_NOTIFY);
+		if (!n)
+			FAIL(kMPInvalidIDErr);
+		const uint32 tq = n->tq, tsem = n->tsem, tev = n->tev, tflags = n->tflags;
+		PkMsg m;
+		memcpy(m.w, n->tmsg, sizeof(m.w));
+		if (PkObj *q = lookup(tq, ID_QUEUE))
+			queue_notify(tq, q, m);
+		if (PkObj *s = lookup(tsem, ID_SEMAPHORE))
+			sem_signal(tsem, s);
+		if (PkObj *e = lookup(tev, ID_EVENT))
+			set_event(tev, e, tflags);
+		OK();
+	}
 
 	case 72: {		// MPCreateArea(space, PTE config r4, length r5, flags r7, base r8) -> r9
 		// One flat address space; nothing to map
@@ -1652,6 +1688,7 @@ bool PkHandleSyscall(powerpc_registers *r)
 		switch (pk_mpcall(r, (uint32)sel)) {
 		case CALL_DONE:
 			r->pc += 4;
+			deliver_swi(r);
 			return true;
 		case CALL_SWITCHED:
 			return true;
