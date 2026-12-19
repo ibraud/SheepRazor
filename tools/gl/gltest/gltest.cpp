@@ -292,7 +292,16 @@ enum {
 	GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_TEXTURE_COORD_ARRAY = 0x8078
 };
 
-enum { AGL_NONE = 0, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_DEPTH_SIZE = 12 };
+enum { AGL_NONE = 0, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_DEPTH_SIZE = 12, AGL_STENCIL_SIZE = 13 };
+
+enum {
+	GL_NEVER = 0x200, GL_EQUAL = 0x202, GL_GREATER = 0x204, GL_ALWAYS = 0x207,
+	GL_KEEP = 0x1e00, GL_INCR = 0x1e02, GL_INVERT = 0x150a,
+	GL_INVALID_ENUM = 0x500,
+	GL_STENCIL_BUFFER_BIT = 0x400, GL_STENCIL_TEST = 0xb90, GL_STENCIL_CLEAR_VALUE = 0xb91,
+	GL_STENCIL_FUNC = 0xb92, GL_STENCIL_VALUE_MASK = 0xb93, GL_STENCIL_REF = 0xb97,
+	GL_STENCIL_WRITEMASK = 0xb98, GL_STENCIL_BITS = 0xd57
+};
 
 static void quad(float x0, float y0, float x1, float y1, float z = 0)
 {
@@ -315,6 +324,188 @@ static void reset_state()
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	C(glShadeModel, GL_SMOOTH);
 	C(glPolygonMode, GL_FRONT_AND_BACK, GL_FILL);
+}
+
+// The stencil buffer: a context with 8 stencil bits and its own window,
+// and the picture it makes. The stencil must survive draws, colour clears
+// and swaps, and clears to a partial write mask must leave the rest alone.
+static void stencil_tests(uint32 ctx)
+{
+	const uint32 out = alloc(8);
+	const Port sw = make_port(200, 50, 64, 64);
+	fill_screen(0x404040);
+	const uint32 spix = C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, 16,
+		AGL_STENCIL_SIZE, 8, AGL_NONE}));
+	const uint32 sctx = C(aglCreateContext, spix, 0);
+	expect_value("stencil: aglSetDrawable", C(aglSetDrawable, sctx, sw.port), 1);
+	expect_value("stencil: aglSetCurrentContext", C(aglSetCurrentContext, sctx), 1);
+
+	// Bits: 8 with the stencil asked for, and 0 for the context without it
+	C(glGetIntegerv, GL_STENCIL_BITS, out);
+	expect_value("stencil: GL_STENCIL_BITS with a stencil", ReadMacInt32(out), 8);
+	C(aglSetCurrentContext, ctx);
+	C(glGetIntegerv, GL_STENCIL_BITS, out);
+	expect_value("stencil: GL_STENCIL_BITS without one", ReadMacInt32(out), 0);
+	C(aglSetCurrentContext, sctx);
+
+	// Left half 1 in the stencil; green where it is 1
+	reset_state();
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glEnable, GL_STENCIL_TEST);
+	C(glStencilFunc, GL_ALWAYS, 1, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 1, 0, 0); quad(-1, -1, 0, 1);
+	C(glStencilFunc, GL_EQUAL, 1, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: drawn where the stencil is 1", sw, 16, 32, 0x00ff00);
+	expect("stencil: not where it is 0", sw, 48, 32, 0x000000);
+
+	// Left 2, right 1 after an INCR. A colour clear between draws (a new
+	// pass) keeps the stencil: EQUAL 2 draws on the left only
+	C(glStencilFunc, GL_ALWAYS, 0, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_INCR);
+	C(glColor3f, 0, 0, 1); quad(-1, -1, 1, 1);
+	C(glClearColor, 0, 0, 0, 1); C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glStencilFunc, GL_EQUAL, 2, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 1, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: kept across a colour clear and a pass", sw, 16, 32, 0xffff00);
+	expect("stencil: INCR left the right half at 1", sw, 48, 32, 0x000000);
+
+	// A write mask of 0 leaves the stencil alone
+	C(glClearColor, 0, 0, 0, 1); C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glStencilMask, 0); C(glStencilFunc, GL_ALWAYS, 7, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 1, 0, 1); quad(-1, -1, 1, 1);
+	C(glStencilMask, 0xff);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glStencilFunc, GL_EQUAL, 2, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 1, 1); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: write mask 0 keeps the stencil", sw, 16, 32, 0x00ffff);
+
+	// glClear of the stencil, whole: nothing is 2 any more
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glColor3f, 1, 1, 1); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: a clear sets it to the clear value", sw, 16, 32, 0x000000);
+
+	// Partial write mask: the clear keeps the high nibble, 0xf0 | 0x05
+	C(glStencilFunc, GL_ALWAYS, 0xf0, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 0, 0, 0); quad(-1, -1, 1, 1);
+	C(glStencilMask, 0x0f); C(glClearStencil, 5);
+	C(glClear, GL_STENCIL_BUFFER_BIT);
+	C(glStencilMask, 0xff);
+	expect_value("stencil: clear value queried", (C(glGetIntegerv, GL_STENCIL_CLEAR_VALUE, out), ReadMacInt32(out)), 5);
+	C(glClearColor, 0, 0, 0, 1); C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glStencilFunc, GL_EQUAL, 0xf5, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: partial clear kept the high bits", sw, 48, 32, 0x00ff00);
+
+	// REPLACE stores the whole reference, whatever the value mask; the
+	// compare under a mask looks only at the masked bits
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glStencilFunc, GL_ALWAYS, 0xf5, 0x0f); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 0, 0, 1); quad(-1, -1, 1, 1);
+	C(glStencilFunc, GL_EQUAL, 0xf5, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("REPLACE stored all of 0xf5 (green)", sw, 16, 32, 0x00ff00);
+	C(glStencilFunc, GL_EQUAL, 0x05, 0x0f);
+	C(glColor3f, 1, 0, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("compare under mask 0x0f passes (red)", sw, 48, 32, 0xff0000);
+
+	// Stencil only: a draw with no colour written still writes the stencil
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glColorMask, 0, 0, 0, 0);
+	C(glStencilFunc, GL_ALWAYS, 3, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 1, 1, 1); quad(-1, -1, 0, 1);
+	C(glColorMask, 1, 1, 1, 1);
+	C(glStencilFunc, GL_EQUAL, 3, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 1, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("stencil only: the stencil was written (yellow)", sw, 16, 32, 0xffff00);
+	expect("stencil only: and not on the right", sw, 48, 32, 0x000000);
+
+	// Depth fails: the depth-fail operation runs. A blue quad nearer, then a
+	// red one behind it with INCR on depth failure: the stencil is 1 everywhere
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glEnable, GL_DEPTH_TEST); C(glDepthFunc, GL_LESS);
+	C(glStencilFunc, GL_ALWAYS, 0, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 0, 1); quad(-1, -1, 1, 1, -0.5f);
+	C(glStencilOp, GL_KEEP, GL_INCR, GL_KEEP);
+	C(glColor3f, 1, 0, 0); quad(-1, -1, 1, 1, 0.5f);
+	C(glDisable, GL_DEPTH_TEST);
+	C(glStencilFunc, GL_EQUAL, 1, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 0, 1, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("depth fail: the depth-fail operation ran (left)", sw, 16, 32, 0x00ff00);
+	expect("depth fail: and on the right", sw, 48, 32, 0x00ff00);
+
+	// Compare directions: 1 on the left, 0 on the right. GREATER 0 draws
+	// nowhere; LESS 0 draws where the stencil is 1
+	C(glClearColor, 0, 0, 0, 1); C(glClearStencil, 0);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	C(glStencilFunc, GL_ALWAYS, 1, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	C(glColor3f, 1, 1, 1); quad(-1, -1, 0, 1);
+	C(glStencilFunc, GL_GREATER, 0, 0xff); C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	C(glColor3f, 1, 0, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("GREATER 0 against 1 draws nowhere (left stays white)", sw, 16, 32, 0xffffff);
+	expect("GREATER 0 against 0 draws nowhere (right black)", sw, 48, 32, 0x000000);
+	C(glStencilFunc, GL_LESS, 0, 0xff);
+	C(glColor3f, 1, 0, 0); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);
+	expect("LESS 0 against 1 draws (left red)", sw, 16, 32, 0xff0000);
+	expect("LESS 0 against 0 does not (right black)", sw, 48, 32, 0x000000);
+
+	// Queries
+	C(glStencilFunc, GL_LEQUAL, 3, 0x0f);
+	C(glGetIntegerv, GL_STENCIL_FUNC, out);
+	expect_value("stencil: GL_STENCIL_FUNC", ReadMacInt32(out), GL_LEQUAL);
+	C(glGetIntegerv, GL_STENCIL_REF, out);
+	expect_value("stencil: GL_STENCIL_REF", ReadMacInt32(out), 3);
+	C(glGetIntegerv, GL_STENCIL_VALUE_MASK, out);
+	expect_value("stencil: GL_STENCIL_VALUE_MASK", ReadMacInt32(out), 0x0f);
+	C(glGetIntegerv, GL_STENCIL_WRITEMASK, out);
+	expect_value("stencil: GL_STENCIL_WRITEMASK", ReadMacInt32(out), 0xff);
+	expect_value("stencil: an unknown function is an invalid enum", (C(glStencilFunc, 0x1234, 0, 0xff), C(glGetError)),
+		GL_INVALID_ENUM);
+	expect_value("stencil: an unknown operation is an invalid enum", (C(glStencilOp, GL_INCR, 0x1234, GL_KEEP), C(glGetError)),
+		GL_INVALID_ENUM);
+	expect_value("stencil: glIsEnabled on", C(glIsEnabled, GL_STENCIL_TEST), 1);
+
+	// Test off: the stencil is ignored and the picture is the plain one
+	C(glDisable, GL_STENCIL_TEST);
+	C(glStencilFunc, GL_EQUAL, 0, 0xff);
+	C(glClearColor, 0, 0, 0, 1); C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glColor3f, 1, 1, 1); quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, sctx);
+	C(glGetError);	// The picture goes in at the next call; see the swap notes above
+	expect("stencil: off, the stencil is ignored", sw, 16, 32, 0xffffff);
+	expect("stencil: off, on the right too", sw, 48, 32, 0xffffff);
+	expect_value("stencil: GL_STENCIL_TEST off", (C(glGetIntegerv, GL_STENCIL_TEST, out), ReadMacInt32(out)), 0);
+
+	reset_state();
+	C(aglSetCurrentContext, 0);
+	C(aglDestroyContext, sctx);
+	C(aglDestroyPixelFormat, spix);
 }
 
 static void clear(float r, float g, float b)
@@ -1089,6 +1280,8 @@ int main(int, char **)
 	set_gamma(game_ramp);
 	expect("gamma change: the picture went in before it", win, 32, 20, 0x404040);
 	set_gamma(mac_ramp);
+
+	stencil_tests(ctx);
 
 	C(aglSetCurrentContext, 0);
 	C(aglDestroyContext, ctx);

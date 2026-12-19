@@ -25,10 +25,12 @@
  *  offset happen here. What is left is triangles in pixels, and those go
  *  to the RAVE engine's GPU drawing (rave_gpu.h) as they are.
  *
+ *  The stencil buffer is on the GPU with the depth buffer, per context:
+ *  see rave_gpu::TargetNew.
+ *
  *  Not done yet: lighting, fog, texture coordinate generation, clip
- *  planes, the stencil buffer, display lists, glDrawPixels and glBitmap,
- *  and more than one texture unit. Each is noted once in the log when the
- *  guest asks for it.
+ *  planes, display lists, glDrawPixels and glBitmap, and more than one
+ *  texture unit. Each is noted once in the log when the guest asks for it.
  */
 
 #include "sysdeps.h"
@@ -66,7 +68,10 @@ enum {
 	GL_LINE_WIDTH = 0x0B21, GL_POLYGON_MODE = 0x0B40, GL_CULL_FACE = 0x0B44, GL_CULL_FACE_MODE,
 	GL_FRONT_FACE, GL_LIGHTING = 0x0B50, GL_SHADE_MODEL = 0x0B54, GL_FOG = 0x0B60,
 	GL_DEPTH_RANGE = 0x0B70, GL_DEPTH_TEST, GL_DEPTH_WRITEMASK, GL_DEPTH_CLEAR_VALUE, GL_DEPTH_FUNC,
-	GL_STENCIL_TEST = 0x0B90, GL_MATRIX_MODE = 0x0BA0, GL_VIEWPORT = 0x0BA2,
+	GL_STENCIL_TEST = 0x0B90, GL_STENCIL_CLEAR_VALUE = 0x0B91, GL_STENCIL_FUNC, GL_STENCIL_VALUE_MASK,
+	GL_STENCIL_FAIL, GL_STENCIL_PASS_DEPTH_FAIL, GL_STENCIL_PASS_DEPTH_PASS, GL_STENCIL_REF,
+	GL_STENCIL_WRITEMASK,
+	GL_MATRIX_MODE = 0x0BA0, GL_VIEWPORT = 0x0BA2,
 	GL_MODELVIEW_STACK_DEPTH, GL_PROJECTION_STACK_DEPTH, GL_TEXTURE_STACK_DEPTH,
 	GL_MODELVIEW_MATRIX, GL_PROJECTION_MATRIX, GL_TEXTURE_MATRIX,
 	GL_ALPHA_TEST = 0x0BC0, GL_ALPHA_TEST_FUNC, GL_ALPHA_TEST_REF,
@@ -99,7 +104,8 @@ enum {
 	GL_RGB, GL_RGBA, GL_LUMINANCE, GL_LUMINANCE_ALPHA,
 	GL_POINT = 0x1B00, GL_LINE, GL_FILL,
 	GL_FLAT = 0x1D00, GL_SMOOTH,
-	GL_REPLACE = 0x1E01,
+	GL_KEEP = 0x1E00, GL_REPLACE = 0x1E01, GL_INCR, GL_DECR,
+	GL_INVERT = 0x150A,
 	GL_MODULATE = 0x2100, GL_DECAL,
 	GL_TEXTURE_ENV_MODE = 0x2200, GL_TEXTURE_ENV_COLOR, GL_TEXTURE_ENV = 0x2300,
 	GL_NEAREST = 0x2600, GL_LINEAR,
@@ -305,6 +311,13 @@ struct Attribs {
 	bool color_mask[4] = {true, true, true, true};
 	float clear_color[4] = {0, 0, 0, 0};
 	double clear_depth = 1;
+	bool stencil_test = false;
+	uint32 stencil_func = GL_ALWAYS;
+	int32 stencil_ref = 0;				// Clamped to 0 to 255
+	uint32 stencil_value_mask = 0xffffffff;
+	uint32 stencil_fail = GL_KEEP, stencil_zfail = GL_KEEP, stencil_zpass = GL_KEEP;
+	uint32 stencil_writemask = 0xffffffff;
+	int32 clear_stencil = 0;
 	uint32 draw_buffer = GL_BACK, read_buffer = GL_BACK;
 	uint32 tex_env_mode = GL_MODULATE;
 	float tex_env_color[4] = {0, 0, 0, 0};
@@ -351,6 +364,7 @@ struct Context {
 	void *target = NULL;
 	int w = 0, h = 0;
 	bool sized = false;
+	bool stencil_ok = false;			// The target has stencil bits (see ContextSetSize)
 	uint32 error = GL_NO_ERROR;
 
 	std::vector<Matrix> stacks[3];		// Modelview, projection, texture; back() is current
@@ -711,6 +725,21 @@ uint32 compare_func(uint32 f)
 	return 7;
 }
 
+// glStencilOp's operations in the engine's numbering, or -1 for one that
+// OpenGL 1.1 does not have
+int stencil_op(uint32 o)
+{
+	switch (o) {
+	case GL_KEEP: return rave_gpu::SO_KEEP;
+	case GL_ZERO: return rave_gpu::SO_ZERO;
+	case GL_REPLACE: return rave_gpu::SO_REPLACE;
+	case GL_INCR: return rave_gpu::SO_INCR;
+	case GL_DECR: return rave_gpu::SO_DECR;
+	case GL_INVERT: return rave_gpu::SO_INVERT;
+	}
+	return -1;
+}
+
 // The rectangle drawing is confined to, in the target's pixels (y down)
 void set_scissor(Context *c, rave_gpu::State &s, bool viewport)
 {
@@ -743,6 +772,16 @@ bool make_state(Context *c, rave_gpu::State &s, Env &env)
 		return false;
 	s.z_func = a.depth_test && c->format.depth ? compare_func(a.depth_func) : 0;
 	s.z_write = a.depth_mask;
+	s.stencil_test = a.stencil_test && c->stencil_ok;
+	if (s.stencil_test) {
+		s.stencil_func = (uint8)compare_func(a.stencil_func);
+		s.stencil_mask = (uint8)a.stencil_value_mask;
+		s.stencil_ref = (uint8)a.stencil_ref;	// Not masked: REPLACE stores it whole, and the compare masks it
+		s.stencil_write = (uint8)a.stencil_writemask;
+		s.stencil_fail = (uint8)stencil_op(a.stencil_fail);
+		s.stencil_zfail = (uint8)stencil_op(a.stencil_zfail);
+		s.stencil_zpass = (uint8)stencil_op(a.stencil_zpass);
+	}
 	if (a.blend) {
 		s.src_factor = blend_factor(a.blend_src);
 		s.dst_factor = blend_factor(a.blend_dst);
@@ -1280,8 +1319,6 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 
 void clear(Context *c, uint32 mask)
 {
-	if (mask & GL_STENCIL_BUFFER_BIT)
-		Missing("the stencil buffer");
 	if (mask & GL_ACCUM_BUFFER_BIT)
 		Missing("the accumulation buffer");
 	if (!c->target || c->list_mode == GL_COMPILE)
@@ -1290,7 +1327,11 @@ void clear(Context *c, uint32 mask)
 	const bool any_color = a.color_mask[0] || a.color_mask[1] || a.color_mask[2] || (a.color_mask[3] && c->format.alpha);
 	const bool color = (mask & GL_COLOR_BUFFER_BIT) && any_color;
 	const bool depth = (mask & GL_DEPTH_BUFFER_BIT) && c->format.depth && a.depth_mask;
-	if (!color && !depth)
+	// The stencil clears to its clear value under the write mask
+	const uint8 stencil_wmask = (uint8)a.stencil_writemask;
+	const uint8 stencil_value = (uint8)a.clear_stencil;
+	const bool stencil = (mask & GL_STENCIL_BUFFER_BIT) && c->stencil_ok && stencil_wmask != 0;
+	if (!color && !depth && !stencil)
 		return;
 
 	rave_gpu::State s;
@@ -1299,8 +1340,8 @@ void clear(Context *c, uint32 mask)
 	const bool all_color = a.color_mask[0] && a.color_mask[1] && a.color_mask[2];
 	float argb[4] = {c->format.alpha ? clamp01(a.clear_color[3]) : 1, clamp01(a.clear_color[0]),
 		clamp01(a.clear_color[1]), clamp01(a.clear_color[2])};
-	if (whole && (!color || all_color) && (!depth || a.clear_depth >= 1)) {
-		rave_gpu::Clear(c->target, color, depth, argb);
+	if (whole && (!color || all_color) && (!depth || a.clear_depth >= 1) && (!stencil || stencil_wmask == 0xff)) {
+		rave_gpu::Clear(c->target, color, depth, argb, stencil, stencil_value);
 		return;
 	}
 
@@ -1311,6 +1352,14 @@ void clear(Context *c, uint32 mask)
 	s.dst_factor = rave_gpu::BF_ZERO;
 	s.color_mask_off = color ? (a.color_mask[0] ? 0 : 1) | (a.color_mask[1] ? 0 : 2) | (a.color_mask[2] ? 0 : 4)
 		| (a.color_mask[3] && c->format.alpha ? 0 : 8) : 0xf;
+	if (stencil) {
+		// Always passes, and replaces the stencil value where the write mask allows
+		s.stencil_test = true;
+		s.stencil_func = 7;
+		s.stencil_ref = stencil_value;
+		s.stencil_write = stencil_wmask;
+		s.stencil_fail = s.stencil_zfail = s.stencil_zpass = rave_gpu::SO_REPLACE;
+	}
 	const float z = (float)(a.clear_depth < 0 ? 0 : a.clear_depth > 1 ? 1 : a.clear_depth);
 	rave_gpu::Vertex q[4];
 	memset(q, 0, sizeof(q));
@@ -1334,6 +1383,7 @@ int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 {
 	const Format &f = c->format;
 	const Attribs &a = c->a;
+	const uint32 sbits = c->stencil_ok ? 0xff : 0;		// The stencil bits the target has
 	const int color_bits = f.color == 16 ? 5 : 8;
 	is_color = false;
 	switch (pname) {
@@ -1356,7 +1406,15 @@ int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 	case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: v[0] = color_bits; return 1;
 	case GL_ALPHA_BITS: v[0] = f.alpha; return 1;
 	case GL_DEPTH_BITS: v[0] = f.depth; return 1;
-	case GL_STENCIL_BITS: v[0] = f.stencil; return 1;
+	case GL_STENCIL_BITS: v[0] = c->stencil_ok ? f.stencil : 0; return 1;
+	case GL_STENCIL_CLEAR_VALUE: v[0] = (uint8)a.clear_stencil & sbits; return 1;
+	case GL_STENCIL_FUNC: v[0] = a.stencil_func; return 1;
+	case GL_STENCIL_VALUE_MASK: v[0] = a.stencil_value_mask & sbits; return 1;
+	case GL_STENCIL_REF: v[0] = a.stencil_ref; return 1;
+	case GL_STENCIL_FAIL: v[0] = a.stencil_fail; return 1;
+	case GL_STENCIL_PASS_DEPTH_FAIL: v[0] = a.stencil_zfail; return 1;
+	case GL_STENCIL_PASS_DEPTH_PASS: v[0] = a.stencil_zpass; return 1;
+	case GL_STENCIL_WRITEMASK: v[0] = a.stencil_writemask & sbits; return 1;
 	case GL_ACCUM_RED_BITS: case GL_ACCUM_GREEN_BITS: case GL_ACCUM_BLUE_BITS: case GL_ACCUM_ALPHA_BITS:
 		v[0] = 0; return 1;
 	case GL_AUX_BUFFERS: v[0] = 0; return 1;
@@ -1472,6 +1530,7 @@ void set_enabled(Context *c, uint32 cap, bool on)
 		a.enabled.erase(cap);
 	switch (cap) {
 	case GL_DEPTH_TEST: a.depth_test = on; break;
+	case GL_STENCIL_TEST: a.stencil_test = on; break;
 	case GL_BLEND: a.blend = on; break;
 	case GL_ALPHA_TEST: a.alpha_test = on; break;
 	case GL_CULL_FACE: a.cull = on; break;
@@ -1485,7 +1544,6 @@ void set_enabled(Context *c, uint32 cap, bool on)
 			break;
 		if (cap == GL_LIGHTING) Missing("lighting");
 		else if (cap == GL_FOG) Missing("fog");
-		else if (cap == GL_STENCIL_TEST) Missing("the stencil buffer");
 		else if (cap == GL_TEXTURE_1D) Missing("1D textures");
 		else if (cap >= GL_TEXTURE_GEN_S && cap <= GL_TEXTURE_GEN_Q) Missing("texture coordinate generation");
 		else if (cap >= GL_CLIP_PLANE0 && cap < GL_CLIP_PLANE0 + 6) Missing("clip planes");
@@ -1753,11 +1811,14 @@ bool ContextSetSize(Context *c, int w, int h)
 		rave_gpu::TargetDelete(c->target);
 	c->w = w;
 	c->h = h;
-	c->target = rave_gpu::TargetNew(w, h);
+	c->stencil_ok = false;
+	c->target = rave_gpu::TargetNew(w, h, c->format.stencil != 0);
 	if (!c->target) {
 		Missing("drawing without a GPU");
 		return false;
 	}
+	// The stencil bits are there only if the target could have them
+	c->stencil_ok = c->format.stencil != 0 && rave_gpu::TargetHasStencil(c->target);
 	// Black, as a new drawable is; alpha one where there is no alpha
 	const float black[4] = {1, 0, 0, 0};
 	rave_gpu::Clear(c->target, true, true, black);
@@ -2097,6 +2158,30 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glDepthMask:
 		st.depth_mask = (a[0].u & 0xff) != 0;
 		return 0;
+	case F_glStencilFunc: {
+		const uint32 func = a[0].u;
+		if (func < GL_NEVER || func > GL_ALWAYS) {
+			set_error(c, GL_INVALID_ENUM);
+			return 0;
+		}
+		const int32 ref = (int32)a[1].u;
+		st.stencil_func = func;
+		st.stencil_ref = ref < 0 ? 0 : ref > 255 ? 255 : ref;
+		st.stencil_value_mask = a[2].u;
+		return 0;
+	}
+	case F_glStencilOp:
+		if (stencil_op(a[0].u) < 0 || stencil_op(a[1].u) < 0 || stencil_op(a[2].u) < 0) {
+			set_error(c, GL_INVALID_ENUM);
+			return 0;
+		}
+		st.stencil_fail = a[0].u;
+		st.stencil_zfail = a[1].u;
+		st.stencil_zpass = a[2].u;
+		return 0;
+	case F_glStencilMask:
+		st.stencil_writemask = a[0].u;
+		return 0;
 	case F_glBlendFunc:
 		st.blend_src = a[0].u;
 		st.blend_dst = a[1].u;
@@ -2145,7 +2230,10 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glClearDepth:
 		st.clear_depth = a[0].d;
 		return 0;
-	case F_glClearStencil: case F_glClearAccum: case F_glClearIndex:
+	case F_glClearStencil:
+		st.clear_stencil = (int32)a[0].u;
+		return 0;
+	case F_glClearAccum: case F_glClearIndex:
 		return 0;
 	case F_glClear:
 		clear(c, a[0].u);
@@ -2396,7 +2484,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glLightModelf: case F_glLightModelfv: case F_glLightModeli: case F_glLightModeliv:
 	case F_glMaterialf: case F_glMaterialfv: case F_glMateriali: case F_glMaterialiv: case F_glColorMaterial:
 	case F_glTexGend: case F_glTexGendv: case F_glTexGenf: case F_glTexGenfv: case F_glTexGeni: case F_glTexGeniv:
-	case F_glClipPlane: case F_glStencilFunc: case F_glStencilMask: case F_glStencilOp:
+	case F_glClipPlane:
 	case F_glLineStipple: case F_glPolygonStipple: case F_glLogicOp: case F_glIndexMask:
 	case F_glPixelTransferf: case F_glPixelTransferi: case F_glPixelZoom:
 	case F_glPixelMapfv: case F_glPixelMapuiv: case F_glPixelMapusv:
