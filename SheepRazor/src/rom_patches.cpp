@@ -1625,6 +1625,13 @@ static bool patch_68k_pk(void)
 	for (int i = 0; i < 7; i++)
 		*wp++ = htons(M68K_NOP);
 
+	// PowerOff() ends the emulator, as patch_68k does. Without it, Shut Down
+	// ran the ROM's own power-off, Egret answered noErr, and the Finder showed
+	// "error type 10" and waited. Restart, which halted in KCall 3 (VMDispatch
+	// 0x13) without it, boots again with it; the path between is not traced.
+	wp = (uint16 *)(ROMBaseHost + find_rom_trap(0xa05b));	// PowerOff()
+	*wp = htons(M68K_EMUL_RETURN);
+
 	// Disable Egret Manager (_EgretDispatch answers noErr): there is no Cuda.
 	// Unlike patch_68k's answer, this one also runs the request's completion
 	// routine, as the real one does: the .BCScreen driver of these ROMs

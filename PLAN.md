@@ -1130,6 +1130,13 @@ The disk images, results and test scripts are outside the repository.
   the CPU loop runs, so it waited out a WaitNextEvent sleep. Fixed there
   (blue returns when `InterruptFlags` is set); button up now 5 to 14 ms.
   idlewait made no difference. Not yet checked on other ROM builds.
+- 2026-12-19, Shut Down and Restart on 9.2.2 (window mode, jit false): Shut Down
+  showed "error type 10" and hung; Restart halted with KCall 3 (VMDispatch
+  0x13) in the emulator context. The PowerOff trap (0xa05b) was not patched
+  on this kernel's path (`patch_68k_pk`, rom_patches.cpp). With it ended by
+  EMUL_RETURN as `patch_68k` does, Shut Down exits and Restart boots again.
+  The 0x13 call's meaning is not known. Not checked: the exit status, and
+  the disk after a Shut Down.
 
 Goal: boot Mac OS 9.1 to 9.2.2 from the NewWorld "Mac OS ROM" file,
 with a host PseudoKernel (PK) in place of the ROM's NanoKernel, as
