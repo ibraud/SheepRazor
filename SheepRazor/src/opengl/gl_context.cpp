@@ -27,13 +27,17 @@
  *  engine's GPU drawing (rave_gpu.h) as they are. Raster images (glDrawPixels,
  *  glBitmap) are textures drawn as rectangles there.
  *
+ *  Display lists keep the calls made between glNewList and glEndList. A
+ *  call that reads guest memory has its data copied when it is recorded,
+ *  and a list runs with those copies in place of the guest's memory.
+ *
  *  The stencil buffer is on the GPU with the depth buffer, per context:
  *  see rave_gpu::TargetNew.
  *
- *  Not done yet: lighting, display lists, colour-index and luminance images
- *  and pixel transfer maps for glDrawPixels (and the other formats and packed
- *  types it does not read), and more than one texture unit. Each is noted
- *  once in the log when the guest asks for it.
+ *  Not done yet: lighting, colour-index and luminance images and pixel
+ *  transfer maps for glDrawPixels (and the other formats and packed types it
+ *  does not read), and more than one texture unit. Each is noted once in the
+ *  log when the guest asks for it.
  */
 
 #include "sysdeps.h"
@@ -46,6 +50,7 @@
 #include <math.h>
 #include <string.h>
 #include <map>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -107,7 +112,7 @@ enum {
 	GL_TEXTURE_WIDTH = 0x1000, GL_TEXTURE_HEIGHT, GL_TEXTURE_INTERNAL_FORMAT = 0x1003,
 	GL_TEXTURE_BORDER_COLOR, GL_TEXTURE_BORDER,
 	GL_BYTE = 0x1400, GL_UNSIGNED_BYTE, GL_SHORT, GL_UNSIGNED_SHORT, GL_INT, GL_UNSIGNED_INT, GL_FLOAT,
-	GL_DOUBLE = 0x140A,
+	GL_DOUBLE = 0x140A, GL_2_BYTES = 0x1407, GL_3_BYTES, GL_4_BYTES,
 	GL_MODELVIEW = 0x1700, GL_PROJECTION, GL_TEXTURE,
 	GL_COLOR_INDEX = 0x1900, GL_STENCIL_INDEX, GL_DEPTH_COMPONENT, GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA,
 	GL_RGB, GL_RGBA, GL_LUMINANCE, GL_LUMINANCE_ALPHA,
@@ -161,16 +166,50 @@ const char *const names[] = {
 #undef GL_FUNCTION
 };
 
+// How many arguments each call takes
+const int nargs[] = {
+#define GL_FUNCTION(n, name, ret, args) (int)(sizeof(args) - 1),
+#include "gl_functions.inc"
+#undef GL_FUNCTION
+};
+
 
 // --- Guest memory ---
 
-// Whether the guest's pointer is to its RAM
+// The copies a display list keeps of the guest memory its calls read. While
+// the list runs, the addresses from BLOB_BASE up to BLOB_BASE + blob_size
+// are its copies: blob_data holds them. Outside a list blob_data is NULL,
+// and no address is one of them.
+const uint32 BLOB_BASE = 0xf0000000;
+uint8 *blob_data = NULL;
+uint32 blob_size = 0;
+
+inline bool in_blob(uint32 addr, uint32 size)
+{
+	return blob_data && addr >= BLOB_BASE && addr - BLOB_BASE < blob_size && size <= blob_size - (addr - BLOB_BASE);
+}
+
+// Whether the guest's range is in its RAM
+inline bool in_ram(uint32 addr, uint32 size)
+{
+	return addr >= RAMBase && addr - RAMBase < RAMSize && size <= RAMSize - (addr - RAMBase);
+}
+
+// Whether the guest's pointer is to its RAM, or to a copy in a running list
 bool readable(uint32 addr, uint32 size)
 {
-	if (addr >= RAMBase && addr - RAMBase < RAMSize && size <= RAMSize - (addr - RAMBase))
+	if (in_ram(addr, size) || in_blob(addr, size))
 		return true;
 	Missing("pointers outside RAM");
 	return false;
+}
+
+// The host address of guest memory the caller has checked with readable()
+uint8 *host_addr(uint32 addr)
+{
+	if (in_blob(addr, 0))
+		return blob_data + (addr - BLOB_BASE);
+	return Mac2HostAddr(addr);
 }
 
 inline uint32 be16(const uint8 *p) { return (uint32)p[0] << 8 | p[1]; }
@@ -307,12 +346,6 @@ struct Texture {
 
 }	// namespace
 
-struct Shared {
-	std::map<uint32, Texture> textures;	// Name 0 is the default texture
-	uint32 next_texture = 1, next_list = 1;
-	std::set<Context *> contexts;
-};
-
 namespace {
 
 // A vertex after transformation
@@ -434,7 +467,31 @@ struct Immediate {
 };
 Immediate immediate[F_COUNT];
 
+// A display list: its calls, the arguments of each, the client state that
+// the array calls take, and the copies of the guest memory they read
+struct Command {
+	int f;
+	uint32 first;		// Its arguments start here in DisplayList::args
+	int snap;			// -1, or the index of its client state in DisplayList::snaps
+};
+struct DisplayList {
+	std::vector<Command> cmds;
+	std::vector<Arg> args;
+	std::vector<ClientAttribs> snaps;
+	std::vector<uint8> blob;
+};
+
 }	// namespace
+
+// What an application's contexts share: textures, and the names of
+// textures and display lists
+struct Shared {
+	std::map<uint32, Texture> textures;	// Name 0 is the default texture
+	uint32 next_texture = 1, next_list = 1;
+	std::map<uint32, std::shared_ptr<DisplayList> > lists;	// Made by glNewList
+	std::set<uint32> reserved_lists;						// Named by glGenLists, not yet made
+	std::set<Context *> contexts;
+};
 
 struct Context {
 	Shared *shared;
@@ -466,7 +523,10 @@ struct Context {
 	uint32 prim_mode = 0;
 	std::vector<Vtx> prim;
 
-	uint32 list_mode = 0;				// Compiling a display list
+	uint32 list_mode = 0;				// GL_COMPILE or GL_COMPILE_AND_EXECUTE while a list is made, else 0
+	std::shared_ptr<DisplayList> compiling;
+	uint32 list_base = 0;
+	int list_depth = 0;					// Lists running inside each other
 
 	// Scratch
 	std::vector<rave_gpu::Vertex> out;
@@ -523,7 +583,7 @@ bool read_matrix(uint32 addr, bool dbl, Matrix &m)
 {
 	if (!readable(addr, dbl ? 128 : 64))
 		return false;
-	const uint8 *p = Mac2HostAddr(addr);
+	const uint8 *p = host_addr(addr);
 	for (int i = 0; i < 16; i++)
 		m.m[i] = dbl ? (float)bed(p + 8 * i) : bef(p + 4 * i);
 	for (int i = 0; i < 16; i += 4)
@@ -608,7 +668,7 @@ bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 		Missing("GL_UNPACK_SWAP_BYTES");
 
 	out.resize(w * h);
-	const uint8 *src = Mac2HostAddr(start);
+	const uint8 *src = host_addr(start);
 	for (int y = 0; y < h; y++) {
 		const uint8 *p = src + y * row_bytes;
 		for (int x = 0; x < w; x++, p += group) {
@@ -1033,7 +1093,7 @@ bool read_array(const ArrayPtr &p, int i, float *out, bool normalize)
 	const uint32 addr = p.ptr + (uint32)i * p.step();
 	if (size == 0 || !readable(addr, p.size * size))
 		return false;
-	const uint8 *src = Mac2HostAddr(addr);
+	const uint8 *src = host_addr(addr);
 	if (p.type == GL_FLOAT)
 		for (int k = 0; k < p.size; k++)
 			out[k] = bef(src + 4 * k);
@@ -1857,7 +1917,7 @@ void tex_gen(Context *c, int f, const Arg *a)
 	if (vec) {
 		if (a[2].u == 0 || !readable(a[2].u, n * (dbl ? 8 : 4)))
 			return;
-		const uint8 *p = Mac2HostAddr(a[2].u);
+		const uint8 *p = host_addr(a[2].u);
 		for (int i = 0; i < n; i++)
 			v[i] = dbl ? bed(p + 8 * i) : integer ? (double)(int32)be32(p + 4 * i) : (double)bef(p + 4 * i);
 	} else
@@ -1980,7 +2040,7 @@ int immediate_values(const Immediate &im, const Arg *a, float *v)
 		const int size = type_size(im.type);
 		if (addr == 0 || !readable(addr, im.count * size))
 			return 0;
-		const uint8 *p = Mac2HostAddr(addr);
+		const uint8 *p = host_addr(addr);
 		for (int i = 0; i < im.count; i++)
 			v[i] = read_value(p + i * size, im.type, normalize);
 		return im.count;
@@ -2064,9 +2124,326 @@ bool not_listed(int f)
 	case F_glGetTexParameteriv: case F_glGetTexEnvfv: case F_glGetTexEnviv: case F_glGetTexLevelParameteriv:
 	case F_glGetTexLevelParameterfv: case F_glGetPointerv: case F_glPushClientAttrib: case F_glPopClientAttrib:
 	case F_glLockArraysEXT: case F_glUnlockArraysEXT:
+	case F_glGetClipPlane: case F_glGetLightfv: case F_glGetLightiv: case F_glGetMapdv: case F_glGetMapfv:
+	case F_glGetMapiv: case F_glGetMaterialfv: case F_glGetMaterialiv: case F_glGetPixelMapfv:
+	case F_glGetPixelMapuiv: case F_glGetPixelMapusv: case F_glGetPolygonStipple: case F_glGetTexGendv:
+	case F_glGetTexGenfv: case F_glGetTexGeniv: case F_glGetTexImage: case F_glFeedbackBuffer:
+	case F_glSelectBuffer: case F_glRenderMode:
 		return true;
 	}
 	return false;
+}
+
+
+// --- Display lists: recording ---
+
+const int MAX_LIST_DEPTH = 64;						// glCallList inside glCallList, as GL_MAX_LIST_NESTING
+const uint64 COPY_LIMIT = 16u << 20;				// Bytes in one copy of guest memory
+const uint64 BLOB_LIMIT = 64u << 20;				// Bytes of copies in one list
+
+// Bytes per name in glCallLists, for its type; 0 if the type is not one
+int name_size(uint32 type)
+{
+	switch (type) {
+	case GL_BYTE: case GL_UNSIGNED_BYTE: return 1;
+	case GL_SHORT: case GL_UNSIGNED_SHORT: return 2;
+	case GL_INT: case GL_UNSIGNED_INT: case GL_FLOAT: return 4;
+	case GL_2_BYTES: return 2;
+	case GL_3_BYTES: return 3;
+	case GL_4_BYTES: return 4;
+	}
+	return 0;
+}
+
+// The bytes a pixel image takes from its address, skips included; 0 if it
+// is not an image we read. Matches unpack_image's reads.
+uint64 image_extent(const ClientAttribs &ca, int w, int h, uint32 format, uint32 type)
+{
+	const int n = format_components(format);
+	const int size = type_size(type);
+	if (n == 0 || size == 0 || type == GL_DOUBLE || w <= 0 || h <= 0)
+		return 0;
+	if (ca.unpack_skip_rows < 0 || ca.unpack_skip_pixels < 0)
+		return 0;
+	const int row_length = ca.unpack_row_length > 0 ? ca.unpack_row_length : w;
+	const int group = n * size;
+	const int align = ca.unpack_alignment;
+	uint32 row_bytes = row_length * group;
+	if (size < align)
+		row_bytes = (row_bytes + align - 1) / align * align;
+	return (uint64)ca.unpack_skip_rows * row_bytes + (uint64)ca.unpack_skip_pixels * group
+		+ (uint64)(h - 1) * row_bytes + (uint64)w * group;
+}
+
+// A copy of size bytes of guest memory at addr, kept by the list: the
+// address they have while it runs. 0 if they cannot be copied.
+uint32 copy_guest(DisplayList &L, uint32 addr, uint64 size)
+{
+	if (size == 0 || size > COPY_LIMIT || L.blob.size() + size > BLOB_LIMIT || !in_ram(addr, (uint32)size))
+		return 0;
+	const uint32 at = (uint32)L.blob.size();
+	const uint8 *src = Mac2HostAddr(addr);
+	L.blob.insert(L.blob.end(), src, src + size);
+	return BLOB_BASE + at;
+}
+
+// Keeps the array data of elements lo to hi (inclusive) of the enabled
+// arrays, with the client state that says where they are
+void snapshot_arrays(Context *c, DisplayList &L, Command &cmd, uint32 lo, uint32 hi)
+{
+	ClientAttribs s = c->ca;
+	ArrayPtr *arrays[4] = {&s.vertex, &s.color, &s.texcoord, &s.normal};
+	for (int k = 0; k < 4; k++) {
+		ArrayPtr &p = *arrays[k];
+		const uint32 size = type_size(p.type) * p.size;
+		if (!p.on || size == 0)
+			continue;
+		const uint32 step = p.step();
+		const uint64 span = (uint64)(hi - lo) * step + size;
+		const uint32 at = copy_guest(L, p.ptr + lo * step, span);
+		if (at)
+			p.ptr = at - lo * step;		// Element i is at p.ptr + i * step, as before
+	}
+	cmd.snap = (int)L.snaps.size();
+	L.snaps.push_back(s);
+}
+
+// Records one call of the list being made. Calls that read guest memory
+// get copies of what they read.
+void record(Context *c, int f, const Arg *a)
+{
+	DisplayList &L = *c->compiling;
+	Command cmd;
+	cmd.f = f;
+	cmd.first = (uint32)L.args.size();
+	cmd.snap = -1;
+	for (int i = 0; i < nargs[f]; i++)
+		L.args.push_back(a[i]);
+	Arg *x = L.args.data() + cmd.first;	// Used before the next push_back only
+
+	const Immediate &im = immediate[f];
+	if (im.what != IM_NONE && im.what != IM_RASTERPOS && im.vector) {
+		const int i = im.what == IM_MULTITEXCOORD ? 1 : 0;
+		if (a[i].u)
+			if (uint32 at = copy_guest(L, a[i].u, (uint64)im.count * type_size(im.type)))
+				x[i].u = at;
+	}
+
+	switch (f) {
+	case F_glLoadMatrixf: case F_glMultMatrixf:
+		if (a[0].u)
+			if (uint32 at = copy_guest(L, a[0].u, 64))
+				x[0].u = at;
+		break;
+	case F_glLoadMatrixd: case F_glMultMatrixd:
+		if (a[0].u)
+			if (uint32 at = copy_guest(L, a[0].u, 128))
+				x[0].u = at;
+		break;
+	case F_glTexParameterfv: case F_glTexParameteriv:
+		if (a[2].u && a[1].u != GL_TEXTURE_BORDER_COLOR)
+			if (uint32 at = copy_guest(L, a[2].u, 4))
+				x[2].u = at;
+		break;
+	case F_glTexEnvfv: case F_glTexEnviv:
+		if (a[2].u)
+			if (uint32 at = copy_guest(L, a[2].u, 16))
+				x[2].u = at;
+		break;
+	case F_glTexGenfv: case F_glTexGeniv: case F_glTexGendv: {
+		// As tex_gen reads them: one value for the mode, four for a plane
+		const int n = a[1].u == GL_TEXTURE_GEN_MODE ? 1 : 4;
+		if (a[2].u)
+			if (uint32 at = copy_guest(L, a[2].u, (uint64)n * (f == F_glTexGendv ? 8 : 4)))
+				x[2].u = at;
+		break;
+	}
+	case F_glClipPlane:
+		if (a[1].u)
+			if (uint32 at = copy_guest(L, a[1].u, 32))
+				x[1].u = at;
+		break;
+	case F_glFogfv: case F_glFogiv:
+		if (a[1].u)
+			if (uint32 at = copy_guest(L, a[1].u, a[0].u == GL_FOG_COLOR ? 16 : 4))
+				x[1].u = at;
+		break;
+	case F_glCallLists: {
+		const int size = name_size(a[1].u);
+		const int32 n = (int32)a[0].u;
+		if (n > 0 && size > 0 && a[2].u)
+			if (uint32 at = copy_guest(L, a[2].u, (uint64)n * size))
+				x[2].u = at;
+		break;
+	}
+	case F_glDrawElements: {
+		const int32 count = (int32)a[1].u;
+		const uint32 type = a[2].u;
+		const int size = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
+		if (count <= 0 || size == 0 || a[3].u == 0 || (uint64)count * size > COPY_LIMIT || !in_ram(a[3].u, count * size))
+			break;
+		const uint8 *p = Mac2HostAddr(a[3].u);
+		uint32 lo = 0xffffffff, hi = 0;
+		for (int i = 0; i < count; i++) {
+			const uint32 index = size == 1 ? p[i] : size == 2 ? be16(p + 2 * i) : be32(p + 4 * i);
+			if (index < lo) lo = index;
+			if (index > hi) hi = index;
+		}
+		const uint32 at = copy_guest(L, a[3].u, (uint64)count * size);
+		if (!at)
+			break;
+		x[3].u = at;
+		if (hi - lo < 0x100000)
+			snapshot_arrays(c, L, cmd, lo, hi);
+		break;
+	}
+	case F_glDrawArrays: {
+		const int32 first = (int32)a[1].u, count = (int32)a[2].u;
+		if (count > 0 && first >= 0)
+			snapshot_arrays(c, L, cmd, first, first + count - 1);
+		break;
+	}
+	case F_glArrayElement: {
+		const int32 i = (int32)a[0].u;
+		if (i >= 0)
+			snapshot_arrays(c, L, cmd, i, i);
+		break;
+	}
+	case F_glTexImage2D: case F_glTexSubImage2D: {
+		// Width and height are 3 and 4 for glTexImage2D, 4 and 5 for glTexSubImage2D
+		const int w = (int32)a[f == F_glTexImage2D ? 3 : 4].u, h = (int32)a[f == F_glTexImage2D ? 4 : 5].u;
+		if (a[8].u == 0)
+			break;
+		const uint64 extent = image_extent(c->ca, w, h, a[6].u, a[7].u);
+		if (uint32 at = copy_guest(L, a[8].u, extent)) {
+			x[8].u = at;
+			cmd.snap = (int)L.snaps.size();
+			L.snaps.push_back(c->ca);
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	L.cmds.push_back(cmd);
+}
+
+
+// --- Display lists: running ---
+
+// Runs the calls of a list, with its copies in place of the guest memory
+void run_list(Context *c, const DisplayList &L)
+{
+	if (c->list_depth >= MAX_LIST_DEPTH) {
+		Note("display lists nested more than %d deep", MAX_LIST_DEPTH);
+		return;
+	}
+	uint8 *const saved_data = blob_data;
+	const uint32 saved_size = blob_size;
+	const uint32 saved_mode = c->list_mode;
+	blob_data = const_cast<uint8 *>(L.blob.data());
+	blob_size = (uint32)L.blob.size();
+	c->list_mode = 0;					// Running is not making
+	c->list_depth++;
+	for (size_t i = 0; i < L.cmds.size(); i++) {
+		const Command &cmd = L.cmds[i];
+		const Arg *a = L.args.data() + cmd.first;
+		if (cmd.snap < 0) {
+			ContextCall(c, cmd.f, a);
+			continue;
+		}
+		// The client state the array calls took when the list was made. Locking
+		// only keeps transformed positions, so it is off for these.
+		const ClientAttribs saved_ca = c->ca;
+		const int saved_lock = c->lock_count;
+		c->ca = L.snaps[cmd.snap];
+		c->lock_count = 0;
+		ContextCall(c, cmd.f, a);
+		c->ca = saved_ca;
+		c->lock_count = saved_lock;
+	}
+	c->list_depth--;
+	c->list_mode = saved_mode;
+	blob_data = saved_data;
+	blob_size = saved_size;
+}
+
+void call_list(Context *c, uint32 name)
+{
+	const std::map<uint32, std::shared_ptr<DisplayList> >::iterator it = c->shared->lists.find(name);
+	if (it == c->shared->lists.end())
+		return;
+	const std::shared_ptr<DisplayList> keep = it->second;	// Kept whatever the list does to the table
+	run_list(c, *keep);
+}
+
+void call_lists(Context *c, const Arg *a)
+{
+	const int32 n = (int32)a[0].u;
+	const uint32 type = a[1].u, addr = a[2].u;
+	const int size = name_size(type);
+	if (size == 0) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	if (n < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+	if (n == 0)
+		return;
+	if ((uint64)n * size > COPY_LIMIT) {
+		Note("glCallLists with %d names", n);
+		return;
+	}
+	if (!readable(addr, n * size))
+		return;
+	// The names are read first: a list may change the memory they are in
+	std::vector<uint32> names(n);
+	const uint8 *p = host_addr(addr);
+	for (int i = 0; i < n; i++) {
+		const uint8 *q = p + i * size;
+		uint32 v = 0;
+		switch (type) {
+		case GL_BYTE: v = (int8)q[0]; break;
+		case GL_UNSIGNED_BYTE: v = q[0]; break;
+		case GL_SHORT: v = (int16)be16(q); break;
+		case GL_UNSIGNED_SHORT: v = be16(q); break;
+		case GL_INT: case GL_UNSIGNED_INT: v = be32(q); break;
+		case GL_FLOAT: v = (uint32)(int32)bef(q); break;
+		case GL_2_BYTES: v = be16(q); break;
+		case GL_3_BYTES: v = (uint32)q[0] << 16 | q[1] << 8 | q[2]; break;
+		case GL_4_BYTES: v = be32(q); break;
+		}
+		names[i] = c->list_base + v;
+	}
+	for (int i = 0; i < n; i++)
+		call_list(c, names[i]);
+}
+
+// glGenLists: range names not yet used, from next_list on
+uint32 gen_lists(Context *c, int32 range)
+{
+	if (range < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return 0;
+	}
+	if (range == 0)
+		return 0;
+	Shared *s = c->shared;
+	for (uint32 base = s->next_list, tries = 0; tries < 0x100000; base++, tries++) {
+		bool unused = true;
+		for (int32 k = 0; k < range && unused; k++)
+			unused = !s->lists.count(base + k) && !s->reserved_lists.count(base + k);
+		if (!unused)
+			continue;
+		for (int32 k = 0; k < range; k++)
+			s->reserved_lists.insert(base + k);
+		s->next_list = base + range;
+		return base;
+	}
+	set_error(c, GL_OUT_OF_MEMORY);
+	return 0;
 }
 
 
@@ -2092,7 +2469,7 @@ void read_pixels(Context *c, const Arg *a)
 	const uint32 start = dst + c->ca.pack_skip_rows * row_bytes + c->ca.pack_skip_pixels * n;
 	if (!readable(start, (h - 1) * row_bytes + w * n))
 		return;
-	uint8 *out = Mac2HostAddr(start);
+	uint8 *out = host_addr(start);
 	for (int j = 0; j < h; j++) {
 		const int gy = y + j;
 		uint8 *p = out + j * row_bytes;
@@ -2399,8 +2776,13 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 {
 	if (f < 0 || f >= F_COUNT)
 		return 0;
-	if (c->list_mode == GL_COMPILE && !not_listed(f) && f != F_glNewList)
-		return 0;
+	// A call made while a list is made is kept in it. Under GL_COMPILE it
+	// does nothing else; under GL_COMPILE_AND_EXECUTE it goes on to run.
+	if (c->list_mode && !not_listed(f) && f != F_glNewList) {
+		record(c, f, a);
+		if (c->list_mode == GL_COMPILE)
+			return 0;
+	}
 
 	if (immediate[f].what != IM_NONE) {
 		call_immediate(c, f, a);
@@ -2508,7 +2890,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		}
 		if (count <= 0 || !readable(indices, count * size))
 			return 0;
-		const uint8 *p = Mac2HostAddr(indices);
+		const uint8 *p = host_addr(indices);
 		std::vector<uint32> &idx = c->indices;
 		idx.resize(count);
 		uint32 lo = 0xffffffff, hi = 0;
@@ -2698,7 +3080,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		}
 		if (!readable(a[1].u, 32))
 			return 0;
-		const uint8 *src = Mac2HostAddr(a[1].u);
+		const uint8 *src = host_addr(a[1].u);
 		double eq[4];
 		for (int k = 0; k < 4; k++)
 			eq[k] = bed(src + 8 * k);
@@ -2787,7 +3169,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		const int n = colour ? 4 : 1;
 		if (a[1].u == 0 || !readable(a[1].u, 4 * n))
 			return 0;
-		const uint8 *p = Mac2HostAddr(a[1].u);
+		const uint8 *p = host_addr(a[1].u);
 		const uint32 type = f == F_glFogfv ? GL_FLOAT : GL_INT;
 		float v[4];
 		for (int i = 0; i < n; i++)
@@ -2908,7 +3290,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glTexParameterfv: case F_glTexParameteriv:
 		if (a[1].u == GL_TEXTURE_BORDER_COLOR || a[2].u == 0 || !readable(a[2].u, 4))
 			return 0;
-		tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterfv ? bef(Mac2HostAddr(a[2].u)) : (float)(int32)ReadMacInt32(a[2].u));
+		tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterfv ? bef(host_addr(a[2].u)) : (float)(int32)ReadMacInt32(a[2].u));
 		return 0;
 	case F_glGetTexParameterfv: case F_glGetTexParameteriv: {
 		const Texture &t = bound_texture(c);
@@ -2965,7 +3347,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glTexEnvfv: case F_glTexEnviv: {
 		if (a[0].u != GL_TEXTURE_ENV || a[2].u == 0 || !readable(a[2].u, 16))
 			return 0;
-		const uint8 *p = Mac2HostAddr(a[2].u);
+		const uint8 *p = host_addr(a[2].u);
 		if (a[1].u == GL_TEXTURE_ENV_MODE)
 			st.tex_env_mode = f == F_glTexEnvfv ? (uint32)bef(p) : be32(p);
 		else if (a[1].u == GL_TEXTURE_ENV_COLOR)
@@ -3056,28 +3438,59 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		}
 		return 0;
 
-	// Display lists: names only
-	case F_glGenLists: {
-		const int n = (int32)a[0].u;
-		if (n <= 0)
+	// Display lists
+	case F_glGenLists:
+		return gen_lists(c, (int32)a[0].u);
+	case F_glNewList: {
+		if (c->list_mode || c->in_begin) {
+			set_error(c, GL_INVALID_OPERATION);
 			return 0;
-		const uint32 first = c->shared->next_list;
-		c->shared->next_list += n;
-		return first;
-	}
-	case F_glNewList:
-		Missing("display lists");
+		}
+		if (a[0].u == 0) {
+			set_error(c, GL_INVALID_VALUE);
+			return 0;
+		}
+		if (a[1].u != GL_COMPILE && a[1].u != GL_COMPILE_AND_EXECUTE) {
+			set_error(c, GL_INVALID_ENUM);
+			return 0;
+		}
+		// A list being made is in the table at once, and so is a list it
+		// replaces: the old one stays for the calls still running it
+		c->compiling = std::make_shared<DisplayList>();
+		c->shared->lists[a[0].u] = c->compiling;
 		c->list_mode = a[1].u;
 		return 0;
+	}
 	case F_glEndList:
+		if (!c->list_mode) {
+			set_error(c, GL_INVALID_OPERATION);
+			return 0;
+		}
 		c->list_mode = 0;
+		c->compiling.reset();
 		return 0;
-	case F_glCallList: case F_glCallLists:
-		Missing("display lists");
+	case F_glCallList:
+		call_list(c, a[0].u);
+		return 0;
+	case F_glCallLists:
+		call_lists(c, a);
 		return 0;
 	case F_glIsList:
-		return a[0].u && a[0].u < c->shared->next_list ? GL_TRUE : GL_FALSE;
-	case F_glDeleteLists: case F_glListBase:
+		return c->shared->lists.count(a[0].u) ? GL_TRUE : GL_FALSE;
+	case F_glDeleteLists: {
+		const int32 range = (int32)a[1].u;
+		if (range < 0) {
+			set_error(c, GL_INVALID_VALUE);
+			return 0;
+		}
+		for (int32 k = 0; k < range; k++) {
+			c->shared->lists.erase(a[0].u + k);
+			c->shared->reserved_lists.erase(a[0].u + k);
+		}
+		return 0;
+	}
+	case F_glListBase:
+		c->list_base = a[0].u;
 		return 0;
 
 	case F_glReadPixels:
