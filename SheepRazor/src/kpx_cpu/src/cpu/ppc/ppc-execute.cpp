@@ -2076,10 +2076,20 @@ static inline void msum_sse2_mbm(const powerpc_vr &a, const powerpc_vr &b, const
 	_mm_storeu_si128((__m128i *)d.w, s);
 }
 
+// vmsumshm: signed halfwords. Each word is the pair sum pmaddwd gives;
+// its one overflow (both products 2^30) wraps as the modular sum does.
+static inline void msum_sse2_shm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.h), vb = _mm_loadu_si128((const __m128i *)b.h);
+	const __m128i s = _mm_add_epi32(_mm_madd_epi16(va, vb), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
 // Which SSE2 routine a mixed-arithmetic instantiation uses: 0 for none
 template< class VD, class VA, class VB > struct msum_sse2_kind { enum { value = 0 }; };
 template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V16QI, operand_vB_V16QI> { enum { value = 1 }; };
 template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<uint8>> { enum { value = 2 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V8HI_SAT<int16>, operand_vB_V8HI_SAT<int16>> { enum { value = 3 }; };
 #endif
 
 /**
@@ -2115,7 +2125,8 @@ void powerpc_cpu::execute_vector_arith_mixed(uint32 opcode)
 	if (sse2 != 0) {
 		switch (sse2) {
 		case 1: msum_sse2_ubm(vA, vB, vC, vD); break;
-		default: msum_sse2_mbm(vA, vB, vC, vD); break;
+		case 2: msum_sse2_mbm(vA, vB, vC, vD); break;
+		default: msum_sse2_shm(vA, vB, vC, vD); break;
 		}
 		increment_pc(4);
 		return;
