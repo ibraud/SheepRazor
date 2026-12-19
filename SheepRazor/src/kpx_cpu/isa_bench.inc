@@ -413,6 +413,15 @@ public:
 		add_op("op-vcfsx", false, false, vcfsx);
 		add_op("op-vctsxs", false, false, vctsxs);
 		add_op("op-vcmpbfp", false, false, vcmpbfp);
+		// vsubfp, vmaxfp, vminfp, vrfin and vrfiz: the lane-wise FP helpers
+		g_vx vsubfp = { 74 }, vmaxfp = { 1034 }, vminfp = { 1098 };
+		g_vx vrfin = { 522 }, vrfiz = { 586 };
+		add_op("op-vsubfp", false, false, vsubfp);
+		add_op("op-vsubfp-nan", true, false, vsubfp);
+		add_op("op-vmaxfp", false, false, vmaxfp);
+		add_op("op-vminfp", false, false, vminfp);
+		add_op("op-vrfin", false, false, vrfin);
+		add_op("op-vrfiz", false, false, vrfiz);
 		add_op("op-lvsl-lvsr", false, false, g_lvs());
 		add_op("op-lve-stve", false, false, g_lve());
 		// vslw, vsrw, vsraw, vrlw, vslh, vsrab, vsl, vslo
