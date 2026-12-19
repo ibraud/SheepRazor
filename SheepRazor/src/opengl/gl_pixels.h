@@ -353,6 +353,98 @@ inline size_t merge(const uint32_t *src, int w, int n, int rows, uint8_t *dst, i
 	return kept;
 }
 
+// --- Images for glDrawPixels and glBitmap ---
+
+// The GL enums of the formats and types glDrawPixels takes here
+const uint32_t RASTER_RGB = 0x1907, RASTER_RGBA = 0x1908, RASTER_BGR = 0x80E0, RASTER_BGRA = 0x80E1;
+const uint32_t RASTER_UNSIGNED_BYTE = 0x1401, RASTER_UNSIGNED_SHORT_4444 = 0x8033;
+const uint32_t RASTER_UNSIGNED_SHORT_5551 = 0x8034, RASTER_UNSIGNED_SHORT_565 = 0x8363;
+
+// Bytes per pixel of a format and type, or 0 for one raster_unpack() does
+// not read. Packed types: 5_6_5 for RGB, 4_4_4_4 and 5_5_5_1 for RGBA and BGRA.
+inline int raster_pixel_bytes(uint32_t format, uint32_t type)
+{
+	if (type == RASTER_UNSIGNED_BYTE) {
+		if (format == RASTER_RGB || format == RASTER_BGR)
+			return 3;
+		if (format == RASTER_RGBA || format == RASTER_BGRA)
+			return 4;
+		return 0;
+	}
+	if (type == RASTER_UNSIGNED_SHORT_565)
+		return format == RASTER_RGB ? 2 : 0;
+	if (type == RASTER_UNSIGNED_SHORT_4444 || type == RASTER_UNSIGNED_SHORT_5551)
+		return format == RASTER_RGBA || format == RASTER_BGRA ? 2 : 0;
+	return 0;
+}
+
+// A w by h image of the guest's pixels, from 'src' with rows row_bytes
+// apart (the first row is the bottom one, as a texture's is), into
+// 0xAARRGGBB at out[y * w + x]. 'swap' swaps the bytes of 16-bit types.
+// The caller has checked raster_pixel_bytes() and the memory.
+inline void raster_unpack(const uint8_t *src, int w, int h, uint32_t row_bytes, uint32_t format, uint32_t type,
+	bool swap, uint32_t *out)
+{
+	const int bytes = raster_pixel_bytes(format, type);
+	for (int y = 0; y < h; y++) {
+		const uint8_t *p = src + (size_t)y * row_bytes;
+		for (int x = 0; x < w; x++, p += bytes) {
+			uint32_t r = 0, g = 0, b = 0, a = 255;
+			if (type == RASTER_UNSIGNED_BYTE) {
+				if (format == RASTER_RGB) { r = p[0]; g = p[1]; b = p[2]; }
+				else if (format == RASTER_BGR) { b = p[0]; g = p[1]; r = p[2]; }
+				else if (format == RASTER_RGBA) { r = p[0]; g = p[1]; b = p[2]; a = p[3]; }
+				else { b = p[0]; g = p[1]; r = p[2]; a = p[3]; }		// BGRA
+			} else {
+				// A 16-bit value, big-endian in guest memory unless swapped
+				const uint32_t v = swap ? (uint32_t)(p[1] << 8 | p[0]) : (uint32_t)(p[0] << 8 | p[1]);
+				if (type == RASTER_UNSIGNED_SHORT_565) {
+					// 5 bits of red, 6 of green, 5 of blue; each scaled to 8 bits
+					const uint32_t rr = (v >> 11) & 31, gg = (v >> 5) & 63, bb = v & 31;
+					r = rr << 3 | rr >> 2;
+					g = gg << 2 | gg >> 4;
+					b = bb << 3 | bb >> 2;
+				} else if (type == RASTER_UNSIGNED_SHORT_4444) {
+					// Four 4-bit fields, in the order of the format's components
+					const bool rgba = format == RASTER_RGBA;
+					const uint32_t c0 = (v >> 12) & 15, c1 = (v >> 8) & 15, c2 = (v >> 4) & 15, c3 = v & 15;
+					r = (rgba ? c0 : c2) * 17;
+					g = c1 * 17;
+					b = (rgba ? c2 : c0) * 17;
+					a = c3 * 17;
+				} else {
+					// Four fields of 5, 5, 5 and 1 bits
+					const bool rgba = format == RASTER_RGBA;
+					const uint32_t c0 = (v >> 11) & 31, c1 = (v >> 6) & 31, c2 = (v >> 1) & 31, c3 = v & 1;
+					const uint32_t rr = rgba ? c0 : c2, bb = rgba ? c2 : c0;
+					r = rr << 3 | rr >> 2;
+					g = c1 << 3 | c1 >> 2;
+					b = bb << 3 | bb >> 2;
+					a = c3 ? 255 : 0;
+				}
+			}
+			out[y * w + x] = a << 24 | r << 16 | g << 8 | b;
+		}
+	}
+}
+
+// A w by h bitmap of the guest's bits, from 'src' with rows row_bytes
+// apart. Row 0 is the bottom row. Bit i of a row (after skip_pixels bits)
+// is the most significant bit of its byte, or the least when 'lsb'. Each
+// pixel of 'cov' is 1 where the bit is set, else 0, at cov[y * w + x].
+inline void bitmap_unpack(const uint8_t *src, int w, int h, uint32_t row_bytes, int skip_pixels, bool lsb,
+	uint8_t *cov)
+{
+	for (int y = 0; y < h; y++) {
+		const uint8_t *row = src + (size_t)y * row_bytes;
+		for (int x = 0; x < w; x++) {
+			const int bit = skip_pixels + x;
+			const int shift = lsb ? bit & 7 : 7 - (bit & 7);
+			cov[y * w + x] = (row[bit >> 3] >> shift) & 1;
+		}
+	}
+}
+
 }	// namespace gl_pixels
 
 #endif
