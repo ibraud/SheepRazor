@@ -25,6 +25,8 @@ struct VIn
 	float3 kd : TEXCOORD3;
 	float3 ks : TEXCOORD4;
 	float rq : TEXCOORD5;		// 0, or 1/q
+	float2 uv1 : TEXCOORD6;		// Texture unit 1: s/w, t/w (see rave_gpu.h)
+	float g1 : TEXCOORD7;		// Texture unit 1: q/w, which uv1 is divided by
 };
 
 struct VOut
@@ -36,6 +38,8 @@ struct VOut
 	noperspective float inv_w : TEXCOORD4;
 	noperspective float z : TEXCOORD5;
 	float rq : TEXCOORD6;
+	noperspective float2 uv1 : TEXCOORD7;
+	noperspective float g1 : TEXCOORD8;
 	float4 position : SV_Position;
 };
 
@@ -54,5 +58,7 @@ VOut main(VIn i)
 	o.inv_w = i.pos.w;
 	o.z = z;
 	o.rq = i.rq;
+	o.uv1 = i.uv1;
+	o.g1 = i.g1;
 	return o;
 }

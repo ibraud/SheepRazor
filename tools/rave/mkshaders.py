@@ -20,6 +20,11 @@ The header also says, in RAVE_SHADERS_DXIL_RQ, whether its DXIL reads the
 vertex's rq: 1 once dxc has compiled it from these sources, which do.
 Until then the DXIL is older, and rave_gpu.cpp leaves rq out of what it
 declares to Direct3D.
+
+RAVE_SHADERS_DXIL_UNITS says the same of texture unit 1: 1 once dxc has
+compiled DXIL with its second sampler and attributes. Until then Direct3D
+gets the one-unit layout the old DXIL reads, and rave_gpu.cpp draws only
+unit 0 there.
 """
 
 import argparse
@@ -67,15 +72,20 @@ def old_dxil(stage):
     return text[start:text.index("};", start) + 2] + "\n"
 
 
-def old_dxil_rq():
-    """RAVE_SHADERS_DXIL_RQ as the header has it now; 0 if it has none"""
+def old_define(name):
+    """A #define of the header as it has it now; 0 if it has none"""
     try:
         text = open(OUT).read()
     except OSError:
         return 0
-    key = "#define RAVE_SHADERS_DXIL_RQ "
+    key = "#define %s " % name
     start = text.find(key)
     return int(text[start + len(key):].split()[0]) if start >= 0 else 0
+
+
+def old_dxil_rq():
+    """RAVE_SHADERS_DXIL_RQ as the header has it now; 0 if it has none"""
+    return old_define("RAVE_SHADERS_DXIL_RQ")
 
 
 def main():
@@ -85,6 +95,7 @@ def main():
 
     parts = []
     dxil_rq = 1 if args.dxc else old_dxil_rq()
+    dxil_units = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_UNITS")
     with tempfile.TemporaryDirectory() as tmp:
         for stage, short, profile in STAGES:
             src = os.path.join(HERE, "shaders", "rave.%s.hlsl" % short)
@@ -106,7 +117,8 @@ def main():
         f.write("// Made by tools/rave/mkshaders.py from tools/rave/shaders/*.hlsl. Do not edit.\n\n")
         have_dxil = "_dxil[]" in "".join(parts)
         f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n" % (1 if have_dxil else 0))
-        f.write("#define RAVE_SHADERS_DXIL_RQ %d\n\n" % (dxil_rq if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_RQ %d\n" % (dxil_rq if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_UNITS %d\n\n" % (dxil_units if have_dxil else 0))
         f.write("\n".join(parts))
     print("wrote", os.path.normpath(OUT))
     if not args.dxc:

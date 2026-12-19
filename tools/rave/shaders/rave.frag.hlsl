@@ -4,11 +4,13 @@
 
 Texture2D tex : register(t0, space2);
 SamplerState smp : register(s0, space2);
+Texture2D tex1 : register(t1, space2);		// Texture unit 1, when b.y says so
+SamplerState smp1 : register(s1, space2);
 
 cbuffer FU : register(b0, space3)
 {
 	float4 a;		// Textured, texture operation, alpha test, alpha reference
-	float4 b;		// x: depth from 1/w instead of z
+	float4 b;		// x: depth from 1/w instead of z; y: unit 1's environment (0 none, 1 modulate, 2 replace, 3 add, 4 decal)
 };
 
 struct FIn
@@ -20,6 +22,8 @@ struct FIn
 	noperspective float inv_w : TEXCOORD4;
 	noperspective float z : TEXCOORD5;
 	float rq : TEXCOORD6;		// 0, or 1/q: see the vertex shader
+	noperspective float2 uv1 : TEXCOORD7;
+	noperspective float g1 : TEXCOORD8;
 };
 
 struct FOut
@@ -52,6 +56,21 @@ FOut main(FIn i)
 		if (op & 2)
 			rgb += ks;
 		c = float4(rgb, alpha);
+	}
+
+	// Texture unit 1 combines with what unit 0 made, as its environment says
+	const int env1 = int(b.y);
+	if (env1 != 0) {
+		const float2 uv1 = abs(i.g1) > 1e-30 ? i.uv1 / i.g1 : float2(0.0, 0.0);
+		const float4 t1 = tex1.Sample(smp1, uv1);
+		if (env1 == 1)
+			c = c * t1;
+		else if (env1 == 2)
+			c = t1;
+		else if (env1 == 3)
+			c = float4(c.rgb + t1.rgb, c.a * t1.a);
+		else
+			c = float4(c.rgb * (1.0 - t1.a) + t1.rgb * t1.a, c.a);
 	}
 
 	int f = int(a.z);
