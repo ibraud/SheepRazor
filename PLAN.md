@@ -1123,6 +1123,11 @@ The disk images, results and test scripts are outside the repository.
 
 ### NewWorld on this tree (branch newworld, 2026-12-10)
 
+- 2026-12-19, pseudo-kernel interrupts (branch newworld-pk-interrupts): blue's zero-duration
+  polls (MPWaitOnQueue 0x200001, MPWaitOnSemaphore 0x250001 in a ROM loop) spun a host core, now sleep up
+  to 1 ms or until an interrupt; host flags are taken over by the PK; MPModify/CauseNotification fire.
+  Open: MPCall 58 is undocumented and answered noErr as a guess; the poll bound (1 ms, 10 ms gives
+  about 18% CPU against 28%) needs a decision; SWI level bound 1 to 7 is by the 68k IPL range, unverified.
 - 2026-12-19, pointer lag on 9.2.2 (window mode, jit false): with the
   button up the pointer's ADB data reached the guest 250 to 680 ms late;
   held down, 5 to 26 ms. Cause: `schedule()` in newworld/pseudo_kernel.cpp
