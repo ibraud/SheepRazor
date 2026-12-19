@@ -25,7 +25,10 @@
  *  offset happen here. What is left is triangles in pixels, and those go
  *  to the RAVE engine's GPU drawing (rave_gpu.h) as they are.
  *
- *  Not done yet: lighting, fog, texture coordinate generation, clip
+ *  Lighting (gl_light.h) is worked out per vertex, here, from the eye-space
+ *  position and normal, and its colours feed the same path as glColor.
+ *
+ *  Not done yet: fog, texture coordinate generation, clip
  *  planes, the stencil buffer, display lists, glDrawPixels and glBitmap,
  *  and more than one texture unit. Each is noted once in the log when the
  *  guest asks for it.
@@ -35,6 +38,7 @@
 #include "cpu_emulation.h"
 #include "../rave/rave_gpu.h"
 #include "gl_context.h"
+#include "gl_light.h"
 
 #include <math.h>
 #include <string.h>
@@ -130,7 +134,13 @@ enum {
 	GL_CLAMP_TO_EDGE = 0x812F,
 	GL_TEXTURE0_ARB = 0x84C0,
 	GL_MAX_TEXTURE_UNITS_ARB = 0x84E2,
-	GL_COMPILE = 0x1300, GL_COMPILE_AND_EXECUTE
+	GL_COMPILE = 0x1300, GL_COMPILE_AND_EXECUTE,
+	GL_LIGHT_MODEL_LOCAL_VIEWER = 0x0B51, GL_LIGHT_MODEL_TWO_SIDE, GL_LIGHT_MODEL_AMBIENT,
+	GL_COLOR_MATERIAL_FACE = 0x0B55, GL_COLOR_MATERIAL_PARAMETER, GL_COLOR_MATERIAL,
+	GL_NORMALIZE = 0x0BA1,
+	GL_AMBIENT = 0x1200, GL_DIFFUSE, GL_SPECULAR, GL_POSITION, GL_SPOT_DIRECTION, GL_SPOT_EXPONENT,
+	GL_SPOT_CUTOFF, GL_CONSTANT_ATTENUATION, GL_LINEAR_ATTENUATION, GL_QUADRATIC_ATTENUATION,
+	GL_EMISSION = 0x1600, GL_SHININESS, GL_AMBIENT_AND_DIFFUSE, GL_COLOR_INDEXES
 };
 
 const int MAX_TEXTURE_SIZE = 1024;
@@ -267,6 +277,7 @@ namespace {
 struct Vtx {
 	float c[4];		// Clip coordinates
 	float col[4];
+	float bcol[4];	// The back colour, for two-sided lighting; else col
 	float stq[3];	// Texture coordinates s, t and q, after the texture matrix
 };
 
@@ -275,7 +286,7 @@ struct Vtx {
 struct WinV {
 	float x, y, z, inv_w, s, t, q;
 	float rq;		// 1/q where projective() put q into 1/w, else 0
-	const float *col;
+	const float *col, *bcol;
 };
 
 struct ArrayPtr {
@@ -315,6 +326,8 @@ struct Attribs {
 	float color[4] = {1, 1, 1, 1};
 	float texcoord[4] = {0, 0, 0, 1};
 	float normal[3] = {0, 0, 1};
+	bool normalize = false;				// GL_NORMALIZE
+	light::State lit;					// Lighting and colour material
 };
 
 struct ClientAttribs {
@@ -817,6 +830,7 @@ void vtx_attribs(Context *c, const float *col, const float *tex, Vtx &v)
 {
 	for (int i = 0; i < 4; i++)
 		v.col[i] = clamp01(col[i]);
+	memcpy(v.bcol, v.col, sizeof(v.bcol));
 	// s, t and q are interpolated across a primitive and divided at each
 	// pixel. Engines that transform their own vertices give positions
 	// already projected and 1/w in q, for textures in perspective.
@@ -833,11 +847,30 @@ void vtx_attribs(Context *c, const float *col, const float *tex, Vtx &v)
 	}
 }
 
+// The lit colours of a vertex at object position pos, with normal nrm, in
+// place of cur, the colour it would have had (colour material tracks it)
+void light_vtx(Context *c, const float *pos, const float *nrm, const float *cur, Vtx &v)
+{
+	const Matrix &mv = c->stacks[0].back();
+	float e[4];
+	transform(mv, pos, e);
+	const float w = e[3] != 0 ? e[3] : 1;
+	const float eye[3] = {e[0] / w, e[1] / w, e[2] / w};
+	float n[3];
+	light::transform_normal(mv.m, nrm, n, c->a.normalize);
+	float front[4], back[4];
+	light::vertex_colour(c->a.lit, eye, n, cur, front, back);
+	memcpy(v.col, front, sizeof(v.col));
+	memcpy(v.bcol, back, sizeof(v.bcol));
+}
+
 // A vertex from the current values and a position in object coordinates
-void make_vtx(Context *c, const float *pos, const float *col, const float *tex, Vtx &v)
+void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *tex, Vtx &v)
 {
 	transform(get_mvp(c), pos, v.c);
 	vtx_attribs(c, col, tex, v);
+	if (c->a.lit.lighting)
+		light_vtx(c, pos, nrm, col, v);
 }
 
 // Components of an array's element; false if the guest's memory is not there
@@ -860,8 +893,8 @@ bool read_array(const ArrayPtr &p, int i, float *out, bool normalize)
 // Element i of the enabled arrays; false if there is no vertex
 bool array_element(Context *c, int i, Vtx &v, bool update_current)
 {
-	float col[4], tex[4];
-	const float *colp = c->a.color, *texp = c->a.texcoord;
+	float col[4], tex[4], nrm[3];
+	const float *colp = c->a.color, *texp = c->a.texcoord, *nrmp = c->a.normal;
 	if (c->ca.color.on) {
 		col[3] = 1;
 		if (read_array(c->ca.color, i, col, true))
@@ -873,35 +906,45 @@ bool array_element(Context *c, int i, Vtx &v, bool update_current)
 		if (read_array(c->ca.texcoord, i, tex, false))
 			texp = tex;
 	}
+	if (c->ca.normal.on && (c->a.lit.lighting || update_current) && read_array(c->ca.normal, i, nrm, true))
+		nrmp = nrm;
 	if (update_current) {
-		if (colp == col)
+		if (colp == col) {
 			memcpy(c->a.color, col, sizeof(col));
+			light::track_colour(c->a.lit, c->a.color);
+		}
 		if (texp == tex)
 			memcpy(c->a.texcoord, tex, sizeof(tex));
+		if (nrmp == nrm)
+			memcpy(c->a.normal, nrm, sizeof(nrm));
 	}
 	if (!c->ca.vertex.on)
 		return false;
 
-	// Positions of locked arrays are transformed once
+	// Positions of locked arrays are transformed once; lighting needs
+	// the position itself, so it is read then too
+	float pos[4] = {0, 0, 0, 1};
 	const int k = i - c->lock_first;
-	if (c->lock_count && k >= 0 && k < c->lock_count) {
+	const bool locked = c->lock_count && k >= 0 && k < c->lock_count;
+	const bool stale = locked && c->lock_serial[k] != c->mvp_serial;
+	if (!locked || stale || c->a.lit.lighting) {
+		if (!read_array(c->ca.vertex, i, pos, false))
+			return false;
+	}
+	if (locked) {
 		Vtx &cached = c->lock_cache[k];
-		if (c->lock_serial[k] != c->mvp_serial) {
-			float pos[4] = {0, 0, 0, 1};
-			if (!read_array(c->ca.vertex, i, pos, false))
-				return false;
+		if (stale) {
 			transform(get_mvp(c), pos, cached.c);
 			c->lock_serial[k] = c->mvp_serial;
 		}
 		memcpy(v.c, cached.c, sizeof(v.c));
 		vtx_attribs(c, colp, texp, v);
+		if (c->a.lit.lighting)
+			light_vtx(c, pos, nrmp, colp, v);
 		return true;
 	}
 
-	float pos[4] = {0, 0, 0, 1};
-	if (!read_array(c->ca.vertex, i, pos, false))
-		return false;
-	make_vtx(c, pos, colp, texp, v);
+	make_vtx(c, pos, nrmp, colp, texp, v);
 	return true;
 }
 
@@ -930,6 +973,7 @@ void lerp(const Vtx &a, const Vtx &b, float t, Vtx &r)
 	for (int i = 0; i < 4; i++) {
 		r.c[i] = a.c[i] + t * (b.c[i] - a.c[i]);
 		r.col[i] = a.col[i] + t * (b.col[i] - a.col[i]);
+		r.bcol[i] = a.bcol[i] + t * (b.bcol[i] - a.bcol[i]);
 	}
 	for (int i = 0; i < 3; i++)
 		r.stq[i] = a.stq[i] + t * (b.stq[i] - a.stq[i]);
@@ -948,6 +992,7 @@ void to_window(Context *c, const Vtx &v, WinV &w)
 	w.q = v.stq[2];
 	w.rq = 0;
 	w.col = v.col;
+	w.bcol = v.bcol;
 }
 
 // The texture coordinates of a primitive's vertices, ready for emit. The GPU
@@ -1039,6 +1084,15 @@ float depth_slope(const WinV *v, int n)
 	return 0;
 }
 
+// The colour of a polygon's corner: the front colour, or the back one for a
+// back face. A flat polygon takes its provoking vertex's colour instead.
+inline const float *corner_colour(const WinV &w, const Vtx *flat, bool back)
+{
+	if (flat)
+		return back ? flat->bcol : flat->col;
+	return back ? w.bcol : w.col;
+}
+
 void draw_segment(Context *c, const WinV &a, const WinV &b, const float *col_a, const float *col_b, const Env &env, float width)
 {
 	float dx = b.x - a.x, dy = b.y - a.y;
@@ -1113,7 +1167,7 @@ void draw_point(Context *c, const Vtx &v, const Env &env)
 }
 
 // A polygon in clip coordinates; flat is the colour of all of it, or NULL
-void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, const Env &env)
+void draw_polygon(Context *c, const Vtx *const *in, int n, const Vtx *flat, const Env &env)
 {
 	if (n < 3)
 		return;
@@ -1173,6 +1227,7 @@ void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, co
 			return;
 	}
 
+	const bool back = !front;
 	const uint32 mode = c->a.polygon_mode[front ? 0 : 1];
 	bool offset = mode == GL_FILL ? c->a.offset_fill : mode == GL_LINE ? c->a.offset_line : c->a.offset_point;
 	float z_offset = 0;
@@ -1184,7 +1239,7 @@ void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, co
 			WinV a = win[i], b = win[(i + 1) % m];
 			a.z += z_offset;
 			b.z += z_offset;
-			draw_segment(c, a, b, flat ? flat : a.col, flat ? flat : b.col, env, c->a.line_width);
+			draw_segment(c, a, b, corner_colour(a, flat, back), corner_colour(b, flat, back), env, c->a.line_width);
 		}
 		return;
 	}
@@ -1192,14 +1247,14 @@ void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, co
 		for (int i = 0; i < m; i++) {
 			WinV p = win[i];
 			p.z += z_offset;
-			draw_point_win(c, p, flat ? flat : p.col, env);
+			draw_point_win(c, p, corner_colour(p, flat, back), env);
 		}
 		return;
 	}
 	for (int i = 1; i + 1 < m; i++) {
-		emit(c, win[0], flat ? flat : win[0].col, env, z_offset);
-		emit(c, win[i], flat ? flat : win[i].col, env, z_offset);
-		emit(c, win[i + 1], flat ? flat : win[i + 1].col, env, z_offset);
+		emit(c, win[0], corner_colour(win[0], flat, back), env, z_offset);
+		emit(c, win[i], corner_colour(win[i], flat, back), env, z_offset);
+		emit(c, win[i + 1], corner_colour(win[i + 1], flat, back), env, z_offset);
 	}
 }
 
@@ -1234,7 +1289,7 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 	case GL_TRIANGLES:
 		for (int i = 0; i + 2 < n; i += 3) {
 			p[0] = &v[i]; p[1] = &v[i + 1]; p[2] = &v[i + 2];
-			draw_polygon(c, p, 3, flat ? v[i + 2].col : NULL, env);
+			draw_polygon(c, p, 3, flat ? &v[i + 2] : NULL, env);
 		}
 		break;
 	case GL_TRIANGLE_STRIP:
@@ -1245,32 +1300,32 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 				p[0] = &v[i]; p[1] = &v[i + 1];
 			}
 			p[2] = &v[i + 2];
-			draw_polygon(c, p, 3, flat ? v[i + 2].col : NULL, env);
+			draw_polygon(c, p, 3, flat ? &v[i + 2] : NULL, env);
 		}
 		break;
 	case GL_TRIANGLE_FAN:
 		for (int i = 1; i + 1 < n; i++) {
 			p[0] = &v[0]; p[1] = &v[i]; p[2] = &v[i + 1];
-			draw_polygon(c, p, 3, flat ? v[i + 1].col : NULL, env);
+			draw_polygon(c, p, 3, flat ? &v[i + 1] : NULL, env);
 		}
 		break;
 	case GL_QUADS:
 		for (int i = 0; i + 3 < n; i += 4) {
 			p[0] = &v[i]; p[1] = &v[i + 1]; p[2] = &v[i + 2]; p[3] = &v[i + 3];
-			draw_polygon(c, p, 4, flat ? v[i + 3].col : NULL, env);
+			draw_polygon(c, p, 4, flat ? &v[i + 3] : NULL, env);
 		}
 		break;
 	case GL_QUAD_STRIP:
 		for (int i = 0; i + 3 < n; i += 2) {
 			p[0] = &v[i]; p[1] = &v[i + 1]; p[2] = &v[i + 3]; p[3] = &v[i + 2];
-			draw_polygon(c, p, 4, flat ? v[i + 3].col : NULL, env);
+			draw_polygon(c, p, 4, flat ? &v[i + 3] : NULL, env);
 		}
 		break;
 	case GL_POLYGON: {
 		std::vector<const Vtx *> pp(n);
 		for (int i = 0; i < n; i++)
 			pp[i] = &v[i];
-		draw_polygon(c, &pp[0], n, flat ? v[0].col : NULL, env);
+		draw_polygon(c, &pp[0], n, flat ? &v[0] : NULL, env);
 		break;
 	}
 	}
@@ -1461,6 +1516,181 @@ void write_float(uint32 addr, float x)
 }
 
 
+// --- Lighting ---
+
+// How many values a light parameter takes, 0 for a name it does not have
+int light_count(uint32 pname)
+{
+	switch (pname) {
+	case GL_AMBIENT: case GL_DIFFUSE: case GL_SPECULAR: case GL_POSITION:
+		return 4;
+	case GL_SPOT_DIRECTION:
+		return 3;
+	case GL_SPOT_EXPONENT: case GL_SPOT_CUTOFF: case GL_CONSTANT_ATTENUATION:
+	case GL_LINEAR_ATTENUATION: case GL_QUADRATIC_ATTENUATION:
+		return 1;
+	}
+	return 0;
+}
+
+// How many values a material parameter takes; COLOR_INDEXES is accepted and not used
+int material_count(uint32 pname)
+{
+	switch (pname) {
+	case GL_AMBIENT: case GL_DIFFUSE: case GL_SPECULAR: case GL_EMISSION: case GL_AMBIENT_AND_DIFFUSE:
+		return 4;
+	case GL_SHININESS:
+		return 1;
+	case GL_COLOR_INDEXES:
+		return 3;
+	}
+	return 0;
+}
+
+// The values of a parameter call: n of them, floats, or integers (which are
+// normalised when they are colours). False, with an error, if they are not in RAM.
+bool read_params(Context *c, uint32 addr, int n, bool ints, bool colour, float *out)
+{
+	if (addr == 0 || !readable(addr, 4 * n)) {
+		set_error(c, GL_INVALID_VALUE);
+		return false;
+	}
+	const uint8 *p = Mac2HostAddr(addr);
+	for (int k = 0; k < n; k++)
+		out[k] = ints ? read_value(p + 4 * k, GL_INT, colour) : bef(p + 4 * k);
+	return true;
+}
+
+void copy4(float *dst, const float *src)
+{
+	memcpy(dst, src, 4 * sizeof(float));
+}
+
+// glLight: n is the number of values v holds, which must be the number pname takes
+void light_param(Context *c, uint32 light, uint32 pname, const float *v, int n)
+{
+	if (light < GL_LIGHT0 || light >= GL_LIGHT0 + light::LIGHTS || light_count(pname) != n) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	light::Light &l = c->a.lit.light[light - GL_LIGHT0];
+	const Matrix &mv = c->stacks[0].back();
+	switch (pname) {
+	case GL_AMBIENT: copy4(l.ambient, v); break;
+	case GL_DIFFUSE: copy4(l.diffuse, v); break;
+	case GL_SPECULAR: copy4(l.specular, v); break;
+	case GL_POSITION:
+		// Eye coordinates, as the modelview is now
+		transform(mv, v, l.pos);
+		break;
+	case GL_SPOT_DIRECTION:
+		light::transform_normal(mv.m, v, l.dir, true);
+		break;
+	case GL_SPOT_EXPONENT:
+		if (v[0] < 0 || v[0] > 128) {
+			set_error(c, GL_INVALID_VALUE);
+			return;
+		}
+		l.exponent = v[0];
+		break;
+	case GL_SPOT_CUTOFF:
+		if ((v[0] < 0 || v[0] > 90) && v[0] != 180) {
+			set_error(c, GL_INVALID_VALUE);
+			return;
+		}
+		l.cutoff = v[0];
+		break;
+	case GL_CONSTANT_ATTENUATION: case GL_LINEAR_ATTENUATION: case GL_QUADRATIC_ATTENUATION:
+		if (v[0] < 0) {
+			set_error(c, GL_INVALID_VALUE);
+			return;
+		}
+		if (pname == GL_CONSTANT_ATTENUATION) l.kc = v[0];
+		else if (pname == GL_LINEAR_ATTENUATION) l.kl = v[0];
+		else l.kq = v[0];
+		break;
+	}
+}
+
+// glLightModel
+void light_model_param(Context *c, uint32 pname, const float *v, int n)
+{
+	if (pname == GL_LIGHT_MODEL_AMBIENT) {
+		if (n != 4) {
+			set_error(c, GL_INVALID_ENUM);
+			return;
+		}
+		copy4(c->a.lit.ambient, v);
+	} else if ((pname == GL_LIGHT_MODEL_LOCAL_VIEWER || pname == GL_LIGHT_MODEL_TWO_SIDE) && n == 1) {
+		if (pname == GL_LIGHT_MODEL_LOCAL_VIEWER)
+			c->a.lit.local_viewer = v[0] != 0;
+		else
+			c->a.lit.two_side = v[0] != 0;
+	} else
+		set_error(c, GL_INVALID_ENUM);
+}
+
+// glMaterial, for the faces given (GL_FRONT, GL_BACK or both)
+void material_param(Context *c, uint32 face, uint32 pname, const float *v, int n)
+{
+	if (face != GL_FRONT && face != GL_BACK && face != GL_FRONT_AND_BACK) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	const int count = material_count(pname);
+	if (count != n) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	if (pname == GL_SHININESS && (v[0] < 0 || v[0] > 128)) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+	light::Material *m[2];
+	int nm = 0;
+	if (face != GL_BACK)
+		m[nm++] = &c->a.lit.front;
+	if (face != GL_FRONT)
+		m[nm++] = &c->a.lit.back;
+	for (int i = 0; i < nm; i++) {
+		light::Material &mat = *m[i];
+		switch (pname) {
+		case GL_AMBIENT: copy4(mat.ambient, v); break;
+		case GL_DIFFUSE: copy4(mat.diffuse, v); break;
+		case GL_AMBIENT_AND_DIFFUSE: copy4(mat.ambient, v); copy4(mat.diffuse, v); break;
+		case GL_SPECULAR: copy4(mat.specular, v); break;
+		case GL_EMISSION: copy4(mat.emission, v); break;
+		case GL_SHININESS: mat.shininess = v[0]; break;
+		}
+	}
+}
+
+// glColorMaterial: which faces and properties follow glColor while enabled
+void color_material(Context *c, uint32 face, uint32 mode)
+{
+	light::State &l = c->a.lit;
+	if (face != GL_FRONT && face != GL_BACK && face != GL_FRONT_AND_BACK) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	int props;
+	switch (mode) {
+	case GL_AMBIENT: props = light::CM_AMBIENT; break;
+	case GL_DIFFUSE: props = light::CM_DIFFUSE; break;
+	case GL_SPECULAR: props = light::CM_SPECULAR; break;
+	case GL_EMISSION: props = light::CM_EMISSION; break;
+	case GL_AMBIENT_AND_DIFFUSE: props = light::CM_AMBIENT | light::CM_DIFFUSE; break;
+	default:
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	l.cm_front = face != GL_BACK;
+	l.cm_back = face != GL_FRONT;
+	l.cm_props = props;
+	light::track_colour(l, c->a.color);
+}
+
+
 // --- glEnable ---
 
 void set_enabled(Context *c, uint32 cap, bool on)
@@ -1480,11 +1710,20 @@ void set_enabled(Context *c, uint32 cap, bool on)
 	case GL_POLYGON_OFFSET_FILL: a.offset_fill = on; break;
 	case GL_POLYGON_OFFSET_LINE: a.offset_line = on; break;
 	case GL_POLYGON_OFFSET_POINT: a.offset_point = on; break;
+	case GL_LIGHTING: a.lit.lighting = on; break;
+	case GL_NORMALIZE: a.normalize = on; break;
+	case GL_COLOR_MATERIAL:
+		a.lit.colour_material = on;
+		light::track_colour(a.lit, a.color);
+		break;
 	default:
+		if (cap >= GL_LIGHT0 && cap < GL_LIGHT0 + light::LIGHTS) {
+			a.lit.light[cap - GL_LIGHT0].on = on;
+			break;
+		}
 		if (!on)
 			break;
-		if (cap == GL_LIGHTING) Missing("lighting");
-		else if (cap == GL_FOG) Missing("fog");
+		if (cap == GL_FOG) Missing("fog");
 		else if (cap == GL_STENCIL_TEST) Missing("the stencil buffer");
 		else if (cap == GL_TEXTURE_1D) Missing("1D textures");
 		else if (cap >= GL_TEXTURE_GEN_S && cap <= GL_TEXTURE_GEN_Q) Missing("texture coordinate generation");
@@ -1589,15 +1828,17 @@ void call_immediate(Context *c, int f, const Arg *a)
 		if (!c->in_begin)
 			return;
 		Vtx x;
-		make_vtx(c, v, c->a.color, c->a.texcoord, x);
+		make_vtx(c, v, c->a.normal, c->a.color, c->a.texcoord, x);
 		c->prim.push_back(x);
 		break;
 	}
 	case IM_COLOR:
 		if (im.count == 3)
 			v[3] = 1;
-		if (immediate_values(im, a, v))
+		if (immediate_values(im, a, v)) {
 			memcpy(c->a.color, v, sizeof(v));
+			light::track_colour(c->a.lit, c->a.color);
+		}
 		break;
 	case IM_TEXCOORD:
 		if (immediate_values(im, a, v))
@@ -2316,7 +2557,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		const float xs[4] = {r[0], r[2], r[2], r[0]}, ys[4] = {r[1], r[1], r[3], r[3]};
 		for (int i = 0; i < 4; i++) {
 			const float pos[4] = {xs[i], ys[i], 0, 1};
-			make_vtx(c, pos, st.color, st.texcoord, v[i]);
+			make_vtx(c, pos, st.normal, st.color, st.texcoord, v[i]);
 		}
 		draw_prims(c, GL_POLYGON, v, 4);
 		return 0;
@@ -2390,11 +2631,59 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		Missing("glCopyPixels");
 		return 0;
 
+	// Lighting
+	case F_glLightf: case F_glLighti: {
+		const float v = f == F_glLightf ? (float)a[2].d : (float)(int32)a[2].u;
+		light_param(c, a[0].u, a[1].u, &v, 1);
+		return 0;
+	}
+	case F_glLightfv: case F_glLightiv: {
+		const uint32 pname = a[1].u;
+		const int n = light_count(pname);
+		float v[4];
+		if (n == 0)
+			set_error(c, GL_INVALID_ENUM);
+		else if (read_params(c, a[2].u, n, f == F_glLightiv,
+				pname == GL_AMBIENT || pname == GL_DIFFUSE || pname == GL_SPECULAR, v))
+			light_param(c, a[0].u, pname, v, n);
+		return 0;
+	}
+	case F_glLightModelf: case F_glLightModeli: {
+		const float v = f == F_glLightModelf ? (float)a[1].d : (float)(int32)a[1].u;
+		light_model_param(c, a[0].u, &v, 1);
+		return 0;
+	}
+	case F_glLightModelfv: case F_glLightModeliv: {
+		const uint32 pname = a[0].u;
+		const int n = pname == GL_LIGHT_MODEL_AMBIENT ? 4 : 1;
+		float v[4];
+		if (pname != GL_LIGHT_MODEL_AMBIENT && pname != GL_LIGHT_MODEL_LOCAL_VIEWER && pname != GL_LIGHT_MODEL_TWO_SIDE)
+			set_error(c, GL_INVALID_ENUM);
+		else if (read_params(c, a[1].u, n, f == F_glLightModeliv, n == 4, v))
+			light_model_param(c, pname, v, n);
+		return 0;
+	}
+	case F_glMaterialf: case F_glMateriali: {
+		const float v = f == F_glMaterialf ? (float)a[2].d : (float)(int32)a[2].u;
+		material_param(c, a[0].u, a[1].u, &v, 1);
+		return 0;
+	}
+	case F_glMaterialfv: case F_glMaterialiv: {
+		const uint32 pname = a[1].u;
+		const int n = material_count(pname);
+		float v[4];
+		if (n == 0)
+			set_error(c, GL_INVALID_ENUM);
+		else if (read_params(c, a[2].u, n, f == F_glMaterialiv, n == 4, v))
+			material_param(c, a[0].u, pname, v, n);
+		return 0;
+	}
+	case F_glColorMaterial:
+		color_material(c, a[0].u, a[1].u);
+		return 0;
+
 	// Accepted and not acted on: their features say so when enabled
 	case F_glFogf: case F_glFogfv: case F_glFogi: case F_glFogiv:
-	case F_glLightf: case F_glLightfv: case F_glLighti: case F_glLightiv:
-	case F_glLightModelf: case F_glLightModelfv: case F_glLightModeli: case F_glLightModeliv:
-	case F_glMaterialf: case F_glMaterialfv: case F_glMateriali: case F_glMaterialiv: case F_glColorMaterial:
 	case F_glTexGend: case F_glTexGendv: case F_glTexGenf: case F_glTexGenfv: case F_glTexGeni: case F_glTexGeniv:
 	case F_glClipPlane: case F_glStencilFunc: case F_glStencilMask: case F_glStencilOp:
 	case F_glLineStipple: case F_glPolygonStipple: case F_glLogicOp: case F_glIndexMask:

@@ -289,7 +289,9 @@ enum {
 	GL_MODULATE = 0x2100, GL_DECAL = 0x2101, GL_TEXTURE_ENV_MODE = 0x2200, GL_TEXTURE_ENV = 0x2300,
 	GL_NEAREST = 0x2600, GL_LINEAR = 0x2601, GL_NEAREST_MIPMAP_NEAREST = 0x2700,
 	GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801,
-	GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_TEXTURE_COORD_ARRAY = 0x8078
+	GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_TEXTURE_COORD_ARRAY = 0x8078,
+	GL_LIGHT0 = 0x4000, GL_LIGHT_MODEL_TWO_SIDE = 0xb52, GL_LIGHT_MODEL_AMBIENT = 0xb53,
+	GL_LIGHTING = 0xb50, GL_COLOR_MATERIAL = 0xb57, GL_POSITION = 0x1203, GL_AMBIENT_AND_DIFFUSE = 0x1602
 };
 
 enum { AGL_NONE = 0, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_DEPTH_SIZE = 12 };
@@ -745,6 +747,85 @@ int main(int, char **)
 	quad(-1, -1, 1, 1);
 	C(aglSwapBuffers, ctx);
 	expect("blend: half red over blue", win, 32, 32, 0x800080);
+	reset_state();
+
+	// Lighting. The quad's pixels are the lit colour, whatever glColor says.
+	// The light is head on, so a white 0.8 diffuse material shows 0.2 * 0.2
+	// ambient plus 0.8 * N.L = 0.84, grey, 0xd6d6d6.
+	reset_state();
+	C(glNormal3f, 0, 0, 1);
+	C(glEnable, GL_LIGHTING);
+	C(glEnable, GL_LIGHT0);
+	clear(0, 0, 0);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("lighting: head-on light, glColor ignored", win, 32, 32, 0xd6d6d6);
+
+	// The light's position is taken at glLight, with the modelview then: the
+	// light stays at (0, -sin 60, cos 60) after the modelview is reset, so
+	// N.L is cos 60 = 0.5, 0.04 + 0.4, 0x70
+	C(glLoadIdentity);
+	C(glRotatef, 60, 1, 0, 0);
+	C(glLightfv, GL_LIGHT0, GL_POSITION, put_floats({0, 0, 1, 0}));
+	C(glLoadIdentity);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("lighting: position taken with the modelview at glLight", win, 32, 32, 0x707070);
+	C(glLightfv, GL_LIGHT0, GL_POSITION, put_floats({0, 0, 1, 0}));
+
+	// Two-sided: a clockwise quad (its back to the viewer) with its normal
+	// pointing away from the light shows the back colour, lit, 0xd6d6d6;
+	// one-sided, it shows the front colour, 0.04, 0x0a0a0a
+	C(glNormal3f, 0, 0, -1);
+	for (int two = 1; two >= 0; two--) {
+		C(glLightModeli, GL_LIGHT_MODEL_TWO_SIDE, two);
+		clear(0, 0, 0);
+		C(glBegin, GL_QUADS);
+		C(glVertex3f, -1, -1, 0); C(glVertex3f, -1, 1, 0); C(glVertex3f, 1, 1, 0); C(glVertex3f, 1, -1, 0);
+		C(glEnd);
+		C(aglSwapBuffers, ctx);
+		C(glGetError);
+		C(glGetError);
+		if (two)
+			expect("two-sided: the back colour of a back face", win, 32, 32, 0xd6d6d6);
+		else
+			expect("one-sided: the front colour of a back face", win, 32, 32, 0x0a0a0a);
+	}
+	C(glLightModeli, GL_LIGHT_MODEL_TWO_SIDE, 0);
+	C(glNormal3f, 0, 0, 1);
+
+	// Colour material: glColor sets the ambient and diffuse material, so
+	// (0.5, 0.25, 0) comes out as 0.2 * c + c = 1.2 c: 0.6, 0.3, 0 (0x994c00).
+	// Once it is off, the material keeps that colour, so blue glColor is
+	// still 0x994c00 with the light on.
+	C(glEnable, GL_COLOR_MATERIAL);
+	clear(0, 0, 0);
+	C(glColor3f, 0.5f, 0.25f, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("colour material: glColor lit", win, 32, 32, 0x994c00);
+	C(glDisable, GL_COLOR_MATERIAL);
+	clear(0, 0, 0);
+	C(glColor3f, 0, 0, 1);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("colour material: the material keeps it", win, 32, 32, 0x994c00);
+
+	// Lighting off: glColor again, as before
+	C(glDisable, GL_LIGHTING);
+	C(glDisable, GL_LIGHT0);
+	clear(0, 0, 0);
+	C(glColor3f, 0, 1, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("lighting off: glColor", win, 32, 32, 0x00ff00);
 	reset_state();
 
 	// Texture, nearest: red, green / blue, white with t = 0 at the bottom
