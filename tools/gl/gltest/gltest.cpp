@@ -292,9 +292,13 @@ enum {
 	GL_NEAREST = 0x2600, GL_LINEAR = 0x2601, GL_NEAREST_MIPMAP_NEAREST = 0x2700,
 	GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801,
 	GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_TEXTURE_COORD_ARRAY = 0x8078,
+	GL_LIGHT0 = 0x4000, GL_LIGHT_MODEL_TWO_SIDE = 0xb52, GL_LIGHT_MODEL_AMBIENT = 0xb53,
+	GL_LIGHTING = 0xb50, GL_COLOR_MATERIAL = 0xb57, GL_POSITION = 0x1203, GL_AMBIENT_AND_DIFFUSE = 0x1602,
+	GL_FALSE = 0, GL_TRUE = 1, GL_INVALID_ENUM = 0x500, GL_INVALID_VALUE = 0x501, GL_INVALID_OPERATION = 0x502,
+	GL_COMPILE = 0x1300, GL_COMPILE_AND_EXECUTE = 0x1301, GL_S_COORD = 0x2000, GL_OBJECT_PLANE = 0x2501,
 	GL_TEXTURE0_ARB = 0x84c0, GL_TEXTURE1_ARB = 0x84c1, GL_TEXTURE2_ARB = 0x84c2,
 	GL_ACTIVE_TEXTURE_ARB = 0x84e0, GL_CLIENT_ACTIVE_TEXTURE_ARB = 0x84e1, GL_MAX_TEXTURE_UNITS_ARB = 0x84e2,
-	GL_INVALID_ENUM = 0x500, GL_TEXTURE_BINDING_2D = 0x8069,
+	GL_TEXTURE_BINDING_2D = 0x8069,
 	GL_CLIP_PLANE0 = 0x3000, GL_CLIP_PLANE2 = 0x3002
 };
 
@@ -859,6 +863,288 @@ static void floor_tests(uint32 ctx)
 	(void)checker;
 }
 
+// --- Display lists ---
+
+// Writes floats at a guest address, as the program would
+static void set_floats(uint32 at, std::initializer_list<float> v)
+{
+	for (float x : v) {
+		uint32 u;
+		memcpy(&u, &x, 4);
+		WriteMacInt32(at, u);
+		at += 4;
+	}
+}
+
+// Left half of the window: x from -1 to 0. Right half: 0 to 1. Each list
+// is made, run and checked in a frame of its own.
+static uint32 put_doubles(std::initializer_list<double> v)
+{
+	const uint32 a = alloc(8 * v.size());
+	uint32 p = a;
+	for (double x : v) {
+		uint64 bits;
+		memcpy(&bits, &x, 8);
+		WriteMacInt32(p, (uint32)(bits >> 32));
+		WriteMacInt32(p + 4, (uint32)bits);
+		p += 8;
+	}
+	return a;
+}
+
+static float read_float(uint32 at)
+{
+	const uint32 u = ReadMacInt32(at);
+	float f;
+	memcpy(&f, &u, 4);
+	return f;
+}
+
+static void display_list_tests(uint32 ctx)
+{
+	Port dl = make_port(120, 80, 64, 64);
+	expect_value("display lists: aglSetDrawable", C(aglSetDrawable, ctx, dl.port), 1);
+	reset_state();
+	C(glGetError);
+
+	// Names: glGenLists reserves them, glNewList makes a list
+	const uint32 base = C(glGenLists, 3);
+	expect_value("glGenLists(3) gives a name", base != 0, 1);
+	expect_value("glGenLists(0) gives 0", C(glGenLists, 0), 0);
+	expect_value("a reserved name is not a list", C(glIsList, base), GL_FALSE);
+	C(glNewList, base, GL_COMPILE);
+	C(glEndList);
+	expect_value("a made list is a list", C(glIsList, base), GL_TRUE);
+	expect_value("the next name is not", C(glIsList, base + 1), GL_FALSE);
+	expect_value("glGenLists does not hand out a name twice", C(glGenLists, 1) != base, 1);
+	const uint32 L0 = C(glGenLists, 12);		// Names for the rest of the tests
+	expect_value("names for the tests", L0 != 0, 1);
+	C(glGetError);
+
+	// Errors
+	C(glEndList);
+	expect_value("glEndList outside a list: INVALID_OPERATION", C(glGetError), 0x502);
+	C(glNewList, 0, GL_COMPILE);
+	expect_value("glNewList(0): INVALID_VALUE", C(glGetError), GL_INVALID_VALUE);
+	C(glNewList, L0 + 11, 0x1234);
+	expect_value("glNewList with a bad mode: INVALID_ENUM", C(glGetError), GL_INVALID_ENUM);
+	expect_value("...and the name is not made", C(glIsList, L0 + 11), GL_FALSE);
+	C(glNewList, L0 + 11, GL_COMPILE);
+	C(glNewList, L0 + 10, GL_COMPILE);
+	expect_value("glNewList inside a list: INVALID_OPERATION", C(glGetError), 0x502);
+	C(glEndList);
+	C(glDeleteLists, L0, -1);
+	expect_value("negative range to glDeleteLists: INVALID_VALUE", C(glGetError), GL_INVALID_VALUE);
+	expect_value("glGenLists(-1) gives 0", C(glGenLists, -1), 0);
+	expect_value("...INVALID_VALUE", C(glGetError), GL_INVALID_VALUE);
+
+	// GL_COMPILE: the calls are kept, not run, and do not change the state
+	C(glNewList, L0, GL_COMPILE);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	clear(0, 0, 1);
+	quad(0, -1, 1, 1);				// The current colour is still white
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("compiled, not run: the left half is untouched", dl, 10, 10, 0x0000ff);
+	expect("compiled: the colour is still white", dl, 50, 10, 0xffffff);
+
+	clear(0, 0, 1);
+	C(glCallList, L0);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glCallList runs the list: red on the left", dl, 10, 10, 0xff0000);
+	expect("...and what it set stays: the right half is blue", dl, 50, 10, 0x0000ff);
+
+	// GL_COMPILE_AND_EXECUTE: drawn while it is made, and again when run
+	clear(1, 0, 1);
+	C(glNewList, L0 + 1, GL_COMPILE_AND_EXECUTE);
+	C(glColor3f, 0, 1, 0);
+	quad(0, -1, 1, 1);
+	C(glEndList);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("compile and execute: drawn while it is made", dl, 50, 10, 0x00ff00);
+	expect("...and the left half is the clear colour", dl, 10, 10, 0xff00ff);
+	clear(1, 1, 0);
+	C(glColor3f, 0, 0, 1);
+	C(glCallList, L0 + 1);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("replayed list sets its own colour: right half green", dl, 50, 10, 0x00ff00);
+	expect("...and the left half stays yellow", dl, 10, 10, 0xffff00);
+
+	// A list that calls a list, made while the other is made
+	C(glNewList, L0 + 2, GL_COMPILE);
+	C(glCallList, L0);
+	C(glCallList, L0 + 1);
+	C(glEndList);
+	clear(0, 0, 0);
+	C(glCallList, L0 + 2);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("nested list: red on the left", dl, 10, 10, 0xff0000);
+	expect("...green on the right", dl, 50, 10, 0x00ff00);
+
+	// Vertex arrays are copied when their list is made: the program may
+	// change its data after that. The strip covers the left half.
+	const uint32 coords = put_floats({-1, -1, 0, -1, -1, 1, 0, 1});
+	C(glVertexPointer, 2, GL_FLOAT, 0, coords);
+	C(glEnableClientState, GL_VERTEX_ARRAY);
+	C(glNewList, L0 + 3, GL_COMPILE);
+	C(glColor3f, 1, 1, 0);
+	C(glDrawArrays, GL_TRIANGLE_STRIP, 0, 4);
+	C(glEndList);
+	const uint32 indices = put_bytes({0, 1, 2, 3});
+	C(glNewList, L0 + 4, GL_COMPILE);
+	C(glColor3f, 0, 1, 1);
+	C(glDrawElements, GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, indices);
+	C(glEndList);
+	set_floats(coords, {0, -1, 1, -1, 0, 1, 1, 1});		// The right half, now
+	clear(0, 0, 1);
+	C(glCallList, L0 + 3);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glDrawArrays in a list: the data as it was", dl, 10, 10, 0xffff00);
+	expect("...and the right half stays blue", dl, 50, 10, 0x0000ff);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 4);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glDrawElements in a list: the data as it was", dl, 10, 10, 0x00ffff);
+	expect("...and the right half stays blue", dl, 50, 10, 0x0000ff);
+	C(glDisableClientState, GL_VERTEX_ARRAY);
+
+	// glCallLists with bytes for names, from the list base
+	C(glNewList, L0 + 6, GL_COMPILE);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	C(glNewList, L0 + 7, GL_COMPILE);
+	C(glColor3f, 0, 1, 0);
+	quad(0, -1, 1, 1);
+	C(glEndList);
+	C(glListBase, L0 + 6);
+	const uint32 names = put_bytes({0, 1});
+	clear(0, 0, 1);
+	C(glCallLists, 2, GL_UNSIGNED_BYTE, names);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glCallLists from the list base: red on the left", dl, 10, 10, 0xff0000);
+	expect("...green on the right", dl, 50, 10, 0x00ff00);
+
+	// The names a list calls with are copied too
+	C(glNewList, L0 + 8, GL_COMPILE);
+	C(glCallLists, 2, GL_UNSIGNED_BYTE, names);
+	C(glEndList);
+	WriteMacInt8(names, 1);		// The program changes its names after the list is made
+	WriteMacInt8(names + 1, 1);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 8);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("names copied when made: red on the left", dl, 10, 10, 0xff0000);
+	expect("...green on the right", dl, 50, 10, 0x00ff00);
+	C(glListBase, 0);
+
+	// Data of an immediate call with a pointer, copied when made
+	const uint32 colour = put_floats({0, 0, 1});
+	C(glNewList, L0 + 10, GL_COMPILE);
+	C(glColor3fv, colour);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	set_floats(colour, {0, 1, 0});
+	clear(1, 1, 1);
+	C(glCallList, L0 + 10);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glColor3fv in a list: blue as it was", dl, 10, 10, 0x0000ff);
+	expect("...the right half stays white", dl, 50, 10, 0xffffff);
+
+	// A texture image in a list, copied when made: magenta texels, then
+	// cyan written over them
+	const uint32 texels = alloc(16);
+	for (int i = 0; i < 4; i++) {
+		WriteMacInt8(texels + 4 * i, 0xff);
+		WriteMacInt8(texels + 4 * i + 1, 0);
+		WriteMacInt8(texels + 4 * i + 2, 0xff);
+		WriteMacInt8(texels + 4 * i + 3, 0xff);
+	}
+	const uint32 tname = alloc(4);
+	C(glGenTextures, 1, tname);
+	C(glBindTexture, GL_TEXTURE_2D, ReadMacInt32(tname));
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glNewList, L0 + 9, GL_COMPILE);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	for (int i = 0; i < 4; i++) {
+		WriteMacInt8(texels + 4 * i, 0);
+		WriteMacInt8(texels + 4 * i + 1, 0xff);
+		WriteMacInt8(texels + 4 * i + 2, 0xff);
+	}
+	clear(0, 0, 1);
+	C(glCallList, L0 + 9);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("glTexImage2D in a list: the texels as they were", dl, 10, 10, 0xff00ff);
+	expect("...and the right half stays blue", dl, 50, 10, 0x0000ff);
+	C(glDisable, GL_TEXTURE_2D);
+
+	// Deleted lists do nothing
+	C(glNewList, L0 + 5, GL_COMPILE);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 0, 1);
+	C(glEndList);
+	C(glDeleteLists, L0 + 5, 1);
+	expect_value("a deleted list is not a list", C(glIsList, L0 + 5), GL_FALSE);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 5);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("a deleted list does nothing", dl, 10, 10, 0x0000ff);
+
+	// A clip plane in a list: its equation is copied when the list is made
+	const uint32 plane = put_doubles({1, 0, 0, 0});		// Keeps x >= 0
+	C(glNewList, L0 + 12, GL_COMPILE);
+	C(glEnable, GL_CLIP_PLANE0);
+	C(glClipPlane, GL_CLIP_PLANE0, plane);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 1, 1);
+	C(glDisable, GL_CLIP_PLANE0);
+	C(glEndList);
+	WriteMacInt32(plane, 0xbff00000);	// -1, the high word, now: keeps x <= 0
+	WriteMacInt32(plane + 4, 0);
+	clear(0, 0, 1);
+	C(glCallList, L0 + 12);
+	C(aglSwapBuffers, ctx);
+	GLVBL();
+	expect("clip plane in a list: the right half, as made", dl, 50, 10, 0xff0000);
+	expect("...and the left half is clipped", dl, 10, 10, 0x0000ff);
+
+	// Texture generation in a list: the plane is copied when the list is made
+	const uint32 gen = put_floats({0.25f, 0, 0, 0});
+	C(glNewList, L0 + 13, GL_COMPILE);
+	C(glTexGenfv, GL_S_COORD, GL_OBJECT_PLANE, gen);
+	C(glEndList);
+	set_floats(gen, {0.75f, 0, 0, 0});
+	C(glCallList, L0 + 13);
+	const uint32 back = alloc(16);
+	C(glGetTexGenfv, GL_S_COORD, GL_OBJECT_PLANE, back);
+	char what[80];
+	snprintf(what, sizeof(what), "texgen in a list: the plane as made (%.2f)", read_float(back));
+	expect_value(what, read_float(back) == 0.25f, 1);
+	C(glTexGenfv, GL_S_COORD, GL_OBJECT_PLANE, put_floats({1, 0, 0, 0}));
+
+	C(glGetError);
+	reset_state();
+}
+
 // --- Raster images: glDrawPixels, glBitmap, glRasterPos and glPixelZoom ---
 
 // One pixel of the target, read back with glReadPixels, as 0xRRGGBB
@@ -1168,6 +1454,85 @@ int main(int, char **)
 	quad(-1, -1, 1, 1);
 	C(aglSwapBuffers, ctx);
 	expect("blend: half red over blue", win, 32, 32, 0x800080);
+	reset_state();
+
+	// Lighting. The quad's pixels are the lit colour, whatever glColor says.
+	// The light is head on, so a white 0.8 diffuse material shows 0.2 * 0.2
+	// ambient plus 0.8 * N.L = 0.84, grey, 0xd6d6d6.
+	reset_state();
+	C(glNormal3f, 0, 0, 1);
+	C(glEnable, GL_LIGHTING);
+	C(glEnable, GL_LIGHT0);
+	clear(0, 0, 0);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("lighting: head-on light, glColor ignored", win, 32, 32, 0xd6d6d6);
+
+	// The light's position is taken at glLight, with the modelview then: the
+	// light stays at (0, -sin 60, cos 60) after the modelview is reset, so
+	// N.L is cos 60 = 0.5, 0.04 + 0.4, 0x70
+	C(glLoadIdentity);
+	C(glRotatef, 60, 1, 0, 0);
+	C(glLightfv, GL_LIGHT0, GL_POSITION, put_floats({0, 0, 1, 0}));
+	C(glLoadIdentity);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("lighting: position taken with the modelview at glLight", win, 32, 32, 0x707070);
+	C(glLightfv, GL_LIGHT0, GL_POSITION, put_floats({0, 0, 1, 0}));
+
+	// Two-sided: a clockwise quad (its back to the viewer) with its normal
+	// pointing away from the light shows the back colour, lit, 0xd6d6d6;
+	// one-sided, it shows the front colour, 0.04, 0x0a0a0a
+	C(glNormal3f, 0, 0, -1);
+	for (int two = 1; two >= 0; two--) {
+		C(glLightModeli, GL_LIGHT_MODEL_TWO_SIDE, two);
+		clear(0, 0, 0);
+		C(glBegin, GL_QUADS);
+		C(glVertex3f, -1, -1, 0); C(glVertex3f, -1, 1, 0); C(glVertex3f, 1, 1, 0); C(glVertex3f, 1, -1, 0);
+		C(glEnd);
+		C(aglSwapBuffers, ctx);
+		C(glGetError);
+		C(glGetError);
+		if (two)
+			expect("two-sided: the back colour of a back face", win, 32, 32, 0xd6d6d6);
+		else
+			expect("one-sided: the front colour of a back face", win, 32, 32, 0x0a0a0a);
+	}
+	C(glLightModeli, GL_LIGHT_MODEL_TWO_SIDE, 0);
+	C(glNormal3f, 0, 0, 1);
+
+	// Colour material: glColor sets the ambient and diffuse material, so
+	// (0.5, 0.25, 0) comes out as 0.2 * c + c = 1.2 c: 0.6, 0.3, 0 (0x994c00).
+	// Once it is off, the material keeps that colour, so blue glColor is
+	// still 0x994c00 with the light on.
+	C(glEnable, GL_COLOR_MATERIAL);
+	clear(0, 0, 0);
+	C(glColor3f, 0.5f, 0.25f, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("colour material: glColor lit", win, 32, 32, 0x994c00);
+	C(glDisable, GL_COLOR_MATERIAL);
+	clear(0, 0, 0);
+	C(glColor3f, 0, 0, 1);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("colour material: the material keeps it", win, 32, 32, 0x994c00);
+
+	// Lighting off: glColor again, as before
+	C(glDisable, GL_LIGHTING);
+	C(glDisable, GL_LIGHT0);
+	clear(0, 0, 0);
+	C(glColor3f, 0, 1, 0);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("lighting off: glColor", win, 32, 32, 0x00ff00);
 	reset_state();
 
 	// Texture, nearest: red, green / blue, white with t = 0 at the bottom
@@ -1786,6 +2151,7 @@ int main(int, char **)
 	expect("gamma change: the picture went in before it", win, 32, 20, 0x404040);
 	set_gamma(mac_ramp);
 
+	display_list_tests(ctx);
 	stencil_tests(ctx);
 
 	C(aglSetCurrentContext, 0);

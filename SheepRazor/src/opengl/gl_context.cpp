@@ -27,32 +27,41 @@
  *  engine's GPU drawing (rave_gpu.h) as they are. Raster images (glDrawPixels,
  *  glBitmap) are textures drawn as rectangles there.
  *
- *  Two texture units, as ARB_multitexture names them (GL_TEXTURE0_ARB and
+  *  Two texture units, as ARB_multitexture names them (GL_TEXTURE0_ARB and
  *  GL_TEXTURE1_ARB; the engine's count is rave_gpu::TextureUnits()). Each
  *  has its own enable, binding, environment, texture matrix, current
  *  coordinates, texture generation and client array. Unit 1 is drawn after
  *  unit 0, as the environments say; see make_state().
  *
+ *  Lighting (gl_light.h) is worked out per vertex here, from the eye-space
+ *  position and normal, and its colours feed the same path as glColor.
+ *
+ *  Display lists keep the calls made between glNewList and glEndList. A
+ *  call that reads guest memory has its data copied when it is recorded,
+ *  and a list runs with those copies in place of the guest's memory.
+ *
  *  The stencil buffer is on the GPU with the depth buffer, per context:
  *  see rave_gpu::TargetNew. Raster images (glDrawPixels, glBitmap) are
  *  textures drawn as rectangles there.
  *
- *  Not done yet: lighting, display lists, colour-index and luminance images
- *  and pixel transfer maps for glDrawPixels (and the other formats and packed
- *  types it does not read), and more. Each is noted once in the log when
- *  the guest asks for it.
+ *  Not done yet: colour-index and luminance images and pixel
+ *  transfer maps for glDrawPixels (and the other formats and packed types it
+ *  does not read), and more. Each is noted once in the log when the guest
+ *  asks for it.
  */
 
 #include "sysdeps.h"
 #include "cpu_emulation.h"
 #include "../rave/rave_gpu.h"
 #include "gl_context.h"
+#include "gl_light.h"
 #include "gl_pixels.h"
 #include "gl_texgen.h"
 
 #include <math.h>
 #include <string.h>
 #include <map>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -114,7 +123,7 @@ enum {
 	GL_TEXTURE_WIDTH = 0x1000, GL_TEXTURE_HEIGHT, GL_TEXTURE_INTERNAL_FORMAT = 0x1003,
 	GL_TEXTURE_BORDER_COLOR, GL_TEXTURE_BORDER,
 	GL_BYTE = 0x1400, GL_UNSIGNED_BYTE, GL_SHORT, GL_UNSIGNED_SHORT, GL_INT, GL_UNSIGNED_INT, GL_FLOAT,
-	GL_DOUBLE = 0x140A,
+	GL_DOUBLE = 0x140A, GL_2_BYTES = 0x1407, GL_3_BYTES, GL_4_BYTES,
 	GL_MODELVIEW = 0x1700, GL_PROJECTION, GL_TEXTURE,
 	GL_COLOR_INDEX = 0x1900, GL_STENCIL_INDEX, GL_DEPTH_COMPONENT, GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA,
 	GL_RGB, GL_RGBA, GL_LUMINANCE, GL_LUMINANCE_ALPHA,
@@ -154,7 +163,13 @@ enum {
 	GL_TEXTURE0_ARB = 0x84C0,
 	GL_ACTIVE_TEXTURE_ARB = 0x84E0, GL_CLIENT_ACTIVE_TEXTURE_ARB = 0x84E1,
 	GL_MAX_TEXTURE_UNITS_ARB = 0x84E2,
-	GL_COMPILE = 0x1300, GL_COMPILE_AND_EXECUTE
+	GL_COMPILE = 0x1300, GL_COMPILE_AND_EXECUTE,
+	GL_LIGHT_MODEL_LOCAL_VIEWER = 0x0B51, GL_LIGHT_MODEL_TWO_SIDE, GL_LIGHT_MODEL_AMBIENT,
+	GL_COLOR_MATERIAL_FACE = 0x0B55, GL_COLOR_MATERIAL_PARAMETER, GL_COLOR_MATERIAL,
+	GL_NORMALIZE = 0x0BA1,
+	GL_AMBIENT = 0x1200, GL_DIFFUSE, GL_SPECULAR, GL_POSITION, GL_SPOT_DIRECTION, GL_SPOT_EXPONENT,
+	GL_SPOT_CUTOFF, GL_CONSTANT_ATTENUATION, GL_LINEAR_ATTENUATION, GL_QUADRATIC_ATTENUATION,
+	GL_EMISSION = 0x1600, GL_SHININESS, GL_AMBIENT_AND_DIFFUSE, GL_COLOR_INDEXES
 };
 
 const int MAX_TEXTURE_SIZE = 1024;
@@ -170,16 +185,50 @@ const char *const names[] = {
 #undef GL_FUNCTION
 };
 
+// How many arguments each call takes
+const int nargs[] = {
+#define GL_FUNCTION(n, name, ret, args) (int)(sizeof(args) - 1),
+#include "gl_functions.inc"
+#undef GL_FUNCTION
+};
+
 
 // --- Guest memory ---
 
-// Whether the guest's pointer is to its RAM
+// The copies a display list keeps of the guest memory its calls read. While
+// the list runs, the addresses from BLOB_BASE up to BLOB_BASE + blob_size
+// are its copies: blob_data holds them. Outside a list blob_data is NULL,
+// and no address is one of them.
+const uint32 BLOB_BASE = 0xf0000000;
+uint8 *blob_data = NULL;
+uint32 blob_size = 0;
+
+inline bool in_blob(uint32 addr, uint32 size)
+{
+	return blob_data && addr >= BLOB_BASE && addr - BLOB_BASE < blob_size && size <= blob_size - (addr - BLOB_BASE);
+}
+
+// Whether the guest's range is in its RAM
+inline bool in_ram(uint32 addr, uint32 size)
+{
+	return addr >= RAMBase && addr - RAMBase < RAMSize && size <= RAMSize - (addr - RAMBase);
+}
+
+// Whether the guest's pointer is to its RAM, or to a copy in a running list
 bool readable(uint32 addr, uint32 size)
 {
-	if (addr >= RAMBase && addr - RAMBase < RAMSize && size <= RAMSize - (addr - RAMBase))
+	if (in_ram(addr, size) || in_blob(addr, size))
 		return true;
 	Missing("pointers outside RAM");
 	return false;
+}
+
+// The host address of guest memory the caller has checked with readable()
+uint8 *host_addr(uint32 addr)
+{
+	if (in_blob(addr, 0))
+		return blob_data + (addr - BLOB_BASE);
+	return Mac2HostAddr(addr);
 }
 
 inline uint32 be16(const uint8 *p) { return (uint32)p[0] << 8 | p[1]; }
@@ -316,18 +365,13 @@ struct Texture {
 
 }	// namespace
 
-struct Shared {
-	std::map<uint32, Texture> textures;	// Name 0 is the default texture
-	uint32 next_texture = 1, next_list = 1;
-	std::set<Context *> contexts;
-};
-
 namespace {
 
 // A vertex after transformation
 struct Vtx {
 	float c[4];		// Clip coordinates
 	float col[4];
+	float bcol[4];	// The back colour, for two-sided lighting; else col
 	float stq[3];	// Texture coordinates s, t and q of unit 0, after its texture matrix
 	float st1[3];	// The same for unit 1
 	float ez;		// Eye coordinate z, for fog; linear in clip coordinates, so clipping keeps it
@@ -340,7 +384,7 @@ struct WinV {
 	float rq;		// 1/q where projective() put q into 1/w, else 0
 	float s1, t1, q1;	// Unit 1's, which projective() leaves alone
 	float fog;		// The fog factor at this vertex, 1 where there is no fog
-	const float *col;
+	const float *col, *bcol;
 };
 
 struct ArrayPtr {
@@ -409,6 +453,8 @@ struct Attribs {
 	int32 scissor_box[4] = {0, 0, 0, 0};
 	float color[4] = {1, 1, 1, 1};
 	float normal[3] = {0, 0, 1};
+	bool normalize = false;				// GL_NORMALIZE
+	light::State lit;					// Lighting and colour material
 	bool raster_valid = true;			// glRasterPos was inside the clip volume
 	float raster_pos[3] = {0, 0, 0};	// Window coordinates, y up, as glRasterPos left them
 	float raster_color[4] = {1, 1, 1, 1};
@@ -454,7 +500,31 @@ struct Immediate {
 };
 Immediate immediate[F_COUNT];
 
+// A display list: its calls, the arguments of each, the client state that
+// the array calls take, and the copies of the guest memory they read
+struct Command {
+	int f;
+	uint32 first;		// Its arguments start here in DisplayList::args
+	int snap;			// -1, or the index of its client state in DisplayList::snaps
+};
+struct DisplayList {
+	std::vector<Command> cmds;
+	std::vector<Arg> args;
+	std::vector<ClientAttribs> snaps;
+	std::vector<uint8> blob;
+};
+
 }	// namespace
+
+// What an application's contexts share: textures, and the names of
+// textures and display lists
+struct Shared {
+	std::map<uint32, Texture> textures;	// Name 0 is the default texture
+	uint32 next_texture = 1, next_list = 1;
+	std::map<uint32, std::shared_ptr<DisplayList> > lists;	// Made by glNewList
+	std::set<uint32> reserved_lists;						// Named by glGenLists, not yet made
+	std::set<Context *> contexts;
+};
 
 struct Context {
 	Shared *shared;
@@ -489,7 +559,10 @@ struct Context {
 	uint32 prim_mode = 0;
 	std::vector<Vtx> prim;
 
-	uint32 list_mode = 0;				// Compiling a display list
+	uint32 list_mode = 0;				// GL_COMPILE or GL_COMPILE_AND_EXECUTE while a list is made, else 0
+	std::shared_ptr<DisplayList> compiling;
+	uint32 list_base = 0;
+	int list_depth = 0;					// Lists running inside each other
 
 	// Scratch
 	std::vector<rave_gpu::Vertex> out;
@@ -552,7 +625,7 @@ bool read_matrix(uint32 addr, bool dbl, Matrix &m)
 {
 	if (!readable(addr, dbl ? 128 : 64))
 		return false;
-	const uint8 *p = Mac2HostAddr(addr);
+	const uint8 *p = host_addr(addr);
 	for (int i = 0; i < 16; i++)
 		m.m[i] = dbl ? (float)bed(p + 8 * i) : bef(p + 4 * i);
 	for (int i = 0; i < 16; i += 4)
@@ -637,7 +710,7 @@ bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 		Missing("GL_UNPACK_SWAP_BYTES");
 
 	out.resize(w * h);
-	const uint8 *src = Mac2HostAddr(start);
+	const uint8 *src = host_addr(start);
 	for (int y = 0; y < h; y++) {
 		const uint8 *p = src + y * row_bytes;
 		for (int x = 0; x < w; x++, p += group) {
@@ -1068,6 +1141,7 @@ void vtx_attribs(Context *c, const float *pos, const float *nrm, const float *co
 {
 	for (int i = 0; i < 4; i++)
 		v.col[i] = clamp01(col[i]);
+	memcpy(v.bcol, v.col, sizeof(v.bcol));
 	for (int u = 0; u < MAX_UNITS; u++) {
 		float gen[4];
 		const float *in = tex[u];
@@ -1094,6 +1168,23 @@ void vtx_attribs(Context *c, const float *pos, const float *nrm, const float *co
 	}
 }
 
+// The lit colours of a vertex at object position pos, with normal nrm, in
+// place of cur, the colour it would have had (colour material tracks it)
+void light_vtx(Context *c, const float *pos, const float *nrm, const float *cur, Vtx &v)
+{
+	const Matrix &mv = c->stacks[0].back();
+	float e[4];
+	transform(mv, pos, e);
+	const float w = e[3] != 0 ? e[3] : 1;
+	const float eye[3] = {e[0] / w, e[1] / w, e[2] / w};
+	float n[3];
+	light::transform_normal(mv.m, nrm, n, c->a.normalize);
+	float front[4], back[4];
+	light::vertex_colour(c->a.lit, eye, n, cur, front, back);
+	memcpy(v.col, front, sizeof(v.col));
+	memcpy(v.bcol, back, sizeof(v.bcol));
+}
+
 // A vertex from the current values and a position in object coordinates
 void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v)
 {
@@ -1102,6 +1193,8 @@ void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, 
 	transform(c->stacks[0].back(), pos, eye);
 	v.ez = eye[2];
 	vtx_attribs(c, pos, nrm, col, tex, v);
+	if (c->a.lit.lighting)
+		light_vtx(c, pos, nrm, col, v);
 }
 
 // Components of an array's element; false if the guest's memory is not there
@@ -1111,7 +1204,7 @@ bool read_array(const ArrayPtr &p, int i, float *out, bool normalize)
 	const uint32 addr = p.ptr + (uint32)i * p.step();
 	if (size == 0 || !readable(addr, p.size * size))
 		return false;
-	const uint8 *src = Mac2HostAddr(addr);
+	const uint8 *src = host_addr(addr);
 	if (p.type == GL_FLOAT)
 		for (int k = 0; k < p.size; k++)
 			out[k] = bef(src + 4 * k);
@@ -1124,9 +1217,14 @@ bool read_array(const ArrayPtr &p, int i, float *out, bool normalize)
 // Element i of the enabled arrays; false if there is no vertex
 bool array_element(Context *c, int i, Vtx &v, bool update_current)
 {
-	float col[4], tex[MAX_UNITS][4];
-	const float *colp = c->a.color;
+	float col[4], tex[MAX_UNITS][4], nrm_a[4] = {0, 0, 0, 0};
+	const float *colp = c->a.color, *nrmp = c->a.normal;
 	const float *texp[MAX_UNITS];
+	if (c->ca.color.on) {
+		col[3] = 1;
+		if (read_array(c->ca.color, i, col, true))
+			colp = col;
+	}
 	for (int u = 0; u < MAX_UNITS; u++) {
 		texp[u] = c->a.tu[u].texcoord;
 		if (c->ca.texcoord[u].on) {
@@ -1136,54 +1234,54 @@ bool array_element(Context *c, int i, Vtx &v, bool update_current)
 				texp[u] = tex[u];
 		}
 	}
-	if (c->ca.color.on) {
-		col[3] = 1;
-		if (read_array(c->ca.color, i, col, true))
-			colp = col;
-	}
+	// The normal is needed for texture coordinate generation and lighting,
+	// and it is the current normal when update_current says so
+	const bool gen = texgen_on(c, 0) || texgen_on(c, 1);
+	if (c->ca.normal.on && (gen || c->a.lit.lighting || update_current)
+		&& read_array(c->ca.normal, i, nrm_a, true))
+		nrmp = nrm_a;
 	if (update_current) {
-		if (colp == col)
+		if (colp == col) {
 			memcpy(c->a.color, col, sizeof(col));
+			light::track_colour(c->a.lit, c->a.color);
+		}
 		for (int u = 0; u < MAX_UNITS; u++)
 			if (texp[u] == tex[u])
 				memcpy(c->a.tu[u].texcoord, tex[u], sizeof(tex[u]));
+		if (nrmp == nrm_a)
+			memcpy(c->a.normal, nrm_a, sizeof(nrm_a));
 	}
 	if (!c->ca.vertex.on)
 		return false;
 
-	// Texture coordinate generation needs the object normal, from the
-	// normal array if it is on, and the position of every vertex
-	const bool gen = texgen_on(c, 0) || texgen_on(c, 1);
-	float nb[4] = {0, 0, 0, 0};
-	const float *nrm = c->a.normal;
-	if (gen && c->ca.normal.on && read_array(c->ca.normal, i, nb, false))
-		nrm = nb;
-
-	// Positions of locked arrays are transformed once
+	// Positions of locked arrays are transformed once; texture coordinate
+	// generation and lighting need the position itself, so it is read then
+	float pos[4] = {0, 0, 0, 1};
 	const int k = i - c->lock_first;
-	if (c->lock_count && k >= 0 && k < c->lock_count) {
+	const bool locked = c->lock_count && k >= 0 && k < c->lock_count;
+	const bool stale = locked && c->lock_serial[k] != c->mvp_serial;
+	if (!locked || stale || gen || c->a.lit.lighting) {
+		if (!read_array(c->ca.vertex, i, pos, false))
+			return false;
+	}
+	if (locked) {
 		Vtx &cached = c->lock_cache[k];
-		float pos[4] = {0, 0, 0, 1};
-		if (c->lock_serial[k] != c->mvp_serial) {
-			if (!read_array(c->ca.vertex, i, pos, false))
-				return false;
+		if (stale) {
 			transform(get_mvp(c), pos, cached.c);
 			float eye[4];
 			transform(c->stacks[0].back(), pos, eye);
 			cached.ez = eye[2];
 			c->lock_serial[k] = c->mvp_serial;
-		} else if (gen && !read_array(c->ca.vertex, i, pos, false))
-			return false;
+		}
 		memcpy(v.c, cached.c, sizeof(v.c));
 		v.ez = cached.ez;
-		vtx_attribs(c, pos, nrm, colp, texp, v);
+		vtx_attribs(c, pos, nrmp, colp, texp, v);
+		if (c->a.lit.lighting)
+			light_vtx(c, pos, nrmp, colp, v);
 		return true;
 	}
 
-	float pos[4] = {0, 0, 0, 1};
-	if (!read_array(c->ca.vertex, i, pos, false))
-		return false;
-	make_vtx(c, pos, nrm, colp, texp, v);
+	make_vtx(c, pos, nrmp, colp, texp, v);
 	return true;
 }
 
@@ -1222,6 +1320,7 @@ void lerp(const Vtx &a, const Vtx &b, float t, Vtx &r)
 	for (int i = 0; i < 4; i++) {
 		r.c[i] = a.c[i] + t * (b.c[i] - a.c[i]);
 		r.col[i] = a.col[i] + t * (b.col[i] - a.col[i]);
+		r.bcol[i] = a.bcol[i] + t * (b.bcol[i] - a.bcol[i]);
 	}
 	for (int i = 0; i < 3; i++) {
 		r.stq[i] = a.stq[i] + t * (b.stq[i] - a.stq[i]);
@@ -1267,6 +1366,7 @@ void to_window(Context *c, const Vtx &v, WinV &w)
 	w.rq = 0;
 	w.fog = c->a.fog ? fog_factor(c->a, v.ez) : 1;
 	w.col = v.col;
+	w.bcol = v.bcol;
 }
 
 // The texture coordinates of a primitive's vertices, ready for emit. The GPU
@@ -1380,6 +1480,15 @@ float depth_slope(const WinV *v, int n)
 	return 0;
 }
 
+// The colour of a polygon's corner: the front colour, or the back one for a
+// back face. A flat polygon takes its provoking vertex's colour instead.
+inline const float *corner_colour(const WinV &w, const Vtx *flat, bool back)
+{
+	if (flat)
+		return back ? flat->bcol : flat->col;
+	return back ? w.bcol : w.col;
+}
+
 void draw_segment(Context *c, const WinV &a, const WinV &b, const float *col_a, const float *col_b, const Env &env, float width)
 {
 	float dx = b.x - a.x, dy = b.y - a.y;
@@ -1454,7 +1563,7 @@ void draw_point(Context *c, const Vtx &v, const Env &env)
 }
 
 // A polygon in clip coordinates; flat is the colour of all of it, or NULL
-void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, const Env &env)
+void draw_polygon(Context *c, const Vtx *const *in, int n, const Vtx *flat, const Env &env)
 {
 	if (n < 3)
 		return;
@@ -1514,6 +1623,7 @@ void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, co
 			return;
 	}
 
+	const bool back = !front;
 	const uint32 mode = c->a.polygon_mode[front ? 0 : 1];
 	bool offset = mode == GL_FILL ? c->a.offset_fill : mode == GL_LINE ? c->a.offset_line : c->a.offset_point;
 	float z_offset = 0;
@@ -1525,7 +1635,7 @@ void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, co
 			WinV a = win[i], b = win[(i + 1) % m];
 			a.z += z_offset;
 			b.z += z_offset;
-			draw_segment(c, a, b, flat ? flat : a.col, flat ? flat : b.col, env, c->a.line_width);
+			draw_segment(c, a, b, corner_colour(a, flat, back), corner_colour(b, flat, back), env, c->a.line_width);
 		}
 		return;
 	}
@@ -1533,14 +1643,14 @@ void draw_polygon(Context *c, const Vtx *const *in, int n, const float *flat, co
 		for (int i = 0; i < m; i++) {
 			WinV p = win[i];
 			p.z += z_offset;
-			draw_point_win(c, p, flat ? flat : p.col, env);
+			draw_point_win(c, p, corner_colour(p, flat, back), env);
 		}
 		return;
 	}
 	for (int i = 1; i + 1 < m; i++) {
-		emit(c, win[0], flat ? flat : win[0].col, env, z_offset);
-		emit(c, win[i], flat ? flat : win[i].col, env, z_offset);
-		emit(c, win[i + 1], flat ? flat : win[i + 1].col, env, z_offset);
+		emit(c, win[0], corner_colour(win[0], flat, back), env, z_offset);
+		emit(c, win[i], corner_colour(win[i], flat, back), env, z_offset);
+		emit(c, win[i + 1], corner_colour(win[i + 1], flat, back), env, z_offset);
 	}
 }
 
@@ -1605,7 +1715,7 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 	case GL_TRIANGLES:
 		for (int i = 0; i + 2 < n; i += 3) {
 			p[0] = &v[i]; p[1] = &v[i + 1]; p[2] = &v[i + 2];
-			draw_polygon(c, p, 3, flat ? v[i + 2].col : NULL, env);
+			draw_polygon(c, p, 3, flat ? &v[i + 2] : NULL, env);
 		}
 		break;
 	case GL_TRIANGLE_STRIP:
@@ -1616,32 +1726,32 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 				p[0] = &v[i]; p[1] = &v[i + 1];
 			}
 			p[2] = &v[i + 2];
-			draw_polygon(c, p, 3, flat ? v[i + 2].col : NULL, env);
+			draw_polygon(c, p, 3, flat ? &v[i + 2] : NULL, env);
 		}
 		break;
 	case GL_TRIANGLE_FAN:
 		for (int i = 1; i + 1 < n; i++) {
 			p[0] = &v[0]; p[1] = &v[i]; p[2] = &v[i + 1];
-			draw_polygon(c, p, 3, flat ? v[i + 1].col : NULL, env);
+			draw_polygon(c, p, 3, flat ? &v[i + 1] : NULL, env);
 		}
 		break;
 	case GL_QUADS:
 		for (int i = 0; i + 3 < n; i += 4) {
 			p[0] = &v[i]; p[1] = &v[i + 1]; p[2] = &v[i + 2]; p[3] = &v[i + 3];
-			draw_polygon(c, p, 4, flat ? v[i + 3].col : NULL, env);
+			draw_polygon(c, p, 4, flat ? &v[i + 3] : NULL, env);
 		}
 		break;
 	case GL_QUAD_STRIP:
 		for (int i = 0; i + 3 < n; i += 2) {
 			p[0] = &v[i]; p[1] = &v[i + 1]; p[2] = &v[i + 3]; p[3] = &v[i + 2];
-			draw_polygon(c, p, 4, flat ? v[i + 3].col : NULL, env);
+			draw_polygon(c, p, 4, flat ? &v[i + 3] : NULL, env);
 		}
 		break;
 	case GL_POLYGON: {
 		std::vector<const Vtx *> pp(n);
 		for (int i = 0; i < n; i++)
 			pp[i] = &v[i];
-		draw_polygon(c, &pp[0], n, flat ? v[0].col : NULL, env);
+		draw_polygon(c, &pp[0], n, flat ? &v[0] : NULL, env);
 		break;
 	}
 	}
@@ -1871,6 +1981,181 @@ void write_float(uint32 addr, float x)
 }
 
 
+// --- Lighting ---
+
+// How many values a light parameter takes, 0 for a name it does not have
+int light_count(uint32 pname)
+{
+	switch (pname) {
+	case GL_AMBIENT: case GL_DIFFUSE: case GL_SPECULAR: case GL_POSITION:
+		return 4;
+	case GL_SPOT_DIRECTION:
+		return 3;
+	case GL_SPOT_EXPONENT: case GL_SPOT_CUTOFF: case GL_CONSTANT_ATTENUATION:
+	case GL_LINEAR_ATTENUATION: case GL_QUADRATIC_ATTENUATION:
+		return 1;
+	}
+	return 0;
+}
+
+// How many values a material parameter takes; COLOR_INDEXES is accepted and not used
+int material_count(uint32 pname)
+{
+	switch (pname) {
+	case GL_AMBIENT: case GL_DIFFUSE: case GL_SPECULAR: case GL_EMISSION: case GL_AMBIENT_AND_DIFFUSE:
+		return 4;
+	case GL_SHININESS:
+		return 1;
+	case GL_COLOR_INDEXES:
+		return 3;
+	}
+	return 0;
+}
+
+// The values of a parameter call: n of them, floats, or integers (which are
+// normalised when they are colours). False, with an error, if they are not in RAM.
+bool read_params(Context *c, uint32 addr, int n, bool ints, bool colour, float *out)
+{
+	if (addr == 0 || !readable(addr, 4 * n)) {
+		set_error(c, GL_INVALID_VALUE);
+		return false;
+	}
+	const uint8 *p = Mac2HostAddr(addr);
+	for (int k = 0; k < n; k++)
+		out[k] = ints ? read_value(p + 4 * k, GL_INT, colour) : bef(p + 4 * k);
+	return true;
+}
+
+void copy4(float *dst, const float *src)
+{
+	memcpy(dst, src, 4 * sizeof(float));
+}
+
+// glLight: n is the number of values v holds, which must be the number pname takes
+void light_param(Context *c, uint32 light, uint32 pname, const float *v, int n)
+{
+	if (light < GL_LIGHT0 || light >= GL_LIGHT0 + light::LIGHTS || light_count(pname) != n) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	light::Light &l = c->a.lit.light[light - GL_LIGHT0];
+	const Matrix &mv = c->stacks[0].back();
+	switch (pname) {
+	case GL_AMBIENT: copy4(l.ambient, v); break;
+	case GL_DIFFUSE: copy4(l.diffuse, v); break;
+	case GL_SPECULAR: copy4(l.specular, v); break;
+	case GL_POSITION:
+		// Eye coordinates, as the modelview is now
+		transform(mv, v, l.pos);
+		break;
+	case GL_SPOT_DIRECTION:
+		light::transform_normal(mv.m, v, l.dir, true);
+		break;
+	case GL_SPOT_EXPONENT:
+		if (v[0] < 0 || v[0] > 128) {
+			set_error(c, GL_INVALID_VALUE);
+			return;
+		}
+		l.exponent = v[0];
+		break;
+	case GL_SPOT_CUTOFF:
+		if ((v[0] < 0 || v[0] > 90) && v[0] != 180) {
+			set_error(c, GL_INVALID_VALUE);
+			return;
+		}
+		l.cutoff = v[0];
+		break;
+	case GL_CONSTANT_ATTENUATION: case GL_LINEAR_ATTENUATION: case GL_QUADRATIC_ATTENUATION:
+		if (v[0] < 0) {
+			set_error(c, GL_INVALID_VALUE);
+			return;
+		}
+		if (pname == GL_CONSTANT_ATTENUATION) l.kc = v[0];
+		else if (pname == GL_LINEAR_ATTENUATION) l.kl = v[0];
+		else l.kq = v[0];
+		break;
+	}
+}
+
+// glLightModel
+void light_model_param(Context *c, uint32 pname, const float *v, int n)
+{
+	if (pname == GL_LIGHT_MODEL_AMBIENT) {
+		if (n != 4) {
+			set_error(c, GL_INVALID_ENUM);
+			return;
+		}
+		copy4(c->a.lit.ambient, v);
+	} else if ((pname == GL_LIGHT_MODEL_LOCAL_VIEWER || pname == GL_LIGHT_MODEL_TWO_SIDE) && n == 1) {
+		if (pname == GL_LIGHT_MODEL_LOCAL_VIEWER)
+			c->a.lit.local_viewer = v[0] != 0;
+		else
+			c->a.lit.two_side = v[0] != 0;
+	} else
+		set_error(c, GL_INVALID_ENUM);
+}
+
+// glMaterial, for the faces given (GL_FRONT, GL_BACK or both)
+void material_param(Context *c, uint32 face, uint32 pname, const float *v, int n)
+{
+	if (face != GL_FRONT && face != GL_BACK && face != GL_FRONT_AND_BACK) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	const int count = material_count(pname);
+	if (count != n) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	if (pname == GL_SHININESS && (v[0] < 0 || v[0] > 128)) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+	light::Material *m[2];
+	int nm = 0;
+	if (face != GL_BACK)
+		m[nm++] = &c->a.lit.front;
+	if (face != GL_FRONT)
+		m[nm++] = &c->a.lit.back;
+	for (int i = 0; i < nm; i++) {
+		light::Material &mat = *m[i];
+		switch (pname) {
+		case GL_AMBIENT: copy4(mat.ambient, v); break;
+		case GL_DIFFUSE: copy4(mat.diffuse, v); break;
+		case GL_AMBIENT_AND_DIFFUSE: copy4(mat.ambient, v); copy4(mat.diffuse, v); break;
+		case GL_SPECULAR: copy4(mat.specular, v); break;
+		case GL_EMISSION: copy4(mat.emission, v); break;
+		case GL_SHININESS: mat.shininess = v[0]; break;
+		}
+	}
+}
+
+// glColorMaterial: which faces and properties follow glColor while enabled
+void color_material(Context *c, uint32 face, uint32 mode)
+{
+	light::State &l = c->a.lit;
+	if (face != GL_FRONT && face != GL_BACK && face != GL_FRONT_AND_BACK) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	int props;
+	switch (mode) {
+	case GL_AMBIENT: props = light::CM_AMBIENT; break;
+	case GL_DIFFUSE: props = light::CM_DIFFUSE; break;
+	case GL_SPECULAR: props = light::CM_SPECULAR; break;
+	case GL_EMISSION: props = light::CM_EMISSION; break;
+	case GL_AMBIENT_AND_DIFFUSE: props = light::CM_AMBIENT | light::CM_DIFFUSE; break;
+	default:
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	l.cm_front = face != GL_BACK;
+	l.cm_back = face != GL_FRONT;
+	l.cm_props = props;
+	light::track_colour(l, c->a.color);
+}
+
+
 // --- glFog ---
 
 // One glFog value: the parameter's name, its float value, and the value as an
@@ -1920,15 +2205,24 @@ void set_enabled(Context *c, uint32 cap, bool on)
 	case GL_POLYGON_OFFSET_FILL: a.offset_fill = on; break;
 	case GL_POLYGON_OFFSET_LINE: a.offset_line = on; break;
 	case GL_POLYGON_OFFSET_POINT: a.offset_point = on; break;
+	case GL_LIGHTING: a.lit.lighting = on; break;
+	case GL_NORMALIZE: a.normalize = on; break;
+	case GL_COLOR_MATERIAL:
+		a.lit.colour_material = on;
+		light::track_colour(a.lit, a.color);
+		break;
 	case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T: case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q:
 		a.tu[c->active_unit].texgen[cap - GL_TEXTURE_GEN_S].on = on;
 		break;
 	case GL_FOG: a.fog = on; break;
 	default:
+		if (cap >= GL_LIGHT0 && cap < GL_LIGHT0 + light::LIGHTS) {
+			a.lit.light[cap - GL_LIGHT0].on = on;
+			break;
+		}
 		if (!on)
 			break;
-		if (cap == GL_LIGHTING) Missing("lighting");
-		else if (cap == GL_TEXTURE_1D) Missing("1D textures");
+		if (cap == GL_TEXTURE_1D) Missing("1D textures");
 		else if (cap == GL_COLOR_LOGIC_OP) Missing("logic ops");
 		break;
 	}
@@ -1964,7 +2258,7 @@ void tex_gen(Context *c, int f, const Arg *a)
 	if (vec) {
 		if (a[2].u == 0 || !readable(a[2].u, n * (dbl ? 8 : 4)))
 			return;
-		const uint8 *p = Mac2HostAddr(a[2].u);
+		const uint8 *p = host_addr(a[2].u);
 		for (int i = 0; i < n; i++)
 			v[i] = dbl ? bed(p + 8 * i) : integer ? (double)(int32)be32(p + 4 * i) : (double)bef(p + 4 * i);
 	} else
@@ -2087,7 +2381,7 @@ int immediate_values(const Immediate &im, const Arg *a, float *v)
 		const int size = type_size(im.type);
 		if (addr == 0 || !readable(addr, im.count * size))
 			return 0;
-		const uint8 *p = Mac2HostAddr(addr);
+		const uint8 *p = host_addr(addr);
 		for (int i = 0; i < im.count; i++)
 			v[i] = read_value(p + i * size, im.type, normalize);
 		return im.count;
@@ -2128,8 +2422,10 @@ void call_immediate(Context *c, int f, const Arg *a)
 	case IM_COLOR:
 		if (im.count == 3)
 			v[3] = 1;
-		if (immediate_values(im, a, v))
+		if (immediate_values(im, a, v)) {
 			memcpy(c->a.color, v, sizeof(v));
+			light::track_colour(c->a.lit, c->a.color);
+		}
 		break;
 	case IM_TEXCOORD:		// Unit 0, as ARB_multitexture has it
 		if (immediate_values(im, a, v))
@@ -2173,9 +2469,326 @@ bool not_listed(int f)
 	case F_glGetTexParameteriv: case F_glGetTexEnvfv: case F_glGetTexEnviv: case F_glGetTexLevelParameteriv:
 	case F_glGetTexLevelParameterfv: case F_glGetPointerv: case F_glPushClientAttrib: case F_glPopClientAttrib:
 	case F_glLockArraysEXT: case F_glUnlockArraysEXT:
+	case F_glGetClipPlane: case F_glGetLightfv: case F_glGetLightiv: case F_glGetMapdv: case F_glGetMapfv:
+	case F_glGetMapiv: case F_glGetMaterialfv: case F_glGetMaterialiv: case F_glGetPixelMapfv:
+	case F_glGetPixelMapuiv: case F_glGetPixelMapusv: case F_glGetPolygonStipple: case F_glGetTexGendv:
+	case F_glGetTexGenfv: case F_glGetTexGeniv: case F_glGetTexImage: case F_glFeedbackBuffer:
+	case F_glSelectBuffer: case F_glRenderMode:
 		return true;
 	}
 	return false;
+}
+
+
+// --- Display lists: recording ---
+
+const int MAX_LIST_DEPTH = 64;						// glCallList inside glCallList, as GL_MAX_LIST_NESTING
+const uint64 COPY_LIMIT = 16u << 20;				// Bytes in one copy of guest memory
+const uint64 BLOB_LIMIT = 64u << 20;				// Bytes of copies in one list
+
+// Bytes per name in glCallLists, for its type; 0 if the type is not one
+int name_size(uint32 type)
+{
+	switch (type) {
+	case GL_BYTE: case GL_UNSIGNED_BYTE: return 1;
+	case GL_SHORT: case GL_UNSIGNED_SHORT: return 2;
+	case GL_INT: case GL_UNSIGNED_INT: case GL_FLOAT: return 4;
+	case GL_2_BYTES: return 2;
+	case GL_3_BYTES: return 3;
+	case GL_4_BYTES: return 4;
+	}
+	return 0;
+}
+
+// The bytes a pixel image takes from its address, skips included; 0 if it
+// is not an image we read. Matches unpack_image's reads.
+uint64 image_extent(const ClientAttribs &ca, int w, int h, uint32 format, uint32 type)
+{
+	const int n = format_components(format);
+	const int size = type_size(type);
+	if (n == 0 || size == 0 || type == GL_DOUBLE || w <= 0 || h <= 0)
+		return 0;
+	if (ca.unpack_skip_rows < 0 || ca.unpack_skip_pixels < 0)
+		return 0;
+	const int row_length = ca.unpack_row_length > 0 ? ca.unpack_row_length : w;
+	const int group = n * size;
+	const int align = ca.unpack_alignment;
+	uint32 row_bytes = row_length * group;
+	if (size < align)
+		row_bytes = (row_bytes + align - 1) / align * align;
+	return (uint64)ca.unpack_skip_rows * row_bytes + (uint64)ca.unpack_skip_pixels * group
+		+ (uint64)(h - 1) * row_bytes + (uint64)w * group;
+}
+
+// A copy of size bytes of guest memory at addr, kept by the list: the
+// address they have while it runs. 0 if they cannot be copied.
+uint32 copy_guest(DisplayList &L, uint32 addr, uint64 size)
+{
+	if (size == 0 || size > COPY_LIMIT || L.blob.size() + size > BLOB_LIMIT || !in_ram(addr, (uint32)size))
+		return 0;
+	const uint32 at = (uint32)L.blob.size();
+	const uint8 *src = Mac2HostAddr(addr);
+	L.blob.insert(L.blob.end(), src, src + size);
+	return BLOB_BASE + at;
+}
+
+// Keeps the array data of elements lo to hi (inclusive) of the enabled
+// arrays, with the client state that says where they are
+void snapshot_arrays(Context *c, DisplayList &L, Command &cmd, uint32 lo, uint32 hi)
+{
+	ClientAttribs s = c->ca;
+	ArrayPtr *arrays[3 + MAX_UNITS] = {&s.vertex, &s.color, &s.texcoord[0], &s.texcoord[1], &s.normal};
+	for (int k = 0; k < 3 + MAX_UNITS; k++) {
+		ArrayPtr &p = *arrays[k];
+		const uint32 size = type_size(p.type) * p.size;
+		if (!p.on || size == 0)
+			continue;
+		const uint32 step = p.step();
+		const uint64 span = (uint64)(hi - lo) * step + size;
+		const uint32 at = copy_guest(L, p.ptr + lo * step, span);
+		if (at)
+			p.ptr = at - lo * step;		// Element i is at p.ptr + i * step, as before
+	}
+	cmd.snap = (int)L.snaps.size();
+	L.snaps.push_back(s);
+}
+
+// Records one call of the list being made. Calls that read guest memory
+// get copies of what they read.
+void record(Context *c, int f, const Arg *a)
+{
+	DisplayList &L = *c->compiling;
+	Command cmd;
+	cmd.f = f;
+	cmd.first = (uint32)L.args.size();
+	cmd.snap = -1;
+	for (int i = 0; i < nargs[f]; i++)
+		L.args.push_back(a[i]);
+	Arg *x = L.args.data() + cmd.first;	// Used before the next push_back only
+
+	const Immediate &im = immediate[f];
+	if (im.what != IM_NONE && im.what != IM_RASTERPOS && im.vector) {
+		const int i = im.what == IM_MULTITEXCOORD ? 1 : 0;
+		if (a[i].u)
+			if (uint32 at = copy_guest(L, a[i].u, (uint64)im.count * type_size(im.type)))
+				x[i].u = at;
+	}
+
+	switch (f) {
+	case F_glLoadMatrixf: case F_glMultMatrixf:
+		if (a[0].u)
+			if (uint32 at = copy_guest(L, a[0].u, 64))
+				x[0].u = at;
+		break;
+	case F_glLoadMatrixd: case F_glMultMatrixd:
+		if (a[0].u)
+			if (uint32 at = copy_guest(L, a[0].u, 128))
+				x[0].u = at;
+		break;
+	case F_glTexParameterfv: case F_glTexParameteriv:
+		if (a[2].u && a[1].u != GL_TEXTURE_BORDER_COLOR)
+			if (uint32 at = copy_guest(L, a[2].u, 4))
+				x[2].u = at;
+		break;
+	case F_glTexEnvfv: case F_glTexEnviv:
+		if (a[2].u)
+			if (uint32 at = copy_guest(L, a[2].u, 16))
+				x[2].u = at;
+		break;
+	case F_glTexGenfv: case F_glTexGeniv: case F_glTexGendv: {
+		// As tex_gen reads them: one value for the mode, four for a plane
+		const int n = a[1].u == GL_TEXTURE_GEN_MODE ? 1 : 4;
+		if (a[2].u)
+			if (uint32 at = copy_guest(L, a[2].u, (uint64)n * (f == F_glTexGendv ? 8 : 4)))
+				x[2].u = at;
+		break;
+	}
+	case F_glClipPlane:
+		if (a[1].u)
+			if (uint32 at = copy_guest(L, a[1].u, 32))
+				x[1].u = at;
+		break;
+	case F_glFogfv: case F_glFogiv:
+		if (a[1].u)
+			if (uint32 at = copy_guest(L, a[1].u, a[0].u == GL_FOG_COLOR ? 16 : 4))
+				x[1].u = at;
+		break;
+	case F_glCallLists: {
+		const int size = name_size(a[1].u);
+		const int32 n = (int32)a[0].u;
+		if (n > 0 && size > 0 && a[2].u)
+			if (uint32 at = copy_guest(L, a[2].u, (uint64)n * size))
+				x[2].u = at;
+		break;
+	}
+	case F_glDrawElements: {
+		const int32 count = (int32)a[1].u;
+		const uint32 type = a[2].u;
+		const int size = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
+		if (count <= 0 || size == 0 || a[3].u == 0 || (uint64)count * size > COPY_LIMIT || !in_ram(a[3].u, count * size))
+			break;
+		const uint8 *p = Mac2HostAddr(a[3].u);
+		uint32 lo = 0xffffffff, hi = 0;
+		for (int i = 0; i < count; i++) {
+			const uint32 index = size == 1 ? p[i] : size == 2 ? be16(p + 2 * i) : be32(p + 4 * i);
+			if (index < lo) lo = index;
+			if (index > hi) hi = index;
+		}
+		const uint32 at = copy_guest(L, a[3].u, (uint64)count * size);
+		if (!at)
+			break;
+		x[3].u = at;
+		if (hi - lo < 0x100000)
+			snapshot_arrays(c, L, cmd, lo, hi);
+		break;
+	}
+	case F_glDrawArrays: {
+		const int32 first = (int32)a[1].u, count = (int32)a[2].u;
+		if (count > 0 && first >= 0)
+			snapshot_arrays(c, L, cmd, first, first + count - 1);
+		break;
+	}
+	case F_glArrayElement: {
+		const int32 i = (int32)a[0].u;
+		if (i >= 0)
+			snapshot_arrays(c, L, cmd, i, i);
+		break;
+	}
+	case F_glTexImage2D: case F_glTexSubImage2D: {
+		// Width and height are 3 and 4 for glTexImage2D, 4 and 5 for glTexSubImage2D
+		const int w = (int32)a[f == F_glTexImage2D ? 3 : 4].u, h = (int32)a[f == F_glTexImage2D ? 4 : 5].u;
+		if (a[8].u == 0)
+			break;
+		const uint64 extent = image_extent(c->ca, w, h, a[6].u, a[7].u);
+		if (uint32 at = copy_guest(L, a[8].u, extent)) {
+			x[8].u = at;
+			cmd.snap = (int)L.snaps.size();
+			L.snaps.push_back(c->ca);
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	L.cmds.push_back(cmd);
+}
+
+
+// --- Display lists: running ---
+
+// Runs the calls of a list, with its copies in place of the guest memory
+void run_list(Context *c, const DisplayList &L)
+{
+	if (c->list_depth >= MAX_LIST_DEPTH) {
+		Note("display lists nested more than %d deep", MAX_LIST_DEPTH);
+		return;
+	}
+	uint8 *const saved_data = blob_data;
+	const uint32 saved_size = blob_size;
+	const uint32 saved_mode = c->list_mode;
+	blob_data = const_cast<uint8 *>(L.blob.data());
+	blob_size = (uint32)L.blob.size();
+	c->list_mode = 0;					// Running is not making
+	c->list_depth++;
+	for (size_t i = 0; i < L.cmds.size(); i++) {
+		const Command &cmd = L.cmds[i];
+		const Arg *a = L.args.data() + cmd.first;
+		if (cmd.snap < 0) {
+			ContextCall(c, cmd.f, a);
+			continue;
+		}
+		// The client state the array calls took when the list was made. Locking
+		// only keeps transformed positions, so it is off for these.
+		const ClientAttribs saved_ca = c->ca;
+		const int saved_lock = c->lock_count;
+		c->ca = L.snaps[cmd.snap];
+		c->lock_count = 0;
+		ContextCall(c, cmd.f, a);
+		c->ca = saved_ca;
+		c->lock_count = saved_lock;
+	}
+	c->list_depth--;
+	c->list_mode = saved_mode;
+	blob_data = saved_data;
+	blob_size = saved_size;
+}
+
+void call_list(Context *c, uint32 name)
+{
+	const std::map<uint32, std::shared_ptr<DisplayList> >::iterator it = c->shared->lists.find(name);
+	if (it == c->shared->lists.end())
+		return;
+	const std::shared_ptr<DisplayList> keep = it->second;	// Kept whatever the list does to the table
+	run_list(c, *keep);
+}
+
+void call_lists(Context *c, const Arg *a)
+{
+	const int32 n = (int32)a[0].u;
+	const uint32 type = a[1].u, addr = a[2].u;
+	const int size = name_size(type);
+	if (size == 0) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	if (n < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+	if (n == 0)
+		return;
+	if ((uint64)n * size > COPY_LIMIT) {
+		Note("glCallLists with %d names", n);
+		return;
+	}
+	if (!readable(addr, n * size))
+		return;
+	// The names are read first: a list may change the memory they are in
+	std::vector<uint32> names(n);
+	const uint8 *p = host_addr(addr);
+	for (int i = 0; i < n; i++) {
+		const uint8 *q = p + i * size;
+		uint32 v = 0;
+		switch (type) {
+		case GL_BYTE: v = (int8)q[0]; break;
+		case GL_UNSIGNED_BYTE: v = q[0]; break;
+		case GL_SHORT: v = (int16)be16(q); break;
+		case GL_UNSIGNED_SHORT: v = be16(q); break;
+		case GL_INT: case GL_UNSIGNED_INT: v = be32(q); break;
+		case GL_FLOAT: v = (uint32)(int32)bef(q); break;
+		case GL_2_BYTES: v = be16(q); break;
+		case GL_3_BYTES: v = (uint32)q[0] << 16 | q[1] << 8 | q[2]; break;
+		case GL_4_BYTES: v = be32(q); break;
+		}
+		names[i] = c->list_base + v;
+	}
+	for (int i = 0; i < n; i++)
+		call_list(c, names[i]);
+}
+
+// glGenLists: range names not yet used, from next_list on
+uint32 gen_lists(Context *c, int32 range)
+{
+	if (range < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return 0;
+	}
+	if (range == 0)
+		return 0;
+	Shared *s = c->shared;
+	for (uint32 base = s->next_list, tries = 0; tries < 0x100000; base++, tries++) {
+		bool unused = true;
+		for (int32 k = 0; k < range && unused; k++)
+			unused = !s->lists.count(base + k) && !s->reserved_lists.count(base + k);
+		if (!unused)
+			continue;
+		for (int32 k = 0; k < range; k++)
+			s->reserved_lists.insert(base + k);
+		s->next_list = base + range;
+		return base;
+	}
+	set_error(c, GL_OUT_OF_MEMORY);
+	return 0;
 }
 
 
@@ -2201,7 +2814,7 @@ void read_pixels(Context *c, const Arg *a)
 	const uint32 start = dst + c->ca.pack_skip_rows * row_bytes + c->ca.pack_skip_pixels * n;
 	if (!readable(start, (h - 1) * row_bytes + w * n))
 		return;
-	uint8 *out = Mac2HostAddr(start);
+	uint8 *out = host_addr(start);
 	for (int j = 0; j < h; j++) {
 		const int gy = y + j;
 		uint8 *p = out + j * row_bytes;
@@ -2241,7 +2854,8 @@ void raster_pos(Context *c, const float *v)
 	c->a.raster_pos[0] = w.x;
 	c->a.raster_pos[1] = w.y;
 	c->a.raster_pos[2] = w.z;
-	memcpy(c->a.raster_color, c->a.color, sizeof(c->a.raster_color));
+	// Lit, when lighting is on: the vertex's colour then comes from the light
+	memcpy(c->a.raster_color, c->a.lit.lighting ? x.col : c->a.color, sizeof(c->a.raster_color));
 }
 
 // A rectangle of window pixels from (x0, y0) to (x1, y1), y up, at depth z,
@@ -2509,8 +3123,13 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 {
 	if (f < 0 || f >= F_COUNT)
 		return 0;
-	if (c->list_mode == GL_COMPILE && !not_listed(f) && f != F_glNewList)
-		return 0;
+	// A call made while a list is made is kept in it. Under GL_COMPILE it
+	// does nothing else; under GL_COMPILE_AND_EXECUTE it goes on to run.
+	if (c->list_mode && !not_listed(f) && f != F_glNewList) {
+		record(c, f, a);
+		if (c->list_mode == GL_COMPILE)
+			return 0;
+	}
 
 	if (immediate[f].what != IM_NONE) {
 		call_immediate(c, f, a);
@@ -2619,7 +3238,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		}
 		if (count <= 0 || !readable(indices, count * size))
 			return 0;
-		const uint8 *p = Mac2HostAddr(indices);
+		const uint8 *p = host_addr(indices);
 		std::vector<uint32> &idx = c->indices;
 		idx.resize(count);
 		uint32 lo = 0xffffffff, hi = 0;
@@ -2809,7 +3428,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		}
 		if (!readable(a[1].u, 32))
 			return 0;
-		const uint8 *src = Mac2HostAddr(a[1].u);
+		const uint8 *src = host_addr(a[1].u);
 		double eq[4];
 		for (int k = 0; k < 4; k++)
 			eq[k] = bed(src + 8 * k);
@@ -2898,7 +3517,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		const int n = colour ? 4 : 1;
 		if (a[1].u == 0 || !readable(a[1].u, 4 * n))
 			return 0;
-		const uint8 *p = Mac2HostAddr(a[1].u);
+		const uint8 *p = host_addr(a[1].u);
 		const uint32 type = f == F_glFogfv ? GL_FLOAT : GL_INT;
 		float v[4];
 		for (int i = 0; i < n; i++)
@@ -3019,7 +3638,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glTexParameterfv: case F_glTexParameteriv:
 		if (a[1].u == GL_TEXTURE_BORDER_COLOR || a[2].u == 0 || !readable(a[2].u, 4))
 			return 0;
-		tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterfv ? bef(Mac2HostAddr(a[2].u)) : (float)(int32)ReadMacInt32(a[2].u));
+		tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterfv ? bef(host_addr(a[2].u)) : (float)(int32)ReadMacInt32(a[2].u));
 		return 0;
 	case F_glGetTexParameterfv: case F_glGetTexParameteriv: {
 		const Texture &t = bound_texture(c);
@@ -3076,7 +3695,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glTexEnvfv: case F_glTexEnviv: {
 		if (a[0].u != GL_TEXTURE_ENV || a[2].u == 0 || !readable(a[2].u, 16))
 			return 0;
-		const uint8 *p = Mac2HostAddr(a[2].u);
+		const uint8 *p = host_addr(a[2].u);
 		TexUnit &unit = st.tu[c->active_unit];
 		if (a[1].u == GL_TEXTURE_ENV_MODE)
 			unit.env_mode = f == F_glTexEnvfv ? (uint32)bef(p) : be32(p);
@@ -3173,28 +3792,59 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		}
 		return 0;
 
-	// Display lists: names only
-	case F_glGenLists: {
-		const int n = (int32)a[0].u;
-		if (n <= 0)
+	// Display lists
+	case F_glGenLists:
+		return gen_lists(c, (int32)a[0].u);
+	case F_glNewList: {
+		if (c->list_mode || c->in_begin) {
+			set_error(c, GL_INVALID_OPERATION);
 			return 0;
-		const uint32 first = c->shared->next_list;
-		c->shared->next_list += n;
-		return first;
-	}
-	case F_glNewList:
-		Missing("display lists");
+		}
+		if (a[0].u == 0) {
+			set_error(c, GL_INVALID_VALUE);
+			return 0;
+		}
+		if (a[1].u != GL_COMPILE && a[1].u != GL_COMPILE_AND_EXECUTE) {
+			set_error(c, GL_INVALID_ENUM);
+			return 0;
+		}
+		// A list being made is in the table at once, and so is a list it
+		// replaces: the old one stays for the calls still running it
+		c->compiling = std::make_shared<DisplayList>();
+		c->shared->lists[a[0].u] = c->compiling;
 		c->list_mode = a[1].u;
 		return 0;
+	}
 	case F_glEndList:
+		if (!c->list_mode) {
+			set_error(c, GL_INVALID_OPERATION);
+			return 0;
+		}
 		c->list_mode = 0;
+		c->compiling.reset();
 		return 0;
-	case F_glCallList: case F_glCallLists:
-		Missing("display lists");
+	case F_glCallList:
+		call_list(c, a[0].u);
+		return 0;
+	case F_glCallLists:
+		call_lists(c, a);
 		return 0;
 	case F_glIsList:
-		return a[0].u && a[0].u < c->shared->next_list ? GL_TRUE : GL_FALSE;
-	case F_glDeleteLists: case F_glListBase:
+		return c->shared->lists.count(a[0].u) ? GL_TRUE : GL_FALSE;
+	case F_glDeleteLists: {
+		const int32 range = (int32)a[1].u;
+		if (range < 0) {
+			set_error(c, GL_INVALID_VALUE);
+			return 0;
+		}
+		for (int32 k = 0; k < range; k++) {
+			c->shared->lists.erase(a[0].u + k);
+			c->shared->reserved_lists.erase(a[0].u + k);
+		}
+		return 0;
+	}
+	case F_glListBase:
+		c->list_base = a[0].u;
 		return 0;
 
 	case F_glReadPixels:
@@ -3214,10 +3864,58 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		Missing("glCopyPixels");
 		return 0;
 
+	// Lighting
+	case F_glLightf: case F_glLighti: {
+		const float v = f == F_glLightf ? (float)a[2].d : (float)(int32)a[2].u;
+		light_param(c, a[0].u, a[1].u, &v, 1);
+		return 0;
+	}
+	case F_glLightfv: case F_glLightiv: {
+		const uint32 pname = a[1].u;
+		const int n = light_count(pname);
+		float v[4];
+		if (n == 0)
+			set_error(c, GL_INVALID_ENUM);
+		else if (read_params(c, a[2].u, n, f == F_glLightiv,
+				pname == GL_AMBIENT || pname == GL_DIFFUSE || pname == GL_SPECULAR, v))
+			light_param(c, a[0].u, pname, v, n);
+		return 0;
+	}
+	case F_glLightModelf: case F_glLightModeli: {
+		const float v = f == F_glLightModelf ? (float)a[1].d : (float)(int32)a[1].u;
+		light_model_param(c, a[0].u, &v, 1);
+		return 0;
+	}
+	case F_glLightModelfv: case F_glLightModeliv: {
+		const uint32 pname = a[0].u;
+		const int n = pname == GL_LIGHT_MODEL_AMBIENT ? 4 : 1;
+		float v[4];
+		if (pname != GL_LIGHT_MODEL_AMBIENT && pname != GL_LIGHT_MODEL_LOCAL_VIEWER && pname != GL_LIGHT_MODEL_TWO_SIDE)
+			set_error(c, GL_INVALID_ENUM);
+		else if (read_params(c, a[1].u, n, f == F_glLightModeliv, n == 4, v))
+			light_model_param(c, pname, v, n);
+		return 0;
+	}
+	case F_glMaterialf: case F_glMateriali: {
+		const float v = f == F_glMaterialf ? (float)a[2].d : (float)(int32)a[2].u;
+		material_param(c, a[0].u, a[1].u, &v, 1);
+		return 0;
+	}
+	case F_glMaterialfv: case F_glMaterialiv: {
+		const uint32 pname = a[1].u;
+		const int n = material_count(pname);
+		float v[4];
+		if (n == 0)
+			set_error(c, GL_INVALID_ENUM);
+		else if (read_params(c, a[2].u, n, f == F_glMaterialiv, n == 4, v))
+			material_param(c, a[0].u, pname, v, n);
+		return 0;
+	}
+	case F_glColorMaterial:
+		color_material(c, a[0].u, a[1].u);
+		return 0;
+
 	// Accepted and not acted on: their features say so when enabled
-	case F_glLightf: case F_glLightfv: case F_glLighti: case F_glLightiv:
-	case F_glLightModelf: case F_glLightModelfv: case F_glLightModeli: case F_glLightModeliv:
-	case F_glMaterialf: case F_glMaterialfv: case F_glMateriali: case F_glMaterialiv: case F_glColorMaterial:
 	case F_glLineStipple: case F_glPolygonStipple: case F_glLogicOp: case F_glIndexMask:
 	case F_glPixelTransferf: case F_glPixelTransferi:
 	case F_glPixelMapfv: case F_glPixelMapuiv: case F_glPixelMapusv:
