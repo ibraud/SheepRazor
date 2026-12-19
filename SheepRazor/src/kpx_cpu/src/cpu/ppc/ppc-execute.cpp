@@ -2090,6 +2090,52 @@ void powerpc_cpu::execute_vector_merge(uint32 opcode)
  *		LO		Flag: use lower part of element
  **/
 
+/**
+ *	The NEON routines for the packs (ppc-altivec-sat.hpp). A pack's lanes
+ *	are narrowed in host order; the permutations below put each byte where
+ *	the register's mapping (ev_mixed) wants it. Elsewhere the loop does it.
+ **/
+
+struct vector_pack_perms {
+	uint8 h2b[16];		// bytes from halves: byte j of vD from element j of vA, vB
+	uint8 w2h[16];		// halves from words: half j of vD from word j of vA, vB
+	vector_pack_perms() {
+		for (int j = 0; j < 16; j++)
+			h2b[ev_mixed::byte_element(j)] = (uint8)(j < 8 ? ev_mixed::half_element(j) : 8 + ev_mixed::half_element(j - 8));
+		for (int j = 0; j < 8; j++) {
+			const int h = ev_mixed::half_element(j);
+			w2h[2 * h] = (uint8)(2 * j);
+			w2h[2 * h + 1] = (uint8)(2 * j + 1);
+		}
+	}
+};
+static const vector_pack_perms pack_perms;
+
+template< class VD, class VA, class VB >
+struct vector_pack_neon {
+	static const bool value = false;
+	template< class D, class A, class B >
+	static inline bool run(D &, A const &, B const &) { return false; }
+};
+
+#if PPC_ALTIVEC_SAT_NEON
+#define VECTOR_PACK_NEON(VD, VA, VB, FN, PERM) \
+template<> struct vector_pack_neon<VD, VA, VB> { \
+	static const bool value = true; \
+	static inline bool run(powerpc_vr &d, powerpc_vr const &a, powerpc_vr const &b) \
+		{ return altivec_sat::FN(d.b, a.b, b.b, pack_perms.PERM); } \
+}
+VECTOR_PACK_NEON(operand_vD_V16QIm, operand_vA_V8HIm, operand_vB_V8HIm, pk_uh_um, h2b);
+VECTOR_PACK_NEON(operand_vD_V16QIm_SAT<int8>, operand_vA_V8HIm, operand_vB_V8HIm, pk_sh_ss, h2b);
+VECTOR_PACK_NEON(operand_vD_V16QIm_SAT<uint8>, operand_vA_V8HIm, operand_vB_V8HIm, pk_sh_us, h2b);
+VECTOR_PACK_NEON(operand_vD_V16QIm_USAT<uint8>, operand_vA_V8HIm, operand_vB_V8HIm, pk_uh_us, h2b);
+VECTOR_PACK_NEON(operand_vD_V8HIm, operand_vA_V4SI, operand_vB_V4SI, pk_uw_um, w2h);
+VECTOR_PACK_NEON(operand_vD_V8HIm_SAT<int16>, operand_vA_V4SI, operand_vB_V4SI, pk_sw_ss, w2h);
+VECTOR_PACK_NEON(operand_vD_V8HIm_SAT<uint16>, operand_vA_V4SI, operand_vB_V4SI, pk_sw_us, w2h);
+VECTOR_PACK_NEON(operand_vD_V8HIm_USAT<uint16>, operand_vA_V4SI, operand_vB_V4SI, pk_uw_us, w2h);
+#undef VECTOR_PACK_NEON
+#endif
+
 template< class VD, class VA, class VB >
 void powerpc_cpu::execute_vector_pack(uint32 opcode)
 {
@@ -2099,19 +2145,24 @@ void powerpc_cpu::execute_vector_pack(uint32 opcode)
 	const int n_elements = 16 / VD::element_size;
 	const int n_pivot = n_elements / 2;
 
-	// vD may also be a source: build the result, then write it
-	typename VD::type r;
-	for (int i = 0; i < n_elements; i++) {
-		typename VD::element_type d;
-		if (i < n_pivot)
-			d = VA::get_element(vA, i);
-		else
-			d = VB::get_element(vB, i - n_pivot);
-		if (VD::saturate(d))
+	if (vector_pack_neon<VD, VA, VB>::value) {
+		if (vector_pack_neon<VD, VA, VB>::run(vD, vA, vB))
 			vscr().set_sat(1);
-		VD::set_element(r, i, d);
+	} else {
+		// vD may also be a source: build the result, then write it
+		typename VD::type r;
+		for (int i = 0; i < n_elements; i++) {
+			typename VD::element_type d;
+			if (i < n_pivot)
+				d = VA::get_element(vA, i);
+			else
+				d = VB::get_element(vB, i - n_pivot);
+			if (VD::saturate(d))
+				vscr().set_sat(1);
+			VD::set_element(r, i, d);
+		}
+		vD = r;
 	}
-	vD = r;
 
 	increment_pc(4);
 }
