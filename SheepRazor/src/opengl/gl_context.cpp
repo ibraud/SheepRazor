@@ -21,20 +21,21 @@
 
 /*
  *  OpenGL 1.1 on the CPU as far as the vertices go: transformation,
- *  clipping against the near and far planes and w, culling, and polygon
- *  offset happen here. What is left is triangles in pixels, and those go
- *  to the RAVE engine's GPU drawing (rave_gpu.h) as they are.
+ *  texture coordinate generation (glTexGen), clipping against the near and
+ *  far planes and w, culling, and polygon offset happen here. What is left
+ *  is triangles in pixels, and those go to the RAVE engine's GPU drawing
+ *  (rave_gpu.h) as they are.
  *
- *  Not done yet: lighting, fog, texture coordinate generation, clip
- *  planes, the stencil buffer, display lists, glDrawPixels and glBitmap,
- *  and more than one texture unit. Each is noted once in the log when the
- *  guest asks for it.
+ *  Not done yet: lighting, fog, clip planes, the stencil buffer, display
+ *  lists, glDrawPixels and glBitmap, and more than one texture unit. Each
+ *  is noted once in the log when the guest asks for it.
  */
 
 #include "sysdeps.h"
 #include "cpu_emulation.h"
 #include "../rave/rave_gpu.h"
 #include "gl_context.h"
+#include "gl_texgen.h"
 
 #include <math.h>
 #include <string.h>
@@ -77,6 +78,9 @@ enum {
 	GL_COLOR_CLEAR_VALUE = 0x0C22, GL_COLOR_WRITEMASK,
 	GL_RGBA_MODE = 0x0C31, GL_DOUBLEBUFFER, GL_STEREO,
 	GL_TEXTURE_GEN_S = 0x0C60, GL_TEXTURE_GEN_T, GL_TEXTURE_GEN_R, GL_TEXTURE_GEN_Q,
+	GL_S = 0x2000, GL_T, GL_R, GL_Q,
+	GL_EYE_LINEAR = 0x2400, GL_OBJECT_LINEAR, GL_SPHERE_MAP,
+	GL_TEXTURE_GEN_MODE = 0x2500, GL_OBJECT_PLANE, GL_EYE_PLANE,
 	GL_UNPACK_SWAP_BYTES = 0x0CF0, GL_UNPACK_LSB_FIRST, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS,
 	GL_UNPACK_SKIP_PIXELS, GL_UNPACK_ALIGNMENT,
 	GL_PACK_SWAP_BYTES = 0x0D00, GL_PACK_LSB_FIRST, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS,
@@ -287,6 +291,20 @@ struct ArrayPtr {
 	uint32 step() const { return stride ? stride : size * type_size(type); }
 };
 
+// glTexGen's state for one of s, t, r and q. The planes start as the
+// identity's rows for that coordinate.
+struct TexGen {
+	bool on = false;
+	uint32 mode = GL_EYE_LINEAR;
+	float object_plane[4] = {0, 0, 0, 0};
+	float eye_plane[4] = {0, 0, 0, 0};
+	explicit TexGen(int i)
+	{
+		object_plane[i] = eye_plane[i] = 1;
+	}
+	TexGen() {}
+};
+
 // The state glPushAttrib saves, all of it whatever the mask says
 struct Attribs {
 	std::set<uint32> enabled;			// For glIsEnabled; the flags below are the ones we use
@@ -315,6 +333,7 @@ struct Attribs {
 	float color[4] = {1, 1, 1, 1};
 	float texcoord[4] = {0, 0, 0, 1};
 	float normal[3] = {0, 0, 1};
+	TexGen texgen[4] = {TexGen(0), TexGen(1), TexGen(2), TexGen(3)};	// s, t, r, q
 };
 
 struct ClientAttribs {
@@ -812,11 +831,70 @@ bool make_state(Context *c, rave_gpu::State &s, Env &env)
 
 // --- Vertices ---
 
-// A vertex's colour and texture coordinates
-void vtx_attribs(Context *c, const float *col, const float *tex, Vtx &v)
+// Whether any of s, t, r and q is generated
+bool texgen_on(const Context *c)
+{
+	for (int i = 0; i < 4; i++)
+		if (c->a.texgen[i].on)
+			return true;
+	return false;
+}
+
+// Replaces the generated coordinates in tex (s, t, r, q) with the values
+// glTexGen gives them, from the object coordinates pos and the object
+// normal nrm. OpenGL 1.1, section 2.10. Sphere mapping gives s and t; a
+// coordinate it is set for keeps its current value in r and q, which the
+// spec does not define for it.
+void gen_texcoords(Context *c, const float *pos, const float *nrm, float *tex)
+{
+	const Attribs &a = c->a;
+	const Matrix &mv = c->stacks[0].back();
+	float eye[4];
+	transform(mv, pos, eye);
+
+	bool sphere = false;
+	for (int i = 0; i < 2; i++)
+		if (a.texgen[i].on && a.texgen[i].mode == GL_SPHERE_MAP)
+			sphere = true;
+	float s = 0, t = 0;
+	if (sphere) {
+		float n[3];
+		gl_texgen::eye_normal(mv.m, nrm, n);
+		gl_texgen::sphere_map(eye, n, s, t);
+	}
+	for (int i = 0; i < 4; i++) {
+		const TexGen &g = a.texgen[i];
+		if (!g.on)
+			continue;
+		switch (g.mode) {
+		case GL_OBJECT_LINEAR:
+			tex[i] = gl_texgen::plane(g.object_plane, pos);
+			break;
+		case GL_EYE_LINEAR:
+			tex[i] = gl_texgen::plane(g.eye_plane, eye);
+			break;
+		case GL_SPHERE_MAP:
+			if (i == 0)
+				tex[0] = s;
+			else if (i == 1)
+				tex[1] = t;
+			break;
+		}
+	}
+}
+
+// A vertex's colour and texture coordinates. pos and nrm are the object
+// coordinates and normal, for texture coordinate generation.
+void vtx_attribs(Context *c, const float *pos, const float *nrm, const float *col, const float *tex, Vtx &v)
 {
 	for (int i = 0; i < 4; i++)
 		v.col[i] = clamp01(col[i]);
+	float gen[4];
+	if (texgen_on(c)) {
+		memcpy(gen, tex, sizeof(gen));
+		gen_texcoords(c, pos, nrm, gen);
+		tex = gen;
+	}
 	// s, t and q are interpolated across a primitive and divided at each
 	// pixel. Engines that transform their own vertices give positions
 	// already projected and 1/w in q, for textures in perspective.
@@ -834,10 +912,10 @@ void vtx_attribs(Context *c, const float *col, const float *tex, Vtx &v)
 }
 
 // A vertex from the current values and a position in object coordinates
-void make_vtx(Context *c, const float *pos, const float *col, const float *tex, Vtx &v)
+void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *tex, Vtx &v)
 {
 	transform(get_mvp(c), pos, v.c);
-	vtx_attribs(c, col, tex, v);
+	vtx_attribs(c, pos, nrm, col, tex, v);
 }
 
 // Components of an array's element; false if the guest's memory is not there
@@ -882,26 +960,35 @@ bool array_element(Context *c, int i, Vtx &v, bool update_current)
 	if (!c->ca.vertex.on)
 		return false;
 
+	// Texture coordinate generation needs the object normal, from the
+	// normal array if it is on, and the position of every vertex
+	const bool gen = texgen_on(c);
+	float nb[4] = {0, 0, 0, 0};
+	const float *nrm = c->a.normal;
+	if (gen && c->ca.normal.on && read_array(c->ca.normal, i, nb, false))
+		nrm = nb;
+
 	// Positions of locked arrays are transformed once
 	const int k = i - c->lock_first;
 	if (c->lock_count && k >= 0 && k < c->lock_count) {
 		Vtx &cached = c->lock_cache[k];
+		float pos[4] = {0, 0, 0, 1};
 		if (c->lock_serial[k] != c->mvp_serial) {
-			float pos[4] = {0, 0, 0, 1};
 			if (!read_array(c->ca.vertex, i, pos, false))
 				return false;
 			transform(get_mvp(c), pos, cached.c);
 			c->lock_serial[k] = c->mvp_serial;
-		}
+		} else if (gen && !read_array(c->ca.vertex, i, pos, false))
+			return false;
 		memcpy(v.c, cached.c, sizeof(v.c));
-		vtx_attribs(c, colp, texp, v);
+		vtx_attribs(c, pos, nrm, colp, texp, v);
 		return true;
 	}
 
 	float pos[4] = {0, 0, 0, 1};
 	if (!read_array(c->ca.vertex, i, pos, false))
 		return false;
-	make_vtx(c, pos, colp, texp, v);
+	make_vtx(c, pos, nrm, colp, texp, v);
 	return true;
 }
 
@@ -1414,7 +1501,8 @@ int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 	// Capabilities read as booleans
 	if (pname == GL_DEPTH_TEST || pname == GL_BLEND || pname == GL_ALPHA_TEST || pname == GL_CULL_FACE
 		|| pname == GL_TEXTURE_2D || pname == GL_SCISSOR_TEST || pname == GL_LIGHTING || pname == GL_FOG
-		|| pname == GL_STENCIL_TEST || pname == GL_POLYGON_OFFSET_FILL || (pname >= GL_VERTEX_ARRAY && pname <= GL_EDGE_FLAG_ARRAY)) {
+		|| pname == GL_STENCIL_TEST || pname == GL_POLYGON_OFFSET_FILL || (pname >= GL_VERTEX_ARRAY && pname <= GL_EDGE_FLAG_ARRAY)
+		|| (pname >= GL_TEXTURE_GEN_S && pname <= GL_TEXTURE_GEN_Q)) {
 		v[0] = a.enabled.count(pname) ? 1 : 0;
 		return 1;
 	}
@@ -1480,6 +1568,9 @@ void set_enabled(Context *c, uint32 cap, bool on)
 	case GL_POLYGON_OFFSET_FILL: a.offset_fill = on; break;
 	case GL_POLYGON_OFFSET_LINE: a.offset_line = on; break;
 	case GL_POLYGON_OFFSET_POINT: a.offset_point = on; break;
+	case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T: case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q:
+		a.texgen[cap - GL_TEXTURE_GEN_S].on = on;
+		break;
 	default:
 		if (!on)
 			break;
@@ -1487,10 +1578,98 @@ void set_enabled(Context *c, uint32 cap, bool on)
 		else if (cap == GL_FOG) Missing("fog");
 		else if (cap == GL_STENCIL_TEST) Missing("the stencil buffer");
 		else if (cap == GL_TEXTURE_1D) Missing("1D textures");
-		else if (cap >= GL_TEXTURE_GEN_S && cap <= GL_TEXTURE_GEN_Q) Missing("texture coordinate generation");
 		else if (cap >= GL_CLIP_PLANE0 && cap < GL_CLIP_PLANE0 + 6) Missing("clip planes");
 		else if (cap == GL_COLOR_LOGIC_OP) Missing("logic ops");
 		break;
+	}
+}
+
+// --- glTexGen ---
+
+void write_double(uint32 addr, double x)
+{
+	uint64 bits;
+	memcpy(&bits, &x, 8);
+	WriteMacInt32(addr, (uint32)(bits >> 32));
+	WriteMacInt32(addr + 4, (uint32)bits);
+}
+
+// glTexGen{dfi} and glTexGen{dfi}v. An eye plane is taken through the
+// inverse of the modelview matrix as it is now, as the spec says; a
+// singular matrix leaves the plane as given.
+void tex_gen(Context *c, int f, const Arg *a)
+{
+	const bool vec = f == F_glTexGendv || f == F_glTexGenfv || f == F_glTexGeniv;
+	const bool dbl = f == F_glTexGend || f == F_glTexGendv;
+	const bool integer = f == F_glTexGeni || f == F_glTexGeniv;
+	const uint32 coord = a[0].u, pname = a[1].u;
+	if (coord < GL_S || coord > GL_Q || (pname != GL_TEXTURE_GEN_MODE && pname != GL_OBJECT_PLANE && pname != GL_EYE_PLANE)
+		|| (!vec && pname != GL_TEXTURE_GEN_MODE)) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	TexGen &g = c->a.texgen[coord - GL_S];
+	const int n = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
+	double v[4] = {0, 0, 0, 0};
+	if (vec) {
+		if (a[2].u == 0 || !readable(a[2].u, n * (dbl ? 8 : 4)))
+			return;
+		const uint8 *p = Mac2HostAddr(a[2].u);
+		for (int i = 0; i < n; i++)
+			v[i] = dbl ? bed(p + 8 * i) : integer ? (double)(int32)be32(p + 4 * i) : (double)bef(p + 4 * i);
+	} else
+		v[0] = integer ? (double)(int32)a[2].u : a[2].d;
+
+	if (pname == GL_TEXTURE_GEN_MODE) {
+		const uint32 mode = (uint32)(int32)v[0];
+		if (mode != GL_EYE_LINEAR && mode != GL_OBJECT_LINEAR && mode != GL_SPHERE_MAP)
+			set_error(c, GL_INVALID_ENUM);
+		else
+			g.mode = mode;
+		return;
+	}
+	float p[4];
+	for (int i = 0; i < 4; i++)
+		p[i] = (float)v[i];
+	if (pname == GL_OBJECT_PLANE)
+		memcpy(g.object_plane, p, sizeof(p));
+	else {
+		float inv[16];
+		if (gl_texgen::invert(c->stacks[0].back().m, inv))
+			gl_texgen::through_inverse(inv, p, g.eye_plane);
+		else
+			memcpy(g.eye_plane, p, sizeof(p));
+	}
+}
+
+// glGetTexGen{dfi}v
+void tex_gen_get(Context *c, int f, const Arg *a)
+{
+	const bool dbl = f == F_glGetTexGendv, integer = f == F_glGetTexGeniv;
+	const uint32 coord = a[0].u, pname = a[1].u;
+	if (coord < GL_S || coord > GL_Q || (pname != GL_TEXTURE_GEN_MODE && pname != GL_OBJECT_PLANE && pname != GL_EYE_PLANE)) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	const TexGen &g = c->a.texgen[coord - GL_S];
+	double v[4] = {0, 0, 0, 0};
+	int n = 1;
+	if (pname == GL_TEXTURE_GEN_MODE)
+		v[0] = g.mode;
+	else {
+		n = 4;
+		for (int i = 0; i < 4; i++)
+			v[i] = pname == GL_OBJECT_PLANE ? g.object_plane[i] : g.eye_plane[i];
+	}
+	if (a[2].u == 0 || !readable(a[2].u, n * (dbl ? 8 : 4)))
+		return;
+	for (int i = 0; i < n; i++) {
+		if (dbl)
+			write_double(a[2].u + 8 * i, v[i]);
+		else if (integer)
+			WriteMacInt32(a[2].u + 4 * i, (uint32)(int32)floor(v[i] + 0.5));
+		else
+			write_float(a[2].u + 4 * i, (float)v[i]);
 	}
 }
 
@@ -1589,7 +1768,7 @@ void call_immediate(Context *c, int f, const Arg *a)
 		if (!c->in_begin)
 			return;
 		Vtx x;
-		make_vtx(c, v, c->a.color, c->a.texcoord, x);
+		make_vtx(c, v, c->a.normal, c->a.color, c->a.texcoord, x);
 		c->prim.push_back(x);
 		break;
 	}
@@ -2255,6 +2434,12 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		}
 		return 0;
 	}
+	case F_glTexGend: case F_glTexGendv: case F_glTexGenf: case F_glTexGenfv: case F_glTexGeni: case F_glTexGeniv:
+		tex_gen(c, f, a);
+		return 0;
+	case F_glGetTexGendv: case F_glGetTexGenfv: case F_glGetTexGeniv:
+		tex_gen_get(c, f, a);
+		return 0;
 	case F_glTexEnvf: case F_glTexEnvi:
 		if (a[0].u == GL_TEXTURE_ENV && a[1].u == GL_TEXTURE_ENV_MODE)
 			st.tex_env_mode = f == F_glTexEnvf ? (uint32)a[2].d : a[2].u;
@@ -2316,7 +2501,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		const float xs[4] = {r[0], r[2], r[2], r[0]}, ys[4] = {r[1], r[1], r[3], r[3]};
 		for (int i = 0; i < 4; i++) {
 			const float pos[4] = {xs[i], ys[i], 0, 1};
-			make_vtx(c, pos, st.color, st.texcoord, v[i]);
+			make_vtx(c, pos, st.normal, st.color, st.texcoord, v[i]);
 		}
 		draw_prims(c, GL_POLYGON, v, 4);
 		return 0;
@@ -2395,7 +2580,6 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glLightf: case F_glLightfv: case F_glLighti: case F_glLightiv:
 	case F_glLightModelf: case F_glLightModelfv: case F_glLightModeli: case F_glLightModeliv:
 	case F_glMaterialf: case F_glMaterialfv: case F_glMateriali: case F_glMaterialiv: case F_glColorMaterial:
-	case F_glTexGend: case F_glTexGendv: case F_glTexGenf: case F_glTexGenfv: case F_glTexGeni: case F_glTexGeniv:
 	case F_glClipPlane: case F_glStencilFunc: case F_glStencilMask: case F_glStencilOp:
 	case F_glLineStipple: case F_glPolygonStipple: case F_glLogicOp: case F_glIndexMask:
 	case F_glPixelTransferf: case F_glPixelTransferi: case F_glPixelZoom:
