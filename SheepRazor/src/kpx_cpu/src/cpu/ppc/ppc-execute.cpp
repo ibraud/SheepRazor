@@ -37,6 +37,7 @@
 #include "cpu/ppc/ppc-execute.hpp"
 #include "cpu/ppc/ppc-altivec-fp.hpp"
 #include "cpu/ppc/ppc-altivec-sat.hpp"
+#include "cpu/ppc/ppc-altivec-int.hpp"
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #define PPC_MSUM_NEON 1
@@ -1917,6 +1918,31 @@ VECTOR_SAT_NEON(op_sub_64, operand_vD_V4SI_SAT<int32>, operand_vA_V4SI_SAT<int32
 #undef VECTOR_SAT_NEON
 #endif
 
+/**
+ *	Element-wise integer add, subtract, logic and compare by SSE2, where
+ *	the host has it (ppc-altivec-int.hpp): as for the NEON routines above,
+ *	value is set for the operand types that have a routine. CR6 is still
+ *	recorded from the result by execute_vector_arith.
+ **/
+
+template< class OP, class VD, class VA, class VB >
+struct vector_int_sse2 {
+	static const bool value = false;
+	template< class D, class A, class B >
+	static inline void run(D &, A const &, B const &) { }
+};
+
+#if PPC_ALTIVEC_INT_SSE2
+#define VECTOR_INT_SSE2(OP, VD, VA, VB, FN) \
+template<> struct vector_int_sse2<OP, VD, VA, VB> { \
+	static const bool value = true; \
+	static inline void run(powerpc_vr &d, powerpc_vr const &a, powerpc_vr const &b) \
+		{ altivec_int::FN(d.b, a.b, b.b); } \
+}
+VECTOR_INT_SSE2(op_add, operand_vD_V4SI, operand_vA_V4SI, operand_vB_V4SI, add_w);
+#undef VECTOR_INT_SSE2
+#endif
+
 template< class OP, class VD, class VA, class VB, class VC, class Rc, int C1 >
 void powerpc_cpu::execute_vector_arith(uint32 opcode)
 {
@@ -1936,6 +1962,8 @@ void powerpc_cpu::execute_vector_arith(uint32 opcode)
 	if (vector_sat_neon<OP, VD, VA, VB>::value) {
 		if (vector_sat_neon<OP, VD, VA, VB>::run(vD, vA, vB))
 			vscr().set_sat(1);
+	} else if (vector_int_sse2<OP, VD, VA, VB>::value) {
+		vector_int_sse2<OP, VD, VA, VB>::run(vD, vA, vB);
 	} else
 	for (int i = 0; i < n_elements; i++) {
 		const typename VA::element_type a = VA::get_element(vA, i);
