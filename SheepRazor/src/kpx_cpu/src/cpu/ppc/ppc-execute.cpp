@@ -2302,6 +2302,10 @@ void powerpc_cpu::execute_vector_sum(uint32 opcode)
  *		Misc vector instructions
  **/
 
+#if defined(__aarch64__) && !defined(WORDS_BIGENDIAN)
+#include <arm_neon.h>
+#endif
+
 void powerpc_cpu::execute_vector_permute(uint32 opcode)
 {
 	powerpc_vr const & vA = vr(vA_field::extract(opcode));
@@ -2309,6 +2313,17 @@ void powerpc_cpu::execute_vector_permute(uint32 opcode)
 	powerpc_vr const & vC = vr(vC_field::extract(opcode));
 	powerpc_vr & vD = vr(vD_field::extract(opcode));
 
+#if defined(__aarch64__) && !defined(WORDS_BIGENDIAN)
+	// TBL over vA:vB. A host lane holds PPC byte i ^ 3 (ev_mixed), so the
+	// table index for control byte n is (n ^ 3) & 0x1f: the same lane of
+	// vA or vB as the loop below picks. All inputs load before vD is stored,
+	// so vD may be a source.
+	uint8x16x2_t table;
+	table.val[0] = vld1q_u8(vA.b);
+	table.val[1] = vld1q_u8(vB.b);
+	const uint8x16_t control = vandq_u8(vld1q_u8(vC.b), vdupq_n_u8(0x1f));
+	vst1q_u8(vD.b, vqtbl2q_u8(table, veorq_u8(control, vdupq_n_u8(0x03))));
+#else
 	// vD may also be a source: build the result, then write it
 	powerpc_vr r;
 	for (int i = 0; i < 16; i++) {
@@ -2318,6 +2333,7 @@ void powerpc_cpu::execute_vector_permute(uint32 opcode)
 		r.b[ei] = (n & 0x10) ? vB.b[en] : vA.b[en];
 	}
 	vD = r;
+#endif
 
 	increment_pc(4);
 }

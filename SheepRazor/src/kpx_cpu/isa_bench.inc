@@ -246,6 +246,7 @@ class isa_bench_cpu : public sheepshaver_cpu {
 		it.setup = 1; it.inner = 9; it.tail = 0;
 	}
 
+	struct g_vperm { uint32 operator()(int i) const { return isa_bench_enc::eVA(16 + i, 1, 2, 3, 43); } };
 	struct g_vx { uint32 xo; uint32 operator()(int i) const { return isa_bench_enc::eVX(16 + i, 1, 2, xo); } };
 	// Eight of a group, as g_vx
 	struct g_vxs { const uint32 *xo; uint32 operator()(int i) const { return isa_bench_enc::eVX(16 + i, 1, 2, xo[i]); } };
@@ -422,6 +423,8 @@ public:
 		g_vx1s vest = { vest_xo };
 		add_op("op-vest", false, false, vest);
 		add_op("op-vest-mix", false, false, g_vest_mix());
+		// vperm v16..v23 = v1, v2, control v3 (VA form, xo 43)
+		add_op("op-vperm", false, false, g_vperm());
 
 		const char *secs_env = getenv("SS_BENCH_SECS");
 		const double secs = secs_env && *secs_env ? atof(secs_env) : 0;
