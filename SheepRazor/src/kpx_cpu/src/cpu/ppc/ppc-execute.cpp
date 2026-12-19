@@ -36,6 +36,7 @@
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-execute.hpp"
 #include "cpu/ppc/ppc-altivec-fp.hpp"
+#include "cpu/ppc/ppc-altivec-sat.hpp"
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -1874,6 +1875,42 @@ void powerpc_cpu::execute_vector_store(uint32 opcode)
  *		C1		If recording CR6, do we check for '1' bits in vD?
  **/
 
+/**
+ *	Element-wise saturating add and subtract by NEON, where the host has
+ *	it (ppc-altivec-sat.hpp): value is set for the operand types that have a
+ *	routine, and run() then does the instruction. Elsewhere, and for the
+ *	other instructions, the scalar loop does it.
+ **/
+
+template< class OP, class VD, class VA, class VB >
+struct vector_sat_neon {
+	static const bool value = false;
+	template< class D, class A, class B >
+	static inline bool run(D &, A const &, B const &) { return false; }
+};
+
+#if PPC_ALTIVEC_SAT_NEON
+#define VECTOR_SAT_NEON(OP, VD, VA, VB, FN) \
+template<> struct vector_sat_neon<OP, VD, VA, VB> { \
+	static const bool value = true; \
+	static inline bool run(powerpc_vr &d, powerpc_vr const &a, powerpc_vr const &b) \
+		{ return altivec_sat::FN(d.b, a.b, b.b); } \
+}
+VECTOR_SAT_NEON(op_add, operand_vD_V16QI_SAT<uint8>, operand_vA_V16QI_SAT<uint8>, operand_vB_V16QI_SAT<uint8>, u8_add);
+VECTOR_SAT_NEON(op_add, operand_vD_V16QI_SAT<int8>, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<int8>, s8_add);
+VECTOR_SAT_NEON(op_add, operand_vD_V8HI_SAT<uint16>, operand_vA_V8HI_SAT<uint16>, operand_vB_V8HI_SAT<uint16>, u16_add);
+VECTOR_SAT_NEON(op_add, operand_vD_V8HI_SAT<int16>, operand_vA_V8HI_SAT<int16>, operand_vB_V8HI_SAT<int16>, s16_add);
+VECTOR_SAT_NEON(op_add_64, operand_vD_V4SI_SAT<uint32>, operand_vA_V4SI_SAT<uint32>, operand_vB_V4SI_SAT<uint32>, u32_add);
+VECTOR_SAT_NEON(op_add_64, operand_vD_V4SI_SAT<int32>, operand_vA_V4SI_SAT<int32>, operand_vB_V4SI_SAT<int32>, s32_add);
+VECTOR_SAT_NEON(op_sub, operand_vD_V16QI_SAT<uint8>, operand_vA_V16QI_SAT<uint8>, operand_vB_V16QI_SAT<uint8>, u8_sub);
+VECTOR_SAT_NEON(op_sub, operand_vD_V16QI_SAT<int8>, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<int8>, s8_sub);
+VECTOR_SAT_NEON(op_sub, operand_vD_V8HI_SAT<uint16>, operand_vA_V8HI_SAT<uint16>, operand_vB_V8HI_SAT<uint16>, u16_sub);
+VECTOR_SAT_NEON(op_sub, operand_vD_V8HI_SAT<int16>, operand_vA_V8HI_SAT<int16>, operand_vB_V8HI_SAT<int16>, s16_sub);
+VECTOR_SAT_NEON(op_sub_64, operand_vD_V4SI_SAT<uint32>, operand_vA_V4SI_SAT<uint32>, operand_vB_V4SI_SAT<uint32>, u32_sub);
+VECTOR_SAT_NEON(op_sub_64, operand_vD_V4SI_SAT<int32>, operand_vA_V4SI_SAT<int32>, operand_vB_V4SI_SAT<int32>, s32_sub);
+#undef VECTOR_SAT_NEON
+#endif
+
 template< class OP, class VD, class VA, class VB, class VC, class Rc, int C1 >
 void powerpc_cpu::execute_vector_arith(uint32 opcode)
 {
@@ -1890,6 +1927,10 @@ void powerpc_cpu::execute_vector_arith(uint32 opcode)
 		std::is_floating_point<typename VB::element_type>::value;
 	const int flags_before = fp ? fetestexcept(FP_HOST_FLAGS) : 0;
 
+	if (vector_sat_neon<OP, VD, VA, VB>::value) {
+		if (vector_sat_neon<OP, VD, VA, VB>::run(vD, vA, vB))
+			vscr().set_sat(1);
+	} else
 	for (int i = 0; i < n_elements; i++) {
 		const typename VA::element_type a = VA::get_element(vA, i);
 		const typename VB::element_type b = VB::get_element(vB, i);
