@@ -276,6 +276,54 @@ int check_merge(int cases)
 	return bad;
 }
 
+// The 32-bit swap-only path (no ramp), swept rather than drawn at random:
+// every run length from 1 to 70 pixels, starting at each of the first four
+// pixels of the picture, with row padding from 0 to 9 bytes, through a
+// whole-window region, none, and a rectangle that cuts the run short on
+// both sides
+int check_swap()
+{
+	int bad = 0, cases = 0;
+	std::vector<uint32_t> picture((70 + 3 + 2) * 3);	// w by 3 for the widest w (n + x0 + 2)
+	for (size_t i = 0; i < picture.size(); i++)
+		picture[i] = rnd();
+	std::vector<uint8_t> rect;
+	for (int n = 1; n <= 70; n++)
+		for (int x0 = 0; x0 < 4; x0++)
+			for (int pad = 0; pad < 10; pad++)
+				for (int kind = 0; kind < 3; kind++) {
+					const int w = n + x0 + 2, h = 3;
+					gl_pixels::Rect b = {x0, 0, x0 + n, h};
+					const int row_bytes = n * 4 + pad;
+					int vis_size = 0;
+					rect.clear();
+					if (kind == 1) {
+						put16(rect, 0); put16(rect, -32768); put16(rect, -32768); put16(rect, 32767); put16(rect, 32767);
+						vis_size = (int)rect.size();
+					} else if (kind == 2) {
+						put16(rect, 0); put16(rect, 0); put16(rect, x0 + 1); put16(rect, h); put16(rect, x0 + n - 1);
+						vis_size = (int)rect.size();
+					}
+					const uint8_t *vis = kind ? &rect[0] : NULL;
+					std::vector<uint8_t> a(row_bytes * h + 16);
+					for (size_t i = 0; i < a.size(); i++)
+						a[i] = rnd();
+					std::vector<uint8_t> e = a;
+					old_put(&picture[0], w, h, b, &e[0], row_bytes, vis, vis_size, NULL, 0, 0, 0, 4, false);
+					const gl_pixels::Writer wr(4, NULL);
+					std::vector<uint8_t> mask;
+					gl_pixels::put(&picture[0], w, h, b, &a[0], row_bytes, vis, vis_size, NULL, 0, 0, 0, wr, mask);
+					cases++;
+					if (a != e) {
+						if (bad < 5)
+							printf("swap case: run %d from %d, pad %d, region kind %d differs\n", n, x0, pad, kind);
+						bad++;
+					}
+				}
+	printf("%d swap cases, %d differ\n", cases, bad);
+	return bad;
+}
+
 void timing()
 {
 	const int w = 1024, h = 768, frames = 20;
@@ -327,7 +375,7 @@ void timing()
 int main(int argc, char **argv)
 {
 	const int cases = argc > 1 ? atoi(argv[1]) : 20000;
-	const int bad = check(cases) + check_merge(cases);
+	const int bad = check(cases) + check_merge(cases) + check_swap();
 	timing();
 	return bad ? 1 : 0;
 }

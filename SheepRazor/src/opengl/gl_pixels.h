@@ -29,6 +29,23 @@
 #include <string.h>
 #include <vector>
 
+// NEON for the 32-bit swap: arm64 little-endian hosts only
+#if defined(__ARM_NEON) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#include <arm_neon.h>
+#define GL_PIXELS_NEON 1
+#else
+#define GL_PIXELS_NEON 0
+#endif
+
+// SSE2 for the 32-bit swap: x86 little-endian hosts with SSE2 (x86-64 always
+// has it; a 32-bit build needs -msse2)
+#if !GL_PIXELS_NEON && defined(__SSE2__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#include <emmintrin.h>
+#define GL_PIXELS_SSE2 1
+#else
+#define GL_PIXELS_SSE2 0
+#endif
+
 namespace gl_pixels {
 
 // A signed big-endian 16-bit value
@@ -173,7 +190,35 @@ public:
 	void row(uint8_t *dst, const uint32_t *src, int n) const
 	{
 		if (swap_only) {
-			for (int i = 0; i < n; i++) {
+			int i = 0;
+#if GL_PIXELS_NEON
+			// Little-endian host: each 32-bit lane is the pixel's bytes
+			// low first, so reversing the bytes in each lane gives the
+			// guest's order in memory. vst1q/vld1q take any alignment.
+			for (; i + 16 <= n; i += 16) {
+				const uint32x4_t a = vld1q_u32(src + i), b = vld1q_u32(src + i + 4);
+				const uint32x4_t c = vld1q_u32(src + i + 8), d = vld1q_u32(src + i + 12);
+				vst1q_u8(dst + 4 * i, vrev32q_u8(vreinterpretq_u8_u32(a)));
+				vst1q_u8(dst + 4 * i + 16, vrev32q_u8(vreinterpretq_u8_u32(b)));
+				vst1q_u8(dst + 4 * i + 32, vrev32q_u8(vreinterpretq_u8_u32(c)));
+				vst1q_u8(dst + 4 * i + 48, vrev32q_u8(vreinterpretq_u8_u32(d)));
+			}
+			for (; i + 4 <= n; i += 4)
+				vst1q_u8(dst + 4 * i, vrev32q_u8(vreinterpretq_u8_u32(vld1q_u32(src + i))));
+#elif GL_PIXELS_SSE2
+			// Little-endian host: in each dword, pshuflw and pshufhw with
+			// 0xB1 swap its two 16-bit halves; shifting each 16-bit half's
+			// bytes apart and ORing them back swaps the bytes within each
+			// half. Together that is the byte reversal of the dword.
+			// storeu/loadu take any alignment.
+			for (; i + 4 <= n; i += 4) {
+				__m128i y = _mm_loadu_si128((const __m128i *)(src + i));
+				y = _mm_shufflehi_epi16(_mm_shufflelo_epi16(y, 0xB1), 0xB1);
+				y = _mm_or_si128(_mm_slli_epi16(y, 8), _mm_srli_epi16(y, 8));
+				_mm_storeu_si128((__m128i *)(dst + 4 * i), y);
+			}
+#endif
+			for (; i < n; i++) {
 				const uint32_t p = src[i];
 				dst[4 * i] = p >> 24;
 				dst[4 * i + 1] = p >> 16;
