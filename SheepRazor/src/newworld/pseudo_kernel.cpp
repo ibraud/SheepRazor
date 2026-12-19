@@ -953,15 +953,30 @@ static void task_wait(powerpc_registers *r, int cls, uint32 id, uint64 due, PkTa
 
 enum PkCall { CALL_UNKNOWN, CALL_DONE, CALL_SWITCHED };
 
+// Blue's own waits. A zero duration is a poll (kMPTimeoutErr) and a timed
+// or forever wait blue cannot block on is kMPBlueBlockingErr: those results
+// are the same as before. What changes is the time: blue then sleeps until
+// the object it waits on is signalled, a host interrupt arrives (both end
+// schedule's sleep at once), or a bound passes. Polls in a loop used to
+// return at once and spun a host core (the MPWaitOnQueue/MPWaitOnSemaphore
+// loop with duration 0 in the 2026-12-19 traces). The bound is 1 ms, so a
+// poll still sees the time pass; a forever wait gets 2 s, the most schedule
+// sleeps for.
 static PkCall wait_or_refuse(powerpc_registers *r, int cls, uint32 id, uint32 dur)
 {
-	if (dur == 0) {
-		r->gpr[3] = (uint32)kMPTimeoutErr;
-		return CALL_DONE;
-	}
 	if (pk_cur == PK_BLUE) {
 		pk_blue_polls = id;
-		r->gpr[3] = (uint32)kMPBlueBlockingErr;
+		r->gpr[3] = (uint32)(dur == 0 ? kMPTimeoutErr : kMPBlueBlockingErr);
+		const uint64 tps = TimebaseSpeed > 0 ? (uint64)TimebaseSpeed : 25000000;
+		const uint64 bound = dur == 0x7fffffff ? 2 * tps : tps / 1000;
+		regs_save(pk_blue_regs, r, r->pc + 4);
+		pk_blue_due = GuestTimebase() + bound;
+		pk_cur = 0;			// nobody's registers are live
+		schedule(r);		// loads blue's registers, with the result, on return
+		return CALL_SWITCHED;
+	}
+	if (dur == 0) {
+		r->gpr[3] = (uint32)kMPTimeoutErr;
 		return CALL_DONE;
 	}
 	task_wait(r, cls, id, duration_due(dur), T_WAITING);
