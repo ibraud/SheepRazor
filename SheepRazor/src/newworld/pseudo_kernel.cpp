@@ -383,8 +383,15 @@ static void forge_kernel_records(void)
 		0x00400002, 0x00020000, 0x0000001f, 0, 0, 0, 0, 0,
 		0x05f5e100, 0x05f5b704, 0x017d6dc1,
 	};
-	for (size_t i = 0; i < sizeof(procinfo) / sizeof(procinfo[0]); i++)
-		WriteMacInt32(kdp + 0xf20 + 4 * i, procinfo[i]);
+	// The timebase entries (3, the timebase-frequency at KDP+0xf6c which is
+	// entry 19, and 26) must be the rate the mftb value really ticks at,
+	// TimebaseSpeed (main.cpp writes the same to KDP+0xf6c before this).
+	// Entry 19 was 0 here, which overwrote that write; entry 3 said 24,997,313.
+	uint32 pinfo[sizeof(procinfo) / sizeof(procinfo[0])];
+	memcpy(pinfo, procinfo, sizeof(pinfo));
+	pinfo[3] = pinfo[19] = pinfo[26] = TimebaseSpeed;
+	for (size_t i = 0; i < sizeof(pinfo) / sizeof(pinfo[0]); i++)
+		WriteMacInt32(kdp + 0xf20 + 4 * i, pinfo[i]);
 
 	// Emulator context block: what InitEmulator reads
 	WriteMacInt32(PK_ECB + 0x5c, trap_table());
