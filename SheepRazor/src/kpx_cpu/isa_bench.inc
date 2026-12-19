@@ -418,6 +418,11 @@ public:
 		static const uint32 vpack_xo[8] = { 14, 398, 334, 206, 526, 718, 782, 846 };
 		g_vxs vpack = { vpack_xo };
 		add_op("op-vpack", false, false, vpack);
+		// The eight packs alone (no unpacks or vpkpx): vpkuhum, vpkuhus, vpkshss,
+		// vpkshus, vpkuwum, vpkuwus, vpkswss, vpkswus
+		static const uint32 vpack_mod_xo[8] = { 14, 142, 398, 270, 78, 206, 462, 334 };
+		g_vxs vpack_mod = { vpack_mod_xo };
+		add_op("op-vpack-mod", false, false, vpack_mod);
 		// vrefp, vrsqrtefp, vexptefp, vlogefp, vrfin, vrfiz, vrfip, vrfim
 		static const uint32 vest_xo[8] = { 266, 330, 394, 458, 522, 586, 650, 714 };
 		g_vx1s vest = { vest_xo };
