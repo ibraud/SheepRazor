@@ -162,6 +162,13 @@ SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureFormat format, SDL_GPUT
 	return SDL_CreateGPUTexture(device, &ci);
 }
 
+// Texture units the shaders for a format sample: the DXIL in the header
+// may predate unit 1 (see RAVE_SHADERS_DXIL_UNITS)
+int units_for(SDL_GPUShaderFormat format)
+{
+	return format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_UNITS ? 1 : 2;
+}
+
 bool init()
 {
 	if (tried)
@@ -194,8 +201,9 @@ bool init()
 		: (takes & SDL_GPU_SHADERFORMAT_SPIRV) ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_INVALID;
 	shader_format = format;
 
+	const int units = units_for(format);
 	vertex_shader = make_shader(format, true, 0);
-	fragment_shader = make_shader(format, false, 1);
+	fragment_shader = make_shader(format, false, units);
 
 	white = make_texture(1, 1, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
 	if (!vertex_shader || !fragment_shader || !white) {
@@ -209,19 +217,20 @@ bool init()
 	return true;
 }
 
-SDL_GPUSampler *sampler_for(const State &s)
+// The sampler for a texture's sample bits, filter and levels
+SDL_GPUSampler *sampler_for(uint32 given, bool filter, uint32 levels)
 {
-	const uint32 sample = (s.sample & SAMPLE_GIVEN) ? s.sample : s.filter ? (uint32)SAMPLE_MIN_LINEAR : 0;
+	const uint32 sample = (given & SAMPLE_GIVEN) ? given : filter ? (uint32)SAMPLE_MIN_LINEAR : 0;
 	const bool mip = (sample & (SAMPLE_MIP_NEAREST | SAMPLE_MIP_LINEAR)) != 0;
-	const uint32 max_level = mip ? s.max_level : 0;
-	const uint32 key = (sample & 0x7f) | (s.filter ? 0x100 : 0) | (max_level << 16);
+	const uint32 max_level = mip ? levels : 0;
+	const uint32 key = (sample & 0x7f) | (filter ? 0x100 : 0) | (max_level << 16);
 	std::map<uint32, SDL_GPUSampler *>::iterator i = samplers.find(key);
 	if (i != samplers.end())
 		return i->second;
 
 	SDL_GPUSamplerCreateInfo si;
 	SDL_zero(si);
-	si.mag_filter = s.filter ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
+	si.mag_filter = filter ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
 	si.min_filter = (sample & SAMPLE_MIN_LINEAR) ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
 	si.mipmap_mode = (sample & SAMPLE_MIP_LINEAR) ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
 	si.address_mode_u = (sample & SAMPLE_CLAMP_S) ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
@@ -281,19 +290,23 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 	vb.slot = 0;
 	vb.pitch = sizeof(Vertex);
 	vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
-	SDL_GPUVertexAttribute at[6];
+	SDL_GPUVertexAttribute at[8];
 	SDL_zeroa(at);
-	static const SDL_GPUVertexElementFormat formats[6] = {
+	static const SDL_GPUVertexElementFormat formats[8] = {
 		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,
-		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT
+		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,
+		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT
 	};
-	static const uint32 offsets[6] = { 0, 16, 32, 40, 52, 64 };
-	static_assert(offsetof(Vertex, rq) == 64 && sizeof(Vertex) == 68, "Vertex is laid out as the shaders read it");
+	static const uint32 offsets[8] = { 0, 16, 32, 40, 52, 64, 68, 76 };
+	static_assert(offsetof(Vertex, rq) == 64 && offsetof(Vertex, u1) == 68 && offsetof(Vertex, g1) == 76
+		&& sizeof(Vertex) == 80, "Vertex is laid out as the shaders read it");
 	// The DXIL in rave_shaders.h may be older than the shaders' source, and
 	// not read rq; Direct3D is then told of the other five only. Once dxc has
 	// rebuilt the DXIL (tools/rave/mkshaders.py --dxc), RAVE_SHADERS_DXIL_RQ
-	// is 1 and Direct3D gets all six, as it must.
-	const int attributes = shader_format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_RQ ? 5 : 6;
+	// is 1 and Direct3D gets all six, as it must. Its older DXIL reads none
+	// of the unit 1 attributes either (see units_for()).
+	const int attributes = shader_format == SDL_GPU_SHADERFORMAT_DXIL && units_for(shader_format) == 1
+		? (RAVE_SHADERS_DXIL_RQ ? 6 : 5) : 8;
 	for (int k = 0; k < attributes; k++) {
 		at[k].location = k;
 		at[k].format = formats[k];
@@ -352,6 +365,8 @@ bool same_state(const State &a, const State &b)
 		&& a.alpha_func == b.alpha_func && a.alpha_ref == b.alpha_ref
 		&& a.src_factor == b.src_factor && a.dst_factor == b.dst_factor && a.color_mask_off == b.color_mask_off
 		&& a.sample == b.sample && a.max_level == b.max_level && a.scissor == b.scissor
+		&& a.env1 == b.env1 && a.texture1 == b.texture1 && a.filter1 == b.filter1 && a.sample1 == b.sample1
+		&& a.max_level1 == b.max_level1
 		&& (!a.scissor || (a.sx == b.sx && a.sy == b.sy && a.sw == b.sw && a.sh == b.sh));
 }
 
@@ -460,19 +475,24 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 					r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
 				}
 				SDL_GPUGraphicsPipeline *p = pipeline_for(b.state);
-				SDL_GPUSampler *smp = sampler_for(b.state);
-				if (!p || !smp)
+				SDL_GPUSampler *smp = sampler_for(b.state.sample, b.state.filter, b.state.max_level);
+				SDL_GPUSampler *smp1 = sampler_for(b.state.sample1, b.state.filter1, b.state.max_level1);
+				if (!p || !smp || !smp1)
 					continue;
 				SDL_BindGPUGraphicsPipeline(pass, p);
 				SDL_SetGPUScissor(pass, &r);
 				SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
-				SDL_GPUTextureSamplerBinding ts;
-				ts.texture = b.state.texture ? (SDL_GPUTexture *)b.state.texture : white;
-				ts.sampler = smp;
-				SDL_BindGPUFragmentSamplers(pass, 0, &ts, 1);
+				// Unit 1 only where the shaders sample it; otherwise its environment is none
+				const bool two = units_for(shader_format) == 2;
+				SDL_GPUTextureSamplerBinding ts[2];
+				ts[0].texture = b.state.texture ? (SDL_GPUTexture *)b.state.texture : white;
+				ts[0].sampler = smp;
+				ts[1].texture = b.state.texture1 ? (SDL_GPUTexture *)b.state.texture1 : white;
+				ts[1].sampler = smp1;
+				SDL_BindGPUFragmentSamplers(pass, 0, ts, two ? 2 : 1);
 				const float fu[8] = {
 					b.state.texture ? 1.0f : 0.0f, (float)b.state.tex_op, (float)b.state.alpha_func, b.state.alpha_ref,
-					b.state.persp_z ? 1.0f : 0.0f, 0, 0, 0
+					b.state.persp_z ? 1.0f : 0.0f, two ? (float)b.state.env1 : 0.0f, 0, 0
 				};
 				SDL_PushGPUFragmentUniformData(cmd, 0, fu, sizeof(fu));
 				SDL_DrawGPUPrimitives(pass, b.count, 1, b.first, 0);
@@ -523,6 +543,13 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 bool Available()
 {
 	return init();
+}
+
+int TextureUnits()
+{
+	if (!init())
+		return 2;				// Nothing is drawn without a GPU
+	return units_for(shader_format);
 }
 
 const char *DriverName()
@@ -602,7 +629,7 @@ void TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, con
 	for (size_t i = 0; i < targets.size(); i++) {
 		Target *t = targets[i];
 		for (size_t k = 0; k < t->batches.size(); k++)
-			if (t->batches[k].state.texture == texture) {
+			if (t->batches[k].state.texture == texture || t->batches[k].state.texture1 == texture) {
 				flush(t, NULL);
 				break;
 			}
@@ -677,6 +704,7 @@ bool FinishLater(void *target)
 #else	// No GPU API in this build
 
 bool Available() { return false; }
+int TextureUnits() { return 1; }
 const char *DriverName() { return "no GPU API in this build"; }
 void *TargetNew(int, int) { return NULL; }
 void TargetDelete(void *) {}
