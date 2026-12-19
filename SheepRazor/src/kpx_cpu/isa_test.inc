@@ -258,16 +258,17 @@ enum {
 };
 
 // Input classes
-enum { IC_EDGE, IC_RAND, IC_FP, IC_FPX, IC_ALIGN, IC_PAGE, IC_EA, IC_ANY, IC_COUNT };
+enum { IC_EDGE, IC_RAND, IC_FP, IC_FPX, IC_ALIGN, IC_PAGE, IC_EA, IC_ANY, IC_MSUM, IC_COUNT };
 static const char *const isa_class_names[IC_COUNT] = {
-	"edge", "rand", "fp", "fpx", "align", "page", "ea", "any"
+	"edge", "rand", "fp", "fpx", "align", "page", "ea", "any", "msum"
 };
 
 struct isa_row {
 	const char *name;		// As the decode table names it
 	const char *variant;	// Or NULL
 	uint32 op;				// The opcode with no operand fields
-	uint8 layout, imm, classes;
+	uint8 layout, imm;
+	uint16 classes;
 	uint8 size;				// Bytes a load or store moves; a cache line's 32
 };
 
@@ -345,6 +346,11 @@ static const isa_row isa_rows[] = {
 	ISA_ROW("vmsumuhs", 39, IL_DABC, II_NONE, ISA_CI), ISA_ROW("vmsumshm", 40, IL_DABC, II_NONE, ISA_CI),
 	ISA_ROW("vmsumshs", 41, IL_DABC, II_NONE, ISA_CI), ISA_ROW("vsel", 42, IL_DABC, II_NONE, ISA_CI),
 	ISA_ROW("vperm", 43, IL_DABC, II_NONE, ISA_CI),
+	// The multiply-sums and the halfword multiply-adds, with their edges (class msum)
+	ISA_ROW("vmhaddshs", 32, IL_DABC, II_NONE, 1 << IC_MSUM), ISA_ROW("vmhraddshs", 33, IL_DABC, II_NONE, 1 << IC_MSUM),
+	ISA_ROW("vmsumubm", 36, IL_DABC, II_NONE, 1 << IC_MSUM), ISA_ROW("vmsummbm", 37, IL_DABC, II_NONE, 1 << IC_MSUM),
+	ISA_ROW("vmsumuhm", 38, IL_DABC, II_NONE, 1 << IC_MSUM), ISA_ROW("vmsumuhs", 39, IL_DABC, II_NONE, 1 << IC_MSUM),
+	ISA_ROW("vmsumshm", 40, IL_DABC, II_NONE, 1 << IC_MSUM), ISA_ROW("vmsumshs", 41, IL_DABC, II_NONE, 1 << IC_MSUM),
 	ISA_ROW("vmaddfp", 46, IL_DABC, II_NONE, ISA_CF), ISA_ROW("vnmsubfp", 47, IL_DABC, II_NONE, ISA_CF),
 	ISA_ROW("vsldoi", 44, IL_SLDOI, II_SH4, ISA_CI),
 	// Compares, without and with Rc
@@ -1186,6 +1192,23 @@ static bool isa_sat_row(const isa_row &r)
 	return false;
 }
 
+// The msum class: the first cases fill each source with one word in every
+// lane, the edges of the multiply-sums (zero, all ones, the signed and
+// unsigned halfword and byte limits, sums that overflow 32 bits, the
+// rounding constant of vmhraddshs); the rest are the edge class's
+static const uint32 isa_msum_pinned[][3] = {
+	{ 0x00000000, 0x00000000, 0x00000000 },		// Zero vectors
+	{ 0xffffffff, 0xffffffff, 0xffffffff },		// Bytes 0xff, halves 0xffff, words -1
+	{ 0x80808080, 0x80808080, 0x80000000 },		// Bytes 0x80, the least word
+	{ 0x80008000, 0x80008000, 0x80000000 },		// Halves -0x8000: products 2^30 each
+	{ 0x7fff7fff, 0x7fff7fff, 0x7fffffff },		// Halves 0x7fff, the greatest word
+	{ 0xffffffff, 0x80008000, 0x7fffffff },		// Unsigned maxima against signed minima
+	{ 0x00010001, 0x00010001, 0xfffffffe },		// Ones, and -2 in the accumulator
+	{ 0x80008000, 0x7fff7fff, 0x80000000 },		// Mixed signs, the least word
+	{ 0x00020002, 0x40004000, 0x0000ffff },		// vmhraddshs: products at the rounding constant
+	{ 0x80008000, 0x80008000, 0x00000000 },		// Products 2^30 with a zero accumulator
+};
+
 static void isa_gen_vr(isa_rng &g, int cls, uint32 v[4])
 {
 	switch (cls) {
@@ -1663,8 +1686,13 @@ struct isa_tester {
 
 		int vs[4];
 		const int nvs = isa_vr_sources(r, s, vs);
-		for (int i = 0; i < nvs; i++)
-			isa_gen_vr(g, cls, st.vr[vs[i]]);
+		for (int i = 0; i < nvs; i++) {
+			if (cls == IC_MSUM && k < ISA_N(isa_msum_pinned)) {
+				for (int w = 0; w < 4; w++)
+					st.vr[vs[i]][w] = isa_msum_pinned[k][i < 3 ? i : 2];
+			} else
+				isa_gen_vr(g, cls == IC_MSUM ? IC_EDGE : cls, st.vr[vs[i]]);
+		}
 		// The saturating and pack rows' first cases: their sources pinned
 		if (cls == IC_EDGE && nvs >= 2 && k < ISA_N(isa_sat_pinned) && isa_sat_row(r))
 			for (int w = 0; w < 4; w++) {

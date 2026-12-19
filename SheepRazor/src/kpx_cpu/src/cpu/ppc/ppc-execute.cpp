@@ -37,6 +37,12 @@
 #include "cpu/ppc/ppc-execute.hpp"
 #include "cpu/ppc/ppc-altivec-fp.hpp"
 #include "cpu/ppc/ppc-altivec-sat.hpp"
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#define PPC_MSUM_NEON 1
+#else
+#define PPC_MSUM_NEON 0
+#endif
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -1980,6 +1986,48 @@ void powerpc_cpu::execute_vector_fp(uint32 opcode)
 	increment_pc(4);
 }
 
+#if PPC_MSUM_NEON
+/* The non-saturating multiply-sums on NEON. Element i of a source is
+ * the i-th byte or halfword in memory, as the scalar loop reads it, and
+ * a word of the result sums the four (or two) products of its own
+ * elements, modulo 2^32, as the scalar loop does. The inputs are all
+ * loaded before the result is stored, so vD may be vA, vB or vC. */
+
+// vmsumubm: unsigned bytes; products fit 16 bits, sums 32
+static inline void msum_neon_ubm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const uint8x16_t va = vld1q_u8(a.b), vb = vld1q_u8(b.b);
+	const uint16x8_t lo = vmull_u8(vget_low_u8(va), vget_low_u8(vb));
+	const uint16x8_t hi = vmull_high_u8(va, vb);
+	const uint32x4_t s = vpaddq_u32(vpaddlq_u16(lo), vpaddlq_u16(hi));
+	vst1q_u32(d.w, vaddq_u32(s, vld1q_u32(c.w)));
+}
+
+// vmsummbm: signed bytes of vA, unsigned bytes of vB. Both widen to
+// signed halfwords, whose products (within 16 bits) fit 32 bits.
+static inline void msum_neon_mbm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const int8x16_t va = vld1q_s8((const int8_t *)a.b);
+	const uint8x16_t vb = vld1q_u8(b.b);
+	const int16x8_t a_lo = vmovl_s8(vget_low_s8(va)), a_hi = vmovl_high_s8(va);
+	const int16x8_t b_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vb)));
+	const int16x8_t b_hi = vreinterpretq_s16_u16(vmovl_high_u8(vb));
+	const int32x4_t p0 = vmull_s16(vget_low_s16(a_lo), vget_low_s16(b_lo));
+	const int32x4_t p1 = vmull_high_s16(a_lo, b_lo);
+	const int32x4_t p2 = vmull_s16(vget_low_s16(a_hi), vget_low_s16(b_hi));
+	const int32x4_t p3 = vmull_high_s16(a_hi, b_hi);
+	const int32x4_t s = vpaddq_s32(vpaddq_s32(p0, p1), vpaddq_s32(p2, p3));
+	vst1q_u32(d.w, vaddq_u32(vreinterpretq_u32_s32(s), vld1q_u32(c.w)));
+}
+
+// Which NEON routine a mixed-arithmetic instantiation uses: 0 for none.
+// The destination must be a plain word vector too: the saturating forms
+// (vmsumuhs, vmsumshs) share their sources' types, and take the scalar loop.
+template< class VD, class VA, class VB > struct msum_neon_kind { enum { value = 0 }; };
+template<> struct msum_neon_kind<operand_vD_V4SI, operand_vA_V16QI, operand_vB_V16QI> { enum { value = 1 }; };
+template<> struct msum_neon_kind<operand_vD_V4SI, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<uint8>> { enum { value = 4 }; };
+#endif
+
 /**
  *	Vector mixed arithmetic
  *
@@ -1997,6 +2045,18 @@ void powerpc_cpu::execute_vector_arith_mixed(uint32 opcode)
 	typename VB::type const & vB = VB::const_ref(this, opcode);
 	typename VC::type const & vC = VC::const_ref(this, opcode);
 	typename VD::type & vD = VD::ref(this, opcode);
+#if PPC_MSUM_NEON
+	const int neon = msum_neon_kind<VD, VA, VB>::value;
+	if (neon != 0) {
+		switch (neon) {
+		case 1: msum_neon_ubm(vA, vB, vC, vD); break;
+		default: msum_neon_mbm(vA, vB, vC, vD); break;
+		}
+		increment_pc(4);
+		return;
+	}
+#endif
+
 	const int n_elements = 16 / VD::element_size;
 	const int n_sub_elements = 4 / VA::element_size;
 
