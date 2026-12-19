@@ -1123,6 +1123,14 @@ The disk images, results and test scripts are outside the repository.
 
 ### NewWorld on this tree (branch newworld, 2026-12-10)
 
+- 2026-12-19, pointer lag on 9.2.2 (window mode, jit false): with the
+  button up the pointer's ADB data reached the guest 250 to 680 ms late;
+  held down, 5 to 26 ms. Cause: `schedule()` in newworld/pseudo_kernel.cpp
+  sleeps through blue's delay, and a host interrupt is taken only when
+  the CPU loop runs, so it waited out a WaitNextEvent sleep. Fixed there
+  (blue returns when `InterruptFlags` is set); button up now 5 to 14 ms.
+  idlewait made no difference. Not yet checked on other ROM builds.
+
 Goal: boot Mac OS 9.1 to 9.2.2 from the NewWorld "Mac OS ROM" file,
 with a host PseudoKernel (PK) in place of the ROM's NanoKernel, as
 SheepStation's New Classic does. Its PseudoKernel is GPL-2.0-or-later,

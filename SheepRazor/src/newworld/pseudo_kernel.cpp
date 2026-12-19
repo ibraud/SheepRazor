@@ -883,6 +883,13 @@ static void schedule(powerpc_registers *r)
 			return;
 		}
 		const uint64 now = GuestTimebase();
+		// A host interrupt (ADB motion and buttons, the 60 Hz tick) is
+		// taken only when the CPU loop runs, so it waited out blue's whole
+		// delay: a WaitNextEvent sleep of a few ticks held the pointer for
+		// up to half a second. Blue's callers check the time again, so
+		// return now and let the interrupt in.
+		if (InterruptFlags)
+			pk_blue_wake = true;
 		if (pk_cur == PK_BLUE || pk_blue_wake || now >= pk_blue_due || now - start > 2 * tps) {
 			pk_blue_wake = false;
 			pk_blue_polls = 0;
