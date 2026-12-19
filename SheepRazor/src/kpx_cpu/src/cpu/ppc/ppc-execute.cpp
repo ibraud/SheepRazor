@@ -36,6 +36,21 @@
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-execute.hpp"
 #include "cpu/ppc/ppc-altivec-fp.hpp"
+#include "cpu/ppc/ppc-altivec-sat.hpp"
+#include "cpu/ppc/ppc-altivec-int.hpp"
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#define PPC_MSUM_NEON 1
+#else
+#define PPC_MSUM_NEON 0
+#endif
+// SSE2 is part of the x86-64 baseline, so its intrinsics need no flags.
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(__aarch64__)
+#include <emmintrin.h>
+#define PPC_MSUM_SSE2 1
+#else
+#define PPC_MSUM_SSE2 0
+#endif
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -1874,6 +1889,67 @@ void powerpc_cpu::execute_vector_store(uint32 opcode)
  *		C1		If recording CR6, do we check for '1' bits in vD?
  **/
 
+/**
+ *	Element-wise saturating add and subtract by NEON, where the host has
+ *	it (ppc-altivec-sat.hpp): value is set for the operand types that have a
+ *	routine, and run() then does the instruction. Elsewhere, and for the
+ *	other instructions, the scalar loop does it.
+ **/
+
+template< class OP, class VD, class VA, class VB >
+struct vector_sat_neon {
+	static const bool value = false;
+	template< class D, class A, class B >
+	static inline bool run(D &, A const &, B const &) { return false; }
+};
+
+#if PPC_ALTIVEC_SAT_SIMD
+#define VECTOR_SAT_NEON(OP, VD, VA, VB, FN) \
+template<> struct vector_sat_neon<OP, VD, VA, VB> { \
+	static const bool value = true; \
+	static inline bool run(powerpc_vr &d, powerpc_vr const &a, powerpc_vr const &b) \
+		{ return altivec_sat::FN(d.b, a.b, b.b); } \
+}
+VECTOR_SAT_NEON(op_add, operand_vD_V16QI_SAT<uint8>, operand_vA_V16QI_SAT<uint8>, operand_vB_V16QI_SAT<uint8>, u8_add);
+VECTOR_SAT_NEON(op_add, operand_vD_V16QI_SAT<int8>, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<int8>, s8_add);
+VECTOR_SAT_NEON(op_add, operand_vD_V8HI_SAT<uint16>, operand_vA_V8HI_SAT<uint16>, operand_vB_V8HI_SAT<uint16>, u16_add);
+VECTOR_SAT_NEON(op_add, operand_vD_V8HI_SAT<int16>, operand_vA_V8HI_SAT<int16>, operand_vB_V8HI_SAT<int16>, s16_add);
+VECTOR_SAT_NEON(op_add_64, operand_vD_V4SI_SAT<uint32>, operand_vA_V4SI_SAT<uint32>, operand_vB_V4SI_SAT<uint32>, u32_add);
+VECTOR_SAT_NEON(op_add_64, operand_vD_V4SI_SAT<int32>, operand_vA_V4SI_SAT<int32>, operand_vB_V4SI_SAT<int32>, s32_add);
+VECTOR_SAT_NEON(op_sub, operand_vD_V16QI_SAT<uint8>, operand_vA_V16QI_SAT<uint8>, operand_vB_V16QI_SAT<uint8>, u8_sub);
+VECTOR_SAT_NEON(op_sub, operand_vD_V16QI_SAT<int8>, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<int8>, s8_sub);
+VECTOR_SAT_NEON(op_sub, operand_vD_V8HI_SAT<uint16>, operand_vA_V8HI_SAT<uint16>, operand_vB_V8HI_SAT<uint16>, u16_sub);
+VECTOR_SAT_NEON(op_sub, operand_vD_V8HI_SAT<int16>, operand_vA_V8HI_SAT<int16>, operand_vB_V8HI_SAT<int16>, s16_sub);
+VECTOR_SAT_NEON(op_sub_64, operand_vD_V4SI_SAT<uint32>, operand_vA_V4SI_SAT<uint32>, operand_vB_V4SI_SAT<uint32>, u32_sub);
+VECTOR_SAT_NEON(op_sub_64, operand_vD_V4SI_SAT<int32>, operand_vA_V4SI_SAT<int32>, operand_vB_V4SI_SAT<int32>, s32_sub);
+#undef VECTOR_SAT_NEON
+#endif
+
+/**
+ *	Element-wise integer add, subtract, logic and compare by SSE2, where
+ *	the host has it (ppc-altivec-int.hpp): as for the NEON routines above,
+ *	value is set for the operand types that have a routine. CR6 is still
+ *	recorded from the result by execute_vector_arith.
+ **/
+
+template< class OP, class VD, class VA, class VB >
+struct vector_int_sse2 {
+	static const bool value = false;
+	template< class D, class A, class B >
+	static inline void run(D &, A const &, B const &) { }
+};
+
+#if PPC_ALTIVEC_INT_SSE2
+#define VECTOR_INT_SSE2(OP, VD, VA, VB, FN) \
+template<> struct vector_int_sse2<OP, VD, VA, VB> { \
+	static const bool value = true; \
+	static inline void run(powerpc_vr &d, powerpc_vr const &a, powerpc_vr const &b) \
+		{ altivec_int::FN(d.b, a.b, b.b); } \
+}
+VECTOR_INT_SSE2(op_add, operand_vD_V4SI, operand_vA_V4SI, operand_vB_V4SI, add_w);
+#undef VECTOR_INT_SSE2
+#endif
+
 template< class OP, class VD, class VA, class VB, class VC, class Rc, int C1 >
 void powerpc_cpu::execute_vector_arith(uint32 opcode)
 {
@@ -1890,6 +1966,12 @@ void powerpc_cpu::execute_vector_arith(uint32 opcode)
 		std::is_floating_point<typename VB::element_type>::value;
 	const int flags_before = fp ? fetestexcept(FP_HOST_FLAGS) : 0;
 
+	if (vector_sat_neon<OP, VD, VA, VB>::value) {
+		if (vector_sat_neon<OP, VD, VA, VB>::run(vD, vA, vB))
+			vscr().set_sat(1);
+	} else if (vector_int_sse2<OP, VD, VA, VB>::value) {
+		vector_int_sse2<OP, VD, VA, VB>::run(vD, vA, vB);
+	} else
 	for (int i = 0; i < n_elements; i++) {
 		const typename VA::element_type a = VA::get_element(vA, i);
 		const typename VB::element_type b = VB::get_element(vB, i);
@@ -1939,6 +2021,117 @@ void powerpc_cpu::execute_vector_fp(uint32 opcode)
 	increment_pc(4);
 }
 
+#if PPC_MSUM_NEON
+/* The non-saturating multiply-sums on NEON. Element i of a source is
+ * the i-th byte or halfword in memory, as the scalar loop reads it, and
+ * a word of the result sums the four (or two) products of its own
+ * elements, modulo 2^32, as the scalar loop does. The inputs are all
+ * loaded before the result is stored, so vD may be vA, vB or vC. */
+
+// vmsumubm: unsigned bytes; products fit 16 bits, sums 32
+static inline void msum_neon_ubm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const uint8x16_t va = vld1q_u8(a.b), vb = vld1q_u8(b.b);
+	const uint16x8_t lo = vmull_u8(vget_low_u8(va), vget_low_u8(vb));
+	const uint16x8_t hi = vmull_high_u8(va, vb);
+	const uint32x4_t s = vpaddq_u32(vpaddlq_u16(lo), vpaddlq_u16(hi));
+	vst1q_u32(d.w, vaddq_u32(s, vld1q_u32(c.w)));
+}
+
+// vmsummbm: signed bytes of vA, unsigned bytes of vB. Both widen to
+// signed halfwords, whose products (within 16 bits) fit 32 bits.
+static inline void msum_neon_mbm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const int8x16_t va = vld1q_s8((const int8_t *)a.b);
+	const uint8x16_t vb = vld1q_u8(b.b);
+	const int16x8_t a_lo = vmovl_s8(vget_low_s8(va)), a_hi = vmovl_high_s8(va);
+	const int16x8_t b_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vb)));
+	const int16x8_t b_hi = vreinterpretq_s16_u16(vmovl_high_u8(vb));
+	const int32x4_t p0 = vmull_s16(vget_low_s16(a_lo), vget_low_s16(b_lo));
+	const int32x4_t p1 = vmull_high_s16(a_lo, b_lo);
+	const int32x4_t p2 = vmull_s16(vget_low_s16(a_hi), vget_low_s16(b_hi));
+	const int32x4_t p3 = vmull_high_s16(a_hi, b_hi);
+	const int32x4_t s = vpaddq_s32(vpaddq_s32(p0, p1), vpaddq_s32(p2, p3));
+	vst1q_u32(d.w, vaddq_u32(vreinterpretq_u32_s32(s), vld1q_u32(c.w)));
+}
+
+// Which NEON routine a mixed-arithmetic instantiation uses: 0 for none.
+// The destination must be a plain word vector too: the saturating forms
+// (vmsumuhs, vmsumshs) share their sources' types, and take the scalar loop.
+template< class VD, class VA, class VB > struct msum_neon_kind { enum { value = 0 }; };
+template<> struct msum_neon_kind<operand_vD_V4SI, operand_vA_V16QI, operand_vB_V16QI> { enum { value = 1 }; };
+template<> struct msum_neon_kind<operand_vD_V4SI, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<uint8>> { enum { value = 4 }; };
+#endif
+
+#if PPC_MSUM_SSE2
+/* The same sums on SSE2. Byte products go through pmaddwd on zero- or
+ * sign-extended halfwords: a byte product fits 16 bits and the pair sums
+ * fit 32, so the result is exact. Words of the result are the sums of
+ * the four bytes of each group; the pair sums of two halves of 8 halfwords
+ * come out as q_lo = [p0+p1, p2+p3, p4+p5, p6+p7] and q_hi likewise,
+ * and the even and odd lanes of the two are added to give the words. */
+
+// Words 0..3 from the pair sums of the low and high 8 halfwords (see above)
+static inline __m128i msum_sse2_fold(__m128i q_lo, __m128i q_hi)
+{
+	const __m128i ev = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(q_lo), _mm_castsi128_ps(q_hi), _MM_SHUFFLE(2, 0, 2, 0)));
+	const __m128i od = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(q_lo), _mm_castsi128_ps(q_hi), _MM_SHUFFLE(3, 1, 3, 1)));
+	return _mm_add_epi32(ev, od);
+}
+
+// vmsumubm: unsigned bytes
+static inline void msum_sse2_ubm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i z = _mm_setzero_si128();
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.b), vb = _mm_loadu_si128((const __m128i *)b.b);
+	const __m128i q_lo = _mm_madd_epi16(_mm_unpacklo_epi8(va, z), _mm_unpacklo_epi8(vb, z));
+	const __m128i q_hi = _mm_madd_epi16(_mm_unpackhi_epi8(va, z), _mm_unpackhi_epi8(vb, z));
+	const __m128i s = _mm_add_epi32(msum_sse2_fold(q_lo, q_hi), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
+// vmsummbm: signed bytes of vA, unsigned bytes of vB
+static inline void msum_sse2_mbm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i z = _mm_setzero_si128();
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.b), vb = _mm_loadu_si128((const __m128i *)b.b);
+	// Sign-extend vA's bytes: x*256 + x, arithmetic shift back down
+	const __m128i a_lo = _mm_srai_epi16(_mm_unpacklo_epi8(va, va), 8);
+	const __m128i a_hi = _mm_srai_epi16(_mm_unpackhi_epi8(va, va), 8);
+	const __m128i q_lo = _mm_madd_epi16(a_lo, _mm_unpacklo_epi8(vb, z));
+	const __m128i q_hi = _mm_madd_epi16(a_hi, _mm_unpackhi_epi8(vb, z));
+	const __m128i s = _mm_add_epi32(msum_sse2_fold(q_lo, q_hi), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
+// vmsumshm: signed halfwords. Each word is the pair sum pmaddwd gives;
+// its one overflow (both products 2^30) wraps as the modular sum does.
+static inline void msum_sse2_shm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.h), vb = _mm_loadu_si128((const __m128i *)b.h);
+	const __m128i s = _mm_add_epi32(_mm_madd_epi16(va, vb), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
+// vmsumuhm: unsigned halfwords. The low and high halves of each product
+// make its 32 bits (unsigned), and the pairs of products are summed.
+static inline void msum_sse2_uhm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.h), vb = _mm_loadu_si128((const __m128i *)b.h);
+	const __m128i lo = _mm_mullo_epi16(va, vb), hi = _mm_mulhi_epu16(va, vb);
+	const __m128i p0 = _mm_unpacklo_epi16(lo, hi), p1 = _mm_unpackhi_epi16(lo, hi);
+	const __m128i s = _mm_add_epi32(msum_sse2_fold(p0, p1), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
+// Which SSE2 routine a mixed-arithmetic instantiation uses: 0 for none
+template< class VD, class VA, class VB > struct msum_sse2_kind { enum { value = 0 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V16QI, operand_vB_V16QI> { enum { value = 1 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<uint8>> { enum { value = 2 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V8HI_SAT<int16>, operand_vB_V8HI_SAT<int16>> { enum { value = 3 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V8HI, operand_vB_V8HI> { enum { value = 4 }; };
+#endif
+
 /**
  *	Vector mixed arithmetic
  *
@@ -1956,6 +2149,31 @@ void powerpc_cpu::execute_vector_arith_mixed(uint32 opcode)
 	typename VB::type const & vB = VB::const_ref(this, opcode);
 	typename VC::type const & vC = VC::const_ref(this, opcode);
 	typename VD::type & vD = VD::ref(this, opcode);
+#if PPC_MSUM_NEON
+	const int neon = msum_neon_kind<VD, VA, VB>::value;
+	if (neon != 0) {
+		switch (neon) {
+		case 1: msum_neon_ubm(vA, vB, vC, vD); break;
+		default: msum_neon_mbm(vA, vB, vC, vD); break;
+		}
+		increment_pc(4);
+		return;
+	}
+#endif
+#if PPC_MSUM_SSE2
+	const int sse2 = msum_sse2_kind<VD, VA, VB>::value;
+	if (sse2 != 0) {
+		switch (sse2) {
+		case 1: msum_sse2_ubm(vA, vB, vC, vD); break;
+		case 2: msum_sse2_mbm(vA, vB, vC, vD); break;
+		case 3: msum_sse2_shm(vA, vB, vC, vD); break;
+		default: msum_sse2_uhm(vA, vB, vC, vD); break;
+		}
+		increment_pc(4);
+		return;
+	}
+#endif
+
 	const int n_elements = 16 / VD::element_size;
 	const int n_sub_elements = 4 / VA::element_size;
 
@@ -2049,6 +2267,52 @@ void powerpc_cpu::execute_vector_merge(uint32 opcode)
  *		LO		Flag: use lower part of element
  **/
 
+/**
+ *	The NEON routines for the packs (ppc-altivec-sat.hpp). A pack's lanes
+ *	are narrowed in host order; the permutations below put each byte where
+ *	the register's mapping (ev_mixed) wants it. Elsewhere the loop does it.
+ **/
+
+struct vector_pack_perms {
+	uint8 h2b[16];		// bytes from halves: byte j of vD from element j of vA, vB
+	uint8 w2h[16];		// halves from words: half j of vD from word j of vA, vB
+	vector_pack_perms() {
+		for (int j = 0; j < 16; j++)
+			h2b[ev_mixed::byte_element(j)] = (uint8)(j < 8 ? ev_mixed::half_element(j) : 8 + ev_mixed::half_element(j - 8));
+		for (int j = 0; j < 8; j++) {
+			const int h = ev_mixed::half_element(j);
+			w2h[2 * h] = (uint8)(2 * j);
+			w2h[2 * h + 1] = (uint8)(2 * j + 1);
+		}
+	}
+};
+static const vector_pack_perms pack_perms;
+
+template< class VD, class VA, class VB >
+struct vector_pack_neon {
+	static const bool value = false;
+	template< class D, class A, class B >
+	static inline bool run(D &, A const &, B const &) { return false; }
+};
+
+#if PPC_ALTIVEC_SAT_SIMD
+#define VECTOR_PACK_NEON(VD, VA, VB, FN, PERM) \
+template<> struct vector_pack_neon<VD, VA, VB> { \
+	static const bool value = true; \
+	static inline bool run(powerpc_vr &d, powerpc_vr const &a, powerpc_vr const &b) \
+		{ return altivec_sat::FN(d.b, a.b, b.b, pack_perms.PERM); } \
+}
+VECTOR_PACK_NEON(operand_vD_V16QIm, operand_vA_V8HIm, operand_vB_V8HIm, pk_uh_um, h2b);
+VECTOR_PACK_NEON(operand_vD_V16QIm_SAT<int8>, operand_vA_V8HIm, operand_vB_V8HIm, pk_sh_ss, h2b);
+VECTOR_PACK_NEON(operand_vD_V16QIm_SAT<uint8>, operand_vA_V8HIm, operand_vB_V8HIm, pk_sh_us, h2b);
+VECTOR_PACK_NEON(operand_vD_V16QIm_USAT<uint8>, operand_vA_V8HIm, operand_vB_V8HIm, pk_uh_us, h2b);
+VECTOR_PACK_NEON(operand_vD_V8HIm, operand_vA_V4SI, operand_vB_V4SI, pk_uw_um, w2h);
+VECTOR_PACK_NEON(operand_vD_V8HIm_SAT<int16>, operand_vA_V4SI, operand_vB_V4SI, pk_sw_ss, w2h);
+VECTOR_PACK_NEON(operand_vD_V8HIm_SAT<uint16>, operand_vA_V4SI, operand_vB_V4SI, pk_sw_us, w2h);
+VECTOR_PACK_NEON(operand_vD_V8HIm_USAT<uint16>, operand_vA_V4SI, operand_vB_V4SI, pk_uw_us, w2h);
+#undef VECTOR_PACK_NEON
+#endif
+
 template< class VD, class VA, class VB >
 void powerpc_cpu::execute_vector_pack(uint32 opcode)
 {
@@ -2058,19 +2322,24 @@ void powerpc_cpu::execute_vector_pack(uint32 opcode)
 	const int n_elements = 16 / VD::element_size;
 	const int n_pivot = n_elements / 2;
 
-	// vD may also be a source: build the result, then write it
-	typename VD::type r;
-	for (int i = 0; i < n_elements; i++) {
-		typename VD::element_type d;
-		if (i < n_pivot)
-			d = VA::get_element(vA, i);
-		else
-			d = VB::get_element(vB, i - n_pivot);
-		if (VD::saturate(d))
+	if (vector_pack_neon<VD, VA, VB>::value) {
+		if (vector_pack_neon<VD, VA, VB>::run(vD, vA, vB))
 			vscr().set_sat(1);
-		VD::set_element(r, i, d);
+	} else {
+		// vD may also be a source: build the result, then write it
+		typename VD::type r;
+		for (int i = 0; i < n_elements; i++) {
+			typename VD::element_type d;
+			if (i < n_pivot)
+				d = VA::get_element(vA, i);
+			else
+				d = VB::get_element(vB, i - n_pivot);
+			if (VD::saturate(d))
+				vscr().set_sat(1);
+			VD::set_element(r, i, d);
+		}
+		vD = r;
 	}
-	vD = r;
 
 	increment_pc(4);
 }
@@ -2302,6 +2571,40 @@ void powerpc_cpu::execute_vector_sum(uint32 opcode)
  *		Misc vector instructions
  **/
 
+#if defined(__aarch64__) && !defined(WORDS_BIGENDIAN)
+#include <arm_neon.h>
+#endif
+
+#if defined(__x86_64__) && !defined(WORDS_BIGENDIAN) && (defined(__GNUC__) || defined(__clang__))
+#define PPC_VPERM_SSSE3 1
+#include <tmmintrin.h>
+
+// SSSE3 pshufb for vperm, compiled for SSSE3 alone so that the build needs
+// no -mssse3; the caller checks the CPU first.
+// The table is vA:vB, one pshufb per half, with the index (n ^ 3) & 0x1f
+// as in the AArch64 path; bit 4 of the index picks the half.
+__attribute__((target("ssse3")))
+static void vperm_ssse3(const powerpc_vr & vA, const powerpc_vr & vB, const powerpc_vr & vC, powerpc_vr & vD)
+{
+	const __m128i a = _mm_loadu_si128((const __m128i *)vA.b);
+	const __m128i b = _mm_loadu_si128((const __m128i *)vB.b);
+	const __m128i c = _mm_loadu_si128((const __m128i *)vC.b);
+	const __m128i idx = _mm_xor_si128(_mm_and_si128(c, _mm_set1_epi8(0x1f)), _mm_set1_epi8(0x03));
+	const __m128i lo = _mm_shuffle_epi8(a, idx);
+	const __m128i hi = _mm_shuffle_epi8(b, idx);
+	const __m128i sel = _mm_cmpeq_epi8(_mm_and_si128(idx, _mm_set1_epi8(0x10)), _mm_set1_epi8(0x10));
+	// All inputs are loaded before vD is stored, so vD may be a source
+	const __m128i r = _mm_or_si128(_mm_and_si128(sel, hi), _mm_andnot_si128(sel, lo));
+	_mm_storeu_si128((__m128i *)vD.b, r);
+}
+
+static bool vperm_cpu_has_ssse3()
+{
+	static const bool have = (__builtin_cpu_init(), __builtin_cpu_supports("ssse3"));
+	return have;
+}
+#endif
+
 void powerpc_cpu::execute_vector_permute(uint32 opcode)
 {
 	powerpc_vr const & vA = vr(vA_field::extract(opcode));
@@ -2309,6 +2612,24 @@ void powerpc_cpu::execute_vector_permute(uint32 opcode)
 	powerpc_vr const & vC = vr(vC_field::extract(opcode));
 	powerpc_vr & vD = vr(vD_field::extract(opcode));
 
+#if defined(__aarch64__) && !defined(WORDS_BIGENDIAN)
+	// TBL over vA:vB. A host lane holds PPC byte i ^ 3 (ev_mixed), so the
+	// table index for control byte n is (n ^ 3) & 0x1f: the same lane of
+	// vA or vB as the loop below picks. All inputs load before vD is stored,
+	// so vD may be a source.
+	uint8x16x2_t table;
+	table.val[0] = vld1q_u8(vA.b);
+	table.val[1] = vld1q_u8(vB.b);
+	const uint8x16_t control = vandq_u8(vld1q_u8(vC.b), vdupq_n_u8(0x1f));
+	vst1q_u8(vD.b, vqtbl2q_u8(table, veorq_u8(control, vdupq_n_u8(0x03))));
+#else
+#ifdef PPC_VPERM_SSSE3
+	if (vperm_cpu_has_ssse3()) {
+		vperm_ssse3(vA, vB, vC, vD);
+		increment_pc(4);
+		return;
+	}
+#endif
 	// vD may also be a source: build the result, then write it
 	powerpc_vr r;
 	for (int i = 0; i < 16; i++) {
@@ -2318,6 +2639,7 @@ void powerpc_cpu::execute_vector_permute(uint32 opcode)
 		r.b[ei] = (n & 0x10) ? vB.b[en] : vA.b[en];
 	}
 	vD = r;
+#endif
 
 	increment_pc(4);
 }

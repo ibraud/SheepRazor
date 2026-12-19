@@ -47,6 +47,11 @@ enum {
 	SAMPLE_CLAMP_S = 0x08, SAMPLE_CLAMP_T = 0x10
 };
 
+// Stencil operations, for OpenGL: what the stencil value becomes
+enum {
+	SO_KEEP, SO_ZERO, SO_REPLACE, SO_INCR, SO_DECR, SO_INVERT
+};
+
 // Everything zero is RAVE's defaults for what it does not set
 struct State {
 	uint32 z_func = 0;				// The guest's numbering: 0 none, 1 <, 2 ==, 3 <=, 4 >, 5 !=, 6 >=, 7 always, 8 never
@@ -75,6 +80,16 @@ struct State {
 	bool filter1 = false;			// As 'filter', for unit 1
 	uint8 sample1 = 0;				// As 'sample', for unit 1
 	uint8 max_level1 = 0;
+	// Stencil, for OpenGL, when the target has one (TargetNew's 'stencil').
+	// The test is the same as the depth test's, in z_func's numbering. The
+	// reference is not masked: SO_REPLACE stores it whole, and the compare
+	// mask applies to it in the comparison.
+	bool stencil_test = false;
+	uint8 stencil_func = 0;			// As z_func: 1 <, 2 ==, 3 <=, 4 >, 5 !=, 6 >=, 7 always, 8 never
+	uint8 stencil_ref = 0;
+	uint8 stencil_mask = 0xff;		// Compare mask
+	uint8 stencil_write = 0xff;		// Write mask
+	uint8 stencil_fail = SO_KEEP, stencil_zfail = SO_KEEP, stencil_zpass = SO_KEEP;
 };
 
 // Whether there is a GPU to draw with. False sends the engine back to its
@@ -82,7 +97,11 @@ struct State {
 bool Available();
 const char *DriverName();
 
-void *TargetNew(int w, int h);
+// With 'stencil', the target has an 8-bit stencil buffer if the device
+// can make a depth-stencil texture of that format; TargetHasStencil()
+// says which it got.
+void *TargetNew(int w, int h, bool stencil = false);
+bool TargetHasStencil(void *target);
 void TargetDelete(void *target);
 
 // Pixels are 0xAARRGGBB
@@ -102,8 +121,9 @@ int TextureUnits();
 
 // Triangles: n is a multiple of three
 void Draw(void *target, const State &state, const Vertex *v, int n);
-// The whole target; colour is a r g b, depth goes to 1
-void Clear(void *target, bool color, bool depth, const float *argb);
+// The whole target; colour is a r g b, depth goes to 1, stencil to
+// 'stencil_value' (only if the target has one)
+void Clear(void *target, bool color, bool depth, const float *argb, bool stencil = false, uint8 stencil_value = 0);
 void Discard(void *target);			// Forget what was drawn since the last Finish()
 
 // Draw what is pending and read the picture back as 0xAARRGGBB

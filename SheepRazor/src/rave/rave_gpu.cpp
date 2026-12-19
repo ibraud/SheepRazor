@@ -60,10 +60,11 @@ SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_INVALID;
 SDL_GPUShader *vertex_shader = NULL, *fragment_shader = NULL;
 std::map<uint32, SDL_GPUSampler *> samplers;
 SDL_GPUTexture *white = NULL;
-std::map<uint32, SDL_GPUGraphicsPipeline *> pipelines;
+std::map<uint64, SDL_GPUGraphicsPipeline *> pipelines;
 
 const SDL_GPUTextureFormat COLOR_FORMAT = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;	// 0xAARRGGBB as a little-endian word
 const SDL_GPUTextureFormat DEPTH_FORMAT = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+const SDL_GPUTextureFormat STENCIL_DEPTH_FORMAT = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;	// Depth as above, and 8 stencil bits
 
 struct Batch {
 	State state;
@@ -73,13 +74,15 @@ struct Batch {
 struct Target {
 	int w, h;
 	SDL_GPUTexture *color, *depth;
+	bool stencil;					// The depth texture has stencil bits (STENCIL_DEPTH_FORMAT)
 	SDL_GPUTransferBuffer *download;
 	SDL_GPUBuffer *vbuf;
 	SDL_GPUTransferBuffer *vupload;
 	uint32 vcapacity;				// Vertices the two buffers hold
 	std::vector<Vertex> verts;
 	std::vector<Batch> batches;
-	bool clear_color, clear_depth;
+	bool clear_color, clear_depth, clear_stencil;
+	uint8 stencil_value;			// What clear_stencil clears to
 	float bg[4];					// a r g b
 	SDL_GPUFence *fence;			// A read-back FinishLater() sent, not yet waited for
 };
@@ -268,22 +271,40 @@ Blend blend_for(const State &s)
 	return b;
 }
 
-SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
+// The stencil test of a pipeline, when the target has stencil bits
+SDL_GPUStencilOp stencil_op_for(uint8 op)
 {
-	const uint32 z_func = s.z_func > 8 ? 0 : s.z_func;
-	const Blend bl = blend_for(s);
-	const uint32 mask_off = s.color_mask_off & 0xf;
-	const uint32 key = z_func | (s.z_write ? 0x10 : 0) | (bl.src << 5) | (bl.dst << 9) | (bl.src_alpha << 13)
-		| (bl.dst_alpha << 17) | (bl.on ? 1u << 21 : 0) | (mask_off << 22);
-	std::map<uint32, SDL_GPUGraphicsPipeline *>::iterator i = pipelines.find(key);
-	if (i != pipelines.end())
-		return i->second;
+	static const SDL_GPUStencilOp sops[6] = {
+		SDL_GPU_STENCILOP_KEEP, SDL_GPU_STENCILOP_ZERO, SDL_GPU_STENCILOP_REPLACE,
+		SDL_GPU_STENCILOP_INCREMENT_AND_CLAMP, SDL_GPU_STENCILOP_DECREMENT_AND_CLAMP, SDL_GPU_STENCILOP_INVERT
+	};
+	return op < 6 ? sops[op] : SDL_GPU_STENCILOP_KEEP;
+}
 
+SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
+{
 	static const SDL_GPUCompareOp ops[9] = {
 		SDL_GPU_COMPAREOP_ALWAYS, SDL_GPU_COMPAREOP_LESS, SDL_GPU_COMPAREOP_EQUAL, SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
 		SDL_GPU_COMPAREOP_GREATER, SDL_GPU_COMPAREOP_NOT_EQUAL, SDL_GPU_COMPAREOP_GREATER_OR_EQUAL,
 		SDL_GPU_COMPAREOP_ALWAYS, SDL_GPU_COMPAREOP_NEVER
 	};
+	const uint32 z_func = s.z_func > 8 ? 0 : s.z_func;
+	const Blend bl = blend_for(s);
+	const uint32 mask_off = s.color_mask_off & 0xf;
+	const bool stencil = target_stencil && s.stencil_test;
+	uint64 key = z_func | (s.z_write ? 0x10 : 0) | (bl.src << 5) | (bl.dst << 9) | (bl.src_alpha << 13)
+		| (bl.dst_alpha << 17) | (bl.on ? 1u << 21 : 0) | (mask_off << 22);
+	if (target_stencil)
+		key |= (uint64)1 << 56;
+	if (stencil) {
+		const uint32 func = s.stencil_func > 8 ? 0 : s.stencil_func;
+		key |= (uint64)1 << 26 | (uint64)func << 27 | (uint64)(s.stencil_fail & 7) << 31
+			| (uint64)(s.stencil_zfail & 7) << 34 | (uint64)(s.stencil_zpass & 7) << 37
+			| (uint64)s.stencil_write << 40 | (uint64)s.stencil_mask << 48;
+	}
+	std::map<uint64, SDL_GPUGraphicsPipeline *>::iterator i = pipelines.find(key);
+	if (i != pipelines.end())
+		return i->second;
 
 	SDL_GPUVertexBufferDescription vb;
 	SDL_zero(vb);
@@ -346,14 +367,30 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 	ci.depth_stencil_state.compare_op = ops[z_func];
 	ci.depth_stencil_state.enable_depth_test = z_func != 0;
 	ci.depth_stencil_state.enable_depth_write = z_func != 0 && s.z_write;
+	// Off, the stencil operations are KEEP and ALWAYS, as they were before
+	SDL_GPUStencilOpState so;
+	SDL_zero(so);
+	so.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
+	so.fail_op = so.pass_op = so.depth_fail_op = SDL_GPU_STENCILOP_KEEP;
+	if (stencil) {
+		so.compare_op = ops[s.stencil_func > 8 ? 0 : s.stencil_func];
+		so.fail_op = stencil_op_for(s.stencil_fail);
+		so.depth_fail_op = stencil_op_for(s.stencil_zfail);
+		so.pass_op = stencil_op_for(s.stencil_zpass);
+	}
+	ci.depth_stencil_state.front_stencil_state = so;
+	ci.depth_stencil_state.back_stencil_state = so;
+	ci.depth_stencil_state.compare_mask = stencil ? s.stencil_mask : 0xff;
+	ci.depth_stencil_state.write_mask = stencil ? s.stencil_write : 0xff;
+	ci.depth_stencil_state.enable_stencil_test = stencil;
 	ci.target_info.color_target_descriptions = &ct;
 	ci.target_info.num_color_targets = 1;
-	ci.target_info.depth_stencil_format = DEPTH_FORMAT;
+	ci.target_info.depth_stencil_format = target_stencil ? STENCIL_DEPTH_FORMAT : DEPTH_FORMAT;
 	ci.target_info.has_depth_stencil_target = true;
 
 	SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(device, &ci);
 	if (!p)
-		fprintf(stderr, "RAVE: pipeline %#x failed: %s\n", key, SDL_GetError());
+		fprintf(stderr, "RAVE: pipeline %#llx failed: %s\n", (unsigned long long)key, SDL_GetError());
 	pipelines[key] = p;
 	return p;
 }
@@ -365,9 +402,12 @@ bool same_state(const State &a, const State &b)
 		&& a.alpha_func == b.alpha_func && a.alpha_ref == b.alpha_ref
 		&& a.src_factor == b.src_factor && a.dst_factor == b.dst_factor && a.color_mask_off == b.color_mask_off
 		&& a.sample == b.sample && a.max_level == b.max_level && a.scissor == b.scissor
+		&& (!a.scissor || (a.sx == b.sx && a.sy == b.sy && a.sw == b.sw && a.sh == b.sh))
 		&& a.env1 == b.env1 && a.texture1 == b.texture1 && a.filter1 == b.filter1 && a.sample1 == b.sample1
 		&& a.max_level1 == b.max_level1
-		&& (!a.scissor || (a.sx == b.sx && a.sy == b.sy && a.sw == b.sw && a.sh == b.sh));
+		&& a.stencil_test == b.stencil_test && a.stencil_func == b.stencil_func && a.stencil_ref == b.stencil_ref
+		&& a.stencil_mask == b.stencil_mask && a.stencil_write == b.stencil_write
+		&& a.stencil_fail == b.stencil_fail && a.stencil_zfail == b.stencil_zfail && a.stencil_zpass == b.stencil_zpass;
 }
 
 // Wait for the read-back FinishLater() sent and copy the picture to
@@ -451,10 +491,17 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 	depth.texture = t->depth;
 	depth.load_op = t->clear_depth ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
 	depth.store_op = SDL_GPU_STOREOP_STORE;
-	depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-	depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
 	depth.clear_depth = 1.0f;
-	t->clear_color = t->clear_depth = false;
+	// The stencil bits are kept from one pass to the next, as the depth are
+	if (t->stencil) {
+		depth.stencil_load_op = t->clear_stencil ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+		depth.stencil_store_op = SDL_GPU_STOREOP_STORE;
+		depth.clear_stencil = t->stencil_value;
+	} else {
+		depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+		depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+	}
+	t->clear_color = t->clear_depth = t->clear_stencil = false;
 
 	SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
 	if (pass) {
@@ -474,13 +521,14 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 						continue;
 					r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
 				}
-				SDL_GPUGraphicsPipeline *p = pipeline_for(b.state);
+				SDL_GPUGraphicsPipeline *p = pipeline_for(b.state, t->stencil);
 				SDL_GPUSampler *smp = sampler_for(b.state.sample, b.state.filter, b.state.max_level);
 				SDL_GPUSampler *smp1 = sampler_for(b.state.sample1, b.state.filter1, b.state.max_level1);
 				if (!p || !smp || !smp1)
 					continue;
 				SDL_BindGPUGraphicsPipeline(pass, p);
 				SDL_SetGPUScissor(pass, &r);
+				SDL_SetGPUStencilReference(pass, b.state.stencil_ref);
 				SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
 				// Unit 1 only where the shaders sample it; otherwise its environment is none
 				const bool two = units_for(shader_format) == 2;
@@ -557,14 +605,16 @@ const char *DriverName()
 	return device ? SDL_GetGPUDeviceDriver(device) : why_not.c_str();
 }
 
-void *TargetNew(int w, int h)
+void *TargetNew(int w, int h, bool stencil)
 {
 	if (!init())
 		return NULL;
 	Target *t = new Target;
 	t->w = w; t->h = h;
+	t->stencil = stencil && SDL_GPUTextureSupportsFormat(device, STENCIL_DEPTH_FORMAT, SDL_GPU_TEXTURETYPE_2D,
+		SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
 	t->color = make_texture(w, h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
-	t->depth = make_texture(w, h, DEPTH_FORMAT, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+	t->depth = make_texture(w, h, t->stencil ? STENCIL_DEPTH_FORMAT : DEPTH_FORMAT, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
 	SDL_GPUTransferBufferCreateInfo tci;
 	SDL_zero(tci);
 	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
@@ -572,7 +622,8 @@ void *TargetNew(int w, int h)
 	t->download = SDL_CreateGPUTransferBuffer(device, &tci);
 	t->vbuf = NULL; t->vupload = NULL; t->vcapacity = 0;
 	t->fence = NULL;
-	t->clear_color = t->clear_depth = true;
+	t->clear_color = t->clear_depth = t->clear_stencil = true;
+	t->stencil_value = 0;
 	t->bg[0] = 1; t->bg[1] = t->bg[2] = t->bg[3] = 0;
 	if (!t->color || !t->depth || !t->download) {
 		fprintf(stderr, "RAVE: GPU target %dx%d failed: %s\n", w, h, SDL_GetError());
@@ -581,6 +632,11 @@ void *TargetNew(int w, int h)
 	}
 	targets.push_back(t);
 	return t;
+}
+
+bool TargetHasStencil(void *target)
+{
+	return target && ((Target *)target)->stencil;
 }
 
 void TargetDelete(void *target)
@@ -666,7 +722,7 @@ void Draw(void *target, const State &state, const Vertex *v, int n)
 	}
 }
 
-void Clear(void *target, bool color, bool depth, const float *argb)
+void Clear(void *target, bool color, bool depth, const float *argb, bool stencil, uint8 stencil_value)
 {
 	Target *t = (Target *)target;
 	if (!t->batches.empty())
@@ -677,6 +733,10 @@ void Clear(void *target, bool color, bool depth, const float *argb)
 	}
 	if (depth)
 		t->clear_depth = true;
+	if (stencil && t->stencil) {
+		t->clear_stencil = true;
+		t->stencil_value = stencil_value;
+	}
 }
 
 void Discard(void *target)
@@ -706,7 +766,8 @@ bool FinishLater(void *target)
 bool Available() { return false; }
 int TextureUnits() { return 1; }
 const char *DriverName() { return "no GPU API in this build"; }
-void *TargetNew(int, int) { return NULL; }
+void *TargetNew(int, int, bool) { return NULL; }
+bool TargetHasStencil(void *) { return false; }
 void TargetDelete(void *) {}
 void *TextureNew(int, int, const uint32 *) { return NULL; }
 void TextureUpdate(void *, int, int, const uint32 *) {}
@@ -714,7 +775,7 @@ void *TextureNewLevels(int, int, int) { return NULL; }
 void TextureUpdateRect(void *, int, int, int, int, int, const uint32 *) {}
 void TextureDelete(void *) {}
 void Draw(void *, const State &, const Vertex *, int) {}
-void Clear(void *, bool, bool, const float *) {}
+void Clear(void *, bool, bool, const float *, bool, uint8) {}
 void Discard(void *) {}
 bool Finish(void *, uint32 *) { return false; }
 bool FinishLater(void *) { return false; }
