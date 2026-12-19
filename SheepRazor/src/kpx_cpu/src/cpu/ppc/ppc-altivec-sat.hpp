@@ -1,0 +1,181 @@
+/*
+ *  ppc-altivec-sat.hpp - AltiVec saturating add and subtract, by NEON
+ *
+ *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud.
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  Each routine takes the three registers' bytes and returns whether any
+ *  element saturated (VSCR[SAT]). The element-wise instructions read and
+ *  write the host's lanes, which is the same whichever way the register's
+ *  elements are mapped to them, provided the three operands share a
+ *  mapping: they do. The sum (or difference) that wraps is compared with
+ *  the saturated one: they differ exactly when the element saturated. The
+ *  scalar loop in ppc-execute.cpp is the fallback where NEON is not.
+ */
+
+#ifndef PPC_ALTIVEC_SAT_HPP
+#define PPC_ALTIVEC_SAT_HPP
+
+#include "sysdeps.h"
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#define PPC_ALTIVEC_SAT_NEON 1
+#else
+#define PPC_ALTIVEC_SAT_NEON 0
+#endif
+
+namespace altivec_sat {
+
+typedef bool (*fn_t)(uint8 *d, const uint8 *a, const uint8 *b);
+
+#if PPC_ALTIVEC_SAT_NEON
+// NAME(d, a, b): d = a OP b elementwise with saturation; true if any saturated
+#define SAT_NEON_FN(NAME, ELEM, VT, SFX, MSFX, QOP, WOP, FULL)		\
+static bool NAME(uint8 *d, const uint8 *a, const uint8 *b)			\
+{																	\
+	const VT va = vld1q_##SFX(reinterpret_cast<const ELEM *>(a));	\
+	const VT vb = vld1q_##SFX(reinterpret_cast<const ELEM *>(b));	\
+	const VT s = QOP(va, vb), w = WOP(va, vb);						\
+	vst1q_##SFX(reinterpret_cast<ELEM *>(d), s);					\
+	return vminvq_##MSFX(vceqq_##SFX(s, w)) != FULL;				\
+}
+
+SAT_NEON_FN(u8_add,  uint8_t,  uint8x16_t, u8,  u8,  vqaddq_u8,  vaddq_u8,  0xff)
+SAT_NEON_FN(s8_add,  int8_t,   int8x16_t,  s8,  u8,  vqaddq_s8,  vaddq_s8,  0xff)
+SAT_NEON_FN(u16_add, uint16_t, uint16x8_t, u16, u16, vqaddq_u16, vaddq_u16, 0xffff)
+SAT_NEON_FN(s16_add, int16_t,  int16x8_t,  s16, u16, vqaddq_s16, vaddq_s16, 0xffff)
+SAT_NEON_FN(u32_add, uint32_t, uint32x4_t, u32, u32, vqaddq_u32, vaddq_u32, 0xffffffffu)
+SAT_NEON_FN(s32_add, int32_t,  int32x4_t,  s32, u32, vqaddq_s32, vaddq_s32, 0xffffffffu)
+SAT_NEON_FN(u8_sub,  uint8_t,  uint8x16_t, u8,  u8,  vqsubq_u8,  vsubq_u8,  0xff)
+SAT_NEON_FN(s8_sub,  int8_t,   int8x16_t,  s8,  u8,  vqsubq_s8,  vsubq_s8,  0xff)
+SAT_NEON_FN(u16_sub, uint16_t, uint16x8_t, u16, u16, vqsubq_u16, vsubq_u16, 0xffff)
+SAT_NEON_FN(s16_sub, int16_t,  int16x8_t,  s16, u16, vqsubq_s16, vsubq_s16, 0xffff)
+SAT_NEON_FN(u32_sub, uint32_t, uint32x4_t, u32, u32, vqsubq_u32, vsubq_u32, 0xffffffffu)
+SAT_NEON_FN(s32_sub, int32_t,  int32x4_t,  s32, u32, vqsubq_s32, vsubq_s32, 0xffffffffu)
+#undef SAT_NEON_FN
+#define SAT_FN(NAME) NAME
+#else
+#define SAT_FN(NAME) NULL
+#endif
+
+/*
+ *	Packs. The narrowed lanes come out of NEON in host order, with the
+ *	result of vA's elements in the low 8 bytes and vB's in the high 8. The
+ *	caller's perm (16 bytes) puts each byte where the register's mapping
+ *	wants it: a lane is one element, so the permutation is the only
+ *	mapping the pack needs. Each routine returns whether any element
+ *	saturated. The sat test narrows and widens again, and compares.
+ */
+#if PPC_ALTIVEC_SAT_NEON
+#define PK_TAIL(NARROWED)												\
+	const uint8x16_t t = vqtbl1q_u8(NARROWED, vld1q_u8(perm));			\
+	vst1q_u8(d, t);
+
+// Halves to bytes: vpkuhum (no saturation)
+static bool pk_uh_um(uint8 *d, const uint8 *a, const uint8 *b, const uint8 *perm)
+{
+	const uint8x16_t n = vcombine_u8(vmovn_u16(vld1q_u16((const uint16_t *)a)),
+									 vmovn_u16(vld1q_u16((const uint16_t *)b)));
+	PK_TAIL(n)
+	return false;
+}
+
+
+// Halves to bytes, signed to signed (vpkshss)
+static bool pk_sh_ss(uint8 *d, const uint8 *a, const uint8 *b, const uint8 *perm)
+{
+	const int16x8_t xa = vld1q_s16((const int16_t *)a), xb = vld1q_s16((const int16_t *)b);
+	const int8x8_t na = vqmovn_s16(xa), nb = vqmovn_s16(xb);
+	const uint16x8_t ea = vceqq_s16(xa, vmovl_s8(na)), eb = vceqq_s16(xb, vmovl_s8(nb));
+	const bool sat = vminvq_u16(vandq_u16(ea, eb)) != 0xffff;
+	const uint8x16_t n = vreinterpretq_u8_s8(vcombine_s8(na, nb));
+	PK_TAIL(n)
+	return sat;
+}
+
+// Halves to bytes, signed to unsigned (vpkshus)
+static bool pk_sh_us(uint8 *d, const uint8 *a, const uint8 *b, const uint8 *perm)
+{
+	const int16x8_t xa = vld1q_s16((const int16_t *)a), xb = vld1q_s16((const int16_t *)b);
+	const uint8x8_t na = vqmovun_s16(xa), nb = vqmovun_s16(xb);
+	const uint16x8_t ea = vceqq_s16(xa, vreinterpretq_s16_u16(vmovl_u8(na)));
+	const uint16x8_t eb = vceqq_s16(xb, vreinterpretq_s16_u16(vmovl_u8(nb)));
+	const bool sat = vminvq_u16(vandq_u16(ea, eb)) != 0xffff;
+	const uint8x16_t n = vcombine_u8(na, nb);
+	PK_TAIL(n)
+	return sat;
+}
+
+// Halves to bytes, unsigned to unsigned (vpkuhus)
+static bool pk_uh_us(uint8 *d, const uint8 *a, const uint8 *b, const uint8 *perm)
+{
+	const uint16x8_t xa = vld1q_u16((const uint16_t *)a), xb = vld1q_u16((const uint16_t *)b);
+	const uint8x8_t na = vqmovn_u16(xa), nb = vqmovn_u16(xb);
+	const uint16x8_t ea = vceqq_u16(xa, vmovl_u8(na)), eb = vceqq_u16(xb, vmovl_u8(nb));
+	const bool sat = vminvq_u16(vandq_u16(ea, eb)) != 0xffff;
+	const uint8x16_t n = vcombine_u8(na, nb);
+	PK_TAIL(n)
+	return sat;
+}
+
+// Words to halves: vpkuwum (no saturation)
+static bool pk_uw_um(uint8 *d, const uint8 *a, const uint8 *b, const uint8 *perm)
+{
+	const uint8x16_t n = vreinterpretq_u8_u16(vcombine_u16(vmovn_u32(vld1q_u32((const uint32_t *)a)),
+														   vmovn_u32(vld1q_u32((const uint32_t *)b))));
+	PK_TAIL(n)
+	return false;
+}
+
+// Words to halves, signed to signed (vpkswss)
+static bool pk_sw_ss(uint8 *d, const uint8 *a, const uint8 *b, const uint8 *perm)
+{
+	const int32x4_t xa = vld1q_s32((const int32_t *)a), xb = vld1q_s32((const int32_t *)b);
+	const int16x4_t na = vqmovn_s32(xa), nb = vqmovn_s32(xb);
+	const uint32x4_t ea = vceqq_s32(xa, vmovl_s16(na)), eb = vceqq_s32(xb, vmovl_s16(nb));
+	const bool sat = vminvq_u32(vandq_u32(ea, eb)) != 0xffffffffu;
+	const uint8x16_t n = vreinterpretq_u8_s16(vcombine_s16(na, nb));
+	PK_TAIL(n)
+	return sat;
+}
+
+// Words to halves, signed to unsigned (vpkswus)
+static bool pk_sw_us(uint8 *d, const uint8 *a, const uint8 *b, const uint8 *perm)
+{
+	const int32x4_t xa = vld1q_s32((const int32_t *)a), xb = vld1q_s32((const int32_t *)b);
+	const uint16x4_t na = vqmovun_s32(xa), nb = vqmovun_s32(xb);
+	const uint32x4_t ea = vceqq_s32(xa, vreinterpretq_s32_u32(vmovl_u16(na)));
+	const uint32x4_t eb = vceqq_s32(xb, vreinterpretq_s32_u32(vmovl_u16(nb)));
+	const bool sat = vminvq_u32(vandq_u32(ea, eb)) != 0xffffffffu;
+	const uint8x16_t n = vreinterpretq_u8_u16(vcombine_u16(na, nb));
+	PK_TAIL(n)
+	return sat;
+}
+
+// Words to halves, unsigned to unsigned (vpkuwus)
+static bool pk_uw_us(uint8 *d, const uint8 *a, const uint8 *b, const uint8 *perm)
+{
+	const uint32x4_t xa = vld1q_u32((const uint32_t *)a), xb = vld1q_u32((const uint32_t *)b);
+	const uint16x4_t na = vqmovn_u32(xa), nb = vqmovn_u32(xb);
+	const uint32x4_t ea = vceqq_u32(xa, vmovl_u16(na)), eb = vceqq_u32(xb, vmovl_u16(nb));
+	const bool sat = vminvq_u32(vandq_u32(ea, eb)) != 0xffffffffu;
+	const uint8x16_t n = vreinterpretq_u8_u16(vcombine_u16(na, nb));
+	PK_TAIL(n)
+	return sat;
+}
+#undef PK_TAIL
+#endif
+
+} // namespace altivec_sat
+
+#endif

@@ -1143,6 +1143,49 @@ static const uint32 isa_gpr_pinned[][3] = {
 	{ 0x80000000, 0xffffffff, 0 }, { 0x7fffffff, 0, 0 }, { 0, 0, 0 },
 };
 
+// The saturating and pack rows: the first cases' two sources, pinned to
+// vectors that clip at either end, clip in some lanes only, or clip in none
+// (so VSCR[SAT] stays clear). Each word is read as its bytes, halves and
+// the whole word, so one pair covers the three widths.
+static const uint32 isa_sat_pinned[][2][4] = {
+	// 0: no lane clips, add or subtract, signed or unsigned
+	{ { 0x10203040, 0x50607040, 0x0a141e28, 0x32465a6e }, { 0x01020304, 0x05060708, 0x00010002, 0x00030004 } },
+	{ { 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff }, { 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff } },	// unsigned add: max
+	{ { 0x00000000, 0x00000000, 0x00000000, 0x00000000 }, { 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff } },	// unsigned subtract: min
+	{ { 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f }, { 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f } },	// signed add: max
+	{ { 0x80808080, 0x80808080, 0x80808080, 0x80808080 }, { 0x80808080, 0x80808080, 0x80808080, 0x80808080 } },	// signed add: min
+	{ { 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f }, { 0x80808080, 0x80808080, 0x80808080, 0x80808080 } },	// signed subtract: max
+	{ { 0x80808080, 0x80808080, 0x80808080, 0x80808080 }, { 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f, 0x7f7f7f7f } },	// signed subtract: min
+	// 7 to 9: lanes that clip and lanes that do not, in one register
+	{ { 0x7f018000, 0x7f018000, 0x7f018000, 0x7f018000 }, { 0x017f807f, 0x017f807f, 0x017f807f, 0x017f807f } },
+	{ { 0x7fff8000, 0x00017ffe, 0x8000fffe, 0x7fff0001 }, { 0x7fff7fff, 0x80000001, 0x7fff8000, 0x00017fff } },
+	{ { 0x7fffffff, 0x80000000, 0x00000001, 0xffffffff }, { 0x00000001, 0xffffffff, 0x7fffffff, 0x80000000 } },
+	// 10: halves that clip at both ends (signed) and the values that do not
+	{ { 0x007f0080, 0xff80ff7f, 0x00000100, 0xfe00ffff }, { 0x00010080, 0xff7f007f, 0x7fff8000, 0x00080800 } },
+	// 11: words that clip at both ends (signed), and the values that do not
+	{ { 0x00007fff, 0x00008000, 0xffff8000, 0xffff7fff }, { 0x00010000, 0xffff0000, 0x7fffffff, 0x80000000 } },
+	// 12, 13: unsigned halves and words that clip at the top and the bottom
+	{ { 0x00ff0100, 0xffff0080, 0x00010000, 0x00000001 }, { 0xff000001, 0x0100ff00, 0x80008000, 0x7fff0100 } },
+	{ { 0x0000ffff, 0x00010000, 0xffffffff, 0x00000000 }, { 0x0000ffff, 0x0000ffff, 0x80000000, 0x7fffffff } },
+	// 14, 15: no lane clips when packed: halves and words in range at both ends
+	{ { 0x007f0001, 0x00100020, 0x00300040, 0x007e0005 }, { 0x00010002, 0x00030004, 0x00500060, 0x00700001 } },
+	{ { 0x00000001, 0x00007fff, 0x00001000, 0x00000100 }, { 0x00000002, 0x00002000, 0x00007000, 0x00000f00 } },
+};
+
+// The rows whose inputs isa_sat_pinned sets
+static bool isa_sat_row(const isa_row &r)
+{
+	static const char *const names[] = {
+		"vaddubs", "vaddsbs", "vadduhs", "vaddshs", "vadduws", "vaddsws",
+		"vsububs", "vsubsbs", "vsubuhs", "vsubshs", "vsubuws", "vsubsws",
+		"vpkshss", "vpkshus", "vpkswss", "vpkswus", "vpkuhus", "vpkuwus",
+	};
+	for (size_t i = 0; i < ISA_N(names); i++)
+		if (!strcmp(r.name, names[i]))
+			return true;
+	return false;
+}
+
 static void isa_gen_vr(isa_rng &g, int cls, uint32 v[4])
 {
 	switch (cls) {
@@ -1622,6 +1665,12 @@ struct isa_tester {
 		const int nvs = isa_vr_sources(r, s, vs);
 		for (int i = 0; i < nvs; i++)
 			isa_gen_vr(g, cls, st.vr[vs[i]]);
+		// The saturating and pack rows' first cases: their sources pinned
+		if (cls == IC_EDGE && nvs >= 2 && k < ISA_N(isa_sat_pinned) && isa_sat_row(r))
+			for (int w = 0; w < 4; w++) {
+				st.vr[vs[0]][w] = isa_sat_pinned[k][0][w];
+				st.vr[vs[1]][w] = isa_sat_pinned[k][1][w];
+			}
 
 		switch (r.layout) {
 		case IL_LOAD:
