@@ -25,7 +25,7 @@
  *  offset happen here. What is left is triangles in pixels, and those go
  *  to the RAVE engine's GPU drawing (rave_gpu.h) as they are.
  *
- *  Not done yet: lighting, fog, texture coordinate generation, clip
+ *  Not done yet: lighting, texture coordinate generation, clip
  *  planes, the stencil buffer, display lists, glDrawPixels and glBitmap,
  *  and more than one texture unit. Each is noted once in the log when the
  *  guest asks for it.
@@ -65,6 +65,7 @@ enum {
 	GL_CURRENT_COLOR = 0x0B00, GL_CURRENT_TEXTURE_COORDS = 0x0B03, GL_POINT_SIZE = 0x0B11,
 	GL_LINE_WIDTH = 0x0B21, GL_POLYGON_MODE = 0x0B40, GL_CULL_FACE = 0x0B44, GL_CULL_FACE_MODE,
 	GL_FRONT_FACE, GL_LIGHTING = 0x0B50, GL_SHADE_MODEL = 0x0B54, GL_FOG = 0x0B60,
+	GL_FOG_INDEX, GL_FOG_DENSITY, GL_FOG_START, GL_FOG_END, GL_FOG_MODE, GL_FOG_COLOR,
 	GL_DEPTH_RANGE = 0x0B70, GL_DEPTH_TEST, GL_DEPTH_WRITEMASK, GL_DEPTH_CLEAR_VALUE, GL_DEPTH_FUNC,
 	GL_STENCIL_TEST = 0x0B90, GL_MATRIX_MODE = 0x0BA0, GL_VIEWPORT = 0x0BA2,
 	GL_MODELVIEW_STACK_DEPTH, GL_PROJECTION_STACK_DEPTH, GL_TEXTURE_STACK_DEPTH,
@@ -103,6 +104,7 @@ enum {
 	GL_MODULATE = 0x2100, GL_DECAL,
 	GL_TEXTURE_ENV_MODE = 0x2200, GL_TEXTURE_ENV_COLOR, GL_TEXTURE_ENV = 0x2300,
 	GL_NEAREST = 0x2600, GL_LINEAR,
+	GL_EXP = 0x0800, GL_EXP2,
 	GL_NEAREST_MIPMAP_NEAREST = 0x2700, GL_LINEAR_MIPMAP_NEAREST, GL_NEAREST_MIPMAP_LINEAR,
 	GL_LINEAR_MIPMAP_LINEAR,
 	GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T,
@@ -268,6 +270,7 @@ struct Vtx {
 	float c[4];		// Clip coordinates
 	float col[4];
 	float stq[3];	// Texture coordinates s, t and q, after the texture matrix
+	float ez;		// Eye coordinate z, for fog; linear in clip coordinates, so clipping keeps it
 };
 
 // A vertex in window coordinates (y up, as OpenGL's). The GPU takes q into
@@ -275,6 +278,7 @@ struct Vtx {
 struct WinV {
 	float x, y, z, inv_w, s, t, q;
 	float rq;		// 1/q where projective() put q into 1/w, else 0
+	float fog;		// The fog factor at this vertex, 1 where there is no fog
 	const float *col;
 };
 
@@ -315,6 +319,10 @@ struct Attribs {
 	float color[4] = {1, 1, 1, 1};
 	float texcoord[4] = {0, 0, 0, 1};
 	float normal[3] = {0, 0, 1};
+	bool fog = false;
+	uint32 fog_mode = GL_EXP;
+	float fog_density = 1, fog_start = 0, fog_end = 1;
+	float fog_color[4] = {0, 0, 0, 0};
 };
 
 struct ClientAttribs {
@@ -331,6 +339,8 @@ struct Env {
 	bool kd_color;			// Scale the texture by the vertex colour, or by one
 	bool ks_color;			// Add the vertex colour
 	bool alpha_one;			// The vertex's alpha is one
+	bool fog;				// Fog is on: the colours are blended with fog_rgb by each vertex's fog factor
+	float fog_rgb[3];
 };
 
 // What the variants of glVertex, glColor and the rest are
@@ -759,6 +769,9 @@ bool make_state(Context *c, rave_gpu::State &s, Env &env)
 	set_scissor(c, s, true);
 
 	env.textured = env.kd_color = env.ks_color = env.alpha_one = false;
+	env.fog = a.fog;
+	for (int i = 0; i < 3; i++)
+		env.fog_rgb[i] = clamp01(a.fog_color[i]);
 	if (!a.texture_2d)
 		return true;
 	const Texture *t = find_texture(c, a.bound_2d);
@@ -806,6 +819,10 @@ bool make_state(Context *c, rave_gpu::State &s, Env &env)
 		env.kd_color = true;
 		break;
 	}
+	// Fog after texturing: the colour is scaled (bit 1) and highlighted (bit 2) by
+	// what emit() gives, which holds the fog factor and the fog colour
+	if (a.fog)
+		s.tex_op |= 3;
 	return true;
 }
 
@@ -837,6 +854,9 @@ void vtx_attribs(Context *c, const float *col, const float *tex, Vtx &v)
 void make_vtx(Context *c, const float *pos, const float *col, const float *tex, Vtx &v)
 {
 	transform(get_mvp(c), pos, v.c);
+	float eye[4];
+	transform(c->stacks[0].back(), pos, eye);
+	v.ez = eye[2];
 	vtx_attribs(c, col, tex, v);
 }
 
@@ -891,9 +911,13 @@ bool array_element(Context *c, int i, Vtx &v, bool update_current)
 			if (!read_array(c->ca.vertex, i, pos, false))
 				return false;
 			transform(get_mvp(c), pos, cached.c);
+			float eye[4];
+			transform(c->stacks[0].back(), pos, eye);
+			cached.ez = eye[2];
 			c->lock_serial[k] = c->mvp_serial;
 		}
 		memcpy(v.c, cached.c, sizeof(v.c));
+		v.ez = cached.ez;
 		vtx_attribs(c, colp, texp, v);
 		return true;
 	}
@@ -933,6 +957,26 @@ void lerp(const Vtx &a, const Vtx &b, float t, Vtx &r)
 	}
 	for (int i = 0; i < 3; i++)
 		r.stq[i] = a.stq[i] + t * (b.stq[i] - a.stq[i]);
+	r.ez = a.ez + t * (b.ez - a.ez);
+}
+
+// The fog factor OpenGL 1.1 gives a fragment at eye coordinate z, clamped to
+// 0..1. z is taken as its absolute value, the distance from the eye along the
+// view direction. Here it is evaluated per vertex.
+float fog_factor(const Attribs &a, float ez)
+{
+	const float z = fabsf(ez);
+	float f;
+	if (a.fog_mode == GL_LINEAR) {
+		const float d = a.fog_end - a.fog_start;
+		// The spec does not say what start == end gives: 1 up to end, then 0
+		f = d != 0 ? (a.fog_end - z) / d : (z <= a.fog_end ? 1.0f : 0.0f);
+	} else if (a.fog_mode == GL_EXP2) {
+		const float x = a.fog_density * z;
+		f = expf(-x * x);
+	} else
+		f = expf(-a.fog_density * z);
+	return f >= 0 ? clamp01(f) : 0;		// NaN gives 0
 }
 
 void to_window(Context *c, const Vtx &v, WinV &w)
@@ -947,6 +991,7 @@ void to_window(Context *c, const Vtx &v, WinV &w)
 	w.t = v.stq[1];
 	w.q = v.stq[2];
 	w.rq = 0;
+	w.fog = c->a.fog ? fog_factor(c->a, v.ez) : 1;
 	w.col = v.col;
 }
 
@@ -1021,6 +1066,23 @@ void emit(Context *c, const WinV &w, const float *col, const Env &env, float z_o
 		o.sr = col[0]; o.sg = col[1]; o.sb = col[2];
 	} else
 		o.sr = o.sg = o.sb = 0;
+	if (env.fog) {
+		// Fog is the last step: f * colour + (1 - f) * fog colour. Where the
+		// texture is drawn, the shader computes texture * kd + ks (with the
+		// texture environment's decal mix before it), so kd and ks take the
+		// factor and the fog colour; untextured, the colour itself does.
+		const float f = w.fog, g = 1 - f;
+		if (env.textured) {
+			o.kr *= f; o.kg *= f; o.kb *= f;
+			o.sr = o.sr * f + g * env.fog_rgb[0];
+			o.sg = o.sg * f + g * env.fog_rgb[1];
+			o.sb = o.sb * f + g * env.fog_rgb[2];
+		} else {
+			o.r = f * o.r + g * env.fog_rgb[0];
+			o.g = f * o.g + g * env.fog_rgb[1];
+			o.b = f * o.b + g * env.fog_rgb[2];
+		}
+	}
 	c->out.push_back(o);
 }
 
@@ -1339,6 +1401,15 @@ int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 	switch (pname) {
 	case GL_MAX_TEXTURE_SIZE: v[0] = MAX_TEXTURE_SIZE; return 1;
 	case GL_MAX_LIGHTS: v[0] = 8; return 1;
+	case GL_FOG_MODE: v[0] = a.fog_mode; return 1;
+	case GL_FOG_DENSITY: v[0] = a.fog_density; return 1;
+	case GL_FOG_START: v[0] = a.fog_start; return 1;
+	case GL_FOG_END: v[0] = a.fog_end; return 1;
+	case GL_FOG_COLOR:
+		for (int i = 0; i < 4; i++)
+			v[i] = a.fog_color[i];
+		is_color = true;
+		return 4;
 	case GL_MAX_CLIP_PLANES: v[0] = 6; return 1;
 	case GL_MAX_EVAL_ORDER: v[0] = 8; return 1;
 	case GL_MAX_LIST_NESTING: v[0] = 64; return 1;
@@ -1461,6 +1532,28 @@ void write_float(uint32 addr, float x)
 }
 
 
+// --- glFog ---
+
+// One glFog value: the parameter's name, its float value, and the value as an
+// enum (GL_FOG_MODE takes one)
+void set_fog(Context *c, uint32 pname, float v, uint32 e)
+{
+	Attribs &st = c->a;
+	switch (pname) {
+	case GL_FOG_MODE:
+		if (e == GL_LINEAR || e == GL_EXP || e == GL_EXP2)
+			st.fog_mode = e;
+		else
+			set_error(c, GL_INVALID_ENUM);
+		break;
+	case GL_FOG_DENSITY: st.fog_density = v; break;
+	case GL_FOG_START: st.fog_start = v; break;
+	case GL_FOG_END: st.fog_end = v; break;
+	case GL_FOG_INDEX: break;		// Colour index fog: this is RGBA only
+	default: set_error(c, GL_INVALID_ENUM); break;	// Including GL_FOG_COLOR, which takes glFogfv
+	}
+}
+
 // --- glEnable ---
 
 void set_enabled(Context *c, uint32 cap, bool on)
@@ -1480,11 +1573,11 @@ void set_enabled(Context *c, uint32 cap, bool on)
 	case GL_POLYGON_OFFSET_FILL: a.offset_fill = on; break;
 	case GL_POLYGON_OFFSET_LINE: a.offset_line = on; break;
 	case GL_POLYGON_OFFSET_POINT: a.offset_point = on; break;
+	case GL_FOG: a.fog = on; break;
 	default:
 		if (!on)
 			break;
 		if (cap == GL_LIGHTING) Missing("lighting");
-		else if (cap == GL_FOG) Missing("fog");
 		else if (cap == GL_STENCIL_TEST) Missing("the stencil buffer");
 		else if (cap == GL_TEXTURE_1D) Missing("1D textures");
 		else if (cap >= GL_TEXTURE_GEN_S && cap <= GL_TEXTURE_GEN_Q) Missing("texture coordinate generation");
@@ -2105,6 +2198,29 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		st.alpha_func = a[0].u;
 		st.alpha_ref = (float)a[1].d;
 		return 0;
+	case F_glFogf: case F_glFogi:
+		set_fog(c, a[0].u, f == F_glFogf ? (float)a[1].d : (float)(int32)a[1].u,
+			f == F_glFogf ? (uint32)(int32)a[1].d : a[1].u);
+		return 0;
+	case F_glFogfv: case F_glFogiv: {
+		// Colours and the other values come through a pointer
+		const uint32 pname = a[0].u;
+		const bool colour = pname == GL_FOG_COLOR;
+		const int n = colour ? 4 : 1;
+		if (a[1].u == 0 || !readable(a[1].u, 4 * n))
+			return 0;
+		const uint8 *p = Mac2HostAddr(a[1].u);
+		const uint32 type = f == F_glFogfv ? GL_FLOAT : GL_INT;
+		float v[4];
+		for (int i = 0; i < n; i++)
+			v[i] = read_value(p + 4 * i, type, colour);
+		if (colour) {
+			for (int i = 0; i < 4; i++)
+				st.fog_color[i] = clamp01(v[i]);
+		} else
+			set_fog(c, pname, v[0], (uint32)(int32)v[0]);
+		return 0;
+	}
 	case F_glColorMask:
 		for (int i = 0; i < 4; i++)
 			st.color_mask[i] = (a[i].u & 0xff) != 0;
@@ -2391,7 +2507,6 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		return 0;
 
 	// Accepted and not acted on: their features say so when enabled
-	case F_glFogf: case F_glFogfv: case F_glFogi: case F_glFogiv:
 	case F_glLightf: case F_glLightfv: case F_glLighti: case F_glLightiv:
 	case F_glLightModelf: case F_glLightModelfv: case F_glLightModeli: case F_glLightModeliv:
 	case F_glMaterialf: case F_glMaterialfv: case F_glMateriali: case F_glMaterialiv: case F_glColorMaterial:

@@ -286,6 +286,8 @@ enum {
 	GL_MODELVIEW = 0x1700, GL_PROJECTION = 0x1701, GL_TEXTURE = 0x1702, GL_RGB = 0x1907, GL_RGBA = 0x1908,
 	GL_LINE = 0x1b01, GL_FILL = 0x1b02, GL_FRONT_AND_BACK = 0x408, GL_FLAT = 0x1d00, GL_SMOOTH = 0x1d01,
 	GL_REPLACE = 0x1e01, GL_ADD = 0x104,
+	GL_FOG = 0xb60, GL_FOG_DENSITY = 0xb62, GL_FOG_START, GL_FOG_END, GL_FOG_MODE, GL_FOG_COLOR,
+	GL_EXP = 0x800, GL_EXP2,
 	GL_MODULATE = 0x2100, GL_DECAL = 0x2101, GL_TEXTURE_ENV_MODE = 0x2200, GL_TEXTURE_ENV = 0x2300,
 	GL_NEAREST = 0x2600, GL_LINEAR = 0x2601, GL_NEAREST_MIPMAP_NEAREST = 0x2700,
 	GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801,
@@ -648,6 +650,91 @@ static void floor_tests(uint32 ctx)
 	(void)checker;
 }
 
+// --- Fog ---
+
+// A white quad over the window at object depth z; with the identity matrices
+// the eye depth is |z|. The centre pixel is checked after the swap.
+static void fog_check(uint32 ctx, const Port &win, const char *what, float z, uint32 want, int tolerance = 3)
+{
+	reset_state();
+	clear(0, 0, 0);
+	C(glColor4f, 1, 1, 1, 1);
+	quad(-1, -1, 1, 1, z);
+	C(aglSwapBuffers, ctx);
+	expect(what, win, 32, 32, want, tolerance);
+}
+
+static void fog_tests(uint32 ctx, const Port &win)
+{
+	printf("\nFog\n");
+	C(glEnable, GL_FOG);
+	C(glFogi, GL_FOG_MODE, GL_LINEAR);
+	C(glFogf, GL_FOG_START, 0);
+	C(glFogf, GL_FOG_END, 1);
+	C(glFogfv, GL_FOG_COLOR, put_floats({0, 0, 0, 0}));
+	fog_check(ctx, win, "fog linear 0..1, eye depth 0.5: half", -0.5f, 0x808080);
+
+	C(glDisable, GL_FOG);
+	fog_check(ctx, win, "fog off: the colour as it is", -0.5f, 0xffffff, 0);
+	C(glEnable, GL_FOG);
+
+	C(glFogi, GL_FOG_MODE, GL_EXP);
+	C(glFogf, GL_FOG_DENSITY, 1);
+	fog_check(ctx, win, "fog EXP density 1, depth 0.5: exp(-0.5)", -0.5f, 0x9b9b9b);
+	C(glFogi, GL_FOG_MODE, GL_EXP2);
+	fog_check(ctx, win, "fog EXP2 density 1, depth 0.5: exp(-0.25)", -0.5f, 0xc6c6c6);
+	C(glFogi, GL_FOG_MODE, GL_LINEAR);
+
+	C(glFogfv, GL_FOG_COLOR, put_floats({0, 0, 1, 0}));
+	fog_check(ctx, win, "fog colour blue, depth 0.5: half blue", -0.5f, 0x8080ff);
+	C(glFogfv, GL_FOG_COLOR, put_floats({0, 0, 0, 0}));
+
+	C(glFogf, GL_FOG_START, 0.25f);
+	C(glFogf, GL_FOG_END, 0.75f);
+	fog_check(ctx, win, "fog linear 0.25..0.75, depth 0.5: half", -0.5f, 0x808080);
+	C(glFogf, GL_FOG_END, 0.25f);
+	fog_check(ctx, win, "fog linear 0..0.25, depth 0.5: clamped to fog", -0.5f, 0x000000, 0);
+	C(glFogf, GL_FOG_START, 0);
+	C(glFogf, GL_FOG_END, 1);
+
+	// Per vertex: the factor is 1 at the left edge (depth 0) and 0 at the right (depth 1)
+	reset_state();
+	clear(0, 0, 0);
+	C(glColor4f, 1, 1, 1, 1);
+	C(glBegin, GL_QUADS);
+	C(glVertex3f, -1, -1, 0); C(glVertex3f, 1, -1, -1); C(glVertex3f, 1, 1, -1); C(glVertex3f, -1, 1, 0);
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	expect("fog per vertex: half at the middle", win, 32, 32, 0x808080);
+	expect("fog per vertex: nearly white at the left", win, 1, 32, 0xf9f9f9);
+
+	// Textured: MODULATE and DECAL take the fog after the texture
+	reset_state();
+	C(glEnable, GL_TEXTURE_2D);
+	texture(1, 1, {{0xffffffff}});
+	C(glColor4f, 1, 0, 0, 1);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1, -0.5f);
+	C(aglSwapBuffers, ctx);
+	expect("fog textured MODULATE: red at half", win, 32, 32, 0x800000);
+
+	reset_state();
+	C(glEnable, GL_TEXTURE_2D);
+	texture(1, 1, {{0xffffffff}});
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+	C(glColor4f, 1, 0, 0, 1);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1, -0.5f);
+	C(aglSwapBuffers, ctx);
+	expect("fog textured DECAL: white at half", win, 32, 32, 0x808080);
+
+	// Untextured again, and off
+	C(glDisable, GL_FOG);
+	fog_check(ctx, win, "fog off again: the colour as it is", -0.5f, 0xffffff, 0);
+	C(glDisable, GL_TEXTURE_2D);
+	reset_state();
+}
+
 int main(int, char **)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -977,6 +1064,7 @@ int main(int, char **)
 	C(aglSwapBuffers, ctx);
 	expect("gamma: quarter grey as it is", win, 32, 32, 0x404040);
 
+	fog_tests(ctx, win);
 	floor_tests(ctx);
 
 	// An offscreen pixel map of thousands of colours
