@@ -43,6 +43,13 @@
 #else
 #define PPC_MSUM_NEON 0
 #endif
+// SSE2 is part of the x86-64 baseline, so its intrinsics need no flags.
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(__aarch64__)
+#include <emmintrin.h>
+#define PPC_MSUM_SSE2 1
+#else
+#define PPC_MSUM_SSE2 0
+#endif
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -2028,6 +2035,53 @@ template<> struct msum_neon_kind<operand_vD_V4SI, operand_vA_V16QI, operand_vB_V
 template<> struct msum_neon_kind<operand_vD_V4SI, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<uint8>> { enum { value = 4 }; };
 #endif
 
+#if PPC_MSUM_SSE2
+/* The same sums on SSE2. Byte products go through pmaddwd on zero- or
+ * sign-extended halfwords: a byte product fits 16 bits and the pair sums
+ * fit 32, so the result is exact. Words of the result are the sums of
+ * the four bytes of each group; the pair sums of two halves of 8 halfwords
+ * come out as q_lo = [p0+p1, p2+p3, p4+p5, p6+p7] and q_hi likewise,
+ * and the even and odd lanes of the two are added to give the words. */
+
+// Words 0..3 from the pair sums of the low and high 8 halfwords (see above)
+static inline __m128i msum_sse2_fold(__m128i q_lo, __m128i q_hi)
+{
+	const __m128i ev = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(q_lo), _mm_castsi128_ps(q_hi), _MM_SHUFFLE(2, 0, 2, 0)));
+	const __m128i od = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(q_lo), _mm_castsi128_ps(q_hi), _MM_SHUFFLE(3, 1, 3, 1)));
+	return _mm_add_epi32(ev, od);
+}
+
+// vmsumubm: unsigned bytes
+static inline void msum_sse2_ubm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i z = _mm_setzero_si128();
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.b), vb = _mm_loadu_si128((const __m128i *)b.b);
+	const __m128i q_lo = _mm_madd_epi16(_mm_unpacklo_epi8(va, z), _mm_unpacklo_epi8(vb, z));
+	const __m128i q_hi = _mm_madd_epi16(_mm_unpackhi_epi8(va, z), _mm_unpackhi_epi8(vb, z));
+	const __m128i s = _mm_add_epi32(msum_sse2_fold(q_lo, q_hi), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
+// vmsummbm: signed bytes of vA, unsigned bytes of vB
+static inline void msum_sse2_mbm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const __m128i z = _mm_setzero_si128();
+	const __m128i va = _mm_loadu_si128((const __m128i *)a.b), vb = _mm_loadu_si128((const __m128i *)b.b);
+	// Sign-extend vA's bytes: x*256 + x, arithmetic shift back down
+	const __m128i a_lo = _mm_srai_epi16(_mm_unpacklo_epi8(va, va), 8);
+	const __m128i a_hi = _mm_srai_epi16(_mm_unpackhi_epi8(va, va), 8);
+	const __m128i q_lo = _mm_madd_epi16(a_lo, _mm_unpacklo_epi8(vb, z));
+	const __m128i q_hi = _mm_madd_epi16(a_hi, _mm_unpackhi_epi8(vb, z));
+	const __m128i s = _mm_add_epi32(msum_sse2_fold(q_lo, q_hi), _mm_loadu_si128((const __m128i *)c.w));
+	_mm_storeu_si128((__m128i *)d.w, s);
+}
+
+// Which SSE2 routine a mixed-arithmetic instantiation uses: 0 for none
+template< class VD, class VA, class VB > struct msum_sse2_kind { enum { value = 0 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V16QI, operand_vB_V16QI> { enum { value = 1 }; };
+template<> struct msum_sse2_kind<operand_vD_V4SI, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<uint8>> { enum { value = 2 }; };
+#endif
+
 /**
  *	Vector mixed arithmetic
  *
@@ -2051,6 +2105,17 @@ void powerpc_cpu::execute_vector_arith_mixed(uint32 opcode)
 		switch (neon) {
 		case 1: msum_neon_ubm(vA, vB, vC, vD); break;
 		default: msum_neon_mbm(vA, vB, vC, vD); break;
+		}
+		increment_pc(4);
+		return;
+	}
+#endif
+#if PPC_MSUM_SSE2
+	const int sse2 = msum_sse2_kind<VD, VA, VB>::value;
+	if (sse2 != 0) {
+		switch (sse2) {
+		case 1: msum_sse2_ubm(vA, vB, vC, vD); break;
+		default: msum_sse2_mbm(vA, vB, vC, vD); break;
 		}
 		increment_pc(4);
 		return;
