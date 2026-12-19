@@ -294,7 +294,7 @@ enum {
 	GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_TEXTURE_COORD_ARRAY = 0x8078,
 	GL_LIGHT0 = 0x4000, GL_LIGHT_MODEL_TWO_SIDE = 0xb52, GL_LIGHT_MODEL_AMBIENT = 0xb53,
 	GL_LIGHTING = 0xb50, GL_COLOR_MATERIAL = 0xb57, GL_POSITION = 0x1203, GL_AMBIENT_AND_DIFFUSE = 0x1602,
-	GL_CLIP_PLANE0 = 0x3000, GL_CLIP_PLANE2 = 0x3002
+	GL_CLIP_PLANE0 = 0x3000, GL_CLIP_PLANE2 = 0x3002, GL_INVALID_ENUM = 0x500
 };
 
 enum { AGL_NONE = 0, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_DEPTH_SIZE = 12, AGL_STENCIL_SIZE = 13 };
@@ -302,7 +302,6 @@ enum { AGL_NONE = 0, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_DEPTH_SIZE = 12, AG
 enum {
 	GL_NEVER = 0x200, GL_EQUAL = 0x202, GL_GREATER = 0x204, GL_ALWAYS = 0x207,
 	GL_KEEP = 0x1e00, GL_INCR = 0x1e02, GL_INVERT = 0x150a,
-	GL_INVALID_ENUM = 0x500,
 	GL_STENCIL_BUFFER_BIT = 0x400, GL_STENCIL_TEST = 0xb90, GL_STENCIL_CLEAR_VALUE = 0xb91,
 	GL_STENCIL_FUNC = 0xb92, GL_STENCIL_VALUE_MASK = 0xb93, GL_STENCIL_REF = 0xb97,
 	GL_STENCIL_WRITEMASK = 0xb98, GL_STENCIL_BITS = 0xd57
@@ -842,6 +841,133 @@ static void floor_tests(uint32 ctx)
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	reset_state();
 	(void)checker;
+}
+
+// --- Raster images: glDrawPixels, glBitmap, glRasterPos and glPixelZoom ---
+
+// One pixel of the target, read back with glReadPixels, as 0xRRGGBB
+static uint32 read_pixel(int x, int y)
+{
+	const uint32 buf = alloc(4);
+	C(glReadPixels, x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+	return ReadMacInt8(buf) << 16 | ReadMacInt8(buf + 1) << 8 | ReadMacInt8(buf + 2);
+}
+
+static void expect_pixel(const char *what, int x, int y, uint32 want)
+{
+	const uint32 got = read_pixel(x, y);
+	checks++;
+	const bool ok = got == want;
+	printf("%s  %-46s at %2d,%2d: %06x%s\n", ok ? "ok  " : "FAIL", what, x, y, got, ok ? "" : " (wrong)");
+	if (!ok) {
+		printf("      wanted %06x\n", want);
+		failures++;
+	}
+}
+
+static void raster_tests()
+{
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);		// Window coordinates, one unit a pixel
+	C(glMatrixMode, GL_MODELVIEW); C(glLoadIdentity);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 4);
+
+	// Orientation: the first row of the image is the bottom one
+	const uint32 img = put_bytes({255, 0, 0, 255,  0, 255, 0, 255,   0, 0, 255, 255,  255, 255, 255, 255});
+	clear(0, 0, 0);
+	C(glRasterPos2i, 4, 4);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_pixel("glDrawPixels RGBA: bottom left is red", 4, 4, 0xff0000);
+	expect_pixel("...bottom right green", 5, 4, 0x00ff00);
+	expect_pixel("...top left blue", 4, 5, 0x0000ff);
+	expect_pixel("...top right white", 5, 5, 0xffffff);
+
+	// Zoom 2 from (10, 10): each pixel is a 2 by 2 block
+	clear(0, 0, 0);
+	C(glPixelZoom, 2.0f, 2.0f);
+	C(glRasterPos2i, 10, 10);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	C(glPixelZoom, 1.0f, 1.0f);
+	expect_pixel("zoom 2: block at the corner is red", 11, 11, 0xff0000);
+	expect_pixel("...next block green", 12, 10, 0x00ff00);
+	expect_pixel("...block above blue", 10, 12, 0x0000ff);
+	expect_pixel("...far corner white", 13, 13, 0xffffff);
+
+	// Zoom -1 in x: the image goes to the left of the raster position
+	clear(0, 0, 0);
+	C(glPixelZoom, -1.0f, 1.0f);
+	C(glRasterPos2i, 20, 20);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	C(glPixelZoom, 1.0f, 1.0f);
+	expect_pixel("zoom -1: pixel left of the position is red", 19, 20, 0xff0000);
+	expect_pixel("...and the next to it green", 18, 20, 0x00ff00);
+
+	// 5_6_5: one green pixel
+	clear(0, 0, 0);
+	C(glRasterPos2i, 40, 40);
+	C(glDrawPixels, 1, 1, GL_RGB, 0x8363, put_bytes({0x07, 0xe0}));
+	expect_pixel("glDrawPixels RGB 5_6_5: green", 40, 40, 0x00ff00);
+
+	// Rounding: a position that comes out a little short of 7 still draws at 7
+	clear(0, 0, 0);
+	C(glRasterPos2i, 7, 7);
+	C(glDrawPixels, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, put_bytes({255, 255, 255, 255}));
+	expect_pixel("glRasterPos2i(7, 7): pixel drawn at 7,7", 7, 7, 0xffffff);
+	expect_pixel("...and not at 6,6", 6, 6, 0x000000);
+
+	// A position outside the clip volume is invalid: nothing is drawn
+	clear(0, 0, 0);
+	C(glRasterPos2i, 2000, 5);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_pixel("invalid glRasterPos: nothing drawn", 4, 5, 0x000000);
+
+	// The scissor box clips: 4 by 4 image pixels from (8, 8), the columns left of 10 stay black
+	clear(0, 0, 0);
+	C(glEnable, GL_SCISSOR_TEST);
+	C(glScissor, 10, 0, 54, 64);
+	C(glPixelZoom, 2.0f, 2.0f);
+	C(glRasterPos2i, 8, 8);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	C(glPixelZoom, 1.0f, 1.0f);
+	C(glDisable, GL_SCISSOR_TEST);
+	expect_pixel("scissor: column left of the box stays black", 9, 8, 0x000000);
+	expect_pixel("...and inside it, the next image column", 10, 8, 0x00ff00);
+
+	// glBitmap: an 8 by 2 glyph, one bit a pixel, rows 1 byte apart. The bottom row sets the
+	// leftmost pixel and the top row the rightmost; the raster colour is green.
+	const uint32 glyph = put_bytes({0x80, 0x01});
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	clear(1, 0, 0);				// Red behind it: the clear bits must keep it
+	C(glColor3f, 0, 1, 0);
+	C(glRasterPos2i, 30, 30);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 10.0f, 0.0f, glyph);
+	expect_pixel("glBitmap: set bit is the raster colour", 30, 30, 0x00ff00);
+	expect_pixel("...clear bit keeps what was there", 31, 30, 0xff0000);
+	expect_pixel("...top row's set bit at the right", 37, 31, 0x00ff00);
+	// The raster position moved by 10: the glyph comes again at x = 40
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	expect_pixel("glBitmap: the raster position moved by xmove", 40, 30, 0x00ff00);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 4);
+
+	// Depth: the glyph's raster position is at depth 0.5, a quad behind it at 0.8. Its
+	// clear bits write no depth, so the quad shows through them; its set bit does not.
+	clear(1, 0, 0);
+	C(glEnable, GL_DEPTH_TEST);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	C(glColor3f, 0, 1, 0);
+	C(glRasterPos3i, 50, 30, 0);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 4);
+	C(glColor3f, 0, 0, 1);
+	quad(50, 30, 58, 32, -0.6f);		// glOrtho(-1, 1) takes z as -z: this is depth 0.8
+	C(glDisable, GL_DEPTH_TEST);
+	expect_pixel("depth: the quad shows through the clear bits", 51, 30, 0x0000ff);
+	expect_pixel("...and the glyph's set bit stays in front", 50, 30, 0x00ff00);
+
+	C(glColor3f, 1, 1, 1);
+	C(glPixelZoom, 1.0f, 1.0f);
+	reset_state();
 }
 
 // --- Fog ---
@@ -1493,6 +1619,7 @@ int main(int, char **)
 	reset_state();
 
 	floor_tests(ctx);
+	raster_tests();
 
 	// An offscreen pixel map of thousands of colours
 	Port off = make_port(0, 0, 32, 32, true, 16);
