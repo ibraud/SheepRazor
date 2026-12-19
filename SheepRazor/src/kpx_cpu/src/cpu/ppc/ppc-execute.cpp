@@ -1962,11 +1962,29 @@ static inline void msum_neon_ubm(const powerpc_vr &a, const powerpc_vr &b, const
 	vst1q_u32(d.w, vaddq_u32(s, vld1q_u32(c.w)));
 }
 
+// vmsummbm: signed bytes of vA, unsigned bytes of vB. Both widen to
+// signed halfwords, whose products (within 16 bits) fit 32 bits.
+static inline void msum_neon_mbm(const powerpc_vr &a, const powerpc_vr &b, const powerpc_vr &c, powerpc_vr &d)
+{
+	const int8x16_t va = vld1q_s8((const int8_t *)a.b);
+	const uint8x16_t vb = vld1q_u8(b.b);
+	const int16x8_t a_lo = vmovl_s8(vget_low_s8(va)), a_hi = vmovl_high_s8(va);
+	const int16x8_t b_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vb)));
+	const int16x8_t b_hi = vreinterpretq_s16_u16(vmovl_high_u8(vb));
+	const int32x4_t p0 = vmull_s16(vget_low_s16(a_lo), vget_low_s16(b_lo));
+	const int32x4_t p1 = vmull_high_s16(a_lo, b_lo);
+	const int32x4_t p2 = vmull_s16(vget_low_s16(a_hi), vget_low_s16(b_hi));
+	const int32x4_t p3 = vmull_high_s16(a_hi, b_hi);
+	const int32x4_t s = vpaddq_s32(vpaddq_s32(p0, p1), vpaddq_s32(p2, p3));
+	vst1q_u32(d.w, vaddq_u32(vreinterpretq_u32_s32(s), vld1q_u32(c.w)));
+}
+
 // Which NEON routine a mixed-arithmetic instantiation uses: 0 for none.
 // The destination must be a plain word vector too: the saturating forms
 // (vmsumuhs, vmsumshs) share their sources' types, and take the scalar loop.
 template< class VD, class VA, class VB > struct msum_neon_kind { enum { value = 0 }; };
 template<> struct msum_neon_kind<operand_vD_V4SI, operand_vA_V16QI, operand_vB_V16QI> { enum { value = 1 }; };
+template<> struct msum_neon_kind<operand_vD_V4SI, operand_vA_V16QI_SAT<int8>, operand_vB_V16QI_SAT<uint8>> { enum { value = 4 }; };
 #endif
 
 /**
@@ -1991,7 +2009,7 @@ void powerpc_cpu::execute_vector_arith_mixed(uint32 opcode)
 	if (neon != 0) {
 		switch (neon) {
 		case 1: msum_neon_ubm(vA, vB, vC, vD); break;
-		default: break;
+		default: msum_neon_mbm(vA, vB, vC, vD); break;
 		}
 		increment_pc(4);
 		return;
