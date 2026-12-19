@@ -668,7 +668,14 @@ static uint32 make_id(int cls)
 	PkObj o = PkObj();
 	o.cls = cls;
 	o.owner = cur_process();
-	const uint32 id = (pk_next_index++ << 16) | 1;
+	// The index is 16 bits and never reused, so after 65536 objects it wraps:
+	// skip the IDs that are still in use, or the new object replaces a live one
+	uint32 id;
+	for (unsigned tries = 0; tries < 0x10000; tries++) {
+		id = (pk_next_index++ << 16) | 1;
+		if (!pk_objs.count(id))
+			break;
+	}
 	pk_objs[id] = o;
 	return id;
 }
@@ -1214,6 +1221,12 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 		if (!t)
 			FAIL(kMPInvalidIDErr);
 		// options: 1 keep the timer, 2 time is a delta, 4 time is a Duration
+		if ((g[6] & 4) && g[4] == 0x7fffffff) {	// kDurationForever: never due
+			t->armed = 0;
+			t->due = 0;
+			t->keep = (g[6] & 1) != 0;
+			OK();
+		}
 		uint64 when = ((uint64)g[4] << 32) | g[5];
 		if (g[6] & 4)
 			when = duration_due(g[4]) - GuestTimebase();
@@ -1284,7 +1297,9 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 		g[4] = make_id(ID_TIMER);
 		OK();
 
-	case 41:		// MPDeleteTimer
+	case 41:		// MPDeleteTimer: only a timer
+		if (!lookup(g[3], ID_TIMER))
+			FAIL(kMPInvalidIDErr);
 		pk_objs.erase(g[3]);
 		OK();
 
