@@ -112,6 +112,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   BasiliskII/src/SDL/video_sdl3.cpp
   BasiliskII/src/Unix/configure.ac
   BasiliskII/src/Unix/prefs_editor_gtk3.cpp
+  BasiliskII/src/Unix/timer_unix.cpp
   BasiliskII/src/adb.cpp
   BasiliskII/src/audio.cpp
   BasiliskII/src/extfs.cpp

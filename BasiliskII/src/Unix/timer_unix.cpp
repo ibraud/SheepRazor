@@ -2,6 +2,7 @@
  *  timer_unix.cpp - Time Manager emulation, Unix specific stuff
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -36,16 +37,14 @@
 #include <mach/mach.h>
 #include <mach/clock.h>
 
-static clock_serv_t host_clock;
-static bool host_clock_inited = false;
-
+// CLOCK_UPTIME_RAW is the time base of the SYSTEM_CLOCK service (they differ
+// by the latency of the call, under 1 us), read without a Mach message: about
+// 10 ns a read, against 570 ns through clock_get_time. GetTicks_usec is read
+// on every interrupt and wake of the PK scheduler.
 static inline void mach_current_time(tm_time_t &t) {
-	if(!host_clock_inited) {
-		host_get_clock_service(mach_host_self(), SYSTEM_CLOCK, &host_clock);
-		host_clock_inited = true;
-	}
-	
-	clock_get_time(host_clock, (mach_timespec_t *)&t);
+	const uint64 ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	t.tv_sec = (unsigned int)(ns / 1000000000);
+	t.tv_nsec = (int)(ns % 1000000000);
 }
 #else
 tm_time_t host_clock;
