@@ -49,6 +49,10 @@ extern bool PkPatchROM(void);
 // and fills in its registers
 extern uint32 PkStart(powerpc_registers *r);
 
+// The ROM shadow that PkStart maps (read-only use by the JIT's helpers):
+// PkRomShadowSize is 0 until it is mapped
+extern uint32 PkRomShadowBase, PkRomShadowSize;
+
 // The emulator's kernel trap table (a NATIVE_PK_CALL in each slot)
 extern void PkHandleTrap(powerpc_registers *r);
 
