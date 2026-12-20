@@ -279,7 +279,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 		case OP_PRIMETIME:			// PrimeTime() replacement
 			if (PkActive())
-				PkNotePrimeTime(r->a[0]);
+				PkNotePrimeTime(r->a[0], (int32)r->d[0]);
 			r->d[0] = PrimeTime(r->a[0], r->d[0]);
 			break;
 

@@ -67,7 +67,7 @@ extern void PkIrqAcknowledge(uint32 flag);
 
 // The ROM's own 60 Hz Time Manager task: PrimeTime reports each priming
 // of a task, and EMUL_OP_IRQ asks whether that one primed itself lately
-extern void PkNotePrimeTime(uint32 tm);
+extern void PkNotePrimeTime(uint32 tm, int32 us);
 extern bool PkTickTaskRuns(void);
 
 #endif

@@ -33,6 +33,17 @@ echo "== pk_wait.h: the mutant (the sleep's flag tested outside the lock)"
 $CXX -std=c++11 -g -O1 -Wall -Wno-unused-function -DPK_WAIT_MUTANT=1 -pthread $inc -o "$out-mutant" test_pk_wait.cpp
 "$out-mutant"
 
+echo "== pk_tick.h: the 60 Hz tick's hold, against the ROM task's model"
+$CXX -std=c++11 -g -O1 -Wall $inc -o "$out-tick" test_pk_tick.cpp
+"$out-tick"
+echo "== pk_tick.h: the mutant (a one-second hold, as before), which the stall check must catch"
+$CXX -std=c++11 -g -O1 -Wall -DPK_TICK_MUTANT_GRACE=1000000 $inc -o "$out-tick-mutant" test_pk_tick.cpp
+if "$out-tick-mutant" > "$out-tick-mutant.txt"; then
+	echo "mutant passed: the tests miss a one-second stall"; exit 1
+fi
+grep -q "FAIL: stall" "$out-tick-mutant.txt"
+echo "mutant caught"
+
 echo "== the MP calls in the emulator (SS_PK_TEST)"
 if [ ! -x "$bin" ]; then
 	echo "skipped: no emulator at $bin (--bin)"

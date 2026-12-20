@@ -62,6 +62,7 @@
 #include "cpu/ppc/ppc-registers.hpp"
 #include "pseudo_kernel.h"
 #include "pk_wait.h"
+#include "pk_tick.h"
 
 
 // Fixed addresses, as ConfigInfo of the 9.1-9.2.2 ROMs names them
@@ -87,7 +88,7 @@ const uint32 PK_ROM_SHADOW = 0xffc00000;		// the ROM's physical address
 static bool pk_active = false;
 static uint32 pk_nk_version = 0x02280160;	// NanoKernelInfo version and size, from the ROM
 static uint32 pk_tick_task;					// the ROM's 60 Hz Time Manager task (tmAddr)
-static uint64 pk_tick_primed;				// when it last primed itself (GetTicks_usec)
+static uint64 pk_tick_due;					// when the task is next due (GetTicks_usec; 0: never primed)
 static FILE *pk_log_file = NULL;
 
 static uint32 emu_code(void) { return ROMBase + 0x400000 + (PK_EMU_CODE_OFS - 0x300000); }
@@ -247,18 +248,30 @@ bool PkPatchROM(void)
 // Time Manager task when $0DD4 bit 6 is set, as it is on the NewWorld
 // machines, and else from the VIA's 60 Hz interrupt. EMUL_OP_IRQ runs it
 // from our host tick, so with the task installed it ran twice: Ticks
-// rose about 118 times a second at boot. While the task primes itself,
-// EMUL_OP_IRQ leaves the handler to it; if it stops for a second, the
-// host tick takes the handler back.
-void PkNotePrimeTime(uint32 tm)
+// rose about 118 times a second at boot. While the task is due, EMUL_OP_IRQ
+// leaves the handler to it; once it is PK_TICK_GRACE_US late, the host
+// tick takes the handler back (see pk_tick.h).
+//
+// The task primes itself as it runs, for `us` in the Time Manager's units
+// (see pk_tick_delay_us), so it is due again that long after now. Counting
+// from the run rather than the schedule errs late by the run's lateness:
+// the hold then lasts that much longer when the task stops, and never ends
+// before the task's run when it runs.
+void PkNotePrimeTime(uint32 tm, int32 us)
 {
-	if (pk_tick_task && tm && ReadMacInt32(tm + 6) == pk_tick_task)	// tmAddr
-		pk_tick_primed = GetTicks_usec();
+	if (pk_tick_task && tm && ReadMacInt32(tm + 6) == pk_tick_task) {	// tmAddr
+		const uint64 now = GetTicks_usec();
+		// Scheduled from the last due time, a late task would run its
+		// missed ticks back to back (Ticks counts each): reschedule it from now
+		if (pk_tick_late(now, pk_tick_due, PK_TICK_GRACE_US))
+			WriteMacInt32(tm + 14, 0);			// tmWakeUp
+		pk_tick_due = now + pk_tick_delay_us(us);
+	}
 }
 
 bool PkTickTaskRuns(void)
 {
-	return pk_tick_primed && GetTicks_usec() - pk_tick_primed < 1000000;
+	return pk_tick_holds(GetTicks_usec(), pk_tick_due, PK_TICK_GRACE_US);
 }
 
 
