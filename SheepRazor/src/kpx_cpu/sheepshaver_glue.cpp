@@ -936,6 +936,11 @@ static inline bool sheepshaver_jit_access_valid(uint32 ea, uint32 size, bool sto
 		}
 		return true;
 	}
+	// The pseudo-kernel's copy of the ROM at 0xFFC00000 (read only). Loads
+	// from it went to mincore each time, which the ROM's own loads did in
+	// their millions at boot (a profile put 21% of the samples there).
+	if (!store && PkRomShadowSize && sheepshaver_jit_range_contains(ea, size, PkRomShadowBase, PkRomShadowSize))
+		return true;
 	if (sheepshaver_jit_range_contains(ea, size, (uint32)KERNEL_DATA_BASE, KERNEL_AREA_SIZE))
 		return true;
 	if (sheepshaver_jit_range_contains(ea, size, (uint32)KERNEL_DATA2_BASE, KERNEL_AREA_SIZE))

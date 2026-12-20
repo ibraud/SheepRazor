@@ -86,6 +86,8 @@ const uint32 PK_MACIO_SIZE = 0x80000;
 const uint32 PK_ROM_SHADOW = 0xffc00000;		// the ROM's physical address
 
 static bool pk_active = false;
+
+uint32 PkRomShadowBase = 0, PkRomShadowSize = 0;
 static uint32 pk_nk_version = 0x02280160;	// NanoKernelInfo version and size, from the ROM
 static uint32 pk_tick_task;					// the ROM's 60 Hz Time Manager task (tmAddr)
 static uint64 pk_tick_due;					// when the task is next due (GetTicks_usec; 0: never primed)
@@ -453,6 +455,8 @@ uint32 PkStart(powerpc_registers *r)
 	if (!map_fixed(PK_ROM_SHADOW, ROM_SIZE, "the ROM shadow"))
 		return 0;
 	memcpy(Mac2HostAddr(PK_ROM_SHADOW), ROMBaseHost, ROM_SIZE);
+	PkRomShadowBase = PK_ROM_SHADOW;
+	PkRomShadowSize = ROM_SIZE;
 
 	forge_kernel_records();
 
