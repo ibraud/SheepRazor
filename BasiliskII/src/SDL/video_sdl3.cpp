@@ -40,6 +40,7 @@
  *  - Factor out code
  */
 
+#include <mutex>
 #include "sysdeps.h"
 
 #include "my_sdl.h"
@@ -214,10 +215,14 @@ static SDL_Rect seamless_confined_rect = { 0, 0, 0, 0 };
 static volatile bool seamless_present_pending = false;	// The redraw thread asks the emulation thread to present
 static bool seamless_present_only = false;	// A present between two ticks is under way
 static bool seamless_f2_hotkey = false;		// F2 went down as a hotkey; swallow its release
-static bool seamless_right_ctrl = false;	// A right button press is being passed on as Control-click
-static std::vector<int> seamless_right_queue;	// Its steps, one per tick: 1 Control down, 2 button down, 3 button up, 4 Control up, 0 wait
 #endif
 static bool f5_hotkey = false;				// F5 went down as the mouse grab hotkey; swallow its release
+// SheepRazor: a host right-click is passed on as Control-click (prefs
+// "rightclick"), in window mode and seamless mode alike, so these are not
+// under ENABLE_SEAMLESS. See VideoRightButton.
+static std::mutex right_click_lock;			// The queue is filled from the event loop and the test channel, and run at each VBL
+static bool right_ctrl_held = false;		// A right button press is being passed on as Control-click
+static std::vector<int> right_click_queue;	// Its steps, one per VBL: 1 Control down, 2 button down, 3 button up, 4 Control up, 0 wait
 
 // Supported video modes
 using std::vector;
@@ -4377,20 +4382,56 @@ static void seamless_tick(void)
 	seamless_relative_everywhere(mouse_grabbed);
 	seamless_confine_pointer(program && !mouse_grabbed && seamless_app_active() && !seamless::debug_no_overlay
 		&& SDL_GetKeyboardFocus() == sdl_window);
-
-	// A right button press on its way to the guest as Control-click
-	if (!seamless_right_queue.empty()) {
-		const int step = seamless_right_queue.front();
-		seamless_right_queue.erase(seamless_right_queue.begin());
-		switch (step) {
-		case 1: ADBKeyDown(0x36); break;
-		case 2: ADBMouseDown(0); break;
-		case 3: ADBMouseUp(0); break;
-		case 4: if (!(SDL_GetModState() & SDL_KMOD_CTRL)) ADBKeyUp(0x36); break;
-		}
-	}
 }
 #endif
+
+// The next step of a right-click on its way to the guest, once per VBL, in
+// window mode and seamless mode alike.
+static void right_click_tick(void)
+{
+	int step;
+	{
+		std::lock_guard<std::mutex> lock(right_click_lock);
+		if (right_click_queue.empty())
+			return;
+		step = right_click_queue.front();
+		right_click_queue.erase(right_click_queue.begin());
+	}
+	switch (step) {
+	case 1: ADBKeyDown(0x36); break;	// Control
+	case 2: ADBMouseDown(0); break;
+	case 3: ADBMouseUp(0); break;
+	case 4: if (!(SDL_GetModState() & SDL_KMOD_CTRL)) ADBKeyUp(0x36); break;
+	}
+}
+
+// A host right button press or release. Mac OS 9 has one mouse button, and
+// its contextual menus come up on Control-click, so with the prefs item
+// "rightclick" the press is passed on as Control-click: the Control key goes
+// down first, the button a tick later (see right_click_tick), so the guest
+// sees the modifier when the button comes down. Without it, the button goes
+// to the guest as ADB button 1, as before. testctl's rclick calls this too.
+void VideoRightButton(bool down)
+{
+	std::lock_guard<std::mutex> lock(right_click_lock);
+	if (!PrefsFindBool("rightclick")) {
+		if (down) ADBMouseDown(1); else ADBMouseUp(1);
+		return;
+	}
+	if (down) {
+		// The key has to be down before the button goes down: they are
+		// passed on a tick or two apart
+		right_ctrl_held = true;
+		right_click_queue.push_back(1);
+		right_click_queue.push_back(0);
+		right_click_queue.push_back(2);
+	} else if (right_ctrl_held) {
+		right_ctrl_held = false;
+		right_click_queue.push_back(3);
+		right_click_queue.push_back(0);
+		right_click_queue.push_back(4);
+	}
+}
 
 #ifdef ENABLE_SEAMLESS
 // Called on the emulation thread whenever it handles an interrupt. If the
@@ -4475,6 +4516,9 @@ void VideoVBL(void)
 
 	// A picture an OpenGL swap did not wait for goes into its window
 	GLVBL();
+
+	// A right-click on its way to the guest as Control-click
+	right_click_tick();
 
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY)
@@ -5177,23 +5221,12 @@ static void handle_events(void)
 						seamless::DebugLog("desktop mode: press in a guest window on another Space, leaving");
 						seamless::SetShowDesktop(false);
 					}
-					// Mac OS 9 has one mouse button; its contextual menus
-					// come up on Control-click
-					if (button == SDL_BUTTON_RIGHT) {
-						// The key has to be down before the button goes down:
-						// they are passed on a tick or two apart
-						seamless_right_ctrl = true;
-						seamless_right_queue.push_back(1);
-						seamless_right_queue.push_back(0);
-						seamless_right_queue.push_back(2);
-						break;
-					}
 				}
 #endif
 				if (button == SDL_BUTTON_LEFT)
 					ADBMouseDown(0);
 				else if (button == SDL_BUTTON_RIGHT)
-					ADBMouseDown(1);
+					VideoRightButton(true);
 				else if (button == SDL_BUTTON_MIDDLE)
 					ADBMouseDown(2);
 				break;
@@ -5207,19 +5240,12 @@ static void handle_events(void)
 						break;
 					}
 					seamless_feed_pointer();
-					if (button == SDL_BUTTON_RIGHT && seamless_right_ctrl) {
-						seamless_right_ctrl = false;
-						seamless_right_queue.push_back(3);
-						seamless_right_queue.push_back(0);
-						seamless_right_queue.push_back(4);
-						break;
-					}
 				}
 #endif
 				if (button == SDL_BUTTON_LEFT)
 					ADBMouseUp(0);
 				else if (button == SDL_BUTTON_RIGHT)
-					ADBMouseUp(1);
+					VideoRightButton(false);
 				else if (button == SDL_BUTTON_MIDDLE)
 					ADBMouseUp(2);
 				break;
