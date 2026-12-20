@@ -51,6 +51,8 @@
 #include <stdarg.h>
 #include <map>
 #include <deque>
+#include <thread>
+#include <chrono>
 
 #include "cpu_emulation.h"
 #include "main.h"
@@ -59,6 +61,7 @@
 #include "vm_alloc.h"
 #include "cpu/ppc/ppc-registers.hpp"
 #include "pseudo_kernel.h"
+#include "pk_wait.h"
 
 
 // Fixed addresses, as ConfigInfo of the 9.1-9.2.2 ROMs names them
@@ -521,9 +524,32 @@ static void pk_halt(const char *what, powerpc_registers *r)
  *
  *  One CPU. The blue task is the emulator with its native code; MP tasks
  *  are coroutines on the CPU thread, each running until it waits, delays
- *  or yields. Blue never blocks: a wait it cannot meet at once returns
- *  kMPBlueBlockingErr, and blue polls with MPDelayUntilSys. Arguments
- *  and results are in r3-r10 as the NanoKernel's handlers use them.
+ *  or yields. Blue is never given an object while it waits: a wait it
+ *  cannot meet at once returns kMPTimeoutErr (duration 0) or
+ *  kMPBlueBlockingErr, and blue asks again. Arguments and results are in
+ *  r3-r10 as the NanoKernel's handlers use them.
+ *
+ *  Waiting and waking. Everything below runs on the emulation thread
+ *  alone: the MP calls, the tasks, the timers and every post to an object.
+ *  So "is there something to do?" and "sleep" cannot be split by a post.
+ *  The one thing that comes from other threads is a host interrupt
+ *  (SetInterruptFlag, then TriggerInterrupt, which calls PkKick), and
+ *  PkSleeper keeps a kick that comes before the sleep (pk_wait.h).
+ *
+ *  schedule() is the idle loop. With no task ready it sleeps until the
+ *  first of: a kick; the end of blue's delay or wait; the next armed
+ *  timer; the end of the next task's wait or delay. It polls nothing.
+ *
+ *  MP tasks that wait are in pk_waits, per object, the longest waiting
+ *  first; a post wakes that one. Blue watches (pk_watch): the first time
+ *  since it last slept that an object has nothing for it, it is answered
+ *  at once, as the NanoKernel answers; asked again with nothing changed in
+ *  between, it sleeps until one of the objects it asked for has something
+ *  (or is deleted), an interrupt comes, or the caller's time is up. Then
+ *  it gets the same answer as before and asks again. The answer at once
+ *  the first time matters: the system's idle loop asks for two objects in
+ *  turn, and sleeping at each one held everything an interrupt brought
+ *  until the next interrupt.
  */
 
 enum {
@@ -579,22 +605,25 @@ enum PkTaskState { T_CREATED, T_READY, T_RUNNING, T_WAITING, T_DELAYED };
 
 struct PkTask {
 	uint32 id;
-	PkTaskState state;
+	PkTaskState state;		// T_WAITING: it is in pk_waits, with what it waits on
 	PkRegs regs;
-	int wait_cls;		// ID_* it waits on, 0 for none
-	uint32 wait_id;
-	uint64 wait_due;	// timebase, 0 = for ever
+	uint64 wait_due;		// T_DELAYED: when the delay ends (timebase)
 	uint32 entry, toc, r12, lr0, term_q;
 };
+
+const uint64 PK_NEVER = ~(uint64)0;		// pk_blue_due: no time ends blue's sleep
 
 static std::map<uint32, PkObj> pk_objs;
 static std::map<uint32, PkTask> pk_tasks;
 static uint32 pk_next_index;
 static uint32 pk_cur = PK_BLUE;			// task whose registers are live
 static PkRegs pk_blue_regs;				// blue's, while an MP task runs
-static uint64 pk_blue_due;				// blue's delay ends (timebase)
-static uint32 pk_blue_polls;			// object blue's last refused wait named
-static bool pk_blue_wake;				// that object became available
+static PkWaitTable pk_waits;			// the MP tasks that wait, per object
+static PkBlueWatch pk_watch;			// objects that had nothing for blue since it last slept
+static PkSleeper pk_sleeper;			// the emulation thread's sleep in schedule()
+static uint64 pk_blue_due;				// blue's delay or wait ends (timebase), or PK_NEVER
+static bool pk_blue_wake;				// an interrupt was posted for the emulator while blue slept
+static bool pk_kicked;					// a kick ended a sleep and blue has not run since
 static uint32 pk_blue_pid = PK_PROCESS;
 static uint32 pk_last_run;
 static uint32 pk_swi_cr;				// interrupt CR bits for the emulator
@@ -640,9 +669,11 @@ static void mp_reset(void)
 	pk_tasks.clear();
 	pk_next_index = 0x1a;
 	pk_cur = PK_BLUE;
+	pk_waits.clear();
+	pk_watch.clear();
 	pk_blue_due = 0;
-	pk_blue_polls = 0;
 	pk_blue_wake = false;
+	pk_kicked = false;
 	pk_blue_pid = PK_PROCESS;
 	pk_last_run = 0;
 	pk_swi_cr = 0;
@@ -704,33 +735,39 @@ static uint64 duration_due(uint32 dur)
 	return GuestTimebase() + (ticks ? ticks : 1);
 }
 
-static void blue_may_wake(uint32 id)
+// The longest-waiting task of the object, NULL for none
+static PkTask *first_waiter(uint32 id)
 {
-	if (pk_blue_polls != 0 && pk_blue_polls == id)
-		pk_blue_wake = true;
-}
-
-static PkTask *first_waiter(int cls, uint32 id)
-{
-	for (std::map<uint32, PkTask>::iterator it = pk_tasks.begin(); it != pk_tasks.end(); ++it)
-		if (it->second.state == T_WAITING && it->second.wait_cls == cls && it->second.wait_id == id)
+	for (;;) {
+		const uint32 tid = pk_waits.first(id);
+		if (tid == 0)
+			return NULL;
+		std::map<uint32, PkTask>::iterator it = pk_tasks.find(tid);
+		if (it != pk_tasks.end())
 			return &it->second;
-	return NULL;
+		pk_waits.remove(tid);		// a task that is gone; MPTerminateTask removes them
+	}
 }
 
+// The task's wait or delay is over, for whatever reason
 static void make_ready(PkTask *t, uint32 r3)
 {
+	pk_waits.remove(t->id);
 	t->regs.gpr[3] = r3;
 	t->state = T_READY;
-	t->wait_cls = 0;
-	t->wait_id = 0;
 	t->wait_due = 0;
+}
+
+static void make_ready_id(uint32 tid, uint32 r3)
+{
+	std::map<uint32, PkTask>::iterator it = pk_tasks.find(tid);
+	if (it != pk_tasks.end())
+		make_ready(&it->second, r3);
 }
 
 static void queue_notify(uint32 qid, PkObj *q, const PkMsg &m)
 {
-	blue_may_wake(qid);
-	if (PkTask *t = first_waiter(ID_QUEUE, qid)) {
+	if (PkTask *t = first_waiter(qid)) {
 		t->regs.gpr[4] = m.w[0];
 		t->regs.gpr[5] = m.w[1];
 		t->regs.gpr[6] = m.w[2];
@@ -742,13 +779,39 @@ static void queue_notify(uint32 qid, PkObj *q, const PkMsg &m)
 
 static void sem_signal(uint32 sid, PkObj *s)
 {
-	blue_may_wake(sid);
-	if (PkTask *t = first_waiter(ID_SEMAPHORE, sid)) {
-		make_ready(t, 0);
+	if (first_waiter(sid)) {
+		make_ready(first_waiter(sid), 0);
 		return;
 	}
 	if (s->b < s->a)
 		s->b++;
+}
+
+// Would blue's wait on the object be met now? Also true once the object is
+// gone, so that blue asks again and gets its error. This is what a post
+// leaves behind when no MP task took it, so blue's sleep tests it and
+// needs no word from each place that posts.
+static bool obj_has_something(uint32 id)
+{
+	std::map<uint32, PkObj>::const_iterator it = pk_objs.find(id);
+	if (it == pk_objs.end())
+		return true;
+	const PkObj &o = it->second;
+	switch (o.cls) {
+	case ID_QUEUE:		return !o.msgs.empty();
+	case ID_SEMAPHORE:	return (int32)o.b > 0;
+	case ID_EVENT:		return o.a != 0;
+	case ID_CRITICAL:	return o.a == 0;
+	}
+	return true;
+}
+
+static bool watch_has_something(void)
+{
+	for (int i = 0; i < pk_watch.count(); i++)
+		if (obj_has_something(pk_watch.at(i)))
+			return true;
+	return false;
 }
 
 // An event group with an SWI level (MPSetSWIEvent) interrupts the 68k:
@@ -776,6 +839,12 @@ static void post_swi(uint32 evid, PkObj *e)
 		WriteMacInt32(PK_ECB + 0xd0, level);
 	}
 	pk_swi_cr |= ReadMacInt32(PK_KDP + 0x674) & ReadMacInt32(PK_KDP + 0x678);
+	// The emulator has an interrupt to take. Asleep, blue is woken for it;
+	// running, it gets a full pass before a wait may sleep again.
+	if (pk_cur != PK_BLUE)
+		pk_blue_wake = true;
+	else
+		pk_watch.clear();
 }
 
 // MPWaitForEvent on an SWI group takes the posted level back
@@ -801,8 +870,7 @@ static void retire_swi(uint32 evid, PkObj *e)
 static void set_event(uint32 evid, PkObj *e, uint32 flags)
 {
 	e->a |= flags;
-	blue_may_wake(evid);
-	if (PkTask *t = first_waiter(ID_EVENT, evid)) {
+	if (PkTask *t = first_waiter(evid)) {
 		t->regs.gpr[4] = e->a;
 		e->a = 0;
 		make_ready(t, 0);
@@ -836,13 +904,32 @@ static void timers_poll(void)
 		if (PkObj *e = lookup(tev, ID_EVENT))
 			set_event(tev, e, tflags);
 	}
+	const std::vector<uint32> late = pk_waits.expire(now);
+	for (size_t i = 0; i < late.size(); i++)
+		make_ready_id(late[i], (uint32)kMPTimeoutErr);
 	for (std::map<uint32, PkTask>::iterator it = pk_tasks.begin(); it != pk_tasks.end(); ++it) {
 		PkTask &t = it->second;
-		if (t.state == T_WAITING && t.wait_due && now >= t.wait_due)
-			make_ready(&t, (uint32)kMPTimeoutErr);
-		else if (t.state == T_DELAYED && now >= t.wait_due)
+		if (t.state == T_DELAYED && now >= t.wait_due)
 			make_ready(&t, 0);
 	}
+}
+
+// The first time something is due that schedule() must be awake for: the
+// end of blue's delay or wait, an armed timer, the end of a task's wait or
+// delay. PK_NEVER for none.
+static uint64 next_due(void)
+{
+	uint64 due = pk_blue_due;
+	const uint64 w = pk_waits.next_due();
+	if (w && w < due)
+		due = w;
+	for (std::map<uint32, PkObj>::const_iterator it = pk_objs.begin(); it != pk_objs.end(); ++it)
+		if (it->second.cls == ID_TIMER && it->second.due && it->second.due < due)
+			due = it->second.due;
+	for (std::map<uint32, PkTask>::const_iterator it = pk_tasks.begin(); it != pk_tasks.end(); ++it)
+		if (it->second.state == T_DELAYED && it->second.wait_due < due)
+			due = it->second.wait_due;
+	return due;
 }
 
 // The emulator takes posted interrupts from its CR, in blue's system context
@@ -870,13 +957,31 @@ static void preempt_alt(powerpc_registers *r)
 	pk_alt_ctx = false;
 }
 
-// Run the next ready MP task, else blue once its delay is over. With
-// nothing to run, this is the machine's idle loop. A blue delay returns
-// after 2 s at most; its callers check the time again.
+// What ended blue's sleeps, for PK_STATS
+enum { WAKE_IRQ, WAKE_POST, WAKE_TIME, WAKE_SWI, WAKE_KINDS };
+static struct {
+	unsigned long first;			// refused waits answered at once
+	unsigned long sleeps;			// refused waits that slept
+	unsigned long delays;			// MPDelayUntilSys and yields that slept
+	unsigned long wakes[WAKE_KINDS];
+	unsigned long host_sleeps;		// times the emulation thread went to sleep
+	unsigned long long slept_us;
+	unsigned long long longest_us;	// the longest single sleep
+	unsigned long over_1s;			// sleeps over a second: with the 60 Hz tick, none
+	unsigned long early;			// sleeps a kick ended within 50 us: it came while blue ran
+	unsigned long taken[4];			// host flags taken over: tick, Time Manager, ADB, others
+} pk_stats;
+
+// Run the next ready MP task, else blue once something ends its sleep:
+// - an interrupt from the host (a kick, or a flag nobody has taken yet);
+// - an interrupt posted for the emulator by a task or a timer;
+// - one of the objects blue watches has something for it, or is gone;
+// - blue's time (pk_blue_due) is up.
+// With nothing to run this is the machine's idle loop, and it sleeps until
+// the first time anything is due, or a kick.
 static void schedule(powerpc_registers *r)
 {
 	const uint64 tps = TimebaseSpeed > 0 ? (uint64)TimebaseSpeed : 25000000;
-	const uint64 start = GuestTimebase();
 	for (;;) {
 		timers_poll();
 		std::map<uint32, PkTask>::iterator it = pk_tasks.upper_bound(pk_last_run);
@@ -898,15 +1003,23 @@ static void schedule(powerpc_registers *r)
 		}
 		const uint64 now = GuestTimebase();
 		// A host interrupt (ADB motion and buttons, the 60 Hz tick) is
-		// taken only when the CPU loop runs, so it waited out blue's whole
-		// delay: a WaitNextEvent sleep of a few ticks held the pointer for
-		// up to half a second. Blue's callers check the time again, so
-		// return now and let the interrupt in.
-		if (InterruptFlags)
-			pk_blue_wake = true;
-		if (pk_cur == PK_BLUE || pk_blue_wake || now >= pk_blue_due || now - start > 2 * tps) {
+		// taken only when the CPU loop runs, so blue goes back to it.
+		// Blue's callers check the time and their objects again.
+		int why = -1;
+		if (pk_kicked || InterruptFlags)
+			why = WAKE_IRQ;
+		else if (pk_blue_wake)
+			why = WAKE_SWI;
+		else if (watch_has_something())
+			why = WAKE_POST;
+		else if (now >= pk_blue_due)
+			why = WAKE_TIME;
+		if (pk_cur == PK_BLUE || why >= 0) {
+			if (why >= 0)
+				pk_stats.wakes[why]++;
 			pk_blue_wake = false;
-			pk_blue_polls = 0;
+			pk_kicked = false;
+			pk_watch.clear();
 			pk_blue_due = 0;
 			if (pk_cur != PK_BLUE) {
 				regs_load(pk_blue_regs, r);
@@ -915,62 +1028,87 @@ static void schedule(powerpc_registers *r)
 			deliver_swi(r);
 			return;
 		}
-		// Sleep no longer than blue's delay has left, so the wake-up is
-		// on time; 200 us at most, as a poll for the other tasks.
-		uint64 wait_us = 200;
-		if (pk_blue_due > now) {
-			const uint64 left = (pk_blue_due - now) * 1000000 / tps;
-			if (left < wait_us)
-				wait_us = left ? left : 1;
+		// Nothing can run. Sleep until the first thing is due, rounded up
+		// so that it is due on waking; a kick ends the sleep. An hour at
+		// most at a time, then look again: that wakes nobody.
+		const uint64 due = next_due();
+		const bool forever = due == PK_NEVER;
+		uint64 usec = 0;
+		if (!forever) {
+			const uint64 left = due > now ? due - now : 0;
+			usec = left > 3600 * tps ? (uint64)3600 * 1000000 : (left * 1000000 + tps - 1) / tps;
 		}
-		Delay_usec(wait_us);
+		const uint64 t0 = GetTicks_usec();
+		if (pk_sleeper.sleep(forever, usec))
+			pk_kicked = true;
+		const uint64 dt = GetTicks_usec() - t0;
+		pk_stats.host_sleeps++;
+		pk_stats.slept_us += dt;
+		if (dt > pk_stats.longest_us)
+			pk_stats.longest_us = dt;
+		if (dt > 1000000)
+			pk_stats.over_1s++;
+		if (pk_kicked && dt < 50)
+			pk_stats.early++;
 	}
 }
 
-// Blue sleeps until due (MPDelayUntilSys, MPYieldWithHint) and resumes at pc
+// Blue sleeps until due (MPDelayUntilSys, MPYieldWithHint) and resumes at pc.
+// A delay returns after 2 s at most; its callers check the time again.
 static void blue_sleep(powerpc_registers *r, uint32 pc, uint64 due)
 {
+	const uint64 tps = TimebaseSpeed > 0 ? (uint64)TimebaseSpeed : 25000000;
+	const uint64 cap = GuestTimebase() + 2 * tps;
 	r->gpr[3] = 0;
 	regs_save(pk_blue_regs, r, pc);
-	pk_blue_due = due;
+	pk_blue_due = due < cap ? due : cap;
 	pk_cur = 0;			// nobody's registers are live
+	pk_stats.delays++;
 	schedule(r);
 }
 
-// The running MP task waits; whoever wakes it fills in its results.
-// It resumes after its sc.
-static void task_wait(powerpc_registers *r, int cls, uint32 id, uint64 due, PkTaskState st)
+// The running MP task waits on an object, delays or yields; whoever wakes
+// it fills in its results. It resumes after its sc.
+static void task_wait(powerpc_registers *r, uint32 id, uint64 due, PkTaskState st)
 {
 	PkTask &t = pk_tasks[pk_cur];
 	regs_save(t.regs, r, r->pc + 4);
 	t.state = st;
-	t.wait_cls = cls;
-	t.wait_id = id;
-	t.wait_due = due;
+	t.wait_due = 0;
+	if (st == T_WAITING)
+		pk_waits.add(id, t.id, due);	// due 0: for ever
+	else if (st == T_DELAYED)
+		t.wait_due = due;
 	pk_cur = 0;
 	schedule(r);
 }
 
 enum PkCall { CALL_UNKNOWN, CALL_DONE, CALL_SWITCHED };
 
-// Blue's own waits. A zero duration is a poll (kMPTimeoutErr) and a timed
-// or forever wait blue cannot block on is kMPBlueBlockingErr: those results
-// are the same as before. What changes is the time: blue then sleeps until
-// the object it waits on is signalled, a host interrupt arrives (both end
-// schedule's sleep at once), or a bound passes. Polls in a loop used to
-// return at once and spun a host core (the MPWaitOnQueue/MPWaitOnSemaphore
-// loop with duration 0 in the 2026-12-19 traces). The bound is 1 ms, so a
-// poll still sees the time pass; a forever wait gets 2 s, the most schedule
-// sleeps for.
-static PkCall wait_or_refuse(powerpc_registers *r, int cls, uint32 id, uint32 dur)
+// A wait that cannot be met at once. An MP task with a duration waits in
+// pk_waits. Blue gets kMPTimeoutErr for a zero duration (a poll) and
+// kMPBlueBlockingErr for any other, as before; what differs is when:
+// - the first time since blue last slept that this object has nothing for
+//   it, at once;
+// - asked again with nothing changed since, after a sleep that ends when a
+//   watched object has something or is gone, when an interrupt comes, or
+//   when the caller's duration is up. A zero duration has no time that ends
+//   the sleep, and neither has kDurationForever.
+// Polls in a loop used to return at once and spun a host core (the
+// MPWaitOnQueue/MPWaitOnSemaphore loop with duration 0 in the 2026-12-19
+// traces), and then slept 1 ms at a time.
+static PkCall wait_or_refuse(powerpc_registers *r, uint32 id, uint32 dur)
 {
 	if (pk_cur == PK_BLUE) {
-		pk_blue_polls = id;
 		r->gpr[3] = (uint32)(dur == 0 ? kMPTimeoutErr : kMPBlueBlockingErr);
-		const uint64 tps = TimebaseSpeed > 0 ? (uint64)TimebaseSpeed : 25000000;
-		const uint64 bound = dur == 0x7fffffff ? 2 * tps : tps / 1000;
+		if (!pk_watch.add(id)) {
+			pk_stats.first++;
+			return CALL_DONE;
+		}
+		pk_stats.sleeps++;
 		regs_save(pk_blue_regs, r, r->pc + 4);
-		pk_blue_due = GuestTimebase() + bound;
+		const uint64 due = (dur == 0 || dur == 0x7fffffff) ? 0 : duration_due(dur);
+		pk_blue_due = due ? due : PK_NEVER;
 		pk_cur = 0;			// nobody's registers are live
 		schedule(r);		// loads blue's registers, with the result, on return
 		return CALL_SWITCHED;
@@ -979,7 +1117,7 @@ static PkCall wait_or_refuse(powerpc_registers *r, int cls, uint32 id, uint32 du
 		r->gpr[3] = (uint32)kMPTimeoutErr;
 		return CALL_DONE;
 	}
-	task_wait(r, cls, id, duration_due(dur), T_WAITING);
+	task_wait(r, id, duration_due(dur), T_WAITING);
 	return CALL_SWITCHED;
 }
 
@@ -1079,6 +1217,7 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 		const bool self = g[3] == pk_cur;
 		const uint32 tq = it->second.term_q;
 		PkMsg note = {{it->second.lr0, 0, 0}};
+		pk_waits.remove(g[3]);		// if it waited, it waits no more
 		pk_tasks.erase(it);
 		pk_objs.erase(g[3]);
 		if (PkObj *q = lookup(tq, ID_QUEUE))
@@ -1117,7 +1256,7 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 		if (pk_cur == PK_BLUE)
 			blue_sleep(r, r->pc + 4, GuestTimebase());
 		else
-			task_wait(r, 0, 0, 0, T_READY);
+			task_wait(r, 0, 0, T_READY);
 		return CALL_SWITCHED;
 
 	case 15:		// MPCreateQueue -> r4
@@ -1133,9 +1272,13 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 			: sel == 50 ? ID_EVENT : ID_NOTIFY;
 		if (!lookup(g[3], cls))
 			FAIL(kMPInvalidIDErr);
-		while (PkTask *t = first_waiter(cls, g[3]))
-			make_ready(t, (uint32)kMPDeletedErr);
-		blue_may_wake(g[3]);
+		{
+			// Every waiter gets kMPDeletedErr, the longest waiting first.
+			// Blue, if it watches the object, is woken by its absence.
+			const std::vector<uint32> gone = pk_waits.drop_object(g[3]);
+			for (size_t i = 0; i < gone.size(); i++)
+				make_ready_id(gone[i], (uint32)kMPDeletedErr);
+		}
 		pk_objs.erase(g[3]);
 		OK();
 	}
@@ -1161,7 +1304,7 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 			g[6] = m.w[2];
 			OK();
 		}
-		return wait_or_refuse(r, ID_QUEUE, g[3], g[7]);
+		return wait_or_refuse(r, g[3], g[7]);
 	}
 
 	case 20: {		// MPCreateSemaphore(maximum r3, initial r4) -> r5
@@ -1190,7 +1333,7 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 			s->b--;
 			OK();
 		}
-		return wait_or_refuse(r, ID_SEMAPHORE, g[3], g[4]);
+		return wait_or_refuse(r, g[3], g[4]);
 	}
 
 	case 25:		// MPCreateCriticalRegion -> r4
@@ -1202,7 +1345,7 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 		if (!c)
 			FAIL(kMPInvalidIDErr);
 		if (c->a && (c->b != pk_cur || c->c != g[5]))
-			return wait_or_refuse(r, ID_CRITICAL, g[3], g[4]);
+			return wait_or_refuse(r, g[3], g[4]);
 		c->a++;
 		c->b = pk_cur;
 		c->c = g[5];
@@ -1216,8 +1359,7 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 		if (!c->a || c->c != g[4])
 			FAIL(kMPInsufficientResourcesErr);
 		if (--c->a == 0) {
-			blue_may_wake(g[3]);
-			if (PkTask *t = first_waiter(ID_CRITICAL, g[3])) {
+			if (PkTask *t = first_waiter(g[3])) {
 				c->a = 1;
 				c->b = t->id;
 				c->c = t->regs.gpr[5];
@@ -1287,16 +1429,12 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 		const uint64 due = ((uint64)(g[3] & 0x7fffffff) << 32) | g[4];
 		g[3] = 0;
 		if (pk_cur != PK_BLUE) {
-			task_wait(r, 0, 0, due ? due : 1, T_DELAYED);
+			task_wait(r, 0, due ? due : 1, T_DELAYED);
 			return CALL_SWITCHED;
 		}
 		if (sel == 33)
 			FAIL(kMPBlueBlockingErr);
-		if (pk_blue_wake) {			// what blue polls for is there
-			pk_blue_wake = false;
-			pk_blue_polls = 0;
-			return CALL_DONE;
-		}
+		// schedule() returns at once when something blue watches is there
 		blue_sleep(r, r->pc + 4, due ? due : 1);
 		return CALL_SWITCHED;
 	}
@@ -1360,7 +1498,7 @@ static PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 				retire_swi(g[3], e);
 			OK();
 		}
-		return wait_or_refuse(r, ID_EVENT, g[3], g[5]);
+		return wait_or_refuse(r, g[3], g[5]);
 	}
 
 	case 54: {		// MPSetSWIEvent(id, level r4)
@@ -1725,9 +1863,71 @@ void PkIrqAcknowledge(uint32 flag)
 	pk_irq_pending &= ~flag;
 }
 
+// From any thread, by TriggerInterrupt: the emulation thread has something
+// to look at. It ends schedule()'s sleep, or the next one if none is on.
+void PkKick(void)
+{
+	pk_sleeper.kick();
+}
+
+// PK_STATS=1: every 5 seconds, a line on standard error with what blue's
+// waits did since the last one, and a check that nothing waits on an
+// object that has something for it (a missed wake).
+static void pk_stats_tick(void)
+{
+	static int on = -1;
+	static uint64 last;
+	if (on < 0) {
+		const char *e = getenv("PK_STATS");
+		on = e && *e && *e != '0';
+		last = GetTicks_usec();
+	}
+	if (!on)
+		return;
+	const uint64 now = GetTicks_usec();
+	if (now - last < 5000000)
+		return;
+	const double secs = (now - last) / 1e6;
+	last = now;
+
+	unsigned waiting = 0, delayed = 0, ready = 0, bad = 0;
+	for (std::map<uint32, PkTask>::const_iterator it = pk_tasks.begin(); it != pk_tasks.end(); ++it) {
+		const PkTask &t = it->second;
+		waiting += t.state == T_WAITING;
+		delayed += t.state == T_DELAYED;
+		ready += t.state == T_READY;
+		if ((t.state == T_WAITING) != (pk_waits.object_of(t.id) != 0)) {
+			fprintf(stderr, "PK-CHECK: task %08x state %d, wait table says object %08x\n", t.id, (int)t.state, pk_waits.object_of(t.id));
+			bad++;
+		}
+	}
+	if (!pk_waits.consistent() || pk_waits.size() != waiting) {
+		fprintf(stderr, "PK-CHECK: wait table holds %u waiters, %u tasks wait\n", (unsigned)pk_waits.size(), waiting);
+		bad++;
+	}
+	const std::vector<uint32> objs = pk_waits.objects();
+	for (size_t i = 0; i < objs.size(); i++)
+		if (obj_has_something(objs[i])) {
+			std::map<uint32, PkObj>::const_iterator o = pk_objs.find(objs[i]);
+			fprintf(stderr, "PK-CHECK: missed wake: task %08x waits on %08x (class %d), which has something\n",
+				pk_waits.first(objs[i]), objs[i], o == pk_objs.end() ? 0 : o->second.cls);
+			bad++;
+		}
+
+	fprintf(stderr, "pk-stats: %.1f s: blue waits answered at once %lu, slept %lu, delays %lu; wakes: interrupt %lu, object %lu, "
+		"time %lu, posted interrupt %lu; host flags: tick %lu, Time Manager %lu, ADB %lu, other %lu; "
+		"host sleeps %lu (%lu ended at once), asleep %.1f%%, longest %.1f ms, over 1 s %lu; tasks waiting %u, delayed %u, ready %u; check %s\n",
+		secs, pk_stats.first, pk_stats.sleeps, pk_stats.delays, pk_stats.wakes[WAKE_IRQ], pk_stats.wakes[WAKE_POST],
+		pk_stats.wakes[WAKE_TIME], pk_stats.wakes[WAKE_SWI], pk_stats.taken[0], pk_stats.taken[1], pk_stats.taken[2],
+		pk_stats.taken[3], pk_stats.host_sleeps, pk_stats.early, pk_stats.slept_us / secs / 1e4,
+		pk_stats.longest_us / 1e3, pk_stats.over_1s, waiting, delayed, ready, bad ? "FAILED" : "ok");
+	memset(&pk_stats, 0, sizeof(pk_stats));
+}
+
 void PkHandleInterrupt(powerpc_registers *r)
 {
 	timers_poll();
+	pk_stats_tick();
 
 	// Take the new host flags over. Clearing InterruptFlags here means
 	// schedule() wakes blue only for flags that arrived since the last one.
@@ -1735,6 +1935,13 @@ void PkHandleInterrupt(powerpc_registers *r)
 		const uint32 flags = InterruptFlags;
 		pk_irq_pending |= flags;
 		ClearInterruptFlag(flags);
+		pk_stats.taken[0] += (flags & INTFLAG_VIA) != 0;
+		pk_stats.taken[1] += (flags & INTFLAG_TIMER) != 0;
+		pk_stats.taken[2] += (flags & INTFLAG_ADB) != 0;
+		pk_stats.taken[3] += (flags & ~(uint32)(INTFLAG_VIA | INTFLAG_TIMER | INTFLAG_ADB)) != 0;
+		// Blue gets a full pass over what the interrupt brought before a
+		// wait of its may sleep again
+		pk_watch.clear();
 	}
 
 	// Our host interrupt sources reach the 68k as level 1, posted as the
@@ -1759,4 +1966,226 @@ void PkHandleInterrupt(powerpc_registers *r)
 		pk_log("  a0-6 %08x %08x %08x %08x %08x %08x %08x\n", r->gpr[16], r->gpr[17], r->gpr[18],
 			r->gpr[19], r->gpr[20], r->gpr[21], r->gpr[22]);
 	}
+}
+
+
+/*
+ *  SS_PK_TEST=1: the MP waits and wakes, run with no ROM and no guest
+ *  (tests/newworld/run.sh). The test makes the MP calls itself, as blue and
+ *  as each MP task in turn: a task "runs" when schedule() has loaded its
+ *  registers, and its next call is made for it here.
+ */
+
+static int pkt_failures;
+static powerpc_registers *pkt_r;
+
+#define PKT(c) do { if (!(c)) { pkt_failures++; fprintf(stderr, "PK-TEST: FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+static PkCall pkt_call(uint32 sel, uint32 a3 = 0, uint32 a4 = 0, uint32 a5 = 0, uint32 a6 = 0, uint32 a7 = 0, uint32 a8 = 0)
+{
+	uint32 *g = pkt_r->gpr;
+	g[3] = a3; g[4] = a4; g[5] = a5; g[6] = a6; g[7] = a7; g[8] = a8;
+	pkt_r->pc = 0x1000;
+	return pk_mpcall(pkt_r, sel);
+}
+
+static void pkt_kick_after(std::thread &t, int ms)
+{
+	t = std::thread([ms] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+		PkKick();
+	});
+}
+
+static uint32 pkt_task(void)
+{
+	PKT(pkt_call(7, PK_PROCESS, 0, 0, 0, 0, 0x2000) == CALL_DONE);
+	const uint32 id = pkt_r->gpr[10];
+	PKT(pkt_call(8, id) == CALL_DONE && pkt_r->gpr[3] == 0);
+	return id;
+}
+
+static PkTaskState pkt_state(uint32 id)
+{
+	return pk_tasks.count(id) ? pk_tasks[id].state : T_CREATED;
+}
+
+int PkSelfTest(void)
+{
+	const uint32 FOREVER = 0x7fffffff;
+	const uint32 TIMEOUT = (uint32)kMPTimeoutErr, BLOCKING = (uint32)kMPBlueBlockingErr;
+	static powerpc_registers regs;
+	pkt_r = &regs;
+	uint32 *g = regs.gpr;
+	if (TimebaseSpeed <= 0)
+		TimebaseSpeed = 25000000;
+	mp_reset();
+	std::thread th;
+	uint64 t0;
+	#define MS() ((GetTicks_usec() - t0) / 1000)
+
+	PKT(pkt_call(15) == CALL_DONE);
+	const uint32 q = g[4];
+	PKT(pkt_call(20, 10, 0) == CALL_DONE);
+	const uint32 sem = g[5];
+
+	// 1. A poll by blue: at once the first time; the second sleeps until a kick,
+	//    with no 1 ms bound, and the answer is the same
+	t0 = GetTicks_usec();
+	PKT(pkt_call(18, q) == CALL_DONE && g[3] == TIMEOUT && MS() < 50);
+	pkt_kick_after(th, 150);
+	PKT(pkt_call(18, q) == CALL_SWITCHED && g[3] == TIMEOUT && pk_cur == PK_BLUE);
+	PKT(MS() >= 140 && MS() < 1000);
+	PKT(regs.pc == 0x1004);
+	th.join();
+	// after the sleep the watch set is empty: at once again
+	t0 = GetTicks_usec();
+	PKT(pkt_call(18, q) == CALL_DONE && g[3] == TIMEOUT && MS() < 50);
+
+	// 2. A kick that comes before the sleep is not lost
+	PkKick();
+	t0 = GetTicks_usec();
+	PKT(pkt_call(18, q) == CALL_SWITCHED && g[3] == TIMEOUT && MS() < 50);
+
+	// 3. A wait with a duration ends when the duration is up
+	PKT(pkt_call(23, sem, 80) == CALL_DONE && g[3] == BLOCKING);
+	t0 = GetTicks_usec();
+	PKT(pkt_call(23, sem, 80) == CALL_SWITCHED && g[3] == BLOCKING);
+	PKT(MS() >= 79 && MS() < 500);
+	// ... also in microseconds (a negative duration)
+	PKT(pkt_call(23, sem, (uint32)-30000) == CALL_DONE && g[3] == BLOCKING);
+	t0 = GetTicks_usec();
+	PKT(pkt_call(23, sem, (uint32)-30000) == CALL_SWITCHED && g[3] == BLOCKING);
+	PKT(MS() >= 29 && MS() < 500);
+
+	// 4. A wait for ever does not end by itself: not after 1 ms, not after 2 s
+	PKT(pkt_call(23, sem, FOREVER) == CALL_DONE && g[3] == BLOCKING);
+	t0 = GetTicks_usec();
+	pkt_kick_after(th, 2400);
+	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && g[3] == BLOCKING);
+	PKT(MS() >= 2390 && MS() < 4000);
+	th.join();
+
+	// 5. A timer's post wakes blue when the timer is due, and the message is there
+	PKT(pkt_call(40) == CALL_DONE);
+	const uint32 timer = g[4];
+	PKT(pkt_call(30, timer, q, 0x111, 0x222, 0x333) == CALL_DONE && g[3] == 0);
+	t0 = GetTicks_usec();
+	PKT(pkt_call(31, timer, 60, 0, 4) == CALL_DONE && g[3] == 0);
+	PKT(pkt_call(18, q) == CALL_DONE && g[3] == TIMEOUT);
+	PKT(pkt_call(18, q) == CALL_SWITCHED && g[3] == TIMEOUT);
+	PKT(MS() >= 59 && MS() < 500);
+	PKT(pkt_call(18, q) == CALL_DONE && g[3] == 0 && g[4] == 0x111 && g[5] == 0x222 && g[6] == 0x333);
+
+	// 6. Blue watches every object it asked for: a post to the first ends a
+	//    sleep begun at the second
+	PKT(pkt_call(18, q) == CALL_DONE && g[3] == TIMEOUT);
+	PKT(pkt_call(23, sem, 0) == CALL_DONE && g[3] == TIMEOUT);
+	PKT(pkt_call(40) == CALL_DONE);
+	const uint32 timer2 = g[4];
+	PKT(pkt_call(30, timer2, q, 7, 8, 9) == CALL_DONE);
+	t0 = GetTicks_usec();
+	PKT(pkt_call(31, timer2, 50, 0, 4) == CALL_DONE);
+	PKT(pkt_call(23, sem, 0) == CALL_SWITCHED && g[3] == TIMEOUT);
+	PKT(MS() >= 49 && MS() < 500);
+	PKT(pkt_call(18, q) == CALL_DONE && g[3] == 0 && g[4] == 7);
+
+	// 7. A post by blue itself to something it watches: no sleep
+	PKT(pkt_call(23, sem, 0) == CALL_DONE && g[3] == TIMEOUT);
+	PKT(pkt_call(18, q) == CALL_DONE && g[3] == TIMEOUT);
+	PKT(pkt_call(22, sem) == CALL_DONE && g[3] == 0);
+	t0 = GetTicks_usec();
+	PKT(pkt_call(18, q) == CALL_SWITCHED && g[3] == TIMEOUT && MS() < 50);
+	PKT(pkt_call(23, sem, 0) == CALL_DONE && g[3] == 0);
+
+	// 8. A watched object that is deleted ends the sleep
+	PKT(pkt_call(15) == CALL_DONE);
+	const uint32 qd = g[4];
+	PKT(pkt_call(18, qd) == CALL_DONE && g[3] == TIMEOUT);
+	PKT(pkt_call(16, qd) == CALL_DONE && g[3] == 0);
+	PKT(pkt_call(18, q) == CALL_DONE && g[3] == TIMEOUT);
+	t0 = GetTicks_usec();
+	PKT(pkt_call(18, q) == CALL_SWITCHED && g[3] == TIMEOUT && MS() < 50);
+	PKT(pkt_call(18, qd) == CALL_DONE && g[3] == (uint32)kMPInvalidIDErr);
+
+	// 9. Tasks are woken in the order they began to wait, not by ID
+	const uint32 t1 = pkt_task(), t2 = pkt_task(), t3 = pkt_task();
+	PKT(t1 < t2 && t2 < t3);
+	PKT(pkt_call(13) == CALL_SWITCHED && pk_cur == t1);
+	PKT(pkt_call(13) == CALL_SWITCHED && pk_cur == t2);
+	PKT(pkt_call(13) == CALL_SWITCHED && pk_cur == t3);
+	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && pk_cur == t1);
+	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && pk_cur == t2);
+	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && pk_cur == PK_BLUE);
+	PKT(pk_waits.size() == 3 && pk_waits.first(sem) == t3);
+	PKT(pkt_call(22, sem) == CALL_DONE);
+	PKT(pkt_state(t3) == T_READY && pkt_state(t1) == T_WAITING && pkt_state(t2) == T_WAITING && pk_waits.first(sem) == t1);
+	PKT(pkt_call(22, sem) == CALL_DONE);
+	PKT(pkt_state(t1) == T_READY && pkt_state(t2) == T_WAITING);
+	PKT(pkt_call(22, sem) == CALL_DONE);
+	PKT(pkt_state(t2) == T_READY && pk_waits.size() == 0 && pk_tasks[t2].regs.gpr[3] == 0);
+	PKT(pkt_call(22, sem) == CALL_DONE && pk_objs[sem].b == 1);		// nobody waits: it counts
+	PKT(pkt_call(23, sem, 0) == CALL_DONE && g[3] == 0);
+
+	// 10. A task's wait with a duration ends on time while blue sleeps longer,
+	//     and blue's delay is not cut short by it. (The tasks take turns
+	//     from the one after the last that ran: t3, t1, t2.)
+	PKT(pkt_call(13) == CALL_SWITCHED && pk_cur == t3);
+	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && pk_cur == t1);
+	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && pk_cur == t2);
+	t0 = GetTicks_usec();
+	PKT(pkt_call(23, sem, 60) == CALL_SWITCHED && pk_cur == PK_BLUE);
+	PKT(pk_waits.size() == 3 && pk_waits.first(sem) == t3);
+	{
+		const uint64 due = GuestTimebase() + (uint64)TimebaseSpeed * 300 / 1000;
+		PKT(pkt_call(55, (uint32)(due >> 32), (uint32)due) == CALL_SWITCHED && pk_cur == t2);
+	}
+	PKT(g[3] == TIMEOUT && MS() >= 59 && MS() < 250);
+	PKT(pk_waits.size() == 2 && pk_waits.object_of(t2) == 0);
+	// t2 ends itself; blue's delay goes on to its end
+	PKT(pkt_call(9, t2) == CALL_SWITCHED && pk_cur == PK_BLUE);
+	PKT(MS() >= 299 && MS() < 1000 && g[3] == 0);
+
+	// 11. A waiting task that is ended leaves the table; a deleted object
+	//     gives its waiters kMPDeletedErr
+	PKT(pkt_call(9, t3) == CALL_DONE);
+	PKT(pk_waits.size() == 1 && pk_waits.first(sem) == t1 && pk_waits.consistent());
+	PKT(pkt_call(21, sem) == CALL_DONE && g[3] == 0);
+	PKT(pk_waits.size() == 0 && pkt_state(t1) == T_READY && pk_tasks[t1].regs.gpr[3] == (uint32)kMPDeletedErr);
+
+	// 12. A post by a task to what blue watches wakes blue, once the task
+	//     lets go of the CPU
+	PKT(pkt_call(20, 10, 0) == CALL_DONE);
+	const uint32 sem2 = g[5];
+	PKT(pkt_call(18, q) == CALL_DONE && g[3] == TIMEOUT);
+	t0 = GetTicks_usec();
+	PKT(pkt_call(18, q) == CALL_SWITCHED && pk_cur == t1);		// blue sleeps; t1 was ready
+	PKT(g[3] == (uint32)kMPDeletedErr);
+	PKT(pkt_call(17, q, 0xaa, 0xbb, 0xcc) == CALL_DONE);
+	PKT(pkt_call(23, sem2, FOREVER) == CALL_SWITCHED && pk_cur == PK_BLUE && g[3] == TIMEOUT && MS() < 50);
+	PKT(pkt_call(18, q) == CALL_DONE && g[3] == 0 && g[4] == 0xaa && g[6] == 0xcc);
+	PKT(pkt_call(9, t1) == CALL_DONE && pk_waits.size() == 0);
+
+	// 13. An event group and a critical region blue cannot have: asked twice,
+	//     blue sleeps for its duration
+	PKT(pkt_call(49) == CALL_DONE);
+	const uint32 ev = g[4];
+	PKT(pkt_call(52, ev, 0, 0) == CALL_DONE && g[3] == TIMEOUT);
+	t0 = GetTicks_usec();
+	PKT(pkt_call(52, ev, 0, 40) == CALL_SWITCHED && g[3] == BLOCKING && MS() >= 39 && MS() < 500);
+	PKT(pkt_call(51, ev, 5) == CALL_DONE);
+	PKT(pkt_call(52, ev, 0, 0) == CALL_DONE && g[3] == 0 && g[4] == 5);
+
+	// The idle check finds nothing wrong
+	for (std::map<uint32, PkTask>::const_iterator it = pk_tasks.begin(); it != pk_tasks.end(); ++it)
+		PKT((it->second.state == T_WAITING) == (pk_waits.object_of(it->first) != 0));
+	const std::vector<uint32> objs = pk_waits.objects();
+	for (size_t i = 0; i < objs.size(); i++)
+		PKT(!obj_has_something(objs[i]));
+	PKT(pk_stats.over_1s == 1);		// test 4's sleep, and no other
+	#undef MS
+
+	mp_reset();
+	fprintf(stderr, "PK-TEST: %s\n", pkt_failures ? "FAILED" : "all tests passed");
+	return pkt_failures ? 1 : 0;
 }

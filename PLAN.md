@@ -1123,6 +1123,13 @@ The disk images, results and test scripts are outside the repository.
 
 ### NewWorld on this tree (branch newworld, 2026-12-10)
 
+- 2026-12-19, pseudo-kernel wake on signal (branch newworld-pk-wake): `schedule()` polls nothing; the
+  emulation thread sleeps until a host interrupt, a timer or the end of a wait. Blue's refused wait is
+  answered at once the first time since it last slept, and sleeps when asked again (no 1 ms or 2 s bound).
+  MP tasks wake first come, first served. 9.2.2 desktop: 10% of a core against 14%; the poll loop under
+  the start-up dialog: 19% against 27%. `tests/newworld/run.sh`, `PK_STATS=1` (AGENTS.md).
+  Open: 120 wakes a second remain, from two 60 Hz sources (host tick, the ROM's Time Manager tick task);
+  a loop that polls more than 8 objects never sleeps; not built on Linux or Windows.
 - 2026-12-19, pseudo-kernel interrupts (branch newworld-pk-interrupts): blue's zero-duration
   polls (MPWaitOnQueue 0x200001, MPWaitOnSemaphore 0x250001 in a ROM loop) spun a host core, now sleep up
   to 1 ms or until an interrupt; host flags are taken over by the PK; MPModify/CauseNotification fire.

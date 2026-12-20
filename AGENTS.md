@@ -610,6 +610,26 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
 - `tests/seamless/run.sh` runs the unit tests.
 - `tools/sdlcap` checks which SDL3 window features a new host supports.
 
+### NewWorld pseudo-kernel
+
+For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
+9.2.2"); idle with any other ROM.
+
+- `PK_LOG=FILE`: a trace of every KCall and `sc`. It is heavy: the guest
+  runs slower and the host busier with it.
+- `PK_STATS=1`: every 5 seconds, a `pk-stats` line on standard error:
+  how many of blue's refused waits were answered at once and how many
+  slept, what ended the sleeps (a host interrupt, a watched object, the
+  time, an interrupt posted for the emulator), the host interrupt flags
+  taken by kind, how long the emulation thread slept, how many sleeps
+  ended at once (the interrupt came while blue ran), and the tasks
+  waiting. It also checks the wait table;
+  `check ok` should end every line, and a `PK-CHECK` line names a task
+  that waits on an object that has something for it.
+- `tests/newworld/run.sh` tests the waits and wakes without a ROM: the
+  wait table and the emulation thread's sleep alone, then the MP calls
+  inside the emulator (`SS_PK_TEST=1`; `--bin PATH` names the emulator).
+
 ### Crashes and hangs
 
 - macOS crash reports are in `~/Library/Logs/DiagnosticReports`

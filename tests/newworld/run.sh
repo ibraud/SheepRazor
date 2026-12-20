@@ -1,0 +1,46 @@
+#!/bin/sh
+# Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
+# Tests of the NewWorld pseudo-kernel's waits and wakes.
+#
+# 1. SheepRazor/src/include/pk_wait.h alone (the wait table, blue's watch set
+#    and the emulation thread's sleep): under AddressSanitizer, under
+#    ThreadSanitizer, and once as a mutant whose sleep tests its flag outside
+#    the lock, which the tests must catch.
+# 2. The MP calls themselves, inside the emulator, with SS_PK_TEST=1: no ROM,
+#    no display and no guest. It takes about 4 seconds, most of it a wait
+#    that must not end by itself. Skipped, with a line saying so, when no
+#    emulator is built; --bin PATH names one.
+set -e
+cd "$(dirname "$0")"
+src="../../SheepRazor/src"
+case "$(uname -s)" in
+Darwin) bin="$src/MacOSX/build/Build/Products/Release/SheepRazor.app/Contents/MacOS/SheepRazor" ;;
+*) bin="$src/Unix/SheepRazor" ;;
+esac
+[ "$1" = --bin ] && bin="$2"
+
+out="${TMPDIR:-/tmp}/pk_wait_test"
+inc="-I$src/include"
+CXX="${CXX:-c++}"
+echo "== pk_wait.h: AddressSanitizer"
+$CXX -std=c++11 -g -O1 -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+	-fno-omit-frame-pointer -pthread $inc -o "$out-asan" test_pk_wait.cpp
+"$out-asan"
+echo "== pk_wait.h: ThreadSanitizer"
+$CXX -std=c++11 -g -O1 -Wall -fsanitize=thread -pthread $inc -o "$out-tsan" test_pk_wait.cpp
+"$out-tsan"
+echo "== pk_wait.h: the mutant (the sleep's flag tested outside the lock)"
+$CXX -std=c++11 -g -O1 -Wall -Wno-unused-function -DPK_WAIT_MUTANT=1 -pthread $inc -o "$out-mutant" test_pk_wait.cpp
+"$out-mutant"
+
+echo "== the MP calls in the emulator (SS_PK_TEST)"
+if [ ! -x "$bin" ]; then
+	echo "skipped: no emulator at $bin (--bin)"
+	exit 0
+fi
+vm="$(mktemp -d "${TMPDIR:-/tmp}/pkt.XXXXXX")/pkt.sheepvm"
+mkdir "$vm"
+trap 'rm -rf "$(dirname "$vm")"' EXIT
+printf 'ramsize 268435456\njit false\nnogui true\nnosound true\n' > "$vm/prefs"
+SS_PK_TEST=1 "$bin" "$vm" 2>&1 | grep "PK-TEST" | tee "$out-pk.txt"
+grep -q "PK-TEST: all tests passed" "$out-pk.txt"

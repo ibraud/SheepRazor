@@ -1023,6 +1023,17 @@ int main(int argc, char **argv)
 	// Get system info
 	get_system_info();
 
+#if EMULATED_PPC
+	// SS_PK_TEST: the pseudo-kernel's wait and wake tests (tests/newworld),
+	// which need no ROM, no display and no guest
+	if (getenv("SS_PK_TEST")) {
+		const int status = PkSelfTest();
+		fflush(stdout);
+		fflush(stderr);
+		_exit(status);
+	}
+#endif
+
 	// Init system routines
 	SysInit();
 

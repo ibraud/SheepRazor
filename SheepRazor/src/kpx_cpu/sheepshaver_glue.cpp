@@ -2962,6 +2962,10 @@ void TriggerInterrupt(void)
   if (ppc_cpu)
 	  ppc_cpu->trigger_interrupt();
 #endif
+  // After the CPU's flag is set, so that the pseudo-kernel's sleep ends
+  // with the interrupt ready to be taken
+  if (PkActive())
+	  PkKick();
 }
 
 void HandleInterrupt(powerpc_registers *r)

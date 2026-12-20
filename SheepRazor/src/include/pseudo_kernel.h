@@ -57,6 +57,11 @@ extern bool PkHandleSyscall(powerpc_registers *r);
 
 // A host interrupt (60 Hz tick and the like) for the guest
 extern void PkHandleInterrupt(powerpc_registers *r);
+// Called by TriggerInterrupt, from any thread: ends the sleep of the
+// emulation thread while no task can run
+extern void PkKick(void);
+// SS_PK_TEST=1: tests of the MP waits and wakes, with no ROM; the exit status
+extern int PkSelfTest(void);
 extern uint32 PkIrqPending(void);
 extern void PkIrqAcknowledge(uint32 flag);
 
