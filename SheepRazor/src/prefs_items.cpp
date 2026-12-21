@@ -60,6 +60,7 @@ prefs_desc common_prefs_items[] = {
 	{"autodesktop", TYPE_BOOLEAN, false, "seamless mode: desktop mode while a program hides the guest's menu bar, as full-screen games do (macOS)"},
 	{"seamlessmodes", TYPE_BOOLEAN, false, "seamless mode: offer programs the standard smaller screen sizes, shown scaled to fit (macOS)"},
 	{"rightclick", TYPE_BOOLEAN, false, "send a host right-click to the guest as Control-click, for its contextual menus (Mac OS 9 has one button)"},
+	{"windowsizes", TYPE_BOOLEAN, false, "window mode: offer the guest the standard sizes that fit on the display, as well as the display's size (not Windows)"},
 	{"nocdrom", TYPE_BOOLEAN, false,    "don't install CD-ROM driver"},
 	{"nonet", TYPE_BOOLEAN, false,      "don't use Ethernet"},
 	{"nosound", TYPE_BOOLEAN, false,    "don't enable sound output"},
@@ -114,6 +115,7 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("autodesktop", true);
 	PrefsAddBool("seamlessmodes", true);
 	PrefsAddBool("rightclick", true);
+	PrefsAddBool("windowsizes", true);
 	PrefsAddBool("nocdrom", false);
 	PrefsAddBool("nonet", false);
 	PrefsAddBool("nosound", false);

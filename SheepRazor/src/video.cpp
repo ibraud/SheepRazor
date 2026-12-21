@@ -226,8 +226,12 @@ static int16 extra_mode_change(VidLocals *csSave, uint32 param)
 #if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
 bool video_new_display_size(int w, int h) { return false; }
 uint32 video_display_size_id(void) { return 0; }
+bool video_has_held_sizes(void) { return false; }
+bool video_mode_held(uint32 id) { return false; }
 #else
 extern uint32 video_display_size_id(void);
+extern bool video_has_held_sizes(void);
+extern bool video_mode_held(uint32 id);
 #endif
 
 static ExtraDisplay *extra_display(int index)
@@ -427,8 +431,7 @@ static inline bool mode_held(uint32 id)
 {
 	if (!standard_held || !ctx->primary)
 		return false;
-	const uint32 size_id = video_display_size_id();
-	return size_id && id != size_id;
+	return video_mode_held(id);
 }
 static uint32 connect_service_id = 0;
 static volatile bool connect_pending = false;
@@ -908,7 +911,7 @@ void VideoConnectInterrupt(void)
 			return;
 		hidden_mode_id = old_id;
 		connect_generation++;
-		if (video_display_size_id() && !standard_held) {
+		if (video_has_held_sizes() && !standard_held) {
 			standard_held = true;
 			VideoLog("standard sizes held back until the Display Manager has picked a mode");
 		}
@@ -1266,7 +1269,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			save_conf_id = ReadMacInt32(param + csData);
 			save_conf_mode = ReadMacInt16(param + csMode);
 			VideoLog("preferred configuration saved: mode %02x, depth %02x", (unsigned)save_conf_id, (unsigned)save_conf_mode);
-			if (ctx->primary && standard_held && video_display_size_id()) {
+			if (ctx->primary && standard_held && video_has_held_sizes()) {
 				standard_held = false;
 				VideoLog("standard sizes offered from now on");
 			}
