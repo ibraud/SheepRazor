@@ -232,6 +232,7 @@ Guest displays mirror the host displays, in number and size.
   2026-12-12 and not adopted: on one thread it is no faster than a plain
   loop the compiler makes vector code of, and its larger gains come from
   using more cores.
+- 2026-12-21: at 120 Hz every second compare looks only where the frame changed in the last second, and a still second display is compared at every fourth VBL (`SS_COMPARE_COLD`, `SS_EXTRA_COLD`); a host window is redrawn only when its own pixels changed (`SEAMLESS_REDRAW`); rectangle lists in place of the bounding box, and a write barrier, were measured and not adopted.
 - `SS_FRAME_STATS=1` reports each step (AGENTS.md).
 
 ### Host platforms

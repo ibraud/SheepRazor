@@ -41,6 +41,7 @@ extern void set_mouse_ignore(SDL_Window *window, int flag);
 extern void seamless_setup_window(SDL_Window *window);
 extern void seamless_window_ranks(SDL_Window **wins, int n, int *rank);
 extern uint64 VideoStatsNow(void);				// SS_FRAME_STATS (video_sdl3.cpp)
+extern void VideoStatsHostWin(uint64 since, uint64 bytes);
 extern void VideoStatsRanks(uint64 since);
 extern int VideoHostInputCount(void);			// Batches of host events handled so far (video_sdl3.cpp)
 extern void VideoOverlayMakeKey(void);			// The overlay takes the keyboard (video_sdl3.cpp)
@@ -336,11 +337,26 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 	} else {
 		if (x0 >= x1 || y0 >= y1)
 			return;
+		// The rectangle is the frame compare's, whole 64-pixel boxes and
+		// the box round them all: it takes in pixels of windows next to the
+		// one that changed. Only a window with a pixel that differs from
+		// what it keeps is drawn again, and of it the part that holds them
+		// (in each row that has one, from the window's first pixel there to
+		// its last). SEAMLESS_REDRAW=all draws every window with a pixel of
+		// its own in the rectangle, as before.
+		static int redraw_all = -1;
+		if (redraw_all < 0) {
+			const char *e = getenv("SEAMLESS_REDRAW");
+			redraw_all = e && strcmp(e, "all") == 0;
+		}
 		bool any = false;
+		int cx0 = x1, cx1 = x0, cy0 = y1, cy1 = y0;
 		for (int sy = y0; sy < y1; sy++) {
 			const uint16 *o = owner + (size_t)sy * width;
 			const uint8 *s = pixels + (size_t)sy * pitch;
 			uint32 *d = &h->pix[(size_t)(sy - h->y) * h->w];
+			int rx0 = x1, rx1 = x0;				// This row: from the window's first pixel to its last
+			uint32 differ = 0;					// Not 0: a pixel of this row differs (no branch on it per pixel)
 			for (int sx = x0; sx < x1; sx++)
 				if (o[sx] == h->id) {
 					const size_t k = (size_t)(sy - h->y) * h->w + (sx - h->x);
@@ -348,24 +364,44 @@ static void refresh(HostWin *h, const uint8 *pixels, int pitch, int width, int h
 						h->undo[k] = d[sx - h->x];
 						h->undo_tick[k] = tick_count ? tick_count : 1;
 					}
-					d[sx - h->x] = frame_pixel(s + (size_t)sx * 4, swap);
-					any = true;
+					const uint32 f = frame_pixel(s + (size_t)sx * 4, swap);
+					differ |= d[sx - h->x] ^ f;
+					d[sx - h->x] = f;
+					rx0 = std::min(rx0, sx);
+					rx1 = sx + 1;
 				}
+			any = any || rx1 > rx0;
+			if (differ) {
+				cx0 = std::min(cx0, rx0);
+				cx1 = std::max(cx1, rx1);
+				cy0 = std::min(cy0, sy);
+				cy1 = sy + 1;
+			}
 		}
 		if (!any)
 			return;
+		if (!redraw_all) {
+			if (cx1 <= cx0)
+				return;						// Nothing of this window changed
+			x0 = cx0; x1 = cx1; y0 = cy0; y1 = cy1;
+		}
 	}
 
+	const uint64 stats_t = VideoStatsNow();		// SS_FRAME_STATS: the texture update and the present
+	uint64 stats_bytes;
 	if (full) {
 		SDL_UpdateTexture(h->tex, NULL, &h->pix[0], h->w * 4);
+		stats_bytes = (uint64)h->w * h->h * 4;
 	} else {
 		SDL_Rect r = { x0 - h->x, y0 - h->y, x1 - x0, y1 - y0 };
 		SDL_UpdateTexture(h->tex, &r, &h->pix[(size_t)r.y * h->w + r.x], h->w * 4);
+		stats_bytes = (uint64)r.w * r.h * 4;
 	}
 	SDL_SetRenderDrawColor(h->ren, 0, 0, 0, 0);
 	SDL_RenderClear(h->ren);
 	SDL_RenderTexture(h->ren, h->tex, NULL, NULL);
 	SDL_RenderPresent(h->ren);
+	VideoStatsHostWin(stats_t, stats_bytes);
 }
 
 // Where a window takes clicks.
@@ -699,6 +735,64 @@ int HostWindowCount(void)
 	return (int)hosts.size();
 }
 
+static SDL_AtomicInt pixel_check_state;		// 1 asked, 2 done
+static SDL_AtomicInt pixel_check_result[4];
+
+int HostPixelCheck(int out[3])
+{
+	SDL_SetAtomicInt(&pixel_check_state, 1);
+	for (int i = 0; i < 300 && SDL_GetAtomicInt(&pixel_check_state) != 2; i++)
+		SDL_Delay(10);
+	if (!SDL_CompareAndSwapAtomicInt(&pixel_check_state, 2, 0)) {
+		SDL_SetAtomicInt(&pixel_check_state, 0);
+		return -1;
+	}
+	for (int i = 0; i < 3; i++)
+		out[i] = SDL_GetAtomicInt(&pixel_check_result[i + 1]);
+	return SDL_GetAtomicInt(&pixel_check_result[0]);
+}
+
+static void pixel_check(const uint8 *pixels, int pitch, int width, int height, bool swap)
+{
+	const uint16 *owner = OwnerMap();
+	if (!pixels || !owner || SDL_GetAtomicInt(&pixel_check_state) != 1)
+		return;
+	int kept = 0, drawn = 0, unread = 0;
+	for (size_t i = 0; i < hosts.size(); i++) {
+		const HostWin *h = hosts[i];
+		const int x0 = std::max(h->x, 0), y0 = std::max(h->y, 0), x1 = std::min(h->x + h->w, width), y1 = std::min(h->y + h->h, height);
+		for (int sy = y0; sy < y1; sy++)
+			for (int sx = x0; sx < x1; sx++)
+				if (owner[(size_t)sy * width + sx] == h->id)
+					kept += h->pix[(size_t)(sy - h->y) * h->w + (sx - h->x)] != frame_pixel(pixels + (size_t)sy * pitch + (size_t)sx * 4, swap);
+		// What the texture draws, read back before it is presented
+		SDL_SetRenderDrawColor(h->ren, 0, 0, 0, 0);
+		SDL_RenderClear(h->ren);
+		SDL_RenderTexture(h->ren, h->tex, NULL, NULL);
+		SDL_Surface *got = SDL_RenderReadPixels(h->ren, NULL);
+		SDL_Surface *g = got && got->format != SDL_PIXELFORMAT_ARGB8888 ? SDL_ConvertSurface(got, SDL_PIXELFORMAT_ARGB8888) : got;
+		if (!g || g->w != h->w || g->h != h->h)
+			unread++;
+		else
+			for (int y = 0; y < h->h; y++) {
+				const uint32 *a = (const uint32 *)((const uint8 *)g->pixels + (size_t)y * g->pitch);
+				const uint32 *b = &h->pix[(size_t)y * h->w];
+				for (int x = 0; x < h->w; x++)
+					drawn += (b[x] >> 24) != 0 && ((a[x] ^ b[x]) & 0xffffff) != 0;
+			}
+		if (g && g != got)
+			SDL_DestroySurface(g);
+		if (got)
+			SDL_DestroySurface(got);
+		SDL_RenderPresent(h->ren);
+	}
+	SDL_SetAtomicInt(&pixel_check_result[0], kept);
+	SDL_SetAtomicInt(&pixel_check_result[1], (int)hosts.size());
+	SDL_SetAtomicInt(&pixel_check_result[2], drawn);
+	SDL_SetAtomicInt(&pixel_check_result[3], unread);
+	SDL_SetAtomicInt(&pixel_check_state, 2);
+}
+
 void HostReplaceAll(void)
 {
 	replace_all = true;
@@ -843,6 +937,7 @@ void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
 	if (pixels)
 		for (size_t i = 0; i < hosts.size(); i++)
 			refresh(hosts[i], pixels, pitch, width, height, swap, dx, dy, dw, dh, changed);
+	pixel_check(pixels, pitch, width, height, swap);
 
 	// Shown once they have content, unless held back (HoldPiece). In desktop
 	// mode the Space alone shows the main display: a piece shown there

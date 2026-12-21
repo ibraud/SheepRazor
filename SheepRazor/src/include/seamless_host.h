@@ -63,6 +63,15 @@ const char *HostPixelReport(char *buf, int size);
 // Number of host windows, for tests.
 int HostWindowCount(void);
 
+// For tests (any thread): at the next HostFrame(), look at every host
+// window. Returns the number of pixels it keeps that differ from the frame
+// where the guest shows the window: 0 once the guest has stopped drawing;
+// -1 if no frame came. out[0] gets the number of host windows, out[1] the
+// pixels its texture draws that differ from those it keeps (0 at any
+// time), out[2] the windows whose drawing could not be read back at their
+// own size (a display with more than one pixel to a point).
+int HostPixelCheck(int out[3]);
+
 }
 
 #endif
