@@ -485,6 +485,10 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   stays unchanged for 30 swaps and 30 VBLs. Try it when a window shows a
   stale or overdrawn frame. `GL_LOG` counts the swaps by route, and
   standard error says when a context's swaps first start to wait.
+- `SS_GL_READ=copy`: a swap's picture is copied out of the GPU's
+  read-back buffer before it is written into the guest frame, as before;
+  by default it is written from that buffer. Compare when a window shows a
+  wrong picture.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
   does standard error say anything?
