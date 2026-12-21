@@ -1161,6 +1161,14 @@ The disk images, results and test scripts are outside the repository.
   Monitors resize the window. Open: whether a pick survives a restart (not checked;
   the size is held back at start-up, so it should not); the display-size window is 32 points taller than the display's height and runs
   off the bottom.
+- 2026-12-20, the drag outline stuck on 9.2.2 (branch newworld-highlight-fix): dragging a folder out of
+  a window and back in left the outline on the content area, with rows of 10400 bytes (2600 px at
+  millions of colours). The 9.2.2 Finder's save and restore routine (code at 0x1f19cdb8 in RAM, the
+  9.0.4 routine's two loads in the other order) takes three values from the row bytes, each in 13 bits:
+  the stride, the words in a row and the buffer size. Its word count came out 552 for 2600, so the
+  save found nothing and the restore never ran. `patch_finder_row_bytes` now puts all three right, as
+  it does the stride on 9.0.4. Checked on copies: 20 of 20 stuck before, 0 of 20 after. Open: the
+  owning file of that routine is not identified; 9.0.4's copy of it was not checked for the same words.
 
 Goal: boot Mac OS 9.1 to 9.2.2 from the NewWorld "Mac OS ROM" file,
 with a host PseudoKernel (PK) in place of the ROM's NanoKernel, as
