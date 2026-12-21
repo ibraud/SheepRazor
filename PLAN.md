@@ -417,6 +417,13 @@ On main at 83c63796. Dates are those of the merge or commit.
   gave wrong results. Each now builds its result first, as PocketShaver's
   commit `dee0bc7b` (Sierra Burkhart) does. `SS_ALTIVEC_SELFTEST=1` checks
   62 cases with vD aliased to each source.
+- 2026-12-21 (newworld-perf-dsp): DrawSprocket 1.7.3 swaps by copying its
+  back buffer to the screen in its VBL interrupt handler, 60 a second at
+  most, and asks for no second video page. The copy costs 1.6 ms at
+  640x480x32 on the interpreter and 0.4 ms compiled (nested runs on the
+  JIT, and the frame buffer tested third among the JIT's ranges). No
+  DrawSprocket hook was made. Guest gamma ramps are still not shown, so
+  its fades are invisible. `tools/dsp/mkdsptest.py` measures all this.
 
 ## Open faults
 
