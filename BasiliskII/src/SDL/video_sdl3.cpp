@@ -1170,6 +1170,73 @@ static void add_seamless_standard_modes(int type, int dw, int dh, int max_depth)
 }
 #endif
 
+#if defined(ENABLE_SEAMLESS) && defined(SHEEPSHAVER)
+// Window sizes (prefs item "windowsizes"): in window mode, besides the
+// window's own size and the smaller standard ones, the standard sizes that
+// fit on the host display and the display's own size, for the guest to
+// switch to. The window takes the size the guest switches to. Not on
+// Windows, as for seamless mode.
+static bool window_sizes_on(void)
+{
+#ifdef SDL_PLATFORM_WINDOWS
+	return false;
+#else
+	return PrefsFindBool("windowsizes");
+#endif
+}
+
+static bool window_sizes_offered = false;	// The standard sizes are in the list (window mode)
+static std::vector<uint32> window_size_ids;	// Their IDs: held back from the Display Manager's start-up pick
+
+static void add_window_standard_modes(int max_depth)
+{
+	if (!window_sizes_on())
+		return;
+	window_size_ids.clear();
+	const int dw = sdl_display_width(), dh = sdl_display_height();
+	int ws[9], hs[9];
+	int n = seamless::StandardModes(dw, dh, ws, hs, 8);
+	ws[n] = dw;				// The display's own size, last
+	hs[n] = dh;
+	n++;
+	for (int k = 0; k < n; k++) {
+		const bool own = ws[k] == dw && hs[k] == dh;
+		bool listed = false;	// The size is already offered (the window's own size, at the display's size)
+		for (size_t i = 0; i < VideoModes.size(); i++)
+			listed |= VideoModes[i].viXsize == ws[k] && VideoModes[i].viYsize == hs[k];
+		if (listed)
+			continue;
+		uint32 id = find_apple_resolution(ws[k], hs[k]);
+		bool taken = false;
+		for (size_t i = 0; i < VideoModes.size(); i++)
+			taken |= VideoModes[i].viAppleID == id;
+		if (id == APPLE_CUSTOM) {
+			// 1152x870 has an ID of its own only in seamless mode: in
+			// window mode it is not offered. The display's own size takes
+			// the custom ID if no mode has it, else the second one
+			if (!own)
+				continue;
+			if (taken) {
+				id = APPLE_CUSTOM2;
+				taken = false;
+				for (size_t i = 0; i < VideoModes.size(); i++)
+					taken |= VideoModes[i].viAppleID == id;
+			}
+		}
+		if (taken)			// An ID stands for one size only
+			continue;
+		const size_t before = VideoModes.size();
+		for (int d = VIDEO_DEPTH_1BIT; d <= max_depth; d++)
+			add_mode(DISPLAY_WINDOW, ws[k], hs[k], id, TrivialBytesPerRow(ws[k], (video_depth)d), d);
+		// add_mode() takes the ID from the size: the second custom ID is set here
+		for (size_t i = before; i < VideoModes.size(); i++)
+			VideoModes[i].viAppleID = id;
+		window_size_ids.push_back(id);
+	}
+	window_sizes_offered = true;
+}
+#endif
+
 // Set Mac frame layout and base address (uses the_buffer/MacFrameBaseMac)
 static void set_mac_frame_buffer(SDL_monitor_desc &monitor, int depth, bool native_byte_order)
 {
@@ -3059,6 +3126,9 @@ bool VideoInit(bool classic)
 				for (int d = VIDEO_DEPTH_1BIT; d <= default_depth; d++)
 					add_mode(display_type, w, h, video_modes[i].resolution_id, TrivialBytesPerRow(w, (video_depth)d), d);
 			}
+#if defined(ENABLE_SEAMLESS) && defined(SHEEPSHAVER)
+			add_window_standard_modes(default_depth);	// Prefs item "windowsizes"
+#endif
 		}
 	} else if (display_type == DISPLAY_SCREEN || display_type == DISPLAY_CHROMAKEY) {
 		for (int i = 0; video_modes[i].w != 0; i++) {
@@ -4749,6 +4819,34 @@ uint32 video_display_size_id(void)
 		return seamless_size_id;
 #endif
 	return 0;
+}
+
+// Standard sizes held back from the Display Manager until it has picked its
+// start-up mode (video.cpp, mode_held): in seamless mode the smaller ones,
+// in window mode the ones added by add_window_standard_modes (the rest of the
+// list stays, so the Display Manager sees what it always has). Its pick
+// would otherwise be the largest mode offered, the display's own size.
+bool video_has_held_sizes(void)
+{
+	if (video_display_size_id())
+		return true;
+#if defined(ENABLE_SEAMLESS) && defined(SHEEPSHAVER)
+	return window_sizes_offered;
+#else
+	return false;
+#endif
+}
+
+bool video_mode_held(uint32 id)
+{
+	if (video_display_size_id())
+		return id != video_display_size_id();
+#if defined(ENABLE_SEAMLESS) && defined(SHEEPSHAVER)
+	for (size_t i = 0; i < window_size_ids.size(); i++)
+		if (window_size_ids[i] == id)
+			return true;
+#endif
+	return false;
 }
 
 int16 video_mode_change(VidLocals *csSave, uint32 ParamPtr)

@@ -1149,6 +1149,17 @@ The disk images, results and test scripts are outside the repository.
   EMUL_RETURN as `patch_68k` does, Shut Down exits and Restart boots again.
   The 0x13 call's meaning is not known. Not checked: the exit status, and
   the disk after a Shut Down.
+- 2026-12-20, window sizes (branch newworld-window-sizes): window mode
+  offers the standard sizes that fit on the display, and the display's own
+  size, in the guest's Monitors panel (`windowsizes`, on by default; off
+  restores the old list). Held back from the Display Manager until it has
+  saved its start-up pick, as seamless mode holds them: offered at once, it
+  picked the largest mode and took a 9.2.2 guest to the display's size about
+  40 s after start-up. Checked on copies: starts at 640x480 to 3440x1440
+  hold their size and window; picks of 1280x1024 and of the display's size in
+  Monitors resize the window. Open: whether a pick survives a restart (not checked;
+  the size is held back at start-up, so it should not); the display-size window is 32 points taller than the display's height and runs
+  off the bottom.
 
 Goal: boot Mac OS 9.1 to 9.2.2 from the NewWorld "Mac OS ROM" file,
 with a host PseudoKernel (PK) in place of the ROM's NanoKernel, as
