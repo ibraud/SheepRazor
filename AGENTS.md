@@ -500,6 +500,22 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
     library 8 seconds later.
   - `--still` draws one frame and makes no more calls.
 
+### Sound on Mac OS 9.1 to 9.2.2
+
+- These systems play through Apple's own built-in output, which drives
+  an AWACS sound chip and its DBDMA channel. The emulator provides both
+  (`newworld/awacs_dbdma.cpp`, SDL 3 builds) and the registry nodes that
+  name them. 9.0.4 and earlier use the emulator's own sound component, as
+  before.
+- `AWACS_LOG=FILE`: each start and stop of the DMA channel with counts
+  so far (commands, buffers, bytes, interrupts, and interrupts whose
+  handler came late), each chip register write seen with the volume it
+  gives, and totals at exit. A sound that plays shows `run:`, then
+  `stop:` with the bytes grown by 176400 a second.
+- No `run:` line when a program plays: check the Sound control panel.
+  Output should list Built-in, and Main Volume should move. With
+  `nosound true` the nodes are left out and the system plays nothing.
+
 ### Game controllers
 
 - `GAMEPAD_LOG=FILE`: what InputSprocket asks the driver, each device

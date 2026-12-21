@@ -30,6 +30,7 @@
 #include "emul_op.h"
 #include "thunks.h"
 #include "pseudo_kernel.h"
+#include "awacs_dbdma.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -387,6 +388,58 @@ void DoPatchNameRegistry(void)
 			RegistryPropertyCreate(ethernet.addr(), "driver,AAPL,MacOS,PowerPC", the_ethernet_driver.addr(), sizeof(ethernet_driver));
 			// local-mac-address
 			// max-frame-size 2048
+		}
+
+		// Sound hardware for guests on the pseudo-kernel: a sound bus with
+		// an AWACS chip on it, in the form Apple's own fix-up of older
+		// machines' trees leaves them. Mac OS 9.1 and later play through
+		// the chip's registers (newworld/awacs_dbdma.cpp); without these
+		// nodes their built-in output is a device that plays nothing.
+		if (AwacsDbdmaStart()) {
+			SheepRegEntryID davbus;
+			if (!RegistryCStrEntryCreate(device_tree.addr(), "davbus", davbus.addr())) {
+				RegistryPropertyCreateStr(davbus.addr(), "device_type", "soundbus");
+				RegistryPropertyCreateStr(davbus.addr(), "compatible", "davbus");
+				SheepArray<4 * AWACS_ADDRESSES> address;
+				for (int i = 0; i < AWACS_ADDRESSES; i++)
+					WriteMacInt32(address.addr() + 4 * i, AwacsDbdmaAddress(i));
+				RegistryPropertyCreate(davbus.addr(), "AAPL,address", address.addr(), 4 * AWACS_ADDRESSES);
+				SheepArray<8 * AWACS_INTERRUPTS> ist;
+				for (int i = 0; i < AWACS_INTERRUPTS; i++) {
+					WriteMacInt32(ist.addr() + 8 * i, AwacsDbdmaInterruptSet());
+					WriteMacInt32(ist.addr() + 8 * i + 4, AwacsDbdmaInterruptMember(i));
+				}
+				RegistryPropertyCreate(davbus.addr(), "driver-ist", ist.addr(), 8 * AWACS_INTERRUPTS);
+				SheepRegEntryID sound;
+				if (!RegistryCStrEntryCreate(davbus.addr(), "sound", sound.addr())) {
+					RegistryPropertyCreateStr(sound.addr(), "device_type", "soundchip");
+					RegistryPropertyCreateStr(sound.addr(), "compatible", "awacs");
+
+					// What is connected to the chip, as Open Firmware
+					// describes it on a NewWorld machine: one output,
+					// the internal speaker, and nothing to detect.
+					// Without this the port handler has no port to set
+					// a volume on, and the system volume stays at 0.
+					// The numbers are resource ids in Apple's extension
+					// (the speaker's icon and name); device-id 5 is none
+					// of the machines its code treats specially.
+					static const struct { const char *name; uint32 value; } numbers[] = {
+						{"#-detects", 0}, {"#-inputs", 0}, {"#-features", 0}, {"#-outputs", 1},
+						{"device-id", 5}, {"object-model-version", 1}, {"vendor-id", 0x106b}
+					};
+					SheepVar32 number;
+					for (size_t i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++) {
+						number.set_value(numbers[i].value);
+						RegistryPropertyCreate(sound.addr(), numbers[i].name, number.addr(), 4);
+					}
+					static const char objects[] =
+						"output device-mask 0 device-match 0 icon-id -16563 index 0 name-id -20525"
+						" port-connection 2 port-type 0x6973706B model OutputPort\0";
+					SheepArray<sizeof(objects)> objects_var;
+					Host2Mac_memcpy(objects_var.addr(), objects, sizeof(objects));
+					RegistryPropertyCreate(sound.addr(), "sound-objects", objects_var.addr(), sizeof(objects));
+				}
+			}
 		}
 	}
 	D(bug("done.\n"));

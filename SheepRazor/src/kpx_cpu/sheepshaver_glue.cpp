@@ -35,6 +35,7 @@
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "thunks.h"
 #include "pseudo_kernel.h"
+#include "awacs_dbdma.h"
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -3134,6 +3135,9 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		break;
 	case NATIVE_ETHER_IRQ:
 		EtherIRQ();
+		break;
+	case NATIVE_AWACS_IRQ:
+		AwacsDbdmaInterrupt();
 		break;
 	case NATIVE_ETHER_INIT:
 		gpr(3) = InitStreamModule((void *)gpr(3));

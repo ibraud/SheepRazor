@@ -1795,6 +1795,29 @@ static bool patch_68k_pk(void)
 	if (base > 0 && base < ROM_SIZE - sizeof(sleep_dat) && !memcmp(ROMBaseHost + base, sleep_dat, sizeof(sleep_dat)))
 		*lp = htonl(POWER_PATCH_SPACE);
 
+	// _MemoryDispatch ($A05C) refuses every address from the logical RAM
+	// size up (-50), and our RAM begins there, at 0x10000000. A driver
+	// that locks a buffer for DMA and asks where it is then gives up:
+	// Apple's sound bus plug-in does, for one (newworld/awacs_dbdma.cpp).
+	// Nothing here is paged, so holding and locking answer noErr, and
+	// GetPhysical loses its range test: the pseudo-kernel's VMDispatch
+	// already says a logical address is its physical one.
+	lp = (uint32 *)(ROMBaseHost + trap_image + 0x1000 + 4 * 0x5c);
+	base = ntohl(*lp);
+	static const uint8 mem_dispatch_dat[] = {0x60, 0x16, 0x00, 0x2e, 0x00, 0x3e, 0x00, 0x4e, 0x00, 0x7e, 0x00, 0xce, 0x01, 0x2e};
+	static const uint8 get_physical_dat[] = {0xb4, 0xb8, 0x1e, 0xf4, 0x62, 0x40};
+	if (base > 0 && base < ROM_SIZE - 0x400 && !memcmp(ROMBaseHost + base, mem_dispatch_dat, sizeof(mem_dispatch_dat))) {
+		D(bug("mem_dispatch %08lx\n", base));
+		wp = (uint16 *)(ROMBaseHost + base + 2);
+		const uint16 no_err = wp[0];		// HoldMemory: moveq #0,d0; rts
+		wp[1] = wp[2] = wp[3] = wp[4] = wp[10] = no_err;	// Unhold, Lock, Unlock, LockContiguous, LockMemoryForOutput
+		uint32 loc = find_rom_data(base + 0x12e, base + 0x180, get_physical_dat, sizeof(get_physical_dat));
+		if (loc) {
+			wp = (uint16 *)(ROMBaseHost + loc + 4);
+			*wp = htons(M68K_NOP);			// bhi (paramErr)
+		}
+	}
+
 	// vCheckLoad, so that rsrc_patches.cpp sees the resources the system
 	// loads, as patch_68k does. Without it the System's 'boot' 3 calls
 	// through the vector table at $205c, which no NewWorld ROM installs
