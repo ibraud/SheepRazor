@@ -517,7 +517,7 @@ and what each has left.
   cross-builds for Windows).
 - #7 newworld (9.1–9.2.2 to the Finder): the 25 s question mark is now about 2.5 s
   (the search timeout is 1 s); 2 boots in 10 still stall (the guest idle in the
-  pseudo-kernel wait); programs, sound, network, seamless mode on 9.x.
+  pseudo-kernel wait); programs, sound input, network, seamless mode on 9.x.
 - #8 hardcursor: window mode on the merged build, Retina, a second display.
 - #9 macos86 (8.6 guests, GLU, early swaps): main merged in on
   2026-12-11. Left: Linux, Windows, seamless mode on 8.6, the hands-on
@@ -1176,6 +1176,24 @@ The disk images, results and test scripts are outside the repository.
   save found nothing and the restore never ran. `patch_finder_row_bytes` now puts all three right, as
   it does the stride on 9.0.4. Checked on copies: 20 of 20 stuck before, 0 of 20 after. Open: the
   owning file of that routine is not identified; 9.0.4's copy of it was not checked for the same words.
+- 2026-12-20, sound on 9.2.2 (branch newworld-awacs-dbdma): 9.1 and later play through Apple's own
+  output component ('sdev' awgc), which never calls our 68k one. It drives an AWACS chip and a DBDMA
+  channel through its plug-ins (GCAwacsPlugin, DAVAudioPlugin), found from a "davbus" and a "sound"
+  node. `newworld/awacs_dbdma.cpp` now is that hardware: registers as plain memory in the mac-io area
+  (chip 0xf3014000, DMA out 0xf3008800, in 0xf3008900), an engine thread that polls the channel's
+  control register, runs the plug-in's command list at the chip's rate by the host clock and mixes
+  the samples into the SDL 3 output, and an interrupt set of our own whose handler the level 1
+  interrupt calls. Also needed: `_MemoryDispatch` on the pseudo-kernel (it refused to lock or
+  translate RAM at 0x10000000), and "sound-objects" with one output port on the sound node, without
+  which the port handler keeps the system volume at 0. Checked on a copy: Output lists Built-in,
+  Main Volume and Mute reach the chip, Alerts > Play gives 47104 bytes in 0.27 s and the Speakers
+  test 6.29 s of samples in 6.29 s, with no late interrupt and no gap in SDL's output (taken with
+  its disk driver); jit true plays too; Restart starts it again. With `nosound true` the nodes are
+  left out; 9.0.4 boots as before. The `_MemoryDispatch` patch is on every pseudo-kernel boot. Open:
+  sound input; the Output tab says "No settings for this device"; chip register writes under 1 ms
+  apart are missed (the port handler's are 10 ms apart); SDL 2 and other audio back ends have no
+  host side, so there the nodes are left out; not built on Linux or Windows; the start-up stall
+  (4 of 18 boots with sound, 1 of 7 without, the same picture) is no rarer.
 
 Goal: boot Mac OS 9.1 to 9.2.2 from the NewWorld "Mac OS ROM" file,
 with a host PseudoKernel (PK) in place of the ROM's NanoKernel, as

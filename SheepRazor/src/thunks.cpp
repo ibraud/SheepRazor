@@ -102,6 +102,7 @@ uint32 NativeOpcode(int selector)
 	case NATIVE_RAVE:
 	case NATIVE_OPENGL:
 	case NATIVE_GAMEPAD:
+	case NATIVE_AWACS_IRQ:
 		opcode = POWERPC_NATIVE_OP(1, selector);
 		break;
 	default:

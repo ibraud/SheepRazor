@@ -73,6 +73,7 @@ enum {
   NATIVE_PK_CALL,				// NewWorld pseudo-kernel trap (newworld/pseudo_kernel.cpp)
   NATIVE_GAMEPAD,
   NATIVE_ICON_DEPTH,
+  NATIVE_AWACS_IRQ,				// a DMA interrupt of the NewWorld sound hardware (newworld/awacs_dbdma.cpp)
   NATIVE_OP_MAX
 };
 

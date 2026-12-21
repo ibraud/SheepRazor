@@ -49,6 +49,7 @@
 #include "thunks.h"
 #include "seamless.h"
 #include "pseudo_kernel.h"
+#include "awacs_dbdma.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -424,7 +425,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 				}
 				if (IrqPending() & INTFLAG_AUDIO) {
 					IrqAcknowledge(INTFLAG_AUDIO);
-					AudioInterrupt();
+					if (AwacsDbdmaIrqPending())
+						ExecuteNative(NATIVE_AWACS_IRQ);	// the NewWorld machine's sound hardware
+					else
+						AudioInterrupt();
 				}
 				if (IrqPending() & INTFLAG_ADB) {
 					IrqAcknowledge(INTFLAG_ADB);
