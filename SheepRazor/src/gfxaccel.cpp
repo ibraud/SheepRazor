@@ -2,6 +2,7 @@
  *  gfxaccel.cpp - Generic Native QuickDraw acceleration
  *
  *  SheepShaver (C) 1997-2008 Marc Hellwig and Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -61,119 +62,6 @@ static inline void NQD_set_dirty_area(uint32 p)
 		int16 w  = (int16)ReadMacInt16(p + acclDestRect + 6) - (int16)ReadMacInt16(p + acclDestRect + 2);
 		int16 h = (int16)ReadMacInt16(p + acclDestRect + 4) - (int16)ReadMacInt16(p + acclDestRect + 0);
 		video_set_dirty_area(x, y, w, h);
-	}
-}
-
-
-/*
- *	Rectangle inversion
- */
-
-template< int bpp >
-static inline void do_invrect(uint8 *dest, uint32 length)
-{
-#define INVERT_1(PTR, OFS) ((uint8  *)(PTR))[OFS] = ~((uint8  *)(PTR))[OFS]
-#define INVERT_2(PTR, OFS) ((uint16 *)(PTR))[OFS] = ~((uint16 *)(PTR))[OFS]
-#define INVERT_4(PTR, OFS) ((uint32 *)(PTR))[OFS] = ~((uint32 *)(PTR))[OFS]
-#define INVERT_8(PTR, OFS) ((uint64 *)(PTR))[OFS] = ~((uint64 *)(PTR))[OFS]
-
-#ifndef UNALIGNED_PROFITABLE
-	// Align on 16-bit boundaries
-	if (bpp < 16 && (((uintptr)dest) & 1)) {
-		INVERT_1(dest, 0);
-		dest += 1; length -= 1;
-	}
-
-	// Align on 32-bit boundaries
-	if (bpp < 32 && (((uintptr)dest) & 2) && length >= 2) {
-		INVERT_2(dest, 0);
-		dest += 2; length -= 2;
-	}
-#endif
-
-	// Invert 8-byte words
-	if (length >= 8) {
-		const int r = (length / 8) % 8;
-		dest += r * 8;
-
-		int n = ((length / 8) + 7) / 8;
-		switch (r) {
-		case 0: do {
-				dest += 64;
-				INVERT_8(dest, -8);
-		case 7: INVERT_8(dest, -7);
-		case 6: INVERT_8(dest, -6);
-		case 5: INVERT_8(dest, -5);
-		case 4: INVERT_8(dest, -4);
-		case 3: INVERT_8(dest, -3);
-		case 2: INVERT_8(dest, -2);
-		case 1: INVERT_8(dest, -1);
-				} while (--n > 0);
-		}
-	}
-
-	// 32-bit cell to invert?
-	if (length & 4) {
-		INVERT_4(dest, 0);
-		if (bpp <= 16)
-			dest += 4;
-	}
-
-	// 16-bit cell to invert?
-	if (bpp <= 16 && (length & 2)) {
-		INVERT_2(dest, 0);
-		if (bpp <= 8)
-			dest += 2;
-	}
-
-	// 8-bit cell to invert?
-	if (bpp <= 8 && (length & 1))
-		INVERT_1(dest, 0);
-
-#undef INVERT_1
-#undef INVERT_2
-#undef INVERT_4
-#undef INVERT_8
-}
-
-void NQD_invrect(uint32 p)
-{
-	D(bug("accl_invrect %08x\n", p));
-
-	// Get inversion parameters
-	int16 dest_X = (int16)ReadMacInt16(p + acclDestRect + 2) - (int16)ReadMacInt16(p + acclDestBoundsRect + 2);
-	int16 dest_Y = (int16)ReadMacInt16(p + acclDestRect + 0) - (int16)ReadMacInt16(p + acclDestBoundsRect + 0);
-	int16 width  = (int16)ReadMacInt16(p + acclDestRect + 6) - (int16)ReadMacInt16(p + acclDestRect + 2);
-	int16 height = (int16)ReadMacInt16(p + acclDestRect + 4) - (int16)ReadMacInt16(p + acclDestRect + 0);
-	D(bug(" dest X %d, dest Y %d\n", dest_X, dest_Y));
-	D(bug(" width %d, height %d, bytes_per_row %d\n", width, height, (int32)ReadMacInt32(p + acclDestRowBytes)));
-
-	//!!?? pen_mode == 14
-
-	// And perform the inversion
-	const int bpp = bytes_per_pixel(ReadMacInt32(p + acclDestPixelSize));
-	const int dest_row_bytes = (int32)ReadMacInt32(p + acclDestRowBytes);
-	uint8 *dest = Mac2HostAddr(ReadMacInt32(p + acclDestBaseAddr) + (dest_Y * dest_row_bytes) + (dest_X * bpp));
-	width *= bpp;
-	switch (bpp) {
-	case 1:
-		for (int i = 0; i < height; i++) {
-			do_invrect<8>(dest, width);
-			dest += dest_row_bytes;
-		}
-		break;
-	case 2:
-		for (int i = 0; i < height; i++) {
-			do_invrect<16>(dest, width);
-			dest += dest_row_bytes;
-		}
-		break;
-	case 4:
-		for (int i = 0; i < height; i++) {
-			do_invrect<32>(dest, width);
-			dest += dest_row_bytes;
-		}
-		break;
 	}
 }
 
@@ -315,6 +203,164 @@ bool NQD_fillrect_hook(uint32 p)
 
 
 /*
+ *  The transfer modes drawn here besides srcCopy, for a source and a
+ *  destination of one depth: the Boolean modes and transparent. Native
+ *  QuickDraw calls a routine for every pixel of these.
+ *
+ *  What each gives was read from QuickDraw's own results on random pixels
+ *  (Mac OS 9.0.4). With direct pixels (16 and 32 bits) the modes work on the
+ *  colour bits as if black were 1, and the bits above the colour (the top
+ *  bit of 16, the top byte of 32) are not inverted: with M the colour bits,
+ *    srcOr S & D, srcXor S ^ D ^ M, srcBic (S ^ M) | D, notSrcCopy S ^ M,
+ *    notSrcOr (S ^ M) & D, notSrcXor S ^ D, notSrcBic S | D.
+ *  With 8-bit pixels they work on the pixel values:
+ *    srcOr S | D, srcXor S ^ D, srcBic ~S & D, notSrcOr ~S | D,
+ *    notSrcXor ~(S ^ D), notSrcBic S & D;
+ *  notSrcCopy is left to QuickDraw, which does not simply invert the value.
+ *  Transparent copies the source pixels that differ from the background
+ *  pixel, compared whole.
+ *
+ *  Pixels are loaded and stored as they lie in guest memory: the operations
+ *  are bitwise, or compare whole pixels, so the byte order does not matter,
+ *  and K is given in guest order.
+ */
+
+template< class T > static inline T nqd_get(const uint8 *p) { T v; memcpy(&v, p, sizeof(T)); return v; }
+template< class T > static inline void nqd_put(uint8 *p, T v) { memcpy(p, &v, sizeof(T)); }
+
+// One row, from the left, a pixel at a time: where the source and the
+// destination share a row the hook has checked that this order is right
+#define NQD_ROW(NAME, EXPR) \
+template< class T > static void NAME(uint8 *dst, const uint8 *src, int n, T k) \
+{ \
+	for (int i = 0; i < n; i++, src += sizeof(T), dst += sizeof(T)) { \
+		const T s = nqd_get<T>(src), d = nqd_get<T>(dst); \
+		(void)d; (void)k; \
+		nqd_put<T>(dst, (T)(EXPR)); \
+	} \
+}
+NQD_ROW(nqd_row_and, s & d)
+NQD_ROW(nqd_row_or, s | d)
+NQD_ROW(nqd_row_xor, s ^ d)
+NQD_ROW(nqd_row_xor_k, s ^ d ^ k)
+NQD_ROW(nqd_row_not, s ^ k)
+NQD_ROW(nqd_row_not_or, (s ^ k) | d)
+NQD_ROW(nqd_row_not_and, (s ^ k) & d)
+NQD_ROW(nqd_row_transparent, s == k ? d : s)
+#undef NQD_ROW
+
+enum {
+	NQD_MODE_TRANSPARENT = 36
+};
+
+// The row routine for a mode, or NULL when the mode is left to QuickDraw
+template< class T > static void (*nqd_row_proc(int mode, bool indexed))(uint8 *, const uint8 *, int, T)
+{
+	if (mode == NQD_MODE_TRANSPARENT)
+		return nqd_row_transparent<T>;
+	if (indexed) {
+		switch (mode) {
+		case 1: return nqd_row_or<T>;
+		case 2: return nqd_row_xor<T>;
+		case 3: return nqd_row_not_and<T>;
+		case 5: return nqd_row_not_or<T>;
+		case 6: return nqd_row_xor_k<T>;
+		case 7: return nqd_row_and<T>;
+		}
+		return NULL;
+	}
+	switch (mode) {
+	case 1: return nqd_row_and<T>;
+	case 2: return nqd_row_xor_k<T>;
+	case 3: return nqd_row_not_or<T>;
+	case 4: return nqd_row_not<T>;
+	case 5: return nqd_row_not_and<T>;
+	case 6: return nqd_row_xor<T>;
+	case 7: return nqd_row_or<T>;
+	}
+	return NULL;
+}
+
+// The constant a mode's row routine takes: the background pixel for
+// transparent, else the bits to invert, both as they lie in guest memory
+template< class T > static T nqd_row_const(uint32 p, int mode)
+{
+	if (mode == NQD_MODE_TRANSPARENT)
+		return nqd_get<T>(Mac2HostAddr(p + acclBackPen));	// the pen holds the pixel, repeated to 32 bits
+	static const uint8 colour_bits[4][4] = { { 0xff }, { 0x7f, 0xff }, { 0 }, { 0x00, 0xff, 0xff, 0xff } };
+	return nqd_get<T>(colour_bits[sizeof(T) - 1]);
+}
+
+template< class T > static void nqd_blit_rows(uint32 p, int mode, uint8 *src, uint8 *dst, int src_step, int dst_step, int width, int height)
+{
+	void (*row)(uint8 *, const uint8 *, int, T) = nqd_row_proc<T>(mode, sizeof(T) == 1);
+	const T k = nqd_row_const<T>(p, mode);
+	for (int i = 0; i < height; i++) {
+		row(dst, src, width, k);
+		src += src_step;
+		dst += dst_step;
+	}
+}
+
+// Can NQD_bitblt draw this mode at this depth? (Not srcCopy, which the hook takes first)
+static bool nqd_blit_mode_ok(uint32 p, int mode, int depth)
+{
+	switch (depth) {
+	case 8: {
+		if (nqd_row_proc<uint8>(mode, true) == NULL)
+			return false;
+		// Pixel values mean the same in both pixel maps only with one colour table
+		const uint32 src_table = ReadMacInt32(p + acclSrcPMTable), dest_table = ReadMacInt32(p + acclDestPMTable);
+		if (src_table == dest_table)
+			return true;
+		if (src_table == 0 || dest_table == 0)
+			return false;
+		const uint32 src_ctab = ReadMacInt32(src_table), dest_ctab = ReadMacInt32(dest_table);
+		return src_ctab != 0 && dest_ctab != 0 && ReadMacInt32(src_ctab) == ReadMacInt32(dest_ctab);	// ctSeed
+	}
+	case 16:
+		return nqd_row_proc<uint16>(mode, false) != NULL;
+	case 32:
+		return nqd_row_proc<uint32>(mode, false) != NULL;
+	}
+	return false;
+}
+
+/*
+ *  Rectangle inversion: of the colour bits only, as QuickDraw does it. (The
+ *  bits above the colour used to be inverted as well.)
+ */
+
+void NQD_invrect(uint32 p)
+{
+	D(bug("accl_invrect %08x\n", p));
+
+	// Get inversion parameters
+	int16 dest_X = (int16)ReadMacInt16(p + acclDestRect + 2) - (int16)ReadMacInt16(p + acclDestBoundsRect + 2);
+	int16 dest_Y = (int16)ReadMacInt16(p + acclDestRect + 0) - (int16)ReadMacInt16(p + acclDestBoundsRect + 0);
+	int16 width  = (int16)ReadMacInt16(p + acclDestRect + 6) - (int16)ReadMacInt16(p + acclDestRect + 2);
+	int16 height = (int16)ReadMacInt16(p + acclDestRect + 4) - (int16)ReadMacInt16(p + acclDestRect + 0);
+	D(bug(" dest X %d, dest Y %d\n", dest_X, dest_Y));
+	D(bug(" width %d, height %d, bytes_per_row %d\n", width, height, (int32)ReadMacInt32(p + acclDestRowBytes)));
+
+	//!!?? pen_mode == 14
+
+	// And perform the inversion
+	const int bpp = bytes_per_pixel(ReadMacInt32(p + acclDestPixelSize));
+	const int dest_row_bytes = (int32)ReadMacInt32(p + acclDestRowBytes);
+	uint8 *dest = Mac2HostAddr(ReadMacInt32(p + acclDestBaseAddr) + (dest_Y * dest_row_bytes) + (dest_X * bpp));
+	for (int i = 0; i < height; i++) {
+		switch (bpp) {
+		case 1: nqd_row_not<uint8>(dest, dest, width, nqd_row_const<uint8>(p, 4)); break;
+		case 2: nqd_row_not<uint16>(dest, dest, width, nqd_row_const<uint16>(p, 4)); break;
+		case 4: nqd_row_not<uint32>(dest, dest, width, nqd_row_const<uint32>(p, 4)); break;
+		}
+		dest += dest_row_bytes;
+	}
+}
+
+
+/*
  *	Isomorphic rectangle blitting
  */
 
@@ -333,30 +379,29 @@ void NQD_bitblt(uint32 p)
 	D(bug(" src X %d, src Y %d, dest X %d, dest Y %d\n", src_X, src_Y, dest_X, dest_Y));
 	D(bug(" width %d, height %d\n", width, height));
 
-	// And perform the blit
+	// And perform the blit: from the top with positive row bytes, else from the bottom
 	const int bpp = bytes_per_pixel(ReadMacInt32(p + acclSrcPixelSize));
-	width *= bpp;
-	if ((int32)ReadMacInt32(p + acclSrcRowBytes) > 0) {
-		const int src_row_bytes = (int32)ReadMacInt32(p + acclSrcRowBytes);
-		const int dst_row_bytes = (int32)ReadMacInt32(p + acclDestRowBytes);
-		uint8 *src = Mac2HostAddr(ReadMacInt32(p + acclSrcBaseAddr) + (src_Y * src_row_bytes) + (src_X * bpp));
-		uint8 *dst = Mac2HostAddr(ReadMacInt32(p + acclDestBaseAddr) + (dest_Y * dst_row_bytes) + (dest_X * bpp));
-		for (int i = 0; i < height; i++) {
-			memmove(dst, src, width);
-			src += src_row_bytes;
-			dst += dst_row_bytes;
+	const int mode = ReadMacInt32(p + acclTransferMode);
+	const bool down = (int32)ReadMacInt32(p + acclSrcRowBytes) > 0;
+	const int src_row_bytes = down ? (int32)ReadMacInt32(p + acclSrcRowBytes) : -(int32)ReadMacInt32(p + acclSrcRowBytes);
+	const int dst_row_bytes = down ? (int32)ReadMacInt32(p + acclDestRowBytes) : -(int32)ReadMacInt32(p + acclDestRowBytes);
+	const int first_src_Y = down ? src_Y : src_Y + height - 1, first_dest_Y = down ? dest_Y : dest_Y + height - 1;
+	uint8 *src = Mac2HostAddr(ReadMacInt32(p + acclSrcBaseAddr) + (first_src_Y * src_row_bytes) + (src_X * bpp));
+	uint8 *dst = Mac2HostAddr(ReadMacInt32(p + acclDestBaseAddr) + (first_dest_Y * dst_row_bytes) + (dest_X * bpp));
+	const int src_step = down ? src_row_bytes : -src_row_bytes, dst_step = down ? dst_row_bytes : -dst_row_bytes;
+	if (mode != 0) {
+		switch (bpp) {
+		case 1: nqd_blit_rows<uint8>(p, mode, src, dst, src_step, dst_step, width, height); break;
+		case 2: nqd_blit_rows<uint16>(p, mode, src, dst, src_step, dst_step, width, height); break;
+		case 4: nqd_blit_rows<uint32>(p, mode, src, dst, src_step, dst_step, width, height); break;
 		}
+		return;
 	}
-	else {
-		const int src_row_bytes = -(int32)ReadMacInt32(p + acclSrcRowBytes);
-		const int dst_row_bytes = -(int32)ReadMacInt32(p + acclDestRowBytes);
-		uint8 *src = Mac2HostAddr(ReadMacInt32(p + acclSrcBaseAddr) + ((src_Y + height - 1) * src_row_bytes) + (src_X * bpp));
-		uint8 *dst = Mac2HostAddr(ReadMacInt32(p + acclDestBaseAddr) + ((dest_Y + height - 1) * dst_row_bytes) + (dest_X * bpp));
-		for (int i = height - 1; i >= 0; i--) {
-			memmove(dst, src, width);
-			src -= src_row_bytes;
-			dst -= dst_row_bytes;
-		}
+	width *= bpp;
+	for (int i = 0; i < height; i++) {
+		memmove(dst, src, width);
+		src += src_step;
+		dst += dst_step;
 	}
 }
 
@@ -392,7 +437,8 @@ bool NQD_bitblt_hook(uint32 p)
 		ReadMacInt32(p + acclSrcPixelSize) >= 8 &&
 		ReadMacInt32(p + acclSrcPixelSize) == ReadMacInt32(p + acclDestPixelSize) &&
 		(int32)(ReadMacInt32(p + acclSrcRowBytes) ^ ReadMacInt32(p + acclDestRowBytes)) >= 0 &&	// same sign?
-		ReadMacInt32(p + acclTransferMode) == 0 &&												// srcCopy?
+		(ReadMacInt32(p + acclTransferMode) == 0 ||												// srcCopy, or a mode drawn here?
+		 nqd_blit_mode_ok(p, ReadMacInt32(p + acclTransferMode), ReadMacInt32(p + acclSrcPixelSize))) &&
 		(int32)ReadMacInt32(p + 0x15c) > 0) {
 
 		// Yes, set function pointer

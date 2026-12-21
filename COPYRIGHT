@@ -144,6 +144,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/Windows/user_strings_windows.cpp
   SheepRazor/src/Windows/SheepShaver.ico  (new art)
   SheepRazor/src/emul_op.cpp
+  SheepRazor/src/gfxaccel.cpp
   SheepRazor/src/include/cpu_emulation.h
   SheepRazor/src/include/emul_op.h
   SheepRazor/src/include/main.h

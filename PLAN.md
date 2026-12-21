@@ -417,6 +417,8 @@ On main at 83c63796. Dates are those of the merge or commit.
   gave wrong results. Each now builds its result first, as PocketShaver's
   commit `dee0bc7b` (Sierra Burkhart) does. `SS_ALTIVEC_SELFTEST=1` checks
   62 cases with vD aliased to each source.
+- 2026-12-21 (newworld-perf-nqd): `gfxaccel` also draws same-depth copies
+  in the Boolean modes and transparent; `tools/qd` checks it against QuickDraw.
 
 ## Open faults
 
