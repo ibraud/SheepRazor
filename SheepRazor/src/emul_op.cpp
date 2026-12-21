@@ -357,6 +357,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 
 		case OP_RESET:				// Early in MacOS reset
 			D(bug("*** RESET ***\n"));
+			// The pseudo-kernel's ROMs get here at power-on too, with
+			// nothing to reset; only a guest restart goes on
+			if (PkActive() && !PkGuestReset())
+				break;
 			seamless::GuestReset();
 			tick_inhibit = true;
 			CDROMRemount(); // for System 7.x
@@ -366,7 +370,8 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			ether_reset();
 			AudioReset();
 #ifdef USE_SDL_AUDIO
-			PlayStartupSound();
+			if (!PkActive())		// those ROMs start without it
+				PlayStartupSound();
 #endif
 			// Enable DR emulator (disabled for now)
 			if (PrefsFindBool("jit68k") && 0) {

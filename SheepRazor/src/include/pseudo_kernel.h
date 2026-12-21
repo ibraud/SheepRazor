@@ -53,6 +53,13 @@ extern bool PkPatchROM(void);
 // and fills in its registers
 extern uint32 PkStart(powerpc_registers *r);
 
+// From EMUL_OP_RESET, in the ROM's 68k reset code. False at power-on, when
+// there is nothing to do. True when the guest restarts (the ROM jumped to
+// its reset code again): the MP objects and tasks, the pending interrupts
+// and the 60 Hz task's hold are then cleared, as PkStart left them, and
+// the caller resets the devices.
+extern bool PkGuestReset(void);
+
 // The ROM shadow that PkStart maps (read-only use by the JIT's helpers):
 // PkRomShadowSize is 0 until it is mapped
 extern uint32 PkRomShadowBase, PkRomShadowSize;

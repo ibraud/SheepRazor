@@ -1893,6 +1893,34 @@ void PkKick(void)
 	pk_sleeper.kick();
 }
 
+/*
+ *  A guest restart. The Shutdown Manager ends with "jmp ROMBase+0xa", the
+ *  same 68k reset code that runs at power-on, and the emulator's context
+ *  goes on as it is: the kernel records stay. What the boot must not find
+ *  again is ours: MP tasks that would run code the boot has overwritten,
+ *  their queues, timers and waits, and interrupts posted for the system
+ *  that ended.
+ */
+
+static bool pk_powered_on = false;				// the reset code has run once
+
+bool PkGuestReset(void)
+{
+	if (!pk_powered_on) {
+		pk_powered_on = true;
+		return false;
+	}
+	fprintf(stderr, "NewWorld: the guest restarts\n");
+	pk_log("guest restart: %u objects, %u tasks, task %08x, context %s\n", (unsigned)pk_objs.size(),
+		(unsigned)pk_tasks.size(), pk_cur, pk_alt_ctx ? "alternate" : "emulator");
+	mp_reset();
+	ClearInterruptFlag(InterruptFlags);
+	pk_irq_pending = 0;
+	WriteMacInt16(ReadMacInt32(PK_KDP + 0x67c), 0);		// no interrupt level posted
+	pk_tick_due = 0;									// TimerReset() drops the 60 Hz task
+	return true;
+}
+
 // PK_STATS=1: every 5 seconds, a line on standard error with what blue's
 // waits did since the last one, and a check that nothing waits on an
 // object that has something for it (a missed wake).

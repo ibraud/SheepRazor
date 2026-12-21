@@ -1150,6 +1150,13 @@ The disk images, results and test scripts are outside the repository.
   EMUL_RETURN as `patch_68k` does, Shut Down exits and Restart boots again.
   The 0x13 call's meaning is not known. Not checked: the exit status, and
   the disk after a Shut Down.
+- 2026-12-20, Restart on 9.2.2 (branch newworld-restart-reset): it still
+  halted in VMDispatch 0x13. The ROM's restart ends in a jump to its 68k
+  reset code and never calls PowerOff. `patch_68k_pk` now ends the routine
+  that made the 0x13 calls and puts EMUL_OP_RESET in the reset code: on a
+  restart it clears the pseudo-kernel's MP state and pending interrupts
+  (`PkGuestReset`) and runs the classic reset list. RAM and the kernel
+  records are kept. Checked in window mode only; 9.1 and 9.2.1 not tried.
 - 2026-12-20, window sizes (branch newworld-window-sizes): window mode
   offers the standard sizes that fit on the display, and the display's own
   size, in the guest's Monitors panel (`windowsizes`, on by default; off

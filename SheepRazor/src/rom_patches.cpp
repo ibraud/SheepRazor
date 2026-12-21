@@ -1542,7 +1542,7 @@ static bool patch_68k_pk(void)
 	if ((base = find_rom_data(0xb0, 0x120, reset_dat, sizeof(reset_dat))) == 0) return false;
 	D(bug("reset %08lx\n", base));
 	wp = (uint16 *)(ROMBaseHost + base);
-	*wp = htons(M68K_NOP);
+	*wp = htons(M68K_EMUL_OP_RESET);	// nothing at power-on; a restart resets the host side (PkGuestReset)
 
 	// UniversalInfo: the machine's own record, linked to our AddrMap
 	base = 0;
@@ -1643,10 +1643,24 @@ static bool patch_68k_pk(void)
 	for (int i = 0; i < 7; i++)
 		*wp++ = htons(M68K_NOP);
 
+	// Don't call the FE0A opcode in the Shutdown Manager, as patch_68k: the
+	// routine a restart calls with 'SamB' and 'WLSC' to mark RAM as kept
+	// asks VMDispatch 0x13 for each page, which the pseudo-kernel does not
+	// have (it halted there). The restart then goes on to the ROM's own
+	// "jmp ROMBase+0xa", the 68k reset code, where EMUL_OP_RESET above
+	// resets the host side. (0x2c76e in 9.2.2; patch_68k looks from 0x30000)
+	static const uint8 shutdown_dat[] = {0x40, 0xe7, 0x00, 0x7c, 0x07, 0x00, 0x48, 0xe7, 0x3f, 0x00, 0x2c, 0x00, 0x2e, 0x01};
+	if ((base = find_rom_data(0x20000, 0x40000, shutdown_dat, sizeof(shutdown_dat))) != 0
+	 && ntohs(*(uint16 *)(ROMBaseHost + base - 2)) == M68K_RTS) {	// the routine starts here
+		D(bug("shutdown %08lx\n", base));
+		wp = (uint16 *)(ROMBaseHost + base);
+		*wp = htons(M68K_RTS);
+	}
+
 	// PowerOff() ends the emulator, as patch_68k does. Without it, Shut Down
 	// ran the ROM's own power-off, Egret answered noErr, and the Finder showed
-	// "error type 10" and waited. Restart, which halted in KCall 3 (VMDispatch
-	// 0x13) without it, boots again with it; the path between is not traced.
+	// "error type 10" and waited. Only Shut Down gets here: a restart never
+	// calls PowerOff.
 	wp = (uint16 *)(ROMBaseHost + find_rom_trap(0xa05b));	// PowerOff()
 	*wp = htons(M68K_EMUL_RETURN);
 
