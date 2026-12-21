@@ -28,6 +28,72 @@
 #define DEBUG 0
 #include "debug.h"
 
+#include <chrono>
+#include <map>
+
+/*
+ *  SS_NQD_STATS=1: every 5 seconds, on standard error, what QuickDraw asked
+ *  of the hooks: for each operation, transfer mode and depth, the calls and
+ *  the pixels of their destination rectangles, drawn here ("native") or left
+ *  to QuickDraw ("guest"), and the time spent drawing here.
+ *
+ *  Operations, as the hooks' codes: 0 a copy between pixel maps of one
+ *  depth, 1 the same through a mask (a clip that is not a rectangle),
+ *  2 a rectangle fill, 3 a fill through a mask, 4 a copy that changes depth
+ *  or size, 5 lines and other small pieces, 6 other fills (ovals), 7 unseen.
+ *  "why" gives the tests of the hook that failed: for a copy 1 colourizing
+ *  (fields 0x18, 0x128), 2 field 0x130, 4 right to left (field 0x15c),
+ *  8 row bytes of different signs, 16 a depth below 8 or two depths,
+ *  32 a transfer mode not drawn here; for a fill 1 field 0x284.
+ */
+
+static int nqd_stats_on = -1;
+struct nqd_stat { uint64 calls, pixels; };
+static std::map<uint64, nqd_stat> nqd_stats;
+static std::chrono::steady_clock::duration nqd_native_time;
+static std::chrono::steady_clock::time_point nqd_last_report;
+
+static void nqd_stat_note(uint32 p, int op, bool native, int why)
+{
+	if (nqd_stats_on < 0) {
+		nqd_stats_on = getenv("SS_NQD_STATS") != NULL;
+		nqd_last_report = std::chrono::steady_clock::now();
+	}
+	if (!nqd_stats_on)
+		return;
+	const int w = (int16)ReadMacInt16(p + acclDestRect + 6) - (int16)ReadMacInt16(p + acclDestRect + 2);
+	const int h = (int16)ReadMacInt16(p + acclDestRect + 4) - (int16)ReadMacInt16(p + acclDestRect + 0);
+	const bool to_screen = ReadMacInt32(p + acclDestBaseAddr) == screen_base;
+	const bool copy = op == ACCL_BITBLT || op == ACCL_BLTMASK || op == 4;	// the source fields mean something
+	const bool from_screen = copy && ReadMacInt32(p + acclSrcBaseAddr) == screen_base;
+	const uint64 key = ((uint64)op << 56) | ((uint64)native << 55) | ((uint64)to_screen << 54) | ((uint64)from_screen << 53)
+		| ((uint64)(why & 0xff) << 40) | ((uint64)(ReadMacInt32(p + acclTransferMode) & 0xff) << 32)
+		| ((uint64)(copy ? ReadMacInt32(p + acclSrcPixelSize) & 0xff : 0) << 8) | (ReadMacInt32(p + acclDestPixelSize) & 0xff);
+	nqd_stat &st = nqd_stats[key];
+	st.calls++;
+	st.pixels += (w > 0 && h > 0) ? (uint64)w * h : 0;
+	const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+	if (now - nqd_last_report < std::chrono::seconds(5))
+		return;
+	fprintf(stderr, "nqd-stats: %.1f ms drawing here\n", std::chrono::duration<double, std::milli>(nqd_native_time).count());
+	for (std::map<uint64, nqd_stat>::iterator i = nqd_stats.begin(); i != nqd_stats.end(); ++i) {
+		const uint64 k = i->first;
+		fprintf(stderr, "nqd-stats: op %d %s to %s from %s why %x mode %d depth %d>%d calls %llu pixels %llu\n",
+			(int)(k >> 56), (k >> 55) & 1 ? "native" : "guest", (k >> 54) & 1 ? "screen" : "memory",
+			(k >> 53) & 1 ? "screen" : "memory", (int)((k >> 40) & 0xff), (int)((k >> 32) & 0xff),
+			(int)((k >> 8) & 0xff), (int)(k & 0xff), (unsigned long long)i->second.calls, (unsigned long long)i->second.pixels);
+	}
+	nqd_stats.clear();
+	nqd_native_time = std::chrono::steady_clock::duration::zero();
+	nqd_last_report = now;
+}
+
+struct nqd_timer {
+	std::chrono::steady_clock::time_point t0;
+	nqd_timer() { if (nqd_stats_on > 0) t0 = std::chrono::steady_clock::now(); }
+	~nqd_timer() { if (nqd_stats_on > 0) nqd_native_time += std::chrono::steady_clock::now() - t0; }
+};
+
 
 /*
  *	Utility functions
@@ -141,6 +207,7 @@ static inline void do_fillrect(uint8 *dest, uint32 color, uint32 length)
 void NQD_fillrect(uint32 p)
 {
 	D(bug("accl_fillrect %08x\n", p));
+	nqd_timer tm;
 
 	// Get filling parameters
 	int16 dest_X = (int16)ReadMacInt16(p + acclDestRect + 2) - (int16)ReadMacInt16(p + acclDestBoundsRect + 2);
@@ -190,14 +257,17 @@ bool NQD_fillrect_hook(uint32 p)
 		if (transfer_mode == 8) {
 			// Fill
 			WriteMacInt32(p + acclDrawProc, NativeTVECT(NATIVE_NQD_FILLRECT));
+			nqd_stat_note(p, ACCL_FILLRECT, true, 0);
 			return true;
 		}
 		else if (transfer_mode == 10) {
 			// Invert
 			WriteMacInt32(p + acclDrawProc, NativeTVECT(NATIVE_NQD_INVRECT));
+			nqd_stat_note(p, ACCL_FILLRECT, true, 0);
 			return true;
 		}
 	}
+	nqd_stat_note(p, ACCL_FILLRECT, false, (ReadMacInt32(p + 0x284) == 0 ? 1 : 0));
 	return false;
 }
 
@@ -334,6 +404,7 @@ static bool nqd_blit_mode_ok(uint32 p, int mode, int depth)
 void NQD_invrect(uint32 p)
 {
 	D(bug("accl_invrect %08x\n", p));
+	nqd_timer tm;
 
 	// Get inversion parameters
 	int16 dest_X = (int16)ReadMacInt16(p + acclDestRect + 2) - (int16)ReadMacInt16(p + acclDestBoundsRect + 2);
@@ -367,6 +438,7 @@ void NQD_invrect(uint32 p)
 void NQD_bitblt(uint32 p)
 {
 	D(bug("accl_bitblt %08x\n", p));
+	nqd_timer tm;
 
 	// Get blitting parameters
 	int16 src_X  = (int16)ReadMacInt16(p + acclSrcRect + 2) - (int16)ReadMacInt16(p + acclSrcBoundsRect + 2);
@@ -443,7 +515,17 @@ bool NQD_bitblt_hook(uint32 p)
 
 		// Yes, set function pointer
 		WriteMacInt32(p + acclDrawProc, NativeTVECT(NATIVE_NQD_BITBLT));
+		nqd_stat_note(p, ACCL_BITBLT, true, 0);
 		return true;
+	}
+	if (nqd_stats_on) {
+		const uint32 depth = ReadMacInt32(p + acclSrcPixelSize), mode = ReadMacInt32(p + acclTransferMode);
+		const bool depth_ok = depth >= 8 && depth == ReadMacInt32(p + acclDestPixelSize);
+		nqd_stat_note(p, ACCL_BITBLT, false,
+			(ReadMacInt32(p + 0x018) + ReadMacInt32(p + 0x128) != 0 ? 1 : 0) | (ReadMacInt32(p + 0x130) != 0 ? 2 : 0) |
+			((int32)ReadMacInt32(p + 0x15c) <= 0 ? 4 : 0) |
+			((int32)(ReadMacInt32(p + acclSrcRowBytes) ^ ReadMacInt32(p + acclDestRowBytes)) < 0 ? 8 : 0) |
+			(depth_ok ? 0 : 16) | (depth_ok && mode != 0 && !nqd_blit_mode_ok(p, mode, depth) ? 32 : 0));
 	}
 	return false;
 }
@@ -454,6 +536,15 @@ bool NQD_unknown_hook(uint32 arg)
 	D(bug("accl_unknown_hook %08x\n", arg));
 	NQD_set_dirty_area(arg);
 
+	return false;
+}
+
+// The hook of an operation that is only watched: OP is its code
+bool NQD_op_hook(uint32 arg, int op)
+{
+	D(bug("accl_op_hook %08x, op %d\n", arg, op));
+	NQD_set_dirty_area(arg);
+	nqd_stat_note(arg, op, false, 0);
 	return false;
 }
 
@@ -498,7 +589,10 @@ void VideoInstallAccel(void)
 			}
 			SheepVar unknown_hook_info(sizeof(accl_hook_info));
 			base = unknown_hook_info.addr();
-			WriteMacInt32(base + 0, NativeTVECT(NATIVE_NQD_UNKNOWN_HOOK));
+			// A hook is not told its operation, so each has a native op of its own
+			static const int hook[8] = { 0, NATIVE_NQD_OP_HOOK_1, 0, NATIVE_NQD_OP_HOOK_3, NATIVE_NQD_OP_HOOK_4,
+				NATIVE_NQD_OP_HOOK_5, NATIVE_NQD_OP_HOOK_6, NATIVE_NQD_OP_HOOK_7 };
+			WriteMacInt32(base + 0, NativeTVECT(hook[op]));
 			WriteMacInt32(base + 4, NativeTVECT(NATIVE_NQD_SYNC_HOOK));
 			WriteMacInt32(base + 8, op);
 			NQDMisc(6, unknown_hook_info.addr());

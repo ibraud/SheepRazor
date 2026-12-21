@@ -662,6 +662,12 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   with `qdread.py --compare`: they must be the same, byte for byte. The
   docstrings give the steps. `mkqdtest.py bench` makes "QD Bench", which
   times the same calls.
+- `SS_NQD_STATS=1`: every 5 seconds, `nqd-stats` lines on standard error:
+  for each operation QuickDraw asked the hooks about, with its transfer
+  mode and depths, the calls and the pixels of their rectangles, drawn in
+  the emulator (`native`) or left to QuickDraw (`guest`), and the time
+  spent drawing in the emulator. The comment at the top of `gfxaccel.cpp`
+  gives the operation codes and the `why` bits.
 
 ### Crashes and hangs
 

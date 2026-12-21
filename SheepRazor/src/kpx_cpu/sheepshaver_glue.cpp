@@ -3193,6 +3193,12 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 	case NATIVE_NQD_UNKNOWN_HOOK:
 		gpr(3) = NQD_unknown_hook(gpr(3));
 		break;
+	case NATIVE_NQD_OP_HOOK_1: gpr(3) = NQD_op_hook(gpr(3), 1); break;
+	case NATIVE_NQD_OP_HOOK_3: gpr(3) = NQD_op_hook(gpr(3), 3); break;
+	case NATIVE_NQD_OP_HOOK_4: gpr(3) = NQD_op_hook(gpr(3), 4); break;
+	case NATIVE_NQD_OP_HOOK_5: gpr(3) = NQD_op_hook(gpr(3), 5); break;
+	case NATIVE_NQD_OP_HOOK_6: gpr(3) = NQD_op_hook(gpr(3), 6); break;
+	case NATIVE_NQD_OP_HOOK_7: gpr(3) = NQD_op_hook(gpr(3), 7); break;
 	case NATIVE_NQD_BITBLT_HOOK:
 		gpr(3) = NQD_bitblt_hook(gpr(3));
 		break;

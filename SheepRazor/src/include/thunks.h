@@ -74,6 +74,12 @@ enum {
   NATIVE_GAMEPAD,
   NATIVE_ICON_DEPTH,
   NATIVE_AWACS_IRQ,				// a DMA interrupt of the NewWorld sound hardware (newworld/awacs_dbdma.cpp)
+  NATIVE_NQD_OP_HOOK_1,			// the Native QuickDraw hooks that only watch, one per operation (gfxaccel.cpp)
+  NATIVE_NQD_OP_HOOK_3,
+  NATIVE_NQD_OP_HOOK_4,
+  NATIVE_NQD_OP_HOOK_5,
+  NATIVE_NQD_OP_HOOK_6,
+  NATIVE_NQD_OP_HOOK_7,
   NATIVE_OP_MAX
 };
 
