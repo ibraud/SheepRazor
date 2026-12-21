@@ -585,12 +585,31 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   - presents and the parts of the texture upload;
   - OpenGL's read-back, and pictures written into the guest frame;
   - the event pump;
-  - in seamless mode, the host window order.
+  - in seamless mode, the host window order, the host windows' pixels
+    (`hostframe`, which with more than one display holds the compare of
+    the other displays) and each host window drawn (`hostwin`).
 
-  It also counts torn compares and pictures never shown, and the page
-  faults per texture upload. PLAN.md, under "Frame presentation", says
+  It also counts torn compares and pictures never shown, the page
+  faults per texture upload, and the bytes of the frame the compares
+  looked at (`compared`). PLAN.md, under "Frame presentation", says
   what the steps are; the runs that used it are in the full log
   (`git show 527f7d1e:PLAN.md`).
+- In seamless mode at 120 refreshes a second, every second compare
+  takes the whole frame; the one between looks only where the frame
+  changed within the last second. `SS_COMPARE_COLD=1` compares the whole
+  frame every time, as before; `SS_COMPARE_COLD=N` every Nth time. With
+  more than one display, a display after the first that has not changed
+  for a second and does not have the host pointer on it is compared at
+  every fourth VBL; `SS_EXTRA_COLD=1` compares it at every VBL, as
+  before. Try both when a change somewhere new comes up late.
+- A host window is drawn again only when a pixel of its own differs from
+  what it keeps; the compare's rectangle also takes in pixels of the
+  windows beside the one that changed. `SEAMLESS_REDRAW=all` draws every
+  window with a pixel in the rectangle, as before. Try it when a host
+  window shows a stale picture. With `testctl` set, `seamless pixels`
+  counts the pixels the host windows keep that differ from the frame
+  where the guest shows them (0 once the guest has stopped drawing), and
+  the pixels their textures draw that differ from those kept (0 always).
 - On macOS the frame reaches the GPU through two pixel-buffer textures,
   written in turn. Standard output says so at each screen set-up
   (`Frame upload: ...`), or why it fell back to `SDL_LockTexture`.

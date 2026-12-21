@@ -31,6 +31,11 @@
  *                            mode sees it; space: 1 the guest screen is in a full-screen Space or on its way, 2 the test
  *                            switch below; auto: 1 desktop mode is on for a full-screen program, +2 that is enabled)
  *    autodesktop on|off   -> ok (desktop mode for full-screen programs, as the prefs item autodesktop)
+ *    seamless pixels      -> ok N windows W drawn D unread U (per-window seamless mode: of the W host windows, N
+ *                            pixels kept that differ from the frame where the guest shows the window, 0 once
+ *                            the guest has stopped drawing, -1 if no frame came; D pixels their textures draw
+ *                            that differ from those kept, 0 at any time; U windows not read back at their own
+ *                            size, on a display with more than one pixel to a point)
  *    seamless displays    -> ok origin X Y display X Y W H HX HY ... (the displays host windows are cut to, main first:
  *                            canvas origin in guest coordinates, each one's place on the canvas and its host position)
  *    debug noraise|nooverlay|space|dragcheck|active on|off   seamless mode fault-finding switches (dragcheck: see
@@ -145,6 +150,7 @@ int seamless_canvas_shot(int index, const char *path) { return -1; }
 #endif
 #if !(defined(ENABLE_SEAMLESS) && defined(USE_SDL3))
 int seamless::HostOverlayShot(int d, const char *path) { return -1; }
+int seamless::HostPixelCheck(int out[3]) { return -1; }
 #endif
 
 
@@ -565,6 +571,13 @@ static std::string handle(const std::string &line)
 		int len = snprintf(buf, sizeof(buf), "ok origin %d %d", ox, oy);
 		for (int i = 0; i < n && len < (int)sizeof(buf); i++)
 			len += snprintf(buf + len, sizeof(buf) - len, " display %d %d %d %d %d %d", d[i].x, d[i].y, d[i].w, d[i].h, d[i].host_x, d[i].host_y);
+		return buf;
+	}
+	if (!strcmp(cmd, "seamless") && !strcmp(args, "pixels")) {
+		int out[3] = { 0, 0, 0 };
+		const int n = seamless::HostPixelCheck(out);
+		char buf[96];
+		snprintf(buf, sizeof(buf), "ok %d windows %d drawn %d unread %d", n, out[0], out[1], out[2]);
 		return buf;
 	}
 	if (!strcmp(cmd, "seamless")) {
