@@ -426,6 +426,9 @@ On main at 83c63796. Dates are those of the merge or commit.
   its fades are invisible. `tools/dsp/mkdsptest.py` measures all this.
 - 2026-12-21 (newworld-perf-nqd): `gfxaccel` also draws same-depth copies
   in the Boolean modes and transparent; `tools/qd` checks it against QuickDraw.
+- 2026-12-21 (newworld-gamma-ramp): guest gamma ramps are shown (SDL 3):
+  the frame, seamless windows and pointer go through what a ramp changes
+  from the one Mac OS sets at start-up. `gamma false` turns it off.
 
 ## Open faults
 
@@ -461,8 +464,10 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Window mode: after the pointer rests, the first move of a pointer that a
   program draws itself (Kid Pix's stamp) still waits out the sleep in
   progress. Moving it after that follows at once. 2026-12-12.
-- Guest gamma ramps apply to OpenGL's pixels only (`glgamma`): SDL3 has no
-  window gamma.
+- At 256 colours the guest's whole gamma ramp is in the colours (as
+  upstream), so that depth is brighter than Thousands and Millions, which
+  show only what a ramp changes from the start-up one. Displays after the
+  first have no gamma. 2026-12-21.
 - A boot crash once in about nine (JIT, RAVE, OpenGL, seamless), before
   the hooks went in. 2026-12-10; not seen in 40 boots with other settings.
 - A shut-down did not finish, one in three with the JIT on. 2026-12-11; 17

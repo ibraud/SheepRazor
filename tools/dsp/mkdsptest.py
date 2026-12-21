@@ -3,7 +3,7 @@
 """Make "SheepRazor DSp Test", a guest program that times DrawSprocket.
 
     mkdsptest.py [--depth 8|16|32] [--size WxH] [--nosync] [--seconds N]
-                 [--hold N] [out.bin]
+                 [--hold N] [--fadewait TICKS] [out.bin]
 
 It needs Apple's DrawSprocketLib, which Mac OS 9.0.4 installs. It reserves
 a full-screen context of the size and depth given (640x480, 32 bits) with
@@ -18,6 +18,10 @@ a back buffer, and runs four stages:
      5%: 120 calls;
   E  the program's own loop storing a word at a time into the screen's
      memory, the context's size from ScrnBase, as often as it can.
+
+--fadewait waits that many ticks after each fade step, so that a fade can
+be looked at: the screen keeps stage C's picture, and with 15 the three
+fades take 30 seconds, black at 5, 15 and 25 seconds into stage D.
 
 --nosync asks DSpContext_Reserve for kDSpContextOption_DontSyncVBL.
 DrawSprocket 1.7.3 takes it and still swaps once per vertical blank.
@@ -81,7 +85,7 @@ def subf(d, a, b): return (31 << 26) | (d << 21) | (a << 16) | (b << 11) | (40 <
 def add(d, a, b): return (31 << 26) | (d << 21) | (a << 16) | (b << 11) | (266 << 1)
 
 
-def program(depth, width, height, nosync, seconds, hold):
+def program(depth, width, height, nosync, seconds, hold, fadewait=0):
     p = Program(b"SheepRazor DSp Test", b"SRds", [
         (b"InterfaceLib", 0, 0, TOOLBOX),
         (b"DrawSprocketLib", 0, 0, DSP),
@@ -179,6 +183,12 @@ def program(depth, width, height, nosync, seconds, hold):
     c(add(30, 30, 26))
     c.call("DSpContext_FadeGamma", mr(3, 31), mr(4, 30), li(5, 0))
     c(addi(29, 29, 1))
+    if fadewait:
+        c.call("TickCount")
+        c(addi(28, 3, fadewait))
+        c.label("fadewait")
+        c.call("TickCount")
+        c(cmplw(3, 28)); c.bc(BLT, "fadewait")
     c(cmpwi(30, 0)); c.bc(BNE, "notzero")
     c(li(26, 5))
     c.label("notzero")
@@ -226,11 +236,12 @@ if __name__ == "__main__":
     ap.add_argument("--nosync", action="store_true")
     ap.add_argument("--seconds", type=int, default=10)
     ap.add_argument("--hold", type=int, default=8)
+    ap.add_argument("--fadewait", type=int, default=0)
     ap.add_argument("out", nargs="?")
     a = ap.parse_args()
     width, height = (int(v) for v in a.size.split("x"))
-    assert 1 <= a.seconds <= 500 and 0 <= a.hold <= 500
-    p = program(a.depth, width, height, a.nosync, a.seconds, a.hold)
+    assert 1 <= a.seconds <= 500 and 0 <= a.hold <= 500 and 0 <= a.fadewait <= 600
+    p = program(a.depth, width, height, a.nosync, a.seconds, a.hold, a.fadewait)
     out = a.out or p.name.decode() + ".bin"
     code = p.code.assemble()
     size = struct.pack(">HII", 0x0080, 40 << 20, 40 << 20)   # 32-bit clean; 40 MB partition,

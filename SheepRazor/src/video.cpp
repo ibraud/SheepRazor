@@ -53,6 +53,7 @@ int cur_mode;						// Number of current video mode (index in VModes array)
 int display_type = DIS_INVALID;		// Current display type
 rgb_color mac_pal[256];
 rgb_color mac_gamma[256];
+bool video_gamma_shown = false;
 uint8 remap_mac_be[256];
 uint8 MacCursor[68] = {16, 1};	// Mac cursor image
 video_cursor MacCursorImage;		// The same in colour, with its size and hot spot
@@ -1009,10 +1010,6 @@ static bool allocate_gamma_table(VidLocals *csSave, uint32 size)
 	return true;
 }
 
- static inline uint8 max(uint8 a, uint8 b) {
-	 return a > b? a : b;
- }
-
 static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 {
 	if (gamma == 0) { // Build linear ramp, 256 entries
@@ -1066,40 +1063,27 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 		// Copy table
 		Mac2Mac_memcpy(csSave->gammaTable, gamma, size);
 		
-		// Save new gamma data for video impl
-		if (data_width != 8) {
-			// FIXME: handle bit-packed data
-		} else {
-			uint32 p = csSave->gammaTable + gFormulaData + gFormulaSize;
-
-			uint32 p_red;
-			uint32 p_green;
-			uint32 p_blue;
-			
-			// make values increasing as some implementations really don't like it when gamma tables aren't
-			uint8 max_red = 0;
-			uint8 max_green = 0;
-			uint8 max_blue = 0;
-					
-			if (chan_cnt == 3) {
-				p_red = p;
-				p_green = p + data_cnt;
-				p_blue = p + data_cnt * 2;
-			} else {
-				p_red = p_green = p_blue = p;
+		// Save new gamma data for video impl. SheepRazor: the data starts
+		// after the formula data (upstream added the field's offset, 4,
+		// instead of its value, and so read each channel 4 entries late), a
+		// table of fewer than 8 bits is indexed by a colour's top bits, as
+		// SetEntries does below, and the values are kept as they are: a ramp
+		// need not rise (the hosts that want one that does see to it).
+		{
+			const uint32 p = csSave->gammaTable + gFormulaData + ReadMacInt16(gamma + gFormulaSize);
+			const uint32 p_red = p;
+			const uint32 p_green = chan_cnt == 3 ? p + data_cnt : p;
+			const uint32 p_blue = chan_cnt == 3 ? p + data_cnt * 2 : p;
+			const int shift = 8 - data_width;
+			for (int i = 0; i < 256; i++) {
+				mac_gamma[i].red = ReadMacInt8(p_red + (i >> shift));
+				mac_gamma[i].green = ReadMacInt8(p_green + (i >> shift));
+				mac_gamma[i].blue = ReadMacInt8(p_blue + (i >> shift));
 			}
-			for (int i=0; i < data_cnt; i++) {
-				max_red = max(max_red, ReadMacInt8(p_red++));
-				max_green = max(max_green, ReadMacInt8(p_green++));
-				max_blue = max(max_blue, ReadMacInt8(p_blue++));
-				mac_gamma[i].red = max_red;
-				mac_gamma[i].green = max_green;
-				mac_gamma[i].blue = max_blue;
-			}
-			if (ctx->primary && data_cnt == 256)
+			if (ctx->primary)
 				GLGammaChanged();
 		}
-		video_set_gamma(data_cnt);
+		video_set_gamma(256);
 	}
 	return noErr;
 }

@@ -110,6 +110,7 @@ extern int cur_mode;					// Number of current video mode (index in VModes array)
 extern int display_type;			// Current display type (see above)
 extern rgb_color mac_pal[256];
 extern rgb_color mac_gamma[256];
+extern bool video_gamma_shown;		// SheepRazor: the host shows the frame through mac_gamma (prefs item "gamma", SDL 3)
 extern uint8 remap_mac_be[256];
 extern uint8 MacCursor[68];
 

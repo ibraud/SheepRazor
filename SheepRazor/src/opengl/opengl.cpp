@@ -407,6 +407,9 @@ std::vector<uint8> mask;
 // (preference "glgamma", on by default), and only through how far the ramp
 // is from the one the Mac had before any program used OpenGL: a program that
 // sets no ramp looks like the desktop around it. Black stays black.
+// Where the host shows the whole frame through the ramp (video_gamma_shown,
+// prefs item "gamma"), OpenGL's pixels go into the frame as they are, and
+// "glgamma" changes nothing.
 uint8 gamma_base[3][256];		// The Mac's own ramp
 uint8 gamma_ramp[3][256];		// What OpenGL's pixels go through
 bool gamma_on = false;
@@ -616,7 +619,7 @@ bool same_as_taken(const AglContext &c)
 
 gl_pixels::Writer writer_for(const Port &port)
 {
-	const bool through_gamma = gamma_on && PrefsFindBool("glgamma");
+	const bool through_gamma = gamma_on && !video_gamma_shown && PrefsFindBool("glgamma");
 	return gl_pixels::Writer(port.pixel_size / 8, through_gamma ? &gamma_ramp[0][0] : NULL);
 }
 
@@ -1298,7 +1301,8 @@ void GLGammaChanged(void)
 	}
 	gamma_on = on;
 	fprintf(stderr, "OpenGL: gamma ramp set (%d, %d, %d at 0, 128, 255) with %d programs using the library%s\n",
-		ramp[0][0], ramp[0][128], ramp[0][255], (int)processes.size(), on ? ": OpenGL output is drawn through it" : "");
+		ramp[0][0], ramp[0][128], ramp[0][255], (int)processes.size(),
+		video_gamma_shown ? ": the whole screen is shown through it" : on ? ": OpenGL output is drawn through it" : "");
 	if (log_file)
 		fprintf(log_file, "== gamma ramp set, %d programs using the library\n", (int)processes.size());
 }
@@ -1310,7 +1314,7 @@ const uint8 *GLGammaBase(void)
 
 const uint8 *GLGammaRamp(void)
 {
-	return gamma_on && PrefsFindBool("glgamma") ? &gamma_ramp[0][0] : NULL;
+	return gamma_on && !video_gamma_shown && PrefsFindBool("glgamma") ? &gamma_ramp[0][0] : NULL;
 }
 
 
