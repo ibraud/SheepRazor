@@ -1178,6 +1178,10 @@ The disk images, results and test scripts are outside the repository.
   save found nothing and the restore never ran. `patch_finder_row_bytes` now puts all three right, as
   it does the stride on 9.0.4. Checked on copies: 20 of 20 stuck before, 0 of 20 after. Open: the
   owning file of that routine is not identified; 9.0.4's copy of it was not checked for the same words.
+- 2026-12-21, nested runs compiled (branch newworld-viz-perf): interrupt handlers and `Execute68k`
+  callbacks ran in the plain interpreter at any `execute()` depth above 1; they now use the block
+  cache and the JIT (`SS_NESTED_BLOCKS=0` turns that off). iTunes 2 visualizer on 9.0.4: 27 to 38
+  frames a second. Measurements are in the commit message.
 - 2026-12-20, sound on 9.2.2 (branch newworld-awacs-dbdma): 9.1 and later play through Apple's own
   output component ('sdev' awgc), which never calls our 68k one. It drives an AWACS chip and a DBDMA
   channel through its plug-ins (GCAwacsPlugin, DAVAudioPlugin), found from a "davbus" and a "sound"

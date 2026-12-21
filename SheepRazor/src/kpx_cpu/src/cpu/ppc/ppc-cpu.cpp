@@ -838,7 +838,21 @@ void powerpc_cpu::execute(uint32 entry)
 #endif
 	execute_depth++;
 #if PPC_DECODE_CACHE || PPC_ENABLE_JIT
-	if (execute_depth == 1 || (PPC_ENABLE_JIT && PPC_REENTRANT_JIT)) {
+#if PPC_A64_JIT
+	// Nested runs (an interrupt handler, Execute68k, a callback into the
+	// guest) use the block cache and the compiled code as the outermost
+	// run does. A run that is waiting for one is either between blocks
+	// (check_spcflags) or in a block's last instruction (a sheep opcode,
+	// which ends its block; compiled code makes that call after its frame
+	// is gone), so it holds nothing of a block, and it looks its next
+	// block up again when the nested run has dropped any
+	// (SPCFLAG_JIT_EXEC_RETURN). SS_NESTED_BLOCKS=0 interprets nested runs
+	// one instruction at a time, as before.
+	static const bool nested_blocks = !(getenv("SS_NESTED_BLOCKS") && atoi(getenv("SS_NESTED_BLOCKS")) == 0);
+#else
+	static const bool nested_blocks = false;
+#endif
+	if (execute_depth == 1 || nested_blocks || (PPC_ENABLE_JIT && PPC_REENTRANT_JIT)) {
 #if PPC_ENABLE_JIT
 		if (use_jit) {
 			block_info *bi = my_block_cache.find(pc());

@@ -2614,7 +2614,7 @@ static void emit_vsat(int q) {
  * which nothing holds here. A chained exit's first word becomes a branch
  * to its target, so the store is made only when the exit returns; and
  * the saved FPSR goes back before that word (emit_exit_put_back). */
-static void emit_return_to_dispatch(void) {
+static void emit_frame_pop_to_dispatch(void) {
 	emit_vfp_flags_put_back();
 	if (jit_stats_enabled()) {
 		emit_load_imm64(17, (uint64_t)(uintptr_t)&jit_exit_now);
@@ -2622,12 +2622,18 @@ static void emit_return_to_dispatch(void) {
 		emit32(0xB9000000 | (17 << 5) | 15);                    /* STR W15, [X17] */
 	}
 	jit_exit_tag = JIT_EXIT_OTHER;
+}
+static void emit_frame_pop(void) {
 	a64_ldp_post(27, 28, A64_SP, 16);
 	a64_ldp_post(25, 26, A64_SP, 16);
 	a64_ldp_post(23, 24, A64_SP, 16);
 	a64_ldp_post(21, 22, A64_SP, 16);
 	a64_ldp_post(19, RSTATE, A64_SP, 16);
 	a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+}
+static void emit_return_to_dispatch(void) {
+	emit_frame_pop_to_dispatch();
+	emit_frame_pop();
 	a64_ret();
 }
 
@@ -4793,14 +4799,20 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		 * return ops see exactly what they see when interpreted. */
 		lazy_flush_cr0();
 		ra_flush_all();
-		a64_mov_reg(RTMP0, RSTATE); /* arg0: regs */
+		/* A tail call: the block's frame goes first, and execute_sheep()
+		 * returns to the dispatcher. An EmulOp or a native op may run guest
+		 * code (Execute68k, a callback), which compiles blocks of its own
+		 * and may flush the code cache; no compiled code may then be
+		 * waiting for the call to return. */
+		jit_exit_tag = JIT_EXIT_SHEEP;
+		emit_frame_pop_to_dispatch();
+		a64_mov_reg(RTMP0, RSTATE); /* arg0: regs, before x20 is restored */
 		emit_load_imm32(RTMP1, (int32_t)op);
 		emit_load_imm32(RTMP2, (int32_t)pc);
 		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_execute_sheep);
-		emit_blr(RTMP4);
+		emit_frame_pop();
+		a64_br(RTMP4);
 		ra_reset();
-		jit_exit_tag = JIT_EXIT_SHEEP;
-		emit_return_to_dispatch();
 		return true;
 
 	case 42: /* lha rD,d(rA) — load halfword algebraic (sign-extended) */

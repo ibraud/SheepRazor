@@ -373,6 +373,11 @@ take a file path.
 - `SS_JIT_STORE_CHECK=0`: stop catching guest stores over compiled code.
   Programs that write code without flushing caches, such as Quake III,
   need the check.
+- `SS_NESTED_BLOCKS=0` (AArch64 hosts, with or without the JIT): nested
+  runs (interrupt handlers, `Execute68k`, callbacks into the guest) are
+  interpreted one instruction at a time, as before 2026-12-21, instead of
+  using the block cache and compiled code. Try it when a fault appears
+  only while interrupts or sound are busy.
 - `SS_JIT_CHECK=1`: checks the JIT's own tables as it runs, and reports
   failures as `PPC-JIT-A64-CHECK` lines.
 - `SS_JIT_DUMP=FILE`: writes every compiled block (guest address and host
