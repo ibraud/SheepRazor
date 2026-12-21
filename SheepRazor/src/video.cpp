@@ -779,14 +779,35 @@ static void finder_row_bytes_found(uint32 at)
 	fprintf(stderr, "video: Finder row bytes mask put right at %08x\n", (unsigned)addr);
 }
 
+// Mac OS 9.2.2 has the same routine in another order: its two loads
+// come first with the mask after them. Its three masks of the row bytes
+// (the stride, the words in a row and the size of the buffer) are put
+// right at the same places, 20, 24 and 28 bytes in
+static void finder_row_bytes_922_found(uint32 at)
+{
+	const uint32 mask_at[3] = { at + 20, at + 24, at + 28 };
+	const uint32 mask_new[3] = { 0x549c04be, 0x549ff53e, 0x548304ba };	// clrlwi r28,r4,18; rlwinm r31,r4,30,20,31; rlwinm r3,r4,0,18,29
+	for (int i = 0; i < 3; i++) {
+		WriteMacInt32(mask_at[i], mask_new[i]);
+		FlushCodeCache(mask_at[i], mask_at[i] + 4);
+	}
+	VideoLog("Finder row bytes masks (9.2.2) put right at %08x", at + 20);
+	fprintf(stderr, "video: Finder row bytes masks (9.2.2) put right at %08x\n", (unsigned)(at + 20));
+}
+
 static void patch_finder_row_bytes(void)
 {
 	// Where the routine takes the row bytes and pixel size from the pixel
 	// map, and keeps 13 bits of the row bytes (the third word, put right)
 	static const uint8 code[16] = { 0xa8,0x85,0x00,0x04, 0xa8,0x05,0x00,0x20, 0x54,0x9b,0x04,0xfe, 0x83,0x85,0x00,0x00 };
-	static uint32 pos = 0;
-	if (any_wide_rows())
+	// The same routine in Mac OS 9.2.2: lha r0,0x20(r5); lha r4,4(r5);
+	// clrlwi r0,r0,24; lwz r27,0(r5); lbzx r26,r3,r0; then the three masks
+	static const uint8 code922[32] = { 0xa8,0x05,0x00,0x20, 0xa8,0x85,0x00,0x04, 0x54,0x00,0x06,0x3e, 0x83,0x65,0x00,0x00, 0x7f,0x43,0x00,0xae, 0x54,0x9c,0x04,0xfe, 0x54,0x9f,0xf5,0x7e, 0x54,0x83,0x04,0xfa };
+	static uint32 pos = 0, pos922 = 0;
+	if (any_wide_rows()) {
 		search_ram(pos, code, sizeof(code), finder_row_bytes_found);
+		search_ram(pos922, code922, sizeof(code922), finder_row_bytes_922_found);
+	}
 }
 
 /*
