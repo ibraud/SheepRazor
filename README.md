@@ -304,6 +304,7 @@ In the prefs file:
 | `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
 | `seamlessmodes false` | In seamless mode, offer only the display's size, not the standard smaller ones (640x480 to 1600x1200) shown scaled to fit (macOS; not yet on Windows) |
+| `rightclick false` | A host right-click goes to the guest as a second mouse button, which Mac OS 9 ignores, instead of Control-click; no contextual menu (default on; window and seamless modes) |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
 | `gamepad true` | Trial: offer the host's game controllers to InputSprocket games |

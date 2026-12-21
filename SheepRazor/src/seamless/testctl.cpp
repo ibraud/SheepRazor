@@ -17,6 +17,8 @@
  *    mouse X Y            move the pointer (guest screen coordinates)
  *    down [BUTTON]        press a mouse button (default 0)
  *    up [BUTTON]          release a mouse button
+ *    rclick               a host right-click: press and release the right button as the host
+ *                         sends it (Control-click with the prefs item "rightclick")
  *    click X Y            move, press and release button 0
  *    dclick X Y           double click
  *    drag X1 Y1 X2 Y2     press at 1, move to 2 in steps, release
@@ -127,7 +129,10 @@ static volatile bool running = false;
  *  condition is the opposite of the one round the real definition.
  */
 
+// A host right button press or release (video_sdl3.cpp; elsewhere the button as is)
+void VideoRightButton(bool down);
 #if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
+void VideoRightButton(bool down) { if (down) ADBMouseDown(1); else ADBMouseUp(1); }
 int VideoMouseGrabState(void) { return 0; }
 void VideoMouseLetGo(void) {}
 void VideoMouseHotkey(void) {}
@@ -262,7 +267,7 @@ static std::string handle(const std::string &line)
 
 	// Pointer commands take priority over the host pointer for a while
 	if (!strcmp(cmd, "mouse") || !strcmp(cmd, "down") || !strcmp(cmd, "up") || !strcmp(cmd, "click")
-	 || !strcmp(cmd, "dclick") || !strcmp(cmd, "drag"))
+	 || !strcmp(cmd, "dclick") || !strcmp(cmd, "drag") || !strcmp(cmd, "rclick"))
 		last_pointer_command = GetTicks_usec();
 
 	if (!strcmp(cmd, "size")) {
@@ -373,6 +378,13 @@ static std::string handle(const std::string &line)
 		sscanf(args, "%d", &a);
 		if (a < 0 || a > 2) return "err button";
 		if (cmd[0] == 'd') ADBMouseDown(a); else ADBMouseUp(a);
+		return "ok";
+	}
+	if (!strcmp(cmd, "rclick")) {
+		VideoRightButton(true);
+		sleep_ms(150);
+		VideoRightButton(false);
+		sleep_ms(200);				// The Control-click's steps go out a tick apart
 		return "ok";
 	}
 	if (!strcmp(cmd, "click") || !strcmp(cmd, "dclick")) {
