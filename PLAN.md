@@ -207,8 +207,11 @@ Guest displays mirror the host displays, in number and size.
   and `VideoFrameWriteEnd()`, OpenGL's late pictures from `GLVBL()`
   included. A compare that meets a write waits a tick.
 - Upload and present run on the emulation thread, from `VideoVBL`. On macOS
-  the texture is two IOSurface pixel buffers written in turn
-  (`SS_FRAME_TEXTURE`). Other hosts use `SDL_LockTexture`. On macOS its
+  in window mode there is no upload (2026-12-21): a Metal texture lies over
+  the frame's own memory and is drawn through SDL's command encoder.
+  Seamless mode, whose mask goes into the copy, still uses two IOSurface
+  pixel buffers written in turn (`SS_FRAME_TEXTURE`); giving it the mask as
+  a second texture is open. Other hosts use `SDL_LockTexture`. On macOS its
   fresh memory at each lock cost a page fault per page, most of a
   present's time.
 - In seamless mode the redraw thread wakes the emulation thread to present

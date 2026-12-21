@@ -619,6 +619,15 @@ static bool kept_whole[2];							// Not written yet: write all of it
 static int kept_next;								// The one to write next
 static SDL_Rect kept_last;							// What the last present wrote
 static bool kept_check;								// SS_FRAME_TEXTURE=check
+// In window mode with Metal, where the frame's memory can back a texture,
+// neither is used: the frame is drawn from where the guest draws it, with
+// no copy (frame_direct_create_osx()). SS_FRAME_TEXTURE=buffers goes back
+// to the pixel buffers.
+static void *direct_frame;							// From frame_direct_create_osx(), or NULL
+static void *direct_pixels;							// The memory it is laid over
+static void *host_pages;							// host_surface's pixels where we allocate them (whole pages), or NULL
+static size_t host_pages_size;
+static bool direct_check;							// SS_FRAME_TEXTURE=directcheck
 #endif
 static int screen_depth;							// Depth of current screen
 #ifdef SHEEPSHAVER
@@ -1398,6 +1407,38 @@ static void kept_textures_destroy(void)
 			frame_buffer_release_osx(kept_buffer[i]);
 		kept_buffer[i] = NULL;
 	}
+	frame_direct_release_osx(direct_frame);
+	direct_frame = NULL;
+}
+
+// The texture over the frame's own memory, if this mode can have one; why
+// not otherwise
+static bool direct_frame_create(int width, int height, std::string &why)
+{
+	if (!host_surface || host_surface->w != width || host_surface->h != height || host_surface->pitch < width * 4)
+		why = "no frame of 32-bit pixels";
+#ifdef ENABLE_SEAMLESS
+	else if (seamless_mode)
+		why = "seamless mode's mask";
+#endif
+#ifdef VIDEO_CHROMAKEY
+	else if (display_type == DISPLAY_CHROMAKEY)
+		why = "the chroma key";
+#endif
+	else if (host_surface == guest_surface ? host_surface->pixels != the_buffer :
+		host_surface->pixels != host_pages || host_surface->format != SDL_PIXELFORMAT_ARGB8888)
+		why = "the frame's memory is not ours";
+	else {
+		// Millions: the guest's own frame, in its byte order. Other depths:
+		// the 32-bit surface the frame is converted into, in the host's
+		char reason[200] = "";
+		direct_frame = frame_direct_create_osx(SDL_GetRenderMetalLayer(sdl_renderer), host_surface->pixels,
+			(size_t)host_surface->pitch * height, width, height, host_surface->pitch, host_surface == guest_surface,
+			PrefsFindBool("scale_nearest"), reason, sizeof(reason));
+		direct_pixels = direct_frame ? host_surface->pixels : NULL;
+		why = reason;
+	}
+	return direct_frame != NULL;
 }
 
 // Make the two textures, or none, and say which way frames are uploaded
@@ -1406,10 +1447,21 @@ static void kept_textures_create(int width, int height)
 	std::string why;
 	const char *e = getenv("SS_FRAME_TEXTURE");
 	kept_check = e && strcmp(e, "check") == 0;
+	direct_check = e && strcmp(e, "directcheck") == 0;
 	if (e && strcmp(e, "lock") == 0)
 		why = "SS_FRAME_TEXTURE=lock";
 	else if (strcmp(SDL_GetRendererName(sdl_renderer), "metal") != 0)
 		why = "not the Metal renderer";
+	else if (!e || !*e || direct_check) {
+		std::string no;
+		if (direct_frame_create(width, height, no)) {
+			kept_next = 0;
+			kept_last = SDL_Rect{0, 0, 0, 0};
+			printf("Frame upload: none, the frame's own memory is the texture%s\n", direct_check ? ", checked" : "");
+			return;
+		}
+		printf("Frame upload: no texture over the frame's own memory (%s)\n", no.c_str());
+	}
 	for (int i = 0; i < 2 && why.empty(); i++) {
 		kept_buffer[i] = frame_buffer_create_osx(width, height);
 		if (!kept_buffer[i]) {
@@ -1460,6 +1512,11 @@ static void delete_sdl_video_surfaces()
 		SDL_DestroySurface(host_surface);
 		host_surface = NULL;
 	}
+#ifdef SDL_PLATFORM_MACOS
+	if (host_pages)
+		munmap(host_pages, host_pages_size);
+	host_pages = NULL;
+#endif
 	
 	if (guest_surface) {
 		SDL_DestroySurface(guest_surface);
@@ -1744,6 +1801,19 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
     if (!host_surface) {
 		SDL_PropertiesID props = SDL_GetTextureProperties(sdl_texture);
 		SDL_PixelFormat texture_format = (SDL_PixelFormat)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_FORMAT_NUMBER, 0);
+#ifdef SDL_PLATFORM_MACOS
+		// In whole pages of our own, so that a texture can be laid over it
+		// (direct_frame_create())
+		if (texture_format == SDL_PIXELFORMAT_ARGB8888) {
+			host_pages_size = ((size_t)width * 4 * height + 16383) & ~(size_t)16383;
+			host_pages = mmap(NULL, host_pages_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+			if (host_pages == MAP_FAILED)
+				host_pages = NULL;
+			else
+				host_surface = SDL_CreateSurfaceFrom(width, height, texture_format, host_pages, width * 4);
+		}
+		if (!host_surface)
+#endif
         host_surface = SDL_CreateSurface(width, height, texture_format);
         if (!host_surface) {
         	printf("ERROR: Unable to create host SDL_surface: %s\n", SDL_GetError());
@@ -2077,7 +2147,10 @@ static int present_sdl_video()
 	const uint64 stats_faults = frame_stats::faults();
 	stats_t = frame_stats::now();
 #ifdef SDL_PLATFORM_MACOS
-	if (kept_texture[0]) {
+	const bool direct = direct_frame && !mask && host_surface->pixels == direct_pixels;
+	if (direct)
+		bytes = 0;					// Nothing to upload: the GPU reads the frame itself
+	else if (kept_texture[0]) {
 		const int i = kept_next;
 		int pitch;
 		uint8 *base = (uint8 *)frame_buffer_lock_osx(kept_buffer[i], &pitch);
@@ -2225,6 +2298,19 @@ static int present_sdl_video()
 		SDL_RenderFillRect(sdl_renderer, &band);
 	} else
 #endif
+#ifdef SDL_PLATFORM_MACOS
+	if (direct) {
+		// Our own draw, after what SDL has queued (the clear), into the
+		// rectangle SDL_RenderTexture() would fill. No drawable (a hidden
+		// window): nothing is drawn, as with SDL.
+		SDL_FRect to;
+		int out_w = 0, out_h = 0;
+		SDL_FlushRenderer(sdl_renderer);
+		if (!SDL_GetRenderLogicalPresentationRect(sdl_renderer, &to) || !SDL_GetCurrentRenderOutputSize(sdl_renderer, &out_w, &out_h))
+			return -1;
+		frame_direct_draw_osx(direct_frame, SDL_GetRenderMetalCommandEncoder(sdl_renderer), to.x, to.y, to.w, to.h, out_w, out_h);
+	} else
+#endif
     if (!SDL_RenderTexture(sdl_renderer, texture, NULL, NULL)) {
 		return -1;
 	}
@@ -2234,7 +2320,7 @@ static int present_sdl_video()
 #endif
 	frame_stats::add(frame_stats::RENDER, stats_t);
 #ifdef SDL_PLATFORM_MACOS
-	if (kept_check && texture != sdl_texture)
+	if ((kept_check && texture != sdl_texture) || (direct_check && direct))
 		kept_check_readback();
 #endif
 
