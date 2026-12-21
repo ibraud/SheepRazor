@@ -135,6 +135,12 @@ bool Finish(void *target, uint32 *pixels);
 // waits for it first.
 bool FinishLater(void *target);
 
+// As Finish(), without the copy: the picture where the GPU left it, w * h
+// words of 0xAARRGGBB, to be read until FinishUnmap(). NULL where that is
+// not to be had (a host of the other byte order, a failure): use Finish().
+const uint32 *FinishMap(void *target);
+void FinishUnmap(void *target);
+
 }
 
 #endif

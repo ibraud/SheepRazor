@@ -395,6 +395,146 @@ void frame_buffer_release_osx(void *buffer)
 {
 	CVPixelBufferRelease((CVPixelBufferRef)buffer);
 }
+
+// SheepRazor: the frame shown from its own memory. A Metal buffer wraps the
+// pages the guest draws into (no copy: on Apple silicon the GPU reads the
+// same pages), a texture is laid over the buffer, and one quad is drawn
+// with it through SDL's command encoder. The fragment shader puts the
+// guest's byte order right, which the copy into a pixel buffer did before.
+
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#include <unistd.h>
+
+struct FrameDirect {
+	id<MTLBuffer> buffer;
+	id<MTLTexture> texture;
+	id<MTLRenderPipelineState> pipeline;
+	id<MTLSamplerState> sampler;
+};
+
+static const char frame_direct_shader[] =
+	"#include <metal_stdlib>\n"
+	"using namespace metal;\n"
+	"struct V { float4 pos [[position]]; float2 uv; };\n"
+	"vertex V frame_vs(uint n [[vertex_id]], constant float4 &r [[buffer(0)]]) {\n"
+	"	float2 c = float2(float(n & 1), float(n >> 1));\n"
+	"	V v;\n"
+	"	v.pos = float4(r.x + c.x * r.z, r.y - c.y * r.w, 0.0, 1.0);\n"
+	"	v.uv = c;\n"
+	"	return v;\n"
+	"}\n"
+	"fragment float4 frame_fs_guest(V v [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+	"	float4 c = t.sample(s, v.uv);\n"			// Bytes A, R, G, B read as R, G, B, A
+	"	return float4(c.g, c.b, c.a, 1.0);\n"
+	"}\n"
+	"fragment float4 frame_fs_host(V v [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+	"	float4 c = t.sample(s, v.uv);\n"
+	"	return float4(c.rgb, 1.0);\n"
+	"}\n";
+
+void frame_direct_release_osx(void *direct)
+{
+	FrameDirect *d = (FrameDirect *)direct;
+	if (!d)
+		return;
+	[d->sampler release];
+	[d->pipeline release];
+	[d->texture release];
+	[d->buffer release];
+	delete d;
+}
+
+void *frame_direct_create_osx(void *metal_layer, void *pixels, size_t length, int width, int height, int pitch,
+	bool guest_order, bool nearest, char *why, size_t why_size)
+{
+	CAMetalLayer *layer = (CAMetalLayer *)metal_layer;
+	id<MTLDevice> device = layer ? layer.device : nil;
+	const size_t page = (size_t)getpagesize();
+	const MTLPixelFormat format = guest_order ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatBGRA8Unorm;
+	if (!device) {
+		snprintf(why, why_size, "no Metal device");
+		return NULL;
+	}
+	if (!device.hasUnifiedMemory) {
+		snprintf(why, why_size, "the GPU has its own memory");
+		return NULL;
+	}
+	if (((uintptr_t)pixels & (page - 1)) != 0) {
+		snprintf(why, why_size, "the frame is not page aligned");
+		return NULL;
+	}
+	const NSUInteger align = [device minimumLinearTextureAlignmentForPixelFormat:format];
+	if (pitch % align != 0 || pitch < width * 4 || (size_t)pitch * height > length) {
+		snprintf(why, why_size, "%d bytes a row do not suit a texture (alignment %d)", pitch, (int)align);
+		return NULL;
+	}
+	FrameDirect *d = new FrameDirect();
+	d->buffer = nil; d->texture = nil; d->pipeline = nil; d->sampler = nil;
+	NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+	NSError *error = nil;
+	const char *failed = NULL;
+	do {
+		d->buffer = [device newBufferWithBytesNoCopy:pixels length:(length + page - 1) & ~(page - 1)
+			options:MTLResourceStorageModeShared deallocator:nil];
+		if (!d->buffer) { failed = "no buffer over the frame"; break; }
+		MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+			width:width height:height mipmapped:NO];
+		td.usage = MTLTextureUsageShaderRead;
+		td.storageMode = MTLStorageModeShared;
+		d->texture = [d->buffer newTextureWithDescriptor:td offset:0 bytesPerRow:pitch];
+		if (!d->texture) { failed = "no texture over the buffer"; break; }
+		id<MTLLibrary> lib = [device newLibraryWithSource:[NSString stringWithUTF8String:frame_direct_shader]
+			options:nil error:&error];
+		if (!lib) { failed = "the shader did not compile"; break; }
+		id<MTLFunction> vs = [lib newFunctionWithName:@"frame_vs"];
+		id<MTLFunction> fs = [lib newFunctionWithName:guest_order ? @"frame_fs_guest" : @"frame_fs_host"];
+		MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+		pd.vertexFunction = vs;
+		pd.fragmentFunction = fs;
+		pd.colorAttachments[0].pixelFormat = layer.pixelFormat;
+		d->pipeline = [device newRenderPipelineStateWithDescriptor:pd error:&error];
+		[pd release];
+		[vs release];
+		[fs release];
+		[lib release];
+		if (!d->pipeline) { failed = "no pipeline"; break; }
+		MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+		sd.minFilter = sd.magFilter = nearest ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
+		sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+		d->sampler = [device newSamplerStateWithDescriptor:sd];
+		[sd release];
+		if (!d->sampler) { failed = "no sampler"; break; }
+	} while (0);
+	if (failed)
+		snprintf(why, why_size, "%s%s%s", failed, error ? ": " : "", error ? [[error localizedDescription] UTF8String] : "");
+	[pool release];
+	if (failed) {
+		frame_direct_release_osx(d);
+		return NULL;
+	}
+	return d;
+}
+
+bool frame_direct_draw_osx(void *direct, void *encoder, float x, float y, float w, float h, int out_w, int out_h)
+{
+	FrameDirect *d = (FrameDirect *)direct;
+	id<MTLRenderCommandEncoder> enc = (id<MTLRenderCommandEncoder>)encoder;
+	if (!d || !enc || out_w <= 0 || out_h <= 0)
+		return false;
+	// The rectangle in clip space: its top left corner, then its size
+	const float r[4] = { x / out_w * 2 - 1, 1 - y / out_h * 2, w / out_w * 2, h / out_h * 2 };
+	const MTLViewport vp = { 0, 0, (double)out_w, (double)out_h, 0, 1 };
+	const MTLScissorRect sc = { 0, 0, (NSUInteger)out_w, (NSUInteger)out_h };
+	[enc setViewport:vp];
+	[enc setScissorRect:sc];
+	[enc setRenderPipelineState:d->pipeline];
+	[enc setVertexBytes:r length:sizeof(r) atIndex:0];
+	[enc setFragmentTexture:d->texture atIndex:0];
+	[enc setFragmentSamplerState:d->sampler atIndex:0];
+	[enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+	return true;
+}
 #endif // SDL_VERSION_ATLEAST(3, 0, 0)
 
 void set_menu_bar_visible_osx(bool visible)

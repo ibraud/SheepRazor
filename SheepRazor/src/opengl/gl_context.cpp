@@ -3114,6 +3114,17 @@ bool ContextReadLater(Context *c)
 	return c->target && rave_gpu::FinishLater(c->target);
 }
 
+const uint32 *ContextReadMap(Context *c)
+{
+	return c->target ? rave_gpu::FinishMap(c->target) : NULL;
+}
+
+void ContextReadUnmap(Context *c)
+{
+	if (c->target)
+		rave_gpu::FinishUnmap(c->target);
+}
+
 
 /*
  *  A call

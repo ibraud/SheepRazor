@@ -485,6 +485,10 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   stays unchanged for 30 swaps and 30 VBLs. Try it when a window shows a
   stale or overdrawn frame. `GL_LOG` counts the swaps by route, and
   standard error says when a context's swaps first start to wait.
+- `SS_GL_READ=copy`: a swap's picture is copied out of the GPU's
+  read-back buffer before it is written into the guest frame, as before;
+  by default it is written from that buffer. Compare when a window shows a
+  wrong picture.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
   does standard error say anything?
@@ -604,12 +608,20 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   faults per texture upload. PLAN.md, under "Frame presentation", says
   what the steps are; the runs that used it are in the full log
   (`git show 527f7d1e:PLAN.md`).
-- On macOS the frame reaches the GPU through two pixel-buffer textures,
-  written in turn. Standard output says so at each screen set-up
-  (`Frame upload: ...`), or why it fell back to `SDL_LockTexture`.
-  `SS_FRAME_TEXTURE=lock` forces that fallback, the path other hosts take.
-  `SS_FRAME_TEXTURE=check` converts the whole frame again after each upload
-  and, every 5 seconds, reports on standard error the pixels of the pixel
+- On macOS in window mode the GPU draws the frame from the memory the
+  guest draws into (or, below Millions, from the 32-bit copy it is
+  converted into), with no upload. In seamless mode the frame reaches the
+  GPU through two pixel-buffer textures, written in turn. Standard output
+  says which at each screen set-up (`Frame upload: ...`), and why not the
+  first, or why it fell back to `SDL_LockTexture`.
+  `SS_FRAME_TEXTURE=buffers` forces the pixel buffers and
+  `SS_FRAME_TEXTURE=lock` `SDL_LockTexture`, the path other hosts take.
+  `SS_FRAME_TEXTURE=directcheck` reads back what was drawn from the frame's
+  own memory, every 5 seconds, and reports the pixels that differ from the
+  frame (`frame-readback` on standard error), where the window shows it one
+  to one.
+  `SS_FRAME_TEXTURE=check` uses the pixel buffers, converts the whole
+  frame again after each upload and, every 5 seconds, reports on standard error the pixels of the pixel
   buffer that differ from it. "Stale" pixels changed after the last
   compare; `SDL_LockTexture` shows them late too. "Wrong" pixels also
   differ from what `SDL_LockTexture` would show, and should never appear.
