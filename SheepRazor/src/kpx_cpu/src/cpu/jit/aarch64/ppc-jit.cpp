@@ -1554,6 +1554,20 @@ static void emit_direct_access_valid_check(int ea_reg, uint32_t access_size, boo
 	if (lowmem_end)
 		emit_branch_if_ea_in_range(ea_reg, 0, lowmem_end, valid_locs, valid_count);
 
+	/* The frame buffers. screen_base and the mode's size change as modes
+	 * change, and compiled blocks keep their constants, so the frame buffer
+	 * itself cannot be a range here. But every frame buffer lies in the
+	 * reserved area after SheepMem, which is mapped read and write once for
+	 * the emulator's life: that area is one fixed range, and the helper
+	 * would write there too, since its pages are mapped. Tested third:
+	 * a copy to the screen stores there for every word, and behind the
+	 * six ranges below each such store ran some 30 instructions more. */
+	{
+		uint32_t rsv_start, rsv_size;
+		if (sheepshaver_jit_reserved_range(&rsv_start, &rsv_size) && rsv_size >= access_size)
+			emit_branch_if_ea_in_range_size(ea_reg, rsv_start, rsv_size - access_size + 1, valid_locs, valid_count);
+	}
+
 	if (allow_rom) {
 		const uint32_t rom_start = ROMBase;
 		const uint32_t rom_size = 0x500000U;
@@ -1596,18 +1610,6 @@ static void emit_direct_access_valid_check(int ea_reg, uint32_t access_size, boo
 			emit_branch_if_ea_in_range(ea_reg, kd1_start, kd1_end - access_size + 1, valid_locs, valid_count);
 		if (kd2_end >= access_size)
 			emit_branch_if_ea_in_range(ea_reg, kd2_start, kd2_end - access_size + 1, valid_locs, valid_count);
-	}
-
-	/* The frame buffers. screen_base and the mode's size change as modes
-	 * change, and compiled blocks keep their constants, so the frame buffer
-	 * itself cannot be a range here. But every frame buffer lies in the
-	 * reserved area after SheepMem, which is mapped read and write once for
-	 * the emulator's life: that area is one fixed range, and the helper
-	 * would write there too, since its pages are mapped. */
-	{
-		uint32_t rsv_start, rsv_size;
-		if (sheepshaver_jit_reserved_range(&rsv_start, &rsv_size) && rsv_size >= access_size)
-			emit_branch_if_ea_in_range_size(ea_reg, rsv_start, rsv_size - access_size + 1, valid_locs, valid_count);
 	}
 
 	const uint32_t highmem_valid_starts = (0x10000U >= access_size) ? (0x10000U - access_size + 1) : 0;
