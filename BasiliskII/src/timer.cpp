@@ -638,8 +638,26 @@ static void *timer_func(void *arg)
 	timer_thread = mach_thread_self();
 	timer_thread_active = true;
 
+	// Each sleep lasts 5 ms at most. The emulator changes wakeup_time under
+	// thread_suspend and then calls thread_abort to end a sleep in progress.
+	// An abort that comes before the sleep starts is lost: the sleep then runs
+	// to the time it was given, which may be wakeup_time_max, and the Time
+	// Manager stops for good (the Mac OS 9.2.2 boot stall at "Starting Up",
+	// 2026-12-20). A short sleep reads wakeup_time again soon after such a
+	// change, so the loss lasts 5 ms at most.
+	const int sleep_ns = 5000000;
+
 	while (timer_thread_active) {
-		clock_sleep(system_clock, TIME_ABSOLUTE, wakeup_time, NULL);
+		tm_time_t now, slice_end, sleep_to;
+		timer_current_time(now);
+		tm_time_t slice;
+		slice.tv_sec = 0;
+		slice.tv_nsec = sleep_ns;
+		timer_add_time(slice_end, now, slice);
+		sleep_to = wakeup_time;
+		if (timer_cmp_time(slice_end, sleep_to) < 0)
+			sleep_to = slice_end;
+		clock_sleep(system_clock, TIME_ABSOLUTE, sleep_to, NULL);
 		semaphore_wait(wakeup_time_sem);
 
 		tm_time_t system_time;

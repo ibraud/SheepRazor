@@ -516,8 +516,10 @@ and what each has left.
   from #15, AltiVec float NaNs and a run on x86 or Windows (it
   cross-builds for Windows).
 - #7 newworld (9.1–9.2.2 to the Finder): the 25 s question mark is now about 2.5 s
-  (the search timeout is 1 s); 2 boots in 10 still stall (the guest idle in the
-  pseudo-kernel wait); programs, sound, network, seamless mode on 9.x.
+  (the search timeout is 1 s). The boot stall at "Starting Up" (about 1 boot in 5 on the
+  unfixed base, 2026-12-20) was the Time Manager's timer thread asleep on a stale time after a
+  lost abort (timer.cpp, Mach); fixed, 30 + 30 boots with none stalled. Programs, sound input,
+  network, seamless mode on 9.x.
 - #8 hardcursor: window mode on the merged build, Retina, a second display.
 - #9 macos86 (8.6 guests, GLU, early swaps): main merged in on
   2026-12-11. Left: Linux, Windows, seamless mode on 8.6, the hands-on
