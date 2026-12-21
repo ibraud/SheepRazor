@@ -209,6 +209,7 @@ extern bool NQD_sync_hook(uint32);
 extern bool NQD_bitblt_hook(uint32);
 extern bool NQD_fillrect_hook(uint32);
 extern bool NQD_unknown_hook(uint32);
+extern bool NQD_op_hook(uint32, int op);
 extern void NQD_bitblt(uint32);
 extern void NQD_invrect(uint32);
 extern void NQD_fillrect(uint32);

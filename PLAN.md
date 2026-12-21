@@ -424,6 +424,8 @@ On main at 83c63796. Dates are those of the merge or commit.
   JIT, and the frame buffer tested third among the JIT's ranges). No
   DrawSprocket hook was made. Guest gamma ramps are still not shown, so
   its fades are invisible. `tools/dsp/mkdsptest.py` measures all this.
+- 2026-12-21 (newworld-perf-nqd): `gfxaccel` also draws same-depth copies
+  in the Boolean modes and transparent; `tools/qd` checks it against QuickDraw.
 
 ## Open faults
 

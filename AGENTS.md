@@ -659,6 +659,29 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   wait table and the emulation thread's sleep alone, then the MP calls
   inside the emulator (`SS_PK_TEST=1`; `--bin PATH` names the emulator).
 
+### QuickDraw acceleration
+
+- `gfxaccel true` (the default) draws some of Native QuickDraw's
+  rectangle work in the emulator: fills and inversions, and copies between
+  pixel maps of one depth (8, 16 or 32 bits) in srcCopy, the other Boolean
+  modes and transparent. Everything else is QuickDraw's own code:
+  clips that are not rectangles, copies that change depth or size, the
+  arithmetic modes, 1-bit pixel maps. `gfxaccel false` leaves it all to
+  QuickDraw; compare the two when a picture is drawn wrong.
+- `python3 tools/qd/mkqdtest.py check` makes "QD Check", a guest program
+  that draws once in each mode, depth, clip and overlap. Run it from
+  Startup Items with `gfxaccel true` and again with `gfxaccel false`, save
+  each run's pixels with `tools/qd/qdread.py --dump`, and compare them
+  with `qdread.py --compare`: they must be the same, byte for byte. The
+  docstrings give the steps. `mkqdtest.py bench` makes "QD Bench", which
+  times the same calls.
+- `SS_NQD_STATS=1`: every 5 seconds, `nqd-stats` lines on standard error:
+  for each operation QuickDraw asked the hooks about, with its transfer
+  mode and depths, the calls and the pixels of their rectangles, drawn in
+  the emulator (`native`) or left to QuickDraw (`guest`), and the time
+  spent drawing in the emulator. The comment at the top of `gfxaccel.cpp`
+  gives the operation codes and the `why` bits.
+
 ### Crashes and hangs
 
 - macOS crash reports are in `~/Library/Logs/DiagnosticReports`
