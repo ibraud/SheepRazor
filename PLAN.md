@@ -515,8 +515,9 @@ and what each has left.
 - #5 linux-arm64 (#15 merged in on 2026-12-12): a physical display;
   from #15, AltiVec float NaNs and a run on x86 or Windows (it
   cross-builds for Windows).
-- #7 newworld (9.1–9.2.2 to the Finder): 1 boot in 22 stalls, a 25 s
-  question-mark disk; programs, sound, network, seamless mode on 9.x.
+- #7 newworld (9.1–9.2.2 to the Finder): the 25 s question mark is now about 2.5 s
+  (the search timeout is 1 s); 2 boots in 10 still stall (the guest idle in the
+  pseudo-kernel wait); programs, sound, network, seamless mode on 9.x.
 - #8 hardcursor: window mode on the merged build, Retina, a second display.
 - #9 macos86 (8.6 guests, GLU, early swaps): main merged in on
   2026-12-11. Left: Linux, Windows, seamless mode on 8.6, the hands-on
@@ -4989,6 +4990,14 @@ reference to read, not code to merge: it is one squashed commit, ties to
 Darwin and arm64, and asks modified versions to use another name.
 Comparing with New Classic found two gaps: Restart, and sound completions
 (Kid Pix). The work is in #7.
+
+2026-12-20: the 9.2.2 start-up search for a network disk (".LANDisk",
+which this machine does not have) waits 1500 ticks (25 s) for it, with the
+flashing question mark on screen. Its timeout is now 60 ticks (1 s): the
+ROM patch at 0x367a (rom_patches.cpp, patch_68k_pk), guarded by the NanoKernel
+v02.28 and the search code. A branch straight to the timeout (bcs.s to bra.s)
+stalled in 6 of its 12 runs, so it was dropped; the 1 s timeout stalled in 0 of 12.
+Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to 13 s after. The question mark now ends at about 2.5 s, not 26 s.
 
 ### Recorded results for every instruction
 

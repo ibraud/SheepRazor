@@ -165,6 +165,12 @@ bool PkDetect(void)
 	return pk_active;
 }
 
+// The ROM's NanoKernel version in the high 16 bits (0x0228 is v02.28, 9.2.2)
+uint32 PkNanoKernelVersion(void)
+{
+	return pk_nk_version >> 16;
+}
+
 bool PkActive(void)
 {
 	return pk_active;

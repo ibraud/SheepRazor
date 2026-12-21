@@ -40,6 +40,10 @@ extern bool PkDetect(void);
 // True once PkDetect() has accepted the ROM
 extern bool PkActive(void);
 
+// The NanoKernel version of the ROM, v02.28 being 0x0228 (9.2.2); valid
+// after PkDetect()
+extern uint32 PkNanoKernelVersion(void);
+
 // ROM patches of the pseudo-kernel, applied in PatchROM before the
 // top megabyte is mirrored
 extern bool PkPatchROM(void);
