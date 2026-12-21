@@ -20,6 +20,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "sysdeps.h"
 #include "main.h"
@@ -92,12 +93,40 @@ static inline void IrqAcknowledge(uint32 flag)
  *  quiet host). Trigger the pending interrupt instead.
  */
 
+/*
+ *  The guest gets here from SynchIdleTime, which the Process Manager calls
+ *  on every WaitNextEvent, whether the program asked to sleep or not. A
+ *  program that draws a frame and then calls WaitNextEvent with no sleep
+ *  (the iTunes visualizer) would wait here for the next interrupt after
+ *  every frame, up to a tick each time. So a guest that has run for
+ *  IDLE_BUSY_USEC since it last came here is taken to be working, and goes
+ *  on; one that is waiting comes straight back and sleeps then.
+ *  SS_IDLE_BUSY_USEC in the environment sets the time; 0 always sleeps, as
+ *  before.
+ */
+
 static void idle_unless_pending(void)
 {
-	if (InterruptFlags)
+	static int64 busy_usec = -1;
+	static uint64 last_idle = 0;
+	if (busy_usec < 0) {
+		const char *e = getenv("SS_IDLE_BUSY_USEC");
+		busy_usec = e && *e ? atoll(e) : 2000;
+	}
+	if (InterruptFlags) {
 		TriggerInterrupt();
-	else
-		idle_wait();
+		return;
+	}
+	if (busy_usec > 0) {
+		const uint64 now = GetTicks_usec();
+		if (now - last_idle > (uint64)busy_usec) {
+			last_idle = now;
+			return;
+		}
+	}
+	idle_wait();
+	if (busy_usec > 0)
+		last_idle = GetTicks_usec();
 }
 
 

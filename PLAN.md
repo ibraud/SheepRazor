@@ -1180,8 +1180,10 @@ The disk images, results and test scripts are outside the repository.
   owning file of that routine is not identified; 9.0.4's copy of it was not checked for the same words.
 - 2026-12-21, nested runs compiled (branch newworld-viz-perf): interrupt handlers and `Execute68k`
   callbacks ran in the plain interpreter at any `execute()` depth above 1; they now use the block
-  cache and the JIT (`SS_NESTED_BLOCKS=0` turns that off). iTunes 2 visualizer on 9.0.4: 27 to 38
-  frames a second. Measurements are in the commit message.
+  cache and the JIT (`SS_NESTED_BLOCKS=0` turns that off). And the idle wait at SynchIdleTime is
+  skipped when the guest has run for 2 ms since its last idle call (`SS_IDLE_BUSY_USEC`): a program
+  that calls WaitNextEvent once a frame no longer waits for the next interrupt each time. iTunes 2
+  visualizer on 9.0.4, cap off: 32 to 52 frames a second. Measurements are in the commit messages.
 - 2026-12-20, sound on 9.2.2 (branch newworld-awacs-dbdma): 9.1 and later play through Apple's own
   output component ('sdev' awgc), which never calls our 68k one. It drives an AWACS chip and a DBDMA
   channel through its plug-ins (GCAwacsPlugin, DAVAudioPlugin), found from a "davbus" and a "sound"

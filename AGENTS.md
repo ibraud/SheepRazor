@@ -234,6 +234,14 @@ display of 100 Hz or more. This fork's default is 1; upstream's, 8,
 gives 7.5 frames a second in window mode. While the frame stays the same
 and no input comes in, the check slows to 15 a second.
 
+`idlewait true` lets the emulator sleep when the guest calls
+SynchIdleTime with no event waiting, which Mac OS does on every
+WaitNextEvent. A guest that has run for 2 ms since its last such call is
+taken to be working and is not put to sleep. `SS_IDLE_BUSY_USEC=N` in
+the environment sets that time in microseconds; 0 sleeps at every call,
+as before 2026-12-21. Compare with 0 when idle CPU rises or a program's
+frame rate drops.
+
 | Feature | Prefs | Notes |
 |---|---|---|
 | Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. A program that hides the guest's menu bar (a full-screen game) gets this desktop mode on its own until it shows the menu bar again; `autodesktop false` turns that off. The main display also offers the standard sizes below the display's (640x480 to 1600x1200), shown scaled to fit in desktop mode; `seamlessmodes false` offers the display's size only. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
