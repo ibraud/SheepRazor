@@ -110,6 +110,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   BasiliskII/src/MacOSX/utils_macosx.h
   BasiliskII/src/MacOSX/utils_macosx.mm
   BasiliskII/src/SDL/audio_sdl3.cpp
+  BasiliskII/src/SDL/video_sdl2.cpp
   BasiliskII/src/SDL/video_sdl3.cpp
   BasiliskII/src/Unix/configure.ac
   BasiliskII/src/Unix/prefs_editor_gtk3.cpp

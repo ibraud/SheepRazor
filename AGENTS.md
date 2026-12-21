@@ -247,7 +247,8 @@ frame rate drops.
 | Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. A program that hides the guest's menu bar (a full-screen game) gets this desktop mode on its own until it shows the menu bar again; `autodesktop false` turns that off. The main display also offers the standard sizes below the display's (640x480 to 1600x1200), shown scaled to fit in desktop mode; `seamlessmodes false` offers the display's size only. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
 | More displays | `displays N` (1–4) | macOS. Without it, one guest display per host display at startup; `displays 1` keeps one. Desktop mode (Ctrl-F2) shows the main display only. |
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
-| OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
+| OpenGL | `opengl true` | Plug-in needed (below). |
+| Gamma ramps | on; `gamma false` turns them off | SDL 3 hosts. The screen is shown through what the guest's gamma ramp changes from the one Mac OS sets when it starts: fades, and ramps that games or Monitors set. With `gamma false`, only OpenGL's pictures go through the ramp, and `glgamma false` turns that off too. |
 | JIT | `jit true` | AArch64 hosts: Apple silicon, and Linux on AArch64. Off by default. |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
 | Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
@@ -644,6 +645,25 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   where it went if it moved. `SS_PRESENT_REPEAT=1` keeps only the showing
   once more; `SS_PRESENT_REPEAT=0` turns both off, to compare when
   pictures go missing or the emulation thread is short of time.
+- Gamma ramps (fades). Standard output says `Gamma: the guest set a ramp
+  of its own` the first time a ramp changes the picture. With `testctl`
+  set:
+  - `gamma` gives the video driver's ramp and what the host puts the
+    screen through (`shown off` while that is nothing);
+  - `gamma test R G B` scales the ramp to those percentages with no guest
+    program (`0 0 0` is a fade to black, `100 100 100` ends it);
+  - `shot` saves the screen as the host shows it, and `shot raw PATH` as
+    the guest wrote it;
+  - `seamless pixels` gives the mean and greatest colour of each host
+    window.
+
+  In window mode, `SS_FRAME_TEXTURE=check`'s read-back line also gives
+  the mean and greatest colour of what was drawn. `tools/dsp/mkdsptest.py
+  --fadewait 15` makes a DrawSprocket program whose fades last long
+  enough to look at. At 256 colours and below the ramp is in the colours
+  the driver hands the host (`cscSetEntries`), as it always was: those
+  show the guest's whole ramp, Thousands and Millions only what it
+  changes from the start-up ramp. `gamma false` turns the handling off.
 - Compare against `screen seamless/overlay` and window mode. Ctrl-F2
   shows what the guest itself drew.
 - With `testctl` set:

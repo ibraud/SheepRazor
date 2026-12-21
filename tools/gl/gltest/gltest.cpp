@@ -44,6 +44,7 @@ VideoInfo VModes[1];
 int cur_mode = 0;
 uint32 screen_base = guest_base + RAM_SIZE;
 rgb_color mac_gamma[256];
+bool video_gamma_shown = false;
 
 // A gamma ramp into mac_gamma, as the video driver sets one, and the news to the library
 static void set_gamma(int (*f)(int))
@@ -1876,6 +1877,14 @@ int main(int, char **)
 	clear(0, 0, 0);
 	C(aglSwapBuffers, ctx);
 	expect("gamma: black stays black", win, 32, 32, 0x000000, 0);
+	// Where the host shows the whole frame through the ramp, OpenGL's
+	// pixels go into it as they are
+	video_gamma_shown = true;
+	expect_value("gamma: left to the host where it shows the frame through the ramp", GLGammaRamp() == NULL, 1);
+	clear(0.25f, 0.25f, 0.25f);
+	C(aglSwapBuffers, ctx);
+	expect("gamma: quarter grey as it is for the host's ramp", win, 32, 32, 0x404040);
+	video_gamma_shown = false;
 	set_gamma(mac_ramp);
 	expect_value("gamma: back to the Mac's ramp, not applied", GLGammaRamp() == NULL, 1);
 	clear(0.25f, 0.25f, 0.25f);

@@ -234,12 +234,16 @@ static void shape_span(void *ctx, int y, int x0, int x1)
 		memset(&(*c->in)[(size_t)y * h->w + x0], 1, x1 - x0);
 }
 
+static const uint8 *frame_ramp = NULL;	// HostFrameRamp()
+
 static inline uint32 frame_pixel(const uint8 *p, bool swap)
 {
 	uint32 v;
 	memcpy(&v, p, 4);
 	if (swap)
 		v = __builtin_bswap32(v);
+	if (frame_ramp)
+		v = ((uint32)frame_ramp[(v >> 16) & 0xff] << 16) | ((uint32)frame_ramp[256 + ((v >> 8) & 0xff)] << 8) | frame_ramp[512 + (v & 0xff)];
 	return v | 0xff000000;
 }
 
@@ -634,6 +638,31 @@ static void overlay_frame(const uint8 *pixels, int pitch, int width, bool swap)
 
 // For tests: what the overlay of display 'd' (1 = the second) last showed,
 // as a PPM file with what is transparent in magenta. -1: no such overlay.
+const char *HostPixelReport(char *buf, int size)
+{
+	int len = snprintf(buf, size, "ok %d", (int)hosts.size());
+	for (size_t k = 0; k < hosts.size() && len < size; k++) {
+		const HostWin *h = hosts[k];
+		uint64 n = 0, sum[3] = { 0, 0, 0 };
+		uint32 top[3] = { 0, 0, 0 };
+		for (size_t i = 0; i < h->pix.size(); i++) {
+			const uint32 v = h->pix[i];
+			if (!(v >> 24))
+				continue;
+			n++;
+			for (int c = 0; c < 3; c++) {
+				const uint32 e = (v >> (16 - 8 * c)) & 0xff;
+				sum[c] += e;
+				if (e > top[c]) top[c] = e;
+			}
+		}
+		const double d = n ? (double)n : 1;
+		len += snprintf(buf + len, size - len, " | %dx%d %llu mean %.1f %.1f %.1f max %u %u %u", h->w, h->h, (unsigned long long)n,
+			sum[0] / d, sum[1] / d, sum[2] / d, top[0], top[1], top[2]);
+	}
+	return buf;
+}
+
 int HostOverlayShot(int d, const char *path)
 {
 	if (d < 1 || d >= 8 || !overlays[d].win)
@@ -673,6 +702,11 @@ int HostWindowCount(void)
 void HostReplaceAll(void)
 {
 	replace_all = true;
+}
+
+void HostFrameRamp(const uint8 *rgb)
+{
+	frame_ramp = rgb;
 }
 
 void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,

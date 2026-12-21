@@ -2,6 +2,7 @@
  *  video_sdl2.cpp - Video/graphics emulation, SDL 2.x specific stuff
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -1837,10 +1838,16 @@ void video_set_gamma(int n_colors)
 {
 	monitor_desc * monitor = VideoMonitors[0];
 	uint8 gamma[256 * 3];
+	// make values increasing as some implementations really don't like it when gamma tables aren't
+	// (SheepRazor: here, as the video driver now keeps the guest's values as they are)
+	uint8 max_red = 0, max_green = 0, max_blue = 0;
 	for (int c = 0; c < n_colors; c++) {
-		gamma[c*3 + 0] = mac_gamma[c].red;
-		gamma[c*3 + 1] = mac_gamma[c].green;
-		gamma[c*3 + 2] = mac_gamma[c].blue;
+		if (mac_gamma[c].red > max_red) max_red = mac_gamma[c].red;
+		if (mac_gamma[c].green > max_green) max_green = mac_gamma[c].green;
+		if (mac_gamma[c].blue > max_blue) max_blue = mac_gamma[c].blue;
+		gamma[c*3 + 0] = max_red;
+		gamma[c*3 + 1] = max_green;
+		gamma[c*3 + 2] = max_blue;
 	}
 	monitor->set_gamma(gamma, n_colors);
 }
