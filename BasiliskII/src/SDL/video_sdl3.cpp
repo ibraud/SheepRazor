@@ -647,6 +647,7 @@ static bool kept_check;								// SS_FRAME_TEXTURE=check
 // to the pixel buffers.
 static void *direct_frame;							// From frame_direct_create_osx(), or NULL
 static void *direct_pixels;							// The memory it is laid over
+static bool direct_texture_old;						// sdl_texture has missed frames that were drawn from the frame's memory
 static void *host_pages;							// host_surface's pixels where we allocate them (whole pages), or NULL
 static size_t host_pages_size;
 static bool direct_check;							// SS_FRAME_TEXTURE=directcheck
@@ -1458,6 +1459,7 @@ static bool direct_frame_create(int width, int height, std::string &why)
 			(size_t)host_surface->pitch * height, width, height, host_surface->pitch, host_surface == guest_surface,
 			PrefsFindBool("scale_nearest"), reason, sizeof(reason));
 		direct_pixels = direct_frame ? host_surface->pixels : NULL;
+		direct_texture_old = true;
 		why = reason;
 	}
 	return direct_frame != NULL;
@@ -2335,7 +2337,7 @@ static int present_sdl_video()
 #endif
 	
 	// Update the host OS' texture
-	const SDL_Rect rect = sdl_update_video_rect;
+	SDL_Rect rect = sdl_update_video_rect;
 	const uint8 *mask = NULL;		// Seamless mode: the mask at this display's top left, or none
 	int mask_stride = 0;
 #ifdef ENABLE_SEAMLESS
@@ -2354,10 +2356,21 @@ static int present_sdl_video()
 	const uint64 stats_faults = frame_stats::faults();
 	stats_t = frame_stats::now();
 #ifdef SDL_PLATFORM_MACOS
-	const bool direct = direct_frame && !mask && host_surface->pixels == direct_pixels;
-	if (direct)
+	// The guest's gamma ramp is applied to the pixels as they are copied
+	// (upload_rect()), so a frame shown through one is not drawn from its
+	// own memory: it goes by sdl_texture, all of it the first time
+	const bool direct = direct_frame && !mask && host_surface->pixels == direct_pixels && !gamma_lut_on();
+	if (direct) {
 		bytes = 0;					// Nothing to upload: the GPU reads the frame itself
-	else if (kept_texture[0]) {
+		direct_texture_old = true;
+	} else if (direct_frame && direct_texture_old) {
+		direct_texture_old = false;
+		rect = SDL_Rect{0, 0, host_surface->w, host_surface->h};
+		bytes = (uint64)rect.w * rect.h * 4;
+	}
+	if (direct) {
+		// Drawn below
+	} else if (kept_texture[0]) {
 		const int i = kept_next;
 		int pitch;
 		uint8 *base = (uint8 *)frame_buffer_lock_osx(kept_buffer[i], &pitch);
@@ -2527,7 +2540,7 @@ static int present_sdl_video()
 #endif
 	frame_stats::add(frame_stats::RENDER, stats_t);
 #ifdef SDL_PLATFORM_MACOS
-	if ((kept_check && texture != sdl_texture) || (direct_check && direct))
+	if ((kept_check && texture != sdl_texture) || (direct_check && direct_frame))
 		kept_check_readback();
 #endif
 
