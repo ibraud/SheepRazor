@@ -1206,6 +1206,11 @@ static void add_window_standard_modes(int max_depth)
 	n++;
 	for (int k = 0; k < n; k++) {
 		const bool own = ws[k] == dw && hs[k] == dh;
+		bool listed = false;	// The size is already offered (the window's own size, at the display's size)
+		for (size_t i = 0; i < VideoModes.size(); i++)
+			listed |= VideoModes[i].viXsize == ws[k] && VideoModes[i].viYsize == hs[k];
+		if (listed)
+			continue;
 		uint32 id = find_apple_resolution(ws[k], hs[k]);
 		bool taken = false;
 		for (size_t i = 0; i < VideoModes.size(); i++)
@@ -1225,8 +1230,12 @@ static void add_window_standard_modes(int max_depth)
 		}
 		if (taken)			// An ID stands for one size only
 			continue;
+		const size_t before = VideoModes.size();
 		for (int d = VIDEO_DEPTH_1BIT; d <= max_depth; d++)
 			add_mode(DISPLAY_WINDOW, ws[k], hs[k], id, TrivialBytesPerRow(ws[k], (video_depth)d), d);
+		// add_mode() takes the ID from the size: the second custom ID is set here
+		for (size_t i = before; i < VideoModes.size(); i++)
+			VideoModes[i].viAppleID = id;
 		window_size_ids.push_back(id);
 	}
 	window_sizes_offered = true;
