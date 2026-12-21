@@ -72,6 +72,7 @@
 #include "video.h"
 #include "video_defs.h"
 #include "video_blit.h"
+#include "frame_convert.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
 #ifdef SHEEPSHAVER
@@ -1514,6 +1515,101 @@ static void video_setup_failed(const char *what)
 #endif
 }
 
+// SheepRazor: 256 colours and Thousands on their way to the 32-bit surface
+// the texture is filled from. convert_rect() does what SDL_BlitSurface did
+// here, with frame_convert.h's rows, which give the same pixels (tests/frame)
+// in a fifth of the time for Thousands and about half for 256 colours.
+// SS_FRAME_CONVERT=sdl keeps SDL_BlitSurface; SS_FRAME_CONVERT=check runs both
+// and reports on standard error, every 5 seconds, the pixels that differ.
+// The colour table is read when the first rectangle after a change of
+// palette is converted, which is when SDL_BlitSurface builds its own.
+static uint32 convert_lut[256];					// Host word of each index
+static bool convert_lut_valid = false;			// The surface has been given a palette
+static bool convert_lut_stale = false;			// The palette has changed since convert_lut was filled
+
+static int convert_mode(void)					// 0 SDL_BlitSurface; 1 frame_convert.h; 2 both, compared
+{
+	static int mode = -1;
+	if (mode < 0) {
+		const char *e = getenv("SS_FRAME_CONVERT");
+		mode = e && strcmp(e, "sdl") == 0 ? 0 : e && strcmp(e, "check") == 0 ? 2 : 1;
+	}
+	return mode;
+}
+
+// Convert rectangle r of guest_surface into host_surface. False: not a
+// case handled here, and nothing was written. Called with the palette lock
+// held, on the thread that presents.
+static bool convert_rect(const SDL_Rect &r)
+{
+	if (!convert_mode() || !guest_surface || !host_surface || host_surface->format != SDL_PIXELFORMAT_ARGB8888
+	 || guest_surface->w != host_surface->w || guest_surface->h != host_surface->h)
+		return false;
+	SDL_Rect c;
+	const SDL_Rect all = { 0, 0, guest_surface->w, guest_surface->h };
+	if (!SDL_GetRectIntersection(&r, &all, &c))
+		return true;							// Nothing of it is on the surface
+	const uint8 *src = (const uint8 *)guest_surface->pixels + (size_t)c.y * guest_surface->pitch;
+	uint32 *dst = (uint32 *)((uint8 *)host_surface->pixels + (size_t)c.y * host_surface->pitch) + c.x;
+	if (guest_surface->format == SDL_PIXELFORMAT_INDEX8) {
+		if (!convert_lut_valid || !sdl_palette)
+			return false;
+		if (convert_lut_stale) {
+			convert_lut_stale = false;
+			for (int i = 0; i < 256; i++) {
+				const SDL_Color &k = sdl_palette->colors[i];
+				convert_lut[i] = (uint32)k.a << 24 | k.r << 16 | k.g << 8 | k.b;
+			}
+		}
+		for (int y = 0; y < c.h; y++) {
+			frame_convert::index8_row(dst, src + c.x, convert_lut, c.w);
+			src += guest_surface->pitch;
+			dst += host_surface->pitch >> 2;
+		}
+	} else if (guest_surface->format == SDL_PIXELFORMAT_RGB565) {
+		for (int y = 0; y < c.h; y++) {
+			frame_convert::rgb565_row(dst, (const uint16 *)src + c.x, c.w);
+			src += guest_surface->pitch;
+			dst += host_surface->pitch >> 2;
+		}
+	} else
+		return false;
+	if (convert_mode() == 2) {
+		// The same rectangle through SDL_BlitSurface. In Thousands the
+		// redraw thread writes guest_surface meanwhile: pixels it changed
+		// between the two conversions count as different here.
+		static SDL_Surface *want = NULL;
+		static uint64 rects, pixels, differ, last_report;
+		if (want && (want->w != host_surface->w || want->h != host_surface->h)) {
+			SDL_DestroySurface(want);
+			want = NULL;
+		}
+		if (!want)
+			want = SDL_CreateSurface(host_surface->w, host_surface->h, SDL_PIXELFORMAT_ARGB8888);
+		SDL_Rect from = c, to = c;
+		if (want && SDL_BlitSurface(guest_surface, &from, want, &to)) {
+			rects++;
+			pixels += (uint64)c.w * c.h;
+			for (int y = c.y; y < c.y + c.h; y++) {
+				const uint32 *a = (const uint32 *)((const uint8 *)host_surface->pixels + (size_t)y * host_surface->pitch) + c.x;
+				const uint32 *b = (const uint32 *)((const uint8 *)want->pixels + (size_t)y * want->pitch) + c.x;
+				if (memcmp(a, b, (size_t)c.w * 4) != 0)
+					for (int x = 0; x < c.w; x++)
+						differ += a[x] != b[x];
+			}
+		}
+		const uint64 t = SDL_GetTicks();
+		if (t - last_report >= 5000) {
+			fprintf(stderr, "convert-check at %.0fs: %llu rectangles, %llu pixels, %llu differ from SDL_BlitSurface (%s)\n", t / 1e3,
+				(unsigned long long)rects, (unsigned long long)pixels, (unsigned long long)differ,
+				guest_surface->format == SDL_PIXELFORMAT_INDEX8 ? "256 colours or fewer" : "Thousands");
+			rects = pixels = differ = 0;
+			last_report = t;
+		}
+	}
+	return true;
+}
+
 static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flags, int pitch)
 {
     if (guest_surface) {
@@ -1708,6 +1804,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 
 	SDL_assert(guest_surface == NULL);
 	SDL_assert(host_surface == NULL);
+	convert_lut_valid = false;					// A new surface has no palette until update_palette()
     switch (depth) {
 		case VIDEO_DEPTH_1BIT:
 		case VIDEO_DEPTH_2BIT:
@@ -1834,8 +1931,7 @@ static void upload_rect(const SDL_Rect &r, uint8 *dst, int dstPitch, const uint8
 #endif
 		if (host_surface == guest_surface)
 			for (int y = 0; y < r.h; y++) {
-				for (int x = 0; x < r.w; x++)
-					dstPixels[x] = __builtin_bswap32(srcPixels[x]);
+				frame_convert::swap32_row(dstPixels, srcPixels, r.w);	// Vector code, which the loop written here was not
 				srcPixels += host_surface->pitch >> 2;
 				dstPixels += dstPitch >> 2;
 			}
@@ -2045,7 +2141,8 @@ static int present_sdl_video()
 	{
 		SDL_Rect destRect = sdl_update_video_rect;
 		frame_stats::Timer stats_convert(frame_stats::CONVERT);
-		int result = SDL_BlitSurface(guest_surface, &sdl_update_video_rect, host_surface, &destRect);
+		const bool result = convert_rect(sdl_update_video_rect) ||
+			SDL_BlitSurface(guest_surface, &sdl_update_video_rect, host_surface, &destRect);
 		if (!result) {
 			SDL_UnlockMutex(sdl_update_video_mutex);
 			UNLOCK_PALETTE;
@@ -2625,6 +2722,10 @@ void driver_base::update_palette(void)
 
 	if ((int)VIDEO_MODE_DEPTH <= VIDEO_DEPTH_8BIT) {
 		SDL_SetSurfacePalette(s, sdl_palette);
+		if (s == guest_surface && sdl_palette) {	// convert_rect() reads the colours at its next rectangle
+			convert_lut_valid = true;
+			convert_lut_stale = true;
+		}
 		SDL_LockMutex(sdl_update_video_mutex);
 		sdl_update_video_rect.x = 0;
 		sdl_update_video_rect.y = 0;
