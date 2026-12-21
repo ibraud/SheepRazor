@@ -616,6 +616,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   Presents during which OpenGL or RAVE wrote into the frame are left out.
   In window mode it also reads back what was drawn, every 5 seconds, and
   compares that with the frame, where the window shows it one to one.
+- 256 colours (and fewer) and Thousands are made 32-bit by
+  `frame_convert.h`, not by `SDL_BlitSurface`. `SS_FRAME_CONVERT=sdl`
+  goes back to `SDL_BlitSurface`; `SS_FRAME_CONVERT=check` runs both and,
+  every 5 seconds, reports on standard error the pixels that differ,
+  which should be 0. `tests/frame/run.sh` checks the same without a guest.
 - In window mode the frame is checked for changes 4 ms after each VBL's
   present, so a picture the guest draws just after its VBL is shown at the
   next one. `SS_FRAME_WAKE=timer` checks on the redraw thread's own 60 Hz

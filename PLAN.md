@@ -1211,6 +1211,9 @@ The disk images, results and test scripts are outside the repository.
   apart are missed (the port handler's are 10 ms apart); SDL 2 and other audio back ends have no
   host side, so there the nodes are left out; not built on Linux or Windows; the start-up stall
   (4 of 18 boots with sound, 1 of 7 without, the same picture) is no rarer.
+- 2026-12-21, frame conversion (newworld-perf-clut-vbl): Thousands and 256 colours through
+  `frame_convert.h`, not `SDL_BlitSurface`, and a vector byte swap for Millions; same pixels. No GPU
+  palette, VBL unchanged: conversion was under 3% of the emulation thread and no present waits.
 
 Goal: boot Mac OS 9.1 to 9.2.2 from the NewWorld "Mac OS ROM" file,
 with a host PseudoKernel (PK) in place of the ROM's NanoKernel, as
