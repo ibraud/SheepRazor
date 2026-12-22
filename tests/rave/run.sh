@@ -2,6 +2,7 @@
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 # Build and run the RAVE tests that need no emulator, ROM or GPU:
 #   - the copy of a picture into guest pixels (rave_pixels.h, test_pixels.cpp);
+#   - the pixel types' row readers and masks (rave_formats.h, test_formats.cpp);
 #   - the rasteriser alone, on pictures small enough to say every pixel of
 #     (rave_soft.cpp, test_soft.cpp);
 #   - the engine around a pretend guest, drawing with its own rasteriser
@@ -21,6 +22,8 @@ CXX="${CXX:-c++}"
 
 out="$tmp/rave_test_pixels"
 $CXX -std=c++11 -O2 -Wall -o "$out" test_pixels.cpp
+formats="$tmp/rave_test_formats"
+$CXX -std=c++11 -O2 -Wall -I$src/rave -o "$formats" test_formats.cpp
 soft="$tmp/rave_test_soft"
 $CXX -std=c++11 -O2 -Wall -ffp-contract=off -Istubs -I$src/rave -o "$soft" test_soft.cpp $src/rave/rave_soft.cpp
 engine="$tmp/rave_test_engine"
@@ -34,6 +37,7 @@ if [ "$1" = bench ]; then
 fi
 
 "$out" "$@"
+"$formats"
 "$soft"
 rm -f "$engine.log"
 RAVE_LOG="$engine.log" "$engine" > "$engine.txt"

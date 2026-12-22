@@ -1051,8 +1051,24 @@ static double seconds_for(uint32 dc, const std::vector<V> &verts, bool textured,
 	return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// Reading 256 by 256 textures of two pixel types out of guest memory
+static double seconds_for_textures(int count)
+{
+	const uint32 mark = next_free, result = alloc(4);
+	const uint32 images[2] = { put_image(256, 256, Px_ARGB32), put_image(256, 256, Px_RGB16) };
+	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+	for (int i = 0; i < count; i++) {
+		engine(E_TextureNew, { 0, i & 1 ? (uint32)Px_RGB16 : (uint32)Px_ARGB32, images[i & 1], result });
+		engine(E_TextureDelete, { ReadMacInt32(result) });
+	}
+	const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+	next_free = mark;
+	return t;
+}
+
 // Best of 'runs' for each of three loads: triangles that cover a pixel or
-// two (the cost of a call), plain ones, and large textured blended ones
+// two (the cost of a call), plain ones, and large textured blended ones;
+// and for new textures
 static int bench(int runs)
 {
 	begin_scene();
@@ -1069,7 +1085,7 @@ static int bench(int runs)
 		plain.push_back(vert(rnd() * 320, rnd() * 240, rnd(), rnd_color() | 0xff000000));
 	for (int i = 0; i < 3 * 300; i++)
 		textured.push_back(vert(rnd() * 320, rnd() * 240, rnd(), rnd_color(), rnd() * 4, rnd() * 4));
-	double best[3] = { 1e9, 1e9, 1e9 };
+	double best[4] = { 1e9, 1e9, 1e9, 1e9 };
 	for (int r = 0; r < runs; r++) {
 		set_texture(dc, 0);
 		set_int(dc, T_Blend, 0);
@@ -1078,10 +1094,12 @@ static int bench(int runs)
 		set_texture(dc, new_texture(64, 64, Px_ARGB32), 1, true);
 		set_int(dc, T_Blend, 1);
 		best[2] = fmin(best[2], seconds_for(dc, textured, true, 4));
+		best[3] = fmin(best[3], seconds_for_textures(40));
 	}
 	printf("tiny triangles      %7.1f ns each\n", best[0] * 1e9 / (20 * 20000));
 	printf("plain triangles     %7.2f ms a frame of 500\n", best[1] * 1e3 / 4);
 	printf("textured triangles  %7.2f ms a frame of 300\n", best[2] * 1e3 / 4);
+	printf("new textures        %7.1f us each, 256 by 256\n", best[3] * 1e6 / 40);
 	return 0;
 }
 

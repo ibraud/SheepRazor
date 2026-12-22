@@ -44,6 +44,7 @@
 #include "prefs.h"
 #include "rave.h"
 #include "rave_renderer.h"
+#include "rave_formats.h"
 #include "rave_pixels.h"
 
 #include <math.h>
@@ -131,11 +132,6 @@ enum { ATI_ClearDrawBuffer, ATI_ClearZBuffer, ATI_TextureUpdate };
 
 enum { Mode_Point = 0, Mode_Line, Mode_Polyline, Mode_Tri, Mode_Strip, Mode_Fan };
 
-enum {	// Pixel types
-	Px_Alpha1 = 0, Px_RGB16 = 1, Px_ARGB16 = 2, Px_RGB32 = 3, Px_ARGB32 = 4, Px_CL4 = 5, Px_CL8 = 6,
-	Px_RGB8_332 = 9, Px_ARGB16_4444 = 10, Px_ACL16_88 = 11, Px_I8 = 12, Px_AI16_88 = 13
-};
-
 enum {	// Context flags
 	Ctx_NoZBuffer = 1 << 0, Ctx_DoubleBuffer = 1 << 2
 };
@@ -219,86 +215,31 @@ Texture *read_image(uint32 pixel_type, uint32 image, bool flip)
 	const int w = (int32)ReadMacInt32(image + 0), h = (int32)ReadMacInt32(image + 4);
 	const int row_bytes = (int32)ReadMacInt32(image + 8);
 	const uint32 pixmap = ReadMacInt32(image + 12);
-	if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || pixmap == 0)
+	const rave::PixelFormat *format = rave::pixel_format(pixel_type);
+	if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || pixmap == 0 || !format)
 		return NULL;
 
 	Texture *t = new Texture;
-	t->w = w; t->h = h; t->has_alpha = false; t->index_bits = 0; t->gpu = NULL;
-	if (pixel_type == Px_CL8 || pixel_type == Px_CL4) {
-		t->index_bits = pixel_type == Px_CL8 ? 8 : 4;
+	t->w = w; t->h = h; t->index_bits = format->index_bits; t->gpu = NULL;
+	if (t->index_bits) {
+		// Grey until a table is bound
 		t->index.resize(w * h);
 		t->argb.assign(w * h, 0xff808080);
-		for (int y = 0; y < h; y++)
-			for (int x = 0; x < w; x++) {
-				const uint32 row = pixmap + (flip ? h - 1 - y : y) * row_bytes;
-				t->index[y * w + x] = pixel_type == Px_CL8 ? ReadMacInt8(row + x)
-					: ((ReadMacInt8(row + x / 2) >> ((x & 1) ? 0 : 4)) & 15);
-			}
-		return t;
-	}
-
-	t->argb.resize(w * h);
+	} else
+		t->argb.resize(w * h);
+	uint32 all = 0xffffffff;
 	for (int y = 0; y < h; y++) {
-		const uint32 row = pixmap + (flip ? h - 1 - y : y) * row_bytes;
-		for (int x = 0; x < w; x++) {
-			uint32 a = 255, r, g, b;
-			switch (pixel_type) {
-			case Px_RGB16: case Px_ARGB16: {
-				const uint32 p = ReadMacInt16(row + 2 * x);
-				r = (p >> 10) & 31; g = (p >> 5) & 31; b = p & 31;
-				r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2);
-				if (pixel_type == Px_ARGB16)
-					a = (p & 0x8000) ? 255 : 0;
-				break;
-			}
-			case Px_RGB32: case Px_ARGB32: {
-				const uint32 p = ReadMacInt32(row + 4 * x);
-				r = (p >> 16) & 255; g = (p >> 8) & 255; b = p & 255;
-				if (pixel_type == Px_ARGB32)
-					a = p >> 24;
-				break;
-			}
-			case Px_ARGB16_4444: {
-				const uint32 p = ReadMacInt16(row + 2 * x);
-				a = ((p >> 12) & 15) * 17; r = ((p >> 8) & 15) * 17; g = ((p >> 4) & 15) * 17; b = (p & 15) * 17;
-				break;
-			}
-			case Px_RGB8_332: {
-				const uint32 p = ReadMacInt8(row + x);
-				r = ((p >> 5) & 7) * 255 / 7; g = ((p >> 2) & 7) * 255 / 7; b = (p & 3) * 85;
-				break;
-			}
-			case Px_I8:
-				r = g = b = ReadMacInt8(row + x);
-				break;
-			case Px_AI16_88: {
-				const uint32 p = ReadMacInt16(row + 2 * x);
-				a = p >> 8; r = g = b = p & 255;
-				break;
-			}
-			case Px_Alpha1:
-				a = (ReadMacInt8(row + x / 8) & (0x80 >> (x & 7))) ? 255 : 0;
-				r = g = b = 255;
-				break;
-			default:
-				delete t;
-				return NULL;
-			}
-			if (a != 255)
-				t->has_alpha = true;
-			t->argb[y * w + x] = (a << 24) | (r << 16) | (g << 8) | b;
-		}
+		const uint8 *row = Mac2HostAddr(pixmap + (flip ? h - 1 - y : y) * row_bytes);
+		if (t->index_bits)
+			rave::read_index_row(row, w, t->index_bits, &t->index[y * w]);
+		else
+			all &= format->read_row(row, w, &t->argb[y * w]);
 	}
+	t->has_alpha = (all >> 24) != 255;
 	return t;
 }
 
-uint32 pixel_type_mask(bool for_context)
-{
-	if (for_context)
-		return (1 << Px_RGB16) | (1 << Px_ARGB16) | (1 << Px_RGB32) | (1 << Px_ARGB32);
-	return (1 << Px_Alpha1) | (1 << Px_RGB16) | (1 << Px_ARGB16) | (1 << Px_RGB32) | (1 << Px_ARGB32)
-		| (1 << Px_CL4) | (1 << Px_CL8) | (1 << Px_RGB8_332) | (1 << Px_ARGB16_4444) | (1 << Px_I8) | (1 << Px_AI16_88);
-}
+using rave::pixel_type_mask;
 
 // --- Draw contexts ---
 
@@ -452,7 +393,8 @@ void present(Context *c)
 		is_16 = vi.viAppleMode == APPLE_16_BIT;
 	} else {
 		base = c->mem_base; row_bytes = c->mem_row_bytes; tw = c->mem_w; th = c->mem_h;
-		is_16 = c->mem_pixel_type == Px_RGB16 || c->mem_pixel_type == Px_ARGB16;
+		const rave::PixelFormat *format = rave::pixel_format(c->mem_pixel_type);
+		is_16 = format && format->target_bytes == 2;
 	}
 	const uint64 stats_write = VideoStatsNow();
 	VideoFrameWriteBegin();			// The redraw thread compares again at full rate
