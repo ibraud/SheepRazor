@@ -5072,6 +5072,8 @@ v02.28 and the search code. A branch straight to the timeout (bcs.s to bra.s)
 stalled in 6 of its 12 runs, so it was dropped; the 1 s timeout stalled in 0 of 12.
 Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to 13 s after. The question mark now ends at about 2.5 s, not 26 s.
 
+2026-12-21 (newworld-win64-pk): the pseudo-kernel runs on 64-bit Windows: the second kernel page is reached through a pointer, and the mac-io latch and ROM shadow lie past 4 GB at the guest block's base plus their addresses, reserved with the block. 9.2.2 boots there with and without the JIT. The dyngen JIT chained a conditional branch's fall-through into the next page, which range invalidation then left pointing at removed blocks (1 start in 20 stopped on an illegal instruction); fixed for every dyngen host.
+
 ### Recorded results for every instruction
 
 `tests/isa/run.sh check` compares a digest of every instruction's results

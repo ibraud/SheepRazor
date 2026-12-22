@@ -213,8 +213,20 @@ static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
 	extern uint8 gZeroPage[0x3000], gKernelData[0x2000];
 #ifndef MEM_BULK
 	if (a < 0x3000) return &gZeroPage[a];
-#endif
 	if ((a & ~0x1fff) == 0x68ffe000 || (a & ~0x1fff) == 0x5fffe000) return &gKernelData[a & 0x1fff];
+#else
+	// The second kernel page is the first one again (gKernelData2 ==
+	// gKernelData) until the NewWorld pseudo-kernel gives it memory of
+	// its own. Volatile, so that the dyngen JIT's lmw and stmw loops read
+	// it where they use it: kept in a register across the loop it costs
+	// them a callee-saved one, and dyngen cannot keep the push, pop and
+	// second ret that come with it. A table of two pointers under one
+	// test, which would leave the path to RAM as it was, was tried: GCC 16
+	// then took a callee-saved register in stmw's loop.
+	extern uint8 *volatile gKernelData2;
+	if ((a & ~0x1fff) == 0x68ffe000) return &gKernelData[a & 0x1fff];
+	if ((a & ~0x1fff) == 0x5fffe000) return &gKernelData2[a & 0x1fff];
+#endif
 #endif
 	return (uint8 *)(VMBaseDiff + a);
 }
