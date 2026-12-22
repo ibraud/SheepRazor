@@ -329,6 +329,52 @@ void draw_point(const Attribs &st, Assembly &as, const Vtx &v, const Env &env)
 	draw_point_win(st, as, w, v.col, env);
 }
 
+// Clips a polygon against w, near, far and the user planes, into as.clip_a.
+// False if nothing of it is left.
+bool clip_polygon(Assembly &as, const Vtx *const *in, int n, const Env &env)
+{
+	std::vector<Vtx> &src = as.clip_a, &dst = as.clip_b;
+	src.clear();
+	for (int i = 0; i < n; i++)
+		src.push_back(*in[i]);
+	for (int plane = 0; plane < 3 + env.nuser && src.size() >= 3; plane++) {
+		dst.clear();
+		for (size_t i = 0; i < src.size(); i++) {
+			const Vtx &p = src[i], &q = src[(i + 1) % src.size()];
+			const float dp = plane_dist(p, plane, env), dq = plane_dist(q, plane, env);
+			if (dp >= 0)
+				dst.push_back(p);
+			if ((dp >= 0) != (dq >= 0)) {
+				Vtx t;
+				lerp(p, q, dp / (dp - dq), t);
+				dst.push_back(t);
+			}
+		}
+		src.swap(dst);
+	}
+	return src.size() >= 3;
+}
+
+// Which way a polygon faces, from its area in window coordinates
+bool faces_front(const Attribs &st, const WinV *win, int m)
+{
+	float area = 0;
+	for (int i = 0; i < m; i++) {
+		const WinV &p = win[i], &q = win[(i + 1) % m];
+		area += p.x * q.y - q.x * p.y;
+	}
+	return (area > 0) == (st.front_face == GL_CCW);
+}
+
+// What glPolygonOffset adds to the depth of a polygon drawn in this mode
+float polygon_offset(const Attribs &st, uint32 mode, const WinV *win, int m)
+{
+	const bool offset = mode == GL_FILL ? st.offset_fill : mode == GL_LINE ? st.offset_line : st.offset_point;
+	if (!offset || (st.offset_factor == 0 && st.offset_units == 0))
+		return 0;
+	return st.offset_factor * depth_slope(win, m) + st.offset_units * (1.0f / (1 << 23));
+}
+
 // A polygon in clip coordinates; flat is the colour of all of it, or NULL
 void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, const Vtx *flat, const Env &env)
 {
@@ -344,31 +390,13 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 	std::vector<WinV> &win = as.win;
 	win.clear();
 	if (clip) {
-		std::vector<Vtx> &src = as.clip_a, &dst = as.clip_b;
-		src.clear();
-		for (int i = 0; i < n; i++)
-			src.push_back(*in[i]);
-		for (int plane = 0; plane < 3 + env.nuser && src.size() >= 3; plane++) {
-			dst.clear();
-			for (size_t i = 0; i < src.size(); i++) {
-				const Vtx &p = src[i], &q = src[(i + 1) % src.size()];
-				const float dp = plane_dist(p, plane, env), dq = plane_dist(q, plane, env);
-				if (dp >= 0)
-					dst.push_back(p);
-				if ((dp >= 0) != (dq >= 0)) {
-					Vtx t;
-					lerp(p, q, dp / (dp - dq), t);
-					dst.push_back(t);
-				}
-			}
-			src.swap(dst);
-		}
-		if (src.size() < 3)
+		if (!clip_polygon(as, in, n, env))
 			return;
+		// The colours point into clip_a, which stays put until the next polygon
+		const std::vector<Vtx> &src = as.clip_a;
 		win.resize(src.size());
 		for (size_t i = 0; i < src.size(); i++)
 			to_window(st, src[i], win[i]);
-		// The colours point into src, which stays put until the next polygon
 	} else {
 		win.resize(n);
 		for (int i = 0; i < n; i++)
@@ -377,13 +405,7 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 	const int m = (int)win.size();
 	projective(&win[0], m, env);
 
-	// Which way it faces, from its area in window coordinates
-	float area = 0;
-	for (int i = 0; i < m; i++) {
-		const WinV &p = win[i], &q = win[(i + 1) % m];
-		area += p.x * q.y - q.x * p.y;
-	}
-	const bool front = (area > 0) == (st.front_face == GL_CCW);
+	const bool front = faces_front(st, &win[0], m);
 	if (st.cull) {
 		const uint32 cm = st.cull_mode;
 		if (cm == GL_FRONT_AND_BACK || (cm == GL_FRONT && front) || (cm == GL_BACK && !front))
@@ -392,11 +414,7 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 
 	const bool back = !front;
 	const uint32 mode = st.polygon_mode[front ? 0 : 1];
-	bool offset = mode == GL_FILL ? st.offset_fill : mode == GL_LINE ? st.offset_line : st.offset_point;
-	float z_offset = 0;
-	if (offset && (st.offset_factor != 0 || st.offset_units != 0))
-		z_offset = st.offset_factor * depth_slope(&win[0], m) + st.offset_units * (1.0f / (1 << 23));
-
+	const float z_offset = polygon_offset(st, mode, &win[0], m);
 	if (mode == GL_LINE) {
 		for (int i = 0; i < m; i++) {
 			WinV a = win[i], b = win[(i + 1) % m];
