@@ -1,6 +1,6 @@
 #!/bin/sh
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
-# Tests of the NewWorld pseudo-kernel.
+# Tests of the NewWorld pseudo-kernel and of the NewWorld machine's sound hardware.
 #
 # 1. SheepRazor/src/include/pk_wait.h alone (the wait table, blue's watch set
 #    and the emulation thread's sleep): under AddressSanitizer, under
@@ -10,7 +10,9 @@
 #    event groups, software interrupts, timers, notifications, IDs, areas
 #    and blue's sleep) on a machine of the test's own, with a clock that
 #    only the test moves, under AddressSanitizer.
-# 3. The MP calls inside the emulator, with SS_PK_TEST=1, on real time: no
+# 3. The sound hardware's DBDMA channel and codec registers
+#    (dbdma_channel.h) on command lists of the test's own, the same way.
+# 4. The MP calls inside the emulator, with SS_PK_TEST=1, on real time: no
 #    ROM, no display and no guest. It takes about 4 seconds, most of it a
 #    wait that must not end by itself. Skipped, with a line saying so, when
 #    no emulator is built; --bin PATH names one.
@@ -52,6 +54,9 @@ san="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-fram
 echo "== pk_mp.h: the MP services on a clock of the test's own"
 $CXX -std=c++11 -g -O1 -Wall $san $inc -o "$out-mp" test_pk_mp.cpp "$src/newworld/pk_mp.cpp" "$src/newworld/pk_mp_calls.cpp"
 "$out-mp"
+echo "== dbdma_channel.h: the DBDMA channel and the AWACS codec's registers"
+$CXX -std=c++11 -g -O1 -Wall $san $inc -o "$out-dbdma" test_dbdma.cpp "$src/newworld/dbdma_channel.cpp"
+"$out-dbdma"
 
 echo "== the MP calls in the emulator (SS_PK_TEST)"
 if [ ! -x "$bin" ]; then

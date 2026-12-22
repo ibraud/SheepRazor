@@ -84,6 +84,7 @@
 #include "macos_util.h"
 #include "pseudo_kernel.h"
 #include "awacs_dbdma.h"
+#include "dbdma_channel.h"
 
 // Where the registers are, in the pseudo-kernel's mac-io area (0xf3000000,
 // 512 KB of plain memory). The offsets are the ones a Heathrow has, though
@@ -98,12 +99,6 @@ enum { AW_SOUND_CTRL = 0x00, AW_CODEC_CTRL = 0x10, AW_CODEC_STATUS = 0x20 };
 // Codec status: valid data, revision 2, made by Crystal. The plug-in takes
 // revision 2 for an AWACS (3: a Screamer, whose registers it reads back).
 static const uint32 AW_STATUS_RESET = 0x00402100;
-
-// DBDMA channel registers
-enum { DB_CONTROL = 0x00, DB_STATUS = 0x04, DB_CMDPTR = 0x0c, DB_INT_SELECT = 0x10, DB_BRANCH_SELECT = 0x14 };
-enum { DB_RUN = 0x8000, DB_PAUSE = 0x4000, DB_FLUSH = 0x2000, DB_WAKE = 0x1000, DB_DEAD = 0x0800, DB_ACTIVE = 0x0400, DB_BT = 0x0100 };
-// DBDMA commands
-enum { DB_OUTPUT_MORE = 0, DB_OUTPUT_LAST = 1, DB_INPUT_MORE = 2, DB_INPUT_LAST = 3, DB_STORE_QUAD = 4, DB_LOAD_QUAD = 5, DB_NOP = 6, DB_STOP = 7 };
 
 // The interrupt set, as DriverServicesLib lays one out: a 32-byte header
 // (+4: the parent's member, +12: the number of members), then 32 bytes for
@@ -125,12 +120,9 @@ static awacs_queued_ms_fn host_queued_ms;
 static std::thread *engine_thread;				// never destroyed: an exit() elsewhere must not find it joinable
 static std::atomic<bool> engine_quit(false);
 static std::atomic<bool> engine_on(false);		// the registers are there to look at
-static std::mutex engine_lock;					// the channel's state, against a guest restart
-static uint32 ch_status;						// ChannelStatus
-static uint32 ch_pc;							// the command being run
-static uint32 ch_done;							// bytes of it already played
-static uint32 ch_ptr_shown;						// what we last put into the command pointer register
-static bool ch_idle;							// stopped at a STOP command
+static std::mutex engine_lock;					// the channel's and the codec's state, against a guest restart
+static DbdmaChannel channel;					// the output channel
+static AwacsCodec codec;
 
 // A DMA interrupt for the guest, and its handler's return
 static std::mutex irq_lock;
@@ -139,8 +131,8 @@ static std::atomic<bool> irq_waiting(false);	// raised and not yet handled
 
 static std::atomic<int> chip_volume(256);
 
-// What happened, for AWACS_LOG
-static unsigned long n_starts, n_stops, n_commands, n_buffers, n_bytes, n_irqs, n_irqs_late, n_stop_cmds, n_bad;
+// What happened, for AWACS_LOG, besides the channel's own counts
+static unsigned long n_irqs, n_irqs_late;
 
 static FILE *log_file;
 static void aw_log(const char *fmt, ...)
@@ -157,37 +149,40 @@ static void aw_log(const char *fmt, ...)
 
 
 /*
- *  Guest memory. The registers and the command list are little-endian.
+ *  Guest memory. The registers are little-endian.
  */
 
-// The host address of 'len' bytes the channel may touch: guest RAM or the mac-io area
-static uint8 *guest_ptr(uint32 addr, uint32 len)
-{
-	if (addr - RAMBase < RAMSize && len <= RAMSize - (addr - RAMBase))
-		return Mac2HostAddr(addr);
-	if (addr - MACIO_BASE < MACIO_SIZE && len <= MACIO_SIZE - (addr - MACIO_BASE))
-		return Mac2HostAddr(addr);
-	return NULL;
-}
+// What the channel may touch: guest RAM, and for samples and quads the
+// mac-io area too
+class GuestMemory : public DbdmaMemory {
+public:
+	uint8_t *ram(uint32_t addr, uint32_t len)
+	{
+		if (addr - RAMBase < RAMSize && len <= RAMSize - (addr - RAMBase))
+			return Mac2HostAddr(addr);
+		return NULL;
+	}
 
-static inline uint32 le32(const uint8 *p)
-{
-	return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32)p[3] << 24);
-}
+	uint8_t *data(uint32_t addr, uint32_t len)
+	{
+		if (addr - MACIO_BASE < MACIO_SIZE && len <= MACIO_SIZE - (addr - MACIO_BASE))
+			return Mac2HostAddr(addr);
+		return ram(addr, len);
+	}
+};
 
-static inline void put_le32(uint8 *p, uint32 v)
-{
-	p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
-}
+static GuestMemory guest_memory;
 
 static inline uint32 reg_read(uint32 addr)
 {
-	return le32(Mac2HostAddr(addr));
+	const uint8 *p = Mac2HostAddr(addr);
+	return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32)p[3] << 24);
 }
 
 static inline void reg_write(uint32 addr, uint32 v)
 {
-	put_le32(Mac2HostAddr(addr), v);
+	uint8 *p = Mac2HostAddr(addr);
+	p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
 }
 
 
@@ -223,239 +218,53 @@ uint32 AwacsDbdmaInterruptMember(int n)
 	return MEMBER_CHIP + n;
 }
 
-// The chip's sample rate: sound control bits 8 to 10 divide 44100 Hz
 static int chip_rate(void)
 {
-	static const int rate[8] = {44100, 29400, 22050, 17640, 14700, 11025, 8820, 7350};
-	return rate[(reg_read(AWACS_BASE + AW_SOUND_CTRL) >> 8) & 7];
+	return awacs_sample_rate(reg_read(AWACS_BASE + AW_SOUND_CTRL));
 }
 
-// Codec control holds the last register written to the chip: bits 12 to 14
-// its number, the low 12 bits its value. Register 1 has the mutes (0x80 the
-// speaker, 0x200 the headphones); registers 2 (headphones) and 4 (speaker)
-// are attenuations of 1.5 dB a step, left in bits 6 to 9 and right in bits
-// 0 to 3. The system volume goes into both, so the one seen last counts.
-// We see only the writes that are still there when the engine looks, a
-// millisecond apart; the port handler's ramps are 10 ms a step.
-static uint32 codec_seen;
-static int codec_mutes, codec_attenuation;
-
+// The codec's registers reach the chip through codec control, which holds
+// the last one written (see AwacsCodec). We see only the writes that are
+// still there when the engine looks, a millisecond apart; the port
+// handler's ramps are 10 ms a step.
 static void chip_look(void)
 {
 	const uint32 v = reg_read(AWACS_BASE + AW_CODEC_CTRL);
-	if (v == codec_seen)
+	if (!codec.write(v))
 		return;
-	codec_seen = v;
-	const int reg = (v >> 12) & 7, data = v & 0xfff;
-	if (reg == 1)
-		codec_mutes = data & 0x280;
-	else if (reg == 2 || reg == 4)
-		codec_attenuation = ((data >> 6 & 15) + (data & 15)) / 2;
-	const int vol = codec_mutes == 0x280 ? 0 : (int)(256.0 * pow(10.0, -1.5 * codec_attenuation / 20.0) + 0.5);
-	aw_log("codec control %08x: register %d = %03x; volume %d/256\n", v, reg, data, vol);
+	const int vol = codec.volume();
+	aw_log("codec control %08x: register %d = %03x; volume %d/256\n", v, AwacsCodec::reg_of(v), AwacsCodec::data_of(v), vol);
 	chip_volume = vol;
 }
 
 
 /*
- *  The DBDMA output channel
+ *  The DBDMA channels: writes to their control registers
  */
-
-static void ch_show_status(void)
-{
-	reg_write(DMA_OUT_BASE + DB_STATUS, ch_status);
-}
-
-static void ch_reset(void)
-{
-	ch_status = 0;
-	ch_pc = ch_done = ch_ptr_shown = 0;
-	ch_idle = false;
-}
-
-// A write to ChannelControl: the high half says which bits, the low half their values
-static void ch_control(uint32 v)
-{
-	const uint32 mask = v >> 16, value = v & 0xffff;
-	const uint32 writable = DB_RUN | DB_PAUSE | DB_FLUSH | DB_WAKE | 0xff;
-	const uint32 old = ch_status;
-	ch_status = (ch_status & ~(mask & writable)) | (value & mask & writable);
-	if (mask & DB_DEAD & ~value)
-		ch_status &= ~DB_DEAD;
-	ch_status &= ~DB_FLUSH;					// done at once: nothing is held back
-	if ((mask & DB_RUN) && (value & DB_RUN)) {
-		// Run: from the command pointer the guest wrote. Also when the
-		// channel was running: then we missed the stop that came before.
-		ch_pc = reg_read(DMA_OUT_BASE + DB_CMDPTR);
-		ch_ptr_shown = ch_pc;
-		ch_done = 0;
-		ch_idle = false;
-		ch_status &= ~(DB_DEAD | DB_BT | DB_WAKE);
-		n_starts++;
-		aw_log("run: control %08x, commands at %08x, %d Hz, sound control %08x\n", v, ch_pc, chip_rate(), reg_read(AWACS_BASE + AW_SOUND_CTRL));
-	} else if ((mask & DB_RUN) && (old & DB_RUN)) {
-		ch_status &= ~(DB_DEAD | DB_BT | DB_WAKE | DB_ACTIVE);
-		ch_idle = false;
-		n_stops++;
-		aw_log("stop: control %08x; so far %lu commands, %lu buffers, %lu bytes, %lu interrupts (%lu late), %lu STOPs\n", v,
-			n_commands, n_buffers, n_bytes, n_irqs, n_irqs_late, n_stop_cmds);
-	}
-	if (ch_status & DB_WAKE) {
-		ch_idle = false;					// look at the command again
-		ch_status &= ~DB_WAKE;
-	}
-	if ((ch_status & DB_RUN) && !(ch_status & (DB_PAUSE | DB_DEAD)) && !ch_idle)
-		ch_status |= DB_ACTIVE;
-	else
-		ch_status &= ~DB_ACTIVE;
-	ch_show_status();
-}
-
-// Take a write out of ChannelControl, if there is one. The guest may write
-// again at any moment: only a value we have seen is cleared.
-static bool ch_written(uint32 base, uint32 &v)
-{
-	uint32 *reg = (uint32 *)Mac2HostAddr(base + DB_CONTROL);
-	uint32 raw = __atomic_load_n(reg, __ATOMIC_SEQ_CST);
-	if (raw == 0)
-		return false;
-	if (!__atomic_compare_exchange_n(reg, &raw, 0, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-		return false;						// written again meanwhile: next time
-	v = le32((const uint8 *)&raw);
-	return true;
-}
 
 static void ch_poll(void)
 {
 	uint32 v;
-	if (ch_written(DMA_OUT_BASE, v))
-		ch_control(v);
+	if (DbdmaChannel::take_control(Mac2HostAddr(DMA_OUT_BASE), v)) {
+		const DbdmaChannel::Counts &n = channel.counts;
+		switch (channel.control(v)) {
+		case DbdmaChannel::STARTED:
+			aw_log("run: control %08x, commands at %08x, %d Hz, sound control %08x\n", v, channel.command_pointer(), chip_rate(), reg_read(AWACS_BASE + AW_SOUND_CTRL));
+			break;
+		case DbdmaChannel::STOPPED:
+			aw_log("stop: control %08x; so far %lu commands, %lu buffers, %lu bytes, %lu interrupts (%lu late), %lu STOPs\n", v,
+				n.commands, n.buffers, n.bytes, n_irqs, n_irqs_late, n.stop_cmds);
+			break;
+		case DbdmaChannel::NOTHING:
+			break;
+		}
+	}
 
 	// The input channel takes RUN and never becomes active: nothing comes in
-	if (ch_written(DMA_IN_BASE, v) && ((v >> 16) & DB_RUN)) {
+	if (DbdmaChannel::take_control(Mac2HostAddr(DMA_IN_BASE), v) && ((v >> 16) & DB_RUN)) {
 		reg_write(DMA_IN_BASE + DB_STATUS, v & DB_RUN);
 		aw_log("input channel: control %08x\n", v);
 	}
-}
-
-static void ch_dead(const char *what, uint32 a)
-{
-	n_bad++;
-	ch_status = (ch_status | DB_DEAD) & ~DB_ACTIVE;
-	ch_show_status();
-	aw_log("dead: %s %08x, command at %08x\n", what, a, ch_pc);
-}
-
-// i and b of a command: never, when the status bits match the select
-// register, when they do not, always
-static bool ch_condition(int how, uint32 select_reg)
-{
-	if (how == 0)
-		return false;
-	if (how == 3)
-		return true;
-	const uint32 sel = reg_read(select_reg);
-	const bool match = ((ch_status ^ sel) & (sel >> 16) & 0xff) == 0;
-	return how == 1 ? match : !match;
-}
-
-// Run commands until 'max' bytes of samples are out or the channel stops.
-// After a command that interrupts, the ones that move no samples still
-// run, as they would have by the time a handler looks: the plug-in's
-// handler restarts a channel it finds stopped at the STOP that follows.
-// Returns the bytes written to 'out'.
-static int ch_run(uint8 *out, int max, bool &irq)
-{
-	int produced = 0;
-	irq = false;
-	for (int budget = 4096; budget > 0 && (ch_status & DB_ACTIVE) && produced < max; budget--) {
-		uint8 *cmd = (ch_pc - RAMBase < RAMSize) ? guest_ptr(ch_pc, 16) : NULL;
-		if (cmd == NULL) {
-			ch_dead("no command at", ch_pc);
-			break;
-		}
-		const uint32 w = le32(cmd), addr = le32(cmd + 4), dep = le32(cmd + 8);
-		const uint32 count = w & 0xffff;
-		const int op = w >> 28, how_irq = (w >> 20) & 3, how_branch = (w >> 18) & 3;
-		if (irq && op <= DB_INPUT_LAST)
-			break;							// the handler first
-		bool branches = true;
-		switch (op) {
-			case DB_OUTPUT_MORE:
-			case DB_OUTPUT_LAST: {
-				const uint8 *src = guest_ptr(addr, count);
-				if (src == NULL) {
-					ch_dead("no samples at", addr);
-					return produced;
-				}
-				int n = count - ch_done;
-				if (n > max - produced)
-					n = max - produced;
-				memcpy(out + produced, src + ch_done, n);
-				produced += n;
-				ch_done += n;
-				n_bytes += n;
-				if (ch_done < count)
-					return produced;		// the rest next time
-				n_buffers++;
-				put_le32(cmd + 12, ch_status << 16);	// xferStatus, and nothing left
-				break;
-			}
-			case DB_INPUT_MORE:
-			case DB_INPUT_LAST:
-				put_le32(cmd + 12, (ch_status << 16) | count);	// nothing came in
-				break;
-			case DB_STORE_QUAD:
-			case DB_LOAD_QUAD: {
-				// The low 3 bits of the count: 4, 2 or 1 bytes between the
-				// command's data word and the address
-				const uint32 len = (count & 4) ? 4 : (count & 2) ? 2 : 1;
-				uint8 *p = guest_ptr(addr, len);
-				if (p == NULL) {
-					ch_dead("no quad at", addr);
-					return produced;
-				}
-				if (op == DB_STORE_QUAD)
-					memcpy(p, cmd + 8, len);
-				else
-					memcpy(cmd + 8, p, len);
-				put_le32(cmd + 12, ch_status << 16);
-				branches = false;			// their third word is data
-				break;
-			}
-			case DB_NOP:
-				break;
-			case DB_STOP:
-				ch_idle = true;
-				ch_status &= ~DB_ACTIVE;
-				ch_show_status();
-				n_stop_cmds++;
-				aw_log("STOP command at %08x\n", ch_pc);
-				return produced;
-		}
-		n_commands++;
-		ch_done = 0;
-		if (ch_condition(how_irq, DMA_OUT_BASE + DB_INT_SELECT))
-			irq = true;
-		if (branches && ch_condition(how_branch, DMA_OUT_BASE + DB_BRANCH_SELECT)) {
-			ch_pc = dep;
-			if (!(ch_status & DB_BT)) {
-				ch_status |= DB_BT;
-				ch_show_status();
-			}
-		} else
-			ch_pc += 16;
-
-		// The command pointer register follows, unless the guest has
-		// written there since (it does so only with the channel stopped)
-		uint32 *reg = (uint32 *)Mac2HostAddr(DMA_OUT_BASE + DB_CMDPTR);
-		uint32 was, now;
-		put_le32((uint8 *)&was, ch_ptr_shown);
-		put_le32((uint8 *)&now, ch_pc);
-		if (__atomic_compare_exchange_n(reg, &was, now, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-			ch_ptr_shown = ch_pc;
-	}
-	return produced;
 }
 
 
@@ -482,7 +291,7 @@ static void engine_func(void)
 			std::lock_guard<std::mutex> lock(engine_lock);
 			ch_poll();
 			chip_look();
-			if (ch_status & DB_ACTIVE) {
+			if (channel.active()) {
 				awacs_put_fn put;
 				awacs_queued_ms_fn queued_ms;
 				{
@@ -507,7 +316,7 @@ static void engine_func(void)
 					int max = (int)((now - due) * rate / 1000000 + rate / 1000) * 4;
 					if (max > (int)sizeof(buf))
 						max = sizeof(buf);
-					produced = ch_run(buf, max, irq);
+					produced = channel.run(buf, max, irq);
 					if (produced && put)
 						put(buf, produced, rate);
 					const int speed = queued < HOST_CUSHION_MS / 2 ? 105 : queued > HOST_CUSHION_MS * 2 ? 95 : 100;
@@ -589,13 +398,13 @@ bool AwacsDbdmaStart(void)
 	}
 
 	std::lock_guard<std::mutex> lock(engine_lock);
-	ch_reset();
+	channel.attach(&guest_memory, Mac2HostAddr(DMA_OUT_BASE), aw_log);
+	channel.reset();
 	memset(Mac2HostAddr(AWACS_BASE), 0, 0x100);
 	memset(Mac2HostAddr(DMA_OUT_BASE), 0, 0x200);	// both channels
 	reg_write(AWACS_BASE + AW_CODEC_STATUS, AW_STATUS_RESET);
+	codec.reset();
 	chip_volume = 256;
-	codec_seen = 0;
-	codec_mutes = codec_attenuation = 0;
 
 	// The interrupt set: three members with nothing installed. Each has an
 	// enabler and a disabler to call, as the plug-in does around its own
@@ -637,8 +446,9 @@ void AwacsDbdmaExit(void)
 		engine_thread->join();
 	engine_on = false;
 	if (log_file) {
+		const DbdmaChannel::Counts &n = channel.counts;
 		aw_log("exit: %lu runs, %lu stops, %lu commands, %lu buffers, %lu bytes, %lu interrupts (%lu late), %lu STOPs, %lu faults\n",
-			n_starts, n_stops, n_commands, n_buffers, n_bytes, n_irqs, n_irqs_late, n_stop_cmds, n_bad);
+			n.starts, n.stops, n.commands, n.buffers, n.bytes, n_irqs, n_irqs_late, n.stop_cmds, n.faults);
 		fclose(log_file);
 		log_file = NULL;
 	}
