@@ -89,6 +89,11 @@ bool PkActive(void)
 	return pk_active;
 }
 
+uint32 PkMacIOBase(void)
+{
+	return pk_active ? PK_MACIO_BASE : 0;
+}
+
 
 /*
  *  ROM patches of our own (called by PatchROM before it copies the

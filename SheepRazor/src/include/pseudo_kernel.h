@@ -40,6 +40,11 @@ extern bool PkDetect(void);
 // True once PkDetect() has accepted the ROM
 extern bool PkActive(void);
 
+// Where the machine's I/O chip is for the guest (the mac-io area PkStart
+// maps, plain memory that reads as zero where no device is); 0 without
+// the pseudo-kernel
+extern uint32 PkMacIOBase(void);
+
 // The NanoKernel version of the ROM, v02.28 being 0x0228 (9.2.2); valid
 // after PkDetect()
 extern uint32 PkNanoKernelVersion(void);
