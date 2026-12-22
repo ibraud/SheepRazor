@@ -20,5 +20,7 @@ enum {
 
 extern void SetInterruptFlag(uint32);
 extern void TriggerInterrupt(void);
+extern void ErrorAlert(const char *text);
+extern void QuitEmulator(void);
 
 #endif
