@@ -62,7 +62,7 @@ bool has_alpha(uint32 base)
 	return base == GL_RGBA || base == GL_LUMINANCE_ALPHA || base == GL_ALPHA || base == GL_INTENSITY;
 }
 
-int format_components(uint32 format)
+static int format_components(uint32 format)
 {
 	switch (format) {
 	case GL_RED: case GL_GREEN: case GL_BLUE: case GL_ALPHA: case GL_LUMINANCE: return 1;
@@ -73,23 +73,63 @@ int format_components(uint32 format)
 	return 0;
 }
 
+// How an image of a format and type lies in memory under the pixel storage.
+// False for a format or type we do not read.
+bool image_rows(const ClientAttribs &ca, int w, uint32 format, uint32 type, ImageRows &r)
+{
+	r.components = format_components(format);
+	r.size = type_size(type);
+	if (r.components == 0 || r.size == 0 || type == GL_DOUBLE)
+		return false;
+	const int row_length = ca.unpack_row_length > 0 ? ca.unpack_row_length : w;
+	const int align = ca.unpack_alignment;
+	r.group = r.components * r.size;
+	r.row_bytes = row_length * r.group;
+	if (r.size < align)
+		r.row_bytes = (r.row_bytes + align - 1) / align * align;
+	return true;
+}
+
+// One pixel of an image, its values v already 0 to 1, as 0xAARRGGBB with
+// what the texture's base format keeps of it
+static inline uint32 texel(const float *v, uint32 format, uint32 base)
+{
+	float r = 0, g = 0, b = 0, a = 1;
+	switch (format) {
+	case GL_RED: r = v[0]; break;
+	case GL_GREEN: g = v[0]; break;
+	case GL_BLUE: b = v[0]; break;
+	case GL_ALPHA: a = v[0]; break;
+	case GL_LUMINANCE: r = g = b = v[0]; break;
+	case GL_LUMINANCE_ALPHA: r = g = b = v[0]; a = v[1]; break;
+	case GL_RGB: r = v[0]; g = v[1]; b = v[2]; break;
+	case GL_BGR_EXT: b = v[0]; g = v[1]; r = v[2]; break;
+	case GL_RGBA: r = v[0]; g = v[1]; b = v[2]; a = v[3]; break;
+	case GL_BGRA_EXT: b = v[0]; g = v[1]; r = v[2]; a = v[3]; break;
+	}
+	switch (base) {
+	case GL_RGB: a = 1; break;
+	case GL_LUMINANCE: g = b = r; a = 1; break;
+	case GL_LUMINANCE_ALPHA: g = b = r; break;
+	case GL_ALPHA: r = g = b = 1; break;
+	case GL_INTENSITY: g = b = a = r; break;
+	}
+	return (uint32)(a * 255 + 0.5f) << 24 | (uint32)(r * 255 + 0.5f) << 16
+		| (uint32)(g * 255 + 0.5f) << 8 | (uint32)(b * 255 + 0.5f);
+}
+
 // The guest's image as 0xAARRGGBB in the texture's base format. False if
 // we cannot read it.
 static bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out)
 {
-	const int n = format_components(format);
-	const int size = type_size(type);
-	if (n == 0 || size == 0 || type == GL_DOUBLE) {
+	ImageRows rows;
+	if (!image_rows(c->ca, w, format, type, rows)) {
 		Missing("a texture image format or type");
 		Note("format 0x%x, type 0x%x", format, type);
 		return false;
 	}
-	const int row_length = c->ca.unpack_row_length > 0 ? c->ca.unpack_row_length : w;
-	const int group = n * size;
-	const int align = c->ca.unpack_alignment;
-	uint32 row_bytes = row_length * group;
-	if (size < align)
-		row_bytes = (row_bytes + align - 1) / align * align;
+	const int n = rows.components, size = rows.size, group = rows.group;
+	const uint32 row_bytes = rows.row_bytes;
 	const uint32 start = addr + c->ca.unpack_skip_rows * row_bytes + c->ca.unpack_skip_pixels * group;
 	if (!readable(start, (h - 1) * row_bytes + w * group))
 		return false;
@@ -104,32 +144,16 @@ static bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, u
 			float v[4];
 			for (int i = 0; i < n; i++)
 				v[i] = clamp01(read_value(p + i * size, type, true));
-			float r = 0, g = 0, b = 0, a = 1;
-			switch (format) {
-			case GL_RED: r = v[0]; break;
-			case GL_GREEN: g = v[0]; break;
-			case GL_BLUE: b = v[0]; break;
-			case GL_ALPHA: a = v[0]; break;
-			case GL_LUMINANCE: r = g = b = v[0]; break;
-			case GL_LUMINANCE_ALPHA: r = g = b = v[0]; a = v[1]; break;
-			case GL_RGB: r = v[0]; g = v[1]; b = v[2]; break;
-			case GL_BGR_EXT: b = v[0]; g = v[1]; r = v[2]; break;
-			case GL_RGBA: r = v[0]; g = v[1]; b = v[2]; a = v[3]; break;
-			case GL_BGRA_EXT: b = v[0]; g = v[1]; r = v[2]; a = v[3]; break;
-			}
-			// What the internal format keeps of it
-			switch (base) {
-			case GL_RGB: a = 1; break;
-			case GL_LUMINANCE: g = b = r; a = 1; break;
-			case GL_LUMINANCE_ALPHA: g = b = r; break;
-			case GL_ALPHA: r = g = b = 1; break;
-			case GL_INTENSITY: g = b = a = r; break;
-			}
-			out[y * w + x] = (uint32)(a * 255 + 0.5f) << 24 | (uint32)(r * 255 + 0.5f) << 16
-				| (uint32)(g * 255 + 0.5f) << 8 | (uint32)(b * 255 + 0.5f);
+			out[y * w + x] = texel(v, format, base);
 		}
 	}
 	return true;
+}
+
+// The width or height of a level, from that of level 0
+static int level_size(int size0, int level)
+{
+	return size0 >> level ? size0 >> level : 1;
 }
 
 static int level_count(int w, int h)
@@ -186,7 +210,7 @@ static void tex_image(Context *c, const Arg *a)
 			t.base = base;
 			t.internal = internal;
 		}
-	} else if (level >= t.levels || (t.w >> level ? t.w >> level : 1) != w || (t.h >> level ? t.h >> level : 1) != h) {
+	} else if (level >= t.levels || level_size(t.w, level) != w || level_size(t.h, level) != h) {
 		Note("level %d is %dx%d, not of a %dx%d texture", level, w, h, t.w, t.h);
 		return;
 	}
@@ -215,7 +239,7 @@ static void tex_sub_image(Context *c, const Arg *a)
 		set_error(c, GL_INVALID_OPERATION);
 		return;
 	}
-	const int lw = t.w >> level ? t.w >> level : 1, lh = t.h >> level ? t.h >> level : 1;
+	const int lw = level_size(t.w, level), lh = level_size(t.h, level);
 	if (x < 0 || y < 0 || w < 0 || h < 0 || x + w > lw || y + h > lh) {
 		set_error(c, GL_INVALID_VALUE);
 		return;
@@ -380,8 +404,8 @@ static uint32 on_GetTexLevelParameterv(Context *c, int f, const Arg *a)
 	int32 v = 0;
 	const bool defined = a[0].u == GL_TEXTURE_2D && level >= 0 && level < 32 && (t.defined & (1u << level));
 	switch (a[2].u) {
-	case GL_TEXTURE_WIDTH: v = defined ? (t.w >> level ? t.w >> level : 1) : 0; break;
-	case GL_TEXTURE_HEIGHT: v = defined ? (t.h >> level ? t.h >> level : 1) : 0; break;
+	case GL_TEXTURE_WIDTH: v = defined ? level_size(t.w, level) : 0; break;
+	case GL_TEXTURE_HEIGHT: v = defined ? level_size(t.h, level) : 0; break;
 	case GL_TEXTURE_INTERNAL_FORMAT: v = defined ? t.internal : 1; break;
 	case GL_TEXTURE_BORDER: v = 0; break;
 	default: set_error(c, GL_INVALID_ENUM); return 0;

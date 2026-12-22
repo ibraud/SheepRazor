@@ -217,17 +217,10 @@ static void get(Context *c, int f, uint32 pname, uint32 dst)
 			WriteMacInt32(dst + 4 * i, x);
 		} else if (f == F_glGetBooleanv)
 			WriteMacInt8(dst + i, v[i] != 0);
-		else if (f == F_glGetFloatv) {
-			float x = (float)v[i];
-			uint32 bits;
-			memcpy(&bits, &x, 4);
-			WriteMacInt32(dst + 4 * i, bits);
-		} else {
-			uint64 bits;
-			memcpy(&bits, &v[i], 8);
-			WriteMacInt32(dst + 8 * i, (uint32)(bits >> 32));
-			WriteMacInt32(dst + 8 * i + 4, (uint32)bits);
-		}
+		else if (f == F_glGetFloatv)
+			write_float(dst + 4 * i, (float)v[i]);
+		else
+			write_double(dst + 8 * i, v[i]);
 	}
 }
 

@@ -63,20 +63,13 @@ static int name_size(uint32 type)
 // is not an image we read. Matches unpack_image's reads.
 static uint64 image_extent(const ClientAttribs &ca, int w, int h, uint32 format, uint32 type)
 {
-	const int n = format_components(format);
-	const int size = type_size(type);
-	if (n == 0 || size == 0 || type == GL_DOUBLE || w <= 0 || h <= 0)
+	ImageRows rows;
+	if (!image_rows(ca, w, format, type, rows) || w <= 0 || h <= 0)
 		return 0;
 	if (ca.unpack_skip_rows < 0 || ca.unpack_skip_pixels < 0)
 		return 0;
-	const int row_length = ca.unpack_row_length > 0 ? ca.unpack_row_length : w;
-	const int group = n * size;
-	const int align = ca.unpack_alignment;
-	uint32 row_bytes = row_length * group;
-	if (size < align)
-		row_bytes = (row_bytes + align - 1) / align * align;
-	return (uint64)ca.unpack_skip_rows * row_bytes + (uint64)ca.unpack_skip_pixels * group
-		+ (uint64)(h - 1) * row_bytes + (uint64)w * group;
+	return (uint64)ca.unpack_skip_rows * rows.row_bytes + (uint64)ca.unpack_skip_pixels * rows.group
+		+ (uint64)(h - 1) * rows.row_bytes + (uint64)w * rows.group;
 }
 
 // A copy of size bytes of guest memory at addr, kept by the list: the

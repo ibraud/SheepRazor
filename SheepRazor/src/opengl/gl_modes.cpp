@@ -166,13 +166,8 @@ static uint32 on_GetClipPlane(Context *c, int, const Arg *a)
 	}
 	if (!readable(a[1].u, 32))
 		return 0;
-	for (int k = 0; k < 4; k++) {
-		const double x = c->a.clip_plane[i][k];
-		uint64 bits;
-		memcpy(&bits, &x, 8);
-		WriteMacInt32(a[1].u + 8 * k, (uint32)(bits >> 32));
-		WriteMacInt32(a[1].u + 8 * k + 4, (uint32)bits);
-	}
+	for (int k = 0; k < 4; k++)
+		write_double(a[1].u + 8 * k, c->a.clip_plane[i][k]);
 	return 0;
 }
 

@@ -51,7 +51,14 @@ extern Immediate immediate[F_COUNT];
 // gl_texture.cpp
 Texture *find_texture(Context *c, uint32 name);
 bool has_alpha(uint32 base);				// Whether a base format has alpha
-int format_components(uint32 format);		// Values per pixel of an image format, 0 for one we do not read
+
+// How an image lies in the guest's memory: values per pixel, bytes per
+// value, per pixel and per row
+struct ImageRows {
+	int components, size, group;
+	uint32 row_bytes;
+};
+bool image_rows(const ClientAttribs &ca, int w, uint32 format, uint32 type, ImageRows &r);
 
 // gl_draw.cpp
 int units_available();						// The texture units the engine draws
