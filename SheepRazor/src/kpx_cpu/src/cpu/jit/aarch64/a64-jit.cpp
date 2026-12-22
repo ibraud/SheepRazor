@@ -2860,2941 +2860,3988 @@ static void jit_report_misses(void) {
 		jit_xo_miss[max_i] = 0;
 	}
 }
+/* ---- One emitter for each PowerPC instruction ----
+ *
+ * Each takes the instruction and its address, emits its code, and returns
+ * false to leave the instruction (and so the block from there) to the
+ * interpreter. The tables after them say which opcode has which. */
+typedef bool (*jit_emit_fn)(uint32_t op, uint32_t pc);
+
+/* Instructions that are never compiled */
+static bool jit_op_interpreted(uint32_t op, uint32_t pc) {
+	(void)op; (void)pc;
+	return false;
+}
+
+/* ---- Integer arithmetic, logic, compares, rotates and shifts, and the condition register ---- */
+
+/* 14 addi / li */
+static bool jit_op_addi(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	if (ra == 0) {
+		int d = gpr_out(rd, RTMP0);
+		emit_load_imm32(d, (int32_t)simm);          /* li: immediate straight into dest */
+		gpr_out_commit(rd, d);
+	} else {
+		int s = gpr_in(ra, RTMP0);
+		emit_load_imm32(RTMP1, (int32_t)simm);
+		int d = gpr_out(rd, RTMP0);
+		emit32(0x0B000000 | (RTMP1 << 16) | (s << 5) | d); /* ADD Wd,Wn,Wm */
+		gpr_out_commit(rd, d);
+	}
+	return true;
+}
+
+/* 15 addis / lis */
+static bool jit_op_addis(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	int32_t shifted_simm = (int32_t)((uint32_t)(uint16_t)simm << 16);
+	if (ra == 0) {
+		int d = gpr_out(rd, RTMP0);
+		emit_load_imm32(d, shifted_simm);
+		gpr_out_commit(rd, d);
+	} else {
+		int s = gpr_in(ra, RTMP0);
+		emit_load_imm32(RTMP1, shifted_simm);
+		int d = gpr_out(rd, RTMP0);
+		emit32(0x0B000000 | (RTMP1 << 16) | (s << 5) | d);
+		gpr_out_commit(rd, d);
+	}
+	return true;
+}
+
+/* 23 rlwnm rA,rS,rB,MB,ME (rotate left word then AND mask) */
+static bool jit_op_rlwnm(uint32_t op, uint32_t pc) {
+	uint32_t ra, rb;
+	uint32_t rs = PPC_RS(op);
+	ra = PPC_RA(op);
+	rb = (op >> 11) & 0x1F;
+	uint32_t mb = (op >> 6) & 0x1F;
+	uint32_t me = (op >> 1) & 0x1F;
+	int s = gpr_in(rs, RTMP0);
+	int shc = gpr_in(rb, RTMP1);
+	int d = gpr_out(ra, RTMP0);
+	/* Rotate left by rB: NEG the count into SCRATCH (never the cached rB), then ROR */
+	emit32(0x4B0003E0 | (shc << 16) | RTMP1); /* NEG RTMP1, shc (32-count) */
+	emit32(0x1AC02C00 | (RTMP1 << 16) | (s << 5) | d); /* ROR d, s, RTMP1 */
+	uint32_t mask = 0;
+	if (mb <= me) { for (uint32_t i = mb; i <= me; i++) mask |= (0x80000000U >> i); }
+	else { for (uint32_t i = 0; i <= me; i++) mask |= (0x80000000U >> i);
+	       for (uint32_t i = mb; i <= 31; i++) mask |= (0x80000000U >> i); }
+	if (mask != 0xFFFFFFFF) {
+		emit_load_imm32(RTMP1, (int32_t)mask);
+		emit32(0x0A000000 | (RTMP1 << 16) | (d << 5) | d); /* AND d, d, mask */
+	}
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 24 ori (and NOP = ori 0,0,0) */
+static bool jit_op_ori(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	uint16_t uimm;
+	ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
+	if (rd == 0 && ra == 0 && uimm == 0) return true; /* NOP */
+	int s = gpr_in(rd, RTMP0);
+	int d = gpr_out(ra, RTMP0);
+	if (uimm) {
+		emit_load_imm32(RTMP1, (int32_t)(uint32_t)uimm);
+		emit32(0x2A000000 | (RTMP1 << 16) | (s << 5) | d); /* ORR */
+	} else if (d != s) {
+		emit32(0x2A0003E0 | (s << 16) | d); /* MOV d, s */
+	}
+	gpr_out_commit(ra, d);
+	return true;
+}
+
+/* 25 oris */
+static bool jit_op_oris(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	uint16_t uimm;
+	ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
+	int s = gpr_in(rd, RTMP0);
+	int d = gpr_out(ra, RTMP0);
+	if (uimm) {
+		emit_load_imm32(RTMP1, (int32_t)((uint32_t)uimm << 16));
+		emit32(0x2A000000 | (RTMP1 << 16) | (s << 5) | d);
+	} else if (d != s) {
+		emit32(0x2A0003E0 | (s << 16) | d); /* MOV d, s */
+	}
+	gpr_out_commit(ra, d);
+	return true;
+}
+
+/* 26 xori rA,rS,UIMM */
+static bool jit_op_xori(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	uint16_t uimm;
+	ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
+	int s = gpr_in(rd, RTMP0);
+	int d = gpr_out(ra, RTMP0);
+	if (uimm) {
+		emit_load_imm32(RTMP1, (int32_t)(uint32_t)uimm);
+		emit32(0x4A000000 | (RTMP1 << 16) | (s << 5) | d); /* EOR */
+	} else if (d != s) {
+		emit32(0x2A0003E0 | (s << 16) | d); /* MOV d, s */
+	}
+	gpr_out_commit(ra, d);
+	return true;
+}
+
+/* 27 xoris rA,rS,UIMM */
+static bool jit_op_xoris(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	uint16_t uimm;
+	ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
+	int s = gpr_in(rd, RTMP0);
+	int d = gpr_out(ra, RTMP0);
+	if (uimm) {
+		emit_load_imm32(RTMP1, (int32_t)((uint32_t)uimm << 16));
+		emit32(0x4A000000 | (RTMP1 << 16) | (s << 5) | d);
+	} else if (d != s) {
+		emit32(0x2A0003E0 | (s << 16) | d); /* MOV d, s */
+	}
+	gpr_out_commit(ra, d);
+	return true;
+}
+
+/* 28 andi. */
+static bool jit_op_andi_rc(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	uint16_t uimm;
+	ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
+	int s = gpr_in(rd, RTMP0);
+	int d = gpr_out(ra, RTMP0);
+	emit_load_imm32(RTMP1, (int32_t)(uint32_t)uimm);
+	emit32(0x0A000000 | (RTMP1 << 16) | (s << 5) | d); /* AND */
+	gpr_out_commit(ra, d);
+	lazy_update_cr0(d); /* andi. always updates CR0 */
+	return true;
+}
+
+/* 29 andis. — rA = rS & (UIMM << 16), always updates CR0 */
+static bool jit_op_andis_rc(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	uint16_t uimm;
+	ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
+	int s = gpr_in(rd, RTMP0);
+	int d = gpr_out(ra, RTMP0);
+	emit_load_imm32(RTMP1, (int32_t)((uint32_t)uimm << 16));
+	emit32(0x0A000000 | (RTMP1 << 16) | (s << 5) | d); /* AND */
+	gpr_out_commit(ra, d);
+	lazy_update_cr0(d);
+	return true;
+}
+
+/* 12 addic rD,rA,SIMM (sets XER[CA]) */
+static bool jit_op_addic(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	int s = gpr_in(ra, RTMP0);
+	int d = gpr_out(rd, RTMP0);
+	emit_load_imm32(RTMP1, (int32_t)simm);
+	/* ADDS Wd, Wn, Wm (sets NZCV — we use C for carry-out) */
+	emit32(0x2B000000 | (RTMP1 << 16) | (s << 5) | d);
+	gpr_out_commit(rd, d);
+	emit_write_xer_ca_from_carry();
+	return true;
+}
+
+/* 21 rlwinm rA,rS,SH,MB,ME */
+static bool jit_op_rlwinm(uint32_t op, uint32_t pc) {
+	uint32_t ra;
+	uint32_t rs = PPC_RS(op);
+	ra = PPC_RA(op);
+	uint32_t sh = (op >> 11) & 0x1F;
+	uint32_t mb = (op >> 6) & 0x1F;
+	uint32_t me = (op >> 1) & 0x1F;
+	int s = gpr_in(rs, RTMP0);
+	int d = gpr_out(ra, RTMP0);
+	int cur = s;
+	/* Rotate left by SH: EXTR d,s,s,#(32-SH) (writes d, leaves cached rS intact) */
+	if (sh) {
+		uint32_t ror_amt = (32 - sh) & 0x1F;
+		emit32(0x13800000 | (s << 16) | (ror_amt << 10) | (s << 5) | d);
+		cur = d;
+	}
+	/* Apply mask MB..ME */
+	uint32_t mask = 0;
+	if (mb <= me) {
+		for (uint32_t i = mb; i <= me; i++) mask |= (0x80000000U >> i);
+	} else {
+		for (uint32_t i = 0; i <= me; i++) mask |= (0x80000000U >> i);
+		for (uint32_t i = mb; i <= 31; i++) mask |= (0x80000000U >> i);
+	}
+	if (mask != 0xFFFFFFFF) {
+		emit_load_imm32(RTMP1, (int32_t)mask);
+		emit32(0x0A000000 | (RTMP1 << 16) | (cur << 5) | d); /* AND d, cur, mask */
+		cur = d;
+	}
+	if (cur != d) emit32(0x2A0003E0 | (cur << 16) | d); /* MOV d, cur (sh==0 && mask==FFFF copy) */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d); /* rlwinm. updates CR0 */
+	return true;
+}
+
+/* 20 rlwimi rA,rS,SH,MB,ME (insert) */
+static bool jit_op_rlwimi(uint32_t op, uint32_t pc) {
+	uint32_t ra;
+	uint32_t rs = PPC_RS(op);
+	ra = PPC_RA(op);
+	uint32_t sh = (op >> 11) & 0x1F;
+	uint32_t mb = (op >> 6) & 0x1F;
+	uint32_t me = (op >> 1) & 0x1F;
+	/* Rotate rS left by SH */
+	emit_load_gpr(RTMP0, rs);
+	if (sh) {
+		uint32_t ror_amt = (32 - sh) & 0x1F;
+		emit32(0x13800000 | (RTMP0 << 16) | (ror_amt << 10) | (RTMP0 << 5) | RTMP0);
+	}
+	/* Compute mask */
+	uint32_t mask = 0;
+	if (mb <= me) {
+		for (uint32_t i = mb; i <= me; i++) mask |= (0x80000000U >> i);
+	} else {
+		for (uint32_t i = 0; i <= me; i++) mask |= (0x80000000U >> i);
+		for (uint32_t i = mb; i <= 31; i++) mask |= (0x80000000U >> i);
+	}
+	/* rA = (rotated_rS & mask) | (rA & ~mask) */
+	emit_load_imm32(RTMP1, (int32_t)mask);
+	emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* rotated & mask */
+	emit_load_gpr(RTMP2, ra);
+	emit_load_imm32(RTMP1, (int32_t)~mask);
+	emit32(0x0A000000 | (RTMP1 << 16) | (RTMP2 << 5) | RTMP2); /* rA & ~mask */
+	emit32(0x2A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* OR */
+	emit_store_gpr(RTMP0, ra);
+	if (op & 1) lazy_update_cr0(RTMP0); /* rlwimi. updates CR0 */
+	return true;
+}
+
+/* 8 subfic rD,rA,SIMM (rD = SIMM - rA, set CA) */
+static bool jit_op_subfic(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_imm32(RTMP0, (int32_t)simm);
+	int s = gpr_in(ra, RTMP1);
+	int d = gpr_out(rd, RTMP0);
+	/* ARM64 SUBS: Wd = SIMM - rA, sets C = !borrow = (SIMM >= rA unsigned) = PPC CA */
+	emit32(0x6B000000 | (s << 16) | (RTMP0 << 5) | d); /* SUBS Wd, SIMM, rA */
+	gpr_out_commit(rd, d);
+	emit_write_xer_ca_from_carry();
+	return true;
+}
+
+/* 10 cmpli (cmplwi) crD,rA,UIMM */
+static bool jit_op_cmpli(uint32_t op, uint32_t pc) {
+	uint32_t ra;
+	uint16_t uimm;
+	uint32_t crd = (op >> 23) & 0x7;
+	ra = PPC_RA(op); uimm = PPC_UIMM(op);
+	lazy_flush_cr0();
+	int s = gpr_in(ra, RTMP0);
+	emit_load_imm32(RTMP1, (int32_t)(uint32_t)uimm);
+	/* Unsigned compare: CMP Wn, Wm */
+	emit32(0x6B000000 | (RTMP1 << 16) | (s << 5) | 0x1F);
+	/* Build CR field from unsigned comparison:
+	   LT = unsigned less (ARM64 CC = carry clear)
+	   GT = unsigned greater (ARM64 CC = carry set AND not zero)
+	   EQ = equal */
+	emit32(0xD53B4200 | RTMP2); /* MRS NZCV */
+	a64_movz(RTMP0, 0, 0);
+	emit_load_imm32(RTMP1, 8); /* LT */
+	/* CSEL RTMP0, RTMP1, RTMP0, CC (unsigned less = carry clear) */
+	emit32(0x1A800000 | (RTMP0 << 16) | (0x3 << 12) | (RTMP1 << 5) | RTMP0);
+	emit_load_imm32(RTMP1, 4); /* GT */
+	/* CSEL RTMP0, RTMP1, RTMP0, HI (unsigned greater) */
+	emit32(0x1A800000 | (RTMP0 << 16) | (0x8 << 12) | (RTMP1 << 5) | RTMP0);
+	emit_load_imm32(RTMP1, 2); /* EQ */
+	/* CSEL RTMP0, RTMP1, RTMP0, EQ */
+	emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP1 << 5) | RTMP0);
+	/* OR in XER[SO] as bit 0 */
+	emit_or_xer_so_into_cr_nibble(RTMP0);
+	uint32_t shift = (7 - crd) * 4;
+	if (shift) { emit_load_imm32(RTMP1, shift); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	lazy_flush_cr0();
+	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
+	emit_load_imm32(RTMP2, ~(0xF << shift));
+	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+	emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1);
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
+	return true;
+}
+
+/* 11 cmpi (cmpwi) crD,rA,SIMM */
+static bool jit_op_cmpi(uint32_t op, uint32_t pc) {
+	uint32_t ra;
+	int16_t simm;
+	uint32_t crd = (op >> 23) & 0x7;
+	ra = PPC_RA(op); simm = PPC_SIMM(op);
+	lazy_flush_cr0();
+	int s = gpr_in(ra, RTMP0);
+	emit_load_imm32(RTMP1, (int32_t)simm);
+	/* Signed compare: CMP Wn, Wm */
+	emit32(0x6B000000 | (RTMP1 << 16) | (s << 5) | 0x1F); /* SUBS WZR,Wn,Wm */
+	/* Build CR field using CSEL: LT/GT/EQ (signed conditions) */
+	a64_movz(RTMP0, 0, 0);
+	emit_load_imm32(RTMP1, 8); /* LT */
+	/* CSEL RTMP0, RTMP1, RTMP0, LT (signed less than: N!=V) */
+	emit32(0x1A800000 | (RTMP0 << 16) | (0xB << 12) | (RTMP1 << 5) | RTMP0);
+	emit_load_imm32(RTMP1, 4); /* GT */
+	/* CSEL RTMP0, RTMP1, RTMP0, GT (signed greater than: Z==0 && N==V) */
+	emit32(0x1A800000 | (RTMP0 << 16) | (0xC << 12) | (RTMP1 << 5) | RTMP0);
+	emit_load_imm32(RTMP1, 2); /* EQ */
+	/* CSEL RTMP0, RTMP1, RTMP0, EQ */
+	emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP1 << 5) | RTMP0);
+	/* OR in XER[SO] as bit 0 */
+	emit_or_xer_so_into_cr_nibble(RTMP0);
+	uint32_t shift = (7 - crd) * 4;
+	if (shift) { emit_load_imm32(RTMP1, shift); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	/* Load current CR, clear target field, OR in new value */
+	lazy_flush_cr0();
+	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
+	emit_load_imm32(RTMP2, ~(0xF << shift));
+	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND (clear) */
+	emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1); /* ORR (merge) */
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
+	return true;
+}
+
+/* 7 mulli rD,rA,SIMM */
+static bool jit_op_mulli(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	int s = gpr_in(ra, RTMP0);
+	int d = gpr_out(rd, RTMP0);
+	emit_load_imm32(RTMP1, (int32_t)simm);
+	emit32(0x1B007C00 | (RTMP1 << 16) | (s << 5) | d); /* MUL Wd,Wn,Wm */
+	gpr_out_commit(rd, d);
+	return true;
+}
+
+/* 13 addic. rD,rA,SIMM (sets XER[CA] + CR0) */
+static bool jit_op_addic_rc(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	int s = gpr_in(ra, RTMP0);
+	int d = gpr_out(rd, RTMP0);
+	emit_load_imm32(RTMP1, (int32_t)simm);
+	emit32(0x2B000000 | (RTMP1 << 16) | (s << 5) | d); /* ADDS */
+	gpr_out_commit(rd, d);
+	emit_write_xer_ca_from_carry();
+	lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.0 cmp (cmpw crD,rA,rB) — signed compare */
+static bool jit_op_cmp(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	uint32_t crd = (op >> 23) & 0x7;
+	lazy_flush_cr0();
+	int s1 = gpr_in(ra, RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	emit32(0x6B000000 | (s2 << 16) | (s1 << 5) | 0x1F); /* SUBS WZR,Wn,Wm */
+	/* Build CR field with CSEL: signed LT/GT/EQ */
+	a64_movz(RTMP0, 0, 0);
+	emit_load_imm32(RTMP1, 8); /* LT */
+	emit32(0x1A800000 | (RTMP0 << 16) | (0xB << 12) | (RTMP1 << 5) | RTMP0); /* CSEL LT */
+	emit_load_imm32(RTMP1, 4); /* GT */
+	emit32(0x1A800000 | (RTMP0 << 16) | (0xC << 12) | (RTMP1 << 5) | RTMP0); /* CSEL GT */
+	emit_load_imm32(RTMP1, 2); /* EQ */
+	emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP1 << 5) | RTMP0); /* CSEL EQ */
+	emit_or_xer_so_into_cr_nibble(RTMP0);
+	uint32_t shift = (7 - crd) * 4;
+	if (shift) { emit_load_imm32(RTMP1, shift); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	lazy_flush_cr0();
+	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
+	emit_load_imm32(RTMP2, ~(0xF << shift));
+	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+	emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1);
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
+	return true;
+}
+
+/* 31.266 add / add.
+ * 31.778 addo / addo. */
+static bool jit_op_add(uint32_t op, uint32_t pc) {
+	uint32_t xo = PPC_XO(op);
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(ra, RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(rd, RTMP0);
+	if (xo == 778) {
+		emit32(0x2B000000 | (s2 << 16) | (s1 << 5) | d); /* ADDS */
+		gpr_out_commit(rd, d);
+		emit_write_xer_ov_so_from_overflow();
+	} else {
+		emit32(0x0B000000 | (s2 << 16) | (s1 << 5) | d); /* ADD */
+		gpr_out_commit(rd, d);
+	}
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.40 subf (rD = rB - rA)
+ * 31.552 subfo / subfo. */
+static bool jit_op_subf(uint32_t op, uint32_t pc) {
+	uint32_t xo = PPC_XO(op);
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(rb, RTMP0); /* minuend */
+	int s2 = gpr_in(ra, RTMP1); /* subtrahend */
+	int d  = gpr_out(rd, RTMP0);
+	if (xo == 552) {
+		emit32(0x6B000000 | (s2 << 16) | (s1 << 5) | d); /* SUBS */
+		gpr_out_commit(rd, d);
+		emit_write_xer_ov_so_from_overflow();
+	} else {
+		emit32(0x4B000000 | (s2 << 16) | (s1 << 5) | d); /* SUB */
+		gpr_out_commit(rd, d);
+	}
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.28 and */
+static bool jit_op_and(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(PPC_RS(op), RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(ra, RTMP0);
+	emit32(0x0A000000 | (s2 << 16) | (s1 << 5) | d); /* AND */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.444 or / or. (also mr) */
+static bool jit_op_or(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(PPC_RS(op), RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(ra, RTMP0);
+	emit32(0x2A000000 | (s2 << 16) | (s1 << 5) | d); /* ORR */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.316 xor */
+static bool jit_op_xor(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(PPC_RS(op), RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(ra, RTMP0);
+	emit32(0x4A000000 | (s2 << 16) | (s1 << 5) | d); /* EOR */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.104 neg / neg. */
+static bool jit_op_neg(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	int s = gpr_in(ra, RTMP0);
+	int d = gpr_out(rd, RTMP0);
+	emit32(0x4B0003E0 | (s << 16) | d); /* NEG d, s = SUB d, WZR, s */
+	gpr_out_commit(rd, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.26 cntlzw */
+static bool jit_op_cntlzw(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	int s = gpr_in(PPC_RS(op), RTMP0);
+	int d = gpr_out(ra, RTMP0);
+	emit32(0x5AC01000 | (s << 5) | d); /* CLZ Wd, Wn */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.922 extsh */
+static bool jit_op_extsh(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	int s = gpr_in(PPC_RS(op), RTMP0);
+	int d = gpr_out(ra, RTMP0);
+	emit32(0x13003C00 | (s << 5) | d); /* SXTH Wd, Wn */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.954 extsb */
+static bool jit_op_extsb(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	int s = gpr_in(PPC_RS(op), RTMP0);
+	int d = gpr_out(ra, RTMP0);
+	emit32(0x13001C00 | (s << 5) | d); /* SXTB Wd, Wn */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.747 mullwo / mullwo. (OE bit set) */
+static bool jit_op_mullwo(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra);
+	emit_load_gpr(RTMP1, rb);
+	/* SMULL Xprod,Wra,Wrb; overflow if sign_extend(low32) != product. */
+	emit32(0x9B200000 | (RTMP1 << 16) | (31 << 10) | (RTMP0 << 5) | RTMP3); /* SMULL */
+	emit_store_gpr(RTMP3, rd);
+	emit32(0x93407C00 | (RTMP3 << 5) | RTMP4); /* SXTW Xtmp,Wprod */
+	emit32(0xEB00001F | (RTMP3 << 16) | (RTMP4 << 5)); /* CMP Xtmp,Xprod */
+	emit32(0x1A9F07E0 | RTMP2); /* CSET Wov,NE */
+	emit_write_xer_ov_so_from_reg(RTMP2);
+	if (op & 1) lazy_update_cr0(RTMP3);
+	return true;
+}
+
+/* 31.235 mullw */
+static bool jit_op_mullw(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra);
+	emit_load_gpr(RTMP1, rb);
+	emit32(0x1B007C00 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* MUL Wd,Wn,Wm */
+	emit_store_gpr(RTMP0, rd);
+	if (op & 1) lazy_update_cr0(RTMP0);
+	return true;
+}
+
+/* 31.491 divw */
+static bool jit_op_divw(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	/* Match the interpreter on the architecturally-undefined cases
+	 * (divisor==0, or dividend==INT_MIN && divisor==-1): a real PPC fills the
+	 * result with the dividend's sign bit (dividend>>31). Plain AArch64 SDIV
+	 * instead yields 0 / INT_MIN there, so select the sign-fill explicitly.
+	 * Same predicate/result as divwo below, without the OV write. */
+	emit_load_gpr(RTMP0, ra);
+	emit_load_gpr(RTMP1, rb);
+	emit_cmp_w_imm(RTMP1, 0);
+	emit32(0x1A9F17E0 | RTMP2); /* CSET RTMP2, EQ (divisor==0) */
+	emit_load_imm32(RTMP3, (int32_t)0x80000000u);
+	emit32(0x6B000000 | (RTMP3 << 16) | (RTMP0 << 5) | 31); /* CMP dividend, INT_MIN */
+	emit32(0x1A9F17E0 | RTMP3); /* CSET RTMP3, EQ */
+	emit_load_imm32(RTMP4, -1);
+	emit32(0x6B000000 | (RTMP4 << 16) | (RTMP1 << 5) | 31); /* CMP divisor, -1 */
+	emit32(0x1A9F17E0 | RTMP4); /* CSET RTMP4, EQ */
+	emit32(0x0A000000 | (RTMP4 << 16) | (RTMP3 << 5) | RTMP3); /* AND (INT_MIN && -1) */
+	emit32(0x2A000000 | (RTMP3 << 16) | (RTMP2 << 5) | RTMP2); /* OR -> special predicate RTMP2 */
+	emit32(0x1AC00C00 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP3); /* SDIV RTMP3 = a/b */
+	emit_load_gpr(RTMP4, ra);
+	emit32(0x131F7C00 | (RTMP4 << 5) | RTMP4); /* RTMP4 = (int32)dividend >> 31 (ASR #31) */
+	emit_cmp_w_imm(RTMP2, 0);
+	emit32(0x1A800000 | (RTMP3 << 16) | (0x1 << 12) | (RTMP4 << 5) | RTMP0); /* CSEL RTMP0 = NE ? signfill : sdiv */
+	emit_store_gpr(RTMP0, rd);
+	if (op & 1) lazy_update_cr0(RTMP0);
+	return true;
+}
+
+/* 31.1003 divwo / divwo. */
+static bool jit_op_divwo(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra); /* dividend */
+	emit_load_gpr(RTMP1, rb); /* divisor */
+	/* overflow = divisor==0 || (dividend==INT_MIN && divisor==-1) */
+	emit_cmp_w_imm(RTMP1, 0);
+	emit32(0x1A9F17E0 | RTMP2); /* CSET RTMP2, EQ */
+	emit_load_imm32(RTMP3, (int32_t)0x80000000u);
+	emit32(0x6B000000 | (RTMP3 << 16) | (RTMP0 << 5) | 31); /* CMP dividend,INT_MIN */
+	emit32(0x1A9F17E0 | RTMP3); /* CSET RTMP3, EQ */
+	emit_load_imm32(RTMP4, -1);
+	emit32(0x6B000000 | (RTMP4 << 16) | (RTMP1 << 5) | 31); /* CMP divisor,-1 */
+	emit32(0x1A9F17E0 | RTMP4); /* CSET RTMP4, EQ */
+	emit32(0x0A000000 | (RTMP4 << 16) | (RTMP3 << 5) | RTMP3); /* AND min && -1 */
+	emit32(0x2A000000 | (RTMP3 << 16) | (RTMP2 << 5) | RTMP2); /* OR overflow */
+	emit32(0x1AC00C00 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP3); /* normal SDIV */
+	emit_load_gpr(RTMP4, ra);
+	emit32(0x131F7C00 | (RTMP4 << 5) | RTMP4); /* special result = dividend >> 31 */
+	emit_cmp_w_imm(RTMP2, 0);
+	emit32(0x1A800000 | (RTMP3 << 16) | (0x1 << 12) | (RTMP4 << 5) | RTMP0); /* CSEL special:normal, NE */
+	emit_store_gpr(RTMP0, rd);
+	emit_write_xer_ov_so_from_reg(RTMP2);
+	if (op & 1) lazy_update_cr0(RTMP0);
+	return true;
+}
+
+/* 31.824 srawi rA,rS,SH (arithmetic shift right immediate, set CA) */
+static bool jit_op_srawi(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t sh = (op >> 11) & 0x1F;
+	uint32_t rs = PPC_RS(op);
+	emit_load_gpr(RTMP0, rs);
+	if (sh == 0) {
+		emit_store_gpr(RTMP0, ra);
+		emit_set_xer_ca(0);
+	} else {
+		/* CA = (rS < 0) && ((rS & ((1<<sh)-1)) != 0) */
+		/* Save original for CA computation */
+		a64_mov_reg(RTMP1, RTMP0); /* RTMP1 = original rS */
+		/* ASR Wd, Wn, #sh = SBFM Wd,Wn,#sh,#31 */
+		emit32(0x13000000 | (sh << 16) | (0x1F << 10) | (RTMP0 << 5) | RTMP0);
+		emit_store_gpr(RTMP0, ra);
+		/* Compute CA: test if source negative AND shifted-out bits nonzero */
+		/* RTMP1 = original rS. Mask = (1<<sh)-1 */
+		uint32_t mask = (1u << sh) - 1;
+		emit_load_imm32(RTMP2, (int32_t)mask);
+		emit32(0x6A000000 | (RTMP2 << 16) | (RTMP1 << 5) | 0x1F); /* TST Wn, mask (= ANDS WZR) */
+		/* If Z=0 (bits nonzero) and rS < 0: CA=1 */
+		/* Use: shifted_out_nonzero = (TST result != 0) = !Z */
+		/* negative = (rS >> 31) */
+		/* CA = shifted_out_nonzero & negative */
+		a64_movz(RTMP0, 0, 0);
+		emit_load_imm32(RTMP2, 1);
+		/* CSEL RTMP0, 1, 0, NE (if shifted-out bits nonzero) */
+		emit32(0x1A800000 | (RTMP0 << 16) | (0x1 << 12) | (RTMP2 << 5) | RTMP0);
+		/* AND with sign bit of original */
+		emit32(0x13010000 | (31 << 10) | (RTMP1 << 5) | RTMP1 | (31 << 16)); /* UBFX Wd, Wn, #31, #1 */
+		emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND */
+		/* RTMP0 = CA value (0 or 1). Write to XER.CA byte */
+		emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0); /* STRB */
+	}
+	if (op & 1) { emit_load_gpr(RTMP0, ra); lazy_update_cr0(RTMP0); }
+	return true;
+}
+
+/* 31.24 slw rA,rS,rB (shift left word) */
+static bool jit_op_slw(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, PPC_RS(op));
+	emit_load_gpr(RTMP1, rb);
+	/* PPC slw uses a 6-bit shift amount (rB&0x3f); shift>=32 yields 0. ARM 32-bit
+	 * LSL masks to 5 bits (wrong for 32..63). Use a 64-bit shift of the zero-
+	 * extended operand: shifts of 32..63 push all bits out of the low word -> 0. */
+	emit32(0x9AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSLV Xd,Xn,Xm (64-bit) */
+	emit_store_gpr(RTMP0, ra);
+	if (op & 1) lazy_update_cr0(RTMP0); /* slw. updates CR0 (32-bit result; materialize uses CMP Wn) */
+	return true;
+}
+
+/* 31.536 srw rA,rS,rB (shift right word) */
+static bool jit_op_srw(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, PPC_RS(op));
+	emit_load_gpr(RTMP1, rb);
+	/* PPC srw: 6-bit shift amount; shift>=32 yields 0. emit_load_gpr zero-extends
+	 * rS into the full X reg, so a 64-bit LSR of 32..63 produces 0 in the low word. */
+	emit32(0x9AC02400 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSRV Xd,Xn,Xm (64-bit) */
+	emit_store_gpr(RTMP0, ra);
+	if (op & 1) lazy_update_cr0(RTMP0); /* srw. updates CR0 */
+	return true;
+}
+
+/* 31.792 sraw rA,rS,rB (arithmetic shift right, set CA) */
+static bool jit_op_sraw(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	uint32_t rs = PPC_RS(op);
+	emit_load_gpr(RTMP0, rs);
+	emit_load_gpr(RTMP1, rb);
+	/* PPC sraw uses a 6-bit shift (rB&0x3f); shift>=32 -> result = full sign-extend.
+	 * 32-bit ARM ASR masks the amount to 5 bits (wrong for 32..63, e.g. returning
+	 * 0xFFFFFFFF mis-shifted). Sign-extend rS to 64-bit and arithmetic-shift in 64-bit:
+	 * 32..63 then naturally yields all-sign in the low word. */
+	emit32(0x93407C00 | (RTMP0 << 5) | RTMP0); /* SXTW Xd,Wn: sign-extend rS to 64-bit */
+	a64_mov_reg(RTMP2, RTMP0); /* RTMP2 = sign-extended rS (for CA) */
+	emit32(0x9AC02800 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ASRV Xd,Xn,Xm (64-bit) */
+	emit_store_gpr(RTMP0, ra); /* low 32 bits = result */
+	/* CA = (rS<0) && (any 1-bit shifted out) = sign(rS) && ((result<<sh) != sext(rS)),
+	 * reconstructed+compared in 64-bit so shift>=32 is handled correctly. */
+	emit32(0x9AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSLV Xd,result,sh (64-bit) */
+	emit32(0xEB000000 | (RTMP2 << 16) | (RTMP0 << 5) | 0x1F); /* CMP Xn(recon),Xm(sext rS) (64-bit) */
+	a64_movz(RTMP0, 0, 0);
+	emit_load_imm32(RTMP1, 1);
+	emit32(0x1A800000 | (RTMP0 << 16) | (0x1 << 12) | (RTMP1 << 5) | RTMP0); /* CSEL RTMP0 = NE ? 1 : 0 */
+	emit32(0x53010000 | (RTMP2 << 5) | RTMP2 | (31 << 10) | (31 << 16)); /* UBFX RTMP2,RTMP2,#31,#1 (sign bit) */
+	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* AND: CA &= sign(rS) */
+	emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0); /* STRB CA */
+	if (op & 1) { emit_load_gpr(RTMP0, ra); lazy_update_cr0(RTMP0); }
+	return true;
+}
+
+/* 31.32 cmpl (cmplw crD,rA,rB) */
+static bool jit_op_cmpl(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	uint32_t crd = (op >> 23) & 0x7;
+	lazy_flush_cr0();
+	int s1 = gpr_in(ra, RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	emit32(0x6B000000 | (s2 << 16) | (s1 << 5) | 0x1F);
+	a64_movz(RTMP2, 0, 0);
+	emit_load_imm32(RTMP0, 8);
+	emit32(0x1A800000 | (RTMP2 << 16) | (0x3 << 12) | (RTMP0 << 5) | RTMP2); /* CC=LT */
+	emit_load_imm32(RTMP0, 4);
+	emit32(0x1A800000 | (RTMP2 << 16) | (0x8 << 12) | (RTMP0 << 5) | RTMP2); /* HI=GT */
+	emit_load_imm32(RTMP0, 2);
+	emit32(0x1A800000 | (RTMP2 << 16) | (0x0 << 12) | (RTMP0 << 5) | RTMP2); /* EQ */
+	/* OR in XER[SO] as bit 0 */
+	emit_or_xer_so_into_cr_nibble(RTMP2);
+	uint32_t shift = (7 - crd) * 4;
+	if (shift) { emit_load_imm32(RTMP0, shift); emit32(0x1AC02000 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2); }
+	lazy_flush_cr0();
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+	emit_load_imm32(RTMP1, ~(0xF << shift));
+	emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	emit32(0x2A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
+	return true;
+}
+
+/* 31.8 subfc rD,rA,rB (rD = rB - rA, set CA)
+ * 31.520 subfco / subfco. */
+static bool jit_op_subfc(uint32_t op, uint32_t pc) {
+	uint32_t xo = PPC_XO(op);
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(rb, RTMP0); /* minuend */
+	int s2 = gpr_in(ra, RTMP1); /* subtrahend */
+	int d  = gpr_out(rd, RTMP0);
+	emit32(0x6B000000 | (s2 << 16) | (s1 << 5) | d); /* SUBS */
+	gpr_out_commit(rd, d);
+	emit_write_xer_ca_from_carry();
+	if (xo == 520) emit_write_xer_ov_so_from_overflow();
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.136 subfe rD,rA,rB (rD = ~rA + rB + CA)
+ * 31.648 subfeo / subfeo. */
+static bool jit_op_subfe(uint32_t op, uint32_t pc) {
+	uint32_t xo = PPC_XO(op);
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s_ra = gpr_in(ra, RTMP0);
+	int s_rb = gpr_in(rb, RTMP1);
+	int d    = gpr_out(rd, RTMP0);
+	int inv  = (d == s_rb) ? RTMP4 : d; /* preserve rB if rd==rb */
+	emit32(0x2A2003E0 | (s_ra << 16) | inv); /* MVN (NOT rA) */
+	emit_read_xer_ca(RTMP2);
+	emit32(0x7100001F | (1 << 10) | (RTMP2 << 5)); /* CMP Wca,#1: ARM C = XER.CA */
+	emit32(0x3A000000 | (s_rb << 16) | (inv << 5) | d); /* ADCS ~rA+rB+CA */
+	gpr_out_commit(rd, d);
+	emit_write_xer_ca_from_carry();
+	if (xo == 648) emit_write_xer_ov_so_from_overflow();
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.10 addc rD,rA,rB (set CA)
+ * 31.522 addco / addco. */
+static bool jit_op_addc(uint32_t op, uint32_t pc) {
+	uint32_t xo = PPC_XO(op);
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(ra, RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(rd, RTMP0);
+	emit32(0x2B000000 | (s2 << 16) | (s1 << 5) | d); /* ADDS */
+	gpr_out_commit(rd, d);
+	emit_write_xer_ca_from_carry();
+	if (xo == 522) emit_write_xer_ov_so_from_overflow();
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.138 adde rD,rA,rB (rD = rA + rB + CA)
+ * 31.650 addeo / addeo. */
+static bool jit_op_adde(uint32_t op, uint32_t pc) {
+	uint32_t xo = PPC_XO(op);
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(ra, RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(rd, RTMP0);
+	emit_read_xer_ca(RTMP2);
+	emit32(0x7100001F | (1 << 10) | (RTMP2 << 5)); /* CMP Wca,#1: ARM C = XER.CA */
+	emit32(0x3A000000 | (s2 << 16) | (s1 << 5) | d); /* ADCS rA+rB+CA */
+	gpr_out_commit(rd, d);
+	emit_write_xer_ca_from_carry();
+	if (xo == 650) emit_write_xer_ov_so_from_overflow();
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.234 addme rD,rA (rD = rA + CA - 1, set CA) */
+static bool jit_op_addme(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	/* rA + 0xFFFFFFFF + CA. Mirror adde: preset ARM C = XER.CA, then a SINGLE
+	 * ADCS so the carry is counted exactly once (the old ADDS+ADCS chain
+	 * double-counted the first add's carry -> wrong result and wrong CA). */
+	int s = gpr_in(ra, RTMP0);
+	int d = gpr_out(rd, RTMP0);
+	emit_load_imm32(RTMP1, -1); /* 0xFFFFFFFF */
+	emit_read_xer_ca(RTMP2);
+	emit32(0x7100001F | (1 << 10) | (RTMP2 << 5)); /* CMP Wca,#1: ARM C = XER.CA */
+	emit32(0x3A000000 | (RTMP1 << 16) | (s << 5) | d); /* ADCS Wd = rA + 0xFFFFFFFF + CA */
+	gpr_out_commit(rd, d);
+	emit_write_xer_ca_from_carry();
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.202 addze rD,rA (rD = rA + CA, set CA) */
+static bool jit_op_addze(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	int s = gpr_in(ra, RTMP0);
+	int d = gpr_out(rd, RTMP0);
+	emit_read_xer_ca(RTMP1); /* RTMP1 = CA (0 or 1) */
+	emit32(0x2B000000 | (RTMP1 << 16) | (s << 5) | d); /* ADDS Wd, rA, CA */
+	gpr_out_commit(rd, d);
+	emit_write_xer_ca_from_carry();
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.232 subfme rD,rA (rD = ~rA + CA - 1, set CA) */
+static bool jit_op_subfme(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	/* ~rA + 0xFFFFFFFF + CA. Same single-ADCS pattern as addme. */
+	int s = gpr_in(ra, RTMP0);
+	int d = gpr_out(rd, RTMP0);
+	emit32(0x2A2003E0 | (s << 16) | d); /* MVN Wd, Wn = ~rA */
+	emit_load_imm32(RTMP1, -1); /* 0xFFFFFFFF */
+	emit_read_xer_ca(RTMP2);
+	emit32(0x7100001F | (1 << 10) | (RTMP2 << 5)); /* CMP Wca,#1: ARM C = XER.CA */
+	emit32(0x3A000000 | (RTMP1 << 16) | (d << 5) | d); /* ADCS Wd = ~rA + 0xFFFFFFFF + CA */
+	gpr_out_commit(rd, d);
+	emit_write_xer_ca_from_carry();
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.200 subfze rD,rA (rD = ~rA + CA, set CA) */
+static bool jit_op_subfze(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	int s = gpr_in(ra, RTMP0);
+	int d = gpr_out(rd, RTMP0);
+	emit32(0x2A2003E0 | (s << 16) | d); /* MVN = ~rA */
+	emit_read_xer_ca(RTMP1);
+	emit32(0x2B000000 | (RTMP1 << 16) | (d << 5) | d); /* ADDS Wd, ~rA, CA */
+	gpr_out_commit(rd, d);
+	emit_write_xer_ca_from_carry();
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.476 nand rA,rS,rB  (rA = ~(rS & rB)) */
+static bool jit_op_nand(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(PPC_RS(op), RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(ra, RTMP0);
+	emit32(0x0A000000 | (s2 << 16) | (s1 << 5) | d); /* AND d = rS & rB */
+	emit32(0x2A2003E0 | (d << 16) | d); /* MVN d = ~(rS & rB) */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.124 nor rA,rS,rB */
+static bool jit_op_nor(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(PPC_RS(op), RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(ra, RTMP0);
+	emit32(0x2A000000 | (s2 << 16) | (s1 << 5) | d); /* ORR */
+	emit32(0x2A2003E0 | (d << 16) | d); /* MVN */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.284 eqv rA,rS,rB (XNOR) */
+static bool jit_op_eqv(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(PPC_RS(op), RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(ra, RTMP0);
+	emit32(0x4A000000 | (s2 << 16) | (s1 << 5) | d); /* EOR */
+	emit32(0x2A2003E0 | (d << 16) | d); /* MVN */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.60 andc rA,rS,rB */
+static bool jit_op_andc(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(PPC_RS(op), RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(ra, RTMP0);
+	emit32(0x0A200000 | (s2 << 16) | (s1 << 5) | d); /* BIC d = rS & ~rB */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.412 orc rA,rS,rB */
+static bool jit_op_orc(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(PPC_RS(op), RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(ra, RTMP0);
+	emit32(0x2A200000 | (s2 << 16) | (s1 << 5) | d); /* ORN d = rS | ~rB */
+	gpr_out_commit(ra, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.459 divwu rD,rA,rB (unsigned divide)
+ * 31.971 divwuo / divwuo. */
+static bool jit_op_divwu(uint32_t op, uint32_t pc) {
+	uint32_t xo = PPC_XO(op);
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(ra, RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(rd, RTMP0);
+	/* The ARM64 UDIV result for divisor zero is architecturally zero; PPC
+	 * leaves the result undefined for divide overflow, so only XER.OV/SO
+	 * need to be made architecturally visible for the OE form. */
+	emit_cmp_w_imm(s2, 0);
+	emit32(0x1A9F17E0 | RTMP2); /* CSET RTMP2, EQ (divisor zero) */
+	emit32(0x1AC00800 | (s2 << 16) | (s1 << 5) | d); /* UDIV Wd,Wn,Wm */
+	gpr_out_commit(rd, d);
+	if (xo == 971) emit_write_xer_ov_so_from_reg(RTMP2);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.75 mulhw rD,rA,rB (high word of signed multiply) */
+static bool jit_op_mulhw(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(ra, RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(rd, RTMP0);
+	/* SMULL Xd, Wn, Wm then LSR Xd, Xd, #32 (sign already encoded in 64-bit product) */
+	emit32(0x9B207C00 | (s2 << 16) | (s1 << 5) | d); /* SMULL */
+	emit32(0xD360FC00 | (d << 5) | d); /* LSR Xd, Xn, #32 */
+	gpr_out_commit(rd, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 31.11 mulhwu rD,rA,rB (high word of unsigned multiply) */
+static bool jit_op_mulhwu(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	int s1 = gpr_in(ra, RTMP0);
+	int s2 = gpr_in(rb, RTMP1);
+	int d  = gpr_out(rd, RTMP0);
+	emit32(0x9BA07C00 | (s2 << 16) | (s1 << 5) | d); /* UMULL */
+	emit32(0xD360FC00 | (d << 5) | d); /* LSR Xd, Xn, #32 */
+	gpr_out_commit(rd, d);
+	if (op & 1) lazy_update_cr0(d);
+	return true;
+}
+
+/* 19.0 mcrf crfD,crfS — copy CR field */
+static bool jit_op_mcrf(uint32_t op, uint32_t pc) {
+	uint32_t crfD = (op >> 23) & 0x7;
+	uint32_t crfS = (op >> 18) & 0x7;
+	if (crfD == crfS) return true; /* NOP */
+	lazy_flush_cr0();
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+	uint32_t src_sh = (7 - crfS) * 4;
+	uint32_t dst_sh = (7 - crfD) * 4;
+	/* Extract source field */
+	a64_mov_reg(RTMP1, RTMP0);
+	if (src_sh) { emit_load_imm32(RTMP2, src_sh); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSR */ }
+	emit_load_imm32(RTMP2, 0xF);
+	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND */
+	/* Shift to destination position */
+	if (dst_sh) { emit_load_imm32(RTMP2, dst_sh); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL */ }
+	/* Clear destination field and OR in new value */
+	emit_load_imm32(RTMP2, ~(0xFU << dst_sh));
+	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* AND clear dest */
+	emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR merge */
+	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
+	return true;
+}
+
+/* CR logical operations: crand, cror, crxor, crnor, crandc, creqv, crorc, crnand */
+/* 19.257 crand  crbD,crbA,crbB
+ * 19.449 cror   crbD,crbA,crbB
+ * 19.193 crxor  crbD,crbA,crbB
+ * 19.33 crnor  crbD,crbA,crbB
+ * 19.129 crandc crbD,crbA,crbB
+ * 19.289 creqv  crbD,crbA,crbB
+ * 19.417 crorc  crbD,crbA,crbB
+ * 19.225 crnand crbD,crbA,crbB */
+static bool jit_op_crlogic(uint32_t op, uint32_t pc) {
+	uint32_t xo = (op >> 1) & 0x3FF;
+	uint32_t crbD = (op >> 21) & 0x1F;
+	uint32_t crbA = (op >> 16) & 0x1F;
+	uint32_t crbB = (op >> 11) & 0x1F;
+	lazy_flush_cr0();
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+	/* Extract bit A: (CR >> (31-crbA)) & 1 → RTMP1 */
+	a64_mov_reg(RTMP1, RTMP0);
+	if (31 - crbA) { emit_load_imm32(RTMP2, 31 - crbA); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); }
+	emit_load_imm32(RTMP2, 1);
+	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
+	/* Extract bit B: (CR >> (31-crbB)) & 1 → RTMP2 */
+	a64_mov_reg(RTMP2, RTMP0);
+	if (31 - crbB) { uint32_t sh = 31 - crbB; emit_load_imm32(RTMP0, sh); emit32(0x1AC02400 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2); }
+	emit_load_imm32(RTMP0, 1);
+	emit32(0x0A000000 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2); /* AND #1 */
+	/* Compute result bit → RTMP1 */
+	switch (xo) {
+	case 257: /* crand:  a & b */
+		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
+	case 449: /* cror:   a | b */
+		emit32(0x2A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
+	case 193: /* crxor:  a ^ b */
+		emit32(0x4A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
+	case 33:  /* crnor:  ~(a | b) = NOR */
+		emit32(0x2A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* OR */
+		emit32(0x2A2003E0 | (RTMP1 << 16) | RTMP1); /* MVN Wd,Wn = ORN Wd,WZR,Wn */
+		emit_load_imm32(RTMP2, 1);
+		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
+		break;
+	case 129: /* crandc: a & ~b */
+		emit32(0x0A200000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* BIC */ break;
+	case 289: /* creqv:  ~(a ^ b) = XNOR */
+		emit32(0x4A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* XOR */
+		emit32(0x2A2003E0 | (RTMP1 << 16) | RTMP1); /* MVN */
+		emit_load_imm32(RTMP2, 1);
+		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
+		break;
+	case 417: /* crorc:  a | ~b */
+		emit32(0x2A200000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* ORN: a | ~b (full 32-bit) */
+		emit_load_imm32(RTMP2, 1);
+		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1: ~b sets bits 1..31, mask back to the single CR bit */
+		break;
+	case 225: /* crnand: ~(a & b) */
+		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND */
+		emit32(0x2A2003E0 | (RTMP1 << 16) | RTMP1); /* MVN */
+		emit_load_imm32(RTMP2, 1);
+		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
+		break;
+	}
+	/* Write result bit into CR at position (31-crbD) */
+	lazy_flush_cr0();
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR); /* reload CR */
+	uint32_t dst_bit = 31 - crbD;
+	emit_load_imm32(RTMP2, ~(1u << dst_bit));
+	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* AND: clear dest bit */
+	if (dst_bit) { emit_load_imm32(RTMP2, dst_bit); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL result */ }
+	emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR: merge */
+	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
+	return true;
+}
+
+/* ---- Loads and stores ---- */
+
+/* 32 lwz rD,d(rA) */
+static bool jit_op_lwz(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	if (ra == 0) {
+		emit_load_imm32(RTMP0, (int32_t)simm);
+	} else {
+		emit_load_gpr(RTMP0, ra);
+		if (simm) {
+			emit_load_imm32(RTMP1, (int32_t)simm);
+			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+		}
+	}
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 36 stw rS,d(rA) */
+static bool jit_op_stw(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_gpr(RTMP1, rd);                  /* value to store */
+	emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV (byte-swap) */
+	emit_load_ea_base(ra);                     /* base address (rA==0 means absolute) */
+	if (simm) {
+		emit_load_imm32(RTMP2, (int32_t)simm);
+		emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	}
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
+	return true;
+}
+
+/* 34 lbz rD,d(rA) */
+static bool jit_op_lbz(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_ea_base(ra);
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 38 stb rS,d(rA) */
+static bool jit_op_stb(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_gpr(RTMP1, rd);
+	emit_load_ea_base(ra);
+	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
+	return true;
+}
+
+/* 40 lhz rD,d(rA) */
+static bool jit_op_lhz(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_ea_base(ra);
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 44 sth rS,d(rA) */
+static bool jit_op_sth(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_gpr(RTMP1, rd);
+	emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1); /* REV16 */
+	emit_load_ea_base(ra);
+	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
+	return true;
+}
+
+/* 33 lwzu rD,d(rA) — load word and update rA */
+static bool jit_op_lwzu(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
+	emit_load_gpr(RTMP0, ra);
+	emit_load_imm32(RTMP1, (int32_t)simm);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* effective addr */
+	a64_mov_reg(A64_FP, RTMP0); /* preserve EA across helper; x29 is callee-saved */
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
+	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 37 stwu rS,d(rA) — store word and update rA */
+static bool jit_op_stwu(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_gpr(RTMP1, rd);
+	emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV */
+	emit_load_gpr(RTMP0, ra);
+	emit_load_imm32(RTMP2, (int32_t)simm);
+	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* effective addr */
+	a64_mov_reg(A64_FP, RTMP0); /* preserve EA across helper; x29 is callee-saved */
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
+	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
+	return true;
+}
+
+/* 42 lha rD,d(rA) — load halfword algebraic (sign-extended) */
+static bool jit_op_lha(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_ea_base(ra);
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 35 lbzu rD,d(rA) */
+static bool jit_op_lbzu(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
+	emit_load_gpr(RTMP0, ra);
+	emit_load_imm32(RTMP1, (int32_t)simm);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	emit_store_gpr(RTMP0, ra);
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 39 stbu rS,d(rA) */
+static bool jit_op_stbu(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_gpr(RTMP1, rd);
+	emit_load_gpr(RTMP0, ra);
+	emit_load_imm32(RTMP2, (int32_t)simm);
+	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	emit_store_gpr(RTMP0, ra);
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
+	return true;
+}
+
+/* 41 lhzu rD,d(rA) */
+static bool jit_op_lhzu(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
+	emit_load_gpr(RTMP0, ra);
+	emit_load_imm32(RTMP1, (int32_t)simm);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	emit_store_gpr(RTMP0, ra);
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 43 lhau rD,d(rA) */
+static bool jit_op_lhau(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
+	emit_load_gpr(RTMP0, ra);
+	emit_load_imm32(RTMP1, (int32_t)simm);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	emit_store_gpr(RTMP0, ra);
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 45 sthu rS,d(rA) */
+static bool jit_op_sthu(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_gpr(RTMP1, rd);
+	emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1);
+	emit_load_gpr(RTMP0, ra);
+	emit_load_imm32(RTMP2, (int32_t)simm);
+	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	emit_store_gpr(RTMP0, ra);
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
+	return true;
+}
+
+/* 49 lfsu frD,d(rA) */
+static bool jit_op_lfsu(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_ea_base(ra);
+	emit_load_imm32(RTMP1, (int32_t)simm);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_fp_load(RTMP0, rd, false);
+	emit_store_gpr(A64_FP, ra);
+	return true;
+}
+
+/* 51 lfdu frD,d(rA) */
+static bool jit_op_lfdu(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_ea_base(ra);
+	emit_load_imm32(RTMP1, (int32_t)simm);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_fp_load(RTMP0, rd, true);
+	emit_store_gpr(A64_FP, ra);
+	return true;
+}
+
+/* 53 stfsu frS,d(rA) */
+static bool jit_op_stfsu(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_gpr(RTMP0, ra);
+	emit_load_imm32(RTMP2, (int32_t)simm);
+	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_fp_store(RTMP0, rd, false);
+	emit_store_gpr(A64_FP, ra);
+	return true;
+}
+
+/* 55 stfdu frS,d(rA) */
+static bool jit_op_stfdu(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_gpr(RTMP0, ra);
+	emit_load_imm32(RTMP2, (int32_t)simm);
+	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_fp_store(RTMP0, rd, true);
+	emit_store_gpr(A64_FP, ra);
+	return true;
+}
+
+/* 46 lmw rD,d(rA) — load multiple words */
+static bool jit_op_lmw(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_ea_base(ra);
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP1); }
+	else a64_mov_reg(RTMP1, RTMP0);
+	a64_mov_reg(RTMP0, RSTATE);
+	emit_load_imm32(RTMP2, rd);
+	ra_flush_all();
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_lmw);
+	emit_blr(RTMP4);
+	ra_reset();
+	return true;
+}
+
+/* 47 stmw rS,d(rA) — store multiple words */
+static bool jit_op_stmw(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_ea_base(ra);
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP1); }
+	else a64_mov_reg(RTMP1, RTMP0);
+	a64_mov_reg(RTMP0, RSTATE);
+	emit_load_imm32(RTMP2, rd);
+	ra_flush_all();
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_stmw);
+	emit_blr(RTMP4);
+	ra_reset();
+	return true;
+}
+
+/* 48 lfs frD,d(rA) — load float single */
+static bool jit_op_lfs(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_ea_base(ra);
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_fp_load(RTMP0, rd, false);
+	return true;
+}
+
+/* 50 lfd frD,d(rA) — load float double */
+static bool jit_op_lfd(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_ea_base(ra);
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_fp_load(RTMP0, rd, true);
+	return true;
+}
+
+/* 52 stfs frS,d(rA) — store float single */
+static bool jit_op_stfs(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_ea_base(ra);
+	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_fp_store(RTMP0, rd, false);
+	return true;
+}
+
+/* 54 stfd frS,d(rA) — store float double */
+static bool jit_op_stfd(uint32_t op, uint32_t pc) {
+	uint32_t rd, ra;
+	int16_t simm;
+	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+	emit_load_ea_base(ra);
+	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_fp_store(RTMP0, rd, true);
+	return true;
+}
+
+/* 31.23 lwzx rD,rA,rB */
+static bool jit_op_lwzx(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	/* Inline where the regions are mapped one to one, else the
+	 * helper, as lwzux and the other indexed forms. A pending CR0
+	 * stays pending: it is kept in x19, which the helper keeps. */
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 31.151 stwx rS,rA,rB */
+static bool jit_op_stwx(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP1, PPC_RS(op));
+	emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV */
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
+	return true;
+}
+
+/* 31.87 lbzx rD,rA,rB */
+static bool jit_op_lbzx(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 31.215 stbx rS,rA,rB */
+static bool jit_op_stbx(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP1, PPC_RS(op));
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
+	return true;
+}
+
+/* 31.279 lhzx rD,rA,rB */
+static bool jit_op_lhzx(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 31.407 sthx rS,rA,rB */
+static bool jit_op_sthx(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP1, PPC_RS(op));
+	emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1); /* REV16 */
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
+	return true;
+}
+
+/* 31.343 lhax rD,rA,rB (load halfword algebraic indexed) */
+static bool jit_op_lhax(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 31.119 lbzux rD,rA,rB */
+static bool jit_op_lbzux(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
+	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0); /* preserve EA across helper; x29 is callee-saved */
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
+	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 31.247 stbux rS,rA,rB */
+static bool jit_op_stbux(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP1, PPC_RS(op));
+	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
+	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
+	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
+	return true;
+}
+
+/* 31.311 lhzux rD,rA,rB */
+static bool jit_op_lhzux(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
+	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
+	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 31.439 sthux rS,rA,rB */
+static bool jit_op_sthux(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP1, PPC_RS(op));
+	emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1);
+	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
+	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
+	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
+	return true;
+}
+
+/* 31.375 lhaux rD,rA,rB */
+static bool jit_op_lhaux(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
+	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
+	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 31.55 lwzux rD,rA,rB */
+static bool jit_op_lwzux(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
+	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
+	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
+	emit_store_gpr(RTMP1, rd);
+	return true;
+}
+
+/* 31.183 stwux rS,rA,rB */
+static bool jit_op_stwux(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP1, PPC_RS(op));
+	emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1);
+	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
+	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
+	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
+	return true;
+}
+
+/* 31.790 lhbrx rD,rA,rB */
+static bool jit_op_lhbrx(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_load_gpr(RTMP1, rd);
+	emit_load_imm32(RTMP2, 2);
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_load_reversed);
+	emit_blr(RTMP4);
+	emit_store_gpr(RTMP0, rd);
+	return true;
+}
+
+/* 31.918 sthbrx rS,rA,rB */
+static bool jit_op_sthbrx(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP1, PPC_RS(op));
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_load_imm32(RTMP2, 2);
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_store_reversed);
+	emit_blr(RTMP4);
+	return true;
+}
+
+/* 31.534 lwbrx rD,rA,rB */
+static bool jit_op_lwbrx(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_load_gpr(RTMP1, rd);
+	emit_load_imm32(RTMP2, 4);
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_load_reversed);
+	emit_blr(RTMP4);
+	emit_store_gpr(RTMP0, rd);
+	return true;
+}
+
+/* 31.662 stwbrx rS,rA,rB */
+static bool jit_op_stwbrx(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP1, PPC_RS(op));
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_load_imm32(RTMP2, 4);
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_store_reversed);
+	emit_blr(RTMP4);
+	return true;
+}
+
+/* 31.535 lfsx frD,rA,rB */
+static bool jit_op_lfsx(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_fp_load(RTMP0, rd, false);
+	return true;
+}
+
+/* 31.567 lfsux frD,rA,rB */
+static bool jit_op_lfsux(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_ea_base(ra); emit_load_gpr(RTMP1, rb);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_fp_load(RTMP0, rd, false);
+	emit_store_gpr(A64_FP, ra);
+	return true;
+}
+
+/* 31.599 lfdx frD,rA,rB */
+static bool jit_op_lfdx(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_fp_load(RTMP0, rd, true);
+	return true;
+}
+
+/* 31.631 lfdux frD,rA,rB */
+static bool jit_op_lfdux(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_ea_base(ra); emit_load_gpr(RTMP1, rb);
+	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_fp_load(RTMP0, rd, true);
+	emit_store_gpr(A64_FP, ra);
+	return true;
+}
+
+/* 31.663 stfsx frS,rA,rB */
+static bool jit_op_stfsx(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_fp_store(RTMP0, PPC_RS(op), false);
+	return true;
+}
+
+/* 31.695 stfsux frS,rA,rB */
+static bool jit_op_stfsux(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
+	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_fp_store(RTMP0, PPC_RS(op), false);
+	emit_store_gpr(A64_FP, ra);
+	return true;
+}
+
+/* 31.727 stfdx frS,rA,rB */
+static bool jit_op_stfdx(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	emit_fp_store(RTMP0, PPC_RS(op), true);
+	return true;
+}
+
+/* 31.759 stfdux frS,rA,rB */
+static bool jit_op_stfdux(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
+	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_mov_reg(A64_FP, RTMP0);
+	emit_fp_store(RTMP0, PPC_RS(op), true);
+	emit_store_gpr(A64_FP, ra);
+	return true;
+}
+
+/* 31.20 lwarx rD,rA,rB — load word and reserve */
+static bool jit_op_lwarx(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	/* CR0 first: emit_materialize_cr0 clobbers RTMP0/1/2 (see lwzx). */
+	lazy_flush_cr0();
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	ra_flush_all();
+	/* RTMP0 = EA; call sheepshaver_jit_lwarx(regs, ea) -> loads value AND sets the
+	 * reservation (reserve_valid/addr) like the interpreter. Args: x0=regs, x1=ea. */
+	a64_mov_reg(RTMP1, RTMP0);  /* x1 = ea */
+	a64_mov_reg(RTMP0, RSTATE); /* x0 = regs */
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_lwarx);
+	emit_blr(RTMP4);
+	ra_reset();
+	emit_store_gpr(RTMP0, rd);
+	return true;
+}
+
+/* 31.150 stwcx. rS,rA,rB — store word conditional (honors reservation) */
+static bool jit_op_stwcx_rc(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	/* CR0 first: emit_materialize_cr0 clobbers RTMP0/1/2 (see lwzx). */
+	lazy_flush_cr0();
+	emit_load_gpr(RTMP1, PPC_RS(op)); /* arg1 = value (W1) */
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	ra_flush_all();
+	/* RTMP0 = EA, RTMP1 = value; call sheepshaver_jit_stwcx(regs, ea, value) ->
+	 * returns 1 if the reservation held (store done), 0 if it failed.
+	 * Args: x0=regs, x1=ea, x2=value. */
+	a64_mov_reg(RTMP2, RTMP1);  /* x2 = value */
+	a64_mov_reg(RTMP1, RTMP0);  /* x1 = ea */
+	a64_mov_reg(RTMP0, RSTATE); /* x0 = regs */
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_stwcx);
+	emit_blr(RTMP4); /* RTMP0 = ok (0/1) */
+	ra_reset();
+	/* CR0 = clear; EQ = ok; SO = XER.SO (mirrors execute_stwcx). Build the
+	 * 4-bit field (ok<<1)|SO then shift into CR0 position and merge — same
+	 * pattern as cmp/cmpi codegen. */
+	emit_load_imm32(RTMP1, 1); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSLV RTMP0, RTMP0, #1 -> EQ position */
+	emit_or_xer_so_into_cr_nibble(RTMP0); /* | XER.SO into bit 0 */
+	emit_load_imm32(RTMP1, 28); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSLV RTMP0, RTMP0, #28 -> CR0 field */
+	lazy_flush_cr0();
+	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
+	emit_load_imm32(RTMP2, 0x0FFFFFFF);
+	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND: clear CR0 field */
+	emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1); /* ORR: merge new CR0 */
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
+	return true;
+}
+
+/* 31.597 lswi rD,rA,NB */
+static bool jit_op_lswi(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	uint32_t nb_field = rb;
+	uint32_t nb = nb_field == 0 ? 32 : nb_field;
+	if (ra == 0) a64_movz(RTMP1, 0, 0);
+	else emit_load_gpr(RTMP1, ra);
+	a64_mov_reg(RTMP0, RSTATE);
+	emit_load_imm32(RTMP2, rd);
+	emit_load_imm32(RTMP3, nb);
+	ra_flush_all();
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_lswi);
+	emit_blr(RTMP4);
+	ra_reset();
+	return true;
+}
+
+/* 31.725 stswi rS,rA,NB */
+static bool jit_op_stswi(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	uint32_t nb_field = rb;
+	uint32_t nb = nb_field == 0 ? 32 : nb_field;
+	if (ra == 0) a64_movz(RTMP1, 0, 0);
+	else emit_load_gpr(RTMP1, ra);
+	a64_mov_reg(RTMP0, RSTATE);
+	emit_load_imm32(RTMP2, PPC_RS(op));
+	emit_load_imm32(RTMP3, nb);
+	ra_flush_all();
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_stswi);
+	emit_blr(RTMP4);
+	ra_reset();
+	return true;
+}
+
+/* ---- Branches ---- */
+
+/* 16 bc/bdnz/bdz/beq/bne family */
+static bool jit_op_bc(uint32_t op, uint32_t pc) {
+	uint32_t bo = (op >> 21) & 0x1F;
+	uint32_t bi = (op >> 16) & 0x1F;
+	int16_t bd = ((op & 0xFFFC) ^ 0x8000) - 0x8000;
+	bool aa = (op >> 1) & 1;
+	bool lk = op & 1;
+	uint32_t target_pc = aa ? (uint32_t)(int32_t)bd : (pc + bd);
+
+	/* PPC ISA BO field (5 bits, MSB-first):
+	   BO[0] (0x10): 1=don't test condition
+	   BO[1] (0x08): condition sense (branch if CR[BI]=BO[1])
+	   BO[2] (0x04): 1=don't decrement/test CTR
+	   BO[3] (0x02): CTR sense (0=CTR≠0, 1=CTR==0)
+	   BO[4] (0x01): prediction hint */
+	bool no_ctr_test = (bo & 0x04); /* BO[2]=1: skip CTR decrement+test */
+	bool ctr_eq_zero = (bo & 0x02); /* BO[3]=1: branch if CTR==0 (bdz) */
+	bool no_cond_test = (bo & 0x10); /* BO[0]=1: skip condition test */
+	bool cond_bit_val = (bo & 0x08); /* BO[1]=1: branch if CR[BI]=1 */
+
+	/* bcl supported: lk=1 saves pc+4 to LR before branching */
+
+	if (!no_ctr_test && no_cond_test) {
+		/* bdnz or bdz (CTR-only, no condition test). Pending CR0 is
+		 * built before the paths split: built on the taken path only,
+		 * the not-taken exit would leave CR0 as it was before the block's
+		 * record form. */
+		lazy_flush_cr0();
+		emit_save_lr_if_link(pc, lk);
+		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
+		emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
+
+		if (!ctr_eq_zero) {
+			/* bdnz: branch if CTR != 0. Always return to dispatcher for
+			 * conditional edges so pending interrupts are observed between
+			 * loop iterations, matching interpreter block boundaries. */
+			/* Not taken: CBZ skips to after epilogue */
+			uint32_t *skip_loc = jit_code_ptr;
+			emit32(0); /* placeholder CBZ */
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(target_pc); /* taken path */
+			/* Patch skip to the explicit not-taken epilogue. */
+			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
+			*skip_loc = 0x34000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(pc + 4); /* not-taken path */
+			return true;
+		} else {
+			/* bdz: branch if CTR == 0. Return to dispatcher for both paths. */
+			/* Not taken: CBNZ skips to the explicit fall-through epilogue. */
+			uint32_t *skip_loc = jit_code_ptr;
+			emit32(0); /* placeholder CBNZ */
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(target_pc); /* taken path */
+			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
+			*skip_loc = 0x35000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(pc + 4); /* not-taken path */
+			return true;
+		}
+	}
+
+	if (no_ctr_test && !no_cond_test) {
+		/* Pure conditional branch: test CR[BI] only, no CTR */
+		uint32_t bit_pos = 31 - bi;
+		emit_save_lr_if_link(pc, lk);
+		lazy_flush_cr0();
+		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+		if (bit_pos) {
+			emit_load_imm32(RTMP1, bit_pos);
+			emit32(0x1AC02400 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSR */
+		}
+		emit32(0x12000000 | (RTMP0 << 5) | RTMP0); /* AND #1 */
+		/* BO[3] (bit 1 of BO): 1=branch if set, 0=branch if clear */
+		bool branch_if_set = cond_bit_val;
+		/* Return to dispatcher for conditional branch targets, including
+		 * intra-block targets, so interrupt/special-flag timing matches
+		 * interpreter block execution. */
+		if (branch_if_set) {
+			uint32_t *skip_loc = jit_code_ptr;
+			emit32(0); /* placeholder CBZ */
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(target_pc); /* taken path */
+			/* Not-taken path: PC = pc + 4 */
+			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
+			*skip_loc = 0x34000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(pc + 4); /* not-taken path */
+		} else {
+			uint32_t *skip_loc = jit_code_ptr;
+			emit32(0); /* placeholder CBNZ */
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(target_pc); /* taken path */
+			/* Not-taken path: PC = pc + 4 */
+			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
+			*skip_loc = 0x35000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(pc + 4); /* not-taken path */
+		}
+		return true;
+	}
+
+	if (no_ctr_test && no_cond_test) {
+		/* Unconditional: BO=1x1xx → always branch */
+		emit_save_lr_if_link(pc, lk);
+		lazy_flush_cr0();
+		emit_epilogue_with_pc(target_pc);
+		return true;
+	}
+
+	if (!no_ctr_test && !no_cond_test) {
+		/* Decrement CTR AND test condition — branch only if BOTH pass */
+		/* bcl not yet implemented for this BO combo — fall to interpreter */
+		if (lk) return false;
+
+		/* Pending CR0 first: building it uses RTMP0-2, and RTMP0 holds
+		 * the CTR test from here on */
+		lazy_flush_cr0();
+
+		/* Decrement CTR */
+		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
+		emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
+
+		/* Compute ctr_ok: 1 if CTR passes test, 0 otherwise */
+		emit32(0x7100001F | (RTMP0 << 5)); /* CMP Wn, #0 */
+		if (ctr_eq_zero)
+			emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
+		else
+			emit32(0x1A9F07E0 | RTMP0); /* CSET RTMP0, NE */
+
+		/* Compute cond_ok: extract CR[BI], match against BO[1] */
+		uint32_t bit_pos = 31 - bi;
+		lazy_flush_cr0();
+		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
+		if (bit_pos) { emit_load_imm32(RTMP2, bit_pos); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); }
+		emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
+		if (!cond_bit_val) {
+			/* Invert: branch if CR[BI]=0 */
+			emit_load_imm32(RTMP2, 1);
+			emit32(0x4A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* EOR #1 */
+		}
+
+		/* Branch if ctr_ok AND cond_ok */
+		emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND */
+		uint32_t *skip_loc = jit_code_ptr;
+		emit32(0); /* placeholder CBZ */
+		lazy_flush_cr0();
+		emit_epilogue_with_pc(target_pc); /* taken */
+		int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
+		*skip_loc = 0x34000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
+		lazy_flush_cr0();
+		emit_epilogue_with_pc(pc + 4); /* not taken */
+		return true;
+	}
+
+	return false; /* unhandled BO pattern */
+}
+
+/* 18 b/bl (unconditional branch) */
+static bool jit_op_b(uint32_t op, uint32_t pc) {
+	int32_t li = ((op & 0x03FFFFFC) ^ 0x02000000) - 0x02000000;
+	bool lk = op & 1;
+	bool aa = op & 2;
+	uint32_t target = aa ? (uint32_t)li : (pc + li);
+	/* Branch target is an address, not an opcode. Do not reject addresses
+	 * based on their high bits; if the target contains a SheepShaver opcode-6
+	 * instruction, the direct JIT handles it explicitly. */
+	if (lk) {
+		emit_load_imm32(RTMP0, (int32_t)(pc + 4));
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_LR);
+	}
+	lazy_flush_cr0();
+	emit_epilogue_with_pc(target);
+	return true;
+}
+
+/* 19.16 bclr — branch conditional to LR */
+static bool jit_op_bclr(uint32_t op, uint32_t pc) {
+	uint32_t bo = (op >> 21) & 0x1F;
+	uint32_t bi = (op >> 16) & 0x1F;
+	bool lk = op & 1;
+	bool no_ctr_test = (bo & 0x04);   /* BO[2]=1: skip CTR decrement+test */
+	bool ctr_eq_zero = (bo & 0x02);   /* BO[3]=1: branch if CTR==0 */
+	bool no_cond_test = (bo & 0x10);  /* BO[0]=1: skip condition test */
+	bool cond_bit_val = (bo & 0x08);  /* BO[1]=1: branch if CR[BI]=1 */
+
+	/* Materialize pending CR0 before reading LR; CR materialization uses
+	 * temporary registers and must not corrupt the saved branch target. */
+	lazy_flush_cr0();
+
+	/* bclrl/bdnzlr branches to the old LR, then optional LK writes LR=pc+4. */
+	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_LR); /* taken target = old LR */
+	emit_clear_branch_target_low_bits(RTMP2);
+	if (lk) { emit_load_imm32(RTMP1, (int32_t)(pc + 4)); a64_str_w_imm(RTMP1, RSTATE, PPCR_LR); }
+
+	/* RTMP0 = branch decision (1=taken, 0=fall through). */
+	a64_movz(RTMP0, 1, 0);
+
+	if (!no_ctr_test) {
+		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
+		emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
+		emit32(0x7100001F | (RTMP0 << 5)); /* CMP Wn, #0 */
+		if (ctr_eq_zero)
+			emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
+		else
+			emit32(0x1A9F07E0 | RTMP0); /* CSET RTMP0, NE */
+	}
+
+	if (!no_cond_test) {
+		uint32_t bit_pos = 31 - bi;
+		lazy_flush_cr0();
+		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
+		if (bit_pos) {
+			emit_load_imm32(RTMP3, bit_pos);
+			emit32(0x1AC02400 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP1); /* LSR */
+		}
+		emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
+		if (!cond_bit_val) {
+			emit_load_imm32(RTMP3, 1);
+			emit32(0x4A000000 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP1); /* EOR #1 */
+		}
+		if (!no_ctr_test)
+			emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND ctr_ok & cond_ok */
+		else
+			a64_mov_reg(RTMP0, RTMP1);
+	}
+
+	emit_load_imm32(RTMP1, (int32_t)(pc + 4)); /* not-taken target */
+	emit32(0x7100001F | (RTMP0 << 5)); /* CMP branch decision, #0 */
+	/* RTMP1 = decision ? old_LR : pc+4 */
+	emit32(0x1A800000 | (RTMP1 << 16) | (0x1 << 12) | (RTMP2 << 5) | RTMP1); /* CSEL NE */
+	/* In SheepShaver ignore-invalid-access mode, a null indirect branch target
+	 * from threaded ROM glue acts like an ignored helper call. Continue with
+	 * the not-taken target instead of returning an unmapped PC to GATE3. */
+	emit_load_imm32(RTMP3, (int32_t)(pc + 4));
+	emit_cmp_w_imm(RTMP1, 0);
+	emit32(0x1A800000 | (RTMP1 << 16) | (0x0 << 12) | (RTMP3 << 5) | RTMP1); /* CSEL EQ fallback */
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
+	lazy_flush_cr0();
+	ra_flush_all();
+	emit_indirect_exit();
+	return true;
+}
+
+/* 19.528 bcctr — branch conditional to CTR */
+static bool jit_op_bcctr(uint32_t op, uint32_t pc) {
+	uint32_t bo = (op >> 21) & 0x1F;
+	uint32_t bi = (op >> 16) & 0x1F;
+	bool lk = op & 1;
+	if (!(bo & 0x04))
+		return false; /* interpreter decrements/tests CTR for these BO forms; target is CTR too */
+	if ((bo & 0x14) == 0x14) { /* unconditional bctr */
+		if (lk) { emit_load_imm32(RTMP0, (int32_t)(pc + 4)); a64_str_w_imm(RTMP0, RSTATE, PPCR_LR); }
+		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
+		emit_clear_branch_target_low_bits(RTMP0);
+		emit_load_imm32(RTMP1, (int32_t)(pc + 4));
+		emit_cmp_w_imm(RTMP0, 0);
+		emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP1 << 5) | RTMP0); /* CSEL EQ fallback */
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
+		lazy_flush_cr0();
+		ra_flush_all();
+		emit_indirect_exit();
+		return true;
+	}
+	/* Conditional bcctr: test CR[BI] */
+	{
+		uint32_t bit_pos = 31 - bi;
+		lazy_flush_cr0();
+		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+		if (bit_pos) { emit_load_imm32(RTMP1, bit_pos); emit32(0x1AC02400 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+		emit32(0x12000000 | (RTMP0 << 5) | RTMP0);
+		bool branch_if_true = (bo >> 3) & 1;
+		if (lk) { emit_load_imm32(RTMP1, (int32_t)(pc + 4)); a64_str_w_imm(RTMP1, RSTATE, PPCR_LR); }
+		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CTR);
+		emit_clear_branch_target_low_bits(RTMP1);
+		emit_load_imm32(RTMP2, (int32_t)(pc + 4));
+		if (branch_if_true) {
+			emit32(0x35000000 | (2 << 5) | RTMP0);
+			a64_mov_reg(RTMP1, RTMP2);
+		} else {
+			emit32(0x34000000 | (2 << 5) | RTMP0);
+			a64_mov_reg(RTMP1, RTMP2);
+		}
+		emit_cmp_w_imm(RTMP1, 0);
+		emit32(0x1A800000 | (RTMP1 << 16) | (0x0 << 12) | (RTMP2 << 5) | RTMP1); /* CSEL EQ fallback */
+		a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
+		lazy_flush_cr0();
+		ra_flush_all();
+		emit_indirect_exit();
+		return true;
+	}
+}
+
+/* ---- Floating point ---- */
+
+/* 63: double-precision FP ops */
+static bool jit_op_fp_double(uint32_t op, uint32_t pc) {
+	if (op & 1)
+		return false; /* Rc/dot forms must update CR1 exactly */
+	uint32_t xo10 = (op >> 1) & 0x3FF;
+	uint32_t xo5 = (op >> 1) & 0x1F;
+	/* A-form, decoded on the 5-bit XO whatever frC holds */
+	switch (xo5) {
+	case 18: case 20: case 21: case 25: case 28: case 29: case 30: case 31:
+		return emit_fp_arith(op, false);
+	case 22: /* fsqrt, frsqrte: kept with the interpreter (rare; not checked yet) */
+	case 26:
+		return false;
+	case 23: /* fsel frD,frA,frC,frB: frA >= 0 ? frC : frB; FPSCR unchanged */
+		emit_load_fpr(0, PPC_RA(op));
+		emit_load_fpr(1, (op >> 6) & 0x1F);
+		emit_load_fpr(2, (op >> 11) & 0x1F);
+		emit32(0x1E602008 | (0 << 5));	/* FCMP D0,#0.0 */
+		emit32(0x1E600C00 | (2 << 16) | (0xA << 12) | (1 << 5) | 0);	/* FCSEL D0,D1,D2,GE (false if unordered) */
+		emit_store_fpr(0, PPC_RD(op));
+		return true;
+	}
+	uint32_t frd = PPC_RD(op);
+	uint32_t frb = (op >> 11) & 0x1F;
+
+	/* X-form FP ops (10-bit XO) */
+	switch (xo10) {
+	case 72: /* fmr frD,frB — FP move register */
+		emit_load_fpr(0, frb);
+		emit_store_fpr(0, frd);
+		return true;
+
+	case 40: /* fneg frD,frB — FP negate */
+		emit_load_fpr(0, frb);
+		emit32(0x1E614000 | (0 << 5) | 0); /* FNEG Dd, Dn */
+		emit_store_fpr(0, frd);
+		return true;
+
+	case 264: /* fabs frD,frB — FP absolute value */
+		emit_load_fpr(0, frb);
+		emit32(0x1E60C000 | (0 << 5) | 0); /* FABS Dd, Dn */
+		emit_store_fpr(0, frd);
+		return true;
+
+	case 136: /* fnabs frD,frB — FP negative absolute */
+		emit_load_fpr(0, frb);
+		emit32(0x1E60C000 | (0 << 5) | 0); /* FABS */
+		emit32(0x1E614000 | (0 << 5) | 0); /* FNEG */
+		emit_store_fpr(0, frd);
+		return true;
+
+	case 0:  /* fcmpu crD,frA,frB */
+	case 32: /* fcmpo crD,frA,frB: the same without FPU exceptions */
+		lazy_flush_cr0(); /* it may write CR0 */
+		return emit_fcmpu(op);
+
+	case 12: /* frsp frD,frB */
+		return emit_frsp(op);
+
+	case 14: /* fctiw frD,frB — EXCLUDED: FPSCR.RN rounding/exception semantics not exact */
+		/* The old native handler used FCVTZS (round toward zero), which is fctiwz
+		 * semantics. fctiw must obey FPSCR.RN (default nearest), update FPSCR exception
+		 * bits, and optionally CR1 for Rc. Delegate until exact semantics are native. */
+		return false;
+
+	case 15: /* fctiwz frD,frB */
+		return emit_fctiwz(op);
+
+	case 711: /* mtfsf FM,frB: the interpreter's, which writes the FPSCR whole, RN into the host, and CR1 for Rc */
+	case 583: /* mffs frD: the interpreter's, which brings the FPSCR up to date first */
+		emit_fp_interp_call(op);
+		jit_rn_tested = false;	/* RN may have changed: the next instruction that rounds tests it again */
+		return true;
+
+	case 70:  /* mtfsb0 — EXCLUDED: record_fpscr/CR1 semantics not exact */
+	case 38:  /* mtfsb1 — EXCLUDED: record_fpscr/CR1 semantics not exact */
+	case 134: /* mtfsfi — EXCLUDED: FPSCR field/summary/CR1/RN semantics not exact */
+	case 64:  /* mcrfs — EXCLUDED: copied FPSCR exception bits must be cleared */
+		return false;
+
+	/* 64-bit FP conversions (G5/PPC970) — EXCLUDED for SheepShaver's
+	 * current 32-bit PPC CPU profile. These opcodes are not decoded by
+	 * the interpreter table; executing them natively would wrongly run
+	 * out-of-ISA instructions instead of taking the illegal-op path. */
+	case 814: /* fctid frD,frB */
+	case 815: /* fctidz frD,frB */
+	case 846: /* fcfid frD,frB */
+		return false;
+
+	default:
+		return false;
+	}
+}
+
+/* 59: single-precision FP ops */
+static bool jit_op_fp_single(uint32_t op, uint32_t pc) {
+	if (op & 1)
+		return false; /* Rc/dot forms must update CR1 exactly */
+	uint32_t xo5 = (op >> 1) & 0x1F;
+	switch (xo5) {
+	case 18: case 20: case 21: case 25: case 28: case 29: case 30: case 31:
+		return emit_fp_arith(op, true);
+	case 22: /* fsqrts: kept with the interpreter, as fsqrt */
+	case 24: /* fres */
+	default:
+		return false;
+	}
+}
+
+/* ---- AltiVec ---- */
+
+/* The AltiVec operations that are one NEON instruction of vA and vB */
+static const struct { uint16_t code; uint32_t neon; } jit_vx_binary[] = {
+	{ 0, 0x4E208400 },	/* vaddubm */
+	{ 64, 0x4E608400 },	/* vadduhm */
+	{ 128, 0x4EA08400 },	/* vadduwm */
+	{ 1024, 0x6E208400 },	/* vsububm */
+	{ 1088, 0x6E608400 },	/* vsubuhm */
+	{ 1152, 0x6EA08400 },	/* vsubuwm */
+	{ 1028, 0x4E201C00 },	/* vand */
+	{ 1092, 0x4E601C00 },	/* vandc */
+	{ 1156, 0x4EA01C00 },	/* vor */
+	{ 1220, 0x6E201C00 },	/* vxor */
+	{ 258, 0x4E206400 },	/* vmaxsb: SMAX.16B */
+	{ 322, 0x4E606400 },	/* vmaxsh: SMAX.8H */
+	{ 386, 0x4EA06400 },	/* vmaxsw: SMAX.4S */
+	{ 2, 0x6E206400 },	/* vmaxub: UMAX.16B */
+	{ 66, 0x6E606400 },	/* vmaxuh: UMAX.8H */
+	{ 130, 0x6EA06400 },	/* vmaxuw: UMAX.4S */
+	{ 770, 0x4E206C00 },	/* vminsb: SMIN.16B */
+	{ 834, 0x4E606C00 },	/* vminsh: SMIN.8H */
+	{ 898, 0x4EA06C00 },	/* vminsw: SMIN.4S */
+	{ 514, 0x6E206C00 },	/* vminub: UMIN.16B */
+	{ 578, 0x6E606C00 },	/* vminuh: UMIN.8H */
+	{ 642, 0x6EA06C00 },	/* vminuw: UMIN.4S */
+};
+
+static bool jit_op_vx_binary(uint32_t op, uint32_t pc) {
+	(void)pc;
+	const uint32_t vxo = op & 0x7FF;
+	for (size_t i = 0; i < sizeof(jit_vx_binary) / sizeof(jit_vx_binary[0]); i++) {
+		if (jit_vx_binary[i].code != vxo)
+			continue;
+		emit_load_vr(0, VR_VA(op)); emit_load_vr(1, VR_VB(op));
+		emit32(jit_vx_binary[i].neon|(1<<16)|(0<<5)|0);
+		emit_store_vr(0, VR_VD(op));
+		return true;
+	}
+	return false;
+}
+
+/* 31.103 lvx vD,rA,rB
+ * 31.359 lvxl: as lvx; the LRU hint means nothing here */
+static bool jit_op_lvx(uint32_t op, uint32_t pc) {
+	emit_vec_ldst(op, false);
+	return true;
+}
+
+/* 31.231 stvx vS,rA,rB
+ * 31.487 stvxl */
+static bool jit_op_stvx(uint32_t op, uint32_t pc) {
+	emit_vec_ldst(op, true);
+	return true;
+}
+
+/* 31.7 lvebx vD,rA,rB
+ * 31.39 lvehx
+ * 31.71 lvewx */
+static bool jit_op_lvex(uint32_t op, uint32_t pc) {
+	uint32_t xo = PPC_XO(op);
+	emit_vec_elem_ldst(op, xo == 7 ? 1 : xo == 39 ? 2 : 4, false);
+	return true;
+}
+
+/* 31.135 stvebx vS,rA,rB
+ * 31.167 stvehx
+ * 31.199 stvewx */
+static bool jit_op_stvex(uint32_t op, uint32_t pc) {
+	uint32_t xo = PPC_XO(op);
+	emit_vec_elem_ldst(op, xo == 135 ? 1 : xo == 167 ? 2 : 4, true);
+	return true;
+}
+
+/* 31.6 lvsl vD,rA,rB
+ * 31.38 lvsr */
+static bool jit_op_lvs(uint32_t op, uint32_t pc) {
+	uint32_t xo = PPC_XO(op);
+	emit_vec_lvs(op, xo == 6);
+	return true;
+}
+
+/* The floating-point ones: see emit_vfp_flush and emit_vfp_store */
+/* 4.10 vaddfp FADD
+ * 4.74 vsubfp FSUB
+ * 4.1034 vmaxfp FMAX
+ * 4.1098 vminfp FMIN */
+static bool jit_op_vfp_arith(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	uint32_t insn = vxo == 10 ? 0x4E20D400 : vxo == 74 ? 0x4EA0D400 : vxo == 1034 ? 0x4E20F400 : 0x4EA0F400;
+	/* The larger or smaller of two flushed sources needs no flush,
+	 * and no rounding */
+	const bool out = vxo == 10 || vxo == 74;
+	if (!jit_nan_fixup_room()) return false;
+	if (out) emit_vfp_rn_test(pc);
+	const uint32_t src[2] = { va, vb };
+	const uint32_t fl = vfp_to_flush(va, 0) | vfp_to_flush(vb, 1);
+	if (fl || out) emit_vfp_load_vscr();
+	emit_load_vr(0,va); emit_load_vr(1,vb);
+	emit_vfp_flush(fl);
+	emit_vfp_flags_save();
+	emit32(insn|(1<<16)|(0<<5)|0);
+	emit_vfp_store(0, vd, out, src, 2);
+	return true;
+}
+
+/* 4.198
+ * 4.198 | 0x400 vcmpeqfp[.] FCMEQ
+ * 4.454
+ * 4.454 | 0x400 vcmpgefp[.] FCMGE
+ * 4.710
+ * 4.710 | 0x400 vcmpgtfp[.] FCMGT */
+static bool jit_op_vcmpfp(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	/* A NaN compares false, as AltiVec has it; only NJ to honour */
+	const uint32_t xo = vxo & 0x3FF;
+	uint32_t insn = xo == 198 ? 0x4E20E400 : xo == 454 ? 0x6E20E400 : 0x6EA0E400;
+	const uint32_t fl = vfp_to_flush(va, 0) | vfp_to_flush(vb, 1);
+	if (fl) emit_vfp_load_vscr();
+	emit_load_vr(0,va); emit_load_vr(1,vb);
+	emit_vfp_flush(fl);
+	emit32(insn|(1<<16)|(0<<5)|0);
+	emit_store_vr(0,vd);
+	jit_vr_flushed |= 1u << vd;	/* all ones or zeros */
+	if (vxo & 0x400) emit_vcmp_cr6(0);
+	return true;
+}
+
+/* The integer compares, and their record forms */
+/* 4.6
+ * 4.6 | 0x400 vcmpequb[.] CMEQ.16B
+ * 4.70
+ * 4.70 | 0x400 vcmpequh[.] CMEQ.8H
+ * 4.134
+ * 4.134 | 0x400 vcmpequw[.] CMEQ.4S
+ * 4.518
+ * 4.518 | 0x400 vcmpgtub[.] CMHI.16B
+ * 4.582
+ * 4.582 | 0x400 vcmpgtuh[.] CMHI.8H
+ * 4.646
+ * 4.646 | 0x400 vcmpgtuw[.] CMHI.4S
+ * 4.774
+ * 4.774 | 0x400 vcmpgtsb[.] CMGT.16B
+ * 4.838
+ * 4.838 | 0x400 vcmpgtsh[.] CMGT.8H
+ * 4.902
+ * 4.902 | 0x400 vcmpgtsw[.] CMGT.4S */
+static bool jit_op_vcmp_int(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	const uint32_t xo = vxo & 0x3FF;
+	const uint32_t size = (xo >> 6) & 3;	/* 0, 1, 2: bytes, halfwords, words */
+	const uint32_t insn = (xo < 512 ? 0x6E208C00 : xo < 768 ? 0x6E203400 : 0x4E203400) | (size << 22);
+	emit_load_vr(0,va); emit_load_vr(1,vb);
+	emit32(insn|(1<<16)|(0<<5)|0);
+	emit_store_vr(0,vd);
+	if (vxo & 0x400) emit_vcmp_cr6(0);
+	return true;
+}
+
+/* 4.1284 */
+static bool jit_op_vnor(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01C00|(1<<16)|(0<<5)|0); emit32(0x6E205800|(0<<5)|0); emit_store_vr(0,vd); return true;
+}
+
+/* The estimates (AltiVec PEM, pp. 6-124, 6-132, 6-68, 6-70): the
+ * manual leaves their precision open, and the interpreter's model
+ * gives the single-precision function, rounded to nearest in any
+ * mode. FRECPE and FRSQRTE are other functions. vrefp is 1 / x, one
+ * FDIV; vrsqrtefp is 1 / sqrt(x), FSQRT then FDIV, rounded twice as
+ * the model rounds it. Both round by FPCR, so they run behind the
+ * test of RN. A NaN source gives itself, made quiet; a negative
+ * number under vrsqrtefp gives the default NaN (emit_vfp_store). */
+/* 4.266 vrefp
+ * 4.330 vrsqrtefp */
+static bool jit_op_vrefp(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t vb = VR_VB(op);
+	if (!jit_nan_fixup_room()) return false;
+	emit_vfp_rn_test(pc);
+	const uint32_t src[1] = { vb };
+	emit_vfp_load_vscr();
+	emit_load_vr(0, vb);
+	emit_vfp_flush(vfp_to_flush(vb, 0));
+	emit_vfp_flags_save();
+	if (vxo == 330) emit32(0x6EA1F800);	/* FSQRT v0.4s, v0.4s */
+	emit32(0x4F03F601);					/* FMOV v1.4s, #1.0 */
+	emit32(0x6E20FC20);					/* FDIV v0.4s, v1.4s, v0.4s */
+	emit_vfp_store(0, vd, true, src, 1);
+	return true;
+}
+
+/* vexptefp and vlogefp: exp2f and log2f have no NEON form, so
+ * these call the model, as the interpreter runs it. */
+/* 4.394, 4.458 */
+static bool jit_op_vexptefp(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	emit_vfp_model_call(op, vd);
+	return true;
+}
+
+/* The roundings to an integer (pp. 6-125 to 6-128) each name their
+ * own rounding: vrfin to nearest, ties to even (Table 6-2, p. 6-4),
+ * vrfiz toward zero, vrfip toward +infinity and vrfim toward
+ * -infinity. FRINTN, FRINTZ, FRINTP and FRINTM round so whatever
+ * FPCR says, so these need no test of RN. The result is an integer,
+ * a zero of the source's sign, an infinity or a NaN: never a
+ * denormal, so there is nothing to flush after. */
+/* 4.522 vrfin FRINTN
+ * 4.586 vrfiz FRINTZ
+ * 4.650 vrfip FRINTP
+ * 4.714 vrfim FRINTM */
+static bool jit_op_vrfi(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t vb = VR_VB(op);
+	const uint32_t insn = vxo == 522 ? 0x4E218800 : vxo == 586 ? 0x4EA19800
+						: vxo == 650 ? 0x4EA18800 : 0x4E219800;
+	if (!jit_nan_fixup_room()) return false;
+	const uint32_t src[1] = { vb };
+	const uint32_t fl = vfp_to_flush(vb, 0);
+	if (fl) emit_vfp_load_vscr();
+	emit_load_vr(0, vb);
+	emit_vfp_flush(fl);
+	emit32(insn);						/* FRINTx v0.4s, v0.4s */
+	emit_vfp_store(0, vd, false, src, 1);
+	return true;
+}
+
+/* 4.908 */
+static bool jit_op_vspltisw(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s); emit32(0x4E040C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true;
+}
+
+/* 4.844 */
+static bool jit_op_vspltish(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFFFF); emit32(0x4E020C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true;
+}
+
+/* 4.780 */
+static bool jit_op_vspltisb(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFF); emit32(0x4E010C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true;
+}
+
+/* The element shifts and rotates: vslb, vslh, vslw (AltiVec PEM,
+ * pp. 6-135, 6-137, 6-139), vsrb, vsrh, vsrw (pp. 6-151, 6-152,
+ * 6-154), vsrab, vsrah, vsraw (pp. 6-148 to 6-150), vrlb, vrlh, vrlw
+ * (pp. 6-129 to 6-131). Each element of vA moves by the low 3, 4 or
+ * 5 bits of the same element of vB. USHL and SSHL shift each element
+ * by the low byte of the same element of the second source, read as
+ * signed: left when positive, right when negative, and USHL gives 0
+ * for a shift of the element's size or more either way. So the count
+ * is masked in every byte, then negated for a right shift. A rotate
+ * is v << n | v >> (size - n): ORN of n with the mask gives n - size
+ * in the low byte, and for n = 0 that right shift gives 0. */
+/* 4.260, 4.324, 4.388, 4.516, 4.580, 4.644, 4.772, 4.836, 4.900, 4.4, 4.68, 4.132 */
+static bool jit_op_vshift(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	const uint32_t size = (vxo >> 6) & 3;			/* 0 bytes, 1 halfwords, 2 words */
+	const uint32_t kind = vxo >> 8;				/* 0 rotate, 1 left, 2 right, 3 algebraic right */
+	const uint32_t mask = (8u << size) - 1;
+	emit_load_vr(0, va); emit_load_vr(1, vb);
+	emit32(0x4F00E400 | (mask << 5) | 2);					/* MOVI v2.16b, #mask */
+	emit32(0x4E201C00 | (2 << 16) | (1 << 5) | 1);			/* AND v1.16b, v1.16b, v2.16b */
+	if (kind == 0) {
+		emit32(0x4EE01C00 | (2 << 16) | (1 << 5) | 3);		/* ORN v3.16b, v1.16b, v2.16b */
+		emit32(0x6E204400 | (size << 22) | (1 << 16) | (0 << 5) | 4);	/* USHL v4, v0, v1 */
+		emit32(0x6E204400 | (size << 22) | (3 << 16) | (0 << 5) | 0);	/* USHL v0, v0, v3 */
+		emit32(0x4EA01C00 | (4 << 16) | (0 << 5) | 0);		/* ORR v0.16b, v0.16b, v4.16b */
+	} else {
+		if (kind >= 2)
+			emit32(0x6E20B800 | (1 << 5) | 1);				/* NEG v1.16b, v1.16b */
+		emit32((kind == 3 ? 0x4E204400 : 0x6E204400) | (size << 22) | (1 << 16) | (0 << 5) | 0);	/* SSHL or USHL v0, v0, v1 */
+	}
+	emit_store_vr(0, vd);
+	return true;
+}
+
+/* 4.524 vspltb DUP.16B */
+static bool jit_op_vspltb(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	static const uint8_t lane_map[16] = { 3,2,1,0, 7,6,5,4, 11,10,9,8, 15,14,13,12 };
+	uint32_t idx = lane_map[va & 15]; /* source is V16QIm/ev_mixed */
+	emit_load_vr(0,vb); emit32(0x4E010400|((idx*2+1)<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
+}
+
+/* 4.588 vsplth DUP.8H */
+static bool jit_op_vsplth(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	static const uint8_t lane_map[8] = { 1,0,3,2,5,4,7,6 };
+	uint32_t idx = lane_map[va & 7]; /* source is V8HIm/ev_mixed */
+	emit_load_vr(0,vb); emit32(0x4E020400|((idx*4+2)<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
+}
+
+/* 4.652 vspltw DUP.4S */
+static bool jit_op_vspltw(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	uint32_t idx=va & 3; emit_load_vr(0,vb); emit32(0x4E040400|((idx*8+4)<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
+}
+
+/* 4.966, 4.966 | 0x400 */
+static bool jit_op_vcmpbfp(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	/* vcmpbfp[.] (AltiVec PEM, p. 6-52): bit 0 of a word is set when
+	 * not vA <= vB, bit 1 when not vA >= -vB; a NaN sets both (3.2.4.1,
+	 * p. 3-13), as a compare with it is false. NJ as the others. */
+	const uint32_t fl = vfp_to_flush(va, 0) | vfp_to_flush(vb, 1);
+	if (fl) emit_vfp_load_vscr();
+	emit_load_vr(0, va); emit_load_vr(1, vb);
+	emit_vfp_flush(fl);
+	emit32(0x6E20E400 | (0 << 16) | (1 << 5) | 2);		/* FCMGE v2.4s, v1.4s, v0.4s: vB >= vA */
+	emit32(0x6EA0F800 | (1 << 5) | 3);					/* FNEG v3.4s, v1.4s */
+	emit32(0x6E20E400 | (3 << 16) | (0 << 5) | 3);		/* FCMGE v3.4s, v0.4s, v3.4s: vA >= -vB */
+	emit32(0x4F046404);									/* MOVI v4.4s, #0x80, LSL #24 */
+	emit32(0x4F026405);									/* MOVI v5.4s, #0x40, LSL #24 */
+	emit32(0x4E601C00 | (2 << 16) | (4 << 5) | 4);		/* BIC v4.16b, v4.16b, v2.16b */
+	emit32(0x4E601C00 | (3 << 16) | (5 << 5) | 5);		/* BIC v5.16b, v5.16b, v3.16b */
+	emit32(0x4EA01C00 | (5 << 16) | (4 << 5) | 4);		/* ORR v4.16b, v4.16b, v5.16b */
+	emit_store_vr(4, vd);
+	jit_vr_flushed |= 1u << vd;	/* 0, -0, 2 or -2 */
+	if (vxo & 0x400) emit_vcmp_cr6(4, false);
+	return true;
+}
+
+/* The saturating adds and subtracts: vaddsbs, vaddshs, vaddsws,
+ * vaddubs, vadduhs, vadduws (AltiVec PEM, pp. 6-32 to 6-34, 6-36,
+ * 6-38, 6-40), vsubsbs, vsubshs, vsubsws, vsububs, vsubuhs, vsubuws
+ * (pp. 6-157 to 6-159, 6-161, 6-163, 6-165): the result clamped to
+ * the element's range, and SAT set when a lane is clamped. SQADD,
+ * UQADD, SQSUB and UQSUB clamp the same way; a lane's clamped result
+ * differs from the wrapped one exactly when it was clamped, since the
+ * true result is then out of range by less than the range's size. */
+/* 4.512, 4.576, 4.640, 4.768, 4.832, 4.896, 4.1536, 4.1600, 4.1664, 4.1792, 4.1856, 4.1920 */
+static bool jit_op_vaddsub_sat(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	const uint32_t size = (vxo >> 6) & 3;			/* 0 bytes, 1 halfwords, 2 words */
+	const bool sgn = vxo & 256, sub = vxo & 1024;
+	emit_load_vr(0, va); emit_load_vr(1, vb);
+	emit32((sgn ? 0x4E200C00 : 0x6E200C00) | (sub ? 0x2000 : 0) | (size << 22) | (1 << 16) | (0 << 5) | 2);	/* SQADD, UQADD, SQSUB or UQSUB v2, v0, v1 */
+	emit32((sub ? 0x6E208400 : 0x4E208400) | (size << 22) | (1 << 16) | (0 << 5) | 3);	/* SUB or ADD v3, v0, v1 */
+	emit32(0x6E201C00 | (2 << 16) | (3 << 5) | 3);			/* EOR v3.16b, v3.16b, v2.16b */
+	emit_vsat(3);
+	emit_store_vr(2, vd);
+	return true;
+}
+
+/* vmrghb, vmrghh, vmrghw, vmrglb, vmrglh, vmrglw (AltiVec PEM,
+ * pp. 6-89 to 6-94): vD takes elements of vA and vB in turn, from
+ * the high (first) or the low half. In a VR in regs, word element e
+ * is lane e, halfword element e lane e^1, byte element e lane e^3.
+ * Words are ZIP1/ZIP2 of vA, vB. Halfwords and bytes are ZIP1/ZIP2
+ * of vB, vA, which puts each pair of elements in the right word but
+ * swaps the words of each doubleword: REV64 .4S puts them back. */
+/* 4.12, 4.76, 4.140, 4.268, 4.332, 4.396 */
+static bool jit_op_vmrg(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	const uint32_t size = (vxo >> 6) & 3;						/* 0 bytes, 1 halfwords, 2 words */
+	const uint32_t zip = ((vxo & 256) ? 0x4E007800 : 0x4E003800) | (size << 22);	/* ZIP2 : ZIP1 */
+	emit_load_vr(0, va); emit_load_vr(1, vb);
+	if (size == 2)
+		emit32(zip | (1 << 16) | (0 << 5) | 2);				/* ZIP v2.4s, v0.4s, v1.4s */
+	else {
+		emit32(zip | (0 << 16) | (1 << 5) | 2);				/* ZIP v2, v1, v0 */
+		emit32(0x4EA00800 | (2 << 5) | 2);					/* REV64 v2.4s, v2.4s */
+	}
+	emit_store_vr(2, vd);
+	return true;
+}
+
+/* 4.778, 4.842 */
+static bool jit_op_vcfx(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	/* vcfux, vcfsx (AltiVec PEM, pp. 6-50, 6-49): vB's words as
+	 * fixed-point numbers with UIMM fraction bits, rounded to
+	 * nearest. SCVTF and UCVTF round once, by FPCR, so they run
+	 * behind the test of RN (emit_vfp_rn_test); the result is never
+	 * a NaN or a denormal. */
+	const uint32_t uimm = va;
+	const bool u = vxo == 778;
+	emit_vfp_rn_test(pc);
+	emit_load_vr(0, vb);
+	emit_vfp_flags_save();
+	if (uimm)
+		emit32((u ? 0x6F00E400 : 0x4F00E400) | ((64 - uimm) << 16));	/* UCVTF/SCVTF v0.4s, v0.4s, #UIMM */
+	else
+		emit32(u ? 0x6E21D800 : 0x4E21D800);						/* UCVTF/SCVTF v0.4s, v0.4s */
+	emit_store_vr(0, vd);
+	jit_vr_flushed |= 1u << vd;
+	return true;
+}
+
+/* 4.846, 4.974 */
+static bool jit_op_vupkpx(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t vb = VR_VB(op);
+	/* vupkhpx, vupklpx (AltiVec PEM, pp. 6-171, 6-174): each of
+	 * halfword elements 0-3 (4-7) of vB, a 1/5/5/5 pixel, becomes a
+	 * word: its first bit spread over the first byte, each 5-bit
+	 * field zero-extended to a byte. Halfword element e is at lane
+	 * e ^ 1, so SXTL gives word lane w element w ^ 1 sign-extended,
+	 * and REV64 puts each in its place; the sign extension is the
+	 * first byte, and the fields go to bits 16, 8 and 0. */
+	emit_load_vr(0, vb);
+	emit32(0x0F10A400 | (vxo == 974 ? 0x40000000 : 0) | (0 << 5) | 1);	/* SXTL or SXTL2 v1.4s, v0 */
+	emit32(0x4EA00800 | (1 << 5) | 1);						/* REV64 v1.4s, v1.4s */
+	emit32(0x4F0767E0 | 4);									/* MOVI v4.4s, #0xff, LSL #24 */
+	emit32(0x4E201C00 | (4 << 16) | (1 << 5) | 3);			/* AND v3.16b, v1.16b, v4.16b */
+	emit32(0x4F0007E0 | 4);									/* MOVI v4.4s, #0x1f */
+	emit32(0x4E201C00 | (4 << 16) | (1 << 5) | 2);			/* AND v2.16b, v1.16b, v4.16b */
+	emit32(0x4EA01C00 | (2 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v2.16b */
+	emit32(0x4F005400 | ((32 + 3) << 16) | (1 << 5) | 2);	/* SHL v2.4s, v1.4s, #3 */
+	emit32(0x4F0027E0 | 4);									/* MOVI v4.4s, #0x1f, LSL #8 */
+	emit32(0x4E201C00 | (4 << 16) | (2 << 5) | 2);			/* AND v2.16b, v2.16b, v4.16b */
+	emit32(0x4EA01C00 | (2 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v2.16b */
+	emit32(0x4F005400 | ((32 + 6) << 16) | (1 << 5) | 2);	/* SHL v2.4s, v1.4s, #6 */
+	emit32(0x4F0047E0 | 4);									/* MOVI v4.4s, #0x1f, LSL #16 */
+	emit32(0x4E201C00 | (4 << 16) | (2 << 5) | 2);			/* AND v2.16b, v2.16b, v4.16b */
+	emit32(0x4EA01C00 | (2 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v2.16b */
+	emit_store_vr(3, vd);
+	return true;
+}
+
+/* 4.906, 4.970 */
+static bool jit_op_vctxs(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	/* vctuxs, vctsxs (AltiVec PEM, pp. 6-66, 6-65): vB times 2^UIMM,
+	 * rounded toward zero and saturated, as FCVTZU and FCVTZS do; a
+	 * NaN gives 0 and leaves SAT (3.2.4.1, p. 3-13). SAT is set for a
+	 * lane at least 2^31 (2^32) or, rounded, below -2^31 (0): vB at
+	 * least 2^(31-UIMM) (2^(32-UIMM)) or below -2^(31-UIMM) (at most
+	 * -2^-UIMM), compares that a NaN fails. */
+	const uint32_t uimm = va;
+	const bool u = vxo == 906;
+	emit_load_vr(0, vb);
+	emit_vfp_flags_save();
+	if (uimm)
+		emit32((u ? 0x6F00FC00 : 0x4F00FC00) | ((64 - uimm) << 16) | (0 << 5) | 1);	/* FCVTZU/FCVTZS v1.4s, v0.4s, #UIMM */
+	else
+		emit32((u ? 0x6EA1B800 : 0x4EA1B800) | (0 << 5) | 1);						/* FCVTZU/FCVTZS v1.4s, v0.4s */
+	emit_load_imm32(RTMP0, (int32_t)(((u ? 159u : 158u) - uimm) << 23));
+	emit32(0x4E040C00 | (RTMP0 << 5) | 2);						/* DUP v2.4s, w0: the upper bound */
+	emit_load_imm32(RTMP0, (int32_t)(0x80000000u | (((u ? 127u : 158u) - uimm) << 23)));
+	emit32(0x4E040C00 | (RTMP0 << 5) | 3);						/* DUP v3.4s, w0: the lower bound */
+	emit32(0x6E20E400 | (2 << 16) | (0 << 5) | 2);				/* FCMGE v2.4s, v0.4s, v2.4s */
+	emit32((u ? 0x6E20E400 : 0x6EA0E400) | (0 << 16) | (3 << 5) | 3);	/* FCMGE (u) or FCMGT v3.4s, v3.4s, v0.4s */
+	emit32(0x4EA01C00 | (3 << 16) | (2 << 5) | 2);				/* ORR v2.16b, v2.16b, v3.16b */
+	emit_vsat(2);
+	emit_store_vr(1, vd);
+	return true;
+}
+
+/* The even and odd multiplies: vmulesb, vmulesh, vmuleub, vmuleuh,
+ * vmulosb, vmulosh, vmuloub, vmulouh (AltiVec PEM, pp. 6-101 to
+ * 6-108): the full product of each even (or odd) element pair, in
+ * the element twice as wide. An odd element is the low half of a
+ * host lane twice as wide (byte element e is lane e^3, halfword
+ * element e lane e^1, word element e lane e), and an even one its
+ * high half: XTN or SHRN puts them in order, and UMULL or SMULL
+ * multiplies them into the wide lanes, in that order too. */
+/* 4.8, 4.72, 4.264, 4.328, 4.520, 4.584, 4.776, 4.840 */
+static bool jit_op_vmul(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	const bool even = vxo & 512, sgn = vxo & 256, half = vxo & 64;
+	emit_load_vr(0, va); emit_load_vr(1, vb);
+	const uint32_t narrow = even ? (half ? 0x0F108400 : 0x0F088400) : (half ? 0x0E612800 : 0x0E212800);
+	emit32(narrow | (0 << 5) | 0);				/* SHRN #16, SHRN #8 or XTN v0, v0 */
+	emit32(narrow | (1 << 5) | 1);				/* the same of v1 */
+	emit32((sgn ? 0x0E20C000 : 0x2E20C000) | (half ? 0x400000 : 0) | (1 << 16) | (0 << 5) | 2);	/* SMULL or UMULL v2, v0, v1 */
+	emit_store_vr(2, vd);
+	return true;
+}
+
+/* 4.14, 4.78, 4.142, 4.206, 4.270, 4.334, 4.398, 4.462 */
+static bool jit_op_vpk(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	/* The packs: vpkuhum, vpkuwum (AltiVec PEM, pp. 6-119, 6-121)
+	 * keep the low half of each element; vpkuhus, vpkuwus (pp. 6-120,
+	 * 6-122), vpkshus, vpkswus (pp. 6-116, 6-118) and vpkshss, vpkswss
+	 * (pp. 6-115, 6-117) saturate it, as UQXTN, SQXTUN and SQXTN do,
+	 * and set SAT when an element saturates: when the narrowed
+	 * element, widened again, differs from the source. vA's elements
+	 * make the first half of vD, vB's the second. XTN puts the
+	 * narrowed lane L at lane L; the source held element L ^ 1 (bytes)
+	 * or L (halfwords) there, and vD wants element E at L ^ 3 (bytes)
+	 * or L ^ 1 (halfwords): REV32 on halfwords moves each one so. */
+	const uint32_t size = (vxo >> 6) & 1;	/* 0 halfwords to bytes, 1 words to halfwords */
+	const uint32_t kind = vxo >> 7;			/* 0 modulo, 1 unsigned, 2 signed to unsigned, 3 signed */
+	static const uint32_t narrow[4] = { 0x0E212800, 0x2E214800, 0x2E212800, 0x0E214800 };	/* XTN, UQXTN, SQXTUN, SQXTN */
+	emit_load_vr(0, va); emit_load_vr(1, vb);
+	emit32(narrow[kind] | (size << 22) | (0 << 5) | 2);				/* v2's low half from vA */
+	emit32(narrow[kind] | 0x40000000 | (size << 22) | (1 << 5) | 2);	/* the "2" form: v2's high half from vB */
+	if (kind) {
+		const uint32_t xtl = (kind == 3 ? 0x0F00A400 : 0x2F00A400) | ((8u << size) << 16);	/* SXTL or UXTL */
+		emit32(xtl | (2 << 5) | 3);								/* v3: v2's low half widened */
+		emit32(xtl | 0x40000000 | (2 << 5) | 4);				/* v4: its high half */
+		emit32(0x6E201C00 | (0 << 16) | (3 << 5) | 3);			/* EOR v3.16b, v3.16b, v0.16b */
+		emit32(0x6E201C00 | (1 << 16) | (4 << 5) | 4);			/* EOR v4.16b, v4.16b, v1.16b */
+		emit32(0x4EA01C00 | (4 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v4.16b */
+		emit_vsat(3);
+	}
+	emit32(0x6E600800 | (2 << 5) | 2);						/* REV32 v2.8h, v2.8h */
+	emit_store_vr(2, vd);
+	return true;
+}
+
+/* 4.526, 4.590, 4.654, 4.718 */
+static bool jit_op_vupk(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t vb = VR_VB(op);
+	/* vupkhsb, vupkhsh, vupklsb, vupklsh (AltiVec PEM, pp. 6-172,
+	 * 6-173, 6-175, 6-176): the first (vupkh*) or last half of vB's
+	 * elements, sign-extended to twice their size. The first half
+	 * sits in the low 8 bytes of regs, the last in the high 8: SXTL or
+	 * SXTL2 widens lane L to lane L, which held element L ^ 3 (bytes)
+	 * or L ^ 1 (halfwords), and vD wants element E at L ^ 1 (halfwords)
+	 * or L (words): REV64 on words moves each one so. */
+	const uint32_t size = (vxo >> 6) & 1;	/* 0 bytes to halfwords, 1 halfwords to words */
+	emit_load_vr(0, vb);
+	emit32(0x0F00A400 | ((vxo & 128) ? 0x40000000 : 0) | ((8u << size) << 16) | (0 << 5) | 1);	/* SXTL or SXTL2 v1, v0 */
+	emit32(0x4EA00800 | (1 << 5) | 1);						/* REV64 v1.4s, v1.4s */
+	emit_store_vr(1, vd);
+	return true;
+}
+
+/* 4.452, 4.708 */
+static bool jit_op_vsl_vsr(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	/* vsl, vsr (AltiVec PEM, pp. 6-134, 6-147): vA, all 128 bits,
+	 * shifted left or right by sh, the low 3 bits of vB's last byte
+	 * (byte element 15, at +12 in regs; the manual leaves vD undefined
+	 * when the other bytes differ, and the interpreter reads only that
+	 * one). Word w of vD is word w of vA shifted by sh, ORed with the
+	 * next word (vsl) or the one before (vsr) shifted by 32 - sh the
+	 * other way; EXT with zero gives that neighbour in lane w, and for
+	 * sh = 0 its shift by 32 gives 0. */
+	const bool left = vxo == 452;
+	emit32(0x39400000 | ((PPCR_VR(vb) + 12) << 10) | (RSTATE << 5) | RTMP1);	/* LDRB w1, vB's byte element 15 */
+	emit32(0x12000800 | (RTMP1 << 5) | RTMP1);				/* AND w1, w1, #7 */
+	emit32(0x51008000 | (RTMP1 << 5) | RTMP2);				/* SUB w2, w1, #32 */
+	if (!left) {
+		emit32(0x4B0003E0 | (RTMP1 << 16) | RTMP1);			/* NEG w1, w1 */
+		emit32(0x4B0003E0 | (RTMP2 << 16) | RTMP2);			/* NEG w2, w2 */
+	}
+	emit32(0x4E040C00 | (RTMP1 << 5) | 1);					/* DUP v1.4s, w1 */
+	emit32(0x4E040C00 | (RTMP2 << 5) | 2);					/* DUP v2.4s, w2 */
+	emit_load_vr(0, va);
+	emit32(0x6F00E404);										/* MOVI v4.2d, #0 */
+	if (left)
+		emit32(0x6E000000 | (4 << 16) | (4 << 11) | (0 << 5) | 3);	/* EXT v3, v0, v4, #4: lane w = word w + 1 */
+	else
+		emit32(0x6E000000 | (0 << 16) | (12 << 11) | (4 << 5) | 3);	/* EXT v3, v4, v0, #12: lane w = word w - 1 */
+	emit32(0x6EA04400 | (1 << 16) | (0 << 5) | 0);			/* USHL v0.4s, v0.4s, v1.4s */
+	emit32(0x6EA04400 | (2 << 16) | (3 << 5) | 3);			/* USHL v3.4s, v3.4s, v2.4s */
+	emit32(0x4EA01C00 | (3 << 16) | (0 << 5) | 0);			/* ORR v0.16b, v0.16b, v3.16b */
+	emit_store_vr(0, vd);
+	return true;
+}
+
+/* 4.1036, 4.1100 */
+static bool jit_op_vslo_vsro(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	/* vslo, vsro (AltiVec PEM, pp. 6-138, 6-153): vA shifted left or
+	 * right by sh bytes, bits 1-4 of vB's last byte, with zeros in.
+	 * Byte element i of vD is element i + sh (i - sh) of vA. Lane L
+	 * of vD holds element L ^ 3, so its TBL index is ((L ^ 3) + sh) ^ 3
+	 * (or - sh); one out of range, 16 or more, gives 0, and ^ 3 keeps
+	 * it so. */
+	emit32(0x39400000 | ((PPCR_VR(vb) + 12) << 10) | (RSTATE << 5) | RTMP0);	/* LDRB w0, vB's byte element 15 */
+	emit32(0x53031800 | (RTMP0 << 5) | RTMP0);				/* UBFX w0, w0, #3, #4 */
+	emit_byte_lanes(1);
+	emit32(0x4E010C00 | (RTMP0 << 5) | 2);					/* DUP v2.16b, w0 */
+	emit32((vxo == 1036 ? 0x4E208400 : 0x6E208400) | (2 << 16) | (1 << 5) | 1);	/* ADD or SUB v1.16b, v1.16b, v2.16b */
+	emit32(0x4F00E462);										/* MOVI v2.16b, #3 */
+	emit32(0x6E201C00 | (2 << 16) | (1 << 5) | 1);			/* EOR v1.16b, v1.16b, v2.16b */
+	emit_load_vr(0, va);
+	emit32(0x4E000000 | (1 << 16) | (0 << 5) | 0);			/* TBL v0.16b, {v0.16b}, v1.16b */
+	emit_store_vr(0, vd);
+	return true;
+}
+
+/* 4.1540 mfvscr (AltiVec PEM, p. 6-23): vD = 96 zero bits || VSCR */
+static bool jit_op_mfvscr(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_OFF(vscr));
+	emit32(0x6F00E400);										/* MOVI v0.2d, #0 */
+	emit32(0x4E1C1C00 | (RTMP0 << 5) | 0);					/* INS v0.s[3], w0 */
+	emit_store_vr(0, vd);
+	return true;
+}
+
+/* 4.1604 mtvscr (AltiVec PEM, p. 6-24): VSCR = the last word of vB */
+static bool jit_op_mtvscr(uint32_t op, uint32_t pc) {
+	uint32_t vb = VR_VB(op);
+	emit_load_vr(0, vb);
+	emit32(0x0E1C3C00 | (0 << 5) | RTMP0);					/* UMOV w0, v0.s[3] */
+	a64_str_w_imm(RTMP0, RSTATE, PPCR_OFF(vscr));
+	/* The instructions after it run in the new NJ mode (AltiVec PEM,
+	 * 2.3.2, p. 2-6): no VR is known to be flushed for that mode */
+	jit_vr_flushed = 0;
+	return true;
+}
+
+/* 4.782 */
+static bool jit_op_vpkpx(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	/* vpkpx (AltiVec PEM, pp. 6-113, 6-114): each word of vA, then of
+	 * vB, becomes a 1/5/5/5 halfword: the last bit of the word's first
+	 * byte, then the top 5 bits of each of its other three bytes.
+	 * Counting from the least significant bit: word >> 3 gives bits
+	 * 0-4, and SLI puts word >> 11 at bit 5 and word >> 19 (the first
+	 * byte's last bit included) at bit 10, keeping the bits below.
+	 * XTN keeps the low 16 bits; REV32 puts halfword E at lane E ^ 1. */
+	emit_load_vr(0, va); emit_load_vr(1, vb);
+	for (uint32_t src = 0; src < 2; src++) {
+		const uint32_t dst = src ? 4 : 2;
+		emit32(0x6F000400 | ((64 - 3) << 16) | (src << 5) | dst);	/* USHR vdst.4s, vsrc.4s, #3 */
+		emit32(0x6F000400 | ((64 - 11) << 16) | (src << 5) | 3);	/* USHR v3.4s, vsrc.4s, #11 */
+		emit32(0x6F005400 | ((32 + 5) << 16) | (3 << 5) | dst);	/* SLI vdst.4s, v3.4s, #5 */
+		emit32(0x6F000400 | ((64 - 19) << 16) | (src << 5) | 3);	/* USHR v3.4s, vsrc.4s, #19 */
+		emit32(0x6F005400 | ((32 + 10) << 16) | (3 << 5) | dst);	/* SLI vdst.4s, v3.4s, #10 */
+	}
+	emit32(0x0E612800 | (2 << 5) | 5);						/* XTN v5.4h, v2.4s */
+	emit32(0x4E612800 | (4 << 5) | 5);						/* XTN2 v5.8h, v4.4s */
+	emit32(0x6E600800 | (5 << 5) | 5);						/* REV32 v5.8h, v5.8h */
+	emit_store_vr(5, vd);
+	return true;
+}
+
+/* vsum4ubs, vsum4sbs, vsum4shs (AltiVec PEM, pp. 6-170, 6-168,
+ * 6-169): each word of vB plus the elements of vA's word, clamped,
+ * with SAT. A word's elements are the lanes of that host word, so
+ * pairwise adds (UADDLP, SADDLP) sum them; then UQADD or SQADD. As
+ * in the saturating adds, the clamped sum differs from the wrapped
+ * one exactly when it was clamped: vA's part is at most 1,020, or
+ * 65,536 in size, far less than the range. */
+/* 4.1544, 4.1800, 4.1608 */
+static bool jit_op_vsum4(uint32_t op, uint32_t pc) {
+	uint32_t vxo = op & 0x7FF;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	const bool sgn = vxo != 1544;
+	emit_load_vr(0, va); emit_load_vr(1, vb);
+	if (vxo != 1608)
+		emit32((sgn ? 0x4E202800 : 0x6E202800) | (0 << 5) | 3);	/* SADDLP or UADDLP v3.8h, v0.16b */
+	emit32((sgn ? 0x4E602800 : 0x6E602800) | ((vxo != 1608 ? 3 : 0) << 5) | 3);	/* SADDLP or UADDLP v3.4s, v3 or v0.8h */
+	emit32((sgn ? 0x4EA00C00 : 0x6EA00C00) | (1 << 16) | (3 << 5) | 4);	/* SQADD or UQADD v4.4s, v3.4s, v1.4s */
+	emit32(0x4EA08400 | (1 << 16) | (3 << 5) | 5);			/* ADD v5.4s, v3.4s, v1.4s */
+	emit32(0x6E201C00 | (4 << 16) | (5 << 5) | 5);			/* EOR v5.16b, v5.16b, v4.16b */
+	emit_vsat(5);
+	emit_store_vr(4, vd);
+	return true;
+}
+
+/* vsum2sws (p. 6-167): words 1 and 3 are words 0 and 1 (2 and 3)
+ * of vA plus word 1 (3) of vB, clamped, with SAT; words 0 and 2 are
+ * 0. Word element e is lane e, so each doubleword holds one sum's
+ * words, vB's in its high half. The sums take 34 bits: SAT is the
+ * clamped sum, sign-extended, differing from the sum. */
+/* 4.1672 */
+static bool jit_op_vsum2sws(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	emit_load_vr(0, va); emit_load_vr(1, vb);
+	emit32(0x4EA02800 | (0 << 5) | 3);					/* SADDLP v3.2d, v0.4s */
+	emit32(0x4F600400 | (1 << 5) | 4);					/* SSHR v4.2d, v1.2d, #32 */
+	emit32(0x4EE08400 | (4 << 16) | (3 << 5) | 3);		/* ADD v3.2d, v3.2d, v4.2d */
+	emit32(0x0EA14800 | (3 << 5) | 5);					/* SQXTN v5.2s, v3.2d */
+	emit32(0x6F00E400 | 6);								/* MOVI v6.2d, #0 */
+	emit32(0x4E803800 | (5 << 16) | (6 << 5) | 7);		/* ZIP1 v7.4s, v6.4s, v5.4s */
+	emit32(0x0F20A400 | (5 << 5) | 6);					/* SXTL v6.2d, v5.2s */
+	emit32(0x6E201C00 | (3 << 16) | (6 << 5) | 6);		/* EOR v6.16b, v6.16b, v3.16b */
+	emit_vsat(6);
+	emit_store_vr(7, vd);
+	return true;
+}
+
+/* vsumsws (p. 6-166): word 3 is the four words of vA plus word 3
+ * of vB, clamped, with SAT; the others are 0. In scalar registers,
+ * whose writes clear the rest of the vector; then EXT moves the
+ * result from word 0 to word 3. */
+/* 4.1928 */
+static bool jit_op_vsumsws(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	emit_load_vr(0, va); emit_load_vr(1, vb);
+	emit32(0x4EB03800 | (0 << 5) | 3);					/* SADDLV d3, v0.4s */
+	emit32(0x4F20A400 | (1 << 5) | 4);					/* SXTL2 v4.2d, v1.4s */
+	emit32(0x5E180400 | (4 << 5) | 4);					/* DUP d4, v4.d[1] */
+	emit32(0x5EE08400 | (4 << 16) | (3 << 5) | 3);		/* ADD d3, d3, d4 */
+	emit32(0x5EA14800 | (3 << 5) | 5);					/* SQXTN s5, d3 */
+	emit32(0x6E002000 | (5 << 16) | (5 << 5) | 6);		/* EXT v6.16b, v5.16b, v5.16b, #4 */
+	emit32(0x0F20A400 | (5 << 5) | 7);					/* SXTL v7.2d, v5.2s */
+	emit32(0x6E201C00 | (3 << 16) | (7 << 5) | 7);		/* EOR v7.16b, v7.16b, v3.16b */
+	emit_vsat(7);
+	emit_store_vr(6, vd);
+	return true;
+}
+
+/* 4.46 vmaddfp: vA*vC + vB, fused (FMLA)
+ * 4.47 vnmsubfp: -(vA*vC - vB), fused, so an exact zero comes out -0 */
+static bool jit_op_vmaddfp(uint32_t op, uint32_t pc) {
+	uint32_t vao = op & 0x3F;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	uint32_t vc = VR_VC(op);
+	if (!jit_nan_fixup_room()) return false;
+	emit_vfp_rn_test(pc);
+	const uint32_t src[3] = { va, vb, vc };	/* the order of the fields */
+	emit_vfp_load_vscr();
+	emit_load_vr(0,va); emit_load_vr(1,vc); emit_load_vr(2,vb);
+	emit_vfp_flush(vfp_to_flush(va, 0) | vfp_to_flush(vc, 1) | vfp_to_flush(vb, 2));
+	if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
+	emit_vfp_flags_save();
+	emit32(0x4E20CC00|(1<<16)|(0<<5)|2);			/* FMLA v2.4s, v0.4s, v1.4s */
+	if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
+	emit_vfp_store(2, vd, true, src, 3);
+	return true;
+}
+
+/* 4.44 vsldoi (AltiVec PEM, p. 6-136): bytes SH to SH+15 of vA || vB */
+static bool jit_op_vsldoi(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	/* REV32 gives the architectural byte order (byte element e of a
+	 * VR in regs is lane e^3), in which this is EXT; then back. */
+	const uint32_t sh = (op >> 6) & 15;
+	emit_load_vr(0, va); emit_load_vr(1, vb);
+	emit32(0x6E200800 | (0 << 5) | 0);						/* REV32 v0.16b, v0.16b */
+	emit32(0x6E200800 | (1 << 5) | 1);						/* REV32 v1.16b, v1.16b */
+	emit32(0x6E000000 | (1 << 16) | (sh << 11) | (0 << 5) | 0);	/* EXT v0.16b, v0.16b, v1.16b, #sh */
+	emit32(0x6E200800 | (0 << 5) | 0);						/* REV32 v0.16b, v0.16b */
+	emit_store_vr(0, vd);
+	return true;
+}
+
+/* 4.43 vperm — mask control bytes and map PPC architectural lanes to internal lanes before TBL */
+static bool jit_op_vperm(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	uint32_t vc = VR_VC(op);
+	emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_vr(2,vc);
+	emit32(0x4F00E7E3); /* MOVI v3.16b,#0x1f */
+	emit32(0x4E231C42); /* AND v2.16b,v2.16b,v3.16b */
+	emit32(0x4F00E463); /* MOVI v3.16b,#0x03 */
+	emit32(0x6E231C42); /* EOR v2.16b,v2.16b,v3.16b (ev_mixed byte map: n -> n^3) */
+	emit32(0x4E002000|(2<<16)|(0<<5)|0); /* TBL v0.16b,{v0-v1},v2 */
+	emit_store_vr(0,vd); return true;
+}
+
+/* 4.42 vsel: BSL mask=vc, true=vb, false=va */
+static bool jit_op_vsel(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	uint32_t vc = VR_VC(op);
+	emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_vr(2,vc); emit32(0x6E601C00|(0<<16)|(1<<5)|2); emit_store_vr(2,vd); return true;
+}
+
+/* vmhaddshs, vmhraddshs (AltiVec PEM, pp. 6-79, 6-80): bits 0-16
+ * of each halfword product (with 0x4000 added first, in the second),
+ * plus vC's halfword, clamped, with SAT. SMULL, SSHR #15 (SRSHR #15
+ * adds the 0x4000), SADDW, SQXTN. The sum is within +-65,535, so
+ * its low half differs from the clamped one exactly when clamped. */
+/* 4.32, 4.33 */
+static bool jit_op_vmhaddshs(uint32_t op, uint32_t pc) {
+	uint32_t vao = op & 0x3F;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	uint32_t vc = VR_VC(op);
+	emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
+	emit32(0x0E60C000 | (1 << 16) | (0 << 5) | 3);		/* SMULL v3.4s, v0.4h, v1.4h */
+	emit32(0x4E60C000 | (1 << 16) | (0 << 5) | 4);		/* SMULL2 v4.4s, v0.8h, v1.8h */
+	emit32((vao == 33 ? 0x4F312400 : 0x4F310400) | (3 << 5) | 3);	/* SRSHR or SSHR v3.4s, v3.4s, #15 */
+	emit32((vao == 33 ? 0x4F312400 : 0x4F310400) | (4 << 5) | 4);	/* the same of v4 */
+	emit32(0x0E601000 | (2 << 16) | (3 << 5) | 3);		/* SADDW v3.4s, v3.4s, v2.4h */
+	emit32(0x4E601000 | (2 << 16) | (4 << 5) | 4);		/* SADDW2 v4.4s, v4.4s, v2.8h */
+	emit32(0x0E614800 | (3 << 5) | 5);					/* SQXTN v5.4h, v3.4s */
+	emit32(0x4E614800 | (4 << 5) | 5);					/* SQXTN2 v5.8h, v4.4s */
+	emit32(0x4E401800 | (4 << 16) | (3 << 5) | 6);		/* UZP1 v6.8h, v3.8h, v4.8h: the low halves */
+	emit32(0x6E201C00 | (5 << 16) | (6 << 5) | 6);		/* EOR v6.16b, v6.16b, v5.16b */
+	emit_vsat(6);
+	emit_store_vr(5, vd);
+	return true;
+}
+
+/* 4.34 vmladduhm (p. 6-88): the low half of vA * vB + vC */
+static bool jit_op_vmladduhm(uint32_t op, uint32_t pc) {
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	uint32_t vc = VR_VC(op);
+	emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
+	emit32(0x4E609400 | (1 << 16) | (0 << 5) | 2);		/* MLA v2.8h, v0.8h, v1.8h */
+	emit_store_vr(2, vd);
+	return true;
+}
+
+/* The multiply-sums: vmsumubm, vmsummbm, vmsumuhm, vmsumshm
+ * (pp. 6-98, 6-95, 6-99, 6-96), modulo 2^32; vmsumuhs, vmsumshs
+ * (pp. 6-100, 6-97) clamped, with SAT. A word element's halfwords
+ * or bytes are the lanes of that host word, so the widening
+ * multiplies and pairwise adds keep each word's products together.
+ * vmsummbm multiplies signed bytes of vA by unsigned bytes of vB:
+ * each product fits a signed halfword. */
+/* 4.36, 4.37, 4.38, 4.40 */
+static bool jit_op_vmsum(uint32_t op, uint32_t pc) {
+	uint32_t vao = op & 0x3F;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	uint32_t vc = VR_VC(op);
+	emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
+	if (vao == 36) {
+		emit32(0x2E20C000 | (1 << 16) | (0 << 5) | 3);	/* UMULL v3.8h, v0.8b, v1.8b */
+		emit32(0x6E20C000 | (1 << 16) | (0 << 5) | 4);	/* UMULL2 v4.8h, v0.16b, v1.16b */
+	} else if (vao == 37) {
+		emit32(0x0F08A400 | (0 << 5) | 3);				/* SXTL v3.8h, v0.8b */
+		emit32(0x4F08A400 | (0 << 5) | 4);				/* SXTL2 v4.8h, v0.16b */
+		emit32(0x2F08A400 | (1 << 5) | 5);				/* UXTL v5.8h, v1.8b */
+		emit32(0x6F08A400 | (1 << 5) | 6);				/* UXTL2 v6.8h, v1.16b */
+		emit32(0x4E609C00 | (5 << 16) | (3 << 5) | 3);	/* MUL v3.8h, v3.8h, v5.8h */
+		emit32(0x4E609C00 | (6 << 16) | (4 << 5) | 4);	/* MUL v4.8h, v4.8h, v6.8h */
+	} else {
+		emit32((vao == 38 ? 0x2E60C000 : 0x0E60C000) | (1 << 16) | (0 << 5) | 3);	/* UMULL or SMULL v3.4s, v0.4h, v1.4h */
+		emit32((vao == 38 ? 0x6E60C000 : 0x4E60C000) | (1 << 16) | (0 << 5) | 4);	/* UMULL2 or SMULL2 v4.4s, v0.8h, v1.8h */
+	}
+	if (vao == 36 || vao == 37) {
+		emit32((vao == 36 ? 0x6E602800 : 0x4E602800) | (3 << 5) | 3);	/* UADDLP or SADDLP v3.4s, v3.8h */
+		emit32((vao == 36 ? 0x6E602800 : 0x4E602800) | (4 << 5) | 4);	/* the same of v4 */
+	}
+	emit32(0x4EA0BC00 | (4 << 16) | (3 << 5) | 3);		/* ADDP v3.4s, v3.4s, v4.4s */
+	emit32(0x4EA08400 | (3 << 16) | (2 << 5) | 2);		/* ADD v2.4s, v2.4s, v3.4s */
+	emit_store_vr(2, vd);
+	return true;
+}
+
+/* vmsumuhs and vmsumshs take the sums in doublewords. Unsigned,
+ * SAT is a high word not zero; signed, the sum is within 2^32 of
+ * zero, so its low word differs from the clamped one exactly when
+ * clamped. */
+/* 4.39, 4.41 */
+static bool jit_op_vmsum_sat(uint32_t op, uint32_t pc) {
+	uint32_t vao = op & 0x3F;
+	uint32_t vd = VR_VD(op);
+	uint32_t va = VR_VA(op);
+	uint32_t vb = VR_VB(op);
+	uint32_t vc = VR_VC(op);
+	const bool u = vao == 39;
+	emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
+	emit32((u ? 0x2E60C000 : 0x0E60C000) | (1 << 16) | (0 << 5) | 3);	/* UMULL or SMULL v3.4s, v0.4h, v1.4h */
+	emit32((u ? 0x6E60C000 : 0x4E60C000) | (1 << 16) | (0 << 5) | 4);	/* UMULL2 or SMULL2 v4.4s, v0.8h, v1.8h */
+	emit32((u ? 0x6EA02800 : 0x4EA02800) | (3 << 5) | 3);				/* UADDLP or SADDLP v3.2d, v3.4s */
+	emit32((u ? 0x6EA02800 : 0x4EA02800) | (4 << 5) | 4);				/* the same of v4 */
+	emit32((u ? 0x2EA01000 : 0x0EA01000) | (2 << 16) | (3 << 5) | 3);	/* UADDW or SADDW v3.2d, v3.2d, v2.2s */
+	emit32((u ? 0x6EA01000 : 0x4EA01000) | (2 << 16) | (4 << 5) | 4);	/* UADDW2 or SADDW2 v4.2d, v4.2d, v2.4s */
+	emit32((u ? 0x2EA14800 : 0x0EA14800) | (3 << 5) | 5);				/* UQXTN or SQXTN v5.2s, v3.2d */
+	emit32((u ? 0x6EA14800 : 0x4EA14800) | (4 << 5) | 5);				/* UQXTN2 or SQXTN2 v5.4s, v4.2d */
+	if (u)
+		emit32(0x4E805800 | (4 << 16) | (3 << 5) | 6);	/* UZP2 v6.4s, v3.4s, v4.4s: the high words */
+	else {
+		emit32(0x4E801800 | (4 << 16) | (3 << 5) | 6);	/* UZP1 v6.4s, v3.4s, v4.4s: the low words */
+		emit32(0x6E201C00 | (5 << 16) | (6 << 5) | 6);	/* EOR v6.16b, v6.16b, v5.16b */
+	}
+	emit_vsat(6);
+	emit_store_vr(5, vd);
+	return true;
+}
+
+/* ---- Special registers, caches, traps and the emulator's own opcode ---- */
+
+/* 6 SheepShaver custom EMUL_OP / EXEC_NATIVE opcode */
+static bool jit_op_sheep(uint32_t op, uint32_t pc) {
+	/* All four kinds go through the interpreter's own execute_sheep(),
+	 * with pc() at this instruction, so EmulOps, native ops and the
+	 * return ops see exactly what they see when interpreted. */
+	lazy_flush_cr0();
+	ra_flush_all();
+	/* A tail call: the block's frame goes first, and execute_sheep()
+	 * returns to the dispatcher. An EmulOp or a native op may run guest
+	 * code (Execute68k, a callback), which compiles blocks of its own
+	 * and may flush the code cache; no compiled code may then be
+	 * waiting for the call to return. */
+	jit_exit_tag = JIT_EXIT_SHEEP;
+	emit_frame_pop_to_dispatch();
+	a64_mov_reg(RTMP0, RSTATE); /* arg0: regs, before x20 is restored */
+	emit_load_imm32(RTMP1, (int32_t)op);
+	emit_load_imm32(RTMP2, (int32_t)pc);
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_execute_sheep);
+	emit_frame_pop();
+	a64_br(RTMP4);
+	ra_reset();
+	return true;
+}
+
+/* 31.19 mfcr rD */
+static bool jit_op_mfcr(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	lazy_flush_cr0();
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+	emit_store_gpr(RTMP0, rd);
+	return true;
+}
+
+/* 31.144 mtcrf CRM,rS */
+static bool jit_op_mtcrf(uint32_t op, uint32_t pc) {
+	uint32_t crm = (op >> 12) & 0xFF;
+	lazy_flush_cr0();
+	emit_load_gpr(RTMP0, PPC_RS(op));
+	if (crm == 0xFF) {
+		/* Move entire CR */
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
+	} else {
+		/* Selective CR field update */
+		uint32_t mask = 0;
+		for (int i = 0; i < 8; i++)
+			if (crm & (0x80 >> i)) mask |= (0xF0000000U >> (i * 4));
+		lazy_flush_cr0();
+		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
+		emit_load_imm32(RTMP2, (int32_t)~mask);
+		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND clear */
+		emit_load_imm32(RTMP2, (int32_t)mask);
+		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* AND source */
+		emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1); /* ORR */
+		a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
+	}
+	return true;
+}
+
+/* 31.339 mfspr */
+static bool jit_op_mfspr(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t spr = ((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0);
+	if (spr == 8) { /* LR */
+		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_LR);
+		emit_store_gpr(RTMP0, rd);
+		return true;
+	}
+	if (spr == 9) { /* CTR */
+		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
+		emit_store_gpr(RTMP0, rd);
+		return true;
+	}
+	if (spr == 1) { /* XER — pack {so,ov,ca,byte_count} into PPC format */
+		emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP0); /* LDRB so */
+		emit_load_imm32(RTMP1, 31);
+		emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSL #31 */
+		emit32(0x39400000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1); /* LDRB ov */
+		emit32(0x2A01781E | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR Wd, Wd, Wm LSL #30... */
+		/* Actually: build it step by step */
+		a64_movz(RTMP0, 0, 0);
+		emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1);
+		emit_load_imm32(RTMP2, 31); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+		emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+		emit32(0x39400000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1);
+		emit_load_imm32(RTMP2, 30); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+		emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+		emit32(0x39400000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1);
+		emit_load_imm32(RTMP2, 29); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+		emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+		emit32(0x39400000 | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP1);
+		emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+		emit_store_gpr(RTMP0, rd);
+		return true;
+	}
+	if (spr == 25) { /* SDR1 — SheepShaver interpreter returns a sentinel */
+		emit_load_imm32(RTMP0, (int32_t)0xdead001fU);
+		emit_store_gpr(RTMP0, rd);
+		return true;
+	}
+	if (spr == 256) { /* VRSAVE */
+		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VRSAVE);
+		emit_store_gpr(RTMP0, rd);
+		return true;
+	}
+	if (spr == 287) { /* PVR — must match interpreter's PVR value */
+		extern uint32_t PVR;
+		emit_load_imm32(RTMP0, (int32_t)PVR);
+		emit_store_gpr(RTMP0, rd);
+		return true;
+	}
+	/* SheepShaver interpreter returns zero for unsupported SPR reads. */
+	a64_movz(RTMP0, 0, 0);
+	emit_store_gpr(RTMP0, rd);
+	return true;
+}
+
+/* 31.467 mtspr */
+static bool jit_op_mtspr(uint32_t op, uint32_t pc) {
+	uint32_t spr = ((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0);
+	if (spr == 8) { /* LR */
+		emit_load_gpr(RTMP0, PPC_RS(op));
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_LR);
+		return true;
+	}
+	if (spr == 9) { /* CTR */
+		emit_load_gpr(RTMP0, PPC_RS(op));
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
+		return true;
+	}
+	if (spr == 256) { /* VRSAVE */
+		emit_load_gpr(RTMP0, PPC_RS(op));
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_VRSAVE);
+		return true;
+	}
+	if (spr == 1) { /* XER — unpack PPC format into {so,ov,ca,byte_count} */
+		emit_load_gpr(RTMP0, PPC_RS(op));
+		/* SO = bit 31 */
+		a64_mov_reg(RTMP1, RTMP0);
+		emit_load_imm32(RTMP2, 31); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+		emit32(0x39000000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1);
+		/* OV = bit 30 */
+		a64_mov_reg(RTMP1, RTMP0);
+		emit_load_imm32(RTMP2, 30); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+		emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
+		emit32(0x39000000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1);
+		/* CA = bit 29 */
+		a64_mov_reg(RTMP1, RTMP0);
+		emit_load_imm32(RTMP2, 29); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+		emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
+		emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1);
+		/* byte_count = bits 6:0 */
+		a64_mov_reg(RTMP1, RTMP0);
+		emit_load_imm32(RTMP2, 0x7F); emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+		emit32(0x39000000 | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP1);
+		return true;
+	}
+	/* SheepShaver interpreter ignores unsupported SPR writes. */
+	return true;
+}
+
+/* 31.371 mftb/mftbu rD — move from time base */
+static bool jit_op_mftb(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	uint32_t tbr = ((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0);
+	if (tbr != 268 && tbr != 269) return false;
+	/* Match interpreter get_tb_ticks(): GuestTimebase(), ticks of TimebaseSpeed since start.
+	 * Raw CNTVCT_EL0 has host-specific frequency/epoch and diverges from the
+	 * emulated PPC timebase. TBR 268 is TBL (low 32), TBR 269 is TBU (high 32). */
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_get_tb_ticks);
+	emit_blr(RTMP4); /* BLR x4 -> X0 ticks */
+	if (tbr == 269)
+		emit32(0xD360FC00 | (RTMP0 << 5) | RTMP0); /* LSR Xd,Xn,#32 */
+	emit_store_gpr(RTMP0, rd);
+	return true;
+}
+
+/* 31.1014 dcbz rA,rB — zero cache line (32 bytes) */
+static bool jit_op_dcbz(uint32_t op, uint32_t pc) {
+	uint32_t ra = PPC_RA(op);
+	uint32_t rb = PPC_RB(op);
+	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	/* Use the same memory-layer primitive as the interpreter instead of raw host stores. */
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_dcbz);
+	emit_blr(RTMP4); /* BLR dcbz(ea=w0) */
+	return true;
+}
+
+/* Cache management — mostly NOPs (no emulated data-cache hierarchy). */
+/* 31.54 dcbst — data cache block store
+ * 31.86 dcbf  — data cache block flush
+ * 31.246 dcbt  — data cache block touch (prefetch hint)
+ * 31.278 dcbtst — data cache block touch for store */
+static bool jit_op_dcb_hint(uint32_t op, uint32_t pc) {
+	return true;
+}
+
+/* 31.982 icbi rA,rB — instruction cache block invalidate */
+static bool jit_op_icbi(uint32_t op, uint32_t pc) {
+	lazy_flush_cr0();
+	ra_flush_all();
+	/* Compute EA = (rA?GPR[rA]:0) + GPR[rB] into w0 and hand the
+	 * line to the helper. It adds the line to the pending run, or
+	 * invalidates the run first when the line does not follow on;
+	 * that may drop this block, so the block ends here. */
+	emit_load_gpr(RTMP0, PPC_RB(op));
+	if (PPC_RA(op) != 0) {
+		emit_load_gpr(RTMP1, PPC_RA(op));
+		emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ADD W0,W0,W1 */
+	}
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_icbi);
+	emit_blr(RTMP4); /* BLR icbi(ea=w0) */
+	emit_load_imm32(RTMP0, (int32_t)(pc + 4));
+	a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
+	jit_exit_tag = JIT_EXIT_ICBI;
+	emit_return_to_dispatch();
+	return true;
+}
+
+/* Memory barriers — NOPs (single-threaded emulator) */
+/* 31.598 sync  — synchronize
+ * 31.854 eieio — enforce in-order execution of I/O */
+static bool jit_op_sync(uint32_t op, uint32_t pc) {
+	return true;
+}
+
+/* 31.512 mcrxr crD — move XER[SO,OV,CA] to CR field, clear XER flags */
+static bool jit_op_mcrxr(uint32_t op, uint32_t pc) {
+	uint32_t crd_f = (op >> 23) & 0x7;
+	lazy_flush_cr0();
+	/* Build nibble: bit3=SO, bit2=OV, bit1=CA, bit0=0 */
+	emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP0); /* LDRB so */
+	emit_load_imm32(RTMP1, 3); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSL #3 */
+	emit32(0x39400000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1); /* LDRB ov */
+	emit_load_imm32(RTMP2, 2); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL #2 */
+	emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* OR */
+	emit32(0x39400000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1); /* LDRB ca */
+	emit_load_imm32(RTMP2, 1); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL #1 */
+	emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* OR */
+	/* RTMP0 = {SO,OV,CA,0} nibble. Insert into CR field */
+	uint32_t dst_sh = (7 - crd_f) * 4;
+	if (dst_sh) { emit_load_imm32(RTMP1, dst_sh); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	lazy_flush_cr0();
+	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
+	emit_load_imm32(RTMP2, ~(0xFU << dst_sh));
+	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+	emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1);
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
+	/* Clear XER SO/OV/CA */
+	a64_movz(RTMP0, 0, 0);
+	emit32(0x39000000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP0);
+	emit32(0x39000000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP0);
+	emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0);
+	return true;
+}
+
+/* 31.83 mfmsr rD — match interpreter's simplified MSR value */
+static bool jit_op_mfmsr(uint32_t op, uint32_t pc) {
+	uint32_t rd = PPC_RD(op);
+	emit_load_imm32(RTMP0, 0xf072);
+	emit_store_gpr(RTMP0, rd);
+	return true;
+}
+
+/* 31.310 eciwx rD,rA,rB — external control in word: NOP */
+static bool jit_op_eciwx(uint32_t op, uint32_t pc) {
+	return true;
+}
+
+/* 31.438 ecowx rS,rA,rB — external control out word: NOP */
+static bool jit_op_ecowx(uint32_t op, uint32_t pc) {
+	return true;
+}
+
+/* 31.822 dss — data stream stop: NOP */
+static bool jit_op_dss(uint32_t op, uint32_t pc) {
+	return true;
+}
+
+/* 31.342 dst — data stream touch: NOP */
+static bool jit_op_dst(uint32_t op, uint32_t pc) {
+	return true;
+}
+
+/* 31.374 dstst — data stream touch for store: NOP */
+static bool jit_op_dstst(uint32_t op, uint32_t pc) {
+	return true;
+}
+
+/* 19.150 isync */
+static bool jit_op_isync(uint32_t op, uint32_t pc) {
+	/* icbi, compiled or not, gathers its lines, and isync
+	 * invalidates them.
+	 * None pending: isync does nothing and the block goes on.
+	 * Some: flush them and return to the dispatcher, as icbi
+	 * does, since the flush may drop this block or its chains.
+	 * That exit leaves the block before its end, so an FPRF
+	 * update before the isync must stay. */
+	jit_fp_record_barrier();
+	lazy_flush_cr0();
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_pending_icbi());
+	emit32(0xA9400000 | (RTMP1 << 10) | (RTMP4 << 5) | RTMP0); /* LDP X0, X1, [X4] */
+	emit32(0xEB00001F | (RTMP1 << 16) | (RTMP0 << 5));         /* CMP X0, X1 */
+	uint32_t *none_pending = jit_code_ptr;
+	emit32(0);                                                 /* B.EQ none_pending */
+	ra_flush_all();
+	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_isync);
+	emit_blr(RTMP4);                         /* BLR isync() */
+	emit_load_imm32(RTMP0, (int32_t)(pc + 4));
+	a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
+	jit_exit_tag = JIT_EXIT_ISYNC;
+	emit_return_to_dispatch();
+	patch_cond_to_here(none_pending, 0x0);                     /* EQ */
+	return true;
+}
+
+/* ---- Which emitter each opcode has ---- */
+
+struct jit_op_entry {
+	uint16_t code;
+	jit_emit_fn emit;
+};
+
+static bool jit_op_x31(uint32_t op, uint32_t pc);
+static bool jit_op_x19(uint32_t op, uint32_t pc);
+static bool jit_op_altivec(uint32_t op, uint32_t pc);
+
+/* By primary opcode */
+static const jit_op_entry jit_ops_primary[] = {
+	{ 14, jit_op_addi },	/* addi / li */
+	{ 15, jit_op_addis },	/* addis / lis */
+	{ 23, jit_op_rlwnm },	/* rlwnm rA,rS,rB,MB,ME (rotate left word then AND mask) */
+	{ 24, jit_op_ori },	/* ori (and NOP = ori 0,0,0) */
+	{ 25, jit_op_oris },	/* oris */
+	{ 26, jit_op_xori },	/* xori rA,rS,UIMM */
+	{ 27, jit_op_xoris },	/* xoris rA,rS,UIMM */
+	{ 28, jit_op_andi_rc },	/* andi. */
+	{ 29, jit_op_andis_rc },	/* andis. — rA = rS & (UIMM << 16), always updates CR0 */
+	{ 32, jit_op_lwz },	/* lwz rD,d(rA) */
+	{ 36, jit_op_stw },	/* stw rS,d(rA) */
+	{ 34, jit_op_lbz },	/* lbz rD,d(rA) */
+	{ 38, jit_op_stb },	/* stb rS,d(rA) */
+	{ 40, jit_op_lhz },	/* lhz rD,d(rA) */
+	{ 44, jit_op_sth },	/* sth rS,d(rA) */
+	{ 12, jit_op_addic },	/* addic rD,rA,SIMM (sets XER[CA]) */
+	{ 21, jit_op_rlwinm },	/* rlwinm rA,rS,SH,MB,ME */
+	{ 20, jit_op_rlwimi },	/* rlwimi rA,rS,SH,MB,ME (insert) */
+	{ 33, jit_op_lwzu },	/* lwzu rD,d(rA) — load word and update rA */
+	{ 37, jit_op_stwu },	/* stwu rS,d(rA) — store word and update rA */
+	{ 8, jit_op_subfic },	/* subfic rD,rA,SIMM (rD = SIMM - rA, set CA) */
+	{ 10, jit_op_cmpli },	/* cmpli (cmplwi) crD,rA,UIMM */
+	{ 11, jit_op_cmpi },	/* cmpi (cmpwi) crD,rA,SIMM */
+	{ 16, jit_op_bc },	/* bc/bdnz/bdz/beq/bne family */
+	{ 17, jit_op_interpreted },	/* sc — system call: fall back so interpreter raises it */
+	{ 18, jit_op_b },	/* b/bl (unconditional branch) */
+	{ 6, jit_op_sheep },	/* SheepShaver custom EMUL_OP / EXEC_NATIVE opcode */
+	{ 42, jit_op_lha },	/* lha rD,d(rA) — load halfword algebraic (sign-extended) */
+	{ 2, jit_op_interpreted },	/* tdi — trap doubleword immediate: fall back to interpreter */
+	{ 3, jit_op_interpreted },	/* twi — trap word immediate: fall back so trap conditions are evaluated */
+	{ 7, jit_op_mulli },	/* mulli rD,rA,SIMM */
+	{ 13, jit_op_addic_rc },	/* addic. rD,rA,SIMM (sets XER[CA] + CR0) */
+	{ 35, jit_op_lbzu },	/* lbzu rD,d(rA) */
+	{ 39, jit_op_stbu },	/* stbu rS,d(rA) */
+	{ 41, jit_op_lhzu },	/* lhzu rD,d(rA) */
+	{ 43, jit_op_lhau },	/* lhau rD,d(rA) */
+	{ 45, jit_op_sthu },	/* sthu rS,d(rA) */
+	{ 49, jit_op_lfsu },	/* lfsu frD,d(rA) */
+	{ 51, jit_op_lfdu },	/* lfdu frD,d(rA) */
+	{ 53, jit_op_stfsu },	/* stfsu frS,d(rA) */
+	{ 55, jit_op_stfdu },	/* stfdu frS,d(rA) */
+	{ 46, jit_op_lmw },	/* lmw rD,d(rA) — load multiple words */
+	{ 47, jit_op_stmw },	/* stmw rS,d(rA) — store multiple words */
+	{ 48, jit_op_lfs },	/* lfs frD,d(rA) — load float single */
+	{ 50, jit_op_lfd },	/* lfd frD,d(rA) — load float double */
+	{ 52, jit_op_stfs },	/* stfs frS,d(rA) — store float single */
+	{ 54, jit_op_stfd },	/* stfd frS,d(rA) — store float double */
+	{ 30, jit_op_interpreted },	/* rld* — EXCLUDED: 64-bit G5/PPC970 rotate/shift family is out-of-ISA for the 32-bit PPC profile */
+	{ 58, jit_op_interpreted },	/* ld/ldu/lwa — EXCLUDED: raw 64-bit memory path needs guarded helpers */
+	{ 62, jit_op_interpreted },	/* std/stdu — EXCLUDED: raw 64-bit memory path needs guarded helpers */
+	{ 56, jit_op_interpreted },	/* lq — EXCLUDED: raw paired 64-bit memory path needs guarded helpers */
+	{ 31, jit_op_x31 },
+	{ 19, jit_op_x19 },	/* CR ops, bclr, bcctr, isync */
+	{ 4, jit_op_altivec },	/* AltiVec via NEON */
+	{ 63, jit_op_fp_double },
+	{ 59, jit_op_fp_single },
+};
+
+/* Opcode 31, by extended opcode (bits 21 to 30) */
+static const jit_op_entry jit_ops_x31[] = {
+	{ 0, jit_op_cmp },	/* cmp (cmpw crD,rA,rB) — signed compare */
+	{ 266, jit_op_add },	/* add / add. */
+	{ 778, jit_op_add },	/* addo / addo. */
+	{ 40, jit_op_subf },	/* subf (rD = rB - rA) */
+	{ 552, jit_op_subf },	/* subfo / subfo. */
+	{ 28, jit_op_and },	/* and */
+	{ 444, jit_op_or },	/* or / or. (also mr) */
+	{ 316, jit_op_xor },	/* xor */
+	{ 104, jit_op_neg },	/* neg / neg. */
+	{ 26, jit_op_cntlzw },	/* cntlzw */
+	{ 922, jit_op_extsh },	/* extsh */
+	{ 954, jit_op_extsb },	/* extsb */
+	{ 747, jit_op_mullwo },	/* mullwo / mullwo. (OE bit set) */
+	{ 235, jit_op_mullw },	/* mullw */
+	{ 491, jit_op_divw },	/* divw */
+	{ 1003, jit_op_divwo },	/* divwo / divwo. */
+	{ 19, jit_op_mfcr },	/* mfcr rD */
+	{ 144, jit_op_mtcrf },	/* mtcrf CRM,rS */
+	{ 339, jit_op_mfspr },	/* mfspr */
+	{ 467, jit_op_mtspr },	/* mtspr */
+	{ 824, jit_op_srawi },	/* srawi rA,rS,SH (arithmetic shift right immediate, set CA) */
+	{ 24, jit_op_slw },	/* slw rA,rS,rB (shift left word) */
+	{ 536, jit_op_srw },	/* srw rA,rS,rB (shift right word) */
+	{ 792, jit_op_sraw },	/* sraw rA,rS,rB (arithmetic shift right, set CA) */
+	{ 32, jit_op_cmpl },	/* cmpl (cmplw crD,rA,rB) */
+	{ 23, jit_op_lwzx },	/* lwzx rD,rA,rB */
+	{ 103, jit_op_lvx },	/* lvx vD,rA,rB */
+	{ 359, jit_op_lvx },	/* lvxl: as lvx; the LRU hint means nothing here */
+	{ 231, jit_op_stvx },	/* stvx vS,rA,rB */
+	{ 487, jit_op_stvx },	/* stvxl */
+	{ 7, jit_op_lvex },	/* lvebx vD,rA,rB */
+	{ 39, jit_op_lvex },	/* lvehx */
+	{ 71, jit_op_lvex },	/* lvewx */
+	{ 135, jit_op_stvex },	/* stvebx vS,rA,rB */
+	{ 167, jit_op_stvex },	/* stvehx */
+	{ 199, jit_op_stvex },	/* stvewx */
+	{ 6, jit_op_lvs },	/* lvsl vD,rA,rB */
+	{ 38, jit_op_lvs },	/* lvsr */
+	{ 151, jit_op_stwx },	/* stwx rS,rA,rB */
+	{ 8, jit_op_subfc },	/* subfc rD,rA,rB (rD = rB - rA, set CA) */
+	{ 520, jit_op_subfc },	/* subfco / subfco. */
+	{ 136, jit_op_subfe },	/* subfe rD,rA,rB (rD = ~rA + rB + CA) */
+	{ 648, jit_op_subfe },	/* subfeo / subfeo. */
+	{ 10, jit_op_addc },	/* addc rD,rA,rB (set CA) */
+	{ 522, jit_op_addc },	/* addco / addco. */
+	{ 138, jit_op_adde },	/* adde rD,rA,rB (rD = rA + rB + CA) */
+	{ 650, jit_op_adde },	/* addeo / addeo. */
+	{ 234, jit_op_addme },	/* addme rD,rA (rD = rA + CA - 1, set CA) */
+	{ 202, jit_op_addze },	/* addze rD,rA (rD = rA + CA, set CA) */
+	{ 232, jit_op_subfme },	/* subfme rD,rA (rD = ~rA + CA - 1, set CA) */
+	{ 200, jit_op_subfze },	/* subfze rD,rA (rD = ~rA + CA, set CA) */
+	{ 476, jit_op_nand },	/* nand rA,rS,rB  (rA = ~(rS & rB)) */
+	{ 124, jit_op_nor },	/* nor rA,rS,rB */
+	{ 284, jit_op_eqv },	/* eqv rA,rS,rB (XNOR) */
+	{ 60, jit_op_andc },	/* andc rA,rS,rB */
+	{ 412, jit_op_orc },	/* orc rA,rS,rB */
+	{ 459, jit_op_divwu },	/* divwu rD,rA,rB (unsigned divide) */
+	{ 971, jit_op_divwu },	/* divwuo / divwuo. */
+	{ 75, jit_op_mulhw },	/* mulhw rD,rA,rB (high word of signed multiply) */
+	{ 11, jit_op_mulhwu },	/* mulhwu rD,rA,rB (high word of unsigned multiply) */
+	{ 87, jit_op_lbzx },	/* lbzx rD,rA,rB */
+	{ 215, jit_op_stbx },	/* stbx rS,rA,rB */
+	{ 279, jit_op_lhzx },	/* lhzx rD,rA,rB */
+	{ 407, jit_op_sthx },	/* sthx rS,rA,rB */
+	{ 343, jit_op_lhax },	/* lhax rD,rA,rB (load halfword algebraic indexed) */
+	{ 371, jit_op_mftb },	/* mftb/mftbu rD — move from time base */
+	{ 119, jit_op_lbzux },	/* lbzux rD,rA,rB */
+	{ 247, jit_op_stbux },	/* stbux rS,rA,rB */
+	{ 311, jit_op_lhzux },	/* lhzux rD,rA,rB */
+	{ 439, jit_op_sthux },	/* sthux rS,rA,rB */
+	{ 375, jit_op_lhaux },	/* lhaux rD,rA,rB */
+	{ 55, jit_op_lwzux },	/* lwzux rD,rA,rB */
+	{ 183, jit_op_stwux },	/* stwux rS,rA,rB */
+	{ 790, jit_op_lhbrx },	/* lhbrx rD,rA,rB */
+	{ 918, jit_op_sthbrx },	/* sthbrx rS,rA,rB */
+	{ 534, jit_op_lwbrx },	/* lwbrx rD,rA,rB */
+	{ 662, jit_op_stwbrx },	/* stwbrx rS,rA,rB */
+	{ 535, jit_op_lfsx },	/* lfsx frD,rA,rB */
+	{ 567, jit_op_lfsux },	/* lfsux frD,rA,rB */
+	{ 599, jit_op_lfdx },	/* lfdx frD,rA,rB */
+	{ 631, jit_op_lfdux },	/* lfdux frD,rA,rB */
+	{ 663, jit_op_stfsx },	/* stfsx frS,rA,rB */
+	{ 695, jit_op_stfsux },	/* stfsux frS,rA,rB */
+	{ 727, jit_op_stfdx },	/* stfdx frS,rA,rB */
+	{ 759, jit_op_stfdux },	/* stfdux frS,rA,rB */
+	{ 1014, jit_op_dcbz },	/* dcbz rA,rB — zero cache line (32 bytes) */
+	{ 54, jit_op_dcb_hint },	/* dcbst — data cache block store */
+	{ 86, jit_op_dcb_hint },	/* dcbf  — data cache block flush */
+	{ 246, jit_op_dcb_hint },	/* dcbt  — data cache block touch (prefetch hint) */
+	{ 278, jit_op_dcb_hint },	/* dcbtst — data cache block touch for store */
+	{ 982, jit_op_icbi },	/* icbi rA,rB — instruction cache block invalidate */
+	{ 598, jit_op_sync },	/* sync  — synchronize */
+	{ 854, jit_op_sync },	/* eieio — enforce in-order execution of I/O */
+	{ 512, jit_op_mcrxr },	/* mcrxr crD — move XER[SO,OV,CA] to CR field, clear XER flags */
+	{ 20, jit_op_lwarx },	/* lwarx rD,rA,rB — load word and reserve */
+	{ 150, jit_op_stwcx_rc },	/* stwcx. rS,rA,rB — store word conditional (honors reservation) */
+	{ 595, jit_op_interpreted },	/* mfsr — not in interpreter decode table; must not compile (interpreter treats as execute_illegal → skip with ignoreillegal) */
+	{ 659, jit_op_interpreted },	/* mfsrin — same */
+	{ 83, jit_op_mfmsr },	/* mfmsr rD — match interpreter's simplified MSR value */
+	{ 310, jit_op_eciwx },	/* eciwx rD,rA,rB — external control in word: NOP */
+	{ 438, jit_op_ecowx },	/* ecowx rS,rA,rB — external control out word: NOP */
+	{ 822, jit_op_dss },	/* dss — data stream stop: NOP */
+	{ 342, jit_op_dst },	/* dst — data stream touch: NOP */
+	{ 374, jit_op_dstst },	/* dstst — data stream touch for store: NOP */
+	{ 597, jit_op_lswi },	/* lswi rD,rA,NB */
+	{ 725, jit_op_stswi },	/* stswi rS,rA,NB */
+	{ 533, jit_op_interpreted },	/* lswx rD,rA,rB — runtime byte count from XER Left to the interpreter: the unrolled byte loop below reads guest memory without the valid-address check. */
+	{ 661, jit_op_interpreted },	/* stswx rS,rA,rB — runtime byte count from XER as lswx */
+	{ 27, jit_op_interpreted },	/* sld */
+	{ 539, jit_op_interpreted },	/* srd */
+	{ 794, jit_op_interpreted },	/* srad */
+	{ 826, jit_op_interpreted },	/* sradi */
+	{ 58, jit_op_interpreted },	/* cntlzd */
+	{ 986, jit_op_interpreted },	/* extsw */
+	{ 233, jit_op_interpreted },	/* mulld */
+	{ 9, jit_op_interpreted },	/* mulhdu */
+	{ 73, jit_op_interpreted },	/* mulhd */
+	{ 457, jit_op_interpreted },	/* divdu */
+	{ 489, jit_op_interpreted },	/* divd */
+	{ 21, jit_op_interpreted },	/* ldx */
+	{ 53, jit_op_interpreted },	/* ldux */
+	{ 149, jit_op_interpreted },	/* stdx */
+	{ 181, jit_op_interpreted },	/* stdux */
+	{ 84, jit_op_interpreted },	/* ldarx */
+	{ 214, jit_op_interpreted },	/* stdcx. */
+	{ 4, jit_op_interpreted },	/* tw — trap word: to the interpreter, which tests the trap condition. This used to compile as nothing, trap or not. Mac OS 9.0.4 runs no tw while booting, so no block of it ends here. */
+};
+
+/* Opcode 19, by extended opcode */
+static const jit_op_entry jit_ops_x19[] = {
+	{ 16, jit_op_bclr },	/* bclr — branch conditional to LR */
+	{ 528, jit_op_bcctr },	/* bcctr — branch conditional to CTR */
+	{ 150, jit_op_isync },	/* isync */
+	{ 0, jit_op_mcrf },	/* mcrf crfD,crfS — copy CR field */
+	{ 257, jit_op_crlogic },	/* crand  crbD,crbA,crbB */
+	{ 449, jit_op_crlogic },	/* cror   crbD,crbA,crbB */
+	{ 193, jit_op_crlogic },	/* crxor  crbD,crbA,crbB */
+	{ 33, jit_op_crlogic },	/* crnor  crbD,crbA,crbB */
+	{ 129, jit_op_crlogic },	/* crandc crbD,crbA,crbB */
+	{ 289, jit_op_crlogic },	/* creqv  crbD,crbA,crbB */
+	{ 417, jit_op_crlogic },	/* crorc  crbD,crbA,crbB */
+	{ 225, jit_op_crlogic },	/* crnand crbD,crbA,crbB */
+};
+
+/* Opcode 4 (AltiVec), by the low 11 bits */
+static const jit_op_entry jit_ops_vx[] = {
+	{ 0, jit_op_vx_binary },
+	{ 64, jit_op_vx_binary },
+	{ 128, jit_op_vx_binary },
+	{ 10, jit_op_vfp_arith },	/* vaddfp FADD */
+	{ 74, jit_op_vfp_arith },	/* vsubfp FSUB */
+	{ 1034, jit_op_vfp_arith },	/* vmaxfp FMAX */
+	{ 1098, jit_op_vfp_arith },	/* vminfp FMIN */
+	{ 198, jit_op_vcmpfp },
+	{ 198 | 0x400, jit_op_vcmpfp },	/* vcmpeqfp[.] FCMEQ */
+	{ 454, jit_op_vcmpfp },
+	{ 454 | 0x400, jit_op_vcmpfp },	/* vcmpgefp[.] FCMGE */
+	{ 710, jit_op_vcmpfp },
+	{ 710 | 0x400, jit_op_vcmpfp },	/* vcmpgtfp[.] FCMGT */
+	{ 6, jit_op_vcmp_int },
+	{ 6 | 0x400, jit_op_vcmp_int },	/* vcmpequb[.] CMEQ.16B */
+	{ 70, jit_op_vcmp_int },
+	{ 70 | 0x400, jit_op_vcmp_int },	/* vcmpequh[.] CMEQ.8H */
+	{ 134, jit_op_vcmp_int },
+	{ 134 | 0x400, jit_op_vcmp_int },	/* vcmpequw[.] CMEQ.4S */
+	{ 518, jit_op_vcmp_int },
+	{ 518 | 0x400, jit_op_vcmp_int },	/* vcmpgtub[.] CMHI.16B */
+	{ 582, jit_op_vcmp_int },
+	{ 582 | 0x400, jit_op_vcmp_int },	/* vcmpgtuh[.] CMHI.8H */
+	{ 646, jit_op_vcmp_int },
+	{ 646 | 0x400, jit_op_vcmp_int },	/* vcmpgtuw[.] CMHI.4S */
+	{ 774, jit_op_vcmp_int },
+	{ 774 | 0x400, jit_op_vcmp_int },	/* vcmpgtsb[.] CMGT.16B */
+	{ 838, jit_op_vcmp_int },
+	{ 838 | 0x400, jit_op_vcmp_int },	/* vcmpgtsh[.] CMGT.8H */
+	{ 902, jit_op_vcmp_int },
+	{ 902 | 0x400, jit_op_vcmp_int },	/* vcmpgtsw[.] CMGT.4S */
+	{ 1024, jit_op_vx_binary },
+	{ 1088, jit_op_vx_binary },
+	{ 1152, jit_op_vx_binary },
+	{ 1028, jit_op_vx_binary },
+	{ 1092, jit_op_vx_binary },
+	{ 1156, jit_op_vx_binary },
+	{ 1220, jit_op_vx_binary },
+	{ 1284, jit_op_vnor },
+	{ 266, jit_op_vrefp },	/* vrefp */
+	{ 330, jit_op_vrefp },	/* vrsqrtefp */
+	{ 394, jit_op_vexptefp },
+	{ 458, jit_op_vexptefp },
+	{ 522, jit_op_vrfi },	/* vrfin FRINTN */
+	{ 586, jit_op_vrfi },	/* vrfiz FRINTZ */
+	{ 650, jit_op_vrfi },	/* vrfip FRINTP */
+	{ 714, jit_op_vrfi },	/* vrfim FRINTM */
+	{ 908, jit_op_vspltisw },
+	{ 844, jit_op_vspltish },
+	{ 780, jit_op_vspltisb },
+	{ 258, jit_op_vx_binary },	/* vmaxsb SMAX.16B */
+	{ 322, jit_op_vx_binary },	/* vmaxsh SMAX.8H */
+	{ 386, jit_op_vx_binary },	/* vmaxsw SMAX.4S */
+	{ 2, jit_op_vx_binary },	/* vmaxub UMAX.16B */
+	{ 66, jit_op_vx_binary },	/* vmaxuh UMAX.8H */
+	{ 130, jit_op_vx_binary },	/* vmaxuw UMAX.4S */
+	{ 770, jit_op_vx_binary },	/* vminsb SMIN.16B */
+	{ 834, jit_op_vx_binary },	/* vminsh SMIN.8H */
+	{ 898, jit_op_vx_binary },	/* vminsw SMIN.4S */
+	{ 514, jit_op_vx_binary },	/* vminub UMIN.16B */
+	{ 578, jit_op_vx_binary },	/* vminuh UMIN.8H */
+	{ 642, jit_op_vx_binary },	/* vminuw UMIN.4S */
+	{ 260, jit_op_vshift },
+	{ 324, jit_op_vshift },
+	{ 388, jit_op_vshift },
+	{ 516, jit_op_vshift },
+	{ 580, jit_op_vshift },
+	{ 644, jit_op_vshift },
+	{ 772, jit_op_vshift },
+	{ 836, jit_op_vshift },
+	{ 900, jit_op_vshift },
+	{ 4, jit_op_vshift },
+	{ 68, jit_op_vshift },
+	{ 132, jit_op_vshift },
+	{ 524, jit_op_vspltb },	/* vspltb DUP.16B */
+	{ 588, jit_op_vsplth },	/* vsplth DUP.8H */
+	{ 652, jit_op_vspltw },	/* vspltw DUP.4S */
+	{ 966, jit_op_vcmpbfp },
+	{ 966 | 0x400, jit_op_vcmpbfp },
+	{ 1026, jit_op_interpreted },	/* vavgub — EXCLUDED: rounded-average semantics not proven native */
+	{ 1090, jit_op_interpreted },	/* vavguh — EXCLUDED: rounded-average semantics not proven native */
+	{ 1154, jit_op_interpreted },	/* vavguw — EXCLUDED: rounded-average semantics not proven native */
+	{ 1282, jit_op_interpreted },	/* vavgsb — EXCLUDED until signed average encoding/lane order is verified */
+	{ 1346, jit_op_interpreted },	/* vavgsh — EXCLUDED until signed average encoding/lane order is verified */
+	{ 1410, jit_op_interpreted },	/* vavgsw — EXCLUDED until signed average encoding/lane order is verified */
+	{ 512, jit_op_vaddsub_sat },
+	{ 576, jit_op_vaddsub_sat },
+	{ 640, jit_op_vaddsub_sat },
+	{ 768, jit_op_vaddsub_sat },
+	{ 832, jit_op_vaddsub_sat },
+	{ 896, jit_op_vaddsub_sat },
+	{ 1536, jit_op_vaddsub_sat },
+	{ 1600, jit_op_vaddsub_sat },
+	{ 1664, jit_op_vaddsub_sat },
+	{ 1792, jit_op_vaddsub_sat },
+	{ 1856, jit_op_vaddsub_sat },
+	{ 1920, jit_op_vaddsub_sat },
+	{ 12, jit_op_vmrg },
+	{ 76, jit_op_vmrg },
+	{ 140, jit_op_vmrg },
+	{ 268, jit_op_vmrg },
+	{ 332, jit_op_vmrg },
+	{ 396, jit_op_vmrg },
+	{ 778, jit_op_vcfx },
+	{ 842, jit_op_vcfx },
+	{ 846, jit_op_vupkpx },
+	{ 974, jit_op_vupkpx },
+	{ 906, jit_op_vctxs },
+	{ 970, jit_op_vctxs },
+	{ 8, jit_op_vmul },
+	{ 72, jit_op_vmul },
+	{ 264, jit_op_vmul },
+	{ 328, jit_op_vmul },
+	{ 520, jit_op_vmul },
+	{ 584, jit_op_vmul },
+	{ 776, jit_op_vmul },
+	{ 840, jit_op_vmul },
+	{ 14, jit_op_vpk },
+	{ 78, jit_op_vpk },
+	{ 142, jit_op_vpk },
+	{ 206, jit_op_vpk },
+	{ 270, jit_op_vpk },
+	{ 334, jit_op_vpk },
+	{ 398, jit_op_vpk },
+	{ 462, jit_op_vpk },
+	{ 526, jit_op_vupk },
+	{ 590, jit_op_vupk },
+	{ 654, jit_op_vupk },
+	{ 718, jit_op_vupk },
+	{ 452, jit_op_vsl_vsr },
+	{ 708, jit_op_vsl_vsr },
+	{ 1036, jit_op_vslo_vsro },
+	{ 1100, jit_op_vslo_vsro },
+	{ 1540, jit_op_mfvscr },	/* mfvscr (AltiVec PEM, p. 6-23): vD = 96 zero bits || VSCR */
+	{ 1604, jit_op_mtvscr },	/* mtvscr (AltiVec PEM, p. 6-24): VSCR = the last word of vB */
+	{ 782, jit_op_vpkpx },
+	{ 1544, jit_op_vsum4 },
+	{ 1800, jit_op_vsum4 },
+	{ 1608, jit_op_vsum4 },
+	{ 1672, jit_op_vsum2sws },
+	{ 1928, jit_op_vsumsws },
+};
+
+/* Opcode 4, by the low 6 bits, for what the low 11 do not name */
+static const jit_op_entry jit_ops_va[] = {
+	{ 46, jit_op_vmaddfp },	/* vmaddfp: vA*vC + vB, fused (FMLA) */
+	{ 47, jit_op_vmaddfp },	/* vnmsubfp: -(vA*vC - vB), fused, so an exact zero comes out -0 */
+	{ 44, jit_op_vsldoi },	/* vsldoi (AltiVec PEM, p. 6-136): bytes SH to SH+15 of vA || vB */
+	{ 43, jit_op_vperm },	/* vperm — mask control bytes and map PPC architectural lanes to internal lanes before TBL */
+	{ 42, jit_op_vsel },	/* vsel: BSL mask=vc, true=vb, false=va */
+	{ 32, jit_op_vmhaddshs },
+	{ 33, jit_op_vmhaddshs },
+	{ 34, jit_op_vmladduhm },	/* vmladduhm (p. 6-88): the low half of vA * vB + vC */
+	{ 36, jit_op_vmsum },
+	{ 37, jit_op_vmsum },
+	{ 38, jit_op_vmsum },
+	{ 40, jit_op_vmsum },
+	{ 39, jit_op_vmsum_sat },
+	{ 41, jit_op_vmsum_sat },
+};
+
+/* The tables above, indexed by opcode; 0 where there is no emitter */
+static jit_emit_fn jit_emit_primary[64];
+static jit_emit_fn jit_emit_x31[1024];
+static jit_emit_fn jit_emit_x19[1024];
+static jit_emit_fn jit_emit_vx[2048];
+static jit_emit_fn jit_emit_va[64];
+
+static void jit_ops_fill(jit_emit_fn *by_code, const jit_op_entry *ops, size_t count) {
+	for (size_t i = 0; i < count; i++)
+		by_code[ops[i].code] = ops[i].emit;
+}
+
+#define JIT_OPS_FILL(by_code, ops) jit_ops_fill(by_code, ops, sizeof(ops) / sizeof(ops[0]))
+
+static void jit_ops_init(void) {
+	JIT_OPS_FILL(jit_emit_primary, jit_ops_primary);
+	JIT_OPS_FILL(jit_emit_x31, jit_ops_x31);
+	JIT_OPS_FILL(jit_emit_x19, jit_ops_x19);
+	JIT_OPS_FILL(jit_emit_vx, jit_ops_vx);
+	JIT_OPS_FILL(jit_emit_va, jit_ops_va);
+}
+
+static bool jit_op_x31(uint32_t op, uint32_t pc) {
+	jit_emit_fn emit = jit_emit_x31[PPC_XO(op)];
+	if (!emit) {
+		jit_xo_miss[(op >> 1) & 0x3FF]++;
+		return false;
+	}
+	return emit(op, pc);
+}
+
+static bool jit_op_x19(uint32_t op, uint32_t pc) {
+	jit_emit_fn emit = jit_emit_x19[(op >> 1) & 0x3FF];
+	return emit ? emit(op, pc) : false; /* unknown opcode 19 sub-op: stop compilation */
+}
+
+static bool jit_op_altivec(uint32_t op, uint32_t pc) {
+	jit_emit_fn emit = jit_emit_vx[op & 0x7FF];
+	if (!emit)
+		emit = jit_emit_va[op & 0x3F];
+	return emit ? emit(op, pc) : false;
+}
 
 /* ---- Compile one PPC instruction ---- */
 static bool compile_one(uint32_t op, uint32_t pc) {
 	uint32_t opc = PPC_OPC(op);
-	uint32_t rd, ra, rb;
-	int16_t simm;
-	uint16_t uimm;
-
-	switch (opc) {
-
-	case 14: /* addi / li */
-	{
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		if (ra == 0) {
-			int d = gpr_out(rd, RTMP0);
-			emit_load_imm32(d, (int32_t)simm);          /* li: immediate straight into dest */
-			gpr_out_commit(rd, d);
-		} else {
-			int s = gpr_in(ra, RTMP0);
-			emit_load_imm32(RTMP1, (int32_t)simm);
-			int d = gpr_out(rd, RTMP0);
-			emit32(0x0B000000 | (RTMP1 << 16) | (s << 5) | d); /* ADD Wd,Wn,Wm */
-			gpr_out_commit(rd, d);
-		}
-		return true;
-	}
-
-	case 15: /* addis / lis */
-	{
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		int32_t shifted_simm = (int32_t)((uint32_t)(uint16_t)simm << 16);
-		if (ra == 0) {
-			int d = gpr_out(rd, RTMP0);
-			emit_load_imm32(d, shifted_simm);
-			gpr_out_commit(rd, d);
-		} else {
-			int s = gpr_in(ra, RTMP0);
-			emit_load_imm32(RTMP1, shifted_simm);
-			int d = gpr_out(rd, RTMP0);
-			emit32(0x0B000000 | (RTMP1 << 16) | (s << 5) | d);
-			gpr_out_commit(rd, d);
-		}
-		return true;
-	}
-
-	case 23: /* rlwnm rA,rS,rB,MB,ME (rotate left word then AND mask) */
-	{
-		uint32_t rs = PPC_RS(op);
-		ra = PPC_RA(op);
-		rb = (op >> 11) & 0x1F;
-		uint32_t mb = (op >> 6) & 0x1F;
-		uint32_t me = (op >> 1) & 0x1F;
-		int s = gpr_in(rs, RTMP0);
-		int shc = gpr_in(rb, RTMP1);
-		int d = gpr_out(ra, RTMP0);
-		/* Rotate left by rB: NEG the count into SCRATCH (never the cached rB), then ROR */
-		emit32(0x4B0003E0 | (shc << 16) | RTMP1); /* NEG RTMP1, shc (32-count) */
-		emit32(0x1AC02C00 | (RTMP1 << 16) | (s << 5) | d); /* ROR d, s, RTMP1 */
-		uint32_t mask = 0;
-		if (mb <= me) { for (uint32_t i = mb; i <= me; i++) mask |= (0x80000000U >> i); }
-		else { for (uint32_t i = 0; i <= me; i++) mask |= (0x80000000U >> i);
-		       for (uint32_t i = mb; i <= 31; i++) mask |= (0x80000000U >> i); }
-		if (mask != 0xFFFFFFFF) {
-			emit_load_imm32(RTMP1, (int32_t)mask);
-			emit32(0x0A000000 | (RTMP1 << 16) | (d << 5) | d); /* AND d, d, mask */
-		}
-		gpr_out_commit(ra, d);
-		if (op & 1) lazy_update_cr0(d);
-		return true;
-	}
-
-	case 24: /* ori (and NOP = ori 0,0,0) */
-	{
-		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
-		if (rd == 0 && ra == 0 && uimm == 0) return true; /* NOP */
-		int s = gpr_in(rd, RTMP0);
-		int d = gpr_out(ra, RTMP0);
-		if (uimm) {
-			emit_load_imm32(RTMP1, (int32_t)(uint32_t)uimm);
-			emit32(0x2A000000 | (RTMP1 << 16) | (s << 5) | d); /* ORR */
-		} else if (d != s) {
-			emit32(0x2A0003E0 | (s << 16) | d); /* MOV d, s */
-		}
-		gpr_out_commit(ra, d);
-		return true;
-	}
-
-	case 25: /* oris */
-	{
-		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
-		int s = gpr_in(rd, RTMP0);
-		int d = gpr_out(ra, RTMP0);
-		if (uimm) {
-			emit_load_imm32(RTMP1, (int32_t)((uint32_t)uimm << 16));
-			emit32(0x2A000000 | (RTMP1 << 16) | (s << 5) | d);
-		} else if (d != s) {
-			emit32(0x2A0003E0 | (s << 16) | d); /* MOV d, s */
-		}
-		gpr_out_commit(ra, d);
-		return true;
-	}
-
-	case 26: /* xori rA,rS,UIMM */
-	{
-		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
-		int s = gpr_in(rd, RTMP0);
-		int d = gpr_out(ra, RTMP0);
-		if (uimm) {
-			emit_load_imm32(RTMP1, (int32_t)(uint32_t)uimm);
-			emit32(0x4A000000 | (RTMP1 << 16) | (s << 5) | d); /* EOR */
-		} else if (d != s) {
-			emit32(0x2A0003E0 | (s << 16) | d); /* MOV d, s */
-		}
-		gpr_out_commit(ra, d);
-		return true;
-	}
-
-	case 27: /* xoris rA,rS,UIMM */
-	{
-		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
-		int s = gpr_in(rd, RTMP0);
-		int d = gpr_out(ra, RTMP0);
-		if (uimm) {
-			emit_load_imm32(RTMP1, (int32_t)((uint32_t)uimm << 16));
-			emit32(0x4A000000 | (RTMP1 << 16) | (s << 5) | d);
-		} else if (d != s) {
-			emit32(0x2A0003E0 | (s << 16) | d); /* MOV d, s */
-		}
-		gpr_out_commit(ra, d);
-		return true;
-	}
-
-	case 28: /* andi. */
-	{
-		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
-		int s = gpr_in(rd, RTMP0);
-		int d = gpr_out(ra, RTMP0);
-		emit_load_imm32(RTMP1, (int32_t)(uint32_t)uimm);
-		emit32(0x0A000000 | (RTMP1 << 16) | (s << 5) | d); /* AND */
-		gpr_out_commit(ra, d);
-		lazy_update_cr0(d); /* andi. always updates CR0 */
-		return true;
-	}
-
-	case 29: /* andis. — rA = rS & (UIMM << 16), always updates CR0 */
-	{
-		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
-		int s = gpr_in(rd, RTMP0);
-		int d = gpr_out(ra, RTMP0);
-		emit_load_imm32(RTMP1, (int32_t)((uint32_t)uimm << 16));
-		emit32(0x0A000000 | (RTMP1 << 16) | (s << 5) | d); /* AND */
-		gpr_out_commit(ra, d);
-		lazy_update_cr0(d);
-		return true;
-	}
-
-	case 31: { /* XO-form extended opcodes */
-		uint32_t xo = PPC_XO(op);
-		rd = PPC_RD(op); ra = PPC_RA(op); rb = PPC_RB(op);
-		switch (xo) {
-		case 0: /* cmp (cmpw crD,rA,rB) — signed compare */
-		{
-			uint32_t crd = (op >> 23) & 0x7;
-			lazy_flush_cr0();
-			int s1 = gpr_in(ra, RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			emit32(0x6B000000 | (s2 << 16) | (s1 << 5) | 0x1F); /* SUBS WZR,Wn,Wm */
-			/* Build CR field with CSEL: signed LT/GT/EQ */
-			a64_movz(RTMP0, 0, 0);
-			emit_load_imm32(RTMP1, 8); /* LT */
-			emit32(0x1A800000 | (RTMP0 << 16) | (0xB << 12) | (RTMP1 << 5) | RTMP0); /* CSEL LT */
-			emit_load_imm32(RTMP1, 4); /* GT */
-			emit32(0x1A800000 | (RTMP0 << 16) | (0xC << 12) | (RTMP1 << 5) | RTMP0); /* CSEL GT */
-			emit_load_imm32(RTMP1, 2); /* EQ */
-			emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP1 << 5) | RTMP0); /* CSEL EQ */
-			emit_or_xer_so_into_cr_nibble(RTMP0);
-			uint32_t shift = (7 - crd) * 4;
-			if (shift) { emit_load_imm32(RTMP1, shift); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-			emit_load_imm32(RTMP2, ~(0xF << shift));
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-			emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1);
-			a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
-			return true;
-		}
-		case 266: /* add / add. */
-		case 778: /* addo / addo. */
-		{
-			int s1 = gpr_in(ra, RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(rd, RTMP0);
-			if (xo == 778) {
-				emit32(0x2B000000 | (s2 << 16) | (s1 << 5) | d); /* ADDS */
-				gpr_out_commit(rd, d);
-				emit_write_xer_ov_so_from_overflow();
-			} else {
-				emit32(0x0B000000 | (s2 << 16) | (s1 << 5) | d); /* ADD */
-				gpr_out_commit(rd, d);
-			}
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 40: /* subf (rD = rB - rA) */
-		case 552: /* subfo / subfo. */
-		{
-			int s1 = gpr_in(rb, RTMP0); /* minuend */
-			int s2 = gpr_in(ra, RTMP1); /* subtrahend */
-			int d  = gpr_out(rd, RTMP0);
-			if (xo == 552) {
-				emit32(0x6B000000 | (s2 << 16) | (s1 << 5) | d); /* SUBS */
-				gpr_out_commit(rd, d);
-				emit_write_xer_ov_so_from_overflow();
-			} else {
-				emit32(0x4B000000 | (s2 << 16) | (s1 << 5) | d); /* SUB */
-				gpr_out_commit(rd, d);
-			}
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 28: /* and */
-		{
-			int s1 = gpr_in(PPC_RS(op), RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(ra, RTMP0);
-			emit32(0x0A000000 | (s2 << 16) | (s1 << 5) | d); /* AND */
-			gpr_out_commit(ra, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 444: /* or / or. (also mr) */
-		{
-			int s1 = gpr_in(PPC_RS(op), RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(ra, RTMP0);
-			emit32(0x2A000000 | (s2 << 16) | (s1 << 5) | d); /* ORR */
-			gpr_out_commit(ra, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 316: /* xor */
-		{
-			int s1 = gpr_in(PPC_RS(op), RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(ra, RTMP0);
-			emit32(0x4A000000 | (s2 << 16) | (s1 << 5) | d); /* EOR */
-			gpr_out_commit(ra, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 104: /* neg / neg. */
-		{
-			int s = gpr_in(ra, RTMP0);
-			int d = gpr_out(rd, RTMP0);
-			emit32(0x4B0003E0 | (s << 16) | d); /* NEG d, s = SUB d, WZR, s */
-			gpr_out_commit(rd, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 26: /* cntlzw */
-		{
-			int s = gpr_in(PPC_RS(op), RTMP0);
-			int d = gpr_out(ra, RTMP0);
-			emit32(0x5AC01000 | (s << 5) | d); /* CLZ Wd, Wn */
-			gpr_out_commit(ra, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 922: /* extsh */
-		{
-			int s = gpr_in(PPC_RS(op), RTMP0);
-			int d = gpr_out(ra, RTMP0);
-			emit32(0x13003C00 | (s << 5) | d); /* SXTH Wd, Wn */
-			gpr_out_commit(ra, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 954: /* extsb */
-		{
-			int s = gpr_in(PPC_RS(op), RTMP0);
-			int d = gpr_out(ra, RTMP0);
-			emit32(0x13001C00 | (s << 5) | d); /* SXTB Wd, Wn */
-			gpr_out_commit(ra, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 747: /* mullwo / mullwo. (OE bit set) */
-			emit_load_gpr(RTMP0, ra);
-			emit_load_gpr(RTMP1, rb);
-			/* SMULL Xprod,Wra,Wrb; overflow if sign_extend(low32) != product. */
-			emit32(0x9B200000 | (RTMP1 << 16) | (31 << 10) | (RTMP0 << 5) | RTMP3); /* SMULL */
-			emit_store_gpr(RTMP3, rd);
-			emit32(0x93407C00 | (RTMP3 << 5) | RTMP4); /* SXTW Xtmp,Wprod */
-			emit32(0xEB00001F | (RTMP3 << 16) | (RTMP4 << 5)); /* CMP Xtmp,Xprod */
-			emit32(0x1A9F07E0 | RTMP2); /* CSET Wov,NE */
-			emit_write_xer_ov_so_from_reg(RTMP2);
-			if (op & 1) lazy_update_cr0(RTMP3);
-			return true;
-		case 235: /* mullw */
-			emit_load_gpr(RTMP0, ra);
-			emit_load_gpr(RTMP1, rb);
-			emit32(0x1B007C00 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* MUL Wd,Wn,Wm */
-			emit_store_gpr(RTMP0, rd);
-			if (op & 1) lazy_update_cr0(RTMP0);
-			return true;
-		case 491: /* divw */
-			/* Match the interpreter on the architecturally-undefined cases
-			 * (divisor==0, or dividend==INT_MIN && divisor==-1): a real PPC fills the
-			 * result with the dividend's sign bit (dividend>>31). Plain AArch64 SDIV
-			 * instead yields 0 / INT_MIN there, so select the sign-fill explicitly.
-			 * Same predicate/result as divwo below, without the OV write. */
-			emit_load_gpr(RTMP0, ra);
-			emit_load_gpr(RTMP1, rb);
-			emit_cmp_w_imm(RTMP1, 0);
-			emit32(0x1A9F17E0 | RTMP2); /* CSET RTMP2, EQ (divisor==0) */
-			emit_load_imm32(RTMP3, (int32_t)0x80000000u);
-			emit32(0x6B000000 | (RTMP3 << 16) | (RTMP0 << 5) | 31); /* CMP dividend, INT_MIN */
-			emit32(0x1A9F17E0 | RTMP3); /* CSET RTMP3, EQ */
-			emit_load_imm32(RTMP4, -1);
-			emit32(0x6B000000 | (RTMP4 << 16) | (RTMP1 << 5) | 31); /* CMP divisor, -1 */
-			emit32(0x1A9F17E0 | RTMP4); /* CSET RTMP4, EQ */
-			emit32(0x0A000000 | (RTMP4 << 16) | (RTMP3 << 5) | RTMP3); /* AND (INT_MIN && -1) */
-			emit32(0x2A000000 | (RTMP3 << 16) | (RTMP2 << 5) | RTMP2); /* OR -> special predicate RTMP2 */
-			emit32(0x1AC00C00 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP3); /* SDIV RTMP3 = a/b */
-			emit_load_gpr(RTMP4, ra);
-			emit32(0x131F7C00 | (RTMP4 << 5) | RTMP4); /* RTMP4 = (int32)dividend >> 31 (ASR #31) */
-			emit_cmp_w_imm(RTMP2, 0);
-			emit32(0x1A800000 | (RTMP3 << 16) | (0x1 << 12) | (RTMP4 << 5) | RTMP0); /* CSEL RTMP0 = NE ? signfill : sdiv */
-			emit_store_gpr(RTMP0, rd);
-			if (op & 1) lazy_update_cr0(RTMP0);
-			return true;
-		case 1003: /* divwo / divwo. */
-			emit_load_gpr(RTMP0, ra); /* dividend */
-			emit_load_gpr(RTMP1, rb); /* divisor */
-			/* overflow = divisor==0 || (dividend==INT_MIN && divisor==-1) */
-			emit_cmp_w_imm(RTMP1, 0);
-			emit32(0x1A9F17E0 | RTMP2); /* CSET RTMP2, EQ */
-			emit_load_imm32(RTMP3, (int32_t)0x80000000u);
-			emit32(0x6B000000 | (RTMP3 << 16) | (RTMP0 << 5) | 31); /* CMP dividend,INT_MIN */
-			emit32(0x1A9F17E0 | RTMP3); /* CSET RTMP3, EQ */
-			emit_load_imm32(RTMP4, -1);
-			emit32(0x6B000000 | (RTMP4 << 16) | (RTMP1 << 5) | 31); /* CMP divisor,-1 */
-			emit32(0x1A9F17E0 | RTMP4); /* CSET RTMP4, EQ */
-			emit32(0x0A000000 | (RTMP4 << 16) | (RTMP3 << 5) | RTMP3); /* AND min && -1 */
-			emit32(0x2A000000 | (RTMP3 << 16) | (RTMP2 << 5) | RTMP2); /* OR overflow */
-			emit32(0x1AC00C00 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP3); /* normal SDIV */
-			emit_load_gpr(RTMP4, ra);
-			emit32(0x131F7C00 | (RTMP4 << 5) | RTMP4); /* special result = dividend >> 31 */
-			emit_cmp_w_imm(RTMP2, 0);
-			emit32(0x1A800000 | (RTMP3 << 16) | (0x1 << 12) | (RTMP4 << 5) | RTMP0); /* CSEL special:normal, NE */
-			emit_store_gpr(RTMP0, rd);
-			emit_write_xer_ov_so_from_reg(RTMP2);
-			if (op & 1) lazy_update_cr0(RTMP0);
-			return true;
-		case 19: /* mfcr rD */
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-			emit_store_gpr(RTMP0, rd);
-			return true;
-		case 144: /* mtcrf CRM,rS */
-		{
-			uint32_t crm = (op >> 12) & 0xFF;
-			lazy_flush_cr0();
-			emit_load_gpr(RTMP0, PPC_RS(op));
-			if (crm == 0xFF) {
-				/* Move entire CR */
-				a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
-			} else {
-				/* Selective CR field update */
-				uint32_t mask = 0;
-				for (int i = 0; i < 8; i++)
-					if (crm & (0x80 >> i)) mask |= (0xF0000000U >> (i * 4));
-				lazy_flush_cr0();
-				a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-				emit_load_imm32(RTMP2, (int32_t)~mask);
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND clear */
-				emit_load_imm32(RTMP2, (int32_t)mask);
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* AND source */
-				emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1); /* ORR */
-				a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
-			}
-			return true;
-		}
-		case 339: /* mfspr */
-		{
-			uint32_t spr = ((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0);
-			if (spr == 8) { /* LR */
-				a64_ldr_w_imm(RTMP0, RSTATE, PPCR_LR);
-				emit_store_gpr(RTMP0, rd);
-				return true;
-			}
-			if (spr == 9) { /* CTR */
-				a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
-				emit_store_gpr(RTMP0, rd);
-				return true;
-			}
-			if (spr == 1) { /* XER — pack {so,ov,ca,byte_count} into PPC format */
-				emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP0); /* LDRB so */
-				emit_load_imm32(RTMP1, 31);
-				emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSL #31 */
-				emit32(0x39400000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1); /* LDRB ov */
-				emit32(0x2A01781E | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR Wd, Wd, Wm LSL #30... */
-				/* Actually: build it step by step */
-				a64_movz(RTMP0, 0, 0);
-				emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1);
-				emit_load_imm32(RTMP2, 31); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-				emit32(0x39400000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1);
-				emit_load_imm32(RTMP2, 30); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-				emit32(0x39400000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1);
-				emit_load_imm32(RTMP2, 29); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-				emit32(0x39400000 | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP1);
-				emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-				emit_store_gpr(RTMP0, rd);
-				return true;
-			}
-			if (spr == 25) { /* SDR1 — SheepShaver interpreter returns a sentinel */
-				emit_load_imm32(RTMP0, (int32_t)0xdead001fU);
-				emit_store_gpr(RTMP0, rd);
-				return true;
-			}
-			if (spr == 256) { /* VRSAVE */
-				a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VRSAVE);
-				emit_store_gpr(RTMP0, rd);
-				return true;
-			}
-			if (spr == 287) { /* PVR — must match interpreter's PVR value */
-				extern uint32_t PVR;
-				emit_load_imm32(RTMP0, (int32_t)PVR);
-				emit_store_gpr(RTMP0, rd);
-				return true;
-			}
-			/* SheepShaver interpreter returns zero for unsupported SPR reads. */
-			a64_movz(RTMP0, 0, 0);
-			emit_store_gpr(RTMP0, rd);
-			return true;
-		}
-		case 467: /* mtspr */
-		{
-			uint32_t spr = ((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0);
-			if (spr == 8) { /* LR */
-				emit_load_gpr(RTMP0, PPC_RS(op));
-				a64_str_w_imm(RTMP0, RSTATE, PPCR_LR);
-				return true;
-			}
-			if (spr == 9) { /* CTR */
-				emit_load_gpr(RTMP0, PPC_RS(op));
-				a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
-				return true;
-			}
-			if (spr == 256) { /* VRSAVE */
-				emit_load_gpr(RTMP0, PPC_RS(op));
-				a64_str_w_imm(RTMP0, RSTATE, PPCR_VRSAVE);
-				return true;
-			}
-			if (spr == 1) { /* XER — unpack PPC format into {so,ov,ca,byte_count} */
-				emit_load_gpr(RTMP0, PPC_RS(op));
-				/* SO = bit 31 */
-				a64_mov_reg(RTMP1, RTMP0);
-				emit_load_imm32(RTMP2, 31); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x39000000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1);
-				/* OV = bit 30 */
-				a64_mov_reg(RTMP1, RTMP0);
-				emit_load_imm32(RTMP2, 30); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				emit32(0x39000000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1);
-				/* CA = bit 29 */
-				a64_mov_reg(RTMP1, RTMP0);
-				emit_load_imm32(RTMP2, 29); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1);
-				/* byte_count = bits 6:0 */
-				a64_mov_reg(RTMP1, RTMP0);
-				emit_load_imm32(RTMP2, 0x7F); emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x39000000 | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP1);
-				return true;
-			}
-			/* SheepShaver interpreter ignores unsupported SPR writes. */
-			return true;
-		}
-		case 824: /* srawi rA,rS,SH (arithmetic shift right immediate, set CA) */
-		{
-			uint32_t sh = (op >> 11) & 0x1F;
-			uint32_t rs = PPC_RS(op);
-			emit_load_gpr(RTMP0, rs);
-			if (sh == 0) {
-				emit_store_gpr(RTMP0, ra);
-				emit_set_xer_ca(0);
-			} else {
-				/* CA = (rS < 0) && ((rS & ((1<<sh)-1)) != 0) */
-				/* Save original for CA computation */
-				a64_mov_reg(RTMP1, RTMP0); /* RTMP1 = original rS */
-				/* ASR Wd, Wn, #sh = SBFM Wd,Wn,#sh,#31 */
-				emit32(0x13000000 | (sh << 16) | (0x1F << 10) | (RTMP0 << 5) | RTMP0);
-				emit_store_gpr(RTMP0, ra);
-				/* Compute CA: test if source negative AND shifted-out bits nonzero */
-				/* RTMP1 = original rS. Mask = (1<<sh)-1 */
-				uint32_t mask = (1u << sh) - 1;
-				emit_load_imm32(RTMP2, (int32_t)mask);
-				emit32(0x6A000000 | (RTMP2 << 16) | (RTMP1 << 5) | 0x1F); /* TST Wn, mask (= ANDS WZR) */
-				/* If Z=0 (bits nonzero) and rS < 0: CA=1 */
-				/* Use: shifted_out_nonzero = (TST result != 0) = !Z */
-				/* negative = (rS >> 31) */
-				/* CA = shifted_out_nonzero & negative */
-				a64_movz(RTMP0, 0, 0);
-				emit_load_imm32(RTMP2, 1);
-				/* CSEL RTMP0, 1, 0, NE (if shifted-out bits nonzero) */
-				emit32(0x1A800000 | (RTMP0 << 16) | (0x1 << 12) | (RTMP2 << 5) | RTMP0);
-				/* AND with sign bit of original */
-				emit32(0x13010000 | (31 << 10) | (RTMP1 << 5) | RTMP1 | (31 << 16)); /* UBFX Wd, Wn, #31, #1 */
-				emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND */
-				/* RTMP0 = CA value (0 or 1). Write to XER.CA byte */
-				emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0); /* STRB */
-			}
-			if (op & 1) { emit_load_gpr(RTMP0, ra); lazy_update_cr0(RTMP0); }
-			return true;
-		}
-		case 24: /* slw rA,rS,rB (shift left word) */
-		{
-			emit_load_gpr(RTMP0, PPC_RS(op));
-			emit_load_gpr(RTMP1, rb);
-			/* PPC slw uses a 6-bit shift amount (rB&0x3f); shift>=32 yields 0. ARM 32-bit
-			 * LSL masks to 5 bits (wrong for 32..63). Use a 64-bit shift of the zero-
-			 * extended operand: shifts of 32..63 push all bits out of the low word -> 0. */
-			emit32(0x9AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSLV Xd,Xn,Xm (64-bit) */
-			emit_store_gpr(RTMP0, ra);
-			if (op & 1) lazy_update_cr0(RTMP0); /* slw. updates CR0 (32-bit result; materialize uses CMP Wn) */
-			return true;
-		}
-		case 536: /* srw rA,rS,rB (shift right word) */
-		{
-			emit_load_gpr(RTMP0, PPC_RS(op));
-			emit_load_gpr(RTMP1, rb);
-			/* PPC srw: 6-bit shift amount; shift>=32 yields 0. emit_load_gpr zero-extends
-			 * rS into the full X reg, so a 64-bit LSR of 32..63 produces 0 in the low word. */
-			emit32(0x9AC02400 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSRV Xd,Xn,Xm (64-bit) */
-			emit_store_gpr(RTMP0, ra);
-			if (op & 1) lazy_update_cr0(RTMP0); /* srw. updates CR0 */
-			return true;
-		}
-		case 792: /* sraw rA,rS,rB (arithmetic shift right, set CA) */
-		{
-			uint32_t rs = PPC_RS(op);
-			emit_load_gpr(RTMP0, rs);
-			emit_load_gpr(RTMP1, rb);
-			/* PPC sraw uses a 6-bit shift (rB&0x3f); shift>=32 -> result = full sign-extend.
-			 * 32-bit ARM ASR masks the amount to 5 bits (wrong for 32..63, e.g. returning
-			 * 0xFFFFFFFF mis-shifted). Sign-extend rS to 64-bit and arithmetic-shift in 64-bit:
-			 * 32..63 then naturally yields all-sign in the low word. */
-			emit32(0x93407C00 | (RTMP0 << 5) | RTMP0); /* SXTW Xd,Wn: sign-extend rS to 64-bit */
-			a64_mov_reg(RTMP2, RTMP0); /* RTMP2 = sign-extended rS (for CA) */
-			emit32(0x9AC02800 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ASRV Xd,Xn,Xm (64-bit) */
-			emit_store_gpr(RTMP0, ra); /* low 32 bits = result */
-			/* CA = (rS<0) && (any 1-bit shifted out) = sign(rS) && ((result<<sh) != sext(rS)),
-			 * reconstructed+compared in 64-bit so shift>=32 is handled correctly. */
-			emit32(0x9AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSLV Xd,result,sh (64-bit) */
-			emit32(0xEB000000 | (RTMP2 << 16) | (RTMP0 << 5) | 0x1F); /* CMP Xn(recon),Xm(sext rS) (64-bit) */
-			a64_movz(RTMP0, 0, 0);
-			emit_load_imm32(RTMP1, 1);
-			emit32(0x1A800000 | (RTMP0 << 16) | (0x1 << 12) | (RTMP1 << 5) | RTMP0); /* CSEL RTMP0 = NE ? 1 : 0 */
-			emit32(0x53010000 | (RTMP2 << 5) | RTMP2 | (31 << 10) | (31 << 16)); /* UBFX RTMP2,RTMP2,#31,#1 (sign bit) */
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* AND: CA &= sign(rS) */
-			emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0); /* STRB CA */
-			if (op & 1) { emit_load_gpr(RTMP0, ra); lazy_update_cr0(RTMP0); }
-			return true;
-		}
-
-		case 32: /* cmpl (cmplw crD,rA,rB) */
-		{
-			uint32_t crd = (op >> 23) & 0x7;
-			lazy_flush_cr0();
-			int s1 = gpr_in(ra, RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			emit32(0x6B000000 | (s2 << 16) | (s1 << 5) | 0x1F);
-			a64_movz(RTMP2, 0, 0);
-			emit_load_imm32(RTMP0, 8);
-			emit32(0x1A800000 | (RTMP2 << 16) | (0x3 << 12) | (RTMP0 << 5) | RTMP2); /* CC=LT */
-			emit_load_imm32(RTMP0, 4);
-			emit32(0x1A800000 | (RTMP2 << 16) | (0x8 << 12) | (RTMP0 << 5) | RTMP2); /* HI=GT */
-			emit_load_imm32(RTMP0, 2);
-			emit32(0x1A800000 | (RTMP2 << 16) | (0x0 << 12) | (RTMP0 << 5) | RTMP2); /* EQ */
-			/* OR in XER[SO] as bit 0 */
-			emit_or_xer_so_into_cr_nibble(RTMP2);
-			uint32_t shift = (7 - crd) * 4;
-			if (shift) { emit_load_imm32(RTMP0, shift); emit32(0x1AC02000 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2); }
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-			emit_load_imm32(RTMP1, ~(0xF << shift));
-			emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-			emit32(0x2A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
-			return true;
-		}
-
-		case 23: /* lwzx rD,rA,rB */
-			/* Inline where the regions are mapped one to one, else the
-			 * helper, as lwzux and the other indexed forms. A pending CR0
-			 * stays pending: it is kept in x19, which the helper keeps. */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
-			emit_store_gpr(RTMP1, rd);
-			return true;
-
-		case 103: /* lvx vD,rA,rB */
-		case 359: /* lvxl: as lvx; the LRU hint means nothing here */
-			emit_vec_ldst(op, false);
-			return true;
-		case 231: /* stvx vS,rA,rB */
-		case 487: /* stvxl */
-			emit_vec_ldst(op, true);
-			return true;
-		case 7: /* lvebx vD,rA,rB */
-		case 39: /* lvehx */
-		case 71: /* lvewx */
-			emit_vec_elem_ldst(op, xo == 7 ? 1 : xo == 39 ? 2 : 4, false);
-			return true;
-		case 135: /* stvebx vS,rA,rB */
-		case 167: /* stvehx */
-		case 199: /* stvewx */
-			emit_vec_elem_ldst(op, xo == 135 ? 1 : xo == 167 ? 2 : 4, true);
-			return true;
-		case 6: /* lvsl vD,rA,rB */
-		case 38: /* lvsr */
-			emit_vec_lvs(op, xo == 6);
-			return true;
-
-		case 151: /* stwx rS,rA,rB */
-			emit_load_gpr(RTMP1, PPC_RS(op));
-			emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
-			return true;
-
-		case 8: /* subfc rD,rA,rB (rD = rB - rA, set CA) */
-		case 520: /* subfco / subfco. */
-		{
-			int s1 = gpr_in(rb, RTMP0); /* minuend */
-			int s2 = gpr_in(ra, RTMP1); /* subtrahend */
-			int d  = gpr_out(rd, RTMP0);
-			emit32(0x6B000000 | (s2 << 16) | (s1 << 5) | d); /* SUBS */
-			gpr_out_commit(rd, d);
-			emit_write_xer_ca_from_carry();
-			if (xo == 520) emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 136: /* subfe rD,rA,rB (rD = ~rA + rB + CA) */
-		case 648: /* subfeo / subfeo. */
-		{
-			int s_ra = gpr_in(ra, RTMP0);
-			int s_rb = gpr_in(rb, RTMP1);
-			int d    = gpr_out(rd, RTMP0);
-			int inv  = (d == s_rb) ? RTMP4 : d; /* preserve rB if rd==rb */
-			emit32(0x2A2003E0 | (s_ra << 16) | inv); /* MVN (NOT rA) */
-			emit_read_xer_ca(RTMP2);
-			emit32(0x7100001F | (1 << 10) | (RTMP2 << 5)); /* CMP Wca,#1: ARM C = XER.CA */
-			emit32(0x3A000000 | (s_rb << 16) | (inv << 5) | d); /* ADCS ~rA+rB+CA */
-			gpr_out_commit(rd, d);
-			emit_write_xer_ca_from_carry();
-			if (xo == 648) emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 10: /* addc rD,rA,rB (set CA) */
-		case 522: /* addco / addco. */
-		{
-			int s1 = gpr_in(ra, RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(rd, RTMP0);
-			emit32(0x2B000000 | (s2 << 16) | (s1 << 5) | d); /* ADDS */
-			gpr_out_commit(rd, d);
-			emit_write_xer_ca_from_carry();
-			if (xo == 522) emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 138: /* adde rD,rA,rB (rD = rA + rB + CA) */
-		case 650: /* addeo / addeo. */
-		{
-			int s1 = gpr_in(ra, RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(rd, RTMP0);
-			emit_read_xer_ca(RTMP2);
-			emit32(0x7100001F | (1 << 10) | (RTMP2 << 5)); /* CMP Wca,#1: ARM C = XER.CA */
-			emit32(0x3A000000 | (s2 << 16) | (s1 << 5) | d); /* ADCS rA+rB+CA */
-			gpr_out_commit(rd, d);
-			emit_write_xer_ca_from_carry();
-			if (xo == 650) emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 234: /* addme rD,rA (rD = rA + CA - 1, set CA) */
-		{
-			/* rA + 0xFFFFFFFF + CA. Mirror adde: preset ARM C = XER.CA, then a SINGLE
-			 * ADCS so the carry is counted exactly once (the old ADDS+ADCS chain
-			 * double-counted the first add's carry -> wrong result and wrong CA). */
-			int s = gpr_in(ra, RTMP0);
-			int d = gpr_out(rd, RTMP0);
-			emit_load_imm32(RTMP1, -1); /* 0xFFFFFFFF */
-			emit_read_xer_ca(RTMP2);
-			emit32(0x7100001F | (1 << 10) | (RTMP2 << 5)); /* CMP Wca,#1: ARM C = XER.CA */
-			emit32(0x3A000000 | (RTMP1 << 16) | (s << 5) | d); /* ADCS Wd = rA + 0xFFFFFFFF + CA */
-			gpr_out_commit(rd, d);
-			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 202: /* addze rD,rA (rD = rA + CA, set CA) */
-		{
-			int s = gpr_in(ra, RTMP0);
-			int d = gpr_out(rd, RTMP0);
-			emit_read_xer_ca(RTMP1); /* RTMP1 = CA (0 or 1) */
-			emit32(0x2B000000 | (RTMP1 << 16) | (s << 5) | d); /* ADDS Wd, rA, CA */
-			gpr_out_commit(rd, d);
-			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 232: /* subfme rD,rA (rD = ~rA + CA - 1, set CA) */
-		{
-			/* ~rA + 0xFFFFFFFF + CA. Same single-ADCS pattern as addme. */
-			int s = gpr_in(ra, RTMP0);
-			int d = gpr_out(rd, RTMP0);
-			emit32(0x2A2003E0 | (s << 16) | d); /* MVN Wd, Wn = ~rA */
-			emit_load_imm32(RTMP1, -1); /* 0xFFFFFFFF */
-			emit_read_xer_ca(RTMP2);
-			emit32(0x7100001F | (1 << 10) | (RTMP2 << 5)); /* CMP Wca,#1: ARM C = XER.CA */
-			emit32(0x3A000000 | (RTMP1 << 16) | (d << 5) | d); /* ADCS Wd = ~rA + 0xFFFFFFFF + CA */
-			gpr_out_commit(rd, d);
-			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 200: /* subfze rD,rA (rD = ~rA + CA, set CA) */
-		{
-			int s = gpr_in(ra, RTMP0);
-			int d = gpr_out(rd, RTMP0);
-			emit32(0x2A2003E0 | (s << 16) | d); /* MVN = ~rA */
-			emit_read_xer_ca(RTMP1);
-			emit32(0x2B000000 | (RTMP1 << 16) | (d << 5) | d); /* ADDS Wd, ~rA, CA */
-			gpr_out_commit(rd, d);
-			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 476: /* nand rA,rS,rB  (rA = ~(rS & rB)) */
-		{
-			int s1 = gpr_in(PPC_RS(op), RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(ra, RTMP0);
-			emit32(0x0A000000 | (s2 << 16) | (s1 << 5) | d); /* AND d = rS & rB */
-			emit32(0x2A2003E0 | (d << 16) | d); /* MVN d = ~(rS & rB) */
-			gpr_out_commit(ra, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 124: /* nor rA,rS,rB */
-		{
-			int s1 = gpr_in(PPC_RS(op), RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(ra, RTMP0);
-			emit32(0x2A000000 | (s2 << 16) | (s1 << 5) | d); /* ORR */
-			emit32(0x2A2003E0 | (d << 16) | d); /* MVN */
-			gpr_out_commit(ra, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 284: /* eqv rA,rS,rB (XNOR) */
-		{
-			int s1 = gpr_in(PPC_RS(op), RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(ra, RTMP0);
-			emit32(0x4A000000 | (s2 << 16) | (s1 << 5) | d); /* EOR */
-			emit32(0x2A2003E0 | (d << 16) | d); /* MVN */
-			gpr_out_commit(ra, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 60: /* andc rA,rS,rB */
-		{
-			int s1 = gpr_in(PPC_RS(op), RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(ra, RTMP0);
-			emit32(0x0A200000 | (s2 << 16) | (s1 << 5) | d); /* BIC d = rS & ~rB */
-			gpr_out_commit(ra, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 412: /* orc rA,rS,rB */
-		{
-			int s1 = gpr_in(PPC_RS(op), RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(ra, RTMP0);
-			emit32(0x2A200000 | (s2 << 16) | (s1 << 5) | d); /* ORN d = rS | ~rB */
-			gpr_out_commit(ra, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 459: /* divwu rD,rA,rB (unsigned divide) */
-		case 971: /* divwuo / divwuo. */
-		{
-			int s1 = gpr_in(ra, RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(rd, RTMP0);
-			/* The ARM64 UDIV result for divisor zero is architecturally zero; PPC
-			 * leaves the result undefined for divide overflow, so only XER.OV/SO
-			 * need to be made architecturally visible for the OE form. */
-			emit_cmp_w_imm(s2, 0);
-			emit32(0x1A9F17E0 | RTMP2); /* CSET RTMP2, EQ (divisor zero) */
-			emit32(0x1AC00800 | (s2 << 16) | (s1 << 5) | d); /* UDIV Wd,Wn,Wm */
-			gpr_out_commit(rd, d);
-			if (xo == 971) emit_write_xer_ov_so_from_reg(RTMP2);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 75: /* mulhw rD,rA,rB (high word of signed multiply) */
-		{
-			int s1 = gpr_in(ra, RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(rd, RTMP0);
-			/* SMULL Xd, Wn, Wm then LSR Xd, Xd, #32 (sign already encoded in 64-bit product) */
-			emit32(0x9B207C00 | (s2 << 16) | (s1 << 5) | d); /* SMULL */
-			emit32(0xD360FC00 | (d << 5) | d); /* LSR Xd, Xn, #32 */
-			gpr_out_commit(rd, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 11: /* mulhwu rD,rA,rB (high word of unsigned multiply) */
-		{
-			int s1 = gpr_in(ra, RTMP0);
-			int s2 = gpr_in(rb, RTMP1);
-			int d  = gpr_out(rd, RTMP0);
-			emit32(0x9BA07C00 | (s2 << 16) | (s1 << 5) | d); /* UMULL */
-			emit32(0xD360FC00 | (d << 5) | d); /* LSR Xd, Xn, #32 */
-			gpr_out_commit(rd, d);
-			if (op & 1) lazy_update_cr0(d);
-			return true;
-		}
-		case 87: /* lbzx rD,rA,rB */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
-			emit_store_gpr(RTMP1, rd);
-			return true;
-		case 215: /* stbx rS,rA,rB */
-			emit_load_gpr(RTMP1, PPC_RS(op));
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
-			return true;
-		case 279: /* lhzx rD,rA,rB */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
-			emit_store_gpr(RTMP1, rd);
-			return true;
-		case 407: /* sthx rS,rA,rB */
-			emit_load_gpr(RTMP1, PPC_RS(op));
-			emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1); /* REV16 */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
-			return true;
-		case 343: /* lhax rD,rA,rB (load halfword algebraic indexed) */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
-			emit_store_gpr(RTMP1, rd);
-			return true;
-		case 371: /* mftb/mftbu rD — move from time base */
-		{
-			uint32_t tbr = ((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0);
-			if (tbr != 268 && tbr != 269) return false;
-			/* Match interpreter get_tb_ticks(): GuestTimebase(), ticks of TimebaseSpeed since start.
-			 * Raw CNTVCT_EL0 has host-specific frequency/epoch and diverges from the
-			 * emulated PPC timebase. TBR 268 is TBL (low 32), TBR 269 is TBU (high 32). */
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_get_tb_ticks);
-			emit_blr(RTMP4); /* BLR x4 -> X0 ticks */
-			if (tbr == 269)
-				emit32(0xD360FC00 | (RTMP0 << 5) | RTMP0); /* LSR Xd,Xn,#32 */
-			emit_store_gpr(RTMP0, rd);
-			return true;
-		}
-
-		case 119: /* lbzux rD,rA,rB */
-			/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
-			emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
-			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_mov_reg(A64_FP, RTMP0); /* preserve EA across helper; x29 is callee-saved */
-			emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
-			emit_store_gpr(A64_FP, ra); /* update rA after memory access */
-			emit_store_gpr(RTMP1, rd);
-			return true;
-		case 247: /* stbux rS,rA,rB */
-			emit_load_gpr(RTMP1, PPC_RS(op));
-			emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
-			emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_mov_reg(A64_FP, RTMP0);
-			emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
-			emit_store_gpr(A64_FP, ra); /* update rA after memory access */
-			return true;
-		case 311: /* lhzux rD,rA,rB */
-			/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
-			emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
-			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_mov_reg(A64_FP, RTMP0);
-			emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
-			emit_store_gpr(A64_FP, ra); /* update rA after memory access */
-			emit_store_gpr(RTMP1, rd);
-			return true;
-		case 439: /* sthux rS,rA,rB */
-			emit_load_gpr(RTMP1, PPC_RS(op));
-			emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1);
-			emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
-			emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_mov_reg(A64_FP, RTMP0);
-			emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
-			emit_store_gpr(A64_FP, ra); /* update rA after memory access */
-			return true;
-		case 375: /* lhaux rD,rA,rB */
-			/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
-			emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
-			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_mov_reg(A64_FP, RTMP0);
-			emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
-			emit_store_gpr(A64_FP, ra); /* update rA after memory access */
-			emit_store_gpr(RTMP1, rd);
-			return true;
-		case 55: /* lwzux rD,rA,rB */
-			/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
-			emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
-			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_mov_reg(A64_FP, RTMP0);
-			emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
-			emit_store_gpr(A64_FP, ra); /* update rA after memory access */
-			emit_store_gpr(RTMP1, rd);
-			return true;
-		case 183: /* stwux rS,rA,rB */
-			emit_load_gpr(RTMP1, PPC_RS(op));
-			emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1);
-			emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
-			emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_mov_reg(A64_FP, RTMP0);
-			emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
-			emit_store_gpr(A64_FP, ra); /* update rA after memory access */
-			return true;
-		case 790: /* lhbrx rD,rA,rB */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_load_gpr(RTMP1, rd);
-			emit_load_imm32(RTMP2, 2);
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_load_reversed);
-			emit_blr(RTMP4);
-			emit_store_gpr(RTMP0, rd);
-			return true;
-		case 918: /* sthbrx rS,rA,rB */
-			emit_load_gpr(RTMP1, PPC_RS(op));
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_load_imm32(RTMP2, 2);
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_store_reversed);
-			emit_blr(RTMP4);
-			return true;
-		case 534: /* lwbrx rD,rA,rB */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_load_gpr(RTMP1, rd);
-			emit_load_imm32(RTMP2, 4);
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_load_reversed);
-			emit_blr(RTMP4);
-			emit_store_gpr(RTMP0, rd);
-			return true;
-		case 662: /* stwbrx rS,rA,rB */
-			emit_load_gpr(RTMP1, PPC_RS(op));
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_load_imm32(RTMP2, 4);
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_store_reversed);
-			emit_blr(RTMP4);
-			return true;
-
-		case 535: /* lfsx frD,rA,rB */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_fp_load(RTMP0, rd, false);
-			return true;
-		case 567: /* lfsux frD,rA,rB */
-			emit_load_ea_base(ra); emit_load_gpr(RTMP1, rb);
-			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_mov_reg(A64_FP, RTMP0);
-			emit_fp_load(RTMP0, rd, false);
-			emit_store_gpr(A64_FP, ra);
-			return true;
-		case 599: /* lfdx frD,rA,rB */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_fp_load(RTMP0, rd, true);
-			return true;
-		case 631: /* lfdux frD,rA,rB */
-			emit_load_ea_base(ra); emit_load_gpr(RTMP1, rb);
-			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_mov_reg(A64_FP, RTMP0);
-			emit_fp_load(RTMP0, rd, true);
-			emit_store_gpr(A64_FP, ra);
-			return true;
-		case 663: /* stfsx frS,rA,rB */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_fp_store(RTMP0, PPC_RS(op), false);
-			return true;
-		case 695: /* stfsux frS,rA,rB */
-			emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
-			emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_mov_reg(A64_FP, RTMP0);
-			emit_fp_store(RTMP0, PPC_RS(op), false);
-			emit_store_gpr(A64_FP, ra);
-			return true;
-		case 727: /* stfdx frS,rA,rB */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-			emit_fp_store(RTMP0, PPC_RS(op), true);
-			return true;
-		case 759: /* stfdux frS,rA,rB */
-			emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
-			emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-			a64_mov_reg(A64_FP, RTMP0);
-			emit_fp_store(RTMP0, PPC_RS(op), true);
-			emit_store_gpr(A64_FP, ra);
-			return true;
-		case 1014: /* dcbz rA,rB — zero cache line (32 bytes) */
-		{
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			/* Use the same memory-layer primitive as the interpreter instead of raw host stores. */
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_dcbz);
-			emit_blr(RTMP4); /* BLR dcbz(ea=w0) */
-			return true;
-		}
-
-		/* Cache management — mostly NOPs (no emulated data-cache hierarchy). */
-		case 54:   /* dcbst — data cache block store */
-		case 86:   /* dcbf  — data cache block flush */
-		case 246:  /* dcbt  — data cache block touch (prefetch hint) */
-		case 278:  /* dcbtst — data cache block touch for store */
-			return true;
-		case 982:  /* icbi rA,rB — instruction cache block invalidate */
-			lazy_flush_cr0();
-			ra_flush_all();
-			/* Compute EA = (rA?GPR[rA]:0) + GPR[rB] into w0 and hand the
-			 * line to the helper. It adds the line to the pending run, or
-			 * invalidates the run first when the line does not follow on;
-			 * that may drop this block, so the block ends here. */
-			emit_load_gpr(RTMP0, PPC_RB(op));
-			if (PPC_RA(op) != 0) {
-				emit_load_gpr(RTMP1, PPC_RA(op));
-				emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ADD W0,W0,W1 */
-			}
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_icbi);
-			emit_blr(RTMP4); /* BLR icbi(ea=w0) */
-			emit_load_imm32(RTMP0, (int32_t)(pc + 4));
-			a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
-			jit_exit_tag = JIT_EXIT_ICBI;
-			emit_return_to_dispatch();
-			return true;
-
-		/* Memory barriers — NOPs (single-threaded emulator) */
-		case 598:  /* sync  — synchronize */
-		case 854:  /* eieio — enforce in-order execution of I/O */
-			return true;
-		case 512: /* mcrxr crD — move XER[SO,OV,CA] to CR field, clear XER flags */
-		{
-			uint32_t crd_f = (op >> 23) & 0x7;
-			lazy_flush_cr0();
-			/* Build nibble: bit3=SO, bit2=OV, bit1=CA, bit0=0 */
-			emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP0); /* LDRB so */
-			emit_load_imm32(RTMP1, 3); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSL #3 */
-			emit32(0x39400000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1); /* LDRB ov */
-			emit_load_imm32(RTMP2, 2); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL #2 */
-			emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* OR */
-			emit32(0x39400000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1); /* LDRB ca */
-			emit_load_imm32(RTMP2, 1); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL #1 */
-			emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* OR */
-			/* RTMP0 = {SO,OV,CA,0} nibble. Insert into CR field */
-			uint32_t dst_sh = (7 - crd_f) * 4;
-			if (dst_sh) { emit_load_imm32(RTMP1, dst_sh); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-			emit_load_imm32(RTMP2, ~(0xFU << dst_sh));
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-			emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1);
-			a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
-			/* Clear XER SO/OV/CA */
-			a64_movz(RTMP0, 0, 0);
-			emit32(0x39000000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP0);
-			emit32(0x39000000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP0);
-			emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0);
-			return true;
-		}
-		case 20: /* lwarx rD,rA,rB — load word and reserve */
-			/* CR0 first: emit_materialize_cr0 clobbers RTMP0/1/2 (see lwzx). */
-			lazy_flush_cr0();
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-			ra_flush_all();
-			/* RTMP0 = EA; call sheepshaver_jit_lwarx(regs, ea) -> loads value AND sets the
-			 * reservation (reserve_valid/addr) like the interpreter. Args: x0=regs, x1=ea. */
-			a64_mov_reg(RTMP1, RTMP0);  /* x1 = ea */
-			a64_mov_reg(RTMP0, RSTATE); /* x0 = regs */
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_lwarx);
-			emit_blr(RTMP4);
-			ra_reset();
-			emit_store_gpr(RTMP0, rd);
-			return true;
-		case 150: /* stwcx. rS,rA,rB — store word conditional (honors reservation) */
-			/* CR0 first: emit_materialize_cr0 clobbers RTMP0/1/2 (see lwzx). */
-			lazy_flush_cr0();
-			emit_load_gpr(RTMP1, PPC_RS(op)); /* arg1 = value (W1) */
-			emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-			if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-			ra_flush_all();
-			/* RTMP0 = EA, RTMP1 = value; call sheepshaver_jit_stwcx(regs, ea, value) ->
-			 * returns 1 if the reservation held (store done), 0 if it failed.
-			 * Args: x0=regs, x1=ea, x2=value. */
-			a64_mov_reg(RTMP2, RTMP1);  /* x2 = value */
-			a64_mov_reg(RTMP1, RTMP0);  /* x1 = ea */
-			a64_mov_reg(RTMP0, RSTATE); /* x0 = regs */
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_stwcx);
-			emit_blr(RTMP4); /* RTMP0 = ok (0/1) */
-			ra_reset();
-			/* CR0 = clear; EQ = ok; SO = XER.SO (mirrors execute_stwcx). Build the
-			 * 4-bit field (ok<<1)|SO then shift into CR0 position and merge — same
-			 * pattern as cmp/cmpi codegen. */
-			emit_load_imm32(RTMP1, 1); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSLV RTMP0, RTMP0, #1 -> EQ position */
-			emit_or_xer_so_into_cr_nibble(RTMP0); /* | XER.SO into bit 0 */
-			emit_load_imm32(RTMP1, 28); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSLV RTMP0, RTMP0, #28 -> CR0 field */
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-			emit_load_imm32(RTMP2, 0x0FFFFFFF);
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND: clear CR0 field */
-			emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1); /* ORR: merge new CR0 */
-			a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
-			return true;
-
-		case 595: /* mfsr — not in interpreter decode table; must not compile
-		         * (interpreter treats as execute_illegal → skip with ignoreillegal) */
-			return false;
-		case 659: /* mfsrin — same */
-			return false;
-
-		case 83: /* mfmsr rD — match interpreter's simplified MSR value */
-			emit_load_imm32(RTMP0, 0xf072);
-			emit_store_gpr(RTMP0, rd);
-			return true;
-		case 310: /* eciwx rD,rA,rB — external control in word: NOP */
-			return true;
-		case 438: /* ecowx rS,rA,rB — external control out word: NOP */
-			return true;
-
-		case 822: /* dss — data stream stop: NOP */
-			return true;
-		case 342: /* dst — data stream touch: NOP */
-			return true;
-		case 374: /* dstst — data stream touch for store: NOP */
-			return true;
-
-
-		case 597: /* lswi rD,rA,NB */
-		{
-			uint32_t nb_field = rb;
-			uint32_t nb = nb_field == 0 ? 32 : nb_field;
-			if (ra == 0) a64_movz(RTMP1, 0, 0);
-			else emit_load_gpr(RTMP1, ra);
-			a64_mov_reg(RTMP0, RSTATE);
-			emit_load_imm32(RTMP2, rd);
-			emit_load_imm32(RTMP3, nb);
-			ra_flush_all();
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_lswi);
-			emit_blr(RTMP4);
-			ra_reset();
-			return true;
-		}
-		case 725: /* stswi rS,rA,NB */
-		{
-			uint32_t nb_field = rb;
-			uint32_t nb = nb_field == 0 ? 32 : nb_field;
-			if (ra == 0) a64_movz(RTMP1, 0, 0);
-			else emit_load_gpr(RTMP1, ra);
-			a64_mov_reg(RTMP0, RSTATE);
-			emit_load_imm32(RTMP2, PPC_RS(op));
-			emit_load_imm32(RTMP3, nb);
-			ra_flush_all();
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_stswi);
-			emit_blr(RTMP4);
-			ra_reset();
-			return true;
-		}
-		case 533: /* lswx rD,rA,rB — runtime byte count from XER */
-			/* Left to the interpreter: the unrolled byte loop below reads
-			 * guest memory without the valid-address check. */
-			return false;
-			emit_load_ea_base(ra);
-			emit_load_gpr(RTMP1, rb);
-			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-			ra_flush_all();
-			emit_lswx_runtime_count(rd);
-			ra_reset();
-			return true;
-		case 661: /* stswx rS,rA,rB — runtime byte count from XER */
-			return false; /* as lswx */
-			emit_load_ea_base(ra);
-			emit_load_gpr(RTMP1, rb);
-			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-			ra_flush_all();
-			emit_stswx_runtime_count(PPC_RS(op));
-			ra_reset();
-			return true;
-
-
-
-		/* 64-bit G5/PPC970 XO31 instructions — EXCLUDED for SheepShaver's
-		 * current 32-bit PPC CPU profile. These opcodes are not decoded by
-		 * the interpreter table; executing them natively would wrongly run
-		 * out-of-ISA instructions instead of taking the illegal-op path. */
-		case 27:  /* sld */
-		case 539: /* srd */
-		case 794: /* srad */
-		case 826: /* sradi */
-		case 58:  /* cntlzd */
-		case 986: /* extsw */
-		case 233: /* mulld */
-		case 9:   /* mulhdu */
-		case 73:  /* mulhd */
-		case 457: /* divdu */
-		case 489: /* divd */
-		case 21:  /* ldx */
-		case 53:  /* ldux */
-		case 149: /* stdx */
-		case 181: /* stdux */
-		case 84:  /* ldarx */
-		case 214: /* stdcx. */
-			return false;
-
-		case 4: /* tw — trap word: to the interpreter, which tests the trap
-			 * condition. This used to compile as nothing, trap or not. Mac OS
-			 * 9.0.4 runs no tw while booting, so no block of it ends here. */
-			return false;
-
-									default:
-			jit_xo_miss[(op >> 1) & 0x3FF]++;
-			return false;
-		}
-	}
-
-	case 32: /* lwz rD,d(rA) */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		if (ra == 0) {
-			emit_load_imm32(RTMP0, (int32_t)simm);
-		} else {
-			emit_load_gpr(RTMP0, ra);
-			if (simm) {
-				emit_load_imm32(RTMP1, (int32_t)simm);
-				emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-			}
-		}
-		emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
-		emit_store_gpr(RTMP1, rd);
-		return true;
-
-	case 36: /* stw rS,d(rA) */
-		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_gpr(RTMP1, rd);                  /* value to store */
-		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV (byte-swap) */
-		emit_load_ea_base(ra);                     /* base address (rA==0 means absolute) */
-		if (simm) {
-			emit_load_imm32(RTMP2, (int32_t)simm);
-			emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-		}
-		emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
-		return true;
-
-	case 34: /* lbz rD,d(rA) */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_ea_base(ra);
-		if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
-		emit_store_gpr(RTMP1, rd);
-		return true;
-
-	case 38: /* stb rS,d(rA) */
-		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_gpr(RTMP1, rd);
-		emit_load_ea_base(ra);
-		if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
-		return true;
-
-	case 40: /* lhz rD,d(rA) */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_ea_base(ra);
-		if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
-		emit_store_gpr(RTMP1, rd);
-		return true;
-
-	case 44: /* sth rS,d(rA) */
-		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_gpr(RTMP1, rd);
-		emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1); /* REV16 */
-		emit_load_ea_base(ra);
-		if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
-		return true;
-
-	case 12: /* addic rD,rA,SIMM (sets XER[CA]) */
-	{
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		int s = gpr_in(ra, RTMP0);
-		int d = gpr_out(rd, RTMP0);
-		emit_load_imm32(RTMP1, (int32_t)simm);
-		/* ADDS Wd, Wn, Wm (sets NZCV — we use C for carry-out) */
-		emit32(0x2B000000 | (RTMP1 << 16) | (s << 5) | d);
-		gpr_out_commit(rd, d);
-		emit_write_xer_ca_from_carry();
-		return true;
-	}
-
-	case 21: /* rlwinm rA,rS,SH,MB,ME */
-	{
-		uint32_t rs = PPC_RS(op);
-		ra = PPC_RA(op);
-		uint32_t sh = (op >> 11) & 0x1F;
-		uint32_t mb = (op >> 6) & 0x1F;
-		uint32_t me = (op >> 1) & 0x1F;
-		int s = gpr_in(rs, RTMP0);
-		int d = gpr_out(ra, RTMP0);
-		int cur = s;
-		/* Rotate left by SH: EXTR d,s,s,#(32-SH) (writes d, leaves cached rS intact) */
-		if (sh) {
-			uint32_t ror_amt = (32 - sh) & 0x1F;
-			emit32(0x13800000 | (s << 16) | (ror_amt << 10) | (s << 5) | d);
-			cur = d;
-		}
-		/* Apply mask MB..ME */
-		uint32_t mask = 0;
-		if (mb <= me) {
-			for (uint32_t i = mb; i <= me; i++) mask |= (0x80000000U >> i);
-		} else {
-			for (uint32_t i = 0; i <= me; i++) mask |= (0x80000000U >> i);
-			for (uint32_t i = mb; i <= 31; i++) mask |= (0x80000000U >> i);
-		}
-		if (mask != 0xFFFFFFFF) {
-			emit_load_imm32(RTMP1, (int32_t)mask);
-			emit32(0x0A000000 | (RTMP1 << 16) | (cur << 5) | d); /* AND d, cur, mask */
-			cur = d;
-		}
-		if (cur != d) emit32(0x2A0003E0 | (cur << 16) | d); /* MOV d, cur (sh==0 && mask==FFFF copy) */
-		gpr_out_commit(ra, d);
-		if (op & 1) lazy_update_cr0(d); /* rlwinm. updates CR0 */
-		return true;
-	}
-
-	case 20: /* rlwimi rA,rS,SH,MB,ME (insert) */
-	{
-		uint32_t rs = PPC_RS(op);
-		ra = PPC_RA(op);
-		uint32_t sh = (op >> 11) & 0x1F;
-		uint32_t mb = (op >> 6) & 0x1F;
-		uint32_t me = (op >> 1) & 0x1F;
-		/* Rotate rS left by SH */
-		emit_load_gpr(RTMP0, rs);
-		if (sh) {
-			uint32_t ror_amt = (32 - sh) & 0x1F;
-			emit32(0x13800000 | (RTMP0 << 16) | (ror_amt << 10) | (RTMP0 << 5) | RTMP0);
-		}
-		/* Compute mask */
-		uint32_t mask = 0;
-		if (mb <= me) {
-			for (uint32_t i = mb; i <= me; i++) mask |= (0x80000000U >> i);
-		} else {
-			for (uint32_t i = 0; i <= me; i++) mask |= (0x80000000U >> i);
-			for (uint32_t i = mb; i <= 31; i++) mask |= (0x80000000U >> i);
-		}
-		/* rA = (rotated_rS & mask) | (rA & ~mask) */
-		emit_load_imm32(RTMP1, (int32_t)mask);
-		emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* rotated & mask */
-		emit_load_gpr(RTMP2, ra);
-		emit_load_imm32(RTMP1, (int32_t)~mask);
-		emit32(0x0A000000 | (RTMP1 << 16) | (RTMP2 << 5) | RTMP2); /* rA & ~mask */
-		emit32(0x2A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* OR */
-		emit_store_gpr(RTMP0, ra);
-		if (op & 1) lazy_update_cr0(RTMP0); /* rlwimi. updates CR0 */
-		return true;
-	}
-
-	case 33: /* lwzu rD,d(rA) — load word and update rA */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
-		emit_load_gpr(RTMP0, ra);
-		emit_load_imm32(RTMP1, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* effective addr */
-		a64_mov_reg(A64_FP, RTMP0); /* preserve EA across helper; x29 is callee-saved */
-		emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
-		emit_store_gpr(A64_FP, ra); /* update rA after memory access */
-		emit_store_gpr(RTMP1, rd);
-		return true;
-
-	case 37: /* stwu rS,d(rA) — store word and update rA */
-		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_gpr(RTMP1, rd);
-		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV */
-		emit_load_gpr(RTMP0, ra);
-		emit_load_imm32(RTMP2, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* effective addr */
-		a64_mov_reg(A64_FP, RTMP0); /* preserve EA across helper; x29 is callee-saved */
-		emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
-		emit_store_gpr(A64_FP, ra); /* update rA after memory access */
-		return true;
-
-
-	case 8: /* subfic rD,rA,SIMM (rD = SIMM - rA, set CA) */
-	{
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_imm32(RTMP0, (int32_t)simm);
-		int s = gpr_in(ra, RTMP1);
-		int d = gpr_out(rd, RTMP0);
-		/* ARM64 SUBS: Wd = SIMM - rA, sets C = !borrow = (SIMM >= rA unsigned) = PPC CA */
-		emit32(0x6B000000 | (s << 16) | (RTMP0 << 5) | d); /* SUBS Wd, SIMM, rA */
-		gpr_out_commit(rd, d);
-		emit_write_xer_ca_from_carry();
-		return true;
-	}
-
-
-	case 10: /* cmpli (cmplwi) crD,rA,UIMM */
-	{
-		uint32_t crd = (op >> 23) & 0x7;
-		ra = PPC_RA(op); uimm = PPC_UIMM(op);
-		lazy_flush_cr0();
-		int s = gpr_in(ra, RTMP0);
-		emit_load_imm32(RTMP1, (int32_t)(uint32_t)uimm);
-		/* Unsigned compare: CMP Wn, Wm */
-		emit32(0x6B000000 | (RTMP1 << 16) | (s << 5) | 0x1F);
-		/* Build CR field from unsigned comparison:
-		   LT = unsigned less (ARM64 CC = carry clear)
-		   GT = unsigned greater (ARM64 CC = carry set AND not zero)
-		   EQ = equal */
-		emit32(0xD53B4200 | RTMP2); /* MRS NZCV */
-		a64_movz(RTMP0, 0, 0);
-		emit_load_imm32(RTMP1, 8); /* LT */
-		/* CSEL RTMP0, RTMP1, RTMP0, CC (unsigned less = carry clear) */
-		emit32(0x1A800000 | (RTMP0 << 16) | (0x3 << 12) | (RTMP1 << 5) | RTMP0);
-		emit_load_imm32(RTMP1, 4); /* GT */
-		/* CSEL RTMP0, RTMP1, RTMP0, HI (unsigned greater) */
-		emit32(0x1A800000 | (RTMP0 << 16) | (0x8 << 12) | (RTMP1 << 5) | RTMP0);
-		emit_load_imm32(RTMP1, 2); /* EQ */
-		/* CSEL RTMP0, RTMP1, RTMP0, EQ */
-		emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP1 << 5) | RTMP0);
-		/* OR in XER[SO] as bit 0 */
-		emit_or_xer_so_into_cr_nibble(RTMP0);
-		uint32_t shift = (7 - crd) * 4;
-		if (shift) { emit_load_imm32(RTMP1, shift); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-		lazy_flush_cr0();
-		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-		emit_load_imm32(RTMP2, ~(0xF << shift));
-		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-		emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1);
-		a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
-		return true;
-	}
-
-	case 11: /* cmpi (cmpwi) crD,rA,SIMM */
-	{
-		uint32_t crd = (op >> 23) & 0x7;
-		ra = PPC_RA(op); simm = PPC_SIMM(op);
-		lazy_flush_cr0();
-		int s = gpr_in(ra, RTMP0);
-		emit_load_imm32(RTMP1, (int32_t)simm);
-		/* Signed compare: CMP Wn, Wm */
-		emit32(0x6B000000 | (RTMP1 << 16) | (s << 5) | 0x1F); /* SUBS WZR,Wn,Wm */
-		/* Build CR field using CSEL: LT/GT/EQ (signed conditions) */
-		a64_movz(RTMP0, 0, 0);
-		emit_load_imm32(RTMP1, 8); /* LT */
-		/* CSEL RTMP0, RTMP1, RTMP0, LT (signed less than: N!=V) */
-		emit32(0x1A800000 | (RTMP0 << 16) | (0xB << 12) | (RTMP1 << 5) | RTMP0);
-		emit_load_imm32(RTMP1, 4); /* GT */
-		/* CSEL RTMP0, RTMP1, RTMP0, GT (signed greater than: Z==0 && N==V) */
-		emit32(0x1A800000 | (RTMP0 << 16) | (0xC << 12) | (RTMP1 << 5) | RTMP0);
-		emit_load_imm32(RTMP1, 2); /* EQ */
-		/* CSEL RTMP0, RTMP1, RTMP0, EQ */
-		emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP1 << 5) | RTMP0);
-		/* OR in XER[SO] as bit 0 */
-		emit_or_xer_so_into_cr_nibble(RTMP0);
-		uint32_t shift = (7 - crd) * 4;
-		if (shift) { emit_load_imm32(RTMP1, shift); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-		/* Load current CR, clear target field, OR in new value */
-		lazy_flush_cr0();
-		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-		emit_load_imm32(RTMP2, ~(0xF << shift));
-		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND (clear) */
-		emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1); /* ORR (merge) */
-		a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
-		return true;
-	}
-
-	case 16: /* bc/bdnz/bdz/beq/bne family */
-	{
-		uint32_t bo = (op >> 21) & 0x1F;
-		uint32_t bi = (op >> 16) & 0x1F;
-		int16_t bd = ((op & 0xFFFC) ^ 0x8000) - 0x8000;
-		bool aa = (op >> 1) & 1;
-		bool lk = op & 1;
-		uint32_t target_pc = aa ? (uint32_t)(int32_t)bd : (pc + bd);
-
-		/* PPC ISA BO field (5 bits, MSB-first):
-		   BO[0] (0x10): 1=don't test condition
-		   BO[1] (0x08): condition sense (branch if CR[BI]=BO[1])
-		   BO[2] (0x04): 1=don't decrement/test CTR
-		   BO[3] (0x02): CTR sense (0=CTR≠0, 1=CTR==0)
-		   BO[4] (0x01): prediction hint */
-		bool no_ctr_test = (bo & 0x04); /* BO[2]=1: skip CTR decrement+test */
-		bool ctr_eq_zero = (bo & 0x02); /* BO[3]=1: branch if CTR==0 (bdz) */
-		bool no_cond_test = (bo & 0x10); /* BO[0]=1: skip condition test */
-		bool cond_bit_val = (bo & 0x08); /* BO[1]=1: branch if CR[BI]=1 */
-
-		/* bcl supported: lk=1 saves pc+4 to LR before branching */
-
-		if (!no_ctr_test && no_cond_test) {
-			/* bdnz or bdz (CTR-only, no condition test). Pending CR0 is
-			 * built before the paths split: built on the taken path only,
-			 * the not-taken exit would leave CR0 as it was before the block's
-			 * record form. */
-			lazy_flush_cr0();
-			emit_save_lr_if_link(pc, lk);
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
-			emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
-			a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
-
-			if (!ctr_eq_zero) {
-				/* bdnz: branch if CTR != 0. Always return to dispatcher for
-				 * conditional edges so pending interrupts are observed between
-				 * loop iterations, matching interpreter block boundaries. */
-				/* Not taken: CBZ skips to after epilogue */
-				uint32_t *skip_loc = jit_code_ptr;
-				emit32(0); /* placeholder CBZ */
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(target_pc); /* taken path */
-				/* Patch skip to the explicit not-taken epilogue. */
-				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-				*skip_loc = 0x34000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(pc + 4); /* not-taken path */
-				return true;
-			} else {
-				/* bdz: branch if CTR == 0. Return to dispatcher for both paths. */
-				/* Not taken: CBNZ skips to the explicit fall-through epilogue. */
-				uint32_t *skip_loc = jit_code_ptr;
-				emit32(0); /* placeholder CBNZ */
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(target_pc); /* taken path */
-				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-				*skip_loc = 0x35000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(pc + 4); /* not-taken path */
-				return true;
-			}
-		}
-
-		if (no_ctr_test && !no_cond_test) {
-			/* Pure conditional branch: test CR[BI] only, no CTR */
-			uint32_t bit_pos = 31 - bi;
-			emit_save_lr_if_link(pc, lk);
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-			if (bit_pos) {
-				emit_load_imm32(RTMP1, bit_pos);
-				emit32(0x1AC02400 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSR */
-			}
-			emit32(0x12000000 | (RTMP0 << 5) | RTMP0); /* AND #1 */
-			/* BO[3] (bit 1 of BO): 1=branch if set, 0=branch if clear */
-			bool branch_if_set = cond_bit_val;
-			/* Return to dispatcher for conditional branch targets, including
-			 * intra-block targets, so interrupt/special-flag timing matches
-			 * interpreter block execution. */
-			if (branch_if_set) {
-				uint32_t *skip_loc = jit_code_ptr;
-				emit32(0); /* placeholder CBZ */
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(target_pc); /* taken path */
-				/* Not-taken path: PC = pc + 4 */
-				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-				*skip_loc = 0x34000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(pc + 4); /* not-taken path */
-			} else {
-				uint32_t *skip_loc = jit_code_ptr;
-				emit32(0); /* placeholder CBNZ */
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(target_pc); /* taken path */
-				/* Not-taken path: PC = pc + 4 */
-				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-				*skip_loc = 0x35000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(pc + 4); /* not-taken path */
-			}
-			return true;
-		}
-
-		if (no_ctr_test && no_cond_test) {
-			/* Unconditional: BO=1x1xx → always branch */
-			emit_save_lr_if_link(pc, lk);
-			lazy_flush_cr0();
-			emit_epilogue_with_pc(target_pc);
-			return true;
-		}
-
-		if (!no_ctr_test && !no_cond_test) {
-			/* Decrement CTR AND test condition — branch only if BOTH pass */
-			/* bcl not yet implemented for this BO combo — fall to interpreter */
-			if (lk) return false;
-
-			/* Pending CR0 first: building it uses RTMP0-2, and RTMP0 holds
-			 * the CTR test from here on */
-			lazy_flush_cr0();
-
-			/* Decrement CTR */
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
-			emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
-			a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
-
-			/* Compute ctr_ok: 1 if CTR passes test, 0 otherwise */
-			emit32(0x7100001F | (RTMP0 << 5)); /* CMP Wn, #0 */
-			if (ctr_eq_zero)
-				emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
-			else
-				emit32(0x1A9F07E0 | RTMP0); /* CSET RTMP0, NE */
-
-			/* Compute cond_ok: extract CR[BI], match against BO[1] */
-			uint32_t bit_pos = 31 - bi;
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-			if (bit_pos) { emit_load_imm32(RTMP2, bit_pos); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); }
-			emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
-			if (!cond_bit_val) {
-				/* Invert: branch if CR[BI]=0 */
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x4A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* EOR #1 */
-			}
-
-			/* Branch if ctr_ok AND cond_ok */
-			emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND */
-			uint32_t *skip_loc = jit_code_ptr;
-			emit32(0); /* placeholder CBZ */
-			lazy_flush_cr0();
-			emit_epilogue_with_pc(target_pc); /* taken */
-			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-			*skip_loc = 0x34000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-			lazy_flush_cr0();
-			emit_epilogue_with_pc(pc + 4); /* not taken */
-			return true;
-		}
-
-		return false; /* unhandled BO pattern */
-	}
-
-	case 19: /* CR ops, bclr, bcctr, isync */
-	{
-		uint32_t xo = (op >> 1) & 0x3FF;
-		switch (xo) {
-		case 16: /* bclr — branch conditional to LR */
-		{
-			uint32_t bo = (op >> 21) & 0x1F;
-			uint32_t bi = (op >> 16) & 0x1F;
-			bool lk = op & 1;
-			bool no_ctr_test = (bo & 0x04);   /* BO[2]=1: skip CTR decrement+test */
-			bool ctr_eq_zero = (bo & 0x02);   /* BO[3]=1: branch if CTR==0 */
-			bool no_cond_test = (bo & 0x10);  /* BO[0]=1: skip condition test */
-			bool cond_bit_val = (bo & 0x08);  /* BO[1]=1: branch if CR[BI]=1 */
-
-			/* Materialize pending CR0 before reading LR; CR materialization uses
-			 * temporary registers and must not corrupt the saved branch target. */
-			lazy_flush_cr0();
-
-			/* bclrl/bdnzlr branches to the old LR, then optional LK writes LR=pc+4. */
-			a64_ldr_w_imm(RTMP2, RSTATE, PPCR_LR); /* taken target = old LR */
-			emit_clear_branch_target_low_bits(RTMP2);
-			if (lk) { emit_load_imm32(RTMP1, (int32_t)(pc + 4)); a64_str_w_imm(RTMP1, RSTATE, PPCR_LR); }
-
-			/* RTMP0 = branch decision (1=taken, 0=fall through). */
-			a64_movz(RTMP0, 1, 0);
-
-			if (!no_ctr_test) {
-				a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
-				emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
-				a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
-				emit32(0x7100001F | (RTMP0 << 5)); /* CMP Wn, #0 */
-				if (ctr_eq_zero)
-					emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
-				else
-					emit32(0x1A9F07E0 | RTMP0); /* CSET RTMP0, NE */
-			}
-
-			if (!no_cond_test) {
-				uint32_t bit_pos = 31 - bi;
-				lazy_flush_cr0();
-				a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-				if (bit_pos) {
-					emit_load_imm32(RTMP3, bit_pos);
-					emit32(0x1AC02400 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP1); /* LSR */
-				}
-				emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				if (!cond_bit_val) {
-					emit_load_imm32(RTMP3, 1);
-					emit32(0x4A000000 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP1); /* EOR #1 */
-				}
-				if (!no_ctr_test)
-					emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND ctr_ok & cond_ok */
-				else
-					a64_mov_reg(RTMP0, RTMP1);
-			}
-
-			emit_load_imm32(RTMP1, (int32_t)(pc + 4)); /* not-taken target */
-			emit32(0x7100001F | (RTMP0 << 5)); /* CMP branch decision, #0 */
-			/* RTMP1 = decision ? old_LR : pc+4 */
-			emit32(0x1A800000 | (RTMP1 << 16) | (0x1 << 12) | (RTMP2 << 5) | RTMP1); /* CSEL NE */
-			/* In SheepShaver ignore-invalid-access mode, a null indirect branch target
-			 * from threaded ROM glue acts like an ignored helper call. Continue with
-			 * the not-taken target instead of returning an unmapped PC to GATE3. */
-			emit_load_imm32(RTMP3, (int32_t)(pc + 4));
-			emit_cmp_w_imm(RTMP1, 0);
-			emit32(0x1A800000 | (RTMP1 << 16) | (0x0 << 12) | (RTMP3 << 5) | RTMP1); /* CSEL EQ fallback */
-			a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
-			lazy_flush_cr0();
-			ra_flush_all();
-			emit_indirect_exit();
-			return true;
-		}
-		case 528: /* bcctr — branch conditional to CTR */
-		{
-			uint32_t bo = (op >> 21) & 0x1F;
-			uint32_t bi = (op >> 16) & 0x1F;
-			bool lk = op & 1;
-			if (!(bo & 0x04))
-				return false; /* interpreter decrements/tests CTR for these BO forms; target is CTR too */
-			if ((bo & 0x14) == 0x14) { /* unconditional bctr */
-				if (lk) { emit_load_imm32(RTMP0, (int32_t)(pc + 4)); a64_str_w_imm(RTMP0, RSTATE, PPCR_LR); }
-				a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
-				emit_clear_branch_target_low_bits(RTMP0);
-				emit_load_imm32(RTMP1, (int32_t)(pc + 4));
-				emit_cmp_w_imm(RTMP0, 0);
-				emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP1 << 5) | RTMP0); /* CSEL EQ fallback */
-				a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
-				lazy_flush_cr0();
-				ra_flush_all();
-				emit_indirect_exit();
-				return true;
-			}
-			/* Conditional bcctr: test CR[BI] */
-			{
-				uint32_t bit_pos = 31 - bi;
-				lazy_flush_cr0();
-				a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-				if (bit_pos) { emit_load_imm32(RTMP1, bit_pos); emit32(0x1AC02400 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-				emit32(0x12000000 | (RTMP0 << 5) | RTMP0);
-				bool branch_if_true = (bo >> 3) & 1;
-				if (lk) { emit_load_imm32(RTMP1, (int32_t)(pc + 4)); a64_str_w_imm(RTMP1, RSTATE, PPCR_LR); }
-				a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CTR);
-				emit_clear_branch_target_low_bits(RTMP1);
-				emit_load_imm32(RTMP2, (int32_t)(pc + 4));
-				if (branch_if_true) {
-					emit32(0x35000000 | (2 << 5) | RTMP0);
-					a64_mov_reg(RTMP1, RTMP2);
-				} else {
-					emit32(0x34000000 | (2 << 5) | RTMP0);
-					a64_mov_reg(RTMP1, RTMP2);
-				}
-				emit_cmp_w_imm(RTMP1, 0);
-				emit32(0x1A800000 | (RTMP1 << 16) | (0x0 << 12) | (RTMP2 << 5) | RTMP1); /* CSEL EQ fallback */
-				a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
-				lazy_flush_cr0();
-				ra_flush_all();
-				emit_indirect_exit();
-				return true;
-			}
-		}
-		case 150: /* isync */
-		{
-			/* icbi, compiled or not, gathers its lines, and isync
-			 * invalidates them.
-			 * None pending: isync does nothing and the block goes on.
-			 * Some: flush them and return to the dispatcher, as icbi
-			 * does, since the flush may drop this block or its chains.
-			 * That exit leaves the block before its end, so an FPRF
-			 * update before the isync must stay. */
-			jit_fp_record_barrier();
-			lazy_flush_cr0();
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_pending_icbi());
-			emit32(0xA9400000 | (RTMP1 << 10) | (RTMP4 << 5) | RTMP0); /* LDP X0, X1, [X4] */
-			emit32(0xEB00001F | (RTMP1 << 16) | (RTMP0 << 5));         /* CMP X0, X1 */
-			uint32_t *none_pending = jit_code_ptr;
-			emit32(0);                                                 /* B.EQ none_pending */
-			ra_flush_all();
-			emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_isync);
-			emit_blr(RTMP4);                         /* BLR isync() */
-			emit_load_imm32(RTMP0, (int32_t)(pc + 4));
-			a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
-			jit_exit_tag = JIT_EXIT_ISYNC;
-			emit_return_to_dispatch();
-			patch_cond_to_here(none_pending, 0x0);                     /* EQ */
-			return true;
-		}
-
-		case 0: /* mcrf crfD,crfS — copy CR field */
-		{
-			uint32_t crfD = (op >> 23) & 0x7;
-			uint32_t crfS = (op >> 18) & 0x7;
-			if (crfD == crfS) return true; /* NOP */
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-			uint32_t src_sh = (7 - crfS) * 4;
-			uint32_t dst_sh = (7 - crfD) * 4;
-			/* Extract source field */
-			a64_mov_reg(RTMP1, RTMP0);
-			if (src_sh) { emit_load_imm32(RTMP2, src_sh); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSR */ }
-			emit_load_imm32(RTMP2, 0xF);
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND */
-			/* Shift to destination position */
-			if (dst_sh) { emit_load_imm32(RTMP2, dst_sh); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL */ }
-			/* Clear destination field and OR in new value */
-			emit_load_imm32(RTMP2, ~(0xFU << dst_sh));
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* AND clear dest */
-			emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR merge */
-			a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
-			return true;
-		}
-
-		/* CR logical operations: crand, cror, crxor, crnor, crandc, creqv, crorc, crnand */
-		case 257: /* crand  crbD,crbA,crbB */
-		case 449: /* cror   crbD,crbA,crbB */
-		case 193: /* crxor  crbD,crbA,crbB */
-		case 33:  /* crnor  crbD,crbA,crbB */
-		case 129: /* crandc crbD,crbA,crbB */
-		case 289: /* creqv  crbD,crbA,crbB */
-		case 417: /* crorc  crbD,crbA,crbB */
-		case 225: /* crnand crbD,crbA,crbB */
-		{
-			uint32_t crbD = (op >> 21) & 0x1F;
-			uint32_t crbA = (op >> 16) & 0x1F;
-			uint32_t crbB = (op >> 11) & 0x1F;
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-			/* Extract bit A: (CR >> (31-crbA)) & 1 → RTMP1 */
-			a64_mov_reg(RTMP1, RTMP0);
-			if (31 - crbA) { emit_load_imm32(RTMP2, 31 - crbA); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); }
-			emit_load_imm32(RTMP2, 1);
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
-			/* Extract bit B: (CR >> (31-crbB)) & 1 → RTMP2 */
-			a64_mov_reg(RTMP2, RTMP0);
-			if (31 - crbB) { uint32_t sh = 31 - crbB; emit_load_imm32(RTMP0, sh); emit32(0x1AC02400 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2); }
-			emit_load_imm32(RTMP0, 1);
-			emit32(0x0A000000 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2); /* AND #1 */
-			/* Compute result bit → RTMP1 */
-			switch (xo) {
-			case 257: /* crand:  a & b */
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
-			case 449: /* cror:   a | b */
-				emit32(0x2A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
-			case 193: /* crxor:  a ^ b */
-				emit32(0x4A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
-			case 33:  /* crnor:  ~(a | b) = NOR */
-				emit32(0x2A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* OR */
-				emit32(0x2A2003E0 | (RTMP1 << 16) | RTMP1); /* MVN Wd,Wn = ORN Wd,WZR,Wn */
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				break;
-			case 129: /* crandc: a & ~b */
-				emit32(0x0A200000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* BIC */ break;
-			case 289: /* creqv:  ~(a ^ b) = XNOR */
-				emit32(0x4A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* XOR */
-				emit32(0x2A2003E0 | (RTMP1 << 16) | RTMP1); /* MVN */
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				break;
-			case 417: /* crorc:  a | ~b */
-				emit32(0x2A200000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* ORN: a | ~b (full 32-bit) */
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1: ~b sets bits 1..31, mask back to the single CR bit */
-				break;
-			case 225: /* crnand: ~(a & b) */
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND */
-				emit32(0x2A2003E0 | (RTMP1 << 16) | RTMP1); /* MVN */
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				break;
-			}
-			/* Write result bit into CR at position (31-crbD) */
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR); /* reload CR */
-			uint32_t dst_bit = 31 - crbD;
-			emit_load_imm32(RTMP2, ~(1u << dst_bit));
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* AND: clear dest bit */
-			if (dst_bit) { emit_load_imm32(RTMP2, dst_bit); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL result */ }
-			emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR: merge */
-			a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
-			return true;
-		}
-		default:
-			return false; /* unknown opcode 19 sub-op: stop compilation */
-		}
-	}
-
-	case 17: /* sc — system call: fall back so interpreter raises it */
-		return false;
-
-	case 18: /* b/bl (unconditional branch) */
-	{
-		int32_t li = ((op & 0x03FFFFFC) ^ 0x02000000) - 0x02000000;
-		bool lk = op & 1;
-		bool aa = op & 2;
-		uint32_t target = aa ? (uint32_t)li : (pc + li);
-		/* Branch target is an address, not an opcode. Do not reject addresses
-		 * based on their high bits; if the target contains a SheepShaver opcode-6
-		 * instruction, the direct JIT handles it explicitly. */
-		if (lk) {
-			emit_load_imm32(RTMP0, (int32_t)(pc + 4));
-			a64_str_w_imm(RTMP0, RSTATE, PPCR_LR);
-		}
-		lazy_flush_cr0();
-		emit_epilogue_with_pc(target);
-		return true;
-	}
-
-	case 6: /* SheepShaver custom EMUL_OP / EXEC_NATIVE opcode */
-		/* All four kinds go through the interpreter's own execute_sheep(),
-		 * with pc() at this instruction, so EmulOps, native ops and the
-		 * return ops see exactly what they see when interpreted. */
-		lazy_flush_cr0();
-		ra_flush_all();
-		/* A tail call: the block's frame goes first, and execute_sheep()
-		 * returns to the dispatcher. An EmulOp or a native op may run guest
-		 * code (Execute68k, a callback), which compiles blocks of its own
-		 * and may flush the code cache; no compiled code may then be
-		 * waiting for the call to return. */
-		jit_exit_tag = JIT_EXIT_SHEEP;
-		emit_frame_pop_to_dispatch();
-		a64_mov_reg(RTMP0, RSTATE); /* arg0: regs, before x20 is restored */
-		emit_load_imm32(RTMP1, (int32_t)op);
-		emit_load_imm32(RTMP2, (int32_t)pc);
-		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_execute_sheep);
-		emit_frame_pop();
-		a64_br(RTMP4);
-		ra_reset();
-		return true;
-
-	case 42: /* lha rD,d(rA) — load halfword algebraic (sign-extended) */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_ea_base(ra);
-		if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
-		emit_store_gpr(RTMP1, rd);
-		return true;
-
-	case 2: /* tdi — trap doubleword immediate: fall back to interpreter */
-	case 3: /* twi — trap word immediate: fall back so trap conditions are evaluated */
-		return false;
-
-	case 4: /* AltiVec via NEON */
-	{
-		uint32_t vxo = op & 0x7FF;
-		uint32_t vao = op & 0x3F;
-		uint32_t vd = VR_VD(op), va = VR_VA(op), vb = VR_VB(op), vc = VR_VC(op);
-		switch (vxo) {
-		case 0: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E208400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 64: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E608400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 128: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA08400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		/* The floating-point ones: see emit_vfp_flush and emit_vfp_store */
-		case 10:   /* vaddfp FADD */
-		case 74:   /* vsubfp FSUB */
-		case 1034: /* vmaxfp FMAX */
-		case 1098: /* vminfp FMIN */
-		{
-			uint32_t insn = vxo == 10 ? 0x4E20D400 : vxo == 74 ? 0x4EA0D400 : vxo == 1034 ? 0x4E20F400 : 0x4EA0F400;
-			/* The larger or smaller of two flushed sources needs no flush,
-			 * and no rounding */
-			const bool out = vxo == 10 || vxo == 74;
-			if (!jit_nan_fixup_room()) return false;
-			if (out) emit_vfp_rn_test(pc);
-			const uint32_t src[2] = { va, vb };
-			const uint32_t fl = vfp_to_flush(va, 0) | vfp_to_flush(vb, 1);
-			if (fl || out) emit_vfp_load_vscr();
-			emit_load_vr(0,va); emit_load_vr(1,vb);
-			emit_vfp_flush(fl);
-			emit_vfp_flags_save();
-			emit32(insn|(1<<16)|(0<<5)|0);
-			emit_vfp_store(0, vd, out, src, 2);
-			return true;
-		}
-		case 198: case 198 | 0x400: /* vcmpeqfp[.] FCMEQ */
-		case 454: case 454 | 0x400: /* vcmpgefp[.] FCMGE */
-		case 710: case 710 | 0x400: /* vcmpgtfp[.] FCMGT */
-		{
-			/* A NaN compares false, as AltiVec has it; only NJ to honour */
-			const uint32_t xo = vxo & 0x3FF;
-			uint32_t insn = xo == 198 ? 0x4E20E400 : xo == 454 ? 0x6E20E400 : 0x6EA0E400;
-			const uint32_t fl = vfp_to_flush(va, 0) | vfp_to_flush(vb, 1);
-			if (fl) emit_vfp_load_vscr();
-			emit_load_vr(0,va); emit_load_vr(1,vb);
-			emit_vfp_flush(fl);
-			emit32(insn|(1<<16)|(0<<5)|0);
-			emit_store_vr(0,vd);
-			jit_vr_flushed |= 1u << vd;	/* all ones or zeros */
-			if (vxo & 0x400) emit_vcmp_cr6(0);
-			return true;
-		}
-		/* The integer compares, and their record forms */
-		case 6:   case 6 | 0x400:   /* vcmpequb[.] CMEQ.16B */
-		case 70:  case 70 | 0x400:  /* vcmpequh[.] CMEQ.8H */
-		case 134: case 134 | 0x400: /* vcmpequw[.] CMEQ.4S */
-		case 518: case 518 | 0x400: /* vcmpgtub[.] CMHI.16B */
-		case 582: case 582 | 0x400: /* vcmpgtuh[.] CMHI.8H */
-		case 646: case 646 | 0x400: /* vcmpgtuw[.] CMHI.4S */
-		case 774: case 774 | 0x400: /* vcmpgtsb[.] CMGT.16B */
-		case 838: case 838 | 0x400: /* vcmpgtsh[.] CMGT.8H */
-		case 902: case 902 | 0x400: /* vcmpgtsw[.] CMGT.4S */
-		{
-			const uint32_t xo = vxo & 0x3FF;
-			const uint32_t size = (xo >> 6) & 3;	/* 0, 1, 2: bytes, halfwords, words */
-			const uint32_t insn = (xo < 512 ? 0x6E208C00 : xo < 768 ? 0x6E203400 : 0x4E203400) | (size << 22);
-			emit_load_vr(0,va); emit_load_vr(1,vb);
-			emit32(insn|(1<<16)|(0<<5)|0);
-			emit_store_vr(0,vd);
-			if (vxo & 0x400) emit_vcmp_cr6(0);
-			return true;
-		}
-		case 1024: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E208400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1088: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E608400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1152: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA08400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1028: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E201C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1092: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E601C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1156: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1220: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E201C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1284: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01C00|(1<<16)|(0<<5)|0); emit32(0x6E205800|(0<<5)|0); emit_store_vr(0,vd); return true;
-		/* The estimates (AltiVec PEM, pp. 6-124, 6-132, 6-68, 6-70): the
-		 * manual leaves their precision open, and the interpreter's model
-		 * gives the single-precision function, rounded to nearest in any
-		 * mode. FRECPE and FRSQRTE are other functions. vrefp is 1 / x, one
-		 * FDIV; vrsqrtefp is 1 / sqrt(x), FSQRT then FDIV, rounded twice as
-		 * the model rounds it. Both round by FPCR, so they run behind the
-		 * test of RN. A NaN source gives itself, made quiet; a negative
-		 * number under vrsqrtefp gives the default NaN (emit_vfp_store). */
-		case 266: /* vrefp */
-		case 330: /* vrsqrtefp */
-		{
-			if (!jit_nan_fixup_room()) return false;
-			emit_vfp_rn_test(pc);
-			const uint32_t src[1] = { vb };
-			emit_vfp_load_vscr();
-			emit_load_vr(0, vb);
-			emit_vfp_flush(vfp_to_flush(vb, 0));
-			emit_vfp_flags_save();
-			if (vxo == 330) emit32(0x6EA1F800);	/* FSQRT v0.4s, v0.4s */
-			emit32(0x4F03F601);					/* FMOV v1.4s, #1.0 */
-			emit32(0x6E20FC20);					/* FDIV v0.4s, v1.4s, v0.4s */
-			emit_vfp_store(0, vd, true, src, 1);
-			return true;
-		}
-		/* vexptefp and vlogefp: exp2f and log2f have no NEON form, so
-		 * these call the model, as the interpreter runs it. */
-		case 394: case 458:
-			emit_vfp_model_call(op, vd);
-			return true;
-		/* The roundings to an integer (pp. 6-125 to 6-128) each name their
-		 * own rounding: vrfin to nearest, ties to even (Table 6-2, p. 6-4),
-		 * vrfiz toward zero, vrfip toward +infinity and vrfim toward
-		 * -infinity. FRINTN, FRINTZ, FRINTP and FRINTM round so whatever
-		 * FPCR says, so these need no test of RN. The result is an integer,
-		 * a zero of the source's sign, an infinity or a NaN: never a
-		 * denormal, so there is nothing to flush after. */
-		case 522: /* vrfin FRINTN */
-		case 586: /* vrfiz FRINTZ */
-		case 650: /* vrfip FRINTP */
-		case 714: /* vrfim FRINTM */
-		{
-			const uint32_t insn = vxo == 522 ? 0x4E218800 : vxo == 586 ? 0x4EA19800
-								: vxo == 650 ? 0x4EA18800 : 0x4E219800;
-			if (!jit_nan_fixup_room()) return false;
-			const uint32_t src[1] = { vb };
-			const uint32_t fl = vfp_to_flush(vb, 0);
-			if (fl) emit_vfp_load_vscr();
-			emit_load_vr(0, vb);
-			emit_vfp_flush(fl);
-			emit32(insn);						/* FRINTx v0.4s, v0.4s */
-			emit_vfp_store(0, vd, false, src, 1);
-			return true;
-		}
-		case 908: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s); emit32(0x4E040C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
-		case 844: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFFFF); emit32(0x4E020C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
-		case 780: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFF); emit32(0x4E010C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
-
-		case 258: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E206400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxsb SMAX.16B */
-		case 322: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E606400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxsh SMAX.8H */
-		case 386: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA06400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxsw SMAX.4S */
-		case 2: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E206400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxub UMAX.16B */
-		case 66: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E606400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxuh UMAX.8H */
-		case 130: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA06400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxuw UMAX.4S */
-		case 770: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E206C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminsb SMIN.16B */
-		case 834: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E606C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminsh SMIN.8H */
-		case 898: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA06C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminsw SMIN.4S */
-		case 514: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E206C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminub UMIN.16B */
-		case 578: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E606C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminuh UMIN.8H */
-		case 642: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA06C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminuw UMIN.4S */
-		/* The element shifts and rotates: vslb, vslh, vslw (AltiVec PEM,
-		 * pp. 6-135, 6-137, 6-139), vsrb, vsrh, vsrw (pp. 6-151, 6-152,
-		 * 6-154), vsrab, vsrah, vsraw (pp. 6-148 to 6-150), vrlb, vrlh, vrlw
-		 * (pp. 6-129 to 6-131). Each element of vA moves by the low 3, 4 or
-		 * 5 bits of the same element of vB. USHL and SSHL shift each element
-		 * by the low byte of the same element of the second source, read as
-		 * signed: left when positive, right when negative, and USHL gives 0
-		 * for a shift of the element's size or more either way. So the count
-		 * is masked in every byte, then negated for a right shift. A rotate
-		 * is v << n | v >> (size - n): ORN of n with the mask gives n - size
-		 * in the low byte, and for n = 0 that right shift gives 0. */
-		case 260: case 324: case 388: case 516: case 580: case 644:
-		case 772: case 836: case 900: case 4: case 68: case 132: {
-			const uint32_t size = (vxo >> 6) & 3;			/* 0 bytes, 1 halfwords, 2 words */
-			const uint32_t kind = vxo >> 8;				/* 0 rotate, 1 left, 2 right, 3 algebraic right */
-			const uint32_t mask = (8u << size) - 1;
-			emit_load_vr(0, va); emit_load_vr(1, vb);
-			emit32(0x4F00E400 | (mask << 5) | 2);					/* MOVI v2.16b, #mask */
-			emit32(0x4E201C00 | (2 << 16) | (1 << 5) | 1);			/* AND v1.16b, v1.16b, v2.16b */
-			if (kind == 0) {
-				emit32(0x4EE01C00 | (2 << 16) | (1 << 5) | 3);		/* ORN v3.16b, v1.16b, v2.16b */
-				emit32(0x6E204400 | (size << 22) | (1 << 16) | (0 << 5) | 4);	/* USHL v4, v0, v1 */
-				emit32(0x6E204400 | (size << 22) | (3 << 16) | (0 << 5) | 0);	/* USHL v0, v0, v3 */
-				emit32(0x4EA01C00 | (4 << 16) | (0 << 5) | 0);		/* ORR v0.16b, v0.16b, v4.16b */
-			} else {
-				if (kind >= 2)
-					emit32(0x6E20B800 | (1 << 5) | 1);				/* NEG v1.16b, v1.16b */
-				emit32((kind == 3 ? 0x4E204400 : 0x6E204400) | (size << 22) | (1 << 16) | (0 << 5) | 0);	/* SSHL or USHL v0, v0, v1 */
-			}
-			emit_store_vr(0, vd);
-			return true;
-		}
-		case 524: {
-			static const uint8_t lane_map[16] = { 3,2,1,0, 7,6,5,4, 11,10,9,8, 15,14,13,12 };
-			uint32_t idx = lane_map[va & 15]; /* source is V16QIm/ev_mixed */
-			emit_load_vr(0,vb); emit32(0x4E010400|((idx*2+1)<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		} /* vspltb DUP.16B */
-		case 588: {
-			static const uint8_t lane_map[8] = { 1,0,3,2,5,4,7,6 };
-			uint32_t idx = lane_map[va & 7]; /* source is V8HIm/ev_mixed */
-			emit_load_vr(0,vb); emit32(0x4E020400|((idx*4+2)<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		} /* vsplth DUP.8H */
-		case 652: { uint32_t idx=va & 3; emit_load_vr(0,vb); emit32(0x4E040400|((idx*8+4)<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; } /* vspltw DUP.4S */
-		case 966: case 966 | 0x400: {
-			/* vcmpbfp[.] (AltiVec PEM, p. 6-52): bit 0 of a word is set when
-			 * not vA <= vB, bit 1 when not vA >= -vB; a NaN sets both (3.2.4.1,
-			 * p. 3-13), as a compare with it is false. NJ as the others. */
-			const uint32_t fl = vfp_to_flush(va, 0) | vfp_to_flush(vb, 1);
-			if (fl) emit_vfp_load_vscr();
-			emit_load_vr(0, va); emit_load_vr(1, vb);
-			emit_vfp_flush(fl);
-			emit32(0x6E20E400 | (0 << 16) | (1 << 5) | 2);		/* FCMGE v2.4s, v1.4s, v0.4s: vB >= vA */
-			emit32(0x6EA0F800 | (1 << 5) | 3);					/* FNEG v3.4s, v1.4s */
-			emit32(0x6E20E400 | (3 << 16) | (0 << 5) | 3);		/* FCMGE v3.4s, v0.4s, v3.4s: vA >= -vB */
-			emit32(0x4F046404);									/* MOVI v4.4s, #0x80, LSL #24 */
-			emit32(0x4F026405);									/* MOVI v5.4s, #0x40, LSL #24 */
-			emit32(0x4E601C00 | (2 << 16) | (4 << 5) | 4);		/* BIC v4.16b, v4.16b, v2.16b */
-			emit32(0x4E601C00 | (3 << 16) | (5 << 5) | 5);		/* BIC v5.16b, v5.16b, v3.16b */
-			emit32(0x4EA01C00 | (5 << 16) | (4 << 5) | 4);		/* ORR v4.16b, v4.16b, v5.16b */
-			emit_store_vr(4, vd);
-			jit_vr_flushed |= 1u << vd;	/* 0, -0, 2 or -2 */
-			if (vxo & 0x400) emit_vcmp_cr6(4, false);
-			return true;
-		}
-		case 1026: /* vavgub — EXCLUDED: rounded-average semantics not proven native */
-		case 1090: /* vavguh — EXCLUDED: rounded-average semantics not proven native */
-		case 1154: /* vavguw — EXCLUDED: rounded-average semantics not proven native */
-		case 1282: /* vavgsb — EXCLUDED until signed average encoding/lane order is verified */
-		case 1346: /* vavgsh — EXCLUDED until signed average encoding/lane order is verified */
-		case 1410: /* vavgsw — EXCLUDED until signed average encoding/lane order is verified */
-			return false;
-		/* The saturating adds and subtracts: vaddsbs, vaddshs, vaddsws,
-		 * vaddubs, vadduhs, vadduws (AltiVec PEM, pp. 6-32 to 6-34, 6-36,
-		 * 6-38, 6-40), vsubsbs, vsubshs, vsubsws, vsububs, vsubuhs, vsubuws
-		 * (pp. 6-157 to 6-159, 6-161, 6-163, 6-165): the result clamped to
-		 * the element's range, and SAT set when a lane is clamped. SQADD,
-		 * UQADD, SQSUB and UQSUB clamp the same way; a lane's clamped result
-		 * differs from the wrapped one exactly when it was clamped, since the
-		 * true result is then out of range by less than the range's size. */
-		case 512: case 576: case 640: case 768: case 832: case 896:
-		case 1536: case 1600: case 1664: case 1792: case 1856: case 1920: {
-			const uint32_t size = (vxo >> 6) & 3;			/* 0 bytes, 1 halfwords, 2 words */
-			const bool sgn = vxo & 256, sub = vxo & 1024;
-			emit_load_vr(0, va); emit_load_vr(1, vb);
-			emit32((sgn ? 0x4E200C00 : 0x6E200C00) | (sub ? 0x2000 : 0) | (size << 22) | (1 << 16) | (0 << 5) | 2);	/* SQADD, UQADD, SQSUB or UQSUB v2, v0, v1 */
-			emit32((sub ? 0x6E208400 : 0x4E208400) | (size << 22) | (1 << 16) | (0 << 5) | 3);	/* SUB or ADD v3, v0, v1 */
-			emit32(0x6E201C00 | (2 << 16) | (3 << 5) | 3);			/* EOR v3.16b, v3.16b, v2.16b */
-			emit_vsat(3);
-			emit_store_vr(2, vd);
-			return true;
-		}
-		/* vmrghb, vmrghh, vmrghw, vmrglb, vmrglh, vmrglw (AltiVec PEM,
-		 * pp. 6-89 to 6-94): vD takes elements of vA and vB in turn, from
-		 * the high (first) or the low half. In a VR in regs, word element e
-		 * is lane e, halfword element e lane e^1, byte element e lane e^3.
-		 * Words are ZIP1/ZIP2 of vA, vB. Halfwords and bytes are ZIP1/ZIP2
-		 * of vB, vA, which puts each pair of elements in the right word but
-		 * swaps the words of each doubleword: REV64 .4S puts them back. */
-		case 12: case 76: case 140: case 268: case 332: case 396: {
-			const uint32_t size = (vxo >> 6) & 3;						/* 0 bytes, 1 halfwords, 2 words */
-			const uint32_t zip = ((vxo & 256) ? 0x4E007800 : 0x4E003800) | (size << 22);	/* ZIP2 : ZIP1 */
-			emit_load_vr(0, va); emit_load_vr(1, vb);
-			if (size == 2)
-				emit32(zip | (1 << 16) | (0 << 5) | 2);				/* ZIP v2.4s, v0.4s, v1.4s */
-			else {
-				emit32(zip | (0 << 16) | (1 << 5) | 2);				/* ZIP v2, v1, v0 */
-				emit32(0x4EA00800 | (2 << 5) | 2);					/* REV64 v2.4s, v2.4s */
-			}
-			emit_store_vr(2, vd);
-			return true;
-		}
-
-		case 778: case 842: {
-			/* vcfux, vcfsx (AltiVec PEM, pp. 6-50, 6-49): vB's words as
-			 * fixed-point numbers with UIMM fraction bits, rounded to
-			 * nearest. SCVTF and UCVTF round once, by FPCR, so they run
-			 * behind the test of RN (emit_vfp_rn_test); the result is never
-			 * a NaN or a denormal. */
-			const uint32_t uimm = va;
-			const bool u = vxo == 778;
-			emit_vfp_rn_test(pc);
-			emit_load_vr(0, vb);
-			emit_vfp_flags_save();
-			if (uimm)
-				emit32((u ? 0x6F00E400 : 0x4F00E400) | ((64 - uimm) << 16));	/* UCVTF/SCVTF v0.4s, v0.4s, #UIMM */
-			else
-				emit32(u ? 0x6E21D800 : 0x4E21D800);						/* UCVTF/SCVTF v0.4s, v0.4s */
-			emit_store_vr(0, vd);
-			jit_vr_flushed |= 1u << vd;
-			return true;
-		}
-		case 846: case 974: {
-			/* vupkhpx, vupklpx (AltiVec PEM, pp. 6-171, 6-174): each of
-			 * halfword elements 0-3 (4-7) of vB, a 1/5/5/5 pixel, becomes a
-			 * word: its first bit spread over the first byte, each 5-bit
-			 * field zero-extended to a byte. Halfword element e is at lane
-			 * e ^ 1, so SXTL gives word lane w element w ^ 1 sign-extended,
-			 * and REV64 puts each in its place; the sign extension is the
-			 * first byte, and the fields go to bits 16, 8 and 0. */
-			emit_load_vr(0, vb);
-			emit32(0x0F10A400 | (vxo == 974 ? 0x40000000 : 0) | (0 << 5) | 1);	/* SXTL or SXTL2 v1.4s, v0 */
-			emit32(0x4EA00800 | (1 << 5) | 1);						/* REV64 v1.4s, v1.4s */
-			emit32(0x4F0767E0 | 4);									/* MOVI v4.4s, #0xff, LSL #24 */
-			emit32(0x4E201C00 | (4 << 16) | (1 << 5) | 3);			/* AND v3.16b, v1.16b, v4.16b */
-			emit32(0x4F0007E0 | 4);									/* MOVI v4.4s, #0x1f */
-			emit32(0x4E201C00 | (4 << 16) | (1 << 5) | 2);			/* AND v2.16b, v1.16b, v4.16b */
-			emit32(0x4EA01C00 | (2 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v2.16b */
-			emit32(0x4F005400 | ((32 + 3) << 16) | (1 << 5) | 2);	/* SHL v2.4s, v1.4s, #3 */
-			emit32(0x4F0027E0 | 4);									/* MOVI v4.4s, #0x1f, LSL #8 */
-			emit32(0x4E201C00 | (4 << 16) | (2 << 5) | 2);			/* AND v2.16b, v2.16b, v4.16b */
-			emit32(0x4EA01C00 | (2 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v2.16b */
-			emit32(0x4F005400 | ((32 + 6) << 16) | (1 << 5) | 2);	/* SHL v2.4s, v1.4s, #6 */
-			emit32(0x4F0047E0 | 4);									/* MOVI v4.4s, #0x1f, LSL #16 */
-			emit32(0x4E201C00 | (4 << 16) | (2 << 5) | 2);			/* AND v2.16b, v2.16b, v4.16b */
-			emit32(0x4EA01C00 | (2 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v2.16b */
-			emit_store_vr(3, vd);
-			return true;
-		}
-		case 906: case 970: {
-			/* vctuxs, vctsxs (AltiVec PEM, pp. 6-66, 6-65): vB times 2^UIMM,
-			 * rounded toward zero and saturated, as FCVTZU and FCVTZS do; a
-			 * NaN gives 0 and leaves SAT (3.2.4.1, p. 3-13). SAT is set for a
-			 * lane at least 2^31 (2^32) or, rounded, below -2^31 (0): vB at
-			 * least 2^(31-UIMM) (2^(32-UIMM)) or below -2^(31-UIMM) (at most
-			 * -2^-UIMM), compares that a NaN fails. */
-			const uint32_t uimm = va;
-			const bool u = vxo == 906;
-			emit_load_vr(0, vb);
-			emit_vfp_flags_save();
-			if (uimm)
-				emit32((u ? 0x6F00FC00 : 0x4F00FC00) | ((64 - uimm) << 16) | (0 << 5) | 1);	/* FCVTZU/FCVTZS v1.4s, v0.4s, #UIMM */
-			else
-				emit32((u ? 0x6EA1B800 : 0x4EA1B800) | (0 << 5) | 1);						/* FCVTZU/FCVTZS v1.4s, v0.4s */
-			emit_load_imm32(RTMP0, (int32_t)(((u ? 159u : 158u) - uimm) << 23));
-			emit32(0x4E040C00 | (RTMP0 << 5) | 2);						/* DUP v2.4s, w0: the upper bound */
-			emit_load_imm32(RTMP0, (int32_t)(0x80000000u | (((u ? 127u : 158u) - uimm) << 23)));
-			emit32(0x4E040C00 | (RTMP0 << 5) | 3);						/* DUP v3.4s, w0: the lower bound */
-			emit32(0x6E20E400 | (2 << 16) | (0 << 5) | 2);				/* FCMGE v2.4s, v0.4s, v2.4s */
-			emit32((u ? 0x6E20E400 : 0x6EA0E400) | (0 << 16) | (3 << 5) | 3);	/* FCMGE (u) or FCMGT v3.4s, v3.4s, v0.4s */
-			emit32(0x4EA01C00 | (3 << 16) | (2 << 5) | 2);				/* ORR v2.16b, v2.16b, v3.16b */
-			emit_vsat(2);
-			emit_store_vr(1, vd);
-			return true;
-		}
-		/* The even and odd multiplies: vmulesb, vmulesh, vmuleub, vmuleuh,
-		 * vmulosb, vmulosh, vmuloub, vmulouh (AltiVec PEM, pp. 6-101 to
-		 * 6-108): the full product of each even (or odd) element pair, in
-		 * the element twice as wide. An odd element is the low half of a
-		 * host lane twice as wide (byte element e is lane e^3, halfword
-		 * element e lane e^1, word element e lane e), and an even one its
-		 * high half: XTN or SHRN puts them in order, and UMULL or SMULL
-		 * multiplies them into the wide lanes, in that order too. */
-		case 8: case 72: case 264: case 328: case 520: case 584: case 776: case 840: {
-			const bool even = vxo & 512, sgn = vxo & 256, half = vxo & 64;
-			emit_load_vr(0, va); emit_load_vr(1, vb);
-			const uint32_t narrow = even ? (half ? 0x0F108400 : 0x0F088400) : (half ? 0x0E612800 : 0x0E212800);
-			emit32(narrow | (0 << 5) | 0);				/* SHRN #16, SHRN #8 or XTN v0, v0 */
-			emit32(narrow | (1 << 5) | 1);				/* the same of v1 */
-			emit32((sgn ? 0x0E20C000 : 0x2E20C000) | (half ? 0x400000 : 0) | (1 << 16) | (0 << 5) | 2);	/* SMULL or UMULL v2, v0, v1 */
-			emit_store_vr(2, vd);
-			return true;
-		}
-		case 14: case 78: case 142: case 206: case 270: case 334: case 398: case 462: {
-			/* The packs: vpkuhum, vpkuwum (AltiVec PEM, pp. 6-119, 6-121)
-			 * keep the low half of each element; vpkuhus, vpkuwus (pp. 6-120,
-			 * 6-122), vpkshus, vpkswus (pp. 6-116, 6-118) and vpkshss, vpkswss
-			 * (pp. 6-115, 6-117) saturate it, as UQXTN, SQXTUN and SQXTN do,
-			 * and set SAT when an element saturates: when the narrowed
-			 * element, widened again, differs from the source. vA's elements
-			 * make the first half of vD, vB's the second. XTN puts the
-			 * narrowed lane L at lane L; the source held element L ^ 1 (bytes)
-			 * or L (halfwords) there, and vD wants element E at L ^ 3 (bytes)
-			 * or L ^ 1 (halfwords): REV32 on halfwords moves each one so. */
-			const uint32_t size = (vxo >> 6) & 1;	/* 0 halfwords to bytes, 1 words to halfwords */
-			const uint32_t kind = vxo >> 7;			/* 0 modulo, 1 unsigned, 2 signed to unsigned, 3 signed */
-			static const uint32_t narrow[4] = { 0x0E212800, 0x2E214800, 0x2E212800, 0x0E214800 };	/* XTN, UQXTN, SQXTUN, SQXTN */
-			emit_load_vr(0, va); emit_load_vr(1, vb);
-			emit32(narrow[kind] | (size << 22) | (0 << 5) | 2);				/* v2's low half from vA */
-			emit32(narrow[kind] | 0x40000000 | (size << 22) | (1 << 5) | 2);	/* the "2" form: v2's high half from vB */
-			if (kind) {
-				const uint32_t xtl = (kind == 3 ? 0x0F00A400 : 0x2F00A400) | ((8u << size) << 16);	/* SXTL or UXTL */
-				emit32(xtl | (2 << 5) | 3);								/* v3: v2's low half widened */
-				emit32(xtl | 0x40000000 | (2 << 5) | 4);				/* v4: its high half */
-				emit32(0x6E201C00 | (0 << 16) | (3 << 5) | 3);			/* EOR v3.16b, v3.16b, v0.16b */
-				emit32(0x6E201C00 | (1 << 16) | (4 << 5) | 4);			/* EOR v4.16b, v4.16b, v1.16b */
-				emit32(0x4EA01C00 | (4 << 16) | (3 << 5) | 3);			/* ORR v3.16b, v3.16b, v4.16b */
-				emit_vsat(3);
-			}
-			emit32(0x6E600800 | (2 << 5) | 2);						/* REV32 v2.8h, v2.8h */
-			emit_store_vr(2, vd);
-			return true;
-		}
-		case 526: case 590: case 654: case 718: {
-			/* vupkhsb, vupkhsh, vupklsb, vupklsh (AltiVec PEM, pp. 6-172,
-			 * 6-173, 6-175, 6-176): the first (vupkh*) or last half of vB's
-			 * elements, sign-extended to twice their size. The first half
-			 * sits in the low 8 bytes of regs, the last in the high 8: SXTL or
-			 * SXTL2 widens lane L to lane L, which held element L ^ 3 (bytes)
-			 * or L ^ 1 (halfwords), and vD wants element E at L ^ 1 (halfwords)
-			 * or L (words): REV64 on words moves each one so. */
-			const uint32_t size = (vxo >> 6) & 1;	/* 0 bytes to halfwords, 1 halfwords to words */
-			emit_load_vr(0, vb);
-			emit32(0x0F00A400 | ((vxo & 128) ? 0x40000000 : 0) | ((8u << size) << 16) | (0 << 5) | 1);	/* SXTL or SXTL2 v1, v0 */
-			emit32(0x4EA00800 | (1 << 5) | 1);						/* REV64 v1.4s, v1.4s */
-			emit_store_vr(1, vd);
-			return true;
-		}
-		case 452: case 708: {
-			/* vsl, vsr (AltiVec PEM, pp. 6-134, 6-147): vA, all 128 bits,
-			 * shifted left or right by sh, the low 3 bits of vB's last byte
-			 * (byte element 15, at +12 in regs; the manual leaves vD undefined
-			 * when the other bytes differ, and the interpreter reads only that
-			 * one). Word w of vD is word w of vA shifted by sh, ORed with the
-			 * next word (vsl) or the one before (vsr) shifted by 32 - sh the
-			 * other way; EXT with zero gives that neighbour in lane w, and for
-			 * sh = 0 its shift by 32 gives 0. */
-			const bool left = vxo == 452;
-			emit32(0x39400000 | ((PPCR_VR(vb) + 12) << 10) | (RSTATE << 5) | RTMP1);	/* LDRB w1, vB's byte element 15 */
-			emit32(0x12000800 | (RTMP1 << 5) | RTMP1);				/* AND w1, w1, #7 */
-			emit32(0x51008000 | (RTMP1 << 5) | RTMP2);				/* SUB w2, w1, #32 */
-			if (!left) {
-				emit32(0x4B0003E0 | (RTMP1 << 16) | RTMP1);			/* NEG w1, w1 */
-				emit32(0x4B0003E0 | (RTMP2 << 16) | RTMP2);			/* NEG w2, w2 */
-			}
-			emit32(0x4E040C00 | (RTMP1 << 5) | 1);					/* DUP v1.4s, w1 */
-			emit32(0x4E040C00 | (RTMP2 << 5) | 2);					/* DUP v2.4s, w2 */
-			emit_load_vr(0, va);
-			emit32(0x6F00E404);										/* MOVI v4.2d, #0 */
-			if (left)
-				emit32(0x6E000000 | (4 << 16) | (4 << 11) | (0 << 5) | 3);	/* EXT v3, v0, v4, #4: lane w = word w + 1 */
-			else
-				emit32(0x6E000000 | (0 << 16) | (12 << 11) | (4 << 5) | 3);	/* EXT v3, v4, v0, #12: lane w = word w - 1 */
-			emit32(0x6EA04400 | (1 << 16) | (0 << 5) | 0);			/* USHL v0.4s, v0.4s, v1.4s */
-			emit32(0x6EA04400 | (2 << 16) | (3 << 5) | 3);			/* USHL v3.4s, v3.4s, v2.4s */
-			emit32(0x4EA01C00 | (3 << 16) | (0 << 5) | 0);			/* ORR v0.16b, v0.16b, v3.16b */
-			emit_store_vr(0, vd);
-			return true;
-		}
-		case 1036: case 1100: {
-			/* vslo, vsro (AltiVec PEM, pp. 6-138, 6-153): vA shifted left or
-			 * right by sh bytes, bits 1-4 of vB's last byte, with zeros in.
-			 * Byte element i of vD is element i + sh (i - sh) of vA. Lane L
-			 * of vD holds element L ^ 3, so its TBL index is ((L ^ 3) + sh) ^ 3
-			 * (or - sh); one out of range, 16 or more, gives 0, and ^ 3 keeps
-			 * it so. */
-			emit32(0x39400000 | ((PPCR_VR(vb) + 12) << 10) | (RSTATE << 5) | RTMP0);	/* LDRB w0, vB's byte element 15 */
-			emit32(0x53031800 | (RTMP0 << 5) | RTMP0);				/* UBFX w0, w0, #3, #4 */
-			emit_byte_lanes(1);
-			emit32(0x4E010C00 | (RTMP0 << 5) | 2);					/* DUP v2.16b, w0 */
-			emit32((vxo == 1036 ? 0x4E208400 : 0x6E208400) | (2 << 16) | (1 << 5) | 1);	/* ADD or SUB v1.16b, v1.16b, v2.16b */
-			emit32(0x4F00E462);										/* MOVI v2.16b, #3 */
-			emit32(0x6E201C00 | (2 << 16) | (1 << 5) | 1);			/* EOR v1.16b, v1.16b, v2.16b */
-			emit_load_vr(0, va);
-			emit32(0x4E000000 | (1 << 16) | (0 << 5) | 0);			/* TBL v0.16b, {v0.16b}, v1.16b */
-			emit_store_vr(0, vd);
-			return true;
-		}
-		case 1540: /* mfvscr (AltiVec PEM, p. 6-23): vD = 96 zero bits || VSCR */
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_OFF(vscr));
-			emit32(0x6F00E400);										/* MOVI v0.2d, #0 */
-			emit32(0x4E1C1C00 | (RTMP0 << 5) | 0);					/* INS v0.s[3], w0 */
-			emit_store_vr(0, vd);
-			return true;
-		case 1604: /* mtvscr (AltiVec PEM, p. 6-24): VSCR = the last word of vB */
-			emit_load_vr(0, vb);
-			emit32(0x0E1C3C00 | (0 << 5) | RTMP0);					/* UMOV w0, v0.s[3] */
-			a64_str_w_imm(RTMP0, RSTATE, PPCR_OFF(vscr));
-			/* The instructions after it run in the new NJ mode (AltiVec PEM,
-			 * 2.3.2, p. 2-6): no VR is known to be flushed for that mode */
-			jit_vr_flushed = 0;
-			return true;
-		case 782: {
-			/* vpkpx (AltiVec PEM, pp. 6-113, 6-114): each word of vA, then of
-			 * vB, becomes a 1/5/5/5 halfword: the last bit of the word's first
-			 * byte, then the top 5 bits of each of its other three bytes.
-			 * Counting from the least significant bit: word >> 3 gives bits
-			 * 0-4, and SLI puts word >> 11 at bit 5 and word >> 19 (the first
-			 * byte's last bit included) at bit 10, keeping the bits below.
-			 * XTN keeps the low 16 bits; REV32 puts halfword E at lane E ^ 1. */
-			emit_load_vr(0, va); emit_load_vr(1, vb);
-			for (uint32_t src = 0; src < 2; src++) {
-				const uint32_t dst = src ? 4 : 2;
-				emit32(0x6F000400 | ((64 - 3) << 16) | (src << 5) | dst);	/* USHR vdst.4s, vsrc.4s, #3 */
-				emit32(0x6F000400 | ((64 - 11) << 16) | (src << 5) | 3);	/* USHR v3.4s, vsrc.4s, #11 */
-				emit32(0x6F005400 | ((32 + 5) << 16) | (3 << 5) | dst);	/* SLI vdst.4s, v3.4s, #5 */
-				emit32(0x6F000400 | ((64 - 19) << 16) | (src << 5) | 3);	/* USHR v3.4s, vsrc.4s, #19 */
-				emit32(0x6F005400 | ((32 + 10) << 16) | (3 << 5) | dst);	/* SLI vdst.4s, v3.4s, #10 */
-			}
-			emit32(0x0E612800 | (2 << 5) | 5);						/* XTN v5.4h, v2.4s */
-			emit32(0x4E612800 | (4 << 5) | 5);						/* XTN2 v5.8h, v4.4s */
-			emit32(0x6E600800 | (5 << 5) | 5);						/* REV32 v5.8h, v5.8h */
-			emit_store_vr(5, vd);
-			return true;
-		}
-		/* vsum4ubs, vsum4sbs, vsum4shs (AltiVec PEM, pp. 6-170, 6-168,
-		 * 6-169): each word of vB plus the elements of vA's word, clamped,
-		 * with SAT. A word's elements are the lanes of that host word, so
-		 * pairwise adds (UADDLP, SADDLP) sum them; then UQADD or SQADD. As
-		 * in the saturating adds, the clamped sum differs from the wrapped
-		 * one exactly when it was clamped: vA's part is at most 1,020, or
-		 * 65,536 in size, far less than the range. */
-		case 1544: case 1800: case 1608: {
-			const bool sgn = vxo != 1544;
-			emit_load_vr(0, va); emit_load_vr(1, vb);
-			if (vxo != 1608)
-				emit32((sgn ? 0x4E202800 : 0x6E202800) | (0 << 5) | 3);	/* SADDLP or UADDLP v3.8h, v0.16b */
-			emit32((sgn ? 0x4E602800 : 0x6E602800) | ((vxo != 1608 ? 3 : 0) << 5) | 3);	/* SADDLP or UADDLP v3.4s, v3 or v0.8h */
-			emit32((sgn ? 0x4EA00C00 : 0x6EA00C00) | (1 << 16) | (3 << 5) | 4);	/* SQADD or UQADD v4.4s, v3.4s, v1.4s */
-			emit32(0x4EA08400 | (1 << 16) | (3 << 5) | 5);			/* ADD v5.4s, v3.4s, v1.4s */
-			emit32(0x6E201C00 | (4 << 16) | (5 << 5) | 5);			/* EOR v5.16b, v5.16b, v4.16b */
-			emit_vsat(5);
-			emit_store_vr(4, vd);
-			return true;
-		}
-		/* vsum2sws (p. 6-167): words 1 and 3 are words 0 and 1 (2 and 3)
-		 * of vA plus word 1 (3) of vB, clamped, with SAT; words 0 and 2 are
-		 * 0. Word element e is lane e, so each doubleword holds one sum's
-		 * words, vB's in its high half. The sums take 34 bits: SAT is the
-		 * clamped sum, sign-extended, differing from the sum. */
-		case 1672:
-			emit_load_vr(0, va); emit_load_vr(1, vb);
-			emit32(0x4EA02800 | (0 << 5) | 3);					/* SADDLP v3.2d, v0.4s */
-			emit32(0x4F600400 | (1 << 5) | 4);					/* SSHR v4.2d, v1.2d, #32 */
-			emit32(0x4EE08400 | (4 << 16) | (3 << 5) | 3);		/* ADD v3.2d, v3.2d, v4.2d */
-			emit32(0x0EA14800 | (3 << 5) | 5);					/* SQXTN v5.2s, v3.2d */
-			emit32(0x6F00E400 | 6);								/* MOVI v6.2d, #0 */
-			emit32(0x4E803800 | (5 << 16) | (6 << 5) | 7);		/* ZIP1 v7.4s, v6.4s, v5.4s */
-			emit32(0x0F20A400 | (5 << 5) | 6);					/* SXTL v6.2d, v5.2s */
-			emit32(0x6E201C00 | (3 << 16) | (6 << 5) | 6);		/* EOR v6.16b, v6.16b, v3.16b */
-			emit_vsat(6);
-			emit_store_vr(7, vd);
-			return true;
-		/* vsumsws (p. 6-166): word 3 is the four words of vA plus word 3
-		 * of vB, clamped, with SAT; the others are 0. In scalar registers,
-		 * whose writes clear the rest of the vector; then EXT moves the
-		 * result from word 0 to word 3. */
-		case 1928:
-			emit_load_vr(0, va); emit_load_vr(1, vb);
-			emit32(0x4EB03800 | (0 << 5) | 3);					/* SADDLV d3, v0.4s */
-			emit32(0x4F20A400 | (1 << 5) | 4);					/* SXTL2 v4.2d, v1.4s */
-			emit32(0x5E180400 | (4 << 5) | 4);					/* DUP d4, v4.d[1] */
-			emit32(0x5EE08400 | (4 << 16) | (3 << 5) | 3);		/* ADD d3, d3, d4 */
-			emit32(0x5EA14800 | (3 << 5) | 5);					/* SQXTN s5, d3 */
-			emit32(0x6E002000 | (5 << 16) | (5 << 5) | 6);		/* EXT v6.16b, v5.16b, v5.16b, #4 */
-			emit32(0x0F20A400 | (5 << 5) | 7);					/* SXTL v7.2d, v5.2s */
-			emit32(0x6E201C00 | (3 << 16) | (7 << 5) | 7);		/* EOR v7.16b, v7.16b, v3.16b */
-			emit_vsat(7);
-			emit_store_vr(6, vd);
-			return true;
-		default: break;
-		}
-		switch (vao) {
-		case 46: /* vmaddfp: vA*vC + vB, fused (FMLA) */
-		case 47: /* vnmsubfp: -(vA*vC - vB), fused, so an exact zero comes out -0 */
-		{
-			if (!jit_nan_fixup_room()) return false;
-			emit_vfp_rn_test(pc);
-			const uint32_t src[3] = { va, vb, vc };	/* the order of the fields */
-			emit_vfp_load_vscr();
-			emit_load_vr(0,va); emit_load_vr(1,vc); emit_load_vr(2,vb);
-			emit_vfp_flush(vfp_to_flush(va, 0) | vfp_to_flush(vc, 1) | vfp_to_flush(vb, 2));
-			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
-			emit_vfp_flags_save();
-			emit32(0x4E20CC00|(1<<16)|(0<<5)|2);			/* FMLA v2.4s, v0.4s, v1.4s */
-			if (vao == 47) emit32(0x6EA0F800|(2<<5)|2);	/* FNEG v2.4s, v2.4s */
-			emit_vfp_store(2, vd, true, src, 3);
-			return true;
-		}
-		case 44: { /* vsldoi (AltiVec PEM, p. 6-136): bytes SH to SH+15 of vA || vB */
-			/* REV32 gives the architectural byte order (byte element e of a
-			 * VR in regs is lane e^3), in which this is EXT; then back. */
-			const uint32_t sh = (op >> 6) & 15;
-			emit_load_vr(0, va); emit_load_vr(1, vb);
-			emit32(0x6E200800 | (0 << 5) | 0);						/* REV32 v0.16b, v0.16b */
-			emit32(0x6E200800 | (1 << 5) | 1);						/* REV32 v1.16b, v1.16b */
-			emit32(0x6E000000 | (1 << 16) | (sh << 11) | (0 << 5) | 0);	/* EXT v0.16b, v0.16b, v1.16b, #sh */
-			emit32(0x6E200800 | (0 << 5) | 0);						/* REV32 v0.16b, v0.16b */
-			emit_store_vr(0, vd);
-			return true;
-		}
-		case 43: /* vperm — mask control bytes and map PPC architectural lanes to internal lanes before TBL */
-			emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_vr(2,vc);
-			emit32(0x4F00E7E3); /* MOVI v3.16b,#0x1f */
-			emit32(0x4E231C42); /* AND v2.16b,v2.16b,v3.16b */
-			emit32(0x4F00E463); /* MOVI v3.16b,#0x03 */
-			emit32(0x6E231C42); /* EOR v2.16b,v2.16b,v3.16b (ev_mixed byte map: n -> n^3) */
-			emit32(0x4E002000|(2<<16)|(0<<5)|0); /* TBL v0.16b,{v0-v1},v2 */
-			emit_store_vr(0,vd); return true;
-		case 42: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_vr(2,vc); emit32(0x6E601C00|(0<<16)|(1<<5)|2); emit_store_vr(2,vd); return true; /* vsel: BSL mask=vc, true=vb, false=va */
-
-		/* vmhaddshs, vmhraddshs (AltiVec PEM, pp. 6-79, 6-80): bits 0-16
-		 * of each halfword product (with 0x4000 added first, in the second),
-		 * plus vC's halfword, clamped, with SAT. SMULL, SSHR #15 (SRSHR #15
-		 * adds the 0x4000), SADDW, SQXTN. The sum is within +-65,535, so
-		 * its low half differs from the clamped one exactly when clamped. */
-		case 32: case 33:
-			emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
-			emit32(0x0E60C000 | (1 << 16) | (0 << 5) | 3);		/* SMULL v3.4s, v0.4h, v1.4h */
-			emit32(0x4E60C000 | (1 << 16) | (0 << 5) | 4);		/* SMULL2 v4.4s, v0.8h, v1.8h */
-			emit32((vao == 33 ? 0x4F312400 : 0x4F310400) | (3 << 5) | 3);	/* SRSHR or SSHR v3.4s, v3.4s, #15 */
-			emit32((vao == 33 ? 0x4F312400 : 0x4F310400) | (4 << 5) | 4);	/* the same of v4 */
-			emit32(0x0E601000 | (2 << 16) | (3 << 5) | 3);		/* SADDW v3.4s, v3.4s, v2.4h */
-			emit32(0x4E601000 | (2 << 16) | (4 << 5) | 4);		/* SADDW2 v4.4s, v4.4s, v2.8h */
-			emit32(0x0E614800 | (3 << 5) | 5);					/* SQXTN v5.4h, v3.4s */
-			emit32(0x4E614800 | (4 << 5) | 5);					/* SQXTN2 v5.8h, v4.4s */
-			emit32(0x4E401800 | (4 << 16) | (3 << 5) | 6);		/* UZP1 v6.8h, v3.8h, v4.8h: the low halves */
-			emit32(0x6E201C00 | (5 << 16) | (6 << 5) | 6);		/* EOR v6.16b, v6.16b, v5.16b */
-			emit_vsat(6);
-			emit_store_vr(5, vd);
-			return true;
-		case 34: /* vmladduhm (p. 6-88): the low half of vA * vB + vC */
-			emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
-			emit32(0x4E609400 | (1 << 16) | (0 << 5) | 2);		/* MLA v2.8h, v0.8h, v1.8h */
-			emit_store_vr(2, vd);
-			return true;
-		/* The multiply-sums: vmsumubm, vmsummbm, vmsumuhm, vmsumshm
-		 * (pp. 6-98, 6-95, 6-99, 6-96), modulo 2^32; vmsumuhs, vmsumshs
-		 * (pp. 6-100, 6-97) clamped, with SAT. A word element's halfwords
-		 * or bytes are the lanes of that host word, so the widening
-		 * multiplies and pairwise adds keep each word's products together.
-		 * vmsummbm multiplies signed bytes of vA by unsigned bytes of vB:
-		 * each product fits a signed halfword. */
-		case 36: case 37: case 38: case 40:
-			emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
-			if (vao == 36) {
-				emit32(0x2E20C000 | (1 << 16) | (0 << 5) | 3);	/* UMULL v3.8h, v0.8b, v1.8b */
-				emit32(0x6E20C000 | (1 << 16) | (0 << 5) | 4);	/* UMULL2 v4.8h, v0.16b, v1.16b */
-			} else if (vao == 37) {
-				emit32(0x0F08A400 | (0 << 5) | 3);				/* SXTL v3.8h, v0.8b */
-				emit32(0x4F08A400 | (0 << 5) | 4);				/* SXTL2 v4.8h, v0.16b */
-				emit32(0x2F08A400 | (1 << 5) | 5);				/* UXTL v5.8h, v1.8b */
-				emit32(0x6F08A400 | (1 << 5) | 6);				/* UXTL2 v6.8h, v1.16b */
-				emit32(0x4E609C00 | (5 << 16) | (3 << 5) | 3);	/* MUL v3.8h, v3.8h, v5.8h */
-				emit32(0x4E609C00 | (6 << 16) | (4 << 5) | 4);	/* MUL v4.8h, v4.8h, v6.8h */
-			} else {
-				emit32((vao == 38 ? 0x2E60C000 : 0x0E60C000) | (1 << 16) | (0 << 5) | 3);	/* UMULL or SMULL v3.4s, v0.4h, v1.4h */
-				emit32((vao == 38 ? 0x6E60C000 : 0x4E60C000) | (1 << 16) | (0 << 5) | 4);	/* UMULL2 or SMULL2 v4.4s, v0.8h, v1.8h */
-			}
-			if (vao == 36 || vao == 37) {
-				emit32((vao == 36 ? 0x6E602800 : 0x4E602800) | (3 << 5) | 3);	/* UADDLP or SADDLP v3.4s, v3.8h */
-				emit32((vao == 36 ? 0x6E602800 : 0x4E602800) | (4 << 5) | 4);	/* the same of v4 */
-			}
-			emit32(0x4EA0BC00 | (4 << 16) | (3 << 5) | 3);		/* ADDP v3.4s, v3.4s, v4.4s */
-			emit32(0x4EA08400 | (3 << 16) | (2 << 5) | 2);		/* ADD v2.4s, v2.4s, v3.4s */
-			emit_store_vr(2, vd);
-			return true;
-		/* vmsumuhs and vmsumshs take the sums in doublewords. Unsigned,
-		 * SAT is a high word not zero; signed, the sum is within 2^32 of
-		 * zero, so its low word differs from the clamped one exactly when
-		 * clamped. */
-		case 39: case 41: {
-			const bool u = vao == 39;
-			emit_load_vr(0, va); emit_load_vr(1, vb); emit_load_vr(2, vc);
-			emit32((u ? 0x2E60C000 : 0x0E60C000) | (1 << 16) | (0 << 5) | 3);	/* UMULL or SMULL v3.4s, v0.4h, v1.4h */
-			emit32((u ? 0x6E60C000 : 0x4E60C000) | (1 << 16) | (0 << 5) | 4);	/* UMULL2 or SMULL2 v4.4s, v0.8h, v1.8h */
-			emit32((u ? 0x6EA02800 : 0x4EA02800) | (3 << 5) | 3);				/* UADDLP or SADDLP v3.2d, v3.4s */
-			emit32((u ? 0x6EA02800 : 0x4EA02800) | (4 << 5) | 4);				/* the same of v4 */
-			emit32((u ? 0x2EA01000 : 0x0EA01000) | (2 << 16) | (3 << 5) | 3);	/* UADDW or SADDW v3.2d, v3.2d, v2.2s */
-			emit32((u ? 0x6EA01000 : 0x4EA01000) | (2 << 16) | (4 << 5) | 4);	/* UADDW2 or SADDW2 v4.2d, v4.2d, v2.4s */
-			emit32((u ? 0x2EA14800 : 0x0EA14800) | (3 << 5) | 5);				/* UQXTN or SQXTN v5.2s, v3.2d */
-			emit32((u ? 0x6EA14800 : 0x4EA14800) | (4 << 5) | 5);				/* UQXTN2 or SQXTN2 v5.4s, v4.2d */
-			if (u)
-				emit32(0x4E805800 | (4 << 16) | (3 << 5) | 6);	/* UZP2 v6.4s, v3.4s, v4.4s: the high words */
-			else {
-				emit32(0x4E801800 | (4 << 16) | (3 << 5) | 6);	/* UZP1 v6.4s, v3.4s, v4.4s: the low words */
-				emit32(0x6E201C00 | (5 << 16) | (6 << 5) | 6);	/* EOR v6.16b, v6.16b, v5.16b */
-			}
-			emit_vsat(6);
-			emit_store_vr(5, vd);
-			return true;
-		}
-		default: return false;
-		}
-	}
-
-	case 7: /* mulli rD,rA,SIMM */
-	{
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		int s = gpr_in(ra, RTMP0);
-		int d = gpr_out(rd, RTMP0);
-		emit_load_imm32(RTMP1, (int32_t)simm);
-		emit32(0x1B007C00 | (RTMP1 << 16) | (s << 5) | d); /* MUL Wd,Wn,Wm */
-		gpr_out_commit(rd, d);
-		return true;
-	}
-
-	case 13: /* addic. rD,rA,SIMM (sets XER[CA] + CR0) */
-	{
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		int s = gpr_in(ra, RTMP0);
-		int d = gpr_out(rd, RTMP0);
-		emit_load_imm32(RTMP1, (int32_t)simm);
-		emit32(0x2B000000 | (RTMP1 << 16) | (s << 5) | d); /* ADDS */
-		gpr_out_commit(rd, d);
-		emit_write_xer_ca_from_carry();
-		lazy_update_cr0(d);
-		return true;
-	}
-
-	case 35: /* lbzu rD,d(rA) */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
-		emit_load_gpr(RTMP0, ra);
-		emit_load_imm32(RTMP1, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-		emit_store_gpr(RTMP0, ra);
-		emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
-		emit_store_gpr(RTMP1, rd);
-		return true;
-
-	case 39: /* stbu rS,d(rA) */
-		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_gpr(RTMP1, rd);
-		emit_load_gpr(RTMP0, ra);
-		emit_load_imm32(RTMP2, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-		emit_store_gpr(RTMP0, ra);
-		emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
-		return true;
-
-	case 41: /* lhzu rD,d(rA) */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
-		emit_load_gpr(RTMP0, ra);
-		emit_load_imm32(RTMP1, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-		emit_store_gpr(RTMP0, ra);
-		emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
-		emit_store_gpr(RTMP1, rd);
-		return true;
-
-	case 43: /* lhau rD,d(rA) */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
-		emit_load_gpr(RTMP0, ra);
-		emit_load_imm32(RTMP1, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-		emit_store_gpr(RTMP0, ra);
-		emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
-		emit_store_gpr(RTMP1, rd);
-		return true;
-
-	case 45: /* sthu rS,d(rA) */
-		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_gpr(RTMP1, rd);
-		emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1);
-		emit_load_gpr(RTMP0, ra);
-		emit_load_imm32(RTMP2, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-		emit_store_gpr(RTMP0, ra);
-		emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
-		return true;
-
-	case 49: /* lfsu frD,d(rA) */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_ea_base(ra);
-		emit_load_imm32(RTMP1, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-		a64_mov_reg(A64_FP, RTMP0);
-		emit_fp_load(RTMP0, rd, false);
-		emit_store_gpr(A64_FP, ra);
-		return true;
-
-	case 51: /* lfdu frD,d(rA) */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_ea_base(ra);
-		emit_load_imm32(RTMP1, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-		a64_mov_reg(A64_FP, RTMP0);
-		emit_fp_load(RTMP0, rd, true);
-		emit_store_gpr(A64_FP, ra);
-		return true;
-
-	case 53: /* stfsu frS,d(rA) */
-		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_gpr(RTMP0, ra);
-		emit_load_imm32(RTMP2, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-		a64_mov_reg(A64_FP, RTMP0);
-		emit_fp_store(RTMP0, rd, false);
-		emit_store_gpr(A64_FP, ra);
-		return true;
-
-	case 55: /* stfdu frS,d(rA) */
-		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_gpr(RTMP0, ra);
-		emit_load_imm32(RTMP2, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
-		a64_mov_reg(A64_FP, RTMP0);
-		emit_fp_store(RTMP0, rd, true);
-		emit_store_gpr(A64_FP, ra);
-		return true;
-
-	case 46: /* lmw rD,d(rA) — load multiple words */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_ea_base(ra);
-		if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP1); }
-		else a64_mov_reg(RTMP1, RTMP0);
-		a64_mov_reg(RTMP0, RSTATE);
-		emit_load_imm32(RTMP2, rd);
-		ra_flush_all();
-		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_lmw);
-		emit_blr(RTMP4);
-		ra_reset();
-		return true;
-
-	case 47: /* stmw rS,d(rA) — store multiple words */
-		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_ea_base(ra);
-		if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP1); }
-		else a64_mov_reg(RTMP1, RTMP0);
-		a64_mov_reg(RTMP0, RSTATE);
-		emit_load_imm32(RTMP2, rd);
-		ra_flush_all();
-		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_stmw);
-		emit_blr(RTMP4);
-		ra_reset();
-		return true;
-
-
-	case 48: /* lfs frD,d(rA) — load float single */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_ea_base(ra);
-		if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_fp_load(RTMP0, rd, false);
-		return true;
-
-	case 50: /* lfd frD,d(rA) — load float double */
-		rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_ea_base(ra);
-		if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_fp_load(RTMP0, rd, true);
-		return true;
-
-	case 52: /* stfs frS,d(rA) — store float single */
-		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_ea_base(ra);
-		if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_fp_store(RTMP0, rd, false);
-		return true;
-
-	case 54: /* stfd frS,d(rA) — store float double */
-		rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		emit_load_ea_base(ra);
-		if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
-		emit_fp_store(RTMP0, rd, true);
-		return true;
-
-	case 63: /* double-precision FP ops */
-	{
-		if (op & 1)
-			return false; /* Rc/dot forms must update CR1 exactly */
-		uint32_t xo10 = (op >> 1) & 0x3FF;
-		uint32_t xo5 = (op >> 1) & 0x1F;
-		/* A-form, decoded on the 5-bit XO whatever frC holds */
-		switch (xo5) {
-		case 18: case 20: case 21: case 25: case 28: case 29: case 30: case 31:
-			return emit_fp_arith(op, false);
-		case 22: /* fsqrt, frsqrte: kept with the interpreter (rare; not checked yet) */
-		case 26:
-			return false;
-		case 23: /* fsel frD,frA,frC,frB: frA >= 0 ? frC : frB; FPSCR unchanged */
-			emit_load_fpr(0, PPC_RA(op));
-			emit_load_fpr(1, (op >> 6) & 0x1F);
-			emit_load_fpr(2, (op >> 11) & 0x1F);
-			emit32(0x1E602008 | (0 << 5));	/* FCMP D0,#0.0 */
-			emit32(0x1E600C00 | (2 << 16) | (0xA << 12) | (1 << 5) | 0);	/* FCSEL D0,D1,D2,GE (false if unordered) */
-			emit_store_fpr(0, PPC_RD(op));
-			return true;
-		}
-		uint32_t frd = PPC_RD(op);
-		uint32_t frb = (op >> 11) & 0x1F;
-
-		/* X-form FP ops (10-bit XO) */
-		switch (xo10) {
-		case 72: /* fmr frD,frB — FP move register */
-			emit_load_fpr(0, frb);
-			emit_store_fpr(0, frd);
-			return true;
-
-		case 40: /* fneg frD,frB — FP negate */
-			emit_load_fpr(0, frb);
-			emit32(0x1E614000 | (0 << 5) | 0); /* FNEG Dd, Dn */
-			emit_store_fpr(0, frd);
-			return true;
-
-		case 264: /* fabs frD,frB — FP absolute value */
-			emit_load_fpr(0, frb);
-			emit32(0x1E60C000 | (0 << 5) | 0); /* FABS Dd, Dn */
-			emit_store_fpr(0, frd);
-			return true;
-
-		case 136: /* fnabs frD,frB — FP negative absolute */
-			emit_load_fpr(0, frb);
-			emit32(0x1E60C000 | (0 << 5) | 0); /* FABS */
-			emit32(0x1E614000 | (0 << 5) | 0); /* FNEG */
-			emit_store_fpr(0, frd);
-			return true;
-
-		case 0:  /* fcmpu crD,frA,frB */
-		case 32: /* fcmpo crD,frA,frB: the same without FPU exceptions */
-			lazy_flush_cr0(); /* it may write CR0 */
-			return emit_fcmpu(op);
-
-		case 12: /* frsp frD,frB */
-			return emit_frsp(op);
-
-		case 14: /* fctiw frD,frB — EXCLUDED: FPSCR.RN rounding/exception semantics not exact */
-			/* The old native handler used FCVTZS (round toward zero), which is fctiwz
-			 * semantics. fctiw must obey FPSCR.RN (default nearest), update FPSCR exception
-			 * bits, and optionally CR1 for Rc. Delegate until exact semantics are native. */
-			return false;
-
-		case 15: /* fctiwz frD,frB */
-			return emit_fctiwz(op);
-
-		case 711: /* mtfsf FM,frB: the interpreter's, which writes the FPSCR whole, RN into the host, and CR1 for Rc */
-		case 583: /* mffs frD: the interpreter's, which brings the FPSCR up to date first */
-			emit_fp_interp_call(op);
-			jit_rn_tested = false;	/* RN may have changed: the next instruction that rounds tests it again */
-			return true;
-
-		case 70:  /* mtfsb0 — EXCLUDED: record_fpscr/CR1 semantics not exact */
-		case 38:  /* mtfsb1 — EXCLUDED: record_fpscr/CR1 semantics not exact */
-		case 134: /* mtfsfi — EXCLUDED: FPSCR field/summary/CR1/RN semantics not exact */
-		case 64:  /* mcrfs — EXCLUDED: copied FPSCR exception bits must be cleared */
-			return false;
-
-		/* 64-bit FP conversions (G5/PPC970) — EXCLUDED for SheepShaver's
-		 * current 32-bit PPC CPU profile. These opcodes are not decoded by
-		 * the interpreter table; executing them natively would wrongly run
-		 * out-of-ISA instructions instead of taking the illegal-op path. */
-		case 814: /* fctid frD,frB */
-		case 815: /* fctidz frD,frB */
-		case 846: /* fcfid frD,frB */
-			return false;
-
-		default:
-			return false;
-		}
-	}
-
-		return true;
-
-	case 30: /* rld* — EXCLUDED: 64-bit G5/PPC970 rotate/shift family is out-of-ISA for the 32-bit PPC profile */
-		return false;
-
-	case 58: /* ld/ldu/lwa — EXCLUDED: raw 64-bit memory path needs guarded helpers */
-		return false;
-
-	case 62: /* std/stdu — EXCLUDED: raw 64-bit memory path needs guarded helpers */
-		return false;
-
-	case 56: /* lq — EXCLUDED: raw paired 64-bit memory path needs guarded helpers */
-		return false;
-
-	case 59: /* single-precision FP ops */
-	{
-		if (op & 1)
-			return false; /* Rc/dot forms must update CR1 exactly */
-		uint32_t xo5 = (op >> 1) & 0x1F;
-		switch (xo5) {
-		case 18: case 20: case 21: case 25: case 28: case 29: case 30: case 31:
-			return emit_fp_arith(op, true);
-		case 22: /* fsqrts: kept with the interpreter, as fsqrt */
-		case 24: /* fres */
-		default:
-			return false;
-		}
-	}
-
-	default:
+	jit_emit_fn emit = jit_emit_primary[opc];
+	if (!emit) {
 		jit_miss_count[opc]++;
 		return false;
 	}
+	return emit(op, pc);
 }
+
 
 /* ---- Public API ---- */
 
 bool ppc_jit_aarch64_init(size_t cache_size_kb)
 {
+	jit_ops_init();
 	jit_cache_size = cache_size_kb * 1024;
 	jit_cache_base = (uint8_t *)jit_cache_alloc(jit_cache_size);
 	if (!jit_cache_base) {
