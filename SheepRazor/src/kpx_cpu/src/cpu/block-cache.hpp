@@ -22,6 +22,7 @@
 #ifndef BLOCK_CACHE_H
 #define BLOCK_CACHE_H
 
+#include <vector>
 #include "block-alloc.hpp"
 
 template< class block_info, template<class T> class block_allocator = slow_allocator >
@@ -70,7 +71,7 @@ public:
 
 	void initialize();
 	void clear();
-	void clear_range(uintptr start, uintptr end);
+	void clear_range(uintptr start, uintptr end, std::vector<uintptr> *outside = NULL);
 	block_info *fast_find(uintptr pc);
 	block_info *find(uintptr pc);
 
@@ -135,8 +136,10 @@ void block_cache< block_info, block_allocator >::clear()
 }
 
 template< class block_info, template<class T> class block_allocator >
-void block_cache< block_info, block_allocator >::clear_range(uintptr start, uintptr end)
+void block_cache< block_info, block_allocator >::clear_range(uintptr start, uintptr end, std::vector<uintptr> *outside)
 {
+	// outside gets the entry pc of each block removed that starts outside
+	// the range
 	if (!active)
 		return;
 
@@ -159,6 +162,8 @@ void block_cache< block_info, block_allocator >::clear_range(uintptr start, uint
 				q = p;
 				p = p->next_same_cl;
 				if (q->intersect(start, end)) {
+					if (outside && (q->pc < start || q->pc >= end))
+						outside->push_back(q->pc);
 					q->invalidate();
 					remove_from_cl_list(q);
 					remove_from_list(q);
@@ -173,6 +178,8 @@ void block_cache< block_info, block_allocator >::clear_range(uintptr start, uint
 			q = p;
 			p = p->next;
 			if (q->intersect(start, end)) {
+				if (outside && (q->pc < start || q->pc >= end))
+					outside->push_back(q->pc);
 				q->invalidate();
 				remove_from_cl_list(q);
 				remove_from_list(q);

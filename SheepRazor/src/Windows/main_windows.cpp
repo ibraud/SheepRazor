@@ -87,6 +87,7 @@ DWORD win_os_major;		// Windows OS version major
 
 #ifdef MEM_BULK
 uint8 gKernelData[0x2000];
+uint8 *volatile gKernelData2 = gKernelData;	// the second kernel page (vm.hpp)
 #endif
 
 // Global variables

@@ -145,10 +145,48 @@ static inline DWORD align_size_segment(LPVOID addr, DWORD size)
 }
 
 #ifdef _WIN64
+// Areas of the guest's address space past the end of the MEM_BULK block,
+// asked for before vm_init(): the block goes where they are free as well,
+// and they are reserved with it (address space only). They lie beyond
+// 4 GB in the host's address space, where memory accesses reach them as
+// they reach the block: at the block's start plus the guest address.
+static struct { vm_uintptr_t addr; size_t size; } win64_also[4];
+static int win64_also_count = 0;
+static bool win64_also_wanted = false;	// set while vm_init() places the block
+
+void vm_bulk_also(vm_uintptr_t guest_addr, size_t size)
+{
+	if (win64_also_count < 4) {
+		win64_also[win64_also_count].addr = guest_addr;
+		win64_also[win64_also_count].size = size;
+		win64_also_count++;
+	}
+}
+
+// Is the range free? If not, *busy_end is the end of what lies in it
+static bool win64_range_free(vm_uintptr_t a, size_t size, vm_uintptr_t *busy_end)
+{
+	MEMORY_BASIC_INFORMATION mbi;
+	vm_uintptr_t p = a;
+	while (p < a + size) {
+		if (VirtualQuery((LPCVOID)p, &mbi, sizeof(mbi)) != sizeof(mbi)) {
+			*busy_end = a + size;
+			return false;
+		}
+		const vm_uintptr_t end = (vm_uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+		if (mbi.State != MEM_FREE) {
+			*busy_end = end;
+			return false;
+		}
+		p = end;
+	}
+	return true;
+}
+
 // VM_MAP_32BIT on 64-bit Windows: below 2 GB, where the x86-64 JIT reaches
 // guest memory with a signed 32-bit displacement. With ASLR, VirtualAlloc
 // alone places memory anywhere.
-static LPVOID win64_alloc_low(size_t size, DWORD alloc_type)
+static LPVOID win64_alloc_low_pass(size_t size, DWORD alloc_type, int also_count)
 {
 	SYSTEM_INFO si;
 	GetSystemInfo(&si);
@@ -158,15 +196,51 @@ static LPVOID win64_alloc_low(size_t size, DWORD alloc_type)
 	MEMORY_BASIC_INFORMATION mbi;
 	while (p < limit && VirtualQuery((LPCVOID)p, &mbi, sizeof(mbi)) == sizeof(mbi)) {
 		const vm_uintptr_t end = (vm_uintptr_t)mbi.BaseAddress + mbi.RegionSize;
-		const vm_uintptr_t a = ((vm_uintptr_t)mbi.BaseAddress + gran - 1) & ~(gran - 1);
-		if (mbi.State == MEM_FREE && a + size <= end && a + size <= limit) {
+		vm_uintptr_t a = ((vm_uintptr_t)mbi.BaseAddress + gran - 1) & ~(gran - 1);
+		while (mbi.State == MEM_FREE && a + size <= end && a + size <= limit) {
+			// Past whatever lies in one of the areas
+			vm_uintptr_t next = 0;
+			for (int i = 0; i < also_count; i++) {
+				vm_uintptr_t busy_end;
+				if (!win64_range_free(a + win64_also[i].addr, win64_also[i].size, &busy_end)) {
+					const vm_uintptr_t n = busy_end > win64_also[i].addr ? (busy_end - win64_also[i].addr + gran - 1) & ~(gran - 1) : 0;
+					if (n > next)
+						next = n;
+					if (next <= a)
+						next = a + gran;
+				}
+			}
+			if (next) {
+				a = next;
+				continue;
+			}
 			LPVOID r = VirtualAlloc((LPVOID)a, size, alloc_type, PAGE_EXECUTE_READWRITE);
-			if (r)
+			if (r == NULL)
+				break;
+			int held = 0;
+			while (held < also_count && VirtualAlloc((LPVOID)(a + win64_also[held].addr), win64_also[held].size, MEM_RESERVE, PAGE_NOACCESS))
+				held++;
+			if (held == also_count)
 				return r;
+			// Another thread took one of them meanwhile
+			while (held-- > 0)
+				VirtualFree((LPVOID)(a + win64_also[held].addr), 0, MEM_RELEASE);
+			VirtualFree(r, 0, MEM_RELEASE);
+			a += gran;
 		}
 		p = end;
 	}
 	return NULL;
+}
+
+static LPVOID win64_alloc_low(size_t size, DWORD alloc_type)
+{
+	LPVOID r = NULL;
+	if (win64_also_wanted && win64_also_count > 0)
+		r = win64_alloc_low_pass(size, alloc_type, win64_also_count);
+	if (r == NULL)
+		r = win64_alloc_low_pass(size, alloc_type, 0);
+	return r;
 }
 #endif
 #endif
@@ -245,7 +319,9 @@ int vm_init(void)
 
 #ifdef MEM_BULK
 #ifdef _WIN64
+	win64_also_wanted = true;
 	VMBaseDiff = (vm_uintptr_t)vm_acquire_internal(0x60000000, VM_MAP_DEFAULT | VM_MAP_32BIT);
+	win64_also_wanted = false;
 #else
 	VMBaseDiff = (vm_uintptr_t)vm_acquire_internal(0x60000000, VM_MAP_DEFAULT);
 #endif

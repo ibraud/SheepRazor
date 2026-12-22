@@ -38,6 +38,7 @@ typedef long gen_param_t;
 // the code generators name it
 extern uintptr VMBaseDiff;
 extern uint8 gKernelData[0x2000];
+extern uint8 *volatile gKernelData2;
 #endif
 
 // Set jump target address
