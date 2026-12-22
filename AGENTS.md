@@ -746,7 +746,14 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   - `tools/guestwin/hostcheck.py --port N` checks the host windows against
     it (exit 0 means they match). On Windows add `--hostlist` with
     `tools/guestwin/winlist.ps1` (the command is at the top of that file),
-    run in the desktop session that shows the emulator;
+    run in the desktop session that shows the emulator. On a guest whose
+    host windows are held back (started with `SEAMLESS_DEBUG=space`, or
+    in desktop mode) the window server lists none of them: hostcheck then
+    compares the guest's windows with the host windows the emulator keeps
+    (`seamless windows`: guest window, display, place, size and `shown`,
+    `held` or `new`, front to back), and fails if a held one is on the
+    screen. So a hidden run checks what the emulator makes of the guest's
+    windows, and only a visible run what the host does with them;
   - the testctl `shot PATH` command saves the guest screen.
 - `tests/seamless/run.sh` runs the unit tests.
 - `tools/sdlcap` checks which SDL3 window features a new host supports.
@@ -757,7 +764,9 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
 9.2.2"); idle with any other ROM.
 
 - `PK_LOG=FILE`: a trace of every KCall and `sc`. It is heavy: the guest
-  runs slower and the host busier with it.
+  runs slower and the host busier with it. An `MPExitCriticalRegion` that
+  is refused (the caller's key is not the one the region was entered
+  with) writes a `refused` line however long the trace is.
 - `PK_STATS=1`: every 5 seconds, a `pk-stats` line on standard error:
   how many of blue's refused waits were answered at once and how many
   slept, what ended the sleeps (a host interrupt, a watched object, the
@@ -797,7 +806,10 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   mode and depths, the calls and the pixels of their rectangles, drawn in
   the emulator (`native`) or left to QuickDraw (`guest`), and the time
   spent drawing in the emulator. The comment at the top of `gfxaccel.cpp`
-  gives the operation codes and the `why` bits.
+  gives the operation codes and the `why` bits. A `rows` line gives the
+  least and greatest row bytes of the pixel maps drawn into and copied
+  from, and the longest row drawn, in bytes: the pixel code is tested up
+  to 36000 (`tests/gfxaccel`).
 
 ### Crashes and hangs
 
@@ -844,6 +856,13 @@ every module in a layer, bottom first:
     found with regular expressions, so approximate);
   - `unmapped`: a source file that no module in `layers.json` takes. Add
     every new source file there.
+- The core calls the pseudo-kernel, the NewWorld sound hardware and
+  seamless mode through tables it owns (`include/core_hooks.h`), which
+  those register at the top of `InitAll`. A new call from the core into a
+  service is a new entry there, with a do-nothing function in
+  `core_hooks.cpp`, not an include of the service's header.
+  `tests/hooks/run.sh` checks that every entry does nothing until it is
+  registered and reaches the service after.
 - `--headers` also compiles each header alone, with the flags of the Xcode
   build (macOS, with SDL 3 installed): `header-alone` compiles only after
   `sysdeps.h`, `header-broken` not even then.

@@ -148,3 +148,30 @@ stay on the allow list.
 - The tool cannot tell a true interface from a header that only sits in
   the right folder. The extern and local-decl passes are regular
   expressions (limits in `deplib/externs.py`).
+
+## After the core hooks (2026-12-22)
+
+The numbers above are the tree at 0.3.1 and after the clean pass. Since
+then the core reaches the pseudo-kernel, the NewWorld sound hardware and
+seamless mode through tables it owns (`include/core_hooks.h`), and OpenGL
+hears of a gamma ramp through a listener; change 1 and most of 6 of the
+list above are done.
+
+| kind | clean pass | now |
+|---|---|---|
+| upward includes | 27 | 16 |
+| of those, from the core | 12 | 1 |
+| includes of a .cpp | 2 | 2 |
+| rings of modules | 1 | 1 |
+| host API below the host layer | 14 | 14 |
+| globals used across modules | 162 | 162 |
+| local declarations | 49 | 37 |
+| headers that need `sysdeps.h` first | 48 | 35 |
+| headers that do not compile alone at all | 5 | 4 |
+
+What is left in and beside the core: the glue's `my_sdl.h` (the event pump in
+`HandleInterrupt`), `native_services.cpp`'s three service headers (until
+RAVE, OpenGL and the game controller driver register themselves), and
+the local declarations of `vm_reserved_area` and `vm_reserved_at`, which
+want a line in `vm_alloc.h`. The ring of modules stays while any upward
+include does.
