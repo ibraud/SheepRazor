@@ -20,6 +20,15 @@ cd "$(dirname "$0")"
 tmp="${TMPDIR:-/tmp}"
 src=../../SheepRazor/src
 CXX="${CXX:-c++}"
+# A 32-bit x86 compiler computes on the x87 unless told otherwise, with more
+# digits than a float between operations: 45 of the scenes' digests then
+# differ. With SSE they are the baseline's. (The 32-bit emulator itself
+# is built for the x87, so its pictures can differ from these in the last
+# place.)
+case "$($CXX -dumpmachine 2>/dev/null)" in
+i?86-*) FP="-msse2 -mfpmath=sse" ;;
+*) FP= ;;
+esac
 
 out="$tmp/rave_test_pixels"
 $CXX -std=c++11 -O2 -Wall -o "$out" test_pixels.cpp
@@ -28,9 +37,9 @@ $CXX -std=c++11 -O2 -Wall -I$src/rave -o "$formats" test_formats.cpp
 region="$tmp/rave_test_region"
 $CXX -std=c++11 -O2 -Wall -I$src/rave -o "$region" test_region.cpp
 soft="$tmp/rave_test_soft"
-$CXX -std=c++11 -O2 -Wall -ffp-contract=off -Istubs -I$src/rave -o "$soft" test_soft.cpp $src/rave/rave_soft.cpp
+$CXX -std=c++11 -O2 -Wall -ffp-contract=off $FP -Istubs -I$src/rave -o "$soft" test_soft.cpp $src/rave/rave_soft.cpp
 engine="$tmp/rave_test_engine"
-$CXX -std=c++11 -O2 -Wall -ffp-contract=off -Istubs -I$src/include -I$src/rave \
+$CXX -std=c++11 -O2 -Wall -ffp-contract=off $FP -Istubs -I$src/include -I$src/rave \
 	-o "$engine" test_engine.cpp $src/rave/*.cpp $src/gpu/gpu_sdl.cpp
 
 if [ "$1" = bench ]; then
