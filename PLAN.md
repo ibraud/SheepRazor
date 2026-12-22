@@ -522,6 +522,13 @@ controller driver reach the CPU glue through a table of native services
 `seamless::`, `Pk*` and `Awacs*` directly; the JIT self-tests are still
 in `sheepshaver_glue.cpp`; `DoPatchNameRegistry` is one function.
 
+The merged tree stopped on 64-bit Windows with the JIT on (9.2.2 after the
+desktop): the dyngen JIT called the QuickDraw hooks, which return `bool`,
+as functions returning `uint32`, and the split `NQD_bitblt_hook` no longer
+happened to clear the rest of the register. The JIT now calls wrappers
+that return `uint32` (`sheepshaver_glue.cpp`). No test without a guest
+finds this: it took a boot on the dyngen JIT.
+
 **jit.** The AArch64 JIT was one file of 6,478 lines with a `compile_one`
 of 2,928. It is eleven files now, each using only those before it (stats,
 blocks, emit, fpsupport, the six instruction families, then `a64-jit.cpp`):
