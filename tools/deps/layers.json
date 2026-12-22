@@ -90,35 +90,53 @@
       "SheepRazor/src/rave/rave_gpu.cpp"]},
     {"name": "seamless-host", "layer": 5, "files": [
       "SheepRazor/src/seamless/seamless_host.cpp"]},
+    {"name": "gamepad-host", "layer": 5, "files": [
+      "SheepRazor/src/gamepad/gamepad_host.cpp"]},
     {"name": "rave", "layer": 4, "files": [
       "SheepRazor/src/rave/**", "SheepRazor/src/include/rave.h"]},
     {"name": "opengl", "layer": 4, "files": [
       "SheepRazor/src/opengl/**", "SheepRazor/src/include/opengl.h"]},
     {"name": "testctl", "layer": 4, "files": [
-      "SheepRazor/src/seamless/testctl.cpp", "SheepRazor/src/include/testctl.h"]},
+      "SheepRazor/src/seamless/testctl.cpp",
+      "SheepRazor/src/seamless/testctl_commands.cpp",
+      "SheepRazor/src/seamless/testctl_parse.h",
+      "SheepRazor/src/include/testctl.h",
+      "SheepRazor/src/include/testctl_host.h"]},
     {"name": "seamless", "layer": 4, "files": [
       "SheepRazor/src/seamless/**",
       "SheepRazor/src/include/seamless.h",
       "SheepRazor/src/include/seamless_host.h",
+      "SheepRazor/src/include/seamless_platform.h",
       "SheepRazor/src/include/icon_depth.h"]},
     {"name": "gamepad", "layer": 4, "files": [
       "SheepRazor/src/gamepad/**",
       "SheepRazor/src/include/gamepad.h",
+      "SheepRazor/src/include/gamepad_stub.h",
       "SheepRazor/src/include/gamepad_twin.h"]},
     {"name": "newworld", "layer": 4, "files": [
       "SheepRazor/src/newworld/**",
       "SheepRazor/src/include/pseudo_kernel.h",
       "SheepRazor/src/include/pk_tick.h",
       "SheepRazor/src/include/pk_wait.h",
+      "SheepRazor/src/include/pk_mp.h",
+      "SheepRazor/src/include/pk_layout.h",
+      "SheepRazor/src/include/dbdma_channel.h",
       "SheepRazor/src/include/awacs_dbdma.h"]},
     {"name": "gfxaccel", "layer": 4, "files": [
-      "SheepRazor/src/gfxaccel.cpp"]},
+      "SheepRazor/src/gfxaccel.cpp",
+      "SheepRazor/src/include/nqd_pixels.h"]},
 
     {"name": "hostif", "layer": 2, "files": [
       "SheepRazor/src/CrossPlatform/vm_alloc.h",
       "SheepRazor/src/CrossPlatform/sigsegv.h"]},
     {"name": "sdl", "layer": 5, "files": [
       "SheepRazor/src/SDL/**",
+      "SheepRazor/src/video/**",
+      "SheepRazor/src/include/frame_compare.h",
+      "SheepRazor/src/include/frame_stats.h",
+      "SheepRazor/src/include/frame_upload.h",
+      "SheepRazor/src/include/gamma_ramp.h",
+      "SheepRazor/src/include/video_host.h",
       "SheepRazor/src/include/my_sdl.h"]},
     {"name": "hostlib", "layer": 5, "files": [
       "SheepRazor/src/CrossPlatform/**",
