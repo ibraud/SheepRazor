@@ -13,6 +13,9 @@
 #ifndef GL_CONTEXT_H
 #define GL_CONTEXT_H
 
+#include "sysdeps.h"
+#include "gl_log.h"
+
 namespace gl {
 
 // The calls, numbered as in the guest library
@@ -71,12 +74,6 @@ bool ContextReadLater(Context *c);
 // until ContextReadUnmap(). NULL: use ContextRead().
 const uint32 *ContextReadMap(Context *c);
 void ContextReadUnmap(Context *c);
-
-// Provided by opengl.cpp: a line in the log under the call being made,
-// and a note (once per text) that the guest asked for something we do
-// not do
-void Note(const char *fmt, ...);
-void Missing(const char *what);
 
 }
 
