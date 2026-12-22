@@ -34,7 +34,15 @@ $CXX -std=c++11 -g -O1 -Wall -fsanitize=address,undefined -fno-sanitize-recover=
 "$out-asan"
 echo "== pk_wait.h: ThreadSanitizer"
 $CXX -std=c++11 -g -O1 -Wall -fsanitize=thread -pthread $inc -o "$out-tsan" test_pk_wait.cpp
-"$out-tsan"
+# A host whose address space the sanitizer does not know (a 47-bit AArch64
+# kernel) cannot run this leg: say so and go on
+if ! "$out-tsan" > "$out-tsan.log" 2>&1; then
+	cat "$out-tsan.log"
+	grep -q "unsupported VMA range" "$out-tsan.log" || exit 1
+	echo "skipped: ThreadSanitizer does not run on this host"
+else
+	cat "$out-tsan.log"
+fi
 echo "== pk_wait.h: the mutant (the sleep's flag tested outside the lock)"
 $CXX -std=c++11 -g -O1 -Wall -Wno-unused-function -DPK_WAIT_MUTANT=1 -pthread $inc -o "$out-mutant" test_pk_wait.cpp
 "$out-mutant"

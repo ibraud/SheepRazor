@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <atomic>
 #include <thread>
+#include <vector>
 #include <algorithm>
 #include "pk_wait.h"
 
@@ -326,6 +327,26 @@ static void test_alarm(void)
 	std::this_thread::sleep_for(std::chrono::milliseconds(30));
 	CHECK(alarm_rings.load() == 4);
 
+	// How late it rings: the 250 us that blue is lent for an interrupt,
+	// and a 10 ms slice (the middle of 21 of each)
+	for (int k = 0; k < 2; k++) {
+		const uint64_t wait = k ? 10000 : 250;
+		std::vector<uint64_t> late;
+		for (int i = 0; i < 21; i++) {
+			const int before = alarm_rings.load();
+			t0 = now_us();
+			a.set(wait);
+			while (alarm_rings.load() == before)
+				std::this_thread::sleep_for(std::chrono::microseconds(100));
+			late.push_back(alarm_rang_at.load() - t0 - wait);
+			CHECK(alarm_rang_at.load() - t0 >= wait);
+		}
+		std::sort(late.begin(), late.end());
+		printf("pk_wait: the alarm after %u us rings %u us late (middle of 21; most %u)\n", (unsigned)wait, (unsigned)late[10], (unsigned)late[20]);
+		CHECK(late[10] < 3000);
+	}
+	const int rings_so_far = alarm_rings.load();
+
 	// Set again and again from the emulation thread while it rings
 	for (int i = 0; i < 2000; i++) {
 		a.set(rnd(300));
@@ -336,7 +357,7 @@ static void test_alarm(void)
 	}
 	a.set(10000000);						// destroyed while set: no ring, and the thread ends
 	const int n = alarm_rings.load();
-	CHECK(n > 4 && n <= 2004);
+	CHECK(n > rings_so_far && n <= rings_so_far + 2000);
 }
 
 int main(void)

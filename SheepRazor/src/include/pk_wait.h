@@ -46,6 +46,9 @@
 #include <condition_variable>
 #include <chrono>
 #include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #ifdef __APPLE__
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -332,7 +335,14 @@ class PkAlarm {
 public:
 	typedef void (*Ring)(void);
 
-	explicit PkAlarm(Ring ring_) : ring(ring_), armed(false), quit(false), started(false), rung(0) {}
+	explicit PkAlarm(Ring ring_) : ring(ring_), armed(false), quit(false), started(false), rung(0)
+	{
+#ifdef _WIN32
+		wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+		// Windows 10 1803 and later; NULL before that
+		timer = wake ? CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* high resolution */, TIMER_ALL_ACCESS) : NULL;
+#endif
+	}
 
 	~PkAlarm()
 	{
@@ -341,8 +351,18 @@ public:
 			quit = true;
 		}
 		cond.notify_one();
+#ifdef _WIN32
+		if (wake)
+			SetEvent(wake);
+#endif
 		if (started)
 			th.join();
+#ifdef _WIN32
+		if (timer)
+			CloseHandle(timer);
+		if (wake)
+			CloseHandle(wake);
+#endif
 	}
 
 	// Ring in usec microseconds from now
@@ -358,6 +378,10 @@ public:
 			}
 		}
 		cond.notify_one();
+#ifdef _WIN32
+		if (wake)
+			SetEvent(wake);
+#endif
 	}
 
 	void clear(void)
@@ -401,6 +425,34 @@ private:
 					continue;
 				}
 #endif
+#ifdef _WIN32
+				// A condition's timed wait there ends at a tick of the
+				// system timer, up to 16 ms past its time (the 250 us that
+				// blue is lent for an interrupt came out as 15 ms, and a
+				// main task that never yields had three quarters of the
+				// CPU, not a third). So: a high-resolution timer to 1 ms
+				// before the time, which set() can end, then the
+				// processor is given up in turns until the time comes.
+				const std::chrono::steady_clock::duration left = w - now;
+				const std::chrono::steady_clock::duration last = std::chrono::milliseconds(timer ? 1 : 17);
+				if (left > last) {
+					if (timer) {
+						LARGE_INTEGER due;
+						due.QuadPart = -(LONGLONG)(std::chrono::duration_cast<std::chrono::nanoseconds>(left - last).count() / 100);
+						SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
+						HANDLE h[2] = { wake, timer };
+						g.unlock();
+						WaitForMultipleObjects(2, h, FALSE, INFINITE);
+						g.lock();
+					} else
+						cond.wait_until(g, w - last);
+					continue;
+				}
+				g.unlock();
+				std::this_thread::yield();
+				g.lock();
+				continue;
+#endif
 				cond.wait_until(g, w);
 				continue;			// the time may have been replaced or taken back
 			}
@@ -419,6 +471,9 @@ private:
 	std::chrono::steady_clock::time_point when;
 	bool armed, quit, started;
 	unsigned long rung;
+#ifdef _WIN32
+	HANDLE wake, timer;		// ends the timer's wait; the high-resolution timer, if the system has one
+#endif
 };
 
 #endif
