@@ -37,8 +37,11 @@ import struct
 import sys
 import time
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "jitbench"))
-from mkbench import Asm, pad, crc16     # noqa: E402  (the assembler and containers of SRBench)
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "jitbench"))
+sys.path.insert(0, os.path.join(HERE, "..", "common"))
+from mkbench import Asm     # noqa: E402  (SRBench's assembler)
+import macfile              # noqa: E402  (PEF container, resource fork, MacBinary)
 
 Asm.bge = lambda self, target, crf=0: self.bc(4, 4 * crf + 0, target)
 
@@ -103,48 +106,58 @@ def imp(name):
     return D_IMP + 4 * IMPORTS.index(name)
 
 
-def code():
-    a = Asm()
+# ------------------------------------------------------------------ the code
+# Each piece below appends its instructions to the assembler; code() runs
+# them in order. Labels are the assembler's, so a branch may leave its piece.
 
-    def cntlzw(ra, rs): a.w(Asm.X(31, rs, ra, 0, 26))
-    def slw(ra, rs, rb): a.w(Asm.X(31, rs, ra, rb, 24))
-    def lhz(rt, d, ra): a.w(Asm.D(40, rt, ra, d))
+def cntlzw(a, ra, rs): a.w(Asm.X(31, rs, ra, 0, 26))
+def slw(a, ra, rs, rb): a.w(Asm.X(31, rs, ra, rb, 24))
+def lhz(a, rt, d, ra): a.w(Asm.D(40, rt, ra, d))
 
-    def call(name):
-        a.lwz(12, imp(name), 2)
-        a.lwz(0, 0, 12)
-        a.stw(2, 20, 1)
-        a.mtctr(0)
-        a.lwz(2, 4, 12)
-        a.bctrl()
-        a.lwz(2, 20, 1)
 
-    def err(k):
-        a.stw(3, R + R_ERR + 4 * k, 2)
+def call(a, name):
+    """Call an imported routine through its TVECT, keeping our r2"""
+    a.lwz(12, imp(name), 2)
+    a.lwz(0, 0, 12)
+    a.stw(2, 20, 1)
+    a.mtctr(0)
+    a.lwz(2, 4, 12)
+    a.bctrl()
+    a.lwz(2, 20, 1)
 
-    def step(n):
-        a.li(0, n)
-        a.stw(0, R + R_STEP, 2)
 
-    def wait_go(n, ticks, tag):
-        # WaitNextEvent until go >= n, or 'ticks' have gone by
-        call("TickCount")
-        a.mr(30, 3)
-        a.label(tag)
-        a.lwz(0, R + R_GO, 2)
-        a.cmpwi(0, 0, n)
-        a.bge(tag + "_done")
-        a.li(3, -1)
-        a.addi(4, 2, D_EVENT)
-        a.li(5, 2)
-        a.li(6, 0)
-        call("WaitNextEvent")
-        call("TickCount")
-        a.subf(3, 30, 3)
-        a.cmplwi(0, 3, ticks)
-        a.blt(tag)
-        a.label(tag + "_done")
+def err(a, k):
+    """Record r3 as result k"""
+    a.stw(3, R + R_ERR + 4 * k, 2)
 
+
+def step(a, n):
+    a.li(0, n)
+    a.stw(0, R + R_STEP, 2)
+
+
+def wait_go(a, n, ticks, tag):
+    """WaitNextEvent until go >= n, or 'ticks' have gone by"""
+    call(a, "TickCount")
+    a.mr(30, 3)
+    a.label(tag)
+    a.lwz(0, R + R_GO, 2)
+    a.cmpwi(0, 0, n)
+    a.bge(tag + "_done")
+    a.li(3, -1)
+    a.addi(4, 2, D_EVENT)
+    a.li(5, 2)
+    a.li(6, 0)
+    call(a, "WaitNextEvent")
+    call(a, "TickCount")
+    a.subf(3, 30, 3)
+    a.cmplwi(0, 3, ticks)
+    a.blt(tag)
+    a.label(tag + "_done")
+
+
+def emit_start(a):
+    """main's entry: the results' address into ApplScratch, the Toolbox set up"""
     a.label("main")
     a.mflr(0)
     a.stw(0, 8, 1)
@@ -155,44 +168,49 @@ def code():
     a.stw(0, APPL_SCRATCH, 0)
 
     a.addi(3, 2, D_QD + 202)
-    call("InitGraf")
-    call("InitFonts")
-    call("InitWindows")
-    call("InitMenus")
-    call("TEInit")
+    call(a, "InitGraf")
+    call(a, "InitFonts")
+    call(a, "InitWindows")
+    call(a, "InitMenus")
+    call(a, "TEInit")
     a.li(3, 0)
-    call("InitDialogs")
-    call("InitCursor")
-    step(1)
+    call(a, "InitDialogs")
+    call(a, "InitCursor")
+    step(a, 1)
 
+
+def emit_dsp_startup(a):
+    """DSpStartup, if DrawSprocketLib is there"""
     a.lwz(12, imp("DSpStartup"), 2)
     a.cmpwi(0, 12, 0)
     a.beq("finish")
     a.li(0, 1)
     a.stw(0, R + R_DSP, 2)
-    call("DSpStartup")
-    err(0)
+    call(a, "DSpStartup")
+    err(a, 0)
     a.cmpwi(0, 3, 0)
     a.bne("finish")
-    step(3)
+    step(a, 3)
 
-    # The main display, and every context on it
-    call("GetMainDevice")
+
+def emit_list_contexts(a):
+    """The main display, and every context on it"""
+    call(a, "GetMainDevice")
     a.addi(4, 2, R + R_DISPLAY)
     a.li(5, 0)
-    call("DMGetDisplayIDByGDevice")
-    err(1)
+    call(a, "DMGetDisplayIDByGDevice")
+    err(a, 1)
     a.lwz(3, R + R_DISPLAY, 2)
     a.addi(4, 2, D_CTX)
-    call("DSpGetFirstContext")
-    err(2)
+    call(a, "DSpGetFirstContext")
+    err(a, 2)
     a.li(31, 0)
     a.cmpwi(0, 3, 0)
     a.bne("list_done")
     a.label("list_loop")
     a.lwz(3, D_CTX, 2)
     a.addi(4, 2, D_ATTR)
-    call("DSpContext_GetAttributes")
+    call(a, "DSpContext_GetAttributes")
     a.cmpwi(0, 3, 0)
     a.bne("list_next")
     a.slwi(5, 31, 4)
@@ -207,79 +225,85 @@ def code():
     a.bge("list_done")
     a.lwz(3, D_CTX, 2)
     a.addi(4, 2, D_CTX)
-    call("DSpGetNextContext")
+    call(a, "DSpGetNextContext")
     a.cmpwi(0, 3, 0)
     a.beq("list_loop")
     a.label("list_done")
     a.stw(31, R + R_COUNT, 2)
-    step(4)
+    step(a, 4)
 
-    # The best contexts for 640x480 and 1024x768
+
+def emit_find_best(a):
+    """The best contexts for 640x480 and 1024x768"""
     for k in range(2):
         a.addi(3, 2, D_WANT + ATTR_SIZE * k)
         a.addi(4, 2, R + R_CTX + 4 * k)
-        call("DSpFindBestContext")
-        err(3 + 2 * k)
+        call(a, "DSpFindBestContext")
+        err(a, 3 + 2 * k)
         a.cmpwi(0, 3, 0)
         a.bne("found%d" % k)
         a.lwz(3, R + R_CTX + 4 * k, 2)
         a.addi(4, 2, R + R_FOUND + ATTR_SIZE * k)
-        call("DSpContext_GetAttributes")
-        err(4 + 2 * k)
+        call(a, "DSpContext_GetAttributes")
+        err(a, 4 + 2 * k)
         a.label("found%d" % k)
-    step(10)
-    wait_go(1, 36000, "wait1")
+    step(a, 10)
+    wait_go(a, 1, 36000, "wait1")
 
-    # Switch to 640x480, draw, read the pointer, switch back
+
+def emit_switch(a):
+    """Switch to 640x480, draw, read the pointer, switch back"""
     a.lwz(3, R + R_CTX, 2)
     a.cmpwi(0, 3, 0)
     a.beq("shutdown")
-    call("TickCount")
+    call(a, "TickCount")
     a.stw(3, R + R_TICKS, 2)
     a.lwz(3, R + R_CTX, 2)
     a.addi(4, 2, D_WANT)
-    call("DSpContext_Reserve")
-    err(7)
+    call(a, "DSpContext_Reserve")
+    err(a, 7)
     a.cmpwi(0, 3, 0)
     a.bne("shutdown")
     a.lwz(3, R + R_CTX, 2)
     a.li(4, kDSpContextState_Active)
-    call("DSpContext_SetState")
-    err(8)
+    call(a, "DSpContext_SetState")
+    err(a, 8)
     a.cmpwi(0, 3, 0)
     a.bne("release")
-    call("TickCount")
+    call(a, "TickCount")
     a.stw(3, R + R_TICKS + 4, 2)
     a.lwz(3, R + R_CTX, 2)
     a.addi(4, 2, R + R_ACTIVE)
-    call("DSpContext_GetAttributes")
-    err(10)
+    call(a, "DSpContext_GetAttributes")
+    err(a, 10)
     a.lwz(3, R + R_CTX, 2)
     a.addi(4, 2, R + R_PORT)
-    call("DSpContext_GetFrontBuffer")
-    err(9)
+    call(a, "DSpContext_GetFrontBuffer")
+    err(a, 9)
     a.cmpwi(0, 3, 0)
     a.bne("drawn")
 
-    # A checkerboard of 64-pixel squares, all bits set or clear, at any depth
+
+def emit_checkerboard(a):
+    """A checkerboard of 64-pixel squares, all bits set or clear, at any depth"""
     a.lwz(3, R + R_PORT, 2)
     a.lwz(4, 2, 3)              # portPixMap
     a.lwz(4, 0, 4)
     a.lwz(5, 0, 4)              # baseAddr
     a.stw(5, R + R_BASE, 2)
-    lhz(6, 4, 4)                # rowBytes
+    lhz(a, 6, 4, 4)                # rowBytes
     a.andi_(6, 6, 0x3fff)
     a.stw(6, R + R_ROWBYTES, 2)
     a.lwz(7, 6, 4)              # bounds
     a.stw(7, R + R_BOUNDS, 2)
     a.lwz(7, 10, 4)
     a.stw(7, R + R_BOUNDS + 4, 2)
-    lhz(8, 32, 4)               # pixelSize
+    lhz(a, 8, 32, 4)               # pixelSize
     a.stw(8, R + R_PIXSIZE, 2)
-    lhz(9, 6, 4)
-    lhz(10, 10, 4)
+    lhz(a, 9, 6, 4)
+    lhz(a, 10, 10, 4)
     a.subf(10, 9, 10)           # rows
-    cntlzw(11, 8)
+    cntlzw(a, 11, 8)
     a.addi(11, 11, -26)         # pixels per word, as a shift: 32 bits 0, 16 bits 1, 8 bits 2
     a.srwi(12, 6, 2)            # words per row
     a.li(14, 0)
@@ -293,7 +317,7 @@ def code():
     a.label("x_loop")
     a.cmplw(0, 17, 12)
     a.bge("x_done")
-    slw(18, 17, 11)
+    slw(a, 18, 17, 11)
     a.srwi(18, 18, 6)
     a.xor(18, 18, 16)
     a.andi_(18, 18, 1)
@@ -309,15 +333,17 @@ def code():
     a.addi(14, 14, 1)
     a.b("y_loop")
     a.label("drawn")
-    step(20)
+    step(a, 20)
 
-    # The pointer, as a game reads it, until go 2 or a minute
-    call("TickCount")
+
+def emit_read_pointer(a):
+    """The pointer, as a game reads it, until go 2 or a minute"""
+    call(a, "TickCount")
     a.mr(30, 3)
     a.label("mouse")
     a.addi(3, 2, R + R_MOUSE)
-    call("DSpGetMouse")
-    err(14)
+    call(a, "DSpGetMouse")
+    err(a, 14)
     a.lwz(0, R + R_SAMPLES, 2)
     a.addi(0, 0, 1)
     a.stw(0, R + R_SAMPLES, 2)
@@ -328,38 +354,52 @@ def code():
     a.addi(4, 2, D_EVENT)
     a.li(5, 1)
     a.li(6, 0)
-    call("WaitNextEvent")
-    call("TickCount")
+    call(a, "WaitNextEvent")
+    call(a, "TickCount")
     a.subf(3, 30, 3)
     a.cmplwi(0, 3, 3600)
     a.blt("mouse")
     a.label("mouse_done")
 
+
+def emit_switch_back(a):
+    """The context made inactive and released, DSpShutdown"""
     a.lwz(3, R + R_CTX, 2)
     a.li(4, kDSpContextState_Inactive)
-    call("DSpContext_SetState")
-    err(11)
+    call(a, "DSpContext_SetState")
+    err(a, 11)
     a.label("release")
     a.lwz(3, R + R_CTX, 2)
-    call("DSpContext_Release")
-    err(12)
-    call("TickCount")
+    call(a, "DSpContext_Release")
+    err(a, 12)
+    call(a, "TickCount")
     a.stw(3, R + R_TICKS + 8, 2)
     a.label("shutdown")
-    call("DSpShutdown")
-    err(13)
+    call(a, "DSpShutdown")
+    err(a, 13)
 
+
+def emit_finish(a):
+    """Wait for go 3, then quit"""
     a.label("finish")
-    step(30)
-    wait_go(3, 600, "wait3")
+    step(a, 30)
+    wait_go(a, 3, 600, "wait3")
     a.li(0, 0)
     a.stw(0, APPL_SCRATCH, 0)
     a.stw(0, APPL_SCRATCH + 4, 0)
-    call("ExitToShell")
+    call(a, "ExitToShell")
     a.addi(1, 1, 160)
     a.lwz(0, 8, 1)
     a.mtlr(0)
     a.blr()
+
+
+def code():
+    """The code section, and the offset of main in it"""
+    a = Asm()
+    for emit in (emit_start, emit_dsp_startup, emit_list_contexts, emit_find_best, emit_switch,
+                 emit_checkerboard, emit_read_pointer, emit_switch_back, emit_finish):
+        emit(a)
     return a.assemble(), a.labels["main"]
 
 
@@ -382,83 +422,26 @@ def pef():
     text, main = code()
     data = bytearray(initial_data())
     struct.pack_into(">I", data, D_MAIN, main)  # main's TVECT holds main's code offset before relocation
-    data = bytes(data)
-
-    strings, libs, syms = b"", b"", b""
-    first = 0
-    for lib, weak, names in LIBS:
-        off = len(strings); strings += lib + b"\0"
-        libs += struct.pack(">5I2BH", off, 0, 0, len(names), first, 0x40 if weak else 0, 0, 0)
-        for n in names:
-            off = len(strings); strings += n.encode() + b"\0"
-            syms += struct.pack(">I", ((0x82 if weak else 0x02) << 24) | off)   # class 2: TVECT; 0x80 weak
-        first += len(names)
-
-    relocs = struct.pack(">2H",
-        0x4600,                         # main's TVECT: code address, data address
-        0x4a00 | (len(IMPORTS) - 1))    # then every import, in order
-    reloc_hdr = struct.pack(">2H2I", 1, 0, len(relocs) // 2, 0)      # for section 1
-
-    reloc_off = 56 + len(libs) + len(syms) + len(reloc_hdr)
-    strings_off = reloc_off + len(pad(relocs, 4))
-    hash_off = strings_off + len(pad(strings, 4))
-    header = struct.pack(">iIiIiI8I",
-        1, D_MAIN,
-        -1, 0,
-        -1, 0,
-        len(LIBS), len(IMPORTS), 1, reloc_off, strings_off, hash_off,
-        0, 0)
-    loader = header + libs + syms + reloc_hdr + pad(relocs, 4) + pad(strings, 4) + bytes(4)
-
-    sections = [
-        (0, 4, len(text), len(text), text),
-        (1, 1, DATA_SIZE, len(data), data),
-        (4, 4, 0, 0, loader),
-    ]
-    offset = 40 + 28 * len(sections)
-    heads, body = b"", b""
-    for kind, share, total, unpacked, content in sections:
-        body = pad(body, 16)
-        heads += struct.pack(">iIIIII4B", -1, 0, total, unpacked, len(content),
-                             offset + len(body), kind, share, 4, 0)
-        body += content
-    container = struct.pack(">4s4s4s5I2HI", b"Joy!", b"peff", b"pwpc", 1,
-                            0, 0, 0, 0, len(sections), 2, 0)
-    return container + heads + body
+    imports = [(lib, [n.encode() for n in names], weak) for lib, weak, names in LIBS]
+    # main's TVECT (code address, data address), then every import, in order
+    relocs = macfile.tvect_relocs(1) + macfile.import_relocs(len(IMPORTS))
+    return macfile.container(text, bytes(data), DATA_SIZE, relocs, imports, [], main=D_MAIN)
 
 
 def resource_fork():
-    head = struct.pack(">4sHBBIIIHBBIIIHH", b"pwpc", 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0)
-    size = len(pad(head + bytes(2) + bytes([len(NAME)]) + NAME, 4))
-    member = pad(head + struct.pack(">H", size) + bytes([len(NAME)]) + NAME, 4)
-    cfrg = struct.pack(">8I", 0, 0, 1, 0, 0, 0, 0, 1) + member
-    size_res = struct.pack(">HII", 0x0080, 4 << 20, 4 << 20)     # 32-bit clean, 4 MB
-    resources = [(b"SIZE", -1, size_res), (b"cfrg", 0, cfrg)]
-    data, offsets = b"", []
-    for _, _, body in resources:
-        offsets.append(len(data))
-        data += struct.pack(">I", len(body)) + body
-    type_list = struct.pack(">H", len(resources) - 1)
-    ref_list = b""
-    for i, (rtype, rid, _) in enumerate(resources):
-        type_list += struct.pack(">4sHH", rtype, 0, 2 + 8 * len(resources) + 12 * i)
-        ref_list += struct.pack(">hHI", rid, 0xffff, offsets[i]) + bytes(4)
-    map_len = 28 + len(type_list) + len(ref_list)
-    head = struct.pack(">4I", 256, 256 + len(data), len(data), map_len)
-    rmap = head + bytes(8) + struct.pack(">2H", 28, map_len) + type_list + ref_list
-    return head + bytes(240) + data + rmap
+    return macfile.resource_fork([
+        (b"SIZE", -1, macfile.size_resource(0x0080, 4 << 20, 4 << 20)),     # 32-bit clean, 4 MB
+        (b"cfrg", 0, macfile.cfrg(NAME, macfile.CFRG_APPLICATION)),
+    ])
 
 
-def macbinary(data, rsrc):
-    stamp = int(time.time()) + 2082844800
-    h = bytearray(128)
-    h[1] = len(NAME); h[2:2 + len(NAME)] = NAME
-    h[65:69] = b"APPL"; h[69:73] = b"SRmd"
-    struct.pack_into(">II", h, 83, len(data), len(rsrc))
-    struct.pack_into(">II", h, 91, stamp & 0xffffffff, stamp & 0xffffffff)
-    h[122] = 129; h[123] = 129
-    struct.pack_into(">H", h, 124, crc16(bytes(h[:124])))
-    return bytes(h) + pad(data, 128) + pad(rsrc, 128)
+def macbinary(data, rsrc, stamp):
+    return macfile.macbinary(NAME, b"APPL", b"SRmd", data, rsrc, stamp)
+
+
+def build(stamp):
+    """SRModes.bin's bytes. stamp: the file's dates, in seconds since 1904."""
+    return macbinary(pef(), resource_fork(), stamp)
 
 
 def main():
@@ -466,7 +449,7 @@ def main():
     ap.add_argument("-o", "--output", default="SRModes.bin")
     p = ap.parse_args()
     with open(p.output, "wb") as f:
-        f.write(macbinary(pef(), resource_fork()))
+        f.write(build(int(time.time()) + macfile.MAC_EPOCH))
     print("wrote", p.output)
 
 
