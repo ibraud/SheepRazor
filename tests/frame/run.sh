@@ -5,7 +5,9 @@
 #     they replace on the way to the screen. Needs SDL 3 (pkg-config sdl3).
 #     "run.sh time" also prints microseconds a frame for both;
 #   - the frame compare (frame_compare.h);
-#   - the table made of the guest's gamma ramp (gamma_ramp.h).
+#   - the table made of the guest's gamma ramp (gamma_ramp.h);
+#   - the copy of the frame into texture memory, and two buffers written
+#     in turn (frame_upload.h).
 # No emulator or display is needed.
 set -e
 cd "$(dirname "$0")"
@@ -18,3 +20,5 @@ c++ -std=c++11 -O2 -Wall -I$inc -o "${out}_compare" test_compare.cpp $src/frame_
 "${out}_compare"
 c++ -std=c++11 -O2 -Wall -I$inc -o "${out}_gamma" test_gamma.cpp $src/gamma_ramp.cpp
 "${out}_gamma"
+c++ -std=c++11 -O2 -Wall -I$inc -o "${out}_upload" test_upload.cpp $src/frame_upload.cpp $src/gamma_ramp.cpp
+"${out}_upload"

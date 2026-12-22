@@ -74,6 +74,7 @@
 #include "frame_stats.h"
 #include "frame_compare.h"
 #include "gamma_ramp.h"
+#include "frame_upload.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
 #ifdef SHEEPSHAVER
@@ -403,9 +404,7 @@ static SDL_Rect seamless_canvas_changed = {0,0,0,0};
 // Made by kept_textures_create(); where they can't be, sdl_texture is used.
 static void *kept_buffer[2];						// CVPixelBufferRef
 static SDL_Texture *kept_texture[2];
-static bool kept_whole[2];							// Not written yet: write all of it
-static int kept_next;								// The one to write next
-static SDL_Rect kept_last;							// What the last present wrote
+static frame_upload::Turns kept_turns;				// Which one is written next, and with what
 static bool kept_check;								// SS_FRAME_TEXTURE=check
 // In window mode with Metal, where the frame's memory can back a texture,
 // neither is used: the frame is drawn from where the guest draws it, with
@@ -1245,8 +1244,7 @@ static void kept_textures_create(int width, int height)
 	else if (!e || !*e || direct_check) {
 		std::string no;
 		if (direct_frame_create(width, height, no)) {
-			kept_next = 0;
-			kept_last = SDL_Rect{0, 0, 0, 0};
+			kept_turns.reset();
 			printf("Frame upload: none, the frame's own memory is the texture%s\n", direct_check ? ", checked" : "");
 			return;
 		}
@@ -1273,12 +1271,10 @@ static void kept_textures_create(int width, int height)
 		SDL_SetTextureBlendMode(kept_texture[i], SDL_BLENDMODE_NONE);
 		if (PrefsFindBool("scale_nearest"))
 			SDL_SetTextureScaleMode(kept_texture[i], SDL_SCALEMODE_NEAREST);
-		kept_whole[i] = true;
 	}
 	if (!why.empty())
 		kept_textures_destroy();
-	kept_next = 0;
-	kept_last = SDL_Rect{0, 0, 0, 0};
+	kept_turns.reset();
 	printf("Frame upload: %s%s%s\n", why.empty() ? (kept_check ? "pixel buffers, checked" : "pixel buffers") :
 		"SDL_LockTexture (", why.c_str(), why.empty() ? "" : ")");
 }
@@ -1765,117 +1761,41 @@ static inline bool gamma_lut_on(void)
 	return guest_gamma.set && guest_surface && SDL_BITSPERPIXEL(guest_surface->format) > 8;
 }
 
-// upload_rect() through the ramp
-static void upload_rect_gamma(const SDL_Rect &r, uint8 *dst, int dstPitch, const uint8 *mask, int mask_stride)
-{
-	const bool swap = host_surface == guest_surface;
-	const uint8 *lr = guest_gamma.lut[0], *lg = guest_gamma.lut[1], *lb = guest_gamma.lut[2];
-	bool blank = false;
-#ifdef ENABLE_SEAMLESS
-	if (!seamless_mode)
-		mask = NULL;
-	else if (!mask)
-		blank = true;						// No mask: nothing of the guest shows
-#else
-	mask = NULL;
-#endif
-	for (int y = 0; y < r.h; y++) {
-		const uint32_t *SDL_RESTRICT s = (const uint32_t *)((const uint8 *)host_surface->pixels +
-			(size_t)(r.y + y) * host_surface->pitch) + r.x;
-		uint32_t *SDL_RESTRICT d = (uint32_t *)(dst + (size_t)y * dstPitch);
-		if (blank) {
-			memset(d, 0, (size_t)r.w * 4);
-			continue;
-		}
-		const uint8 *m = mask ? mask + (size_t)(r.y + y) * mask_stride + r.x : NULL;
-		for (int x = 0; x < r.w; x++) {
-			const uint32_t v = swap ? __builtin_bswap32(s[x]) : s[x];
-			const uint32_t g = 0xff000000 | ((uint32_t)lr[(v >> 16) & 0xff] << 16) | ((uint32_t)lg[(v >> 8) & 0xff] << 8) | lb[v & 0xff];
-			d[x] = m ? g & (uint32_t)-(int32_t)(m[x] != 0) : g;
-		}
-	}
-}
-
 // Copy one rectangle of the frame into texture memory, dst being where its
-// top left pixel goes. In seamless mode, pixels outside guest windows become
-// fully transparent; mask is the seamless mask at this display's top left.
+// top left pixel goes (frame_upload::copy_rect): through the guest's gamma
+// ramp when one is set, and in seamless mode with the pixels outside guest
+// windows made fully transparent; mask is the seamless mask at this
+// display's top left.
 static void upload_rect(const SDL_Rect &r, uint8 *dst, int dstPitch, const uint8 *mask, int mask_stride)
 {
-	const uint32_t *srcPixels = (const uint32_t *)((const uint8_t *)host_surface->pixels +
-		r.y * host_surface->pitch +
-		r.x * SDL_GetPixelFormatDetails(host_surface->format)->bytes_per_pixel);
-	uint32_t *dstPixels = (uint32_t *)dst;
-#ifdef VIDEO_CHROMAKEY
-	if (display_type != DISPLAY_CHROMAKEY)
-#endif
-	if (gamma_lut_on()) {
-		upload_rect_gamma(r, dst, dstPitch, mask, mask_stride);
-		return;
-	}
+	bool masked = false;
 #ifdef ENABLE_SEAMLESS
-	if (seamless_mode && mask) {
-		// The copy and the mask in one pass with no branch in it, which
-		// the compiler makes vector code of: 3.5 times as fast as a copy
-		// followed by a pass with a test for each pixel
-		const bool swap = host_surface == guest_surface;
-		for (int y = 0; y < r.h; y++) {
-			const uint32_t *SDL_RESTRICT s = srcPixels;
-			uint32_t *SDL_RESTRICT d = dstPixels;
-			const uint8 *SDL_RESTRICT m = mask + (size_t)(r.y + y) * mask_stride + r.x;
-			if (swap)
-				for (int x = 0; x < r.w; x++)
-					d[x] = (__builtin_bswap32(s[x]) | 0xff000000) & (uint32_t)-(int32_t)(m[x] != 0);
-			else
-				for (int x = 0; x < r.w; x++)
-					d[x] = (s[x] | 0xff000000) & (uint32_t)-(int32_t)(m[x] != 0);
-			srcPixels += host_surface->pitch >> 2;
-			dstPixels += dstPitch >> 2;
-		}
-		return;
-	}
+	masked = seamless_mode;
 #endif
+	frame_upload::Source src = { (const uint8 *)host_surface->pixels, host_surface->pitch, host_surface == guest_surface, masked,
+		gamma_lut_on() ? &guest_gamma : NULL };
 #ifdef VIDEO_CHROMAKEY
-	if (display_type == DISPLAY_CHROMAKEY && host_surface == guest_surface)
-		for (int y = 0; y < r.h; y++) {
-			for (int x = 0; x < r.w; x++) {
-				uint32 d = srcPixels[x];
-				dstPixels[x] = __builtin_bswap32(d | (d == VIDEO_CHROMAKEY ? 0 : 0xff)); // alpha value
-			}
-			srcPixels += host_surface->pitch >> 2;
-			dstPixels += dstPitch >> 2;
-		}
-	else
-#endif
-		if (host_surface == guest_surface)
+	if (display_type == DISPLAY_CHROMAKEY) {
+		src.ramp = NULL;
+		if (!masked && host_surface == guest_surface) {
+			const uint32_t *srcPixels = (const uint32_t *)(src.pixels + r.y * src.pitch + r.x * 4);
+			uint32_t *dstPixels = (uint32_t *)dst;
 			for (int y = 0; y < r.h; y++) {
-				frame_convert::swap32_row(dstPixels, srcPixels, r.w);	// Vector code, which the loop written here was not
+				for (int x = 0; x < r.w; x++) {
+					uint32 d = srcPixels[x];
+					dstPixels[x] = __builtin_bswap32(d | (d == VIDEO_CHROMAKEY ? 0 : 0xff)); // alpha value
+				}
 				srcPixels += host_surface->pitch >> 2;
 				dstPixels += dstPitch >> 2;
 			}
-		else
-			for (int y = 0; y < r.h; y++) {
-				memcpy(dstPixels, srcPixels, r.w << 2);
-				srcPixels += host_surface->pitch >> 2;
-				dstPixels += dstPitch >> 2;
-			}
-#ifdef ENABLE_SEAMLESS
-	if (seamless_mode) {					// No mask: nothing of the guest shows
-		uint32_t *row = (uint32_t *)dst;
-		for (int y = 0; y < r.h; y++) {
-			memset(row, 0, (size_t)r.w * 4);
-			row += dstPitch >> 2;
+			return;
 		}
 	}
 #endif
+	frame_upload::copy_rect(src, frame_upload::Rect{r.x, r.y, r.w, r.h}, dst, dstPitch, mask, mask_stride);
 }
 
 #ifdef SDL_PLATFORM_MACOS
-// Whether a holds all of b
-static bool rect_holds(const SDL_Rect &a, const SDL_Rect &b)
-{
-	return b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h;
-}
-
 // SS_FRAME_TEXTURE=check: convert the whole frame again and compare the
 // pixel buffer just written with it. A pixel that differs is stale: the
 // frame changed after the compare that found this present's rectangle, as
@@ -2120,7 +2040,7 @@ static int present_sdl_video()
 	if (direct) {
 		// Drawn below
 	} else if (kept_texture[0]) {
-		const int i = kept_next;
+		const int i = kept_turns.next;
 		int pitch;
 		uint8 *base = (uint8 *)frame_buffer_lock_osx(kept_buffer[i], &pitch);
 		if (!base) {
@@ -2130,24 +2050,14 @@ static int present_sdl_video()
 		frame_stats::add(frame_stats::UP_LOCK, stats_t);
 		const uint64 stats_copy = frame_stats::now();
 		const uint32 seq0 = frame_write_seq.load();
+		const bool restart = kept_turns.fresh();
+		frame_upload::Rect put[2];
+		const int n_put = kept_turns.write(frame_upload::Rect{rect.x, rect.y, rect.w, rect.h}, host_surface->w, host_surface->h, put);
 		bytes = 0;
-		auto put = [&](const SDL_Rect &r) {
+		for (int k = 0; k < n_put; k++) {
+			const SDL_Rect r = { put[k].x, put[k].y, put[k].w, put[k].h };
 			upload_rect(r, base + (size_t)r.y * pitch + r.x * 4, pitch, mask, mask_stride);
 			bytes += (uint64)r.w * r.h * 4;
-		};
-		const bool restart = kept_whole[0] && kept_whole[1];
-		if (kept_whole[i]) {
-			put(SDL_Rect{0, 0, host_surface->w, host_surface->h});
-			kept_whole[i] = false;
-		} else if (SDL_RectEmpty(&kept_last) || rect_holds(rect, kept_last))
-			put(rect);
-		else if (rect_holds(kept_last, rect))
-			put(kept_last);
-		else {
-			// What the last present wrote into the other one, then this
-			// present's rectangle
-			put(kept_last);
-			put(rect);
 		}
 		if (kept_check)
 			kept_check_frame(base, pitch, mask, mask_stride, seq0, rect, restart);
@@ -2155,8 +2065,6 @@ static int present_sdl_video()
 		const uint64 stats_unlock = frame_stats::now();
 		frame_buffer_unlock_osx(kept_buffer[i]);
 		frame_stats::add(frame_stats::UP_UNLOCK, stats_unlock);
-		kept_last = rect;
-		kept_next = i ^ 1;
 		texture = kept_texture[i];
 	} else
 #endif
