@@ -413,13 +413,16 @@ int main(int argc, char **argv)
 
 	// Load Mac ROM
 	rom_path = PrefsFindString("rom");
+	// Shared for reading: the file is only read, and another emulator
+	// that starts at the same moment with the same ROM file, or any
+	// program that has it open, must not make this open fail
 	rom_fh = CreateFile(rom_path && *rom_path ? rom_path : ROM_FILE_NAME,
-						GENERIC_READ, 0, NULL, OPEN_EXISTING,
+						GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
 						FILE_ATTRIBUTE_NORMAL, NULL);
 
 	if (rom_fh == INVALID_HANDLE_VALUE) {
 		rom_fh = CreateFile(ROM_FILE_NAME2,
-							GENERIC_READ, 0, NULL, OPEN_EXISTING,
+							GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
 							FILE_ATTRIBUTE_NORMAL, NULL);
 
 		if (rom_fh == INVALID_HANDLE_VALUE) {
@@ -902,6 +905,10 @@ static void display_alert(int title_id, const char *text, int flags)
 
 void ErrorAlert(const char *text)
 {
+	// On standard error too: with "nogui" there is no box, and the
+	// emulator would leave without a word
+	fprintf(stderr, "ERROR: %s\n", text);
+	fflush(stderr);
 	if (PrefsFindBool("nogui"))
 		return;
 
@@ -916,6 +923,8 @@ void ErrorAlert(const char *text)
 
 void WarningAlert(const char *text)
 {
+	fprintf(stderr, "WARNING: %s\n", text);
+	fflush(stderr);
 	if (PrefsFindBool("nogui"))
 		return;
 
