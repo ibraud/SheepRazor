@@ -20,9 +20,10 @@
  *    test_engine bench           time the draw loop instead
  *
  *  Built with -DUSE_SDL3 and SDL3's flags, the engine draws on the host's
- *  GPU instead (RAVE_BACKEND=soft still picks the rasteriser). Those
- *  digests depend on the GPU and have no baseline: compare the lines of
- *  two builds on one machine.
+ *  GPU instead (RAVE_BACKEND=soft still picks the rasteriser, and so does
+ *  TEST_RAVEGPU_OFF=1, which stands for "ravegpu false" in the prefs).
+ *  Those digests depend on the GPU and have no baseline: compare the lines
+ *  of two builds on one machine.
  *
  *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
  */
@@ -72,7 +73,12 @@ static uint32 alloc(uint32 size)
 uint32 SheepMem::ReserveProc(uint32 size) { return alloc(size); }
 
 static bool pref_rave = true;
-bool PrefsFindBool(const char *name) { return strcmp(name, "rave") ? true : pref_rave; }
+bool PrefsFindBool(const char *name)
+{
+	if (!strcmp(name, "ravegpu"))
+		return !getenv("TEST_RAVEGPU_OFF");
+	return strcmp(name, "rave") ? true : pref_rave;
+}
 
 // The two routines the plug-in imports, as the addresses the engine calls
 static const uint32 QA_REGISTER_ENGINE = 0x0badc0de, QA_REGISTER_DRAW_METHOD = 0x0badd0de;
