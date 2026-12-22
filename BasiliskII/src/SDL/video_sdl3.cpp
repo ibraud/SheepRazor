@@ -3055,53 +3055,10 @@ bool SDL_monitor_desc::video_open(void)
 	return true;
 }
 
-#ifdef SHEEPSHAVER
-bool VideoInit(void)
+// The display type and the first mode's size, from prefs item "screen"
+// (mode_str), no larger than the host display
+static void screen_from_prefs(const char *mode_str, bool classic, int &default_width, int &default_height)
 {
-	const bool classic = false;
-#else
-bool VideoInit(bool classic)
-{
-#endif
-	classic_mode = classic;
-
-#ifdef ENABLE_VOSF
-	// Zero the mainBuffer structure
-	mainBuffer.dirtyPages = NULL;
-	mainBuffer.pageInfo = NULL;
-#endif
-
-	// Create Mutexes
-	if ((sdl_events_lock = SDL_CreateMutex()) == NULL)
-		return false;
-	if ((sdl_palette_lock = SDL_CreateMutex()) == NULL)
-		return false;
-	if ((frame_buffer_lock = SDL_CreateMutex()) == NULL)
-		return false;
-
-	// Init keycode translation
-	keycode_init();
-
-	// Read prefs
-	frame_skip = PrefsFindInt32("frameskip");
-#ifdef SHEEPSHAVER
-	video_gamma_shown = PrefsFindBool("gamma");
-#endif
-	mouse_wheel_mode = PrefsFindInt32("mousewheelmode");
-	mouse_wheel_lines = PrefsFindInt32("mousewheellines");
-	mouse_wheel_reverse = mouse_wheel_lines < 0;
-	if (mouse_wheel_reverse) mouse_wheel_lines = -mouse_wheel_lines;
-
-	// Get screen mode from preferences
-	migrate_screen_prefs();
-	const char *mode_str = NULL;
-	if (classic_mode)
-		mode_str = "win/512/342";
-	else
-		mode_str = PrefsFindString("screen");
-
-	// Determine display type and default dimensions
-	int default_width, default_height;
 	if (classic) {
 		default_width = 512;
 		default_height = 384;
@@ -3169,6 +3126,11 @@ bool VideoInit(bool classic)
 	else if (default_height > sdl_display_height())
 		default_height = sdl_display_height();
 
+}
+
+// The guest's depth that goes with the host desktop's (sets screen_depth)
+static int desktop_video_depth(void)
+{
 	// Mac screen depth follows X depth
 	screen_depth = 32;
 	const SDL_DisplayMode *desktop_mode = SDL_GetDesktopDisplayMode(0);
@@ -3190,7 +3152,13 @@ bool VideoInit(bool classic)
 		default_depth =  VIDEO_DEPTH_1BIT;
 		break;
 	}
+	return default_depth;
+}
 
+// Fill VideoModes: the first mode's size at every depth up to
+// default_depth, and the standard sizes the display type offers
+static void build_video_modes(bool classic, int default_width, int default_height, int default_depth)
+{
 	// Initialize list of video modes to try
 	struct {
 		int w;
@@ -3262,13 +3230,13 @@ bool VideoInit(bool classic)
 		}
 #endif
 	}
+}
 
-	if (VideoModes.empty()) {
-		ErrorAlert(STR_NO_XVISUAL_ERR);
-		return false;
-	}
-
-	// Find requested default mode with specified dimensions
+// The mode to start in: the one of the default size and depth, else the
+// first. Returns its resolution ID, and sets default_depth to its depth
+// (and cur_mode, for SheepShaver).
+static uint32 find_default_mode(int default_width, int default_height, int &default_depth)
+{
 	uint32 default_id;
 	std::vector<VIDEO_MODE>::const_iterator i, end = VideoModes.end();
 	for (i = VideoModes.begin(); i != end; ++i) {
@@ -3290,6 +3258,70 @@ bool VideoInit(bool classic)
 		cur_mode = 0;
 #endif
 	}
+	return default_id;
+}
+
+#ifdef SHEEPSHAVER
+bool VideoInit(void)
+{
+	const bool classic = false;
+#else
+bool VideoInit(bool classic)
+{
+#endif
+	classic_mode = classic;
+
+#ifdef ENABLE_VOSF
+	// Zero the mainBuffer structure
+	mainBuffer.dirtyPages = NULL;
+	mainBuffer.pageInfo = NULL;
+#endif
+
+	// Create Mutexes
+	if ((sdl_events_lock = SDL_CreateMutex()) == NULL)
+		return false;
+	if ((sdl_palette_lock = SDL_CreateMutex()) == NULL)
+		return false;
+	if ((frame_buffer_lock = SDL_CreateMutex()) == NULL)
+		return false;
+
+	// Init keycode translation
+	keycode_init();
+
+	// Read prefs
+	frame_skip = PrefsFindInt32("frameskip");
+#ifdef SHEEPSHAVER
+	video_gamma_shown = PrefsFindBool("gamma");
+#endif
+	mouse_wheel_mode = PrefsFindInt32("mousewheelmode");
+	mouse_wheel_lines = PrefsFindInt32("mousewheellines");
+	mouse_wheel_reverse = mouse_wheel_lines < 0;
+	if (mouse_wheel_reverse) mouse_wheel_lines = -mouse_wheel_lines;
+
+	// Get screen mode from preferences
+	migrate_screen_prefs();
+	const char *mode_str = NULL;
+	if (classic_mode)
+		mode_str = "win/512/342";
+	else
+		mode_str = PrefsFindString("screen");
+
+	// Determine display type and default dimensions
+	int default_width, default_height;
+	screen_from_prefs(mode_str, classic, default_width, default_height);
+
+	// Mac screen depth follows X depth
+	int default_depth = desktop_video_depth();
+
+	// Construct list of supported modes
+	build_video_modes(classic, default_width, default_height, default_depth);
+	if (VideoModes.empty()) {
+		ErrorAlert(STR_NO_XVISUAL_ERR);
+		return false;
+	}
+
+	// Find requested default mode with specified dimensions
+	uint32 default_id = find_default_mode(default_width, default_height, default_depth);
 
 #ifdef SHEEPSHAVER
 	for (int i = 0; i < VideoModes.size(); i++)
@@ -3304,7 +3336,7 @@ bool VideoInit(bool classic)
 
 #if DEBUG
 	D(bug("Available video modes:\n"));
-	for (i = VideoModes.begin(); i != end; ++i) {
+	for (std::vector<VIDEO_MODE>::const_iterator i = VideoModes.begin(), end = VideoModes.end(); i != end; ++i) {
 		const VIDEO_MODE & mode = (*i);
 		int bits = 1 << VIDEO_MODE_DEPTH;
 		if (bits == 16)
