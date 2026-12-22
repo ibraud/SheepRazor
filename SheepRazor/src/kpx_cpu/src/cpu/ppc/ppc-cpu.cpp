@@ -777,8 +777,8 @@ bool powerpc_cpu::check_spcflags()
 			// put back as it was; code run by the handler may have changed it.
 			// Compiled AltiVec code counts on the two agreeing.
 			static const int host_mode[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
-			if (fegetround() != host_mode[fpscr() & 3])
-				fesetround(host_mode[fpscr() & 3]);
+			if (host_fegetround() != host_mode[fpscr() & 3])
+				host_fesetround(host_mode[fpscr() & 3]);
 			processing_interrupt = false;
 		}
 	}

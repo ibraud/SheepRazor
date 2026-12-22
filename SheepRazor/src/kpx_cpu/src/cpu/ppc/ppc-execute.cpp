@@ -490,12 +490,12 @@ void powerpc_cpu::execute_multiply(uint32 opcode)
 
 bool powerpc_cpu::fp_host_flags_raised()
 {
-	return fetestexcept(FP_HOST_FLAGS) != 0;
+	return host_fetestexcept(FP_HOST_FLAGS) != 0;
 }
 
 void powerpc_cpu::fpscr_discard()
 {
-	feclearexcept(FE_ALL_EXCEPT);
+	host_feclearexcept(FE_ALL_EXCEPT);
 	fp_last.kind = PPC_FP_NONE;
 }
 
@@ -504,13 +504,13 @@ void powerpc_cpu::fpscr_discard()
 // stay. The volatile accesses keep the computation between the two calls.
 struct fp_host_flags_guard {
 	int before;
-	fp_host_flags_guard() : before(fetestexcept(FP_HOST_FLAGS)) { }
+	fp_host_flags_guard() : before(host_fetestexcept(FP_HOST_FLAGS)) { }
 	// The flags raised since, which are then cleared
 	int take() {
 		febarrier();
-		const int raised = fetestexcept(FP_HOST_FLAGS) & ~before;
+		const int raised = host_fetestexcept(FP_HOST_FLAGS) & ~before;
 		if (raised)
-			feclearexcept(raised);
+			host_feclearexcept(raised);
 		return raised;
 	}
 };
@@ -556,16 +556,16 @@ static double fp_kind_compute(uint32 kind, double a, double b, double c)
 // those of the operation in single, tininess included.
 static double __attribute__((noinline)) fp_round_single_odd(uint32 kind, double a, double b, double c)
 {
-	const int had_inexact = fetestexcept(FE_INEXACT);
-	const int round = fegetround();
-	feclearexcept(FE_INEXACT);
-	fesetround(FE_TOWARDZERO);
+	const int had_inexact = host_fetestexcept(FE_INEXACT);
+	const int round = host_fegetround();
+	host_feclearexcept(FE_INEXACT);
+	host_fesetround(FE_TOWARDZERO);
 	volatile double t = fp_kind_compute(kind, a, b, c);
 	febarrier();
-	const bool inexact = fetestexcept(FE_INEXACT) != 0;
-	fesetround(round);
+	const bool inexact = host_fetestexcept(FE_INEXACT) != 0;
+	host_fesetround(round);
 	if (had_inexact)
-		feraiseexcept(FE_INEXACT);
+		host_feraiseexcept(FE_INEXACT);
 	union { double d; uint64 i; } u;
 	u.d = t;
 	if (inexact)
@@ -576,7 +576,7 @@ static double __attribute__((noinline)) fp_round_single_odd(uint32 kind, double 
 	// (section 3.3.6.2.2: tininess is detected before rounding); x86 hosts
 	// detect it after rounding, and raise no underflow
 	if (fabs((double)s) == FLT_MIN && fabs((double)odd) < FLT_MIN)
-		feraiseexcept(FE_UNDERFLOW);
+		host_feraiseexcept(FE_UNDERFLOW);
 	return s;
 }
 
@@ -586,11 +586,11 @@ static double __attribute__((noinline)) fp_round_single_odd(uint32 kind, double 
 static inline void fp_tiny_before_rounding(double d, uint32 kind, double a, double b, double c)
 {
 	if (fabs(d) == DBL_MIN) {
-		const int round = fegetround();
-		fesetround(FE_TOWARDZERO);
+		const int round = host_fegetround();
+		host_fesetround(FE_TOWARDZERO);
 		volatile double t = fp_kind_compute(kind, a, b, c);
 		(void)t;
-		fesetround(round);
+		host_fesetround(round);
 	}
 }
 
@@ -635,22 +635,22 @@ static uint32 fp_rounding_bits(const ppc_fp_record & rec)
 	// Conversion toward zero never increments the magnitude
 	if (rec.kind == PPC_FP_FCTIWZ)
 		return trunc(rec.a) != rec.a ? PPC_FPSCR_FI : 0;
-	feclearexcept(FE_INEXACT);
+	host_feclearexcept(FE_INEXACT);
 	const double r = fp_record_compute(rec.kind, rec.a, rec.b, rec.c);
 	febarrier();
-	if (!fetestexcept(FE_INEXACT) || mathlib_isnan(r))
+	if (!host_fetestexcept(FE_INEXACT) || mathlib_isnan(r))
 		return 0;
-	const int round = fegetround();
-	fesetround(FE_TOWARDZERO);
+	const int round = host_fegetround();
+	host_fesetround(FE_TOWARDZERO);
 	const double t = fp_record_compute(rec.kind, rec.a, rec.b, rec.c);
-	fesetround(round);
+	host_fesetround(round);
 	return r != t ? PPC_FPSCR_FI | PPC_FPSCR_FR : PPC_FPSCR_FI;
 }
 
 void powerpc_cpu::fpscr_sync_slow()
 {
 	febarrier();
-	const int raised = fetestexcept(FP_HOST_FLAGS);
+	const int raised = host_fetestexcept(FP_HOST_FLAGS);
 	uint32 f = fpscr();
 	if (fp_last.kind != PPC_FP_NONE) {
 		const ppc_fp_record rec = fp_last;
@@ -668,7 +668,7 @@ void powerpc_cpu::fpscr_sync_slow()
 		x |= PPC_FPSCR_ZX;
 	if (raised & FE_INEXACT)
 		x |= PPC_FPSCR_XX;
-	feclearexcept(FE_ALL_EXCEPT);
+	host_feclearexcept(FE_ALL_EXCEPT);
 	fpscr() = ppc_fpscr_raise(f, x);
 }
 
@@ -1368,10 +1368,10 @@ void powerpc_cpu::execute_fp_int_convert(uint32 opcode)
 		volatile double vb = b;
 		volatile double vr;
 #if defined mathlib_lrint
-		int old_round = fegetround();
-		fesetround(ppc_to_native_rounding_mode(r));
+		int old_round = host_fegetround();
+		host_fesetround(ppc_to_native_rounding_mode(r));
 		vr = (double)mathlib_lrint(vb);
-		fesetround(old_round);
+		host_fesetround(old_round);
 #else
 		switch (r) {
 		case 0: vr = op_frin::apply(vb); break; // near
@@ -1487,7 +1487,7 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 	float d = (float)b;
 	// Tiny before rounding, as in fp_round_single_odd
 	if (fabs((double)d) == FLT_MIN && fabs(b) < FLT_MIN)
-		feraiseexcept(FE_UNDERFLOW);
+		host_feraiseexcept(FE_UNDERFLOW);
 	if (!snan)
 		fp_note(PPC_FP_FRSP, b);
 
@@ -1617,7 +1617,7 @@ void powerpc_cpu::execute_mtfsf(uint32 opcode)
 
 	// Update native FP control word
 	if (m & FPSCR_RN_field::mask())
-		fesetround(ppc_to_native_rounding_mode(FPSCR_RN_field::extract(fpscr())));
+		host_fesetround(ppc_to_native_rounding_mode(FPSCR_RN_field::extract(fpscr())));
 
 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
 	if (Rc::test(opcode))
@@ -1645,7 +1645,7 @@ void powerpc_cpu::execute_mtfsfi(uint32 opcode)
 
 	// Update native FP control word
 	if (m & FPSCR_RN_field::mask())
-		fesetround(ppc_to_native_rounding_mode(FPSCR_RN_field::extract(fpscr())));
+		host_fesetround(ppc_to_native_rounding_mode(FPSCR_RN_field::extract(fpscr())));
 
 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
 	if (Rc::test(opcode))
@@ -1673,7 +1673,7 @@ void powerpc_cpu::execute_mtfsb(uint32 opcode)
 
 	// Update native FP control word if FPSCR[RN] changed
 	if (m & FPSCR_RN_field::mask())
-		fesetround(ppc_to_native_rounding_mode(FPSCR_RN_field::extract(fpscr())));
+		host_fesetround(ppc_to_native_rounding_mode(FPSCR_RN_field::extract(fpscr())));
 
 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
 	if (Rc::test(opcode))
@@ -1997,7 +1997,7 @@ void powerpc_cpu::execute_vector_arith(uint32 opcode)
 	const bool fp = std::is_floating_point<typename VD::element_type>::value ||
 		std::is_floating_point<typename VA::element_type>::value ||
 		std::is_floating_point<typename VB::element_type>::value;
-	const int flags_before = fp ? fetestexcept(FP_HOST_FLAGS) : 0;
+	const int flags_before = fp ? host_fetestexcept(FP_HOST_FLAGS) : 0;
 
 	if (vector_sat_neon<OP, VD, VA, VB>::value) {
 		if (vector_sat_neon<OP, VD, VA, VB>::run(vD, vA, vB))
@@ -2016,9 +2016,9 @@ void powerpc_cpu::execute_vector_arith(uint32 opcode)
 	}
 	if (fp) {
 		febarrier();
-		const int raised = fetestexcept(FP_HOST_FLAGS) & ~flags_before;
+		const int raised = host_fetestexcept(FP_HOST_FLAGS) & ~flags_before;
 		if (raised)
-			feclearexcept(raised);
+			host_feclearexcept(raised);
 	}
 
 	// Propagate all conditions to CR6

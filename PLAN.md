@@ -528,6 +528,9 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   fault in an interpreter handler called from compiled code kills the
   process (`SS_JIT_DENY=all` at start): the vectored handler answers
   only faults in the JIT's own code.
+- Windows x86-64, 2026-12-21: the FPSCR code reads MXCSR itself, not
+  through MinGW's fenv (135 ns a call pair): the Quake III timedemo went
+  from 68 to 138 fps; a partial FP deny list is 6 times slower, not 40.
 
 ## Next steps
 
