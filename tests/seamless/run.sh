@@ -23,6 +23,24 @@ c++ -std=c++11 -O1 -Wall -DSEAMLESS_NO_GUEST -I../../SheepRazor/src/include -o "
 echo "== host window pieces: where, in what order, and the pixels kept, against the code as it was at v0.3.1"
 c++ -std=c++11 -O2 -Wall -DSEAMLESS_NO_GUEST -I../../SheepRazor/src/include -o "${out}_pieces" test_pieces.cpp $src/seamless_pure.cpp
 "${out}_pieces"
+echo "== the test channel: a command line taken apart, hex bytes, pixels at each depth, the BMP header"
+c++ -std=c++11 -O1 -Wall -o "${out}_testctl" test_testctl.cpp
+"${out}_testctl"
+# Every command the comment at the top of testctl_commands.cpp describes is
+# in its table, and every command in the table is described ("quit" is the
+# channel's own)
+python3 - $src/testctl_commands.cpp <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+described = set(re.findall(r'^ \*    ([a-z]+)\b', text.split('*/')[0], re.M)) - {'quit'}
+table = set(re.findall(r'^\t\{ "([a-z]+)", cmd_', text, re.M))
+undocumented = {'rel', 'adb', 'layout', 'dm', 'xd', 'vsize', 'dci', 'regs'}	# Described where they are defined
+if described - table or table - described - undocumented or len(table) != 31:
+    print("FAILED: commands described but not in the table:", sorted(described - table),
+          "in the table but not described:", sorted(table - described - undocumented), "table has", len(table))
+    sys.exit(1)
+print("%d commands in the table, %d of them described at the top" % (len(table), len(described)))
+PY
 for f in ../../tools/guestwin/fixtures/*.json; do
 	echo "== $f"
 	python3 fixture_mem.py "$f" | "${out}_guest" --fixture
