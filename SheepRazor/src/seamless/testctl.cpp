@@ -18,6 +18,7 @@
 #include "sysdeps.h"
 #include "prefs.h"
 #include "testctl.h"
+#include "thread_name.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -76,6 +77,7 @@ static DWORD WINAPI accept_loop(LPVOID)
 static void *accept_loop(void *)
 #endif
 {
+	name_this_thread("testctl");
 	while (running) {
 		sock_t s = accept(listen_sock, NULL, NULL);
 		if (s == INVALID_SOCKET)
