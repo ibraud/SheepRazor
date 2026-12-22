@@ -99,6 +99,15 @@ struct Immediate {
 };
 Immediate immediate[F_COUNT];
 
+// What does a call: its number comes with it, for those that do several
+typedef uint32 (*Handler)(Context *c, int f, const Arg *a);
+struct CallEntry {
+	int f;				// -1 ends a table
+	Handler handler;
+};
+Handler handlers[F_COUNT];		// NULL for a call we do not have
+bool unlisted[F_COUNT];			// A display list does not keep it
+
 
 bool read_matrix(uint32 addr, bool dbl, Matrix &m)
 {
@@ -1345,10 +1354,6 @@ ArrayPtr *client_array(Context *c, uint32 array)
 
 void parse_immediate()
 {
-	static bool done = false;
-	if (done)
-		return;
-	done = true;
 	static const struct { const char *prefix; uint8 what; } kinds[] = {
 		{"glVertex", IM_VERTEX}, {"glColor", IM_COLOR}, {"glTexCoord", IM_TEXCOORD}, {"glNormal", IM_NORMAL},
 		{"glMultiTexCoord", IM_MULTITEXCOORD}, {"glRasterPos", IM_RASTERPOS}, {"glIndex", IM_INDEX}
@@ -1469,27 +1474,18 @@ void call_immediate(Context *c, int f, const Arg *a)
 // --- Display lists ---
 
 // Calls that a display list does not keep: they act even while one is compiled
-bool not_listed(int f)
-{
-	switch (f) {
-	case F_glGetError: case F_glGetString: case F_glGetIntegerv: case F_glGetBooleanv: case F_glGetFloatv:
-	case F_glGetDoublev: case F_glIsEnabled: case F_glIsList: case F_glIsTexture: case F_glGenLists:
-	case F_glGenTextures: case F_glDeleteLists: case F_glDeleteTextures: case F_glEndList: case F_glFlush:
-	case F_glFinish: case F_glVertexPointer: case F_glColorPointer: case F_glTexCoordPointer:
-	case F_glNormalPointer: case F_glEnableClientState: case F_glDisableClientState: case F_glPixelStorei:
-	case F_glPixelStoref: case F_glReadPixels: case F_glAreTexturesResident: case F_glGetTexParameterfv:
-	case F_glGetTexParameteriv: case F_glGetTexEnvfv: case F_glGetTexEnviv: case F_glGetTexLevelParameteriv:
-	case F_glGetTexLevelParameterfv: case F_glGetPointerv: case F_glPushClientAttrib: case F_glPopClientAttrib:
-	case F_glLockArraysEXT: case F_glUnlockArraysEXT:
-	case F_glGetClipPlane: case F_glGetLightfv: case F_glGetLightiv: case F_glGetMapdv: case F_glGetMapfv:
-	case F_glGetMapiv: case F_glGetMaterialfv: case F_glGetMaterialiv: case F_glGetPixelMapfv:
-	case F_glGetPixelMapuiv: case F_glGetPixelMapusv: case F_glGetPolygonStipple: case F_glGetTexGendv:
-	case F_glGetTexGenfv: case F_glGetTexGeniv: case F_glGetTexImage: case F_glFeedbackBuffer:
-	case F_glSelectBuffer: case F_glRenderMode:
-		return true;
-	}
-	return false;
-}
+const int unlisted_calls[] = {
+	F_glGetError, F_glGetString, F_glGetIntegerv, F_glGetBooleanv, F_glGetFloatv, F_glGetDoublev, F_glIsEnabled,
+	F_glIsList, F_glIsTexture, F_glGenLists, F_glGenTextures, F_glDeleteLists, F_glDeleteTextures, F_glEndList,
+	F_glFlush, F_glFinish, F_glVertexPointer, F_glColorPointer, F_glTexCoordPointer, F_glNormalPointer,
+	F_glEnableClientState, F_glDisableClientState, F_glPixelStorei, F_glPixelStoref, F_glReadPixels,
+	F_glAreTexturesResident, F_glGetTexParameterfv, F_glGetTexParameteriv, F_glGetTexEnvfv, F_glGetTexEnviv,
+	F_glGetTexLevelParameteriv, F_glGetTexLevelParameterfv, F_glGetPointerv, F_glPushClientAttrib,
+	F_glPopClientAttrib, F_glLockArraysEXT, F_glUnlockArraysEXT, F_glGetClipPlane, F_glGetLightfv,
+	F_glGetLightiv, F_glGetMapdv, F_glGetMapfv, F_glGetMapiv, F_glGetMaterialfv, F_glGetMaterialiv,
+	F_glGetPixelMapfv, F_glGetPixelMapuiv, F_glGetPixelMapusv, F_glGetPolygonStipple, F_glGetTexGendv,
+	F_glGetTexGenfv, F_glGetTexGeniv, F_glGetTexImage, F_glFeedbackBuffer, F_glSelectBuffer, F_glRenderMode
+};
 
 
 // --- Display lists: recording ---
@@ -2025,6 +2021,1247 @@ void draw_bitmap(Context *c, const Arg *a)
 	c->a.raster_pos[1] += ymove;
 }
 
+// --- Calls: context ---
+
+uint32 on_GetError(Context *c, int, const Arg *)
+{
+	const uint32 e = c->error;
+	c->error = GL_NO_ERROR;
+	return e;
+}
+
+// Accepted and not acted on: where a feature is missing, enabling it says so
+uint32 on_Nothing(Context *, int, const Arg *)
+{
+	return 0;
+}
+
+const CallEntry context_calls[] = {
+	{F_glGetError, on_GetError},
+	{F_glEdgeFlag, on_Nothing},
+	{F_glEdgeFlagv, on_Nothing},
+	{F_glHint, on_Nothing},
+	{F_glFlush, on_Nothing},
+	{F_glFinish, on_Nothing},
+	{F_glClearAccum, on_Nothing},
+	{F_glClearIndex, on_Nothing},
+	{F_glPrioritizeTextures, on_Nothing},
+	{F_glLineStipple, on_Nothing},
+	{F_glPolygonStipple, on_Nothing},
+	{F_glLogicOp, on_Nothing},
+	{F_glIndexMask, on_Nothing},
+	{F_glPixelTransferf, on_Nothing},
+	{F_glPixelTransferi, on_Nothing},
+	{F_glPixelMapfv, on_Nothing},
+	{F_glPixelMapuiv, on_Nothing},
+	{F_glPixelMapusv, on_Nothing},
+	{F_glBlendColorEXT, on_Nothing},
+	{F_glBlendEquationEXT, on_Nothing},
+	{-1, NULL}
+};
+
+// --- Calls: query ---
+
+uint32 on_Get(Context *c, int f, const Arg *a)
+{
+	get(c, f, a[0].u, a[1].u);
+	return 0;
+}
+
+uint32 on_GetPointerv(Context *c, int, const Arg *a)
+{
+	uint32 p = 0;
+	switch (a[0].u) {
+	case GL_VERTEX_ARRAY_POINTER: p = c->ca.vertex.ptr; break;
+	case GL_COLOR_ARRAY_POINTER: p = c->ca.color.ptr; break;
+	case GL_TEXTURE_COORD_ARRAY_POINTER: p = c->ca.texcoord[c->ca.client_unit].ptr; break;
+	case GL_NORMAL_ARRAY_POINTER: p = c->ca.normal.ptr; break;
+	}
+	if (a[1].u && readable(a[1].u, 4))
+		WriteMacInt32(a[1].u, p);
+	return 0;
+}
+
+const CallEntry query_calls[] = {
+	{F_glGetIntegerv, on_Get},
+	{F_glGetBooleanv, on_Get},
+	{F_glGetFloatv, on_Get},
+	{F_glGetDoublev, on_Get},
+	{F_glGetPointerv, on_GetPointerv},
+	{-1, NULL}
+};
+
+// --- Calls: vertex ---
+
+uint32 on_Begin(Context *c, int, const Arg *a)
+{
+	if (a[0].u > GL_POLYGON) {
+		set_error(c, GL_INVALID_ENUM);
+		return 0;
+	}
+	c->in_begin = true;
+	c->prim_mode = a[0].u;
+	c->prim.clear();
+	return 0;
+}
+
+uint32 on_End(Context *c, int, const Arg *)
+{
+	if (!c->in_begin) {
+		set_error(c, GL_INVALID_OPERATION);
+		return 0;
+	}
+	c->in_begin = false;
+	if (!c->prim.empty())
+		draw_prims(c, c->prim_mode, &c->prim[0], (int)c->prim.size());
+	return 0;
+}
+
+uint32 on_ArrayPointer(Context *c, int f, const Arg *a)
+{
+	ArrayPtr &p = f == F_glVertexPointer ? c->ca.vertex : f == F_glColorPointer ? c->ca.color
+		: c->ca.texcoord[c->ca.client_unit];
+	p.size = (int32)a[0].u;
+	p.type = a[1].u;
+	p.stride = (int32)a[2].u;
+	p.ptr = a[3].u;
+	if (p.size < 1 || p.size > 4 || type_size(p.type) == 0)
+		set_error(c, GL_INVALID_VALUE);
+	return 0;
+}
+
+uint32 on_NormalPointer(Context *c, int, const Arg *a)
+{
+	c->ca.normal.size = 3;
+	c->ca.normal.type = a[0].u;
+	c->ca.normal.stride = (int32)a[1].u;
+	c->ca.normal.ptr = a[2].u;
+	return 0;
+}
+
+uint32 on_ClientState(Context *c, int f, const Arg *a)
+{
+	ArrayPtr *p = client_array(c, a[0].u);
+	if (p)
+		p->on = f == F_glEnableClientState;
+	if (f == F_glEnableClientState)
+		c->a.enabled.insert(a[0].u);
+	else
+		c->a.enabled.erase(a[0].u);
+	return 0;
+}
+
+uint32 on_ArrayElement(Context *c, int, const Arg *a)
+{
+	Vtx v;
+	const bool ok = array_element(c, (int32)a[0].u, v, true);
+	if (ok && c->in_begin)
+		c->prim.push_back(v);
+	return 0;
+}
+
+uint32 on_DrawArrays(Context *c, int, const Arg *a)
+{
+	const int first = (int32)a[1].u, count = (int32)a[2].u;
+	if (count <= 0 || first < 0)
+		return 0;
+	c->verts.resize(count);
+	int n = 0;
+	for (int i = 0; i < count; i++)
+		if (array_element(c, first + i, c->verts[n], false))
+			n++;
+	draw_prims(c, a[0].u, &c->verts[0], n);
+	return 0;
+}
+
+uint32 on_DrawElements(Context *c, int, const Arg *a)
+{
+	const uint32 mode = a[0].u, type = a[2].u, indices = a[3].u;
+	const int count = (int32)a[1].u;
+	const int size = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
+	if (size == 0) {
+		set_error(c, GL_INVALID_ENUM);
+		return 0;
+	}
+	if (count <= 0 || !readable(indices, count * size))
+		return 0;
+	const uint8 *p = host_addr(indices);
+	std::vector<uint32> &idx = c->indices;
+	idx.resize(count);
+	uint32 lo = 0xffffffff, hi = 0;
+	for (int i = 0; i < count; i++) {
+		const uint32 index = size == 1 ? p[i] : size == 2 ? be16(p + 2 * i) : be32(p + 4 * i);
+		idx[i] = index;
+		if (index < lo) lo = index;
+		if (index > hi) hi = index;
+	}
+	if (hi - lo >= 0x100000) {
+		Note("glDrawElements indices from %u to %u", lo, hi);
+		return 0;
+	}
+	// Each vertex once, however often it is used
+	std::vector<int> &slot = c->slots;
+	slot.assign(hi - lo + 1, -1);
+	c->verts.resize(count);
+	int n = 0;
+	for (int i = 0; i < count; i++) {
+		int &s = slot[idx[i] - lo];
+		if (s == -2)
+			continue;			// Not there
+		if (s >= 0) {
+			c->verts[n++] = c->verts[s];
+			continue;
+		}
+		if (array_element(c, (int)idx[i], c->verts[n], false))
+			s = n++;
+		else
+			s = -2;
+	}
+	draw_prims(c, mode, &c->verts[0], n);
+	return 0;
+}
+
+uint32 on_InterleavedArrays(Context *c, int, const Arg *)
+{
+	Missing("glInterleavedArrays");
+	return 0;
+}
+
+uint32 on_LockArraysEXT(Context *c, int, const Arg *a)
+{
+	const int first = (int32)a[0].u, count = (int32)a[1].u;
+	if (first < 0 || count <= 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return 0;
+	}
+	c->lock_first = first;
+	c->lock_count = count;
+	c->lock_cache.resize(count);
+	c->lock_serial.assign(count, 0);
+	return 0;
+}
+
+uint32 on_UnlockArraysEXT(Context *c, int, const Arg *)
+{
+	c->lock_count = 0;
+	return 0;
+}
+
+uint32 on_Rect(Context *c, int f, const Arg *a)
+{
+	const bool fl = f == F_glRectf || f == F_glRectd;
+	float r[4];
+	for (int i = 0; i < 4; i++)
+		r[i] = fl ? (float)a[i].d : (float)(f == F_glRects ? (int16)a[i].u : (int32)a[i].u);
+	Vtx v[4];
+	const float xs[4] = {r[0], r[2], r[2], r[0]}, ys[4] = {r[1], r[1], r[3], r[3]};
+	const float *cur[MAX_UNITS] = {c->a.tu[0].texcoord, c->a.tu[1].texcoord};
+	for (int i = 0; i < 4; i++) {
+		const float pos[4] = {xs[i], ys[i], 0, 1};
+		make_vtx(c, pos, c->a.normal, c->a.color, cur, v[i]);
+	}
+	draw_prims(c, GL_POLYGON, v, 4);
+	return 0;
+}
+
+const CallEntry vertex_calls[] = {
+	{F_glBegin, on_Begin},
+	{F_glEnd, on_End},
+	{F_glVertexPointer, on_ArrayPointer},
+	{F_glColorPointer, on_ArrayPointer},
+	{F_glTexCoordPointer, on_ArrayPointer},
+	{F_glNormalPointer, on_NormalPointer},
+	{F_glEnableClientState, on_ClientState},
+	{F_glDisableClientState, on_ClientState},
+	{F_glArrayElement, on_ArrayElement},
+	{F_glDrawArrays, on_DrawArrays},
+	{F_glDrawElements, on_DrawElements},
+	{F_glInterleavedArrays, on_InterleavedArrays},
+	{F_glLockArraysEXT, on_LockArraysEXT},
+	{F_glUnlockArraysEXT, on_UnlockArraysEXT},
+	{F_glRectf, on_Rect},
+	{F_glRectd, on_Rect},
+	{F_glRecti, on_Rect},
+	{F_glRects, on_Rect},
+	{-1, NULL}
+};
+
+// --- Calls: transform ---
+
+uint32 on_MatrixMode(Context *c, int, const Arg *a)
+{
+	if (a[0].u >= GL_MODELVIEW && a[0].u <= GL_TEXTURE)
+		c->matrix_mode = a[0].u - GL_MODELVIEW;
+	else
+		set_error(c, GL_INVALID_ENUM);
+	return 0;
+}
+
+uint32 on_LoadIdentity(Context *c, int, const Arg *)
+{
+	current_matrix(c) = IDENTITY;
+	matrix_changed(c);
+	return 0;
+}
+
+uint32 on_LoadMatrix(Context *c, int f, const Arg *a)
+{
+	Matrix m;
+	if (read_matrix(a[0].u, f == F_glLoadMatrixd, m)) {
+		current_matrix(c) = m;
+		matrix_changed(c);
+	}
+	return 0;
+}
+
+uint32 on_MultMatrix(Context *c, int f, const Arg *a)
+{
+	Matrix m;
+	if (read_matrix(a[0].u, f == F_glMultMatrixd, m))
+		mult_matrix(c, m);
+	return 0;
+}
+
+uint32 on_PushMatrix(Context *c, int, const Arg *)
+{
+	std::vector<Matrix> &s = c->stacks[stack_index(c, c->matrix_mode)];
+	if (s.size() >= STACK_DEPTH[c->matrix_mode])
+		set_error(c, GL_STACK_OVERFLOW);
+	else
+		s.push_back(s.back());
+	return 0;
+}
+
+uint32 on_PopMatrix(Context *c, int, const Arg *)
+{
+	std::vector<Matrix> &s = c->stacks[stack_index(c, c->matrix_mode)];
+	if (s.size() <= 1)
+		set_error(c, GL_STACK_UNDERFLOW);
+	else {
+		s.pop_back();
+		matrix_changed(c);
+	}
+	return 0;
+}
+
+uint32 on_Translate(Context *c, int, const Arg *a)
+{
+	Matrix m = IDENTITY;
+	m.m[12] = (float)a[0].d; m.m[13] = (float)a[1].d; m.m[14] = (float)a[2].d;
+	mult_matrix(c, m);
+	return 0;
+}
+
+uint32 on_Scale(Context *c, int, const Arg *a)
+{
+	Matrix m = IDENTITY;
+	m.m[0] = (float)a[0].d; m.m[5] = (float)a[1].d; m.m[10] = (float)a[2].d;
+	mult_matrix(c, m);
+	return 0;
+}
+
+uint32 on_Rotate(Context *c, int, const Arg *a)
+{
+	double x = a[1].d, y = a[2].d, z = a[3].d;
+	const double len = sqrt(x * x + y * y + z * z);
+	if (len == 0)
+		return 0;
+	x /= len; y /= len; z /= len;
+	const double r = a[0].d * M_PI / 180, s = sin(r), co = cos(r), t = 1 - co;
+	Matrix m = IDENTITY;
+	m.m[0] = (float)(x * x * t + co);     m.m[4] = (float)(x * y * t - z * s); m.m[8] = (float)(x * z * t + y * s);
+	m.m[1] = (float)(y * x * t + z * s); m.m[5] = (float)(y * y * t + co);     m.m[9] = (float)(y * z * t - x * s);
+	m.m[2] = (float)(x * z * t - y * s); m.m[6] = (float)(y * z * t + x * s); m.m[10] = (float)(z * z * t + co);
+	mult_matrix(c, m);
+	return 0;
+}
+
+uint32 on_OrthoFrustum(Context *c, int f, const Arg *a)
+{
+	const double l = a[0].d, r = a[1].d, b = a[2].d, t = a[3].d, n = a[4].d, fa = a[5].d;
+	if (l == r || b == t || n == fa || (f == F_glFrustum && (n <= 0 || fa <= 0))) {
+		set_error(c, GL_INVALID_VALUE);
+		return 0;
+	}
+	Matrix m = IDENTITY;
+	if (f == F_glOrtho) {
+		m.m[0] = (float)(2 / (r - l));
+		m.m[5] = (float)(2 / (t - b));
+		m.m[10] = (float)(-2 / (fa - n));
+		m.m[12] = (float)(-(r + l) / (r - l));
+		m.m[13] = (float)(-(t + b) / (t - b));
+		m.m[14] = (float)(-(fa + n) / (fa - n));
+	} else {
+		m.m[0] = (float)(2 * n / (r - l));
+		m.m[5] = (float)(2 * n / (t - b));
+		m.m[8] = (float)((r + l) / (r - l));
+		m.m[9] = (float)((t + b) / (t - b));
+		m.m[10] = (float)(-(fa + n) / (fa - n));
+		m.m[11] = -1;
+		m.m[14] = (float)(-2 * fa * n / (fa - n));
+		m.m[15] = 0;
+	}
+	mult_matrix(c, m);
+	return 0;
+}
+
+const CallEntry transform_calls[] = {
+	{F_glMatrixMode, on_MatrixMode},
+	{F_glLoadIdentity, on_LoadIdentity},
+	{F_glLoadMatrixf, on_LoadMatrix},
+	{F_glLoadMatrixd, on_LoadMatrix},
+	{F_glMultMatrixf, on_MultMatrix},
+	{F_glMultMatrixd, on_MultMatrix},
+	{F_glPushMatrix, on_PushMatrix},
+	{F_glPopMatrix, on_PopMatrix},
+	{F_glTranslatef, on_Translate},
+	{F_glTranslated, on_Translate},
+	{F_glScalef, on_Scale},
+	{F_glScaled, on_Scale},
+	{F_glRotatef, on_Rotate},
+	{F_glRotated, on_Rotate},
+	{F_glOrtho, on_OrthoFrustum},
+	{F_glFrustum, on_OrthoFrustum},
+	{-1, NULL}
+};
+
+// --- Calls: modes ---
+
+uint32 on_Viewport(Context *c, int, const Arg *a)
+{
+	if ((int32)a[2].u < 0 || (int32)a[3].u < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return 0;
+	}
+	for (int i = 0; i < 4; i++)
+		c->a.viewport[i] = (int32)a[i].u;
+	if (c->a.viewport[2] > 2048) c->a.viewport[2] = 2048;
+	if (c->a.viewport[3] > 2048) c->a.viewport[3] = 2048;
+	return 0;
+}
+
+uint32 on_DepthRange(Context *c, int, const Arg *a)
+{
+	c->a.depth_near = a[0].d < 0 ? 0 : a[0].d > 1 ? 1 : a[0].d;
+	c->a.depth_far = a[1].d < 0 ? 0 : a[1].d > 1 ? 1 : a[1].d;
+	return 0;
+}
+
+uint32 on_Scissor(Context *c, int, const Arg *a)
+{
+	if ((int32)a[2].u < 0 || (int32)a[3].u < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return 0;
+	}
+	for (int i = 0; i < 4; i++)
+		c->a.scissor_box[i] = (int32)a[i].u;
+	return 0;
+}
+
+uint32 on_DrawBuffer(Context *c, int, const Arg *a)
+{
+	c->a.draw_buffer = a[0].u;
+	return 0;
+}
+
+uint32 on_ReadBuffer(Context *c, int, const Arg *a)
+{
+	c->a.read_buffer = a[0].u;
+	return 0;
+}
+
+uint32 on_ClipPlane(Context *c, int, const Arg *a)
+{
+	const uint32 i = a[0].u - GL_CLIP_PLANE0;
+	if (i >= 6) {
+		set_error(c, GL_INVALID_ENUM);
+		return 0;
+	}
+	if (!readable(a[1].u, 32))
+		return 0;
+	const uint8 *src = host_addr(a[1].u);
+	double eq[4];
+	for (int k = 0; k < 4; k++)
+		eq[k] = bed(src + 8 * k);
+	// The equation is transformed by the inverse of the modelview matrix
+	// now: p' = p M^-1. A singular M leaves it as given.
+	Matrix minv;
+	const bool ok = invert(c->stacks[0].back(), minv);
+	for (int j = 0; j < 4; j++) {
+		double s = 0;
+		for (int k = 0; k < 4; k++)
+			s += eq[k] * (ok ? minv.m[j * 4 + k] : (j == k ? 1 : 0));
+		c->a.clip_plane[i][j] = (float)s;
+	}
+	return 0;
+}
+
+uint32 on_GetClipPlane(Context *c, int, const Arg *a)
+{
+	const uint32 i = a[0].u - GL_CLIP_PLANE0;
+	if (i >= 6) {
+		set_error(c, GL_INVALID_ENUM);
+		return 0;
+	}
+	if (!readable(a[1].u, 32))
+		return 0;
+	for (int k = 0; k < 4; k++) {
+		const double x = c->a.clip_plane[i][k];
+		uint64 bits;
+		memcpy(&bits, &x, 8);
+		WriteMacInt32(a[1].u + 8 * k, (uint32)(bits >> 32));
+		WriteMacInt32(a[1].u + 8 * k + 4, (uint32)bits);
+	}
+	return 0;
+}
+
+uint32 on_Enable(Context *c, int f, const Arg *a)
+{
+	set_enabled(c, a[0].u, f == F_glEnable);
+	return 0;
+}
+
+uint32 on_IsEnabled(Context *c, int, const Arg *a)
+{
+	return capability(c, a[0].u) ? GL_TRUE : GL_FALSE;
+}
+
+uint32 on_DepthFunc(Context *c, int, const Arg *a)
+{
+	c->a.depth_func = a[0].u;
+	return 0;
+}
+
+uint32 on_DepthMask(Context *c, int, const Arg *a)
+{
+	c->a.depth_mask = (a[0].u & 0xff) != 0;
+	return 0;
+}
+
+uint32 on_StencilFunc(Context *c, int, const Arg *a)
+{
+	const uint32 func = a[0].u;
+	if (func < GL_NEVER || func > GL_ALWAYS) {
+		set_error(c, GL_INVALID_ENUM);
+		return 0;
+	}
+	const int32 ref = (int32)a[1].u;
+	c->a.stencil_func = func;
+	c->a.stencil_ref = ref < 0 ? 0 : ref > 255 ? 255 : ref;
+	c->a.stencil_value_mask = a[2].u;
+	return 0;
+}
+
+uint32 on_StencilOp(Context *c, int, const Arg *a)
+{
+	if (stencil_op(a[0].u) < 0 || stencil_op(a[1].u) < 0 || stencil_op(a[2].u) < 0) {
+		set_error(c, GL_INVALID_ENUM);
+		return 0;
+	}
+	c->a.stencil_fail = a[0].u;
+	c->a.stencil_zfail = a[1].u;
+	c->a.stencil_zpass = a[2].u;
+	return 0;
+}
+
+uint32 on_StencilMask(Context *c, int, const Arg *a)
+{
+	c->a.stencil_writemask = a[0].u;
+	return 0;
+}
+
+uint32 on_BlendFunc(Context *c, int, const Arg *a)
+{
+	c->a.blend_src = a[0].u;
+	c->a.blend_dst = a[1].u;
+	return 0;
+}
+
+uint32 on_AlphaFunc(Context *c, int, const Arg *a)
+{
+	c->a.alpha_func = a[0].u;
+	c->a.alpha_ref = (float)a[1].d;
+	return 0;
+}
+
+uint32 on_Fog(Context *c, int f, const Arg *a)
+{
+	set_fog(c, a[0].u, f == F_glFogf ? (float)a[1].d : (float)(int32)a[1].u,
+		f == F_glFogf ? (uint32)(int32)a[1].d : a[1].u);
+	return 0;
+}
+
+uint32 on_Fogv(Context *c, int f, const Arg *a)
+{
+	// Colours and the other values come through a pointer
+	const uint32 pname = a[0].u;
+	const bool colour = pname == GL_FOG_COLOR;
+	const int n = colour ? 4 : 1;
+	if (a[1].u == 0 || !readable(a[1].u, 4 * n))
+		return 0;
+	const uint8 *p = host_addr(a[1].u);
+	const uint32 type = f == F_glFogfv ? GL_FLOAT : GL_INT;
+	float v[4];
+	for (int i = 0; i < n; i++)
+		v[i] = read_value(p + 4 * i, type, colour);
+	if (colour) {
+		for (int i = 0; i < 4; i++)
+			c->a.fog_color[i] = clamp01(v[i]);
+	} else
+		set_fog(c, pname, v[0], (uint32)(int32)v[0]);
+	return 0;
+}
+
+uint32 on_ColorMask(Context *c, int, const Arg *a)
+{
+	for (int i = 0; i < 4; i++)
+		c->a.color_mask[i] = (a[i].u & 0xff) != 0;
+	return 0;
+}
+
+uint32 on_CullFace(Context *c, int, const Arg *a)
+{
+	c->a.cull_mode = a[0].u;
+	return 0;
+}
+
+uint32 on_FrontFace(Context *c, int, const Arg *a)
+{
+	c->a.front_face = a[0].u;
+	return 0;
+}
+
+uint32 on_ShadeModel(Context *c, int, const Arg *a)
+{
+	c->a.shade_model = a[0].u;
+	return 0;
+}
+
+uint32 on_PolygonMode(Context *c, int, const Arg *a)
+{
+	if (a[0].u == GL_FRONT || a[0].u == GL_FRONT_AND_BACK)
+		c->a.polygon_mode[0] = a[1].u;
+	if (a[0].u == GL_BACK || a[0].u == GL_FRONT_AND_BACK)
+		c->a.polygon_mode[1] = a[1].u;
+	return 0;
+}
+
+uint32 on_PolygonOffset(Context *c, int, const Arg *a)
+{
+	c->a.offset_factor = (float)a[0].d;
+	c->a.offset_units = (float)a[1].d;
+	return 0;
+}
+
+uint32 on_LineWidth(Context *c, int, const Arg *a)
+{
+	c->a.line_width = (float)a[0].d;
+	return 0;
+}
+
+uint32 on_PointSize(Context *c, int, const Arg *a)
+{
+	c->a.point_size = (float)a[0].d;
+	return 0;
+}
+
+uint32 on_ClearColor(Context *c, int, const Arg *a)
+{
+	for (int i = 0; i < 4; i++)
+		c->a.clear_color[i] = (float)a[i].d;
+	return 0;
+}
+
+uint32 on_ClearDepth(Context *c, int, const Arg *a)
+{
+	c->a.clear_depth = a[0].d;
+	return 0;
+}
+
+uint32 on_ClearStencil(Context *c, int, const Arg *a)
+{
+	c->a.clear_stencil = (int32)a[0].u;
+	return 0;
+}
+
+uint32 on_PushAttrib(Context *c, int, const Arg *a)
+{
+	if (c->attrib_stack.size() >= ATTRIB_DEPTH)
+		set_error(c, GL_STACK_OVERFLOW);
+	else
+		c->attrib_stack.push_back(c->a);
+	Missing("glPushAttrib (all state comes back, whatever the mask)");
+	return 0;
+}
+
+uint32 on_PopAttrib(Context *c, int, const Arg *)
+{
+	if (c->attrib_stack.empty())
+		set_error(c, GL_STACK_UNDERFLOW);
+	else {
+		c->a = c->attrib_stack.back();
+		c->attrib_stack.pop_back();
+	}
+	return 0;
+}
+
+uint32 on_PushClientAttrib(Context *c, int, const Arg *)
+{
+	if (c->client_attrib_stack.size() >= ATTRIB_DEPTH)
+		set_error(c, GL_STACK_OVERFLOW);
+	else
+		c->client_attrib_stack.push_back(c->ca);
+	return 0;
+}
+
+uint32 on_PopClientAttrib(Context *c, int, const Arg *)
+{
+	if (c->client_attrib_stack.empty())
+		set_error(c, GL_STACK_UNDERFLOW);
+	else {
+		c->ca = c->client_attrib_stack.back();
+		c->client_attrib_stack.pop_back();
+	}
+	return 0;
+}
+
+const CallEntry modes_calls[] = {
+	{F_glViewport, on_Viewport},
+	{F_glDepthRange, on_DepthRange},
+	{F_glScissor, on_Scissor},
+	{F_glDrawBuffer, on_DrawBuffer},
+	{F_glReadBuffer, on_ReadBuffer},
+	{F_glClipPlane, on_ClipPlane},
+	{F_glGetClipPlane, on_GetClipPlane},
+	{F_glEnable, on_Enable},
+	{F_glDisable, on_Enable},
+	{F_glIsEnabled, on_IsEnabled},
+	{F_glDepthFunc, on_DepthFunc},
+	{F_glDepthMask, on_DepthMask},
+	{F_glStencilFunc, on_StencilFunc},
+	{F_glStencilOp, on_StencilOp},
+	{F_glStencilMask, on_StencilMask},
+	{F_glBlendFunc, on_BlendFunc},
+	{F_glAlphaFunc, on_AlphaFunc},
+	{F_glFogf, on_Fog},
+	{F_glFogi, on_Fog},
+	{F_glFogfv, on_Fogv},
+	{F_glFogiv, on_Fogv},
+	{F_glColorMask, on_ColorMask},
+	{F_glCullFace, on_CullFace},
+	{F_glFrontFace, on_FrontFace},
+	{F_glShadeModel, on_ShadeModel},
+	{F_glPolygonMode, on_PolygonMode},
+	{F_glPolygonOffset, on_PolygonOffset},
+	{F_glLineWidth, on_LineWidth},
+	{F_glPointSize, on_PointSize},
+	{F_glClearColor, on_ClearColor},
+	{F_glClearDepth, on_ClearDepth},
+	{F_glClearStencil, on_ClearStencil},
+	{F_glPushAttrib, on_PushAttrib},
+	{F_glPopAttrib, on_PopAttrib},
+	{F_glPushClientAttrib, on_PushClientAttrib},
+	{F_glPopClientAttrib, on_PopClientAttrib},
+	{-1, NULL}
+};
+
+// --- Calls: draw ---
+
+uint32 on_Clear(Context *c, int, const Arg *a)
+{
+	clear(c, a[0].u);
+	return 0;
+}
+
+const CallEntry draw_calls[] = {
+	{F_glClear, on_Clear},
+	{-1, NULL}
+};
+
+// --- Calls: texture ---
+
+uint32 on_GenTextures(Context *c, int, const Arg *a)
+{
+	const int n = (int32)a[0].u;
+	if (n < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return 0;
+	}
+	if (a[1].u == 0 || !readable(a[1].u, n * 4))
+		return 0;
+	for (int i = 0; i < n; i++) {
+		while (c->shared->textures.count(c->shared->next_texture))
+			c->shared->next_texture++;
+		WriteMacInt32(a[1].u + 4 * i, c->shared->next_texture++);
+	}
+	return 0;
+}
+
+uint32 on_DeleteTextures(Context *c, int, const Arg *a)
+{
+	const int n = (int32)a[0].u;
+	if (n <= 0 || a[1].u == 0 || !readable(a[1].u, n * 4))
+		return 0;
+	for (int i = 0; i < n; i++)
+		delete_texture(c, ReadMacInt32(a[1].u + 4 * i));
+	return 0;
+}
+
+uint32 on_BindTexture(Context *c, int, const Arg *a)
+{
+	if (a[0].u == GL_TEXTURE_2D) {
+		c->a.tu[c->active_unit].bound_2d = a[1].u;
+		c->shared->textures[a[1].u];		// Made at its first binding
+	} else if (a[0].u != GL_TEXTURE_1D)
+		set_error(c, GL_INVALID_ENUM);
+	return 0;
+}
+
+uint32 on_IsTexture(Context *c, int, const Arg *a)
+{
+	return a[0].u && find_texture(c, a[0].u) ? GL_TRUE : GL_FALSE;
+}
+
+uint32 on_AreTexturesResident(Context *c, int, const Arg *a)
+{
+	const int n = (int32)a[0].u;
+	if (n > 0 && a[2].u && readable(a[2].u, n))
+		for (int i = 0; i < n; i++)
+			WriteMacInt8(a[2].u + i, GL_TRUE);
+	return GL_TRUE;
+}
+
+uint32 on_TexImage2D(Context *c, int, const Arg *a)
+{
+	tex_image(c, a);
+	return 0;
+}
+
+uint32 on_TexSubImage2D(Context *c, int, const Arg *a)
+{
+	tex_sub_image(c, a);
+	return 0;
+}
+
+uint32 on_Texture1D(Context *c, int, const Arg *)
+{
+	Missing("1D textures");
+	return 0;
+}
+
+uint32 on_CopyTex(Context *c, int, const Arg *)
+{
+	Missing("copying to textures");
+	return 0;
+}
+
+uint32 on_TexParameter(Context *c, int f, const Arg *a)
+{
+	tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterf ? (float)a[2].d : (float)(int32)a[2].u);
+	return 0;
+}
+
+uint32 on_TexParameterv(Context *c, int f, const Arg *a)
+{
+	if (a[1].u == GL_TEXTURE_BORDER_COLOR || a[2].u == 0 || !readable(a[2].u, 4))
+		return 0;
+	tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterfv ? bef(host_addr(a[2].u)) : (float)(int32)ReadMacInt32(a[2].u));
+	return 0;
+}
+
+uint32 on_GetTexParameterv(Context *c, int f, const Arg *a)
+{
+	const Texture &t = bound_texture(c);
+	float v;
+	switch (a[1].u) {
+	case GL_TEXTURE_MIN_FILTER: v = t.min_filter; break;
+	case GL_TEXTURE_MAG_FILTER: v = t.mag_filter; break;
+	case GL_TEXTURE_WRAP_S: v = t.wrap_s; break;
+	case GL_TEXTURE_WRAP_T: v = t.wrap_t; break;
+	case GL_TEXTURE_PRIORITY: v = t.priority; break;
+	case GL_TEXTURE_RESIDENT: v = 1; break;
+	default: set_error(c, GL_INVALID_ENUM); return 0;
+	}
+	if (a[2].u && readable(a[2].u, 4)) {
+		if (f == F_glGetTexParameterfv)
+			write_float(a[2].u, v);
+		else
+			WriteMacInt32(a[2].u, (int32)v);
+	}
+	return 0;
+}
+
+uint32 on_GetTexLevelParameterv(Context *c, int f, const Arg *a)
+{
+	const Texture &t = bound_texture(c);
+	const int level = (int32)a[1].u;
+	int32 v = 0;
+	const bool defined = a[0].u == GL_TEXTURE_2D && level >= 0 && level < 32 && (t.defined & (1u << level));
+	switch (a[2].u) {
+	case GL_TEXTURE_WIDTH: v = defined ? (t.w >> level ? t.w >> level : 1) : 0; break;
+	case GL_TEXTURE_HEIGHT: v = defined ? (t.h >> level ? t.h >> level : 1) : 0; break;
+	case GL_TEXTURE_INTERNAL_FORMAT: v = defined ? t.internal : 1; break;
+	case GL_TEXTURE_BORDER: v = 0; break;
+	default: set_error(c, GL_INVALID_ENUM); return 0;
+	}
+	if (a[0].u == GL_PROXY_TEXTURE_2D)
+		Missing("proxy textures");
+	if (a[3].u && readable(a[3].u, 4)) {
+		if (f == F_glGetTexLevelParameterfv)
+			write_float(a[3].u, (float)v);
+		else
+			WriteMacInt32(a[3].u, v);
+	}
+	return 0;
+}
+
+uint32 on_TexEnv(Context *c, int f, const Arg *a)
+{
+	if (a[0].u == GL_TEXTURE_ENV && a[1].u == GL_TEXTURE_ENV_MODE)
+		c->a.tu[c->active_unit].env_mode = f == F_glTexEnvf ? (uint32)a[2].d : a[2].u;
+	return 0;
+}
+
+uint32 on_TexEnvv(Context *c, int f, const Arg *a)
+{
+	if (a[0].u != GL_TEXTURE_ENV || a[2].u == 0 || !readable(a[2].u, 16))
+		return 0;
+	const uint8 *p = host_addr(a[2].u);
+	TexUnit &unit = c->a.tu[c->active_unit];
+	if (a[1].u == GL_TEXTURE_ENV_MODE)
+		unit.env_mode = f == F_glTexEnvfv ? (uint32)bef(p) : be32(p);
+	else if (a[1].u == GL_TEXTURE_ENV_COLOR)
+		for (int i = 0; i < 4; i++)
+			unit.env_color[i] = f == F_glTexEnvfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0);
+	return 0;
+}
+
+uint32 on_GetTexEnvv(Context *c, int f, const Arg *a)
+{
+	if (a[1].u == GL_TEXTURE_ENV_MODE && a[2].u && readable(a[2].u, 4)) {
+		if (f == F_glGetTexEnvfv)
+			write_float(a[2].u, (float)c->a.tu[c->active_unit].env_mode);
+		else
+			WriteMacInt32(a[2].u, c->a.tu[c->active_unit].env_mode);
+	}
+	return 0;
+}
+
+uint32 on_ActiveTextureARB(Context *c, int, const Arg *a)
+{
+	if (a[0].u >= GL_TEXTURE0_ARB && a[0].u - GL_TEXTURE0_ARB < (uint32)units_available())
+		c->active_unit = a[0].u - GL_TEXTURE0_ARB;
+	else
+		set_error(c, GL_INVALID_ENUM);
+	return 0;
+}
+
+uint32 on_ClientActiveTextureARB(Context *c, int, const Arg *a)
+{
+	if (a[0].u >= GL_TEXTURE0_ARB && a[0].u - GL_TEXTURE0_ARB < (uint32)units_available())
+		c->ca.client_unit = a[0].u - GL_TEXTURE0_ARB;
+	else
+		set_error(c, GL_INVALID_ENUM);
+	return 0;
+}
+
+const CallEntry texture_calls[] = {
+	{F_glGenTextures, on_GenTextures},
+	{F_glDeleteTextures, on_DeleteTextures},
+	{F_glBindTexture, on_BindTexture},
+	{F_glIsTexture, on_IsTexture},
+	{F_glAreTexturesResident, on_AreTexturesResident},
+	{F_glTexImage2D, on_TexImage2D},
+	{F_glTexSubImage2D, on_TexSubImage2D},
+	{F_glTexImage1D, on_Texture1D},
+	{F_glTexSubImage1D, on_Texture1D},
+	{F_glCopyTexImage1D, on_CopyTex},
+	{F_glCopyTexImage2D, on_CopyTex},
+	{F_glCopyTexSubImage1D, on_CopyTex},
+	{F_glCopyTexSubImage2D, on_CopyTex},
+	{F_glTexParameterf, on_TexParameter},
+	{F_glTexParameteri, on_TexParameter},
+	{F_glTexParameterfv, on_TexParameterv},
+	{F_glTexParameteriv, on_TexParameterv},
+	{F_glGetTexParameterfv, on_GetTexParameterv},
+	{F_glGetTexParameteriv, on_GetTexParameterv},
+	{F_glGetTexLevelParameterfv, on_GetTexLevelParameterv},
+	{F_glGetTexLevelParameteriv, on_GetTexLevelParameterv},
+	{F_glTexEnvf, on_TexEnv},
+	{F_glTexEnvi, on_TexEnv},
+	{F_glTexEnvfv, on_TexEnvv},
+	{F_glTexEnviv, on_TexEnvv},
+	{F_glGetTexEnvfv, on_GetTexEnvv},
+	{F_glGetTexEnviv, on_GetTexEnvv},
+	{F_glActiveTextureARB, on_ActiveTextureARB},
+	{F_glClientActiveTextureARB, on_ClientActiveTextureARB},
+	{-1, NULL}
+};
+
+// --- Calls: texgen ---
+
+uint32 on_TexGen(Context *c, int f, const Arg *a)
+{
+	tex_gen(c, f, a);
+	return 0;
+}
+
+uint32 on_GetTexGenv(Context *c, int f, const Arg *a)
+{
+	tex_gen_get(c, f, a);
+	return 0;
+}
+
+const CallEntry texgen_calls[] = {
+	{F_glTexGend, on_TexGen},
+	{F_glTexGendv, on_TexGen},
+	{F_glTexGenf, on_TexGen},
+	{F_glTexGenfv, on_TexGen},
+	{F_glTexGeni, on_TexGen},
+	{F_glTexGeniv, on_TexGen},
+	{F_glGetTexGendv, on_GetTexGenv},
+	{F_glGetTexGenfv, on_GetTexGenv},
+	{F_glGetTexGeniv, on_GetTexGenv},
+	{-1, NULL}
+};
+
+// --- Calls: raster ---
+
+uint32 on_PixelStore(Context *c, int f, const Arg *a)
+{
+	const int32 v = f == F_glPixelStorei ? (int32)a[1].u : (int32)a[1].d;
+	ClientAttribs &ca = c->ca;
+	switch (a[0].u) {
+	case GL_UNPACK_ALIGNMENT: if (v == 1 || v == 2 || v == 4 || v == 8) ca.unpack_alignment = v; break;
+	case GL_UNPACK_ROW_LENGTH: ca.unpack_row_length = v; break;
+	case GL_UNPACK_SKIP_ROWS: ca.unpack_skip_rows = v; break;
+	case GL_UNPACK_SKIP_PIXELS: ca.unpack_skip_pixels = v; break;
+	case GL_UNPACK_SWAP_BYTES: ca.unpack_swap = v != 0; break;
+	case GL_UNPACK_LSB_FIRST: ca.unpack_lsb = v != 0; break;
+	case GL_PACK_ALIGNMENT: if (v == 1 || v == 2 || v == 4 || v == 8) ca.pack_alignment = v; break;
+	case GL_PACK_ROW_LENGTH: ca.pack_row_length = v; break;
+	case GL_PACK_SKIP_ROWS: ca.pack_skip_rows = v; break;
+	case GL_PACK_SKIP_PIXELS: ca.pack_skip_pixels = v; break;
+	case GL_PACK_SWAP_BYTES: ca.pack_swap = v != 0; break;
+	case GL_PACK_LSB_FIRST: ca.pack_lsb = v != 0; break;
+	}
+	return 0;
+}
+
+uint32 on_ReadPixels(Context *c, int, const Arg *a)
+{
+	read_pixels(c, a);
+	return 0;
+}
+
+uint32 on_DrawPixels(Context *c, int, const Arg *a)
+{
+	draw_pixels(c, a);
+	return 0;
+}
+
+uint32 on_Bitmap(Context *c, int, const Arg *a)
+{
+	draw_bitmap(c, a);
+	return 0;
+}
+
+uint32 on_PixelZoom(Context *c, int, const Arg *a)
+{
+	c->a.zoom[0] = (float)a[0].d;
+	c->a.zoom[1] = (float)a[1].d;
+	return 0;
+}
+
+uint32 on_CopyPixels(Context *c, int, const Arg *)
+{
+	Missing("glCopyPixels");
+	return 0;
+}
+
+const CallEntry raster_calls[] = {
+	{F_glPixelStorei, on_PixelStore},
+	{F_glPixelStoref, on_PixelStore},
+	{F_glReadPixels, on_ReadPixels},
+	{F_glDrawPixels, on_DrawPixels},
+	{F_glBitmap, on_Bitmap},
+	{F_glPixelZoom, on_PixelZoom},
+	{F_glCopyPixels, on_CopyPixels},
+	{-1, NULL}
+};
+
+// --- Calls: lists ---
+
+uint32 on_GenLists(Context *c, int, const Arg *a)
+{
+	return gen_lists(c, (int32)a[0].u);
+}
+
+uint32 on_NewList(Context *c, int, const Arg *a)
+{
+	if (c->list_mode || c->in_begin) {
+		set_error(c, GL_INVALID_OPERATION);
+		return 0;
+	}
+	if (a[0].u == 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return 0;
+	}
+	if (a[1].u != GL_COMPILE && a[1].u != GL_COMPILE_AND_EXECUTE) {
+		set_error(c, GL_INVALID_ENUM);
+		return 0;
+	}
+	// A list being made is in the table at once, and so is a list it
+	// replaces: the old one stays for the calls still running it
+	c->compiling = std::make_shared<DisplayList>();
+	c->shared->lists[a[0].u] = c->compiling;
+	c->list_mode = a[1].u;
+	return 0;
+}
+
+uint32 on_EndList(Context *c, int, const Arg *)
+{
+	if (!c->list_mode) {
+		set_error(c, GL_INVALID_OPERATION);
+		return 0;
+	}
+	c->list_mode = 0;
+	c->compiling.reset();
+	return 0;
+}
+
+uint32 on_CallList(Context *c, int, const Arg *a)
+{
+	call_list(c, a[0].u);
+	return 0;
+}
+
+uint32 on_CallLists(Context *c, int, const Arg *a)
+{
+	call_lists(c, a);
+	return 0;
+}
+
+uint32 on_IsList(Context *c, int, const Arg *a)
+{
+	return c->shared->lists.count(a[0].u) ? GL_TRUE : GL_FALSE;
+}
+
+uint32 on_DeleteLists(Context *c, int, const Arg *a)
+{
+	const int32 range = (int32)a[1].u;
+	if (range < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return 0;
+	}
+	for (int32 k = 0; k < range; k++) {
+		c->shared->lists.erase(a[0].u + k);
+		c->shared->reserved_lists.erase(a[0].u + k);
+	}
+	return 0;
+}
+
+uint32 on_ListBase(Context *c, int, const Arg *a)
+{
+	c->list_base = a[0].u;
+	return 0;
+}
+
+const CallEntry lists_calls[] = {
+	{F_glGenLists, on_GenLists},
+	{F_glNewList, on_NewList},
+	{F_glEndList, on_EndList},
+	{F_glCallList, on_CallList},
+	{F_glCallLists, on_CallLists},
+	{F_glIsList, on_IsList},
+	{F_glDeleteLists, on_DeleteLists},
+	{F_glListBase, on_ListBase},
+	{-1, NULL}
+};
+
+// --- Calls: lighting ---
+
+uint32 on_Light(Context *c, int f, const Arg *a)
+{
+	const float v = f == F_glLightf ? (float)a[2].d : (float)(int32)a[2].u;
+	light_param(c, a[0].u, a[1].u, &v, 1);
+	return 0;
+}
+
+uint32 on_Lightv(Context *c, int f, const Arg *a)
+{
+	const uint32 pname = a[1].u;
+	const int n = light_count(pname);
+	float v[4];
+	if (n == 0)
+		set_error(c, GL_INVALID_ENUM);
+	else if (read_params(c, a[2].u, n, f == F_glLightiv,
+			pname == GL_AMBIENT || pname == GL_DIFFUSE || pname == GL_SPECULAR, v))
+		light_param(c, a[0].u, pname, v, n);
+	return 0;
+}
+
+uint32 on_LightModel(Context *c, int f, const Arg *a)
+{
+	const float v = f == F_glLightModelf ? (float)a[1].d : (float)(int32)a[1].u;
+	light_model_param(c, a[0].u, &v, 1);
+	return 0;
+}
+
+uint32 on_LightModelv(Context *c, int f, const Arg *a)
+{
+	const uint32 pname = a[0].u;
+	const int n = pname == GL_LIGHT_MODEL_AMBIENT ? 4 : 1;
+	float v[4];
+	if (pname != GL_LIGHT_MODEL_AMBIENT && pname != GL_LIGHT_MODEL_LOCAL_VIEWER && pname != GL_LIGHT_MODEL_TWO_SIDE)
+		set_error(c, GL_INVALID_ENUM);
+	else if (read_params(c, a[1].u, n, f == F_glLightModeliv, n == 4, v))
+		light_model_param(c, pname, v, n);
+	return 0;
+}
+
+uint32 on_Material(Context *c, int f, const Arg *a)
+{
+	const float v = f == F_glMaterialf ? (float)a[2].d : (float)(int32)a[2].u;
+	material_param(c, a[0].u, a[1].u, &v, 1);
+	return 0;
+}
+
+uint32 on_Materialv(Context *c, int f, const Arg *a)
+{
+	const uint32 pname = a[1].u;
+	const int n = material_count(pname);
+	float v[4];
+	if (n == 0)
+		set_error(c, GL_INVALID_ENUM);
+	else if (read_params(c, a[2].u, n, f == F_glMaterialiv, n == 4, v))
+		material_param(c, a[0].u, pname, v, n);
+	return 0;
+}
+
+uint32 on_ColorMaterial(Context *c, int, const Arg *a)
+{
+	color_material(c, a[0].u, a[1].u);
+	return 0;
+}
+
+const CallEntry lighting_calls[] = {
+	{F_glLightf, on_Light},
+	{F_glLighti, on_Light},
+	{F_glLightfv, on_Lightv},
+	{F_glLightiv, on_Lightv},
+	{F_glLightModelf, on_LightModel},
+	{F_glLightModeli, on_LightModel},
+	{F_glLightModelfv, on_LightModelv},
+	{F_glLightModeliv, on_LightModelv},
+	{F_glMaterialf, on_Material},
+	{F_glMateriali, on_Material},
+	{F_glMaterialfv, on_Materialv},
+	{F_glMaterialiv, on_Materialv},
+	{F_glColorMaterial, on_ColorMaterial},
+	{-1, NULL}
+};
+
 }	// namespace
 
 
@@ -2049,9 +3286,38 @@ void SharedDelete(Shared *s)
 	delete s;
 }
 
+namespace {
+
+// Every call's handler, from the tables above, once
+void make_handlers()
+{
+	static bool done = false;
+	if (done)
+		return;
+	done = true;
+	parse_immediate();
+	static const CallEntry *const tables[] = {
+		context_calls, query_calls, vertex_calls, transform_calls, modes_calls, draw_calls, texture_calls,
+		texgen_calls, raster_calls, lists_calls, lighting_calls
+	};
+	for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++)
+		for (const CallEntry *e = tables[t]; e->f >= 0; e++) {
+			if (handlers[e->f] || immediate[e->f].what != IM_NONE) {
+				// Two handlers for one call: a mistake in the tables
+				fprintf(stderr, "OpenGL: %s is in two tables\n", names[e->f]);
+				abort();
+			}
+			handlers[e->f] = e->handler;
+		}
+	for (size_t i = 0; i < sizeof(unlisted_calls) / sizeof(unlisted_calls[0]); i++)
+		unlisted[unlisted_calls[i]] = true;
+}
+
+}	// namespace
+
 Context *ContextNew(Shared *s, const Format &f)
 {
-	parse_immediate();
+	make_handlers();
 	Context *c = new Context;
 	c->shared = s;
 	c->format = f;
@@ -2148,804 +3414,18 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		return 0;
 	// A call made while a list is made is kept in it. Under GL_COMPILE it
 	// does nothing else; under GL_COMPILE_AND_EXECUTE it goes on to run.
-	if (c->list_mode && !not_listed(f) && f != F_glNewList) {
+	if (c->list_mode && !unlisted[f] && f != F_glNewList) {
 		record(c, f, a);
 		if (c->list_mode == GL_COMPILE)
 			return 0;
 	}
-
+	// The variants of glVertex, glColor and the rest: most of the calls made
 	if (immediate[f].what != IM_NONE) {
 		call_immediate(c, f, a);
 		return 0;
 	}
-
-	Attribs &st = c->a;
-	switch (f) {
-	case F_glGetError: {
-		const uint32 e = c->error;
-		c->error = GL_NO_ERROR;
-		return e;
-	}
-	case F_glGetIntegerv: case F_glGetBooleanv: case F_glGetFloatv: case F_glGetDoublev:
-		get(c, f, a[0].u, a[1].u);
-		return 0;
-	case F_glGetPointerv: {
-		uint32 p = 0;
-		switch (a[0].u) {
-		case GL_VERTEX_ARRAY_POINTER: p = c->ca.vertex.ptr; break;
-		case GL_COLOR_ARRAY_POINTER: p = c->ca.color.ptr; break;
-		case GL_TEXTURE_COORD_ARRAY_POINTER: p = c->ca.texcoord[c->ca.client_unit].ptr; break;
-		case GL_NORMAL_ARRAY_POINTER: p = c->ca.normal.ptr; break;
-		}
-		if (a[1].u && readable(a[1].u, 4))
-			WriteMacInt32(a[1].u, p);
-		return 0;
-	}
-
-	// Begin and end
-	case F_glBegin:
-		if (a[0].u > GL_POLYGON) {
-			set_error(c, GL_INVALID_ENUM);
-			return 0;
-		}
-		c->in_begin = true;
-		c->prim_mode = a[0].u;
-		c->prim.clear();
-		return 0;
-	case F_glEnd:
-		if (!c->in_begin) {
-			set_error(c, GL_INVALID_OPERATION);
-			return 0;
-		}
-		c->in_begin = false;
-		if (!c->prim.empty())
-			draw_prims(c, c->prim_mode, &c->prim[0], (int)c->prim.size());
-		return 0;
-	case F_glEdgeFlag: case F_glEdgeFlagv:
-		return 0;
-
-	// Arrays
-	case F_glVertexPointer: case F_glColorPointer: case F_glTexCoordPointer: {
-		ArrayPtr &p = f == F_glVertexPointer ? c->ca.vertex : f == F_glColorPointer ? c->ca.color
-			: c->ca.texcoord[c->ca.client_unit];
-		p.size = (int32)a[0].u;
-		p.type = a[1].u;
-		p.stride = (int32)a[2].u;
-		p.ptr = a[3].u;
-		if (p.size < 1 || p.size > 4 || type_size(p.type) == 0)
-			set_error(c, GL_INVALID_VALUE);
-		return 0;
-	}
-	case F_glNormalPointer:
-		c->ca.normal.size = 3;
-		c->ca.normal.type = a[0].u;
-		c->ca.normal.stride = (int32)a[1].u;
-		c->ca.normal.ptr = a[2].u;
-		return 0;
-	case F_glEnableClientState: case F_glDisableClientState: {
-		ArrayPtr *p = client_array(c, a[0].u);
-		if (p)
-			p->on = f == F_glEnableClientState;
-		if (f == F_glEnableClientState)
-			st.enabled.insert(a[0].u);
-		else
-			st.enabled.erase(a[0].u);
-		return 0;
-	}
-	case F_glArrayElement: {
-		Vtx v;
-		const bool ok = array_element(c, (int32)a[0].u, v, true);
-		if (ok && c->in_begin)
-			c->prim.push_back(v);
-		return 0;
-	}
-	case F_glDrawArrays: {
-		const int first = (int32)a[1].u, count = (int32)a[2].u;
-		if (count <= 0 || first < 0)
-			return 0;
-		c->verts.resize(count);
-		int n = 0;
-		for (int i = 0; i < count; i++)
-			if (array_element(c, first + i, c->verts[n], false))
-				n++;
-		draw_prims(c, a[0].u, &c->verts[0], n);
-		return 0;
-	}
-	case F_glDrawElements: {
-		const uint32 mode = a[0].u, type = a[2].u, indices = a[3].u;
-		const int count = (int32)a[1].u;
-		const int size = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
-		if (size == 0) {
-			set_error(c, GL_INVALID_ENUM);
-			return 0;
-		}
-		if (count <= 0 || !readable(indices, count * size))
-			return 0;
-		const uint8 *p = host_addr(indices);
-		std::vector<uint32> &idx = c->indices;
-		idx.resize(count);
-		uint32 lo = 0xffffffff, hi = 0;
-		for (int i = 0; i < count; i++) {
-			const uint32 index = size == 1 ? p[i] : size == 2 ? be16(p + 2 * i) : be32(p + 4 * i);
-			idx[i] = index;
-			if (index < lo) lo = index;
-			if (index > hi) hi = index;
-		}
-		if (hi - lo >= 0x100000) {
-			Note("glDrawElements indices from %u to %u", lo, hi);
-			return 0;
-		}
-		// Each vertex once, however often it is used
-		std::vector<int> &slot = c->slots;
-		slot.assign(hi - lo + 1, -1);
-		c->verts.resize(count);
-		int n = 0;
-		for (int i = 0; i < count; i++) {
-			int &s = slot[idx[i] - lo];
-			if (s == -2)
-				continue;			// Not there
-			if (s >= 0) {
-				c->verts[n++] = c->verts[s];
-				continue;
-			}
-			if (array_element(c, (int)idx[i], c->verts[n], false))
-				s = n++;
-			else
-				s = -2;
-		}
-		draw_prims(c, mode, &c->verts[0], n);
-		return 0;
-	}
-	case F_glInterleavedArrays:
-		Missing("glInterleavedArrays");
-		return 0;
-	case F_glLockArraysEXT: {
-		const int first = (int32)a[0].u, count = (int32)a[1].u;
-		if (first < 0 || count <= 0) {
-			set_error(c, GL_INVALID_VALUE);
-			return 0;
-		}
-		c->lock_first = first;
-		c->lock_count = count;
-		c->lock_cache.resize(count);
-		c->lock_serial.assign(count, 0);
-		return 0;
-	}
-	case F_glUnlockArraysEXT:
-		c->lock_count = 0;
-		return 0;
-
-	// Matrices
-	case F_glMatrixMode:
-		if (a[0].u >= GL_MODELVIEW && a[0].u <= GL_TEXTURE)
-			c->matrix_mode = a[0].u - GL_MODELVIEW;
-		else
-			set_error(c, GL_INVALID_ENUM);
-		return 0;
-	case F_glLoadIdentity:
-		current_matrix(c) = IDENTITY;
-		matrix_changed(c);
-		return 0;
-	case F_glLoadMatrixf: case F_glLoadMatrixd: {
-		Matrix m;
-		if (read_matrix(a[0].u, f == F_glLoadMatrixd, m)) {
-			current_matrix(c) = m;
-			matrix_changed(c);
-		}
-		return 0;
-	}
-	case F_glMultMatrixf: case F_glMultMatrixd: {
-		Matrix m;
-		if (read_matrix(a[0].u, f == F_glMultMatrixd, m))
-			mult_matrix(c, m);
-		return 0;
-	}
-	case F_glPushMatrix: {
-		std::vector<Matrix> &s = c->stacks[stack_index(c, c->matrix_mode)];
-		if (s.size() >= STACK_DEPTH[c->matrix_mode])
-			set_error(c, GL_STACK_OVERFLOW);
-		else
-			s.push_back(s.back());
-		return 0;
-	}
-	case F_glPopMatrix: {
-		std::vector<Matrix> &s = c->stacks[stack_index(c, c->matrix_mode)];
-		if (s.size() <= 1)
-			set_error(c, GL_STACK_UNDERFLOW);
-		else {
-			s.pop_back();
-			matrix_changed(c);
-		}
-		return 0;
-	}
-	case F_glTranslatef: case F_glTranslated: {
-		Matrix m = IDENTITY;
-		m.m[12] = (float)a[0].d; m.m[13] = (float)a[1].d; m.m[14] = (float)a[2].d;
-		mult_matrix(c, m);
-		return 0;
-	}
-	case F_glScalef: case F_glScaled: {
-		Matrix m = IDENTITY;
-		m.m[0] = (float)a[0].d; m.m[5] = (float)a[1].d; m.m[10] = (float)a[2].d;
-		mult_matrix(c, m);
-		return 0;
-	}
-	case F_glRotatef: case F_glRotated: {
-		double x = a[1].d, y = a[2].d, z = a[3].d;
-		const double len = sqrt(x * x + y * y + z * z);
-		if (len == 0)
-			return 0;
-		x /= len; y /= len; z /= len;
-		const double r = a[0].d * M_PI / 180, s = sin(r), co = cos(r), t = 1 - co;
-		Matrix m = IDENTITY;
-		m.m[0] = (float)(x * x * t + co);     m.m[4] = (float)(x * y * t - z * s); m.m[8] = (float)(x * z * t + y * s);
-		m.m[1] = (float)(y * x * t + z * s); m.m[5] = (float)(y * y * t + co);     m.m[9] = (float)(y * z * t - x * s);
-		m.m[2] = (float)(x * z * t - y * s); m.m[6] = (float)(y * z * t + x * s); m.m[10] = (float)(z * z * t + co);
-		mult_matrix(c, m);
-		return 0;
-	}
-	case F_glOrtho: case F_glFrustum: {
-		const double l = a[0].d, r = a[1].d, b = a[2].d, t = a[3].d, n = a[4].d, fa = a[5].d;
-		if (l == r || b == t || n == fa || (f == F_glFrustum && (n <= 0 || fa <= 0))) {
-			set_error(c, GL_INVALID_VALUE);
-			return 0;
-		}
-		Matrix m = IDENTITY;
-		if (f == F_glOrtho) {
-			m.m[0] = (float)(2 / (r - l));
-			m.m[5] = (float)(2 / (t - b));
-			m.m[10] = (float)(-2 / (fa - n));
-			m.m[12] = (float)(-(r + l) / (r - l));
-			m.m[13] = (float)(-(t + b) / (t - b));
-			m.m[14] = (float)(-(fa + n) / (fa - n));
-		} else {
-			m.m[0] = (float)(2 * n / (r - l));
-			m.m[5] = (float)(2 * n / (t - b));
-			m.m[8] = (float)((r + l) / (r - l));
-			m.m[9] = (float)((t + b) / (t - b));
-			m.m[10] = (float)(-(fa + n) / (fa - n));
-			m.m[11] = -1;
-			m.m[14] = (float)(-2 * fa * n / (fa - n));
-			m.m[15] = 0;
-		}
-		mult_matrix(c, m);
-		return 0;
-	}
-
-	// Where drawing goes
-	case F_glViewport:
-		if ((int32)a[2].u < 0 || (int32)a[3].u < 0) {
-			set_error(c, GL_INVALID_VALUE);
-			return 0;
-		}
-		for (int i = 0; i < 4; i++)
-			st.viewport[i] = (int32)a[i].u;
-		if (st.viewport[2] > 2048) st.viewport[2] = 2048;
-		if (st.viewport[3] > 2048) st.viewport[3] = 2048;
-		return 0;
-	case F_glDepthRange:
-		st.depth_near = a[0].d < 0 ? 0 : a[0].d > 1 ? 1 : a[0].d;
-		st.depth_far = a[1].d < 0 ? 0 : a[1].d > 1 ? 1 : a[1].d;
-		return 0;
-	case F_glScissor:
-		if ((int32)a[2].u < 0 || (int32)a[3].u < 0) {
-			set_error(c, GL_INVALID_VALUE);
-			return 0;
-		}
-		for (int i = 0; i < 4; i++)
-			st.scissor_box[i] = (int32)a[i].u;
-		return 0;
-	case F_glDrawBuffer:
-		st.draw_buffer = a[0].u;
-		return 0;
-	case F_glReadBuffer:
-		st.read_buffer = a[0].u;
-		return 0;
-
-	// User clip planes
-	case F_glClipPlane: {
-		const uint32 i = a[0].u - GL_CLIP_PLANE0;
-		if (i >= 6) {
-			set_error(c, GL_INVALID_ENUM);
-			return 0;
-		}
-		if (!readable(a[1].u, 32))
-			return 0;
-		const uint8 *src = host_addr(a[1].u);
-		double eq[4];
-		for (int k = 0; k < 4; k++)
-			eq[k] = bed(src + 8 * k);
-		// The equation is transformed by the inverse of the modelview matrix
-		// now: p' = p M^-1. A singular M leaves it as given.
-		Matrix minv;
-		const bool ok = invert(c->stacks[0].back(), minv);
-		for (int j = 0; j < 4; j++) {
-			double s = 0;
-			for (int k = 0; k < 4; k++)
-				s += eq[k] * (ok ? minv.m[j * 4 + k] : (j == k ? 1 : 0));
-			c->a.clip_plane[i][j] = (float)s;
-		}
-		return 0;
-	}
-	case F_glGetClipPlane: {
-		const uint32 i = a[0].u - GL_CLIP_PLANE0;
-		if (i >= 6) {
-			set_error(c, GL_INVALID_ENUM);
-			return 0;
-		}
-		if (!readable(a[1].u, 32))
-			return 0;
-		for (int k = 0; k < 4; k++) {
-			const double x = c->a.clip_plane[i][k];
-			uint64 bits;
-			memcpy(&bits, &x, 8);
-			WriteMacInt32(a[1].u + 8 * k, (uint32)(bits >> 32));
-			WriteMacInt32(a[1].u + 8 * k + 4, (uint32)bits);
-		}
-		return 0;
-	}
-
-	// Fragments
-	case F_glEnable: case F_glDisable:
-		set_enabled(c, a[0].u, f == F_glEnable);
-		return 0;
-	case F_glIsEnabled:
-		return capability(c, a[0].u) ? GL_TRUE : GL_FALSE;
-	case F_glDepthFunc:
-		st.depth_func = a[0].u;
-		return 0;
-	case F_glDepthMask:
-		st.depth_mask = (a[0].u & 0xff) != 0;
-		return 0;
-	case F_glStencilFunc: {
-		const uint32 func = a[0].u;
-		if (func < GL_NEVER || func > GL_ALWAYS) {
-			set_error(c, GL_INVALID_ENUM);
-			return 0;
-		}
-		const int32 ref = (int32)a[1].u;
-		st.stencil_func = func;
-		st.stencil_ref = ref < 0 ? 0 : ref > 255 ? 255 : ref;
-		st.stencil_value_mask = a[2].u;
-		return 0;
-	}
-	case F_glStencilOp:
-		if (stencil_op(a[0].u) < 0 || stencil_op(a[1].u) < 0 || stencil_op(a[2].u) < 0) {
-			set_error(c, GL_INVALID_ENUM);
-			return 0;
-		}
-		st.stencil_fail = a[0].u;
-		st.stencil_zfail = a[1].u;
-		st.stencil_zpass = a[2].u;
-		return 0;
-	case F_glStencilMask:
-		st.stencil_writemask = a[0].u;
-		return 0;
-	case F_glBlendFunc:
-		st.blend_src = a[0].u;
-		st.blend_dst = a[1].u;
-		return 0;
-	case F_glAlphaFunc:
-		st.alpha_func = a[0].u;
-		st.alpha_ref = (float)a[1].d;
-		return 0;
-	case F_glFogf: case F_glFogi:
-		set_fog(c, a[0].u, f == F_glFogf ? (float)a[1].d : (float)(int32)a[1].u,
-			f == F_glFogf ? (uint32)(int32)a[1].d : a[1].u);
-		return 0;
-	case F_glFogfv: case F_glFogiv: {
-		// Colours and the other values come through a pointer
-		const uint32 pname = a[0].u;
-		const bool colour = pname == GL_FOG_COLOR;
-		const int n = colour ? 4 : 1;
-		if (a[1].u == 0 || !readable(a[1].u, 4 * n))
-			return 0;
-		const uint8 *p = host_addr(a[1].u);
-		const uint32 type = f == F_glFogfv ? GL_FLOAT : GL_INT;
-		float v[4];
-		for (int i = 0; i < n; i++)
-			v[i] = read_value(p + 4 * i, type, colour);
-		if (colour) {
-			for (int i = 0; i < 4; i++)
-				st.fog_color[i] = clamp01(v[i]);
-		} else
-			set_fog(c, pname, v[0], (uint32)(int32)v[0]);
-		return 0;
-	}
-	case F_glColorMask:
-		for (int i = 0; i < 4; i++)
-			st.color_mask[i] = (a[i].u & 0xff) != 0;
-		return 0;
-	case F_glCullFace:
-		st.cull_mode = a[0].u;
-		return 0;
-	case F_glFrontFace:
-		st.front_face = a[0].u;
-		return 0;
-	case F_glShadeModel:
-		st.shade_model = a[0].u;
-		return 0;
-	case F_glPolygonMode:
-		if (a[0].u == GL_FRONT || a[0].u == GL_FRONT_AND_BACK)
-			st.polygon_mode[0] = a[1].u;
-		if (a[0].u == GL_BACK || a[0].u == GL_FRONT_AND_BACK)
-			st.polygon_mode[1] = a[1].u;
-		return 0;
-	case F_glPolygonOffset:
-		st.offset_factor = (float)a[0].d;
-		st.offset_units = (float)a[1].d;
-		return 0;
-	case F_glLineWidth:
-		st.line_width = (float)a[0].d;
-		return 0;
-	case F_glPointSize:
-		st.point_size = (float)a[0].d;
-		return 0;
-	case F_glHint: case F_glFlush: case F_glFinish:
-		return 0;
-
-	// Clearing
-	case F_glClearColor:
-		for (int i = 0; i < 4; i++)
-			st.clear_color[i] = (float)a[i].d;
-		return 0;
-	case F_glClearDepth:
-		st.clear_depth = a[0].d;
-		return 0;
-	case F_glClearStencil:
-		st.clear_stencil = (int32)a[0].u;
-		return 0;
-	case F_glClearAccum: case F_glClearIndex:
-		return 0;
-	case F_glClear:
-		clear(c, a[0].u);
-		return 0;
-
-	// Textures
-	case F_glGenTextures: {
-		const int n = (int32)a[0].u;
-		if (n < 0) {
-			set_error(c, GL_INVALID_VALUE);
-			return 0;
-		}
-		if (a[1].u == 0 || !readable(a[1].u, n * 4))
-			return 0;
-		for (int i = 0; i < n; i++) {
-			while (c->shared->textures.count(c->shared->next_texture))
-				c->shared->next_texture++;
-			WriteMacInt32(a[1].u + 4 * i, c->shared->next_texture++);
-		}
-		return 0;
-	}
-	case F_glDeleteTextures: {
-		const int n = (int32)a[0].u;
-		if (n <= 0 || a[1].u == 0 || !readable(a[1].u, n * 4))
-			return 0;
-		for (int i = 0; i < n; i++)
-			delete_texture(c, ReadMacInt32(a[1].u + 4 * i));
-		return 0;
-	}
-	case F_glBindTexture:
-		if (a[0].u == GL_TEXTURE_2D) {
-			st.tu[c->active_unit].bound_2d = a[1].u;
-			c->shared->textures[a[1].u];		// Made at its first binding
-		} else if (a[0].u != GL_TEXTURE_1D)
-			set_error(c, GL_INVALID_ENUM);
-		return 0;
-	case F_glIsTexture:
-		return a[0].u && find_texture(c, a[0].u) ? GL_TRUE : GL_FALSE;
-	case F_glAreTexturesResident: {
-		const int n = (int32)a[0].u;
-		if (n > 0 && a[2].u && readable(a[2].u, n))
-			for (int i = 0; i < n; i++)
-				WriteMacInt8(a[2].u + i, GL_TRUE);
-		return GL_TRUE;
-	}
-	case F_glPrioritizeTextures:
-		return 0;
-	case F_glTexImage2D:
-		tex_image(c, a);
-		return 0;
-	case F_glTexSubImage2D:
-		tex_sub_image(c, a);
-		return 0;
-	case F_glTexImage1D: case F_glTexSubImage1D:
-		Missing("1D textures");
-		return 0;
-	case F_glCopyTexImage1D: case F_glCopyTexImage2D: case F_glCopyTexSubImage1D: case F_glCopyTexSubImage2D:
-		Missing("copying to textures");
-		return 0;
-	case F_glTexParameterf: case F_glTexParameteri:
-		tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterf ? (float)a[2].d : (float)(int32)a[2].u);
-		return 0;
-	case F_glTexParameterfv: case F_glTexParameteriv:
-		if (a[1].u == GL_TEXTURE_BORDER_COLOR || a[2].u == 0 || !readable(a[2].u, 4))
-			return 0;
-		tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterfv ? bef(host_addr(a[2].u)) : (float)(int32)ReadMacInt32(a[2].u));
-		return 0;
-	case F_glGetTexParameterfv: case F_glGetTexParameteriv: {
-		const Texture &t = bound_texture(c);
-		float v;
-		switch (a[1].u) {
-		case GL_TEXTURE_MIN_FILTER: v = t.min_filter; break;
-		case GL_TEXTURE_MAG_FILTER: v = t.mag_filter; break;
-		case GL_TEXTURE_WRAP_S: v = t.wrap_s; break;
-		case GL_TEXTURE_WRAP_T: v = t.wrap_t; break;
-		case GL_TEXTURE_PRIORITY: v = t.priority; break;
-		case GL_TEXTURE_RESIDENT: v = 1; break;
-		default: set_error(c, GL_INVALID_ENUM); return 0;
-		}
-		if (a[2].u && readable(a[2].u, 4)) {
-			if (f == F_glGetTexParameterfv)
-				write_float(a[2].u, v);
-			else
-				WriteMacInt32(a[2].u, (int32)v);
-		}
-		return 0;
-	}
-	case F_glGetTexLevelParameterfv: case F_glGetTexLevelParameteriv: {
-		const Texture &t = bound_texture(c);
-		const int level = (int32)a[1].u;
-		int32 v = 0;
-		const bool defined = a[0].u == GL_TEXTURE_2D && level >= 0 && level < 32 && (t.defined & (1u << level));
-		switch (a[2].u) {
-		case GL_TEXTURE_WIDTH: v = defined ? (t.w >> level ? t.w >> level : 1) : 0; break;
-		case GL_TEXTURE_HEIGHT: v = defined ? (t.h >> level ? t.h >> level : 1) : 0; break;
-		case GL_TEXTURE_INTERNAL_FORMAT: v = defined ? t.internal : 1; break;
-		case GL_TEXTURE_BORDER: v = 0; break;
-		default: set_error(c, GL_INVALID_ENUM); return 0;
-		}
-		if (a[0].u == GL_PROXY_TEXTURE_2D)
-			Missing("proxy textures");
-		if (a[3].u && readable(a[3].u, 4)) {
-			if (f == F_glGetTexLevelParameterfv)
-				write_float(a[3].u, (float)v);
-			else
-				WriteMacInt32(a[3].u, v);
-		}
-		return 0;
-	}
-	case F_glTexGend: case F_glTexGendv: case F_glTexGenf: case F_glTexGenfv: case F_glTexGeni: case F_glTexGeniv:
-		tex_gen(c, f, a);
-		return 0;
-	case F_glGetTexGendv: case F_glGetTexGenfv: case F_glGetTexGeniv:
-		tex_gen_get(c, f, a);
-		return 0;
-	case F_glTexEnvf: case F_glTexEnvi:
-		if (a[0].u == GL_TEXTURE_ENV && a[1].u == GL_TEXTURE_ENV_MODE)
-			st.tu[c->active_unit].env_mode = f == F_glTexEnvf ? (uint32)a[2].d : a[2].u;
-		return 0;
-	case F_glTexEnvfv: case F_glTexEnviv: {
-		if (a[0].u != GL_TEXTURE_ENV || a[2].u == 0 || !readable(a[2].u, 16))
-			return 0;
-		const uint8 *p = host_addr(a[2].u);
-		TexUnit &unit = st.tu[c->active_unit];
-		if (a[1].u == GL_TEXTURE_ENV_MODE)
-			unit.env_mode = f == F_glTexEnvfv ? (uint32)bef(p) : be32(p);
-		else if (a[1].u == GL_TEXTURE_ENV_COLOR)
-			for (int i = 0; i < 4; i++)
-				unit.env_color[i] = f == F_glTexEnvfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0);
-		return 0;
-	}
-	case F_glGetTexEnvfv: case F_glGetTexEnviv:
-		if (a[1].u == GL_TEXTURE_ENV_MODE && a[2].u && readable(a[2].u, 4)) {
-			if (f == F_glGetTexEnvfv)
-				write_float(a[2].u, (float)st.tu[c->active_unit].env_mode);
-			else
-				WriteMacInt32(a[2].u, st.tu[c->active_unit].env_mode);
-		}
-		return 0;
-	case F_glPixelStorei: case F_glPixelStoref: {
-		const int32 v = f == F_glPixelStorei ? (int32)a[1].u : (int32)a[1].d;
-		ClientAttribs &ca = c->ca;
-		switch (a[0].u) {
-		case GL_UNPACK_ALIGNMENT: if (v == 1 || v == 2 || v == 4 || v == 8) ca.unpack_alignment = v; break;
-		case GL_UNPACK_ROW_LENGTH: ca.unpack_row_length = v; break;
-		case GL_UNPACK_SKIP_ROWS: ca.unpack_skip_rows = v; break;
-		case GL_UNPACK_SKIP_PIXELS: ca.unpack_skip_pixels = v; break;
-		case GL_UNPACK_SWAP_BYTES: ca.unpack_swap = v != 0; break;
-		case GL_UNPACK_LSB_FIRST: ca.unpack_lsb = v != 0; break;
-		case GL_PACK_ALIGNMENT: if (v == 1 || v == 2 || v == 4 || v == 8) ca.pack_alignment = v; break;
-		case GL_PACK_ROW_LENGTH: ca.pack_row_length = v; break;
-		case GL_PACK_SKIP_ROWS: ca.pack_skip_rows = v; break;
-		case GL_PACK_SKIP_PIXELS: ca.pack_skip_pixels = v; break;
-		case GL_PACK_SWAP_BYTES: ca.pack_swap = v != 0; break;
-		case GL_PACK_LSB_FIRST: ca.pack_lsb = v != 0; break;
-		}
-		return 0;
-	}
-	case F_glActiveTextureARB:
-		if (a[0].u >= GL_TEXTURE0_ARB && a[0].u - GL_TEXTURE0_ARB < (uint32)units_available())
-			c->active_unit = a[0].u - GL_TEXTURE0_ARB;
-		else
-			set_error(c, GL_INVALID_ENUM);
-		return 0;
-	case F_glClientActiveTextureARB:
-		if (a[0].u >= GL_TEXTURE0_ARB && a[0].u - GL_TEXTURE0_ARB < (uint32)units_available())
-			c->ca.client_unit = a[0].u - GL_TEXTURE0_ARB;
-		else
-			set_error(c, GL_INVALID_ENUM);
-		return 0;
-
-	// Rectangles
-	case F_glRectf: case F_glRectd: case F_glRecti: case F_glRects: {
-		const bool fl = f == F_glRectf || f == F_glRectd;
-		float r[4];
-		for (int i = 0; i < 4; i++)
-			r[i] = fl ? (float)a[i].d : (float)(f == F_glRects ? (int16)a[i].u : (int32)a[i].u);
-		Vtx v[4];
-		const float xs[4] = {r[0], r[2], r[2], r[0]}, ys[4] = {r[1], r[1], r[3], r[3]};
-		const float *cur[MAX_UNITS] = {st.tu[0].texcoord, st.tu[1].texcoord};
-		for (int i = 0; i < 4; i++) {
-			const float pos[4] = {xs[i], ys[i], 0, 1};
-			make_vtx(c, pos, st.normal, st.color, cur, v[i]);
-		}
-		draw_prims(c, GL_POLYGON, v, 4);
-		return 0;
-	}
-
-	// Saving state
-	case F_glPushAttrib:
-		if (c->attrib_stack.size() >= ATTRIB_DEPTH)
-			set_error(c, GL_STACK_OVERFLOW);
-		else
-			c->attrib_stack.push_back(st);
-		Missing("glPushAttrib (all state comes back, whatever the mask)");
-		return 0;
-	case F_glPopAttrib:
-		if (c->attrib_stack.empty())
-			set_error(c, GL_STACK_UNDERFLOW);
-		else {
-			st = c->attrib_stack.back();
-			c->attrib_stack.pop_back();
-		}
-		return 0;
-	case F_glPushClientAttrib:
-		if (c->client_attrib_stack.size() >= ATTRIB_DEPTH)
-			set_error(c, GL_STACK_OVERFLOW);
-		else
-			c->client_attrib_stack.push_back(c->ca);
-		return 0;
-	case F_glPopClientAttrib:
-		if (c->client_attrib_stack.empty())
-			set_error(c, GL_STACK_UNDERFLOW);
-		else {
-			c->ca = c->client_attrib_stack.back();
-			c->client_attrib_stack.pop_back();
-		}
-		return 0;
-
-	// Display lists
-	case F_glGenLists:
-		return gen_lists(c, (int32)a[0].u);
-	case F_glNewList: {
-		if (c->list_mode || c->in_begin) {
-			set_error(c, GL_INVALID_OPERATION);
-			return 0;
-		}
-		if (a[0].u == 0) {
-			set_error(c, GL_INVALID_VALUE);
-			return 0;
-		}
-		if (a[1].u != GL_COMPILE && a[1].u != GL_COMPILE_AND_EXECUTE) {
-			set_error(c, GL_INVALID_ENUM);
-			return 0;
-		}
-		// A list being made is in the table at once, and so is a list it
-		// replaces: the old one stays for the calls still running it
-		c->compiling = std::make_shared<DisplayList>();
-		c->shared->lists[a[0].u] = c->compiling;
-		c->list_mode = a[1].u;
-		return 0;
-	}
-	case F_glEndList:
-		if (!c->list_mode) {
-			set_error(c, GL_INVALID_OPERATION);
-			return 0;
-		}
-		c->list_mode = 0;
-		c->compiling.reset();
-		return 0;
-	case F_glCallList:
-		call_list(c, a[0].u);
-		return 0;
-	case F_glCallLists:
-		call_lists(c, a);
-		return 0;
-	case F_glIsList:
-		return c->shared->lists.count(a[0].u) ? GL_TRUE : GL_FALSE;
-	case F_glDeleteLists: {
-		const int32 range = (int32)a[1].u;
-		if (range < 0) {
-			set_error(c, GL_INVALID_VALUE);
-			return 0;
-		}
-		for (int32 k = 0; k < range; k++) {
-			c->shared->lists.erase(a[0].u + k);
-			c->shared->reserved_lists.erase(a[0].u + k);
-		}
-		return 0;
-	}
-	case F_glListBase:
-		c->list_base = a[0].u;
-		return 0;
-
-	case F_glReadPixels:
-		read_pixels(c, a);
-		return 0;
-	case F_glDrawPixels:
-		draw_pixels(c, a);
-		return 0;
-	case F_glBitmap:
-		draw_bitmap(c, a);
-		return 0;
-	case F_glPixelZoom:
-		st.zoom[0] = (float)a[0].d;
-		st.zoom[1] = (float)a[1].d;
-		return 0;
-	case F_glCopyPixels:
-		Missing("glCopyPixels");
-		return 0;
-
-	// Lighting
-	case F_glLightf: case F_glLighti: {
-		const float v = f == F_glLightf ? (float)a[2].d : (float)(int32)a[2].u;
-		light_param(c, a[0].u, a[1].u, &v, 1);
-		return 0;
-	}
-	case F_glLightfv: case F_glLightiv: {
-		const uint32 pname = a[1].u;
-		const int n = light_count(pname);
-		float v[4];
-		if (n == 0)
-			set_error(c, GL_INVALID_ENUM);
-		else if (read_params(c, a[2].u, n, f == F_glLightiv,
-				pname == GL_AMBIENT || pname == GL_DIFFUSE || pname == GL_SPECULAR, v))
-			light_param(c, a[0].u, pname, v, n);
-		return 0;
-	}
-	case F_glLightModelf: case F_glLightModeli: {
-		const float v = f == F_glLightModelf ? (float)a[1].d : (float)(int32)a[1].u;
-		light_model_param(c, a[0].u, &v, 1);
-		return 0;
-	}
-	case F_glLightModelfv: case F_glLightModeliv: {
-		const uint32 pname = a[0].u;
-		const int n = pname == GL_LIGHT_MODEL_AMBIENT ? 4 : 1;
-		float v[4];
-		if (pname != GL_LIGHT_MODEL_AMBIENT && pname != GL_LIGHT_MODEL_LOCAL_VIEWER && pname != GL_LIGHT_MODEL_TWO_SIDE)
-			set_error(c, GL_INVALID_ENUM);
-		else if (read_params(c, a[1].u, n, f == F_glLightModeliv, n == 4, v))
-			light_model_param(c, pname, v, n);
-		return 0;
-	}
-	case F_glMaterialf: case F_glMateriali: {
-		const float v = f == F_glMaterialf ? (float)a[2].d : (float)(int32)a[2].u;
-		material_param(c, a[0].u, a[1].u, &v, 1);
-		return 0;
-	}
-	case F_glMaterialfv: case F_glMaterialiv: {
-		const uint32 pname = a[1].u;
-		const int n = material_count(pname);
-		float v[4];
-		if (n == 0)
-			set_error(c, GL_INVALID_ENUM);
-		else if (read_params(c, a[2].u, n, f == F_glMaterialiv, n == 4, v))
-			material_param(c, a[0].u, pname, v, n);
-		return 0;
-	}
-	case F_glColorMaterial:
-		color_material(c, a[0].u, a[1].u);
-		return 0;
-
-	// Accepted and not acted on: their features say so when enabled
-	case F_glLineStipple: case F_glPolygonStipple: case F_glLogicOp: case F_glIndexMask:
-	case F_glPixelTransferf: case F_glPixelTransferi:
-	case F_glPixelMapfv: case F_glPixelMapuiv: case F_glPixelMapusv:
-	case F_glBlendColorEXT: case F_glBlendEquationEXT:
-		return 0;
-	}
-
+	if (const Handler h = handlers[f])
+		return h(c, f, a);
 	Missing(names[f]);
 	return 0;
 }
