@@ -37,6 +37,7 @@ typedef uintptr_t uintptr;
 // picks them.
 #if defined(_WIN32)
 #include <windows.h>
+#include <time.h>
 typedef int64 tm_time_t;
 #define PRECISE_TIMING 1
 #define PRECISE_TIMING_WINDOWS 1

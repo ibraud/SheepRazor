@@ -2,6 +2,7 @@
  *  timer_windows.cpp - Time Manager emulation, Windows specific stuff
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -155,7 +156,7 @@ void timer_mac2host_time(tm_time_t &res, int32 mactime)
 		res = MSECS2TICKS(mactime);
 	} else {
 		// Time in negative microseconds
-		res = USECS2TICKS(-mactime);
+		res = USECS2TICKS(-(int64)mactime);	// 64 bits: -0x80000000 has no int32
 	}
 }
 

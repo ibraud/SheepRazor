@@ -193,9 +193,10 @@ void timer_mac2host_time(tm_time_t &res, int32 mactime)
 		res.tv_sec = mactime / 1000;
 		res.tv_nsec = (mactime % 1000) * 1000000;
 	} else {
-		// Time in negative microseconds
-		res.tv_sec = -mactime / 1000000;
-		res.tv_nsec = (-mactime % 1000000) * 1000;
+		// Time in negative microseconds (64 bits: -0x80000000 has no int32)
+		const int64 usec = -(int64)mactime;
+		res.tv_sec = usec / 1000000;
+		res.tv_nsec = (usec % 1000000) * 1000;
 	}
 #else
 	if (mactime > 0) {
@@ -203,9 +204,10 @@ void timer_mac2host_time(tm_time_t &res, int32 mactime)
 		res.tv_sec = mactime / 1000;
 		res.tv_usec = (mactime % 1000) * 1000;
 	} else {
-		// Time in negative microseconds
-		res.tv_sec = -mactime / 1000000;
-		res.tv_usec = -mactime % 1000000;
+		// Time in negative microseconds (64 bits: -0x80000000 has no int32)
+		const int64 usec = -(int64)mactime;
+		res.tv_sec = usec / 1000000;
+		res.tv_usec = usec % 1000000;
 	}
 #endif
 }
