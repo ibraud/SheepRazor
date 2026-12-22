@@ -4,7 +4,8 @@
 #   - the frame conversions (frame_convert.h) against SDL_BlitSurface, which
 #     they replace on the way to the screen. Needs SDL 3 (pkg-config sdl3).
 #     "run.sh time" also prints microseconds a frame for both;
-#   - the frame compare (frame_compare.h).
+#   - the frame compare (frame_compare.h);
+#   - the table made of the guest's gamma ramp (gamma_ramp.h).
 # No emulator or display is needed.
 set -e
 cd "$(dirname "$0")"
@@ -15,3 +16,5 @@ c++ -std=c++11 -O2 -Wall -I$inc $(pkg-config --cflags sdl3) -o "${out}_convert" 
 SDL_VIDEO_DRIVER=dummy "${out}_convert" "$@"
 c++ -std=c++11 -O2 -Wall -I$inc -o "${out}_compare" test_compare.cpp $src/frame_compare.cpp
 "${out}_compare"
+c++ -std=c++11 -O2 -Wall -I$inc -o "${out}_gamma" test_gamma.cpp $src/gamma_ramp.cpp
+"${out}_gamma"

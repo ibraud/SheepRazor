@@ -73,6 +73,7 @@
 #include "frame_convert.h"
 #include "frame_stats.h"
 #include "frame_compare.h"
+#include "gamma_ramp.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
 #ifdef SHEEPSHAVER
@@ -1744,32 +1745,15 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
     return guest_surface;
 }
 
-// SheepRazor: the guest's gamma ramp. SDL 3 cannot set the host display's,
-// and that would change every other program's picture too. The ramp is
-// applied here to the guest's pixels on their way to the host instead: to
-// the frame as it goes into texture memory (upload_rect_gamma), into the
-// seamless host windows and the canvas, and to the host cursor's image.
-// Thousands and Millions only: at 256 colours and below the video driver
-// has put the colours through the ramp already (SetEntries).
-//
-// Mac OS sets a ramp of its own when it starts: the correction for the
-// monitor it takes itself to have (9.0.4: 0, 98, 158, 209, 255 at 0, 64,
-// 128, 192, 255, which makes a tube of gamma 2.5 show 1.8). The host's
-// display has its own correction, and the frame has always been shown
-// without the guest's. So the first ramp set that is not the identity and
-// runs from 0 to 255 without falling is taken as the Mac's own (the base),
-// and pixels go through what a later ramp changes from it: a pixel is
-// shown as the value that gives, through the base, what it gives through
-// the ramp now. A fade to black is black, half a fade is as dark as on the
-// Mac, and a ramp chosen in Monitors shows until the emulator quits.
-// While the ramp is the base, or the identity before there is a base,
-// nothing is done and nothing costs anything. Prefs item "gamma" (on by
+// SheepRazor: the guest's gamma ramp (gamma_ramp.h has why and how). It is
+// applied to the guest's pixels on their way to the host: to the frame as
+// it goes into texture memory (upload_rect_gamma), into the seamless host
+// windows and the canvas, and to the host cursor's image. Thousands and
+// Millions only: at 256 colours and below the video driver has put the
+// colours through the ramp already (SetEntries). Prefs item "gamma" (on by
 // default); false shows the frame as the guest wrote it, as before.
 // Written and read on the emulation thread, which presents.
-static uint8 gamma_lut[3][256];				// Red, green, blue
-static bool gamma_lut_set = false;			// A ramp is set that changes pixels
-static uint8 gamma_base[3][256];
-static bool gamma_base_taken = false;
+static gamma_ramp::Ramp guest_gamma;
 
 // Test channel ("gamma test R G B"): the ramp scaled to these percentages,
 // taken up at the next VBL
@@ -1778,14 +1762,14 @@ static std::atomic<bool> gamma_test_new(false);
 
 static inline bool gamma_lut_on(void)
 {
-	return gamma_lut_set && guest_surface && SDL_BITSPERPIXEL(guest_surface->format) > 8;
+	return guest_gamma.set && guest_surface && SDL_BITSPERPIXEL(guest_surface->format) > 8;
 }
 
 // upload_rect() through the ramp
 static void upload_rect_gamma(const SDL_Rect &r, uint8 *dst, int dstPitch, const uint8 *mask, int mask_stride)
 {
 	const bool swap = host_surface == guest_surface;
-	const uint8 *lr = gamma_lut[0], *lg = gamma_lut[1], *lb = gamma_lut[2];
+	const uint8 *lr = guest_gamma.lut[0], *lg = guest_gamma.lut[1], *lb = guest_gamma.lut[2];
 	bool blank = false;
 #ifdef ENABLE_SEAMLESS
 	if (!seamless_mode)
@@ -3597,7 +3581,7 @@ static void seamless_host_frame(bool have_dirty)
 	// too: applied by HostFrame() when it reads the frame itself, and with
 	// a canvas as the main display is copied into it
 	const bool ramp = gamma_lut_on();
-	seamless::HostFrameRamp(ramp && seamless_canvas.empty() ? &gamma_lut[0][0] : NULL);
+	seamless::HostFrameRamp(ramp && seamless_canvas.empty() ? &guest_gamma.lut[0][0] : NULL);
 	if (seamless_canvas.empty()) {
 		seamless::HostFrame((const uint8 *)host_surface->pixels, host_surface->pitch, host_surface->w, host_surface->h,
 			host_surface == guest_surface, d.x, d.y, d.w, d.h, seamless_px, seamless_py,
@@ -3697,9 +3681,9 @@ static void seamless_host_frame(bool have_dirty)
 				const uint32 v = raw ? __builtin_bswap32(src[x]) : src[x];
 				uint8 *c = (uint8 *)(dst + x);
 				c[0] = 0;
-				c[1] = gamma_lut[0][(v >> 16) & 0xff];
-				c[2] = gamma_lut[1][(v >> 8) & 0xff];
-				c[3] = gamma_lut[2][v & 0xff];
+				c[1] = guest_gamma.lut[0][(v >> 16) & 0xff];
+				c[2] = guest_gamma.lut[1][(v >> 8) & 0xff];
+				c[3] = guest_gamma.lut[2][v & 0xff];
 			}
 		} else if (raw)
 			memcpy(dst, src, (size_t)d.w * 4);
@@ -4833,81 +4817,31 @@ bool video_gamma_test(int r, int g, int b)
 
 const uint8 *video_gamma_ramp(void)
 {
-	return gamma_lut_on() ? &gamma_lut[0][0] : NULL;
-}
-
-// Where in 'base' the value v is, for entry i of a ramp (as OpenGL's
-// gamma_invert)
-static int gamma_base_index(const uint8 *base, int v, int i)
-{
-	if (base[i] == v)
-		return i;
-	int j = 0;
-	while (j < 256 && base[j] < v)
-		j++;
-	if (j == 256)
-		return 255;
-	if (base[j] == v) {					// A flat run of v: the end nearer i
-		int k = j;
-		while (k < 255 && base[k + 1] == v)
-			k++;
-		return i < j ? j : k;
-	}
-	if (j == 0)
-		return 0;
-	return (int)(j - 1 + (double)(v - base[j - 1]) / (base[j] - base[j - 1]) + 0.5);
+	return gamma_lut_on() ? &guest_gamma.lut[0][0] : NULL;
 }
 
 // The video driver has a new gamma ramp in mac_gamma (256 entries). On the
-// emulation thread. See gamma_lut.
+// emulation thread. See guest_gamma.
 void video_set_gamma(int n_colors)
 {
 	(void)n_colors;
-	uint8 ramp[3][256], lut[3][256];
-	bool set = false;
-	if (video_gamma_shown) {
-		bool identity = true, rising = true;
-		for (int i = 0; i < 256; i++) {
-			ramp[0][i] = mac_gamma[i].red;
-			ramp[1][i] = mac_gamma[i].green;
-			ramp[2][i] = mac_gamma[i].blue;
-			for (int c = 0; c < 3; c++) {
-				if (ramp[c][i] != i)
-					identity = false;
-				if (i > 0 && ramp[c][i] < ramp[c][i - 1])
-					rising = false;
-			}
-		}
-		if (!gamma_base_taken) {
-			bool full = rising && !identity;
-			for (int c = 0; c < 3; c++)
-				if (ramp[c][0] != 0 || ramp[c][255] != 255)
-					full = false;
-			if (full) {
-				memcpy(gamma_base, ramp, sizeof(ramp));
-				gamma_base_taken = true;
-			} else
-				for (int i = 0; i < 256; i++)
-					gamma_base[0][i] = gamma_base[1][i] = gamma_base[2][i] = i;
-		}
-		for (int c = 0; c < 3; c++) {
-			const int scale = gamma_test[c];
-			for (int i = 0; i < 256; i++) {
-				lut[c][i] = gamma_base_index(gamma_base[c], std::min(255, ramp[c][i] * scale / 100), i);
-				if (lut[c][i] != i)
-					set = true;
-			}
-		}
-	}
-	if (set == gamma_lut_set && (!set || memcmp(lut, gamma_lut, sizeof(lut)) == 0))
+	if (!video_gamma_shown)
 		return;
-	memcpy(gamma_lut, lut, sizeof(lut));
-	gamma_lut_set = set;
+	gamma_ramp::Table ramp;
+	for (int i = 0; i < 256; i++) {
+		ramp[0][i] = mac_gamma[i].red;
+		ramp[1][i] = mac_gamma[i].green;
+		ramp[2][i] = mac_gamma[i].blue;
+	}
+	const int percent[3] = { gamma_test[0], gamma_test[1], gamma_test[2] };
+	if (!guest_gamma.update(ramp, percent))
+		return;
+	const bool set = guest_gamma.set;
 
 	// The cursor's image is made again
 	if (cursor_mutex) {
 		SDL_LockMutex(cursor_mutex);
-		memcpy(cursor_lut, lut, sizeof(lut));
+		memcpy(cursor_lut, guest_gamma.lut, sizeof(cursor_lut));
 		cursor_lut_set = set;
 		cursor_lut_gen++;
 		SDL_UnlockMutex(cursor_mutex);
@@ -4921,7 +4855,7 @@ void video_set_gamma(int n_colors)
 		told = true;
 		printf("Gamma: the guest set a ramp of its own (%d, %d, %d at 64, 128, 255 where the Mac's own has %d, %d, %d); "
 			"the screen is shown through the difference\n", mac_gamma[64].red, mac_gamma[128].red, mac_gamma[255].red,
-			gamma_base[0][64], gamma_base[0][128], gamma_base[0][255]);
+			guest_gamma.base[0][64], guest_gamma.base[0][128], guest_gamma.base[0][255]);
 	}
 	if (!drv || !guest_surface || !sdl_update_video_mutex || SDL_BITSPERPIXEL(guest_surface->format) <= 8)
 		return;
