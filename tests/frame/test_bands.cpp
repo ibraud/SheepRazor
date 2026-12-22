@@ -80,6 +80,15 @@ int main(void)
 				CHECK(one == bands, "guest order %d kind %d threads %d: the copy in bands differs", guest, kind, threads);
 				copies++;
 			}
+	// Threads by the host's processors: no helpers below four, never more than four
+	for (int cores = 0; cores <= 256; cores++) {
+		const int t = row_bands::threads_for_cores(cores);
+		CHECK(t == (cores < 4 ? 1 : cores < 8 ? 2 : 4), "%d processors give %d threads", cores, t);
+	}
+	{
+		const int t = row_bands::threads_wanted();
+		CHECK(t >= 1 && t <= 8 && t == row_bands::threads_wanted(), "threads_wanted() gives %d", t);
+	}
 	if (failures) {
 		printf("row_bands: %d FAILED\n", failures);
 		return 1;

@@ -12,9 +12,11 @@
  *  picture written into the frame): the rows are cut into bands, the
  *  caller and a few helper threads each take the next band until none is
  *  left, and run() returns when all are done. The result is the same as
- *  one pass over the rows; nothing is left running. The environment
- *  variable SS_ROW_THREADS=N (2 to 8) turns it on; without it, or for a
- *  small picture, the caller does all the rows itself.
+ *  one pass over the rows; the helpers sleep between calls. The number of
+ *  threads follows the host's processors (threads_for_cores); the
+ *  environment variable SS_ROW_THREADS=N (1 to 8) sets it, and 1 turns
+ *  the helpers off. For a small picture the caller does all the rows
+ *  itself.
  */
 
 #ifndef ROW_BANDS_H
@@ -29,15 +31,26 @@
 
 namespace row_bands {
 
-// Threads to use, the caller among them: SS_ROW_THREADS, 1 without it
+// Threads for a host of 'cores' logical processors, the caller among them:
+// one (no helpers) below four, two on four to seven, four on eight or more.
+// The copies are bound by memory, so more than four gains little, and on
+// four cores the redraw and audio threads keep one each.
+inline int threads_for_cores(int cores)
+{
+	return cores >= 8 ? 4 : cores >= 4 ? 2 : 1;
+}
+
+// Threads to use, the caller among them: SS_ROW_THREADS=N (1 to 8; 1 is
+// no helpers), else by the host's processors
 inline int threads_wanted(void)
 {
 	static int n = 0;
 	if (n == 0) {
 		const char *e = getenv("SS_ROW_THREADS");
-		n = e ? atoi(e) : 1;
-		if (n < 1) n = 1;
-		if (n > 8) n = 8;
+		int t = e && *e ? atoi(e) : threads_for_cores((int)std::thread::hardware_concurrency());
+		if (t < 1) t = 1;
+		if (t > 8) t = 8;
+		n = t;
 	}
 	return n;
 }
