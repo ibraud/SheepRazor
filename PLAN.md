@@ -242,15 +242,17 @@ Guest displays mirror the host displays, in number and size.
   under 1% (1.3% during a boot), NQD under 0.1%. What is left to move is
   the display path in OpenGL programs: 9% of the thread on Apple silicon,
   11% on Windows and 40% on a Raspberry Pi 5 in the Quake III demo. Two
-  trials, both off by default: `SS_FRAME_GAMMA=gpu` (macOS window mode: a
-  gamma ramp no longer forces the frame's copy; timedemo 97.5 to 103.5
-  f/s) and `SS_ROW_THREADS=N` (the upload copy and OpenGL's write into the
-  frame in bands on N threads; timedemo 86.9 to 95.9 f/s on Apple silicon
-  with 4, 167.6 to 183.8 on Windows with 4, 22.7 to 24.5 on the Pi with
-  3). Not worth doing: asynchronous JIT translation, NQD on workers, sound
+  changes came of it, both on by default since 2026-12-22. On macOS in
+  window mode a gamma ramp no longer forces the frame's copy: the draw's
+  shader applies it (`SS_FRAME_GAMMA=cpu` copies as before; timedemo
+  103.1 to 109.8 f/s). The upload copy and OpenGL's write into the frame
+  are done in bands on 4 threads with eight processors or more, 2 with
+  four to seven, 1 below (`SS_ROW_THREADS=N`; timedemo 180.7 to 183.7
+  f/s on Windows with 4, 22.5 to 24.2 on the Pi with 2; no gain on macOS,
+  where window mode uploads nothing and seamless mode little). Not worth doing: asynchronous JIT translation, NQD on workers, sound
   on a thread of its own (it is). Larger and open: OpenGL pictures shown
   without the read-back (fix 4), an OpenGL command queue, presenting from
-  another thread (fix 3). Our threads are named.
+  another thread (fix 3); they are listed under Later. Our threads are named.
 
 ### Host platforms
 
@@ -771,6 +773,26 @@ Then the seamless front end, and the M1–M4 checks.
 - Linux testing and Wayland.
 - Guest menus rebuilt as a native menu bar where the host has one.
 - File drag and drop from the host, using the existing host-directory volume.
+- Saved from the threads research (2026-12-22), not started. Shares are of
+  the thread that runs the guest unless said.
+  - Windows: `Delay_usec` spins for short waits, so at an idle Finder the
+    Tick (6.5%) and Redraw (4.1%) threads use a tenth of a core
+    (`timer_windows.cpp`).
+  - Windows, dyngen JIT: `block_cache::clear_range` is 6.1% in the iTunes
+    visualizer.
+  - Pseudo-kernel: `save_cb` and `load_cb` are 12.6% while a window is
+    dragged on 9.2.2.
+  - Host FP flag calls (fenv) are 4.4% in the visualizer and 7.0% in the
+    Quake III demo on Apple silicon.
+  - OpenGL pictures shown without the read-back ("fix 4"): the read-back
+    and the write into the frame are 5 to 9% on Windows and 20 to 35% on
+    a Raspberry Pi 5.
+  - An OpenGL command queue on a thread of its own: up to 10 to 12% in
+    Quake on Apple silicon; weeks of work.
+  - Presenting from another thread ("fix 3"): 2% in Quake on Apple
+    silicon, 12 ms a second on Windows.
+  - Plain guest code gains under 2% from any of this. Its speed has to
+    come from the JIT, the interpreter or a second guest CPU.
 
 ### Later: suspend and resume (idea, 2026-12-22)
 

@@ -701,20 +701,26 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   Presents during which OpenGL or RAVE wrote into the frame are left out.
   In window mode it also reads back what was drawn, every 5 seconds, and
   compares that with the frame, where the window shows it one to one.
-- `SS_FRAME_GAMMA=gpu` (macOS, window mode; trial, off by default): a
-  frame shown through a gamma ramp is still drawn from its own memory, and
-  the draw's shader applies the ramp; without it such a frame is copied
-  through the ramp at every present. Check it with
-  `SS_FRAME_TEXTURE=directcheck`, whose read-back compares one to one, or
-  with `scale_nearest true` when the display draws a whole number of
-  pixels for each of the frame's; otherwise its line gives only the drawn
-  mean, to set beside the copy's.
-- `SS_ROW_THREADS=N` (2 to 8; trial, off by default): the copy of a large
-  rectangle into texture memory, and OpenGL's write of a picture into the
-  guest frame, are done in bands by N threads, the emulation thread among
-  them, and finish before the call returns. The pixels are the same.
-  Compare with and without it when a picture is wrong, and time it with
-  `SS_FRAME_STATS=1` (`upcopy`, `framewrite`).
+- On macOS in window mode a frame shown through a gamma ramp is still
+  drawn from its own memory: the draw's shader applies the ramp.
+  `SS_FRAME_GAMMA=cpu` copies such a frame through the ramp at every
+  present instead, as before 2026-12-22; compare the two when a fade
+  looks wrong. Check with `SS_FRAME_TEXTURE=directcheck`, whose read-back
+  compares one to one, or with `scale_nearest true` when the display
+  draws a whole number of pixels for each of the frame's; otherwise its
+  line gives only the drawn mean, to set beside the copy's.
+  `SS_WINDOW_DENSITY=1` (for tests) makes the window one pixel to a point
+  on a display of more, so that the read-back is one to one.
+- The copy of a large rectangle (128,000 pixels or more) into texture
+  memory, and OpenGL's write of a picture into the guest frame, are done
+  in bands by several threads, the emulation thread among them, and
+  finish before the call returns. The pixels are the same. The helper
+  threads ("Row bands") are made at the first such copy and sleep between
+  copies. Threads by the host's logical processors: 4 on eight or more, 2
+  on four to seven, 1 (no helpers) below four. `SS_ROW_THREADS=N` (1 to
+  8) sets the number, and 1 turns the helpers off. Compare with 1 when a
+  picture is wrong, and time it with `SS_FRAME_STATS=1` (`upcopy`,
+  `framewrite`).
 - 256 colours (and fewer) and Thousands are made 32-bit by
   `frame_convert.h`, not by `SDL_BlitSurface`. `SS_FRAME_CONVERT=sdl`
   goes back to `SDL_BlitSurface`; `SS_FRAME_CONVERT=check` runs both and,
