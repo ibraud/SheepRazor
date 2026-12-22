@@ -310,7 +310,10 @@ and booted 9.0.4 to the Finder (see the host table).
 
 ### RAVE, OpenGL and the JIT
 
-**RAVE** (`rave.cpp`, `rave_gpu.cpp`). The guest plug-in, from
+**RAVE** (`SheepRazor/src/rave`). `rave.cpp` is the guest's side and draws
+through `rave::Renderer` (`rave_renderer.h`); `rave_soft.cpp` (the CPU
+rasteriser) and `rave_gpu.cpp` behind `rave_renderer.cpp` (SDL's GPU API)
+are the two renderers, chosen in `NewRenderer()`. The guest plug-in, from
 `tools/rave/mkplugin.py`, only jumps into the emulator: `NATIVE_RAVE`, with
 the method number in r12. One engine is registered, as vendor 1 (ATI),
 engine 5: Graphing Calculator uses only an ATI engine, and only if there is
@@ -433,6 +436,17 @@ On main at 83c63796. Dates are those of the merge or commit.
 - 2026-12-21 (newworld-gamma-ramp): guest gamma ramps are shown (SDL 3):
   the frame, seamless windows and pointer go through what a ramp changes
   from the one Mac OS sets at start-up. `gamma false` turns it off.
+
+### Clean code pass (2026-12-21)
+
+**RAVE.** The engine draws through one interface with the rasteriser and
+the GPU behind it; pixel types are a table (`rave_formats.h`) and the clip
+region a header (`rave_region.h`), each with a test. `tests/rave/run.sh`
+now runs the whole engine around a pretend guest against recorded results
+(AGENTS.md, "GPU, RAVE and OpenGL"). Still open: `rave_gpu.cpp` reads the
+`ravegpu` pref and `RAVE_BACKEND` itself, because OpenGL relies on that
+through `rave_gpu::Available()`; and the core calls `RaveInit`,
+`RaveEntry` and `RaveDispatch` directly instead of through a hook.
 
 ## Open faults
 

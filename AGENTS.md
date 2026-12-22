@@ -514,6 +514,16 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   `SDL_VIDEO_DRIVER=offscreen`: SDL's GPU API finds no backend with no
   video driver at all. `tests/opengl/run.sh` checks the copy of OpenGL's
   picture into guest pixels against the plain pixel-by-pixel copy.
+- `tests/rave/run.sh` runs the RAVE engine with no emulator, ROM or GPU:
+  the pixel types, clip regions and the CPU rasteriser alone, then the
+  whole engine around a pretend guest, whose results (values the guest
+  reads back, and a digest of each scene's pixels) must match
+  `tests/rave/engine_baseline.txt`, and its `RAVE_LOG` lines
+  `engine_log_baseline.txt`. The digests say what the rasteriser drew
+  when they were recorded, not what is right. `run.sh bench` times the
+  draw loop; `run.sh record` rewrites the baselines, and the commit that
+  does says why each line changed. The top of `test_engine.cpp` says how
+  to run the same scenes through the host's GPU.
 - Inside the guest: `python3 tools/gl/mkgltest.py` makes "SheepRazor GL
   Test", a program that draws a turning triangle through OpenGLLibrary
   for 20 seconds and quits. Put it in Startup Items with `hcopy -m`; its
