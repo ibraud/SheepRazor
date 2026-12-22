@@ -6,8 +6,10 @@
  *
  *  Phase 2+ only — Phase 1 uses the optimized interpreter.
  *
- *  From rcarmo/macemu-jit at ba4a541f, unchanged: written by Rui Carmo
+ *  From rcarmo/macemu-jit at ba4a541f: written by Rui Carmo
  *  (https://github.com/rcarmo/macemu-jit), GNU GPL, version 2 or later.
+ *  Changed for SheepRazor: the emission pointer is one variable, defined in
+ *  a64-jit-emit.cpp, where each file that included this had its own.
  *  The codegen_arm64.h it follows is Copyright (c) 2019 TomB, after the
  *  UAE JIT by Bernd Meyer and CCG by Ian Piumarta.
  */
@@ -17,8 +19,8 @@
 
 #include <stdint.h>
 
-/* ---- Code emission pointer ---- */
-static uint32_t *jit_code_ptr;
+/* ---- Code emission pointer (defined in a64-jit-emit.cpp) ---- */
+extern uint32_t *jit_code_ptr;
 
 static inline void emit32(uint32_t insn) {
     *jit_code_ptr++ = insn;

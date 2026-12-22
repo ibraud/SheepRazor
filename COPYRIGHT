@@ -23,7 +23,8 @@ Copyright holders
       (https://github.com/kanjitalk755/macemu), the base of this fork
   * Rui Carmo and the macemu-jit contributors
       The AArch64 JIT for SheepShaver (https://github.com/rcarmo/macemu-jit),
-      imported here from commit ba4a541f: ppc-jit.cpp, ppc-jit.h,
+      imported here from commit ba4a541f: ppc-jit.cpp (now the a64-jit
+      files), ppc-jit.h,
       ppc-codegen-aarch64.h and the JIT helpers in sheepshaver_glue.cpp.
       Its codegen follows codegen_arm64.h, Copyright (c) 2019 TomB, after
       the UAE JIT by Bernd Meyer and CCG by Ian Piumarta.
@@ -195,7 +196,20 @@ is named SheepRazor/ here, and the paths below use the new name.
 From rcarmo/macemu-jit at ba4a541f (see the file headers):
 
   SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-stats.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-blocks.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-emit.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-fpsupport.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-int.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-mem.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-branch.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-fp.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-vec.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-sys.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-internal.h
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit-regs.h
   SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.h
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/ppc-codegen-aarch64.h
   SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp  (the JIT helpers)
 
 From khawkins98/sheepstation at 70b399bb:
