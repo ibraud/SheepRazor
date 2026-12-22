@@ -405,6 +405,34 @@ int atomic_or(int *var, int v)
  *  Memory management helpers
  */
 
+#if defined(__linux__) && defined(__x86_64__) && DIRECT_ADDRESSING && defined(NATMEM_OFFSET)
+// Guest memory below 2 GB (vm_low.h): the guest's areas are reserved,
+// without memory or access, before anything is allocated. Each guest
+// mapping then replaces a part of its reservation.
+#include "vm_low.h"
+#define VM_LOW_LAYOUT 1
+static bool vm_low_reserved = false;
+
+static bool vm_low_init(void)
+{
+	const uint64 offset = NATMEM_OFFSET;
+	if (!vm_low_fits(offset, getpagesize()))
+		return true;
+	void *where;
+	if (vm_low_reserve(offset, &where) < 0) {
+		char str[512];
+		snprintf(str, sizeof(str), "Cannot reserve guest memory at %p (%s). "
+			"If vm.mmap_min_addr is above %llu here, build with --enable-addressing=direct,OFFSET, "
+			"or with --enable-addressing=real where it is 0.",
+			where, errno ? strerror(errno) : "the address is taken", (unsigned long long)offset);
+		ErrorAlert(str);
+		return false;
+	}
+	vm_low_reserved = true;
+	return true;
+}
+#endif
+
 static inline uint8 *vm_mac_acquire(uint32 size)
 {
 	return (uint8 *)vm_acquire(size);
@@ -1022,6 +1050,10 @@ int main(int argc, char **argv)
 
 	// Initialize VM system
 	vm_init();
+#ifdef VM_LOW_LAYOUT
+	if (!vm_low_init())
+		goto quit;
+#endif
 
 	// Get system info
 	get_system_info();
@@ -1445,6 +1477,11 @@ static bool kernel_data_init(void)
 static bool shm_map_address(int kernel_area, uint32 addr)
 {
 	void *kernel_addr = Mac2HostAddr(addr);
+#ifdef VM_LOW_LAYOUT
+	// In place of the reservation there
+	if (vm_low_reserved)
+		return shmat(kernel_area, kernel_addr, SHM_REMAP) == kernel_addr;
+#endif
 	return shmat(kernel_area, kernel_addr, 0) == kernel_addr;
 }
 #endif  // !defined(__APPLE__) || !defined(__x86_64__)

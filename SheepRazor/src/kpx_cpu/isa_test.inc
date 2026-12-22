@@ -2239,15 +2239,6 @@ int isa_tester::main(const char *mode_name)
 	jit_avail = ppc_jit_a64_enabled;
 #elif PPC_ENABLE_JIT
 	jit_avail = cpu->use_jit;		// prefs: jit
-#if defined(__linux__) && defined(NATMEM_OFFSET) && (defined(__i386__) || defined(__x86_64__))
-	// Linux on x86 takes the precompiled dyngen templates, which add no
-	// offset to guest addresses: under direct addressing every load and
-	// store of the JIT goes astray
-	if (jit_avail) {
-		fprintf(stderr, "ISA-TEST: no JIT legs: the dyngen JIT needs real addressing, and this build uses direct addressing\n");
-		jit_avail = false;
-	}
-#endif
 #else
 	jit_avail = false;
 #endif
