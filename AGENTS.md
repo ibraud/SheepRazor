@@ -520,7 +520,12 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   sources. On Linux without a display, run them (and the emulator) with
   `SDL_VIDEO_DRIVER=offscreen`: SDL's GPU API finds no backend with no
   video driver at all. `tests/opengl/run.sh` checks the copy of OpenGL's
-  picture into guest pixels against the plain pixel-by-pixel copy.
+  picture into guest pixels against the plain pixel-by-pixel copy, and
+  runs the unit tests of the matrices, of primitive assembly and of the
+  state machine on a pretend GPU. `gltest bench [FRAMES]` (built with
+  `-O3`) times the library's share of a frame; compare two builds made
+  with `-falign-functions=64 -falign-loops=64`, as code layout alone
+  moves it 3%.
 - `tests/rave/run.sh` runs the RAVE engine with no emulator, ROM or GPU:
   the pixel types, clip regions and the CPU rasteriser alone, then the
   whole engine around a pretend guest, whose results (values the guest

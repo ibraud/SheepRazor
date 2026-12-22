@@ -805,6 +805,50 @@ void destroy_process(Process &p)
 
 // --- AGL ---
 
+// What follows an attribute in aglChoosePixelFormat's list
+enum AttribKind { ATTRIB_UNKNOWN, ATTRIB_FLAG, ATTRIB_VALUE };
+
+AttribKind attrib_kind(uint32 a)
+{
+	switch (a) {
+	case AGL_BUFFER_SIZE: case AGL_LEVEL: case AGL_AUX_BUFFERS:
+	case AGL_RED_SIZE: case AGL_GREEN_SIZE: case AGL_BLUE_SIZE: case AGL_ALPHA_SIZE:
+	case AGL_DEPTH_SIZE: case AGL_STENCIL_SIZE: case AGL_PIXEL_SIZE: case AGL_RENDERER_ID:
+	case AGL_ACCUM_RED_SIZE: case AGL_ACCUM_GREEN_SIZE: case AGL_ACCUM_BLUE_SIZE: case AGL_ACCUM_ALPHA_SIZE:
+		return ATTRIB_VALUE;
+	case AGL_ALL_RENDERERS: case AGL_RGBA: case AGL_STEREO: case AGL_MINIMUM_POLICY:
+	case AGL_MAXIMUM_POLICY: case AGL_SINGLE_RENDERER: case AGL_NO_RECOVERY: case AGL_ACCELERATED:
+	case AGL_CLOSEST_POLICY: case AGL_ROBUST: case AGL_BACKING_STORE: case AGL_MP_SAFE:
+	case AGL_MULTISCREEN: case AGL_VIRTUAL_SCREEN: case AGL_COMPLIANT:
+	case AGL_DOUBLEBUFFER: case AGL_OFFSCREEN: case AGL_FULLSCREEN: case AGL_WINDOW:
+		return ATTRIB_FLAG;
+	}
+	return ATTRIB_UNKNOWN;
+}
+
+// An attribute with a value, as far as we can give it
+void set_attrib_value(PixelFormat &f, uint32 a, int32 v)
+{
+	if (a == AGL_ALPHA_SIZE)
+		f.alpha = v > 0 ? 8 : 0;
+	else if (a == AGL_DEPTH_SIZE)
+		f.depth = v <= 0 ? 0 : v <= 16 ? 16 : 24;
+	else if (a == AGL_STENCIL_SIZE)
+		f.stencil = v > 0 ? 8 : 0;
+	else if ((a == AGL_PIXEL_SIZE || a == AGL_BUFFER_SIZE) && v > 0)
+		f.color = v <= 16 ? 16 : 32;
+}
+
+void set_attrib_flag(PixelFormat &f, uint32 a)
+{
+	switch (a) {
+	case AGL_DOUBLEBUFFER: f.double_buffer = true; break;
+	case AGL_OFFSCREEN: f.offscreen = true; f.window = false; break;
+	case AGL_FULLSCREEN: f.fullscreen = true; f.window = false; break;
+	case AGL_WINDOW: f.window = true; break;
+	}
+}
+
 uint32 choose_pixel_format(Process &p, uint32 attribs)
 {
 	PixelFormat f;
@@ -813,34 +857,18 @@ uint32 choose_pixel_format(Process &p, uint32 attribs)
 		attribs += 4;
 		if (a == AGL_NONE)
 			break;
-		switch (a) {
-		case AGL_BUFFER_SIZE: case AGL_LEVEL: case AGL_AUX_BUFFERS:
-		case AGL_RED_SIZE: case AGL_GREEN_SIZE: case AGL_BLUE_SIZE: case AGL_ALPHA_SIZE:
-		case AGL_DEPTH_SIZE: case AGL_STENCIL_SIZE: case AGL_PIXEL_SIZE: case AGL_RENDERER_ID:
-		case AGL_ACCUM_RED_SIZE: case AGL_ACCUM_GREEN_SIZE: case AGL_ACCUM_BLUE_SIZE: case AGL_ACCUM_ALPHA_SIZE: {
+		switch (attrib_kind(a)) {
+		case ATTRIB_VALUE: {
 			int32 v = ReadMacInt32(attribs);
 			attribs += 4;
 			log_note("attribute %u = %d", a, v);
-			if (a == AGL_ALPHA_SIZE)
-				f.alpha = v > 0 ? 8 : 0;
-			else if (a == AGL_DEPTH_SIZE)
-				f.depth = v <= 0 ? 0 : v <= 16 ? 16 : 24;
-			else if (a == AGL_STENCIL_SIZE)
-				f.stencil = v > 0 ? 8 : 0;
-			else if ((a == AGL_PIXEL_SIZE || a == AGL_BUFFER_SIZE) && v > 0)
-				f.color = v <= 16 ? 16 : 32;
+			set_attrib_value(f, a, v);
 			break;
 		}
-		case AGL_ALL_RENDERERS: case AGL_RGBA: case AGL_STEREO: case AGL_MINIMUM_POLICY:
-		case AGL_MAXIMUM_POLICY: case AGL_SINGLE_RENDERER: case AGL_NO_RECOVERY: case AGL_ACCELERATED:
-		case AGL_CLOSEST_POLICY: case AGL_ROBUST: case AGL_BACKING_STORE: case AGL_MP_SAFE:
-		case AGL_MULTISCREEN: case AGL_VIRTUAL_SCREEN: case AGL_COMPLIANT:
+		case ATTRIB_FLAG:
+			set_attrib_flag(f, a);
 			log_note("attribute %u", a);
 			break;
-		case AGL_DOUBLEBUFFER: f.double_buffer = true; log_note("attribute %u", a); break;
-		case AGL_OFFSCREEN: f.offscreen = true; f.window = false; log_note("attribute %u", a); break;
-		case AGL_FULLSCREEN: f.fullscreen = true; f.window = false; log_note("attribute %u", a); break;
-		case AGL_WINDOW: f.window = true; log_note("attribute %u", a); break;
 		default:
 			log_note("unknown attribute %u", a);
 			p.error = AGL_BAD_ATTRIBUTE;
@@ -925,184 +953,281 @@ int agl_int_count(uint32 pname)
 	}
 }
 
-uint32 agl_call(Process &p, int f, const Arg *a)
+// --- The agl calls, one function each ---
+
+uint32 agl_GetVersion(Process &, int, const Arg *a)	// AGL 1.1, as Apple's library says
 {
-	switch (f) {
-	case F_aglGetVersion:				// AGL 1.1, as Apple's library says
-		put_int(a[0].u, 1);
-		put_int(a[1].u, 1);
-		return 0;
-	case F_aglChoosePixelFormat:
-		return choose_pixel_format(p, a[2].u);
-	case F_aglDestroyPixelFormat:
-		if (p.formats.erase(a[0].u))
-			free_handle(a[0].u);
-		return 0;
-	case F_aglNextPixelFormat:
-		return 0;
-	case F_aglDescribePixelFormat:
-		return describe_pixel_format(p, a[0].u, a[1].u, a[2].u);
-	case F_aglDevicesOfPixelFormat:
-		put_int(a[1].u, 0);
-		return 0;
-	case F_aglQueryRendererInfo: {
-		uint32 h = new_handle();
-		if (h == 0)
-			p.error = AGL_BAD_ALLOC;
-		else
-			p.renderer_infos.insert(h);
-		return h;
-	}
-	case F_aglDestroyRendererInfo:
-		if (p.renderer_infos.erase(a[0].u))
-			free_handle(a[0].u);
-		return 0;
-	case F_aglNextRendererInfo:
-		return 0;
-	case F_aglDescribeRenderer:
-		return describe_renderer(p, a[0].u, a[1].u, a[2].u);
-	case F_aglCreateContext: {
-		PixelFormat *fmt = find_format(p, a[0].u);
-		if (fmt == NULL)
-			return 0;
-		if (a[1].u && find_context(p, a[1].u) == NULL)
-			return 0;
-		uint32 h = new_handle();
-		if (h == 0) {
-			p.error = AGL_BAD_ALLOC;
-			return 0;
-		}
-		if (p.shared == NULL)
-			p.shared = gl::SharedNew();
-		gl::Format gf;
-		gf.double_buffer = fmt->double_buffer;
-		gf.color = fmt->color;
-		gf.alpha = fmt->alpha;
-		gf.depth = fmt->depth;
-		gf.stencil = fmt->stencil;
-		AglContext &c = p.contexts[h];
-		c.format = *fmt;
-		c.gl = gl::ContextNew(p.shared, gf);
-		return h;
-	}
-	case F_aglDestroyContext: {
-		AglContext *c = find_context(p, a[0].u);
-		if (c == NULL)
-			return GL_FALSE;
-		destroy_context(*c);
-		p.contexts.erase(a[0].u);
+	put_int(a[0].u, 1);
+	put_int(a[1].u, 1);
+	return 0;
+}
+
+uint32 agl_ChoosePixelFormat(Process &p, int, const Arg *a)
+{
+	return choose_pixel_format(p, a[2].u);
+}
+
+uint32 agl_DestroyPixelFormat(Process &p, int, const Arg *a)
+{
+	if (p.formats.erase(a[0].u))
 		free_handle(a[0].u);
-		if (p.current == a[0].u)
-			p.current = 0;
-		return GL_TRUE;
-	}
-	case F_aglCopyContext:
-		Missing("aglCopyContext");
-		return find_context(p, a[0].u) && find_context(p, a[1].u) ? GL_TRUE : GL_FALSE;
-	case F_aglUpdateContext: {
-		AglContext *c = find_context(p, a[0].u);
-		if (c == NULL)
-			return GL_FALSE;
-		track_size(*c);
-		return GL_TRUE;
-	}
-	case F_aglSetCurrentContext:
-		if (a[0].u && find_context(p, a[0].u) == NULL)
-			return GL_FALSE;
-		p.current = a[0].u;
-		return GL_TRUE;
-	case F_aglGetCurrentContext:
-		return p.current;
-	case F_aglSetDrawable: {
-		AglContext *c = find_context(p, a[0].u);
-		if (c == NULL)
-			return GL_FALSE;
-		c->drawable = a[1].u;
-		track_size(*c);
-		return GL_TRUE;
-	}
-	case F_aglGetDrawable: {
-		AglContext *c = find_context(p, a[0].u);
-		return c ? c->drawable : 0;
-	}
-	case F_aglSetOffScreen: case F_aglSetFullScreen:
-		Missing(f == F_aglSetOffScreen ? "aglSetOffScreen" : "aglSetFullScreen");
-		return find_context(p, a[0].u) ? GL_TRUE : GL_FALSE;
-	case F_aglSetVirtualScreen:
-		return find_context(p, a[0].u) ? GL_TRUE : GL_FALSE;
-	case F_aglGetVirtualScreen:
+	return 0;
+}
+
+uint32 agl_DescribePixelFormat(Process &p, int, const Arg *a)
+{
+	return describe_pixel_format(p, a[0].u, a[1].u, a[2].u);
+}
+
+uint32 agl_DevicesOfPixelFormat(Process &, int, const Arg *a)
+{
+	put_int(a[1].u, 0);
+	return 0;
+}
+
+uint32 agl_QueryRendererInfo(Process &p, int, const Arg *)
+{
+	uint32 h = new_handle();
+	if (h == 0)
+		p.error = AGL_BAD_ALLOC;
+	else
+		p.renderer_infos.insert(h);
+	return h;
+}
+
+uint32 agl_DestroyRendererInfo(Process &p, int, const Arg *a)
+{
+	if (p.renderer_infos.erase(a[0].u))
+		free_handle(a[0].u);
+	return 0;
+}
+
+uint32 agl_DescribeRenderer(Process &p, int, const Arg *a)
+{
+	return describe_renderer(p, a[0].u, a[1].u, a[2].u);
+}
+
+uint32 agl_CreateContext(Process &p, int, const Arg *a)
+{
+	PixelFormat *fmt = find_format(p, a[0].u);
+	if (fmt == NULL)
 		return 0;
-	case F_aglConfigure:
-		return GL_TRUE;
-	case F_aglSwapBuffers: {
-		AglContext *c = find_context(p, a[0].u);
-		if (c == NULL)
-			return 0;
-		present(*c);
-		track_size(*c);
-		if ((++c->frames % 100) == 0) {
-			char when[32];
-			snprintf(when, sizeof(when), "at frame %u", c->frames);
-			log_counts(when);
-			log_swaps();
-		}
+	if (a[1].u && find_context(p, a[1].u) == NULL)
+		return 0;
+	uint32 h = new_handle();
+	if (h == 0) {
+		p.error = AGL_BAD_ALLOC;
 		return 0;
 	}
-	case F_aglEnable: case F_aglDisable: {
-		AglContext *c = find_context(p, a[0].u);
-		if (c == NULL)
-			return GL_FALSE;
-		if (f == F_aglEnable)
-			c->agl_enabled.insert(a[1].u);
-		else
-			c->agl_enabled.erase(a[1].u);
-		return GL_TRUE;
-	}
-	case F_aglIsEnabled: {
-		AglContext *c = find_context(p, a[0].u);
-		return c && c->agl_enabled.count(a[1].u) ? GL_TRUE : GL_FALSE;
-	}
-	case F_aglSetInteger: {
-		AglContext *c = find_context(p, a[0].u);
-		if (c == NULL)
-			return GL_FALSE;
-		std::vector<int32> &v = c->agl_ints[a[1].u];
-		v.resize(agl_int_count(a[1].u));
-		for (size_t i = 0; i < v.size(); i++) {
-			v[i] = a[2].u ? ReadMacInt32(a[2].u + 4 * (uint32)i) : 0;
-			log_note("value %d", v[i]);
-		}
-		return GL_TRUE;
-	}
-	case F_aglGetInteger: {
-		AglContext *c = find_context(p, a[0].u);
-		if (c == NULL)
-			return GL_FALSE;
-		std::vector<int32> v(agl_int_count(a[1].u), 0);
-		std::map<uint32, std::vector<int32> >::iterator i = c->agl_ints.find(a[1].u);
-		if (i != c->agl_ints.end())
-			v = i->second;
-		for (size_t k = 0; k < v.size(); k++)
-			put_int(a[2].u ? a[2].u + 4 * (uint32)k : 0, v[k]);
-		return GL_TRUE;
-	}
-	case F_aglUseFont:
-		return GL_TRUE;
-	case F_aglGetError: {
-		uint32 e = p.error;
-		p.error = AGL_NO_ERROR;
-		return e;
-	}
-	case F_aglErrorString: {
-		uint32 e = a[0].u;
-		if (e >= AGL_BAD_ATTRIBUTE && e < AGL_BAD_ATTRIBUTE + AGL_ERROR_COUNT)
-			return agl_error_addr[1 + e - AGL_BAD_ATTRIBUTE];
-		return agl_error_addr[0];
-	}
-	case F_aglResetLibrary:
+	if (p.shared == NULL)
+		p.shared = gl::SharedNew();
+	gl::Format gf;
+	gf.double_buffer = fmt->double_buffer;
+	gf.color = fmt->color;
+	gf.alpha = fmt->alpha;
+	gf.depth = fmt->depth;
+	gf.stencil = fmt->stencil;
+	AglContext &c = p.contexts[h];
+	c.format = *fmt;
+	c.gl = gl::ContextNew(p.shared, gf);
+	return h;
+}
+
+uint32 agl_DestroyContext(Process &p, int, const Arg *a)
+{
+	AglContext *c = find_context(p, a[0].u);
+	if (c == NULL)
+		return GL_FALSE;
+	destroy_context(*c);
+	p.contexts.erase(a[0].u);
+	free_handle(a[0].u);
+	if (p.current == a[0].u)
+		p.current = 0;
+	return GL_TRUE;
+}
+
+uint32 agl_CopyContext(Process &p, int, const Arg *a)
+{
+	Missing("aglCopyContext");
+	return find_context(p, a[0].u) && find_context(p, a[1].u) ? GL_TRUE : GL_FALSE;
+}
+
+uint32 agl_UpdateContext(Process &p, int, const Arg *a)
+{
+	AglContext *c = find_context(p, a[0].u);
+	if (c == NULL)
+		return GL_FALSE;
+	track_size(*c);
+	return GL_TRUE;
+}
+
+uint32 agl_SetCurrentContext(Process &p, int, const Arg *a)
+{
+	if (a[0].u && find_context(p, a[0].u) == NULL)
+		return GL_FALSE;
+	p.current = a[0].u;
+	return GL_TRUE;
+}
+
+uint32 agl_GetCurrentContext(Process &p, int, const Arg *)
+{
+	return p.current;
+}
+
+uint32 agl_SetDrawable(Process &p, int, const Arg *a)
+{
+	AglContext *c = find_context(p, a[0].u);
+	if (c == NULL)
+		return GL_FALSE;
+	c->drawable = a[1].u;
+	track_size(*c);
+	return GL_TRUE;
+}
+
+uint32 agl_GetDrawable(Process &p, int, const Arg *a)
+{
+	AglContext *c = find_context(p, a[0].u);
+	return c ? c->drawable : 0;
+}
+
+uint32 agl_SetOffOrFullScreen(Process &p, int f, const Arg *a)
+{
+	Missing(f == F_aglSetOffScreen ? "aglSetOffScreen" : "aglSetFullScreen");
+	return find_context(p, a[0].u) ? GL_TRUE : GL_FALSE;
+}
+
+uint32 agl_SetVirtualScreen(Process &p, int, const Arg *a)
+{
+	return find_context(p, a[0].u) ? GL_TRUE : GL_FALSE;
+}
+
+uint32 agl_True(Process &, int, const Arg *)
+{
+	return GL_TRUE;
+}
+
+uint32 agl_SwapBuffers(Process &p, int, const Arg *a)
+{
+	AglContext *c = find_context(p, a[0].u);
+	if (c == NULL)
 		return 0;
+	present(*c);
+	track_size(*c);
+	if ((++c->frames % 100) == 0) {
+		char when[32];
+		snprintf(when, sizeof(when), "at frame %u", c->frames);
+		log_counts(when);
+		log_swaps();
 	}
 	return 0;
+}
+
+uint32 agl_EnableDisable(Process &p, int f, const Arg *a)
+{
+	AglContext *c = find_context(p, a[0].u);
+	if (c == NULL)
+		return GL_FALSE;
+	if (f == F_aglEnable)
+		c->agl_enabled.insert(a[1].u);
+	else
+		c->agl_enabled.erase(a[1].u);
+	return GL_TRUE;
+}
+
+uint32 agl_IsEnabled(Process &p, int, const Arg *a)
+{
+	AglContext *c = find_context(p, a[0].u);
+	return c && c->agl_enabled.count(a[1].u) ? GL_TRUE : GL_FALSE;
+}
+
+uint32 agl_SetInteger(Process &p, int, const Arg *a)
+{
+	AglContext *c = find_context(p, a[0].u);
+	if (c == NULL)
+		return GL_FALSE;
+	std::vector<int32> &v = c->agl_ints[a[1].u];
+	v.resize(agl_int_count(a[1].u));
+	for (size_t i = 0; i < v.size(); i++) {
+		v[i] = a[2].u ? ReadMacInt32(a[2].u + 4 * (uint32)i) : 0;
+		log_note("value %d", v[i]);
+	}
+	return GL_TRUE;
+}
+
+uint32 agl_GetInteger(Process &p, int, const Arg *a)
+{
+	AglContext *c = find_context(p, a[0].u);
+	if (c == NULL)
+		return GL_FALSE;
+	std::vector<int32> v(agl_int_count(a[1].u), 0);
+	std::map<uint32, std::vector<int32> >::iterator i = c->agl_ints.find(a[1].u);
+	if (i != c->agl_ints.end())
+		v = i->second;
+	for (size_t k = 0; k < v.size(); k++)
+		put_int(a[2].u ? a[2].u + 4 * (uint32)k : 0, v[k]);
+	return GL_TRUE;
+}
+
+uint32 agl_GetError(Process &p, int, const Arg *)
+{
+	uint32 e = p.error;
+	p.error = AGL_NO_ERROR;
+	return e;
+}
+
+uint32 agl_ErrorString(Process &, int, const Arg *a)
+{
+	uint32 e = a[0].u;
+	if (e >= AGL_BAD_ATTRIBUTE && e < AGL_BAD_ATTRIBUTE + AGL_ERROR_COUNT)
+		return agl_error_addr[1 + e - AGL_BAD_ATTRIBUTE];
+	return agl_error_addr[0];
+}
+
+// Calls not here do nothing and return 0: aglNextPixelFormat,
+// aglNextRendererInfo, aglGetVirtualScreen, aglResetLibrary
+typedef uint32 (*AglHandler)(Process &p, int f, const Arg *a);
+const struct { int f; AglHandler handler; } agl_calls[] = {
+	{F_aglGetVersion, agl_GetVersion},
+	{F_aglChoosePixelFormat, agl_ChoosePixelFormat},
+	{F_aglDestroyPixelFormat, agl_DestroyPixelFormat},
+	{F_aglDescribePixelFormat, agl_DescribePixelFormat},
+	{F_aglDevicesOfPixelFormat, agl_DevicesOfPixelFormat},
+	{F_aglQueryRendererInfo, agl_QueryRendererInfo},
+	{F_aglDestroyRendererInfo, agl_DestroyRendererInfo},
+	{F_aglDescribeRenderer, agl_DescribeRenderer},
+	{F_aglCreateContext, agl_CreateContext},
+	{F_aglDestroyContext, agl_DestroyContext},
+	{F_aglCopyContext, agl_CopyContext},
+	{F_aglUpdateContext, agl_UpdateContext},
+	{F_aglSetCurrentContext, agl_SetCurrentContext},
+	{F_aglGetCurrentContext, agl_GetCurrentContext},
+	{F_aglSetDrawable, agl_SetDrawable},
+	{F_aglGetDrawable, agl_GetDrawable},
+	{F_aglSetOffScreen, agl_SetOffOrFullScreen},
+	{F_aglSetFullScreen, agl_SetOffOrFullScreen},
+	{F_aglSetVirtualScreen, agl_SetVirtualScreen},
+	{F_aglConfigure, agl_True},
+	{F_aglSwapBuffers, agl_SwapBuffers},
+	{F_aglEnable, agl_EnableDisable},
+	{F_aglDisable, agl_EnableDisable},
+	{F_aglIsEnabled, agl_IsEnabled},
+	{F_aglSetInteger, agl_SetInteger},
+	{F_aglGetInteger, agl_GetInteger},
+	{F_aglUseFont, agl_True},
+	{F_aglGetError, agl_GetError},
+	{F_aglErrorString, agl_ErrorString},
+};
+
+uint32 agl_call(Process &p, int f, const Arg *a)
+{
+	static AglHandler handlers[F_COUNT];
+	static bool made = false;
+	if (!made) {
+		for (size_t i = 0; i < sizeof(agl_calls) / sizeof(agl_calls[0]); i++)
+			handlers[agl_calls[i].f] = agl_calls[i].handler;
+		made = true;
+	}
+	return handlers[f] ? handlers[f](p, f, a) : 0;
 }
 
 
@@ -1139,7 +1264,7 @@ uint32 reserve_string(const char *s)
 
 
 /*
- *  For gl_context.cpp
+ *  For the gl_*.cpp files (gl_log.h)
  */
 
 namespace gl {

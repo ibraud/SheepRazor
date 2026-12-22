@@ -325,8 +325,9 @@ with shaders compiled from HLSL into `rave_shaders.h` by
 **OpenGL.** The guest library, from `tools/gl/mkgllib.py`, has the fragment
 name `OpenGLLibrary`, so Apple's library must leave Extensions. Calls go
 through `NATIVE_OPENGL` to a dispatch table (`gl_functions.inc`, made from
-`tools/gl/functions.txt`). `gl_context.cpp` implements OpenGL 1.1, with
-vertices on the CPU and triangles through `rave_gpu`.
+`tools/gl/functions.txt`). The `gl_*.cpp` files implement OpenGL 1.1, with
+vertices on the CPU and triangles through `rave_gpu`: `gl_context.cpp`
+looks each call up in the tables the others give, one file per concern.
 
 - At each swap the picture is read back into the guest frame, limited to
   the port's visRgn and clipRgn. QuickDraw over GL, seamless masks and
@@ -862,7 +863,8 @@ about 90 swaps a second while drawing nothing:
   `GL_ARB_multitexture` (`GL_MAX_TEXTURE_UNITS_ARB` answers 1 for now).
 
 Drawing back end (2026-12-09): OpenGL 1.1 state in
-`SheepRazor/src/opengl/gl_context.cpp`, drawn through `rave_gpu.cpp`
+`SheepRazor/src/opengl/gl_context.cpp` (since 2026-12-21 the `gl_*.cpp`
+files there), drawn through `rave_gpu.cpp`
 (SDL's GPU API), so it shares the RAVE engine's device and read-back.
 
 - Vertices are transformed on the host CPU, clipped against w > 0 and
@@ -897,7 +899,7 @@ Drawing back end (2026-12-09): OpenGL 1.1 state in
   case reports its own name. `glPushAttrib` saves and restores
   everything regardless of its mask. There is no software fallback for
   hosts without a GPU device (Haiku).
-- `tools/gl/gltest` builds `opengl.cpp`, `gl_context.cpp` and
+- `tools/gl/gltest` builds `opengl.cpp`, the `gl_*.cpp` files and
   `rave_gpu.cpp` around a pretend guest (memory, a 640x480 screen, a
   CGrafPort and a GWorld). It calls `GLDispatch` with arguments in
   registers and on the stack as a PowerPC caller would, and checks 60
@@ -5006,6 +5008,22 @@ main to head: fib 3.52 to 0.85 s, dispatch 3.19 to 0.41 s, mandel 9.84 to
 2.22 s, crc 3.19 to 1.62 s. Checksums right in all four; no faults, no
 crashes. Not run on the merged head: the Quake III demo (no full-screen
 game while the owner is at the Mac), and Windows and Linux builds.
+
+### Clean code pass (2026-12-21)
+
+**opengl.** `gl_context.cpp` (3,941 lines, one 806-line switch) is now
+twelve files of at most 511 lines: calls are handlers in per-file tables
+(`gl_calls.h`), the state's types are `gl_state.h`, and primitive assembly
+(`gl_primitive.cpp`) and the matrices (`gl_math.h`) need neither a context
+nor a GPU. Only `gl_draw.cpp`, `gl_texture.cpp`, `gl_raster.cpp` and
+`gl_context.cpp` call `rave_gpu`. `opengl.cpp`'s agl calls are a table too.
+`tests/opengl/run.sh` also runs `test_math`, `test_primitive` and
+`test_state` (the whole state machine on a pretend GPU; `test_state dump`
+prints every draw, to compare two trees). `gltest bench` times the
+library's share of a frame. Immediate-mode calls keep their own switch
+ahead of the table: the table cost 2.5% there. One fault found and fixed:
+glArrayElement with a normal array turned GL_NORMALIZE off. Open: a list
+does not copy the data of glRasterPos*v.
 
 ## 4. Testing
 
