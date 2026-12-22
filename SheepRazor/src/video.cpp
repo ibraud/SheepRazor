@@ -228,10 +228,6 @@ bool video_new_display_size(int w, int h) { return false; }
 uint32 video_display_size_id(void) { return 0; }
 bool video_has_held_sizes(void) { return false; }
 bool video_mode_held(uint32 id) { return false; }
-#else
-extern uint32 video_display_size_id(void);
-extern bool video_has_held_sizes(void);
-extern bool video_mode_held(uint32 id);
 #endif
 
 static ExtraDisplay *extra_display(int index)
@@ -932,7 +928,6 @@ void VideoConnectInterrupt(void)
 		return;
 	connect_pending = false;
 	if (size_request_w) {
-		extern bool video_new_display_size(int w, int h);
 		uint32 old_id = VModes[cur_mode].viAppleID;
 		bool ok = video_new_display_size(size_request_w, size_request_h);
 		VideoLog("display now %dx%d: %s", size_request_w, size_request_h, ok ? "new mode offered" : "nothing to do");

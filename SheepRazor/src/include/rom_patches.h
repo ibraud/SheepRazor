@@ -2,6 +2,7 @@
  *  rom_patches.h - ROM patches
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -20,6 +21,8 @@
 
 #ifndef ROM_PATCHES_H
 #define ROM_PATCHES_H
+
+#include "sysdeps.h"
 
 // ROM types
 enum {

@@ -21,6 +21,8 @@
 #ifndef PSEUDO_KERNEL_H
 #define PSEUDO_KERNEL_H
 
+#include "sysdeps.h"
+
 /*
  *  Later NewWorld ROMs (the 9.1 to 9.2.2 "Mac OS ROM" files) carry a
  *  NanoKernel that the classic SheepShaver ROM patches cannot fix up. With

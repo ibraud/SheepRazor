@@ -288,9 +288,6 @@ static void *emul_func(void *arg);
 static void *nvram_func(void *arg);
 static void *tick_func(void *arg);
 #if EMULATED_PPC
-extern void emul_ppc(uint32 start);
-extern void init_emul_ppc(void);
-extern void exit_emul_ppc(void);
 extern int isa_test_run(void);
 sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
 #else

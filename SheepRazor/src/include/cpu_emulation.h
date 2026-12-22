@@ -22,6 +22,8 @@
 #ifndef CPU_EMULATION_H
 #define CPU_EMULATION_H
 
+#include "sysdeps.h"
+
 
 /*
  *  Memory system
@@ -117,6 +119,9 @@ struct M68kRegisters;
 extern void Execute68k(uint32, M68kRegisters *r);			// Execute 68k subroutine from EMUL_OP routine, must be ended with RTS
 extern void Execute68kTrap(uint16 trap, M68kRegisters *r);	// Execute 68k A-Trap from EMUL_OP routine
 #if EMULATED_PPC
+extern void init_emul_ppc(void);							// Make the emulated CPU
+extern void exit_emul_ppc(void);							// Dispose of it
+extern void emul_ppc(uint32 start);							// Run it from a guest address (does not return)
 extern void FlushCodeCache(uintptr start, uintptr end);		// Invalidate emulator caches
 extern void GetGuestRegisters(uint32 r[5]);					// pc, lr, ctr, r1, r2 (a sample, for testctl)
 #endif

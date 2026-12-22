@@ -106,9 +106,6 @@ static void enter_mon(void)
 #endif
 }
 
-// From main_*.cpp
-extern uintptr SignalStackBase();
-
 // From rsrc_patches.cpp
 extern "C" void check_load_invoc(uint32 type, int16 id, uint32 h);
 extern "C" void named_check_load_invoc(uint32 type, uint32 name, uint32 h);
@@ -3012,11 +3009,8 @@ void HandleInterrupt(powerpc_registers *r)
 #ifdef ENABLE_SEAMLESS
 	// A request from the redraw thread to present, between two guest
 	// ticks. Nothing for the guest in that.
-	{
-		extern bool VideoHostPresentPending(void);
-		if (VideoHostPresentPending() && InterruptFlags == 0)
-			return;
-	}
+	if (VideoHostPresentPending() && InterruptFlags == 0)
+		return;
 #endif
 
 	// The NewWorld pseudo-kernel delivers its own interrupts

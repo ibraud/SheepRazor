@@ -67,38 +67,26 @@ host-api SheepRazor/src/seamless/testctl.cpp -> <ws2tcpip.h>
 
 reason: macOS, with --headers: this tree's rule, from upstream, is that every source file includes sysdeps.h first, and these headers use its types (uint32 and the like) without including it; to fix one, include sysdeps.h in it
 header-alone SheepRazor/src/CrossPlatform/vm_alloc.h
-header-alone SheepRazor/src/MacOSX/macos_util_macosx.h
 header-alone SheepRazor/src/Unix/rpc.h
 header-alone SheepRazor/src/Unix/sigregs.h
 header-alone SheepRazor/src/include/adb.h
 header-alone SheepRazor/src/include/audio.h
-header-alone SheepRazor/src/include/audio_defs.h
 header-alone SheepRazor/src/include/bincue.h
 header-alone SheepRazor/src/include/cdrom.h
 header-alone SheepRazor/src/include/clip.h
-header-alone SheepRazor/src/include/cpu_emulation.h
 header-alone SheepRazor/src/include/disk.h
 header-alone SheepRazor/src/include/ether_defs.h
 header-alone SheepRazor/src/include/extfs.h
-header-alone SheepRazor/src/include/extfs_defs.h
-header-alone SheepRazor/src/include/macos_util.h
-header-alone SheepRazor/src/include/main.h
 header-alone SheepRazor/src/include/opengl.h
 header-alone SheepRazor/src/include/pict.h
 header-alone SheepRazor/src/include/prefs.h
-header-alone SheepRazor/src/include/pseudo_kernel.h
 header-alone SheepRazor/src/include/rave.h
-header-alone SheepRazor/src/include/rom_patches.h
 header-alone SheepRazor/src/include/rsrc_patches.h
 header-alone SheepRazor/src/include/scsi.h
-header-alone SheepRazor/src/include/seamless_host.h
 header-alone SheepRazor/src/include/serial.h
 header-alone SheepRazor/src/include/sony.h
 header-alone SheepRazor/src/include/sys.h
-header-alone SheepRazor/src/include/thunks.h
 header-alone SheepRazor/src/include/timer.h
-header-alone SheepRazor/src/include/video.h
-header-alone SheepRazor/src/include/video_defs.h
 header-alone SheepRazor/src/include/xpram.h
 header-alone SheepRazor/src/kpx_cpu/include/basic-blockinfo.hpp
 header-alone SheepRazor/src/kpx_cpu/include/nvmemfun.hpp
@@ -116,7 +104,6 @@ header-alone SheepRazor/src/kpx_cpu/src/mathlib/mathlib.hpp
 
 reason: macOS, with --headers: these do not compile even after sysdeps.h. emul_op.h needs main.h (M68kRegisters), ether.h cpu_emulation.h, video_blit.h video.h; ppc-operands.hpp needs ppc-cpu.hpp, and ppc-execute.hpp both
 header-broken SheepRazor/src/CrossPlatform/video_blit.h
-header-broken SheepRazor/src/include/emul_op.h
 header-broken SheepRazor/src/include/ether.h
 header-broken SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-execute.hpp
 header-broken SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-operands.hpp

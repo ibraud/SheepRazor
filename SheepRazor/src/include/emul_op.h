@@ -22,6 +22,10 @@
 #ifndef EMUL_OP_H
 #define EMUL_OP_H
 
+#include "sysdeps.h"
+
+struct M68kRegisters;		// main.h
+
 // PowerPC opcodes
 const uint32 POWERPC_NOP = 0x60000000;
 const uint32 POWERPC_ILLEGAL = 0x00000000;

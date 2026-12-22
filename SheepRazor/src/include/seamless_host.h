@@ -13,6 +13,8 @@
 #ifndef SEAMLESS_HOST_H
 #define SEAMLESS_HOST_H
 
+#include "sysdeps.h"
+
 struct SDL_Window;
 
 namespace seamless {
