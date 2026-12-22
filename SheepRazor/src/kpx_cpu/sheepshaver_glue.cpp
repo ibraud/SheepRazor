@@ -334,6 +334,16 @@ void sheepshaver_cpu::execute_sheep(uint32 opcode)
 
 // Compile one instruction
 #if PPC_ENABLE_JIT
+// The QuickDraw hooks return bool, and compiled code takes the whole
+// register the result comes in: called as they are, through a cast to a
+// function that returns uint32, they left what the compiler had above the
+// low byte in r3, and QuickDraw took a refused operation for an accepted
+// one. (x86-64 GCC returns bool in al only.)
+static uint32 nqd_sync_hook_r3(uint32 p) { return NQD_sync_hook(p); }
+static uint32 nqd_bitblt_hook_r3(uint32 p) { return NQD_bitblt_hook(p); }
+static uint32 nqd_fillrect_hook_r3(uint32 p) { return NQD_fillrect_hook(p); }
+static uint32 nqd_unknown_hook_r3(uint32 p) { return NQD_unknown_hook(p); }
+
 int sheepshaver_cpu::compile1(codegen_context_t & cg_context)
 {
 	const instr_info_t *ii = cg_context.instr_info;
@@ -419,25 +429,25 @@ int sheepshaver_cpu::compile1(codegen_context_t & cg_context)
 			break;
 		case NATIVE_NQD_SYNC_HOOK:
 			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_sync_hook);
+			dg.gen_invoke_T0_ret_T0(nqd_sync_hook_r3);
 			dg.gen_store_T0_GPR(3);
 			status = COMPILE_CODE_OK;
 			break;
 		case NATIVE_NQD_BITBLT_HOOK:
 			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_bitblt_hook);
+			dg.gen_invoke_T0_ret_T0(nqd_bitblt_hook_r3);
 			dg.gen_store_T0_GPR(3);
 			status = COMPILE_CODE_OK;
 			break;
 		case NATIVE_NQD_FILLRECT_HOOK:
 			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_fillrect_hook);
+			dg.gen_invoke_T0_ret_T0(nqd_fillrect_hook_r3);
 			dg.gen_store_T0_GPR(3);
 			status = COMPILE_CODE_OK;
 			break;
 		case NATIVE_NQD_UNKNOWN_HOOK:
 			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_unknown_hook);
+			dg.gen_invoke_T0_ret_T0(nqd_unknown_hook_r3);
 			dg.gen_store_T0_GPR(3);
 			status = COMPILE_CODE_OK;
 			break;
