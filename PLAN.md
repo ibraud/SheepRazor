@@ -434,6 +434,22 @@ On main at 83c63796. Dates are those of the merge or commit.
   the frame, seamless windows and pointer go through what a ramp changes
   from the one Mac OS sets at start-up. `gamma false` turns it off.
 
+### Clean code pass (2026-12-21)
+
+**Seamless and the test channel.** No behaviour changed. `seamless.cpp`
+(1,674 lines) is now five files: the window tree read through a
+`GuestMemory` interface (`seamless_guest.cpp`), the guest hooks
+(`seamless_hooks.cpp`), what needs neither guest nor host
+(`seamless_pure.cpp`: regions, the base mask, the pixels a host window
+keeps, stacking), and the glue. `HostFrame` and `Update` are named steps;
+the test channel is a command table (`testctl_commands.cpp`) apart from
+its socket. No function is over 80 lines (7 were; the longest was 467).
+`tests/seamless/run.sh` runs 6 test programs where it ran 1. What
+seamless mode and the test channel ask of the video code is declared in
+`seamless_platform.h` and `testctl_host.h`. `hostcheck.py` cannot pass
+on a VM started with `SEAMLESS_DEBUG=space`: its host windows are held
+back.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
