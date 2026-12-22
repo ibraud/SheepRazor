@@ -658,7 +658,10 @@ static void test_gouraud()
 			if (snap) {
 				x = floorf(x * 2) / 2; y = floorf(y * 2) / 2;
 			}
-			v.push_back(vert(x, y, rnd(), rnd_color() | 0xff000000));
+			// One call a statement: the order of calls within an argument
+			// list is the compiler's choice, and GCC's on x86-64 is not clang's
+			const float z = rnd();
+			v.push_back(vert(x, y, z, rnd_color() | 0xff000000));
 		}
 		draw_verts(dc, Mode_Tri, v);
 	});
@@ -667,8 +670,10 @@ static void test_gouraud()
 		set_int(dc, T_Blend, 1);
 		set_int(dc, T_ZFunction, 7);
 		std::vector<V> v;
-		for (int i = 0; i < 600; i++)
-			v.push_back(vert(rnd() * 150 - 10, rnd() * 120 - 10, rnd(), rnd_color()));
+		for (int i = 0; i < 600; i++) {
+			const float x = rnd() * 150 - 10, y = rnd() * 120 - 10, z = rnd();
+			v.push_back(vert(x, y, z, rnd_color()));
+		}
 		draw_verts(dc, Mode_Tri, v);
 	});
 }

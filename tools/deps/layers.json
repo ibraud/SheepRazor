@@ -4,7 +4,7 @@
   "roots": ["SheepRazor/src"],
   "extensions": [".c", ".cpp", ".h", ".hpp", ".inc", ".m", ".mm"],
 
-  "skip_note": "Vendored and generated files, ports that are not built, and separate drivers.",
+  "skip_note": "Vendored and generated files (those a build leaves in Unix/ and Windows/ too), ports that are not built, and separate drivers.",
   "skip": [
     "SheepRazor/src/slirp/**",
     "SheepRazor/src/BeOS/**",
@@ -38,6 +38,11 @@
     "SheepRazor/src/Unix/obj/**",
     "SheepRazor/src/Unix/config.h",
     "SheepRazor/src/Windows/config.h",
+    "SheepRazor/src/Unix/ppc-execute-impl.cpp",
+    "SheepRazor/src/Unix/*-dyngen-ops.hpp",
+    "SheepRazor/src/Unix/g_resource.cpp",
+    "SheepRazor/src/Windows/ppc-execute-impl.cpp",
+    "SheepRazor/src/Windows/*-dyngen-ops.hpp",
     "SheepRazor/src/Windows/obj/**",
     "SheepRazor/src/Windows/cygwin_precompiled_dyngen/**",
     "SheepRazor/src/Windows/b2ether/**"
