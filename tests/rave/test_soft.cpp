@@ -46,8 +46,8 @@ static Vertex vert(float x, float y, float z, uint32 argb, float u = 0, float v 
 // A rectangle as two triangles; u and v run 0 to 'repeat' across it
 static void quad(Renderer &r, const State &s, float x0, float y0, float x1, float y1, float z, uint32 argb, float repeat = 1)
 {
-	r.Triangle(s, vert(x0, y0, z, argb, 0, 0), vert(x1, y0, z, argb, repeat, 0), vert(x1, y1, z, argb, repeat, repeat));
-	r.Triangle(s, vert(x0, y0, z, argb, 0, 0), vert(x1, y1, z, argb, repeat, repeat), vert(x0, y1, z, argb, 0, repeat));
+	r.Triangle(s, vert(x0, y0, z, argb, 0, 0), vert(x1, y0, z, argb, repeat, 0), vert(x1, y1, z, argb, repeat, repeat), true);
+	r.Triangle(s, vert(x0, y0, z, argb, 0, 0), vert(x1, y1, z, argb, repeat, repeat), vert(x0, y1, z, argb, 0, repeat), true);
 }
 
 struct Canvas {
@@ -96,8 +96,8 @@ static void test_coverage()
 	Canvas e;
 	quad(*e.r, plain(), -20, -20, 40, 40, 0.5f, 0xff123456);
 	e.expect("a rectangle larger than the picture", 0, 0, W, H, 0xff123456);
-	e.r->Triangle(plain(), vert(2, 2, 0.1f, 0xffffffff), vert(6, 6, 0.1f, 0xffffffff), vert(4, 4, 0.1f, 0xffffffff));
-	e.r->Triangle(plain(), vert(-9, 1, 0.1f, 0xffffffff), vert(-1, 1, 0.1f, 0xffffffff), vert(-5, 7, 0.1f, 0xffffffff));
+	e.r->Triangle(plain(), vert(2, 2, 0.1f, 0xffffffff), vert(6, 6, 0.1f, 0xffffffff), vert(4, 4, 0.1f, 0xffffffff), true);
+	e.r->Triangle(plain(), vert(-9, 1, 0.1f, 0xffffffff), vert(-1, 1, 0.1f, 0xffffffff), vert(-5, 7, 0.1f, 0xffffffff), true);
 	e.expect("no area, and all outside", 0, 0, W, H, 0xff123456);
 }
 
@@ -132,10 +132,10 @@ static void test_depth()
 	s.persp_z = true;
 	Vertex v[3] = { vert(0, 0, 0.9f, 0xffff0000), vert(16, 0, 0.9f, 0xffff0000), vert(0, 16, 0.9f, 0xffff0000) };
 	v[0].inv_w = v[1].inv_w = v[2].inv_w = 0.5f;
-	p.r->Triangle(s, v[0], v[1], v[2]);
+	p.r->Triangle(s, v[0], v[1], v[2], true);
 	v[0].inv_w = v[1].inv_w = v[2].inv_w = 0.25f;
 	v[0].z = v[1].z = v[2].z = 0.1f;
-	p.r->Triangle(s, v[0], v[1], v[2]);
+	p.r->Triangle(s, v[0], v[1], v[2], true);
 	p.expect("depth from 1/w", 0, 0, 8, 8, 0xffff0000);
 }
 
@@ -197,7 +197,7 @@ static void test_texture()
 		v[i].kr = 0.5f; v[i].kg = 1; v[i].kb = 1;
 		v[i].sr = 0; v[i].sg = 0; v[i].sb = 0.25f;
 	}
-	m.r->Triangle(s, v[0], v[1], v[2]);
+	m.r->Triangle(s, v[0], v[1], v[2], true);
 	m.expect("modulate and highlight", 0, 0, 8, 8, 0xff800040);
 }
 
@@ -224,11 +224,11 @@ static void test_blending()
 	s.alpha_func = CMP_GE;
 	s.alpha_ref = 0.5f;
 	Vertex v[3] = { vert(0, 0, 0.5f, 0x00ffffff), vert(16, 0, 0.5f, 0xffffffff), vert(0, 16, 0.5f, 0x00ffffff) };
-	a.r->Triangle(s, v[0], v[1], v[2]);
+	a.r->Triangle(s, v[0], v[1], v[2], true);
 	// Alpha rises with x; the centre of pixel 7 is the first at a half or more... 7.5 / 16 < 0.5: none pass
 	a.expect("alpha test: below the reference everywhere", 0, 0, 0, 0, 0);
 	v[1].x = 8;
-	a.r->Triangle(s, v[0], v[1], v[2]);
+	a.r->Triangle(s, v[0], v[1], v[2], true);
 	for (int x = 0; x < W; x++)
 		check((a.pixels[x] != 0xff000000) == (x >= 4), "alpha test: the pixels at a half or more", x, 0, a.pixels[x]);
 

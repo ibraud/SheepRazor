@@ -27,12 +27,14 @@ public:
 	GpuRenderer(void *target, uint32 *pixels) : target(target), pixels(pixels) {}
 	~GpuRenderer() { rave_gpu::TargetDelete(target); }
 
-	void Triangle(const State &state, const Vertex &v0, const Vertex &v1, const Vertex &v2)
+	void Triangle(const State &state, const Vertex &v0, const Vertex &v1, const Vertex &v2, bool has_w)
 	{
 		State s = state;
 		if (s.texture)
 			s.texture = ((const Picture *)s.texture)->gpu;
-		const Vertex v[3] = { v0, v1, v2 };
+		Vertex v[3] = { v0, v1, v2 };
+		if (!has_w)
+			v[0].inv_w = v[1].inv_w = v[2].inv_w = 1.0f;
 		rave_gpu::Draw(target, s, v, 3);
 	}
 

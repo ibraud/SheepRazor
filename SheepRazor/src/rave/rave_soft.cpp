@@ -188,7 +188,7 @@ public:
 	SoftRenderer(int w, int h, uint32 *pixels, const uint8 *clip)
 		: w(w), h(h), color(pixels), clip(clip), depth(w * h, INFINITY) {}
 
-	void Triangle(const State &state, const Vertex &v0, const Vertex &v1, const Vertex &v2);
+	void Triangle(const State &state, const Vertex &v0, const Vertex &v1, const Vertex &v2, bool has_w);
 	void Bitmap(const Picture &picture, int x, int y);
 	void ClearColor(const float *argb);
 	void ClearDepth() { depth.assign(depth.size(), INFINITY); }
@@ -297,7 +297,9 @@ struct Shading {
 	}
 };
 
-void SoftRenderer::Triangle(const State &state, const Vertex &v0, const Vertex &v1in, const Vertex &v2in)
+// has_w is not looked at: without it there is neither a texture nor depth
+// from 1/w, and nothing else reads inv_w
+void SoftRenderer::Triangle(const State &state, const Vertex &v0, const Vertex &v1in, const Vertex &v2in, bool)
 {
 	Edges e;
 	if (!e.set(v0, v1in, v2in, w, h))

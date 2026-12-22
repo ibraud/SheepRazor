@@ -46,7 +46,10 @@ public:
 
 	// One triangle, in pixels of the picture. state.texture is a const
 	// Picture *, or NULL; of the state, only what RAVE sets is looked at.
-	virtual void Triangle(const State &state, const Vertex &v0, const Vertex &v1, const Vertex &v2) = 0;
+	// Without has_w the corners' inv_w holds nothing and counts as 1: the
+	// guest need not set it for triangles that have neither a texture nor
+	// depth from 1/w.
+	virtual void Triangle(const State &state, const Vertex &v0, const Vertex &v1, const Vertex &v2, bool has_w) = 0;
 
 	// A picture's pixels whose alpha is a half or more, its top left at
 	// (x, y), whatever the depth there

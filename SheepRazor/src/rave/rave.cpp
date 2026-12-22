@@ -357,14 +357,7 @@ void draw_triangle(Context *c, const Vertex &v0, const Vertex &v1, const Vertex 
 {
 	c->triangles++;
 	const rave::State s = draw_state(c, textured);
-	if (textured || s.persp_z) {
-		c->renderer->Triangle(s, v0, v1, v2);
-		return;
-	}
-	// The guest need not have set 1/w
-	Vertex v[3] = { v0, v1, v2 };
-	v[0].inv_w = v[1].inv_w = v[2].inv_w = 1.0f;
-	c->renderer->Triangle(s, v[0], v[1], v[2]);
+	c->renderer->Triangle(s, v0, v1, v2, textured || s.persp_z);
 }
 
 void draw_line(Context *c, const Vertex &v0, const Vertex &v1, bool textured)
