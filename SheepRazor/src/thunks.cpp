@@ -271,8 +271,23 @@ struct native_op_t {
 };
 static native_op_t native_op[NATIVE_OP_MAX];
 
+// The routines of the guest-facing services, by selector (thunks.h)
+static NativeServiceProc native_service[NATIVE_OP_MAX];
+
+void NativeServiceRegister(int selector, NativeServiceProc proc)
+{
+	assert(selector >= 0 && selector < NATIVE_OP_MAX);
+	native_service[selector] = proc;
+}
+
+NativeServiceProc NativeServiceEntry(int selector)
+{
+	return native_service[selector];
+}
+
 bool ThunksInit(void)
 {
+	NativeServicesRegister();
 #if EMULATED_PPC
 	for (int i = 0; i < NATIVE_OP_MAX; i++) {
 		uintptr base = SheepMem::Reserve(16);

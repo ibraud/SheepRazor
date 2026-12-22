@@ -100,6 +100,26 @@ extern uint32 NativeTVECT(int selector);
 // Return the native function address
 extern uint32 NativeFunction(int selector);
 
+/*
+ *  The entries of the guest-facing services (RAVE, OpenGL, game
+ *  controllers). A service registers the routine that takes its native op,
+ *  so that the CPU glue calls it without knowing the service. The routine
+ *  gets the calling code's registers, gpr[0..31] and fpr[0..31]: r3 to r10
+ *  and f1 to f13 hold the arguments, r1 the stack, r2 the TOC and r12 what
+ *  the service's stub put there. It leaves its results in r3 and f1.
+ */
+
+typedef void (*NativeServiceProc)(uint32 *gpr, double *fpr);
+
+// Register the routine for a NATIVE_ selector
+extern void NativeServiceRegister(int selector, NativeServiceProc proc);
+
+// The routine registered for a selector, or NULL
+extern NativeServiceProc NativeServiceEntry(int selector);
+
+// Register every service's routine (native_services.cpp); ThunksInit() calls it
+extern void NativeServicesRegister(void);
+
 // Return the routine descriptor address of the native function
 extern uint32 NativeRoutineDescriptor(int selector);
 
