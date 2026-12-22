@@ -1,0 +1,6 @@
+6 main         -> service(1) interfaces(1) types(2)
+2 interfaces   -> types(1)
+3 core         -> ^host-one(1) ^service(1) interfaces(1) types(2)
+4 service      -> interfaces(1) types(2)
+5 host-one     -> interfaces(1) types(1)
+5 host-two     -> interfaces(1) types(1)

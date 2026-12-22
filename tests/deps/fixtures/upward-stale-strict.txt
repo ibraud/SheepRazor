@@ -1,0 +1,13 @@
+deps: 13 files in 7 modules, 19 includes between them
+  kind            found  known    new
+  unmapped            1      1      0
+  upward              2      2      0
+  include-cpp         1      1      0
+  file-cycle          0      0      0
+  module-cycle        0      0      0
+  host-api            1      1      0
+  extern              1      1      0
+  local-decl          1      1      0
+allow entries that allow nothing any more (1); remove them:
+  upward src/core/core.cpp -> src/include/gone.h
+deps: FAIL, allow entries to remove: 1 (--strict)

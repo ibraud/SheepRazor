@@ -1,0 +1,10 @@
+# Part of SheepRazor. Every violation of this tree, as an allow file.
+reason: the test tree's own faults
+unmapped src/stray.cpp
+upward src/core/core.cpp -> src/service/service.h
+upward src/core/core.cpp -> src/host_one/show_one.h
+include-cpp src/core/core.cpp -> src/core/tables.cpp
+host-api src/core/core.cpp -> <SDL3/SDL.h>
+extern service_calls service -> core
+local-decl ServicePoke src/core/core.cpp -> service
+upward src/core/core.cpp -> src/include/gone.h

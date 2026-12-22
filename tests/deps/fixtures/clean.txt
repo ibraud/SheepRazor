@@ -1,0 +1,11 @@
+deps: 10 files in 7 modules, 16 includes between them
+  kind            found  known    new
+  unmapped            0      0      0
+  upward              0      0      0
+  include-cpp         0      0      0
+  file-cycle          0      0      0
+  module-cycle        0      0      0
+  host-api            0      0      0
+  extern              0      0      0
+  local-decl          0      0      0
+deps: ok

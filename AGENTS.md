@@ -770,6 +770,50 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
 - In a debugger, take the backtraces (`bt all`) and detach at once. Do not
   leave the emulator stopped.
 
+## Dependencies
+
+Includes point one way: down the layers, from what changes often to what
+does not. `tools/deps/layers.json` puts every source file in a module and
+every module in a layer, bottom first:
+
+1. types and constants (`*_defs.h`, `sysdeps.h`);
+2. interfaces the core owns (`video.h`, `thunks.h` and the other headers
+   in `include/`);
+3. the core (the CPU, the glue, the ROM patches, the devices);
+4. guest-facing services (RAVE, OpenGL, seamless mode, gamepad, the
+   pseudo-kernel, gfxaccel, testctl);
+5. host back ends (SDL, Unix, macOS, Windows, and the GPU and window
+   halves of the services);
+6. main.
+
+- `python3 -I tools/deps/depcheck.py`: exit 0 when the tree has no
+  violation other than those in `tools/deps/allow.txt` and `externs.txt`.
+  It needs Python 3 only, and takes a second. Each new violation prints
+  as a `NEW` line with its kind:
+  - `upward`: a file includes a file of a higher layer;
+  - `include-cpp`: a file includes an implementation file;
+  - `file-cycle`, `module-cycle`: a ring of includes;
+  - `host-api`: an SDL, Win32 or Mach header below layer 5;
+  - `extern`: a global of one module used in another, and `local-decl`: a
+    function of another module declared in the .cpp that calls it (both
+    found with regular expressions, so approximate);
+  - `unmapped`: a source file that no module in `layers.json` takes. Add
+    every new source file there.
+- `--headers` also compiles each header alone, with the flags of the Xcode
+  build (macOS, with SDL 3 installed): `header-alone` compiles only after
+  `sysdeps.h`, `header-broken` not even then.
+- `--list modules` prints the numbers per module, `--list arrows` the
+  module graph, `--list violations` every violation with its place. The
+  comment at the top of `depcheck.py` gives the rest.
+- Fix a new violation, do not allow it: turn the include round with an
+  interface in a lower layer that the higher one implements or registers
+  with. An entry in `allow.txt` needs a reason. When a violation is fixed,
+  the check names its entry; remove it (`--strict` fails until you do).
+- `tools/deps/REPORT.md` holds the numbers at version 0.3.1 and, for the
+  worst violations, the smallest change that removes each.
+- `tests/deps/run.sh` tests the checker on small trees, then runs it on
+  this one. Run it after adding, moving or renaming a source file.
+
 ## Filing a trouble report
 
 For people outside the project. Open an issue where you got the source.

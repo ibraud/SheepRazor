@@ -434,6 +434,16 @@ On main at 83c63796. Dates are those of the merge or commit.
   the frame, seamless windows and pointer go through what a ramp changes
   from the one Mac OS sets at start-up. `gamma false` turns it off.
 
+### Clean code pass (2026-12-21)
+
+**deps.** `tools/deps/depcheck.py` checks the include graph against six
+layers (`tools/deps/layers.json`; AGENTS.md, "Dependencies") and fails on a
+violation that `tools/deps/allow.txt` does not list. At 0.3.1: 28 upward
+includes (15 in the core, 7 of them to the pseudo-kernel), one ring of 14
+modules, 18 upward calls hidden in local declarations.
+`tools/deps/REPORT.md` has the numbers per module and the change that
+would remove each of the worst; `tests/deps/run.sh` tests the checker.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
