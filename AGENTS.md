@@ -459,6 +459,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   the JIT on. Run it on 64-bit Windows after a change to the FPSCR
   handling or the deny list: there the JIT calls the interpreter for FP
   arithmetic.
+- `tests/fenv/host_fenv_test.cpp` (the build command is at its top) is
+  for 64-bit Windows, where the FPSCR code reads and writes the host's
+  FP flags and rounding mode itself (`host_fetestexcept` and its kin in
+  `ieeefp.hpp`) instead of through MinGW's slow fenv functions: it checks
+  that both give the same. Run it there after a change to them.
 - Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
   and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
 - Hosts. The baseline is recorded on macOS on Apple silicon.
