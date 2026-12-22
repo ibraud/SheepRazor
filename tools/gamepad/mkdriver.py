@@ -26,9 +26,9 @@ writes into OUTDIR (default: here)
 Both hold only stubs: each puts its layout and number in r12 and jumps to
 the address the emulator keeps at XLM_GAMEPAD_ENTRY. The driver itself is
 SheepRazor/src/gamepad/gamepad.cpp. The numbers and the data layout come
-from SheepRazor/src/include/gamepad.h, read here; the import lists here are
+from SheepRazor/src/include/gamepad_stub.h, read here; the import lists here are
 checked against its ISP_ list and against gamepad.cpp's P_ list. The
-emulator refuses stubs of another layout (gamepad.h says how). Without the
+emulator refuses stubs of another layout (gamepad_stub.h says how). Without the
 emulator's entry (the "gamepad" pref off) the driver fails to load and the
 probe quits at once.
 
@@ -81,7 +81,7 @@ def enum_with(enums, name):
     return next(e for e in enums if any(n == name for n, _ in e))
 
 
-HEADER_ENUMS, H = c_enums(read_source("include", "gamepad.h"))
+HEADER_ENUMS, H = c_enums(read_source("include", "gamepad_stub.h"))
 XLM_GAMEPAD_ENTRY = int(re.search(r"#define\s+XLM_GAMEPAD_ENTRY\s+(\w+)",
                                   read_source("include", "xlowmem.h")).group(1), 0)
 STUB_MAGIC = H["GAMEPAD_STUB_MAGIC"]
@@ -157,12 +157,12 @@ PROBE_DATA_SIZE = H["GAMEPAD_PROBE_DATA_SIZE"]
 
 
 def check_imports():
-    """The import lists here against gamepad.h's ISP_ list and gamepad.cpp's P_ list"""
+    """The import lists here against gamepad_stub.h's ISP_ list and gamepad.cpp's P_ list"""
     driver = [s for _, names in DRIVER_IMPORTS for s in names]
     isp = [n for n, _ in enum_with(HEADER_ENUMS, "ISP_DEVICE_NEW")]
     assert len(driver) == len(isp) == H["GAMEPAD_IMPORT_COUNT"], "the driver's imports"
     for s, n in zip(driver, isp):
-        assert same_name(s, n), "driver import %s is %s in gamepad.h" % (s.decode(), n)
+        assert same_name(s, n), "driver import %s is %s in gamepad_stub.h" % (s.decode(), n)
     probe = [s for _, names in PROBE_IMPORTS for s in names]
     assert PROBE_LIST[-1] == "P_IMPORT_COUNT"
     assert len(probe) == len(PROBE_LIST) - 1 == PROBE_IMPORT_COUNT, "the probe's imports"
@@ -377,7 +377,7 @@ if __name__ == "__main__":
     fp = fingerprint([drv, prb])
     if LAYOUT_FINGERPRINTS.get(STUB_LAYOUT) != fp:
         sys.exit("mkdriver.py: the stubs of layout %d have fingerprint %s, not %s. If they changed, give "
-                 "GAMEPAD_STUB_LAYOUT in gamepad.h a new number and record this fingerprint for it in "
+                 "GAMEPAD_STUB_LAYOUT in gamepad_stub.h a new number and record this fingerprint for it in "
                  "LAYOUT_FINGERPRINTS." % (STUB_LAYOUT, fp, LAYOUT_FINGERPRINTS.get(STUB_LAYOUT)))
     files = [
         ("SheepRazor Gamepad", b"shlb", b"insp", drv,

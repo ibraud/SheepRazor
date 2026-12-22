@@ -45,6 +45,11 @@
 #include "gamepad.h"
 #include "gamepad_twin.h"
 
+// Calls guest code with eight arguments (sheepshaver_glue.cpp); the others
+// are declared in sysdeps.h
+extern uint32 call_macos8(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 arg4,
+	uint32 arg5, uint32 arg6, uint32 arg7, uint32 arg8);
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
