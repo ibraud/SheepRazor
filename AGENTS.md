@@ -726,9 +726,11 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   waiting. It also checks the wait table;
   `check ok` should end every line, and a `PK-CHECK` line names a task
   that waits on an object that has something for it.
-- `tests/newworld/run.sh` tests the waits and wakes without a ROM: the
-  wait table and the emulation thread's sleep alone, then the MP calls
-  inside the emulator (`SS_PK_TEST=1`; `--bin PATH` names the emulator).
+- `tests/newworld/run.sh` tests the pseudo-kernel and the sound hardware
+  without a ROM: the wait table and the emulation thread's sleep alone,
+  the MP services on a clock of the test's own, the DBDMA channel and
+  codec registers on command lists, then the MP calls inside the
+  emulator (`SS_PK_TEST=1`; `--bin PATH` names the emulator).
 
 ### QuickDraw acceleration
 

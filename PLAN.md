@@ -434,6 +434,18 @@ On main at 83c63796. Dates are those of the merge or commit.
   the frame, seamless windows and pointer go through what a ramp changes
   from the one Mac OS sets at start-up. `gamma false` turns it off.
 
+### Clean code pass (2026-12-21)
+
+**newworld.** `pseudo_kernel.cpp` is split by concern (`pk_rom`, `pk_map`,
+`pk_records`, `pk_mp`, `pk_mp_calls`, `pk_selftest`, `pk_log`); the MP
+services are a class (`pk_mp.h`) that reaches the machine only through
+`PkHost`, with one handler per service in a table. The sound hardware's
+DBDMA channel and codec registers are classes too (`dbdma_channel.h`);
+`awacs_dbdma.cpp` keeps the thread, the interrupt and SDL. Both are
+tested without an emulator (`tests/newworld/run.sh`). Left: core files
+still call `Pk*` and `Awacs*` directly, and `gKernelData2` and
+`vm_bulk_also` have no header.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
