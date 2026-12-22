@@ -22,6 +22,17 @@ fi
 echo "== freed memory kept"
 $CXX -std=c++14 -g -O1 -Wall -DKEEP_FREED $inc -o "$out-keep" $src
 "$out-keep"
+echo "== warnings kept when the process dies"
+"$out-keep" warn > "$out-warn.txt" 2>&1
+for w in "WARNING: InsTime(00001000): Task re-inserted" \
+	"WARNING: RmvTime(00001040): Descriptor not found" \
+	"FATAL: PrimeTime(00001040): Descriptor not found"; do
+	if ! grep -qxF "$w" "$out-warn.txt"; then
+		echo "FAIL: lost \"$w\""
+		exit 1
+	fi
+done
+echo "all passed"
 echo "== the host's clock and timer thread"
 case "$(uname -s)" in
 	MINGW*|MSYS*|CYGWIN*) host=../../BasiliskII/src/Windows/timer_windows.cpp; libs=-static ;;

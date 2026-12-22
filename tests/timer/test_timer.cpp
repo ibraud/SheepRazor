@@ -495,8 +495,23 @@ static void test_remove_twice()
 	expect(tick(2000), "A", "first pass");
 }
 
-int main()
+// The three warnings, then the end of the process with nothing flushed, as
+// when a signal kills the emulator. run.sh sends the output to a file and
+// looks for the warnings there.
+static void warn_and_die()
 {
+	reset("warnings");
+	ins(A);
+	InsTime(task(A), TRAP_INSTIME);
+	RmvTime(task(B));
+	PrimeTime(task(B), 1);
+	_Exit(0);
+}
+
+int main(int argc, char **argv)
+{
+	if (argc > 1 && !strcmp(argv[1], "warn"))
+		warn_and_die();
 	setvbuf(stdout, NULL, _IONBF, 0);
 	test_basic();
 	test_remove_self();
