@@ -165,7 +165,14 @@ path gives error 0xc000007b at start); a native MSYS2 MINGW32 build needs
 A 64-bit build cross-builds the same way with `x86_64-w64-mingw32` in place
 of `i686-w64-mingw32`. It has the dyngen JIT (see Diagnosis, JIT). Beside it go the package's
 64-bit `SDL3.dll` and the toolchain's `libgcc_s_seh-1.dll` and
-`libwinpthread-1.dll`.
+`libwinpthread-1.dll`. `tools/windows/build-win64.sh SDL3_PKG BUILD_DIR`
+does all of it in a copy of the tree and puts the three DLLs beside the
+executable.
+
+Its guest memory is one block below 2 GB (`MEM_BULK`), with the kernel
+pages and the NewWorld areas mapped past its end at the block's start plus
+their guest addresses. `tests/vmalloc/run.sh` checks the record of which
+parts of the block are given out (`vm_bulk.h`); it runs on any host.
 
 Do not add members in front of existing ones in `powerpc_cpu` or
 `powerpc_block_info`. The Windows build uses precompiled dyngen templates
