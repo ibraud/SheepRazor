@@ -406,6 +406,12 @@ static inline void spin_unlock(spinlock_t *lock)
 #ifdef HAVE_TEST_AND_SET_BUILTIN
 	__sync_lock_release(lock);
 #else
+	// The stores made under the lock come first. Without this barrier the
+	// compiler may write the 0 before them: GCC 16 did on x86-64, in
+	// powerpc_cpu::check_spcflags and in the JIT's op_spcflags_clear, and
+	// a flag another thread set or this one cleared in between was lost
+	// (as in Windows/sysdeps.h).
+	__asm__ __volatile__("" : : : "memory");
 	*lock = 0;
 #endif
 }
