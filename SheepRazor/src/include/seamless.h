@@ -13,6 +13,16 @@
 #ifndef SEAMLESS_H
 #define SEAMLESS_H
 
+// The integer types: the emulator's, or the same from <stdint.h> where the
+// pure part is built by itself (tests/seamless)
+#ifdef SEAMLESS_NO_GUEST
+#include <stdint.h>
+typedef uint8_t uint8; typedef int16_t int16; typedef uint16_t uint16;
+typedef uint32_t uint32; typedef uint64_t uint64;
+#else
+#include "sysdeps.h"
+#endif
+
 #include <stddef.h>
 #include <string>
 #include <vector>

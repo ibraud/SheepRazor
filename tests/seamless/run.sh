@@ -4,7 +4,8 @@
 set -e
 cd "$(dirname "$0")"
 out="${TMPDIR:-/tmp}/seamless_test_region"
-c++ -std=c++11 -O1 -Wall -I../../SheepRazor/src/include -o "$out" test_region.cpp
+src=../../SheepRazor/src/seamless
+c++ -std=c++11 -O1 -Wall -DSEAMLESS_NO_GUEST -I../../SheepRazor/src/include -o "$out" test_region.cpp $src/seamless_pure.cpp
 echo "== stacking rule, text conversion, desktop mode for full-screen programs"
 "$out" --pure
 echo "== the depth Icon Services draws at, on displays of different depths"
