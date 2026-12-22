@@ -22,3 +22,5 @@ c++ -std=c++11 -O2 -Wall -I$inc -o "${out}_gamma" test_gamma.cpp $src/gamma_ramp
 "${out}_gamma"
 c++ -std=c++11 -O2 -Wall -I$inc -o "${out}_upload" test_upload.cpp $src/frame_upload.cpp $src/gamma_ramp.cpp
 "${out}_upload"
+c++ -std=c++11 -O2 -Wall -pthread -I$inc -o "${out}_bands" test_bands.cpp $src/frame_upload.cpp $src/gamma_ramp.cpp
+"${out}_bands"

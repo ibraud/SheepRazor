@@ -17,9 +17,8 @@
 #ifndef THREAD_NAME_H
 #define THREAD_NAME_H
 
-#if defined(_WIN32)
-#include <windows.h>
-#else
+// On Windows the Win32 declarations come from sysdeps.h, included first
+#if !defined(_WIN32)
 #include <pthread.h>
 #endif
 

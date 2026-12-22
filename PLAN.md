@@ -235,6 +235,23 @@ Guest displays mirror the host displays, in number and size.
 - 2026-12-21: at 120 Hz every second compare looks only where the frame changed in the last second, and a still second display is compared at every fourth VBL (`SS_COMPARE_COLD`, `SS_EXTRA_COLD`); a host window is redrawn only when its own pixels changed (`SEAMLESS_REDRAW`); rectangle lists in place of the bounding box, and a write barrier, were measured and not adopted.
 - `SS_FRAME_STATS=1` reports each step (AGENTS.md).
 
+- Threads (research, 2026-12-22, branch `research/threads`). The
+  emulation runs on the first thread, which is also SDL's: it pumps events
+  and presents. Outside an idle desktop it is at 90 to 100% of a core and
+  no other thread passes 8%; guest code is 68 to 96% of it, JIT translation
+  under 1% (1.3% during a boot), NQD under 0.1%. What is left to move is
+  the display path in OpenGL programs: 9% of the thread on Apple silicon,
+  11% on Windows and 40% on a Raspberry Pi 5 in the Quake III demo. Two
+  trials, both off by default: `SS_FRAME_GAMMA=gpu` (macOS window mode: a
+  gamma ramp no longer forces the frame's copy; timedemo 97.5 to 103.5
+  f/s) and `SS_ROW_THREADS=N` (the upload copy and OpenGL's write into the
+  frame in bands on N threads; timedemo 86.9 to 95.9 f/s on Apple silicon
+  with 4, 167.6 to 183.8 on Windows with 4, 22.7 to 24.5 on the Pi with
+  3). Not worth doing: asynchronous JIT translation, NQD on workers, sound
+  on a thread of its own (it is). Larger and open: OpenGL pictures shown
+  without the read-back (fix 4), an OpenGL command queue, presenting from
+  another thread (fix 3). Our threads are named.
+
 ### Host platforms
 
 | Host | State |

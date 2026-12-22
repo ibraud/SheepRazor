@@ -75,6 +75,7 @@
 #include "frame_compare.h"
 #include "gamma_ramp.h"
 #include "frame_upload.h"
+#include "row_bands.h"
 #include "video_host.h"
 
 #ifdef SHEEPSHAVER
@@ -1847,6 +1848,8 @@ static gamma_ramp::Ramp guest_gamma;
 static std::atomic<int> gamma_test[3] = { {100}, {100}, {100} };
 static std::atomic<bool> gamma_test_new(false);
 
+static row_bands::Pool *const upload_pool = new row_bands::Pool;	// Kept for the process's life
+
 static inline bool gamma_lut_on(void)
 {
 	return guest_gamma.set && guest_surface && SDL_BITSPERPIXEL(guest_surface->format) > 8;
@@ -1883,6 +1886,18 @@ static void upload_rect(const SDL_Rect &r, uint8 *dst, int dstPitch, const uint8
 		}
 	}
 #endif
+	// SS_ROW_THREADS: a large rectangle in bands on several threads; each row is copied as before
+	const int threads = row_bands::threads_wanted();
+	if (threads > 1 && (int64)r.w * r.h >= 128 * 1024) {
+		struct Bands { const frame_upload::Source *src; SDL_Rect r; uint8 *dst; int pitch; const uint8 *mask; int mask_stride; };
+		Bands b = { &src, r, dst, dstPitch, mask, mask_stride };
+		upload_pool->run(r.h, 32, threads, [](void *ctx, int first, int n) {
+			const Bands &b = *(const Bands *)ctx;
+			frame_upload::copy_rect(*b.src, frame_upload::Rect{b.r.x, b.r.y + first, b.r.w, n}, b.dst + (size_t)first * b.pitch,
+				b.pitch, b.mask, b.mask_stride);
+		}, &b);
+		return;
+	}
 	frame_upload::copy_rect(src, frame_upload::Rect{r.x, r.y, r.w, r.h}, dst, dstPitch, mask, mask_stride);
 }
 

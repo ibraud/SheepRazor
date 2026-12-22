@@ -39,6 +39,7 @@
 #include "opengl.h"
 #include "gl_context.h"
 #include "gl_pixels.h"
+#include "row_bands.h"
 
 #include <atomic>
 #include <stdarg.h>
@@ -525,6 +526,7 @@ bool swap_wait = false;				// GL_SWAP_WAIT
 enum { BY_CALL, BY_VBL, BY_GAMMA };
 uint64 swaps_waited, swaps_sent, delivered[3], dropped, merged, pixels_kept, to_wait, re_armed;
 std::vector<uint8> merge_room;
+row_bands::Pool *const merge_pool = new row_bands::Pool;		// Kept for the process's life
 std::atomic<uint32> pictures_written(0);	// For GLPicturesWritten(), read by other threads
 
 void log_swaps()
@@ -710,8 +712,24 @@ void deliver(int by)
 	const gl_pixels::Writer writer = writer_for(port);
 	const uint64 stats_write = VideoStatsNow();
 	VideoFrameWriteBegin();
-	const size_t kept = gl_pixels::merge(&pixels[p.y * w + p.x], w, p.width / writer.pixel_bytes(), p.rows,
-		p.top, p.row_bytes, &c.taken.pixels[0], writer, merge_room);
+	size_t kept = 0;
+	const int merge_n = p.width / writer.pixel_bytes();
+	const int merge_threads = row_bands::threads_wanted();
+	if (merge_threads > 1 && (int64)merge_n * p.rows >= 128 * 1024) {
+		// SS_ROW_THREADS: in bands on several threads; each row is merged as before
+		struct Bands { const uint32 *src; int w, n; uint8 *dst; int row_bytes; const uint8 *before; size_t width;
+			const gl_pixels::Writer *wr; std::atomic<size_t> kept; };
+		Bands b = { &pixels[p.y * w + p.x], w, merge_n, p.top, (int)p.row_bytes, &c.taken.pixels[0],
+			(size_t)merge_n * writer.pixel_bytes(), &writer, {0} };
+		merge_pool->run(p.rows, 32, merge_threads, [](void *ctx, int first, int n) {
+			Bands &b = *(Bands *)ctx;
+			std::vector<uint8> room;
+			b.kept += gl_pixels::merge(b.src + (size_t)first * b.w, b.w, b.n, n, b.dst + (size_t)first * b.row_bytes, b.row_bytes,
+				b.before + first * b.width, *b.wr, room);
+		}, &b);
+		kept = b.kept;
+	} else
+		kept = gl_pixels::merge(&pixels[p.y * w + p.x], w, merge_n, p.rows, p.top, p.row_bytes, &c.taken.pixels[0], writer, merge_room);
 	VideoFrameWriteEnd(stats_write);
 	if (mapped)
 		gl::ContextReadUnmap(c.gl);
