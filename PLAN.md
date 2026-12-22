@@ -419,14 +419,6 @@ On main at 83c63796. Dates are those of the merge or commit.
   once, and a driver or probe from another build is refused
   (`GAMEPAD_STUB_LAYOUT`). `Gamepad Probe.bin` shows the values live, and
   `GAMEPAD_PROBE=test` runs a scripted check with testctl's virtual pad.
-- 2026-12-21, clean pass (gamepad-tools): `gamepad.cpp` is split by
-  dependency: `gamepad_stub.h` (the stubs' numbers), `gamepad_model`
-  (the rules, no SDL or emulator headers), `gamepad_host` (SDL, behind
-  `gamepad_host.h`), `gamepad.cpp` (the driver) and `gamepad_probe.cpp`.
-  The guest-program tools share `tools/common/macfile.py`, the ISA
-  checkers `tests/isa/isa_dump.py`. New tests: `tests/gamepad`
-  (`test_model`, `test_driver`) and `tests/tools`; `tests/README.md`
-  lists every test folder. No behaviour changed.
 - 2026-12-11, #13 (altivec-alias): 23 AltiVec operations in the
   interpreter (merges, packs, high unpacks, vpkpx, vperm, vsldoi, vsro)
   wrote vD before reading every source, so `vmrghw v3,v3,v4` and the like
@@ -454,7 +446,11 @@ violation that `tools/deps/allow.txt` does not list. At 0.3.1: 28 upward
 includes (15 in the core, 7 of them to the pseudo-kernel), one ring of 14
 modules, 18 upward calls hidden in local declarations.
 `tools/deps/REPORT.md` has the numbers per module and the change that
-would remove each of the worst; `tests/deps/run.sh` tests the checker.
+would remove each of the worst; `tests/deps/run.sh` tests the checker. With the
+nine branches merged: 27 upward includes, 49 local declarations (98
+before), 162 globals shared between modules (161), the same ring; the
+three native-op includes moved from the glue to `native_services.cpp`,
+and `gamepad_host.cpp` and `SheepRazor/src/video` count as host code.
 
 **RAVE.** The engine draws through one interface with the rasteriser and
 the GPU behind it; pixel types are a table (`rave_formats.h`) and the clip
@@ -464,6 +460,20 @@ now runs the whole engine around a pretend guest against recorded results
 `ravegpu` pref and `RAVE_BACKEND` itself, because OpenGL relies on that
 through `rave_gpu::Available()`; and the core calls `RaveInit`,
 `RaveEntry` and `RaveDispatch` directly instead of through a hook.
+
+**opengl.** `gl_context.cpp` (3,941 lines, one 806-line switch) is now
+twelve files of at most 511 lines: calls are handlers in per-file tables
+(`gl_calls.h`), the state's types are `gl_state.h`, and primitive assembly
+(`gl_primitive.cpp`) and the matrices (`gl_math.h`) need neither a context
+nor a GPU. Only `gl_draw.cpp`, `gl_texture.cpp`, `gl_raster.cpp` and
+`gl_context.cpp` call `rave_gpu`. `opengl.cpp`'s agl calls are a table too.
+`tests/opengl/run.sh` also runs `test_math`, `test_primitive` and
+`test_state` (the whole state machine on a pretend GPU; `test_state dump`
+prints every draw, to compare two trees). `gltest bench` times the
+library's share of a frame. Immediate-mode calls keep their own switch
+ahead of the table: the table cost 2.5% there. One fault found and fixed:
+glArrayElement with a normal array turned GL_NORMALIZE off. Open: a list
+does not copy the data of glRasterPos*v.
 
 **Seamless and the test channel.** No behaviour changed. `seamless.cpp`
 (1,674 lines) is now five files: the window tree read through a
@@ -521,6 +531,15 @@ instruction words that have names. No function is over 80 lines. The
 emitted code is the same word for word: `tests/jit/run.sh emit` compares a
 digest of it before and after a change, and `run.sh encode` checks the
 encoders against an assembler's words.
+
+**gamepad and tools.** `gamepad.cpp` is split by
+dependency: `gamepad_stub.h` (the stubs' numbers), `gamepad_model`
+(the rules, no SDL or emulator headers), `gamepad_host` (SDL, behind
+`gamepad_host.h`), `gamepad.cpp` (the driver) and `gamepad_probe.cpp`.
+The guest-program tools share `tools/common/macfile.py`, the ISA
+checkers `tests/isa/isa_dump.py`. New tests: `tests/gamepad`
+(`test_model`, `test_driver`) and `tests/tools`; `tests/README.md`
+lists every test folder. No behaviour changed.
 
 ## Open faults
 
@@ -5073,22 +5092,6 @@ main to head: fib 3.52 to 0.85 s, dispatch 3.19 to 0.41 s, mandel 9.84 to
 2.22 s, crc 3.19 to 1.62 s. Checksums right in all four; no faults, no
 crashes. Not run on the merged head: the Quake III demo (no full-screen
 game while the owner is at the Mac), and Windows and Linux builds.
-
-### Clean code pass (2026-12-21)
-
-**opengl.** `gl_context.cpp` (3,941 lines, one 806-line switch) is now
-twelve files of at most 511 lines: calls are handlers in per-file tables
-(`gl_calls.h`), the state's types are `gl_state.h`, and primitive assembly
-(`gl_primitive.cpp`) and the matrices (`gl_math.h`) need neither a context
-nor a GPU. Only `gl_draw.cpp`, `gl_texture.cpp`, `gl_raster.cpp` and
-`gl_context.cpp` call `rave_gpu`. `opengl.cpp`'s agl calls are a table too.
-`tests/opengl/run.sh` also runs `test_math`, `test_primitive` and
-`test_state` (the whole state machine on a pretend GPU; `test_state dump`
-prints every draw, to compare two trees). `gltest bench` times the
-library's share of a frame. Immediate-mode calls keep their own switch
-ahead of the table: the table cost 2.5% there. One fault found and fixed:
-glArrayElement with a normal array turned GL_NORMALIZE off. Open: a list
-does not copy the data of glRasterPos*v.
 
 ## 4. Testing
 

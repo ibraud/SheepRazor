@@ -375,7 +375,7 @@ guest's window tree from a running emulator.
 Setting `testctl <port>` in the prefs file opens a control channel on
 127.0.0.1 for test scripts: mouse, keys and screenshots of the guest screen.
 It is off by default. Commands are listed at the top of
-`SheepRazor/src/seamless/testctl.cpp`.
+`SheepRazor/src/seamless/testctl_commands.cpp`.
 
 ## License and trademarks
 
