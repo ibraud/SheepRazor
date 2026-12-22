@@ -26,6 +26,7 @@ under Diagnosis.
 | `tests/vmalloc/run.sh` | `vm_bulk.h`, the record of which parts of the one block of guest memory are given out (64-bit Windows). | A C++ compiler. | 2 s |
 | `tests/timer/run.sh` | The Time Manager (`BasiliskII/src/timer.cpp`) with stand-ins, under AddressSanitizer and with freed memory kept. | A C++ compiler. | 2 s |
 | `python3 tests/test_fatal_fault_handler.py` | The emulator's handler for a memory fault it cannot skip: diagnostics kept, the right way out. See [README.fatal-fault.md](README.fatal-fault.md). | A C++17 compiler. On macOS it may leave a crash report for its faulting subprocess. | 4 s |
+| `tests/sigsegv/win64_chain_test.cpp` | 64-bit Windows: a memory fault in code made at run time, or in a function called from it, reaches `sigsegv.cpp`'s handler and is skipped. The build command is at the top of the file. | MinGW (x86-64); run on Windows. | 1 s |
 | `tests/fenv/host_fenv_test.cpp` | 64-bit Windows: `ieeefp.hpp`'s `host_fe*` against the C library's fenv. The build command is at the top of the file. | MinGW (x86-64); run on Windows. | not timed here |
 
 Tests that need a guest (AGENTS.md says how): Gamepad Probe with

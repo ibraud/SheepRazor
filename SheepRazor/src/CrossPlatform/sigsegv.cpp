@@ -3242,16 +3242,38 @@ do_install_main_exception_filter ()
    run time (the dyngen JIT's) has no unwind tables: Windows takes it for a
    leaf function with its return address at the stack pointer, and when
    the code has pushed anything the walk goes astray and the process dies
-   with the fault unanswered. A vectored handler is called before any walk.
-   It takes only faults in code that has no function table entry; all
-   others still go to the top-level filter, after the frames' own
-   handlers.  */
+   with the fault unanswered. That holds for a fault in the made code
+   itself and for one in any function it called, however deep: an
+   interpreter routine called from a compiled block, for one. A vectored
+   handler is called before any walk. It takes the faults whose call chain
+   has code without a function table entry in it; all others still go to
+   the top-level filter, after the frames' own handlers.  */
+
+/* Does the call chain that leads to this context pass through code with
+   no function table entry? The walk is Windows' own, one frame at a time,
+   and stops where Windows' would go astray.  */
+static bool
+unwindless_code_in_chain (const CONTEXT *context)
+{
+  CONTEXT c = *context;
+  for (int depth = 0; depth < 96 && c.Rip != 0; depth++)
+    {
+      DWORD64 image_base;
+      PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry (c.Rip, &image_base, NULL);
+      if (entry == NULL)
+	return true;
+      PVOID handler_data;
+      DWORD64 establisher_frame;
+      RtlVirtualUnwind (UNW_FLAG_NHANDLER, image_base, c.Rip, entry, &c, &handler_data, &establisher_frame, NULL);
+    }
+  return false;
+}
+
 static LONG WINAPI
 unwindless_exception_handler (EXCEPTION_POINTERS *ExceptionInfo)
 {
-  DWORD64 image_base;
   if (ExceptionInfo->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION
-      && RtlLookupFunctionEntry ((DWORD64) ExceptionInfo->ExceptionRecord->ExceptionAddress, &image_base, NULL) == NULL)
+      && unwindless_code_in_chain (ExceptionInfo->ContextRecord))
     return main_exception_filter (ExceptionInfo);
   return EXCEPTION_CONTINUE_SEARCH;
 }
