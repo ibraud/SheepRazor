@@ -30,10 +30,14 @@ Output is a MacBinary II file:
 
 import argparse
 import math
+import os
 import struct
 import sys
 import time
 import zlib
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
+import macfile      # noqa: E402  (PEF container, resource fork, MacBinary)
 
 NAME = b"SRBench"
 
@@ -533,103 +537,30 @@ def expect(p):
 
 # ---------------------------------------------------------------- containers
 
-def pad(b, n):
-    return b + bytes(-len(b) % n)
-
-
 def pef(p):
     text, main = code(p)
     data = initial_data()
-
-    strings = b""
-    lib_name = len(strings); strings += b"InterfaceLib\0"
-    sym_name = len(strings); strings += b"ExitToShell\0"
-
-    relocs = struct.pack(">2H",
-        0x4a00,                        # the next word is the import, ExitToShell
-        0x4600)                        # then main's TVECT: code address, data address
-
-    libs = struct.pack(">5I2BH", lib_name, 0, 0, 1, 0, 0, 0, 0)
-    syms = struct.pack(">I", (2 << 24) | sym_name)                   # class 2: TVECT
-    reloc_hdr = struct.pack(">2H2I", 1, 0, len(relocs) // 2, 0)      # for section 1
-
-    reloc_off = 56 + len(libs) + len(syms) + len(reloc_hdr)
-    strings_off = reloc_off + len(pad(relocs, 4))
-    hash_off = strings_off + len(pad(strings, 4))
-    header = struct.pack(">iIiIiI8I",
-        1, D_MAIN,                     # main: the TVECT at data offset 4
-        -1, 0,                         # no initialisation routine
-        -1, 0,                         # no termination routine
-        1, 1, 1, reloc_off, strings_off, hash_off,
-        0, 0)                          # export hash table of one empty slot, no exports
-    loader = header + libs + syms + reloc_hdr + pad(relocs, 4) + pad(strings, 4) + bytes(4)
 
     # main's TVECT holds the code offset of main before relocation
     data = bytearray(data)
     struct.pack_into(">I", data, D_MAIN, main)
     data = bytes(data)
 
-    sections = [
-        (0, 4, len(text), len(text), text),       # code, shared
-        (1, 1, DATA_SIZE, len(data), data),       # data, one copy per process
-        (4, 4, 0, 0, loader),
-    ]
-    offset = 40 + 28 * len(sections)
-    heads, body = b"", b""
-    for kind, share, total, unpacked, content in sections:
-        body = pad(body, 16)
-        heads += struct.pack(">iIIIII4B", -1, 0, total, unpacked, len(content),
-                             offset + len(body), kind, share, 4, 0)
-        body += content
-    container = struct.pack(">4s4s4s5I2HI", b"Joy!", b"peff", b"pwpc", 1,
-                            0, 0, 0, 0, len(sections), 2, 0)
-    return container + heads + body
+    relocs = macfile.import_relocs(1) + macfile.tvect_relocs(1)     # ExitToShell, then main's TVECT
+    return macfile.container(text, data, DATA_SIZE, relocs, [(b"InterfaceLib", [b"ExitToShell"])], [],
+                             main=D_MAIN)
 
 
 def resource_fork():
-    # 'cfrg' 0: one PowerPC application, the whole data fork (see mkplugin.py)
-    head = struct.pack(">4sHBBIIIHBBIIIHH", b"pwpc", 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0)
-    size = len(pad(head + bytes(2) + bytes([len(NAME)]) + NAME, 4))
-    member = pad(head + struct.pack(">H", size) + bytes([len(NAME)]) + NAME, 4)
-    cfrg = struct.pack(">8I", 0, 0, 1, 0, 0, 0, 0, 1) + member
-    # 'SIZE' -1: 32-bit clean, 2 MB preferred and minimum
-    size_res = struct.pack(">HII", 0x0080, 2 << 20, 2 << 20)
-
-    resources = [(b"SIZE", -1, size_res), (b"cfrg", 0, cfrg)]
-    data, offsets = b"", []
-    for _, _, body in resources:
-        offsets.append(len(data))
-        data += struct.pack(">I", len(body)) + body
-    type_list = struct.pack(">H", len(resources) - 1)
-    ref_list = b""
-    for i, (rtype, rid, _) in enumerate(resources):
-        type_list += struct.pack(">4sHH", rtype, 0, 2 + 8 * len(resources) + 12 * i)
-        ref_list += struct.pack(">hHI", rid, 0xffff, offsets[i]) + bytes(4)
-    map_len = 28 + len(type_list) + len(ref_list)
-    head = struct.pack(">4I", 256, 256 + len(data), len(data), map_len)
-    rmap = head + bytes(8) + struct.pack(">2H", 28, map_len) + type_list + ref_list
-    return head + bytes(240) + data + rmap
+    return macfile.resource_fork([
+        (b"SIZE", -1, macfile.size_resource(0x0080, 2 << 20, 2 << 20)),     # 32-bit clean, 2 MB
+        (b"cfrg", 0, macfile.cfrg(NAME, macfile.CFRG_APPLICATION)),
+    ])
 
 
-def crc16(b):
-    crc = 0
-    for byte in b:
-        crc ^= byte << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021 if crc & 0x8000 else crc << 1) & 0xffff
-    return crc
-
-
-def macbinary(data, rsrc):
-    stamp = int(time.time()) + 2082844800          # seconds since 1904
-    h = bytearray(128)
-    h[1] = len(NAME); h[2:2 + len(NAME)] = NAME
-    h[65:69] = b"APPL"; h[69:73] = b"SRbm"
-    struct.pack_into(">II", h, 83, len(data), len(rsrc))
-    struct.pack_into(">II", h, 91, stamp & 0xffffffff, stamp & 0xffffffff)
-    h[122] = 129; h[123] = 129
-    struct.pack_into(">H", h, 124, crc16(bytes(h[:124])))
-    return bytes(h) + pad(data, 128) + pad(rsrc, 128)
+def build(p, stamp):
+    """The MacBinary file; stamp is its time in seconds since 1904"""
+    return macfile.macbinary(NAME, b"APPL", b"SRbm", pef(p), resource_fork(), stamp)
 
 
 def main():
@@ -645,7 +576,7 @@ def main():
         print(" ".join("%08x" % c for c in expect(p)))
         return
     with open(p.output, "wb") as f:
-        f.write(macbinary(pef(p), resource_fork()))
+        f.write(build(p, int(time.time()) + macfile.MAC_EPOCH))
     print("wrote", p.output)
 
 

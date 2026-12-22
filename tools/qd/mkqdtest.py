@@ -360,15 +360,13 @@ if __name__ == "__main__":
         ONE_NAME, ONE_N = args.pop(0), int(args.pop(0))
     p, table = build(which)
     out = args[0] if args else p.name.decode() + ".bin"
-    code = p.code.assemble()
-    size = struct.pack(">HII", 0x0080, 8 << 20, 8 << 20)   # 32-bit clean; 8 MB partition
-    rsrc = m.resource_fork([(b"cfrg", 0, m.cfrg_app(p.name)), (b"SIZE", -1, size)])
+    binary, count = m.application(p, 8 << 20)              # 8 MB partition
     with open(out, "wb") as f:
-        f.write(m.macbinary(p.name, p.creator, m.pef(p, code), rsrc))
+        f.write(binary)
     # name, iterations, kind, mode, flags, source and destination rectangles, colours
     with open(out + ".names", "w") as f:
         for n, r in table:
             k, mode, it, s0, s1, s2, s3, d0, d1, d2, d3, fl = struct.unpack(">HhI4h4hH", r[:26])
             f.write("%s\t%d\t%d\t%d\t%d\t%d %d %d %d\t%d %d %d %d\t%s\n"
                     % (n, it, k, mode, fl, s0, s1, s2, s3, d0, d1, d2, d3, r[26:38].hex()))
-    print("wrote", out, "with", len(code) // 4, "instructions and", len(table), "rows")
+    print("wrote", out, "with", count, "instructions and", len(table), "rows")
