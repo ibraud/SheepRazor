@@ -16,6 +16,9 @@
 #include "seamless.h"
 #include "seamless_hooks.h"
 #include "seamless_mask.h"
+#include "seamless_pieces.h"
+
+#include <algorithm>
 
 #include <math.h>
 #include <string.h>
@@ -579,6 +582,256 @@ Rect MaskRect(int width, int rx0, int ry0, int rx1, int ry1, const uint8 *base, 
 		dirty.x = x0; dirty.y = y0; dirty.w = x1 - x0 + 1; dirty.h = y1 - y0 + 1;
 	}
 	return dirty;
+}
+
+
+/*
+ *  Host window pieces: where they are and how they are stacked
+ */
+
+bool VisiblePart(const Window &gw, const Display &d, int &x, int &y, int &w, int &h)
+{
+	x = std::max((int)gw.left, d.x);
+	y = std::max((int)gw.top, d.y);
+	w = std::min((int)gw.right, d.x + d.w) - x;
+	h = std::min((int)gw.bottom, d.y + d.h) - y;
+	return w > 0 && h > 0;
+}
+
+DisplayChange CompareDisplays(const std::vector<Display> &now, const std::vector<Display> &before)
+{
+	DisplayChange c;
+	c.same = now.size() == before.size();
+	c.same_guest = c.same;
+	for (size_t i = 0; c.same && i < now.size(); i++) {
+		c.same_guest = c.same_guest && now[i].x == before[i].x && now[i].y == before[i].y && now[i].w == before[i].w && now[i].h == before[i].h;
+		c.same = c.same_guest && now[i].host_x == before[i].host_x && now[i].host_y == before[i].host_y;
+	}
+	return c;
+}
+
+uint32 FrontNormal(const std::vector<Window> &ws)
+{
+	for (size_t i = 0; i < ws.size(); i++)
+		if (!ws[i].floating)
+			return ws[i].addr;
+	return 0;
+}
+
+bool TitlePoint(const std::vector<Window> &ws, const uint16 *owner, uint32 addr, int width, int height, int *px, int *py)
+{
+	if (!owner)
+		return false;
+	for (size_t i = 0; i < ws.size(); i++) {
+		const Window &w = ws[i];
+		if (w.addr != addr)
+			continue;
+		if (w.content_top - w.top < 6)
+			return false;						// No title bar to speak of
+		const int y = (w.top + w.content_top) / 2;
+		const int margin = std::min(40, (w.right - w.left) / 4);
+		if (y < 0 || y >= height)
+			return false;
+		int run = 0;
+		for (int x = std::max(w.left + margin, 0); x < std::min(w.right - margin, width); x++) {
+			run = owner[(size_t)y * width + x] == (uint16)(i + 1) ? run + 1 : 0;
+			if (run >= 12) {
+				*px = x - 6;
+				*py = y;
+				return true;
+			}
+		}
+		return false;
+	}
+	return false;
+}
+
+std::vector<uint32> OrderByRank(const std::vector<uint32> &piece_addr, const std::vector<int> &piece_rank,
+	const std::vector<uint32> &arranged)
+{
+	std::vector<std::pair<int, uint32> > by_rank;
+	for (size_t i = 0; i < piece_addr.size(); i++) {
+		// Windows not on screen keep their place in what was last arranged
+		int r = piece_rank[i];
+		if (r < 0) {
+			std::vector<uint32>::const_iterator it = std::find(arranged.begin(), arranged.end(), piece_addr[i]);
+			r = 100000 + (int)(it - arranged.begin());
+		}
+		// A window in several pieces counts once, by its front piece
+		size_t k = 0;
+		while (k < by_rank.size() && by_rank[k].second != piece_addr[i])
+			k++;
+		if (k < by_rank.size())
+			by_rank[k].first = std::min(by_rank[k].first, r);
+		else
+			by_rank.push_back(std::make_pair(r, piece_addr[i]));
+	}
+	std::sort(by_rank.begin(), by_rank.end());
+	std::vector<uint32> order;
+	for (size_t i = 0; i < by_rank.size(); i++)
+		order.push_back(by_rank[i].second);
+	return order;
+}
+
+
+/*
+ *  Host window pieces: the pixels kept
+ */
+
+void PieceResize(Piece &p)
+{
+	std::vector<uint32> old;
+	old.swap(p.pix);
+	p.pix.assign((size_t)p.w * p.h, 0);
+	if (!old.empty() && p.pix_w > 0) {
+		const int cw = std::min(p.w, p.pix_w), ch = std::min(p.h, (int)(old.size() / p.pix_w));
+		for (int y = 0; y < ch; y++)
+			memcpy(&p.pix[(size_t)y * p.w], &old[(size_t)y * p.pix_w], (size_t)cw * 4);
+	}
+	p.pix_w = p.w;
+	p.undo.assign((size_t)p.w * p.h, 0);
+	p.undo_tick.assign((size_t)p.w * p.h, 0);
+}
+
+struct ShapeCtx { const Piece *p; std::vector<uint8> *in; };
+
+static void shape_span(void *ctx, int y, int x0, int x1)
+{
+	ShapeCtx *c = (ShapeCtx *)ctx;
+	const Piece *p = c->p;
+	y -= p->y; x0 -= p->x; x1 -= p->x;
+	if (y < 0 || y >= p->h) return;
+	if (x0 < 0) x0 = 0;
+	if (x1 > p->w) x1 = p->w;
+	if (x0 < x1)
+		memset(&(*c->in)[(size_t)y * p->w + x0], 1, x1 - x0);
+}
+
+int PieceRefreshAll(Piece &p, const FrameView &f, const std::vector<uint8> &region, uint32 tick)
+{
+	int restored = 0;
+	std::vector<uint8> in((size_t)p.w * p.h, 0);
+	ShapeCtx ctx = { &p, &in };
+	RasteriseRegion(&region[0], region.size(), f.width, f.height, shape_span, &ctx);
+	for (int y = 0; y < p.h; y++) {
+		const int sy = p.y + y;
+		uint32 *d = &p.pix[(size_t)y * p.w];
+		const uint8 *m = &in[(size_t)y * p.w];
+		for (int x = 0; x < p.w; x++) {
+			const int sx = p.x + x;
+			if (!m[x]) {
+				d[x] = 0;						// Outside the window's shape
+				continue;
+			}
+			const bool on_screen = sx >= 0 && sy >= 0 && sx < f.width && sy < f.height;
+			const bool owned = on_screen && f.owner[(size_t)sy * f.width + sx] == p.id;
+			// Covered parts keep what was last seen; with nothing seen
+			// yet, what is in the frame is the best guess.
+			uint32 &ut = p.undo_tick[(size_t)y * p.w + x];
+			if (owned || (on_screen && (d[x] >> 24) == 0)) {
+				const uint32 v = FramePixel(f.pixels + (size_t)sy * f.pitch + (size_t)sx * 4, f.swap, f.ramp);
+				if ((d[x] >> 24) != 0 && d[x] != v && (!ut || tick - ut > UNDO_TICKS)) {
+					p.undo[(size_t)y * p.w + x] = d[x];
+					ut = tick ? tick : 1;
+				}
+				d[x] = v;
+			} else if ((d[x] >> 24) == 0)
+				d[x] = 0xffffffff;
+			else if (ut && tick - ut <= UNDO_TICKS) {
+				d[x] = p.undo[(size_t)y * p.w + x];	// Covered now: what was drawn here of late was the other window
+				restored++;
+				ut = 0;
+			}
+		}
+	}
+	return restored;
+}
+
+bool PieceShape(const Piece &p, uint32 *shape, int pitch, bool grow)
+{
+	bool changed = false;
+	for (int y = 0; y < p.h; y++) {
+		const uint32 *d = &p.pix[(size_t)y * p.w];
+		uint32 *sp = (uint32 *)((uint8 *)shape + (size_t)y * pitch);
+		const uint32 *up = grow && y > 0 ? d - p.w : d, *dn = grow && y < p.h - 1 ? d + p.w : d;
+		for (int x = 0; x < p.w; x++) {
+			const uint32 any = grow ? d[x] | up[x] | dn[x] | (x > 0 ? d[x - 1] : 0) | (x < p.w - 1 ? d[x + 1] : 0) : d[x];
+			const uint32 v = (any >> 24) ? 0xffffffff : 0;
+			if (sp[x] != v) {
+				sp[x] = v;
+				changed = true;
+			}
+		}
+	}
+	return changed;
+}
+
+bool PieceRefreshRect(Piece &p, const FrameView &f, int rx, int ry, int rw, int rh, uint32 tick, bool draw_all,
+	int &out_x0, int &out_y0, int &out_x1, int &out_y1)
+{
+	// Clip to the piece and the frame. (Locals, not the results' own
+	// places: the loop below would read those again after every pixel.)
+	int x0 = std::max(std::max(rx, p.x), 0), y0 = std::max(std::max(ry, p.y), 0);
+	int x1 = std::min(std::min(rx + rw, p.x + p.w), f.width), y1 = std::min(std::min(ry + rh, p.y + p.h), f.height);
+	out_x0 = x0; out_y0 = y0; out_x1 = x1; out_y1 = y1;
+	if (x0 >= x1 || y0 >= y1)
+		return false;
+	// The rectangle is the frame compare's, whole 64-pixel boxes and the
+	// box round them all: it takes in pixels of windows next to the one
+	// that changed. Only a window with a pixel that differs from what it
+	// keeps is drawn again, and of it the part that holds them (in each
+	// row that has one, from the window's first pixel there to its last).
+	const uint16 id = p.id;
+	const bool swap = f.swap;
+	const uint8 *ramp = f.ramp;
+	bool any = false;
+	int cx0 = x1, cx1 = x0, cy0 = y1, cy1 = y0;
+	for (int sy = y0; sy < y1; sy++) {
+		const uint16 *o = f.owner + (size_t)sy * f.width;
+		const uint8 *s = f.pixels + (size_t)sy * f.pitch;
+		uint32 *d = &p.pix[(size_t)(sy - p.y) * p.w];
+		int rx0 = x1, rx1 = x0;				// This row: from the window's first pixel to its last
+		uint32 differ = 0;					// Not 0: a pixel of this row differs (no branch on it per pixel)
+		for (int sx = x0; sx < x1; sx++)
+			if (o[sx] == id) {
+				const size_t k = (size_t)(sy - p.y) * p.w + (sx - p.x);
+				if (!p.undo_tick[k] || tick - p.undo_tick[k] > UNDO_TICKS) {
+					p.undo[k] = d[sx - p.x];
+					p.undo_tick[k] = tick ? tick : 1;
+				}
+				const uint32 v = FramePixel(s + (size_t)sx * 4, swap, ramp);
+				differ |= d[sx - p.x] ^ v;
+				d[sx - p.x] = v;
+				rx0 = std::min(rx0, sx);
+				rx1 = sx + 1;
+			}
+		any = any || rx1 > rx0;
+		if (differ) {
+			cx0 = std::min(cx0, rx0);
+			cx1 = std::max(cx1, rx1);
+			cy0 = std::min(cy0, sy);
+			cy1 = sy + 1;
+		}
+	}
+	if (!any)
+		return false;
+	if (!draw_all) {
+		if (cx1 <= cx0)
+			return false;					// Nothing of this window changed
+		out_x0 = cx0; out_x1 = cx1; out_y0 = cy0; out_y1 = cy1;
+	}
+	return true;
+}
+
+int PieceStale(const Piece &p, const FrameView &f)
+{
+	int stale = 0;
+	const int x0 = std::max(p.x, 0), y0 = std::max(p.y, 0), x1 = std::min(p.x + p.w, f.width), y1 = std::min(p.y + p.h, f.height);
+	for (int sy = y0; sy < y1; sy++)
+		for (int sx = x0; sx < x1; sx++)
+			if (f.owner[(size_t)sy * f.width + sx] == p.id)
+				stale += p.pix[(size_t)(sy - p.y) * p.w + (sx - p.x)] != FramePixel(f.pixels + (size_t)sy * f.pitch + (size_t)sx * 4, f.swap, f.ramp);
+	return stale;
 }
 
 }
