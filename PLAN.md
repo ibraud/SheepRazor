@@ -483,6 +483,16 @@ other modules call in it; they still declare those themselves. The seamless
 glue (some 2,100 lines) is still in the file, and upstream's
 `update_display_static` and `event2keycode` are as they were.
 
+**newworld.** `pseudo_kernel.cpp` is split by concern (`pk_rom`, `pk_map`,
+`pk_records`, `pk_mp`, `pk_mp_calls`, `pk_selftest`, `pk_log`); the MP
+services are a class (`pk_mp.h`) that reaches the machine only through
+`PkHost`, with one handler per service in a table. The sound hardware's
+DBDMA channel and codec registers are classes too (`dbdma_channel.h`);
+`awacs_dbdma.cpp` keeps the thread, the interrupt and SDL. Both are
+tested without an emulator (`tests/newworld/run.sh`). Left: core files
+still call `Pk*` and `Awacs*` directly, and `gKernelData2` and
+`vm_bulk_also` have no header.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
