@@ -35,6 +35,9 @@
 
 #if PRECISE_TIMING_MACH
 #include <mach/mach.h>
+#include <sys/event.h>
+#include <unistd.h>
+#include <errno.h>
 #endif
 
 #define DEBUG 0
@@ -92,14 +95,37 @@ static pthread_mutex_t wakeup_time_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *timer_func(void *arg);
 #endif
 #if PRECISE_TIMING_MACH
-static clock_serv_t system_clock;
-static thread_act_t timer_thread;
-static pthread_t timer_pthread;
-static bool timer_thread_active = false;
+static pthread_t timer_thread;
+static volatile bool timer_thread_active = false;
 static tm_time_t wakeup_time_max = { 0x7fffffff, 999999999 };
 static tm_time_t wakeup_time = wakeup_time_max;
 static semaphore_t wakeup_time_sem;
 static void *timer_func(void *arg);
+
+// The timer thread waits in this kqueue for the wake-up time (a timer
+// event) or for word that the time has changed (a user event), which
+// PrimeTime, RmvTime and TimerInterrupt raise after they change it. A user
+// event raised before the thread waits is still there when it does, so no
+// change is missed.
+//
+// The thread used to wait in clock_sleep(wakeup_time), and whoever changed
+// the time suspended it, called thread_abort() and resumed it.
+// thread_abort() only ends a wait that has begun: a thread stopped after it
+// had read wakeup_time for the call, and before it was in the kernel, slept
+// until the old time. Right after the thread has fired that is
+// wakeup_time_max, which is when the guest primes its tasks again: no task
+// then ran until something called PrimeTime or RmvTime once more (the Mac
+// OS 9.2.2 stall at "Starting Up"; from 2026-12-20 each sleep was 5 ms at
+// most, which bounded the loss).
+static int timer_kq = -1;
+enum { TIMER_KQ_CHANGED = 1, TIMER_KQ_DUE = 2 };
+
+static void timer_time_changed(void)
+{
+	struct kevent64_s ev;
+	EV_SET64(&ev, TIMER_KQ_CHANGED, EVFILT_USER, 0, NOTE_TRIGGER, 0, 0, 0, 0);
+	kevent64(timer_kq, &ev, 1, NULL, 0, 0, NULL);
+}
 #endif
 #if PRECISE_TIMING_WINDOWS
 static const tm_time_t wakeup_time_max = 0x7fffffffffffffff;
@@ -297,15 +323,19 @@ void TimerInit(void)
 	timer_thread = spawn_thread(timer_func, "Time Manager", B_REAL_TIME_PRIORITY, NULL);
 	resume_thread(timer_thread);
 #elif PRECISE_TIMING_MACH
-	host_get_clock_service(mach_host_self(), REALTIME_CLOCK, &system_clock);
 	semaphore_create(mach_task_self(), &wakeup_time_sem, SYNC_POLICY_FIFO, 1);
+	timer_kq = kqueue();
+	struct kevent64_s ev;
+	EV_SET64(&ev, TIMER_KQ_CHANGED, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, 0, 0, 0);
+	if (timer_kq < 0 || kevent64(timer_kq, &ev, 1, NULL, 0, 0, NULL) < 0) {
+		fprintf(stderr, "FATAL: no kqueue for the Time Manager thread (%s)\n", strerror(errno));
+		abort();
+	}
 
-	// Both are set here, not by the thread: a Time Manager call or TimerExit
-	// may come before the thread first runs
+	// Set here, not by the thread: TimerExit may come before the thread
+	// first runs
 	timer_thread_active = true;
-	if (pthread_create(&timer_pthread, NULL, &timer_func, NULL) == 0)
-		timer_thread = pthread_mach_thread_np(timer_pthread);
-	else
+	if (pthread_create(&timer_thread, NULL, &timer_func, NULL) != 0)
 		timer_thread_active = false;
 #endif
 #if PRECISE_TIMING_POSIX
@@ -341,16 +371,20 @@ void TimerExit(void)
 	}
 #endif
 #if PRECISE_TIMING_MACH
-	if (timer_thread > 0) {
+	if (timer_thread_active) {
 
-		// Wait for the thread to end (its sleeps are 5 ms at most), so that
-		// it asks for no interrupt after this
+		// Wait for the thread to end, so that it asks for no interrupt
+		// after this
 		semaphore_wait(wakeup_time_sem);
 		timer_thread_active = false;
 		semaphore_signal(wakeup_time_sem);
-		pthread_join(timer_pthread, NULL);
-		timer_thread = 0;
+		timer_time_changed();
+		pthread_join(timer_thread, NULL);
 		semaphore_destroy(mach_task_self(), wakeup_time_sem);
+	}
+	if (timer_kq >= 0) {
+		close(timer_kq);
+		timer_kq = -1;
 	}
 #endif
 #if PRECISE_TIMING_POSIX
@@ -447,7 +481,6 @@ int16 RmvTime(uint32 tm)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_wait(wakeup_time_sem);
-	thread_suspend(timer_thread);
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
@@ -488,8 +521,7 @@ int16 RmvTime(uint32 tm)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_signal(wakeup_time_sem);
-	thread_abort(timer_thread);
-	thread_resume(timer_thread);
+	timer_time_changed();
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_unlock(&wakeup_time_lock);
@@ -571,7 +603,6 @@ int16 PrimeTime(uint32 tm, int32 time)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_wait(wakeup_time_sem);
-	thread_suspend(timer_thread);
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
@@ -599,8 +630,7 @@ int16 PrimeTime(uint32 tm, int32 time)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_signal(wakeup_time_sem);
-	thread_abort(timer_thread);
-	thread_resume(timer_thread);
+	timer_time_changed();
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_unlock(&wakeup_time_lock);
@@ -643,32 +673,63 @@ static int32 timer_func(void *arg)
 #endif
 
 #if PRECISE_TIMING_MACH
+// Take wakeup_time's lock on the timer thread. A Mach wait can come back
+// aborted, which is no reason to stop the Time Manager.
+static bool timer_thread_lock(void)
+{
+	for (;;) {
+		const kern_return_t kr = semaphore_wait(wakeup_time_sem);
+		if (kr == KERN_SUCCESS)
+			return true;
+		if (kr != KERN_ABORTED)
+			return false;
+	}
+}
+
 static void *timer_func(void *arg)
 {
-	// Each sleep lasts 5 ms at most. The emulator changes wakeup_time under
-	// thread_suspend and then calls thread_abort to end a sleep in progress.
-	// An abort that comes before the sleep starts is lost: the sleep then runs
-	// to the time it was given, which may be wakeup_time_max, and the Time
-	// Manager stops for good (the Mac OS 9.2.2 boot stall at "Starting Up",
-	// 2026-12-20). A short sleep reads wakeup_time again soon after such a
-	// change, so the loss lasts 5 ms at most.
-	const int sleep_ns = 5000000;
-
-	while (timer_thread_active) {
-		tm_time_t now, slice_end, sleep_to;
-		timer_current_time(now);
-		tm_time_t slice;
-		slice.tv_sec = 0;
-		slice.tv_nsec = sleep_ns;
-		timer_add_time(slice_end, now, slice);
-		sleep_to = wakeup_time;
-		if (timer_cmp_time(slice_end, sleep_to) < 0)
-			sleep_to = slice_end;
-		clock_sleep(system_clock, TIME_ABSOLUTE, sleep_to, NULL);
-		semaphore_wait(wakeup_time_sem);
-
+	bool timer_set = false;
+	for (;;) {
 		tm_time_t system_time;
 
+		// Wait until the wake-up time, or until it changes
+		if (!timer_thread_lock())
+			break;
+		const bool active = timer_thread_active;
+		const tm_time_t until = wakeup_time;
+		semaphore_signal(wakeup_time_sem);
+		if (!active)
+			break;
+		timer_current_time(system_time);
+		struct kevent64_s ev, got;
+		int n_ev = 0;
+		bool wait = true;
+		if (timer_cmp_time(until, wakeup_time_max) == 0) {
+			if (timer_set) {
+				EV_SET64(&ev, TIMER_KQ_DUE, EVFILT_TIMER, EV_DELETE, 0, 0, 0, 0, 0);
+				n_ev = 1;
+				timer_set = false;
+			}
+		} else if (timer_cmp_time(until, system_time) > 0) {
+			tm_time_t left;
+			timer_sub_time(left, until, system_time);
+			EV_SET64(&ev, TIMER_KQ_DUE, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_NSECONDS | NOTE_CRITICAL,
+				(int64_t)left.tv_sec * 1000000000 + left.tv_nsec, 0, 0, 0);
+			n_ev = 1;
+			timer_set = true;
+		} else
+			wait = false;		// due already
+		if (wait) {
+			const int n = kevent64(timer_kq, &ev, n_ev, &got, 1, 0, NULL);
+			if (n < 0 && errno != EINTR)
+				Delay_usec(1000);	// never seen; do not spin
+			else if (n == 1 && got.filter == EVFILT_TIMER)
+				timer_set = false;	// a one-shot timer is gone once it has fired
+		}
+
+		// Timer expired, trigger interrupt
+		if (!timer_thread_lock())
+			break;
 		timer_current_time(system_time);
 		if (timer_thread_active && timer_cmp_time(wakeup_time, system_time) < 0) {
 			wakeup_time = wakeup_time_max;
@@ -826,7 +887,6 @@ void TimerInterrupt(void)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_wait(wakeup_time_sem);
-	thread_suspend(timer_thread);
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
@@ -850,8 +910,7 @@ void TimerInterrupt(void)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_signal(wakeup_time_sem);
-	thread_abort(timer_thread);
-	thread_resume(timer_thread);
+	timer_time_changed();
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_unlock(&wakeup_time_lock);
