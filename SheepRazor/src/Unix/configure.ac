@@ -1740,7 +1740,10 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
     dnl Built in; it runs only when the "jit" preference is on, which is
     dnl off by default as on macOS (USE_JIT stays undefined)
     AC_DEFINE(USE_AARCH64_JIT, 1, [Define to build the direct PowerPC to AArch64 JIT.])
-    CPUSRCS="$CPUSRCS ../kpx_cpu/src/cpu/jit/aarch64/a64-jit.cpp"
+    for jit_src in a64-jit a64-jit-stats a64-jit-blocks a64-jit-emit a64-jit-fpsupport \
+        a64-jit-int a64-jit-mem a64-jit-branch a64-jit-fp a64-jit-vec a64-jit-sys; do
+      CPUSRCS="$CPUSRCS ../kpx_cpu/src/cpu/jit/aarch64/$jit_src.cpp"
+    done
     WANT_JIT="aarch64 (off unless the jit preference is on)"
   fi
 else

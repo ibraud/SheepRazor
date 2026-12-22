@@ -504,6 +504,16 @@ controller driver reach the CPU glue through a table of native services
 `seamless::`, `Pk*` and `Awacs*` directly; the JIT self-tests are still
 in `sheepshaver_glue.cpp`; `DoPatchNameRegistry` is one function.
 
+**jit.** The AArch64 JIT was one file of 6,478 lines with a `compile_one`
+of 2,928. It is eleven files now, each using only those before it (stats,
+blocks, emit, fpsupport, the six instruction families, then `a64-jit.cpp`):
+one emitter function for each instruction, found through tables by opcode;
+`a64-jit-regs.h` for the register conventions; `a64-encode.h` for the
+instruction words that have names. No function is over 80 lines. The
+emitted code is the same word for word: `tests/jit/run.sh emit` compares a
+digest of it before and after a change, and `run.sh encode` checks the
+encoders against an assembler's words.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.

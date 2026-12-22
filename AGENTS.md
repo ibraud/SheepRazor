@@ -122,9 +122,8 @@ The result is `SheepRazor` in that folder.
   apply all bt' BINARY CORE`. A memory fault that the emulator's own
   handler cannot skip prints `SIGSEGV`, the host pc and the PowerPC
   registers on standard error, then quits, with no core.
-- Makefile.in has no header dependencies. After editing a header, or
-  `ppc-jit.cpp` (included by `a64-jit.cpp`), delete the objects that use
-  it.
+- Makefile.in has no header dependencies. After editing a header, delete
+  the objects that use it.
 - hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
 - Without a display, `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy`
   runs the guest headless at 1024×768. Use testctl's `shot` to see the
@@ -401,6 +400,21 @@ take a file path.
 - The checker build (`-DPPC_A64_JIT_VERIFY=1`) runs each block on the
   interpreter first and compares the result with the compiled code.
   Differences go to standard error. It turns chaining off.
+- `tests/jit/run.sh` tests the AArch64 JIT without an emulator, ROM or
+  disk.
+  - `run.sh encode` (any host): the instruction words of `a64-encode.h`
+    against an assembler's. Exit 0 when all match.
+  - `run.sh emit` (AArch64 hosts): a digest of the code emitted for a
+    fixed set of blocks, in each JIT setting. Save it before a change
+    that should leave the emitted code alone and compare after
+    (`run.sh emit | cmp before.txt -`); a line that differs names the
+    opcode. `run.sh words GROUP` prints that group's words.
+  - `tests/jit/dumpcmp.py A B` compares two `SS_JIT_DUMP` files, host
+    addresses apart.
+- The JIT's sources are `a64-jit*.cpp` in `kpx_cpu/src/cpu/jit/aarch64`;
+  `a64-jit-internal.h` lists them and says which uses which. A new
+  instruction is an emitter in its family's file and a row in
+  `a64-jit.cpp`'s tables.
 - lswx and stswx always go to the interpreter. icbi gathers a run of
   lines, compiled or not, and isync invalidates them; isync returns to
   the dispatcher only when there are lines to invalidate.

@@ -26,6 +26,16 @@
 		0846E4BE14B1267A00574779 /* ppc-decode.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0856CDE414A99EEF000B1711 /* ppc-decode.cpp */; };
 		0846E4C014B1267F00574779 /* ppc-cpu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0856CDE214A99EEF000B1711 /* ppc-cpu.cpp */; };
 		A65FB1589B9A9B08762D37BD /* a64-jit.cpp in Sources */ = {isa = PBXBuildFile; fileRef = FF003BA8F8AF5CD7604A554D /* a64-jit.cpp */; };
+		5A08B707DE7D799F1CB20CD5 /* a64-jit-stats.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A596C02745B685C12E538E42 /* a64-jit-stats.cpp */; };
+		F0207BCBC7B63DDCFD1B5A36 /* a64-jit-blocks.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 43C2809F57D8B72EE6B8AC39 /* a64-jit-blocks.cpp */; };
+		08130E2BA2FCACB12ACC23F6 /* a64-jit-emit.cpp in Sources */ = {isa = PBXBuildFile; fileRef = ABF30C5BFE0650A45C63E8CC /* a64-jit-emit.cpp */; };
+		0974B71F48DA4DB32F4D7FD7 /* a64-jit-fpsupport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9D8A92B84BDC751E56CC9044 /* a64-jit-fpsupport.cpp */; };
+		A38D3FD3C89C46F4EDF186A6 /* a64-jit-int.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 84973EB1EDAFB36A8A72768F /* a64-jit-int.cpp */; };
+		B147419145959EE61276F6C7 /* a64-jit-mem.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C5A9A9F45F51098A6C03AFBD /* a64-jit-mem.cpp */; };
+		27E28E3A493AAF5B1651DE36 /* a64-jit-branch.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F63151E5924E1BCBE50CE8D6 /* a64-jit-branch.cpp */; };
+		5EF57D465D83680324E0F3E7 /* a64-jit-fp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EABB1497249CE6608E792C7F /* a64-jit-fp.cpp */; };
+		05982A568D70A1E20FCF3519 /* a64-jit-vec.cpp in Sources */ = {isa = PBXBuildFile; fileRef = FFC364B6C551019B0ED80B9D /* a64-jit-vec.cpp */; };
+		5E02945FBEB045B2C2657EC7 /* a64-jit-sys.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 001066DC22D671ED447B033B /* a64-jit-sys.cpp */; };
 		0846E4C114B1268B00574779 /* jit-cache.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0856CDCD14A99EEF000B1711 /* jit-cache.cpp */; };
 		0846E4C214B1269600574779 /* basic-dyngen.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0856CDC514A99EEF000B1711 /* basic-dyngen.cpp */; };
 		0846E51314B128ED00574779 /* sheepshaver_glue.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0856CDBB14A99EEF000B1711 /* sheepshaver_glue.cpp */; };
@@ -277,6 +287,16 @@
 		0856CDE114A99EEF000B1711 /* ppc-config.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = "ppc-config.hpp"; sourceTree = "<group>"; };
 		0856CDE214A99EEF000B1711 /* ppc-cpu.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = "ppc-cpu.cpp"; sourceTree = "<group>"; };
 		FF003BA8F8AF5CD7604A554D /* a64-jit.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = "a64-jit.cpp"; path = "../kpx_cpu/src/cpu/jit/aarch64/a64-jit.cpp"; sourceTree = SOURCE_ROOT; };
+		A596C02745B685C12E538E42 /* a64-jit-stats.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = "a64-jit-stats.cpp"; path = "../kpx_cpu/src/cpu/jit/aarch64/a64-jit-stats.cpp"; sourceTree = SOURCE_ROOT; };
+		43C2809F57D8B72EE6B8AC39 /* a64-jit-blocks.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = "a64-jit-blocks.cpp"; path = "../kpx_cpu/src/cpu/jit/aarch64/a64-jit-blocks.cpp"; sourceTree = SOURCE_ROOT; };
+		ABF30C5BFE0650A45C63E8CC /* a64-jit-emit.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = "a64-jit-emit.cpp"; path = "../kpx_cpu/src/cpu/jit/aarch64/a64-jit-emit.cpp"; sourceTree = SOURCE_ROOT; };
+		9D8A92B84BDC751E56CC9044 /* a64-jit-fpsupport.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = "a64-jit-fpsupport.cpp"; path = "../kpx_cpu/src/cpu/jit/aarch64/a64-jit-fpsupport.cpp"; sourceTree = SOURCE_ROOT; };
+		84973EB1EDAFB36A8A72768F /* a64-jit-int.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = "a64-jit-int.cpp"; path = "../kpx_cpu/src/cpu/jit/aarch64/a64-jit-int.cpp"; sourceTree = SOURCE_ROOT; };
+		C5A9A9F45F51098A6C03AFBD /* a64-jit-mem.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = "a64-jit-mem.cpp"; path = "../kpx_cpu/src/cpu/jit/aarch64/a64-jit-mem.cpp"; sourceTree = SOURCE_ROOT; };
+		F63151E5924E1BCBE50CE8D6 /* a64-jit-branch.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = "a64-jit-branch.cpp"; path = "../kpx_cpu/src/cpu/jit/aarch64/a64-jit-branch.cpp"; sourceTree = SOURCE_ROOT; };
+		EABB1497249CE6608E792C7F /* a64-jit-fp.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = "a64-jit-fp.cpp"; path = "../kpx_cpu/src/cpu/jit/aarch64/a64-jit-fp.cpp"; sourceTree = SOURCE_ROOT; };
+		FFC364B6C551019B0ED80B9D /* a64-jit-vec.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = "a64-jit-vec.cpp"; path = "../kpx_cpu/src/cpu/jit/aarch64/a64-jit-vec.cpp"; sourceTree = SOURCE_ROOT; };
+		001066DC22D671ED447B033B /* a64-jit-sys.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = "a64-jit-sys.cpp"; path = "../kpx_cpu/src/cpu/jit/aarch64/a64-jit-sys.cpp"; sourceTree = SOURCE_ROOT; };
 		0856CDE314A99EEF000B1711 /* ppc-cpu.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = "ppc-cpu.hpp"; sourceTree = "<group>"; };
 		0856CDE414A99EEF000B1711 /* ppc-decode.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = "ppc-decode.cpp"; sourceTree = "<group>"; };
 		0856CDE614A99EEF000B1711 /* ppc-dyngen.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = "ppc-dyngen.cpp"; sourceTree = "<group>"; };
@@ -779,6 +799,16 @@
 				0856CDE114A99EEF000B1711 /* ppc-config.hpp */,
 				0856CDE214A99EEF000B1711 /* ppc-cpu.cpp */,
 				FF003BA8F8AF5CD7604A554D /* a64-jit.cpp */,
+				A596C02745B685C12E538E42 /* a64-jit-stats.cpp */,
+				43C2809F57D8B72EE6B8AC39 /* a64-jit-blocks.cpp */,
+				ABF30C5BFE0650A45C63E8CC /* a64-jit-emit.cpp */,
+				9D8A92B84BDC751E56CC9044 /* a64-jit-fpsupport.cpp */,
+				84973EB1EDAFB36A8A72768F /* a64-jit-int.cpp */,
+				C5A9A9F45F51098A6C03AFBD /* a64-jit-mem.cpp */,
+				F63151E5924E1BCBE50CE8D6 /* a64-jit-branch.cpp */,
+				EABB1497249CE6608E792C7F /* a64-jit-fp.cpp */,
+				FFC364B6C551019B0ED80B9D /* a64-jit-vec.cpp */,
+				001066DC22D671ED447B033B /* a64-jit-sys.cpp */,
 				0856CDE314A99EEF000B1711 /* ppc-cpu.hpp */,
 				0856CDE414A99EEF000B1711 /* ppc-decode.cpp */,
 				0856CDE614A99EEF000B1711 /* ppc-dyngen.cpp */,
@@ -1201,6 +1231,16 @@
 				0846E4BE14B1267A00574779 /* ppc-decode.cpp in Sources */,
 				0846E4C014B1267F00574779 /* ppc-cpu.cpp in Sources */,
 				A65FB1589B9A9B08762D37BD /* a64-jit.cpp in Sources */,
+				5A08B707DE7D799F1CB20CD5 /* a64-jit-stats.cpp in Sources */,
+				F0207BCBC7B63DDCFD1B5A36 /* a64-jit-blocks.cpp in Sources */,
+				08130E2BA2FCACB12ACC23F6 /* a64-jit-emit.cpp in Sources */,
+				0974B71F48DA4DB32F4D7FD7 /* a64-jit-fpsupport.cpp in Sources */,
+				A38D3FD3C89C46F4EDF186A6 /* a64-jit-int.cpp in Sources */,
+				B147419145959EE61276F6C7 /* a64-jit-mem.cpp in Sources */,
+				27E28E3A493AAF5B1651DE36 /* a64-jit-branch.cpp in Sources */,
+				5EF57D465D83680324E0F3E7 /* a64-jit-fp.cpp in Sources */,
+				05982A568D70A1E20FCF3519 /* a64-jit-vec.cpp in Sources */,
+				5E02945FBEB045B2C2657EC7 /* a64-jit-sys.cpp in Sources */,
 				0846E4C114B1268B00574779 /* jit-cache.cpp in Sources */,
 				0846E4C214B1269600574779 /* basic-dyngen.cpp in Sources */,
 				0846E51314B128ED00574779 /* sheepshaver_glue.cpp in Sources */,
