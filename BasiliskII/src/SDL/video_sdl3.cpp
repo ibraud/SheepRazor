@@ -1774,6 +1774,13 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		seamless_window_size(width, height, window_width, window_height);
 #endif
 	Uint32 window_flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+	{
+		// For tests: SS_WINDOW_DENSITY=1 asks for a window of one pixel a
+		// point on a display of more, so that the frame is drawn one to one
+		const char *e = getenv("SS_WINDOW_DENSITY");
+		if (e && atoi(e) == 1)
+			window_flags = 0;
+	}
 	
 	if (flags & SDL_WINDOW_FULLSCREEN) {
 		window_flags |= SDL_WINDOW_FULLSCREEN;
@@ -2184,14 +2191,15 @@ static SDL_Texture *upload_kept(const SDL_Rect &rect, const uint8 *mask, int mas
 #endif
 
 #ifdef SDL_PLATFORM_MACOS
-// SS_FRAME_GAMMA=gpu: a frame drawn from its own memory stays so under a
-// gamma ramp, which the draw's shader applies (frame_direct_set_ramp_osx())
+// A frame drawn from its own memory stays so under a gamma ramp, which the
+// draw's shader applies (frame_direct_set_ramp_osx()). SS_FRAME_GAMMA=cpu:
+// under a ramp the frame is copied through it into a texture, as before.
 static bool direct_gamma_gpu(void)
 {
 	static int on = -1;
 	if (on < 0) {
 		const char *e = getenv("SS_FRAME_GAMMA");
-		on = e && strcmp(e, "gpu") == 0;
+		on = !(e && strcmp(e, "cpu") == 0);
 	}
 	return on != 0;
 }
