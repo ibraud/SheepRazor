@@ -493,6 +493,17 @@ tested without an emulator (`tests/newworld/run.sh`). Left: core files
 still call `Pk*` and `Awacs*` directly, and `gKernelData2` and
 `vm_bulk_also` have no header.
 
+**core.** `gfxaccel.cpp`'s pixel work is in `nqd_pixels.h`, tested against
+a pixel-by-pixel reference (`tests/gfxaccel/run.sh`). `PatchROM` is
+tested without a ROM: `tests/rompatch/run.sh` patches made-up images
+that hold only the strings the installers look for, and compares digests
+of the result. With that, `rom_patches.cpp`'s long installers and
+`EmulOp` are split into named functions. RAVE, OpenGL and the game
+controller driver reach the CPU glue through a table of native services
+(`thunks.h`, `native_services.cpp`). Left: the core still calls
+`seamless::`, `Pk*` and `Awacs*` directly; the JIT self-tests are still
+in `sheepshaver_glue.cpp`; `DoPatchNameRegistry` is one function.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.

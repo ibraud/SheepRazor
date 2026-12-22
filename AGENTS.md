@@ -773,6 +773,9 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   with `qdread.py --compare`: they must be the same, byte for byte. The
   docstrings give the steps. `mkqdtest.py bench` makes "QD Bench", which
   times the same calls.
+- `tests/gfxaccel/run.sh` checks the emulator's fills, inversions and
+  copies (`nqd_pixels.h`) against a pixel-by-pixel reference, without a
+  guest.
 - `SS_NQD_STATS=1`: every 5 seconds, `nqd-stats` lines on standard error:
   for each operation QuickDraw asked the hooks about, with its transfer
   mode and depths, the calls and the pixels of their rectangles, drawn in
@@ -789,6 +792,12 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   faults. Setting them to false can show where the guest goes wrong.
 - In a debugger, take the backtraces (`bt all`) and detach at once. Do not
   leave the emulator stopped.
+- `tests/rompatch/run.sh` runs the ROM patches on made-up ROM images
+  (zeros, with only the strings the patches look for) of each ROM type
+  and CPU, and compares digests of the patched images with
+  `tests/rompatch/digests.txt`. It needs no ROM. Run it after a change
+  to `rom_patches.cpp`; `run.sh record` rewrites the digests, and a
+  commit that changes them says why.
 
 ## Dependencies
 

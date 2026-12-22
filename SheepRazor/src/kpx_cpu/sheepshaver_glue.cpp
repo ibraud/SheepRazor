@@ -39,9 +39,6 @@
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
-#include "rave.h"
-#include "opengl.h"
-#include "gamepad.h"
 
 // Used for NativeOp trampolines
 #include "video.h"
@@ -3161,34 +3158,19 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 	case NATIVE_ETHER_RSRV:
 		gpr(3) = ether_rsrv((queue_t *)gpr(3));
 		break;
-	case NATIVE_RAVE: {
-		// r12 says which method (set by the entry stub), r2 which copy of the plug-in
-		uint32 args[8];
-		for (int i = 0; i < 8; i++)
-			args[i] = gpr(3 + i);
-		double f1 = fpr(1);
-		gpr(3) = RaveDispatch(gpr(12), gpr(2), args, &f1);
-		fpr(1) = f1;
-		break;
-	}
-	case NATIVE_OPENGL: {
-		// r12 says which call (set by the library's stub), r2 which application's copy of the library
-		GLCall call;
-		for (int i = 0; i < 8; i++)
-			call.gpr[i] = gpr(3 + i);
-		for (int i = 0; i < 13; i++)
-			call.fpr[i] = fpr(1 + i);
-		call.sp = gpr(1);
-		call.toc = gpr(2);
-		gpr(3) = GLDispatch(gpr(12), call);
-		break;
-	}
+	case NATIVE_RAVE:
+	case NATIVE_OPENGL:
 	case NATIVE_GAMEPAD: {
-		// r12 says which entry (set by the driver's stub), r2 which copy of the driver
-		uint32 args[8];
-		for (int i = 0; i < 8; i++)
-			args[i] = gpr(3 + i);
-		gpr(3) = GamepadDispatch(gpr(12), gpr(2), args, gpr(1));
+		// A guest-facing service: its registered routine takes the registers (thunks.h)
+		const NativeServiceProc service = NativeServiceEntry(selector);
+		if (service == NULL) {
+			printf("FATAL: NATIVE_OP %d called with no service registered\n", selector);
+			QuitEmulator();
+			break;
+		}
+		// The routine indexes the registers as arrays
+		static_assert(sizeof(powerpc_fpr) == sizeof(double), "a register per double");
+		service(&gpr(0), &fpr(0));
 		break;
 	}
 	case NATIVE_NQD_SYNC_HOOK:
