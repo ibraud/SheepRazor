@@ -5083,6 +5083,8 @@ Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to
 
 2026-12-21 (newworld-win64-pk): the pseudo-kernel runs on 64-bit Windows: the second kernel page is reached through a pointer, and the mac-io latch and ROM shadow lie past 4 GB at the guest block's base plus their addresses, reserved with the block. 9.2.2 boots there with and without the JIT. The dyngen JIT chained a conditional branch's fall-through into the next page, which range invalidation then left pointing at removed blocks (1 start in 20 stopped on an illegal instruction); fixed for every dyngen host.
 
+2026-12-21 (fix/win64-031): on 64-bit Windows both kernel pages are now mapped at the guest block's base plus their addresses (two views of one section, as on 32-bit Windows; the block ends at 0x5fff0000 and vm_init places it where both are free), so a memory access tests no address: the two tests of the pk port had cost the Quake III timedemo a fifth of its frame rate under the JIT. A change of the guest's resolution no longer stops the emulator there: the block's allocator (vm_bulk.h, `tests/vmalloc/run.sh`) gives the frame buffer its old place again.
+
 ### Recorded results for every instruction
 
 `tests/isa/run.sh check` compares a digest of every instruction's results
