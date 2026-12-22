@@ -1942,6 +1942,235 @@ static int seamless_present_rows(void)
 }
 #endif
 
+// Convert the changed rectangle from the guest's pixel format into the
+// host surface the texture is filled from, if they are not the same
+// surface. With the palette lock and the update mutex held.
+static bool present_convert(void)
+{
+	if (host_surface == guest_surface || host_surface == NULL || guest_surface == NULL)
+		return true;
+	SDL_Rect destRect = sdl_update_video_rect;
+	frame_stats::Timer stats_convert(frame_stats::CONVERT);
+	return convert_rect(sdl_update_video_rect) ||
+		SDL_BlitSurface(guest_surface, &sdl_update_video_rect, host_surface, &destRect);
+}
+
+#ifdef ENABLE_SEAMLESS
+// Seamless mode: the mask at the main display's top left and its bytes a
+// row, or NULL for none
+static const uint8 *seamless_present_mask(int &mask_stride)
+{
+	// The mask covers the canvas; this window shows the main display
+	mask_stride = seamless_canvas.empty() ? host_surface->w : seamless_cw;
+	const uint8 *mask = seamless::Mask();
+	if (!seamless_canvas.empty() && (host_surface->w != seamless_cmw || host_surface->h != seamless_cmh))
+		mask = NULL;			// The main display is changing size; the canvas follows at the next tick
+	if (mask)
+		mask += (size_t)seamless_my * mask_stride + seamless_mx;
+	return mask;
+}
+
+// Seamless mode: the overlay's shape, brought up to date with the mask
+// where the frame changed. The overlay takes clicks where the mask is set,
+// and in the padding above the guest menu bar. It may show anything
+// anywhere (drag outlines, menus), so its shape is set solid, and changed
+// only after the renderer has taken it over, which it does when it next
+// presents: a new shape is left alone for one redraw. With the update
+// mutex held.
+static void seamless_present_shape(const uint8 *mask, int mask_stride, int seamless_shown_rows)
+{
+	const int mask_w = host_surface->w;
+	static int last_shape = -1;
+#ifdef SDL_PLATFORM_WINDOWS
+	// Clear until written: a solid region shows the whole overlay
+	SDL_Surface *shape = seamless::HostShape(sdl_window, false, seamless_shape_reset);
+	bool shape_changed = false;
+#else
+	SDL_Surface *shape = seamless::HostShape(sdl_window, true, seamless_shape_reset);
+#endif
+	seamless_shape_reset = false;
+	if (seamless::HostShapeGeneration(sdl_window) != last_shape) {
+		last_shape = seamless::HostShapeGeneration(sdl_window);
+		seamless_shape_fill = true;				// Ask for another redraw
+		return;
+	}
+	if (!(shape && mask && shape->w >= mask_w && shape->h >= host_surface->h + seamless_shown_rows))
+		return;
+	int sx = sdl_update_video_rect.x, sy = sdl_update_video_rect.y, sw = sdl_update_video_rect.w, sh = sdl_update_video_rect.h;
+	// While the button is held or a menu is open, the overlay takes
+	// the mouse everywhere: the whole shape is solid then (and in
+	// program mode, see seamless_shape_held)
+	const bool hold = seamless_shape_held();
+	if (hold) {
+		if (!seamless_shape_whole || seamless_shape_fill)
+			memset(shape->pixels, 0xff, (size_t)shape->pitch * shape->h);
+		seamless_shape_whole = true;
+		seamless_shape_fill = false;
+		sw = sh = 0;
+	} else if (seamless_shape_whole) {
+		seamless_shape_whole = false;
+		seamless_shape_fill = true;
+	}
+	if (seamless_shape_fill) {				// New shape: fill all of it
+		seamless_shape_fill = false;
+		sx = 0; sy = 0; sw = mask_w; sh = host_surface->h;
+		for (int y = 0; y < seamless_shown_rows; y++)
+			memset((uint8 *)shape->pixels + (size_t)y * shape->pitch, 0xff, (size_t)shape->w * 4);
+	}
+	for (int y = sy; y < sy + sh; y++) {
+		const uint8 *m = mask + (size_t)y * mask_stride;
+		uint32_t *sp = (uint32_t *)((uint8 *)shape->pixels + (size_t)(y + seamless_shown_rows) * shape->pitch);
+		for (int x = sx; x < sx + sw; x++) {
+			const uint32_t v = m[x] ? 0xffffffff : 0;
+#ifdef SDL_PLATFORM_WINDOWS
+			if (sp[x] != v)
+				shape_changed = true;
+#endif
+			sp[x] = v;
+		}
+	}
+#ifdef SDL_PLATFORM_WINDOWS
+	// The region is made from the shape only when it is set
+	if (shape_changed)
+		seamless::HostShapeCommit(sdl_window);
+#endif
+}
+#endif
+
+#ifdef SDL_PLATFORM_MACOS
+// Write what this present needs into the pixel buffer whose turn it is
+// (kept_turns). Returns its texture, or NULL when the buffer could not be
+// locked; bytes: what was written. stats_t: when the upload began.
+static SDL_Texture *upload_kept(const SDL_Rect &rect, const uint8 *mask, int mask_stride, uint64 stats_t, uint64 &bytes)
+{
+	const int i = kept_turns.next;
+	int pitch;
+	uint8 *base = (uint8 *)frame_buffer_lock_osx(kept_buffer[i], &pitch);
+	if (!base)
+		return NULL;
+	frame_stats::add(frame_stats::UP_LOCK, stats_t);
+	const uint64 stats_copy = frame_stats::now();
+	const uint32 seq0 = frame_write_seq.load();
+	const bool restart = kept_turns.fresh();
+	frame_upload::Rect put[2];
+	const int n_put = kept_turns.write(frame_upload::Rect{rect.x, rect.y, rect.w, rect.h}, host_surface->w, host_surface->h, put);
+	bytes = 0;
+	for (int k = 0; k < n_put; k++) {
+		const SDL_Rect r = { put[k].x, put[k].y, put[k].w, put[k].h };
+		upload_rect(r, base + (size_t)r.y * pitch + r.x * 4, pitch, mask, mask_stride);
+		bytes += (uint64)r.w * r.h * 4;
+	}
+	if (kept_check)
+		kept_check_frame(base, pitch, mask, mask_stride, seq0, rect, restart);
+	frame_stats::add(frame_stats::UP_COPY, stats_copy);
+	const uint64 stats_unlock = frame_stats::now();
+	frame_buffer_unlock_osx(kept_buffer[i]);
+	frame_stats::add(frame_stats::UP_UNLOCK, stats_unlock);
+	return kept_texture[i];
+}
+#endif
+
+// Write rectangle rect of the frame into sdl_texture through
+// SDL_LockTexture. False: the texture could not be locked.
+static bool upload_locked(const SDL_Rect &rect, const uint8 *mask, int mask_stride, uint64 stats_t)
+{
+	uint8 *dst;
+	int pitch;
+	if (!SDL_LockTexture(sdl_texture, &rect, (void **)&dst, &pitch))
+		return false;
+	frame_stats::add(frame_stats::UP_LOCK, stats_t);
+	const uint64 stats_copy = frame_stats::now();
+	upload_rect(rect, dst, pitch, mask, mask_stride);
+	frame_stats::add(frame_stats::UP_COPY, stats_copy);
+	const uint64 stats_unlock = frame_stats::now();
+	SDL_UnlockTexture(sdl_texture);
+	frame_stats::add(frame_stats::UP_UNLOCK, stats_unlock);
+	return true;
+}
+
+// Bring the texture to draw up to date with the frame's changed rectangle,
+// with the update mutex held. Returns that texture, or NULL on failure;
+// direct: the frame is drawn from its own memory instead (macOS).
+static SDL_Texture *present_upload(const uint8 *mask, int mask_stride, bool &direct)
+{
+	SDL_Rect rect = sdl_update_video_rect;
+	SDL_Texture *texture = sdl_texture;
+	uint64 bytes = (uint64)rect.w * rect.h * 4;
+	const uint64 stats_faults = frame_stats::faults();
+	const uint64 stats_t = frame_stats::now();
+	direct = false;
+#ifdef SDL_PLATFORM_MACOS
+	// The guest's gamma ramp is applied to the pixels as they are copied
+	// (upload_rect()), so a frame shown through one is not drawn from its
+	// own memory: it goes by sdl_texture, all of it the first time
+	direct = direct_frame && !mask && host_surface->pixels == direct_pixels && !gamma_lut_on();
+	if (direct) {
+		bytes = 0;					// Nothing to upload: the GPU reads the frame itself
+		direct_texture_old = true;
+	} else if (direct_frame && direct_texture_old) {
+		direct_texture_old = false;
+		rect = SDL_Rect{0, 0, host_surface->w, host_surface->h};
+		bytes = (uint64)rect.w * rect.h * 4;
+	}
+	if (direct) {
+		// Drawn by present_draw()
+	} else if (kept_texture[0]) {
+		texture = upload_kept(rect, mask, mask_stride, stats_t, bytes);
+		if (!texture)
+			return NULL;
+	} else
+#endif
+	if (!upload_locked(rect, mask, mask_stride, stats_t))
+		return NULL;
+	frame_stats::add(frame_stats::UPLOAD, stats_t);
+	frame_stats::uploaded(bytes, stats_faults);
+	return texture;
+}
+
+// Copy the texture to the display. False: the renderer refused.
+static bool present_draw(SDL_Texture *texture, bool direct, int seamless_shown_rows)
+{
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode && seamless_shown_rows > 0) {
+		// The guest menu bar is shorter than the host's. The rows above it
+		// are filled with black, so that the host menu bar is covered
+		// completely; the guest menu bar itself is shown as it is.
+		// Coordinates are logical: the guest screen plus the rows above it
+		// (fewer or none in desktop mode's Space, see seamless_rows())
+		const float out_w = (float)host_surface->w, out_h = (float)(host_surface->h + seamless_shown_rows);
+		const float top = (float)seamless_shown_rows;
+		const SDL_FRect dst = { 0, top, out_w, out_h - top };
+		if (!SDL_RenderTexture(sdl_renderer, texture, NULL, &dst))
+			return false;
+		const SDL_FRect band = { 0, 0, out_w, top };
+		SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
+		SDL_RenderFillRect(sdl_renderer, &band);
+	} else
+#endif
+#ifdef SDL_PLATFORM_MACOS
+	if (direct) {
+		// Our own draw, after what SDL has queued (the clear), into the
+		// rectangle SDL_RenderTexture() would fill. No drawable (a hidden
+		// window): nothing is drawn, as with SDL.
+		SDL_FRect to;
+		int out_w = 0, out_h = 0;
+		SDL_FlushRenderer(sdl_renderer);
+		if (!SDL_GetRenderLogicalPresentationRect(sdl_renderer, &to) || !SDL_GetCurrentRenderOutputSize(sdl_renderer, &out_w, &out_h))
+			return false;
+		frame_direct_draw_osx(direct_frame, SDL_GetRenderMetalCommandEncoder(sdl_renderer), to.x, to.y, to.w, to.h, out_w, out_h);
+	} else
+#endif
+	if (!SDL_RenderTexture(sdl_renderer, texture, NULL, NULL))
+		return false;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		seamless_draw_blank_menubar(host_surface->w, host_surface->h, seamless_shown_rows);
+#endif
+	(void)direct;
+	(void)seamless_shown_rows;
+	return true;
+}
+
 static int present_sdl_video()
 {
 #ifdef ENABLE_SEAMLESS
@@ -1967,8 +2196,10 @@ static int present_sdl_video()
 	SDL_assert(SDL_ThreadID() == sdl_renderer_thread_id);
 	frame_stats::Timer stats_present(frame_stats::PRESENT);
 	uint64 stats_t = frame_stats::now();
+	int seamless_shown_rows = 0;
 #ifdef ENABLE_SEAMLESS
-	const int seamless_shown_rows = seamless_mode && host_surface ? seamless_present_rows() : 0;
+	if (seamless_mode && host_surface)
+		seamless_shown_rows = seamless_present_rows();
 #endif
 
 	// Make sure the display's internal (to SDL, possibly the OS) buffer gets
@@ -1986,19 +2217,10 @@ static int present_sdl_video()
 	SDL_LockMutex(sdl_update_video_mutex);
 	frame_stats::add(frame_stats::LOCK_WAIT, stats_t);
     // Convert from the guest OS' pixel format, to the host OS' texture, if necessary.
-    if (host_surface != guest_surface &&
-		host_surface != NULL &&
-		guest_surface != NULL)
-	{
-		SDL_Rect destRect = sdl_update_video_rect;
-		frame_stats::Timer stats_convert(frame_stats::CONVERT);
-		const bool result = convert_rect(sdl_update_video_rect) ||
-			SDL_BlitSurface(guest_surface, &sdl_update_video_rect, host_surface, &destRect);
-		if (!result) {
-			SDL_UnlockMutex(sdl_update_video_mutex);
-			UNLOCK_PALETTE;
-			return -1;
-		}
+	if (!present_convert()) {
+		SDL_UnlockMutex(sdl_update_video_mutex);
+		UNLOCK_PALETTE;
+		return -1;
 	}
 	UNLOCK_PALETTE; // passed potential deadlock, can unlock palette
 #ifdef ENABLE_SEAMLESS
@@ -2006,146 +2228,21 @@ static int present_sdl_video()
 #endif
 	
 	// Update the host OS' texture
-	SDL_Rect rect = sdl_update_video_rect;
 	const uint8 *mask = NULL;		// Seamless mode: the mask at this display's top left, or none
 	int mask_stride = 0;
 #ifdef ENABLE_SEAMLESS
-	if (seamless_mode) {
-		// The mask covers the canvas; this window shows the main display
-		mask_stride = seamless_canvas.empty() ? host_surface->w : seamless_cw;
-		mask = seamless::Mask();
-		if (!seamless_canvas.empty() && (host_surface->w != seamless_cmw || host_surface->h != seamless_cmh))
-			mask = NULL;			// The main display is changing size; the canvas follows at the next tick
-		if (mask)
-			mask += (size_t)seamless_my * mask_stride + seamless_mx;
-	}
+	if (seamless_mode)
+		mask = seamless_present_mask(mask_stride);
 #endif
-	SDL_Texture *texture = sdl_texture;
-	uint64 bytes = (uint64)rect.w * rect.h * 4;
-	const uint64 stats_faults = frame_stats::faults();
-	stats_t = frame_stats::now();
-#ifdef SDL_PLATFORM_MACOS
-	// The guest's gamma ramp is applied to the pixels as they are copied
-	// (upload_rect()), so a frame shown through one is not drawn from its
-	// own memory: it goes by sdl_texture, all of it the first time
-	const bool direct = direct_frame && !mask && host_surface->pixels == direct_pixels && !gamma_lut_on();
-	if (direct) {
-		bytes = 0;					// Nothing to upload: the GPU reads the frame itself
-		direct_texture_old = true;
-	} else if (direct_frame && direct_texture_old) {
-		direct_texture_old = false;
-		rect = SDL_Rect{0, 0, host_surface->w, host_surface->h};
-		bytes = (uint64)rect.w * rect.h * 4;
+	bool direct = false;
+	SDL_Texture *texture = present_upload(mask, mask_stride, direct);
+	if (!texture) {
+		SDL_UnlockMutex(sdl_update_video_mutex);
+		return -1;
 	}
-	if (direct) {
-		// Drawn below
-	} else if (kept_texture[0]) {
-		const int i = kept_turns.next;
-		int pitch;
-		uint8 *base = (uint8 *)frame_buffer_lock_osx(kept_buffer[i], &pitch);
-		if (!base) {
-			SDL_UnlockMutex(sdl_update_video_mutex);
-			return -1;
-		}
-		frame_stats::add(frame_stats::UP_LOCK, stats_t);
-		const uint64 stats_copy = frame_stats::now();
-		const uint32 seq0 = frame_write_seq.load();
-		const bool restart = kept_turns.fresh();
-		frame_upload::Rect put[2];
-		const int n_put = kept_turns.write(frame_upload::Rect{rect.x, rect.y, rect.w, rect.h}, host_surface->w, host_surface->h, put);
-		bytes = 0;
-		for (int k = 0; k < n_put; k++) {
-			const SDL_Rect r = { put[k].x, put[k].y, put[k].w, put[k].h };
-			upload_rect(r, base + (size_t)r.y * pitch + r.x * 4, pitch, mask, mask_stride);
-			bytes += (uint64)r.w * r.h * 4;
-		}
-		if (kept_check)
-			kept_check_frame(base, pitch, mask, mask_stride, seq0, rect, restart);
-		frame_stats::add(frame_stats::UP_COPY, stats_copy);
-		const uint64 stats_unlock = frame_stats::now();
-		frame_buffer_unlock_osx(kept_buffer[i]);
-		frame_stats::add(frame_stats::UP_UNLOCK, stats_unlock);
-		texture = kept_texture[i];
-	} else
-#endif
-	{
-		uint8 *dst;
-		int pitch;
-		if (!SDL_LockTexture(sdl_texture, &rect, (void **)&dst, &pitch)) {
-			SDL_UnlockMutex(sdl_update_video_mutex);
-			return -1;
-		}
-		frame_stats::add(frame_stats::UP_LOCK, stats_t);
-		const uint64 stats_copy = frame_stats::now();
-		upload_rect(rect, dst, pitch, mask, mask_stride);
-		frame_stats::add(frame_stats::UP_COPY, stats_copy);
-		const uint64 stats_unlock = frame_stats::now();
-		SDL_UnlockTexture(sdl_texture);
-		frame_stats::add(frame_stats::UP_UNLOCK, stats_unlock);
-	}
-	frame_stats::add(frame_stats::UPLOAD, stats_t);
-	frame_stats::uploaded(bytes, stats_faults);
 #ifdef ENABLE_SEAMLESS
-	if (seamless_mode) {
-		// The overlay takes clicks where the mask is set, and in the
-		// padding above the guest menu bar. It may show anything anywhere
-		// (drag outlines, menus), so its shape is set solid, and changed
-		// only after the renderer has taken it over, which it does when
-		// it next presents: a new shape is left alone for one redraw.
-		const int mask_w = host_surface->w;
-		static int last_shape = -1;
-#ifdef SDL_PLATFORM_WINDOWS
-		// Clear until written: a solid region shows the whole overlay
-		SDL_Surface *shape = seamless::HostShape(sdl_window, false, seamless_shape_reset);
-		bool shape_changed = false;
-#else
-		SDL_Surface *shape = seamless::HostShape(sdl_window, true, seamless_shape_reset);
-#endif
-		seamless_shape_reset = false;
-		if (seamless::HostShapeGeneration(sdl_window) != last_shape) {
-			last_shape = seamless::HostShapeGeneration(sdl_window);
-			seamless_shape_fill = true;				// Ask for another redraw
-		} else if (shape && mask && shape->w >= mask_w && shape->h >= host_surface->h + seamless_shown_rows) {
-			int sx = sdl_update_video_rect.x, sy = sdl_update_video_rect.y, sw = sdl_update_video_rect.w, sh = sdl_update_video_rect.h;
-			// While the button is held or a menu is open, the overlay takes
-			// the mouse everywhere: the whole shape is solid then (and in
-			// program mode, see seamless_shape_held)
-			const bool hold = seamless_shape_held();
-			if (hold) {
-				if (!seamless_shape_whole || seamless_shape_fill)
-					memset(shape->pixels, 0xff, (size_t)shape->pitch * shape->h);
-				seamless_shape_whole = true;
-				seamless_shape_fill = false;
-				sw = sh = 0;
-			} else if (seamless_shape_whole) {
-				seamless_shape_whole = false;
-				seamless_shape_fill = true;
-			}
-			if (seamless_shape_fill) {				// New shape: fill all of it
-				seamless_shape_fill = false;
-				sx = 0; sy = 0; sw = mask_w; sh = host_surface->h;
-				for (int y = 0; y < seamless_shown_rows; y++)
-					memset((uint8 *)shape->pixels + (size_t)y * shape->pitch, 0xff, (size_t)shape->w * 4);
-			}
-			for (int y = sy; y < sy + sh; y++) {
-				const uint8 *m = mask + (size_t)y * mask_stride;
-				uint32_t *sp = (uint32_t *)((uint8 *)shape->pixels + (size_t)(y + seamless_shown_rows) * shape->pitch);
-				for (int x = sx; x < sx + sw; x++) {
-					const uint32_t v = m[x] ? 0xffffffff : 0;
-#ifdef SDL_PLATFORM_WINDOWS
-					if (sp[x] != v)
-						shape_changed = true;
-#endif
-					sp[x] = v;
-				}
-			}
-#ifdef SDL_PLATFORM_WINDOWS
-			// The region is made from the shape only when it is set
-			if (shape_changed)
-				seamless::HostShapeCommit(sdl_window);
-#endif
-		}
-	}
+	if (seamless_mode)
+		seamless_present_shape(mask, mask_stride, seamless_shown_rows);
 #endif
 
     // We are done working with pixels in host_surface.  Reset sdl_update_video_rect, then let
@@ -2158,43 +2255,8 @@ static int present_sdl_video()
 
     // Copy the texture to the display
 	stats_t = frame_stats::now();
-#ifdef ENABLE_SEAMLESS
-	if (seamless_mode && seamless_shown_rows > 0) {
-		// The guest menu bar is shorter than the host's. The rows above it
-		// are filled with black, so that the host menu bar is covered
-		// completely; the guest menu bar itself is shown as it is.
-		// Coordinates are logical: the guest screen plus the rows above it
-		// (fewer or none in desktop mode's Space, see seamless_rows())
-		const float out_w = (float)host_surface->w, out_h = (float)(host_surface->h + seamless_shown_rows);
-		const float top = (float)seamless_shown_rows;
-		const SDL_FRect dst = { 0, top, out_w, out_h - top };
-		if (!SDL_RenderTexture(sdl_renderer, texture, NULL, &dst))
-			return -1;
-		const SDL_FRect band = { 0, 0, out_w, top };
-		SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
-		SDL_RenderFillRect(sdl_renderer, &band);
-	} else
-#endif
-#ifdef SDL_PLATFORM_MACOS
-	if (direct) {
-		// Our own draw, after what SDL has queued (the clear), into the
-		// rectangle SDL_RenderTexture() would fill. No drawable (a hidden
-		// window): nothing is drawn, as with SDL.
-		SDL_FRect to;
-		int out_w = 0, out_h = 0;
-		SDL_FlushRenderer(sdl_renderer);
-		if (!SDL_GetRenderLogicalPresentationRect(sdl_renderer, &to) || !SDL_GetCurrentRenderOutputSize(sdl_renderer, &out_w, &out_h))
-			return -1;
-		frame_direct_draw_osx(direct_frame, SDL_GetRenderMetalCommandEncoder(sdl_renderer), to.x, to.y, to.w, to.h, out_w, out_h);
-	} else
-#endif
-    if (!SDL_RenderTexture(sdl_renderer, texture, NULL, NULL)) {
+	if (!present_draw(texture, direct, seamless_shown_rows))
 		return -1;
-	}
-#ifdef ENABLE_SEAMLESS
-	if (seamless_mode)
-		seamless_draw_blank_menubar(host_surface->w, host_surface->h, seamless_shown_rows);
-#endif
 	frame_stats::add(frame_stats::RENDER, stats_t);
 #ifdef SDL_PLATFORM_MACOS
 	if ((kept_check && texture != sdl_texture) || (direct_check && direct_frame))
