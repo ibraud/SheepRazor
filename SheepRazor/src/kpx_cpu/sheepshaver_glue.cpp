@@ -39,9 +39,6 @@
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
-#include "rave.h"
-#include "opengl.h"
-#include "gamepad.h"
 
 // Used for NativeOp trampolines
 #include "video.h"
@@ -337,6 +334,16 @@ void sheepshaver_cpu::execute_sheep(uint32 opcode)
 
 // Compile one instruction
 #if PPC_ENABLE_JIT
+// The QuickDraw hooks return bool, and compiled code takes the whole
+// register the result comes in: called as they are, through a cast to a
+// function that returns uint32, they left what the compiler had above the
+// low byte in r3, and QuickDraw took a refused operation for an accepted
+// one. (x86-64 GCC returns bool in al only.)
+static uint32 nqd_sync_hook_r3(uint32 p) { return NQD_sync_hook(p); }
+static uint32 nqd_bitblt_hook_r3(uint32 p) { return NQD_bitblt_hook(p); }
+static uint32 nqd_fillrect_hook_r3(uint32 p) { return NQD_fillrect_hook(p); }
+static uint32 nqd_unknown_hook_r3(uint32 p) { return NQD_unknown_hook(p); }
+
 int sheepshaver_cpu::compile1(codegen_context_t & cg_context)
 {
 	const instr_info_t *ii = cg_context.instr_info;
@@ -422,25 +429,25 @@ int sheepshaver_cpu::compile1(codegen_context_t & cg_context)
 			break;
 		case NATIVE_NQD_SYNC_HOOK:
 			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_sync_hook);
+			dg.gen_invoke_T0_ret_T0(nqd_sync_hook_r3);
 			dg.gen_store_T0_GPR(3);
 			status = COMPILE_CODE_OK;
 			break;
 		case NATIVE_NQD_BITBLT_HOOK:
 			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_bitblt_hook);
+			dg.gen_invoke_T0_ret_T0(nqd_bitblt_hook_r3);
 			dg.gen_store_T0_GPR(3);
 			status = COMPILE_CODE_OK;
 			break;
 		case NATIVE_NQD_FILLRECT_HOOK:
 			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_fillrect_hook);
+			dg.gen_invoke_T0_ret_T0(nqd_fillrect_hook_r3);
 			dg.gen_store_T0_GPR(3);
 			status = COMPILE_CODE_OK;
 			break;
 		case NATIVE_NQD_UNKNOWN_HOOK:
 			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_unknown_hook);
+			dg.gen_invoke_T0_ret_T0(nqd_unknown_hook_r3);
 			dg.gen_store_T0_GPR(3);
 			status = COMPILE_CODE_OK;
 			break;
@@ -3161,34 +3168,19 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 	case NATIVE_ETHER_RSRV:
 		gpr(3) = ether_rsrv((queue_t *)gpr(3));
 		break;
-	case NATIVE_RAVE: {
-		// r12 says which method (set by the entry stub), r2 which copy of the plug-in
-		uint32 args[8];
-		for (int i = 0; i < 8; i++)
-			args[i] = gpr(3 + i);
-		double f1 = fpr(1);
-		gpr(3) = RaveDispatch(gpr(12), gpr(2), args, &f1);
-		fpr(1) = f1;
-		break;
-	}
-	case NATIVE_OPENGL: {
-		// r12 says which call (set by the library's stub), r2 which application's copy of the library
-		GLCall call;
-		for (int i = 0; i < 8; i++)
-			call.gpr[i] = gpr(3 + i);
-		for (int i = 0; i < 13; i++)
-			call.fpr[i] = fpr(1 + i);
-		call.sp = gpr(1);
-		call.toc = gpr(2);
-		gpr(3) = GLDispatch(gpr(12), call);
-		break;
-	}
+	case NATIVE_RAVE:
+	case NATIVE_OPENGL:
 	case NATIVE_GAMEPAD: {
-		// r12 says which entry (set by the driver's stub), r2 which copy of the driver
-		uint32 args[8];
-		for (int i = 0; i < 8; i++)
-			args[i] = gpr(3 + i);
-		gpr(3) = GamepadDispatch(gpr(12), gpr(2), args, gpr(1));
+		// A guest-facing service: its registered routine takes the registers (thunks.h)
+		const NativeServiceProc service = NativeServiceEntry(selector);
+		if (service == NULL) {
+			printf("FATAL: NATIVE_OP %d called with no service registered\n", selector);
+			QuitEmulator();
+			break;
+		}
+		// The routine indexes the registers as arrays
+		static_assert(sizeof(powerpc_fpr) == sizeof(double), "a register per double");
+		service(&gpr(0), &fpr(0));
 		break;
 	}
 	case NATIVE_NQD_SYNC_HOOK:

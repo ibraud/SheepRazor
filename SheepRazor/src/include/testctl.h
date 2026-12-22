@@ -13,6 +13,8 @@
 #ifndef TESTCTL_H
 #define TESTCTL_H
 
+#include <string>
+
 // Start the control channel if the "testctl" pref names a TCP port.
 // Off by default. Listens on 127.0.0.1 only.
 extern void TestCtlInit(void);
@@ -21,5 +23,9 @@ extern void TestCtlExit(void);
 // Did a test script move or press the pointer in the last three seconds?
 // The host pointer is not fed to the guest meanwhile.
 extern bool TestCtlHoldsPointer(void);
+
+// Carry out one command line and return its reply, "ok ..." or "err ..."
+// (the channel's thread; testctl_commands.cpp)
+extern std::string TestCtlCommand(const std::string &line);
 
 #endif

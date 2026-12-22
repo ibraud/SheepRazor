@@ -122,9 +122,8 @@ The result is `SheepRazor` in that folder.
   apply all bt' BINARY CORE`. A memory fault that the emulator's own
   handler cannot skip prints `SIGSEGV`, the host pc and the PowerPC
   registers on standard error, then quits, with no core.
-- Makefile.in has no header dependencies. After editing a header, or
-  `ppc-jit.cpp` (included by `a64-jit.cpp`), delete the objects that use
-  it.
+- Makefile.in has no header dependencies. After editing a header, delete
+  the objects that use it.
 - hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
 - Without a display, `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy`
   runs the guest headless at 1024×768. Use testctl's `shot` to see the
@@ -259,7 +258,7 @@ frame rate drops.
 | JIT | `jit true` | AArch64 hosts: Apple silicon, and Linux on AArch64. Off by default. |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
 | Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
-| Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl.cpp`. |
+| Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl_commands.cpp`. |
 
 ## Guest setup
 
@@ -401,6 +400,21 @@ take a file path.
 - The checker build (`-DPPC_A64_JIT_VERIFY=1`) runs each block on the
   interpreter first and compares the result with the compiled code.
   Differences go to standard error. It turns chaining off.
+- `tests/jit/run.sh` tests the AArch64 JIT without an emulator, ROM or
+  disk.
+  - `run.sh encode` (any host): the instruction words of `a64-encode.h`
+    against an assembler's. Exit 0 when all match.
+  - `run.sh emit` (AArch64 hosts): a digest of the code emitted for a
+    fixed set of blocks, in each JIT setting. Save it before a change
+    that should leave the emitted code alone and compare after
+    (`run.sh emit | cmp before.txt -`); a line that differs names the
+    opcode. `run.sh words GROUP` prints that group's words.
+  - `tests/jit/dumpcmp.py A B` compares two `SS_JIT_DUMP` files, host
+    addresses apart.
+- The JIT's sources are `a64-jit*.cpp` in `kpx_cpu/src/cpu/jit/aarch64`;
+  `a64-jit-internal.h` lists them and says which uses which. A new
+  instruction is an emitter in its family's file and a row in
+  `a64-jit.cpp`'s tables.
 - lswx and stswx always go to the interpreter. icbi gathers a run of
   lines, compiled or not, and isync invalidates them; isync returns to
   the dispatcher only when there are lines to invalidate.
@@ -520,7 +534,22 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   sources. On Linux without a display, run them (and the emulator) with
   `SDL_VIDEO_DRIVER=offscreen`: SDL's GPU API finds no backend with no
   video driver at all. `tests/opengl/run.sh` checks the copy of OpenGL's
-  picture into guest pixels against the plain pixel-by-pixel copy.
+  picture into guest pixels against the plain pixel-by-pixel copy, and
+  runs the unit tests of the matrices, of primitive assembly and of the
+  state machine on a pretend GPU. `gltest bench [FRAMES]` (built with
+  `-O3`) times the library's share of a frame; compare two builds made
+  with `-falign-functions=64 -falign-loops=64`, as code layout alone
+  moves it 3%.
+- `tests/rave/run.sh` runs the RAVE engine with no emulator, ROM or GPU:
+  the pixel types, clip regions and the CPU rasteriser alone, then the
+  whole engine around a pretend guest, whose results (values the guest
+  reads back, and a digest of each scene's pixels) must match
+  `tests/rave/engine_baseline.txt`, and its `RAVE_LOG` lines
+  `engine_log_baseline.txt`. The digests say what the rasteriser drew
+  when they were recorded, not what is right. `run.sh bench` times the
+  draw loop; `run.sh record` rewrites the baselines, and the commit that
+  does says why each line changed. The top of `test_engine.cpp` says how
+  to run the same scenes through the host's GPU.
 - Inside the guest: `python3 tools/gl/mkgltest.py` makes "SheepRazor GL
   Test", a program that draws a turning triangle through OpenGLLibrary
   for 20 seconds and quits. Put it in Startup Items with `hcopy -m`; its
@@ -566,7 +595,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   `dropped`. SDL on macOS can list one controller twice, through HIDAPI
   and through Apple's GameController framework (MFi) with Apple's vendor
   id; such an MFi entry whose name the HIDAPI entry's name contains is
-  dropped. `tests/gamepad/run.sh` tests that rule.
+  dropped. `tests/gamepad/run.sh` tests that rule, the driver's other
+  rules, and the driver against a stand-in InputSprocket, with no SDL or
+  guest. [tests/README.md](tests/README.md) lists every test folder.
 - With `testctl` set, `pad attach` adds a virtual controller inside the
   emulator. `pad axis N VALUE` and `pad button N 0|1` move it. A
   separate process's virtual controller is not seen.
@@ -582,11 +613,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
     `GAMEPAD_LOG`.
 - The driver and the probe are stubs whose data layout must match the
   emulator's. Each carries its layout (`GAMEPAD_STUB_LAYOUT` in
-  `gamepad.h`), and the emulator refuses another one without calling the
+  `gamepad_stub.h`), and the emulator refuses another one without calling the
   guest. It logs `refused the driver` or `refused the probe` to standard
   error and `GAMEPAD_LOG`. A refused driver fails to load, as with
   `gamepad false`; a refused probe quits at once. Rebuild both with
-  `mkdriver.py` at the app's commit. `mkdriver.py` reads `gamepad.h`. It stops if the stubs
+  `mkdriver.py` at the app's commit. `mkdriver.py` reads `gamepad_stub.h`. It stops if the stubs
   change while the layout number stays the same; the fix is to raise
   `GAMEPAD_STUB_LAYOUT` and record the new fingerprint.
 - To keep a test emulator off the host's real controllers, start it with
@@ -675,6 +706,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   goes back to `SDL_BlitSurface`; `SS_FRAME_CONVERT=check` runs both and,
   every 5 seconds, reports on standard error the pixels that differ,
   which should be 0. `tests/frame/run.sh` checks the same without a guest.
+  It also tests, with no guest, the frame compare, the gamma ramp's table
+  and the copy into texture memory (`frame_compare.h`, `gamma_ramp.h`,
+  `frame_upload.h`).
 - In window mode the frame is checked for changes 4 ms after each VBL's
   present, so a picture the guest draws just after its VBL is shown at the
   next one. `SS_FRAME_WAKE=timer` checks on the redraw thread's own 60 Hz
@@ -733,9 +767,11 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   waiting. It also checks the wait table;
   `check ok` should end every line, and a `PK-CHECK` line names a task
   that waits on an object that has something for it.
-- `tests/newworld/run.sh` tests the waits and wakes without a ROM: the
-  wait table and the emulation thread's sleep alone, then the MP calls
-  inside the emulator (`SS_PK_TEST=1`; `--bin PATH` names the emulator).
+- `tests/newworld/run.sh` tests the pseudo-kernel and the sound hardware
+  without a ROM: the wait table and the emulation thread's sleep alone,
+  the MP services on a clock of the test's own, the DBDMA channel and
+  codec registers on command lists, then the MP calls inside the
+  emulator (`SS_PK_TEST=1`; `--bin PATH` names the emulator).
 
 ### QuickDraw acceleration
 
@@ -753,6 +789,9 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   with `qdread.py --compare`: they must be the same, byte for byte. The
   docstrings give the steps. `mkqdtest.py bench` makes "QD Bench", which
   times the same calls.
+- `tests/gfxaccel/run.sh` checks the emulator's fills, inversions and
+  copies (`nqd_pixels.h`) against a pixel-by-pixel reference, without a
+  guest.
 - `SS_NQD_STATS=1`: every 5 seconds, `nqd-stats` lines on standard error:
   for each operation QuickDraw asked the hooks about, with its transfer
   mode and depths, the calls and the pixels of their rectangles, drawn in
@@ -769,6 +808,56 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   faults. Setting them to false can show where the guest goes wrong.
 - In a debugger, take the backtraces (`bt all`) and detach at once. Do not
   leave the emulator stopped.
+- `tests/rompatch/run.sh` runs the ROM patches on made-up ROM images
+  (zeros, with only the strings the patches look for) of each ROM type
+  and CPU, and compares digests of the patched images with
+  `tests/rompatch/digests.txt`. It needs no ROM. Run it after a change
+  to `rom_patches.cpp`; `run.sh record` rewrites the digests, and a
+  commit that changes them says why.
+
+## Dependencies
+
+Includes point one way: down the layers, from what changes often to what
+does not. `tools/deps/layers.json` puts every source file in a module and
+every module in a layer, bottom first:
+
+1. types and constants (`*_defs.h`, `sysdeps.h`);
+2. interfaces the core owns (`video.h`, `thunks.h` and the other headers
+   in `include/`);
+3. the core (the CPU, the glue, the ROM patches, the devices);
+4. guest-facing services (RAVE, OpenGL, seamless mode, gamepad, the
+   pseudo-kernel, gfxaccel, testctl);
+5. host back ends (SDL, Unix, macOS, Windows, and the GPU and window
+   halves of the services);
+6. main.
+
+- `python3 -I tools/deps/depcheck.py`: exit 0 when the tree has no
+  violation other than those in `tools/deps/allow.txt` and `externs.txt`.
+  It needs Python 3 only, and takes a second. Each new violation prints
+  as a `NEW` line with its kind:
+  - `upward`: a file includes a file of a higher layer;
+  - `include-cpp`: a file includes an implementation file;
+  - `file-cycle`, `module-cycle`: a ring of includes;
+  - `host-api`: an SDL, Win32 or Mach header below layer 5;
+  - `extern`: a global of one module used in another, and `local-decl`: a
+    function of another module declared in the .cpp that calls it (both
+    found with regular expressions, so approximate);
+  - `unmapped`: a source file that no module in `layers.json` takes. Add
+    every new source file there.
+- `--headers` also compiles each header alone, with the flags of the Xcode
+  build (macOS, with SDL 3 installed): `header-alone` compiles only after
+  `sysdeps.h`, `header-broken` not even then.
+- `--list modules` prints the numbers per module, `--list arrows` the
+  module graph, `--list violations` every violation with its place. The
+  comment at the top of `depcheck.py` gives the rest.
+- Fix a new violation, do not allow it: turn the include round with an
+  interface in a lower layer that the higher one implements or registers
+  with. An entry in `allow.txt` needs a reason. When a violation is fixed,
+  the check names its entry; remove it (`--strict` fails until you do).
+- `tools/deps/REPORT.md` holds the numbers at version 0.3.1 and, for the
+  worst violations, the smallest change that removes each.
+- `tests/deps/run.sh` tests the checker on small trees, then runs it on
+  this one. Run it after adding, moving or renaming a source file.
 
 ## Filing a trouble report
 

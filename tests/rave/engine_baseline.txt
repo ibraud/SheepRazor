@@ -1,0 +1,310 @@
+entry with rave off                          0
+plug-in initialisation                       0
+engine registered                            0x1
+engine method 0 provided                     0x1
+engine method 1 provided                     0x1
+engine method 2 provided                     0x1
+engine method 3 provided                     0x1
+engine method 4 provided                     0x1
+engine method 5 provided                     0x1
+engine method 6 provided                     0x1
+engine method 7 provided                     0x1
+engine method 8 provided                     0x1
+engine method 9 provided                     0x1
+engine method 10 provided                    0x1
+engine method 11 provided                    0x1
+engine method 12 provided                    0x1
+engine method 13 provided                    0x1
+engine method 14 provided                    0
+engine method 15 provided                    0
+engine method 16 provided                    0
+engine method 17 provided                    0
+engine method 18 provided                    0
+engine method 19 provided                    0
+gestalt 0, error                             0
+gestalt 0                                    0x30c1613f
+gestalt 1, error                             0
+gestalt 1                                    0x1f
+gestalt 2, error                             0
+gestalt 2                                    0x1
+gestalt 3, error                             0
+gestalt 3                                    0x5
+gestalt 4, error                             0
+gestalt 4                                    0x1
+gestalt 5, error                             0
+gestalt 5                                    0xf
+gestalt 6, error                             0
+gestalt 6                                    SheepRazor RAVE
+gestalt 7, error                             0
+gestalt 7                                    0x4000000
+gestalt 8, error                             0
+gestalt 8                                    0x4000000
+gestalt 9, error                             0
+gestalt 9                                    0x1e
+gestalt 10, error                            0
+gestalt 10                                   0x1e
+gestalt 11, error                            0
+gestalt 11                                   0x367f
+gestalt 12, error                            0
+gestalt 12                                   0x367f
+gestalt 13, error                            0
+gestalt 13                                   0x367f
+gestalt 14, error                            0
+gestalt 14                                   0x367f
+gestalt 15, error                            0
+gestalt 15                                   0
+gestalt 16, error                            0
+gestalt 16                                   0
+gestalt 17, error                            0x6
+gestalt 17                                   0xdeadbeef
+check device: screen, 32 bits                0
+check device: screen, 16 bits                0
+check device: screen, 8 bits                 0x7
+new context: error 7
+new context on an 8-bit screen               0
+check device: memory, pixel type 0           0x3
+check device: memory, pixel type 1           0
+check device: memory, pixel type 2           0
+check device: memory, pixel type 3           0
+check device: memory, pixel type 4           0
+check device: memory, pixel type 5           0x3
+check device: memory, pixel type 6           0x3
+check device: memory, pixel type 7           0x3
+check device: memory, pixel type 8           0x3
+check device: memory, pixel type 9           0x3
+check device: memory, pixel type 10          0x3
+check device: memory, pixel type 11          0x3
+check device: memory, pixel type 12          0x3
+check device: memory, pixel type 13          0x3
+check device: memory, pixel type 33          0x3
+check device: neither                        0x3
+new context: error 5
+new context: empty rectangle                 0
+new context: error 5
+new context: 9000 wide                       0
+integer tag 0 at first                       0x1
+integer tag 0 after it is set                0x1234
+integer tag 5 at first                       0
+integer tag 5 after it is set                0x1239
+integer tag 9 at first                       0
+integer tag 9 after it is set                0x123d
+integer tag 28 at first                      0x1
+integer tag 28 after it is set               0x1250
+integer tag 31 at first                      0
+integer tag 31 after it is set               0x1253
+integer tag 63 at first                      0
+integer tag 63 after it is set               0x1273
+integer tag 64 at first                      0
+integer tag 64 after it is set               0x1274
+integer tag 109 at first                     0x1
+integer tag 109 after it is set              0x12a1
+integer tag 110 at first                     0
+integer tag 110 after it is set              0x12a2
+integer tag 1011 at first                    0x304
+integer tag 1011 after it is set             0x304
+integer tag 1022 at first                    0x1
+integer tag 1022 after it is set             0x1632
+integer tag 1035 at first                    0x1
+integer tag 1035 after it is set             0x163f
+integer tag 1036 at first                    0x1
+integer tag 1036 after it is set             0x1640
+integer tag 1037 at first                    0x1
+integer tag 1037 after it is set             0x1641
+integer tag 2000 at first                    0
+integer tag 2000 after it is set             0x1a04
+Z mask after the ATI Z write tag             0x1
+float tag 1 at first, times 2^20             0x100000
+float tag 1 after it is set, times 4         0x7
+float tag 5 at first, times 2^20             0x100000
+float tag 5 after it is set, times 4         0x17
+float tag 6 at first, times 2^20             0x10
+float tag 6 after it is set, times 4         0x1b
+float tag 7 at first, times 2^20             0x100010
+float tag 7 after it is set, times 4         0x1f
+float tag 46 at first, times 2^20            0
+float tag 46 after it is set, times 4        0xbb
+float tag 63 at first, times 2^20            0
+float tag 63 after it is set, times 4        0xff
+float tag 64 at first, times 2^20            0
+float tag 64 after it is set, times 4        0x103
+float tag 300 at first, times 2^20           0
+float tag 300 after it is set, times 4       0x4b3
+pointer tag 13 at first                      0
+pointer tag 13 after it is set               0x400d
+pointer tag 14 at first                      0
+pointer tag 14 after it is set               0x400e
+pointer tag 1018 at first                    0
+pointer tag 1018 after it is set             0x43fa
+pointer tag 3000 at first                    0
+pointer tag 3000 after it is set             0x4bb8
+ATI's function table is there                0x1
+set notice method 0                          0
+set notice method 8                          0x5
+get notice method 0                          0
+notice method 0, routine                     0xbadf00d
+notice method 0, constant                    0x77
+get notice method 9                          0x5
+render end                                   0
+notices after a frame                        0x1
+notice got the context                       0x1
+notice got its constant                      0x77
+frame writes after a frame                   0x1
+draw method 16 returns                       0
+draw method 17 returns                       0
+draw method 33 returns                       0
+draw method 15 returns                       0
+draw method 24 returns                       0
+draw method 25 returns                       0x3
+draw method 27 returns                       0x3
+draw method 31 returns                       0x3
+draw method 32 returns                       0x3
+a draw method on an unknown context          0x5
+gouraud triangle                             e96e7813c13ff580
+gouraud triangle, other winding              e96e7813c13ff580
+one triangle by DrawTriGouraud               f69f5db2f158dfd5
+edges shared by two triangles                1e56832491cf2325
+triangles that reach outside                 d6aa6a0e28eb27d7
+triangles of no area, and not numbers        fb0c7c82c52c19a5
+200 seeded triangles                         e2dbfa6c2243fb0d
+200 seeded triangles, blended                9801853248bf7322
+DrawVGouraud: points                         ba19fe45a66fc941
+DrawVGouraud: lines                          a46f6d0943ef9831
+DrawVGouraud: polyline                       73389d17ab6eb49c
+DrawVGouraud: triangles                      da16a2778af56d90
+DrawVGouraud: strip                          d939a0e491b4d0cb
+DrawVGouraud: fan                            5c69df64c214898c
+DrawPoint and DrawLine, with widths          ba78825bb47011b5
+triangle meshes                              7eabeca1c8ccf14d
+Z function 0                                 ca89634308424da5
+Z function 1                                 5dc237bd37afa1a5
+Z function 2                                 441d4d7a2d295825
+Z function 3                                 5dc237bd37afa1a5
+Z function 4                                 e0e949d2f28ae4a5
+Z function 5                                 484cf23db897da25
+Z function 6                                 e0e949d2f28ae4a5
+Z function 7                                 484cf23db897da25
+Z function 8                                 441d4d7a2d295825
+Z writes masked                              95385cd8db9aad25
+Z writes masked by ATI's tag                 95385cd8db9aad25
+depth from 1/w                               efadc79986c10525
+a context without a Z buffer                 95385cd8db9aad25
+an ATI function that is not provided         0x3
+cleared buffers                              c7ad9258cf4f8fa5
+texture of pixel type 0, flags 0             0581fc7bbaf8771f
+texture of pixel type 0, flags 64            d0acc0fb4a779c6b
+texture of pixel type 1, flags 0             242579b536614163
+texture of pixel type 1, flags 64            e6f8e1ee92a1c6ff
+texture of pixel type 2, flags 0             a1ee47abf53074b3
+texture of pixel type 2, flags 64            a67a182a2d991ac5
+texture of pixel type 3, flags 0             4b4ecd762246c4d0
+texture of pixel type 3, flags 64            38da0372a42154ab
+texture of pixel type 4, flags 0             f4a1e1e527b5b8a8
+texture of pixel type 4, flags 64            b0c1383c6587147a
+bind colour table                            0
+texture of pixel type 5, flags 0             e32e6c6178182c27
+bind colour table                            0
+texture of pixel type 5, flags 64            a5f11dfca92b1bcb
+bind colour table                            0
+texture of pixel type 6, flags 0             7e1ad36ef434f3b6
+bind colour table                            0
+texture of pixel type 6, flags 64            eae25a8530530a3b
+new texture of pixel type 7: error 3
+texture of pixel type 7, flags 0             e2b622f9db892325
+new texture of pixel type 7: error 3
+texture of pixel type 7, flags 64            e2b622f9db892325
+new texture of pixel type 8: error 3
+texture of pixel type 8, flags 0             e2b622f9db892325
+new texture of pixel type 8: error 3
+texture of pixel type 8, flags 64            e2b622f9db892325
+texture of pixel type 9, flags 0             53f6d3f27f8a5ebb
+texture of pixel type 9, flags 64            e929604834a05199
+texture of pixel type 10, flags 0            b310ffebdc7fd235
+texture of pixel type 10, flags 64           7cfdf0ada2759fb7
+new texture of pixel type 11: error 3
+texture of pixel type 11, flags 0            e2b622f9db892325
+new texture of pixel type 11: error 3
+texture of pixel type 11, flags 64           e2b622f9db892325
+texture of pixel type 12, flags 0            dc3bbdd477dfda70
+texture of pixel type 12, flags 64           8278a5e6b24efb93
+texture of pixel type 13, flags 0            8ef6e0ac6066b7aa
+texture of pixel type 13, flags 64           8fed98962941bdf0
+bind colour table to a 32-bit texture        0x5
+bind a table that is none                    0x5
+new texture of pixel type 12: error 3
+texture 5000 wide                            0
+texture without pixels                       0x3
+texture detach                               0
+texture operation 0                          1d02b41d051ce81d
+texture operation 1                          a4a2cad8852e80d0
+texture operation 2                          6772a96529101c72
+texture operation 3                          19cc2b208ba86965
+texture operation 4                          a4bf82aa2a78afa2
+texture operation 5                          6cca5bb18a499687
+texture operation 6                          43e0deacb92ae0dd
+texture operation 7                          6f89eccd7ce5b810
+a texture deleted while it is set            488c6bc6132065b4
+ATI texture update, same size                0
+ATI texture update, another size             0
+ATI texture update, unknown texture          0x5
+ATI texture update, unknown pixel type       0x3
+a texture given a new picture                7c03b4fc325940b7
+blend 0                                      01bd3c50ffdb2bef
+blend 1                                      f5f9fa707ddbbbc4
+OpenGL blend, source 0, 12 destinations      90fe95c7c18e9fc5
+OpenGL blend, source 0x1, 12 destinations    8513d01154b13095
+OpenGL blend, source 0x300, 12 destinations  d8cfed7a38dcbbc5
+OpenGL blend, source 0x301, 12 destinations  2293c8ff6578cc85
+OpenGL blend, source 0x302, 12 destinations  9f8db824c3f76675
+OpenGL blend, source 0x303, 12 destinations  c006a17e3df956b5
+OpenGL blend, source 0x304, 12 destinations  ef03af2cf5229aa5
+OpenGL blend, source 0x305, 12 destinations  23aec7ebf5c86985
+OpenGL blend, source 0x306, 12 destinations  88ff82ba9dfd4645
+OpenGL blend, source 0x307, 12 destinations  25c0e775c0664175
+OpenGL blend, source 0x308, 12 destinations  ee8e5c9106dd7265
+OpenGL blend, source 0x999, 12 destinations  8513d01154b13095
+alpha test 0                                 fa923a5e0e3dfebe
+alpha test 1                                 ce8c6c6aeedbe220
+alpha test 2                                 966f5a041e63e372
+alpha test 3                                 504c5e48b5c5a178
+alpha test 4                                 05558c43bc00d4bb
+alpha test 5                                 4d0e7c7dc7fe8aea
+alpha test 6                                 430695cceddceff4
+alpha test 7                                 fa923a5e0e3dfebe
+colours not written: 1                       4c5007fc58d9dd65
+colours not written: 2                       70ae60173b9ab0e5
+colours not written: 3                       8c425c100465ed65
+colours not written: 4                       21954f84271dfc65
+colours not written: 5                       7ba298fa95783ee5
+colours not written: 6                       77e6392f4a59dc65
+colours not written: 7                       83fddc9aa18de8e5
+bitmaps                                      4e3c3d4906510c49
+screen of 32 bits, rectangle 0               94b8c6706a7d6099
+screen of 32 bits, rectangle 1               423d786f6e474f0a
+screen of 32 bits, rectangle 2               62ccd7ca9db1f057
+screen of 32 bits, rectangle 3               7e2e7395c7255495
+screen of 32 bits, rectangle 4               face326bb370b70e
+screen of 16 bits, rectangle 0               1b20e3fadfcbc64d
+screen of 16 bits, rectangle 1               40efaa758c85a320
+screen of 16 bits, rectangle 2               60c2cb140c6e8b67
+screen of 16 bits, rectangle 3               eae01a656a78b230
+screen of 16 bits, rectangle 4               5798cda37026feec
+clipped to a rectangle                       37d69d4515ecdd66
+clipped to steps                             4f44165874167529
+clipped to steps that reach outside          ba63615bde46f6e8
+clipped to an empty handle                   c018aa1a843a45aa
+memory of pixel type 1                       54bd91c6fd8873bb
+  and the screen stays as it was             c1a5324e6c80a325
+memory of pixel type 2                       54bd91c6fd8873bb
+  and the screen stays as it was             c1a5324e6c80a325
+memory of pixel type 3                       5d80d949656a9bff
+  and the screen stays as it was             c1a5324e6c80a325
+memory of pixel type 4                       b8fcaa80747f34c3
+  and the screen stays as it was             c1a5324e6c80a325
+a frame that is not swapped                  c1a5324e6c80a325
+swap buffers                                 0
+the same after SwapBuffers                   66fc2ca3f3559f25
+a frame on top of the last                   7ce8a14567fd5c25
+render abort                                 0
+an aborted frame                             7ce8a14567fd5c25
+delete of a context that is none             0
+two contexts                                 a17b8c6cb3e887ce

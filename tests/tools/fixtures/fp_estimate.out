@@ -1,0 +1,12 @@
+row                 cases  interp      jit         jit-block 
+fres fp                 3  3           3           3         
+fres fpx                5  3           3           3         
+fres[.] fp              3  3           3           3         
+fres[.] fpx             5  3           3           3         
+frsqrte fp              3  3           3           3         
+frsqrte fpx             3  3           3           3         
+frsqrte[.] fp           3  3           3           3         
+frsqrte[.] fpx          3  3           3           3         
+total                  28  24          24          24        
+not checked (OE or UE set, a scaled result): interp 4, jit 4, jit-block 4
+fp_estimate.py: every leg's result is one the PEM allows

@@ -42,9 +42,11 @@
 #   vrsqrtefp (p. 6-132, Table 6-8).
 import math
 import os
-import subprocess
 import sys
 from fractions import Fraction as F
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # python3 -I leaves it out
+import isa_dump     # noqa: E402  (the dump's reader and the table)
 
 SIGN = 0x80000000
 QUIET = 0x00400000
@@ -308,48 +310,6 @@ def expect(name, op, va, vb, vc, nj):
     return out
 
 
-def parse_changes(s):
-    s = s.strip()
-    if s == "(no change)":
-        return {}
-    out = {}
-    cur = None
-    for t in s.split(" "):
-        if "=" in t:
-            cur, v = t.split("=", 1)
-            out[cur] = v
-        else:
-            out[cur] += " " + t
-    return out
-
-
-def read_dump(lines):
-    """The cases: [{key, where, op, vr {n: words}, cr, vscr, out {leg: changes}}]."""
-    cases = []
-    cur = None
-    for line in lines:
-        if not line.startswith("ISA-DUMP:"):
-            continue
-        body = line[len("ISA-DUMP:"):].rstrip("\n")
-        t = body.split()
-        if body.startswith("   out "):
-            leg, rest = body[len("   out "):].split(":", 1)
-            cur["out"][leg] = parse_changes(rest)
-        elif body.startswith("   in "):
-            if t[1] == "cr":
-                cur["cr"] = int(t[2], 16)
-                if "vscr" in t:
-                    cur["vscr"] = int(t[t.index("vscr") + 1], 16)
-            elif t[1].startswith("v") and t[1][1:].isdigit():
-                cur["vr"][int(t[1][1:])] = [int(x, 16) for x in t[2:6]]
-        else:
-            # KEY CLASS SHAPE IMM #k op XXXXXXXX
-            cur = {"key": t[0] + " " + t[1], "where": " ".join(t[2:5]),
-                   "op": int(t[6], 16), "vr": {}, "cr": None, "vscr": None, "out": {}}
-            cases.append(cur)
-    return cases
-
-
 def check_case(cs, name, leg, ch):
     """The faults of one leg's result, and whether it took the ambiguous case."""
     op = cs["op"]
@@ -396,22 +356,12 @@ def check_case(cs, name, leg, ch):
     return bad, ambiguous
 
 
-def main(argv):
-    if len(argv) > 1 and argv[1] != "--":
-        with open(argv[1]) as f:
-            lines = f.readlines()
-    else:
-        here = os.path.dirname(os.path.abspath(__file__))
-        legs = ["--legs", "jit,jit-block"] if os.uname().machine in ("arm64", "aarch64") else []
-        cmd = ["sh", os.path.join(here, "run.sh")] + legs + argv[2:] + ["dump", "v*fp*", "vrfi*"]
-        p = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        lines = p.stderr.splitlines(True)
-    cases = read_dump(lines)
+def check_dump(cases):
+    """The table's rows, the number of faulty leg results, and the first 40 of them as lines."""
     rows = {}
-    faults = 0
-    shown = 0
+    mismatches = []
     for cs in cases:
-        name = cs["key"].split()[0].replace("[.]", "")
+        name = isa_dump.instruction(cs)
         if name not in NAMES or cs["vscr"] is None:
             continue
         row = rows.setdefault(cs["key"], {"cases": 0, "ok": {}, "ambiguous": {}})
@@ -421,24 +371,29 @@ def main(argv):
             row["ok"][leg] = row["ok"].get(leg, 0) + (not bad)
             row["ambiguous"][leg] = row["ambiguous"].get(leg, 0) + amb
             if bad:
-                faults += 1
-                if shown < 40:
-                    shown += 1
-                    print("MISMATCH %s %s op %08x nj=%d %s: %s" % (
-                        cs["key"], cs["where"], cs["op"], (cs["vscr"] >> 16) & 1, leg, "; ".join(bad)))
+                mismatches.append("MISMATCH %s %s op %08x nj=%d %s: %s" % (
+                    cs["key"], cs["where"], cs["op"], (cs["vscr"] >> 16) & 1, leg, "; ".join(bad)))
+    return rows, len(mismatches), mismatches[:40]
+
+
+def read_cases(lines):
+    cases = isa_dump.read_dump(lines, "v", "vscr", lambda words: [int(x, 16) for x in words[:4]])
+    for cs in cases:
+        cs["vr"], cs["vscr"] = cs["reg"], cs["status"]
+    return cases
+
+
+def main(argv):
+    legs = ["--legs", "jit,jit-block"] if os.uname().machine in ("arm64", "aarch64") else []
+    lines = isa_dump.dump_lines(argv, (legs, ["dump", "v*fp*", "vrfi*"]))
+    rows, faults, shown = check_dump(read_cases(lines))
+    for line in shown:
+        print(line)
     if not rows:
         print("altivec_fp.py: no AltiVec floating-point cases in the dump", file=sys.stderr)
         return 2
-    legs = sorted({l for r in rows.values() for l in r["ok"]}, key=lambda l: (l != "interp", l))
-    total = sum(r["cases"] for r in rows.values())
-    print("%-22s %6s  %s" % ("row", "cases", "  ".join("%-10s" % l for l in legs)))
-    for key in sorted(rows):
-        r = rows[key]
-        print("%-22s %6d  %s" % (key, r["cases"], "  ".join("%-10d" % r["ok"].get(l, 0) for l in legs)))
-    print("%-22s %6d  %s" % ("total", total, "  ".join(
-        "%-10d" % sum(r["ok"].get(l, 0) for r in rows.values()) for l in legs)))
-    print("ambiguous (NJ, a tiny result rounded up to the smallest normal): %s" % ", ".join(
-        "%s %d" % (l, sum(r["ambiguous"].get(l, 0) for r in rows.values())) for l in legs))
+    legs = isa_dump.leg_order({l for r in rows.values() for l in r["ok"]})
+    isa_dump.print_table(rows, legs, 22, "ambiguous", "ambiguous (NJ, a tiny result rounded up to the smallest normal)")
     if faults:
         print("altivec_fp.py: %d leg results do not match the model" % faults)
         return 1

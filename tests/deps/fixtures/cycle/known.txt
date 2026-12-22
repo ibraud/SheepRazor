@@ -1,0 +1,4 @@
+# Part of SheepRazor. An allow file whose cycles name one member more than the tree has.
+reason: the test tree's own faults
+file-cycle src/core/core.h src/core/extra.h src/core/state.h
+module-cycle core service util

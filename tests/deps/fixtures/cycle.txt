@@ -1,0 +1,15 @@
+deps: 14 files in 8 modules, 23 includes between them
+  kind            found  known    new
+  unmapped            0      0      0
+  upward              0      0      0
+  include-cpp         0      0      0
+  file-cycle          1      0      1
+  module-cycle        1      0      1
+  host-api            0      0      0
+  extern              0      0      0
+  local-decl          0      0      0
+NEW file-cycle src/core/core.h src/core/state.h
+    2 members; shortest ring: src/core/core.h -> src/core/state.h -> src/core/core.h; pairs that include each other: src/core/core.h<->src/core/state.h
+NEW module-cycle core util
+    2 members; shortest ring: core -> util -> core; pairs that include each other: core<->util
+deps: FAIL, 2 new

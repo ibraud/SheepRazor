@@ -310,7 +310,10 @@ and booted 9.0.4 to the Finder (see the host table).
 
 ### RAVE, OpenGL and the JIT
 
-**RAVE** (`rave.cpp`, `rave_gpu.cpp`). The guest plug-in, from
+**RAVE** (`SheepRazor/src/rave`). `rave.cpp` is the guest's side and draws
+through `rave::Renderer` (`rave_renderer.h`); `rave_soft.cpp` (the CPU
+rasteriser) and `rave_gpu.cpp` behind `rave_renderer.cpp` (SDL's GPU API)
+are the two renderers, chosen in `NewRenderer()`. The guest plug-in, from
 `tools/rave/mkplugin.py`, only jumps into the emulator: `NATIVE_RAVE`, with
 the method number in r12. One engine is registered, as vendor 1 (ATI),
 engine 5: Graphing Calculator uses only an ATI engine, and only if there is
@@ -322,8 +325,9 @@ with shaders compiled from HLSL into `rave_shaders.h` by
 **OpenGL.** The guest library, from `tools/gl/mkgllib.py`, has the fragment
 name `OpenGLLibrary`, so Apple's library must leave Extensions. Calls go
 through `NATIVE_OPENGL` to a dispatch table (`gl_functions.inc`, made from
-`tools/gl/functions.txt`). `gl_context.cpp` implements OpenGL 1.1, with
-vertices on the CPU and triangles through `rave_gpu`.
+`tools/gl/functions.txt`). The `gl_*.cpp` files implement OpenGL 1.1, with
+vertices on the CPU and triangles through `rave_gpu`: `gl_context.cpp`
+looks each call up in the tables the others give, one file per concern.
 
 - At each swap the picture is read back into the guest frame, limited to
   the port's visRgn and clipRgn. QuickDraw over GL, seamless masks and
@@ -433,6 +437,116 @@ On main at 83c63796. Dates are those of the merge or commit.
 - 2026-12-21 (newworld-gamma-ramp): guest gamma ramps are shown (SDL 3):
   the frame, seamless windows and pointer go through what a ramp changes
   from the one Mac OS sets at start-up. `gamma false` turns it off.
+
+### Clean code pass (2026-12-21)
+
+**deps.** `tools/deps/depcheck.py` checks the include graph against six
+layers (`tools/deps/layers.json`; AGENTS.md, "Dependencies") and fails on a
+violation that `tools/deps/allow.txt` does not list. At 0.3.1: 28 upward
+includes (15 in the core, 7 of them to the pseudo-kernel), one ring of 14
+modules, 18 upward calls hidden in local declarations.
+`tools/deps/REPORT.md` has the numbers per module and the change that
+would remove each of the worst; `tests/deps/run.sh` tests the checker. With the
+nine branches merged: 27 upward includes, 49 local declarations (98
+before), 162 globals shared between modules (161), the same ring; the
+three native-op includes moved from the glue to `native_services.cpp`,
+and `gamepad_host.cpp` and `SheepRazor/src/video` count as host code.
+
+**RAVE.** The engine draws through one interface with the rasteriser and
+the GPU behind it; pixel types are a table (`rave_formats.h`) and the clip
+region a header (`rave_region.h`), each with a test. `tests/rave/run.sh`
+now runs the whole engine around a pretend guest against recorded results
+(AGENTS.md, "GPU, RAVE and OpenGL"). Still open: `rave_gpu.cpp` reads the
+`ravegpu` pref and `RAVE_BACKEND` itself, because OpenGL relies on that
+through `rave_gpu::Available()`; and the core calls `RaveInit`,
+`RaveEntry` and `RaveDispatch` directly instead of through a hook.
+
+**opengl.** `gl_context.cpp` (3,941 lines, one 806-line switch) is now
+twelve files of at most 511 lines: calls are handlers in per-file tables
+(`gl_calls.h`), the state's types are `gl_state.h`, and primitive assembly
+(`gl_primitive.cpp`) and the matrices (`gl_math.h`) need neither a context
+nor a GPU. Only `gl_draw.cpp`, `gl_texture.cpp`, `gl_raster.cpp` and
+`gl_context.cpp` call `rave_gpu`. `opengl.cpp`'s agl calls are a table too.
+`tests/opengl/run.sh` also runs `test_math`, `test_primitive` and
+`test_state` (the whole state machine on a pretend GPU; `test_state dump`
+prints every draw, to compare two trees). `gltest bench` times the
+library's share of a frame. Immediate-mode calls keep their own switch
+ahead of the table: the table cost 2.5% there. One fault found and fixed:
+glArrayElement with a normal array turned GL_NORMALIZE off. Open: a list
+does not copy the data of glRasterPos*v.
+
+**Seamless and the test channel.** No behaviour changed. `seamless.cpp`
+(1,674 lines) is now five files: the window tree read through a
+`GuestMemory` interface (`seamless_guest.cpp`), the guest hooks
+(`seamless_hooks.cpp`), what needs neither guest nor host
+(`seamless_pure.cpp`: regions, the base mask, the pixels a host window
+keeps, stacking), and the glue. `HostFrame` and `Update` are named steps;
+the test channel is a command table (`testctl_commands.cpp`) apart from
+its socket. No function is over 80 lines (7 were; the longest was 467).
+`tests/seamless/run.sh` runs 6 test programs where it ran 1. What
+seamless mode and the test channel ask of the video code is declared in
+`seamless_platform.h` and `testctl_host.h`. `hostcheck.py` cannot pass
+on a VM started with `SEAMLESS_DEBUG=space`: its host windows are held
+back.
+
+**sdlvideo.** `video_sdl3.cpp`'s parts that need no SDL window moved into
+units of their own under `SheepRazor/src/video/`, each with a host-only
+test in `tests/frame/`: `frame_stats` (SS_FRAME_STATS), `frame_compare`
+(when to compare, and the banded compare), `gamma_ramp` (the table made of
+the guest's ramp) and `frame_upload` (the copy into texture memory, and the
+two pixel buffers written in turn). Its long functions (`seamless_tick`,
+`init_sdl_video`, `present_sdl_video`, `VideoInit`, `handle_events` and
+five more) are now sequences of named steps. `video_host.h` declares what
+other modules call in it; they still declare those themselves. The seamless
+glue (some 2,100 lines) is still in the file, and upstream's
+`update_display_static` and `event2keycode` are as they were.
+
+**newworld.** `pseudo_kernel.cpp` is split by concern (`pk_rom`, `pk_map`,
+`pk_records`, `pk_mp`, `pk_mp_calls`, `pk_selftest`, `pk_log`); the MP
+services are a class (`pk_mp.h`) that reaches the machine only through
+`PkHost`, with one handler per service in a table. The sound hardware's
+DBDMA channel and codec registers are classes too (`dbdma_channel.h`);
+`awacs_dbdma.cpp` keeps the thread, the interrupt and SDL. Both are
+tested without an emulator (`tests/newworld/run.sh`). Left: core files
+still call `Pk*` and `Awacs*` directly, and `gKernelData2` and
+`vm_bulk_also` have no header.
+
+**core.** `gfxaccel.cpp`'s pixel work is in `nqd_pixels.h`, tested against
+a pixel-by-pixel reference (`tests/gfxaccel/run.sh`). `PatchROM` is
+tested without a ROM: `tests/rompatch/run.sh` patches made-up images
+that hold only the strings the installers look for, and compares digests
+of the result. With that, `rom_patches.cpp`'s long installers and
+`EmulOp` are split into named functions. RAVE, OpenGL and the game
+controller driver reach the CPU glue through a table of native services
+(`thunks.h`, `native_services.cpp`). Left: the core still calls
+`seamless::`, `Pk*` and `Awacs*` directly; the JIT self-tests are still
+in `sheepshaver_glue.cpp`; `DoPatchNameRegistry` is one function.
+
+The merged tree stopped on 64-bit Windows with the JIT on (9.2.2 after the
+desktop): the dyngen JIT called the QuickDraw hooks, which return `bool`,
+as functions returning `uint32`, and the split `NQD_bitblt_hook` no longer
+happened to clear the rest of the register. The JIT now calls wrappers
+that return `uint32` (`sheepshaver_glue.cpp`). No test without a guest
+finds this: it took a boot on the dyngen JIT.
+
+**jit.** The AArch64 JIT was one file of 6,478 lines with a `compile_one`
+of 2,928. It is eleven files now, each using only those before it (stats,
+blocks, emit, fpsupport, the six instruction families, then `a64-jit.cpp`):
+one emitter function for each instruction, found through tables by opcode;
+`a64-jit-regs.h` for the register conventions; `a64-encode.h` for the
+instruction words that have names. No function is over 80 lines. The
+emitted code is the same word for word: `tests/jit/run.sh emit` compares a
+digest of it before and after a change, and `run.sh encode` checks the
+encoders against an assembler's words.
+
+**gamepad and tools.** `gamepad.cpp` is split by
+dependency: `gamepad_stub.h` (the stubs' numbers), `gamepad_model`
+(the rules, no SDL or emulator headers), `gamepad_host` (SDL, behind
+`gamepad_host.h`), `gamepad.cpp` (the driver) and `gamepad_probe.cpp`.
+The guest-program tools share `tools/common/macfile.py`, the ISA
+checkers `tests/isa/isa_dump.py`. New tests: `tests/gamepad`
+(`test_model`, `test_driver`) and `tests/tools`; `tests/README.md`
+lists every test folder. No behaviour changed.
 
 ## Open faults
 
@@ -840,7 +954,8 @@ about 90 swaps a second while drawing nothing:
   `GL_ARB_multitexture` (`GL_MAX_TEXTURE_UNITS_ARB` answers 1 for now).
 
 Drawing back end (2026-12-09): OpenGL 1.1 state in
-`SheepRazor/src/opengl/gl_context.cpp`, drawn through `rave_gpu.cpp`
+`SheepRazor/src/opengl/gl_context.cpp` (since 2026-12-21 the `gl_*.cpp`
+files there), drawn through `rave_gpu.cpp`
 (SDL's GPU API), so it shares the RAVE engine's device and read-back.
 
 - Vertices are transformed on the host CPU, clipped against w > 0 and
@@ -875,7 +990,7 @@ Drawing back end (2026-12-09): OpenGL 1.1 state in
   case reports its own name. `glPushAttrib` saves and restores
   everything regardless of its mask. There is no software fallback for
   hosts without a GPU device (Haiku).
-- `tools/gl/gltest` builds `opengl.cpp`, `gl_context.cpp` and
+- `tools/gl/gltest` builds `opengl.cpp`, the `gl_*.cpp` files and
   `rave_gpu.cpp` around a pretend guest (memory, a 640x480 screen, a
   CGrafPort and a GWorld). It calls `GLDispatch` with arguments in
   registers and on the stack as a PowerPC caller would, and checks 60

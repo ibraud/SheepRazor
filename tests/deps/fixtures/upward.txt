@@ -1,0 +1,25 @@
+deps: 13 files in 7 modules, 19 includes between them
+  kind            found  known    new
+  unmapped            1      0      1
+  upward              2      0      2
+  include-cpp         1      0      1
+  file-cycle          0      0      0
+  module-cycle        0      0      0
+  host-api            1      0      1
+  extern              1      0      1
+  local-decl          1      0      1
+NEW unmapped src/stray.cpp
+    add it to a module in the layer map
+NEW upward src/core/core.cpp -> src/host_one/show_one.h
+    core (layer 3) includes host-one (layer 5) at line 8
+NEW upward src/core/core.cpp -> src/service/service.h
+    core (layer 3) includes service (layer 4) at line 5
+NEW include-cpp src/core/core.cpp -> src/core/tables.cpp
+    line 6
+NEW host-api src/core/core.cpp -> <SDL3/SDL.h>
+    core (layer 3), line 3
+NEW extern service_calls service -> core
+    defined in src/service/service.cpp; declared extern in src/core/core.cpp
+NEW local-decl ServicePoke src/core/core.cpp -> service
+    defined in src/service/service.cpp; a higher layer: an upward call
+deps: FAIL, 7 new

@@ -10,9 +10,11 @@
  *  pixels. Run through tests/seamless/run.sh.
  */
 
-#define SEAMLESS_NO_GUEST 1
-#include "../../SheepRazor/src/seamless/seamless.cpp"
+#include "seamless.h"
 
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
 #include <stdio.h>
 #include <string>
 #include <iostream>

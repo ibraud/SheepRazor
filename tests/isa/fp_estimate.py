@@ -53,9 +53,11 @@
 #   underflow with UE set. The PEM scales those results by an exponent
 #   bias (Tables 3-14 and 3-16), which the emulator does not do.
 import os
-import subprocess
 import sys
 from fractions import Fraction as F
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # python3 -I leaves it out
+import isa_dump     # noqa: E402  (the dump's reader and the table)
 
 SIGN = 1 << 63
 QUIET = 1 << 51
@@ -273,62 +275,12 @@ def check_case(cs, name, ch):
     return bad
 
 
-def parse_changes(s):
-    s = s.strip()
-    if s == "(no change)":
-        return {}
-    out = {}
-    cur = None
-    for t in s.split(" "):
-        if "=" in t:
-            cur, v = t.split("=", 1)
-            out[cur] = v
-        elif cur:
-            out[cur] += " " + t
-    return out
-
-
-def read_dump(lines):
-    """The cases: [{key, where, op, fr {n: bits}, cr, fpscr, out {leg: changes}}]."""
-    cases = []
-    cur = None
-    for line in lines:
-        if not line.startswith("ISA-DUMP:"):
-            continue
-        body = line[len("ISA-DUMP:"):].rstrip("\n")
-        t = body.split()
-        if body.startswith("   out "):
-            leg, rest = body[len("   out "):].split(":", 1)
-            cur["out"][leg] = parse_changes(rest)
-        elif body.startswith("   in "):
-            if t[1] == "cr":
-                cur["cr"] = int(t[2], 16)
-                if "fpscr" in t:
-                    cur["fpscr"] = int(t[t.index("fpscr") + 1], 16)
-            elif t[1].startswith("f") and t[1][1:].isdigit():
-                cur["fr"][int(t[1][1:])] = int(t[2], 16)
-        else:
-            # KEY CLASS SHAPE IMM #k op XXXXXXXX
-            cur = {"key": t[0] + " " + t[1], "where": " ".join(t[2:5]),
-                   "op": int(t[6], 16), "fr": {}, "cr": None, "fpscr": None, "out": {}}
-            cases.append(cur)
-    return cases
-
-
-def main(argv):
-    if len(argv) > 1 and argv[1] != "--":
-        with open(argv[1]) as f:
-            lines = f.readlines()
-    else:
-        here = os.path.dirname(os.path.abspath(__file__))
-        cmd = ["sh", os.path.join(here, "run.sh")] + argv[2:] + ["dump", "fres*", "frsqrte*"]
-        p = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        lines = p.stderr.splitlines(True)
+def check_dump(cases):
+    """The table's rows, the number of faulty leg results, and the first 40 of them as lines."""
     rows = {}
-    faults = 0
-    shown = 0
-    for cs in read_dump(lines):
-        name = cs["key"].split()[0].replace("[.]", "")
+    mismatches = []
+    for cs in cases:
+        name = isa_dump.instruction(cs)
         if name not in NAMES or cs["fpscr"] is None:
             continue
         row = rows.setdefault(cs["key"], {"cases": 0, "ok": {}, "unchecked": {}})
@@ -340,25 +292,29 @@ def main(argv):
                 continue
             row["ok"][leg] = row["ok"].get(leg, 0) + (not bad)
             if bad:
-                faults += 1
-                if shown < 40:
-                    shown += 1
-                    print("MISMATCH %s %s op %08x %s: frB %016x fpscr %08x: %s" % (
-                        cs["key"], cs["where"], cs["op"], leg, cs["fr"][(cs["op"] >> 11) & 31],
-                        cs["fpscr"], "; ".join(bad)))
+                mismatches.append("MISMATCH %s %s op %08x %s: frB %016x fpscr %08x: %s" % (
+                    cs["key"], cs["where"], cs["op"], leg, cs["fr"][(cs["op"] >> 11) & 31],
+                    cs["fpscr"], "; ".join(bad)))
+    return rows, len(mismatches), mismatches[:40]
+
+
+def read_cases(lines):
+    cases = isa_dump.read_dump(lines, "f", "fpscr", lambda words: int(words[0], 16))
+    for cs in cases:
+        cs["fr"], cs["fpscr"] = cs["reg"], cs["status"]
+    return cases
+
+
+def main(argv):
+    lines = isa_dump.dump_lines(argv, ([], ["dump", "fres*", "frsqrte*"]))
+    rows, faults, shown = check_dump(read_cases(lines))
+    for line in shown:
+        print(line)
     if not rows:
         print("fp_estimate.py: no fres or frsqrte cases in the dump", file=sys.stderr)
         return 2
-    legs = sorted({l for r in rows.values() for l in list(r["ok"]) + list(r["unchecked"])},
-                  key=lambda l: (l != "interp", l))
-    print("%-18s %6s  %s" % ("row", "cases", "  ".join("%-10s" % l for l in legs)))
-    for key in sorted(rows):
-        r = rows[key]
-        print("%-18s %6d  %s" % (key, r["cases"], "  ".join("%-10d" % r["ok"].get(l, 0) for l in legs)))
-    print("%-18s %6d  %s" % ("total", sum(r["cases"] for r in rows.values()), "  ".join(
-        "%-10d" % sum(r["ok"].get(l, 0) for r in rows.values()) for l in legs)))
-    print("not checked (OE or UE set, a scaled result): %s" % ", ".join(
-        "%s %d" % (l, sum(r["unchecked"].get(l, 0) for r in rows.values())) for l in legs))
+    legs = isa_dump.leg_order({l for r in rows.values() for l in list(r["ok"]) + list(r["unchecked"])})
+    isa_dump.print_table(rows, legs, 18, "unchecked", "not checked (OE or UE set, a scaled result)")
     if faults:
         print("fp_estimate.py: %d leg results break the PEM's rules" % faults)
         return 1

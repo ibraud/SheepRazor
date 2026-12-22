@@ -527,129 +527,50 @@ static void Long(uint32 value)
 	long_ptr += 4;
 }
 
-static void gen_ain_driver(uintptr addr)
+// A serial driver's header: the name, then a routine descriptor for each of
+// Open, Prime, Control, Status and Close that leads to our native routine
+static void gen_serial_driver(uintptr addr, uint32 flags_and_name, uint32 name, const int *routines)
 {
 	SetLongBase(addr);
 
-	// .AIn driver header
 	Long(0x4d000000); Long(0x00000000);
 	Long(0x00200040); Long(0x00600080);
-	Long(0x00a0042e); Long(0x41496e00);
+	Long(flags_and_name); Long(name);
 	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_NOTHING));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_PRIME_IN));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_CONTROL));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_STATUS));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_NOTHING));
-	Long(0x00000000); Long(0x00000000);
+	for (int i = 0; i < 5; i++) {
+		Long(0xaafe0700); Long(0x00000000);
+		Long(0x00000000); Long(0x00179822);
+		Long(0x00010004); Long(NativeTVECT(routines[i]));
+		Long(0x00000000); Long(0x00000000);
+	}
+}
+
+static const int serial_in_routines[5] = {
+	NATIVE_SERIAL_NOTHING, NATIVE_SERIAL_PRIME_IN, NATIVE_SERIAL_CONTROL, NATIVE_SERIAL_STATUS, NATIVE_SERIAL_NOTHING
 };
+static const int serial_out_routines[5] = {
+	NATIVE_SERIAL_OPEN, NATIVE_SERIAL_PRIME_OUT, NATIVE_SERIAL_CONTROL, NATIVE_SERIAL_STATUS, NATIVE_SERIAL_CLOSE
+};
+
+static void gen_ain_driver(uintptr addr)
+{
+	gen_serial_driver(addr, 0x00a0042e, 0x41496e00, serial_in_routines);	// ".AIn"
+}
 
 static void gen_aout_driver(uintptr addr)
 {
-	SetLongBase(addr);
-
-	// .AOut driver header
-	Long(0x4d000000); Long(0x00000000);
-	Long(0x00200040); Long(0x00600080);
-	Long(0x00a0052e); Long(0x414f7574);
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_OPEN));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_PRIME_OUT));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_CONTROL));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_STATUS));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_CLOSE));
-	Long(0x00000000); Long(0x00000000);
-};
+	gen_serial_driver(addr, 0x00a0052e, 0x414f7574, serial_out_routines);	// ".AOut"
+}
 
 static void gen_bin_driver(uintptr addr)
 {
-	SetLongBase(addr);
-
-	// .BIn driver header
-	Long(0x4d000000); Long(0x00000000);
-	Long(0x00200040); Long(0x00600080);
-	Long(0x00a0042e); Long(0x42496e00);
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_NOTHING));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_PRIME_IN));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_CONTROL));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_STATUS));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_NOTHING));
-	Long(0x00000000); Long(0x00000000);
-};
+	gen_serial_driver(addr, 0x00a0042e, 0x42496e00, serial_in_routines);	// ".BIn"
+}
 
 static void gen_bout_driver(uintptr addr)
 {
-	SetLongBase(addr);
-
-	// .BOut driver header
-	Long(0x4d000000); Long(0x00000000);
-	Long(0x00200040); Long(0x00600080);
-	Long(0x00a0052e); Long(0x424f7574);
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_OPEN));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_PRIME_OUT));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_CONTROL));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_STATUS));
-	Long(0x00000000); Long(0x00000000);
-	Long(0xaafe0700); Long(0x00000000);
-	Long(0x00000000); Long(0x00179822);
-	Long(0x00010004); Long(NativeTVECT(NATIVE_SERIAL_CLOSE));
-	Long(0x00000000); Long(0x00000000);
-};
+	gen_serial_driver(addr, 0x00a0052e, 0x424f7574, serial_out_routines);	// ".BOut"
+}
 
 static const uint8 adbop_patch[] = {	// Call ADBOp() completion procedure
 										// The completion procedure may call ADBOp() again!
@@ -753,7 +674,49 @@ bool PatchROM(void)
  *  Nanokernel boot routine patches
  */
 
-static bool patch_nanokernel_boot(void)
+/*
+ *  The processor data the nanokernel keeps, by processor version (the high
+ *  half of the PVR). Not listed: 5 (740?), 11 (X704?), 50 (821), 80 (860).
+ *  The words: page size; data cache size; instruction cache size;
+ *  coherency block size and reservation granule size; unified caches and
+ *  instruction cache line size; data cache line size and data cache block
+ *  size touch; instruction and data cache block sizes; instruction and
+ *  data cache associativity; TLB total size and TLB associativity
+ */
+
+static const struct {
+	uint32 version;
+	uint32 data[9];
+} cpu_data_table[] = {
+	{ 1,     { 0x1000, 0x8000, 0x8000,  0x00200020, 0x00010040, 0x00400020, 0x00200020, 0x00080008, 0x01000002 } },	// 601
+	{ 3,     { 0x1000, 0x2000, 0x2000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00020002, 0x00400002 } },	// 603
+	{ 4,     { 0x1000, 0x4000, 0x4000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00040004, 0x00800002 } },	// 604
+	{ 6,     { 0x1000, 0x4000, 0x4000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00040004, 0x00400002 } },	// 603e
+	{ 7,     { 0x1000, 0x4000, 0x4000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00040004, 0x00400002 } },	// 603ev
+	{ 8,     { 0x1000, 0x8000, 0x8000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00080008, 0x00800002 } },	// 750, 750FX
+	{ 0x7000,{ 0x1000, 0x8000, 0x8000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00080008, 0x00800002 } },
+	{ 9,     { 0x1000, 0x8000, 0x8000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00040004, 0x00800002 } },	// 604e
+	{ 10,    { 0x1000, 0x8000, 0x8000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00040004, 0x00800002 } },	// 604ev5
+	{ 12,    { 0x1000, 0x8000, 0x8000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00080008, 0x00800002 } },	// 7400, 7410, 7450, 7455, 7457
+	{ 0x800c,{ 0x1000, 0x8000, 0x8000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00080008, 0x00800002 } },
+	{ 0x8000,{ 0x1000, 0x8000, 0x8000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00080008, 0x00800002 } },
+	{ 0x8001,{ 0x1000, 0x8000, 0x8000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00080008, 0x00800002 } },
+	{ 0x8002,{ 0x1000, 0x8000, 0x8000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00080008, 0x00800002 } },
+	{ 13,    { 0x1000, 0x8000, 0x8000,  0x00200020, 0x00000020, 0x00200020, 0x00200020, 0x00080008, 0x01000004 } },	// ???
+	{ 96,    { 0x1000, 0x8000, 0x8000,  0x00200020, 0x00010020, 0x00200020, 0x00200020, 0x00080008, 0x00800004 } },	// ???
+	{ 0x39,  { 0x1000, 0x8000, 0x10000, 0x00200020, 0x00010020, 0x00200020, 0x00800080, 0x00020002, 0x02000004 } },	// 970
+};
+
+static const uint32 *find_cpu_data(uint32 version)
+{
+	for (size_t i = 0; i < sizeof(cpu_data_table) / sizeof(cpu_data_table[0]); i++)
+		if (cpu_data_table[i].version == version)
+			return cpu_data_table[i].data;
+	return NULL;
+}
+
+// The boot structure, and the processor set-up: no SR, BAT, SDR, PVR, SPRG3, MQ, MSR or DEC
+static bool patch_nanokernel_boot_cpu(void)
 {
 	uint32 *lp;
 	uint32 base, loc;
@@ -802,132 +765,11 @@ static bool patch_nanokernel_boot(void)
 	loc = (ntohl(lp[8]) & 0xffff) + (uintptr)(lp+8) - (uintptr)ROMBaseHost;
 	D(bug("loc %08lx\n", loc));
 	lp = (uint32 *)(ROMBaseHost + ofs + 0x310000);
-	switch (PVR >> 16) {
-		case 1:		// 601
-			lp[0] = htonl(0x1000);		// Page size
-			lp[1] = htonl(0x8000);		// Data cache size
-			lp[2] = htonl(0x8000);		// Inst cache size
-			lp[3] = htonl(0x00200020);	// Coherency block size/Reservation granule size
-			lp[4] = htonl(0x00010040);	// Unified caches/Inst cache line size
-			lp[5] = htonl(0x00400020);	// Data cache line size/Data cache block size touch
-			lp[6] = htonl(0x00200020);	// Inst cache block size/Data cache block size
-			lp[7] = htonl(0x00080008);	// Inst cache assoc/Data cache assoc
-			lp[8] = htonl(0x01000002);	// TLB total size/TLB assoc
-			break;
-		case 3:		// 603
-			lp[0] = htonl(0x1000);		// Page size
-			lp[1] = htonl(0x2000);		// Data cache size
-			lp[2] = htonl(0x2000);		// Inst cache size
-			lp[3] = htonl(0x00200020);	// Coherency block size/Reservation granule size
-			lp[4] = htonl(0x00000020);	// Unified caches/Inst cache line size
-			lp[5] = htonl(0x00200020);	// Data cache line size/Data cache block size touch
-			lp[6] = htonl(0x00200020);	// Inst cache block size/Data cache block size
-			lp[7] = htonl(0x00020002);	// Inst cache assoc/Data cache assoc
-			lp[8] = htonl(0x00400002);	// TLB total size/TLB assoc
-			break;
-		case 4:		// 604
-			lp[0] = htonl(0x1000);		// Page size
-			lp[1] = htonl(0x4000);		// Data cache size
-			lp[2] = htonl(0x4000);		// Inst cache size
-			lp[3] = htonl(0x00200020);	// Coherency block size/Reservation granule size
-			lp[4] = htonl(0x00000020);	// Unified caches/Inst cache line size
-			lp[5] = htonl(0x00200020);	// Data cache line size/Data cache block size touch
-			lp[6] = htonl(0x00200020);	// Inst cache block size/Data cache block size
-			lp[7] = htonl(0x00040004);	// Inst cache assoc/Data cache assoc
-			lp[8] = htonl(0x00800002);	// TLB total size/TLB assoc
-			break;
-//		case 5:		// 740?
-		case 6:		// 603e
-		case 7:		// 603ev
-			lp[0] = htonl(0x1000);		// Page size
-			lp[1] = htonl(0x4000);		// Data cache size
-			lp[2] = htonl(0x4000);		// Inst cache size
-			lp[3] = htonl(0x00200020);	// Coherency block size/Reservation granule size
-			lp[4] = htonl(0x00000020);	// Unified caches/Inst cache line size
-			lp[5] = htonl(0x00200020);	// Data cache line size/Data cache block size touch
-			lp[6] = htonl(0x00200020);	// Inst cache block size/Data cache block size
-			lp[7] = htonl(0x00040004);	// Inst cache assoc/Data cache assoc
-			lp[8] = htonl(0x00400002);	// TLB total size/TLB assoc
-			break;
-		case 8:		// 750, 750FX
-		case 0x7000:
-			lp[0] = htonl(0x1000);		// Page size
-			lp[1] = htonl(0x8000);		// Data cache size
-			lp[2] = htonl(0x8000);		// Inst cache size
-			lp[3] = htonl(0x00200020);	// Coherency block size/Reservation granule size
-			lp[4] = htonl(0x00000020);	// Unified caches/Inst cache line size
-			lp[5] = htonl(0x00200020);	// Data cache line size/Data cache block size touch
-			lp[6] = htonl(0x00200020);	// Inst cache block size/Data cache block size
-			lp[7] = htonl(0x00080008);	// Inst cache assoc/Data cache assoc
-			lp[8] = htonl(0x00800002);	// TLB total size/TLB assoc
-			break;
-		case 9:		// 604e
-		case 10:	// 604ev5
-			lp[0] = htonl(0x1000);		// Page size
-			lp[1] = htonl(0x8000);		// Data cache size
-			lp[2] = htonl(0x8000);		// Inst cache size
-			lp[3] = htonl(0x00200020);	// Coherency block size/Reservation granule size
-			lp[4] = htonl(0x00000020);	// Unified caches/Inst cache line size
-			lp[5] = htonl(0x00200020);	// Data cache line size/Data cache block size touch
-			lp[6] = htonl(0x00200020);	// Inst cache block size/Data cache block size
-			lp[7] = htonl(0x00040004);	// Inst cache assoc/Data cache assoc
-			lp[8] = htonl(0x00800002);	// TLB total size/TLB assoc
-			break;
-//		case 11:	// X704?
-		case 12:	// 7400, 7410, 7450, 7455, 7457
-		case 0x800c:
-		case 0x8000:
-		case 0x8001:
-		case 0x8002:
-			lp[0] = htonl(0x1000);		// Page size
-			lp[1] = htonl(0x8000);		// Data cache size
-			lp[2] = htonl(0x8000);		// Inst cache size
-			lp[3] = htonl(0x00200020);	// Coherency block size/Reservation granule size
-			lp[4] = htonl(0x00000020);	// Unified caches/Inst cache line size
-			lp[5] = htonl(0x00200020);	// Data cache line size/Data cache block size touch
-			lp[6] = htonl(0x00200020);	// Inst cache block size/Data cache block size
-			lp[7] = htonl(0x00080008);	// Inst cache assoc/Data cache assoc
-			lp[8] = htonl(0x00800002);	// TLB total size/TLB assoc
-			break;
-		case 13:	// ???
-			lp[0] = htonl(0x1000);		// Page size
-			lp[1] = htonl(0x8000);		// Data cache size
-			lp[2] = htonl(0x8000);		// Inst cache size
-			lp[3] = htonl(0x00200020);	// Coherency block size/Reservation granule size
-			lp[4] = htonl(0x00000020);	// Unified caches/Inst cache line size
-			lp[5] = htonl(0x00200020);	// Data cache line size/Data cache block size touch
-			lp[6] = htonl(0x00200020);	// Inst cache block size/Data cache block size
-			lp[7] = htonl(0x00080008);	// Inst cache assoc/Data cache assoc
-			lp[8] = htonl(0x01000004);	// TLB total size/TLB assoc
-			break;
-//		case 50:	// 821
-//		case 80:	// 860
-		case 96:	// ???
-			lp[0] = htonl(0x1000);		// Page size
-			lp[1] = htonl(0x8000);		// Data cache size
-			lp[2] = htonl(0x8000);		// Inst cache size
-			lp[3] = htonl(0x00200020);	// Coherency block size/Reservation granule size
-			lp[4] = htonl(0x00010020);	// Unified caches/Inst cache line size
-			lp[5] = htonl(0x00200020);	// Data cache line size/Data cache block size touch
-			lp[6] = htonl(0x00200020);	// Inst cache block size/Data cache block size
-			lp[7] = htonl(0x00080008);	// Inst cache assoc/Data cache assoc
-			lp[8] = htonl(0x00800004);	// TLB total size/TLB assoc
-			break;
-		case 0x39:	// 970
-			lp[0] = htonl(0x1000);		// Page size
-			lp[1] = htonl(0x8000);		// Data cache size
-			lp[2] = htonl(0x10000);		// Inst cache size
-			lp[3] = htonl(0x00200020);	// Coherency block size/Reservation granule size
-			lp[4] = htonl(0x00010020);	// Unified caches/Inst cache line size
-			lp[5] = htonl(0x00200020);	// Data cache line size/Data cache block size touch
-			lp[6] = htonl(0x00800080);	// Inst cache block size/Data cache block size
-			lp[7] = htonl(0x00020002);	// Inst cache assoc/Data cache assoc
-			lp[8] = htonl(0x02000004);	// TLB total size/TLB assoc
-			break;
-		default:
-			printf("WARNING: Unknown CPU type\n");
-			break;
-	}
+	if (const uint32 *cpu_data = find_cpu_data(PVR >> 16)) {
+		for (int i = 0; i < 9; i++)
+			lp[i] = htonl(cpu_data[i]);
+	} else
+		printf("WARNING: Unknown CPU type\n");
 
 	// Don't set SPRG3, don't test MQ
 	static const uint8 sprg3_mq_dat[] = {0x7d, 0x13, 0x43, 0xa6, 0x3d, 0x00, 0x00, 0x04, 0x7d, 0x00, 0x03, 0xa6, 0x39, 0x00, 0x00, 0x00, 0x7d, 0x00, 0x02, 0xa6};
@@ -950,6 +792,14 @@ static bool patch_nanokernel_boot(void)
 	*lp++ = htonl(POWERPC_NOP);
 	loc = (ntohl(lp[0]) & 0xffff) + (uintptr)lp - (uintptr)ROMBaseHost;
 	D(bug("loc %08lx\n", loc));
+	return true;
+}
+
+// The memory set-up: no SPRG3, PVR, SDR1, page table, TLB, RAM descriptor table, SRs or BATs
+static bool patch_nanokernel_boot_mmu(void)
+{
+	uint32 *lp;
+	uint32 base, loc;
 
 	// Don't set SPRG3
 	static const uint8 sprg3_dat[] = {0x39, 0x21, 0x03, 0x60, 0x7d, 0x33, 0x43, 0xa6, 0x39, 0x01, 0x04, 0x20};
@@ -1024,6 +874,14 @@ static bool patch_nanokernel_boot(void)
 	D(bug("sr_load2 %08lx\n", base));
 	lp = (uint32 *)(ROMBaseHost + base);
 	*lp = htonl(POWERPC_BLR);
+	return true;
+}
+
+// No performance monitor check; then the jump to the 68k emulator
+static bool patch_nanokernel_boot_start(void)
+{
+	uint32 *lp;
+	uint32 base, loc;
 
 	// Don't check performance monitor
 	static const uint8 pm_check_dat[] = {0x7e, 0x58, 0xeb, 0xa6, 0x7e, 0x53, 0x90, 0xf8, 0x7e, 0x78, 0xea, 0xa6};
@@ -1067,19 +925,24 @@ static bool patch_nanokernel_boot(void)
 	return true;
 }
 
+static bool patch_nanokernel_boot(void)
+{
+	return patch_nanokernel_boot_cpu()
+		&& patch_nanokernel_boot_mmu()
+		&& patch_nanokernel_boot_start();
+}
+
 
 /*
  *  68k emulator patches
  */
 
-static bool patch_68k_emul(void)
+// Overwrite twi instructions
+static bool patch_68k_emul_twi(void)
 {
 	uint32 *lp;
-	uint32 base, loc;
+	uint32 base;
 
-	// Overwrite twi instructions (with the pseudo-kernel, PkPatchROM
-	// turns them into its own calls; the routines below are not used)
-	if (PkActive()) goto opcodes;
 	static const uint8 twi_dat[] = {0x0f, 0xff, 0x00, 0x00, 0x0f, 0xff, 0x00, 0x01, 0x0f, 0xff, 0x00, 0x02};
 	if ((base = find_rom_data(0x36e600, 0x36ea00, twi_dat, sizeof(twi_dat))) == 0) return false;
 	D(bug("twi %08lx\n", base));
@@ -1100,8 +963,15 @@ static bool patch_68k_emul(void)
 	*lp++ = htonl(POWERPC_ILLEGAL);
 	*lp++ = htonl(POWERPC_ILLEGAL);
 	*lp = htonl(POWERPC_ILLEGAL);
+	return true;
+}
 
-opcodes:
+// Install the EMUL_RETURN, EXEC_RETURN, EXEC_NATIVE and EMUL_OP opcodes
+static void patch_68k_emul_opcodes(void)
+{
+	uint32 *lp;
+
+
 #if EMULATED_PPC
 	// Install EMUL_RETURN, EXEC_RETURN, EXEC_NATIVE and EMUL_OP opcodes
 	lp = (uint32 *)(ROMBaseHost + 0x380000 + (M68K_EMUL_RETURN << 3));
@@ -1138,11 +1008,14 @@ opcodes:
 	*lp++ = htonl(0x7c0803a6);						// mtlr	r0
 	*lp = htonl(0x4e800020);						// blr
 #endif
+}
 
-	if (PkActive()) goto dr_patch;
-
-	// Extra routine for 68k emulator start
-	lp = (uint32 *)(ROMBaseHost + 0x36f900);
+// An extra routine at ROM offset OFFSET, which the twi instructions branch
+// to: it leaves the interrupt nest level raised by one and goes on at the
+// address kept at HANDLER in Kernel Data
+static void gen_68k_emul_entry(uint32 offset, uint32 handler)
+{
+	uint32 *lp = (uint32 *)(ROMBaseHost + offset);
 	*lp++ = htonl(0x7c2903a6);					// mtctr	r1
 	*lp++ = htonl(0x80200000 + XLM_IRQ_NEST);	// lwz		r1,XLM_IRQ_NEST
 	*lp++ = htonl(0x38210001);					// addi		r1,r1,1
@@ -1163,145 +1036,28 @@ opcodes:
 	*lp++ = htonl(0x80e10660);					// lwz		r7,$0660(r1)
 	*lp++ = htonl(0x7d8802a6);					// mflr		r12
 	*lp++ = htonl(0x50e74001);					// rlwimi.	r7,r7,8,$80000000
-	*lp++ = htonl(0x814105f0);					// lwz		r10,0x05f0(r1)
+	*lp++ = htonl(0x81410000 + handler);		// lwz		r10,handler(r1)
 	*lp++ = htonl(0x7d4803a6);					// mtlr		r10
 	*lp++ = htonl(0x7d8a6378);					// mr		r10,r12
 	*lp++ = htonl(0x3d600002);					// lis		r11,0x0002
 	*lp++ = htonl(0x616bf072);					// ori		r11,r11,0xf072 (MSR)
 	*lp++ = htonl(0x50e7deb4);					// rlwimi	r7,r7,27,$00000020
 	*lp = htonl(0x4e800020);					// blr
+}
 
-	// Extra routine for Mixed Mode
-	lp = (uint32 *)(ROMBaseHost + 0x36fa00);
-	*lp++ = htonl(0x7c2903a6);					// mtctr	r1
-	*lp++ = htonl(0x80200000 + XLM_IRQ_NEST);	// lwz		r1,XLM_IRQ_NEST
-	*lp++ = htonl(0x38210001);					// addi		r1,r1,1
-	*lp++ = htonl(0x90200000 + XLM_IRQ_NEST);	// stw		r1,XLM_IRQ_NEST
-	*lp++ = htonl(0x80200000 + XLM_KERNEL_DATA);// lwz		r1,XLM_KERNEL_DATA
-	*lp++ = htonl(0x90c10018);					// stw		r6,0x18(r1)
-	*lp++ = htonl(0x7cc902a6);					// mfctr	r6
-	*lp++ = htonl(0x90c10004);					// stw		r6,$0004(r1)
-	*lp++ = htonl(0x80c1065c);					// lwz		r6,$065c(r1)
-	*lp++ = htonl(0x90e6013c);					// stw		r7,$013c(r6)
-	*lp++ = htonl(0x91060144);					// stw		r8,$0144(r6)
-	*lp++ = htonl(0x9126014c);					// stw		r9,$014c(r6)
-	*lp++ = htonl(0x91460154);					// stw		r10,$0154(r6)
-	*lp++ = htonl(0x9166015c);					// stw		r11,$015c(r6)
-	*lp++ = htonl(0x91860164);					// stw		r12,$0164(r6)
-	*lp++ = htonl(0x91a6016c);					// stw		r13,$016c(r6)
-	*lp++ = htonl(0x7da00026);					// mfcr		r13
-	*lp++ = htonl(0x80e10660);					// lwz		r7,$0660(r1)
-	*lp++ = htonl(0x7d8802a6);					// mflr		r12
-	*lp++ = htonl(0x50e74001);					// rlwimi.	r7,r7,8,$80000000
-	*lp++ = htonl(0x814105f4);					// lwz		r10,0x05f4(r1)
-	*lp++ = htonl(0x7d4803a6);					// mtlr		r10
-	*lp++ = htonl(0x7d8a6378);					// mr		r10,r12
-	*lp++ = htonl(0x3d600002);					// lis		r11,0x0002
-	*lp++ = htonl(0x616bf072);					// ori		r11,r11,0xf072 (MSR)
-	*lp++ = htonl(0x50e7deb4);					// rlwimi	r7,r7,27,$00000020
-	*lp = htonl(0x4e800020);					// blr
+// Patch DR emulator to jump to right address when an interrupt occurs
+static bool patch_dr_emulator(void)
+{
+	uint32 *lp;
+	uint32 base, loc;
 
-	// Extra routine for Reset/FC1E opcode
-	lp = (uint32 *)(ROMBaseHost + 0x36fb00);
-	*lp++ = htonl(0x7c2903a6);					// mtctr	r1
-	*lp++ = htonl(0x80200000 + XLM_IRQ_NEST);	// lwz		r1,XLM_IRQ_NEST
-	*lp++ = htonl(0x38210001);					// addi		r1,r1,1
-	*lp++ = htonl(0x90200000 + XLM_IRQ_NEST);	// stw		r1,XLM_IRQ_NEST
-	*lp++ = htonl(0x80200000 + XLM_KERNEL_DATA);// lwz		r1,XLM_KERNEL_DATA
-	*lp++ = htonl(0x90c10018);					// stw		r6,0x18(r1)
-	*lp++ = htonl(0x7cc902a6);					// mfctr	r6
-	*lp++ = htonl(0x90c10004);					// stw		r6,$0004(r1)
-	*lp++ = htonl(0x80c1065c);					// lwz		r6,$065c(r1)
-	*lp++ = htonl(0x90e6013c);					// stw		r7,$013c(r6)
-	*lp++ = htonl(0x91060144);					// stw		r8,$0144(r6)
-	*lp++ = htonl(0x9126014c);					// stw		r9,$014c(r6)
-	*lp++ = htonl(0x91460154);					// stw		r10,$0154(r6)
-	*lp++ = htonl(0x9166015c);					// stw		r11,$015c(r6)
-	*lp++ = htonl(0x91860164);					// stw		r12,$0164(r6)
-	*lp++ = htonl(0x91a6016c);					// stw		r13,$016c(r6)
-	*lp++ = htonl(0x7da00026);					// mfcr		r13
-	*lp++ = htonl(0x80e10660);					// lwz		r7,$0660(r1)
-	*lp++ = htonl(0x7d8802a6);					// mflr		r12
-	*lp++ = htonl(0x50e74001);					// rlwimi.	r7,r7,8,$80000000
-	*lp++ = htonl(0x814105f8);					// lwz		r10,0x05f8(r1)
-	*lp++ = htonl(0x7d4803a6);					// mtlr		r10
-	*lp++ = htonl(0x7d8a6378);					// mr		r10,r12
-	*lp++ = htonl(0x3d600002);					// lis		r11,0x0002
-	*lp++ = htonl(0x616bf072);					// ori		r11,r11,0xf072 (MSR)
-	*lp++ = htonl(0x50e7deb4);					// rlwimi	r7,r7,27,$00000020
-	*lp = htonl(0x4e800020);					// blr
-
-	// Extra routine for FE0A opcode (QuickDraw 3D needs this)
-	lp = (uint32 *)(ROMBaseHost + 0x36fc00);
-	*lp++ = htonl(0x7c2903a6);					// mtctr	r1
-	*lp++ = htonl(0x80200000 + XLM_IRQ_NEST);	// lwz		r1,XLM_IRQ_NEST
-	*lp++ = htonl(0x38210001);					// addi		r1,r1,1
-	*lp++ = htonl(0x90200000 + XLM_IRQ_NEST);	// stw		r1,XLM_IRQ_NEST
-	*lp++ = htonl(0x80200000 + XLM_KERNEL_DATA);// lwz		r1,XLM_KERNEL_DATA
-	*lp++ = htonl(0x90c10018);					// stw		r6,0x18(r1)
-	*lp++ = htonl(0x7cc902a6);					// mfctr	r6
-	*lp++ = htonl(0x90c10004);					// stw		r6,$0004(r1)
-	*lp++ = htonl(0x80c1065c);					// lwz		r6,$065c(r1)
-	*lp++ = htonl(0x90e6013c);					// stw		r7,$013c(r6)
-	*lp++ = htonl(0x91060144);					// stw		r8,$0144(r6)
-	*lp++ = htonl(0x9126014c);					// stw		r9,$014c(r6)
-	*lp++ = htonl(0x91460154);					// stw		r10,$0154(r6)
-	*lp++ = htonl(0x9166015c);					// stw		r11,$015c(r6)
-	*lp++ = htonl(0x91860164);					// stw		r12,$0164(r6)
-	*lp++ = htonl(0x91a6016c);					// stw		r13,$016c(r6)
-	*lp++ = htonl(0x7da00026);					// mfcr		r13
-	*lp++ = htonl(0x80e10660);					// lwz		r7,$0660(r1)
-	*lp++ = htonl(0x7d8802a6);					// mflr		r12
-	*lp++ = htonl(0x50e74001);					// rlwimi.	r7,r7,8,$80000000
-	*lp++ = htonl(0x814105fc);					// lwz		r10,0x05fc(r1)
-	*lp++ = htonl(0x7d4803a6);					// mtlr		r10
-	*lp++ = htonl(0x7d8a6378);					// mr		r10,r12
-	*lp++ = htonl(0x3d600002);					// lis		r11,0x0002
-	*lp++ = htonl(0x616bf072);					// ori		r11,r11,0xf072 (MSR)
-	*lp++ = htonl(0x50e7deb4);					// rlwimi	r7,r7,27,$00000020
-	*lp = htonl(0x4e800020);					// blr
-
-	// Extra routine for FE0F opcode (power management)
-	lp = (uint32 *)(ROMBaseHost + 0x36fd00);
-	*lp++ = htonl(0x7c2903a6);					// mtctr	r1
-	*lp++ = htonl(0x80200000 + XLM_IRQ_NEST);	// lwz		r1,XLM_IRQ_NEST
-	*lp++ = htonl(0x38210001);					// addi		r1,r1,1
-	*lp++ = htonl(0x90200000 + XLM_IRQ_NEST);	// stw		r1,XLM_IRQ_NEST
-	*lp++ = htonl(0x80200000 + XLM_KERNEL_DATA);// lwz		r1,XLM_KERNEL_DATA
-	*lp++ = htonl(0x90c10018);					// stw		r6,0x18(r1)
-	*lp++ = htonl(0x7cc902a6);					// mfctr	r6
-	*lp++ = htonl(0x90c10004);					// stw		r6,$0004(r1)
-	*lp++ = htonl(0x80c1065c);					// lwz		r6,$065c(r1)
-	*lp++ = htonl(0x90e6013c);					// stw		r7,$013c(r6)
-	*lp++ = htonl(0x91060144);					// stw		r8,$0144(r6)
-	*lp++ = htonl(0x9126014c);					// stw		r9,$014c(r6)
-	*lp++ = htonl(0x91460154);					// stw		r10,$0154(r6)
-	*lp++ = htonl(0x9166015c);					// stw		r11,$015c(r6)
-	*lp++ = htonl(0x91860164);					// stw		r12,$0164(r6)
-	*lp++ = htonl(0x91a6016c);					// stw		r13,$016c(r6)
-	*lp++ = htonl(0x7da00026);					// mfcr		r13
-	*lp++ = htonl(0x80e10660);					// lwz		r7,$0660(r1)
-	*lp++ = htonl(0x7d8802a6);					// mflr		r12
-	*lp++ = htonl(0x50e74001);					// rlwimi.	r7,r7,8,$80000000
-	*lp++ = htonl(0x81410604);					// lwz		r10,0x0604(r1)
-	*lp++ = htonl(0x7d4803a6);					// mtlr		r10
-	*lp++ = htonl(0x7d8a6378);					// mr		r10,r12
-	*lp++ = htonl(0x3d600002);					// lis		r11,0x0002
-	*lp++ = htonl(0x616bf072);					// ori		r11,r11,0xf072 (MSR)
-	*lp++ = htonl(0x50e7deb4);					// rlwimi	r7,r7,27,$00000020
-	*lp = htonl(0x4e800020);					// blr
-
-dr_patch:
-	// Patch DR emulator to jump to right address when an interrupt occurs
 	lp = (uint32 *)(ROMBaseHost + 0x370000);
-	while (lp < (uint32 *)(ROMBaseHost + 0x380000)) {
-		if (ntohl(*lp) == 0x4ca80020)		// bclr		5,8
-			goto dr_found;
+	while (lp < (uint32 *)(ROMBaseHost + 0x380000) && ntohl(*lp) != 0x4ca80020)		// bclr		5,8
 		lp++;
+	if (lp >= (uint32 *)(ROMBaseHost + 0x380000)) {
+		D(bug("DR emulator patch location not found\n"));
+		return false;
 	}
-	D(bug("DR emulator patch location not found\n"));
-	return false;
-dr_found:
 	lp++;
 	loc = (uintptr)lp - (uintptr)ROMBaseHost;
 	if ((base = rom_powerpc_branch_target(loc)) == 0) base = loc;
@@ -1321,12 +1077,33 @@ dr_found:
 	return true;
 }
 
+static bool patch_68k_emul(void)
+{
+	// With the pseudo-kernel, PkPatchROM turns the twi instructions into
+	// its own calls, and the extra routines are not used
+	if (!PkActive() && !patch_68k_emul_twi())
+		return false;
+
+	patch_68k_emul_opcodes();
+
+	if (!PkActive()) {
+		gen_68k_emul_entry(0x36f900, 0x05f0);	// 68k emulator start
+		gen_68k_emul_entry(0x36fa00, 0x05f4);	// Mixed Mode
+		gen_68k_emul_entry(0x36fb00, 0x05f8);	// Reset/FC1E opcode
+		gen_68k_emul_entry(0x36fc00, 0x05fc);	// FE0A opcode (QuickDraw 3D needs this)
+		gen_68k_emul_entry(0x36fd00, 0x0604);	// FE0F opcode (power management)
+	}
+
+	return patch_dr_emulator();
+}
+
 
 /*
  *  Nanokernel patches
  */
 
-static bool patch_nanokernel(void)
+// The Mixed Mode trap and the 68k emulator trap: no exception tables, no MSR or DEC changes, FPU state always kept
+static bool patch_nanokernel_traps(void)
 {
 	uint32 *lp;
 	uint32 base, loc;
@@ -1419,6 +1196,14 @@ static bool patch_nanokernel(void)
 	*lp++ = htonl(POWERPC_NOP);
 	*lp++ = htonl(POWERPC_NOP);
 	*lp = htonl(POWERPC_NOP);
+	return true;
+}
+
+// No suspend, the trap return without rfi, and the FE0A opcode's page table calls
+static bool patch_nanokernel_opcodes(void)
+{
+	uint32 *lp;
+	uint32 base, loc;
 
 	// Disable suspend (FE0F opcode)
 	// TODO: really suspend SheepShaver?
@@ -1487,14 +1272,13 @@ static bool patch_nanokernel(void)
 	D(bug("fe0a_krnl_write %08lx\n", base));
 	lp = (uint32 *)(ROMBaseHost + base);
 	lp[2] = htonl(POWERPC_NOP);
-
-/*
-	// Disable FE0A/FE06 opcodes
-	lp = (uint32 *)(ROMBase + 0x3144ac);
-	*lp++ = htonl(POWERPC_NOP);
-	*lp += 8;
-*/
 	return true;
+}
+
+static bool patch_nanokernel(void)
+{
+	return patch_nanokernel_traps()
+		&& patch_nanokernel_opcodes();
 }
 
 
@@ -1987,17 +1771,34 @@ static bool patch_68k_pk(void)
 	return true;
 }
 
+// Make the UniversalInfo at ROM offset BASE like the PowerMac 9500's, with
+// our address map; WORD_58 is the word at offset 0x58
+static void patch_universal_info(uint32 base, uint32 word_58)
+{
+	uint32 *lp = (uint32 *)(ROMBaseHost + base - 0x14);
+	lp[0x00 >> 2] = htonl(ADDR_MAP_PATCH_SPACE - (base - 0x14));
+	lp[0x10 >> 2] = htonl(0xcc003d11);		// Make it like the PowerMac 9500 UniversalInfo
+	lp[0x14 >> 2] = htonl(0x3fff0401);
+	lp[0x18 >> 2] = htonl(0x0300001c);
+	lp[0x1c >> 2] = htonl(0x000108c4);
+	lp[0x24 >> 2] = htonl(0xc301bf26);
+	lp[0x28 >> 2] = htonl(0x00000861);
+	lp[0x58 >> 2] = htonl(word_58);
+	lp[0x60 >> 2] = htonl(0x0000003d);
+}
+
 
 /*
  *  68k boot routine patches
  */
 
-static bool patch_68k(void)
+
+// No RESET, the PowerMac 9500's ID and UniversalInfo, and our address map
+static bool patch_68k_machine(void)
 {
 	uint32 *lp;
 	uint16 *wp;
-	uint8 *bp;
-	uint32 base, loc;
+	uint32 base;
 
 	// Remove 68k RESET instruction
 	static const uint8 reset_dat[] = {0x4e, 0x70};
@@ -2025,40 +1826,11 @@ static bool patch_68k(void)
 		static const uint8 univ_info_dat[] = {0x3f, 0xff, 0x04, 0x00};
 		if ((base = find_rom_data(0x14000, 0x18000, univ_info_dat, sizeof(univ_info_dat))) == 0) return false;
 		D(bug("universal_info %08lx\n", base));
-		lp = (uint32 *)(ROMBaseHost + base - 0x14);
-		lp[0x00 >> 2] = htonl(ADDR_MAP_PATCH_SPACE - (base - 0x14));
-		lp[0x10 >> 2] = htonl(0xcc003d11);		// Make it like the PowerMac 9500 UniversalInfo
-		lp[0x14 >> 2] = htonl(0x3fff0401);
-		lp[0x18 >> 2] = htonl(0x0300001c);
-		lp[0x1c >> 2] = htonl(0x000108c4);
-		lp[0x24 >> 2] = htonl(0xc301bf26);
-		lp[0x28 >> 2] = htonl(0x00000861);
-		lp[0x58 >> 2] = htonl(0x30200000);
-		lp[0x60 >> 2] = htonl(0x0000003d);
+		patch_universal_info(base, 0x30200000);
 	} else if (ROMType == ROMTYPE_ZANZIBAR) {
-		base = 0x12b70;
-		lp = (uint32 *)(ROMBaseHost + base - 0x14);
-		lp[0x00 >> 2] = htonl(ADDR_MAP_PATCH_SPACE - (base - 0x14));
-		lp[0x10 >> 2] = htonl(0xcc003d11);		// Make it like the PowerMac 9500 UniversalInfo
-		lp[0x14 >> 2] = htonl(0x3fff0401);
-		lp[0x18 >> 2] = htonl(0x0300001c);
-		lp[0x1c >> 2] = htonl(0x000108c4);
-		lp[0x24 >> 2] = htonl(0xc301bf26);
-		lp[0x28 >> 2] = htonl(0x00000861);
-		lp[0x58 >> 2] = htonl(0x30200000);
-		lp[0x60 >> 2] = htonl(0x0000003d);
+		patch_universal_info(0x12b70, 0x30200000);
 	} else if (ROMType == ROMTYPE_GOSSAMER) {
-		base = 0x12d20;
-		lp = (uint32 *)(ROMBaseHost + base - 0x14);
-		lp[0x00 >> 2] = htonl(ADDR_MAP_PATCH_SPACE - (base - 0x14));
-		lp[0x10 >> 2] = htonl(0xcc003d11);		// Make it like the PowerMac 9500 UniversalInfo
-		lp[0x14 >> 2] = htonl(0x3fff0401);
-		lp[0x18 >> 2] = htonl(0x0300001c);
-		lp[0x1c >> 2] = htonl(0x000108c4);
-		lp[0x24 >> 2] = htonl(0xc301bf26);
-		lp[0x28 >> 2] = htonl(0x00000861);
-		lp[0x58 >> 2] = htonl(0x30410000);
-		lp[0x60 >> 2] = htonl(0x0000003d);
+		patch_universal_info(0x12d20, 0x30410000);
 	}
 
 	// Construct AddrMap for NewWorld ROM
@@ -2082,6 +1854,14 @@ static bool patch_68k(void)
 		lp[43] = htonl(0xf3000000);
 		lp[48] = htonl(0xf8000000);
 	}
+	return true;
+}
+
+// No VIA set-up, no RunDiags
+static bool patch_68k_via_diags(void)
+{
+	uint16 *wp;
+	uint32 base;
 
 	// Don't initialize VIA (via Universal)
 	static const uint8 via_init_dat[] = {0x08, 0x00, 0x00, 0x02, 0x67, 0x00, 0x00, 0x2c, 0x24, 0x68, 0x00, 0x08};
@@ -2120,6 +1900,14 @@ static bool patch_68k(void)
 		*wp++ = htons((RAMBase + RAMSize - 0x1c) >> 16);
 		*wp = htons((RAMBase + RAMSize - 0x1c) & 0xffff);
 	}
+	return true;
+}
+
+// Replace NVRAM routines
+static bool patch_68k_nvram(void)
+{
+	uint16 *wp;
+	uint32 base;
 
 	// Replace NVRAM routines
 	static const uint8 nvram1_dat[] = {0x48, 0xe7, 0x01, 0x0e, 0x24, 0x68, 0x00, 0x08, 0x08, 0x83, 0x00, 0x1f};
@@ -2228,6 +2016,15 @@ static bool patch_68k(void)
 			*wp = htons(0x0006);
 		}
 	}
+	return true;
+}
+
+// Start-up: MemTop, no SCC or external cache, the timing constants, jump tables, system zone and boot stack
+static bool patch_68k_boot_memory(void)
+{
+	uint32 *lp;
+	uint16 *wp;
+	uint32 base, loc;
 
 	// Fix MemTop/BootGlobs during system startup
 	static const uint8 mem_top_dat[] = {0x2c, 0x6c, 0xff, 0xec, 0x2a, 0x4c, 0xdb, 0xec, 0xff, 0xf4};
@@ -2316,6 +2113,14 @@ static bool patch_68k(void)
 	*wp++ = htons((RAMBase + 0x3ffffe) & 0xffff);
 	*wp++ = htons(M68K_EMUL_OP_FIX_MEMSIZE);
 	*wp = htons(M68K_RTS);
+	return true;
+}
+
+// The page size, and Gestalt's processor, RAM and clock values
+static bool patch_68k_gestalt(void)
+{
+	uint16 *wp;
+	uint32 base;
 
 	// Get PowerPC page size (InitVMemMgr, via 0x240)
 	static const uint8 page_size_dat[] = {0x20, 0x30, 0x81, 0xf2, 0x5f, 0xff, 0xef, 0xd8, 0x00, 0x10};
@@ -2374,6 +2179,14 @@ static bool patch_68k(void)
 		*wp++ = htons(M68K_NOP);
 		*wp = htons(M68K_NOP);
 	}
+	return true;
+}
+
+// No interrupt mask register, Cuda, VIA timer, Open Firmware, external cache or 60 Hz Time Manager task; our processor speed
+static bool patch_68k_hardware(void)
+{
+	uint16 *wp;
+	uint32 base;
 
 	// Don't write to GC interrupt mask register (via 0x262)
 	if (ROMType != ROMTYPE_NEWWORLD) {
@@ -2503,6 +2316,14 @@ static bool patch_68k(void)
 		*wp++ = htons(M68K_NOP);
 		*wp = htons(M68K_NOP);
 	}
+	return true;
+}
+
+// DriverServicesLib and StdCLib: no reads of the hardware's own records
+static bool patch_68k_native_libs(void)
+{
+	uint32 *lp;
+	uint32 base;
 
 	// Don't read PVR from 0x5fffef80 in DriverServicesLib (via 0x316)
 	if (ROMType != ROMTYPE_NEWWORLD && ROMType != ROMTYPE_GOSSAMER) {
@@ -2549,6 +2370,14 @@ static bool patch_68k(void)
 		lp = (uint32 *)(ROMBaseHost + base);
 		*lp = htonl(0x80800000 + XLM_ZERO_PAGE);		// lwz	r4,(zero page)
 	}
+	return true;
+}
+
+// Patch Name Registry, and fake the SCSI Manager
+static bool patch_68k_registry_scsi(void)
+{
+	uint16 *wp;
+	uint32 base;
 
 	// Patch Name Registry
 	static const uint8 name_reg_dat[] = {0x70, 0xff, 0xab, 0xeb};
@@ -2621,6 +2450,15 @@ static bool patch_68k(void)
 		}
 	}
 #endif
+	return true;
+}
+
+// No wait in ADBInit; the Resource Manager's address check and vCheckLoad
+static bool patch_68k_adb_resources(void)
+{
+	uint16 *wp;
+	uint8 *bp;
+	uint32 base;
 
 	// Don't wait in ADBInit (via 0x36c)
 	static const uint8 adb_init_dat[] = {0x08, 0x2b, 0x00, 0x05, 0x01, 0x5d, 0x66, 0xf8};
@@ -2651,6 +2489,15 @@ static bool patch_68k(void)
 	*wp++ = htons(M68K_JSR_A0);
 	*wp++ = htons(M68K_EMUL_OP_CHECKLOAD);
 	*wp = htons(M68K_RTS);
+	return true;
+}
+
+// Our .Sony, disk, CD-ROM and serial drivers in place of the ROM's
+static bool patch_68k_drivers(void)
+{
+	uint32 *lp;
+	uint16 *wp;
+	uint32 base;
 
 	// Replace .Sony driver
 	sony_offset = find_rom_resource(FOURCC('D','R','V','R'), 4);
@@ -2695,6 +2542,14 @@ static bool patch_68k(void)
 		lp = (uint32 *)(ROMBaseHost + rsrc_ptr + 8);
 		*lp = htonl(FOURCC('x','s','r','d'));
 	}
+	return true;
+}
+
+// ADBOp, the Time Manager, the Egret Manager, the Shutdown Manager and PowerOff
+static bool patch_68k_managers(void)
+{
+	uint16 *wp;
+	uint32 base;
 
 	// Replace ADBOp()
 	memcpy(ROMBaseHost + find_rom_trap(0xa07c), adbop_patch, sizeof(adbop_patch));
@@ -2744,6 +2599,14 @@ static bool patch_68k(void)
 	// Patch PowerOff()
 	wp = (uint16 *)(ROMBaseHost + find_rom_trap(0xa05b));	// PowerOff()
 	*wp = htons(M68K_EMUL_RETURN);
+	return true;
+}
+
+// Patch VIA interrupt handler
+static bool patch_68k_interrupts(void)
+{
+	uint16 *wp;
+	uint32 base;
 
 	// Patch VIA interrupt handler
 	static const uint8 via_int_dat[] = {0x70, 0x7f, 0xc0, 0x29, 0x1a, 0x00, 0xc0, 0x29, 0x1c, 0x00};
@@ -2775,6 +2638,14 @@ static bool patch_68k(void)
 		*wp++ = htons((level1_int - 12) >> 16);
 		*wp = htons((level1_int - 12) & 0xffff);
 	}
+	return true;
+}
+
+// The scrap calls, for the host's clipboard, and SynchIdleTime
+static bool patch_68k_scrap_idle(void)
+{
+	uint16 *wp;
+	uint32 base;
 
 	// Patch ZeroScrap() for clipboard exchange with host OS
 	uint32 zero_scrap = find_rom_trap(0xa9fc);	// ZeroScrap()
@@ -2821,7 +2692,12 @@ static bool patch_68k(void)
 			D(bug("SynchIdleTime patch not installed\n"));
 		}
 	}
+	return true;
+}
 
+// The sound components (sifters) in the ROM
+static bool patch_68k_sound(void)
+{
 	// Construct list of all sifters used by sound components in ROM
 	D(bug("Searching for sound components with type sdev in ROM\n"));
 	uint32 thing = find_rom_resource(FOURCC('t','h','n','g'));
@@ -2856,8 +2732,25 @@ static bool patch_68k(void)
 			*wp++ = htons(0x4e74); *wp++ = htons(0x0008);	// rtd #8
 		}
 	}
-	
 	return true;
+}
+
+static bool patch_68k(void)
+{
+	return patch_68k_machine()
+		&& patch_68k_via_diags()
+		&& patch_68k_nvram()
+		&& patch_68k_boot_memory()
+		&& patch_68k_gestalt()
+		&& patch_68k_hardware()
+		&& patch_68k_native_libs()
+		&& patch_68k_registry_scsi()
+		&& patch_68k_adb_resources()
+		&& patch_68k_drivers()
+		&& patch_68k_managers()
+		&& patch_68k_interrupts()
+		&& patch_68k_scrap_idle()
+		&& patch_68k_sound();
 }
 
 

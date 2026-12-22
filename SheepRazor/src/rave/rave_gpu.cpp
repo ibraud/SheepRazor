@@ -281,38 +281,26 @@ SDL_GPUStencilOp stencil_op_for(uint8 op)
 	return op < 6 ? sops[op] : SDL_GPU_STENCILOP_KEEP;
 }
 
-SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
+// What tells one pipeline from another: the depth test, the blending, the
+// colour mask and, on a target with stencil bits, the stencil test
+uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_stencil)
 {
-	static const SDL_GPUCompareOp ops[9] = {
-		SDL_GPU_COMPAREOP_ALWAYS, SDL_GPU_COMPAREOP_LESS, SDL_GPU_COMPAREOP_EQUAL, SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
-		SDL_GPU_COMPAREOP_GREATER, SDL_GPU_COMPAREOP_NOT_EQUAL, SDL_GPU_COMPAREOP_GREATER_OR_EQUAL,
-		SDL_GPU_COMPAREOP_ALWAYS, SDL_GPU_COMPAREOP_NEVER
-	};
-	const uint32 z_func = s.z_func > 8 ? 0 : s.z_func;
-	const Blend bl = blend_for(s);
-	const uint32 mask_off = s.color_mask_off & 0xf;
-	const bool stencil = target_stencil && s.stencil_test;
 	uint64 key = z_func | (s.z_write ? 0x10 : 0) | (bl.src << 5) | (bl.dst << 9) | (bl.src_alpha << 13)
-		| (bl.dst_alpha << 17) | (bl.on ? 1u << 21 : 0) | (mask_off << 22);
+		| (bl.dst_alpha << 17) | (bl.on ? 1u << 21 : 0) | ((s.color_mask_off & 0xf) << 22);
 	if (target_stencil)
 		key |= (uint64)1 << 56;
-	if (stencil) {
+	if (target_stencil && s.stencil_test) {
 		const uint32 func = s.stencil_func > 8 ? 0 : s.stencil_func;
 		key |= (uint64)1 << 26 | (uint64)func << 27 | (uint64)(s.stencil_fail & 7) << 31
 			| (uint64)(s.stencil_zfail & 7) << 34 | (uint64)(s.stencil_zpass & 7) << 37
 			| (uint64)s.stencil_write << 40 | (uint64)s.stencil_mask << 48;
 	}
-	std::map<uint64, SDL_GPUGraphicsPipeline *>::iterator i = pipelines.find(key);
-	if (i != pipelines.end())
-		return i->second;
+	return key;
+}
 
-	SDL_GPUVertexBufferDescription vb;
-	SDL_zero(vb);
-	vb.slot = 0;
-	vb.pitch = sizeof(Vertex);
-	vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
-	SDL_GPUVertexAttribute at[8];
-	SDL_zeroa(at);
+// Vertex as the vertex shader's inputs; returns how many there are
+int vertex_attributes(SDL_GPUVertexAttribute at[8])
+{
 	static const SDL_GPUVertexElementFormat formats[8] = {
 		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,
 		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,
@@ -333,7 +321,11 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
 		at[k].format = formats[k];
 		at[k].offset = offsets[k];
 	}
+	return attributes;
+}
 
+SDL_GPUColorTargetDescription color_target_for(const Blend &bl, uint32 mask_off)
+{
 	SDL_GPUColorTargetDescription ct;
 	SDL_zero(ct);
 	ct.format = COLOR_FORMAT;
@@ -349,6 +341,64 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
 		ct.blend_state.enable_color_write_mask = true;
 		ct.blend_state.color_write_mask = (SDL_GPUColorComponentFlags)(~mask_off & 0xf);
 	}
+	return ct;
+}
+
+SDL_GPUCompareOp compare_op_for(uint32 func)
+{
+	static const SDL_GPUCompareOp ops[9] = {
+		SDL_GPU_COMPAREOP_ALWAYS, SDL_GPU_COMPAREOP_LESS, SDL_GPU_COMPAREOP_EQUAL, SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
+		SDL_GPU_COMPAREOP_GREATER, SDL_GPU_COMPAREOP_NOT_EQUAL, SDL_GPU_COMPAREOP_GREATER_OR_EQUAL,
+		SDL_GPU_COMPAREOP_ALWAYS, SDL_GPU_COMPAREOP_NEVER
+	};
+	return ops[func > 8 ? 0 : func];
+}
+
+// The depth and stencil tests of a state; 'stencil' is whether the stencil test is on
+SDL_GPUDepthStencilState depth_stencil_for(const State &s, uint32 z_func, bool stencil)
+{
+	SDL_GPUDepthStencilState ds;
+	SDL_zero(ds);
+	ds.compare_op = compare_op_for(z_func);
+	ds.enable_depth_test = z_func != 0;
+	ds.enable_depth_write = z_func != 0 && s.z_write;
+	// Off, the stencil operations are KEEP and ALWAYS, as they were before
+	SDL_GPUStencilOpState so;
+	SDL_zero(so);
+	so.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
+	so.fail_op = so.pass_op = so.depth_fail_op = SDL_GPU_STENCILOP_KEEP;
+	if (stencil) {
+		so.compare_op = compare_op_for(s.stencil_func);
+		so.fail_op = stencil_op_for(s.stencil_fail);
+		so.depth_fail_op = stencil_op_for(s.stencil_zfail);
+		so.pass_op = stencil_op_for(s.stencil_zpass);
+	}
+	ds.front_stencil_state = so;
+	ds.back_stencil_state = so;
+	ds.compare_mask = stencil ? s.stencil_mask : 0xff;
+	ds.write_mask = stencil ? s.stencil_write : 0xff;
+	ds.enable_stencil_test = stencil;
+	return ds;
+}
+
+SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
+{
+	const uint32 z_func = s.z_func > 8 ? 0 : s.z_func;
+	const Blend bl = blend_for(s);
+	const uint64 key = pipeline_key(s, z_func, bl, target_stencil);
+	std::map<uint64, SDL_GPUGraphicsPipeline *>::iterator i = pipelines.find(key);
+	if (i != pipelines.end())
+		return i->second;
+
+	SDL_GPUVertexBufferDescription vb;
+	SDL_zero(vb);
+	vb.slot = 0;
+	vb.pitch = sizeof(Vertex);
+	vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+	SDL_GPUVertexAttribute at[8];
+	SDL_zeroa(at);
+	const int attributes = vertex_attributes(at);
+	const SDL_GPUColorTargetDescription ct = color_target_for(bl, s.color_mask_off & 0xf);
 
 	SDL_GPUGraphicsPipelineCreateInfo ci;
 	SDL_zero(ci);
@@ -364,25 +414,7 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
 	ci.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
 	ci.rasterizer_state.enable_depth_clip = false;
 	ci.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
-	ci.depth_stencil_state.compare_op = ops[z_func];
-	ci.depth_stencil_state.enable_depth_test = z_func != 0;
-	ci.depth_stencil_state.enable_depth_write = z_func != 0 && s.z_write;
-	// Off, the stencil operations are KEEP and ALWAYS, as they were before
-	SDL_GPUStencilOpState so;
-	SDL_zero(so);
-	so.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
-	so.fail_op = so.pass_op = so.depth_fail_op = SDL_GPU_STENCILOP_KEEP;
-	if (stencil) {
-		so.compare_op = ops[s.stencil_func > 8 ? 0 : s.stencil_func];
-		so.fail_op = stencil_op_for(s.stencil_fail);
-		so.depth_fail_op = stencil_op_for(s.stencil_zfail);
-		so.pass_op = stencil_op_for(s.stencil_zpass);
-	}
-	ci.depth_stencil_state.front_stencil_state = so;
-	ci.depth_stencil_state.back_stencil_state = so;
-	ci.depth_stencil_state.compare_mask = stencil ? s.stencil_mask : 0xff;
-	ci.depth_stencil_state.write_mask = stencil ? s.stencil_write : 0xff;
-	ci.depth_stencil_state.enable_stencil_test = stencil;
+	ci.depth_stencil_state = depth_stencil_for(s, z_func, target_stencil && s.stencil_test);
 	ci.target_info.color_target_descriptions = &ct;
 	ci.target_info.num_color_targets = 1;
 	ci.target_info.depth_stencil_format = target_stencil ? STENCIL_DEPTH_FORMAT : DEPTH_FORMAT;
@@ -433,52 +465,49 @@ bool collect(Target *t, uint32 *pixels)
 	return true;
 }
 
-// Send what is pending to the GPU. With pixels, wait for it and read the
-// picture back; with 'later', send the read-back too but leave the waiting
-// to collect().
-bool flush(Target *t, uint32 *pixels, bool later = false)
+// Buffers on the GPU for at least nverts vertices
+void reserve_vertices(Target *t, uint32 nverts)
 {
-	if (t->fence)
-		collect(t, NULL);			// The download buffer is about to be used again
-	const uint32 nverts = t->verts.size();
-	if (nverts > t->vcapacity) {
-		if (t->vbuf) SDL_ReleaseGPUBuffer(device, t->vbuf);
-		if (t->vupload) SDL_ReleaseGPUTransferBuffer(device, t->vupload);
-		t->vcapacity = nverts + nverts / 2 + 3000;
-		SDL_GPUBufferCreateInfo bci;
-		SDL_zero(bci);
-		bci.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
-		bci.size = t->vcapacity * sizeof(Vertex);
-		t->vbuf = SDL_CreateGPUBuffer(device, &bci);
-		SDL_GPUTransferBufferCreateInfo tci;
-		SDL_zero(tci);
-		tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-		tci.size = bci.size;
-		t->vupload = SDL_CreateGPUTransferBuffer(device, &tci);
+	if (nverts <= t->vcapacity)
+		return;
+	if (t->vbuf) SDL_ReleaseGPUBuffer(device, t->vbuf);
+	if (t->vupload) SDL_ReleaseGPUTransferBuffer(device, t->vupload);
+	t->vcapacity = nverts + nverts / 2 + 3000;
+	SDL_GPUBufferCreateInfo bci;
+	SDL_zero(bci);
+	bci.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+	bci.size = t->vcapacity * sizeof(Vertex);
+	t->vbuf = SDL_CreateGPUBuffer(device, &bci);
+	SDL_GPUTransferBufferCreateInfo tci;
+	SDL_zero(tci);
+	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+	tci.size = bci.size;
+	t->vupload = SDL_CreateGPUTransferBuffer(device, &tci);
+}
+
+// The collected vertices into the target's vertex buffer
+void upload_vertices(SDL_GPUCommandBuffer *cmd, Target *t, uint32 nverts)
+{
+	void *p = SDL_MapGPUTransferBuffer(device, t->vupload, true);
+	if (p) {
+		memcpy(p, &t->verts[0], nverts * sizeof(Vertex));
+		SDL_UnmapGPUTransferBuffer(device, t->vupload);
 	}
+	SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+	SDL_GPUTransferBufferLocation src;
+	SDL_zero(src);
+	src.transfer_buffer = t->vupload;
+	SDL_GPUBufferRegion dst;
+	SDL_zero(dst);
+	dst.buffer = t->vbuf;
+	dst.size = nverts * sizeof(Vertex);
+	SDL_UploadToGPUBuffer(copy, &src, &dst, true);
+	SDL_EndGPUCopyPass(copy);
+}
 
-	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
-	if (!cmd)
-		return false;
-
-	if (nverts && t->vbuf && t->vupload) {
-		void *p = SDL_MapGPUTransferBuffer(device, t->vupload, true);
-		if (p) {
-			memcpy(p, &t->verts[0], nverts * sizeof(Vertex));
-			SDL_UnmapGPUTransferBuffer(device, t->vupload);
-		}
-		SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-		SDL_GPUTransferBufferLocation src;
-		SDL_zero(src);
-		src.transfer_buffer = t->vupload;
-		SDL_GPUBufferRegion dst;
-		SDL_zero(dst);
-		dst.buffer = t->vbuf;
-		dst.size = nverts * sizeof(Vertex);
-		SDL_UploadToGPUBuffer(copy, &src, &dst, true);
-		SDL_EndGPUCopyPass(copy);
-	}
-
+// A render pass on the target, which starts with the clears that are pending
+SDL_GPURenderPass *begin_pass(SDL_GPUCommandBuffer *cmd, Target *t)
+{
 	SDL_GPUColorTargetInfo color;
 	SDL_zero(color);
 	color.texture = t->color;
@@ -502,49 +531,108 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 		depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
 	}
 	t->clear_color = t->clear_depth = t->clear_stencil = false;
+	return SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+}
 
-	SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+// The part of the target a batch may draw on; false if that is nothing
+bool scissor_for(const State &s, const Target *t, SDL_Rect &r)
+{
+	r.x = 0; r.y = 0; r.w = t->w; r.h = t->h;
+	if (!s.scissor)
+		return true;
+	const int x0 = SDL_max((int)s.sx, 0), y0 = SDL_max((int)s.sy, 0);
+	const int x1 = SDL_min(s.sx + s.sw, t->w), y1 = SDL_min(s.sy + s.sh, t->h);
+	if (x1 <= x0 || y1 <= y0)
+		return false;
+	r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
+	return true;
+}
+
+// One batch's triangles, in its state
+void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target *t, const Batch &b)
+{
+	SDL_Rect r;
+	if (!scissor_for(b.state, t, r))
+		return;
+	SDL_GPUGraphicsPipeline *p = pipeline_for(b.state, t->stencil);
+	SDL_GPUSampler *smp = sampler_for(b.state.sample, b.state.filter, b.state.max_level);
+	SDL_GPUSampler *smp1 = sampler_for(b.state.sample1, b.state.filter1, b.state.max_level1);
+	if (!p || !smp || !smp1)
+		return;
+	SDL_GPUBufferBinding vb;
+	SDL_zero(vb);
+	vb.buffer = t->vbuf;
+	SDL_BindGPUGraphicsPipeline(pass, p);
+	SDL_SetGPUScissor(pass, &r);
+	SDL_SetGPUStencilReference(pass, b.state.stencil_ref);
+	SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+	// Unit 1 only where the shaders sample it; otherwise its environment is none
+	const bool two = units_for(shader_format) == 2;
+	SDL_GPUTextureSamplerBinding ts[2];
+	ts[0].texture = b.state.texture ? (SDL_GPUTexture *)b.state.texture : white;
+	ts[0].sampler = smp;
+	ts[1].texture = b.state.texture1 ? (SDL_GPUTexture *)b.state.texture1 : white;
+	ts[1].sampler = smp1;
+	SDL_BindGPUFragmentSamplers(pass, 0, ts, two ? 2 : 1);
+	const float fu[8] = {
+		b.state.texture ? 1.0f : 0.0f, (float)b.state.tex_op, (float)b.state.alpha_func, b.state.alpha_ref,
+		b.state.persp_z ? 1.0f : 0.0f, two ? (float)b.state.env1 : 0.0f, 0, 0
+	};
+	SDL_PushGPUFragmentUniformData(cmd, 0, fu, sizeof(fu));
+	SDL_DrawGPUPrimitives(pass, b.count, 1, b.first, 0);
+}
+
+// Ask for the target's picture in its download buffer
+void download_picture(SDL_GPUCommandBuffer *cmd, Target *t)
+{
+	SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+	SDL_GPUTextureRegion src;
+	SDL_zero(src);
+	src.texture = t->color;
+	src.w = t->w; src.h = t->h; src.d = 1;
+	SDL_GPUTextureTransferInfo dst;
+	SDL_zero(dst);
+	dst.transfer_buffer = t->download;
+	dst.pixels_per_row = t->w;
+	dst.rows_per_layer = t->h;
+	SDL_DownloadFromGPUTexture(copy, &src, &dst);
+	SDL_EndGPUCopyPass(copy);
+}
+
+// Textures the guest deleted can go once nothing pending draws with them
+void release_dead_textures()
+{
+	for (size_t i = 0; i < targets.size(); i++)
+		if (!targets[i]->batches.empty())
+			return;
+	for (size_t i = 0; i < dead_textures.size(); i++)
+		SDL_ReleaseGPUTexture(device, dead_textures[i]);
+	dead_textures.clear();
+}
+
+// Send what is pending to the GPU. With pixels, wait for it and read the
+// picture back; with 'later', send the read-back too but leave the waiting
+// to collect().
+bool flush(Target *t, uint32 *pixels, bool later = false)
+{
+	if (t->fence)
+		collect(t, NULL);			// The download buffer is about to be used again
+	const uint32 nverts = t->verts.size();
+	reserve_vertices(t, nverts);
+
+	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+	if (!cmd)
+		return false;
+	if (nverts && t->vbuf && t->vupload)
+		upload_vertices(cmd, t, nverts);
+
+	SDL_GPURenderPass *pass = begin_pass(cmd, t);
 	if (pass) {
 		const float vu[4] = { 1.0f / t->w, 1.0f / t->h, 0, 0 };
 		SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof(vu));
-		SDL_GPUBufferBinding vb;
-		SDL_zero(vb);
-		vb.buffer = t->vbuf;
 		if (nverts && t->vbuf)
-			for (size_t i = 0; i < t->batches.size(); i++) {
-				const Batch &b = t->batches[i];
-				SDL_Rect r = { 0, 0, t->w, t->h };
-				if (b.state.scissor) {
-					const int x0 = SDL_max((int)b.state.sx, 0), y0 = SDL_max((int)b.state.sy, 0);
-					const int x1 = SDL_min(b.state.sx + b.state.sw, t->w), y1 = SDL_min(b.state.sy + b.state.sh, t->h);
-					if (x1 <= x0 || y1 <= y0)
-						continue;
-					r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
-				}
-				SDL_GPUGraphicsPipeline *p = pipeline_for(b.state, t->stencil);
-				SDL_GPUSampler *smp = sampler_for(b.state.sample, b.state.filter, b.state.max_level);
-				SDL_GPUSampler *smp1 = sampler_for(b.state.sample1, b.state.filter1, b.state.max_level1);
-				if (!p || !smp || !smp1)
-					continue;
-				SDL_BindGPUGraphicsPipeline(pass, p);
-				SDL_SetGPUScissor(pass, &r);
-				SDL_SetGPUStencilReference(pass, b.state.stencil_ref);
-				SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
-				// Unit 1 only where the shaders sample it; otherwise its environment is none
-				const bool two = units_for(shader_format) == 2;
-				SDL_GPUTextureSamplerBinding ts[2];
-				ts[0].texture = b.state.texture ? (SDL_GPUTexture *)b.state.texture : white;
-				ts[0].sampler = smp;
-				ts[1].texture = b.state.texture1 ? (SDL_GPUTexture *)b.state.texture1 : white;
-				ts[1].sampler = smp1;
-				SDL_BindGPUFragmentSamplers(pass, 0, ts, two ? 2 : 1);
-				const float fu[8] = {
-					b.state.texture ? 1.0f : 0.0f, (float)b.state.tex_op, (float)b.state.alpha_func, b.state.alpha_ref,
-					b.state.persp_z ? 1.0f : 0.0f, two ? (float)b.state.env1 : 0.0f, 0, 0
-				};
-				SDL_PushGPUFragmentUniformData(cmd, 0, fu, sizeof(fu));
-				SDL_DrawGPUPrimitives(pass, b.count, 1, b.first, 0);
-			}
+			for (size_t i = 0; i < t->batches.size(); i++)
+				draw_batch(cmd, pass, t, t->batches[i]);
 		SDL_EndGPURenderPass(pass);
 	}
 	t->verts.clear();
@@ -552,19 +640,7 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 
 	bool ok = true;
 	if (pixels || later) {
-		SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-		SDL_GPUTextureRegion src;
-		SDL_zero(src);
-		src.texture = t->color;
-		src.w = t->w; src.h = t->h; src.d = 1;
-		SDL_GPUTextureTransferInfo dst;
-		SDL_zero(dst);
-		dst.transfer_buffer = t->download;
-		dst.pixels_per_row = t->w;
-		dst.rows_per_layer = t->h;
-		SDL_DownloadFromGPUTexture(copy, &src, &dst);
-		SDL_EndGPUCopyPass(copy);
-
+		download_picture(cmd, t);
 		t->fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
 		if (!t->fence)
 			ok = false;
@@ -573,16 +649,7 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 	} else
 		SDL_SubmitGPUCommandBuffer(cmd);
 
-	// Textures the guest deleted can go once nothing pending draws with them
-	bool pending = false;
-	for (size_t i = 0; i < targets.size(); i++)
-		if (!targets[i]->batches.empty())
-			pending = true;
-	if (!pending) {
-		for (size_t i = 0; i < dead_textures.size(); i++)
-			SDL_ReleaseGPUTexture(device, dead_textures[i]);
-		dead_textures.clear();
-	}
+	release_dead_textures();
 	return ok;
 }
 
