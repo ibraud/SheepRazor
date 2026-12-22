@@ -631,17 +631,13 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   build; the interpreter changed. `tests/isa` shows it as 8 differing rows
   on the x86-64 jit legs (run under Rosetta 2, 2026-12-12). The fix is in
   progress.
-- Windows x86-64: one shut-down in about 60 crashed (0xC0000005) after
-  the CPU had been deleted: the fault handler then read the CPU through
-  a null pointer. The handler now logs such a fault's own address
-  (`SIGSEGV with no CPU`). Pauses between Quit's steps did not bring it
-  back (0 in 20), so the cause is not known yet. 2026-12-12.
 - Windows x86-64, 2026-12-21: iTunes plays again with the JIT on (the
   FPSCR record stays lazy under the default deny list). Still open: a
-  partial FP deny list runs FP code some 40 times slower, and a memory
-  fault in an interpreter handler called from compiled code kills the
-  process (`SS_JIT_DENY=all` at start): the vectored handler answers
-  only faults in the JIT's own code.
+  partial FP deny list runs FP code some 40 times slower.
+- Host windows on Windows, 2026-12-22: from the SSH session that started
+  a seamless guest the lister finds the emulator's windows, but none is
+  visible there (`IsWindowVisible` false, with `debug active on` too), so
+  `hostcheck.py` still needs the desktop session.
 - Windows x86-64, 2026-12-21: the FPSCR code reads MXCSR itself, not
   through MinGW's fenv (135 ns a call pair): the Quake III timedemo went
   from 68 to 138 fps; a partial FP deny list is 6 times slower, not 40.
@@ -5199,6 +5195,8 @@ Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to
 2026-12-21 (newworld-win64-pk): the pseudo-kernel runs on 64-bit Windows: the second kernel page is reached through a pointer, and the mac-io latch and ROM shadow lie past 4 GB at the guest block's base plus their addresses, reserved with the block. 9.2.2 boots there with and without the JIT. The dyngen JIT chained a conditional branch's fall-through into the next page, which range invalidation then left pointing at removed blocks (1 start in 20 stopped on an illegal instruction); fixed for every dyngen host.
 
 2026-12-21 (fix/win64-031): on 64-bit Windows both kernel pages are now mapped at the guest block's base plus their addresses (two views of one section, as on 32-bit Windows; the block ends at 0x5fff0000 and vm_init places it where both are free), so a memory access tests no address: the two tests of the pk port had cost the Quake III timedemo a fifth of its frame rate under the JIT. A change of the guest's resolution no longer stops the emulator there: the block's allocator (vm_bulk.h, `tests/vmalloc/run.sh`) gives the frame buffer its old place again.
+
+2026-12-22 (fix/win64-next): Windows robustness and the boot check. (1) 64-bit Windows: a memory fault in a function called from compiled code (an interpreter routine under a deny list) is answered: the vectored handler walks the call chain and takes the fault when any frame is made code; `SS_JIT_DENY=all` boots both guests (`tests/sigsegv/win64_chain_test.cpp`). (2) The shut-down crash of 2026-12-12 was the test channel: its thread was never stopped, and a command that came after the RAM was released faulted with the CPU gone. `TestCtlExit()` now closes the channel first in `ExitAll()`, on every host; with a client asking during shut-down, macOS crashed 3 of 3 and 32-bit Windows 4 of 4 before, none after; without one, 397 shut-downs on 64-bit Windows were clean. (3) `tests/boot/run.sh`, the boot check (AGENTS.md): it fails 3 of 3 on the commit before the QuickDraw hook fix, which every guest-free test passed. (4) Windows: the ROM file is opened shared (two emulators starting at once on one ROM: the second left silently), alerts go to standard error, and an exception nothing answers prints its thread and call chain. (5) vmaddfp and vnmsubfp round once in MinGW builds linked with msvcrt.dll (MSYS2's own shells); the cross-built binaries link the UCRT and were right. Boot check at this head, all passed: 64-bit Windows 9.0.4 and 9.2.2, 30 with the JIT on and 5 off each, and 3 each with `SS_JIT_DENY` all, a list and none; 32-bit Windows 5 on and 3 off each; macOS arm64 5 and 5 each; Linux x86-64 (no JIT) 3 each with the JIT off. Not run on the Raspberry Pi: its card had no room for the disk copies.
 
 ### Recorded results for every instruction
 
