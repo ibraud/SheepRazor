@@ -1,7 +1,7 @@
 /*
  *  gltest.cpp - Run the guest's OpenGL without the emulator
  *
- *  Builds SheepRazor/src/opengl (opengl.cpp and gl_context.cpp) and the
+ *  Builds SheepRazor/src/opengl (opengl.cpp and the gl_*.cpp files) and the
  *  RAVE engine's GPU back end as they are, around a pretend guest: its
  *  memory is a host buffer, with a screen and a window's CGrafPort in it.
  *  Each call goes through GLDispatch with its arguments in registers and
@@ -10,9 +10,12 @@
  *
  *    c++ -std=c++17 -Itools/gl/gltest -ISheepRazor/src/opengl \
  *        -ISheepRazor/src/rave -ISheepRazor/src/include \
- *        tools/gl/gltest/gltest.cpp SheepRazor/src/opengl/opengl.cpp \
- *        SheepRazor/src/opengl/gl_context.cpp SheepRazor/src/rave/rave_gpu.cpp \
+ *        tools/gl/gltest/gltest.cpp SheepRazor/src/opengl/*.cpp \
+ *        SheepRazor/src/rave/rave_gpu.cpp \
  *        $(pkg-config --cflags --libs sdl3) -o gltest
+ *
+ *  "gltest bench [FRAMES]" times the library's share of a frame of 2000
+ *  quads instead, five ways; build it with -O3 for that.
  *
  *  GL_LOG=file traces the calls as in the emulator. GLTEST_PICTURES=folder
  *  saves what the floor tests drew there, as PPM files.
@@ -670,7 +673,7 @@ static void check_floor(const Port &p, const char *what, const char *picture, do
 // is 1, so OpenGL interpolates the colours straight across the screen, and
 // the pixels should run from want_near to want_far (0xrrggbb) likewise. The
 // shaders divide out the q that interpolates the texture coordinates (see
-// projective() in gl_context.cpp), but Direct3D's do only once dxc has
+// projective() in gl_primitive.cpp), but Direct3D's do only once dxc has
 // rebuilt them, so there the result is only reported. far_q replaces q at
 // the far corners, when given.
 static void floor_colours(uint32 ctx, const Port &fp, const char *what, const char *picture,
