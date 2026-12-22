@@ -530,8 +530,13 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   `opengl` on, is our library in Extensions, is Apple's still there, and
   does standard error say anything?
 - Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
-  the host side alone. The build commands are at the top of their
-  sources. On Linux without a display, run them (and the emulator) with
+  the host side alone (`SheepRazor/src/gpu`, which RAVE and OpenGL both
+  draw through, and OpenGL on top of it). The build commands are at the
+  top of their sources. `gputest forbid` checks that the module does
+  without a GPU when told to, as `ravegpu false` tells it. On Windows,
+  build them in an MSYS2 MinGW shell with `-I` and `-L` of the SDL3
+  MinGW package in place of pkg-config, with `SDL3.dll` beside them;
+  they run over ssh, on Direct3D 12 and Vulkan. On Linux without a display, run them (and the emulator) with
   `SDL_VIDEO_DRIVER=offscreen`: SDL's GPU API finds no backend with no
   video driver at all. `tests/opengl/run.sh` checks the copy of OpenGL's
   picture into guest pixels against the plain pixel-by-pixel copy, and
