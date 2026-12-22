@@ -151,43 +151,63 @@ static bool read_array(const ArrayPtr &p, int i, float *out, bool normalize)
 	return true;
 }
 
+// What the enabled arrays give an element besides its position. Each
+// pointer is to the value read here, or to the current one where the array
+// is off or its memory is not there.
+struct ElementAttribs {
+	float col[4], tex[MAX_UNITS][4], nrm[4];
+	const float *colp, *nrmp, *texp[MAX_UNITS];
+};
+
+static void read_attribs(Context *c, int i, bool want_normal, ElementAttribs &e)
+{
+	e.colp = c->a.color;
+	e.nrmp = c->a.normal;
+	e.nrm[0] = e.nrm[1] = e.nrm[2] = e.nrm[3] = 0;
+	if (c->ca.color.on) {
+		e.col[3] = 1;
+		if (read_array(c->ca.color, i, e.col, true))
+			e.colp = e.col;
+	}
+	for (int u = 0; u < MAX_UNITS; u++) {
+		e.texp[u] = c->a.tu[u].texcoord;
+		if (c->ca.texcoord[u].on) {
+			e.tex[u][1] = e.tex[u][2] = 0;
+			e.tex[u][3] = 1;
+			if (read_array(c->ca.texcoord[u], i, e.tex[u], false))
+				e.texp[u] = e.tex[u];
+		}
+	}
+	if (c->ca.normal.on && want_normal && read_array(c->ca.normal, i, e.nrm, true))
+		e.nrmp = e.nrm;
+}
+
+// glArrayElement: what the arrays gave becomes the current colour, texture
+// coordinates and normal
+static void set_current(Context *c, const ElementAttribs &e)
+{
+	if (e.colp == e.col) {
+		memcpy(c->a.color, e.col, sizeof(e.col));
+		light::track_colour(c->a.lit, c->a.color);
+	}
+	for (int u = 0; u < MAX_UNITS; u++)
+		if (e.texp[u] == e.tex[u])
+			memcpy(c->a.tu[u].texcoord, e.tex[u], sizeof(e.tex[u]));
+	if (e.nrmp == e.nrm)
+		memcpy(c->a.normal, e.nrm, sizeof(e.nrm));
+}
+
 // Element i of the enabled arrays; false if there is no vertex
 static bool array_element(Context *c, int i, Vtx &v, bool update_current)
 {
-	float col[4], tex[MAX_UNITS][4], nrm_a[4] = {0, 0, 0, 0};
-	const float *colp = c->a.color, *nrmp = c->a.normal;
-	const float *texp[MAX_UNITS];
-	if (c->ca.color.on) {
-		col[3] = 1;
-		if (read_array(c->ca.color, i, col, true))
-			colp = col;
-	}
-	for (int u = 0; u < MAX_UNITS; u++) {
-		texp[u] = c->a.tu[u].texcoord;
-		if (c->ca.texcoord[u].on) {
-			tex[u][1] = tex[u][2] = 0;
-			tex[u][3] = 1;
-			if (read_array(c->ca.texcoord[u], i, tex[u], false))
-				texp[u] = tex[u];
-		}
-	}
 	// The normal is needed for texture coordinate generation and lighting,
 	// and it is the current normal when update_current says so
 	const bool gen = texgen_on(c, 0) || texgen_on(c, 1);
-	if (c->ca.normal.on && (gen || c->a.lit.lighting || update_current)
-		&& read_array(c->ca.normal, i, nrm_a, true))
-		nrmp = nrm_a;
-	if (update_current) {
-		if (colp == col) {
-			memcpy(c->a.color, col, sizeof(col));
-			light::track_colour(c->a.lit, c->a.color);
-		}
-		for (int u = 0; u < MAX_UNITS; u++)
-			if (texp[u] == tex[u])
-				memcpy(c->a.tu[u].texcoord, tex[u], sizeof(tex[u]));
-		if (nrmp == nrm_a)
-			memcpy(c->a.normal, nrm_a, sizeof(nrm_a));
-	}
+	const bool lit = c->a.lit.lighting;
+	ElementAttribs e;
+	read_attribs(c, i, gen || lit || update_current, e);
+	if (update_current)
+		set_current(c, e);
 	if (!c->ca.vertex.on)
 		return false;
 
@@ -197,28 +217,28 @@ static bool array_element(Context *c, int i, Vtx &v, bool update_current)
 	const int k = i - c->lock_first;
 	const bool locked = c->lock_count && k >= 0 && k < c->lock_count;
 	const bool stale = locked && c->lock_serial[k] != c->mvp_serial;
-	if (!locked || stale || gen || c->a.lit.lighting) {
+	if (!locked || stale || gen || lit) {
 		if (!read_array(c->ca.vertex, i, pos, false))
 			return false;
 	}
-	if (locked) {
-		Vtx &cached = c->lock_cache[k];
-		if (stale) {
-			transform(get_mvp(c), pos, cached.c);
-			float eye[4];
-			transform(c->stacks[0].back(), pos, eye);
-			cached.ez = eye[2];
-			c->lock_serial[k] = c->mvp_serial;
-		}
-		memcpy(v.c, cached.c, sizeof(v.c));
-		v.ez = cached.ez;
-		vtx_attribs(c, pos, nrmp, colp, texp, v);
-		if (c->a.lit.lighting)
-			light_vtx(c, pos, nrmp, colp, v);
+	if (!locked) {
+		make_vtx(c, pos, e.nrmp, e.colp, e.texp, v);
 		return true;
 	}
 
-	make_vtx(c, pos, nrmp, colp, texp, v);
+	Vtx &cached = c->lock_cache[k];
+	if (stale) {
+		transform(get_mvp(c), pos, cached.c);
+		float eye[4];
+		transform(c->stacks[0].back(), pos, eye);
+		cached.ez = eye[2];
+		c->lock_serial[k] = c->mvp_serial;
+	}
+	memcpy(v.c, cached.c, sizeof(v.c));
+	v.ez = cached.ez;
+	vtx_attribs(c, pos, e.nrmp, e.colp, e.texp, v);
+	if (lit)
+		light_vtx(c, pos, e.nrmp, e.colp, v);
 	return true;
 }
 
