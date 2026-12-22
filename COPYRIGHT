@@ -188,6 +188,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/name_registry.cpp
   SheepRazor/src/prefs_items.cpp
   SheepRazor/src/rom_patches.cpp
+  SheepRazor/src/serial.cpp
   SheepRazor/src/thunks.cpp
   SheepRazor/src/user_strings.cpp
   SheepRazor/src/video.cpp
