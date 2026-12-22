@@ -14,6 +14,7 @@
  */
 
 #include "seamless.h"
+#include "seamless_hooks.h"
 
 #include <math.h>
 #include <string.h>
@@ -346,6 +347,52 @@ int AutoDesktop::Tick(bool hidden_now, bool desktop, bool settled)
 		return -1;
 	}
 	return 0;
+}
+
+
+/*
+ *  Which process owns a layer (see seamless_hooks.h)
+ */
+
+bool LayerProcesses::Wanted(uint32 layer, int now)
+{
+	bool wait = false;					// Known already, or too early to ask
+	if (known.size() >= MAX_LAYERS)
+		known.clear();
+	for (size_t i = 0; i < known.size(); i++)
+		wait |= known[i].layer == layer;
+	bool seen_before = false;
+	for (size_t i = 0; i < seen.size(); i++) {
+		if (seen[i].first == layer) {
+			seen_before = true;
+			if (now - seen[i].second < SETTLE_TICKS)
+				wait = true;
+		}
+	}
+	if (!seen_before && layer) {
+		if (seen.size() >= MAX_LAYERS)
+			seen.clear();
+		seen.push_back(std::make_pair(layer, now));
+		wait = true;
+	}
+	return !wait && layer;
+}
+
+void LayerProcesses::Learn(uint32 layer, uint32 psn_hi, uint32 psn_lo)
+{
+	const Process p = { layer, psn_hi, psn_lo };
+	known.push_back(p);
+}
+
+bool LayerProcesses::Find(uint32 layer, uint32 &psn_hi, uint32 &psn_lo) const
+{
+	for (size_t i = 0; i < known.size(); i++)
+		if (known[i].layer == layer) {
+			psn_hi = known[i].psn_hi;
+			psn_lo = known[i].psn_lo;
+			return true;
+		}
+	return false;
 }
 
 bool HoldPiece(int display, bool space, bool program, bool made_in_space)

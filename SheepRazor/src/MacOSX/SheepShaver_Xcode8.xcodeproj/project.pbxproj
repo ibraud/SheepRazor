@@ -90,6 +90,7 @@
 		5EA51E550000000000001001 /* pseudo_kernel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001000 /* pseudo_kernel.cpp */; };
 		5EA51E550000000000001011 /* awacs_dbdma.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001010 /* awacs_dbdma.cpp */; };
 		5EA51E5500000000000000D1 /* seamless.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000D0 /* seamless.cpp */; };
+		5EA51E55C1EAE3E19294B501 /* seamless_hooks.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E55C1EAE3E19294B500 /* seamless_hooks.cpp */; };
 		5EA51E55C1EA2021980C8201 /* seamless_guest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E55C1EA2021980C8200 /* seamless_guest.cpp */; };
 		5EA51E55C1EAB065B1738601 /* seamless_pure.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E55C1EAB065B1738600 /* seamless_pure.cpp */; };
 		5EA51E5500000000000000E1 /* seamless_host.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000E0 /* seamless_host.cpp */; };
@@ -359,6 +360,7 @@
 		5EA51E550000000000001000 /* pseudo_kernel.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pseudo_kernel.cpp; path = ../newworld/pseudo_kernel.cpp; sourceTree = "<group>"; };
 		5EA51E550000000000001010 /* awacs_dbdma.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = awacs_dbdma.cpp; path = ../newworld/awacs_dbdma.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000D0 /* seamless.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless.cpp; path = ../seamless/seamless.cpp; sourceTree = "<group>"; };
+		5EA51E55C1EAE3E19294B500 /* seamless_hooks.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless_hooks.cpp; path = ../seamless/seamless_hooks.cpp; sourceTree = "<group>"; };
 		5EA51E55C1EA2021980C8200 /* seamless_guest.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless_guest.cpp; path = ../seamless/seamless_guest.cpp; sourceTree = "<group>"; };
 		5EA51E55C1EAB065B1738600 /* seamless_pure.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless_pure.cpp; path = ../seamless/seamless_pure.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000E0 /* seamless_host.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless_host.cpp; path = ../seamless/seamless_host.cpp; sourceTree = "<group>"; };
@@ -803,6 +805,7 @@
 				5EA51E550000000000001000 /* pseudo_kernel.cpp */,
 				5EA51E550000000000001010 /* awacs_dbdma.cpp */,
 				5EA51E5500000000000000D0 /* seamless.cpp */,
+				5EA51E55C1EAE3E19294B500 /* seamless_hooks.cpp */,
 				5EA51E55C1EA2021980C8200 /* seamless_guest.cpp */,
 				5EA51E55C1EAB065B1738600 /* seamless_pure.cpp */,
 				5EA51E5500000000000000E0 /* seamless_host.cpp */,
@@ -1177,6 +1180,7 @@
 				5EA51E550000000000001001 /* pseudo_kernel.cpp in Sources */,
 				5EA51E550000000000001011 /* awacs_dbdma.cpp in Sources */,
 				5EA51E5500000000000000D1 /* seamless.cpp in Sources */,
+				5EA51E55C1EAE3E19294B501 /* seamless_hooks.cpp in Sources */,
 				5EA51E55C1EA2021980C8201 /* seamless_guest.cpp in Sources */,
 				5EA51E55C1EAB065B1738601 /* seamless_pure.cpp in Sources */,
 				5EA51E5500000000000000E1 /* seamless_host.cpp in Sources */,

@@ -14,6 +14,9 @@ c++ -std=c++11 -O1 -Wall -o "${out}_icon" test_icon_depth.cpp
 echo "== the guest's window tree, open menus and device list, read from a memory built by hand"
 c++ -std=c++11 -O1 -Wall -DSEAMLESS_NO_GUEST -I../../SheepRazor/src/include -o "${out}_guest" test_guest.cpp $src/seamless_guest.cpp
 "${out}_guest"
+echo "== when the guest hooks go in, whose process is asked for, how long the front application sleeps"
+c++ -std=c++11 -O1 -Wall -DSEAMLESS_NO_GUEST -I../../SheepRazor/src/include -o "${out}_hooks" test_hooks.cpp $src/seamless_pure.cpp
+"${out}_hooks"
 for f in ../../tools/guestwin/fixtures/*.json; do
 	echo "== $f"
 	python3 fixture_mem.py "$f" | "${out}_guest" --fixture
