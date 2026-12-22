@@ -800,6 +800,30 @@ static void lighting_and_fog()
 	C(glDisable, GL_CLIP_PLANE0);
 }
 
+// glArrayElement with a normal array on used to copy four floats into the
+// three of the current normal, and the fourth turned GL_NORMALIZE off
+static void normalize_after_array_element()
+{
+	const uint32 normals = floats({0, 0, 1});
+	C(glNormalPointer, GL_FLOAT, 0, normals);
+	C(glEnableClientState, 0x8075);		// GL_NORMAL_ARRAY
+	C(glEnable, 0x0ba1);				// GL_NORMALIZE
+	C(glArrayElement, 0);
+	C(glDisableClientState, 0x8075);
+
+	C(glEnable, GL_LIGHTING);
+	C(glEnable, GL_LIGHT0);
+	C(glNormal3f, 0.0f, 0.0f, 2.0f);		// Twice as long as it should be
+	draws.clear();
+	triangle();
+	check("GL_NORMALIZE is still on after glArrayElement with normals",
+		draws.size() == 1 && near(draws[0].v[0].r, 0.04 + 0.5));
+	C(glNormal3f, 0.0f, 0.0f, 1.0f);
+	C(glDisable, 0x0ba1);
+	C(glDisable, GL_LIGHTING);
+	C(glDisable, GL_LIGHT0);
+}
+
 static void attribute_stacks()
 {
 	C(glEnable, GL_BLEND);
@@ -963,6 +987,8 @@ int main(int argc, char **argv)
 	display_lists();
 	raster();
 	sweep("at the end");
+	if (!dumping)			// Fixed since e6de3798: not in the dump, which is compared with that commit's
+		normalize_after_array_element();
 
 	check("a call that does not exist is ignored", gl::ContextCall(ctx, -1, NULL) == 0 && gl::ContextCall(ctx, gl::F_COUNT, NULL) == 0);
 	gl::ContextDelete(ctx);

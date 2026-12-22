@@ -194,7 +194,7 @@ static void set_current(Context *c, const ElementAttribs &e)
 		if (e.texp[u] == e.tex[u])
 			memcpy(c->a.tu[u].texcoord, e.tex[u], sizeof(e.tex[u]));
 	if (e.nrmp == e.nrm)
-		memcpy(c->a.normal, e.nrm, sizeof(e.nrm));
+		memcpy(c->a.normal, e.nrm, sizeof(c->a.normal));
 }
 
 // Element i of the enabled arrays; false if there is no vertex
