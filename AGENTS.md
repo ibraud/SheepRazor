@@ -122,9 +122,8 @@ The result is `SheepRazor` in that folder.
   apply all bt' BINARY CORE`. A memory fault that the emulator's own
   handler cannot skip prints `SIGSEGV`, the host pc and the PowerPC
   registers on standard error, then quits, with no core.
-- Makefile.in has no header dependencies. After editing a header, or
-  `ppc-jit.cpp` (included by `a64-jit.cpp`), delete the objects that use
-  it.
+- Makefile.in has no header dependencies. After editing a header, delete
+  the objects that use it.
 - hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
 - Without a display, `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy`
   runs the guest headless at 1024×768. Use testctl's `shot` to see the

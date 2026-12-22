@@ -194,7 +194,7 @@ is named SheepRazor/ here, and the paths below use the new name.
 
 From rcarmo/macemu-jit at ba4a541f (see the file headers):
 
-  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp
+  SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/a64-jit.cpp
   SheepRazor/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.h
   SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp  (the JIT helpers)
 
