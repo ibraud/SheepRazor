@@ -872,6 +872,7 @@ int main(int argc, char **argv)
 
 #if SDL_PLATFORM_MACOS
 	set_current_directory();
+	disable_window_restoration();
 #endif
 	
 #ifdef USE_SDL
