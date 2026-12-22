@@ -864,6 +864,31 @@ struct fp_usual_compute<OP, RA, RB, RC, false> {
 	static inline double apply(double a, double b, double c) { return op_apply<double, OP, RA, RB, RC>::apply(a, b, c); }
 };
 
+// Whether a + b, a - b (ADD, SUB) or a * b (MUL) is exact in double because
+// of what the operands are: two normal numbers of 24 significant bits, as
+// the single-precision instructions leave them. Their product has 48 bits
+// at most; their sum or difference fits in 53 while the exponents differ
+// by 28 or less (the larger one's top bit, a carry, and down to the
+// smaller one's last bit: the difference plus 25 bits).
+static inline bool fp_single_operands_exact(uint32 kind, double a, double b)
+{
+	union { double d; uint64 i; } ua, ub;
+	ua.d = a; ub.d = b;
+	if (((ua.i | ub.i) & 0x1fffffff) != 0)
+		return false;
+	const int ea = (ua.i >> 52) & 0x7ff, eb = (ub.i >> 52) & 0x7ff;
+	if (ea == 0 || eb == 0)
+		return false;
+	switch (kind & ~PPC_FP_SINGLE) {
+	case PPC_FP_MUL:
+		return true;
+	case PPC_FP_ADD:
+	case PPC_FP_SUB:
+		return ea - eb <= 28 && eb - ea <= 28;
+	}
+	return false;
+}
+
 template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc, bool FPSCR >
 void powerpc_cpu::execute_fp_arith(uint32 opcode)
 {
@@ -898,8 +923,12 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 	// from 2^-1021 up (the least normal can be a tiny result rounded up:
 	// see fp_tiny_before_rounding). For the single-precision instructions,
 	// a double result between 2^-125 and 2^127 that is not halfway between
-	// two singles (see fp_round_single). Anything else goes through
-	// execute_fp_arith_full, which computes the operation again.
+	// two singles (see fp_round_single), or one that is and is the exact
+	// result: the sum, difference or product of two single-precision
+	// numbers is often such a tie (one in four sums of numbers of like
+	// size), and rounding it to single is then the one rounding. Anything
+	// else goes through execute_fp_arith_full, which computes the
+	// operation again.
 	if (!fp_is_estimate<OP>::value && !fp_may_except<OP>(a, b, c)) {
 		const uint32 kind = fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0);
 		const double v = fp_usual_compute<OP, RA, RB, RC>::apply(a, b, c);
@@ -907,7 +936,8 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 		u.d = v;
 		const uint64 m = u.i << 1;
 		const bool usual = (kind & PPC_FP_SINGLE) ?
-			m - (UVAL64(1023 - 125) << 53) < (UVAL64(127 + 125) << 53) && (u.i & 0x1fffffff) != 0x10000000 :
+			m - (UVAL64(1023 - 125) << 53) < (UVAL64(127 + 125) << 53) &&
+				((u.i & 0x1fffffff) != 0x10000000 || fp_single_operands_exact(kind, a, b)) :
 			m - (UVAL64(2) << 53) < (UVAL64(0x7fd) << 53);
 		if (usual) {
 			FP d;
