@@ -35,6 +35,7 @@ struct SheepMem {
 struct sheepshaver_cpu {
     uint32 pc() const { return ROMBase + 0x1000; }
     uint32 gpr(int) const { return 0; }
+    void bad_access_seen(uint32, uintptr) {}    // the SS_FAULT_LOG line for a skipped access
 };
 static sheepshaver_cpu cpu;
 static sheepshaver_cpu *ppc_cpu = &cpu;

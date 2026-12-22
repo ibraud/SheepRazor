@@ -2294,12 +2294,9 @@ int isa_tester::main(const char *mode_name)
 	}
 
 	// A taken trap and sc go the illegal instruction's way, which stops the
-	// emulator without ignoreillegal. Counted here; the emulator exits
-	// after the test.
-	if (!PrefsFindBool("ignoreillegal")) {
-		fprintf(stderr, "ISA-TEST: needs ignoreillegal (prefs), for the traps and sc\n");
-		return 2;
-	}
+	// emulator without ignoreillegal. The test steps over them and counts
+	// them here, whatever the prefs say; the emulator exits after the test.
+	PrefsReplaceBool("ignoreillegal", true);
 	sheepshaver_cpu::illegal_observer = isa_illegal_seen;
 
 	int errors = coverage();
@@ -2803,6 +2800,11 @@ int isa_test_run(void)
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
 	PVR = 0x000c0000;		// A 7400, as mfspr reads it
 	ppc_cpu = new isa_test_cpu();
+	if (strcmp(getenv("SS_ISA_TEST"), "illegal") == 0 || strcmp(getenv("SS_ISA_TEST"), "trap") == 0) {
+		// What an illegal instruction does, as the prefs say (tests/fault)
+		sheepshaver_cpu::watch_illegal();
+		return ppc_cpu->fault_self_test(getenv("SS_ISA_TEST"));
+	}
 	isa_tester t(ppc_cpu);
 	const int status = t.main(getenv("SS_ISA_TEST"));
 	fesetround(FE_TONEAREST);
