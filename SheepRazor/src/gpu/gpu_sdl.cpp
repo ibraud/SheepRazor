@@ -1,5 +1,5 @@
 /*
- *  rave_gpu.cpp - Drawing for the RAVE engine on the host's GPU
+ *  gpu_sdl.cpp - Drawing on the host's GPU through SDL's GPU API
  *
  *  Copyright (C) 2026 Isaac Braud. Part of SheepRazor, a fork of
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig.
@@ -17,12 +17,11 @@
  *
  *  Triangles are collected with the state they were drawn in and go to the
  *  GPU in one render pass per frame. The shaders are written once in HLSL
- *  (tools/rave/shaders) and compiled ahead of time into rave_shaders.h.
+ *  (tools/rave/shaders) and compiled ahead of time into gpu_shaders.h.
  */
 
 #include "sysdeps.h"
-#include "prefs.h"
-#include "rave_gpu.h"
+#include "gpu.h"
 
 #include <cstddef>
 #include <map>
@@ -37,25 +36,26 @@
 #if defined(USE_SDL3)
 #include <SDL3/SDL.h>
 #if SDL_VERSION_ATLEAST(3, 2, 0)
-#define RAVE_HAVE_GPU 1
+#define GPU_HAVE_SDL 1
 #endif
 #endif
-#ifndef RAVE_HAVE_GPU
-#define RAVE_HAVE_GPU 0
+#ifndef GPU_HAVE_SDL
+#define GPU_HAVE_SDL 0
 #endif
 
-namespace rave_gpu {
+namespace gpu {
 
-#if RAVE_HAVE_GPU
+#if GPU_HAVE_SDL
 
 namespace {
 
 // The shaders, compiled for each kind of GPU from tools/rave/shaders
-#include "rave_shaders.h"
+#include "gpu_shaders.h"
 
 SDL_GPUDevice *device = NULL;
 bool tried = false;
 std::string why_not = "not tried";
+std::string forbidden;				// Forbid()'s reason
 SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_INVALID;
 SDL_GPUShader *vertex_shader = NULL, *fragment_shader = NULL;
 std::map<uint32, SDL_GPUSampler *> samplers;
@@ -178,13 +178,8 @@ bool init()
 		return device != NULL;
 	tried = true;
 
-	if (!PrefsFindBool("ravegpu")) {
-		why_not = "ravegpu is off";
-		return false;
-	}
-	const char *want = getenv("RAVE_BACKEND");
-	if (want && !strcmp(want, "soft")) {
-		why_not = "RAVE_BACKEND=soft";
+	if (!forbidden.empty()) {
+		why_not = forbidden;
 		return false;
 	}
 
@@ -309,7 +304,7 @@ int vertex_attributes(SDL_GPUVertexAttribute at[8])
 	static const uint32 offsets[8] = { 0, 16, 32, 40, 52, 64, 68, 76 };
 	static_assert(offsetof(Vertex, rq) == 64 && offsetof(Vertex, u1) == 68 && offsetof(Vertex, g1) == 76
 		&& sizeof(Vertex) == 80, "Vertex is laid out as the shaders read it");
-	// The DXIL in rave_shaders.h may be older than the shaders' source, and
+	// The DXIL in gpu_shaders.h may be older than the shaders' source, and
 	// not read rq; Direct3D is then told of the other five only. Once dxc has
 	// rebuilt the DXIL (tools/rave/mkshaders.py --dxc), RAVE_SHADERS_DXIL_RQ
 	// is 1 and Direct3D gets all six, as it must. Its older DXIL reads none
@@ -655,6 +650,12 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 
 }	// namespace
 
+void Forbid(const char *why)
+{
+	if (!tried)
+		forbidden = why;
+}
+
 bool Available()
 {
 	return init();
@@ -850,6 +851,7 @@ void FinishUnmap(void *target)
 
 #else	// No GPU API in this build
 
+void Forbid(const char *) {}
 bool Available() { return false; }
 int TextureUnits() { return 1; }
 const char *DriverName() { return "no GPU API in this build"; }

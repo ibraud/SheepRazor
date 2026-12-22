@@ -15,7 +15,7 @@
 #include <memory>
 
 using namespace rave;
-using namespace rave_gpu;
+using namespace gpu;
 
 static const int W = 8, H = 8;
 static int failures = 0, checks = 0;

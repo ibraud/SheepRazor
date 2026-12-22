@@ -1,6 +1,6 @@
 // Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 // Stands in for the emulator's sysdeps.h when the RAVE engine is built into
-// tests/rave. USE_SDL3 stays undefined, so rave_gpu.cpp has no GPU and the
+// tests/rave. USE_SDL3 stays undefined, so gpu_sdl.cpp has no GPU and the
 // engine draws with its own rasteriser.
 #ifndef SYSDEPS_H
 #define SYSDEPS_H

@@ -119,7 +119,7 @@
 		5EA51E55C1EAB065B1738601 /* seamless_pure.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E55C1EAB065B1738600 /* seamless_pure.cpp */; };
 		5EA51E5500000000000000E1 /* seamless_host.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000E0 /* seamless_host.cpp */; };
 		5EA51E5500000000000000F1 /* rave.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F0 /* rave.cpp */; };
-		5EA51E5500000000000000F3 /* rave_gpu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F2 /* rave_gpu.cpp */; };
+		5EA51E5500000000000000F3 /* gpu_sdl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F2 /* gpu_sdl.cpp */; };
 		5EA51E550000000000003A11 /* rave_soft.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000003A10 /* rave_soft.cpp */; };
 		5EA51E550000000000003A01 /* rave_renderer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000003A00 /* rave_renderer.cpp */; };
 		5EA51E5500000000000000F5 /* opengl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F4 /* opengl.cpp */; };
@@ -430,7 +430,7 @@
 		5EA51E55C1EAB065B1738600 /* seamless_pure.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless_pure.cpp; path = ../seamless/seamless_pure.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000E0 /* seamless_host.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless_host.cpp; path = ../seamless/seamless_host.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F0 /* rave.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave.cpp; path = ../rave/rave.cpp; sourceTree = "<group>"; };
-		5EA51E5500000000000000F2 /* rave_gpu.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave_gpu.cpp; path = ../rave/rave_gpu.cpp; sourceTree = "<group>"; };
+		5EA51E5500000000000000F2 /* gpu_sdl.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gpu_sdl.cpp; path = ../gpu/gpu_sdl.cpp; sourceTree = "<group>"; };
 		5EA51E550000000000003A10 /* rave_soft.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave_soft.cpp; path = ../rave/rave_soft.cpp; sourceTree = "<group>"; };
 		5EA51E550000000000003A00 /* rave_renderer.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave_renderer.cpp; path = ../rave/rave_renderer.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F4 /* opengl.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = opengl.cpp; path = ../opengl/opengl.cpp; sourceTree = "<group>"; };
@@ -916,7 +916,7 @@
 				5EA51E55C1EAB065B1738600 /* seamless_pure.cpp */,
 				5EA51E5500000000000000E0 /* seamless_host.cpp */,
 				5EA51E5500000000000000F0 /* rave.cpp */,
-				5EA51E5500000000000000F2 /* rave_gpu.cpp */,
+				5EA51E5500000000000000F2 /* gpu_sdl.cpp */,
 				5EA51E550000000000003A10 /* rave_soft.cpp */,
 				5EA51E550000000000003A00 /* rave_renderer.cpp */,
 				5EA51E5500000000000000F4 /* opengl.cpp */,
@@ -1332,7 +1332,7 @@
 				5EA51E55C1EAB065B1738601 /* seamless_pure.cpp in Sources */,
 				5EA51E5500000000000000E1 /* seamless_host.cpp in Sources */,
 				5EA51E5500000000000000F1 /* rave.cpp in Sources */,
-				5EA51E5500000000000000F3 /* rave_gpu.cpp in Sources */,
+				5EA51E5500000000000000F3 /* gpu_sdl.cpp in Sources */,
 				5EA51E550000000000003A11 /* rave_soft.cpp in Sources */,
 				5EA51E550000000000003A01 /* rave_renderer.cpp in Sources */,
 				5EA51E5500000000000000F5 /* opengl.cpp in Sources */,

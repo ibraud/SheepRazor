@@ -3,7 +3,7 @@
 """Compile the RAVE engine's shaders for every kind of GPU.
 
 Reads shaders/rave.vert.hlsl and shaders/rave.frag.hlsl and writes
-SheepRazor/src/rave/rave_shaders.h, which is checked in, so building
+SheepRazor/src/gpu/gpu_shaders.h, which is checked in, so building
 the emulator needs none of the tools used here.
 
   SPIR-V (Vulkan)        glslangValidator
@@ -18,12 +18,12 @@ has dxil.dll beside it); Direct3D refuses unsigned DXIL.
 
 The header also says, in RAVE_SHADERS_DXIL_RQ, whether its DXIL reads the
 vertex's rq: 1 once dxc has compiled it from these sources, which do.
-Until then the DXIL is older, and rave_gpu.cpp leaves rq out of what it
+Until then the DXIL is older, and gpu_sdl.cpp leaves rq out of what it
 declares to Direct3D.
 
 RAVE_SHADERS_DXIL_UNITS says the same of texture unit 1: 1 once dxc has
 compiled DXIL with its second sampler and attributes. Until then Direct3D
-gets the one-unit layout the old DXIL reads, and rave_gpu.cpp draws only
+gets the one-unit layout the old DXIL reads, and gpu_sdl.cpp draws only
 unit 0 there.
 """
 
@@ -34,7 +34,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "..", "..", "SheepRazor", "src", "rave", "rave_shaders.h")
+OUT = os.path.join(HERE, "..", "..", "SheepRazor", "src", "gpu", "gpu_shaders.h")
 STAGES = (("vertex", "vert", "vs_6_0"), ("fragment", "frag", "ps_6_0"))
 
 

@@ -2,16 +2,16 @@
  *  gltest.cpp - Run the guest's OpenGL without the emulator
  *
  *  Builds SheepRazor/src/opengl (opengl.cpp and the gl_*.cpp files) and the
- *  RAVE engine's GPU back end as they are, around a pretend guest: its
+ *  GPU back end (SheepRazor/src/gpu) as they are, around a pretend guest: its
  *  memory is a host buffer, with a screen and a window's CGrafPort in it.
  *  Each call goes through GLDispatch with its arguments in registers and
  *  on the stack as a PowerPC application passes them. The tests draw,
  *  swap and check the pixels that land on the pretend screen.
  *
  *    c++ -std=c++17 -Itools/gl/gltest -ISheepRazor/src/opengl \
- *        -ISheepRazor/src/rave -ISheepRazor/src/include \
+ *        -ISheepRazor/src/gpu -ISheepRazor/src/include \
  *        tools/gl/gltest/gltest.cpp SheepRazor/src/opengl/opengl.cpp \
- *        SheepRazor/src/opengl/gl_*.cpp SheepRazor/src/rave/rave_gpu.cpp \
+ *        SheepRazor/src/opengl/gl_*.cpp SheepRazor/src/gpu/gpu_sdl.cpp \
  *        $(pkg-config --cflags --libs sdl3) -o gltest
  *
  *  "gltest bench [FRAMES]" times the library's share of a frame of 2000
@@ -29,7 +29,7 @@
 #include "video.h"
 #include "opengl.h"
 #include "gl_context.h"
-#include "rave_gpu.h"
+#include "gpu.h"
 
 #include <math.h>
 #include <initializer_list>
@@ -715,7 +715,7 @@ static void floor_colours(uint32 ctx, const Port &fp, const char *what, const ch
 			compared++;
 		}
 	const bool ok = compared > 1000 && worst <= 2;
-	if (!strcmp(rave_gpu::DriverName(), "direct3d12"))
+	if (!strcmp(gpu::DriverName(), "direct3d12"))
 		printf("info  %-46s %d pixels: off by %.1f on average, %d at most\n",
 			what, compared, compared ? sum / compared : 0.0, worst);
 	else {
@@ -1514,11 +1514,11 @@ int main(int argc, char **argv)
 			return 2;
 		}
 	}
-	if (!rave_gpu::Available()) {
-		printf("no GPU: %s\n", rave_gpu::DriverName());
+	if (!gpu::Available()) {
+		printf("no GPU: %s\n", gpu::DriverName());
 		return 2;
 	}
-	printf("GPU API: %s\n", rave_gpu::DriverName());
+	printf("GPU API: %s\n", gpu::DriverName());
 	guest_memory = (uint8 *)calloc(RAM_SIZE + SCREEN_SIZE + SHEEPMEM_SIZE, 1);
 	VModes[0].viRowBytes = SW * 4;
 	VModes[0].viXsize = SW;

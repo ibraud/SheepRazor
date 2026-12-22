@@ -38,6 +38,7 @@
 #include "video.h"
 #include "opengl.h"
 #include "gl_context.h"
+#include "../gpu/gpu.h"
 #include "gl_pixels.h"
 
 #include <atomic>
@@ -1301,6 +1302,14 @@ void Missing(const char *what)
 
 void GLInit(void)
 {
+	// The user's choice of no GPU (the RAVE engine's settings, which OpenGL
+	// follows: without a GPU it draws nothing), said before the GPU is first asked for
+	const char *backend = getenv("RAVE_BACKEND");
+	if (!PrefsFindBool("ravegpu"))
+		gpu::Forbid("ravegpu is off");
+	else if (backend && !strcmp(backend, "soft"))
+		gpu::Forbid("RAVE_BACKEND=soft");
+
 	// The library jumps here with r12 set; the native op returns to the caller
 	entry_code = SheepMem::ReserveProc(4);
 	WriteMacInt32(entry_code, NativeOpcode(NATIVE_OPENGL));

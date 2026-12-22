@@ -14,8 +14,7 @@
 #define GL_STATE_H
 
 #include "sysdeps.h"
-#include <stddef.h>					// rave_gpu.h uses NULL and the integer types, and includes nothing
-#include "../rave/rave_gpu.h"		// The vertices and textures drawing ends in
+#include "../gpu/gpu.h"		// The vertices and textures drawing ends in
 #include "gl_context.h"
 #include "gl_enums.h"
 #include "gl_light.h"
@@ -189,7 +188,7 @@ struct DisplayList {
 // come out, and the working space of clipping
 struct Assembly {
 	int height = 0;						// Of the target: y is turned over into its pixels
-	std::vector<rave_gpu::Vertex> out;
+	std::vector<gpu::Vertex> out;
 	std::vector<Vtx> clip_a, clip_b;
 	std::vector<WinV> win;
 };

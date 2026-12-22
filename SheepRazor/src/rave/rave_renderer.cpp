@@ -14,18 +14,18 @@
 #include "sysdeps.h"
 #include "rave_renderer.h"
 #include "rave_soft.h"
-#include "rave_gpu.h"
+#include "../gpu/gpu.h"
 
 namespace rave {
 
 namespace {
 
-// rave_gpu collects triangles and draws them at Finish(), which reads the
+// The GPU module collects triangles and draws them at Finish(), which reads the
 // picture back
 class GpuRenderer : public Renderer {
 public:
 	GpuRenderer(void *target, uint32 *pixels) : target(target), pixels(pixels) {}
-	~GpuRenderer() { rave_gpu::TargetDelete(target); }
+	~GpuRenderer() { gpu::TargetDelete(target); }
 
 	void Triangle(const State &state, const Vertex &v0, const Vertex &v1, const Vertex &v2, bool has_w)
 	{
@@ -35,15 +35,15 @@ public:
 		Vertex v[3] = { v0, v1, v2 };
 		if (!has_w)
 			v[0].inv_w = v[1].inv_w = v[2].inv_w = 1.0f;
-		rave_gpu::Draw(target, s, v, 3);
+		gpu::Draw(target, s, v, 3);
 	}
 
 	// A rectangle with the bitmap as its texture, drawn where its alpha is at least a half
 	void Bitmap(const Picture &t, int bx, int by)
 	{
 		State s;
-		s.z_func = rave_gpu::CMP_NONE; s.z_write = false; s.persp_z = false; s.blend = rave_gpu::BLEND_INTERPOLATE;
-		s.texture = t.gpu; s.filter = false; s.tex_op = 0; s.alpha_func = rave_gpu::CMP_GE; s.alpha_ref = 0.5f;
+		s.z_func = gpu::CMP_NONE; s.z_write = false; s.persp_z = false; s.blend = gpu::BLEND_INTERPOLATE;
+		s.texture = t.gpu; s.filter = false; s.tex_op = 0; s.alpha_func = gpu::CMP_GE; s.alpha_ref = 0.5f;
 		Vertex q[6];
 		static const int corner[6][2] = { {0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1} };
 		for (int k = 0; k < 6; k++) {
@@ -52,13 +52,13 @@ public:
 			v.r = v.g = v.b = v.a = 1; v.u = corner[k][0]; v.v = corner[k][1];
 			v.kr = v.kg = v.kb = 1; v.sr = v.sg = v.sb = 0;
 		}
-		rave_gpu::Draw(target, s, q, 6);
+		gpu::Draw(target, s, q, 6);
 	}
 
-	void ClearColor(const float *argb) { rave_gpu::Clear(target, true, false, argb); }
-	void ClearDepth() { rave_gpu::Clear(target, false, true, NULL); }
-	void Discard() { rave_gpu::Discard(target); }
-	bool Finish() { return rave_gpu::Finish(target, pixels); }
+	void ClearColor(const float *argb) { gpu::Clear(target, true, false, argb); }
+	void ClearDepth() { gpu::Clear(target, false, true, NULL); }
+	void Discard() { gpu::Discard(target); }
+	bool Finish() { return gpu::Finish(target, pixels); }
 
 private:
 	void *target;
@@ -71,20 +71,20 @@ Renderer *NewRenderer(int w, int h, uint32 *pixels, const uint8 *clip, std::stri
 {
 	// The GPU draws every pixel; the clip is applied when the picture is put
 	// where the guest wants it
-	void *target = rave_gpu::Available() ? rave_gpu::TargetNew(w, h) : NULL;
+	void *target = gpu::Available() ? gpu::TargetNew(w, h) : NULL;
 	if (target) {
-		*drawn_by = rave_gpu::DriverName();
+		*drawn_by = gpu::DriverName();
 		return new GpuRenderer(target, pixels);
 	}
 	// Without a GPU, the driver's name is the reason
-	*drawn_by = std::string("the rasteriser here (") + rave_gpu::DriverName() + ")";
+	*drawn_by = std::string("the rasteriser here (") + gpu::DriverName() + ")";
 	return NewSoftRenderer(w, h, pixels, clip);
 }
 
 void PictureNew(Picture &p)
 {
-	if (rave_gpu::Available())
-		p.gpu = rave_gpu::TextureNew(p.w, p.h, &p.argb[0]);
+	if (gpu::Available())
+		p.gpu = gpu::TextureNew(p.w, p.h, &p.argb[0]);
 }
 
 void PictureChanged(Picture &p, bool same_size)
@@ -92,16 +92,16 @@ void PictureChanged(Picture &p, bool same_size)
 	if (!p.gpu)
 		return;
 	if (same_size)
-		rave_gpu::TextureUpdate(p.gpu, p.w, p.h, &p.argb[0]);
+		gpu::TextureUpdate(p.gpu, p.w, p.h, &p.argb[0]);
 	else {
-		rave_gpu::TextureDelete(p.gpu);
-		p.gpu = rave_gpu::TextureNew(p.w, p.h, &p.argb[0]);
+		gpu::TextureDelete(p.gpu);
+		p.gpu = gpu::TextureNew(p.w, p.h, &p.argb[0]);
 	}
 }
 
 void PictureDelete(Picture &p)
 {
-	rave_gpu::TextureDelete(p.gpu);
+	gpu::TextureDelete(p.gpu);
 	p.gpu = NULL;
 }
 

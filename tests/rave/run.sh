@@ -31,7 +31,7 @@ soft="$tmp/rave_test_soft"
 $CXX -std=c++11 -O2 -Wall -ffp-contract=off -Istubs -I$src/rave -o "$soft" test_soft.cpp $src/rave/rave_soft.cpp
 engine="$tmp/rave_test_engine"
 $CXX -std=c++11 -O2 -Wall -ffp-contract=off -Istubs -I$src/include -I$src/rave \
-	-o "$engine" test_engine.cpp $src/rave/*.cpp
+	-o "$engine" test_engine.cpp $src/rave/*.cpp $src/gpu/gpu_sdl.cpp
 
 if [ "$1" = bench ]; then
 	"$out" bench

@@ -190,7 +190,7 @@ python3 tools/gamepad/mkdriver.py  # writes "SheepRazor Gamepad.bin" and "Gamepa
 out the same. Both plug-ins are MacBinary files. Each only jumps into the
 emulator, and both refuse to load anywhere else.
 
-`tools/rave/mkshaders.py` regenerates `SheepRazor/src/rave/rave_shaders.h`.
+`tools/rave/mkshaders.py` regenerates `SheepRazor/src/gpu/gpu_shaders.h`.
 Run it only after editing the HLSL in `tools/rave/shaders`. It needs
 `glslangValidator` and `spirv-cross`, plus a signing `dxc` (`--dxc PATH`)
 for Direct3D. The header is checked in, so a normal build needs none of

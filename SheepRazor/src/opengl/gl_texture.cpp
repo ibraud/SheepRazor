@@ -199,11 +199,11 @@ static void tex_image(Context *c, const Arg *a)
 	if (level == 0 || !t.gpu) {
 		if (!t.gpu || t.w != w0 || t.h != h0) {
 			if (t.gpu)
-				rave_gpu::TextureDelete(t.gpu);
+				gpu::TextureDelete(t.gpu);
 			t.w = w0;
 			t.h = h0;
 			t.levels = level_count(w0, h0);
-			t.gpu = rave_gpu::TextureNewLevels(w0, h0, t.levels);
+			t.gpu = gpu::TextureNewLevels(w0, h0, t.levels);
 			t.defined = 0;
 		}
 		if (level == 0) {
@@ -221,7 +221,7 @@ static void tex_image(Context *c, const Arg *a)
 	std::vector<uint32> &image = c->pixels;
 	if (pixels == 0 || !unpack_image(c, pixels, w, h, format, type, t.base, image))
 		image.assign(w * h, 0);
-	rave_gpu::TextureUpdateRect(t.gpu, level, 0, 0, w, h, &image[0]);
+	gpu::TextureUpdateRect(t.gpu, level, 0, 0, w, h, &image[0]);
 }
 
 static void tex_sub_image(Context *c, const Arg *a)
@@ -247,7 +247,7 @@ static void tex_sub_image(Context *c, const Arg *a)
 	if (w == 0 || h == 0 || pixels == 0)
 		return;
 	if (unpack_image(c, pixels, w, h, format, type, t.base, c->pixels))
-		rave_gpu::TextureUpdateRect(t.gpu, level, x, y, w, h, &c->pixels[0]);
+		gpu::TextureUpdateRect(t.gpu, level, x, y, w, h, &c->pixels[0]);
 }
 
 static void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
@@ -278,7 +278,7 @@ static void delete_texture(Context *c, uint32 name)
 	if (i == c->shared->textures.end())
 		return;
 	if (i->second.gpu)
-		rave_gpu::TextureDelete(i->second.gpu);
+		gpu::TextureDelete(i->second.gpu);
 	c->shared->textures.erase(i);
 	for (std::set<Context *>::iterator k = c->shared->contexts.begin(); k != c->shared->contexts.end(); ++k)
 		for (int u = 0; u < MAX_UNITS; u++)

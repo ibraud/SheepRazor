@@ -42,6 +42,7 @@
 #include "prefs.h"
 #include "rave.h"
 #include "rave_renderer.h"
+#include "../gpu/gpu.h"
 #include "rave_formats.h"
 #include "rave_region.h"
 #include "rave_pixels.h"
@@ -263,8 +264,8 @@ struct Context {
 	std::map<uint32, float> other_floats;
 	std::map<uint32, uint32> other_ptrs;
 	Texture *texture;
-	uint8 gl_src, gl_dst;			// T_GL_BlendSrc and T_GL_BlendDst as rave_gpu::BF_xxx
-	uint8 mask_off;					// Colours not written, as rave_gpu::State::color_mask_off
+	uint8 gl_src, gl_dst;			// T_GL_BlendSrc and T_GL_BlendDst as gpu::BF_xxx
+	uint8 mask_off;					// Colours not written, as gpu::State::color_mask_off
 
 	std::vector<Vertex> submitted;	// For the triangle meshes
 	bool submitted_textured;
@@ -280,13 +281,13 @@ struct Context {
 
 // A new context's state, as RAVE has it before anything is set
 Context::Context()
-	: renderer(NULL), texture(NULL), gl_src(rave_gpu::BF_ONE), gl_dst(rave_gpu::BF_ZERO), mask_off(0),
+	: renderer(NULL), texture(NULL), gl_src(gpu::BF_ONE), gl_dst(gpu::BF_ZERO), mask_off(0),
 	  submitted_textured(false), frames(0), triangles(0)
 {
 	memset(ints, 0, sizeof(ints));
 	for (int i = 0; i < T_COUNT; i++)
 		floats[i] = 0.0f;
-	ints[T_ZFunction] = rave_gpu::CMP_LT;
+	ints[T_ZFunction] = gpu::CMP_LT;
 	ints[T_ZBufferMask] = 1;
 	floats[T_ColorBG_a] = 1.0f;
 	floats[T_Width] = 1.0f;
@@ -313,21 +314,21 @@ Context *find_context(uint32 draw_context)
 
 // --- Drawing ---
 
-// An OpenGL blend factor (GL_ZERO, GL_ONE, GL_SRC_COLOR...) as rave_gpu::BF_xxx
+// An OpenGL blend factor (GL_ZERO, GL_ONE, GL_SRC_COLOR...) as gpu::BF_xxx
 uint8 gl_blend_factor(uint32 f, uint8 otherwise)
 {
 	switch (f) {
-	case 0: return rave_gpu::BF_ZERO;
-	case 1: return rave_gpu::BF_ONE;
-	case 0x300: return rave_gpu::BF_SRC_COLOR;
-	case 0x301: return rave_gpu::BF_ONE_MINUS_SRC_COLOR;
-	case 0x302: return rave_gpu::BF_SRC_ALPHA;
-	case 0x303: return rave_gpu::BF_ONE_MINUS_SRC_ALPHA;
-	case 0x304: return rave_gpu::BF_DST_ALPHA;
-	case 0x305: return rave_gpu::BF_ONE_MINUS_DST_ALPHA;
-	case 0x306: return rave_gpu::BF_DST_COLOR;
-	case 0x307: return rave_gpu::BF_ONE_MINUS_DST_COLOR;
-	case 0x308: return rave_gpu::BF_SRC_ALPHA_SATURATE;
+	case 0: return gpu::BF_ZERO;
+	case 1: return gpu::BF_ONE;
+	case 0x300: return gpu::BF_SRC_COLOR;
+	case 0x301: return gpu::BF_ONE_MINUS_SRC_COLOR;
+	case 0x302: return gpu::BF_SRC_ALPHA;
+	case 0x303: return gpu::BF_ONE_MINUS_SRC_ALPHA;
+	case 0x304: return gpu::BF_DST_ALPHA;
+	case 0x305: return gpu::BF_ONE_MINUS_DST_ALPHA;
+	case 0x306: return gpu::BF_DST_COLOR;
+	case 0x307: return gpu::BF_ONE_MINUS_DST_COLOR;
+	case 0x308: return gpu::BF_SRC_ALPHA_SATURATE;
 	}
 	return otherwise;
 }
@@ -336,7 +337,7 @@ uint8 gl_blend_factor(uint32 f, uint8 otherwise)
 rave::State draw_state(const Context *c, bool textured)
 {
 	rave::State s;
-	s.z_func = (c->flags & Ctx_NoZBuffer) ? (uint32)rave_gpu::CMP_NONE : c->ints[T_ZFunction];
+	s.z_func = (c->flags & Ctx_NoZBuffer) ? (uint32)gpu::CMP_NONE : c->ints[T_ZFunction];
 	s.z_write = c->ints[T_ZBufferMask] != 0;
 	s.persp_z = c->ints[T_PerspectiveZ] != 0;
 	s.blend = c->ints[T_Blend];
@@ -345,7 +346,7 @@ rave::State draw_state(const Context *c, bool textured)
 	s.tex_op = c->ints[T_TextureOp];
 	s.alpha_func = c->ints[T_AlphaTestFunc];
 	s.alpha_ref = c->floats[T_AlphaTestRef];
-	if (s.blend == rave_gpu::BLEND_OPENGL) {
+	if (s.blend == gpu::BLEND_OPENGL) {
 		s.src_factor = c->gl_src;
 		s.dst_factor = c->gl_dst;
 	}
@@ -758,8 +759,8 @@ void set_int(Context *c, uint32 tag, uint32 value)
 		rlog("context: engine-specific integer tag %u set to %#x", tag, value);
 	c->other_ints[tag] = value;
 	switch (tag) {
-	case T_GL_BlendSrc: c->gl_src = gl_blend_factor(value, rave_gpu::BF_ONE); break;
-	case T_GL_BlendDst: c->gl_dst = gl_blend_factor(value, rave_gpu::BF_ZERO); break;
+	case T_GL_BlendSrc: c->gl_src = gl_blend_factor(value, gpu::BF_ONE); break;
+	case T_GL_BlendDst: c->gl_dst = gl_blend_factor(value, gpu::BF_ZERO); break;
 	case T_ATI_ZWrite: c->ints[T_ZBufferMask] = value != 0; break;
 	case T_ATI_WriteRed: case T_ATI_WriteGreen: case T_ATI_WriteBlue: {
 		const uint8 bit = 1 << (tag - T_ATI_WriteRed);
@@ -1014,6 +1015,13 @@ uint32 ati_function(int which, const uint32 *a, double *f1)
 
 void RaveInit(void)
 {
+	// The user's choice of no GPU, said before the GPU is first asked for
+	const char *backend = getenv("RAVE_BACKEND");
+	if (!PrefsFindBool("ravegpu"))
+		gpu::Forbid("ravegpu is off");
+	else if (backend && !strcmp(backend, "soft"))
+		gpu::Forbid("RAVE_BACKEND=soft");
+
 	// Each stub: li r12,<method>; <native op that returns to the caller>
 	for (int i = 0; i < M_COUNT; i++) {
 		const uint32 code = SheepMem::ReserveProc(8);
