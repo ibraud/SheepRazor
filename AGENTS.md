@@ -22,7 +22,7 @@ Read these alongside this file:
 | Host | State |
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
-| macOS on Intel | Upstream supports it. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon (2026-12-12); not run on Intel hardware or with a guest. |
+| macOS on Intel | Upstream supports it. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon, on the interpreter and the dyngen JIT (2026-12-22); not run on Intel hardware or with a guest. |
 | Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
 | Linux on x86-64 | Built (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter and the dyngen JIT (2026-12-12); no guest run yet. |
 | Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
@@ -425,18 +425,25 @@ take a file path.
   the pages being written are writable, and those are not executable
   meanwhile. `SS_JIT_WX=0` leaves it writable and executable.
   `SS_JIT_STATS=1` prints where the cache and the executable are.
-- The dyngen JIT (Windows) reads `SS_JIT_DENY` too, which also takes
+- The dyngen JIT (x86 hosts) reads `SS_JIT_DENY` too, which also takes
   `none`, and entries starting with `-`, compiled even when an earlier
-  entry denies them: `all,-14` compiles addi only. On 64-bit Windows the
-  default leaves FP arithmetic to the interpreter (59 and 63 .18, .20,
-  .21, .25, .28 to .31: fdiv, fsub, fadd, fmul and fmadd and its kin),
-  which the dyngen JIT gets wrong (PLAN.md, Open faults);
-  `SS_JIT_DENY=none` compiles everything.
-- A list that leaves only part of the FP arithmetic to the interpreter
-  makes each of those instructions bring the FPSCR up to date at once,
-  some 40 times slower than either with all of it denied or with none:
-  an FP-heavy program (iTunes playing) then does not keep up. Bisect FP
-  arithmetic with the instruction tests or a short guest loop instead.
+  entry denies them: `all,-14` compiles addi only. The default is `none`
+  on every host. Until 2026-12-22 the 64-bit Windows default left FP
+  arithmetic to the interpreter (59 and 63 .18, .20, .21, .25, .28 to .31:
+  fdiv, fsub, fadd, fmul and fmadd and its kin).
+- FP arithmetic in the dyngen JIT is compiled by the emulator's own code
+  (SSE2; `gen_x86_fp_arith` in `ppc-jit.cpp`), not from the precompiled
+  ops: it leaves the FPSCR as the interpreter does, and sends the unusual
+  results (a zero, a denormal, an infinity, a NaN, a tie it cannot settle)
+  to the interpreter's handler. `SS_JIT_FP_INLINE=0` goes back to the
+  precompiled ops, which are about twice as fast on a loop of nothing but
+  FP arithmetic and leave FPRF, FR, FI and the invalid-operation bits
+  unchanged; with it, a deny list that leaves only part of the FP
+  arithmetic to the interpreter makes each of those instructions bring
+  the FPSCR up to date at once, which is many times slower. Compare with
+  it when FP code gives a wrong result or a program's frame rate drops.
+  lfs and its kin go through the interpreter's load when the value is a
+  NaN or an infinity, which keeps a signalling NaN signalling.
 
 ### Instruction results
 
@@ -475,11 +482,15 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   frsqrte against the 32-bit PowerPC manual: the error bounds, special
   values, FPSCR bits, FPRF and CR1. By itself it checks the interpreter
   leg; give `run.sh`'s options after `--` for more.
+- `python3 -I tests/isa/legs.py [--bin PATH] [GLOBS]` compares each JIT
+  leg with the interpreter's leg on the same host, case by case, for the
+  scalar FP arithmetic, loads, stores and moves (or the instructions
+  named). `run.sh check` cannot see a difference in a row that an
+  exception hides on that host. Exit 0 when no case differs.
 - `tests/isa/fp_speed.sh [--bin PATH]` times the bench's scalar FP loop
   with the JIT on and off, and fails when it is under half as fast with
-  the JIT on. Run it on 64-bit Windows after a change to the FPSCR
-  handling or the deny list: there the JIT calls the interpreter for FP
-  arithmetic.
+  the JIT on. Run it on x86 hosts after a change to the FPSCR handling,
+  the JIT's FP arithmetic or the deny list.
 - `tests/fenv/host_fenv_test.cpp` (the build command is at its top) is
   for 64-bit Windows, where the FPSCR code reads and writes the host's
   FP flags and rounding mode itself (`host_fetestexcept` and its kin in

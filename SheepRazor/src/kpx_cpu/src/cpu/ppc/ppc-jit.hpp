@@ -43,8 +43,27 @@ struct powerpc_jit
 	// stfs and its kin: a test that sends a value in single precision's
 	// denormal range to the interpreter's store, and the jumps around it
 	uint8 *gen_x86_jump_if_single_denormal(int frS);
+	uint8 *gen_x86_jump_if_fpr_nan(int frD);
 	uint8 *gen_x86_jump(uint8 *target = NULL);
 	void gen_x86_set_jump_target(uint8 *jump_end);
+
+	// FP arithmetic with the FPSCR's record, compiled here and not from a
+	// precompiled op (ppc-jit.cpp, gen_x86_fp_arith). The jumps it leaves
+	// for the stub that gen_x86_fp_stub puts after the block's code.
+	struct x86_fp_jumps {
+		uint8 *slow[3];		// the ends of the jumps to the interpreter's handler
+		int n_slow;
+		uint8 *tie;			// the end of the jump to the test of a tie, or NULL
+		uint8 *tie_back;	// where a tie that is the exact result goes on
+		uint32 kind;		// PPC_FP_*
+	};
+	enum { X86_FP_STUB_BYTES = 96 };	// gen_x86_fp_stub's code for a tie (83 bytes), at most
+	static bool x86_fp_arith_inline();
+	void gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ, x86_fp_jumps &j);
+	void gen_x86_fp_stub(const x86_fp_jumps &j);
+#if defined(__i386__)
+	void gen_x86_fp_sign(int mnemo, int frD, int frB);
+#endif
 #endif
 
 private:
