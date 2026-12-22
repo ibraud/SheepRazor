@@ -1351,37 +1351,6 @@ static void emit_or_xer_so_into_cr_nibble(int reg) {
 	emit32(0x2A000000 | (tmp << 16) | (reg << 5) | reg); /* ORR Wd, Wreg, Wtmp */
 }
 
-static void emit_update_cr0(int result_reg) {
-	/* Simple approach: compute CR0 nibble with conditional instructions */
-	/* Compare result with 0 */
-	emit32(0x7100001F | (result_reg << 5)); /* CMP Wn, #0 */
-	/* CR0 = 0 by default */
-	a64_movz(RTMP2, 0, 0);
-	/* MOV W(RTMP0), #8; MOV W(RTMP1), #4; MOV W(RTMP2), #2 */
-	/* CSEL based on condition */
-	/* Simplest: use three conditional moves */
-	a64_movz(RTMP2, 0, 0);
-	emit_load_imm32(RTMP0, 8); /* LT value */
-	emit_load_imm32(RTMP1, 4); /* GT value */
-	/* CSEL RTMP2, RTMP0, RTMP2, LT (if signed less than) */
-	emit32(0x1A800000 | (RTMP2 << 16) | (0xB << 12) | (RTMP0 << 5) | RTMP2); /* CSEL Wd,Wn,Wm,LT */
-	/* CSEL RTMP2, RTMP1, RTMP2, GT (if signed greater than) */
-	emit32(0x1A800000 | (RTMP2 << 16) | (0xC << 12) | (RTMP1 << 5) | RTMP2); /* CSEL Wd,Wn,Wm,GT */
-	/* If EQ, set to 2 */
-	emit_load_imm32(RTMP0, 2);
-	emit32(0x1A800000 | (RTMP2 << 16) | (0x0 << 12) | (RTMP0 << 5) | RTMP2); /* CSEL Wd,Wn,Wm,EQ */
-	/* OR in XER[SO] as bit 0 */
-	emit_or_xer_so_into_cr_nibble(RTMP2);
-	/* Shift nibble into CR0 position (bits 31:28) */
-	emit_load_imm32(RTMP0, 28);
-	emit32(0x1AC02000 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2); /* LSL Wd,Wn,Wm */
-	/* Load CR, clear CR0 field, OR in new value */
-	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-	emit_load_imm32(RTMP1, 0x0FFFFFFF);
-	emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND */
-	emit32(0x2A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* ORR */
-	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
-}
 
 
 /* Read XER.CA byte into ARM64 register rd (0 or 1) */
@@ -1423,36 +1392,6 @@ static void emit_set_xer_ca(int val) {
 	emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0); /* STRB */
 }
 
-/* Sync PPC FPSCR rounding mode (bits 30-31) to ARM64 FPCR (bits 22-23).
-   PPC RN: 0=nearest, 1=toward zero, 2=+inf, 3=-inf
-   ARM64 RMode: 0=nearest, 3=toward zero, 1=+inf, 2=-inf
-   Called after any FPSCR write that might change the RN field. */
-static void emit_sync_fpscr_rounding(void) {
-	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_FPSCR);
-	/* Extract PPC RN field: bits 30-31 (least significant 2 bits of FPSCR) */
-	emit32(0x12000400 | (RTMP0 << 5) | RTMP0); /* AND Wd, Wn, #3 */
-	/* Map PPC RN to ARM64 RMode via conditional moves */
-	a64_mov_reg(RTMP1, RTMP0); /* save PPC RN */
-	a64_movz(RTMP0, 0, 0); /* default: ARM nearest (PPC 0 → ARM 0) */
-	emit_load_imm32(RTMP2, 3);
-	emit32(0x7100043F | (RTMP1 << 5)); /* CMP Wn, #1 */
-	emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP2 << 5) | RTMP0); /* CSEL 3 if EQ (PPC zero→ARM 3) */
-	emit_load_imm32(RTMP2, 1);
-	emit32(0x7100083F | (RTMP1 << 5)); /* CMP Wn, #2 */
-	emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP2 << 5) | RTMP0); /* CSEL 1 if EQ (PPC +inf→ARM 1) */
-	emit_load_imm32(RTMP2, 2);
-	emit32(0x71000C3F | (RTMP1 << 5)); /* CMP Wn, #3 */
-	emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP2 << 5) | RTMP0); /* CSEL 2 if EQ (PPC -inf→ARM 2) */
-	/* Shift to FPCR RMode position (bits 22-23) */
-	emit_load_imm32(RTMP1, 22);
-	emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSL */
-	/* Read FPCR, clear RMode bits, set new value */
-	emit32(0xD53B4400 | RTMP1); /* MRS Xt, FPCR */
-	emit_load_imm32(RTMP2, ~(3 << 22));
-	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND: clear RMode */
-	emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1); /* ORR: set new RMode */
-	emit32(0xD51B4400 | RTMP1); /* MSR FPCR, Xt */
-}
 
 
 /* Load effective address: if rA==0, use 0; otherwise load GPR[rA].
@@ -1845,10 +1784,6 @@ static void patch_tbz_to_here(uint32_t *loc, uint32_t insn) {	/* TBZ/TBNZ, imm14
 	int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)loc) >> 2;
 	*loc = insn | (((uint32_t)off & 0x3FFF) << 5);
 }
-static void patch_b_to_here(uint32_t *loc) {
-	int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)loc) >> 2;
-	*loc = 0x14000000 | ((uint32_t)off & 0x3FFFFFF);
-}
 
 /* The record's kinds (ppc-fpscr.hpp) */
 enum {
@@ -2202,67 +2137,10 @@ static bool emit_fcmpu(uint32_t op) {
 	return true;
 }
 
-static void emit_lsl_w_imm(int rd, int rn, uint32_t sh) {
-	if (sh == 0) { a64_mov_w_reg(rd, rn); return; }
-	emit_load_imm32(RTMP4, sh);
-	emit32(0x1AC02000 | (RTMP4 << 16) | (rn << 5) | rd); /* LSL Wd,Wn,Wm */
-}
 
-static void emit_lsr_w_imm(int rd, int rn, uint32_t sh) {
-	if (sh == 0) { a64_mov_w_reg(rd, rn); return; }
-	emit_load_imm32(RTMP4, sh);
-	emit32(0x1AC02400 | (RTMP4 << 16) | (rn << 5) | rd); /* LSR Wd,Wn,Wm */
-}
 
-static void emit_string_count_guard(uint32_t **guards, int *guard_count, uint32_t byte_index) {
-	emit_cmp_w_imm(RTMP3, byte_index + 1);
-	guards[(*guard_count)++] = jit_code_ptr;
-	emit32(0); /* B.LO done: patched after unrolled transfer */
-}
 
-static void emit_lswx_runtime_count(uint32_t rd) {
-	uint32_t *guards[127];
-	int guard_count = 0;
-	emit32(0x39400000 | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP3); /* LDRB count */
-	for (uint32_t i = 0; i < 127; i++) {
-		emit_string_count_guard(guards, &guard_count, i);
-		uint32_t r = (rd + (i >> 2)) & 31;
-		uint32_t b = i & 3;
-		uint32_t sh = (3 - b) * 8;
-		emit32(0x39400000 | (RTMP0 << 5) | RTMP1); /* LDRB byte,[EA] */
-		emit_lsl_w_imm(RTMP1, RTMP1, sh);
-		if (b == 0) {
-			a64_str_w_imm(RTMP1, RSTATE, PPCR_GPR(r));
-		} else {
-			a64_ldr_w_imm(RTMP2, RSTATE, PPCR_GPR(r));
-			emit_load_imm32(RTMP4, (int32_t)~(0xFFu << sh));
-			emit32(0x0A000000 | (RTMP4 << 16) | (RTMP2 << 5) | RTMP2); /* clear byte */
-			emit32(0x2A000000 | (RTMP1 << 16) | (RTMP2 << 5) | RTMP2); /* merge */
-			a64_str_w_imm(RTMP2, RSTATE, PPCR_GPR(r));
-		}
-		emit_add_w_imm(RTMP0, RTMP0, 1);
-	}
-	uint32_t *done = jit_code_ptr;
-	for (int i = 0; i < guard_count; i++) patch_bcond(guards[i], 3, done); /* LO/CC */
-}
 
-static void emit_stswx_runtime_count(uint32_t rs) {
-	uint32_t *guards[127];
-	int guard_count = 0;
-	emit32(0x39400000 | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP3); /* LDRB count */
-	for (uint32_t i = 0; i < 127; i++) {
-		emit_string_count_guard(guards, &guard_count, i);
-		uint32_t r = (rs + (i >> 2)) & 31;
-		uint32_t b = i & 3;
-		uint32_t sh = (3 - b) * 8;
-		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_GPR(r));
-		emit_lsr_w_imm(RTMP1, RTMP1, sh);
-		emit32(0x39000000 | (RTMP0 << 5) | RTMP1); /* STRB byte,[EA] */
-		emit_add_w_imm(RTMP0, RTMP0, 1);
-	}
-	uint32_t *done = jit_code_ptr;
-	for (int i = 0; i < guard_count; i++) patch_bcond(guards[i], 3, done); /* LO/CC */
-}
 
 /* ---- AltiVec Vector Register helpers ---- */
 /* VR[n] is 128 bits */
@@ -2746,11 +2624,6 @@ static void emit_clear_branch_target_low_bits(int reg) {
 	emit32(0x0A000000 | (RTMP3 << 16) | (reg << 5) | reg); /* AND Wreg,Wreg,Wmask */
 }
 
-/* ---- Instruction offset map for intra-block branches ---- */
-static uint32_t *insn_code_offset[512];  /* ARM64 code ptr at start of each PPC insn */
-static uint32_t  insn_ppc_pc[512];       /* PPC PC of each compiled instruction */
-static int       insn_count = 0;
-
 /* ---- Lazy CR0 flags ----
  * Instead of materializing CR0 on every Rc=1 instruction (~15 ARM64 insns),
  * we defer the computation until CR0 is actually read (branch, mfcr) or
@@ -2806,16 +2679,6 @@ static void lazy_flush_cr0(void) {
 		emit_materialize_cr0();
 }
 
-/* Get ARM64 reg for writing PPC GPR n (marks dirty, allocates if needed) */
-
-/* Find the ARM64 code offset for a PPC PC within the current block */
-static uint32_t *find_code_for_pc(uint32_t target_pc) {
-	for (int i = 0; i < insn_count; i++) {
-		if (insn_ppc_pc[i] == target_pc)
-			return insn_code_offset[i];
-	}
-	return NULL;
-}
 
 
 /* ---- Opcode miss tracking ---- */
@@ -2825,7 +2688,6 @@ static uint32_t jit_total_miss = 0;
 static uint32_t jit_total_hit = 0;
 static uint32_t jit_blocks_attempted = 0;
 static uint32_t jit_blocks_complete = 0;
-static uint32_t jit_last_fail_op = 0;
 static uint32_t jit_cum_fail_opc[64] = {0};
 static uint32_t jit_cum_fail_xo31[1024] = {0};
 static uint32_t jit_cum_fail_total = 0;
@@ -6976,46 +6838,48 @@ static bool block_allows_register_allocation(uint32_t pc, const uint8_t *host_ba
 	return true;
 }
 
-/* Kept out of line: its frame is large enough to need a stack probe, which
- * the cache-hit path in ppc_jit_aarch64_compile() should not pay */
-__attribute__((noinline)) static bool jit_compile_block(
-	uint32_t pc,
-	const uint8_t *host_base,
-	uint32_t guest_base,
-	size_t region_size,
-	ppc_jit_block *out)
-{
-#ifdef SS_JIT_BENCH_CENSUS
-	jit_bench_stats.compile_requests++;
-#endif
-	/* Block address cache lookup — return cached block without recompiling. */
-	const struct jit_bc_entry *cached = jit_bc_lookup(pc);
-	if (cached) {
-		/* A cached block's code MUST point inside the code cache. Under heavy
-		 * icbi/isync flushing the dispatch was observed to call fn(jblk.code)
-		 * with code pointing outside the cache (a mapped library ELF header) ->
-		 * wild BLR -> SIGILL. Validate and, if corrupt, drop the stale entry and
-		 * recompile fresh (safe: a block is always recompilable from guest RAM). */
-		uint8_t *cc = (uint8_t *)cached->code;
-		if (cc >= jit_cache_base && cc < jit_cache_base + jit_cache_size) {
-#ifdef SS_JIT_BENCH_CENSUS
-			jit_bench_stats.cache_hits++;
-#endif
-			out->code       = cached->code;
-			out->chain_code = cached->chain_code;
-			out->code_size    = 0; /* not tracked for cached entries */
-			out->ppc_start_pc = pc;
-			out->ppc_end_pc   = pc; /* not tracked for cached entries */
-			out->n_insns      = cached->n_insns;
-			out->complete     = cached->complete;
-			return true;
-		}
-		/* Stale/corrupt cache invariant: a direct predecessor may already have been
-		 * patched to this entry's chain_code, so a per-PC unlink would not be enough. */
-		ppc_jit_aarch64_flush();
-		/* stale/corrupt entry: drop it and recompile fresh from a clean cache */
-	}
+/* A big-endian instruction word of the guest code being compiled */
+static inline uint32_t jit_guest_op(const uint8_t *host_base, uint32_t guest_base, uint32_t pc) {
+	const uint8_t *p = host_base + (pc - guest_base);
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+	       ((uint32_t)p[2] << 8) | p[3];
+}
 
+/* Block address cache lookup — return cached block without recompiling.
+ * False when there is none, or it was dropped as corrupt. */
+static bool jit_block_from_cache(uint32_t pc, ppc_jit_block *out) {
+	const struct jit_bc_entry *cached = jit_bc_lookup(pc);
+	if (!cached)
+		return false;
+	/* A cached block's code MUST point inside the code cache. Under heavy
+	 * icbi/isync flushing the dispatch was observed to call fn(jblk.code)
+	 * with code pointing outside the cache (a mapped library ELF header) ->
+	 * wild BLR -> SIGILL. Validate and, if corrupt, drop the stale entry and
+	 * recompile fresh (safe: a block is always recompilable from guest RAM). */
+	uint8_t *cc = (uint8_t *)cached->code;
+	if (cc >= jit_cache_base && cc < jit_cache_base + jit_cache_size) {
+#ifdef SS_JIT_BENCH_CENSUS
+		jit_bench_stats.cache_hits++;
+#endif
+		out->code       = cached->code;
+		out->chain_code = cached->chain_code;
+		out->code_size    = 0; /* not tracked for cached entries */
+		out->ppc_start_pc = pc;
+		out->ppc_end_pc   = pc; /* not tracked for cached entries */
+		out->n_insns      = cached->n_insns;
+		out->complete     = cached->complete;
+		return true;
+	}
+	/* Stale/corrupt cache invariant: a direct predecessor may already have been
+	 * patched to this entry's chain_code, so a per-PC unlink would not be enough. */
+	ppc_jit_aarch64_flush();
+	/* stale/corrupt entry: drop it and recompile fresh from a clean cache */
+	return false;
+}
+
+/* Flushes everything when the code cache or the block table is full. False
+ * when there is no code cache to write into. */
+static bool jit_make_room(void) {
 	if (!jit_cache_wp || jit_cache_wp >= jit_cache_end - 2048 || jit_bc_full()) {
 		/* Code cache full — flush everything and start over. The 2048-word (8KB)
 		 * margin guarantees a fresh block has room to compile before the
@@ -7031,11 +6895,14 @@ __attribute__((noinline)) static bool jit_compile_block(
 		jit_stats.flush_other--;
 		if (!jit_cache_wp) return false;
 	}
+	return true;
+}
 
-#ifdef SS_JIT_BENCH_CENSUS
-	jit_bench_stats.fresh_attempts++;
-#endif
-	uint32_t *code_start = jit_cache_wp;
+/* Starts a block at the cache's write pointer: the compiler's state for one
+ * block, and the prologue. Returns the chain entry: the code position after
+ * the prologue. Other blocks chain here via B <chain_code> — RSTATE (x20)
+ * must already be valid and callee-saved regs remain on the outer frame. */
+static uint32_t *jit_block_begin(uint32_t pc) {
 	jit_code_ptr = jit_cache_wp;
 	jit_compiling_block_pc = pc;
 	jit_exit_tag = JIT_EXIT_OTHER;
@@ -7054,159 +6921,256 @@ __attribute__((noinline)) static bool jit_compile_block(
 	a64_stp_pre(25, 26, A64_SP, -16);      /* save x25, x26 */
 	a64_stp_pre(27, 28, A64_SP, -16);      /* save x27, x28 */
 	a64_mov_reg(RSTATE, A64_X0);
-
-	/* Chain entry: code position after prologue.
-	 * Other blocks chain here via B <chain_code> — RSTATE (x20) must
-	 * already be valid and callee-saved regs remain on the outer frame. */
-	uint32_t *chain_entry_start = jit_code_ptr;
+	uint32_t *chain_entry = jit_code_ptr;
 
 	jit_blocks_attempted++;
-	uint32_t cur_pc = pc;
-	int n_compiled = 0;
-	bool complete = true;
-	bool emitted_exit = false;
-	insn_count = 0;
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
 	jit_vr_flushed = 0;
 	ra_reset();
-	ra_enabled = block_allows_register_allocation(pc, host_base, guest_base, region_size);
-	const uint64_t guest_end = (uint64_t)guest_base + region_size;
+	return chain_entry;
+}
 
+/* Per-instruction overflow guard (asked once a block has an instruction): never let a block's emitted code cross
+ * jit_cache_end. A single PPC instruction can expand to several KB: the
+ * runtime-count lswx generator emits >1024 words in the worst case, so use
+ * the same 2048-word (8KB) margin as the fresh-block cache-full pre-check.
+ * The NaN fix-ups still to come after the block's exit count too, and
+ * the first must stay in reach of its B.VS (2^18 words). */
+static bool jit_block_short_of_room(void) {
+	return jit_code_ptr + jit_n_fp_stubs * JIT_FP_STUB_MAX_WORDS
+	           + jit_n_nan_fixups * JIT_NAN_FIXUP_MAX_WORDS >= jit_cache_end - 2048
+	    || (jit_n_fp_stubs > 0 && jit_code_ptr - jit_fp_stubs[0].branch[0] >= (1 << 18) - 16384)
+	    || (jit_n_nan_fixups > 0 && jit_code_ptr - jit_nan_fixups[0].branch >= (1 << 18) - 16384);
+}
+
+/* Block-terminating opcodes. Conditional branches emit both taken and
+ * fall-through return epilogues in their emitters, so no later instruction
+ * belongs to this compiled block. Keeping the dead fall-through bytes in
+ * n_insns also makes retirement accounting wrong. */
+static bool jit_op_ends_block(uint32_t op) {
+	const uint32_t opc = op >> 26, xo = (op >> 1) & 0x3FF;
+	if (opc == 16 || opc == 18 || opc == 6)
+		return true;	/* bc, b/bl, or SheepShaver helper */
+	/* isync does not end the block: it leaves it only when icbi lines are
+	 * pending, and goes on past it otherwise */
+	if (opc == 19)
+		return xo == 16 || xo == 528;	/* bclr/bcctr */
+	/* icbi: may invalidate code (the pending lines) + returns to dispatch;
+	 * MUST end the block */
+	return opc == 31 && xo == 982;
+}
+
+/* blr — block terminator */
+static void jit_emit_blr(void) {
+	lazy_flush_cr0();
+	ra_flush_all();
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_LR);
+	emit_clear_branch_target_low_bits(RTMP0);
+	a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
+	emit_indirect_exit();
+}
+
+/* What an instruction needs settled before its own code */
+static void jit_emit_before_op(uint32_t op) {
+	/* RA barrier: before any guest-memory access, write back all dirty cached
+	 * GPRs and drop the cache so the struct is authoritative across the access.
+	 * The guarded load/store helper (and any MMIO re-entry or fault/skip path)
+	 * reads — and may modify — guest GPRs via RSTATE, so cached-only dirty values
+	 * must be in the struct before the access, and post-access reads must reload
+	 * in case the struct changed. This makes RA-enabled memory-touching blocks
+	 * exactly equivalent to direct struct LDR/STR at every memory boundary while
+	 * still caching the straight-line arithmetic runs between accesses. */
+	if (ra_enabled && opcode_may_touch_guest_memory(op)) {
+		ra_flush_all();
+		ra_reset();
+	}
+
+	/* A CR0 left pending by an earlier record form is built with XER[SO]
+	 * as it is when it is built: build it before anything that can change
+	 * SO. That is mtxer, mcrxr and the OE forms; apart from mtxer, all are
+	 * opcode 31 with 0x400 set (which a few others have too, at no harm). */
+	if ((op >> 26) == 31 && ((op & 0x400)
+	    || (((op >> 1) & 0x3FF) == 467 && (((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0)) == 1)))
+		lazy_flush_cr0();
+
+	/* A scalar FP instruction raises or reads the host's flags: the
+	 * vector instructions' go first */
+	if ((op >> 26) == 59 || (op >> 26) == 63)
+		emit_vfp_flags_settle();
+
+	if (!jit_fp_record_keeps_pending(op))
+		jit_fp_record_barrier();
+}
+
+/* An instruction left to the interpreter: the block ends before it */
+static void jit_emit_fallback_exit(uint32_t op, uint32_t pc) {
+	jit_total_miss++;
+	jit_miss_count[op >> 26]++;
+	jit_cum_fail_opc[op >> 26]++;
+	if ((op >> 26) == 31) jit_cum_fail_xo31[(op >> 1) & 0x3FF]++;
+	jit_cum_fail_total++;
+	lazy_flush_cr0();
+	jit_exit_tag = JIT_EXIT_FALLBACK;
+	emit_epilogue_with_pc(pc);
+}
+
+/* A block as it is compiled */
+struct jit_block_build {
+	uint32_t cur_pc;	/* the next instruction's guest address */
+	int n_compiled;
+	bool complete;		/* false when it stops at an instruction it could not take, or for room */
+	bool emitted_exit;
+};
+
+/* Compiles instructions from b.cur_pc until one ends the block. False for a
+ * block that would be empty. */
+static bool jit_compile_insns(jit_block_build &b, const uint8_t *host_base, uint32_t guest_base, uint64_t guest_end) {
 	for (int i = 0; i < 512; i++) {
-		if (cur_pc < guest_base || (uint64_t)cur_pc + 4 > guest_end)
+		if (b.cur_pc < guest_base || (uint64_t)b.cur_pc + 4 > guest_end)
 			break;
 
-		/* Per-instruction overflow guard: never let a block's emitted code cross
-		 * jit_cache_end. A single PPC instruction can expand to several KB: the
-		 * runtime-count lswx generator emits >1024 words in the worst case, so use
-		 * the same 2048-word (8KB) margin as the fresh-block cache-full pre-check.
-		 * The NaN fix-ups still to come after the block's exit count too, and
-		 * the first must stay in reach of its B.VS (2^18 words). */
-		if (n_compiled > 0 && (jit_code_ptr + jit_n_fp_stubs * JIT_FP_STUB_MAX_WORDS
-		                       + jit_n_nan_fixups * JIT_NAN_FIXUP_MAX_WORDS >= jit_cache_end - 2048
-		    || (jit_n_fp_stubs > 0 && jit_code_ptr - jit_fp_stubs[0].branch[0] >= (1 << 18) - 16384)
-		    || (jit_n_nan_fixups > 0 && jit_code_ptr - jit_nan_fixups[0].branch >= (1 << 18) - 16384))) {
+		if (b.n_compiled > 0 && jit_block_short_of_room()) {
 			lazy_flush_cr0();
-			emit_epilogue_with_pc(cur_pc);
-			emitted_exit = true;
-			complete = false;
+			emit_epilogue_with_pc(b.cur_pc);
+			b.emitted_exit = true;
+			b.complete = false;
 			break;
 		}
 
-		const uint8_t *p = host_base + (cur_pc - guest_base);
-		uint32_t op = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-		              ((uint32_t)p[2] << 8) | p[3];
+		const uint32_t op = jit_guest_op(host_base, guest_base, b.cur_pc);
 
-		if (op == 0x4E800020 && !jit_denied(op)) { /* blr — block terminator */
-			lazy_flush_cr0();
-			ra_flush_all();
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_LR);
-			emit_clear_branch_target_low_bits(RTMP0);
-			a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
-			emit_indirect_exit();
-			emitted_exit = true;
-			n_compiled++;
-			cur_pc += 4;
+		if (op == 0x4E800020 && !jit_denied(op)) {
+			jit_emit_blr();
+			b.emitted_exit = true;
+			b.n_compiled++;
+			b.cur_pc += 4;
 			break;
 		}
-
-		/* Check if this is a block-terminating opcode. Conditional branches emit
-		 * both taken and fall-through return epilogues in compile_one(), so no
-		 * later instruction belongs to this compiled block. Keeping the dead
-		 * fall-through bytes in n_insns also makes retirement accounting wrong. */
-		uint32_t term_opc = op >> 26;
-		bool is_terminator = (term_opc == 16 || term_opc == 18 || term_opc == 6); /* bc, b/bl, or SheepShaver helper */
-		if (term_opc == 19) {
-			uint32_t term_xo = (op >> 1) & 0x3FF;
-			if (term_xo == 16 || term_xo == 528) is_terminator = true; /* bclr/bcctr */
-			/* isync does not end the block: it leaves it only when icbi
-			 * lines are pending, and goes on past it otherwise */
-		}
-		if (term_opc == 31 && ((op >> 1) & 0x3FF) == 982) is_terminator = true; /* icbi: may invalidate code (the pending lines) + returns to dispatch; MUST end the block so the loop never emits live code (or compile-time chains) past the cache-reset point */
 
 		if (op == 0x00000000) { /* illegal — end of test code / zero-filled memory */
-			if (n_compiled == 0) {
-#ifdef SS_JIT_BENCH_CENSUS
-				jit_bench_stats.compile_failures++;
-#endif
+			if (b.n_compiled == 0)
 				return false; /* don't compile empty blocks */
-			}
 			lazy_flush_cr0();
 			jit_exit_tag = JIT_EXIT_FALLBACK;
-			emit_epilogue_with_pc(cur_pc);
-			emitted_exit = true;
-			n_compiled++;
-			cur_pc += 4;
+			emit_epilogue_with_pc(b.cur_pc);
+			b.emitted_exit = true;
+			b.n_compiled++;
+			b.cur_pc += 4;
 			break;
 		}
 
-		/* Record instruction offset for intra-block branches */
-		if (insn_count < 512) {
-			insn_code_offset[insn_count] = jit_code_ptr;
-			insn_ppc_pc[insn_count] = cur_pc;
-			insn_count++;
-		}
+		jit_emit_before_op(op);
 
-		/* RA barrier: before any guest-memory access, write back all dirty cached
-		 * GPRs and drop the cache so the struct is authoritative across the access.
-		 * The guarded load/store helper (and any MMIO re-entry or fault/skip path)
-		 * reads — and may modify — guest GPRs via RSTATE, so cached-only dirty values
-		 * must be in the struct before the access, and post-access reads must reload
-		 * in case the struct changed. This makes RA-enabled memory-touching blocks
-		 * exactly equivalent to direct struct LDR/STR at every memory boundary while
-		 * still caching the straight-line arithmetic runs between accesses. */
-		if (ra_enabled && opcode_may_touch_guest_memory(op)) {
-			ra_flush_all();
-			ra_reset();
-		}
-
-		/* A CR0 left pending by an earlier record form is built with XER[SO]
-		 * as it is when it is built: build it before anything that can change
-		 * SO. That is mtxer, mcrxr and the OE forms; apart from mtxer, all are
-		 * opcode 31 with 0x400 set (which a few others have too, at no harm). */
-		if ((op >> 26) == 31 && ((op & 0x400)
-		    || (((op >> 1) & 0x3FF) == 467 && (((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0)) == 1)))
-			lazy_flush_cr0();
-
-		/* A scalar FP instruction raises or reads the host's flags: the
-		 * vector instructions' go first */
-		if ((op >> 26) == 59 || (op >> 26) == 63)
-			emit_vfp_flags_settle();
-
-		if (!jit_fp_record_keeps_pending(op))
-			jit_fp_record_barrier();
-
-		if (jit_denied(op) || !compile_one(op, cur_pc)) {
-			jit_total_miss++;
-			jit_miss_count[op >> 26]++;
-			jit_cum_fail_opc[op >> 26]++;
-			if ((op >> 26) == 31) jit_cum_fail_xo31[(op >> 1) & 0x3FF]++;
-			jit_cum_fail_total++;
-			lazy_flush_cr0();
-			jit_exit_tag = JIT_EXIT_FALLBACK;
-			emit_epilogue_with_pc(cur_pc);
-			emitted_exit = true;
-			complete = false;
+		if (jit_denied(op) || !compile_one(op, b.cur_pc)) {
+			jit_emit_fallback_exit(op, b.cur_pc);
+			b.emitted_exit = true;
+			b.complete = false;
 			break;
 		}
 
 		jit_total_hit++;
-		n_compiled++;
-		cur_pc += 4;
+		b.n_compiled++;
+		b.cur_pc += 4;
 
-		/* Block-terminating opcodes: compile_one() already emitted the terminal
-		 * epilogue/return, even when it ended in a direct chain branch instead of
-		 * a RET. Mark that so the outer post-pass doesn't append a spurious
-		 * fallthrough epilogue at cur_pc. */
-		if (is_terminator) {
-			emitted_exit = true;
+		/* The emitter of an instruction that ends the block already emitted
+		 * the terminal epilogue/return, even when it ended in a direct chain
+		 * branch instead of a RET. Mark that so the caller doesn't append a
+		 * spurious fallthrough epilogue at cur_pc. */
+		if (jit_op_ends_block(op)) {
+			b.emitted_exit = true;
 			break;
 		}
 	}
+	return true;
+}
 
-	/* Track why blocks are incomplete */
-	if (!complete && 0) {
+/* SS_JIT_DUMP=FILE: append each block as guest pc, byte count, host
+ * address and the code, for checking the generated code offline */
+static void jit_dump_block(uint32_t pc, const uint32_t *code_start, size_t code_bytes, bool kept) {
+	static FILE *dump = NULL;
+	static int dump_on = -1;
+	if (dump_on < 0) {
+		const char *e = getenv("SS_JIT_DUMP");
+		dump = e && *e ? fopen(e, "wb") : NULL;
+		dump_on = dump != NULL;
+	}
+	if (!dump_on || !kept)
+		return;
+	uint32_t hdr[2] = { pc, (uint32_t)code_bytes };
+	uint64_t at = (uint64_t)(uintptr_t)code_start;
+	fwrite(hdr, sizeof(hdr), 1, dump);
+	fwrite(&at, sizeof(at), 1, dump);
+	fwrite(code_start, 1, code_bytes, dump);
+	fflush(dump);	/* the tests leave through _exit */
+}
+
+/* The most frequent of counts[], zeroed as it is returned; -1 when all are 0 */
+static int jit_take_highest(uint32_t *counts, int n, uint32_t *count) {
+	uint32_t max_v = 0; int max_i = -1;
+	for (int i = 0; i < n; i++) if (counts[i] > max_v) { max_v = counts[i]; max_i = i; }
+	if (max_i < 0)
+		return -1;
+	*count = max_v;
+	counts[max_i] = 0;
+	return max_i;
+}
+
+/* Cumulative miss report, every 100,000 blocks — doesn't clear counters */
+static void jit_cum_report(void) {
+	static uint32_t cum_report_at = 100000;
+	if (jit_blocks_attempted < cum_report_at)
+		return;
+	cum_report_at += 100000;
+	if (jit_cum_fail_total == 0)
+		return;
+	fprintf(stderr, "PPC-JIT-A64-CUM: %u fail opcodes in %u blocks (%u attempted), top blockers:\n", jit_cum_fail_total, jit_blocks_attempted - jit_blocks_complete, jit_blocks_attempted);
+	/* Copy arrays for sorted output without destroying data */
+	uint32_t tmp_opc[64]; memcpy(tmp_opc, jit_cum_fail_opc, sizeof(tmp_opc));
+	uint32_t n;
+	for (int pass = 0; pass < 15; pass++) {
+		int opc = jit_take_highest(tmp_opc, 64, &n);
+		if (opc < 0) break;
+		fprintf(stderr, "  opc=%d: %u blocks\n", opc, n);
+	}
+	uint32_t tmp_xo[1024]; memcpy(tmp_xo, jit_cum_fail_xo31, sizeof(tmp_xo));
+	fprintf(stderr, "PPC-JIT-A64-CUM: top XO31 blockers:\n");
+	for (int pass = 0; pass < 10; pass++) {
+		int xo = jit_take_highest(tmp_xo, 1024, &n);
+		if (xo < 0) break;
+		fprintf(stderr, "  XO=%d: %u blocks\n", xo, n);
+	}
+}
+
+/* Kept out of line, away from the cache-hit path in ppc_jit_aarch64_compile() */
+__attribute__((noinline)) static bool jit_compile_block(
+	uint32_t pc,
+	const uint8_t *host_base,
+	uint32_t guest_base,
+	size_t region_size,
+	ppc_jit_block *out)
+{
+#ifdef SS_JIT_BENCH_CENSUS
+	jit_bench_stats.compile_requests++;
+#endif
+	if (jit_block_from_cache(pc, out))
+		return true;
+	if (!jit_make_room())
+		return false;
+
+#ifdef SS_JIT_BENCH_CENSUS
+	jit_bench_stats.fresh_attempts++;
+#endif
+	uint32_t *code_start = jit_cache_wp;
+	uint32_t *chain_entry_start = jit_block_begin(pc);
+	ra_enabled = block_allows_register_allocation(pc, host_base, guest_base, region_size);
+
+	jit_block_build b = { pc, 0, true, false };
+	if (!jit_compile_insns(b, host_base, guest_base, (uint64_t)guest_base + region_size)) {
+#ifdef SS_JIT_BENCH_CENSUS
+		jit_bench_stats.compile_failures++;
+#endif
+		return false;
 	}
 
 	/* Periodic report */
@@ -7215,98 +7179,36 @@ __attribute__((noinline)) static bool jit_compile_block(
 
 	/* If the block ran off the end of our straight-line window without any
 	 * explicit terminator/failure epilogue, end it at the next PPC PC. */
-	if (!emitted_exit && n_compiled > 0 && jit_code_ptr > code_start) {
+	if (!b.emitted_exit && b.n_compiled > 0 && jit_code_ptr > code_start) {
 		lazy_flush_cr0();
-		emit_epilogue_with_pc(cur_pc);
-		complete = false;
+		emit_epilogue_with_pc(b.cur_pc);
+		b.complete = false;
 	}
 	emit_nan_fixups();	/* After the last exit: reached only through their B.VS */
 	emit_fp_stubs();	/* Likewise, through their conditional branches */
 
 	size_t code_bytes = (uint8_t *)jit_code_ptr - (uint8_t *)code_start;
 	jit_note_written(code_start, code_bytes);
-	{
-		/* SS_JIT_DUMP=FILE: append each block as guest pc, byte count, host
-		 * address and the code, for checking the generated code offline */
-		static FILE *dump = NULL;
-		static int dump_on = -1;
-		if (dump_on < 0) {
-			const char *e = getenv("SS_JIT_DUMP");
-			dump = e && *e ? fopen(e, "wb") : NULL;
-			dump_on = dump != NULL;
-		}
-		if (dump_on && n_compiled > 0) {
-			uint32_t hdr[2] = { pc, (uint32_t)code_bytes };
-			uint64_t at = (uint64_t)(uintptr_t)code_start;
-			fwrite(hdr, sizeof(hdr), 1, dump);
-			fwrite(&at, sizeof(at), 1, dump);
-			fwrite(code_start, 1, code_bytes, dump);
-			fflush(dump);	/* the tests leave through _exit */
-		}
-	}
+	jit_dump_block(pc, code_start, code_bytes, b.n_compiled > 0);
 	jit_cache_wp = jit_code_ptr;
 	if (jit_cache_wp > jit_cache_high)
 		jit_cache_high = jit_cache_wp;
 
 	out->code = code_start;
+	out->chain_code = chain_entry_start;
 	out->code_size = code_bytes;
 	out->ppc_start_pc = pc;
-	out->ppc_end_pc = cur_pc;
-	out->n_insns = n_compiled;
+	out->ppc_end_pc = b.cur_pc;
+	out->n_insns = b.n_compiled;
+	out->complete = b.complete;
 
-	/* Cumulative miss report — doesn't clear counters */
-	{
-		static uint32_t cum_opc[64] = {0};
-		static uint32_t cum_xo31[1024] = {0};
-		static uint32_t cum_total = 0;
-		static uint32_t cum_report_at = 100000;
-		
-		if (!complete) {
-			/* Record the opcode that caused the failure */
-			if (cur_pc >= guest_base && (uint64_t)cur_pc + 4 <= (uint64_t)guest_base + region_size) {
-				const uint8_t *fail_p = host_base + (cur_pc - guest_base);
-				uint32_t fail_op = ((uint32_t)fail_p[0] << 24) | ((uint32_t)fail_p[1] << 16) |
-				                   ((uint32_t)fail_p[2] << 8) | fail_p[3];
-				uint32_t fail_opc = fail_op >> 26;
-				cum_opc[fail_opc]++;
-				if (fail_opc == 31) cum_xo31[(fail_op >> 1) & 0x3FF]++;
-				cum_total++;
-			}
-		}
-		
-		if (jit_blocks_attempted >= cum_report_at) {
-			cum_report_at += 100000;
-			if (jit_cum_fail_total == 0)
-				goto skip_cum_report;
-			fprintf(stderr, "PPC-JIT-A64-CUM: %u fail opcodes in %u blocks (%u attempted), top blockers:\n", jit_cum_fail_total, jit_blocks_attempted - jit_blocks_complete, jit_blocks_attempted);
-			/* Copy arrays for sorted output without destroying data */
-			uint32_t tmp_opc[64]; memcpy(tmp_opc, jit_cum_fail_opc, sizeof(tmp_opc));
-			for (int pass = 0; pass < 15; pass++) {
-				uint32_t max_v = 0; int max_i = -1;
-				for (int i = 0; i < 64; i++) if (tmp_opc[i] > max_v) { max_v = tmp_opc[i]; max_i = i; }
-				if (max_i < 0 || max_v == 0) break;
-				fprintf(stderr, "  opc=%d: %u blocks\n", max_i, max_v);
-				tmp_opc[max_i] = 0;
-			}
-			uint32_t tmp_xo[1024]; memcpy(tmp_xo, jit_cum_fail_xo31, sizeof(tmp_xo));
-			fprintf(stderr, "PPC-JIT-A64-CUM: top XO31 blockers:\n");
-			for (int pass = 0; pass < 10; pass++) {
-				uint32_t max_v = 0; int max_i = -1;
-				for (int i = 0; i < 1024; i++) if (tmp_xo[i] > max_v) { max_v = tmp_xo[i]; max_i = i; }
-				if (max_i < 0 || max_v == 0) break;
-				fprintf(stderr, "  XO=%d: %u blocks\n", max_i, max_v);
-				tmp_xo[max_i] = 0;
-			}
-		}
-	skip_cum_report: ;
-	}
+	jit_cum_report();
 
-	out->complete = complete;
-	if (complete && n_compiled > 0) jit_blocks_complete++;
+	if (b.complete && b.n_compiled > 0) jit_blocks_complete++;
 #ifdef SS_JIT_BENCH_CENSUS
-	if (n_compiled > 0) {
+	if (b.n_compiled > 0) {
 		jit_bench_stats.fresh_success++;
-		if (complete) jit_bench_stats.fresh_complete++;
+		if (b.complete) jit_bench_stats.fresh_complete++;
 		else jit_bench_stats.fresh_partial++;
 	} else {
 		jit_bench_stats.compile_failures++;
@@ -7316,8 +7218,8 @@ __attribute__((noinline)) static bool jit_compile_block(
 	/* Insert into block address cache so future executions skip recompilation.
 	 * chain_entry_start is the code position immediately after the prologue;
 	 * other blocks can branch directly there to skip the callee-save overhead. */
-	if (n_compiled > 0) {
-		jit_bc_insert(pc, code_start, chain_entry_start, complete, n_compiled);
+	if (b.n_compiled > 0) {
+		jit_bc_insert(pc, code_start, chain_entry_start, b.complete, b.n_compiled);
 		static unsigned inserts = 0;
 		if (jit_check_enabled() && (++inserts & 1023) == 0)
 			jit_check_tables(0, 0);
@@ -7327,10 +7229,9 @@ __attribute__((noinline)) static bool jit_compile_block(
 		jit_compile_sites = -1;
 	}
 
-	out->chain_code = chain_entry_start;
-
-	return n_compiled > 0;
+	return b.n_compiled > 0;
 }
+
 
 uint64_t ppc_jit_aarch64_lookups, ppc_jit_aarch64_misses;
 
