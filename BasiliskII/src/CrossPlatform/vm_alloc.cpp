@@ -302,9 +302,10 @@ static int vm_error(kern_return_t ret_code)
 #endif
 
 #ifdef MEM_BULK
+#include "vm_bulk.h"
 vm_uintptr_t VMBaseDiff;
 static const int ALLOC_UNIT = 0x10000;
-static vm_uintptr_t mapAddr;
+static vm_bulk_map bulk;	// the parts of the block given out
 static void *vm_acquire_internal(size_t size, int options);
 static int vm_acquire_fixed_internal(void *addr, size_t size, int options);
 #endif
@@ -341,13 +342,15 @@ int vm_init(void)
 	// (0x5fffe000) is in that last piece, which is mapped apart from the
 	// block, as a view of the section that the first kernel page
 	// (0x68ffe000) is a view of too (main_windows.cpp, kernel_data_init)
+	const size_t bulk_size = 0x5fff0000;
 	win64_also_wanted = true;
-	VMBaseDiff = (vm_uintptr_t)vm_acquire_internal(0x5fff0000, VM_MAP_DEFAULT | VM_MAP_32BIT);
+	VMBaseDiff = (vm_uintptr_t)vm_acquire_internal(bulk_size, VM_MAP_DEFAULT | VM_MAP_32BIT);
 	win64_also_wanted = false;
 #else
-	VMBaseDiff = (vm_uintptr_t)vm_acquire_internal(0x60000000, VM_MAP_DEFAULT);
+	const size_t bulk_size = 0x60000000;
+	VMBaseDiff = (vm_uintptr_t)vm_acquire_internal(bulk_size, VM_MAP_DEFAULT);
 #endif
-	mapAddr = 0;
+	bulk.init(bulk_size, ALLOC_UNIT);
 #endif
 	return 0;
 }
@@ -532,11 +535,17 @@ static int vm_acquire_fixed_internal(void * addr, size_t size, int options)
 
 void *vm_acquire(size_t size, int options) {
 #ifdef MEM_BULK
-	//fprintf(stderr, "vm_acquire:       addr=%08lx size=%08lx\n", mapAddr, size);
-	void *addr = (void *)(mapAddr + VMBaseDiff);
-	mapAddr += (size + ALLOC_UNIT - 1) / ALLOC_UNIT * ALLOC_UNIT;
+	bool again;
+	const size_t addr_mac = bulk.acquire(size, &again);
+	if (addr_mac == vm_bulk_map::FAILED) {
+		errno = ENOMEM;
+		return VM_MAP_FAILED;
+	}
+	void *addr = (void *)(addr_mac + VMBaseDiff);
 	if (vm_protect(addr, size, VM_PAGE_DEFAULT) != 0)
 		return VM_MAP_FAILED;
+	if (again)
+		memset(addr, 0, size);
 	return addr;
 #else
 	return vm_acquire_internal(size, options);
@@ -546,11 +555,18 @@ void *vm_acquire(size_t size, int options) {
 int vm_acquire_fixed(void *addr, size_t size, int options) {
 #ifdef MEM_BULK
 	vm_uintptr_t addr_mac = (vm_uintptr_t)addr - VMBaseDiff;
-	//fprintf(stderr, "vm_acquire_fixed: addr=%08lx size=%08lx\n", addr_mac, size);
-	assert(addr_mac >= mapAddr);
-	mapAddr = addr_mac + (size + ALLOC_UNIT - 1) / ALLOC_UNIT * ALLOC_UNIT;
+	// A part given back can be had again: the frame buffer asks for its
+	// old address at every change of mode. (Until 0.3.1 this stopped the
+	// emulator there, on an assertion that addresses only go up.)
+	const int how = bulk.acquire_fixed(addr_mac, size);
+	if (how < 0) {
+		errno = ENOMEM;
+		return -1;
+	}
 	if (vm_protect(addr, size, VM_PAGE_DEFAULT) != 0)
 		return -1;
+	if (how > 0)
+		memset(addr, 0, size);
 	return 0; // success
 #else
 	return vm_acquire_fixed_internal(addr, size, options);
@@ -565,6 +581,13 @@ int vm_release(void * addr, size_t size)
 	// Safety check: don't try to release memory that was not allocated
 	if (addr == VM_MAP_FAILED)
 		return 0;
+
+#ifdef MEM_BULK
+	// A part of the block is given back to its record only: the block
+	// stays mapped
+	if ((vm_uintptr_t)addr - VMBaseDiff < bulk.limit)
+		return bulk.release((vm_uintptr_t)addr - VMBaseDiff) ? 0 : -1;
+#endif
 
 #ifdef HAVE_MACH_VM
 	if (vm_deallocate(mach_task_self(), (vm_address_t)addr, size) != KERN_SUCCESS)
