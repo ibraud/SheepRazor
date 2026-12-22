@@ -2201,7 +2201,10 @@ int main(int argc, char **argv)
 	clear(1, 0.5f, 0);
 	C(aglSwapBuffers, ctx);
 	// Half green is 127.5 of 255: a GPU that makes it 127 gives 15 of 31
-	// (0x7b), one that makes it 128 gives 16 (0x84). Both are right.
+	// (0x7b), one that makes it 128 gives 16 (0x84). Both are right. The
+	// Windows 11 host's drivers give 0x7b, 9 from the 0x84 asked for here,
+	// so the tolerance is 9; it was 8, which only the GPUs that round up
+	// (Metal, and Vulkan on the Linux hosts) passed.
 	expect("16-bit offscreen", off, 5, 5, 0xff8400, 9);
 
 	// The window shrinks: the context follows it at the next swap
