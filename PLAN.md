@@ -471,6 +471,18 @@ seamless mode and the test channel ask of the video code is declared in
 on a VM started with `SEAMLESS_DEBUG=space`: its host windows are held
 back.
 
+**sdlvideo.** `video_sdl3.cpp`'s parts that need no SDL window moved into
+units of their own under `SheepRazor/src/video/`, each with a host-only
+test in `tests/frame/`: `frame_stats` (SS_FRAME_STATS), `frame_compare`
+(when to compare, and the banded compare), `gamma_ramp` (the table made of
+the guest's ramp) and `frame_upload` (the copy into texture memory, and the
+two pixel buffers written in turn). Its long functions (`seamless_tick`,
+`init_sdl_video`, `present_sdl_video`, `VideoInit`, `handle_events` and
+five more) are now sequences of named steps. `video_host.h` declares what
+other modules call in it; they still declare those themselves. The seamless
+glue (some 2,100 lines) is still in the file, and upstream's
+`update_display_static` and `event2keycode` are as they were.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.

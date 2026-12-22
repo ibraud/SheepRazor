@@ -690,6 +690,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   goes back to `SDL_BlitSurface`; `SS_FRAME_CONVERT=check` runs both and,
   every 5 seconds, reports on standard error the pixels that differ,
   which should be 0. `tests/frame/run.sh` checks the same without a guest.
+  It also tests, with no guest, the frame compare, the gamma ramp's table
+  and the copy into texture memory (`frame_compare.h`, `gamma_ramp.h`,
+  `frame_upload.h`).
 - In window mode the frame is checked for changes 4 ms after each VBL's
   present, so a picture the guest draws just after its VBL is shown at the
   next one. `SS_FRAME_WAKE=timer` checks on the redraw thread's own 60 Hz
