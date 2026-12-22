@@ -62,9 +62,16 @@ uint32 NativeOpcode(int selector)
 	case NATIVE_NQD_BITBLT_HOOK:
 	case NATIVE_NQD_FILLRECT_HOOK:
 	case NATIVE_NQD_UNKNOWN_HOOK:
+	case NATIVE_NQD_OP_HOOK_1:
+	case NATIVE_NQD_OP_HOOK_3:
+	case NATIVE_NQD_OP_HOOK_4:
+	case NATIVE_NQD_OP_HOOK_5:
+	case NATIVE_NQD_OP_HOOK_6:
+	case NATIVE_NQD_OP_HOOK_7:
 	case NATIVE_NQD_BITBLT:
 	case NATIVE_NQD_INVRECT:
 	case NATIVE_NQD_FILLRECT:
+	case NATIVE_PK_CALL:
 	case NATIVE_ICON_DEPTH:
 		opcode = POWERPC_NATIVE_OP(0, selector);
 		break;
@@ -101,6 +108,7 @@ uint32 NativeOpcode(int selector)
 	case NATIVE_RAVE:
 	case NATIVE_OPENGL:
 	case NATIVE_GAMEPAD:
+	case NATIVE_AWACS_IRQ:
 		opcode = POWERPC_NATIVE_OP(1, selector);
 		break;
 	default:

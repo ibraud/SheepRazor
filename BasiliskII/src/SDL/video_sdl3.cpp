@@ -33,6 +33,7 @@
  *  - Ctrl-Fn doesn't generate SDL_KEYDOWN events (SDL bug?)
  *  - Mouse acceleration, there is no API in SDL yet for that
  *  - Gamma tables support is likely to be broken here
+ *    (SheepRazor: the guest's ramp is applied to its pixels, see gamma_lut)
  *  - Events processing is bound to the general emulation thread as SDL requires
  *    to PumpEvents() within the same thread as the one that called SetVideoMode().
  *    Besides, there can't seem to be a way to call SetVideoMode() from a child thread.
@@ -40,6 +41,7 @@
  *  - Factor out code
  */
 
+#include <mutex>
 #include "sysdeps.h"
 
 #include "my_sdl.h"
@@ -71,6 +73,7 @@
 #include "video.h"
 #include "video_defs.h"
 #include "video_blit.h"
+#include "frame_convert.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
 #ifdef SHEEPSHAVER
@@ -85,6 +88,15 @@
 
 void make_window_transparent(SDL_Window *window);
 void set_mouse_ignore(SDL_Window *window, int flag);
+
+// SDL 3.2's headers do not define SDL_RESTRICT (Debian 13 has 3.2.10)
+#ifndef SDL_RESTRICT
+#if defined(__GNUC__) || defined(__clang__)
+#define SDL_RESTRICT __restrict__
+#else
+#define SDL_RESTRICT
+#endif
+#endif
 
 #ifdef SHEEPSHAVER
 #include "seamless.h"			// SheepRazor: window mode's guest hook too (VideoVBL)
@@ -214,10 +226,14 @@ static SDL_Rect seamless_confined_rect = { 0, 0, 0, 0 };
 static volatile bool seamless_present_pending = false;	// The redraw thread asks the emulation thread to present
 static bool seamless_present_only = false;	// A present between two ticks is under way
 static bool seamless_f2_hotkey = false;		// F2 went down as a hotkey; swallow its release
-static bool seamless_right_ctrl = false;	// A right button press is being passed on as Control-click
-static std::vector<int> seamless_right_queue;	// Its steps, one per tick: 1 Control down, 2 button down, 3 button up, 4 Control up, 0 wait
 #endif
 static bool f5_hotkey = false;				// F5 went down as the mouse grab hotkey; swallow its release
+// SheepRazor: a host right-click is passed on as Control-click (prefs
+// "rightclick"), in window mode and seamless mode alike, so these are not
+// under ENABLE_SEAMLESS. See VideoRightButton.
+static std::mutex right_click_lock;			// The queue is filled from the event loop and the test channel, and run at each VBL
+static bool right_ctrl_held = false;		// A right button press is being passed on as Control-click
+static std::vector<int> right_click_queue;	// Its steps, one per VBL: 1 Control down, 2 button down, 3 button up, 4 Control up, 0 wait
 
 // Supported video modes
 using std::vector;
@@ -298,6 +314,12 @@ struct QuietCompare {							// One per frame compared, used by one thread
 		if (changed)
 			since = GetTicks_usec();
 	}
+
+	// Are compares few now (after due())?
+	bool slow(void) const
+	{
+		return last - since >= QUIET_AFTER_USEC;
+	}
 };
 
 // SheepRazor: SS_FRAME_STATS=1 prints to standard error, every 5 seconds,
@@ -310,6 +332,7 @@ enum {
 	GL_READ, FRAME_WRITE,				// Emulation thread: OpenGL's read-back, writes into the guest frame
 	UP_LOCK, UP_COPY, UP_UNLOCK,		// Emulation thread: the parts of UPLOAD
 	PUMP, RANKS,						// Emulation thread: SDL_PumpEvents, the host window order (seamless)
+	HOST_FRAME, HOST_WIN,				// Emulation thread, seamless: the host windows' pixels; of that, each window drawn
 	N
 };
 static const char *const names[N] = {
@@ -317,7 +340,8 @@ static const char *const names[N] = {
 	"refresh", "events", "compare",
 	"glread", "framewrite",
 	"uplock", "upcopy", "upunlock",
-	"pump", "ranks"
+	"pump", "ranks",
+	"hostframe", "hostwin"
 };
 static std::atomic<int> on(-1);					// Read from several threads; -1 until SS_FRAME_STATS is read
 static std::atomic<uint64> count[N], ns[N];
@@ -330,6 +354,8 @@ static std::atomic<bool> pending_torn;
 static std::atomic<uint32> compared_writes;		// Writes finished before the last changed compare
 static std::atomic<uint64> first_write_end;		// End of the first write since the last compare, 0 if none
 static std::atomic<uint64> write_lat_n, write_lat_ns, write_lat_max;	// From a write's end to the end of the compare after it
+static std::atomic<uint64> compare_range;			// Bytes of the frame the compares looked at (each against the copy)
+static std::atomic<uint64> host_win_bytes;			// Seamless: bytes given to the host windows' textures
 
 static inline bool enabled(void)
 {
@@ -491,11 +517,15 @@ static void report(void)
 		snprintf(buf, sizeof(buf), " | upload-faults %.1f/upload", (double)uf / uploads);
 		line += buf;
 	}
+	snprintf(buf, sizeof(buf), " | compared %.0fMB/s host-windows %.1fMB/s",
+		compare_range.exchange(0) / 1e6 / s, host_win_bytes.exchange(0) / 1e6 / s);
+	const std::string compared_part = buf;
 	const uint64 ln = write_lat_n.exchange(0), lns = write_lat_ns.exchange(0), lmax = write_lat_max.exchange(0);
 	if (ln) {
 		snprintf(buf, sizeof(buf), " | write-to-compare %.1f/s mean %.1fms max %.1fms", ln / s, lns / 1e6 / ln, lmax / 1e6);
 		line += buf;
 	}
+	line += compared_part;
 	fprintf(stderr, "%s\n", line.c_str());
 }
 }
@@ -517,6 +547,12 @@ uint64 VideoStatsNow(void) { return frame_stats::now(); }
 void VideoStatsGLRead(uint64 since) { frame_stats::add(frame_stats::GL_READ, since); }
 void VideoStatsPump(uint64 since) { frame_stats::add(frame_stats::PUMP, since); }
 void VideoStatsRanks(uint64 since) { frame_stats::add(frame_stats::RANKS, since); }
+void VideoStatsHostWin(uint64 since, uint64 bytes)
+{
+	frame_stats::add(frame_stats::HOST_WIN, since);
+	if (since)
+		frame_stats::host_win_bytes.fetch_add(bytes, std::memory_order_relaxed);
+}
 int VideoHostInputCount(void) { return SDL_GetAtomicInt(&host_input_count); }
 
 static int16 mouse_wheel_mode;
@@ -614,6 +650,16 @@ static bool kept_whole[2];							// Not written yet: write all of it
 static int kept_next;								// The one to write next
 static SDL_Rect kept_last;							// What the last present wrote
 static bool kept_check;								// SS_FRAME_TEXTURE=check
+// In window mode with Metal, where the frame's memory can back a texture,
+// neither is used: the frame is drawn from where the guest draws it, with
+// no copy (frame_direct_create_osx()). SS_FRAME_TEXTURE=buffers goes back
+// to the pixel buffers.
+static void *direct_frame;							// From frame_direct_create_osx(), or NULL
+static void *direct_pixels;							// The memory it is laid over
+static bool direct_texture_old;						// sdl_texture has missed frames that were drawn from the frame's memory
+static void *host_pages;							// host_surface's pixels where we allocate them (whole pages), or NULL
+static size_t host_pages_size;
+static bool direct_check;							// SS_FRAME_TEXTURE=directcheck
 #endif
 static int screen_depth;							// Depth of current screen
 #ifdef SHEEPSHAVER
@@ -1170,6 +1216,73 @@ static void add_seamless_standard_modes(int type, int dw, int dh, int max_depth)
 }
 #endif
 
+#if defined(ENABLE_SEAMLESS) && defined(SHEEPSHAVER)
+// Window sizes (prefs item "windowsizes"): in window mode, besides the
+// window's own size and the smaller standard ones, the standard sizes that
+// fit on the host display and the display's own size, for the guest to
+// switch to. The window takes the size the guest switches to. Not on
+// Windows, as for seamless mode.
+static bool window_sizes_on(void)
+{
+#ifdef SDL_PLATFORM_WINDOWS
+	return false;
+#else
+	return PrefsFindBool("windowsizes");
+#endif
+}
+
+static bool window_sizes_offered = false;	// The standard sizes are in the list (window mode)
+static std::vector<uint32> window_size_ids;	// Their IDs: held back from the Display Manager's start-up pick
+
+static void add_window_standard_modes(int max_depth)
+{
+	if (!window_sizes_on())
+		return;
+	window_size_ids.clear();
+	const int dw = sdl_display_width(), dh = sdl_display_height();
+	int ws[9], hs[9];
+	int n = seamless::StandardModes(dw, dh, ws, hs, 8);
+	ws[n] = dw;				// The display's own size, last
+	hs[n] = dh;
+	n++;
+	for (int k = 0; k < n; k++) {
+		const bool own = ws[k] == dw && hs[k] == dh;
+		bool listed = false;	// The size is already offered (the window's own size, at the display's size)
+		for (size_t i = 0; i < VideoModes.size(); i++)
+			listed |= VideoModes[i].viXsize == ws[k] && VideoModes[i].viYsize == hs[k];
+		if (listed)
+			continue;
+		uint32 id = find_apple_resolution(ws[k], hs[k]);
+		bool taken = false;
+		for (size_t i = 0; i < VideoModes.size(); i++)
+			taken |= VideoModes[i].viAppleID == id;
+		if (id == APPLE_CUSTOM) {
+			// 1152x870 has an ID of its own only in seamless mode: in
+			// window mode it is not offered. The display's own size takes
+			// the custom ID if no mode has it, else the second one
+			if (!own)
+				continue;
+			if (taken) {
+				id = APPLE_CUSTOM2;
+				taken = false;
+				for (size_t i = 0; i < VideoModes.size(); i++)
+					taken |= VideoModes[i].viAppleID == id;
+			}
+		}
+		if (taken)			// An ID stands for one size only
+			continue;
+		const size_t before = VideoModes.size();
+		for (int d = VIDEO_DEPTH_1BIT; d <= max_depth; d++)
+			add_mode(DISPLAY_WINDOW, ws[k], hs[k], id, TrivialBytesPerRow(ws[k], (video_depth)d), d);
+		// add_mode() takes the ID from the size: the second custom ID is set here
+		for (size_t i = before; i < VideoModes.size(); i++)
+			VideoModes[i].viAppleID = id;
+		window_size_ids.push_back(id);
+	}
+	window_sizes_offered = true;
+}
+#endif
+
 // Set Mac frame layout and base address (uses the_buffer/MacFrameBaseMac)
 static void set_mac_frame_buffer(SDL_monitor_desc &monitor, int depth, bool native_byte_order)
 {
@@ -1326,6 +1439,39 @@ static void kept_textures_destroy(void)
 			frame_buffer_release_osx(kept_buffer[i]);
 		kept_buffer[i] = NULL;
 	}
+	frame_direct_release_osx(direct_frame);
+	direct_frame = NULL;
+}
+
+// The texture over the frame's own memory, if this mode can have one; why
+// not otherwise
+static bool direct_frame_create(int width, int height, std::string &why)
+{
+	if (!host_surface || host_surface->w != width || host_surface->h != height || host_surface->pitch < width * 4)
+		why = "no frame of 32-bit pixels";
+#ifdef ENABLE_SEAMLESS
+	else if (seamless_mode)
+		why = "seamless mode's mask";
+#endif
+#ifdef VIDEO_CHROMAKEY
+	else if (display_type == DISPLAY_CHROMAKEY)
+		why = "the chroma key";
+#endif
+	else if (host_surface == guest_surface ? host_surface->pixels != the_buffer :
+		host_surface->pixels != host_pages || host_surface->format != SDL_PIXELFORMAT_ARGB8888)
+		why = "the frame's memory is not ours";
+	else {
+		// Millions: the guest's own frame, in its byte order. Other depths:
+		// the 32-bit surface the frame is converted into, in the host's
+		char reason[200] = "";
+		direct_frame = frame_direct_create_osx(SDL_GetRenderMetalLayer(sdl_renderer), host_surface->pixels,
+			(size_t)host_surface->pitch * height, width, height, host_surface->pitch, host_surface == guest_surface,
+			PrefsFindBool("scale_nearest"), reason, sizeof(reason));
+		direct_pixels = direct_frame ? host_surface->pixels : NULL;
+		direct_texture_old = true;
+		why = reason;
+	}
+	return direct_frame != NULL;
 }
 
 // Make the two textures, or none, and say which way frames are uploaded
@@ -1334,10 +1480,21 @@ static void kept_textures_create(int width, int height)
 	std::string why;
 	const char *e = getenv("SS_FRAME_TEXTURE");
 	kept_check = e && strcmp(e, "check") == 0;
+	direct_check = e && strcmp(e, "directcheck") == 0;
 	if (e && strcmp(e, "lock") == 0)
 		why = "SS_FRAME_TEXTURE=lock";
 	else if (strcmp(SDL_GetRendererName(sdl_renderer), "metal") != 0)
 		why = "not the Metal renderer";
+	else if (!e || !*e || direct_check) {
+		std::string no;
+		if (direct_frame_create(width, height, no)) {
+			kept_next = 0;
+			kept_last = SDL_Rect{0, 0, 0, 0};
+			printf("Frame upload: none, the frame's own memory is the texture%s\n", direct_check ? ", checked" : "");
+			return;
+		}
+		printf("Frame upload: no texture over the frame's own memory (%s)\n", no.c_str());
+	}
 	for (int i = 0; i < 2 && why.empty(); i++) {
 		kept_buffer[i] = frame_buffer_create_osx(width, height);
 		if (!kept_buffer[i]) {
@@ -1388,6 +1545,11 @@ static void delete_sdl_video_surfaces()
 		SDL_DestroySurface(host_surface);
 		host_surface = NULL;
 	}
+#ifdef SDL_PLATFORM_MACOS
+	if (host_pages)
+		munmap(host_pages, host_pages_size);
+	host_pages = NULL;
+#endif
 	
 	if (guest_surface) {
 		SDL_DestroySurface(guest_surface);
@@ -1440,6 +1602,101 @@ static void video_setup_failed(const char *what)
 	if (!PrefsFindBool("nogui"))
 		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SheepRazor cannot open its window", msg, NULL);
 #endif
+}
+
+// SheepRazor: 256 colours and Thousands on their way to the 32-bit surface
+// the texture is filled from. convert_rect() does what SDL_BlitSurface did
+// here, with frame_convert.h's rows, which give the same pixels (tests/frame)
+// in a fifth of the time for Thousands and about half for 256 colours.
+// SS_FRAME_CONVERT=sdl keeps SDL_BlitSurface; SS_FRAME_CONVERT=check runs both
+// and reports on standard error, every 5 seconds, the pixels that differ.
+// The colour table is read when the first rectangle after a change of
+// palette is converted, which is when SDL_BlitSurface builds its own.
+static uint32 convert_lut[256];					// Host word of each index
+static bool convert_lut_valid = false;			// The surface has been given a palette
+static bool convert_lut_stale = false;			// The palette has changed since convert_lut was filled
+
+static int convert_mode(void)					// 0 SDL_BlitSurface; 1 frame_convert.h; 2 both, compared
+{
+	static int mode = -1;
+	if (mode < 0) {
+		const char *e = getenv("SS_FRAME_CONVERT");
+		mode = e && strcmp(e, "sdl") == 0 ? 0 : e && strcmp(e, "check") == 0 ? 2 : 1;
+	}
+	return mode;
+}
+
+// Convert rectangle r of guest_surface into host_surface. False: not a
+// case handled here, and nothing was written. Called with the palette lock
+// held, on the thread that presents.
+static bool convert_rect(const SDL_Rect &r)
+{
+	if (!convert_mode() || !guest_surface || !host_surface || host_surface->format != SDL_PIXELFORMAT_ARGB8888
+	 || guest_surface->w != host_surface->w || guest_surface->h != host_surface->h)
+		return false;
+	SDL_Rect c;
+	const SDL_Rect all = { 0, 0, guest_surface->w, guest_surface->h };
+	if (!SDL_GetRectIntersection(&r, &all, &c))
+		return true;							// Nothing of it is on the surface
+	const uint8 *src = (const uint8 *)guest_surface->pixels + (size_t)c.y * guest_surface->pitch;
+	uint32 *dst = (uint32 *)((uint8 *)host_surface->pixels + (size_t)c.y * host_surface->pitch) + c.x;
+	if (guest_surface->format == SDL_PIXELFORMAT_INDEX8) {
+		if (!convert_lut_valid || !sdl_palette)
+			return false;
+		if (convert_lut_stale) {
+			convert_lut_stale = false;
+			for (int i = 0; i < 256; i++) {
+				const SDL_Color &k = sdl_palette->colors[i];
+				convert_lut[i] = (uint32)k.a << 24 | k.r << 16 | k.g << 8 | k.b;
+			}
+		}
+		for (int y = 0; y < c.h; y++) {
+			frame_convert::index8_row(dst, src + c.x, convert_lut, c.w);
+			src += guest_surface->pitch;
+			dst += host_surface->pitch >> 2;
+		}
+	} else if (guest_surface->format == SDL_PIXELFORMAT_RGB565) {
+		for (int y = 0; y < c.h; y++) {
+			frame_convert::rgb565_row(dst, (const uint16 *)src + c.x, c.w);
+			src += guest_surface->pitch;
+			dst += host_surface->pitch >> 2;
+		}
+	} else
+		return false;
+	if (convert_mode() == 2) {
+		// The same rectangle through SDL_BlitSurface. In Thousands the
+		// redraw thread writes guest_surface meanwhile: pixels it changed
+		// between the two conversions count as different here.
+		static SDL_Surface *want = NULL;
+		static uint64 rects, pixels, differ, last_report;
+		if (want && (want->w != host_surface->w || want->h != host_surface->h)) {
+			SDL_DestroySurface(want);
+			want = NULL;
+		}
+		if (!want)
+			want = SDL_CreateSurface(host_surface->w, host_surface->h, SDL_PIXELFORMAT_ARGB8888);
+		SDL_Rect from = c, to = c;
+		if (want && SDL_BlitSurface(guest_surface, &from, want, &to)) {
+			rects++;
+			pixels += (uint64)c.w * c.h;
+			for (int y = c.y; y < c.y + c.h; y++) {
+				const uint32 *a = (const uint32 *)((const uint8 *)host_surface->pixels + (size_t)y * host_surface->pitch) + c.x;
+				const uint32 *b = (const uint32 *)((const uint8 *)want->pixels + (size_t)y * want->pitch) + c.x;
+				if (memcmp(a, b, (size_t)c.w * 4) != 0)
+					for (int x = 0; x < c.w; x++)
+						differ += a[x] != b[x];
+			}
+		}
+		const uint64 t = SDL_GetTicks();
+		if (t - last_report >= 5000) {
+			fprintf(stderr, "convert-check at %.0fs: %llu rectangles, %llu pixels, %llu differ from SDL_BlitSurface (%s)\n", t / 1e3,
+				(unsigned long long)rects, (unsigned long long)pixels, (unsigned long long)differ,
+				guest_surface->format == SDL_PIXELFORMAT_INDEX8 ? "256 colours or fewer" : "Thousands");
+			rects = pixels = differ = 0;
+			last_report = t;
+		}
+	}
+	return true;
 }
 
 static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flags, int pitch)
@@ -1636,6 +1893,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 
 	SDL_assert(guest_surface == NULL);
 	SDL_assert(host_surface == NULL);
+	convert_lut_valid = false;					// A new surface has no palette until update_palette()
     switch (depth) {
 		case VIDEO_DEPTH_1BIT:
 		case VIDEO_DEPTH_2BIT:
@@ -1672,6 +1930,19 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
     if (!host_surface) {
 		SDL_PropertiesID props = SDL_GetTextureProperties(sdl_texture);
 		SDL_PixelFormat texture_format = (SDL_PixelFormat)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_FORMAT_NUMBER, 0);
+#ifdef SDL_PLATFORM_MACOS
+		// In whole pages of our own, so that a texture can be laid over it
+		// (direct_frame_create())
+		if (texture_format == SDL_PIXELFORMAT_ARGB8888) {
+			host_pages_size = ((size_t)width * 4 * height + 16383) & ~(size_t)16383;
+			host_pages = mmap(NULL, host_pages_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+			if (host_pages == MAP_FAILED)
+				host_pages = NULL;
+			else
+				host_surface = SDL_CreateSurfaceFrom(width, height, texture_format, host_pages, width * 4);
+		}
+		if (!host_surface)
+#endif
         host_surface = SDL_CreateSurface(width, height, texture_format);
         if (!host_surface) {
         	printf("ERROR: Unable to create host SDL_surface: %s\n", SDL_GetError());
@@ -1717,6 +1988,74 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
     return guest_surface;
 }
 
+// SheepRazor: the guest's gamma ramp. SDL 3 cannot set the host display's,
+// and that would change every other program's picture too. The ramp is
+// applied here to the guest's pixels on their way to the host instead: to
+// the frame as it goes into texture memory (upload_rect_gamma), into the
+// seamless host windows and the canvas, and to the host cursor's image.
+// Thousands and Millions only: at 256 colours and below the video driver
+// has put the colours through the ramp already (SetEntries).
+//
+// Mac OS sets a ramp of its own when it starts: the correction for the
+// monitor it takes itself to have (9.0.4: 0, 98, 158, 209, 255 at 0, 64,
+// 128, 192, 255, which makes a tube of gamma 2.5 show 1.8). The host's
+// display has its own correction, and the frame has always been shown
+// without the guest's. So the first ramp set that is not the identity and
+// runs from 0 to 255 without falling is taken as the Mac's own (the base),
+// and pixels go through what a later ramp changes from it: a pixel is
+// shown as the value that gives, through the base, what it gives through
+// the ramp now. A fade to black is black, half a fade is as dark as on the
+// Mac, and a ramp chosen in Monitors shows until the emulator quits.
+// While the ramp is the base, or the identity before there is a base,
+// nothing is done and nothing costs anything. Prefs item "gamma" (on by
+// default); false shows the frame as the guest wrote it, as before.
+// Written and read on the emulation thread, which presents.
+static uint8 gamma_lut[3][256];				// Red, green, blue
+static bool gamma_lut_set = false;			// A ramp is set that changes pixels
+static uint8 gamma_base[3][256];
+static bool gamma_base_taken = false;
+
+// Test channel ("gamma test R G B"): the ramp scaled to these percentages,
+// taken up at the next VBL
+static std::atomic<int> gamma_test[3] = { {100}, {100}, {100} };
+static std::atomic<bool> gamma_test_new(false);
+
+static inline bool gamma_lut_on(void)
+{
+	return gamma_lut_set && guest_surface && SDL_BITSPERPIXEL(guest_surface->format) > 8;
+}
+
+// upload_rect() through the ramp
+static void upload_rect_gamma(const SDL_Rect &r, uint8 *dst, int dstPitch, const uint8 *mask, int mask_stride)
+{
+	const bool swap = host_surface == guest_surface;
+	const uint8 *lr = gamma_lut[0], *lg = gamma_lut[1], *lb = gamma_lut[2];
+	bool blank = false;
+#ifdef ENABLE_SEAMLESS
+	if (!seamless_mode)
+		mask = NULL;
+	else if (!mask)
+		blank = true;						// No mask: nothing of the guest shows
+#else
+	mask = NULL;
+#endif
+	for (int y = 0; y < r.h; y++) {
+		const uint32_t *SDL_RESTRICT s = (const uint32_t *)((const uint8 *)host_surface->pixels +
+			(size_t)(r.y + y) * host_surface->pitch) + r.x;
+		uint32_t *SDL_RESTRICT d = (uint32_t *)(dst + (size_t)y * dstPitch);
+		if (blank) {
+			memset(d, 0, (size_t)r.w * 4);
+			continue;
+		}
+		const uint8 *m = mask ? mask + (size_t)(r.y + y) * mask_stride + r.x : NULL;
+		for (int x = 0; x < r.w; x++) {
+			const uint32_t v = swap ? __builtin_bswap32(s[x]) : s[x];
+			const uint32_t g = 0xff000000 | ((uint32_t)lr[(v >> 16) & 0xff] << 16) | ((uint32_t)lg[(v >> 8) & 0xff] << 8) | lb[v & 0xff];
+			d[x] = m ? g & (uint32_t)-(int32_t)(m[x] != 0) : g;
+		}
+	}
+}
+
 // Copy one rectangle of the frame into texture memory, dst being where its
 // top left pixel goes. In seamless mode, pixels outside guest windows become
 // fully transparent; mask is the seamless mask at this display's top left.
@@ -1726,6 +2065,13 @@ static void upload_rect(const SDL_Rect &r, uint8 *dst, int dstPitch, const uint8
 		r.y * host_surface->pitch +
 		r.x * SDL_GetPixelFormatDetails(host_surface->format)->bytes_per_pixel);
 	uint32_t *dstPixels = (uint32_t *)dst;
+#ifdef VIDEO_CHROMAKEY
+	if (display_type != DISPLAY_CHROMAKEY)
+#endif
+	if (gamma_lut_on()) {
+		upload_rect_gamma(r, dst, dstPitch, mask, mask_stride);
+		return;
+	}
 #ifdef ENABLE_SEAMLESS
 	if (seamless_mode && mask) {
 		// The copy and the mask in one pass with no branch in it, which
@@ -1762,8 +2108,7 @@ static void upload_rect(const SDL_Rect &r, uint8 *dst, int dstPitch, const uint8
 #endif
 		if (host_surface == guest_surface)
 			for (int y = 0; y < r.h; y++) {
-				for (int x = 0; x < r.w; x++)
-					dstPixels[x] = __builtin_bswap32(srcPixels[x]);
+				frame_convert::swap32_row(dstPixels, srcPixels, r.w);	// Vector code, which the loop written here was not
 				srcPixels += host_surface->pitch >> 2;
 				dstPixels += dstPitch >> 2;
 			}
@@ -1881,8 +2226,22 @@ static void kept_check_readback(void)
 				n += ((a[x] ^ b[x]) & 0xffffff) != 0;
 		}
 		const bool torn = (seq0 & 1) || frame_write_seq.load() != seq0;
-		fprintf(stderr, "frame-readback at %.0fs: %dx%d, %llu pixels differ%s\n", t / 1e3, w, h,
-			(unsigned long long)n, torn ? " (a picture was written meanwhile)" : "");
+		// What was drawn: the mean and the greatest of each channel
+		uint64 sum[3] = { 0, 0, 0 };
+		uint32_t top[3] = { 0, 0, 0 };
+		for (int y = 0; y < h; y++) {
+			const uint32_t *a = (const uint32_t *)((const uint8 *)g->pixels + (size_t)y * g->pitch);
+			for (int x = 0; x < w; x++)
+				for (int c = 0; c < 3; c++) {
+					const uint32_t v = (a[x] >> (16 - 8 * c)) & 0xff;
+					sum[c] += v;
+					if (v > top[c]) top[c] = v;
+				}
+		}
+		const double px = (double)w * h;
+		fprintf(stderr, "frame-readback at %.0fs: %dx%d, %llu pixels differ%s; drawn: mean %.1f %.1f %.1f, greatest %u %u %u%s\n",
+			t / 1e3, w, h, (unsigned long long)n, torn ? " (a picture was written meanwhile)" : "",
+			sum[0] / px, sum[1] / px, sum[2] / px, top[0], top[1], top[2], gamma_lut_on() ? " (through the gamma ramp)" : "");
 	}
 	if (g && g != got)
 		SDL_DestroySurface(g);
@@ -1973,7 +2332,8 @@ static int present_sdl_video()
 	{
 		SDL_Rect destRect = sdl_update_video_rect;
 		frame_stats::Timer stats_convert(frame_stats::CONVERT);
-		int result = SDL_BlitSurface(guest_surface, &sdl_update_video_rect, host_surface, &destRect);
+		const bool result = convert_rect(sdl_update_video_rect) ||
+			SDL_BlitSurface(guest_surface, &sdl_update_video_rect, host_surface, &destRect);
 		if (!result) {
 			SDL_UnlockMutex(sdl_update_video_mutex);
 			UNLOCK_PALETTE;
@@ -1986,7 +2346,7 @@ static int present_sdl_video()
 #endif
 	
 	// Update the host OS' texture
-	const SDL_Rect rect = sdl_update_video_rect;
+	SDL_Rect rect = sdl_update_video_rect;
 	const uint8 *mask = NULL;		// Seamless mode: the mask at this display's top left, or none
 	int mask_stride = 0;
 #ifdef ENABLE_SEAMLESS
@@ -2005,7 +2365,21 @@ static int present_sdl_video()
 	const uint64 stats_faults = frame_stats::faults();
 	stats_t = frame_stats::now();
 #ifdef SDL_PLATFORM_MACOS
-	if (kept_texture[0]) {
+	// The guest's gamma ramp is applied to the pixels as they are copied
+	// (upload_rect()), so a frame shown through one is not drawn from its
+	// own memory: it goes by sdl_texture, all of it the first time
+	const bool direct = direct_frame && !mask && host_surface->pixels == direct_pixels && !gamma_lut_on();
+	if (direct) {
+		bytes = 0;					// Nothing to upload: the GPU reads the frame itself
+		direct_texture_old = true;
+	} else if (direct_frame && direct_texture_old) {
+		direct_texture_old = false;
+		rect = SDL_Rect{0, 0, host_surface->w, host_surface->h};
+		bytes = (uint64)rect.w * rect.h * 4;
+	}
+	if (direct) {
+		// Drawn below
+	} else if (kept_texture[0]) {
 		const int i = kept_next;
 		int pitch;
 		uint8 *base = (uint8 *)frame_buffer_lock_osx(kept_buffer[i], &pitch);
@@ -2153,6 +2527,19 @@ static int present_sdl_video()
 		SDL_RenderFillRect(sdl_renderer, &band);
 	} else
 #endif
+#ifdef SDL_PLATFORM_MACOS
+	if (direct) {
+		// Our own draw, after what SDL has queued (the clear), into the
+		// rectangle SDL_RenderTexture() would fill. No drawable (a hidden
+		// window): nothing is drawn, as with SDL.
+		SDL_FRect to;
+		int out_w = 0, out_h = 0;
+		SDL_FlushRenderer(sdl_renderer);
+		if (!SDL_GetRenderLogicalPresentationRect(sdl_renderer, &to) || !SDL_GetCurrentRenderOutputSize(sdl_renderer, &out_w, &out_h))
+			return -1;
+		frame_direct_draw_osx(direct_frame, SDL_GetRenderMetalCommandEncoder(sdl_renderer), to.x, to.y, to.w, to.h, out_w, out_h);
+	} else
+#endif
     if (!SDL_RenderTexture(sdl_renderer, texture, NULL, NULL)) {
 		return -1;
 	}
@@ -2162,7 +2549,7 @@ static int present_sdl_video()
 #endif
 	frame_stats::add(frame_stats::RENDER, stats_t);
 #ifdef SDL_PLATFORM_MACOS
-	if (kept_check && texture != sdl_texture)
+	if ((kept_check && texture != sdl_texture) || (direct_check && direct_frame))
 		kept_check_readback();
 #endif
 
@@ -2216,6 +2603,11 @@ static video_cursor cursor_built;			// What sdl_cursor shows
 static float cursor_built_scale = 0, cursor_built_density = 0;
 static int cursor_host_shown = -1;
 static bool cursor_arrow_set = false;		// The host's arrow is the cursor set
+// The gamma ramp for the cursor's colours, as a video card put its hardware
+// cursor through it at any depth (under cursor_mutex; see gamma_lut)
+static uint8 cursor_lut[3][256];
+static bool cursor_lut_set = false;
+static uint32 cursor_lut_gen = 0, cursor_built_lut_gen = 0;
 
 // Window points per guest pixel
 static float cursor_scale(void)
@@ -2241,7 +2633,7 @@ static bool same_cursor(const video_cursor &a, const video_cursor &b)
 }
 
 // The cursor at scale, each guest pixel a block of host pixels
-static SDL_Surface *cursor_surface(const video_cursor &c, float scale)
+static SDL_Surface *cursor_surface(const video_cursor &c, float scale, const uint8 (*lut)[256])
 {
 	const int w = std::max(1, (int)lroundf(c.width * scale)), h = std::max(1, (int)lroundf(c.height * scale));
 	SDL_Surface *s = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
@@ -2250,8 +2642,12 @@ static SDL_Surface *cursor_surface(const video_cursor &c, float scale)
 	for (int y = 0; y < h; y++) {
 		Uint32 *row = (Uint32 *)((Uint8 *)s->pixels + y * s->pitch);
 		const int sy = std::min(c.height - 1, (int)(y / scale));
-		for (int x = 0; x < w; x++)
-			row[x] = c.argb[sy * c.width + std::min(c.width - 1, (int)(x / scale))];
+		for (int x = 0; x < w; x++) {
+			Uint32 v = c.argb[sy * c.width + std::min(c.width - 1, (int)(x / scale))];
+			if (lut)
+				v = (v & 0xff000000) | ((Uint32)lut[0][(v >> 16) & 0xff] << 16) | ((Uint32)lut[1][(v >> 8) & 0xff] << 8) | lut[2][v & 0xff];
+			row[x] = v;
+		}
 	}
 	return s;
 }
@@ -2277,8 +2673,13 @@ static bool is_cursor_in_mac_screen();
 static void SDLCALL apply_host_cursor(void *)
 {
 	static video_cursor want;		// Large; not on the stack
+	static uint8 lut[3][256];
 	SDL_LockMutex(cursor_mutex);
 	want = cursor_want;
+	const uint32 lut_gen = cursor_lut_gen;
+	const bool lut_set = cursor_lut_set;
+	if (lut_set)
+		memcpy(lut, cursor_lut, sizeof(lut));
 	const bool visible = cursor_want_visible;
 	const bool arrow = cursor_want_arrow;
 	cursor_apply_queued = false;
@@ -2290,11 +2691,12 @@ static void SDLCALL apply_host_cursor(void *)
 	bool new_image = false;
 	if (want.width > 0) {
 		const float scale = cursor_scale(), density = SDL_GetWindowPixelDensity(sdl_window);
-		if (!sdl_cursor || scale != cursor_built_scale || density != cursor_built_density || !same_cursor(want, cursor_built)) {
+		if (!sdl_cursor || scale != cursor_built_scale || density != cursor_built_density || !same_cursor(want, cursor_built)
+			|| lut_gen != cursor_built_lut_gen) {
 			// At the window's scale, and at its pixel density for sharp
 			// edges on a high-density display
-			SDL_Surface *s = cursor_surface(want, scale);
-			SDL_Surface *alt = density > 1 ? cursor_surface(want, scale * density) : NULL;
+			SDL_Surface *s = cursor_surface(want, scale, lut_set ? lut : NULL);
+			SDL_Surface *alt = density > 1 ? cursor_surface(want, scale * density, lut_set ? lut : NULL) : NULL;
 			if (s && alt)
 				SDL_AddSurfaceAlternateImage(s, alt);
 			SDL_Cursor *c = s ? SDL_CreateColorCursor(s, (int)(want.hot_x * scale), (int)(want.hot_y * scale)) : NULL;
@@ -2307,11 +2709,19 @@ static void SDLCALL apply_host_cursor(void *)
 				cursor_built = want;
 				cursor_built_scale = scale;
 				cursor_built_density = density;
+				cursor_built_lut_gen = lut_gen;
 				new_image = true;
 				CursorLog(" #%u on the host: %d x %d at scale %g (density %g), hot spot %d,%d", want.serial,
 					s->w, s->h, scale, density, (int)(want.hot_x * scale), (int)(want.hot_y * scale));
-				dump_cursor_surface(s, want.serial, "1x");
-				dump_cursor_surface(alt, want.serial, "hd");
+				if (lut_set)
+					CursorLog(" #%u: its colours through the gamma ramp", want.serial);
+				char kind[2][32] = { "1x", "hd" };
+				if (lut_set) {					// Through a gamma ramp: each one its own file
+					snprintf(kind[0], sizeof(kind[0]), "1x-ramp%u", lut_gen);
+					snprintf(kind[1], sizeof(kind[1]), "hd-ramp%u", lut_gen);
+				}
+				dump_cursor_surface(s, want.serial, kind[0]);
+				dump_cursor_surface(alt, want.serial, kind[1]);
 			} else {
 				// The guest expects the host to draw this one: say so loudly
 				fprintf(stderr, "Cursor: could not make a host cursor: %s\n", SDL_GetError());
@@ -2553,6 +2963,10 @@ void driver_base::update_palette(void)
 
 	if ((int)VIDEO_MODE_DEPTH <= VIDEO_DEPTH_8BIT) {
 		SDL_SetSurfacePalette(s, sdl_palette);
+		if (s == guest_surface && sdl_palette) {	// convert_rect() reads the colours at its next rectangle
+			convert_lut_valid = true;
+			convert_lut_stale = true;
+		}
 		SDL_LockMutex(sdl_update_video_mutex);
 		sdl_update_video_rect.x = 0;
 		sdl_update_video_rect.y = 0;
@@ -2908,6 +3322,9 @@ bool VideoInit(bool classic)
 
 	// Read prefs
 	frame_skip = PrefsFindInt32("frameskip");
+#ifdef SHEEPSHAVER
+	video_gamma_shown = PrefsFindBool("gamma");
+#endif
 	mouse_wheel_mode = PrefsFindInt32("mousewheelmode");
 	mouse_wheel_lines = PrefsFindInt32("mousewheellines");
 	mouse_wheel_reverse = mouse_wheel_lines < 0;
@@ -3059,6 +3476,9 @@ bool VideoInit(bool classic)
 				for (int d = VIDEO_DEPTH_1BIT; d <= default_depth; d++)
 					add_mode(display_type, w, h, video_modes[i].resolution_id, TrivialBytesPerRow(w, (video_depth)d), d);
 			}
+#if defined(ENABLE_SEAMLESS) && defined(SHEEPSHAVER)
+			add_window_standard_modes(default_depth);	// Prefs item "windowsizes"
+#endif
 		}
 	} else if (display_type == DISPLAY_SCREEN || display_type == DISPLAY_CHROMAKEY) {
 		for (int i = 0; video_modes[i].w != 0; i++) {
@@ -3415,7 +3835,13 @@ static void seamless_host_frame(bool have_dirty)
 		return;
 	SeamlessPool pool;
 	(void)pool;
+	frame_stats::Timer stats_host(frame_stats::HOST_FRAME);
 	SDL_Rect d = have_dirty ? sdl_update_video_rect : SDL_Rect{0, 0, 0, 0};
+	// The host windows show the main display through the guest's gamma ramp
+	// too: applied by HostFrame() when it reads the frame itself, and with
+	// a canvas as the main display is copied into it
+	const bool ramp = gamma_lut_on();
+	seamless::HostFrameRamp(ramp && seamless_canvas.empty() ? &gamma_lut[0][0] : NULL);
 	if (seamless_canvas.empty()) {
 		seamless::HostFrame((const uint8 *)host_surface->pixels, host_surface->pitch, host_surface->w, host_surface->h,
 			host_surface == guest_surface, d.x, d.y, d.w, d.h, seamless_px, seamless_py,
@@ -3440,12 +3866,35 @@ static void seamless_host_frame(bool have_dirty)
 			colours = true;
 	}
 	const bool compare = quiet.due() || seamless_canvas_stale || colours;
+	// SheepRazor: this compare runs on the emulation thread, 60 times a
+	// second while the host has input or anything on these displays
+	// changes: 1.3 ms each for one display of 1512x949. A display that
+	// has not changed for a second, and does not have the host pointer on
+	// it, is compared every fourth time only, as often as when all is
+	// quiet. SS_EXTRA_COLD=1 compares every time, as before; N every Nth.
+	static int cold_every = -1;
+	if (cold_every < 0) {
+		const char *env = getenv("SS_EXTRA_COLD");
+		cold_every = env ? atoi(env) : 4;
+		if (cold_every < 1 || cold_every > 16)
+			cold_every = 4;
+	}
+	static uint32 pass = 0, changed_at[4] = {0, 0, 0, 0};
+	const bool every = seamless_canvas_stale || colours || quiet.slow();
+	if (compare && ++pass == 0) {
+		memset(changed_at, 0, sizeof(changed_at));
+		pass = 1;
+	}
 	bool extras_changed = false;
 	for (size_t i = 0; i < seamless_extras.size(); i++) {
 		changed[i] = SDL_Rect{0, 0, 0, 0};
 		if (!compare)
 			continue;
 		const SeamlessExtra &e = seamless_extras[i];
+		const bool hot = i < 4 && changed_at[i] && pass - changed_at[i] <= 60;
+		const bool pointer = seamless_px >= e.x && seamless_px < e.x + e.w && seamless_py >= e.y && seamless_py < e.y + e.h;
+		if (!every && !hot && !pointer && pass % (uint32)cold_every != 0)
+			continue;
 		const uint8 *src = Mac2HostAddr(e.base);
 		int x0 = e.w, x1 = -1, y0 = e.h, y1 = -1;
 		if (e.depth_mode != APPLE_32_BIT)
@@ -3468,6 +3917,8 @@ static void seamless_host_frame(bool have_dirty)
 			changed[i] = SDL_Rect{e.x + x0, e.y + y0, x1 - x0 + 1, y1 - y0 + 1};
 			SDL_GetRectUnion(&seamless_canvas_changed, &changed[i], &seamless_canvas_changed);
 			extras_changed = true;
+			if (i < 4)
+				changed_at[i] = pass;
 		}
 	}
 	if (compare)
@@ -3485,7 +3936,16 @@ static void seamless_host_frame(bool have_dirty)
 	for (int y = d.y; y < d.y + d.h; y++) {
 		const uint32 *src = (const uint32 *)((const uint8 *)host_surface->pixels + (size_t)y * host_surface->pitch) + d.x;
 		uint32 *dst = &seamless_canvas[(size_t)(seamless_my + y) * cw + seamless_mx + d.x];
-		if (raw)
+		if (ramp) {							// The canvas holds x, R, G, B bytes
+			for (int x = 0; x < d.w; x++) {
+				const uint32 v = raw ? __builtin_bswap32(src[x]) : src[x];
+				uint8 *c = (uint8 *)(dst + x);
+				c[0] = 0;
+				c[1] = gamma_lut[0][(v >> 16) & 0xff];
+				c[2] = gamma_lut[1][(v >> 8) & 0xff];
+				c[3] = gamma_lut[2][v & 0xff];
+			}
+		} else if (raw)
 			memcpy(dst, src, (size_t)d.w * 4);
 		else
 			for (int x = 0; x < d.w; x++)
@@ -4377,20 +4837,56 @@ static void seamless_tick(void)
 	seamless_relative_everywhere(mouse_grabbed);
 	seamless_confine_pointer(program && !mouse_grabbed && seamless_app_active() && !seamless::debug_no_overlay
 		&& SDL_GetKeyboardFocus() == sdl_window);
-
-	// A right button press on its way to the guest as Control-click
-	if (!seamless_right_queue.empty()) {
-		const int step = seamless_right_queue.front();
-		seamless_right_queue.erase(seamless_right_queue.begin());
-		switch (step) {
-		case 1: ADBKeyDown(0x36); break;
-		case 2: ADBMouseDown(0); break;
-		case 3: ADBMouseUp(0); break;
-		case 4: if (!(SDL_GetModState() & SDL_KMOD_CTRL)) ADBKeyUp(0x36); break;
-		}
-	}
 }
 #endif
+
+// The next step of a right-click on its way to the guest, once per VBL, in
+// window mode and seamless mode alike.
+static void right_click_tick(void)
+{
+	int step;
+	{
+		std::lock_guard<std::mutex> lock(right_click_lock);
+		if (right_click_queue.empty())
+			return;
+		step = right_click_queue.front();
+		right_click_queue.erase(right_click_queue.begin());
+	}
+	switch (step) {
+	case 1: ADBKeyDown(0x36); break;	// Control
+	case 2: ADBMouseDown(0); break;
+	case 3: ADBMouseUp(0); break;
+	case 4: if (!(SDL_GetModState() & SDL_KMOD_CTRL)) ADBKeyUp(0x36); break;
+	}
+}
+
+// A host right button press or release. Mac OS 9 has one mouse button, and
+// its contextual menus come up on Control-click, so with the prefs item
+// "rightclick" the press is passed on as Control-click: the Control key goes
+// down first, the button a tick later (see right_click_tick), so the guest
+// sees the modifier when the button comes down. Without it, the button goes
+// to the guest as ADB button 1, as before. testctl's rclick calls this too.
+void VideoRightButton(bool down)
+{
+	std::lock_guard<std::mutex> lock(right_click_lock);
+	if (!PrefsFindBool("rightclick")) {
+		if (down) ADBMouseDown(1); else ADBMouseUp(1);
+		return;
+	}
+	if (down) {
+		// The key has to be down before the button goes down: they are
+		// passed on a tick or two apart
+		right_ctrl_held = true;
+		right_click_queue.push_back(1);
+		right_click_queue.push_back(0);
+		right_click_queue.push_back(2);
+	} else if (right_ctrl_held) {
+		right_ctrl_held = false;
+		right_click_queue.push_back(3);
+		right_click_queue.push_back(0);
+		right_click_queue.push_back(4);
+	}
+}
 
 #ifdef ENABLE_SEAMLESS
 // Called on the emulation thread whenever it handles an interrupt. If the
@@ -4476,6 +4972,9 @@ void VideoVBL(void)
 	// A picture an OpenGL swap did not wait for goes into its window
 	GLVBL();
 
+	// A right-click on its way to the guest as Control-click
+	right_click_tick();
+
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY)
 		make_window_transparent(sdl_window);
@@ -4495,6 +4994,8 @@ void VideoVBL(void)
 #endif
 		seamless::WindowModeTick();
 
+	if (gamma_test_new.exchange(false))
+		video_set_gamma(256);
 	present_repeat_check();
 	present_sdl_video();
 #ifndef USE_CPU_EMUL_SERVICES
@@ -4565,16 +5066,115 @@ void video_set_palette(void)
 	monitor->set_palette(pal, n_colors);
 }
 	
+bool video_gamma_test(int r, int g, int b)
+{
+	const int v[3] = { r, g, b };
+	for (int c = 0; c < 3; c++)
+		gamma_test[c] = v[c] < 0 ? 0 : v[c];
+	gamma_test_new = true;
+	return video_gamma_shown;
+}
+
+const uint8 *video_gamma_ramp(void)
+{
+	return gamma_lut_on() ? &gamma_lut[0][0] : NULL;
+}
+
+// Where in 'base' the value v is, for entry i of a ramp (as OpenGL's
+// gamma_invert)
+static int gamma_base_index(const uint8 *base, int v, int i)
+{
+	if (base[i] == v)
+		return i;
+	int j = 0;
+	while (j < 256 && base[j] < v)
+		j++;
+	if (j == 256)
+		return 255;
+	if (base[j] == v) {					// A flat run of v: the end nearer i
+		int k = j;
+		while (k < 255 && base[k + 1] == v)
+			k++;
+		return i < j ? j : k;
+	}
+	if (j == 0)
+		return 0;
+	return (int)(j - 1 + (double)(v - base[j - 1]) / (base[j] - base[j - 1]) + 0.5);
+}
+
+// The video driver has a new gamma ramp in mac_gamma (256 entries). On the
+// emulation thread. See gamma_lut.
 void video_set_gamma(int n_colors)
 {
-	monitor_desc * monitor = VideoMonitors[0];
-	uint8 gamma[256 * 3];
-	for (int c = 0; c < n_colors; c++) {
-		gamma[c*3 + 0] = mac_gamma[c].red;
-		gamma[c*3 + 1] = mac_gamma[c].green;
-		gamma[c*3 + 2] = mac_gamma[c].blue;
+	(void)n_colors;
+	uint8 ramp[3][256], lut[3][256];
+	bool set = false;
+	if (video_gamma_shown) {
+		bool identity = true, rising = true;
+		for (int i = 0; i < 256; i++) {
+			ramp[0][i] = mac_gamma[i].red;
+			ramp[1][i] = mac_gamma[i].green;
+			ramp[2][i] = mac_gamma[i].blue;
+			for (int c = 0; c < 3; c++) {
+				if (ramp[c][i] != i)
+					identity = false;
+				if (i > 0 && ramp[c][i] < ramp[c][i - 1])
+					rising = false;
+			}
+		}
+		if (!gamma_base_taken) {
+			bool full = rising && !identity;
+			for (int c = 0; c < 3; c++)
+				if (ramp[c][0] != 0 || ramp[c][255] != 255)
+					full = false;
+			if (full) {
+				memcpy(gamma_base, ramp, sizeof(ramp));
+				gamma_base_taken = true;
+			} else
+				for (int i = 0; i < 256; i++)
+					gamma_base[0][i] = gamma_base[1][i] = gamma_base[2][i] = i;
+		}
+		for (int c = 0; c < 3; c++) {
+			const int scale = gamma_test[c];
+			for (int i = 0; i < 256; i++) {
+				lut[c][i] = gamma_base_index(gamma_base[c], std::min(255, ramp[c][i] * scale / 100), i);
+				if (lut[c][i] != i)
+					set = true;
+			}
+		}
 	}
-	monitor->set_gamma(gamma, n_colors);
+	if (set == gamma_lut_set && (!set || memcmp(lut, gamma_lut, sizeof(lut)) == 0))
+		return;
+	memcpy(gamma_lut, lut, sizeof(lut));
+	gamma_lut_set = set;
+
+	// The cursor's image is made again
+	if (cursor_mutex) {
+		SDL_LockMutex(cursor_mutex);
+		memcpy(cursor_lut, lut, sizeof(lut));
+		cursor_lut_set = set;
+		cursor_lut_gen++;
+		SDL_UnlockMutex(cursor_mutex);
+		request_host_cursor();
+	}
+
+	// The whole frame is shown again at the next VBL, as after new colours
+	// at 256 (update_palette); nothing to do at 256 colours and below
+	static bool told = false;
+	if (set && !told) {
+		told = true;
+		printf("Gamma: the guest set a ramp of its own (%d, %d, %d at 64, 128, 255 where the Mac's own has %d, %d, %d); "
+			"the screen is shown through the difference\n", mac_gamma[64].red, mac_gamma[128].red, mac_gamma[255].red,
+			gamma_base[0][64], gamma_base[0][128], gamma_base[0][255]);
+	}
+	if (!drv || !guest_surface || !sdl_update_video_mutex || SDL_BITSPERPIXEL(guest_surface->format) <= 8)
+		return;
+	SDL_LockMutex(sdl_update_video_mutex);
+	sdl_update_video_rect = SDL_Rect{0, 0, guest_surface->w, guest_surface->h};
+#ifdef ENABLE_SEAMLESS
+	seamless_changed_rect = sdl_update_video_rect;
+#endif
+	SDL_UnlockMutex(sdl_update_video_mutex);
 }
 #endif
 	
@@ -4749,6 +5349,34 @@ uint32 video_display_size_id(void)
 		return seamless_size_id;
 #endif
 	return 0;
+}
+
+// Standard sizes held back from the Display Manager until it has picked its
+// start-up mode (video.cpp, mode_held): in seamless mode the smaller ones,
+// in window mode the ones added by add_window_standard_modes (the rest of the
+// list stays, so the Display Manager sees what it always has). Its pick
+// would otherwise be the largest mode offered, the display's own size.
+bool video_has_held_sizes(void)
+{
+	if (video_display_size_id())
+		return true;
+#if defined(ENABLE_SEAMLESS) && defined(SHEEPSHAVER)
+	return window_sizes_offered;
+#else
+	return false;
+#endif
+}
+
+bool video_mode_held(uint32 id)
+{
+	if (video_display_size_id())
+		return id != video_display_size_id();
+#if defined(ENABLE_SEAMLESS) && defined(SHEEPSHAVER)
+	for (size_t i = 0; i < window_size_ids.size(); i++)
+		if (window_size_ids[i] == id)
+			return true;
+#endif
+	return false;
 }
 
 int16 video_mode_change(VidLocals *csSave, uint32 ParamPtr)
@@ -5177,23 +5805,12 @@ static void handle_events(void)
 						seamless::DebugLog("desktop mode: press in a guest window on another Space, leaving");
 						seamless::SetShowDesktop(false);
 					}
-					// Mac OS 9 has one mouse button; its contextual menus
-					// come up on Control-click
-					if (button == SDL_BUTTON_RIGHT) {
-						// The key has to be down before the button goes down:
-						// they are passed on a tick or two apart
-						seamless_right_ctrl = true;
-						seamless_right_queue.push_back(1);
-						seamless_right_queue.push_back(0);
-						seamless_right_queue.push_back(2);
-						break;
-					}
 				}
 #endif
 				if (button == SDL_BUTTON_LEFT)
 					ADBMouseDown(0);
 				else if (button == SDL_BUTTON_RIGHT)
-					ADBMouseDown(1);
+					VideoRightButton(true);
 				else if (button == SDL_BUTTON_MIDDLE)
 					ADBMouseDown(2);
 				break;
@@ -5207,19 +5824,12 @@ static void handle_events(void)
 						break;
 					}
 					seamless_feed_pointer();
-					if (button == SDL_BUTTON_RIGHT && seamless_right_ctrl) {
-						seamless_right_ctrl = false;
-						seamless_right_queue.push_back(3);
-						seamless_right_queue.push_back(0);
-						seamless_right_queue.push_back(4);
-						break;
-					}
 				}
 #endif
 				if (button == SDL_BUTTON_LEFT)
 					ADBMouseUp(0);
 				else if (button == SDL_BUTTON_RIGHT)
-					ADBMouseUp(1);
+					VideoRightButton(false);
 				else if (button == SDL_BUTTON_MIDDLE)
 					ADBMouseUp(2);
 				break;
@@ -5543,10 +6153,46 @@ static void update_display_static(driver_base *drv)
 // XXX use NQD bounding boxes to help detect dirty areas?
 static uint64 compare_copied;			// Bytes the last compare copied (frame_stats)
 
-static bool update_display_static_bbox(driver_base *drv)
+// SheepRazor: a compare of the whole frame at every refresh reads the frame
+// and its copy from end to end, 39 MB for 3440x1430 in millions of colours,
+// 120 times a second in seamless mode, while what changes is mostly where it
+// changed a moment ago. So, where the refresh runs faster than the guest's
+// own 60 Hz, only every second compare takes the whole frame. The one
+// between looks at the bands of 64 lines that changed within the last
+// second, and in each only from the first box that changed to the last. A
+// change somewhere new is then found at most one refresh later, at 60 Hz as
+// in window mode. SS_COMPARE_COLD=1 compares the whole frame every time, as
+// before; N has every Nth compare take the whole frame.
+struct CompareBand {
+	uint32 x0, x1;						// Pixels, from the first box that changed to the end of the last
+	uint32 changed;						// The compare that last found a change here (0: none yet)
+};
+static std::vector<CompareBand> compare_bands;
+static uint32 compare_bands_w = 0;
+static uint32 compare_pass = 0;
+const uint32 COMPARE_HOT_PASSES = 120;	// A band stays hot for this many compares after its last change
+
+static uint32 compare_cold_every(void)
+{
+	static int n = -1;
+	if (n < 0) {
+		const char *e = getenv("SS_COMPARE_COLD");
+		n = e ? atoi(e) : 2;
+		if (n < 1 || n > 16)
+			n = 2;
+	}
+#ifdef ENABLE_SEAMLESS
+	if (seamless_fast_refresh && seamless_mode)
+		return (uint32)n;
+#endif
+	return 1;							// At 60 Hz every compare takes the whole frame
+}
+
+static bool update_display_static_bbox(driver_base *drv, bool whole)
 {
 	const VIDEO_MODE &mode = drv->mode;
 	compare_copied = 0;
+	uint64 range = 0;
 	bool blit = (int)VIDEO_MODE_DEPTH == VIDEO_DEPTH_16BIT;
 
 	// Allocate bounding boxes for SDL_UpdateRects()
@@ -5563,12 +6209,30 @@ static bool update_display_static_bbox(driver_base *drv)
 	// Update the surface from Mac screen
 	const uint32 bytes_per_row = VIDEO_MODE_ROW_BYTES;
 	const uint32 bytes_per_pixel = bytes_per_row / VIDEO_MODE_X;
-	const uint32 line_bytes = VIDEO_MODE_X * bytes_per_pixel;
 	const uint32 dst_bytes_per_row = drv->s->pitch;
+	if (compare_bands.size() != n_y_boxes || compare_bands_w != VIDEO_MODE_X) {
+		compare_bands.assign(n_y_boxes, CompareBand{0, 0, 0});
+		compare_bands_w = VIDEO_MODE_X;
+		compare_pass = 0;
+		whole = true;
+	}
+	if (++compare_pass == 0) {				// Wrapped round: start again
+		compare_bands.assign(n_y_boxes, CompareBand{0, 0, 0});
+		compare_pass = 1;
+		whole = true;
+	}
 	for (uint32 y = 0; y < VIDEO_MODE_Y; y += N_PIXELS) {
 		uint32 h = N_PIXELS;
 		if (h > VIDEO_MODE_Y - y)
 			h = VIDEO_MODE_Y - y;
+		// The part of this band to look at: all of it, or where it changed of late
+		CompareBand &band = compare_bands[y / N_PIXELS];
+		const bool hot = band.changed && compare_pass - band.changed <= COMPARE_HOT_PASSES;
+		if (!whole && !hot)
+			continue;
+		const uint32 bx0 = whole ? 0 : band.x0, bx1 = whole ? VIDEO_MODE_X : band.x1;
+		const uint32 off = bx0 * bytes_per_pixel, len = (bx1 - bx0) * bytes_per_pixel;
+		range += (uint64)len * h;
 		// SheepRazor: most lines are unchanged from one refresh to the
 		// next. One compare per whole line finds the changed lines of this
 		// band, 1.4 to 2 times faster on a performance core than the
@@ -5577,13 +6241,14 @@ static bool update_display_static_bbox(driver_base *drv)
 		// last. The guest draws meanwhile, so the line found changed first
 		// can be the same again by the time the last is looked for.
 		uint32 j0 = y, j1 = y + h;
-		while (j0 < j1 && memcmp(&the_buffer[j0 * bytes_per_row], &the_buffer_copy[j0 * bytes_per_row], line_bytes) == 0)
+		while (j0 < j1 && memcmp(&the_buffer[j0 * bytes_per_row + off], &the_buffer_copy[j0 * bytes_per_row + off], len) == 0)
 			j0++;
 		if (j0 == j1)
 			continue;
-		while (j1 > j0 + 1 && memcmp(&the_buffer[(j1 - 1) * bytes_per_row], &the_buffer_copy[(j1 - 1) * bytes_per_row], line_bytes) == 0)
+		while (j1 > j0 + 1 && memcmp(&the_buffer[(j1 - 1) * bytes_per_row + off], &the_buffer_copy[(j1 - 1) * bytes_per_row + off], len) == 0)
 			j1--;
-		for (uint32 x = 0; x < VIDEO_MODE_X; x += N_PIXELS) {
+		uint32 cx0 = VIDEO_MODE_X, cx1 = 0;		// From the first box found changed to the end of the last
+		for (uint32 x = bx0; x < bx1; x += N_PIXELS) {
 			uint32 w = N_PIXELS;
 			if (w > VIDEO_MODE_X - x)
 				w = VIDEO_MODE_X - x;
@@ -5606,9 +6271,23 @@ static bool update_display_static_bbox(driver_base *drv)
 				boxes[nr_boxes].w = w;
 				boxes[nr_boxes].h = h;
 				nr_boxes++;
+				if (x < cx0)
+					cx0 = x;
+				cx1 = x + w;
 			}
 		}
+		if (cx1 > cx0) {
+			// A compare of the whole band sets where it is hot, taking in
+			// where it was if it still is; one of the hot part leaves that
+			if (whole) {
+				band.x0 = hot ? std::min(band.x0, cx0) : cx0;
+				band.x1 = hot ? std::max(band.x1, cx1) : cx1;
+			}
+			band.changed = compare_pass;
+		}
 	}
+	if (frame_stats::enabled())
+		frame_stats::compare_range.fetch_add(range, std::memory_order_relaxed);
 
 	// Unlock surface, if required
 	if (SDL_MUSTLOCK(drv->s))
@@ -5745,8 +6424,15 @@ static void video_refresh_window_static(void)
 		frame_stats::Timer stats_compare(frame_stats::COMPARE);
 		const uint32 s0 = frame_write_seq;
 		compare_copied = 0;
+		// Every compare takes the whole frame while they are few (see
+		// QuietCompare), and every compare_cold_every()th otherwise
+		static uint32 partial = 0;
+		const uint32 cold = compare_cold_every();
+		const bool whole = quiet.slow() || ++partial >= cold;
+		if (whole)
+			partial = 0;
 		if ((int)VIDEO_MODE_DEPTH >= VIDEO_DEPTH_8BIT)
-			changed = update_display_static_bbox(drv);
+			changed = update_display_static_bbox(drv, whole);
 		else
 			update_display_static(drv);
 		frame_stats::compared(changed, stats_compare.t0, s0, frame_write_seq, compare_copied);

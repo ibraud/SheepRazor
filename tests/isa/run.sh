@@ -95,5 +95,10 @@ if [ "$mode" = bench ]; then
 fi
 SS_ISA_TEST="$mode" SS_ISA_FILE="$file" SS_ISA_EXCEPTIONS="$exc" \
 SS_ISA_ONLY="$only" SS_ISA_LEGS="$legs" SDL_MAC_BACKGROUND_APP=1 \
-	"$bin" "$@" > /dev/null && status=0 || status=$?
+	"$bin" "$@" > "$(dirname "$vm")/stdout.txt" && status=0 || status=$?
+# A start-up error (real addressing without page zero, say) goes to standard
+# output and leaves status 0 with no test run: show it and fail
+if grep '^ERROR' "$(dirname "$vm")/stdout.txt" >&2; then
+	[ $status -ne 0 ] || status=1
+fi
 exit $status

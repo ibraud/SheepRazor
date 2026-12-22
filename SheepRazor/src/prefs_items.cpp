@@ -56,9 +56,12 @@ prefs_desc common_prefs_items[] = {
 	{"ravegpu", TYPE_BOOLEAN, false,    "draw for the RAVE engine on the host's GPU where possible"},
 	{"opengl", TYPE_BOOLEAN, false,     "offer the guest OpenGL (needs our OpenGLLibrary in its Extensions folder)"},
 	{"glgamma", TYPE_BOOLEAN, false,    "draw OpenGL through the gamma ramp programs set, as the video card did"},
+	{"gamma", TYPE_BOOLEAN, false,      "show the guest's screen through the gamma ramp it sets, as the video card did (fades; SDL 3)"},
 	{"gamepad", TYPE_BOOLEAN, false,    "offer the host's game controllers to InputSprocket (needs our driver in its Extensions folder)"},
 	{"autodesktop", TYPE_BOOLEAN, false, "seamless mode: desktop mode while a program hides the guest's menu bar, as full-screen games do (macOS)"},
 	{"seamlessmodes", TYPE_BOOLEAN, false, "seamless mode: offer programs the standard smaller screen sizes, shown scaled to fit (macOS)"},
+	{"rightclick", TYPE_BOOLEAN, false, "send a host right-click to the guest as Control-click, for its contextual menus (Mac OS 9 has one button)"},
+	{"windowsizes", TYPE_BOOLEAN, false, "window mode: offer the guest the standard sizes that fit on the display, as well as the display's size (not Windows)"},
 	{"nocdrom", TYPE_BOOLEAN, false,    "don't install CD-ROM driver"},
 	{"nonet", TYPE_BOOLEAN, false,      "don't use Ethernet"},
 	{"nosound", TYPE_BOOLEAN, false,    "don't enable sound output"},
@@ -109,9 +112,12 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("ravegpu", true);
 	PrefsAddBool("opengl", false);
 	PrefsAddBool("glgamma", true);
+	PrefsAddBool("gamma", true);
 	PrefsAddBool("gamepad", false);
 	PrefsAddBool("autodesktop", true);
 	PrefsAddBool("seamlessmodes", true);
+	PrefsAddBool("rightclick", true);
+	PrefsAddBool("windowsizes", true);
 	PrefsAddBool("nocdrom", false);
 	PrefsAddBool("nonet", false);
 	PrefsAddBool("nosound", false);

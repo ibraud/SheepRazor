@@ -761,6 +761,26 @@ bool FinishLater(void *target)
 	return flush((Target *)target, NULL, true);
 }
 
+const uint32 *FinishMap(void *target)
+{
+#if SDL_BYTEORDER == SDL_LIL_ENDIAN
+	Target *t = (Target *)target;
+	// As in Finish(): the read-back already sent, or one sent now
+	if (!(t->fence && t->batches.empty() && !t->clear_color && !t->clear_depth) && !flush(t, NULL, true))
+		return NULL;
+	if (!t->fence || !collect(t, NULL))
+		return NULL;
+	return (const uint32 *)SDL_MapGPUTransferBuffer(device, t->download, false);
+#else
+	return NULL;
+#endif
+}
+
+void FinishUnmap(void *target)
+{
+	SDL_UnmapGPUTransferBuffer(device, ((Target *)target)->download);
+}
+
 #else	// No GPU API in this build
 
 bool Available() { return false; }
@@ -779,6 +799,8 @@ void Clear(void *, bool, bool, const float *, bool, uint8) {}
 void Discard(void *) {}
 bool Finish(void *, uint32 *) { return false; }
 bool FinishLater(void *) { return false; }
+const uint32 *FinishMap(void *) { return NULL; }
+void FinishUnmap(void *) {}
 
 #endif
 

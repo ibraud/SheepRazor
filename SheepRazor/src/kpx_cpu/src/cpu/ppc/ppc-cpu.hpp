@@ -117,6 +117,8 @@ public:
 	uint64 fpr_dw(int i) const	{ return regs().fpr[i].j; }
 	powerpc_vr & vr(int i)		{ return regs().vr[i]; }
 	powerpc_vr const & vr(int i) const { return regs().vr[i]; }
+	// The whole register file, for the NewWorld pseudo-kernel
+	powerpc_registers *registers()	{ return regs_ptr(); }
 
 protected:
 
@@ -353,8 +355,15 @@ public:
 		fp_last.b = b;
 		fp_last.c = c;
 #if PPC_ENABLE_JIT
-		// The dyngen JIT's own FP code leaves no record: keep none
-		if (use_jit)
+		// The dyngen JIT's own FP arithmetic leaves no record, and its
+		// record forms read the FPSCR as it stands: with it compiled, keep
+		// no record. Where the JIT compiles none of it (64-bit Windows by
+		// default), every operation that rounds comes through here, and
+		// the record waits for the next reader as it does with the JIT
+		// off: the sync costs two more runs of the operation and some
+		// twenty calls into the host's fenv, too much for each operation
+		// of a compiled loop
+		if (use_jit && jit_fp_arith_compiled)
 			fpscr_sync();
 #endif
 	}
@@ -416,6 +425,11 @@ protected:
 	}
 
 	bool use_jit;
+	// Whether the dyngen JIT compiles any of fadd, fsub, fmul, fdiv, fmadd
+	// and their kin itself (SS_JIT_DENY and its default say). Static: the
+	// Windows build's JIT templates have the members' offsets built in.
+	static bool jit_fp_arith_compiled;
+	static bool jit_compiles_fp_arith();
 public:
 	void enable_jit(uint32 cache_size = 0);
 #endif

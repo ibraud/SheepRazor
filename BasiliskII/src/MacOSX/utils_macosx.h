@@ -33,6 +33,17 @@ void *frame_buffer_create_osx(int width, int height);
 void *frame_buffer_lock_osx(void *buffer, int *pitch);	// The first pixel, or NULL
 void frame_buffer_unlock_osx(void *buffer);
 void frame_buffer_release_osx(void *buffer);
+// A texture over the frame's own memory, drawn with Metal into SDL's Metal
+// renderer, with no copy. 'pixels' must be page aligned and stay mapped for
+// 'length' bytes (rounded up to whole pages here). guest_order: the bytes of
+// a pixel are A, R, G, B (the guest's Millions); otherwise B, G, R, A.
+// NULL, with the reason in why, if it cannot be made.
+void *frame_direct_create_osx(void *metal_layer, void *pixels, size_t length, int width, int height, int pitch,
+	bool guest_order, bool nearest, char *why, size_t why_size);
+// Draw it into the rectangle x, y, w, h of the drawable (pixels, from the
+// top left), with SDL's command encoder for this frame
+bool frame_direct_draw_osx(void *direct, void *encoder, float x, float y, float w, float h, int out_w, int out_h);
+void frame_direct_release_osx(void *direct);
 #endif
 #endif
 

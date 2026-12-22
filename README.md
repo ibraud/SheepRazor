@@ -172,8 +172,9 @@ Code and ideas from other projects:
 - **SheepStation** by Ken Hawkins ([khawkins98/sheepstation](https://github.com/khawkins98/sheepstation)):
   the macOS W^X handling for JIT code (`jit-target-cache.hpp`, from commit
   `70b399bb`, unchanged). SheepStation was also read as a reference for the
-  JIT's code invalidation and for NewWorld ROM support. No other
-  SheepStation code is in this tree.
+  JIT's code invalidation and for NewWorld ROM support: the NewWorld
+  pseudo-kernel follows the design of its PseudoKernel, written anew here.
+  No other SheepStation code is in this tree.
 - **PocketShaver** by Sierra Burkhart ([sierra760/PocketShaver](https://github.com/sierra760/PocketShaver)):
   the fix for AltiVec merges, packs and unpacks (the pixel forms
   included) whose destination is also a source (commit `dee0bc7b`),
@@ -212,7 +213,9 @@ Seamless mode
 - An OpenGL library for the guest. It stands in for Mac OS 9's
   OpenGLLibrary and draws through the RAVE engine's GPU code. Quake III
   Arena runs on it.
-- OpenGL follows the gamma ramp programs set, as the video card did.
+- The screen follows the gamma ramp programs set, as the video card did:
+  DrawSprocket's fades and a game's brighter ramp show, in window and
+  seamless mode.
 
 CPU
 - The AArch64 JIT from macemu-jit, off unless `jit` is on. Changes here:
@@ -303,8 +306,11 @@ In the prefs file:
 | `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
 | `seamlessmodes false` | In seamless mode, offer only the display's size, not the standard smaller ones (640x480 to 1600x1200) shown scaled to fit (macOS; not yet on Windows) |
+| `rightclick false` | A host right-click goes to the guest as a second mouse button, which Mac OS 9 ignores, instead of Control-click; no contextual menu (default on; window and seamless modes) |
+| `windowsizes false` | In window mode, offer the guest only the window's size and the smaller standard ones. By default the standard sizes that fit on the host display (640x480 to 1600x1200) and the display's own size are offered too, held back until the guest has picked its start-up mode, so that it starts at `screen win/W/H`; the guest picks one in its Monitors panel and the window takes that size (not yet on Windows) |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
-| `opengl true` | Offer the guest OpenGL (`glgamma false` ignores the gamma ramp) |
+| `opengl true` | Offer the guest OpenGL |
+| `gamma false` | Show the screen as the guest wrote it, whatever gamma ramp it sets: no fades. By default the screen, the pointer and seamless mode's windows go through what a ramp changes from the one Mac OS sets when it starts. With it off, OpenGL's pictures alone go through the ramp, and `glgamma false` turns that off too |
 | `gamepad true` | Trial: offer the host's game controllers to InputSprocket games |
 | `jit true` | The AArch64 JIT, on arm64 hosts |
 | `extfsname NAME` | Name of the shared-folder volume |

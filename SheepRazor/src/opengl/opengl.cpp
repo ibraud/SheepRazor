@@ -407,6 +407,9 @@ std::vector<uint8> mask;
 // (preference "glgamma", on by default), and only through how far the ramp
 // is from the one the Mac had before any program used OpenGL: a program that
 // sets no ramp looks like the desktop around it. Black stays black.
+// Where the host shows the whole frame through the ramp (video_gamma_shown,
+// prefs item "gamma"), OpenGL's pixels go into the frame as they are, and
+// "glgamma" changes nothing.
 uint8 gamma_base[3][256];		// The Mac's own ramp
 uint8 gamma_ramp[3][256];		// What OpenGL's pixels go through
 bool gamma_on = false;
@@ -616,8 +619,23 @@ bool same_as_taken(const AglContext &c)
 
 gl_pixels::Writer writer_for(const Port &port)
 {
-	const bool through_gamma = gamma_on && PrefsFindBool("glgamma");
+	const bool through_gamma = gamma_on && !video_gamma_shown && PrefsFindBool("glgamma");
 	return gl_pixels::Writer(port.pixel_size / 8, through_gamma ? &gamma_ramp[0][0] : NULL);
+}
+
+// The context's picture, w by h, read back: in the GPU's own buffer where
+// that can be had (mapped is set: give it back with ContextReadUnmap()),
+// or else copied into 'picture'. NULL if there is none. SS_GL_READ=copy
+// always copies, as before.
+const uint32 *read_picture(AglContext &c, int w, int h, bool &mapped)
+{
+	static const bool copy = getenv("SS_GL_READ") && strcmp(getenv("SS_GL_READ"), "copy") == 0;
+	const uint32 *p = copy ? NULL : gl::ContextReadMap(c.gl);
+	mapped = p != NULL;
+	if (p)
+		return p;
+	picture.resize(w * h);
+	return gl::ContextRead(c.gl, &picture[0]) ? &picture[0] : NULL;
 }
 
 // Read the context's picture and put it into the window 'port', where the
@@ -626,15 +644,19 @@ void put_picture(AglContext &c, const Port &port)
 {
 	int w, h;
 	gl::ContextGetSize(c.gl, w, h);
-	picture.resize(w * h);
 	const uint64 stats_read = VideoStatsNow();
-	if (w <= 0 || h <= 0 || !gl::ContextRead(c.gl, &picture[0]))
+	bool mapped = false;
+	const uint32 *pixels = w > 0 && h > 0 ? read_picture(c, w, h, mapped) : NULL;
+	if (!pixels)
 		return;
 	VideoStatsGLRead(stats_read);
 	gl_pixels::Rect b;
 	uint32 first;
-	if (!place(port, w, h, b, first))
+	if (!place(port, w, h, b, first)) {
+		if (mapped)
+			gl::ContextReadUnmap(c.gl);
 		return;
+	}
 
 	const gl_pixels::Writer writer = writer_for(port);
 	int vis_size, clip_size;
@@ -642,9 +664,11 @@ void put_picture(AglContext &c, const Port &port)
 	const uint8 *clip = region_bytes(port.clip_rgn, clip_size);
 	const uint64 stats_write = VideoStatsNow();
 	VideoFrameWriteBegin();
-	gl_pixels::put(&picture[0], w, h, b, Mac2HostAddr(first), port.row_bytes,
+	gl_pixels::put(pixels, w, h, b, Mac2HostAddr(first), port.row_bytes,
 		vis, vis_size, clip, clip_size, port.pl, port.pt, writer, mask);
 	VideoFrameWriteEnd(stats_write);
+	if (mapped)
+		gl::ContextReadUnmap(c.gl);
 	pictures_written.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -665,15 +689,19 @@ void deliver(int by)
 		&& size[0] == deferred.rgn_size[0] && size[1] == deferred.rgn_size[1]
 		&& memcmp(rgn[0], deferred.rgn[0], size[0]) == 0 && memcmp(rgn[1], deferred.rgn[1], size[1]) == 0
 		&& placement(port, w, h, p) && same_placement(p, deferred.at) && taken_at(c, p);
+	bool mapped = false;
+	const uint32 *pixels = NULL;
 	if (w > 0 && h > 0) {
-		picture.resize(w * h);
 		const uint64 stats_read = VideoStatsNow();
-		if (!gl::ContextRead(c.gl, &picture[0]))	// Also finishes a read-back that is dropped
+		pixels = read_picture(c, w, h, mapped);		// Also finishes a read-back that is dropped
+		if (!pixels)
 			same = false;
 		else
 			VideoStatsGLRead(stats_read);
 	}
 	if (!same) {
+		if (mapped)
+			gl::ContextReadUnmap(c.gl);
 		dropped++;
 		c.taken.top = NULL;
 		return;
@@ -682,9 +710,11 @@ void deliver(int by)
 	const gl_pixels::Writer writer = writer_for(port);
 	const uint64 stats_write = VideoStatsNow();
 	VideoFrameWriteBegin();
-	const size_t kept = gl_pixels::merge(&picture[p.y * w + p.x], w, p.width / writer.pixel_bytes(), p.rows,
+	const size_t kept = gl_pixels::merge(&pixels[p.y * w + p.x], w, p.width / writer.pixel_bytes(), p.rows,
 		p.top, p.row_bytes, &c.taken.pixels[0], writer, merge_room);
 	VideoFrameWriteEnd(stats_write);
+	if (mapped)
+		gl::ContextReadUnmap(c.gl);
 	pictures_written.fetch_add(1, std::memory_order_relaxed);
 	delivered[by]++;
 	if (!kept)
@@ -1298,7 +1328,8 @@ void GLGammaChanged(void)
 	}
 	gamma_on = on;
 	fprintf(stderr, "OpenGL: gamma ramp set (%d, %d, %d at 0, 128, 255) with %d programs using the library%s\n",
-		ramp[0][0], ramp[0][128], ramp[0][255], (int)processes.size(), on ? ": OpenGL output is drawn through it" : "");
+		ramp[0][0], ramp[0][128], ramp[0][255], (int)processes.size(),
+		video_gamma_shown ? ": the whole screen is shown through it" : on ? ": OpenGL output is drawn through it" : "");
 	if (log_file)
 		fprintf(log_file, "== gamma ramp set, %d programs using the library\n", (int)processes.size());
 }
@@ -1310,7 +1341,7 @@ const uint8 *GLGammaBase(void)
 
 const uint8 *GLGammaRamp(void)
 {
-	return gamma_on && PrefsFindBool("glgamma") ? &gamma_ramp[0][0] : NULL;
+	return gamma_on && !video_gamma_shown && PrefsFindBool("glgamma") ? &gamma_ramp[0][0] : NULL;
 }
 
 

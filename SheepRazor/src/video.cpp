@@ -53,6 +53,7 @@ int cur_mode;						// Number of current video mode (index in VModes array)
 int display_type = DIS_INVALID;		// Current display type
 rgb_color mac_pal[256];
 rgb_color mac_gamma[256];
+bool video_gamma_shown = false;
 uint8 remap_mac_be[256];
 uint8 MacCursor[68] = {16, 1};	// Mac cursor image
 video_cursor MacCursorImage;		// The same in colour, with its size and hot spot
@@ -226,8 +227,12 @@ static int16 extra_mode_change(VidLocals *csSave, uint32 param)
 #if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
 bool video_new_display_size(int w, int h) { return false; }
 uint32 video_display_size_id(void) { return 0; }
+bool video_has_held_sizes(void) { return false; }
+bool video_mode_held(uint32 id) { return false; }
 #else
 extern uint32 video_display_size_id(void);
+extern bool video_has_held_sizes(void);
+extern bool video_mode_held(uint32 id);
 #endif
 
 static ExtraDisplay *extra_display(int index)
@@ -427,8 +432,7 @@ static inline bool mode_held(uint32 id)
 {
 	if (!standard_held || !ctx->primary)
 		return false;
-	const uint32 size_id = video_display_size_id();
-	return size_id && id != size_id;
+	return video_mode_held(id);
 }
 static uint32 connect_service_id = 0;
 static volatile bool connect_pending = false;
@@ -776,14 +780,35 @@ static void finder_row_bytes_found(uint32 at)
 	fprintf(stderr, "video: Finder row bytes mask put right at %08x\n", (unsigned)addr);
 }
 
+// Mac OS 9.2.2 has the same routine in another order: its two loads
+// come first with the mask after them. Its three masks of the row bytes
+// (the stride, the words in a row and the size of the buffer) are put
+// right at the same places, 20, 24 and 28 bytes in
+static void finder_row_bytes_922_found(uint32 at)
+{
+	const uint32 mask_at[3] = { at + 20, at + 24, at + 28 };
+	const uint32 mask_new[3] = { 0x549c04be, 0x549ff53e, 0x548304ba };	// clrlwi r28,r4,18; rlwinm r31,r4,30,20,31; rlwinm r3,r4,0,18,29
+	for (int i = 0; i < 3; i++) {
+		WriteMacInt32(mask_at[i], mask_new[i]);
+		FlushCodeCache(mask_at[i], mask_at[i] + 4);
+	}
+	VideoLog("Finder row bytes masks (9.2.2) put right at %08x", at + 20);
+	fprintf(stderr, "video: Finder row bytes masks (9.2.2) put right at %08x\n", (unsigned)(at + 20));
+}
+
 static void patch_finder_row_bytes(void)
 {
 	// Where the routine takes the row bytes and pixel size from the pixel
 	// map, and keeps 13 bits of the row bytes (the third word, put right)
 	static const uint8 code[16] = { 0xa8,0x85,0x00,0x04, 0xa8,0x05,0x00,0x20, 0x54,0x9b,0x04,0xfe, 0x83,0x85,0x00,0x00 };
-	static uint32 pos = 0;
-	if (any_wide_rows())
+	// The same routine in Mac OS 9.2.2: lha r0,0x20(r5); lha r4,4(r5);
+	// clrlwi r0,r0,24; lwz r27,0(r5); lbzx r26,r3,r0; then the three masks
+	static const uint8 code922[32] = { 0xa8,0x05,0x00,0x20, 0xa8,0x85,0x00,0x04, 0x54,0x00,0x06,0x3e, 0x83,0x65,0x00,0x00, 0x7f,0x43,0x00,0xae, 0x54,0x9c,0x04,0xfe, 0x54,0x9f,0xf5,0x7e, 0x54,0x83,0x04,0xfa };
+	static uint32 pos = 0, pos922 = 0;
+	if (any_wide_rows()) {
 		search_ram(pos, code, sizeof(code), finder_row_bytes_found);
+		search_ram(pos922, code922, sizeof(code922), finder_row_bytes_922_found);
+	}
 }
 
 /*
@@ -908,7 +933,7 @@ void VideoConnectInterrupt(void)
 			return;
 		hidden_mode_id = old_id;
 		connect_generation++;
-		if (video_display_size_id() && !standard_held) {
+		if (video_has_held_sizes() && !standard_held) {
 			standard_held = true;
 			VideoLog("standard sizes held back until the Display Manager has picked a mode");
 		}
@@ -985,10 +1010,6 @@ static bool allocate_gamma_table(VidLocals *csSave, uint32 size)
 	return true;
 }
 
- static inline uint8 max(uint8 a, uint8 b) {
-	 return a > b? a : b;
- }
-
 static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 {
 	if (gamma == 0) { // Build linear ramp, 256 entries
@@ -1042,40 +1063,27 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 		// Copy table
 		Mac2Mac_memcpy(csSave->gammaTable, gamma, size);
 		
-		// Save new gamma data for video impl
-		if (data_width != 8) {
-			// FIXME: handle bit-packed data
-		} else {
-			uint32 p = csSave->gammaTable + gFormulaData + gFormulaSize;
-
-			uint32 p_red;
-			uint32 p_green;
-			uint32 p_blue;
-			
-			// make values increasing as some implementations really don't like it when gamma tables aren't
-			uint8 max_red = 0;
-			uint8 max_green = 0;
-			uint8 max_blue = 0;
-					
-			if (chan_cnt == 3) {
-				p_red = p;
-				p_green = p + data_cnt;
-				p_blue = p + data_cnt * 2;
-			} else {
-				p_red = p_green = p_blue = p;
+		// Save new gamma data for video impl. SheepRazor: the data starts
+		// after the formula data (upstream added the field's offset, 4,
+		// instead of its value, and so read each channel 4 entries late), a
+		// table of fewer than 8 bits is indexed by a colour's top bits, as
+		// SetEntries does below, and the values are kept as they are: a ramp
+		// need not rise (the hosts that want one that does see to it).
+		{
+			const uint32 p = csSave->gammaTable + gFormulaData + ReadMacInt16(gamma + gFormulaSize);
+			const uint32 p_red = p;
+			const uint32 p_green = chan_cnt == 3 ? p + data_cnt : p;
+			const uint32 p_blue = chan_cnt == 3 ? p + data_cnt * 2 : p;
+			const int shift = 8 - data_width;
+			for (int i = 0; i < 256; i++) {
+				mac_gamma[i].red = ReadMacInt8(p_red + (i >> shift));
+				mac_gamma[i].green = ReadMacInt8(p_green + (i >> shift));
+				mac_gamma[i].blue = ReadMacInt8(p_blue + (i >> shift));
 			}
-			for (int i=0; i < data_cnt; i++) {
-				max_red = max(max_red, ReadMacInt8(p_red++));
-				max_green = max(max_green, ReadMacInt8(p_green++));
-				max_blue = max(max_blue, ReadMacInt8(p_blue++));
-				mac_gamma[i].red = max_red;
-				mac_gamma[i].green = max_green;
-				mac_gamma[i].blue = max_blue;
-			}
-			if (ctx->primary && data_cnt == 256)
+			if (ctx->primary)
 				GLGammaChanged();
 		}
-		video_set_gamma(data_cnt);
+		video_set_gamma(256);
 	}
 	return noErr;
 }
@@ -1266,7 +1274,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			save_conf_id = ReadMacInt32(param + csData);
 			save_conf_mode = ReadMacInt16(param + csMode);
 			VideoLog("preferred configuration saved: mode %02x, depth %02x", (unsigned)save_conf_id, (unsigned)save_conf_mode);
-			if (ctx->primary && standard_held && video_display_size_id()) {
+			if (ctx->primary && standard_held && video_has_held_sizes()) {
 				standard_held = false;
 				VideoLog("standard sizes offered from now on");
 			}

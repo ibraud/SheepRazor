@@ -1554,6 +1554,20 @@ static void emit_direct_access_valid_check(int ea_reg, uint32_t access_size, boo
 	if (lowmem_end)
 		emit_branch_if_ea_in_range(ea_reg, 0, lowmem_end, valid_locs, valid_count);
 
+	/* The frame buffers. screen_base and the mode's size change as modes
+	 * change, and compiled blocks keep their constants, so the frame buffer
+	 * itself cannot be a range here. But every frame buffer lies in the
+	 * reserved area after SheepMem, which is mapped read and write once for
+	 * the emulator's life: that area is one fixed range, and the helper
+	 * would write there too, since its pages are mapped. Tested third:
+	 * a copy to the screen stores there for every word, and behind the
+	 * six ranges below each such store ran some 30 instructions more. */
+	{
+		uint32_t rsv_start, rsv_size;
+		if (sheepshaver_jit_reserved_range(&rsv_start, &rsv_size) && rsv_size >= access_size)
+			emit_branch_if_ea_in_range_size(ea_reg, rsv_start, rsv_size - access_size + 1, valid_locs, valid_count);
+	}
+
 	if (allow_rom) {
 		const uint32_t rom_start = ROMBase;
 		const uint32_t rom_size = 0x500000U;
@@ -1596,18 +1610,6 @@ static void emit_direct_access_valid_check(int ea_reg, uint32_t access_size, boo
 			emit_branch_if_ea_in_range(ea_reg, kd1_start, kd1_end - access_size + 1, valid_locs, valid_count);
 		if (kd2_end >= access_size)
 			emit_branch_if_ea_in_range(ea_reg, kd2_start, kd2_end - access_size + 1, valid_locs, valid_count);
-	}
-
-	/* The frame buffers. screen_base and the mode's size change as modes
-	 * change, and compiled blocks keep their constants, so the frame buffer
-	 * itself cannot be a range here. But every frame buffer lies in the
-	 * reserved area after SheepMem, which is mapped read and write once for
-	 * the emulator's life: that area is one fixed range, and the helper
-	 * would write there too, since its pages are mapped. */
-	{
-		uint32_t rsv_start, rsv_size;
-		if (sheepshaver_jit_reserved_range(&rsv_start, &rsv_size) && rsv_size >= access_size)
-			emit_branch_if_ea_in_range_size(ea_reg, rsv_start, rsv_size - access_size + 1, valid_locs, valid_count);
 	}
 
 	const uint32_t highmem_valid_starts = (0x10000U >= access_size) ? (0x10000U - access_size + 1) : 0;
@@ -2614,7 +2616,7 @@ static void emit_vsat(int q) {
  * which nothing holds here. A chained exit's first word becomes a branch
  * to its target, so the store is made only when the exit returns; and
  * the saved FPSR goes back before that word (emit_exit_put_back). */
-static void emit_return_to_dispatch(void) {
+static void emit_frame_pop_to_dispatch(void) {
 	emit_vfp_flags_put_back();
 	if (jit_stats_enabled()) {
 		emit_load_imm64(17, (uint64_t)(uintptr_t)&jit_exit_now);
@@ -2622,12 +2624,18 @@ static void emit_return_to_dispatch(void) {
 		emit32(0xB9000000 | (17 << 5) | 15);                    /* STR W15, [X17] */
 	}
 	jit_exit_tag = JIT_EXIT_OTHER;
+}
+static void emit_frame_pop(void) {
 	a64_ldp_post(27, 28, A64_SP, 16);
 	a64_ldp_post(25, 26, A64_SP, 16);
 	a64_ldp_post(23, 24, A64_SP, 16);
 	a64_ldp_post(21, 22, A64_SP, 16);
 	a64_ldp_post(19, RSTATE, A64_SP, 16);
 	a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+}
+static void emit_return_to_dispatch(void) {
+	emit_frame_pop_to_dispatch();
+	emit_frame_pop();
 	a64_ret();
 }
 
@@ -4793,14 +4801,20 @@ static bool compile_one(uint32_t op, uint32_t pc) {
 		 * return ops see exactly what they see when interpreted. */
 		lazy_flush_cr0();
 		ra_flush_all();
-		a64_mov_reg(RTMP0, RSTATE); /* arg0: regs */
+		/* A tail call: the block's frame goes first, and execute_sheep()
+		 * returns to the dispatcher. An EmulOp or a native op may run guest
+		 * code (Execute68k, a callback), which compiles blocks of its own
+		 * and may flush the code cache; no compiled code may then be
+		 * waiting for the call to return. */
+		jit_exit_tag = JIT_EXIT_SHEEP;
+		emit_frame_pop_to_dispatch();
+		a64_mov_reg(RTMP0, RSTATE); /* arg0: regs, before x20 is restored */
 		emit_load_imm32(RTMP1, (int32_t)op);
 		emit_load_imm32(RTMP2, (int32_t)pc);
 		emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_execute_sheep);
-		emit_blr(RTMP4);
+		emit_frame_pop();
+		a64_br(RTMP4);
 		ra_reset();
-		jit_exit_tag = JIT_EXIT_SHEEP;
-		emit_return_to_dispatch();
 		return true;
 
 	case 42: /* lha rD,d(rA) — load halfword algebraic (sign-extended) */

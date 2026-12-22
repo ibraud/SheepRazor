@@ -2,6 +2,7 @@
  *  audio_sdl3.cpp - Audio support, SDL implementation
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -29,8 +30,12 @@
 #include "user_strings.h"
 #include "audio.h"
 #include "audio_defs.h"
+#ifdef SHEEPSHAVER
+#include "awacs_dbdma.h"
+#endif
 
 #include <atomic>
+#include <mutex>
 #include <queue>
 
 #define DEBUG 0
@@ -93,6 +98,61 @@ static void set_audio_status_format(void)
 
 static SDL_AudioStream * main_open_sdl_stream = NULL;
 
+#ifdef SHEEPSHAVER
+// The NewWorld machine's sound chip (newworld/awacs_dbdma.cpp) plays into
+// a stream of its own, which stream_func() mixes into the output. SDL
+// converts from the chip's sample rate.
+static std::mutex awacs_lock;
+static SDL_AudioStream *awacs_stream = NULL;
+static int awacs_rate = 0;
+static int awacs_pull = 0;				// the most bytes the output took in one go
+
+static void awacs_put(const uint8 *data, int bytes, int rate)
+{
+	std::lock_guard<std::mutex> lock(awacs_lock);
+	if (awacs_stream == NULL)
+		return;
+	if (rate != awacs_rate) {
+		const SDL_AudioSpec spec = {SDL_AUDIO_S16BE, 2, rate};
+		SDL_SetAudioStreamFormat(awacs_stream, &spec, NULL);
+		awacs_rate = rate;
+	}
+	SDL_PutAudioStreamData(awacs_stream, data, bytes);
+}
+
+static int awacs_queued_ms(void)
+{
+	std::lock_guard<std::mutex> lock(awacs_lock);
+	if (awacs_stream == NULL)
+		return 0;
+	// What is there beyond what the output takes in one go
+	const int frame = SDL_AUDIO_FRAMESIZE(audio_spec);
+	return (int)((int64)(SDL_GetAudioStreamAvailable(awacs_stream) - awacs_pull) * 1000 / (frame * audio_spec.freq));
+}
+
+static void awacs_open(void)
+{
+	const SDL_AudioSpec spec = {SDL_AUDIO_S16BE, 2, 44100};
+	std::lock_guard<std::mutex> lock(awacs_lock);
+	awacs_stream = SDL_CreateAudioStream(&spec, &audio_spec);
+	awacs_rate = 44100;
+	if (awacs_stream)
+		AwacsDbdmaSetHost(awacs_put, awacs_queued_ms);
+}
+
+static void awacs_close(void)
+{
+	AwacsDbdmaSetHost(NULL, NULL);
+	std::lock_guard<std::mutex> lock(awacs_lock);
+	if (awacs_stream)
+		SDL_DestroyAudioStream(awacs_stream);
+	awacs_stream = NULL;
+}
+#else
+static inline void awacs_open(void) {}
+static inline void awacs_close(void) {}
+#endif
+
 // Init SDL audio system
 static bool open_sdl_audio(void)
 {
@@ -136,6 +196,7 @@ static bool open_sdl_audio(void)
 
 	printf("Using SDL/%s audio output\n", SDL_GetCurrentAudioDriver());
 	audio_frames_per_block = 4096 >> PrefsFindInt32("sound_buffer");
+	awacs_open();
 	start_threads();
 	SDL_ResumeAudioDevice(SDL_GetAudioStreamDevice(stream));
 	return true;
@@ -169,6 +230,7 @@ static void stop_threads() {
 
 static bool close_sdl_audio() {
 	bool had_stream = (main_open_sdl_stream != NULL);
+	awacs_close();
 	if (main_open_sdl_stream) {
 		SDL_DestroyAudioStream(main_open_sdl_stream);
 		main_open_sdl_stream = NULL;
@@ -234,6 +296,11 @@ static void close_audio(void)
 
 void AudioExit(void)
 {
+#ifdef SHEEPSHAVER
+	// The sound chip's engine, before its output goes
+	AwacsDbdmaExit();
+#endif
+
 	// Close audio device
 	close_audio();
 #ifdef BINCUE
@@ -420,6 +487,19 @@ static void SDLCALL stream_func(void *, SDL_AudioStream *stream, int stream_len,
 	//SDL_AudioSpec audio_spec;
 	//int r = SDL_GetAudioStreamFormat(stream, NULL, &audio_spec);// little endianが帰ってくる
 	SDL_MixAudio(dst, src, audio_spec.format, stream_len, get_audio_volume());
+#ifdef SHEEPSHAVER
+	{
+		// The sound chip's output, at the volume the guest gave the chip
+		std::lock_guard<std::mutex> lock(awacs_lock);
+		if (awacs_stream) {
+			if (stream_len > awacs_pull)
+				awacs_pull = std::min(stream_len, time_to_stream_bytes(100));
+			const int n = SDL_GetAudioStreamData(awacs_stream, src, stream_len);
+			if (n > 0)
+				SDL_MixAudio(dst, src, audio_spec.format, n, AwacsDbdmaVolume() / 256.0f);
+		}
+	}
+#endif
 #if defined(BINCUE)
 	MixAudio_bincue(dst, stream_len);
 #endif

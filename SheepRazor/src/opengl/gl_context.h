@@ -67,6 +67,11 @@ bool ContextRead(Context *c, uint32 *pixels);
 // ContextRead() returns it, if no call came in between
 bool ContextReadLater(Context *c);
 
+// As ContextRead(), without the copy: the picture in the GPU's own buffer,
+// until ContextReadUnmap(). NULL: use ContextRead().
+const uint32 *ContextReadMap(Context *c);
+void ContextReadUnmap(Context *c);
+
 // Provided by opengl.cpp: a line in the log under the call being made,
 // and a note (once per text) that the guest asked for something we do
 // not do

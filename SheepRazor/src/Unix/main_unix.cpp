@@ -110,6 +110,7 @@
 #include "sys.h"
 #include "macos_util.h"
 #include "rom_patches.h"
+#include "pseudo_kernel.h"
 #include "user_strings.h"
 #include "vm_alloc.h"
 #include "sigsegv.h"
@@ -1022,6 +1023,17 @@ int main(int argc, char **argv)
 	// Get system info
 	get_system_info();
 
+#if EMULATED_PPC
+	// SS_PK_TEST: the pseudo-kernel's wait and wake tests (tests/newworld),
+	// which need no ROM, no display and no guest
+	if (getenv("SS_PK_TEST")) {
+		const int status = PkSelfTest();
+		fflush(stdout);
+		fflush(stderr);
+		_exit(status);
+	}
+#endif
+
 	// Init system routines
 	SysInit();
 
@@ -1657,7 +1669,7 @@ static void *tick_func(void *arg)
 		}
 
 		// Trigger 60Hz interrupt
-		if (ReadMacInt32(XLM_IRQ_NEST) == 0) {
+		if (PkActive() || ReadMacInt32(XLM_IRQ_NEST) == 0) {	// the pseudo-kernel masks its own
 			SetInterruptFlag(INTFLAG_VIA);
 			TriggerInterrupt();
 		}

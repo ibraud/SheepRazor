@@ -45,6 +45,7 @@
 #include "vm_alloc.h"
 #include "sigsegv.h"
 #include "util_windows.h"
+#include "pseudo_kernel.h"
 //#include "kernel_windows.h"
 
 #define DEBUG 0
@@ -180,6 +181,10 @@ int main(int argc, char **argv)
 	uint32 rom_size;
 	DWORD actual;
 	uint8 *rom_tmp;
+
+	// The pseudo-kernel's fixed areas, before anything can land on them
+	// (SDL and the prefs take address space in 64 KB steps)
+	PkReserveAreas();
 
 	// Initialize variables
 	RAMBase = 0;
@@ -387,6 +392,16 @@ int main(int argc, char **argv)
 	if (getenv("SS_ISA_TEST")) {
 		timer_init();	// mftb reads the time base: without it, a division by zero
 		const int status = isa_test_run();
+		fflush(stdout);
+		fflush(stderr);
+		_exit(status);
+	}
+
+	// SS_PK_TEST: the pseudo-kernel's wait and wake tests (tests/newworld),
+	// which need no ROM, no display and no guest
+	if (getenv("SS_PK_TEST")) {
+		timer_init();	// GetTicks_usec divides by the counter frequency it reads
+		const int status = PkSelfTest();
 		fflush(stdout);
 		fflush(stderr);
 		_exit(status);
@@ -707,7 +722,7 @@ static DWORD tick_func(void *arg)
 		}
 
 		// Trigger 60Hz interrupt
-		if (ReadMacInt32(XLM_IRQ_NEST) == 0) {
+		if (PkActive() || ReadMacInt32(XLM_IRQ_NEST) == 0) {	// the pseudo-kernel masks its own
 			SetInterruptFlag(INTFLAG_VIA);
 			TriggerInterrupt();
 		}

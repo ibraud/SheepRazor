@@ -34,6 +34,8 @@
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "thunks.h"
+#include "pseudo_kernel.h"
+#include "awacs_dbdma.h"
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -314,6 +316,11 @@ void sheepshaver_cpu::execute_sheep(uint32 opcode)
 		break;
 
 	case 2:		// EXEC_NATIVE
+		if (NATIVE_OP_field::extract(opcode) == NATIVE_PK_CALL) {
+			// NewWorld pseudo-kernel trap: the handler sets pc itself
+			PkHandleTrap(registers());
+			break;
+		}
 		execute_native_op(NATIVE_OP_field::extract(opcode));
 		if (FN_field::test(opcode))
 			pc() = lr();
@@ -356,6 +363,10 @@ int sheepshaver_cpu::compile1(codegen_context_t & cg_context)
 
 	case 2: {	// EXEC_NATIVE
 		uint32 selector = NATIVE_OP_field::extract(opcode);
+		// NewWorld pseudo-kernel trap: left to execute_sheep(), which
+		// hands it to the pseudo-kernel; that sets pc itself
+		if (selector == NATIVE_PK_CALL)
+			break;
 		switch (selector) {
 #if !PPC_REENTRANT_JIT
 		// Filter out functions that may invoke Execute68k() or
@@ -930,6 +941,11 @@ static inline bool sheepshaver_jit_access_valid(uint32 ea, uint32 size, bool sto
 		}
 		return true;
 	}
+	// The pseudo-kernel's copy of the ROM at 0xFFC00000 (read only). Loads
+	// from it went to mincore each time, which the ROM's own loads did in
+	// their millions at boot (a profile put 21% of the samples there).
+	if (!store && PkRomShadowSize && sheepshaver_jit_range_contains(ea, size, PkRomShadowBase, PkRomShadowSize))
+		return true;
 	if (sheepshaver_jit_range_contains(ea, size, (uint32)KERNEL_DATA_BASE, KERNEL_AREA_SIZE))
 		return true;
 	if (sheepshaver_jit_range_contains(ea, size, (uint32)KERNEL_DATA2_BASE, KERNEL_AREA_SIZE))
@@ -1986,6 +2002,13 @@ int sheepshaver_cpu::jit_self_test()
 }
 #endif
 
+static uint32 pk_entry = 0;	// pseudo-kernel start address
+
+static bool pk_syscall(powerpc_cpu *cpu)
+{
+	return PkHandleSyscall(cpu->registers());
+}
+
 /*
  *  SS_ALTIVEC_SELFTEST=1, before the ROM starts: each AltiVec operation
  *  runs with distinct registers, then with its destination shared with a
@@ -2818,6 +2841,16 @@ void init_emul_ppc(void)
 	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
 	WriteMacInt32(XLM_RUN_MODE, MODE_68K);
 
+	// NewWorld ROMs run by the host pseudo-kernel start at the 68k
+	// emulator's own entry
+	if (PkActive()) {
+		pk_entry = PkStart(ppc_cpu->registers());
+		if (pk_entry == 0) {
+			fprintf(stderr, "NewWorld: the pseudo-kernel could not start\n");
+			QuitEmulator();
+		}
+		ppc_cpu->set_syscall_callback(pk_syscall);
+	}
 	if (getenv("SS_ALTIVEC_SELFTEST") && getenv("SS_ALTIVEC_SELFTEST")[0] == '1') {
 		const int fails = ppc_cpu->altivec_self_test();
 		fflush(stderr);
@@ -2916,6 +2949,8 @@ void init_emul_op_trampolines(basic_dyngen & dg)
 
 void emul_ppc(uint32 entry)
 {
+	if (PkActive())
+		entry = pk_entry;
 #if 0
 	ppc_cpu->start_log();
 #endif
@@ -2937,6 +2972,10 @@ void TriggerInterrupt(void)
   if (ppc_cpu)
 	  ppc_cpu->trigger_interrupt();
 #endif
+  // After the CPU's flag is set, so that the pseudo-kernel's sleep ends
+  // with the interrupt ready to be taken
+  if (PkActive())
+	  PkKick();
 }
 
 void HandleInterrupt(powerpc_registers *r)
@@ -2973,6 +3012,12 @@ void HandleInterrupt(powerpc_registers *r)
 			return;
 	}
 #endif
+
+	// The NewWorld pseudo-kernel delivers its own interrupts
+	if (PkActive()) {
+		PkHandleInterrupt(r);
+		return;
+	}
 
 	// Do nothing if interrupts are disabled
 	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0)
@@ -3095,6 +3140,9 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 	case NATIVE_ETHER_IRQ:
 		EtherIRQ();
 		break;
+	case NATIVE_AWACS_IRQ:
+		AwacsDbdmaInterrupt();
+		break;
 	case NATIVE_ETHER_INIT:
 		gpr(3) = InitStreamModule((void *)gpr(3));
 		break;
@@ -3149,6 +3197,12 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 	case NATIVE_NQD_UNKNOWN_HOOK:
 		gpr(3) = NQD_unknown_hook(gpr(3));
 		break;
+	case NATIVE_NQD_OP_HOOK_1: gpr(3) = NQD_op_hook(gpr(3), 1); break;
+	case NATIVE_NQD_OP_HOOK_3: gpr(3) = NQD_op_hook(gpr(3), 3); break;
+	case NATIVE_NQD_OP_HOOK_4: gpr(3) = NQD_op_hook(gpr(3), 4); break;
+	case NATIVE_NQD_OP_HOOK_5: gpr(3) = NQD_op_hook(gpr(3), 5); break;
+	case NATIVE_NQD_OP_HOOK_6: gpr(3) = NQD_op_hook(gpr(3), 6); break;
+	case NATIVE_NQD_OP_HOOK_7: gpr(3) = NQD_op_hook(gpr(3), 7); break;
 	case NATIVE_NQD_BITBLT_HOOK:
 		gpr(3) = NQD_bitblt_hook(gpr(3));
 		break;

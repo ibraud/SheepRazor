@@ -29,6 +29,10 @@ namespace seamless {
 void HostFrame(const uint8 *pixels, int pitch, int width, int height, bool swap,
                int dx, int dy, int dw, int dh, int px, int py, int ox, int oy);
 
+// The gamma ramp HostFrame() puts the frame's pixels through from now on:
+// 256 values each for red, green and blue, kept by the caller, or NULL.
+void HostFrameRamp(const uint8 *rgb);
+
 // Destroy all host windows.
 void HostExit(void);
 
@@ -52,8 +56,21 @@ void HostFocusGained(uint32 id);
 // a PPM file. Returns the number of pixels it shows, -1 if there is none.
 int HostOverlayShot(int display, const char *path);
 
+// For tests: what the host windows show, one "WxH N mean R G B max R G B"
+// for each (N pixels inside its shape), into buf. Returns buf.
+const char *HostPixelReport(char *buf, int size);
+
 // Number of host windows, for tests.
 int HostWindowCount(void);
+
+// For tests (any thread): at the next HostFrame(), look at every host
+// window. Returns the number of pixels it keeps that differ from the frame
+// where the guest shows the window: 0 once the guest has stopped drawing;
+// -1 if no frame came. out[0] gets the number of host windows, out[1] the
+// pixels its texture draws that differ from those it keeps (0 at any
+// time), out[2] the windows whose drawing could not be read back at their
+// own size (a display with more than one pixel to a point).
+int HostPixelCheck(int out[3]);
 
 }
 

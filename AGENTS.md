@@ -234,12 +234,21 @@ display of 100 Hz or more. This fork's default is 1; upstream's, 8,
 gives 7.5 frames a second in window mode. While the frame stays the same
 and no input comes in, the check slows to 15 a second.
 
+`idlewait true` lets the emulator sleep when the guest calls
+SynchIdleTime with no event waiting, which Mac OS does on every
+WaitNextEvent. A guest that has run for 2 ms since its last such call is
+taken to be working and is not put to sleep. `SS_IDLE_BUSY_USEC=N` in
+the environment sets that time in microseconds; 0 sleeps at every call,
+as before 2026-12-21. Compare with 0 when idle CPU rises or a program's
+frame rate drops.
+
 | Feature | Prefs | Notes |
 |---|---|---|
 | Seamless mode | `screen seamless` | macOS. Ctrl-F2 shows the whole guest screen and goes back. A program that hides the guest's menu bar (a full-screen game) gets this desktop mode on its own until it shows the menu bar again; `autodesktop false` turns that off. The main display also offers the standard sizes below the display's (640x480 to 1600x1200), shown scaled to fit in desktop mode; `seamlessmodes false` offers the display's size only. `screen seamless/overlay` is the older single-window stage. `screen win/1024/768` is the plain window, useful for comparison. |
 | More displays | `displays N` (1–4) | macOS. Without it, one guest display per host display at startup; `displays 1` keeps one. Desktop mode (Ctrl-F2) shows the main display only. |
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
-| OpenGL | `opengl true` | Plug-in needed (below). `glgamma false` ignores the guest's gamma ramp. |
+| OpenGL | `opengl true` | Plug-in needed (below). |
+| Gamma ramps | on; `gamma false` turns them off | SDL 3 hosts. The screen is shown through what the guest's gamma ramp changes from the one Mac OS sets when it starts: fades, and ramps that games or Monitors set. With `gamma false`, only OpenGL's pictures go through the ramp, and `glgamma false` turns that off too. |
 | JIT | `jit true` | AArch64 hosts: Apple silicon, and Linux on AArch64. Off by default. |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
 | Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
@@ -373,6 +382,11 @@ take a file path.
 - `SS_JIT_STORE_CHECK=0`: stop catching guest stores over compiled code.
   Programs that write code without flushing caches, such as Quake III,
   need the check.
+- `SS_NESTED_BLOCKS=0` (AArch64 hosts, with or without the JIT): nested
+  runs (interrupt handlers, `Execute68k`, callbacks into the guest) are
+  interpreted one instruction at a time, as before 2026-12-21, instead of
+  using the block cache and compiled code. Try it when a fault appears
+  only while interrupts or sound are busy.
 - `SS_JIT_CHECK=1`: checks the JIT's own tables as it runs, and reports
   failures as `PPC-JIT-A64-CHECK` lines.
 - `SS_JIT_DUMP=FILE`: writes every compiled block (guest address and host
@@ -397,6 +411,11 @@ take a file path.
   .21, .25, .28 to .31: fdiv, fsub, fadd, fmul and fmadd and its kin),
   which the dyngen JIT gets wrong (PLAN.md, Open faults);
   `SS_JIT_DENY=none` compiles everything.
+- A list that leaves only part of the FP arithmetic to the interpreter
+  makes each of those instructions bring the FPSCR up to date at once,
+  some 40 times slower than either with all of it denied or with none:
+  an FP-heavy program (iTunes playing) then does not keep up. Bisect FP
+  arithmetic with the instruction tests or a short guest loop instead.
 
 ### Instruction results
 
@@ -435,6 +454,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   frsqrte against the 32-bit PowerPC manual: the error bounds, special
   values, FPSCR bits, FPRF and CR1. By itself it checks the interpreter
   leg; give `run.sh`'s options after `--` for more.
+- `tests/isa/fp_speed.sh [--bin PATH]` times the bench's scalar FP loop
+  with the JIT on and off, and fails when it is under half as fast with
+  the JIT on. Run it on 64-bit Windows after a change to the FPSCR
+  handling or the deny list: there the JIT calls the interpreter for FP
+  arithmetic.
 - Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
   and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
 - Hosts. The baseline is recorded on macOS on Apple silicon.
@@ -472,6 +496,10 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   stays unchanged for 30 swaps and 30 VBLs. Try it when a window shows a
   stale or overdrawn frame. `GL_LOG` counts the swaps by route, and
   standard error says when a context's swaps first start to wait.
+- `SS_GL_READ=copy`: a swap's picture is copied out of the GPU's
+  read-back buffer before it is written into the guest frame, as before;
+  by default it is written from that buffer. Compare when a window shows a
+  wrong picture.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
   does standard error say anything?
@@ -499,6 +527,22 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   - `--dispose` closes its window after its last swap, and calls the
     library 8 seconds later.
   - `--still` draws one frame and makes no more calls.
+
+### Sound on Mac OS 9.1 to 9.2.2
+
+- These systems play through Apple's own built-in output, which drives
+  an AWACS sound chip and its DBDMA channel. The emulator provides both
+  (`newworld/awacs_dbdma.cpp`, SDL 3 builds) and the registry nodes that
+  name them. 9.0.4 and earlier use the emulator's own sound component, as
+  before.
+- `AWACS_LOG=FILE`: each start and stop of the DMA channel with counts
+  so far (commands, buffers, bytes, interrupts, and interrupts whose
+  handler came late), each chip register write seen with the volume it
+  gives, and totals at exit. A sound that plays shows `run:`, then
+  `stop:` with the bytes grown by 176400 a second.
+- No `run:` line when a program plays: check the Sound control panel.
+  Output should list Built-in, and Main Volume should move. With
+  `nosound true` the nodes are left out and the system plays nothing.
 
 ### Game controllers
 
@@ -569,24 +613,56 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   - presents and the parts of the texture upload;
   - OpenGL's read-back, and pictures written into the guest frame;
   - the event pump;
-  - in seamless mode, the host window order.
+  - in seamless mode, the host window order, the host windows' pixels
+    (`hostframe`, which with more than one display holds the compare of
+    the other displays) and each host window drawn (`hostwin`).
 
-  It also counts torn compares and pictures never shown, and the page
-  faults per texture upload. PLAN.md, under "Frame presentation", says
+  It also counts torn compares and pictures never shown, the page
+  faults per texture upload, and the bytes of the frame the compares
+  looked at (`compared`). PLAN.md, under "Frame presentation", says
   what the steps are; the runs that used it are in the full log
   (`git show 527f7d1e:PLAN.md`).
-- On macOS the frame reaches the GPU through two pixel-buffer textures,
-  written in turn. Standard output says so at each screen set-up
-  (`Frame upload: ...`), or why it fell back to `SDL_LockTexture`.
-  `SS_FRAME_TEXTURE=lock` forces that fallback, the path other hosts take.
-  `SS_FRAME_TEXTURE=check` converts the whole frame again after each upload
-  and, every 5 seconds, reports on standard error the pixels of the pixel
+- In seamless mode at 120 refreshes a second, every second compare
+  takes the whole frame; the one between looks only where the frame
+  changed within the last second. `SS_COMPARE_COLD=1` compares the whole
+  frame every time, as before; `SS_COMPARE_COLD=N` every Nth time. With
+  more than one display, a display after the first that has not changed
+  for a second and does not have the host pointer on it is compared at
+  every fourth VBL; `SS_EXTRA_COLD=1` compares it at every VBL, as
+  before. Try both when a change somewhere new comes up late.
+- A host window is drawn again only when a pixel of its own differs from
+  what it keeps; the compare's rectangle also takes in pixels of the
+  windows beside the one that changed. `SEAMLESS_REDRAW=all` draws every
+  window with a pixel in the rectangle, as before. Try it when a host
+  window shows a stale picture. With `testctl` set, `seamless pixels`
+  counts the pixels the host windows keep that differ from the frame
+  where the guest shows them (0 once the guest has stopped drawing), and
+  the pixels their textures draw that differ from those kept (0 always).
+- On macOS in window mode the GPU draws the frame from the memory the
+  guest draws into (or, below Millions, from the 32-bit copy it is
+  converted into), with no upload. In seamless mode the frame reaches the
+  GPU through two pixel-buffer textures, written in turn. Standard output
+  says which at each screen set-up (`Frame upload: ...`), and why not the
+  first, or why it fell back to `SDL_LockTexture`.
+  `SS_FRAME_TEXTURE=buffers` forces the pixel buffers and
+  `SS_FRAME_TEXTURE=lock` `SDL_LockTexture`, the path other hosts take.
+  `SS_FRAME_TEXTURE=directcheck` reads back what was drawn from the frame's
+  own memory, every 5 seconds, and reports the pixels that differ from the
+  frame (`frame-readback` on standard error), where the window shows it one
+  to one.
+  `SS_FRAME_TEXTURE=check` uses the pixel buffers, converts the whole
+  frame again after each upload and, every 5 seconds, reports on standard error the pixels of the pixel
   buffer that differ from it. "Stale" pixels changed after the last
   compare; `SDL_LockTexture` shows them late too. "Wrong" pixels also
   differ from what `SDL_LockTexture` would show, and should never appear.
   Presents during which OpenGL or RAVE wrote into the frame are left out.
   In window mode it also reads back what was drawn, every 5 seconds, and
   compares that with the frame, where the window shows it one to one.
+- 256 colours (and fewer) and Thousands are made 32-bit by
+  `frame_convert.h`, not by `SDL_BlitSurface`. `SS_FRAME_CONVERT=sdl`
+  goes back to `SDL_BlitSurface`; `SS_FRAME_CONVERT=check` runs both and,
+  every 5 seconds, reports on standard error the pixels that differ,
+  which should be 0. `tests/frame/run.sh` checks the same without a guest.
 - In window mode the frame is checked for changes 4 ms after each VBL's
   present, so a picture the guest draws just after its VBL is shown at the
   next one. `SS_FRAME_WAKE=timer` checks on the redraw thread's own 60 Hz
@@ -598,6 +674,25 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   where it went if it moved. `SS_PRESENT_REPEAT=1` keeps only the showing
   once more; `SS_PRESENT_REPEAT=0` turns both off, to compare when
   pictures go missing or the emulation thread is short of time.
+- Gamma ramps (fades). Standard output says `Gamma: the guest set a ramp
+  of its own` the first time a ramp changes the picture. With `testctl`
+  set:
+  - `gamma` gives the video driver's ramp and what the host puts the
+    screen through (`shown off` while that is nothing);
+  - `gamma test R G B` scales the ramp to those percentages with no guest
+    program (`0 0 0` is a fade to black, `100 100 100` ends it);
+  - `shot` saves the screen as the host shows it, and `shot raw PATH` as
+    the guest wrote it;
+  - `seamless colours` gives the mean and greatest colour of each host
+    window.
+
+  In window mode, `SS_FRAME_TEXTURE=check`'s read-back line also gives
+  the mean and greatest colour of what was drawn. `tools/dsp/mkdsptest.py
+  --fadewait 15` makes a DrawSprocket program whose fades last long
+  enough to look at. At 256 colours and below the ramp is in the colours
+  the driver hands the host (`cscSetEntries`), as it always was: those
+  show the guest's whole ramp, Thousands and Millions only what it
+  changes from the start-up ramp. `gamma false` turns the handling off.
 - Compare against `screen seamless/overlay` and window mode. Ctrl-F2
   shows what the guest itself drew.
 - With `testctl` set:
@@ -609,6 +704,49 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   - the testctl `shot PATH` command saves the guest screen.
 - `tests/seamless/run.sh` runs the unit tests.
 - `tools/sdlcap` checks which SDL3 window features a new host supports.
+
+### NewWorld pseudo-kernel
+
+For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
+9.2.2"); idle with any other ROM.
+
+- `PK_LOG=FILE`: a trace of every KCall and `sc`. It is heavy: the guest
+  runs slower and the host busier with it.
+- `PK_STATS=1`: every 5 seconds, a `pk-stats` line on standard error:
+  how many of blue's refused waits were answered at once and how many
+  slept, what ended the sleeps (a host interrupt, a watched object, the
+  time, an interrupt posted for the emulator), the host interrupt flags
+  taken by kind, how long the emulation thread slept, how many sleeps
+  ended at once (the interrupt came while blue ran), and the tasks
+  waiting. It also checks the wait table;
+  `check ok` should end every line, and a `PK-CHECK` line names a task
+  that waits on an object that has something for it.
+- `tests/newworld/run.sh` tests the waits and wakes without a ROM: the
+  wait table and the emulation thread's sleep alone, then the MP calls
+  inside the emulator (`SS_PK_TEST=1`; `--bin PATH` names the emulator).
+
+### QuickDraw acceleration
+
+- `gfxaccel true` (the default) draws some of Native QuickDraw's
+  rectangle work in the emulator: fills and inversions, and copies between
+  pixel maps of one depth (8, 16 or 32 bits) in srcCopy, the other Boolean
+  modes and transparent. Everything else is QuickDraw's own code:
+  clips that are not rectangles, copies that change depth or size, the
+  arithmetic modes, 1-bit pixel maps. `gfxaccel false` leaves it all to
+  QuickDraw; compare the two when a picture is drawn wrong.
+- `python3 tools/qd/mkqdtest.py check` makes "QD Check", a guest program
+  that draws once in each mode, depth, clip and overlap. Run it from
+  Startup Items with `gfxaccel true` and again with `gfxaccel false`, save
+  each run's pixels with `tools/qd/qdread.py --dump`, and compare them
+  with `qdread.py --compare`: they must be the same, byte for byte. The
+  docstrings give the steps. `mkqdtest.py bench` makes "QD Bench", which
+  times the same calls.
+- `SS_NQD_STATS=1`: every 5 seconds, `nqd-stats` lines on standard error:
+  for each operation QuickDraw asked the hooks about, with its transfer
+  mode and depths, the calls and the pixels of their rectangles, drawn in
+  the emulator (`native`) or left to QuickDraw (`guest`), and the time
+  spent drawing in the emulator. The comment at the top of `gfxaccel.cpp`
+  gives the operation codes and the `why` bits.
 
 ### Crashes and hangs
 

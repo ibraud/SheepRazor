@@ -35,7 +35,10 @@ Copyright holders
       write protection, sys_icache_invalidate) is Ken Hawkins' work, on a
       cache-flush base from macemu-jit. The name and purpose of
       ppc_jit_aarch64_invalidate_range() follow SheepStation's function of
-      that name; the code behind it is written here. SheepStation was
+      that name; the code behind it is written here. The NewWorld
+      pseudo-kernel (SheepRazor/src/newworld) follows the design of
+      SheepStation's PseudoKernel for NanoKernel v02.28 ROMs, read at the
+      same commit; it is written here, not copied. SheepStation was
       otherwise read as a reference and is not merged into this tree.
   * Sierra Burkhart
       PocketShaver (https://github.com/sierra760/PocketShaver). The AltiVec
@@ -106,9 +109,12 @@ is named SheepRazor/ here, and the paths below use the new name.
   BasiliskII/src/CrossPlatform/vm_alloc.cpp
   BasiliskII/src/MacOSX/utils_macosx.h
   BasiliskII/src/MacOSX/utils_macosx.mm
+  BasiliskII/src/SDL/audio_sdl3.cpp
+  BasiliskII/src/SDL/video_sdl2.cpp
   BasiliskII/src/SDL/video_sdl3.cpp
   BasiliskII/src/Unix/configure.ac
   BasiliskII/src/Unix/prefs_editor_gtk3.cpp
+  BasiliskII/src/Unix/timer_unix.cpp
   BasiliskII/src/adb.cpp
   BasiliskII/src/audio.cpp
   BasiliskII/src/extfs.cpp
@@ -116,6 +122,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   BasiliskII/src/include/audio_defs.h
   BasiliskII/src/timer.cpp
   README.md  (replaced; upstream's is README.upstream.md)
+  SheepRazor/src/CrossPlatform/sigsegv.cpp
   SheepRazor/src/MacOSX/Info.plist.in
   SheepRazor/src/MacOSX/SheepShaver.entitlements
   SheepRazor/src/MacOSX/SheepShaver.icns  (new art)
@@ -139,6 +146,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/Windows/user_strings_windows.cpp
   SheepRazor/src/Windows/SheepShaver.ico  (new art)
   SheepRazor/src/emul_op.cpp
+  SheepRazor/src/gfxaccel.cpp
   SheepRazor/src/include/cpu_emulation.h
   SheepRazor/src/include/emul_op.h
   SheepRazor/src/include/main.h
@@ -177,6 +185,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/main.cpp
   SheepRazor/src/name_registry.cpp
   SheepRazor/src/prefs_items.cpp
+  SheepRazor/src/rom_patches.cpp
   SheepRazor/src/thunks.cpp
   SheepRazor/src/user_strings.cpp
   SheepRazor/src/video.cpp

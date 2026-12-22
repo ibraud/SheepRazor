@@ -17,20 +17,32 @@
  *    mouse X Y            move the pointer (guest screen coordinates)
  *    down [BUTTON]        press a mouse button (default 0)
  *    up [BUTTON]          release a mouse button
+ *    rclick               a host right-click: press and release the right button as the host
+ *                         sends it (Control-click with the prefs item "rightclick")
  *    click X Y            move, press and release button 0
  *    dclick X Y           double click
  *    drag X1 Y1 X2 Y2     press at 1, move to 2 in steps, release
  *    keydown CODE         Mac virtual key code, decimal or 0x hex
  *    keyup CODE
  *    key CODE             press and release
- *    shot PATH            write the guest screen to a 24-bit BMP file
+ *    gamma                -> ok base ... opengl ... screen ... shown ... (five points each: OpenGL's base and ramp,
+ *                            the video driver's ramp in red, green and blue, and what the host shows the screen through)
+ *    gamma test R G B     scale the screen's ramp to these percentages (100 100 100: as the guest set it)
+ *    shot PATH            write the guest screen to a 24-bit BMP file, through the gamma ramp where the host shows
+ *                         it through one (Thousands and Millions, prefs item "gamma"); "shot raw PATH": never
  *    desktop on|off       -> ok (seamless mode: show or hide the guest desktop)
  *    seamless             -> ok win X Y guest X Y opaque 0|1 desktop 0|1 button 0|1 menu 0|1 space N auto N (host pointer as seamless
  *                            mode sees it; space: 1 the guest screen is in a full-screen Space or on its way, 2 the test
  *                            switch below; auto: 1 desktop mode is on for a full-screen program, +2 that is enabled)
  *    autodesktop on|off   -> ok (desktop mode for full-screen programs, as the prefs item autodesktop)
+ *    seamless pixels      -> ok N windows W drawn D unread U (per-window seamless mode: of the W host windows, N
+ *                            pixels kept that differ from the frame where the guest shows the window, 0 once
+ *                            the guest has stopped drawing, -1 if no frame came; D pixels their textures draw
+ *                            that differ from those kept, 0 at any time; U windows not read back at their own
+ *                            size, on a display with more than one pixel to a point)
  *    seamless displays    -> ok origin X Y display X Y W H HX HY ... (the displays host windows are cut to, main first:
  *                            canvas origin in guest coordinates, each one's place on the canvas and its host position)
+ *    seamless colours     -> ok N | WxH PIXELS mean R G B max R G B | ... (what each host window shows)
  *    debug noraise|nooverlay|space|dragcheck|active on|off   seamless mode fault-finding switches (dragcheck: see
  *                            AGENTS.md; space: the host windows
  *                            act as in desktop mode, without the Space; SEAMLESS_DEBUG=space,nooverlay in the
@@ -127,11 +139,18 @@ static volatile bool running = false;
  *  condition is the opposite of the one round the real definition.
  */
 
+// A host right button press or release (video_sdl3.cpp; elsewhere the button as is)
+void VideoRightButton(bool down);
 #if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
+void VideoRightButton(bool down) { if (down) ADBMouseDown(1); else ADBMouseUp(1); }
 int VideoMouseGrabState(void) { return 0; }
 void VideoMouseLetGo(void) {}
 void VideoMouseHotkey(void) {}
 int VideoHostCursorShown(void) { return -1; }
+#endif
+#if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3))
+bool video_gamma_test(int r, int g, int b) { return false; }
+const uint8 *video_gamma_ramp(void) { return NULL; }
 #endif
 #if !(defined(USE_SDL_VIDEO) && defined(USE_SDL3) && defined(ENABLE_SEAMLESS))
 void SeamlessFakeLayout(bool on, int x, int y, int w, int h, int top) {}
@@ -140,6 +159,8 @@ int seamless_canvas_shot(int index, const char *path) { return -1; }
 #endif
 #if !(defined(ENABLE_SEAMLESS) && defined(USE_SDL3))
 int seamless::HostOverlayShot(int d, const char *path) { return -1; }
+int seamless::HostPixelCheck(int out[3]) { return -1; }
+const char *seamless::HostPixelReport(char *buf, int size) { snprintf(buf, size, "ok 0"); return buf; }
 #endif
 
 
@@ -165,7 +186,7 @@ static void frame_rgb(const uint8 *src, int x, int bits, const rgb_color *pal, u
 }
 
 // Convert the guest frame buffer to bottom-up 24-bit BGR rows (BMP order)
-static bool capture_screen(std::vector<uint8> &out, int &w, int &h, int &bits)
+static bool capture_screen(std::vector<uint8> &out, int &w, int &h, int &bits, bool raw = true)
 {
 	if (screen_base == 0)		// video_activated is not maintained by the SDL driver
 		return false;
@@ -187,12 +208,18 @@ static bool capture_screen(std::vector<uint8> &out, int &w, int &h, int &bits)
 	default: return false;
 	}
 
+	// As the host shows it: 256 colours and below have the ramp in their colours
+	extern const uint8 *video_gamma_ramp(void);
+	const uint8 *ramp = raw || bits <= 8 ? NULL : video_gamma_ramp();
 	for (int y = 0; y < h; y++) {
 		const uint8 *src = fb + (size_t)y * row_bytes;
 		uint8 *dst = &out[(size_t)(h - 1 - y) * row_out];
 		for (int x = 0; x < w; x++) {
 			uint8 r, g, b;
 			frame_rgb(src, x, bits, mac_pal, r, g, b);
+			if (ramp) {
+				r = ramp[r]; g = ramp[256 + g]; b = ramp[512 + b];
+			}
 			dst[x * 3] = b; dst[x * 3 + 1] = g; dst[x * 3 + 2] = r;
 		}
 	}
@@ -201,11 +228,11 @@ static bool capture_screen(std::vector<uint8> &out, int &w, int &h, int &bits)
 
 static void put32(uint8 *p, uint32 v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 
-static bool write_bmp(const char *path)
+static bool write_bmp(const char *path, bool raw)
 {
 	std::vector<uint8> px;
 	int w, h, bits;
-	if (!capture_screen(px, w, h, bits))
+	if (!capture_screen(px, w, h, bits, raw))
 		return false;
 	uint8 hdr[54];
 	memset(hdr, 0, sizeof(hdr));
@@ -262,7 +289,7 @@ static std::string handle(const std::string &line)
 
 	// Pointer commands take priority over the host pointer for a while
 	if (!strcmp(cmd, "mouse") || !strcmp(cmd, "down") || !strcmp(cmd, "up") || !strcmp(cmd, "click")
-	 || !strcmp(cmd, "dclick") || !strcmp(cmd, "drag"))
+	 || !strcmp(cmd, "dclick") || !strcmp(cmd, "drag") || !strcmp(cmd, "rclick"))
 		last_pointer_command = GetTicks_usec();
 
 	if (!strcmp(cmd, "size")) {
@@ -350,8 +377,15 @@ static std::string handle(const std::string &line)
 	if (!strcmp(cmd, "pad"))
 		return GamepadTestCommand(args);
 	if (!strcmp(cmd, "gamma")) {
+		// "gamma test R G B": the screen's ramp scaled to these percentages
+		// (100 100 100: as the guest set it), without a guest program
+		int tr, tg, tb;
+		if (sscanf(args, "test %d %d %d", &tr, &tg, &tb) == 3) {
+			extern bool video_gamma_test(int r, int g, int b);
+			return video_gamma_test(tr, tg, tb) ? "ok" : "err not on this host";
+		}
 		const uint8 *base = GLGammaBase(), *ramp = GLGammaRamp();
-		static char r[160];
+		static char r[320];
 		char *p = r;
 		p += snprintf(p, sizeof(r), "ok base");
 		for (int i : {0, 64, 128, 192, 255})
@@ -362,6 +396,24 @@ static std::string handle(const std::string &line)
 		else
 			for (int i : {0, 64, 128, 192, 255})
 				p += snprintf(p, r + sizeof(r) - p, " %d", ramp[i]);
+		// The video driver's ramp, red then green then blue, and whether the
+		// host shows the screen through it
+		p += snprintf(p, r + sizeof(r) - p, " screen");
+		for (int i : {0, 64, 128, 192, 255})
+			p += snprintf(p, r + sizeof(r) - p, " %d", mac_gamma[i].red);
+		for (int i : {0, 64, 128, 192, 255})
+			p += snprintf(p, r + sizeof(r) - p, " %d", mac_gamma[i].green);
+		for (int i : {0, 64, 128, 192, 255})
+			p += snprintf(p, r + sizeof(r) - p, " %d", mac_gamma[i].blue);
+		// What the host puts the screen's pixels through (red), "off" when nothing
+		extern const uint8 *video_gamma_ramp(void);
+		const uint8 *shown = video_gamma_ramp();
+		p += snprintf(p, r + sizeof(r) - p, " shown");
+		if (!shown)
+			p += snprintf(p, r + sizeof(r) - p, " off");
+		else
+			for (int i : {0, 64, 128, 192, 255})
+				p += snprintf(p, r + sizeof(r) - p, " %d", shown[i]);
 		return r;
 	}
 	if (!strcmp(cmd, "mouse")) {
@@ -373,6 +425,13 @@ static std::string handle(const std::string &line)
 		sscanf(args, "%d", &a);
 		if (a < 0 || a > 2) return "err button";
 		if (cmd[0] == 'd') ADBMouseDown(a); else ADBMouseUp(a);
+		return "ok";
+	}
+	if (!strcmp(cmd, "rclick")) {
+		VideoRightButton(true);
+		sleep_ms(150);
+		VideoRightButton(false);
+		sleep_ms(200);				// The Control-click's steps go out a tick apart
 		return "ok";
 	}
 	if (!strcmp(cmd, "click") || !strcmp(cmd, "dclick")) {
@@ -555,6 +614,17 @@ static std::string handle(const std::string &line)
 			len += snprintf(buf + len, sizeof(buf) - len, " display %d %d %d %d %d %d", d[i].x, d[i].y, d[i].w, d[i].h, d[i].host_x, d[i].host_y);
 		return buf;
 	}
+	if (!strcmp(cmd, "seamless") && !strcmp(args, "pixels")) {
+		int out[3] = { 0, 0, 0 };
+		const int n = seamless::HostPixelCheck(out);
+		char buf[96];
+		snprintf(buf, sizeof(buf), "ok %d windows %d drawn %d unread %d", n, out[0], out[1], out[2]);
+		return buf;
+	}
+	if (!strcmp(cmd, "seamless") && !strcmp(args, "colours")) {
+		static char buf[2048];
+		return seamless::HostPixelReport(buf, sizeof(buf));
+	}
 	if (!strcmp(cmd, "seamless")) {
 		const seamless::TickInfo t = seamless::GetTickInfo();
 		char buf[160];
@@ -668,8 +738,9 @@ static std::string handle(const std::string &line)
 		return reply;
 	}
 	if (!strcmp(cmd, "shot")) {
-		if (sscanf(args, "%1023[^\r\n]", path) != 1) return "err usage: shot PATH";
-		return write_bmp(path) ? "ok" : "err capture failed";
+		const bool raw = !strncmp(args, "raw ", 4);
+		if (sscanf(raw ? args + 4 : args, " %1023[^\r\n]", path) != 1) return "err usage: shot [raw] PATH";
+		return write_bmp(path, raw) ? "ok" : "err capture failed";
 	}
 	return "err unknown command";
 }
