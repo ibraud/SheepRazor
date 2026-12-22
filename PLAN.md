@@ -243,7 +243,7 @@ Guest displays mirror the host displays, in number and size.
 | macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs differ on 8 `lfs` rows: Open faults); no Intel Mac has run it. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
 | Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled but FP arithmetic, which stays on the interpreter (Open faults). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
-| Linux on X11 | x86-64: expected to work through SDL3; built only for the instruction tests (#25). AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
+| Linux on X11 | x86-64: 9.0.4 and 9.2.2 boot with no display, with and without the dyngen JIT, on a stock kernel (2026-12-22); no display tried. AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
 
@@ -5200,6 +5200,8 @@ Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to
 
 2026-12-21 (fix/win64-031): on 64-bit Windows both kernel pages are now mapped at the guest block's base plus their addresses (two views of one section, as on 32-bit Windows; the block ends at 0x5fff0000 and vm_init places it where both are free), so a memory access tests no address: the two tests of the pk port had cost the Quake III timedemo a fifth of its frame rate under the JIT. A change of the guest's resolution no longer stops the emulator there: the block's allocator (vm_bulk.h, `tests/vmalloc/run.sh`) gives the frame buffer its old place again.
 
+2026-12-22 (fix/linux-x86-jit): the dyngen JIT runs on Linux x86-64 on a stock kernel, with configure's defaults and no root setting. Real addressing needs guest page 0 at host address 0 (`vm.mmap_min_addr` 0), and the precompiled ops add no offset, so direct addressing had no JIT. The default there is now direct addressing 64 KB up, with the ops compiled at build time and the offset a constant in them; Linux maps at fixed addresses, so Windows' one block (`MEM_BULK`) is not needed. The guest's areas are reserved at start-up (`vm_low.h`), which keeps the code cache and the JIT's data out of guest memory and below the executable at 0x78048000; `tests/vmalloc` checks it. Two dyngen faults came out on the way: an off-by-one buffer in dyngen itself (stopped by Ubuntu's fortified build), and `op_jump_next_A0` laid out past its `ret` by current GCC (as on 64-bit Windows). Arch Linux (GCC 16) and WSL2 Ubuntu 24.04 (GCC 13): 9.0.4 and 9.2.2 boot with the JIT, 20 of 20 each on the first, 5 of 5 on the second; SRBench 4.1 s with the JIT against 17.4 s without; boot to the Finder 6.3 s against 10.0 s (9.0.4) and 8.0 s against 12.5 s (9.2.2). `tests/isa`: the interpreter as before (834 + 31 excepted); the JIT legs 786 match, 71 excepted, and differ on the 8 `lfs` rows (Open faults), as macOS x86-64 does. Left: 32-bit Linux x86 (real addressing and precompiled ops, as before; the same change would serve, but neither host has a 32-bit C library, compiler runtime or SDL3 to build it); a run on a display; seamless mode; a comparison with the precompiled ops under real addressing, which needs a host with `vm.mmap_min_addr` 0. `--enable-addressing=real` still builds that. The AltiVec self-test fails 2 of 110 there in the interpreter, with and without the JIT (vct* bounds, vrfim under round-to-minus-infinity): not looked into.
+
 ### Recorded results for every instruction
 
 `tests/isa/run.sh check` compares a digest of every instruction's results
@@ -5250,8 +5252,8 @@ finds changes; it does not show which result is correct. The work is in
   fdiv twice (64-bit precision, then double). The dyngen JIT leaves FPSCR
   unchanged after FP arithmetic. op_cvt_fp2si converts to int64 unchecked,
   so vctsxs and vctuxs saturate large values low. On Linux x86 the
-  precompiled dyngen templates need real addressing; under direct
-  addressing the JIT's memory accesses miss. The arm64 baseline is wrong
+  precompiled dyngen templates need real addressing (since 2026-12-22
+  x86-64 compiles its ops for direct addressing instead). The arm64 baseline is wrong
   in fctiw ties (no mathlib_lrint). The zero signs and directed rounding
   of fnmadd and fnmsub, and scalar FP NaN results, follow the architecture
   since #15 (re-recorded 2026-12-12); the x86 rows were checked again

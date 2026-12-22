@@ -24,7 +24,7 @@ Read these alongside this file:
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. |
 | macOS on Intel | Upstream supports it. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon (2026-12-12); not run on Intel hardware or with a guest. |
 | Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
-| Linux on x86-64 | Built (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter and the dyngen JIT (2026-12-12); no guest run yet. |
+| Linux on x86-64 | Built and booted on Arch Linux (GCC 16) and on WSL2 Ubuntu 24.04 (GCC 13), with no display: 9.0.4 and 9.2.2 reach the desktop with and without the dyngen JIT, which runs on a stock kernel with `./configure`'s defaults (2026-12-22; Build, Linux). The instruction tests pass on the interpreter; the JIT legs differ on the `lfs` rows (PLAN.md, Open faults). Not tried on a display. |
 | Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
 | Windows (MinGW, x86-64) | Cross-built from macOS, with the dyngen JIT (W^X code cache). The instruction tests pass on its interpreter and its JIT (2026-12-12). On Windows 11, 9.0.4 reached the Finder 3 of 3 times, with and without the JIT. Mac OS 9.2.2 (NewWorld) boots there in window and seamless mode, with and without the JIT, and plays sound (2026-12-21, over SSH with the software renderer). |
 | Haiku | Not ported. |
@@ -85,8 +85,9 @@ and meant only for finding miscompiled code (see Diagnosis).
 
 ### Linux
 
-Checked on AArch64 (Debian 13 on a Raspberry Pi 5); on x86-64, built
-only for the instruction tests (WSL2 Ubuntu). Build on the host itself.
+Checked on AArch64 (Debian 13 on a Raspberry Pi 5) and on x86-64 (Arch
+Linux; Ubuntu 24.04 in WSL2), both without a display. Build on the host
+itself.
 The packages below are the ones the Pi lacked; it already had
 build-essential and pkg-config.
 
@@ -103,10 +104,30 @@ The result is `SheepRazor` in that folder.
 - Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
   Debian's SDL 3.2 is enough.
 - `--with-gtk=no` leaves out the prefs editor; use `nogui true`.
-- On x86-64, the default real addressing maps page zero, which needs
-  `vm.mmap_min_addr` at 0 (set as root). Otherwise configure with
-  `--enable-addressing=direct` and keep `jit false`: the dyngen JIT's
-  precompiled templates assume real addressing.
+- On x86-64, configure picks direct addressing with an offset of 64 KB
+  (`direct,0x00010000`), the stock `vm.mmap_min_addr`: guest address 0 is
+  host address 0x10000. No root setting is needed, and the dyngen JIT is
+  built in (`jit true` runs it).
+  - The dyngen ops are compiled by the C++ compiler during the build,
+    with that offset in them (GCC 13.3 and 16.2 tried). An op that the
+    compiler lays out in a way dyngen cannot copy stops the build with
+    dyngen's message naming the op; `--enable-jit=no` builds without.
+  - Everything the JIT's code reaches lies below 2 GB: the guest's first
+    1.66 GB from 0x10000, the code cache above it, the executable at
+    0x78048000 (`ldscripts/linux-x86_64.ld`). The guest's areas are
+    reserved at start-up (`vm_low.h`), so neither the kernel nor malloc
+    places anything in them. `tests/vmalloc/run.sh` checks the layout,
+    and on Linux on x86-64 the reservation itself.
+  - `ERROR: Cannot reserve guest memory at 0x10000` at start: the host's
+    `vm.mmap_min_addr` is above 65536. Configure with
+    `--enable-addressing=direct,OFFSET` (a multiple of the page size, at
+    or above that limit and at most 0x0a000000).
+  - `--enable-addressing=real` builds as before, with the precompiled
+    ops, for a host whose `vm.mmap_min_addr` is 0 (set as root).
+    `--with-dgcc=precompiled` with direct addressing leaves the JIT out:
+    the precompiled ops add no offset to guest addresses.
+  - 32-bit x86 is unchanged (real addressing, precompiled ops) and was
+    not built: neither test host has a 32-bit C library or SDL3.
 - On AArch64, configure picks direct addressing at 0x4000000000 and
   builds the AArch64 JIT in. The offset fits kernels with 39-bit user
   addresses (4 KB pages) as well as 47-bit ones (16 KB pages); the 4 KB
@@ -172,6 +193,8 @@ Its guest memory is one block below 2 GB (`MEM_BULK`), with the kernel
 pages and the NewWorld areas mapped past its end at the block's start plus
 their guest addresses. `tests/vmalloc/run.sh` checks the record of which
 parts of the block are given out (`vm_bulk.h`); it runs on any host.
+(Linux on x86-64 needs no such block: it maps guest memory at fixed
+addresses, 64 KB up; see Linux above.)
 
 Do not add members in front of existing ones in `powerpc_cpu` or
 `powerpc_block_info`. The Windows build uses precompiled dyngen templates
@@ -255,7 +278,7 @@ frame rate drops.
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). |
 | Gamma ramps | on; `gamma false` turns them off | SDL 3 hosts. The screen is shown through what the guest's gamma ramp changes from the one Mac OS sets when it starts: fades, and ramps that games or Monitors set. With `gamma false`, only OpenGL's pictures go through the ramp, and `glgamma false` turns that off too. |
-| JIT | `jit true` | AArch64 hosts: Apple silicon, and Linux on AArch64. Off by default. |
+| JIT | `jit true` | AArch64 hosts (Apple silicon, Linux on AArch64): the AArch64 JIT. x86 hosts (Windows, Linux on x86-64): the dyngen JIT. Off by default. |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
 | Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
 | Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl_commands.cpp`. |
@@ -356,8 +379,9 @@ take a file path.
 
 ### JIT
 
-- The JIT runs only with `jit true`, on AArch64 hosts. If a fault goes away
-  with `jit false`, suspect the JIT (or timing).
+- The JIT runs only with `jit true`. If a fault goes away with
+  `jit false`, suspect the JIT (or timing). The switches below are the
+  AArch64 JIT's unless they name the dyngen JIT (x86 hosts).
 - `SS_JIT_STATS=1`: compile and flush counts every 5 seconds, and the
   guest PCs where the dispatcher found no block (`PPC-JIT-A64-MISS`
   lines), with the instruction at each. It costs a little on every return
@@ -425,7 +449,7 @@ take a file path.
   the pages being written are writable, and those are not executable
   meanwhile. `SS_JIT_WX=0` leaves it writable and executable.
   `SS_JIT_STATS=1` prints where the cache and the executable are.
-- The dyngen JIT (Windows) reads `SS_JIT_DENY` too, which also takes
+- The dyngen JIT (Windows, Linux on x86-64) reads `SS_JIT_DENY` too, which also takes
   `none`, and entries starting with `-`, compiled even when an earlier
   entry denies them: `all,-14` compiles addi only. On 64-bit Windows the
   default leaves FP arithmetic to the interpreter (59 and 63 .18, .20,
@@ -492,9 +516,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
     check` in an MSYS2 shell. Its floating point runs on the x87.
   - Windows, 64-bit: the same. Its floating point runs on SSE, and its
     interpreter gives Linux x86-64's results.
-  - Linux on x86-64: build as under Linux, then `run.sh check`. With
-    direct addressing the test skips the dyngen JIT legs and says why;
-    with real addressing they run while `vm.mmap_min_addr` is 0.
+  - Linux on x86-64: build as under Linux, then `run.sh check`. The
+    dyngen JIT legs run in the default build; one made with
+    `--enable-addressing=real` runs only while `vm.mmap_min_addr` is 0.
   - macOS on x86-64: `xcodebuild` as above with `ARCHS=x86_64`, its own
     `-derivedDataPath`, and an x86_64 SDL3 named in `HEADER_SEARCH_PATHS`
     and `OTHER_LDFLAGS`; then `run.sh --bin PATH check`. On Apple silicon
