@@ -1,0 +1,25 @@
+Boot TNT      PVR 000c0209 idlewait 1: 74 strings planted, 3369 bytes changed, digest c975d0a496418fcf
+Boot Alchemy  PVR 000c0209 idlewait 1: 74 strings planted, 3373 bytes changed, digest 2462970e43ad06fb
+Boot Zanzibar PVR 000c0209 idlewait 1: 75 strings planted, 3483 bytes changed, digest af0b621d3ba81786
+Boot Gazelle  PVR 000c0209 idlewait 1: 74 strings planted, 3370 bytes changed, digest b9b61b94069f9e75
+Boot Gossamer PVR 000c0209 idlewait 1: 73 strings planted, 3475 bytes changed, digest 6bdc90682f8fce34
+NewWorld      PVR 000c0209 idlewait 1: 74 strings planted, 3346 bytes changed, digest 4f5c4e34f3b18f7c
+NewWorld      PVR 00010100 idlewait 1: 74 strings planted, 3348 bytes changed, digest cd5ba1beb55e5183
+NewWorld      PVR 00030100 idlewait 1: 74 strings planted, 3346 bytes changed, digest af70840097db4ec5
+NewWorld      PVR 00040100 idlewait 1: 74 strings planted, 3346 bytes changed, digest d47acb84d2887be4
+NewWorld      PVR 00060100 idlewait 1: 74 strings planted, 3346 bytes changed, digest bfcafb77f034c942
+NewWorld      PVR 00070100 idlewait 1: 74 strings planted, 3346 bytes changed, digest fe14cb2093550e71
+NewWorld      PVR 00080100 idlewait 1: 74 strings planted, 3346 bytes changed, digest ee2be83f97fd4b40
+NewWorld      PVR 70000100 idlewait 1: 74 strings planted, 3346 bytes changed, digest 0cf085b23cdcd8c8
+NewWorld      PVR 00090100 idlewait 1: 74 strings planted, 3346 bytes changed, digest 652cfafc730a10bf
+NewWorld      PVR 000a0100 idlewait 1: 74 strings planted, 3346 bytes changed, digest f6ea642848128c6e
+NewWorld      PVR 800c0100 idlewait 1: 74 strings planted, 3346 bytes changed, digest 4f5c4e34f3b18f7c
+NewWorld      PVR 80000100 idlewait 1: 74 strings planted, 3346 bytes changed, digest 1cf327d050b422b8
+NewWorld      PVR 80010100 idlewait 1: 74 strings planted, 3346 bytes changed, digest 1c342cbaed0ccff7
+NewWorld      PVR 80020100 idlewait 1: 74 strings planted, 3346 bytes changed, digest ff700157916fe946
+NewWorld      PVR 000d0100 idlewait 1: 74 strings planted, 3346 bytes changed, digest 8c5e5617ed3ef573
+NewWorld      PVR 00600100 idlewait 1: 74 strings planted, 3348 bytes changed, digest 1b7ad7c3274e3e1c
+NewWorld      PVR 00390100 idlewait 1: 74 strings planted, 3348 bytes changed, digest 308fe654d954f7e7
+NewWorld      PVR 00050100 idlewait 1: 74 strings planted, 3318 bytes changed, digest 4254d6dc5e459253
+NewWorld      PVR 000c0209 idlewait 0: 74 strings planted, 3342 bytes changed, digest ca6a1d60f42327cd
+Boot TNT      PVR 00080200 idlewait 1: 74 strings planted, 3369 bytes changed, digest d1b3bcefe58a1f6f
