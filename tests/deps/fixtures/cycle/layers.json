@@ -1,0 +1,19 @@
+{
+  "note": "Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later. A layer map for the tests in tests/deps.",
+  "roots": ["src"],
+  "extensions": [".c", ".cpp", ".h"],
+  "skip": ["src/vendor/**"],
+  "hosts": {"one": ["src/include", "src/host_one"], "two": ["src/include", "src/host_two"]},
+  "layers": ["types", "interfaces", "core", "services", "hosts", "main"],
+  "modules": [
+    {"name": "main", "layer": 6, "files": ["src/main.cpp"]},
+    {"name": "types", "layer": 1, "files": ["src/include/*_defs.h", "src/host_*/sysdeps.h"]},
+    {"name": "interfaces", "layer": 2, "files": ["src/include/*.h"]},
+    {"name": "core", "layer": 3, "files": ["src/core/**"]},
+    {"name": "util", "layer": 3, "files": ["src/util/**"]},
+    {"name": "service", "layer": 4, "files": ["src/service/**"]},
+    {"name": "host-one", "layer": 5, "hosts": ["one"], "files": ["src/host_one/**"]},
+    {"name": "host-two", "layer": 5, "hosts": ["two"], "files": ["src/host_two/**"]}
+  ],
+  "host_api": {"from_layer": 5, "headers": ["SDL3/**", "windows.h"]}
+}
