@@ -43,6 +43,7 @@
 #include "rave.h"
 #include "rave_renderer.h"
 #include "rave_formats.h"
+#include "rave_region.h"
 #include "rave_pixels.h"
 
 #include <math.h>
@@ -496,57 +497,14 @@ void draw_vertices(Context *c, uint32 n, uint32 mode, uint32 verts, bool texture
 	}
 }
 
-// --- A QuickDraw region as a mask over the context's rectangle ---
-
+// The clip of a new context: the region's mask over its rectangle, or
+// none without a region
 void region_to_clip(Context *c, uint32 rgn_handle)
 {
 	c->clip.clear();
-	if (rgn_handle == 0)
-		return;
-	const uint32 rgn = ReadMacInt32(rgn_handle);
-	if (rgn == 0)
-		return;
-	const uint32 size = ReadMacInt16(rgn);
-	const int top = (int16)ReadMacInt16(rgn + 2), left = (int16)ReadMacInt16(rgn + 4);
-	const int bottom = (int16)ReadMacInt16(rgn + 6), right = (int16)ReadMacInt16(rgn + 8);
-	c->clip.assign(c->w * c->h, 0);
-
-	if (size <= 10) {			// A rectangle
-		for (int y = top; y < bottom; y++)
-			for (int x = left; x < right; x++) {
-				const int cx = x - c->left, cy = y - c->top;
-				if (cx >= 0 && cy >= 0 && cx < c->w && cy < c->h)
-					c->clip[cy * c->w + cx] = 1;
-			}
-		return;
-	}
-
-	// Rows of (y, x x ... 0x7fff): every x toggles the row from there on,
-	// and a row holds until the next y
-	std::vector<uint8> row(c->w, 0);
-	uint32 p = rgn + 10;
-	const uint32 end = rgn + size;
-	int y = (int16)ReadMacInt16(p);
-	while (p + 2 <= end && y != 0x7fff) {
-		p += 2;
-		for (;;) {
-			if (p + 2 > end)
-				return;
-			const int x = (int16)ReadMacInt16(p);
-			p += 2;
-			if (x == 0x7fff)
-				break;
-			for (int cx = (x - c->left < 0 ? 0 : x - c->left); cx < c->w; cx++)
-				row[cx] ^= 1;
-		}
-		const int next_y = p + 2 <= end ? (int16)ReadMacInt16(p) : 0x7fff;
-		for (int yy = y; yy < (next_y == 0x7fff ? bottom : next_y); yy++) {
-			const int cy = yy - c->top;
-			if (cy >= 0 && cy < c->h)
-				memcpy(&c->clip[cy * c->w], &row[0], c->w);
-		}
-		y = next_y;
-	}
+	const uint32 rgn = rgn_handle ? ReadMacInt32(rgn_handle) : 0;
+	if (rgn)
+		rave::region_mask(Mac2HostAddr(rgn), c->left, c->top, c->w, c->h, c->clip);
 }
 
 // --- Engine methods ---
