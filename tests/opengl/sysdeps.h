@@ -1,9 +1,12 @@
 // Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 // Stands in for the emulator's sysdeps.h when the OpenGL state machine's
-// files are built into the tests here: the integer types and nothing else
+// files are built into the tests here: the integer types and the C library
 #ifndef SYSDEPS_H
 #define SYSDEPS_H
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 typedef int8_t int8;
 typedef uint8_t uint8;
 typedef int16_t int16;
