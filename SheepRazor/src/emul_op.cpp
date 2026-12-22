@@ -131,18 +131,13 @@ static void idle_unless_pending(void)
 
 
 /*
- *  Execute EMUL_OP opcode (called by 68k emulator)
+ *  The EMUL_OP opcodes by group; EmulOp() below picks the group
  */
 
-void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+// XPRAM and NVRAM access
+static void emul_op_nvram(M68kRegisters *r, int selector)
 {
-	D(bug("EmulOp %04x at %08x\n", selector, pc));
 	switch (selector) {
-		case OP_BREAK:				// Breakpoint
-			printf("*** Breakpoint\n");
-			Dump68kRegs(r);
-			break;
-
 		case OP_XPRAM1: {			// Read/write from/to XPRam
 			uint32 len = r->d[3];
 			uint8 *adr = Mac2HostAddr(r->a[3]);
@@ -205,7 +200,13 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 				r->d[0] = 0;
 			}
 			break;
+	}
+}
 
+// Fixes during startup
+static void emul_op_startup(M68kRegisters *r, int selector)
+{
+	switch (selector) {
 		case OP_FIX_MEMTOP:			// Fixes MemTop in BootGlobs during startup
 			D(bug("Fix MemTop\n"));
 			WriteMacInt32(BootGlobsAddr - 20, RAMBase + RAMSize);	// MemTop
@@ -225,6 +226,22 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			r->a[1] = r->a[7] = RAMBase + RAMSize * 3 / 4;
 			break;
 
+		case OP_CHECK_SYSV: {		// Check we are not using MacOS < 8.1 with a NewWorld ROM
+			r->a[1] = r->d[1];
+			r->a[0] = ReadMacInt32(r->d[1]);
+			uint32 sysv = ReadMacInt16(r->a[0]);
+			D(bug("Detected MacOS version %d.%d.%d\n", (sysv >> 8) & 0xf, (sysv >> 4) & 0xf, sysv & 0xf));
+			if (ROMType == ROMTYPE_NEWWORLD && sysv < 0x0801)
+				r->d[1] = 0;
+			break;
+		}
+	}
+}
+
+// Floppy, disk, CD-ROM and sound driver functions
+static void emul_op_drivers(M68kRegisters *r, int selector)
+{
+	switch (selector) {
 		case OP_SONY_OPEN:			// Floppy driver functions
 			r->d[0] = SonyOpen(r->a[0], r->a[1]);
 			break;
@@ -283,11 +300,13 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 		case OP_SOUNDIN_CLOSE:
 			r->d[0] = SoundInClose(r->a[0], r->a[1]);
 			break;
+	}
+}
 
-		case OP_ADBOP:				// ADBOp() replacement
-			ADBOp(r->d[0], Mac2HostAddr(ReadMacInt32(r->a[0])));
-			break;
-
+// Time Manager replacements
+static void emul_op_time(M68kRegisters *r, int selector)
+{
+	switch (selector) {
 		case OP_INSTIME:			// InsTime() replacement
 			// TimeVars ($B30) points to the Time Manager's globals, whose
 			// first long heads its queue of tasks. Under the pseudo-kernel
@@ -327,7 +346,13 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			Microseconds(r->a[0], r->d[0]);
 			break;
 #endif
+	}
+}
 
+// Scrap Manager patches
+static void emul_op_scrap(M68kRegisters *r, int selector)
+{
+	switch (selector) {
 		case OP_ZERO_SCRAP:			// ZeroScrap() patch
 			ZeroScrap();
 			break;
@@ -339,213 +364,206 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 		case OP_GET_SCRAP:			// GetScrap() patch
 			GetScrap((void **)Mac2HostAddr(ReadMacInt32(r->a[7] + 4)), ReadMacInt32(r->a[7] + 8), ReadMacInt32(r->a[7] + 12));
 			break;
+	}
+}
 
-		case OP_DEBUG_STR:			// DebugStr() shows warning message
-			if (PrefsFindBool("nogui")) {
-				uint8 *pstr = Mac2HostAddr(ReadMacInt32(r->a[7] + 4));
-				char str[256];
-				int i;
-				for (i=0; i<pstr[0]; i++)
-					str[i] = pstr[i+1];
-				str[i] = 0;
-				WarningAlert(str);
-			}
-			break;
+// DebugStr() shows warning message
+static void emul_op_debug_str(M68kRegisters *r)
+{
+	if (PrefsFindBool("nogui")) {
+		uint8 *pstr = Mac2HostAddr(ReadMacInt32(r->a[7] + 4));
+		char str[256];
+		int i;
+		for (i=0; i<pstr[0]; i++)
+			str[i] = pstr[i+1];
+		str[i] = 0;
+		WarningAlert(str);
+	}
+}
 
-		case OP_INSTALL_DRIVERS: {	// Patch to install our own drivers during startup
-			// Install drivers
-			InstallDrivers();
+// Patch to install our own drivers during startup
+static void emul_op_install_drivers(void)
+{
+	// Install drivers
+	InstallDrivers();
 
-			// Patch MakeExecutable()
-			MakeExecutableTvec = FindLibSymbol("\023PrivateInterfaceLib", "\016MakeExecutable");
-			D(bug("MakeExecutable TVECT at %08x\n", MakeExecutableTvec));
-			if (MakeExecutableTvec == 0)
-				fprintf(stderr, "InstallDrivers: no MakeExecutable in PrivateInterfaceLib\n");
-			else {
-				WriteMacInt32(MakeExecutableTvec, NativeFunction(NATIVE_MAKE_EXECUTABLE));
+	// Patch MakeExecutable()
+	MakeExecutableTvec = FindLibSymbol("\023PrivateInterfaceLib", "\016MakeExecutable");
+	D(bug("MakeExecutable TVECT at %08x\n", MakeExecutableTvec));
+	if (MakeExecutableTvec == 0)
+		fprintf(stderr, "InstallDrivers: no MakeExecutable in PrivateInterfaceLib\n");
+	else {
+		WriteMacInt32(MakeExecutableTvec, NativeFunction(NATIVE_MAKE_EXECUTABLE));
 #if !EMULATED_PPC
-				WriteMacInt32(MakeExecutableTvec + 4, (uint32)TOC);
+		WriteMacInt32(MakeExecutableTvec + 4, (uint32)TOC);
 #endif
-			}
+	}
 
-			// Patch DebugStr()
-			static const uint8 proc_template[] = {
-				M68K_EMUL_OP_DEBUG_STR >> 8, M68K_EMUL_OP_DEBUG_STR & 0xFF,
-				0x4e, 0x74,			// rtd	#4
-				0x00, 0x04
-			};
-			BUILD_SHEEPSHAVER_PROCEDURE(proc);
-			WriteMacInt32(0x1dfc, proc);
-			break;
-		}
+	// Patch DebugStr()
+	static const uint8 proc_template[] = {
+		M68K_EMUL_OP_DEBUG_STR >> 8, M68K_EMUL_OP_DEBUG_STR & 0xFF,
+		0x4e, 0x74,			// rtd	#4
+		0x00, 0x04
+	};
+	BUILD_SHEEPSHAVER_PROCEDURE(proc);
+	WriteMacInt32(0x1dfc, proc);
+}
 
-		case OP_NAME_REGISTRY:		// Patch Name Registry and initialize CallUniversalProc
-			r->d[0] = (uint32)-1;
-			PatchNameRegistry();
-			InitCallUniversalProc();
-			break;
-
-		case OP_RESET:				// Early in MacOS reset
-			D(bug("*** RESET ***\n"));
-			// The pseudo-kernel's ROMs get here at power-on too, with
-			// nothing to reset; only a guest restart goes on
-			if (PkActive() && !PkGuestReset())
-				break;
-			seamless::GuestReset();
-			tick_inhibit = true;
-			CDROMRemount(); // for System 7.x
-			TimerReset();
-			MacOSUtilReset();
-			EtherResetCachedAllocation();
-			ether_reset();
-			AudioReset();
+// Early in MacOS reset
+static void emul_op_reset(void)
+{
+	D(bug("*** RESET ***\n"));
+	// The pseudo-kernel's ROMs get here at power-on too, with
+	// nothing to reset; only a guest restart goes on
+	if (PkActive() && !PkGuestReset())
+		return;
+	seamless::GuestReset();
+	tick_inhibit = true;
+	CDROMRemount(); // for System 7.x
+	TimerReset();
+	MacOSUtilReset();
+	EtherResetCachedAllocation();
+	ether_reset();
+	AudioReset();
 #ifdef USE_SDL_AUDIO
-			if (!PkActive())		// those ROMs start without it
-				PlayStartupSound();
+	if (!PkActive())		// those ROMs start without it
+		PlayStartupSound();
 #endif
-			// Enable DR emulator (disabled for now)
-			if (PrefsFindBool("jit68k") && 0) {
-				D(bug("DR activated\n"));
-				WriteMacInt32(KernelDataAddr + 0x17a0, 3);		// Prepare for DR emulator activation
-				WriteMacInt32(KernelDataAddr + 0x17c0, DR_CACHE_BASE);
-				WriteMacInt32(KernelDataAddr + 0x17c4, DR_CACHE_SIZE);
-				WriteMacInt32(KernelDataAddr + 0x1b04, DR_CACHE_BASE);
-				WriteMacInt32(KernelDataAddr + 0x1b00, DR_EMULATOR_BASE);
-				memcpy((void *)DR_EMULATOR_BASE, (void *)(ROMBase + 0x370000), DR_EMULATOR_SIZE);
-				MakeExecutable(0, DR_EMULATOR_BASE, DR_EMULATOR_SIZE);
-			}
-			tick_inhibit = false;
-			break;
+	// Enable DR emulator (disabled for now)
+	if (PrefsFindBool("jit68k") && 0) {
+		D(bug("DR activated\n"));
+		WriteMacInt32(KernelDataAddr + 0x17a0, 3);		// Prepare for DR emulator activation
+		WriteMacInt32(KernelDataAddr + 0x17c0, DR_CACHE_BASE);
+		WriteMacInt32(KernelDataAddr + 0x17c4, DR_CACHE_SIZE);
+		WriteMacInt32(KernelDataAddr + 0x1b04, DR_CACHE_BASE);
+		WriteMacInt32(KernelDataAddr + 0x1b00, DR_EMULATOR_BASE);
+		memcpy((void *)DR_EMULATOR_BASE, (void *)(ROMBase + 0x370000), DR_EMULATOR_SIZE);
+		MakeExecutable(0, DR_EMULATOR_BASE, DR_EMULATOR_SIZE);
+	}
+	tick_inhibit = false;
+}
 
-		case OP_IRQ:			// Level 1 interrupt
-			WriteMacInt16(ReadMacInt32(KernelDataAddr + 0x67c), 0);	// Clear interrupt
-			r->d[0] = 0;
-			if (HasMacStarted()) {
-				if (IrqPending() & INTFLAG_VIA) {
-					IrqAcknowledge(INTFLAG_VIA);
+// Level 1 interrupt
+static void emul_op_irq(M68kRegisters *r)
+{
+	WriteMacInt16(ReadMacInt32(KernelDataAddr + 0x67c), 0);	// Clear interrupt
+	r->d[0] = 0;
+	if (HasMacStarted()) {
+		if (IrqPending() & INTFLAG_VIA) {
+			IrqAcknowledge(INTFLAG_VIA);
 #if !PRECISE_TIMING
-					TimerInterrupt();
+			TimerInterrupt();
 #endif
-					ExecuteNative(NATIVE_VIDEO_VBL);
+			ExecuteNative(NATIVE_VIDEO_VBL);
 
-					static int tick_counter = 0;
-					if (++tick_counter >= 60) {
-						tick_counter = 0;
-						SonyInterrupt();
-						DiskInterrupt();
-						CDROMInterrupt();
-					}
-
-					r->d[0] = 1;		// Flag: 68k interrupt routine executes VBLTasks etc.
-					if (PkActive() && PkTickTaskRuns())
-						r->d[0] = 0;	// The ROM's 60 Hz Time Manager task runs that routine
-				}
-				if (IrqPending() & INTFLAG_SERIAL) {
-					IrqAcknowledge(INTFLAG_SERIAL);
-					SerialInterrupt();
-				}
-				if (IrqPending() & INTFLAG_ETHER) {
-					IrqAcknowledge(INTFLAG_ETHER);
-					ExecuteNative(NATIVE_ETHER_IRQ);
-				}
-				if (IrqPending() & INTFLAG_TIMER) {
-					IrqAcknowledge(INTFLAG_TIMER);
-					TimerInterrupt();
-				}
-				if (IrqPending() & INTFLAG_AUDIO) {
-					IrqAcknowledge(INTFLAG_AUDIO);
-					if (AwacsDbdmaIrqPending())
-						ExecuteNative(NATIVE_AWACS_IRQ);	// the NewWorld machine's sound hardware
-					else
-						AudioInterrupt();
-				}
-				if (IrqPending() & INTFLAG_ADB) {
-					IrqAcknowledge(INTFLAG_ADB);
-					ADBInterrupt();
-				}
-			} else
-				r->d[0] = 1;
-			break;
-
-		case OP_SCSI_DISPATCH: {	// SCSIDispatch() replacement
-			uint32 ret = ReadMacInt32(r->a[7]);
-			uint16 sel = ReadMacInt16(r->a[7] + 4);
-			r->a[7] += 6;
-//			D(bug("SCSIDispatch(%d)\n", sel));
-			int stack;
-			switch (sel) {
-				case 0:		// SCSIReset
-					WriteMacInt16(r->a[7], SCSIReset());
-					stack = 0;
-					break;
-				case 1:		// SCSIGet
-					WriteMacInt16(r->a[7], SCSIGet());
-					stack = 0;
-					break;
-				case 2:		// SCSISelect
-				case 11:	// SCSISelAtn
-					WriteMacInt16(r->a[7] + 2, SCSISelect(ReadMacInt8(r->a[7] + 1)));
-					stack = 2;
-					break;
-				case 3:		// SCSICmd
-					WriteMacInt16(r->a[7] + 6, SCSICmd(ReadMacInt16(r->a[7]), Mac2HostAddr(ReadMacInt32(r->a[7] + 2))));
-					stack = 6;
-					break;
-				case 4:		// SCSIComplete
-					WriteMacInt16(r->a[7] + 12, SCSIComplete(ReadMacInt32(r->a[7]), ReadMacInt32(r->a[7] + 4), ReadMacInt32(r->a[7] + 8)));
-					stack = 12;
-					break;
-				case 5:		// SCSIRead
-				case 8:		// SCSIRBlind
-					WriteMacInt16(r->a[7] + 4, SCSIRead(ReadMacInt32(r->a[7])));
-					stack = 4;
-					break;
-				case 6:		// SCSIWrite
-				case 9:		// SCSIWBlind
-					WriteMacInt16(r->a[7] + 4, SCSIWrite(ReadMacInt32(r->a[7])));
-					stack = 4;
-					break;
-				case 10:	// SCSIStat
-					WriteMacInt16(r->a[7], SCSIStat());
-					stack = 0;
-					break;
-				case 12:	// SCSIMsgIn
-					WriteMacInt16(r->a[7] + 4, 0);
-					stack = 4;
-					break;
-				case 13:	// SCSIMsgOut
-					WriteMacInt16(r->a[7] + 2, 0);
-					stack = 2;
-					break;
-				case 14:	// SCSIMgrBusy
-					WriteMacInt16(r->a[7], SCSIMgrBusy());
-					stack = 0;
-					break;
-				default:
-					printf("FATAL: SCSIDispatch: illegal selector\n");
-					stack = 0;
-					//!! SysError(12)
+			static int tick_counter = 0;
+			if (++tick_counter >= 60) {
+				tick_counter = 0;
+				SonyInterrupt();
+				DiskInterrupt();
+				CDROMInterrupt();
 			}
-			r->a[0] = ret;
-			r->a[7] += stack;
-			break;
+
+			r->d[0] = 1;		// Flag: 68k interrupt routine executes VBLTasks etc.
+			if (PkActive() && PkTickTaskRuns())
+				r->d[0] = 0;	// The ROM's 60 Hz Time Manager task runs that routine
 		}
-
-		case OP_SCSI_ATOMIC:		// SCSIAtomic() replacement
-			D(bug("SCSIAtomic\n"));
-			r->d[0] = (uint32)-7887;
-			break;
-
-		case OP_CHECK_SYSV: {		// Check we are not using MacOS < 8.1 with a NewWorld ROM
-			r->a[1] = r->d[1];
-			r->a[0] = ReadMacInt32(r->d[1]);
-			uint32 sysv = ReadMacInt16(r->a[0]);
-			D(bug("Detected MacOS version %d.%d.%d\n", (sysv >> 8) & 0xf, (sysv >> 4) & 0xf, sysv & 0xf));
-			if (ROMType == ROMTYPE_NEWWORLD && sysv < 0x0801)
-				r->d[1] = 0;
-			break;
+		if (IrqPending() & INTFLAG_SERIAL) {
+			IrqAcknowledge(INTFLAG_SERIAL);
+			SerialInterrupt();
 		}
+		if (IrqPending() & INTFLAG_ETHER) {
+			IrqAcknowledge(INTFLAG_ETHER);
+			ExecuteNative(NATIVE_ETHER_IRQ);
+		}
+		if (IrqPending() & INTFLAG_TIMER) {
+			IrqAcknowledge(INTFLAG_TIMER);
+			TimerInterrupt();
+		}
+		if (IrqPending() & INTFLAG_AUDIO) {
+			IrqAcknowledge(INTFLAG_AUDIO);
+			if (AwacsDbdmaIrqPending())
+				ExecuteNative(NATIVE_AWACS_IRQ);	// the NewWorld machine's sound hardware
+			else
+				AudioInterrupt();
+		}
+		if (IrqPending() & INTFLAG_ADB) {
+			IrqAcknowledge(INTFLAG_ADB);
+			ADBInterrupt();
+		}
+	} else
+		r->d[0] = 1;
+}
 
+// SCSIDispatch() replacement
+static void emul_op_scsi_dispatch(M68kRegisters *r)
+{
+	uint32 ret = ReadMacInt32(r->a[7]);
+	uint16 sel = ReadMacInt16(r->a[7] + 4);
+	r->a[7] += 6;
+//			D(bug("SCSIDispatch(%d)\n", sel));
+	int stack;
+	switch (sel) {
+		case 0:		// SCSIReset
+			WriteMacInt16(r->a[7], SCSIReset());
+			stack = 0;
+			break;
+		case 1:		// SCSIGet
+			WriteMacInt16(r->a[7], SCSIGet());
+			stack = 0;
+			break;
+		case 2:		// SCSISelect
+		case 11:	// SCSISelAtn
+			WriteMacInt16(r->a[7] + 2, SCSISelect(ReadMacInt8(r->a[7] + 1)));
+			stack = 2;
+			break;
+		case 3:		// SCSICmd
+			WriteMacInt16(r->a[7] + 6, SCSICmd(ReadMacInt16(r->a[7]), Mac2HostAddr(ReadMacInt32(r->a[7] + 2))));
+			stack = 6;
+			break;
+		case 4:		// SCSIComplete
+			WriteMacInt16(r->a[7] + 12, SCSIComplete(ReadMacInt32(r->a[7]), ReadMacInt32(r->a[7] + 4), ReadMacInt32(r->a[7] + 8)));
+			stack = 12;
+			break;
+		case 5:		// SCSIRead
+		case 8:		// SCSIRBlind
+			WriteMacInt16(r->a[7] + 4, SCSIRead(ReadMacInt32(r->a[7])));
+			stack = 4;
+			break;
+		case 6:		// SCSIWrite
+		case 9:		// SCSIWBlind
+			WriteMacInt16(r->a[7] + 4, SCSIWrite(ReadMacInt32(r->a[7])));
+			stack = 4;
+			break;
+		case 10:	// SCSIStat
+			WriteMacInt16(r->a[7], SCSIStat());
+			stack = 0;
+			break;
+		case 12:	// SCSIMsgIn
+			WriteMacInt16(r->a[7] + 4, 0);
+			stack = 4;
+			break;
+		case 13:	// SCSIMsgOut
+			WriteMacInt16(r->a[7] + 2, 0);
+			stack = 2;
+			break;
+		case 14:	// SCSIMgrBusy
+			WriteMacInt16(r->a[7], SCSIMgrBusy());
+			stack = 0;
+			break;
+		default:
+			printf("FATAL: SCSIDispatch: illegal selector\n");
+			stack = 0;
+			//!! SysError(12)
+	}
+	r->a[0] = ret;
+	r->a[7] += stack;
+}
+
+// Resource Manager patches
+static void emul_op_resources(M68kRegisters *r, int selector)
+{
+	switch (selector) {
 		case OP_NTRB_17_PATCH:
 			r->a[2] = ReadMacInt32(r->a[7]);
 			r->a[7] += 4;
@@ -588,15 +606,13 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			CheckLoad(type, id, p, size);
 			break;
 		}
+	}
+}
 
-		case OP_EXTFS_COMM:			// External file system routines
-			WriteMacInt16(r->a[7] + 14, ExtFSComm(ReadMacInt16(r->a[7] + 12), ReadMacInt32(r->a[7] + 8), ReadMacInt32(r->a[7] + 4)));
-			break;
-
-		case OP_EXTFS_HFS:
-			WriteMacInt16(r->a[7] + 20, ExtFSHFS(ReadMacInt32(r->a[7] + 16), ReadMacInt16(r->a[7] + 14), ReadMacInt32(r->a[7] + 10), ReadMacInt32(r->a[7] + 6), ReadMacInt16(r->a[7] + 4)));
-			break;
-
+// SynchIdleTime() patches
+static void emul_op_idle(M68kRegisters *r, int selector)
+{
+	switch (selector) {
 		case OP_IDLE_TIME:
 			// Sleep if no events pending
 			if (ReadMacInt32(0x14c) == 0)
@@ -609,6 +625,128 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			if (ReadMacInt32(0x14c) == 0)
 				idle_unless_pending();
 			r->d[0] = (uint32)-2;
+			break;
+	}
+}
+
+
+/*
+ *  Execute EMUL_OP opcode (called by 68k emulator)
+ */
+
+void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+{
+	D(bug("EmulOp %04x at %08x\n", selector, pc));
+	switch (selector) {
+		case OP_BREAK:				// Breakpoint
+			printf("*** Breakpoint\n");
+			Dump68kRegs(r);
+			break;
+
+		case OP_XPRAM1:
+		case OP_XPRAM2:
+		case OP_XPRAM3:
+		case OP_NVRAM1:
+		case OP_NVRAM2:
+		case OP_NVRAM3:
+			emul_op_nvram(r, selector);
+			break;
+
+		case OP_FIX_MEMTOP:
+		case OP_FIX_MEMSIZE:
+		case OP_FIX_BOOTSTACK:
+		case OP_CHECK_SYSV:
+			emul_op_startup(r, selector);
+			break;
+
+		case OP_SONY_OPEN:
+		case OP_SONY_PRIME:
+		case OP_SONY_CONTROL:
+		case OP_SONY_STATUS:
+		case OP_DISK_OPEN:
+		case OP_DISK_PRIME:
+		case OP_DISK_CONTROL:
+		case OP_DISK_STATUS:
+		case OP_CDROM_OPEN:
+		case OP_CDROM_PRIME:
+		case OP_CDROM_CONTROL:
+		case OP_CDROM_STATUS:
+		case OP_AUDIO_DISPATCH:
+		case OP_SOUNDIN_OPEN:
+		case OP_SOUNDIN_PRIME:
+		case OP_SOUNDIN_CONTROL:
+		case OP_SOUNDIN_STATUS:
+		case OP_SOUNDIN_CLOSE:
+			emul_op_drivers(r, selector);
+			break;
+
+		case OP_ADBOP:				// ADBOp() replacement
+			ADBOp(r->d[0], Mac2HostAddr(ReadMacInt32(r->a[0])));
+			break;
+
+		case OP_INSTIME:
+		case OP_RMVTIME:
+		case OP_PRIMETIME:
+		case OP_MICROSECONDS:
+			emul_op_time(r, selector);
+			break;
+
+		case OP_ZERO_SCRAP:
+		case OP_PUT_SCRAP:
+		case OP_GET_SCRAP:
+			emul_op_scrap(r, selector);
+			break;
+
+		case OP_DEBUG_STR:			// DebugStr() shows warning message
+			emul_op_debug_str(r);
+			break;
+
+		case OP_INSTALL_DRIVERS:	// Patch to install our own drivers during startup
+			emul_op_install_drivers();
+			break;
+
+		case OP_NAME_REGISTRY:		// Patch Name Registry and initialize CallUniversalProc
+			r->d[0] = (uint32)-1;
+			PatchNameRegistry();
+			InitCallUniversalProc();
+			break;
+
+		case OP_RESET:				// Early in MacOS reset
+			emul_op_reset();
+			break;
+
+		case OP_IRQ:			// Level 1 interrupt
+			emul_op_irq(r);
+			break;
+
+		case OP_SCSI_DISPATCH:	// SCSIDispatch() replacement
+			emul_op_scsi_dispatch(r);
+			break;
+
+		case OP_SCSI_ATOMIC:		// SCSIAtomic() replacement
+			D(bug("SCSIAtomic\n"));
+			r->d[0] = (uint32)-7887;
+			break;
+
+		case OP_NTRB_17_PATCH:
+		case OP_NTRB_17_PATCH2:
+		case OP_NTRB_17_PATCH3:
+		case OP_NTRB_17_PATCH4:
+		case OP_CHECKLOAD:
+			emul_op_resources(r, selector);
+			break;
+
+		case OP_EXTFS_COMM:			// External file system routines
+			WriteMacInt16(r->a[7] + 14, ExtFSComm(ReadMacInt16(r->a[7] + 12), ReadMacInt32(r->a[7] + 8), ReadMacInt32(r->a[7] + 4)));
+			break;
+
+		case OP_EXTFS_HFS:
+			WriteMacInt16(r->a[7] + 20, ExtFSHFS(ReadMacInt32(r->a[7] + 16), ReadMacInt16(r->a[7] + 14), ReadMacInt32(r->a[7] + 10), ReadMacInt32(r->a[7] + 6), ReadMacInt16(r->a[7] + 4)));
+			break;
+
+		case OP_IDLE_TIME:
+		case OP_IDLE_TIME_2:
+			emul_op_idle(r, selector);
 			break;
 
 		case OP_SEAMLESS_WNE:		// Seamless mode: an application calls WaitNextEvent
