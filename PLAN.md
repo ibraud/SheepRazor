@@ -684,12 +684,38 @@ and what each has left.
   Left: a game at Millions and Thousands by hand; Windows.
 - #19 boot-dirty-disk: a Windows link and run.
 - #20 tm-crash (`timer.cpp`: the task walk, new tasks' wake-up times,
-  `tests/timer`): the hands-on checklist. Found and not fixed:
-  `PrimeTime(0)` reads the 32-bit `tmCount` as 16 bits. The crash that led
-  there is set aside: on 2026-12-11 Mixed Mode jumped through a Time
-  Manager task's overwritten transition vector, in the application area,
-  and the emulator quit. Which program owned the task is not known; the
-  timer's warnings go to buffered standard output, so a crash can lose them.
+  `tests/timer`): the hands-on checklist. The crash that led there is set
+  aside: on 2026-12-11 Mixed Mode jumped through a Time Manager task's
+  overwritten transition vector, in the application area, and the emulator
+  quit. Which program owned the task is not known. 2026-12-22 (branch
+  `fix/timer-tasks`), fixed, each with a test in `tests/timer`:
+  `PrimeTime(0)` on a stopped extended task read `tmCount` as 16 bits and
+  counted the time left twice (it now goes on to the task's own time, as
+  Inside Macintosh says); on macOS `RmvTime` left a made-up `tmCount` for
+  a task already due (unsigned seconds); a count of -0x80000000 was 967 ms
+  short on Linux and ran at once on Windows; the warnings go to standard
+  error, so a crash keeps them; on the old ROMs the 60 Hz thread dropped
+  every tick that came due while the guest was in an interrupt (Ticks at
+  42 to 45 a second under Time Manager tasks every 100 us, 59.4 to 60.2
+  after); on macOS `TimerExit` left the timer thread running, to ask for
+  an interrupt later; the macOS timer thread waits in a kqueue (a timer
+  and a "time changed" event) in place of `clock_sleep` ended by
+  `thread_abort`, which could lose a change of the wake-up time (the 9.2.2
+  stall at "Starting Up", bounded since 2026-12-20 by sleeps of 5 ms): a
+  call comes 12 to 41 us after its time against 87 to 504 in the host
+  test, and 9.2.2 started 106 times of 106 with the JIT on. `tests/timer`
+  now also runs the host's own time functions and timer thread on the
+  real clock (macOS, Linux x86-64 and AArch64, win64, win32), and
+  `tools/timer` makes a guest program that works the Time Manager. Left: a
+  Time Manager call on 9.0.4 comes about 240 us after its time against 30
+  us under the pseudo-kernel, and 330 us on Windows (the waitable timer);
+  on the old ROMs a tick is still dropped when the guest stays in an
+  interrupt for 4 ms (58.8 ticks a second in 1 run of 10 on a busy host);
+  9.2.2 warns of `RmvTime` for tasks never inserted, 3 to
+  5 times a boot; a count above a day is not cut down to it; Linux keeps
+  time on CLOCK_REALTIME, which a clock step moves. Tried and dropped: a
+  macOS timer thread waiting on a semaphore (a lone task's call 0.5 to
+  0.7 ms late, 10 ms at worst).
 - #23 isa-tests (on #13): recorded results for every instruction. AltiVec
   and the other PowerPC instructions are done. 68k leg: declined by the
   owner.
