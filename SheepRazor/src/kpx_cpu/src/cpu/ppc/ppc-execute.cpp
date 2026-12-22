@@ -1362,7 +1362,21 @@ void powerpc_cpu::execute_fp_int_convert(uint32 opcode)
 	uint32 fi = 0;
 	double rv = 0;
 	bool in_range = false;
-	if (b >= -(double)0x80000000 && b <= (double)0x7fffffff) {
+	if (r == 1 && b >= -(double)0x80000000 && b <= (double)0x7fffffff) {
+		// Toward zero (fctiwz, and fctiw under that mode): the integer
+		// part is taken from the value's bits, which raises no host flag
+		// and needs no change of the host's rounding mode
+		union { double d; uint64 i; } u;
+		u.d = b;
+		const int e = (int)((u.i >> 52) & 0x7ff) - 1023;	// At most 31 (for -2^31) here
+		if (e < 0)
+			u.i &= UVAL64(0x8000000000000000);
+		else
+			u.i &= ~((UVAL64(1) << (52 - e)) - 1);
+		rv = u.d;
+		in_range = true;
+	}
+	else if (b >= -(double)0x80000000 && b <= (double)0x7fffffff) {
 		// The rounding's own flags are not the guest's
 		fp_host_flags_guard g;
 		volatile double vb = b;
