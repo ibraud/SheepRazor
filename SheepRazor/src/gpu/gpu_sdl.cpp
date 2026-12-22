@@ -64,7 +64,13 @@ std::map<uint64, SDL_GPUGraphicsPipeline *> pipelines;
 
 const SDL_GPUTextureFormat COLOR_FORMAT = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;	// 0xAARRGGBB as a little-endian word
 const SDL_GPUTextureFormat DEPTH_FORMAT = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
-const SDL_GPUTextureFormat STENCIL_DEPTH_FORMAT = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;	// Depth as above, and 8 stencil bits
+// Depth with 8 stencil bits: the first of these the device makes targets
+// of. Some GPUs (the Raspberry Pi 5's, for one) have no 32-bit float depth
+// with a stencil, and a 24-bit depth is then what a stencil costs.
+const SDL_GPUTextureFormat STENCIL_DEPTH_FORMATS[] = {
+	SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT
+};
+SDL_GPUTextureFormat stencil_depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;	// INVALID: no target has a stencil
 
 struct Batch {
 	State state;
@@ -74,7 +80,7 @@ struct Batch {
 struct Target {
 	int w, h;
 	SDL_GPUTexture *color, *depth;
-	bool stencil;					// The depth texture has stencil bits (STENCIL_DEPTH_FORMAT)
+	bool stencil;					// The depth texture has stencil bits (stencil_depth_format)
 	SDL_GPUTransferBuffer *download;
 	SDL_GPUBuffer *vbuf;
 	SDL_GPUTransferBuffer *vupload;
@@ -212,6 +218,10 @@ bool init()
 	}
 	const uint32 one = 0xffffffff;
 	upload_texture(white, 0, 0, 0, 1, 1, &one);
+	for (SDL_GPUTextureFormat f : STENCIL_DEPTH_FORMATS)
+		if (stencil_depth_format == SDL_GPU_TEXTUREFORMAT_INVALID
+			&& SDL_GPUTextureSupportsFormat(device, f, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))
+			stencil_depth_format = f;
 	return true;
 }
 
@@ -412,7 +422,7 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
 	ci.depth_stencil_state = depth_stencil_for(s, z_func, target_stencil && s.stencil_test);
 	ci.target_info.color_target_descriptions = &ct;
 	ci.target_info.num_color_targets = 1;
-	ci.target_info.depth_stencil_format = target_stencil ? STENCIL_DEPTH_FORMAT : DEPTH_FORMAT;
+	ci.target_info.depth_stencil_format = target_stencil ? stencil_depth_format : DEPTH_FORMAT;
 	ci.target_info.has_depth_stencil_target = true;
 
 	SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(device, &ci);
@@ -679,10 +689,9 @@ void *TargetNew(int w, int h, bool stencil)
 		return NULL;
 	Target *t = new Target;
 	t->w = w; t->h = h;
-	t->stencil = stencil && SDL_GPUTextureSupportsFormat(device, STENCIL_DEPTH_FORMAT, SDL_GPU_TEXTURETYPE_2D,
-		SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+	t->stencil = stencil && stencil_depth_format != SDL_GPU_TEXTUREFORMAT_INVALID;
 	t->color = make_texture(w, h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
-	t->depth = make_texture(w, h, t->stencil ? STENCIL_DEPTH_FORMAT : DEPTH_FORMAT, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+	t->depth = make_texture(w, h, t->stencil ? stencil_depth_format : DEPTH_FORMAT, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
 	SDL_GPUTransferBufferCreateInfo tci;
 	SDL_zero(tci);
 	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
