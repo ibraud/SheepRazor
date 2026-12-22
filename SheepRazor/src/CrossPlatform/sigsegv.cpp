@@ -11,6 +11,7 @@
  *    www.omnigroup.com/mailman/archive/macosx-dev/2000-June/002030.html
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -3235,10 +3236,34 @@ do_install_main_exception_filter ()
 
 #else
 
+#ifdef _WIN64
+/* Windows calls the top-level filter only after it has walked the stack
+   from the faulting code to the top and found no handler. Code made at
+   run time (the dyngen JIT's) has no unwind tables: Windows takes it for a
+   leaf function with its return address at the stack pointer, and when
+   the code has pushed anything the walk goes astray and the process dies
+   with the fault unanswered. A vectored handler is called before any walk.
+   It takes only faults in code that has no function table entry; all
+   others still go to the top-level filter, after the frames' own
+   handlers.  */
+static LONG WINAPI
+unwindless_exception_handler (EXCEPTION_POINTERS *ExceptionInfo)
+{
+  DWORD64 image_base;
+  if (ExceptionInfo->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION
+      && RtlLookupFunctionEntry ((DWORD64) ExceptionInfo->ExceptionRecord->ExceptionAddress, &image_base, NULL) == NULL)
+    return main_exception_filter (ExceptionInfo);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 static void
 do_install_main_exception_filter ()
 {
   SetUnhandledExceptionFilter ((LPTOP_LEVEL_EXCEPTION_FILTER) &main_exception_filter);
+#ifdef _WIN64
+  AddVectoredExceptionHandler (1, unwindless_exception_handler);
+#endif
 }
 #endif
 
