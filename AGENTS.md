@@ -559,7 +559,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   `dropped`. SDL on macOS can list one controller twice, through HIDAPI
   and through Apple's GameController framework (MFi) with Apple's vendor
   id; such an MFi entry whose name the HIDAPI entry's name contains is
-  dropped. `tests/gamepad/run.sh` tests that rule.
+  dropped. `tests/gamepad/run.sh` tests that rule, the driver's other
+  rules, and the driver against a stand-in InputSprocket, with no SDL or
+  guest. [tests/README.md](tests/README.md) lists every test folder.
 - With `testctl` set, `pad attach` adds a virtual controller inside the
   emulator. `pad axis N VALUE` and `pad button N 0|1` move it. A
   separate process's virtual controller is not seen.
@@ -575,11 +577,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
     `GAMEPAD_LOG`.
 - The driver and the probe are stubs whose data layout must match the
   emulator's. Each carries its layout (`GAMEPAD_STUB_LAYOUT` in
-  `gamepad.h`), and the emulator refuses another one without calling the
+  `gamepad_stub.h`), and the emulator refuses another one without calling the
   guest. It logs `refused the driver` or `refused the probe` to standard
   error and `GAMEPAD_LOG`. A refused driver fails to load, as with
   `gamepad false`; a refused probe quits at once. Rebuild both with
-  `mkdriver.py` at the app's commit. `mkdriver.py` reads `gamepad.h`. It stops if the stubs
+  `mkdriver.py` at the app's commit. `mkdriver.py` reads `gamepad_stub.h`. It stops if the stubs
   change while the layout number stays the same; the fix is to raise
   `GAMEPAD_STUB_LAYOUT` and record the new fingerprint.
 - To keep a test emulator off the host's real controllers, start it with
