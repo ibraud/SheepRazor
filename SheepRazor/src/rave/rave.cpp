@@ -561,7 +561,8 @@ uint32 engine_check_device(uint32 device)
 	}
 	if (type == 0) {			// Memory
 		const uint32 pixel_type = ReadMacInt32(device + 8);
-		const bool ok = (pixel_type_mask(true) >> pixel_type) & 1;
+		const rave::PixelFormat *format = rave::pixel_format(pixel_type);
+		const bool ok = format && format->target_bytes != 0;
 		rlog("check device: memory, pixel type %u", pixel_type);
 		return ok ? kNoErr : kNotSupported;
 	}

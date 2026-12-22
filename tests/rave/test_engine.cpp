@@ -554,6 +554,9 @@ static void test_devices()
 		put_words(device, { 0, 0, type });
 		value(what, engine(E_CheckDevice, { device }));
 	}
+	// A type past the mask's 32 bits is none: 33 was once taken for type 1
+	put_words(device, { 0, 0, 33 });
+	value("check device: memory, pixel type 33", engine(E_CheckDevice, { device }));
 	WriteMacInt32(device, 2);
 	value("check device: neither", engine(E_CheckDevice, { device }));
 	value("new context: empty rectangle", new_context(10, 10, 10, 20) != 0);

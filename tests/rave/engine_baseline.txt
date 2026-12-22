@@ -76,6 +76,7 @@ check device: memory, pixel type 10          0x3
 check device: memory, pixel type 11          0x3
 check device: memory, pixel type 12          0x3
 check device: memory, pixel type 13          0x3
+check device: memory, pixel type 33          0x3
 check device: neither                        0x3
 new context: error 5
 new context: empty rectangle                 0
