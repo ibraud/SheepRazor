@@ -686,12 +686,17 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			const uint32 tpc = ((AA_field::test(opcode) ? 0 : dpc) + operand_BD::get(this, opcode)) & -4;
 			const uint32 npc = dpc + 4;
 #if DYNGEN_DIRECT_BLOCK_CHAINING
-			// Use direct block chaining for in-page jumps or jumps to ROM area
-			if (direct_chaining_possible(bi->pc, tpc)) {
+			// Use direct block chaining for in-page jumps or jumps to ROM area.
+			// A conditional branch has two targets, and the one after it
+			// counts too: it is in the next page when the branch ends its
+			// page, or when the block began in the page before. Chained
+			// there, the block kept its jump into that page's blocks after
+			// invalidate_cache_range() removed them.
+			const bool two_way = BO_CONDITIONAL_BRANCH(bo) || BO_DECREMENT_CTR(bo);
+			if (direct_chaining_possible(bi->pc, tpc) && (!two_way || direct_chaining_possible(bi->pc, npc))) {
 				use_direct_block_chaining = true;
 				bi->li[0].jmp_pc = tpc;
-				// Make sure it's a conditional branch
-				if (BO_CONDITIONAL_BRANCH(bo) || BO_DECREMENT_CTR(bo))
+				if (two_way)
 					bi->li[1].jmp_pc = npc;
 			}
 #endif

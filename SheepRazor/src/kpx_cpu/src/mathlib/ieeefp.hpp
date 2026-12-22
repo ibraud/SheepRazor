@@ -62,6 +62,119 @@ extern "C" int feraiseexcept(int);
 #define febarrier()
 #endif
 
+/*
+ *  The host's exception flags and rounding mode, as the FPSCR's status
+ *  bits use them (ppc-execute.cpp): fetestexcept, feclearexcept,
+ *  feraiseexcept, fegetround and fesetround under names of their own,
+ *  with the same arguments and results.
+ *
+ *  MinGW-w64's go through one routine that reads the x87 state and MXCSR,
+ *  translates their bits, and stores and loads the whole x87 environment
+ *  (fnstenv, fldenv) to change a flag: about 100 ns a call, which was a
+ *  third of the emulation thread's time under a program that makes many
+ *  short calls into the emulator (the Quake III demo's OpenGL calls: each
+ *  brings the FPSCR up to date first). On x86-64 the compiler's arithmetic
+ *  is SSE's, so MXCSR is read and written here directly. The x87 status
+ *  word is still read, and a flag found raised there is cleared by the
+ *  library's routine; the rounding mode is set in both, as the library
+ *  sets it.
+ */
+#if defined(__MINGW32__) && defined(__x86_64__)
+#define HOST_FENV_MXCSR 1
+#include <fenv.h>	/* The FE_ values, whether or not configure found the header */
+
+// The FE_ values are Microsoft's (_SW_INEXACT and so on); MXCSR and the
+// x87 status word have invalid, denormal, zero divide, overflow,
+// underflow and inexact in bits 0 to 5
+static inline unsigned host_fe_to_bits(int excepts)
+{
+	return ((excepts & FE_INVALID) ? 0x01 : 0) | ((excepts & FE_DIVBYZERO) ? 0x04 : 0) |
+		((excepts & FE_OVERFLOW) ? 0x08 : 0) | ((excepts & FE_UNDERFLOW) ? 0x10 : 0) |
+		((excepts & FE_INEXACT) ? 0x20 : 0);
+}
+
+static inline int host_fe_from_bits(unsigned bits)
+{
+	return ((bits & 0x01) ? FE_INVALID : 0) | ((bits & 0x04) ? FE_DIVBYZERO : 0) |
+		((bits & 0x08) ? FE_OVERFLOW : 0) | ((bits & 0x10) ? FE_UNDERFLOW : 0) |
+		((bits & 0x20) ? FE_INEXACT : 0);
+}
+
+static inline int host_fetestexcept(int excepts)
+{
+	unsigned mxcsr;
+	unsigned short sw;
+	__asm__ __volatile__("stmxcsr %0" : "=m" (mxcsr));
+	__asm__ __volatile__("fnstsw %0" : "=m" (sw));
+	return host_fe_from_bits((mxcsr | sw) & host_fe_to_bits(excepts));
+}
+
+static inline int host_feclearexcept(int excepts)
+{
+	const unsigned bits = host_fe_to_bits(excepts);
+	unsigned mxcsr;
+	unsigned short sw;
+	__asm__ __volatile__("fnstsw %0" : "=m" (sw));
+	if (sw & bits)
+		return feclearexcept(excepts);
+	__asm__ __volatile__("stmxcsr %0" : "=m" (mxcsr));
+	if (mxcsr & bits) {
+		mxcsr &= ~bits;
+		__asm__ __volatile__("ldmxcsr %0" : : "m" (mxcsr));
+	}
+	return 0;
+}
+
+// A flag raised in MXCSR reads as one raised in the x87 status word does,
+// here and in the library's fetestexcept; no exception is unmasked
+static inline int host_feraiseexcept(int excepts)
+{
+	const unsigned bits = host_fe_to_bits(excepts);
+	unsigned mxcsr;
+	__asm__ __volatile__("stmxcsr %0" : "=m" (mxcsr));
+	if (~mxcsr & bits) {
+		mxcsr |= bits;
+		__asm__ __volatile__("ldmxcsr %0" : : "m" (mxcsr));
+	}
+	return 0;
+}
+
+// MXCSR has the rounding mode in bits 13 and 14, the x87 control word in
+// bits 10 and 11, and the FE_ values (_RC_DOWN and so on) in bits 8 and 9:
+// nearest, down, up and toward zero in all three
+static inline int host_fegetround(void)
+{
+	unsigned mxcsr;
+	__asm__ __volatile__("stmxcsr %0" : "=m" (mxcsr));
+	return (mxcsr >> 5) & 0x300;
+}
+
+static inline int host_fesetround(int round)
+{
+	if (round & ~0x300)
+		return 1;
+	unsigned mxcsr;
+	unsigned short cw;
+	__asm__ __volatile__("stmxcsr %0" : "=m" (mxcsr));
+	if (((mxcsr >> 5) & 0x300) != (unsigned)round) {
+		mxcsr = (mxcsr & ~0x6000) | (round << 5);
+		__asm__ __volatile__("ldmxcsr %0" : : "m" (mxcsr));
+	}
+	__asm__ __volatile__("fnstcw %0" : "=m" (cw));
+	if (((cw >> 2) & 0x300) != round) {
+		cw = (cw & ~0xc00) | (round << 2);
+		__asm__ __volatile__("fldcw %0" : : "m" (cw));
+	}
+	return 0;
+}
+#else
+static inline int host_fetestexcept(int excepts) { return fetestexcept(excepts); }
+static inline int host_feclearexcept(int excepts) { return feclearexcept(excepts); }
+static inline int host_feraiseexcept(int excepts) { return feraiseexcept(excepts); }
+static inline int host_fegetround(void) { return fegetround(); }
+static inline int host_fesetround(int round) { return fesetround(round); }
+#endif
+
 // HOST_FLOAT_WORDS_BIG_ENDIAN is a tristate:
 //   yes (1) / no (0) / default (undefined)
 #if HOST_FLOAT_WORDS_BIG_ENDIAN

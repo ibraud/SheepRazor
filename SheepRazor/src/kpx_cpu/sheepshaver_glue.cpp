@@ -1071,12 +1071,12 @@ static uint64 sheepshaver_jit_fp_load_single_convert(uint32 v)
 // those raised before stay
 struct sheepshaver_jit_flags_guard {
 	int before;
-	sheepshaver_jit_flags_guard() : before(fetestexcept(FE_ALL_EXCEPT)) { }
+	sheepshaver_jit_flags_guard() : before(host_fetestexcept(FE_ALL_EXCEPT)) { }
 	void take() {
 		febarrier();
-		const int raised = fetestexcept(FE_ALL_EXCEPT) & ~before;
+		const int raised = host_fetestexcept(FE_ALL_EXCEPT) & ~before;
 		if (raised)
-			feclearexcept(raised);
+			host_feclearexcept(raised);
 	}
 };
 

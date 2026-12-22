@@ -85,10 +85,6 @@ uint8 *ROMBaseHost;		// Base address of Mac ROM (host address space)
 DWORD win_os;			// Windows OS id
 DWORD win_os_major;		// Windows OS version major
 
-#ifdef MEM_BULK
-uint8 gKernelData[0x2000];
-#endif
-
 // Global variables
 static int kernel_area = -1;				// SHM ID of Kernel Data area
 static bool rom_area_mapped = false;		// Flag: Mac ROM mmap()ped
@@ -185,6 +181,16 @@ int main(int argc, char **argv)
 	// The pseudo-kernel's fixed areas, before anything can land on them
 	// (SDL and the prefs take address space in 64 KB steps)
 	PkReserveAreas();
+#ifdef MEM_BULK
+	// The two kernel pages, each in 64 KB of its own past the end of the
+	// block of guest memory: vm_init() places the block where they are
+	// free and holds them until kernel_data_init() maps them
+	{
+		extern void vm_bulk_need(uintptr guest_addr, size_t size);
+		vm_bulk_need(KERNEL_DATA_BASE & ~(uintptr)0xffff, 0x10000);
+		vm_bulk_need(KERNEL_DATA2_BASE & ~(uintptr)0xffff, 0x10000);
+	}
+#endif
 
 	// Initialize variables
 	RAMBase = 0;
@@ -354,11 +360,9 @@ int main(int argc, char **argv)
 		if (!PrefsEditor())
 			goto quit;
 
-#ifndef MEM_BULK
 	// Create areas for Kernel Data
 	if (!kernel_data_init())
 		goto quit;
-#endif
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
 	emulator_data = &kernel_data->ed;
 	KernelDataAddr = KERNEL_DATA_BASE;
@@ -565,6 +569,11 @@ static bool kernel_data_init(void)
 		return false;
 	}
 	kernel_addr = (LPVOID)Mac2HostAddr(KERNEL_DATA_BASE & -allocation_granule);
+#ifdef MEM_BULK
+	// vm_init() held the two places (vm_bulk_need); a view goes into free
+	// address space only
+	VirtualFree(kernel_addr, 0, MEM_RELEASE);
+#endif
 	if (MapViewOfFileEx(kernel_handle, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, kernel_area_size, kernel_addr) != kernel_addr) {
 		sprintf(rcs, "%d", GetLastError());
 		sprintf(str, GetString(STR_KD_SHMAT_ERR), rcs);
@@ -572,6 +581,9 @@ static bool kernel_data_init(void)
 		return false;
 	}
 	kernel_addr = (LPVOID)Mac2HostAddr(KERNEL_DATA2_BASE & -allocation_granule);
+#ifdef MEM_BULK
+	VirtualFree(kernel_addr, 0, MEM_RELEASE);
+#endif
 	if (MapViewOfFileEx(kernel_handle, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, kernel_area_size, kernel_addr) != kernel_addr) {
 		sprintf(rcs, "%d", GetLastError());
 		sprintf(str, GetString(STR_KD2_SHMAT_ERR), rcs);

@@ -528,6 +528,9 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   fault in an interpreter handler called from compiled code kills the
   process (`SS_JIT_DENY=all` at start): the vectored handler answers
   only faults in the JIT's own code.
+- Windows x86-64, 2026-12-21: the FPSCR code reads MXCSR itself, not
+  through MinGW's fenv (135 ns a call pair): the Quake III timedemo went
+  from 68 to 138 fps; a partial FP deny list is 6 times slower, not 40.
 
 ## Next steps
 
@@ -5077,6 +5080,10 @@ ROM patch at 0x367a (rom_patches.cpp, patch_68k_pk), guarded by the NanoKernel
 v02.28 and the search code. A branch straight to the timeout (bcs.s to bra.s)
 stalled in 6 of its 12 runs, so it was dropped; the 1 s timeout stalled in 0 of 12.
 Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to 13 s after. The question mark now ends at about 2.5 s, not 26 s.
+
+2026-12-21 (newworld-win64-pk): the pseudo-kernel runs on 64-bit Windows: the second kernel page is reached through a pointer, and the mac-io latch and ROM shadow lie past 4 GB at the guest block's base plus their addresses, reserved with the block. 9.2.2 boots there with and without the JIT. The dyngen JIT chained a conditional branch's fall-through into the next page, which range invalidation then left pointing at removed blocks (1 start in 20 stopped on an illegal instruction); fixed for every dyngen host.
+
+2026-12-21 (fix/win64-031): on 64-bit Windows both kernel pages are now mapped at the guest block's base plus their addresses (two views of one section, as on 32-bit Windows; the block ends at 0x5fff0000 and vm_init places it where both are free), so a memory access tests no address: the two tests of the pk port had cost the Quake III timedemo a fifth of its frame rate under the JIT. A change of the guest's resolution no longer stops the emulator there: the block's allocator (vm_bulk.h, `tests/vmalloc/run.sh`) gives the frame buffer its old place again.
 
 ### Recorded results for every instruction
 

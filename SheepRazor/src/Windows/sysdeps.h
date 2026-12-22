@@ -2,6 +2,7 @@
  *  sysdeps.h - System dependent definitions for Windows
  *
  *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -357,6 +358,11 @@ static inline void spin_lock(spinlock_t *lock)
 
 static inline void spin_unlock(spinlock_t *lock)
 {
+	// The stores made under the lock come first. Without this barrier the
+	// compiler may write the 0 before them: GCC 16 did, in
+	// powerpc_cpu::check_spcflags and in the JIT's op_spcflags_clear, and
+	// a flag another thread set or this one cleared in between was lost.
+	__asm__ __volatile__("" : : : "memory");
 	*lock = 0;
 }
 

@@ -777,8 +777,8 @@ bool powerpc_cpu::check_spcflags()
 			// put back as it was; code run by the handler may have changed it.
 			// Compiled AltiVec code counts on the two agreeing.
 			static const int host_mode[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
-			if (fegetround() != host_mode[fpscr() & 3])
-				fesetround(host_mode[fpscr() & 3]);
+			if (host_fegetround() != host_mode[fpscr() & 3])
+				host_fesetround(host_mode[fpscr() & 3]);
 			processing_interrupt = false;
 		}
 	}
@@ -1183,6 +1183,25 @@ void powerpc_cpu::invalidate_cache_range(uintptr start, uintptr end)
 #endif
 	spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
 	block_generation++;					// Links between blocks are void
+#if DYNGEN_DIRECT_BLOCK_CHAINING
+	if (use_jit) {
+		// Compiled blocks jump straight to the blocks that start in their
+		// own page. A block that starts outside the range and has code in
+		// it goes too, so the other blocks of its page must go with it.
+		// Left, they would jump into its code, and that code's own jumps
+		// go by its record, which is another block's once it is used
+		// again: a branch then went to that block's target (Mac OS 9.2.2
+		// stopped on an illegal instruction in 1 start in 20 this way).
+		std::vector<uintptr> outside;
+		my_block_cache.clear_range(start, end, &outside);
+		while (!outside.empty()) {
+			const uintptr page = outside.back() & -4096;
+			outside.pop_back();
+			my_block_cache.clear_range(page, page + 4096, &outside);
+		}
+	}
+	else
+#endif
 	my_block_cache.clear_range(start, end);
 #endif
 #if PPC_A64_JIT
