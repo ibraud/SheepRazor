@@ -14,7 +14,8 @@
  *  First the conversions between Time Manager counts and host times, then
  *  runs on the real clock: every task is called, none before its time, and
  *  none more than LATE_LIMIT_US after it. The runs print how late the
- *  calls were. `test_host quick` runs each for a shorter time.
+ *  calls were. Last, TimerExit with a task pending. `test_host quick` runs
+ *  each for a shorter time.
  */
 
 #include "sysdeps.h"
@@ -422,6 +423,19 @@ static void test_busy(bool quick)
 	report();
 }
 
+// TimerExit with a task pending: no interrupt is asked for after it returns
+static void test_exit()
+{
+	reset("exit with a task pending");
+	ins(0);
+	prime(0, 3);
+	TimerExit();
+	int before = irq_count;
+	spin(30000);
+	if (irq_count != before)
+		fail("the timer thread asked for an interrupt after TimerExit");
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -436,7 +450,7 @@ int main(int argc, char **argv)
 	test_one_task(quick);
 	test_prime_from_idle(quick);
 	test_busy(quick);
-	TimerExit();
+	test_exit();
 done:
 	if (failures) {
 		printf("%d failure(s)\n", failures);
