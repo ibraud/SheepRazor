@@ -91,7 +91,7 @@ bool jit_op_bc(uint32_t op, uint32_t pc) {
 		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
 		if (bit_pos) {
 			emit_load_imm32(RTMP1, bit_pos);
-			emit32(0x1AC02400 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSR */
+			a64_lsrv_w(RTMP0, RTMP0, RTMP1); /* LSR */
 		}
 		emit32(0x12000000 | (RTMP0 << 5) | RTMP0); /* AND #1 */
 		/* BO[3] (bit 1 of BO): 1=branch if set, 0=branch if clear */
@@ -146,7 +146,7 @@ bool jit_op_bc(uint32_t op, uint32_t pc) {
 		a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
 
 		/* Compute ctr_ok: 1 if CTR passes test, 0 otherwise */
-		emit32(0x7100001F | (RTMP0 << 5)); /* CMP Wn, #0 */
+		a64_cmp_w_zero(RTMP0); /* CMP Wn, #0 */
 		if (ctr_eq_zero)
 			emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
 		else
@@ -156,16 +156,16 @@ bool jit_op_bc(uint32_t op, uint32_t pc) {
 		uint32_t bit_pos = 31 - bi;
 		lazy_flush_cr0();
 		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-		if (bit_pos) { emit_load_imm32(RTMP2, bit_pos); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); }
+		if (bit_pos) { emit_load_imm32(RTMP2, bit_pos); a64_lsrv_w(RTMP1, RTMP1, RTMP2); }
 		emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
 		if (!cond_bit_val) {
 			/* Invert: branch if CR[BI]=0 */
 			emit_load_imm32(RTMP2, 1);
-			emit32(0x4A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* EOR #1 */
+			a64_eor_w(RTMP1, RTMP1, RTMP2); /* EOR #1 */
 		}
 
 		/* Branch if ctr_ok AND cond_ok */
-		emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND */
+		a64_and_w(RTMP0, RTMP0, RTMP1); /* AND */
 		uint32_t *skip_loc = jit_code_ptr;
 		emit32(0); /* placeholder CBZ */
 		lazy_flush_cr0();
@@ -224,7 +224,7 @@ bool jit_op_bclr(uint32_t op, uint32_t pc) {
 		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
 		emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
 		a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
-		emit32(0x7100001F | (RTMP0 << 5)); /* CMP Wn, #0 */
+		a64_cmp_w_zero(RTMP0); /* CMP Wn, #0 */
 		if (ctr_eq_zero)
 			emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
 		else
@@ -237,29 +237,29 @@ bool jit_op_bclr(uint32_t op, uint32_t pc) {
 		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
 		if (bit_pos) {
 			emit_load_imm32(RTMP3, bit_pos);
-			emit32(0x1AC02400 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP1); /* LSR */
+			a64_lsrv_w(RTMP1, RTMP1, RTMP3); /* LSR */
 		}
 		emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
 		if (!cond_bit_val) {
 			emit_load_imm32(RTMP3, 1);
-			emit32(0x4A000000 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP1); /* EOR #1 */
+			a64_eor_w(RTMP1, RTMP1, RTMP3); /* EOR #1 */
 		}
 		if (!no_ctr_test)
-			emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND ctr_ok & cond_ok */
+			a64_and_w(RTMP0, RTMP0, RTMP1); /* AND ctr_ok & cond_ok */
 		else
 			a64_mov_reg(RTMP0, RTMP1);
 	}
 
 	emit_load_imm32(RTMP1, (int32_t)(pc + 4)); /* not-taken target */
-	emit32(0x7100001F | (RTMP0 << 5)); /* CMP branch decision, #0 */
+	a64_cmp_w_zero(RTMP0); /* CMP branch decision, #0 */
 	/* RTMP1 = decision ? old_LR : pc+4 */
-	emit32(0x1A800000 | (RTMP1 << 16) | (0x1 << 12) | (RTMP2 << 5) | RTMP1); /* CSEL NE */
+	a64_csel_w(RTMP1, RTMP2, RTMP1, 0x1); /* CSEL NE */
 	/* In SheepShaver ignore-invalid-access mode, a null indirect branch target
 	 * from threaded ROM glue acts like an ignored helper call. Continue with
 	 * the not-taken target instead of returning an unmapped PC to GATE3. */
 	emit_load_imm32(RTMP3, (int32_t)(pc + 4));
 	emit_cmp_w_imm(RTMP1, 0);
-	emit32(0x1A800000 | (RTMP1 << 16) | (0x0 << 12) | (RTMP3 << 5) | RTMP1); /* CSEL EQ fallback */
+	a64_csel_w(RTMP1, RTMP3, RTMP1, 0x0); /* CSEL EQ fallback */
 	a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
 	lazy_flush_cr0();
 	ra_flush_all();
@@ -280,7 +280,7 @@ bool jit_op_bcctr(uint32_t op, uint32_t pc) {
 		emit_clear_branch_target_low_bits(RTMP0);
 		emit_load_imm32(RTMP1, (int32_t)(pc + 4));
 		emit_cmp_w_imm(RTMP0, 0);
-		emit32(0x1A800000 | (RTMP0 << 16) | (0x0 << 12) | (RTMP1 << 5) | RTMP0); /* CSEL EQ fallback */
+		a64_csel_w(RTMP0, RTMP1, RTMP0, 0x0); /* CSEL EQ fallback */
 		a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
 		lazy_flush_cr0();
 		ra_flush_all();
@@ -292,7 +292,7 @@ bool jit_op_bcctr(uint32_t op, uint32_t pc) {
 		uint32_t bit_pos = 31 - bi;
 		lazy_flush_cr0();
 		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-		if (bit_pos) { emit_load_imm32(RTMP1, bit_pos); emit32(0x1AC02400 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+		if (bit_pos) { emit_load_imm32(RTMP1, bit_pos); a64_lsrv_w(RTMP0, RTMP0, RTMP1); }
 		emit32(0x12000000 | (RTMP0 << 5) | RTMP0);
 		bool branch_if_true = (bo >> 3) & 1;
 		if (lk) { emit_load_imm32(RTMP1, (int32_t)(pc + 4)); a64_str_w_imm(RTMP1, RSTATE, PPCR_LR); }
@@ -307,7 +307,7 @@ bool jit_op_bcctr(uint32_t op, uint32_t pc) {
 			a64_mov_reg(RTMP1, RTMP2);
 		}
 		emit_cmp_w_imm(RTMP1, 0);
-		emit32(0x1A800000 | (RTMP1 << 16) | (0x0 << 12) | (RTMP2 << 5) | RTMP1); /* CSEL EQ fallback */
+		a64_csel_w(RTMP1, RTMP2, RTMP1, 0x0); /* CSEL EQ fallback */
 		a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
 		lazy_flush_cr0();
 		ra_flush_all();

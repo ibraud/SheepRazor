@@ -62,10 +62,10 @@ bool jit_op_mtcrf(uint32_t op, uint32_t pc) {
 		lazy_flush_cr0();
 		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
 		emit_load_imm32(RTMP2, (int32_t)~mask);
-		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND clear */
+		a64_and_w(RTMP1, RTMP1, RTMP2); /* AND clear */
 		emit_load_imm32(RTMP2, (int32_t)mask);
-		emit32(0x0A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* AND source */
-		emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1); /* ORR */
+		a64_and_w(RTMP0, RTMP0, RTMP2); /* AND source */
+		a64_orr_w(RTMP1, RTMP1, RTMP0); /* ORR */
 		a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
 	}
 	return true;
@@ -88,22 +88,22 @@ bool jit_op_mfspr(uint32_t op, uint32_t pc) {
 	if (spr == 1) { /* XER — pack {so,ov,ca,byte_count} into PPC format */
 		emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP0); /* LDRB so */
 		emit_load_imm32(RTMP1, 31);
-		emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSL #31 */
+		a64_lslv_w(RTMP0, RTMP0, RTMP1); /* LSL #31 */
 		emit32(0x39400000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1); /* LDRB ov */
 		emit32(0x2A01781E | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR Wd, Wd, Wm LSL #30... */
 		/* Actually: build it step by step */
 		a64_movz(RTMP0, 0, 0);
 		emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1);
-		emit_load_imm32(RTMP2, 31); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-		emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+		emit_load_imm32(RTMP2, 31); a64_lslv_w(RTMP1, RTMP1, RTMP2);
+		a64_orr_w(RTMP0, RTMP0, RTMP1);
 		emit32(0x39400000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1);
-		emit_load_imm32(RTMP2, 30); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-		emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+		emit_load_imm32(RTMP2, 30); a64_lslv_w(RTMP1, RTMP1, RTMP2);
+		a64_orr_w(RTMP0, RTMP0, RTMP1);
 		emit32(0x39400000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1);
-		emit_load_imm32(RTMP2, 29); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-		emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+		emit_load_imm32(RTMP2, 29); a64_lslv_w(RTMP1, RTMP1, RTMP2);
+		a64_orr_w(RTMP0, RTMP0, RTMP1);
 		emit32(0x39400000 | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP1);
-		emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+		a64_orr_w(RTMP0, RTMP0, RTMP1);
 		emit_store_gpr(RTMP0, rd);
 		return true;
 	}
@@ -151,21 +151,21 @@ bool jit_op_mtspr(uint32_t op, uint32_t pc) {
 		emit_load_gpr(RTMP0, PPC_RS(op));
 		/* SO = bit 31 */
 		a64_mov_reg(RTMP1, RTMP0);
-		emit_load_imm32(RTMP2, 31); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+		emit_load_imm32(RTMP2, 31); a64_lsrv_w(RTMP1, RTMP1, RTMP2);
 		emit32(0x39000000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1);
 		/* OV = bit 30 */
 		a64_mov_reg(RTMP1, RTMP0);
-		emit_load_imm32(RTMP2, 30); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+		emit_load_imm32(RTMP2, 30); a64_lsrv_w(RTMP1, RTMP1, RTMP2);
 		emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
 		emit32(0x39000000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1);
 		/* CA = bit 29 */
 		a64_mov_reg(RTMP1, RTMP0);
-		emit_load_imm32(RTMP2, 29); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+		emit_load_imm32(RTMP2, 29); a64_lsrv_w(RTMP1, RTMP1, RTMP2);
 		emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
 		emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1);
 		/* byte_count = bits 6:0 */
 		a64_mov_reg(RTMP1, RTMP0);
-		emit_load_imm32(RTMP2, 0x7F); emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+		emit_load_imm32(RTMP2, 0x7F); a64_and_w(RTMP1, RTMP1, RTMP2);
 		emit32(0x39000000 | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP1);
 		return true;
 	}
@@ -194,7 +194,7 @@ bool jit_op_dcbz(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	/* Use the same memory-layer primitive as the interpreter instead of raw host stores. */
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_dcbz);
 	emit_blr(RTMP4); /* BLR dcbz(ea=w0) */
@@ -221,7 +221,7 @@ bool jit_op_icbi(uint32_t op, uint32_t pc) {
 	emit_load_gpr(RTMP0, PPC_RB(op));
 	if (PPC_RA(op) != 0) {
 		emit_load_gpr(RTMP1, PPC_RA(op));
-		emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ADD W0,W0,W1 */
+		a64_add_w(RTMP0, RTMP0, RTMP1); /* ADD W0,W0,W1 */
 	}
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_icbi);
 	emit_blr(RTMP4); /* BLR icbi(ea=w0) */
@@ -245,21 +245,21 @@ bool jit_op_mcrxr(uint32_t op, uint32_t pc) {
 	lazy_flush_cr0();
 	/* Build nibble: bit3=SO, bit2=OV, bit1=CA, bit0=0 */
 	emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP0); /* LDRB so */
-	emit_load_imm32(RTMP1, 3); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSL #3 */
+	emit_load_imm32(RTMP1, 3); a64_lslv_w(RTMP0, RTMP0, RTMP1); /* LSL #3 */
 	emit32(0x39400000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1); /* LDRB ov */
-	emit_load_imm32(RTMP2, 2); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL #2 */
-	emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* OR */
+	emit_load_imm32(RTMP2, 2); a64_lslv_w(RTMP1, RTMP1, RTMP2); /* LSL #2 */
+	a64_orr_w(RTMP0, RTMP0, RTMP1); /* OR */
 	emit32(0x39400000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1); /* LDRB ca */
-	emit_load_imm32(RTMP2, 1); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL #1 */
-	emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* OR */
+	emit_load_imm32(RTMP2, 1); a64_lslv_w(RTMP1, RTMP1, RTMP2); /* LSL #1 */
+	a64_orr_w(RTMP0, RTMP0, RTMP1); /* OR */
 	/* RTMP0 = {SO,OV,CA,0} nibble. Insert into CR field */
 	uint32_t dst_sh = (7 - crd_f) * 4;
-	if (dst_sh) { emit_load_imm32(RTMP1, dst_sh); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (dst_sh) { emit_load_imm32(RTMP1, dst_sh); a64_lslv_w(RTMP0, RTMP0, RTMP1); }
 	lazy_flush_cr0();
 	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
 	emit_load_imm32(RTMP2, ~(0xFU << dst_sh));
-	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-	emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1);
+	a64_and_w(RTMP1, RTMP1, RTMP2);
+	a64_orr_w(RTMP1, RTMP1, RTMP0);
 	a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
 	/* Clear XER SO/OV/CA */
 	a64_movz(RTMP0, 0, 0);

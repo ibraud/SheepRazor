@@ -3,6 +3,9 @@
 #
 # Tests of the AArch64 JIT that need no emulator, ROM or disk.
 #
+#   run.sh encode           any host: the instruction words of a64-encode.h
+#                           against an assembler's (encode_test.cpp).
+#                           Exit 0 when all match.
 #   run.sh emit             AArch64 hosts: a digest of the code the JIT emits
 #                           for a fixed set of blocks, for each JIT setting
 #                           (see emit_digest.cpp), on standard output. Save it
@@ -46,6 +49,10 @@ build_emit() {
 }
 
 case "$1" in
+encode)
+	$CXX -std=c++17 -O1 -Wall -I"$jit" -o "$out/encode_test" "$here/encode_test.cpp"
+	"$out/encode_test"
+	;;
 emit)
 	build_emit
 	# Each setting that changes what is emitted
@@ -62,7 +69,7 @@ words)
 	"$out/emit_digest" --words "$2" 2>/dev/null
 	;;
 *)
-	sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//' >&2
+	sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//' >&2
 	exit 2
 	;;
 esac

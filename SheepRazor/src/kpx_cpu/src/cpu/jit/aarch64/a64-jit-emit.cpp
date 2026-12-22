@@ -200,7 +200,7 @@ static void emit_read_xer_so(int rd) {
 void emit_or_xer_so_into_cr_nibble(int reg) {
 	int tmp = (reg == RTMP0) ? RTMP1 : RTMP0;
 	emit_read_xer_so(tmp);
-	emit32(0x2A000000 | (tmp << 16) | (reg << 5) | reg); /* ORR Wd, Wreg, Wtmp */
+	a64_orr_w(reg, reg, tmp); /* ORR Wd, Wreg, Wtmp */
 }
 
 void patch_bcond(uint32_t *loc, uint8_t cond, uint32_t *target) {
@@ -255,13 +255,13 @@ static void emit_branch_if_ea_in_range_size(int ea_reg, uint32_t start, uint32_t
 	int cmp_reg;
 	if (start != 0) {
 		emit_load_imm32(RTMP3, (int32_t)start);
-		emit32(0x4B000000 | (RTMP3 << 16) | (ea_reg << 5) | RTMP3); /* SUB W3,Wea,W3 = ea-start */
+		a64_sub_w(RTMP3, ea_reg, RTMP3); /* SUB W3,Wea,W3 = ea-start */
 		cmp_reg = RTMP3;
 	} else {
 		cmp_reg = ea_reg; /* ea - 0 == ea */
 	}
 	emit_load_imm32(RTMP4, (int32_t)size);
-	emit32(0x6B000000 | (RTMP4 << 16) | (cmp_reg << 5) | 31); /* CMP Wcmp,Wsize */
+	a64_subs_w(31, cmp_reg, RTMP4); /* CMP Wcmp,Wsize */
 	valid_locs[(*valid_count)++] = jit_code_ptr; emit32(0); /* B.LO valid */
 }
 
@@ -366,7 +366,7 @@ void emit_code_line_check(int ea_reg, uint32_t *slow, uint32_t cross_size) {
 	emit32(0xB8607800 | (RTMP3 << 16) | (RTMP4 << 5) | RTMP3);          /* LDR W3,[X4,X3,LSL #2] */
 	emit32(0x34000000 | (4 << 5) | RTMP3);                               /* CBZ W3,.+16 */
 	emit32(0x53007C00 | (7 << 16) | (ea_reg << 5) | RTMP4);             /* LSR W4,Wea,#7 */
-	emit32(0x1AC02400 | (RTMP4 << 16) | (RTMP3 << 5) | RTMP3);          /* LSR W3,W3,W4 (by bits 7-11 of ea) */
+	a64_lsrv_w(RTMP3, RTMP3, RTMP4);          /* LSR W3,W3,W4 (by bits 7-11 of ea) */
 	const int32_t back = (int32_t)(slow - jit_code_ptr);
 	emit32(0x37000000 | (((uint32_t)back & 0x3FFF) << 5) | RTMP3);      /* TBNZ W3,#0,slow */
 }
@@ -522,7 +522,7 @@ void emit_epilogue_with_pc(uint32_t next_pc) {
  * without relying on any ROM- or address-specific rejection. */
 void emit_clear_branch_target_low_bits(int reg) {
 	emit_load_imm32(RTMP3, (int32_t)~3u);
-	emit32(0x0A000000 | (RTMP3 << 16) | (reg << 5) | reg); /* AND Wreg,Wreg,Wmask */
+	a64_and_w(reg, reg, RTMP3); /* AND Wreg,Wreg,Wmask */
 }
 
 /* ---- Lazy CR0 flags ----
@@ -544,24 +544,24 @@ static void emit_materialize_cr0(void) {
 	/* Re-CMP if needed — NZCV may have been clobbered by intervening insns.
 	 * For safety, always re-CMP the saved register. */
 	if (lazy_cr0_reg >= 0)
-		emit32(0x7100001F | (lazy_cr0_reg << 5)); /* CMP Wn, #0 */
+		a64_cmp_w_zero(lazy_cr0_reg); /* CMP Wn, #0 */
 
 	/* Build CR0 nibble from ARM64 condition codes:
 	 * CR0.LT = N, CR0.GT = !N && !Z, CR0.EQ = Z, CR0.SO = XER.SO */
 	a64_movz(RTMP2, 0, 0);
 	emit_load_imm32(RTMP0, 8); /* LT */
 	emit_load_imm32(RTMP1, 4); /* GT */
-	emit32(0x1A800000 | (RTMP2 << 16) | (0xB << 12) | (RTMP0 << 5) | RTMP2); /* CSEL RTMP2,RTMP0,RTMP2,LT */
-	emit32(0x1A800000 | (RTMP2 << 16) | (0xC << 12) | (RTMP1 << 5) | RTMP2); /* CSEL RTMP2,RTMP1,RTMP2,GT */
+	a64_csel_w(RTMP2, RTMP0, RTMP2, 0xB); /* CSEL RTMP2,RTMP0,RTMP2,LT */
+	a64_csel_w(RTMP2, RTMP1, RTMP2, 0xC); /* CSEL RTMP2,RTMP1,RTMP2,GT */
 	emit_load_imm32(RTMP0, 2); /* EQ */
-	emit32(0x1A800000 | (RTMP2 << 16) | (0x0 << 12) | (RTMP0 << 5) | RTMP2); /* CSEL RTMP2,RTMP0,RTMP2,EQ */
+	a64_csel_w(RTMP2, RTMP0, RTMP2, 0x0); /* CSEL RTMP2,RTMP0,RTMP2,EQ */
 	emit_or_xer_so_into_cr_nibble(RTMP2);
 	emit_load_imm32(RTMP0, 28);
-	emit32(0x1AC02000 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2); /* LSL */
+	a64_lslv_w(RTMP2, RTMP2, RTMP0); /* LSL */
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
 	emit_load_imm32(RTMP1, 0x0FFFFFFF);
-	emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND clear CR0 */
-	emit32(0x2A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* ORR merge */
+	a64_and_w(RTMP0, RTMP0, RTMP1); /* AND clear CR0 */
+	a64_orr_w(RTMP0, RTMP0, RTMP2); /* ORR merge */
 	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;

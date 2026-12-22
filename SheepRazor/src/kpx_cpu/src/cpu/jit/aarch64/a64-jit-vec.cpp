@@ -48,7 +48,7 @@ static void emit_store_vr(int qs, int vr_num) {
 static void emit_vec_ldst(uint32_t op, bool store) {
 	const uint32_t ra = PPC_RA(op), rb = PPC_RB(op), vr = PPC_RD(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit32(0x121C6C00 | (RTMP0 << 5) | RTMP0);                    /* AND W0,W0,#0xFFFFFFF0 */
 	uint32_t *valid_locs[12] = {0};
 	int valid_count = 0;
@@ -92,7 +92,7 @@ static_assert(offsetof(powerpc_registers, vr) + 32 * 16 <= 4096, "VR elements in
 static void emit_vec_elem_ldst(uint32_t op, uint32_t size, bool store) {
 	const uint32_t ra = PPC_RA(op), rb = PPC_RB(op), vr = PPC_RD(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	if (size == 2)
 		emit32(0x121F7800 | (RTMP0 << 5) | RTMP0);                /* AND W0,W0,#0xFFFFFFFE */
 	else if (size == 4)
@@ -155,11 +155,11 @@ static void emit_byte_lanes(int q) {
 static void emit_vec_lvs(uint32_t op, bool left) {
 	const uint32_t ra = PPC_RA(op), rb = PPC_RB(op), vd = PPC_RD(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit32(0x12000C00 | (RTMP0 << 5) | RTMP0);                    /* AND W0,W0,#15 */
 	if (!left) {
 		emit_load_imm32(RTMP1, 16);
-		emit32(0x4B000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* SUB W0,W1,W0 */
+		a64_sub_w(RTMP0, RTMP1, RTMP0); /* SUB W0,W1,W0 */
 	}
 	emit_byte_lanes(0);
 	emit32(0x4E010C00 | (RTMP0 << 5) | 1);                        /* DUP V1.16B,W0 */

@@ -241,9 +241,9 @@ static bool emit_fcmpu(uint32_t op) {
 	const int n = jit_add_fp_stub(b0, 6, NULL, 0, op);
 	a64_movz(RTMP4, 2, 0);
 	a64_movz(RTMP3, 4, 0);
-	emit32(0x1A800000 | (RTMP4 << 16) | (0xC << 12) | (RTMP3 << 5) | RTMP4);	/* CSEL W4,W3,W4,GT */
+	a64_csel_w(RTMP4, RTMP3, RTMP4, 0xC);	/* CSEL W4,W3,W4,GT */
 	a64_movz(RTMP3, 8, 0);
-	emit32(0x1A800000 | (RTMP4 << 16) | (0x4 << 12) | (RTMP3 << 5) | RTMP4);	/* CSEL W4,W3,W4,MI */
+	a64_csel_w(RTMP4, RTMP3, RTMP4, 0x4);	/* CSEL W4,W3,W4,MI */
 	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_FPSCR);
 	emit32(0x33000000 | (20 << 16) | (3 << 10) | (RTMP4 << 5) | RTMP2);		/* BFI W2,W4,#12,#4 */
 	a64_str_w_imm(RTMP2, RSTATE, PPCR_FPSCR);

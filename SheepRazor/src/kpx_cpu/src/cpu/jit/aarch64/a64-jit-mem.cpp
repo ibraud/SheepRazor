@@ -48,9 +48,9 @@ static void emit_guarded_load_zero_invalid(int ea_reg, int dst_reg, int load_kin
 	emit_membase();
 	switch (load_kind) {
 	case 1: emit_guest_ldr(1, ea_reg, dst_reg); break; /* LDRB */
-	case 2: emit_guest_ldr(2, ea_reg, dst_reg); emit32(0x5AC00400 | (dst_reg << 5) | dst_reg); break; /* LDRH+REV16 */
-	case 3: emit_guest_ldr(2, ea_reg, dst_reg); emit32(0x5AC00400 | (dst_reg << 5) | dst_reg); emit32(0x13003C00 | (dst_reg << 5) | dst_reg); break; /* LHA */
-	case 4: emit_guest_ldr(4, ea_reg, dst_reg); emit32(0x5AC00800 | (dst_reg << 5) | dst_reg); break; /* LDR+REV */
+	case 2: emit_guest_ldr(2, ea_reg, dst_reg); a64_rev16_w(dst_reg, dst_reg); break; /* LDRH+REV16 */
+	case 3: emit_guest_ldr(2, ea_reg, dst_reg); a64_rev16_w(dst_reg, dst_reg); emit32(0x13003C00 | (dst_reg << 5) | dst_reg); break; /* LHA */
+	case 4: emit_guest_ldr(4, ea_reg, dst_reg); a64_rev_w(dst_reg, dst_reg); break; /* LDR+REV */
 	}
 	patch_bcond(done, 14, jit_code_ptr); /* AL */
 }
@@ -69,9 +69,9 @@ static void emit_guarded_store_noop_invalid(int ea_reg, int val_reg, int store_k
 	 * path; valid-range branches below skip these instructions and keep val_reg swapped. */
 	uint32_t *slow = jit_code_ptr;
 	if (store_kind == 4)
-		emit32(0x5AC00800 | (val_reg << 5) | val_reg); /* REV back to PPC value for helper */
+		a64_rev_w(val_reg, val_reg); /* REV back to PPC value for helper */
 	else if (store_kind == 2)
-		emit32(0x5AC00400 | (val_reg << 5) | val_reg); /* REV16 back to PPC value for helper */
+		a64_rev16_w(val_reg, val_reg); /* REV16 back to PPC value for helper */
 	emit_load_imm32(RTMP2, (int32_t)store_kind);            /* x2 = store_kind */
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_store);
 	emit_blr(RTMP4);                      /* BLR x4 */
@@ -126,7 +126,7 @@ static void emit_fp_load(int ea_reg, uint32_t fpr, bool is_double) {
 		emit32(0xF9000000 | ((PPCR_FPR(fpr) / 8) << 10) | (RSTATE << 5) | RTMP1); /* STR X1,frD */
 	} else {
 		emit_guest_ldr(4, ea_reg, RTMP1);
-		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1);                               /* REV W1,W1 */
+		a64_rev_w(RTMP1, RTMP1);                               /* REV W1,W1 */
 		emit32(0x1E270000 | (RTMP1 << 5) | 0);                                   /* FMOV S0,W1 */
 		emit32(0x1E202000 | (0 << 16) | (0 << 5));                                /* FCMP S0,S0 */
 		uint32_t *special = jit_code_ptr; emit32(0);                             /* B.VS fix-up */
@@ -180,7 +180,7 @@ static void emit_fp_store(int ea_reg, uint32_t fpr, bool is_double) {
 		emit32(0x1E260000 | (0 << 5) | RTMP1);                                   /* FMOV W1,S0 */
 		emit32(0xD51B4420 | RTMP2);                                              /* MSR FPSR,X2 */
 		patch_bcond(swap, 14, jit_code_ptr);
-		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1);                               /* REV W1,W1 */
+		a64_rev_w(RTMP1, RTMP1);                               /* REV W1,W1 */
 	}
 	emit_membase();
 	emit_guest_str(size, ea_reg, RTMP1);
@@ -209,7 +209,7 @@ bool jit_op_lwz(uint32_t op, uint32_t pc) {
 		emit_load_gpr(RTMP0, ra);
 		if (simm) {
 			emit_load_imm32(RTMP1, (int32_t)simm);
-			emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+			a64_add_w(RTMP0, RTMP0, RTMP1);
 		}
 	}
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
@@ -223,11 +223,11 @@ bool jit_op_stw(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_gpr(RTMP1, rd);                  /* value to store */
-	emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV (byte-swap) */
+	a64_rev_w(RTMP1, RTMP1); /* REV (byte-swap) */
 	emit_load_ea_base(ra);                     /* base address (rA==0 means absolute) */
 	if (simm) {
 		emit_load_imm32(RTMP2, (int32_t)simm);
-		emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+		a64_add_w(RTMP0, RTMP0, RTMP2);
 	}
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
 	return true;
@@ -239,7 +239,7 @@ bool jit_op_lbz(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_ea_base(ra);
-	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
 	emit_store_gpr(RTMP1, rd);
 	return true;
@@ -252,7 +252,7 @@ bool jit_op_stb(uint32_t op, uint32_t pc) {
 	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_gpr(RTMP1, rd);
 	emit_load_ea_base(ra);
-	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
 	return true;
 }
@@ -263,7 +263,7 @@ bool jit_op_lhz(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_ea_base(ra);
-	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
 	emit_store_gpr(RTMP1, rd);
 	return true;
@@ -275,9 +275,9 @@ bool jit_op_sth(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_gpr(RTMP1, rd);
-	emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1); /* REV16 */
+	a64_rev16_w(RTMP1, RTMP1); /* REV16 */
 	emit_load_ea_base(ra);
-	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
 	return true;
 }
@@ -290,7 +290,7 @@ bool jit_op_lwzu(uint32_t op, uint32_t pc) {
 	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
 	emit_load_gpr(RTMP0, ra);
 	emit_load_imm32(RTMP1, (int32_t)simm);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* effective addr */
+	a64_add_w(RTMP0, RTMP0, RTMP1); /* effective addr */
 	a64_mov_reg(A64_FP, RTMP0); /* preserve EA across helper; x29 is callee-saved */
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
 	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
@@ -304,10 +304,10 @@ bool jit_op_stwu(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_gpr(RTMP1, rd);
-	emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV */
+	a64_rev_w(RTMP1, RTMP1); /* REV */
 	emit_load_gpr(RTMP0, ra);
 	emit_load_imm32(RTMP2, (int32_t)simm);
-	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* effective addr */
+	a64_add_w(RTMP0, RTMP0, RTMP2); /* effective addr */
 	a64_mov_reg(A64_FP, RTMP0); /* preserve EA across helper; x29 is callee-saved */
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
 	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
@@ -320,7 +320,7 @@ bool jit_op_lha(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_ea_base(ra);
-	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
 	emit_store_gpr(RTMP1, rd);
 	return true;
@@ -334,7 +334,7 @@ bool jit_op_lbzu(uint32_t op, uint32_t pc) {
 	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
 	emit_load_gpr(RTMP0, ra);
 	emit_load_imm32(RTMP1, (int32_t)simm);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP1);
 	emit_store_gpr(RTMP0, ra);
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
 	emit_store_gpr(RTMP1, rd);
@@ -349,7 +349,7 @@ bool jit_op_stbu(uint32_t op, uint32_t pc) {
 	emit_load_gpr(RTMP1, rd);
 	emit_load_gpr(RTMP0, ra);
 	emit_load_imm32(RTMP2, (int32_t)simm);
-	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP2);
 	emit_store_gpr(RTMP0, ra);
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
 	return true;
@@ -363,7 +363,7 @@ bool jit_op_lhzu(uint32_t op, uint32_t pc) {
 	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
 	emit_load_gpr(RTMP0, ra);
 	emit_load_imm32(RTMP1, (int32_t)simm);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP1);
 	emit_store_gpr(RTMP0, ra);
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
 	emit_store_gpr(RTMP1, rd);
@@ -378,7 +378,7 @@ bool jit_op_lhau(uint32_t op, uint32_t pc) {
 	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
 	emit_load_gpr(RTMP0, ra);
 	emit_load_imm32(RTMP1, (int32_t)simm);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP1);
 	emit_store_gpr(RTMP0, ra);
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
 	emit_store_gpr(RTMP1, rd);
@@ -391,10 +391,10 @@ bool jit_op_sthu(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_gpr(RTMP1, rd);
-	emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1);
+	a64_rev16_w(RTMP1, RTMP1);
 	emit_load_gpr(RTMP0, ra);
 	emit_load_imm32(RTMP2, (int32_t)simm);
-	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP2);
 	emit_store_gpr(RTMP0, ra);
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
 	return true;
@@ -407,7 +407,7 @@ bool jit_op_lfsu(uint32_t op, uint32_t pc) {
 	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_ea_base(ra);
 	emit_load_imm32(RTMP1, (int32_t)simm);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP1);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_fp_load(RTMP0, rd, false);
 	emit_store_gpr(A64_FP, ra);
@@ -421,7 +421,7 @@ bool jit_op_lfdu(uint32_t op, uint32_t pc) {
 	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_ea_base(ra);
 	emit_load_imm32(RTMP1, (int32_t)simm);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP1);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_fp_load(RTMP0, rd, true);
 	emit_store_gpr(A64_FP, ra);
@@ -435,7 +435,7 @@ bool jit_op_stfsu(uint32_t op, uint32_t pc) {
 	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_gpr(RTMP0, ra);
 	emit_load_imm32(RTMP2, (int32_t)simm);
-	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP2);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_fp_store(RTMP0, rd, false);
 	emit_store_gpr(A64_FP, ra);
@@ -449,7 +449,7 @@ bool jit_op_stfdu(uint32_t op, uint32_t pc) {
 	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_gpr(RTMP0, ra);
 	emit_load_imm32(RTMP2, (int32_t)simm);
-	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP2);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_fp_store(RTMP0, rd, true);
 	emit_store_gpr(A64_FP, ra);
@@ -462,7 +462,7 @@ bool jit_op_lmw(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_ea_base(ra);
-	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP1); }
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); a64_add_w(RTMP1, RTMP0, RTMP1); }
 	else a64_mov_reg(RTMP1, RTMP0);
 	a64_mov_reg(RTMP0, RSTATE);
 	emit_load_imm32(RTMP2, rd);
@@ -479,7 +479,7 @@ bool jit_op_stmw(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_ea_base(ra);
-	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP1); }
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); a64_add_w(RTMP1, RTMP0, RTMP1); }
 	else a64_mov_reg(RTMP1, RTMP0);
 	a64_mov_reg(RTMP0, RSTATE);
 	emit_load_imm32(RTMP2, rd);
@@ -496,7 +496,7 @@ bool jit_op_lfs(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_ea_base(ra);
-	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_fp_load(RTMP0, rd, false);
 	return true;
 }
@@ -507,7 +507,7 @@ bool jit_op_lfd(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_ea_base(ra);
-	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (simm) { emit_load_imm32(RTMP1, (int32_t)simm); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_fp_load(RTMP0, rd, true);
 	return true;
 }
@@ -518,7 +518,7 @@ bool jit_op_stfs(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_ea_base(ra);
-	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	emit_fp_store(RTMP0, rd, false);
 	return true;
 }
@@ -529,7 +529,7 @@ bool jit_op_stfd(uint32_t op, uint32_t pc) {
 	int16_t simm;
 	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 	emit_load_ea_base(ra);
-	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (simm) { emit_load_imm32(RTMP2, (int32_t)simm); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	emit_fp_store(RTMP0, rd, true);
 	return true;
 }
@@ -543,7 +543,7 @@ bool jit_op_lwzx(uint32_t op, uint32_t pc) {
 	 * helper, as lwzux and the other indexed forms. A pending CR0
 	 * stays pending: it is kept in x19, which the helper keeps. */
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
 	emit_store_gpr(RTMP1, rd);
 	return true;
@@ -554,9 +554,9 @@ bool jit_op_stwx(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP1, PPC_RS(op));
-	emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV */
+	a64_rev_w(RTMP1, RTMP1); /* REV */
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
 	return true;
 }
@@ -567,7 +567,7 @@ bool jit_op_lbzx(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
 	emit_store_gpr(RTMP1, rd);
 	return true;
@@ -579,7 +579,7 @@ bool jit_op_stbx(uint32_t op, uint32_t pc) {
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP1, PPC_RS(op));
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
 	return true;
 }
@@ -590,7 +590,7 @@ bool jit_op_lhzx(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
 	emit_store_gpr(RTMP1, rd);
 	return true;
@@ -601,9 +601,9 @@ bool jit_op_sthx(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP1, PPC_RS(op));
-	emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1); /* REV16 */
+	a64_rev16_w(RTMP1, RTMP1); /* REV16 */
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
 	return true;
 }
@@ -614,7 +614,7 @@ bool jit_op_lhax(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
 	emit_store_gpr(RTMP1, rd);
 	return true;
@@ -627,7 +627,7 @@ bool jit_op_lbzux(uint32_t op, uint32_t pc) {
 	uint32_t rb = PPC_RB(op);
 	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
 	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP1);
 	a64_mov_reg(A64_FP, RTMP0); /* preserve EA across helper; x29 is callee-saved */
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 1, rd);
 	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
@@ -641,7 +641,7 @@ bool jit_op_stbux(uint32_t op, uint32_t pc) {
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP1, PPC_RS(op));
 	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
-	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP2);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 1);
 	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
@@ -655,7 +655,7 @@ bool jit_op_lhzux(uint32_t op, uint32_t pc) {
 	uint32_t rb = PPC_RB(op);
 	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
 	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP1);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 2, rd);
 	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
@@ -668,9 +668,9 @@ bool jit_op_sthux(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP1, PPC_RS(op));
-	emit32(0x5AC00400 | (RTMP1 << 5) | RTMP1);
+	a64_rev16_w(RTMP1, RTMP1);
 	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
-	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP2);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 2);
 	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
@@ -684,7 +684,7 @@ bool jit_op_lhaux(uint32_t op, uint32_t pc) {
 	uint32_t rb = PPC_RB(op);
 	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
 	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP1);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 3, rd);
 	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
@@ -699,7 +699,7 @@ bool jit_op_lwzux(uint32_t op, uint32_t pc) {
 	uint32_t rb = PPC_RB(op);
 	/* ra==0: use 0 as base; ra==rd: update gets overwritten by load (PPC undefined but harmless) */
 	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP1, rb);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP1);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_guarded_load_zero_invalid(RTMP0, RTMP1, 4, rd);
 	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
@@ -712,9 +712,9 @@ bool jit_op_stwux(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP1, PPC_RS(op));
-	emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1);
+	a64_rev_w(RTMP1, RTMP1);
 	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
-	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP2);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_guarded_store_noop_invalid(RTMP0, RTMP1, 4);
 	emit_store_gpr(A64_FP, ra); /* update rA after memory access */
@@ -727,7 +727,7 @@ bool jit_op_lhbrx(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_load_gpr(RTMP1, rd);
 	emit_load_imm32(RTMP2, 2);
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_load_reversed);
@@ -742,7 +742,7 @@ bool jit_op_sthbrx(uint32_t op, uint32_t pc) {
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP1, PPC_RS(op));
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	emit_load_imm32(RTMP2, 2);
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_store_reversed);
 	emit_blr(RTMP4);
@@ -755,7 +755,7 @@ bool jit_op_lwbrx(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_load_gpr(RTMP1, rd);
 	emit_load_imm32(RTMP2, 4);
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_load_reversed);
@@ -770,7 +770,7 @@ bool jit_op_stwbrx(uint32_t op, uint32_t pc) {
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP1, PPC_RS(op));
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	emit_load_imm32(RTMP2, 4);
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_store_reversed);
 	emit_blr(RTMP4);
@@ -783,7 +783,7 @@ bool jit_op_lfsx(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_fp_load(RTMP0, rd, false);
 	return true;
 }
@@ -794,7 +794,7 @@ bool jit_op_lfsux(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_ea_base(ra); emit_load_gpr(RTMP1, rb);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP1);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_fp_load(RTMP0, rd, false);
 	emit_store_gpr(A64_FP, ra);
@@ -807,7 +807,7 @@ bool jit_op_lfdx(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	emit_fp_load(RTMP0, rd, true);
 	return true;
 }
@@ -818,7 +818,7 @@ bool jit_op_lfdux(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_ea_base(ra); emit_load_gpr(RTMP1, rb);
-	emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP1);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_fp_load(RTMP0, rd, true);
 	emit_store_gpr(A64_FP, ra);
@@ -830,7 +830,7 @@ bool jit_op_stfsx(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	emit_fp_store(RTMP0, PPC_RS(op), false);
 	return true;
 }
@@ -840,7 +840,7 @@ bool jit_op_stfsux(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
-	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP2);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_fp_store(RTMP0, PPC_RS(op), false);
 	emit_store_gpr(A64_FP, ra);
@@ -852,7 +852,7 @@ bool jit_op_stfdx(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	emit_fp_store(RTMP0, PPC_RS(op), true);
 	return true;
 }
@@ -862,7 +862,7 @@ bool jit_op_stfdux(uint32_t op, uint32_t pc) {
 	uint32_t ra = PPC_RA(op);
 	uint32_t rb = PPC_RB(op);
 	emit_load_gpr(RTMP0, ra); emit_load_gpr(RTMP2, rb);
-	emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0);
+	a64_add_w(RTMP0, RTMP0, RTMP2);
 	a64_mov_reg(A64_FP, RTMP0);
 	emit_fp_store(RTMP0, PPC_RS(op), true);
 	emit_store_gpr(A64_FP, ra);
@@ -877,7 +877,7 @@ bool jit_op_lwarx(uint32_t op, uint32_t pc) {
 	/* CR0 first: emit_materialize_cr0 clobbers RTMP0/1/2 (see lwzx). */
 	lazy_flush_cr0();
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP1, rb); emit32(0x0B000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP1, rb); a64_add_w(RTMP0, RTMP0, RTMP1); }
 	ra_flush_all();
 	/* RTMP0 = EA; call sheepshaver_jit_lwarx(regs, ea) -> loads value AND sets the
 	 * reservation (reserve_valid/addr) like the interpreter. Args: x0=regs, x1=ea. */
@@ -898,7 +898,7 @@ bool jit_op_stwcx_rc(uint32_t op, uint32_t pc) {
 	lazy_flush_cr0();
 	emit_load_gpr(RTMP1, PPC_RS(op)); /* arg1 = value (W1) */
 	emit_load_gpr(RTMP0, ra == 0 ? rb : ra);
-	if (ra != 0) { emit_load_gpr(RTMP2, rb); emit32(0x0B000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); }
+	if (ra != 0) { emit_load_gpr(RTMP2, rb); a64_add_w(RTMP0, RTMP0, RTMP2); }
 	ra_flush_all();
 	/* RTMP0 = EA, RTMP1 = value; call sheepshaver_jit_stwcx(regs, ea, value) ->
 	 * returns 1 if the reservation held (store done), 0 if it failed.
@@ -912,14 +912,14 @@ bool jit_op_stwcx_rc(uint32_t op, uint32_t pc) {
 	/* CR0 = clear; EQ = ok; SO = XER.SO (mirrors execute_stwcx). Build the
 	 * 4-bit field (ok<<1)|SO then shift into CR0 position and merge — same
 	 * pattern as cmp/cmpi codegen. */
-	emit_load_imm32(RTMP1, 1); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSLV RTMP0, RTMP0, #1 -> EQ position */
+	emit_load_imm32(RTMP1, 1); a64_lslv_w(RTMP0, RTMP0, RTMP1); /* LSLV RTMP0, RTMP0, #1 -> EQ position */
 	emit_or_xer_so_into_cr_nibble(RTMP0); /* | XER.SO into bit 0 */
-	emit_load_imm32(RTMP1, 28); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSLV RTMP0, RTMP0, #28 -> CR0 field */
+	emit_load_imm32(RTMP1, 28); a64_lslv_w(RTMP0, RTMP0, RTMP1); /* LSLV RTMP0, RTMP0, #28 -> CR0 field */
 	lazy_flush_cr0();
 	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
 	emit_load_imm32(RTMP2, 0x0FFFFFFF);
-	emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND: clear CR0 field */
-	emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1); /* ORR: merge new CR0 */
+	a64_and_w(RTMP1, RTMP1, RTMP2); /* AND: clear CR0 field */
+	a64_orr_w(RTMP1, RTMP1, RTMP0); /* ORR: merge new CR0 */
 	a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
 	return true;
 }
