@@ -222,76 +222,114 @@ void SoftRenderer::Bitmap(const Picture &t, int bx, int by)
 		}
 }
 
-void SoftRenderer::Triangle(const State &s, const Vertex &v0, const Vertex &v1in, const Vertex &v2in)
+// A triangle made ready to fill: its corners counter-clockwise on screen,
+// so that the edge functions are positive inside, the pixels its bounding
+// box takes of the picture, and the edge functions.
+struct Edges {
+	const Vertex *second, *third;	// The corners after v0, in that order
+	int x_lo, x_hi, y_lo, y_hi;
+	float a0, b0, a1, b1, a2, b2;	// Edge function k is a_k * x + b_k * y, zero along the edge opposite corner k
+	float bias0, bias1, bias2;
+	float inv_area;
+
+	// False if the triangle has no area or no pixel of a w by h picture
+	bool set(const Vertex &v0, const Vertex &v1in, const Vertex &v2in, int w, int h)
+	{
+		float area = (v1in.x - v0.x) * (v2in.y - v0.y) - (v2in.x - v0.x) * (v1in.y - v0.y);
+		if (area == 0.0f || area != area)
+			return false;
+		second = area > 0 ? &v1in : &v2in;
+		third = area > 0 ? &v2in : &v1in;
+		if (area < 0)
+			area = -area;
+		const Vertex &v1 = *second, &v2 = *third;
+
+		float min_x = fminf(v0.x, fminf(v1.x, v2.x)), max_x = fmaxf(v0.x, fmaxf(v1.x, v2.x));
+		float min_y = fminf(v0.y, fminf(v1.y, v2.y)), max_y = fmaxf(v0.y, fmaxf(v1.y, v2.y));
+		if (!(max_x >= 0 && max_y >= 0 && min_x < w && min_y < h))
+			return false;
+		x_lo = min_x < 0 ? 0 : (int)floorf(min_x); x_hi = max_x >= w ? w - 1 : (int)ceilf(max_x);
+		y_lo = min_y < 0 ? 0 : (int)floorf(min_y); y_hi = max_y >= h ? h - 1 : (int)ceilf(max_y);
+
+		// A pixel exactly on an edge belongs to the triangle only if the
+		// edge is a top or a left one
+		a0 = v1.y - v2.y; b0 = v2.x - v1.x;
+		a1 = v2.y - v0.y; b1 = v0.x - v2.x;
+		a2 = v0.y - v1.y; b2 = v1.x - v0.x;
+		bias0 = (a0 < 0 || (a0 == 0 && b0 < 0)) ? 0.0f : -1e-6f;
+		bias1 = (a1 < 0 || (a1 == 0 && b1 < 0)) ? 0.0f : -1e-6f;
+		bias2 = (a2 < 0 || (a2 == 0 && b2 < 0)) ? 0.0f : -1e-6f;
+		inv_area = 1.0f / area;
+		return true;
+	}
+};
+
+// What a state asks of each pixel, worked out once for a triangle
+struct Shading {
+	uint32 z_func, alpha_func, tex_op;
+	bool z_test, z_write, persp_z, filter;
+	float alpha_ref;
+	const Picture *tex;
+	uint8 sf, df;					// OpenGL's blend factors, if gl_blend
+	bool gl_blend, gl_blend_on;		// OpenGL's blending is asked for; and it is more than a plain write
+	bool premultiplied;
+	bool may_blend;					// RAVE's blending: some corner or texel is not opaque
+	uint32 keep;					// The bits of a pixel that are not written
+
+	Shading(const State &s, const Vertex &v0, const Vertex &v1, const Vertex &v2)
+	{
+		z_func = s.z_func;
+		z_test = z_func != CMP_NONE && z_func != CMP_ALWAYS;
+		z_write = z_func != CMP_NONE && s.z_write;
+		persp_z = s.persp_z;
+		alpha_func = s.alpha_func;
+		alpha_ref = s.alpha_ref;
+		tex = (const Picture *)s.texture;
+		tex_op = s.tex_op;
+		filter = s.filter;
+		sf = s.src_factor; df = s.dst_factor;
+		gl_blend = sf != BF_RAVE && df != BF_RAVE;
+		gl_blend_on = gl_blend && !(sf == BF_ONE && df == BF_ZERO);
+		premultiplied = s.blend == BLEND_PREMULTIPLY;
+		may_blend = v0.a < 0.999f || v1.a < 0.999f || v2.a < 0.999f || (tex && tex->has_alpha);
+		const uint32 mask_off = s.color_mask_off;
+		keep = ((mask_off & 1) ? 0x00ff0000 : 0) | ((mask_off & 2) ? 0x0000ff00 : 0) | ((mask_off & 4) ? 0x000000ff : 0);
+	}
+};
+
+void SoftRenderer::Triangle(const State &state, const Vertex &v0, const Vertex &v1in, const Vertex &v2in)
 {
-	// Counter-clockwise on screen, so that the edge functions are positive inside
-	float area = (v1in.x - v0.x) * (v2in.y - v0.y) - (v2in.x - v0.x) * (v1in.y - v0.y);
-	if (area == 0.0f || area != area)
+	Edges e;
+	if (!e.set(v0, v1in, v2in, w, h))
 		return;
-	const Vertex &v1 = area > 0 ? v1in : v2in;
-	const Vertex &v2 = area > 0 ? v2in : v1in;
-	if (area < 0)
-		area = -area;
-
-	float min_x = fminf(v0.x, fminf(v1.x, v2.x)), max_x = fmaxf(v0.x, fmaxf(v1.x, v2.x));
-	float min_y = fminf(v0.y, fminf(v1.y, v2.y)), max_y = fmaxf(v0.y, fmaxf(v1.y, v2.y));
-	if (!(max_x >= 0 && max_y >= 0 && min_x < w && min_y < h))
-		return;
-	const int x_lo = min_x < 0 ? 0 : (int)floorf(min_x), x_hi = max_x >= w ? w - 1 : (int)ceilf(max_x);
-	const int y_lo = min_y < 0 ? 0 : (int)floorf(min_y), y_hi = max_y >= h ? h - 1 : (int)ceilf(max_y);
-
-	// Edge functions, each zero along one edge. A pixel exactly on an edge
-	// belongs to the triangle only if the edge is a top or a left one.
-	const float a0 = v1.y - v2.y, b0 = v2.x - v1.x;
-	const float a1 = v2.y - v0.y, b1 = v0.x - v2.x;
-	const float a2 = v0.y - v1.y, b2 = v1.x - v0.x;
-	const float bias0 = (a0 < 0 || (a0 == 0 && b0 < 0)) ? 0.0f : -1e-6f;
-	const float bias1 = (a1 < 0 || (a1 == 0 && b1 < 0)) ? 0.0f : -1e-6f;
-	const float bias2 = (a2 < 0 || (a2 == 0 && b2 < 0)) ? 0.0f : -1e-6f;
-	const float inv_area = 1.0f / area;
-
-	const uint32 z_func = s.z_func;
-	const bool z_test = z_func != CMP_NONE && z_func != CMP_ALWAYS;
-	const bool z_write = z_func != CMP_NONE && s.z_write;
-	const bool persp_z = s.persp_z;
-	const uint32 alpha_func = s.alpha_func;
-	const float alpha_ref = s.alpha_ref;
-	const Picture *tex = (const Picture *)s.texture;
-	const uint32 tex_op = s.tex_op;
-	const bool filter = s.filter;
-	const uint8 sf = s.src_factor, df = s.dst_factor;
-	const bool gl_blend = sf != BF_RAVE && df != BF_RAVE;
-	const bool gl_blend_on = gl_blend && !(sf == BF_ONE && df == BF_ZERO);
-	const bool premultiplied = s.blend == BLEND_PREMULTIPLY;
-	const bool may_blend = v0.a < 0.999f || v1.a < 0.999f || v2.a < 0.999f || (tex && tex->has_alpha);
-	const uint32 mask_off = s.color_mask_off;
-	const uint32 keep = ((mask_off & 1) ? 0x00ff0000 : 0) | ((mask_off & 2) ? 0x0000ff00 : 0) | ((mask_off & 4) ? 0x000000ff : 0);
-
+	const Vertex &v1 = *e.second, &v2 = *e.third;
+	const Shading s(state, v0, v1, v2);
 	const Corners corners(v0, v1, v2);
-	for (int y = y_lo; y <= y_hi; y++) {
+
+	for (int y = e.y_lo; y <= e.y_hi; y++) {
 		const float py = y + 0.5f;
 		uint32 *crow = &color[y * w];
 		float *zrow = &depth[y * w];
-		for (int x = x_lo; x <= x_hi; x++) {
+		for (int x = e.x_lo; x <= e.x_hi; x++) {
 			const float px = x + 0.5f;
-			float w0 = a0 * (px - v1.x) + b0 * (py - v1.y);
-			float w1 = a1 * (px - v2.x) + b1 * (py - v2.y);
-			float w2 = a2 * (px - v0.x) + b2 * (py - v0.y);
-			if (w0 + bias0 < 0 || w1 + bias1 < 0 || w2 + bias2 < 0)
+			float w0 = e.a0 * (px - v1.x) + e.b0 * (py - v1.y);
+			float w1 = e.a1 * (px - v2.x) + e.b1 * (py - v2.y);
+			float w2 = e.a2 * (px - v0.x) + e.b2 * (py - v0.y);
+			if (w0 + e.bias0 < 0 || w1 + e.bias1 < 0 || w2 + e.bias2 < 0)
 				continue;
 			if (clip && !clip[y * w + x])
 				continue;
-			w0 *= inv_area; w1 *= inv_area; w2 *= inv_area;
+			w0 *= e.inv_area; w1 *= e.inv_area; w2 *= e.inv_area;
 
 			const float inv_w = w0 * v0.inv_w + w1 * v1.inv_w + w2 * v2.inv_w;
-			const float z = persp_z ? -inv_w : w0 * v0.z + w1 * v1.z + w2 * v2.z;
-			if (z_test && !z_passes(z_func, z, zrow[x]))
+			const float z = s.persp_z ? -inv_w : w0 * v0.z + w1 * v1.z + w2 * v2.z;
+			if (s.z_test && !z_passes(s.z_func, z, zrow[x]))
 				continue;
 
 			float a = w0 * v0.a + w1 * v1.a + w2 * v2.a;
 			float r, g, b;
-			if (tex) {
-				const Color t = corners.textured(w0, w1, w2, tex, tex_op, filter, inv_w, a);
+			if (s.tex) {
+				const Color t = corners.textured(w0, w1, w2, s.tex, s.tex_op, s.filter, inv_w, a);
 				r = t.r; g = t.g; b = t.b;
 			} else {
 				r = w0 * v0.r + w1 * v1.r + w2 * v2.r;
@@ -299,16 +337,16 @@ void SoftRenderer::Triangle(const State &s, const Vertex &v0, const Vertex &v1in
 				b = w0 * v0.b + w1 * v1.b + w2 * v2.b;
 			}
 
-			if (alpha_func && !alpha_passes(alpha_func, a, alpha_ref))
+			if (s.alpha_func && !alpha_passes(s.alpha_func, a, s.alpha_ref))
 				continue;
 
-			if (gl_blend_on)
-				blend_gl(sf, df, crow[x], a, r, g, b);
-			else if (!gl_blend && may_blend && a < 0.999f)
-				blend_rave(premultiplied, crow[x], a, r, g, b);
+			if (s.gl_blend_on)
+				blend_gl(s.sf, s.df, crow[x], a, r, g, b);
+			else if (!s.gl_blend && s.may_blend && a < 0.999f)
+				blend_rave(s.premultiplied, crow[x], a, r, g, b);
 			const uint32 p = pack_color(a, r, g, b);
-			crow[x] = keep ? (p & ~keep) | (crow[x] & keep) : p;
-			if (z_write)
+			crow[x] = s.keep ? (p & ~s.keep) | (crow[x] & s.keep) : p;
+			if (s.z_write)
 				zrow[x] = z;
 		}
 	}
