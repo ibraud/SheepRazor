@@ -522,6 +522,12 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   a null pointer. The handler now logs such a fault's own address
   (`SIGSEGV with no CPU`). Pauses between Quit's steps did not bring it
   back (0 in 20), so the cause is not known yet. 2026-12-12.
+- Windows x86-64, 2026-12-21: iTunes plays again with the JIT on (the
+  FPSCR record stays lazy under the default deny list). Still open: a
+  partial FP deny list runs FP code some 40 times slower, and a memory
+  fault in an interpreter handler called from compiled code kills the
+  process (`SS_JIT_DENY=all` at start): the vectored handler answers
+  only faults in the JIT's own code.
 
 ## Next steps
 

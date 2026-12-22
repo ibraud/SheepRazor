@@ -553,9 +553,12 @@ void powerpc_cpu::initialize()
 }
 
 #if PPC_ENABLE_JIT
+bool powerpc_cpu::jit_fp_arith_compiled = true;
+
 void powerpc_cpu::enable_jit(uint32 cache_size)
 {
 	use_jit = true;
+	jit_fp_arith_compiled = jit_compiles_fp_arith();
 	if (cache_size)
 		codegen.set_cache_size(cache_size);
 	codegen.initialize();

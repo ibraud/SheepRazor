@@ -131,6 +131,22 @@ static bool jit_denied(uint32 opcode)
 	return denied;
 }
 
+// Whether any FP arithmetic instruction is compiled by the JIT itself: the
+// ones compile_block has ops for, in both precisions, as SS_JIT_DENY names
+// them (by the 5-bit extended opcode). Compiled, they leave no record for
+// FPSCR[FI, FR] (powerpc_cpu::fp_note).
+bool powerpc_cpu::jit_compiles_fp_arith()
+{
+#if PPC_ENABLE_FPU_EXCEPTIONS == 0
+	static const uint8 xo[] = { 18, 20, 21, 25, 28, 29, 30, 31 };	// fdiv, fsub, fadd, fmul, fmsub, fmadd, fnmsub, fnmadd
+	for (int i = 0; i < (int)sizeof(xo); i++) {
+		if (!jit_denied((59u << 26) | (xo[i] << 1)) || !jit_denied((63u << 26) | (xo[i] << 1)))
+			return true;
+	}
+#endif
+	return false;
+}
+
 // FIXME: define ROM areas
 static inline bool is_read_only_memory(uintptr addr)
 {
@@ -1505,6 +1521,11 @@ powerpc_cpu::compile_block(uint32 entry_point)
 		case PPC_I(FNEG):		// Floating Negate
 		case PPC_I(FMR):		// Floating Move Register
 		{
+			// The record forms read the FPSCR, which the handlers bring up
+			// to date first; the compiled record reads it as it stands,
+			// right only while fp_note keeps it so
+			if (Rc_field::test(opcode) && !jit_fp_arith_compiled)
+				goto do_generic;
 			dg.gen_load_F0_FPR(frB_field::extract(opcode));
 			switch (ii->mnemo) {
 			case PPC_I(FABS):  dg.gen_fabs_FD_F0();  break;

@@ -411,6 +411,11 @@ take a file path.
   .21, .25, .28 to .31: fdiv, fsub, fadd, fmul and fmadd and its kin),
   which the dyngen JIT gets wrong (PLAN.md, Open faults);
   `SS_JIT_DENY=none` compiles everything.
+- A list that leaves only part of the FP arithmetic to the interpreter
+  makes each of those instructions bring the FPSCR up to date at once,
+  some 40 times slower than either with all of it denied or with none:
+  an FP-heavy program (iTunes playing) then does not keep up. Bisect FP
+  arithmetic with the instruction tests or a short guest loop instead.
 
 ### Instruction results
 
@@ -449,6 +454,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   frsqrte against the 32-bit PowerPC manual: the error bounds, special
   values, FPSCR bits, FPRF and CR1. By itself it checks the interpreter
   leg; give `run.sh`'s options after `--` for more.
+- `tests/isa/fp_speed.sh [--bin PATH]` times the bench's scalar FP loop
+  with the JIT on and off, and fails when it is under half as fast with
+  the JIT on. Run it on 64-bit Windows after a change to the FPSCR
+  handling or the deny list: there the JIT calls the interpreter for FP
+  arithmetic.
 - Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
   and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
 - Hosts. The baseline is recorded on macOS on Apple silicon.
