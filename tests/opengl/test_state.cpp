@@ -824,6 +824,26 @@ static void normalize_after_array_element()
 	C(glDisable, GL_LIGHT0);
 }
 
+// A list used to keep only the address given to glRasterPos2fv and its
+// kin, and read the guest's memory again each time it ran
+static void raster_pos_in_a_list()
+{
+	const uint32 list = C(glGenLists, 1);
+	const uint32 at = floats({-0.5f, 0.0f, 0.0f});
+	C(glNewList, list, GL_COMPILE);
+	C(glRasterPos3fv, at);
+	C(glEndList);
+	put_float(at, 5.0f);					// The guest uses its memory for something else: off screen now
+	C(glRasterPos2f, 0.0f, 0.0f);
+	C(glCallList, list);
+	const uint32 px = bytes({255, 0, 0, 255});
+	draws.clear();
+	C(glDrawPixels, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	check("glRasterPos3fv in a list: the position as it was when recorded",
+		draws.size() == 1 && draws[0].v.size() == 6 && draws[0].v[0].x == 16 && draws[0].v[0].y == 24);
+	C(glDeleteLists, list, 1);
+}
+
 static void attribute_stacks()
 {
 	C(glEnable, GL_BLEND);
@@ -989,6 +1009,8 @@ int main(int argc, char **argv)
 	sweep("at the end");
 	if (!dumping)			// Fixed since e6de3798: not in the dump, which is compared with that commit's
 		normalize_after_array_element();
+	if (!dumping)			// Fixed since 8ed54191: likewise
+		raster_pos_in_a_list();
 
 	check("a call that does not exist is ignored", gl::ContextCall(ctx, -1, NULL) == 0 && gl::ContextCall(ctx, gl::F_COUNT, NULL) == 0);
 	gl::ContextDelete(ctx);
