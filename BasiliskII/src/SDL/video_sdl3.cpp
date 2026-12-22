@@ -3856,119 +3856,135 @@ void seamless_set_fake_extra(int index, int on, int x, int y, int w, int h, int 
 	seamless_fake_extra[index] = f;
 }
 
-// Once a tick: which of the guest's displays are shown, where the guest
-// has them and where they are on the host. Lays out the canvas to match.
-// Also keeps the guest's displays after the first in step with the host's:
-// their size, whether they are there at all, and where they are relative
-// to the main one.
-static void seamless_update_displays(void)
-{
-	extern int VideoExtraCount(void);
-	extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
-	extern void VideoExtraSize(int index, int w, int h);
-	extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
-	const VIDEO_MODE &mode = drv->mode;
-	const int mw = VIDEO_MODE_X, mh = VIDEO_MODE_Y;
-	std::vector<SeamlessExtra> ex;
-	int main_l = 0, main_t = 0;
-	const int count = seamless_per_window ? VideoExtraCount() : 0;
-	if (count > 0) {
-		std::vector<seamless::GuestDisplay> gd;
-		if (!seamless::ReadGuestDisplays(gd))
-			return;						// Keep what there was
-		static int asked_w[4], asked_h[4], asked_age[4], off[4], moved_x[4], moved_y[4], moved_set[4];
-		static int move_wait = 0;
-		if (move_wait > 0)
-			move_wait--;
-		const bool hooks = seamless::GuestHookAlive();
-		// A guest that has started again has its displays on, and where it
-		// puts them itself: what was asked of the last one counts no more
-		static uint32 resets = 0;
-		if (resets != seamless::ResetCount()) {
-			resets = seamless::ResetCount();
-			for (int i = 0; i < 4; i++)
-				off[i] = moved_set[i] = 0;
-		}
-		for (int i = 1; i <= 3; i++) {
-			int w = 0, h = 0, depth = 0, refnum = 0;
-			const uint32 base = VideoExtraBase(i, w, h, depth, refnum);
-			if (!base)
-				continue;
-			SDL_Rect hr;
-			int top = 0;
-			const bool have_host = seamless_host_display(i, hr, top);
-			// While desktop mode lasts, the host gives another display's menu
-			// bar as a row shorter (32 rows for 33 on a built-in display with a
-			// notch) and puts it back on the way out: the guest's display would
-			// be resized and moved twice for each Ctrl-F2. The height it had
-			// before desktop mode holds until desktop mode is over.
-			static int kept_top[4] = { -1, -1, -1, -1 };
-			if (seamless::space_mode && kept_top[i] >= 0)
-				top = kept_top[i];
-			else if (have_host)
-				kept_top[i] = top;
-			// Is it there on the host? If not, the guest's Display Manager
-			// is asked to switch it off (which moves the windows on it to
-			// another display), and on again when a host display comes.
-			if (hooks && move_wait == 0 && seamless::DisplayCallResult() != 1 && have_host == (off[i] != 0)) {
-				off[i] = !have_host;
-				move_wait = 120;
-				moved_set[i] = 0;
-				seamless::RequestDisplayCall(have_host ? 3 : 2, refnum, 0, 0);
-				seamless::DebugLog("display %d: %s", i + 1, have_host ? "there is a host display for it again: asked to switch it on" : "no host display for it: asked to switch it off");
-			}
-			if (!have_host)
-				continue;
-			// Its size
-			const int want_w = hr.w, want_h = hr.h - top;
-			if (asked_age[i] > 0)
-				asked_age[i]--;
-			if ((w != want_w || h != want_h) && (asked_w[i] != want_w || asked_h[i] != want_h || asked_age[i] == 0)) {
-				asked_w[i] = want_w; asked_h[i] = want_h; asked_age[i] = 600;
-				VideoExtraSize(i, want_w, want_h);
-				seamless::DebugLog("display %d: host display at %d,%d %dx%d with %d rows of menu bar; guest display to be %dx%d (is %dx%d)",
-					i + 1, hr.x, hr.y, hr.w, hr.h, top, want_w, want_h, w, h);
-			}
-			// Where the guest has it
-			const seamless::GuestDisplay *g = NULL;
-			for (size_t k = 0; k < gd.size(); k++) {
-				if (gd[k].refnum == refnum)
-					g = &gd[k];
-				else if (gd[k].main) {
-					main_l = gd[k].left; main_t = gd[k].top;
-				}
-			}
-			// The guest's view of it at the driver's depth and row length,
-			// as the frame is read: during a change of depth the two differ
-			int row_bytes = 0;
-			VideoExtraColours(i, row_bytes, NULL);
-			if (!g || !g->active || g->base != base || depth < APPLE_1_BIT || depth > APPLE_32_BIT
-			 || g->depth != 1 << (depth - APPLE_1_BIT) || g->row_bytes != row_bytes
-			 || g->right - g->left != w || g->bottom - g->top != h || w != want_w || h != want_h)
-				continue;				// Not there, or not as it will be
-			// Where it should be: as the host's displays lie to each other
-			const int tx = hr.x - seamless_layout.x, ty = hr.y + top - (seamless_layout.y + seamless_top);
-			// (Not in program mode: the guest's arrangement around a main
-			// display at a program's size is its own)
-			if (hooks && move_wait == 0 && !seamless_program && seamless::DisplayCallResult() != 1 && (g->left != tx || g->top != ty)
-			 && (!moved_set[i] || moved_x[i] != tx || moved_y[i] != ty)) {
-				moved_set[i] = 1; moved_x[i] = tx; moved_y[i] = ty;
-				move_wait = 120;
-				seamless::RequestDisplayCall(1, refnum, tx, ty);
-				seamless::DebugLog("display %d: the guest has it at %d,%d; asked to move it to %d,%d", i + 1, g->left, g->top, tx, ty);
-			}
-			const SeamlessExtra e = { i, g->left, g->top, w, h, base, hr.x, hr.y + top, top, depth, row_bytes };
-			ex.push_back(e);
-		}
-	}
+extern int VideoExtraCount(void);
+extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
+extern void VideoExtraSize(int index, int w, int h);
 
+// What the guest has been asked about its displays after the first, by
+// display (emulation thread)
+struct SeamlessAsked {
+	int w[4], h[4], age[4];			// The size asked for, and ticks until it may be asked again
+	int off[4];						// Asked to be switched off
+	int moved_x[4], moved_y[4], moved_set[4];	// Where it was asked to be moved to
+	int move_wait;					// Ticks until the Display Manager is asked anything again
+	uint32 resets;					// The guest's starts, as last seen
+	int kept_top[4];				// The host menu bar's rows before desktop mode
+};
+static SeamlessAsked seamless_asked = { {0}, {0}, {0}, {0}, {0}, {0}, {0}, 0, 0, { -1, -1, -1, -1 } };
+
+// May the guest's Display Manager be asked something now?
+static bool seamless_display_call_free(bool hooks)
+{
+	return hooks && seamless_asked.move_wait == 0 && seamless::DisplayCallResult() != 1;
+}
+
+// Display i (1 to 3) of the guest, whose frame is at base: kept in step
+// with its host display, and added to ex when the guest has it as it will
+// be. gd: the guest's displays as its Display Manager has them.
+static void seamless_follow_extra(int i, uint32 base, int w, int h, int depth, int refnum,
+	const std::vector<seamless::GuestDisplay> &gd, bool hooks, std::vector<SeamlessExtra> &ex)
+{
+	SeamlessAsked &a = seamless_asked;
+	SDL_Rect hr;
+	int top = 0;
+	const bool have_host = seamless_host_display(i, hr, top);
+	// While desktop mode lasts, the host gives another display's menu
+	// bar as a row shorter (32 rows for 33 on a built-in display with a
+	// notch) and puts it back on the way out: the guest's display would
+	// be resized and moved twice for each Ctrl-F2. The height it had
+	// before desktop mode holds until desktop mode is over.
+	if (seamless::space_mode && a.kept_top[i] >= 0)
+		top = a.kept_top[i];
+	else if (have_host)
+		a.kept_top[i] = top;
+	// Is it there on the host? If not, the guest's Display Manager
+	// is asked to switch it off (which moves the windows on it to
+	// another display), and on again when a host display comes.
+	if (seamless_display_call_free(hooks) && have_host == (a.off[i] != 0)) {
+		a.off[i] = !have_host;
+		a.move_wait = 120;
+		a.moved_set[i] = 0;
+		seamless::RequestDisplayCall(have_host ? 3 : 2, refnum, 0, 0);
+		seamless::DebugLog("display %d: %s", i + 1, have_host ? "there is a host display for it again: asked to switch it on" : "no host display for it: asked to switch it off");
+	}
+	if (!have_host)
+		return;
+	// Its size
+	const int want_w = hr.w, want_h = hr.h - top;
+	if (a.age[i] > 0)
+		a.age[i]--;
+	if ((w != want_w || h != want_h) && (a.w[i] != want_w || a.h[i] != want_h || a.age[i] == 0)) {
+		a.w[i] = want_w; a.h[i] = want_h; a.age[i] = 600;
+		VideoExtraSize(i, want_w, want_h);
+		seamless::DebugLog("display %d: host display at %d,%d %dx%d with %d rows of menu bar; guest display to be %dx%d (is %dx%d)",
+			i + 1, hr.x, hr.y, hr.w, hr.h, top, want_w, want_h, w, h);
+	}
+	// Where the guest has it
+	const seamless::GuestDisplay *g = NULL;
+	for (size_t k = 0; k < gd.size(); k++)
+		if (gd[k].refnum == refnum)
+			g = &gd[k];
+	// The guest's view of it at the driver's depth and row length,
+	// as the frame is read: during a change of depth the two differ
+	int row_bytes = 0;
+	VideoExtraColours(i, row_bytes, NULL);
+	if (!g || !g->active || g->base != base || depth < APPLE_1_BIT || depth > APPLE_32_BIT
+	 || g->depth != 1 << (depth - APPLE_1_BIT) || g->row_bytes != row_bytes
+	 || g->right - g->left != w || g->bottom - g->top != h || w != want_w || h != want_h)
+		return;					// Not there, or not as it will be
+	// Where it should be: as the host's displays lie to each other
+	const int tx = hr.x - seamless_layout.x, ty = hr.y + top - (seamless_layout.y + seamless_top);
+	// (Not in program mode: the guest's arrangement around a main
+	// display at a program's size is its own)
+	if (seamless_display_call_free(hooks) && !seamless_program && (g->left != tx || g->top != ty)
+	 && (!a.moved_set[i] || a.moved_x[i] != tx || a.moved_y[i] != ty)) {
+		a.moved_set[i] = 1; a.moved_x[i] = tx; a.moved_y[i] = ty;
+		a.move_wait = 120;
+		seamless::RequestDisplayCall(1, refnum, tx, ty);
+		seamless::DebugLog("display %d: the guest has it at %d,%d; asked to move it to %d,%d", i + 1, g->left, g->top, tx, ty);
+	}
+	const SeamlessExtra e = { i, g->left, g->top, w, h, base, hr.x, hr.y + top, top, depth, row_bytes };
+	ex.push_back(e);
+}
+
+// The guest's displays after the first that are shown, into ex. False: the
+// guest's own list could not be read, and what there was is kept.
+static bool seamless_follow_extras(std::vector<SeamlessExtra> &ex)
+{
+	SeamlessAsked &a = seamless_asked;
+	std::vector<seamless::GuestDisplay> gd;
+	if (!seamless::ReadGuestDisplays(gd))
+		return false;
+	if (a.move_wait > 0)
+		a.move_wait--;
+	const bool hooks = seamless::GuestHookAlive();
+	// A guest that has started again has its displays on, and where it
+	// puts them itself: what was asked of the last one counts no more
+	if (a.resets != seamless::ResetCount()) {
+		a.resets = seamless::ResetCount();
+		for (int i = 0; i < 4; i++)
+			a.off[i] = a.moved_set[i] = 0;
+	}
+	for (int i = 1; i <= 3; i++) {
+		int w = 0, h = 0, depth = 0, refnum = 0;
+		const uint32 base = VideoExtraBase(i, w, h, depth, refnum);
+		if (base)
+			seamless_follow_extra(i, base, w, h, depth, refnum, gd, hooks, ex);
+	}
+	return true;
+}
+
+// Lay the canvas out for a main display of mw x mh and the others in ex
+// (at the guest's coordinates on the way in, the canvas's on the way out),
+// and tell seamless mode where the displays are
+static void seamless_layout_canvas(std::vector<SeamlessExtra> &ex, int mw, int mh)
+{
 	// The canvas: the box round the main display (at 0,0 in the guest) and the others
 	int x0 = 0, y0 = 0, x1 = mw, y1 = mh;
 	for (size_t i = 0; i < ex.size(); i++) {
 		x0 = std::min(x0, ex[i].x); y0 = std::min(y0, ex[i].y);
 		x1 = std::max(x1, ex[i].x + ex[i].w); y1 = std::max(y1, ex[i].y + ex[i].h);
 	}
-	(void)main_l; (void)main_t;
 	std::vector<seamless::Display> ds;
 	const seamless::Display md = { -x0, -y0, mw, mh, seamless_layout.x, seamless_layout.y + seamless_top };
 	ds.push_back(md);
@@ -4002,6 +4018,21 @@ static void seamless_update_displays(void)
 			seamless::DebugLog("  display %d: %dx%d at %d,%d on the canvas, on the host at %d,%d; depth mode %02x, %d bytes a row", ex[i].index + 1, ex[i].w, ex[i].h, ex[i].x, ex[i].y, ex[i].host_x, ex[i].host_y, ex[i].depth_mode, ex[i].row_bytes);
 	}
 	update_sdl_video(NULL, 0, 0, mw, mh);		// The overlay's mask is laid out anew
+}
+
+// Once a tick: which of the guest's displays are shown, where the guest
+// has them and where they are on the host. Lays out the canvas to match.
+// Also keeps the guest's displays after the first in step with the host's:
+// their size, whether they are there at all, and where they are relative
+// to the main one.
+static void seamless_update_displays(void)
+{
+	const VIDEO_MODE &mode = drv->mode;
+	std::vector<SeamlessExtra> ex;
+	const int count = seamless_per_window ? VideoExtraCount() : 0;
+	if (count > 0 && !seamless_follow_extras(ex))
+		return;						// Keep what there was
+	seamless_layout_canvas(ex, VIDEO_MODE_X, VIDEO_MODE_Y);
 }
 
 // Program mode: where the guest screen is shown in the overlay, in points
