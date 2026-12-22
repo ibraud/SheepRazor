@@ -522,15 +522,12 @@ int16 PrimeTime(uint32 tm, int32 time)
 		// Yes, tmWakeUp set?
 		if (ReadMacInt32(tm + tmWakeUp)) {
 
-			// PrimeTime(0) can either mean (a) "the task runs as soon as interrupts are enabled"
-			// or (b) "continue previous delay" if an expired task was stopped via RmvTime() and
-			// then re-installed using InsXTime(). Since tmWakeUp was set, this is case (b).
-			// The remaining time was saved in tmCount by RmvTime().
-			if (time == 0) {
-				timer_mac2host_time(delay, ReadMacInt16(tm + tmCount));
-			}
-
-			// Yes, calculate wakeup time relative to last scheduled time
+			// Yes, calculate wakeup time relative to last scheduled time. A
+			// count of 0 for a task that was stopped with RmvTime() and
+			// inserted again with InsXTime() "continues the previous delay":
+			// the last scheduled time is the time it was stopped short of
+			// (InsTime() gets it back), so nothing is added. tmCount, the
+			// time that was left when RmvTime() stopped it, is not read.
 			tm_time_t wakeup;
 			timer_add_time(wakeup, desc->wakeup, delay);
 			desc->wakeup = wakeup;
