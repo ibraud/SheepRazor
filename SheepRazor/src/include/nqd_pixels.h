@@ -104,10 +104,12 @@ static inline void nqd_fill_row(uint8_t *dest, uint32_t color, uint32_t length)
 #undef FILL_8
 }
 
-// HEIGHT rows of ROW_LENGTH bytes each, ROW_BYTES apart, of pixels of
-// PIXEL_BYTES bytes
-static inline void nqd_fill_rect(uint8_t *dest, int row_bytes, int pixel_bytes, int row_length, int height, uint32_t color)
+// HEIGHT rows of WIDTH pixels each, ROW_BYTES apart, of pixels of
+// PIXEL_BYTES bytes. A row's length in bytes is an int: in 16 bits it
+// would wrap from 8192 pixels of 4 bytes on (gfxaccel.cpp, "On widths")
+static inline void nqd_fill_rect(uint8_t *dest, int row_bytes, int pixel_bytes, int width, int height, uint32_t color)
 {
+	const int row_length = width * pixel_bytes;
 	switch (pixel_bytes) {
 	case 1:
 		for (int i = 0; i < height; i++) {
