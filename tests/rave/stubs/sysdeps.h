@@ -8,7 +8,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+// ntohl without Winsock: every Windows host has the low byte first
+static inline uint32_t ntohl(uint32_t x) { return __builtin_bswap32(x); }
+#else
 #include <arpa/inet.h>
+#endif
 typedef int8_t int8;
 typedef uint8_t uint8;
 typedef int16_t int16;

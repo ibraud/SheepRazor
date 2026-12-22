@@ -2206,7 +2206,9 @@ int main(int argc, char **argv)
 	reset_state();
 	clear(1, 0.5f, 0);
 	C(aglSwapBuffers, ctx);
-	expect("16-bit offscreen", off, 5, 5, 0xff8400, 8);
+	// Half green is 127.5 of 255: a GPU that makes it 127 gives 15 of 31
+	// (0x7b), one that makes it 128 gives 16 (0x84). Both are right.
+	expect("16-bit offscreen", off, 5, 5, 0xff8400, 9);
 
 	// The window shrinks: the context follows it at the next swap
 	C(aglSetDrawable, ctx, win.port);

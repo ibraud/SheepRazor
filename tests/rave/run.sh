@@ -39,6 +39,8 @@ if [ "$1" = bench ]; then
 	exit
 fi
 
+# On Windows the results come with a carriage return at the end of each
+# line, which the comparisons leave out
 "$out" "$@"
 "$formats"
 "$region"
@@ -51,6 +53,6 @@ if [ "$1" = record ]; then
 	echo "engine: baselines recorded"
 	exit
 fi
-diff engine_baseline.txt "$engine.txt" || { echo "engine: results differ from engine_baseline.txt"; exit 1; }
-diff engine_log_baseline.txt "$engine.log" || { echo "engine: RAVE_LOG differs from engine_log_baseline.txt"; exit 1; }
+diff --strip-trailing-cr engine_baseline.txt "$engine.txt" || { echo "engine: results differ from engine_baseline.txt"; exit 1; }
+diff --strip-trailing-cr engine_log_baseline.txt "$engine.log" || { echo "engine: RAVE_LOG differs from engine_log_baseline.txt"; exit 1; }
 echo "engine: $(wc -l < engine_baseline.txt | tr -d ' ') results and $(wc -l < engine_log_baseline.txt | tr -d ' ') log lines match"
