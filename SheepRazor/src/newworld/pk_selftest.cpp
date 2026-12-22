@@ -185,7 +185,9 @@ static void pkt_tasks(uint32 q, uint32 sem)
 	PKT(pkt_call(13) == CALL_SWITCHED && pkt_cur() == t1);
 	PKT(pkt_call(13) == CALL_SWITCHED && pkt_cur() == t2);
 	PKT(pkt_call(13) == CALL_SWITCHED && pkt_cur() == t3);
-	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && pkt_cur() == t1);
+	// Blue yielded, so it has its place in the round: after t3
+	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && pkt_cur() == PK_BLUE);
+	PKT(pkt_call(13) == CALL_SWITCHED && pkt_cur() == t1);
 	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && pkt_cur() == t2);
 	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && pkt_cur() == PK_BLUE);
 	PKT(waits.size() == 3 && waits.first(sem) == t3);
@@ -199,8 +201,8 @@ static void pkt_tasks(uint32 q, uint32 sem)
 	PKT(pkt_call(23, sem, 0) == CALL_DONE && g[3] == 0);
 
 	// 10. A task's wait with a duration ends on time while blue sleeps longer,
-	//     and blue's delay is not cut short by it. (The tasks take turns
-	//     from the one after the last that ran: t3, t1, t2.)
+	//     and blue's delay is not cut short by it. (The tasks run in the
+	//     order they became ready: t3, t1, t2.)
 	PKT(pkt_call(13) == CALL_SWITCHED && pkt_cur() == t3);
 	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && pkt_cur() == t1);
 	PKT(pkt_call(23, sem, FOREVER) == CALL_SWITCHED && pkt_cur() == t2);
@@ -224,17 +226,15 @@ static void pkt_tasks(uint32 q, uint32 sem)
 	PKT(pkt_call(21, sem) == CALL_DONE && g[3] == 0);
 	PKT(waits.size() == 0 && pkt_state(t1) == T_READY && mp.task(t1)->regs.gpr[3] == (uint32)kMPDeletedErr);
 
-	// 12. A post by a task to what blue watches wakes blue, once the task
-	//     lets go of the CPU
-	PKT(pkt_call(20, 10, 0) == CALL_DONE);
-	const uint32 sem2 = g[5];
+	// 12. A post by a task to what blue watches wakes blue at once; the
+	//     task goes on after its call when blue lets go of the CPU
 	PKT(pkt_call(18, q) == CALL_DONE && g[3] == TIMEOUT);
 	t0 = GetTicks_usec();
 	PKT(pkt_call(18, q) == CALL_SWITCHED && pkt_cur() == t1);		// blue sleeps; t1 was ready
 	PKT(g[3] == (uint32)kMPDeletedErr);
-	PKT(pkt_call(17, q, 0xaa, 0xbb, 0xcc) == CALL_DONE);
-	PKT(pkt_call(23, sem2, FOREVER) == CALL_SWITCHED && pkt_cur() == PK_BLUE && g[3] == TIMEOUT && MS() < 50);
+	PKT(pkt_call(17, q, 0xaa, 0xbb, 0xcc) == CALL_SWITCHED && pkt_cur() == PK_BLUE && g[3] == TIMEOUT && MS() < 50);
 	PKT(pkt_call(18, q) == CALL_DONE && g[3] == 0 && g[4] == 0xaa && g[6] == 0xcc);
+	PKT(pkt_state(t1) == T_READY && mp.task(t1)->regs.gpr[3] == 0 && mp.task(t1)->regs.pc == 0x1004);
 	PKT(pkt_call(9, t1) == CALL_DONE && waits.size() == 0);
 }
 
@@ -258,6 +258,7 @@ int PkSelfTest(void)
 	if (TimebaseSpeed <= 0)
 		TimebaseSpeed = 25000000;
 	pk_mp_reset();
+	pk_mp_services().set_preempt(true);			// the tests are of the default, whatever SS_PK_PREEMPT says
 
 	PKT(pkt_call(15) == CALL_DONE);
 	const uint32 q = g[4];

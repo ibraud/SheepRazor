@@ -254,6 +254,9 @@ private:
 
 public:
 
+	// 1 in the main loop, more inside a call that runs guest code
+	int execute_nesting() const { return execute_depth; }
+
 	// Initialization & finalization
 	void initialize();
 #ifdef SHEEPSHAVER

@@ -3015,14 +3015,16 @@ void HandleInterrupt(powerpc_registers *r)
 	// ticks. Nothing for the guest in that.
 	{
 		extern bool VideoHostPresentPending(void);
-		if (VideoHostPresentPending() && InterruptFlags == 0)
+		// (The pseudo-kernel's interrupt at the end of an MP task's slice
+		// carries no flag either: it goes on.)
+		if (VideoHostPresentPending() && InterruptFlags == 0 && !(PkActive() && PkSliceDue()))
 			return;
 	}
 #endif
 
 	// The NewWorld pseudo-kernel delivers its own interrupts
 	if (PkActive()) {
-		PkHandleInterrupt(r);
+		PkHandleInterrupt(r, ppc_cpu->execute_nesting() > 1);
 		return;
 	}
 
