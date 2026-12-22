@@ -112,6 +112,84 @@ static void snapshot_arrays(Context *c, DisplayList &L, Command &cmd, uint32 lo,
 	L.snaps.push_back(s);
 }
 
+// The argument of a call that points to values the call reads, and how many
+// bytes of them (0: none to copy). False for a call with no such argument,
+// or whose data takes more working out (see record).
+static bool pointer_read(int f, const Arg *a, int &arg, uint64 &bytes)
+{
+	const Immediate &im = immediate[f];
+	if (im.what != IM_NONE) {
+		if (im.what == IM_RASTERPOS || !im.vector)
+			return false;
+		arg = im.what == IM_MULTITEXCOORD ? 1 : 0;
+		bytes = (uint64)im.count * type_size(im.type);
+		return true;
+	}
+	switch (f) {
+	case F_glLoadMatrixf: case F_glMultMatrixf: arg = 0; bytes = 64; return true;
+	case F_glLoadMatrixd: case F_glMultMatrixd: arg = 0; bytes = 128; return true;
+	case F_glTexParameterfv: case F_glTexParameteriv:
+		arg = 2;
+		bytes = a[1].u != GL_TEXTURE_BORDER_COLOR ? 4 : 0;
+		return true;
+	case F_glTexEnvfv: case F_glTexEnviv: arg = 2; bytes = 16; return true;
+	case F_glTexGenfv: case F_glTexGeniv: case F_glTexGendv:
+		// As tex_gen reads them: one value for the mode, four for a plane
+		arg = 2;
+		bytes = (a[1].u == GL_TEXTURE_GEN_MODE ? 1 : 4) * (f == F_glTexGendv ? 8 : 4);
+		return true;
+	case F_glClipPlane: arg = 1; bytes = 32; return true;
+	case F_glFogfv: case F_glFogiv: arg = 1; bytes = a[0].u == GL_FOG_COLOR ? 16 : 4; return true;
+	case F_glCallLists: {
+		const int size = name_size(a[1].u);
+		const int32 n = (int32)a[0].u;
+		arg = 2;
+		bytes = n > 0 && size > 0 ? (uint64)n * size : 0;
+		return true;
+	}
+	}
+	return false;
+}
+
+// glDrawElements: its indices, and the array data from the least to the
+// greatest of them
+static void record_draw_elements(Context *c, DisplayList &L, Command &cmd, const Arg *a, Arg *x)
+{
+	const int32 count = (int32)a[1].u;
+	const int size = index_size(a[2].u);
+	if (count <= 0 || size == 0 || a[3].u == 0 || (uint64)count * size > COPY_LIMIT || !in_ram(a[3].u, count * size))
+		return;
+	const uint8 *p = Mac2HostAddr(a[3].u);
+	uint32 lo = 0xffffffff, hi = 0;
+	for (int i = 0; i < count; i++) {
+		const uint32 index = read_index(p, size, i);
+		if (index < lo) lo = index;
+		if (index > hi) hi = index;
+	}
+	const uint32 at = copy_guest(L, a[3].u, (uint64)count * size);
+	if (!at)
+		return;
+	x[3].u = at;
+	if (hi - lo < 0x100000)
+		snapshot_arrays(c, L, cmd, lo, hi);
+}
+
+// glTexImage2D and glTexSubImage2D: the image, and the pixel storage that
+// says how it is laid out
+static void record_image(Context *c, DisplayList &L, Command &cmd, int f, const Arg *a, Arg *x)
+{
+	// Width and height are 3 and 4 for glTexImage2D, 4 and 5 for glTexSubImage2D
+	const int w = (int32)a[f == F_glTexImage2D ? 3 : 4].u, h = (int32)a[f == F_glTexImage2D ? 4 : 5].u;
+	if (a[8].u == 0)
+		return;
+	const uint64 extent = image_extent(c->ca, w, h, a[6].u, a[7].u);
+	if (uint32 at = copy_guest(L, a[8].u, extent)) {
+		x[8].u = at;
+		cmd.snap = (int)L.snaps.size();
+		L.snaps.push_back(c->ca);
+	}
+}
+
 // Records one call of the list being made. Calls that read guest memory
 // get copies of what they read.
 void record(Context *c, int f, const Arg *a)
@@ -125,110 +203,24 @@ void record(Context *c, int f, const Arg *a)
 		L.args.push_back(a[i]);
 	Arg *x = L.args.data() + cmd.first;	// Used before the next push_back only
 
-	const Immediate &im = immediate[f];
-	if (im.what != IM_NONE && im.what != IM_RASTERPOS && im.vector) {
-		const int i = im.what == IM_MULTITEXCOORD ? 1 : 0;
-		if (a[i].u)
-			if (uint32 at = copy_guest(L, a[i].u, (uint64)im.count * type_size(im.type)))
-				x[i].u = at;
-	}
-
-	switch (f) {
-	case F_glLoadMatrixf: case F_glMultMatrixf:
-		if (a[0].u)
-			if (uint32 at = copy_guest(L, a[0].u, 64))
-				x[0].u = at;
-		break;
-	case F_glLoadMatrixd: case F_glMultMatrixd:
-		if (a[0].u)
-			if (uint32 at = copy_guest(L, a[0].u, 128))
-				x[0].u = at;
-		break;
-	case F_glTexParameterfv: case F_glTexParameteriv:
-		if (a[2].u && a[1].u != GL_TEXTURE_BORDER_COLOR)
-			if (uint32 at = copy_guest(L, a[2].u, 4))
-				x[2].u = at;
-		break;
-	case F_glTexEnvfv: case F_glTexEnviv:
-		if (a[2].u)
-			if (uint32 at = copy_guest(L, a[2].u, 16))
-				x[2].u = at;
-		break;
-	case F_glTexGenfv: case F_glTexGeniv: case F_glTexGendv: {
-		// As tex_gen reads them: one value for the mode, four for a plane
-		const int n = a[1].u == GL_TEXTURE_GEN_MODE ? 1 : 4;
-		if (a[2].u)
-			if (uint32 at = copy_guest(L, a[2].u, (uint64)n * (f == F_glTexGendv ? 8 : 4)))
-				x[2].u = at;
-		break;
-	}
-	case F_glClipPlane:
-		if (a[1].u)
-			if (uint32 at = copy_guest(L, a[1].u, 32))
-				x[1].u = at;
-		break;
-	case F_glFogfv: case F_glFogiv:
-		if (a[1].u)
-			if (uint32 at = copy_guest(L, a[1].u, a[0].u == GL_FOG_COLOR ? 16 : 4))
-				x[1].u = at;
-		break;
-	case F_glCallLists: {
-		const int size = name_size(a[1].u);
-		const int32 n = (int32)a[0].u;
-		if (n > 0 && size > 0 && a[2].u)
-			if (uint32 at = copy_guest(L, a[2].u, (uint64)n * size))
-				x[2].u = at;
-		break;
-	}
-	case F_glDrawElements: {
-		const int32 count = (int32)a[1].u;
-		const uint32 type = a[2].u;
-		const int size = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
-		if (count <= 0 || size == 0 || a[3].u == 0 || (uint64)count * size > COPY_LIMIT || !in_ram(a[3].u, count * size))
-			break;
-		const uint8 *p = Mac2HostAddr(a[3].u);
-		uint32 lo = 0xffffffff, hi = 0;
-		for (int i = 0; i < count; i++) {
-			const uint32 index = size == 1 ? p[i] : size == 2 ? be16(p + 2 * i) : be32(p + 4 * i);
-			if (index < lo) lo = index;
-			if (index > hi) hi = index;
-		}
-		const uint32 at = copy_guest(L, a[3].u, (uint64)count * size);
-		if (!at)
-			break;
-		x[3].u = at;
-		if (hi - lo < 0x100000)
-			snapshot_arrays(c, L, cmd, lo, hi);
-		break;
-	}
-	case F_glDrawArrays: {
+	int arg;
+	uint64 bytes;
+	if (pointer_read(f, a, arg, bytes)) {
+		if (a[arg].u)
+			if (uint32 at = copy_guest(L, a[arg].u, bytes))
+				x[arg].u = at;
+	} else if (f == F_glDrawElements)
+		record_draw_elements(c, L, cmd, a, x);
+	else if (f == F_glDrawArrays) {
 		const int32 first = (int32)a[1].u, count = (int32)a[2].u;
 		if (count > 0 && first >= 0)
 			snapshot_arrays(c, L, cmd, first, first + count - 1);
-		break;
-	}
-	case F_glArrayElement: {
+	} else if (f == F_glArrayElement) {
 		const int32 i = (int32)a[0].u;
 		if (i >= 0)
 			snapshot_arrays(c, L, cmd, i, i);
-		break;
-	}
-	case F_glTexImage2D: case F_glTexSubImage2D: {
-		// Width and height are 3 and 4 for glTexImage2D, 4 and 5 for glTexSubImage2D
-		const int w = (int32)a[f == F_glTexImage2D ? 3 : 4].u, h = (int32)a[f == F_glTexImage2D ? 4 : 5].u;
-		if (a[8].u == 0)
-			break;
-		const uint64 extent = image_extent(c->ca, w, h, a[6].u, a[7].u);
-		if (uint32 at = copy_guest(L, a[8].u, extent)) {
-			x[8].u = at;
-			cmd.snap = (int)L.snaps.size();
-			L.snaps.push_back(c->ca);
-		}
-		break;
-	}
-	default:
-		break;
-	}
+	} else if (f == F_glTexImage2D || f == F_glTexSubImage2D)
+		record_image(c, L, cmd, f, a, x);
 	L.cmds.push_back(cmd);
 }
 

@@ -74,6 +74,18 @@ inline double bed(const uint8 *p)
 	return d;
 }
 
+// The bytes of an index in glDrawElements, 0 for a type that is not one of
+// its three; and index i of them
+inline int index_size(uint32 type)
+{
+	return type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
+}
+
+inline uint32 read_index(const uint8 *p, int size, int i)
+{
+	return size == 1 ? p[i] : size == 2 ? be16(p + 2 * i) : be32(p + 4 * i);
+}
+
 // One value of a type, as OpenGL turns it into a float: integers as they
 // are, or for colours scaled so that the type's range is -1 or 0 to 1
 inline float read_value(const uint8 *p, uint32 type, bool normalize)

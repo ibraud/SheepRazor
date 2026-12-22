@@ -318,7 +318,7 @@ static uint32 on_DrawElements(Context *c, int, const Arg *a)
 {
 	const uint32 mode = a[0].u, type = a[2].u, indices = a[3].u;
 	const int count = (int32)a[1].u;
-	const int size = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
+	const int size = index_size(type);
 	if (size == 0) {
 		set_error(c, GL_INVALID_ENUM);
 		return 0;
@@ -330,7 +330,7 @@ static uint32 on_DrawElements(Context *c, int, const Arg *a)
 	idx.resize(count);
 	uint32 lo = 0xffffffff, hi = 0;
 	for (int i = 0; i < count; i++) {
-		const uint32 index = size == 1 ? p[i] : size == 2 ? be16(p + 2 * i) : be32(p + 4 * i);
+		const uint32 index = read_index(p, size, i);
 		idx[i] = index;
 		if (index < lo) lo = index;
 		if (index > hi) hi = index;
