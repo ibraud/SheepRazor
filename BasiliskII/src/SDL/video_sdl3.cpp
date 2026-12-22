@@ -75,6 +75,34 @@
 #include "frame_compare.h"
 #include "gamma_ramp.h"
 #include "frame_upload.h"
+#include "video_host.h"
+
+#ifdef SHEEPSHAVER
+#include "opengl.h"
+
+// SheepRazor: what this file calls in other modules that no header declares
+// yet. They belong in those modules' headers (video.h for video.cpp's,
+// one for seamless_osx.mm's); until then they are declared once, here.
+// video.cpp: the guest's displays after the first, a new size for the
+// main one, and the displays' interrupts
+extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
+extern int VideoExtraCount(void);
+extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
+extern void VideoExtraSize(int index, int w, int h);
+extern void VideoDisplaySize(int w, int h);
+extern void VideoConnectInterrupt(void);
+#ifdef ENABLE_SEAMLESS
+struct SDL_Window;
+// seamless_osx.mm: the host's menu bar, the overlay window and its Space
+extern int seamless_host_menubar_height_at(int x, int y);
+extern void seamless_window_make_key(SDL_Window *window);
+extern void seamless_overlay_prepare_space(SDL_Window *window);
+extern void seamless_overlay_toggle_space(SDL_Window *window);
+extern void seamless_overlay_restore(SDL_Window *window);
+extern void seamless_overlay_describe(SDL_Window *window, char *buf, size_t size);
+extern int seamless_window_state(SDL_Window *window);
+#endif
+#endif
 #include "vm_alloc.h"
 #include "cdrom.h"
 #ifdef SHEEPSHAVER
@@ -3544,7 +3572,6 @@ static bool is_fullscreen(SDL_Window * window)
 // what changed, in the display's own coordinates.
 static void seamless_convert_extra(const SeamlessExtra &e, const uint8 *src, int &x0, int &x1, int &y0, int &y1)
 {
-	extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
 	SeamlessShadow &s = seamless_shadow[e.index];
 	const size_t size = (size_t)e.row_bytes * e.h;
 	bool all = s.layout != seamless_canvas_layouts || s.raw.size() != size;
@@ -3646,7 +3673,6 @@ static void seamless_canvas_shot_take(void)
 	seamless_shot_result = result;
 }
 
-extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
 
 // Has the guest set the colours of a display after the first, at 1 to 8
 // bits, since its picture was last converted?
@@ -3865,7 +3891,6 @@ static bool seamless_host_display(int index, SDL_Rect &r, int &top)
 	SDL_free(ids);
 	top = 0;
 #ifdef SDL_PLATFORM_MACOS
-	extern int seamless_host_menubar_height_at(int x, int y);
 	if (found)
 		top = seamless_host_menubar_height_at(r.x + r.w / 2, r.y + r.h / 2);
 #endif
@@ -3880,9 +3905,6 @@ void seamless_set_fake_extra(int index, int on, int x, int y, int w, int h, int 
 	seamless_fake_extra[index] = f;
 }
 
-extern int VideoExtraCount(void);
-extern uint32 VideoExtraBase(int index, int &w, int &h, int &depth_mode, int &refnum);
-extern void VideoExtraSize(int index, int w, int h);
 
 // What the guest has been asked about its displays after the first, by
 // display (emulation thread)
@@ -4215,7 +4237,6 @@ void SeamlessFakeLayout(bool on, int x, int y, int w, int h, int top)
 	seamless_displays_changed = true;
 }
 
-extern void VideoDisplaySize(int w, int h);
 
 // Layout l, settled on, is not the one in use: a guest screen of another
 // size is asked of the guest, anything else is taken into use at once.
@@ -4335,7 +4356,6 @@ static void seamless_follow_display(int space_w, int space_h)
 // switched to again, not the Space of a window hidden now
 void VideoOverlayMakeKey(void)
 {
-	extern void seamless_window_make_key(SDL_Window *window);
 	if (sdl_window)
 		seamless_window_make_key(sdl_window);
 }
@@ -4359,12 +4379,7 @@ struct SeamlessSpace {
 };
 static SeamlessSpace seamless_space;
 #ifdef SDL_PLATFORM_MACOS
-extern void seamless_overlay_prepare_space(SDL_Window *window);
-extern void seamless_overlay_toggle_space(SDL_Window *window);
-extern void seamless_overlay_restore(SDL_Window *window);
-extern void seamless_overlay_describe(SDL_Window *window, char *buf, size_t size);
 #endif
-extern int seamless_window_state(SDL_Window *window);
 
 #ifdef SDL_PLATFORM_MACOS
 // A program that takes the whole screen, such as a full-screen
@@ -4605,7 +4620,6 @@ static void seamless_tick_redraw(void)
 		// missing after a switch back to the emulator, and the window may
 		// not have been on screen yet when this first redraw was made
 		seamless_space.redraw_again = 15;
-		extern int seamless_window_state(SDL_Window *window);
 		int ox = 0, oy = 0, ow = 0, oh = 0;
 		SDL_GetWindowPosition(sdl_window, &ox, &oy);
 		SDL_GetWindowSize(sdl_window, &ow, &oh);
@@ -4693,7 +4707,6 @@ static void seamless_tick_pointer(void)
 	const bool opaque = program || seamless::GuestButtonDown() || seamless::MenuOpen() || seamless::OpaqueAt(seamless_px, seamless_py);
 	{
 		// Diagnostics: log every change of what decides where clicks go
-		extern int seamless_window_state(SDL_Window *window);
 		static int last = -1;
 		const int st = seamless_window_state(sdl_window);
 		const int now = (seamless_app_active() ? 1 : 0) | (st << 1) | (seamless::GuestButtonDown() ? 16 : 0)
@@ -4869,7 +4882,6 @@ bool VideoHostPresentPending(void)
 #endif
 
 #ifdef SHEEPSHAVER
-#include "opengl.h"
 
 // SheepRazor: in window mode, while the guest draws, each VBL presents the
 // whole frame as it is now, and the VBL after the last change presents it once
@@ -4973,10 +4985,7 @@ void VideoVBL(void)
 	stats_t = frame_stats::now();
 	if (private_data != NULL && private_data->interruptsEnabled)
 		VSLDoInterruptService(private_data->vslServiceID);
-	{
-		extern void VideoConnectInterrupt(void);
-		VideoConnectInterrupt();
-	}
+	VideoConnectInterrupt();
 	frame_stats::add(frame_stats::VBL_SERVICE, stats_t);
 }
 #else
