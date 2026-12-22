@@ -813,19 +813,21 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     answers prints `Illegal instruction at PC, opcode = WORD` with lr,
     the area the pc is in (`ROM+offset`, `RAM`, `low memory`), the
     routine's name where its traceback table has one, and the program
-    that runs. With `ignoreillegal true` (the default) the emulator then
-    steps over it; with `false` it prints the registers and the code
-    around it and quits.
+    that runs. The emulator then prints the registers and the code
+    around it and quits. With `ignoreillegal true` (the default until
+    2026-12-22, and what a prefs file saved before then may still hold)
+    it steps over the instruction instead.
   - A guest access to memory that is not there is skipped without a word
     with `ignoresegv true` (the default); `SS_FAULT_LOG=1` in the
     environment prints `Bad access skipped at PC, address ...` for each.
     With `ignoresegv false` the emulator prints `SIGSEGV`, the registers
     and the code, and ends (on macOS as a crash, with a report). With
     the AArch64 JIT the pc is where the block began.
-  - Boots, the Finder, Graphing Calculator, Kid Pix, the QuickTime Player
-    and the test programs ran with both false and no fault on 9.0.4 and
-    9.2.2 (2026-12-22). A fault line is therefore news: find its cause
-    (PLAN.md, "Guest faults") before turning the items back on.
+  - Boots, the Finder, Graphing Calculator, Kid Pix, the QuickTime Player,
+    the Quake III demo and the test programs met no illegal instruction on
+    9.0.4 or 9.2.2 (2026-12-22), and one bad access in all (PLAN.md,
+    "Open faults", guest faults). A fault line is therefore news: find
+    its cause before setting an item to true to get past it.
   - `tests/fault/run.sh` checks both behaviours for an illegal word and a
     trap, without a ROM. `tests/boot/run.sh VM_FOLDER COUNT` boots a
     guest of yours COUNT times with the JIT on and off and with both
