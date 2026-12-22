@@ -219,7 +219,13 @@ void timer_mac2host_time(tm_time_t &res, int32 mactime)
 
 int32 timer_host2mac_time(tm_time_t hosttime)
 {
+#if defined(__MACH__)
+	// mach_timespec_t counts seconds unsigned, so a time before zero comes
+	// out of timer_sub_time() as seconds from 0x80000000 up
+	if ((int32)hosttime.tv_sec < 0)
+#else
 	if (hosttime.tv_sec < 0)
+#endif
 		return 0;
 	else {
 #if defined(HAVE_CLOCK_GETTIME) || defined(__MACH__)
