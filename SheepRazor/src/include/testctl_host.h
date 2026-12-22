@@ -17,6 +17,8 @@
 #ifndef TESTCTL_HOST_H
 #define TESTCTL_HOST_H
 
+#include "sysdeps.h"
+
 // --- video.cpp: the displays after the first (index 1 the second) ---
 
 int VideoExtraCount(void);

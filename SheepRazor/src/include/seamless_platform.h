@@ -18,6 +18,8 @@
 #ifndef SEAMLESS_PLATFORM_H
 #define SEAMLESS_PLATFORM_H
 
+#include "sysdeps.h"
+
 struct SDL_Window;
 struct SDL_Surface;
 

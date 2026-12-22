@@ -39,6 +39,8 @@
 #ifndef PK_INTERNAL_H
 #define PK_INTERNAL_H
 
+#include "sysdeps.h"
+
 #include <stdarg.h>
 
 #include "pk_layout.h"
