@@ -411,6 +411,10 @@ struct FrameDirect {
 	id<MTLTexture> texture;
 	id<MTLRenderPipelineState> pipeline;
 	id<MTLSamplerState> sampler;
+	id<MTLDevice> device;
+	id<MTLRenderPipelineState> pipeline_ramp;	// The same draw through a gamma ramp, or nil
+	id<MTLTexture> ramp;						// 256 by 1: the ramp's red, green and blue; nil while there is none
+	unsigned char ramp_bytes[3 * 256];			// What 'ramp' holds
 };
 
 static const char frame_direct_shader[] =
@@ -431,6 +435,41 @@ static const char frame_direct_shader[] =
 	"fragment float4 frame_fs_host(V v [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
 	"	float4 c = t.sample(s, v.uv);\n"
 	"	return float4(c.rgb, 1.0);\n"
+	"}\n"
+	// The same through the guest's gamma ramp: each channel's byte picks its
+	// entry of the 256 by 1 texture, as the copy into texture memory did.
+	// The ramp comes before the scaling, as it did when the copy was what
+	// got scaled: the _near functions take the one texel the sampler picks,
+	// the others weigh the four nearest texels after the ramp.
+	"static float4 through(float3 c, texture2d<float> r) {\n"
+	"	uint3 i = uint3(c * 255.0 + 0.5);\n"
+	"	return float4(r.read(uint2(i.x, 0)).r, r.read(uint2(i.y, 0)).g, r.read(uint2(i.z, 0)).b, 1.0);\n"
+	"}\n"
+	"static float4 texel(texture2d<float> t, int2 i, bool guest, texture2d<float> r) {\n"
+	"	float4 c = t.read(uint2(clamp(i, int2(0, 0), int2(t.get_width() - 1, t.get_height() - 1))));\n"
+	"	return through(guest ? float3(c.g, c.b, c.a) : c.rgb, r);\n"
+	"}\n"
+	"static float4 weighed(texture2d<float> t, float2 uv, bool guest, texture2d<float> r) {\n"
+	"	float2 p = uv * float2(t.get_width(), t.get_height()) - 0.5;\n"
+	"	int2 i = int2(floor(p));\n"
+	"	float2 f = p - floor(p);\n"
+	"	return mix(mix(texel(t, i, guest, r), texel(t, i + int2(1, 0), guest, r), f.x),\n"
+	"		mix(texel(t, i + int2(0, 1), guest, r), texel(t, i + int2(1, 1), guest, r), f.x), f.y);\n"
+	"}\n"
+	"fragment float4 frame_fs_guest_ramp_near(V v [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]],\n"
+	"	texture2d<float> r [[texture(1)]]) {\n"
+	"	float4 c = t.sample(s, v.uv);\n"
+	"	return through(float3(c.g, c.b, c.a), r);\n"
+	"}\n"
+	"fragment float4 frame_fs_host_ramp_near(V v [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]],\n"
+	"	texture2d<float> r [[texture(1)]]) {\n"
+	"	return through(t.sample(s, v.uv).rgb, r);\n"
+	"}\n"
+	"fragment float4 frame_fs_guest_ramp(V v [[stage_in]], texture2d<float> t [[texture(0)]], texture2d<float> r [[texture(1)]]) {\n"
+	"	return weighed(t, v.uv, true, r);\n"
+	"}\n"
+	"fragment float4 frame_fs_host_ramp(V v [[stage_in]], texture2d<float> t [[texture(0)]], texture2d<float> r [[texture(1)]]) {\n"
+	"	return weighed(t, v.uv, false, r);\n"
 	"}\n";
 
 void frame_direct_release_osx(void *direct)
@@ -439,6 +478,8 @@ void frame_direct_release_osx(void *direct)
 	if (!d)
 		return;
 	[d->sampler release];
+	[d->ramp release];
+	[d->pipeline_ramp release];
 	[d->pipeline release];
 	[d->texture release];
 	[d->buffer release];
@@ -471,6 +512,7 @@ void *frame_direct_create_osx(void *metal_layer, void *pixels, size_t length, in
 	}
 	FrameDirect *d = new FrameDirect();
 	d->buffer = nil; d->texture = nil; d->pipeline = nil; d->sampler = nil;
+	d->device = device; d->pipeline_ramp = nil; d->ramp = nil;
 	NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
 	NSError *error = nil;
 	const char *failed = NULL;
@@ -494,6 +536,13 @@ void *frame_direct_create_osx(void *metal_layer, void *pixels, size_t length, in
 		pd.fragmentFunction = fs;
 		pd.colorAttachments[0].pixelFormat = layer.pixelFormat;
 		d->pipeline = [device newRenderPipelineStateWithDescriptor:pd error:&error];
+		// Without this second pipeline a frame under a gamma ramp is copied, as before
+		id<MTLFunction> fs_ramp = [lib newFunctionWithName:nearest ?
+			(guest_order ? @"frame_fs_guest_ramp_near" : @"frame_fs_host_ramp_near") :
+			(guest_order ? @"frame_fs_guest_ramp" : @"frame_fs_host_ramp")];
+		pd.fragmentFunction = fs_ramp;
+		d->pipeline_ramp = d->pipeline && fs_ramp ? [device newRenderPipelineStateWithDescriptor:pd error:NULL] : nil;
+		[fs_ramp release];
 		[pd release];
 		[vs release];
 		[fs release];
@@ -516,6 +565,43 @@ void *frame_direct_create_osx(void *metal_layer, void *pixels, size_t length, in
 	return d;
 }
 
+// The ramp the next draws go through (red, green, blue: 256 bytes each), or
+// NULL for none. False: this frame cannot be drawn through a ramp. A changed
+// ramp gets a texture of its own: draws already handed to the GPU keep theirs.
+bool frame_direct_set_ramp_osx(void *direct, const unsigned char *lut)
+{
+	FrameDirect *d = (FrameDirect *)direct;
+	if (!d)
+		return false;
+	if (!lut) {
+		[d->ramp release];
+		d->ramp = nil;
+		return true;
+	}
+	if (!d->pipeline_ramp)
+		return false;
+	if (d->ramp && memcmp(d->ramp_bytes, lut, sizeof(d->ramp_bytes)) == 0)
+		return true;
+	MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		width:256 height:1 mipmapped:NO];
+	td.usage = MTLTextureUsageShaderRead;
+	id<MTLTexture> t = [d->device newTextureWithDescriptor:td];
+	if (!t)
+		return false;
+	unsigned char px[256 * 4];
+	for (int i = 0; i < 256; i++) {
+		px[i * 4] = lut[i];
+		px[i * 4 + 1] = lut[256 + i];
+		px[i * 4 + 2] = lut[512 + i];
+		px[i * 4 + 3] = 255;
+	}
+	[t replaceRegion:MTLRegionMake2D(0, 0, 256, 1) mipmapLevel:0 withBytes:px bytesPerRow:sizeof(px)];
+	[d->ramp release];
+	d->ramp = t;
+	memcpy(d->ramp_bytes, lut, sizeof(d->ramp_bytes));
+	return true;
+}
+
 bool frame_direct_draw_osx(void *direct, void *encoder, float x, float y, float w, float h, int out_w, int out_h)
 {
 	FrameDirect *d = (FrameDirect *)direct;
@@ -528,9 +614,11 @@ bool frame_direct_draw_osx(void *direct, void *encoder, float x, float y, float 
 	const MTLScissorRect sc = { 0, 0, (NSUInteger)out_w, (NSUInteger)out_h };
 	[enc setViewport:vp];
 	[enc setScissorRect:sc];
-	[enc setRenderPipelineState:d->pipeline];
+	[enc setRenderPipelineState:d->ramp ? d->pipeline_ramp : d->pipeline];
 	[enc setVertexBytes:r length:sizeof(r) atIndex:0];
 	[enc setFragmentTexture:d->texture atIndex:0];
+	if (d->ramp)
+		[enc setFragmentTexture:d->ramp atIndex:1];
 	[enc setFragmentSamplerState:d->sampler atIndex:0];
 	[enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 	return true;

@@ -1963,36 +1963,43 @@ static void kept_check_readback(void)
 	const int w = host_surface->w, h = host_surface->h;
 	if (!g)
 		fprintf(stderr, "frame-readback at %.0fs: no read-back: %s\n", t / 1e3, SDL_GetError());
-	else if (g->w != w || g->h != h)
-		fprintf(stderr, "frame-readback at %.0fs: not compared: drawn %dx%d, frame %dx%d\n", t / 1e3, g->w, g->h, w, h);
 	else {
-		want.resize((size_t)w * h);
-		const SDL_Rect all = { 0, 0, w, h };
-		upload_rect(all, (uint8 *)want.data(), w * 4, NULL, 0);
-		uint64 n = 0;
-		for (int y = 0; y < h; y++) {
-			const uint32_t *a = (const uint32_t *)((const uint8 *)g->pixels + (size_t)y * g->pitch);
-			const uint32_t *b = want.data() + (size_t)y * w;
-			for (int x = 0; x < w; x++)
-				n += ((a[x] ^ b[x]) & 0xffffff) != 0;
-		}
-		const bool torn = (seq0 & 1) || frame_write_seq.load() != seq0;
 		// What was drawn: the mean and the greatest of each channel
 		uint64 sum[3] = { 0, 0, 0 };
 		uint32_t top[3] = { 0, 0, 0 };
-		for (int y = 0; y < h; y++) {
+		for (int y = 0; y < g->h; y++) {
 			const uint32_t *a = (const uint32_t *)((const uint8 *)g->pixels + (size_t)y * g->pitch);
-			for (int x = 0; x < w; x++)
+			for (int x = 0; x < g->w; x++)
 				for (int c = 0; c < 3; c++) {
 					const uint32_t v = (a[x] >> (16 - 8 * c)) & 0xff;
 					sum[c] += v;
 					if (v > top[c]) top[c] = v;
 				}
 		}
-		const double px = (double)w * h;
-		fprintf(stderr, "frame-readback at %.0fs: %dx%d, %llu pixels differ%s; drawn: mean %.1f %.1f %.1f, greatest %u %u %u%s\n",
-			t / 1e3, w, h, (unsigned long long)n, torn ? " (a picture was written meanwhile)" : "",
-			sum[0] / px, sum[1] / px, sum[2] / px, top[0], top[1], top[2], gamma_lut_on() ? " (through the gamma ramp)" : "");
+		const double px = (double)g->w * g->h;
+		char drawn[160];
+		snprintf(drawn, sizeof(drawn), "drawn: mean %.2f %.2f %.2f, greatest %u %u %u%s", sum[0] / px, sum[1] / px, sum[2] / px,
+			top[0], top[1], top[2], gamma_lut_on() ? " (through the gamma ramp)" : "");
+		// Compared one to one, or with "scale_nearest" when a whole number of
+		// pixels are drawn for each of the frame's: then the middle one of each
+		const int n = g->w / w;
+		if (n < 1 || g->w != w * n || g->h != h * n || (n != 1 && !PrefsFindBool("scale_nearest")))
+			fprintf(stderr, "frame-readback at %.0fs: not compared: drawn %dx%d, frame %dx%d; %s\n", t / 1e3, g->w, g->h, w, h, drawn);
+		else {
+			want.resize((size_t)w * h);
+			const SDL_Rect all = { 0, 0, w, h };
+			upload_rect(all, (uint8 *)want.data(), w * 4, NULL, 0);
+			uint64 differ = 0;
+			for (int y = 0; y < h; y++) {
+				const uint32_t *a = (const uint32_t *)((const uint8 *)g->pixels + (size_t)(y * n + n / 2) * g->pitch) + n / 2;
+				const uint32_t *b = want.data() + (size_t)y * w;
+				for (int x = 0; x < w; x++)
+					differ += ((a[x * n] ^ b[x]) & 0xffffff) != 0;
+			}
+			const bool torn = (seq0 & 1) || frame_write_seq.load() != seq0;
+			fprintf(stderr, "frame-readback at %.0fs: %dx%d, %llu pixels differ%s; %s\n", t / 1e3, w, h,
+				(unsigned long long)differ, torn ? " (a picture was written meanwhile)" : "", drawn);
+		}
 	}
 	if (g && g != got)
 		SDL_DestroySurface(g);
@@ -2161,6 +2168,20 @@ static SDL_Texture *upload_kept(const SDL_Rect &rect, const uint8 *mask, int mas
 }
 #endif
 
+#ifdef SDL_PLATFORM_MACOS
+// SS_FRAME_GAMMA=gpu: a frame drawn from its own memory stays so under a
+// gamma ramp, which the draw's shader applies (frame_direct_set_ramp_osx())
+static bool direct_gamma_gpu(void)
+{
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_FRAME_GAMMA");
+		on = e && strcmp(e, "gpu") == 0;
+	}
+	return on != 0;
+}
+#endif
+
 // Write rectangle rect of the frame into sdl_texture through
 // SDL_LockTexture. False: the texture could not be locked.
 static bool upload_locked(const SDL_Rect &rect, const uint8 *mask, int mask_stride, uint64 stats_t)
@@ -2194,7 +2215,11 @@ static SDL_Texture *present_upload(const uint8 *mask, int mask_stride, bool &dir
 	// The guest's gamma ramp is applied to the pixels as they are copied
 	// (upload_rect()), so a frame shown through one is not drawn from its
 	// own memory: it goes by sdl_texture, all of it the first time
-	direct = direct_frame && !mask && host_surface->pixels == direct_pixels && !gamma_lut_on();
+	// (SS_FRAME_GAMMA=gpu: the draw itself puts the pixels through the ramp)
+	direct = direct_frame && !mask && host_surface->pixels == direct_pixels &&
+		(!gamma_lut_on() || (direct_gamma_gpu() && frame_direct_set_ramp_osx(direct_frame, &guest_gamma.lut[0][0])));
+	if (direct && !gamma_lut_on())
+		frame_direct_set_ramp_osx(direct_frame, NULL);
 	if (direct) {
 		bytes = 0;					// Nothing to upload: the GPU reads the frame itself
 		direct_texture_old = true;
