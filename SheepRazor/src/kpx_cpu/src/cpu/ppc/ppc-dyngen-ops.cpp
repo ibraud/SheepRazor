@@ -1386,7 +1386,7 @@ void OPPROTO op_jump_next_A0(void)
 	powerpc_block_info *bi = (powerpc_block_info *)A0;
 	uint32 pc = powerpc_dyngen_helper::get_pc();
 	if (likely(bi->pc == pc) || likely((bi = powerpc_dyngen_helper::find_block(pc)) != NULL))
-#ifdef _WIN64
+#if defined(_WIN64) || (defined(__x86_64__) && defined(__linux__))
 		// GCC would place a computed goto after the ret, where dyngen
 		// cannot keep it: jump through a register in line instead
 		asm volatile ("jmp *%0" : : "r" (bi->entry_point));
