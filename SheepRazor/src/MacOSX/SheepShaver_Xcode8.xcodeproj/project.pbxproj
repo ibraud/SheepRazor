@@ -96,6 +96,7 @@
 		5EA51E5500000000000000F5 /* opengl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F4 /* opengl.cpp */; };
 		5EA51E550000000000006A01 /* gamepad.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000006A00 /* gamepad.cpp */; };
 		5EA51E5500000000000000F7 /* gl_context.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F6 /* gl_context.cpp */; };
+		6D0F3C525AE21A9366BA6A90 /* gl_primitive.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C0F3C525AE21A9366BA6A90 /* gl_primitive.cpp */; };
 		6D520FBCE24036C3BA7C1B2B /* gl_guest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C520FBCE24036C3BA7C1B2B /* gl_guest.cpp */; };
 		5EA51E5500000000000000B1 /* audio_sdl3.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000B0 /* audio_sdl3.cpp */; };
 		E4202603241250EE000508DF /* runtool.c in Sources */ = {isa = PBXBuildFile; fileRef = E4202602241250EE000508DF /* runtool.c */; };
@@ -364,6 +365,7 @@
 		5EA51E5500000000000000F4 /* opengl.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = opengl.cpp; path = ../opengl/opengl.cpp; sourceTree = "<group>"; };
 		5EA51E550000000000006A00 /* gamepad.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gamepad.cpp; path = ../gamepad/gamepad.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F6 /* gl_context.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_context.cpp; path = ../opengl/gl_context.cpp; sourceTree = "<group>"; };
+		6C0F3C525AE21A9366BA6A90 /* gl_primitive.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_primitive.cpp; path = ../opengl/gl_primitive.cpp; sourceTree = "<group>"; };
 		6C520FBCE24036C3BA7C1B2B /* gl_guest.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_guest.cpp; path = ../opengl/gl_guest.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000B0 /* audio_sdl3.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = audio_sdl3.cpp; sourceTree = "<group>"; };
 		E4150D1120D557820077C51A /* SDL2.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SDL2.framework; path = /Library/Frameworks/SDL2.framework; sourceTree = "<group>"; };
@@ -806,6 +808,7 @@
 				5EA51E5500000000000000F2 /* rave_gpu.cpp */,
 				5EA51E5500000000000000F4 /* opengl.cpp */,
 				5EA51E5500000000000000F6 /* gl_context.cpp */,
+				6C0F3C525AE21A9366BA6A90 /* gl_primitive.cpp */,
 				6C520FBCE24036C3BA7C1B2B /* gl_guest.cpp */,
 				5EA51E550000000000006A00 /* gamepad.cpp */,
 			);
@@ -1180,6 +1183,7 @@
 				5EA51E5500000000000000F5 /* opengl.cpp in Sources */,
 				5EA51E550000000000006A01 /* gamepad.cpp in Sources */,
 				5EA51E5500000000000000F7 /* gl_context.cpp in Sources */,
+				6D0F3C525AE21A9366BA6A90 /* gl_primitive.cpp in Sources */,
 				6D520FBCE24036C3BA7C1B2B /* gl_guest.cpp in Sources */,
 				0856D10614A99EF1000B1711 /* prefs_unix.cpp in Sources */,
 				0856D10714A99EF1000B1711 /* rpc_unix.cpp in Sources */,

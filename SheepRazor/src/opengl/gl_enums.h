@@ -116,6 +116,18 @@ enum {
 	GL_EMISSION = 0x1600, GL_SHININESS, GL_AMBIENT_AND_DIFFUSE, GL_COLOR_INDEXES
 };
 
+// The bytes one value of a type takes, 0 for a name that is not a type
+inline int type_size(unsigned type)
+{
+	switch (type) {
+	case GL_BYTE: case GL_UNSIGNED_BYTE: return 1;
+	case GL_SHORT: case GL_UNSIGNED_SHORT: return 2;
+	case GL_INT: case GL_UNSIGNED_INT: case GL_FLOAT: return 4;
+	case GL_DOUBLE: return 8;
+	}
+	return 0;
+}
+
 }
 
 #endif

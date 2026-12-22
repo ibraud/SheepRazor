@@ -14,10 +14,10 @@
 #define GL_STATE_H
 
 #include "sysdeps.h"
+#include <stddef.h>					// rave_gpu.h uses NULL and the integer types, and includes nothing
 #include "../rave/rave_gpu.h"		// The vertices and textures drawing ends in
 #include "gl_context.h"
 #include "gl_enums.h"
-#include "gl_guest.h"
 #include "gl_light.h"
 #include "gl_math.h"
 
@@ -185,6 +185,15 @@ struct DisplayList {
 	std::vector<uint8> blob;
 };
 
+// Where primitives are put together (gl_primitive.h): the triangles that
+// come out, and the working space of clipping
+struct Assembly {
+	int height = 0;						// Of the target: y is turned over into its pixels
+	std::vector<rave_gpu::Vertex> out;
+	std::vector<Vtx> clip_a, clip_b;
+	std::vector<WinV> win;
+};
+
 // What an application's contexts share: textures, and the names of
 // textures and display lists
 struct Shared {
@@ -234,9 +243,7 @@ struct Context {
 	int list_depth = 0;					// Lists running inside each other
 
 	// Scratch
-	std::vector<rave_gpu::Vertex> out;
-	std::vector<Vtx> clip_a, clip_b;
-	std::vector<WinV> win;
+	Assembly as;
 	std::vector<Vtx> verts;
 	std::vector<uint32> indices;
 	std::vector<int> slots;
