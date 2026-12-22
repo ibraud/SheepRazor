@@ -1,0 +1,637 @@
+plug-in loaded (data at 0x1004c640): QARegisterEngine returned 0
+engine method 14 asked for: not provided
+engine method 15 asked for: not provided
+engine method 16 asked for: not provided
+engine method 17 asked for: not provided
+engine method 18 asked for: not provided
+engine method 19 asked for: not provided
+gestalt 0 -> 0x30c1613f
+gestalt 1 -> 0x1f
+gestalt 2 -> 0x1
+gestalt 3 -> 0x5
+gestalt 4 -> 0x1
+gestalt 5 -> 0xf
+gestalt 7 -> 0x4000000
+gestalt 8 -> 0x4000000
+gestalt 9 -> 0x1e
+gestalt 10 -> 0x1e
+gestalt 11 -> 0x367f
+gestalt 12 -> 0x367f
+gestalt 13 -> 0x367f
+gestalt 14 -> 0x367f
+gestalt 15 -> 0
+gestalt 16 -> 0
+gestalt 17: unknown
+check device: screen, depth usable
+check device: screen, depth usable
+check device: screen, depth not usable
+check device: screen, depth not usable
+check device: memory, pixel type 0
+check device: memory, pixel type 1
+check device: memory, pixel type 2
+check device: memory, pixel type 3
+check device: memory, pixel type 4
+check device: memory, pixel type 5
+check device: memory, pixel type 6
+check device: memory, pixel type 7
+check device: memory, pixel type 8
+check device: memory, pixel type 9
+check device: memory, pixel type 10
+check device: memory, pixel type 11
+check device: memory, pixel type 12
+check device: memory, pixel type 13
+check device: screen, depth usable
+check device: screen, depth usable
+check device: screen, depth usable
+context 0x52410001: screen, rectangle 0,0 32x32, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+first call of GetInt (0x1004d000, 0, 0, 0)
+first call of SetInt (0x1004d000, 0, 0x1234, 0)
+context: engine-specific integer tag 1011 set to 0x1627
+first call of GetFloat (0x1004d000, 0x1, 0, 0)
+first call of SetFloat (0x1004d000, 0x1, 0, 0)
+first call of GetPtr (0x1004d000, 0xd, 0, 0)
+context: pointer tag 13 read, never set
+first call of SetPtr (0x1004d000, 0xd, 0x400d, 0)
+context: pointer tag 14 read, never set
+context: pointer tag 1018 read, never set
+context: pointer tag 3000 read, never set
+first call of SetNoticeMethod (0x1004d000, 0, 0xbadf00d, 0x77)
+first call of GetNoticeMethod (0x1004d000, 0, 0x1004d140, 0x1004d144)
+first call of RenderStart (0x1004d000, 0, 0, 0)
+first call of RenderEnd (0x1004d000, 0, 0, 0)
+frame 1: 0 triangles
+first call of Flush (0x1004d000, 0, 0, 0)
+first call of Sync (0x1004d000, 0, 0, 0)
+first call of Busy (0x1004d000, 0, 0, 0)
+first call of RenderAbort (0x1004d000, 0, 0, 0)
+first call of SubmitMultiTextureParams (0x1004d000, 0, 0, 0)
+first call of AccessDrawBuffer (0x1004d000, 0, 0, 0)
+first call of AccessZBuffer (0x1004d000, 0, 0, 0)
+first call of TextureFromContext (0x1004d000, 0, 0, 0)
+first call of BitmapFromContext (0x1004d000, 0, 0, 0)
+context 0x52410001 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410002: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+first call of DrawVGouraud (0x1004d000, 0x3, 0x3, 0x1004d140)
+frame 1: 1 triangles
+context 0x52410002 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410003: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 1 triangles
+context 0x52410003 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410004: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+first call of DrawTriGouraud (0x1004d000, 0x1004d140, 0x1004d160, 0x1004d180)
+frame 1: 1 triangles
+context 0x52410004 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410005: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x52410005 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410006: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x52410006 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410007: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 3 triangles
+context 0x52410007 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410008: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 200 triangles
+context 0x52410008 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410009: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 200 triangles
+context 0x52410009 deleted after 1 frames
+check device: screen, depth usable
+context 0x5241000a: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 14 triangles
+context 0x5241000a deleted after 1 frames
+check device: screen, depth usable
+context 0x5241000b: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 6 triangles
+context 0x5241000b deleted after 1 frames
+check device: screen, depth usable
+context 0x5241000c: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 12 triangles
+context 0x5241000c deleted after 1 frames
+check device: screen, depth usable
+context 0x5241000d: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x5241000d deleted after 1 frames
+check device: screen, depth usable
+context 0x5241000e: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 5 triangles
+context 0x5241000e deleted after 1 frames
+check device: screen, depth usable
+context 0x5241000f: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 5 triangles
+context 0x5241000f deleted after 1 frames
+check device: screen, depth usable
+context 0x52410010: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+first call of DrawPoint (0x1004d000, 0x1004d140, 0, 0)
+first call of DrawLine (0x1004d000, 0x1004d140, 0x1004d160, 0)
+frame 1: 8 triangles
+context 0x52410010 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410011: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+first call of SubmitVerticesGouraud (0x1004d000, 0xc, 0x1004d1c0, 0)
+first call of DrawTriMeshGouraud (0x1004d000, 0x4, 0x1004d140, 0)
+texture 0x52410012: 8x8, pixel type 3, flags 0
+first call of DrawTriMeshTexture (0x1004d000, 0x2, 0x1004d180, 0)
+first call of SubmitVerticesTexture (0x1004d000, 0xc, 0x1004d4a0, 0)
+frame 1: 10 triangles
+context 0x52410011 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410013: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 5 triangles
+context 0x52410013 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410014: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 5 triangles
+context 0x52410014 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410015: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 5 triangles
+context 0x52410015 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410016: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 5 triangles
+context 0x52410016 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410017: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 5 triangles
+context 0x52410017 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410018: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 5 triangles
+context 0x52410018 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410019: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 5 triangles
+context 0x52410019 deleted after 1 frames
+check device: screen, depth usable
+context 0x5241001a: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 5 triangles
+context 0x5241001a deleted after 1 frames
+check device: screen, depth usable
+context 0x5241001b: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 5 triangles
+context 0x5241001b deleted after 1 frames
+check device: screen, depth usable
+context 0x5241001c: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 4 triangles
+context 0x5241001c deleted after 1 frames
+check device: screen, depth usable
+context 0x5241001d: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 6 triangles
+context 0x5241001d deleted after 1 frames
+check device: screen, depth usable
+context 0x5241001e: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 4 triangles
+context 0x5241001e deleted after 1 frames
+check device: screen, depth usable
+context 0x5241001f: screen, rectangle 16,16 128x96, flags 0x1, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 4 triangles
+context 0x5241001f deleted after 1 frames
+check device: screen, depth usable
+context 0x52410020: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+first call of ClearZBuffer (0x1004d000, 0, 0, 0)
+first call of ATI function 0 (0x1004d000, 0, 0, 0)
+first call of ATI function 1 (0x1004d000, 0, 0, 0)
+first call of ATI function 7 (0x1004d000, 0, 0, 0): not provided
+frame 1: 8 triangles
+context 0x52410020 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410021: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410022: 16x12, pixel type 0, flags 0
+first call of DrawVTexture (0x1004d000, 0x6, 0x3, 0x1004d4a0)
+frame 1: 6 triangles
+context 0x52410021 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410023: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410024: 16x12, pixel type 0, flags 0x40
+frame 1: 6 triangles
+context 0x52410023 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410025: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410026: 16x12, pixel type 1, flags 0
+frame 1: 6 triangles
+context 0x52410025 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410027: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410028: 16x12, pixel type 1, flags 0x40
+frame 1: 6 triangles
+context 0x52410027 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410029: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241002a: 16x12, pixel type 2, flags 0
+frame 1: 6 triangles
+context 0x52410029 deleted after 1 frames
+check device: screen, depth usable
+context 0x5241002b: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241002c: 16x12, pixel type 2, flags 0x40
+frame 1: 6 triangles
+context 0x5241002b deleted after 1 frames
+check device: screen, depth usable
+context 0x5241002d: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241002e: 16x12, pixel type 3, flags 0
+frame 1: 6 triangles
+context 0x5241002d deleted after 1 frames
+check device: screen, depth usable
+context 0x5241002f: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410030: 16x12, pixel type 3, flags 0x40
+frame 1: 6 triangles
+context 0x5241002f deleted after 1 frames
+check device: screen, depth usable
+context 0x52410031: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410032: 16x12, pixel type 4, flags 0
+frame 1: 6 triangles
+context 0x52410031 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410033: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410034: 16x12, pixel type 4, flags 0x40
+frame 1: 6 triangles
+context 0x52410033 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410035: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410036: 16x12, pixel type 5, flags 0
+frame 1: 12 triangles
+context 0x52410035 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410038: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410039: 16x12, pixel type 5, flags 0x40
+frame 1: 12 triangles
+context 0x52410038 deleted after 1 frames
+check device: screen, depth usable
+context 0x5241003b: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241003c: 16x12, pixel type 6, flags 0
+frame 1: 12 triangles
+context 0x5241003b deleted after 1 frames
+check device: screen, depth usable
+context 0x5241003e: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241003f: 16x12, pixel type 6, flags 0x40
+frame 1: 12 triangles
+context 0x5241003e deleted after 1 frames
+check device: screen, depth usable
+context 0x52410041: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture: pixel type 7 refused
+frame 1: 0 triangles
+context 0x52410041 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410042: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture: pixel type 7 refused
+frame 1: 0 triangles
+context 0x52410042 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410043: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture: pixel type 8 refused
+frame 1: 0 triangles
+context 0x52410043 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410044: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture: pixel type 8 refused
+frame 1: 0 triangles
+context 0x52410044 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410045: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410046: 16x12, pixel type 9, flags 0
+frame 1: 6 triangles
+context 0x52410045 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410047: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410048: 16x12, pixel type 9, flags 0x40
+frame 1: 6 triangles
+context 0x52410047 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410049: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241004a: 16x12, pixel type 10, flags 0
+frame 1: 6 triangles
+context 0x52410049 deleted after 1 frames
+check device: screen, depth usable
+context 0x5241004b: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241004c: 16x12, pixel type 10, flags 0x40
+frame 1: 6 triangles
+context 0x5241004b deleted after 1 frames
+check device: screen, depth usable
+context 0x5241004d: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture: pixel type 11 refused
+frame 1: 0 triangles
+context 0x5241004d deleted after 1 frames
+check device: screen, depth usable
+context 0x5241004e: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture: pixel type 11 refused
+frame 1: 0 triangles
+context 0x5241004e deleted after 1 frames
+check device: screen, depth usable
+context 0x5241004f: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410050: 16x12, pixel type 12, flags 0
+frame 1: 6 triangles
+context 0x5241004f deleted after 1 frames
+check device: screen, depth usable
+context 0x52410051: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410052: 16x12, pixel type 12, flags 0x40
+frame 1: 6 triangles
+context 0x52410051 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410053: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410054: 16x12, pixel type 13, flags 0
+frame 1: 6 triangles
+context 0x52410053 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410055: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410056: 16x12, pixel type 13, flags 0x40
+frame 1: 6 triangles
+context 0x52410055 deleted after 1 frames
+texture 0x52410057: 4x4, pixel type 3, flags 0
+texture 0x52410059: 4x4, pixel type 6, flags 0
+texture: pixel type 12 refused
+texture: pixel type 3 refused
+check device: screen, depth usable
+context 0x5241005a: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241005b: 16x16, pixel type 4, flags 0
+frame 1: 2 triangles
+context 0x5241005a deleted after 1 frames
+check device: screen, depth usable
+context 0x5241005c: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241005d: 16x16, pixel type 4, flags 0
+frame 1: 2 triangles
+context 0x5241005c deleted after 1 frames
+check device: screen, depth usable
+context 0x5241005e: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241005f: 16x16, pixel type 4, flags 0
+frame 1: 2 triangles
+context 0x5241005e deleted after 1 frames
+check device: screen, depth usable
+context 0x52410060: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410061: 16x16, pixel type 4, flags 0
+frame 1: 2 triangles
+context 0x52410060 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410062: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410063: 16x16, pixel type 4, flags 0
+frame 1: 2 triangles
+context 0x52410062 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410064: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410065: 16x16, pixel type 4, flags 0
+frame 1: 2 triangles
+context 0x52410064 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410066: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410067: 16x16, pixel type 4, flags 0
+frame 1: 2 triangles
+context 0x52410066 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410068: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410069: 16x16, pixel type 4, flags 0
+frame 1: 2 triangles
+context 0x52410068 deleted after 1 frames
+check device: screen, depth usable
+context 0x5241006a: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241006b: 8x8, pixel type 3, flags 0
+texture 0x5241006c: 8x8, pixel type 1, flags 0
+frame 1: 6 triangles
+context 0x5241006a deleted after 1 frames
+check device: screen, depth usable
+context 0x5241006d: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241006e: 8x8, pixel type 3, flags 0
+first call of ATI function 2 (0, 0xa, 0x1004d540, 0x5241006e)
+texture 0x5241006e: first update, 8x8, pixel type 10, flags 0
+texture 0x5241006e: update with pixel type 8 refused
+frame 1: 6 triangles
+context 0x5241006d deleted after 1 frames
+check device: screen, depth usable
+context 0x5241006f: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410070: 8x8, pixel type 10, flags 0
+frame 1: 6 triangles
+context 0x5241006f deleted after 1 frames
+check device: screen, depth usable
+context 0x52410071: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410072: 8x8, pixel type 10, flags 0
+frame 1: 6 triangles
+context 0x52410071 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410073: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+first call of ClearDrawBuffer (0x1004d000, 0, 0, 0)
+frame 1: 26 triangles
+context 0x52410073 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410074: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 26 triangles
+context 0x52410074 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410075: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 26 triangles
+context 0x52410075 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410076: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 26 triangles
+context 0x52410076 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410077: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 26 triangles
+context 0x52410077 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410078: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 26 triangles
+context 0x52410078 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410079: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 26 triangles
+context 0x52410079 deleted after 1 frames
+check device: screen, depth usable
+context 0x5241007a: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 26 triangles
+context 0x5241007a deleted after 1 frames
+check device: screen, depth usable
+context 0x5241007b: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 26 triangles
+context 0x5241007b deleted after 1 frames
+check device: screen, depth usable
+context 0x5241007c: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 26 triangles
+context 0x5241007c deleted after 1 frames
+check device: screen, depth usable
+context 0x5241007d: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 26 triangles
+context 0x5241007d deleted after 1 frames
+check device: screen, depth usable
+context 0x5241007e: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 26 triangles
+context 0x5241007e deleted after 1 frames
+check device: screen, depth usable
+context 0x5241007f: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410080: 16x16, pixel type 4, flags 0
+frame 1: 4 triangles
+context 0x5241007f deleted after 1 frames
+check device: screen, depth usable
+context 0x52410081: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410082: 16x16, pixel type 4, flags 0
+frame 1: 4 triangles
+context 0x52410081 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410083: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410084: 16x16, pixel type 4, flags 0
+frame 1: 4 triangles
+context 0x52410083 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410085: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410086: 16x16, pixel type 4, flags 0
+frame 1: 4 triangles
+context 0x52410085 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410087: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x52410088: 16x16, pixel type 4, flags 0
+frame 1: 4 triangles
+context 0x52410087 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410089: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241008a: 16x16, pixel type 4, flags 0
+frame 1: 4 triangles
+context 0x52410089 deleted after 1 frames
+check device: screen, depth usable
+context 0x5241008b: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241008c: 16x16, pixel type 4, flags 0
+frame 1: 4 triangles
+context 0x5241008b deleted after 1 frames
+check device: screen, depth usable
+context 0x5241008d: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x5241008e: 16x16, pixel type 4, flags 0
+frame 1: 4 triangles
+context 0x5241008d deleted after 1 frames
+check device: screen, depth usable
+context 0x5241008f: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 6 triangles
+context 0x5241008f deleted after 1 frames
+check device: screen, depth usable
+context 0x52410090: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 6 triangles
+context 0x52410090 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410091: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 6 triangles
+context 0x52410091 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410092: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 6 triangles
+context 0x52410092 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410093: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 6 triangles
+context 0x52410093 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410094: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 6 triangles
+context 0x52410094 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410095: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 6 triangles
+context 0x52410095 deleted after 1 frames
+check device: screen, depth usable
+context 0x52410096: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+bitmap 0x52410097: 24x20, pixel type 4, flags 0
+first call of DrawBitmap (0x1004d000, 0x1004d210, 0x52410097, 0)
+bitmap 0x52410098: 24x20, pixel type 4, flags 0x40
+bitmap 0x52410099: 24x20, pixel type 0, flags 0
+bitmap 0x5241009a: 24x20, pixel type 0, flags 0x40
+bitmap 0x5241009b: 24x20, pixel type 2, flags 0
+bitmap 0x5241009c: 24x20, pixel type 2, flags 0x40
+bitmap 0x5241009d: 24x20, pixel type 1, flags 0
+bitmap 0x5241009e: 24x20, pixel type 1, flags 0x40
+bitmap 0x5241009f: 32x32, pixel type 10, flags 0
+bitmap 0x524100a0: 16x16, pixel type 6, flags 0
+frame 1: 2 triangles
+context 0x52410096 deleted after 1 frames
+check device: screen, depth usable
+context 0x524100a2: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100a2 deleted after 1 frames
+check device: screen, depth usable
+context 0x524100a3: screen, rectangle -40,30 130x110, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100a3 deleted after 1 frames
+check device: screen, depth usable
+context 0x524100a4: screen, rectangle 250,-20 150x120, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100a4 deleted after 1 frames
+check device: screen, depth usable
+context 0x524100a5: screen, rectangle 100,200 160x100, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100a5 deleted after 1 frames
+check device: screen, depth usable
+context 0x524100a6: screen, rectangle -20,-20 360x280, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100a6 deleted after 1 frames
+check device: screen, depth usable
+context 0x524100a7: screen, rectangle 16,16 128x96, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100a7 deleted after 1 frames
+check device: screen, depth usable
+context 0x524100a8: screen, rectangle -40,30 130x110, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100a8 deleted after 1 frames
+check device: screen, depth usable
+context 0x524100a9: screen, rectangle 250,-20 150x120, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100a9 deleted after 1 frames
+check device: screen, depth usable
+context 0x524100aa: screen, rectangle 100,200 160x100, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100aa deleted after 1 frames
+check device: screen, depth usable
+context 0x524100ab: screen, rectangle -20,-20 360x280, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100ab deleted after 1 frames
+check device: screen, depth usable
+context 0x524100ac: screen, rectangle 20,10 100x80, flags 0, clip region, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+frame 2: 2 triangles
+context 0x524100ac deleted after 2 frames
+check device: screen, depth usable
+context 0x524100ad: screen, rectangle 20,10 100x80, flags 0, clip region, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+frame 2: 2 triangles
+context 0x524100ad deleted after 2 frames
+check device: screen, depth usable
+context 0x524100ae: screen, rectangle 20,10 100x80, flags 0, clip region, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+frame 2: 2 triangles
+context 0x524100ae deleted after 2 frames
+check device: screen, depth usable
+context 0x524100af: screen, rectangle 20,10 100x80, flags 0, clip region, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+frame 2: 2 triangles
+context 0x524100af deleted after 2 frames
+check device: memory, pixel type 1
+context 0x524100b0: memory, rectangle 10,5 90x45, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100b0 deleted after 1 frames
+check device: memory, pixel type 2
+context 0x524100b1: memory, rectangle 10,5 90x45, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100b1 deleted after 1 frames
+check device: memory, pixel type 3
+context 0x524100b2: memory, rectangle 10,5 90x45, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100b2 deleted after 1 frames
+check device: memory, pixel type 4
+context 0x524100b3: memory, rectangle 10,5 90x45, flags 0, clip region, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+context 0x524100b3 deleted after 1 frames
+check device: screen, depth usable
+context 0x524100b4: screen, rectangle 16,16 128x96, flags 0x4, clip none, drawn by the rasteriser here (no GPU API in this build)
+frame 1: 2 triangles
+first call of SwapBuffers (0x1004d000, 0, 0, 0)
+frame 2: 4 triangles
+context 0x524100b4 deleted after 2 frames
+check device: screen, depth usable
+context 0x524100b5: screen, rectangle 0,0 100x100, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+check device: screen, depth usable
+context 0x524100b6: screen, rectangle 60,60 140x120, flags 0, clip none, drawn by the rasteriser here (no GPU API in this build)
+texture 0x524100b7: 8x8, pixel type 3, flags 0
+frame 1: 2 triangles
+frame 1: 2 triangles
+context 0x524100b5 deleted after 1 frames
+context 0x524100b6 deleted after 1 frames
