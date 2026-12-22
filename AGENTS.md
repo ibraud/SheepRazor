@@ -807,8 +807,29 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   (`disable_window_restoration`), so a crash or a kill is not followed by a
   "reopen windows?" alert that blocks the next start.
 - For a hang, `sample PID 10` shows where the host threads are.
-- `ignoresegv` and `ignoreillegal` default to true, which hides guest
-  faults. Setting them to false can show where the guest goes wrong.
+- Guest faults. No program or memory interrupt reaches the guest: the
+  emulator either steps over the instruction or stops.
+  - An illegal instruction, a trap that is taken, or an `sc` nothing
+    answers prints `Illegal instruction at PC, opcode = WORD` with lr,
+    the area the pc is in (`ROM+offset`, `RAM`, `low memory`), the
+    routine's name where its traceback table has one, and the program
+    that runs. With `ignoreillegal true` (the default) the emulator then
+    steps over it; with `false` it prints the registers and the code
+    around it and quits.
+  - A guest access to memory that is not there is skipped without a word
+    with `ignoresegv true` (the default); `SS_FAULT_LOG=1` in the
+    environment prints `Bad access skipped at PC, address ...` for each.
+    With `ignoresegv false` the emulator prints `SIGSEGV`, the registers
+    and the code, and ends (on macOS as a crash, with a report). With
+    the AArch64 JIT the pc is where the block began.
+  - Boots, the Finder, Graphing Calculator, Kid Pix, the QuickTime Player
+    and the test programs ran with both false and no fault on 9.0.4 and
+    9.2.2 (2026-12-22). A fault line is therefore news: find its cause
+    (PLAN.md, "Guest faults") before turning the items back on.
+  - `tests/fault/run.sh` checks both behaviours for an illegal word and a
+    trap, without a ROM. `tests/boot/run.sh VM_FOLDER COUNT` boots a
+    guest of yours COUNT times with the JIT on and off and with both
+    items false, and fails a boot that leaves a fault line.
 - In a debugger, take the backtraces (`bt all`) and detach at once. Do not
   leave the emulator stopped.
 - `tests/rompatch/run.sh` runs the ROM patches on made-up ROM images
