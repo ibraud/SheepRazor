@@ -363,6 +363,10 @@ int sheepshaver_cpu::compile1(codegen_context_t & cg_context)
 
 	case 2: {	// EXEC_NATIVE
 		uint32 selector = NATIVE_OP_field::extract(opcode);
+		// NewWorld pseudo-kernel trap: left to execute_sheep(), which
+		// hands it to the pseudo-kernel; that sets pc itself
+		if (selector == NATIVE_PK_CALL)
+			break;
 		switch (selector) {
 #if !PPC_REENTRANT_JIT
 		// Filter out functions that may invoke Execute68k() or

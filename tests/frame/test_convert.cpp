@@ -36,6 +36,12 @@ static double us(void) { return SDL_GetTicksNS() / 1e3; }
 int main(int argc, char **argv)
 {
 	const bool timing = argc > 1 && !strcmp(argv[1], "time");
+#if defined(_WIN32) && defined(__i386__)
+	// SDL 3.4's 32-bit MinGW library faults in its SSE4.1 blit of Thousands
+	// (an aligned operand on a stack that is not aligned). Its other blits
+	// give the same pixels.
+	SDL_SetHint(SDL_HINT_CPU_FEATURE_MASK, "-sse41");
+#endif
 	const int W = 65536 + 37, H = 2;
 	SDL_Surface *host = SDL_CreateSurface(W, H, SDL_PIXELFORMAT_ARGB8888);
 	SDL_Surface *g16 = SDL_CreateSurface(W, H, SDL_PIXELFORMAT_RGB565);

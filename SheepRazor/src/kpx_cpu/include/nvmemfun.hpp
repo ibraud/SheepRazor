@@ -28,6 +28,35 @@
 #include "vm_alloc.h"
 #endif
 
+#ifdef __MINGW32__
+// Room for one calling-convention thunk (see init_func below), cut from
+// shared blocks. An allocation of its own for each took 64 KB of address
+// space (the allocation granularity) for a few bytes, some 350 times
+// before main() ran, and those landed on fixed places the emulator needs.
+// A block stays executable while a new thunk is written into it, since
+// other threads may be running thunks in it.
+inline unsigned char *nv_mem_fun_thunk_room(size_t len)
+{
+	static const size_t BLOCK = 0x10000;
+	static unsigned char *block = NULL;
+	static size_t used = BLOCK;
+	len = (len + 15) & ~(size_t)15;
+	if (len > BLOCK)
+		return NULL;
+	if (used + len > BLOCK) {
+		block = (unsigned char *)VirtualAlloc(NULL, BLOCK, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READ);
+		if (block == NULL) {
+			used = BLOCK;
+			return NULL;
+		}
+		used = 0;
+	}
+	unsigned char *p = block + used;
+	used += len;
+	return p;
+}
+#endif
+
 #if defined __GNUC__
 #define HAVE_FAST_NV_MEM_FUN 1
 #define MEM_FUN_WORDS  2
@@ -179,11 +208,16 @@ private:
 		
 		// copy do_convention_call and patch in the address of pf
 		
-		do_convention_call_instance_copy = (unsigned char *)VirtualAlloc(NULL, do_convention_call_code_len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+		do_convention_call_instance_copy = nv_mem_fun_thunk_room(do_convention_call_code_len);
 		// Thunk buffer needs to be around while default_call_conv_ptr() is still in use,
 		// longer than nv_mem_fun1_t lifetime
 		//FIXME track the lifetime of this
 		if (do_convention_call_instance_copy == NULL) return;
+		DWORD old_protect;
+		if (!VirtualProtect(do_convention_call_instance_copy, do_convention_call_code_len, PAGE_EXECUTE_READWRITE, &old_protect)) {
+			do_convention_call_instance_copy = NULL;
+			return;
+		}
 		unsigned char * func_pos = (unsigned char *) &do_convention_call;
 		memcpy((void *)do_convention_call_instance_copy, func_pos, do_convention_call_code_len);
 			
@@ -199,7 +233,8 @@ private:
 		fflush(stdout);
 		#endif
 
-		vm_protect(do_convention_call_instance_copy, do_convention_call_code_len, VM_PAGE_READ | VM_PAGE_EXECUTE);
+		VirtualProtect(do_convention_call_instance_copy, do_convention_call_code_len, PAGE_EXECUTE_READ, &old_protect);
+		FlushInstructionCache(GetCurrentProcess(), do_convention_call_instance_copy, do_convention_call_code_len);
 	}
 
 	// Cheesy thunk solution to adapt the calling convention:

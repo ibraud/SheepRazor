@@ -287,10 +287,47 @@ bool PkTickTaskRuns(void)
  *  Kernel state
  */
 
+#if defined(_WIN32) && !defined(MEM_BULK)
+// 32-bit Windows: the mac-io latch and the ROM shadow have fixed places in
+// a small address space, and whatever is allocated first gets them. The
+// platform's main reserves both (address space only) before it allocates
+// anything else, and map_fixed commits the pages when a NewWorld ROM runs.
+static const uint32 pk_reserve_addr[2] = { PK_MACIO_BASE, PK_ROM_SHADOW };
+static const uint32 pk_reserve_size[2] = { PK_MACIO_SIZE, ROM_SIZE };
+static bool pk_reserve_held[2];
+
+void PkReserveAreas(void)
+{
+	for (int i = 0; i < 2; i++)
+		pk_reserve_held[i] = VirtualAlloc(Mac2HostAddr(pk_reserve_addr[i]), pk_reserve_size[i], MEM_RESERVE, PAGE_NOACCESS) != NULL;
+}
+#else
+void PkReserveAreas(void)
+{
+}
+#endif
+
 static bool map_fixed(uint32 addr, uint32 size, const char *what)
 {
+#if defined(_WIN32) && !defined(MEM_BULK)
+	for (int i = 0; i < 2; i++)
+		if (pk_reserve_held[i] && addr == pk_reserve_addr[i] && size <= pk_reserve_size[i]
+			&& VirtualAlloc(Mac2HostAddr(addr), size, MEM_COMMIT, PAGE_READWRITE))
+			return true;
+#endif
 	if (vm_acquire_fixed(Mac2HostAddr(addr), size) < 0) {
 		fprintf(stderr, "NewWorld: cannot map %s at %08x (%08x bytes)\n", what, addr, size);
+#ifdef _WIN32
+		// What holds the place: the host address, and the module if it is one
+		MEMORY_BASIC_INFORMATION mbi;
+		if (VirtualQuery(Mac2HostAddr(addr), &mbi, sizeof(mbi))) {
+			char name[MAX_PATH] = "";
+			if (mbi.Type == MEM_IMAGE)
+				GetModuleFileNameA((HMODULE)mbi.AllocationBase, name, sizeof(name));
+			fprintf(stderr, "NewWorld: host %p is in an allocation at %p (state %lx, type %lx) %s\n", (void *)Mac2HostAddr(addr),
+				mbi.AllocationBase, (unsigned long)mbi.State, (unsigned long)mbi.Type, name);
+		}
+#endif
 		return false;
 	}
 	return true;
@@ -301,9 +338,29 @@ static bool map_fixed(uint32 addr, uint32 size, const char *what)
 // NanoKernelInfo at KDP+0xdc0).
 static bool unalias_irp(void)
 {
-#ifdef _WIN32
-	fprintf(stderr, "NewWorld: the pseudo-kernel is not ported to Windows yet\n");
+#if defined(_WIN32) && defined(MEM_BULK)
+	// 64-bit Windows: both kernel pages are one array (gKernelData), in
+	// every memory access (vm.hpp) and in the JIT's templates, and guest
+	// memory is one block that ends below the latch and the ROM shadow
+	fprintf(stderr, "NewWorld: the pseudo-kernel is not ported to 64-bit Windows yet\n");
 	return false;
+#elif defined(_WIN32)
+	// Windows: two views of one section, each from an allocation boundary
+	// (64 KB) and a whole number of them long (kernel_data_init in
+	// main_windows.cpp). The second view gives way to memory of its own.
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+	const uint32 gran = si.dwAllocationGranularity;
+	const uint32 base = PK_IRP & -gran;
+	const uint32 size = (KERNEL_AREA_SIZE + gran - 1) & -gran;
+	if (!UnmapViewOfFile(Mac2HostAddr(base))) {
+		fprintf(stderr, "NewWorld: cannot unmap the second kernel page: error %lu\n", (unsigned long)GetLastError());
+		return false;
+	}
+	if (!map_fixed(base, size, "the InfoRecord page"))
+		return false;
+	memset(Mac2HostAddr(base), 0, size);
+	return true;
 #else
 	const uint32 base = PK_IRP & -SHMLBA;
 	const uint32 size = (KERNEL_AREA_SIZE + SHMLBA - 1) & -SHMLBA;

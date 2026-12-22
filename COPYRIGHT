@@ -122,6 +122,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   BasiliskII/src/include/audio_defs.h
   BasiliskII/src/timer.cpp
   README.md  (replaced; upstream's is README.upstream.md)
+  SheepRazor/src/CrossPlatform/sigsegv.cpp
   SheepRazor/src/MacOSX/Info.plist.in
   SheepRazor/src/MacOSX/SheepShaver.entitlements
   SheepRazor/src/MacOSX/SheepShaver.icns  (new art)
