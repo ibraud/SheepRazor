@@ -37,8 +37,6 @@
 
 #include "sysdeps.h"
 #include "cpu_emulation.h"
-#include "main.h"
-#include "macos_util.h"
 #include "thunks.h"
 #include "video.h"
 #include "prefs.h"
@@ -52,9 +50,6 @@
 #include <map>
 #include <string>
 #include <vector>
-
-#define DEBUG 0
-#include "debug.h"
 
 namespace {
 
@@ -277,7 +272,33 @@ struct Context {
 
 	// Counts for the log
 	uint32 frames, triangles;
+
+	Context();
+	~Context() { delete renderer; }
 };
+
+// A new context's state, as RAVE has it before anything is set
+Context::Context()
+	: renderer(NULL), texture(NULL), gl_src(rave_gpu::BF_ONE), gl_dst(rave_gpu::BF_ZERO), mask_off(0),
+	  submitted_textured(false), frames(0), triangles(0)
+{
+	memset(ints, 0, sizeof(ints));
+	for (int i = 0; i < T_COUNT; i++)
+		floats[i] = 0.0f;
+	ints[T_ZFunction] = rave_gpu::CMP_LT;
+	ints[T_ZBufferMask] = 1;
+	floats[T_ColorBG_a] = 1.0f;
+	floats[T_Width] = 1.0f;
+	floats[T_ZMinOffset] = 1.0f / 65536.0f;
+	floats[T_ZMinScale] = 1.0f + 1.0f / 65536.0f;
+	// Tags that read back as what they do before they are set
+	other_ints[T_GL_BlendSrc] = 1;		// GL_ONE
+	other_ints[T_GL_BlendDst] = 0;		// GL_ZERO
+	other_ints[T_ATI_ZWrite] = 1;
+	other_ints[T_ATI_WriteRed] = other_ints[T_ATI_WriteGreen] = other_ints[T_ATI_WriteBlue] = 1;
+	memset(notice_proc, 0, sizeof(notice_proc));
+	memset(notice_refcon, 0, sizeof(notice_refcon));
+}
 
 std::map<uint32, Context *> contexts;		// By drawPrivate value
 
@@ -376,30 +397,47 @@ void clear_color(Context *c)
 	c->renderer->ClearColor(&c->floats[T_ColorBG_a]);	// a r g b are consecutive tags
 }
 
+// --- Where a picture goes ---
+
+// Pixels of the guest's that a context's picture is written into
+struct Frame {
+	uint32 base;
+	int row_bytes, w, h;
+	bool is_16;						// 16 bits a pixel, else 32
+};
+
+// The screen as it is now; false if its depth is not one we draw into.
+// This is all the engine reads of the video driver's state.
+bool screen_frame(Frame &f)
+{
+	const VideoInfo &vi = VModes[cur_mode];
+	if (vi.viAppleMode != APPLE_32_BIT && vi.viAppleMode != APPLE_16_BIT)
+		return false;
+	f.base = screen_base; f.row_bytes = vi.viRowBytes; f.w = vi.viXsize; f.h = vi.viYsize;
+	f.is_16 = vi.viAppleMode == APPLE_16_BIT;
+	return true;
+}
+
+bool context_frame(const Context *c, Frame &f)
+{
+	if (c->to_screen)
+		return screen_frame(f);
+	f.base = c->mem_base; f.row_bytes = c->mem_row_bytes; f.w = c->mem_w; f.h = c->mem_h;
+	const rave::PixelFormat *format = rave::pixel_format(c->mem_pixel_type);
+	f.is_16 = format && format->target_bytes == 2;
+	return true;
+}
+
 // Put the picture where the guest wants it
 void present(Context *c)
 {
-	if (!c->renderer->Finish())
+	Frame f;
+	if (!c->renderer->Finish() || !context_frame(c, f))
 		return;
-
-	uint32 base;
-	int row_bytes, tw, th;
-	bool is_16;
-	if (c->to_screen) {
-		const VideoInfo &vi = VModes[cur_mode];
-		if (vi.viAppleMode != APPLE_32_BIT && vi.viAppleMode != APPLE_16_BIT)
-			return;
-		base = screen_base; row_bytes = vi.viRowBytes; tw = vi.viXsize; th = vi.viYsize;
-		is_16 = vi.viAppleMode == APPLE_16_BIT;
-	} else {
-		base = c->mem_base; row_bytes = c->mem_row_bytes; tw = c->mem_w; th = c->mem_h;
-		const rave::PixelFormat *format = rave::pixel_format(c->mem_pixel_type);
-		is_16 = format && format->target_bytes == 2;
-	}
 	const uint64 stats_write = VideoStatsNow();
 	VideoFrameWriteBegin();			// The redraw thread compares again at full rate
-	rave_present_rows(Mac2HostAddr, base, row_bytes, tw, th, c->left, c->top, c->w, c->h,
-		&c->color[0], c->clip.empty() ? nullptr : &c->clip[0], is_16);
+	rave_present_rows(Mac2HostAddr, f.base, f.row_bytes, f.w, f.h, c->left, c->top, c->w, c->h,
+		&c->color[0], c->clip.empty() ? nullptr : &c->clip[0], f.is_16);
 	VideoFrameWriteEnd(stats_write);
 }
 
@@ -554,8 +592,8 @@ uint32 engine_check_device(uint32 device)
 {
 	const uint32 type = ReadMacInt32(device);
 	if (type == 1) {			// A screen
-		const uint32 mode = VModes[cur_mode].viAppleMode;
-		const bool ok = mode == APPLE_32_BIT || mode == APPLE_16_BIT;
+		Frame f;
+		const bool ok = screen_frame(f);
 		rlog("check device: screen, depth %s", ok ? "usable" : "not usable");
 		return ok ? kNoErr : kDisplayModeUnsupported;
 	}
@@ -569,6 +607,28 @@ uint32 engine_check_device(uint32 device)
 	return kNotSupported;
 }
 
+// Where a new context draws, from the guest's device and rectangle; false
+// if the rectangle is none we can draw
+bool read_target(Context *c, uint32 device, uint32 rect)
+{
+	c->to_screen = ReadMacInt32(device) == 1;
+	c->left = (int32)ReadMacInt32(rect + 0);
+	const int right = (int32)ReadMacInt32(rect + 4);
+	c->top = (int32)ReadMacInt32(rect + 8);
+	const int bottom = (int32)ReadMacInt32(rect + 12);
+	c->w = right - c->left; c->h = bottom - c->top;
+	if (c->w <= 0 || c->h <= 0 || c->w > 8192 || c->h > 8192)
+		return false;
+	if (!c->to_screen) {
+		c->mem_row_bytes = (int32)ReadMacInt32(device + 4);
+		c->mem_pixel_type = ReadMacInt32(device + 8);
+		c->mem_w = (int32)ReadMacInt32(device + 12);
+		c->mem_h = (int32)ReadMacInt32(device + 16);
+		c->mem_base = ReadMacInt32(device + 20);
+	}
+	return true;
+}
+
 uint32 draw_private_new(uint32 toc, uint32 draw_context, uint32 device, uint32 rect, uint32 clip, uint32 flags)
 {
 	const uint32 err = engine_check_device(device);
@@ -578,22 +638,9 @@ uint32 draw_private_new(uint32 toc, uint32 draw_context, uint32 device, uint32 r
 	Context *c = new Context;
 	c->guest = draw_context;
 	c->flags = flags;
-	c->to_screen = ReadMacInt32(device) == 1;
-	c->left = (int32)ReadMacInt32(rect + 0);
-	const int right = (int32)ReadMacInt32(rect + 4);
-	c->top = (int32)ReadMacInt32(rect + 8);
-	const int bottom = (int32)ReadMacInt32(rect + 12);
-	c->w = right - c->left; c->h = bottom - c->top;
-	if (c->w <= 0 || c->h <= 0 || c->w > 8192 || c->h > 8192) {
+	if (!read_target(c, device, rect)) {
 		delete c;
 		return kParamErr;
-	}
-	if (!c->to_screen) {
-		c->mem_row_bytes = (int32)ReadMacInt32(device + 4);
-		c->mem_pixel_type = ReadMacInt32(device + 8);
-		c->mem_w = (int32)ReadMacInt32(device + 12);
-		c->mem_h = (int32)ReadMacInt32(device + 16);
-		c->mem_base = ReadMacInt32(device + 20);
 	}
 	if (clip)
 		region_to_clip(c, ReadMacInt32(clip + 4));
@@ -601,28 +648,6 @@ uint32 draw_private_new(uint32 toc, uint32 draw_context, uint32 device, uint32 r
 	c->color.assign(c->w * c->h, 0xff000000);
 	std::string drawn_by;
 	c->renderer = rave::NewRenderer(c->w, c->h, &c->color[0], c->clip.empty() ? NULL : &c->clip[0], &drawn_by);
-	memset(c->ints, 0, sizeof(c->ints));
-	for (int i = 0; i < T_COUNT; i++)
-		c->floats[i] = 0.0f;
-	c->ints[T_ZFunction] = rave_gpu::CMP_LT;
-	c->ints[T_ZBufferMask] = 1;
-	c->floats[T_ColorBG_a] = 1.0f;
-	c->floats[T_Width] = 1.0f;
-	c->floats[T_ZMinOffset] = 1.0f / 65536.0f;
-	c->floats[T_ZMinScale] = 1.0f + 1.0f / 65536.0f;
-	c->texture = NULL;
-	// Tags that read back as what they do before they are set
-	c->other_ints[T_GL_BlendSrc] = 1;		// GL_ONE
-	c->other_ints[T_GL_BlendDst] = 0;		// GL_ZERO
-	c->other_ints[T_ATI_ZWrite] = 1;
-	c->other_ints[T_ATI_WriteRed] = c->other_ints[T_ATI_WriteGreen] = c->other_ints[T_ATI_WriteBlue] = 1;
-	c->gl_src = rave_gpu::BF_ONE;
-	c->gl_dst = rave_gpu::BF_ZERO;
-	c->mask_off = 0;
-	c->submitted_textured = false;
-	memset(c->notice_proc, 0, sizeof(c->notice_proc));
-	memset(c->notice_refcon, 0, sizeof(c->notice_refcon));
-	c->frames = c->triangles = 0;
 
 	const uint32 handle = next_handle++;
 	contexts[handle] = c;
@@ -644,7 +669,6 @@ void draw_private_delete(uint32 handle)
 	if (i == contexts.end())
 		return;
 	rlog("context %#x deleted after %u frames", handle, i->second->frames);
-	delete i->second->renderer;
 	delete i->second;
 	contexts.erase(i);
 }
@@ -769,6 +793,9 @@ uint32 plugin_init(uint32 toc)
 }
 
 // --- Draw methods ---
+//
+// Each takes the context, the caller's r3 to r10 (a[0] is the draw context
+// again) and f1, and returns the new r3.
 
 void set_int(Context *c, uint32 tag, uint32 value)
 {
@@ -793,153 +820,220 @@ void set_int(Context *c, uint32 tag, uint32 value)
 
 uint32 ati_functions = 0;			// What T_ATI_Functions reads, made by RaveInit()
 
+uint32 dm_set_float(Context *c, const uint32 *a, double *f1)
+{
+	if (a[1] < T_COUNT) c->floats[a[1]] = (float)*f1; else c->other_floats[a[1]] = (float)*f1;
+	return 0;
+}
+
+uint32 dm_set_int(Context *c, const uint32 *a, double *)
+{
+	set_int(c, a[1], a[2]);
+	return 0;
+}
+
+uint32 dm_set_ptr(Context *c, const uint32 *a, double *)
+{
+	if (a[1] == T_Texture || a[1] == T_ATI_Texture)
+		c->texture = find_texture(a[2]);
+	else if (c->other_ptrs.find(a[1]) == c->other_ptrs.end())
+		rlog("context: pointer tag %u set to %#x", a[1], a[2]);
+	c->other_ptrs[a[1]] = a[2];
+	return 0;
+}
+
+uint32 dm_get_float(Context *c, const uint32 *a, double *f1)
+{
+	*f1 = a[1] < T_COUNT ? c->floats[a[1]] : c->other_floats[a[1]];
+	return 0;
+}
+
+uint32 dm_get_int(Context *c, const uint32 *a, double *)
+{
+	if (a[1] == T_ATI_Version)
+		return ATI_VERSION;
+	return a[1] < T_COUNT ? c->ints[a[1]] : c->other_ints[a[1]];
+}
+
+uint32 dm_get_ptr(Context *c, const uint32 *a, double *)
+{
+	if (a[1] == T_ATI_Functions)
+		return ati_functions;
+	if (c->other_ptrs.find(a[1]) == c->other_ptrs.end())
+		rlog("context: pointer tag %u read, never set", a[1]);
+	return c->other_ptrs[a[1]];
+}
+
+uint32 dm_draw_point(Context *c, const uint32 *a, double *)
+{
+	Vertex v; read_vertex(a[1], false, v);
+	draw_point(c, v, false);
+	return 0;
+}
+
+uint32 dm_draw_line(Context *c, const uint32 *a, double *)
+{
+	Vertex v0, v1; read_vertex(a[1], false, v0); read_vertex(a[2], false, v1);
+	draw_line(c, v0, v1, false);
+	return 0;
+}
+
+// The methods that come in two kinds, for Gouraud and for texture vertices
+
+template <bool textured>
+uint32 dm_draw_tri(Context *c, const uint32 *a, double *)
+{
+	Vertex v0, v1, v2;
+	read_vertex(a[1], textured, v0); read_vertex(a[2], textured, v1); read_vertex(a[3], textured, v2);
+	draw_triangle(c, v0, v1, v2, textured);
+	return 0;
+}
+
+template <bool textured>
+uint32 dm_draw_vertices(Context *c, const uint32 *a, double *)
+{
+	draw_vertices(c, a[1], a[2], a[3], textured);
+	return 0;
+}
+
+template <bool textured>
+uint32 dm_submit_vertices(Context *c, const uint32 *a, double *)
+{
+	c->submitted_textured = textured;
+	const uint32 n = a[1] > 0x100000 ? 0 : a[1];
+	c->submitted.resize(n);
+	for (uint32 i = 0; i < n; i++)
+		read_vertex(a[2] + i * (textured ? TEXTURE_SIZE : GOURAUD_SIZE), textured, c->submitted[i]);
+	return 0;
+}
+
+// Triangles of the submitted vertices, three indexes each. Gouraud
+// vertices have nothing to draw a texture with.
+template <bool as_textured>
+uint32 dm_draw_tri_mesh(Context *c, const uint32 *a, double *)
+{
+	const bool textured = as_textured && c->submitted_textured;
+	const uint32 n = c->submitted.size();
+	for (uint32 i = 0; i < a[1] && i < 0x100000; i++) {
+		const uint32 t = a[2] + 16 * i;
+		const uint32 i0 = ReadMacInt32(t + 4), i1 = ReadMacInt32(t + 8), i2 = ReadMacInt32(t + 12);
+		if (i0 < n && i1 < n && i2 < n)
+			draw_triangle(c, c->submitted[i0], c->submitted[i1], c->submitted[i2], textured);
+	}
+	return 0;
+}
+
+uint32 dm_draw_bitmap(Context *c, const uint32 *a, double *)
+{
+	const Texture *t = find_texture(a[2]);
+	if (!t)
+		return 0;
+	const int bx = (int)floorf(mac_float(a[1] + 0)), by = (int)floorf(mac_float(a[1] + 4));
+	c->renderer->Bitmap(*t, bx, by);
+	return 0;
+}
+
+uint32 dm_render_start(Context *c, const uint32 *a, double *)
+{
+	// a[2] is a context to start from; without one, start from the background
+	if (a[2] == 0) {
+		clear_color(c);
+		c->renderer->ClearDepth();
+	}
+	c->triangles = 0;
+	return 0;
+}
+
+uint32 dm_render_end(Context *c, const uint32 *, double *)
+{
+	if (!c->ints[T_DontSwap])
+		present(c);
+	c->frames++;
+	if (c->frames <= 3 || c->frames % 300 == 0)
+		rlog("frame %u: %u triangles", c->frames, c->triangles);
+	if (c->notice_proc[0])
+		call_macos2(c->notice_proc[0], c->guest, c->notice_refcon[0]);
+	return kNoErr;
+}
+
+uint32 dm_swap_buffers(Context *c, const uint32 *, double *)
+{
+	present(c);
+	return kNoErr;
+}
+
+uint32 dm_render_abort(Context *c, const uint32 *, double *)
+{
+	c->renderer->Discard();
+	return kNoErr;
+}
+
+// Flush, Sync, Busy and SubmitMultiTextureParams: nothing is ever pending
+uint32 dm_nothing(Context *, const uint32 *, double *)
+{
+	return kNoErr;
+}
+
+uint32 dm_set_notice_method(Context *c, const uint32 *a, double *)
+{
+	if (a[1] >= 8) return kParamErr;
+	c->notice_proc[a[1]] = a[2]; c->notice_refcon[a[1]] = a[3];
+	return kNoErr;
+}
+
+uint32 dm_get_notice_method(Context *c, const uint32 *a, double *)
+{
+	if (a[1] >= 8) return kParamErr;
+	if (a[2]) WriteMacInt32(a[2], c->notice_proc[a[1]]);
+	if (a[3]) WriteMacInt32(a[3], c->notice_refcon[a[1]]);
+	return kNoErr;
+}
+
+uint32 dm_clear_draw_buffer(Context *c, const uint32 *, double *)
+{
+	clear_color(c);
+	return kNoErr;
+}
+
+uint32 dm_clear_z_buffer(Context *c, const uint32 *, double *)
+{
+	c->renderer->ClearDepth();
+	return kNoErr;
+}
+
+// The draw methods in RAVE's order (D_xxx), each with its name for the
+// log. One without a routine is not provided.
+struct DrawMethod {
+	const char *name;
+	uint32 (*call)(Context *c, const uint32 *a, double *f1);
+};
+const DrawMethod draw_methods[D_COUNT] = {
+	{ "SetFloat", dm_set_float }, { "SetInt", dm_set_int }, { "SetPtr", dm_set_ptr },
+	{ "GetFloat", dm_get_float }, { "GetInt", dm_get_int }, { "GetPtr", dm_get_ptr },
+	{ "DrawPoint", dm_draw_point }, { "DrawLine", dm_draw_line },
+	{ "DrawTriGouraud", dm_draw_tri<false> }, { "DrawTriTexture", dm_draw_tri<true> },
+	{ "DrawVGouraud", dm_draw_vertices<false> }, { "DrawVTexture", dm_draw_vertices<true> },
+	{ "DrawBitmap", dm_draw_bitmap },
+	{ "RenderStart", dm_render_start }, { "RenderEnd", dm_render_end }, { "RenderAbort", dm_render_abort },
+	{ "Flush", dm_nothing }, { "Sync", dm_nothing },
+	{ "SubmitVerticesGouraud", dm_submit_vertices<false> }, { "SubmitVerticesTexture", dm_submit_vertices<true> },
+	{ "DrawTriMeshGouraud", dm_draw_tri_mesh<false> }, { "DrawTriMeshTexture", dm_draw_tri_mesh<true> },
+	{ "SetNoticeMethod", dm_set_notice_method }, { "GetNoticeMethod", dm_get_notice_method },
+	{ "SubmitMultiTextureParams", dm_nothing },
+	{ "AccessDrawBuffer", NULL }, { "AccessDrawBufferEnd", NULL }, { "AccessZBuffer", NULL }, { "AccessZBufferEnd", NULL },
+	{ "ClearDrawBuffer", dm_clear_draw_buffer }, { "ClearZBuffer", dm_clear_z_buffer },
+	{ "TextureFromContext", NULL }, { "BitmapFromContext", NULL },
+	{ "Busy", dm_nothing }, { "SwapBuffers", dm_swap_buffers }
+};
+uint32 draw_calls[D_COUNT];
+
 uint32 draw_method(uint32 method, const uint32 *a, double *f1)
 {
 	Context *c = find_context(a[0]);
 	if (!c)
 		return kParamErr;
-
-	switch (method) {
-	case D_SetFloat:
-		if (a[1] < T_COUNT) c->floats[a[1]] = (float)*f1; else c->other_floats[a[1]] = (float)*f1;
-		return 0;
-	case D_SetInt:
-		set_int(c, a[1], a[2]);
-		return 0;
-	case D_SetPtr:
-		if (a[1] == T_Texture || a[1] == T_ATI_Texture)
-			c->texture = find_texture(a[2]);
-		else if (c->other_ptrs.find(a[1]) == c->other_ptrs.end())
-			rlog("context: pointer tag %u set to %#x", a[1], a[2]);
-		c->other_ptrs[a[1]] = a[2];
-		return 0;
-	case D_GetFloat:
-		*f1 = a[1] < T_COUNT ? c->floats[a[1]] : c->other_floats[a[1]];
-		return 0;
-	case D_GetInt:
-		if (a[1] == T_ATI_Version)
-			return ATI_VERSION;
-		return a[1] < T_COUNT ? c->ints[a[1]] : c->other_ints[a[1]];
-	case D_GetPtr:
-		if (a[1] == T_ATI_Functions)
-			return ati_functions;
-		if (c->other_ptrs.find(a[1]) == c->other_ptrs.end())
-			rlog("context: pointer tag %u read, never set", a[1]);
-		return c->other_ptrs[a[1]];
-
-	case D_DrawPoint: {
-		Vertex v; read_vertex(a[1], false, v);
-		draw_point(c, v, false);
-		return 0;
-	}
-	case D_DrawLine: {
-		Vertex v0, v1; read_vertex(a[1], false, v0); read_vertex(a[2], false, v1);
-		draw_line(c, v0, v1, false);
-		return 0;
-	}
-	case D_DrawTriGouraud: case D_DrawTriTexture: {
-		const bool textured = method == D_DrawTriTexture;
-		Vertex v0, v1, v2;
-		read_vertex(a[1], textured, v0); read_vertex(a[2], textured, v1); read_vertex(a[3], textured, v2);
-		draw_triangle(c, v0, v1, v2, textured);
-		return 0;
-	}
-	case D_DrawVGouraud: case D_DrawVTexture:
-		draw_vertices(c, a[1], a[2], a[3], method == D_DrawVTexture);
-		return 0;
-
-	case D_SubmitVerticesGouraud: case D_SubmitVerticesTexture: {
-		c->submitted_textured = method == D_SubmitVerticesTexture;
-		const uint32 n = a[1] > 0x100000 ? 0 : a[1];
-		c->submitted.resize(n);
-		for (uint32 i = 0; i < n; i++)
-			read_vertex(a[2] + i * (c->submitted_textured ? TEXTURE_SIZE : GOURAUD_SIZE), c->submitted_textured, c->submitted[i]);
-		return 0;
-	}
-	case D_DrawTriMeshGouraud: case D_DrawTriMeshTexture: {
-		const bool textured = method == D_DrawTriMeshTexture && c->submitted_textured;
-		const uint32 n = c->submitted.size();
-		for (uint32 i = 0; i < a[1] && i < 0x100000; i++) {
-			const uint32 t = a[2] + 16 * i;
-			const uint32 i0 = ReadMacInt32(t + 4), i1 = ReadMacInt32(t + 8), i2 = ReadMacInt32(t + 12);
-			if (i0 < n && i1 < n && i2 < n)
-				draw_triangle(c, c->submitted[i0], c->submitted[i1], c->submitted[i2], textured);
-		}
-		return 0;
-	}
-
-	case D_DrawBitmap: {
-		const Texture *t = find_texture(a[2]);
-		if (!t)
-			return 0;
-		const int bx = (int)floorf(mac_float(a[1] + 0)), by = (int)floorf(mac_float(a[1] + 4));
-		c->renderer->Bitmap(*t, bx, by);
-		return 0;
-	}
-
-	case D_RenderStart:
-		// a[2] is a context to start from; without one, start from the background
-		if (a[2] == 0) {
-			clear_color(c);
-			c->renderer->ClearDepth();
-		}
-		c->triangles = 0;
-		return 0;
-	case D_RenderEnd: {
-		if (!c->ints[T_DontSwap])
-			present(c);
-		c->frames++;
-		if (c->frames <= 3 || c->frames % 300 == 0)
-			rlog("frame %u: %u triangles", c->frames, c->triangles);
-		if (c->notice_proc[0])
-			call_macos2(c->notice_proc[0], c->guest, c->notice_refcon[0]);
-		return kNoErr;
-	}
-	case D_SwapBuffers:
-		present(c);
-		return kNoErr;
-	case D_RenderAbort:
-		c->renderer->Discard();
-		return kNoErr;
-	case D_Flush: case D_Sync:
-		return kNoErr;
-	case D_Busy:
-		return 0;
-
-	case D_SetNoticeMethod:
-		if (a[1] >= 8) return kParamErr;
-		c->notice_proc[a[1]] = a[2]; c->notice_refcon[a[1]] = a[3];
-		return kNoErr;
-	case D_GetNoticeMethod:
-		if (a[1] >= 8) return kParamErr;
-		if (a[2]) WriteMacInt32(a[2], c->notice_proc[a[1]]);
-		if (a[3]) WriteMacInt32(a[3], c->notice_refcon[a[1]]);
-		return kNoErr;
-
-	case D_ClearDrawBuffer:
-		clear_color(c);
-		return kNoErr;
-	case D_ClearZBuffer:
-		c->renderer->ClearDepth();
-		return kNoErr;
-
-	case D_SubmitMultiTextureParams:
-		return 0;
-	default:
-		return kNotSupported;
-	}
+	return draw_methods[method].call ? draw_methods[method].call(c, a, f1) : (uint32)kNotSupported;
 }
-
-const char *const draw_names[D_COUNT] = {
-	"SetFloat", "SetInt", "SetPtr", "GetFloat", "GetInt", "GetPtr",
-	"DrawPoint", "DrawLine", "DrawTriGouraud", "DrawTriTexture", "DrawVGouraud", "DrawVTexture", "DrawBitmap",
-	"RenderStart", "RenderEnd", "RenderAbort", "Flush", "Sync",
-	"SubmitVerticesGouraud", "SubmitVerticesTexture", "DrawTriMeshGouraud", "DrawTriMeshTexture",
-	"SetNoticeMethod", "GetNoticeMethod", "SubmitMultiTextureParams",
-	"AccessDrawBuffer", "AccessDrawBufferEnd", "AccessZBuffer", "AccessZBufferEnd",
-	"ClearDrawBuffer", "ClearZBuffer", "TextureFromContext", "BitmapFromContext", "Busy", "SwapBuffers"
-};
-uint32 draw_calls[D_COUNT];
 
 // A function of ATI's table (T_ATI_Functions). The first two take a draw
 // context and a rectangle, as QAClearDrawBuffer and QAClearZBuffer do; the
@@ -1014,7 +1108,7 @@ uint32 RaveDispatch(uint32 method, uint32 toc, const uint32 *a, double *f1)
 	if (method >= M_DRAW && method < M_DRAW + D_COUNT) {
 		const uint32 d = method - M_DRAW;
 		if (draw_calls[d]++ == 0)
-			rlog("first call of %s (%#x, %#x, %#x, %#x)", draw_names[d], a[0], a[1], a[2], a[3]);
+			rlog("first call of %s (%#x, %#x, %#x, %#x)", draw_methods[d].name, a[0], a[1], a[2], a[3]);
 		return draw_method(d, a, f1);
 	}
 	if (method >= M_ATI && method < M_ATI + ATI_FUNCTION_COUNT)

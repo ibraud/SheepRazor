@@ -29,7 +29,6 @@
 
 #include "sysdeps.h"
 #include "cpu_emulation.h"
-#include "macos_util.h"
 #include "prefs.h"
 #include "thunks.h"
 #include "video.h"
