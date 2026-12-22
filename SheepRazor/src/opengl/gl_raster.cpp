@@ -174,12 +174,73 @@ static void draw_pixels(Context *c, const Arg *a)
 	rave_gpu::TextureDelete(tex);
 }
 
+// Whether an alpha passes the alpha test of a state (in the engine's numbering)
+static bool alpha_passes(const rave_gpu::State &s, float alpha)
+{
+	switch (s.alpha_func) {
+	case 1: return alpha < s.alpha_ref;
+	case 2: return alpha == s.alpha_ref;
+	case 3: return alpha <= s.alpha_ref;
+	case 4: return alpha > s.alpha_ref;
+	case 5: return alpha != s.alpha_ref;
+	case 6: return alpha >= s.alpha_ref;
+	case 8: return false;
+	}
+	return true;
+}
+
+// Draws glBitmap's bits at the raster position. Each fragment is the raster
+// colour with the raster alpha, so the guest's blending applies as it does
+// to any fragment. Where a bit is clear the shader discards it, and the
+// guest's alpha test is decided once here, as the raster alpha is the same
+// for every fragment. False if the pixel storage makes the call an error.
+static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint32 bitmap)
+{
+	if (c->ca.unpack_row_length < 0 || c->ca.unpack_skip_rows < 0 || c->ca.unpack_skip_pixels < 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return false;
+	}
+	const int row_length = c->ca.unpack_row_length > 0 ? c->ca.unpack_row_length : w;
+	const uint32 align = c->ca.unpack_alignment;
+	const uint32 row_bytes = ((row_length + 7) / 8 + align - 1) / align * align;
+	const int skip = c->ca.unpack_skip_pixels;
+	const uint32 start = bitmap + c->ca.unpack_skip_rows * row_bytes;
+	if (!readable(start, (h - 1) * row_bytes + (skip + w + 7) / 8))
+		return true;
+	rave_gpu::State s;
+	Env env;
+	const float ra = c->a.raster_color[3];
+	if (!make_state(c, s, env) || !alpha_passes(s, ra))
+		return true;
+
+	std::vector<uint8> cov(w * h);
+	gl_pixels::bitmap_unpack(Mac2HostAddr(start), w, h, row_bytes, skip, c->ca.unpack_lsb, &cov[0]);
+	std::vector<uint32> image(w * h);
+	for (int i = 0; i < w * h; i++)
+		image[i] = cov[i] ? 0xffffffffu : 0x00ffffffu;
+	void *tex = rave_gpu::TextureNew(w, h, &image[0]);
+	if (!tex)
+		return true;
+	// Where a bit is clear the alpha is zero, and the shader discards it
+	set_scissor(c, s, false);
+	s.texture = tex;
+	s.tex_op = 1;				// Modulated: white texels times the raster colour
+	s.filter = false;
+	s.sample = 0;
+	s.max_level = 0;
+	s.alpha_func = 4;			// Discard where the alpha is not above zero
+	s.alpha_ref = 0;
+	const float x0 = floorf(c->a.raster_pos[0] - xorig + 0.5f);
+	const float y0 = floorf(c->a.raster_pos[1] - yorig + 0.5f);
+	const float col[4] = {1, 1, 1, ra}, *kd = c->a.raster_color;
+	draw_texture_rect(c, s, x0, y0, x0 + w, y0 + h, c->a.raster_pos[2], col, kd);
+	rave_gpu::TextureDelete(tex);
+	return true;
+}
+
 // glBitmap: the bits become a texture of white pixels that are opaque where
-// a bit is set. Each fragment is the raster colour with the raster alpha,
-// so the guest's blending applies as it does to any fragment. Where a bit
-// is clear the shader discards it, and the guest's alpha test is decided
-// once here, as the raster alpha is the same for every fragment. The raster
-// position then moves by (xmove, ymove), whether or not it is valid.
+// a bit is set (see bitmap_draw). The raster position then moves by (xmove,
+// ymove), whether or not it is valid.
 static void draw_bitmap(Context *c, const Arg *a)
 {
 	const int w = (int32)a[0].u, h = (int32)a[1].u;
@@ -189,62 +250,15 @@ static void draw_bitmap(Context *c, const Arg *a)
 		set_error(c, GL_INVALID_VALUE);
 		return;
 	}
-	if (c->target && c->list_mode != GL_COMPILE && c->a.raster_valid && w > 0 && h > 0 && bitmap != 0) {
-		if (c->ca.unpack_row_length < 0 || c->ca.unpack_skip_rows < 0 || c->ca.unpack_skip_pixels < 0) {
-			set_error(c, GL_INVALID_VALUE);
-			return;
-		}
-		const int row_length = c->ca.unpack_row_length > 0 ? c->ca.unpack_row_length : w;
-		const uint32 align = c->ca.unpack_alignment;
-		const uint32 row_bytes = ((row_length + 7) / 8 + align - 1) / align * align;
-		const int skip = c->ca.unpack_skip_pixels;
-		const uint32 start = bitmap + c->ca.unpack_skip_rows * row_bytes;
-		if (readable(start, (h - 1) * row_bytes + (skip + w + 7) / 8)) {
-			rave_gpu::State s;
-			Env env;
-			if (make_state(c, s, env)) {
-				// The guest's alpha test, on the raster alpha, decides the whole bitmap
-				const float ra = c->a.raster_color[3];
-				bool pass = true;
-				switch (s.alpha_func) {
-				case 1: pass = ra < s.alpha_ref; break;
-				case 2: pass = ra == s.alpha_ref; break;
-				case 3: pass = ra <= s.alpha_ref; break;
-				case 4: pass = ra > s.alpha_ref; break;
-				case 5: pass = ra != s.alpha_ref; break;
-				case 6: pass = ra >= s.alpha_ref; break;
-				case 8: pass = false; break;
-				}
-				if (pass) {
-					std::vector<uint8> cov(w * h);
-					gl_pixels::bitmap_unpack(Mac2HostAddr(start), w, h, row_bytes, skip, c->ca.unpack_lsb, &cov[0]);
-					std::vector<uint32> image(w * h);
-					for (int i = 0; i < w * h; i++)
-						image[i] = cov[i] ? 0xffffffffu : 0x00ffffffu;
-					void *tex = rave_gpu::TextureNew(w, h, &image[0]);
-					if (tex) {
-						// Where a bit is clear the alpha is zero, and the shader discards it
-						set_scissor(c, s, false);
-						s.texture = tex;
-						s.tex_op = 1;				// Modulated: white texels times the raster colour
-						s.filter = false;
-						s.sample = 0;
-						s.max_level = 0;
-						s.alpha_func = 4;			// Discard where the alpha is not above zero
-						s.alpha_ref = 0;
-						const float x0 = floorf(c->a.raster_pos[0] - xorig + 0.5f);
-						const float y0 = floorf(c->a.raster_pos[1] - yorig + 0.5f);
-						const float col[4] = {1, 1, 1, ra}, *kd = c->a.raster_color;
-						draw_texture_rect(c, s, x0, y0, x0 + w, y0 + h, c->a.raster_pos[2], col, kd);
-						rave_gpu::TextureDelete(tex);
-					}
-				}
-			}
-		}
-	}
+	if (c->target && c->list_mode != GL_COMPILE && c->a.raster_valid && w > 0 && h > 0 && bitmap != 0
+		&& !bitmap_draw(c, w, h, xorig, yorig, bitmap))
+		return;
 	c->a.raster_pos[0] += xmove;
 	c->a.raster_pos[1] += ymove;
 }
+
+
+// --- Calls ---
 
 static uint32 on_PixelStore(Context *c, int f, const Arg *a)
 {

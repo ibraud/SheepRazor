@@ -132,67 +132,56 @@ int units_available()
 	return n < MAX_UNITS ? n : MAX_UNITS;
 }
 
-// The state to draw with now. False if nothing would be drawn.
-bool make_state(Context *c, rave_gpu::State &s, Env &env)
+// The colour channels not written, as State::color_mask_off has them. Alpha
+// is written only where the format has it.
+static uint8 color_mask_off(const Context *c)
 {
 	const Attribs &a = c->a;
-	if (a.alpha_test && a.alpha_func == GL_NEVER)
-		return false;
-	s.z_func = a.depth_test && c->format.depth ? compare_func(a.depth_func) : 0;
-	s.z_write = a.depth_mask;
-	s.stencil_test = a.stencil_test && c->stencil_ok;
-	if (s.stencil_test) {
-		s.stencil_func = (uint8)compare_func(a.stencil_func);
-		s.stencil_mask = (uint8)a.stencil_value_mask;
-		s.stencil_ref = (uint8)a.stencil_ref;	// Not masked: REPLACE stores it whole, and the compare masks it
-		s.stencil_write = (uint8)a.stencil_writemask;
-		s.stencil_fail = (uint8)stencil_op(a.stencil_fail);
-		s.stencil_zfail = (uint8)stencil_op(a.stencil_zfail);
-		s.stencil_zpass = (uint8)stencil_op(a.stencil_zpass);
-	}
-	if (a.blend) {
-		s.src_factor = blend_factor(a.blend_src);
-		s.dst_factor = blend_factor(a.blend_dst);
-	} else {
-		s.src_factor = rave_gpu::BF_ONE;
-		s.dst_factor = rave_gpu::BF_ZERO;
-	}
-	s.color_mask_off = (a.color_mask[0] ? 0 : 1) | (a.color_mask[1] ? 0 : 2) | (a.color_mask[2] ? 0 : 4)
+	return (a.color_mask[0] ? 0 : 1) | (a.color_mask[1] ? 0 : 2) | (a.color_mask[2] ? 0 : 4)
 		| (a.color_mask[3] && c->format.alpha ? 0 : 8);
-	if (a.alpha_test && a.alpha_func != GL_ALWAYS) {
-		s.alpha_func = compare_func(a.alpha_func);
-		s.alpha_ref = clamp01(a.alpha_ref);
-	}
-	set_scissor(c, s, true);
+}
 
-	env.textured = env.kd_color = env.ks_color = env.alpha_one = false;
-	env.fog = a.fog;
-	for (int i = 0; i < 3; i++)
-		env.fog_rgb[i] = clamp01(a.fog_color[i]);
+static void stencil_state(const Attribs &a, rave_gpu::State &s)
+{
+	s.stencil_func = (uint8)compare_func(a.stencil_func);
+	s.stencil_mask = (uint8)a.stencil_value_mask;
+	s.stencil_ref = (uint8)a.stencil_ref;	// Not masked: REPLACE stores it whole, and the compare masks it
+	s.stencil_write = (uint8)a.stencil_writemask;
+	s.stencil_fail = (uint8)stencil_op(a.stencil_fail);
+	s.stencil_zfail = (uint8)stencil_op(a.stencil_zfail);
+	s.stencil_zpass = (uint8)stencil_op(a.stencil_zpass);
+}
 
-	// Unit 1 is applied to what unit 0 made (or to the colour, if unit 0
-	// draws nothing), in the shader: see rave.frag.hlsl
-	if (a.tu[1].texture_2d && units_available() < 2)
+// Unit 1 is applied to what unit 0 made (or to the colour, if unit 0
+// draws nothing), in the shader: see rave.frag.hlsl
+static void unit1_state(Context *c, rave_gpu::State &s)
+{
+	const TexUnit &unit = c->a.tu[1];
+	if (unit.texture_2d && units_available() < 2) {
 		Missing("texture unit 1 (this build's Direct3D shaders have one sampler)");
-	else if (const Texture *t1 = unit_texture(c, 1)) {
-		s.texture1 = t1->gpu;
-		sampling(t1, s.sample1, s.filter1, s.max_level1);
-		switch (a.tu[1].env_mode) {
-		case GL_REPLACE: s.env1 = 2; break;
-		case GL_DECAL: s.env1 = 4; break;
-		case GL_ADD: s.env1 = 3; break;
-		case GL_BLEND:
-			Missing("GL_BLEND texture environment on unit 1 (drawn as GL_MODULATE)");
-			// Fall through
-		default:
-			s.env1 = 1;
-			break;
-		}
+		return;
 	}
+	const Texture *t1 = unit_texture(c, 1);
+	if (!t1)
+		return;
+	s.texture1 = t1->gpu;
+	sampling(t1, s.sample1, s.filter1, s.max_level1);
+	switch (unit.env_mode) {
+	case GL_REPLACE: s.env1 = 2; break;
+	case GL_DECAL: s.env1 = 4; break;
+	case GL_ADD: s.env1 = 3; break;
+	case GL_BLEND:
+		Missing("GL_BLEND texture environment on unit 1 (drawn as GL_MODULATE)");
+		// Fall through
+	default:
+		s.env1 = 1;
+		break;
+	}
+}
 
-	const Texture *t = unit_texture(c, 0);
-	if (!t)
-		return true;
+// Unit 0's texture t, and what its environment does with the vertex colour
+static void unit0_state(const Attribs &a, const Texture *t, rave_gpu::State &s, Env &env)
+{
 	s.texture = t->gpu;
 	sampling(t, s.sample, s.filter, s.max_level);
 
@@ -222,8 +211,39 @@ bool make_state(Context *c, rave_gpu::State &s, Env &env)
 	// what emit() gives, which holds the fog factor and the fog colour
 	if (a.fog)
 		s.tex_op |= 3;
+}
+
+// The state to draw with now. False if nothing would be drawn.
+bool make_state(Context *c, rave_gpu::State &s, Env &env)
+{
+	const Attribs &a = c->a;
+	if (a.alpha_test && a.alpha_func == GL_NEVER)
+		return false;
+	s.z_func = a.depth_test && c->format.depth ? compare_func(a.depth_func) : 0;
+	s.z_write = a.depth_mask;
+	s.stencil_test = a.stencil_test && c->stencil_ok;
+	if (s.stencil_test)
+		stencil_state(a, s);
+	s.src_factor = a.blend ? blend_factor(a.blend_src) : rave_gpu::BF_ONE;
+	s.dst_factor = a.blend ? blend_factor(a.blend_dst) : rave_gpu::BF_ZERO;
+	s.color_mask_off = color_mask_off(c);
+	if (a.alpha_test && a.alpha_func != GL_ALWAYS) {
+		s.alpha_func = compare_func(a.alpha_func);
+		s.alpha_ref = clamp01(a.alpha_ref);
+	}
+	set_scissor(c, s, true);
+
+	env.textured = env.kd_color = env.ks_color = env.alpha_one = false;
+	env.fog = a.fog;
+	for (int i = 0; i < 3; i++)
+		env.fog_rgb[i] = clamp01(a.fog_color[i]);
+
+	unit1_state(c, s);
+	if (const Texture *t = unit_texture(c, 0))
+		unit0_state(a, t, s, env);
 	return true;
 }
+
 
 // --- Primitives ---
 
@@ -244,47 +264,22 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 		rave_gpu::Draw(c->target, s, &c->as.out[0], (int)c->as.out.size());
 }
 
-static void clear(Context *c, uint32 mask)
+// Clears part of the target, or some of its channels: a rectangle over the
+// scissor box of s that writes what is to be cleared
+static void clear_rect(Context *c, rave_gpu::State &s, bool color, bool depth, bool stencil, const float *argb)
 {
-	if (mask & GL_ACCUM_BUFFER_BIT)
-		Missing("the accumulation buffer");
-	if (!c->target || c->list_mode == GL_COMPILE)
-		return;
 	const Attribs &a = c->a;
-	const bool any_color = a.color_mask[0] || a.color_mask[1] || a.color_mask[2] || (a.color_mask[3] && c->format.alpha);
-	const bool color = (mask & GL_COLOR_BUFFER_BIT) && any_color;
-	const bool depth = (mask & GL_DEPTH_BUFFER_BIT) && c->format.depth && a.depth_mask;
-	// The stencil clears to its clear value under the write mask
-	const uint8 stencil_wmask = (uint8)a.stencil_writemask;
-	const uint8 stencil_value = (uint8)a.clear_stencil;
-	const bool stencil = (mask & GL_STENCIL_BUFFER_BIT) && c->stencil_ok && stencil_wmask != 0;
-	if (!color && !depth && !stencil)
-		return;
-
-	rave_gpu::State s;
-	set_scissor(c, s, false);
-	const bool whole = s.sx <= 0 && s.sy <= 0 && s.sx + s.sw >= c->w && s.sy + s.sh >= c->h;
-	const bool all_color = a.color_mask[0] && a.color_mask[1] && a.color_mask[2];
-	float argb[4] = {c->format.alpha ? clamp01(a.clear_color[3]) : 1, clamp01(a.clear_color[0]),
-		clamp01(a.clear_color[1]), clamp01(a.clear_color[2])};
-	if (whole && (!color || all_color) && (!depth || a.clear_depth >= 1) && (!stencil || stencil_wmask == 0xff)) {
-		rave_gpu::Clear(c->target, color, depth, argb, stencil, stencil_value);
-		return;
-	}
-
-	// Part of the target, or not all of it: a rectangle that writes what is cleared
 	s.z_func = depth ? 7 : 0;
 	s.z_write = depth;
 	s.src_factor = rave_gpu::BF_ONE;
 	s.dst_factor = rave_gpu::BF_ZERO;
-	s.color_mask_off = color ? (a.color_mask[0] ? 0 : 1) | (a.color_mask[1] ? 0 : 2) | (a.color_mask[2] ? 0 : 4)
-		| (a.color_mask[3] && c->format.alpha ? 0 : 8) : 0xf;
+	s.color_mask_off = color ? color_mask_off(c) : 0xf;
 	if (stencil) {
 		// Always passes, and replaces the stencil value where the write mask allows
 		s.stencil_test = true;
 		s.stencil_func = 7;
-		s.stencil_ref = stencil_value;
-		s.stencil_write = stencil_wmask;
+		s.stencil_ref = (uint8)a.clear_stencil;
+		s.stencil_write = (uint8)a.stencil_writemask;
 		s.stencil_fail = s.stencil_zfail = s.stencil_zpass = rave_gpu::SO_REPLACE;
 	}
 	const float z = (float)(a.clear_depth < 0 ? 0 : a.clear_depth > 1 ? 1 : a.clear_depth);
@@ -299,6 +294,34 @@ static void clear(Context *c, uint32 mask)
 	}
 	const rave_gpu::Vertex tri[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
 	rave_gpu::Draw(c->target, s, tri, 6);
+}
+
+static void clear(Context *c, uint32 mask)
+{
+	if (mask & GL_ACCUM_BUFFER_BIT)
+		Missing("the accumulation buffer");
+	if (!c->target || c->list_mode == GL_COMPILE)
+		return;
+	const Attribs &a = c->a;
+	const bool any_color = a.color_mask[0] || a.color_mask[1] || a.color_mask[2] || (a.color_mask[3] && c->format.alpha);
+	const bool color = (mask & GL_COLOR_BUFFER_BIT) && any_color;
+	const bool depth = (mask & GL_DEPTH_BUFFER_BIT) && c->format.depth && a.depth_mask;
+	// The stencil clears to its clear value under the write mask
+	const uint8 stencil_wmask = (uint8)a.stencil_writemask;
+	const bool stencil = (mask & GL_STENCIL_BUFFER_BIT) && c->stencil_ok && stencil_wmask != 0;
+	if (!color && !depth && !stencil)
+		return;
+
+	rave_gpu::State s;
+	set_scissor(c, s, false);
+	const bool whole = s.sx <= 0 && s.sy <= 0 && s.sx + s.sw >= c->w && s.sy + s.sh >= c->h;
+	const bool all_color = a.color_mask[0] && a.color_mask[1] && a.color_mask[2];
+	const float argb[4] = {c->format.alpha ? clamp01(a.clear_color[3]) : 1, clamp01(a.clear_color[0]),
+		clamp01(a.clear_color[1]), clamp01(a.clear_color[2])};
+	if (whole && (!color || all_color) && (!depth || a.clear_depth >= 1) && (!stencil || stencil_wmask == 0xff))
+		rave_gpu::Clear(c->target, color, depth, argb, stencil, (uint8)a.clear_stencil);
+	else
+		clear_rect(c, s, color, depth, stencil, argb);
 }
 
 static uint32 on_Clear(Context *c, int, const Arg *a)
