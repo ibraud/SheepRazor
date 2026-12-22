@@ -76,6 +76,37 @@ int main()
 	nan.m[0] = NAN;
 	check("nor one with a NaN", !invert(nan, inv));
 
+	// What the transformation calls multiply by
+	const float o[4] = {0, 0, 0, 1}, x1[4] = {1, 0, 0, 1};
+	transform(translation(2, 3, 4), o, r);
+	check("translation moves the origin", r[0] == 2 && r[1] == 3 && r[2] == 4 && r[3] == 1);
+	transform(scaling(2, 3, 4), p, r);
+	check("scaling scales each axis", r[0] == 2 && r[1] == 3 && r[2] == 4);
+	Matrix rot;
+	check("rotation about z", rotation(90, 0, 0, 1, rot));
+	transform(rot, x1, r);
+	check("...a quarter turn takes x to y", fabsf(r[0]) < 1e-6f && fabsf(r[1] - 1) < 1e-6f && r[2] == 0);
+	check("rotation: the axis need not be a unit vector", rotation(90, 0, 0, 5, inv) && near(inv, rot, 1e-6f));
+	check("rotation about x takes y to z", rotation(90, 1, 0, 0, rot) && fabsf(rot.m[6] - 1) < 1e-6f && fabsf(rot.m[9] + 1) < 1e-6f);
+	check("rotation about no axis: none", !rotation(90, 0, 0, 0, rot));
+	check("a rotation's inverse is the turn back", rotation(30, 1, 2, 3, rot) && rotation(-30, 1, 2, 3, inv) && near(mul(rot, inv), IDENTITY, 1e-6f));
+
+	// glOrtho maps the box to the cube from -1 to 1; z is turned over
+	const Matrix orth = ortho(0, 640, 0, 480, -1, 1);
+	const float corner[4] = {640, 480, -1, 1};
+	transform(orth, corner, r);
+	check("ortho: the far top right corner", fabsf(r[0] - 1) < 1e-6f && fabsf(r[1] - 1) < 1e-6f && fabsf(r[2] - 1) < 1e-6f && r[3] == 1);
+	transform(orth, o, r);
+	check("ortho: the origin is the bottom left, half way in depth", r[0] == -1 && r[1] == -1 && fabsf(r[2]) < 1e-6f);
+
+	// glFrustum: the near plane's corner goes to (1, 1, -1) after the divide, the far plane to z 1
+	const Matrix fr = frustum(-1, 1, -1, 1, 1, 3);
+	const float nc[4] = {1, 1, -1, 1}, fc[4] = {0, 0, -3, 1};
+	transform(fr, nc, r);
+	check("frustum: the near corner", fabsf(r[0] / r[3] - 1) < 1e-6f && fabsf(r[1] / r[3] - 1) < 1e-6f && fabsf(r[2] / r[3] + 1) < 1e-6f && r[3] == 1);
+	transform(fr, fc, r);
+	check("frustum: the far plane", fabsf(r[2] / r[3] - 1) < 1e-6f && r[3] == 3);
+
 	check("clamp01 below", clamp01(-0.5f) == 0);
 	check("clamp01 above", clamp01(1.5f) == 1);
 	check("clamp01 inside", clamp01(0.25f) == 0.25f);

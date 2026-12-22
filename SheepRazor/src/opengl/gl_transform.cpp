@@ -86,33 +86,21 @@ static uint32 on_PopMatrix(Context *c, int, const Arg *)
 
 static uint32 on_Translate(Context *c, int, const Arg *a)
 {
-	Matrix m = IDENTITY;
-	m.m[12] = (float)a[0].d; m.m[13] = (float)a[1].d; m.m[14] = (float)a[2].d;
-	mult_matrix(c, m);
+	mult_matrix(c, translation((float)a[0].d, (float)a[1].d, (float)a[2].d));
 	return 0;
 }
 
 static uint32 on_Scale(Context *c, int, const Arg *a)
 {
-	Matrix m = IDENTITY;
-	m.m[0] = (float)a[0].d; m.m[5] = (float)a[1].d; m.m[10] = (float)a[2].d;
-	mult_matrix(c, m);
+	mult_matrix(c, scaling((float)a[0].d, (float)a[1].d, (float)a[2].d));
 	return 0;
 }
 
 static uint32 on_Rotate(Context *c, int, const Arg *a)
 {
-	double x = a[1].d, y = a[2].d, z = a[3].d;
-	const double len = sqrt(x * x + y * y + z * z);
-	if (len == 0)
-		return 0;
-	x /= len; y /= len; z /= len;
-	const double r = a[0].d * M_PI / 180, s = sin(r), co = cos(r), t = 1 - co;
-	Matrix m = IDENTITY;
-	m.m[0] = (float)(x * x * t + co);     m.m[4] = (float)(x * y * t - z * s); m.m[8] = (float)(x * z * t + y * s);
-	m.m[1] = (float)(y * x * t + z * s); m.m[5] = (float)(y * y * t + co);     m.m[9] = (float)(y * z * t - x * s);
-	m.m[2] = (float)(x * z * t - y * s); m.m[6] = (float)(y * z * t + x * s); m.m[10] = (float)(z * z * t + co);
-	mult_matrix(c, m);
+	Matrix m;
+	if (rotation(a[0].d, a[1].d, a[2].d, a[3].d, m))
+		mult_matrix(c, m);
 	return 0;
 }
 
@@ -123,25 +111,7 @@ static uint32 on_OrthoFrustum(Context *c, int f, const Arg *a)
 		set_error(c, GL_INVALID_VALUE);
 		return 0;
 	}
-	Matrix m = IDENTITY;
-	if (f == F_glOrtho) {
-		m.m[0] = (float)(2 / (r - l));
-		m.m[5] = (float)(2 / (t - b));
-		m.m[10] = (float)(-2 / (fa - n));
-		m.m[12] = (float)(-(r + l) / (r - l));
-		m.m[13] = (float)(-(t + b) / (t - b));
-		m.m[14] = (float)(-(fa + n) / (fa - n));
-	} else {
-		m.m[0] = (float)(2 * n / (r - l));
-		m.m[5] = (float)(2 * n / (t - b));
-		m.m[8] = (float)((r + l) / (r - l));
-		m.m[9] = (float)((t + b) / (t - b));
-		m.m[10] = (float)(-(fa + n) / (fa - n));
-		m.m[11] = -1;
-		m.m[14] = (float)(-2 * fa * n / (fa - n));
-		m.m[15] = 0;
-	}
-	mult_matrix(c, m);
+	mult_matrix(c, f == F_glOrtho ? ortho(l, r, b, t, n, fa) : frustum(l, r, b, t, n, fa));
 	return 0;
 }
 

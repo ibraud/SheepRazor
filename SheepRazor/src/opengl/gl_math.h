@@ -89,6 +89,65 @@ inline bool invert(const Matrix &a, Matrix &r)
 	return true;
 }
 
+
+// --- The matrices glTranslate, glScale, glRotate, glOrtho and glFrustum multiply by ---
+
+inline Matrix translation(float x, float y, float z)
+{
+	Matrix m = IDENTITY;
+	m.m[12] = x; m.m[13] = y; m.m[14] = z;
+	return m;
+}
+
+inline Matrix scaling(float x, float y, float z)
+{
+	Matrix m = IDENTITY;
+	m.m[0] = x; m.m[5] = y; m.m[10] = z;
+	return m;
+}
+
+// A turn of 'degrees' about the axis (x, y, z). False for no axis.
+inline bool rotation(double degrees, double x, double y, double z, Matrix &m)
+{
+	const double len = sqrt(x * x + y * y + z * z);
+	if (len == 0)
+		return false;
+	x /= len; y /= len; z /= len;
+	const double r = degrees * M_PI / 180, s = sin(r), co = cos(r), t = 1 - co;
+	m = IDENTITY;
+	m.m[0] = (float)(x * x * t + co);     m.m[4] = (float)(x * y * t - z * s); m.m[8] = (float)(x * z * t + y * s);
+	m.m[1] = (float)(y * x * t + z * s); m.m[5] = (float)(y * y * t + co);     m.m[9] = (float)(y * z * t - x * s);
+	m.m[2] = (float)(x * z * t - y * s); m.m[6] = (float)(y * z * t + x * s); m.m[10] = (float)(z * z * t + co);
+	return true;
+}
+
+// The caller has checked that no two opposite planes are the same
+inline Matrix ortho(double l, double r, double b, double t, double n, double f)
+{
+	Matrix m = IDENTITY;
+	m.m[0] = (float)(2 / (r - l));
+	m.m[5] = (float)(2 / (t - b));
+	m.m[10] = (float)(-2 / (f - n));
+	m.m[12] = (float)(-(r + l) / (r - l));
+	m.m[13] = (float)(-(t + b) / (t - b));
+	m.m[14] = (float)(-(f + n) / (f - n));
+	return m;
+}
+
+inline Matrix frustum(double l, double r, double b, double t, double n, double f)
+{
+	Matrix m = IDENTITY;
+	m.m[0] = (float)(2 * n / (r - l));
+	m.m[5] = (float)(2 * n / (t - b));
+	m.m[8] = (float)((r + l) / (r - l));
+	m.m[9] = (float)((t + b) / (t - b));
+	m.m[10] = (float)(-(f + n) / (f - n));
+	m.m[11] = -1;
+	m.m[14] = (float)(-2 * f * n / (f - n));
+	m.m[15] = 0;
+	return m;
+}
+
 }
 
 #endif
