@@ -1452,15 +1452,11 @@ static bool convert_rect(const SDL_Rect &r)
 	return true;
 }
 
-static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flags, int pitch)
-{
-    if (guest_surface) {
-        delete_sdl_video_surfaces();
-    }
-    
 #ifdef ENABLE_SEAMLESS
-	// The guest has switched to the size of a changed display: from here
-	// on that display's layout is the one in use
+// The guest has switched to the size of a changed display: from here
+// on that display's layout is the one in use
+static void seamless_take_layout(int width, int height)
+{
 	if (seamless_mode && seamless_next_valid && width == seamless_next.w && height == seamless_next.h) {
 		seamless_layout = seamless_next;
 		seamless_next_valid = false;
@@ -1471,179 +1467,160 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		seamless::DebugLog("layout in use: display at %d,%d, guest screen %dx%d, %d rows above it",
 			seamless_layout.x, seamless_layout.y, seamless_layout.w, seamless_layout.h, seamless_layout.top);
 	}
+}
+
+// The overlay's size for a guest screen of width x height, and program
+// mode turned on or off by that size
+static void seamless_window_size(int width, int height, int &window_width, int &window_height)
+{
+	// Program mode: any size but the display's (offered only with
+	// prefs item "seamlessmodes", see add_seamless_standard_modes)
+	const bool program = seamless_size_id && (width != seamless_layout.w || height != seamless_layout.h);
+	if (program != seamless_program.load()) {
+		seamless_program = program;
+		seamless::program_mode = program;
+		if (program)
+			seamless::DebugLog("program mode: the guest is at %dx%d, shown scaled to fit the %dx%d display in desktop mode",
+				width, height, seamless_layout.w, seamless_layout.h);
+		else
+			seamless::DebugLog("program mode over: the guest is back at the display's size, %dx%d", width, height);
+	}
+	if (program) {
+		window_width = seamless_layout.w;	// The overlay stays the display's size
+		window_height = seamless_layout.h;
+	}
+	window_height += seamless_top;	// Rows above the guest screen, filled in by present_sdl_video()
+}
 #endif
-	int window_width = width;
-	int window_height = height;
+
+// The window there is, for one of window_width x window_height with
+// window_flags: kept as it is, resized (the seamless overlay) or deleted,
+// to be made anew
+static void fit_sdl_window(int window_width, int window_height, Uint32 window_flags)
+{
+	const int window_flags_to_monitor = SDL_WINDOW_FULLSCREEN;
+	int old_window_width, old_window_height, old_window_flags;
+	SDL_GetWindowSize(sdl_window, &old_window_width, &old_window_height);
+	old_window_flags = SDL_GetWindowFlags(sdl_window);
+	float m = get_mag_rate();
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode && !(window_flags & SDL_WINDOW_FULLSCREEN)) {
+		// The overlay is resized, not made anew: a new window would
+		// show at once, whether or not the emulator is the active
+		// application, and would have to be set up from scratch. In
+		// desktop mode's full-screen Space (SDL's full-screen flag, or
+		// space_mode where the window was put there directly) it is
+		// left as it is, display-sized: it was made anew there, when
+		// the flag was taken for a change, and a program entering or
+		// leaving program mode switches there, as the guest does to
+		// the Space's size. Back from the Space it is given its size
+		// (seamless_tick).
+		if ((old_window_width != m * window_width || old_window_height != m * window_height)
+		 && !(old_window_flags & SDL_WINDOW_FULLSCREEN) && !seamless::space_mode) {
+			SDL_SetWindowSize(sdl_window, (int)(m * window_width), (int)(m * window_height));
+			SDL_SetWindowPosition(sdl_window, seamless_layout.x, seamless_layout.y);
+			SDL_SyncWindow(sdl_window);
+		}
+	} else
+#endif
+	if (old_window_width != m * window_width ||
+		old_window_height != m * window_height ||
+		(old_window_flags & window_flags_to_monitor) != (window_flags & window_flags_to_monitor))
+	{
+		delete_sdl_video_window();
+	}
+}
+
+// Make the window. False: SDL could not (everything is shut down then).
+static bool create_sdl_window(int window_width, int window_height, Uint32 window_flags)
+{
+	float m = get_mag_rate();
+#ifdef VIDEO_CHROMAKEY
+	if (display_type == DISPLAY_CHROMAKEY) {
+		window_flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT;
+		SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+	}
+#endif
+	SDL_WindowFlags create_flags = window_flags;
 #ifdef ENABLE_SEAMLESS
 	if (seamless_mode) {
-		// Program mode: any size but the display's (offered only with
-		// prefs item "seamlessmodes", see add_seamless_standard_modes)
-		const bool program = seamless_size_id && (width != seamless_layout.w || height != seamless_layout.h);
-		if (program != seamless_program.load()) {
-			seamless_program = program;
-			seamless::program_mode = program;
-			if (program)
-				seamless::DebugLog("program mode: the guest is at %dx%d, shown scaled to fit the %dx%d display in desktop mode",
-					width, height, seamless_layout.w, seamless_layout.h);
-			else
-				seamless::DebugLog("program mode over: the guest is back at the display's size, %dx%d", width, height);
-		}
-		if (program) {
-			window_width = seamless_layout.w;	// The overlay stays the display's size
-			window_height = seamless_layout.h;
-		}
-		window_height += seamless_top;	// Rows above the guest screen, filled in by present_sdl_video()
+		window_flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT;
+		SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+		create_flags = window_flags;
+		// Test switches from the environment, before the overlay is made:
+		// with nooverlay it is never shown at all
+		seamless::DebugSwitchesFromEnv();
+		if (seamless::debug_no_overlay)
+			create_flags |= SDL_WINDOW_HIDDEN;
 	}
 #endif
-	Uint32 window_flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
-	const int window_flags_to_monitor = SDL_WINDOW_FULLSCREEN;
-	
-	if (flags & SDL_WINDOW_FULLSCREEN) {
-		window_flags |= SDL_WINDOW_FULLSCREEN;
-		window_width = sdl_display_width();
-		window_height = sdl_display_height();
-	}
-	
-	if (sdl_window) {
-		int old_window_width, old_window_height, old_window_flags;
-		SDL_GetWindowSize(sdl_window, &old_window_width, &old_window_height);
-		old_window_flags = SDL_GetWindowFlags(sdl_window);
-		float m = get_mag_rate();
-#ifdef ENABLE_SEAMLESS
-		if (seamless_mode && !(window_flags & SDL_WINDOW_FULLSCREEN)) {
-			// The overlay is resized, not made anew: a new window would
-			// show at once, whether or not the emulator is the active
-			// application, and would have to be set up from scratch. In
-			// desktop mode's full-screen Space (SDL's full-screen flag, or
-			// space_mode where the window was put there directly) it is
-			// left as it is, display-sized: it was made anew there, when
-			// the flag was taken for a change, and a program entering or
-			// leaving program mode switches there, as the guest does to
-			// the Space's size. Back from the Space it is given its size
-			// (seamless_tick).
-			if ((old_window_width != m * window_width || old_window_height != m * window_height)
-			 && !(old_window_flags & SDL_WINDOW_FULLSCREEN) && !seamless::space_mode) {
-				SDL_SetWindowSize(sdl_window, (int)(m * window_width), (int)(m * window_height));
-				SDL_SetWindowPosition(sdl_window, seamless_layout.x, seamless_layout.y);
-				SDL_SyncWindow(sdl_window);
-			}
-		} else
-#endif
-		if (old_window_width != m * window_width ||
-			old_window_height != m * window_height ||
-			(old_window_flags & window_flags_to_monitor) != (window_flags & window_flags_to_monitor))
-		{
-			delete_sdl_video_window();
-		}
-	}
-	
-#ifdef SDL_PLATFORM_MACOS
-	if (MetalIsAvailable()) window_flags |= SDL_WINDOW_METAL;
-#endif
-	
+	sdl_window = SDL_CreateWindow(
+		"",
+		m * window_width,
+		m * window_height,
+		create_flags);
 	if (!sdl_window) {
-		float m = get_mag_rate();
-#ifdef VIDEO_CHROMAKEY
-		if (display_type == DISPLAY_CHROMAKEY) {
-			window_flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT;
-			SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
-		}
-#endif
-		SDL_WindowFlags create_flags = window_flags;
-#ifdef ENABLE_SEAMLESS
-		if (seamless_mode) {
-			window_flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT;
-			SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
-			create_flags = window_flags;
-			// Test switches from the environment, before the overlay is made:
-			// with nooverlay it is never shown at all
-			seamless::DebugSwitchesFromEnv();
-			if (seamless::debug_no_overlay)
-				create_flags |= SDL_WINDOW_HIDDEN;
-		}
-#endif
-		sdl_window = SDL_CreateWindow(
-			"",
-			m * window_width,
-			m * window_height,
-			create_flags);
-		if (!sdl_window) {
-			video_setup_failed("window");
-			shutdown_sdl_video();
-			return NULL;
-		}
-		SDL_SyncWindow(sdl_window); // needed for fullscreen
-		set_window_name();
+		video_setup_failed("window");
+		shutdown_sdl_video();
+		return false;
 	}
-	
-	// Some SDL events (regarding some native-window events), need processing
-	// as they are generated.  SDL2 has a facility, SDL_AddEventWatch(), which
-	// allows events to be processed as they are generated.
-	if (!did_add_event_watch) {
-		SDL_AddEventWatch(&on_sdl_event_generated, NULL);
-		did_add_event_watch = true;
-	}
+	SDL_SyncWindow(sdl_window); // needed for fullscreen
+	set_window_name();
+	return true;
+}
 
-	if (!sdl_renderer) {
-		const char *render_driver = PrefsFindString("sdlrender");
+// Make the renderer, with the driver the prefs or the host ask for. False:
+// SDL could not (everything is shut down then).
+static bool create_sdl_renderer(Uint32 window_flags)
+{
+	const char *render_driver = PrefsFindString("sdlrender");
 #if defined(WIN32) && defined(ENABLE_SEAMLESS)
-		// Seamless mode's windows are transparent, and the software renderer
-		// (the Windows default, from prefs_windows.cpp) leaves them white.
-		// SDL then picks Direct3D.
-		if (seamless_mode && render_driver && !strcmp(render_driver, "software"))
-			render_driver = NULL;
+	// Seamless mode's windows are transparent, and the software renderer
+	// (the Windows default, from prefs_windows.cpp) leaves them white.
+	// SDL then picks Direct3D.
+	if (seamless_mode && render_driver && !strcmp(render_driver, "software"))
+		render_driver = NULL;
 #endif
-		if (render_driver) {
-			SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver);
-		}
-		else {
+	if (render_driver) {
+		SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver);
+	}
+	else {
 #ifdef WIN32
 #ifdef ENABLE_SEAMLESS
-			if (!seamless_mode)
+		if (!seamless_mode)
 #endif
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+			SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
 #elif defined(SDL_PLATFORM_MACOS)
-			SDL_SetHint(SDL_HINT_RENDER_DRIVER, window_flags & SDL_WINDOW_METAL ? "metal" : "opengl");
+		SDL_SetHint(SDL_HINT_RENDER_DRIVER, window_flags & SDL_WINDOW_METAL ? "metal" : "opengl");
 #else
-			SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
+		SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
 #endif
-	    }
+    }
 
-		bool sdl_vsync = PrefsFindBool("sdl_vsync");
-		if (sdl_vsync) {
-			SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
-		}
-
-		sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);
-
-		if (!sdl_renderer) {
-			video_setup_failed("renderer");
-			shutdown_sdl_video();
-			return NULL;
-		}
-		sdl_renderer_thread_id = SDL_ThreadID();
-
-		printf("Using SDL_Renderer driver: %s\n", SDL_GetRendererName(sdl_renderer));
+	bool sdl_vsync = PrefsFindBool("sdl_vsync");
+	if (sdl_vsync) {
+		SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
 	}
-    
-    if (!sdl_update_video_mutex) {
-        sdl_update_video_mutex = SDL_CreateMutex();
-    }
 
-	SDL_assert(sdl_texture == NULL);
-	sdl_texture = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
-    if (!sdl_texture) {
-        video_setup_failed("texture");
-        shutdown_sdl_video();
-        return NULL;
-    }
-	SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_NONE);
+	sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);
 
-    sdl_update_video_rect.x = 0;
-    sdl_update_video_rect.y = 0;
-    sdl_update_video_rect.w = 0;
-    sdl_update_video_rect.h = 0;
+	if (!sdl_renderer) {
+		video_setup_failed("renderer");
+		shutdown_sdl_video();
+		return false;
+	}
+	sdl_renderer_thread_id = SDL_ThreadID();
 
+	printf("Using SDL_Renderer driver: %s\n", SDL_GetRendererName(sdl_renderer));
+	(void)window_flags;
+	return true;
+}
+
+// Make the guest's surface, over the frame buffer where the depth allows,
+// and the host's 32-bit one the texture is filled from (the same surface
+// at Millions). False: it could not be done (everything is shut down then).
+static bool create_sdl_surfaces(int width, int height, int depth, int pitch)
+{
 	SDL_assert(guest_surface == NULL);
 	SDL_assert(host_surface == NULL);
 	convert_lut_valid = false;					// A new surface has no palette until update_palette()
@@ -1677,7 +1654,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
     }
     if (!guest_surface) {
         shutdown_sdl_video();
-        return NULL;
+        return false;
     }
 
     if (!host_surface) {
@@ -1700,10 +1677,16 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
         if (!host_surface) {
         	printf("ERROR: Unable to create host SDL_surface: %s\n", SDL_GetError());
             shutdown_sdl_video();
-            return NULL;
+            return false;
         }
     }
+	return true;
+}
 
+// How the renderer scales the guest screen into the window. False: SDL
+// refused (everything is shut down then).
+static bool set_logical_presentation(int width, int height)
+{
 	int logical_height = height;
 #ifdef ENABLE_SEAMLESS
 	if (seamless_mode && !seamless_program)
@@ -1723,7 +1706,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		printf("ERROR: Unable to set SDL rendeer's logical size (to %dx%d): %s\n",
 			   width, height, SDL_GetError());
 		shutdown_sdl_video();
-		return NULL;
+		return false;
 	}
 #ifdef ENABLE_SEAMLESS
 	if (seamless_program) {
@@ -1732,6 +1715,75 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			seamless::DebugLog("program mode: SDL's letterbox at %.1f,%.1f %.1fx%.1f pixels", r.x, r.y, r.w, r.h);
 	}
 #endif
+	return true;
+}
+
+static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flags, int pitch)
+{
+    if (guest_surface) {
+        delete_sdl_video_surfaces();
+    }
+    
+#ifdef ENABLE_SEAMLESS
+	seamless_take_layout(width, height);
+#endif
+	int window_width = width;
+	int window_height = height;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		seamless_window_size(width, height, window_width, window_height);
+#endif
+	Uint32 window_flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+	
+	if (flags & SDL_WINDOW_FULLSCREEN) {
+		window_flags |= SDL_WINDOW_FULLSCREEN;
+		window_width = sdl_display_width();
+		window_height = sdl_display_height();
+	}
+	
+	if (sdl_window)
+		fit_sdl_window(window_width, window_height, window_flags);
+	
+#ifdef SDL_PLATFORM_MACOS
+	if (MetalIsAvailable()) window_flags |= SDL_WINDOW_METAL;
+#endif
+	
+	if (!sdl_window && !create_sdl_window(window_width, window_height, window_flags))
+		return NULL;
+	
+	// Some SDL events (regarding some native-window events), need processing
+	// as they are generated.  SDL2 has a facility, SDL_AddEventWatch(), which
+	// allows events to be processed as they are generated.
+	if (!did_add_event_watch) {
+		SDL_AddEventWatch(&on_sdl_event_generated, NULL);
+		did_add_event_watch = true;
+	}
+
+	if (!sdl_renderer && !create_sdl_renderer(window_flags))
+		return NULL;
+    
+    if (!sdl_update_video_mutex) {
+        sdl_update_video_mutex = SDL_CreateMutex();
+    }
+
+	SDL_assert(sdl_texture == NULL);
+	sdl_texture = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
+    if (!sdl_texture) {
+        video_setup_failed("texture");
+        shutdown_sdl_video();
+        return NULL;
+    }
+	SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_NONE);
+
+    sdl_update_video_rect.x = 0;
+    sdl_update_video_rect.y = 0;
+    sdl_update_video_rect.w = 0;
+    sdl_update_video_rect.h = 0;
+
+	if (!create_sdl_surfaces(width, height, depth, pitch))
+		return NULL;
+	if (!set_logical_presentation(width, height))
+		return NULL;
 	if (PrefsFindBool("scale_nearest"))
 		SDL_SetTextureScaleMode(sdl_texture, SDL_SCALEMODE_NEAREST);
 #ifdef SDL_PLATFORM_MACOS
