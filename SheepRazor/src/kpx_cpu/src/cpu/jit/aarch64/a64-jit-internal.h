@@ -33,6 +33,8 @@
 #include "cpu/vm.hpp"
 #include "cpu/ppc/ppc-registers.hpp"
 #include "cpu/ppc/ppc-altivec-fp.hpp"
+#include "cpu_emulation.h"	/* RAMBase, RAMSize, ROMBase */
+#include "main.h"		/* PVR */
 #include "thunks.h"
 #include "ppc-jit.h"
 #include "ppc-codegen-aarch64.h"
@@ -76,9 +78,6 @@ extern "C" void sheepshaver_jit_icbi(uint32_t ea);
  * flush of them. */
 extern "C" const void *sheepshaver_jit_pending_icbi(void);
 extern "C" void sheepshaver_jit_isync(void);
-extern uint32_t RAMBase;
-extern uint32_t RAMSize;
-extern uint32_t ROMBase;
 
 /* ---- Constants and types ---- */
 

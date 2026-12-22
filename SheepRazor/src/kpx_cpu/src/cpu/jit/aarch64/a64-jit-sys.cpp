@@ -118,7 +118,6 @@ bool jit_op_mfspr(uint32_t op, uint32_t pc) {
 		return true;
 	}
 	if (spr == 287) { /* PVR — must match interpreter's PVR value */
-		extern uint32_t PVR;
 		emit_load_imm32(RTMP0, (int32_t)PVR);
 		emit_store_gpr(RTMP0, rd);
 		return true;
