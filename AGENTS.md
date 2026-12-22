@@ -767,6 +767,24 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   waiting. It also checks the wait table;
   `check ok` should end every line, and a `PK-CHECK` line names a task
   that waits on an object that has something for it.
+- MP tasks and blue (the task Mac OS and its programs run in) share the
+  CPU in slices: 10 ms for the default weight of 100, a task's own
+  weight (MPSetTaskWeight) in proportion. `SS_PK_SLICE_MS=N` sets the
+  slice in milliseconds (1 to 1000). `SS_PK_PREEMPT=0` turns the slices
+  off, as before 2026-12-22: a task then runs until it waits or yields,
+  and blue until it sleeps. Compare with it when sound, the pointer or a
+  program that uses Multiprocessing Services misbehaves on these systems.
+  With `PK_STATS=1` a second line, `pk-stats: slices of ...`, appears
+  while there were any: tasks switched out for blue and at their slice's
+  end, blue switched out, blue kept past its slice's end (interrupts
+  masked or pending, or inside a native routine), and the host alarms set.
+  `PK_LOG` has a `slice:` line for each switch.
+- `python3 tools/mp/mkmptest.py` makes "MP Probe", a guest program that
+  starts MP tasks that compute and times them against its main task;
+  `tools/mp/mpread.py --port N` reads its results over `testctl`. Put it
+  in Startup Items with `hcopy -m`. `--spin` makes the main task never
+  yield, and `--weights W,W` gives the tasks weights. The docstring says
+  what each run should show.
 - `tests/newworld/run.sh` tests the pseudo-kernel and the sound hardware
   without a ROM: the wait table and the emulation thread's sleep alone,
   the MP services on a clock of the test's own, the DBDMA channel and

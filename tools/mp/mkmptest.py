@@ -24,6 +24,21 @@ section; while it runs, the low-memory ApplScratch (0x0A78) holds 'SRMP'
 and their address. mpread.py reads them over the testctl channel. At the
 end it holds for five seconds, clears ApplScratch and calls ExitToShell.
 
+What to expect on Mac OS 9.1 to 9.2.2, where the tasks and the main task
+share one CPU in slices (with P the time of phase 2's one pass):
+
+    default            both tasks end at about 2 P, a slice apart, and the
+                       main task's loop runs hundreds of times meanwhile
+    --spin             both tasks end at about 3 P: the main task, which
+                       never yields, has a third of the CPU
+    --weights 100,300  the task of weight 300 ends at about 1.33 P, the
+                       other at about 2 P
+    SS_PK_PREEMPT=0    (in the emulator's environment) the tasks run one
+                       after the other, at P and 2 P; with --spin neither
+                       starts before --limit
+
+Every checksum is the main task's own.
+
 Output is a MacBinary II file:
     hcopy -m "MP Probe.bin" ":System Folder:Startup Items:"
 """
