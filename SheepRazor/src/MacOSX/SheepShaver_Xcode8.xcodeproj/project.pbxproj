@@ -93,6 +93,8 @@
 		5EA51E5500000000000000E1 /* seamless_host.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000E0 /* seamless_host.cpp */; };
 		5EA51E5500000000000000F1 /* rave.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F0 /* rave.cpp */; };
 		5EA51E5500000000000000F3 /* rave_gpu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F2 /* rave_gpu.cpp */; };
+		5EA51E550000000000003A11 /* rave_soft.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000003A10 /* rave_soft.cpp */; };
+		5EA51E550000000000003A01 /* rave_renderer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000003A00 /* rave_renderer.cpp */; };
 		5EA51E5500000000000000F5 /* opengl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F4 /* opengl.cpp */; };
 		5EA51E550000000000006A01 /* gamepad.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000006A00 /* gamepad.cpp */; };
 		5EA51E5500000000000000F7 /* gl_context.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F6 /* gl_context.cpp */; };
@@ -360,6 +362,8 @@
 		5EA51E5500000000000000E0 /* seamless_host.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless_host.cpp; path = ../seamless/seamless_host.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F0 /* rave.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave.cpp; path = ../rave/rave.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F2 /* rave_gpu.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave_gpu.cpp; path = ../rave/rave_gpu.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000003A10 /* rave_soft.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave_soft.cpp; path = ../rave/rave_soft.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000003A00 /* rave_renderer.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave_renderer.cpp; path = ../rave/rave_renderer.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F4 /* opengl.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = opengl.cpp; path = ../opengl/opengl.cpp; sourceTree = "<group>"; };
 		5EA51E550000000000006A00 /* gamepad.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gamepad.cpp; path = ../gamepad/gamepad.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F6 /* gl_context.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_context.cpp; path = ../opengl/gl_context.cpp; sourceTree = "<group>"; };
@@ -802,6 +806,8 @@
 				5EA51E5500000000000000E0 /* seamless_host.cpp */,
 				5EA51E5500000000000000F0 /* rave.cpp */,
 				5EA51E5500000000000000F2 /* rave_gpu.cpp */,
+				5EA51E550000000000003A10 /* rave_soft.cpp */,
+				5EA51E550000000000003A00 /* rave_renderer.cpp */,
 				5EA51E5500000000000000F4 /* opengl.cpp */,
 				5EA51E5500000000000000F6 /* gl_context.cpp */,
 				5EA51E550000000000006A00 /* gamepad.cpp */,
@@ -1174,6 +1180,8 @@
 				5EA51E5500000000000000E1 /* seamless_host.cpp in Sources */,
 				5EA51E5500000000000000F1 /* rave.cpp in Sources */,
 				5EA51E5500000000000000F3 /* rave_gpu.cpp in Sources */,
+				5EA51E550000000000003A11 /* rave_soft.cpp in Sources */,
+				5EA51E550000000000003A01 /* rave_renderer.cpp in Sources */,
 				5EA51E5500000000000000F5 /* opengl.cpp in Sources */,
 				5EA51E550000000000006A01 /* gamepad.cpp in Sources */,
 				5EA51E5500000000000000F7 /* gl_context.cpp in Sources */,

@@ -26,10 +26,10 @@
  *  triangles that are already transformed and lit, in screen coordinates.
  *
  *  This file is the guest side of an engine: registration, the state
- *  variables, textures, and reading vertices out of guest memory. What it
- *  draws with is in rave_gpu.cpp where the host has a GPU that SDL can
- *  drive, and otherwise a plain rasteriser here. Either way the picture
- *  ends up in the guest frame buffer.
+ *  variables, textures, and reading vertices out of guest memory. It
+ *  draws through a rave::Renderer (rave_renderer.h): the host's GPU where
+ *  SDL can drive one, and otherwise the rasteriser in rave_soft.cpp.
+ *  Either way the picture ends up in the guest frame buffer.
  *
  *  The engine answers as an ATI engine. Graphing Calculator and
  *  OpenGLRendererATI both look for vendor 1 and nothing else.
@@ -43,12 +43,13 @@
 #include "video.h"
 #include "prefs.h"
 #include "rave.h"
-#include "rave_gpu.h"
+#include "rave_renderer.h"
 #include "rave_pixels.h"
 
 #include <math.h>
 #include <stdarg.h>
 #include <map>
+#include <string>
 #include <vector>
 
 #define DEBUG 0
@@ -128,9 +129,6 @@ const uint32 ATI_VERSION = 0x304;
 const int ATI_FUNCTION_COUNT = 20;
 enum { ATI_ClearDrawBuffer, ATI_ClearZBuffer, ATI_TextureUpdate };
 
-enum { ZF_None = 0, ZF_LT, ZF_EQ, ZF_LE, ZF_GT, ZF_NE, ZF_GE, ZF_True, ZF_False };
-enum { TexOp_Modulate = 1, TexOp_Highlight = 2, TexOp_Decal = 4 };
-enum { Blend_PreMultiply = 0, Blend_Interpolate = 1, Blend_OpenGL = 2 };
 enum { Mode_Point = 0, Mode_Line, Mode_Polyline, Mode_Tri, Mode_Strip, Mode_Fan };
 
 enum {	// Pixel types
@@ -192,20 +190,11 @@ inline float mac_float(uint32 addr)
 	return u.f;
 }
 
-inline float clamp01(float v)
-{
-	return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
-}
-
 // --- Textures and bitmaps ---
 
-struct Texture {
-	int w, h;
-	bool has_alpha;
-	std::vector<uint32> argb;		// Host order, 0xAARRGGBB
+struct Texture : rave::Picture {
 	std::vector<uint8> index;		// For colour-table types, until a table is bound
 	int index_bits;
-	void *gpu;						// The same picture on the GPU, or NULL
 };
 
 struct ColorTable {
@@ -313,7 +302,7 @@ uint32 pixel_type_mask(bool for_context)
 
 // --- Draw contexts ---
 
-typedef rave_gpu::Vertex Vertex;
+typedef rave::Vertex Vertex;
 
 struct Context {
 	uint32 guest;					// The guest's TQADrawContext
@@ -327,9 +316,8 @@ struct Context {
 	uint32 mem_pixel_type;
 	std::vector<uint8> clip;		// One byte per pixel, empty for no clipping
 
-	std::vector<uint32> color;		// 0xAARRGGBB
-	std::vector<float> depth;
-	void *gpu;						// Where it is drawn if the GPU does it; then 'depth' is unused
+	std::vector<uint32> color;		// The picture, 0xAARRGGBB
+	rave::Renderer *renderer;		// What draws it
 
 	// State variables
 	uint32 ints[T_COUNT];
@@ -360,40 +348,7 @@ Context *find_context(uint32 draw_context)
 	return i == contexts.end() ? NULL : i->second;
 }
 
-// --- The rasteriser ---
-
-inline uint32 pack_color(float a, float r, float g, float b)
-{
-	return ((uint32)(clamp01(a) * 255.0f + 0.5f) << 24) | ((uint32)(clamp01(r) * 255.0f + 0.5f) << 16)
-		| ((uint32)(clamp01(g) * 255.0f + 0.5f) << 8) | (uint32)(clamp01(b) * 255.0f + 0.5f);
-}
-
-inline bool z_passes(uint32 func, float z_new, float z_old)
-{
-	switch (func) {
-	case ZF_LT: return z_new < z_old;
-	case ZF_EQ: return z_new == z_old;
-	case ZF_LE: return z_new <= z_old;
-	case ZF_GT: return z_new > z_old;
-	case ZF_NE: return z_new != z_old;
-	case ZF_GE: return z_new >= z_old;
-	case ZF_False: return false;
-	default: return true;
-	}
-}
-
-inline bool alpha_passes(uint32 func, float a, float ref)
-{
-	switch (func) {
-	case 1: return a < ref;
-	case 2: return a == ref;
-	case 3: return a <= ref;
-	case 4: return a > ref;
-	case 5: return a != ref;
-	case 6: return a >= ref;
-	default: return true;
-	}
-}
+// --- Drawing ---
 
 // An OpenGL blend factor (GL_ZERO, GL_ONE, GL_SRC_COLOR...) as rave_gpu::BF_xxx
 uint8 gl_blend_factor(uint32 f, uint8 otherwise)
@@ -414,206 +369,39 @@ uint8 gl_blend_factor(uint32 f, uint8 otherwise)
 	return otherwise;
 }
 
-// What one channel is multiplied by when blending: s and d are that
-// channel of the source and of what is there already
-inline float blend_factor(uint8 f, float s, float sa, float d, float da, bool alpha)
+// The state a triangle is drawn in, from the context's variables
+rave::State draw_state(const Context *c, bool textured)
 {
-	switch (f) {
-	case rave_gpu::BF_ZERO: return 0.0f;
-	case rave_gpu::BF_SRC_COLOR: return s;
-	case rave_gpu::BF_ONE_MINUS_SRC_COLOR: return 1.0f - s;
-	case rave_gpu::BF_DST_COLOR: return d;
-	case rave_gpu::BF_ONE_MINUS_DST_COLOR: return 1.0f - d;
-	case rave_gpu::BF_SRC_ALPHA: return sa;
-	case rave_gpu::BF_ONE_MINUS_SRC_ALPHA: return 1.0f - sa;
-	case rave_gpu::BF_DST_ALPHA: return da;
-	case rave_gpu::BF_ONE_MINUS_DST_ALPHA: return 1.0f - da;
-	case rave_gpu::BF_SRC_ALPHA_SATURATE: return alpha ? 1.0f : fminf(sa, 1.0f - da);
-	default: return 1.0f;
-	}
-}
-
-inline void texel(const Texture *t, int x, int y, float &a, float &r, float &g, float &b)
-{
-	// Coordinates repeat
-	x %= t->w; if (x < 0) x += t->w;
-	y %= t->h; if (y < 0) y += t->h;
-	const uint32 p = t->argb[y * t->w + x];
-	a = (p >> 24) * (1.0f / 255.0f); r = ((p >> 16) & 255) * (1.0f / 255.0f);
-	g = ((p >> 8) & 255) * (1.0f / 255.0f); b = (p & 255) * (1.0f / 255.0f);
-}
-
-void sample(const Texture *t, float u, float v, bool filter, float &a, float &r, float &g, float &b)
-{
-	const float fx = u * t->w, fy = v * t->h;
-	if (!filter) {
-		texel(t, (int)floorf(fx), (int)floorf(fy), a, r, g, b);
-		return;
-	}
-	const float px = fx - 0.5f, py = fy - 0.5f;
-	const int x0 = (int)floorf(px), y0 = (int)floorf(py);
-	const float tx = px - x0, ty = py - y0;
-	float c[4][4];
-	texel(t, x0, y0, c[0][0], c[0][1], c[0][2], c[0][3]);
-	texel(t, x0 + 1, y0, c[1][0], c[1][1], c[1][2], c[1][3]);
-	texel(t, x0, y0 + 1, c[2][0], c[2][1], c[2][2], c[2][3]);
-	texel(t, x0 + 1, y0 + 1, c[3][0], c[3][1], c[3][2], c[3][3]);
-	float o[4];
-	for (int i = 0; i < 4; i++)
-		o[i] = (c[0][i] * (1 - tx) + c[1][i] * tx) * (1 - ty) + (c[2][i] * (1 - tx) + c[3][i] * tx) * ty;
-	a = o[0]; r = o[1]; g = o[2]; b = o[3];
-}
-
-void gpu_triangle(Context *c, const Vertex &v0, const Vertex &v1, const Vertex &v2, bool textured)
-{
-	rave_gpu::State s;
-	s.z_func = (c->flags & Ctx_NoZBuffer) ? (uint32)ZF_None : c->ints[T_ZFunction];
+	rave::State s;
+	s.z_func = (c->flags & Ctx_NoZBuffer) ? (uint32)rave_gpu::CMP_NONE : c->ints[T_ZFunction];
 	s.z_write = c->ints[T_ZBufferMask] != 0;
 	s.persp_z = c->ints[T_PerspectiveZ] != 0;
 	s.blend = c->ints[T_Blend];
-	s.texture = textured && c->texture ? c->texture->gpu : NULL;
+	s.texture = textured ? static_cast<rave::Picture *>(c->texture) : NULL;
 	s.filter = c->ints[T_TextureFilter] != 0;
 	s.tex_op = c->ints[T_TextureOp];
 	s.alpha_func = c->ints[T_AlphaTestFunc];
 	s.alpha_ref = c->floats[T_AlphaTestRef];
-	if (s.blend == Blend_OpenGL) {
+	if (s.blend == rave_gpu::BLEND_OPENGL) {
 		s.src_factor = c->gl_src;
 		s.dst_factor = c->gl_dst;
 	}
 	s.color_mask_off = c->mask_off;
-	Vertex v[3] = { v0, v1, v2 };
-	if (!textured && !s.persp_z)	// The guest need not have set 1/w
-		v[0].inv_w = v[1].inv_w = v[2].inv_w = 1.0f;
-	rave_gpu::Draw(c->gpu, s, v, 3);
+	return s;
 }
 
-void draw_triangle(Context *c, const Vertex &v0, const Vertex &v1in, const Vertex &v2in, bool textured)
+void draw_triangle(Context *c, const Vertex &v0, const Vertex &v1, const Vertex &v2, bool textured)
 {
 	c->triangles++;
-	if (c->gpu) {
-		gpu_triangle(c, v0, v1in, v2in, textured);
+	const rave::State s = draw_state(c, textured);
+	if (textured || s.persp_z) {
+		c->renderer->Triangle(s, v0, v1, v2);
 		return;
 	}
-
-	// Counter-clockwise on screen, so that the edge functions are positive inside
-	float area = (v1in.x - v0.x) * (v2in.y - v0.y) - (v2in.x - v0.x) * (v1in.y - v0.y);
-	if (area == 0.0f || area != area)
-		return;
-	const Vertex &v1 = area > 0 ? v1in : v2in;
-	const Vertex &v2 = area > 0 ? v2in : v1in;
-	if (area < 0)
-		area = -area;
-
-	float min_x = fminf(v0.x, fminf(v1.x, v2.x)), max_x = fmaxf(v0.x, fmaxf(v1.x, v2.x));
-	float min_y = fminf(v0.y, fminf(v1.y, v2.y)), max_y = fmaxf(v0.y, fmaxf(v1.y, v2.y));
-	if (!(max_x >= 0 && max_y >= 0 && min_x < c->w && min_y < c->h))
-		return;
-	const int x_lo = min_x < 0 ? 0 : (int)floorf(min_x), x_hi = max_x >= c->w ? c->w - 1 : (int)ceilf(max_x);
-	const int y_lo = min_y < 0 ? 0 : (int)floorf(min_y), y_hi = max_y >= c->h ? c->h - 1 : (int)ceilf(max_y);
-
-	// Edge functions, each zero along one edge. A pixel exactly on an edge
-	// belongs to the triangle only if the edge is a top or a left one.
-	const float a0 = v1.y - v2.y, b0 = v2.x - v1.x;
-	const float a1 = v2.y - v0.y, b1 = v0.x - v2.x;
-	const float a2 = v0.y - v1.y, b2 = v1.x - v0.x;
-	const float bias0 = (a0 < 0 || (a0 == 0 && b0 < 0)) ? 0.0f : -1e-6f;
-	const float bias1 = (a1 < 0 || (a1 == 0 && b1 < 0)) ? 0.0f : -1e-6f;
-	const float bias2 = (a2 < 0 || (a2 == 0 && b2 < 0)) ? 0.0f : -1e-6f;
-	const float inv_area = 1.0f / area;
-
-	const uint32 z_func = (c->flags & Ctx_NoZBuffer) ? (uint32)ZF_None : c->ints[T_ZFunction];
-	const bool z_test = z_func != ZF_None && z_func != ZF_True;
-	const bool z_write = z_func != ZF_None && c->ints[T_ZBufferMask] != 0;
-	const bool persp_z = c->ints[T_PerspectiveZ] != 0;
-	const uint32 blend = c->ints[T_Blend];
-	const uint32 alpha_func = c->ints[T_AlphaTestFunc];
-	const float alpha_ref = c->floats[T_AlphaTestRef];
-	const Texture *tex = textured ? c->texture : NULL;
-	const uint32 tex_op = c->ints[T_TextureOp];
-	const bool filter = c->ints[T_TextureFilter] != 0;
-	const bool gl_blend = blend == Blend_OpenGL;
-	const bool gl_blend_on = gl_blend && !(c->gl_src == rave_gpu::BF_ONE && c->gl_dst == rave_gpu::BF_ZERO);
-	const bool may_blend = v0.a < 0.999f || v1.a < 0.999f || v2.a < 0.999f || (tex && tex->has_alpha);
-	const uint32 mask_off = c->mask_off;
-	const uint32 keep = ((mask_off & 1) ? 0x00ff0000 : 0) | ((mask_off & 2) ? 0x0000ff00 : 0) | ((mask_off & 4) ? 0x000000ff : 0);
-	const bool has_clip = !c->clip.empty();
-
-	for (int y = y_lo; y <= y_hi; y++) {
-		const float py = y + 0.5f;
-		uint32 *crow = &c->color[y * c->w];
-		float *zrow = &c->depth[y * c->w];
-		for (int x = x_lo; x <= x_hi; x++) {
-			const float px = x + 0.5f;
-			float w0 = a0 * (px - v1.x) + b0 * (py - v1.y);
-			float w1 = a1 * (px - v2.x) + b1 * (py - v2.y);
-			float w2 = a2 * (px - v0.x) + b2 * (py - v0.y);
-			if (w0 + bias0 < 0 || w1 + bias1 < 0 || w2 + bias2 < 0)
-				continue;
-			if (has_clip && !c->clip[y * c->w + x])
-				continue;
-			w0 *= inv_area; w1 *= inv_area; w2 *= inv_area;
-
-			const float inv_w = w0 * v0.inv_w + w1 * v1.inv_w + w2 * v2.inv_w;
-			const float z = persp_z ? -inv_w : w0 * v0.z + w1 * v1.z + w2 * v2.z;
-			if (z_test && !z_passes(z_func, z, zrow[x]))
-				continue;
-
-			float a = w0 * v0.a + w1 * v1.a + w2 * v2.a;
-			float r, g, b;
-			if (tex) {
-				const float w = inv_w != 0.0f ? 1.0f / inv_w : 0.0f;
-				float ta, tr, tg, tb;
-				sample(tex, (w0 * v0.u + w1 * v1.u + w2 * v2.u) * w, (w0 * v0.v + w1 * v1.v + w2 * v2.v) * w, filter, ta, tr, tg, tb);
-				if (tex_op & TexOp_Decal) {
-					tr = ta * tr + (1 - ta) * (w0 * v0.r + w1 * v1.r + w2 * v2.r);
-					tg = ta * tg + (1 - ta) * (w0 * v0.g + w1 * v1.g + w2 * v2.g);
-					tb = ta * tb + (1 - ta) * (w0 * v0.b + w1 * v1.b + w2 * v2.b);
-				} else
-					a *= ta;
-				if (tex_op & TexOp_Modulate) {
-					tr *= w0 * v0.kr + w1 * v1.kr + w2 * v2.kr;
-					tg *= w0 * v0.kg + w1 * v1.kg + w2 * v2.kg;
-					tb *= w0 * v0.kb + w1 * v1.kb + w2 * v2.kb;
-				}
-				if (tex_op & TexOp_Highlight) {
-					tr += w0 * v0.sr + w1 * v1.sr + w2 * v2.sr;
-					tg += w0 * v0.sg + w1 * v1.sg + w2 * v2.sg;
-					tb += w0 * v0.sb + w1 * v1.sb + w2 * v2.sb;
-				}
-				r = tr; g = tg; b = tb;
-			} else {
-				r = w0 * v0.r + w1 * v1.r + w2 * v2.r;
-				g = w0 * v0.g + w1 * v1.g + w2 * v2.g;
-				b = w0 * v0.b + w1 * v1.b + w2 * v2.b;
-			}
-
-			if (alpha_func && !alpha_passes(alpha_func, a, alpha_ref))
-				continue;
-
-			if (gl_blend_on) {
-				const uint32 d = crow[x];
-				const float da = (d >> 24) * (1.0f / 255.0f), dr = ((d >> 16) & 255) * (1.0f / 255.0f);
-				const float dg = ((d >> 8) & 255) * (1.0f / 255.0f), db = (d & 255) * (1.0f / 255.0f);
-				const uint8 sf = c->gl_src, df = c->gl_dst;
-				const float sa = clamp01(a);
-				r = r * blend_factor(sf, r, sa, dr, da, false) + dr * blend_factor(df, r, sa, dr, da, false);
-				g = g * blend_factor(sf, g, sa, dg, da, false) + dg * blend_factor(df, g, sa, dg, da, false);
-				b = b * blend_factor(sf, b, sa, db, da, false) + db * blend_factor(df, b, sa, db, da, false);
-				a = sa * blend_factor(sf, sa, sa, da, da, true) + da * blend_factor(df, sa, sa, da, da, true);
-			} else if (!gl_blend && may_blend && a < 0.999f) {
-				const uint32 d = crow[x];
-				const float da = (d >> 24) * (1.0f / 255.0f), dr = ((d >> 16) & 255) * (1.0f / 255.0f);
-				const float dg = ((d >> 8) & 255) * (1.0f / 255.0f), db = (d & 255) * (1.0f / 255.0f);
-				const float sa = clamp01(a), k = blend == Blend_PreMultiply ? 1.0f : sa;
-				r = k * r + (1 - sa) * dr; g = k * g + (1 - sa) * dg; b = k * b + (1 - sa) * db;
-				a = 1 - (1 - sa) * (1 - da);
-			}
-			const uint32 p = pack_color(a, r, g, b);
-			crow[x] = keep ? (p & ~keep) | (crow[x] & keep) : p;
-			if (z_write)
-				zrow[x] = z;
-		}
-	}
+	// The guest need not have set 1/w
+	Vertex v[3] = { v0, v1, v2 };
+	v[0].inv_w = v[1].inv_w = v[2].inv_w = 1.0f;
+	c->renderer->Triangle(s, v[0], v[1], v[2]);
 }
 
 void draw_line(Context *c, const Vertex &v0, const Vertex &v1, bool textured)
@@ -644,27 +432,13 @@ void draw_point(Context *c, const Vertex &v, bool textured)
 
 void clear_color(Context *c)
 {
-	if (c->gpu) {
-		rave_gpu::Clear(c->gpu, true, false, &c->floats[T_ColorBG_a]);
-		return;
-	}
-	const uint32 bg = pack_color(c->floats[T_ColorBG_a], c->floats[T_ColorBG_r], c->floats[T_ColorBG_g], c->floats[T_ColorBG_b]);
-	c->color.assign(c->color.size(), bg);
-}
-
-void clear_depth(Context *c)
-{
-	if (c->gpu) {
-		rave_gpu::Clear(c->gpu, false, true, NULL);
-		return;
-	}
-	c->depth.assign(c->depth.size(), INFINITY);
+	c->renderer->ClearColor(&c->floats[T_ColorBG_a]);	// a r g b are consecutive tags
 }
 
 // Put the picture where the guest wants it
 void present(Context *c)
 {
-	if (c->gpu && !rave_gpu::Finish(c->gpu, &c->color[0]))
+	if (!c->renderer->Finish())
 		return;
 
 	uint32 base;
@@ -882,13 +656,12 @@ uint32 draw_private_new(uint32 toc, uint32 draw_context, uint32 device, uint32 r
 		region_to_clip(c, ReadMacInt32(clip + 4));
 
 	c->color.assign(c->w * c->h, 0xff000000);
-	c->gpu = rave_gpu::Available() ? rave_gpu::TargetNew(c->w, c->h) : NULL;
-	if (!c->gpu)
-		c->depth.assign(c->w * c->h, INFINITY);
+	std::string drawn_by;
+	c->renderer = rave::NewRenderer(c->w, c->h, &c->color[0], c->clip.empty() ? NULL : &c->clip[0], &drawn_by);
 	memset(c->ints, 0, sizeof(c->ints));
 	for (int i = 0; i < T_COUNT; i++)
 		c->floats[i] = 0.0f;
-	c->ints[T_ZFunction] = ZF_LT;
+	c->ints[T_ZFunction] = rave_gpu::CMP_LT;
 	c->ints[T_ZBufferMask] = 1;
 	c->floats[T_ColorBG_a] = 1.0f;
 	c->floats[T_Width] = 1.0f;
@@ -917,8 +690,8 @@ uint32 draw_private_new(uint32 toc, uint32 draw_context, uint32 device, uint32 r
 	for (int i = 0; i < D_COUNT; i++)
 		call_macos3(reg, draw_context, i, method_tvect(toc, M_DRAW + i));
 
-	rlog("context %#x: %s, rectangle %d,%d %dx%d, flags %#x, clip %s, drawn by %s%s%s%s", handle, c->to_screen ? "screen" : "memory",
-		c->left, c->top, c->w, c->h, flags, clip ? "region" : "none", c->gpu ? rave_gpu::DriverName() : "the rasteriser here", c->gpu ? "" : " (", c->gpu ? "" : rave_gpu::DriverName(), c->gpu ? "" : ")");
+	rlog("context %#x: %s, rectangle %d,%d %dx%d, flags %#x, clip %s, drawn by %s", handle, c->to_screen ? "screen" : "memory",
+		c->left, c->top, c->w, c->h, flags, clip ? "region" : "none", drawn_by.c_str());
 	return kNoErr;
 }
 
@@ -928,7 +701,7 @@ void draw_private_delete(uint32 handle)
 	if (i == contexts.end())
 		return;
 	rlog("context %#x deleted after %u frames", handle, i->second->frames);
-	rave_gpu::TargetDelete(i->second->gpu);
+	delete i->second->renderer;
 	delete i->second;
 	contexts.erase(i);
 }
@@ -950,8 +723,7 @@ uint32 texture_new(uint32 flags, uint32 pixel_type, uint32 images, uint32 result
 		rlog("%s: pixel type %u refused", bitmap ? "bitmap" : "texture", pixel_type);
 		return kNotSupported;
 	}
-	if (rave_gpu::Available())
-		t->gpu = rave_gpu::TextureNew(t->w, t->h, &t->argb[0]);
+	rave::PictureNew(*t);
 	const uint32 handle = next_handle++;
 	textures[handle] = t;
 	WriteMacInt32(result, handle);
@@ -978,12 +750,7 @@ uint32 texture_update(uint32 flags, uint32 pixel_type, uint32 images, uint32 han
 	t->index.swap(n->index);
 	t->index_bits = n->index_bits;
 	delete n;
-	if (t->gpu && same_size)
-		rave_gpu::TextureUpdate(t->gpu, t->w, t->h, &t->argb[0]);
-	else if (t->gpu) {
-		rave_gpu::TextureDelete(t->gpu);
-		t->gpu = rave_gpu::TextureNew(t->w, t->h, &t->argb[0]);
-	}
+	rave::PictureChanged(*t, same_size);
 	static uint32 updates = 0;
 	if (updates++ == 0)
 		rlog("texture %#x: first update, %dx%d, pixel type %u, flags %#x", handle, t->w, t->h, pixel_type, flags);
@@ -998,7 +765,7 @@ void texture_delete(uint32 handle)
 	for (std::map<uint32, Context *>::iterator c = contexts.begin(); c != contexts.end(); ++c)
 		if (c->second->texture == i->second)
 			c->second->texture = NULL;
-	rave_gpu::TextureDelete(i->second->gpu);
+	rave::PictureDelete(*i->second);
 	delete i->second;
 	textures.erase(i);
 }
@@ -1029,7 +796,7 @@ uint32 bind_color_table(uint32 texture, uint32 table)
 	t->has_alpha = ct->transparent >= 0;
 	for (size_t k = 0; k < t->index.size(); k++)
 		t->argb[k] = t->index[k] < ct->argb.size() ? ct->argb[t->index[k]] : 0xff000000;
-	rave_gpu::TextureUpdate(t->gpu, t->w, t->h, &t->argb[0]);
+	rave::PictureChanged(*t, true);
 	return kNoErr;
 }
 
@@ -1163,31 +930,7 @@ uint32 draw_method(uint32 method, const uint32 *a, double *f1)
 		if (!t)
 			return 0;
 		const int bx = (int)floorf(mac_float(a[1] + 0)), by = (int)floorf(mac_float(a[1] + 4));
-		if (c->gpu) {
-			// A rectangle with the bitmap as its texture, drawn where its alpha is at least a half
-			rave_gpu::State s;
-			s.z_func = ZF_None; s.z_write = false; s.persp_z = false; s.blend = Blend_Interpolate;
-			s.texture = t->gpu; s.filter = false; s.tex_op = 0; s.alpha_func = 6; s.alpha_ref = 0.5f;
-			Vertex q[6];
-			static const int corner[6][2] = { {0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1} };
-			for (int k = 0; k < 6; k++) {
-				Vertex &v = q[k];
-				v.x = bx + corner[k][0] * t->w; v.y = by + corner[k][1] * t->h; v.z = 0; v.inv_w = 1;
-				v.r = v.g = v.b = v.a = 1; v.u = corner[k][0]; v.v = corner[k][1];
-				v.kr = v.kg = v.kb = 1; v.sr = v.sg = v.sb = 0;
-			}
-			rave_gpu::Draw(c->gpu, s, q, 6);
-			return 0;
-		}
-		for (int y = 0; y < t->h; y++)
-			for (int x = 0; x < t->w; x++) {
-				const int cx = bx + x, cy = by + y;
-				if (cx < 0 || cy < 0 || cx >= c->w || cy >= c->h)
-					continue;
-				const uint32 p = t->argb[y * t->w + x];
-				if ((p >> 24) >= 128)
-					c->color[cy * c->w + cx] = p;
-			}
+		c->renderer->Bitmap(*t, bx, by);
 		return 0;
 	}
 
@@ -1195,7 +938,7 @@ uint32 draw_method(uint32 method, const uint32 *a, double *f1)
 		// a[2] is a context to start from; without one, start from the background
 		if (a[2] == 0) {
 			clear_color(c);
-			clear_depth(c);
+			c->renderer->ClearDepth();
 		}
 		c->triangles = 0;
 		return 0;
@@ -1213,8 +956,7 @@ uint32 draw_method(uint32 method, const uint32 *a, double *f1)
 		present(c);
 		return kNoErr;
 	case D_RenderAbort:
-		if (c->gpu)
-			rave_gpu::Discard(c->gpu);
+		c->renderer->Discard();
 		return kNoErr;
 	case D_Flush: case D_Sync:
 		return kNoErr;
@@ -1235,7 +977,7 @@ uint32 draw_method(uint32 method, const uint32 *a, double *f1)
 		clear_color(c);
 		return kNoErr;
 	case D_ClearZBuffer:
-		clear_depth(c);
+		c->renderer->ClearDepth();
 		return kNoErr;
 
 	case D_SubmitMultiTextureParams:

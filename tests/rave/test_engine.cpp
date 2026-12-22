@@ -19,6 +19,11 @@
  *    test_engine --pictures DIR  and save each scene's screen there as PPM
  *    test_engine bench           time the draw loop instead
  *
+ *  Built with -DUSE_SDL3 and SDL3's flags, the engine draws on the host's
+ *  GPU instead (RAVE_BACKEND=soft still picks the rasteriser). Those
+ *  digests depend on the GPU and have no baseline: compare the lines of
+ *  two builds on one machine.
+ *
  *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
  */
 
@@ -30,6 +35,9 @@
 #include "video.h"
 #include "rave.h"
 
+#ifdef USE_SDL3
+#include <SDL3/SDL.h>
+#endif
 #include <math.h>
 #include <chrono>
 #include <initializer_list>
@@ -1085,6 +1093,11 @@ int main(int argc, char **argv)
 	VModes[0].viRowBytes = SW * 4; VModes[0].viXsize = SW; VModes[0].viYsize = SH; VModes[0].viAppleMode = APPLE_32_BIT;
 	VModes[1].viRowBytes = SW * 2; VModes[1].viXsize = SW; VModes[1].viYsize = SH; VModes[1].viAppleMode = APPLE_16_BIT;
 
+#ifdef USE_SDL3
+	SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+	if (!SDL_Init(SDL_INIT_VIDEO))
+		fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+#endif
 	RaveInit();
 	quiet = argc > 1 && !strcmp(argv[1], "bench");
 	test_registration();
