@@ -150,15 +150,30 @@ static inline DWORD align_size_segment(LPVOID addr, DWORD size)
 // and they are reserved with it (address space only). They lie beyond
 // 4 GB in the host's address space, where memory accesses reach them as
 // they reach the block: at the block's start plus the guest address.
-static struct { vm_uintptr_t addr; size_t size; } win64_also[4];
+// The areas the emulator cannot do without come first in the table
+// (vm_bulk_need: the two kernel pages), then the others (vm_bulk_also).
+static struct { vm_uintptr_t addr; size_t size; } win64_also[6];
 static int win64_also_count = 0;
+static int win64_need_count = 0;
 static bool win64_also_wanted = false;	// set while vm_init() places the block
 
 void vm_bulk_also(vm_uintptr_t guest_addr, size_t size)
 {
-	if (win64_also_count < 4) {
+	if (win64_also_count < 6) {
 		win64_also[win64_also_count].addr = guest_addr;
 		win64_also[win64_also_count].size = size;
+		win64_also_count++;
+	}
+}
+
+void vm_bulk_need(vm_uintptr_t guest_addr, size_t size)
+{
+	if (win64_also_count < 6) {
+		for (int i = win64_also_count; i > win64_need_count; i--)
+			win64_also[i] = win64_also[i - 1];
+		win64_also[win64_need_count].addr = guest_addr;
+		win64_also[win64_need_count].size = size;
+		win64_need_count++;
 		win64_also_count++;
 	}
 }
@@ -235,9 +250,12 @@ static LPVOID win64_alloc_low_pass(size_t size, DWORD alloc_type, int also_count
 
 static LPVOID win64_alloc_low(size_t size, DWORD alloc_type)
 {
+	// With every area; failing that with those needed; failing that alone
 	LPVOID r = NULL;
-	if (win64_also_wanted && win64_also_count > 0)
+	if (win64_also_wanted && win64_also_count > win64_need_count)
 		r = win64_alloc_low_pass(size, alloc_type, win64_also_count);
+	if (r == NULL && win64_also_wanted && win64_need_count > 0)
+		r = win64_alloc_low_pass(size, alloc_type, win64_need_count);
 	if (r == NULL)
 		r = win64_alloc_low_pass(size, alloc_type, 0);
 	return r;
@@ -319,8 +337,12 @@ int vm_init(void)
 
 #ifdef MEM_BULK
 #ifdef _WIN64
+	// The block ends 64 KB short of 0x60000000: the second kernel page
+	// (0x5fffe000) is in that last piece, which is mapped apart from the
+	// block, as a view of the section that the first kernel page
+	// (0x68ffe000) is a view of too (main_windows.cpp, kernel_data_init)
 	win64_also_wanted = true;
-	VMBaseDiff = (vm_uintptr_t)vm_acquire_internal(0x60000000, VM_MAP_DEFAULT | VM_MAP_32BIT);
+	VMBaseDiff = (vm_uintptr_t)vm_acquire_internal(0x5fff0000, VM_MAP_DEFAULT | VM_MAP_32BIT);
 	win64_also_wanted = false;
 #else
 	VMBaseDiff = (vm_uintptr_t)vm_acquire_internal(0x60000000, VM_MAP_DEFAULT);

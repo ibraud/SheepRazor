@@ -357,10 +357,9 @@ static bool map_fixed(uint32 addr, uint32 size, const char *what)
 // NanoKernelInfo at KDP+0xdc0).
 static bool unalias_irp(void)
 {
-#ifdef MEM_BULK
+#if defined(MEM_BULK) && !defined(_WIN32)
 	// Both kernel pages are one array there, in every memory access
-	// (vm.hpp) and in the JIT's templates; the second one moves to an
-	// array of its own
+	// (vm.hpp); the second one moves to an array of its own
 	static uint8 irp_page[KERNEL_AREA_SIZE];
 	extern uint8 *volatile gKernelData2;
 	memset(irp_page, 0, sizeof(irp_page));

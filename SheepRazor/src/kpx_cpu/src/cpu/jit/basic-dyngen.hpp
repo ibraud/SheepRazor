@@ -37,8 +37,6 @@ typedef long gen_param_t;
 // The ops reach the emulator's own data relative to rip (see vm.hpp), and
 // the code generators name it
 extern uintptr VMBaseDiff;
-extern uint8 gKernelData[0x2000];
-extern uint8 *volatile gKernelData2;
 #endif
 
 // Set jump target address
