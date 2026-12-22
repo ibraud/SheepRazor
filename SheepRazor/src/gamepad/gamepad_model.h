@@ -243,7 +243,7 @@ inline StubCall split_r12(uint32_t r12)
 // Where in its data section a stub of this build's layout keeps its header
 inline uint32_t stub_header_offset(uint32_t call)
 {
-	return call == GAMEPAD_PROBE_MAIN ? GAMEPAD_PROBE_STUB_HEADER : GAMEPAD_DATA_STUB_HEADER;
+	return call == GAMEPAD_PROBE_MAIN ? (uint32_t)GAMEPAD_PROBE_STUB_HEADER : (uint32_t)GAMEPAD_DATA_STUB_HEADER;
 }
 
 inline bool stub_header_matches(uint32_t magic, uint32_t version)

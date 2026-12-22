@@ -27,7 +27,7 @@ Both hold only stubs: each puts its layout and number in r12 and jumps to
 the address the emulator keeps at XLM_GAMEPAD_ENTRY. The driver itself is
 SheepRazor/src/gamepad/gamepad.cpp. The numbers and the data layout come
 from SheepRazor/src/include/gamepad_stub.h, read here; the import lists here are
-checked against its ISP_ list and against gamepad.cpp's P_ list. The
+checked against its ISP_ list and against gamepad_probe.cpp's P_ list. The
 emulator refuses stubs of another layout (gamepad_stub.h says how). Without the
 emulator's entry (the "gamepad" pref off) the driver fails to load and the
 probe quits at once.
@@ -146,7 +146,7 @@ PROBE_IMPORTS = [
                            b"ISpStop", b"ISpElement_GetSimpleState", b"ISpTickle",
                            b"ISpDevices_ActivateClass"]),
 ]
-PROBE_LIST = [n for n, _ in c_enums(read_source("gamepad", "gamepad.cpp"), "P_IMPORT_COUNT")[0][0]]
+PROBE_LIST = [n for n, _ in c_enums(read_source("gamepad", "gamepad_probe.cpp"), "P_IMPORT_COUNT")[0][0]]
 PROBE_EXIT_TO_SHELL = PROBE_LIST.index("P_EXIT_TO_SHELL")   # Its place among the imports
 PROBE_IMPORT_COUNT = H["GAMEPAD_PROBE_IMPORT_COUNT"]
 PROBE_DATA_MAIN_TVECT = H["GAMEPAD_PROBE_MAIN_TVECT"]
@@ -157,7 +157,7 @@ PROBE_DATA_SIZE = H["GAMEPAD_PROBE_DATA_SIZE"]
 
 
 def check_imports():
-    """The import lists here against gamepad_stub.h's ISP_ list and gamepad.cpp's P_ list"""
+    """The import lists here against gamepad_stub.h's ISP_ list and gamepad_probe.cpp's P_ list"""
     driver = [s for _, names in DRIVER_IMPORTS for s in names]
     isp = [n for n, _ in enum_with(HEADER_ENUMS, "ISP_DEVICE_NEW")]
     assert len(driver) == len(isp) == H["GAMEPAD_IMPORT_COUNT"], "the driver's imports"
@@ -167,7 +167,7 @@ def check_imports():
     assert PROBE_LIST[-1] == "P_IMPORT_COUNT"
     assert len(probe) == len(PROBE_LIST) - 1 == PROBE_IMPORT_COUNT, "the probe's imports"
     for s, n in zip(probe, PROBE_LIST):
-        assert same_name(s, n[2:]), "probe import %s is %s in gamepad.cpp" % (s.decode(), n)
+        assert same_name(s, n[2:]), "probe import %s is %s in gamepad_probe.cpp" % (s.decode(), n)
 
 
 def pad(b, n):

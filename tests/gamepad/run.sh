@@ -11,5 +11,9 @@ echo "== the driver's rules: controls, values, needs, slots, stub layout"
 c++ -std=c++11 -O1 -Wall -I../../SheepRazor/src/include -I../../SheepRazor/src/gamepad -o "$out-model" \
 	test_model.cpp ../../SheepRazor/src/gamepad/gamepad_model.cpp
 "$out-model"
+echo "== the driver against a stand-in InputSprocket: devices, needs, values, unplugging, refused stubs"
+c++ -std=c++11 -O1 -Wall -Istubs -I../../SheepRazor/src/include -I../../SheepRazor/src/gamepad -o "$out-driver" \
+	test_driver.cpp ../../SheepRazor/src/gamepad/gamepad.cpp ../../SheepRazor/src/gamepad/gamepad_model.cpp
+"$out-driver" 2>/dev/null
 echo "== the guest stubs against this build's layout"
 python3 test_stubs.py
