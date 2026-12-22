@@ -673,9 +673,8 @@ static void check_floor(const Port &p, const char *what, const char *picture, do
 // is 1, so OpenGL interpolates the colours straight across the screen, and
 // the pixels should run from want_near to want_far (0xrrggbb) likewise. The
 // shaders divide out the q that interpolates the texture coordinates (see
-// projective() in gl_primitive.cpp), but Direct3D's do only once dxc has
-// rebuilt them, so there the result is only reported. far_q replaces q at
-// the far corners, when given.
+// projective() in gl_primitive.cpp). far_q replaces q at the far corners,
+// when given.
 static void floor_colours(uint32 ctx, const Port &fp, const char *what, const char *picture,
 	const float *near_col, const float *far_col, uint32 want_near, uint32 want_far,
 	double near = F_NEAR, double far_q = 0)
@@ -715,16 +714,11 @@ static void floor_colours(uint32 ctx, const Port &fp, const char *what, const ch
 			compared++;
 		}
 	const bool ok = compared > 1000 && worst <= 2;
-	if (!strcmp(gpu::DriverName(), "direct3d12"))
-		printf("info  %-46s %d pixels: off by %.1f on average, %d at most\n",
-			what, compared, compared ? sum / compared : 0.0, worst);
-	else {
-		checks++;
-		if (!ok)
-			failures++;
-		printf("%s  %-46s %d pixels: off by %.1f on average, %d at most%s\n", ok ? "ok  " : "FAIL",
-			what, compared, compared ? sum / compared : 0.0, worst, ok ? "" : " (wrong)");
-	}
+	checks++;
+	if (!ok)
+		failures++;
+	printf("%s  %-46s %d pixels: off by %.1f on average, %d at most%s\n", ok ? "ok  " : "FAIL",
+		what, compared, compared ? sum / compared : 0.0, worst, ok ? "" : " (wrong)");
 	save_picture(fp, picture);
 }
 
