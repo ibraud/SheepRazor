@@ -44,6 +44,23 @@ typedef int sock_t;
 static sock_t listen_sock = INVALID_SOCKET;
 static volatile bool running = false;
 
+// Commands read guest memory, the frame and the devices from the
+// channel's own thread. Once the emulator starts to take those apart,
+// none may run: commands_open is cleared first, and TestCtlExit() waits
+// for the one in progress (commands_busy). Both are read and written
+// with full barriers, so that a command either sees the channel closed
+// or is seen by the wait.
+static volatile int commands_open = 0;
+static volatile int commands_busy = 0;
+
+static std::string run_command(const std::string &line)
+{
+	__sync_fetch_and_add(&commands_busy, 1);
+	std::string reply = __sync_fetch_and_add(&commands_open, 0) ? TestCtlCommand(line) : std::string("err the emulator is shutting down");
+	__sync_fetch_and_sub(&commands_busy, 1);
+	return reply;
+}
+
 static void serve(sock_t s)
 {
 	std::string buf;
@@ -63,7 +80,7 @@ static void serve(sock_t s)
 				CLOSESOCK(s);
 				return;
 			}
-			std::string reply = TestCtlCommand(line) + "\n";
+			std::string reply = run_command(line) + "\n";
 			send(s, reply.c_str(), (int)reply.size(), 0);
 		}
 	}
@@ -120,6 +137,7 @@ void TestCtlInit(void)
 	}
 
 	running = true;
+	__sync_fetch_and_or(&commands_open, 1);
 #ifdef _WIN32
 	CreateThread(NULL, 0, accept_loop, NULL, 0, NULL);
 #else
@@ -130,9 +148,24 @@ void TestCtlInit(void)
 	fprintf(stderr, "testctl: listening on 127.0.0.1:%d\n", port);
 }
 
+/*
+ *  Deinitialization: before the emulator takes anything apart that a
+ *  command uses. A client that stays connected is told so from here on.
+ */
+
 void TestCtlExit(void)
 {
 	running = false;
+	__sync_fetch_and_and(&commands_open, 0);
+	// The command in progress ends on its own. Not for ever: one that
+	// waits for the thread that called this would never end.
+	for (int ms = 0; ms < 3000 && __sync_fetch_and_add(&commands_busy, 0) != 0; ms++) {
+#ifdef _WIN32
+		Sleep(1);
+#else
+		usleep(1000);
+#endif
+	}
 	if (listen_sock != INVALID_SOCKET) {
 		CLOSESOCK(listen_sock);
 		listen_sock = INVALID_SOCKET;

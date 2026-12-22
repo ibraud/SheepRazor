@@ -26,6 +26,14 @@ c++ -std=c++11 -O2 -Wall -DSEAMLESS_NO_GUEST -I../../SheepRazor/src/include -o "
 echo "== the test channel: a command line taken apart, hex bytes, pixels at each depth, the BMP header"
 c++ -std=c++11 -O1 -Wall -o "${out}_testctl" test_testctl.cpp
 "${out}_testctl"
+case "$(uname -s)" in
+MINGW*|MSYS*|CYGWIN*) ;;	# The test is written for POSIX sockets and threads
+*)
+	echo "== the test channel at shut-down: no command runs once TestCtlExit() has returned"
+	c++ -std=c++11 -O1 -Wall -Istubs -I../../SheepRazor/src/include -o "${out}_channel" test_channel_exit.cpp $src/testctl.cpp -lpthread
+	"${out}_channel" 2>/dev/null
+	;;
+esac
 # Every command the comment at the top of testctl_commands.cpp describes is
 # in its table, and every command in the table is described ("quit" is the
 # channel's own)

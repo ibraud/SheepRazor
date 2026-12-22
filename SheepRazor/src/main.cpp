@@ -296,6 +296,10 @@ void CDROMOpenDone() {
 
 void ExitAll(void)
 {
+	// No more commands from test scripts: they read what goes away below
+	// and the guest's memory, which the caller releases next
+	TestCtlExit();
+
 #if ENABLE_MON
 	// Deinitialize mon
 	mon_exit();
