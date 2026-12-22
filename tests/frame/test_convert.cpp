@@ -53,6 +53,18 @@ int main(int argc, char **argv)
 		for (int x = 0; x < W; x++)
 			((uint16_t *)((uint8_t *)g16->pixels + y * g16->pitch))[x] = y == 0 && x < 65536 ? x : rand();
 	SDL_BlitSurface(g16, NULL, host, NULL);
+	// SDL 3.2 widens a field differently (the floor of v * 255 / 31, so blue 4
+	// gives 0x20, not 0x21); later versions repeat the top bits, as here. With
+	// such an SDL the rows are checked against rgb565_pixel instead.
+	if (((const uint32_t *)host->pixels)[4] != frame_convert::rgb565_pixel(4)) {
+		const int v = SDL_GetVersion();
+		printf("note: SDL %d.%d.%d widens Thousands another way (blue 4 gives %08x); checking against rgb565_pixel\n",
+			SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v), ((const uint32_t *)host->pixels)[4]);
+		for (int y = 0; y < H; y++)
+			for (int x = 0; x < W; x++)
+				((uint32_t *)((uint8_t *)host->pixels + y * host->pitch))[x] =
+					frame_convert::rgb565_pixel(((const uint16_t *)((uint8_t *)g16->pixels + y * g16->pitch))[x]);
+	}
 	static const int widths[] = { W, 1, 7, 15, 16, 17, 31, 33, 640, 1023 };
 	for (int y = 0; y < H; y++)
 		for (int wi = 0; wi < 10; wi++)

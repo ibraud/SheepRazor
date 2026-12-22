@@ -53,5 +53,8 @@ vm="$(mktemp -d "${TMPDIR:-/tmp}/pkt.XXXXXX")/pkt.sheepvm"
 mkdir "$vm"
 trap 'rm -rf "$(dirname "$vm")"' EXIT
 printf 'ramsize 268435456\njit false\nnogui true\nnosound true\n' > "$vm/prefs"
+# No display or sound device, as tests/isa/run.sh: under WSL an SSH session's
+# SDL waits for ever on the desktop's Wayland socket
+export SDL_VIDEO_DRIVER="${SDL_VIDEO_DRIVER:-dummy}" SDL_AUDIO_DRIVER="${SDL_AUDIO_DRIVER:-dummy}"
 SS_PK_TEST=1 "$bin" "$vm" 2>&1 | grep "PK-TEST" | tee "$out-pk.txt"
 grep -q "PK-TEST: all tests passed" "$out-pk.txt"
