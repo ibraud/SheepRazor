@@ -423,17 +423,29 @@ static void test_busy(bool quick)
 	report();
 }
 
-// TimerExit with a task pending: no interrupt is asked for after it returns
-static void test_exit()
+// TimerExit with a task pending: no interrupt is asked for after it
+// returns. Each round starts the timer thread again and stops it a little
+// later than the round before, up to the task's time.
+static void test_exit(bool quick)
 {
-	reset("exit with a task pending");
-	ins(0);
-	prime(0, 3);
-	TimerExit();
-	int before = irq_count;
-	spin(30000);
-	if (irq_count != before)
+	const int rounds = quick ? 10 : 40;
+	int after = 0;
+	for (int r = 0; r < rounds; r++) {
+		if (r)
+			TimerInit();
+		reset("exit with a task pending");
+		ins(0);
+		prime(0, 3);
+		spin(r * 3000 / rounds);
+		TimerExit();
+		int before = irq_count;
+		spin(12000);
+		if (irq_count != before)
+			after++;
+	}
+	if (after)
 		fail("the timer thread asked for an interrupt after TimerExit");
+	printf("  exit with a task pending: %d rounds, an interrupt after TimerExit in %d\n", rounds, after);
 }
 
 int main(int argc, char **argv)
@@ -450,7 +462,7 @@ int main(int argc, char **argv)
 	test_one_task(quick);
 	test_prime_from_idle(quick);
 	test_busy(quick);
-	test_exit();
+	test_exit(quick);
 done:
 	if (failures) {
 		printf("%d failure(s)\n", failures);

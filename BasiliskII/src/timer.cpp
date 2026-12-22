@@ -94,6 +94,7 @@ static void *timer_func(void *arg);
 #if PRECISE_TIMING_MACH
 static clock_serv_t system_clock;
 static thread_act_t timer_thread;
+static pthread_t timer_pthread;
 static bool timer_thread_active = false;
 static tm_time_t wakeup_time_max = { 0x7fffffff, 999999999 };
 static tm_time_t wakeup_time = wakeup_time_max;
@@ -241,6 +242,7 @@ static bool timer_thread_init(void)
 
 	// Create thread in running state
 	suspend_count = 0;
+	timer_thread_cancel = false;
 	return (pthread_create(&timer_thread, NULL, timer_func, NULL) == 0);
 }
 
@@ -295,12 +297,16 @@ void TimerInit(void)
 	timer_thread = spawn_thread(timer_func, "Time Manager", B_REAL_TIME_PRIORITY, NULL);
 	resume_thread(timer_thread);
 #elif PRECISE_TIMING_MACH
-	pthread_t pthread;
-
 	host_get_clock_service(mach_host_self(), REALTIME_CLOCK, &system_clock);
 	semaphore_create(mach_task_self(), &wakeup_time_sem, SYNC_POLICY_FIFO, 1);
 
-	pthread_create(&pthread, NULL, &timer_func, NULL);
+	// Both are set here, not by the thread: a Time Manager call or TimerExit
+	// may come before the thread first runs
+	timer_thread_active = true;
+	if (pthread_create(&timer_pthread, NULL, &timer_func, NULL) == 0)
+		timer_thread = pthread_mach_thread_np(timer_pthread);
+	else
+		timer_thread_active = false;
 #endif
 #if PRECISE_TIMING_POSIX
 	timer_thread_active = timer_thread_init();
@@ -336,7 +342,14 @@ void TimerExit(void)
 #endif
 #if PRECISE_TIMING_MACH
 	if (timer_thread > 0) {
+
+		// Wait for the thread to end (its sleeps are 5 ms at most), so that
+		// it asks for no interrupt after this
+		semaphore_wait(wakeup_time_sem);
 		timer_thread_active = false;
+		semaphore_signal(wakeup_time_sem);
+		pthread_join(timer_pthread, NULL);
+		timer_thread = 0;
 		semaphore_destroy(mach_task_self(), wakeup_time_sem);
 	}
 #endif
@@ -632,9 +645,6 @@ static int32 timer_func(void *arg)
 #if PRECISE_TIMING_MACH
 static void *timer_func(void *arg)
 {
-	timer_thread = mach_thread_self();
-	timer_thread_active = true;
-
 	// Each sleep lasts 5 ms at most. The emulator changes wakeup_time under
 	// thread_suspend and then calls thread_abort to end a sleep in progress.
 	// An abort that comes before the sleep starts is lost: the sleep then runs
@@ -660,7 +670,7 @@ static void *timer_func(void *arg)
 		tm_time_t system_time;
 
 		timer_current_time(system_time);
-		if (timer_cmp_time(wakeup_time, system_time) < 0) {
+		if (timer_thread_active && timer_cmp_time(wakeup_time, system_time) < 0) {
 			wakeup_time = wakeup_time_max;
 			SetInterruptFlag(INTFLAG_TIMER);
 			TriggerInterrupt();
