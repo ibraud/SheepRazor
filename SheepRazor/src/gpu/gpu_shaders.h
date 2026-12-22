@@ -1,5 +1,5 @@
 // Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
-// Made by tools/rave/mkshaders.py from tools/rave/shaders/*.hlsl. Do not edit.
+// Made by tools/gpu/mkshaders.py from tools/gpu/shaders/*.hlsl. Do not edit.
 
 #define RAVE_SHADERS_HAVE_DXIL 1
 #define RAVE_SHADERS_DXIL_RQ 1

@@ -116,7 +116,7 @@ def main():
         f.write("// Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.\n")
         # The line names where this script and the sources were until 2026-12-22 (now tools/gpu):
         # it is kept so that the checked-in header, DXIL included, stays byte for byte the same.
-        f.write("// Made by tools/rave/mkshaders.py from tools/rave/shaders/*.hlsl. Do not edit.\n\n")
+        f.write("// Made by tools/gpu/mkshaders.py from tools/gpu/shaders/*.hlsl. Do not edit.\n\n")
         have_dxil = "_dxil[]" in "".join(parts)
         f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n" % (1 if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_RQ %d\n" % (dxil_rq if have_dxil else 0))
