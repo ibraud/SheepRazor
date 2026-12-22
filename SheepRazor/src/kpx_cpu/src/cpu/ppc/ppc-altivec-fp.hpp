@@ -51,6 +51,9 @@
 #ifdef __MINGW64__
 #include <fenv.h>	/* ieeefp.hpp only declares the functions there: FE_TONEAREST */
 #endif
+#if defined(__SSE2__)
+#include <emmintrin.h>	/* out here: inside the namespace its names would be altivec_fp's */
+#endif
 
 namespace altivec_fp {
 
@@ -311,7 +314,6 @@ static inline ALTIVEC_FP_NOINLINE void lanes_to_nearest(int kind, const uint32_t
 
 #if defined(__SSE2__)
 #define ALTIVEC_FP_SSE2 1
-#include <emmintrin.h>
 
 /* The same lanes four at a time with SSE2, for the kinds it does exactly
  * as lane() does. The NaN rules and VSCR[NJ] are masks on the lanes:

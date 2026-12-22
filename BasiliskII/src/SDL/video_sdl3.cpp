@@ -89,6 +89,15 @@
 void make_window_transparent(SDL_Window *window);
 void set_mouse_ignore(SDL_Window *window, int flag);
 
+// SDL 3.2's headers do not define SDL_RESTRICT (Debian 13 has 3.2.10)
+#ifndef SDL_RESTRICT
+#if defined(__GNUC__) || defined(__clang__)
+#define SDL_RESTRICT __restrict__
+#else
+#define SDL_RESTRICT
+#endif
+#endif
+
 #ifdef SHEEPSHAVER
 #include "seamless.h"			// SheepRazor: window mode's guest hook too (VideoVBL)
 #endif
