@@ -21,6 +21,7 @@
 #include "sysdeps.h"
 #include "cpu_emulation.h"
 #include "seamless.h"
+#include "seamless_guest.h"
 
 #include <math.h>
 #include <string.h>
@@ -37,10 +38,8 @@
 
 namespace seamless {
 
-static inline int16 be16(const uint8 *p) { return (int16)((p[0] << 8) | p[1]); }
-
 /*
- *  Guest memory access, bounds checked
+ *  The emulator's guest memory, for the readers in seamless_guest.cpp
  *
  *  Only low memory and RAM are mapped. A stray pointer read would crash the
  *  emulator, so every address taken from the guest is checked first.
@@ -54,150 +53,36 @@ static inline bool mapped(uint32 addr, uint32 len)
 	return addr >= RAMBase && end <= (uint64)RAMBase + RAMSize;
 }
 
-struct Reader {
-	bool ok;
-	Reader() : ok(true) {}
-	uint8 u8(uint32 a)   { if (!mapped(a, 1)) { ok = false; return 0; } return ReadMacInt8(a); }
-	uint16 u16(uint32 a) { if (!mapped(a, 2)) { ok = false; return 0; } return ReadMacInt16(a); }
-	uint32 u32(uint32 a) { if (!mapped(a, 4)) { ok = false; return 0; } return ReadMacInt32(a); }
-	uint32 ptr(uint32 a) { return u32(a) & 0x7fffffff; }	// Pointers may carry a flag in the top bit
-};
-
-// Low memory
-const uint32 LM_MBState    = 0x0172;	// Bit 7 set = mouse button up
-const uint32 LM_LayerPtr   = 0x0A90;	// Always points at some layer
-const uint32 LM_MBSaveLoc  = 0x0B5C;	// Handle to the open-menu save area
-const uint32 LM_MBarHeight = 0x0BAA;
-
-// Window and layer records
-const uint32 WR_LayerMark  = 0x4A;		// int16 0xDEAD in a layer
-const uint32 WR_Visible    = 0x6E;
-const uint32 WR_Hilited    = 0x6F;
-const uint32 WR_StrucRgn   = 0x72;
-const uint32 WR_ContRgn    = 0x76;
-const uint32 WR_Parent     = 0x82;		// Layers only
-const uint32 WR_Title      = 0x86;		// Windows only
-const uint32 WR_Next       = 0x90;
-const uint32 WR_FirstChild = 0x94;		// Layers only
-
-const int MAX_NODES = 512;
-const int MAX_DEPTH = 8;
-const uint32 MAX_REGION = 16384;
-
-static bool read_region(Reader &r, uint32 handle, std::vector<uint8> &out)
-{
-	out.clear();
-	if (!handle)
+class EmulatorMemory : public GuestMemory {
+public:
+	virtual bool Read(uint32 addr, uint8 *dst, uint32 len) const
+	{
+		if (!mapped(addr, len))
+			return false;
+		Mac2Host_memcpy(dst, addr, len);
 		return true;
-	const uint32 p = r.ptr(handle);
-	if (!r.ok || !p)
-		return r.ok;
-	const uint32 size = r.u16(p);
-	if (!r.ok || size < 10 || size > MAX_REGION || !mapped(p, size))
-		return false;
-	out.resize(size);
-	for (uint32 i = 0; i < size; i++)
-		out[i] = ReadMacInt8(p + i);
-	return true;
-}
-
-static bool walk(Reader &r, uint32 rec, uint32 app_layer, int depth, int &budget, std::vector<Window> &out, bool floating = false)
-{
-	bool first = true;
-	while (rec) {
-		// The first layer under the root holds the floating system windows
-		const bool floats = floating || (depth == 1 && first);
-		first = false;
-		if (--budget < 0 || depth > MAX_DEPTH)
-			return false;
-		const bool layer = r.u16(rec + WR_LayerMark) == 0xDEAD;
-		const bool visible = r.u8(rec + WR_Visible) != 0;
-		if (!r.ok)
-			return false;
-		if (layer) {
-			// Depth 0 is the root, depth 1 groups layers, depth 2 is an application
-			if (visible && !walk(r, r.ptr(rec + WR_FirstChild), depth >= 1 ? rec : 0, depth + 1, budget, out, floats))
-				return false;
-		} else if (visible) {
-			Window w;
-			w.addr = rec;
-			w.app_layer = app_layer;
-			w.hilited = r.u8(rec + WR_Hilited) != 0;
-			w.floating = floats;
-			// A window whose region cannot be read is left out; it must not
-			// stop the other windows from being tracked.
-			Reader rr;
-			if (!read_region(rr, r.ptr(rec + WR_StrucRgn), w.region) || !rr.ok)
-				w.region.clear();
-			if (!r.ok)
-				return false;
-			if (w.region.size() >= 10) {
-				w.top = be16(&w.region[2]); w.left = be16(&w.region[4]);
-				w.bottom = be16(&w.region[6]); w.right = be16(&w.region[8]);
-				if (w.bottom > w.top && w.right > w.left) {
-					// Top of the content region; bounds only, so read just those
-					w.content_top = w.top;
-					Reader cr;
-					const uint32 ch = cr.ptr(rec + WR_ContRgn);
-					const uint32 cp = ch ? cr.ptr(ch) : 0;
-					if (cp) {
-						const int16 ct = (int16)cr.u16(cp + 2);
-						if (cr.ok && ct >= w.top && ct <= w.bottom)
-							w.content_top = ct;
-					}
-					const uint32 th = r.ptr(rec + WR_Title);
-					const uint32 tp = th ? r.ptr(th) : 0;
-					if (tp) {
-						const uint8 n = r.u8(tp);
-						if (mapped(tp, 1 + n))
-							for (uint8 i = 0; i < n; i++)
-								w.title.push_back((char)ReadMacInt8(tp + 1 + i));
-					}
-					out.push_back(w);
-				}
-			}
-		}
-		rec = r.ptr(rec + WR_Next);
-		if (!r.ok)
-			return false;
 	}
-	return true;
-}
+};
+static EmulatorMemory guest_memory;
 
 bool ReadWindows(std::vector<Window> &out)
 {
-	Reader r;
-	uint32 rec = r.ptr(LM_LayerPtr);
-	if (!r.ok || !rec || r.u16(rec + WR_LayerMark) != 0xDEAD || !r.ok)
-		return false;
-	for (int i = 0; ; i++) {				// Climb to the root layer
-		const uint32 parent = r.ptr(rec + WR_Parent);
-		if (!r.ok || i > MAX_DEPTH)
-			return false;
-		if (!parent)
-			break;
-		if (r.u16(parent + WR_LayerMark) != 0xDEAD || !r.ok)
-			return false;
-		rec = parent;
-	}
-	std::vector<Window> wins;
-	int budget = MAX_NODES;
-	if (!walk(r, rec, 0, 0, budget, wins))
-		return false;
-	out.swap(wins);
-	return true;
+	return ReadWindowTree(guest_memory, out);
+}
+
+bool ReadGuestDisplays(std::vector<GuestDisplay> &out)
+{
+	return ReadDeviceList(guest_memory, out);
 }
 
 /*
  *  Guest hook: the event filter
  */
 
-const uint32 LM_JGNEFilter = 0x029A;
 
 static uint32 hook_stub = 0;			// Guest address of our filter
 static uint32 wne_stub = 0;				// Guest address of our WaitNextEvent routine
 static uint32 err_stub = 0;				// Guest address of our SysError routine
-const uint32 LM_ToolTable = 0x0E00;		// Toolbox trap table
 static bool hook_installed = false;
 static int hook_age = 1000000;			// Ticks since the filter last ran
 static int hook_wait = 0;				// Ticks windows have been on screen
@@ -703,8 +588,6 @@ void GuestEventFilter(const M68kRegisters *regs)
  *  progress.
  */
 
-const uint32 LM_Ticks = 0x016A;
-const uint32 LM_MTemp = 0x0828;			// Mouse location
 
 static uint32 wm_last_pos = 0;
 static uint32 wm_last_move = 0;			// Guest Ticks at the pointer's last move
@@ -812,41 +695,6 @@ bool GuestButtonDown(void)
 
 
 /*
- *  Open menus
- *
- *  The menu save area starts with the offset of the innermost open menu's
- *  entry, or 0 if no menu is open. Entries are 28 bytes, the first one at
- *  offset 28, and each begins with the menu's rectangle.
- */
-
-struct MenuRect { int16 top, left, bottom, right; };
-
-static void read_menus(std::vector<MenuRect> &out)
-{
-	out.clear();
-	Reader r;
-	const uint32 h = r.ptr(LM_MBSaveLoc);
-	const uint32 p = h ? r.ptr(h) : 0;
-	if (!r.ok || !p)
-		return;
-	const uint32 last = r.u16(p);
-	if (!r.ok || last < 28 || last > 28 * 16 || last % 28)
-		return;
-	for (uint32 off = 28; off <= last; off += 28) {
-		MenuRect m;
-		m.top = (int16)r.u16(p + off);
-		m.left = (int16)r.u16(p + off + 2);
-		m.bottom = (int16)r.u16(p + off + 4);
-		m.right = (int16)r.u16(p + off + 6);
-		if (!r.ok)
-			break;
-		if (m.bottom > m.top && m.right > m.left)
-			out.push_back(m);
-	}
-}
-
-
-/*
  *  Mask
  */
 
@@ -896,39 +744,6 @@ int DisplaysCopy(Display *out, int max, int &ox, int &oy)
 const std::vector<Display> &Displays(void) { return displays; }
 int OriginX(void) { return origin_x; }
 int OriginY(void) { return origin_y; }
-
-bool ReadGuestDisplays(std::vector<GuestDisplay> &out)
-{
-	out.clear();
-	Reader r;
-	const uint32 main_gd = r.ptr(0x8a4);		// MainDevice
-	uint32 gd = r.ptr(0x8a8);					// DeviceList
-	for (int n = 0; gd && n < 16 && r.ok; n++) {
-		const uint32 p = r.ptr(gd);
-		if (!r.ok || !p)
-			return false;
-		GuestDisplay d;
-		d.refnum = (int16)r.u16(p);
-		const uint16 flags = r.u16(p + 20);
-		d.active = (flags & 0x8000) != 0;
-		d.main = gd == main_gd;
-		d.top = (int16)r.u16(p + 34); d.left = (int16)r.u16(p + 36);
-		d.bottom = (int16)r.u16(p + 38); d.right = (int16)r.u16(p + 40);
-		d.base = 0; d.row_bytes = 0; d.depth = 0;
-		const uint32 pmh = r.ptr(p + 22);
-		const uint32 pm = pmh ? r.ptr(pmh) : 0;
-		if (pm) {
-			d.base = ReadMacInt32(pm);			// The frame buffer is not in RAM
-			d.row_bytes = r.u16(pm + 4) & 0x3fff;
-			d.depth = r.u16(pm + 32);
-		}
-		if (!r.ok)
-			return false;
-		out.push_back(d);
-		gd = r.ptr(p + 30);						// gdNextGD
-	}
-	return r.ok && !out.empty();
-}
 
 static std::vector<Window> windows;			// Last good window list
 static std::vector<MenuRect> menus;
@@ -1068,7 +883,7 @@ Rect Update(int width, int height, const uint8 *fb, int pitch, const Rect *chang
 		windows.swap(now);
 		hook_tick();
 	}
-	read_menus(menus);
+	ReadMenuRects(guest_memory, menus);
 	if (origin_x || origin_y)
 		for (size_t i = 0; i < menus.size(); i++) {
 			menus[i].top -= origin_y; menus[i].bottom -= origin_y;

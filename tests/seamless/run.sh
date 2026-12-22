@@ -11,8 +11,12 @@ echo "== stacking rule, text conversion, desktop mode for full-screen programs"
 echo "== the depth Icon Services draws at, on displays of different depths"
 c++ -std=c++11 -O1 -Wall -o "${out}_icon" test_icon_depth.cpp
 "${out}_icon"
+echo "== the guest's window tree, open menus and device list, read from a memory built by hand"
+c++ -std=c++11 -O1 -Wall -DSEAMLESS_NO_GUEST -I../../SheepRazor/src/include -o "${out}_guest" test_guest.cpp $src/seamless_guest.cpp
+"${out}_guest"
 for f in ../../tools/guestwin/fixtures/*.json; do
 	echo "== $f"
+	python3 fixture_mem.py "$f" | "${out}_guest" --fixture
 	python3 - "$f" <<'PY' | "$out"
 import json, sys
 d = json.load(open(sys.argv[1]))
