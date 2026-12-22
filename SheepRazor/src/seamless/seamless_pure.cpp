@@ -15,6 +15,7 @@
 
 #include "seamless.h"
 #include "seamless_hooks.h"
+#include "seamless_mask.h"
 
 #include <math.h>
 #include <string.h>
@@ -415,6 +416,121 @@ int MenuBarRows(int mbar_height, int &last)
 bool BlankMenuBar(bool drawn, bool seen, int mbar_height)
 {
 	return !drawn && (!seen || mbar_height <= 0);
+}
+
+
+/*
+ *  The base mask
+ */
+
+void ToCanvas(std::vector<Window> &windows, int origin_x, int origin_y)
+{
+	if (!origin_x && !origin_y)
+		return;
+	for (size_t i = 0; i < windows.size(); i++) {
+		Window &w = windows[i];
+		w.top -= origin_y; w.bottom -= origin_y; w.content_top -= origin_y;
+		w.left -= origin_x; w.right -= origin_x;
+		OffsetRegion(w.region, -origin_x, -origin_y);
+	}
+}
+
+void ToCanvas(std::vector<MenuRect> &menus, int origin_x, int origin_y)
+{
+	if (!origin_x && !origin_y)
+		return;
+	for (size_t i = 0; i < menus.size(); i++) {
+		menus[i].top -= origin_y; menus[i].bottom -= origin_y;
+		menus[i].left -= origin_x; menus[i].right -= origin_x;
+	}
+}
+
+static uint32 fnv(uint32 h, const void *data, size_t n)
+{
+	const uint8 *p = (const uint8 *)data;
+	for (size_t i = 0; i < n; i++)
+		h = (h ^ p[i]) * 16777619u;
+	return h;
+}
+
+uint32 SceneSignature(const std::vector<Window> &windows, const std::vector<MenuRect> &menus,
+	int mbar_height, const std::vector<Display> &displays)
+{
+	uint32 sig = 2166136261u;
+	for (size_t i = 0; i < windows.size(); i++) {
+		sig = fnv(sig, &windows[i].addr, sizeof(uint32));
+		sig = fnv(sig, &windows[i].region[0], windows[i].region.size());
+	}
+	if (!menus.empty())
+		sig = fnv(sig, &menus[0], menus.size() * sizeof(MenuRect));
+	sig = fnv(sig, &mbar_height, sizeof(mbar_height));
+	if (!displays.empty())
+		sig = fnv(sig, &displays[0], displays.size() * sizeof(Display));
+	return sig;
+}
+
+struct MaskRows { uint8 *base; int width, height; };
+
+static void fill_span(void *ctx, int y, int x0, int x1)
+{
+	const MaskRows *m = (const MaskRows *)ctx;
+	memset(m->base + (size_t)y * m->width + x0, 0xff, x1 - x0);
+}
+
+static void fill_rect(const MaskRows &m, int top, int left, int bottom, int right)
+{
+	if (top < 0) top = 0;
+	if (left < 0) left = 0;
+	if (bottom > m.height) bottom = m.height;
+	if (right > m.width) right = m.width;
+	for (int y = top; y < bottom; y++)
+		if (left < right)
+			memset(m.base + (size_t)y * m.width + left, 0xff, right - left);
+}
+
+struct OwnerRows { uint16 *owner; int width; uint16 id; };
+
+static void own_span(void *ctx, int y, int x0, int x1)
+{
+	const OwnerRows *o = (const OwnerRows *)ctx;
+	uint16 *p = o->owner + (size_t)y * o->width + x0;
+	for (int n = x1 - x0; n > 0; n--)
+		*p++ = o->id;
+}
+
+void BuildBaseMask(const MaskScene &s, uint8 *base, uint16 *owner)
+{
+	const size_t pixels = (size_t)s.width * s.height;
+	const std::vector<Window> &windows = *s.windows;
+	MaskRows rows = { base, s.width, s.height };
+	memset(base, 0, pixels);
+	memset(owner, 0, pixels * sizeof(uint16));
+	for (size_t i = windows.size(); i-- > 0; ) {		// Back to front, so the front window wins
+		OwnerRows own = { owner, s.width, (uint16)(i + 1) };
+		RasteriseRegion(&windows[i].region[0], windows[i].region.size(), s.width, s.height, own_span, &own);
+	}
+	if (!s.per_window)
+		for (size_t i = 0; i < windows.size(); i++)
+			RasteriseRegion(&windows[i].region[0], windows[i].region.size(), s.width, s.height, fill_span, &rows);
+	if (s.show_desktop)
+		memset(base, 0xff, pixels);
+	if (!s.main)
+		fill_rect(rows, 0, 0, s.mbar_height, s.width);
+	else										// The menu bar is on the main display
+		fill_rect(rows, s.main->y, s.main->x, s.main->y + s.mbar_height, s.main->x + s.main->w);
+	for (size_t i = 0; i < s.menus->size(); i++) {	// One pixel of frame, two of shadow
+		const MenuRect &m = (*s.menus)[i];
+		fill_rect(rows, m.top - 1, m.left - 1, m.bottom + 2, m.right + 2);
+	}
+}
+
+bool ClipToCanvas(const Rect &r, int width, int height, int &x0, int &y0, int &x1, int &y1)
+{
+	x0 = r.x < 0 ? 0 : r.x;
+	y0 = r.y < 0 ? 0 : r.y;
+	x1 = r.x + r.w > width ? width : r.x + r.w;
+	y1 = r.y + r.h > height ? height : r.y + r.h;
+	return r.w > 0 && r.h > 0 && x1 > x0 && y1 > y0;
 }
 
 

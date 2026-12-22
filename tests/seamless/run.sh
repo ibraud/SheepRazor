@@ -17,6 +17,9 @@ c++ -std=c++11 -O1 -Wall -DSEAMLESS_NO_GUEST -I../../SheepRazor/src/include -o "
 echo "== when the guest hooks go in, whose process is asked for, how long the front application sleeps"
 c++ -std=c++11 -O1 -Wall -DSEAMLESS_NO_GUEST -I../../SheepRazor/src/include -o "${out}_hooks" test_hooks.cpp $src/seamless_pure.cpp
 "${out}_hooks"
+echo "== the base mask and owner map of a scene, its signature, canvas coordinates"
+c++ -std=c++11 -O1 -Wall -DSEAMLESS_NO_GUEST -I../../SheepRazor/src/include -o "${out}_mask" test_mask.cpp $src/seamless_pure.cpp
+"${out}_mask"
 for f in ../../tools/guestwin/fixtures/*.json; do
 	echo "== $f"
 	python3 fixture_mem.py "$f" | "${out}_guest" --fixture

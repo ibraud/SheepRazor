@@ -23,6 +23,7 @@
 #include "seamless.h"
 #include "seamless_guest.h"
 #include "seamless_hooks.h"
+#include "seamless_mask.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,58 +134,14 @@ int OriginY(void) { return origin_y; }
 static std::vector<Window> windows;			// Last good window list
 static std::vector<MenuRect> menus;
 static int mbar_height = 0;
-static uint32 base_sig = 0;					// Signature of what base_mask was built from
-
-static uint32 fnv(uint32 h, const void *data, size_t n)
-{
-	const uint8 *p = (const uint8 *)data;
-	for (size_t i = 0; i < n; i++)
-		h = (h ^ p[i]) * 16777619u;
-	return h;
-}
-
-static void fill_span(void *, int y, int x0, int x1)
-{
-	memset(&base_mask[(size_t)y * mask_w + x0], 0xff, x1 - x0);
-}
-
-static void fill_rect(int top, int left, int bottom, int right)
-{
-	if (top < 0) top = 0;
-	if (left < 0) left = 0;
-	if (bottom > mask_h) bottom = mask_h;
-	if (right > mask_w) right = mask_w;
-	for (int y = top; y < bottom; y++)
-		if (left < right)
-			memset(&base_mask[(size_t)y * mask_w + left], 0xff, right - left);
-}
-
-static void own_span(void *ctx, int y, int x0, int x1)
-{
-	const uint16 id = (uint16)(size_t)ctx;
-	uint16 *p = &owner_map[(size_t)y * mask_w + x0];
-	for (int n = x1 - x0; n > 0; n--)
-		*p++ = id;
-}
+static uint32 base_sig = 0;					// Signature of what base_mask was built from (SceneSignature)
 
 static void build_base(void)
 {
 	generation++;
-	memset(&base_mask[0], 0, base_mask.size());
-	memset(&owner_map[0], 0, owner_map.size() * sizeof(uint16));
-	for (size_t i = windows.size(); i-- > 0; )		// Back to front, so the front window wins
-		RasteriseRegion(&windows[i].region[0], windows[i].region.size(), mask_w, mask_h, own_span, (void *)(i + 1));
-	if (!per_window)
-		for (size_t i = 0; i < windows.size(); i++)
-			RasteriseRegion(&windows[i].region[0], windows[i].region.size(), mask_w, mask_h, fill_span, NULL);
-	if (show_desktop_applied)
-		memset(&base_mask[0], 0xff, base_mask.size());
-	if (displays.empty())
-		fill_rect(0, 0, mbar_height, mask_w);
-	else										// The menu bar is on the main display
-		fill_rect(displays[0].y, displays[0].x, displays[0].y + mbar_height, displays[0].x + displays[0].w);
-	for (size_t i = 0; i < menus.size(); i++)	// One pixel of frame, two of shadow
-		fill_rect(menus[i].top - 1, menus[i].left - 1, menus[i].bottom + 2, menus[i].right + 2);
+	const MaskScene scene = { mask_w, mask_h, &windows, &menus, mbar_height,
+		displays.empty() ? NULL : &displays[0], per_window, show_desktop_applied };
+	BuildBaseMask(scene, &base_mask[0], &owner_map[0]);
 }
 
 // SEAMLESS_DEBUG=dragcheck: after a drag's mask was brought up to date in
@@ -235,45 +192,37 @@ static void drag_check(int width, int height, const uint8 *fb, int pitch, const 
 	}
 }
 
-Rect Update(int width, int height, const uint8 *fb, int pitch, const Rect *changed)
+// Size the mask for the canvas. True if it was another size before:
+// everything starts again.
+static bool size_mask(int width, int height)
 {
-	Rect dirty = {0, 0, 0, 0};
-	if (width <= 0 || height <= 0)
-		return dirty;
+	if (width == mask_w && height == mask_h)
+		return false;
+	mask_w = width; mask_h = height;
+	base_mask.assign((size_t)width * height, 0);
+	owner_map.assign((size_t)width * height, 0);
+	final_mask.assign((size_t)width * height, 0);
+	prev_mask.assign((size_t)width * height, 0);
+	drag_ref.clear();
+	had_drag_ref = false;
+	drag_mask_valid = false;
+	base_sig = 0;
+	return true;
+}
 
-	bool rebuilt = false;
-	if (width != mask_w || height != mask_h) {
-		mask_w = width; mask_h = height;
-		base_mask.assign((size_t)width * height, 0);
-		owner_map.assign((size_t)width * height, 0);
-		final_mask.assign((size_t)width * height, 0);
-		prev_mask.assign((size_t)width * height, 0);
-		drag_ref.clear();
-		had_drag_ref = false;
-		drag_mask_valid = false;
-		base_sig = 0;
-		rebuilt = true;
-	}
-
-	// Gather what the base mask depends on; keep the old list on a bad read
+// Gather what the base mask depends on, in canvas coordinates: the
+// windows (the old list is kept on a bad read), the open menus and the menu
+// bar's height
+static void read_scene(void)
+{
 	std::vector<Window> now;
 	if (ReadWindows(now)) {
-		if (origin_x || origin_y)
-			for (size_t i = 0; i < now.size(); i++) {	// To canvas coordinates
-				Window &w = now[i];
-				w.top -= origin_y; w.bottom -= origin_y; w.content_top -= origin_y;
-				w.left -= origin_x; w.right -= origin_x;
-				OffsetRegion(w.region, -origin_x, -origin_y);
-			}
+		ToCanvas(now, origin_x, origin_y);
 		windows.swap(now);
 		HookTick(!windows.empty());
 	}
 	ReadMenuRects(guest_memory, menus);
-	if (origin_x || origin_y)
-		for (size_t i = 0; i < menus.size(); i++) {
-			menus[i].top -= origin_y; menus[i].bottom -= origin_y;
-			menus[i].left -= origin_x; menus[i].right -= origin_x;
-		}
+	ToCanvas(menus, origin_x, origin_y);
 	// The guest sets the menu bar height to 0 while a contextual menu is
 	// open (seen with the Finder's), while a program such as a full-screen
 	// game hides the menu bar, and through a restart. The overlay shows the
@@ -282,36 +231,37 @@ Rect Update(int width, int height, const uint8 *fb, int pitch, const Rect *chang
 	// (video_sdl3.cpp), its lower part showed through.
 	static int shown_mbar_height = 20;
 	mbar_height = MenuBarRows((int16)ReadMacInt16(LM_MBarHeight), shown_mbar_height);
+}
 
-	uint32 sig = 2166136261u;
-	for (size_t i = 0; i < windows.size(); i++) {
-		sig = fnv(sig, &windows[i].addr, sizeof(uint32));
-		sig = fnv(sig, &windows[i].region[0], windows[i].region.size());
-	}
-	if (!menus.empty())
-		sig = fnv(sig, &menus[0], menus.size() * sizeof(MenuRect));
-	sig = fnv(sig, &mbar_height, sizeof(mbar_height));
-	if (!displays.empty())
-		sig = fnv(sig, &displays[0], displays.size() * sizeof(Display));
+// Build the base mask again if the scene, or whether the desktop is shown,
+// is not what it was built from. True if it was built ('must': build it
+// anyway).
+static bool refresh_base(bool must)
+{
+	const uint32 sig = SceneSignature(windows, menus, mbar_height, displays);
 	const bool sd = show_desktop;
 	if (sd != show_desktop_applied) {
 		show_desktop_applied = sd;
-		rebuilt = true;
+		must = true;
 	}
-	if (sig != base_sig || rebuilt) {
-		base_sig = sig;
-		build_base();
-		rebuilt = true;
-	}
+	if (sig == base_sig && !must)
+		return false;
+	base_sig = sig;
+	build_base();
+	return true;
+}
 
-	// While the button is held, the guest may draw outside any window (drag
-	// outlines, for instance). Show whatever differs from the frame captured
-	// when the button went down.
+// While the button is held, the guest may draw outside any window (drag
+// outlines, for instance), and whatever differs from the frame captured
+// when the button went down is shown. Capture that frame when it goes down
+// ('started' is set) and drop it when it comes up: returns true then, for
+// the mask to be made again without what the drag added.
+static bool track_drag(bool can_ref, int width, int height, const uint8 *fb, int pitch, bool &started)
+{
 	const bool button = GuestButtonDown();
-	const bool can_ref = fb != NULL && pitch >= width * 4;
-	bool new_ref = false;
+	started = false;
 	if (button && can_ref && !had_drag_ref) {
-		new_ref = true;
+		started = true;
 		drag_ref.resize((size_t)width * height);
 		for (int y = 0; y < height; y++)
 			memcpy(&drag_ref[(size_t)y * width], fb + (size_t)y * pitch, (size_t)width * 4);
@@ -319,8 +269,25 @@ Rect Update(int width, int height, const uint8 *fb, int pitch, const Rect *chang
 		had_drag_ref = true;
 	} else if (!button && had_drag_ref) {
 		had_drag_ref = false;
-		rebuilt = true;						// Drop whatever the drag added
+		return true;
 	}
+	return false;
+}
+
+Rect Update(int width, int height, const uint8 *fb, int pitch, const Rect *changed)
+{
+	Rect dirty = {0, 0, 0, 0};
+	if (width <= 0 || height <= 0)
+		return dirty;
+
+	bool rebuilt = size_mask(width, height);
+	read_scene();
+	rebuilt = refresh_base(rebuilt) || rebuilt;
+
+	const bool can_ref = fb != NULL && pitch >= width * 4;
+	bool new_ref;
+	if (track_drag(can_ref, width, height, fb, pitch, new_ref))
+		rebuilt = true;
 
 	if (!rebuilt && !had_drag_ref) {
 		drag_mask_valid = false;
@@ -334,14 +301,9 @@ Rect Update(int width, int height, const uint8 *fb, int pitch, const Rect *chang
 	// the emulation thread while the button was held.
 	const bool drag_now = had_drag_ref && menus.empty() && can_ref;
 	int rx0 = 0, ry0 = 0, rx1 = width, ry1 = height;
-	if (!rebuilt && !new_ref && drag_now && drag_mask_valid && changed != NULL) {
-		rx0 = changed->x < 0 ? 0 : changed->x;
-		ry0 = changed->y < 0 ? 0 : changed->y;
-		rx1 = changed->x + changed->w > width ? width : changed->x + changed->w;
-		ry1 = changed->y + changed->h > height ? height : changed->y + changed->h;
-		if (changed->w <= 0 || changed->h <= 0 || rx1 <= rx0 || ry1 <= ry0)
-			return dirty;					// The frame is as it was
-	}
+	if (!rebuilt && !new_ref && drag_now && drag_mask_valid && changed != NULL
+		&& !ClipToCanvas(*changed, width, height, rx0, ry0, rx1, ry1))
+		return dirty;						// The frame is as it was
 	const bool part = rx1 - rx0 < width || ry1 - ry0 < height;
 	drag_mask_valid = drag_now;
 
