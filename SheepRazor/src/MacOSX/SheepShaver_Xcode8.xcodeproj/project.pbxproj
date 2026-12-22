@@ -89,6 +89,13 @@
 		5EA51E5500000000000000C1 /* testctl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000C0 /* testctl.cpp */; };
 		5EA51E550000000000001001 /* pseudo_kernel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001000 /* pseudo_kernel.cpp */; };
 		5EA51E550000000000001011 /* awacs_dbdma.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001010 /* awacs_dbdma.cpp */; };
+		5EA51E550000000000001021 /* pk_log.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001020 /* pk_log.cpp */; };
+		5EA51E550000000000001031 /* pk_rom.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001030 /* pk_rom.cpp */; };
+		5EA51E550000000000001041 /* pk_map.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001040 /* pk_map.cpp */; };
+		5EA51E550000000000001051 /* pk_records.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001050 /* pk_records.cpp */; };
+		5EA51E550000000000001061 /* pk_mp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001060 /* pk_mp.cpp */; };
+		5EA51E550000000000001071 /* pk_mp_calls.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001070 /* pk_mp_calls.cpp */; };
+		5EA51E550000000000001081 /* pk_selftest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001080 /* pk_selftest.cpp */; };
 		5EA51E5500000000000000D1 /* seamless.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000D0 /* seamless.cpp */; };
 		5EA51E5500000000000000E1 /* seamless_host.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000E0 /* seamless_host.cpp */; };
 		5EA51E5500000000000000F1 /* rave.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F0 /* rave.cpp */; };
@@ -356,6 +363,13 @@
 		5EA51E5500000000000000C0 /* testctl.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = testctl.cpp; path = ../seamless/testctl.cpp; sourceTree = "<group>"; };
 		5EA51E550000000000001000 /* pseudo_kernel.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pseudo_kernel.cpp; path = ../newworld/pseudo_kernel.cpp; sourceTree = "<group>"; };
 		5EA51E550000000000001010 /* awacs_dbdma.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = awacs_dbdma.cpp; path = ../newworld/awacs_dbdma.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000001020 /* pk_log.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pk_log.cpp; path = ../newworld/pk_log.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000001030 /* pk_rom.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pk_rom.cpp; path = ../newworld/pk_rom.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000001040 /* pk_map.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pk_map.cpp; path = ../newworld/pk_map.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000001050 /* pk_records.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pk_records.cpp; path = ../newworld/pk_records.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000001060 /* pk_mp.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pk_mp.cpp; path = ../newworld/pk_mp.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000001070 /* pk_mp_calls.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pk_mp_calls.cpp; path = ../newworld/pk_mp_calls.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000001080 /* pk_selftest.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pk_selftest.cpp; path = ../newworld/pk_selftest.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000D0 /* seamless.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless.cpp; path = ../seamless/seamless.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000E0 /* seamless_host.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless_host.cpp; path = ../seamless/seamless_host.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F0 /* rave.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave.cpp; path = ../rave/rave.cpp; sourceTree = "<group>"; };
@@ -798,6 +812,13 @@
 				5EA51E5500000000000000C0 /* testctl.cpp */,
 				5EA51E550000000000001000 /* pseudo_kernel.cpp */,
 				5EA51E550000000000001010 /* awacs_dbdma.cpp */,
+				5EA51E550000000000001020 /* pk_log.cpp */,
+				5EA51E550000000000001030 /* pk_rom.cpp */,
+				5EA51E550000000000001040 /* pk_map.cpp */,
+				5EA51E550000000000001050 /* pk_records.cpp */,
+				5EA51E550000000000001060 /* pk_mp.cpp */,
+				5EA51E550000000000001070 /* pk_mp_calls.cpp */,
+				5EA51E550000000000001080 /* pk_selftest.cpp */,
 				5EA51E5500000000000000D0 /* seamless.cpp */,
 				5EA51E5500000000000000E0 /* seamless_host.cpp */,
 				5EA51E5500000000000000F0 /* rave.cpp */,
@@ -1170,6 +1191,13 @@
 				5EA51E5500000000000000C1 /* testctl.cpp in Sources */,
 				5EA51E550000000000001001 /* pseudo_kernel.cpp in Sources */,
 				5EA51E550000000000001011 /* awacs_dbdma.cpp in Sources */,
+				5EA51E550000000000001021 /* pk_log.cpp in Sources */,
+				5EA51E550000000000001031 /* pk_rom.cpp in Sources */,
+				5EA51E550000000000001041 /* pk_map.cpp in Sources */,
+				5EA51E550000000000001051 /* pk_records.cpp in Sources */,
+				5EA51E550000000000001061 /* pk_mp.cpp in Sources */,
+				5EA51E550000000000001071 /* pk_mp_calls.cpp in Sources */,
+				5EA51E550000000000001081 /* pk_selftest.cpp in Sources */,
 				5EA51E5500000000000000D1 /* seamless.cpp in Sources */,
 				5EA51E5500000000000000E1 /* seamless_host.cpp in Sources */,
 				5EA51E5500000000000000F1 /* rave.cpp in Sources */,
