@@ -5417,6 +5417,269 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 }
 
 
+#ifdef ENABLE_SEAMLESS
+// Seamless mode, the mouse not grabbed: is this press for the guest? A
+// press away from everything the guest shows is not (seen when the overlay
+// took a click it was supposed to let through); its release is swallowed
+// too. One that is, is given the pointer's place first.
+static bool seamless_button_down(const SDL_Event &event)
+{
+	const unsigned int button = event.button.button;
+	const bool ours = seamless_pointer_on_guest();
+	seamless::DebugLog("button %u down in SDL window %u (overlay is %u) at %d,%d: %s", button, (unsigned)event.button.windowID,
+		(unsigned)SDL_GetWindowID(sdl_window), seamless_px, seamless_py, ours ? "sent to guest" : "DROPPED, not over the guest");
+	if (button < 8 && !ours) {
+		seamless_swallowed[button] = true;
+		return false;
+	}
+	seamless_feed_pointer();	// The click must land where the pointer is now
+	// A press in one of the guest's own windows while the
+	// whole guest screen is away in its Space: the user is
+	// back on the ordinary desktop, where the overlay (drag
+	// outlines, menus) is needed. End desktop mode.
+	// (A window the guest opens meanwhile is held back until
+	// desktop mode is over; see HostFrame.)
+	// (Not while the Space is on its way in: a press then is
+	// no sign the user has gone back)
+	if (seamless::space_mode && seamless_space_reached && event.button.windowID != SDL_GetWindowID(sdl_window)
+	 && !seamless_window_on_active_space(sdl_window)) {
+		seamless::DebugLog("desktop mode: press in a guest window on another Space, leaving");
+		seamless::SetShowDesktop(false);
+	}
+	return true;
+}
+#endif
+
+static void handle_button_down(const SDL_Event &event)
+{
+	const unsigned int button = event.button.button;
+#ifdef ENABLE_SEAMLESS
+	// (grabbed, every press is the program's, as in a window)
+	if (seamless_mode && !mouse_grabbed && !seamless_button_down(event))
+		return;
+#endif
+	if (button == SDL_BUTTON_LEFT)
+		ADBMouseDown(0);
+	else if (button == SDL_BUTTON_RIGHT)
+		VideoRightButton(true);
+	else if (button == SDL_BUTTON_MIDDLE)
+		ADBMouseDown(2);
+}
+
+static void handle_button_up(const SDL_Event &event)
+{
+	const unsigned int button = event.button.button;
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode) {
+		if (button < 8 && seamless_swallowed[button]) {
+			seamless_swallowed[button] = false;
+			return;
+		}
+		seamless_feed_pointer();
+	}
+#endif
+	if (button == SDL_BUTTON_LEFT)
+		ADBMouseUp(0);
+	else if (button == SDL_BUTTON_RIGHT)
+		VideoRightButton(false);
+	else if (button == SDL_BUTTON_MIDDLE)
+		ADBMouseUp(2);
+}
+
+static void handle_mouse_motion(SDL_Event &event)
+{
+	if (mouse_grabbed) {
+		drv->mouse_moved(event.motion.xrel, event.motion.yrel);
+		return;
+	}
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode)
+		return;					// The VBL tick tracks the pointer
+#endif
+	SDL_ConvertEventToRenderCoordinates(sdl_renderer, &event);
+#ifdef VIDEO_CHROMAKEY
+	if (display_type == DISPLAY_CHROMAKEY) {
+		int xl, yl;
+		ADBGetPosition(xl, yl);
+		uint8 *p = (uint8 *)host_surface->pixels;
+		const int OFS = 2;
+		if (xl >= OFS) p += (xl - OFS) * SDL_GetPixelFormatDetails(host_surface->format)->bytes_per_pixel;
+		if (yl >= OFS) p += (yl - OFS) * host_surface->pitch;
+		set_mouse_ignore(sdl_window, *(uint32 *)p == VIDEO_CHROMAKEY);
+	}
+#endif
+	drv->mouse_moved(event.motion.x, event.motion.y);
+}
+
+static void handle_mouse_wheel(const SDL_Event &event)
+{
+	if (!event.wheel.y)
+		return;
+	if (!mouse_wheel_mode) {
+		int key = (event.wheel.y < 0) ^ mouse_wheel_reverse ? 0x79 : 0x74;	// Page up/down
+		ADBKeyDown(key);
+		ADBKeyUp(key);
+	}
+	else {
+		int key = (event.wheel.y < 0) ^ mouse_wheel_reverse ? 0x3d : 0x3e;	// Cursor up/down
+		for (int i = 0; i < mouse_wheel_lines; i++) {
+			ADBKeyDown(key);
+			ADBKeyUp(key);
+		}
+	}
+}
+
+// The Mac key code of a key event: from the keycode table where one is in
+// use and the key is no hotkey, else from the key's symbol. CODE_INVALID or
+// CODE_HOTKEY when it is not for the guest.
+static int mac_keycode(SDL_KeyboardEvent const &key, bool key_down)
+{
+	int code = CODE_INVALID;
+	if (use_keycodes && event2keycode(key, key_down) != CODE_HOTKEY)
+		code = keycode_table[key.scancode & 0xff];
+	if (code == CODE_INVALID)
+		code = event2keycode(key, key_down);
+	return code;
+}
+
+static void handle_key_down(const SDL_Event &event)
+{
+	if (event.key.repeat)
+		return;
+#ifdef ENABLE_SEAMLESS
+	// Hotkey-F2 shows or hides the guest desktop. It acts when
+	// F2 goes down: acting on its release, as the other hotkeys
+	// do, missed it whenever Control was let go first.
+	if (seamless_mode && event.key.key == SDLK_F2 && is_hotkey_down(event.key)) {
+		seamless_f2_hotkey = true;
+		if (seamless_program && seamless::ShowDesktop()) {
+			// A program has the guest screen at its own size:
+			// desktop mode is the only way it is shown
+			seamless::DebugLog("hotkey-F2: ignored, the guest is at a program's size");
+			return;
+		}
+		seamless::SetShowDesktop(!seamless::ShowDesktop());
+		seamless::DebugLog("hotkey-F2: desktop %s", seamless::ShowDesktop() ? "shown" : "hidden");
+		return;
+	}
+#endif
+	// Hotkey-F5 grabs or lets go of the mouse. As hotkey-F2, it
+	// acts when F5 goes down, and neither the press nor the
+	// release reaches the guest. (It used to act on the release
+	// and let the press through, with no release after it.)
+	if (event.key.key == SDLK_F5 && is_hotkey_down(event.key)) {	// SheepRazor: with hardcursor too
+		f5_hotkey = true;
+		hotkey_mouse_grab();
+		return;
+	}
+	int code = mac_keycode(event.key, true);
+	if (code < 0)
+		return;
+	if (emul_suspended) {
+		if (code == 0x31)
+			drv->resume();	// Space wakes us up
+		return;
+	}
+	code = modify_opt_cmd(code);
+	if (code != 0x39)
+		ADBKeyDown(code);
+	if (code == 0x36)
+		ctrl_down = true;
+	if (code == 0x3a)
+		opt_down = true;
+	if (code == 0x37)
+		cmd_down = true;
+}
+
+static void handle_key_up(const SDL_Event &event)
+{
+#ifdef ENABLE_SEAMLESS
+	if (seamless_mode && event.key.key == SDLK_F2 && seamless_f2_hotkey) {
+		seamless_f2_hotkey = false;		// Its release is not for the guest either
+		return;
+	}
+#endif
+	if (event.key.key == SDLK_F5 && f5_hotkey) {
+		f5_hotkey = false;
+		return;
+	}
+	int code = mac_keycode(event.key, false);
+	if (code < 0)
+		return;
+	code = modify_opt_cmd(code);
+	if (code == 0x39)
+		(SDL_GetModState() & SDL_KMOD_CAPS ? ADBKeyDown : ADBKeyUp)(code);
+	else
+		ADBKeyUp(code);
+	if (code == 0x36)
+		ctrl_down = false;
+	if (code == 0x3a)
+		opt_down = false;
+	if (code == 0x37)
+		cmd_down = false;
+}
+
+static void handle_event(SDL_Event &event)
+{
+#ifdef SHEEPSHAVER
+	// Game controllers, for InputSprocket
+	if (GamepadEvent(&event))
+		return;
+#endif
+
+	switch (event.type) {
+
+	// Mouse button
+	case SDL_EVENT_MOUSE_BUTTON_DOWN:
+		handle_button_down(event);
+		break;
+	case SDL_EVENT_MOUSE_BUTTON_UP:
+		handle_button_up(event);
+		break;
+
+	// Mouse moved
+	case SDL_EVENT_MOUSE_MOTION:
+		handle_mouse_motion(event);
+		break;
+
+	case SDL_EVENT_MOUSE_WHEEL:
+		handle_mouse_wheel(event);
+		break;
+
+	// Keyboard
+	case SDL_EVENT_KEY_DOWN:
+		handle_key_down(event);
+		break;
+	case SDL_EVENT_KEY_UP:
+		handle_key_up(event);
+		break;
+
+	case SDL_EVENT_WINDOW_EXPOSED:
+		// Hidden parts exposed, force complete refresh of window
+		force_complete_window_refresh();
+		break;
+
+#ifdef ENABLE_SEAMLESS
+	case SDL_EVENT_WINDOW_FOCUS_GAINED:
+		if (seamless_per_window)
+			seamless::HostFocusGained(event.window.windowID);
+		break;
+#endif
+
+	case SDL_EVENT_WINDOW_RESTORED:
+		// Force a complete window refresh when activating, to avoid redraw artifacts otherwise.
+		force_complete_window_refresh();
+		break;
+
+	// Window "close" widget clicked
+	case SDL_EVENT_QUIT:
+		if (SDL_GetModState() & (SDL_KMOD_LALT | SDL_KMOD_RALT)) break;
+		ADBKeyDown(0x7f);	// Power key
+		ADBKeyUp(0x7f);
+		break;
+	}
+}
+
 static void handle_events(void)
 {
 	SDL_Event events[10];
@@ -5425,228 +5688,8 @@ static void handle_events(void)
 
 	while ((n_events = SDL_PeepEvents(events, n_max_events, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST)) > 0) {
 		SDL_AddAtomicInt(&host_input_count, 1);
-		for (int i = 0; i < n_events; i++) {
-			SDL_Event & event = events[i];
-
-#ifdef SHEEPSHAVER
-			// Game controllers, for InputSprocket
-			if (GamepadEvent(&event))
-				continue;
-#endif
-
-			switch (event.type) {
-
-			// Mouse button
-			case SDL_EVENT_MOUSE_BUTTON_DOWN: {
-				unsigned int button = event.button.button;
-#ifdef ENABLE_SEAMLESS
-				if (seamless_mode && !mouse_grabbed) {	// (grabbed, every press is the program's, as in a window)
-					// A press away from everything the guest shows is not for
-					// the guest (seen when the overlay took a click it was
-					// supposed to let through)
-					const bool ours = seamless_pointer_on_guest();
-					seamless::DebugLog("button %u down in SDL window %u (overlay is %u) at %d,%d: %s", button, (unsigned)event.button.windowID,
-						(unsigned)SDL_GetWindowID(sdl_window), seamless_px, seamless_py, ours ? "sent to guest" : "DROPPED, not over the guest");
-					if (button < 8 && !ours) {
-						seamless_swallowed[button] = true;
-						break;
-					}
-					seamless_feed_pointer();	// The click must land where the pointer is now
-					// A press in one of the guest's own windows while the
-					// whole guest screen is away in its Space: the user is
-					// back on the ordinary desktop, where the overlay (drag
-					// outlines, menus) is needed. End desktop mode.
-					// (A window the guest opens meanwhile is held back until
-					// desktop mode is over; see HostFrame.)
-					// (Not while the Space is on its way in: a press then is
-					// no sign the user has gone back)
-					if (seamless::space_mode && seamless_space_reached && event.button.windowID != SDL_GetWindowID(sdl_window)
-					 && !seamless_window_on_active_space(sdl_window)) {
-						seamless::DebugLog("desktop mode: press in a guest window on another Space, leaving");
-						seamless::SetShowDesktop(false);
-					}
-				}
-#endif
-				if (button == SDL_BUTTON_LEFT)
-					ADBMouseDown(0);
-				else if (button == SDL_BUTTON_RIGHT)
-					VideoRightButton(true);
-				else if (button == SDL_BUTTON_MIDDLE)
-					ADBMouseDown(2);
-				break;
-			}
-			case SDL_EVENT_MOUSE_BUTTON_UP: {
-				unsigned int button = event.button.button;
-#ifdef ENABLE_SEAMLESS
-				if (seamless_mode) {
-					if (button < 8 && seamless_swallowed[button]) {
-						seamless_swallowed[button] = false;
-						break;
-					}
-					seamless_feed_pointer();
-				}
-#endif
-				if (button == SDL_BUTTON_LEFT)
-					ADBMouseUp(0);
-				else if (button == SDL_BUTTON_RIGHT)
-					VideoRightButton(false);
-				else if (button == SDL_BUTTON_MIDDLE)
-					ADBMouseUp(2);
-				break;
-			}
-
-			// Mouse moved
-			case SDL_EVENT_MOUSE_MOTION:
-				if (mouse_grabbed) {
-					drv->mouse_moved(event.motion.xrel, event.motion.yrel);
-				} else {
-#ifdef ENABLE_SEAMLESS
-					if (seamless_mode)
-						break;					// The VBL tick tracks the pointer
-#endif
-					SDL_ConvertEventToRenderCoordinates(sdl_renderer, &event);
-#ifdef VIDEO_CHROMAKEY
-					if (display_type == DISPLAY_CHROMAKEY) {
-						int xl, yl;
-						ADBGetPosition(xl, yl);
-						uint8 *p = (uint8 *)host_surface->pixels;
-						const int OFS = 2;
-						if (xl >= OFS) p += (xl - OFS) * SDL_GetPixelFormatDetails(host_surface->format)->bytes_per_pixel;
-						if (yl >= OFS) p += (yl - OFS) * host_surface->pitch;
-						set_mouse_ignore(sdl_window, *(uint32 *)p == VIDEO_CHROMAKEY);
-					}
-#endif
-					drv->mouse_moved(event.motion.x, event.motion.y);
-				}
-				break;
-
-			case SDL_EVENT_MOUSE_WHEEL:
-				if (!event.wheel.y) break;
-				if (!mouse_wheel_mode) {
-					int key = (event.wheel.y < 0) ^ mouse_wheel_reverse ? 0x79 : 0x74;	// Page up/down
-					ADBKeyDown(key);
-					ADBKeyUp(key);
-				}
-				else {
-					int key = (event.wheel.y < 0) ^ mouse_wheel_reverse ? 0x3d : 0x3e;	// Cursor up/down
-					for (int i = 0; i < mouse_wheel_lines; i++) {
-						ADBKeyDown(key);
-						ADBKeyUp(key);
-					}
-				}
-			break;
-
-			// Keyboard
-			case SDL_EVENT_KEY_DOWN: {
-				if (event.key.repeat)
-					break;
-#ifdef ENABLE_SEAMLESS
-				// Hotkey-F2 shows or hides the guest desktop. It acts when
-				// F2 goes down: acting on its release, as the other hotkeys
-				// do, missed it whenever Control was let go first.
-				if (seamless_mode && event.key.key == SDLK_F2 && is_hotkey_down(event.key)) {
-					seamless_f2_hotkey = true;
-					if (seamless_program && seamless::ShowDesktop()) {
-						// A program has the guest screen at its own size:
-						// desktop mode is the only way it is shown
-						seamless::DebugLog("hotkey-F2: ignored, the guest is at a program's size");
-						break;
-					}
-					seamless::SetShowDesktop(!seamless::ShowDesktop());
-					seamless::DebugLog("hotkey-F2: desktop %s", seamless::ShowDesktop() ? "shown" : "hidden");
-					break;
-				}
-#endif
-				// Hotkey-F5 grabs or lets go of the mouse. As hotkey-F2, it
-				// acts when F5 goes down, and neither the press nor the
-				// release reaches the guest. (It used to act on the release
-				// and let the press through, with no release after it.)
-				if (event.key.key == SDLK_F5 && is_hotkey_down(event.key)) {	// SheepRazor: with hardcursor too
-					f5_hotkey = true;
-					hotkey_mouse_grab();
-					break;
-				}
-				int code = CODE_INVALID;
-				if (use_keycodes && event2keycode(event.key, true) != CODE_HOTKEY)
-					code = keycode_table[event.key.scancode & 0xff];
-				if (code == CODE_INVALID)
-					code = event2keycode(event.key, true);
-				if (code >= 0) {
-					if (!emul_suspended) {
-						code = modify_opt_cmd(code);
-						if (code != 0x39)
-							ADBKeyDown(code);
-						if (code == 0x36)
-							ctrl_down = true;
-						if (code == 0x3a)
-							opt_down = true;
-						if (code == 0x37)
-							cmd_down = true;
-						
-					} else {
-						if (code == 0x31)
-							drv->resume();	// Space wakes us up
-					}
-				}
-				break;
-			}
-			case SDL_EVENT_KEY_UP: {
-#ifdef ENABLE_SEAMLESS
-				if (seamless_mode && event.key.key == SDLK_F2 && seamless_f2_hotkey) {
-					seamless_f2_hotkey = false;		// Its release is not for the guest either
-					break;
-				}
-#endif
-				if (event.key.key == SDLK_F5 && f5_hotkey) {
-					f5_hotkey = false;
-					break;
-				}
-				int code = CODE_INVALID;
-				if (use_keycodes && event2keycode(event.key, false) != CODE_HOTKEY)
-					code = keycode_table[event.key.scancode & 0xff];
-				if (code == CODE_INVALID)
-					code = event2keycode(event.key, false);
-				if (code >= 0) {
-					code = modify_opt_cmd(code);
-					if (code == 0x39)
-						(SDL_GetModState() & SDL_KMOD_CAPS ? ADBKeyDown : ADBKeyUp)(code);
-					else
-						ADBKeyUp(code);
-					if (code == 0x36)
-						ctrl_down = false;
-					if (code == 0x3a)
-						opt_down = false;
-					if (code == 0x37)
-						cmd_down = false;
-				}
-				break;
-			}
-			
-			case SDL_EVENT_WINDOW_EXPOSED:
-				// Hidden parts exposed, force complete refresh of window
-				force_complete_window_refresh();
-				break;
-					
-#ifdef ENABLE_SEAMLESS
-			case SDL_EVENT_WINDOW_FOCUS_GAINED:
-				if (seamless_per_window)
-					seamless::HostFocusGained(event.window.windowID);
-				break;
-#endif
-
-			case SDL_EVENT_WINDOW_RESTORED:
-				// Force a complete window refresh when activating, to avoid redraw artifacts otherwise.
-				force_complete_window_refresh();
-				break;
-
-			// Window "close" widget clicked
-			case SDL_EVENT_QUIT:
-				if (SDL_GetModState() & (SDL_KMOD_LALT | SDL_KMOD_RALT)) break;
-				ADBKeyDown(0x7f);	// Power key
-				ADBKeyUp(0x7f);
-				break;
-			}
-		}
+		for (int i = 0; i < n_events; i++)
+			handle_event(events[i]);
 	}
 }
 
