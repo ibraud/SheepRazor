@@ -419,6 +419,14 @@ On main at 83c63796. Dates are those of the merge or commit.
   once, and a driver or probe from another build is refused
   (`GAMEPAD_STUB_LAYOUT`). `Gamepad Probe.bin` shows the values live, and
   `GAMEPAD_PROBE=test` runs a scripted check with testctl's virtual pad.
+- 2026-12-21, clean pass (gamepad-tools): `gamepad.cpp` is split by
+  dependency: `gamepad_stub.h` (the stubs' numbers), `gamepad_model`
+  (the rules, no SDL or emulator headers), `gamepad_host` (SDL, behind
+  `gamepad_host.h`), `gamepad.cpp` (the driver) and `gamepad_probe.cpp`.
+  The guest-program tools share `tools/common/macfile.py`, the ISA
+  checkers `tests/isa/isa_dump.py`. New tests: `tests/gamepad`
+  (`test_model`, `test_driver`) and `tests/tools`; `tests/README.md`
+  lists every test folder. No behaviour changed.
 - 2026-12-11, #13 (altivec-alias): 23 AltiVec operations in the
   interpreter (merges, packs, high unpacks, vpkpx, vperm, vsldoi, vsro)
   wrote vD before reading every source, so `vmrghw v3,v3,v4` and the like

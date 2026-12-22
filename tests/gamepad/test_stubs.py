@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 """Checks the guest stubs tools/gamepad/mkdriver.py makes against the
-emulator: that the script reads gamepad.h's constants as the compiler does,
+emulator: that the script reads gamepad_stub.h's constants as the compiler does,
 and that the driver and the probe carry this build's stub layout, in r12 and
 in a data-section header the loader leaves alone."""
 
@@ -27,11 +27,11 @@ def check(ok, what):
 
 
 def compiler_constants(tmp):
-    """gamepad.h's constants as the C++ compiler sees them"""
+    """gamepad_stub.h's constants as the C++ compiler sees them"""
     src = os.path.join(tmp, "constants.cpp")
     exe = os.path.join(tmp, "constants")
     with open(src, "w") as f:
-        f.write("#include <stdio.h>\ntypedef unsigned int uint32;\n#include \"gamepad.h\"\nint main() {\n")
+        f.write("#include <stdio.h>\n#include \"gamepad_stub.h\"\nint main() {\n")
         for name in m.H:
             f.write('\tprintf("%%s %%ld\\n", "%s", (long)%s);\n' % (name, name))
         f.write("\treturn 0;\n}\n")
@@ -94,7 +94,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         cc = compiler_constants(tmp)
         bad = [n for n in m.H if cc[n] != m.H[n]]
-        check(not bad, "mkdriver.py reads gamepad.h's %d constants as the compiler does%s"
+        check(not bad, "mkdriver.py reads gamepad_stub.h's %d constants as the compiler does%s"
               % (len(m.H), (": not " + ", ".join(bad)) if bad else ""))
         out = subprocess.run([sys.executable, os.path.join(TOOLS, "mkdriver.py"), tmp],
                              capture_output=True, text=True)

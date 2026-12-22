@@ -124,6 +124,9 @@
 		5EA51E550000000000003A01 /* rave_renderer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000003A00 /* rave_renderer.cpp */; };
 		5EA51E5500000000000000F5 /* opengl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F4 /* opengl.cpp */; };
 		5EA51E550000000000006A01 /* gamepad.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000006A00 /* gamepad.cpp */; };
+		5EA51E550000000000006D01 /* gamepad_probe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000006D00 /* gamepad_probe.cpp */; };
+		5EA51E550000000000006C01 /* gamepad_host.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000006C00 /* gamepad_host.cpp */; };
+		5EA51E550000000000006B01 /* gamepad_model.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000006B00 /* gamepad_model.cpp */; };
 		5EA51E5500000000000000F7 /* gl_context.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000F6 /* gl_context.cpp */; };
 		6DC491CC1EACA4CD88B9EA22 /* gl_vertex.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6CC491CC1EACA4CD88B9EA22 /* gl_vertex.cpp */; };
 		6D4D8AF0BEAA8A7EB2FBEEB6 /* gl_transform.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C4D8AF0BEAA8A7EB2FBEEB6 /* gl_transform.cpp */; };
@@ -432,6 +435,9 @@
 		5EA51E550000000000003A00 /* rave_renderer.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = rave_renderer.cpp; path = ../rave/rave_renderer.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F4 /* opengl.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = opengl.cpp; path = ../opengl/opengl.cpp; sourceTree = "<group>"; };
 		5EA51E550000000000006A00 /* gamepad.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gamepad.cpp; path = ../gamepad/gamepad.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000006D00 /* gamepad_probe.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gamepad_probe.cpp; path = ../gamepad/gamepad_probe.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000006C00 /* gamepad_host.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gamepad_host.cpp; path = ../gamepad/gamepad_host.cpp; sourceTree = "<group>"; };
+		5EA51E550000000000006B00 /* gamepad_model.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gamepad_model.cpp; path = ../gamepad/gamepad_model.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000F6 /* gl_context.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_context.cpp; path = ../opengl/gl_context.cpp; sourceTree = "<group>"; };
 		6CC491CC1EACA4CD88B9EA22 /* gl_vertex.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_vertex.cpp; path = ../opengl/gl_vertex.cpp; sourceTree = "<group>"; };
 		6C4D8AF0BEAA8A7EB2FBEEB6 /* gl_transform.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_transform.cpp; path = ../opengl/gl_transform.cpp; sourceTree = "<group>"; };
@@ -928,6 +934,9 @@
 				6C0F3C525AE21A9366BA6A90 /* gl_primitive.cpp */,
 				6C520FBCE24036C3BA7C1B2B /* gl_guest.cpp */,
 				5EA51E550000000000006A00 /* gamepad.cpp */,
+				5EA51E550000000000006D00 /* gamepad_probe.cpp */,
+				5EA51E550000000000006C00 /* gamepad_host.cpp */,
+				5EA51E550000000000006B00 /* gamepad_model.cpp */,
 			);
 			name = SDL;
 			path = ../SDL;
@@ -1328,6 +1337,9 @@
 				5EA51E550000000000003A01 /* rave_renderer.cpp in Sources */,
 				5EA51E5500000000000000F5 /* opengl.cpp in Sources */,
 				5EA51E550000000000006A01 /* gamepad.cpp in Sources */,
+				5EA51E550000000000006D01 /* gamepad_probe.cpp in Sources */,
+				5EA51E550000000000006C01 /* gamepad_host.cpp in Sources */,
+				5EA51E550000000000006B01 /* gamepad_model.cpp in Sources */,
 				5EA51E5500000000000000F7 /* gl_context.cpp in Sources */,
 				6DC491CC1EACA4CD88B9EA22 /* gl_vertex.cpp in Sources */,
 				6D4D8AF0BEAA8A7EB2FBEEB6 /* gl_transform.cpp in Sources */,
