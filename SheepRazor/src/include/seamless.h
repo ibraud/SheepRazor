@@ -288,6 +288,10 @@ bool OpaqueAt(int x, int y);
 // jGNEFilter) and carries requests out there, in the context of the
 // application that owns the window.
 
+// Hands the core its table of the routines below that the guest's patched
+// code reaches through EMUL_OP (core_hooks.h); at start-up
+void RegisterCoreHooks(void);
+
 // The guest is resetting; the hook is gone.
 void GuestReset(void);
 uint32 ResetCount(void);		// How often that has happened

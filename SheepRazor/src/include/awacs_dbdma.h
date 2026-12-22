@@ -21,6 +21,8 @@
 #ifndef AWACS_DBDMA_H
 #define AWACS_DBDMA_H
 
+#include "core_hooks.h"
+
 /*
  *  An AWACS sound chip and the DBDMA channel that feeds it, for guests on
  *  the pseudo-kernel (Mac OS 9.1 to 9.2.2). Their own sound output drives
@@ -48,7 +50,7 @@ extern bool AwacsDbdmaStart(void);
 
 // The registers' addresses for the davbus node's "AAPL,address" property,
 // and the interrupt set and its members for "driver-ist"
-enum { AWACS_ADDRESSES = 3, AWACS_INTERRUPTS = 3 };
+enum { AWACS_ADDRESSES = NEWWORLD_SOUND_ADDRESSES, AWACS_INTERRUPTS = NEWWORLD_SOUND_INTERRUPTS };
 extern uint32 AwacsDbdmaAddress(int n);		// 0: chip, 1: DMA out, 2: DMA in
 extern uint32 AwacsDbdmaInterruptSet(void);
 extern uint32 AwacsDbdmaInterruptMember(int n);	// 0: chip, 1: DMA out, 2: DMA in

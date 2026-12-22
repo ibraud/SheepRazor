@@ -6,27 +6,10 @@
 # its violation is fixed; the check names entries that allow nothing any
 # more. Add one only with a reason the owner accepts.
 
-reason: the core calls the NewWorld pseudo-kernel and its sound chip by name (PkActive, PkHandleTrap, AwacsDbdma...); to turn round: a table of hooks in a core header that newworld fills in (REPORT.md, 1)
-upward SheepRazor/src/emul_op.cpp -> SheepRazor/src/include/awacs_dbdma.h
-upward SheepRazor/src/emul_op.cpp -> SheepRazor/src/include/pseudo_kernel.h
-upward SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp -> SheepRazor/src/include/awacs_dbdma.h
-upward SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp -> SheepRazor/src/include/pseudo_kernel.h
-upward SheepRazor/src/name_registry.cpp -> SheepRazor/src/include/awacs_dbdma.h
-upward SheepRazor/src/name_registry.cpp -> SheepRazor/src/include/pseudo_kernel.h
-upward SheepRazor/src/rom_patches.cpp -> SheepRazor/src/include/pseudo_kernel.h
-
 reason: native_services.cpp registers RaveDispatch, GLDispatch and GamepadDispatch for their native ops by name (moved there from sheepshaver_glue.cpp's NATIVE_OP switch, which now includes none of the three); to turn round: each service registers its routine from its own Init, and its lines in native_services.cpp go (REPORT.md, 2)
 upward SheepRazor/src/native_services.cpp -> SheepRazor/src/include/gamepad.h
 upward SheepRazor/src/native_services.cpp -> SheepRazor/src/include/opengl.h
 upward SheepRazor/src/native_services.cpp -> SheepRazor/src/include/rave.h
-
-reason: the core calls seamless mode and OpenGL's gamma by name (emul_op.cpp, sheepshaver_glue.cpp, video.cpp); to turn round: hooks in video.h that the services register (REPORT.md, 3)
-upward SheepRazor/src/emul_op.cpp -> SheepRazor/src/include/seamless.h
-upward SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp -> SheepRazor/src/include/seamless.h
-upward SheepRazor/src/video.cpp -> SheepRazor/src/include/opengl.h
-
-reason: icon_depth.h is plain arithmetic that includes only <stdint.h>, kept beside seamless mode; to turn round: count it as a types header in layers.json once the seamless area agrees
-upward SheepRazor/src/video.cpp -> SheepRazor/src/include/icon_depth.h
 
 reason: files below the host layer use SDL through my_sdl.h: sheepshaver_glue.cpp (ticks and the event pump) and bincue.cpp (upstream's CD audio mixing); gamepad's SDL side is now gamepad_host.cpp, a host-layer module (REPORT.md, 5)
 upward SheepRazor/src/bincue.cpp -> SheepRazor/src/include/my_sdl.h
@@ -90,7 +73,6 @@ header-alone SheepRazor/src/Unix/sigregs.h
 header-alone SheepRazor/src/include/adb.h
 header-alone SheepRazor/src/include/audio.h
 header-alone SheepRazor/src/include/audio_defs.h
-header-alone SheepRazor/src/include/awacs_dbdma.h
 header-alone SheepRazor/src/include/bincue.h
 header-alone SheepRazor/src/include/cdrom.h
 header-alone SheepRazor/src/include/clip.h

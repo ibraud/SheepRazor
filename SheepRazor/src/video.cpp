@@ -40,7 +40,6 @@
 #include "version.h"
 #include "thunks.h"
 #include "icon_depth.h"
-#include "opengl.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -360,6 +359,15 @@ void NQDMisc(uint32 arg1, uintptr arg2)
 
 // Prototypes
 static int16 set_gamma(VidLocals *csSave, uint32 gamma);
+
+// Who hears of a new gamma table (video.h); nobody until one is set
+static void no_gamma_listener(void) {}
+static VideoGammaListener gamma_listener = no_gamma_listener;
+
+void VideoSetGammaListener(VideoGammaListener listener)
+{
+	gamma_listener = listener ? listener : no_gamma_listener;
+}
 
 
 /*
@@ -1036,7 +1044,7 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 		}
 		if (ctx->primary) {
 			video_set_gamma(256);
-			GLGammaChanged();
+			gamma_listener();
 		}
 	} else { // User-supplied gamma table
 
@@ -1081,7 +1089,7 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 				mac_gamma[i].blue = ReadMacInt8(p_blue + (i >> shift));
 			}
 			if (ctx->primary)
-				GLGammaChanged();
+				gamma_listener();
 		}
 		video_set_gamma(256);
 	}

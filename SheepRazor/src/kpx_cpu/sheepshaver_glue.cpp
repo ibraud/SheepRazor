@@ -24,7 +24,7 @@
 #include "main.h"
 #include "prefs.h"
 #include "xlowmem.h"
-#include "seamless.h"
+#include "core_hooks.h"
 #include "emul_op.h"
 #include "rom_patches.h"
 #include "macos_util.h"
@@ -34,8 +34,6 @@
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "thunks.h"
-#include "pseudo_kernel.h"
-#include "awacs_dbdma.h"
 #if PPC_A64_JIT
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -315,7 +313,7 @@ void sheepshaver_cpu::execute_sheep(uint32 opcode)
 	case 2:		// EXEC_NATIVE
 		if (NATIVE_OP_field::extract(opcode) == NATIVE_PK_CALL) {
 			// NewWorld pseudo-kernel trap: the handler sets pc itself
-			PkHandleTrap(registers());
+			core_hooks::newworld->trap(registers());
 			break;
 		}
 		execute_native_op(NATIVE_OP_field::extract(opcode));
@@ -951,7 +949,8 @@ static inline bool sheepshaver_jit_access_valid(uint32 ea, uint32 size, bool sto
 	// The pseudo-kernel's copy of the ROM at 0xFFC00000 (read only). Loads
 	// from it went to mincore each time, which the ROM's own loads did in
 	// their millions at boot (a profile put 21% of the samples there).
-	if (!store && PkRomShadowSize && sheepshaver_jit_range_contains(ea, size, PkRomShadowBase, PkRomShadowSize))
+	if (!store && core_hooks::newworld_state.rom_shadow_size
+	 && sheepshaver_jit_range_contains(ea, size, core_hooks::newworld_state.rom_shadow_base, core_hooks::newworld_state.rom_shadow_size))
 		return true;
 	if (sheepshaver_jit_range_contains(ea, size, (uint32)KERNEL_DATA_BASE, KERNEL_AREA_SIZE))
 		return true;
@@ -1429,7 +1428,7 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 			static int logged = 0;
 			if (logged < 400) {
 				logged++;
-				seamless::DebugLog("guest bad access skipped: pc %08x lr %08x address %08x, app '%.*s', Ticks %u", pc, cpu->lr(),
+				core_hooks::seamless->debug_log("guest bad access skipped: pc %08x lr %08x address %08x, app '%.*s', Ticks %u", pc, cpu->lr(),
 					(unsigned)(addr - (uintptr)RAMBaseHost + RAMBase), (int)ReadMacInt8(0x910) & 31, (const char *)Mac2HostAddr(0x911), (unsigned)ReadMacInt32(0x16a));
 			}
 #endif
@@ -2013,7 +2012,7 @@ static uint32 pk_entry = 0;	// pseudo-kernel start address
 
 static bool pk_syscall(powerpc_cpu *cpu)
 {
-	return PkHandleSyscall(cpu->registers());
+	return core_hooks::newworld->syscall(cpu->registers());
 }
 
 /*
@@ -2850,8 +2849,8 @@ void init_emul_ppc(void)
 
 	// NewWorld ROMs run by the host pseudo-kernel start at the 68k
 	// emulator's own entry
-	if (PkActive()) {
-		pk_entry = PkStart(ppc_cpu->registers());
+	if (NewWorldActive()) {
+		pk_entry = core_hooks::newworld->start(ppc_cpu->registers());
 		if (pk_entry == 0) {
 			fprintf(stderr, "NewWorld: the pseudo-kernel could not start\n");
 			QuitEmulator();
@@ -2956,7 +2955,7 @@ void init_emul_op_trampolines(basic_dyngen & dg)
 
 void emul_ppc(uint32 entry)
 {
-	if (PkActive())
+	if (NewWorldActive())
 		entry = pk_entry;
 #if 0
 	ppc_cpu->start_log();
@@ -2981,8 +2980,8 @@ void TriggerInterrupt(void)
 #endif
   // After the CPU's flag is set, so that the pseudo-kernel's sleep ends
   // with the interrupt ready to be taken
-  if (PkActive())
-	  PkKick();
+  if (NewWorldActive())
+	  core_hooks::newworld->kick();
 }
 
 void HandleInterrupt(powerpc_registers *r)
@@ -3021,8 +3020,8 @@ void HandleInterrupt(powerpc_registers *r)
 #endif
 
 	// The NewWorld pseudo-kernel delivers its own interrupts
-	if (PkActive()) {
-		PkHandleInterrupt(r);
+	if (NewWorldActive()) {
+		core_hooks::newworld->interrupt(r);
 		return;
 	}
 
@@ -3148,7 +3147,7 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		EtherIRQ();
 		break;
 	case NATIVE_AWACS_IRQ:
-		AwacsDbdmaInterrupt();
+		core_hooks::newworld->sound_interrupt();
 		break;
 	case NATIVE_ETHER_INIT:
 		gpr(3) = InitStreamModule((void *)gpr(3));

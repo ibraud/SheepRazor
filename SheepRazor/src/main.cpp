@@ -52,6 +52,8 @@
 #include "rave.h"
 #include "opengl.h"
 #include "gamepad.h"
+#include "seamless.h"
+#include "pseudo_kernel.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -77,6 +79,11 @@ static void sheepshaver_write_byte(uintptr adr, uint32 b)
 
 bool InitAll(const char *vmdir)
 {
+	// The services the core calls through tables (core_hooks.h) hand
+	// them over, before the ROM is patched
+	PkRegister();
+	seamless::RegisterCoreHooks();
+
 	// Load NVRAM
 	XPRAMInit(vmdir);
 
@@ -263,6 +270,7 @@ bool InitAll(const char *vmdir)
 	RaveInit();															// RAVE drawing engine
 	WriteMacInt32(XLM_RAVE_ENTRY, RaveEntry());
 	GLInit();															// OpenGL
+	VideoSetGammaListener(GLGammaChanged);
 	WriteMacInt32(XLM_OPENGL_ENTRY, GLEntry());
 	GamepadInit();														// Game controllers for InputSprocket
 	WriteMacInt32(XLM_GAMEPAD_ENTRY, GamepadEntry());

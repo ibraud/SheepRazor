@@ -174,6 +174,12 @@ extern void VideoQuitFullScreen(void);
 
 extern void video_set_palette(void);
 extern void video_set_gamma(int n_colors);
+
+// A routine to call, on the emulation thread, each time the guest gives
+// the main display a gamma table (after mac_gamma holds it). One listener:
+// OpenGL's, which puts its pictures through the ramp (main.cpp sets it).
+typedef void (*VideoGammaListener)(void);
+extern void VideoSetGammaListener(VideoGammaListener listener);
 extern void video_set_cursor(void);
 extern bool video_can_change_cursor(void);
 extern bool VideoCursorShown(void);			// The guest shows its cursor on one display or another

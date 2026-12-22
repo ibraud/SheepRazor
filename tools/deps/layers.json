@@ -87,6 +87,7 @@
       "SheepRazor/src/include/xlowmem.h",
       "SheepRazor/src/include/version.h",
       "SheepRazor/src/include/debug.h",
+      "SheepRazor/src/include/icon_depth.h",
       "SheepRazor/src/Unix/sysdeps.h",
       "SheepRazor/src/Windows/sysdeps.h",
       "SheepRazor/src/MacOSX/config/config.h"]},
@@ -111,8 +112,7 @@
       "SheepRazor/src/seamless/**",
       "SheepRazor/src/include/seamless.h",
       "SheepRazor/src/include/seamless_host.h",
-      "SheepRazor/src/include/seamless_platform.h",
-      "SheepRazor/src/include/icon_depth.h"]},
+      "SheepRazor/src/include/seamless_platform.h"]},
     {"name": "gamepad", "layer": 4, "files": [
       "SheepRazor/src/gamepad/**",
       "SheepRazor/src/include/gamepad.h",
@@ -160,6 +160,7 @@
     {"name": "core", "layer": 3, "files": [
       "SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp",
       "SheepRazor/src/kpx_cpu/*.inc",
+      "SheepRazor/src/core_hooks.cpp",
       "SheepRazor/src/rom_patches.cpp",
       "SheepRazor/src/rsrc_patches.cpp",
       "SheepRazor/src/emul_op.cpp",

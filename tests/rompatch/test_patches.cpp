@@ -19,7 +19,8 @@
  *  when a patch was meant to change, and say why in the commit.
  *
  *  The NewWorld ROMs of Mac OS 9.1 and later (the pseudo-kernel's patch
- *  list) are not run here; PkDetect() says no.
+ *  list) are not run here: no pseudo-kernel is registered, and the core's
+ *  table (core_hooks.cpp, linked as it is) then says no.
  */
 
 #include "sysdeps.h"
@@ -35,7 +36,6 @@
 #include "audio_defs.h"
 #include "macos_util.h"
 #include "thunks.h"
-#include "pseudo_kernel.h"
 
 #include <map>
 #include <string>
@@ -67,11 +67,6 @@ uint32 SonyDiskIconAddr, SonyDriveIconAddr, DiskIconAddr, CDROMIconAddr;
 
 static bool pref_idlewait = true;
 bool PrefsFindBool(const char *name) { return strcmp(name, "idlewait") == 0 ? pref_idlewait : false; }
-
-bool PkDetect(void) { return false; }
-bool PkActive(void) { return false; }
-bool PkPatchROM(void) { return false; }
-uint32 PkNanoKernelVersion(void) { return 0; }
 
 uint32 NativeTVECT(int selector) { return 0x5f000000 + selector * 8; }
 uint32 NativeFunction(int selector) { return 0x5f100000 + selector * 8; }
