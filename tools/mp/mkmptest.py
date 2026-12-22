@@ -47,18 +47,19 @@ MAX_TASKS = 8
 TB_HZ = 25000000
 
 MP_IMPORTS = [b"MPProcessors", b"_MPIsFullyInitialized", b"MPCreateQueue",
-              b"MPCreateTask", b"MPWaitOnQueue", b"MPYield"]
+              b"MPCreateTask", b"MPWaitOnQueue", b"MPYield", b"MPSetTaskWeight"]
 
 # Data section
 D_EXIT = 0                     # import words: ExitToShell, then MP_IMPORTS
-D_MPPROC, D_MPINIT, D_MPQUEUE, D_MPTASK, D_MPWAIT, D_MPYIELD = 4, 8, 12, 16, 20, 24
-D_MAIN = 28                    # TVECT: main
-D_TASK = 36                    # TVECT: the task's entry
+D_MPPROC, D_MPINIT, D_MPQUEUE, D_MPTASK, D_MPWAIT, D_MPYIELD, D_MPWEIGHT = 4, 8, 12, 16, 20, 24, 28
+D_MAIN = 32                    # TVECT: main
+D_TASK = 40                    # TVECT: the task's entry
 D_CONST = 48                   # doubles: 4.0, x0, y0, dx, dy, 0.0
 D_Q = 96                       # the queue's ID
 D_TID = 100                    # task IDs, MAX_TASKS words
 D_P = 132                      # three words for MPWaitOnQueue's results
-D_RES = 144
+D_WT = 144                     # --weights: each task's weight, 0 to leave it
+D_RES = 176
 # Results, offsets from D_RES
 R_MAGIC, R_PHASE, R_LIB, R_INIT, R_PROCS = 0, 4, 8, 12, 16
 R_ONE_TICKS, R_ONE_SUM = 20, 24
@@ -70,7 +71,8 @@ R_MSGS = 44                    # completion messages it took from the queue
 R_DONE = 48                    # done flags it counted
 R_TERR = 52                    # MPCreateTask's result, MAX_TASKS words
 R_TASK = 84                    # per task: start, end, checksum, done
-RES_SIZE = R_TASK + 16 * MAX_TASKS
+R_WERR = R_TASK + 16 * MAX_TASKS  # MPSetTaskWeight's results, or'ed
+RES_SIZE = R_WERR + 4
 D_INIT = D_RES + RES_SIZE
 DATA_SIZE = D_INIT + 64
 
@@ -158,6 +160,20 @@ def code(p):
     a.slwi(4, 30, 2)
     a.addi(4, 4, RES + R_TERR)
     a.stwx(3, 2, 4)
+    if p.weights:
+        a.slwi(4, 30, 2)
+        a.addi(4, 4, D_WT)
+        a.lwzx(4, 2, 4)
+        a.cmpwi(0, 4, 0)
+        a.beq("noweight")
+        a.slwi(3, 30, 2)
+        a.addi(3, 3, D_TID)
+        a.lwzx(3, 2, 3)
+        call(D_MPWEIGHT)
+        a.lwz(4, RES + R_WERR, 2)
+        a.or_(4, 4, 3)
+        a.stw(4, RES + R_WERR, 2)
+        a.label("noweight")
     a.addi(30, 30, 1)
     a.cmpwi(0, 30, p.tasks)
     a.blt("mk")
@@ -292,6 +308,8 @@ def build(p):
     struct.pack_into(">I", data, D_MAIN, main)
     struct.pack_into(">I", data, D_TASK, task)
     struct.pack_into(">6d", data, D_CONST, 4.0, X0, Y0, SPAN / W, SPAN / H, 0.0)
+    for k, w in enumerate(p.weights):
+        struct.pack_into(">I", data, D_WT + 4 * k, w)
     imports = [(b"InterfaceLib", [b"ExitToShell"]), (b"MPLibrary", MP_IMPORTS, True)]
     relocs = macfile.import_relocs(1 + len(MP_IMPORTS)) + macfile.tvect_relocs(2)
     pef = macfile.container(text, bytes(data), DATA_SIZE, relocs, imports, [], main=D_MAIN)
@@ -310,10 +328,15 @@ def main():
     ap.add_argument("--stack", type=int, default=0x10000, help="each task's stack in bytes")
     ap.add_argument("--limit", type=int, default=120, help="seconds the main task waits")
     ap.add_argument("--spin", action="store_true", help="the main task makes no MP calls while it waits")
+    ap.add_argument("--weights", default="", metavar="W,W,...",
+                    help="MPSetTaskWeight for each task in turn (1 to 10000; 0 or none leaves the default, 100)")
     ap.add_argument("--forks", metavar="DIR", help="also write the two forks as DIR/data and DIR/rsrc")
     p = ap.parse_args()
     if not 1 <= p.tasks <= MAX_TASKS:
         ap.error("--tasks")
+    p.weights = [int(w) for w in p.weights.split(",") if w]
+    if len(p.weights) > p.tasks:
+        ap.error("--weights")
     pef, rsrc = build(p)
     with open(p.output, "wb") as f:
         f.write(macfile.macbinary(NAME, b"APPL", b"SRmp", pef, rsrc, int(time.time()) + macfile.MAC_EPOCH))

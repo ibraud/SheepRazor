@@ -18,7 +18,7 @@ import time
 MAGIC = 0x53524d50
 TB_HZ = 25e6
 MAX_TASKS = 8
-RES_SIZE = 84 + 16 * MAX_TASKS
+RES_SIZE = 84 + 16 * MAX_TASKS + 4
 
 
 def peek(f, addr, n):
@@ -55,6 +55,9 @@ def report(r):
                      ((end - t0) & 0xffffffff) / TB_HZ if flag else -1,
                      ((end - start) & 0xffffffff) / TB_HZ if flag else -1, chk,
                      "" if chk == one_sum or not flag else " WRONG", flag))
+    werr = struct.unpack(">I", r[84 + 16 * MAX_TASKS:88 + 16 * MAX_TASKS])[0]
+    if werr:
+        print("MPSetTaskWeight %d" % s32(werr))
     print("main task: waited %.3f s, %d loops, %d queue messages, %d done flags"
           % (wall / TB_HZ, loops, msgs, done))
     if done and one:
