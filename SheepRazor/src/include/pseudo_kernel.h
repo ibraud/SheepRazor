@@ -60,6 +60,10 @@ extern uint32 PkStart(powerpc_registers *r);
 // the caller resets the devices.
 extern bool PkGuestReset(void);
 
+// Reserve the address space of the fixed areas PkStart maps. Call it before
+// anything else is allocated; it does something on 32-bit Windows only
+extern void PkReserveAreas(void);
+
 // The ROM shadow that PkStart maps (read-only use by the JIT's helpers):
 // PkRomShadowSize is 0 until it is mapped
 extern uint32 PkRomShadowBase, PkRomShadowSize;
