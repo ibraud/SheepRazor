@@ -1,0 +1,78 @@
+/*
+ *  gl_calls.h - What the files of the OpenGL state machine share: the call tables and a few functions
+ *
+ *  Copyright (C) 2026 Isaac Braud. Part of SheepRazor, a fork of
+ *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig.
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ */
+
+#ifndef GL_CALLS_H
+#define GL_CALLS_H
+
+#include "gl_state.h"
+
+namespace gl {
+
+// --- The calls ---
+
+// What does a call: its number comes with it, for those that do several
+typedef uint32 (*Handler)(Context *c, int f, const Arg *a);
+struct CallEntry {
+	int f;				// -1 ends a table
+	Handler handler;
+};
+
+// Each file's calls. gl_context.cpp puts them into one table by number.
+extern const CallEntry context_calls[], query_calls[], vertex_calls[], transform_calls[], modes_calls[], draw_calls[],
+	texture_calls[], texgen_calls[], raster_calls[], lists_calls[], lighting_calls[];
+
+// The calls' names, and how many arguments each takes (gl_context.cpp)
+extern const char *const call_names[];
+extern const int call_nargs[];
+
+// What the variants of glVertex, glColor and the rest are (gl_context.cpp
+// fills the table before the first call)
+enum { IM_NONE, IM_VERTEX, IM_COLOR, IM_TEXCOORD, IM_NORMAL, IM_MULTITEXCOORD, IM_RASTERPOS, IM_INDEX };
+struct Immediate {
+	uint8 what = IM_NONE;
+	uint8 count = 0;
+	uint32 type = 0;
+	bool vector = false;
+};
+extern Immediate immediate[F_COUNT];
+
+
+// --- What one file has for the others ---
+
+// gl_texture.cpp
+Texture *find_texture(Context *c, uint32 name);
+bool has_alpha(uint32 base);				// Whether a base format has alpha
+int format_components(uint32 format);		// Values per pixel of an image format, 0 for one we do not read
+
+// gl_draw.cpp
+int units_available();						// The texture units the engine draws
+int stencil_op(uint32 o);					// In the engine's numbering, or -1
+void set_scissor(Context *c, rave_gpu::State &s, bool viewport);
+bool make_state(Context *c, rave_gpu::State &s, Env &env);
+void draw_prims(Context *c, uint32 mode, const Vtx *v, int n);
+
+// gl_vertex.cpp: a vertex from a position in object coordinates
+void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v);
+
+// gl_query.cpp: whether a capability is on
+bool capability(const Context *c, uint32 cap);
+
+// gl_lists.cpp: the calls a list does not keep (-1 ends them), and one call into the list being made
+extern const int unlisted_calls[];
+void record(Context *c, int f, const Arg *a);
+
+// gl_raster.cpp
+void raster_pos(Context *c, const float *v);
+
+}
+
+#endif

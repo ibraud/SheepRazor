@@ -1,0 +1,315 @@
+/*
+ *  gl_draw.cpp - The OpenGL state as the GPU draws with it, glClear, and the draw itself
+ *
+ *  Copyright (C) 2026 Isaac Braud. Part of SheepRazor, a fork of
+ *  SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig.
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ */
+
+/*
+ *  Where the state machine meets the GPU: the attributes become the
+ *  engine's State, and the triangles of gl_primitive.cpp are drawn.
+ */
+
+#include "gl_calls.h"
+#include "gl_guest.h"
+#include "gl_log.h"
+#include "gl_primitive.h"
+
+namespace gl {
+
+// --- Drawing state ---
+
+static uint32 blend_factor(uint32 f)
+{
+	switch (f) {
+	case GL_ZERO: return rave_gpu::BF_ZERO;
+	case GL_ONE: return rave_gpu::BF_ONE;
+	case GL_SRC_COLOR: return rave_gpu::BF_SRC_COLOR;
+	case GL_ONE_MINUS_SRC_COLOR: return rave_gpu::BF_ONE_MINUS_SRC_COLOR;
+	case GL_SRC_ALPHA: return rave_gpu::BF_SRC_ALPHA;
+	case GL_ONE_MINUS_SRC_ALPHA: return rave_gpu::BF_ONE_MINUS_SRC_ALPHA;
+	case GL_DST_ALPHA: return rave_gpu::BF_DST_ALPHA;
+	case GL_ONE_MINUS_DST_ALPHA: return rave_gpu::BF_ONE_MINUS_DST_ALPHA;
+	case GL_DST_COLOR: return rave_gpu::BF_DST_COLOR;
+	case GL_ONE_MINUS_DST_COLOR: return rave_gpu::BF_ONE_MINUS_DST_COLOR;
+	case GL_SRC_ALPHA_SATURATE: return rave_gpu::BF_SRC_ALPHA_SATURATE;
+	}
+	return rave_gpu::BF_ONE;
+}
+
+// OpenGL's comparison functions in the engine's numbering
+static uint32 compare_func(uint32 f)
+{
+	if (f == GL_NEVER)
+		return 8;
+	if (f > GL_NEVER && f <= GL_ALWAYS)
+		return f - GL_NEVER;
+	return 7;
+}
+
+// glStencilOp's operations in the engine's numbering, or -1 for one that
+// OpenGL 1.1 does not have
+int stencil_op(uint32 o)
+{
+	switch (o) {
+	case GL_KEEP: return rave_gpu::SO_KEEP;
+	case GL_ZERO: return rave_gpu::SO_ZERO;
+	case GL_REPLACE: return rave_gpu::SO_REPLACE;
+	case GL_INCR: return rave_gpu::SO_INCR;
+	case GL_DECR: return rave_gpu::SO_DECR;
+	case GL_INVERT: return rave_gpu::SO_INVERT;
+	}
+	return -1;
+}
+
+// The rectangle drawing is confined to, in the target's pixels (y down)
+void set_scissor(Context *c, rave_gpu::State &s, bool viewport)
+{
+	int x0 = 0, y0 = 0, x1 = c->w, y1 = c->h;		// OpenGL's way up
+	if (viewport) {
+		x0 = c->a.viewport[0]; y0 = c->a.viewport[1];
+		x1 = x0 + c->a.viewport[2]; y1 = y0 + c->a.viewport[3];
+	}
+	if (c->a.scissor_test) {
+		const int *b = c->a.scissor_box;
+		if (b[0] > x0) x0 = b[0];
+		if (b[1] > y0) y0 = b[1];
+		if (b[0] + b[2] < x1) x1 = b[0] + b[2];
+		if (b[1] + b[3] < y1) y1 = b[1] + b[3];
+	}
+	if (x1 < x0) x1 = x0;
+	if (y1 < y0) y1 = y0;
+	s.scissor = true;
+	s.sx = x0;
+	s.sy = c->h - y1;
+	s.sw = x1 - x0;
+	s.sh = y1 - y0;
+}
+
+// The texture a unit samples: its texture if the unit is enabled and the
+// texture has a level to draw (an incomplete one draws nothing, as before)
+static const Texture *unit_texture(Context *c, int u)
+{
+	const TexUnit &t = c->a.tu[u];
+	if (!t.texture_2d)
+		return NULL;
+	const Texture *x = find_texture(c, t.bound_2d);
+	return x && x->gpu && (x->defined & 1) ? x : NULL;
+}
+
+// How a texture is sampled, in the engine's terms
+static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_level)
+{
+	const bool mip = t->min_filter != GL_NEAREST && t->min_filter != GL_LINEAR;
+	int levels = 0;
+	if (mip)
+		while (levels + 1 < t->levels && (t->defined & (2u << levels)))
+			levels++;
+	filter = t->mag_filter == GL_LINEAR;
+	sample = rave_gpu::SAMPLE_GIVEN;
+	if (t->min_filter == GL_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_NEAREST || t->min_filter == GL_LINEAR_MIPMAP_LINEAR)
+		sample |= rave_gpu::SAMPLE_MIN_LINEAR;
+	if (t->min_filter == GL_NEAREST_MIPMAP_NEAREST || t->min_filter == GL_LINEAR_MIPMAP_NEAREST)
+		sample |= rave_gpu::SAMPLE_MIP_NEAREST;
+	if (t->min_filter == GL_NEAREST_MIPMAP_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_LINEAR)
+		sample |= rave_gpu::SAMPLE_MIP_LINEAR;
+	if (t->wrap_s != GL_REPEAT)
+		sample |= rave_gpu::SAMPLE_CLAMP_S;
+	if (t->wrap_t != GL_REPEAT)
+		sample |= rave_gpu::SAMPLE_CLAMP_T;
+	max_level = (uint8)levels;
+}
+
+// The units the engine draws: the second only where its shaders sample it
+int units_available()
+{
+	const int n = rave_gpu::TextureUnits();
+	return n < MAX_UNITS ? n : MAX_UNITS;
+}
+
+// The state to draw with now. False if nothing would be drawn.
+bool make_state(Context *c, rave_gpu::State &s, Env &env)
+{
+	const Attribs &a = c->a;
+	if (a.alpha_test && a.alpha_func == GL_NEVER)
+		return false;
+	s.z_func = a.depth_test && c->format.depth ? compare_func(a.depth_func) : 0;
+	s.z_write = a.depth_mask;
+	s.stencil_test = a.stencil_test && c->stencil_ok;
+	if (s.stencil_test) {
+		s.stencil_func = (uint8)compare_func(a.stencil_func);
+		s.stencil_mask = (uint8)a.stencil_value_mask;
+		s.stencil_ref = (uint8)a.stencil_ref;	// Not masked: REPLACE stores it whole, and the compare masks it
+		s.stencil_write = (uint8)a.stencil_writemask;
+		s.stencil_fail = (uint8)stencil_op(a.stencil_fail);
+		s.stencil_zfail = (uint8)stencil_op(a.stencil_zfail);
+		s.stencil_zpass = (uint8)stencil_op(a.stencil_zpass);
+	}
+	if (a.blend) {
+		s.src_factor = blend_factor(a.blend_src);
+		s.dst_factor = blend_factor(a.blend_dst);
+	} else {
+		s.src_factor = rave_gpu::BF_ONE;
+		s.dst_factor = rave_gpu::BF_ZERO;
+	}
+	s.color_mask_off = (a.color_mask[0] ? 0 : 1) | (a.color_mask[1] ? 0 : 2) | (a.color_mask[2] ? 0 : 4)
+		| (a.color_mask[3] && c->format.alpha ? 0 : 8);
+	if (a.alpha_test && a.alpha_func != GL_ALWAYS) {
+		s.alpha_func = compare_func(a.alpha_func);
+		s.alpha_ref = clamp01(a.alpha_ref);
+	}
+	set_scissor(c, s, true);
+
+	env.textured = env.kd_color = env.ks_color = env.alpha_one = false;
+	env.fog = a.fog;
+	for (int i = 0; i < 3; i++)
+		env.fog_rgb[i] = clamp01(a.fog_color[i]);
+
+	// Unit 1 is applied to what unit 0 made (or to the colour, if unit 0
+	// draws nothing), in the shader: see rave.frag.hlsl
+	if (a.tu[1].texture_2d && units_available() < 2)
+		Missing("texture unit 1 (this build's Direct3D shaders have one sampler)");
+	else if (const Texture *t1 = unit_texture(c, 1)) {
+		s.texture1 = t1->gpu;
+		sampling(t1, s.sample1, s.filter1, s.max_level1);
+		switch (a.tu[1].env_mode) {
+		case GL_REPLACE: s.env1 = 2; break;
+		case GL_DECAL: s.env1 = 4; break;
+		case GL_ADD: s.env1 = 3; break;
+		case GL_BLEND:
+			Missing("GL_BLEND texture environment on unit 1 (drawn as GL_MODULATE)");
+			// Fall through
+		default:
+			s.env1 = 1;
+			break;
+		}
+	}
+
+	const Texture *t = unit_texture(c, 0);
+	if (!t)
+		return true;
+	s.texture = t->gpu;
+	sampling(t, s.sample, s.filter, s.max_level);
+
+	env.textured = true;
+	switch (a.tu[0].env_mode) {
+	case GL_REPLACE:
+		s.tex_op = t->base == GL_ALPHA ? 1 : 0;
+		env.kd_color = t->base == GL_ALPHA;
+		env.alpha_one = has_alpha(t->base);
+		break;
+	case GL_DECAL:
+		s.tex_op = 4;
+		break;
+	case GL_ADD:
+		s.tex_op = 3;
+		env.ks_color = true;
+		break;
+	case GL_BLEND:
+		Missing("GL_BLEND texture environment (drawn as GL_MODULATE)");
+		// Fall through
+	default:
+		s.tex_op = 1;
+		env.kd_color = true;
+		break;
+	}
+	// Fog after texturing: the colour is scaled (bit 1) and highlighted (bit 2) by
+	// what emit() gives, which holds the fog factor and the fog colour
+	if (a.fog)
+		s.tex_op |= 3;
+	return true;
+}
+
+// --- Primitives ---
+
+// Vertices as glBegin's mode puts them together
+void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
+{
+	if (!c->target || n <= 0 || c->list_mode == GL_COMPILE)
+		return;
+	rave_gpu::State s;
+	Env env;
+	if (!make_state(c, s, env))
+		return;
+	user_planes(c->a, c->stacks[1].back(), env);
+	c->as.out.clear();
+	c->as.height = c->h;
+	assemble(c->a, env, mode, v, n, c->as);
+	if (!c->as.out.empty())
+		rave_gpu::Draw(c->target, s, &c->as.out[0], (int)c->as.out.size());
+}
+
+static void clear(Context *c, uint32 mask)
+{
+	if (mask & GL_ACCUM_BUFFER_BIT)
+		Missing("the accumulation buffer");
+	if (!c->target || c->list_mode == GL_COMPILE)
+		return;
+	const Attribs &a = c->a;
+	const bool any_color = a.color_mask[0] || a.color_mask[1] || a.color_mask[2] || (a.color_mask[3] && c->format.alpha);
+	const bool color = (mask & GL_COLOR_BUFFER_BIT) && any_color;
+	const bool depth = (mask & GL_DEPTH_BUFFER_BIT) && c->format.depth && a.depth_mask;
+	// The stencil clears to its clear value under the write mask
+	const uint8 stencil_wmask = (uint8)a.stencil_writemask;
+	const uint8 stencil_value = (uint8)a.clear_stencil;
+	const bool stencil = (mask & GL_STENCIL_BUFFER_BIT) && c->stencil_ok && stencil_wmask != 0;
+	if (!color && !depth && !stencil)
+		return;
+
+	rave_gpu::State s;
+	set_scissor(c, s, false);
+	const bool whole = s.sx <= 0 && s.sy <= 0 && s.sx + s.sw >= c->w && s.sy + s.sh >= c->h;
+	const bool all_color = a.color_mask[0] && a.color_mask[1] && a.color_mask[2];
+	float argb[4] = {c->format.alpha ? clamp01(a.clear_color[3]) : 1, clamp01(a.clear_color[0]),
+		clamp01(a.clear_color[1]), clamp01(a.clear_color[2])};
+	if (whole && (!color || all_color) && (!depth || a.clear_depth >= 1) && (!stencil || stencil_wmask == 0xff)) {
+		rave_gpu::Clear(c->target, color, depth, argb, stencil, stencil_value);
+		return;
+	}
+
+	// Part of the target, or not all of it: a rectangle that writes what is cleared
+	s.z_func = depth ? 7 : 0;
+	s.z_write = depth;
+	s.src_factor = rave_gpu::BF_ONE;
+	s.dst_factor = rave_gpu::BF_ZERO;
+	s.color_mask_off = color ? (a.color_mask[0] ? 0 : 1) | (a.color_mask[1] ? 0 : 2) | (a.color_mask[2] ? 0 : 4)
+		| (a.color_mask[3] && c->format.alpha ? 0 : 8) : 0xf;
+	if (stencil) {
+		// Always passes, and replaces the stencil value where the write mask allows
+		s.stencil_test = true;
+		s.stencil_func = 7;
+		s.stencil_ref = stencil_value;
+		s.stencil_write = stencil_wmask;
+		s.stencil_fail = s.stencil_zfail = s.stencil_zpass = rave_gpu::SO_REPLACE;
+	}
+	const float z = (float)(a.clear_depth < 0 ? 0 : a.clear_depth > 1 ? 1 : a.clear_depth);
+	rave_gpu::Vertex q[4];
+	memset(q, 0, sizeof(q));
+	const float x0 = s.sx, y0 = s.sy, x1 = s.sx + s.sw, y1 = s.sy + s.sh;
+	const float xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
+	for (int i = 0; i < 4; i++) {
+		q[i].x = xs[i]; q[i].y = ys[i]; q[i].z = z; q[i].inv_w = 1;
+		q[i].r = argb[1]; q[i].g = argb[2]; q[i].b = argb[3]; q[i].a = argb[0];
+		q[i].kr = q[i].kg = q[i].kb = 1;
+	}
+	const rave_gpu::Vertex tri[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
+	rave_gpu::Draw(c->target, s, tri, 6);
+}
+
+static uint32 on_Clear(Context *c, int, const Arg *a)
+{
+	clear(c, a[0].u);
+	return 0;
+}
+
+const CallEntry draw_calls[] = {
+	{F_glClear, on_Clear},
+	{-1, NULL}
+};
+
+}	// namespace gl
