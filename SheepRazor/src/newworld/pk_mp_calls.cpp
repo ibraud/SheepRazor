@@ -440,14 +440,30 @@ PkCall PkMp::mp_enter_critical_region(uint32_t *g, int)
 	return ok(g);
 }
 
-// MPExitCriticalRegion(id, key r4): the longest-waiting task gets it next
+// MPExitCriticalRegion(id, key r4): the longest-waiting task gets it next.
+//
+// Who may exit. The MP API: "If the task does not own the critical region
+// ..., MPExitCriticalRegion returns kMPInsufficientResourcesErr". Here the
+// owner is known by the key: the guest's MP library keeps a word for each
+// task and passes it to both calls (r5 on entry, r4 on exit; blue's is 1
+// on 9.2.2), and hands the kernel's result to its caller as it is, doing
+// nothing else with an error. So an exit with another key, or of a region
+// nobody is in, is refused and leaves the region as it was; the task
+// itself is not compared. Seen on 9.2.2 (2026-12-22: a boot, the Finder
+// idle, QuickTime Player opened): 681 entries and as many exits of 6
+// regions, all by blue with key 1, none nested, none refused. With no case
+// of a refusal, nor of two tasks with one key, the check stays as it is; a
+// refusal goes to PK_LOG whenever it happens, so that one shows.
 PkCall PkMp::mp_exit_critical_region(uint32_t *g, int)
 {
 	PkObj *c = lookup(g[3], ID_CRITICAL);
 	if (!c)
 		return fail(g, kMPInvalidIDErr);
-	if (!c->crit.depth || c->crit.key != g[4])
+	if (!c->crit.depth || c->crit.key != g[4]) {
+		host.log("mp 28: exit of critical region %08x refused: task %08x key %08x; in it: task %08x key %08x, depth %u\n",
+			g[3], cur, g[4], c->crit.depth ? c->crit.owner : 0, c->crit.depth ? c->crit.key : 0, (unsigned)c->crit.depth);
 		return fail(g, kMPInsufficientResourcesErr);
+	}
 	if (--c->crit.depth == 0) {
 		if (PkTask *t = first_waiter(g[3])) {
 			c->crit.depth = 1;
