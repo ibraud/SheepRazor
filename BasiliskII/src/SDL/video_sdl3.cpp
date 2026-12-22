@@ -72,6 +72,7 @@
 #include "video_blit.h"
 #include "frame_convert.h"
 #include "frame_stats.h"
+#include "frame_compare.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
 #ifdef SHEEPSHAVER
@@ -266,60 +267,24 @@ const char KEYCODE_FILE_NAME2[] = DATADIR "/BasiliskII_keycodes";
 
 // Global variables
 static uint32 frame_skip;							// Prefs items
-// SheepRazor: frames are compared less often once they have stayed the same,
-// with no host input, for 10 seconds. Input, a picture written by OpenGL or
-// RAVE, or a change found brings back a compare at every refresh. (After a
-// quarter of a second, as first made, motion the guest started on its own
-// after a short pause could come up to 67 ms late.)
 static SDL_AtomicInt host_input_count;			// Batches of host events handled (handle_events)
-const uint64 QUIET_AFTER_USEC = 10000000;		// Time with nothing new before slowing down
-const uint32 QUIET_COMPARE_HZ = 15;				// Compares a second while nothing changes
 
 // SheepRazor: pictures the host writes into the guest frame (OpenGL, RAVE).
 // Odd while one is being written; a write adds 2.
 static std::atomic<uint32> frame_write_seq(0);
 
-struct QuietCompare {							// One per frame compared, used by one thread
-	uint64 since = 0;							// Last change, input or picture written; 0 before the first compare
-	uint64 last = 0;
-	int input = 0;
-	uint32 writes = 0;
+// Is a compare of the frame due now, by this host's clock, input and writes
+// (see frame_compare::Quiet)?
+static bool quiet_due(frame_compare::Quiet &quiet)
+{
+	return quiet.due(GetTicks_usec(), SDL_GetAtomicInt(&host_input_count), frame_write_seq.load());
+}
 
-	// Is a compare due now?
-	bool due(void)
-	{
-		const uint64 now = GetTicks_usec();
-		if (since == 0)
-			since = now;
-		const int in = SDL_GetAtomicInt(&host_input_count);
-		if (in != input) {
-			input = in;
-			since = now;
-		}
-		const uint32 w = frame_write_seq.load();
-		if (w != writes) {
-			writes = w;
-			since = now;
-		}
-		if (now - since >= QUIET_AFTER_USEC && now - last < 1000000 / QUIET_COMPARE_HZ)
-			return false;
-		last = now;
-		return true;
-	}
-
-	void result(bool changed)
-	{
-		if (changed)
-			since = GetTicks_usec();
-	}
-
-	// Are compares few now (after due())?
-	bool slow(void) const
-	{
-		return last - since >= QUIET_AFTER_USEC;
-	}
-};
-
+static void quiet_result(frame_compare::Quiet &quiet, bool changed)
+{
+	if (changed)
+		quiet.result(true, GetTicks_usec());
+}
 
 // The host is about to write a picture into the guest frame, or has written it
 void VideoFrameWriteBegin(void)
@@ -3647,7 +3612,7 @@ static void seamless_host_frame(bool have_dirty)
 	// known without a compare, and starts at once.
 	const int cw = seamless_cw;
 	SDL_Rect changed[4];
-	static QuietCompare quiet;
+	static frame_compare::Quiet quiet;
 	extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
 	bool colours = false;
 	for (size_t i = 0; i < seamless_extras.size(); i++) {
@@ -3656,7 +3621,7 @@ static void seamless_host_frame(bool have_dirty)
 		if (e.depth_mode <= APPLE_8_BIT && VideoExtraColours(e.index, row_bytes, NULL) != seamless_shadow[e.index].pal_gen)
 			colours = true;
 	}
-	const bool compare = quiet.due() || seamless_canvas_stale || colours;
+	const bool compare = quiet_due(quiet) || seamless_canvas_stale || colours;
 	// SheepRazor: this compare runs on the emulation thread, 60 times a
 	// second while the host has input or anything on these displays
 	// changes: 1.3 ms each for one display of 1512x949. A display that
@@ -3713,7 +3678,7 @@ static void seamless_host_frame(bool have_dirty)
 		}
 	}
 	if (compare)
-		quiet.result(extras_changed);
+		quiet_result(quiet, extras_changed);
 	seamless_canvas_shot_take();
 	// The main display: what the host surface is known to have new
 	// (not while it is changing size: the canvas is laid out again at the next tick)
@@ -5944,24 +5909,13 @@ static void update_display_static(driver_base *drv)
 // XXX use NQD bounding boxes to help detect dirty areas?
 static uint64 compare_copied;			// Bytes the last compare copied (frame_stats)
 
-// SheepRazor: a compare of the whole frame at every refresh reads the frame
-// and its copy from end to end, 39 MB for 3440x1430 in millions of colours,
-// 120 times a second in seamless mode, while what changes is mostly where it
-// changed a moment ago. So, where the refresh runs faster than the guest's
-// own 60 Hz, only every second compare takes the whole frame. The one
-// between looks at the bands of 64 lines that changed within the last
-// second, and in each only from the first box that changed to the last. A
-// change somewhere new is then found at most one refresh later, at 60 Hz as
-// in window mode. SS_COMPARE_COLD=1 compares the whole frame every time, as
-// before; N has every Nth compare take the whole frame.
-struct CompareBand {
-	uint32 x0, x1;						// Pixels, from the first box that changed to the end of the last
-	uint32 changed;						// The compare that last found a change here (0: none yet)
-};
-static std::vector<CompareBand> compare_bands;
-static uint32 compare_bands_w = 0;
-static uint32 compare_pass = 0;
-const uint32 COMPARE_HOT_PASSES = 120;	// A band stays hot for this many compares after its last change
+// SheepRazor: where the refresh runs faster than the guest's own 60 Hz, only
+// every second compare takes the whole frame; the one between looks only
+// where the frame changed of late (frame_compare::Bands). A change somewhere
+// new is then found at most one refresh later, at 60 Hz as in window mode.
+// SS_COMPARE_COLD=1 compares the whole frame every time, as before; N has
+// every Nth compare take the whole frame.
+static frame_compare::Bands compare_bands;
 
 static uint32 compare_cold_every(void)
 {
@@ -5982,112 +5936,29 @@ static uint32 compare_cold_every(void)
 static bool update_display_static_bbox(driver_base *drv, bool whole)
 {
 	const VIDEO_MODE &mode = drv->mode;
-	compare_copied = 0;
-	uint64 range = 0;
-	bool blit = (int)VIDEO_MODE_DEPTH == VIDEO_DEPTH_16BIT;
-
-	// Allocate bounding boxes for SDL_UpdateRects()
-	const uint32 N_PIXELS = 64;
-	const uint32 n_x_boxes = (VIDEO_MODE_X + N_PIXELS - 1) / N_PIXELS;
-	const uint32 n_y_boxes = (VIDEO_MODE_Y + N_PIXELS - 1) / N_PIXELS;
-	SDL_Rect *boxes = (SDL_Rect *)alloca(sizeof(SDL_Rect) * n_x_boxes * n_y_boxes);
-	uint32 nr_boxes = 0;
 
 	// Lock surface, if required
 	if (SDL_MUSTLOCK(drv->s))
 		SDL_LockSurface(drv->s);
 
-	// Update the surface from Mac screen
-	const uint32 bytes_per_row = VIDEO_MODE_ROW_BYTES;
-	const uint32 bytes_per_pixel = bytes_per_row / VIDEO_MODE_X;
-	const uint32 dst_bytes_per_row = drv->s->pitch;
-	if (compare_bands.size() != n_y_boxes || compare_bands_w != VIDEO_MODE_X) {
-		compare_bands.assign(n_y_boxes, CompareBand{0, 0, 0});
-		compare_bands_w = VIDEO_MODE_X;
-		compare_pass = 0;
-		whole = true;
-	}
-	if (++compare_pass == 0) {				// Wrapped round: start again
-		compare_bands.assign(n_y_boxes, CompareBand{0, 0, 0});
-		compare_pass = 1;
-		whole = true;
-	}
-	for (uint32 y = 0; y < VIDEO_MODE_Y; y += N_PIXELS) {
-		uint32 h = N_PIXELS;
-		if (h > VIDEO_MODE_Y - y)
-			h = VIDEO_MODE_Y - y;
-		// The part of this band to look at: all of it, or where it changed of late
-		CompareBand &band = compare_bands[y / N_PIXELS];
-		const bool hot = band.changed && compare_pass - band.changed <= COMPARE_HOT_PASSES;
-		if (!whole && !hot)
-			continue;
-		const uint32 bx0 = whole ? 0 : band.x0, bx1 = whole ? VIDEO_MODE_X : band.x1;
-		const uint32 off = bx0 * bytes_per_pixel, len = (bx1 - bx0) * bytes_per_pixel;
-		range += (uint64)len * h;
-		// SheepRazor: most lines are unchanged from one refresh to the
-		// next. One compare per whole line finds the changed lines of this
-		// band, 1.4 to 2 times faster on a performance core than the
-		// compares per box piece below (more on an efficiency core); those
-		// then look only at the lines from the first changed one to the
-		// last. The guest draws meanwhile, so the line found changed first
-		// can be the same again by the time the last is looked for.
-		uint32 j0 = y, j1 = y + h;
-		while (j0 < j1 && memcmp(&the_buffer[j0 * bytes_per_row + off], &the_buffer_copy[j0 * bytes_per_row + off], len) == 0)
-			j0++;
-		if (j0 == j1)
-			continue;
-		while (j1 > j0 + 1 && memcmp(&the_buffer[(j1 - 1) * bytes_per_row + off], &the_buffer_copy[(j1 - 1) * bytes_per_row + off], len) == 0)
-			j1--;
-		uint32 cx0 = VIDEO_MODE_X, cx1 = 0;		// From the first box found changed to the end of the last
-		for (uint32 x = bx0; x < bx1; x += N_PIXELS) {
-			uint32 w = N_PIXELS;
-			if (w > VIDEO_MODE_X - x)
-				w = VIDEO_MODE_X - x;
-			const int xs = w * bytes_per_pixel;
-			const int xb = x * bytes_per_pixel;
-			bool dirty = false;
-			for (uint32 j = j0; j < j1; j++) {
-				const uint32 yb = j * bytes_per_row;
-				const uint32 dst_yb = j * dst_bytes_per_row;
-				if (memcmp(&the_buffer[yb + xb], &the_buffer_copy[yb + xb], xs) != 0) {
-					memcpy(&the_buffer_copy[yb + xb], &the_buffer[yb + xb], xs);
-					if (blit) Screen_blit((uint8 *)drv->s->pixels + dst_yb + xb, the_buffer + yb + xb, xs);
-					dirty = true;
-					compare_copied += xs;
-				}
-			}
-			if (dirty) {
-				boxes[nr_boxes].x = x;
-				boxes[nr_boxes].y = y;
-				boxes[nr_boxes].w = w;
-				boxes[nr_boxes].h = h;
-				nr_boxes++;
-				if (x < cx0)
-					cx0 = x;
-				cx1 = x + w;
-			}
-		}
-		if (cx1 > cx0) {
-			// A compare of the whole band sets where it is hot, taking in
-			// where it was if it still is; one of the hot part leaves that
-			if (whole) {
-				band.x0 = hot ? std::min(band.x0, cx0) : cx0;
-				band.x1 = hot ? std::max(band.x1, cx1) : cx1;
-			}
-			band.changed = compare_pass;
-		}
-	}
+	// Update the surface from Mac screen. Thousands: the surface is a
+	// converted copy of the frame, brought up to date with it
+	const frame_compare::Frame frame = { the_buffer, the_buffer_copy, VIDEO_MODE_X, VIDEO_MODE_Y, VIDEO_MODE_ROW_BYTES };
+	const frame_compare::Convert convert = { Screen_blit, (uint8 *)drv->s->pixels, (uint32)drv->s->pitch };
+	const bool blit = (int)VIDEO_MODE_DEPTH == VIDEO_DEPTH_16BIT;
+	const frame_compare::Changed changed = compare_bands.compare(frame, blit ? &convert : NULL, whole);
+	compare_copied = changed.copied;
 	if (frame_stats::enabled())
-		frame_stats::compare_range.fetch_add(range, std::memory_order_relaxed);
+		frame_stats::compare_range.fetch_add(changed.looked_at, std::memory_order_relaxed);
 
 	// Unlock surface, if required
 	if (SDL_MUSTLOCK(drv->s))
 		SDL_UnlockSurface(drv->s);
 
 	// Refresh display
-	if (nr_boxes)
-		update_sdl_video(drv->s, nr_boxes, boxes);
-	return nr_boxes != 0;
+	if (changed.any)
+		update_sdl_video(drv->s, changed.x, changed.y, changed.w, changed.h);
+	return changed.any;
 }
 
 
@@ -6206,8 +6077,8 @@ static void video_refresh_window_static(void)
 			frame_stats::write_wait(waited);
 		}
 		// SheepRazor: less often while the frame stays the same
-		static QuietCompare quiet;
-		if (!quiet.due())
+		static frame_compare::Quiet quiet;
+		if (!quiet_due(quiet))
 			return;
 		tick_counter = 0;
 		bool changed = true;
@@ -6216,7 +6087,7 @@ static void video_refresh_window_static(void)
 		const uint32 s0 = frame_write_seq;
 		compare_copied = 0;
 		// Every compare takes the whole frame while they are few (see
-		// QuietCompare), and every compare_cold_every()th otherwise
+		// frame_compare::Quiet), and every compare_cold_every()th otherwise
 		static uint32 partial = 0;
 		const uint32 cold = compare_cold_every();
 		const bool whole = quiet.slow() || ++partial >= cold;
@@ -6227,7 +6098,7 @@ static void video_refresh_window_static(void)
 		else
 			update_display_static(drv);
 		frame_stats::compared(changed, stats_compare.t0, s0, frame_write_seq, compare_copied);
-		quiet.result(changed);
+		quiet_result(quiet, changed);
 	}
 }
 
