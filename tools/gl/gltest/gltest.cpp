@@ -300,7 +300,9 @@ enum {
 	GL_TEXTURE0_ARB = 0x84c0, GL_TEXTURE1_ARB = 0x84c1, GL_TEXTURE2_ARB = 0x84c2,
 	GL_ACTIVE_TEXTURE_ARB = 0x84e0, GL_CLIENT_ACTIVE_TEXTURE_ARB = 0x84e1, GL_MAX_TEXTURE_UNITS_ARB = 0x84e2,
 	GL_TEXTURE_BINDING_2D = 0x8069,
-	GL_CLIP_PLANE0 = 0x3000, GL_CLIP_PLANE2 = 0x3002
+	GL_CLIP_PLANE0 = 0x3000, GL_CLIP_PLANE2 = 0x3002,
+	GL_NORMAL_ARRAY = 0x8075, GL_TEXTURE_GEN_S = 0x0c60, GL_S = 0x2000, GL_TEXTURE_GEN_MODE = 0x2500,
+	GL_SPHERE_MAP = 0x2402
 };
 
 enum { AGL_NONE = 0, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_DEPTH_SIZE = 12, AGL_STENCIL_SIZE = 13 };
@@ -1358,7 +1360,148 @@ static void fog_tests(uint32 ctx, const Port &win)
 	reset_state();
 }
 
-int main(int, char **)
+// --- Timing ---
+
+// "gltest bench [FRAMES]": the processor time the library takes for a frame
+// of each kind of drawing, without the swap (the GPU's time to draw and to
+// give the picture back is not in it). The least of the frames is printed:
+// compare two builds on the same machine in turn.
+static double now_ms()
+{
+	return SDL_GetPerformanceCounter() * 1000.0 / SDL_GetPerformanceFrequency();
+}
+
+static const int BENCH_QUADS = 2000;		// In each frame
+
+// The frame's quads, each small and at its own place and depth
+static void bench_corner(int q, int k, float *xyz)
+{
+	const float x = -0.9f + 1.8f * (q % 50) / 50, y = -0.9f + 1.8f * (q / 50) / 40;
+	xyz[0] = x + (k == 1 || k == 2 ? 0.03f : 0);
+	xyz[1] = y + (k >= 2 ? 0.03f : 0);
+	xyz[2] = -0.5f + (q & 15) / 16.0f;
+}
+
+static void bench_immediate()
+{
+	C(glBegin, GL_QUADS);
+	for (int q = 0; q < BENCH_QUADS; q++)
+		for (int k = 0; k < 4; k++) {
+			float p[3];
+			bench_corner(q, k, p);
+			C(glColor4f, 0.5f, k * 0.25f, 1, 1);
+			C(glTexCoord2f, k & 1, k >> 1);
+			C(glNormal3f, 0, 0, 1);
+			C(glVertex3f, p[0], p[1], p[2]);
+		}
+	C(glEnd);
+}
+
+struct BenchArrays {
+	uint32 xyz, colours, st, normals, indices;
+};
+
+static BenchArrays bench_arrays()
+{
+	BenchArrays b;
+	b.xyz = alloc(BENCH_QUADS * 4 * 12);
+	b.colours = alloc(BENCH_QUADS * 4 * 4);
+	b.st = alloc(BENCH_QUADS * 4 * 8);
+	b.normals = alloc(BENCH_QUADS * 4 * 12);
+	b.indices = alloc(BENCH_QUADS * 6 * 4);
+	static const int corner[6] = {0, 1, 2, 0, 2, 3};
+	for (int q = 0; q < BENCH_QUADS; q++) {
+		for (int k = 0; k < 4; k++) {
+			const int i = q * 4 + k;
+			float p[3];
+			bench_corner(q, k, p);
+			const float st[2] = {(float)(k & 1), (float)(k >> 1)}, n[3] = {0, 0, 1};
+			for (int j = 0; j < 3; j++) {
+				uint32 u;
+				memcpy(&u, &p[j], 4); WriteMacInt32(b.xyz + i * 12 + 4 * j, u);
+				memcpy(&u, &n[j], 4); WriteMacInt32(b.normals + i * 12 + 4 * j, u);
+			}
+			for (int j = 0; j < 2; j++) {
+				uint32 u;
+				memcpy(&u, &st[j], 4); WriteMacInt32(b.st + i * 8 + 4 * j, u);
+			}
+			WriteMacInt32(b.colours + i * 4, 0x80ff40ff + (k << 20));
+		}
+		for (int k = 0; k < 6; k++)
+			WriteMacInt32(b.indices + (q * 6 + k) * 4, q * 4 + corner[k]);
+	}
+	return b;
+}
+
+static void bench_run(const char *what, uint32 ctx, int frames, void (*frame)(const BenchArrays &), const BenchArrays &b)
+{
+	double least = 1e30, sum = 0;
+	for (int i = 0; i < frames; i++) {
+		C(glClear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		const double t0 = now_ms();
+		frame(b);
+		const double t = now_ms() - t0;
+		sum += t;
+		if (t < least)
+			least = t;
+		C(aglSwapBuffers, ctx);
+	}
+	printf("bench %-34s least %.3f ms, mean %.3f ms a frame (%d quads)\n", what, least, sum / frames, BENCH_QUADS);
+}
+
+static void bench(uint32 ctx, int frames)
+{
+	const BenchArrays b = bench_arrays();
+	const uint32 tex = texture(2, 2, {{0xffffffff, 0xff808080, 0xff808080, 0xffffffff}});
+	reset_state();
+	C(glEnable, GL_DEPTH_TEST);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glBindTexture, GL_TEXTURE_2D, tex);
+	C(glVertexPointer, 3, GL_FLOAT, 0, b.xyz);
+	C(glColorPointer, 4, GL_UNSIGNED_BYTE, 0, b.colours);
+	C(glTexCoordPointer, 2, GL_FLOAT, 0, b.st);
+	C(glNormalPointer, GL_FLOAT, 0, b.normals);
+
+	bench_run("immediate, textured", ctx, frames, [](const BenchArrays &) { bench_immediate(); }, b);
+
+	C(glEnableClientState, GL_VERTEX_ARRAY);
+	C(glEnableClientState, GL_COLOR_ARRAY);
+	C(glEnableClientState, GL_TEXTURE_COORD_ARRAY);
+	bench_run("glDrawElements, textured", ctx, frames, [](const BenchArrays &a) {
+		C(glDrawElements, GL_TRIANGLES, BENCH_QUADS * 6, GL_UNSIGNED_INT, a.indices);
+	}, b);
+	bench_run("glDrawElements, locked arrays", ctx, frames, [](const BenchArrays &a) {
+		C(glLockArraysEXT, 0, BENCH_QUADS * 4);
+		C(glDrawElements, GL_TRIANGLES, BENCH_QUADS * 6, GL_UNSIGNED_INT, a.indices);
+		C(glUnlockArraysEXT);
+	}, b);
+
+	// Lighting, fog and a generated texture coordinate: every per-vertex step
+	C(glEnableClientState, GL_NORMAL_ARRAY);
+	C(glEnable, GL_LIGHTING);
+	C(glEnable, GL_LIGHT0);
+	C(glEnable, GL_FOG);
+	C(glEnable, GL_TEXTURE_GEN_S);
+	C(glTexGeni, GL_S, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+	bench_run("glDrawArrays, lit, fog, texgen", ctx, frames, [](const BenchArrays &) {
+		C(glDrawArrays, GL_QUADS, 0, BENCH_QUADS * 4);
+	}, b);
+
+	// Clipped: the quads reach past the near plane and a user clip plane
+	C(glDisable, GL_LIGHTING);
+	C(glDisable, GL_FOG);
+	C(glDisable, GL_TEXTURE_GEN_S);
+	C(glDisableClientState, GL_NORMAL_ARRAY);
+	C(glClipPlane, GL_CLIP_PLANE0, put_doubles({1, 0, 0, 0.011}));
+	C(glEnable, GL_CLIP_PLANE0);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glTranslatef, 0, 0, 0.6f);
+	bench_run("glDrawElements, clipped", ctx, frames, [](const BenchArrays &a) {
+		C(glDrawElements, GL_TRIANGLES, BENCH_QUADS * 6, GL_UNSIGNED_INT, a.indices);
+	}, b);
+}
+
+int main(int argc, char **argv)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
 		printf("SDL_Init: %s; trying without a display\n", SDL_GetError());
@@ -1399,6 +1542,11 @@ int main(int, char **)
 	const uint32 vp = alloc(16);
 	C(glGetIntegerv, GL_VIEWPORT, vp);
 	expect_value("viewport width", ReadMacInt32(vp + 8), 64);
+
+	if (argc > 1 && strcmp(argv[1], "bench") == 0) {
+		bench(ctx, argc > 2 ? atoi(argv[2]) : 200);
+		return 0;
+	}
 
 	// Clear and present
 	clear(1, 0.5f, 0);
