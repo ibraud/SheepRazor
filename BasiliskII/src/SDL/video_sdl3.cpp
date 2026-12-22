@@ -2443,6 +2443,52 @@ static void dump_cursor_surface(SDL_Surface *s, uint32 serial, const char *kind)
 
 static bool is_cursor_in_mac_screen();
 
+// Make the host cursor of the guest's cursor 'want', at the window's scale
+// and pixel density, its colours through lut if one is given; it is set
+// unless the host's arrow is (arrow). False: SDL could not make it.
+static bool build_host_cursor(const video_cursor &want, const uint8 (*lut)[256], uint32 lut_gen, bool arrow, float scale, float density)
+{
+	const bool lut_set = lut != NULL;
+	bool made = false;
+	// At the window's scale, and at its pixel density for sharp
+	// edges on a high-density display
+	SDL_Surface *s = cursor_surface(want, scale, lut);
+	SDL_Surface *alt = density > 1 ? cursor_surface(want, scale * density, lut) : NULL;
+	if (s && alt)
+		SDL_AddSurfaceAlternateImage(s, alt);
+	SDL_Cursor *c = s ? SDL_CreateColorCursor(s, (int)(want.hot_x * scale), (int)(want.hot_y * scale)) : NULL;
+	if (c) {
+		if (!arrow)
+			SDL_SetCursor(c);
+		if (sdl_cursor)
+			SDL_DestroyCursor(sdl_cursor);
+		sdl_cursor = c;
+		cursor_built = want;
+		cursor_built_scale = scale;
+		cursor_built_density = density;
+		cursor_built_lut_gen = lut_gen;
+		made = true;
+		CursorLog(" #%u on the host: %d x %d at scale %g (density %g), hot spot %d,%d", want.serial,
+			s->w, s->h, scale, density, (int)(want.hot_x * scale), (int)(want.hot_y * scale));
+		if (lut_set)
+			CursorLog(" #%u: its colours through the gamma ramp", want.serial);
+		char kind[2][32] = { "1x", "hd" };
+		if (lut_set) {					// Through a gamma ramp: each one its own file
+			snprintf(kind[0], sizeof(kind[0]), "1x-ramp%u", lut_gen);
+			snprintf(kind[1], sizeof(kind[1]), "hd-ramp%u", lut_gen);
+		}
+		dump_cursor_surface(s, want.serial, kind[0]);
+		dump_cursor_surface(alt, want.serial, kind[1]);
+	} else {
+		// The guest expects the host to draw this one: say so loudly
+		fprintf(stderr, "Cursor: could not make a host cursor: %s\n", SDL_GetError());
+		CursorLog(" #%u: could not make a host cursor: %s", want.serial, SDL_GetError());
+	}
+	SDL_DestroySurface(alt);
+	SDL_DestroySurface(s);
+	return made;
+}
+
 static void SDLCALL apply_host_cursor(void *)
 {
 	static video_cursor want;		// Large; not on the stack
@@ -2466,43 +2512,10 @@ static void SDLCALL apply_host_cursor(void *)
 		const float scale = cursor_scale(), density = SDL_GetWindowPixelDensity(sdl_window);
 		if (!sdl_cursor || scale != cursor_built_scale || density != cursor_built_density || !same_cursor(want, cursor_built)
 			|| lut_gen != cursor_built_lut_gen) {
-			// At the window's scale, and at its pixel density for sharp
-			// edges on a high-density display
-			SDL_Surface *s = cursor_surface(want, scale, lut_set ? lut : NULL);
-			SDL_Surface *alt = density > 1 ? cursor_surface(want, scale * density, lut_set ? lut : NULL) : NULL;
-			if (s && alt)
-				SDL_AddSurfaceAlternateImage(s, alt);
-			SDL_Cursor *c = s ? SDL_CreateColorCursor(s, (int)(want.hot_x * scale), (int)(want.hot_y * scale)) : NULL;
-			if (c) {
-				if (!arrow)
-					SDL_SetCursor(c);
-				if (sdl_cursor)
-					SDL_DestroyCursor(sdl_cursor);
-				sdl_cursor = c;
-				cursor_built = want;
-				cursor_built_scale = scale;
-				cursor_built_density = density;
-				cursor_built_lut_gen = lut_gen;
+			if (build_host_cursor(want, lut_set ? lut : NULL, lut_gen, arrow, scale, density))
 				new_image = true;
-				CursorLog(" #%u on the host: %d x %d at scale %g (density %g), hot spot %d,%d", want.serial,
-					s->w, s->h, scale, density, (int)(want.hot_x * scale), (int)(want.hot_y * scale));
-				if (lut_set)
-					CursorLog(" #%u: its colours through the gamma ramp", want.serial);
-				char kind[2][32] = { "1x", "hd" };
-				if (lut_set) {					// Through a gamma ramp: each one its own file
-					snprintf(kind[0], sizeof(kind[0]), "1x-ramp%u", lut_gen);
-					snprintf(kind[1], sizeof(kind[1]), "hd-ramp%u", lut_gen);
-				}
-				dump_cursor_surface(s, want.serial, kind[0]);
-				dump_cursor_surface(alt, want.serial, kind[1]);
-			} else {
-				// The guest expects the host to draw this one: say so loudly
-				fprintf(stderr, "Cursor: could not make a host cursor: %s\n", SDL_GetError());
-				CursorLog(" #%u: could not make a host cursor: %s", want.serial, SDL_GetError());
+			else
 				shown = false;
-			}
-			SDL_DestroySurface(alt);
-			SDL_DestroySurface(s);
 		}
 	}
 	if (arrow != cursor_arrow_set) {
