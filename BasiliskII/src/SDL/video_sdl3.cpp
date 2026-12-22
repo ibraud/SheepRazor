@@ -3622,6 +3622,131 @@ static void seamless_canvas_shot_take(void)
 	seamless_shot_result = result;
 }
 
+extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
+
+// Has the guest set the colours of a display after the first, at 1 to 8
+// bits, since its picture was last converted?
+static bool seamless_extras_recoloured(void)
+{
+	for (size_t i = 0; i < seamless_extras.size(); i++) {
+		const SeamlessExtra &e = seamless_extras[i];
+		int row_bytes;
+		if (e.depth_mode <= APPLE_8_BIT && VideoExtraColours(e.index, row_bytes, NULL) != seamless_shadow[e.index].pal_gen)
+			return true;
+	}
+	return false;
+}
+
+// SheepRazor: this compare runs on the emulation thread, 60 times a
+// second while the host has input or anything on these displays
+// changes: 1.3 ms each for one display of 1512x949. A display that
+// has not changed for a second, and does not have the host pointer on
+// it, is compared every fourth time only, as often as when all is
+// quiet. SS_EXTRA_COLD=1 compares every time, as before; N every Nth.
+static int seamless_extra_cold_every(void)
+{
+	static int cold_every = -1;
+	if (cold_every < 0) {
+		const char *env = getenv("SS_EXTRA_COLD");
+		cold_every = env ? atoi(env) : 4;
+		if (cold_every < 1 || cold_every > 16)
+			cold_every = 4;
+	}
+	return cold_every;
+}
+
+// Copy what differs of a Millions display after the first into the canvas,
+// and widen x0..x1, y0..y1 (the display's own pixels) to hold it
+static void seamless_copy_extra(const SeamlessExtra &e, const uint8 *src, int &x0, int &x1, int &y0, int &y1)
+{
+	const int cw = seamless_cw;
+	for (int y = 0; y < e.h; y++, src += e.row_bytes) {
+		uint32 *dst = &seamless_canvas[(size_t)(e.y + y) * cw + e.x];
+		if (memcmp(dst, src, (size_t)e.w * 4) == 0)
+			continue;
+		const uint32 *sp = (const uint32 *)src;
+		int l = 0, r = e.w - 1;
+		while (dst[l] == sp[l]) l++;
+		while (dst[r] == sp[r]) r--;
+		memcpy(dst + l, sp + l, (size_t)(r - l + 1) * 4);
+		if (l < x0) x0 = l;
+		if (r > x1) x1 = r;
+		if (y < y0) y0 = y;
+		y1 = y;
+	}
+}
+
+// Bring the canvas up to date. The other displays first: their frames
+// are compared with it row by row. SheepRazor: less often while they
+// stay the same, but always when the canvas has just been laid out, or
+// the guest has set the colours of one at 1 to 8 bits: a fade on it is
+// known without a compare, and starts at once.
+// changed[i]: what changed of display i + 1, on the canvas.
+static void seamless_compare_extras(SDL_Rect changed[4])
+{
+	static frame_compare::Quiet quiet;
+	const bool colours = seamless_extras_recoloured();
+	const bool compare = quiet_due(quiet) || seamless_canvas_stale || colours;
+	const int cold_every = seamless_extra_cold_every();
+	static uint32 pass = 0, changed_at[4] = {0, 0, 0, 0};
+	const bool every = seamless_canvas_stale || colours || quiet.slow();
+	if (compare && ++pass == 0) {
+		memset(changed_at, 0, sizeof(changed_at));
+		pass = 1;
+	}
+	bool extras_changed = false;
+	for (size_t i = 0; i < seamless_extras.size(); i++) {
+		changed[i] = SDL_Rect{0, 0, 0, 0};
+		if (!compare)
+			continue;
+		const SeamlessExtra &e = seamless_extras[i];
+		const bool hot = i < 4 && changed_at[i] && pass - changed_at[i] <= 60;
+		const bool pointer = seamless_px >= e.x && seamless_px < e.x + e.w && seamless_py >= e.y && seamless_py < e.y + e.h;
+		if (!every && !hot && !pointer && pass % (uint32)cold_every != 0)
+			continue;
+		const uint8 *src = Mac2HostAddr(e.base);
+		int x0 = e.w, x1 = -1, y0 = e.h, y1 = -1;
+		if (e.depth_mode != APPLE_32_BIT)
+			seamless_convert_extra(e, src, x0, x1, y0, y1);
+		else
+			seamless_copy_extra(e, src, x0, x1, y0, y1);
+		if (y1 >= 0) {
+			changed[i] = SDL_Rect{e.x + x0, e.y + y0, x1 - x0 + 1, y1 - y0 + 1};
+			SDL_GetRectUnion(&seamless_canvas_changed, &changed[i], &seamless_canvas_changed);
+			extras_changed = true;
+			if (i < 4)
+				changed_at[i] = pass;
+		}
+	}
+	if (compare)
+		quiet_result(quiet, extras_changed);
+}
+
+// Copy rectangle d of the main display into the canvas, which holds x, R,
+// G, B bytes: through the guest's gamma ramp when ramp is set
+static void seamless_copy_main(const SDL_Rect &d, bool ramp)
+{
+	const bool raw = host_surface == guest_surface;
+	for (int y = d.y; y < d.y + d.h; y++) {
+		const uint32 *src = (const uint32 *)((const uint8 *)host_surface->pixels + (size_t)y * host_surface->pitch) + d.x;
+		uint32 *dst = &seamless_canvas[(size_t)(seamless_my + y) * seamless_cw + seamless_mx + d.x];
+		if (ramp) {							// The canvas holds x, R, G, B bytes
+			for (int x = 0; x < d.w; x++) {
+				const uint32 v = raw ? __builtin_bswap32(src[x]) : src[x];
+				uint8 *c = (uint8 *)(dst + x);
+				c[0] = 0;
+				c[1] = guest_gamma.lut[0][(v >> 16) & 0xff];
+				c[2] = guest_gamma.lut[1][(v >> 8) & 0xff];
+				c[3] = guest_gamma.lut[2][v & 0xff];
+			}
+		} else if (raw)
+			memcpy(dst, src, (size_t)d.w * 4);
+		else
+			for (int x = 0; x < d.w; x++)
+				dst[x] = __builtin_bswap32(src[x]);
+	}
+}
+
 // Per-window mode: update the host windows from the current frame
 static void seamless_host_frame(bool have_dirty)
 {
@@ -3643,80 +3768,9 @@ static void seamless_host_frame(bool have_dirty)
 		return;
 	}
 
-	// Bring the canvas up to date. The other displays first: their frames
-	// are compared with it row by row. SheepRazor: less often while they
-	// stay the same, but always when the canvas has just been laid out, or
-	// the guest has set the colours of one at 1 to 8 bits: a fade on it is
-	// known without a compare, and starts at once.
 	const int cw = seamless_cw;
 	SDL_Rect changed[4];
-	static frame_compare::Quiet quiet;
-	extern uint32 VideoExtraColours(int index, int &row_bytes, rgb_color *pal);
-	bool colours = false;
-	for (size_t i = 0; i < seamless_extras.size(); i++) {
-		const SeamlessExtra &e = seamless_extras[i];
-		int row_bytes;
-		if (e.depth_mode <= APPLE_8_BIT && VideoExtraColours(e.index, row_bytes, NULL) != seamless_shadow[e.index].pal_gen)
-			colours = true;
-	}
-	const bool compare = quiet_due(quiet) || seamless_canvas_stale || colours;
-	// SheepRazor: this compare runs on the emulation thread, 60 times a
-	// second while the host has input or anything on these displays
-	// changes: 1.3 ms each for one display of 1512x949. A display that
-	// has not changed for a second, and does not have the host pointer on
-	// it, is compared every fourth time only, as often as when all is
-	// quiet. SS_EXTRA_COLD=1 compares every time, as before; N every Nth.
-	static int cold_every = -1;
-	if (cold_every < 0) {
-		const char *env = getenv("SS_EXTRA_COLD");
-		cold_every = env ? atoi(env) : 4;
-		if (cold_every < 1 || cold_every > 16)
-			cold_every = 4;
-	}
-	static uint32 pass = 0, changed_at[4] = {0, 0, 0, 0};
-	const bool every = seamless_canvas_stale || colours || quiet.slow();
-	if (compare && ++pass == 0) {
-		memset(changed_at, 0, sizeof(changed_at));
-		pass = 1;
-	}
-	bool extras_changed = false;
-	for (size_t i = 0; i < seamless_extras.size(); i++) {
-		changed[i] = SDL_Rect{0, 0, 0, 0};
-		if (!compare)
-			continue;
-		const SeamlessExtra &e = seamless_extras[i];
-		const bool hot = i < 4 && changed_at[i] && pass - changed_at[i] <= 60;
-		const bool pointer = seamless_px >= e.x && seamless_px < e.x + e.w && seamless_py >= e.y && seamless_py < e.y + e.h;
-		if (!every && !hot && !pointer && pass % (uint32)cold_every != 0)
-			continue;
-		const uint8 *src = Mac2HostAddr(e.base);
-		int x0 = e.w, x1 = -1, y0 = e.h, y1 = -1;
-		if (e.depth_mode != APPLE_32_BIT)
-			seamless_convert_extra(e, src, x0, x1, y0, y1);
-		else for (int y = 0; y < e.h; y++, src += e.row_bytes) {
-			uint32 *dst = &seamless_canvas[(size_t)(e.y + y) * cw + e.x];
-			if (memcmp(dst, src, (size_t)e.w * 4) == 0)
-				continue;
-			const uint32 *sp = (const uint32 *)src;
-			int l = 0, r = e.w - 1;
-			while (dst[l] == sp[l]) l++;
-			while (dst[r] == sp[r]) r--;
-			memcpy(dst + l, sp + l, (size_t)(r - l + 1) * 4);
-			if (l < x0) x0 = l;
-			if (r > x1) x1 = r;
-			if (y < y0) y0 = y;
-			y1 = y;
-		}
-		if (y1 >= 0) {
-			changed[i] = SDL_Rect{e.x + x0, e.y + y0, x1 - x0 + 1, y1 - y0 + 1};
-			SDL_GetRectUnion(&seamless_canvas_changed, &changed[i], &seamless_canvas_changed);
-			extras_changed = true;
-			if (i < 4)
-				changed_at[i] = pass;
-		}
-	}
-	if (compare)
-		quiet_result(quiet, extras_changed);
+	seamless_compare_extras(changed);
 	seamless_canvas_shot_take();
 	// The main display: what the host surface is known to have new
 	// (not while it is changing size: the canvas is laid out again at the next tick)
@@ -3726,25 +3780,7 @@ static void seamless_host_frame(bool have_dirty)
 		seamless_canvas_stale = false;
 		d = SDL_Rect{0, 0, host_surface->w, host_surface->h};
 	}
-	const bool raw = host_surface == guest_surface;
-	for (int y = d.y; y < d.y + d.h; y++) {
-		const uint32 *src = (const uint32 *)((const uint8 *)host_surface->pixels + (size_t)y * host_surface->pitch) + d.x;
-		uint32 *dst = &seamless_canvas[(size_t)(seamless_my + y) * cw + seamless_mx + d.x];
-		if (ramp) {							// The canvas holds x, R, G, B bytes
-			for (int x = 0; x < d.w; x++) {
-				const uint32 v = raw ? __builtin_bswap32(src[x]) : src[x];
-				uint8 *c = (uint8 *)(dst + x);
-				c[0] = 0;
-				c[1] = guest_gamma.lut[0][(v >> 16) & 0xff];
-				c[2] = guest_gamma.lut[1][(v >> 8) & 0xff];
-				c[3] = guest_gamma.lut[2][v & 0xff];
-			}
-		} else if (raw)
-			memcpy(dst, src, (size_t)d.w * 4);
-		else
-			for (int x = 0; x < d.w; x++)
-				dst[x] = __builtin_bswap32(src[x]);
-	}
+	seamless_copy_main(d, ramp);
 	if (d.w > 0 && d.h > 0) {
 		const SDL_Rect on_canvas = {d.x + seamless_mx, d.y + seamless_my, d.w, d.h};
 		SDL_GetRectUnion(&seamless_canvas_changed, &on_canvas, &seamless_canvas_changed);
