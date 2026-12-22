@@ -10,8 +10,8 @@
  *
  *    c++ -std=c++17 -Itools/gl/gltest -ISheepRazor/src/opengl \
  *        -ISheepRazor/src/rave -ISheepRazor/src/include \
- *        tools/gl/gltest/gltest.cpp SheepRazor/src/opengl/*.cpp \
- *        SheepRazor/src/rave/rave_gpu.cpp \
+ *        tools/gl/gltest/gltest.cpp SheepRazor/src/opengl/opengl.cpp \
+ *        SheepRazor/src/opengl/gl_*.cpp SheepRazor/src/rave/rave_gpu.cpp \
  *        $(pkg-config --cflags --libs sdl3) -o gltest
  *
  *  "gltest bench [FRAMES]" times the library's share of a frame of 2000
