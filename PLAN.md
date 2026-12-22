@@ -322,7 +322,7 @@ the method number in r12. One engine is registered, as vendor 1 (ATI),
 engine 5: Graphing Calculator uses only an ATI engine, and only if there is
 exactly one. It draws through SDL's GPU API (Metal, Vulkan, Direct3D 12),
 with shaders compiled from HLSL into `gpu/gpu_shaders.h` by
-`tools/rave/mkshaders.py`, and a CPU rasteriser as fallback. Prefs: `rave`
+`tools/gpu/mkshaders.py`, and a CPU rasteriser as fallback. Prefs: `rave`
 (default false), `ravegpu`.
 
 **OpenGL.** The guest library, from `tools/gl/mkgllib.py`, has the fragment
@@ -568,7 +568,8 @@ before (`tests/tools`, 30 tests). The guest-free tests of RAVE and OpenGL
 macOS (Metal), Linux x86-64 and AArch64 (Vulkan), and Windows 11 as
 64-bit and 32-bit builds (Direct3D 12 and Vulkan, over ssh): gltest 272
 of 272 on each. Not done: a guest with RAVE or OpenGL on Direct3D 12 or
-on Linux after these changes; a further split of `gpu_sdl.cpp`.
+on Linux after these changes; a further split of `gpu_sdl.cpp`. gputest, the shaders and
+`mkshaders.py` are in `tools/gpu`.
 
 ## Open faults
 
@@ -842,8 +843,8 @@ the guest frame buffer. Where no GPU device opens, or with
 `RAVE_BACKEND=soft` in the environment, the rasteriser in rave.cpp
 draws.
 
-Shaders (2026-12-08): one source, `tools/rave/shaders/*.hlsl`, compiled
-ahead of time by `tools/rave/mkshaders.py` into the checked-in
+Shaders (2026-12-08): one source, `tools/gpu/shaders/*.hlsl`, compiled
+ahead of time by `tools/gpu/mkshaders.py` into the checked-in
 `SheepRazor/src/gpu/gpu_shaders.h`. Building the emulator needs no
 shader tools; changing a shader needs glslang and spirv-cross (both in
 Homebrew).
@@ -863,7 +864,7 @@ sends the source to that host and brings the DXIL back: the SPIR-V and
 the Metal source then come from the same tools as before (2026-12-22:
 the DXIL has both texture units and rq).
 
-`tools/rave/gputest` builds gpu_sdl.cpp without the emulator, draws
+`tools/gpu/gputest` builds gpu_sdl.cpp without the emulator, draws
 plain, depth-tested, textured, blended and shaded triangles into a
 64x64 target and checks the pixels read back, over two frames. All
 pass on the four combinations above.

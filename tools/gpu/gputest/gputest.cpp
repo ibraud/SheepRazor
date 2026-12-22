@@ -6,8 +6,8 @@
  *  It is the way to try a kind of GPU (SDL_GPU_DRIVER=vulkan, direct3d12,
  *  metal) on a host where the emulator itself is not set up.
  *
- *    c++ -std=c++17 -Itools/rave/gputest -ISheepRazor/src/gpu \
- *        tools/rave/gputest/gputest.cpp SheepRazor/src/gpu/gpu_sdl.cpp \
+ *    c++ -std=c++17 -Itools/gpu/gputest -ISheepRazor/src/gpu \
+ *        tools/gpu/gputest/gputest.cpp SheepRazor/src/gpu/gpu_sdl.cpp \
  *        $(pkg-config --cflags --libs sdl3) -o gputest
  *
  *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.

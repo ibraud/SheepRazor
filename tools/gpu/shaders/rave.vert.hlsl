@@ -1,6 +1,6 @@
 // Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 // Vertex shader of the RAVE engine's GPU backend (SheepRazor/src/gpu/gpu_sdl.cpp).
-// tools/rave/mkshaders.py compiles this for each kind of GPU.
+// tools/gpu/mkshaders.py compiles this for each kind of GPU.
 //
 // Positions arrive in pixels of the target. The position goes out
 // multiplied by w so that the GPU interpolates colours and texture

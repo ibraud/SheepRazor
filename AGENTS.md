@@ -190,8 +190,8 @@ python3 tools/gamepad/mkdriver.py  # writes "SheepRazor Gamepad.bin" and "Gamepa
 out the same. Both plug-ins are MacBinary files. Each only jumps into the
 emulator, and both refuse to load anywhere else.
 
-`tools/rave/mkshaders.py` regenerates `SheepRazor/src/gpu/gpu_shaders.h`.
-Run it only after editing the HLSL in `tools/rave/shaders`. It needs
+`tools/gpu/mkshaders.py` regenerates `SheepRazor/src/gpu/gpu_shaders.h`.
+Run it only after editing the HLSL in `tools/gpu/shaders`. It needs
 `glslangValidator` and `spirv-cross`, plus a signing `dxc` (`--dxc PATH`)
 for Direct3D. The header is checked in, so a normal build needs none of
 these tools.
@@ -529,7 +529,7 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
   does standard error say anything?
-- Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
+- Outside the guest: `tools/gpu/gputest` and `tools/gl/gltest` exercise
   the host side alone (`SheepRazor/src/gpu`, which RAVE and OpenGL both
   draw through, and OpenGL on top of it). The build commands are at the
   top of their sources. `gputest forbid` checks that the module does

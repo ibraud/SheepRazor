@@ -17,7 +17,7 @@
  *
  *  Triangles are collected with the state they were drawn in and go to the
  *  GPU in one render pass per frame. The shaders are written once in HLSL
- *  (tools/rave/shaders) and compiled ahead of time into gpu_shaders.h.
+ *  (tools/gpu/shaders) and compiled ahead of time into gpu_shaders.h.
  */
 
 #include "sysdeps.h"
@@ -49,7 +49,7 @@ namespace gpu {
 
 namespace {
 
-// The shaders, compiled for each kind of GPU from tools/rave/shaders
+// The shaders, compiled for each kind of GPU from tools/gpu/shaders
 #include "gpu_shaders.h"
 
 SDL_GPUDevice *device = NULL;
@@ -316,7 +316,7 @@ int vertex_attributes(SDL_GPUVertexAttribute at[8])
 		&& sizeof(Vertex) == 80, "Vertex is laid out as the shaders read it");
 	// The DXIL in gpu_shaders.h may be older than the shaders' source, and
 	// not read rq; Direct3D is then told of the other five only. Once dxc has
-	// rebuilt the DXIL (tools/rave/mkshaders.py --dxc), RAVE_SHADERS_DXIL_RQ
+	// rebuilt the DXIL (tools/gpu/mkshaders.py --dxc), RAVE_SHADERS_DXIL_RQ
 	// is 1 and Direct3D gets all six, as it must. Its older DXIL reads none
 	// of the unit 1 attributes either (see units_for()).
 	const int attributes = shader_format == SDL_GPU_SHADERFORMAT_DXIL && units_for(shader_format) == 1

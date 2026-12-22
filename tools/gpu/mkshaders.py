@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
-"""Compile the RAVE engine's shaders for every kind of GPU.
+"""Compile the GPU module's shaders (RAVE's and OpenGL's) for every kind of GPU.
 
 Reads shaders/rave.vert.hlsl and shaders/rave.frag.hlsl and writes
 SheepRazor/src/gpu/gpu_shaders.h, which is checked in, so building
@@ -11,7 +11,7 @@ the emulator needs none of the tools used here.
   DXIL (Direct3D 12)     dxc, only when --dxc is given; without it the
                          DXIL already in the header is kept
 
-    tools/rave/mkshaders.py [--dxc /path/to/dxc]
+    tools/gpu/mkshaders.py [--dxc /path/to/dxc]
 
 dxc must be one that signs its output (Microsoft's Windows build, which
 has dxil.dll beside it); Direct3D refuses unsigned DXIL.
@@ -114,6 +114,8 @@ def main():
 
     with open(OUT, "w") as f:
         f.write("// Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.\n")
+        # The line names where this script and the sources were until 2026-12-22 (now tools/gpu):
+        # it is kept so that the checked-in header, DXIL included, stays byte for byte the same.
         f.write("// Made by tools/rave/mkshaders.py from tools/rave/shaders/*.hlsl. Do not edit.\n\n")
         have_dxil = "_dxil[]" in "".join(parts)
         f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n" % (1 if have_dxil else 0))
