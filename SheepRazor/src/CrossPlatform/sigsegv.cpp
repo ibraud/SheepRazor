@@ -3178,6 +3178,67 @@ static LONG WINAPI main_exception_filter(EXCEPTION_POINTERS *ExceptionInfo)
 	return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* An exception that nobody answers ends the process, and Windows leaves
+   no report where there is no debugger and nobody at the screen. Say on
+   standard error which thread it was in and where: the addresses of the
+   call chain, each as an offset into the executable where it lies there
+   (the executable is loaded at a different address each time), to look
+   up with addr2line. Once only: other threads may fault after the first.  */
+static DWORD handler_thread_id = 0;
+
+static void report_unanswered_exception(EXCEPTION_POINTERS *ExceptionInfo)
+{
+	static LONG reported = 0;
+	if (InterlockedExchange(&reported, 1) != 0)
+		return;
+	const EXCEPTION_RECORD *r = ExceptionInfo->ExceptionRecord;
+	const sigsegv_uintptr_t exe = (sigsegv_uintptr_t)GetModuleHandle(NULL);
+	sigsegv_uintptr_t exe_end = exe;
+	MEMORY_BASIC_INFORMATION m;
+	while (VirtualQuery((void *)exe_end, &m, sizeof(m)) != 0 && (sigsegv_uintptr_t)m.AllocationBase == exe)
+		exe_end += m.RegionSize;
+	const DWORD thread = GetCurrentThreadId();
+	fprintf(stderr, "Unanswered exception %08lx in thread %lu (%s)", (unsigned long)r->ExceptionCode, (unsigned long)thread,
+		thread == handler_thread_id ? "the emulation thread" : "not the emulation thread");
+	if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2)
+		fprintf(stderr, ", %s address %p", r->ExceptionInformation[0] == 1 ? "writing" : r->ExceptionInformation[0] == 8 ? "executing" : "reading",
+			(void *)r->ExceptionInformation[1]);
+	fprintf(stderr, "; call chain:");
+#define REPORT_ADDRESS(a) do { \
+		const sigsegv_uintptr_t a_ = (sigsegv_uintptr_t)(a); \
+		if (a_ >= exe && a_ < exe_end) fprintf(stderr, " exe+0x%lx", (unsigned long)(a_ - exe)); \
+		else fprintf(stderr, " %p", (void *)a_); \
+	} while (0)
+#ifdef _WIN64
+	CONTEXT c = *ExceptionInfo->ContextRecord;
+	for (int depth = 0; depth < 32 && c.Rip != 0; depth++) {
+		REPORT_ADDRESS(c.Rip);
+		DWORD64 image_base;
+		PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(c.Rip, &image_base, NULL);
+		if (entry == NULL) {
+			fprintf(stderr, " (made code)");
+			break;
+		}
+		PVOID handler_data;
+		DWORD64 establisher_frame;
+		RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, c.Rip, entry, &c, &handler_data, &establisher_frame, NULL);
+	}
+#else
+	REPORT_ADDRESS(r->ExceptionAddress);
+#endif
+#undef REPORT_ADDRESS
+	fprintf(stderr, "\n");
+	fflush(stderr);
+}
+
+static LONG WINAPI top_level_exception_filter(EXCEPTION_POINTERS *ExceptionInfo)
+{
+	const LONG answer = main_exception_filter(ExceptionInfo);
+	if (answer == EXCEPTION_CONTINUE_SEARCH)
+		report_unanswered_exception(ExceptionInfo);
+	return answer;
+}
+
 #if defined __CYGWIN__ && defined __i386__
 /* In Cygwin programs, SetUnhandledExceptionFilter has no effect because Cygwin
    installs a global exception handler.  We have to dig deep in order to install
@@ -3274,7 +3335,7 @@ unwindless_exception_handler (EXCEPTION_POINTERS *ExceptionInfo)
 {
   if (ExceptionInfo->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION
       && unwindless_code_in_chain (ExceptionInfo->ContextRecord))
-    return main_exception_filter (ExceptionInfo);
+    return top_level_exception_filter (ExceptionInfo);
   return EXCEPTION_CONTINUE_SEARCH;
 }
 #endif
@@ -3282,7 +3343,7 @@ unwindless_exception_handler (EXCEPTION_POINTERS *ExceptionInfo)
 static void
 do_install_main_exception_filter ()
 {
-  SetUnhandledExceptionFilter ((LPTOP_LEVEL_EXCEPTION_FILTER) &main_exception_filter);
+  SetUnhandledExceptionFilter ((LPTOP_LEVEL_EXCEPTION_FILTER) &top_level_exception_filter);
 #ifdef _WIN64
   AddVectoredExceptionHandler (1, unwindless_exception_handler);
 #endif
@@ -3293,6 +3354,7 @@ static bool sigsegv_do_install_handler(sigsegv_fault_handler_t handler)
 {
 	static bool main_exception_filter_installed = false;
 	if (!main_exception_filter_installed) {
+		handler_thread_id = GetCurrentThreadId();
 		do_install_main_exception_filter();
 		main_exception_filter_installed = true;
 	}
