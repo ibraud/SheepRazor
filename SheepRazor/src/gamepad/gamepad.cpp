@@ -44,6 +44,7 @@
 #include "prefs.h"
 #include "gamepad.h"
 #include "gamepad_twin.h"
+#include "gamepad_model.h"
 
 // Calls guest code with eight arguments (sheepshaver_glue.cpp); the others
 // are declared in sysdeps.h
@@ -78,6 +79,8 @@ std::string GamepadTestCommand(const char *) { return "err this build has no gam
 
 #else
 
+using namespace gamepad;
+
 namespace {
 
 // --- Log (GAMEPAD_LOG=FILE) ---
@@ -102,17 +105,6 @@ void glog(const char *fmt, ...)
 	va_end(ap);
 	fputc('\n', log_file);
 	fflush(log_file);
-}
-
-std::string fourcc(uint32 v)
-{
-	char s[5];
-	for (int i = 0; i < 4; i++) {
-		const char c = (char)(v >> (24 - 8 * i));
-		s[i] = (c >= 32 && c < 127) ? c : '.';
-	}
-	s[4] = 0;
-	return s;
 }
 
 std::string pstring(uint32 addr)
@@ -146,90 +138,7 @@ void write_pstring(uint32 addr, const std::string &s, int max)
 	}
 }
 
-// --- ISp's values ---
-
-const uint32 KIND_BUTTON = FOURCC('b','u','t','n');
-const uint32 KIND_DPAD = FOURCC('d','p','a','d');
-const uint32 KIND_AXIS = FOURCC('a','x','i','s');
-const uint32 KIND_DELTA = FOURCC('d','l','t','a');
-const uint32 KIND_MOVEMENT = FOURCC('m','o','v','e');
-const uint32 CLASS_GAMEPAD = FOURCC('g','m','p','d');
-const uint32 OUR_IDENTIFIER = FOURCC('S','R','g','p');
-
-const uint32 AXIS_MIDDLE = 0x7fffffff;
-enum { PAD_IDLE, PAD_LEFT, PAD_UP_LEFT, PAD_UP, PAD_UP_RIGHT, PAD_RIGHT, PAD_DOWN_RIGHT, PAD_DOWN, PAD_DOWN_LEFT };
-
-const uint32 NEED_NO_MULTI_CONFIG = 1 << 0;	// Once one device takes it, no other may
-const uint32 NEED_UTILITY = 1 << 1;			// Such as quitting: for the keyboard
-const uint32 NEED_NO_AUTO_CONFIG = 1 << 4;
-
-// Sizes of ISp's structures as they are laid out in guest memory
-enum {
-	NEED_SIZE = 92,				// Str63 name, short icon, byte player, byte group, kind, label, flags, 3 reserved
-	DEVICE_DEF_SIZE = 92,		// Str63 name, class, identifier, permanent ID, flags, 3 more words
-	ELEMENT_DEF_SIZE = 104,		// device, group, Str63 name, kind, label, config info, its length, data size, 3 reserved
-	ELEMENT_INFO_SIZE = 272		// label, kind, Str255 name, 2 reserved
-};
-
-const int16 OS_NO_ERR = 0;
-const int16 PARAM_ERR = -50;
-
 // --- The controls of one controller ---
-
-enum Source {
-	S_LEFT_X, S_LEFT_Y, S_RIGHT_X, S_RIGHT_Y, S_LEFT_TRIGGER, S_RIGHT_TRIGGER,
-	S_DPAD,
-	S_SOUTH, S_EAST, S_WEST, S_NORTH, S_LEFT_SHOULDER, S_RIGHT_SHOULDER,
-	S_LEFT_STICK, S_RIGHT_STICK, S_START, S_BACK, S_GUIDE,
-	S_STANDARD,				// Every controller has the controls above
-	// Then the buttons only some controllers have, after the others so that
-	// those keep their places in the element list
-	S_MISC1 = S_STANDARD, S_RIGHT_PADDLE1, S_LEFT_PADDLE1, S_RIGHT_PADDLE2, S_LEFT_PADDLE2, S_TOUCHPAD,
-	S_MISC2, S_MISC3, S_MISC4, S_MISC5, S_MISC6,
-	S_COUNT
-};
-static_assert(S_COUNT <= 32, "a controller's controls are a bit mask");
-
-struct Control {
-	Source source;
-	uint32 kind;
-	uint32 label;
-	uint32 group;
-	const char *name;
-	int sdl;				// SDL axis or button
-};
-
-const Control controls[S_COUNT] = {
-	{S_LEFT_X, KIND_AXIS, FOURCC('x','a','x','i'), 1, "Left Stick X", SDL_GAMEPAD_AXIS_LEFTX},
-	{S_LEFT_Y, KIND_AXIS, FOURCC('y','a','x','i'), 1, "Left Stick Y", SDL_GAMEPAD_AXIS_LEFTY},
-	{S_RIGHT_X, KIND_AXIS, FOURCC('r','x','a','x'), 2, "Right Stick X", SDL_GAMEPAD_AXIS_RIGHTX},
-	{S_RIGHT_Y, KIND_AXIS, FOURCC('r','y','a','x'), 2, "Right Stick Y", SDL_GAMEPAD_AXIS_RIGHTY},
-	{S_LEFT_TRIGGER, KIND_AXIS, FOURCC('z','a','x','i'), 0, "Left Trigger", SDL_GAMEPAD_AXIS_LEFT_TRIGGER},
-	{S_RIGHT_TRIGGER, KIND_AXIS, FOURCC('r','z','a','x'), 0, "Right Trigger", SDL_GAMEPAD_AXIS_RIGHT_TRIGGER},
-	{S_DPAD, KIND_DPAD, FOURCC('p','o','v','h'), 0, "D-Pad", -1},
-	{S_SOUTH, KIND_BUTTON, FOURCC('f','i','r','e'), 0, "South Button", SDL_GAMEPAD_BUTTON_SOUTH},
-	{S_EAST, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "East Button", SDL_GAMEPAD_BUTTON_EAST},
-	{S_WEST, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "West Button", SDL_GAMEPAD_BUTTON_WEST},
-	{S_NORTH, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "North Button", SDL_GAMEPAD_BUTTON_NORTH},
-	{S_LEFT_SHOULDER, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Left Shoulder", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
-	{S_RIGHT_SHOULDER, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Right Shoulder", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
-	{S_LEFT_STICK, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Left Stick Button", SDL_GAMEPAD_BUTTON_LEFT_STICK},
-	{S_RIGHT_STICK, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Right Stick Button", SDL_GAMEPAD_BUTTON_RIGHT_STICK},
-	{S_START, KIND_BUTTON, FOURCC('p','a','u','s'), 0, "Start", SDL_GAMEPAD_BUTTON_START},
-	{S_BACK, KIND_BUTTON, FOURCC('o','p','t','n'), 0, "Back", SDL_GAMEPAD_BUTTON_BACK},
-	{S_GUIDE, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Guide", SDL_GAMEPAD_BUTTON_GUIDE},
-	{S_MISC1, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 1", SDL_GAMEPAD_BUTTON_MISC1},
-	{S_RIGHT_PADDLE1, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Right Paddle 1", SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1},
-	{S_LEFT_PADDLE1, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Left Paddle 1", SDL_GAMEPAD_BUTTON_LEFT_PADDLE1},
-	{S_RIGHT_PADDLE2, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Right Paddle 2", SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2},
-	{S_LEFT_PADDLE2, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Left Paddle 2", SDL_GAMEPAD_BUTTON_LEFT_PADDLE2},
-	{S_TOUCHPAD, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Touchpad", SDL_GAMEPAD_BUTTON_TOUCHPAD},
-	{S_MISC2, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 2", SDL_GAMEPAD_BUTTON_MISC2},
-	{S_MISC3, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 3", SDL_GAMEPAD_BUTTON_MISC3},
-	{S_MISC4, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 4", SDL_GAMEPAD_BUTTON_MISC4},
-	{S_MISC5, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 5", SDL_GAMEPAD_BUTTON_MISC5},
-	{S_MISC6, KIND_BUTTON, FOURCC('n','o','n','e'), 0, "Misc 6", SDL_GAMEPAD_BUTTON_MISC6},
-};
 
 // The face buttons' names follow the controller's own labels where SDL knows them
 const char *face_name(SDL_Gamepad *gp, Source s)
@@ -252,8 +161,6 @@ const char *face_name(SDL_Gamepad *gp, Source s)
 
 // --- The snapshot, written by SDL's event thread ---
 
-const int MAX_PADS = 4;
-
 struct HostPad {
 	bool connected;
 	SDL_JoystickID id;
@@ -273,13 +180,6 @@ SDL_Mutex *pad_lock = NULL;
 uint32 next_serial = 1;
 bool enabled = false;
 
-struct PadState {
-	bool connected;
-	uint32 serial;
-	int16 axis[6];
-	uint32 buttons;
-};
-
 PadState read_pad(int slot)
 {
 	PadState s;
@@ -290,18 +190,6 @@ PadState read_pad(int slot)
 	s.buttons = pads[slot].buttons;
 	SDL_UnlockMutex(pad_lock);
 	return s;
-}
-
-uint32 crc32(const void *data, size_t len)
-{
-	uint32 c = 0xffffffff;
-	const uint8 *p = (const uint8 *)data;
-	while (len--) {
-		c ^= *p++;
-		for (int k = 0; k < 8; k++)
-			c = (c >> 1) ^ (0xedb88320 & (0 - (c & 1)));
-	}
-	return ~c;
 }
 
 // What SDL says of a controller, logged with every decision about it, so
@@ -387,7 +275,7 @@ void pad_added(SDL_JoystickID id)
 	p.has = (1u << S_STANDARD) - 1;
 	std::string extras;
 	for (int i = S_STANDARD; i < S_COUNT; i++)
-		if (SDL_GamepadHasButton(gp, (SDL_GamepadButton)controls[i].sdl)) {
+		if (SDL_GamepadHasButton(gp, (SDL_GamepadButton)controls[i].host)) {
 			p.has |= 1u << i;
 			extras += extras.empty() ? ", with " : ", ";
 			extras += controls[i].name;
@@ -396,7 +284,7 @@ void pad_added(SDL_JoystickID id)
 	// the same slot gets them back
 	char guid[64];
 	SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), guid, sizeof(guid));
-	p.permanent_id = crc32(guid, strlen(guid)) ^ (uint32)slot;
+	p.permanent_id = permanent_id(guid, slot);
 	for (int a = 0; a < 6; a++)
 		p.axis[a] = SDL_GetGamepadAxis(gp, (SDL_GamepadAxis)a);
 	p.buttons = 0;
@@ -498,60 +386,7 @@ bool virtual_button(int button, bool down)
 	return SDL_SetJoystickVirtualButton(virtual_joystick, index, down);
 }
 
-// --- Values in ISp's terms ---
-
-const int STICK_DEAD_ZONE = 3000;		// Out of 32767: resting sticks read as the middle
-
-uint32 stick_value(int16 v)
-{
-	int x = v;
-	if (x > -STICK_DEAD_ZONE && x < STICK_DEAD_ZONE)
-		return AXIS_MIDDLE;
-	return (uint32)(((int64)x + 32768) * 0xffffffffLL / 65535);
-}
-
-uint32 trigger_value(int16 v)
-{
-	return v <= 0 ? 0 : (uint32)((int64)v * 0xffffffffLL / 32767);
-}
-
-uint32 dpad_value(uint32 buttons)
-{
-	const bool up = buttons & (1u << SDL_GAMEPAD_BUTTON_DPAD_UP);
-	const bool down = buttons & (1u << SDL_GAMEPAD_BUTTON_DPAD_DOWN);
-	const bool left = buttons & (1u << SDL_GAMEPAD_BUTTON_DPAD_LEFT);
-	const bool right = buttons & (1u << SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
-	const int dx = (right ? 1 : 0) - (left ? 1 : 0);
-	const int dy = (down ? 1 : 0) - (up ? 1 : 0);
-	static const uint8 table[3][3] = {		// [dy + 1][dx + 1]
-		{PAD_UP_LEFT, PAD_UP, PAD_UP_RIGHT},
-		{PAD_LEFT, PAD_IDLE, PAD_RIGHT},
-		{PAD_DOWN_LEFT, PAD_DOWN, PAD_DOWN_RIGHT}
-	};
-	return table[dy + 1][dx + 1];
-}
-
-uint32 control_value(const PadState &s, Source src)
-{
-	const Control &c = controls[src];
-	if (src <= S_RIGHT_Y)
-		return stick_value(s.axis[c.sdl]);
-	if (src <= S_RIGHT_TRIGGER)
-		return trigger_value(s.axis[c.sdl]);
-	if (src == S_DPAD)
-		return dpad_value(s.buttons);
-	return (s.buttons >> c.sdl) & 1;
-}
-
 // --- The driver, as each loaded copy of it sees the guest ---
-
-enum Mode {
-	M_SAME,					// The control as it is
-	M_TRIGGER_AS_BUTTON,	// Down past half way
-	M_PAD_AS_BUTTON,		// One direction of the pad (arg: 0 up, 1 down, 2 left, 3 right)
-	M_STICK_AS_DELTA,		// Movement per tick, from a stick's deflection
-	M_STICK_AS_MOVEMENT		// Left stick as ISp's movement data: x, y and a direction
-};
 
 struct Binding {
 	uint32 element;			// The application's virtual element
@@ -758,98 +593,6 @@ void sync_devices(uint32 toc, Copy &c)
 	}
 }
 
-// --- Choosing controls for an application's needs ---
-
-struct Choice { Source source; Mode mode; int arg; };
-
-bool taken(const std::vector<Binding> &b, Source s, Mode m, int arg)
-{
-	for (size_t i = 0; i < b.size(); i++)
-		if (b[i].source == s && b[i].mode == m && b[i].arg == arg)
-			return true;
-	return false;
-}
-
-bool choose(const std::vector<Binding> &b, uint32 kind, uint32 label, Choice &out)
-{
-	struct Rule { uint32 kind; uint32 label; Source source; Mode mode; int arg; };
-	static const Rule by_label[] = {
-		{KIND_AXIS, FOURCC('x','a','x','i'), S_LEFT_X, M_SAME, 0},
-		{KIND_AXIS, FOURCC('y','a','x','i'), S_LEFT_Y, M_SAME, 0},
-		{KIND_AXIS, FOURCC('z','a','x','i'), S_RIGHT_X, M_SAME, 0},
-		{KIND_AXIS, FOURCC('r','x','a','x'), S_RIGHT_X, M_SAME, 0},
-		{KIND_AXIS, FOURCC('r','y','a','x'), S_RIGHT_Y, M_SAME, 0},
-		{KIND_AXIS, FOURCC('r','z','a','x'), S_RIGHT_X, M_SAME, 0},
-		{KIND_AXIS, FOURCC('t','h','r','t'), S_RIGHT_TRIGGER, M_SAME, 0},
-		{KIND_AXIS, FOURCC('g','a','s','p'), S_RIGHT_TRIGGER, M_SAME, 0},
-		{KIND_AXIS, FOURCC('b','r','a','k'), S_LEFT_TRIGGER, M_SAME, 0},
-		{KIND_DELTA, FOURCC('x','d','l','t'), S_RIGHT_X, M_STICK_AS_DELTA, 0},
-		{KIND_DELTA, FOURCC('y','d','l','t'), S_RIGHT_Y, M_STICK_AS_DELTA, 0},
-		{KIND_BUTTON, FOURCC('f','i','r','e'), S_SOUTH, M_SAME, 0},
-		{KIND_BUTTON, FOURCC('p','a','u','s'), S_START, M_SAME, 0},
-		{KIND_BUTTON, FOURCC('o','p','t','n'), S_BACK, M_SAME, 0},
-		{KIND_BUTTON, FOURCC('s','t','r','t'), S_BACK, M_SAME, 0},
-		{KIND_DPAD, 0, S_DPAD, M_SAME, 0},
-		{KIND_MOVEMENT, 0, S_LEFT_X, M_STICK_AS_MOVEMENT, 0},
-	};
-	for (size_t i = 0; i < sizeof(by_label) / sizeof(by_label[0]); i++) {
-		const Rule &r = by_label[i];
-		if (r.kind == kind && (r.label == label || r.label == 0) && !taken(b, r.source, r.mode, r.arg)) {
-			out.source = r.source; out.mode = r.mode; out.arg = r.arg;
-			return true;
-		}
-	}
-	// Then the next free control of a suitable kind, in this order
-	static const Rule by_order[] = {
-		{KIND_AXIS, 0, S_LEFT_X, M_SAME, 0},
-		{KIND_AXIS, 0, S_LEFT_Y, M_SAME, 0},
-		{KIND_AXIS, 0, S_RIGHT_X, M_SAME, 0},
-		{KIND_AXIS, 0, S_RIGHT_Y, M_SAME, 0},
-		{KIND_AXIS, 0, S_RIGHT_TRIGGER, M_SAME, 0},
-		{KIND_AXIS, 0, S_LEFT_TRIGGER, M_SAME, 0},
-		{KIND_DELTA, 0, S_RIGHT_X, M_STICK_AS_DELTA, 0},
-		{KIND_DELTA, 0, S_RIGHT_Y, M_STICK_AS_DELTA, 0},
-		{KIND_DELTA, 0, S_LEFT_X, M_STICK_AS_DELTA, 0},
-		{KIND_DELTA, 0, S_LEFT_Y, M_STICK_AS_DELTA, 0},
-		{KIND_BUTTON, 0, S_SOUTH, M_SAME, 0},
-		{KIND_BUTTON, 0, S_EAST, M_SAME, 0},
-		{KIND_BUTTON, 0, S_WEST, M_SAME, 0},
-		{KIND_BUTTON, 0, S_NORTH, M_SAME, 0},
-		{KIND_BUTTON, 0, S_RIGHT_SHOULDER, M_SAME, 0},
-		{KIND_BUTTON, 0, S_LEFT_SHOULDER, M_SAME, 0},
-		{KIND_BUTTON, 0, S_RIGHT_TRIGGER, M_TRIGGER_AS_BUTTON, 0},
-		{KIND_BUTTON, 0, S_LEFT_TRIGGER, M_TRIGGER_AS_BUTTON, 0},
-		{KIND_BUTTON, 0, S_RIGHT_STICK, M_SAME, 0},
-		{KIND_BUTTON, 0, S_LEFT_STICK, M_SAME, 0},
-		{KIND_BUTTON, 0, S_DPAD, M_PAD_AS_BUTTON, 0},
-		{KIND_BUTTON, 0, S_DPAD, M_PAD_AS_BUTTON, 1},
-		{KIND_BUTTON, 0, S_DPAD, M_PAD_AS_BUTTON, 2},
-		{KIND_BUTTON, 0, S_DPAD, M_PAD_AS_BUTTON, 3},
-		{KIND_BUTTON, 0, S_START, M_SAME, 0},
-		{KIND_BUTTON, 0, S_BACK, M_SAME, 0},
-	};
-	for (size_t i = 0; i < sizeof(by_order) / sizeof(by_order[0]); i++) {
-		const Rule &r = by_order[i];
-		if (r.kind == kind && !taken(b, r.source, r.mode, r.arg)) {
-			out.source = r.source; out.mode = r.mode; out.arg = r.arg;
-			return true;
-		}
-	}
-	return false;
-}
-
-const char *mode_name(Mode m)
-{
-	switch (m) {
-	case M_SAME: return "";
-	case M_TRIGGER_AS_BUTTON: return " as button";
-	case M_PAD_AS_BUTTON: return " direction as button";
-	case M_STICK_AS_DELTA: return " as delta";
-	case M_STICK_AS_MOVEMENT: return " as movement";
-	}
-	return "?";
-}
-
 // Init(refCon, count, needs, virtual elements, used, creator, sub-creator, reserved, reserved)
 uint32 device_init(uint32 toc, Copy &c, const uint32 *a)
 {
@@ -860,14 +603,15 @@ uint32 device_init(uint32 toc, Copy &c, const uint32 *a)
 	glog("guest %#x: Init slot %u: %u needs, application %s/%s, program \"%s\"", toc, a[0], count,
 		fourcc(a[5]).c_str(), fourcc(a[6]).c_str(), program_name().c_str());
 	d->bindings.clear();
+	std::vector<Choice> taken;
 	for (uint32 i = 0; i < count && i < 256; i++) {
 		const uint32 n = needs + NEED_SIZE * i;
 		const uint32 kind = ReadMacInt32(n + 68), label = ReadMacInt32(n + 72), flags = ReadMacInt32(n + 76);
 		const bool was_used = used && ReadMacInt8(used + i);
 		Choice ch;
 		bool ok = false;
-		if (!(was_used && (flags & NEED_NO_MULTI_CONFIG)) && !(flags & (NEED_UTILITY | NEED_NO_AUTO_CONFIG)))
-			ok = choose(d->bindings, kind, label, ch);
+		if (need_wanted(flags, was_used))
+			ok = choose(taken, kind, label, ch);
 		glog("  need %u \"%s\" kind %s label %s player %u group %u flags %#x%s -> %s%s", i, pstring(n).c_str(),
 			fourcc(kind).c_str(), fourcc(label).c_str(), ReadMacInt8(n + 66), ReadMacInt8(n + 67), flags,
 			was_used ? " (used)" : "", ok ? controls[ch.source].name : "-", ok ? mode_name(ch.mode) : "");
@@ -881,6 +625,7 @@ uint32 device_init(uint32 toc, Copy &c, const uint32 *a)
 		b.last = 0;
 		b.pushed = false;
 		d->bindings.push_back(b);
+		taken.push_back(ch);
 		if (used)
 			WriteMacInt8(used + i, 1);
 	}
@@ -888,8 +633,6 @@ uint32 device_init(uint32 toc, Copy &c, const uint32 *a)
 }
 
 // --- Pushing values ---
-
-const double DELTA_PER_SECOND = 8.0;	// Full deflection, in ISp's delta units
 
 void push(uint32 toc, uint32 element, uint32 value)
 {
@@ -961,22 +704,15 @@ void push_state(uint32 toc, Device &d, const PadState &s)
 		case M_SAME:
 			break;
 		case M_TRIGGER_AS_BUTTON:
-			v = v >= 0x80000000 ? 1 : 0;
+			v = trigger_as_button(v);
 			break;
-		case M_PAD_AS_BUTTON: {
-			static const SDL_GamepadButton dir[4] = {
-				SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT
-			};
-			v = (s.buttons >> dir[b.arg]) & 1;
+		case M_PAD_AS_BUTTON:
+			v = pad_as_button(s.buttons, b.arg);
 			break;
-		}
 		case M_STICK_AS_DELTA: {
-			// Fixed point, 16.16: how far the stick moved the view since the last tick
-			const double x = ((double)v - AXIS_MIDDLE) / AXIS_MIDDLE;
-			const double delta = x * DELTA_PER_SECOND * dt;
-			if (delta == 0)
+			// How far the stick moved the view since the last tick
+			if (!stick_as_delta(v, dt, v))
 				continue;
-			v = (uint32)(int32)(delta * 65536.0);
 			if (!have_time) {
 				call_macos1(import(toc, ISP_UPTIME), scratch(toc, SCR_TIME));
 				have_time = true;
@@ -985,26 +721,19 @@ void push_state(uint32 toc, Device &d, const PadState &s)
 			continue;
 		}
 		case M_STICK_AS_MOVEMENT: {
-			const uint32 x = control_value(s, S_LEFT_X), y = control_value(s, S_LEFT_Y);
-			const int dx = x > 0xc0000000 ? 1 : (x < 0x40000000 ? -1 : 0);
-			const int dy = y > 0xc0000000 ? 1 : (y < 0x40000000 ? -1 : 0);
-			static const uint8 table[3][3] = {
-				{PAD_UP_LEFT, PAD_UP, PAD_UP_RIGHT}, {PAD_LEFT, PAD_IDLE, PAD_RIGHT}, {PAD_DOWN_LEFT, PAD_DOWN, PAD_DOWN_RIGHT}
-			};
-			const uint32 dir = table[dy + 1][dx + 1];
-			const uint32 key = x ^ (y * 31) ^ (dir << 28);
-			if (b.pushed && key == b.last)
+			const Movement mv = stick_as_movement(s);
+			if (b.pushed && mv.key == b.last)
 				continue;
 			if (!have_time) {
 				call_macos1(import(toc, ISP_UPTIME), scratch(toc, SCR_TIME));
 				have_time = true;
 			}
 			const uint32 m = scratch(toc, SCR_MOVEMENT);
-			WriteMacInt32(m, x);
-			WriteMacInt32(m + 4, y);
-			WriteMacInt32(m + 8, dir);
+			WriteMacInt32(m, mv.x);
+			WriteMacInt32(m + 4, mv.y);
+			WriteMacInt32(m + 8, mv.direction);
 			call_macos4(import(toc, ISP_ELEMENT_PUSH_COMPLEX_DATA), b.element, 12, m, scratch(toc, SCR_TIME));
-			b.last = key;
+			b.last = mv.key;
 			b.pushed = true;
 			continue;
 		}
@@ -1022,20 +751,6 @@ void push_state(uint32 toc, Device &d, const PadState &s)
 }
 
 // --- The device's routines, by selector ---
-
-const char *selector_name(int sel)
-{
-	// ISp 1.7 also asks for 19 to 22 (ADB re-initialisation and calibration,
-	// as recalled); we answer nil, which it takes as "not supported"
-	static const char *names[23] = {
-		"?", "Init", "Stop", "GetSize", "HandleEvent", "Show", "Hide", "BeginConfiguration",
-		"EndConfiguration", "GetIcon", "GetState", "SetState", "Dirty", "SetActive", "DialogItemHit",
-		"Tickle", "InterruptTickle", "Draw", "Click",
-		"ADBReInit (not offered)", "GetCalibration (not offered)", "SetCalibration (not offered)",
-		"CalibrateDialog (not offered)"
-	};
-	return sel >= 1 && sel <= 22 ? names[sel] : "?";
-}
 
 uint32 device_call(uint32 toc, Copy &c, int sel, const uint32 *a)
 {
@@ -1458,24 +1173,6 @@ struct Live {
 	std::vector<uint32> refs;			// ISp's list, to see it change
 };
 
-std::string live_value(uint32 kind, uint32 label, uint32 v)
-{
-	char s[48];
-	if (kind == KIND_AXIS && (label == FOURCC('x','a','x','i') || label == FOURCC('y','a','x','i') ||
-			label == FOURCC('r','x','a','x') || label == FOURCC('r','y','a','x')))	// A stick: middle at rest
-		snprintf(s, sizeof(s), "%+4d%%  %08x", (int)(((int64)v - (int64)AXIS_MIDDLE) * 100 / (int64)AXIS_MIDDLE), v);
-	else if (kind == KIND_AXIS)
-		snprintf(s, sizeof(s), "%4d%%  %08x", (int)((uint64)v * 100 / 0xffffffffull), v);
-	else if (kind == KIND_DPAD) {
-		static const char *dirs[9] = {"idle", "left", "up-left", "up", "up-right", "right", "down-right", "down", "down-left"};
-		snprintf(s, sizeof(s), "%s (%u)", v < 9 ? dirs[v] : "?", v);
-	} else if (kind == KIND_BUTTON)
-		snprintf(s, sizeof(s), "%s", v ? "down" : "up");
-	else
-		snprintf(s, sizeof(s), "%08x", v);
-	return s;
-}
-
 int live_y(int row)
 {
 	return LIVE_MARGIN + 10 + row * LIVE_LINE;
@@ -1505,7 +1202,7 @@ int live_first_row(const Live &l)
 std::string live_element(const ProbeDevice &d, size_t k)
 {
 	char s[80];
-	snprintf(s, sizeof(s), "%-19.19s %s", d.names[k].c_str(), live_value(d.kinds[k], d.labels[k], d.values[k]).c_str());
+	snprintf(s, sizeof(s), "%-19.19s %s", d.names[k].c_str(), value_text(d.kinds[k], d.labels[k], d.values[k]).c_str());
 	return s;
 }
 
@@ -1569,7 +1266,7 @@ void live_read(Live &l)
 			if (column < LIVE_COLUMNS && (int)k < S_COUNT)
 				live_text(l, column, top + 1 + (int)k, live_element(d, k));
 			changed += changed.empty() ? "" : ", ";
-			changed += d.names[k] + " " + live_value(d.kinds[k], d.labels[k], v);
+			changed += d.names[k] + " " + value_text(d.kinds[k], d.labels[k], v);
 		}
 		if (!changed.empty())
 			glog("probe: controller %d: %s", n, changed.c_str());
