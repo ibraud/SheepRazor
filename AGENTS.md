@@ -438,6 +438,41 @@ take a file path.
   an FP-heavy program (iTunes playing) then does not keep up. Bisect FP
   arithmetic with the instruction tests or a short guest loop instead.
 
+### Boot check
+
+`tests/boot/run.sh VM_FOLDER COUNT` starts a guest COUNT times with the
+JIT on and COUNT times with it off, waits each time for the Finder,
+shuts the guest down and counts what went wrong. Run it after a change
+to the CPU, the JIT, memory or start-up code, on every host the change
+is built for: the tests that need no guest have all passed while every
+boot of one host crashed (the 64-bit Windows JIT, 2026-12-21).
+
+- `VM_FOLDER` holds a `prefs` file naming a ROM and disks that start
+  Mac OS and reach the Finder on their own (no installer, no Setup
+  Assistant waiting). They are yours and stay out of the tree. The check
+  only reads them: it works on a copy of the ROM and a fresh copy of the
+  disks for every boot, in a temporary folder it removes at the end.
+- A boot passes when the Finder is the current program, the guest's
+  clock runs, the screen is not black, the guest shuts down (the power
+  key, then Return), and the emulator leaves with status 0 and no fault
+  or illegal-instruction line in its output. During the shut-down the
+  check keeps asking the test channel about the guest, as a script that
+  watches it would: a question that comes while the emulator takes
+  itself apart must not end it with a fault. Each boot prints a line;
+  each JIT setting, its counts. Exit 0 when all passed. A failed boot's
+  output is kept, and the last line says where.
+- `--bin PATH` names the emulator, `--jit on|off` one setting, `--port N`
+  the test channel's port (default 9977; the check stops if something
+  listens there already, and it stops only the emulator it started).
+  `--env NAME=VALUE` and `--pref LINE` add to the emulator's environment
+  and prefs: `--env SS_JIT_DENY=all`, for one. The top of the script
+  lists the rest.
+- Nothing shows on the host: on macOS the guest runs in seamless mode
+  with its windows held back, on Linux with SDL's offscreen driver, and
+  no sound is played. `--show` uses the display and the sound output.
+- It needs Python 3 and runs on macOS, Linux, and Windows in an MSYS2
+  shell. A boot takes 20 to 40 s.
+
 ### Instruction results
 
 `tests/isa/run.sh` runs every guest instruction on fixed and seeded
@@ -803,6 +838,16 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
 
 - macOS crash reports are in `~/Library/Logs/DiagnosticReports`
   (`SheepRazor-*.ips`).
+- Windows leaves no report. An exception that nothing answers prints
+  `Unanswered exception CODE in thread N` on standard error before the
+  process ends: whether it was the emulation thread, the address read or
+  written, and the call chain, as offsets into the executable
+  (`exe+0x...`). Look them up in the same build's `SheepRazor.exe`:
+  `x86_64-w64-mingw32-addr2line -f -C -e SheepRazor.exe OFFSET` with
+  the offset added to the image base that `objdump -p` gives
+  (`ImageBase`). On 32-bit Windows only the faulting instruction is
+  given. `tests/sigsegv/win64_chain_test.cpp` checks the handler under
+  compiled code without a guest.
 - For a hang, `sample PID 10` shows where the host threads are.
 - `ignoresegv` and `ignoreillegal` default to true, which hides guest
   faults. Setting them to false can show where the guest goes wrong.

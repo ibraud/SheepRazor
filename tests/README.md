@@ -14,7 +14,7 @@ under Diagnosis.
 | `tests/isa/fp_speed.sh` | The scalar FP loop is not under half as fast with the JIT on. | The built emulator. | 7 s |
 | `tests/gamepad/run.sh` | The rule for a controller SDL lists twice (`test_twin`); the driver's rules: controls, values, needs, slots, stub layout (`test_model`); the driver against a stand-in InputSprocket (`test_driver`); the guest stubs against this build's layout (`test_stubs.py`). | A C++ compiler, Python 3. | 6 s |
 | `tests/tools/run.sh` | The Mac file formats in `tools/common/macfile.py`; `SheepRazor Gamepad.bin`, `Gamepad Probe.bin` and `SRModes.bin` byte for byte; the two ISA checkers' verdicts on a saved dump. | Python 3. | 1 s |
-| `tests/seamless/run.sh` | Seamless mode without a guest or host windows: regions and icons against every captured window tree in `tools/guestwin/fixtures`; the window tree read from a memory built by hand (`test_guest`); the hooks' rules (`test_hooks`); the base mask (`test_mask`); the host windows' pieces (`test_pieces`); the test channel's command parsing (`test_testctl`). | A C++ compiler, Python 3. | 10 s |
+| `tests/seamless/run.sh` | Seamless mode without a guest or host windows: regions and icons against every captured window tree in `tools/guestwin/fixtures`; the window tree read from a memory built by hand (`test_guest`); the hooks' rules (`test_hooks`); the base mask (`test_mask`); the host windows' pieces (`test_pieces`); the test channel's command parsing (`test_testctl`) and its shut-down (`test_channel_exit`). | A C++ compiler, Python 3. | 10 s |
 | `tests/frame/run.sh` | The frame conversions (`frame_convert.h`) against `SDL_BlitSurface` (`run.sh time` also times both); the frame compare (`frame_compare.h`), the gamma ramp's table (`gamma_ramp.h`) and the copy into texture memory (`frame_upload.h`). | A C++ compiler, SDL 3 (`pkg-config sdl3`). | 5 s |
 | `tests/opengl/run.sh` | OpenGL's picture copy, texture coordinate generation and lighting arithmetic; the matrices (`test_math`), primitive assembly (`test_primitive`) and the whole state machine on a pretend GPU (`test_state`). | A C++ compiler. | 15 s |
 | `tests/rave/run.sh` | RAVE with no emulator or GPU: the picture copy (`rave_pixels.h`), the pixel types (`test_formats`), clip regions (`test_region`), the rasteriser alone (`test_soft`), and the whole engine around a pretend guest against `engine_baseline.txt` and `engine_log_baseline.txt` (`test_engine`). `run.sh bench` times the copy and the draw loop. | A C++ compiler. | 15 s |
@@ -29,7 +29,12 @@ under Diagnosis.
 | `tests/sigsegv/win64_chain_test.cpp` | 64-bit Windows: a memory fault in code made at run time, or in a function called from it, reaches `sigsegv.cpp`'s handler and is skipped. The build command is at the top of the file. | MinGW (x86-64); run on Windows. | 1 s |
 | `tests/fenv/host_fenv_test.cpp` | 64-bit Windows: `ieeefp.hpp`'s `host_fe*` against the C library's fenv. The build command is at the top of the file. | MinGW (x86-64); run on Windows. | not timed here |
 
-Tests that need a guest (AGENTS.md says how): Gamepad Probe with
+`tests/boot/run.sh VM_FOLDER COUNT` is the boot check: it needs a ROM
+and a disk of yours, boots the guest COUNT times with the JIT on and
+off, and exits 0 when every boot reached the Finder and shut down
+cleanly (AGENTS.md, "Boot check"; 20 to 40 s a boot).
+
+Other tests that need a guest (AGENTS.md says how): Gamepad Probe with
 `GAMEPAD_PROBE=test`, "SheepRazor GL Test" and its variants, "QD Check",
 `tools/guestwin/hostcheck.py`.
 
