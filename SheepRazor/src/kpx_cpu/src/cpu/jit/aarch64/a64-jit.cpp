@@ -880,6 +880,35 @@ static void jit_dump_block(uint32_t pc, const uint32_t *code_start, size_t code_
 	fflush(dump);	/* the tests leave through _exit */
 }
 
+/* A compiled block is counted and goes into the block address cache; one
+ * with no instruction is dropped */
+static void jit_block_finish(uint32_t pc, uint32_t *code_start, uint32_t *chain_entry_start, const jit_block_build &b) {
+	if (b.complete && b.n_compiled > 0) jit_blocks_complete++;
+#ifdef SS_JIT_BENCH_CENSUS
+	if (b.n_compiled > 0) {
+		jit_bench_stats.fresh_success++;
+		if (b.complete) jit_bench_stats.fresh_complete++;
+		else jit_bench_stats.fresh_partial++;
+	} else {
+		jit_bench_stats.compile_failures++;
+	}
+#endif
+
+	/* Insert into block address cache so future executions skip recompilation.
+	 * chain_entry_start is the code position immediately after the prologue;
+	 * other blocks can branch directly there to skip the callee-save overhead. */
+	if (b.n_compiled > 0) {
+		jit_bc_insert(pc, code_start, chain_entry_start, b.complete, b.n_compiled);
+		static unsigned inserts = 0;
+		if (jit_check_enabled() && (++inserts & 1023) == 0)
+			jit_check_tables(0, 0);
+	} else {
+		/* Not kept: its exits are not exits of any block */
+		jit_sites_release(jit_compile_sites);
+		jit_compile_sites = -1;
+	}
+}
+
 /* Kept out of line, away from the cache-hit path in ppc_jit_aarch64_compile() */
 __attribute__((noinline)) static bool jit_compile_block(
 	uint32_t pc,
@@ -942,32 +971,47 @@ __attribute__((noinline)) static bool jit_compile_block(
 
 	jit_cum_report();
 
-	if (b.complete && b.n_compiled > 0) jit_blocks_complete++;
-#ifdef SS_JIT_BENCH_CENSUS
-	if (b.n_compiled > 0) {
-		jit_bench_stats.fresh_success++;
-		if (b.complete) jit_bench_stats.fresh_complete++;
-		else jit_bench_stats.fresh_partial++;
-	} else {
-		jit_bench_stats.compile_failures++;
-	}
-#endif
-
-	/* Insert into block address cache so future executions skip recompilation.
-	 * chain_entry_start is the code position immediately after the prologue;
-	 * other blocks can branch directly there to skip the callee-save overhead. */
-	if (b.n_compiled > 0) {
-		jit_bc_insert(pc, code_start, chain_entry_start, b.complete, b.n_compiled);
-		static unsigned inserts = 0;
-		if (jit_check_enabled() && (++inserts & 1023) == 0)
-			jit_check_tables(0, 0);
-	} else {
-		/* Not kept: its exits are not exits of any block */
-		jit_sites_release(jit_compile_sites);
-		jit_compile_sites = -1;
-	}
-
+	jit_block_finish(pc, code_start, chain_entry_start, b);
 	return b.n_compiled > 0;
+}
+
+/* No block at pc yet: compile one, inside the write window. A PC whose
+ * first instruction does not compile is remembered (jit_nc_pc). */
+__attribute__((noinline)) static bool jit_compile_fresh(
+	uint32_t pc,
+	const uint8_t *host_base,
+	uint32_t guest_base,
+	size_t region_size,
+	ppc_jit_block *out)
+{
+	jit_cache_begin_write();
+	jit_writing = true;
+	bool ok = jit_compile_block(pc, host_base, guest_base, region_size, out);
+	jit_writing = false;
+	jit_cache_end_write_only();
+	jit_sync_written();
+	jit_stats.compiles++;
+	if (!ok) jit_stats.failed++;
+	if (jit_stats_on > 0)
+		jit_exit_note(pc, ok);
+	jit_stats_report();
+	if (!ok && jit_stats_on > 0 && pc - guest_base < region_size) {
+		static struct jit_log log = { "failed compiles" };
+		const uint8_t *at = host_base + (pc - guest_base);
+		if (jit_log_ok(&log))
+			fprintf(stderr, "PPC-JIT-A64: no code for %08x (%02x%02x%02x%02x), left to the interpreter\n",
+			        pc, at[0], at[1], at[2], at[3]);
+	}
+
+	if (!ok) {
+		ppc_jit_aarch64_misses++;
+		if (jit_stats_on > 0 && pc - guest_base < region_size)
+			jit_miss_note(pc, host_base + (pc - guest_base));
+		jit_nc_pc[(pc >> 2) & (JIT_NC_SIZE - 1)] = pc | 1;
+		if (pc < jit_nc_min) jit_nc_min = pc;
+		if ((uint64_t)pc + 4 > jit_nc_max) jit_nc_max = (uint64_t)pc + 4;
+	}
+	return ok;
 }
 
 uint64_t ppc_jit_aarch64_lookups, ppc_jit_aarch64_misses;
@@ -1041,34 +1085,7 @@ bool ppc_jit_aarch64_compile(
 		return false;
 	}
 
-	jit_cache_begin_write();
-	jit_writing = true;
-	bool ok = jit_compile_block(pc, host_base, guest_base, region_size, out);
-	jit_writing = false;
-	jit_cache_end_write_only();
-	jit_sync_written();
-	jit_stats.compiles++;
-	if (!ok) jit_stats.failed++;
-	if (jit_stats_on > 0)
-		jit_exit_note(pc, ok);
-	jit_stats_report();
-	if (!ok && jit_stats_on > 0 && pc - guest_base < region_size) {
-		static struct jit_log log = { "failed compiles" };
-		const uint8_t *at = host_base + (pc - guest_base);
-		if (jit_log_ok(&log))
-			fprintf(stderr, "PPC-JIT-A64: no code for %08x (%02x%02x%02x%02x), left to the interpreter\n",
-			        pc, at[0], at[1], at[2], at[3]);
-	}
-
-	if (!ok) {
-		ppc_jit_aarch64_misses++;
-		if (jit_stats_on > 0 && pc - guest_base < region_size)
-			jit_miss_note(pc, host_base + (pc - guest_base));
-		jit_nc_pc[nc] = pc | 1;
-		if (pc < jit_nc_min) jit_nc_min = pc;
-		if ((uint64_t)pc + 4 > jit_nc_max) jit_nc_max = (uint64_t)pc + 4;
-	}
-	return ok;
+	return jit_compile_fresh(pc, host_base, guest_base, region_size, out);
 }
 
 #endif /* __aarch64__ */

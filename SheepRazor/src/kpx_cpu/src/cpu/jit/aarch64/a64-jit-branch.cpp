@@ -20,13 +20,96 @@ static void emit_save_lr_if_link(uint32_t cur_pc, bool lk) {
 
 /* ---- Branches ---- */
 
+/* The two exits of a conditional branch, on the test in RTMP0: to taken_pc
+ * when it is not zero (or, with taken_if_zero, when it is zero), else to
+ * fall_pc. Both return to the dispatcher or chain: conditional edges,
+ * including targets inside the block, leave it, so that pending interrupts
+ * are seen between loop iterations as at the interpreter's block ends. */
+static void emit_branch_exits(uint32_t taken_pc, uint32_t fall_pc, bool taken_if_zero) {
+	uint32_t *skip_loc = jit_code_ptr;
+	emit32(0); /* placeholder: CBZ or CBNZ to the not-taken exit */
+	lazy_flush_cr0();
+	emit_epilogue_with_pc(taken_pc);
+	int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
+	*skip_loc = (taken_if_zero ? 0x35000000 : 0x34000000) | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
+	lazy_flush_cr0();
+	emit_epilogue_with_pc(fall_pc);
+}
+
+/* CTR = CTR - 1, left in RTMP0 */
+static void emit_decrement_ctr(void) {
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
+	emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
+	a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
+}
+
+/* CR bit bi (0 is the most significant) into rd, as 0 or 1; scratch is used */
+static void emit_cr_bit(int rd, int scratch, uint32_t bi) {
+	uint32_t bit_pos = 31 - bi;
+	lazy_flush_cr0();
+	a64_ldr_w_imm(rd, RSTATE, PPCR_CR);
+	if (bit_pos) {
+		emit_load_imm32(scratch, bit_pos);
+		a64_lsrv_w(rd, rd, scratch); /* LSR */
+	}
+	emit32(0x12000000 | (rd << 5) | rd); /* AND #1 */
+}
+
+/* bdnz or bdz (CTR-only, no condition test) */
+static bool emit_bc_ctr(uint32_t pc, uint32_t target_pc, bool lk, bool ctr_eq_zero) {
+	/* Pending CR0 is built before the paths split: built on the taken
+	 * path only, the not-taken exit would leave CR0 as it was before the
+	 * block's record form. */
+	lazy_flush_cr0();
+	emit_save_lr_if_link(pc, lk);
+	emit_decrement_ctr();
+	emit_branch_exits(target_pc, pc + 4, ctr_eq_zero);
+	return true;
+}
+
+/* Pure conditional branch: test CR[BI] only, no CTR */
+static bool emit_bc_cond(uint32_t pc, uint32_t target_pc, bool lk, uint32_t bi, bool branch_if_set) {
+	emit_save_lr_if_link(pc, lk);
+	emit_cr_bit(RTMP0, RTMP1, bi);
+	emit_branch_exits(target_pc, pc + 4, !branch_if_set);
+	return true;
+}
+
+/* Decrement CTR AND test condition — branch only if BOTH pass */
+static bool emit_bc_ctr_and_cond(uint32_t pc, uint32_t target_pc, uint32_t bi, bool ctr_eq_zero, bool branch_if_set) {
+	/* Pending CR0 first: building it uses RTMP0-2, and RTMP0 holds
+	 * the CTR test from here on */
+	lazy_flush_cr0();
+	emit_decrement_ctr();
+
+	/* Compute ctr_ok: 1 if CTR passes test, 0 otherwise */
+	a64_cmp_w_zero(RTMP0); /* CMP Wn, #0 */
+	if (ctr_eq_zero)
+		emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
+	else
+		emit32(0x1A9F07E0 | RTMP0); /* CSET RTMP0, NE */
+
+	/* Compute cond_ok: extract CR[BI], match against BO[1] */
+	emit_cr_bit(RTMP1, RTMP2, bi);
+	if (!branch_if_set) {
+		/* Invert: branch if CR[BI]=0 */
+		emit_load_imm32(RTMP2, 1);
+		a64_eor_w(RTMP1, RTMP1, RTMP2); /* EOR #1 */
+	}
+
+	/* Branch if ctr_ok AND cond_ok */
+	a64_and_w(RTMP0, RTMP0, RTMP1); /* AND */
+	emit_branch_exits(target_pc, pc + 4, false);
+	return true;
+}
+
 /* 16 bc/bdnz/bdz/beq/bne family */
 bool jit_op_bc(uint32_t op, uint32_t pc) {
 	uint32_t bo = (op >> 21) & 0x1F;
 	uint32_t bi = (op >> 16) & 0x1F;
 	int16_t bd = ((op & 0xFFFC) ^ 0x8000) - 0x8000;
 	bool aa = (op >> 1) & 1;
-	bool lk = op & 1;
+	bool lk = op & 1;	/* bcl: pc + 4 goes to LR before branching */
 	uint32_t target_pc = aa ? (uint32_t)(int32_t)bd : (pc + bd);
 
 	/* PPC ISA BO field (5 bits, MSB-first):
@@ -40,89 +123,10 @@ bool jit_op_bc(uint32_t op, uint32_t pc) {
 	bool no_cond_test = (bo & 0x10); /* BO[0]=1: skip condition test */
 	bool cond_bit_val = (bo & 0x08); /* BO[1]=1: branch if CR[BI]=1 */
 
-	/* bcl supported: lk=1 saves pc+4 to LR before branching */
-
-	if (!no_ctr_test && no_cond_test) {
-		/* bdnz or bdz (CTR-only, no condition test). Pending CR0 is
-		 * built before the paths split: built on the taken path only,
-		 * the not-taken exit would leave CR0 as it was before the block's
-		 * record form. */
-		lazy_flush_cr0();
-		emit_save_lr_if_link(pc, lk);
-		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
-		emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
-		a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
-
-		if (!ctr_eq_zero) {
-			/* bdnz: branch if CTR != 0. Always return to dispatcher for
-			 * conditional edges so pending interrupts are observed between
-			 * loop iterations, matching interpreter block boundaries. */
-			/* Not taken: CBZ skips to after epilogue */
-			uint32_t *skip_loc = jit_code_ptr;
-			emit32(0); /* placeholder CBZ */
-			lazy_flush_cr0();
-			emit_epilogue_with_pc(target_pc); /* taken path */
-			/* Patch skip to the explicit not-taken epilogue. */
-			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-			*skip_loc = 0x34000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-			lazy_flush_cr0();
-			emit_epilogue_with_pc(pc + 4); /* not-taken path */
-			return true;
-		} else {
-			/* bdz: branch if CTR == 0. Return to dispatcher for both paths. */
-			/* Not taken: CBNZ skips to the explicit fall-through epilogue. */
-			uint32_t *skip_loc = jit_code_ptr;
-			emit32(0); /* placeholder CBNZ */
-			lazy_flush_cr0();
-			emit_epilogue_with_pc(target_pc); /* taken path */
-			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-			*skip_loc = 0x35000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-			lazy_flush_cr0();
-			emit_epilogue_with_pc(pc + 4); /* not-taken path */
-			return true;
-		}
-	}
-
-	if (no_ctr_test && !no_cond_test) {
-		/* Pure conditional branch: test CR[BI] only, no CTR */
-		uint32_t bit_pos = 31 - bi;
-		emit_save_lr_if_link(pc, lk);
-		lazy_flush_cr0();
-		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-		if (bit_pos) {
-			emit_load_imm32(RTMP1, bit_pos);
-			a64_lsrv_w(RTMP0, RTMP0, RTMP1); /* LSR */
-		}
-		emit32(0x12000000 | (RTMP0 << 5) | RTMP0); /* AND #1 */
-		/* BO[3] (bit 1 of BO): 1=branch if set, 0=branch if clear */
-		bool branch_if_set = cond_bit_val;
-		/* Return to dispatcher for conditional branch targets, including
-		 * intra-block targets, so interrupt/special-flag timing matches
-		 * interpreter block execution. */
-		if (branch_if_set) {
-			uint32_t *skip_loc = jit_code_ptr;
-			emit32(0); /* placeholder CBZ */
-			lazy_flush_cr0();
-			emit_epilogue_with_pc(target_pc); /* taken path */
-			/* Not-taken path: PC = pc + 4 */
-			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-			*skip_loc = 0x34000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-			lazy_flush_cr0();
-			emit_epilogue_with_pc(pc + 4); /* not-taken path */
-		} else {
-			uint32_t *skip_loc = jit_code_ptr;
-			emit32(0); /* placeholder CBNZ */
-			lazy_flush_cr0();
-			emit_epilogue_with_pc(target_pc); /* taken path */
-			/* Not-taken path: PC = pc + 4 */
-			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-			*skip_loc = 0x35000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-			lazy_flush_cr0();
-			emit_epilogue_with_pc(pc + 4); /* not-taken path */
-		}
-		return true;
-	}
-
+	if (!no_ctr_test && no_cond_test)
+		return emit_bc_ctr(pc, target_pc, lk, ctr_eq_zero);
+	if (no_ctr_test && !no_cond_test)
+		return emit_bc_cond(pc, target_pc, lk, bi, cond_bit_val);
 	if (no_ctr_test && no_cond_test) {
 		/* Unconditional: BO=1x1xx → always branch */
 		emit_save_lr_if_link(pc, lk);
@@ -130,54 +134,9 @@ bool jit_op_bc(uint32_t op, uint32_t pc) {
 		emit_epilogue_with_pc(target_pc);
 		return true;
 	}
-
-	if (!no_ctr_test && !no_cond_test) {
-		/* Decrement CTR AND test condition — branch only if BOTH pass */
-		/* bcl not yet implemented for this BO combo — fall to interpreter */
-		if (lk) return false;
-
-		/* Pending CR0 first: building it uses RTMP0-2, and RTMP0 holds
-		 * the CTR test from here on */
-		lazy_flush_cr0();
-
-		/* Decrement CTR */
-		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
-		emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
-		a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
-
-		/* Compute ctr_ok: 1 if CTR passes test, 0 otherwise */
-		a64_cmp_w_zero(RTMP0); /* CMP Wn, #0 */
-		if (ctr_eq_zero)
-			emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
-		else
-			emit32(0x1A9F07E0 | RTMP0); /* CSET RTMP0, NE */
-
-		/* Compute cond_ok: extract CR[BI], match against BO[1] */
-		uint32_t bit_pos = 31 - bi;
-		lazy_flush_cr0();
-		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-		if (bit_pos) { emit_load_imm32(RTMP2, bit_pos); a64_lsrv_w(RTMP1, RTMP1, RTMP2); }
-		emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
-		if (!cond_bit_val) {
-			/* Invert: branch if CR[BI]=0 */
-			emit_load_imm32(RTMP2, 1);
-			a64_eor_w(RTMP1, RTMP1, RTMP2); /* EOR #1 */
-		}
-
-		/* Branch if ctr_ok AND cond_ok */
-		a64_and_w(RTMP0, RTMP0, RTMP1); /* AND */
-		uint32_t *skip_loc = jit_code_ptr;
-		emit32(0); /* placeholder CBZ */
-		lazy_flush_cr0();
-		emit_epilogue_with_pc(target_pc); /* taken */
-		int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-		*skip_loc = 0x34000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-		lazy_flush_cr0();
-		emit_epilogue_with_pc(pc + 4); /* not taken */
-		return true;
-	}
-
-	return false; /* unhandled BO pattern */
+	/* bcl not yet implemented for CTR with a condition — fall to interpreter */
+	if (lk) return false;
+	return emit_bc_ctr_and_cond(pc, target_pc, bi, ctr_eq_zero, cond_bit_val);
 }
 
 /* 18 b/bl (unconditional branch) */

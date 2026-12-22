@@ -258,31 +258,41 @@ static bool emit_fcmpu(uint32_t op) {
 /* ---- Floating point ---- */
 
 /* 63: double-precision FP ops */
+/* fsel frD,frA,frC,frB: frA >= 0 ? frC : frB; FPSCR unchanged */
+static bool emit_fsel(uint32_t op) {
+	emit_load_fpr(0, PPC_RA(op));
+	emit_load_fpr(1, (op >> 6) & 0x1F);
+	emit_load_fpr(2, (op >> 11) & 0x1F);
+	emit32(0x1E602008 | (0 << 5));	/* FCMP D0,#0.0 */
+	emit32(0x1E600C00 | (2 << 16) | (0xA << 12) | (1 << 5) | 0);	/* FCSEL D0,D1,D2,GE (false if unordered) */
+	emit_store_fpr(0, PPC_RD(op));
+	return true;
+}
+
+static bool emit_fp_double_x_form(uint32_t op);
+
 bool jit_op_fp_double(uint32_t op, uint32_t pc) {
 	if (op & 1)
 		return false; /* Rc/dot forms must update CR1 exactly */
-	uint32_t xo10 = (op >> 1) & 0x3FF;
-	uint32_t xo5 = (op >> 1) & 0x1F;
 	/* A-form, decoded on the 5-bit XO whatever frC holds */
-	switch (xo5) {
+	switch ((op >> 1) & 0x1F) {
 	case 18: case 20: case 21: case 25: case 28: case 29: case 30: case 31:
 		return emit_fp_arith(op, false);
 	case 22: /* fsqrt, frsqrte: kept with the interpreter (rare; not checked yet) */
 	case 26:
 		return false;
-	case 23: /* fsel frD,frA,frC,frB: frA >= 0 ? frC : frB; FPSCR unchanged */
-		emit_load_fpr(0, PPC_RA(op));
-		emit_load_fpr(1, (op >> 6) & 0x1F);
-		emit_load_fpr(2, (op >> 11) & 0x1F);
-		emit32(0x1E602008 | (0 << 5));	/* FCMP D0,#0.0 */
-		emit32(0x1E600C00 | (2 << 16) | (0xA << 12) | (1 << 5) | 0);	/* FCSEL D0,D1,D2,GE (false if unordered) */
-		emit_store_fpr(0, PPC_RD(op));
-		return true;
+	case 23:
+		return emit_fsel(op);
 	}
+	return emit_fp_double_x_form(op);
+}
+
+/* X-form FP ops (10-bit XO) */
+static bool emit_fp_double_x_form(uint32_t op) {
+	uint32_t xo10 = (op >> 1) & 0x3FF;
 	uint32_t frd = PPC_RD(op);
 	uint32_t frb = (op >> 11) & 0x1F;
 
-	/* X-form FP ops (10-bit XO) */
 	switch (xo10) {
 	case 72: /* fmr frD,frB — FP move register */
 		emit_load_fpr(0, frb);
