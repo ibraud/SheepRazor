@@ -755,6 +755,33 @@ Then the seamless front end, and the M1–M4 checks.
 - Guest menus rebuilt as a native menu bar where the host has one.
 - File drag and drop from the host, using the existing host-directory volume.
 
+### Later: suspend and resume (idea, 2026-12-22)
+
+An option to suspend the guest on quit and resume it at the next launch, so
+that the app and its windows come back as they were. Not needed for speed:
+boot takes under 20 s on good hardware, with few extensions loaded. State to
+save: guest RAM, the CPU registers (and AltiVec, FPSCR), the pseudo-kernel's
+tables (tasks, waits, timers), the sound and video driver state, the open
+disk files. The JIT's code is rebuilt. Guest windows in seamless mode come
+back from the guest's own window list. The ROM and disk must be the same
+ones, and the disk must not change meanwhile (a shadow file, below, helps).
+macOS saving its own window state is refused at start-up
+(`disable_window_restoration`): the guest keeps the window state.
+
+### Later: a container for each application (idea, 2026-12-22)
+
+Each guest application in a standalone Mac OS 9 of its own, so that
+applications are sandboxed from each other. It needs: a common system image
+shared read-only; a temporary shadow file per container (copy on write: the
+launch's changes land there and are dropped at quit, or kept); and a host
+folder overlaid on the boot volume so that the application and its data
+are reachable (the apfsboot prototype, branch newworld-apfs-boot, shows a
+host folder as an HFS volume and is a starting point). Open: the shadow
+format and block size; HFS and HFS+; how an application is started without
+the Finder (a startup item or a launcher); per-container preferences; the
+cost of a boot per container (20 s) against resuming a snapshot of a booted
+system, which suspend and resume (above) would give. Relates to M6.
+
 ### Later: 3D acceleration for the guest (feasibility notes, 2026-12-07)
 
 Nothing in the guest is accelerated by the GPU today; OpenGL, RAVE and

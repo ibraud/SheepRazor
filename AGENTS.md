@@ -803,6 +803,9 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
 
 - macOS crash reports are in `~/Library/Logs/DiagnosticReports`
   (`SheepRazor-*.ips`).
+- On macOS the app ignores the window state the system saves
+  (`disable_window_restoration`), so a crash or a kill is not followed by a
+  "reopen windows?" alert that blocks the next start.
 - For a hang, `sample PID 10` shows where the host threads are.
 - `ignoresegv` and `ignoreillegal` default to true, which hides guest
   faults. Setting them to false can show where the guest goes wrong.

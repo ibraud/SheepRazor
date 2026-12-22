@@ -548,3 +548,18 @@ void set_current_directory()
 	chdir([[[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent] UTF8String]);
 	[pool release];
 }
+
+// The guest keeps its own windows, and starts afresh at every launch. Without
+// this, macOS keeps the window state of the last run and, after a crash or a
+// kill, asks "reopen windows?" in a modal alert that blocks start-up. Set
+// before SDL makes NSApplication; registered defaults leave the user's own
+// preferences alone.
+void disable_window_restoration()
+{
+	NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+	[[NSUserDefaults standardUserDefaults] registerDefaults:@{
+		@"ApplePersistenceIgnoreState": @YES,
+		@"NSQuitAlwaysKeepsWindows": @NO,
+	}];
+	[pool release];
+}
