@@ -42,6 +42,7 @@
 #include "sysdeps.h"
 
 #include <stdarg.h>
+#include <string.h>
 
 #include "pk_layout.h"
 #include "pk_mp.h"
@@ -86,6 +87,46 @@ extern void pk_forge_kernel_records(void);
 
 // pseudo_kernel.cpp, for the self-test: the MP services, and one of them
 // called with r's registers as the trap and sc handlers call it
+// The vector state (32 registers of 16 bytes, VSCR, VRSAVE) and FPSCR of
+// the native context that an interrupt ended, until that context runs
+// again: the context block it is saved in, and where it goes on, name it.
+// One is enough: the emulator runs the context again when the interrupt
+// is done, before any other can be ended.
+struct PkKeptVectors {
+	bool have;
+	uint32 cb, pc;
+	uint8 vr[32 * 16];
+	uint32 vscr, vrsave, fpscr;
+
+	PkKeptVectors() : have(false), cb(0), pc(0), vscr(0), vrsave(0), fpscr(0) {}
+
+	void keep(uint32 the_cb, uint32 the_pc, const void *the_vr, uint32 the_vscr, uint32 the_vrsave, uint32 the_fpscr)
+	{
+		have = true;
+		cb = the_cb;
+		pc = the_pc;
+		memcpy(vr, the_vr, sizeof(vr));
+		vscr = the_vscr;
+		vrsave = the_vrsave;
+		fpscr = the_fpscr;
+	}
+
+	// True, with the state given back, when this is the context kept
+	bool give_back(uint32 the_cb, uint32 the_pc, void *the_vr, uint32 &the_vscr, uint32 &the_vrsave, uint32 &the_fpscr)
+	{
+		if (!have || cb != the_cb || pc != the_pc)
+			return false;
+		have = false;
+		memcpy(the_vr, vr, sizeof(vr));
+		the_vscr = vscr;
+		the_vrsave = vrsave;
+		the_fpscr = fpscr;
+		return true;
+	}
+
+	void forget(void) { have = false; }
+};
+
 extern PkMp &pk_mp_services(void);
 extern void pk_mp_reset(void);
 extern PkCall pk_mpcall(powerpc_registers *r, uint32 sel);

@@ -250,6 +250,41 @@ static void pkt_event(void)
 	PKT(pkt_call(52, ev, 0, 0) == CALL_DONE && g[3] == 0 && g[4] == 5);
 }
 
+// The vector state kept for a native context that an interrupt ended
+static void pkt_kept_vectors(void)
+{
+	PkKeptVectors k;
+	uint8 mine[32 * 16], seen[32 * 16];
+	for (unsigned i = 0; i < sizeof(mine); i++)
+		mine[i] = (uint8)(i * 7 + 1);
+	uint32 vscr = 0, vrsave = 0, fpscr = 0;
+
+	// Nothing kept: nothing given back
+	memset(seen, 0xee, sizeof(seen));
+	PKT(!k.give_back(0x1000, 0x2000, seen, vscr, vrsave, fpscr));
+	PKT(seen[0] == 0xee && seen[sizeof(seen) - 1] == 0xee);
+
+	// Kept; the interrupt's code changes every register; another context
+	// (another block, or the same block going on elsewhere) gets nothing
+	k.keep(0x1000, 0x2000, mine, 0x00010000, 0x80000000, 0x82028000);
+	PKT(!k.give_back(0x1100, 0x2000, seen, vscr, vrsave, fpscr));
+	PKT(!k.give_back(0x1000, 0x2004, seen, vscr, vrsave, fpscr));
+	PKT(seen[0] == 0xee && vscr == 0 && vrsave == 0 && fpscr == 0);
+
+	// The context itself gets all of it back, once
+	PKT(k.give_back(0x1000, 0x2000, seen, vscr, vrsave, fpscr));
+	PKT(memcmp(seen, mine, sizeof(mine)) == 0);
+	PKT(vscr == 0x00010000 && vrsave == 0x80000000 && fpscr == 0x82028000);
+	memset(seen, 0xee, sizeof(seen));
+	PKT(!k.give_back(0x1000, 0x2000, seen, vscr, vrsave, fpscr));
+	PKT(seen[0] == 0xee);
+
+	// A guest restart forgets it
+	k.keep(0x1000, 0x2000, mine, 1, 2, 3);
+	k.forget();
+	PKT(!k.give_back(0x1000, 0x2000, seen, vscr, vrsave, fpscr));
+}
+
 int PkSelfTest(void)
 {
 	static powerpc_registers regs;
@@ -269,6 +304,7 @@ int PkSelfTest(void)
 	pkt_blue_watch(q, sem);
 	pkt_tasks(q, sem);
 	pkt_event();
+	pkt_kept_vectors();
 
 	// The idle check finds nothing wrong
 	PkMp::TaskCounts n;
