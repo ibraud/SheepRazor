@@ -5469,6 +5469,28 @@ blend equation, texture levels and separate specular; then 3D textures,
 the one stage that makes "1.2" honest. Open: which target, and what
 GL_VERSION should say.
 
+**OpenGL semantics against Apple's 1.2.4 (2026-12-22).** The target is
+Apple's library as it behaves, measured: `tools/gl/mkgloracle.py` makes
+13,650 calls in a 9.2.2 guest with Apple's library and keeps each answer
+(`tests/opengl/oracle_apple.txt`); `test_oracle` makes the same calls on
+our state machine. 13,222 answers are now the same and 24 differ for a
+reason given in `oracle_exceptions.txt` (4,010 differed at the start).
+Done for it: the library exports Apple's 473 names and gives the number
+of its list of calls when it loads, and the emulator refuses another
+list; arguments are checked where Apple's checks them (`gl_check.cpp`),
+with Apple's errors where those differ from the specification; glGet,
+glIsEnabled and the other queries answer every name Apple's answers,
+with its limits (matrix stacks 25, 5 and 5); glPushAttrib keeps the
+groups asked for (`gl_attrib.cpp`); display lists copy what pointers
+point to; selection, feedback (`gl_feedback.cpp`) and evaluators
+(`gl_eval.cpp`); 1D texture state; the 33 agl calls answer as Apple's
+but where they describe the renderer. glGetString names the extensions
+of Apple's 17 that work (5 now: the table in `gl_query.cpp`); vendor and
+renderer stay ours. Left as Apple has them: glDrawRangeElements draws
+nothing, the constant blend factors are GL_INVALID_ENUM. Not done:
+aglUseFont's glyphs (the lists are empty), drawables in memory
+(aglSetOffScreen), auxiliary buffers, 32 bits of depth.
+
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction
   tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:
