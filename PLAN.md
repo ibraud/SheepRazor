@@ -347,7 +347,8 @@ with shaders compiled from HLSL into `gpu/gpu_shaders.h` by
 **OpenGL.** The guest library, from `tools/gl/mkgllib.py`, has the fragment
 name `OpenGLLibrary`, so Apple's library must leave Extensions. Calls go
 through `NATIVE_OPENGL` to a dispatch table (`gl_functions.inc`, made from
-`tools/gl/functions.txt`). The `gl_*.cpp` files implement OpenGL 1.1, with
+`tools/gl/functions.txt`). The `gl_*.cpp` files implement OpenGL 1.1 and
+the 17 extensions of Apple's 1.2.4, as that library behaves, with
 vertices on the CPU and triangles through `gpu.h`: `gl_context.cpp`
 looks each call up in the tables the others give, one file per concern.
 
@@ -5510,78 +5511,60 @@ finds changes; it does not show which result is correct. The work is in
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything,
   FP arithmetic included since 2026-12-22. Next:
 
-**OpenGL against Apple's 1.2.4 (research, 2026-12-22).** Apple's last
-OpenGL for Mac OS 9, 1.2.4 in 9.2.2, is a product version: its software
-renderer answers GL_VERSION "1.1" with 17 extensions (measured in a guest
-with `tools/gl/mkglprobe.py`), and takes BGRA, packed pixels, rescale
-normal and edge clamp as extensions, not 3D textures, texture level
-parameters or the imaging subset. Its library exports 66 names more than
-ours, all of OpenGL 1.2 and imaging among them; a program that imports one
-does not start with ours. Ours has every call of 1.0 and 1.1: 225 done, 45
-partial, 66 stubs (`tests/opengl/coverage.txt`, kept by `test_coverage`).
-Faults seen: enumerants are not checked, packed-type textures come out
-black without an error, lists replay `glMaterialfv` and its kin from the
-caller's pointer, `glRect*v` draw nothing. Stages planned: advertise what
-works; 1.1 made right on the CPU; Apple's export table; the pixel path;
-blend equation, texture levels and separate specular; then 3D textures,
-the one stage that makes "1.2" honest. Open: which target, and what
-GL_VERSION should say.
+**OpenGL against Apple's 1.2.4 (2026-12-23).** The target is Apple's
+last OpenGL for Mac OS 9 (1.2.4, in 9.2.2) as its software renderer
+behaves: GL_VERSION "1.1" with 17 extensions, 473 exports. Each call is
+matched to what Apple's does. From 2026-12-23 Apple's library is the
+measure for the API's surface (exports, strings, limits, errors); where
+its software renderer left something out or took a shortcut (logic ops,
+glDrawRangeElements, constant blend factors, the second texture unit,
+GL_CLAMP, auxiliary buffers, polygon smooth), what OpenGL expects is to
+be done in full: a pass over those follows. Better pictures than the original (anti-aliasing, anisotropic filtering,
+upscaling) are later work, as options. Three tools measure Apple's
+library in a 9.2.2 guest and the tests repeat the calls with no guest
+(AGENTS.md, "GPU, RAVE and OpenGL").
 
-**OpenGL semantics against Apple's 1.2.4 (2026-12-22).** The target is
-Apple's library as it behaves, measured: `tools/gl/mkgloracle.py` makes
-13,650 calls in a 9.2.2 guest with Apple's library and keeps each answer
-(`tests/opengl/oracle_apple.txt`); `test_oracle` makes the same calls on
-our state machine. 13,222 answers are now the same and 24 differ for a
-reason given in `oracle_exceptions.txt` (4,010 differed at the start).
-Done for it: the library exports Apple's 473 names and gives the number
-of its list of calls when it loads, and the emulator refuses another
-list; arguments are checked where Apple's checks them (`gl_check.cpp`),
-with Apple's errors where those differ from the specification; glGet,
-glIsEnabled and the other queries answer every name Apple's answers,
-with its limits (matrix stacks 25, 5 and 5); glPushAttrib keeps the
-groups asked for (`gl_attrib.cpp`); display lists copy what pointers
-point to; selection, feedback (`gl_feedback.cpp`) and evaluators
-(`gl_eval.cpp`); 1D texture state; the 33 agl calls answer as Apple's
-but where they describe the renderer. glGetString names the extensions
-of Apple's 17 that work (5 now: the table in `gl_query.cpp`); vendor and
-renderer stay ours. Left as Apple has them: glDrawRangeElements draws
-nothing, the constant blend factors are GL_INVALID_ENUM. Not done:
-aglUseFont's glyphs (the lists are empty), drawables in memory
-(aglSetOffScreen), auxiliary buffers, 32 bits of depth.
-
-**The pixel path to Apple's 1.2.4 (2026-12-22).** Every format and type
-of glDrawPixels, glReadPixels, glTexImage and their kin, glPixelStore,
-glPixelTransfer and the pixel maps, glCopyPixels, depth and stencil
-pictures, 1D textures, proxies, glCopyTexImage, glGetTexImage, the
-accumulation buffer and both stipples are done on the CPU, into the one
-texture format the GPU module had (`gl_image.h`, `gl_pixelio.cpp`,
-`gl_values.cpp`). Apple's library is the measure: scripts
-(`tools/gl/scripts`, run by `mkglscript.py` in a 9.2.2 guest) record its
-errors and bytes, and `tests/opengl/test_script.cpp` runs the same calls
-here: 6807 calls and 2032 regions, with 57 differences kept on purpose,
-each with its reason in `tests/opengl/apple/*.known.txt`. Where Apple's
-differs from OpenGL, Apple's is matched and the code says so. Left:
-texture borders are kept but not sampled; bitmaps and pictures are never
-textured; no auxiliary buffers; polygon stipple takes the second texture
-unit, so it is skipped when a program uses both.
-
-**OpenGL: the GPU side against Apple's 1.2.4 (branch gl/gpu-state,
-2026-12-22).** `tools/gl/mkglstate.py` asks an OpenGLLibrary for errors,
-glGet values and drawn pixels; Apple's 1.2.4 on 9.2.2 gave the answers
-that ours now gives: blend equations (add, subtract, reverse subtract,
-min, max), the blend colour kept but its factors refused (as Apple's),
-the 16 logic ops by blending (two passes for NAND and OR_REVERSE; exact
-where the colour channels are 0 or 1), every texture environment for
-every base format on both units (GL_BLEND and the environment colour
-were missing), the LOD bias, rescaled normals, the specular vector,
-hints, errors for texture parameters, and points and lines on whole
-pixels or, smooth, with alpha fading at the edge. Left as they were,
-for the owner: GL_CLAMP with GL_LINEAR draws as edge clamp (Apple's mixes
-in the border colour); Apple's draws a subtraction below 0 as 255 and
-applies blend factors to min and max; GL_POLYGON_SMOOTH draws plain;
-Apple's own second texture unit did not draw by the ARB's rules in the
-probes, and ours does. The extensions this makes ready are named now
-(the table in `gl_query.cpp`).
+- *Semantics* (`mkgloracle.py`, `test_oracle`): 13,650 calls; 13,220
+  answers as Apple's, 26 differ for a reason in `oracle_exceptions.txt`
+  (4,010 at the start). Apple's 473 exports, with a layout number the
+  emulator checks; arguments checked as Apple's checks them
+  (`gl_check.cpp`); every glGet name and limit; attribute groups
+  (`gl_attrib.cpp`); lists that copy what pointers point to; selection,
+  feedback, evaluators; the agl calls. In the guest 53 lines differ:
+  those, our vendor and renderer strings, and agl lines that describe
+  our renderer.
+- *Pixels* (`mkglscript.py`, `test_script`): every format and type of
+  glDrawPixels, glReadPixels and glTexImage and their kin, pixel store,
+  transfer and maps, glCopyPixels, depth and stencil pictures, 1D
+  textures, proxies, the accumulation buffer, both stipples, on the CPU
+  (`gl_image.h`, `gl_pixelio.cpp`, `gl_values.cpp`). 6,807 calls and
+  2,032 regions; 53 differences kept, each with its reason in
+  `tests/opengl/apple/*.known.txt`.
+- *The GPU side* (`mkglstate.py`): blend equations, the blend colour,
+  logic ops, every texture environment on every base format, the LOD
+  bias, rescaled normals, the specular vector, hints, points and lines
+  as Apple's draws them. Answers 232 of 232 as Apple's, draws 116 of
+  131, shapes 168 of 170.
+- *Named*: glGetString gives Apple's 17 extensions in its order
+  (`gl_query.cpp`); `GL_EXTENSIONS=""` gives the old empty string.
+- *Different on purpose*: vendor and renderer strings are ours. No
+  auxiliary buffers (Apple's has 4; `AUX_BUFFERS`). The depth bits said
+  are Apple's 32, the buffer is the GPU's (`DEPTH_BITS_SAID`). A bitmap
+  that crosses the scissor box is clipped to it, as OpenGL says (Apple's
+  draws three stray pixels of it). The second texture unit draws by the ARB's rules:
+  Apple's keeps its state and then draws with no texture at all while
+  unit 1 is on. A blend subtraction below 0 is 0 (Apple's: 255); min
+  and max ignore the blend factors (Apple's applies them); GL_CLAMP with
+  GL_LINEAR is an edge clamp; GL_POLYGON_SMOOTH draws plain.
+- *Open*: on 64-bit Windows the Quake III timedemo is 2% slower than
+  before when no extensions are named (`GL_EXTENSIONS=" "`), and 4%
+  faster with them (two texture units); on macOS -0.5% and +5%. The
+  cause of the 2% is not looked into.
+- *Not done*: 3D textures and the imaging subset (Apple's has neither);
+  aglUseFont's glyphs; drawables in memory (aglSetOffScreen); texture
+  borders are kept but not sampled; bitmaps and pictures are never
+  textured; polygon stipple takes the second texture unit, so it is
+  skipped when a program uses both.
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction
