@@ -638,6 +638,14 @@ boot of one host crashed (the 64-bit Windows JIT, 2026-12-21).
   `--env NAME=VALUE` and `--pref LINE` add to the emulator's environment
   and prefs: `--env SS_JIT_DENY=all`, for one. The top of the script
   lists the rest.
+- The guest gets `ether slirp`, whatever the VM's own `ether` line says
+  (`--no-ether` leaves it out). The first packet reaches the guest as
+  the Finder starts, and the emulator's work in that interrupt used to
+  allocate from the system heap, at every start (PLAN.md, Fix wave,
+  `fix/linux-fp-start`). The emulator now prints `WARNING: ... at
+  interrupt time` when its own interrupt work calls the guest's Memory
+  Manager (`Mac_sysalloc`, `Mac_sysfree`), and the check counts that
+  line as a fault.
 - Nothing shows on the host: on macOS the guest runs in seamless mode
   with its windows held back, on Linux with SDL's offscreen driver, and
   no sound is played. `--show` uses the display and the sound output.
@@ -1132,6 +1140,14 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     9.0.4 or 9.2.2 (2026-12-22), and one bad access in all (PLAN.md,
     "Open faults", guest faults). A fault line is therefore news: find
     its cause before setting an item to true to get past it.
+  - A fault in the guest's Memory Manager (a routine named `__NewPtr`,
+    `__NewHandle` or the like, or code just after the fragment that
+    exports them), "error type 41" as the Finder starts, or a start that
+    loops there: suspect a damaged heap, and emulator code that calls
+    the Memory Manager from an interrupt. The emulator's interrupt work
+    (`emul_op_irq`) runs between any two guest instructions, so it may
+    not allocate or free guest memory; memory of its own in the guest's
+    address space comes from `SheepMem`.
   - `tests/fault/run.sh` checks both behaviours for an illegal word and a
     trap, without a ROM. `tests/boot/run.sh VM_FOLDER COUNT` boots a
     guest of yours COUNT times with the JIT on and off and with both
