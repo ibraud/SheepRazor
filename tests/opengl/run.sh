@@ -6,6 +6,10 @@
 # (gl_light.h, test_light.cpp), the matrices (gl_math.h,
 # test_math.cpp), primitive assembly (gl_primitive.cpp, test_primitive.cpp)
 # and the whole state machine with a pretend GPU (gl_*.cpp, test_state.cpp).
+# Last, what the state machine answers of OpenGL 1.0 to 1.2 (test_coverage.cpp)
+# against coverage.txt. When a line differs because a feature was added or
+# dropped on purpose, write the file again:
+#     "${TMPDIR:-/tmp}/opengl_test_coverage" > tests/opengl/coverage.txt
 set -e
 cd "$(dirname "$0")"
 out="${TMPDIR:-/tmp}/opengl_test_pixels"
@@ -26,3 +30,13 @@ c++ -std=c++11 -O2 -Wall -I. -o "$out" test_primitive.cpp ../../SheepRazor/src/o
 out="${TMPDIR:-/tmp}/opengl_test_state"
 c++ -std=c++11 -O2 -Wall -I. -I../../tools/gl/gltest -o "$out" test_state.cpp ../../SheepRazor/src/opengl/gl_*.cpp
 "$out"
+out="${TMPDIR:-/tmp}/opengl_test_coverage"
+c++ -std=c++11 -O2 -Wall -I. -I../../tools/gl/gltest -o "$out" test_coverage.cpp ../../SheepRazor/src/opengl/gl_*.cpp
+"$out" > "$out.txt"
+if diff coverage.txt "$out.txt" > "$out.diff"; then
+	echo "coverage: $(wc -l < coverage.txt | tr -d ' ') lines, as in coverage.txt"
+else
+	cat "$out.diff"
+	echo "FAIL  coverage: what OpenGL answers differs from coverage.txt (see the top of run.sh)"
+	exit 1
+fi
