@@ -134,7 +134,9 @@ def pef(funcs):
     # Data: TVECTs of init and term, glc_cc, a TVECT per call, then the
     # context record that glc_cc points to (with a spare 64 bytes, as
     # Apple's has more fields) and the TVECTs of its slots
-    GLC_CC, TVECTS = 16, 24
+    # INIT_TV and TERM_TV are what the loader is given: it calls through
+    # the TVECTs there, not to INIT and TERM in the code
+    INIT_TV, TERM_TV, GLC_CC, TVECTS = 0, 8, 16, 24
     RECORD = TVECTS + 8 * n
     SPARE = RECORD + 4 + 4 * len(record)
     TTVECTS = SPARE + 64
@@ -155,7 +157,7 @@ def pef(funcs):
 
     exports = [(name.encode(), TVECTS + 8 * i) for i, (name, _, _) in enumerate(funcs)]
     exports.append((b"glc_cc", GLC_CC, macfile.SYMBOL_DATA))
-    return macfile.container(code, data, len(data), relocs, [], exports, init=INIT, term=TERM,
+    return macfile.container(code, data, len(data), relocs, [], exports, init=INIT_TV, term=TERM_TV,
                              current_version=CURRENT_VERSION, old_def_version=OLD_DEF_VERSION)
 
 

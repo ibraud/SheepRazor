@@ -55,7 +55,7 @@ GOLDEN = {
     # These are the files as the tools made them before they used macfile.py
     # (at 8ed54191), the stamped ones with OLD_STAMP
     "SheepRazor RAVE.bin": "85acabc19606c3c6dcf31ce9d31503cf1cd869af7c14d703f580d54f01b86c34",
-    "SheepRazor OpenGL.bin": "0efc28f952ccecd7577306510f1d55174da695f30121758915408e7e72c7a39f",
+    "SheepRazor OpenGL.bin": "68f9a9f2d0fcb2df601448965fe101d125fbaabab3c830433b9682a6557cbb63",
     "SRBench.bin": "8fafacc53451434cb4a8b9256073ee87f745079b72675b1242b495b48ca2b006",
     "SRBench.bin, short": "9513d292c1aff73ecaf4958ffaad7718107ef449c50b2f693ea042fc082daef0",
     "SheepRazor GL Test.bin": "ff21c6a711736604cab8037c1a960ecbd8f71c7f66bcdcd324f4e7b0531db5f2",
@@ -276,6 +276,26 @@ class Generators(unittest.TestCase):
         self.assertEqual(sha(mkgllib.build(funcs, OLD_STAMP)), GOLDEN["SheepRazor OpenGL.bin"])
         with open(os.path.join(ROOT, "SheepRazor", "src", "opengl", "gl_functions.inc")) as f:
             self.assertEqual(mkgllib.inc(funcs), f.read())      # the checked-in list is the one it writes
+
+    def test_opengl_library_routines(self):
+        # The loader calls the library's initialisation and termination
+        # routines through the TVECTs its header names. Each must lead to
+        # the code that gives the emulator its call: lis r12 with the top
+        # bits 10 (it loads) and 11 (it unloads). A header that named
+        # another place sent the loader into the data at every unload.
+        funcs = mkgllib.read_functions(os.path.join(ROOT, "tools", "gl", "functions.txt"))
+        pef = mkgllib.pef(funcs)
+        count = struct.unpack_from(">H", pef, 32)[0]
+        heads = [struct.unpack_from(">iIIIII4B", pef, 40 + 28 * i) for i in range(count)]
+        at = {h[6]: h[5] for h in heads}                        # kind: where its contents are
+        code, data, loader = at[0], at[1], at[4]
+        main_s, _, init_s, init_o, term_s, term_o = struct.unpack_from(">iIiIiI", pef, loader)
+        self.assertEqual((main_s, init_s, term_s), (-1, 1, 1))
+        for offset, top in ((init_o, 2), (term_o, 3)):
+            routine = struct.unpack_from(">I", pef, data + offset)[0]
+            word = struct.unpack_from(">I", pef, code + routine)[0]
+            self.assertEqual(word >> 16, 0x3d80)               # lis r12
+            self.assertEqual((word & 0xffff) >> 14, top)
 
     def test_srbench(self):
         def made(**sizes):
