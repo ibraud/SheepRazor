@@ -366,7 +366,7 @@ frame rate drops.
    - The installer can stand still for 1.5 to 10 minutes, at the start or
      part-way, with the emulation thread asleep, and then goes on by
      itself (5 of 6 installations, 2 of them stopped while they stood
-     still; PLAN.md, "NewWorld ROMs and Mac OS 9.2.2"). Do not take it
+     still; PLAN.md, "Fix wave"). Do not take it
      for a hang. The one that did not stand still, with `jit false`,
      took under five minutes.
    - The CD used here holds "Install Mac OS 9.2.1" and "Update to Mac OS

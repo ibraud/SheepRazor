@@ -261,7 +261,7 @@ Guest displays mirror the host displays, in number and size.
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
 | macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs too, since 2026-12-22); no Intel Mac has run it. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
-| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled but FP arithmetic, which stays on the interpreter (Open faults). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
+| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled, FP arithmetic included (2026-12-22). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
 | Linux on X11 | x86-64: 9.0.4 and 9.2.2 boot with no display, with and without the dyngen JIT, on a stock kernel (2026-12-22); no display tried. AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
@@ -607,6 +607,80 @@ lists every test folder. No behaviour changed.
 
 ### Fix wave (2026-12-22)
 
+Eleven branches, merged on `integration-fixwave` for testing. One
+paragraph for each area; the numbers are in the branches' commit
+messages.
+
+**Window state** (`fix/no-window-restore`). On macOS the app refuses the
+window state the system saves (`disable_window_restoration`): after a
+crash or a kill, the next start no longer waits in a "reopen windows?"
+alert, which had held hidden test launches.
+
+**x86 JIT floating point** (`fix/x86-jit`). The dyngen JIT gives the
+interpreter's results on every x86 host. lfs and its kin send a NaN or an
+infinity through the interpreter's load. fadd, fsub, fmul, fdiv and
+fmadd and its kin are compiled by `gen_x86_fp_arith` (SSE2), which leaves
+the FPSCR as the interpreter does and sends unusual results to the
+interpreter's handler; `SS_JIT_FP_INLINE=0` brings the precompiled ops
+back. The deny list's default is `none` on every host. `reg_T3` no
+longer moves `powerpc_cpu`'s later members between files on x86-64.
+`tests/isa/legs.py` compares each JIT leg with the interpreter's: 0 of
+43456 cases differ on macOS x86_64 (Rosetta 2), both Windows builds and
+Linux x86-64. Left: on 32-bit x86 the compiled operations round once
+where the interpreter's x87 code can round twice.
+
+**Linux x86-64 JIT** (`fix/linux-x86-jit`). The dyngen JIT runs on a
+stock kernel with configure's defaults: direct addressing 64 KB up, the
+ops compiled at build time with that offset, the guest's areas reserved
+at start-up (`vm_low.h`, `tests/vmalloc`). Fixed on the way: a buffer in
+dyngen one byte short; `op_jump_next_A0` laid out past its `ret`;
+`op_execute` saving four of the five registers the ops keep;
+`spin_unlock` in `Unix/sysdeps.h` written before the store it guards
+(`tests/spinlock`). 9.0.4 and 9.2.2 boot with the JIT on Arch Linux and
+on Ubuntu under WSL2; the 9.2.2 fault at the Finder's start is under Open
+faults. Left: 32-bit Linux x86, a display, seamless mode.
+
+**Windows and the boot check** (`fix/win64-next`). 64-bit Windows answers
+a memory fault in a function called from compiled code, so
+`SS_JIT_DENY=all` boots (`tests/sigsegv/win64_chain_test.cpp`). The
+shut-down crash of 2026-12-12 was the test channel answering after the
+RAM was gone: `TestCtlExit()` closes it first, on every host.
+`tests/boot/run.sh` boots a guest again and again and counts what went
+wrong (AGENTS.md, "Boot check"). On Windows the ROM file is opened
+shared, alerts go to standard error, and an exception nothing answers
+prints its thread and call chain. vmaddfp and vnmsubfp round once in
+builds linked with msvcrt.dll.
+
+**Time Manager** (`fix/timer-tasks`). Six faults fixed, each with a test
+(`tests/timer`, `tools/timer`); the macOS timer thread waits in a
+kqueue. The list and what is left are under Next steps, #20.
+
+**Guest faults** (`fix/illegal-insn`). `ignoreillegal` defaults to false:
+an illegal instruction stops the emulator with a report that says where.
+`ignoresegv` stays true; `SS_FAULT_LOG=1` prints each access skipped. The
+9.1 to 9.2.2 systems get a "mac-io" registry node, whose lack made a
+system task read at 0x15038. `tests/fault/run.sh`; the boot check runs
+with both items false. What was run and the one fault left are under
+Open faults.
+
+**Core hooks** (`fix/core-hooks`). The core reaches the pseudo-kernel,
+the sound hardware and seamless mode through two tables
+(`core_hooks.h`, `tests/hooks`); the detail is under "Clean code pass",
+"Core hooks". `hostcheck.py` passes on a guest whose windows are held
+back.
+
+**MP tasks** (`fix/mp-preempt`). On 9.1 to 9.2.2 the MP tasks and blue
+share the CPU in slices, by weight (MPSetTaskWeight is new), from Apple's
+Multiprocessing Services documentation and a public note by the
+NanoKernel's author. Ours, not confirmed anywhere public: a slice of
+10 ms for weight 100 (`SS_PK_SLICE_MS`); blue is not switched out while
+the 68k masks interrupts; a weight out of range is clamped. A task that
+wakes runs when blue's slice ends or blue waits. `SS_PK_PREEMPT=0` is
+the kernel as before. MP Probe (`tools/mp`) on 9.2.2: two tasks end
+together where one ran after the other, and both finish beside a main
+task that never yields, where neither started. The second CPU is still
+open.
+
 **rave-gpu.** The GPU drawing that RAVE and OpenGL share is a module of
 its own, `SheepRazor/src/gpu` (moved from `rave/`; namespace `gpu`): the
 interface is layer 2 and includes nothing of the tree, `gpu_sdl.cpp` is
@@ -624,6 +698,22 @@ macOS (Metal), Linux x86-64 and AArch64 (Vulkan), and Windows 11 as
 of 272 on each. Not done: a guest with RAVE or OpenGL on Direct3D 12 or
 on Linux after these changes; a further split of `gpu_sdl.cpp`. gputest, the shaders and
 `mkshaders.py` are in `tools/gpu`.
+
+**Threads** (`research/threads`). Our threads are named. On macOS in
+window mode the draw's shader applies a gamma ramp (`SS_FRAME_GAMMA=cpu`
+copies as before); the upload copy and OpenGL's write into the frame run
+in bands on up to 4 threads (`SS_ROW_THREADS=N`). The measurements and
+what was set aside are under "Frame presentation" and "Later".
+
+**Mac OS 9.1 to 9.2.2 in the documents** (`fix/docs-newworld`). README
+and AGENTS.md say how to install and run them. Checked on macOS: a
+retail 9.2.2 CD image boots with the ROM file from its own System Folder
+(NanoKernel v02.27) and installs onto an HFS disk; the ROM kinds do not
+mix with 9.0.4. Open: with "Update Apple Hard Disk Drivers" ticked the
+installer never leaves that step; with it cleared it still stands still
+for 1.5 to 10 minutes and then goes on; the v02.27 ROMs show the question
+mark for 25 s at every start; a CD image open in one emulator is no CD to
+a second.
 
 ## Open faults
 
@@ -871,33 +961,6 @@ Then the seamless front end, and the M1–M4 checks.
     silicon, 12 ms a second on Windows.
   - Plain guest code gains under 2% from any of this. Its speed has to
     come from the JIT, the interpreter or a second guest CPU.
-
-### Later: suspend and resume (idea, 2026-12-22)
-
-An option to suspend the guest on quit and resume it at the next launch, so
-that the app and its windows come back as they were. Not needed for speed:
-boot takes under 20 s on good hardware, with few extensions loaded. State to
-save: guest RAM, the CPU registers (and AltiVec, FPSCR), the pseudo-kernel's
-tables (tasks, waits, timers), the sound and video driver state, the open
-disk files. The JIT's code is rebuilt. Guest windows in seamless mode come
-back from the guest's own window list. The ROM and disk must be the same
-ones, and the disk must not change meanwhile (a shadow file, below, helps).
-macOS saving its own window state is refused at start-up
-(`disable_window_restoration`): the guest keeps the window state.
-
-### Later: a container for each application (idea, 2026-12-22)
-
-Each guest application in a standalone Mac OS 9 of its own, so that
-applications are sandboxed from each other. It needs: a common system image
-shared read-only; a temporary shadow file per container (copy on write: the
-launch's changes land there and are dropped at quit, or kept); and a host
-folder overlaid on the boot volume so that the application and its data
-are reachable (the apfsboot prototype, branch newworld-apfs-boot, shows a
-host folder as an HFS volume and is a starting point). Open: the shadow
-format and block size; HFS and HFS+; how an application is started without
-the Finder (a startup item or a launcher); per-container preferences; the
-cost of a boot per container (20 s) against resuming a snapshot of a booted
-system, which suspend and resume (above) would give. Relates to M6.
 
 ### Later: suspend and resume (idea, 2026-12-22)
 
@@ -5374,16 +5437,6 @@ Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to
 2026-12-21 (newworld-win64-pk): the pseudo-kernel runs on 64-bit Windows: the second kernel page is reached through a pointer, and the mac-io latch and ROM shadow lie past 4 GB at the guest block's base plus their addresses, reserved with the block. 9.2.2 boots there with and without the JIT. The dyngen JIT chained a conditional branch's fall-through into the next page, which range invalidation then left pointing at removed blocks (1 start in 20 stopped on an illegal instruction); fixed for every dyngen host.
 
 2026-12-21 (fix/win64-031): on 64-bit Windows both kernel pages are now mapped at the guest block's base plus their addresses (two views of one section, as on 32-bit Windows; the block ends at 0x5fff0000 and vm_init places it where both are free), so a memory access tests no address: the two tests of the pk port had cost the Quake III timedemo a fifth of its frame rate under the JIT. A change of the guest's resolution no longer stops the emulator there: the block's allocator (vm_bulk.h, `tests/vmalloc/run.sh`) gives the frame buffer its old place again.
-
-2026-12-22 (fix/x86-jit): the dyngen JIT's floating point gives the interpreter's results on every x86 host. lfs and its kin send a NaN or an infinity through the interpreter's load, so a signalling NaN stays signalling. fadd, fsub, fmul, fdiv and fmadd and its kin (without Rc) are compiled by `gen_x86_fp_arith` (SSE2) in place of the precompiled ops: it leaves the FPSCR's record and FPRF as the interpreter's usual case does and sends every other result to the interpreter's handler, in a stub after the block. The 48 failing `fp-pairs` cases seen under Rosetta 2 were this same fault, not Rosetta's: 64-bit Windows with `SS_JIT_DENY=none` and 32-bit Windows failed the same 48. On 32-bit x86 fabs, fneg and fnabs change the sign bit only. `powerpc_dyngen::reg_T3` was a member only in the files that did not include dyngen-exec.h, which moved `fp_last` by 8 bytes between the JIT's files and the interpreter's on x86-64; the host decides now. The deny list's default is `none` on every host. `tests/isa/legs.py` compares each JIT leg with the interpreter's, case by case: 0 of 43456 differ on macOS x86_64 (Rosetta 2), both Windows builds and Linux x86-64, where the old code differed in 30542 to 30744 (64-bit Windows under its old default: 108). The dyngen line and two stale lines left `exceptions.txt`. Speed (million instructions a second): on 64-bit Windows the bench's scalar FP loop went from 398 to 698 and a loop of fadds alone from 375 to 1140; on 32-bit Windows 183 to 421 and 916 to 1043, with a loop of fmadds alone down from 860 to 523. Against the precompiled ops, which the other hosts ran until now, the scalar loop is 9% faster and the loops of one operation alone about half as fast; `SS_JIT_FP_INLINE=0` brings the precompiled ops back. The Quake III timedemo and iTunes's visualizer are unchanged on Windows. On 32-bit x86 the compiled add, subtract, multiply and divide round once, where the interpreter's x87 code can round twice (Next steps): a rare last-bit difference between the two, not seen in the tests.
-
-2026-12-22 (fix/linux-x86-jit): the dyngen JIT runs on Linux x86-64 on a stock kernel, with configure's defaults and no root setting. Real addressing needs guest page 0 at host address 0 (`vm.mmap_min_addr` 0), and the precompiled ops add no offset, so direct addressing had no JIT. The default there is now direct addressing 64 KB up, with the ops compiled at build time and the offset a constant in them; Linux maps at fixed addresses, so Windows' one block (`MEM_BULK`) is not needed. The guest's areas are reserved at start-up (`vm_low.h`), which keeps the code cache and the JIT's data out of guest memory and below the executable at 0x78048000; `tests/vmalloc` checks it. Four faults came out on the way: an off-by-one buffer in dyngen itself (stopped by Ubuntu's fortified build); `op_jump_next_A0` laid out past its `ret` by current GCC (as on 64-bit Windows); `op_execute` saving four of the five registers the ops keep (r14 was left changed for its caller); and `spin_unlock` in `Unix/sysdeps.h`, which GCC wrote before the flags update it guards, in `op_spcflags_clear` and `check_spcflags` (fixed in the Windows header on 2026-12-21; `tests/spinlock`). Arch Linux (GCC 16) and WSL2 Ubuntu 24.04 (GCC 13): 9.0.4 and 9.2.2 boot with the JIT (counts and the 9.2.2 start-up fault that is left: Open faults); SRBench 4.1 s with the JIT against 17.4 s without; boot to the Finder 6.3 s against 10.0 s (9.0.4) and 8.0 s against 12.5 s (9.2.2). `tests/isa`: the interpreter as before (834 + 31 excepted); the JIT legs 786 match, 71 excepted, and differ on the 8 `lfs` rows (Open faults), as macOS x86-64 does. Left: 32-bit Linux x86 (real addressing and precompiled ops, as before; the same change would serve, but neither host has a 32-bit C library, compiler runtime or SDL3 to build it); a run on a display; seamless mode; a comparison with the precompiled ops under real addressing, which needs a host with `vm.mmap_min_addr` 0. `--enable-addressing=real` still builds that. The AltiVec self-test fails 2 of 110 there in the interpreter, with and without the JIT (vct* bounds, vrfim under round-to-minus-infinity): not looked into.
-
-2026-12-22 (fix/win64-next): Windows robustness and the boot check. (1) 64-bit Windows: a memory fault in a function called from compiled code (an interpreter routine under a deny list) is answered: the vectored handler walks the call chain and takes the fault when any frame is made code; `SS_JIT_DENY=all` boots both guests (`tests/sigsegv/win64_chain_test.cpp`). (2) The shut-down crash of 2026-12-12 was the test channel: its thread was never stopped, and a command that came after the RAM was released faulted with the CPU gone. `TestCtlExit()` now closes the channel first in `ExitAll()`, on every host; with a client asking during shut-down, macOS crashed 3 of 3 and 32-bit Windows 4 of 4 before, none after; without one, 397 shut-downs on 64-bit Windows were clean. (3) `tests/boot/run.sh`, the boot check (AGENTS.md): it fails 3 of 3 on the commit before the QuickDraw hook fix, which every guest-free test passed. (4) Windows: the ROM file is opened shared (two emulators starting at once on one ROM: the second left silently), alerts go to standard error, and an exception nothing answers prints its thread and call chain. (5) vmaddfp and vnmsubfp round once in MinGW builds linked with msvcrt.dll (MSYS2's own shells); the cross-built binaries link the UCRT and were right. Boot check at this head, all passed: 64-bit Windows 9.0.4 and 9.2.2, 30 with the JIT on and 5 off each, and 3 each with `SS_JIT_DENY` all, a list and none; 32-bit Windows 5 on and 3 off each; macOS arm64 5 and 5 each; Linux x86-64 (no JIT) 3 each with the JIT off. Not run on the Raspberry Pi: its card had no room for the disk copies.
-
-2026-12-22 (fix/mp-preempt): on 9.1 to 9.2.2 the MP tasks and blue now share the CPU in slices; before, a task ran until it waited or yielded and blue until it slept, so two tasks that compute held the Mac until they were done, and a main task that never yields never let one start. The rules, from Apple's Multiprocessing Services documentation and a public note by the NanoKernel's author (2001): blue is one preemptive task among the others; a task runs until it ends, blocks or is preempted, and then goes to the end of the queue of ready tasks; its share is its weight (1 to 10,000, default 100, MPSetTaskWeight) over the ready tasks' weights; 68k interrupts come before every task; a task that was blocked runs before the ready ones for a bounded time; MPYield only lets another run. Not confirmed anywhere public: the slice's length (ours: 10 ms for weight 100, `SS_PK_SLICE_MS`), whether blue is switched out while the 68k masks interrupts (ours: no), and MPSetTaskWeight's answer to a weight out of range (ours: clamped). One departure: a task that wakes does not take the CPU from blue at once; it goes to the front of the queue and runs when blue's slice ends or blue waits. Blue is switched out only in the CPU's main loop, with no interrupt posted or pending. A host alarm thread brings the interrupt that ends a slice, and is set only while more than one can run. MPSetTaskWeight (kernel call 14) is new: it halted the emulator. `SS_PK_PREEMPT=0` is the kernel as before. MP Probe (`tools/mp`) on 9.2.2 with the JIT: two tasks end together at 2 passes' time with blue's loop run 238 times (before: one after the other, 1 time); beside a blue that never yields both end at 3 passes' time (before: never started). The second CPU, and what else an SMP guest needs, are still open.
-
-2026-12-22 (fix/docs-newworld): README and AGENTS.md now say how to run 9.1 to 9.2.2. Checked for them on macOS arm64, hidden: a retail 9.2.2 CD image boots with the "Mac OS ROM" file from its own System Folder (2,762,586 bytes, NanoKernel v02.27; not tried before) and installs onto an HFS disk made with hformat or initialized by the guest; the installed system boots with that ROM, with the one its installer leaves (2,578,126 bytes) and with the eMac one, and in seamless mode its window tree reads. On it our OpenGL library draws the GL test and the RAVE engine registers; an HFS+ disk takes the plug-ins from a second HFS disk image. The ROM kinds do not mix: 9.2.2 refuses the 9.0.4 ROM, and 9.0.4 stops at "unimplemented trap" with a 9.2.2 one. Faults found, all open: with "Update Apple Hard Disk Drivers" ticked the installer and the 9.2.2 updater never leave that step (2 of 2); with it cleared the installer still stands still for 1.5 to 10 minutes, the emulation thread asleep in the pseudo-kernel (`PkMp::wait_or_refuse`, 4 tasks waiting, `check ok`), then goes on by itself (5 of 6 runs, with either ROM and with idlewait off; the one `jit false` run did not); the network-disk search is cut to 1 s only for v02.28, so the v02.27 ROMs show the question mark for 25 s at every start; a CD image open in one emulator is no CD to a second. Not tried: installing from the 9.1 and 9.2.1 CDs, a game with RAVE or OpenGL, networking and controllers on 9.x, seamless mode by hand.
 
 ### Recorded results for every instruction
 
