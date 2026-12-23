@@ -2792,6 +2792,7 @@ int isa_test_run(void)
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
 	PVR = 0x000c0000;		// A 7400, as mfspr reads it
 	ppc_cpu = new isa_test_cpu();
+	StrictModeInit();		// here, not at the first fault, which may be in a signal handler
 	const char * const which = getenv("SS_ISA_TEST");
 	if (!strcmp(which, "illegal") || !strcmp(which, "trap") || !strcmp(which, "load") || !strcmp(which, "store") || !strcmp(which, "recovered")) {
 		// What an illegal instruction does, as the prefs say (tests/fault)
