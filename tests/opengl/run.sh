@@ -6,6 +6,9 @@
 # (gl_light.h, test_light.cpp), the matrices (gl_math.h,
 # test_math.cpp), primitive assembly (gl_primitive.cpp, test_primitive.cpp)
 # and the whole state machine with a pretend GPU (gl_*.cpp, test_state.cpp).
+# Then the state machine's answers to the calls of tools/gl/oracle_cases.py
+# against those of Apple's OpenGL 1.2.4 (test_oracle.cpp, oracle_apple.txt,
+# oracle_exceptions.txt; needs Python 3).
 # Last, what the state machine answers of OpenGL 1.0 to 1.2 (test_coverage.cpp)
 # against coverage.txt. When a line differs because a feature was added or
 # dropped on purpose, write the file again:
@@ -30,6 +33,11 @@ c++ -std=c++11 -O2 -Wall -I. -o "$out" test_primitive.cpp ../../SheepRazor/src/o
 out="${TMPDIR:-/tmp}/opengl_test_state"
 c++ -std=c++11 -O2 -Wall -I. -I../../tools/gl/gltest -o "$out" test_state.cpp ../../SheepRazor/src/opengl/gl_*.cpp
 "$out"
+out="${TMPDIR:-/tmp}/opengl_test_oracle"
+mkdir -p "$out.d"
+python3 -I ../../tools/gl/mkgloracle.py --inc "$out.d/oracle_steps.inc" > /dev/null
+c++ -std=c++11 -O1 -Wall -I. -I"$out.d" -I../../tools/gl/gltest -o "$out" test_oracle.cpp ../../SheepRazor/src/opengl/gl_*.cpp
+"$out" oracle_apple.txt oracle_exceptions.txt
 out="${TMPDIR:-/tmp}/opengl_test_coverage"
 c++ -std=c++11 -O2 -Wall -I. -I../../tools/gl/gltest -o "$out" test_coverage.cpp ../../SheepRazor/src/opengl/gl_*.cpp
 "$out" > "$out.txt"

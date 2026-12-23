@@ -28,7 +28,16 @@ struct CallEntry {
 
 // Each file's calls. gl_context.cpp puts them into one table by number.
 extern const CallEntry context_calls[], query_calls[], vertex_calls[], transform_calls[], modes_calls[], draw_calls[],
-	texture_calls[], texgen_calls[], raster_calls[], lists_calls[], lighting_calls[];
+	texture_calls[], texgen_calls[], raster_calls[], lists_calls[], lighting_calls[], attrib_calls[], eval_calls[],
+	feedback_calls[];
+
+// gl_check.cpp: what is wrong with a call's arguments (an error, or 0), by the call's number; and the calls
+// that may come between glBegin and glEnd
+typedef uint32 (*Check)(Context *c, int f, const Arg *a);
+extern Check call_checks[F_COUNT];
+extern bool call_in_begin[F_COUNT];
+void make_checks();
+bool valid_capability(uint32 cap);			// Whether glEnable takes it
 
 // The calls' names, and how many arguments each takes (gl_context.cpp)
 extern const char *const call_names[];
@@ -50,6 +59,9 @@ extern Immediate immediate[F_COUNT];
 
 // gl_texture.cpp
 Texture *find_texture(Context *c, uint32 name);
+const uint32 DEFAULT_1D = 0xfffffffe;		// The default 1D texture's place among the textures
+Texture &target_texture(Context *c, uint32 target);	// GL_TEXTURE_1D or GL_TEXTURE_2D: the one bound to the active unit
+uint32 texture_base_format(uint32 internal);	// Of an internal format, or 0 for one that is not
 bool has_alpha(uint32 base);				// Whether a base format has alpha
 
 // How an image lies in the guest's memory: values per pixel, bytes per
@@ -77,8 +89,23 @@ bool capability(const Context *c, uint32 cap);
 extern const int unlisted_calls[];
 void record(Context *c, int f, const Arg *a);
 
+// Which of red, green, blue and alpha a glPixelTransfer scale or bias is for
+inline int transfer_channel(uint32 pname)
+{
+	return pname <= GL_RED_BIAS ? 0 : (int)(pname - GL_GREEN_SCALE) / 2 + 1;
+}
+
 // gl_raster.cpp
 void raster_pos(Context *c, const float *v);
+
+// gl_eval.cpp
+int map_values(uint32 target, int &dim);	// The values of a glMap target (0: not one), and its dimensions
+void init_maps(Context *c);
+
+// gl_feedback.cpp: what would be drawn, in selection and feedback mode
+void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n);
+void feedback_raster(Context *c, uint32 token);	// glBitmap, glDrawPixels, glCopyPixels
+void select_raster_pos(Context *c);
 
 }
 

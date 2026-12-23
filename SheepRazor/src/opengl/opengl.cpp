@@ -129,15 +129,17 @@ enum {	// Bits of the renderer properties
 const uint32 RENDERER_ID = 0x00021000;
 const uint32 MEMORY = 32 << 20;			// Video and texture memory we claim
 
+// What glGetString answers. Apple's OpenGL 1.2.4 with its software renderer
+// said "Apple", "Generic" and "1.1"; the renderer is ours, and the version
+// is the same. The extensions are gl_query.cpp's.
 const char *const vendor_string = "SheepRazor";
 const char *const renderer_string = "SheepRazor OpenGL";
 const char *const version_string = "1.1";
-const char *const extensions_string = "";
 
 const char *const agl_error_strings[AGL_ERROR_COUNT] = {
 	"invalid pixel format attribute", "invalid renderer property", "invalid pixel format",
 	"invalid renderer info", "invalid context", "invalid drawable", "invalid graphics device",
-	"invalid context state data", "invalid numerical value", "invalid share context",
+	"invalid context state", "invalid numerical value", "invalid share context",
 	"invalid enumerant", "invalid offscreen drawable", "invalid fullscreen drawable",
 	"invalid window", "invalid pointer", "invalid code module", "memory allocation failure"
 };
@@ -148,6 +150,7 @@ const char *const agl_error_strings[AGL_ERROR_COUNT] = {
 // What an application asked for in aglChoosePixelFormat, as we can give it
 struct PixelFormat {
 	bool double_buffer = false, fullscreen = false, offscreen = false, window = true;
+	bool no_recovery = false, no_match = false;	// no_match: something asked for that no renderer here has
 	int32 color = 32, alpha = 0, depth = 0, stencil = 0;
 };
 
@@ -156,6 +159,8 @@ struct AglContext {
 	gl::Context *gl = NULL;
 	uint32 drawable = 0;			// A guest CGrafPtr
 	std::set<uint32> agl_enabled;	// aglEnable
+	bool agl_defaults = false;		// agl_enabled has the options that start on
+	bool screen = false;			// aglSetFullScreen: the drawable is the whole screen's port
 	std::map<uint32, std::vector<int32> > agl_ints;	// aglSetInteger
 	uint32 frames = 0;
 	bool swap_waits = false;		// Its window was drawn into before a picture went in: swaps wait for the picture
@@ -171,6 +176,7 @@ struct AglContext {
 // The state of one application that uses the library: each gets its own
 // copy of the library's data section, so its r2 tells them apart
 struct Process {
+	bool loaded = false;			// Its library gave our layout number when it loaded
 	uint32 current = 0;				// Current context
 	uint32 error = AGL_NO_ERROR;	// aglGetError
 	std::map<uint32, PixelFormat> formats;
@@ -180,6 +186,10 @@ struct Process {
 };
 
 std::map<uint32, Process> processes;
+// The process of the last call, when its library loaded with our layout:
+// most calls come from the same one. Forgotten when a library loads or unloads.
+uint32 recent_toc = 0;
+Process *recent = NULL;
 
 // The guest sees our objects as pointers. It never looks inside them, but
 // they point into guest memory so that a stray access does no harm.
@@ -189,7 +199,8 @@ std::vector<uint32> free_handles;
 
 uint32 entry_code = 0;				// The native routine the library jumps to
 uint32 strings[4];					// GL_VENDOR to GL_EXTENSIONS in guest memory
-uint32 agl_error_addr[AGL_ERROR_COUNT + 1];	// aglErrorString in guest memory
+uint32 agl_error_addr[AGL_ERROR_COUNT + 2];	// aglErrorString in guest memory: no error, the errors, no such code
+uint32 device_list = 0;				// aglDevicesOfPixelFormat's answer in guest memory: one GDHandle
 
 
 // --- Log ---
@@ -848,14 +859,26 @@ AttribKind attrib_kind(uint32 a)
 // An attribute with a value, as far as we can give it
 void set_attrib_value(PixelFormat &f, uint32 a, int32 v)
 {
-	if (a == AGL_ALPHA_SIZE)
+	// More than there is matches nothing, as with Apple's renderer: its
+	// limits were 8 bits of alpha and stencil, 32 of depth, 4 auxiliary
+	// buffers and level 0
+	if (a == AGL_ALPHA_SIZE) {
 		f.alpha = v > 0 ? 8 : 0;
-	else if (a == AGL_DEPTH_SIZE)
+		f.no_match = f.no_match || v > 8;
+	} else if (a == AGL_DEPTH_SIZE) {
 		f.depth = v <= 0 ? 0 : v <= 16 ? 16 : 24;
-	else if (a == AGL_STENCIL_SIZE)
+		f.no_match = f.no_match || v > 32;
+	} else if (a == AGL_STENCIL_SIZE) {
 		f.stencil = v > 0 ? 8 : 0;
-	else if ((a == AGL_PIXEL_SIZE || a == AGL_BUFFER_SIZE) && v > 0)
+		f.no_match = f.no_match || v > 8;
+	} else if ((a == AGL_PIXEL_SIZE || a == AGL_BUFFER_SIZE) && v > 0)
 		f.color = v <= 16 ? 16 : 32;
+	else if (a == AGL_LEVEL)
+		f.no_match = f.no_match || v != 0;
+	else if (a == AGL_AUX_BUFFERS)
+		f.no_match = f.no_match || v > 4;
+	else if (a == AGL_RENDERER_ID)		// Ours, or Apple's software renderer's, in whose place we are
+		f.no_match = f.no_match || (v != (int32)RENDERER_ID && (v & ~0xff) != 0x00020200);
 }
 
 void set_attrib_flag(PixelFormat &f, uint32 a)
@@ -865,6 +888,8 @@ void set_attrib_flag(PixelFormat &f, uint32 a)
 	case AGL_OFFSCREEN: f.offscreen = true; f.window = false; break;
 	case AGL_FULLSCREEN: f.fullscreen = true; f.window = false; break;
 	case AGL_WINDOW: f.window = true; break;
+	case AGL_NO_RECOVERY: f.no_recovery = true; break;
+	case AGL_STEREO: f.no_match = true; break;
 	}
 }
 
@@ -894,6 +919,12 @@ uint32 choose_pixel_format(Process &p, uint32 attribs)
 			return 0;
 		}
 	}
+	// Nothing to offer: no format and no error, as Apple's. A drawable in
+	// memory (aglSetOffScreen) is not to be had here.
+	if (f.no_match || f.offscreen) {
+		log_note("no such pixel format");
+		return 0;
+	}
 	uint32 h = new_handle();
 	if (h == 0) {
 		p.error = AGL_BAD_ALLOC;
@@ -910,13 +941,19 @@ uint32 describe_pixel_format(Process &p, uint32 pix, uint32 attrib, uint32 value
 		return GL_FALSE;
 	int32 v;
 	switch (attrib) {
-	case AGL_ALL_RENDERERS: case AGL_STEREO: case AGL_LEVEL: case AGL_AUX_BUFFERS:
+	// AGL_ALL_RENDERERS and the three policies are for aglChoosePixelFormat
+	// only: here they are AGL_BAD_ATTRIBUTE, as in Apple's
+	case AGL_STEREO: case AGL_LEVEL: case AGL_AUX_BUFFERS:
 	case AGL_ACCUM_RED_SIZE: case AGL_ACCUM_GREEN_SIZE: case AGL_ACCUM_BLUE_SIZE: case AGL_ACCUM_ALPHA_SIZE:
-	case AGL_ROBUST: case AGL_BACKING_STORE: case AGL_MP_SAFE: case AGL_MULTISCREEN: case AGL_VIRTUAL_SCREEN:
+	case AGL_BACKING_STORE: case AGL_MULTISCREEN: case AGL_VIRTUAL_SCREEN:
 		v = 0; break;
-	case AGL_RGBA: case AGL_ACCELERATED: case AGL_COMPLIANT: case AGL_SINGLE_RENDERER: case AGL_NO_RECOVERY:
+	case AGL_RGBA: case AGL_ACCELERATED: case AGL_COMPLIANT: case AGL_SINGLE_RENDERER:
+	case AGL_ROBUST: case AGL_MP_SAFE:		// No fallback to need, and one thread draws
 		v = 1; break;
-	case AGL_BUFFER_SIZE: case AGL_PIXEL_SIZE: v = f->color; break;
+	case AGL_NO_RECOVERY: v = f->no_recovery; break;
+	// The colour bits: Apple's said 24 of 32 without alpha, and 15 of 16
+	case AGL_BUFFER_SIZE: v = f->color == 16 ? 15 : 24 + f->alpha; break;
+	case AGL_PIXEL_SIZE: v = f->color; break;
 	case AGL_RED_SIZE: case AGL_GREEN_SIZE: case AGL_BLUE_SIZE: v = f->color == 16 ? 5 : 8; break;
 	case AGL_ALPHA_SIZE: v = f->alpha; break;
 	case AGL_DEPTH_SIZE: v = f->depth; break;
@@ -944,8 +981,10 @@ uint32 describe_renderer(Process &p, uint32 rend, uint32 prop, uint32 value)
 	int32 v;
 	switch (prop) {
 	case AGL_RENDERER_ID: v = RENDERER_ID; break;
-	case AGL_ACCELERATED: case AGL_COMPLIANT: case AGL_FULLSCREEN: case AGL_WINDOW: v = 1; break;
-	case AGL_OFFSCREEN: case AGL_ROBUST: case AGL_BACKING_STORE: case AGL_MP_SAFE: case AGL_MULTISCREEN:
+	case AGL_ACCELERATED: case AGL_COMPLIANT: case AGL_FULLSCREEN: case AGL_WINDOW:
+	case AGL_ROBUST: case AGL_MP_SAFE:
+		v = 1; break;
+	case AGL_OFFSCREEN: case AGL_BACKING_STORE: case AGL_MULTISCREEN:
 		v = 0; break;
 	case AGL_BUFFER_MODES: v = AGL_MONOSCOPIC_BIT | AGL_SINGLEBUFFER_BIT | AGL_DOUBLEBUFFER_BIT; break;
 	case AGL_MIN_LEVEL: case AGL_MAX_LEVEL: case AGL_ACCUM_MODES: case AGL_MAX_AUX_BUFFERS: v = 0; break;
@@ -998,10 +1037,14 @@ uint32 agl_DescribePixelFormat(Process &p, int, const Arg *a)
 	return describe_pixel_format(p, a[0].u, a[1].u, a[2].u);
 }
 
-uint32 agl_DevicesOfPixelFormat(Process &, int, const Arg *a)
+// The one device there is a renderer for: the main one
+uint32 agl_DevicesOfPixelFormat(Process &p, int, const Arg *a)
 {
-	put_int(a[1].u, 0);
-	return 0;
+	if (find_format(p, a[0].u) == NULL)
+		return 0;
+	WriteMacInt32(device_list, ReadMacInt32(0x8a4));	// MainDevice
+	put_int(a[1].u, 1);
+	return device_list;
 }
 
 uint32 agl_QueryRendererInfo(Process &p, int, const Arg *)
@@ -1031,8 +1074,10 @@ uint32 agl_CreateContext(Process &p, int, const Arg *a)
 	PixelFormat *fmt = find_format(p, a[0].u);
 	if (fmt == NULL)
 		return 0;
-	if (a[1].u && find_context(p, a[1].u) == NULL)
+	if (a[1].u && find_context(p, a[1].u) == NULL) {
+		p.error = AGL_BAD_MATCH;		// "invalid share context"
 		return 0;
+	}
 	uint32 h = new_handle();
 	if (h == 0) {
 		p.error = AGL_BAD_ALLOC;
@@ -1067,8 +1112,14 @@ uint32 agl_DestroyContext(Process &p, int, const Arg *a)
 
 uint32 agl_CopyContext(Process &p, int, const Arg *a)
 {
-	Missing("aglCopyContext");
-	return find_context(p, a[0].u) && find_context(p, a[1].u) ? GL_TRUE : GL_FALSE;
+	// All of the state, whatever the mask names: Apple's copied the line
+	// width for GL_ENABLE_BIT alone
+	AglContext *src = find_context(p, a[0].u), *dst = find_context(p, a[1].u);
+	if (src == NULL || dst == NULL)
+		return GL_FALSE;
+	if (src != dst && src->gl && dst->gl)
+		gl::ContextCopy(dst->gl, src->gl);
+	return GL_TRUE;
 }
 
 uint32 agl_UpdateContext(Process &p, int, const Arg *a)
@@ -1099,6 +1150,7 @@ uint32 agl_SetDrawable(Process &p, int, const Arg *a)
 	if (c == NULL)
 		return GL_FALSE;
 	c->drawable = a[1].u;
+	c->screen = false;
 	track_size(*c);
 	return GL_TRUE;
 }
@@ -1109,19 +1161,88 @@ uint32 agl_GetDrawable(Process &p, int, const Arg *a)
 	return c ? c->drawable : 0;
 }
 
-uint32 agl_SetOffOrFullScreen(Process &p, int f, const Arg *a)
+// aglSetOffScreen: no pixel format here is for a drawable in memory, and
+// with such a format Apple's refused with AGL_BAD_DRAWABLE and left the
+// context with no drawable
+uint32 agl_SetOffScreen(Process &p, int, const Arg *a)
 {
-	Missing(f == F_aglSetOffScreen ? "aglSetOffScreen" : "aglSetFullScreen");
-	return find_context(p, a[0].u) ? GL_TRUE : GL_FALSE;
+	AglContext *c = find_context(p, a[0].u);
+	if (c == NULL)
+		return GL_FALSE;
+	c->drawable = 0;
+	c->screen = false;
+	p.error = AGL_BAD_DRAWABLE;
+	return GL_FALSE;
 }
 
+// aglSetFullScreen: with a format chosen with AGL_FULLSCREEN, the drawable
+// becomes the Window Manager's port, which is the whole of the screen. The
+// display stays at the size it has: width, height and frequency are not
+// set. Any other format is AGL_BAD_DRAWABLE, as in Apple's.
+uint32 agl_SetFullScreen(Process &p, int, const Arg *a)
+{
+	AglContext *c = find_context(p, a[0].u);
+	if (c == NULL)
+		return GL_FALSE;
+	if (!c->format.fullscreen) {
+		p.error = AGL_BAD_DRAWABLE;
+		return GL_FALSE;
+	}
+	c->drawable = ReadMacInt32(0xd2c);		// WMgrCPort
+	c->screen = true;
+	track_size(*c);
+	int w, h;
+	gl::ContextGetSize(c->gl, w, h);
+	if ((a[1].u && (int32)a[1].u != w) || (a[2].u && (int32)a[2].u != h))
+		Missing("aglSetFullScreen with another size than the screen's");
+	return GL_TRUE;
+}
+
+// There is one virtual screen
 uint32 agl_SetVirtualScreen(Process &p, int, const Arg *a)
 {
-	return find_context(p, a[0].u) ? GL_TRUE : GL_FALSE;
+	if (find_context(p, a[0].u) == NULL)
+		return GL_FALSE;
+	if (a[1].u != 0) {
+		p.error = AGL_BAD_VALUE;
+		return GL_FALSE;
+	}
+	return GL_TRUE;
 }
 
-uint32 agl_True(Process &, int, const Arg *)
+// aglConfigure: the three settings of AGL 1.2, none of which has anything
+// to do here
+uint32 agl_Configure(Process &p, int, const Arg *a)
 {
+	enum { AGL_FORMAT_CACHE_SIZE = 501, AGL_CLEAR_FORMAT_CACHE = 502, AGL_RETAIN_RENDERERS = 503 };
+	if (a[0].u < AGL_FORMAT_CACHE_SIZE || a[0].u > AGL_RETAIN_RENDERERS) {
+		p.error = AGL_BAD_ENUM;
+		return GL_FALSE;
+	}
+	return GL_TRUE;
+}
+
+// aglUseFont: the display lists are made, and are empty: the glyphs are
+// QuickDraw's to draw, and nothing here asks it. Apple's put a glBitmap of
+// each character into its list.
+uint32 agl_UseFont(Process &p, int, const Arg *a)
+{
+	AglContext *c = find_context(p, a[0].u);
+	if (c == NULL)
+		return GL_FALSE;
+	const int32 count = (int32)a[5].u;
+	if (count > 0 && count <= 0x10000 && c->gl) {
+		Missing("aglUseFont's glyphs");
+		Arg list[16], none[16];
+		memset(list, 0, sizeof(list));
+		memset(none, 0, sizeof(none));
+		for (int32 i = 0; i < count; i++) {
+			list[0].u = a[6].u + i;
+			list[1].u = 0x1300;		// GL_COMPILE
+			gl::ContextCall(c->gl, F_glNewList, list);
+			gl::ContextCall(c->gl, F_glEndList, none);
+		}
+	}
 	return GL_TRUE;
 }
 
@@ -1141,9 +1262,47 @@ uint32 agl_SwapBuffers(Process &p, int, const Arg *a)
 	return 0;
 }
 
+// The context options, as Apple's AGL 1.2 took them: which of aglEnable,
+// aglIsEnabled, aglSetInteger and aglGetInteger each is for (the others
+// are AGL_BAD_ENUM), and whether it starts enabled
+enum { OPT_ENABLE = 1, OPT_IS_ENABLED = 2, OPT_SET = 4, OPT_GET = 8, OPT_ON = 16 };
+enum { AGL_FS_CAPTURE_SINGLE = 255 };
+
+int option_uses(uint32 pname)
+{
+	switch (pname) {
+	case AGL_SWAP_RECT: case AGL_BUFFER_RECT: return OPT_ENABLE | OPT_IS_ENABLED | OPT_SET | OPT_GET;
+	case AGL_SWAP_LIMIT: case AGL_SWAP_INTERVAL: case AGL_COLORMAP_ENTRY: return OPT_SET | OPT_GET;
+	case AGL_COLORMAP_TRACKING: case AGL_RASTERIZATION: case AGL_FS_CAPTURE_SINGLE:
+		return OPT_ENABLE | OPT_IS_ENABLED | OPT_ON;
+	case AGL_STATE_VALIDATION: return OPT_ENABLE | OPT_IS_ENABLED;
+	case AGL_CLIP_REGION: return OPT_ENABLE | OPT_SET | OPT_GET;
+	}
+	return 0;
+}
+
+// The context, if it is one and the option is for this use
+AglContext *option_context(Process &p, uint32 ctx, uint32 pname, int use)
+{
+	AglContext *c = find_context(p, ctx);
+	if (c == NULL)
+		return NULL;
+	if (!(option_uses(pname) & use)) {
+		p.error = AGL_BAD_ENUM;
+		return NULL;
+	}
+	if (!c->agl_defaults) {
+		c->agl_enabled.insert(AGL_COLORMAP_TRACKING);
+		c->agl_enabled.insert(AGL_RASTERIZATION);
+		c->agl_enabled.insert(AGL_FS_CAPTURE_SINGLE);
+		c->agl_defaults = true;
+	}
+	return c;
+}
+
 uint32 agl_EnableDisable(Process &p, int f, const Arg *a)
 {
-	AglContext *c = find_context(p, a[0].u);
+	AglContext *c = option_context(p, a[0].u, a[1].u, OPT_ENABLE);
 	if (c == NULL)
 		return GL_FALSE;
 	if (f == F_aglEnable)
@@ -1155,13 +1314,13 @@ uint32 agl_EnableDisable(Process &p, int f, const Arg *a)
 
 uint32 agl_IsEnabled(Process &p, int, const Arg *a)
 {
-	AglContext *c = find_context(p, a[0].u);
+	AglContext *c = option_context(p, a[0].u, a[1].u, OPT_IS_ENABLED);
 	return c && c->agl_enabled.count(a[1].u) ? GL_TRUE : GL_FALSE;
 }
 
 uint32 agl_SetInteger(Process &p, int, const Arg *a)
 {
-	AglContext *c = find_context(p, a[0].u);
+	AglContext *c = option_context(p, a[0].u, a[1].u, OPT_SET);
 	if (c == NULL)
 		return GL_FALSE;
 	std::vector<int32> &v = c->agl_ints[a[1].u];
@@ -1170,14 +1329,18 @@ uint32 agl_SetInteger(Process &p, int, const Arg *a)
 		v[i] = a[2].u ? ReadMacInt32(a[2].u + 4 * (uint32)i) : 0;
 		log_note("value %d", v[i]);
 	}
+	if (a[1].u == AGL_SWAP_INTERVAL)		// Kept in a byte: -1 reads back as 255
+		v[0] &= 0xff;
 	return GL_TRUE;
 }
 
 uint32 agl_GetInteger(Process &p, int, const Arg *a)
 {
-	AglContext *c = find_context(p, a[0].u);
+	AglContext *c = option_context(p, a[0].u, a[1].u, OPT_GET);
 	if (c == NULL)
 		return GL_FALSE;
+	if (a[1].u == AGL_COLORMAP_ENTRY)		// Colour index contexts are not here: nothing to give
+		return GL_TRUE;
 	std::vector<int32> v(agl_int_count(a[1].u), 0);
 	std::map<uint32, std::vector<int32> >::iterator i = c->agl_ints.find(a[1].u);
 	if (i != c->agl_ints.end())
@@ -1199,7 +1362,7 @@ uint32 agl_ErrorString(Process &, int, const Arg *a)
 	uint32 e = a[0].u;
 	if (e >= AGL_BAD_ATTRIBUTE && e < AGL_BAD_ATTRIBUTE + AGL_ERROR_COUNT)
 		return agl_error_addr[1 + e - AGL_BAD_ATTRIBUTE];
-	return agl_error_addr[0];
+	return agl_error_addr[e == AGL_NO_ERROR ? 0 : AGL_ERROR_COUNT + 1];
 }
 
 // Calls not here do nothing and return 0: aglNextPixelFormat,
@@ -1222,17 +1385,17 @@ const struct { int f; AglHandler handler; } agl_calls[] = {
 	{F_aglGetCurrentContext, agl_GetCurrentContext},
 	{F_aglSetDrawable, agl_SetDrawable},
 	{F_aglGetDrawable, agl_GetDrawable},
-	{F_aglSetOffScreen, agl_SetOffOrFullScreen},
-	{F_aglSetFullScreen, agl_SetOffOrFullScreen},
+	{F_aglSetOffScreen, agl_SetOffScreen},
+	{F_aglSetFullScreen, agl_SetFullScreen},
 	{F_aglSetVirtualScreen, agl_SetVirtualScreen},
-	{F_aglConfigure, agl_True},
+	{F_aglConfigure, agl_Configure},
 	{F_aglSwapBuffers, agl_SwapBuffers},
 	{F_aglEnable, agl_EnableDisable},
 	{F_aglDisable, agl_EnableDisable},
 	{F_aglIsEnabled, agl_IsEnabled},
 	{F_aglSetInteger, agl_SetInteger},
 	{F_aglGetInteger, agl_GetInteger},
-	{F_aglUseFont, agl_True},
+	{F_aglUseFont, agl_UseFont},
 	{F_aglGetError, agl_GetError},
 	{F_aglErrorString, agl_ErrorString},
 };
@@ -1254,9 +1417,6 @@ uint32 agl_call(Process &p, int f, const Arg *a)
 
 uint32 gl_call(Process &p, int f, const Arg *a)
 {
-	if (f == F_glGetString)
-		return a[0].u >= GL_VENDOR && a[0].u <= GL_EXTENSIONS ? strings[a[0].u - GL_VENDOR] : 0;
-
 	AglContext *c = NULL;
 	if (p.current) {
 		std::map<uint32, AglContext>::iterator i = p.contexts.find(p.current);
@@ -1266,6 +1426,11 @@ uint32 gl_call(Process &p, int f, const Arg *a)
 	if (c == NULL || c->gl == NULL)
 		return 0;
 	const uint32 r = gl::ContextCall(c->gl, f, a);
+	// glGetString is the current context's, as every call is: with none it
+	// gives no string, and between glBegin and glEnd the state machine makes
+	// it an error, as Apple's does. The strings are in guest memory, here.
+	if (f == F_glGetString)
+		return r ? strings[a[0].u - GL_VENDOR] : 0;
 	if ((f == F_glFlush || f == F_glFinish) && gl::ContextDrawsToFront(c->gl))
 		present(*c);
 	return r;
@@ -1343,10 +1508,12 @@ void GLInit(void)
 	// GL_EXTENSIONS in the environment replaces the extension string, to
 	// trace what an application does when an extension is offered
 	const char *extensions = getenv("GL_EXTENSIONS");
-	strings[3] = reserve_string(extensions ? extensions : extensions_string);
+	strings[3] = reserve_string(extensions ? extensions : gl::ExtensionString().c_str());
 	agl_error_addr[0] = reserve_string("no error");
 	for (int i = 0; i < AGL_ERROR_COUNT; i++)
 		agl_error_addr[i + 1] = reserve_string(agl_error_strings[i]);
+	agl_error_addr[AGL_ERROR_COUNT + 1] = reserve_string("no such error code");
+	device_list = SheepMem::Reserve(4);
 
 	const char *path = getenv("GL_LOG");
 	if (path && *path) {
@@ -1374,6 +1541,25 @@ uint32 GLEntry(void)
  *  A call from the guest
  */
 
+// The number of our list of calls, worked out as layout() in
+// tools/gl/mkgllib.py does from the list the library is made from: with
+// another list the stubs' numbers would mean other calls
+uint32 GLLayout(void)
+{
+	static uint32 h = 0;
+	if (h == 0) {
+		h = 2166136261u;
+		for (int i = 0; i < F_COUNT; i++) {
+			char line[128];
+			const int n = snprintf(line, sizeof(line), "%s %c %s\n", functions[i].name, functions[i].ret, functions[i].args);
+			for (int k = 0; k < n; k++)
+				h = (h ^ (uint8)line[k]) * 16777619u;
+		}
+		h &= GL_LAYOUT_MASK;
+	}
+	return h;
+}
+
 // Added to the number by the stubs behind glc_cc's record (tools/gl/mkgllib.py),
 // which Apple's GLU calls through: their first argument is the record's
 // first word, and the call's own arguments follow it
@@ -1384,20 +1570,34 @@ uint32 GLDispatch(uint32 index, const GLCall &guest_call)
 	if (deferred.c)
 		deliver(BY_CALL);
 	GLCall call = guest_call;
-	if (index & TABLE_CALL) {
+	if (!(index & GL_INIT_CALL) && (index & TABLE_CALL)) {
 		index &= ~TABLE_CALL;
 		for (int i = 0; i < 7; i++)
 			call.gpr[i] = call.gpr[i + 1];
 		call.gpr[7] = arg_word(guest_call, 8);
 		call.sp += 4;
 	}
-	if (index == F_INIT) {
-		destroy_process(processes[call.toc]);
-		if (log_file)
-			fprintf(log_file, "== library loaded for the application with data at 0x%08x\n", call.toc);
-		return 0;
-	}
-	if (index == F_TERM) {
+	if (index & GL_INIT_CALL) {
+		recent = NULL;
+		const bool term = (index & GL_TERM_CALL) == GL_TERM_CALL;
+		if ((index & GL_LAYOUT_MASK) != GLLayout()) {
+			// Another list of calls: every number would mean another call
+			if (!term)
+				fprintf(stderr, "OpenGL: refused the guest's OpenGLLibrary: it was made from another list of calls"
+					" (layout 0x%08x, this emulator's is 0x%08x). Make \"SheepRazor OpenGL.bin\" again with"
+					" tools/gl/mkgllib.py at the emulator's commit and put it in Extensions.\n",
+					index & GL_LAYOUT_MASK, GLLayout());
+			if (log_file)
+				fprintf(log_file, "== refused a library of layout 0x%08x (ours is 0x%08x)\n", index & GL_LAYOUT_MASK, GLLayout());
+			return term ? 0 : (uint32)-1;		// The library fails to load
+		}
+		if (!term) {
+			destroy_process(processes[call.toc]);
+			processes[call.toc].loaded = true;
+			if (log_file)
+				fprintf(log_file, "== library loaded for the application with data at 0x%08x\n", call.toc);
+			return 0;
+		}
 		std::map<uint32, Process>::iterator i = processes.find(call.toc);
 		if (i != processes.end()) {
 			destroy_process(i->second);
@@ -1410,6 +1610,23 @@ uint32 GLDispatch(uint32 index, const GLCall &guest_call)
 			fflush(log_file);
 		}
 		return 0;
+	}
+	// A library that did not give its layout when it loaded is one from
+	// before the number was there: its first call is its initialisation
+	// routine, which fails with this result
+	if (recent == NULL || recent_toc != call.toc) {
+		std::map<uint32, Process>::iterator known = processes.find(call.toc);
+		if (known == processes.end() || !known->second.loaded) {
+			static bool said = false;
+			if (!said)
+				fprintf(stderr, "OpenGL: refused the guest's OpenGLLibrary: it gave no layout number (it is from before"
+					" the emulator checked). Make \"SheepRazor OpenGL.bin\" again with tools/gl/mkgllib.py at the"
+					" emulator's commit and put it in Extensions.\n");
+			said = true;
+			return (uint32)-1;
+		}
+		recent = &known->second;
+		recent_toc = call.toc;
 	}
 	if (index >= F_COUNT)
 		return 0;
@@ -1433,7 +1650,7 @@ uint32 GLDispatch(uint32 index, const GLCall &guest_call)
 			fprintf(log_file, "== log limit reached: from here on only agl calls\n");
 	}
 
-	Process &p = processes[call.toc];
+	Process &p = *recent;
 	uint32 r = agl ? agl_call(p, index, a) : gl_call(p, index, a);
 
 	if (logging && fn.ret != 'v') {

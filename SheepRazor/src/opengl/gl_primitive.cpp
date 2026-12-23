@@ -134,6 +134,8 @@ void lerp(const Vtx &a, const Vtx &b, float t, Vtx &r)
 		r.st1[i] = a.st1[i] + t * (b.st1[i] - a.st1[i]);
 	}
 	r.ez = a.ez + t * (b.ez - a.ez);
+	r.r = a.r + t * (b.r - a.r);
+	r.edge = a.edge;
 }
 
 // The texture coordinates of a primitive's vertices, ready for emit. The GPU
@@ -345,8 +347,11 @@ bool clip_polygon(Assembly &as, const Vtx *const *in, int n, const Env &env)
 			if (dp >= 0)
 				dst.push_back(p);
 			if ((dp >= 0) != (dq >= 0)) {
+				// Where the polygon leaves the volume, the edge that follows
+				// runs along the plane and is a boundary
 				Vtx t;
 				lerp(p, q, dp / (dp - dq), t);
+				t.edge = dp >= 0 ? true : p.edge;
 				dst.push_back(t);
 			}
 		}
@@ -376,7 +381,10 @@ float polygon_offset(const Attribs &st, uint32 mode, const WinV *win, int m)
 }
 
 // A polygon in clip coordinates; flat is the colour of all of it, or NULL
-void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, const Vtx *flat, const Env &env)
+// all_edges: every edge is a boundary, as in strips and fans, whatever
+// glEdgeFlag said
+void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, const Vtx *flat, const Env &env,
+	bool all_edges = false)
 {
 	if (n < 3)
 		return;
@@ -417,6 +425,8 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 	const float z_offset = polygon_offset(st, mode, &win[0], m);
 	if (mode == GL_LINE) {
 		for (int i = 0; i < m; i++) {
+			if (!all_edges && !(clip ? as.clip_a[i].edge : in[i]->edge))
+				continue;
 			WinV a = win[i], b = win[(i + 1) % m];
 			a.z += z_offset;
 			b.z += z_offset;
@@ -426,6 +436,8 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 	}
 	if (mode == GL_POINT) {
 		for (int i = 0; i < m; i++) {
+			if (!all_edges && !(clip ? as.clip_a[i].edge : in[i]->edge))
+				continue;
 			WinV p = win[i];
 			p.z += z_offset;
 			draw_point_win(st, as, p, corner_colour(p, flat, back), env);
@@ -477,13 +489,13 @@ void assemble(const Attribs &st, const Env &env, uint32 mode, const Vtx *v, int 
 				p[0] = &v[i]; p[1] = &v[i + 1];
 			}
 			p[2] = &v[i + 2];
-			draw_polygon(st, as, p, 3, flat ? &v[i + 2] : NULL, env);
+			draw_polygon(st, as, p, 3, flat ? &v[i + 2] : NULL, env, true);
 		}
 		break;
 	case GL_TRIANGLE_FAN:
 		for (int i = 1; i + 1 < n; i++) {
 			p[0] = &v[0]; p[1] = &v[i]; p[2] = &v[i + 1];
-			draw_polygon(st, as, p, 3, flat ? &v[i + 1] : NULL, env);
+			draw_polygon(st, as, p, 3, flat ? &v[i + 1] : NULL, env, true);
 		}
 		break;
 	case GL_QUADS:
@@ -495,7 +507,7 @@ void assemble(const Attribs &st, const Env &env, uint32 mode, const Vtx *v, int 
 	case GL_QUAD_STRIP:
 		for (int i = 0; i + 3 < n; i += 2) {
 			p[0] = &v[i]; p[1] = &v[i + 1]; p[2] = &v[i + 3]; p[3] = &v[i + 2];
-			draw_polygon(st, as, p, 4, flat ? &v[i + 3] : NULL, env);
+			draw_polygon(st, as, p, 4, flat ? &v[i + 3] : NULL, env, true);
 		}
 		break;
 	case GL_POLYGON: {

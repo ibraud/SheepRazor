@@ -62,6 +62,23 @@ static uint32 on_MultMatrix(Context *c, int f, const Arg *a)
 	return 0;
 }
 
+// GL_ARB_transpose_matrix: the matrix given by rows
+static uint32 on_TransposeMatrix(Context *c, int f, const Arg *a)
+{
+	const bool dbl = f == F_glLoadTransposeMatrixdARB || f == F_glMultTransposeMatrixdARB;
+	Matrix m, t;
+	if (!read_matrix(a[0].u, dbl, m))
+		return 0;
+	for (int i = 0; i < 16; i++)
+		t.m[i] = m.m[(i % 4) * 4 + i / 4];
+	if (f == F_glLoadTransposeMatrixfARB || f == F_glLoadTransposeMatrixdARB) {
+		current_matrix(c) = t;
+		matrix_changed(c);
+	} else
+		mult_matrix(c, t);
+	return 0;
+}
+
 static uint32 on_PushMatrix(Context *c, int, const Arg *)
 {
 	std::vector<Matrix> &s = c->stacks[stack_index(c, c->matrix_mode)];
@@ -122,6 +139,10 @@ const CallEntry transform_calls[] = {
 	{F_glLoadMatrixd, on_LoadMatrix},
 	{F_glMultMatrixf, on_MultMatrix},
 	{F_glMultMatrixd, on_MultMatrix},
+	{F_glLoadTransposeMatrixfARB, on_TransposeMatrix},
+	{F_glLoadTransposeMatrixdARB, on_TransposeMatrix},
+	{F_glMultTransposeMatrixfARB, on_TransposeMatrix},
+	{F_glMultTransposeMatrixdARB, on_TransposeMatrix},
 	{F_glPushMatrix, on_PushMatrix},
 	{F_glPopMatrix, on_PopMatrix},
 	{F_glTranslatef, on_Translate},

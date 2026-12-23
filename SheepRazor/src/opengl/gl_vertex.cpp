@@ -41,15 +41,23 @@ static void gen_texcoords(Context *c, int u, const float *pos, const float *nrm,
 	float eye[4];
 	transform(mv, pos, eye);
 
-	bool sphere = false;
-	for (int i = 0; i < 2; i++)
-		if (a.tu[u].texgen[i].on && a.tu[u].texgen[i].mode == GL_SPHERE_MAP)
+	// The modes that need the normal in eye coordinates: sphere mapping, and
+	// GL_NV_texgen_reflection's reflection vector and normal
+	bool sphere = false, vector = false;
+	for (int i = 0; i < 3; i++) {
+		const TexGen &g = a.tu[u].texgen[i];
+		if (g.on && g.mode == GL_SPHERE_MAP)
 			sphere = true;
-	float s = 0, t = 0;
-	if (sphere) {
-		float n[3];
+		if (g.on && (g.mode == GL_REFLECTION_MAP_NV || g.mode == GL_NORMAL_MAP_NV))
+			vector = true;
+	}
+	float s = 0, t = 0, n[3] = {0, 0, 0}, refl[3] = {0, 0, 0};
+	if (sphere || vector) {
 		gl_texgen::eye_normal(mv.m, nrm, n);
-		gl_texgen::sphere_map(eye, n, s, t);
+		if (sphere)
+			gl_texgen::sphere_map(eye, n, s, t);
+		if (vector)
+			gl_texgen::reflection(eye, n, refl);
 	}
 	for (int i = 0; i < 4; i++) {
 		const TexGen &g = a.tu[u].texgen[i];
@@ -58,6 +66,14 @@ static void gen_texcoords(Context *c, int u, const float *pos, const float *nrm,
 		switch (g.mode) {
 		case GL_OBJECT_LINEAR:
 			tex[i] = gl_texgen::plane(g.object_plane, pos);
+			break;
+		case GL_REFLECTION_MAP_NV:
+			if (i < 3)
+				tex[i] = refl[i];
+			break;
+		case GL_NORMAL_MAP_NV:
+			if (i < 3)
+				tex[i] = n[i];
 			break;
 		case GL_EYE_LINEAR:
 			tex[i] = gl_texgen::plane(g.eye_plane, eye);
@@ -79,6 +95,7 @@ static void vtx_attribs(Context *c, const float *pos, const float *nrm, const fl
 	for (int i = 0; i < 4; i++)
 		v.col[i] = clamp01(col[i]);
 	memcpy(v.bcol, v.col, sizeof(v.bcol));
+	v.edge = c->a.k.edge_flag != 0;
 	for (int u = 0; u < MAX_UNITS; u++) {
 		float gen[4];
 		const float *in = tex[u];
@@ -95,12 +112,16 @@ static void vtx_attribs(Context *c, const float *pos, const float *nrm, const fl
 			stq[0] = in[0];
 			stq[1] = in[1];
 			stq[2] = in[3];
+			if (u == 0)
+				v.r = in[2];
 		} else {
 			float t[4];
 			transform(c->stacks[2 + u].back(), in, t);
 			stq[0] = t[0];
 			stq[1] = t[1];
 			stq[2] = t[3];
+			if (u == 0)
+				v.r = t[2];
 		}
 	}
 }
@@ -117,7 +138,8 @@ static void light_vtx(Context *c, const float *pos, const float *nrm, const floa
 	float n[3];
 	light::transform_normal(mv.m, nrm, n, c->a.normalize);
 	float front[4], back[4];
-	light::vertex_colour(c->a.lit, eye, n, cur, front, back);
+	// glFeedbackBuffer gives the colours as lit, before they are clamped
+	light::vertex_colour(c->a.lit, eye, n, cur, front, back, c->rm.mode != GL_FEEDBACK);
 	memcpy(v.col, front, sizeof(v.col));
 	memcpy(v.bcol, back, sizeof(v.bcol));
 }
@@ -249,6 +271,8 @@ static ArrayPtr *client_array(Context *c, uint32 array)
 	case GL_COLOR_ARRAY: return &c->ca.color;
 	case GL_TEXTURE_COORD_ARRAY: return &c->ca.texcoord[c->ca.client_unit];
 	case GL_NORMAL_ARRAY: return &c->ca.normal;
+	case GL_INDEX_ARRAY: return &c->ca.index;
+	case GL_EDGE_FLAG_ARRAY: return &c->ca.edge_flag;
 	}
 	return NULL;
 }
@@ -283,10 +307,8 @@ static uint32 on_ArrayPointer(Context *c, int f, const Arg *a)
 		: c->ca.texcoord[c->ca.client_unit];
 	p.size = (int32)a[0].u;
 	p.type = a[1].u;
-	p.stride = (int32)a[2].u;
+	p.set_stride((int32)a[2].u);
 	p.ptr = a[3].u;
-	if (p.size < 1 || p.size > 4 || type_size(p.type) == 0)
-		set_error(c, GL_INVALID_VALUE);
 	return 0;
 }
 
@@ -294,7 +316,7 @@ static uint32 on_NormalPointer(Context *c, int, const Arg *a)
 {
 	c->ca.normal.size = 3;
 	c->ca.normal.type = a[0].u;
-	c->ca.normal.stride = (int32)a[1].u;
+	c->ca.normal.set_stride((int32)a[1].u);
 	c->ca.normal.ptr = a[2].u;
 	return 0;
 }
@@ -304,10 +326,6 @@ static uint32 on_ClientState(Context *c, int f, const Arg *a)
 	ArrayPtr *p = client_array(c, a[0].u);
 	if (p)
 		p->on = f == F_glEnableClientState;
-	if (f == F_glEnableClientState)
-		c->a.enabled.insert(a[0].u);
-	else
-		c->a.enabled.erase(a[0].u);
 	return 0;
 }
 
@@ -381,9 +399,59 @@ static uint32 on_DrawElements(Context *c, int, const Arg *a)
 	return 0;
 }
 
-static uint32 on_InterleavedArrays(Context *c, int, const Arg *)
+// glInterleavedArrays: the arrays of one of the fourteen formats, from
+// GL_V2F on: how many texture coordinates, colour components (as unsigned
+// bytes or floats) and position coordinates, and whether there is a normal
+static uint32 on_InterleavedArrays(Context *c, int, const Arg *a)
 {
-	Missing("glInterleavedArrays");
+	static const struct { uint8 tex, col, col_bytes, nrm, pos; } formats[14] = {
+		{0, 0, 0, 0, 2}, {0, 0, 0, 0, 3}, {0, 4, 1, 0, 2}, {0, 4, 1, 0, 3}, {0, 3, 0, 0, 3}, {0, 0, 0, 1, 3},
+		{0, 4, 0, 1, 3}, {2, 0, 0, 0, 3}, {4, 0, 0, 0, 4}, {2, 4, 1, 0, 3}, {2, 3, 0, 0, 3}, {2, 0, 0, 1, 3},
+		{2, 4, 0, 1, 3}, {4, 4, 0, 1, 4}
+	};
+	const uint32 i = a[0].u - GL_V2F;
+	if (i >= 14)
+		return 0;
+	const int tex = formats[i].tex * 4;
+	const int col = formats[i].col_bytes ? 4 : formats[i].col * 4;	// Four bytes take the room of one float
+	const int nrm = formats[i].nrm * 12;
+	const int32 stride = (int32)a[1].u ? (int32)a[1].u : tex + col + nrm + formats[i].pos * 4;
+	ClientAttribs &ca = c->ca;
+	ArrayPtr &t = ca.texcoord[ca.client_unit];
+	ca.edge_flag.on = ca.index.on = false;
+	t.on = tex != 0;
+	if (tex) {
+		t.size = formats[i].tex;
+		t.type = GL_FLOAT;
+		t.stride = stride;
+		t.ptr = a[2].u;
+	}
+	ca.color.on = col != 0;
+	if (col) {
+		ca.color.size = formats[i].col;
+		ca.color.type = formats[i].col_bytes ? GL_UNSIGNED_BYTE : GL_FLOAT;
+		ca.color.stride = stride;
+		ca.color.ptr = a[2].u + tex;
+	}
+	ca.normal.on = nrm != 0;
+	if (nrm) {
+		ca.normal.type = GL_FLOAT;
+		ca.normal.stride = stride;
+		ca.normal.ptr = a[2].u + tex + col;
+	}
+	ca.vertex.on = true;
+	ca.vertex.size = formats[i].pos;
+	ca.vertex.type = GL_FLOAT;
+	ca.vertex.stride = stride;
+	ca.vertex.ptr = a[2].u + tex + col + nrm;
+	return 0;
+}
+
+// glDrawRangeElements is OpenGL 1.2's. Apple's 1.2.4 exports it, says it
+// is version 1.1, names no extension for it, and its function does nothing:
+// it draws nothing and sets no error, whatever the arguments. So here.
+static uint32 on_DrawRangeElements(Context *, int, const Arg *)
+{
 	return 0;
 }
 
@@ -411,8 +479,20 @@ static uint32 on_Rect(Context *c, int f, const Arg *a)
 {
 	const bool fl = f == F_glRectf || f == F_glRectd;
 	float r[4];
-	for (int i = 0; i < 4; i++)
-		r[i] = fl ? (float)a[i].d : (float)(f == F_glRects ? (int16)a[i].u : (int32)a[i].u);
+	if (f == F_glRectdv || f == F_glRectfv || f == F_glRectiv || f == F_glRectsv) {
+		// Two corners, each behind a pointer
+		const uint32 type = f == F_glRectdv ? GL_DOUBLE : f == F_glRectfv ? GL_FLOAT : f == F_glRectiv ? GL_INT : GL_SHORT;
+		const int size = type_size(type);
+		for (int k = 0; k < 2; k++) {
+			if (a[k].u == 0 || !readable(a[k].u, 2 * size))
+				return 0;
+			const uint8 *p = host_addr(a[k].u);
+			r[2 * k] = read_value(p, type, false);
+			r[2 * k + 1] = read_value(p + size, type, false);
+		}
+	} else
+		for (int i = 0; i < 4; i++)
+			r[i] = fl ? (float)a[i].d : (float)(f == F_glRects ? (int16)a[i].u : (int32)a[i].u);
 	Vtx v[4];
 	const float xs[4] = {r[0], r[2], r[2], r[0]}, ys[4] = {r[1], r[1], r[3], r[3]};
 	const float *cur[MAX_UNITS] = {c->a.tu[0].texcoord, c->a.tu[1].texcoord};
@@ -443,6 +523,11 @@ const CallEntry vertex_calls[] = {
 	{F_glRectd, on_Rect},
 	{F_glRecti, on_Rect},
 	{F_glRects, on_Rect},
+	{F_glRectdv, on_Rect},
+	{F_glRectfv, on_Rect},
+	{F_glRectiv, on_Rect},
+	{F_glRectsv, on_Rect},
+	{F_glDrawRangeElements, on_DrawRangeElements},
 	{-1, NULL}
 };
 

@@ -16,6 +16,8 @@
 #include "sysdeps.h"
 #include "gl_log.h"
 
+#include <string>
+
 namespace gl {
 
 // The calls, numbered as in the guest library
@@ -23,9 +25,7 @@ enum {
 #define GL_FUNCTION(n, name, ret, args) F_##name = n,
 #include "gl_functions.inc"
 #undef GL_FUNCTION
-	F_COUNT,
-	F_INIT = F_COUNT,		// The library's initialisation routine
-	F_TERM					// and its termination routine
+	F_COUNT
 };
 
 // One argument of a call
@@ -61,6 +61,13 @@ uint32 ContextCall(Context *c, int f, const Arg *a);
 // Whether glFlush and glFinish should show the picture: the context
 // draws to the front buffer
 bool ContextDrawsToFront(const Context *c);
+
+// aglCopyContext: all of src's attribute groups into dst, as Apple's
+// copies them whatever the mask
+void ContextCopy(Context *dst, const Context *src);
+
+// glGetString(GL_EXTENSIONS): the extensions that work (gl_query.cpp)
+std::string ExtensionString();
 
 // Draw what is pending and read the picture: w * h pixels of 0xAARRGGBB,
 // top row first

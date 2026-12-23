@@ -29,13 +29,23 @@ Texture *find_texture(Context *c, uint32 name)
 	return i == c->shared->textures.end() ? NULL : &i->second;
 }
 
+// The texture a target means now: the one bound to the active unit. The
+// default 1D texture has a name of its own here, which no guest name is.
+Texture &target_texture(Context *c, uint32 target)
+{
+	const TexUnit &u = c->a.tu[c->active_unit];
+	if (target == GL_TEXTURE_1D)
+		return c->shared->textures[u.bound_1d ? u.bound_1d : DEFAULT_1D];
+	return c->shared->textures[u.bound_2d];
+}
+
 static Texture &bound_texture(Context *c)
 {
 	return c->shared->textures[c->a.tu[c->active_unit].bound_2d];
 }
 
 // The base format of an internal format, or 0 for one that is not
-static uint32 base_format(uint32 internal)
+uint32 texture_base_format(uint32 internal)
 {
 	switch (internal) {
 	case 1: case GL_LUMINANCE: case GL_LUMINANCE4: case GL_LUMINANCE8: case GL_LUMINANCE12: case GL_LUMINANCE16:
@@ -174,7 +184,7 @@ static void tex_image(Context *c, const Arg *a)
 	const uint32 internal = a[2].u;
 	const int w = (int32)a[3].u, h = (int32)a[4].u, border = (int32)a[5].u;
 	const uint32 format = a[6].u, type = a[7].u, pixels = a[8].u;
-	const uint32 base = base_format(internal);
+	const uint32 base = texture_base_format(internal);
 	if (target == GL_PROXY_TEXTURE_2D)
 		return;
 	if (target != GL_TEXTURE_2D) {
@@ -252,19 +262,15 @@ static void tex_sub_image(Context *c, const Arg *a)
 
 static void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
 {
-	if (target != GL_TEXTURE_2D) {
-		if (target != GL_TEXTURE_1D)
-			set_error(c, GL_INVALID_ENUM);
-		return;
-	}
-	Texture &t = bound_texture(c);
+	Texture &t = target_texture(c, target);
 	const uint32 v = (uint32)value;
 	switch (pname) {
 	case GL_TEXTURE_MIN_FILTER: t.min_filter = v; break;
 	case GL_TEXTURE_MAG_FILTER: t.mag_filter = v; break;
 	case GL_TEXTURE_WRAP_S: t.wrap_s = v; break;
 	case GL_TEXTURE_WRAP_T: t.wrap_t = v; break;
-	case GL_TEXTURE_PRIORITY: t.priority = value; break;
+	case GL_TEXTURE_PRIORITY: t.priority = clamp01(value); break;
+	case GL_TEXTURE_MAX_ANISOTROPY_EXT: t.max_anisotropy = value; break;		// Kept
 	case GL_TEXTURE_BORDER_COLOR: break;
 	default: set_error(c, GL_INVALID_ENUM); break;
 	}
@@ -282,8 +288,12 @@ static void delete_texture(Context *c, uint32 name)
 	c->shared->textures.erase(i);
 	for (std::set<Context *>::iterator k = c->shared->contexts.begin(); k != c->shared->contexts.end(); ++k)
 		for (int u = 0; u < MAX_UNITS; u++)
+		{
 			if ((*k)->a.tu[u].bound_2d == name)
 				(*k)->a.tu[u].bound_2d = 0;
+			if ((*k)->a.tu[u].bound_1d == name)
+				(*k)->a.tu[u].bound_1d = 0;
+		}
 }
 
 static uint32 on_GenTextures(Context *c, int, const Arg *a)
@@ -315,10 +325,15 @@ static uint32 on_DeleteTextures(Context *c, int, const Arg *a)
 
 static uint32 on_BindTexture(Context *c, int, const Arg *a)
 {
+	// Made at its first binding, as a texture of that target from then on
 	if (a[0].u == GL_TEXTURE_2D) {
 		c->a.tu[c->active_unit].bound_2d = a[1].u;
-		c->shared->textures[a[1].u];		// Made at its first binding
-	} else if (a[0].u != GL_TEXTURE_1D)
+		c->shared->textures[a[1].u].dim = 2;
+	} else if (a[0].u == GL_TEXTURE_1D) {
+		c->a.tu[c->active_unit].bound_1d = a[1].u;
+		if (a[1].u)
+			c->shared->textures[a[1].u].dim = 1;
+	} else
 		set_error(c, GL_INVALID_ENUM);
 	return 0;
 }
@@ -331,10 +346,28 @@ static uint32 on_IsTexture(Context *c, int, const Arg *a)
 static uint32 on_AreTexturesResident(Context *c, int, const Arg *a)
 {
 	const int n = (int32)a[0].u;
-	if (n > 0 && a[2].u && readable(a[2].u, n))
-		for (int i = 0; i < n; i++)
-			WriteMacInt8(a[2].u + i, GL_TRUE);
-	return GL_TRUE;
+	// As Apple's software renderer answered: a name that is no texture, or
+	// zero, is an error and nothing is written; a texture is resident while
+	// it is bound, and the answer is true when all of them are
+	if (n <= 0 || a[1].u == 0 || !readable(a[1].u, 4 * n))
+		return GL_FALSE;
+	const uint8 *names = host_addr(a[1].u);
+	for (int i = 0; i < n; i++)
+		if (be32(names + 4 * i) == 0 || !find_texture(c, be32(names + 4 * i))) {
+			set_error(c, GL_INVALID_VALUE);
+			return GL_FALSE;
+		}
+	bool all = true;
+	for (int i = 0; i < n; i++) {
+		const uint32 name = be32(names + 4 * i);
+		bool bound = false;
+		for (int u = 0; u < MAX_UNITS; u++)
+			bound = bound || c->a.tu[u].bound_2d == name || c->a.tu[u].bound_1d == name;
+		all = all && bound;
+		if (a[2].u && readable(a[2].u + i, 1))
+			WriteMacInt8(a[2].u + i, bound);
+	}
+	return all ? GL_TRUE : GL_FALSE;
 }
 
 static uint32 on_TexImage2D(Context *c, int, const Arg *a)
@@ -369,55 +402,16 @@ static uint32 on_TexParameter(Context *c, int f, const Arg *a)
 
 static uint32 on_TexParameterv(Context *c, int f, const Arg *a)
 {
-	if (a[1].u == GL_TEXTURE_BORDER_COLOR || a[2].u == 0 || !readable(a[2].u, 4))
+	if (a[2].u == 0 || !readable(a[2].u, a[1].u == GL_TEXTURE_BORDER_COLOR ? 16 : 4))
 		return 0;
-	tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterfv ? bef(host_addr(a[2].u)) : (float)(int32)ReadMacInt32(a[2].u));
-	return 0;
-}
-
-static uint32 on_GetTexParameterv(Context *c, int f, const Arg *a)
-{
-	const Texture &t = bound_texture(c);
-	float v;
-	switch (a[1].u) {
-	case GL_TEXTURE_MIN_FILTER: v = t.min_filter; break;
-	case GL_TEXTURE_MAG_FILTER: v = t.mag_filter; break;
-	case GL_TEXTURE_WRAP_S: v = t.wrap_s; break;
-	case GL_TEXTURE_WRAP_T: v = t.wrap_t; break;
-	case GL_TEXTURE_PRIORITY: v = t.priority; break;
-	case GL_TEXTURE_RESIDENT: v = 1; break;
-	default: set_error(c, GL_INVALID_ENUM); return 0;
+	const uint8 *p = host_addr(a[2].u);
+	if (a[1].u == GL_TEXTURE_BORDER_COLOR) {
+		Texture &t = target_texture(c, a[0].u);
+		for (int i = 0; i < 4; i++)
+			t.border_color[i] = clamp01(f == F_glTexParameterfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0));
+		return 0;
 	}
-	if (a[2].u && readable(a[2].u, 4)) {
-		if (f == F_glGetTexParameterfv)
-			write_float(a[2].u, v);
-		else
-			WriteMacInt32(a[2].u, (int32)v);
-	}
-	return 0;
-}
-
-static uint32 on_GetTexLevelParameterv(Context *c, int f, const Arg *a)
-{
-	const Texture &t = bound_texture(c);
-	const int level = (int32)a[1].u;
-	int32 v = 0;
-	const bool defined = a[0].u == GL_TEXTURE_2D && level >= 0 && level < 32 && (t.defined & (1u << level));
-	switch (a[2].u) {
-	case GL_TEXTURE_WIDTH: v = defined ? level_size(t.w, level) : 0; break;
-	case GL_TEXTURE_HEIGHT: v = defined ? level_size(t.h, level) : 0; break;
-	case GL_TEXTURE_INTERNAL_FORMAT: v = defined ? t.internal : 1; break;
-	case GL_TEXTURE_BORDER: v = 0; break;
-	default: set_error(c, GL_INVALID_ENUM); return 0;
-	}
-	if (a[0].u == GL_PROXY_TEXTURE_2D)
-		Missing("proxy textures");
-	if (a[3].u && readable(a[3].u, 4)) {
-		if (f == F_glGetTexLevelParameterfv)
-			write_float(a[3].u, (float)v);
-		else
-			WriteMacInt32(a[3].u, v);
-	}
+	tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterfv ? bef(p) : (float)(int32)be32(p));
 	return 0;
 }
 
@@ -425,31 +419,28 @@ static uint32 on_TexEnv(Context *c, int f, const Arg *a)
 {
 	if (a[0].u == GL_TEXTURE_ENV && a[1].u == GL_TEXTURE_ENV_MODE)
 		c->a.tu[c->active_unit].env_mode = f == F_glTexEnvf ? (uint32)a[2].d : a[2].u;
+	else if (a[0].u == GL_TEXTURE_FILTER_CONTROL_EXT)		// Kept
+		c->a.tu[c->active_unit].lod_bias = f == F_glTexEnvf ? (float)a[2].d : (float)(int32)a[2].u;
 	return 0;
 }
 
 static uint32 on_TexEnvv(Context *c, int f, const Arg *a)
 {
-	if (a[0].u != GL_TEXTURE_ENV || a[2].u == 0 || !readable(a[2].u, 16))
+	if (a[2].u == 0 || !readable(a[2].u, a[1].u == GL_TEXTURE_ENV_COLOR ? 16 : 4))
 		return 0;
 	const uint8 *p = host_addr(a[2].u);
 	TexUnit &unit = c->a.tu[c->active_unit];
+	if (a[0].u == GL_TEXTURE_FILTER_CONTROL_EXT) {
+		unit.lod_bias = f == F_glTexEnvfv ? bef(p) : (float)(int32)be32(p);
+		return 0;
+	}
+	if (a[0].u != GL_TEXTURE_ENV)
+		return 0;
 	if (a[1].u == GL_TEXTURE_ENV_MODE)
 		unit.env_mode = f == F_glTexEnvfv ? (uint32)bef(p) : be32(p);
 	else if (a[1].u == GL_TEXTURE_ENV_COLOR)
 		for (int i = 0; i < 4; i++)
-			unit.env_color[i] = f == F_glTexEnvfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0);
-	return 0;
-}
-
-static uint32 on_GetTexEnvv(Context *c, int f, const Arg *a)
-{
-	if (a[1].u == GL_TEXTURE_ENV_MODE && a[2].u && readable(a[2].u, 4)) {
-		if (f == F_glGetTexEnvfv)
-			write_float(a[2].u, (float)c->a.tu[c->active_unit].env_mode);
-		else
-			WriteMacInt32(a[2].u, c->a.tu[c->active_unit].env_mode);
-	}
+			unit.env_color[i] = clamp01(f == F_glTexEnvfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0));
 	return 0;
 }
 
@@ -489,16 +480,10 @@ const CallEntry texture_calls[] = {
 	{F_glTexParameteri, on_TexParameter},
 	{F_glTexParameterfv, on_TexParameterv},
 	{F_glTexParameteriv, on_TexParameterv},
-	{F_glGetTexParameterfv, on_GetTexParameterv},
-	{F_glGetTexParameteriv, on_GetTexParameterv},
-	{F_glGetTexLevelParameterfv, on_GetTexLevelParameterv},
-	{F_glGetTexLevelParameteriv, on_GetTexLevelParameterv},
 	{F_glTexEnvf, on_TexEnv},
 	{F_glTexEnvi, on_TexEnv},
 	{F_glTexEnvfv, on_TexEnvv},
 	{F_glTexEnviv, on_TexEnvv},
-	{F_glGetTexEnvfv, on_GetTexEnvv},
-	{F_glGetTexEnviv, on_GetTexEnvv},
 	{F_glActiveTextureARB, on_ActiveTextureARB},
 	{F_glClientActiveTextureARB, on_ClientActiveTextureARB},
 	{-1, NULL}

@@ -88,7 +88,11 @@ int main()
 	check("...a quarter turn takes x to y", fabsf(r[0]) < 1e-6f && fabsf(r[1] - 1) < 1e-6f && r[2] == 0);
 	check("rotation: the axis need not be a unit vector", rotation(90, 0, 0, 5, inv) && near(inv, rot, 1e-6f));
 	check("rotation about x takes y to z", rotation(90, 1, 0, 0, rot) && fabsf(rot.m[6] - 1) < 1e-6f && fabsf(rot.m[9] + 1) < 1e-6f);
-	check("rotation about no axis: none", !rotation(90, 0, 0, 0, rot));
+	// As Apple's OpenGL 1.2.4 was measured
+	Matrix about_x;
+	rotation(90, 1, 0, 0, about_x);
+	check("rotation about no axis is about x", rotation(90, 0, 0, 0, rot) && near(rot, about_x, 0));
+	check("rotation: the cosine of a quarter turn is single precision's", about_x.m[5] == -4.37113883e-08f);
 	check("a rotation's inverse is the turn back", rotation(30, 1, 2, 3, rot) && rotation(-30, 1, 2, 3, inv) && near(mul(rot, inv), IDENTITY, 1e-6f));
 
 	// glOrtho maps the box to the cube from -1 to 1; z is turned over

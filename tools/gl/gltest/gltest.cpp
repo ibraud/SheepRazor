@@ -95,7 +95,7 @@ struct Value {
 
 // Call as the guest does: words in r3 to r10 and then on the stack,
 // floating-point values in f1 to f13
-static uint32 call(int f, std::initializer_list<Value> args = {})
+static uint32 call(uint32 f, std::initializer_list<Value> args = {})
 {
 	GLCall c;
 	memset(&c, 0, sizeof(c));
@@ -907,15 +907,16 @@ static void display_list_tests(uint32 ctx)
 	reset_state();
 	C(glGetError);
 
-	// Names: glGenLists reserves them, glNewList makes a list
+	// Names: glGenLists reserves them, and a reserved name is a list at once,
+	// an empty one, as Apple's OpenGL 1.2.4 has it
 	const uint32 base = C(glGenLists, 3);
 	expect_value("glGenLists(3) gives a name", base != 0, 1);
 	expect_value("glGenLists(0) gives 0", C(glGenLists, 0), 0);
-	expect_value("a reserved name is not a list", C(glIsList, base), GL_FALSE);
+	expect_value("a reserved name is a list", C(glIsList, base), GL_TRUE);
 	C(glNewList, base, GL_COMPILE);
 	C(glEndList);
 	expect_value("a made list is a list", C(glIsList, base), GL_TRUE);
-	expect_value("the next name is not", C(glIsList, base + 1), GL_FALSE);
+	expect_value("a name not reserved is not", C(glIsList, base + 3), GL_FALSE);
 	expect_value("glGenLists does not hand out a name twice", C(glGenLists, 1) != base, 1);
 	const uint32 L0 = C(glGenLists, 12);		// Names for the rest of the tests
 	expect_value("names for the tests", L0 != 0, 1);
@@ -926,9 +927,9 @@ static void display_list_tests(uint32 ctx)
 	expect_value("glEndList outside a list: INVALID_OPERATION", C(glGetError), 0x502);
 	C(glNewList, 0, GL_COMPILE);
 	expect_value("glNewList(0): INVALID_VALUE", C(glGetError), GL_INVALID_VALUE);
-	C(glNewList, L0 + 11, 0x1234);
+	C(glNewList, L0 + 12, 0x1234);
 	expect_value("glNewList with a bad mode: INVALID_ENUM", C(glGetError), GL_INVALID_ENUM);
-	expect_value("...and the name is not made", C(glIsList, L0 + 11), GL_FALSE);
+	expect_value("...and the name is not made", C(glIsList, L0 + 12), GL_FALSE);
 	C(glNewList, L0 + 11, GL_COMPILE);
 	C(glNewList, L0 + 10, GL_COMPILE);
 	expect_value("glNewList inside a list: INVALID_OPERATION", C(glGetError), 0x502);
@@ -1521,7 +1522,7 @@ int main(int argc, char **argv)
 	GLInit();
 	set_gamma(mac_ramp);		// The driver's, before any program loads the library
 	expect_value("gamma: the Mac's own ramp is not applied", GLGammaRamp() == NULL, 1);
-	call(gl::F_INIT);
+	call(GL_INIT_CALL | GLLayout());
 
 	// A double-buffered context with depth, in a 64 by 64 window at 100, 50
 	const uint32 attribs = put_ints({AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, 16, AGL_NONE});
@@ -2316,7 +2317,7 @@ int main(int argc, char **argv)
 	C(aglSetCurrentContext, 0);
 	C(aglDestroyContext, ctx);
 	C(aglDestroyPixelFormat, pix);
-	call(gl::F_TERM);
+	call(GL_TERM_CALL | GLLayout());
 	(void)checker; (void)grey;
 
 	printf("%d of %d checks failed\n", failures, checks);

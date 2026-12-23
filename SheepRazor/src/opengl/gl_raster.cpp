@@ -80,8 +80,18 @@ void raster_pos(Context *c, const float *v)
 	const float *q = x.c;
 	const bool inside = q[3] > 0 && fabsf(q[0]) <= q[3] && fabsf(q[1]) <= q[3] && fabsf(q[2]) <= q[3];
 	c->a.raster_valid = inside;
-	if (!inside)
+	if (!inside) {		// The texture coordinates are taken all the same, as they are
+		memcpy(c->a.k.raster_texcoord, c->a.tu[0].texcoord, sizeof(c->a.k.raster_texcoord));
 		return;
+	}
+	// What goes with the position, as Apple's glGet gives it: 1/w for the
+	// position's w, the texture coordinates, and the eye coordinate z for
+	// the distance
+	select_raster_pos(c);
+	c->a.k.raster_w = 1 / q[3];
+	for (int i = 0; i < 4; i++)		// s, t and q over w; r as it is
+		c->a.k.raster_texcoord[i] = c->a.tu[0].texcoord[i] * (i == 2 ? 1 : c->a.k.raster_w);
+	c->a.k.raster_distance = x.ez;
 	WinV w;
 	to_window(c->a, x, w);
 	c->a.raster_pos[0] = w.x;
@@ -250,7 +260,9 @@ static void draw_bitmap(Context *c, const Arg *a)
 		set_error(c, GL_INVALID_VALUE);
 		return;
 	}
-	if (c->target && c->list_mode != GL_COMPILE && c->a.raster_valid && w > 0 && h > 0 && bitmap != 0
+	if (c->rm.mode != GL_RENDER)		// Not drawn: the position, then its move as ever
+		feedback_raster(c, GL_BITMAP_TOKEN);
+	else if (c->target && c->list_mode != GL_COMPILE && c->a.raster_valid && w > 0 && h > 0 && bitmap != 0
 		&& !bitmap_draw(c, w, h, xorig, yorig, bitmap))
 		return;
 	c->a.raster_pos[0] += xmove;
@@ -289,6 +301,10 @@ static uint32 on_ReadPixels(Context *c, int, const Arg *a)
 
 static uint32 on_DrawPixels(Context *c, int, const Arg *a)
 {
+	if (c->rm.mode != GL_RENDER) {
+		feedback_raster(c, GL_DRAW_PIXEL_TOKEN);
+		return 0;
+	}
 	draw_pixels(c, a);
 	return 0;
 }
@@ -308,6 +324,10 @@ static uint32 on_PixelZoom(Context *c, int, const Arg *a)
 
 static uint32 on_CopyPixels(Context *c, int, const Arg *)
 {
+	if (c->rm.mode != GL_RENDER) {
+		feedback_raster(c, GL_COPY_PIXEL_TOKEN);
+		return 0;
+	}
 	Missing("glCopyPixels");
 	return 0;
 }

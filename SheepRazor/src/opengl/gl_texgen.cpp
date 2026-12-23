@@ -29,8 +29,7 @@ static void tex_gen(Context *c, int f, const Arg *a)
 	const bool dbl = f == F_glTexGend || f == F_glTexGendv;
 	const bool integer = f == F_glTexGeni || f == F_glTexGeniv;
 	const uint32 coord = a[0].u, pname = a[1].u;
-	if (coord < GL_S || coord > GL_Q || (pname != GL_TEXTURE_GEN_MODE && pname != GL_OBJECT_PLANE && pname != GL_EYE_PLANE)
-		|| (!vec && pname != GL_TEXTURE_GEN_MODE)) {
+	if (coord < GL_S || coord > GL_Q || (pname != GL_TEXTURE_GEN_MODE && pname != GL_OBJECT_PLANE && pname != GL_EYE_PLANE)) {
 		set_error(c, GL_INVALID_ENUM);
 		return;
 	}
@@ -46,9 +45,13 @@ static void tex_gen(Context *c, int f, const Arg *a)
 	} else
 		v[0] = integer ? (double)(int32)a[2].u : a[2].d;
 
+	// A plane given as one value, which Apple's takes without an error: nothing to set
+	if (pname != GL_TEXTURE_GEN_MODE && !vec)
+		return;
 	if (pname == GL_TEXTURE_GEN_MODE) {
 		const uint32 mode = (uint32)(int32)v[0];
-		if (mode != GL_EYE_LINEAR && mode != GL_OBJECT_LINEAR && mode != GL_SPHERE_MAP)
+		if (mode != GL_EYE_LINEAR && mode != GL_OBJECT_LINEAR && mode != GL_SPHERE_MAP && mode != GL_REFLECTION_MAP_NV
+				&& mode != GL_NORMAL_MAP_NV)
 			set_error(c, GL_INVALID_ENUM);
 		else
 			g.mode = mode;
@@ -68,46 +71,9 @@ static void tex_gen(Context *c, int f, const Arg *a)
 	}
 }
 
-// glGetTexGen{dfi}v
-static void tex_gen_get(Context *c, int f, const Arg *a)
-{
-	const bool dbl = f == F_glGetTexGendv, integer = f == F_glGetTexGeniv;
-	const uint32 coord = a[0].u, pname = a[1].u;
-	if (coord < GL_S || coord > GL_Q || (pname != GL_TEXTURE_GEN_MODE && pname != GL_OBJECT_PLANE && pname != GL_EYE_PLANE)) {
-		set_error(c, GL_INVALID_ENUM);
-		return;
-	}
-	const TexGen &g = c->a.tu[c->active_unit].texgen[coord - GL_S];
-	double v[4] = {0, 0, 0, 0};
-	int n = 1;
-	if (pname == GL_TEXTURE_GEN_MODE)
-		v[0] = g.mode;
-	else {
-		n = 4;
-		for (int i = 0; i < 4; i++)
-			v[i] = pname == GL_OBJECT_PLANE ? g.object_plane[i] : g.eye_plane[i];
-	}
-	if (a[2].u == 0 || !readable(a[2].u, n * (dbl ? 8 : 4)))
-		return;
-	for (int i = 0; i < n; i++) {
-		if (dbl)
-			write_double(a[2].u + 8 * i, v[i]);
-		else if (integer)
-			WriteMacInt32(a[2].u + 4 * i, (uint32)(int32)floor(v[i] + 0.5));
-		else
-			write_float(a[2].u + 4 * i, (float)v[i]);
-	}
-}
-
 static uint32 on_TexGen(Context *c, int f, const Arg *a)
 {
 	tex_gen(c, f, a);
-	return 0;
-}
-
-static uint32 on_GetTexGenv(Context *c, int f, const Arg *a)
-{
-	tex_gen_get(c, f, a);
 	return 0;
 }
 
@@ -118,9 +84,6 @@ const CallEntry texgen_calls[] = {
 	{F_glTexGenfv, on_TexGen},
 	{F_glTexGeni, on_TexGen},
 	{F_glTexGeniv, on_TexGen},
-	{F_glGetTexGendv, on_GetTexGenv},
-	{F_glGetTexGenfv, on_GetTexGenv},
-	{F_glGetTexGeniv, on_GetTexGenv},
 	{-1, NULL}
 };
 
