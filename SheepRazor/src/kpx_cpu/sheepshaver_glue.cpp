@@ -3030,13 +3030,15 @@ void init_emul_ppc(void)
 	// Get pointer to KernelData in host address space
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
 
+	// What a guest fault does (strict_mode.h): the prefs are read by now
+	StrictModeInit();
+
 	// The guest's time base starts at zero now
 	timebase_start_usec = GetTicks_usec();
 
 	// Initialize main CPU emulator
 	ppc_cpu = new sheepshaver_cpu();
 	sheepshaver_cpu::watch_illegal();
-	StrictModeInit();
 	ppc_cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)ROMBase + 0x30d000));
 	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
 	WriteMacInt32(XLM_RUN_MODE, MODE_68K);
