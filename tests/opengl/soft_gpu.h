@@ -76,6 +76,71 @@ static void sample(const Texture *t, float u, float v, bool linear, uint8 bits, 
 		out[i] = (a[i] * (1 - ax) + b[i] * ax) * (1 - ay) + (c[i] * (1 - ax) + d[i] * ax) * ay;
 }
 
+// A unit's texture sampled by hand (gpu_draw.h's HAND_ bits), as the
+// shader's hand_texel() and hand_level() do it, at level 0
+struct Hand {
+	uint8 bits;
+	int w, h;
+	const float *border;
+	bool clamp_s, clamp_t;
+};
+
+static void unpack(uint32 p, float *out)
+{
+	out[0] = ((p >> 16) & 255) / 255.0f;
+	out[1] = ((p >> 8) & 255) / 255.0f;
+	out[2] = (p & 255) / 255.0f;
+	out[3] = (p >> 24) / 255.0f;
+}
+
+static void hand_texel(const Texture *t, const Hand &h, int x, int y, float *out)
+{
+	const int w = h.w, ht = h.h;
+	if (!h.clamp_s)
+		x = ((x % w) + w) % w;
+	else if (!(h.bits & gpu::HAND_BORDER_S))
+		x = x < 0 ? 0 : x >= w ? w - 1 : x;
+	if (h.bits & gpu::HAND_1D)
+		y = 0;
+	else if (!h.clamp_t)
+		y = ((y % ht) + ht) % ht;
+	else if (!(h.bits & gpu::HAND_BORDER_T))
+		y = y < 0 ? 0 : y >= ht ? ht - 1 : y;
+	if (h.bits & gpu::HAND_TEXELS) {
+		// The texture is the image of all the levels with their borders; level 0 is first
+		const int ax = 1 + (x < -1 ? -1 : x > w ? w : x), ay = (h.bits & gpu::HAND_1D) ? 0 : 1 + (y < -1 ? -1 : y > ht ? ht : y);
+		unpack(t->levels[0][ay * t->w + ax], out);
+	} else if (x < 0 || x >= w || y < 0 || y >= ht)
+		memcpy(out, h.border, 4 * sizeof(float));
+	else
+		unpack(t->levels[0][y * t->w + x], out);
+}
+
+static void hand_sample(const Texture *t, const Hand &h, float u, float v, bool linear, float *out)
+{
+	if (h.clamp_s)
+		u = clamp01(u);
+	if (h.clamp_t)
+		v = clamp01(v);
+	const float x = u * h.w, y = v * h.h;
+	if (!linear) {
+		int i = (int)floorf(x), j = (int)floorf(y);
+		if (h.clamp_s && i > h.w - 1) i = h.w - 1;
+		if (h.clamp_t && j > h.h - 1) j = h.h - 1;
+		hand_texel(t, h, i, j, out);
+		return;
+	}
+	const int x0 = (int)floorf(x - 0.5f), y0 = (int)floorf(y - 0.5f);
+	const float ax = x - 0.5f - x0, ay = (h.bits & gpu::HAND_1D) ? 0 : y - 0.5f - y0;
+	float a[4], b[4], c[4], d[4];
+	hand_texel(t, h, x0, y0, a);
+	hand_texel(t, h, x0 + 1, y0, b);
+	hand_texel(t, h, x0, y0 + 1, c);
+	hand_texel(t, h, x0 + 1, y0 + 1, d);
+	for (int i = 0; i < 4; i++)
+		out[i] = (a[i] * (1 - ax) + b[i] * ax) * (1 - ay) + (c[i] * (1 - ax) + d[i] * ax) * ay;
+}
+
 static void factor(uint8 f, const float *src, const float *dst, float *out)
 {
 	float v[4] = {0, 0, 0, 0};
@@ -107,7 +172,58 @@ static uint8 stencil_result(uint8 op, uint8 old, uint8 ref)
 	return old;
 }
 
-static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Vertex &f)
+// Coverage, as the shader's disc_cover(), edges_cover() and coverage() have it
+static float disc_cover(float px, float py, float r)
+{
+	float sum = 0;
+	for (int k = 0; k < 32; k++) {
+		const float x = px - 0.5f + (k + 0.5f) / 32, h2 = r * r - x * x;
+		if (h2 > 0) {
+			const float h = sqrtf(h2), top = py + 0.5f < h ? py + 0.5f : h, bottom = py - 0.5f > -h ? py - 0.5f : -h;
+			if (top > bottom)
+				sum += top - bottom;
+		}
+	}
+	return sum / 32;
+}
+
+static float coverage(const gpu::Cover &c)
+{
+	if (c.m[0] < -1.5f)
+		return disc_cover(c.d[0], c.d[1], c.d[2]);
+	// The pixel's square, cut by each edge in turn
+	float p[8][2] = {{-0.5f, -0.5f}, {0.5f, -0.5f}, {0.5f, 0.5f}, {-0.5f, 0.5f}}, q[8][2];
+	int n = 4;
+	for (int e = 0; e < 4; e++) {
+		if (c.m[e] < 0)
+			continue;
+		const float nx = cosf(c.m[e]), ny = sinf(c.m[e]);
+		int k = 0;
+		for (int j = 0; j < n; j++) {
+			const float *a = p[j], *b = p[(j + 1) % n];
+			const float da = c.d[e] + nx * a[0] + ny * a[1], db = c.d[e] + nx * b[0] + ny * b[1];
+			if (da >= 0 && k < 8) {
+				q[k][0] = a[0]; q[k][1] = a[1];
+				k++;
+			}
+			if ((da >= 0) != (db >= 0) && k < 8) {
+				const float t = da / (da - db);
+				q[k][0] = a[0] + (b[0] - a[0]) * t; q[k][1] = a[1] + (b[1] - a[1]) * t;
+				k++;
+			}
+		}
+		if (k < 3)
+			return 0;
+		n = k;
+		memcpy(p, q, sizeof(p));
+	}
+	float twice = 0;
+	for (int j = 0; j < n; j++)
+		twice += p[j][0] * p[(j + 1) % n][1] - p[(j + 1) % n][0] * p[j][1];
+	return clamp01(0.5f * fabsf(twice));
+}
+
+static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Vertex &f, const gpu::Cover *cover = NULL)
 {
 	if (s.scissor && (x < s.sx || y < s.sy || x >= s.sx + s.sw || y >= s.sy + s.sh))
 		return;
@@ -115,7 +231,11 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 	if (s.texture) {
 		float tx[4];
 		const bool given = s.sample & gpu::SAMPLE_GIVEN;
-		sample((const Texture *)s.texture, f.u, f.v, s.filter, given ? s.sample : 0, tx);
+		if (s.hand) {
+			const Hand h = {s.hand, s.tex_w, s.tex_h, s.border_color, (s.sample & gpu::SAMPLE_CLAMP_S) != 0, (s.sample & gpu::SAMPLE_CLAMP_T) != 0};
+			hand_sample((const Texture *)s.texture, h, f.u, f.v, s.filter, tx);
+		} else
+			sample((const Texture *)s.texture, f.u, f.v, s.filter, given ? s.sample : 0, tx);
 		float rgb[3] = {tx[0], tx[1], tx[2]}, alpha = c[3];
 		if (s.tex_op & gpu::TEXOP_DECAL)
 			for (int i = 0; i < 3; i++)
@@ -132,11 +252,22 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 	}
 	if (s.env1 && s.texture1) {
 		float t1[4];
-		sample((const Texture *)s.texture1, f.u1, f.v1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1);
+		if (s.hand1) {
+			const Hand h = {s.hand1, s.tex_w1, s.tex_h1, s.border_color1, (s.sample1 & gpu::SAMPLE_CLAMP_S) != 0,
+				(s.sample1 & gpu::SAMPLE_CLAMP_T) != 0};
+			hand_sample((const Texture *)s.texture1, h, f.u1, f.v1, s.filter1, t1);
+		} else
+			sample((const Texture *)s.texture1, f.u1, f.v1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1);
 		if (s.env1 == 1) for (int i = 0; i < 4; i++) c[i] *= t1[i];
 		else if (s.env1 == 2) for (int i = 0; i < 4; i++) c[i] = t1[i];
 		else if (s.env1 == 3) { for (int i = 0; i < 3; i++) c[i] += t1[i]; c[3] *= t1[3]; }
 		else for (int i = 0; i < 3; i++) c[i] = c[i] * (1 - t1[3]) + t1[i] * t1[3];
+	}
+	if (cover) {
+		const float part = coverage(*cover);
+		if (part <= 0)
+			return;
+		c[3] = clamp01(c[3]) * part;
 	}
 	if (s.alpha_func && !compare(s.alpha_func, c[3], s.alpha_ref))
 		return;
@@ -160,12 +291,40 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 
 	const uint32 old = t->color[at];
 	float dst[4] = {((old >> 16) & 255) / 255.0f, ((old >> 8) & 255) / 255.0f, (old & 255) / 255.0f, (old >> 24) / 255.0f};
-	if (s.src_factor != gpu::BF_RAVE && !(s.src_factor == gpu::BF_ONE && s.dst_factor == gpu::BF_ZERO)) {
+	if (!s.logic_op && s.src_factor != gpu::BF_RAVE && !(s.src_factor == gpu::BF_ONE && s.dst_factor == gpu::BF_ZERO)) {
 		float fs[4], fd[4];
 		factor(s.src_factor, c, dst, fs);
 		factor(s.dst_factor, c, dst, fd);
 		for (int i = 0; i < 4; i++)
 			c[i] = clamp01(c[i] * fs[i] + dst[i] * fd[i]);
+	}
+	uint32 logic = 0;
+	if (s.logic_op) {
+		// Bit by bit, on the numbers the target keeps (b g r a from the low byte)
+		const uint32 sb = (uint32)(c[3] * 255 + 0.5f) << 24 | (uint32)(c[0] * 255 + 0.5f) << 16
+			| (uint32)(c[1] * 255 + 0.5f) << 8 | (uint32)(c[2] * 255 + 0.5f);
+		switch (s.logic_op) {
+		case gpu::LOGIC_CLEAR: logic = 0; break;
+		case gpu::LOGIC_AND: logic = sb & old; break;
+		case gpu::LOGIC_AND_REVERSE: logic = sb & ~old; break;
+		case gpu::LOGIC_COPY: logic = sb; break;
+		case gpu::LOGIC_AND_INVERTED: logic = ~sb & old; break;
+		case gpu::LOGIC_NOOP: logic = old; break;
+		case gpu::LOGIC_XOR: logic = sb ^ old; break;
+		case gpu::LOGIC_OR: logic = sb | old; break;
+		case gpu::LOGIC_NOR: logic = ~(sb | old); break;
+		case gpu::LOGIC_EQUIV: logic = ~(sb ^ old); break;
+		case gpu::LOGIC_INVERT: logic = ~old; break;
+		case gpu::LOGIC_OR_REVERSE: logic = sb | ~old; break;
+		case gpu::LOGIC_COPY_INVERTED: logic = ~sb; break;
+		case gpu::LOGIC_OR_INVERTED: logic = ~sb | old; break;
+		case gpu::LOGIC_NAND: logic = ~(sb & old); break;
+		default: logic = 0xffffffffu; break;
+		}
+		c[0] = ((logic >> 16) & 255) / 255.0f;
+		c[1] = ((logic >> 8) & 255) / 255.0f;
+		c[2] = (logic & 255) / 255.0f;
+		c[3] = (logic >> 24) / 255.0f;
 	}
 	for (int i = 0; i < 4; i++)
 		if (s.color_mask_off & (1 << i))
@@ -174,15 +333,19 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 		| (uint32)(c[1] * 255 + 0.5f) << 8 | (uint32)(c[2] * 255 + 0.5f);
 }
 
-static void triangle(Target *t, const gpu::State &s, const gpu::Vertex *v)
+// cov: the three vertices' Covers, for a triangle drawn by coverage
+static void triangle(Target *t, const gpu::State &s, const gpu::Vertex *v, const gpu::Cover *cov = NULL)
 {
 	double area = ((double)v[1].x - v[0].x) * ((double)v[2].y - v[0].y) - ((double)v[2].x - v[0].x) * ((double)v[1].y - v[0].y);
 	if (area == 0)
 		return;
 	const gpu::Vertex *p[3] = {&v[0], &v[1], &v[2]};
+	const gpu::Cover *pc[3] = {cov, cov ? cov + 1 : NULL, cov ? cov + 2 : NULL};
 	if (area < 0) {
 		p[1] = &v[2];
 		p[2] = &v[1];
+		pc[1] = cov ? cov + 2 : NULL;
+		pc[2] = cov ? cov + 1 : NULL;
 		area = -area;
 	}
 	float minx = p[0]->x, maxx = minx, miny = p[0]->y, maxy = miny;
@@ -232,7 +395,13 @@ static void triangle(Target *t, const gpu::State &s, const gpu::Vertex *v)
 			}
 #undef LIN
 #undef PERSP
-			fragment(t, s, x, y, f);
+			if (cov) {
+				gpu::Cover fc = *pc[0];			// m is the same at all three
+				for (int i = 0; i < 4; i++)
+					fc.d[i] = (float)(w[0] * pc[0]->d[i] + w[1] * pc[1]->d[i] + w[2] * pc[2]->d[i]);
+				fragment(t, s, x, y, f, &fc);
+			} else
+				fragment(t, s, x, y, f);
 		}
 }
 
@@ -281,6 +450,12 @@ void Draw(void *target, const State &s, const Vertex *v, int n)
 {
 	for (int i = 0; i + 2 < n; i += 3)
 		soft_gpu::triangle((soft_gpu::Target *)target, s, v + i);
+}
+
+void DrawCovered(void *target, const State &s, const Vertex *v, const Cover *c, int n)
+{
+	for (int i = 0; i + 2 < n; i += 3)
+		soft_gpu::triangle((soft_gpu::Target *)target, s, v + i, c + i);
 }
 
 void Clear(void *target, bool color, bool depth, const float *argb, bool stencil, uint8 stencil_value)

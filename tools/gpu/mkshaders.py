@@ -102,7 +102,8 @@ def main():
             spv = os.path.join(tmp, short + ".spv")
             msl = os.path.join(tmp, short + ".metal")
             run("glslangValidator", "-D", "-V", "-S", short, "-e", "main", "-o", spv, src)
-            run("spirv-cross", spv, "--msl", "--output", msl)
+            # Textures and samplers numbered by their registers, not in the order the shader first reads them
+            run("spirv-cross", spv, "--msl", "--msl-decoration-binding", "--output", msl)
             parts.append(c_bytes("%s_spirv" % stage, open(spv, "rb").read()))
             parts.append(c_string("%s_msl" % stage, open(msl).read()))
             if args.dxc:

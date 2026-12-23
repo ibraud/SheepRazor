@@ -39,6 +39,29 @@ struct Vertex {
 	float u1 = 0, v1 = 0, g1 = 0;
 };
 
+// What goes with each vertex of a triangle drawn by coverage (DrawCovered):
+// OpenGL's antialiased points, lines and polygons. Each fragment's alpha is
+// multiplied by the part of its pixel that the shape covers, which the
+// shader works out from these. As large as a Vertex: the two go to the GPU
+// side by side.
+//
+// A shape with straight edges (m[0] >= -1), up to four of them: d holds the
+// fragment's distance inside each edge, in pixels, negative outside. It is
+// interpolated across the triangle. m is the same at all three vertices: for
+// each edge the direction of its normal, pointing inside, as an angle from
+// 0 to 2 pi in the target's pixels (x right, y down), or -1 for no edge.
+// The fragment's part is the area of its pixel's square inside all the
+// edges. A fragment of a pixel the shape has no part of is dropped.
+//
+// A disc (m[0] == COVER_DISC): d[0] and d[1] are the fragment's place from
+// the centre, in pixels, and d[2] is the radius.
+struct Cover {
+	float d[4] = {0, 0, 0, 0};
+	float m[4] = {-1, -1, -1, -1};
+	float unused[12] = {};
+};
+const float COVER_NO_EDGE = -1, COVER_DISC = -2;
+
 // Comparisons, in RAVE's numbering: State's z_func, alpha_func and stencil_func
 enum {
 	CMP_NONE, CMP_LT, CMP_EQ, CMP_LE, CMP_GT, CMP_NE, CMP_GE, CMP_ALWAYS, CMP_NEVER
@@ -67,8 +90,24 @@ enum {
 enum { BO_ADD, BO_SUBTRACT, BO_REVERSE_SUBTRACT, BO_MIN, BO_MAX };
 
 // What the fragment's colour is when it reaches blending: as drawn, one
-// minus that, or one. With blend factors these make OpenGL's logic ops.
+// minus that, or one. With blend factors these make those of OpenGL's
+// logic ops that need no bit of the fragment's colour or none of the
+// target's.
 enum { SRC_DRAWN, SRC_INVERTED, SRC_ONE };
+
+// State::logic_op: OpenGL's logic ops, in its order (GL_CLEAR to GL_SET).
+// The fragment's colour and the target's are put together bit by bit, as
+// the 8-bit numbers the target keeps, and nothing is blended.
+enum {
+	LOGIC_NONE, LOGIC_CLEAR, LOGIC_AND, LOGIC_AND_REVERSE, LOGIC_COPY, LOGIC_AND_INVERTED, LOGIC_NOOP, LOGIC_XOR,
+	LOGIC_OR, LOGIC_NOR, LOGIC_EQUIV, LOGIC_INVERT, LOGIC_OR_REVERSE, LOGIC_COPY_INVERTED, LOGIC_OR_INVERTED,
+	LOGIC_NAND, LOGIC_SET
+};
+// Whether a logic op's result depends on what the target holds
+inline bool logic_reads_target(unsigned op)
+{
+	return op != LOGIC_NONE && op != LOGIC_CLEAR && op != LOGIC_COPY && op != LOGIC_COPY_INVERTED && op != LOGIC_SET;
+}
 
 // State::env1's values: how unit 1's texture t changes the colour c that
 // unit 0 left (e is State::env_color1)
@@ -89,6 +128,37 @@ enum {
 	SAMPLE_MIP_NEAREST = 0x02, SAMPLE_MIP_LINEAR = 0x04,
 	SAMPLE_CLAMP_S = 0x08, SAMPLE_CLAMP_T = 0x10
 };
+
+// State::hand and hand1: the unit's texture is sampled by hand, texel by
+// texel in the shader, as OpenGL has it where the GPU's samplers do not:
+// GL_CLAMP that reaches the border under a linear filter, and textures
+// with border texels. 'filter', 'sample' and 'max_level' say how, as ever.
+enum {
+	HAND_BORDER_S = 1, HAND_BORDER_T = 2,	// Past the edge on that axis is the border, not the edge's texel again
+	// The border is texels, not one colour. The texture is then not a
+	// pyramid but one image: each level with its border round it, the
+	// levels side by side from the left (see hand_atlas_x)
+	HAND_TEXELS = 4,
+	HAND_1D = 8							// One row: t does not count, and the border is at the two ends only
+};
+
+// The image of a HAND_TEXELS texture whose level 0 is w by h inside its
+// border: where a level starts in it, and its size
+inline int hand_atlas_x(int w, int level)
+{
+	int x = 0;
+	for (int k = 0; k < level; k++)
+		x += ((w >> k) > 1 ? (w >> k) : 1) + 2;
+	return x;
+}
+inline void hand_atlas_size(int w, int h, bool one_d, int &aw, int &ah)
+{
+	int levels = 1;
+	while (((w > h ? w : h) >> levels) > 0)
+		levels++;
+	aw = hand_atlas_x(w, levels);
+	ah = one_d ? 1 : h + 2;
+}
 
 // Stencil operations, for OpenGL: what the stencil value becomes
 enum {
@@ -140,6 +210,14 @@ struct State {
 	// The texture environment colours of unit 0 and unit 1, r g b a: read
 	// only where tex_op or env1 blends
 	float env_color[4] = {0, 0, 0, 0}, env_color1[4] = {0, 0, 0, 0};
+	uint8_t logic_op = LOGIC_NONE;		// A LOGIC_ value; the blend factors are then one and zero
+	bool cover = false;					// Drawn by coverage: DrawCovered() sets it, nothing else need
+	// Sampling by hand, for unit 0 and unit 1: HAND_ bits, the size of level
+	// 0 (inside its border) and, without HAND_TEXELS, the border's colour as
+	// a texel of the texture would be (r g b a)
+	uint8_t hand = 0, hand1 = 0;
+	uint16_t tex_w = 0, tex_h = 0, tex_w1 = 0, tex_h1 = 0;
+	float border_color[4] = {0, 0, 0, 0}, border_color1[4] = {0, 0, 0, 0};
 };
 
 }

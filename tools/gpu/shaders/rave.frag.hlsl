@@ -6,6 +6,8 @@ Texture2D tex : register(t0, space2);
 SamplerState smp : register(s0, space2);
 Texture2D tex1 : register(t1, space2);		// Texture unit 1, when b.y says so
 SamplerState smp1 : register(s1, space2);
+Texture2D dst : register(t2, space2);		// A copy of the target, where l.z asks for a logic op that reads it
+SamplerState dsts : register(s2, space2);
 
 cbuffer FU : register(b0, space3)
 {
@@ -14,7 +16,15 @@ cbuffer FU : register(b0, space3)
 					// z, w: the colour goes out times z plus w (1, 0 as drawn; -1, 1 inverted; 0, 1 one)
 	float4 e0;		// OpenGL's texture environment colour of unit 0
 	float4 e1;		// The same of unit 1
-	float4 l;		// x, y: added to the mipmap level of unit 0 and of unit 1
+	float4 l;		// x, y: added to the mipmap level of unit 0 and of unit 1;
+					// z: OpenGL's logic op, 0 for none, else 1 for GL_CLEAR to 16 for GL_SET;
+					// w: 1 where the triangles are drawn by coverage (cov_d, cov_m)
+	float4 t;		// x, y: 1/width and 1/height of the target; z: its height
+	// Sampling by hand (see sample_by_hand), for unit 0 and unit 1. h: x, y: the size of level 0;
+	// z: gpu_draw.h's HAND_ bits, 0 to leave the sampling to the sampler; w: the highest level.
+	// bc: the border colour or, with HAND_TEXELS, 1/width and 1/height of the texture.
+	float4 h0, bc0;
+	float4 h1, bc1;
 };
 
 struct FIn
@@ -28,6 +38,9 @@ struct FIn
 	float rq : TEXCOORD6;		// 0, or 1/q: see the vertex shader
 	noperspective float2 uv1 : TEXCOORD7;
 	noperspective float g1 : TEXCOORD8;
+	noperspective float4 cov_d : TEXCOORD9;
+	nointerpolation float4 cov_m : TEXCOORD10;
+	float4 pos : SV_Position;
 };
 
 struct FOut
@@ -35,6 +48,232 @@ struct FOut
 	float4 color : SV_Target0;
 	float depth : SV_Depth;
 };
+
+// --- Texture sampling by hand ---
+//
+// OpenGL 1.2.1's 3.8.5 to 3.8.7, texel by texel, where the GPU's samplers
+// do not do what it says: GL_CLAMP under a linear filter, which mixes in
+// the border at the texture's edges, and textures given with border
+// texels. The level of detail, the choice between the magnifying and the
+// minifying filter, and the mixing of texels and levels are all done here;
+// the sampler only has to give single texels back (it is a nearest one).
+
+static const int HAND_BORDER_S = 1, HAND_BORDER_T = 2, HAND_TEXELS = 4, HAND_1D = 8, HAND_MAG_LINEAR = 16,
+	HAND_MIN_LINEAR = 32, HAND_MIP_NEAREST = 64, HAND_MIP_LINEAR = 128, HAND_REPEAT_S = 256, HAND_REPEAT_T = 512;
+
+// Texel p of 'level'. Outside the level on an axis that repeats, it is the
+// texel a whole number of widths away; on one clamped to the edge, the
+// edge's; on one clamped with a border, the border's. With HAND_TEXELS the
+// texture holds every level with its border texels round it, the levels
+// side by side in its one image, and the border is read from it; without,
+// the border is the colour bc.
+float4 hand_texel(Texture2D tx, SamplerState sm, int2 p, int level, float4 info, float4 bc)
+{
+	const int flags = int(info.z);
+	const int2 size0 = int2(info.xy);
+	const int2 n = max(size0 >> level, int2(1, 1));
+	if (flags & HAND_REPEAT_S)
+		p.x = ((p.x % n.x) + n.x) % n.x;
+	else if (!(flags & HAND_BORDER_S))
+		p.x = clamp(p.x, 0, n.x - 1);
+	if (flags & HAND_1D)
+		p.y = 0;
+	else if (flags & HAND_REPEAT_T)
+		p.y = ((p.y % n.y) + n.y) % n.y;
+	else if (!(flags & HAND_BORDER_T))
+		p.y = clamp(p.y, 0, n.y - 1);
+	if (flags & HAND_TEXELS) {
+		// Where the level starts: after the levels before it, each two wider than itself
+		int x0 = 0;
+		for (int k = 0; k < 16; k++) {
+			if (k >= level)
+				break;
+			x0 += max(size0.x >> k, 1) + 2;
+		}
+		const float2 at = float2(float(x0 + 1 + clamp(p.x, -1, n.x)), (flags & HAND_1D) ? 0.0 : float(1 + clamp(p.y, -1, n.y)));
+		return tx.SampleLevel(sm, (at + 0.5) * bc.xy, 0.0);
+	}
+	if (p.x < 0 || p.x >= n.x || p.y < 0 || p.y >= n.y)
+		return bc;
+	return tx.SampleLevel(sm, (float2(p) + 0.5) / float2(n), float(level));
+}
+
+// One level's sample at st: the nearest texel, or the four round st mixed (two of a 1D texture)
+float4 hand_level(Texture2D tx, SamplerState sm, float2 st, int level, bool mixed, float4 info, float4 bc)
+{
+	const int flags = int(info.z);
+	const int2 n = max(int2(info.xy) >> level, int2(1, 1));
+	// A clamped coordinate is held to 0..1 first (3.8.4)
+	if (!(flags & HAND_REPEAT_S))
+		st.x = saturate(st.x);
+	if (!(flags & HAND_REPEAT_T))
+		st.y = saturate(st.y);
+	const float2 at = st * float2(n);
+	if (!mixed) {
+		// The texel st is in; at 1 on a clamped axis, the last one
+		int2 p = int2(floor(at));
+		if (!(flags & HAND_REPEAT_S))
+			p.x = min(p.x, n.x - 1);
+		if (!(flags & HAND_REPEAT_T))
+			p.y = min(p.y, n.y - 1);
+		return hand_texel(tx, sm, p, level, info, bc);
+	}
+	const float2 low = floor(at - 0.5), part = at - 0.5 - low;
+	const int2 p = int2(low);
+	const float4 t00 = hand_texel(tx, sm, p, level, info, bc);
+	const float4 t10 = hand_texel(tx, sm, p + int2(1, 0), level, info, bc);
+	if (flags & HAND_1D)
+		return lerp(t00, t10, part.x);
+	const float4 t01 = hand_texel(tx, sm, p + int2(0, 1), level, info, bc);
+	const float4 t11 = hand_texel(tx, sm, p + int2(1, 1), level, info, bc);
+	return lerp(lerp(t00, t10, part.x), lerp(t01, t11, part.x), part.y);
+}
+
+// The texture's colour at st. along_x and along_y are how st changes from
+// one pixel to the next, across and down, for the level of detail.
+float4 sample_by_hand(Texture2D tx, SamplerState sm, float2 st, float2 along_x, float2 along_y, float bias, float4 info, float4 bc)
+{
+	const int flags = int(info.z);
+	const int top = int(info.w);
+	float2 dx = along_x * info.xy, dy = along_y * info.xy;
+	if (flags & HAND_1D) {
+		dx.y = 0.0;
+		dy.y = 0.0;
+	}
+	const float lambda = log2(max(max(length(dx), length(dy)), 1e-20)) + bias;
+	const bool mag_linear = (flags & HAND_MAG_LINEAR) != 0, min_linear = (flags & HAND_MIN_LINEAR) != 0;
+	const bool mip_nearest = (flags & HAND_MIP_NEAREST) != 0, mip_linear = (flags & HAND_MIP_LINEAR) != 0;
+	// Where magnifying ends (3.8.7)
+	const float c = mag_linear && !min_linear && (mip_nearest || mip_linear) ? 0.5 : 0.0;
+	if (lambda <= c)
+		return hand_level(tx, sm, st, 0, mag_linear, info, bc);
+	if (mip_nearest) {
+		const int d = lambda <= 0.5 ? 0 : min(int(ceil(lambda + 0.5)) - 1, top);
+		return hand_level(tx, sm, st, d, min_linear, info, bc);
+	}
+	if (mip_linear) {
+		const int d1 = min(int(floor(lambda)), top), d2 = min(d1 + 1, top);
+		const float4 one = hand_level(tx, sm, st, d1, min_linear, info, bc);
+		if (d2 == d1)
+			return one;
+		return lerp(one, hand_level(tx, sm, st, d2, min_linear, info, bc), frac(lambda));
+	}
+	return hand_level(tx, sm, st, 0, min_linear, info, bc);
+}
+
+// OpenGL's logic ops (OpenGL 1.2.1, 4.1.9): the fragment's colour c and the
+// target's, both as the 8-bit numbers the target keeps, bit by bit. 'at' is
+// the fragment's place in the target, in pixels.
+float4 logic_op(float4 c, float2 at, int op)
+{
+	const uint4 s = uint4(saturate(c) * 255.0 + 0.5);
+	const uint4 d = uint4(dst.SampleLevel(dsts, at * t.xy, 0.0) * 255.0 + 0.5);
+	uint4 r = s;
+	if (op == 1) r = uint4(0, 0, 0, 0);
+	else if (op == 2) r = s & d;
+	else if (op == 3) r = s & ~d;
+	else if (op == 5) r = ~s & d;
+	else if (op == 6) r = d;
+	else if (op == 7) r = s ^ d;
+	else if (op == 8) r = s | d;
+	else if (op == 9) r = ~(s | d);
+	else if (op == 10) r = ~(s ^ d);
+	else if (op == 11) r = ~d;
+	else if (op == 12) r = s | ~d;
+	else if (op == 13) r = ~s;
+	else if (op == 14) r = ~s | d;
+	else if (op == 15) r = ~(s & d);
+	else if (op == 16) r = uint4(255, 255, 255, 255);
+	return float4(r & 255) / 255.0;
+}
+
+// Antialiasing by coverage (OpenGL 1.2.1, 3.2 and 3.11): the part of the
+// fragment's pixel, a square of side one, that the shape covers. See
+// gpu_draw.h's Cover for what d and m hold.
+
+// The part of the pixel centred at p inside a disc of radius r at the
+// origin: the lengths the disc covers of 32 slices of the pixel
+float disc_cover(float2 p, float r)
+{
+	float sum = 0.0;
+	for (int k = 0; k < 32; k++) {
+		const float x = p.x - 0.5 + (float(k) + 0.5) / 32.0;
+		const float h2 = r * r - x * x;
+		if (h2 > 0.0) {
+			const float h = sqrt(h2);
+			sum += max(min(p.y + 0.5, h) - max(p.y - 0.5, -h), 0.0);
+		}
+	}
+	return sum / 32.0;
+}
+
+// The part of the pixel inside all of up to four straight edges: the
+// pixel's square is cut by each edge in turn, and what is left is measured.
+// d is the centre's distance inside each edge and m the direction of each
+// one's normal, or less than 0 for no edge.
+float edges_cover(float4 d, float4 m)
+{
+	const float4 in_edge = float4(m.x < 0.0 ? 1.0 : d.x, m.y < 0.0 ? 1.0 : d.y, m.z < 0.0 ? 1.0 : d.z, m.w < 0.0 ? 1.0 : d.w);
+	const float least = min(min(in_edge.x, in_edge.y), min(in_edge.z, in_edge.w));
+	// No corner of the pixel is further from its centre than 0.7072
+	if (least >= 0.7072)
+		return 1.0;
+	if (least <= -0.7072)
+		return 0.0;
+	float2 p[8], q[8];
+	p[0] = float2(-0.5, -0.5);
+	p[1] = float2(0.5, -0.5);
+	p[2] = float2(0.5, 0.5);
+	p[3] = float2(-0.5, 0.5);
+	p[4] = p[5] = p[6] = p[7] = float2(0.0, 0.0);
+	int n = 4;
+	for (int e = 0; e < 4; e++) {
+		if (m[e] < 0.0)
+			continue;
+		const float2 normal = float2(cos(m[e]), sin(m[e]));
+		int k = 0;
+		for (int j = 0; j < 8; j++) {
+			if (j >= n)
+				break;
+			const float2 a = p[j];
+			float2 b = p[0];
+			if (j + 1 < n)
+				b = p[min(j + 1, 7)];
+			const float da = d[e] + dot(normal, a), db = d[e] + dot(normal, b);
+			if (da >= 0.0 && k < 8) {
+				q[k] = a;
+				k++;
+			}
+			if ((da >= 0.0) != (db >= 0.0) && k < 8) {
+				q[k] = a + (b - a) * (da / (da - db));
+				k++;
+			}
+		}
+		if (k < 3)
+			return 0.0;
+		n = k;
+		for (int c = 0; c < 8; c++)
+			p[c] = q[c];
+	}
+	float twice = 0.0;
+	for (int j = 0; j < 8; j++) {
+		if (j >= n)
+			break;
+		const float2 a = p[j];
+		float2 b = p[0];
+		if (j + 1 < n)
+			b = p[min(j + 1, 7)];
+		twice += a.x * b.y - b.x * a.y;
+	}
+	return saturate(0.5 * abs(twice));
+}
+
+float coverage(float4 d, float4 m)
+{
+	if (m.x < -1.5)
+		return disc_cover(d.xy, d.z);
+	return edges_cover(d, m);
+}
 
 FOut main(FIn i)
 {
@@ -47,7 +286,11 @@ FOut main(FIn i)
 		ks *= k;
 	}
 	if (a.x > 0.5) {
-		float4 t = tex.SampleBias(smp, i.uv, l.x);
+		float4 t;
+		if (h0.z > 0.5)
+			t = sample_by_hand(tex, smp, i.uv, ddx(i.uv), ddy(i.uv), l.x, h0, bc0);
+		else
+			t = tex.SampleBias(smp, i.uv, l.x);
 		int op = int(a.y);
 		float3 rgb = t.rgb;
 		float alpha = c.a;
@@ -72,7 +315,11 @@ FOut main(FIn i)
 	const int env1 = int(b.y);
 	if (env1 != 0) {
 		const float2 uv1 = abs(i.g1) > 1e-30 ? i.uv1 / i.g1 : float2(0.0, 0.0);
-		const float4 t1 = tex1.SampleBias(smp1, uv1, l.y);
+		float4 t1;
+		if (h1.z > 0.5)
+			t1 = sample_by_hand(tex1, smp1, uv1, ddx(uv1), ddy(uv1), l.y, h1, bc1);
+		else
+			t1 = tex1.SampleBias(smp1, uv1, l.y);
 		c = saturate(c);		// Each unit's result is clamped before the next takes it
 		if (env1 == 1)
 			c = c * t1;
@@ -94,6 +341,14 @@ FOut main(FIn i)
 			c = c + t1 * (e1 - c);
 	}
 
+	// Coverage is applied last of what makes the fragment, before the tests
+	if (l.w > 0.5) {
+		const float part = coverage(i.cov_d, i.cov_m);
+		if (part <= 0.0)
+			discard;			// A pixel the shape is not in has no fragment
+		c.a = saturate(c.a) * part;
+	}
+
 	int f = int(a.z);
 	float r = a.w;
 	bool pass = true;
@@ -108,6 +363,8 @@ FOut main(FIn i)
 
 	FOut o;
 	o.color = saturate(c) * b.z + b.w;
+	if (l.z > 0.5)
+		o.color = logic_op(c, i.pos.xy, int(l.z));
 	o.depth = b.x > 0.5 ? 1.0 / (1.0 + max(i.inv_w, 0.0)) : i.z;
 	return o;
 }

@@ -27,6 +27,8 @@ struct VIn
 	float rq : TEXCOORD5;		// 0, or 1/q
 	float2 uv1 : TEXCOORD6;		// Texture unit 1: s/w, t/w (see gpu.h)
 	float g1 : TEXCOORD7;		// Texture unit 1: q/w, which uv1 is divided by
+	float4 cov_d : TEXCOORD8;	// Drawn by coverage: gpu_draw.h's Cover::d and m. Otherwise
+	float4 cov_m : TEXCOORD9;	// whatever is at the vertex's start, and the fragment shader reads neither.
 };
 
 struct VOut
@@ -40,6 +42,8 @@ struct VOut
 	float rq : TEXCOORD6;
 	noperspective float2 uv1 : TEXCOORD7;
 	noperspective float g1 : TEXCOORD8;
+	noperspective float4 cov_d : TEXCOORD9;
+	nointerpolation float4 cov_m : TEXCOORD10;
 	float4 position : SV_Position;
 };
 
@@ -60,5 +64,7 @@ VOut main(VIn i)
 	o.rq = i.rq;
 	o.uv1 = i.uv1;
 	o.g1 = i.g1;
+	o.cov_d = i.cov_d;
+	o.cov_m = i.cov_m;
 	return o;
 }

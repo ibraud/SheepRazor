@@ -56,6 +56,10 @@ int TextureUnits();
 
 // Triangles: n is a multiple of three
 void Draw(void *target, const State &state, const Vertex *v, int n);
+// Triangles of an antialiased shape: each fragment's alpha is multiplied by
+// the part of its pixel the shape covers, after texturing and before the
+// alpha test. c[i] goes with v[i] (see Cover).
+void DrawCovered(void *target, const State &state, const Vertex *v, const Cover *c, int n);
 // The whole target; colour is a r g b, depth goes to 1, stencil to
 // 'stencil_value' (only if the target has one)
 void Clear(void *target, bool color, bool depth, const float *argb, bool stencil = false, uint8_t stencil_value = 0);
