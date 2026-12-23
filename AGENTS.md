@@ -4,11 +4,14 @@ Guidance for AI agents (and people) building, configuring and debugging
 SheepRazor. `CLAUDE.md` is a symbolic link to this file.
 
 SheepRazor is a fork of SheepShaver, the PowerPC Mac emulator. It runs
-Mac OS 9.0.4 and adds:
+Mac OS 9.0.4, and Mac OS 9.1 to 9.2.2 on a pseudo-kernel of its own, and
+adds:
 
 - seamless mode: guest windows as host windows;
 - a RAVE engine and an OpenGL library for the guest, both drawn on the host GPU;
-- an AArch64 JIT, for Apple silicon and Linux on AArch64;
+- an AArch64 JIT, for Apple silicon and Linux on AArch64 (x86 hosts keep
+  upstream's dyngen JIT, which now runs on 64-bit Windows too);
+- sound hardware for Mac OS 9.1 to 9.2.2;
 - a scripted test channel.
 
 Read these alongside this file:
@@ -21,39 +24,74 @@ Read these alongside this file:
 
 | Host | State |
 |---|---|
-| macOS on Apple silicon | Main platform. Every feature is built and tested here. |
-| macOS on Intel | Upstream supports it. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon, on the interpreter and the dyngen JIT (2026-12-22); not run on Intel hardware or with a guest. |
+| macOS on Apple silicon | Main platform. Every feature is built and tested here. Mac OS 9.0.4 and 9.2.2 boot with and without the JIT, in window and seamless mode. |
+| macOS on Intel | Upstream supports it. The released macOS app is universal. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon, on the interpreter and the dyngen JIT (2026-12-22); not run on Intel hardware or with a guest. |
 | Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
 | Linux on x86-64 | Built and booted on Arch Linux (GCC 16) and on WSL2 Ubuntu 24.04 (GCC 13), with no display: 9.0.4 and 9.2.2 reach the desktop with and without the dyngen JIT, which runs on a stock kernel with `./configure`'s defaults (2026-12-22; Build, Linux). On the first, 9.2.2 fails as the Finder starts in about 1 start in 30, with or without the JIT (PLAN.md, Open faults). The instruction tests pass on the interpreter; the JIT legs differ on the `lfs` rows (PLAN.md, Open faults). Not tried on a display. |
-| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
-| Windows (MinGW, x86-64) | Cross-built from macOS, with the dyngen JIT (W^X code cache). The instruction tests pass on its interpreter and its JIT (2026-12-12). On Windows 11, 9.0.4 reached the Finder 3 of 3 times, with and without the JIT. Mac OS 9.2.2 (NewWorld) boots there in window and seamless mode, with and without the JIT, and plays sound (2026-12-21, over SSH with the software renderer). |
+| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). Mac OS 9.2.2 boots there with and without the JIT, in window and seamless mode (2026-12-21, over SSH). |
+| Windows (MinGW, x86-64) | Cross-built from macOS, with the dyngen JIT (W^X code cache). The instruction tests pass on its interpreter and its JIT (2026-12-12). On Windows 11, 9.0.4 and 9.2.2 boot in window and seamless mode, with and without the JIT, and 9.2.2 plays sound (2026-12-21, over SSH with the software renderer: 25 starts of 9.2.2 with the JIT, none failed). The Quake III demo's timedemo runs at about 170 frames a second with the JIT and 71 without. Not tried on a physical display or with real audio output. |
 | Haiku | Not ported. |
 
-Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
-Mac OS 9.1 to 9.2.2 need NewWorld machine support, which is still open (see
-PLAN.md, "NewWorld ROMs and Mac OS 9.2.2").
+Guest OS: Mac OS 9.0.4, which has had most of the testing, and Mac OS 9.1
+to 9.2.2. The later systems need the later NewWorld ROM file that belongs
+to them; the emulator sees which kind it was given and, for the later
+kind, stands in for the ROM's NanoKernel with its pseudo-kernel and
+provides the sound hardware those systems drive (PLAN.md, "NewWorld ROMs
+and Mac OS 9.2.2"). 9.2.2 reaches the Finder with and without the JIT on
+every host in the table that has run a guest. Seamless mode reads the
+guest's own window structures, which were worked out on 9.0.4. On 9.2.2
+it starts and follows the Finder's windows in hidden test runs; it has
+not been used by hand there. "Guest setup" below says what else has and
+has not been tried on 9.1 to 9.2.2.
 
 ## What the user must provide
 
 Ask the user for these. Do not download them, and never add them to the
 repository or to a bug report.
 
-- **A ROM file.** The VMs here use a NewWorld "Mac OS ROM" file of
-  1,945,746 bytes. Its text header begins `<CHRP-BOOT>`, names the
-  machines `iMac,1 PowerMac1,1 PowerBook1,1`, and is described as "MacROM
-  for NewWorld".
-  - Upstream documents taking such a file from the System Folder of a
-    Mac OS 8.5 or 8.6 CD.
-  - ROM files from later systems have not been tried here.
+- **A ROM file** of the kind the system needs. Both kinds are NewWorld
+  "Mac OS ROM" files: a text header that begins `<CHRP-BOOT>` and is
+  described as "MacROM for NewWorld", then the ROM.
+  - **For Mac OS 9.0.4 (and 8.6):** the 9.0.4 VMs here use a file of
+    1,945,746 bytes, whose header names the machines `iMac,1 PowerMac1,1
+    PowerBook1,1`. Upstream documents taking such a file from the System
+    Folder of a Mac OS 8.5 or 8.6 CD.
+  - **For Mac OS 9.1 to 9.2.2:** the "Mac OS ROM" file of that system,
+    whose header says `MacRISC`. Tried here, by the NanoKernel version
+    the emulator reports at start (`NewWorld: NanoKernel vNN.NN ROM`):
+
+    | From | Size in bytes | NanoKernel | Tried |
+    |---|---|---|---|
+    | The Mac OS 9.1 CD's System Folder | 2,448,456 (from PLAN.md; the image was not at hand to measure again) | v02.21 | The CD boots to the Finder |
+    | The Mac OS 9.2.1 CD's System Folder | 2,552,522 | v02.24 | The CD boots to the Finder |
+    | The Mac OS 9.2.2 CD's System Folder | 2,762,586 | v02.27 | The CD boots; 9.2.2 installs from it and runs (2026-12-22) |
+    | The System Folder that CD's installers make | 2,578,126 | v02.27 | Boots the installed 9.2.2 (one boot) |
+    | An eMac's 9.2.2 | 2,782,462 | v02.28 | The 9.2.2 test disks here boot with it, on every host |
+
+    Other ROM files of this kind have not been tried. The 25-second
+    search for a network disk at start is cut to 1 second only for
+    v02.28 (PLAN.md, "NewWorld ROMs and Mac OS 9.2.2").
+  - The two kinds do not mix (one boot each, 2026-12-22): 9.2.2 with
+    the 1,945,746-byte file says "This startup disk will not work on
+    this Macintosh model", and 9.0.4 with the 9.2.2 CD's file stops with
+    "unimplemented trap" at "Welcome to Mac OS".
+  - hfsutils takes the file out of a CD image: `hmount CD.iso`, then
+    `hcopy -r ":System Folder:Mac OS ROM" ROM` and `humount`. `-r`
+    copies the data fork alone, which is the file `rom` wants. Work on a
+    copy of the image.
   - Upstream also takes a 4 MB Old World ROM image from a PCI Power Mac;
-    that has not been tried on this fork either.
+    that has not been tried on this fork.
 
   The user should own the machine or CD the ROM comes from.
-- **Mac OS 9.0.4:** an install CD image, or a disk image with 9.0.4
-  already installed.
+- **Mac OS 9.0.4, or 9.1 to 9.2.2:** an install CD image, or a disk image
+  with the system already installed. An eMac restore CD installs only on
+  an eMac; use a retail CD.
 - **A disk image for the guest.** Mac OS Standard (HFS) is the
   convenient format: hfsutils, which copies our guest plug-ins in, cannot
-  write Mac OS Extended (HFS+). The test disks are 1 GB HFS images.
+  write Mac OS Extended (HFS+). The 9.0.4 test disks are 1 GB HFS images.
+  The 9.2.2 test disks are 4 GB images with a partition map and a Mac OS
+  Extended volume, installed on another emulator's full machine; they
+  boot, and "Guest setup" has the way to get files onto such a disk.
 - **The software to run,** from its own media, for example a game that
   uses RAVE or OpenGL.
 
@@ -190,7 +228,11 @@ of `i686-w64-mingw32`. It has the dyngen JIT (see Diagnosis, JIT). Beside it go 
 64-bit `SDL3.dll` and the toolchain's `libgcc_s_seh-1.dll` and
 `libwinpthread-1.dll`. `tools/windows/build-win64.sh SDL3_PKG BUILD_DIR`
 does all of it in a copy of the tree and puts the three DLLs beside the
-executable.
+executable. It also runs in an MSYS2 MINGW64 shell, and with
+`HOST=i686-w64-mingw32` in the environment it makes the 32-bit build
+with its DLLs. The release zips are made with it. They need nothing
+installed on Windows 11: besides those DLLs the executable imports only
+libraries that come with Windows.
 
 Its guest memory is one block below 2 GB (`MEM_BULK`), with the kernel
 pages and the NewWorld areas mapped past its end at the block's start plus
@@ -242,8 +284,12 @@ open -a /path/to/SheepRazor.app --args /path/to/NAME.sheepvm
 /path/to/SheepRazor.app/Contents/MacOS/SheepRazor /path/to/NAME.sheepvm   # stderr in the terminal
 ```
 
-Without a VM folder, the prefs are read from `~/.sheepshaver_prefs`. A
-starting point, close to the VMs used here:
+Without a VM folder, the prefs are read from `~/.sheepshaver_prefs`. On
+Linux the binary takes the folder the same way (`./SheepRazor
+/path/to/NAME.sheepvm`). On Windows there is no VM folder:
+`SheepRazor.exe` reads `SheepShaver_prefs` in the folder it is started
+from, or the file given with `--config PATH`. A starting point, close to
+the VMs used here:
 
 ```
 rom /path/to/NAME.sheepvm/ROM
@@ -281,7 +327,7 @@ frame rate drops.
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). |
 | Gamma ramps | on; `gamma false` turns them off | SDL 3 hosts. The screen is shown through what the guest's gamma ramp changes from the one Mac OS sets when it starts: fades, and ramps that games or Monitors set. With `gamma false`, only OpenGL's pictures go through the ramp, and `glgamma false` turns that off too. |
-| JIT | `jit true` | AArch64 hosts (Apple silicon, Linux on AArch64): the AArch64 JIT. x86 hosts (Windows, Linux on x86-64): the dyngen JIT. Off by default. |
+| JIT | `jit true` | Off by default. The AArch64 JIT on Apple silicon and Linux on AArch64; the dyngen JIT on x86 hosts (Windows, 32-bit and 64-bit; macOS on Intel; Linux on x86-64). |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
 | Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
 | Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl_commands.cpp`. |
@@ -300,15 +346,55 @@ frame rate drops.
    4. Remove `bootdriver` afterwards.
 
    Instead of step 3's initialization, the file can be formatted on the
-   host: `hformat -l "Macintosh HD" disk.hfv`. Mac OS 8.6 was installed
-   onto such a volume; installing 9.0.4 onto one has not been tried.
+   host: `hformat -l "Macintosh HD" disk.hfv`. Mac OS 8.6 and 9.2.2 were
+   installed onto such a volume; installing 9.0.4 onto one has not been
+   tried.
+
+   **Mac OS 9.2.2** installs the same way from a retail CD image, with
+   the ROM file from that CD (see "What the user must provide"). Run on
+   2026-12-22 on macOS on Apple silicon, in window mode, with the JIT on
+   and off, onto 1 GB disks made with `hformat`; four installations ran
+   to the end, and one of them was started from its disk afterwards.
+   What differs from 9.0.4:
+   - The CD's Finder is up after about a minute: this ROM searches 25
+     seconds for a network disk first, with the flashing question mark.
+   - On the installer's last page, click Options and clear "Update
+     Apple Hard Disk Drivers" before Start. With it ticked the installer
+     stays at "Updating Apple hard disk drivers" for good, and Cancel
+     stays at "Stopping..." (2 of 2). The emulator then has to be
+     stopped.
+   - The installer can stand still for 1.5 to 10 minutes, at the start or
+     part-way, with the emulation thread asleep, and then goes on by
+     itself (5 of 6 installations, 2 of them stopped while they stood
+     still; PLAN.md, "NewWorld ROMs and Mac OS 9.2.2"). Do not take it
+     for a hang. The one that did not stand still, with `jit false`,
+     took under five minutes.
+   - The CD used here holds "Install Mac OS 9.2.1" and "Update to Mac OS
+     9.2.2": run both, each with the option cleared.
+   - A blank disk left unformatted also works: the CD's Finder offers to
+     initialize it, as Mac OS Standard.
+   - Give each emulator its own copy of a CD image. A second emulator on
+     the same file finds no CD and shows the question mark for good.
+   - After Special > Shut Down, remove `cdrom` and `bootdriver`. The
+     first start from the disk opens the Mac OS Setup Assistant. With
+     the CD's ROM, each start shows the question mark for those 25
+     seconds first.
+
+   Installing from the 9.1 and 9.2.1 CDs has not been tried; both CDs
+   boot to the Finder with their own ROM files and `bootdriver -62`. The
+   9.1 CD image at hand was a raw image with 2352-byte sectors, which had
+   to be cut to 2048-byte sectors first.
 
    README's [Getting started](README.md#getting-started) gives these steps
    for people. Keep the two in step.
 2. **Sound:** remove `nosound` from the prefs. In the Sound control panel,
-   under Output, select Built-in. A system installed or run with `nosound`
-   has no output selected, and some programs (Kid Pix, for one) then stop
-   with an error about the sound channel.
+   under Output, select Built-in. A 9.0.4 system installed or run with
+   `nosound` has no output selected, and some programs (Kid Pix, for one)
+   then stop with an error about the sound channel. Mac OS 9.1 to 9.2.2
+   play through Apple's own built-in output on the emulated sound chip
+   (SDL 3 builds; Diagnosis, "Sound on Mac OS 9.1 to 9.2.2"): the Output
+   tab lists Built-in and says "No settings for this device", and sound
+   plays. Sound input is not done.
 3. **Monitors:** use Thousands or Millions of colours for RAVE and OpenGL.
    In seamless mode the guest's resolution follows the host display.
 4. **RAVE and OpenGL plug-ins.** Shut the guest down with Special > Shut
@@ -340,8 +426,29 @@ frame rate drops.
    through the record that `glc_cc` points to (PLAN.md, "RAVE, OpenGL
    and the JIT").
 
-   For an HFS+ disk, one untested route is to copy the `.bin` files through
-   the shared folder and open them in the guest with StuffIt Expander.
+   On Mac OS 9.2.2 the same block works on a Mac OS Standard disk: it
+   was run on a copy of the disk installed as in step 1 (2026-12-22,
+   macOS). "SheepRazor GL Test" then draws its triangle, and `RAVE_LOG`
+   shows the engine registered (`plug-in loaded ... QARegisterEngine
+   returned 0`). No game has been run with RAVE or OpenGL on 9.1 to
+   9.2.2 yet.
+
+   For a Mac OS Extended (HFS+) disk, carry the files in on a second,
+   small HFS image (checked on a 9.2.2 disk, 2026-12-22):
+
+   ```
+   mkfile -n 20m transfer.hfv
+   hformat -l Transfer transfer.hfv
+   hcopy -m "SheepRazor RAVE.bin" :
+   hcopy -m "SheepRazor OpenGL.bin" :
+   humount
+   ```
+
+   Add it as a second `disk` line. In the guest, drag the files from the
+   Transfer disk onto the System Folder icon; the Finder offers to put
+   them into Extensions. Drag Apple's OpenGLLibrary out of the Extensions
+   folder, then restart the guest. The shared folder with StuffIt
+   Expander is another route, still untried.
 
    Never run `hmount` on a disk image an emulator has open.
 5. **Shared folder:** in seamless mode the guest desktop is hidden. Use
@@ -354,8 +461,9 @@ frame rate drops.
    humount
    ```
 
-   It needs Apple's InputSprocket Extension, which 9.0.4 installs, and
-   `gamepad true`. Only programs that use InputSprocket see controllers.
+   It needs Apple's InputSprocket Extension, which 9.0.4 and 9.2.2
+   install, and `gamepad true`. On 9.2.2 nothing has been tried beyond a
+   start with the driver in place. Only programs that use InputSprocket see controllers.
    The Quake III demo is not one of them: it reads only the mouse through
    InputSprocket.
 
@@ -382,9 +490,10 @@ take a file path.
 
 ### JIT
 
-- The JIT runs only with `jit true`. If a fault goes away with
-  `jit false`, suspect the JIT (or timing). The switches below are the
-  AArch64 JIT's unless they name the dyngen JIT (x86 hosts).
+- The JIT runs only with `jit true`: the AArch64 JIT on AArch64 hosts, the
+  dyngen JIT on x86 hosts. The switches below are the AArch64 JIT's
+  unless they name the dyngen JIT. If a fault goes away with `jit false`,
+  suspect the JIT (or timing).
 - `SS_JIT_STATS=1`: compile and flush counts every 5 seconds, and the
   guest PCs where the dispatcher found no block (`PPC-JIT-A64-MISS`
   lines), with the instruction at each. It costs a little on every return
@@ -1117,6 +1226,12 @@ serial numbers or network addresses.
 - **Fixed once pushed:** on GitHub, `v*` tags cannot be moved or deleted.
   A published release's files cannot be replaced. Check the zip while the
   release is still a draft.
+- **Not every release has every host's file.** 0.3.1 has Windows (x64
+  and x86) and Linux (arm64 and x64) files and no macOS one, since
+  nothing in it changed the macOS app; 0.3.0 stays the macOS download.
+  README's [Download](README.md#download) table names the release that
+  holds each host's current file and what that file needs (the Linux
+  x64 one: glibc 2.43). Bring it up to date with every release.
 - **Release notes list only what changed since the previous tag**
   (`git log vPREV..vNEW`): new features, fixes, changed behaviour and new
   known faults.
