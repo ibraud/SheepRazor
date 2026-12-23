@@ -46,6 +46,7 @@
 #include "sigsegv.h"
 #include "util_windows.h"
 #include "pseudo_kernel.h"
+#include "thread_name.h"
 //#include "kernel_windows.h"
 
 #define DEBUG 0
@@ -471,6 +472,7 @@ int main(int argc, char **argv)
 
 	// Get my thread ID and jump to ROM boot routine
 	emul_thread = GetCurrentThread();
+	name_this_thread("Emulation");
 	D(bug("Jumping to ROM\n"));
 	jump_to_rom(ROMBase + 0x310000);
 	D(bug("Returned from ROM\n"));
@@ -694,6 +696,7 @@ static void nvram_watchdog(void)
 
 static DWORD nvram_func(void *arg)
 {
+	name_this_thread("NVRAM");
 	while (!nvram_thread_cancel) {
 		for (int i=0; i<60 && !nvram_thread_cancel; i++)
 			Delay_usec(999999);		// Only wait 1 second so we quit promptly when nvram_thread_cancel becomes true
@@ -710,6 +713,7 @@ static DWORD nvram_func(void *arg)
 bool tick_inhibit;
 static DWORD tick_func(void *arg)
 {
+	name_this_thread("Tick 60Hz");
 	int tick_counter = 0;
 	uint64 start = GetTicks_usec();
 	int64 ticks = 0;

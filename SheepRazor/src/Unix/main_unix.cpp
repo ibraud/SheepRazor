@@ -97,6 +97,7 @@
 
 #include "sysdeps.h"
 #include "main.h"
+#include "thread_name.h"
 #include "version.h"
 #include "prefs.h"
 #include "prefs_editor.h"
@@ -1311,6 +1312,9 @@ int main(int argc, char **argv)
 
 	// Get my thread ID and execute MacOS thread function
 	emul_thread = pthread_self();
+#ifndef __linux__
+	name_this_thread("Emulation");		// On Linux the first thread's name is the process's
+#endif
 	D(bug("MacOS thread is %ld\n", emul_thread));
 	emul_func(NULL);
 
@@ -1625,6 +1629,7 @@ static void nvram_watchdog(void)
 
 static void *nvram_func(void *arg)
 {
+	name_this_thread("NVRAM");
 	while (!nvram_thread_cancel) {
 		for (int i=0; i<60 && !nvram_thread_cancel; i++)
 			Delay_usec(999999);		// Only wait 1 second so we quit promptly when nvram_thread_cancel becomes true
@@ -1641,6 +1646,7 @@ static void *nvram_func(void *arg)
 bool tick_inhibit;
 static void *tick_func(void *arg)
 {
+	name_this_thread("Tick 60Hz");
 	int tick_counter = 0;
 	uint64 start = GetTicks_usec();
 	int64 ticks = 0;

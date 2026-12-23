@@ -235,6 +235,25 @@ Guest displays mirror the host displays, in number and size.
 - 2026-12-21: at 120 Hz every second compare looks only where the frame changed in the last second, and a still second display is compared at every fourth VBL (`SS_COMPARE_COLD`, `SS_EXTRA_COLD`); a host window is redrawn only when its own pixels changed (`SEAMLESS_REDRAW`); rectangle lists in place of the bounding box, and a write barrier, were measured and not adopted.
 - `SS_FRAME_STATS=1` reports each step (AGENTS.md).
 
+- Threads (research, 2026-12-22, branch `research/threads`). The
+  emulation runs on the first thread, which is also SDL's: it pumps events
+  and presents. Outside an idle desktop it is at 90 to 100% of a core and
+  no other thread passes 8%; guest code is 68 to 96% of it, JIT translation
+  under 1% (1.3% during a boot), NQD under 0.1%. What is left to move is
+  the display path in OpenGL programs: 9% of the thread on Apple silicon,
+  11% on Windows and 40% on a Raspberry Pi 5 in the Quake III demo. Two
+  changes came of it, both on by default since 2026-12-22. On macOS in
+  window mode a gamma ramp no longer forces the frame's copy: the draw's
+  shader applies it (`SS_FRAME_GAMMA=cpu` copies as before; timedemo
+  103.1 to 109.8 f/s). The upload copy and OpenGL's write into the frame
+  are done in bands on 4 threads with eight processors or more, 2 with
+  four to seven, 1 below (`SS_ROW_THREADS=N`; timedemo 180.7 to 183.7
+  f/s on Windows with 4, 22.5 to 24.2 on the Pi with 2; no gain on macOS,
+  where window mode uploads nothing and seamless mode little). Not worth doing: asynchronous JIT translation, NQD on workers, sound
+  on a thread of its own (it is). Larger and open: OpenGL pictures shown
+  without the read-back (fix 4), an OpenGL command queue, presenting from
+  another thread (fix 3); they are listed under Later. Our threads are named.
+
 ### Host platforms
 
 | Host | State |
@@ -832,6 +851,53 @@ Then the seamless front end, and the M1–M4 checks.
 - Linux testing and Wayland.
 - Guest menus rebuilt as a native menu bar where the host has one.
 - File drag and drop from the host, using the existing host-directory volume.
+- Saved from the threads research (2026-12-22), not started. Shares are of
+  the thread that runs the guest unless said.
+  - Windows: `Delay_usec` spins for short waits, so at an idle Finder the
+    Tick (6.5%) and Redraw (4.1%) threads use a tenth of a core
+    (`timer_windows.cpp`).
+  - Windows, dyngen JIT: `block_cache::clear_range` is 6.1% in the iTunes
+    visualizer.
+  - Pseudo-kernel: `save_cb` and `load_cb` are 12.6% while a window is
+    dragged on 9.2.2.
+  - Host FP flag calls (fenv) are 4.4% in the visualizer and 7.0% in the
+    Quake III demo on Apple silicon.
+  - OpenGL pictures shown without the read-back ("fix 4"): the read-back
+    and the write into the frame are 5 to 9% on Windows and 20 to 35% on
+    a Raspberry Pi 5.
+  - An OpenGL command queue on a thread of its own: up to 10 to 12% in
+    Quake on Apple silicon; weeks of work.
+  - Presenting from another thread ("fix 3"): 2% in Quake on Apple
+    silicon, 12 ms a second on Windows.
+  - Plain guest code gains under 2% from any of this. Its speed has to
+    come from the JIT, the interpreter or a second guest CPU.
+
+### Later: suspend and resume (idea, 2026-12-22)
+
+An option to suspend the guest on quit and resume it at the next launch, so
+that the app and its windows come back as they were. Not needed for speed:
+boot takes under 20 s on good hardware, with few extensions loaded. State to
+save: guest RAM, the CPU registers (and AltiVec, FPSCR), the pseudo-kernel's
+tables (tasks, waits, timers), the sound and video driver state, the open
+disk files. The JIT's code is rebuilt. Guest windows in seamless mode come
+back from the guest's own window list. The ROM and disk must be the same
+ones, and the disk must not change meanwhile (a shadow file, below, helps).
+macOS saving its own window state is refused at start-up
+(`disable_window_restoration`): the guest keeps the window state.
+
+### Later: a container for each application (idea, 2026-12-22)
+
+Each guest application in a standalone Mac OS 9 of its own, so that
+applications are sandboxed from each other. It needs: a common system image
+shared read-only; a temporary shadow file per container (copy on write: the
+launch's changes land there and are dropped at quit, or kept); and a host
+folder overlaid on the boot volume so that the application and its data
+are reachable (the apfsboot prototype, branch newworld-apfs-boot, shows a
+host folder as an HFS volume and is a starting point). Open: the shadow
+format and block size; HFS and HFS+; how an application is started without
+the Finder (a startup item or a launcher); per-container preferences; the
+cost of a boot per container (20 s) against resuming a snapshot of a booted
+system, which suspend and resume (above) would give. Relates to M6.
 
 ### Later: suspend and resume (idea, 2026-12-22)
 

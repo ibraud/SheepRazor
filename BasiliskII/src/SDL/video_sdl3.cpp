@@ -75,6 +75,7 @@
 #include "frame_compare.h"
 #include "gamma_ramp.h"
 #include "frame_upload.h"
+#include "row_bands.h"
 #include "video_host.h"
 
 #ifdef SHEEPSHAVER
@@ -1773,6 +1774,13 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		seamless_window_size(width, height, window_width, window_height);
 #endif
 	Uint32 window_flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+	{
+		// For tests: SS_WINDOW_DENSITY=1 asks for a window of one pixel a
+		// point on a display of more, so that the frame is drawn one to one
+		const char *e = getenv("SS_WINDOW_DENSITY");
+		if (e && atoi(e) == 1)
+			window_flags = 0;
+	}
 	
 	if (flags & SDL_WINDOW_FULLSCREEN) {
 		window_flags |= SDL_WINDOW_FULLSCREEN;
@@ -1847,6 +1855,8 @@ static gamma_ramp::Ramp guest_gamma;
 static std::atomic<int> gamma_test[3] = { {100}, {100}, {100} };
 static std::atomic<bool> gamma_test_new(false);
 
+static row_bands::Pool *const upload_pool = new row_bands::Pool;	// Kept for the process's life
+
 static inline bool gamma_lut_on(void)
 {
 	return guest_gamma.set && guest_surface && SDL_BITSPERPIXEL(guest_surface->format) > 8;
@@ -1883,6 +1893,18 @@ static void upload_rect(const SDL_Rect &r, uint8 *dst, int dstPitch, const uint8
 		}
 	}
 #endif
+	// SS_ROW_THREADS: a large rectangle in bands on several threads; each row is copied as before
+	const int threads = row_bands::threads_wanted();
+	if (threads > 1 && (int64)r.w * r.h >= 128 * 1024) {
+		struct Bands { const frame_upload::Source *src; SDL_Rect r; uint8 *dst; int pitch; const uint8 *mask; int mask_stride; };
+		Bands b = { &src, r, dst, dstPitch, mask, mask_stride };
+		upload_pool->run(r.h, 32, threads, [](void *ctx, int first, int n) {
+			const Bands &b = *(const Bands *)ctx;
+			frame_upload::copy_rect(*b.src, frame_upload::Rect{b.r.x, b.r.y + first, b.r.w, n}, b.dst + (size_t)first * b.pitch,
+				b.pitch, b.mask, b.mask_stride);
+		}, &b);
+		return;
+	}
 	frame_upload::copy_rect(src, frame_upload::Rect{r.x, r.y, r.w, r.h}, dst, dstPitch, mask, mask_stride);
 }
 
@@ -1963,36 +1985,43 @@ static void kept_check_readback(void)
 	const int w = host_surface->w, h = host_surface->h;
 	if (!g)
 		fprintf(stderr, "frame-readback at %.0fs: no read-back: %s\n", t / 1e3, SDL_GetError());
-	else if (g->w != w || g->h != h)
-		fprintf(stderr, "frame-readback at %.0fs: not compared: drawn %dx%d, frame %dx%d\n", t / 1e3, g->w, g->h, w, h);
 	else {
-		want.resize((size_t)w * h);
-		const SDL_Rect all = { 0, 0, w, h };
-		upload_rect(all, (uint8 *)want.data(), w * 4, NULL, 0);
-		uint64 n = 0;
-		for (int y = 0; y < h; y++) {
-			const uint32_t *a = (const uint32_t *)((const uint8 *)g->pixels + (size_t)y * g->pitch);
-			const uint32_t *b = want.data() + (size_t)y * w;
-			for (int x = 0; x < w; x++)
-				n += ((a[x] ^ b[x]) & 0xffffff) != 0;
-		}
-		const bool torn = (seq0 & 1) || frame_write_seq.load() != seq0;
 		// What was drawn: the mean and the greatest of each channel
 		uint64 sum[3] = { 0, 0, 0 };
 		uint32_t top[3] = { 0, 0, 0 };
-		for (int y = 0; y < h; y++) {
+		for (int y = 0; y < g->h; y++) {
 			const uint32_t *a = (const uint32_t *)((const uint8 *)g->pixels + (size_t)y * g->pitch);
-			for (int x = 0; x < w; x++)
+			for (int x = 0; x < g->w; x++)
 				for (int c = 0; c < 3; c++) {
 					const uint32_t v = (a[x] >> (16 - 8 * c)) & 0xff;
 					sum[c] += v;
 					if (v > top[c]) top[c] = v;
 				}
 		}
-		const double px = (double)w * h;
-		fprintf(stderr, "frame-readback at %.0fs: %dx%d, %llu pixels differ%s; drawn: mean %.1f %.1f %.1f, greatest %u %u %u%s\n",
-			t / 1e3, w, h, (unsigned long long)n, torn ? " (a picture was written meanwhile)" : "",
-			sum[0] / px, sum[1] / px, sum[2] / px, top[0], top[1], top[2], gamma_lut_on() ? " (through the gamma ramp)" : "");
+		const double px = (double)g->w * g->h;
+		char drawn[160];
+		snprintf(drawn, sizeof(drawn), "drawn: mean %.2f %.2f %.2f, greatest %u %u %u%s", sum[0] / px, sum[1] / px, sum[2] / px,
+			top[0], top[1], top[2], gamma_lut_on() ? " (through the gamma ramp)" : "");
+		// Compared one to one, or with "scale_nearest" when a whole number of
+		// pixels are drawn for each of the frame's: then the middle one of each
+		const int n = g->w / w;
+		if (n < 1 || g->w != w * n || g->h != h * n || (n != 1 && !PrefsFindBool("scale_nearest")))
+			fprintf(stderr, "frame-readback at %.0fs: not compared: drawn %dx%d, frame %dx%d; %s\n", t / 1e3, g->w, g->h, w, h, drawn);
+		else {
+			want.resize((size_t)w * h);
+			const SDL_Rect all = { 0, 0, w, h };
+			upload_rect(all, (uint8 *)want.data(), w * 4, NULL, 0);
+			uint64 differ = 0;
+			for (int y = 0; y < h; y++) {
+				const uint32_t *a = (const uint32_t *)((const uint8 *)g->pixels + (size_t)(y * n + n / 2) * g->pitch) + n / 2;
+				const uint32_t *b = want.data() + (size_t)y * w;
+				for (int x = 0; x < w; x++)
+					differ += ((a[x * n] ^ b[x]) & 0xffffff) != 0;
+			}
+			const bool torn = (seq0 & 1) || frame_write_seq.load() != seq0;
+			fprintf(stderr, "frame-readback at %.0fs: %dx%d, %llu pixels differ%s; %s\n", t / 1e3, w, h,
+				(unsigned long long)differ, torn ? " (a picture was written meanwhile)" : "", drawn);
+		}
 	}
 	if (g && g != got)
 		SDL_DestroySurface(g);
@@ -2161,6 +2190,21 @@ static SDL_Texture *upload_kept(const SDL_Rect &rect, const uint8 *mask, int mas
 }
 #endif
 
+#ifdef SDL_PLATFORM_MACOS
+// A frame drawn from its own memory stays so under a gamma ramp, which the
+// draw's shader applies (frame_direct_set_ramp_osx()). SS_FRAME_GAMMA=cpu:
+// under a ramp the frame is copied through it into a texture, as before.
+static bool direct_gamma_gpu(void)
+{
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_FRAME_GAMMA");
+		on = !(e && strcmp(e, "cpu") == 0);
+	}
+	return on != 0;
+}
+#endif
+
 // Write rectangle rect of the frame into sdl_texture through
 // SDL_LockTexture. False: the texture could not be locked.
 static bool upload_locked(const SDL_Rect &rect, const uint8 *mask, int mask_stride, uint64 stats_t)
@@ -2194,7 +2238,11 @@ static SDL_Texture *present_upload(const uint8 *mask, int mask_stride, bool &dir
 	// The guest's gamma ramp is applied to the pixels as they are copied
 	// (upload_rect()), so a frame shown through one is not drawn from its
 	// own memory: it goes by sdl_texture, all of it the first time
-	direct = direct_frame && !mask && host_surface->pixels == direct_pixels && !gamma_lut_on();
+	// (SS_FRAME_GAMMA=gpu: the draw itself puts the pixels through the ramp)
+	direct = direct_frame && !mask && host_surface->pixels == direct_pixels &&
+		(!gamma_lut_on() || (direct_gamma_gpu() && frame_direct_set_ramp_osx(direct_frame, &guest_gamma.lut[0][0])));
+	if (direct && !gamma_lut_on())
+		frame_direct_set_ramp_osx(direct_frame, NULL);
 	if (direct) {
 		bytes = 0;					// Nothing to upload: the GPU reads the frame itself
 		direct_texture_old = true;

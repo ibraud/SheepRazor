@@ -24,6 +24,9 @@
 #include "macos_util.h"
 #include "main.h"
 #include "cpu_emulation.h"
+#ifdef SHEEPSHAVER
+#include "thread_name.h"
+#endif
 
 #include <vector>
 
@@ -688,6 +691,9 @@ static bool timer_thread_lock(void)
 
 static void *timer_func(void *arg)
 {
+#ifdef SHEEPSHAVER
+	name_this_thread("Timer");
+#endif
 	bool timer_set = false;
 	for (;;) {
 		tm_time_t system_time;
@@ -745,6 +751,9 @@ static void *timer_func(void *arg)
 #if PRECISE_TIMING_POSIX
 static void *timer_func(void *arg)
 {
+#ifdef SHEEPSHAVER
+	name_this_thread("Timer");
+#endif
 	while (!timer_thread_cancel) {
 		// Wait until time specified by wakeup_time
 		clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &wakeup_time, NULL);
@@ -792,6 +801,9 @@ static HANDLE create_waitable_timer(void)
 
 static DWORD WINAPI timer_func(void *arg)
 {
+#ifdef SHEEPSHAVER
+	name_this_thread("Timer");
+#endif
 	HANDLE timer = create_waitable_timer();
 	HANDLE wakeups[2] = {timer, wakeup_event};
 
