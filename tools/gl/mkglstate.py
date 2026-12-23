@@ -79,7 +79,8 @@ GL = dict(
     RESCALE_NORMAL=0x803a, NORMALIZE=0x0ba1, LIGHTING=0x0b50, LIGHT0=0x4000,
     POINT_SMOOTH=0x0b10, LINE_SMOOTH=0x0b20, POLYGON_SMOOTH=0x0b41,
     POINT_SIZE_RANGE=0x0b12, POINT_SIZE_GRANULARITY=0x0b13, LINE_WIDTH_RANGE=0x0b22, LINE_WIDTH_GRANULARITY=0x0b23,
-    MAX_TEXTURE_UNITS=0x84e2, TEXTURE0=0x84c0, TEXTURE1=0x84c1,
+    MAX_TEXTURE_UNITS=0x84e2, TEXTURE0=0x84c0, TEXTURE1=0x84c1, ACTIVE_TEXTURE=0x84e0,
+    TEXTURE_BINDING_2D=0x8069, TEXTURE_WIDTH=0x1000,
     CLEAR=0x1500, AND=0x1501, AND_REVERSE=0x1502, COPY=0x1503, AND_INVERTED=0x1504, NOOP=0x1505,
     XOR=0x1506, OR=0x1507, NOR=0x1508, EQUIV=0x1509, INVERT=0x150a, OR_REVERSE=0x150b,
     COPY_INVERTED=0x150c, OR_INVERTED=0x150d, NAND=0x150e, SET=0x150f,
@@ -643,8 +644,107 @@ def suite_shapes(s):
     s.call("glDisable", "TEXTURE_2D")
 
 
-SUITES = {"answers": suite_answers, "env": suite_env, "draw": suite_draw, "units": suite_units, "shapes": suite_shapes}
-CREATORS = {"answers": b"SRx1", "env": b"SRx2", "draw": b"SRx3", "units": b"SRx4", "shapes": b"SRx5"}
+def units_probe(s, unit1_first):
+    """What the second unit is made of, to tell a fault of the "units" suite
+    from the library's own way: each unit's state read back, then draws in
+    white with GL_REPLACE on both units, so that the pixel is the texel of
+    the unit that had the last word, with the coordinates given three ways"""
+    texel = {0: (255, 128, 64, 255), 1: (102, 153, 204, 255)}
+
+    def active(n):
+        s.call("glActiveTextureARB", "TEXTURE%d" % n)
+
+    for n in ((1, 0) if unit1_first else (0, 1)):
+        active(n)
+        s.err("glActiveTextureARB GL_TEXTURE%d_ARB" % n)
+        s.get("GL_ACTIVE_TEXTURE_ARB then", "glGetIntegerv", "ACTIVE_TEXTURE") if n == 1 else None
+        s.call("glEnable", "TEXTURE_2D")
+        texture(s, 50 + n, "RGBA", texel[n])
+        nearest(s)
+        s.call("glTexEnvi", "TEXTURE_ENV", "TEXTURE_ENV_MODE", "REPLACE")
+    for n in (0, 1):
+        active(n)
+        u = "unit %d: " % n
+        s.get(u + "GL_TEXTURE_2D", "glGetIntegerv", "TEXTURE_2D")
+        s.get(u + "GL_TEXTURE_BINDING_2D", "glGetIntegerv", "TEXTURE_BINDING_2D")
+        s.get(u + "GL_TEXTURE_ENV_MODE", "glGetTexEnviv", "TEXTURE_ENV", "TEXTURE_ENV_MODE")
+        s.get(u + "level 0's width", "glGetTexLevelParameteriv", "TEXTURE_2D", 0, "TEXTURE_WIDTH")
+        s.call("glGetTexImage", "TEXTURE_2D", 0, "RGBA", "UNSIGNED_BYTE", ("out", s.keep(u + "the image", "bytes", 4)))
+
+    WAYS = (("glTexCoord2f and glMultiTexCoord2fARB(1)", True, False, True),
+            ("glMultiTexCoord2fARB(0) and (1)", False, True, True),
+            ("glTexCoord2f alone", True, False, False))
+
+    def quad(way, st1=None):
+        """Coordinates 0 to 1 over the window on unit 0; on unit 1 the same, or st1 at every vertex"""
+        _, plain, multi0, multi1 = way
+        s.call("glColor4f", 1.0, 1.0, 1.0, 1.0)
+        s.call("glBegin", "QUADS")
+        for x, y, u, v in ((-1.0, -1.0, 0.0, 0.0), (1.0, -1.0, 1.0, 0.0), (1.0, 1.0, 1.0, 1.0), (-1.0, 1.0, 0.0, 1.0)):
+            if plain:
+                s.call("glTexCoord2f", u, v)
+            if multi0:
+                s.call("glMultiTexCoord2fARB", "TEXTURE0", u, v)
+            if multi1:
+                s.call("glMultiTexCoord2fARB", "TEXTURE1", *(st1 or (u, v)))
+            s.call("glVertex3f", x, y, 0.0)
+        s.call("glEnd")
+
+    def draws(what):
+        for way in WAYS:
+            s.clear()
+            quad(way)
+            s.pixel("%s, coordinates by %s" % (what, way[0]))
+
+    draws("units 0 and 1, GL_REPLACE on both")
+    s.call("glTexEnvi", "TEXTURE_ENV", "TEXTURE_ENV_MODE", "MODULATE")
+    draws("units 0 and 1, GL_MODULATE on unit 1")
+    s.call("glTexEnvi", "TEXTURE_ENV", "TEXTURE_ENV_MODE", "REPLACE")
+
+    # Whose coordinates unit 1 draws with: a texture of four colours on it
+    s.call("glBindTexture", "TEXTURE_2D", 52)
+    s.call("glTexImage2D", "TEXTURE_2D", 0, "RGBA", 2, 2, 0, "RGBA", "UNSIGNED_BYTE",
+           ("data", bytes((255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255))))
+    nearest(s)
+    corners = (("bottom left", W // 4, H // 4), ("bottom right", 3 * W // 4, H // 4),
+               ("top left", W // 4, 3 * H // 4), ("top right", 3 * W // 4, 3 * H // 4))
+    for what, st1 in (("its own coordinates, 0 to 1", None), ("its own coordinates, (0.75, 0.25) everywhere", (0.75, 0.25))):
+        s.clear()
+        quad(WAYS[0], st1)
+        for where, x, y in corners:
+            s.pixel("red, green, blue, white on unit 1, %s: %s" % (what, where), x, y)
+    s.clear()
+    quad(WAYS[2])
+    for where, x, y in corners:
+        s.pixel("red, green, blue, white on unit 1, glTexCoord2f alone: %s" % where, x, y)
+    s.call("glBindTexture", "TEXTURE_2D", 51)
+
+    active(0)
+    s.call("glDisable", "TEXTURE_2D")
+    draws("unit 1 alone, GL_REPLACE")
+    s.call("glEnable", "TEXTURE_2D")
+    active(1)
+    s.call("glDisable", "TEXTURE_2D")
+    draws("unit 0 alone, GL_REPLACE")
+    s.get("unit 1 active, off: GL_TEXTURE_2D", "glGetIntegerv", "TEXTURE_2D")
+    active(0)
+    s.get("unit 0 active, on: GL_TEXTURE_2D", "glGetIntegerv", "TEXTURE_2D")
+
+
+def suite_units2(s):
+    """The second unit looked into, unit 0 set up first"""
+    units_probe(s, False)
+
+
+def suite_units3(s):
+    """The same with unit 1 set up first, as the "units" suite does"""
+    units_probe(s, True)
+
+
+SUITES = {"answers": suite_answers, "env": suite_env, "draw": suite_draw, "units": suite_units, "shapes": suite_shapes,
+          "units2": suite_units2, "units3": suite_units3}
+CREATORS = {"answers": b"SRx1", "env": b"SRx2", "draw": b"SRx3", "units": b"SRx4", "shapes": b"SRx5",
+            "units2": b"SRx6", "units3": b"SRx7"}
 
 
 def script(suite):
@@ -780,6 +880,8 @@ def read(port, suite):
             text = ERRORS.get(v, hex(v))
         elif kind == "rgba":
             text = "%d %d %d %d" % tuple(raw)
+        elif kind == "bytes":
+            text = raw.hex()
         elif kind == "float":
             text = " ".join("%g" % v for v in struct.unpack(">%df" % n, raw))
         else:

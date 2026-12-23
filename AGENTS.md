@@ -695,8 +695,19 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   (default 200000 lines); after that, only agl calls and call counts are
   logged.
 - `GL_EXTENSIONS=...`: replaces the extension string. By default it
-  names those of the 17 extensions of Apple's OpenGL 1.2.4 that work
-  here (the table in `gl_query.cpp`).
+  names the 17 extensions of Apple's OpenGL 1.2.4, in Apple's order (the
+  table in `gl_query.cpp`; GL_ARB_multitexture only where the GPU draws
+  two texture units). `GL_EXTENSIONS=""` gives the empty string of
+  before 2026-12-23: compare when a program draws wrong, since with the
+  names it takes other paths (the Quake III demo draws with two units).
+- The measure is Apple's library as it behaves, not the specification:
+  where the two differ, Apple's is matched and the code says so. Kept
+  different on purpose, each in one constant with its reason: no
+  auxiliary buffers where Apple's has 4 (`AUX_BUFFERS` in
+  `gl_context.h`), and the depth bits said are Apple's 32 whatever the
+  depth buffer is (`DEPTH_BITS_SAID` there). The other differences are
+  listed with reasons in `tests/opengl/oracle_exceptions.txt` and
+  `tests/opengl/apple/*.known.txt`.
 - `GL_SWAP_WAIT=1`: every aglSwapBuffers waits for the picture and puts
   it into the window before returning. By default a swap returns before
   the picture is read back, and the picture goes in at the program's next
@@ -759,8 +770,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   "SheepRazor GL State", which does the same for how a library draws:
   errors, glGet values and the colour of a pixel after each of a list of
   draws (`--suites` lists them: blending and logic ops, texture
-  environments, points and lines); `--read PORT --suite NAME` prints one
-  line each, to compare Apple's with ours by `diff`. `gltest bench [FRAMES]` (built with
+  environments, points and lines, and the second texture unit's state
+  and draws in `units2` and `units3`); `--read PORT --suite NAME` prints
+  one line each, to compare Apple's with ours by `diff`. `gltest bench [FRAMES]` (built with
   `-O3`) times the library's share of a frame; compare two builds made
   with `-falign-functions=64 -falign-loops=64`, as code layout alone
   moves it 3%.
