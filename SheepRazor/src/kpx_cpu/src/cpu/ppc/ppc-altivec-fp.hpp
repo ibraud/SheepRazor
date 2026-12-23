@@ -120,6 +120,45 @@ static inline uint32_t round_nearest_even(uint32_t x)
 	return r == 0.0f ? (x & SIGN) : to_u(r);
 }
 
+/* x * y + z with one rounding, as vmaddfp and vnmsubfp need. fmaf is
+ * the C library's; a MinGW program linked with msvcrt.dll (MSYS2's
+ * MINGW64 and MINGW32) finds none there and gets libmingwex's own, which
+ * is not correctly rounded (the instruction tests found it one ulp off,
+ * on 2026-12-18). There the sum is worked out in double: the product of
+ * two floats is exact in a double, and the sum is exact up to an error
+ * that is itself exact. Rounding that sum to a float gives the right
+ * result unless the sum lies exactly on a float midpoint; then the sign
+ * of the error decides, and zero error leaves the tie to the rounding to
+ * nearest even. Anything else (non-finite, overflow, a zero sum) goes to
+ * fmaf. A link with the UCRT (the cross compilers', MSYS2's UCRT64) calls
+ * the UCRT's fmaf, which rounds once. */
+static inline float fused_madd(float x, float y, float z)
+{
+#if defined(__MINGW32__) && !defined(_UCRT)
+	const double p = (double)x * (double)y;		/* exact */
+	const double zd = (double)z;
+	const double s = p + zd;
+	if (!(fabs(s) < 3.4028234663852886e38) || s == 0.0)	/* FLT_MAX; NaN too */
+		return fmaf(x, y, z);
+	const double bb = s - p;
+	const double err = (p - (s - bb)) + (zd - bb);	/* p + zd == s + err */
+	const float r = (float)s;
+	if (err == 0.0)
+		return r;
+	const double d = s - (double)r;			/* exact */
+	const float up = nextafterf(r, HUGE_VALF), down = nextafterf(r, -HUGE_VALF);
+	const double gap = d > 0 ? (double)up - (double)r : (double)r - (double)down;
+	if (fabs(d) != 0.5 * gap)
+		return r;				/* not a midpoint: the rounding is right */
+	const float other = d > 0 ? up : down;
+	if (err > 0)
+		return r > other ? r : other;
+	return r < other ? r : other;
+#else
+	return fmaf(x, y, z);
+#endif
+}
+
 #if defined(__GNUC__)
 #define ALTIVEC_FP_NOINLINE __attribute__((noinline))
 #define ALTIVEC_FP_INLINE __attribute__((always_inline))
@@ -160,7 +199,7 @@ static inline ALTIVEC_FP_INLINE uint32_t lane(int kind, uint32_t a, uint32_t b, 
 	{
 		if (first_nan(n, a, b, c))
 			return n;
-		const float r = fmaf(to_f(flush(a, nj)), to_f(flush(c, nj)), to_f(flush(b, nj)));
+		const float r = fused_madd(to_f(flush(a, nj)), to_f(flush(c, nj)), to_f(flush(b, nj)));
 		return result(to_u(r), nj);
 	}
 	case VNMSUBFP:
@@ -169,7 +208,7 @@ static inline ALTIVEC_FP_INLINE uint32_t lane(int kind, uint32_t a, uint32_t b, 
 			return n;
 		/* The negation of the rounded vA * vC - vB, so that an exact
 		 * zero comes out as -0 (4.2.2.3, p. 4-16; vnmsubfp, p. 6-109). */
-		const uint32_t t = to_u(fmaf(to_f(flush(a, nj)), to_f(flush(c, nj)), to_f(flush(b, nj) ^ SIGN)));
+		const uint32_t t = to_u(fused_madd(to_f(flush(a, nj)), to_f(flush(c, nj)), to_f(flush(b, nj) ^ SIGN)));
 		if (is_nan(t))
 			return DEFAULT_NAN;
 		return flush(t, nj) ^ SIGN;
