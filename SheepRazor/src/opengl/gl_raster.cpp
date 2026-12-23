@@ -398,18 +398,6 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 	if (!make_state(c, s, env) || !alpha_passes(s, ra))
 		return true;
 
-	// The pixel the origin is in, not the nearest one
-	const float x0 = floorf(c->a.raster_pos[0] - xorig);
-	const float y0 = floorf(c->a.raster_pos[1] - yorig);
-	// A bitmap that is not wholly inside the scissor box is not drawn at
-	// all in Apple's OpenGL 1.2.4 (measured: tests/opengl/apple/store.txt,
-	// bitmap.scissor), where OpenGL draws the part inside. As Apple's.
-	if (c->a.scissor_test) {
-		const int32 *b = c->a.scissor_box;
-		if (x0 < b[0] || y0 < b[1] || x0 + w > b[0] + b[2] || y0 + h > b[1] + b[3])
-			return true;
-	}
-
 	std::vector<uint8> cov(w * h);
 	gl_pixels::bitmap_unpack(Mac2HostAddr(start), w, h, row_bytes, skip, c->ca.unpack_lsb, &cov[0]);
 	std::vector<uint32> image(w * h);
@@ -427,6 +415,9 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 	s.max_level = 0;
 	s.alpha_func = 4;			// Discard where the alpha is not above zero
 	s.alpha_ref = 0;
+	// The pixel the origin is in, not the nearest one
+	const float x0 = floorf(c->a.raster_pos[0] - xorig);
+	const float y0 = floorf(c->a.raster_pos[1] - yorig);
 	const float col[4] = {1, 1, 1, ra}, *kd = c->a.raster_color;
 	draw_texture_rect(c, s, x0, y0, x0 + w, y0 + h, c->a.raster_pos[2], col, kd);
 	gpu::TextureDelete(tex);
