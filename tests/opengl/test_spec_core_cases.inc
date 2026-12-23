@@ -467,6 +467,26 @@ static void image_cases()
 	C(glCopyTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 2, 2, 2);
 	expect_error("glCopyTexImage2D with a border of 2: GL_INVALID_VALUE", GL_INVALID_VALUE);
 
+	// Completeness (3.8.7)
+	group = "texture completeness";
+	fresh();
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	const uint32 red = bytes({255, 0, 0, 255,  255, 0, 0, 255,  255, 0, 0, 255,  255, 0, 0, 255});
+	C(glBindTexture, GL_TEXTURE_2D, 3);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, 0x1401, red);
+	C(glTexEnvi, 0x2300, 0x2200, 0x1E01);		// GL_REPLACE
+	C(glEnable, GL_TEXTURE_2D);
+	fill(1, 1, 1, 1);
+	expect_pixel("a mipmap filter and no level 1: the unit is off", 20, 20, 0xffffff);
+	C(glTexParameteri, GL_TEXTURE_2D, 0x2801, 0x2601);
+	fill(1, 1, 1, 1);
+	expect_pixel("GL_LINEAR needs level 0 only", 20, 20, 0xff0000);
+	C(glTexParameteri, GL_TEXTURE_2D, 0x2801, 0x2703);
+	C(glTexImage2D, GL_TEXTURE_2D, 1, GL_RGBA, 1, 1, 0, GL_RGBA, 0x1401, red);
+	fill(1, 1, 1, 1);
+	expect_pixel("with level 1 the texture is complete", 20, 20, 0xff0000);
+	expect_error("completeness", 0);
+
 	group = "stencil and depth images";
 	fresh();
 	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);

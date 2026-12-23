@@ -120,9 +120,9 @@ void set_scissor(Context *c, gpu::State &s, bool viewport)
 }
 
 // The texture a unit samples: its texture if the unit is enabled and the
-// texture has a level 0 to draw. Where a mipmap filter finds levels
-// missing, the levels there are drawn, as Apple's renderer does (OpenGL
-// 1.1 would have the unit off).
+// texture is complete (3.8.7): it has a level 0 and, where the filter to
+// make it smaller is a mipmap one, every level down to 1 by 1. A unit
+// whose texture is not complete is as good as off.
 //
 // GL_DECAL on a texture with no colour of its own (any base format but
 // GL_RGB and GL_RGBA) leaves the fragment as it was: the unit draws
@@ -135,6 +135,8 @@ static const Texture *unit_texture(Context *c, int u)
 		return NULL;
 	const Texture *x = t.texture_2d ? find_texture(c, t.bound_2d) : find_texture_1d(c, t.bound_1d);
 	if (!x || !x->gpu || !(x->defined & 1))
+		return NULL;
+	if (x->min_filter != GL_NEAREST && x->min_filter != GL_LINEAR && (~x->defined & ((1u << x->levels) - 1)))
 		return NULL;
 	if (t.env_mode == GL_DECAL && x->base != GL_RGB && x->base != GL_RGBA)
 		return NULL;
