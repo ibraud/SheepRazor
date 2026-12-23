@@ -4,7 +4,6 @@
 # starting with a digit, for the whole line with its number), a tab, the reason.
 # test_oracle.cpp fails on a difference not here and on a line here not needed.
 glGet*v(GL_SCISSOR_BOX, *0 0 320 240 *	Apple's says 0 0 0 0 until glScissor is called; ours the drawable's size, as the specification has it
-glGet*v(GL_DEPTH_BITS, *	Apple's software renderer keeps 32 bits of depth; ours what the pixel format has, 16 in the test
 2102 glGetError() -> ret=0	The step before is glGetString inside glBegin, an error in Apple's and in ours; the test does not make it, as glGetString is opengl.cpp's
 2947 glGetFloatv(GL_MODELVIEW_MATRIX, *	The sign of zero elements after glRotatef: Apple's has -0 where ours has 0
 2963 glGetFloatv(GL_MODELVIEW_MATRIX, *	The sign of zero elements after glFrustum and glMultMatrix: Apple's has -0 where ours has 0

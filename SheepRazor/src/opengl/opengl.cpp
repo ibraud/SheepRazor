@@ -961,7 +961,7 @@ uint32 describe_pixel_format(Process &p, uint32 pix, uint32 attrib, uint32 value
 	case AGL_PIXEL_SIZE: v = f->color; break;
 	case AGL_RED_SIZE: case AGL_GREEN_SIZE: case AGL_BLUE_SIZE: v = f->color == 16 ? 5 : 8; break;
 	case AGL_ALPHA_SIZE: v = f->alpha; break;
-	case AGL_DEPTH_SIZE: v = f->depth; break;
+	case AGL_DEPTH_SIZE: v = f->depth ? gl::DEPTH_BITS_SAID : 0; break;	// As Apple's says: see gl_context.h
 	case AGL_STENCIL_SIZE: v = f->stencil; break;
 	case AGL_DOUBLEBUFFER: v = f->double_buffer; break;
 	case AGL_OFFSCREEN: v = f->offscreen; break;

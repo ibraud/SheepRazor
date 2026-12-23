@@ -383,7 +383,7 @@ static void errors_and_queries()
 	check("GL_MAX_LIGHTS", get_int(GL_MAX_LIGHTS) == 8);
 	check("GL_MAX_VIEWPORT_DIMS has two values", get_int(GL_MAX_VIEWPORT_DIMS, 0) == 2048 && get_int(GL_MAX_VIEWPORT_DIMS, 1) == 2048);
 	check("GL_RED_BITS of a 32-bit format", get_int(GL_RED_BITS) == 8);
-	check("GL_DEPTH_BITS as the format has them", get_int(GL_DEPTH_BITS) == 16);
+	check("GL_DEPTH_BITS: 32 with a depth buffer of any size, as Apple's says (the format asked for 16)", get_int(GL_DEPTH_BITS) == 32);
 	check("GL_STENCIL_BITS as the target has them", get_int(GL_STENCIL_BITS) == 8);
 	check("GL_DOUBLEBUFFER", get_int(GL_DOUBLEBUFFER) == 1);
 	check("GL_DEPTH_FUNC starts as GL_LESS", get_int(GL_DEPTH_FUNC) == GL_LESS);

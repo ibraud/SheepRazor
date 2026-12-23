@@ -120,7 +120,7 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	// The drawable's buffers
 	case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: ONE(f.color == 16 ? 5 : 8);
 	case GL_ALPHA_BITS: ONE(f.alpha);
-	case GL_DEPTH_BITS: ONE(f.depth);
+	case GL_DEPTH_BITS: ONE(f.depth ? DEPTH_BITS_SAID : 0);		// As Apple's says: see gl_context.h
 	case GL_STENCIL_BITS: ONE(c->stencil_ok ? f.stencil : 0);
 	case GL_INDEX_BITS: ONE(0);
 	case GL_ACCUM_RED_BITS: case GL_ACCUM_GREEN_BITS: case GL_ACCUM_BLUE_BITS: case GL_ACCUM_ALPHA_BITS: ONE(f.accum);

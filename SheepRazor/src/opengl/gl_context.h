@@ -41,6 +41,15 @@ struct Format {
 	int32 accum = 0;		// Bits a channel of the accumulation buffer, 0 for none
 };
 
+// The depth bits a drawable with a depth buffer is said to have:
+// GL_DEPTH_BITS and aglDescribePixelFormat's AGL_DEPTH_SIZE. Apple's
+// software renderer says 32 whatever size was asked for (1, 16, 24), and
+// 0 where none was; so does this. What is real: Format::depth is the size
+// asked for (16 or 24) and only says whether there is a depth buffer; the
+// buffer itself is the GPU module's, 32 bits of floating point, or 24 of
+// fixed point with the stencil where the GPU has no D32F S8 (gpu_sdl.cpp).
+const int32 DEPTH_BITS_SAID = 32;
+
 // What an application's contexts share: textures, and the names of
 // textures and display lists
 struct Shared;
