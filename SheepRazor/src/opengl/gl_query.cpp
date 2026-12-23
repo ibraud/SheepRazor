@@ -405,6 +405,10 @@ static const char *const more_extensions[] = {
 	"GL_EXT_texture_compression_s3tc",		// gl_s3tc.h
 	"GL_EXT_secondary_color",				// The colour sum: gl_primitive.cpp's emit_more
 	"GL_EXT_separate_specular_color",		// gl_light.h; OpenGL 1.2's names have the same values
+	"GL_SGIS_texture_lod",					// The base and last levels and the level of detail's range: gl_draw.cpp's sampling()
+	// Not GL_EXT_texture3D: 3D textures are made (gl_texture3d.cpp), under
+	// OpenGL 1.2's names, which are the ones Apple's library exports. The
+	// extension's glTexImage3DEXT and glTexSubImage3DEXT are not exported.
 };
 
 std::string ExtensionString()

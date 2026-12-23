@@ -204,6 +204,7 @@ static void restore(Context *c, const SavedAttribs &s)
 					tex->stale = true;
 				tex->base_level = p.base_level;
 				tex->max_level = p.max_level;
+				tex_base_level_changed(*tex);
 				tex->min_lod = p.min_lod;
 				tex->max_lod = p.max_lod;
 			}

@@ -36,6 +36,7 @@ void copied_pixels(Context *c, size_t pixels, uint32 base, std::vector<uint32> &
 // a rectangle of one: for gl_compressed.cpp, which has checked everything
 void tex_level_argb(Context *c, Texture &t, int level, uint32 internal, int w, int h, int border, const uint32 *image);
 void tex_rect_argb(Texture &t, int level, int x, int y, int w, int h, const uint32 *image);
+void tex_base_level_changed(Texture &t);	// A 1D or 2D texture's base format, from its base level
 
 
 // --- gl_texture3d.cpp ---

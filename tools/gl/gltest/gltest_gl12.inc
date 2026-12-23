@@ -384,6 +384,83 @@ static void secondary_tests()
 	reset_state();
 }
 
+// A 2D texture's levels (OpenGL 1.2.1, 3.8.3 and 3.8.5): the base level,
+// the last level and the range of the level of detail, on a GPU that works
+// the level of detail out
+static void level_colour(int level, int size, uint32 rgba)
+{
+	const uint32 data = alloc(4 * size * size);
+	for (int i = 0; i < size * size; i++)
+		WriteMacInt32(data + 4 * i, rgba);
+	C(glTexImage2D, GL_TEXTURE_2D, level, GL_RGBA, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+}
+
+static void level_check(const char *what, uint32 want)
+{
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1);
+	gl12_expect(what, 30, 30, want);
+}
+
+static void levels_tests()
+{
+	printf("\nTexture levels\n");
+	reset_state();
+	const uint32 name = alloc(4);
+	C(glGenTextures, 1, name);
+	C(glBindTexture, GL_TEXTURE_2D, ReadMacInt32(name));
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, 0x2700);		// GL_NEAREST_MIPMAP_NEAREST
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	level_colour(0, 8, 0xff0000ff);
+	level_colour(1, 4, 0x00ff00ff);
+	level_colour(2, 2, 0x0000ffff);
+	level_colour(3, 1, 0xffffffff);
+	C(glEnable, GL_TEXTURE_2D);
+	// 8 texels over 64 pixels: magnified
+	level_check("magnified: level 0", 0xff0000);
+	C(glTexParameteri, GL_TEXTURE_2D, GL12_TEXTURE_BASE_LEVEL, 1);
+	level_check("...base level 1: level 1", 0x00ff00);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	level_check("...with no mipmap filter too", 0x00ff00);
+	C(glTexParameteri, GL_TEXTURE_2D, GL12_TEXTURE_BASE_LEVEL, 3);
+	level_check("...base level 3", 0xffffff);
+	C(glTexParameteri, GL_TEXTURE_2D, GL12_TEXTURE_BASE_LEVEL, 4);
+	level_check("...base level 4, which has no image: no texture", 0xffffff);
+	C(glColor3f, 0.0, 1.0, 1.0);
+	level_check("...(the colour shows)", 0x00ffff);
+	C(glColor3f, 1.0, 1.0, 1.0);
+	C(glTexParameteri, GL_TEXTURE_2D, GL12_TEXTURE_BASE_LEVEL, 0);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, 0x2700);
+	// 32 times over: 4 texels of level 0 to a pixel, a level of detail of 2
+	C(glMatrixMode, GL_TEXTURE);
+	C(glLoadIdentity);
+	C(glScalef, 32.0, 32.0, 1.0);
+	level_check("minified four times: level 2", 0x0000ff);
+	C(glTexParameteri, GL_TEXTURE_2D, GL12_TEXTURE_MAX_LEVEL, 1);
+	level_check("...GL_TEXTURE_MAX_LEVEL 1: level 1", 0x00ff00);
+	C(glTexParameteri, GL_TEXTURE_2D, GL12_TEXTURE_MAX_LEVEL, 1000);
+	C(glTexParameterf, GL_TEXTURE_2D, GL12_TEXTURE_MAX_LOD, 0.0);
+	level_check("...GL_TEXTURE_MAX_LOD 0: level 0", 0xff0000);
+	C(glTexParameterf, GL_TEXTURE_2D, GL12_TEXTURE_MAX_LOD, 1000.0);
+	C(glTexParameterf, GL_TEXTURE_2D, GL12_TEXTURE_MIN_LOD, 3.0);
+	level_check("...GL_TEXTURE_MIN_LOD 3: level 3", 0xffffff);
+	C(glTexParameterf, GL_TEXTURE_2D, GL12_TEXTURE_MIN_LOD, -1000.0);
+	// From base level 1 the same pixels are minified twice: level 1 + 1
+	C(glTexParameteri, GL_TEXTURE_2D, GL12_TEXTURE_BASE_LEVEL, 1);
+	level_check("...base level 1: still level 2", 0x0000ff);
+	C(glTexParameterf, GL_TEXTURE_2D, GL12_TEXTURE_MAX_LOD, 0.0);
+	level_check("...and GL_TEXTURE_MAX_LOD 0 from there: level 1", 0x00ff00);
+	C(glTexParameterf, GL_TEXTURE_2D, GL12_TEXTURE_MAX_LOD, 1000.0);
+	C(glTexParameterf, GL_TEXTURE_2D, GL12_TEXTURE_MIN_LOD, 2.0);
+	level_check("...and GL_TEXTURE_MIN_LOD 2 from there: level 3", 0xffffff);
+	C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+	expect_value("no error from the level tests", C(glGetError), 0);
+	C(glDeleteTextures, 1, name);
+	reset_state();
+}
+
 static void gl12_tests(uint32 ctx)
 {
 	Port port = make_port(240, 120, 64, 64);
@@ -392,4 +469,5 @@ static void gl12_tests(uint32 ctx)
 	texture3d_tests();
 	compressed_tests();
 	secondary_tests();
+	levels_tests();
 }

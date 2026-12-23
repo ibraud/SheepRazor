@@ -92,7 +92,8 @@ void set_scissor(Context *c, gpu::State &s, bool viewport)
 }
 
 // The texture a unit samples: its texture if the unit is enabled and the
-// texture has a level 0 to draw. Where a mipmap filter finds levels
+// texture has its base level to draw (OpenGL 1.2.1, 3.8.10: level 0 unless
+// GL_TEXTURE_BASE_LEVEL says another). Where a mipmap filter finds levels
 // missing, the levels there are drawn, as Apple's renderer does (OpenGL
 // 1.1 would have the unit off).
 //
@@ -119,7 +120,7 @@ static const Texture *unit_texture(Context *c, int u)
 	if (!t.texture_2d && !t.texture_1d)
 		return NULL;
 	const Texture *x = t.texture_2d ? find_texture(c, t.bound_2d) : find_texture_1d(c, t.bound_1d);
-	if (!x || !x->gpu || !(x->defined & 1))
+	if (!x || !x->gpu || x->base_level < 0 || x->base_level >= MAX_LEVELS || !(x->defined & (1u << x->base_level)))
 		return NULL;
 	if (t.env_mode == GL_DECAL && x->base != GL_RGB && x->base != GL_RGBA)
 		return NULL;
@@ -130,10 +131,19 @@ static const Texture *unit_texture(Context *c, int u)
 static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_level, float &min_lod, float &max_lod)
 {
 	const bool mip = t->min_filter != GL_NEAREST && t->min_filter != GL_LINEAR;
-	int levels = 0;
-	if (mip)
-		while (levels + 1 < t->levels && (t->defined & (2u << levels)))
+	// The levels drawn, as the GPU texture numbers them: from the base
+	// level to the last one there is, GL_TEXTURE_MAX_LEVEL at most (OpenGL
+	// 1.2.1, 3.8.3 and 3.8.5). A 3D texture's GPU texture starts at its
+	// base level and ends at its last (gl_texture3d.cpp); a 1D or 2D one
+	// holds every level from 0, and the sampler keeps to those drawn.
+	const bool whole = t->target != GL_TEXTURE_3D;
+	const int base = whole ? t->base_level : 0;
+	int levels = base;
+	if (mip) {
+		const int top = whole && t->max_level < t->levels - 1 ? t->max_level : t->levels - 1;
+		while (levels < top && (t->defined & (2u << levels)))
 			levels++;
+	}
 	filter = t->mag_filter == GL_LINEAR;
 	sample = gpu::SAMPLE_GIVEN;
 	if (t->min_filter == GL_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_NEAREST || t->min_filter == GL_LINEAR_MIPMAP_LINEAR)
@@ -154,8 +164,16 @@ static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_l
 	max_level = (uint8)levels;
 	// OpenGL 1.2's GL_TEXTURE_MIN_LOD and GL_TEXTURE_MAX_LOD (3.8.5): the
 	// level of detail is kept between them, counted from the base level
-	min_lod = t->min_lod > 0 ? t->min_lod : 0;
-	max_lod = t->max_lod < 1000 ? t->max_lod : 1000;
+	min_lod = base + (t->min_lod > 0 ? t->min_lod : 0);
+	max_lod = t->max_lod < 1000 ? base + t->max_lod : 1000;
+	// With no mipmap filter a base level other than 0 is still the one
+	// drawn: a mipmap sampler kept to that level. (Whether a pixel is
+	// magnified is then judged against level 0, not the base level: see
+	// PLAN.md, "OpenGL 1.2".)
+	if (base > 0 && !mip) {
+		sample |= gpu::SAMPLE_MIP_NEAREST;
+		min_lod = max_lod = (float)base;
+	}
 }
 
 // The units the engine draws: the second only where its shaders sample it

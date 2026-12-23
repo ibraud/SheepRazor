@@ -774,7 +774,7 @@ set glTexEnv mode GL_COMBINE_EXT (textured): no change
 set glTexEnv GL_TEXTURE_ENV_COLOR (textured, mode GL_BLEND): changes the drawing
 set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP (textured): changes the drawing
 set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP_TO_EDGE (textured): changes the drawing
-set glTexParameter GL_TEXTURE_BASE_LEVEL 1 (textured): no change
+set glTexParameter GL_TEXTURE_BASE_LEVEL 1 (textured): changes the drawing
 set glTexParameter GL_TEXTURE_MAX_LEVEL 1 (textured): no change
 set glTexParameter GL_TEXTURE_MIN_LOD 1 (textured): no change
 set glTexParameter GL_TEXTURE_MAX_LOD 1 (textured): no change

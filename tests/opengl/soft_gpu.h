@@ -46,33 +46,52 @@ static inline bool compare(uint32 f, float a, float b)
 	return true;
 }
 
-static void texel(const Texture *t, int x, int y, bool clamp_s, bool clamp_t, float *out)
+// The level a 2D texture is sampled at. Nothing here works out a level of
+// detail: it is taken as 0, which the sampler's range then moves (OpenGL
+// 1.2's base level and GL_TEXTURE_MIN_LOD reach the GPU as that range).
+static int level_for(const Texture *t, uint8 bits, int max_level, float min_lod, float max_lod)
 {
-	const int w = t->w, h = t->h;
+	if (!(bits & (gpu::SAMPLE_MIP_NEAREST | gpu::SAMPLE_MIP_LINEAR)))
+		return 0;
+	if (max_lod > (float)max_level)
+		max_lod = (float)max_level;
+	float lod = min_lod > 0 ? min_lod : 0;
+	if (lod > max_lod)
+		lod = max_lod > 0 ? max_lod : 0;
+	int level = (int)(lod + 0.5f);
+	if (level >= (int)t->levels.size())
+		level = (int)t->levels.size() - 1;
+	return level;
+}
+
+static void texel(const Texture *t, int level, int x, int y, bool clamp_s, bool clamp_t, float *out)
+{
+	const int w = (t->w >> level) ? (t->w >> level) : 1, h = (t->h >> level) ? (t->h >> level) : 1;
 	x = clamp_s ? (x < 0 ? 0 : x >= w ? w - 1 : x) : ((x % w) + w) % w;
 	y = clamp_t ? (y < 0 ? 0 : y >= h ? h - 1 : y) : ((y % h) + h) % h;
-	const uint32 p = t->levels[0][y * w + x];
+	const uint32 p = t->levels[level][y * w + x];
 	out[0] = ((p >> 16) & 255) / 255.0f;
 	out[1] = ((p >> 8) & 255) / 255.0f;
 	out[2] = (p & 255) / 255.0f;
 	out[3] = (p >> 24) / 255.0f;
 }
 
-static void sample(const Texture *t, float u, float v, bool linear, uint8 bits, float *out)
+static void sample(const Texture *t, float u, float v, bool linear, uint8 bits, float *out, int level = 0)
 {
 	const bool cs = bits & gpu::SAMPLE_CLAMP_S, ct = bits & gpu::SAMPLE_CLAMP_T;
+	const int w = (t->w >> level) ? (t->w >> level) : 1, h = (t->h >> level) ? (t->h >> level) : 1;
 	if (!linear) {
-		texel(t, (int)floorf(u * t->w), (int)floorf(v * t->h), cs, ct, out);
+		texel(t, level, (int)floorf(u * w), (int)floorf(v * h), cs, ct, out);
 		return;
 	}
-	const float fx = u * t->w - 0.5f, fy = v * t->h - 0.5f;
+	const float fx = u * w - 0.5f, fy = v * h - 0.5f;
 	const int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
 	const float ax = fx - x0, ay = fy - y0;
 	float a[4], b[4], c[4], d[4];
-	texel(t, x0, y0, cs, ct, a);
-	texel(t, x0 + 1, y0, cs, ct, b);
-	texel(t, x0, y0 + 1, cs, ct, c);
-	texel(t, x0 + 1, y0 + 1, cs, ct, d);
+	texel(t, level, x0, y0, cs, ct, a);
+	texel(t, level, x0 + 1, y0, cs, ct, b);
+	texel(t, level, x0, y0 + 1, cs, ct, c);
+	texel(t, level, x0 + 1, y0 + 1, cs, ct, d);
 	for (int i = 0; i < 4; i++)
 		out[i] = (a[i] * (1 - ax) + b[i] * ax) * (1 - ay) + (c[i] * (1 - ax) + d[i] * ax) * ay;
 }
@@ -153,7 +172,8 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 		if (s.volume)
 			sample3((const Texture *)s.texture, f.u, f.v, m.r, s.filter, given ? s.sample : 0, tx);
 		else
-			sample((const Texture *)s.texture, f.u, f.v, s.filter, given ? s.sample : 0, tx);
+			sample((const Texture *)s.texture, f.u, f.v, s.filter, given ? s.sample : 0, tx,
+				level_for((const Texture *)s.texture, given ? s.sample : 0, s.max_level, s.min_lod, s.max_lod));
 		float rgb[3] = {tx[0], tx[1], tx[2]}, alpha = c[3];
 		if (s.tex_op & gpu::TEXOP_DECAL)
 			for (int i = 0; i < 3; i++)
@@ -173,7 +193,8 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 		if (s.volume1)
 			sample3((const Texture *)s.texture1, f.u1, f.v1, m.r1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1);
 		else
-			sample((const Texture *)s.texture1, f.u1, f.v1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1);
+			sample((const Texture *)s.texture1, f.u1, f.v1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1,
+				level_for((const Texture *)s.texture1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, s.max_level1, s.min_lod1, s.max_lod1));
 		if (s.env1 == 1) for (int i = 0; i < 4; i++) c[i] *= t1[i];
 		else if (s.env1 == 2) for (int i = 0; i < 4; i++) c[i] = t1[i];
 		else if (s.env1 == 3) { for (int i = 0; i < 3; i++) c[i] += t1[i]; c[3] *= t1[3]; }

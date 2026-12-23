@@ -697,7 +697,7 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
 - `GL_EXTENSIONS=...`: replaces the extension string. By default it
   names the 17 extensions of Apple's OpenGL 1.2.4, in Apple's order (the
   table in `gl_query.cpp`; GL_ARB_multitexture only where the GPU draws
-  two texture units). `GL_EXTENSIONS=""` gives the empty string of
+  two texture units), then those made since (`more_extensions` there). `GL_EXTENSIONS=""` gives the empty string of
   before 2026-12-23: compare when a program draws wrong, since with the
   names it takes other paths (the Quake III demo draws with two units).
 - The measure is Apple's library as it behaves, not the specification:

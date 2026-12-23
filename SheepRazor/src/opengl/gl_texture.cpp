@@ -319,10 +319,8 @@ static void set_level(Context *c, Texture &t, int dims, int level, uint32 intern
 			t.gpu = gpu::TextureNewLevels(w0, h0, t.levels);
 			t.defined = 0;
 		}
-		if (level == 0) {
-			t.base = base_format(internal);
+		if (level == 0)
 			t.internal = internal;
-		}
 	} else if (level >= t.levels || level_size(t.w, level) != iw || level_size(t.h, level) != ih) {
 		// A level that is not of this texture's pyramid: kept for what it says of itself, and never drawn
 		Note("level %d is %dx%d, not of a %dx%d texture", level, iw, ih, t.w, t.h);
@@ -332,6 +330,7 @@ static void set_level(Context *c, Texture &t, int dims, int level, uint32 intern
 	if (!t.gpu)
 		return;
 	t.defined |= 1u << level;
+	tex_base_level_changed(t);
 	if (!image) {
 		std::vector<uint32> zero((size_t)iw * ih, 0);
 		gpu::TextureUpdateRect(t.gpu, level, 0, 0, iw, ih, &zero[0]);
@@ -375,6 +374,16 @@ static void set_rect(Texture &t, int dims, int level, int x, int y, int w, int h
 	for (int j = y0; j < y1; j++)
 		memcpy(&part[(size_t)(j - y0) * (x1 - x0)], image + (size_t)(j - y) * w + (x0 - x), (size_t)(x1 - x0) * 4);
 	gpu::TextureUpdateRect(t.gpu, level, x0, y0, x1 - x0, y1 - y0, &part[0]);
+}
+
+// A 1D or 2D texture's base format is its base level's (OpenGL 1.2.1,
+// 3.8.3): called when that level gets an image, and when another becomes
+// the base level. A 3D texture's is set where its GPU texture is made.
+void tex_base_level_changed(Texture &t)
+{
+	const int32 b = t.base_level;
+	if (t.target != GL_TEXTURE_3D && b >= 0 && b < MAX_LEVELS && t.level_w[b])
+		t.base = base_format(t.level_internal[b]);
 }
 
 void tex_level_argb(Context *c, Texture &t, int level, uint32 internal, int w, int h, int border, const uint32 *image)
@@ -715,7 +724,7 @@ static void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
 	case GL_TEXTURE_WRAP_T: t.wrap_t = v; break;
 	case GL_TEXTURE_WRAP_R: t.wrap_r = v; break;
 	// OpenGL 1.2's levels (3.8.3): a 3D texture's GPU texture is made from them
-	case GL_TEXTURE_BASE_LEVEL: t.base_level = (int32)value; t.stale = true; break;
+	case GL_TEXTURE_BASE_LEVEL: t.base_level = (int32)value; t.stale = true; tex_base_level_changed(t); break;
 	case GL_TEXTURE_MAX_LEVEL: t.max_level = (int32)value; t.stale = true; break;
 	case GL_TEXTURE_MIN_LOD: t.min_lod = value; break;
 	case GL_TEXTURE_MAX_LOD: t.max_lod = value; break;
