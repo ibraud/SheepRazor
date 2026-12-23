@@ -46,7 +46,7 @@ c++ -std=c++11 -O1 -Wall -I. -I"$out.d" -I../../tools/gl/gltest -o "$out" test_o
 "$out" oracle_apple.txt oracle_exceptions.txt
 out="${TMPDIR:-/tmp}/opengl_test_script"
 c++ -std=c++11 -O2 -Wall -I. -I../../tools/gl/gltest -o "$out" test_script.cpp ../../SheepRazor/src/opengl/gl_*.cpp
-for s in formats store tex buf plain; do
+for s in formats store tex buf plain aux; do
 	python3 -I ../../tools/gl/mkglscript.py text "$s" > "$out.$s.txt"
 	"$out" "$out.$s.txt" "apple/$s.txt" "apple/$s.known.txt" > "$out.$s.log" || { grep -A3 '^FAIL' "$out.$s.log" | head -40; tail -1 "$out.$s.log"; exit 1; }
 	tail -1 "$out.$s.log"
