@@ -367,6 +367,122 @@ static void test_new_extended_wakeup_set()
 	expect(tick(1000), "A", "at 10 ms");
 }
 
+// What RmvTime leaves in tmCount: the time left as negated microseconds
+// while that fits 32 bits, otherwise in milliseconds; 0 for a task that is
+// overdue, has run, or was never primed.
+static void expect_count(int i, int32 want, const char *step)
+{
+	int32 got = (int32)ReadMacInt32(task(i) + tmCount);
+	if (got != want) {
+		char msg[200];
+		snprintf(msg, sizeof(msg), "%s: tmCount %d, expected %d", step, got, want);
+		fail(msg);
+	}
+}
+
+static void test_remove_count()
+{
+	reset("tmCount after RmvTime");
+	ins(A); ins(B); ins(C);
+	WriteMacInt32(task(C) + tmCount, 0x55555555);
+	RmvTime(task(C));
+	expect_count(C, 0, "never primed");
+	PrimeTime(task(A), 10);
+	PrimeTime(task(B), -2500);
+	expect(tick(1000), "", "at 1 ms");
+	RmvTime(task(A));
+	expect_count(A, -9000, "9 ms left");
+	RmvTime(task(B));
+	expect_count(B, -1500, "1500 us left");
+	ins(A); ins(B); ins(C);
+	PrimeTime(task(A), 3000000);		// 50 minutes: more microseconds than 31 bits
+	PrimeTime(task(B), 5);
+	PrimeTime(task(C), 5);
+	clock_us += 6000;					// B and C are overdue, and C has run
+	WriteMacInt16(task(C) + qType, ReadMacInt16(task(C) + qType) & 0x7fff);
+	RmvTime(task(A));
+	expect_count(A, 2999994, "50 minutes less 6 ms left");
+	RmvTime(task(B));
+	expect_count(B, 0, "overdue");
+	RmvTime(task(C));
+	expect_count(C, 0, "has run");
+}
+
+// An extended task stopped before its time with RmvTime, inserted again with
+// InsXTime and primed with a count of 0 goes on to the time it was first
+// primed for ("you can continue the previous delay", Inside Macintosh:
+// Processes, PrimeTime).
+static void test_continue_delay()
+{
+	reset("extended task stopped, then continued with a count of 0");
+	ins(A, TRAP_INSXTIME);
+	PrimeTime(task(A), 10);
+	expect(tick(4000), "", "at 4 ms");
+	RmvTime(task(A));
+	expect_count(A, -6000, "6 ms left");
+	clock_us += 1000;
+	InsTime(task(A), TRAP_INSXTIME);
+	PrimeTime(task(A), 0);
+	expect(tick(4000), "", "at 9 ms");
+	expect(tick(1000), "A", "at 10 ms");
+}
+
+// The same with a delay whose remainder RmvTime gives in milliseconds, a
+// count of more than 16 bits.
+static void test_continue_long_delay()
+{
+	reset("extended task with a long delay stopped, then continued");
+	ins(A, TRAP_INSXTIME);
+	PrimeTime(task(A), 3000000);
+	expect(tick(1000000), "", "at 1 s");
+	RmvTime(task(A));
+	expect_count(A, 2999000, "2999 s left");
+	InsTime(task(A), TRAP_INSXTIME);
+	PrimeTime(task(A), 0);
+	expect(tick(2998000000LL), "", "at 2999 s");
+	expect(tick(1000000), "A", "at 3000 s");
+}
+
+// A stopped task whose time passes before it is continued runs at once.
+static void test_continue_late()
+{
+	reset("extended task continued after its time");
+	ins(A, TRAP_INSXTIME);
+	PrimeTime(task(A), 10);
+	expect(tick(4000), "", "at 4 ms");
+	RmvTime(task(A));
+	clock_us += 20000;
+	InsTime(task(A), TRAP_INSXTIME);
+	PrimeTime(task(A), 0);
+	expect(tick(0), "A", "at 24 ms");
+}
+
+// A count of 0 for a task that is not extended, or whose tmWakeUp is clear,
+// means now.
+static void test_count_zero()
+{
+	reset("a count of 0");
+	ins(A); ins(B, TRAP_INSXTIME);
+	WriteMacInt32(task(A) + tmCount, 0x00050000);	// not a time: PrimeTime does not read it
+	WriteMacInt32(task(B) + tmCount, 0x00050000);
+	PrimeTime(task(A), 0);
+	PrimeTime(task(B), 0);
+	expect(tick(0), "B A", "at once");
+}
+
+// Negative counts are microseconds, and the whole 32 bits count.
+static void test_microseconds()
+{
+	reset("counts in microseconds");
+	ins(A); ins(B);
+	PrimeTime(task(A), -500);
+	PrimeTime(task(B), -70000000);		// 70 s
+	expect(tick(499), "", "at 499 us");
+	expect(tick(1), "A", "at 500 us");
+	expect(tick(69999499), "", "at 70 s less 1 us");
+	expect(tick(1), "B", "at 70 s");
+}
+
 // Removing a task twice warns and changes nothing.
 static void test_remove_twice()
 {
@@ -379,8 +495,23 @@ static void test_remove_twice()
 	expect(tick(2000), "A", "first pass");
 }
 
-int main()
+// The three warnings, then the end of the process with nothing flushed, as
+// when a signal kills the emulator. run.sh sends the output to a file and
+// looks for the warnings there.
+static void warn_and_die()
 {
+	reset("warnings");
+	ins(A);
+	InsTime(task(A), TRAP_INSTIME);
+	RmvTime(task(B));
+	PrimeTime(task(B), 1);
+	_Exit(0);
+}
+
+int main(int argc, char **argv)
+{
+	if (argc > 1 && !strcmp(argv[1], "warn"))
+		warn_and_die();
 	setvbuf(stdout, NULL, _IONBF, 0);
 	test_basic();
 	test_remove_self();
@@ -394,6 +525,12 @@ int main()
 	test_prime_later_due();
 	test_reinsert_extended();
 	test_new_extended_wakeup_set();
+	test_remove_count();
+	test_continue_delay();
+	test_continue_long_delay();
+	test_continue_late();
+	test_count_zero();
+	test_microseconds();
 	TimerReset();
 	if (failures) {
 		printf("%d failure(s)\n", failures);

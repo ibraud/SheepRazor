@@ -846,6 +846,24 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   codec registers on command lists, then the MP calls inside the
   emulator (`SS_PK_TEST=1`; `--bin PATH` names the emulator).
 
+### Time Manager
+
+- `tests/timer/run.sh` needs no guest: the Time Manager's rules on a clock
+  the test sets, then the host's own time functions and timer thread on
+  the real clock, with how late the calls came. Run it on each host after
+  a change to `timer.cpp`, `timer_unix.cpp` or `timer_windows.cpp`.
+- `python3 tools/timer/mktmtest.py` makes "SheepRazor TM Test", a guest
+  program that inserts, primes and removes Time Manager tasks for 20
+  seconds, from its loop and from the tasks' own routines. Put it in
+  Startup Items with `hcopy -m`, or on a small HFS disk of its own for a
+  guest whose disk is Mac OS Extended, and read it with `python3
+  tools/timer/tmread.py --port N` (`testctl` set): exit 0 when the counts
+  left by `RmvTime`, the calls of the drift-free tasks and the guest's
+  ticks a second (59 to 61) are right. The docstrings give the stages.
+- The warnings `InsTime(...): Task re-inserted`, `RmvTime(...): Descriptor
+  not found` and `PrimeTime(...): Descriptor not found` are on standard
+  error. Mac OS 9.2.2 gives the second 3 to 5 times a boot.
+
 ### QuickDraw acceleration
 
 - `gfxaccel true` (the default) draws some of Native QuickDraw's

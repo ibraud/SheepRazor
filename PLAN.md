@@ -678,13 +678,22 @@ and what each has left.
   guest draws each VBL presents the whole frame (`SS_PRESENT_REPEAT`).
   Left: a game at Millions and Thousands by hand; Windows.
 - #19 boot-dirty-disk: a Windows link and run.
-- #20 tm-crash (`timer.cpp`: the task walk, new tasks' wake-up times,
-  `tests/timer`): the hands-on checklist. Found and not fixed:
-  `PrimeTime(0)` reads the 32-bit `tmCount` as 16 bits. The crash that led
-  there is set aside: on 2026-12-11 Mixed Mode jumped through a Time
-  Manager task's overwritten transition vector, in the application area,
-  and the emulator quit. Which program owned the task is not known; the
-  timer's warnings go to buffered standard output, so a crash can lose them.
+- #20 tm-crash (`timer.cpp`, `tests/timer`, `tools/timer`): the hands-on
+  checklist. The crash that led there is set aside: on 2026-12-11 Mixed
+  Mode jumped through a Time Manager task's overwritten transition vector,
+  in the application area, and the emulator quit; the task's program is
+  not known. 2026-12-22 (`fix/timer-tasks`), fixed, each with a test:
+  `PrimeTime(0)` on a stopped extended task; macOS `RmvTime` on a task
+  already due; a count of -0x80000000; ticks dropped on the old ROMs while
+  the guest was in an interrupt; `TimerExit` leaving the timer thread
+  running; the macOS timer thread losing a change of its wake-up time (the
+  9.2.2 stall at "Starting Up": it waits in a kqueue now); warnings go to
+  standard error. The numbers are in the commit messages. Left: a call on
+  9.0.4 comes about 240 us late (30 us under the pseudo-kernel, 330 us on
+  Windows); on the old ROMs a tick is still dropped when the guest stays in
+  an interrupt over 4 ms; 9.2.2 warns of `RmvTime` for tasks never
+  inserted, 3 to 5 times a boot; a count above a day is not cut down to
+  it; Linux keeps time on CLOCK_REALTIME.
 - #23 isa-tests (on #13): recorded results for every instruction. AltiVec
   and the other PowerPC instructions are done. 68k leg: declined by the
   owner.

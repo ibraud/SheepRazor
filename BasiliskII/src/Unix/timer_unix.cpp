@@ -193,9 +193,10 @@ void timer_mac2host_time(tm_time_t &res, int32 mactime)
 		res.tv_sec = mactime / 1000;
 		res.tv_nsec = (mactime % 1000) * 1000000;
 	} else {
-		// Time in negative microseconds
-		res.tv_sec = -mactime / 1000000;
-		res.tv_nsec = (-mactime % 1000000) * 1000;
+		// Time in negative microseconds (64 bits: -0x80000000 has no int32)
+		const int64 usec = -(int64)mactime;
+		res.tv_sec = usec / 1000000;
+		res.tv_nsec = (usec % 1000000) * 1000;
 	}
 #else
 	if (mactime > 0) {
@@ -203,9 +204,10 @@ void timer_mac2host_time(tm_time_t &res, int32 mactime)
 		res.tv_sec = mactime / 1000;
 		res.tv_usec = (mactime % 1000) * 1000;
 	} else {
-		// Time in negative microseconds
-		res.tv_sec = -mactime / 1000000;
-		res.tv_usec = -mactime % 1000000;
+		// Time in negative microseconds (64 bits: -0x80000000 has no int32)
+		const int64 usec = -(int64)mactime;
+		res.tv_sec = usec / 1000000;
+		res.tv_usec = usec % 1000000;
 	}
 #endif
 }
@@ -219,7 +221,13 @@ void timer_mac2host_time(tm_time_t &res, int32 mactime)
 
 int32 timer_host2mac_time(tm_time_t hosttime)
 {
+#if defined(__MACH__)
+	// mach_timespec_t counts seconds unsigned, so a time before zero comes
+	// out of timer_sub_time() as seconds from 0x80000000 up
+	if ((int32)hosttime.tv_sec < 0)
+#else
 	if (hosttime.tv_sec < 0)
+#endif
 		return 0;
 	else {
 #if defined(HAVE_CLOCK_GETTIME) || defined(__MACH__)

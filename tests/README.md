@@ -26,7 +26,7 @@ under Diagnosis.
 | `tests/deps/run.sh` | The include-graph checker (`tools/deps`) on small trees, then the layer rule on this tree, and on macOS each header compiled alone. | Python 3; for the headers, the macOS build's compiler and SDL 3. | 60 s |
 | `tests/vmalloc/run.sh` | `vm_bulk.h`, the record of which parts of the one block of guest memory are given out (64-bit Windows); `vm_low.h`, guest memory below 2 GB (Linux on x86-64): the layout on any host, the reservation itself there. | A C++ compiler. | 3 s |
 | `tests/spinlock/run.sh` | The spinlock of `Unix/sysdeps.h` under the CPU's special flags: two threads that set, clear and count under it; with `--obj DIR` (x86, a built tree's `obj` folder, `objdump`) also that no store follows an unlock in the dyngen JIT's `op_spcflags_clear` and in `check_spcflags`. | A C++ compiler. | 2 s |
-| `tests/timer/run.sh` | The Time Manager (`BasiliskII/src/timer.cpp`) with stand-ins, under AddressSanitizer and with freed memory kept. | A C++ compiler. | 2 s |
+| `tests/timer/run.sh` | The Time Manager (`BasiliskII/src/timer.cpp`): its rules with stand-ins and a clock the test sets, under AddressSanitizer and with freed memory kept; its warnings kept when the process dies; then the host's own time functions and timer thread on the real clock (`quick` shortens that). | A C++ compiler. On Windows an MSYS2 MinGW shell, with `NOASAN=1`. | 12 s |
 | `python3 tests/test_fatal_fault_handler.py` | The emulator's handler for a memory fault it cannot skip: diagnostics kept, the right way out. See [README.fatal-fault.md](README.fatal-fault.md). | A C++17 compiler. On macOS it may leave a crash report for its faulting subprocess. | 4 s |
 | `tests/sigsegv/win64_chain_test.cpp` | 64-bit Windows: a memory fault in code made at run time, or in a function called from it, reaches `sigsegv.cpp`'s handler and is skipped. The build command is at the top of the file. | MinGW (x86-64); run on Windows. | 1 s |
 | `tests/fenv/host_fenv_test.cpp` | 64-bit Windows: `ieeefp.hpp`'s `host_fe*` against the C library's fenv. The build command is at the top of the file. | MinGW (x86-64); run on Windows. | not timed here |
@@ -38,6 +38,6 @@ cleanly (AGENTS.md, "Boot check"; 20 to 40 s a boot).
 
 Other tests that need a guest (AGENTS.md says how): Gamepad Probe with
 `GAMEPAD_PROBE=test`, "SheepRazor GL Test" and its variants, "QD Check",
-`tools/guestwin/hostcheck.py`.
+`tools/guestwin/hostcheck.py`, "SheepRazor TM Test" with `tools/timer/tmread.py`.
 
 A new test folder gets a row here.

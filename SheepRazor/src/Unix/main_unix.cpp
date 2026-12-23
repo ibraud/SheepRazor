@@ -1709,8 +1709,23 @@ static void *tick_func(void *arg)
 			WriteMacInt32(0x20c, TimerDateTime());
 		}
 
-		// Trigger 60Hz interrupt
-		if (PkActive() || ReadMacInt32(XLM_IRQ_NEST) == 0) {	// the pseudo-kernel masks its own
+		// Trigger 60Hz interrupt. Between an interrupt, or an entry to the
+		// 68k emulator, and its return the guest has XLM_IRQ_NEST raised,
+		// and a tick that came due then was dropped: Ticks lost time in
+		// step with the interrupt load (one tick in four with Time Manager
+		// tasks every 100 us). Give the guest up to 4 ms to come out. One
+		// reading of the level decides: a second one, with tasks that
+		// often, finds it raised again.
+		bool raise = PkActive();	// the pseudo-kernel masks its own
+		for (int i = 0; !raise && !tick_thread_cancel; i++) {
+			if (ReadMacInt32(XLM_IRQ_NEST) == 0)
+				raise = true;
+			else if (i >= 40)
+				break;
+			else
+				Delay_usec(100);
+		}
+		if (raise) {
 			SetInterruptFlag(INTFLAG_VIA);
 			TriggerInterrupt();
 		}
