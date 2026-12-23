@@ -5265,6 +5265,23 @@ finds changes; it does not show which result is correct. The work is in
 
 ### Other planned work
 
+**OpenGL against Apple's 1.2.4 (research, 2026-12-22).** Apple's last
+OpenGL for Mac OS 9, 1.2.4 in 9.2.2, is a product version: its software
+renderer answers GL_VERSION "1.1" with 17 extensions (measured in a guest
+with `tools/gl/mkglprobe.py`), and takes BGRA, packed pixels, rescale
+normal and edge clamp as extensions, not 3D textures, texture level
+parameters or the imaging subset. Its library exports 66 names more than
+ours, all of OpenGL 1.2 and imaging among them; a program that imports one
+does not start with ours. Ours has every call of 1.0 and 1.1: 225 done, 45
+partial, 66 stubs (`tests/opengl/coverage.txt`, kept by `test_coverage`).
+Faults seen: enumerants are not checked, packed-type textures come out
+black without an error, lists replay `glMaterialfv` and its kin from the
+caller's pointer, `glRect*v` draw nothing. Stages planned: advertise what
+works; 1.1 made right on the CPU; Apple's export table; the pixel path;
+blend equation, texture levels and separate specular; then 3D textures,
+the one stage that makes "1.2" honest. Open: which target, and what
+GL_VERSION should say.
+
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction
   tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:
