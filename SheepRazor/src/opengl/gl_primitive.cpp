@@ -526,6 +526,10 @@ struct PolyEdge {
 // its edge, the edges before and after it, and the edge across the polygon
 // from it: all of a quad's. A polygon of more corners than four is right
 // but where it is so small or thin that a pixel has another of its edges in it.
+// Kept out of draw_polygon(), which every plain polygon goes through: inlined there it made each one slower
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
 void smooth_polygon(Assembly &as, const WinV *win, int m, const Vtx *flat, bool back, const Env &env, float z_offset)
 {
 	// The corners as the GPU would get them
