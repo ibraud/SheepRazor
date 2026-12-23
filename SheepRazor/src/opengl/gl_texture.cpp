@@ -648,6 +648,7 @@ static void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
 	}
 	Texture &t = *texture_of(c, target);
 	const uint32 v = (uint32)value;
+	// The values are those Apple's renderer takes: gl_check.cpp, check_TexParameter
 	switch (pname) {
 	case GL_TEXTURE_MIN_FILTER: t.min_filter = v; break;
 	case GL_TEXTURE_MAG_FILTER: t.mag_filter = v; break;

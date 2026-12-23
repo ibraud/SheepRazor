@@ -10,7 +10,11 @@ SamplerState smp1 : register(s1, space2);
 cbuffer FU : register(b0, space3)
 {
 	float4 a;		// Textured, texture operation, alpha test, alpha reference
-	float4 b;		// x: depth from 1/w instead of z; y: unit 1's environment (0 none, 1 modulate, 2 replace, 3 add, 4 decal)
+	float4 b;		// x: depth from 1/w instead of z; y: unit 1's environment (gpu_draw.h's ENV1_ values);
+					// z, w: the colour goes out times z plus w (1, 0 as drawn; -1, 1 inverted; 0, 1 one)
+	float4 e0;		// OpenGL's texture environment colour of unit 0
+	float4 e1;		// The same of unit 1
+	float4 l;		// x, y: added to the mipmap level of unit 0 and of unit 1
 };
 
 struct FIn
@@ -43,14 +47,20 @@ FOut main(FIn i)
 		ks *= k;
 	}
 	if (a.x > 0.5) {
-		float4 t = tex.Sample(smp, i.uv);
+		float4 t = tex.SampleBias(smp, i.uv, l.x);
 		int op = int(a.y);
 		float3 rgb = t.rgb;
 		float alpha = c.a;
 		if (op & 4)
 			rgb = t.a * t.rgb + (1.0 - t.a) * c.rgb;	// Decal
+		else if (op & 32)
+			alpha += t.a * (e0.a - alpha);				// OpenGL's GL_BLEND on an intensity texture
+		else if (op & 16)
+			alpha += t.a;								// GL_ADD on one
 		else
 			alpha *= t.a;
+		if (op & 8)
+			rgb = c.rgb + t.rgb * (e0.rgb - c.rgb);		// GL_BLEND
 		if (op & 1)
 			rgb *= kd;
 		if (op & 2)
@@ -62,15 +72,26 @@ FOut main(FIn i)
 	const int env1 = int(b.y);
 	if (env1 != 0) {
 		const float2 uv1 = abs(i.g1) > 1e-30 ? i.uv1 / i.g1 : float2(0.0, 0.0);
-		const float4 t1 = tex1.Sample(smp1, uv1);
+		const float4 t1 = tex1.SampleBias(smp1, uv1, l.y);
+		c = saturate(c);		// Each unit's result is clamped before the next takes it
 		if (env1 == 1)
 			c = c * t1;
 		else if (env1 == 2)
 			c = t1;
 		else if (env1 == 3)
 			c = float4(c.rgb + t1.rgb, c.a * t1.a);
-		else
+		else if (env1 == 4)
 			c = float4(c.rgb * (1.0 - t1.a) + t1.rgb * t1.a, c.a);
+		else if (env1 == 5)
+			c = float4(c.rgb + t1.rgb * (e1.rgb - c.rgb), c.a * t1.a);
+		else if (env1 == 6)
+			c = float4(t1.rgb, c.a);
+		else if (env1 == 7)
+			c = float4(c.rgb, t1.a);
+		else if (env1 == 8)
+			c = c + t1;
+		else
+			c = c + t1 * (e1 - c);
 	}
 
 	int f = int(a.z);
@@ -86,7 +107,7 @@ FOut main(FIn i)
 		discard;
 
 	FOut o;
-	o.color = saturate(c);
+	o.color = saturate(c) * b.z + b.w;
 	o.depth = b.x > 0.5 ? 1.0 / (1.0 + max(i.inv_w, 0.0)) : i.z;
 	return o;
 }

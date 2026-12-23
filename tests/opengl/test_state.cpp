@@ -984,6 +984,430 @@ static void raster()
 		&& !noted("glReadPixels of this format or type"));
 }
 
+// --- The GPU side of the state: blend equations, logic ops, texture
+// environments, the LOD bias, hints, normals, points and lines. What is
+// expected is what Apple's OpenGL 1.2.4 answered and drew for the same
+// calls (tools/gl/mkglstate.py asks it), where it could be asked. ---
+
+enum {
+	GL_FUNC_ADD_EXT = 0x8006, GL_MIN_EXT = 0x8007, GL_MAX_EXT = 0x8008, GL_BLEND_EQUATION_EXT = 0x8009,
+	GL_FUNC_SUBTRACT_EXT = 0x800a, GL_FUNC_REVERSE_SUBTRACT_EXT = 0x800b, GL_BLEND_COLOR_EXT = 0x8005,
+	GL_CONSTANT_COLOR_EXT = 0x8001, GL_ONE = 1, GL_ZERO = 0, GL_SRC_COLOR = 0x300, GL_DST_COLOR = 0x306,
+	GL_COLOR_LOGIC_OP = 0xbf2, GL_LOGIC_OP_MODE = 0xbf0, GL_LOGIC_OP = 0xbf1, GL_CLEAR = 0x1500, GL_COPY = 0x1503,
+	GL_XOR = 0x1506, GL_NOR = 0x1508, GL_INVERT = 0x150a, GL_OR_REVERSE = 0x150b, GL_NAND = 0x150e, GL_SET = 0x150f,
+	GL_DECAL = 0x2101, GL_MODULATE = 0x2100, GL_ADD = 0x104, GL_COMBINE_EXT = 0x8570, GL_TEXTURE_ENV_COLOR = 0x2201,
+	GL_INTENSITY = 0x8049, GL_TEXTURE_FILTER_CONTROL_EXT = 0x8500, GL_TEXTURE_LOD_BIAS_EXT = 0x8501,
+	GL_CLAMP_TO_EDGE = 0x812f, GL_CLAMP_TO_BORDER = 0x812d, GL_TEXTURE_PRIORITY = 0x8066,
+	GL_TEXTURE_BORDER_COLOR = 0x1004, GL_TEXTURE_MAX_ANISOTROPY_EXT = 0x84fe, GL_TEXTURE_MAX_LOD = 0x813b,
+	GL_FOG_HINT = 0xc54, GL_TRANSFORM_HINT_APPLE = 0x85b1, GL_CLIP_VOLUME_CLIPPING_HINT_EXT = 0x80f0,
+	GL_DONT_CARE = 0x1100, GL_NICEST = 0x1102, GL_RESCALE_NORMAL_EXT = 0x803a, GL_NORMALIZE = 0xba1,
+	GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE = 0x85b0, GL_LIGHT_MODEL_AMBIENT = 0xb53, GL_SPECULAR = 0x1202,
+	GL_SHININESS = 0x1601, GL_POINT_SMOOTH = 0xb10, GL_LINE_SMOOTH = 0xb20, GL_POINT_SIZE_RANGE = 0xb12,
+	GL_LINE_WIDTH_RANGE = 0xb22, GL_DITHER = 0xbd0, GL_POINT_SIZE = 0xb11, GL_LINE_WIDTH = 0xb21, GL_TEXTURE_WRAP_T = 0x2803
+};
+
+// The bounds of what the last draw covered, in the target's pixels
+static void bounds(const Drawn &d, float &x0, float &y0, float &x1, float &y1)
+{
+	x0 = y0 = 1e9f;
+	x1 = y1 = -1e9f;
+	for (size_t i = 0; i < d.v.size(); i++) {
+		if (d.v[i].x < x0) x0 = d.v[i].x;
+		if (d.v[i].x > x1) x1 = d.v[i].x;
+		if (d.v[i].y < y0) y0 = d.v[i].y;
+		if (d.v[i].y > y1) y1 = d.v[i].y;
+	}
+}
+
+// A 2 by 2 texture of one colour with this internal format, bound
+static void plain_texture(uint32 name, uint32 internal)
+{
+	const uint32 px = bytes({102, 153, 204, 128, 102, 153, 204, 128, 102, 153, 204, 128, 102, 153, 204, 128});
+	C(glBindTexture, GL_TEXTURE_2D, name);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, internal, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+}
+
+static const Drawn *one_triangle()
+{
+	draws.clear();
+	triangle();
+	return draws.size() == 1 ? &draws[0] : NULL;
+}
+
+static void blending_and_logic_ops()
+{
+	C(glGetError);
+	check("the blend equation starts as GL_FUNC_ADD_EXT", get_int(GL_BLEND_EQUATION_EXT) == GL_FUNC_ADD_EXT);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_ONE, GL_ONE);
+	static const struct { uint32 e; int op; } equations[] = {
+		{GL_FUNC_SUBTRACT_EXT, gpu::BO_SUBTRACT}, {GL_FUNC_REVERSE_SUBTRACT_EXT, gpu::BO_REVERSE_SUBTRACT},
+		{GL_MIN_EXT, gpu::BO_MIN}, {GL_MAX_EXT, gpu::BO_MAX}, {GL_FUNC_ADD_EXT, gpu::BO_ADD}
+	};
+	for (size_t i = 0; i < 5; i++) {
+		C(glBlendEquationEXT, equations[i].e);
+		const Drawn *d = one_triangle();
+		check("glBlendEquationEXT: kept, and drawn with", get_int(GL_BLEND_EQUATION_EXT) == (int)equations[i].e
+			&& d && d->s.blend_op == equations[i].op && d->s.src_factor == gpu::BF_ONE && d->s.dst_factor == gpu::BF_ONE);
+	}
+	C(glBlendEquationEXT, GL_MAX_EXT);
+	C(glBlendEquationEXT, GL_LOGIC_OP);
+	check("glBlendEquationEXT(GL_LOGIC_OP): GL_INVALID_ENUM, as Apple's", C(glGetError) == GL_INVALID_ENUM
+		&& get_int(GL_BLEND_EQUATION_EXT) == GL_MAX_EXT);
+	C(glDisable, GL_BLEND);
+	const Drawn *d = one_triangle();
+	check("with GL_BLEND off the equation is not used", d && d->s.blend_op == gpu::BO_ADD && d->s.dst_factor == gpu::BF_ZERO);
+	C(glBlendEquationEXT, GL_FUNC_ADD_EXT);
+
+	C(glBlendColorEXT, 0.125f, 2.0f, -1.0f, 0.5f);
+	check("glBlendColorEXT: kept, clamped", get_f(GL_BLEND_COLOR_EXT, 0) == 0.125f && get_f(GL_BLEND_COLOR_EXT, 1) == 1
+		&& get_f(GL_BLEND_COLOR_EXT, 2) == 0 && get_f(GL_BLEND_COLOR_EXT, 3) == 0.5f);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	C(glBlendFunc, GL_CONSTANT_COLOR_EXT, GL_ZERO);
+	check("glBlendFunc(GL_CONSTANT_COLOR_EXT): GL_INVALID_ENUM, as Apple's", C(glGetError) == GL_INVALID_ENUM
+		&& get_int(GL_BLEND_SRC) == GL_SRC_ALPHA);
+	C(glBlendFunc, GL_SRC_COLOR, GL_ZERO);
+	check("the source colour is no source factor in OpenGL 1.1", C(glGetError) == GL_INVALID_ENUM);
+	C(glBlendFunc, GL_ONE, GL_DST_COLOR);
+	check("nor the destination colour a destination factor", C(glGetError) == GL_INVALID_ENUM);
+	C(glBlendFunc, GL_DST_COLOR, GL_SRC_COLOR);
+	check("the other way round they are", C(glGetError) == 0 && get_int(GL_BLEND_DST) == GL_SRC_COLOR);
+
+	// Logic ops: one blend each, but two that take a second pass
+	check("the logic op starts as GL_COPY", get_int(GL_LOGIC_OP_MODE) == GL_COPY && get_int(GL_COLOR_LOGIC_OP) == 0);
+	C(glEnable, GL_BLEND);
+	C(glEnable, GL_COLOR_LOGIC_OP);
+	using namespace gpu;
+	static const struct { uint32 op; int mode, src, dst; } ops[] = {
+		{GL_CLEAR, SRC_DRAWN, BF_ZERO, BF_ZERO}, {GL_COPY, SRC_DRAWN, BF_ONE, BF_ZERO},
+		{GL_XOR, SRC_DRAWN, BF_ONE_MINUS_DST_COLOR, BF_ONE_MINUS_SRC_COLOR}, {GL_NOR, SRC_INVERTED, BF_ONE_MINUS_DST_COLOR, BF_ZERO},
+		{GL_INVERT, SRC_ONE, BF_ONE_MINUS_DST_COLOR, BF_ZERO}, {GL_SET, SRC_ONE, BF_ONE, BF_ZERO}
+	};
+	for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+		C(glLogicOp, ops[i].op);
+		d = one_triangle();
+		check("a logic op in one blend, in place of the blending that is on", get_int(GL_LOGIC_OP_MODE) == (int)ops[i].op && d
+			&& d->s.src_mode == ops[i].mode && d->s.src_factor == ops[i].src && d->s.dst_factor == ops[i].dst);
+	}
+	C(glLogicOp, GL_NAND);
+	draws.clear();
+	triangle();
+	check("GL_NAND: GL_AND, then GL_INVERT over the same triangles", draws.size() == 2
+		&& draws[0].s.src_factor == BF_DST_COLOR && draws[0].s.dst_factor == BF_ZERO && draws[0].s.src_mode == SRC_DRAWN
+		&& draws[1].s.src_factor == BF_ONE_MINUS_DST_COLOR && draws[1].s.src_mode == SRC_ONE
+		&& draws[1].v.size() == draws[0].v.size());
+	C(glLogicOp, GL_OR_REVERSE);
+	draws.clear();
+	triangle();
+	check("GL_OR_REVERSE: GL_INVERT, then GL_OR", draws.size() == 2 && draws[0].s.src_mode == SRC_ONE
+		&& draws[1].s.src_factor == BF_ONE_MINUS_DST_COLOR && draws[1].s.dst_factor == BF_ONE && draws[1].s.src_mode == SRC_DRAWN);
+	C(glLogicOp, 0x1510);
+	check("a logic op there is not: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM && get_int(GL_LOGIC_OP_MODE) == GL_OR_REVERSE);
+	C(glLogicOp, GL_COPY);
+	C(glDisable, GL_COLOR_LOGIC_OP);
+	C(glDisable, GL_BLEND);
+	C(glBlendFunc, GL_ONE, GL_ZERO);
+	check("GL_DITHER is on at the start", get_int(GL_DITHER) == 1 && C(glIsEnabled, GL_DITHER) == 1);
+}
+
+static void environments()
+{
+	C(glGetError);
+	C(glEnable, GL_TEXTURE_2D);
+	const uint32 colour = floats({0.25f, 0.5f, 2.0f, -1.0f});
+	C(glTexEnvfv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, colour);
+	C(glGetTexEnvfv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, scratch);
+	check("the environment colour: kept, clamped, given back", get_float(scratch) == 0.25f && get_float(scratch + 4) == 0.5f
+		&& get_float(scratch + 8) == 1 && get_float(scratch + 12) == 0);
+
+	plain_texture(90, GL_RGB);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_BLEND);
+	const Drawn *d = one_triangle();
+	check("GL_BLEND: towards the environment colour by the texture's", d && d->s.tex_op == gpu::TEXOP_BLEND
+		&& d->s.env_color[0] == 0.25f && d->s.env_color[2] == 1 && d->v[0].kr == 1 && d->v[0].sr == 0);
+	plain_texture(91, GL_INTENSITY);
+	d = one_triangle();
+	check("...and alpha too, for an intensity texture", d && d->s.tex_op == (gpu::TEXOP_BLEND | gpu::TEXOP_ALPHA_BLEND));
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
+	d = one_triangle();
+	check("GL_ADD on an intensity texture adds alpha too", d && d->s.tex_op == (3 | gpu::TEXOP_ALPHA_ADD));
+	plain_texture(92, GL_ALPHA);
+	d = one_triangle();
+	check("GL_ADD on an alpha texture: the colour stays, alpha is multiplied", d && d->s.tex_op == 1 && d->v[0].kr == d->v[0].r);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_BLEND);
+	d = one_triangle();
+	check("GL_BLEND on an alpha texture: the same", d && d->s.tex_op == 1);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+	d = one_triangle();
+	check("GL_DECAL on a texture without colour of its own leaves the fragment", d && d->s.texture == NULL);
+	plain_texture(93, GL_RGBA);
+	d = one_triangle();
+	check("GL_DECAL on an RGBA texture", d && d->s.texture && d->s.tex_op == gpu::TEXOP_DECAL);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);
+	C(glGetTexEnviv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, scratch);
+	d = one_triangle();
+	check("GL_COMBINE_EXT is taken, as Apple's takes it, and drawn as GL_MODULATE", C(glGetError) == 0
+		&& ReadMacInt32(scratch) == GL_COMBINE_EXT && d && d->s.tex_op == 1);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, 0x0bad);
+	C(glGetTexEnviv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, scratch);
+	check("an environment there is not: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM && ReadMacInt32(scratch) == GL_COMBINE_EXT);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+	// The LOD bias of GL_EXT_texture_lod_bias, a number of any size
+	C(glTexEnvf, GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, 1.5f);
+	C(glGetTexEnvfv, GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, scratch);
+	d = one_triangle();
+	check("the LOD bias: kept, given back, drawn with", C(glGetError) == 0 && get_float(scratch) == 1.5f && d && d->s.lod_bias == 1.5f);
+	C(glTexEnvf, GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, -100.0f);
+	C(glGetTexEnvfv, GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, scratch);
+	check("...not limited", get_float(scratch) == -100.0f);
+	C(glTexEnvf, GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, 0.0f);
+	C(glTexEnvi, GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	check("a parameter of the wrong target: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
+
+	// Unit 1's environments, by what its texture has
+	if (gpu_units >= 2) {
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+		C(glEnable, GL_TEXTURE_2D);
+		C(glTexEnvfv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, colour);
+		static const struct { uint32 internal, mode; int env1; const char *what; } cases[] = {
+			{GL_RGB, GL_REPLACE, gpu::ENV1_REPLACE_RGB, "GL_REPLACE with an RGB texture keeps alpha"},
+			{GL_RGBA, GL_REPLACE, gpu::ENV1_REPLACE, "GL_REPLACE with an RGBA texture"},
+			{GL_ALPHA, GL_REPLACE, gpu::ENV1_REPLACE_ALPHA, "GL_REPLACE with an alpha texture keeps the colour"},
+			{GL_RGB, GL_BLEND, gpu::ENV1_BLEND, "GL_BLEND"},
+			{GL_INTENSITY, GL_BLEND, gpu::ENV1_BLEND_ALL, "GL_BLEND with an intensity texture"},
+			{GL_ALPHA, GL_BLEND, gpu::ENV1_MODULATE, "GL_BLEND with an alpha texture"},
+			{GL_INTENSITY, GL_ADD, gpu::ENV1_ADD_ALL, "GL_ADD with an intensity texture"},
+			{GL_LUMINANCE, GL_ADD, gpu::ENV1_ADD, "GL_ADD"},
+			{GL_RGBA, GL_DECAL, gpu::ENV1_DECAL, "GL_DECAL"},
+			{GL_LUMINANCE, GL_DECAL, gpu::ENV1_NONE, "GL_DECAL with a luminance texture leaves the fragment"},
+			{GL_RGBA, GL_MODULATE, gpu::ENV1_MODULATE, "GL_MODULATE"}
+		};
+		for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+			plain_texture(100 + (uint32)i, cases[i].internal);
+			C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, cases[i].mode);
+			d = one_triangle();
+			char what[100];
+			snprintf(what, sizeof(what), "unit 1: %s", cases[i].what);
+			check(what, d && d->s.env1 == cases[i].env1 && (cases[i].env1 != gpu::ENV1_BLEND || d->s.env_color1[0] == 0.25f));
+		}
+		C(glDisable, GL_TEXTURE_2D);
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	}
+
+	// Texture parameters as Apple's takes them
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+	C(glGetTexParameteriv, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, scratch);
+	check("GL_CLAMP_TO_BORDER: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM && ReadMacInt32(scratch) == GL_CLAMP_TO_EDGE);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, 0x2700);
+	check("a mipmap filter for magnifying: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 2);
+	check("GL_TEXTURE_MAX_LOD: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 2);
+	check("GL_TEXTURE_MAX_ANISOTROPY_EXT is taken", C(glGetError) == 0);
+	C(glTexParameterf, GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, 3.0f);
+	C(glGetTexParameterfv, GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, scratch);
+	check("the priority is clamped", get_float(scratch) == 1);
+	C(glTexParameterfv, GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, colour);
+	C(glGetTexParameterfv, GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, scratch);
+	check("the border colour: kept, clamped, given back", C(glGetError) == 0 && get_float(scratch) == 0.25f
+		&& get_float(scratch + 8) == 1 && get_float(scratch + 12) == 0);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glBindTexture, GL_TEXTURE_2D, 0);
+}
+
+static void hints_and_normals()
+{
+	C(glGetError);
+	check("hints start as GL_DONT_CARE", get_int(GL_FOG_HINT) == GL_DONT_CARE && get_int(GL_TRANSFORM_HINT_APPLE) == GL_DONT_CARE);
+	C(glHint, GL_FOG_HINT, GL_NICEST);
+	C(glHint, GL_TRANSFORM_HINT_APPLE, GL_NICEST);
+	C(glHint, GL_CLIP_VOLUME_CLIPPING_HINT_EXT, GL_NICEST);
+	check("glHint: kept, Apple's two as well", C(glGetError) == 0 && get_int(GL_FOG_HINT) == GL_NICEST
+		&& get_int(GL_TRANSFORM_HINT_APPLE) == GL_NICEST && get_int(GL_CLIP_VOLUME_CLIPPING_HINT_EXT) == GL_NICEST);
+	C(glHint, 0x0bad, GL_NICEST);
+	check("a hint there is not: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
+	C(glHint, GL_FOG_HINT, 0x0bad);
+	check("a hint mode there is not: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM && get_int(GL_FOG_HINT) == GL_NICEST);
+
+	// A light along z on a normal along z: 0.2 * 0.2 ambient and 0.8 diffuse
+	C(glPushAttrib, 0xfffff);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glPushMatrix);
+	C(glLoadIdentity);
+	C(glEnable, GL_LIGHTING);
+	C(glEnable, GL_LIGHT0);
+	C(glLightfv, GL_LIGHT0, GL_POSITION, floats({0, 0, 1, 0}));
+	// Materials and lights as a new context has them, whatever the tests before left
+	C(glDisable, 0xb57);		// GL_COLOR_MATERIAL
+	C(glLightfv, GL_LIGHT0, GL_AMBIENT, floats({0, 0, 0, 1}));
+	C(glLightfv, GL_LIGHT0, GL_DIFFUSE, floats({1, 1, 1, 1}));
+	C(glLightfv, GL_LIGHT0, GL_SPECULAR, floats({0, 0, 0, 1}));
+	C(glLightModelfv, GL_LIGHT_MODEL_AMBIENT, floats({0.2f, 0.2f, 0.2f, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL_AMBIENT, floats({0.2f, 0.2f, 0.2f, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL_DIFFUSE, floats({0.8f, 0.8f, 0.8f, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, 0x1600, floats({0, 0, 0, 1}));		// GL_EMISSION
+	C(glNormal3f, 0.0f, 0.0f, 1.0f);
+	C(glScalef, 2.0f, 2.0f, 2.0f);
+	const Drawn *d = one_triangle();
+	check("under glScalef(2) a normal is half as long", d && near(d->v[0].r, 0.04 + 0.4));
+	C(glEnable, GL_RESCALE_NORMAL_EXT);
+	d = one_triangle();
+	check("GL_RESCALE_NORMAL_EXT makes it whole", C(glIsEnabled, GL_RESCALE_NORMAL_EXT) == 1 && d && near(d->v[0].r, 0.84));
+	C(glLoadIdentity);
+	C(glScalef, 1.0f, 1.0f, 4.0f);
+	d = one_triangle();
+	check("...by the matrix, not the normal: glScalef(1, 1, 4)", d && near(d->v[0].r, 0.84));
+	C(glLoadIdentity);
+	C(glScalef, 4.0f, 1.0f, 1.0f);
+	C(glNormal3f, 0.6f, 0.0f, 0.8f);
+	d = one_triangle();
+	// The normal becomes (0.15, 0, 0.8); the factor is one (the third row of the inverse)
+	check("...which is not GL_NORMALIZE: glScalef(4, 1, 1)", d && near(d->v[0].r, 0.04 + 0.8 * 0.8));
+	C(glDisable, GL_RESCALE_NORMAL_EXT);
+	C(glLoadIdentity);
+	C(glNormal3f, 0.0f, 0.0f, 1.0f);
+
+	// The highlight alone, the light 36.87 degrees off the normal
+	C(glLightfv, GL_LIGHT0, GL_POSITION, floats({0.6f, 0, 0.8f, 0}));
+	C(glLightfv, GL_LIGHT0, GL_SPECULAR, floats({1, 1, 1, 1}));
+	C(glLightModelfv, GL_LIGHT_MODEL_AMBIENT, floats({0, 0, 0, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL_DIFFUSE, floats({0, 0, 0, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL_AMBIENT, floats({0, 0, 0, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL_SPECULAR, floats({1, 1, 1, 1}));
+	C(glMaterialf, GL_FRONT_AND_BACK, GL_SHININESS, 4.0f);
+	d = one_triangle();
+	check("the highlight by the half vector", get_int(GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE) == 0 && d && near(d->v[0].r, 0.81, 1e-3));
+	C(glLightModeli, GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE, 1);
+	d = one_triangle();
+	check("GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE: by the light's reflection", C(glGetError) == 0
+		&& get_int(GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE) == 1 && d && near(d->v[0].r, 0.4096, 1e-3));
+	C(glLightModeli, GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE, 0);
+	C(glPopMatrix);
+	C(glPopAttrib);
+}
+
+static void points_and_lines()
+{
+	C(glGetError);
+	C(glPushAttrib, 0xfffff);
+	C(glViewport, 0, 0, 64, 48);
+	C(glMatrixMode, GL_PROJECTION);
+	C(glPushMatrix);
+	C(glLoadIdentity);
+	C(glOrtho, 0.0, 64.0, 0.0, 48.0, -1.0, 1.0);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glPushMatrix);
+	C(glLoadIdentity);
+	float x0, y0, x1, y1;
+	static const struct { float size, x, y; int x0, x1; const char *what; } points[] = {
+		{3, 20.5f, 10.5f, 19, 22, "a point of 3 at a pixel's centre"}, {3, 20, 10, 19, 22, "...and at its corner: the same pixels"},
+		{2.5f, 20.5f, 10.5f, 19, 22, "2.5 is 3"}, {2.4f, 20.5f, 10.5f, 20, 22, "2.4 is 2, up and right of the centre"},
+		{0.2f, 20.5f, 10.5f, 20, 21, "0.2 is 1"}, {60, 20.5f, 10.5f, -9, 51, "60 is 60, past GL_POINT_SIZE_RANGE"}
+	};
+	for (size_t i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
+		C(glPointSize, points[i].size);
+		draws.clear();
+		C(glBegin, GL_POINTS);
+		C(glVertex2f, points[i].x, points[i].y);
+		C(glEnd);
+		bool ok = draws.size() == 1 && draws[0].v.size() == 6;
+		if (ok) {
+			bounds(draws[0], x0, y0, x1, y1);
+			// Rows count down from the top of the 48: the same offsets from row 10
+			const int n = points[i].x1 - points[i].x0;
+			ok = x0 == points[i].x0 && x1 == points[i].x1 && y1 - y0 == n && y1 == 48 - (10 + points[i].x0 - 20);
+		}
+		check(points[i].what, ok);
+	}
+	C(glPointSize, 0.0f);
+	check("glPointSize(0): GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE && get_f(GL_POINT_SIZE) == 60);
+	check("GL_POINT_SIZE_RANGE as Apple's gives it", get_f(GL_POINT_SIZE_RANGE, 0) == 0 && get_f(GL_POINT_SIZE_RANGE, 1) == 50);
+	C(glPointSize, 8.0f);
+	C(glEnable, GL_POINT_SMOOTH);
+	draws.clear();
+	C(glBegin, GL_POINTS);
+	C(glVertex2f, 20.0f, 10.0f);
+	C(glEnd);
+	bool ok = draws.size() == 1;
+	if (ok) {
+		// A disc of radius 3.5 at full alpha, fading to nothing at 4.5
+		bounds(draws[0], x0, y0, x1, y1);
+		ok = near(x0, 15.5) && near(x1, 24.5);
+		for (size_t i = 0; i < draws[0].v.size() && ok; i++) {
+			const gpu::Vertex &v = draws[0].v[i];
+			const double r = sqrt((v.x - 20) * (v.x - 20) + (v.y - 38) * (v.y - 38));
+			ok = (near(r, 4.5, 1e-3) && v.a == 0) || (r < 3.501 && v.a == 1);
+		}
+	}
+	check("a smooth point: a disc whose alpha fades over the pixel on its edge", ok);
+	C(glDisable, GL_POINT_SMOOTH);
+	C(glPointSize, 1.0f);
+
+	static const struct { float width, y; int y0, y1; const char *what; } lines[] = {
+		{1, 10.5f, 10, 11, "a line of 1 through pixel centres"}, {1, 10, 10, 11, "...and along their edge: the row above"},
+		{2, 10.5f, 10, 12, "2: its row and the one above"}, {3, 10.5f, 9, 12, "3: one more below"},
+		{4, 10.5f, 9, 13, "4: one below, two above"}, {2.5f, 10.5f, 9, 12, "2.5 is 3"}, {20, 10.5f, 1, 21, "20 is 20, past GL_LINE_WIDTH_RANGE"}
+	};
+	for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+		C(glLineWidth, lines[i].width);
+		draws.clear();
+		C(glBegin, GL_LINES);
+		C(glVertex2f, 5.0f, lines[i].y);
+		C(glVertex2f, 30.0f, lines[i].y);
+		C(glEnd);
+		bool ok = draws.size() == 1 && draws[0].v.size() == 6;
+		if (ok) {
+			bounds(draws[0], x0, y0, x1, y1);
+			// The rows whose centres are inside, counted up from the bottom
+			const int r0 = (int)ceil(48 - y1 - 0.5), r1 = (int)ceil(48 - y0 - 0.5);
+			ok = x0 == 5 && x1 == 30 && r0 == lines[i].y0 && r1 == lines[i].y1;
+		}
+		check(lines[i].what, ok);
+	}
+	C(glLineWidth, 2.0f);
+	draws.clear();
+	C(glBegin, GL_LINES);
+	C(glVertex2f, 20.5f, 5.0f);
+	C(glVertex2f, 22.5f, 30.0f);
+	C(glEnd);
+	ok = draws.size() == 1;
+	if (ok) {
+		bounds(draws[0], x0, y0, x1, y1);
+		ok = near(x0, 20 + 1.0 / 64) && near(x1, 24 + 1.0 / 64) && y0 == 18 && y1 == 43;
+	}
+	check("a steep line is as wide in x: its column and the one to the right", ok);
+	C(glLineWidth, 0.0f);
+	check("glLineWidth(0): GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE && get_f(GL_LINE_WIDTH) == 2);
+	check("GL_LINE_WIDTH_RANGE as Apple's gives it", get_f(GL_LINE_WIDTH_RANGE, 1) == 10);
+	C(glLineWidth, 4.0f);
+	C(glEnable, GL_LINE_SMOOTH);
+	draws.clear();
+	C(glBegin, GL_LINES);
+	C(glVertex2f, 5.0f, 10.0f);
+	C(glVertex2f, 30.0f, 10.0f);
+	C(glEnd);
+	ok = draws.size() == 1 && draws[0].v.size() == 18;
+	if (ok) {
+		bounds(draws[0], x0, y0, x1, y1);
+		ok = near(y0, 38 - 2.5) && near(y1, 38 + 2.5);
+		for (size_t i = 0; i < 18 && ok; i++) {
+			const gpu::Vertex &v = draws[0].v[i];
+			const double off = fabs(v.y - 38);
+			ok = (near(off, 2.5) && v.a == 0) || (near(off, 1.5) && v.a == 1);
+		}
+	}
+	check("a smooth line: as wide as given, alpha fading over the pixels on its edges", ok);
+	C(glDisable, GL_LINE_SMOOTH);
+	C(glMatrixMode, GL_PROJECTION);
+	C(glPopMatrix);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glPopMatrix);
+	C(glPopAttrib);
+}
+
 int main(int argc, char **argv)
 {
 	dumping = argc > 1 && strcmp(argv[1], "dump") == 0;
@@ -1016,6 +1440,12 @@ int main(int argc, char **argv)
 		normalize_after_array_element();
 	if (!dumping)			// Fixed since 8ed54191: likewise
 		raster_pos_in_a_list();
+	if (!dumping) {			// The GPU side of the state against Apple's 1.2.4: new since gl/base
+		blending_and_logic_ops();
+		environments();
+		hints_and_normals();
+		points_and_lines();
+	}
 
 	check("a call that does not exist is ignored", gl::ContextCall(ctx, -1, NULL) == 0 && gl::ContextCall(ctx, gl::F_COUNT, NULL) == 0);
 	gl::ContextDelete(ctx);

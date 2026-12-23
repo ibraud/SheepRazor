@@ -1287,6 +1287,136 @@ static void fog_check(uint32 ctx, const Port &win, const char *what, float z, ui
 	expect(what, win, 32, 32, want, tolerance);
 }
 
+// Blend equations, logic ops, the GL_BLEND environment and the LOD bias
+// on the GPU. What is wanted is what Apple's OpenGL 1.2.4 drew for the same
+// calls, but for a subtraction that goes below nothing, which it drew as
+// 255 and we draw as 0.
+enum {
+	GL_FUNC_ADD_EXT = 0x8006, GL_MIN_EXT = 0x8007, GL_MAX_EXT = 0x8008, GL_FUNC_SUBTRACT_EXT = 0x800a,
+	GL_FUNC_REVERSE_SUBTRACT_EXT = 0x800b, GL_COLOR_LOGIC_OP = 0xbf2, GL_CLEAR = 0x1500, GL_COPY = 0x1503,
+	GL_TEXTURE_ENV_COLOR = 0x2201, GL_TEXTURE_FILTER_CONTROL_EXT = 0x8500, GL_TEXTURE_LOD_BIAS_EXT = 0x8501, GL_ONE = 1
+};
+
+// A quad of one colour over another, the second drawn with 'cap' enabled
+static void over_check(uint32 ctx, const Port &win, const char *what, uint32 cap, const float *dst, const float *src, uint32 want,
+	int tolerance = 3)
+{
+	clear(0, 0, 0);
+	C(glDisable, cap);
+	C(glColor4f, dst[0], dst[1], dst[2], dst[3]);
+	quad(-1, -1, 1, 1);
+	C(glEnable, cap);
+	C(glColor4f, src[0], src[1], src[2], src[3]);
+	quad(-1, -1, 1, 1);
+	C(glDisable, cap);
+	C(aglSwapBuffers, ctx);
+	expect(what, win, 32, 32, want, tolerance);
+}
+
+static void gpu_state_tests(uint32 ctx, const Port &win)
+{
+	printf("\nBlend equations, logic ops, texture environments\n");
+	reset_state();
+	const float dst[4] = {0.6f, 0.5f, 0.6f, 1}, src[4] = {0.8f, 0.4f, 0.1f, 0.5f};
+	C(glBlendFunc, GL_ONE, GL_ONE);
+	C(glBlendEquationEXT, GL_FUNC_SUBTRACT_EXT);
+	over_check(ctx, win, "blend subtract: source less destination", GL_BLEND, dst, src, 0x330000);
+	C(glBlendEquationEXT, GL_FUNC_REVERSE_SUBTRACT_EXT);
+	over_check(ctx, win, "blend reverse subtract", GL_BLEND, dst, src, 0x001a80);
+	C(glBlendEquationEXT, GL_MIN_EXT);
+	over_check(ctx, win, "blend min", GL_BLEND, dst, src, 0x99661a);
+	C(glBlendEquationEXT, GL_MAX_EXT);
+	over_check(ctx, win, "blend max", GL_BLEND, dst, src, 0xcc8099);
+	C(glBlendEquationEXT, GL_FUNC_ADD_EXT);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	over_check(ctx, win, "blend add again, by alpha", GL_BLEND, dst, src, 0xb3735a);
+
+	// The 16 logic ops, on colours whose three channels and a second pair's
+	// make every combination of source and destination bit. Blending is on
+	// too: the logic op wins.
+	static const char *const op_names[16] = {"GL_CLEAR", "GL_AND", "GL_AND_REVERSE", "GL_COPY", "GL_AND_INVERTED", "GL_NOOP",
+		"GL_XOR", "GL_OR", "GL_NOR", "GL_EQUIV", "GL_INVERT", "GL_OR_REVERSE", "GL_COPY_INVERTED", "GL_OR_INVERTED",
+		"GL_NAND", "GL_SET"};
+	C(glEnable, GL_BLEND);
+	for (int op = 0; op < 16; op++)
+		for (int round = 0; round < 2; round++) {
+			const uint32 s = round ? 0x0000ff : 0xffff00, d = round ? 0x00ff00 : 0xff00ff;
+			uint32 want;
+			switch (GL_CLEAR + op) {
+			case 0x1500: want = 0; break;
+			case 0x1501: want = s & d; break;
+			case 0x1502: want = s & ~d; break;
+			case 0x1503: want = s; break;
+			case 0x1504: want = ~s & d; break;
+			case 0x1505: want = d; break;
+			case 0x1506: want = s ^ d; break;
+			case 0x1507: want = s | d; break;
+			case 0x1508: want = ~(s | d); break;
+			case 0x1509: want = ~(s ^ d); break;
+			case 0x150a: want = ~d; break;
+			case 0x150b: want = s | ~d; break;
+			case 0x150c: want = ~s; break;
+			case 0x150d: want = ~s | d; break;
+			case 0x150e: want = ~(s & d); break;
+			default: want = 0xffffff; break;
+			}
+			const float df[4] = {(float)(d >> 16 & 1), (float)(d >> 8 & 1), (float)(d & 1), 1};
+			const float sf[4] = {(float)(s >> 16 & 1), (float)(s >> 8 & 1), (float)(s & 1), 0.5f};
+			char what[80];
+			snprintf(what, sizeof(what), "logic op %s, %s", op_names[op], round ? "second colours" : "first colours");
+			C(glLogicOp, GL_CLEAR + op);
+			over_check(ctx, win, what, GL_COLOR_LOGIC_OP, df, sf, want & 0xffffff, 0);
+		}
+	C(glLogicOp, GL_COPY);
+	C(glDisable, GL_BLEND);
+
+	// GL_BLEND: the fragment towards the environment colour by the texture's
+	reset_state();
+	C(glEnable, GL_TEXTURE_2D);
+	texture(2, 2, {{0x80ff00ff}});
+	C(glTexEnvfv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, put_floats({1, 0, 0.5f, 1}));
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_BLEND);
+	clear(0, 0, 0);
+	C(glColor4f, 0.2f, 0.4f, 0.8f, 1.0f);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	expect("texenv BLEND: towards the environment colour", win, 32, 32, 0x9900cc);
+	if (gpu::TextureUnits() >= 2) {
+		// The same on unit 1, over unit 0's GL_REPLACE of a grey texture
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+		texture(2, 2, {{0x336699ff}});
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+		C(glEnable, GL_TEXTURE_2D);
+		texture(2, 2, {{0x80ff00ff}});
+		C(glTexEnvfv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, put_floats({1, 0, 0.5f, 1}));
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_BLEND);
+		clear(0, 0, 0);
+		quad_units(-1, -1, 1, 1, false);
+		C(aglSwapBuffers, ctx);
+		expect("texenv BLEND on unit 1", win, 32, 32, 0x990099);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		C(glDisable, GL_TEXTURE_2D);
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	}
+
+	// The LOD bias: 4 texels over 64 pixels is level 0 by 4 levels
+	reset_state();
+	C(glEnable, GL_TEXTURE_2D);
+	texture(4, 4, {{0xff0000ff}, {0x00ff00ff}, {0x0000ffff}}, GL_NEAREST_MIPMAP_NEAREST);
+	static const struct { float bias; uint32 want; const char *what; } biases[] = {
+		{0, 0xff0000, "LOD bias 0: level 0"}, {5, 0x00ff00, "LOD bias 5: level 1"}, {6, 0x0000ff, "LOD bias 6: level 2"},
+		{0, 0xff0000, "LOD bias 0 again"}
+	};
+	for (size_t i = 0; i < 4; i++) {
+		C(glTexEnvf, GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, biases[i].bias);
+		clear(0, 0, 0);
+		quad(-1, -1, 1, 1);
+		C(aglSwapBuffers, ctx);
+		expect(biases[i].what, win, 32, 32, biases[i].want, 0);
+	}
+	reset_state();
+}
+
 static void fog_tests(uint32 ctx, const Port &win)
 {
 	printf("\nFog\n");
@@ -2038,6 +2168,7 @@ int main(int argc, char **argv)
 	expect("gamma: quarter grey as it is", win, 32, 32, 0x404040);
 
 	fog_tests(ctx, win);
+	gpu_state_tests(ctx, win);
 	// User clip planes, in an ortho view of 0 to 64 on both axes, so that
 	// window pixel (x, y) is the point (x + 0.5, 63.5 - y) of the view
 	reset_state();

@@ -696,7 +696,7 @@ get GL_BLEND_EQUATION (GL_ARB_imaging): 1
 get GL_BLEND_COLOR_EXT (GL_EXT_blend_color): 4
 get GL_BLEND_EQUATION_EXT (GL_EXT_blend_minmax): 1
 get GL_RESCALE_NORMAL_EXT (GL_EXT_rescale_normal): 1
-enable GL_LINE_SMOOTH (1.0): no change
+enable GL_LINE_SMOOTH (1.0): changes the drawing
 enable GL_POLYGON_SMOOTH (1.0): no change
 enable GL_CULL_FACE (1.0): changes the drawing
 enable GL_DEPTH_TEST (1.0): changes the drawing
@@ -706,7 +706,7 @@ enable GL_BLEND (1.0): changes the drawing
 enable GL_SCISSOR_TEST (1.0): changes the drawing
 enable GL_TEXTURE_1D (1.0): no change
 enable GL_TEXTURE_2D (1.0): changes the drawing
-enable GL_POINT_SMOOTH (1.0): no change
+enable GL_POINT_SMOOTH (1.0): changes the drawing
 enable GL_LINE_STIPPLE (1.0): changes the drawing
 enable GL_POLYGON_STIPPLE (1.0): no change
 enable GL_LIGHTING (1.0): changes the drawing
@@ -751,7 +751,7 @@ enable GL_LIGHT4 (1.0): changes the drawing
 enable GL_LIGHT5 (1.0): changes the drawing
 enable GL_LIGHT6 (1.0): changes the drawing
 enable GL_LIGHT7 (1.0): changes the drawing
-enable GL_COLOR_LOGIC_OP (1.1): no change; not done: logic ops
+enable GL_COLOR_LOGIC_OP (1.1): changes the drawing
 enable GL_POLYGON_OFFSET_POINT (1.1): no change
 enable GL_POLYGON_OFFSET_LINE (1.1): no change
 enable GL_POLYGON_OFFSET_FILL (1.1): changes the drawing
@@ -765,13 +765,13 @@ enable GL_EDGE_FLAG_ARRAY (1.1): no change; INVALID_ENUM
 enable GL_COLOR_TABLE (GL_ARB_imaging): no change; INVALID_ENUM
 enable GL_POST_CONVOLUTION_COLOR_TABLE (GL_ARB_imaging): no change; INVALID_ENUM
 enable GL_POST_COLOR_MATRIX_COLOR_TABLE (GL_ARB_imaging): no change; INVALID_ENUM
-enable GL_RESCALE_NORMAL_EXT (GL_EXT_rescale_normal): no change
+enable GL_RESCALE_NORMAL_EXT (GL_EXT_rescale_normal): changes the drawing
 set glTexEnv mode GL_DECAL (textured): changes the drawing
-set glTexEnv mode GL_BLEND (textured): no change; not done: GL_BLEND texture environment (drawn as GL_MODULATE)
+set glTexEnv mode GL_BLEND (textured): changes the drawing
 set glTexEnv mode GL_REPLACE (textured): changes the drawing
 set glTexEnv mode GL_ADD (textured): changes the drawing
 set glTexEnv mode GL_COMBINE_EXT (textured): no change
-set glTexEnv GL_TEXTURE_ENV_COLOR (textured, mode GL_BLEND): no change; not done: GL_BLEND texture environment (drawn as GL_MODULATE)
+set glTexEnv GL_TEXTURE_ENV_COLOR (textured, mode GL_BLEND): changes the drawing
 set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP (textured): changes the drawing
 set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP_TO_EDGE (textured): changes the drawing
 set glTexParameter GL_TEXTURE_BASE_LEVEL 1 (textured): no change; INVALID_ENUM
@@ -783,10 +783,10 @@ set glTexParameter GL_TEXTURE_PRIORITY 1 (textured): no change
 set glTexParameter GL_TEXTURE_LOD_BIAS_EXT 1 (textured): no change; INVALID_ENUM
 set glTexParameter GL_TEXTURE_MAX_ANISOTROPY_EXT 1 (textured): no change
 set glTexParameter GL_TEXTURE_BORDER_COLOR (textured, GL_CLAMP): no change
-set glBlendEquationEXT GL_FUNC_SUBTRACT_EXT (blending): no change
-set glBlendEquationEXT GL_FUNC_REVERSE_SUBTRACT_EXT (blending): no change
-set glBlendEquationEXT GL_MIN_EXT (blending): no change
-set glBlendEquationEXT GL_MAX_EXT (blending): no change
+set glBlendEquationEXT GL_FUNC_SUBTRACT_EXT (blending): changes the drawing
+set glBlendEquationEXT GL_FUNC_REVERSE_SUBTRACT_EXT (blending): changes the drawing
+set glBlendEquationEXT GL_MIN_EXT (blending): changes the drawing
+set glBlendEquationEXT GL_MAX_EXT (blending): changes the drawing
 set glBlendFunc GL_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
 set glBlendFunc GL_ONE_MINUS_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
 set glBlendFunc GL_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM

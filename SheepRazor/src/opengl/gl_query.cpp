@@ -113,8 +113,8 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	case GL_MAX_TEXTURE_UNITS_ARB: ONE(units_available());
 	case GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT: kind = Q_FLOAT; ONE(16);
 	case GL_SUBPIXEL_BITS: ONE(3);
-	case GL_POINT_SIZE_RANGE: kind = Q_FLOAT; v[0] = 0; v[1] = 50; return 2;
-	case GL_LINE_WIDTH_RANGE: kind = Q_FLOAT; v[0] = 0; v[1] = 10; return 2;
+	case GL_POINT_SIZE_RANGE: kind = Q_FLOAT; v[0] = 0; v[1] = MAX_POINT_SIZE; return 2;
+	case GL_LINE_WIDTH_RANGE: kind = Q_FLOAT; v[0] = 0; v[1] = MAX_LINE_WIDTH; return 2;
 	case GL_POINT_SIZE_GRANULARITY: case GL_LINE_WIDTH_GRANULARITY: kind = Q_FLOAT; ONE(0);
 	// The drawable's buffers
 	case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: ONE(f.color == 16 ? 5 : 8);
@@ -221,9 +221,9 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	case GL_ALPHA_TEST_REF: kind = Q_UNIT; ONE(a.alpha_ref);
 	case GL_BLEND_SRC: ONE(a.blend_src);
 	case GL_BLEND_DST: ONE(a.blend_dst);
-	case GL_BLEND_COLOR_EXT: kind = Q_UNIT; FOUR(k.blend_color);
-	case GL_BLEND_EQUATION_EXT: ONE(k.blend_equation);
-	case GL_LOGIC_OP_MODE: ONE(k.logic_op);
+	case GL_BLEND_COLOR_EXT: kind = Q_UNIT; FOUR(a.blend_color);
+	case GL_BLEND_EQUATION_EXT: ONE(a.blend_equation);
+	case GL_LOGIC_OP_MODE: ONE(a.logic_op);
 	case GL_COLOR_CLEAR_VALUE: kind = Q_UNIT; FOUR(a.clear_color);
 	case GL_COLOR_WRITEMASK: kind = Q_BOOL; FOUR(a.color_mask);
 	case GL_INDEX_CLEAR_VALUE: kind = Q_FLOAT; ONE(k.clear_index);
@@ -232,9 +232,9 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	// Hints
 	case GL_PERSPECTIVE_CORRECTION_HINT: case GL_POINT_SMOOTH_HINT: case GL_LINE_SMOOTH_HINT:
 	case GL_POLYGON_SMOOTH_HINT: case GL_FOG_HINT:
-		ONE(k.hint[pname - GL_PERSPECTIVE_CORRECTION_HINT]);
-	case GL_TRANSFORM_HINT_APPLE: ONE(k.hint[5]);
-	case GL_CLIP_VOLUME_CLIPPING_HINT_EXT: ONE(k.hint[6]);
+		ONE(a.hint[pname - GL_PERSPECTIVE_CORRECTION_HINT]);
+	case GL_TRANSFORM_HINT_APPLE: ONE(a.hint[5]);
+	case GL_CLIP_VOLUME_CLIPPING_HINT_EXT: ONE(a.hint[6]);
 	// Textures
 	case GL_ACTIVE_TEXTURE_ARB: ONE(GL_TEXTURE0_ARB + c->active_unit);
 	case GL_CLIENT_ACTIVE_TEXTURE_ARB: ONE(GL_TEXTURE0_ARB + ca.client_unit);

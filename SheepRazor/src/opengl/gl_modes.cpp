@@ -71,6 +71,10 @@ static void set_enabled(Context *c, uint32 cap, bool on)
 	case GL_POLYGON_OFFSET_POINT: a.offset_point = on; break;
 	case GL_LIGHTING: a.lit.lighting = on; break;
 	case GL_NORMALIZE: a.normalize = on; break;
+	case GL_RESCALE_NORMAL_EXT: a.rescale_normal = on; break;
+	case GL_COLOR_LOGIC_OP: a.logic_op_on = on; break;
+	case GL_POINT_SMOOTH: a.point_smooth = on; break;
+	case GL_LINE_SMOOTH: a.line_smooth = on; break;
 	case GL_COLOR_MATERIAL:
 		a.lit.colour_material = on;
 		light::track_colour(a.lit, a.color);
@@ -88,7 +92,7 @@ static void set_enabled(Context *c, uint32 cap, bool on)
 		}
 		if (!on)
 			break;
-		if (cap == GL_COLOR_LOGIC_OP) Missing("logic ops");
+
 		break;
 	}
 }
@@ -242,10 +246,85 @@ static uint32 on_StencilMask(Context *c, int, const Arg *a)
 	return 0;
 }
 
+// The factors of OpenGL 1.1. Apple's renderer gives GL_INVALID_ENUM for the
+// four of EXT_blend_color (GL_CONSTANT_COLOR_EXT and its kin), though it
+// names that extension and keeps glBlendColorEXT's colour: so do we.
+static bool blend_factor_ok(uint32 f, bool src)
+{
+	switch (f) {
+	case GL_ZERO: case GL_ONE: case GL_SRC_ALPHA: case GL_ONE_MINUS_SRC_ALPHA: case GL_DST_ALPHA:
+	case GL_ONE_MINUS_DST_ALPHA:
+		return true;
+	case GL_DST_COLOR: case GL_ONE_MINUS_DST_COLOR: case GL_SRC_ALPHA_SATURATE:
+		return src;
+	case GL_SRC_COLOR: case GL_ONE_MINUS_SRC_COLOR:
+		return !src;
+	}
+	return false;
+}
+
 static uint32 on_BlendFunc(Context *c, int, const Arg *a)
 {
+	if (!blend_factor_ok(a[0].u, true) || !blend_factor_ok(a[1].u, false)) {
+		set_error(c, GL_INVALID_ENUM);
+		return 0;
+	}
 	c->a.blend_src = a[0].u;
 	c->a.blend_dst = a[1].u;
+	return 0;
+}
+
+// glBlendEquationEXT: the five of EXT_blend_minmax and EXT_blend_subtract.
+// GL_LOGIC_OP (EXT_blend_logic_op) is an error, as with Apple's.
+static uint32 on_BlendEquation(Context *c, int, const Arg *a)
+{
+	const uint32 e = a[0].u;
+	if (e == GL_FUNC_ADD_EXT || e == GL_MIN_EXT || e == GL_MAX_EXT || e == GL_FUNC_SUBTRACT_EXT
+		|| e == GL_FUNC_REVERSE_SUBTRACT_EXT)
+		c->a.blend_equation = e;
+	else
+		set_error(c, GL_INVALID_ENUM);
+	return 0;
+}
+
+static uint32 on_BlendColor(Context *c, int, const Arg *a)
+{
+	for (int i = 0; i < 4; i++)
+		c->a.blend_color[i] = clamp01((float)a[i].d);
+	return 0;
+}
+
+static uint32 on_LogicOp(Context *c, int, const Arg *a)
+{
+	if (a[0].u >= GL_CLEAR && a[0].u <= GL_SET)
+		c->a.logic_op = a[0].u;
+	else
+		set_error(c, GL_INVALID_ENUM);
+	return 0;
+}
+
+// Where glHint's target is kept in Attribs::hint, or -1 for none: the five
+// of OpenGL 1.1, GL_APPLE_transform_hint's and GL_EXT_clip_volume_hint's
+static int hint_index(uint32 target)
+{
+	if (target >= GL_PERSPECTIVE_CORRECTION_HINT && target <= GL_FOG_HINT)
+		return target - GL_PERSPECTIVE_CORRECTION_HINT;
+	if (target == GL_TRANSFORM_HINT_APPLE)
+		return 5;
+	if (target == GL_CLIP_VOLUME_CLIPPING_HINT_EXT)
+		return 6;
+	return -1;
+}
+
+// Hints are kept and given back. Nothing is drawn another way for one:
+// the vertices are always transformed in floating point and clipped.
+static uint32 on_Hint(Context *c, int, const Arg *a)
+{
+	const int i = hint_index(a[0].u);
+	if (i < 0 || a[1].u < GL_DONT_CARE || a[1].u > GL_NICEST)
+		set_error(c, GL_INVALID_ENUM);
+	else
+		c->a.hint[i] = a[1].u;
 	return 0;
 }
 
@@ -327,13 +406,19 @@ static uint32 on_PolygonOffset(Context *c, int, const Arg *a)
 
 static uint32 on_LineWidth(Context *c, int, const Arg *a)
 {
-	c->a.line_width = (float)a[0].d;
+	if (!(a[0].d > 0))
+		set_error(c, GL_INVALID_VALUE);
+	else
+		c->a.line_width = (float)a[0].d;
 	return 0;
 }
 
 static uint32 on_PointSize(Context *c, int, const Arg *a)
 {
-	c->a.point_size = (float)a[0].d;
+	if (!(a[0].d > 0))
+		set_error(c, GL_INVALID_VALUE);
+	else
+		c->a.point_size = (float)a[0].d;
 	return 0;
 }
 
@@ -373,6 +458,10 @@ const CallEntry modes_calls[] = {
 	{F_glStencilOp, on_StencilOp},
 	{F_glStencilMask, on_StencilMask},
 	{F_glBlendFunc, on_BlendFunc},
+	{F_glBlendEquationEXT, on_BlendEquation},
+	{F_glBlendColorEXT, on_BlendColor},
+	{F_glLogicOp, on_LogicOp},
+	{F_glHint, on_Hint},
 	{F_glAlphaFunc, on_AlphaFunc},
 	{F_glFogf, on_Fog},
 	{F_glFogi, on_Fog},

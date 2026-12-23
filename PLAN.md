@@ -5565,6 +5565,24 @@ texture borders are kept but not sampled; bitmaps and pictures are never
 textured; no auxiliary buffers; polygon stipple takes the second texture
 unit, so it is skipped when a program uses both.
 
+**OpenGL: the GPU side against Apple's 1.2.4 (branch gl/gpu-state,
+2026-12-22).** `tools/gl/mkglstate.py` asks an OpenGLLibrary for errors,
+glGet values and drawn pixels; Apple's 1.2.4 on 9.2.2 gave the answers
+that ours now gives: blend equations (add, subtract, reverse subtract,
+min, max), the blend colour kept but its factors refused (as Apple's),
+the 16 logic ops by blending (two passes for NAND and OR_REVERSE; exact
+where the colour channels are 0 or 1), every texture environment for
+every base format on both units (GL_BLEND and the environment colour
+were missing), the LOD bias, rescaled normals, the specular vector,
+hints, errors for texture parameters, and points and lines on whole
+pixels or, smooth, with alpha fading at the edge. Left as they were,
+for the owner: GL_CLAMP with GL_LINEAR draws as edge clamp (Apple's mixes
+in the border colour); Apple's draws a subtraction below 0 as 255 and
+applies blend factors to min and max; GL_POLYGON_SMOOTH draws plain;
+Apple's own second texture unit did not draw by the ARB's rules in the
+probes, and ours does. `gl_extensions_gpu.h` lists the extensions this
+makes ready to name.
+
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction
   tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:

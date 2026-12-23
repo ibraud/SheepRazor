@@ -127,6 +127,8 @@ static void light_model_param(Context *c, uint32 pname, const float *v, int n)
 	} else if ((pname == GL_LIGHT_MODEL_LOCAL_VIEWER || pname == GL_LIGHT_MODEL_TWO_SIDE) && n == 1) {
 		if (pname == GL_LIGHT_MODEL_LOCAL_VIEWER)
 			c->a.lit.local_viewer = v[0] != 0;
+		else if (pname == GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE)
+			c->a.lit.specular_vector = v[0] != 0;		// GL_APPLE_specular_vector
 		else
 			c->a.lit.two_side = v[0] != 0;
 	} else

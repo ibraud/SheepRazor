@@ -54,13 +54,13 @@ struct State {
 	bool lighting = false;
 	bool two_side = false;
 	bool local_viewer = false;
+	bool specular_vector = false;			// GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE: the highlight by the reflection of the light, not the half vector
 	float ambient[4] = {0.2f, 0.2f, 0.2f, 1};	// The light model's
 	Light light[LIGHTS];
 	Material front, back;
 	bool colour_material = false;
 	bool cm_front = true, cm_back = true;		// The faces glColorMaterial names
 	int cm_props = CM_AMBIENT | CM_DIFFUSE;
-	bool specular_vector = false;				// GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE
 
 	State()
 	{
@@ -111,6 +111,22 @@ inline void transform_normal(const float *m, const float *n, float *out, bool no
 	out[2] = scale * (c20 * n[0] + c21 * n[1] + c22 * n[2]);
 	if (normalize)
 		unit3(out);
+}
+
+// What GL_RESCALE_NORMAL multiplies a transformed normal by: one over the
+// length of the third row of the inverse of the modelview matrix m's upper
+// 3x3 (OpenGL 1.2, 2.10.3). It makes a unit normal unit again where m
+// scales all three axes alike, and only there. 1 for a singular matrix.
+inline float rescale_factor(const float *m)
+{
+	const float a00 = m[0], a01 = m[4], a02 = m[8];
+	const float a10 = m[1], a11 = m[5], a12 = m[9];
+	const float a20 = m[2], a21 = m[6], a22 = m[10];
+	// The third row of the inverse is the cofactors of the third column, over the determinant
+	const float c02 = a10 * a21 - a11 * a20, c12 = a01 * a20 - a00 * a21, c22 = a00 * a11 - a01 * a10;
+	const float det = a02 * c02 + a12 * c12 + a22 * c22;
+	const float len = sqrtf(c02 * c02 + c12 * c12 + c22 * c22);
+	return fabsf(det) > 1e-30f && len > 0 ? fabsf(det) / len : 1;
 }
 
 // Replaces the material properties that the colour tracks by cur

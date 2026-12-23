@@ -72,6 +72,10 @@ static void sync_flags(Attribs &a)
 	a.normalize = e.count(GL_NORMALIZE) != 0;
 	a.lit.colour_material = e.count(GL_COLOR_MATERIAL) != 0;
 	a.fog = e.count(GL_FOG) != 0;
+	a.rescale_normal = e.count(GL_RESCALE_NORMAL_EXT) != 0;
+	a.logic_op_on = e.count(GL_COLOR_LOGIC_OP) != 0;
+	a.point_smooth = e.count(GL_POINT_SMOOTH) != 0;
+	a.line_smooth = e.count(GL_LINE_SMOOTH) != 0;
 	a.polygon_stipple = e.count(GL_POLYGON_STIPPLE) != 0;
 	a.line_stipple = e.count(GL_LINE_STIPPLE) != 0;
 	for (int i = 0; i < 6; i++)
@@ -134,11 +138,11 @@ static void restore(Context *c, const SavedAttribs &s)
 	}
 	if (m & COLOR_BUFFER_BIT) {
 		COPY(alpha_func); COPY(alpha_ref); COPY(blend_src); COPY(blend_dst); COPY(draw_buffer); COPY(color_mask);
-		COPY(clear_color); COPY(k.blend_color); COPY(k.blend_equation); COPY(k.logic_op); COPY(k.index_mask);
+		COPY(clear_color); COPY(blend_color); COPY(blend_equation); COPY(logic_op); COPY(k.index_mask);
 		COPY(k.clear_index);
 	}
 	if (m & HINT_BIT)
-		COPY(k.hint);
+		COPY(hint);
 	if (m & EVAL_BIT) {
 		COPY(k.grid1); COPY(k.grid1_n); COPY(k.grid2); COPY(k.grid2_n);
 	}
@@ -307,21 +311,6 @@ static uint32 on_PopClientAttrib(Context *c, int, const Arg *)
 
 // --- State that is only kept ---
 
-static uint32 on_Hint(Context *c, int, const Arg *a)
-{
-	const uint32 target = a[0].u;
-	const int i = target == GL_TRANSFORM_HINT_APPLE ? 5 : target == GL_CLIP_VOLUME_CLIPPING_HINT_EXT ? 6
-		: (int)(target - GL_PERSPECTIVE_CORRECTION_HINT);
-	c->a.k.hint[i] = a[1].u;
-	return 0;
-}
-
-static uint32 on_LogicOp(Context *c, int, const Arg *a)
-{
-	c->a.k.logic_op = a[0].u;
-	return 0;
-}
-
 static uint32 on_IndexMask(Context *c, int, const Arg *a)
 {
 	c->a.k.index_mask = a[0].u;
@@ -341,19 +330,6 @@ static uint32 on_EdgeFlag(Context *c, int f, const Arg *a)
 		c->a.k.edge_flag = (uint8)a[0].u;
 	else if (a[0].u && readable(a[0].u, 1))
 		c->a.k.edge_flag = *host_addr(a[0].u);
-	return 0;
-}
-
-static uint32 on_BlendColorEXT(Context *c, int, const Arg *a)
-{
-	for (int i = 0; i < 4; i++)
-		c->a.k.blend_color[i] = clamp01((float)a[i].d);
-	return 0;
-}
-
-static uint32 on_BlendEquationEXT(Context *c, int, const Arg *a)
-{
-	c->a.k.blend_equation = a[0].u;
 	return 0;
 }
 
@@ -401,14 +377,10 @@ const CallEntry attrib_calls[] = {
 	{F_glPopAttrib, on_PopAttrib},
 	{F_glPushClientAttrib, on_PushClientAttrib},
 	{F_glPopClientAttrib, on_PopClientAttrib},
-	{F_glHint, on_Hint},
-	{F_glLogicOp, on_LogicOp},
 	{F_glIndexMask, on_IndexMask},
 	{F_glClearIndex, on_ClearIndex},
 	{F_glEdgeFlag, on_EdgeFlag},
 	{F_glEdgeFlagv, on_EdgeFlag},
-	{F_glBlendColorEXT, on_BlendColorEXT},
-	{F_glBlendEquationEXT, on_BlendEquationEXT},
 	{F_glIndexPointer, on_ArrayPointerKept},
 	{F_glEdgeFlagPointer, on_ArrayPointerKept},
 	{F_glPrioritizeTextures, on_PrioritizeTextures},

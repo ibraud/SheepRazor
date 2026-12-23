@@ -92,7 +92,13 @@ void set_scissor(Context *c, gpu::State &s, bool viewport)
 }
 
 // The texture a unit samples: its texture if the unit is enabled and the
-// texture has a level to draw (an incomplete one draws nothing, as before)
+// texture has a level 0 to draw. Where a mipmap filter finds levels
+// missing, the levels there are drawn, as Apple's renderer does (OpenGL
+// 1.1 would have the unit off).
+//
+// GL_DECAL on a texture with no colour of its own (any base format but
+// GL_RGB and GL_RGBA) leaves the fragment as it was: the unit draws
+// nothing. OpenGL 1.1 leaves that undefined; it is what Apple's does.
 static const Texture *unit_texture(Context *c, int u)
 {
 	const TexUnit &t = c->a.tu[u];
@@ -100,7 +106,11 @@ static const Texture *unit_texture(Context *c, int u)
 	if (!t.texture_2d && !t.texture_1d)
 		return NULL;
 	const Texture *x = t.texture_2d ? find_texture(c, t.bound_2d) : find_texture_1d(c, t.bound_1d);
-	return x && x->gpu && (x->defined & 1) ? x : NULL;
+	if (!x || !x->gpu || !(x->defined & 1))
+		return NULL;
+	if (t.env_mode == GL_DECAL && x->base != GL_RGB && x->base != GL_RGBA)
+		return NULL;
+	return x;
 }
 
 // How a texture is sampled, in the engine's terms
@@ -119,6 +129,9 @@ static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_l
 		sample |= gpu::SAMPLE_MIP_NEAREST;
 	if (t->min_filter == GL_NEAREST_MIPMAP_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_LINEAR)
 		sample |= gpu::SAMPLE_MIP_LINEAR;
+	// GL_CLAMP is drawn as GL_CLAMP_TO_EDGE: no texel comes from the border
+	// colour. Apple's renderer mixes the border colour in at the edges under
+	// GL_LINEAR, as OpenGL 1.1 says; the graphics cards of the time did not.
 	if (t->wrap_s != GL_REPEAT)
 		sample |= gpu::SAMPLE_CLAMP_S;
 	if (t->wrap_t != GL_REPEAT)
@@ -155,6 +168,12 @@ static void stencil_state(const Attribs &a, gpu::State &s)
 	s.stencil_zpass = (uint8)stencil_op(a.stencil_zpass);
 }
 
+// The texture environments, as OpenGL 1.1's table 3.11 and
+// ARB_texture_env_add have them for each base format. A texture is kept on
+// the GPU with its base format applied: one for the colours it lacks (as
+// GL_ALPHA's) or for its alpha (GL_RGB, GL_LUMINANCE), so GL_MODULATE is a
+// product for all of them. The others need to know what the texture has.
+
 // Unit 1 is applied to what unit 0 made (or to the colour, if unit 0
 // draws nothing), in the shader: see rave.frag.hlsl
 static void unit1_state(Context *c, gpu::State &s)
@@ -169,15 +188,23 @@ static void unit1_state(Context *c, gpu::State &s)
 		return;
 	s.texture1 = t1->gpu;
 	sampling(t1, s.sample1, s.filter1, s.max_level1);
+	s.lod_bias1 = unit.lod_bias;
+	const bool alpha_only = t1->base == GL_ALPHA, intensity = t1->base == GL_INTENSITY;
 	switch (unit.env_mode) {
-	case GL_REPLACE: s.env1 = 2; break;
-	case GL_DECAL: s.env1 = 4; break;
-	case GL_ADD: s.env1 = 3; break;
+	case GL_REPLACE:
+		s.env1 = alpha_only ? gpu::ENV1_REPLACE_ALPHA : has_alpha(t1->base) ? gpu::ENV1_REPLACE : gpu::ENV1_REPLACE_RGB;
+		break;
+	case GL_DECAL: s.env1 = gpu::ENV1_DECAL; break;
+	case GL_ADD:
+		s.env1 = alpha_only ? gpu::ENV1_MODULATE : intensity ? gpu::ENV1_ADD_ALL : gpu::ENV1_ADD;
+		break;
 	case GL_BLEND:
-		Missing("GL_BLEND texture environment on unit 1 (drawn as GL_MODULATE)");
-		// Fall through
-	default:
-		s.env1 = 1;
+		s.env1 = alpha_only ? gpu::ENV1_MODULATE : intensity ? gpu::ENV1_BLEND_ALL : gpu::ENV1_BLEND;
+		if (!alpha_only)
+			memcpy(s.env_color1, unit.env_color, sizeof(s.env_color1));
+		break;
+	default:		// GL_MODULATE, and GL_COMBINE_EXT (see env_mode_ok in gl_texture.cpp)
+		s.env1 = gpu::ENV1_MODULATE;
 		break;
 	}
 }
@@ -187,26 +214,36 @@ static void unit0_state(const Attribs &a, const Texture *t, gpu::State &s, Env &
 {
 	s.texture = t->gpu;
 	sampling(t, s.sample, s.filter, s.max_level);
+	s.lod_bias = a.tu[0].lod_bias;
 
 	env.textured = true;
-	switch (a.tu[0].env_mode) {
+	uint32 mode = a.tu[0].env_mode;
+	// A texture of alpha alone has no colour to add or blend: the colour
+	// stays and the alphas are multiplied, which is what GL_MODULATE does
+	if (t->base == GL_ALPHA && (mode == GL_ADD || mode == GL_BLEND))
+		mode = GL_MODULATE;
+	const bool intensity = t->base == GL_INTENSITY;
+	switch (mode) {
 	case GL_REPLACE:
 		s.tex_op = t->base == GL_ALPHA ? 1 : 0;
 		env.kd_color = t->base == GL_ALPHA;
 		env.alpha_one = has_alpha(t->base);
 		break;
 	case GL_DECAL:
-		s.tex_op = 4;
+		s.tex_op = gpu::TEXOP_DECAL;
 		break;
 	case GL_ADD:
-		s.tex_op = 3;
+		s.tex_op = gpu::TEXOP_MODULATE | gpu::TEXOP_HIGHLIGHT | (intensity ? gpu::TEXOP_ALPHA_ADD : 0);
 		env.ks_color = true;
 		break;
 	case GL_BLEND:
-		Missing("GL_BLEND texture environment (drawn as GL_MODULATE)");
-		// Fall through
-	default:
-		s.tex_op = 1;
+		// The colour goes from the fragment's to the environment's by the
+		// texture's; an intensity texture does the same with alpha
+		s.tex_op = gpu::TEXOP_BLEND | (intensity ? gpu::TEXOP_ALPHA_BLEND : 0);
+		memcpy(s.env_color, a.tu[0].env_color, sizeof(s.env_color));
+		break;
+	default:		// GL_MODULATE, and GL_COMBINE_EXT (see env_mode_ok in gl_texture.cpp)
+		s.tex_op = gpu::TEXOP_MODULATE;
 		env.kd_color = true;
 		break;
 	}
@@ -214,6 +251,84 @@ static void unit0_state(const Attribs &a, const Texture *t, gpu::State &s, Env &
 	// what emit() gives, which holds the fog factor and the fog colour
 	if (a.fog)
 		s.tex_op |= 3;
+}
+
+static uint8 blend_op(uint32 equation)
+{
+	switch (equation) {
+	case GL_FUNC_SUBTRACT_EXT: return gpu::BO_SUBTRACT;
+	case GL_FUNC_REVERSE_SUBTRACT_EXT: return gpu::BO_REVERSE_SUBTRACT;
+	case GL_MIN_EXT: return gpu::BO_MIN;
+	case GL_MAX_EXT: return gpu::BO_MAX;
+	}
+	return gpu::BO_ADD;
+}
+
+// OpenGL's logic ops (glLogicOp with GL_COLOR_LOGIC_OP on), which the GPU
+// API does not have, by blending. With s the fragment's colour and d the
+// frame's, each channel 0 to 1: s AND d is s * d, s OR d is s * (1 - d) + d,
+// s XOR d is s * (1 - d) + d * (1 - s), NOT x is 1 - x. These are the bits'
+// own results where every channel of s is 0 or 1 (white, black, the pure
+// colours), whatever d is; GL_CLEAR, GL_SET, GL_COPY, GL_COPY_INVERTED,
+// GL_NOOP and GL_INVERT are exact for any s. For other colours the
+// arithmetic is not the bits': GL_XOR with a grey does not give the frame
+// back when drawn twice.
+//
+// 'then' is an operation to draw the same triangles with afterwards, for
+// the two that are not one blend: GL_NAND is GL_AND then GL_INVERT, and
+// GL_OR_REVERSE is GL_INVERT then GL_OR. Where triangles of one draw lie
+// over each other, the second pass sees the first of both.
+struct LogicOp {
+	uint8 src_mode, src, dst;
+	uint32 then;
+};
+
+static const LogicOp &logic_op(uint32 op)
+{
+	using namespace gpu;
+	static const LogicOp ops[16] = {
+		/* GL_CLEAR */ {SRC_DRAWN, BF_ZERO, BF_ZERO, 0},
+		/* GL_AND */ {SRC_DRAWN, BF_DST_COLOR, BF_ZERO, 0},
+		/* GL_AND_REVERSE */ {SRC_DRAWN, BF_ONE_MINUS_DST_COLOR, BF_ZERO, 0},
+		/* GL_COPY */ {SRC_DRAWN, BF_ONE, BF_ZERO, 0},
+		/* GL_AND_INVERTED */ {SRC_DRAWN, BF_ZERO, BF_ONE_MINUS_SRC_COLOR, 0},
+		/* GL_NOOP */ {SRC_DRAWN, BF_ZERO, BF_ONE, 0},
+		/* GL_XOR */ {SRC_DRAWN, BF_ONE_MINUS_DST_COLOR, BF_ONE_MINUS_SRC_COLOR, 0},
+		/* GL_OR */ {SRC_DRAWN, BF_ONE_MINUS_DST_COLOR, BF_ONE, 0},
+		/* GL_NOR */ {SRC_INVERTED, BF_ONE_MINUS_DST_COLOR, BF_ZERO, 0},
+		/* GL_EQUIV */ {SRC_INVERTED, BF_ONE_MINUS_DST_COLOR, BF_ONE_MINUS_SRC_COLOR, 0},
+		/* GL_INVERT */ {SRC_ONE, BF_ONE_MINUS_DST_COLOR, BF_ZERO, 0},
+		/* GL_OR_REVERSE */ {SRC_ONE, BF_ONE_MINUS_DST_COLOR, BF_ZERO, GL_OR},
+		/* GL_COPY_INVERTED */ {SRC_INVERTED, BF_ONE, BF_ZERO, 0},
+		/* GL_OR_INVERTED */ {SRC_INVERTED, BF_ONE_MINUS_DST_COLOR, BF_ONE, 0},
+		/* GL_NAND */ {SRC_DRAWN, BF_DST_COLOR, BF_ZERO, GL_INVERT},
+		/* GL_SET */ {SRC_ONE, BF_ONE, BF_ZERO, 0}
+	};
+	return ops[op >= GL_CLEAR && op <= GL_SET ? op - GL_CLEAR : GL_COPY - GL_CLEAR];
+}
+
+static void logic_state(uint32 op, gpu::State &s)
+{
+	const LogicOp &l = logic_op(op);
+	s.src_mode = l.src_mode;
+	s.src_factor = l.src;
+	s.dst_factor = l.dst;
+	s.blend_op = gpu::BO_ADD;
+}
+
+// The state of the second pass a logic op needs, from the first's; false
+// for the fourteen that are done in one
+static bool logic_second_pass(const Attribs &a, const gpu::State &first, gpu::State &second)
+{
+	if (!a.logic_op_on || !logic_op(a.logic_op).then)
+		return false;
+	second = first;
+	logic_state(logic_op(a.logic_op).then, second);
+	// The first pass has written the depths this one is tested against, and done the stencil's work
+	if (first.z_func && first.z_write && (first.z_func == gpu::CMP_LT || first.z_func == gpu::CMP_GT || first.z_func == gpu::CMP_NE))
+		second.z_func = gpu::CMP_EQ;
+	second.stencil_fail = second.stencil_zfail = second.stencil_zpass = gpu::SO_KEEP;
+	return true;
 }
 
 // The state to draw with now. False if nothing would be drawn.
@@ -229,6 +344,11 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 		stencil_state(a, s);
 	s.src_factor = a.blend ? blend_factor(a.blend_src) : gpu::BF_ONE;
 	s.dst_factor = a.blend ? blend_factor(a.blend_dst) : gpu::BF_ZERO;
+	if (a.blend)
+		s.blend_op = blend_op(a.blend_equation);
+	// A logic op takes the place of blending
+	if (a.logic_op_on)
+		logic_state(a.logic_op, s);
 	s.color_mask_off = color_mask_off(c);
 	if (a.alpha_test && a.alpha_func != GL_ALWAYS) {
 		s.alpha_func = compare_func(a.alpha_func);
@@ -274,6 +394,9 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 	if (c->a.polygon_stipple && mode >= GL_TRIANGLES && c->a.polygon_mode[0] == GL_FILL && c->a.polygon_mode[1] == GL_FILL)
 		stipple_polygons(c, s, c->as.out);
 	gpu::Draw(c->target, s, &c->as.out[0], (int)c->as.out.size());
+	gpu::State second;
+	if (logic_second_pass(c->a, s, second))
+		gpu::Draw(c->target, second, &c->as.out[0], (int)c->as.out.size());
 }
 
 // Clears part of the target, or some of its channels: a rectangle over the

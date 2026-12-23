@@ -43,6 +43,11 @@ const int MAX_PIXEL_MAP = 256;
 // aglChoosePixelFormat's AGL_AUX_BUFFERS follow it. A greater number here
 // needs the buffers made too (gl_modes.cpp, on_DrawBuffer).
 const uint32 AUX_BUFFERS = 0;
+const int HINTS = 7;						// glHint's targets (see hint_index in gl_modes.cpp)
+// What Apple's renderer gives as the greatest point size and line width
+// (GL_POINT_SIZE_RANGE, GL_LINE_WIDTH_RANGE). It draws larger ones all the
+// same, at their size, and so do we.
+const float MAX_POINT_SIZE = 50, MAX_LINE_WIDTH = 10;
 
 
 // --- Objects ---
@@ -131,9 +136,9 @@ struct TexGen {
 struct TexUnit {
 	bool texture_2d = false, texture_1d = false;
 	uint32 bound_2d = 0, bound_1d = 0;
-	float lod_bias = 0;					// GL_TEXTURE_LOD_BIAS_EXT, kept for glGetTexEnv
 	uint32 env_mode = GL_MODULATE;
 	float env_color[4] = {0, 0, 0, 0};
+	float lod_bias = 0;					// GL_TEXTURE_LOD_BIAS_EXT
 	float texcoord[4] = {0, 0, 0, 1};
 	TexGen texgen[4] = {TexGen(0), TexGen(1), TexGen(2), TexGen(3)};	// s, t, r, q
 };
@@ -141,17 +146,11 @@ struct TexUnit {
 // State that is kept for the guest to read back and for glPushAttrib,
 // and that drawing does not use, or not yet
 struct Kept {
-	// glHint: perspective correction, point, line and polygon smoothing, fog,
-	// GL_TRANSFORM_HINT_APPLE, GL_CLIP_VOLUME_CLIPPING_HINT_EXT
-	uint32 hint[7] = {GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE};
-	uint32 logic_op = GL_COPY;
 	float index = 1, clear_index = 0, fog_index = 0, raster_index = 1;
 	uint32 index_mask = 0xffffffff;
 	uint8 edge_flag = 1;				// The byte glEdgeFlag was given
 	float grid1[2] = {0, 1}, grid2[4] = {0, 1, 0, 1};	// glMapGrid
 	int32 grid1_n = 1, grid2_n[2] = {1, 1};
-	float blend_color[4] = {0, 0, 0, 0};				// glBlendColorEXT
-	uint32 blend_equation = GL_FUNC_ADD_EXT;
 	float color_indexes[2][3] = {{0, 1, 1}, {0, 1, 1}};	// glMaterial's GL_COLOR_INDEXES, front and back
 	bool specular_vector = false;		// GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE
 };
@@ -211,6 +210,18 @@ struct Attribs {
 	float fog_color[4] = {0, 0, 0, 0};
 	float clip_plane[6][4] = {};	// User clip planes in eye coordinates, as glClipPlane left them
 	bool clip_on[6] = {};
+	uint32 blend_equation = GL_FUNC_ADD_EXT;	// glBlendEquationEXT
+	float blend_color[4] = {0, 0, 0, 0};		// glBlendColorEXT: kept; no blend factor reads it (see on_BlendFunc)
+	bool logic_op_on = false;			// GL_COLOR_LOGIC_OP
+	uint32 logic_op = GL_COPY;
+	bool rescale_normal = false;		// GL_RESCALE_NORMAL_EXT
+	bool point_smooth = false, line_smooth = false;	// GL_POINT_SMOOTH, GL_LINE_SMOOTH
+	uint32 hint[HINTS] = {GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE};
+
+	Attribs()
+	{
+		enabled.insert(GL_DITHER);		// On at the start, and nothing here dithers
+	}
 };
 
 struct ClientAttribs {
