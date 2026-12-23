@@ -1037,6 +1037,19 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   in Startup Items with `hcopy -m`. `--spin` makes the main task never
   yield, and `--weights W,W` gives the tasks weights. The docstring says
   what each run should show.
+- `python3 tools/vec/mkvectest.py` makes "SheepRazor Vector Test", a
+  guest program that keeps a value in each of v0 to v19 and looks at
+  them for 5 seconds while a Time Manager task of its own writes other
+  values into them at interrupt time, every millisecond. Put it in
+  Startup Items of a disk copy; `python3 tools/vec/vecread.py --port N`
+  (the testctl port) waits for it and exits 0 when no register was seen
+  to change. The pseudo-kernel keeps the vector registers, VSCR, VRSAVE
+  and FPSCR of each native context an interrupt ends (`PkKeptVectors`);
+  run this after a change to its context switches. On an HFS+ disk,
+  which hfsutils cannot write, macOS can put the file there: attach a
+  copy of the image with `hdiutil attach -nobrowse`, write the data
+  fork, the resource fork (`FILE/..namedfork/rsrc`) and the type and
+  creator (`xattr -wx com.apple.FinderInfo`), and detach.
 - `tests/newworld/run.sh` tests the pseudo-kernel and the sound hardware
   without a ROM: the wait table and the emulation thread's sleep alone,
   the MP services on a clock of the test's own, the DBDMA channel and

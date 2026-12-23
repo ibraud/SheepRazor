@@ -41,6 +41,7 @@ cleanly (AGENTS.md, "Boot check"; 20 to 40 s a boot).
 
 Other tests that need a guest (AGENTS.md says how): Gamepad Probe with
 `GAMEPAD_PROBE=test`, "SheepRazor GL Test" and its variants, "QD Check",
-`tools/guestwin/hostcheck.py`, "SheepRazor TM Test" with `tools/timer/tmread.py`.
+`tools/guestwin/hostcheck.py`, "SheepRazor TM Test" with `tools/timer/tmread.py`,
+"SheepRazor Vector Test" with `tools/vec/vecread.py` (Mac OS 9.1 to 9.2.2).
 
 A new test folder gets a row here.

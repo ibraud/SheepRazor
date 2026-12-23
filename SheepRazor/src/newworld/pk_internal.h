@@ -88,43 +88,74 @@ extern void pk_forge_kernel_records(void);
 // pseudo_kernel.cpp, for the self-test: the MP services, and one of them
 // called with r's registers as the trap and sc handlers call it
 // The vector state (32 registers of 16 bytes, VSCR, VRSAVE) and FPSCR of
-// the native context that an interrupt ended, until that context runs
-// again: the context block it is saved in, and where it goes on, name it.
-// One is enough: the emulator runs the context again when the interrupt
-// is done, before any other can be ended.
+// each native context that an interrupt ended, until that context runs
+// again. A context is named by its context block, where it goes on and
+// its stack pointer: one block serves the program's native code and the
+// native code of an interrupt taken meanwhile (a Time Manager task, say),
+// and that code can be ended by the next interrupt in its turn, so more
+// than one waits here. A context that never goes on leaves its entry to
+// be used again, the oldest first.
 struct PkKeptVectors {
-	bool have;
-	uint32 cb, pc;
-	uint8 vr[32 * 16];
-	uint32 vscr, vrsave, fpscr;
+	enum { SLOTS = 8 };
+	struct Slot {
+		bool have;
+		uint32 cb, pc, sp;
+		uint8 vr[32 * 16];
+		uint32 vscr, vrsave, fpscr;
+	} slot[SLOTS];
+	unsigned next;					// the slot to take when none is free
 
-	PkKeptVectors() : have(false), cb(0), pc(0), vscr(0), vrsave(0), fpscr(0) {}
+	PkKeptVectors() : next(0) { forget(); }
 
-	void keep(uint32 the_cb, uint32 the_pc, const void *the_vr, uint32 the_vscr, uint32 the_vrsave, uint32 the_fpscr)
+	int find(uint32 cb, uint32 pc, uint32 sp) const
 	{
-		have = true;
-		cb = the_cb;
-		pc = the_pc;
-		memcpy(vr, the_vr, sizeof(vr));
-		vscr = the_vscr;
-		vrsave = the_vrsave;
-		fpscr = the_fpscr;
+		for (int i = 0; i < SLOTS; i++)
+			if (slot[i].have && slot[i].cb == cb && slot[i].pc == pc && slot[i].sp == sp)
+				return i;
+		return -1;
 	}
 
-	// True, with the state given back, when this is the context kept
-	bool give_back(uint32 the_cb, uint32 the_pc, void *the_vr, uint32 &the_vscr, uint32 &the_vrsave, uint32 &the_fpscr)
+	void keep(uint32 cb, uint32 pc, uint32 sp, const void *vr, uint32 vscr, uint32 vrsave, uint32 fpscr)
 	{
-		if (!have || cb != the_cb || pc != the_pc)
+		int n = find(cb, pc, sp);
+		for (int i = 0; i < SLOTS && n < 0; i++)
+			if (!slot[i].have)
+				n = i;
+		if (n < 0) {
+			n = (int)next;
+			next = (next + 1) % SLOTS;
+		}
+		Slot &k = slot[n];
+		k.have = true;
+		k.cb = cb;
+		k.pc = pc;
+		k.sp = sp;
+		memcpy(k.vr, vr, sizeof(k.vr));
+		k.vscr = vscr;
+		k.vrsave = vrsave;
+		k.fpscr = fpscr;
+	}
+
+	// True, with the state given back, when this context's is kept
+	bool give_back(uint32 cb, uint32 pc, uint32 sp, void *vr, uint32 &vscr, uint32 &vrsave, uint32 &fpscr)
+	{
+		const int n = find(cb, pc, sp);
+		if (n < 0)
 			return false;
-		have = false;
-		memcpy(the_vr, vr, sizeof(vr));
-		the_vscr = vscr;
-		the_vrsave = vrsave;
-		the_fpscr = fpscr;
+		Slot &k = slot[n];
+		k.have = false;
+		memcpy(vr, k.vr, sizeof(k.vr));
+		vscr = k.vscr;
+		vrsave = k.vrsave;
+		fpscr = k.fpscr;
 		return true;
 	}
 
-	void forget(void) { have = false; }
+	void forget(void)
+	{
+		for (int i = 0; i < SLOTS; i++)
+			slot[i].have = false;
+	}
 };
 
 extern PkMp &pk_mp_services(void);

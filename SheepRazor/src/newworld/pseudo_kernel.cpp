@@ -407,7 +407,7 @@ static bool kcall_run_alternate_context(powerpc_registers *r)
 	{
 		// The context an interrupt ended goes on: its vector state back
 		uint32 vscr = 0, vrsave = 0, fpscr = 0;
-		if (pk_kept.give_back(ncb, r->pc, r->vr, vscr, vrsave, fpscr)) {
+		if (pk_kept.give_back(ncb, r->pc, r->gpr[1], r->vr, vscr, vrsave, fpscr)) {
 			r->vscr.set(vscr);
 			r->vrsave = vrsave;
 			r->fpscr = fpscr;
@@ -665,7 +665,7 @@ static void preempt_alt(powerpc_registers *r)
 	if (!(pk_mp.posted_interrupts() & pk_alt_mask) || pk_mp.current() != PK_BLUE || !pk_alt_ctx)
 		return;
 	const powerpc_registers *v = pk_live ? pk_live : r;	// r is the interrupt's copy
-	pk_kept.keep(pk_cur_cb, r->pc, v->vr, v->vscr.get(), r->vrsave, r->fpscr);
+	pk_kept.keep(pk_cur_cb, r->pc, r->gpr[1], v->vr, v->vscr.get(), r->vrsave, r->fpscr);
 	leave_alt_context(r, r->pc, 0);
 }
 

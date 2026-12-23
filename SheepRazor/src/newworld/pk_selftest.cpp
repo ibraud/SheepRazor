@@ -254,35 +254,63 @@ static void pkt_event(void)
 static void pkt_kept_vectors(void)
 {
 	PkKeptVectors k;
-	uint8 mine[32 * 16], seen[32 * 16];
-	for (unsigned i = 0; i < sizeof(mine); i++)
+	uint8 mine[32 * 16], other[32 * 16], seen[32 * 16];
+	for (unsigned i = 0; i < sizeof(mine); i++) {
 		mine[i] = (uint8)(i * 7 + 1);
+		other[i] = (uint8)(i * 3 + 2);
+	}
 	uint32 vscr = 0, vrsave = 0, fpscr = 0;
+	const uint32 CB = 0x1000, PC = 0x2000, SP = 0x3000;
 
 	// Nothing kept: nothing given back
 	memset(seen, 0xee, sizeof(seen));
-	PKT(!k.give_back(0x1000, 0x2000, seen, vscr, vrsave, fpscr));
+	PKT(!k.give_back(CB, PC, SP, seen, vscr, vrsave, fpscr));
 	PKT(seen[0] == 0xee && seen[sizeof(seen) - 1] == 0xee);
 
-	// Kept; the interrupt's code changes every register; another context
-	// (another block, or the same block going on elsewhere) gets nothing
-	k.keep(0x1000, 0x2000, mine, 0x00010000, 0x80000000, 0x82028000);
-	PKT(!k.give_back(0x1100, 0x2000, seen, vscr, vrsave, fpscr));
-	PKT(!k.give_back(0x1000, 0x2004, seen, vscr, vrsave, fpscr));
+	// Kept; another context (another block, another place in the code,
+	// another stack) gets nothing and takes nothing away
+	k.keep(CB, PC, SP, mine, 0x00010000, 0x80000000, 0x82028000);
+	PKT(!k.give_back(CB + 0x100, PC, SP, seen, vscr, vrsave, fpscr));
+	PKT(!k.give_back(CB, PC + 4, SP, seen, vscr, vrsave, fpscr));
+	PKT(!k.give_back(CB, PC, SP - 64, seen, vscr, vrsave, fpscr));
 	PKT(seen[0] == 0xee && vscr == 0 && vrsave == 0 && fpscr == 0);
 
 	// The context itself gets all of it back, once
-	PKT(k.give_back(0x1000, 0x2000, seen, vscr, vrsave, fpscr));
+	PKT(k.give_back(CB, PC, SP, seen, vscr, vrsave, fpscr));
 	PKT(memcmp(seen, mine, sizeof(mine)) == 0);
 	PKT(vscr == 0x00010000 && vrsave == 0x80000000 && fpscr == 0x82028000);
 	memset(seen, 0xee, sizeof(seen));
-	PKT(!k.give_back(0x1000, 0x2000, seen, vscr, vrsave, fpscr));
+	PKT(!k.give_back(CB, PC, SP, seen, vscr, vrsave, fpscr));
 	PKT(seen[0] == 0xee);
 
+	// Two at once in one block: the interrupt's own native code is ended
+	// by the next interrupt before the program has gone on
+	k.keep(CB, PC, SP, mine, 1, 2, 3);
+	k.keep(CB, PC + 0x800, SP - 0x200, other, 4, 5, 6);
+	PKT(k.give_back(CB, PC + 0x800, SP - 0x200, seen, vscr, vrsave, fpscr));
+	PKT(memcmp(seen, other, sizeof(other)) == 0 && vscr == 4 && vrsave == 5 && fpscr == 6);
+	PKT(k.give_back(CB, PC, SP, seen, vscr, vrsave, fpscr));
+	PKT(memcmp(seen, mine, sizeof(mine)) == 0 && vscr == 1 && vrsave == 2 && fpscr == 3);
+
+	// Kept again, a context holds the later state; more contexts than
+	// there is room for cost the oldest its state, and no other
+	k.keep(CB, PC, SP, mine, 1, 2, 3);
+	k.keep(CB, PC, SP, other, 4, 5, 6);
+	PKT(k.give_back(CB, PC, SP, seen, vscr, vrsave, fpscr) && vscr == 4);
+	PKT(!k.give_back(CB, PC, SP, seen, vscr, vrsave, fpscr));
+	const uint32 N = PkKeptVectors::SLOTS + 1;
+	for (uint32 b = 0; b < N; b++)
+		k.keep(CB, PC, SP + 16 * b, b & 1 ? other : mine, b, b, b);
+	PKT(!k.give_back(CB, PC, SP, seen, vscr, vrsave, fpscr));
+	for (uint32 b = 1; b < N; b++) {
+		PKT(k.give_back(CB, PC, SP + 16 * b, seen, vscr, vrsave, fpscr));
+		PKT(vscr == b && memcmp(seen, b & 1 ? other : mine, sizeof(seen)) == 0);
+	}
+
 	// A guest restart forgets it
-	k.keep(0x1000, 0x2000, mine, 1, 2, 3);
+	k.keep(CB, PC, SP, mine, 1, 2, 3);
 	k.forget();
-	PKT(!k.give_back(0x1000, 0x2000, seen, vscr, vrsave, fpscr));
+	PKT(!k.give_back(CB, PC, SP, seen, vscr, vrsave, fpscr));
 }
 
 int PkSelfTest(void)
