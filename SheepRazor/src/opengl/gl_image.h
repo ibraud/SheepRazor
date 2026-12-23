@@ -33,6 +33,11 @@
 #include <stdint.h>
 #include <string.h>
 
+// Windows' headers define NO_ERROR as a macro; the name here is an enumerator
+#ifdef NO_ERROR
+#undef NO_ERROR
+#endif
+
 namespace gl_image {
 
 // OpenGL's numbers for formats, types and errors
