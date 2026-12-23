@@ -49,6 +49,9 @@ if described - table or table - described - undocumented or len(table) != 31:
     sys.exit(1)
 print("%d commands in the table, %d of them described at the top" % (len(table), len(described)))
 PY
+# The checker of host windows against guest windows (tools/guestwin/hostcheck.py)
+# on a pretend emulator: shown, and hidden with the host windows held back
+python3 -I test_hostcheck.py ../../tools/guestwin/fixtures/*.json
 for f in ../../tools/guestwin/fixtures/*.json; do
 	echo "== $f"
 	python3 fixture_mem.py "$f" | "${out}_guest" --fixture

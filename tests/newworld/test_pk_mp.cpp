@@ -233,6 +233,26 @@ static void test_critical_regions(void)
 	CHECK(call(28, c, 0x33) == CALL_DONE && G[3] == INSUFFICIENT);	// nobody is in it
 	CHECK(end_self(BLUE));
 
+	// A task that is not in the region exits it: refused with
+	// kMPInsufficientResourcesErr, as the MP API documents, and the region
+	// is as it was: still blue's, at the same depth, and blue's exit works.
+	// The kernel knows who is in by the key, which the guest's MP library
+	// keeps per task (blue's is 1 on 9.2.2) and passes to both calls.
+	CHECK(call(27, c, 0, 0x11) == CALL_DONE && G[3] == 0);
+	const uint32_t t2 = make_task();
+	CHECK(yield_to(t2));
+	K::host.last_log[0] = 0;
+	CHECK(call(28, c, 0x55) == CALL_DONE && G[3] == INSUFFICIENT);
+	CHECK(strstr(K::host.last_log, "refused") && strstr(K::host.last_log, "key 00000055") && strstr(K::host.last_log, "depth 1"));	// PK_LOG says so
+	const PkObj *region = K::mp.object(c);
+	CHECK(region && region->crit.depth == 1 && region->crit.owner == BLUE && region->crit.key == 0x11);
+	CHECK(K::cur() == t2 && K::waiters() == 0);
+	CHECK(call(27, c, 0, 0x55) == CALL_DONE && G[3] == TIMEOUT);		// nor can it enter
+	CHECK(end_self(BLUE));
+	CHECK(G[3] == 0);
+	CHECK(call(28, c, 0x11) == CALL_DONE && G[3] == 0);
+	CHECK(K::mp.object(c)->crit.depth == 0);
+
 	CHECK(call(27, c, 0, 0x44) == CALL_DONE && G[3] == 0);
 	CHECK(call(27, 0x12340001, 0, 0x44) == CALL_DONE && G[3] == INVALID);
 	CHECK(call(28, 0x12340001, 0x44) == CALL_DONE && G[3] == INVALID);

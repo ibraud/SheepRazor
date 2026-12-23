@@ -485,9 +485,9 @@ the test channel is a command table (`testctl_commands.cpp`) apart from
 its socket. No function is over 80 lines (7 were; the longest was 467).
 `tests/seamless/run.sh` runs 6 test programs where it ran 1. What
 seamless mode and the test channel ask of the video code is declared in
-`seamless_platform.h` and `testctl_host.h`. `hostcheck.py` cannot pass
-on a VM started with `SEAMLESS_DEBUG=space`: its host windows are held
-back.
+`seamless_platform.h` and `testctl_host.h`. `hostcheck.py` could not pass
+on a VM started with `SEAMLESS_DEBUG=space`, whose host windows are held
+back; it can now (see "Core hooks" below).
 
 **sdlvideo.** `video_sdl3.cpp`'s parts that need no SDL window moved into
 units of their own under `SheepRazor/src/video/`, each with a host-only
@@ -507,9 +507,8 @@ services are a class (`pk_mp.h`) that reaches the machine only through
 `PkHost`, with one handler per service in a table. The sound hardware's
 DBDMA channel and codec registers are classes too (`dbdma_channel.h`);
 `awacs_dbdma.cpp` keeps the thread, the interrupt and SDL. Both are
-tested without an emulator (`tests/newworld/run.sh`). Left: core files
-still call `Pk*` and `Awacs*` directly, and `gKernelData2` and
-`vm_bulk_also` have no header.
+tested without an emulator (`tests/newworld/run.sh`). The core's calls of `Pk*` and `Awacs*` now go through a table ("Core
+hooks" below). Left: `gKernelData2` and `vm_bulk_also` have no header.
 
 **core.** `gfxaccel.cpp`'s pixel work is in `nqd_pixels.h`, tested against
 a pixel-by-pixel reference (`tests/gfxaccel/run.sh`). `PatchROM` is
@@ -518,9 +517,45 @@ that hold only the strings the installers look for, and compares digests
 of the result. With that, `rom_patches.cpp`'s long installers and
 `EmulOp` are split into named functions. RAVE, OpenGL and the game
 controller driver reach the CPU glue through a table of native services
-(`thunks.h`, `native_services.cpp`). Left: the core still calls
-`seamless::`, `Pk*` and `Awacs*` directly; the JIT self-tests are still
+(`thunks.h`, `native_services.cpp`). Left: the JIT self-tests are still
 in `sheepshaver_glue.cpp`; `DoPatchNameRegistry` is one function.
+
+**Core hooks (2026-12-22).** The core (`sheepshaver_glue.cpp`,
+`emul_op.cpp`, `rom_patches.cpp`, `name_registry.cpp`, `video.cpp`) no
+longer includes the pseudo-kernel's, the sound hardware's, seamless
+mode's or OpenGL's headers. It calls them through two tables it owns
+(`core_hooks.h`: `NewWorldHooks`, 19 entries, and `SeamlessHooks`, 5),
+which `PkRegister()` and `seamless::RegisterCoreHooks()` fill at the top
+of `InitAll`; until then, and in a build without them, the tables hold
+functions that do nothing, so no call tests a pointer. "Is this a
+NewWorld machine" is a flag the core reads inline. OpenGL hears of a new
+gamma ramp through `VideoSetGammaListener`. Upward includes 27 to 16
+(the core's 12 to 1, the glue's of `my_sdl.h` for the event pump), local
+declarations 49 to 37, headers that need `sysdeps.h` first 48 to 35;
+`tests/hooks/run.sh` tests the tables. jitbench and boot times are within
+the run-to-run spread of the tree before. `call_macos` to `call_macos8`
+are declared in `cpu_emulation.h`, not in each host's `sysdeps.h`. Three
+questions the clean pass left, answered with evidence:
+(1) the Native QuickDraw row length is an `int` where upstream's fill kept
+it in an `int16`. Kept: nothing a guest draws comes near 32767 bytes (a
+PixMap's rows are at most 0x3FFE; the longest seen at 1800x1150 in
+Millions was 7204), the 16-bit length wraps and crashes from 32768 on,
+and `tests/gfxaccel` now has rows that long. `SS_NQD_STATS` prints the
+extremes. (2) `MPExitCriticalRegion` by a task that is not in the region
+is refused with `kMPInsufficientResourcesErr` and changes nothing, as
+Apple's reference says; the owner is known by the key the guest's MP
+library passes. In a 9.2.2 boot with QuickTime Player, all 681 entries and
+exits were the blue task's with key 1 and none was refused, so the check
+is kept; a refusal now shows in `PK_LOG`. (3) `hostcheck.py` on a hidden
+guest: the window server lists no window that is held back, so it failed
+every time. The emulator now lists the host windows it keeps (testctl
+`seamless windows`), and hostcheck compares those with the guest's when
+windows are held back. That makes a hidden run a check of what the
+emulator makes of the guest's windows; what the host does with shown
+windows still needs a visible run. Left: `native_services.cpp` includes
+`rave.h`, `opengl.h` and `gamepad.h` until those register themselves;
+the event pump in `HandleInterrupt`; `vm_reserved_area` and
+`vm_reserved_at` have no header.
 
 The merged tree stopped on 64-bit Windows with the JIT on (9.2.2 after the
 desktop): the dyngen JIT called the QuickDraw hooks, which return `bool`,

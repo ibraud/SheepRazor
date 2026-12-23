@@ -527,6 +527,32 @@ const char *HostPixelReport(char *buf, int size)
 	return buf;
 }
 
+// For tests: the host windows kept, whether the host shows them or not
+const char *HostWindowReport(char *buf, int size)
+{
+	// Front to back as we believe the host has them, a window's pieces in
+	// the order of their displays; then any the order does not name
+	std::vector<const HostWin *> list;
+	for (size_t i = 0; i < host_order.size(); i++)
+		for (size_t d = 0; d < 8; d++)
+			for (size_t k = 0; k < hosts.size(); k++)
+				if (hosts[k]->addr == host_order[i] && hosts[k]->disp == (int)d)
+					list.push_back(hosts[k]);
+	for (size_t k = 0; k < hosts.size(); k++)
+		if (std::find(list.begin(), list.end(), hosts[k]) == list.end())
+			list.push_back(hosts[k]);
+	int len = snprintf(buf, size, "ok %d", (int)list.size());
+	for (size_t k = 0; k < list.size() && len < size; k++) {
+		const HostWin *h = list[k];
+		int hx = 0, hy = 0;
+		if (!disp.empty())
+			host_pos(h, hx, hy);
+		len += snprintf(buf + len, size - len, " | %08x %d %d %d %d %d %s", h->addr, h->disp + 1, hx, hy, h->w, h->h,
+			h->visible ? "shown" : h->ready ? "held" : "new");
+	}
+	return buf;
+}
+
 int HostOverlayShot(int d, const char *path)
 {
 	if (d < 1 || d >= 8 || !overlays[d].win)

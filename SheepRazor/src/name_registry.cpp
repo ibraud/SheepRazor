@@ -29,8 +29,7 @@
 #include "user_strings.h"
 #include "emul_op.h"
 #include "thunks.h"
-#include "pseudo_kernel.h"
-#include "awacs_dbdma.h"
+#include "core_hooks.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -101,7 +100,7 @@ void DoPatchNameRegistry(void)
 		// unless "compatible" names a machine in the System's 'btbl'
 		// list. Claim a Blue and White G3, which every 9.x release
 		// supports. Only for ROMs that run on the pseudo-kernel.
-		if (PkActive()) {
+		if (NewWorldActive()) {
 			static const char compatible[] = "PowerMac1,1\0MacRISC\0Power Macintosh";
 			SheepArray<sizeof(compatible)> the_compatible;
 			Host2Mac_memcpy(the_compatible.addr(), compatible, sizeof(compatible));
@@ -414,21 +413,21 @@ void DoPatchNameRegistry(void)
 		// machines' trees leaves them. Mac OS 9.1 and later play through
 		// the chip's registers (newworld/awacs_dbdma.cpp); without these
 		// nodes their built-in output is a device that plays nothing.
-		if (AwacsDbdmaStart()) {
+		if (core_hooks::newworld->sound_start()) {
 			SheepRegEntryID davbus;
 			if (!RegistryCStrEntryCreate(device_tree.addr(), "davbus", davbus.addr())) {
 				RegistryPropertyCreateStr(davbus.addr(), "device_type", "soundbus");
 				RegistryPropertyCreateStr(davbus.addr(), "compatible", "davbus");
-				SheepArray<4 * AWACS_ADDRESSES> address;
-				for (int i = 0; i < AWACS_ADDRESSES; i++)
-					WriteMacInt32(address.addr() + 4 * i, AwacsDbdmaAddress(i));
-				RegistryPropertyCreate(davbus.addr(), "AAPL,address", address.addr(), 4 * AWACS_ADDRESSES);
-				SheepArray<8 * AWACS_INTERRUPTS> ist;
-				for (int i = 0; i < AWACS_INTERRUPTS; i++) {
-					WriteMacInt32(ist.addr() + 8 * i, AwacsDbdmaInterruptSet());
-					WriteMacInt32(ist.addr() + 8 * i + 4, AwacsDbdmaInterruptMember(i));
+				SheepArray<4 * NEWWORLD_SOUND_ADDRESSES> address;
+				for (int i = 0; i < NEWWORLD_SOUND_ADDRESSES; i++)
+					WriteMacInt32(address.addr() + 4 * i, core_hooks::newworld->sound_address(i));
+				RegistryPropertyCreate(davbus.addr(), "AAPL,address", address.addr(), 4 * NEWWORLD_SOUND_ADDRESSES);
+				SheepArray<8 * NEWWORLD_SOUND_INTERRUPTS> ist;
+				for (int i = 0; i < NEWWORLD_SOUND_INTERRUPTS; i++) {
+					WriteMacInt32(ist.addr() + 8 * i, core_hooks::newworld->sound_interrupt_set());
+					WriteMacInt32(ist.addr() + 8 * i + 4, core_hooks::newworld->sound_interrupt_member(i));
 				}
-				RegistryPropertyCreate(davbus.addr(), "driver-ist", ist.addr(), 8 * AWACS_INTERRUPTS);
+				RegistryPropertyCreate(davbus.addr(), "driver-ist", ist.addr(), 8 * NEWWORLD_SOUND_INTERRUPTS);
 				SheepRegEntryID sound;
 				if (!RegistryCStrEntryCreate(davbus.addr(), "sound", sound.addr())) {
 					RegistryPropertyCreateStr(sound.addr(), "device_type", "soundchip");

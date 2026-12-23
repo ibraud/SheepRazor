@@ -22,6 +22,8 @@
 #ifndef VIDEO_H
 #define VIDEO_H
 
+#include "sysdeps.h"
+
 extern bool VideoActivated(void);
 extern bool VideoSnapshot(int xsize, int ysize, uint8 *p);
 
@@ -174,6 +176,12 @@ extern void VideoQuitFullScreen(void);
 
 extern void video_set_palette(void);
 extern void video_set_gamma(int n_colors);
+
+// A routine to call, on the emulation thread, each time the guest gives
+// the main display a gamma table (after mac_gamma holds it). One listener:
+// OpenGL's, which puts its pictures through the ramp (main.cpp sets it).
+typedef void (*VideoGammaListener)(void);
+extern void VideoSetGammaListener(VideoGammaListener listener);
 extern void video_set_cursor(void);
 extern bool video_can_change_cursor(void);
 extern bool VideoCursorShown(void);			// The guest shows its cursor on one display or another
@@ -198,6 +206,21 @@ static inline uint64 VideoStatsNow(void) { return 0; }
 static inline void VideoStatsGLRead(uint64) {}
 static inline void VideoStatsPump(uint64) {}
 #endif
+
+// SheepRazor: what video.cpp and the emulation loop ask the host's video
+// code (video_sdl3.cpp; video.cpp has the answers of the other hosts).
+// Screen sizes: a host display's new size, for the guest to switch to
+// (false: not possible now); the ID of the resolution that is the host
+// display's size in seamless mode (0: none); whether smaller sizes are
+// held back from the guest's list, and whether a size's ID is.
+extern bool video_new_display_size(int w, int h);
+extern uint32 video_display_size_id(void);
+extern bool video_has_held_sizes(void);
+extern bool video_mode_held(uint32 id);
+// Called on the emulation thread whenever it handles an interrupt: if the
+// redraw thread asked for it, what changed is put on the host now. Returns
+// whether it had been asked to.
+extern bool VideoHostPresentPending(void);
 
 // SheepRazor: the depth Icon Services draws an icon at (see video.cpp)
 extern int16 IconDrawDepth(int16 depth, uint32 cur_gdh, uint32 port, uint32 rect);

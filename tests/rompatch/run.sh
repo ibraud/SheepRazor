@@ -14,7 +14,7 @@ build() {	# name, flags
 	$CXX -std=c++14 -g $2 -w -Istubs -I../../SheepRazor/src/include -I../../BasiliskII/src/include \
 		-include stubs/watch_memcmp.h -c -o "$out-$1-rom_patches.o" ../../SheepRazor/src/rom_patches.cpp
 	$CXX -std=c++14 -g $2 -Wall -Istubs -I../../SheepRazor/src/include -I../../BasiliskII/src/include \
-		-o "$out-$1" test_patches.cpp "$out-$1-rom_patches.o"
+		-o "$out-$1" test_patches.cpp ../../SheepRazor/src/core_hooks.cpp "$out-$1-rom_patches.o"
 }
 if [ "$1" = record ]; then
 	build plain -O2

@@ -169,7 +169,6 @@ local-decl EmulOp SheepRazor/src/Unix/paranoia.cpp -> core
 local-decl GetMainWindowHandle SheepRazor/src/SDL/video_sdl.cpp -> main|windows
 local-decl GetMainWindowHandle SheepRazor/src/SDL/video_sdl2.cpp -> main|windows
 local-decl GetMainWindowHandle SheepRazor/src/SDL/video_sdl3.cpp -> main|windows
-local-decl SignalStackBase SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp -> main
 local-decl SysMediaArrived SheepRazor/src/MacOSX/sys_darwin.cpp -> unix|windows
 local-decl SysMediaArrived SheepRazor/src/SDL/video_sdl.cpp -> unix|windows
 local-decl SysMediaArrived SheepRazor/src/SDL/video_sdl2.cpp -> unix|windows
@@ -187,16 +186,9 @@ local-decl VideoExtraBase SheepRazor/src/SDL/video_sdl3.cpp -> core
 local-decl VideoExtraColours SheepRazor/src/SDL/video_sdl3.cpp -> core
 local-decl VideoExtraCount SheepRazor/src/SDL/video_sdl3.cpp -> core
 local-decl VideoExtraSize SheepRazor/src/SDL/video_sdl3.cpp -> core
-local-decl VideoHostPresentPending SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp -> sdl
 local-decl check_load_invoc SheepRazor/src/Unix/paranoia.cpp -> core
-local-decl emul_ppc SheepRazor/src/Unix/main_unix.cpp -> core
-local-decl emul_ppc SheepRazor/src/Windows/main_windows.cpp -> core
 local-decl execute_68k SheepRazor/src/Unix/main_unix.cpp -> core
-local-decl exit_emul_ppc SheepRazor/src/Unix/main_unix.cpp -> core
-local-decl exit_emul_ppc SheepRazor/src/Windows/main_windows.cpp -> core
 local-decl init_emul_op_trampolines SheepRazor/src/kpx_cpu/src/cpu/jit/basic-dyngen.cpp -> core|cpu-test
-local-decl init_emul_ppc SheepRazor/src/Unix/main_unix.cpp -> core
-local-decl init_emul_ppc SheepRazor/src/Windows/main_windows.cpp -> core
 local-decl paranoia_check SheepRazor/src/Unix/main_unix.cpp -> unix
 local-decl seamless_host_menubar_height_at SheepRazor/src/SDL/video_sdl3.cpp -> macosx
 local-decl seamless_overlay_describe SheepRazor/src/SDL/video_sdl3.cpp -> macosx
@@ -206,9 +198,5 @@ local-decl seamless_overlay_toggle_space SheepRazor/src/SDL/video_sdl3.cpp -> ma
 local-decl seamless_window_make_key SheepRazor/src/SDL/video_sdl3.cpp -> macosx
 local-decl seamless_window_state SheepRazor/src/SDL/video_sdl3.cpp -> macosx|windows
 local-decl sigusr2_handler SheepRazor/src/Unix/main_unix.cpp -> unix
-local-decl video_display_size_id SheepRazor/src/video.cpp -> sdl
-local-decl video_has_held_sizes SheepRazor/src/video.cpp -> sdl
-local-decl video_mode_held SheepRazor/src/video.cpp -> sdl
-local-decl video_new_display_size SheepRazor/src/video.cpp -> sdl
 local-decl vm_reserved_area SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp -> hostlib
 local-decl vm_reserved_at SheepRazor/src/video.cpp -> hostlib

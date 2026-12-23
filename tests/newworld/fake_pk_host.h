@@ -103,7 +103,15 @@ public:
 	}
 
 	bool host_interrupt(void) { return host_irq; }
-	void log(const char *, ...) {}
+	// The last line logged, for the tests that look for one
+	char last_log[200];
+	void log(const char *fmt, ...)
+	{
+		va_list args;
+		va_start(args, fmt);
+		vsnprintf(last_log, sizeof(last_log), fmt, args);
+		va_end(args);
+	}
 };
 
 namespace K {

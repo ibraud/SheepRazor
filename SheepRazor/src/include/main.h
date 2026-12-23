@@ -22,6 +22,8 @@
 #ifndef MAIN_H
 #define MAIN_H
 
+#include "sysdeps.h"
+
 // Global variables
 extern void *TOC;				// TOC pointer
 extern void *R13;				// r13 register
@@ -52,6 +54,7 @@ extern void ExitAll(void);
 extern void Dump68kRegs(M68kRegisters *r);					// Dump 68k registers
 extern void MakeExecutable(int dummy, uint32 start, uint32 length);	// Make code executable
 extern void PatchAfterStartup(void);						// Patches after system startup
+extern uintptr SignalStackBase(void);						// Top of the stack the emulated CPU's signal handlers run on (main_*.cpp)
 extern void QuitEmulator(void);								// Quit emulator (must only be called from main thread)
 extern void ErrorAlert(const char *text);					// Display error alert
 extern void WarningAlert(const char *text);					// Display warning alert

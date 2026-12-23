@@ -13,6 +13,8 @@
 #ifndef SEAMLESS_HOST_H
 #define SEAMLESS_HOST_H
 
+#include "sysdeps.h"
+
 struct SDL_Window;
 
 namespace seamless {
@@ -59,6 +61,15 @@ int HostOverlayShot(int display, const char *path);
 // For tests: what the host windows show, one "WxH N mean R G B max R G B"
 // for each (N pixels inside its shape), into buf. Returns buf.
 const char *HostPixelReport(char *buf, int size);
+
+// For tests: the host windows kept, front to back as the emulator believes
+// the host has them, into buf: "ok N" and for each " | ADDR DISPLAY X Y W H
+// STATE": the guest window's record, the display its piece is on (1 the
+// main one), the piece's place on the host and its size, and "shown" (on
+// the host's screen), "held" (kept back: desktop mode, a program with the
+// whole screen, or the test switch "space") or "new" (not drawn yet).
+// Returns buf.
+const char *HostWindowReport(char *buf, int size);
 
 // Number of host windows, for tests.
 int HostWindowCount(void);

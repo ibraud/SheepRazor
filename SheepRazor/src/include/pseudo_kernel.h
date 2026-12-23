@@ -21,6 +21,8 @@
 #ifndef PSEUDO_KERNEL_H
 #define PSEUDO_KERNEL_H
 
+#include "sysdeps.h"
+
 /*
  *  Later NewWorld ROMs (the 9.1 to 9.2.2 "Mac OS ROM" files) carry a
  *  NanoKernel that the classic SheepShaver ROM patches cannot fix up. With
@@ -32,6 +34,10 @@
  */
 
 struct powerpc_registers;
+
+// Hands the core its table of the routines below and the sound chip's
+// (core_hooks.h); at start-up, before the ROM is patched
+extern void PkRegister(void);
 
 // Detect a ROM that needs the pseudo-kernel; called from PatchROM on the
 // decoded image before any patch is applied
@@ -68,10 +74,6 @@ extern bool PkGuestReset(void);
 // Reserve the address space of the fixed areas PkStart maps. Call it before
 // anything else is allocated; it does something on 32-bit Windows only
 extern void PkReserveAreas(void);
-
-// The ROM shadow that PkStart maps (read-only use by the JIT's helpers):
-// PkRomShadowSize is 0 until it is mapped
-extern uint32 PkRomShadowBase, PkRomShadowSize;
 
 // The emulator's kernel trap table (a NATIVE_PK_CALL in each slot)
 extern void PkHandleTrap(powerpc_registers *r);

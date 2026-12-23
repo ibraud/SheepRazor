@@ -43,6 +43,11 @@
  *    seamless displays    -> ok origin X Y display X Y W H HX HY ... (the displays host windows are cut to, main first:
  *                            canvas origin in guest coordinates, each one's place on the canvas and its host position)
  *    seamless colours     -> ok N | WxH PIXELS mean R G B max R G B | ... (what each host window shows)
+ *    seamless windows     -> ok N | ADDR DISPLAY X Y W H shown|held|new | ... (the host windows kept, front to back:
+ *                            the guest window's record, the display of the piece (1 the main one), its place on
+ *                            the host and size, and whether the host shows it, it is held back (desktop mode, a
+ *                            program with the whole screen, the switch "space" below) or not drawn yet;
+ *                            tools/guestwin/hostcheck.py compares the list with the guest's windows)
  *    debug noraise|nooverlay|space|dragcheck|active on|off   seamless mode fault-finding switches (dragcheck: see
  *                            AGENTS.md; space: the host windows
  *                            act as in desktop mode, without the Space; SEAMLESS_DEBUG=space,nooverlay in the
@@ -145,6 +150,7 @@ int seamless_canvas_shot(int index, const char *path) { return -1; }
 int seamless::HostOverlayShot(int d, const char *path) { return -1; }
 int seamless::HostPixelCheck(int out[3]) { return -1; }
 const char *seamless::HostPixelReport(char *buf, int size) { snprintf(buf, size, "ok 0"); return buf; }
+const char *seamless::HostWindowReport(char *buf, int size) { snprintf(buf, size, "ok 0"); return buf; }
 #endif
 
 
@@ -672,6 +678,12 @@ static std::string seamless_colours(void)
 	return seamless::HostPixelReport(buf, sizeof(buf));
 }
 
+static std::string seamless_windows(void)
+{
+	char buf[4096];
+	return seamless::HostWindowReport(buf, sizeof(buf));
+}
+
 static std::string seamless_state(void)
 {
 	const seamless::TickInfo t = seamless::GetTickInfo();
@@ -686,6 +698,7 @@ static std::string cmd_seamless(const Line &l)
 	if (!strcmp(l.args, "displays")) return seamless_displays();
 	if (!strcmp(l.args, "pixels")) return seamless_pixels();
 	if (!strcmp(l.args, "colours")) return seamless_colours();
+	if (!strcmp(l.args, "windows")) return seamless_windows();
 	return seamless_state();
 }
 

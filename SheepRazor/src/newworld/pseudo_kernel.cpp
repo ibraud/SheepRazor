@@ -47,11 +47,11 @@
 #include "cpu_emulation.h"
 #include "main.h"
 #include "pseudo_kernel.h"
+#include "awacs_dbdma.h"
+#include "core_hooks.h"
 #include "pk_internal.h"
 // After the standard headers: mathlib.hpp, which this includes, defines isinf and the like as macros
 #include "cpu/ppc/ppc-registers.hpp"
-
-uint32 PkRomShadowBase = 0, PkRomShadowSize = 0;
 
 static uint32 pk_cur_cb = PK_ECB;				// context block that runs
 static bool pk_alt_ctx = false;					// an alternate context runs (not the emulator)
@@ -189,8 +189,7 @@ uint32 PkStart(powerpc_registers *r)
 	if (!pk_map_fixed(PK_ROM_SHADOW, ROM_SIZE, "the ROM shadow"))
 		return 0;
 	memcpy(Mac2HostAddr(PK_ROM_SHADOW), ROMBaseHost, ROM_SIZE);
-	PkRomShadowBase = PK_ROM_SHADOW;
-	PkRomShadowSize = ROM_SIZE;
+	core_hooks::SetNewWorldRomShadow(PK_ROM_SHADOW, ROM_SIZE);
 
 	pk_forge_kernel_records();
 
@@ -625,4 +624,37 @@ void PkHandleInterrupt(powerpc_registers *r)
 	preempt_alt(r);
 	pk_mp.deliver_interrupts();
 	trace_tick(r);
+}
+
+
+/*
+ *  The core's table (core_hooks.h): how the CPU glue, the EMUL_OP
+ *  dispatcher, the ROM patches and the Name Registry patch reach the
+ *  pseudo-kernel and its sound chip
+ */
+
+void PkRegister(void)
+{
+	static const NewWorldHooks hooks = {
+		PkDetect,
+		PkNanoKernelVersion,
+		PkPatchROM,
+		PkStart,
+		PkGuestReset,
+		PkHandleTrap,
+		PkHandleSyscall,
+		PkHandleInterrupt,
+		PkKick,
+		PkIrqPending,
+		PkIrqAcknowledge,
+		PkNotePrimeTime,
+		PkTickTaskRuns,
+		AwacsDbdmaStart,
+		AwacsDbdmaAddress,
+		AwacsDbdmaInterruptSet,
+		AwacsDbdmaInterruptMember,
+		AwacsDbdmaIrqPending,
+		AwacsDbdmaInterrupt
+	};
+	core_hooks::RegisterNewWorld(&hooks);
 }
