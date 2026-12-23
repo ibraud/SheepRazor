@@ -732,7 +732,12 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   the error after each of a list of OpenGL 1.2 and extension calls, then
   waits; `mkglprobe.py --read PORT` prints them through testctl. With
   `opengl false` and Apple's library in Extensions it shows what Apple's
-  renderer answers. `gltest bench [FRAMES]` (built with
+  renderer answers. `python3 tools/gl/mkglstate.py --suite NAME` makes
+  "SheepRazor GL State", which does the same for how a library draws:
+  errors, glGet values and the colour of a pixel after each of a list of
+  draws (`--suites` lists them: blending and logic ops, texture
+  environments, points and lines); `--read PORT --suite NAME` prints one
+  line each, to compare Apple's with ours by `diff`. `gltest bench [FRAMES]` (built with
   `-O3`) times the library's share of a frame; compare two builds made
   with `-falign-functions=64 -falign-loops=64`, as code layout alone
   moves it 3%.
