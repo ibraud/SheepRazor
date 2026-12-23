@@ -27,6 +27,10 @@ struct VIn
 	float rq : TEXCOORD5;		// 0, or 1/q
 	float2 uv1 : TEXCOORD6;		// Texture unit 1: s/w, t/w (see gpu.h)
 	float g1 : TEXCOORD7;		// Texture unit 1: q/w, which uv1 is divided by
+	// From a second buffer (gpu_draw.h's VertexMore), which is all zeros for
+	// the draws that give none
+	float2 rr : TEXCOORD8;		// The third texture coordinate: unit 0's as uv, unit 1's as uv1
+	float3 sum : TEXCOORD9;		// OpenGL's secondary colour
 };
 
 struct VOut
@@ -40,6 +44,9 @@ struct VOut
 	float rq : TEXCOORD6;
 	noperspective float2 uv1 : TEXCOORD7;
 	noperspective float g1 : TEXCOORD8;
+	float r0 : TEXCOORD9;
+	noperspective float r1 : TEXCOORD10;
+	float3 sum : TEXCOORD11;
 	float4 position : SV_Position;
 };
 
@@ -60,5 +67,8 @@ VOut main(VIn i)
 	o.rq = i.rq;
 	o.uv1 = i.uv1;
 	o.g1 = i.g1;
+	o.r0 = i.rr.x * w;
+	o.r1 = i.rr.y;
+	o.sum = i.sum * k;
 	return o;
 }

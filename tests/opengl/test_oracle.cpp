@@ -56,6 +56,10 @@ void Forbid(const char *) {}
 bool Available() { return true; }
 const char *DriverName() { return "pretend"; }
 int TextureUnits() { return 2; }
+bool Volumes() { return true; }
+void *TextureNew3D(int, int, int, int) { return NULL; }
+void TextureUpdateBox(void *, int, int, int, int, int, int, int, const uint32 *) {}
+
 void *TargetNew(int, int, bool) { return &fake_target; }
 bool TargetHasStencil(void *) { return false; }
 void TargetDelete(void *) {}
@@ -64,7 +68,7 @@ void TextureUpdate(void *, int, int, const uint32_t *) {}
 void *TextureNewLevels(int, int, int) { return &fake_texture; }
 void TextureUpdateRect(void *, int, int, int, int, int, const uint32_t *) {}
 void TextureDelete(void *) {}
-void Draw(void *, const State &, const Vertex *, int) {}
+void Draw(void *, const State &, const Vertex *, int, const VertexMore *) {}
 void Clear(void *, bool, bool, const float *, bool, uint8_t) {}
 void Discard(void *) {}
 bool Finish(void *, uint32_t *) { return false; }

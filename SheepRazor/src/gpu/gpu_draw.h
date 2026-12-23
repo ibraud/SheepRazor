@@ -39,6 +39,18 @@ struct Vertex {
 	float u1 = 0, v1 = 0, g1 = 0;
 };
 
+// What a vertex has besides, for the draws that need it: Draw()'s 'more',
+// one for each Vertex. Without it every vertex has zeros here. 20 bytes,
+// and the layout the vertex shader reads.
+struct VertexMore {
+	// OpenGL's third texture coordinate, for 3D textures. r is unit 0's,
+	// divided by w as u and v are; r1 is unit 1's, as u1 and v1 are.
+	float r = 0, r1 = 0;
+	// OpenGL's secondary colour, added to the colour once both texture
+	// units are done with it
+	float sum_r = 0, sum_g = 0, sum_b = 0;
+};
+
 // Comparisons, in RAVE's numbering: State's z_func, alpha_func and stencil_func
 enum {
 	CMP_NONE, CMP_LT, CMP_EQ, CMP_LE, CMP_GT, CMP_NE, CMP_GE, CMP_ALWAYS, CMP_NEVER
@@ -87,7 +99,8 @@ enum {
 	SAMPLE_GIVEN = 0x80,			// The bits below apply
 	SAMPLE_MIN_LINEAR = 0x01,
 	SAMPLE_MIP_NEAREST = 0x02, SAMPLE_MIP_LINEAR = 0x04,
-	SAMPLE_CLAMP_S = 0x08, SAMPLE_CLAMP_T = 0x10
+	SAMPLE_CLAMP_S = 0x08, SAMPLE_CLAMP_T = 0x10,
+	SAMPLE_CLAMP_R = 0x20			// Of a 3D texture
 };
 
 // Stencil operations, for OpenGL: what the stencil value becomes
@@ -140,6 +153,13 @@ struct State {
 	// The texture environment colours of unit 0 and unit 1, r g b a: read
 	// only where tex_op or env1 blends
 	float env_color[4] = {0, 0, 0, 0}, env_color1[4] = {0, 0, 0, 0};
+
+	// 'texture' (volume) or 'texture1' (volume1) is a 3D texture, from
+	// TextureNew3D(): sampled at u, v and VertexMore's r
+	bool volume = false, volume1 = false;
+	// The mipmap level is kept between these, for unit 0 and unit 1 (and
+	// never above max_level): OpenGL 1.2's level of detail clamps
+	float min_lod = 0, max_lod = 1000, min_lod1 = 0, max_lod1 = 1000;
 };
 
 }

@@ -25,6 +25,10 @@ RAVE_SHADERS_DXIL_UNITS says the same of texture unit 1: 1 once dxc has
 compiled DXIL with its second sampler and attributes. Until then Direct3D
 gets the one-unit layout the old DXIL reads, and gpu_sdl.cpp draws only
 unit 0 there.
+
+RAVE_SHADERS_DXIL_MORE says the same of the 3D samplers and the second
+vertex buffer (gpu_draw.h's VertexMore): until it is 1, Direct3D draws
+neither 3D textures nor the secondary colour.
 """
 
 import argparse
@@ -96,13 +100,16 @@ def main():
     parts = []
     dxil_rq = 1 if args.dxc else old_dxil_rq()
     dxil_units = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_UNITS")
+    dxil_more = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_MORE")
     with tempfile.TemporaryDirectory() as tmp:
         for stage, short, profile in STAGES:
             src = os.path.join(HERE, "shaders", "rave.%s.hlsl" % short)
             spv = os.path.join(tmp, short + ".spv")
             msl = os.path.join(tmp, short + ".metal")
             run("glslangValidator", "-D", "-V", "-S", short, "-e", "main", "-o", spv, src)
-            run("spirv-cross", spv, "--msl", "--output", msl)
+            # Textures and samplers at the numbers their registers give them, which is
+            # where gpu_sdl.cpp binds them; without the option they come in order of use
+            run("spirv-cross", spv, "--msl", "--msl-decoration-binding", "--output", msl)
             parts.append(c_bytes("%s_spirv" % stage, open(spv, "rb").read()))
             parts.append(c_string("%s_msl" % stage, open(msl).read()))
             if args.dxc:
@@ -120,7 +127,8 @@ def main():
         have_dxil = "_dxil[]" in "".join(parts)
         f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n" % (1 if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_RQ %d\n" % (dxil_rq if have_dxil else 0))
-        f.write("#define RAVE_SHADERS_DXIL_UNITS %d\n\n" % (dxil_units if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_UNITS %d\n" % (dxil_units if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_MORE %d\n\n" % (dxil_more if have_dxil else 0))
         f.write("\n".join(parts))
     print("wrote", os.path.normpath(OUT))
     if not args.dxc:

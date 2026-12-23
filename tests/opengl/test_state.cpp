@@ -178,7 +178,12 @@ void TextureDelete(void *texture)
 	delete (FakeTexture *)texture;
 }
 
-void Draw(void *target, const State &s, const Vertex *v, int n)
+// 3D textures and the vertices' VertexMore are tested with the software GPU (test_gl12.cpp)
+bool Volumes() { return true; }
+void *TextureNew3D(int, int, int, int) { return NULL; }
+void TextureUpdateBox(void *, int, int, int, int, int, int, int, const uint32 *) {}
+
+void Draw(void *target, const State &s, const Vertex *v, int n, const VertexMore *)
 {
 	logf(gpu_log, "Draw %d: %d vertices; z %u write %d; blend %d,%d; mask %d; alpha %u %g; scissor %d,%d %dx%d",
 		((FakeTarget *)target)->id, n, s.z_func, s.z_write, s.src_factor, s.dst_factor, s.color_mask_off,
