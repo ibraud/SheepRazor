@@ -15,7 +15,6 @@
 # Open faults that show on x86 hosts, where the baseline (recorded on
 # macos-arm64) is the one in the wrong or the code's result is undefined
 fctiw,fctiw[.] fp,fpx windows-x86/*,windows-x86_64/*,linux-x86_64/*,macos-x86_64/* Open fault in the baseline: without mathlib_lrint (arm64) the interpreter rounds ties away from zero; x86 rounds them to even, as PowerPC does
-vctsxs,vctuxs fp,fpx windows-x86/*,windows-x86_64/*,linux-x86_64/*,macos-x86_64/* Open fault: op_cvt_fp2si converts to int64 unchecked; from 2^63 up, x86 gives INT64_MIN, so large positive values saturate low (vctsxs to 0x80000000, vctuxs to 0)
 
 # SSE2 (x86-64): the interpreter's floating point runs on SSE. The macOS
 # x86-64 results come from x86-64 hardware.

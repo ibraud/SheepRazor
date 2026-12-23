@@ -167,6 +167,16 @@ static inline float fused_madd(float x, float y, float z)
 #define ALTIVEC_FP_INLINE
 #endif
 
+/* vrfiz, vrfip and vrfim: a zero result has the operand's sign (it comes
+ * from an operand of magnitude under 1, or from a zero). The compiler may
+ * work truncf, ceilf and floorf out with a subtraction, which gives -0 for
+ * +0 - +0 when the host rounds toward minus infinity (GCC on x86-64
+ * without SSE4.1: floorf(+0) and floorf(0.5) were -0 under RN 3). */
+static inline uint32_t zero_signed_as(uint32_t r, uint32_t operand)
+{
+	return (r & ~SIGN) == 0 ? (operand & SIGN) : r;
+}
+
 /* One lane. vD = vA op vB for the two-source forms, vA * vC + vB for
  * vmaddfp, -(vA * vC - vB) for vnmsubfp, and op(vB) for the one-source
  * forms. It and lanes are inlined in each caller: a call costs about as
@@ -236,15 +246,18 @@ static inline ALTIVEC_FP_INLINE uint32_t lane(int kind, uint32_t a, uint32_t b, 
 	case VRFIZ:
 		if (is_nan(b))
 			return b | QUIET;
-		return to_u(truncf(to_f(flush(b, nj))));
+		b = flush(b, nj);
+		return zero_signed_as(to_u(truncf(to_f(b))), b);
 	case VRFIP:
 		if (is_nan(b))
 			return b | QUIET;
-		return to_u(ceilf(to_f(flush(b, nj))));
+		b = flush(b, nj);
+		return zero_signed_as(to_u(ceilf(to_f(b))), b);
 	case VRFIM:
 		if (is_nan(b))
 			return b | QUIET;
-		return to_u(floorf(to_f(flush(b, nj))));
+		b = flush(b, nj);
+		return zero_signed_as(to_u(floorf(to_f(b))), b);
 	case VCMPEQFP:
 	case VCMPGEFP:
 	case VCMPGTFP:

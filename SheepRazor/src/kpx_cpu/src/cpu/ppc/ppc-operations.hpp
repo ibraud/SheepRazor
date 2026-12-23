@@ -252,7 +252,16 @@ struct op_cvt_fp2si {
 			return ((int64)(b < 0 ? 0x80000000 : 0x7fffffff)) << 32;
 		if (mathlib_isnan(b))
 			return 0;
-		return (int64)(b * (1U << a));
+		// A product of 2^63 or more has no int64: the conversion's result
+		// is then the host's (AArch64 saturates; x86 gives INT64_MIN for
+		// both signs, so a large positive value saturated low). The upper
+		// level saturates these to 32 bits by their sign.
+		const float p = b * (1U << a);
+		if (p >= 9223372036854775808.0f)
+			return ((int64)0x7fffffff) << 32;
+		if (p <= -9223372036854775808.0f)
+			return ((int64)0x80000000) << 32;
+		return (int64)p;
 	}
 };
 

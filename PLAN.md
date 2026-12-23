@@ -5490,8 +5490,8 @@ finds changes; it does not show which result is correct. The work is in
 - Found on x86, not yet changed: the interpreter's mathlib_fmadd (fmadd
   and its kin) never calls fma(), so it rounds twice where clang does not
   fuse it, as on x86 (vmaddfp calls fmaf since #24); GCC's x87 code rounds
-  fdiv twice (64-bit precision, then double). op_cvt_fp2si converts to int64 unchecked,
-  so vctsxs and vctuxs saturate large values low. On Linux x86 the
+  fdiv twice (64-bit precision, then double). op_cvt_fp2si converted to int64 unchecked,
+  so vctsxs and vctuxs saturated large values low (fixed 2026-12-23). On Linux x86 the
   precompiled dyngen templates need real addressing (since 2026-12-22
   x86-64 compiles its ops for direct addressing instead). The arm64 baseline is wrong
   in fctiw ties (no mathlib_lrint). The zero signs and directed rounding
