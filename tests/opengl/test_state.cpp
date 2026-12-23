@@ -971,6 +971,18 @@ static void raster()
 		&& draws[0].v[0].kg == 1 && draws[0].v[0].kr == 0 && draws[0].s.alpha_func == 4);
 	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bytes({0xf0, 0, 0, 0}));
 	check("...then the position has moved by xmove", draws.size() == 2 && draws[1].v[0].x == 10);
+	// A bitmap that crosses the scissor box: Apple's draws next to nothing
+	// of it (apple/store.txt, bitmap.scissor), and here it is not drawn
+	C(glRasterPos2f, -1.0f, -1.0f);
+	C(glEnable, GL_SCISSOR_TEST);
+	C(glScissor, 2, 0, 20, 20);
+	draws.clear();
+	C(glBitmap, 8, 1, 0.0f, 0.0f, 10.0f, 0.0f, bytes({0xf0, 0, 0, 0}));
+	check("a bitmap that crosses the scissor box is not drawn", draws.empty());
+	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bytes({0xf0, 0, 0, 0}));
+	check("...its move is made, and one wholly inside the box is drawn", draws.size() == 1 && draws[0].v[0].x == 10);
+	C(glDisable, GL_SCISSOR_TEST);
+	C(glScissor, 0, 0, 64, 48);
 	C(glColor4f, 1.0f, 1.0f, 1.0f, 1.0f);
 
 	// glReadPixels: bottom row first, in the format asked for

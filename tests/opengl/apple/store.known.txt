@@ -3,6 +3,6 @@ r unpack.swap.tex Apple's gives GL_OUT_OF_MEMORY for a texture image with GL_UNP
 r unpack.swap.tex16 the same
 r map.index.itoi Apple's result for GL_PIXEL_MAP_I_TO_I with an index offset follows no rule found; OpenGL's is used
 r zoom.25 a zoom of 0.75 down: Apple's takes source rows 0, 1 and 3; here each pixel takes the row its centre is in
-r bitmap.scissor Apple's draws none of a bitmap that crosses the scissor box; here the part inside is drawn, as OpenGL says
+r bitmap.scissor Of a bitmap that crosses the scissor box Apple's draws three pixels of one row, in no pattern found, where OpenGL draws the part inside (8 pixels in the script); here it is not drawn at all (the owner's decision of 2026-12-23: as Apple's)
 r bitmap.textured Apple's textures a bitmap's fragments with the raster position's texture coordinates, as OpenGL says; here they are never textured
 r draw.textured the same, for glDrawPixels
