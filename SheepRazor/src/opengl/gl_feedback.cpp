@@ -162,7 +162,7 @@ void put_vertex(Context *c, const WinV &w, const float *col, const float *tex)
 	if (type != GL_2D)
 		put(c, w.z);
 	if (type == GL_4D_COLOR_TEXTURE)
-		put(c, w.inv_w);
+		put(c, w.inv_w != 0 ? 1 / w.inv_w : 0);		// The clip coordinate w (5.3)
 	if (type == GL_3D_COLOR || type == GL_3D_COLOR_TEXTURE || type == GL_4D_COLOR_TEXTURE)
 		for (int i = 0; i < 4; i++)
 			put(c, col[i]);
@@ -371,7 +371,7 @@ void feedback_raster(Context *c, uint32 token)
 	w.x = a.raster_pos[0];
 	w.y = a.raster_pos[1];
 	w.z = a.raster_pos[2];
-	w.inv_w = a.raster_w;
+	w.inv_w = a.raster_w != 0 ? 1 / a.raster_w : 0;
 	put(c, (float)token);
 	put_vertex(c, w, a.raster_color, a.raster_tex);
 }

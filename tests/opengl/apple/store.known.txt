@@ -6,3 +6,15 @@ r zoom.25 a zoom of 0.75 down: Apple's takes source rows 0, 1 and 3; here each p
 r bitmap.scissor Of a bitmap that crosses the scissor box Apple's draws three pixels of one row, in no pattern found; here the part inside is drawn, as OpenGL says (kept on purpose: the owner's decision of 2026-12-23)
 r bitmap.textured Apple's textures a bitmap's fragments with the raster position's texture coordinates, as OpenGL says; here they are never textured
 r draw.textured the same, for glDrawPixels
+c 154 GL_PACK_SWAP_BYTES is a flag, on for anything but zero (3.6.1); Apple's refuses a negative number
+c 168 the same, for GL_PACK_LSB_FIRST
+r store.pack.SWAP_BYTES.* glGet answers the flag (6.1.2); Apple's the number that was given
+r store.pack.LSB_FIRST.* the same
+r zoom.set glGet answers the zoom as set; Apple's without its fraction
+r zoom.sety the same
+r raster.3f.distance the distance from the eye has no sign (2.12); Apple's gives the eye coordinate z
+r raster.4f.pos the raster position's fourth value is the clip coordinate w (2.12); Apple's gives 1/w
+r raster.left.pos the same
+r raster.left.moved.pos the same
+r raster.far.pos the same
+r raster.4f.tex the texture coordinates are a vertex's (2.12); Apple's divides s, t and q by the clip coordinate w

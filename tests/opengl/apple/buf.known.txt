@@ -8,8 +8,14 @@ c 432 the same
 r buffer.draw.AUX* the same
 r buffer.read.AUX* the same
 r buffer.aux.* the same
-r accum.addneg Apple's result of glAccum(GL_ADD, -2) follows no rule found
-r accum.frombelow the same
 r buffer.none Apple's glReadPixels gives nothing more after every draw and read buffer has been chosen in turn; OpenGL's rules are used
 r buffer.front.* the same
 r buffer.both.* the same
+c 188 glAccum with an operation that is none is GL_INVALID_ENUM (4.2.4); Apple's does nothing
+r accum.double glAccum(GL_RETURN) clamps to 1 (4.2.4); Apple's lets what is over 1 wrap round
+r accum.accum a sum past what 16 bits hold stays at the end; Apple's wraps round (undefined in OpenGL)
+r accum.mult the same
+r accum.add the same
+r linestipple.repeat.high glLineStipple's factor goes up to 256 (3.4.2); Apple's to 255
+r accum.addneg the same, below -1: glAccum(GL_ADD, -2) leaves -1 here
+r accum.frombelow the same

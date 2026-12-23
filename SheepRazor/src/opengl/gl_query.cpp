@@ -44,19 +44,26 @@ bool capability(const Context *c, uint32 cap)
 // --- glGet ---
 
 // What a glGet name's values are, which says how each type of glGet gives
-// them: Apple's OpenGL 1.2.4 was measured for every name (tools/gl/mkgloracle.py)
+// them (6.1.2)
 enum {
 	Q_INT,		// Integers and enumerated values: as they are
-	Q_FLOAT,	// glGetIntegerv drops the fraction, as Apple's does (the specification rounds)
-	Q_UNIT,		// Colours, normals and depths: glGetIntegerv scales 1 to the greatest integer
+	Q_FLOAT,	// glGetIntegerv rounds to the nearest integer
+	Q_UNIT,		// Colours, normals and depths: glGetIntegerv scales 1 to the greatest integer and -1 to the least
 	Q_BOOL
 };
 
-// glGetIntegerv's value for a colour, normal or depth
+// A value as an integer: the nearest, or the nearest there is
+static int32 round_to_int(double v)
+{
+	const double x = floor(v + 0.5);
+	return x >= 2147483647.0 ? 0x7fffffff : x <= -2147483648.0 ? (int32)0x80000000 : (int32)x;
+}
+
+// glGetIntegerv's value for a colour, normal or depth c: ((2^32 - 1) c - 1) / 2,
+// the INT row of table 4.7, which has 0 half way between -1 and 0: 0 here
 static int32 unit_to_int(double v)
 {
-	const double x = v * 2147483647.0;
-	return x >= 2147483647.0 ? 0x7fffffff : x <= -2147483648.0 ? (int32)0x80000000 : (int32)x;
+	return round_to_int((4294967295.0 * v - 1) * 0.5);
 }
 
 static int array_values(const ArrayPtr &p, int which, double *v)
@@ -210,11 +217,9 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 			: GL_AMBIENT_AND_DIFFUSE);
 	// Fog
 	case GL_FOG_INDEX: kind = Q_FLOAT; ONE(k.fog_index);
-	// Apple's glGet gives these three without their fractions, whichever
-	// type it is asked for (0.5 reads as 0). Fog is drawn with the values set.
-	case GL_FOG_DENSITY: ONE(trunc(a.fog_density));
-	case GL_FOG_START: ONE(trunc(a.fog_start));
-	case GL_FOG_END: ONE(trunc(a.fog_end));
+	case GL_FOG_DENSITY: kind = Q_FLOAT; ONE(a.fog_density);
+	case GL_FOG_START: kind = Q_FLOAT; ONE(a.fog_start);
+	case GL_FOG_END: kind = Q_FLOAT; ONE(a.fog_end);
 	case GL_FOG_MODE: ONE(a.fog_mode);
 	case GL_FOG_COLOR: kind = Q_UNIT; FOUR(a.fog_color);
 	// How fragments are tested and written
@@ -251,9 +256,8 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	case GL_UNPACK_ROW_LENGTH: ONE(ca.unpack_row_length);
 	case GL_UNPACK_SKIP_ROWS: ONE(ca.unpack_skip_rows);
 	case GL_UNPACK_SKIP_PIXELS: ONE(ca.unpack_skip_pixels);
-	// Apple's answers these two with the number glPixelStorei was given
-	case GL_PACK_SWAP_BYTES: kind = Q_BOOL; ONE(ca.pack_swap_given);
-	case GL_PACK_LSB_FIRST: kind = Q_BOOL; ONE(ca.pack_lsb_given);
+	case GL_PACK_SWAP_BYTES: kind = Q_BOOL; ONE(ca.pack_swap);
+	case GL_PACK_LSB_FIRST: kind = Q_BOOL; ONE(ca.pack_lsb);
 	case GL_PACK_ALIGNMENT: ONE(ca.pack_alignment);
 	case GL_PACK_ROW_LENGTH: ONE(ca.pack_row_length);
 	case GL_PACK_SKIP_ROWS: ONE(ca.pack_skip_rows);
@@ -268,9 +272,8 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 		kind = Q_FLOAT; ONE(a.transfer.bias[transfer_channel(pname)]);
 	case GL_DEPTH_SCALE: kind = Q_FLOAT; ONE(a.transfer.depth_scale);
 	case GL_DEPTH_BIAS: kind = Q_FLOAT; ONE(a.transfer.depth_bias);
-	// Apple's answers the zoom without its fraction: 2.5 as 2 and 0.75 as 0
-	case GL_ZOOM_X: kind = Q_FLOAT; ONE((int32)a.zoom[0]);
-	case GL_ZOOM_Y: kind = Q_FLOAT; ONE((int32)a.zoom[1]);
+	case GL_ZOOM_X: kind = Q_FLOAT; ONE(a.zoom[0]);
+	case GL_ZOOM_Y: kind = Q_FLOAT; ONE(a.zoom[1]);
 	// Evaluators
 	case GL_MAP1_GRID_DOMAIN: kind = Q_FLOAT; v[0] = k.grid1[0]; v[1] = k.grid1[1]; return 2;
 	case GL_MAP1_GRID_SEGMENTS: ONE(k.grid1_n);
@@ -315,7 +318,7 @@ static void get(Context *c, int f, uint32 pname, uint32 dst)
 		return;
 	for (int i = 0; i < n; i++) {
 		if (f == F_glGetIntegerv)
-			WriteMacInt32(dst + 4 * i, kind == Q_UNIT ? unit_to_int(v[i]) : (int32)v[i]);
+			WriteMacInt32(dst + 4 * i, kind == Q_UNIT ? unit_to_int(v[i]) : round_to_int(v[i]));
 		else if (f == F_glGetBooleanv)
 			WriteMacInt8(dst + i, v[i] != 0);
 		else if (f == F_glGetFloatv)
@@ -402,24 +405,15 @@ std::string ExtensionString()
 
 // --- The other queries ---
 
-// The values of a query go out as floats, as doubles, or as integers. How
-// a float becomes an integer differs from query to query in Apple's
-// OpenGL 1.2.4, and each query here says which: Q_ROUND to the nearest,
-// or a colour's scale. glGetLight's colours times 2^31, glGetMaterial's
-// times the greatest float under 2^31, in single precision both.
-enum { Q_ROUND = 16, Q_LIGHT_COLOR, Q_MATERIAL_COLOR, Q_ENV_COLOR };
+// The values of a query go out as floats, as doubles, or as integers. As
+// integers (6.1.2, which is for these queries as for glGetIntegerv):
+// rounded to the nearest (Q_ROUND), or a colour's scale (Q_COLOR), or an
+// integer or enumerated value as it is (Q_INT).
+enum { Q_ROUND = 16, Q_COLOR };
 
 static int32 float_to_int(float v, int kind)
 {
-	float x;
-	switch (kind) {
-	case Q_LIGHT_COLOR: x = v * 2147483648.0f; break;
-	case Q_MATERIAL_COLOR: x = v * 2147483520.0f; break;
-	case Q_ENV_COLOR: return unit_to_int(v);
-	case Q_INT: return (int32)v;
-	default: x = floorf(v + 0.5f); break;
-	}
-	return x >= 2147483648.0f ? 0x7fffffff : x <= -2147483648.0f ? (int32)0x80000000 : (int32)x;
+	return kind == Q_COLOR ? unit_to_int(v) : kind == Q_INT ? (int32)v : round_to_int(v);
 }
 
 // Writes n values of a query whose call is the float (type 'f'), integer
@@ -443,9 +437,9 @@ static uint32 on_GetLight(Context *c, int f, const Arg *a)
 	const light::Light &l = c->a.lit.light[a[0].u - GL_LIGHT0];
 	const char type = f == F_glGetLightfv ? 'f' : 'i';
 	switch (a[1].u) {
-	case GL_AMBIENT: put_values(a[2].u, l.ambient, 4, type, Q_LIGHT_COLOR); break;
-	case GL_DIFFUSE: put_values(a[2].u, l.diffuse, 4, type, Q_LIGHT_COLOR); break;
-	case GL_SPECULAR: put_values(a[2].u, l.specular, 4, type, Q_LIGHT_COLOR); break;
+	case GL_AMBIENT: put_values(a[2].u, l.ambient, 4, type, Q_COLOR); break;
+	case GL_DIFFUSE: put_values(a[2].u, l.diffuse, 4, type, Q_COLOR); break;
+	case GL_SPECULAR: put_values(a[2].u, l.specular, 4, type, Q_COLOR); break;
 	case GL_POSITION: put_values(a[2].u, l.pos, 4, type, Q_ROUND); break;
 	case GL_SPOT_DIRECTION: put_values(a[2].u, l.dir, 3, type, Q_ROUND); break;
 	case GL_SPOT_EXPONENT: put_values(a[2].u, &l.exponent, 1, type, Q_ROUND); break;
@@ -462,10 +456,10 @@ static uint32 on_GetMaterial(Context *c, int f, const Arg *a)
 	const light::Material &m = a[0].u == GL_FRONT ? c->a.lit.front : c->a.lit.back;
 	const char type = f == F_glGetMaterialfv ? 'f' : 'i';
 	switch (a[1].u) {
-	case GL_AMBIENT: put_values(a[2].u, m.ambient, 4, type, Q_MATERIAL_COLOR); break;
-	case GL_DIFFUSE: put_values(a[2].u, m.diffuse, 4, type, Q_MATERIAL_COLOR); break;
-	case GL_SPECULAR: put_values(a[2].u, m.specular, 4, type, Q_MATERIAL_COLOR); break;
-	case GL_EMISSION: put_values(a[2].u, m.emission, 4, type, Q_MATERIAL_COLOR); break;
+	case GL_AMBIENT: put_values(a[2].u, m.ambient, 4, type, Q_COLOR); break;
+	case GL_DIFFUSE: put_values(a[2].u, m.diffuse, 4, type, Q_COLOR); break;
+	case GL_SPECULAR: put_values(a[2].u, m.specular, 4, type, Q_COLOR); break;
+	case GL_EMISSION: put_values(a[2].u, m.emission, 4, type, Q_COLOR); break;
 	case GL_SHININESS: put_values(a[2].u, &m.shininess, 1, type, Q_ROUND); break;
 	case GL_COLOR_INDEXES: {
 		put_values(a[2].u, c->a.k.color_indexes[a[0].u == GL_BACK], 3, type, Q_ROUND);
@@ -498,7 +492,7 @@ static uint32 on_GetTexEnv(Context *c, int f, const Arg *a)
 	else if (a[1].u == GL_TEXTURE_ENV_MODE)
 		put_values(a[2].u, &mode, 1, type, Q_INT);
 	else
-		put_values(a[2].u, u.env_color, 4, type, Q_MATERIAL_COLOR);
+		put_values(a[2].u, u.env_color, 4, type, Q_COLOR);
 	return 0;
 }
 
@@ -514,10 +508,10 @@ static uint32 on_GetTexParameter(Context *c, int f, const Arg *a)
 	case GL_TEXTURE_MAG_FILTER: v = (float)t.mag_filter; break;
 	case GL_TEXTURE_WRAP_S: v = (float)t.wrap_s; break;
 	case GL_TEXTURE_WRAP_T: v = (float)t.wrap_t; break;
-	case GL_TEXTURE_PRIORITY: v = t.priority; break;		// 0.5 is 0 as an integer
+	case GL_TEXTURE_PRIORITY: put_values(a[2].u, &t.priority, 1, type, Q_ROUND); return 0;
 	case GL_TEXTURE_RESIDENT: v = 0; break;		// As Apple's software renderer has it
 	case GL_TEXTURE_MAX_ANISOTROPY_EXT: v = t.max_anisotropy; break;
-	case GL_TEXTURE_BORDER_COLOR: put_values(a[2].u, t.border_color, 4, type, Q_MATERIAL_COLOR); return 0;
+	case GL_TEXTURE_BORDER_COLOR: put_values(a[2].u, t.border_color, 4, type, Q_COLOR); return 0;
 	}
 	put_values(a[2].u, &v, 1, type, Q_INT);
 	return 0;

@@ -146,11 +146,14 @@ static void read_pixels(Context *c, const Arg *a)
 
 // --- Raster position, glDrawPixels and glBitmap ---
 
-// glRasterPos: the position through the matrices into window coordinates.
-// It is valid only inside the clip volume, and an invalid one leaves the
-// rest as it was. The colour and unit 0's texture coordinates are the
-// current ones; Apple's keeps the coordinates divided by the clip
-// coordinate w, and gives 1/w as the position's fourth value.
+// glRasterPos (2.12): the position through the matrices into window
+// coordinates, as a vertex goes. With it go the colour (lit, when lighting
+// is on) and unit 0's texture coordinates, generated and through the
+// texture matrix as a vertex's are, all four; the clip coordinate w; and
+// the distance from the eye, for which the eye coordinate z stands, as it
+// does for fog. A position outside the clip volume is not valid, and what
+// goes with it is then undefined: here the colour and the texture
+// coordinates are that position's, and the rest stays.
 void raster_pos(Context *c, const float *v)
 {
 	Vtx x;
@@ -159,26 +162,21 @@ void raster_pos(Context *c, const float *v)
 	const float *q = x.c;
 	const bool inside = q[3] > 0 && fabsf(q[0]) <= q[3] && fabsf(q[1]) <= q[3] && fabsf(q[2]) <= q[3];
 	c->a.raster_valid = inside;
-	// The colour and texture coordinates are those of a position outside
-	// too; the rest stays. Apple's keeps s, t and q divided by the clip
-	// coordinate w, and r as it is.
-	const float qw = q[3] != 0 ? q[3] : 1;
-	for (int i = 0; i < 4; i++)
-		c->a.raster_tex[i] = i == 2 ? c->a.tu[0].texcoord[i] : c->a.tu[0].texcoord[i] / qw;
-	// Lit, when lighting is on: the vertex's colour then comes from the light
+	c->a.raster_tex[0] = x.stq[0];
+	c->a.raster_tex[1] = x.stq[1];
+	c->a.raster_tex[2] = x.r;
+	c->a.raster_tex[3] = x.stq[2];
 	memcpy(c->a.raster_color, c->a.lit.lighting ? x.col : c->a.color, sizeof(c->a.raster_color));
 	if (!inside)
 		return;
-	// What goes with the position, as Apple's glGet gives it: 1/w for the
-	// position's w, and the eye coordinate z for the distance
 	select_raster_pos(c);
 	WinV w;
 	to_window(c->a, x, w);
 	c->a.raster_pos[0] = w.x;
 	c->a.raster_pos[1] = w.y;
 	c->a.raster_pos[2] = w.z;
-	c->a.raster_w = 1 / q[3];
-	c->a.raster_distance = x.ez;
+	c->a.raster_w = q[3];
+	c->a.raster_distance = fabsf(x.ez);
 }
 
 // A rectangle of window pixels from (x0, y0) to (x1, y1), y up, at depth z,

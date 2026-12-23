@@ -225,10 +225,10 @@ void draw_values(Context *c, int w, int h, bool stencil, const float *values)
 
 // --- The accumulation buffer ---
 
-// 16 bits a component, as Apple's has: a colour of 1 is 32767. A sum
-// past 65535 wraps round, and what glAccum(GL_RETURN) gives back past a
-// colour of 1 keeps its low 8 bits, there and here. Programs that average
-// frames stay inside it.
+// 16 bits a component, as Apple's has: signed, a colour of 1 is 32767 and
+// one of -1 is -32767 (4.2.4). A sum or product past that is undefined in
+// OpenGL and stays at the end here (Apple's wraps round). What
+// glAccum(GL_RETURN) gives back is clamped from 0 to 1.
 
 static bool accum_ready(Context *c)
 {
@@ -240,9 +240,10 @@ static bool accum_ready(Context *c)
 	return true;
 }
 
+// A value of the buffer: held at the ends of what 16 bits take
 static inline int16 wrap16(double v)
 {
-	return (int16)(uint16)(int64)v;
+	return v >= 32767.0 ? 32767 : v <= -32768.0 ? -32768 : (int16)floor(v + 0.5);
 }
 
 void accum_clear(Context *c)
@@ -265,17 +266,22 @@ static uint32 on_ClearAccum(Context *c, int, const Arg *a)
 	return 0;
 }
 
-// glAccum. The buffer keeps the top row first, as the picture read back
-// has it. Every operation keeps to the scissor box, as Apple's does. An
-// operation that is none does nothing and is no error there.
+// glAccum (4.2.4). The buffer keeps the top row first, as the picture read
+// back has it. Every operation keeps to the scissor box. An operation that
+// is none is GL_INVALID_ENUM, and with no accumulation buffer every
+// operation is GL_INVALID_OPERATION.
 static uint32 on_Accum(Context *c, int, const Arg *a)
 {
 	const uint32 op = a[0].u;
 	const double value = a[1].d;
-	if (op < px::ACCUM || op > px::ADD)
+	if (op < px::ACCUM || op > px::ADD) {
+		set_error(c, GL_INVALID_ENUM);
 		return 0;
-	if (!c->format.accum)
-		return 0;			// No accumulation buffer: nothing, and no error in Apple's (OpenGL says GL_INVALID_OPERATION)
+	}
+	if (!c->format.accum) {
+		set_error(c, GL_INVALID_OPERATION);
+		return 0;
+	}
 	if (!c->target || c->list_mode == GL_COMPILE || !accum_ready(c))
 		return 0;
 	std::vector<int16> &acc = c->accum;
@@ -299,27 +305,27 @@ static uint32 on_Accum(Context *c, int, const Arg *a)
 			switch (op) {
 			case px::ADD:
 				for (int k = 0; k < 4; k++)
-					p[k] = (int16)(p[k] + add);
+					p[k] = wrap16((double)p[k] + add);
 				break;
 			case px::MULT:
 				for (int k = 0; k < 4; k++)
-					p[k] = wrap16((uint16)p[k] * value);
+					p[k] = wrap16(p[k] * value);
 				break;
 			case px::ACCUM: case px::LOAD: {
 				const uint32 px8 = pic[i];
 				const uint32 in[4] = {(px8 >> 16) & 255, (px8 >> 8) & 255, px8 & 255, c->format.alpha ? px8 >> 24 : 255};
 				for (int k = 0; k < 4; k++) {
-					const int16 v = wrap16(floor(in[k] * (32767.0 / 255.0) * value + 0.5));
-					p[k] = op == px::LOAD ? v : (int16)(p[k] + v);
+					const double v = in[k] * (32767.0 / 255.0) * value;
+					p[k] = wrap16(op == px::LOAD ? v : p[k] + v);
 				}
 				break;
 			}
 			case px::RETURN: {
-				// Under 0 is 0; over 1 keeps its low 8 bits in Apple's, and here
+				// Clamped from 0 to 1
 				uint32 out[4];
 				for (int k = 0; k < 4; k++) {
-					const double v = (uint16)p[k] * value * (255.0 / 32767.0);
-					out[k] = v <= 0 ? 0 : (uint32)(int64)v & 255;
+					const double v = p[k] * value * (255.0 / 32767.0);
+					out[k] = v <= 0 ? 0 : v >= 255 ? 255 : (uint32)(v + 0.5);
 				}
 				pic[i] = out[3] << 24 | out[0] << 16 | out[1] << 8 | out[2];
 				break;

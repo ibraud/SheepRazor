@@ -137,7 +137,7 @@ uint32 check_Hint(Context *, int, const Arg *a)
 	return m == GL_DONT_CARE || m == GL_FASTEST || m == GL_NICEST ? 0 : E;
 }
 
-// Apple's refuses a negative GL_FOG_START as well as a negative density
+// A negative density is refused (3.10); the start and the end may be anything
 uint32 check_Fog(Context *, int f, const Arg *a)
 {
 	const uint32 pname = a[0].u;
@@ -153,7 +153,7 @@ uint32 check_Fog(Context *, int f, const Arg *a)
 		return 0;
 	if (pname == GL_FOG_MODE)
 		return v == GL_LINEAR || v == GL_EXP || v == GL_EXP2 ? 0 : E;
-	return (pname == GL_FOG_DENSITY || pname == GL_FOG_START) && v < 0 ? V : 0;
+	return pname == GL_FOG_DENSITY && v < 0 ? V : 0;
 }
 
 uint32 check_Width(Context *, int, const Arg *a)
@@ -179,11 +179,12 @@ uint32 check_StencilOp(Context *, int, const Arg *a)
 	return 0;
 }
 
-// A value with a fraction is refused where a whole one is needed, as Apple's does
+// A float is rounded to the nearest integer where a whole number is
+// needed (3.6.1), and the four flags are on for anything but zero
 uint32 check_PixelStore(Context *, int f, const Arg *a)
 {
 	const uint32 pname = a[0].u;
-	const double v = f == F_glPixelStoref ? a[1].d : (double)(int32)a[1].u;
+	const double v = f == F_glPixelStoref ? floor(a[1].d + 0.5) : (double)(int32)a[1].u;
 	if (!(pname >= GL_UNPACK_SWAP_BYTES && pname <= GL_UNPACK_ALIGNMENT)
 			&& !(pname >= GL_PACK_SWAP_BYTES && pname <= GL_PACK_ALIGNMENT))
 		return E;
@@ -260,10 +261,9 @@ uint32 check_Light(Context *, int f, const Arg *a)
 		v = is_float ? a[2].d : (double)(int32)a[2].u;
 	else if (!value_at(a[2].u, is_float, v))
 		return 0;
-	// An exponent over 128 is taken as 128, which the specification refuses
 	if (pname == GL_SPOT_CUTOFF)
 		return (v >= 0 && v <= 90) || v == 180 ? 0 : V;
-	return v < 0 ? V : 0;
+	return v < 0 || (pname == GL_SPOT_EXPONENT && v > 128) ? V : 0;
 }
 
 uint32 check_Material(Context *, int f, const Arg *a)
@@ -361,8 +361,9 @@ uint32 check_TexGen(Context *, int f, const Arg *a)
 	const uint32 coord = a[0].u, pname = a[1].u;
 	if (coord < GL_S || coord > GL_Q)
 		return E;
+	// A plane is four values: the calls that give one cannot set it (2.10.4)
 	if (pname == GL_OBJECT_PLANE || pname == GL_EYE_PLANE)
-		return 0;
+		return f == F_glTexGendv || f == F_glTexGenfv || f == F_glTexGeniv ? 0 : E;
 	if (pname != GL_TEXTURE_GEN_MODE)
 		return E;
 	double v;

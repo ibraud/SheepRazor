@@ -1132,7 +1132,7 @@ static void environments()
 	const float bound_priority = get_float(scratch + 16);
 	C(glBindTexture, GL_TEXTURE_2D, 88);
 	C(glGetTexParameterfv, GL_TEXTURE_2D, 0x8066, scratch + 16);
-	check("glPrioritizeTextures: not the bound texture's, the other's", bound_priority == 1 && get_float(scratch + 16) == 0.25f
+	check("glPrioritizeTextures: the bound texture's, and the other's", bound_priority == 0.5f && get_float(scratch + 16) == 0.25f
 		&& C(glGetError) == 0);
 	C(glBindTexture, GL_TEXTURE_2D, 0);
 

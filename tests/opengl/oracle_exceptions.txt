@@ -37,3 +37,25 @@ glDrawRangeElements(*-> err=INVALID_*	glDrawRangeElements has glDrawElements' er
 1309* glGetIntegerv(GL_BLEND_EQUATION_EXT, *	glBlendEquation is glBlendEquationEXT; Apple's does nothing under the 1.2 name
 13088 glGetIntegerv(GL_BLEND_EQUATION_EXT, *	The same
 glBlendEquation(*) -> err=INVALID_ENUM	The same: a mode that is none is an error
+glGetFloatv(GL_CURRENT_RASTER_POSITION, *0.75 2]	The fourth value is the clip coordinate w (2.12); Apple's gives 1/w
+glGetFloatv(GL_CURRENT_RASTER_TEXTURE_COORDS, *[1 2 3 4]	The texture coordinates as a vertex would have them (2.12); Apple's divides s, t and q by the clip coordinate w
+glGet*v(GL_FOG_START, *	The value as set, and a negative start is taken (3.10); Apple's refuses one and answers without the fraction
+glFogf(GL_FOG_START, -5) -> err=0	The same
+glGet*v(GL_FOG_END, *	The value as set; Apple's answers without the fraction
+glGet*v(GL_FOG_DENSITY, *	The same
+glTexGeni(GL_S, GL_OBJECT_PLANE, 1) -> err=INVALID_ENUM	A plane cannot be given as one value (2.10.4); Apple's takes the call and sets nothing
+glPixelStoref(GL_PACK_ALIGNMENT, 2.4) -> err=0	A float is rounded where a whole number is needed (3.6.1); Apple's refuses one with a fraction
+glGet*v(GL_PACK_ALIGNMENT, *[2 - - -]	The same
+glLightf(GL_LIGHT0, GL_SPOT_EXPONENT, 128.5) -> err=INVALID_VALUE	An exponent over 128 is refused (2.13.1); Apple's takes it as 128
+glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, *[1 - x4]	A float is rounded to the nearest integer (6.1.2): 0.5 is 1; Apple's drops the fraction
+glGetIntegerv(GL_POLYGON_OFFSET_FACTOR, *[2 - - -]	The same: 1.5 is 2
+glGetIntegerv(GL_CURRENT_INDEX, *[3]	The same: 2.5 is 3
+glGetTexParameteriv(GL_TEXTURE_*D, GL_TEXTURE_BORDER_COLOR, *	A colour as an integer is ((2^32 - 1) c - 1) / 2 (6.1.2, table 4.7); Apple's scales by a float near 2^31
+glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, *	The same
+glGetMaterialiv(GL_*, GL_*, *	The same
+glGetLightiv(GL_LIGHT1, GL_*, *	The same; Apple's scales by 2^31
+glGetIntegerv(GL_LIGHT_MODEL_AMBIENT, *-2147483648 *	The same: -1 is the least integer; Apple's gives one more
+glGetIntegerv(GL_CURRENT_COLOR, *-2147483648 *	The same
+glGetIntegerv(GL_ACCUM_CLEAR_VALUE, *-2147483648 *	The same
+glAccum(GL_ACCUM, 1) -> err=INVALID_OPERATION	With no accumulation buffer glAccum is an error (4.2.4); Apple's does nothing
+glAccum(0x0BAD, 1) -> err=INVALID_ENUM	An operation that is none is an error (4.2.4); Apple's does nothing

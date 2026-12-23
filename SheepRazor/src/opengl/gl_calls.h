@@ -112,7 +112,6 @@ bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 bool image_values(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &values);
 bool store_colors(Context *c, float *rgba, const uint8 *written, int w, int h, uint32 format, uint32 type, uint32 addr);
 bool store_values(Context *c, float *values, int w, int h, uint32 format, uint32 type, uint32 addr);
-int get_pixel_state(Context *c, uint32 pname, double *v, bool &is_color);	// A family of glGet names
 
 // gl_values.cpp: depths and stencil values of window pixels read and drawn, and the accumulation buffer
 bool read_values(Context *c, int x, int y, int w, int h, bool stencil, std::vector<float> &values);
