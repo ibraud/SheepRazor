@@ -154,15 +154,15 @@ inline int distance(uint32_t a, uint32_t b)
 // with it the block has three colours, and those texels the fourth code.
 inline void encode_colours(const uint32_t *t, uint32_t skip, uint8_t *b)
 {
-	int first = -1, far_a = 0, far_b = 0, far = -1;
+	int first = -1, far_a = 0, far_b = 0, furthest = -1;
 	for (int i = 0; i < 16; i++) {
 		if (skip & (1u << i))
 			continue;
 		if (first < 0)
 			first = far_a = far_b = i;
 		for (int j = i + 1; j < 16; j++)
-			if (!(skip & (1u << j)) && distance(t[i], t[j]) > far) {
-				far = distance(t[i], t[j]);
+			if (!(skip & (1u << j)) && distance(t[i], t[j]) > furthest) {
+				furthest = distance(t[i], t[j]);
 				far_a = i;
 				far_b = j;
 			}
