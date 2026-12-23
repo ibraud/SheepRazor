@@ -2,10 +2,12 @@
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 #
 # Scalar floating point must not run slower with the JIT on than with it
-# off. On 64-bit Windows the dyngen JIT leaves FP arithmetic to the
-# interpreter's handlers; when each such call also brought the FPSCR up to
-# date, the same loop ran 24 times slower with the JIT on, and iTunes's MP3
-# decoder never caught up with the song.
+# off. When the dyngen JIT left FP arithmetic to the interpreter's handlers
+# on 64-bit Windows and each such call also brought the FPSCR up to date,
+# the same loop ran 24 times slower with the JIT on, and iTunes's MP3
+# decoder never caught up with the song. The JIT now compiles FP arithmetic
+# with the FPSCR's record (ppc-jit.cpp, gen_x86_fp_arith); this still tells
+# when a change sends it back to the handlers the slow way.
 #
 #   fp_speed.sh [--bin PATH]
 #

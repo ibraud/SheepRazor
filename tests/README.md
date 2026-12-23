@@ -11,6 +11,7 @@ under Diagnosis.
 | `tests/isa/run.sh check` | Every guest instruction's results against `isa/baseline.txt`, on the interpreter and the JIT, alone and inside a block. | The built emulator (`--bin PATH` for another). | 2 s |
 | `python3 -I tests/isa/altivec_fp.py [DUMP]` | The AltiVec floating-point results of a dump against a model of the AltiVec manual. | A saved dump, or the built emulator. | 5 s |
 | `python3 -I tests/isa/fp_estimate.py [DUMP]` | fres and frsqrte in a dump against the PowerPC manual's bounds. | The same. | 1 s |
+| `python3 -I tests/isa/legs.py` | Each JIT leg gives the interpreter's result, case by case, for scalar FP arithmetic, loads, stores and moves (rows an exception hides included). | The built emulator, with a JIT. | 15 s |
 | `tests/isa/fp_speed.sh` | The scalar FP loop is not under half as fast with the JIT on. | The built emulator. | 7 s |
 | `tests/gamepad/run.sh` | The rule for a controller SDL lists twice (`test_twin`); the driver's rules: controls, values, needs, slots, stub layout (`test_model`); the driver against a stand-in InputSprocket (`test_driver`); the guest stubs against this build's layout (`test_stubs.py`). | A C++ compiler, Python 3. | 6 s |
 | `tests/tools/run.sh` | The Mac file formats in `tools/common/macfile.py`; `SheepRazor Gamepad.bin`, `Gamepad Probe.bin` and `SRModes.bin` byte for byte; the two ISA checkers' verdicts on a saved dump. | Python 3. | 1 s |

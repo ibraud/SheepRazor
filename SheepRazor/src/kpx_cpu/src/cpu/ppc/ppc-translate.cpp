@@ -54,17 +54,13 @@
  *  primary opcode with its extended opcode (bits 1-10; for 59 and 63 also
  *  tried as bits 1-5); "none". An entry starting with '-' is compiled
  *  even if an earlier one denies it: "all,-14" compiles addi only.
- *  On 64-bit Windows the default leaves FP arithmetic (fadd, fsub, fmul,
- *  fdiv, fmadd and its kin) to the interpreter: the dyngen JIT does not
- *  set FPSCR after it as the interpreter does (PLAN.md, Open faults).
+ *  The default is "none". Until 2026-12-22 it left FP arithmetic (fadd,
+ *  fsub, fmul, fdiv, fmadd and its kin) to the interpreter on 64-bit
+ *  Windows: "59.18,59.20,59.21,59.25,59.28,59.29,59.30,59.31," and the same
+ *  for 63. The JIT now sets the FPSCR after it as the interpreter does
+ *  (ppc-jit.cpp, gen_x86_fp_arith).
  */
-#ifdef _WIN64
-static const char JIT_DENY_DEFAULT[] =
-	"59.18,59.20,59.21,59.25,59.28,59.29,59.30,59.31,"
-	"63.18,63.20,63.21,63.25,63.28,63.29,63.30,63.31";
-#else
 static const char JIT_DENY_DEFAULT[] = "none";
-#endif
 
 struct jit_deny_entry {
 	int primary, extended;		// extended: -1 for the whole primary opcode
@@ -131,13 +127,18 @@ static bool jit_denied(uint32 opcode)
 	return denied;
 }
 
-// Whether any FP arithmetic instruction is compiled by the JIT itself: the
-// ones compile_block has ops for, in both precisions, as SS_JIT_DENY names
-// them (by the 5-bit extended opcode). Compiled, they leave no record for
-// FPSCR[FI, FR] (powerpc_cpu::fp_note).
+// Whether any FP arithmetic instruction is compiled from a precompiled op:
+// the ones compile_block has ops for, in both precisions, as SS_JIT_DENY
+// names them (by the 5-bit extended opcode). Those leave no record for
+// FPSCR[FI, FR] (powerpc_cpu::fp_note). The code that x86 hosts compile
+// instead (gen_x86_fp_arith) leaves the record, as the interpreter does.
 bool powerpc_cpu::jit_compiles_fp_arith()
 {
 #if PPC_ENABLE_FPU_EXCEPTIONS == 0
+#if defined(__i386__) || defined(__x86_64__)
+	if (powerpc_jit::x86_fp_arith_inline())
+		return false;
+#endif
 	static const uint8 xo[] = { 18, 20, 21, 25, 28, 29, 30, 31 };	// fdiv, fsub, fadd, fmul, fmsub, fmadd, fnmsub, fnmadd
 	for (int i = 0; i < (int)sizeof(xo); i++) {
 		if (!jit_denied((59u << 26) | (xo[i] << 1)) || !jit_denied((63u << 26) | (xo[i] << 1)))
@@ -247,27 +248,79 @@ powerpc_cpu::call_execute_illegal(powerpc_cpu * cpu, uint32 param1) {
 }
 
 #if defined(__i386__) || defined(__x86_64__)
-// stfs and its kin, for a value in single precision's denormal range (see
-// do_fp_store): a stub that runs the interpreter's store, then goes back to
-// the code after the compiled store
-typedef void (*single_store_func_t)(dyngen_cpu_base, uint32);
-struct single_store {
+// A stub that runs the interpreter's handler for an instruction whose
+// compiled code found a case it does not do itself, then goes back to the
+// code after the instruction's. Used by stfs and its kin, for a value in
+// single precision's denormal range (see do_fp_store), by lfs and its
+// kin, for a NaN (see do_fp_load), and by FP arithmetic, for a result
+// that is not the usual case (ppc-jit.cpp, gen_x86_fp_arith).
+typedef void (*interp_stub_func_t)(dyngen_cpu_base, uint32);
+struct interp_stub {
 	uint8 *jump;				// the end of the test's jump to the stub
-	uint8 *resume;				// the end of the compiled store
+	uint8 *resume;				// the end of the instruction's compiled code
 	uint32 opcode;
-	single_store_func_t func;	// the interpreter's handler
+	interp_stub_func_t func;	// the interpreter's handler
+	bool fp;					// FP arithmetic: its jumps are in fpj
+	powerpc_jit::x86_fp_jumps fpj;
 };
 
-// At most this many stubs go after a block's code: their bytes (about 40
-// each) come after the last test for a full cache, and must fit in its guard
-const int MAX_SINGLE_STORES = 32;
+// The stubs that go after a block's code are at most this many, and take
+// at most this many bytes (about 40 each, and X86_FP_STUB_BYTES more for
+// FP arithmetic with a test of a tie): they come after the last test for a
+// full cache, and must fit in its guard (4096 bytes) with the code of the
+// instruction compiled before that test
+const int MAX_INTERP_STUBS = 48;
+const int MAX_INTERP_STUB_BYTES = 2048;
+const int INTERP_STUB_BYTES = 40;
 
-static void gen_single_store_stub(powerpc_jit &dg, const single_store &s)
+static void gen_interp_stub(powerpc_jit &dg, const interp_stub &s)
 {
-	dg.gen_x86_set_jump_target(s.jump);
+	if (s.fp)
+		dg.gen_x86_fp_stub(s.fpj);
+	else
+		dg.gen_x86_set_jump_target(s.jump);
 	dg.gen_invoke_CPU_im(s.func, s.opcode);
-	dg.gen_inc_PC(-4);	// The handler steps the PC; the compiled store leaves it
+	dg.gen_inc_PC(-4);	// The handler steps the PC; the compiled code leaves it
 	dg.gen_x86_jump(s.resume);
+}
+
+#ifdef __MINGW32__
+#define INTERP_STUB_FUNC(II) ((interp_stub_func_t)(II)->execute.default_call_conv_ptr())
+#else
+#define INTERP_STUB_FUNC(II) ((interp_stub_func_t)(II)->execute.ptr())
+#endif
+
+// The stub for the instruction whose compiled code ends here, and whose
+// test's jump ends at JUMP (or whose jumps are in FPJ): kept for the end of
+// the block, or put in line
+struct interp_stub_list {
+	interp_stub stubs[MAX_INTERP_STUBS];
+	int n, bytes;
+	void clear() { n = bytes = 0; }
+};
+
+static void add_interp_stub(powerpc_jit &dg, interp_stub_list &list, uint8 *jump, uint32 opcode,
+							interp_stub_func_t func, const powerpc_jit::x86_fp_jumps *fpj = NULL)
+{
+	interp_stub s;
+	s.jump = jump;
+	s.resume = dg.code_ptr();
+	s.opcode = opcode;
+	s.func = func;
+	s.fp = fpj != NULL;
+	if (fpj)
+		s.fpj = *fpj;
+	const int bytes = INTERP_STUB_BYTES + (fpj && fpj->tie ? (int)powerpc_jit::X86_FP_STUB_BYTES : 0);
+	if (list.n < MAX_INTERP_STUBS && list.bytes + bytes <= MAX_INTERP_STUB_BYTES) {
+		list.stubs[list.n++] = s;
+		list.bytes += bytes;
+	}
+	else {
+		// Past the stubs the cache's guard holds: the stub in line
+		uint8 *to_end = dg.gen_x86_jump();
+		gen_interp_stub(dg, s);
+		dg.gen_x86_set_jump_target(to_end);
+	}
 }
 #endif
 
@@ -289,8 +342,7 @@ powerpc_cpu::compile_block(uint32 entry_point)
 	codegen_context_t cg_context(dg);
 	cg_context.entry_point = entry_point;
 #if defined(__i386__) || defined(__x86_64__)
-	single_store single_stores[MAX_SINGLE_STORES];
-	int n_single_stores;
+	interp_stub_list interp_stubs;
 	// The FPRs that hold a single-precision value here, from a compiled
 	// load or single-precision operation earlier in the block: stfs
 	// converts them exactly, which raises no flag, and needs no test. The
@@ -302,7 +354,7 @@ powerpc_cpu::compile_block(uint32 entry_point)
   again:
 	jit_write_scope write_scope(dg.code_ptr(), dg.WRITE_WINDOW);
 #if defined(__i386__) || defined(__x86_64__)
-	n_single_stores = 0;
+	interp_stubs.clear();
 	single_fprs = 0;
 #endif
 	block_info *bi = my_block_cache.new_blockinfo();
@@ -1360,6 +1412,9 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			goto do_fp_load;
 		{
 		  do_fp_load:
+#if defined(__i386__) || defined(__x86_64__)
+			uint8 *to_interpreter = NULL;
+#endif
 			// Extract RZ operand
 			const int rA = rA_field::extract(opcode);
 			if (rA == 0 && !op.mem.do_update)
@@ -1388,8 +1443,16 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			// Commit result
 			dg.gen_store_FD_FPR(frD_field::extract(opcode));
 #if defined(__i386__) || defined(__x86_64__)
-			if (op.mem.size == 4)
+			// lfs and its kin: the precompiled op widens the word with the
+			// host's conversion, which quiets a signalling NaN; the load
+			// keeps it signalling (fp_load_single_convert). A NaN (or an
+			// infinity, which the test takes too) goes through the
+			// interpreter's load again, in a stub after the block's code
+			// (interp_stubs), which also does the update.
+			if (op.mem.size == 4) {
 				single_fprs |= 1u << frD_field::extract(opcode);
+				to_interpreter = dg.gen_x86_jump_if_fpr_nan(frD_field::extract(opcode));
+			}
 #endif
 
 			// Update RA
@@ -1400,6 +1463,10 @@ powerpc_cpu::compile_block(uint32 entry_point)
 					dg.gen_add_32_T1_im(operand_D::get(this, opcode));
 				dg.gen_store_T1_GPR(rA);
 			}
+#if defined(__i386__) || defined(__x86_64__)
+			if (to_interpreter)
+				add_interp_stub(dg, interp_stubs, to_interpreter, opcode, INTERP_STUB_FUNC(ii));
+#endif
 			break;
 		}
 		case PPC_I(STFD):		// Store Floating-Point Double
@@ -1450,7 +1517,7 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			// takes its exception bits from; a store sets none. Such a value
 			// takes the interpreter's store, which keeps the flags: on x86
 			// after a test of its exponent, through a stub after the block's
-			// code (single_stores), unless frS holds a single-precision
+			// code (interp_stubs), unless frS holds a single-precision
 			// value (single_fprs); elsewhere every value.
 #if defined(__i386__) || defined(__x86_64__)
 			uint8 *to_interpreter = NULL;
@@ -1501,22 +1568,8 @@ powerpc_cpu::compile_block(uint32 entry_point)
 				dg.gen_store_T1_GPR(rA);
 			}
 #if defined(__i386__) || defined(__x86_64__)
-			if (to_interpreter) {
-#ifdef __MINGW32__
-				single_store_func_t func = (single_store_func_t)ii->execute.default_call_conv_ptr();
-#else
-				single_store_func_t func = (single_store_func_t)ii->execute.ptr();
-#endif
-				const single_store s = { to_interpreter, dg.code_ptr(), opcode, func };
-				if (n_single_stores < MAX_SINGLE_STORES)
-					single_stores[n_single_stores++] = s;
-				else {
-					// Past the stubs the cache's guard holds: the stub in line
-					uint8 *to_end = dg.gen_x86_jump();
-					gen_single_store_stub(dg, s);
-					dg.gen_x86_set_jump_target(to_end);
-				}
-			}
+			if (to_interpreter)
+				add_interp_stub(dg, interp_stubs, to_interpreter, opcode, INTERP_STUB_FUNC(ii));
 #endif
 			break;
 		}
@@ -1531,6 +1584,16 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			// right only while fp_note keeps it so
 			if (Rc_field::test(opcode) && !jit_fp_arith_compiled)
 				goto do_generic;
+#if defined(__i386__)
+			// The precompiled fabs, fneg and fnabs quiet a signalling NaN
+			// (they load it into the x87)
+			if (ii->mnemo != PPC_I(FMR)) {
+				dg.gen_x86_fp_sign(ii->mnemo, frD_field::extract(opcode), frB_field::extract(opcode));
+				if (Rc_field::test(opcode))
+					dg.gen_record_cr1();
+				break;
+			}
+#endif
 			dg.gen_load_F0_FPR(frB_field::extract(opcode));
 			switch (ii->mnemo) {
 			case PPC_I(FABS):  dg.gen_fabs_FD_F0();  break;
@@ -1552,6 +1615,23 @@ powerpc_cpu::compile_block(uint32 entry_point)
 		case PPC_I(FMULS):		// Floating Multiply (Single-Precision)
 		case PPC_I(FDIVS):		// Floating Divide (Single-Precision)
 		{
+#if defined(__i386__) || defined(__x86_64__)
+			if (powerpc_jit::x86_fp_arith_inline()) {
+				// The record form reads the FPSCR, which the handler
+				// brings up to date first
+				if (Rc_field::test(opcode))
+					goto do_generic;
+				const bool mul = ii->mnemo == PPC_I(FMUL) || ii->mnemo == PPC_I(FMULS);
+				powerpc_jit::x86_fp_jumps fpj;
+				dg.gen_x86_fp_arith(ii->mnemo, frD_field::extract(opcode), frA_field::extract(opcode),
+									mul ? frC_field::extract(opcode) : frB_field::extract(opcode), -1, fpj);
+				add_interp_stub(dg, interp_stubs, NULL, opcode, INTERP_STUB_FUNC(ii), &fpj);
+				if (ii->mnemo == PPC_I(FADDS) || ii->mnemo == PPC_I(FSUBS)
+					|| ii->mnemo == PPC_I(FMULS) || ii->mnemo == PPC_I(FDIVS))
+					single_fprs |= 1u << frD_field::extract(opcode);	// The result is a float
+				break;
+			}
+#endif
 			dg.gen_load_F0_FPR(frA_field::extract(opcode));
 			if (ii->mnemo == PPC_I(FMUL) || ii->mnemo == PPC_I(FMULS))
 				dg.gen_load_F1_FPR(frC_field::extract(opcode));
@@ -1586,6 +1666,20 @@ powerpc_cpu::compile_block(uint32 entry_point)
 		case PPC_I(FNMADDS):	// Floating Negative Multiply-Add (Single-Precision)
 		case PPC_I(FNMSUBS):	// Floating Negative Multiply-Subract (Single-Precision)
 		{
+#if defined(__i386__) || defined(__x86_64__)
+			if (powerpc_jit::x86_fp_arith_inline()) {
+				if (Rc_field::test(opcode))
+					goto do_generic;
+				powerpc_jit::x86_fp_jumps fpj;
+				dg.gen_x86_fp_arith(ii->mnemo, frD_field::extract(opcode), frA_field::extract(opcode),
+									frC_field::extract(opcode), frB_field::extract(opcode), fpj);
+				add_interp_stub(dg, interp_stubs, NULL, opcode, INTERP_STUB_FUNC(ii), &fpj);
+				if (ii->mnemo == PPC_I(FMADDS) || ii->mnemo == PPC_I(FMSUBS)
+					|| ii->mnemo == PPC_I(FNMADDS) || ii->mnemo == PPC_I(FNMSUBS))
+					single_fprs |= 1u << frD_field::extract(opcode);	// The result is a float
+				break;
+			}
+#endif
 			dg.gen_load_F0_FPR(frA_field::extract(opcode));
 			dg.gen_load_F1_FPR(frC_field::extract(opcode));
 			dg.gen_load_F2_FPR(frB_field::extract(opcode));
@@ -1792,8 +1886,8 @@ powerpc_cpu::compile_block(uint32 entry_point)
 		dg.gen_exec_return();
 	}
 #if defined(__i386__) || defined(__x86_64__)
-	for (int i = 0; i < n_single_stores; i++)
-		gen_single_store_stub(dg, single_stores[i]);
+	for (int i = 0; i < interp_stubs.n; i++)
+		gen_interp_stub(dg, interp_stubs.stubs[i]);
 #endif
 	bi->end_pc = dpc;
 	if (dpc < min_pc)

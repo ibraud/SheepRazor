@@ -240,9 +240,9 @@ Guest displays mirror the host displays, in number and size.
 | Host | State |
 |---|---|
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
-| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs differ on 8 `lfs` rows: Open faults); no Intel Mac has run it. |
+| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs too, since 2026-12-22); no Intel Mac has run it. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
-| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled but FP arithmetic, which stays on the interpreter (Open faults). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
+| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled, FP arithmetic included (2026-12-22). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
 | Linux on X11 | x86-64: expected to work through SDL3; built only for the instruction tests (#25). AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
@@ -613,24 +613,12 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   tests under Rosetta); no run on macOS before 27.
 - AltiVec floating point rounds by FPSCR[RN] on every engine, where the
   AltiVec manual (3.2.3) has it always round to nearest. 2026-12-12.
-- The dyngen JIT (every x86 host) leaves FPSCR unchanged after fadd,
-  fsub, fmul, fdiv and fmadd and its kin, all forms, and gives SSE's
-  negative default NaN (`tests/isa/exceptions.txt`, the dyngen and
-  mathlib_fmadd lines). On Windows x86-64 these stay on the interpreter.
-  The fix follows #28's interpreter FPSCR change, in its own PR.
-  2026-12-12.
 - Without the JIT (the default), floating point is slower than in v0.1.0.
   AltiVec Fractal Carbon with AltiVec on gives 133 MFLOPS against 1,448,
   and with it off 190 against 260 (scalar FP). The planned fix is the draft
   PR on branch altivec-interp-speed. 2026-12-12.
 - A shut-down did not finish within 90 s in 2 of about 20 benchmark runs.
   Not investigated. 2026-12-12.
-- The dyngen JIT (every x86 host) quiets a signalling-NaN single on lfs,
-  lfsu, lfsx and lfsux, where the interpreter and the AArch64 JIT keep it
-  signalling (#28). The JIT's code is as in v0.1.0, which had no x86-64
-  build; the interpreter changed. `tests/isa` shows it as 8 differing rows
-  on the x86-64 jit legs (run under Rosetta 2, 2026-12-12). The fix is in
-  progress.
 - Windows x86-64: one shut-down in about 60 crashed (0xC0000005) after
   the CPU had been deleted: the fault handler then read the CPU through
   a null pointer. The handler now logs such a fault's own address
@@ -5227,6 +5215,8 @@ Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to
 
 2026-12-21 (fix/win64-031): on 64-bit Windows both kernel pages are now mapped at the guest block's base plus their addresses (two views of one section, as on 32-bit Windows; the block ends at 0x5fff0000 and vm_init places it where both are free), so a memory access tests no address: the two tests of the pk port had cost the Quake III timedemo a fifth of its frame rate under the JIT. A change of the guest's resolution no longer stops the emulator there: the block's allocator (vm_bulk.h, `tests/vmalloc/run.sh`) gives the frame buffer its old place again.
 
+2026-12-22 (fix/x86-jit): the dyngen JIT's floating point gives the interpreter's results on every x86 host. lfs and its kin send a NaN or an infinity through the interpreter's load, so a signalling NaN stays signalling. fadd, fsub, fmul, fdiv and fmadd and its kin (without Rc) are compiled by `gen_x86_fp_arith` (SSE2) in place of the precompiled ops: it leaves the FPSCR's record and FPRF as the interpreter's usual case does and sends every other result to the interpreter's handler, in a stub after the block. The 48 failing `fp-pairs` cases seen under Rosetta 2 were this same fault, not Rosetta's: 64-bit Windows with `SS_JIT_DENY=none` and 32-bit Windows failed the same 48. On 32-bit x86 fabs, fneg and fnabs change the sign bit only. `powerpc_dyngen::reg_T3` was a member only in the files that did not include dyngen-exec.h, which moved `fp_last` by 8 bytes between the JIT's files and the interpreter's on x86-64; the host decides now. The deny list's default is `none` on every host. `tests/isa/legs.py` compares each JIT leg with the interpreter's, case by case: 0 of 43456 differ on macOS x86_64 (Rosetta 2), both Windows builds and Linux x86-64, where the old code differed in 30542 to 30744 (64-bit Windows under its old default: 108). The dyngen line and two stale lines left `exceptions.txt`. Speed (million instructions a second): on 64-bit Windows the bench's scalar FP loop went from 398 to 698 and a loop of fadds alone from 375 to 1140; on 32-bit Windows 183 to 421 and 916 to 1043, with a loop of fmadds alone down from 860 to 523. Against the precompiled ops, which the other hosts ran until now, the scalar loop is 9% faster and the loops of one operation alone about half as fast; `SS_JIT_FP_INLINE=0` brings the precompiled ops back. The Quake III timedemo and iTunes's visualizer are unchanged on Windows. On 32-bit x86 the compiled add, subtract, multiply and divide round once, where the interpreter's x87 code can round twice (Next steps): a rare last-bit difference between the two, not seen in the tests.
+
 ### Recorded results for every instruction
 
 `tests/isa/run.sh check` compares a digest of every instruction's results
@@ -5274,8 +5264,7 @@ finds changes; it does not show which result is correct. The work is in
 - Found on x86, not yet changed: the interpreter's mathlib_fmadd (fmadd
   and its kin) never calls fma(), so it rounds twice where clang does not
   fuse it, as on x86 (vmaddfp calls fmaf since #24); GCC's x87 code rounds
-  fdiv twice (64-bit precision, then double). The dyngen JIT leaves FPSCR
-  unchanged after FP arithmetic. op_cvt_fp2si converts to int64 unchecked,
+  fdiv twice (64-bit precision, then double). op_cvt_fp2si converts to int64 unchecked,
   so vctsxs and vctuxs saturate large values low. On Linux x86 the
   precompiled dyngen templates need real addressing; under direct
   addressing the JIT's memory accesses miss. The arm64 baseline is wrong
@@ -5292,9 +5281,8 @@ finds changes; it does not show which result is correct. The work is in
 
 ### Other planned work
 
-- The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
-  FP arithmetic, turned on in seven batches, each with the instruction
-  tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:
+- The dyngen JIT on Windows x86-64 (win64-jit): compiles everything,
+  FP arithmetic included since 2026-12-22. Next:
   AltiVec through AVX2 (128-bit VEX, FMA3 checked apart) against SSE,
   for results, speed and code size.
 - The AArch64 JIT on Linux: runs on a Raspberry Pi 5 in #5; next a
