@@ -131,18 +131,18 @@ static uint32 on_Scissor(Context *c, int, const Arg *a)
 // glDrawBuffer and glReadBuffer. There is one colour buffer here, which
 // every buffer there is names; GL_NONE draws no colour. The right buffers
 // (there is no stereo), the auxiliary ones past AUX_BUFFERS (there are
-// none; Apple's has four) and, to read from, GL_FRONT_AND_BACK are
-// GL_INVALID_OPERATION (gl_check.cpp says so before this is called), and
-// leave the buffer as it was. Apple's takes GL_NONE to read from, and so
-// does this.
+// none; Apple's has four) are GL_INVALID_OPERATION, and to read from,
+// GL_FRONT_AND_BACK and GL_NONE are GL_INVALID_ENUM (gl_check.cpp says so
+// before this is called); they leave the buffer as it was.
 static uint32 on_DrawBuffer(Context *c, int f, const Arg *a)
 {
 	const uint32 b = a[0].u;
 	const bool right = b == GL_FRONT_RIGHT || b == GL_BACK_RIGHT || b == GL_RIGHT;
 	const bool aux = b >= GL_AUX0 && b < GL_AUX0 + 4;
-	if (b != 0 && !(b >= GL_FRONT_LEFT && b <= GL_FRONT_AND_BACK) && !aux)
+	if ((b != 0 && !(b >= GL_FRONT_LEFT && b <= GL_FRONT_AND_BACK) && !aux)
+			|| (f == F_glReadBuffer && (b == 0 || b == GL_FRONT_AND_BACK)))
 		set_error(c, GL_INVALID_ENUM);
-	else if (right || (aux && b >= GL_AUX0 + AUX_BUFFERS) || (f == F_glReadBuffer && b == GL_FRONT_AND_BACK))
+	else if (right || (aux && b >= GL_AUX0 + AUX_BUFFERS))
 		set_error(c, GL_INVALID_OPERATION);
 	else
 		(f == F_glReadBuffer ? c->a.read_buffer : c->a.draw_buffer) = b;

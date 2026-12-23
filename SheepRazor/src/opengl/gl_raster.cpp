@@ -165,9 +165,9 @@ void raster_pos(Context *c, const float *v)
 	memcpy(c->a.raster_color, c->a.lit.lighting ? x.col : c->a.color, sizeof(c->a.raster_color));
 	if (!inside)
 		return;
-	select_raster_pos(c);
 	WinV w;
 	to_window(c->a, x, w);
+	select_raster_pos(c, w.z);
 	c->a.raster_pos[0] = w.x;
 	c->a.raster_pos[1] = w.y;
 	c->a.raster_pos[2] = w.z;

@@ -31,3 +31,5 @@ r 1d.w0.get the same
 r copy.LUMINANCE*.get the luminance of a copied image is its red (3.8.2); Apple's is the sum of red, green and blue
 r copy1d.lum the same
 e glGetTexLevelParameteriv INVALID_ENUM ok a name that is no level parameter is an error (2.5); Apple's says nothing
+r 1d.params.* every texture is resident (3.8.8); Apple's software renderer says none is
+r 2d.params the same

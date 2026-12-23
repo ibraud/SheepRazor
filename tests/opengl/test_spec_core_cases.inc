@@ -269,6 +269,16 @@ static void value_cases()
 	check("and it stays as it was", get_float(scratch) == 128.0f);
 	C(glMaterialf, GL_FRONT, 0x1601, 128.5f);	// GL_SHININESS
 	expect_error("a shininess over 128: GL_INVALID_VALUE", GL_INVALID_VALUE);
+	C(glColor3b, 127, 0, -128);
+	check("glColor3b: 127 is 1, 0 is 1/255 and -128 is -1 (table 2.6)", get_f(0x0B00, 0) == 1 && near(get_f(0x0B00, 1), 1 / 255.0)
+		&& get_f(0x0B00, 2) == -1);
+	check("and glGetIntegerv gives the same numbers back", get_int(0x0B00, 0) == 0x7fffffff && get_int(0x0B00, 2) == (int)0x80000000);
+	C(glColor3i, 0x7fffffff, 0, (int)0x80000000);
+	check("glColor3i the same", get_f(0x0B00, 0) == 1 && get_f(0x0B00, 2) == -1 && get_int(0x0B00, 1) == 0);
+	C(glNormal3s, 32767, 0, -32768);
+	check("glNormal3s the same", get_f(0x0B02, 0) == 1 && get_f(0x0B02, 2) == -1);
+	C(glEdgeFlag, 7);
+	check("glEdgeFlag keeps a flag", get_int(0x0B43) == 1);
 	C(glTexGeni, 0x2000, 0x2501, 1);			// GL_S, GL_OBJECT_PLANE
 	expect_error("glTexGeni with a plane: GL_INVALID_ENUM", GL_INVALID_ENUM);
 	C(glTexGenf, 0x2000, 0x2502, 1.0f);			// GL_EYE_PLANE
@@ -314,6 +324,45 @@ static void raster_cases()
 	C(glRenderMode, 0x1C01);
 	C(glBitmap, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0);
 	check("feedback: a bitmap's vertex with w", C(glRenderMode, 0x1C00) == 13 && get_float(buf + 16) == 2);
+
+	group = "selection and feedback";
+	fresh();
+	// A flat triangle has its last vertex's colour, clamped
+	C(glShadeModel, 0x1D00);					// GL_FLAT
+	C(glFeedbackBuffer, 32, 0x0602, buf);		// GL_3D_COLOR
+	C(glRenderMode, 0x1C01);
+	C(glBegin, GL_TRIANGLES);
+	C(glColor4f, 1.0f, 0.0f, 0.0f, 1.0f); C(glVertex2f, -0.5f, -0.5f);
+	C(glColor4f, 0.0f, 1.0f, 0.0f, 1.0f); C(glVertex2f, 0.5f, -0.5f);
+	C(glColor4f, 0.25f, 2.0f, -1.0f, 1.0f); C(glVertex2f, 0.0f, 0.5f);
+	C(glEnd);
+	check("feedback: one triangle", C(glRenderMode, 0x1C00) == 23);
+	check("feedback: flat shading gives each vertex the last one's colour, clamped", get_float(buf + 4 * 5) == 0.25f
+		&& get_float(buf + 4 * 6) == 1 && get_float(buf + 4 * 7) == 0 && get_float(buf + 4 * 12) == 0.25f && get_float(buf + 4 * 20) == 1);
+	// A shininess of 0: the specular term is whole all over the lit side (2.13.1)
+	C(glShadeModel, 0x1D01);
+	C(glEnable, 0x0B50);						// GL_LIGHTING
+	C(glEnable, 0x4000);
+	C(glMaterialfv, GL_FRONT, 0x1602, floats({0, 0, 0, 1}));		// GL_AMBIENT_AND_DIFFUSE
+	C(glMaterialfv, GL_FRONT, 0x1202, floats({0.5f, 0.5f, 0.5f, 1}));	// GL_SPECULAR
+	C(glMaterialf, GL_FRONT, 0x1601, 0.0f);
+	C(glNormal3f, 0.6f, 0.0f, 0.8f);
+	C(glFeedbackBuffer, 32, 0x0602, buf);
+	C(glRenderMode, 0x1C01);
+	C(glBegin, GL_POINTS);
+	C(glVertex2f, 0.0f, 0.0f);
+	C(glEnd);
+	check("feedback: one point", C(glRenderMode, 0x1C00) == 8);
+	check("lighting: with a shininess of 0 the specular colour is whole", near(get_float(buf + 4 * 4), 0.5));
+	C(glDisable, 0x0B50);
+	// The raster position is a hit at its own depth
+	C(glSelectBuffer, 16, buf);
+	C(glRenderMode, 0x1C02);
+	C(glInitNames);
+	C(glPushName, 9);
+	C(glRasterPos3f, 0.0f, 0.0f, 0.5f);			// Window z 0.75
+	check("selection: glRasterPos is a hit", C(glRenderMode, 0x1C00) == 1);
+	check("at the position's depth", ReadMacInt32(buf + 4) >= 0xbffff000 && ReadMacInt32(buf + 4) <= 0xc0001000);
 }
 
 // --- Images: textures, glReadPixels and glDrawPixels (3.6.4, 3.8, 4.3, 6.1.4) ---
@@ -592,6 +641,10 @@ static void error_cases()
 	E(N, glTexParameteri, GL_TEXTURE_2D, 0x2802, 0x0BAD);
 	E(N, glGetTexParameteriv, 0x8064, 0x2801, scratch);		// Of a proxy
 	E(N, glGetTexParameteriv, GL_TEXTURE_2D, 0x0BAD, scratch);
+	E(N, glGetTexParameterfv, 0x8064, 0x8066, scratch);		// A proxy's priority
+	E(N, glTexParameteri, 0x8064, 0x2801, 0x2600);
+	C(glGetTexParameteriv, GL_TEXTURE_2D, 0x8067, scratch);	// GL_TEXTURE_RESIDENT
+	check("a texture is resident", ReadMacInt32(scratch) == 1);
 	E(V, glGetTexLevelParameteriv, GL_TEXTURE_2D, -1, 0x1000, scratch);
 	E(V, glGetTexLevelParameteriv, GL_TEXTURE_2D, 99, 0x1000, scratch);
 	E(N, glGetTexLevelParameteriv, GL_TEXTURE_2D, 0, 0x0BAD, scratch);
@@ -609,6 +662,15 @@ static void error_cases()
 	E(V, glPrioritizeTextures, -1, scratch, scratch);
 	WriteMacInt32(scratch, 0);
 	check("glAreTexturesResident of the name 0 answers false", C(glAreTexturesResident, 1, scratch, scratch + 8) == 0);
+	C(glGetError);
+	C(glBindTexture, GL_TEXTURE_2D, 41);
+	C(glBindTexture, GL_TEXTURE_2D, 0);
+	WriteMacInt32(scratch, 41);
+	WriteMacInt8(scratch + 8, 0x55);
+	check("glAreTexturesResident of a texture answers true and writes nothing",
+		C(glAreTexturesResident, 1, scratch, scratch + 8) == 1 && ReadMacInt8(scratch + 8) == 0x55);
+	WriteMacInt32(scratch, 0);
+	C(glAreTexturesResident, 1, scratch, scratch + 8);
 	expect_error("and is GL_INVALID_VALUE", V);
 	E(V, glAreTexturesResident, -1, scratch, scratch + 8);
 	E(N, glActiveTextureARB, 0x84C0 + 2);

@@ -75,3 +75,12 @@ glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, *) -> err=INVALID_ENUM; [-]	A name th
 glMap1f(*[with texture unit 1 active] -> err=INVALID_OPERATION	glMap1 and glMap2 are an error unless unit 0 is active (ARB_multitexture's change to 5.1); Apple's takes them
 13042 glFeedbackBuffer(*	glEvalMesh2 fills with quad strips (5.1); Apple's with triangle strips, so feedback has two triangles for each quadrilateral
 13058 glRenderMode(GL_RENDER) -> ret=116*	The same
+glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_RESIDENT, *[1 - x4]	No texture is ever put out of the memory it is drawn from, so each is resident (3.8.8); Apple's software renderer says none is
+glAreTexturesResident(2, {1, 777}, *ret=1*	The same: all are resident, and then nothing is written; Apple's says only a bound texture is
+glGetTexParameterfv(GL_PROXY_TEXTURE_2D, GL_TEXTURE_RESIDENT, *	A proxy has no parameters to ask for (3.8.7): GL_INVALID_ENUM; Apple's answers these two
+glGetTexParameterfv(GL_PROXY_TEXTURE_2D, GL_TEXTURE_PRIORITY, *	The same
+12366 glSelectBuffer(*	glRasterPos is a hit at the position's depth (5.2); Apple's at depth 0
+glGetIntegerv(GL_EDGE_FLAG, *[1]	The edge flag is a flag (6.1.2); Apple's gives back the byte glEdgeFlag was given
+glGet*v(GL_*, *2.32831e-10 *	A signed integer c of b bits is the colour (2c + 1) / (2^b - 1) (table 2.6), which is not 0 for 0; Apple's is c over the greatest
+glGetFloatv(GL_CURRENT_COLOR, &f4) -> err=0; [1 -1 1.5259e-05 0.500023]	The same, for glColor4s
+glGet*v(GL_CURRENT_NORMAL, *	The same, for glNormal3b: -128 is -1

@@ -323,13 +323,13 @@ static uint32 on_ClearIndex(Context *c, int, const Arg *a)
 	return 0;
 }
 
-// The flag is kept as the byte given, as Apple's is: glGetIntegerv gives it back
+// A flag: on for anything but zero
 static uint32 on_EdgeFlag(Context *c, int f, const Arg *a)
 {
 	if (f == F_glEdgeFlag)
-		c->a.k.edge_flag = (uint8)a[0].u;
+		c->a.k.edge_flag = (uint8)a[0].u != 0;
 	else if (a[0].u && readable(a[0].u, 1))
-		c->a.k.edge_flag = *host_addr(a[0].u);
+		c->a.k.edge_flag = *host_addr(a[0].u) != 0;
 	return 0;
 }
 

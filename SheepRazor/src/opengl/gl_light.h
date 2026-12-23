@@ -211,9 +211,8 @@ inline void face_colour(const State &s, const float *eye, const float *n, const 
 			unit3(H);
 			const float R[3] = {2 * ndl * n[0] - L[0], 2 * ndl * n[1] - L[1], 2 * ndl * n[2] - L[2]};
 			const float ndh = s.specular_vector ? dot3(R, V) : dot3(n, H);
-			// A shininess of 0 gave n.h itself in Apple's OpenGL 1.2.4, where the
-			// specification's power would be 1 all over the lit side
-			spec = m.shininess == 0 ? (ndh > 0 ? ndh : 0) : powf(ndh > 0 ? ndh : 0, m.shininess);
+			// With a shininess of 0 the power is 1 all over the lit side (2.13.1: 0 to the 0 is 1)
+			spec = m.shininess == 0 ? 1 : powf(ndh > 0 ? ndh : 0, m.shininess);
 		}
 		for (int k = 0; k < 3; k++)
 			out[k] += att * spot * (l.ambient[k] * m.ambient[k] + diff * l.diffuse[k] * m.diffuse[k]

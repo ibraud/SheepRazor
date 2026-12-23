@@ -689,9 +689,9 @@ static uint32 on_IsTexture(Context *c, int, const Arg *a)
 static uint32 on_AreTexturesResident(Context *c, int, const Arg *a)
 {
 	const int n = (int32)a[0].u;
-	// As Apple's software renderer answered: a name that is no texture, or
-	// zero, is an error and nothing is written; a texture is resident while
-	// it is bound, and the answer is true when all of them are
+	// A name that is no texture, or zero, is an error. No texture is ever
+	// put out of the memory it is drawn from, so all are resident, and
+	// then nothing is written (3.8.8).
 	if (n <= 0 || a[1].u == 0 || !readable(a[1].u, 4 * n))
 		return GL_FALSE;
 	const uint8 *names = host_addr(a[1].u);
@@ -700,17 +700,7 @@ static uint32 on_AreTexturesResident(Context *c, int, const Arg *a)
 			set_error(c, GL_INVALID_VALUE);
 			return GL_FALSE;
 		}
-	bool all = true;
-	for (int i = 0; i < n; i++) {
-		const uint32 name = be32(names + 4 * i);
-		bool bound = false;
-		for (int u = 0; u < MAX_UNITS; u++)
-			bound = bound || c->a.tu[u].bound_2d == name || c->a.tu[u].bound_1d == name;
-		all = all && bound;
-		if (a[2].u && readable(a[2].u + i, 1))
-			WriteMacInt8(a[2].u + i, bound);
-	}
-	return all ? GL_TRUE : GL_FALSE;
+	return GL_TRUE;
 }
 
 static inline int I(const Arg &a)
@@ -786,7 +776,7 @@ static uint32 on_TexParameterv(Context *c, int f, const Arg *a)
 			Texture &t = *texture_of(c, a[0].u);
 			const uint8 *p = host_addr(a[2].u);
 			for (int i = 0; i < 4; i++)
-				t.border_color[i] = clamp01(f == F_glTexParameterfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0));
+				t.border_color[i] = clamp01(f == F_glTexParameterfv ? bef(p + 4 * i) : read_value(p + 4 * i, GL_INT, true));
 		}
 		return 0;
 	}
@@ -821,7 +811,7 @@ static uint32 on_TexEnvv(Context *c, int f, const Arg *a)
 		unit.env_mode = f == F_glTexEnvfv ? (uint32)bef(p) : be32(p);
 	else if (a[1].u == GL_TEXTURE_ENV_COLOR)
 		for (int i = 0; i < 4; i++)
-			unit.env_color[i] = clamp01(f == F_glTexEnvfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0));
+			unit.env_color[i] = clamp01(f == F_glTexEnvfv ? bef(p + 4 * i) : read_value(p + 4 * i, GL_INT, true));
 	return 0;
 }
 

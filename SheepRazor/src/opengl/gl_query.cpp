@@ -509,7 +509,7 @@ static uint32 on_GetTexParameter(Context *c, int f, const Arg *a)
 	case GL_TEXTURE_WRAP_S: v = (float)t.wrap_s; break;
 	case GL_TEXTURE_WRAP_T: v = (float)t.wrap_t; break;
 	case GL_TEXTURE_PRIORITY: put_values(a[2].u, &t.priority, 1, type, Q_ROUND); return 0;
-	case GL_TEXTURE_RESIDENT: v = 0; break;		// As Apple's software renderer has it
+	case GL_TEXTURE_RESIDENT: v = 1; break;		// Every texture is kept where it is drawn from (3.8.8)
 	case GL_TEXTURE_MAX_ANISOTROPY_EXT: v = t.max_anisotropy; break;
 	case GL_TEXTURE_BORDER_COLOR: put_values(a[2].u, t.border_color, 4, type, Q_COLOR); return 0;
 	}

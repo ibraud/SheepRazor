@@ -125,7 +125,7 @@ void init_maps(Context *c);
 // gl_feedback.cpp: what would be drawn, in selection and feedback mode
 void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n);
 void feedback_raster(Context *c, uint32 token);	// glBitmap, glDrawPixels, glCopyPixels
-void select_raster_pos(Context *c);
+void select_raster_pos(Context *c, float z);
 
 }
 

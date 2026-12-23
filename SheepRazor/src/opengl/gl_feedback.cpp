@@ -14,15 +14,11 @@
  *  have been drawn is clipped here, on the CPU, and either noted as a hit
  *  (GL_SELECT) or written to the program's buffer (GL_FEEDBACK).
  *
- *  Where OpenGL 1.1 leaves a choice, or Apple's OpenGL 1.2.4 differs from
- *  it, this does what Apple's software renderer did:
- *   - a buffer too small is filled to its end, part of a record or of a
- *     primitive included, before glRenderMode returns -1;
- *   - the colours are each vertex's own whatever glShadeModel says, and
- *     neither fogged nor, when lit, clamped;
- *   - glRasterPos is a hit at depth 0, not at its own depth;
- *   - the fourth coordinate of GL_4D_COLOR_TEXTURE is 1/w, as glGet gives
- *     it for the raster position.
+ *  OpenGL 1.2.1, sections 5.2 and 5.3. A buffer too small is filled to its
+ *  end, part of a record or of a primitive included, before glRenderMode
+ *  returns -1. The colours are those clipping gives (2.13.8): clamped, and
+ *  one for the whole primitive when glShadeModel says GL_FLAT; fog is not
+ *  in them.
  */
 
 #include "sysdeps.h"
@@ -165,7 +161,7 @@ void put_vertex(Context *c, const WinV &w, const float *col, const float *tex)
 		put(c, w.inv_w != 0 ? 1 / w.inv_w : 0);		// The clip coordinate w (5.3)
 	if (type == GL_3D_COLOR || type == GL_3D_COLOR_TEXTURE || type == GL_4D_COLOR_TEXTURE)
 		for (int i = 0; i < 4; i++)
-			put(c, col[i]);
+			put(c, col[i] < 0 ? 0 : col[i] > 1 ? 1 : col[i]);
 	if (type == GL_3D_COLOR_TEXTURE || type == GL_4D_COLOR_TEXTURE)
 		for (int i = 0; i < 4; i++)
 			put(c, tex[i]);
@@ -191,9 +187,21 @@ void point(Context *c, const Vtx &v, const Env &env)
 	put_vtx(c, v, false);
 }
 
-void line(Context *c, const Vtx &a0, const Vtx &b0, const Env &env, bool back = false)
+// With glShadeModel(GL_FLAT) a primitive has the colours of one of its
+// vertices, 'flat' (2.13.7): NULL when it is smooth
+static void flat_color(Vtx &v, const Vtx *flat)
+{
+	if (flat) {
+		memcpy(v.col, flat->col, sizeof(v.col));
+		memcpy(v.bcol, flat->bcol, sizeof(v.bcol));
+	}
+}
+
+void line(Context *c, const Vtx &a0, const Vtx &b0, const Env &env, const Vtx *flat, bool back = false)
 {
 	Vtx a = a0, b = b0;
+	flat_color(a, flat);
+	flat_color(b, flat);
 	Modes &m = c->rm;
 	if (!clip_line(a, b, env))
 		return;
@@ -205,14 +213,16 @@ void line(Context *c, const Vtx &a0, const Vtx &b0, const Env &env, bool back = 
 	put_vtx(c, b, back);
 }
 
-void polygon(Context *c, const Vtx *const *in, int n, const Env &env, bool all_edges)
+void polygon(Context *c, const Vtx *const *in, int n, const Env &env, bool all_edges, const Vtx *flat)
 {
 	const Attribs &st = c->a;
 	if (n < 3)
 		return;
 	std::vector<Vtx> v;
-	for (int i = 0; i < n; i++)
+	for (int i = 0; i < n; i++) {
 		v.push_back(*in[i]);
+		flat_color(v.back(), flat);
+	}
 	if (!clip_polygon(v, env))
 		return;
 	const int m = (int)v.size();
@@ -240,7 +250,7 @@ void polygon(Context *c, const Vtx *const *in, int n, const Env &env, bool all_e
 		c->rm.line_reset = true;
 		for (int i = 0; i < m; i++)
 			if (all_edges || v[i].edge)
-				line(c, v[i], v[(i + 1) % m], env, !front);
+				line(c, v[i], v[(i + 1) % m], env, NULL, !front);
 		return;
 	}
 	if (mode == GL_POINT) {
@@ -292,6 +302,8 @@ void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n)
 	env.nuser = 0;
 	user_planes(c->a, c->stacks[1].back(), env);
 	const Vtx *p[4];
+	const bool flat = c->a.shade_model == GL_FLAT;
+#define FLAT(k) (flat ? &v[k] : NULL)
 	switch (mode) {
 	case GL_POINTS:
 		for (int i = 0; i < n; i++)
@@ -300,21 +312,21 @@ void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n)
 	case GL_LINES:
 		for (int i = 0; i + 1 < n; i += 2) {
 			c->rm.line_reset = true;
-			line(c, v[i], v[i + 1], env);
+			line(c, v[i], v[i + 1], env, FLAT(i + 1));
 		}
 		break;
 	case GL_LINE_STRIP:
 	case GL_LINE_LOOP:
 		c->rm.line_reset = true;
 		for (int i = 0; i + 1 < n; i++)
-			line(c, v[i], v[i + 1], env);
+			line(c, v[i], v[i + 1], env, FLAT(i + 1));
 		if (mode == GL_LINE_LOOP && n > 2)
-			line(c, v[n - 1], v[0], env);
+			line(c, v[n - 1], v[0], env, FLAT(0));
 		break;
 	case GL_TRIANGLES:
 		for (int i = 0; i + 2 < n; i += 3) {
 			p[0] = &v[i]; p[1] = &v[i + 1]; p[2] = &v[i + 2];
-			polygon(c, p, 3, env, false);
+			polygon(c, p, 3, env, false, FLAT(i + 2));
 		}
 		break;
 	case GL_TRIANGLE_STRIP:
@@ -325,35 +337,36 @@ void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n)
 				p[0] = &v[i]; p[1] = &v[i + 1];
 			}
 			p[2] = &v[i + 2];
-			polygon(c, p, 3, env, true);
+			polygon(c, p, 3, env, true, FLAT(i + 2));
 		}
 		break;
 	case GL_TRIANGLE_FAN:
 		for (int i = 1; i + 1 < n; i++) {
 			p[0] = &v[0]; p[1] = &v[i]; p[2] = &v[i + 1];
-			polygon(c, p, 3, env, true);
+			polygon(c, p, 3, env, true, FLAT(i + 1));
 		}
 		break;
 	case GL_QUADS:
 		for (int i = 0; i + 3 < n; i += 4) {
 			p[0] = &v[i]; p[1] = &v[i + 1]; p[2] = &v[i + 2]; p[3] = &v[i + 3];
-			polygon(c, p, 4, env, false);
+			polygon(c, p, 4, env, false, FLAT(i + 3));
 		}
 		break;
 	case GL_QUAD_STRIP:
 		for (int i = 0; i + 3 < n; i += 2) {
 			p[0] = &v[i]; p[1] = &v[i + 1]; p[2] = &v[i + 3]; p[3] = &v[i + 2];
-			polygon(c, p, 4, env, true);
+			polygon(c, p, 4, env, true, FLAT(i + 3));
 		}
 		break;
 	case GL_POLYGON: {
 		std::vector<const Vtx *> pp(n);
 		for (int i = 0; i < n; i++)
 			pp[i] = &v[i];
-		polygon(c, &pp[0], n, env, false);
+		polygon(c, &pp[0], n, env, false, FLAT(0));
 		break;
 	}
 	}
+#undef FLAT
 }
 
 // glBitmap, glDrawPixels and glCopyPixels in selection or feedback mode:
@@ -376,11 +389,11 @@ void feedback_raster(Context *c, uint32 token)
 	put_vertex(c, w, a.raster_color, a.raster_tex);
 }
 
-// glRasterPos in selection mode, with a valid position
-void select_raster_pos(Context *c)
+// glRasterPos in selection mode, with a valid position: a hit at its depth (5.2)
+void select_raster_pos(Context *c, float z)
 {
 	if (c->rm.mode == GL_SELECT)
-		hit(c, 0);
+		hit(c, z);
 }
 
 // --- Calls ---

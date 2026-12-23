@@ -347,9 +347,7 @@ uint32 check_TexParameter(Context *, int f, const Arg *a)
 uint32 check_GetTexParameter(Context *, int, const Arg *a)
 {
 	const uint32 pname = a[1].u;
-	// Of a proxy, Apple's answers the priority and whether it is resident only
-	if (a[0].u == GL_PROXY_TEXTURE_1D || a[0].u == GL_PROXY_TEXTURE_2D)
-		return pname == GL_TEXTURE_PRIORITY || pname == GL_TEXTURE_RESIDENT ? 0 : E;
+	// A proxy has no such state (3.8.7)
 	if (a[0].u != GL_TEXTURE_1D && a[0].u != GL_TEXTURE_2D)
 		return E;
 	return pname == GL_TEXTURE_MIN_FILTER || pname == GL_TEXTURE_MAG_FILTER || pname == GL_TEXTURE_WRAP_S
