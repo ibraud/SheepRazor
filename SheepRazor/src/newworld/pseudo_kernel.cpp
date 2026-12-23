@@ -49,6 +49,7 @@
 #include "pseudo_kernel.h"
 #include "awacs_dbdma.h"
 #include "core_hooks.h"
+#include "strict_mode.h"
 #include "pk_internal.h"
 // After the standard headers: mathlib.hpp, which this includes, defines isinf and the like as macros
 #include "cpu/ppc/ppc-registers.hpp"
@@ -328,7 +329,13 @@ static void pk_halt(const char *what, powerpc_registers *r)
 	fprintf(stderr, "  68k pc %08x a7 %08x opcode %08x\n", r->gpr[24], r->gpr[1], r->gpr[27]);
 	fflush(stderr);
 	pk_log("halt: %s\n", what);
-	QuitEmulator();
+	// Strict mode ends the process here, for a core; otherwise the emulator quits
+	FaultStop("a pseudo-kernel halt");
+}
+
+void pk_test_halt(powerpc_registers *r)
+{
+	pk_halt("the halt test", r);
 }
 
 

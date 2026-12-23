@@ -655,13 +655,25 @@ builds linked with msvcrt.dll.
 (`tests/timer`, `tools/timer`); the macOS timer thread waits in a
 kqueue. The list and what is left are under Next steps, #20.
 
-**Guest faults** (`fix/illegal-insn`). `ignoreillegal` defaults to false:
-an illegal instruction stops the emulator with a report that says where.
-`ignoresegv` stays true; `SS_FAULT_LOG=1` prints each access skipped. The
-9.1 to 9.2.2 systems get a "mac-io" registry node, whose lack made a
-system task read at 0x15038. `tests/fault/run.sh`; the boot check runs
-with both items false. What was run and the one fault left are under
-Open faults.
+**Guest faults** (`fix/illegal-insn`, `fix/strict-mode`). One switch,
+strict mode (`strict_mode.h`): on, a guest illegal instruction, a bad
+access, a pseudo-kernel halt, a bogus EMUL_OP or NATIVE_OP selector and a
+JIT table the JIT would repair end the process where they happen, with
+the registers and a core or crash report. It is on in development builds
+(Xcode's Debug configuration, `configure --enable-strict`); the prefs
+item `strict` and then `SS_STRICT` override the build either way
+(owner's decision, 2026-12-23). Release builds keep `ignoresegv` and
+`ignoreillegal` true and log the first fault at each place, a few lines
+a second at most (`fault_sites.h`), with a count when the emulator
+quits; `SS_FAULT_LOG=1` prints every one. The interpreter, both JITs and
+every host's memory-fault handler ask the same two functions
+(`FaultIgnored`, `FaultStop`). The 9.1 to 9.2.2 systems get a "mac-io"
+registry node, whose lack made a system task read at 0x15038.
+`tests/fault/run.sh` raises each kind without a guest, in both modes;
+the boot check runs with both items false. Found on the way, not
+changed: on AArch64 hosts a skipped load leaves its register as it was,
+where x86 hosts set it to 0. What was run and the one fault left are
+under Open faults.
 
 **Core hooks** (`fix/core-hooks`). The core reaches the pseudo-kernel,
 the sound hardware and seamless mode through two tables
@@ -740,10 +752,9 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   the node. On 9.0.4 one interpreted Kid Pix start in 7 stored through a
   bad free-list link (pc 0x1026d6c0, address 0xeb8c, in guest code that
   the sound component called through `AudioDispatch`, after the QuickTime
-  Player had played); not seen again, cause unknown, open. `ignoreillegal` therefore defaults to false: an illegal
-  instruction stops the emulator with a report. `ignoresegv` stays true
-  until that store is explained and a bad access can end the emulator
-  without a host crash report on macOS. Not done: a program interrupt
+  Player had played); not seen again, cause unknown, open. Since 2026-12-23 release builds
+  step over both kinds and log them, and development builds stop at
+  them (strict mode, above). Not done: a program interrupt
   delivered to the guest (a debugger's trap, mfsr and other supervisor
   instructions in user code); nothing seen needs one.
 - Seamless mode on Windows has had no real input; clicks may land wrongly.

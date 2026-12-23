@@ -33,6 +33,12 @@ void ppc_jit_aarch64_flush(void);
 void ppc_jit_aarch64_invalidate_pc(uint32_t pc);
 void ppc_jit_aarch64_invalidate_range(uint32_t start, uint32_t end);
 
+/* Called, when set, each time the JIT finds its own tables wrong and
+ * recovers by itself (a block table entry whose code lies outside the code
+ * cache: the cache is flushed and the block compiled again). The emulator
+ * sets it to log the fault, or in strict mode to stop there. */
+extern void (*ppc_jit_aarch64_recovered)(const char *what);
+
 /* Bit n of ppc_jit_code_lines[page] is set while compiled code covers the
  * 128-byte line n of that 4 KB guest page. A store of size bytes (at most
  * 128) at ea that may have gone over compiled code is checked with

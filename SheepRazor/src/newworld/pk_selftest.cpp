@@ -257,6 +257,15 @@ int PkSelfTest(void)
 	g = regs.gpr;
 	if (TimebaseSpeed <= 0)
 		TimebaseSpeed = 25000000;
+
+	// SS_PK_TEST=halt (tests/fault): what a halt does. Strict mode ends the
+	// process there; otherwise the emulator quits.
+	const char *which = getenv("SS_PK_TEST");
+	if (which && strcmp(which, "halt") == 0) {
+		pk_test_halt(&regs);
+		fprintf(stderr, "PK-TEST: the halt came back\n");
+		return 1;
+	}
 	pk_mp_reset();
 	pk_mp_services().set_preempt(true);			// the tests are of the default, whatever SS_PK_PREEMPT says
 

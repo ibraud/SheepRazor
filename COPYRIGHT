@@ -195,6 +195,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/user_strings.cpp
   SheepRazor/src/video.cpp
   tests/test_fatal_fault_handler.py  (source paths, for the folder rename)
+  tests/fatal_fault_handler.cpp  (the stand-ins for the fault log and strict mode)
 
 From rcarmo/macemu-jit at ba4a541f (see the file headers):
 

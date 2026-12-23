@@ -620,6 +620,8 @@ static inline uint32_t jit_guest_op(const uint8_t *host_base, uint32_t guest_bas
 	       ((uint32_t)p[2] << 8) | p[3];
 }
 
+void (*ppc_jit_aarch64_recovered)(const char *what) = NULL;
+
 /* Block address cache lookup — return cached block without recompiling.
  * False when there is none, or it was dropped as corrupt. */
 static bool jit_block_from_cache(uint32_t pc, ppc_jit_block *out) {
@@ -645,6 +647,8 @@ static bool jit_block_from_cache(uint32_t pc, ppc_jit_block *out) {
 		out->complete     = cached->complete;
 		return true;
 	}
+	if (ppc_jit_aarch64_recovered)
+		ppc_jit_aarch64_recovered("a JIT block table entry outside the code cache");
 	/* Stale/corrupt cache invariant: a direct predecessor may already have been
 	 * patched to this entry's chain_code, so a per-PC unlink would not be enough. */
 	ppc_jit_aarch64_flush();
