@@ -1,12 +1,3 @@
-r bits Apple's renderer has four auxiliary buffers (GL_AUX_BUFFERS 4); there are none here
-c 420 Apple's has auxiliary buffers; with none, choosing one is GL_INVALID_OPERATION
-c 422 the same
-c 424 the same
-c 426 the same
-c 428 the same
-c 432 the same
-r buffer.draw.AUX* the same
-r buffer.read.AUX* the same
 r buffer.aux.* the same
 r accum.addneg Apple's result of glAccum(GL_ADD, -2) follows no rule found
 r accum.frombelow the same

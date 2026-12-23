@@ -91,6 +91,7 @@ struct Target {
 	uint8 stencil_value;			// What clear_stencil clears to
 	float bg[4];					// a r g b
 	SDL_GPUFence *fence;			// A read-back FinishLater() sent, not yet waited for
+	bool borrowed_depth;			// 'depth' is another target's (TargetNewColor): not this one's to release
 };
 
 std::vector<SDL_GPUTexture *> dead_textures;	// Deleted by the guest, perhaps still in a batch
@@ -718,11 +719,44 @@ void *TargetNew(int w, int h, bool stencil)
 	t->download = SDL_CreateGPUTransferBuffer(device, &tci);
 	t->vbuf = NULL; t->vupload = NULL; t->vcapacity = 0;
 	t->fence = NULL;
+	t->borrowed_depth = false;
 	t->clear_color = t->clear_depth = t->clear_stencil = true;
 	t->stencil_value = 0;
 	t->bg[0] = 1; t->bg[1] = t->bg[2] = t->bg[3] = 0;
 	if (!t->color || !t->depth || !t->download) {
 		fprintf(stderr, "RAVE: GPU target %dx%d failed: %s\n", w, h, SDL_GetError());
+		TargetDelete(t);
+		return NULL;
+	}
+	targets.push_back(t);
+	return t;
+}
+
+void *TargetNewColor(void *target)
+{
+	const Target *of = (const Target *)target;
+	if (!of)
+		return NULL;
+	Target *t = new Target;
+	t->w = of->w; t->h = of->h;
+	t->stencil = of->stencil;
+	t->color = make_texture(t->w, t->h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+	t->depth = of->depth;
+	t->borrowed_depth = true;
+	SDL_GPUTransferBufferCreateInfo tci;
+	SDL_zero(tci);
+	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+	tci.size = t->w * t->h * 4;
+	t->download = SDL_CreateGPUTransferBuffer(device, &tci);
+	t->vbuf = NULL; t->vupload = NULL; t->vcapacity = 0;
+	t->fence = NULL;
+	// Every channel 0; the depth and stencil stay as the first target has them
+	t->clear_color = true;
+	t->clear_depth = t->clear_stencil = false;
+	t->stencil_value = 0;
+	t->bg[0] = t->bg[1] = t->bg[2] = t->bg[3] = 0;
+	if (!t->color || !t->download) {
+		fprintf(stderr, "RAVE: GPU colour buffer %dx%d failed: %s\n", t->w, t->h, SDL_GetError());
 		TargetDelete(t);
 		return NULL;
 	}
@@ -748,7 +782,7 @@ void TargetDelete(void *target)
 	if (t->fence)
 		collect(t, NULL);
 	if (t->color) SDL_ReleaseGPUTexture(device, t->color);
-	if (t->depth) SDL_ReleaseGPUTexture(device, t->depth);
+	if (t->depth && !t->borrowed_depth) SDL_ReleaseGPUTexture(device, t->depth);
 	if (t->download) SDL_ReleaseGPUTransferBuffer(device, t->download);
 	if (t->vbuf) SDL_ReleaseGPUBuffer(device, t->vbuf);
 	if (t->vupload) SDL_ReleaseGPUTransferBuffer(device, t->vupload);
@@ -842,6 +876,13 @@ void Discard(void *target)
 	t->batches.clear();
 }
 
+void Flush(void *target)
+{
+	Target *t = (Target *)target;
+	if (!t->batches.empty() || t->clear_color || t->clear_depth || t->clear_stencil)
+		flush(t, NULL);
+}
+
 bool Finish(void *target, uint32 *pixels)
 {
 	Target *t = (Target *)target;
@@ -886,6 +927,7 @@ const char *DriverName() { return "no GPU API in this build"; }
 void *TargetNew(int, int, bool) { return NULL; }
 bool TargetHasStencil(void *) { return false; }
 void TargetDelete(void *) {}
+void *TargetNewColor(void *) { return NULL; }
 void *TextureNew(int, int, const uint32 *) { return NULL; }
 void TextureUpdate(void *, int, int, const uint32 *) {}
 void *TextureNewLevels(int, int, int) { return NULL; }
@@ -894,6 +936,7 @@ void TextureDelete(void *) {}
 void Draw(void *, const State &, const Vertex *, int) {}
 void Clear(void *, bool, bool, const float *, bool, uint8) {}
 void Discard(void *) {}
+void Flush(void *) {}
 bool Finish(void *, uint32 *) { return false; }
 bool FinishLater(void *) { return false; }
 const uint32 *FinishMap(void *) { return NULL; }

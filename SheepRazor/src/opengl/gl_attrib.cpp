@@ -150,6 +150,8 @@ static void restore(Context *c, const SavedAttribs &s)
 		c->list_base = s.list_base;
 	if (m & SCISSOR_BIT)
 		COPY(scissor_box);
+	if (m & (PIXEL_MODE_BIT | COLOR_BUFFER_BIT))
+		select_buffers(c);			// The draw or the read buffer may be another now
 
 	// The capabilities of the groups, and all of them under GL_ENABLE_BIT
 	for (size_t g = 0; g < sizeof(cap_groups) / sizeof(cap_groups[0]); g++) {

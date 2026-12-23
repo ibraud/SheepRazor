@@ -59,6 +59,7 @@ int TextureUnits() { return 2; }
 void *TargetNew(int, int, bool) { return &fake_target; }
 bool TargetHasStencil(void *) { return false; }
 void TargetDelete(void *) {}
+void *TargetNewColor(void *) { return &fake_target; }
 void *TextureNew(int, int, const uint32_t *) { return &fake_texture; }
 void TextureUpdate(void *, int, int, const uint32_t *) {}
 void *TextureNewLevels(int, int, int) { return &fake_texture; }
@@ -67,6 +68,7 @@ void TextureDelete(void *) {}
 void Draw(void *, const State &, const Vertex *, int) {}
 void Clear(void *, bool, bool, const float *, bool, uint8_t) {}
 void Discard(void *) {}
+void Flush(void *) {}
 bool Finish(void *, uint32_t *) { return false; }
 bool FinishLater(void *) { return false; }
 const uint32_t *FinishMap(void *) { return NULL; }

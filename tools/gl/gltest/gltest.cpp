@@ -1156,11 +1156,16 @@ static uint32 read_pixel(int x, int y)
 	return ReadMacInt8(buf) << 16 | ReadMacInt8(buf + 1) << 8 | ReadMacInt8(buf + 2);
 }
 
-static void expect_pixel(const char *what, int x, int y, uint32 want)
+static void expect_pixel(const char *what, int x, int y, uint32 want, int tolerance = 0)
 {
 	const uint32 got = read_pixel(x, y);
 	checks++;
-	const bool ok = got == want;
+	bool ok = true;
+	for (int shift = 0; shift < 24; shift += 8) {
+		const int d = (int)((got >> shift) & 0xff) - (int)((want >> shift) & 0xff);
+		if (d < -tolerance || d > tolerance)
+			ok = false;
+	}
 	printf("%s  %-46s at %2d,%2d: %06x%s\n", ok ? "ok  " : "FAIL", what, x, y, got, ok ? "" : " (wrong)");
 	if (!ok) {
 		printf("      wanted %06x\n", want);
@@ -1277,6 +1282,243 @@ static void raster_tests()
 
 // A white quad over the window at object depth z; with the identity matrices
 // the eye depth is |z|. The centre pixel is checked after the swap.
+// --- The auxiliary buffers: GL_AUX0 to GL_AUX3, colour buffers of their
+// own that share the context's depth and stencil buffers ---
+
+enum {
+	GL_AUX0 = 0x409, GL_AUX1, GL_AUX2, GL_AUX3, GL_DRAW_BUFFER = 0xc01, GL_READ_BUFFER = 0xc02, GL_COLOR = 0x1800,
+	GL_PIXEL_MODE_BIT = 0x20
+};
+
+static void aux_quad(float x0, float y0, float x1, float y1, float z, float r, float g, float b, float a = 1)
+{
+	C(glColor4f, r, g, b, a);
+	quad(x0, y0, x1, y1, z);
+}
+
+static void aux_tests(uint32 ctx)
+{
+	const uint32 out = alloc(16);
+	Port aw = make_port(300, 50, 64, 64);
+	fill_screen(0x404040);
+	const uint32 apix = C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, 16,
+		AGL_STENCIL_SIZE, 8, 7, 4, AGL_NONE}));
+	const uint32 actx = C(aglCreateContext, apix, 0);
+	expect_value("aux: aglSetDrawable", C(aglSetDrawable, actx, aw.port), 1);
+	expect_value("aux: aglSetCurrentContext", C(aglSetCurrentContext, actx), 1);
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);		// Window coordinates, one unit a pixel
+	C(glMatrixMode, GL_MODELVIEW); C(glLoadIdentity);
+
+	// Each buffer keeps its own picture; a new one is black
+	clear(1, 0, 0);
+	C(glReadBuffer, GL_AUX0);
+	expect_value("aux: glReadBuffer(GL_AUX0)", C(glGetError), 0);
+	expect_pixel("aux: a buffer never drawn to is black", 10, 10, 0x000000);
+	C(glDrawBuffer, GL_AUX0);
+	expect_value("aux: glDrawBuffer(GL_AUX0)", C(glGetError), 0);
+	expect_value("aux: GL_DRAW_BUFFER", (C(glGetIntegerv, GL_DRAW_BUFFER, out), ReadMacInt32(out)), GL_AUX0);
+	C(glClearColor, 0, 1, 0, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	expect_pixel("aux: cleared green", 10, 10, 0x00ff00);
+	C(glReadBuffer, GL_BACK);
+	expect_pixel("aux: the back buffer is still red", 10, 10, 0xff0000);
+	for (int i = 1; i < 4; i++) {
+		C(glDrawBuffer, GL_AUX0 + i);
+		C(glClearColor, 0, 0, i / 4.0f, 1);
+		C(glClear, GL_COLOR_BUFFER_BIT);
+	}
+	for (int i = 1; i < 4; i++) {
+		C(glReadBuffer, GL_AUX0 + i);
+		char what[60];
+		snprintf(what, sizeof(what), "aux: buffer %d has its own colour", i);
+		expect_pixel(what, 20, 20, (uint32)(i * 255 / 4.0f + 0.5f), 1);
+	}
+	C(glReadBuffer, GL_AUX0);
+	expect_pixel("aux: and buffer 0 is still green", 20, 20, 0x00ff00);
+
+	// The scissor box and the colour mask apply to a clear of one
+	C(glDrawBuffer, GL_AUX0);
+	C(glEnable, GL_SCISSOR_TEST);
+	C(glScissor, 8, 8, 8, 8);
+	C(glColorMask, 1, 0, 0, 1);
+	C(glClearColor, 1, 0, 1, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glColorMask, 1, 1, 1, 1);
+	C(glDisable, GL_SCISSOR_TEST);
+	expect_pixel("aux: a masked clear in the scissor box: red added", 10, 10, 0xffff00);
+	expect_pixel("aux: ...and not outside it", 20, 20, 0x00ff00);
+
+	// The depth buffer is the context's one: what the back buffer's
+	// drawing left in it hides what is drawn to an auxiliary buffer
+	C(glDrawBuffer, GL_BACK);
+	C(glReadBuffer, GL_BACK);
+	C(glEnable, GL_DEPTH_TEST);
+	C(glDepthFunc, GL_LESS);
+	clear(1, 0, 0);
+	aux_quad(0, 0, 32, 64, 0.5f, 0, 0, 1);		// Near, the left half, blue
+	C(glDrawBuffer, GL_AUX1);
+	C(glClearColor, 0, 0, 0, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	aux_quad(0, 0, 64, 64, 0, 1, 1, 1);			// Farther, everywhere, white
+	C(glReadBuffer, GL_AUX1);
+	expect_pixel("aux: depth from the back buffer's drawing hides", 16, 32, 0x000000);
+	expect_pixel("aux: ...and lets through where there was none", 48, 32, 0xffffff);
+	C(glReadBuffer, GL_BACK);
+	expect_pixel("aux: the back buffer has its own drawing", 16, 32, 0x0000ff);
+	expect_pixel("aux: ...and none of the other's", 48, 32, 0xff0000);
+	// And the other way: the depth drawn through the auxiliary buffer hides in the back
+	C(glDrawBuffer, GL_BACK);
+	aux_quad(0, 0, 64, 64, -0.5f, 0, 1, 0);		// Farthest: hidden everywhere
+	expect_pixel("aux: its depth hides in the back buffer too", 48, 32, 0xff0000);
+	// A clear of depth through an auxiliary buffer clears the one there is
+	C(glDrawBuffer, GL_AUX1);
+	C(glClear, GL_DEPTH_BUFFER_BIT);
+	C(glDrawBuffer, GL_BACK);
+	aux_quad(0, 0, 64, 64, -0.5f, 0, 1, 0);
+	expect_pixel("aux: depth cleared through one is cleared for all", 48, 32, 0x00ff00);
+	C(glDisable, GL_DEPTH_TEST);
+
+	// The stencil buffer too
+	C(glDrawBuffer, GL_BACK);
+	C(glClearStencil, 0);
+	C(glClear, GL_STENCIL_BUFFER_BIT);
+	C(glEnable, GL_STENCIL_TEST);
+	C(glStencilFunc, GL_ALWAYS, 1, 0xff);
+	C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	aux_quad(0, 0, 32, 64, 0, 0, 0, 1);			// Stencil 1 in the left half
+	C(glDrawBuffer, GL_AUX2);
+	C(glStencilFunc, GL_EQUAL, 1, 0xff);
+	C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	aux_quad(0, 0, 64, 64, 0, 1, 1, 0);			// Yellow where the stencil is 1
+	C(glDisable, GL_STENCIL_TEST);
+	C(glReadBuffer, GL_AUX2);
+	expect_pixel("aux: the stencil set through the back buffer passes", 16, 32, 0xffff00);
+	expect_pixel("aux: ...and stops elsewhere", 48, 32, 0x000080, 1);
+
+	// Blending is with the buffer drawn to
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	aux_quad(32, 0, 64, 64, 0, 1, 0, 0, 0.5f);	// Half red over its blue of 0.5
+	C(glDisable, GL_BLEND);
+	expect_pixel("aux: blending with what the buffer holds", 48, 32, 0x800040, 1);
+
+	// glCopyPixels: from the read buffer to the draw buffer
+	C(glColor4f, 1, 1, 1, 1);
+	C(glReadBuffer, GL_AUX0);
+	C(glDrawBuffer, GL_AUX3);
+	C(glRasterPos2i, 40, 40);
+	C(glCopyPixels, 8, 8, 4, 4, GL_COLOR);
+	C(glReadBuffer, GL_AUX3);
+	expect_pixel("aux: glCopyPixels from buffer 0 to buffer 3", 41, 41, 0xffff00);
+	expect_pixel("aux: ...and no further", 45, 41, 0x0000bf, 1);
+	C(glDrawBuffer, GL_BACK);
+	C(glRasterPos2i, 2, 2);
+	C(glCopyPixels, 40, 40, 4, 4, GL_COLOR);
+	C(glReadBuffer, GL_BACK);
+	expect_pixel("aux: glCopyPixels from buffer 3 to the back", 3, 3, 0xffff00);
+	C(glReadBuffer, GL_AUX0);
+	C(glDrawBuffer, GL_AUX0);
+	C(glRasterPos2i, 50, 50);
+	C(glCopyPixels, 8, 8, 4, 4, GL_COLOR);
+	expect_pixel("aux: glCopyPixels within one buffer", 51, 51, 0xffff00);
+
+	// glDrawPixels and glBitmap
+	C(glDrawBuffer, GL_AUX3);
+	C(glReadBuffer, GL_AUX3);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 4);
+	C(glRasterPos2i, 4, 4);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE,
+		put_bytes({255, 0, 0, 255,  0, 255, 0, 255,   0, 0, 255, 255,  255, 255, 255, 255}));
+	expect_pixel("aux: glDrawPixels: bottom left red", 4, 4, 0xff0000);
+	expect_pixel("aux: ...top right white", 5, 5, 0xffffff);
+	C(glColor4f, 0, 1, 1, 1);
+	C(glRasterPos2i, 20, 4);
+	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, put_bytes({0xf0, 0, 0, 0}));
+	expect_pixel("aux: glBitmap: a set bit in the raster colour", 21, 4, 0x00ffff);
+	expect_pixel("aux: ...a clear bit left alone", 26, 4, 0x0000bf, 1);
+	C(glReadBuffer, GL_BACK);
+	expect_pixel("aux: the back buffer got none of it", 21, 4, 0x0000ff);
+	C(glColor4f, 1, 1, 1, 1);
+
+	// glCopyTexImage2D takes the read buffer's picture
+	C(glReadBuffer, GL_AUX0);
+	C(glDrawBuffer, GL_BACK);
+	const uint32 name = alloc(4);
+	C(glGenTextures, 1, name);
+	C(glBindTexture, GL_TEXTURE_2D, ReadMacInt32(name));
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	C(glCopyTexImage2D, GL_TEXTURE_2D, 0, GL_RGB, 16, 16, 8, 8, 0);
+	expect_value("aux: glCopyTexImage2D", C(glGetError), 0);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	quad(32, 32, 48, 48);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glBindTexture, GL_TEXTURE_2D, 0);
+	C(glDeleteTextures, 1, name);
+	C(glReadBuffer, GL_BACK);
+	expect_pixel("aux: a texture copied from buffer 0, drawn in the back", 40, 40, 0x00ff00);
+
+	// The attribute stack brings both buffers back
+	C(glDrawBuffer, GL_AUX1);
+	C(glReadBuffer, GL_AUX2);
+	C(glPushAttrib, GL_COLOR_BUFFER_BIT | GL_PIXEL_MODE_BIT);
+	C(glDrawBuffer, GL_BACK);
+	C(glReadBuffer, GL_BACK);
+	C(glPopAttrib);
+	expect_value("aux: glPopAttrib: the draw buffer", (C(glGetIntegerv, GL_DRAW_BUFFER, out), ReadMacInt32(out)), GL_AUX1);
+	expect_value("aux: glPopAttrib: the read buffer", (C(glGetIntegerv, GL_READ_BUFFER, out), ReadMacInt32(out)), GL_AUX2);
+	expect_pixel("aux: ...and reads come from it", 16, 32, 0xffff00);
+	C(glClearColor, 1, 0, 1, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glReadBuffer, GL_AUX1);
+	expect_pixel("aux: ...and drawing goes to it", 16, 32, 0xff00ff);
+
+	// A swap shows the back buffer, whatever is drawn to
+	C(glDrawBuffer, GL_BACK);
+	C(glReadBuffer, GL_BACK);
+	C(glClearColor, 0, 0.5f, 1, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glDrawBuffer, GL_AUX0);
+	C(glClearColor, 1, 1, 1, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	C(aglSwapBuffers, actx);
+	C(glGetError);
+	GLVBL();
+	expect("aux: a swap shows the back buffer", aw, 30, 30, 0x0080ff);
+	C(glReadBuffer, GL_AUX0);
+	expect_pixel("aux: the swap leaves the auxiliary buffer", 30, 30, 0xffffff);
+	C(glReadBuffer, GL_AUX3);
+	expect_pixel("aux: ...and the others", 4, 4, 0xff0000);
+
+	// The window shrinks: the buffers are the new size, and black again
+	WriteMacInt16(aw.port + 20, 32);
+	expect_value("aux: aglUpdateContext", C(aglUpdateContext, actx), 1);
+	C(glClearColor, 0, 1, 0, 1);
+	C(glClear, GL_DEPTH_BUFFER_BIT);		// A call, so that the new size is taken
+	expect_value("aux: after a new size the draw buffer stays", (C(glGetIntegerv, GL_DRAW_BUFFER, out), ReadMacInt32(out)), GL_AUX0);
+	C(glReadBuffer, GL_AUX0);
+	expect_pixel("aux: after a new size a buffer is black", 10, 10, 0x000000);
+	C(glViewport, 0, 0, 64, 32);
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, 64, 0, 32, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+	aux_quad(0, 0, 64, 16, 0, 0, 1, 0);
+	expect_pixel("aux: ...and drawn to at that size", 60, 10, 0x00ff00);
+	expect_pixel("aux: ...its top half left", 60, 20, 0x000000);
+	C(glDrawBuffer, GL_BACK);
+	C(glReadBuffer, GL_BACK);
+
+	C(glGetError);
+	C(aglSetCurrentContext, ctx);
+	C(aglDestroyContext, actx);
+	C(aglDestroyPixelFormat, apix);
+	reset_state();
+}
+
 static void fog_check(uint32 ctx, const Port &win, const char *what, float z, uint32 want, int tolerance = 3)
 {
 	reset_state();
@@ -1672,22 +1914,20 @@ int main(int argc, char **argv)
 	expect_value("viewport width", ReadMacInt32(vp + 8), 64);
 	// What the pixel format and the context say of depth and auxiliary
 	// buffers: 32 bits of depth whatever was asked for (16 here), as Apple's
-	// says; and no auxiliary buffers, where Apple's has 4
+	// says; and 4 auxiliary buffers whatever was asked for, as Apple's has
 	{
 		const uint32 v = alloc(16);
 		expect_value("AGL_DEPTH_SIZE of a format asked for 16", (C(aglDescribePixelFormat, pix, 12, v), ReadMacInt32(v)), 32);
 		expect_value("GL_DEPTH_BITS", (C(glGetIntegerv, 0x0D56, v), ReadMacInt32(v)), 32);
-		expect_value("AGL_AUX_BUFFERS of the format", (C(aglDescribePixelFormat, pix, 7, v), ReadMacInt32(v)), 0);
-		expect_value("GL_AUX_BUFFERS", (C(glGetIntegerv, 0x0C00, v), ReadMacInt32(v)), 0);
-		expect_value("a format with an auxiliary buffer: none",
-			C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, 7, 1, AGL_NONE})), 0);
-		const uint32 plain = C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, 7, 0, AGL_NONE}));
-		expect_value("a format with 0 auxiliary buffers: one", plain != 0, 1);
-		expect_value("AGL_DEPTH_SIZE of a format with no depth", (C(aglDescribePixelFormat, plain, 12, v), ReadMacInt32(v)), 0);
-		C(aglDestroyPixelFormat, plain);
-		C(glDrawBuffer, 0x0409);		// GL_AUX0
-		expect_value("glDrawBuffer(GL_AUX0): GL_INVALID_OPERATION", C(glGetError), 0x0502);
-		expect_value("...and the draw buffer stays", (C(glGetIntegerv, 0x0C01, v), ReadMacInt32(v)), 0x0405);
+		expect_value("AGL_AUX_BUFFERS of the format", (C(aglDescribePixelFormat, pix, 7, v), ReadMacInt32(v)), 4);
+		expect_value("GL_AUX_BUFFERS", (C(glGetIntegerv, 0x0C00, v), ReadMacInt32(v)), 4);
+		const uint32 four = C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, 7, 4, AGL_NONE}));
+		expect_value("a format with 4 auxiliary buffers: one", four != 0, 1);
+		expect_value("AGL_DEPTH_SIZE of a format with no depth", (C(aglDescribePixelFormat, four, 12, v), ReadMacInt32(v)), 0);
+		C(aglDestroyPixelFormat, four);
+		expect_value("a format with 5 auxiliary buffers: none",
+			C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, 7, 5, AGL_NONE})), 0);
+		C(aglGetError);
 	}
 
 	if (argc > 1 && strcmp(argv[1], "bench") == 0) {
@@ -2463,6 +2703,7 @@ int main(int argc, char **argv)
 
 	display_list_tests(ctx);
 	stencil_tests(ctx);
+	aux_tests(ctx);
 
 	C(aglSetCurrentContext, 0);
 	C(aglDestroyContext, ctx);

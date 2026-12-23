@@ -105,7 +105,7 @@ void Missing(const char *what) { logf(notes, "missing: %s", what); }
 
 // Objects are numbered as they are made, so that two runs print the same
 struct FakeTexture { int id, w, h, levels; std::vector<uint32> level0; };
-struct FakeTarget { int id, w, h; bool stencil; };
+struct FakeTarget { int id, w, h; bool stencil; int of; };	// of: the target it is another colour buffer of, or 0
 static int next_id = 1;
 static int gpu_units = 2;
 static int tex_id(void *t) { return t ? ((FakeTexture *)t)->id : 0; }
@@ -113,9 +113,13 @@ static int tex_id(void *t) { return t ? ((FakeTexture *)t)->id : 0; }
 struct Drawn {
 	gpu::State s;
 	std::vector<gpu::Vertex> v;
+	int target;						// The target's number
 };
 static std::vector<Drawn> draws;
 static int clears = 0;
+// The numbers of the targets cleared, read (Finish), flushed, made as
+// another colour buffer, and deleted, in order
+static std::vector<int> cleared, finished, flushed, colour_made, deleted;
 static FakeTexture *last_texture = NULL;
 
 namespace gpu {
@@ -126,7 +130,7 @@ int TextureUnits() { return gpu_units; }
 
 void *TargetNew(int w, int h, bool stencil)
 {
-	FakeTarget *t = new FakeTarget{next_id++, w, h, stencil};
+	FakeTarget *t = new FakeTarget{next_id++, w, h, stencil, 0};
 	logf(gpu_log, "TargetNew %d: %dx%d stencil %d", t->id, w, h, stencil);
 	return t;
 }
@@ -134,7 +138,16 @@ bool TargetHasStencil(void *target) { return ((FakeTarget *)target)->stencil; }
 void TargetDelete(void *target)
 {
 	logf(gpu_log, "TargetDelete %d", ((FakeTarget *)target)->id);
+	deleted.push_back(((FakeTarget *)target)->id);
 	delete (FakeTarget *)target;
+}
+void *TargetNewColor(void *target)
+{
+	FakeTarget *of = (FakeTarget *)target;
+	FakeTarget *t = new FakeTarget{next_id++, of->w, of->h, of->stencil, of->id};
+	logf(gpu_log, "TargetNewColor %d: of %d", t->id, of->id);
+	colour_made.push_back(t->id);
+	return t;
 }
 
 static uint32 sum(const uint32 *p, int n)
@@ -195,6 +208,7 @@ void Draw(void *target, const State &s, const Vertex *v, int n)
 	Drawn d;
 	d.s = s;
 	d.v.assign(v, v + n);
+	d.target = ((FakeTarget *)target)->id;
 	draws.push_back(d);
 }
 
@@ -203,16 +217,24 @@ void Clear(void *target, bool color, bool depth, const float *argb, bool stencil
 	logf(gpu_log, "Clear %d: colour %d depth %d argb %g %g %g %g stencil %d %d", ((FakeTarget *)target)->id, color, depth,
 		argb[0], argb[1], argb[2], argb[3], stencil, stencil_value);
 	clears++;
+	cleared.push_back(((FakeTarget *)target)->id);
 }
 void Discard(void *) {}
+void Flush(void *target)
+{
+	logf(gpu_log, "Flush %d", ((FakeTarget *)target)->id);
+	flushed.push_back(((FakeTarget *)target)->id);
+}
 
-// The picture is one colour that says where it came from
+// The picture is one colour that says where it came from; another colour
+// buffer's has 0x50 for its red byte
 bool Finish(void *target, uint32 *pixels)
 {
 	FakeTarget *t = (FakeTarget *)target;
 	logf(gpu_log, "Finish %d", t->id);
+	finished.push_back(t->id);
 	for (int i = 0; i < t->w * t->h; i++)
-		pixels[i] = 0x80102030 + (i % t->w);
+		pixels[i] = (t->of ? 0x80502030 : 0x80102030) + (i % t->w);
 	return true;
 }
 bool FinishLater(void *) { return true; }
@@ -1429,6 +1451,238 @@ static void points_and_lines()
 	C(glPopAttrib);
 }
 
+
+// --- The auxiliary buffers: GL_AUX0 to GL_AUX3. Each is a colour buffer
+// of its own, made when first named; what draws goes to the draw buffer's
+// target and what reads colours comes from the read buffer's. ---
+
+enum {
+	GL_NONE = 0, GL_FRONT_LEFT = 0x400, GL_FRONT_RIGHT = 0x401, GL_AUX0 = 0x409, GL_AUX1, GL_AUX2, GL_AUX3,
+	GL_AUX_BUFFERS = 0xc00, GL_DRAW_BUFFER = 0xc01, GL_READ_BUFFER = 0xc02, GL_COLOR = 0x1800,
+	GL_DEPTH_COMPONENT = 0x1902, GL_ACCUM = 0x100, GL_LOAD = 0x101, GL_RETURN = 0x102, GL_PIXEL_MODE_BIT = 0x20,
+	GL_ACCUM_BUFFER_BIT = 0x200
+};
+
+static void forget()
+{
+	draws.clear();
+	cleared.clear();
+	finished.clear();
+	flushed.clear();
+	colour_made.clear();
+	deleted.clear();
+	clears = 0;
+}
+
+// Whether every draw since forget() went to one target, and there was one
+static bool all_drawn_to(int target)
+{
+	for (size_t i = 0; i < draws.size(); i++)
+		if (draws[i].target != target)
+			return false;
+	return !draws.empty();
+}
+
+static void auxiliary_buffers(gl::Shared *shared)
+{
+	gl::Context *first = ctx;
+	gl::Format format;
+	format.double_buffer = true;
+	format.depth = 16;
+	format.stencil = 8;
+	format.accum = 16;
+	forget();
+	const int main_id = next_id;
+	ctx = gl::ContextNew(shared, format);
+	gl::ContextSetSize(ctx, 64, 48);
+	check("aux: a context has four", get_int(GL_AUX_BUFFERS) == 4);
+	check("aux: the draw and read buffers start at the back", get_int(GL_DRAW_BUFFER) == GL_BACK && get_int(GL_READ_BUFFER) == GL_BACK);
+	triangle();
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	const uint32 out = alloc(64);
+	C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	check("aux: a context that names none makes none, and flushes nothing", colour_made.empty() && flushed.empty()
+		&& all_drawn_to(main_id) && cleared.size() == 2 && cleared[1] == main_id && ReadMacInt32(out) == 0x102030ff);
+
+	// Names that are no buffer, and buffers there are none of
+	C(glDrawBuffer, GL_AUX3 + 1);
+	check("aux: glDrawBuffer(GL_AUX3 + 1) is GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM && get_int(GL_DRAW_BUFFER) == GL_BACK);
+	C(glReadBuffer, GL_AUX3 + 1);
+	check("aux: glReadBuffer(GL_AUX3 + 1) is GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM && get_int(GL_READ_BUFFER) == GL_BACK);
+	C(glDrawBuffer, GL_FRONT_RIGHT);
+	check("aux: a right buffer is GL_INVALID_OPERATION", C(glGetError) == GL_INVALID_OPERATION && get_int(GL_DRAW_BUFFER) == GL_BACK);
+	check("aux: none was made by the refused names", colour_made.empty());
+
+	// The draw buffer
+	forget();
+	triangle();					// Pending for the back buffer
+	C(glDrawBuffer, GL_AUX1);
+	check("aux: glDrawBuffer(GL_AUX1) is taken", C(glGetError) == 0 && get_int(GL_DRAW_BUFFER) == GL_AUX1);
+	check("aux: the buffer is made then, one colour buffer of the drawable's target", colour_made.size() == 1);
+	const int aux1 = colour_made.empty() ? -1 : colour_made[0];
+	check("aux: what was pending for the back buffer is drawn first", flushed.size() == 1 && flushed[0] == main_id);
+	check("aux: it does not draw to the front", !gl::ContextDrawsToFront(ctx));
+	forget();
+	triangle();
+	check("aux: a triangle goes to it", draws.size() == 1 && all_drawn_to(aux1));
+	forget();
+	C(glEnable, GL_DEPTH_TEST);
+	C(glEnable, GL_STENCIL_TEST);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	triangle();
+	check("aux: with the depth and stencil tests and blending as set", draws.size() == 1 && all_drawn_to(aux1)
+		&& draws[0].s.z_func != 0 && draws[0].s.stencil_test && draws[0].s.src_factor == gpu::BF_SRC_ALPHA);
+	C(glDisable, GL_DEPTH_TEST);
+	C(glDisable, GL_STENCIL_TEST);
+	C(glDisable, GL_BLEND);
+	forget();
+	C(glClearColor, 1.0f, 0.5f, 0.0f, 1.0f);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	check("aux: glClear clears it", clears == 1 && cleared[0] == aux1 && draws.empty());
+	forget();
+	C(glEnable, GL_SCISSOR_TEST);
+	C(glScissor, 4, 4, 8, 8);
+	C(glColorMask, 1, 0, 1, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	check("aux: glClear under a scissor box and a colour mask draws on it", clears == 0 && draws.size() == 1 && all_drawn_to(aux1)
+		&& draws[0].s.sx == 4 && draws[0].s.sw == 8 && (draws[0].s.color_mask_off & 7) == 2);
+	C(glDisable, GL_SCISSOR_TEST);
+	C(glScissor, 0, 0, 64, 48);
+	C(glColorMask, 1, 1, 1, 1);
+	forget();
+	C(glRasterPos2f, -1.0f, -1.0f);
+	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, bytes({255, 0, 0, 255, 0, 255, 0, 255}));
+	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bytes({0xf0, 0, 0, 0}));
+	check("aux: glDrawPixels and glBitmap draw on it", draws.size() == 2 && all_drawn_to(aux1));
+
+	// The read buffer is still the back
+	forget();
+	C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	check("aux: glReadPixels reads the read buffer, the back", finished.size() == 1 && finished[0] == main_id
+		&& ReadMacInt32(out) == 0x102030ff);
+	forget();
+	C(glCopyPixels, 0, 0, 2, 2, GL_COLOR);
+	check("aux: glCopyPixels copies the back buffer into it", finished.size() == 1 && finished[0] == main_id
+		&& draws.size() == 1 && all_drawn_to(aux1));
+	forget();
+	C(glReadBuffer, GL_AUX1);
+	check("aux: glReadBuffer(GL_AUX1) is taken, and names the buffer there is", C(glGetError) == 0
+		&& get_int(GL_READ_BUFFER) == GL_AUX1 && colour_made.empty() && flushed.empty());
+	C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	check("aux: glReadPixels then reads it", finished.size() == 1 && finished[0] == aux1 && ReadMacInt32(out) == 0x502030ff);
+	forget();
+	C(glReadBuffer, GL_AUX2);
+	const int aux2 = colour_made.empty() ? -1 : colour_made[0];
+	check("aux: a read buffer never drawn to is made too", colour_made.size() == 1 && aux2 != aux1 && flushed.empty());
+	C(glCopyPixels, 0, 0, 2, 2, GL_COLOR);
+	check("aux: glCopyPixels from one to another", finished.size() == 1 && finished[0] == aux2 && draws.size() == 1 && all_drawn_to(aux1));
+	forget();
+	C(glCopyTexImage2D, GL_TEXTURE_2D, 0, GL_RGB, 0, 0, 2, 2, 0);
+	check("aux: glCopyTexImage2D reads the read buffer", C(glGetError) == 0 && finished.size() == 1 && finished[0] == aux2);
+	forget();
+	C(glCopyTexSubImage2D, GL_TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1);
+	check("aux: glCopyTexSubImage2D too", C(glGetError) == 0 && finished.size() == 1 && finished[0] == aux2);
+
+	// Depths are the context's: read through the draw buffer's target, with
+	// nothing to put in order
+	forget();
+	C(glReadPixels, 0, 0, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, out);
+	check("aux: depths are read through the draw buffer's target", C(glGetError) == 0 && !finished.empty() && all_drawn_to(aux1)
+		&& flushed.empty());
+	for (size_t i = 0; i < finished.size(); i++)
+		check("aux: ...every pass of it", finished[i] == aux1);
+
+	// The accumulation buffer takes from the read buffer and returns to the draw buffer
+	forget();
+	C(glAccum, GL_LOAD, 1.0f);
+	check("aux: glAccum(GL_LOAD) reads the read buffer", finished.size() == 1 && finished[0] == aux2 && draws.empty());
+	forget();
+	C(glAccum, GL_RETURN, 1.0f);
+	check("aux: glAccum(GL_RETURN) draws on the draw buffer", finished.empty() && draws.size() == 1 && all_drawn_to(aux1));
+
+	// The attribute stacks
+	C(glPushAttrib, GL_COLOR_BUFFER_BIT | GL_PIXEL_MODE_BIT);
+	triangle();
+	forget();
+	C(glDrawBuffer, GL_BACK);
+	C(glReadBuffer, GL_BACK);
+	check("aux: back to the back buffer: what was pending for the other is drawn first", flushed.size() == 1 && flushed[0] == aux1
+		&& colour_made.empty());
+	triangle();
+	C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	check("aux: ...and drawing and reading are the back buffer's again", all_drawn_to(main_id) && finished.size() == 1
+		&& finished[0] == main_id);
+	forget();
+	C(glPopAttrib);
+	check("aux: glPopAttrib brings the draw and read buffers back", get_int(GL_DRAW_BUFFER) == GL_AUX1
+		&& get_int(GL_READ_BUFFER) == GL_AUX2 && flushed.size() == 1 && flushed[0] == main_id);
+	triangle();
+	C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	check("aux: ...and their targets", all_drawn_to(aux1) && finished.size() == 1 && finished[0] == aux2);
+
+	// No colour, and the names of the one picture
+	forget();
+	C(glDrawBuffer, GL_NONE);
+	triangle();
+	check("aux: glDrawBuffer(GL_NONE) writes no colour", get_int(GL_DRAW_BUFFER) == GL_NONE && draws.size() == 1
+		&& draws[0].s.color_mask_off == 0xf);
+	forget();
+	C(glDrawBuffer, GL_FRONT_AND_BACK);
+	triangle();
+	check("aux: GL_FRONT_AND_BACK is the drawable's picture, not an auxiliary buffer", all_drawn_to(main_id) && colour_made.empty());
+	C(glReadBuffer, GL_FRONT_AND_BACK);
+	check("aux: there is no reading from GL_FRONT_AND_BACK", C(glGetError) == GL_INVALID_OPERATION && get_int(GL_READ_BUFFER) == GL_AUX2);
+
+	// The picture shown is the drawable's
+	C(glDrawBuffer, GL_AUX3);
+	const int aux3 = colour_made.empty() ? -1 : colour_made[0];
+	forget();
+	std::vector<uint32> shown(64 * 48);
+	check("aux: the picture a swap shows is the drawable's own", gl::ContextRead(ctx, &shown[0]) && finished.size() == 1
+		&& finished[0] == main_id && shown[0] == 0x80102030);
+
+	// A new size: the buffers go with the old drawable; those chosen come back
+	forget();
+	const int new_main = next_id;
+	gl::ContextSetSize(ctx, 32, 24);
+	check("aux: a new size deletes all three made, then the drawable's target", deleted.size() == 4 && deleted[3] == main_id
+		&& deleted[0] != main_id && deleted[1] != main_id && deleted[2] != main_id);
+	check("aux: the draw and read buffers stay chosen and are made again", get_int(GL_DRAW_BUFFER) == GL_AUX3
+		&& get_int(GL_READ_BUFFER) == GL_AUX2 && colour_made.size() == 2);
+	const int new3 = colour_made.size() == 2 ? colour_made[0] : -1, new2 = colour_made.size() == 2 ? colour_made[1] : -1;
+	forget();
+	triangle();
+	C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	check("aux: ...and used", all_drawn_to(new3) && finished.size() == 1 && finished[0] == new2 && new3 != aux3);
+
+	// aglCopyContext brings the buffers' names, and the other context makes its own
+	forget();
+	gl::Context *other = gl::ContextNew(shared, format);
+	const int other_main = next_id;
+	gl::ContextSetSize(other, 16, 16);
+	gl::ContextCopy(other, ctx);
+	gl::Context *mine = ctx;
+	ctx = other;
+	check("aux: a context copied to draws to and reads from the same names", get_int(GL_DRAW_BUFFER) == GL_AUX3
+		&& get_int(GL_READ_BUFFER) == GL_AUX2 && colour_made.size() == 2);
+	const int others3 = colour_made.empty() ? -1 : colour_made[0];
+	forget();
+	triangle();
+	check("aux: ...in buffers of its own", all_drawn_to(others3) && others3 != new3);
+	forget();
+	gl::ContextDelete(other);
+	check("aux: a context deleted frees its buffers before its target", deleted.size() == 3 && deleted[2] == other_main
+		&& (deleted[0] == others3 || deleted[1] == others3));
+	ctx = mine;
+	forget();
+	gl::ContextDelete(ctx);
+	check("aux: ...and so does this one", deleted.size() == 3 && deleted[2] == new_main
+		&& deleted[0] == new2 && deleted[1] == new3);
+	ctx = first;
+	(void)aux3;
+}
+
 int main(int argc, char **argv)
 {
 	dumping = argc > 1 && strcmp(argv[1], "dump") == 0;
@@ -1466,6 +1720,7 @@ int main(int argc, char **argv)
 		environments();
 		hints_and_normals();
 		points_and_lines();
+		auxiliary_buffers(shared);
 	}
 
 	// The extensions named are Apple's 17, in Apple's order and with a space

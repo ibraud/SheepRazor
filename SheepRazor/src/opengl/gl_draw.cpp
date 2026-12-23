@@ -393,10 +393,10 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 		return;
 	if (c->a.polygon_stipple && mode >= GL_TRIANGLES && c->a.polygon_mode[0] == GL_FILL && c->a.polygon_mode[1] == GL_FILL)
 		stipple_polygons(c, s, c->as.out);
-	gpu::Draw(c->target, s, &c->as.out[0], (int)c->as.out.size());
+	gpu::Draw(c->draw, s, &c->as.out[0], (int)c->as.out.size());
 	gpu::State second;
 	if (logic_second_pass(c->a, s, second))
-		gpu::Draw(c->target, second, &c->as.out[0], (int)c->as.out.size());
+		gpu::Draw(c->draw, second, &c->as.out[0], (int)c->as.out.size());
 }
 
 // Clears part of the target, or some of its channels: a rectangle over the
@@ -428,7 +428,7 @@ static void clear_rect(Context *c, gpu::State &s, bool color, bool depth, bool s
 		q[i].kr = q[i].kg = q[i].kb = 1;
 	}
 	const gpu::Vertex tri[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
-	gpu::Draw(c->target, s, tri, 6);
+	gpu::Draw(c->draw, s, tri, 6);
 }
 
 static void clear(Context *c, uint32 mask)
@@ -455,7 +455,7 @@ static void clear(Context *c, uint32 mask)
 	const float argb[4] = {c->format.alpha ? clamp01(a.clear_color[3]) : 1, clamp01(a.clear_color[0]),
 		clamp01(a.clear_color[1]), clamp01(a.clear_color[2])};
 	if (whole && (!color || all_color) && (!depth || a.clear_depth >= 1) && (!stencil || stencil_wmask == 0xff))
-		gpu::Clear(c->target, color, depth, argb, stencil, (uint8)a.clear_stencil);
+		gpu::Clear(c->draw, color, depth, argb, stencil, (uint8)a.clear_stencil);
 	else
 		clear_rect(c, s, color, depth, stencil, argb);
 }

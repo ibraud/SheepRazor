@@ -25,6 +25,7 @@ struct Target {
 	std::vector<uint32> color;		// 0xAARRGGBB, top row first
 	std::vector<float> depth;
 	std::vector<uint8> sten;
+	Target *zs;						// Whose depth and sten are used: this one, or the target it is another colour buffer of
 };
 
 static int units = 2;
@@ -144,19 +145,19 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 		c[i] = clamp01(c[i]);
 
 	const int at = y * t->w + x;
-	const bool zpass = !s.z_func || compare(s.z_func, f.z, t->depth[at]);
+	const bool zpass = !s.z_func || compare(s.z_func, f.z, t->zs->depth[at]);
 	if (s.stencil_test && t->stencil) {
-		const uint8 old = t->sten[at];
+		const uint8 old = t->zs->sten[at];
 		const bool spass = compare(s.stencil_func, s.stencil_ref & s.stencil_mask, old & s.stencil_mask);
 		const uint8 op = !spass ? s.stencil_fail : zpass ? s.stencil_zpass : s.stencil_zfail;
-		t->sten[at] = (old & ~s.stencil_write) | (stencil_result(op, old, s.stencil_ref) & s.stencil_write);
+		t->zs->sten[at] = (old & ~s.stencil_write) | (stencil_result(op, old, s.stencil_ref) & s.stencil_write);
 		if (!spass)
 			return;
 	}
 	if (!zpass)
 		return;
 	if (s.z_write && s.z_func)
-		t->depth[at] = f.z;
+		t->zs->depth[at] = f.z;
 
 	const uint32 old = t->color[at];
 	float dst[4] = {((old >> 16) & 255) / 255.0f, ((old >> 8) & 255) / 255.0f, (old & 255) / 255.0f, (old >> 24) / 255.0f};
@@ -247,8 +248,15 @@ int TextureUnits() { return soft_gpu::units; }
 void *TargetNew(int w, int h, bool stencil)
 {
 	soft_gpu::Target *t = new soft_gpu::Target{w, h, stencil, std::vector<uint32>(w * h), std::vector<float>(w * h, 1.0f),
-		std::vector<uint8>(w * h)};
+		std::vector<uint8>(w * h), NULL};
+	t->zs = t;
 	return t;
+}
+void *TargetNewColor(void *target)
+{
+	soft_gpu::Target *of = (soft_gpu::Target *)target;
+	return new soft_gpu::Target{of->w, of->h, of->stencil, std::vector<uint32>(of->w * of->h), std::vector<float>(),
+		std::vector<uint8>(), of};
 }
 bool TargetHasStencil(void *target) { return ((soft_gpu::Target *)target)->stencil; }
 void TargetDelete(void *target) { delete (soft_gpu::Target *)target; }
@@ -293,11 +301,12 @@ void Clear(void *target, bool color, bool depth, const float *argb, bool stencil
 		t->color.assign(t->color.size(), p);
 	}
 	if (depth)
-		t->depth.assign(t->depth.size(), 1.0f);
+		t->zs->depth.assign(t->zs->depth.size(), 1.0f);
 	if (stencil)
-		t->sten.assign(t->sten.size(), stencil_value);
+		t->zs->sten.assign(t->zs->sten.size(), stencil_value);
 }
 void Discard(void *) {}
+void Flush(void *) {}
 
 bool Finish(void *target, uint32 *pixels)
 {

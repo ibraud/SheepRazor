@@ -1,4 +1,3 @@
-r bits Apple's renderer has four auxiliary buffers (GL_AUX_BUFFERS 4); there are none here
 r unpack.swap.tex Apple's gives GL_OUT_OF_MEMORY for a texture image with GL_UNPACK_SWAP_BYTES and leaves a picture of no pattern; the error is matched, the image is left as it was
 r unpack.swap.tex16 the same
 r map.index.itoi Apple's result for GL_PIXEL_MAP_I_TO_I with an index offset follows no rule found; OpenGL's is used

@@ -39,6 +39,16 @@ void *TargetNew(int w, int h, bool stencil = false);
 bool TargetHasStencil(void *target);
 void TargetDelete(void *target);
 
+// One more colour buffer for 'target', of its size: a target of its own
+// to draw on, clear and read, whose depth and stencil buffers are those of
+// 'target' (a clear of them through either clears them for both). It
+// starts with every channel 0. What is pending for one of the two is not
+// kept in order with the other's: Flush() the one before drawing on the
+// other. It costs what a target does less the depth buffer: the colour
+// texture and the read-back buffer, 4 bytes a pixel each. NULL if it
+// cannot be made. Delete it before 'target'.
+void *TargetNewColor(void *target);
+
 // Pixels are 0xAARRGGBB
 void *TextureNew(int w, int h, const uint32_t *argb);
 void TextureUpdate(void *texture, int w, int h, const uint32_t *argb);
@@ -60,6 +70,9 @@ void Draw(void *target, const State &state, const Vertex *v, int n);
 // 'stencil_value' (only if the target has one)
 void Clear(void *target, bool color, bool depth, const float *argb, bool stencil = false, uint8_t stencil_value = 0);
 void Discard(void *target);			// Forget what was drawn since the last Finish()
+
+// Draw what is pending, the clears too, and read nothing back
+void Flush(void *target);
 
 // Draw what is pending and read the picture back as 0xAARRGGBB
 bool Finish(void *target, uint32_t *pixels);
