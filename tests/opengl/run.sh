@@ -6,6 +6,8 @@
 # (gl_light.h, test_light.cpp), the matrices (gl_math.h,
 # test_math.cpp), primitive assembly (gl_primitive.cpp, test_primitive.cpp)
 # and the whole state machine with a pretend GPU (gl_*.cpp, test_state.cpp).
+# Then the state machine against the OpenGL 1.2.1 specification where Apple's
+# did less (test_spec_core.cpp, with the software GPU of soft_gpu.h).
 # Then the state machine's answers to the calls of tools/gl/oracle_cases.py
 # against those of Apple's OpenGL 1.2.4 (test_oracle.cpp, oracle_apple.txt,
 # oracle_exceptions.txt; needs Python 3).
@@ -38,6 +40,9 @@ c++ -std=c++11 -O2 -Wall -I. -o "$out" test_primitive.cpp ../../SheepRazor/src/o
 "$out"
 out="${TMPDIR:-/tmp}/opengl_test_state"
 c++ -std=c++11 -O2 -Wall -I. -I../../tools/gl/gltest -o "$out" test_state.cpp ../../SheepRazor/src/opengl/gl_*.cpp
+"$out"
+out="${TMPDIR:-/tmp}/opengl_test_spec_core"
+c++ -std=c++11 -O2 -Wall -Wno-unused-function -I. -I../../tools/gl/gltest -o "$out" test_spec_core.cpp ../../SheepRazor/src/opengl/gl_*.cpp
 "$out"
 out="${TMPDIR:-/tmp}/opengl_test_oracle"
 mkdir -p "$out.d"

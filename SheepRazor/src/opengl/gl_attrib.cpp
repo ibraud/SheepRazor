@@ -393,9 +393,6 @@ const CallEntry attrib_calls[] = {
 	{F_glEdgeFlagPointer, on_ArrayPointerKept},
 	{F_glPrioritizeTextures, on_PrioritizeTextures},
 
-	// OpenGL 1.2's names of the blend calls: Apple's do nothing, only the EXT names work
-	{F_glBlendColor, on_AppleStub},
-	{F_glBlendEquation, on_AppleStub},
 	// 3D and compressed textures
 	{F_glTexImage3D, on_AppleStub},
 	{F_glTexSubImage3D, on_AppleStub},

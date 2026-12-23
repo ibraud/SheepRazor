@@ -23,3 +23,17 @@ glGetPixelMap*v(GL_PIXEL_MAP_R_TO_R, *	A map of 3 values: Apple's writes the fir
 glGet*v(GL_AUX_BUFFERS, *	Apple's software renderer has 4 auxiliary buffers; there are none here (AUX_BUFFERS in gl_context.h), and the answer says so
 glDrawBuffer(GL_AUX0)*	With no auxiliary buffers, choosing one is GL_INVALID_OPERATION; Apple's has four and takes it
 glReadBuffer(GL_AUX0)*	The same
+# From here: where the specification is followed and Apple's software renderer did less (the owner's decision of 2026-12-23)
+glGet*v(GL_MAX_ELEMENTS_*	OpenGL 1.2's advice for glDrawRangeElements; Apple's, as version 1.1, does not answer it
+glBlendFunc(GL_SRC_COLOR, GL_ZERO) -> err=0	Every factor is taken on both sides, as OpenGL 1.4 has it; Apple's keeps to 1.1's two sets
+glBlendFunc(GL_ONE, GL_DST_COLOR) -> err=0	The same
+glBlendFunc(GL_ONE, GL_SRC_ALPHA_SATURATE) -> err=0	The same
+glBlendFunc(GL_CONSTANT_COLOR_EXT, GL_ZERO) -> err=0	The constant factors of GL_EXT_blend_color, which Apple's names and refuses
+glBlendFunc(GL_ONE, GL_ONE_MINUS_CONSTANT_ALPHA_EXT) -> err=0	The same
+12892 glFeedbackBuffer(*	glDrawRangeElements draws; Apple's does nothing in it
+12913 glRenderMode(GL_RENDER) -> ret=78*	The same
+glDrawRangeElements(*-> err=INVALID_*	glDrawRangeElements has glDrawElements' errors, and GL_INVALID_VALUE for an end below the start; Apple's does nothing in it
+13084 glGetFloatv(GL_BLEND_COLOR_EXT, *	glBlendColor is glBlendColorEXT; Apple's does nothing under the 1.2 name
+1309* glGetIntegerv(GL_BLEND_EQUATION_EXT, *	glBlendEquation is glBlendEquationEXT; Apple's does nothing under the 1.2 name
+13088 glGetIntegerv(GL_BLEND_EQUATION_EXT, *	The same
+glBlendEquation(*) -> err=INVALID_ENUM	The same: a mode that is none is an error

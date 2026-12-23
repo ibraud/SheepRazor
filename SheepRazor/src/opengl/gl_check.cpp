@@ -63,16 +63,21 @@ uint32 check_ClientState(Context *, int, const Arg *a)
 	return client_array(a[0].u) ? 0 : E;
 }
 
-// The source factors and the destination factors of OpenGL 1.1. Apple's
-// software renderer names GL_EXT_blend_color and still refuses the
-// constant factors.
+// Every factor is taken as the source's and as the destination's: those of
+// table 4.1 and table 4.2, the four constant ones of EXT_blend_color, and
+// each side's in the other's place, as OpenGL 1.4 and later have it (1.2.1
+// keeps GL_SRC_COLOR from the source and GL_DST_COLOR and
+// GL_SRC_ALPHA_SATURATE from the destination; the GPU draws them all).
+// Apple's software renderer refused the constant ones.
+inline bool blend_factor(uint32 f)
+{
+	return f == GL_ZERO || f == GL_ONE || (f >= GL_SRC_COLOR && f <= GL_SRC_ALPHA_SATURATE)
+		|| (f >= GL_CONSTANT_COLOR_EXT && f <= GL_ONE_MINUS_CONSTANT_ALPHA_EXT);
+}
+
 uint32 check_BlendFunc(Context *, int, const Arg *a)
 {
-	const uint32 s = a[0].u, d = a[1].u;
-	const bool src_ok = s == GL_ZERO || s == GL_ONE || s == GL_DST_COLOR || s == GL_ONE_MINUS_DST_COLOR
-		|| (s >= GL_SRC_ALPHA && s <= GL_ONE_MINUS_DST_ALPHA) || s == GL_SRC_ALPHA_SATURATE;
-	const bool dst_ok = d == GL_ZERO || d == GL_ONE || (d >= GL_SRC_COLOR && d <= GL_ONE_MINUS_DST_ALPHA);
-	return src_ok && dst_ok ? 0 : E;
+	return blend_factor(a[0].u) && blend_factor(a[1].u) ? 0 : E;
 }
 
 uint32 check_CompareFunc(Context *, int, const Arg *a)
@@ -447,13 +452,16 @@ uint32 check_DrawArrays(Context *, int, const Arg *a)
 	return (int32)a[2].u < 0 ? V : 0;
 }
 
+// glDrawRangeElements has the range before the count, and its end is not
+// below its start (2.8)
 uint32 check_DrawElements(Context *, int f, const Arg *a)
 {
+	const int at = f == F_glDrawRangeElements ? 2 : 0;
 	if (a[0].u > GL_POLYGON)
 		return E;
-	if ((int32)a[1].u < 0)
+	if ((int32)a[1 + at].u < 0 || (at && a[2].u < a[1].u))
 		return V;
-	return index_size(a[2].u) ? 0 : E;
+	return index_size(a[2 + at].u) ? 0 : E;
 }
 
 uint32 check_Begin(Context *, int, const Arg *a)
@@ -517,6 +525,7 @@ const struct { int f; Check check; } checks[] = {
 	{F_glPixelMapfv, check_PixelMap}, {F_glPixelMapuiv, check_PixelMap}, {F_glPixelMapusv, check_PixelMap},
 	{F_glGetPixelMapfv, check_GetPixelMap}, {F_glGetPixelMapuiv, check_GetPixelMap},
 	{F_glGetPixelMapusv, check_GetPixelMap}, {F_glBlendEquationEXT, check_BlendEquationEXT},
+	{F_glBlendEquation, check_BlendEquationEXT}, {F_glDrawRangeElements, check_DrawElements},
 	{F_glLightModelf, check_LightModel}, {F_glLightModeli, check_LightModel}, {F_glLightModelfv, check_LightModel},
 	{F_glLightModeliv, check_LightModel}, {F_glColorMaterial, check_ColorMaterial}, {F_glLightf, check_Light},
 	{F_glLighti, check_Light}, {F_glLightfv, check_Light}, {F_glLightiv, check_Light},

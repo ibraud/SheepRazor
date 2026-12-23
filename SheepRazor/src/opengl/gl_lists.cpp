@@ -205,6 +205,13 @@ static void record_image(Context *c, DisplayList &L, Command &cmd, int f, const 
 // get copies of what they read.
 void record(Context *c, int f, const Arg *a)
 {
+	// glDrawRangeElements is kept as the glDrawElements it draws as, unless
+	// it is the error it will be when the list runs
+	if (f == F_glDrawRangeElements && a[2].u >= a[1].u) {
+		const Arg b[4] = {a[0], a[3], a[4], a[5]};
+		record(c, F_glDrawElements, b);
+		return;
+	}
 	DisplayList &L = *c->compiling;
 	Command cmd;
 	cmd.f = f;

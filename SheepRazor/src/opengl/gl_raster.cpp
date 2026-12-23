@@ -202,7 +202,7 @@ void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, floa
 		q[i].kr = kd[0]; q[i].kg = kd[1]; q[i].kb = kd[2];
 	}
 	const gpu::Vertex tri[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
-	gpu::Draw(c->target, s, tri, 6);
+	draw_triangles(c, s, tri, 6);
 }
 
 // Where a picture starts along one axis from the raster position 'pos'

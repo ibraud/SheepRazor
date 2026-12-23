@@ -1063,16 +1063,10 @@ static void blending_and_logic_ops()
 	C(glBlendColorEXT, 0.125f, 2.0f, -1.0f, 0.5f);
 	check("glBlendColorEXT: kept, clamped", get_f(GL_BLEND_COLOR_EXT, 0) == 0.125f && get_f(GL_BLEND_COLOR_EXT, 1) == 1
 		&& get_f(GL_BLEND_COLOR_EXT, 2) == 0 && get_f(GL_BLEND_COLOR_EXT, 3) == 0.5f);
-	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	C(glBlendFunc, GL_CONSTANT_COLOR_EXT, GL_ZERO);
-	check("glBlendFunc(GL_CONSTANT_COLOR_EXT): GL_INVALID_ENUM, as Apple's", C(glGetError) == GL_INVALID_ENUM
-		&& get_int(GL_BLEND_SRC) == GL_SRC_ALPHA);
-	C(glBlendFunc, GL_SRC_COLOR, GL_ZERO);
-	check("the source colour is no source factor in OpenGL 1.1", C(glGetError) == GL_INVALID_ENUM);
-	C(glBlendFunc, GL_ONE, GL_DST_COLOR);
-	check("nor the destination colour a destination factor", C(glGetError) == GL_INVALID_ENUM);
+	// The constant factors and each side's factors on the other side are
+	// taken now (test_spec_core.cpp has them)
 	C(glBlendFunc, GL_DST_COLOR, GL_SRC_COLOR);
-	check("the other way round they are", C(glGetError) == 0 && get_int(GL_BLEND_DST) == GL_SRC_COLOR);
+	check("glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR)", C(glGetError) == 0 && get_int(GL_BLEND_DST) == GL_SRC_COLOR);
 
 	// Logic ops: one blend each, but two that take a second pass
 	check("the logic op starts as GL_COPY", get_int(GL_LOGIC_OP_MODE) == GL_COPY && get_int(GL_COLOR_LOGIC_OP) == 0);

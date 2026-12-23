@@ -38,8 +38,36 @@ static uint32 blend_factor(uint32 f)
 	case GL_DST_COLOR: return gpu::BF_DST_COLOR;
 	case GL_ONE_MINUS_DST_COLOR: return gpu::BF_ONE_MINUS_DST_COLOR;
 	case GL_SRC_ALPHA_SATURATE: return gpu::BF_SRC_ALPHA_SATURATE;
+	case GL_CONSTANT_COLOR_EXT: case GL_CONSTANT_ALPHA_EXT: return gpu::BF_CONSTANT;
+	case GL_ONE_MINUS_CONSTANT_COLOR_EXT: case GL_ONE_MINUS_CONSTANT_ALPHA_EXT: return gpu::BF_ONE_MINUS_CONSTANT;
 	}
 	return gpu::BF_ONE;
+}
+
+// The constant blend factors (EXT_blend_color, and 4.1.6 with the imaging
+// subset). The GPU has one constant: its colour scales the colour channels
+// and its alpha the alpha channel. So GL_CONSTANT_COLOR is the blend colour
+// as the constant, and GL_CONSTANT_ALPHA its alpha in all four places.
+inline bool constant_color(uint32 f) { return f == GL_CONSTANT_COLOR_EXT || f == GL_ONE_MINUS_CONSTANT_COLOR_EXT; }
+inline bool constant_alpha(uint32 f) { return f == GL_CONSTANT_ALPHA_EXT || f == GL_ONE_MINUS_CONSTANT_ALPHA_EXT; }
+
+static void blend_constant(const Attribs &a, bool alpha, gpu::State &s)
+{
+	for (int i = 0; i < 4; i++)
+		s.blend_constant[i] = a.blend_color[alpha ? 3 : i];
+}
+
+// Whether the two factors need two different constants: one the colour,
+// the other the alpha, and the colour not a grey of the alpha's value
+static bool two_constants(const Attribs &a)
+{
+	if (!a.blend || a.logic_op_on || a.blend_equation == GL_MIN_EXT || a.blend_equation == GL_MAX_EXT)
+		return false;
+	if (!((constant_color(a.blend_src) && constant_alpha(a.blend_dst))
+			|| (constant_alpha(a.blend_src) && constant_color(a.blend_dst))))
+		return false;
+	const float *k = a.blend_color;
+	return k[0] != k[3] || k[1] != k[3] || k[2] != k[3];
 }
 
 // OpenGL's comparison functions in the engine's numbering
@@ -322,6 +350,9 @@ static bool logic_second_pass(const Attribs &a, const gpu::State &first, gpu::St
 {
 	if (!a.logic_op_on || !logic_op(a.logic_op).then)
 		return false;
+	const LogicOp &l = logic_op(a.logic_op);
+	if (first.src_mode != l.src_mode || first.src_factor != l.src || first.dst_factor != l.dst)
+		return false;				// Not the state make_state() gave: a clear, or a copy
 	second = first;
 	logic_state(logic_op(a.logic_op).then, second);
 	// The first pass has written the depths this one is tested against, and done the stencil's work
@@ -344,8 +375,11 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 		stencil_state(a, s);
 	s.src_factor = a.blend ? blend_factor(a.blend_src) : gpu::BF_ONE;
 	s.dst_factor = a.blend ? blend_factor(a.blend_dst) : gpu::BF_ZERO;
-	if (a.blend)
+	if (a.blend) {
 		s.blend_op = blend_op(a.blend_equation);
+		if ((a.blend_src | a.blend_dst) & 0x8000)		// A constant factor (see draw_triangles for two)
+			blend_constant(a, !constant_color(a.blend_src) && !constant_color(a.blend_dst), s);
+	}
 	// A logic op takes the place of blending
 	if (a.logic_op_on)
 		logic_state(a.logic_op, s);
@@ -370,6 +404,38 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 
 // --- Primitives ---
 
+// Triangles drawn in the state make_state() gave. Two cases take two
+// passes: the two logic ops above, and blend factors that need the blend
+// colour as one's constant and its alpha as the other's. There the frame
+// is first scaled by the destination factor, and the source, scaled by
+// its factor, is then added to it (or taken from it, as the equation
+// says): each triangle by itself, so that where two of one draw lie over
+// each other the second blends with the first's result.
+void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n)
+{
+	const Attribs &a = c->a;
+	if (two_constants(a) && s.src_factor >= gpu::BF_CONSTANT && s.src_factor <= gpu::BF_ONE_MINUS_CONSTANT
+			&& s.dst_factor >= gpu::BF_CONSTANT && s.dst_factor <= gpu::BF_ONE_MINUS_CONSTANT) {
+		gpu::State first = s, second = s;
+		first.src_factor = gpu::BF_ZERO;
+		blend_constant(a, constant_alpha(a.blend_dst), first);
+		first.blend_op = gpu::BO_ADD;
+		first.z_write = false;
+		first.stencil_fail = first.stencil_zfail = first.stencil_zpass = gpu::SO_KEEP;
+		second.dst_factor = gpu::BF_ONE;
+		blend_constant(a, constant_alpha(a.blend_src), second);
+		for (int i = 0; i + 2 < n; i += 3) {
+			gpu::Draw(c->target, first, v + i, 3);
+			gpu::Draw(c->target, second, v + i, 3);
+		}
+		return;
+	}
+	gpu::Draw(c->target, s, v, n);
+	gpu::State second;
+	if (logic_second_pass(a, s, second))
+		gpu::Draw(c->target, second, v, n);
+}
+
 // Vertices as glBegin's mode puts them together
 void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 {
@@ -393,10 +459,7 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 		return;
 	if (c->a.polygon_stipple && mode >= GL_TRIANGLES && c->a.polygon_mode[0] == GL_FILL && c->a.polygon_mode[1] == GL_FILL)
 		stipple_polygons(c, s, c->as.out);
-	gpu::Draw(c->target, s, &c->as.out[0], (int)c->as.out.size());
-	gpu::State second;
-	if (logic_second_pass(c->a, s, second))
-		gpu::Draw(c->target, second, &c->as.out[0], (int)c->as.out.size());
+	draw_triangles(c, s, &c->as.out[0], (int)c->as.out.size());
 }
 
 // Clears part of the target, or some of its channels: a rectangle over the

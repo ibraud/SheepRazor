@@ -205,7 +205,7 @@ struct Attribs {
 	float clip_plane[6][4] = {};	// User clip planes in eye coordinates, as glClipPlane left them
 	bool clip_on[6] = {};
 	uint32 blend_equation = GL_FUNC_ADD_EXT;	// glBlendEquationEXT
-	float blend_color[4] = {0, 0, 0, 0};		// glBlendColorEXT: kept; no blend factor reads it (see on_BlendFunc)
+	float blend_color[4] = {0, 0, 0, 0};		// glBlendColor: what the constant blend factors stand for
 	bool logic_op_on = false;			// GL_COLOR_LOGIC_OP
 	uint32 logic_op = GL_COPY;
 	bool rescale_normal = false;		// GL_RESCALE_NORMAL_EXT

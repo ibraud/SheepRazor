@@ -114,6 +114,9 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	case GL_MAX_TEXTURE_UNITS_ARB: ONE(units_available());
 	case GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT: kind = Q_FLOAT; ONE(16);
 	case GL_SUBPIXEL_BITS: ONE(3);
+	// How many vertices and indices glDrawRangeElements is best given at
+	// most (2.8): advice, and any number is drawn. OpenGL 1.2's, and ours.
+	case GL_MAX_ELEMENTS_VERTICES: case GL_MAX_ELEMENTS_INDICES: ONE(65536);
 	case GL_POINT_SIZE_RANGE: kind = Q_FLOAT; v[0] = 0; v[1] = MAX_POINT_SIZE; return 2;
 	case GL_LINE_WIDTH_RANGE: kind = Q_FLOAT; v[0] = 0; v[1] = MAX_LINE_WIDTH; return 2;
 	case GL_POINT_SIZE_GRANULARITY: case GL_LINE_WIDTH_GRANULARITY: kind = Q_FLOAT; ONE(0);
@@ -364,9 +367,8 @@ static const struct { const char *name; bool works; } extensions[] = {
 	{"GL_EXT_rescale_normal", true},
 	{"GL_NV_texgen_reflection", true},
 	{"GL_ARB_texture_env_add", true},
-	// The colour is kept and given back, and glBlendFunc refuses the
-	// constant factors with GL_INVALID_ENUM: all as Apple's, which names
-	// the extension all the same
+	// Differs: Apple's keeps the colour and refuses the constant factors
+	// with GL_INVALID_ENUM; here they blend, as the extension says
 	{"GL_EXT_blend_color", true},
 	// Differs: Apple's applies the blend factors to GL_MIN_EXT and
 	// GL_MAX_EXT; the GPU, as the extension says, does not

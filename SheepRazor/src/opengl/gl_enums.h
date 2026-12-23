@@ -278,14 +278,15 @@ enum {
 };
 
 // What the GPU side of the state takes beyond the names above: the constant
-// blend factors of EXT_blend_color (refused, as Apple's refuses them), and
-// the logic ops between GL_CLEAR, GL_COPY and GL_SET
+// blend factors of EXT_blend_color, the logic ops between GL_CLEAR, GL_COPY
+// and GL_SET, and OpenGL 1.2's advice on glDrawRangeElements
 enum {
 	GL_AND = 0x1501, GL_AND_REVERSE = 0x1502, GL_AND_INVERTED = 0x1504, GL_NOOP = 0x1505, GL_XOR = 0x1506,
 	GL_OR = 0x1507, GL_NOR = 0x1508, GL_EQUIV = 0x1509, GL_OR_REVERSE = 0x150B, GL_COPY_INVERTED = 0x150C,
 	GL_OR_INVERTED = 0x150D, GL_NAND = 0x150E, GL_CONSTANT_COLOR_EXT = 0x8001,
 	GL_ONE_MINUS_CONSTANT_COLOR_EXT = 0x8002, GL_CONSTANT_ALPHA_EXT = 0x8003,
-	GL_ONE_MINUS_CONSTANT_ALPHA_EXT = 0x8004
+	GL_ONE_MINUS_CONSTANT_ALPHA_EXT = 0x8004,
+	GL_MAX_ELEMENTS_VERTICES = 0x80E8, GL_MAX_ELEMENTS_INDICES = 0x80E9
 };
 
 // The bytes one value of a type takes, 0 for a name that is not a type

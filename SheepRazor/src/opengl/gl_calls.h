@@ -78,6 +78,7 @@ int stencil_op(uint32 o);					// In the engine's numbering, or -1
 void set_scissor(Context *c, gpu::State &s, bool viewport);
 bool make_state(Context *c, gpu::State &s, Env &env);
 void draw_prims(Context *c, uint32 mode, const Vtx *v, int n);
+void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n);	// In make_state()'s state
 
 // gl_vertex.cpp: a vertex from a position in object coordinates
 void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v);

@@ -1331,6 +1331,21 @@ static void gpu_state_tests(uint32 ctx, const Port &win)
 	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	over_check(ctx, win, "blend add again, by alpha", GL_BLEND, dst, src, 0xb3735a);
 
+	// The constant factors (EXT_blend_color) through the GPU's blend
+	// constant, and a pair that needs its colour and its alpha both
+	C(glBlendColor, 0.5, 0.25, 1.0, 0.75);
+	C(glBlendFunc, 0x8001, 0);			// GL_CONSTANT_COLOR, GL_ZERO
+	over_check(ctx, win, "blend: source times the constant colour", GL_BLEND, dst, src, 0x661a1a);
+	C(glBlendFunc, 0x8003, 0x8004);		// GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA
+	over_check(ctx, win, "blend: a fade by the constant alpha", GL_BLEND, dst, src, 0xbf6c39);
+	C(glBlendFunc, 0x8001, 0x8004);		// GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_ALPHA
+	over_check(ctx, win, "blend: constant colour and one minus constant alpha", GL_BLEND, dst, src, 0x8c3940);
+	C(glBlendFunc, 0x8002, 0x8003);		// GL_ONE_MINUS_CONSTANT_COLOR, GL_CONSTANT_ALPHA
+	over_check(ctx, win, "blend: one minus constant colour and constant alpha", GL_BLEND, dst, src, 0xd9ac73);
+	C(glBlendFunc, 0x300, 0x306);		// GL_SRC_COLOR, GL_DST_COLOR: each on the side OpenGL 1.1 kept it from
+	over_check(ctx, win, "blend: source squared plus destination squared", GL_BLEND, dst, src, 0xff695e);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
 	// The 16 logic ops, on colours whose three channels and a second pair's
 	// make every combination of source and destination bit. Blending is on
 	// too: the logic op wins.
