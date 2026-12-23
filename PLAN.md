@@ -5560,8 +5560,25 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   before when no extensions are named (`GL_EXTENSIONS=" "`), and 4%
   faster with them (two texture units); on macOS -0.5% and +5%. The
   cause of the 2% is not looked into.
+- *The specification, state and errors* (2026-12-23, `test_spec_core`,
+  338 checks): glDrawRangeElements draws; the constant blend factors
+  blend (through the GPU's blend constant; a colour and an alpha
+  constant together in two passes) and every factor is taken on both
+  sides; aglUseFont makes lists of the font's bitmaps and aglSetOffScreen
+  draws into memory; images are kept in display lists. To the 1.2.1
+  text: glAccum's errors, signs and clamp; glGet's integers (6.1.2) and
+  values as set; signed colours and normals (table 2.6); the raster
+  position; texture formats, errors, completeness and residence; swapped
+  and packed pixels; stencil bitmaps and masks; feedback's colours; and
+  the error the text names for each call of 1.1. Apple's limits stay
+  (a modelview stack of 25, where the text asks 32). The oracle now
+  answers 13,048 as Apple's and 198 otherwise, the scripts 329, each
+  with its section. The measured script results left the tree
+  (`GL_APPLE_DIR`). Left: AGL_SWAP_RECT and AGL_BUFFER_RECT; the imaging
+  subset's calls still do nothing (the text asks GL_INVALID_OPERATION
+  until they are done); aglUseFont is not yet run in a guest.
 - *Not done*: 3D textures and the imaging subset (Apple's has neither);
-  aglUseFont's glyphs; drawables in memory (aglSetOffScreen); texture
+  texture
   borders are kept but not sampled; bitmaps and pictures are never
   textured; polygon stipple takes the second texture unit, so it is
   skipped when a program uses both.
