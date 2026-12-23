@@ -10,7 +10,7 @@
  *  (at your option) any later version.
  */
 
-#include "gl_calls.h"
+#include "gl_tex12.h"
 #include "gl_guest.h"
 #include "gl_log.h"
 
@@ -28,6 +28,8 @@ bool capability(const Context *c, uint32 cap)
 		return c->a.tu[c->active_unit].texture_2d;
 	if (cap == GL_TEXTURE_1D)
 		return c->a.tu[c->active_unit].texture_1d;
+	if (cap == GL_TEXTURE_3D)
+		return c->a.tu[c->active_unit].texture_3d;
 	if (cap >= GL_TEXTURE_GEN_S && cap <= GL_TEXTURE_GEN_Q)
 		return c->a.tu[c->active_unit].texgen[cap - GL_TEXTURE_GEN_S].on;
 	switch (cap) {
@@ -74,6 +76,7 @@ static bool get_capability(uint32 pname)
 	case GL_NORMALIZE: case GL_ALPHA_TEST: case GL_DITHER: case GL_BLEND: case GL_INDEX_LOGIC_OP: case GL_COLOR_LOGIC_OP:
 	case GL_SCISSOR_TEST: case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T: case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q:
 	case GL_TEXTURE_1D: case GL_TEXTURE_2D: case GL_AUTO_NORMAL: case GL_RESCALE_NORMAL_EXT:
+	case GL_TEXTURE_3D:
 		return true;
 	}
 	return (pname >= GL_MAP1_COLOR_4 && pname <= GL_MAP1_VERTEX_4) || (pname >= GL_MAP2_COLOR_4 && pname <= GL_MAP2_VERTEX_4);
@@ -295,7 +298,12 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	}
 #undef ONE
 #undef FOUR
-	return 0;
+	// The names of the 1.2-era features (gl_texture3d.cpp)
+	bool unit = false;
+	const int n = get_tex12_state(c, pname, v, unit);
+	if (unit)
+		kind = Q_UNIT;
+	return n;
 }
 
 static void get(Context *c, int f, uint32 pname, uint32 dst)
@@ -512,6 +520,11 @@ static uint32 on_GetTexParameter(Context *c, int f, const Arg *a)
 	case GL_TEXTURE_MAG_FILTER: v = (float)t.mag_filter; break;
 	case GL_TEXTURE_WRAP_S: v = (float)t.wrap_s; break;
 	case GL_TEXTURE_WRAP_T: v = (float)t.wrap_t; break;
+	case GL_TEXTURE_WRAP_R: v = (float)t.wrap_r; break;
+	case GL_TEXTURE_BASE_LEVEL: v = (float)t.base_level; break;
+	case GL_TEXTURE_MAX_LEVEL: v = (float)t.max_level; break;
+	case GL_TEXTURE_MIN_LOD: put_values(a[2].u, &t.min_lod, 1, type, Q_ROUND); return 0;
+	case GL_TEXTURE_MAX_LOD: put_values(a[2].u, &t.max_lod, 1, type, Q_ROUND); return 0;
 	case GL_TEXTURE_PRIORITY: v = t.priority; break;		// 0.5 is 0 as an integer
 	case GL_TEXTURE_RESIDENT: v = 0; break;		// As Apple's software renderer has it
 	case GL_TEXTURE_MAX_ANISOTROPY_EXT: v = t.max_anisotropy; break;
@@ -528,7 +541,8 @@ static uint32 on_GetTexLevelParameter(Context *c, int f, const Arg *a)
 	const uint32 target = a[0].u, pname = a[2].u;
 	const int32 level = (int32)a[1].u;
 	const char type = f == F_glGetTexLevelParameterfv ? 'f' : 'i';
-	if (target != GL_TEXTURE_1D && target != GL_TEXTURE_2D && target != GL_PROXY_TEXTURE_1D && target != GL_PROXY_TEXTURE_2D) {
+	if (target != GL_TEXTURE_1D && target != GL_TEXTURE_2D && target != GL_PROXY_TEXTURE_1D && target != GL_PROXY_TEXTURE_2D
+			&& target != GL_TEXTURE_3D && target != GL_PROXY_TEXTURE_3D) {
 		set_error(c, GL_INVALID_ENUM);
 		return 0;
 	}
@@ -539,12 +553,15 @@ static uint32 on_GetTexLevelParameter(Context *c, int f, const Arg *a)
 	// A level never given has no size and the internal format 1; a proxy
 	// never given, or one that could not be, has all zeros
 	ProxyLevel l;
-	if (target == GL_PROXY_TEXTURE_1D || target == GL_PROXY_TEXTURE_2D)
-		l = c->proxy[target == GL_PROXY_TEXTURE_2D][level];
+	if (target == GL_PROXY_TEXTURE_1D || target == GL_PROXY_TEXTURE_2D || target == GL_PROXY_TEXTURE_3D)
+		l = c->proxy[target == GL_PROXY_TEXTURE_3D ? 2 : target == GL_PROXY_TEXTURE_2D][level];
 	else {
 		const Texture &t = target_texture(c, target);
 		l.w = t.level_w[level];
 		l.h = t.level_h[level];
+		l.d = t.level_d[level];
+		l.compressed = t.level_compressed[level];
+		l.csize = t.level_csize[level];
 		l.border = t.level_border[level];
 		l.internal = l.w ? t.level_internal[level] : 1;
 	}
@@ -553,6 +570,19 @@ static uint32 on_GetTexLevelParameter(Context *c, int f, const Arg *a)
 	switch (pname) {
 	case GL_TEXTURE_WIDTH: v = (float)l.w; break;
 	case GL_TEXTURE_HEIGHT: v = (float)l.h; break;
+	// OpenGL 1.2 (6.1.3): 1D and 2D images are one texel deep
+	case GL_TEXTURE_DEPTH:
+		v = (float)(target == GL_TEXTURE_3D || target == GL_PROXY_TEXTURE_3D ? l.d : l.w ? 1 : 0);
+		break;
+	// ARB_texture_compression: whether the level is kept compressed, and its size then
+	case GL_TEXTURE_COMPRESSED_ARB: v = l.compressed ? 1.0f : 0.0f; break;
+	case GL_TEXTURE_COMPRESSED_IMAGE_SIZE_ARB:
+		if (!l.compressed) {
+			set_error(c, GL_INVALID_OPERATION);
+			return 0;
+		}
+		v = (float)l.csize;
+		break;
 	case GL_TEXTURE_INTERNAL_FORMAT: v = (float)l.internal; break;
 	case GL_TEXTURE_BORDER: v = (float)l.border; break;
 	case GL_TEXTURE_RED_SIZE: case GL_TEXTURE_GREEN_SIZE: case GL_TEXTURE_BLUE_SIZE:

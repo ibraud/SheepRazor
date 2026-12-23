@@ -288,6 +288,12 @@ enum {
 	GL_ONE_MINUS_CONSTANT_ALPHA_EXT = 0x8004
 };
 
+}
+
+#include "gl_enums12.h"
+
+namespace gl {
+
 // The bytes one value of a type takes, 0 for a name that is not a type
 inline int type_size(unsigned type)
 {

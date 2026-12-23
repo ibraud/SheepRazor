@@ -1,0 +1,50 @@
+/*
+ *  gl_enums12.h - The OpenGL names of the 1.2-era features
+ *
+ *  Copyright (C) 2026 Isaac Braud. Part of SheepRazor, a fork of
+ *  SheepShaver. GNU General Public License, version 2 or later.
+ *
+ *  3D textures (OpenGL 1.2, EXT_texture3D), the texture level and level of
+ *  detail parameters (OpenGL 1.2, SGIS_texture_lod), compressed textures
+ *  (ARB_texture_compression, EXT_texture_compression_s3tc), the secondary
+ *  colour (EXT_secondary_color) and separate specular colour (OpenGL 1.2,
+ *  EXT_separate_specular_color). Included by gl_enums.h.
+ */
+
+#ifndef GL_ENUMS12_H
+#define GL_ENUMS12_H
+
+namespace gl {
+
+enum {
+	// 3D textures
+	GL_TEXTURE_BINDING_3D = 0x806A, GL_PACK_SKIP_IMAGES = 0x806B, GL_PACK_IMAGE_HEIGHT = 0x806C,
+	GL_UNPACK_SKIP_IMAGES = 0x806D, GL_UNPACK_IMAGE_HEIGHT = 0x806E, GL_TEXTURE_3D = 0x806F,
+	GL_PROXY_TEXTURE_3D = 0x8070, GL_TEXTURE_DEPTH = 0x8071, GL_TEXTURE_WRAP_R = 0x8072,
+	GL_MAX_3D_TEXTURE_SIZE = 0x8073,
+
+	// Texture levels and the level of detail
+	GL_TEXTURE_MIN_LOD = 0x813A, GL_TEXTURE_MAX_LOD = 0x813B, GL_TEXTURE_BASE_LEVEL = 0x813C,
+	GL_TEXTURE_MAX_LEVEL = 0x813D,
+
+	// Separate specular colour
+	GL_LIGHT_MODEL_COLOR_CONTROL = 0x81F8, GL_SINGLE_COLOR = 0x81F9, GL_SEPARATE_SPECULAR_COLOR = 0x81FA,
+
+	// The secondary colour
+	GL_COLOR_SUM_EXT = 0x8458, GL_CURRENT_SECONDARY_COLOR_EXT = 0x8459, GL_SECONDARY_COLOR_ARRAY_SIZE_EXT = 0x845A,
+	GL_SECONDARY_COLOR_ARRAY_TYPE_EXT = 0x845B, GL_SECONDARY_COLOR_ARRAY_STRIDE_EXT = 0x845C,
+	GL_SECONDARY_COLOR_ARRAY_POINTER_EXT = 0x845D, GL_SECONDARY_COLOR_ARRAY_EXT = 0x845E,
+
+	// Compressed textures
+	GL_COMPRESSED_ALPHA_ARB = 0x84E9, GL_COMPRESSED_LUMINANCE_ARB = 0x84EA, GL_COMPRESSED_LUMINANCE_ALPHA_ARB = 0x84EB,
+	GL_COMPRESSED_INTENSITY_ARB = 0x84EC, GL_COMPRESSED_RGB_ARB = 0x84ED, GL_COMPRESSED_RGBA_ARB = 0x84EE,
+	GL_TEXTURE_COMPRESSION_HINT_ARB = 0x84EF, GL_TEXTURE_COMPRESSED_IMAGE_SIZE_ARB = 0x86A0,
+	GL_TEXTURE_COMPRESSED_ARB = 0x86A1, GL_NUM_COMPRESSED_TEXTURE_FORMATS_ARB = 0x86A2,
+	GL_COMPRESSED_TEXTURE_FORMATS_ARB = 0x86A3,
+	GL_COMPRESSED_RGB_S3TC_DXT1_EXT = 0x83F0, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT = 0x83F1,
+	GL_COMPRESSED_RGBA_S3TC_DXT3_EXT = 0x83F2, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT = 0x83F3
+};
+
+}
+
+#endif

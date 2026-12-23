@@ -6,3 +6,9 @@ r zoom.25 a zoom of 0.75 down: Apple's takes source rows 0, 1 and 3; here each p
 r bitmap.scissor Of a bitmap that crosses the scissor box Apple's draws three pixels of one row, in no pattern found; here the part inside is drawn, as OpenGL says (kept on purpose: the owner's decision of 2026-12-23)
 r bitmap.textured Apple's textures a bitmap's fragments with the raster position's texture coordinates, as OpenGL says; here they are never textured
 r draw.textured the same, for glDrawPixels
+c 105-132 GL_PACK_SKIP_IMAGES and GL_PACK_IMAGE_HEIGHT are OpenGL 1.2's (3.6.1), kept and answered here; Apple's 1.2.4 says GL_INVALID_ENUM
+c 231-258 the same, for GL_UNPACK_SKIP_IMAGES and GL_UNPACK_IMAGE_HEIGHT
+r store.pack.SKIP_IMAGES.* the same: the value glGetIntegerv gives
+r store.pack.IMAGE_HEIGHT.* the same
+r store.unpack.SKIP_IMAGES.* the same
+r store.unpack.IMAGE_HEIGHT.* the same

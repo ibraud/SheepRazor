@@ -1229,8 +1229,10 @@ static void environments()
 	check("GL_CLAMP_TO_BORDER: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM && ReadMacInt32(scratch) == GL_CLAMP_TO_EDGE);
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, 0x2700);
 	check("a mipmap filter for magnifying: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
+	// OpenGL 1.2's, which Apple's refuses with GL_INVALID_ENUM (test_gl12.cpp has the rest)
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 2);
-	check("GL_TEXTURE_MAX_LOD: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
+	check("GL_TEXTURE_MAX_LOD is taken", C(glGetError) == 0);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 1000);
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 2);
 	check("GL_TEXTURE_MAX_ANISOTROPY_EXT is taken", C(glGetError) == 0);
 	C(glTexParameterf, GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, 3.0f);

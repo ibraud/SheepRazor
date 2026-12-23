@@ -259,6 +259,21 @@ static std::vector<std::string> run()
 			}
 		}
 		const uint32 r = gl::ContextCall(ctx, st.f, a);
+		// Apple's has no 3D textures and refuses to bind one; ours makes the
+		// name a 3D texture (OpenGL 1.2.1, 3.8.12). The step's answer differs
+		// (oracle_exceptions.txt); the name is freed again here, so that the
+		// steps after it find the names Apple's had.
+		if (st.f == gl::F_glBindTexture && a[0].u == 0x806f && a[1].u != 0) {
+			gl::Arg undo[16];
+			memset(undo, 0, sizeof(undo));
+			const uint32 name_at = guest_base + RAMSize - 16;
+			const uint32 was = ReadMacInt32(name_at);
+			WriteMacInt32(name_at, a[1].u);
+			undo[0].u = 1;
+			undo[1].u = name_at;
+			gl::ContextCall(ctx, gl::F_glDeleteTextures, undo);
+			WriteMacInt32(name_at, was);
+		}
 		char buf[64], num[32];
 		std::string line, sep;
 		snprintf(buf, sizeof(buf), "%04d ", (int)n);

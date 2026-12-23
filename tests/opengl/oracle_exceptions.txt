@@ -23,3 +23,26 @@ glGetPixelMap*v(GL_PIXEL_MAP_R_TO_R, *	A map of 3 values: Apple's writes the fir
 glGet*v(GL_AUX_BUFFERS, *	Apple's software renderer has 4 auxiliary buffers; there are none here (AUX_BUFFERS in gl_context.h), and the answer says so
 glDrawBuffer(GL_AUX0)*	With no auxiliary buffers, choosing one is GL_INVALID_OPERATION; Apple's has four and takes it
 glReadBuffer(GL_AUX0)*	The same
+glGet*v(GL_TEXTURE_BINDING_3D, *	3D textures are OpenGL 1.2's (3.8), stubs in Apple's 1.2.4, which says GL_INVALID_ENUM; here they are made (gl_texture3d.cpp)
+glGet*v(GL_TEXTURE_3D, *	The same
+glGet*v(GL_MAX_3D_TEXTURE_SIZE, *	The same
+glIsEnabled(GL_TEXTURE_3D)*	The same
+glEnable(GL_TEXTURE_3D)*	The same
+glDisable(GL_TEXTURE_3D)*	The same
+glBindTexture(GL_TEXTURE_3D, 1)*	The same; test_oracle.cpp frees the name again, for the steps after it
+glTexParameteri(GL_TEXTURE_3D, *	The same
+glGetTexLevelParameteriv(GL_*TEXTURE_3D, *	The same
+glTexImage3D(0x0BAD, *	Apple's stub makes no error; a target that is none is GL_INVALID_ENUM (3.8.1)
+glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA, 3, 2, 2, *	Apple's stub makes no error; a width of 3 is GL_INVALID_VALUE (3.8.1)
+glGet*PACK_SKIP_IMAGES, *	The pixel storage of 3D images is OpenGL 1.2's (3.6.1); Apple's says GL_INVALID_ENUM
+glGet*PACK_IMAGE_HEIGHT, *	The same
+glPixelStorei(GL_UNPACK_SKIP_IMAGES, 1)*	The same
+glPixelStorei(GL_PACK_IMAGE_HEIGHT, 1)*	The same
+glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_R, *	GL_TEXTURE_WRAP_R is a parameter of every texture in OpenGL 1.2 (table 3.17); Apple's says GL_INVALID_ENUM
+glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_WRAP_R, *	The same
+glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 3)*	The level-of-detail clamps and the base and greatest levels are OpenGL 1.2's (3.8.3); Apple's says GL_INVALID_ENUM
+glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_M*_LOD, *	The same
+glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_*_LEVEL, *	The same
+glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_DEPTH, *	OpenGL 1.2's (6.1.3): 1 for a 2D image; Apple's writes nothing and makes no error
+glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_COMPRESSED_ARB, *	ARB_texture_compression's: 0 for an image not compressed; Apple's writes nothing and makes no error
+glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_IMAGE_SIZE_ARB, *	ARB_texture_compression's: GL_INVALID_OPERATION for an image not compressed; Apple's writes nothing and makes no error

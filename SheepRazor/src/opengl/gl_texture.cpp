@@ -18,7 +18,7 @@
  *  tests/opengl/apple-tex.txt.
  */
 
-#include "gl_calls.h"
+#include "gl_tex12.h"
 #include "gl_guest.h"
 #include "gl_log.h"
 #include "gl_pixel_names.h"
@@ -44,8 +44,8 @@ Texture *find_texture_1d(Context *c, uint32 name)
 	return name ? find_texture(c, name) : &c->shared->default_1d;
 }
 
-// The texture GL_TEXTURE_1D or GL_TEXTURE_2D names on the active unit; NULL for another target
-static Texture *texture_of(Context *c, uint32 target)
+// The texture GL_TEXTURE_1D, GL_TEXTURE_2D or GL_TEXTURE_3D names on the active unit; NULL for another target
+Texture *texture_of(Context *c, uint32 target)
 {
 	if (target == GL_TEXTURE_2D)
 		return &bound_texture(c);
@@ -53,13 +53,23 @@ static Texture *texture_of(Context *c, uint32 target)
 		const uint32 name = c->a.tu[c->active_unit].bound_1d;
 		return name ? &c->shared->textures[name] : &c->shared->default_1d;
 	}
+	if (target == GL_TEXTURE_3D) {
+		const uint32 name = c->a.tu[c->active_unit].bound_3d;
+		return name ? &c->shared->textures[name] : &c->shared->default_3d;
+	}
 	return NULL;
 }
 
-// For the other files: GL_TEXTURE_1D's texture, or else GL_TEXTURE_2D's
+// The three targets that have a texture
+static bool texture_target(uint32 target)
+{
+	return target == GL_TEXTURE_1D || target == GL_TEXTURE_2D || target == GL_TEXTURE_3D;
+}
+
+// For the other files: GL_TEXTURE_1D's or GL_TEXTURE_3D's texture, or else GL_TEXTURE_2D's
 Texture &target_texture(Context *c, uint32 target)
 {
-	return *texture_of(c, target == GL_TEXTURE_1D ? GL_TEXTURE_1D : GL_TEXTURE_2D);
+	return *texture_of(c, target == GL_TEXTURE_1D || target == GL_TEXTURE_3D ? target : GL_TEXTURE_2D);
 }
 
 static uint32 base_format(uint32 internal);
@@ -200,7 +210,7 @@ static void base_pixels(const std::vector<float> &rgba, size_t pixels, uint32 fo
 
 // The guest's image as 0xAARRGGBB in the texture's base format. The caller
 // has checked the format and type. False if the memory is not the guest's.
-static bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out)
+bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out)
 {
 	ImageRows rows;
 	if (type != GL_UNSIGNED_BYTE || !c->a.transfer.plain() || !image_rows(c->ca, w, format, type, rows)) {
@@ -368,7 +378,7 @@ static void set_rect(Texture &t, int dims, int level, int x, int y, int w, int h
 
 // The error of an image's format and type for a texture, or GL_NO_ERROR.
 // Depths and stencil values are no texture.
-static uint32 tex_format_error(uint32 format, uint32 type)
+uint32 tex_format_error(uint32 format, uint32 type)
 {
 	if (const uint32 e = image_error(format, type))
 		return e;
@@ -472,7 +482,7 @@ static void tex_sub_image(Context *c, int dims, uint32 target, int level, int x,
 // The pixels read into c->colors, through the pixel transfer, as a
 // texture's. The luminance of a copy is the sum of red, green and blue in
 // Apple's, as glReadPixels makes it (OpenGL says the red).
-static void copied_pixels(Context *c, size_t pixels, uint32 base, std::vector<uint32> &image)
+void copied_pixels(Context *c, size_t pixels, uint32 base, std::vector<uint32> &image)
 {
 	std::vector<float> &rgba = c->colors;
 	gl_image::transfer_colors(c->a.transfer, c->maps, &rgba[0], pixels);
@@ -589,6 +599,10 @@ static void get_tex_image(Context *c, const Arg *a)
 {
 	const uint32 target = a[0].u, format = a[2].u, type = a[3].u, pixels = a[4].u;
 	const int level = (int32)a[1].u;
+	if (target == GL_TEXTURE_3D) {
+		get_tex_image_3d(c, a);
+		return;
+	}
 	if (target != GL_TEXTURE_1D && target != GL_TEXTURE_2D) {
 		set_error(c, GL_INVALID_ENUM);
 		return;
@@ -642,7 +656,7 @@ static void get_tex_image(Context *c, const Arg *a)
 
 static void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
 {
-	if (target != GL_TEXTURE_2D && target != GL_TEXTURE_1D) {
+	if (!texture_target(target)) {
 		set_error(c, GL_INVALID_ENUM);
 		return;
 	}
@@ -654,6 +668,12 @@ static void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
 	case GL_TEXTURE_MAG_FILTER: t.mag_filter = v; break;
 	case GL_TEXTURE_WRAP_S: t.wrap_s = v; break;
 	case GL_TEXTURE_WRAP_T: t.wrap_t = v; break;
+	case GL_TEXTURE_WRAP_R: t.wrap_r = v; break;
+	// OpenGL 1.2's levels (3.8.3): a 3D texture's GPU texture is made from them
+	case GL_TEXTURE_BASE_LEVEL: t.base_level = (int32)value; t.stale = true; break;
+	case GL_TEXTURE_MAX_LEVEL: t.max_level = (int32)value; t.stale = true; break;
+	case GL_TEXTURE_MIN_LOD: t.min_lod = value; break;
+	case GL_TEXTURE_MAX_LOD: t.max_lod = value; break;
 	case GL_TEXTURE_PRIORITY: t.priority = clamp01(value); break;
 	case GL_TEXTURE_MAX_ANISOTROPY_EXT: t.max_anisotropy = value; break;		// Kept
 	case GL_TEXTURE_BORDER_COLOR: break;		// Takes four values: see on_TexParameterv
@@ -677,6 +697,8 @@ static void delete_texture(Context *c, uint32 name)
 				(*k)->a.tu[u].bound_2d = 0;
 			if ((*k)->a.tu[u].bound_1d == name)
 				(*k)->a.tu[u].bound_1d = 0;
+			if ((*k)->a.tu[u].bound_3d == name)
+				(*k)->a.tu[u].bound_3d = 0;
 		}
 }
 
@@ -710,7 +732,7 @@ static uint32 on_DeleteTextures(Context *c, int, const Arg *a)
 static uint32 on_BindTexture(Context *c, int, const Arg *a)
 {
 	const uint32 target = a[0].u, name = a[1].u;
-	if (target != GL_TEXTURE_2D && target != GL_TEXTURE_1D) {
+	if (!texture_target(target)) {
 		set_error(c, GL_INVALID_ENUM);
 		return 0;
 	}
@@ -723,7 +745,8 @@ static uint32 on_BindTexture(Context *c, int, const Arg *a)
 		}
 		t.target = target;
 	}
-	(target == GL_TEXTURE_2D ? c->a.tu[c->active_unit].bound_2d : c->a.tu[c->active_unit].bound_1d) = name;
+	TexUnit &unit = c->a.tu[c->active_unit];
+	(target == GL_TEXTURE_2D ? unit.bound_2d : target == GL_TEXTURE_3D ? unit.bound_3d : unit.bound_1d) = name;
 	return 0;
 }
 
@@ -751,7 +774,7 @@ static uint32 on_AreTexturesResident(Context *c, int, const Arg *a)
 		const uint32 name = be32(names + 4 * i);
 		bool bound = false;
 		for (int u = 0; u < MAX_UNITS; u++)
-			bound = bound || c->a.tu[u].bound_2d == name || c->a.tu[u].bound_1d == name;
+			bound = bound || c->a.tu[u].bound_2d == name || c->a.tu[u].bound_1d == name || c->a.tu[u].bound_3d == name;
 		all = all && bound;
 		if (a[2].u && readable(a[2].u + i, 1))
 			WriteMacInt8(a[2].u + i, bound);
@@ -828,7 +851,7 @@ static uint32 on_TexParameterv(Context *c, int f, const Arg *a)
 {
 	if (a[1].u == GL_TEXTURE_BORDER_COLOR) {
 		// Kept for glGetTexParameter; nothing is drawn with it
-		if ((a[0].u == GL_TEXTURE_2D || a[0].u == GL_TEXTURE_1D) && a[2].u && readable(a[2].u, 16)) {
+		if (texture_target(a[0].u) && a[2].u && readable(a[2].u, 16)) {
 			Texture &t = *texture_of(c, a[0].u);
 			const uint8 *p = host_addr(a[2].u);
 			for (int i = 0; i < 4; i++)

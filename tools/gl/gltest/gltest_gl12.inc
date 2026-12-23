@@ -1,0 +1,265 @@
+// Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
+// The 1.2-era features on the GPU: 3D textures (OpenGL 1.2.1, 3.8), and the
+// rest as they come. Included by gltest.cpp. What is wanted is worked out
+// from the specification; tests/opengl/test_gl12.cpp draws the same on the
+// software GPU.
+
+enum {
+	GL12_TEXTURE_3D = 0x806f, GL12_TEXTURE_WRAP_R = 0x8072, GL12_CLAMP_TO_EDGE = 0x812f, GL12_REPEAT = 0x2901,
+	GL12_TEXTURE_MIN_LOD = 0x813a, GL12_TEXTURE_MAX_LOD = 0x813b, GL12_TEXTURE_BASE_LEVEL = 0x813c,
+	GL12_TEXTURE_MAX_LEVEL = 0x813d, GL12_NEAREST_MIPMAP_LINEAR = 0x2702, GL12_LINEAR_MIPMAP_LINEAR = 0x2703,
+	GL12_LUMINANCE = 0x1909
+};
+
+// The picture's pixel at (x, y), read with glReadPixels, against what is wanted
+static void gl12_expect(const char *what, int x, int y, uint32 want, int tolerance = 3)
+{
+	const uint32 got = read_pixel(x, y);
+	bool ok = true;
+	for (int shift = 0; shift < 24; shift += 8) {
+		const int d = (int)((got >> shift) & 0xff) - (int)((want >> shift) & 0xff);
+		if (d < -tolerance || d > tolerance)
+			ok = false;
+	}
+	checks++;
+	printf("%s  %-46s at %2d,%2d: %06x%s\n", ok ? "ok  " : "FAIL", what, x, y, got, ok ? "" : " (wrong)");
+	if (!ok) {
+		printf("      wanted %06x\n", want);
+		failures++;
+	}
+}
+
+// One level of a 3D texture, w by h by d RGBA texels: the texel at (x, y, z) from f
+static void volume_level(int level, int w, int h, int d, uint32 (*f)(int x, int y, int z))
+{
+	const uint32 data = alloc(4 * w * h * d);
+	for (int z = 0; z < d; z++)
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++)
+				WriteMacInt32(data + 4 * ((z * h + y) * w + x), f(x, y, z));
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	C(glTexImage3D, GL12_TEXTURE_3D, level, GL_RGBA, w, h, d, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+}
+
+static uint32 gl12_slices(int, int, int z)
+{
+	static const uint32 c[4] = {0xff0000ff, 0x00ff00ff, 0x0000ffff, 0xffffffff};
+	return c[z & 3];
+}
+static uint32 gl12_red(int, int, int) { return 0xff0000ff; }
+static uint32 gl12_green(int, int, int) { return 0x00ff00ff; }
+static uint32 gl12_blue(int, int, int) { return 0x0000ffff; }
+
+// A quad over the window: s and t from 0 to 'span', r the same at every corner
+static void quad_str(float span, float r)
+{
+	C(glBegin, GL_QUADS);
+	C(glTexCoord3f, 0.0f, 0.0f, r); C(glVertex3f, -1.0f, -1.0f, 0.0f);
+	C(glTexCoord3f, span, 0.0f, r); C(glVertex3f, 1.0f, -1.0f, 0.0f);
+	C(glTexCoord3f, span, span, r); C(glVertex3f, 1.0f, 1.0f, 0.0f);
+	C(glTexCoord3f, 0.0f, span, r); C(glVertex3f, -1.0f, 1.0f, 0.0f);
+	C(glEnd);
+}
+
+static void volume_check(const char *what, float span, float r, uint32 want, int tolerance = 3)
+{
+	clear(0, 0, 0);
+	quad_str(span, r);
+	gl12_expect(what, 32, 32, want, tolerance);
+}
+
+static void texture3d_tests()
+{
+	printf("\n3D textures\n");
+	reset_state();
+	const uint32 name = alloc(4);
+	C(glGenTextures, 1, name);
+	C(glBindTexture, GL12_TEXTURE_3D, ReadMacInt32(name));
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glEnable, GL12_TEXTURE_3D);
+	expect_value("glEnable(GL_TEXTURE_3D)", C(glGetError), 0);
+	volume_level(0, 4, 4, 4, gl12_slices);
+	expect_value("glTexImage3D", C(glGetError), 0);
+
+	// The default filter wants mipmaps, and there is one level: not drawn (3.8.10)
+	C(glColor4f, 0.0f, 1.0f, 1.0f, 1.0f);
+	volume_check("one level, a mipmap filter: not textured", 1, 0.125f, 0x00ffff);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	volume_check("r 0.125: the first image", 1, 0.125f, 0xff0000);
+	volume_check("r 0.375: the second", 1, 0.375f, 0x00ff00);
+	volume_check("r 0.625: the third", 1, 0.625f, 0x0000ff);
+	volume_check("r 0.875: the fourth", 1, 0.875f, 0xffffff);
+	volume_check("GL_REPEAT in r: 1.375 is the second", 1, 1.375f, 0x00ff00);
+
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	volume_check("GL_LINEAR between the first two", 1, 0.25f, 0x808000);
+	volume_check("GL_LINEAR, GL_REPEAT: last and first at 0", 1, 0.0f, 0xff8080);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL12_TEXTURE_WRAP_R, GL12_CLAMP_TO_EDGE);
+	volume_check("GL_CLAMP_TO_EDGE in r: the first at 0", 1, 0.0f, 0xff0000);
+	volume_check("...and the last beyond 1", 1, 1.5f, 0xffffff);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL12_TEXTURE_WRAP_R, GL12_REPEAT);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+	// r across a quad, straight and in perspective (w from 1 to 3: see test_gl12_3d.inc)
+	clear(0, 0, 0);
+	C(glBegin, GL_QUADS);
+	C(glTexCoord3f, 0.0f, 0.0f, 0.0f); C(glVertex3f, -1.0f, -1.0f, 0.0f);
+	C(glTexCoord3f, 1.0f, 0.0f, 1.0f); C(glVertex3f, 1.0f, -1.0f, 0.0f);
+	C(glTexCoord3f, 1.0f, 1.0f, 1.0f); C(glVertex3f, 1.0f, 1.0f, 0.0f);
+	C(glTexCoord3f, 0.0f, 1.0f, 0.0f); C(glVertex3f, -1.0f, 1.0f, 0.0f);
+	C(glEnd);
+	gl12_expect("r across a quad: the first image", 8, 32, 0xff0000);
+	gl12_expect("...the second", 24, 32, 0x00ff00);
+	gl12_expect("...the third", 40, 32, 0x0000ff);
+	gl12_expect("...the fourth", 56, 32, 0xffffff);
+	clear(0, 0, 0);
+	C(glBegin, GL_QUADS);
+	C(glTexCoord3f, 0.0f, 0.0f, 0.0f); C(glVertex4f, -1.0f, -1.0f, 0.0f, 1.0f);
+	C(glTexCoord3f, 1.0f, 0.0f, 1.0f); C(glVertex4f, 3.0f, -3.0f, 0.0f, 3.0f);
+	C(glTexCoord3f, 1.0f, 1.0f, 1.0f); C(glVertex4f, 3.0f, 3.0f, 0.0f, 3.0f);
+	C(glTexCoord3f, 0.0f, 1.0f, 0.0f); C(glVertex4f, -1.0f, 1.0f, 0.0f, 1.0f);
+	C(glEnd);
+	gl12_expect("r in perspective: the first a quarter along", 16, 32, 0xff0000);
+	gl12_expect("...the third at seven eighths", 56, 32, 0x0000ff);
+
+	// q divides r, and the texture matrix moves it
+	clear(0, 0, 0);
+	C(glBegin, GL_QUADS);
+	C(glTexCoord4f, 0.0f, 0.0f, 0.75f, 2.0f); C(glVertex3f, -1.0f, -1.0f, 0.0f);
+	C(glTexCoord4f, 2.0f, 0.0f, 0.75f, 2.0f); C(glVertex3f, 1.0f, -1.0f, 0.0f);
+	C(glTexCoord4f, 2.0f, 2.0f, 0.75f, 2.0f); C(glVertex3f, 1.0f, 1.0f, 0.0f);
+	C(glTexCoord4f, 0.0f, 2.0f, 0.75f, 2.0f); C(glVertex3f, -1.0f, 1.0f, 0.0f);
+	C(glEnd);
+	gl12_expect("q divides r", 32, 32, 0x00ff00);
+	C(glMatrixMode, GL_TEXTURE);
+	C(glTranslatef, 0.0f, 0.0f, 0.5f);
+	volume_check("the texture matrix moves r", 1, 0.125f, 0x0000ff);
+	C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+
+	// glTexSubImage3D of a texture that has been drawn
+	{
+		const uint32 data = alloc(4 * 4 * 4);
+		for (int i = 0; i < 16; i++)
+			WriteMacInt32(data + 4 * i, 0xff00ffff);
+		C(glTexSubImage3D, GL12_TEXTURE_3D, 0, 0, 0, 1, 4, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, data);
+		volume_check("glTexSubImage3D", 1, 0.375f, 0xff00ff);
+		volume_check("...leaves the next image", 1, 0.625f, 0x0000ff);
+	}
+
+	// glCopyTexSubImage3D: the picture, yellow, into the third image
+	clear(1, 1, 0);
+	C(glCopyTexSubImage3D, GL12_TEXTURE_3D, 0, 0, 0, 2, 10, 10, 4, 4);
+	expect_value("glCopyTexSubImage3D", C(glGetError), 0);
+	volume_check("...draws what was copied", 1, 0.625f, 0xffff00);
+
+	// Mipmaps: red, green and blue levels. The window is 64 pixels, the base
+	// level 4 texels: a span of 16 is one texel a pixel (level 0), 32 two
+	// (level 1), 64 four (level 2).
+	volume_level(0, 4, 4, 4, gl12_red);
+	volume_level(1, 2, 2, 2, gl12_green);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+	C(glColor4f, 0.0f, 1.0f, 1.0f, 1.0f);
+	volume_check("two levels of three: not textured", 16, 0.5f, 0x00ffff);
+	volume_level(2, 1, 1, 1, gl12_blue);
+	volume_check("mipmaps: level 0 at one texel a pixel", 12, 0.5f, 0xff0000);
+	volume_check("...level 1 at two", 32, 0.5f, 0x00ff00);
+	volume_check("...level 2 at four", 64, 0.5f, 0x0000ff);
+	volume_check("...level 0 magnified", 1, 0.5f, 0xff0000);
+	// Between levels: 24 is 1.5 texels a pixel, a level of detail of 0.585
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL12_LINEAR_MIPMAP_LINEAR);
+	volume_check("GL_LINEAR_MIPMAP_LINEAR between levels 0 and 1", 24, 0.5f, 0x6a9500, 12);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+
+	// The level-of-detail clamps and the base and greatest levels (3.8.3, 3.8.5)
+	C(glTexParameterf, GL12_TEXTURE_3D, GL12_TEXTURE_MAX_LOD, 0.0f);
+	volume_check("GL_TEXTURE_MAX_LOD 0: level 0 at four texels a pixel", 64, 0.5f, 0xff0000);
+	C(glTexParameterf, GL12_TEXTURE_3D, GL12_TEXTURE_MAX_LOD, 1000.0f);
+	C(glTexParameterf, GL12_TEXTURE_3D, GL12_TEXTURE_MIN_LOD, 2.0f);
+	volume_check("GL_TEXTURE_MIN_LOD 2: level 2 at one texel a pixel", 12, 0.5f, 0x0000ff);
+	C(glTexParameterf, GL12_TEXTURE_3D, GL12_TEXTURE_MIN_LOD, -1000.0f);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL12_TEXTURE_MAX_LEVEL, 1);
+	volume_check("GL_TEXTURE_MAX_LEVEL 1: level 1 at four texels a pixel", 64, 0.5f, 0x00ff00);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL12_TEXTURE_MAX_LEVEL, 1000);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL12_TEXTURE_BASE_LEVEL, 1);
+	volume_check("GL_TEXTURE_BASE_LEVEL 1: level 1 magnified", 1, 0.5f, 0x00ff00);
+	volume_check("...and level 2 at two of its texels a pixel", 64, 0.5f, 0x0000ff);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL12_TEXTURE_BASE_LEVEL, 0);
+	volume_check("GL_TEXTURE_BASE_LEVEL 0 again", 1, 0.5f, 0xff0000);
+
+	// Both units with 3D textures: grey from unit 0 times an image of unit 1
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	volume_level(0, 1, 1, 2, [](int, int, int z) -> uint32 { return z ? 0x808080ffu : 0xffffffffu; });
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	const uint32 second = alloc(4);
+	C(glGenTextures, 1, second);
+	C(glBindTexture, GL12_TEXTURE_3D, ReadMacInt32(second));
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	volume_level(0, 1, 1, 4, gl12_slices);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glEnable, GL12_TEXTURE_3D);
+	static const float xy[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+	clear(0, 0, 0);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		C(glMultiTexCoord3fARB, GL_TEXTURE0_ARB, 0.0f, 0.0f, 0.75f);
+		C(glMultiTexCoord3fARB, GL_TEXTURE1_ARB, 0.0f, 0.0f, 0.375f);
+		C(glVertex3f, xy[i][0], xy[i][1], 0.0f);
+	}
+	C(glEnd);
+	gl12_expect("both units with 3D textures", 32, 32, 0x008000);
+	clear(0, 0, 0);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		C(glMultiTexCoord3fARB, GL_TEXTURE0_ARB, 0.0f, 0.0f, 0.25f);
+		C(glMultiTexCoord4fARB, GL_TEXTURE1_ARB, 0.0f, 0.0f, 1.25f, 2.0f);
+		C(glVertex3f, xy[i][0], xy[i][1], 0.0f);
+	}
+	C(glEnd);
+	gl12_expect("unit 1's q divides its r", 32, 32, 0x0000ff);
+	// A 2D texture on unit 0 with the 3D one on unit 1
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	C(glDisable, GL12_TEXTURE_3D);
+	const uint32 flat = texture(1, 1, {{0xffff00ff}});
+	C(glEnable, GL_TEXTURE_2D);
+	clear(0, 0, 0);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		C(glMultiTexCoord3fARB, GL_TEXTURE0_ARB, 0.0f, 0.0f, 0.0f);
+		C(glMultiTexCoord3fARB, GL_TEXTURE1_ARB, 0.0f, 0.0f, 0.375f);
+		C(glVertex3f, xy[i][0], xy[i][1], 0.0f);
+	}
+	C(glEnd);
+	gl12_expect("a 2D texture, then a 3D one: yellow times green", 32, 32, 0x00ff00);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glDisable, GL12_TEXTURE_3D);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	(void)flat;
+
+	// Luminance: GL_MODULATE scales the colour
+	C(glEnable, GL12_TEXTURE_3D);
+	{
+		const uint32 data = put_bytes({128, 255});
+		C(glTexImage3D, GL12_TEXTURE_3D, 0, GL12_LUMINANCE, 1, 1, 2, 0, GL12_LUMINANCE, GL_UNSIGNED_BYTE, data);
+	}
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glColor4f, 1.0f, 0.5f, 0.0f, 1.0f);
+	volume_check("GL_MODULATE with a luminance 3D texture", 1, 0.25f, 0x804000);
+	C(glDisable, GL12_TEXTURE_3D);
+	C(glBindTexture, GL12_TEXTURE_3D, 0);
+	expect_value("no error from the 3D texture tests", C(glGetError), 0);
+	reset_state();
+}
+
+static void gl12_tests(uint32 ctx)
+{
+	Port port = make_port(240, 120, 64, 64);
+	expect_value("1.2: aglSetCurrentContext", C(aglSetCurrentContext, ctx), 1);
+	expect_value("1.2: aglSetDrawable", C(aglSetDrawable, ctx, port.port), 1);
+	texture3d_tests();
+}

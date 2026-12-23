@@ -60,8 +60,12 @@ void to_window(const Attribs &st, const Vtx &v, WinV &w)
 	w.q1 = v.st1[2];
 	w.rq = 0;
 	w.fog = st.fog ? fog_factor(st, v.ez) : 1;
+	w.r = v.r;
+	w.r1 = v.r1;
 	w.col = v.col;
 	w.bcol = v.bcol;
+	w.sec = v.sec;
+	w.bsec = v.bsec;
 }
 
 // The enabled user clip planes for this drawing, in clip coordinates. A plane
@@ -136,6 +140,11 @@ void lerp(const Vtx &a, const Vtx &b, float t, Vtx &r)
 	r.ez = a.ez + t * (b.ez - a.ez);
 	r.r = a.r + t * (b.r - a.r);
 	r.edge = a.edge;
+	r.r1 = a.r1 + t * (b.r1 - a.r1);
+	for (int i = 0; i < 3; i++) {
+		r.sec[i] = a.sec[i] + t * (b.sec[i] - a.sec[i]);
+		r.bsec[i] = a.bsec[i] + t * (b.bsec[i] - a.bsec[i]);
+	}
 }
 
 // The texture coordinates of a primitive's vertices, ready for emit. The GPU
@@ -172,6 +181,7 @@ void projective(WinV *v, int n, const Env &env)
 		for (int i = 0; i < n; i++) {
 			v[i].s *= k;
 			v[i].t *= k;
+			v[i].r *= k;
 			v[i].rq = qmax / v[i].q;
 			rq = rq && v[i].rq < 1e30f;		// Else the colours times rq could overflow
 			v[i].q = v[i].q == qmax ? 1 : v[i].q * k;
@@ -184,13 +194,37 @@ void projective(WinV *v, int n, const Env &env)
 		if (v[i].q != 0) {
 			v[i].s /= v[i].q;
 			v[i].t /= v[i].q;
+			v[i].r /= v[i].q;
 		}
 		v[i].q = 1;
 	}
 }
 
+// What a vertex has for gpu::VertexMore: the third texture coordinates of a
+// 3D texture, which go as s and t do, and the secondary colour of the
+// colour sum. Fog takes its share of that as of the colour (OpenGL 1.2.1,
+// 3.9 and 3.10: the sum comes before the fog).
+void emit_more(Assembly &as, const WinV &w, const Env &env)
+{
+	gpu::VertexMore m;
+	if (env.volume) {
+		m.r = w.r * w.inv_w;
+		m.r1 = w.r1 * w.inv_w;
+	}
+	if (env.sum) {
+		const float *sec = as.flat_sec ? as.flat_sec : as.back_sec ? w.bsec : w.sec;
+		const float f = env.fog ? w.fog : 1;
+		m.sum_r = sec[0] * f;
+		m.sum_g = sec[1] * f;
+		m.sum_b = sec[2] * f;
+	}
+	as.more.push_back(m);
+}
+
 void emit(Assembly &as, const WinV &w, const float *col, const Env &env, float z_offset)
 {
+	if (env.more)
+		emit_more(as, w, env);
 	gpu::Vertex o;
 	o.x = w.x;
 	o.y = as.height - w.y;

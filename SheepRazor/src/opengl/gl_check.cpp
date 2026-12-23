@@ -179,6 +179,9 @@ uint32 check_PixelStore(Context *, int f, const Arg *a)
 {
 	const uint32 pname = a[0].u;
 	const double v = f == F_glPixelStoref ? a[1].d : (double)(int32)a[1].u;
+	// OpenGL 1.2's four for 3D images (3.6.1), none of them negative
+	if (pname >= GL_PACK_SKIP_IMAGES && pname <= GL_UNPACK_IMAGE_HEIGHT)
+		return v < 0 ? V : 0;
 	if (!(pname >= GL_UNPACK_SWAP_BYTES && pname <= GL_UNPACK_ALIGNMENT)
 			&& !(pname >= GL_PACK_SWAP_BYTES && pname <= GL_PACK_ALIGNMENT))
 		return E;
@@ -318,18 +321,26 @@ uint32 check_TexParameter(Context *, int f, const Arg *a)
 	const uint32 target = a[0].u, pname = a[1].u;
 	const bool vector = f == F_glTexParameterfv || f == F_glTexParameteriv;
 	const bool is_float = f == F_glTexParameterf || f == F_glTexParameterfv;
-	if (target != GL_TEXTURE_1D && target != GL_TEXTURE_2D)
+	if (target != GL_TEXTURE_1D && target != GL_TEXTURE_2D && target != GL_TEXTURE_3D)
 		return E;
 	if (pname == GL_TEXTURE_BORDER_COLOR || pname == GL_TEXTURE_PRIORITY || pname == GL_TEXTURE_MAX_ANISOTROPY_EXT)
 		return 0;
+	// OpenGL 1.2's level parameters (3.8.3), which Apple's refuses, and
+	// GL_TEXTURE_WRAP_R, which only a 3D texture has a use for and every texture keeps
+	const bool levels = pname == GL_TEXTURE_BASE_LEVEL || pname == GL_TEXTURE_MAX_LEVEL;
+	const bool lods = pname == GL_TEXTURE_MIN_LOD || pname == GL_TEXTURE_MAX_LOD;
 	if (pname != GL_TEXTURE_MIN_FILTER && pname != GL_TEXTURE_MAG_FILTER && pname != GL_TEXTURE_WRAP_S
-			&& pname != GL_TEXTURE_WRAP_T)
+			&& pname != GL_TEXTURE_WRAP_T && pname != GL_TEXTURE_WRAP_R && !levels && !lods)
 		return E;
 	double v;
 	if (!vector)
 		v = is_float ? a[2].d : (double)(int32)a[2].u;
 	else if (!value_at(a[2].u, is_float, v))
 		return 0;
+	if (lods)
+		return 0;
+	if (levels)
+		return v < 0 ? V : 0;
 	if (pname == GL_TEXTURE_MAG_FILTER)
 		return v == GL_NEAREST || v == GL_LINEAR ? 0 : E;
 	if (pname == GL_TEXTURE_MIN_FILTER)
@@ -343,8 +354,10 @@ uint32 check_GetTexParameter(Context *, int, const Arg *a)
 	// Of a proxy, Apple's answers the priority and whether it is resident only
 	if (a[0].u == GL_PROXY_TEXTURE_1D || a[0].u == GL_PROXY_TEXTURE_2D)
 		return pname == GL_TEXTURE_PRIORITY || pname == GL_TEXTURE_RESIDENT ? 0 : E;
-	if (a[0].u != GL_TEXTURE_1D && a[0].u != GL_TEXTURE_2D)
+	if (a[0].u != GL_TEXTURE_1D && a[0].u != GL_TEXTURE_2D && a[0].u != GL_TEXTURE_3D)
 		return E;
+	if (pname == GL_TEXTURE_WRAP_R || (pname >= GL_TEXTURE_MIN_LOD && pname <= GL_TEXTURE_MAX_LEVEL))
+		return 0;
 	return pname == GL_TEXTURE_MIN_FILTER || pname == GL_TEXTURE_MAG_FILTER || pname == GL_TEXTURE_WRAP_S
 		|| pname == GL_TEXTURE_WRAP_T || pname == GL_TEXTURE_BORDER_COLOR || pname == GL_TEXTURE_PRIORITY
 		|| pname == GL_TEXTURE_RESIDENT || pname == GL_TEXTURE_MAX_ANISOTROPY_EXT ? 0 : E;
@@ -393,7 +406,7 @@ uint32 check_GetTexGen(Context *, int, const Arg *a)
 // A name that was bound as a texture of the other kind stays that kind
 uint32 check_BindTexture(Context *c, int, const Arg *a)
 {
-	if (a[0].u != GL_TEXTURE_1D && a[0].u != GL_TEXTURE_2D)
+	if (a[0].u != GL_TEXTURE_1D && a[0].u != GL_TEXTURE_2D && a[0].u != GL_TEXTURE_3D)
 		return E;
 	if (a[1].u == 0)
 		return 0;
@@ -575,11 +588,13 @@ void make_checks()
 		call_in_begin[in_begin_calls[i]] = true;
 }
 
-// The capabilities of glEnable. GL_COLOR_SUM_EXT, the colour tables and
-// GL_TEXTURE_3D are not among Apple's.
+// The capabilities of glEnable. GL_COLOR_SUM_EXT and the colour tables are
+// not among Apple's, nor is GL_TEXTURE_3D, which is here all the same:
+// OpenGL 1.2's 3D textures.
 bool valid_capability(uint32 cap)
 {
 	switch (cap) {
+	case GL_TEXTURE_3D:
 	case GL_POINT_SMOOTH: case GL_LINE_SMOOTH: case GL_LINE_STIPPLE: case GL_POLYGON_SMOOTH: case GL_POLYGON_STIPPLE:
 	case GL_CULL_FACE: case GL_LIGHTING: case GL_COLOR_MATERIAL: case GL_FOG: case GL_DEPTH_TEST: case GL_STENCIL_TEST:
 	case GL_NORMALIZE: case GL_ALPHA_TEST: case GL_DITHER: case GL_BLEND: case GL_INDEX_LOGIC_OP: case GL_COLOR_LOGIC_OP:

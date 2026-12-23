@@ -250,6 +250,8 @@ void SharedDelete(Shared *s)
 			gpu::TextureDelete(i->second.gpu);
 	if (s->default_1d.gpu)
 		gpu::TextureDelete(s->default_1d.gpu);
+	if (s->default_3d.gpu)
+		gpu::TextureDelete(s->default_3d.gpu);
 	delete s;
 }
 
@@ -267,7 +269,7 @@ void make_handlers()
 	static const CallEntry *const tables[] = {
 		context_calls, query_calls, vertex_calls, transform_calls, modes_calls, draw_calls, texture_calls,
 		texgen_calls, raster_calls, lists_calls, lighting_calls, attrib_calls, eval_calls, feedback_calls,
-		pixelio_calls, values_calls
+		pixelio_calls, values_calls, texture3d_calls
 	};
 	for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++)
 		for (const CallEntry *e = tables[t]; e->f >= 0; e++) {

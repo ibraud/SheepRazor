@@ -1629,6 +1629,8 @@ static void bench(uint32 ctx, int frames)
 	}, b);
 }
 
+#include "gltest_gl12.inc"
+
 int main(int argc, char **argv)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -2463,6 +2465,7 @@ int main(int argc, char **argv)
 
 	display_list_tests(ctx);
 	stencil_tests(ctx);
+	gl12_tests(ctx);
 
 	C(aglSetCurrentContext, 0);
 	C(aglDestroyContext, ctx);

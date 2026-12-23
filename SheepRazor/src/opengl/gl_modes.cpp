@@ -51,6 +51,10 @@ static void set_enabled(Context *c, uint32 cap, bool on)
 		a.tu[c->active_unit].texture_1d = on;
 		return;
 	}
+	if (cap == GL_TEXTURE_3D) {
+		a.tu[c->active_unit].texture_3d = on;
+		return;
+	}
 	if (on)
 		a.enabled.insert(cap);
 	else

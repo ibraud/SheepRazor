@@ -21,7 +21,7 @@
  *  gl_check.cpp before it arrives, and read back by gl_query.cpp.
  */
 
-#include "gl_calls.h"
+#include "gl_tex12.h"
 #include "gl_guest.h"
 #include "gl_log.h"
 
@@ -172,6 +172,7 @@ static void restore(Context *c, const SavedAttribs &s)
 		if (m & (TEXTURE_BIT | ENABLE_BIT)) {
 			t.texture_1d = ot.texture_1d;
 			t.texture_2d = ot.texture_2d;
+			t.texture_3d = ot.texture_3d;
 			for (int k = 0; k < 4; k++)
 				t.texgen[k].on = ot.texgen[k].on;
 		}
@@ -179,6 +180,7 @@ static void restore(Context *c, const SavedAttribs &s)
 			continue;
 		t.bound_1d = ot.bound_1d;
 		t.bound_2d = ot.bound_2d;
+		t.bound_3d = ot.bound_3d;
 		memcpy(t.texcoord, ot.texcoord, sizeof(t.texcoord));	// With the texture group too, in Apple's
 		t.env_mode = ot.env_mode;
 		t.lod_bias = ot.lod_bias;
@@ -186,8 +188,8 @@ static void restore(Context *c, const SavedAttribs &s)
 		for (int k = 0; k < 4; k++)
 			t.texgen[k] = ot.texgen[k];
 		// The parameters of the textures that were bound, if they are still there
-		for (int d = 0; d < 2; d++)
-			if (Texture *tex = find_texture(c, d ? ot.bound_2d : ot.bound_1d)) {
+		for (int d = 0; d < 3; d++)
+			if (Texture *tex = d == 2 ? find_texture_3d(c, ot.bound_3d) : find_texture(c, d ? ot.bound_2d : ot.bound_1d)) {
 				const SavedAttribs::TexParams &p = s.tex[i][d];
 				tex->min_filter = p.min_filter;
 				tex->mag_filter = p.mag_filter;
@@ -195,6 +197,14 @@ static void restore(Context *c, const SavedAttribs &s)
 				tex->wrap_t = p.wrap_t;
 				tex->priority = p.priority;
 				memcpy(tex->border_color, p.border_color, sizeof(p.border_color));
+				// OpenGL 1.2's parameters are of the texture group too (table 6.14)
+				tex->wrap_r = p.wrap_r;
+				if (tex->base_level != p.base_level || tex->max_level != p.max_level)
+					tex->stale = true;
+				tex->base_level = p.base_level;
+				tex->max_level = p.max_level;
+				tex->min_lod = p.min_lod;
+				tex->max_lod = p.max_lod;
 			}
 	}
 	if (m & TEXTURE_BIT)
@@ -214,8 +224,9 @@ static void save(Context *c, uint32 mask, SavedAttribs &s)
 	memset(s.tex, 0, sizeof(s.tex));
 	if (s.mask & TEXTURE_BIT)
 		for (int i = 0; i < MAX_UNITS; i++)
-			for (int d = 0; d < 2; d++)
-				if (const Texture *tex = find_texture(c, d ? c->a.tu[i].bound_2d : c->a.tu[i].bound_1d)) {
+			for (int d = 0; d < 3; d++)
+				if (const Texture *tex = d == 2 ? find_texture_3d(c, c->a.tu[i].bound_3d)
+						: find_texture(c, d ? c->a.tu[i].bound_2d : c->a.tu[i].bound_1d)) {
 					SavedAttribs::TexParams &p = s.tex[i][d];
 					p.min_filter = tex->min_filter;
 					p.mag_filter = tex->mag_filter;
@@ -223,6 +234,11 @@ static void save(Context *c, uint32 mask, SavedAttribs &s)
 					p.wrap_t = tex->wrap_t;
 					p.priority = tex->priority;
 					memcpy(p.border_color, tex->border_color, sizeof(p.border_color));
+					p.wrap_r = tex->wrap_r;
+					p.base_level = tex->base_level;
+					p.max_level = tex->max_level;
+					p.min_lod = tex->min_lod;
+					p.max_lod = tex->max_lod;
 				}
 }
 
@@ -363,7 +379,7 @@ static uint32 on_PrioritizeTextures(Context *c, int, const Arg *a)
 		// it answers what was given). glTexParameter sets a bound one's.
 		bool bound = false;
 		for (const TexUnit &u : c->a.tu)
-			bound = bound || u.bound_2d == name || u.bound_1d == name;
+			bound = bound || u.bound_2d == name || u.bound_1d == name || u.bound_3d == name;
 		if (bound)
 			continue;
 		if (Texture *t = find_texture(c, name))
@@ -396,10 +412,7 @@ const CallEntry attrib_calls[] = {
 	// OpenGL 1.2's names of the blend calls: Apple's do nothing, only the EXT names work
 	{F_glBlendColor, on_AppleStub},
 	{F_glBlendEquation, on_AppleStub},
-	// 3D and compressed textures
-	{F_glTexImage3D, on_AppleStub},
-	{F_glTexSubImage3D, on_AppleStub},
-	{F_glCopyTexSubImage3D, on_AppleStub},
+	// Compressed textures
 	{F_glCompressedTexImage1DARB, on_AppleStub},
 	{F_glCompressedTexImage2DARB, on_AppleStub},
 	{F_glCompressedTexImage3DARB, on_AppleStub},

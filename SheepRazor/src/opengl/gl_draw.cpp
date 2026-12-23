@@ -15,7 +15,7 @@
  *  engine's State, and the triangles of gl_primitive.cpp are drawn.
  */
 
-#include "gl_calls.h"
+#include "gl_tex12.h"
 #include "gl_guest.h"
 #include "gl_log.h"
 #include "gl_primitive.h"
@@ -102,6 +102,19 @@ void set_scissor(Context *c, gpu::State &s, bool viewport)
 static const Texture *unit_texture(Context *c, int u)
 {
 	const TexUnit &t = c->a.tu[u];
+	// The 3D texture where it is enabled, whatever else is (OpenGL 1.2.1,
+	// 3.8.11); one that is not complete leaves the unit off
+	if (t.texture_3d) {
+		Texture *v = find_texture_3d(c, t.bound_3d);
+		if (!v || !volume_ready(c, *v)) {
+			if (!gpu::Volumes())
+				Missing("3D textures (this build's Direct3D shaders are older)");
+			return NULL;
+		}
+		if (t.env_mode == GL_DECAL && v->base != GL_RGB && v->base != GL_RGBA)
+			return NULL;
+		return v;
+	}
 	// The 2D texture where both are enabled
 	if (!t.texture_2d && !t.texture_1d)
 		return NULL;
@@ -114,7 +127,7 @@ static const Texture *unit_texture(Context *c, int u)
 }
 
 // How a texture is sampled, in the engine's terms
-static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_level)
+static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_level, float &min_lod, float &max_lod)
 {
 	const bool mip = t->min_filter != GL_NEAREST && t->min_filter != GL_LINEAR;
 	int levels = 0;
@@ -136,7 +149,13 @@ static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_l
 		sample |= gpu::SAMPLE_CLAMP_S;
 	if (t->wrap_t != GL_REPEAT)
 		sample |= gpu::SAMPLE_CLAMP_T;
+	if (t->target == GL_TEXTURE_3D && t->wrap_r != GL_REPEAT)
+		sample |= gpu::SAMPLE_CLAMP_R;
 	max_level = (uint8)levels;
+	// OpenGL 1.2's GL_TEXTURE_MIN_LOD and GL_TEXTURE_MAX_LOD (3.8.5): the
+	// level of detail is kept between them, counted from the base level
+	min_lod = t->min_lod > 0 ? t->min_lod : 0;
+	max_lod = t->max_lod < 1000 ? t->max_lod : 1000;
 }
 
 // The units the engine draws: the second only where its shaders sample it
@@ -187,7 +206,8 @@ static void unit1_state(Context *c, gpu::State &s)
 	if (!t1)
 		return;
 	s.texture1 = t1->gpu;
-	sampling(t1, s.sample1, s.filter1, s.max_level1);
+	s.volume1 = t1->target == GL_TEXTURE_3D;
+	sampling(t1, s.sample1, s.filter1, s.max_level1, s.min_lod1, s.max_lod1);
 	s.lod_bias1 = unit.lod_bias;
 	const bool alpha_only = t1->base == GL_ALPHA, intensity = t1->base == GL_INTENSITY;
 	switch (unit.env_mode) {
@@ -213,7 +233,8 @@ static void unit1_state(Context *c, gpu::State &s)
 static void unit0_state(const Attribs &a, const Texture *t, gpu::State &s, Env &env)
 {
 	s.texture = t->gpu;
-	sampling(t, s.sample, s.filter, s.max_level);
+	s.volume = t->target == GL_TEXTURE_3D;
+	sampling(t, s.sample, s.filter, s.max_level, s.min_lod, s.max_lod);
 	s.lod_bias = a.tu[0].lod_bias;
 
 	env.textured = true;
@@ -364,6 +385,10 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 	unit1_state(c, s);
 	if (const Texture *t = unit_texture(c, 0))
 		unit0_state(a, t, s, env);
+	// What the vertices need beyond gpu::Vertex
+	env.volume = s.volume || s.volume1;
+	env.sum = false;
+	env.more = env.volume || env.sum;
 	return true;
 }
 
@@ -387,16 +412,18 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 		return;
 	user_planes(c->a, c->stacks[1].back(), env);
 	c->as.out.clear();
+	c->as.more.clear();
 	c->as.height = c->h;
 	assemble(c->a, env, mode, v, n, c->as);
 	if (c->as.out.empty())
 		return;
 	if (c->a.polygon_stipple && mode >= GL_TRIANGLES && c->a.polygon_mode[0] == GL_FILL && c->a.polygon_mode[1] == GL_FILL)
 		stipple_polygons(c, s, c->as.out);
-	gpu::Draw(c->target, s, &c->as.out[0], (int)c->as.out.size());
+	const gpu::VertexMore *more = env.more && c->as.more.size() == c->as.out.size() ? &c->as.more[0] : NULL;
+	gpu::Draw(c->target, s, &c->as.out[0], (int)c->as.out.size(), more);
 	gpu::State second;
 	if (logic_second_pass(c->a, s, second))
-		gpu::Draw(c->target, second, &c->as.out[0], (int)c->as.out.size());
+		gpu::Draw(c->target, second, &c->as.out[0], (int)c->as.out.size(), more);
 }
 
 // Clears part of the target, or some of its channels: a rectangle over the

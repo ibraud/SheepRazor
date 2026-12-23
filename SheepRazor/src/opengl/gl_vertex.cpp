@@ -96,6 +96,7 @@ static void vtx_attribs(Context *c, const float *pos, const float *nrm, const fl
 		v.col[i] = clamp01(col[i]);
 	memcpy(v.bcol, v.col, sizeof(v.bcol));
 	v.edge = c->a.k.edge_flag != 0;
+	v.sec[0] = v.sec[1] = v.sec[2] = v.bsec[0] = v.bsec[1] = v.bsec[2] = 0;
 	for (int u = 0; u < MAX_UNITS; u++) {
 		float gen[4];
 		const float *in = tex[u];
@@ -112,16 +113,14 @@ static void vtx_attribs(Context *c, const float *pos, const float *nrm, const fl
 			stq[0] = in[0];
 			stq[1] = in[1];
 			stq[2] = in[3];
-			if (u == 0)
-				v.r = in[2];
+			(u == 0 ? v.r : v.r1) = in[2];
 		} else {
 			float t[4];
 			transform(c->stacks[2 + u].back(), in, t);
 			stq[0] = t[0];
 			stq[1] = t[1];
 			stq[2] = t[3];
-			if (u == 0)
-				v.r = t[2];
+			(u == 0 ? v.r : v.r1) = t[2];
 		}
 	}
 }
