@@ -51,6 +51,9 @@ void set_menu_bar_visible_osx(bool visible);
 
 void set_current_directory();
 
+// Ignore and do not keep the window state macOS saves (no "reopen windows?" alert)
+void disable_window_restoration();
+
 bool MetalIsAvailable();
 
 #endif
