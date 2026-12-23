@@ -75,6 +75,7 @@ static void set_enabled(Context *c, uint32 cap, bool on)
 	case GL_COLOR_LOGIC_OP: a.logic_op_on = on; break;
 	case GL_POINT_SMOOTH: a.point_smooth = on; break;
 	case GL_LINE_SMOOTH: a.line_smooth = on; break;
+	case GL_POLYGON_SMOOTH: a.polygon_smooth = on; break;
 	case GL_COLOR_MATERIAL:
 		a.lit.colour_material = on;
 		light::track_colour(a.lit, a.color);

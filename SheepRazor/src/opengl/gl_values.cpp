@@ -380,6 +380,7 @@ void stipple_polygons(Context *c, gpu::State &s, std::vector<gpu::Vertex> &out)
 	s.texture1 = c->stipple_texture;
 	s.filter1 = false;
 	s.sample1 = gpu::SAMPLE_GIVEN;	// Nearest, repeating
+	s.hand1 = 0;
 	s.max_level1 = 0;
 	if (s.alpha_func == 0) {
 		s.alpha_func = gpu::CMP_GT;

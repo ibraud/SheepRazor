@@ -65,6 +65,7 @@ void *TextureNewLevels(int, int, int) { return &fake_texture; }
 void TextureUpdateRect(void *, int, int, int, int, int, const uint32_t *) {}
 void TextureDelete(void *) {}
 void Draw(void *, const State &, const Vertex *, int) {}
+void DrawCovered(void *, const State &, const Vertex *, const Cover *, int) {}
 void Clear(void *, bool, bool, const float *, bool, uint8_t) {}
 void Discard(void *) {}
 bool Finish(void *, uint32_t *) { return false; }

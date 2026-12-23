@@ -249,6 +249,7 @@ static void draw_image(Context *c, int w, int h, const uint32 *image)
 		s.tex_op = 0;
 		s.filter = false;
 		s.sample = 0;
+		s.hand = 0;
 		s.max_level = 0;
 		s.env1 = 0;
 		s.texture1 = NULL;
@@ -412,6 +413,7 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 	s.tex_op = 1;				// Modulated: white texels times the raster colour
 	s.filter = false;
 	s.sample = 0;
+	s.hand = 0;
 	s.max_level = 0;
 	s.alpha_func = 4;			// Discard where the alpha is not above zero
 	s.alpha_ref = 0;

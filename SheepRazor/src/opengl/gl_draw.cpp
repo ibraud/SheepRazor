@@ -129,14 +129,93 @@ static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_l
 		sample |= gpu::SAMPLE_MIP_NEAREST;
 	if (t->min_filter == GL_NEAREST_MIPMAP_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_LINEAR)
 		sample |= gpu::SAMPLE_MIP_LINEAR;
-	// GL_CLAMP is drawn as GL_CLAMP_TO_EDGE: no texel comes from the border
-	// colour. Apple's renderer mixes the border colour in at the edges under
-	// GL_LINEAR, as OpenGL 1.1 says; the graphics cards of the time did not.
+	// GL_CLAMP and GL_CLAMP_TO_EDGE both hold the coordinate; what GL_CLAMP
+	// does more is in hand_sampling()
 	if (t->wrap_s != GL_REPEAT)
 		sample |= gpu::SAMPLE_CLAMP_S;
 	if (t->wrap_t != GL_REPEAT)
 		sample |= gpu::SAMPLE_CLAMP_T;
 	max_level = (uint8)levels;
+}
+
+// A texture's border colour as one of its texels would be kept (see
+// base_pixel in gl_texture.cpp): what its base format has of it
+static void border_texel(const Texture *t, float *out)
+{
+	const float *b = t->border_color;
+	float c[4] = {clamp01(b[0]), clamp01(b[1]), clamp01(b[2]), clamp01(b[3])};
+	switch (t->base) {
+	case GL_RGB: c[3] = 1; break;
+	case GL_LUMINANCE: c[1] = c[2] = c[0]; c[3] = 1; break;
+	case GL_LUMINANCE_ALPHA: c[1] = c[2] = c[0]; break;
+	case GL_ALPHA: c[0] = c[1] = c[2] = 1; break;
+	case GL_INTENSITY: c[1] = c[2] = c[3] = c[0]; break;
+	}
+	memcpy(out, c, sizeof(c));
+}
+
+// The image the engine samples a texture's border texels from: every
+// level as it was given, border included, side by side (gpu::HAND_TEXELS).
+// False if it cannot be made.
+static bool border_atlas(Texture *t, bool one_d)
+{
+	if (t->gpu_atlas && !t->atlas_stale)
+		return true;
+	int aw, ah;
+	gpu::hand_atlas_size(t->w, t->h, one_d, aw, ah);
+	std::vector<uint32> image((size_t)aw * ah, 0);
+	for (int level = 0; level < t->levels && level < MAX_LEVELS; level++) {
+		const int lw = t->level_w[level], lh = one_d ? 1 : t->level_h[level];
+		if (!(t->defined & (1u << level)) || !t->level_border[level] || t->bordered[level].size() != (size_t)lw * lh)
+			continue;
+		const int x0 = gpu::hand_atlas_x(t->w, level);
+		if (x0 + lw > aw || lh > ah)
+			continue;
+		for (int y = 0; y < lh; y++)
+			memcpy(&image[(size_t)y * aw + x0], &t->bordered[level][(size_t)y * lw], (size_t)lw * 4);
+	}
+	if (t->gpu_atlas)
+		gpu::TextureDelete(t->gpu_atlas);
+	t->gpu_atlas = gpu::TextureNew(aw, ah, &image[0]);
+	t->atlas_stale = false;
+	return t->gpu_atlas != NULL;
+}
+
+// GL_CLAMP where a linear filter can reach past the texture's edge (OpenGL
+// 1.2.1, 3.8.5): the texels beyond are the border's, its texels where the
+// image was given with a border and its colour (GL_TEXTURE_BORDER_COLOR)
+// otherwise, so that the edge fades to the border by a half. No GPU sampler
+// does that, and the engine samples such a texture by hand ('hand': see
+// gpu_draw.h). Under the nearest filters GL_CLAMP never reaches the border,
+// and nothing is set here; nor for GL_REPEAT and GL_CLAMP_TO_EDGE.
+static void hand_sampling(const Texture *t, bool one_d, uint8 max_level, void *&gpu_texture, uint8 &hand, uint16 &w, uint16 &h,
+	float *border)
+{
+	const bool linear = t->mag_filter == GL_LINEAR || t->min_filter == GL_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_NEAREST
+		|| t->min_filter == GL_LINEAR_MIPMAP_LINEAR;
+	if (!linear)
+		return;
+	uint8 bits = 0;
+	if (t->wrap_s == GL_CLAMP)
+		bits |= gpu::HAND_BORDER_S;
+	if (t->wrap_t == GL_CLAMP && !one_d)
+		bits |= gpu::HAND_BORDER_T;
+	if (!bits)
+		return;
+	if (one_d)
+		bits |= gpu::HAND_1D;
+	w = (uint16)t->w;
+	h = (uint16)t->h;
+	border_texel(t, border);
+	// Border texels, where every level that can be drawn was given with them
+	bool texels = true;
+	for (int level = 0; level <= max_level && texels; level++)
+		texels = t->level_border[level] != 0;
+	if (texels && border_atlas(const_cast<Texture *>(t), one_d)) {
+		bits |= gpu::HAND_TEXELS;
+		gpu_texture = t->gpu_atlas;
+	}
+	hand = bits;
 }
 
 // The units the engine draws: the second only where its shaders sample it
@@ -188,6 +267,7 @@ static void unit1_state(Context *c, gpu::State &s)
 		return;
 	s.texture1 = t1->gpu;
 	sampling(t1, s.sample1, s.filter1, s.max_level1);
+	hand_sampling(t1, !unit.texture_2d, s.max_level1, s.texture1, s.hand1, s.tex_w1, s.tex_h1, s.border_color1);
 	s.lod_bias1 = unit.lod_bias;
 	const bool alpha_only = t1->base == GL_ALPHA, intensity = t1->base == GL_INTENSITY;
 	switch (unit.env_mode) {
@@ -214,6 +294,7 @@ static void unit0_state(const Attribs &a, const Texture *t, gpu::State &s, Env &
 {
 	s.texture = t->gpu;
 	sampling(t, s.sample, s.filter, s.max_level);
+	hand_sampling(t, !a.tu[0].texture_2d, s.max_level, s.texture, s.hand, s.tex_w, s.tex_h, s.border_color);
 	s.lod_bias = a.tu[0].lod_bias;
 
 	env.textured = true;
@@ -264,71 +345,33 @@ static uint8 blend_op(uint32 equation)
 	return gpu::BO_ADD;
 }
 
-// OpenGL's logic ops (glLogicOp with GL_COLOR_LOGIC_OP on), which the GPU
-// API does not have, by blending. With s the fragment's colour and d the
-// frame's, each channel 0 to 1: s AND d is s * d, s OR d is s * (1 - d) + d,
-// s XOR d is s * (1 - d) + d * (1 - s), NOT x is 1 - x. These are the bits'
-// own results where every channel of s is 0 or 1 (white, black, the pure
-// colours), whatever d is; GL_CLEAR, GL_SET, GL_COPY, GL_COPY_INVERTED,
-// GL_NOOP and GL_INVERT are exact for any s. For other colours the
-// arithmetic is not the bits': GL_XOR with a grey does not give the frame
-// back when drawn twice.
-//
-// 'then' is an operation to draw the same triangles with afterwards, for
-// the two that are not one blend: GL_NAND is GL_AND then GL_INVERT, and
-// GL_OR_REVERSE is GL_INVERT then GL_OR. Where triangles of one draw lie
-// over each other, the second pass sees the first of both.
-struct LogicOp {
-	uint8 src_mode, src, dst;
-	uint32 then;
-};
-
-static const LogicOp &logic_op(uint32 op)
-{
-	using namespace gpu;
-	static const LogicOp ops[16] = {
-		/* GL_CLEAR */ {SRC_DRAWN, BF_ZERO, BF_ZERO, 0},
-		/* GL_AND */ {SRC_DRAWN, BF_DST_COLOR, BF_ZERO, 0},
-		/* GL_AND_REVERSE */ {SRC_DRAWN, BF_ONE_MINUS_DST_COLOR, BF_ZERO, 0},
-		/* GL_COPY */ {SRC_DRAWN, BF_ONE, BF_ZERO, 0},
-		/* GL_AND_INVERTED */ {SRC_DRAWN, BF_ZERO, BF_ONE_MINUS_SRC_COLOR, 0},
-		/* GL_NOOP */ {SRC_DRAWN, BF_ZERO, BF_ONE, 0},
-		/* GL_XOR */ {SRC_DRAWN, BF_ONE_MINUS_DST_COLOR, BF_ONE_MINUS_SRC_COLOR, 0},
-		/* GL_OR */ {SRC_DRAWN, BF_ONE_MINUS_DST_COLOR, BF_ONE, 0},
-		/* GL_NOR */ {SRC_INVERTED, BF_ONE_MINUS_DST_COLOR, BF_ZERO, 0},
-		/* GL_EQUIV */ {SRC_INVERTED, BF_ONE_MINUS_DST_COLOR, BF_ONE_MINUS_SRC_COLOR, 0},
-		/* GL_INVERT */ {SRC_ONE, BF_ONE_MINUS_DST_COLOR, BF_ZERO, 0},
-		/* GL_OR_REVERSE */ {SRC_ONE, BF_ONE_MINUS_DST_COLOR, BF_ZERO, GL_OR},
-		/* GL_COPY_INVERTED */ {SRC_INVERTED, BF_ONE, BF_ZERO, 0},
-		/* GL_OR_INVERTED */ {SRC_INVERTED, BF_ONE_MINUS_DST_COLOR, BF_ONE, 0},
-		/* GL_NAND */ {SRC_DRAWN, BF_DST_COLOR, BF_ZERO, GL_INVERT},
-		/* GL_SET */ {SRC_ONE, BF_ONE, BF_ZERO, 0}
-	};
-	return ops[op >= GL_CLEAR && op <= GL_SET ? op - GL_CLEAR : GL_COPY - GL_CLEAR];
-}
-
+// OpenGL's logic ops (glLogicOp with GL_COLOR_LOGIC_OP on; OpenGL 1.2.1,
+// 4.1.9): the fragment's colour and the frame's are put together bit by
+// bit, as the numbers the frame keeps. Five of the sixteen come out of a
+// blend exactly, whatever the colours, and are drawn so: GL_CLEAR, GL_COPY,
+// GL_NOOP, GL_SET, and GL_INVERT, which is one less the frame's colour. The
+// rest need the bits, and are the engine's logic op (gpu::State::logic_op),
+// which costs it a copy of the part of the frame they are drawn on.
+// logic_state() is called only with GL_COLOR_LOGIC_OP on: off, nothing of
+// this is in a draw's way.
 static void logic_state(uint32 op, gpu::State &s)
 {
-	const LogicOp &l = logic_op(op);
-	s.src_mode = l.src_mode;
-	s.src_factor = l.src;
-	s.dst_factor = l.dst;
-	s.blend_op = gpu::BO_ADD;
-}
-
-// The state of the second pass a logic op needs, from the first's; false
-// for the fourteen that are done in one
-static bool logic_second_pass(const Attribs &a, const gpu::State &first, gpu::State &second)
-{
-	if (!a.logic_op_on || !logic_op(a.logic_op).then)
-		return false;
-	second = first;
-	logic_state(logic_op(a.logic_op).then, second);
-	// The first pass has written the depths this one is tested against, and done the stencil's work
-	if (first.z_func && first.z_write && (first.z_func == gpu::CMP_LT || first.z_func == gpu::CMP_GT || first.z_func == gpu::CMP_NE))
-		second.z_func = gpu::CMP_EQ;
-	second.stencil_fail = second.stencil_zfail = second.stencil_zpass = gpu::SO_KEEP;
-	return true;
+	using namespace gpu;
+	s.src_mode = SRC_DRAWN;
+	s.src_factor = BF_ONE;
+	s.dst_factor = BF_ZERO;
+	s.blend_op = BO_ADD;
+	switch (op) {
+	case GL_CLEAR: s.src_factor = BF_ZERO; break;
+	case GL_COPY: break;
+	case GL_NOOP: s.src_factor = BF_ZERO; s.dst_factor = BF_ONE; break;
+	case GL_INVERT: s.src_mode = SRC_ONE; s.src_factor = BF_ONE_MINUS_DST_COLOR; break;
+	case GL_SET: s.src_mode = SRC_ONE; break;
+	default:
+		if (op > GL_CLEAR && op < GL_SET)
+			s.logic_op = (uint8)(LOGIC_CLEAR + (op - GL_CLEAR));
+		break;
+	}
 }
 
 // The state to draw with now. False if nothing would be drawn.
@@ -389,14 +432,17 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 	c->as.out.clear();
 	c->as.height = c->h;
 	assemble(c->a, env, mode, v, n, c->as);
+	// What is antialiased comes apart from the rest (see Assembly)
+	if (!c->as.cov_out.empty()) {
+		gpu::DrawCovered(c->target, s, &c->as.cov_out[0], &c->as.cov[0], (int)c->as.cov_out.size());
+		c->as.cov_out.clear();
+		c->as.cov.clear();
+	}
 	if (c->as.out.empty())
 		return;
 	if (c->a.polygon_stipple && mode >= GL_TRIANGLES && c->a.polygon_mode[0] == GL_FILL && c->a.polygon_mode[1] == GL_FILL)
 		stipple_polygons(c, s, c->as.out);
 	gpu::Draw(c->target, s, &c->as.out[0], (int)c->as.out.size());
-	gpu::State second;
-	if (logic_second_pass(c->a, s, second))
-		gpu::Draw(c->target, second, &c->as.out[0], (int)c->as.out.size());
 }
 
 // Clears part of the target, or some of its channels: a rectangle over the

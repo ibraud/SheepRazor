@@ -258,25 +258,33 @@ inline const float *corner_colour(const WinV &w, const Vtx *flat, bool back)
 	return back ? w.bcol : w.col;
 }
 
-// Points and lines, as Apple's renderer was measured to draw them (and as
-// OpenGL 1.1's 3.3 and 3.4 say):
+// Points and lines, as OpenGL 1.2.1 has them (3.3, 3.4):
 // - plain, they are whole pixels. The size or width is rounded to a whole
-//   number, at least 1. A point is a square of that many pixels, centred
-//   on the pixel it is in (odd sizes) or on the pixel corner nearest to it
-//   (even ones). A line is that many pixels across in the direction it
-//   runs least along, up or to the right of its own pixel by the half of
-//   the width less one, rounded down, and the rest the other way.
+//   number, at least 1 and at most the greatest the library gives
+//   (MAX_POINT_SIZE, MAX_LINE_WIDTH). A point is a square of that many
+//   pixels, centred on the pixel it is in (odd sizes) or on the pixel
+//   corner nearest to it (even ones). A line is that many pixels across in
+//   the direction it runs least along, the line itself in their middle
+//   (3.4.2: the line is moved back by half of the width less one, and each
+//   of its pixels becomes a row of them from there on).
 // - smooth (GL_POINT_SMOOTH, GL_LINE_SMOOTH), a point is a disc and a line
-//   a rectangle of the size or width given, and alpha falls from the
-//   colour's to nothing over the pixel centred on the edge, which is the
-//   coverage of a pixel there for an edge along the pixels. It shows where
-//   the program blends by alpha, as such programs do.
+//   a rectangle of the size or width given, to the same greatest, and each
+//   fragment's alpha is multiplied by the part of its pixel that the shape
+//   covers. The GPU works that out (gpu::DrawCovered): the shape goes to it
+//   as two triangles a pixel wider all round, each vertex with where it is
+//   from the shape's edges or centre.
 
-// A whole number of pixels for a size or width
-inline int whole_pixels(float size)
+// A whole number of pixels for a size or width, to the greatest there is
+inline int whole_pixels(float size, float most)
 {
-	const float n = floorf(size + 0.5f);
-	return n < 1 ? 1 : n > 4096 ? 4096 : (int)n;
+	const float n = floorf((size < most ? size : most) + 0.5f);
+	return n < 1 ? 1 : (int)n;
+}
+
+// The size or width a smooth point or line is drawn at
+inline float smooth_size(float size, float most)
+{
+	return size > most ? most : size > 0 ? size : 1;
 }
 
 void emit_quad(Assembly &as, const WinV *q, const float *const *cols, const Env &env)
@@ -286,48 +294,100 @@ void emit_quad(Assembly &as, const WinV *q, const float *const *cols, const Env 
 		emit(as, q[order[i]], cols[order[i]], env, 0);
 }
 
-// A smooth line: across it, three strips. alpha_at holds the alpha factor
-// at the four distances.
+// As emit(), for a vertex of an antialiased shape: it goes to as.cov_out, with c
+void emit_covered(Assembly &as, const WinV &w, const float *col, const Env &env, float z_offset, const gpu::Cover &c)
+{
+	emit(as, w, col, env, z_offset);
+	as.cov_out.push_back(as.out.back());
+	as.out.pop_back();
+	as.cov.push_back(c);
+}
+
+// The direction (x, y) in the window, y up, as gpu::Cover::m has it: an
+// angle from 0 to 2 pi in the target's pixels, whose y runs down
+inline float cover_angle(float x, float y)
+{
+	const float a = atan2f(-y, x);
+	return a < 0 ? a + 6.2831853f : a;
+}
+
+// How far beyond a shape's edge its triangles reach: a pixel whose centre
+// is further out than 0.71 has nothing of the shape in it
+const float COVER_MARGIN = 1;
+
+// The vertex a part t of the way from a to b, t below 0 or above 1 too
+// (the colours apart: see part_colour)
+void part_way(const WinV &a, const WinV &b, float t, WinV &r)
+{
+	r = a;
+	const float *fa = &a.x, *fb = &b.x;
+	float *fr = &r.x;
+	for (size_t k = 0; k < offsetof(WinV, col) / sizeof(float); k++)
+		fr[k] = fa[k] + (fb[k] - fa[k]) * t;
+	// Past an end, 1/w may not be what any point of the line has: the end's own then
+	r.fog = clamp01(r.fog);
+	if (!(r.inv_w > 0)) {
+		const WinV &end = t < 0.5f ? a : b;
+		const float x = r.x, y = r.y, z = r.z;
+		r = end;
+		r.x = x; r.y = y; r.z = z;
+	}
+}
+
+void part_colour(const float *col_a, const float *col_b, float t, float *col)
+{
+	for (int k = 0; k < 4; k++)
+		col[k] = clamp01(col_a[k] + (col_b[k] - col_a[k]) * t);
+}
+
+// A smooth line: the rectangle 'width' wide round the line from a to b,
+// its ends square across it (3.4.2). Nothing where the line has no length.
 void smooth_segment(Assembly &as, const WinV &a, const WinV &b, const float *col_a, const float *col_b, const Env &env, float width)
 {
-	float dx = b.x - a.x, dy = b.y - a.y;
+	const float dx = b.x - a.x, dy = b.y - a.y;
 	const float len = sqrtf(dx * dx + dy * dy);
-	if (len < 1e-6f)
+	if (!(len > 1e-6f))
 		return;
-	const float nx = -dy / len, ny = dx / len;
-	const float hw = (width > 0 ? width : 1) * 0.5f;
-	const float core = hw > 0.5f ? hw - 0.5f : 0, outer = hw + 0.5f;
-	// A line thinner than a pixel covers that much of the pixel under it
-	const float peak = hw < 0.5f ? hw * 2 : 1;
-	const float clear_a[4] = {col_a[0], col_a[1], col_a[2], 0}, clear_b[4] = {col_b[0], col_b[1], col_b[2], 0};
-	const float peak_a[4] = {col_a[0], col_a[1], col_a[2], col_a[3] * peak};
-	const float peak_b[4] = {col_b[0], col_b[1], col_b[2], col_b[3] * peak};
-	const float at[4] = {-outer, -core, core, outer};
-	for (int k = 0; k < 3; k++) {
-		if (at[k] == at[k + 1])
-			continue;
-		WinV q[4] = {a, a, b, b};
-		q[0].x += nx * at[k]; q[0].y += ny * at[k];
-		q[1].x += nx * at[k + 1]; q[1].y += ny * at[k + 1];
-		q[2].x += nx * at[k + 1]; q[2].y += ny * at[k + 1];
-		q[3].x += nx * at[k]; q[3].y += ny * at[k];
-		const bool in0 = k != 0, in1 = k != 2;		// Whether each side of the strip is at full alpha
-		const float *cols[4] = {in0 ? peak_a : clear_a, in1 ? peak_a : clear_a, in1 ? peak_b : clear_b, in0 ? peak_b : clear_b};
-		emit_quad(as, q, cols, env);
+	const float tx = dx / len, ty = dy / len, nx = -ty, ny = tx;
+	const float hw = width * 0.5f, e = COVER_MARGIN;
+	gpu::Cover c;
+	// The two sides and the two ends: where each one's inside is
+	c.m[0] = cover_angle(-nx, -ny);
+	c.m[1] = cover_angle(nx, ny);
+	c.m[2] = cover_angle(tx, ty);
+	c.m[3] = cover_angle(-tx, -ty);
+	// Along the line from a, and across it
+	const float along[4] = {-e, -e, len + e, len + e}, across[4] = {-(hw + e), hw + e, hw + e, -(hw + e)};
+	WinV q[4];
+	float cols[4][4];
+	gpu::Cover cs[4];
+	for (int i = 0; i < 4; i++) {
+		part_way(a, b, along[i] / len, q[i]);
+		q[i].x = a.x + tx * along[i] + nx * across[i];
+		q[i].y = a.y + ty * along[i] + ny * across[i];
+		part_colour(col_a, col_b, along[i] / len, cols[i]);
+		cs[i] = c;
+		cs[i].d[0] = hw - across[i];
+		cs[i].d[1] = hw + across[i];
+		cs[i].d[2] = along[i];
+		cs[i].d[3] = len - along[i];
 	}
+	static const int order[6] = {0, 1, 2, 0, 2, 3};
+	for (int i = 0; i < 6; i++)
+		emit_covered(as, q[order[i]], cols[order[i]], env, 0, cs[order[i]]);
 }
 
 void draw_segment(const Attribs &st, Assembly &as, const WinV &a, const WinV &b, const float *col_a, const float *col_b, const Env &env)
 {
 	if (st.line_smooth) {
-		smooth_segment(as, a, b, col_a, col_b, env, st.line_width);
+		smooth_segment(as, a, b, col_a, col_b, env, smooth_size(st.line_width, MAX_LINE_WIDTH));
 		return;
 	}
-	const int n = whole_pixels(st.line_width);
+	const int n = whole_pixels(st.line_width, MAX_LINE_WIDTH);
 	const bool x_major = fabsf(b.x - a.x) >= fabsf(b.y - a.y);
-	// From the near edge of the line's own pixel, less the pixels on that
-	// side. The 64th keeps a line along a pixel boundary in the pixel above.
-	const float lo = -0.5f - (float)((n - 1) / 2) + 1.0f / 64, hi = lo + n;
+	// Half the width either side of the line. The 64th keeps a line along a
+	// pixel boundary in the pixel above.
+	const float lo = -0.5f * n + 1.0f / 64, hi = lo + n;
 	const float ox = x_major ? 0 : 1, oy = x_major ? 1 : 0;
 	WinV q[4] = {a, a, b, b};
 	q[0].x += ox * lo; q[0].y += oy * lo;
@@ -338,34 +398,23 @@ void draw_segment(const Attribs &st, Assembly &as, const WinV &a, const WinV &b,
 	emit_quad(as, q, cols, env);
 }
 
-// A smooth point: a disc at full alpha to half a pixel inside the radius,
-// and a ring round it that fades out to half a pixel beyond
+// A smooth point: the disc of the point's size round it (3.3)
 void smooth_point(const Attribs &st, Assembly &as, const WinV &p, const float *col, const Env &env)
 {
-	const float r = (st.point_size > 0 ? st.point_size : 1) * 0.5f;
-	const float core = r > 0.5f ? r - 0.5f : 0, outer = r + 0.5f;
-	const float peak = r < 0.5f ? r * 2 : 1;
-	const float full[4] = {col[0], col[1], col[2], col[3] * peak}, clear[4] = {col[0], col[1], col[2], 0};
-	const int steps = r < 4 ? 16 : r < 16 ? 32 : 64;
-	float cx = 1, cy = 0;
-	for (int i = 1; i <= steps; i++) {
-		const float angle = 6.2831853f * i / steps;
-		const float nx = i == steps ? 1 : cosf(angle), ny = i == steps ? 0 : sinf(angle);
-		WinV c0 = p, c1 = p, o0 = p, o1 = p;
-		c0.x += cx * core; c0.y += cy * core;
-		c1.x += nx * core; c1.y += ny * core;
-		o0.x += cx * outer; o0.y += cy * outer;
-		o1.x += nx * outer; o1.y += ny * outer;
-		if (core > 0) {
-			emit(as, p, full, env, 0);
-			emit(as, c0, full, env, 0);
-			emit(as, c1, full, env, 0);
-		}
-		const WinV q[4] = {c0, o0, o1, c1};
-		const float *cols[4] = {full, clear, clear, full};
-		emit_quad(as, q, cols, env);
-		cx = nx;
-		cy = ny;
+	const float r = smooth_size(st.point_size, MAX_POINT_SIZE) * 0.5f, h = r + COVER_MARGIN;
+	static const float sx[4] = {-1, 1, 1, -1}, sy[4] = {-1, -1, 1, 1};
+	static const int order[6] = {0, 1, 2, 0, 2, 3};
+	for (int i = 0; i < 6; i++) {
+		const int k = order[i];
+		WinV q = p;
+		q.x += sx[k] * h;
+		q.y += sy[k] * h;
+		gpu::Cover c;
+		c.m[0] = gpu::COVER_DISC;
+		c.d[0] = sx[k] * h;
+		c.d[1] = -sy[k] * h;			// The target's y runs down
+		c.d[2] = r;
+		emit_covered(as, q, col, env, 0, c);
 	}
 }
 
@@ -375,7 +424,7 @@ void draw_point_win(const Attribs &st, Assembly &as, const WinV &p, const float 
 		smooth_point(st, as, p, col, env);
 		return;
 	}
-	const int n = whole_pixels(st.point_size);
+	const int n = whole_pixels(st.point_size, MAX_POINT_SIZE);
 	const float x0 = (n & 1) ? floorf(p.x) - (n - 1) / 2 : floorf(p.x + 0.5f) - n / 2;
 	const float y0 = (n & 1) ? floorf(p.y) - (n - 1) / 2 : floorf(p.y + 0.5f) - n / 2;
 	WinV q[4] = {p, p, p, p};
@@ -388,38 +437,197 @@ void draw_point_win(const Attribs &st, Assembly &as, const WinV &p, const float 
 }
 
 // A stippled line: the parts of it whose bits of glLineStipple's pattern
-// are set. A bit is for 'repeat' pixels along the line's longer side, and
-// as.stipple counts the pixels so far: on across the lines of a strip.
+// are set. A bit is for 'repeat' steps along the line, and as.stipple
+// counts the steps so far: on across the lines of a strip. A step is a
+// pixel along the line's longer side or, for a smooth line, a unit of its
+// length: each is one of the squares the line's rectangle is cut into
+// (3.4.2).
 void draw_stippled(const Attribs &st, Assembly &as, const WinV &a, const WinV &b, const float *col_a, const float *col_b,
 	const Env &env)
 {
 	const float dx = fabsf(b.x - a.x), dy = fabsf(b.y - a.y);
-	const int n = (int)((dx > dy ? dx : dy) + 0.5f);
+	const int n = (int)((st.line_smooth ? sqrtf(dx * dx + dy * dy) : dx > dy ? dx : dy) + 0.5f);
+	const int repeat = st.line_repeat > 0 ? st.line_repeat : 1;
 	int start = -1;
 	for (int i = 0; i <= n; i++) {
-		const bool on = i < n && ((st.line_pattern >> (((as.stipple + i) / st.line_repeat) & 15)) & 1);
+		const bool on = i < n && ((st.line_pattern >> (((as.stipple + i) / repeat) & 15)) & 1);
 		if (on && start < 0)
 			start = i;
 		if (on || start < 0)
 			continue;
-		// Pixels start to i - 1: the ends are a part of the way along, and so are their colours
+		// Steps start to i - 1: the ends are a part of the way along, and so are their colours
 		const float t0 = (float)start / n, t1 = (float)i / n;
-		WinV p0 = a, p1 = a;
-		const float *fa = &a.x, *fb = &b.x;
-		float *f0 = &p0.x, *f1 = &p1.x;
-		for (size_t k = 0; k < offsetof(WinV, col) / sizeof(float); k++) {
-			f0[k] = fa[k] + (fb[k] - fa[k]) * t0;
-			f1[k] = fa[k] + (fb[k] - fa[k]) * t1;
-		}
+		WinV p0, p1;
+		part_way(a, b, t0, p0);
+		part_way(a, b, t1, p1);
 		float c0[4], c1[4];
-		for (int k = 0; k < 4; k++) {
-			c0[k] = col_a[k] + (col_b[k] - col_a[k]) * t0;
-			c1[k] = col_a[k] + (col_b[k] - col_a[k]) * t1;
-		}
+		part_colour(col_a, col_b, t0, c0);
+		part_colour(col_a, col_b, t1, c1);
 		draw_segment(st, as, p0, p1, c0, c1, env);
 		start = -1;
 	}
 	as.stipple += n;
+}
+
+// A line between two window vertices, stippled or not as the state says
+inline void draw_win_line(const Attribs &st, Assembly &as, const WinV &a, const WinV &b, const float *col_a, const float *col_b,
+	const Env &env)
+{
+	if (st.line_stipple)
+		draw_stippled(st, as, a, b, col_a, col_b, env);
+	else
+		draw_segment(st, as, a, b, col_a, col_b, env);
+}
+
+// --- Antialiased polygons (GL_POLYGON_SMOOTH; OpenGL 1.2.1, 3.5.1) ---
+
+// The vertex at (x, y) of the plane through a triangle's three, inside it or
+// not: what the GPU would interpolate there. The colours and what else it
+// weighs by 1/w are found the same way. Where 1/w would not be above 0,
+// the vertex is 'nearest' moved there.
+gpu::Vertex on_plane(const gpu::Vertex *t, float den, float x, float y, int nearest)
+{
+	const float l1 = ((x - t[0].x) * (t[2].y - t[0].y) - (t[2].x - t[0].x) * (y - t[0].y)) / den;
+	const float l2 = ((t[1].x - t[0].x) * (y - t[0].y) - (x - t[0].x) * (t[1].y - t[0].y)) / den;
+	const float l[3] = {1 - l1 - l2, l1, l2};
+	gpu::Vertex r = t[nearest];
+	r.x = x;
+	r.y = y;
+	const float iw = l[0] * t[0].inv_w + l[1] * t[1].inv_w + l[2] * t[2].inv_w;
+	const float least = 1e-3f * t[nearest].inv_w;
+	if (!(iw > least))
+		return r;
+	r.inv_w = iw;
+#define FLAT(m) r.m = l[0] * t[0].m + l[1] * t[1].m + l[2] * t[2].m
+#define DEEP(m) r.m = (l[0] * t[0].m * t[0].inv_w + l[1] * t[1].m * t[1].inv_w + l[2] * t[2].m * t[2].inv_w) / iw
+	FLAT(z); FLAT(u); FLAT(v); FLAT(u1); FLAT(v1); FLAT(g1);
+	DEEP(r); DEEP(g); DEEP(b); DEEP(a); DEEP(kr); DEEP(kg); DEEP(kb); DEEP(sr); DEEP(sg); DEEP(sb); DEEP(rq);
+#undef FLAT
+#undef DEEP
+	r.z = clamp01(r.z);
+	r.r = clamp01(r.r); r.g = clamp01(r.g); r.b = clamp01(r.b); r.a = clamp01(r.a);
+	return r;
+}
+
+// An edge of a polygon in the target's pixels: n . p - c is how far p is inside it
+struct PolyEdge {
+	float nx, ny, c;
+	float angle;				// Of (nx, ny): Cover::m
+	bool ok;					// False for an edge with no length
+};
+
+// A polygon of m corners drawn by coverage: each fragment's alpha times the
+// part of its pixel inside the polygon. A triangle is one triangle, moved
+// out by a pixel along its edges so that every pixel it touches gets a
+// fragment, and its fragments are tried against its three edges. A polygon
+// of more corners is a fan round its middle, each triangle moved out along
+// the one edge of the polygon it has; between two of the fan's triangles a
+// pixel still goes to one of them. A triangle's fragments are tried against
+// its edge, the edges before and after it, and the edge across the polygon
+// from it: all of a quad's. A polygon of more corners than four is right
+// but where it is so small or thin that a pixel has another of its edges in it.
+void smooth_polygon(Assembly &as, const WinV *win, int m, const Vtx *flat, bool back, const Env &env, float z_offset)
+{
+	// The corners as the GPU would get them
+	const size_t at = as.out.size();
+	for (int i = 0; i < m; i++)
+		emit(as, win[i], corner_colour(win[i], flat, back), env, z_offset);
+	std::vector<gpu::Vertex> v(as.out.begin() + at, as.out.end());
+	as.out.resize(at);
+
+	float area = 0;
+	for (int i = 0; i < m; i++)
+		area += v[i].x * v[(i + 1) % m].y - v[(i + 1) % m].x * v[i].y;
+	if (area == 0)
+		return;
+	const float turn = area > 0 ? 1.0f : -1.0f;
+	std::vector<PolyEdge> edge(m);
+	for (int i = 0; i < m; i++) {
+		const gpu::Vertex &p = v[i], &q = v[(i + 1) % m];
+		const float ex = q.x - p.x, ey = q.y - p.y, len = sqrtf(ex * ex + ey * ey);
+		PolyEdge &e = edge[i];
+		e.ok = len > 1e-6f;
+		if (!e.ok)
+			continue;
+		e.nx = -ey / len * turn;
+		e.ny = ex / len * turn;
+		e.c = e.nx * p.x + e.ny * p.y;
+		e.angle = atan2f(e.ny, e.nx);		// In the target's pixels already
+		if (e.angle < 0)
+			e.angle += 6.2831853f;
+	}
+
+	// The middle of a polygon of more corners than three: the mean of its
+	// corners, as the GPU would interpolate it (see on_plane)
+	gpu::Vertex mid = v[0];
+	if (m > 3) {
+		float *f = &mid.x;
+		const int fields = sizeof(gpu::Vertex) / sizeof(float);
+		for (int k = 0; k < fields; k++)
+			f[k] = 0;
+		// Positions, 1/w and what is not weighed by it as they are; the rest weighed by 1/w
+		static const bool deep[20] = {0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0};
+		static_assert(sizeof(gpu::Vertex) == 20 * sizeof(float), "a Vertex is twenty numbers");
+		for (int i = 0; i < m; i++) {
+			const float *g = &v[i].x;
+			for (int k = 0; k < fields; k++)
+				f[k] += (deep[k] ? g[k] * v[i].inv_w : g[k]) / m;
+		}
+		for (int k = 0; k < fields; k++)
+			if (deep[k])
+				f[k] = mid.inv_w > 0 ? f[k] / mid.inv_w : (&v[0].x)[k];
+	}
+
+	const int tris = m > 3 ? m : 1;
+	for (int i = 0; i < tris; i++) {
+		gpu::Vertex tri[3] = {v[0], v[1], v[2]};
+		// The triangle's sides: the polygon's edge a side is on, or -1 for a side inside the polygon
+		int side[3] = {0, 1, 2};
+		int slot[4] = {0, 1, 2, -1};
+		if (m > 3) {
+			tri[0] = mid; tri[1] = v[i]; tri[2] = v[(i + 1) % m];
+			side[0] = side[2] = -1;
+			side[1] = i;
+			slot[0] = i; slot[1] = (i + m - 1) % m; slot[2] = (i + 1) % m; slot[3] = (i + m / 2) % m;
+			if (slot[3] == slot[1] || slot[3] == slot[2])
+				slot[3] = -1;
+		}
+		const float den = (tri[1].x - tri[0].x) * (tri[2].y - tri[0].y) - (tri[2].x - tri[0].x) * (tri[1].y - tri[0].y);
+		if (fabsf(den) < 1e-6f)
+			continue;
+		// Each side's line: a polygon's edge moved out by the margin, or a side as it is
+		float sn[3][2], sc[3];
+		for (int k = 0; k < 3; k++) {
+			const gpu::Vertex &p = tri[k], &q = tri[(k + 1) % 3];
+			if (side[k] >= 0 && edge[side[k]].ok) {
+				sn[k][0] = edge[side[k]].nx; sn[k][1] = edge[side[k]].ny;
+				sc[k] = edge[side[k]].c - COVER_MARGIN;
+			} else {
+				const float ex = q.x - p.x, ey = q.y - p.y, len = sqrtf(ex * ex + ey * ey);
+				const float way = den > 0 ? 1.0f : -1.0f;
+				sn[k][0] = len > 0 ? -ey / len * way : 0;
+				sn[k][1] = len > 0 ? ex / len * way : 0;
+				sc[k] = sn[k][0] * p.x + sn[k][1] * p.y;
+			}
+		}
+		gpu::Cover c;
+		for (int k = 0; k < 4; k++)
+			c.m[k] = slot[k] >= 0 && edge[slot[k]].ok ? edge[slot[k]].angle : gpu::COVER_NO_EDGE;
+		// Its corners, where the sides' lines meet
+		for (int k = 0; k < 3; k++) {
+			const int j = (k + 2) % 3;			// The side before corner k
+			const float det = sn[j][0] * sn[k][1] - sn[j][1] * sn[k][0];
+			float x = tri[k].x, y = tri[k].y;
+			if (fabsf(det) > 1e-6f) {
+				x = (sc[j] * sn[k][1] - sc[k] * sn[j][1]) / det;
+				y = (sn[j][0] * sc[k] - sn[k][0] * sc[j]) / det;
+			}
+			as.cov_out.push_back(on_plane(tri, den, x, y, k));
+			for (int e = 0; e < 4; e++)
+				c.d[e] = slot[e] >= 0 && edge[slot[e]].ok ? edge[slot[e]].nx * x + edge[slot[e]].ny * y - edge[slot[e]].c : 0;
+			as.cov.push_back(c);
+		}
+	}
 }
 
 // A line in clip coordinates
@@ -444,11 +652,7 @@ void draw_line(const Attribs &st, Assembly &as, const Vtx &a0, const Vtx &b0, co
 	to_window(st, a, wv[0]);
 	to_window(st, b, wv[1]);
 	projective(wv, 2, env);
-	const WinV &wa = wv[0], &wb = wv[1];
-	if (st.line_stipple)
-		draw_stippled(st, as, wa, wb, flat ? flat : a.col, flat ? flat : b.col, env);
-	else
-		draw_segment(st, as, wa, wb, flat ? flat : a.col, flat ? flat : b.col, env);
+	draw_win_line(st, as, wv[0], wv[1], flat ? flat : a.col, flat ? flat : b.col, env);
 }
 
 void draw_point(const Attribs &st, Assembly &as, const Vtx &v, const Env &env)
@@ -554,13 +758,14 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 	const uint32 mode = st.polygon_mode[front ? 0 : 1];
 	const float z_offset = polygon_offset(st, mode, &win[0], m);
 	if (mode == GL_LINE) {
+		as.stipple = 0;				// The pattern starts again at each polygon, and runs on round its edges
 		for (int i = 0; i < m; i++) {
 			if (!all_edges && !(clip ? as.clip_a[i].edge : in[i]->edge))
 				continue;
 			WinV a = win[i], b = win[(i + 1) % m];
 			a.z += z_offset;
 			b.z += z_offset;
-			draw_segment(st, as, a, b, corner_colour(a, flat, back), corner_colour(b, flat, back), env);
+			draw_win_line(st, as, a, b, corner_colour(a, flat, back), corner_colour(b, flat, back), env);
 		}
 		return;
 	}
@@ -572,6 +777,10 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 			p.z += z_offset;
 			draw_point_win(st, as, p, corner_colour(p, flat, back), env);
 		}
+		return;
+	}
+	if (st.polygon_smooth) {
+		smooth_polygon(as, &win[0], m, flat, back, env, z_offset);
 		return;
 	}
 	for (int i = 1; i + 1 < m; i++) {

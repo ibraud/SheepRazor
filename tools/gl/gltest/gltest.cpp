@@ -1313,6 +1313,505 @@ static void over_check(uint32 ctx, const Port &win, const char *what, uint32 cap
 	expect(what, win, 32, 32, want, tolerance);
 }
 
+// OpenGL's logic ops on the bits of any colours (OpenGL 1.2.1, 4.1.9). What is
+// wanted is worked out here, from the numbers an 8-bit target keeps.
+static uint32 logic_result(int op, uint32 s, uint32 d)
+{
+	switch (op) {
+	case 0: return 0;
+	case 1: return s & d;
+	case 2: return s & ~d & 0xffffff;
+	case 3: return s;
+	case 4: return ~s & d;
+	case 5: return d;
+	case 6: return s ^ d;
+	case 7: return s | d;
+	case 8: return ~(s | d) & 0xffffff;
+	case 9: return ~(s ^ d) & 0xffffff;
+	case 10: return ~d & 0xffffff;
+	case 11: return (s | ~d) & 0xffffff;
+	case 12: return ~s & 0xffffff;
+	case 13: return (~s | d) & 0xffffff;
+	case 14: return ~(s & d) & 0xffffff;
+	}
+	return 0xffffff;
+}
+
+static void color_bytes(uint32 rgb)
+{
+	C(glColor4f, (rgb >> 16 & 255) / 255.0, (rgb >> 8 & 255) / 255.0, (rgb & 255) / 255.0, 1.0);
+}
+
+static void logic_bit_tests(uint32 ctx, const Port &win)
+{
+	static const char *const op_names[16] = {"GL_CLEAR", "GL_AND", "GL_AND_REVERSE", "GL_COPY", "GL_AND_INVERTED", "GL_NOOP",
+		"GL_XOR", "GL_OR", "GL_NOR", "GL_EQUIV", "GL_INVERT", "GL_OR_REVERSE", "GL_COPY_INVERTED", "GL_OR_INVERTED",
+		"GL_NAND", "GL_SET"};
+	// Colours with bits of every kind in each channel
+	const uint32 d = 0x9c5a33, s = 0xc6a50f;
+	char what[100];
+	for (int op = 0; op < 16; op++) {
+		clear(0, 0, 0);
+		C(glDisable, GL_COLOR_LOGIC_OP);
+		color_bytes(d);
+		quad(-1, -1, 1, 1);
+		C(glEnable, GL_COLOR_LOGIC_OP);
+		C(glLogicOp, GL_CLEAR + op);
+		color_bytes(s);
+		quad(-1, -1, 0, 1);
+		C(aglSwapBuffers, ctx);
+		snprintf(what, sizeof(what), "logic op %s on the bits of %06x and %06x", op_names[op], s, d);
+		expect(what, win, 16, 32, logic_result(op, s, d), 0);
+		expect("  and the frame beside it stays", win, 48, 32, d, 0);
+	}
+	// GL_XOR drawn twice gives the frame back: in two draws, and in one whose
+	// quads lie over each other; three times, it is drawn once
+	for (int times = 2; times <= 3; times++)
+		for (int one_draw = 0; one_draw < 2; one_draw++) {
+			clear(0, 0, 0);
+			C(glDisable, GL_COLOR_LOGIC_OP);
+			color_bytes(d);
+			quad(-1, -1, 1, 1);
+			C(glEnable, GL_COLOR_LOGIC_OP);
+			C(glLogicOp, 0x1506);
+			color_bytes(s);
+			if (one_draw) {
+				C(glBegin, GL_QUADS);
+				for (int i = 0; i < times; i++) {
+					C(glVertex3f, -1.0, -1.0, 0.0); C(glVertex3f, 0.5, -1.0, 0.0);
+					C(glVertex3f, 0.5, 1.0, 0.0); C(glVertex3f, -1.0, 1.0, 0.0);
+				}
+				C(glEnd);
+			} else
+				for (int i = 0; i < times; i++)
+					quad(-1, -1, 0.5f, 1);
+			C(aglSwapBuffers, ctx);
+			snprintf(what, sizeof(what), "GL_XOR %d times over, in %s", times, one_draw ? "one glBegin" : "as many draws");
+			expect(what, win, 16, 32, times == 2 ? d : s ^ d, 0);
+		}
+	// Under the colour mask, the depth test and the scissor box, as any fragment
+	clear(0, 0, 0);
+	C(glDisable, GL_COLOR_LOGIC_OP);
+	color_bytes(d);
+	quad(-1, -1, 1, 1);
+	C(glEnable, GL_COLOR_LOGIC_OP);
+	C(glLogicOp, 0x1506);
+	C(glColorMask, 1, 0, 1, 1);
+	C(glEnable, GL_SCISSOR_TEST);
+	C(glScissor, 0, 0, 24, 64);
+	color_bytes(s);
+	quad(-1, -1, 1, 1);
+	C(glDisable, GL_SCISSOR_TEST);
+	C(glColorMask, 1, 1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	expect("GL_XOR under a colour mask: green stays", win, 16, 32, ((s ^ d) & 0xff00ff) | (d & 0x00ff00), 0);
+	expect("GL_XOR outside the scissor box: nothing", win, 32, 32, d, 0);
+	C(glDisable, GL_COLOR_LOGIC_OP);
+}
+
+// --- Points, lines and polygons to OpenGL 1.2.1 (3.3 to 3.5): sizes, and antialiasing by coverage ---
+
+// The part of window pixel (px, py), y up, inside a shape: 16 by 16 places
+// in the pixel are tried and, where they do not agree, 128 by 128 (so no
+// shape here is thinner than a 16th). This is the reference the GPU's
+// coverage is held to.
+template <class Inside> static double covered(int px, int py, Inside inside)
+{
+	int n = 0;
+	for (int j = 0; j < 16; j++)
+		for (int i = 0; i < 16; i++)
+			n += inside(px + (i + 0.5) / 16, py + (j + 0.5) / 16) ? 1 : 0;
+	if (n == 0 || n == 256)
+		return n / 256.0;
+	n = 0;
+	for (int j = 0; j < 128; j++)
+		for (int i = 0; i < 128; i++)
+			n += inside(px + (i + 0.5) / 128, py + (j + 0.5) / 128) ? 1 : 0;
+	return n / 16384.0;
+}
+
+// The window against a shape drawn white on black by alpha: every pixel's
+// red is 255 times the part of it inside the shape, to 'tolerance'. Prints
+// the worst pixel.
+template <class Inside> static void expect_coverage(const char *what, uint32 ctx, const Port &win, Inside inside, int tolerance)
+{
+	C(aglSwapBuffers, ctx);
+	int worst = 0, wx = 0, wy = 0, wgot = 0, wwant = 0;
+	double total_got = 0, total_want = 0;
+	for (int y = 0; y < 64; y++)
+		for (int x = 0; x < 64; x++) {
+			const int got = (pixel(win, x, 63 - y) >> 16) & 255;
+			const int want = (int)(covered(x, y, inside) * 255 + 0.5);
+			total_got += got;
+			total_want += want;
+			const int d = got > want ? got - want : want - got;
+			if (d > worst) {
+				worst = d; wx = x; wy = y; wgot = got; wwant = want;
+			}
+		}
+	const bool ok = worst <= tolerance;
+	checks++;
+	printf("%s  %-46s worst %d of 255 at %d,%d (%d, wanted %d); sum %.0f, wanted %.0f\n", ok ? "ok  " : "FAIL", what, worst, wx, wy,
+		wgot, wwant, total_got / 255, total_want / 255);
+	if (!ok)
+		failures++;
+}
+
+static void smooth_tests(uint32 ctx, const Port &win)
+{
+	enum { GL_POINT_SMOOTH = 0xb10, GL_LINE_SMOOTH = 0xb20, GL_POLYGON_SMOOTH = 0xb41, GL_LINE_STIPPLE = 0xb24,
+		GL_ONE_ = 1 };
+	printf("\nPoints, lines and polygons: sizes and coverage\n");
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+	// Plain: whole pixels, sizes rounded and held to the greatest (50 and 10)
+	static const struct { float size, x, y; int x0, y0, n; const char *what; } points[] = {
+		{3, 20.5f, 30.5f, 19, 29, 3, "point of 3: three pixels square round its pixel"},
+		{2, 20.2f, 30.7f, 19, 30, 2, "point of 2: round the nearest pixel corner"},
+		{60, 30.5f, 30.5f, 6, 6, 50, "point of 60: 50, the greatest"}
+	};
+	for (size_t i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
+		clear(0, 0, 0);
+		C(glPointSize, points[i].size);
+		C(glBegin, GL_POINTS);
+		C(glVertex3f, points[i].x, points[i].y, 0.0);
+		C(glEnd);
+		const int x0 = points[i].x0, y0 = points[i].y0, n = points[i].n;
+		expect_coverage(points[i].what, ctx, win, [=](double x, double y) { return x >= x0 && x < x0 + n && y >= y0 && y < y0 + n; }, 0);
+	}
+	C(glPointSize, 1.0);
+	static const struct { float width, y; int y0, n; const char *what; } lines[] = {
+		{1, 20.5f, 20, 1, "line of 1: its row"}, {2, 20.2f, 19, 2, "line of 2 low in its row: that row and the one below"},
+		{2, 20.8f, 20, 2, "line of 2 high in its row: that row and the one above"}, {3, 20.5f, 19, 3, "line of 3: a row either side"},
+		{20, 20.5f, 16, 10, "line of 20: 10, the greatest"}
+	};
+	for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+		clear(0, 0, 0);
+		C(glLineWidth, lines[i].width);
+		C(glBegin, GL_LINES);
+		C(glVertex3f, 8.0, lines[i].y, 0.0);
+		C(glVertex3f, 40.0, lines[i].y, 0.0);
+		C(glEnd);
+		const int y0 = lines[i].y0, n = lines[i].n;
+		expect_coverage(lines[i].what, ctx, win, [=](double x, double y) { return x >= 8 && x < 40 && y >= y0 && y < y0 + n; }, 0);
+	}
+
+	// Smooth points: discs
+	C(glEnable, GL_POINT_SMOOTH);
+	static const struct { float size, x, y; const char *what; } discs[] = {
+		{1, 20.5f, 30.5f, "smooth point of 1 on a pixel's centre"}, {1, 21, 30, "smooth point of 1 on a pixel corner"},
+		{7.5f, 20.3f, 30.6f, "smooth point of 7.5"}, {24, 31.7f, 32.2f, "smooth point of 24"}, {0.5f, 20.4f, 30.4f, "smooth point of a half"},
+		{60, 32, 32, "smooth point of 60: 50"}
+	};
+	for (size_t i = 0; i < sizeof(discs) / sizeof(discs[0]); i++) {
+		clear(0, 0, 0);
+		C(glPointSize, discs[i].size);
+		C(glBegin, GL_POINTS);
+		C(glVertex3f, discs[i].x, discs[i].y, 0.0);
+		C(glEnd);
+		const double cx = discs[i].x, cy = discs[i].y, r = (discs[i].size > 50 ? 50 : discs[i].size) / 2;
+		expect_coverage(discs[i].what, ctx, win, [=](double x, double y) { return (x - cx) * (x - cx) + (y - cy) * (y - cy) < r * r; }, 3);
+	}
+	C(glDisable, GL_POINT_SMOOTH);
+	C(glPointSize, 1.0);
+
+	// Smooth lines: rectangles
+	C(glEnable, GL_LINE_SMOOTH);
+	static const struct { float width, x0, y0, x1, y1; int tolerance; const char *what; } rects[] = {
+		{1, 8.5f, 20.5f, 40.5f, 20.5f, 2, "smooth line of 1 along a row"}, {2, 8.25f, 20.25f, 40.75f, 20.25f, 2, "smooth line of 2 between rows"},
+		{1, 20.25f, 5.125f, 20.25f, 50.875f, 2, "smooth line of 1 up a column"}, {1, 5.2f, 5.7f, 50.3f, 20.9f, 2, "smooth line of 1, slanted"},
+		{3.5f, 10, 10, 40, 50, 2, "smooth line of 3.5, steep"}, {6, 10, 50, 50, 10, 2, "smooth line of 6 on the diagonal"},
+		{0.5f, 8, 20.5f, 40, 20.5f, 2, "smooth line of a half"}, {20, 8, 30, 40, 30, 2, "smooth line of 20: 10"}
+	};
+	for (size_t i = 0; i < sizeof(rects) / sizeof(rects[0]); i++) {
+		clear(0, 0, 0);
+		C(glLineWidth, rects[i].width);
+		C(glBegin, GL_LINES);
+		C(glVertex3f, rects[i].x0, rects[i].y0, 0.0);
+		C(glVertex3f, rects[i].x1, rects[i].y1, 0.0);
+		C(glEnd);
+		const double ax = rects[i].x0, ay = rects[i].y0, dx = rects[i].x1 - ax, dy = rects[i].y1 - ay, len = sqrt(dx * dx + dy * dy);
+		const double hw = (rects[i].width > 10 ? 10 : rects[i].width) / 2;
+		expect_coverage(rects[i].what, ctx, win, [=](double x, double y) {
+			const double along = ((x - ax) * dx + (y - ay) * dy) / len, across = ((x - ax) * -dy + (y - ay) * dx) / len;
+			return along >= 0 && along < len && across >= -hw && across < hw;
+		}, rects[i].tolerance);
+	}
+	// Stippled: 4 units on, 4 off along the line
+	clear(0, 0, 0);
+	C(glLineWidth, 2.0);
+	C(glEnable, GL_LINE_STIPPLE);
+	C(glLineStipple, 1, 0x0f0f);
+	C(glBegin, GL_LINES);
+	C(glVertex3f, 8.0, 20.0, 0.0);
+	C(glVertex3f, 40.0, 20.0, 0.0);
+	C(glEnd);
+	C(glDisable, GL_LINE_STIPPLE);
+	expect_coverage("smooth stippled line", ctx, win, [=](double x, double y) {
+		return x >= 8 && x < 40 && y >= 19 && y < 21 && ((int)floor(x - 8) & 4) == 0; }, 2);
+	C(glDisable, GL_LINE_SMOOTH);
+	C(glLineWidth, 1.0);
+
+	// Smooth polygons
+	C(glEnable, GL_POLYGON_SMOOTH);
+	static const struct { int n; float v[10]; int tolerance; const char *what; } polys[] = {
+		{3, {10.3f, 10.2f, 50.7f, 15.1f, 22.4f, 48.8f}, 2, "smooth triangle"},
+		{4, {10.25f, 10.5f, 40.75f, 10.5f, 40.75f, 30.25f, 10.25f, 30.25f}, 2, "smooth quad along the pixels"},
+		{4, {30, 8, 52, 30, 30, 52, 8, 30}, 2, "smooth quad on the diagonal"},
+		{4, {8, 20, 50, 24.5f, 50, 25.1f, 8, 20.6f}, 2, "smooth quad thinner than a pixel"},
+		{5, {20, 8, 44, 12, 52, 34, 30, 54, 9, 36}, 2, "smooth polygon of five"}
+	};
+	for (size_t i = 0; i < sizeof(polys) / sizeof(polys[0]); i++) {
+		clear(0, 0, 0);
+		const int n = polys[i].n;
+		const float *v = polys[i].v;
+		C(glBegin, 9);			// GL_POLYGON
+		for (int k = 0; k < n; k++)
+			C(glVertex3f, v[2 * k], v[2 * k + 1], 0.0);
+		C(glEnd);
+		expect_coverage(polys[i].what, ctx, win, [=](double x, double y) {
+			for (int k = 0; k < n; k++) {
+				const double ax = v[2 * k], ay = v[2 * k + 1], bx = v[2 * ((k + 1) % n)], by = v[2 * ((k + 1) % n) + 1];
+				if ((bx - ax) * (y - ay) - (by - ay) * (x - ax) < 0)
+					return false;
+			}
+			return true;
+		}, polys[i].tolerance);
+	}
+	// Polygons that share edges fill the pixels along them between them, when
+	// their fragments are added up: a fan round a point
+	clear(0, 0, 0);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_);
+	C(glBegin, GL_TRIANGLES);
+	static const float rim[5][2] = {{8.3f, 9.1f}, {55.2f, 12.6f}, {50.4f, 52.3f}, {12.7f, 55.9f}, {8.3f, 9.1f}};
+	for (int k = 0; k < 4; k++) {
+		C(glVertex3f, 30.4f, 31.7f, 0.0);
+		C(glVertex3f, rim[k][0], rim[k][1], 0.0);
+		C(glVertex3f, rim[k + 1][0], rim[k + 1][1], 0.0);
+	}
+	C(glEnd);
+	expect_coverage("smooth triangles that share edges: no seams", ctx, win, [=](double x, double y) {
+		for (int k = 0; k < 4; k++)
+			if ((rim[k + 1][0] - rim[k][0]) * (y - rim[k][1]) - (rim[k + 1][1] - rim[k][1]) * (x - rim[k][0]) < 0)
+				return false;
+		return true;
+	}, 2);
+	C(glDisable, GL_POLYGON_SMOOTH);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	C(glDisable, GL_BLEND);
+	reset_state();
+}
+
+// --- GL_CLAMP and texture borders ---
+//
+// OpenGL 1.2.1, 3.8.4 to 3.8.7, worked out here texel by texel and compared
+// with the window: under a linear filter GL_CLAMP mixes the border in at
+// the texture's edges, the border colour or the image's own border texels.
+
+enum { GL_TEXTURE_1D = 0xde0, GL_TEXTURE_BORDER_COLOR = 0x1004, GL_LINEAR_MIPMAP_NEAREST = 0x2701, GL_LINEAR_MIPMAP_LINEAR = 0x2703,
+	GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_CLAMP = 0x2900, GL_REPEAT = 0x2901, GL_CLAMP_TO_EDGE = 0x812f };
+
+// A texel of the test texture: level, and place counted from inside the border (-1 and the size are the border's)
+static void clamp_texel(int level, int i, int j, uint8 *rgba)
+{
+	uint32 h = (uint32)(level * 7919 + (i + 2) * 104729 + (j + 2) * 1299709);
+	h ^= h >> 13; h *= 0x5bd1e995; h ^= h >> 15;
+	rgba[0] = (uint8)h; rgba[1] = (uint8)(h >> 8); rgba[2] = (uint8)(h >> 16); rgba[3] = 255;
+}
+
+struct ClampCase {
+	int w, h;				// Level 0, inside the border; h is 1 for a 1D texture
+	bool one_d, texels;		// 1D; border texels (else the border colour)
+	uint32 wrap_s, wrap_t, min_filter, mag_filter;
+	float border[4];
+};
+
+static void clamp_fetch(const ClampCase &c, int level, int i, int j, double *out)
+{
+	const int n[2] = {std::max(c.w >> level, 1), c.one_d ? 1 : std::max(c.h >> level, 1)};
+	int p[2] = {i, c.one_d ? 0 : j};
+	const uint32 wrap[2] = {c.wrap_s, c.one_d ? (uint32)GL_CLAMP_TO_EDGE : c.wrap_t};
+	bool outside = false;
+	for (int k = 0; k < 2; k++) {
+		if (wrap[k] == GL_REPEAT)
+			p[k] = ((p[k] % n[k]) + n[k]) % n[k];
+		else if (wrap[k] == GL_CLAMP_TO_EDGE)
+			p[k] = std::min(std::max(p[k], 0), n[k] - 1);
+		else {
+			p[k] = std::min(std::max(p[k], -1), n[k]);
+			outside = outside || p[k] < 0 || p[k] >= n[k];
+		}
+	}
+	if (outside && !c.texels) {
+		for (int k = 0; k < 4; k++)
+			out[k] = c.border[k];
+		return;
+	}
+	uint8 t[4];
+	clamp_texel(level, p[0], p[1], t);
+	for (int k = 0; k < 4; k++)
+		out[k] = t[k] / 255.0;
+}
+
+static void clamp_level(const ClampCase &c, int level, bool linear, double s, double t, double *out)
+{
+	const int nx = std::max(c.w >> level, 1), ny = c.one_d ? 1 : std::max(c.h >> level, 1);
+	if (c.wrap_s != GL_REPEAT)
+		s = std::min(std::max(s, 0.0), 1.0);
+	if (c.wrap_t != GL_REPEAT)
+		t = std::min(std::max(t, 0.0), 1.0);
+	const double u = s * nx, v = t * ny;
+	if (!linear) {
+		int i = (int)floor(u), j = (int)floor(v);
+		if (c.wrap_s != GL_REPEAT) i = std::min(i, nx - 1);
+		if (c.wrap_t != GL_REPEAT) j = std::min(j, ny - 1);
+		clamp_fetch(c, level, i, j, out);
+		return;
+	}
+	const int i0 = (int)floor(u - 0.5), j0 = (int)floor(v - 0.5);
+	const double a = u - 0.5 - i0, b = c.one_d ? 0 : v - 0.5 - j0;
+	double t00[4], t10[4], t01[4], t11[4];
+	clamp_fetch(c, level, i0, j0, t00);
+	clamp_fetch(c, level, i0 + 1, j0, t10);
+	clamp_fetch(c, level, i0, j0 + 1, t01);
+	clamp_fetch(c, level, i0 + 1, j0 + 1, t11);
+	for (int k = 0; k < 4; k++)
+		out[k] = (t00[k] * (1 - a) + t10[k] * a) * (1 - b) + (t01[k] * (1 - a) + t11[k] * a) * b;
+}
+
+// The texture's colour at (s, t) where one pixel is 'scale' texels of level 0
+static uint32 clamp_reference(const ClampCase &c, double s, double t, double scale)
+{
+	const double lambda = log2(scale);
+	const bool mag_linear = c.mag_filter == GL_LINEAR;
+	const bool min_linear = c.min_filter == GL_LINEAR || c.min_filter == GL_LINEAR_MIPMAP_NEAREST || c.min_filter == GL_LINEAR_MIPMAP_LINEAR;
+	const bool mip_nearest = c.min_filter == GL_LINEAR_MIPMAP_NEAREST || c.min_filter == GL_NEAREST_MIPMAP_NEAREST;
+	const bool mip_linear = c.min_filter == GL_LINEAR_MIPMAP_LINEAR;
+	int top = 0;
+	while ((std::max(c.w, c.h) >> (top + 1)) > 0)
+		top++;
+	double out[4];
+	if (lambda <= (mag_linear && !min_linear && (mip_nearest || mip_linear) ? 0.5 : 0.0))
+		clamp_level(c, 0, mag_linear, s, t, out);
+	else if (mip_nearest)
+		clamp_level(c, lambda <= 0.5 ? 0 : std::min((int)ceil(lambda + 0.5) - 1, top), min_linear, s, t, out);
+	else if (mip_linear) {
+		const int d1 = std::min((int)floor(lambda), top), d2 = std::min(d1 + 1, top);
+		double one[4], two[4];
+		clamp_level(c, d1, min_linear, s, t, one);
+		clamp_level(c, d2, min_linear, s, t, two);
+		const double f = lambda - floor(lambda);
+		for (int k = 0; k < 4; k++)
+			out[k] = one[k] * (1 - f) + two[k] * f;
+	} else
+		clamp_level(c, 0, min_linear, s, t, out);
+	return (uint32)(out[0] * 255 + 0.5) << 16 | (uint32)(out[1] * 255 + 0.5) << 8 | (uint32)(out[2] * 255 + 0.5);
+}
+
+// Draws the case's texture on a square of 'size' pixels with s and t from -0.5 to 1.5, and checks every pixel
+static void clamp_check(const char *what, uint32 ctx, const Port &win, const ClampCase &c, int size, int tolerance = 2)
+{
+	const uint32 target = c.one_d ? GL_TEXTURE_1D : GL_TEXTURE_2D;
+	const uint32 name = alloc(4);
+	C(glGenTextures, 1, name);
+	C(glBindTexture, target, ReadMacInt32(name));
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	const int b = c.texels ? 1 : 0;
+	const bool mips = c.min_filter != GL_LINEAR && c.min_filter != GL_NEAREST;
+	for (int level = 0; ; level++) {
+		const int lw = std::max(c.w >> level, 1), lh = c.one_d ? 1 : std::max(c.h >> level, 1);
+		const int iw = lw + 2 * b, ih = c.one_d ? 1 : lh + 2 * b;
+		const uint32 data = alloc(4 * iw * ih);
+		for (int j = 0; j < ih; j++)
+			for (int i = 0; i < iw; i++) {
+				uint8 t[4];
+				clamp_texel(level, i - b, c.one_d ? 0 : j - b, t);
+				for (int k = 0; k < 4; k++)
+					WriteMacInt8(data + 4 * (j * iw + i) + k, t[k]);
+			}
+		if (c.one_d)
+			C(glTexImage1D, GL_TEXTURE_1D, level, GL_RGBA, iw, b, GL_RGBA, GL_UNSIGNED_BYTE, data);
+		else
+			C(glTexImage2D, GL_TEXTURE_2D, level, GL_RGBA, iw, ih, b, GL_RGBA, GL_UNSIGNED_BYTE, data);
+		if (!mips || (lw == 1 && lh == 1))
+			break;
+	}
+	C(glTexParameteri, target, GL_TEXTURE_MIN_FILTER, c.min_filter);
+	C(glTexParameteri, target, GL_TEXTURE_MAG_FILTER, c.mag_filter);
+	C(glTexParameteri, target, GL_TEXTURE_WRAP_S, c.wrap_s);
+	if (!c.one_d)
+		C(glTexParameteri, target, GL_TEXTURE_WRAP_T, c.wrap_t);
+	C(glTexParameterfv, target, GL_TEXTURE_BORDER_COLOR, put_floats({c.border[0], c.border[1], c.border[2], c.border[3]}));
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glEnable, target);
+	clear(0, 0, 0);
+	C(glBegin, GL_QUADS);
+	C(glTexCoord2f, -0.5, -0.5); C(glVertex3f, 0.0, 0.0, 0.0);
+	C(glTexCoord2f, 1.5, -0.5); C(glVertex3f, (float)size, 0.0, 0.0);
+	C(glTexCoord2f, 1.5, 1.5); C(glVertex3f, (float)size, (float)size, 0.0);
+	C(glTexCoord2f, -0.5, 1.5); C(glVertex3f, 0.0, (float)size, 0.0);
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	C(glDisable, target);
+	C(glDeleteTextures, 1, name);
+	int worst = 0, wx = 0, wy = 0;
+	uint32 wgot = 0, wwant = 0;
+	for (int y = 0; y < size; y++)
+		for (int x = 0; x < size; x++) {
+			const uint32 got = pixel(win, x, 63 - y);
+			const uint32 want = clamp_reference(c, -0.5 + 2.0 * (x + 0.5) / size, -0.5 + 2.0 * (y + 0.5) / size, 2.0 * c.w / size);
+			for (int k = 0; k < 24; k += 8) {
+				const int d = abs((int)((got >> k) & 255) - (int)((want >> k) & 255));
+				if (d > worst) {
+					worst = d; wx = x; wy = y; wgot = got; wwant = want;
+				}
+			}
+		}
+	const bool ok = worst <= tolerance;
+	checks++;
+	printf("%s  %-58s worst %d of 255 at %d,%d (%06x, wanted %06x)\n", ok ? "ok  " : "FAIL", what, worst, wx, wy, wgot, wwant);
+	if (!ok)
+		failures++;
+}
+
+static void clamp_tests(uint32 ctx, const Port &win)
+{
+	printf("\nGL_CLAMP and texture borders\n");
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+	const uint32 C_ = GL_CLAMP, R = GL_REPEAT, E = GL_CLAMP_TO_EDGE, L = GL_LINEAR, N = GL_NEAREST;
+	static const struct { const char *what; ClampCase c; int size; } cases[] = {
+		{"GL_REPEAT, linear: the sampler's own", {4, 4, false, false, R, R, L, L, {1, 0, 1, 1}}, 64},
+		{"GL_CLAMP_TO_EDGE, linear: the edge's texels", {4, 4, false, false, E, E, L, L, {1, 0, 1, 1}}, 64},
+		{"GL_CLAMP, nearest: no border", {4, 4, false, false, C_, C_, N, N, {1, 0, 1, 1}}, 64},
+		{"GL_CLAMP, linear: half the border colour at the edges", {4, 4, false, false, C_, C_, L, L, {1, 0, 1, 1}}, 64},
+		{"GL_CLAMP on s, GL_REPEAT on t", {4, 4, false, false, C_, R, L, L, {0, 1, 0, 1}}, 64},
+		{"GL_CLAMP_TO_EDGE on s, GL_CLAMP on t", {4, 8, false, false, E, C_, L, L, {0, 1, 0, 1}}, 64},
+		{"GL_CLAMP, linear, border texels", {4, 4, false, true, C_, C_, L, L, {1, 0, 1, 1}}, 64},
+		{"border texels under GL_REPEAT: not sampled", {4, 4, false, true, R, R, L, L, {1, 0, 1, 1}}, 64},
+		{"border texels, GL_CLAMP on s alone", {8, 4, false, true, C_, R, L, L, {1, 0, 1, 1}}, 64},
+		{"1D, GL_CLAMP, linear: the border colour at both ends", {4, 1, true, false, C_, C_, L, L, {1, 1, 0, 1}}, 64},
+		{"1D, GL_CLAMP, linear, border texels", {4, 1, true, true, C_, C_, L, L, {1, 1, 0, 1}}, 64},
+		{"minified to level 1 (mipmap nearest), border colour", {16, 16, false, false, C_, C_, GL_LINEAR_MIPMAP_NEAREST, L, {1, 0, 1, 1}}, 16},
+		{"minified to level 1, border texels of level 1", {16, 16, false, true, C_, C_, GL_LINEAR_MIPMAP_NEAREST, L, {1, 0, 1, 1}}, 16},
+		{"minified to level 2 (mipmap linear), border texels", {16, 16, false, true, C_, C_, GL_LINEAR_MIPMAP_LINEAR, L, {1, 0, 1, 1}}, 8},
+		{"between levels 0 and 1 (mipmap linear), border texels", {16, 16, false, true, C_, C_, GL_LINEAR_MIPMAP_LINEAR, L, {1, 0, 1, 1}}, 24},
+		{"between levels 1 and 2, border colour", {16, 16, false, false, C_, C_, GL_LINEAR_MIPMAP_LINEAR, L, {0.2f, 0.4f, 0.6f, 1}}, 12},
+		{"1D minified between levels, border texels", {16, 1, true, true, C_, C_, GL_LINEAR_MIPMAP_LINEAR, L, {1, 0, 1, 1}}, 24},
+		{"magnified with nearest, minifying linear: nearest", {16, 16, false, false, C_, C_, L, N, {1, 0, 1, 1}}, 64},
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+		clamp_check(cases[i].what, ctx, win, cases[i].c, cases[i].size);
+	reset_state();
+}
+
 static void gpu_state_tests(uint32 ctx, const Port &win)
 {
 	printf("\nBlend equations, logic ops, texture environments\n");
@@ -1367,8 +1866,9 @@ static void gpu_state_tests(uint32 ctx, const Port &win)
 			C(glLogicOp, GL_CLEAR + op);
 			over_check(ctx, win, what, GL_COLOR_LOGIC_OP, df, sf, want & 0xffffff, 0);
 		}
-	C(glLogicOp, GL_COPY);
 	C(glDisable, GL_BLEND);
+	logic_bit_tests(ctx, win);
+	C(glLogicOp, GL_COPY);
 
 	// GL_BLEND: the fragment towards the environment colour by the texture's
 	reset_state();
@@ -2188,6 +2688,8 @@ int main(int argc, char **argv)
 
 	fog_tests(ctx, win);
 	gpu_state_tests(ctx, win);
+	smooth_tests(ctx, win);
+	clamp_tests(ctx, win);
 	// User clip planes, in an ortho view of 0 to 64 on both axes, so that
 	// window pixel (x, y) is the point (x + 0.5, 63.5 - y) of the view
 	reset_state();

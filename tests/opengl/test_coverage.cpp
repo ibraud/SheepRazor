@@ -130,7 +130,7 @@ void Draw(void *, const State &s, const Vertex *v, int n)
 	mix(s.tex_op); mix(s.alpha_func); mix(s.alpha_ref); mix(s.src_factor); mix(s.dst_factor);
 	mix(s.color_mask_off); mix(s.sample); mix(s.max_level); mix(s.scissor); mix(s.sx); mix(s.sy); mix(s.sw);
 	mix(s.sh); mix(s.env1); mix(s.texture1 != NULL); mix(s.filter1); mix(s.sample1); mix(s.max_level1);
-	mix(s.blend_op); mix(s.src_mode); mix(s.lod_bias); mix(s.lod_bias1);
+	mix(s.blend_op); mix(s.src_mode); mix(s.lod_bias); mix(s.lod_bias1); mix(s.logic_op);
 	if (s.tex_op & TEXOP_BLEND)
 		mix(s.env_color, sizeof(s.env_color));
 	if (s.env1 == ENV1_BLEND || s.env1 == ENV1_BLEND_ALL)
@@ -146,6 +146,14 @@ void Draw(void *, const State &s, const Vertex *v, int n)
 			v[i].kr, v[i].kg, v[i].kb, v[i].sr, v[i].sg, v[i].sb};
 		mix(f, sizeof(f));
 	}
+}
+void DrawCovered(void *target, const State &s, const Vertex *v, const Cover *c, int n)
+{
+	// Drawn by coverage: another drawing than the same triangles plain
+	mix(1);
+	for (int i = 0; i < n; i++)
+		mix(c[i].m, sizeof(c[i].m));
+	Draw(target, s, v, n);
 }
 void Clear(void *, bool color, bool depth, const float *argb, bool stencil, uint8_t value)
 {

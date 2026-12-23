@@ -4,7 +4,7 @@ r 1d.border.get Apple's glGetTexImage of a 1D texture with a border gives a pict
 r 1d.border2.get the same
 r 1d.level1.get the same
 r 1d.badinternal.get the same
-r border.quad.linear texels of a border are kept and given back, but never sampled: the GPU module has no borders
+r border.quad.linear past the texture's edge Apple's GL_CLAMP goes on to the border texels alone; OpenGL 1.2.1 (3.8.4) holds the coordinate to 0..1, where the edge and the border are mixed by halves, as here. Between the edges the two agree
 r bordercolor.quad.linear the same, for GL_TEXTURE_BORDER_COLOR
 r copy.INTENSITY.level Apple's glCopyTexImage with GL_INTENSITY is an error and yet makes an image; here it is an error and makes none
 r copy.INTENSITY.get the same
