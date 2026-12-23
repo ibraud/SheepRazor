@@ -38,6 +38,7 @@
 #include "video.h"
 #include "opengl.h"
 #include "gl_context.h"
+#include "agl_font.h"
 #include "../gpu/gpu.h"
 #include "gl_pixels.h"
 #include "row_bands.h"
@@ -162,6 +163,10 @@ struct AglContext {
 	std::set<uint32> agl_enabled;	// aglEnable
 	bool agl_defaults = false;		// agl_enabled has the options that start on
 	bool screen = false;			// aglSetFullScreen: the drawable is the whole screen's port
+	struct {						// aglSetOffScreen: the drawable is this memory of the guest's (base 0: it is not)
+		uint32 base = 0;
+		int w = 0, h = 0, row_bytes = 0;
+	} off;
 	std::map<uint32, std::vector<int32> > agl_ints;	// aglSetInteger
 	uint32 frames = 0;
 	bool swap_waits = false;		// Its window was drawn into before a picture went in: swaps wait for the picture
@@ -923,9 +928,8 @@ uint32 choose_pixel_format(Process &p, uint32 attribs)
 			return 0;
 		}
 	}
-	// Nothing to offer: no format and no error, as Apple's. A drawable in
-	// memory (aglSetOffScreen) is not to be had here.
-	if (f.no_match || f.offscreen) {
+	// Nothing to offer: no format and no error, as Apple's
+	if (f.no_match) {
 		log_note("no such pixel format");
 		return 0;
 	}
@@ -990,7 +994,9 @@ uint32 describe_renderer(Process &p, uint32 rend, uint32 prop, uint32 value)
 	case AGL_ACCELERATED: case AGL_COMPLIANT: case AGL_FULLSCREEN: case AGL_WINDOW:
 	case AGL_ROBUST: case AGL_MP_SAFE:
 		v = 1; break;
-	case AGL_OFFSCREEN: case AGL_BACKING_STORE: case AGL_MULTISCREEN:
+	case AGL_OFFSCREEN:				// aglSetOffScreen
+		v = 1; break;
+	case AGL_BACKING_STORE: case AGL_MULTISCREEN:
 		v = 0; break;
 	case AGL_BUFFER_MODES: v = AGL_MONOSCOPIC_BIT | AGL_SINGLEBUFFER_BIT | AGL_DOUBLEBUFFER_BIT; break;
 	case AGL_MIN_LEVEL: case AGL_MAX_LEVEL: case AGL_ACCUM_MODES: v = 0; break;
@@ -1015,6 +1021,40 @@ int agl_int_count(uint32 pname)
 	switch (pname) {
 	case AGL_SWAP_RECT: case AGL_BUFFER_RECT: case AGL_COLORMAP_ENTRY: return 4;
 	default: return 1;
+	}
+}
+
+// The picture of a context whose drawable is memory (aglSetOffScreen) goes
+// into that memory: rows from the top, each row_bytes apart, of 32-bit
+// pixels (alpha where the format has it, red, green, blue) or 16-bit ones
+// (5 bits each), as QuickDraw has them. Apple's software renderer drew
+// straight into the memory; here the GPU draws, and the memory is brought
+// up to date when the application says it is done: at glFlush, glFinish
+// and aglSwapBuffers, and when the context stops being current.
+void put_offscreen(AglContext &c)
+{
+	if (!c.gl || !c.off.base)
+		return;
+	const int w = c.off.w, h = c.off.h;
+	picture.resize((size_t)w * h);
+	if (!gl::ContextRead(c.gl, &picture[0]))
+		return;
+	const bool wide = c.format.color != 16;
+	const uint32 alpha_mask = c.format.alpha ? 0xffffffffu : 0x00ffffffu;
+	for (int y = 0; y < h; y++) {
+		uint8 *q = Mac2HostAddr(c.off.base + (uint32)y * c.off.row_bytes);
+		const uint32 *s = &picture[(size_t)y * w];
+		for (int x = 0; x < w; x++) {
+			const uint32 px = s[x] & alpha_mask;
+			if (wide) {
+				q[0] = px >> 24; q[1] = px >> 16; q[2] = px >> 8; q[3] = px;
+				q += 4;
+			} else {
+				const uint32 v = ((px >> 9) & 0x7c00) | ((px >> 6) & 0x03e0) | ((px >> 3) & 0x001f);
+				q[0] = v >> 8; q[1] = v;
+				q += 2;
+			}
+		}
 	}
 }
 
@@ -1143,6 +1183,8 @@ uint32 agl_SetCurrentContext(Process &p, int, const Arg *a)
 {
 	if (a[0].u && find_context(p, a[0].u) == NULL)
 		return GL_FALSE;
+	if (p.current != a[0].u && p.contexts.count(p.current))
+		put_offscreen(p.contexts[p.current]);
 	p.current = a[0].u;
 	return GL_TRUE;
 }
@@ -1157,6 +1199,8 @@ uint32 agl_SetDrawable(Process &p, int, const Arg *a)
 	AglContext *c = find_context(p, a[0].u);
 	if (c == NULL)
 		return GL_FALSE;
+	put_offscreen(*c);
+	c->off.base = 0;
 	c->drawable = a[1].u;
 	c->screen = false;
 	track_size(*c);
@@ -1169,18 +1213,39 @@ uint32 agl_GetDrawable(Process &p, int, const Arg *a)
 	return c ? c->drawable : 0;
 }
 
-// aglSetOffScreen: no pixel format here is for a drawable in memory, and
-// with such a format Apple's refused with AGL_BAD_DRAWABLE and left the
-// context with no drawable
+// aglSetOffScreen(ctx, width, height, rowbytes, baseaddr): the context
+// draws into the guest's memory at baseaddr. The format must have been
+// chosen with AGL_OFFSCREEN: with any other, Apple's refused with
+// AGL_BAD_DRAWABLE and left the context with no drawable, and so here.
+// Memory that is not there to write, or rows too short for the width, is
+// AGL_BAD_OFFSCREEN.
 uint32 agl_SetOffScreen(Process &p, int, const Arg *a)
 {
 	AglContext *c = find_context(p, a[0].u);
 	if (c == NULL)
 		return GL_FALSE;
+	put_offscreen(*c);
 	c->drawable = 0;
 	c->screen = false;
-	p.error = AGL_BAD_DRAWABLE;
-	return GL_FALSE;
+	c->off.base = 0;
+	if (!c->format.offscreen) {
+		p.error = AGL_BAD_DRAWABLE;
+		return GL_FALSE;
+	}
+	const int32 w = (int32)a[1].u, h = (int32)a[2].u, row_bytes = (int32)a[3].u;
+	const int bytes = c->format.color == 16 ? 2 : 4;
+	if (w <= 0 || h <= 0 || w > 2048 || h > 2048 || row_bytes < w * bytes || row_bytes > 0x4000
+			|| !writable(a[4].u, (uint32)(h - 1) * row_bytes + w * bytes)) {
+		p.error = AGL_BAD_OFFSCREEN;
+		return GL_FALSE;
+	}
+	c->off.base = a[4].u;
+	c->off.w = w;
+	c->off.h = h;
+	c->off.row_bytes = row_bytes;
+	if (c->gl)
+		gl::ContextSetSize(c->gl, w, h);
+	return GL_TRUE;
 }
 
 // aglSetFullScreen: with a format chosen with AGL_FULLSCREEN, the drawable
@@ -1196,6 +1261,8 @@ uint32 agl_SetFullScreen(Process &p, int, const Arg *a)
 		p.error = AGL_BAD_DRAWABLE;
 		return GL_FALSE;
 	}
+	put_offscreen(*c);
+	c->off.base = 0;
 	c->drawable = ReadMacInt32(0xd2c);		// WMgrCPort
 	c->screen = true;
 	track_size(*c);
@@ -1230,26 +1297,33 @@ uint32 agl_Configure(Process &p, int, const Arg *a)
 	return GL_TRUE;
 }
 
-// aglUseFont: the display lists are made, and are empty: the glyphs are
-// QuickDraw's to draw, and nothing here asks it. Apple's put a glBitmap of
-// each character into its list.
+// aglUseFont(ctx, font, face, size, first, count, base): display lists
+// base to base + count - 1, each the glBitmap of one character of the
+// font from 'first' on, which draws it at the raster position and moves
+// the position by its width. The guest's QuickDraw draws the characters
+// (agl_font.cpp).
 uint32 agl_UseFont(Process &p, int, const Arg *a)
 {
 	AglContext *c = find_context(p, a[0].u);
 	if (c == NULL)
 		return GL_FALSE;
-	const int32 count = (int32)a[5].u;
-	if (count > 0 && count <= 0x10000 && c->gl) {
-		Missing("aglUseFont's glyphs");
-		Arg list[16], none[16];
-		memset(list, 0, sizeof(list));
-		memset(none, 0, sizeof(none));
-		for (int32 i = 0; i < count; i++) {
-			list[0].u = a[6].u + i;
-			list[1].u = 0x1300;		// GL_COMPILE
-			gl::ContextCall(c->gl, F_glNewList, list);
-			gl::ContextCall(c->gl, F_glEndList, none);
-		}
+	const int32 first = (int32)a[4].u, count = (int32)a[5].u;
+	// No lists for a count that is none, and no error, as in Apple's
+	if (count <= 0 || !c->gl)
+		return GL_TRUE;
+	if (first < 0 || count > 0x10000) {
+		p.error = AGL_BAD_VALUE;
+		return GL_FALSE;
+	}
+	std::vector<agl_font::Glyph> glyphs;
+	if (!agl_font::Glyphs((int32)a[1].u, (int32)a[2].u, (int32)a[3].u, first, count, glyphs)) {
+		p.error = AGL_BAD_VALUE;
+		return GL_FALSE;
+	}
+	for (int32 i = 0; i < count; i++) {
+		const agl_font::Glyph &g = glyphs[i];
+		gl::ContextBitmapList(c->gl, a[6].u + i, g.w, g.h, (float)g.xorig, (float)g.yorig, (float)g.xmove, 0,
+			g.bits.empty() ? NULL : &g.bits[0]);
 	}
 	return GL_TRUE;
 }
@@ -1259,6 +1333,10 @@ uint32 agl_SwapBuffers(Process &p, int, const Arg *a)
 	AglContext *c = find_context(p, a[0].u);
 	if (c == NULL)
 		return 0;
+	if (c->off.base) {
+		put_offscreen(*c);
+		return 0;
+	}
 	present(*c);
 	track_size(*c);
 	if ((++c->frames % 100) == 0) {
@@ -1439,8 +1517,12 @@ uint32 gl_call(Process &p, int f, const Arg *a)
 	// it an error, as Apple's does. The strings are in guest memory, here.
 	if (f == F_glGetString)
 		return r ? strings[a[0].u - GL_VENDOR] : 0;
-	if ((f == F_glFlush || f == F_glFinish) && gl::ContextDrawsToFront(c->gl))
-		present(*c);
+	if (f == F_glFlush || f == F_glFinish) {
+		if (c->off.base)
+			put_offscreen(*c);
+		else if (gl::ContextDrawsToFront(c->gl))
+			present(*c);
+	}
 	return r;
 }
 

@@ -399,7 +399,7 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 		return true;
 
 	std::vector<uint8> cov(w * h);
-	gl_pixels::bitmap_unpack(Mac2HostAddr(start), w, h, row_bytes, skip, c->ca.unpack_lsb, &cov[0]);
+	gl_pixels::bitmap_unpack(host_addr(start), w, h, row_bytes, skip, c->ca.unpack_lsb, &cov[0]);
 	std::vector<uint32> image(w * h);
 	for (int i = 0; i < w * h; i++)
 		image[i] = cov[i] ? 0xffffffffu : 0x00ffffffu;

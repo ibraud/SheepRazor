@@ -147,6 +147,7 @@
 		6D04416946808820FC97DC38 /* gl_draw.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C04416946808820FC97DC38 /* gl_draw.cpp */; };
 		6D0F3C525AE21A9366BA6A90 /* gl_primitive.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C0F3C525AE21A9366BA6A90 /* gl_primitive.cpp */; };
 		6D520FBCE24036C3BA7C1B2B /* gl_guest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C520FBCE24036C3BA7C1B2B /* gl_guest.cpp */; };
+		6D520FBCE24036C3BA7C1B77 /* agl_font.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C520FBCE24036C3BA7C1B77 /* agl_font.cpp */; };
 		5EA51E5500000000000000B1 /* audio_sdl3.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000B0 /* audio_sdl3.cpp */; };
 		E4202603241250EE000508DF /* runtool.c in Sources */ = {isa = PBXBuildFile; fileRef = E4202602241250EE000508DF /* runtool.c */; };
 		E420260524125182000508DF /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E420260424125182000508DF /* Security.framework */; };
@@ -465,6 +466,7 @@
 		6C04416946808820FC97DC38 /* gl_draw.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_draw.cpp; path = ../opengl/gl_draw.cpp; sourceTree = "<group>"; };
 		6C0F3C525AE21A9366BA6A90 /* gl_primitive.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_primitive.cpp; path = ../opengl/gl_primitive.cpp; sourceTree = "<group>"; };
 		6C520FBCE24036C3BA7C1B2B /* gl_guest.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_guest.cpp; path = ../opengl/gl_guest.cpp; sourceTree = "<group>"; };
+		6C520FBCE24036C3BA7C1B77 /* agl_font.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = agl_font.cpp; path = ../opengl/agl_font.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000B0 /* audio_sdl3.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = audio_sdl3.cpp; sourceTree = "<group>"; };
 		E4150D1120D557820077C51A /* SDL2.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SDL2.framework; path = /Library/Frameworks/SDL2.framework; sourceTree = "<group>"; };
 		E41936C220CFE64D003A7654 /* SDLMain.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = SDLMain.h; path = ../../../BasiliskII/src/SDL/SDLMain.h; sourceTree = "<group>"; };
@@ -954,6 +956,7 @@
 				6C04416946808820FC97DC38 /* gl_draw.cpp */,
 				6C0F3C525AE21A9366BA6A90 /* gl_primitive.cpp */,
 				6C520FBCE24036C3BA7C1B2B /* gl_guest.cpp */,
+				6C520FBCE24036C3BA7C1B77 /* agl_font.cpp */,
 				5EA51E550000000000006A00 /* gamepad.cpp */,
 				5EA51E550000000000006D00 /* gamepad_probe.cpp */,
 				5EA51E550000000000006C00 /* gamepad_host.cpp */,
@@ -1381,6 +1384,7 @@
 				6D04416946808820FC97DC38 /* gl_draw.cpp in Sources */,
 				6D0F3C525AE21A9366BA6A90 /* gl_primitive.cpp in Sources */,
 				6D520FBCE24036C3BA7C1B2B /* gl_guest.cpp in Sources */,
+				6D520FBCE24036C3BA7C1B77 /* agl_font.cpp in Sources */,
 				0856D10614A99EF1000B1711 /* prefs_unix.cpp in Sources */,
 				0856D10714A99EF1000B1711 /* rpc_unix.cpp in Sources */,
 				0856D10814A99EF1000B1711 /* serial_unix.cpp in Sources */,

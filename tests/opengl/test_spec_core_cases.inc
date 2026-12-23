@@ -142,8 +142,38 @@ static void blend_cases()
 	expect_pixel("destination less source times the constant", 30, 20, 0x6c004659, true, 2);
 }
 
+// --- Display lists (5.4): an image is read when the list is made ---
+
+static void list_image_cases()
+{
+	group = "images in display lists";
+	fresh();
+	clear_to(0, 0, 0, 0);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	const uint32 bits = bytes({0xff, 0xff, 0xff, 0xff});		// 8 by 4, all set
+	const uint32 px = bytes({0, 255, 0, 255, 0, 255, 0, 255});	// Two green pixels
+	C(glNewList, 5, GL_COMPILE);
+	C(glColor4f, 1.0f, 0.0f, 0.0f, 1.0f);
+	C(glRasterPos2f, -1.0f, -1.0f);
+	C(glBitmap, 8, 4, 0.0f, 0.0f, 0.0f, 0.0f, bits);
+	C(glRasterPos2f, 0.0f, 0.0f);
+	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	C(glEndList);
+	// The guest's memory changes, and so does its pixel storage
+	memset(Mac2HostAddr(bits), 0, 4);
+	memset(Mac2HostAddr(px), 0, 8);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 8);
+	C(glPixelStorei, GL_UNPACK_SKIP_PIXELS, 3);
+	C(glCallList, 5);
+	expect_error("the list runs", 0);
+	expect_pixel("glBitmap draws the bits it was made with", 3, 2, 0xff0000);
+	expect_pixel("glDrawPixels draws the pixels it was made with", 33, 24, 0x00ff00);
+	check("the pixel storage is the caller's again", get_int(GL_UNPACK_SKIP_PIXELS) == 3 && get_int(GL_UNPACK_ALIGNMENT) == 8);
+}
+
 static void run_cases()
 {
 	draw_range_cases();
 	blend_cases();
+	list_image_cases();
 }

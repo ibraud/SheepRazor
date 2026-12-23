@@ -185,20 +185,31 @@ static void record_draw_elements(Context *c, DisplayList &L, Command &cmd, const
 		snapshot_arrays(c, L, cmd, lo, hi);
 }
 
-// glTexImage2D and glTexSubImage2D: the image, and the pixel storage that
-// says how it is laid out
-static void record_image(Context *c, DisplayList &L, Command &cmd, int f, const Arg *a, Arg *x)
+// A call that takes an image (5.4: the image is read when the list is made,
+// under the pixel storage of that moment): the image, and that pixel
+// storage. False for a call that takes none.
+static bool record_image(Context *c, DisplayList &L, Command &cmd, int f, const Arg *a, Arg *x)
 {
-	// Width and height are 3 and 4 for glTexImage2D, 4 and 5 for glTexSubImage2D
-	const int w = (int32)a[f == F_glTexImage2D ? 3 : 4].u, h = (int32)a[f == F_glTexImage2D ? 4 : 5].u;
-	if (a[8].u == 0)
-		return;
-	const uint64 extent = image_extent(c->ca, w, h, a[6].u, a[7].u);
-	if (uint32 at = copy_guest(L, a[8].u, extent)) {
-		x[8].u = at;
+	int w, h, at;
+	uint32 format, type;
+	switch (f) {
+	case F_glTexImage2D: w = (int32)a[3].u; h = (int32)a[4].u; format = a[6].u; type = a[7].u; at = 8; break;
+	case F_glTexSubImage2D: w = (int32)a[4].u; h = (int32)a[5].u; format = a[6].u; type = a[7].u; at = 8; break;
+	case F_glTexImage1D: w = (int32)a[3].u; h = 1; format = a[5].u; type = a[6].u; at = 7; break;
+	case F_glTexSubImage1D: w = (int32)a[3].u; h = 1; format = a[4].u; type = a[5].u; at = 6; break;
+	case F_glDrawPixels: w = (int32)a[0].u; h = (int32)a[1].u; format = a[2].u; type = a[3].u; at = 4; break;
+	case F_glBitmap: w = (int32)a[0].u; h = (int32)a[1].u; format = GL_COLOR_INDEX; type = GL_BITMAP; at = 6; break;
+	default: return false;
+	}
+	if (a[at].u == 0)
+		return true;
+	const uint64 extent = image_extent(c->ca, w, h, format, type);
+	if (uint32 copy = copy_guest(L, a[at].u, extent)) {
+		x[at].u = copy;
 		cmd.snap = (int)L.snaps.size();
 		L.snaps.push_back(c->ca);
 	}
+	return true;
 }
 
 // Records one call of the list being made. Calls that read guest memory
@@ -263,7 +274,7 @@ void record(Context *c, int f, const Arg *a)
 		const int32 i = (int32)a[0].u;
 		if (i >= 0)
 			snapshot_arrays(c, L, cmd, i, i);
-	} else if (f == F_glTexImage2D || f == F_glTexSubImage2D)
+	} else
 		record_image(c, L, cmd, f, a, x);
 	L.cmds.push_back(cmd);
 }
@@ -416,6 +427,37 @@ static uint32 on_NewList(Context *c, int, const Arg *a)
 	c->list_mode = a[1].u;
 	c->list_name = a[0].u;
 	return 0;
+}
+
+void ContextBitmapList(Context *c, uint32 name, int w, int h, float xorig, float yorig, float xmove, float ymove,
+	const uint8 *bits)
+{
+	if (name == 0 || w < 0 || h < 0)
+		return;
+	const std::shared_ptr<DisplayList> list = std::make_shared<DisplayList>();
+	DisplayList &L = *list;
+	Command cmd;
+	cmd.f = F_glBitmap;
+	cmd.first = 0;
+	cmd.snap = 0;
+	L.args.resize(7);
+	L.args[0].u = (uint32)w;
+	L.args[1].u = (uint32)h;
+	L.args[2].d = xorig; L.args[3].d = yorig; L.args[4].d = xmove; L.args[5].d = ymove;
+	L.args[0].d = L.args[1].d = L.args[6].d = 0;
+	L.args[2].u = L.args[3].u = L.args[4].u = L.args[5].u = 0;
+	const size_t size = (size_t)((w + 7) / 8) * h;
+	if (size && bits) {
+		L.blob.assign(bits, bits + size);
+		L.args[6].u = BLOB_BASE;
+	} else
+		L.args[0].u = L.args[1].u = L.args[6].u = 0;
+	// The rows are packed to the byte, whatever the application's pixel storage is
+	ClientAttribs ca;
+	ca.unpack_alignment = 1;
+	L.snaps.push_back(ca);
+	L.cmds.push_back(cmd);
+	c->shared->lists[name] = list;
 }
 
 static uint32 on_EndList(Context *c, int, const Arg *)

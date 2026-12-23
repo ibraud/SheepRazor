@@ -30,6 +30,7 @@
 #include "opengl.h"
 #include "gl_context.h"
 #include "gpu.h"
+#include "agl_font.h"
 
 #include <math.h>
 #include <initializer_list>
@@ -1287,6 +1288,87 @@ static void fog_check(uint32 ctx, const Port &win, const char *what, float z, ui
 	expect(what, win, 32, 32, want, tolerance);
 }
 
+// A pretend font for aglUseFont, in place of the guest's QuickDraw: each
+// character a full block 4 wide and 6 high that goes one row below the
+// baseline, in a QuickDraw bitmap with other bits clear; the pen moves 8
+bool agl_font::Glyphs(int, int, int, int first, int count, std::vector<Glyph> &out)
+{
+	out.assign(count, Glyph());
+	for (int i = 0; i < count; i++) {
+		uint8 bits[4 * 16];
+		memset(bits, 0, sizeof(bits));
+		if (first + i != ' ')
+			for (int y = 5; y < 11; y++)		// Baseline at 10: rows 5 to 9 above it, row 10 below
+				bits[y * 4 + 1] = 0x0f;			// Columns 12 to 15; the pen at 12
+		Crop(bits, 4, 32, 16, 12, 10, out[i]);
+		out[i].xmove = 8;
+	}
+	return true;
+}
+
+// aglUseFont's lists draw the characters and move the raster position;
+// aglSetOffScreen draws into the guest's memory
+static void agl_tests(uint32 ctx, const Port &win)
+{
+	printf("\naglUseFont, aglSetOffScreen\n");
+	reset_state();
+	clear(0, 0, 0);
+	expect_value("aglUseFont", C(aglUseFont, ctx, 0, 0, 12, 'A', 3, 1000), 1);
+	expect_value("its lists are there", C(glIsList, 1000) + C(glIsList, 1002), 2);
+	expect_value("and no more", C(glIsList, 1003), 0);
+	C(glColor3f, 1, 1, 0);
+	C(glRasterPos2f, -0.5f, 0);			// Window 16, 32
+	C(glPixelStorei, 0x0cf5, 8);		// GL_UNPACK_ALIGNMENT: the lists' bits are not the application's
+	const uint32 text = alloc(4);
+	WriteMacInt8(text, 'A'); WriteMacInt8(text + 1, 'C');
+	C(glListBase, 1000 - 'A');
+	C(glCallLists, 2, 0x1401, text);	// GL_UNSIGNED_BYTE
+	C(glPixelStorei, 0x0cf5, 4);
+	C(aglSwapBuffers, ctx);
+	// The window's y runs down: OpenGL's row 32 is the window's 31
+	expect("the first character at the raster position", win, 17, 30, 0xffff00);
+	expect("...its row below the baseline", win, 17, 32, 0xffff00);
+	expect("...and no lower", win, 17, 33, 0x000000);
+	expect("...4 wide", win, 20, 30, 0x000000);
+	expect("the second 8 further on", win, 25, 30, 0xffff00);
+	const uint32 pos = alloc(16);
+	C(glGetFloatv, 0x0b07, pos);		// GL_CURRENT_RASTER_POSITION
+	uint32 u = ReadMacInt32(pos);
+	float x;
+	memcpy(&x, &u, 4);
+	expect_value("the raster position has moved by both", (int)x, 32);
+	expect_value("aglUseFont with a count of -1 is nothing, and no error", C(aglUseFont, ctx, 0, 0, 12, 'A', -1, 1000), 1);
+	C(glDeleteLists, 1000, 3);
+
+	// A context in memory: 16 by 8 pixels of 32 bits, rows 80 bytes apart
+	expect_value("aglSetOffScreen with a window's format: refused", C(aglSetOffScreen, ctx, 16, 8, 80, alloc(640)), 0);
+	expect_value("...with AGL_BAD_DRAWABLE", C(aglGetError), 10005);
+	C(aglSetDrawable, ctx, win.port);
+	const uint32 opix = C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, 53, 50, 32, AGL_NONE}));	// AGL_OFFSCREEN, AGL_PIXEL_SIZE
+	expect_value("a format for memory", opix != 0, 1);
+	const uint32 octx = C(aglCreateContext, opix, 0);
+	const uint32 mem = alloc(640);
+	memset(Mac2HostAddr(mem), 0x55, 640);
+	expect_value("aglSetOffScreen with rows too short: refused", C(aglSetOffScreen, octx, 16, 8, 60, mem), 0);
+	expect_value("...with AGL_BAD_OFFSCREEN", C(aglGetError), 10011);
+	expect_value("aglSetOffScreen", C(aglSetOffScreen, octx, 16, 8, 80, mem), 1);
+	C(aglSetCurrentContext, octx);
+	const uint32 vp = alloc(16);
+	C(glGetIntegerv, GL_VIEWPORT, vp);
+	expect_value("its viewport is the memory's size", ReadMacInt32(vp + 8) * 100 + ReadMacInt32(vp + 12), 1608);
+	clear(0, 0, 1);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, 0, 0, 1);					// The top left quarter
+	C(glFinish);
+	expect_value("glFinish: the top left pixel in memory", ReadMacInt32(mem) & 0xffffff, 0xff0000);
+	expect_value("...the top right", ReadMacInt32(mem + 15 * 4) & 0xffffff, 0x0000ff);
+	expect_value("...the bottom left, 7 rows on", ReadMacInt32(mem + 7 * 80) & 0xffffff, 0x0000ff);
+	expect_value("...and nothing past a row's pixels", ReadMacInt32(mem + 16 * 4), 0x55555555);
+	C(aglSetCurrentContext, ctx);
+	C(aglDestroyContext, octx);
+	C(aglDestroyPixelFormat, opix);
+}
+
 // Blend equations, logic ops, the GL_BLEND environment and the LOD bias
 // on the GPU. What is wanted is what Apple's OpenGL 1.2.4 drew for the same
 // calls, but for a subtraction that goes below nothing, which it drew as
@@ -2203,6 +2285,7 @@ int main(int argc, char **argv)
 
 	fog_tests(ctx, win);
 	gpu_state_tests(ctx, win);
+	agl_tests(ctx, win);
 	// User clip planes, in an ortho view of 0 to 64 on both axes, so that
 	// window pixel (x, y) is the point (x + 0.5, 63.5 - y) of the view
 	reset_state();

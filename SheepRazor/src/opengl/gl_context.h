@@ -77,6 +77,13 @@ void ContextGetSize(const Context *c, int &w, int &h);
 // A call other than an agl one, with this context current
 uint32 ContextCall(Context *c, int f, const Arg *a);
 
+// Makes the display list 'name' one glBitmap of w by h bits (the bottom row
+// first, rows of (w + 7) / 8 bytes, the leftmost bit highest) with that
+// origin and that move of the raster position: aglUseFont's lists. With
+// w or h 0 the list only moves the raster position.
+void ContextBitmapList(Context *c, uint32 name, int w, int h, float xorig, float yorig, float xmove, float ymove,
+	const uint8 *bits);
+
 // Whether glFlush and glFinish should show the picture: the context
 // draws to the front buffer
 bool ContextDrawsToFront(const Context *c);
