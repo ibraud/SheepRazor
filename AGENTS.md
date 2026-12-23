@@ -578,6 +578,32 @@ take a file path.
   arithmetic to the interpreter makes each of those instructions bring
   the FPSCR up to date at once, which is many times slower. Compare with
   it when FP code gives a wrong result or a program's frame rate drops.
+- The default by host: the emulator's own FP code on Windows (32-bit and
+  64-bit) and on macOS; the precompiled ops on Linux x86-64
+  (2026-12-23), where `SS_JIT_FP_INLINE=1` chooses the emulator's own
+  code. Which is faster depends on the processor, not on the system:
+  the own code updates FPRF in the FPSCR at every instruction. On an
+  Intel Core i5-1145G7 that makes it the slower (SRBench 4.60 s against
+  4.05 s, its Mandelbrot kernel 2.62 against 2.06 s); on an AMD Ryzen 9
+  7950X3D it is the faster on Linux too (3.70 against 4.11 s).
+- What the precompiled ops leave different from the interpreter, on
+  fadd, fsub, fmul, fdiv, fmadd, fmsub, fnmadd, fnmsub and their single
+  and record forms (`SS_JIT_FP_INLINE=0 python3 -I tests/isa/legs.py`
+  lists the cases): FPRF, FR and FI are not written; the
+  invalid-operation bits (VXSNAN, VXISI, VXIDI, VXZDZ, VXIMZ) and FX with
+  them are not set; a record form's cr1 is copied from that FPSCR; an
+  operation that makes a NaN (0/0, infinity - infinity) gives the host's
+  negative one, not PowerPC's positive one; with VE set the result is
+  written where PowerPC keeps frD; a single-precision result in the
+  denormal range can differ in its last bit. Ordinary results, and OX,
+  UX, ZX and XX, are the interpreter's. A program notices only if it
+  reads the FPSCR's class or rounding bits after arithmetic (`mffs`,
+  `mcrfs`, a record form), tests a made NaN's sign, or enables FP
+  exceptions.
+- `tests/isa/run.sh` (check, record, dump) and `legs.py` set
+  `SS_JIT_FP_INLINE=1` on Linux x86-64 unless it is set, and say so:
+  the JIT legs there test the emulator's own FP code, which every x86
+  host has. `run.sh bench` and `fp_speed.sh` time the host's default.
   lfs and its kin go through the interpreter's load when the value is a
   NaN or an infinity, which keeps a signalling NaN signalling.
 

@@ -20,8 +20,9 @@
 #   --jit on|off    the prefs' jit setting (default: on; the JIT legs run
 #                   where the build has a JIT)
 #
-# Environment: SS_ISA_EXCEPTIONS overrides the exceptions file. Runs on
-# macOS, Linux, and Windows under an MSYS2 or Git shell.
+# Environment: SS_ISA_EXCEPTIONS overrides the exceptions file. On Linux
+# x86-64, check, record and dump set SS_JIT_FP_INLINE=1 unless it is set
+# (see below). Runs on macOS, Linux, and Windows under an MSYS2 or Git shell.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 src="$here/../../SheepRazor/src"
@@ -50,7 +51,7 @@ dump)
 	[ $# -gt 0 ] || { echo "run.sh dump: name the instructions" >&2; exit 2; }
 	only="$(echo "$@" | tr ' ' ',')"
 	;;
-*) sed -n '4,24p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+*) sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
 [ -x "$bin" ] || { echo "run.sh: no emulator at $bin (--bin)" >&2; exit 2; }
 case "${jit:-on}" in on) jit=true ;; off) jit=false ;; esac
@@ -92,6 +93,16 @@ if [ "$mode" = bench ]; then
 	SS_ISA_TEST=bench SDL_MAC_BACKGROUND_APP=1 "$bin" "$@" > "$out" && status=0 || status=$?
 	grep '^ISA-BENCH' "$out" || true
 	exit $status
+fi
+# Linux on x86-64 compiles FP arithmetic from the precompiled ops by
+# default, which are faster there and leave FPRF, FR, FI and the
+# invalid-operation bits as they were (AGENTS.md, JIT). The JIT legs here
+# run the JIT's own FP code, the default on the other x86 hosts, which
+# gives the interpreter's results; SS_JIT_FP_INLINE=0 in the environment
+# runs the host's default instead. (The bench above times the default.)
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && [ -z "${SS_JIT_FP_INLINE+set}" ]; then
+	export SS_JIT_FP_INLINE=1
+	echo "run.sh: the JIT legs run with SS_JIT_FP_INLINE=1 (this host's default is 0: the precompiled FP ops)" >&2
 fi
 SS_ISA_TEST="$mode" SS_ISA_FILE="$file" SS_ISA_EXCEPTIONS="$exc" \
 SS_ISA_ONLY="$only" SS_ISA_LEGS="$legs" SDL_MAC_BACKGROUND_APP=1 \

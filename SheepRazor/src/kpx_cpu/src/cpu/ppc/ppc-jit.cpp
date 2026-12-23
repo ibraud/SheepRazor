@@ -488,14 +488,27 @@ uint8 *powerpc_jit::gen_x86_jump_if_fpr_nan(int frD)
  */
 
 // Whether FP arithmetic is compiled this way. SS_JIT_FP_INLINE=0 goes back
-// to the precompiled ops.
+// to the precompiled ops, and SS_JIT_FP_INLINE=1 chooses this code.
+//
+// The default is this code, but on Linux x86-64 the precompiled ops: there
+// they are compiled at build time and are the faster (SRBench's Mandelbrot
+// kernel 2.06 s against 2.63 s), where on Windows this code replaced
+// calls of the interpreter and is the faster. Most of the difference is
+// the FPRF update, which reads and writes the FPSCR in every instruction
+// and so chains them, and the test of the result; without the two this
+// code is the faster of all (1.37 s).
 bool powerpc_jit::x86_fp_arith_inline()
 {
 #if PPC_ENABLE_FPU_EXCEPTIONS == 0
 	static int on = -1;
 	if (on < 0) {
+#if defined(__linux__) && defined(__x86_64__)
+		const bool by_default = false;
+#else
+		const bool by_default = true;
+#endif
 		const char *e = getenv("SS_JIT_FP_INLINE");
-		on = !(e && e[0] == '0') && cpuinfo_check_sse2();
+		on = ((e && e[0]) ? e[0] != '0' : by_default) && cpuinfo_check_sse2();
 	}
 	return on;
 #else
