@@ -81,7 +81,8 @@ SLOTS, STRINGS, STRING_ROOM, RECORDS = 0, 256, 256, 256 + 4 * 256
 RECORD = 20                            # N, microseconds, the check word, glGetError, flags
 RAN = 1
 MAX_N = 1 << 26
-ATTRIB_LISTS = (                       # tried in turn: with a stencil and an accumulation buffer, with a stencil, plain
+ATTRIB_LISTS = (                       # tried in turn: with an auxiliary, a stencil and an accumulation buffer; without the auxiliary one; with a stencil; plain
+    (4, 5, 7, 1, 12, 16, 13, 8, 14, 8, 15, 8, 16, 8, 17, 8, 0),
     (4, 5, 12, 16, 13, 8, 14, 8, 15, 8, 16, 8, 17, 8, 0),
     (4, 5, 12, 16, 13, 8, 0),
     (4, 5, 12, 16, 0),

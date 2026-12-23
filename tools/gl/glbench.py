@@ -78,8 +78,9 @@ import mkgllib                                                # noqa: E402
 
 FORMAT = 1
 # How much slower counts as slower, in percent, by category, before the case's own spread is added.
-# From five runs on each host (2026-12-23): see PLAN.md.
-TOLERANCE = {"": 5.0}
+# From five runs on each of four hosts (2026-12-23): the median spread of a case was 1 to 4%, and nine cases in
+# ten were within 3 to 8%; cases that upload, read back or swap, within 11 to 18%.
+TOLERANCE = {"": 5.0, "arrays": 10.0, "texture": 10.0, "pixels": 10.0, "frame": 10.0}
 ERRORS = {0x500: "INVALID_ENUM", 0x501: "INVALID_VALUE", 0x502: "INVALID_OPERATION", 0x503: "STACK_OVERFLOW",
           0x504: "STACK_UNDERFLOW", 0x505: "OUT_OF_MEMORY"}
 OURS = ("SheepRazor OpenGL", "SheepShaver OpenGL")
@@ -260,7 +261,7 @@ def fetch(ch, head, cases):
     info = [("vendor", text[0]), ("renderer", text[1]), ("version", text[2]), ("extensions", "%d names" % len(text[3].split())),
             ("program", "%d table %08x" % (head["version"], head["digest"])), ("budget", "%d ms" % head["budget"]),
             ("window", "%dx%d" % (head["width"], head["height"])),
-            ("buffers", ("", "depth, stencil, accumulation", "depth, stencil", "depth")[min(head["attribs"], 3)]),
+            ("buffers", ("", "depth, stencil, accumulation, 1 auxiliary", "depth, stencil, accumulation", "depth, stencil", "depth")[min(head["attribs"], 4)]),
             ("clock", "step %d us, %d ns a reading" % (head["clock_step"], head["clock_cost"] * 1000 // mk.CLOCK_CALLS))]
     return info, records
 

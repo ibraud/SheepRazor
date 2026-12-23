@@ -135,6 +135,7 @@ class GL:
     (SRC_COLOR, ONE_MINUS_SRC_COLOR, SRC_ALPHA, ONE_MINUS_SRC_ALPHA, DST_ALPHA, ONE_MINUS_DST_ALPHA, DST_COLOR,
      ONE_MINUS_DST_COLOR, SRC_ALPHA_SATURATE) = range(0x300, 0x309)
     CONSTANT_COLOR, CONSTANT_ALPHA = 0x8001, 0x8003
+    COMBINE, COMBINE_RGB, RGB_SCALE, COLOR_SUM, AUX0, AUX_BUFFERS = 0x8570, 0x8571, 0x8573, 0x8458, 0x409, 0xc00
     FUNC_ADD, MIN, MAX, FUNC_SUBTRACT, FUNC_REVERSE_SUBTRACT = 0x8006, 0x8007, 0x8008, 0x800a, 0x800b
     FRONT, BACK, FRONT_AND_BACK = 0x404, 0x405, 0x408
     F2D, F3D, F3D_COLOR, F3D_COLOR_TEXTURE, F4D_COLOR_TEXTURE = range(0x600, 0x605)
@@ -358,7 +359,10 @@ class Table:
 
     def reset_list(self):
         W, Hh = self.w, self.h
-        out = [("glRenderMode", GL.RENDER), ("glMatrixMode", GL.TEXTURE), ("glLoadIdentity",),
+        # A swap first: our library keeps what a frame drew until the frame ends, and a 32-bit host has no room
+        # for all that the draw cases draw one after another
+        out = [("aglSwapBuffers", CONTEXT),
+               ("glRenderMode", GL.RENDER), ("glMatrixMode", GL.TEXTURE), ("glLoadIdentity",),
                ("glMatrixMode", GL.PROJECTION), ("glLoadIdentity",), ("glMatrixMode", GL.MODELVIEW), ("glLoadIdentity",)]
         caps = [GL.ALPHA_TEST, GL.BLEND, GL.DEPTH_TEST, GL.STENCIL_TEST, GL.FOG, GL.LIGHTING, GL.TEXTURE_1D, GL.TEXTURE_2D,
                 GL.CULL_FACE, GL.SCISSOR_TEST, GL.COLOR_LOGIC_OP, GL.POLYGON_OFFSET_FILL, GL.POLYGON_STIPPLE, GL.LINE_STIPPLE,
@@ -390,6 +394,9 @@ class Table:
         out += [("glPixelTransferf", scale + 1, 0.0) for scale in (GL.RED_SCALE, GL.GREEN_SCALE, GL.BLUE_SCALE, GL.ALPHA_SCALE)]
         for base in (GL.UNPACK_SWAP_BYTES, GL.PACK_SWAP_BYTES):
             out += [("glPixelStorei", base + i, 0) for i in (0, 2, 3, 4)] + [("glPixelStorei", base + 5, 4)]
+        # State of the extensions: a library without one answers GL_INVALID_ENUM, which the calls below take away
+        out += [("glDisable", GL.TEXTURE_3D), ("glDisable", GL.COLOR_SUM), ("glBindTexture", GL.TEXTURE_3D, 0),
+                ("glTexEnvf", GL.TEXTURE_ENV, GL.RGB_SCALE, 1.0)]
         # Last: what the case before left in the error flag, and what a library that lacks one of these said
         return out + [("glGetError",), ("glGetError",)]
 
@@ -521,6 +528,8 @@ class Table:
             for n in names:
                 add("get", get, n, [(get, getattr(GL, n), out)], setup=[Tile(out, 16, b"\xee" * 4)], check=Word(out),
                     expect="written")
+        add("get", "glGetIntegerv", "AUX_BUFFERS, 1 asked for", [("glGetIntegerv", GL.AUX_BUFFERS, out)], setup=[Tile(out, 16, b"\xee" * 4)],
+            check=Word(out), expect=1)
         add("get", "glGetError", "", [("glGetError",)])
         for n in ("VENDOR", "RENDERER", "VERSION", "EXTENSIONS"):
             add("get", "glGetString", n, [("glGetString", getattr(GL, n))])
@@ -1010,6 +1019,23 @@ class Table:
             fill("GL_TEXTURE_2D, GL_LINEAR, " + what, self.texture(256, filt=GL.LINEAR) + [half, ("glTexEnvi", GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, mode),
                                                                                     ("glTexEnvfv", GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, f32(0.5, 0.25, 0.0, 1.0))],
                  name="glTexEnvi")
+        # Each of these four draws another colour where the library lacks the feature, so the check fails until it is there
+        grey = colour_of(GL.RGBA, GL.UNSIGNED_BYTE)
+        fill("GL_TEXTURE_2D, GL_COMBINE, GL_MODULATE, GL_RGB_SCALE 2, half the colour", tex + [
+            ("glColor4f", 0.5, 0.5, 0.5, 1.0), ("glTexEnvi", GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.COMBINE),
+            ("glTexEnvi", GL.TEXTURE_ENV, GL.COMBINE_RGB, GL.MODULATE), ("glTexEnvf", GL.TEXTURE_ENV, GL.RGB_SCALE, 2.0)], expect=grey, name="glTexEnvi")
+        T3 = GL.TEXTURE_3D
+        fill("GL_TEXTURE_3D, 16 cubed, GL_NEAREST", [
+            ("glBindTexture", T3, 4), ("glTexImage3D", T3, 0, GL.RGBA, 16, 16, 16, 0, GL.RGBA, GL.UNSIGNED_BYTE, H("src")),
+            ("glTexParameteri", T3, GL.TEXTURE_MIN_FILTER, GL.NEAREST), ("glTexParameteri", T3, GL.TEXTURE_MAG_FILTER, GL.NEAREST),
+            ("glEnable", T3)], expect=grey, name="glTexImage3D")
+        self.blobs["dxt1"] = bytes((0x00, 0xfc, 0x00, 0xfc, 0, 0, 0, 0)) * 256        # 64 by 64 of one colour: red 31, green 32, blue 0
+        fill("GL_TEXTURE_2D, S3TC DXT1, 64 by 64, GL_NEAREST", [
+            ("glBindTexture", T2, 1), ("glCompressedTexImage2DARB", T2, 0, GL.COMPRESSED_RGBA_S3TC_DXT1, 64, 64, 0, 2048, Big("dxt1")),
+            ("glTexParameteri", T2, GL.TEXTURE_MIN_FILTER, GL.NEAREST), ("glTexParameteri", T2, GL.TEXTURE_MAG_FILTER, GL.NEAREST),
+            ("glEnable", T2)], expect=(255, 130, 0), name="glCompressedTexImage2DARB")
+        fill("GL_COLOR_SUM, a secondary colour", [("glEnable", GL.COLOR_SUM), ("glColor4f", 0.5, 0.25, 0.0, 1.0),
+                                                  ("glSecondaryColor3fEXT", 0.0, 0.0, 0.5)], expect=(128, 64, 128), name="glSecondaryColor3fEXT")
         add("fill", "glMultiTexCoord2fARB", "two texture units, GL_MODULATE, a quad over the window",
             [("glBegin", GL.QUADS)] + [op for (s, t_), (x, y) in (((0.0, 0.0), (-1.0, -1.0)), ((1.0, 0.0), (1.0, -1.0)), ((1.0, 1.0), (1.0, 1.0)), ((0.0, 1.0), (-1.0, 1.0)))
                                        for op in (("glMultiTexCoord2fARB", GL.TEXTURE0, s, t_), ("glMultiTexCoord2fARB", GL.TEXTURE1, s, t_), ("glVertex2f", x, y))] + [("glEnd",)],
@@ -1080,6 +1106,10 @@ class Table:
         alt("frame", "glReadBuffer", "GL_FRONT and GL_BACK", (GL.FRONT,), (GL.BACK,))
         add("frame", "glDrawBuffer", "GL_FRONT, a triangle, glFlush, GL_BACK", [("glDrawBuffer", GL.FRONT)] + self.triangle + [("glFlush",), ("glDrawBuffer", GL.BACK)],
             unit="frame", setup=self.scene)
+        alt("frame", "glDrawBuffer", "GL_AUX0 and GL_BACK", (GL.AUX0,), (GL.BACK,))
+        # Without an auxiliary buffer the triangle lands in the back buffer, and the check fails
+        add("frame", "glDrawBuffer", "GL_AUX0, a triangle, the back buffer left alone", self.triangle, unit="frame",
+            setup=self.scene + [("glDrawBuffer", GL.AUX0)], finish=True, check=self.tri_px, expect=CLEAR_COLOUR)
         add("frame", "aglSetCurrentContext", "the current one", [("aglSetCurrentContext", CONTEXT)])
         add("frame", "aglSetCurrentContext", "none, then the context", [("aglSetCurrentContext", 0), ("aglSetCurrentContext", CONTEXT)], per=2)
         second = [("aglCreateContext", FORMAT, 0), St(0), ("aglSetDrawable", Ld(0), WINDOW)]
