@@ -219,6 +219,14 @@ public:
 	// SS_ISA_TEST: the instruction tests (isa_test.inc) set and read the
 	// registers directly
 	friend struct isa_tester;
+
+	// SS_ISA_TEST=illegal, trap: run one such instruction (tests/fault)
+	int fault_self_test(const char *what);
+
+	// The message for an illegal instruction, and for an access skipped
+	static void illegal_seen(powerpc_cpu *cpu, uint32 opcode);
+	static void watch_illegal() { illegal_observer = illegal_seen; }
+	void bad_access_seen(uint32 pc, uintptr addr);
 };
 
 sheepshaver_cpu::sheepshaver_cpu()
@@ -1359,6 +1367,124 @@ static void dump_disassembly(const uint32 pc, const int prefix_count, const int 
 	}
 }
 
+/*
+ *  Where a guest fault happened, for the messages: the area the address
+ *  is in, the routine's name when the code carries a traceback table
+ *  (compilers for Mac OS put one after each routine, for MacsBug), and
+ *  the program that runs. Reads guest memory only where it is mapped.
+ */
+
+static bool fault_routine_name(uint32 pc, char *name, size_t size)
+{
+	// The table follows the routine's last instruction and starts with a
+	// zero word. Look for it in the next 16 KB.
+	uint32 a = pc & ~3;
+	if (!dump_word_readable(a))
+		return false;
+	for (uint32 n = 0; n < 4096; n++, a += 4) {
+		if ((a & 0xfff) == 0 && !dump_word_readable(a))
+			return false;
+		if (ReadMacInt32(a) != 0)
+			continue;
+		if (((a + 32) & 0xfff) < 32 && !dump_word_readable(a + 32))
+			return false;
+		const uint32 t = a + 4;
+		const uint8 version = ReadMacInt8(t), flags1 = ReadMacInt8(t + 2), flags2 = ReadMacInt8(t + 3);
+		if (version != 0 || !(flags2 & 0x40))
+			return false;						// Not a table, or one without a name
+		uint32 p = t + 8;
+		if (ReadMacInt8(t + 6) || (ReadMacInt8(t + 7) >> 1))
+			p += 4;								// The parameters' kinds
+		if (flags1 & 0x20) {
+			// The routine's length: the table must be that of the routine pc is in
+			const uint32 length = ReadMacInt32(p);
+			if (length > a || a - length > pc)
+				return false;
+			p += 4;
+		}
+		if (flags2 & 0x80)
+			p += 4;
+		if (flags1 & 0x08)
+			p += 4 + 4 * (ReadMacInt32(p) & 0xff);
+		uint32 len = ReadMacInt16(p);
+		if (len == 0 || len > 255 || len >= size)
+			return false;
+		for (uint32 i = 0; i < len; i++) {
+			const uint8 c = ReadMacInt8(p + 2 + i);
+			if (c < 0x21 || c > 0x7e)
+				return false;
+			name[i] = c;
+		}
+		name[len] = 0;
+		return true;
+	}
+	return false;
+}
+
+// "ROM+12345 (name), program 'Finder'" into buf
+static void fault_where(uint32 pc, char *buf, size_t size)
+{
+	char area[64];
+	if (pc >= ROMBase && pc < ROMBase + ROM_AREA_SIZE)
+		snprintf(area, sizeof(area), "ROM+%x", pc - ROMBase);
+	else if (pc >= DR_CACHE_BASE && pc < DR_CACHE_BASE + DR_CACHE_SIZE)
+		snprintf(area, sizeof(area), "DR cache+%x", pc - DR_CACHE_BASE);
+	else if (pc >= SheepMem::Base() && pc < SheepMem::End())
+		snprintf(area, sizeof(area), "emulator's area+%x", pc - (uint32)SheepMem::Base());
+	else if (pc >= RAMBase && pc < RAMBase + RAMSize)
+		snprintf(area, sizeof(area), pc < RAMBase + 0x3000 ? "low memory" : "RAM");
+	else
+		snprintf(area, sizeof(area), "outside guest memory");
+	char name[128] = "";
+	const bool named = fault_routine_name(pc, name, sizeof(name));
+	char app[40] = "";
+	if (dump_word_readable(0x910) && dump_word_readable(0x92c)) {
+		const int len = ReadMacInt8(0x910) & 31;
+		for (int i = 0; i < len; i++) {
+			const uint8 c = ReadMacInt8(0x911 + i);
+			app[i] = (c >= 0x20 && c < 0x7f) ? c : '?';
+		}
+		app[len] = 0;
+	}
+	snprintf(buf, size, "%s%s%s%s, program '%s'", area, named ? " (" : "", name, named ? ")" : "", app);
+}
+
+// An illegal instruction, a taken trap or an sc that nothing answers
+void sheepshaver_cpu::illegal_seen(powerpc_cpu *cpu, uint32 opcode)
+{
+	sheepshaver_cpu * const c = static_cast<sheepshaver_cpu *>(cpu);
+	char where[256];
+	fault_where(c->pc(), where, sizeof(where));
+	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x, lr %08x, %s\n", c->pc(), opcode, c->lr(), where);
+	if (PrefsFindBool("ignoreillegal"))
+		return;								// execute_illegal() steps over it
+
+	// No program interrupt reaches the guest here: say where it was and
+	// leave, as for a memory fault that cannot be skipped
+	c->dump_registers();
+	c->dump_log();
+	dump_disassembly(c->pc(), 8, 8);
+	fprintf(stderr, "The emulator stops here (prefs: ignoreillegal true steps over such instructions)\n");
+	fflush(stderr);
+	QuitEmulator();
+}
+
+// SS_FAULT_LOG=1: a line for each guest access that is skipped (ignoresegv)
+void sheepshaver_cpu::bad_access_seen(uint32 pc, uintptr addr)
+{
+	static int log = -1;
+	if (log < 0) {
+		const char *e = getenv("SS_FAULT_LOG");
+		log = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+	}
+	if (!log)
+		return;
+	char where[256];
+	fault_where(pc, where, sizeof(where));
+	fprintf(stderr, "Bad access skipped at %08x, address %08x, opcode = %08x, lr %08x, %s\n", pc,
+		(unsigned)(addr - (uintptr)RAMBaseHost + RAMBase), dump_word_readable(pc) ? ReadMacInt32(pc) : 0, lr(), where);
+}
+
 sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 {
 #if ENABLE_VOSF
@@ -1423,6 +1549,7 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 
 		// Ignore all other faults, if requested
 		if (PrefsFindBool("ignoresegv")) {
+			cpu->bad_access_seen(pc, addr);
 #ifdef ENABLE_SEAMLESS
 			// Skipped silently otherwise; they are worth knowing about when
 			// a guest application goes wrong afterwards
@@ -2827,6 +2954,33 @@ int sheepshaver_cpu::altivec_self_test()
 }
 
 /*
+ *  SS_ISA_TEST=illegal or trap (tests/fault; no ROM is needed): runs a
+ *  routine whose first instruction is an illegal one or a trap that is
+ *  taken, and says so if the routine went on behind it. With the prefs
+ *  item ignoreillegal false the emulator stops at the instruction instead.
+ */
+
+int sheepshaver_cpu::fault_self_test(const char *what)
+{
+	const uint32 code = RAMBase + 0x100000;
+	uint32 op;
+	if (strcmp(what, "illegal") == 0)
+		op = 0x00000000;
+	else if (strcmp(what, "trap") == 0)
+		op = 0x7fe00008;					// trap (tw 31,r0,r0)
+	else {
+		return 2;
+	}
+	WriteMacInt32(code, op);
+	WriteMacInt32(code + 4, 0x38600055);	// li r3,0x55
+	WriteMacInt32(code + 8, 0x4e800020);	// blr
+	gpr(3) = 0;
+	execute_ppc(code);
+	fprintf(stderr, "FAULT-TEST: %s at %08x stepped over, r3 = %x\n", what, code, gpr(3));
+	return gpr(3) == 0x55 ? 0 : 1;
+}
+
+/*
  *  SS_ISA_TEST: recorded results for every instruction (tests/isa), and
  *  with SS_ISA_TEST=bench the floating-point and AltiVec speed test
  */
@@ -2844,6 +2998,7 @@ void init_emul_ppc(void)
 
 	// Initialize main CPU emulator
 	ppc_cpu = new sheepshaver_cpu();
+	sheepshaver_cpu::watch_illegal();
 	ppc_cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)ROMBase + 0x30d000));
 	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
 	WriteMacInt32(XLM_RUN_MODE, MODE_68K);

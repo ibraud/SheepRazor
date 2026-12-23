@@ -124,7 +124,9 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("nogui", false);
 	PrefsAddBool("noclipconversion", false);
 	PrefsAddBool("ignoresegv", true);
-	PrefsAddBool("ignoreillegal", true);
+	// False since 2026-12-22: no guest run met an illegal instruction, so one
+	// is a fault to report, not to step over (PLAN.md, "Guest faults")
+	PrefsAddBool("ignoreillegal", false);
 
 #if USE_JIT
 	// JIT compiler specific options

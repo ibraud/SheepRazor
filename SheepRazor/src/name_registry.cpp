@@ -390,6 +390,25 @@ void DoPatchNameRegistry(void)
 			// max-frame-size 2048
 		}
 
+		// The I/O chip, for guests on the pseudo-kernel. The system of Mac
+		// OS 9.1 and later has a task that reads the chip's free-running
+		// timer every two minutes, to correct the time base's drift: it
+		// looks for the node whose "name" is "mac-io" and adds 0x15038 to
+		// its "AAPL,address". Without the node it read at 0x15038 and
+		// 0x1503c, where the guest has no memory: two faults each time,
+		// skipped or fatal (ignoresegv). In the mac-io area the timer reads
+		// 0 and stands still, which the task takes as nothing to correct:
+		// the host's time base does not drift.
+		if (PkMacIOBase()) {
+			SheepRegEntryID mac_io;
+			if (!RegistryCStrEntryCreate(device_tree.addr(), "mac-io", mac_io.addr())) {
+				RegistryPropertyCreateStr(mac_io.addr(), "name", "mac-io");
+				RegistryPropertyCreateStr(mac_io.addr(), "device_type", "mac-io");
+				u32.set_value(PkMacIOBase());
+				RegistryPropertyCreate(mac_io.addr(), "AAPL,address", u32.addr(), 4);
+			}
+		}
+
 		// Sound hardware for guests on the pseudo-kernel: a sound bus with
 		// an AWACS chip on it, in the form Apple's own fix-up of older
 		// machines' trees leaves them. Mac OS 9.1 and later play through

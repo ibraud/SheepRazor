@@ -29,6 +29,10 @@
 #   --settle S      seconds the guest runs on at the Finder (default 10)
 #   --exit-wait S   seconds a shut-down may take (default 90)
 #   --pref LINE     one more prefs line (may be repeated)
+#   --ignore-faults keep the VM's own ignoresegv and ignoreillegal lines
+#                   (default: both false, so that the emulator stops at a
+#                   guest's illegal instruction or bad memory access
+#                   instead of stepping over it)
 #   --env NAME=VAL  one more environment variable for the emulator (may be
 #                   repeated)
 #   --show          let the emulator use the display and the sound output
@@ -38,12 +42,14 @@
 #                   boots' output is kept, in a folder the last line names)
 #
 # The VM's other prefs lines are used as they are, but for screen, jit,
-# testctl, nogui, extfs, cdrom, floppy, ether and xpram. Its nvram file,
-# if any, is copied for each boot.
+# testctl, nogui, extfs, cdrom, floppy, ether, xpram, ignoresegv and
+# ignoreillegal. Its nvram file, if any, is copied for each boot.
 #
 # One line for each boot, then the counts. Exit 0 when every boot reached
 # the Finder with the screen lit and the clock running, shut down, and
-# left with status 0 and nothing about a fault in its output; 1 otherwise;
+# left with status 0 and nothing about a fault in its output (an illegal
+# instruction, a memory fault, or with --ignore-faults an access that was
+# skipped: SS_FAULT_LOG=1 is set for the emulator); 1 otherwise;
 # 2 when the check could not run. It needs Python 3, and runs on macOS,
 # Linux, and Windows under an MSYS2 shell. It stops only the emulator it
 # started itself.
@@ -70,6 +76,7 @@ nl='
 '
 more_prefs=""
 more_env=""
+own_faults=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--bin) bin="$2"; shift 2 ;;
@@ -84,12 +91,13 @@ while [ $# -gt 0 ]; do
 	--pref) more_prefs="$more_prefs$2$nl"; shift 2 ;;
 	--env) more_env="$more_env$2$nl"; shift 2 ;;
 	--show) show=1; shift ;;
+	--ignore-faults) own_faults=1; shift ;;
 	--logs) logs="$2"; shift 2 ;;
-	-*) sed -n '4,50p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+	-*) sed -n '4,56p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 	*) break ;;
 	esac
 done
-[ $# -ge 1 ] || { sed -n '4,50p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -ge 1 ] || { sed -n '4,56p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 vm="$1"
 count="${2:-1}"
 [ -x "$bin" ] || die "no emulator at $bin (--bin)"
@@ -162,7 +170,13 @@ boot() {
 			copy "$(abspath "$d")" "$v/disk$i.img" || exit 1
 			echo "disk $(native "$v/disk$i.img")"
 		done
-		echo "$prefs" | grep -v -E '^(rom|disk|screen|jit|testctl|nogui|extfs|cdrom|floppy|ether|xpram)( |$)'
+		if [ -n "$own_faults" ]; then
+			echo "$prefs" | grep -v -E '^(rom|disk|screen|jit|testctl|nogui|extfs|cdrom|floppy|ether|xpram)( |$)'
+		else
+			echo "$prefs" | grep -v -E '^(rom|disk|screen|jit|testctl|nogui|extfs|cdrom|floppy|ether|xpram|ignoresegv|ignoreillegal)( |$)'
+			echo "ignoresegv false"
+			echo "ignoreillegal false"
+		fi
 		echo "screen $screen"
 		if [ "$jit" = on ]; then echo "jit true"; else echo "jit false"; fi
 		echo "testctl $port"
@@ -193,6 +207,8 @@ boot() {
 		# of it takes the keyboard
 		SEAMLESS_DEBUG=space,nooverlay; export SEAMLESS_DEBUG
 		SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0; export SDL_WINDOW_ACTIVATE_WHEN_SHOWN
+		# A line for each guest access that is skipped (ignoresegv)
+		SS_FAULT_LOG=1; export SS_FAULT_LOG
 		old_ifs="$IFS"; IFS="$nl"
 		for e in $more_env; do export "$e"; done
 		IFS="$old_ifs"
@@ -272,7 +288,7 @@ boot() {
 	fi
 	pid=""
 
-	segv=$(grep -c -E 'SIGSEGV|Segmentation|Assertion|assert|abort|ABORT|Bus error' "$out")
+	segv=$(grep -c -E 'SIGSEGV|Segmentation|Assertion|assert|abort|ABORT|Bus error|Bad access skipped' "$out")
 	ill=$(grep -c -i 'illegal instruction' "$out")
 	illegals=$((illegals + ill))
 	bad=""

@@ -557,6 +557,23 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   reaches past the shorter height moves up to fit and comes back 1 point
   higher, and the Finder's front window becomes inactive at each switch.
   2026-12-13.
+- Guest faults (2026-12-22). With `ignoreillegal false` and `ignoresegv
+  false`, boots and the Finder, Graphing Calculator, the QuickTime Player,
+  Kid Pix, the Quake III demo and the GL, gamepad and MP test programs met
+  no illegal instruction on 9.0.4 or 9.2.2, on the interpreter, the
+  AArch64 JIT or dyngen (64-bit and 32-bit Windows; the boot check there
+  and on Linux x86-64). Two memory faults were found. On 9.1 to 9.2.2 a
+  system task read the I/O chip's timer through a "mac-io" registry node
+  we did not have, so at address 0x15038, twice every 120 s: fixed with
+  the node. On 9.0.4 one interpreted Kid Pix start in 7 stored through a
+  bad free-list link (pc 0x1026d6c0, address 0xeb8c, in guest code that
+  the sound component called through `AudioDispatch`, after the QuickTime
+  Player had played); not seen again, cause unknown, open. `ignoreillegal` therefore defaults to false: an illegal
+  instruction stops the emulator with a report. `ignoresegv` stays true
+  until that store is explained and a bad access can end the emulator
+  without a host crash report on macOS. Not done: a program interrupt
+  delivered to the guest (a debugger's trap, mfsr and other supervisor
+  instructions in user code); nothing seen needs one.
 - Seamless mode on Windows has had no real input; clicks may land wrongly.
   Open since #6.
 - Host windows on Windows are unchecked since the merge of main: in
@@ -1996,7 +2013,8 @@ disk-clean-904.hfv.
       and 0x102211f0 in RAM, lr 0x10221604, loading from 0x15038 and
       0x1503c. The current application was Control Strip Extension or
       Folder Actions. Control Strip carries the battery and power modules,
-      so this may belong with the stops above. Not investigated.
+      so this may belong with the stops above. Fixed 2026-12-22: the
+      mac-io node (Open faults, guest faults).
     - **Gate for this change** (the build without its temporary prints;
       host load average 6 to 10).
       - 9.0.4 on a fresh copy of the clean disk reached the Finder with
