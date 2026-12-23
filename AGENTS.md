@@ -536,7 +536,16 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   video driver at all. `tests/opengl/run.sh` checks the copy of OpenGL's
   picture into guest pixels against the plain pixel-by-pixel copy, and
   runs the unit tests of the matrices, of primitive assembly and of the
-  state machine on a pretend GPU. `gltest bench [FRAMES]` (built with
+  state machine on a pretend GPU. Its last part, `test_coverage`, lists
+  what the state machine answers of OpenGL 1.0 to 1.2 (each call, glGet
+  name, capability and pixel format) and compares the list with
+  `tests/opengl/coverage.txt`: a changed line is a feature gained or
+  lost. `python3 tools/gl/mkglprobe.py` makes "SheepRazor GL Probe", a
+  guest program that keeps an OpenGLLibrary's strings, some limits and
+  the error after each of a list of OpenGL 1.2 and extension calls, then
+  waits; `mkglprobe.py --read PORT` prints them through testctl. With
+  `opengl false` and Apple's library in Extensions it shows what Apple's
+  renderer answers. `gltest bench [FRAMES]` (built with
   `-O3`) times the library's share of a frame; compare two builds made
   with `-falign-functions=64 -falign-loops=64`, as code layout alone
   moves it 3%.
