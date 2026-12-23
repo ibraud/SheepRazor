@@ -702,12 +702,26 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   names it takes other paths (the Quake III demo draws with two units).
 - The measure is Apple's library as it behaves, not the specification:
   where the two differ, Apple's is matched and the code says so. Kept
-  different on purpose, each in one constant with its reason: no
-  auxiliary buffers where Apple's has 4 (`AUX_BUFFERS` in
-  `gl_context.h`), and the depth bits said are Apple's 32 whatever the
-  depth buffer is (`DEPTH_BITS_SAID` there). The other differences are
+  different on purpose, in one constant with its reason: the depth bits
+  said are Apple's 32 whatever the depth buffer is (`DEPTH_BITS_SAID`
+  in `gl_context.h`). The other differences are
   listed with reasons in `tests/opengl/oracle_exceptions.txt` and
   `tests/opengl/apple/*.known.txt`.
+- Auxiliary buffers: every context has four (GL_AUX0 to GL_AUX3), as
+  Apple's has. `AGL_AUX_BUFFERS` up to 4 in aglChoosePixelFormat matches,
+  more matches no format, and aglDescribePixelFormat and GL_AUX_BUFFERS
+  say 4 whatever was asked for. Each is a colour buffer of the
+  drawable's size that shares the context's depth and stencil buffers.
+  It is made on the GPU when glDrawBuffer or glReadBuffer first names
+  it, black with alpha 0, and made again, empty, when the drawable
+  changes size. One costs 8 bytes a pixel (the colour texture, and the
+  buffer its picture is read back into): 2.5 MB at 640 by 480. A
+  context that names none makes none. `GL_LOG` has a line `auxiliary
+  buffer N made: W x H` under the call that named it. When the GPU
+  cannot make one, standard error says `not done yet: an auxiliary
+  buffer the GPU could not make`, and that name then stands for the back
+  buffer. A swap never shows one: copy it to the
+  back buffer with glCopyPixels.
 - `GL_SWAP_WAIT=1`: every aglSwapBuffers waits for the picture and puts
   it into the window before returning. By default a swap returns before
   the picture is read back, and the picture goes in at the program's next
@@ -792,8 +806,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   docstring gives the pixels to expect. `mkgltest.py --glu` makes
   "SheepRazor GLU Test", which also calls Apple's OpenGLUtility (GLU) and
   draws a textured sphere; install it only where Apple's OpenGLUtility
-  is. Variants check the swaps that do not wait (the docstring gives what
-  each should show):
+  is. `mkgltest.py --aux` makes "SheepRazor GL Aux", which draws into
+  the four auxiliary buffers, copies between them and to the back
+  buffer, and reads one back; it runs with Apple's OpenGL too. Variants
+  check the swaps that do not wait (the docstring gives what each should
+  show):
   - `--overlay` paints a black rectangle into its window with QuickDraw
     after each swap; standard error should then say that its swaps wait.
   - `--once` paints the rectangle once, 3 seconds in, and draws on; its

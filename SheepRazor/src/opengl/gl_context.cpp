@@ -44,6 +44,11 @@
  *  see gpu::TargetNew. Raster images (glDrawPixels, glBitmap) are
  *  textures drawn as rectangles there.
  *
+ *  The front and back buffers are one picture, the context's target. The
+ *  four auxiliary buffers (GL_AUX0 to GL_AUX3) are colour buffers of
+ *  their own that share that target's depth and stencil buffers, made when
+ *  first named: see select_buffers().
+ *
  *  Not done yet: colour-index and luminance images and pixel
  *  transfer maps for glDrawPixels (and the other formats and packed types it
  *  does not read), and more. Each is noted once in the log when the guest
