@@ -879,8 +879,8 @@ void set_attrib_value(PixelFormat &f, uint32 a, int32 v)
 		f.color = v <= 16 ? 16 : 32;
 	else if (a == AGL_LEVEL)
 		f.no_match = f.no_match || v != 0;
-	else if (a == AGL_AUX_BUFFERS)
-		f.no_match = f.no_match || v > 4;
+	else if (a == AGL_AUX_BUFFERS)		// Apple's has 4, and matches up to 4
+		f.no_match = f.no_match || v > (int32)gl::AUX_BUFFERS;
 	else if (a == AGL_RENDERER_ID)		// Ours, or Apple's software renderer's, in whose place we are
 		f.no_match = f.no_match || (v != (int32)RENDERER_ID && (v & ~0xff) != 0x00020200);
 }
@@ -949,7 +949,8 @@ uint32 describe_pixel_format(Process &p, uint32 pix, uint32 attrib, uint32 value
 		v = f->accum; break;
 	// AGL_ALL_RENDERERS and the three policies are for aglChoosePixelFormat
 	// only: here they are AGL_BAD_ATTRIBUTE, as in Apple's
-	case AGL_STEREO: case AGL_LEVEL: case AGL_AUX_BUFFERS:
+	case AGL_AUX_BUFFERS: v = gl::AUX_BUFFERS; break;
+	case AGL_STEREO: case AGL_LEVEL:
 	case AGL_BACKING_STORE: case AGL_MULTISCREEN: case AGL_VIRTUAL_SCREEN:
 		v = 0; break;
 	case AGL_RGBA: case AGL_ACCELERATED: case AGL_COMPLIANT: case AGL_SINGLE_RENDERER:
@@ -992,7 +993,8 @@ uint32 describe_renderer(Process &p, uint32 rend, uint32 prop, uint32 value)
 	case AGL_OFFSCREEN: case AGL_BACKING_STORE: case AGL_MULTISCREEN:
 		v = 0; break;
 	case AGL_BUFFER_MODES: v = AGL_MONOSCOPIC_BIT | AGL_SINGLEBUFFER_BIT | AGL_DOUBLEBUFFER_BIT; break;
-	case AGL_MIN_LEVEL: case AGL_MAX_LEVEL: case AGL_ACCUM_MODES: case AGL_MAX_AUX_BUFFERS: v = 0; break;
+	case AGL_MIN_LEVEL: case AGL_MAX_LEVEL: case AGL_ACCUM_MODES: v = 0; break;
+	case AGL_MAX_AUX_BUFFERS: v = gl::AUX_BUFFERS; break;
 	case AGL_COLOR_MODES:
 		v = AGL_RGB555_BIT | AGL_ARGB1555_BIT | AGL_RGB565_BIT | AGL_RGB888_BIT | AGL_ARGB8888_BIT;
 		break;

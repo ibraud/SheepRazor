@@ -37,12 +37,6 @@ const size_t ATTRIB_DEPTH = 16;
 const size_t NAME_DEPTH = 100;				// glPushName, as Apple's
 const int MAX_EVAL_ORDER = 10;				// As Apple's
 const int MAX_PIXEL_MAP = 256;
-// The auxiliary buffers there are: none. Apple's software renderer has 4.
-// This is the one place that says so: GL_AUX_BUFFERS, glDrawBuffer and
-// glReadBuffer (GL_AUXn past this is GL_INVALID_OPERATION) and
-// aglChoosePixelFormat's AGL_AUX_BUFFERS follow it. A greater number here
-// needs the buffers made too (gl_modes.cpp, on_DrawBuffer).
-const uint32 AUX_BUFFERS = 0;
 const int HINTS = 7;						// glHint's targets (see hint_index in gl_modes.cpp)
 // What Apple's renderer gives as the greatest point size and line width
 // (GL_POINT_SIZE_RANGE, GL_LINE_WIDTH_RANGE). It draws larger ones all the

@@ -1670,6 +1670,25 @@ int main(int argc, char **argv)
 	const uint32 vp = alloc(16);
 	C(glGetIntegerv, GL_VIEWPORT, vp);
 	expect_value("viewport width", ReadMacInt32(vp + 8), 64);
+	// What the pixel format and the context say of depth and auxiliary
+	// buffers: 32 bits of depth whatever was asked for (16 here), as Apple's
+	// says; and no auxiliary buffers, where Apple's has 4
+	{
+		const uint32 v = alloc(16);
+		expect_value("AGL_DEPTH_SIZE of a format asked for 16", (C(aglDescribePixelFormat, pix, 12, v), ReadMacInt32(v)), 32);
+		expect_value("GL_DEPTH_BITS", (C(glGetIntegerv, 0x0D56, v), ReadMacInt32(v)), 32);
+		expect_value("AGL_AUX_BUFFERS of the format", (C(aglDescribePixelFormat, pix, 7, v), ReadMacInt32(v)), 0);
+		expect_value("GL_AUX_BUFFERS", (C(glGetIntegerv, 0x0C00, v), ReadMacInt32(v)), 0);
+		expect_value("a format with an auxiliary buffer: none",
+			C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, 7, 1, AGL_NONE})), 0);
+		const uint32 plain = C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, 7, 0, AGL_NONE}));
+		expect_value("a format with 0 auxiliary buffers: one", plain != 0, 1);
+		expect_value("AGL_DEPTH_SIZE of a format with no depth", (C(aglDescribePixelFormat, plain, 12, v), ReadMacInt32(v)), 0);
+		C(aglDestroyPixelFormat, plain);
+		C(glDrawBuffer, 0x0409);		// GL_AUX0
+		expect_value("glDrawBuffer(GL_AUX0): GL_INVALID_OPERATION", C(glGetError), 0x0502);
+		expect_value("...and the draw buffer stays", (C(glGetIntegerv, 0x0C01, v), ReadMacInt32(v)), 0x0405);
+	}
 
 	if (argc > 1 && strcmp(argv[1], "bench") == 0) {
 		bench(ctx, argc > 2 ? atoi(argv[2]) : 200);
