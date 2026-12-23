@@ -195,6 +195,7 @@ public:
 
 	// Make sure the SIGSEGV handler can access CPU registers
 	friend sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
+	friend void sigsegv_dump_guest_state(sigsegv_info_t *sip);
 
 #if PPC_A64_JIT
 	// For the AArch64 JIT's generated code
@@ -1481,6 +1482,30 @@ void sheepshaver_cpu::bad_access_seen(uint32 pc, uintptr addr)
 		(unsigned)(addr - (uintptr)RAMBaseHost + RAMBase), dump_word_readable(pc) ? ReadMacInt32(pc) : 0, lr(), where);
 }
 
+// The fault handler below said what it could not handle; the state dumper
+// then has nothing to add
+static bool fault_reported = false;
+
+// A guest access that should have been stepped over (ignoresegv, the ROM,
+// the zero page) and was not, because the host instruction is one the
+// skipper does not know: sigsegv.cpp has named the instruction; this adds
+// where the guest was. The process then ends at the fault.
+void sigsegv_dump_guest_state(sigsegv_info_t *sip)
+{
+	if (fault_reported || ppc_cpu == NULL)
+		return;
+	fault_reported = true;
+	const uint32 pc = ppc_cpu->pc();
+	char where[256];
+	fault_where(pc, where, sizeof(where));
+	fprintf(stderr, "  guest address %08x, pc %08x, lr %08x, %s\n",
+		(unsigned)((uintptr)sigsegv_get_fault_address(sip) - (uintptr)RAMBaseHost + RAMBase), pc, ppc_cpu->lr(), where);
+	dump_registers();
+	dump_log();
+	dump_disassembly(pc, 8, 8);
+	fflush(stderr);
+}
+
 sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 {
 #if ENABLE_VOSF
@@ -1563,6 +1588,7 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 #error "FIXME: You don't have the capability to skip instruction within signal handlers"
 #endif
 
+	fault_reported = true;
 	fprintf(stderr, "SIGSEGV\n");
 	fprintf(stderr, "  pc %p\n", sigsegv_get_fault_instruction_address(sip));
 	fprintf(stderr, "  ea %p\n", sigsegv_get_fault_address(sip));
@@ -2995,6 +3021,7 @@ void init_emul_ppc(void)
 	// Initialize main CPU emulator
 	ppc_cpu = new sheepshaver_cpu();
 	sheepshaver_cpu::watch_illegal();
+	sigsegv_set_dump_state(sigsegv_dump_guest_state);
 	ppc_cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)ROMBase + 0x30d000));
 	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
 	WriteMacInt32(XLM_RUN_MODE, MODE_68K);

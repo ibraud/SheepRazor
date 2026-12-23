@@ -182,8 +182,10 @@ The result is `SheepRazor` in that folder.
   `/proc/sys/kernel/core_pattern` says (the working directory when it is
   `core`, else `coredumpctl`). Read it with `gdb -batch -ex 'thread
   apply all bt' BINARY CORE`. A memory fault that the emulator's own
-  handler cannot skip prints `SIGSEGV`, the host pc and the PowerPC
-  registers on standard error, then quits, with no core.
+  handler does not skip prints `SIGSEGV`, the host pc and the PowerPC
+  registers on standard error, then quits, with no core. One it means to
+  skip but cannot (Diagnosis, Crashes and hangs, guest faults) prints
+  its own `SIGSEGV:` line and the registers, and leaves a core.
 - Makefile.in has no header dependencies. After editing a header, delete
   the objects that use it.
 - hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
@@ -1114,6 +1116,17 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     With `ignoresegv false` the emulator prints `SIGSEGV`, the registers
     and the code, and ends (on macOS as a crash, with a report). With
     the AArch64 JIT the pc is where the block began.
+  - Stepping over an access means decoding the host instruction that
+    made it. On x86 hosts the handler knows the integer moves and the SSE
+    moves (a guest FP or AltiVec store is a `movsd`, `movups` or
+    `movdqa`); a vector load is stepped over on Linux x86-64 only. An
+    instruction it does not know prints `SIGSEGV: the access to ADDRESS
+    cannot be stepped over`, with the instruction's address and bytes,
+    then the guest's pc, registers and code, and the process ends at the
+    fault (with a core where the system keeps one). Until 2026-12-23 it
+    ended there with nothing said, and that is how every guest vector
+    store outside guest memory ended the emulator. `tests/sigsegv/run.sh`
+    checks the moves and the report on Linux x86-64, without a guest.
   - Boots, the Finder, Graphing Calculator, Kid Pix, the QuickTime Player,
     the Quake III demo and the test programs met no illegal instruction on
     9.0.4 or 9.2.2 (2026-12-22), and one bad access in all (PLAN.md,

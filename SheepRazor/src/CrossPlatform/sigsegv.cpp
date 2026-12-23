@@ -1036,6 +1036,27 @@ static inline int ix86_step_over_modrm(unsigned char * p)
 	return offset;
 }
 
+// A skipped load leaves 0 in its register. For an XMM register that needs
+// the saved FP state, which is beside the general registers only where this
+// says how to reach it; elsewhere a vector load is not skipped (and the
+// fault is reported).
+#if defined(__linux__) && defined(__x86_64__) && defined(HAVE_SIGINFO_T) && !defined(HAVE_ASM_UCONTEXT)
+#include <stddef.h>
+#define IX86_CAN_ZERO_XMM 1
+static inline bool ix86_zero_xmm(SIGSEGV_REGISTER_TYPE * regs, int n)
+{
+	// regs is uc_mcontext.gregs (SIGSEGV_REGISTER_FILE)
+	mcontext_t * const mc = (mcontext_t *)((char *)regs - offsetof(mcontext_t, gregs));
+	if (mc->fpregs == NULL || n < 0 || n > 15)
+		return false;
+	memset(&mc->fpregs->_xmm[n], 0, sizeof(mc->fpregs->_xmm[n]));
+	return true;
+}
+#else
+#define IX86_CAN_ZERO_XMM 0
+static inline bool ix86_zero_xmm(SIGSEGV_REGISTER_TYPE *, int) { return false; }
+#endif
+
 static bool ix86_skip_instruction(SIGSEGV_REGISTER_TYPE * regs)
 {
 	unsigned char * eip = (unsigned char *)regs[X86_REG_EIP];
@@ -1058,6 +1079,9 @@ static bool ix86_skip_instruction(SIGSEGV_REGISTER_TYPE * regs)
 	
 	int reg = -1;
 	int len = 0;
+	bool vector = false;		// An MMX or SSE move: the register is not a general one
+	bool vector_xmm = false;	// ... and is an XMM register
+	unsigned char rep_prefix = 0;	// F2 or F3, which with 0F select the SSE scalar moves
 
 #if DEBUG
 	printf("IP: %p [%02x %02x %02x %02x...]\n",
@@ -1069,6 +1093,14 @@ static bool ix86_skip_instruction(SIGSEGV_REGISTER_TYPE * regs)
 		eip++;
 		len++;
 		transfer_size = SIZE_WORD;
+	}
+
+	// F2 or F3 before 0F: movsd, movss, movdqu and movq. Nothing else
+	// with these prefixes is decoded below.
+	if (*eip == 0xf2 || *eip == 0xf3) {
+		rep_prefix = *eip;
+		eip++;
+		len++;
 	}
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -1129,12 +1161,75 @@ static bool ix86_skip_instruction(SIGSEGV_REGISTER_TYPE * regs)
 			transfer_size = SIZE_WORD;
 			goto do_mov_extend;
 		  do_mov_extend:
+			if (rep_prefix)
+				break;
 			op_len = 2;
 			goto do_transfer_load;
+
+		// SSE and SSE2 moves between a register and memory, as compilers
+		// and the dyngen JIT's ops use them for guest FP and AltiVec
+		// loads and stores. A store is stepped over; a load also needs
+		// its register set to 0 (below).
+		case 0x10: // MOVUPS, MOVUPD, MOVSS, MOVSD xmm, m
+		case 0x12: // MOVLPS, MOVLPD xmm, m64 (F2, F3: MOVDDUP, MOVSLDUP)
+		case 0x16: // MOVHPS, MOVHPD xmm, m64 (F3: MOVSHDUP)
+		case 0x28: // MOVAPS, MOVAPD xmm, m128
+		case 0x6f: // MOVQ mm, m64; MOVDQA, MOVDQU xmm, m128
+			if ((eip[1] == 0x28 && rep_prefix) || (eip[1] == 0x6f && rep_prefix == 0xf2))
+				break;
+			vector = true;
+			vector_xmm = !(eip[1] == 0x6f && transfer_size != SIZE_WORD && !rep_prefix);
+			// The whole register is written, but by the low or the
+			// high half moves: those are left alone
+			if ((eip[1] == 0x12 || eip[1] == 0x16) && !rep_prefix)
+				break;
+			op_len = 2;
+			goto do_transfer_load;
+		case 0x6e: // MOVD mm, r/m32; MOVD, MOVQ xmm, r/m
+			if (rep_prefix)
+				break;
+			vector = true;
+			vector_xmm = transfer_size == SIZE_WORD;
+			op_len = 2;
+			goto do_transfer_load;
+		case 0x7e: // MOVD r/m32, mm; MOVD, MOVQ r/m, xmm; F3: MOVQ xmm, m64
+			if (rep_prefix == 0xf2)
+				break;
+			vector = true;
+			vector_xmm = transfer_size == SIZE_WORD || rep_prefix;
+			op_len = 2;
+			if (rep_prefix)
+				goto do_transfer_load;
+			goto do_transfer_store;
+		case 0x11: // MOVUPS, MOVUPD, MOVSS, MOVSD m, xmm
+		case 0x13: // MOVLPS, MOVLPD m64, xmm
+		case 0x17: // MOVHPS, MOVHPD m64, xmm
+		case 0x29: // MOVAPS, MOVAPD m128, xmm
+		case 0x2b: // MOVNTPS, MOVNTPD m128, xmm
+		case 0x7f: // MOVQ m64, mm; MOVDQA, MOVDQU m128, xmm
+		case 0xd6: // MOVQ m64, xmm (with 66)
+		case 0xe7: // MOVNTQ m64, mm; MOVNTDQ m128, xmm
+			if (eip[1] != 0x11 && eip[1] != 0x7f && rep_prefix)
+				break;
+			if (eip[1] == 0x7f && rep_prefix == 0xf2)
+				break;
+			if (eip[1] == 0xd6 && transfer_size != SIZE_WORD)
+				break;
+			vector = true;
+			vector_xmm = true;	// (not looked at for a store)
+			op_len = 2;
+			goto do_transfer_store;
+		case 0xc3: // MOVNTI m32, r32
+			if (rep_prefix || transfer_size == SIZE_WORD)
+				break;
+			op_len = 2;
+			goto do_transfer_store;
 		}
 		break;
 #if defined(__x86_64__) || defined(_M_X64)
 	case 0x63: // MOVSXD r64, r/m32
+		if (rep_prefix)
+			break;
 		if (has_rex && rex.W) {
 			transfer_size = SIZE_LONG;
 			target_size = SIZE_QUAD;
@@ -1149,12 +1244,16 @@ static bool ix86_skip_instruction(SIGSEGV_REGISTER_TYPE * regs)
 		transfer_size = SIZE_BYTE;
 		// fall through
 	case 0x03: // ADD r32, r/m32
+		if (rep_prefix)
+			break;
 		instruction_type = i_ADD;
 		goto do_transfer_load;
 	case 0x8a: // MOV r8, r/m8
 		transfer_size = SIZE_BYTE;
 		// fall through
 	case 0x8b: // MOV r32, r/m32 (or 16-bit operation)
+		if (rep_prefix)
+			break;
 	  do_transfer_load:
 		switch (eip[op_len] & 0xc0) {
 		case 0x80:
@@ -1176,12 +1275,16 @@ static bool ix86_skip_instruction(SIGSEGV_REGISTER_TYPE * regs)
 		transfer_size = SIZE_BYTE;
 		// fall through
 	case 0x01: // ADD r/m32, r32
+		if (rep_prefix)
+			break;
 		instruction_type = i_ADD;
 		goto do_transfer_store;
 	case 0x88: // MOV r/m8, r8
 		transfer_size = SIZE_BYTE;
 		// fall through
 	case 0x89: // MOV r/m32, r32 (or 16-bit operation)
+		if (rep_prefix)
+			break;
 	  do_transfer_store:
 		switch (eip[op_len] & 0xc0) {
 		case 0x80:
@@ -1213,7 +1316,14 @@ static bool ix86_skip_instruction(SIGSEGV_REGISTER_TYPE * regs)
 		reg += 8;
 #endif
 
-	if (instruction_type == i_MOV && transfer_type == SIGSEGV_TRANSFER_LOAD && reg != -1) {
+	if (vector) {
+		// The register is an MMX or XMM one: none of the general
+		// registers changes. A load's register becomes 0 where the
+		// saved state can be reached; elsewhere the load is not skipped.
+		if (transfer_type == SIGSEGV_TRANSFER_LOAD && !(vector_xmm && ix86_zero_xmm(regs, reg)))
+			return false;
+	}
+	else if (instruction_type == i_MOV && transfer_type == SIGSEGV_TRANSFER_LOAD && reg != -1) {
 		static const int x86_reg_map[] = {
 			X86_REG_EAX, X86_REG_ECX, X86_REG_EDX, X86_REG_EBX,
 			X86_REG_ESP, X86_REG_EBP, X86_REG_ESI, X86_REG_EDI,
@@ -2711,6 +2821,29 @@ template<typename T> void safeStore(uint32_t a, T d) {
 
 // This function handles the badaccess to memory.
 // It is called from the signal handler or the exception handler.
+#if HAVE_SIGSEGV_SKIP_INSTRUCTION
+// The handler asked for the faulting instruction to be skipped, and the
+// skipper cannot decode it
+static void sigsegv_report_unskipped(sigsegv_info_t *SIP)
+{
+	const unsigned char * const pc = (const unsigned char *)sigsegv_get_fault_instruction_address(SIP);
+	char bytes[3 * 12 + 1] = "";
+#if defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
+	// The instruction's bytes, as far as its page goes (the next page
+	// may not be readable)
+	const unsigned long page = 4096;
+	int n = (int)(page - ((unsigned long)pc & (page - 1)));
+	if (n > 12)
+		n = 12;
+	for (int i = 0; pc != 0 && i < n; i++)
+		snprintf(bytes + 3 * i, 4, " %02x", pc[i]);
+#endif
+	fprintf(stderr, "SIGSEGV: the access to %p cannot be stepped over: the host instruction at %p%s%s%s is not one the handler knows\n",
+			(void *)sigsegv_get_fault_address(SIP), (void *)pc, bytes[0] ? " (bytes" : "", bytes, bytes[0] ? ")" : "");
+	fflush(stderr);
+}
+#endif
+
 static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 {
 	sigsegv_info_t SI;
@@ -2806,6 +2939,12 @@ static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 #endif
 			return true;
 		}
+		// The instruction is one the skipper does not know: the
+		// process ends at this fault. Say so first; before, it ended
+		// with no word.
+		sigsegv_report_unskipped(SIP);
+		if (sigsegv_state_dumper != 0)
+			sigsegv_state_dumper(SIP);
 		break;
 #endif
 	case SIGSEGV_RETURN_FAILURE:
