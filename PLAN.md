@@ -667,7 +667,9 @@ Open faults.
 the sound hardware and seamless mode through two tables
 (`core_hooks.h`, `tests/hooks`); the detail is under "Clean code pass",
 "Core hooks". `hostcheck.py` passes on a guest whose windows are held
-back.
+back. The merge added to the table what the other branches had called
+by name: the slice-end test (`slice_due`), the mac-io node's address
+(`macio_base`), and whether an interrupt came inside a nested run.
 
 **MP tasks** (`fix/mp-preempt`). On 9.1 to 9.2.2 the MP tasks and blue
 share the CPU in slices, by weight (MPSetTaskWeight is new), from Apple's
@@ -703,7 +705,10 @@ on Linux after these changes; a further split of `gpu_sdl.cpp`. gputest, the sha
 window mode the draw's shader applies a gamma ramp (`SS_FRAME_GAMMA=cpu`
 copies as before); the upload copy and OpenGL's write into the frame run
 in bands on up to 4 threads (`SS_ROW_THREADS=N`). The measurements and
-what was set aside are under "Frame presentation" and "Later".
+what was set aside are under "Frame presentation" and "Later". A pool of
+band helpers is never destroyed (its destructor is deleted): the helpers
+wait on it for good, and the frame test hung on Linux when its pool left
+the stack.
 
 **Mac OS 9.1 to 9.2.2 in the documents** (`fix/docs-newworld`). README
 and AGENTS.md say how to install and run them. Checked on macOS: a
