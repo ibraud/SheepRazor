@@ -748,7 +748,8 @@ void PkRegister(void)
 		AwacsDbdmaInterruptMember,
 		AwacsDbdmaIrqPending,
 		AwacsDbdmaInterrupt,
-		PkSliceDue
+		PkSliceDue,
+		PkMacIOBase
 	};
 	core_hooks::RegisterNewWorld(&hooks);
 }

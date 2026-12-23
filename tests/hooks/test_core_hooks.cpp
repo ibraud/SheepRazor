@@ -24,7 +24,7 @@ static int failures = 0, checks = 0;
 struct powerpc_registers { uint32 gpr[32]; };
 struct M68kRegisters { uint32 d[8], a[8]; };
 
-static int calls[24];
+static int calls[25];
 static char logged[64];
 
 static bool t_detect(void) { calls[0]++; core_hooks::SetNewWorldActive(true); return true; }
@@ -47,11 +47,12 @@ static uint32 t_snd_member(int n) { calls[16]++; return 10 + n; }
 static bool t_snd_pending(void) { calls[17]++; return true; }
 static void t_snd_irq(void) { calls[18]++; }
 static bool t_slice_due(void) { calls[23]++; return true; }
+static uint32 t_macio(void) { calls[24]++; return 0x80000000; }
 
 static const NewWorldHooks test_newworld = {
 	t_detect, t_version, t_patch, t_start, t_reset, t_trap, t_syscall, t_interrupt, t_kick, t_pending, t_ack,
 	t_prime, t_tick, t_snd_start, t_snd_addr, t_snd_set, t_snd_member, t_snd_pending, t_snd_irq,
-	t_slice_due
+	t_slice_due, t_macio
 };
 
 static void s_reset(void) { calls[19]++; }
@@ -100,6 +101,7 @@ static void test_idle(void)
 	CHECK(!n->syscall(&r));
 	n->interrupt(&r, false);
 	CHECK(!n->slice_due());
+	CHECK(n->macio_base() == 0);
 	n->kick();
 	CHECK(n->irq_pending() == 0);
 	n->irq_acknowledge(1);
@@ -148,6 +150,7 @@ static void test_registered(void)
 	CHECK(core_hooks::newworld->syscall(&r));
 	core_hooks::newworld->interrupt(&r, true);
 	CHECK(core_hooks::newworld->slice_due());
+	CHECK(core_hooks::newworld->macio_base() == 0x80000000);
 	core_hooks::newworld->kick();
 	CHECK(core_hooks::newworld->irq_pending() == 0x21);
 	core_hooks::newworld->irq_acknowledge(0x20);
@@ -161,7 +164,7 @@ static void test_registered(void)
 	static const int want[19] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0x20, 500, 1, 1, 1, 1, 1, 1, 1 };
 	for (int i = 0; i < 19; i++)
 		CHECK(calls[i] == want[i]);
-	CHECK(calls[23] == 1);
+	CHECK(calls[23] == 1 && calls[24] == 1);
 
 	M68kRegisters m;
 	memset(&m, 0, sizeof(m));

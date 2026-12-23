@@ -398,12 +398,12 @@ void DoPatchNameRegistry(void)
 		// skipped or fatal (ignoresegv). In the mac-io area the timer reads
 		// 0 and stands still, which the task takes as nothing to correct:
 		// the host's time base does not drift.
-		if (PkMacIOBase()) {
+		if (core_hooks::newworld->macio_base()) {
 			SheepRegEntryID mac_io;
 			if (!RegistryCStrEntryCreate(device_tree.addr(), "mac-io", mac_io.addr())) {
 				RegistryPropertyCreateStr(mac_io.addr(), "name", "mac-io");
 				RegistryPropertyCreateStr(mac_io.addr(), "device_type", "mac-io");
-				u32.set_value(PkMacIOBase());
+				u32.set_value(core_hooks::newworld->macio_base());
 				RegistryPropertyCreate(mac_io.addr(), "AAPL,address", u32.addr(), 4);
 			}
 		}

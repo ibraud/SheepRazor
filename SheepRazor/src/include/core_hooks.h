@@ -67,6 +67,10 @@ struct NewWorldHooks {
 	// The MP scheduler's own interrupt (the end of a slice) is due: an
 	// interrupt that carries no flag is still one for interrupt()
 	bool (*slice_due)(void);
+
+	// The I/O chip's address for the Name Registry's "mac-io" node; 0
+	// without the pseudo-kernel: no node
+	uint32 (*macio_base)(void);
 };
 
 // How many addresses and interrupts the sound chip's node has

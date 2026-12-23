@@ -50,7 +50,8 @@ static const NewWorldHooks no_newworld = {
 	no_member,		// sound_interrupt_member
 	no_bool,		// sound_irq_pending
 	no_void,		// sound_interrupt
-	no_bool			// slice_due
+	no_bool,		// slice_due
+	no_uint32		// macio_base
 };
 
 static void no_m68k(const M68kRegisters *) {}
