@@ -257,11 +257,13 @@ SDL_GPUSampler *sampler_for(uint32 given, bool filter, uint32 levels)
 struct Blend {
 	bool on;
 	uint32 src, dst, src_alpha, dst_alpha;		// BF_ values
+	uint32 op;									// A BO_ value
 };
 
 Blend blend_for(const State &s)
 {
 	Blend b;
+	b.op = BO_ADD;
 	if (s.src_factor == BF_RAVE || s.dst_factor == BF_RAVE) {
 		b.on = true;
 		b.src = s.blend == 0 ? BF_ONE : BF_SRC_ALPHA;
@@ -271,7 +273,9 @@ Blend blend_for(const State &s)
 	} else {
 		b.src = b.src_alpha = s.src_factor;
 		b.dst = b.dst_alpha = s.dst_factor;
-		b.on = !(s.src_factor == BF_ONE && s.dst_factor == BF_ZERO);
+		b.op = s.blend_op > BO_MAX ? (uint32)BO_ADD : s.blend_op;
+		// One times the source, plus or minus nothing, is no blending
+		b.on = !(s.src_factor == BF_ONE && s.dst_factor == BF_ZERO && b.op <= BO_SUBTRACT);
 	}
 	return b;
 }
@@ -292,6 +296,7 @@ uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_
 {
 	uint64 key = z_func | (s.z_write ? 0x10 : 0) | (bl.src << 5) | (bl.dst << 9) | (bl.src_alpha << 13)
 		| (bl.dst_alpha << 17) | (bl.on ? 1u << 21 : 0) | ((s.color_mask_off & 0xf) << 22);
+	key |= (uint64)bl.op << 57;
 	if (target_stencil)
 		key |= (uint64)1 << 56;
 	if (target_stencil && s.stencil_test) {
@@ -334,14 +339,18 @@ SDL_GPUColorTargetDescription color_target_for(const Blend &bl, uint32 mask_off)
 	SDL_GPUColorTargetDescription ct;
 	SDL_zero(ct);
 	ct.format = COLOR_FORMAT;
+	static const SDL_GPUBlendOp ops[5] = {
+		SDL_GPU_BLENDOP_ADD, SDL_GPU_BLENDOP_SUBTRACT, SDL_GPU_BLENDOP_REVERSE_SUBTRACT, SDL_GPU_BLENDOP_MIN,
+		SDL_GPU_BLENDOP_MAX
+	};
 	// BF_ values are SDL's
 	ct.blend_state.enable_blend = bl.on;
 	ct.blend_state.src_color_blendfactor = (SDL_GPUBlendFactor)bl.src;
 	ct.blend_state.dst_color_blendfactor = (SDL_GPUBlendFactor)bl.dst;
-	ct.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+	ct.blend_state.color_blend_op = ops[bl.op];
 	ct.blend_state.src_alpha_blendfactor = (SDL_GPUBlendFactor)bl.src_alpha;
 	ct.blend_state.dst_alpha_blendfactor = (SDL_GPUBlendFactor)bl.dst_alpha;
-	ct.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+	ct.blend_state.alpha_blend_op = ops[bl.op];
 	if (mask_off) {
 		ct.blend_state.enable_color_write_mask = true;
 		ct.blend_state.color_write_mask = (SDL_GPUColorComponentFlags)(~mask_off & 0xf);
@@ -444,7 +453,10 @@ bool same_state(const State &a, const State &b)
 		&& a.max_level1 == b.max_level1
 		&& a.stencil_test == b.stencil_test && a.stencil_func == b.stencil_func && a.stencil_ref == b.stencil_ref
 		&& a.stencil_mask == b.stencil_mask && a.stencil_write == b.stencil_write
-		&& a.stencil_fail == b.stencil_fail && a.stencil_zfail == b.stencil_zfail && a.stencil_zpass == b.stencil_zpass;
+		&& a.stencil_fail == b.stencil_fail && a.stencil_zfail == b.stencil_zfail && a.stencil_zpass == b.stencil_zpass
+		&& a.blend_op == b.blend_op && a.src_mode == b.src_mode && a.lod_bias == b.lod_bias && a.lod_bias1 == b.lod_bias1
+		&& memcmp(a.env_color, b.env_color, sizeof(a.env_color)) == 0
+		&& memcmp(a.env_color1, b.env_color1, sizeof(a.env_color1)) == 0;
 }
 
 // Wait for the read-back FinishLater() sent and copy the picture to
@@ -579,9 +591,16 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	ts[1].texture = b.state.texture1 ? (SDL_GPUTexture *)b.state.texture1 : white;
 	ts[1].sampler = smp1;
 	SDL_BindGPUFragmentSamplers(pass, 0, ts, two ? 2 : 1);
-	const float fu[8] = {
-		b.state.texture ? 1.0f : 0.0f, (float)b.state.tex_op, (float)b.state.alpha_func, b.state.alpha_ref,
-		b.state.persp_z ? 1.0f : 0.0f, two ? (float)b.state.env1 : 0.0f, 0, 0
+	// The colour as drawn, one minus it, or one (State::src_mode): times fu[6] plus fu[7]
+	static const float out_scale[3] = {1, -1, 0}, out_add[3] = {0, 1, 1};
+	const State &st = b.state;
+	const int mode = st.src_mode > SRC_ONE ? (int)SRC_DRAWN : st.src_mode;
+	const float fu[20] = {
+		st.texture ? 1.0f : 0.0f, (float)st.tex_op, (float)st.alpha_func, st.alpha_ref,
+		st.persp_z ? 1.0f : 0.0f, two ? (float)st.env1 : 0.0f, out_scale[mode], out_add[mode],
+		st.env_color[0], st.env_color[1], st.env_color[2], st.env_color[3],
+		st.env_color1[0], st.env_color1[1], st.env_color1[2], st.env_color1[3],
+		st.lod_bias, st.lod_bias1, 0, 0
 	};
 	SDL_PushGPUFragmentUniformData(cmd, 0, fu, sizeof(fu));
 	SDL_DrawGPUPrimitives(pass, b.count, 1, b.first, 0);

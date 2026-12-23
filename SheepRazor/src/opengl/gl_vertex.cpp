@@ -116,6 +116,10 @@ static void light_vtx(Context *c, const float *pos, const float *nrm, const floa
 	const float eye[3] = {e[0] / w, e[1] / w, e[2] / w};
 	float n[3];
 	light::transform_normal(mv.m, nrm, n, c->a.normalize);
+	if (c->a.rescale_normal && !c->a.normalize) {
+		const float k = light::rescale_factor(mv.m);
+		n[0] *= k; n[1] *= k; n[2] *= k;
+	}
 	float front[4], back[4];
 	light::vertex_colour(c->a.lit, eye, n, cur, front, back);
 	memcpy(v.col, front, sizeof(v.col));

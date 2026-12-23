@@ -130,6 +130,11 @@ void Draw(void *, const State &s, const Vertex *v, int n)
 	mix(s.tex_op); mix(s.alpha_func); mix(s.alpha_ref); mix(s.src_factor); mix(s.dst_factor);
 	mix(s.color_mask_off); mix(s.sample); mix(s.max_level); mix(s.scissor); mix(s.sx); mix(s.sy); mix(s.sw);
 	mix(s.sh); mix(s.env1); mix(s.texture1 != NULL); mix(s.filter1); mix(s.sample1); mix(s.max_level1);
+	mix(s.blend_op); mix(s.src_mode); mix(s.lod_bias); mix(s.lod_bias1);
+	if (s.tex_op & TEXOP_BLEND)
+		mix(s.env_color, sizeof(s.env_color));
+	if (s.env1 == ENV1_BLEND || s.env1 == ENV1_BLEND_ALL)
+		mix(s.env_color1, sizeof(s.env_color1));
 	mix(s.stencil_test);
 	if (s.stencil_test) {
 		mix(s.stencil_func); mix(s.stencil_ref); mix(s.stencil_mask); mix(s.stencil_write);

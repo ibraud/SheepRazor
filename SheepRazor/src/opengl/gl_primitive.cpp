@@ -256,41 +256,133 @@ inline const float *corner_colour(const WinV &w, const Vtx *flat, bool back)
 	return back ? w.bcol : w.col;
 }
 
-void draw_segment(Assembly &as, const WinV &a, const WinV &b, const float *col_a, const float *col_b, const Env &env, float width)
+// Points and lines, as Apple's renderer was measured to draw them (and as
+// OpenGL 1.1's 3.3 and 3.4 say):
+// - plain, they are whole pixels. The size or width is rounded to a whole
+//   number, at least 1. A point is a square of that many pixels, centred
+//   on the pixel it is in (odd sizes) or on the pixel corner nearest to it
+//   (even ones). A line is that many pixels across in the direction it
+//   runs least along, up or to the right of its own pixel by the half of
+//   the width less one, rounded down, and the rest the other way.
+// - smooth (GL_POINT_SMOOTH, GL_LINE_SMOOTH), a point is a disc and a line
+//   a rectangle of the size or width given, and alpha falls from the
+//   colour's to nothing over the pixel centred on the edge, which is the
+//   coverage of a pixel there for an edge along the pixels. It shows where
+//   the program blends by alpha, as such programs do.
+
+// A whole number of pixels for a size or width
+inline int whole_pixels(float size)
 {
-	float dx = b.x - a.x, dy = b.y - a.y;
-	const float len = sqrtf(dx * dx + dy * dy);
-	if (len < 1e-6f) {
-		dx = 1;
-		dy = 0;
-	} else {
-		dx /= len;
-		dy /= len;
-	}
-	const float hw = (width < 1 ? 1 : width) * 0.5f;
-	const float nx = -dy * hw, ny = dx * hw;
-	WinV q[4] = {a, a, b, b};
-	q[0].x += nx; q[0].y += ny;
-	q[1].x -= nx; q[1].y -= ny;
-	q[2].x -= nx; q[2].y -= ny;
-	q[3].x += nx; q[3].y += ny;
-	const float *cols[4] = {col_a, col_a, col_b, col_b};
+	const float n = floorf(size + 0.5f);
+	return n < 1 ? 1 : n > 4096 ? 4096 : (int)n;
+}
+
+void emit_quad(Assembly &as, const WinV *q, const float *const *cols, const Env &env)
+{
 	static const int order[6] = {0, 1, 2, 0, 2, 3};
 	for (int i = 0; i < 6; i++)
 		emit(as, q[order[i]], cols[order[i]], env, 0);
 }
 
+// A smooth line: across it, three strips. alpha_at holds the alpha factor
+// at the four distances.
+void smooth_segment(Assembly &as, const WinV &a, const WinV &b, const float *col_a, const float *col_b, const Env &env, float width)
+{
+	float dx = b.x - a.x, dy = b.y - a.y;
+	const float len = sqrtf(dx * dx + dy * dy);
+	if (len < 1e-6f)
+		return;
+	const float nx = -dy / len, ny = dx / len;
+	const float hw = (width > 0 ? width : 1) * 0.5f;
+	const float core = hw > 0.5f ? hw - 0.5f : 0, outer = hw + 0.5f;
+	// A line thinner than a pixel covers that much of the pixel under it
+	const float peak = hw < 0.5f ? hw * 2 : 1;
+	const float clear_a[4] = {col_a[0], col_a[1], col_a[2], 0}, clear_b[4] = {col_b[0], col_b[1], col_b[2], 0};
+	const float peak_a[4] = {col_a[0], col_a[1], col_a[2], col_a[3] * peak};
+	const float peak_b[4] = {col_b[0], col_b[1], col_b[2], col_b[3] * peak};
+	const float at[4] = {-outer, -core, core, outer};
+	for (int k = 0; k < 3; k++) {
+		if (at[k] == at[k + 1])
+			continue;
+		WinV q[4] = {a, a, b, b};
+		q[0].x += nx * at[k]; q[0].y += ny * at[k];
+		q[1].x += nx * at[k + 1]; q[1].y += ny * at[k + 1];
+		q[2].x += nx * at[k + 1]; q[2].y += ny * at[k + 1];
+		q[3].x += nx * at[k]; q[3].y += ny * at[k];
+		const bool in0 = k != 0, in1 = k != 2;		// Whether each side of the strip is at full alpha
+		const float *cols[4] = {in0 ? peak_a : clear_a, in1 ? peak_a : clear_a, in1 ? peak_b : clear_b, in0 ? peak_b : clear_b};
+		emit_quad(as, q, cols, env);
+	}
+}
+
+void draw_segment(const Attribs &st, Assembly &as, const WinV &a, const WinV &b, const float *col_a, const float *col_b, const Env &env)
+{
+	if (st.line_smooth) {
+		smooth_segment(as, a, b, col_a, col_b, env, st.line_width);
+		return;
+	}
+	const int n = whole_pixels(st.line_width);
+	const bool x_major = fabsf(b.x - a.x) >= fabsf(b.y - a.y);
+	// From the near edge of the line's own pixel, less the pixels on that
+	// side. The 64th keeps a line along a pixel boundary in the pixel above.
+	const float lo = -0.5f - (float)((n - 1) / 2) + 1.0f / 64, hi = lo + n;
+	const float ox = x_major ? 0 : 1, oy = x_major ? 1 : 0;
+	WinV q[4] = {a, a, b, b};
+	q[0].x += ox * lo; q[0].y += oy * lo;
+	q[1].x += ox * hi; q[1].y += oy * hi;
+	q[2].x += ox * hi; q[2].y += oy * hi;
+	q[3].x += ox * lo; q[3].y += oy * lo;
+	const float *cols[4] = {col_a, col_a, col_b, col_b};
+	emit_quad(as, q, cols, env);
+}
+
+// A smooth point: a disc at full alpha to half a pixel inside the radius,
+// and a ring round it that fades out to half a pixel beyond
+void smooth_point(const Attribs &st, Assembly &as, const WinV &p, const float *col, const Env &env)
+{
+	const float r = (st.point_size > 0 ? st.point_size : 1) * 0.5f;
+	const float core = r > 0.5f ? r - 0.5f : 0, outer = r + 0.5f;
+	const float peak = r < 0.5f ? r * 2 : 1;
+	const float full[4] = {col[0], col[1], col[2], col[3] * peak}, clear[4] = {col[0], col[1], col[2], 0};
+	const int steps = r < 4 ? 16 : r < 16 ? 32 : 64;
+	float cx = 1, cy = 0;
+	for (int i = 1; i <= steps; i++) {
+		const float angle = 6.2831853f * i / steps;
+		const float nx = i == steps ? 1 : cosf(angle), ny = i == steps ? 0 : sinf(angle);
+		WinV c0 = p, c1 = p, o0 = p, o1 = p;
+		c0.x += cx * core; c0.y += cy * core;
+		c1.x += nx * core; c1.y += ny * core;
+		o0.x += cx * outer; o0.y += cy * outer;
+		o1.x += nx * outer; o1.y += ny * outer;
+		if (core > 0) {
+			emit(as, p, full, env, 0);
+			emit(as, c0, full, env, 0);
+			emit(as, c1, full, env, 0);
+		}
+		const WinV q[4] = {c0, o0, o1, c1};
+		const float *cols[4] = {full, clear, clear, full};
+		emit_quad(as, q, cols, env);
+		cx = nx;
+		cy = ny;
+	}
+}
+
 void draw_point_win(const Attribs &st, Assembly &as, const WinV &p, const float *col, const Env &env)
 {
-	const float hs = (st.point_size < 1 ? 1 : st.point_size) * 0.5f;
+	if (st.point_smooth) {
+		smooth_point(st, as, p, col, env);
+		return;
+	}
+	const int n = whole_pixels(st.point_size);
+	const float x0 = (n & 1) ? floorf(p.x) - (n - 1) / 2 : floorf(p.x + 0.5f) - n / 2;
+	const float y0 = (n & 1) ? floorf(p.y) - (n - 1) / 2 : floorf(p.y + 0.5f) - n / 2;
 	WinV q[4] = {p, p, p, p};
-	q[0].x -= hs; q[0].y -= hs;
-	q[1].x += hs; q[1].y -= hs;
-	q[2].x += hs; q[2].y += hs;
-	q[3].x -= hs; q[3].y += hs;
-	static const int order[6] = {0, 1, 2, 0, 2, 3};
-	for (int i = 0; i < 6; i++)
-		emit(as, q[order[i]], col, env, 0);
+	q[0].x = x0; q[0].y = y0;
+	q[1].x = x0 + n; q[1].y = y0;
+	q[2].x = x0 + n; q[2].y = y0 + n;
+	q[3].x = x0; q[3].y = y0 + n;
+	const float *cols[4] = {col, col, col, col};
+	emit_quad(as, q, cols, env);
 }
 
 // A line in clip coordinates
@@ -316,7 +408,7 @@ void draw_line(const Attribs &st, Assembly &as, const Vtx &a0, const Vtx &b0, co
 	to_window(st, b, wv[1]);
 	projective(wv, 2, env);
 	const WinV &wa = wv[0], &wb = wv[1];
-	draw_segment(as, wa, wb, flat ? flat : a.col, flat ? flat : b.col, env, st.line_width);
+	draw_segment(st, as, wa, wb, flat ? flat : a.col, flat ? flat : b.col, env);
 }
 
 void draw_point(const Attribs &st, Assembly &as, const Vtx &v, const Env &env)
@@ -420,7 +512,7 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 			WinV a = win[i], b = win[(i + 1) % m];
 			a.z += z_offset;
 			b.z += z_offset;
-			draw_segment(as, a, b, corner_colour(a, flat, back), corner_colour(b, flat, back), env, st.line_width);
+			draw_segment(st, as, a, b, corner_colour(a, flat, back), corner_colour(b, flat, back), env);
 		}
 		return;
 	}

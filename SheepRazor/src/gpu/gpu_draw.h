@@ -45,7 +45,13 @@ enum {
 };
 
 // State::tex_op's bits and State::blend's values, as RAVE numbers them
-enum { TEXOP_MODULATE = 1, TEXOP_HIGHLIGHT = 2, TEXOP_DECAL = 4 };
+enum {
+	TEXOP_MODULATE = 1, TEXOP_HIGHLIGHT = 2, TEXOP_DECAL = 4,
+	// OpenGL's texture environments beyond those three (see rave.frag.hlsl)
+	TEXOP_BLEND = 8,				// The colour goes towards State::env_color by the texture's colour
+	TEXOP_ALPHA_ADD = 16,			// Alpha is the sum of the two, not the product
+	TEXOP_ALPHA_BLEND = 32			// Alpha goes towards env_color's by the texture's alpha
+};
 enum { BLEND_PREMULTIPLY = 0, BLEND_INTERPOLATE = 1, BLEND_OPENGL = 2 };
 
 // Blend factors, for OpenGL's arbitrary ones
@@ -54,6 +60,25 @@ enum {
 	BF_ZERO, BF_ONE, BF_SRC_COLOR, BF_ONE_MINUS_SRC_COLOR, BF_DST_COLOR, BF_ONE_MINUS_DST_COLOR,
 	BF_SRC_ALPHA, BF_ONE_MINUS_SRC_ALPHA, BF_DST_ALPHA, BF_ONE_MINUS_DST_ALPHA,
 	BF_SRC_ALPHA_SATURATE = 13
+};
+
+// How source and destination are put together once the factors have
+// scaled them (OpenGL's glBlendEquation). BO_MIN and BO_MAX take no factors.
+enum { BO_ADD, BO_SUBTRACT, BO_REVERSE_SUBTRACT, BO_MIN, BO_MAX };
+
+// What the fragment's colour is when it reaches blending: as drawn, one
+// minus that, or one. With blend factors these make OpenGL's logic ops.
+enum { SRC_DRAWN, SRC_INVERTED, SRC_ONE };
+
+// State::env1's values: how unit 1's texture t changes the colour c that
+// unit 0 left (e is State::env_color1)
+enum {
+	ENV1_NONE, ENV1_MODULATE, ENV1_REPLACE, ENV1_ADD, ENV1_DECAL,
+	ENV1_BLEND,						// c.rgb towards e.rgb by t.rgb; alpha c.a * t.a
+	ENV1_REPLACE_RGB,				// t.rgb, c.a
+	ENV1_REPLACE_ALPHA,				// c.rgb, t.a
+	ENV1_ADD_ALL,					// c + t, alpha too
+	ENV1_BLEND_ALL					// c towards e by t, alpha too
 };
 
 // How a texture is sampled, beyond 'filter'. Zero is RAVE's way: 'filter'
@@ -91,8 +116,7 @@ struct State {
 	int16_t sx = 0, sy = 0, sw = 0, sh = 0;
 
 	// OpenGL's texture unit 1, drawn after unit 0 (see Vertex::u1). env1 is
-	// the environment: 0 none, else as the shader has it (1 modulate, 2
-	// replace, 3 add, 4 decal). texture1 is NULL where none is bound.
+	// the environment, an ENV1_ value. texture1 is NULL where none is bound.
 	uint8_t env1 = 0;
 	void *texture1 = NULL;
 	bool filter1 = false;			// As 'filter', for unit 1
@@ -108,6 +132,14 @@ struct State {
 	uint8_t stencil_mask = 0xff;		// Compare mask
 	uint8_t stencil_write = 0xff;		// Write mask
 	uint8_t stencil_fail = SO_KEEP, stencil_zfail = SO_KEEP, stencil_zpass = SO_KEEP;
+
+	// More of OpenGL's. Everything zero draws as before there was any of it.
+	uint8_t blend_op = BO_ADD;			// With src_factor and dst_factor
+	uint8_t src_mode = SRC_DRAWN;
+	float lod_bias = 0, lod_bias1 = 0;	// Added to the mipmap level of unit 0 and unit 1
+	// The texture environment colours of unit 0 and unit 1, r g b a: read
+	// only where tex_op or env1 blends
+	float env_color[4] = {0, 0, 0, 0}, env_color1[4] = {0, 0, 0, 0};
 };
 
 }

@@ -438,14 +438,14 @@ absent glSecondaryColor3usEXT (GL_EXT_secondary_color)
 absent glSecondaryColor3usvEXT (GL_EXT_secondary_color)
 absent glSecondaryColorPointerEXT (GL_EXT_secondary_color)
 get GL_POINT_SIZE (1.0): 1
-get GL_POINT_SIZE_RANGE (1.0): INVALID_ENUM
-get GL_POINT_SIZE_GRANULARITY (1.0): INVALID_ENUM
-get GL_LINE_SMOOTH (1.0): INVALID_ENUM
+get GL_POINT_SIZE_RANGE (1.0): 2
+get GL_POINT_SIZE_GRANULARITY (1.0): 1
+get GL_LINE_SMOOTH (1.0): 1
 get GL_LINE_WIDTH (1.0): 1
-get GL_LINE_WIDTH_RANGE (1.0): INVALID_ENUM
-get GL_LINE_WIDTH_GRANULARITY (1.0): INVALID_ENUM
+get GL_LINE_WIDTH_RANGE (1.0): 2
+get GL_LINE_WIDTH_GRANULARITY (1.0): 1
 get GL_POLYGON_MODE (1.0): 2
-get GL_POLYGON_SMOOTH (1.0): INVALID_ENUM
+get GL_POLYGON_SMOOTH (1.0): 1
 get GL_CULL_FACE (1.0): 1
 get GL_CULL_FACE_MODE (1.0): 1
 get GL_FRONT_FACE (1.0): 1
@@ -464,11 +464,11 @@ get GL_STENCIL_PASS_DEPTH_PASS (1.0): 1
 get GL_STENCIL_REF (1.0): 1
 get GL_STENCIL_WRITEMASK (1.0): 1
 get GL_VIEWPORT (1.0): 4
-get GL_DITHER (1.0): INVALID_ENUM
+get GL_DITHER (1.0): 1
 get GL_BLEND_DST (1.0): 1
 get GL_BLEND_SRC (1.0): 1
 get GL_BLEND (1.0): 1
-get GL_LOGIC_OP_MODE (1.0): INVALID_ENUM
+get GL_LOGIC_OP_MODE (1.0): 1
 get GL_DRAW_BUFFER (1.0): 1
 get GL_READ_BUFFER (1.0): 1
 get GL_SCISSOR_BOX (1.0): 4
@@ -477,8 +477,8 @@ get GL_COLOR_CLEAR_VALUE (1.0): 4
 get GL_COLOR_WRITEMASK (1.0): 4
 get GL_DOUBLEBUFFER (1.0): 1
 get GL_STEREO (1.0): 1
-get GL_LINE_SMOOTH_HINT (1.0): INVALID_ENUM
-get GL_POLYGON_SMOOTH_HINT (1.0): INVALID_ENUM
+get GL_LINE_SMOOTH_HINT (1.0): 1
+get GL_POLYGON_SMOOTH_HINT (1.0): 1
 get GL_UNPACK_SWAP_BYTES (1.0): 1
 get GL_UNPACK_LSB_FIRST (1.0): 1
 get GL_UNPACK_ROW_LENGTH (1.0): 1
@@ -506,7 +506,7 @@ get GL_CURRENT_RASTER_TEXTURE_COORDS (1.0): INVALID_ENUM
 get GL_CURRENT_RASTER_POSITION (1.0): INVALID_ENUM
 get GL_CURRENT_RASTER_POSITION_VALID (1.0): INVALID_ENUM
 get GL_CURRENT_RASTER_DISTANCE (1.0): INVALID_ENUM
-get GL_POINT_SMOOTH (1.0): INVALID_ENUM
+get GL_POINT_SMOOTH (1.0): 1
 get GL_LINE_STIPPLE (1.0): INVALID_ENUM
 get GL_LINE_STIPPLE_PATTERN (1.0): INVALID_ENUM
 get GL_LINE_STIPPLE_REPEAT (1.0): INVALID_ENUM
@@ -544,16 +544,16 @@ get GL_ATTRIB_STACK_DEPTH (1.0): INVALID_ENUM
 get GL_ALPHA_TEST (1.0): 1
 get GL_ALPHA_TEST_FUNC (1.0): 1
 get GL_ALPHA_TEST_REF (1.0): 1
-get GL_LOGIC_OP (1.0): INVALID_ENUM
+get GL_LOGIC_OP (1.0): 1
 get GL_AUX_BUFFERS (1.0): 1
 get GL_INDEX_CLEAR_VALUE (1.0): INVALID_ENUM
 get GL_INDEX_WRITEMASK (1.0): INVALID_ENUM
 get GL_INDEX_MODE (1.0): INVALID_ENUM
 get GL_RGBA_MODE (1.0): 1
 get GL_RENDER_MODE (1.0): INVALID_ENUM
-get GL_PERSPECTIVE_CORRECTION_HINT (1.0): INVALID_ENUM
-get GL_POINT_SMOOTH_HINT (1.0): INVALID_ENUM
-get GL_FOG_HINT (1.0): INVALID_ENUM
+get GL_PERSPECTIVE_CORRECTION_HINT (1.0): 1
+get GL_POINT_SMOOTH_HINT (1.0): 1
+get GL_FOG_HINT (1.0): 1
 get GL_TEXTURE_GEN_S (1.0): 1
 get GL_TEXTURE_GEN_T (1.0): 1
 get GL_TEXTURE_GEN_R (1.0): 1
@@ -642,7 +642,7 @@ get GL_LIGHT4 (1.0): INVALID_ENUM
 get GL_LIGHT5 (1.0): INVALID_ENUM
 get GL_LIGHT6 (1.0): INVALID_ENUM
 get GL_LIGHT7 (1.0): INVALID_ENUM
-get GL_COLOR_LOGIC_OP (1.1): INVALID_ENUM
+get GL_COLOR_LOGIC_OP (1.1): 1
 get GL_POLYGON_OFFSET_UNITS (1.1): 1
 get GL_POLYGON_OFFSET_POINT (1.1): INVALID_ENUM
 get GL_POLYGON_OFFSET_LINE (1.1): INVALID_ENUM
@@ -651,7 +651,7 @@ get GL_POLYGON_OFFSET_FACTOR (1.1): 1
 get GL_TEXTURE_BINDING_1D (1.1): 1
 get GL_TEXTURE_BINDING_2D (1.1): 1
 get GL_CLIENT_ATTRIB_STACK_DEPTH (1.1): INVALID_ENUM
-get GL_INDEX_LOGIC_OP (1.1): INVALID_ENUM
+get GL_INDEX_LOGIC_OP (1.1): 1
 get GL_MAX_CLIENT_ATTRIB_STACK_DEPTH (1.1): 1
 get GL_FEEDBACK_BUFFER_SIZE (1.1): INVALID_ENUM
 get GL_FEEDBACK_BUFFER_TYPE (1.1): INVALID_ENUM
@@ -684,19 +684,19 @@ get GL_UNPACK_IMAGE_HEIGHT (1.2): INVALID_ENUM
 get GL_MAX_3D_TEXTURE_SIZE (1.2): INVALID_ENUM
 get GL_MAX_ELEMENTS_VERTICES (1.2): INVALID_ENUM
 get GL_MAX_ELEMENTS_INDICES (1.2): INVALID_ENUM
-get GL_SMOOTH_POINT_SIZE_RANGE (1.2): INVALID_ENUM
-get GL_SMOOTH_POINT_SIZE_GRANULARITY (1.2): INVALID_ENUM
-get GL_SMOOTH_LINE_WIDTH_RANGE (1.2): INVALID_ENUM
-get GL_SMOOTH_LINE_WIDTH_GRANULARITY (1.2): INVALID_ENUM
+get GL_SMOOTH_POINT_SIZE_RANGE (1.2): 2
+get GL_SMOOTH_POINT_SIZE_GRANULARITY (1.2): 1
+get GL_SMOOTH_LINE_WIDTH_RANGE (1.2): 2
+get GL_SMOOTH_LINE_WIDTH_GRANULARITY (1.2): 1
 get GL_ALIASED_LINE_WIDTH_RANGE (1.2): INVALID_ENUM
 get GL_LIGHT_MODEL_COLOR_CONTROL (1.2): INVALID_ENUM
 get GL_ALIASED_POINT_SIZE_RANGE (1.2): INVALID_ENUM
-get GL_BLEND_COLOR (GL_ARB_imaging): INVALID_ENUM
-get GL_BLEND_EQUATION (GL_ARB_imaging): INVALID_ENUM
-get GL_BLEND_COLOR_EXT (GL_EXT_blend_color): INVALID_ENUM
-get GL_BLEND_EQUATION_EXT (GL_EXT_blend_minmax): INVALID_ENUM
-get GL_RESCALE_NORMAL_EXT (GL_EXT_rescale_normal): INVALID_ENUM
-enable GL_LINE_SMOOTH (1.0): no change
+get GL_BLEND_COLOR (GL_ARB_imaging): 4
+get GL_BLEND_EQUATION (GL_ARB_imaging): 1
+get GL_BLEND_COLOR_EXT (GL_EXT_blend_color): 4
+get GL_BLEND_EQUATION_EXT (GL_EXT_blend_minmax): 1
+get GL_RESCALE_NORMAL_EXT (GL_EXT_rescale_normal): 1
+enable GL_LINE_SMOOTH (1.0): changes the drawing
 enable GL_POLYGON_SMOOTH (1.0): no change
 enable GL_CULL_FACE (1.0): changes the drawing
 enable GL_DEPTH_TEST (1.0): changes the drawing
@@ -706,7 +706,7 @@ enable GL_BLEND (1.0): changes the drawing
 enable GL_SCISSOR_TEST (1.0): changes the drawing
 enable GL_TEXTURE_1D (1.0): no change; not done: 1D textures
 enable GL_TEXTURE_2D (1.0): changes the drawing
-enable GL_POINT_SMOOTH (1.0): no change
+enable GL_POINT_SMOOTH (1.0): changes the drawing
 enable GL_LINE_STIPPLE (1.0): no change
 enable GL_POLYGON_STIPPLE (1.0): no change
 enable GL_LIGHTING (1.0): changes the drawing
@@ -751,7 +751,7 @@ enable GL_LIGHT4 (1.0): changes the drawing
 enable GL_LIGHT5 (1.0): changes the drawing
 enable GL_LIGHT6 (1.0): changes the drawing
 enable GL_LIGHT7 (1.0): changes the drawing
-enable GL_COLOR_LOGIC_OP (1.1): no change; not done: logic ops
+enable GL_COLOR_LOGIC_OP (1.1): changes the drawing
 enable GL_POLYGON_OFFSET_POINT (1.1): no change
 enable GL_POLYGON_OFFSET_LINE (1.1): no change
 enable GL_POLYGON_OFFSET_FILL (1.1): changes the drawing
@@ -765,13 +765,13 @@ enable GL_EDGE_FLAG_ARRAY (1.1): no change
 enable GL_COLOR_TABLE (GL_ARB_imaging): no change
 enable GL_POST_CONVOLUTION_COLOR_TABLE (GL_ARB_imaging): no change
 enable GL_POST_COLOR_MATRIX_COLOR_TABLE (GL_ARB_imaging): no change
-enable GL_RESCALE_NORMAL_EXT (GL_EXT_rescale_normal): no change
+enable GL_RESCALE_NORMAL_EXT (GL_EXT_rescale_normal): changes the drawing
 set glTexEnv mode GL_DECAL (textured): changes the drawing
-set glTexEnv mode GL_BLEND (textured): no change; not done: GL_BLEND texture environment (drawn as GL_MODULATE)
+set glTexEnv mode GL_BLEND (textured): changes the drawing
 set glTexEnv mode GL_REPLACE (textured): changes the drawing
 set glTexEnv mode GL_ADD (textured): changes the drawing
 set glTexEnv mode GL_COMBINE_EXT (textured): no change
-set glTexEnv GL_TEXTURE_ENV_COLOR (textured, mode GL_BLEND): no change; not done: GL_BLEND texture environment (drawn as GL_MODULATE)
+set glTexEnv GL_TEXTURE_ENV_COLOR (textured, mode GL_BLEND): changes the drawing
 set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP (textured): changes the drawing
 set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP_TO_EDGE (textured): changes the drawing
 set glTexParameter GL_TEXTURE_BASE_LEVEL 1 (textured): no change; INVALID_ENUM
@@ -781,16 +781,16 @@ set glTexParameter GL_TEXTURE_MAX_LOD 1 (textured): no change; INVALID_ENUM
 set glTexParameter GL_TEXTURE_WRAP_R 1 (textured): no change; INVALID_ENUM
 set glTexParameter GL_TEXTURE_PRIORITY 1 (textured): no change
 set glTexParameter GL_TEXTURE_LOD_BIAS_EXT 1 (textured): no change; INVALID_ENUM
-set glTexParameter GL_TEXTURE_MAX_ANISOTROPY_EXT 1 (textured): no change; INVALID_ENUM
+set glTexParameter GL_TEXTURE_MAX_ANISOTROPY_EXT 1 (textured): no change
 set glTexParameter GL_TEXTURE_BORDER_COLOR (textured, GL_CLAMP): no change
-set glBlendEquationEXT GL_FUNC_SUBTRACT_EXT (blending): no change
-set glBlendEquationEXT GL_FUNC_REVERSE_SUBTRACT_EXT (blending): no change
-set glBlendEquationEXT GL_MIN_EXT (blending): no change
-set glBlendEquationEXT GL_MAX_EXT (blending): no change
-set glBlendFunc GL_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change
-set glBlendFunc GL_ONE_MINUS_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change
-set glBlendFunc GL_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change
-set glBlendFunc GL_ONE_MINUS_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change
+set glBlendEquationEXT GL_FUNC_SUBTRACT_EXT (blending): changes the drawing
+set glBlendEquationEXT GL_FUNC_REVERSE_SUBTRACT_EXT (blending): changes the drawing
+set glBlendEquationEXT GL_MIN_EXT (blending): changes the drawing
+set glBlendEquationEXT GL_MAX_EXT (blending): changes the drawing
+set glBlendFunc GL_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
+set glBlendFunc GL_ONE_MINUS_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
+set glBlendFunc GL_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
+set glBlendFunc GL_ONE_MINUS_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
 set glLightModel GL_LIGHT_MODEL_COLOR_CONTROL GL_SINGLE_COLOR: no change; INVALID_ENUM
 set glLightModel GL_LIGHT_MODEL_COLOR_CONTROL GL_SEPARATE_SPECULAR_COLOR: no change; INVALID_ENUM
 set glLightModel GL_LIGHT_MODEL_LOCAL_VIEWER: changes the drawing

@@ -220,23 +220,19 @@ const CallEntry context_calls[] = {
 	{F_glGetError, on_GetError},
 	{F_glEdgeFlag, on_Nothing},
 	{F_glEdgeFlagv, on_Nothing},
-	{F_glHint, on_Nothing},
 	{F_glFlush, on_Nothing},
 	{F_glFinish, on_Nothing},
 	{F_glClearAccum, on_Nothing},
 	{F_glClearIndex, on_Nothing},
-	{F_glPrioritizeTextures, on_Nothing},
+	{F_glPrioritizeTextures, on_Nothing},		// As Apple's: it changes no texture's GL_TEXTURE_PRIORITY
 	{F_glLineStipple, on_Nothing},
 	{F_glPolygonStipple, on_Nothing},
-	{F_glLogicOp, on_Nothing},
 	{F_glIndexMask, on_Nothing},
 	{F_glPixelTransferf, on_Nothing},
 	{F_glPixelTransferi, on_Nothing},
 	{F_glPixelMapfv, on_Nothing},
 	{F_glPixelMapuiv, on_Nothing},
 	{F_glPixelMapusv, on_Nothing},
-	{F_glBlendColorEXT, on_Nothing},
-	{F_glBlendEquationEXT, on_Nothing},
 	{-1, NULL}
 };
 

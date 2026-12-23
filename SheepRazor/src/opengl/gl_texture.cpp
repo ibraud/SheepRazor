@@ -259,15 +259,26 @@ static void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
 	}
 	Texture &t = bound_texture(c);
 	const uint32 v = (uint32)value;
+	// The values Apple's renderer takes: the filters of OpenGL 1.1, and of
+	// the wrap modes GL_CLAMP, GL_REPEAT and GL_CLAMP_TO_EDGE only
+	const bool wrap_ok = v == GL_CLAMP || v == GL_REPEAT || v == GL_CLAMP_TO_EDGE;
+	const bool mag_ok = v == GL_NEAREST || v == GL_LINEAR;
+	bool ok = true;
 	switch (pname) {
-	case GL_TEXTURE_MIN_FILTER: t.min_filter = v; break;
-	case GL_TEXTURE_MAG_FILTER: t.mag_filter = v; break;
-	case GL_TEXTURE_WRAP_S: t.wrap_s = v; break;
-	case GL_TEXTURE_WRAP_T: t.wrap_t = v; break;
-	case GL_TEXTURE_PRIORITY: t.priority = value; break;
-	case GL_TEXTURE_BORDER_COLOR: break;
-	default: set_error(c, GL_INVALID_ENUM); break;
+	case GL_TEXTURE_MIN_FILTER:
+		ok = mag_ok || (v >= GL_NEAREST_MIPMAP_NEAREST && v <= GL_LINEAR_MIPMAP_LINEAR);
+		if (ok) t.min_filter = v;
+		break;
+	case GL_TEXTURE_MAG_FILTER: ok = mag_ok; if (ok) t.mag_filter = v; break;
+	case GL_TEXTURE_WRAP_S: ok = wrap_ok; if (ok) t.wrap_s = v; break;
+	case GL_TEXTURE_WRAP_T: ok = wrap_ok; if (ok) t.wrap_t = v; break;
+	case GL_TEXTURE_PRIORITY: t.priority = clamp01(value); break;
+	case GL_TEXTURE_BORDER_COLOR: break;		// Takes the calls with a pointer
+	case GL_TEXTURE_MAX_ANISOTROPY_EXT: break;	// Taken without an error, as Apple's does, and not used
+	default: ok = false; break;
 	}
+	if (!ok)
+		set_error(c, GL_INVALID_ENUM);
 }
 
 static void delete_texture(Context *c, uint32 name)
@@ -369,6 +380,13 @@ static uint32 on_TexParameter(Context *c, int f, const Arg *a)
 
 static uint32 on_TexParameterv(Context *c, int f, const Arg *a)
 {
+	if (a[1].u == GL_TEXTURE_BORDER_COLOR && a[0].u == GL_TEXTURE_2D && a[2].u && readable(a[2].u, 16)) {
+		// Kept, clamped, and given back. No wrap mode draws it: see sampling() in gl_draw.cpp.
+		Texture &t = bound_texture(c);
+		for (int i = 0; i < 4; i++)
+			t.border_color[i] = clamp01(read_value(host_addr(a[2].u) + 4 * i, f == F_glTexParameterfv ? GL_FLOAT : GL_INT, true));
+		return 0;
+	}
 	if (a[1].u == GL_TEXTURE_BORDER_COLOR || a[2].u == 0 || !readable(a[2].u, 4))
 		return 0;
 	tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterfv ? bef(host_addr(a[2].u)) : (float)(int32)ReadMacInt32(a[2].u));
@@ -379,6 +397,16 @@ static uint32 on_GetTexParameterv(Context *c, int f, const Arg *a)
 {
 	const Texture &t = bound_texture(c);
 	float v;
+	if (a[1].u == GL_TEXTURE_BORDER_COLOR) {
+		if (a[2].u && readable(a[2].u, 16))
+			for (int i = 0; i < 4; i++) {
+				if (f == F_glGetTexParameterfv)
+					write_float(a[2].u + 4 * i, t.border_color[i]);
+				else
+					WriteMacInt32(a[2].u + 4 * i, (int32)(t.border_color[i] * 2147483647.0));
+			}
+		return 0;
+	}
 	switch (a[1].u) {
 	case GL_TEXTURE_MIN_FILTER: v = t.min_filter; break;
 	case GL_TEXTURE_MAG_FILTER: v = t.mag_filter; break;
@@ -421,34 +449,89 @@ static uint32 on_GetTexLevelParameterv(Context *c, int f, const Arg *a)
 	return 0;
 }
 
+// The texture environments Apple's renderer takes. GL_COMBINE_EXT is one of
+// them, though it names no extension for it and takes none of its
+// parameters; it is drawn as the extension's defaults are, GL_MODULATE.
+static bool env_mode_ok(uint32 m)
+{
+	return m == GL_MODULATE || m == GL_DECAL || m == GL_BLEND || m == GL_REPLACE || m == GL_ADD || m == GL_COMBINE_EXT;
+}
+
+// One value of glTexEnv: the mode, or GL_EXT_texture_lod_bias's bias (any
+// number: Apple's does not limit it)
+// A parameter of GL_EXT_texture_env_combine: GL_COMBINE_RGB_EXT to
+// GL_RGB_SCALE_EXT, the sources and operands, and GL_ALPHA_SCALE
+static bool combine_param(uint32 pname)
+{
+	return (pname >= 0x8571 && pname <= 0x8573) || (pname >= 0x8580 && pname <= 0x8582) || (pname >= 0x8588 && pname <= 0x858a)
+		|| (pname >= 0x8590 && pname <= 0x8592) || (pname >= 0x8598 && pname <= 0x859a) || pname == 0x0d1c;
+}
+
+static void tex_env(Context *c, uint32 target, uint32 pname, float value, uint32 e)
+{
+	TexUnit &unit = c->a.tu[c->active_unit];
+	if (target == GL_TEXTURE_ENV && pname == GL_TEXTURE_ENV_MODE && env_mode_ok(e))
+		unit.env_mode = e;
+	else if (target == GL_TEXTURE_FILTER_CONTROL_EXT && pname == GL_TEXTURE_LOD_BIAS_EXT)
+		unit.lod_bias = value;
+	else if (target == GL_TEXTURE_ENV && combine_param(pname))
+		;	// As Apple's 1.2.4: taken without an error, and GL_COMBINE_EXT (which it does not name among its extensions) is not drawn by them
+	else
+		set_error(c, GL_INVALID_ENUM);
+}
+
 static uint32 on_TexEnv(Context *c, int f, const Arg *a)
 {
-	if (a[0].u == GL_TEXTURE_ENV && a[1].u == GL_TEXTURE_ENV_MODE)
-		c->a.tu[c->active_unit].env_mode = f == F_glTexEnvf ? (uint32)a[2].d : a[2].u;
+	if (f == F_glTexEnvf)
+		tex_env(c, a[0].u, a[1].u, (float)a[2].d, (uint32)a[2].d);
+	else
+		tex_env(c, a[0].u, a[1].u, (float)(int32)a[2].u, a[2].u);
 	return 0;
 }
 
 static uint32 on_TexEnvv(Context *c, int f, const Arg *a)
 {
-	if (a[0].u != GL_TEXTURE_ENV || a[2].u == 0 || !readable(a[2].u, 16))
+	const bool colour = a[0].u == GL_TEXTURE_ENV && a[1].u == GL_TEXTURE_ENV_COLOR;
+	if (a[2].u == 0 || !readable(a[2].u, colour ? 16 : 4))
 		return 0;
 	const uint8 *p = host_addr(a[2].u);
-	TexUnit &unit = c->a.tu[c->active_unit];
-	if (a[1].u == GL_TEXTURE_ENV_MODE)
-		unit.env_mode = f == F_glTexEnvfv ? (uint32)bef(p) : be32(p);
-	else if (a[1].u == GL_TEXTURE_ENV_COLOR)
+	if (colour) {
+		TexUnit &unit = c->a.tu[c->active_unit];
 		for (int i = 0; i < 4; i++)
-			unit.env_color[i] = f == F_glTexEnvfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0);
+			unit.env_color[i] = clamp01(f == F_glTexEnvfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0));
+	} else if (f == F_glTexEnvfv)
+		tex_env(c, a[0].u, a[1].u, bef(p), (uint32)bef(p));
+	else
+		tex_env(c, a[0].u, a[1].u, (float)(int32)be32(p), be32(p));
 	return 0;
 }
 
 static uint32 on_GetTexEnvv(Context *c, int f, const Arg *a)
 {
-	if (a[1].u == GL_TEXTURE_ENV_MODE && a[2].u && readable(a[2].u, 4)) {
-		if (f == F_glGetTexEnvfv)
-			write_float(a[2].u, (float)c->a.tu[c->active_unit].env_mode);
+	const TexUnit &unit = c->a.tu[c->active_unit];
+	const bool is_float = f == F_glGetTexEnvfv;
+	float v[4];
+	int n = 1;
+	bool colour = false;
+	if (a[0].u == GL_TEXTURE_ENV && a[1].u == GL_TEXTURE_ENV_MODE)
+		v[0] = (float)unit.env_mode;
+	else if (a[0].u == GL_TEXTURE_ENV && a[1].u == GL_TEXTURE_ENV_COLOR) {
+		memcpy(v, unit.env_color, sizeof(v));
+		n = 4;
+		colour = true;
+	} else if (a[0].u == GL_TEXTURE_FILTER_CONTROL_EXT && a[1].u == GL_TEXTURE_LOD_BIAS_EXT)
+		v[0] = unit.lod_bias;
+	else {
+		set_error(c, GL_INVALID_ENUM);
+		return 0;
+	}
+	if (a[2].u == 0 || !readable(a[2].u, 4 * n))
+		return 0;
+	for (int i = 0; i < n; i++) {
+		if (is_float)
+			write_float(a[2].u + 4 * i, v[i]);
 		else
-			WriteMacInt32(a[2].u, c->a.tu[c->active_unit].env_mode);
+			WriteMacInt32(a[2].u + 4 * i, colour ? (int32)(v[i] * 2147483647.0) : (int32)v[i]);
 	}
 	return 0;
 }

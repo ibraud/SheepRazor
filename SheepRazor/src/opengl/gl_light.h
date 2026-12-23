@@ -54,6 +54,7 @@ struct State {
 	bool lighting = false;
 	bool two_side = false;
 	bool local_viewer = false;
+	bool specular_vector = false;			// GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE: the highlight by the reflection of the light, not the half vector
 	float ambient[4] = {0.2f, 0.2f, 0.2f, 1};	// The light model's
 	Light light[LIGHTS];
 	Material front, back;
@@ -110,6 +111,22 @@ inline void transform_normal(const float *m, const float *n, float *out, bool no
 	out[2] = scale * (c20 * n[0] + c21 * n[1] + c22 * n[2]);
 	if (normalize)
 		unit3(out);
+}
+
+// What GL_RESCALE_NORMAL multiplies a transformed normal by: one over the
+// length of the third row of the inverse of the modelview matrix m's upper
+// 3x3 (OpenGL 1.2, 2.10.3). It makes a unit normal unit again where m
+// scales all three axes alike, and only there. 1 for a singular matrix.
+inline float rescale_factor(const float *m)
+{
+	const float a00 = m[0], a01 = m[4], a02 = m[8];
+	const float a10 = m[1], a11 = m[5], a12 = m[9];
+	const float a20 = m[2], a21 = m[6], a22 = m[10];
+	// The third row of the inverse is the cofactors of the third column, over the determinant
+	const float c02 = a10 * a21 - a11 * a20, c12 = a01 * a20 - a00 * a21, c22 = a00 * a11 - a01 * a10;
+	const float det = a02 * c02 + a12 * c12 + a22 * c22;
+	const float len = sqrtf(c02 * c02 + c12 * c12 + c22 * c22);
+	return fabsf(det) > 1e-30f && len > 0 ? fabsf(det) / len : 1;
 }
 
 // Replaces the material properties that the colour tracks by cur
@@ -186,11 +203,16 @@ inline void face_colour(const State &s, const float *eye, const float *n, const 
 		const float ndl = dot3(n, L);
 		const float diff = ndl > 0 ? ndl : 0;
 		float spec = 0;
-		if (ndl > 0) {
+		if (ndl > 0 && !s.specular_vector) {
 			float H[3] = {L[0] + V[0], L[1] + V[1], L[2] + V[2]};
 			unit3(H);
 			const float ndh = dot3(n, H);
 			spec = powf(ndh > 0 ? ndh : 0, m.shininess);
+		} else if (ndl > 0) {
+			// The light's direction mirrored in the surface, against the direction to the eye
+			const float R[3] = {2 * ndl * n[0] - L[0], 2 * ndl * n[1] - L[1], 2 * ndl * n[2] - L[2]};
+			const float rdv = dot3(R, V);
+			spec = powf(rdv > 0 ? rdv : 0, m.shininess);
 		}
 		for (int k = 0; k < 3; k++)
 			out[k] += att * spot * (l.ambient[k] * m.ambient[k] + diff * l.diffuse[k] * m.diffuse[k]

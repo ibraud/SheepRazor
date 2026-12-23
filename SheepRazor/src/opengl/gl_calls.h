@@ -70,6 +70,11 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n);
 // gl_vertex.cpp: a vertex from a position in object coordinates
 void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v);
 
+// gl_modes.cpp: glGet's answers for the blend equation and colour, logic
+// ops, hints, smoothing and the sizes of points and lines (a family of
+// gl_query.cpp's, see there)
+int get_modes(Context *c, uint32 pname, double *v, bool &is_color);
+
 // gl_query.cpp: whether a capability is on
 bool capability(const Context *c, uint32 cap);
 
