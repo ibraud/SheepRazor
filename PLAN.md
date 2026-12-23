@@ -720,6 +720,23 @@ for 1.5 to 10 minutes and then goes on; the v02.27 ROMs show the question
 mark for 25 s at every start; a CD image open in one emulator is no CD to
 a second.
 
+**Linux x86-64: FP default and the 9.2.2 start** (`fix/linux-fp-start`,
+2026-12-23). The dyngen JIT's own FP arithmetic is off by default on
+Linux x86-64 only (`SS_JIT_FP_INLINE=1` turns it on; the isa check sets
+it there). Which is faster is the processor's doing: the own code loses
+13% of SRBench on an Intel Tiger Lake and wins 10% on an AMD Zen 4, both
+under Linux. Its FPRF update chains the FP instructions through memory;
+FPRF worked out in `fpscr_sync()` and exact zeros handled in line would
+make it the faster on both (not done). Found on the way to the 9.2.2
+Finder-start fault, and fixed: the fault handler stepped over no SSE
+move, so a guest vector or FP store outside memory ended the emulator
+with nothing said (`tests/sigsegv/run.sh`); vctsxs and vctuxs saturated
+large values low and vrfim gave -0 for +0 on x86 hosts; the Ethernet
+receive interrupt allocated from the system heap at every start (the
+boot check now runs with `ether slirp` and fails on the emulator's
+warning); a native context ended by an interrupt came back with other
+vector registers. The fault itself is under Open faults: not fixed.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
@@ -819,16 +836,23 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   through MinGW's fenv (135 ns a call pair): the Quake III timedemo went
   from 68 to 138 fps; a partial FP deny list is 6 times slower, not 40.
 - Linux x86-64, 2026-12-22: Mac OS 9.2.2 fails as the Finder starts in
-  about 1 start in 30 (Arch Linux, no display): "Finder, error type 41"
-  (the Finder did not load), or the Finder's start loops for ever; 1
-  start in about 250 dies in the ROM's first seconds instead. Not the
-  dyngen JIT and not this layout: with `jit true` 14 of 414 starts, with
-  `jit false` 2 of 147, and main before the layout change (direct
-  addressing at 256 MB, interpreter) 1 of 122 plus one early death. The
-  shared folder, the date, the heap's place and CPU load were each ruled
-  out. 9.0.4 there: 93 of 93 with the JIT. WSL2 on another machine: 125
-  of 125 (9.2.2) so far. The cause is not known; the pseudo-kernel's
-  waits and the POSIX timer thread have not been looked at on this host.
+  about 1 start in 30 on one host (Arch Linux, GCC 16.2, no display):
+  "Finder, error type 41", a loop, or a memory fault. Not fixed. Known
+  (2026-12-23): every fault report is in the guest's Memory Manager, on
+  a system heap already damaged (a block in use on the free list, a
+  block size overwritten). It needs the dyngen JIT: with `jit true` 22 of
+  about 860 starts failed over six series (0 to 7 of 136 in each), with
+  `jit false` 0 of 312. It points to this host's build: the same source
+  built by GCC 13.3 on another machine and run on this host, 0 of 272;
+  built here, 7 of 136 beside it. The other compiler's JIT ops in a
+  build made here do not cure it (2 of 133). Ruled out by
+  series of 136: the shared folder (4 of 136 without it), the Ethernet
+  interrupt's allocation and the vector registers lost at an interrupt
+  (both fixed; 2 of 136 and 3 of 52 after). Next: build here with
+  `-O1`, then file by file (`ppc-cpu.cpp`, `ppc-translate.cpp`,
+  `jit-cache.cpp`, `sheepshaver_glue.cpp`, `sigsegv.cpp`) against the
+  other compiler's objects; `-fno-strict-aliasing` and
+  `-fsanitize=undefined` on those files. 9.0.4 there: 93 of 93.
 
 ## Next steps
 
