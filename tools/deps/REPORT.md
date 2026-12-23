@@ -118,7 +118,7 @@ declares for itself.
    `interfaces` in `layers.json` (the owner's decision).
 5. **gamepad <-> sdl** (`gamepad.cpp` includes `my_sdl.h`). Move the half
    that reads SDL's gamepads to its own file behind `gamepad_twin.h`, and
-   map it to the host layer, as `rave_gpu.cpp` and `seamless_host.cpp` are.
+   map it to the host layer, as `gpu/gpu_sdl.cpp` and `seamless_host.cpp` are.
 6. **The 18 upward local declarations** (`video.cpp` 5, the glue 3,
    testctl 9, the pseudo-kernel 1). Declare the functions in `video.h` (or
    a `video_host.h` beside it) and `vm_alloc.h`: the lower layer then owns

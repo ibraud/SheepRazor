@@ -18,7 +18,7 @@
 
 #include "sysdeps.h"
 #include "cpu_emulation.h"
-#include "../../SheepRazor/src/rave/rave_gpu.h"
+#include "../../SheepRazor/src/gpu/gpu.h"
 #include "../../SheepRazor/src/opengl/gl_context.h"
 
 #include <math.h>
@@ -111,14 +111,14 @@ static int gpu_units = 2;
 static int tex_id(void *t) { return t ? ((FakeTexture *)t)->id : 0; }
 
 struct Drawn {
-	rave_gpu::State s;
-	std::vector<rave_gpu::Vertex> v;
+	gpu::State s;
+	std::vector<gpu::Vertex> v;
 };
 static std::vector<Drawn> draws;
 static int clears = 0;
 static FakeTexture *last_texture = NULL;
 
-namespace rave_gpu {
+namespace gpu {
 
 bool Available() { return true; }
 const char *DriverName() { return "pretend"; }
@@ -499,7 +499,7 @@ static void drawing()
 		check("in the target's pixels, y down", d.v[0].x == 0 && d.v[0].y == 48 && d.v[1].x == 32 && d.v[2].y == 0);
 		check("depth 0.5 for z 0", near(d.v[0].z, 0.5));
 		check("white, opaque", d.v[0].r == 1 && d.v[0].a == 1);
-		check("no depth test, no blending", d.s.z_func == 0 && d.s.src_factor == rave_gpu::BF_ONE && d.s.dst_factor == rave_gpu::BF_ZERO);
+		check("no depth test, no blending", d.s.z_func == 0 && d.s.src_factor == gpu::BF_ONE && d.s.dst_factor == gpu::BF_ZERO);
 		check("confined to the viewport", d.s.scissor && d.s.sx == 0 && d.s.sy == 0 && d.s.sw == 64 && d.s.sh == 48);
 		check("untextured", d.s.texture == NULL);
 	}
@@ -516,7 +516,7 @@ static void drawing()
 	if (draws.size() == 1) {
 		const Drawn &d = draws[0];
 		check("depth test in the engine's numbering", d.s.z_func == 3 && d.s.z_write);
-		check("blend factors", d.s.src_factor == rave_gpu::BF_SRC_ALPHA && d.s.dst_factor == rave_gpu::BF_ONE_MINUS_SRC_ALPHA);
+		check("blend factors", d.s.src_factor == gpu::BF_SRC_ALPHA && d.s.dst_factor == gpu::BF_ONE_MINUS_SRC_ALPHA);
 		check("the scissor box, turned over", d.s.sx == 8 && d.s.sy == 48 - 16 && d.s.sw == 16 && d.s.sh == 12);
 		check("green is masked off; alpha too, as the format has none", d.s.color_mask_off == (2 | 8));
 	} else
@@ -568,7 +568,7 @@ static void drawing()
 	check("glRectf: a quad of two triangles over the window", draws.size() == 1 && draws[0].v.size() == 6);
 	if (draws.size() == 1)
 		check("the stencil state: reference clamped to 255", draws[0].s.stencil_test && draws[0].s.stencil_func == 7
-			&& draws[0].s.stencil_ref == 255 && draws[0].s.stencil_mask == 0x0f && draws[0].s.stencil_zpass == rave_gpu::SO_INCR);
+			&& draws[0].s.stencil_ref == 255 && draws[0].s.stencil_mask == 0x0f && draws[0].s.stencil_zpass == gpu::SO_INCR);
 	C(glStencilOp, GL_KEEP, GL_KEEP, 0x9999);
 	check("a bad stencil operation: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
 	C(glDisable, GL_STENCIL_TEST);
@@ -588,7 +588,7 @@ static void arrays()
 	C(glDrawElements, GL_TRIANGLES, 6, GL_UNSIGNED_BYTE, idx);
 	check("glDrawElements: six vertices", draws.size() == 1 && draws[0].v.size() == 6);
 	if (draws.size() == 1 && draws[0].v.size() == 6) {
-		const std::vector<rave_gpu::Vertex> &v = draws[0].v;
+		const std::vector<gpu::Vertex> &v = draws[0].v;
 		check("colours from bytes", v[0].r == 1 && v[0].g == 0 && v[1].g == 1 && v[2].b == 1 && near(v[5].a, 128 / 255.0));
 		check("a vertex used twice is the same both times", v[0].x == v[3].x && v[0].r == v[3].r && v[2].x == v[4].x);
 	}
@@ -684,7 +684,7 @@ static void textures()
 		check("the bound texture is drawn", d.s.texture == last_texture);
 		check("modulated by the colour", d.s.tex_op == 1 && d.v[0].kr == 1);
 		check("sampled nearest when small, linear when large, clamped in s", d.s.filter
-			&& d.s.sample == (rave_gpu::SAMPLE_GIVEN | rave_gpu::SAMPLE_CLAMP_S) && d.s.max_level == 0);
+			&& d.s.sample == (gpu::SAMPLE_GIVEN | gpu::SAMPLE_CLAMP_S) && d.s.max_level == 0);
 		check("texture coordinates", d.v[1].u == 1 && d.v[2].v == 1);
 	} else
 		check("a textured triangle is drawn", false);
@@ -822,6 +822,26 @@ static void normalize_after_array_element()
 	C(glDisable, 0x0ba1);
 	C(glDisable, GL_LIGHTING);
 	C(glDisable, GL_LIGHT0);
+}
+
+// A list used to keep only the address given to glRasterPos2fv and its
+// kin, and read the guest's memory again each time it ran
+static void raster_pos_in_a_list()
+{
+	const uint32 list = C(glGenLists, 1);
+	const uint32 at = floats({-0.5f, 0.0f, 0.0f});
+	C(glNewList, list, GL_COMPILE);
+	C(glRasterPos3fv, at);
+	C(glEndList);
+	put_float(at, 5.0f);					// The guest uses its memory for something else: off screen now
+	C(glRasterPos2f, 0.0f, 0.0f);
+	C(glCallList, list);
+	const uint32 px = bytes({255, 0, 0, 255});
+	draws.clear();
+	C(glDrawPixels, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	check("glRasterPos3fv in a list: the position as it was when recorded",
+		draws.size() == 1 && draws[0].v.size() == 6 && draws[0].v[0].x == 16 && draws[0].v[0].y == 24);
+	C(glDeleteLists, list, 1);
 }
 
 static void attribute_stacks()
@@ -989,6 +1009,8 @@ int main(int argc, char **argv)
 	sweep("at the end");
 	if (!dumping)			// Fixed since e6de3798: not in the dump, which is compared with that commit's
 		normalize_after_array_element();
+	if (!dumping)			// Fixed since 8ed54191: likewise
+		raster_pos_in_a_list();
 
 	check("a call that does not exist is ignored", gl::ContextCall(ctx, -1, NULL) == 0 && gl::ContextCall(ctx, gl::F_COUNT, NULL) == 0);
 	gl::ContextDelete(ctx);

@@ -13,22 +13,23 @@
 /*
  *  The engine (rave.cpp) draws through this interface and does not know
  *  what is behind it. There are two renderers: the rasteriser in
- *  rave_soft.cpp, and the host's GPU (rave_gpu.cpp) behind an adapter in
+ *  rave_soft.cpp, and the host's GPU (gpu_sdl.cpp) behind an adapter in
  *  rave_renderer.cpp, which is also where one of them is chosen.
  */
 
 #ifndef RAVE_RENDERER_H
 #define RAVE_RENDERER_H
 
-#include "rave_draw.h"
+#include "sysdeps.h"
+#include "../gpu/gpu_draw.h"
 
 #include <string>
 #include <vector>
 
 namespace rave {
 
-typedef rave_gpu::Vertex Vertex;
-typedef rave_gpu::State State;
+typedef gpu::Vertex Vertex;
+typedef gpu::State State;
 
 // A texture or bitmap, as the engine keeps it
 struct Picture {

@@ -43,28 +43,15 @@ FRAGMENT = b"OpenGLLibrary"
 CURRENT_VERSION = 1                   # As Apple's 1.x library: apps linked against it accept us
 OLD_DEF_VERSION = 0
 HERE = os.path.dirname(os.path.abspath(__file__))
-
-
-def pad(b, n):
-    return b + bytes(-len(b) % n)
-
-
-def hash_word(name):
-    # PEFComputeHashWord from the PEF documentation
-    h = 0
-    for c in name:
-        h = ((h << 1) - (h >> 16)) ^ c
-        h = (h + 0x80000000) % 0x100000000 - 0x80000000     # keep it a signed 32-bit value
-    return (len(name) << 16) | ((h ^ (h >> 16)) & 0xffff)
-
-
-def hash_index(word, power):
-    return (word ^ (word >> power)) & ((1 << power) - 1)
+sys.path.insert(0, os.path.join(HERE, "..", "common"))
+import macfile      # noqa: E402  (PEF container, resource fork, MacBinary)
 
 
 def read_functions(path):
     funcs = []
-    for line in open(path):
+    with open(path) as f:
+        lines = f.readlines()
+    for line in lines:
         f = line.split()
         if f:
             funcs.append((f[0], f[1], "" if f[2] == "-" else f[2]))
@@ -131,109 +118,29 @@ def pef(funcs):
     data += bytes(64)
     data += b"".join(struct.pack(">2I", TSTUBS + 8 * j, 0) for j in range(len(record)))
 
-    def runs(op, count):
-        out = b""
-        while count:
-            run = min(count, 512)
-            out += struct.pack(">H", op | (run - 1))
-            count -= run
-        return out
+    relocs = (macfile.tvect_relocs(2)                         # init and term: code address, data address
+              + macfile.data_relocs(1)                        # glc_cc: a data address
+              + macfile.skip_relocs(TVECTS - GLC_CC - 4)      # its padding
+              + macfile.tvect_relocs(n)
+              + macfile.skip_relocs(4)                        # the record's first word
+              + macfile.data_relocs(len(record))              # its slots: data addresses
+              + macfile.skip_relocs(64)                       # the spare bytes
+              + macfile.tvect_relocs(len(record)))
 
-    relocs = struct.pack(">3H", 0x4600 | 1,              # two TVECTs: code address, data address
-                         0x4200,                         # glc_cc: a data address
-                         0x8000 | (TVECTS - GLC_CC - 5)) # its padding
-    relocs += runs(0x4600, n)
-    relocs += struct.pack(">H", 0x8000 | 3)              # the record's first word
-    relocs += runs(0x4200, len(record))                  # its slots: data addresses
-    relocs += struct.pack(">H", 0x8000 | 63)             # the spare bytes
-    relocs += runs(0x4600, len(record))
-
-    # Exports, ordered by hash slot
-    exports = [(name.encode(), 2, TVECTS + 8 * i) for i, (name, _, _) in enumerate(funcs)]
-    exports.append((b"glc_cc", 1, GLC_CC))
-    power = max(1, (len(exports) // 2).bit_length() - 1)
-    keyed = sorted(exports, key=lambda e: hash_index(hash_word(e[0]), power))
-    strings = b""
-    keys, syms = b"", b""
-    for name, cls, value in keyed:
-        off = len(strings); strings += name
-        keys += struct.pack(">I", hash_word(name))
-        syms += struct.pack(">IIh", (cls << 24) | off, value, 1)
-    slots = [hash_index(hash_word(e[0]), power) for e in keyed]
-    table = b""
-    for s in range(1 << power):
-        count = slots.count(s)
-        first = slots.index(s) if count else 0
-        table += struct.pack(">I", (count << 18) | first)
-
-    reloc_hdr = struct.pack(">2H2I", 1, 0, len(relocs) // 2, 0)     # for section 1
-    reloc_off = 56 + len(reloc_hdr)
-    strings_off = reloc_off + len(pad(relocs, 4))
-    hash_off = strings_off + len(pad(strings, 4))
-    header = struct.pack(">iIiIiI8I",
-        -1, 0,                         # no main routine
-        1, INIT,                       # init: TVECT in section 1
-        1, TERM,                       # term: likewise
-        0, 0, 1, reloc_off, strings_off, hash_off, power, len(keyed))
-    loader = header + reloc_hdr + pad(relocs, 4) + pad(strings, 4) + table + keys + syms
-
-    sections = [
-        # kind, sharing, total, unpacked, contents
-        (0, 4, len(code), len(code), code),          # code, shared
-        (1, 1, len(data), len(data), data),          # data, one copy per application
-        (4, 4, 0, 0, loader),
-    ]
-    offset = 40 + 28 * len(sections)
-    heads, body = b"", b""
-    for kind, share, total, unpacked, content in sections:
-        body = pad(body, 16)
-        heads += struct.pack(">iIIIII4B", -1, 0, total, unpacked, len(content),
-                             offset + len(body), kind, share, 4, 0)
-        body += content
-    container = struct.pack(">4s4s4s5I2HI", b"Joy!", b"peff", b"pwpc", 1,
-                            0, OLD_DEF_VERSION, 0, CURRENT_VERSION, len(sections), 2, 0)
-    return container + heads + body
+    exports = [(name.encode(), TVECTS + 8 * i) for i, (name, _, _) in enumerate(funcs)]
+    exports.append((b"glc_cc", GLC_CC, macfile.SYMBOL_DATA))
+    return macfile.container(code, data, len(data), relocs, [], exports, init=INIT, term=TERM,
+                             current_version=CURRENT_VERSION, old_def_version=OLD_DEF_VERSION)
 
 
 def resource_fork():
-    # One 'cfrg' 0: a single PowerPC library, the whole data fork
-    # architecture, reserved, update level, current and oldest compatible
-    # versions, two usage words, usage (import library), where (data fork),
-    # offset and length (0: the whole fork), two where words, extension count
-    head = struct.pack(">4sHBBIIIHBBIIIHH", b"pwpc", 0, 0, 0, CURRENT_VERSION, OLD_DEF_VERSION,
-                       0, 0, 0, 1, 0, 0, 0, 0, 0)
-    size = len(pad(head + bytes(2) + bytes([len(FRAGMENT)]) + FRAGMENT, 4))
-    member = pad(head + struct.pack(">H", size) + bytes([len(FRAGMENT)]) + FRAGMENT, 4)
-    cfrg = struct.pack(">8I", 0, 0, 1, 0, 0, 0, 0, 1) + member
-
-    data = struct.pack(">I", len(cfrg)) + cfrg
-    type_list = struct.pack(">H", 0) + struct.pack(">4sHH", b"cfrg", 0, 10)
-    ref_list = struct.pack(">hHI", 0, 0xffff, 0) + bytes(4)
-    map_len = 28 + len(type_list) + len(ref_list)
-    head = struct.pack(">4I", 256, 256 + len(data), len(data), map_len)
-    rmap = head + bytes(8) + struct.pack(">2H", 28, map_len) + type_list + ref_list
-    return head + bytes(240) + data + rmap
+    return macfile.resource_fork([(b"cfrg", 0, macfile.cfrg(FRAGMENT, macfile.CFRG_LIBRARY,
+                                                            CURRENT_VERSION, OLD_DEF_VERSION))])
 
 
-def crc16(b):
-    crc = 0
-    for byte in b:
-        crc ^= byte << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021 if crc & 0x8000 else crc << 1) & 0xffff
-    return crc
-
-
-def macbinary(data, rsrc):
-    stamp = int(time.time()) + 2082844800          # seconds since 1904
-    h = bytearray(128)
-    h[1] = len(NAME); h[2:2 + len(NAME)] = NAME
-    h[65:69] = b"shlb"; h[69:73] = b"????"
-    struct.pack_into(">II", h, 83, len(data), len(rsrc))
-    struct.pack_into(">II", h, 91, stamp & 0xffffffff, stamp & 0xffffffff)
-    h[122] = 129; h[123] = 129
-    struct.pack_into(">H", h, 124, crc16(bytes(h[:124])))
-    return bytes(h) + pad(data, 128) + pad(rsrc, 128)
+def build(funcs, stamp):
+    """The MacBinary file; stamp is its time in seconds since 1904"""
+    return macfile.macbinary(NAME, b"shlb", b"????", pef(funcs), resource_fork(), stamp)
 
 
 def inc(funcs):
@@ -263,9 +170,9 @@ def check_hash(path):
         cn, = struct.unpack(">I", b[symo + 10 * k:symo + 10 * k + 4])
         p = L + stro + (cn & 0xffffff)
         name = b[p:p + (word >> 16)]
-        if hash_word(name) != word:
+        if macfile.hash_word(name) != word:
             bad += 1
-            print("mismatch", name, hex(word), hex(hash_word(name)))
+            print("mismatch", name, hex(word), hex(macfile.hash_word(name)))
     print("%d exports, %d mismatches" % (nexp, bad))
     return bad == 0
 
@@ -278,7 +185,7 @@ if __name__ == "__main__":
     inc_out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(HERE, "..", "..", "SheepRazor", "src", "opengl", "gl_functions.inc")
     funcs = read_functions(src)
     with open(out, "wb") as f:
-        f.write(macbinary(pef(funcs), resource_fork()))
+        f.write(build(funcs, int(time.time()) + macfile.MAC_EPOCH))
     with open(inc_out, "w") as f:
         f.write(inc(funcs))
     print("wrote", out, "and", os.path.normpath(inc_out), "with", len(funcs), "calls")

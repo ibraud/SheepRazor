@@ -43,7 +43,7 @@ include-cpp SheepRazor/src/kpx_cpu/src/mathlib/ieeefp.cpp -> SheepRazor/src/kpx_
 include-cpp SheepRazor/src/kpx_cpu/src/mathlib/mathlib.cpp -> SheepRazor/src/kpx_cpu/src/mathlib/mathlib-i386.cpp
 
 reason: one ring of modules, made by the upward includes above; the pairs that include each other are cpu and interfaces, cpu and jit-a64, gamepad and sdl, hostlib and sdl, hostlib and windows, types and unix, types and windows
-module-cycle cpu gamepad hostlib interfaces jit-a64 newworld opengl rave sdl seamless testctl types unix windows
+module-cycle cpu gamepad hostlib interfaces jit-a64 newworld opengl sdl seamless testctl types unix windows
 
 reason: upstream: sysdeps.h, vm_alloc.h and sigsegv.h are each host's own types and include that host's headers by design
 host-api SheepRazor/src/CrossPlatform/sigsegv.h -> <mach/mach.h>

@@ -24,11 +24,11 @@
  *  texture coordinate generation (glTexGen), fog, clipping against the near and
  *  far planes, w and the user clip planes, culling, and polygon offset happen
  *  here. What is left is triangles in pixels, and those go to the RAVE
- *  engine's GPU drawing (rave_gpu.h) as they are. Raster images (glDrawPixels,
+ *  engine's GPU drawing (gpu.h) as they are. Raster images (glDrawPixels,
  *  glBitmap) are textures drawn as rectangles there.
  *
   *  Two texture units, as ARB_multitexture names them (GL_TEXTURE0_ARB and
- *  GL_TEXTURE1_ARB; the engine's count is rave_gpu::TextureUnits()). Each
+ *  GL_TEXTURE1_ARB; the engine's count is gpu::TextureUnits()). Each
  *  has its own enable, binding, environment, texture matrix, current
  *  coordinates, texture generation and client array. Unit 1 is drawn after
  *  unit 0, as the environments say; see make_state().
@@ -41,7 +41,7 @@
  *  and a list runs with those copies in place of the guest's memory.
  *
  *  The stencil buffer is on the GPU with the depth buffer, per context:
- *  see rave_gpu::TargetNew. Raster images (glDrawPixels, glBitmap) are
+ *  see gpu::TargetNew. Raster images (glDrawPixels, glBitmap) are
  *  textures drawn as rectangles there.
  *
  *  Not done yet: colour-index and luminance images and pixel
@@ -260,7 +260,7 @@ void SharedDelete(Shared *s)
 		return;
 	for (std::map<uint32, Texture>::iterator i = s->textures.begin(); i != s->textures.end(); ++i)
 		if (i->second.gpu)
-			rave_gpu::TextureDelete(i->second.gpu);
+			gpu::TextureDelete(i->second.gpu);
 	delete s;
 }
 
@@ -312,7 +312,7 @@ void ContextDelete(Context *c)
 		return;
 	c->shared->contexts.erase(c);
 	if (c->target)
-		rave_gpu::TargetDelete(c->target);
+		gpu::TargetDelete(c->target);
 	delete c;
 }
 
@@ -331,20 +331,20 @@ bool ContextSetSize(Context *c, int w, int h)
 	if (c->target && c->w == w && c->h == h)
 		return true;
 	if (c->target)
-		rave_gpu::TargetDelete(c->target);
+		gpu::TargetDelete(c->target);
 	c->w = w;
 	c->h = h;
 	c->stencil_ok = false;
-	c->target = rave_gpu::TargetNew(w, h, c->format.stencil != 0);
+	c->target = gpu::TargetNew(w, h, c->format.stencil != 0);
 	if (!c->target) {
 		Missing("drawing without a GPU");
 		return false;
 	}
 	// The stencil bits are there only if the target could have them
-	c->stencil_ok = c->format.stencil != 0 && rave_gpu::TargetHasStencil(c->target);
+	c->stencil_ok = c->format.stencil != 0 && gpu::TargetHasStencil(c->target);
 	// Black, as a new drawable is; alpha one where there is no alpha
 	const float black[4] = {1, 0, 0, 0};
-	rave_gpu::Clear(c->target, true, true, black);
+	gpu::Clear(c->target, true, true, black);
 	return true;
 }
 
@@ -362,23 +362,23 @@ bool ContextDrawsToFront(const Context *c)
 
 bool ContextRead(Context *c, uint32 *pixels)
 {
-	return c->target && rave_gpu::Finish(c->target, pixels);
+	return c->target && gpu::Finish(c->target, pixels);
 }
 
 bool ContextReadLater(Context *c)
 {
-	return c->target && rave_gpu::FinishLater(c->target);
+	return c->target && gpu::FinishLater(c->target);
 }
 
 const uint32 *ContextReadMap(Context *c)
 {
-	return c->target ? rave_gpu::FinishMap(c->target) : NULL;
+	return c->target ? gpu::FinishMap(c->target) : NULL;
 }
 
 void ContextReadUnmap(Context *c)
 {
 	if (c->target)
-		rave_gpu::FinishUnmap(c->target);
+		gpu::FinishUnmap(c->target);
 }
 
 

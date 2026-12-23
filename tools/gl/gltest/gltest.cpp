@@ -2,16 +2,16 @@
  *  gltest.cpp - Run the guest's OpenGL without the emulator
  *
  *  Builds SheepRazor/src/opengl (opengl.cpp and the gl_*.cpp files) and the
- *  RAVE engine's GPU back end as they are, around a pretend guest: its
+ *  GPU back end (SheepRazor/src/gpu) as they are, around a pretend guest: its
  *  memory is a host buffer, with a screen and a window's CGrafPort in it.
  *  Each call goes through GLDispatch with its arguments in registers and
  *  on the stack as a PowerPC application passes them. The tests draw,
  *  swap and check the pixels that land on the pretend screen.
  *
  *    c++ -std=c++17 -Itools/gl/gltest -ISheepRazor/src/opengl \
- *        -ISheepRazor/src/rave -ISheepRazor/src/include \
+ *        -ISheepRazor/src/gpu -ISheepRazor/src/include \
  *        tools/gl/gltest/gltest.cpp SheepRazor/src/opengl/opengl.cpp \
- *        SheepRazor/src/opengl/gl_*.cpp SheepRazor/src/rave/rave_gpu.cpp \
+ *        SheepRazor/src/opengl/gl_*.cpp SheepRazor/src/gpu/gpu_sdl.cpp \
  *        $(pkg-config --cflags --libs sdl3) -o gltest
  *
  *  "gltest bench [FRAMES]" times the library's share of a frame of 2000
@@ -29,7 +29,7 @@
 #include "video.h"
 #include "opengl.h"
 #include "gl_context.h"
-#include "rave_gpu.h"
+#include "gpu.h"
 
 #include <math.h>
 #include <initializer_list>
@@ -673,9 +673,8 @@ static void check_floor(const Port &p, const char *what, const char *picture, do
 // is 1, so OpenGL interpolates the colours straight across the screen, and
 // the pixels should run from want_near to want_far (0xrrggbb) likewise. The
 // shaders divide out the q that interpolates the texture coordinates (see
-// projective() in gl_primitive.cpp), but Direct3D's do only once dxc has
-// rebuilt them, so there the result is only reported. far_q replaces q at
-// the far corners, when given.
+// projective() in gl_primitive.cpp). far_q replaces q at the far corners,
+// when given.
 static void floor_colours(uint32 ctx, const Port &fp, const char *what, const char *picture,
 	const float *near_col, const float *far_col, uint32 want_near, uint32 want_far,
 	double near = F_NEAR, double far_q = 0)
@@ -715,16 +714,11 @@ static void floor_colours(uint32 ctx, const Port &fp, const char *what, const ch
 			compared++;
 		}
 	const bool ok = compared > 1000 && worst <= 2;
-	if (!strcmp(rave_gpu::DriverName(), "direct3d12"))
-		printf("info  %-46s %d pixels: off by %.1f on average, %d at most\n",
-			what, compared, compared ? sum / compared : 0.0, worst);
-	else {
-		checks++;
-		if (!ok)
-			failures++;
-		printf("%s  %-46s %d pixels: off by %.1f on average, %d at most%s\n", ok ? "ok  " : "FAIL",
-			what, compared, compared ? sum / compared : 0.0, worst, ok ? "" : " (wrong)");
-	}
+	checks++;
+	if (!ok)
+		failures++;
+	printf("%s  %-46s %d pixels: off by %.1f on average, %d at most%s\n", ok ? "ok  " : "FAIL",
+		what, compared, compared ? sum / compared : 0.0, worst, ok ? "" : " (wrong)");
 	save_picture(fp, picture);
 }
 
@@ -1514,11 +1508,11 @@ int main(int argc, char **argv)
 			return 2;
 		}
 	}
-	if (!rave_gpu::Available()) {
-		printf("no GPU: %s\n", rave_gpu::DriverName());
+	if (!gpu::Available()) {
+		printf("no GPU: %s\n", gpu::DriverName());
 		return 2;
 	}
-	printf("GPU API: %s\n", rave_gpu::DriverName());
+	printf("GPU API: %s\n", gpu::DriverName());
 	guest_memory = (uint8 *)calloc(RAM_SIZE + SCREEN_SIZE + SHEEPMEM_SIZE, 1);
 	VModes[0].viRowBytes = SW * 4;
 	VModes[0].viXsize = SW;
@@ -2206,7 +2200,12 @@ int main(int argc, char **argv)
 	reset_state();
 	clear(1, 0.5f, 0);
 	C(aglSwapBuffers, ctx);
-	expect("16-bit offscreen", off, 5, 5, 0xff8400, 8);
+	// Half green is 127.5 of 255: a GPU that makes it 127 gives 15 of 31
+	// (0x7b), one that makes it 128 gives 16 (0x84). Both are right. The
+	// Windows 11 host's drivers give 0x7b, 9 from the 0x84 asked for here,
+	// so the tolerance is 9; it was 8, which only the GPUs that round up
+	// (Metal, and Vulkan on the Linux hosts) passed.
+	expect("16-bit offscreen", off, 5, 5, 0xff8400, 9);
 
 	// The window shrinks: the context follows it at the next swap
 	C(aglSetDrawable, ctx, win.port);

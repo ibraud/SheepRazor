@@ -312,28 +312,31 @@ and booted 9.0.4 to the Finder (see the host table).
 
 **RAVE** (`SheepRazor/src/rave`). `rave.cpp` is the guest's side and draws
 through `rave::Renderer` (`rave_renderer.h`); `rave_soft.cpp` (the CPU
-rasteriser) and `rave_gpu.cpp` behind `rave_renderer.cpp` (SDL's GPU API)
-are the two renderers, chosen in `NewRenderer()`. The guest plug-in, from
+rasteriser) and the GPU module behind `rave_renderer.cpp` are the two
+renderers, chosen in `NewRenderer()`. The GPU module (`SheepRazor/src/gpu`)
+is RAVE's and OpenGL's alike: `gpu.h` and `gpu_draw.h` (targets, textures,
+triangles, read-back; no host API named) with `gpu_sdl.cpp` (SDL's GPU
+API) behind them. The guest plug-in, from
 `tools/rave/mkplugin.py`, only jumps into the emulator: `NATIVE_RAVE`, with
 the method number in r12. One engine is registered, as vendor 1 (ATI),
 engine 5: Graphing Calculator uses only an ATI engine, and only if there is
 exactly one. It draws through SDL's GPU API (Metal, Vulkan, Direct3D 12),
-with shaders compiled from HLSL into `rave_shaders.h` by
-`tools/rave/mkshaders.py`, and a CPU rasteriser as fallback. Prefs: `rave`
+with shaders compiled from HLSL into `gpu/gpu_shaders.h` by
+`tools/gpu/mkshaders.py`, and a CPU rasteriser as fallback. Prefs: `rave`
 (default false), `ravegpu`.
 
 **OpenGL.** The guest library, from `tools/gl/mkgllib.py`, has the fragment
 name `OpenGLLibrary`, so Apple's library must leave Extensions. Calls go
 through `NATIVE_OPENGL` to a dispatch table (`gl_functions.inc`, made from
 `tools/gl/functions.txt`). The `gl_*.cpp` files implement OpenGL 1.1, with
-vertices on the CPU and triangles through `rave_gpu`: `gl_context.cpp`
+vertices on the CPU and triangles through `gpu.h`: `gl_context.cpp`
 looks each call up in the tables the others give, one file per concern.
 
 - At each swap the picture is read back into the guest frame, limited to
   the port's visRgn and clipRgn. QuickDraw over GL, seamless masks and
   screenshots depend on that. The copy is `gl_pixels.h`.
 - Early swaps (#9): where it can, a swap sends the read-back with a fence
-  (`rave_gpu::FinishLater`) and returns. The picture goes in at the
+  (`gpu::FinishLater`) and returns. The picture goes in at the
   program's next call, a VBL (`GLVBL()`) or a gamma change, only into
   pixels the guest has not drawn since. Swaps still wait for the first
   frame, a size mismatch, a region that is not a rectangle, and after a
@@ -583,6 +586,26 @@ checkers `tests/isa/isa_dump.py`. New tests: `tests/gamepad`
 (`test_model`, `test_driver`) and `tests/tools`; `tests/README.md`
 lists every test folder. No behaviour changed.
 
+### Fix wave (2026-12-22)
+
+**rave-gpu.** The GPU drawing that RAVE and OpenGL share is a module of
+its own, `SheepRazor/src/gpu` (moved from `rave/`; namespace `gpu`): the
+interface is layer 2 and includes nothing of the tree, `gpu_sdl.cpp` is
+the host leaf, and `ravegpu` and `RAVE_BACKEND` reach it through
+`gpu::Forbid` from `RaveInit` and `GLInit` instead of being read there.
+`rave` is out of the ring of modules. Fixed: `glRasterPos*v` in a display
+list keeps its values; a stencil buffer on GPUs without a 32-bit float
+depth with one (the Raspberry Pi 5: 24-bit depth then); the Direct3D 12
+shaders have the second texture unit and rq. Every generator of guest
+files uses `tools/common/macfile.py`, their files byte for byte as
+before (`tests/tools`, 30 tests). The guest-free tests of RAVE and OpenGL
+(`tests/rave`, `tests/opengl`, gputest, gltest) now build and pass on
+macOS (Metal), Linux x86-64 and AArch64 (Vulkan), and Windows 11 as
+64-bit and 32-bit builds (Direct3D 12 and Vulkan, over ssh): gltest 272
+of 272 on each. Not done: a guest with RAVE or OpenGL on Direct3D 12 or
+on Linux after these changes; a further split of `gpu_sdl.cpp`. gputest, the shaders and
+`mkshaders.py` are in `tools/gpu`.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
@@ -719,7 +742,6 @@ and what each has left.
   hands-on checklist in #11 (window, seamless, sound, idle CPU).
 - #12 seamless-polish: the items that need a full-screen game by hand.
 - #13 altivec-alias: a normal boot with the JIT on; Windows and Linux.
-- #14 gl-perspective: Direct3D shaders rebuilt with a signing dxc.
 - #16 sound-compression: the sound output answers siCompressionFactor
   ('cmfa') with its own uncompressed format, after PocketShaver's
   89e89321. Left: the hands-on check with real output, Diablo II
@@ -898,31 +920,34 @@ The RAVE engine (branch `rave-engine`, 2026-12-07; merged into main
   was not measured. Not run: textures, bitmaps, clip regions, memory
   targets, 16-bit screens, OpenGL (needs the ATI-private tags).
 
-GPU backend (`SheepRazor/src/rave/rave_gpu.cpp`, 2026-12-07): SDL's GPU
+GPU backend (`SheepRazor/src/gpu/gpu_sdl.cpp`, 2026-12-07): SDL's GPU
 API, one render pass per frame into a texture that is read back into
 the guest frame buffer. Where no GPU device opens, or with
 `RAVE_BACKEND=soft` in the environment, the rasteriser in rave.cpp
 draws.
 
-Shaders (2026-12-08): one source, `tools/rave/shaders/*.hlsl`, compiled
-ahead of time by `tools/rave/mkshaders.py` into the checked-in
-`SheepRazor/src/rave/rave_shaders.h`. Building the emulator needs no
+Shaders (2026-12-08): one source, `tools/gpu/shaders/*.hlsl`, compiled
+ahead of time by `tools/gpu/mkshaders.py` into the checked-in
+`SheepRazor/src/gpu/gpu_shaders.h`. Building the emulator needs no
 shader tools; changing a shader needs glslang and spirv-cross (both in
 Homebrew).
 
 | GPU API      | Shader form                   | Run on                                               |
 |--------------|-------------------------------|------------------------------------------------------|
 | Metal        | Metal source, from the SPIR-V | macOS: emulator (Surfaces demo) and gputest          |
-| Vulkan       | SPIR-V                        | macOS through MoltenVK (`SDL_GPU_DRIVER=vulkan SDL_VULKAN_LIBRARY=/opt/homebrew/lib/libMoltenVK.dylib`): emulator and gputest. Windows 11, native driver: gputest |
-| Direct3D 12  | DXIL                          | Windows 11: gputest. It is SDL's default there       |
+| Vulkan       | SPIR-V                        | macOS through MoltenVK (`SDL_GPU_DRIVER=vulkan SDL_VULKAN_LIBRARY=/opt/homebrew/lib/libMoltenVK.dylib`): emulator and gputest. Windows 11 and Linux (x86-64, Raspberry Pi 5), native drivers: gputest and gltest |
+| Direct3D 12  | DXIL                          | Windows 11: gputest and gltest. It is SDL's default there |
 
 DXIL needs a `dxc` that signs its output, so it is compiled on the
 Windows host (`mkshaders.py --dxc PATH`; scoop's dxc 1.9 is there under
 `scoop\apps\dxc\1.9.2609\bin\x64`). Run without `--dxc`, the script
 keeps the DXIL the header already has, so after changing a shader it
-must be run once with it.
+must be run once with it. `--dxc` can name a script on the Mac that
+sends the source to that host and brings the DXIL back: the SPIR-V and
+the Metal source then come from the same tools as before (2026-12-22:
+the DXIL has both texture units and rq).
 
-`tools/rave/gputest` builds rave_gpu.cpp without the emulator, draws
+`tools/gpu/gputest` builds gpu_sdl.cpp without the emulator, draws
 plain, depth-tested, textured, blended and shaded triangles into a
 64x64 target and checks the pixels read back, over two frames. All
 pass on the four combinations above.
@@ -1038,7 +1063,7 @@ about 90 swaps a second while drawing nothing:
 
 Drawing back end (2026-12-09): OpenGL 1.1 state in
 `SheepRazor/src/opengl/gl_context.cpp` (since 2026-12-21 the `gl_*.cpp`
-files there), drawn through `rave_gpu.cpp`
+files there), drawn through `gpu_sdl.cpp`
 (SDL's GPU API), so it shares the RAVE engine's device and read-back.
 
 - Vertices are transformed on the host CPU, clipped against w > 0 and
@@ -1074,7 +1099,7 @@ files there), drawn through `rave_gpu.cpp`
   everything regardless of its mask. There is no software fallback for
   hosts without a GPU device (Haiku).
 - `tools/gl/gltest` builds `opengl.cpp`, the `gl_*.cpp` files and
-  `rave_gpu.cpp` around a pretend guest (memory, a 640x480 screen, a
+  `gpu_sdl.cpp` around a pretend guest (memory, a 640x480 screen, a
   CGrafPort and a GWorld). It calls `GLDispatch` with arguments in
   registers and on the stack as a PowerPC caller would, and checks 60
   pixels and values. The checks cover clear, present, visRgn, depth,

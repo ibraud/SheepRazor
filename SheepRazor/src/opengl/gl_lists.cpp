@@ -112,7 +112,7 @@ static bool pointer_read(int f, const Arg *a, int &arg, uint64 &bytes)
 {
 	const Immediate &im = immediate[f];
 	if (im.what != IM_NONE) {
-		if (im.what == IM_RASTERPOS || !im.vector)
+		if (!im.vector)
 			return false;
 		arg = im.what == IM_MULTITEXCOORD ? 1 : 0;
 		bytes = (uint64)im.count * type_size(im.type);

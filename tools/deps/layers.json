@@ -11,7 +11,7 @@
     "SheepRazor/src/EthernetDriver/**",
     "SheepRazor/src/emul_ppc/**",
     "SheepRazor/src/pict.c",
-    "SheepRazor/src/rave/rave_shaders.h",
+    "SheepRazor/src/gpu/gpu_shaders.h",
     "SheepRazor/src/opengl/gl_functions.inc",
     "SheepRazor/src/kpx_cpu/ppc-dis.c",
     "SheepRazor/src/kpx_cpu/dis-asm.h",
@@ -92,8 +92,10 @@
       "SheepRazor/src/Windows/sysdeps.h",
       "SheepRazor/src/MacOSX/config/config.h"]},
 
-    {"name": "rave-gpu", "layer": 5, "files": [
-      "SheepRazor/src/rave/rave_gpu.cpp"]},
+    {"name": "gpu-sdl", "layer": 5, "files": [
+      "SheepRazor/src/gpu/gpu_sdl.cpp"]},
+    {"name": "gpu", "layer": 2, "files": [
+      "SheepRazor/src/gpu/**"]},
     {"name": "seamless-host", "layer": 5, "files": [
       "SheepRazor/src/seamless/seamless_host.cpp"]},
     {"name": "gamepad-host", "layer": 5, "files": [

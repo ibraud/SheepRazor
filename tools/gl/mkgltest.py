@@ -59,8 +59,8 @@ import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-from mkgllib import crc16, pad                                  # noqa: E402
+sys.path.insert(0, os.path.join(HERE, "..", "common"))
+import macfile      # noqa: E402  (PEF container, resource fork, MacBinary)
 
 BOUNDS = (80, 80, 320, 400)            # top, left, bottom, right
 AGL_NONE, AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE = 0, 4, 5, 12
@@ -410,82 +410,28 @@ def glu(seconds):
 
 
 def pef(p, code):
-    imports, data, main_tv = p.imports, p.data.b, p.main_tv
-    syms_list = symbols(imports)
-    strings = b""
-    libs, syms = b"", b""
-    first = 0
-    for name, current, oldimp, names in imports:
-        libs += struct.pack(">5IBBH", len(strings), oldimp, current, len(names), first, 0, 0, 0)
-        strings += name + b"\0"
-        first += len(names)
-    for s in syms_list:
-        syms += struct.pack(">I", (2 << 24) | len(strings))      # class 2: transition vector
-        strings += s.encode() + b"\0"
-    n = len(syms_list)
-    assert n <= 512
-    relocs = struct.pack(">2H", 0x4a00 | (n - 1),     # the import pointers, in order
-                         0x4600)                      # main's transition vector: code, data
-    assert main_tv == 4 * n
-    reloc_hdr = struct.pack(">2H2I", 1, 0, len(relocs) // 2, 0)  # for section 1
-    reloc_off = 56 + len(libs) + len(syms) + len(reloc_hdr)
-    strings_off = reloc_off + len(pad(relocs, 4))
-    hash_off = strings_off + len(pad(strings, 4))
-    header = struct.pack(">iIiIiI8I",
-                         1, main_tv,                  # main: transition vector in section 1
-                         -1, 0, -1, 0,                # no init or term routine
-                         len(imports), n, 1, reloc_off, strings_off, hash_off, 0, 0)
-    loader = header + libs + syms + reloc_hdr + pad(relocs, 4) + pad(strings, 4) + bytes(4)
-
-    data = bytearray(data)
-    struct.pack_into(">2I", data, main_tv, 0, 0)      # code offset 0; r2 = the data section
-    sections = [(0, 4, code), (1, 1, bytes(data)), (4, 4, loader)]
-    offset = 40 + 28 * len(sections)
-    heads, body = b"", b""
-    for kind, share, content in sections:
-        body += bytes(-(offset + len(body)) % 16)    # each section on 16 bytes in the file
-        size = 0 if kind == 4 else len(content)
-        heads += struct.pack(">iIIIII4B", -1, 0, size, size, len(content),
-                             offset + len(body), kind, share, 4, 0)
-        body += content
-    container = struct.pack(">4s4s4s5I2HI", b"Joy!", b"peff", b"pwpc", 1, 0, 0, 0, 0,
-                            len(sections), 2, 0)
-    return container + heads + body
+    """The code fragment of program p: the import pointers, in order, are the
+    start of its data section, and main's transition vector comes after"""
+    imports = [macfile.Library(name, [s.encode() for s in names], current=current, old_imp=oldimp)
+               for name, current, oldimp, names in p.imports]
+    n = len(symbols(p.imports))
+    assert p.main_tv == 4 * n
+    relocs = macfile.import_relocs(n) + macfile.tvect_relocs(1)
+    data = bytearray(p.data.b)
+    struct.pack_into(">2I", data, p.main_tv, 0, 0)    # code offset 0; r2 = the data section
+    return macfile.container(code, bytes(data), len(data), relocs, imports, [], main=p.main_tv,
+                             names_first=True, file_aligned=True)
 
 
-def resource_fork(resources):
-    # resources: (type, id, body), one of each type
-    data, refs, types = b"", b"", b""
-    tl = 2 + 8 * len(resources)
-    for i, (rtype, rid, body) in enumerate(resources):
-        types += struct.pack(">4sHH", rtype, 0, tl + 12 * i)
-        refs += struct.pack(">hHI", rid, 0xffff, len(data)) + bytes(4)
-        data += struct.pack(">I", len(body)) + body
-    type_list = struct.pack(">H", len(resources) - 1) + types + refs
-    map_len = 28 + len(type_list)
-    head = struct.pack(">4I", 256, 256 + len(data), len(data), map_len)
-    rmap = head + bytes(8) + struct.pack(">2H", 28, map_len) + type_list
-    return head + bytes(240) + data + rmap
-
-
-def cfrg_app(name):
-    # One member: a PowerPC application, the whole data fork
-    head = struct.pack(">4sHBBIIIHBBIIIHH", b"pwpc", 0, 0, 0, 0, 0, 0, 0,
-                       1, 1, 0, 0, 0, 0, 0)          # usage 1: application; where 1: data fork
-    member = head + struct.pack(">H", 0) + bytes([len(name)]) + name
-    member = pad(member, 4)
-    member = member[:40] + struct.pack(">H", len(member)) + member[42:]
-    return struct.pack(">8I", 0, 0, 1, 0, 0, 0, 0, 1) + member
-
-
-def macbinary(name, creator, data, rsrc):
-    h = bytearray(128)
-    h[1] = len(name); h[2:2 + len(name)] = name
-    h[65:69] = b"APPL"; h[69:73] = creator
-    struct.pack_into(">II", h, 83, len(data), len(rsrc))
-    h[122] = 129; h[123] = 129
-    struct.pack_into(">H", h, 124, crc16(bytes(h[:124])))
-    return bytes(h) + pad(data, 128) + pad(rsrc, 128)
+def application(p, partition):
+    """Program p as a MacBinary file, and how many instructions it has.
+    partition: its memory partition in bytes."""
+    code = p.code.assemble()
+    rsrc = macfile.resource_fork([
+        (b"cfrg", 0, macfile.cfrg(p.name, macfile.CFRG_APPLICATION)),
+        (b"SIZE", -1, macfile.size_resource(0x0080, partition, partition)),    # 32-bit clean
+    ])
+    return macfile.macbinary(p.name, b"APPL", p.creator, pef(p, code), rsrc, 0), len(code) // 4
 
 
 if __name__ == "__main__":
@@ -502,9 +448,7 @@ if __name__ == "__main__":
     assert 1 <= seconds <= 500
     p = make(seconds)
     out = args[0] if args else p.name.decode() + ".bin"
-    code = p.code.assemble()
-    size = struct.pack(">HII", 0x0080, 1 << 20, 1 << 20)   # 32-bit clean; 1 MB partition
-    rsrc = resource_fork([(b"cfrg", 0, cfrg_app(p.name)), (b"SIZE", -1, size)])
+    binary, count = application(p, 1 << 20)                # 1 MB partition
     with open(out, "wb") as f:
-        f.write(macbinary(p.name, p.creator, pef(p, code), rsrc))
-    print("wrote", out, "with", len(code) // 4, "instructions")
+        f.write(binary)
+    print("wrote", out, "with", count, "instructions")

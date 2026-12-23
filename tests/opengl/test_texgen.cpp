@@ -11,6 +11,7 @@
 #include "../../SheepRazor/src/opengl/gl_texgen.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -27,9 +28,14 @@ void check(bool ok, const char *what, int i)
 	}
 }
 
+// From -1 to 1. A generator of our own: the cases are then the same on
+// every host, which rand()'s are not (with Windows' rand(), one of the
+// 2000 matrices was too close to singular for the tolerance below).
 double frand()
 {
-	return rand() / (double)RAND_MAX * 2 - 1;
+	static uint32_t state = 1;
+	state = state * 1664525u + 1013904223u;
+	return (state >> 8) / (double)0xffffff * 2 - 1;
 }
 
 // A column-major affine matrix with a random rotation-ish linear part and translation
@@ -71,7 +77,6 @@ bool near(double a, double b, double tol)
 
 int main()
 {
-	srand(1);
 	const int cases = 2000;
 
 	// The inverse: M times its inverse is the identity

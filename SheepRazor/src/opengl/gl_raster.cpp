@@ -38,7 +38,7 @@ static void read_pixels(Context *c, const Arg *a)
 	if (!c->target || w <= 0 || h <= 0 || dst == 0)
 		return;
 	std::vector<uint32> pic(c->w * c->h);
-	if (!rave_gpu::Finish(c->target, &pic[0]))
+	if (!gpu::Finish(c->target, &pic[0]))
 		return;
 	const int n = format == GL_RGB ? 3 : 4;
 	const int row_length = c->ca.pack_row_length > 0 ? c->ca.pack_row_length : w;
@@ -94,12 +94,12 @@ void raster_pos(Context *c, const float *v)
 // A rectangle of window pixels from (x0, y0) to (x1, y1), y up, at depth z,
 // with the texture stretched over it: (0, 0) at (x0, y0), (1, 1) at (x1, y1).
 // Each vertex has colour 'col' (r, g, b, a) and the colour scale 'kd'.
-static void draw_texture_rect(Context *c, const rave_gpu::State &s, float x0, float y0, float x1, float y1, float z,
+static void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, float x1, float y1, float z,
 	const float *col, const float *kd)
 {
 	const float xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
 	const float us[4] = {0, 1, 1, 0}, vs[4] = {0, 0, 1, 1};
-	rave_gpu::Vertex q[4];
+	gpu::Vertex q[4];
 	memset(q, 0, sizeof(q));
 	for (int i = 0; i < 4; i++) {
 		q[i].x = xs[i];
@@ -111,8 +111,8 @@ static void draw_texture_rect(Context *c, const rave_gpu::State &s, float x0, fl
 		q[i].v = vs[i];
 		q[i].kr = kd[0]; q[i].kg = kd[1]; q[i].kb = kd[2];
 	}
-	const rave_gpu::Vertex tri[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
-	rave_gpu::Draw(c->target, s, tri, 6);
+	const gpu::Vertex tri[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
+	gpu::Draw(c->target, s, tri, 6);
 }
 
 // glDrawPixels: the image becomes a texture, drawn over its zoomed
@@ -153,10 +153,10 @@ static void draw_pixels(Context *c, const Arg *a)
 	image.resize(w * h);
 	gl_pixels::raster_unpack(Mac2HostAddr(start), w, h, row_bytes, format, type, c->ca.unpack_swap, &image[0]);
 
-	void *tex = rave_gpu::TextureNew(w, h, &image[0]);
+	void *tex = gpu::TextureNew(w, h, &image[0]);
 	if (!tex)
 		return;
-	rave_gpu::State s;
+	gpu::State s;
 	Env env;
 	if (make_state(c, s, env)) {
 		// The guest's texture, if any, does not apply: the image is the texture, unmodulated.
@@ -171,11 +171,11 @@ static void draw_pixels(Context *c, const Arg *a)
 		const float white4[4] = {1, 1, 1, 1}, white3[3] = {1, 1, 1};
 		draw_texture_rect(c, s, x0, y0, x0 + w * zx, y0 + h * zy, c->a.raster_pos[2], white4, white3);
 	}
-	rave_gpu::TextureDelete(tex);
+	gpu::TextureDelete(tex);
 }
 
 // Whether an alpha passes the alpha test of a state (in the engine's numbering)
-static bool alpha_passes(const rave_gpu::State &s, float alpha)
+static bool alpha_passes(const gpu::State &s, float alpha)
 {
 	switch (s.alpha_func) {
 	case 1: return alpha < s.alpha_ref;
@@ -207,7 +207,7 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 	const uint32 start = bitmap + c->ca.unpack_skip_rows * row_bytes;
 	if (!readable(start, (h - 1) * row_bytes + (skip + w + 7) / 8))
 		return true;
-	rave_gpu::State s;
+	gpu::State s;
 	Env env;
 	const float ra = c->a.raster_color[3];
 	if (!make_state(c, s, env) || !alpha_passes(s, ra))
@@ -218,7 +218,7 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 	std::vector<uint32> image(w * h);
 	for (int i = 0; i < w * h; i++)
 		image[i] = cov[i] ? 0xffffffffu : 0x00ffffffu;
-	void *tex = rave_gpu::TextureNew(w, h, &image[0]);
+	void *tex = gpu::TextureNew(w, h, &image[0]);
 	if (!tex)
 		return true;
 	// Where a bit is clear the alpha is zero, and the shader discards it
@@ -234,7 +234,7 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 	const float y0 = floorf(c->a.raster_pos[1] - yorig + 0.5f);
 	const float col[4] = {1, 1, 1, ra}, *kd = c->a.raster_color;
 	draw_texture_rect(c, s, x0, y0, x0 + w, y0 + h, c->a.raster_pos[2], col, kd);
-	rave_gpu::TextureDelete(tex);
+	gpu::TextureDelete(tex);
 	return true;
 }
 

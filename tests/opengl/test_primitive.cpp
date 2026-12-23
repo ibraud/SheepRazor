@@ -71,7 +71,7 @@ static Env plain()
 }
 
 // What a mode makes of n vertices
-static const std::vector<rave_gpu::Vertex> &run(const Attribs &a, const Env &e, uint32 mode, const Vtx *v, int n)
+static const std::vector<gpu::Vertex> &run(const Attribs &a, const Env &e, uint32 mode, const Vtx *v, int n)
 {
 	static Assembly as;
 	as.out.clear();
@@ -124,7 +124,7 @@ static void viewport()
 {
 	Attribs a = attribs();
 	const Vtx t[3] = {vtx(-1, -1, 0), vtx(1, -1, 0), vtx(0, 1, 1)};
-	const std::vector<rave_gpu::Vertex> &o = run(a, plain(), GL_TRIANGLES, t, 3);
+	const std::vector<gpu::Vertex> &o = run(a, plain(), GL_TRIANGLES, t, 3);
 	check("a triangle: three vertices", o.size() == 3);
 	if (o.size() != 3)
 		return;
@@ -138,7 +138,7 @@ static void viewport()
 
 	a.viewport[0] = 16; a.viewport[1] = 8; a.viewport[2] = 32; a.viewport[3] = 16;
 	a.depth_near = 0.25; a.depth_far = 0.75;
-	const std::vector<rave_gpu::Vertex> &p = run(a, plain(), GL_TRIANGLES, t, 3);
+	const std::vector<gpu::Vertex> &p = run(a, plain(), GL_TRIANGLES, t, 3);
 	check("a viewport of its own: x", near(p[0].x, 16) && near(p[1].x, 48) && near(p[2].x, 32));
 	check("...y", near(p[0].y, 64 - 8) && near(p[2].y, 64 - 24));
 	check("glDepthRange: z 0 is 0.5, z 1 is 0.75", near(p[0].z, 0.5f) && near(p[2].z, 0.75f));
@@ -149,7 +149,7 @@ static void clipping()
 	const Attribs a = attribs();
 	// Two corners in front of the near plane (z < -w): a quad is left
 	const Vtx t[3] = {vtx(-0.5f, -0.5f, 0), vtx(0.5f, -0.5f, 0), vtx(0, 0.5f, -2)};
-	const std::vector<rave_gpu::Vertex> &o = run(a, plain(), GL_TRIANGLES, t, 3);
+	const std::vector<gpu::Vertex> &o = run(a, plain(), GL_TRIANGLES, t, 3);
 	check("near plane: the triangle becomes a quad", o.size() == 6);
 	bool inside = true;
 	for (size_t i = 0; i < o.size(); i++)
@@ -163,7 +163,7 @@ static void clipping()
 	check("a point outside: nothing", run(a, plain(), GL_POINTS, out, 1).empty());
 
 	const Vtx l[2] = {vtx(0, 0, 0), vtx(0, 0, 3)};
-	const std::vector<rave_gpu::Vertex> &lo = run(a, plain(), GL_LINES, l, 2);
+	const std::vector<gpu::Vertex> &lo = run(a, plain(), GL_LINES, l, 2);
 	bool cut = lo.size() == 6;
 	for (size_t i = 0; i < lo.size(); i++)
 		cut = cut && lo[i].z <= 1 + 1e-5f;
@@ -174,7 +174,7 @@ static void clipping()
 	e.nuser = 1;
 	e.user[0][0] = 1; e.user[0][1] = e.user[0][2] = e.user[0][3] = 0;
 	const Vtx q[4] = {vtx(-0.5f, -0.5f, 0), vtx(0.5f, -0.5f, 0), vtx(0.5f, 0.5f, 0), vtx(-0.5f, 0.5f, 0)};
-	const std::vector<rave_gpu::Vertex> &u = run(a, e, GL_QUADS, q, 4);
+	const std::vector<gpu::Vertex> &u = run(a, e, GL_QUADS, q, 4);
 	bool right = u.size() == 6;
 	for (size_t i = 0; i < u.size(); i++)
 		right = right && u[i].x >= 32 - 1e-3f && u[i].x <= 48 + 1e-3f;
@@ -212,16 +212,16 @@ static void faces()
 	a.cull = false;
 
 	// A back face takes the back colours (vtx() makes them 1 - front)
-	const std::vector<rave_gpu::Vertex> &f = run(a, plain(), GL_TRIANGLES, ccw, 3);
+	const std::vector<gpu::Vertex> &f = run(a, plain(), GL_TRIANGLES, ccw, 3);
 	check("front face: the front colour", f[0].r == 1 && f[0].g == 0);
-	const std::vector<rave_gpu::Vertex> &b = run(a, plain(), GL_TRIANGLES, cw, 3);
+	const std::vector<gpu::Vertex> &b = run(a, plain(), GL_TRIANGLES, cw, 3);
 	check("back face: the back colour", b[0].r == 0 && b[0].g == 1);
 
 	a.shade_model = GL_FLAT;
-	const std::vector<rave_gpu::Vertex> &fl = run(a, plain(), GL_TRIANGLES, ccw, 3);
+	const std::vector<gpu::Vertex> &fl = run(a, plain(), GL_TRIANGLES, ccw, 3);
 	check("flat: every corner has the last vertex's colour",
 		fl[0].b == 1 && fl[1].b == 1 && fl[2].b == 1 && fl[0].r == 0 && fl[1].g == 0);
-	const std::vector<rave_gpu::Vertex> &ll = run(a, plain(), GL_LINES, ccw, 2);
+	const std::vector<gpu::Vertex> &ll = run(a, plain(), GL_LINES, ccw, 2);
 	check("flat line: the second vertex's colour", ll.size() == 6 && ll[0].g == 1 && ll[0].r == 0);
 	a.shade_model = GL_SMOOTH;
 
@@ -235,12 +235,12 @@ static void faces()
 	// Polygon offset: units of the smallest depth step, and the slope
 	a.offset_fill = true;
 	a.offset_units = 4;
-	const std::vector<rave_gpu::Vertex> &o = run(a, plain(), GL_TRIANGLES, ccw, 3);
+	const std::vector<gpu::Vertex> &o = run(a, plain(), GL_TRIANGLES, ccw, 3);
 	check("polygon offset: 4 units on a flat triangle", near(o[0].z, 0.5f + 4.0f / (1 << 23), 1e-7f));
 	const Vtx slope[3] = {vtx(-1, -1, 0), vtx(1, -1, 1), vtx(-1, 1, 0)};		// Depth rises 0.5 over 64 pixels of x
 	a.offset_units = 0;
 	a.offset_factor = 2;
-	const std::vector<rave_gpu::Vertex> &sl = run(a, plain(), GL_TRIANGLES, slope, 3);
+	const std::vector<gpu::Vertex> &sl = run(a, plain(), GL_TRIANGLES, slope, 3);
 	check("polygon offset: factor times the depth slope", near(sl[0].z, 0.5f + 2 * 0.5f / 64, 1e-6f));
 	a.offset_fill = false;
 	check("...only while enabled", near(run(a, plain(), GL_TRIANGLES, slope, 3)[0].z, 0.5f, 1e-7f));
@@ -248,11 +248,11 @@ static void faces()
 	// Points and lines are as wide as their sizes
 	a.point_size = 4;
 	const Vtx p = vtx(0, 0, 0);
-	const std::vector<rave_gpu::Vertex> &pt = run(a, plain(), GL_POINTS, &p, 1);
+	const std::vector<gpu::Vertex> &pt = run(a, plain(), GL_POINTS, &p, 1);
 	check("a point of size 4 is 4 pixels square", near(pt[0].x, 30) && near(pt[1].x, 34) && near(pt[0].y, 34) && near(pt[2].y, 30));
 	a.line_width = 6;
 	const Vtx h[2] = {vtx(-0.5f, 0, 0), vtx(0.5f, 0, 0)};
-	const std::vector<rave_gpu::Vertex> &ln = run(a, plain(), GL_LINES, h, 2);
+	const std::vector<gpu::Vertex> &ln = run(a, plain(), GL_LINES, h, 2);
 	check("a line of width 6 is 6 pixels across", near(fabsf(ln[0].y - ln[1].y), 6));
 }
 
@@ -286,11 +286,11 @@ static void fog()
 	Vtx t[3] = {vtx(-0.5f, -0.5f, 0, 1, 0, 0), vtx(0.5f, -0.5f, 0, 1, 0, 0), vtx(0, 0.5f, 0, 1, 0, 0)};
 	for (int i = 0; i < 3; i++)
 		t[i].ez = -1;		// Half way
-	const std::vector<rave_gpu::Vertex> &o = run(a, e, GL_TRIANGLES, t, 3);
+	const std::vector<gpu::Vertex> &o = run(a, e, GL_TRIANGLES, t, 3);
 	check("fog, untextured: half the colour, half the fog", near(o[0].r, 0.5f) && near(o[0].b, 0.5f));
 	// Textured, the scale takes the factor and the highlight the fog colour
 	e.textured = e.kd_color = true;
-	const std::vector<rave_gpu::Vertex> &x = run(a, e, GL_TRIANGLES, t, 3);
+	const std::vector<gpu::Vertex> &x = run(a, e, GL_TRIANGLES, t, 3);
 	check("fog, textured: the scale and the highlight carry it",
 		near(x[0].kr, 0.5f) && near(x[0].sb, 0.5f) && x[0].r == 1 && x[0].b == 0);
 }
@@ -303,31 +303,31 @@ static void texcoords()
 	Vtx t[3] = {vtx(-0.5f, -0.5f, 0), vtx(0.5f, -0.5f, 0), vtx(0, 0.5f, 0)};
 	t[1].stq[0] = 1;
 	t[2].stq[1] = 1;
-	const std::vector<rave_gpu::Vertex> &o = run(a, e, GL_TRIANGLES, t, 3);
+	const std::vector<gpu::Vertex> &o = run(a, e, GL_TRIANGLES, t, 3);
 	check("q of 1: s and t as they are, 1/w untouched", o[1].u == 1 && o[2].v == 1 && o[0].inv_w == 1 && o[0].rq == 0);
 
 	// q of 2 everywhere scales to 1: s and t halve
 	for (int i = 0; i < 3; i++)
 		t[i].stq[2] = 2;
-	const std::vector<rave_gpu::Vertex> &h = run(a, e, GL_TRIANGLES, t, 3);
+	const std::vector<gpu::Vertex> &h = run(a, e, GL_TRIANGLES, t, 3);
 	check("an even q is divided out", near(h[1].u, 0.5f) && near(h[2].v, 0.5f) && near(h[0].inv_w, 1) && near(h[0].rq, 1));
 
 	// q varies: it goes into 1/w, and rq undoes it for the colours
 	t[0].stq[2] = 1; t[1].stq[2] = 2; t[2].stq[2] = 4;
-	const std::vector<rave_gpu::Vertex> &p = run(a, e, GL_TRIANGLES, t, 3);
+	const std::vector<gpu::Vertex> &p = run(a, e, GL_TRIANGLES, t, 3);
 	check("a varying q goes into 1/w", near(p[0].inv_w, 0.25f) && near(p[1].inv_w, 0.5f) && near(p[2].inv_w, 1));
 	check("...with 1/q beside it", near(p[0].rq, 4) && near(p[1].rq, 2) && near(p[2].rq, 1));
 	check("...and s and t scaled to the largest", near(p[1].u, 0.25f) && near(p[2].v, 0.25f));
 
 	// Untextured, or q of both signs: divided at the vertices
 	t[0].stq[2] = -1;
-	const std::vector<rave_gpu::Vertex> &m = run(a, e, GL_TRIANGLES, t, 3);
+	const std::vector<gpu::Vertex> &m = run(a, e, GL_TRIANGLES, t, 3);
 	check("q of both signs: divided at the vertices", m[0].inv_w == 1 && near(m[1].u, 0.5f) && m[0].rq == 0);
 
 	// Unit 1 is not folded: s/w, t/w, q/w
 	t[0].stq[2] = t[1].stq[2] = t[2].stq[2] = 1;
 	t[1].st1[0] = 3; t[1].st1[2] = 2;
-	const std::vector<rave_gpu::Vertex> &u = run(a, e, GL_TRIANGLES, t, 3);
+	const std::vector<gpu::Vertex> &u = run(a, e, GL_TRIANGLES, t, 3);
 	check("unit 1: s and q as given", u[1].u1 == 3 && u[1].g1 == 2);
 
 	// The environment decides what the colour does to the texture
