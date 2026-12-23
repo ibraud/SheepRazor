@@ -12,6 +12,7 @@
 #ifndef AGL_FONT_H
 #define AGL_FONT_H
 
+#include <stdint.h>
 #include <vector>
 
 namespace agl_font {
@@ -24,7 +25,7 @@ namespace agl_font {
 struct Glyph {
 	int w = 0, h = 0;
 	int xorig = 0, yorig = 0, xmove = 0;
-	std::vector<uint8> bits;
+	std::vector<uint8_t> bits;
 };
 
 // The 'count' characters from 'first' of the font with QuickDraw's number
@@ -36,9 +37,9 @@ bool Glyphs(int font, int face, int size, int first, int count, std::vector<Glyp
 // The glyph in the w by h bits of a QuickDraw bitmap (top row first, rows
 // of row_bytes), drawn with the pen at (pen_x, baseline): cropped to the
 // bits that are set
-void Crop(const uint8 *bits, int row_bytes, int w, int h, int pen_x, int baseline, Glyph &g);
+void Crop(const uint8_t *bits, int row_bytes, int w, int h, int pen_x, int baseline, Glyph &g);
 
-inline void Crop(const uint8 *bits, int row_bytes, int w, int h, int pen_x, int baseline, Glyph &g)
+inline void Crop(const uint8_t *bits, int row_bytes, int w, int h, int pen_x, int baseline, Glyph &g)
 {
 	int x0 = w, x1 = 0, y0 = h, y1 = 0;
 	for (int y = 0; y < h; y++)
