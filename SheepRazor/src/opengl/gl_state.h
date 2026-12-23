@@ -38,7 +38,7 @@ const size_t ATTRIB_DEPTH = 16;
 const size_t NAME_DEPTH = 100;				// glPushName, as Apple's
 const int MAX_EVAL_ORDER = 10;				// As Apple's
 const int MAX_PIXEL_MAP = 256;
-const int HINTS = 7;						// glHint's targets (see hint_index in gl_modes.cpp)
+const int HINTS = 8;						// glHint's targets (see hint_index in gl_modes.cpp)
 // What Apple's renderer gives as the greatest point size and line width
 // (GL_POINT_SIZE_RANGE, GL_LINE_WIDTH_RANGE). It draws larger ones all the
 // same, at their size, and so do we.
@@ -236,7 +236,8 @@ struct Attribs {
 	uint32 logic_op = GL_COPY;
 	bool rescale_normal = false;		// GL_RESCALE_NORMAL_EXT
 	bool point_smooth = false, line_smooth = false;	// GL_POINT_SMOOTH, GL_LINE_SMOOTH
-	uint32 hint[HINTS] = {GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE};
+	uint32 hint[HINTS] = {GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE,
+		GL_DONT_CARE};
 
 	Attribs()
 	{

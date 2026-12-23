@@ -127,7 +127,7 @@ uint32 check_Hint(Context *, int, const Arg *a)
 {
 	const uint32 t = a[0].u, m = a[1].u;
 	if (!(t >= GL_PERSPECTIVE_CORRECTION_HINT && t <= GL_FOG_HINT) && t != GL_TRANSFORM_HINT_APPLE
-			&& t != GL_CLIP_VOLUME_CLIPPING_HINT_EXT)
+			&& t != GL_CLIP_VOLUME_CLIPPING_HINT_EXT && t != GL_TEXTURE_COMPRESSION_HINT_ARB)
 		return E;
 	return m == GL_DONT_CARE || m == GL_FASTEST || m == GL_NICEST ? 0 : E;
 }

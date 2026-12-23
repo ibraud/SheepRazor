@@ -32,13 +32,10 @@ uint32 tex_format_error(uint32 format, uint32 type);
 // The pixels read into c->colors (read_colors), through the pixel transfer, as a texture's
 void copied_pixels(Context *c, size_t pixels, uint32 base, std::vector<uint32> &image);
 
-// glTexImage1D or glTexImage2D with an image already 0xAARRGGBB (NULL: none):
-// for gl_compressed.cpp. The arguments are checked as glTexImage's are, but
-// for the format and type. False if the level was not made.
-bool tex_image_argb(Context *c, int dims, uint32 target, int level, uint32 internal, int w, int h, int border,
-	const uint32 *image);
-// A level's rectangle from an image that is 0xAARRGGBB; the caller has checked everything
-void tex_rect_argb(Context *c, int dims, uint32 target, int level, int x, int y, int w, int h, const uint32 *image);
+// A 2D texture's level from an image already 0xAARRGGBB (NULL: none), and
+// a rectangle of one: for gl_compressed.cpp, which has checked everything
+void tex_level_argb(Context *c, Texture &t, int level, uint32 internal, int w, int h, int border, const uint32 *image);
+void tex_rect_argb(Texture &t, int level, int x, int y, int w, int h, const uint32 *image);
 
 
 // --- gl_texture3d.cpp ---
@@ -67,8 +64,28 @@ int get_tex12_state(Context *c, uint32 pname, double *v, bool &unit);
 
 // The base format of a compressed internal format, or 0 for one that is not
 uint32 compressed_base_format(uint32 internal);
+// The internal format an image is kept in when glTexImage or glCopyTexImage
+// asks for 'internal': a compressed format's base format where images are
+// not kept in it (ARB_texture_compression, 3.8.1), else 'internal' itself
+uint32 stored_internal_format(uint32 internal, int dims, int border);
+// Whether images are kept compressed in a format, and the bytes of one then
+bool compressed_format(uint32 internal);
+uint32 compressed_size(uint32 internal, int w, int h);
+// An image of w by h 0xAARRGGBB pixels (NULL: none given) compressed into
+// 'bytes'; 'image' comes back as the bytes read
+void compress_image(uint32 internal, int w, int h, uint32 *image, std::vector<uint8> &bytes);
+// A level keeps the bytes it was just made from (they are taken)
+void keep_compressed(Texture &t, int level, std::vector<uint8> &bytes);
 // What a level keeps of how it was given, forgotten when it is given anew
 void forget_compressed(Texture &t, int level);
+// GL_INVALID_OPERATION where a rectangle of a compressed level is not one
+// glTexSubImage2D and glCopyTexSubImage2D may write (S3TC's rules)
+uint32 compressed_rect_error(const Texture &t, int level, int x, int y, int w, int h);
+// New pixels for a rectangle of a compressed level: the level's bytes are
+// made again where they lie, and 'image' comes back as the bytes read
+void recompress_rect(Texture &t, int level, int x, int y, int w, int h, uint32 *image);
+// glGet's values for the compressed formats (0: the name is not of them)
+int get_compressed_state(uint32 pname, double *v);
 
 }
 

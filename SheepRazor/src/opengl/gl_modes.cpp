@@ -317,6 +317,8 @@ static int hint_index(uint32 target)
 		return 5;
 	if (target == GL_CLIP_VOLUME_CLIPPING_HINT_EXT)
 		return 6;
+	if (target == GL_TEXTURE_COMPRESSION_HINT_ARB)	// Kept: gl_s3tc.h compresses one way
+		return 7;
 	return -1;
 }
 

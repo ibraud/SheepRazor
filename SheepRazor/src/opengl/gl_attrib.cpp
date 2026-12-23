@@ -412,14 +412,6 @@ const CallEntry attrib_calls[] = {
 	// OpenGL 1.2's names of the blend calls: Apple's do nothing, only the EXT names work
 	{F_glBlendColor, on_AppleStub},
 	{F_glBlendEquation, on_AppleStub},
-	// Compressed textures
-	{F_glCompressedTexImage1DARB, on_AppleStub},
-	{F_glCompressedTexImage2DARB, on_AppleStub},
-	{F_glCompressedTexImage3DARB, on_AppleStub},
-	{F_glCompressedTexSubImage1DARB, on_AppleStub},
-	{F_glCompressedTexSubImage2DARB, on_AppleStub},
-	{F_glCompressedTexSubImage3DARB, on_AppleStub},
-	{F_glGetCompressedTexImageARB, on_AppleStub},
 	// The imaging subset
 	{F_glColorTable, on_AppleStub},
 	{F_glColorSubTable, on_AppleStub},

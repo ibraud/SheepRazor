@@ -98,7 +98,7 @@ static uint32 base_format(uint32 internal)
 	case GL_INTENSITY: case GL_INTENSITY4: case GL_INTENSITY8: case GL_INTENSITY12: case GL_INTENSITY16:
 		return GL_INTENSITY;
 	}
-	return 0;
+	return compressed_base_format(internal);		// Or 0
 }
 
 bool has_alpha(uint32 base)
@@ -296,6 +296,7 @@ static void set_level(Context *c, Texture &t, int dims, int level, uint32 intern
 {
 	const int iw = w - 2 * border, ih = dims == 2 ? h - 2 * border : 1;
 	const int y0 = dims == 2 ? border : 0;
+	forget_compressed(t, level);
 	t.level_w[level] = (uint16)w;
 	t.level_h[level] = (uint16)h;
 	t.level_internal[level] = internal;
@@ -376,6 +377,16 @@ static void set_rect(Texture &t, int dims, int level, int x, int y, int w, int h
 	gpu::TextureUpdateRect(t.gpu, level, x0, y0, x1 - x0, y1 - y0, &part[0]);
 }
 
+void tex_level_argb(Context *c, Texture &t, int level, uint32 internal, int w, int h, int border, const uint32 *image)
+{
+	set_level(c, t, 2, level, internal, w, h, border, image);
+}
+
+void tex_rect_argb(Texture &t, int level, int x, int y, int w, int h, const uint32 *image)
+{
+	set_rect(t, 2, level, x, y, w, h, image);
+}
+
 // The error of an image's format and type for a texture, or GL_NO_ERROR.
 // Depths and stencil values are no texture.
 uint32 tex_format_error(uint32 format, uint32 type)
@@ -425,19 +436,31 @@ static void tex_image(Context *c, int dims, uint32 target, int level, uint32 int
 	}
 	if (w == 0 || h == 0)
 		return;
+	// A compressed internal format: its base format, or the image is compressed (gl_compressed.cpp)
+	internal = stored_internal_format(internal, dims, border);
 	if (target == proxy) {
 		ProxyLevel &p = c->proxy[dims - 1][level];
+		p = ProxyLevel();
 		p.w = w;
 		p.h = h;
 		p.border = border;
 		p.internal = internal;
+		if (compressed_format(internal)) {
+			p.compressed = 1;
+			p.csize = compressed_size(internal, w, h);
+		}
 		return;
 	}
 
 	Texture &t = *texture_of(c, target);
 	std::vector<uint32> &image = c->pixels;
 	const bool given = pixels != 0 && unpack_image(c, pixels, w, h, format, type, base_format(internal), image);
+	std::vector<uint8> bytes;
+	if (compressed_format(internal))
+		compress_image(internal, w, h, given ? &image[0] : NULL, bytes);
 	set_level(c, t, dims, level, internal, w, h, border, given ? &image[0] : NULL);
+	if (compressed_format(internal))
+		keep_compressed(t, level, bytes);
 }
 
 // glTexSubImage1D and glTexSubImage2D
@@ -473,10 +496,18 @@ static void tex_sub_image(Context *c, int dims, uint32 target, int level, int x,
 		set_error(c, GL_INVALID_VALUE);
 		return;
 	}
+	if (t.level_compressed[level])
+		if (const uint32 e = compressed_rect_error(t, level, x, y, w, h)) {
+			set_error(c, e);
+			return;
+		}
 	if (w == 0 || h == 0 || pixels == 0)
 		return;
-	if (unpack_image(c, pixels, w, h, format, type, base_format(t.level_internal[level]), c->pixels))
+	if (unpack_image(c, pixels, w, h, format, type, base_format(t.level_internal[level]), c->pixels)) {
+		if (t.level_compressed[level])
+			recompress_rect(t, level, x, y, w, h, &c->pixels[0]);
 		set_rect(t, dims, level, x, y, w, h, &c->pixels[0]);
+	}
 }
 
 // The pixels read into c->colors, through the pixel transfer, as a
@@ -518,9 +549,16 @@ static void copy_tex_image(Context *c, int dims, uint32 target, int level, uint3
 	std::vector<uint8> inside;
 	if (!read_colors(c, x, y, w, h, c->colors, inside))
 		return;
+	internal = stored_internal_format(internal, dims, border);
 	std::vector<uint32> image;
 	copied_pixels(c, (size_t)w * h, base_format(internal), image);
-	set_level(c, *texture_of(c, target), dims, level, internal, w, h, border, &image[0]);
+	std::vector<uint8> bytes;
+	if (compressed_format(internal))
+		compress_image(internal, w, h, &image[0], bytes);
+	Texture &t = *texture_of(c, target);
+	set_level(c, t, dims, level, internal, w, h, border, &image[0]);
+	if (compressed_format(internal))
+		keep_compressed(t, level, bytes);
 }
 
 static void copy_tex_sub_image(Context *c, int dims, uint32 target, int level, int xoff, int yoff, int x, int y, int w, int h)
@@ -544,6 +582,11 @@ static void copy_tex_sub_image(Context *c, int dims, uint32 target, int level, i
 		set_error(c, GL_INVALID_VALUE);
 		return;
 	}
+	if (t.level_compressed[level])
+		if (const uint32 e = compressed_rect_error(t, level, xoff, yoff, w, h)) {
+			set_error(c, e);
+			return;
+		}
 	if (w == 0 || h == 0)
 		return;
 	std::vector<uint8> inside;
@@ -551,6 +594,8 @@ static void copy_tex_sub_image(Context *c, int dims, uint32 target, int level, i
 		return;
 	std::vector<uint32> image;
 	copied_pixels(c, (size_t)w * h, base_format(t.level_internal[level]), image);
+	if (t.level_compressed[level])
+		recompress_rect(t, level, xoff, yoff, w, h, &image[0]);
 	set_rect(t, dims, level, xoff, yoff, w, h, &image[0]);
 }
 

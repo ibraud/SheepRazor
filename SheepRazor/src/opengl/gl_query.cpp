@@ -239,6 +239,7 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 		ONE(a.hint[pname - GL_PERSPECTIVE_CORRECTION_HINT]);
 	case GL_TRANSFORM_HINT_APPLE: ONE(a.hint[5]);
 	case GL_CLIP_VOLUME_CLIPPING_HINT_EXT: ONE(a.hint[6]);
+	case GL_TEXTURE_COMPRESSION_HINT_ARB: ONE(a.hint[7]);
 	// Textures
 	case GL_ACTIVE_TEXTURE_ARB: ONE(GL_TEXTURE0_ARB + c->active_unit);
 	case GL_CLIENT_ACTIVE_TEXTURE_ARB: ONE(GL_TEXTURE0_ARB + ca.client_unit);
@@ -299,6 +300,8 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 #undef ONE
 #undef FOUR
 	// The names of the 1.2-era features (gl_texture3d.cpp)
+	if (const int n = get_compressed_state(pname, v))
+		return n;
 	bool unit = false;
 	const int n = get_tex12_state(c, pname, v, unit);
 	if (unit)
@@ -360,9 +363,8 @@ static uint32 on_GetPointerv(Context *c, int, const Arg *a)
 // The extensions Apple's OpenGL 1.2.4 named with its software renderer, in
 // its order, and whether each works here: glGetString(GL_EXTENSIONS) names
 // those that do. One line each, so that the work on one extension changes
-// one line. Extensions Apple's did not name are not here, whatever works
-// (GL_EXT_compiled_vertex_array does: the GL_EXTENSIONS environment
-// variable can name it).
+// one line. Extensions Apple's did not name are in the list after this one
+// when they are made to their registry texts.
 static const struct { const char *name; bool works; } extensions[] = {
 	{"GL_APPLE_specular_vector", true},
 	{"GL_APPLE_transform_hint", true},			// A hint: kept, and nothing to do
@@ -393,6 +395,14 @@ static const struct { const char *name; bool works; } extensions[] = {
 	{"GL_ARB_multitexture", true},
 };
 
+// Extensions that Apple's OpenGL 1.2.4 did not name with its software
+// renderer, though its library exports their calls (as stubs): named after
+// Apple's own, each once it is made as its registry text has it
+static const char *const more_extensions[] = {
+	"GL_ARB_texture_compression",			// gl_compressed.cpp
+	"GL_EXT_texture_compression_s3tc",		// gl_s3tc.h
+};
+
 std::string ExtensionString()
 {
 	std::string s;
@@ -403,6 +413,8 @@ std::string ExtensionString()
 			continue;
 		s += std::string(extensions[i].name) + " ";		// A space after each, the last too, as in Apple's string
 	}
+	for (size_t i = 0; i < sizeof(more_extensions) / sizeof(more_extensions[0]); i++)
+		s += std::string(more_extensions[i]) + " ";
 	return s;
 }
 
@@ -577,7 +589,7 @@ static uint32 on_GetTexLevelParameter(Context *c, int f, const Arg *a)
 	// ARB_texture_compression: whether the level is kept compressed, and its size then
 	case GL_TEXTURE_COMPRESSED_ARB: v = l.compressed ? 1.0f : 0.0f; break;
 	case GL_TEXTURE_COMPRESSED_IMAGE_SIZE_ARB:
-		if (!l.compressed) {
+		if (!l.compressed || target == GL_PROXY_TEXTURE_1D || target == GL_PROXY_TEXTURE_2D || target == GL_PROXY_TEXTURE_3D) {
 			set_error(c, GL_INVALID_OPERATION);
 			return 0;
 		}

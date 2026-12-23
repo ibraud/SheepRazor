@@ -256,10 +256,47 @@ static void texture3d_tests()
 	reset_state();
 }
 
+// Compressed textures (ARB_texture_compression, EXT_texture_compression_s3tc):
+// the GPU draws the blocks decoded
+static void compressed_tests()
+{
+	printf("\nCompressed textures\n");
+	reset_state();
+	const uint32 name = alloc(4);
+	C(glGenTextures, 1, name);
+	C(glBindTexture, GL_TEXTURE_2D, ReadMacInt32(name));
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	// 8 by 4 texels of DXT1: a red block, then one of blue and white columns
+	const uint32 blocks = put_bytes({0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0,  0x1f, 0x00, 0xff, 0xff, 0x50, 0x50, 0x50, 0x50});
+	C(glCompressedTexImage2DARB, GL_TEXTURE_2D, 0, 0x83f0, 8, 4, 0, 16, blocks);
+	expect_value("glCompressedTexImage2DARB with DXT1", C(glGetError), 0);
+	C(glEnable, GL_TEXTURE_2D);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1);
+	gl12_expect("a DXT1 block of one colour", 16, 32, 0xff0000);
+	gl12_expect("...and one of two: blue", 36, 32, 0x0000ff);
+	gl12_expect("...and white", 60, 32, 0xffffff);
+	// glTexImage2D compresses into DXT5; its alpha blends
+	const uint32 data = alloc(64);
+	for (int i = 0; i < 16; i++)
+		WriteMacInt32(data + 4 * i, 0xffffff80);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, 0x83f3, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1);
+	gl12_expect("glTexImage2D into DXT5: its alpha blends", 32, 32, 0x808080);
+	expect_value("no error from the compressed texture tests", C(glGetError), 0);
+	reset_state();
+}
+
 static void gl12_tests(uint32 ctx)
 {
 	Port port = make_port(240, 120, 64, 64);
 	expect_value("1.2: aglSetCurrentContext", C(aglSetCurrentContext, ctx), 1);
 	expect_value("1.2: aglSetDrawable", C(aglSetDrawable, ctx, port.port), 1);
 	texture3d_tests();
+	compressed_tests();
 }

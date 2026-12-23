@@ -230,6 +230,8 @@ static void tex_image_3d(Context *c, uint32 target, int level, uint32 internal, 
 			return;
 		}
 	}
+	// A compressed internal format becomes its base format: no 3D image is kept compressed
+	internal = stored_internal_format(internal, 3, border);
 	std::vector<uint32> image;
 	const bool given = !size_error && target == GL_TEXTURE_3D && pixels != 0
 		&& unpack_volume(c, pixels, w, h, d, format, type, texture_base_format(internal), image);

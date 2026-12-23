@@ -1475,18 +1475,19 @@ int main(int argc, char **argv)
 		points_and_lines();
 	}
 
-	// The extensions named are Apple's 17, in Apple's order and with a space
-	// after each as in its string (GL_EXTENSIONS of its OpenGL 1.2.4,
-	// measured: step 0003 of oracle_apple.txt); the last only where two
-	// units draw
+	// The extensions named start with Apple's 17, in Apple's order and with
+	// a space after each as in its string (GL_EXTENSIONS of its OpenGL
+	// 1.2.4, measured: step 0003 of oracle_apple.txt); the last only where
+	// two units draw. Those Apple's did not name follow (test_gl12.cpp).
 	const std::string apples = "GL_APPLE_specular_vector GL_APPLE_transform_hint GL_APPLE_packed_pixel "
 		"GL_ARB_transpose_matrix GL_EXT_clip_volume_hint GL_EXT_rescale_normal GL_NV_texgen_reflection "
 		"GL_ARB_texture_env_add GL_EXT_blend_color GL_EXT_blend_minmax GL_EXT_blend_subtract GL_EXT_texture_env_add "
 		"GL_EXT_texture_lod_bias GL_EXT_abgr GL_EXT_bgra GL_SGIS_texture_edge_clamp ";
 	if (!dumping) {
-		check("the extensions are Apple's 17", gl::ExtensionString() == apples + "GL_ARB_multitexture ");
+		check("the extensions start with Apple's 17", gl::ExtensionString().find(apples + "GL_ARB_multitexture ") == 0);
 		gpu_units = 1;
-		check("without a second unit, no GL_ARB_multitexture", gl::ExtensionString() == apples);
+		check("without a second unit, no GL_ARB_multitexture", gl::ExtensionString().find(apples) == 0
+			&& gl::ExtensionString().find("GL_ARB_multitexture") == std::string::npos);
 		gpu_units = 2;
 	}
 

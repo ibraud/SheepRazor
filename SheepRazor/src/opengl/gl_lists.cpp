@@ -119,6 +119,13 @@ static bool pointer_read(int f, const Arg *a, int &arg, uint64 &bytes)
 		return true;
 	}
 	switch (f) {
+	// Compressed images: the bytes the call says there are
+	case F_glCompressedTexImage1DARB: case F_glCompressedTexSubImage1DARB:
+		arg = 6; bytes = (int32)a[5].u > 0 ? a[5].u : 0; return true;
+	case F_glCompressedTexImage2DARB: arg = 7; bytes = (int32)a[6].u > 0 ? a[6].u : 0; return true;
+	case F_glCompressedTexImage3DARB: case F_glCompressedTexSubImage2DARB:
+		arg = 8; bytes = (int32)a[7].u > 0 ? a[7].u : 0; return true;
+	case F_glCompressedTexSubImage3DARB: arg = 10; bytes = (int32)a[9].u > 0 ? a[9].u : 0; return true;
 	case F_glLoadMatrixf: case F_glMultMatrixf: arg = 0; bytes = 64; return true;
 	case F_glLoadMatrixd: case F_glMultMatrixd: arg = 0; bytes = 128; return true;
 	case F_glTexParameterfv: case F_glTexParameteriv:

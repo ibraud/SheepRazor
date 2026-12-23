@@ -16,7 +16,7 @@ glGetIntegerv(GL_COLOR_ARRAY_STRIDE, &i1) -> [16]	The same
 glGetPixelMap*v(GL_PIXEL_MAP_R_TO_R, *	A map of 3 values: Apple's writes the first only; ours all 3
 12801 glFeedbackBuffer(*	Lit colours after glMaterial of a property glColorMaterial tracks: Apple's goes on with the colour it had cached; ours uses the material's, as the specification has it
 13059 glFeedbackBuffer(*	The same
-13179 glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, *	After a glTexImage2D that failed on a texture never given a picture: Apple's says 0; ours 1, the start value
+13179 glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, *	After glTexImage2D with GL_COMPRESSED_RGB_ARB, which Apple's refuses (it says 0): here the image is kept as GL_RGB
 13605 glIsEnabled(GL_DITHER) [no current context]*	With no current context nothing is called in the state machine: opengl.cpp answers 0, as Apple's; the test has no such state
 1363* glIsList(100*) -> ret=0; err=0	aglUseFont's lists: aglUseFont is opengl.cpp's and is not made in the test
 13636 glGetFloatv(GL_CURRENT_RASTER_POSITION, *	aglUseFont's lists move the raster position in Apple's; here they are empty (opengl.cpp, agl_UseFont)
@@ -46,3 +46,10 @@ glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_*_LEVEL, *	The same
 glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_DEPTH, *	OpenGL 1.2's (6.1.3): 1 for a 2D image; Apple's writes nothing and makes no error
 glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_COMPRESSED_ARB, *	ARB_texture_compression's: 0 for an image not compressed; Apple's writes nothing and makes no error
 glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_IMAGE_SIZE_ARB, *	ARB_texture_compression's: GL_INVALID_OPERATION for an image not compressed; Apple's writes nothing and makes no error
+glGet*v(GL_TEXTURE_COMPRESSION_HINT_ARB, *	ARB_texture_compression, whose calls Apple's 1.2.4 exports as stubs and whose names it refuses; here it is made (gl_compressed.cpp)
+glGet*v(GL_NUM_COMPRESSED_TEXTURE_FORMATS_ARB, *	The same: three S3TC formats
+glGet*v(GL_COMPRESSED_TEXTURE_FORMATS_ARB, *	The same
+glHint(GL_TEXTURE_COMPRESSION_HINT_ARB, *	The same
+glCompressedTex*Image*DARB(*	Apple's stubs make no error; a generic format, a format not compressed or a target that is none is GL_INVALID_ENUM in the extension's text
+glGetCompressedTexImageARB(*	Apple's stub makes no error; an image not compressed is GL_INVALID_OPERATION in the extension's text
+glTexImage2D(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGB_ARB, *	A generic compressed format is taken, and the image kept as GL_RGB; Apple's says GL_INVALID_ENUM
