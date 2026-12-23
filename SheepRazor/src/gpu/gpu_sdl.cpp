@@ -215,8 +215,9 @@ bool init()
 
 	const int units = units_for(format);
 	vertex_shader = make_shader(format, true, 0);
-	// Besides the units' textures, the copy of the target that logic ops read
-	fragment_shader = make_shader(format, false, units == 2 ? 3 : 1);
+	// Besides the units' textures, the copy of the target that logic ops
+	// read and the picture over the pixels
+	fragment_shader = make_shader(format, false, units == 2 ? 4 : 1);
 
 	white = make_texture(1, 1, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
 	if (!vertex_shader || !fragment_shader || !white) {
@@ -478,7 +479,10 @@ bool same_state(const State &a, const State &b)
 		&& a.hand == b.hand && a.hand1 == b.hand1
 		&& (!a.hand || (a.tex_w == b.tex_w && a.tex_h == b.tex_h && memcmp(a.border_color, b.border_color, sizeof(a.border_color)) == 0))
 		&& (!a.hand1 || (a.tex_w1 == b.tex_w1 && a.tex_h1 == b.tex_h1
-			&& memcmp(a.border_color1, b.border_color1, sizeof(a.border_color1)) == 0));
+			&& memcmp(a.border_color1, b.border_color1, sizeof(a.border_color1)) == 0))
+		&& a.image_mode == b.image_mode
+		&& (!a.image_mode || (a.image == b.image && memcmp(a.image_rect, b.image_rect, sizeof(a.image_rect)) == 0
+			&& memcmp(a.image_fog, b.image_fog, sizeof(a.image_fog)) == 0));
 }
 
 // The sampler of a unit: the one its texture's filters and wrap modes ask
@@ -644,7 +648,7 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
 	// Unit 1 only where the shaders sample it; otherwise its environment is none
 	const bool two = units_for(shader_format) == 2;
-	SDL_GPUTextureSamplerBinding ts[3];
+	SDL_GPUTextureSamplerBinding ts[4];
 	ts[0].texture = b.state.texture ? (SDL_GPUTexture *)b.state.texture : white;
 	ts[0].sampler = smp;
 	ts[1].texture = b.state.texture1 ? (SDL_GPUTexture *)b.state.texture1 : white;
@@ -653,21 +657,29 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	const bool reads = two && logic_reads_target(b.state.logic_op) && t->copy;
 	ts[2].texture = reads ? t->copy : white;
 	ts[2].sampler = smp_copy;
-	SDL_BindGPUFragmentSamplers(pass, 0, ts, two ? 3 : 1);
+	// The picture over the pixels: also one pixel for one
+	const unsigned image = two && b.state.image ? b.state.image_mode : 0;
+	ts[3].texture = image ? (SDL_GPUTexture *)b.state.image : white;
+	ts[3].sampler = (image & IMAGE_REPEAT) ? sampler_for(SAMPLE_GIVEN, false, 0) : smp_copy;
+	if (!ts[3].sampler)
+		return;
+	SDL_BindGPUFragmentSamplers(pass, 0, ts, two ? 4 : 1);
 	// The colour as drawn, one minus it, or one (State::src_mode): times fu[6] plus fu[7]
 	static const float out_scale[3] = {1, -1, 0}, out_add[3] = {0, 1, 1};
 	const State &st = b.state;
 	const int mode = st.src_mode > SRC_ONE ? (int)SRC_DRAWN : st.src_mode;
 	// A logic op that reads the target and has no copy of it to read draws as GL_COPY
 	const unsigned logic = !two || (logic_reads_target(st.logic_op) && !reads) ? (unsigned)LOGIC_NONE : st.logic_op;
-	float fu[40] = {
+	float fu[48] = {
 		st.texture ? 1.0f : 0.0f, (float)st.tex_op, (float)st.alpha_func, st.alpha_ref,
 		st.persp_z ? 1.0f : 0.0f, two ? (float)st.env1 : 0.0f, out_scale[mode], out_add[mode],
 		st.env_color[0], st.env_color[1], st.env_color[2], st.env_color[3],
 		st.env_color1[0], st.env_color1[1], st.env_color1[2], st.env_color1[3],
 		st.lod_bias, st.lod_bias1, (float)logic, st.cover ? 1.0f : 0.0f,
-		1.0f / t->w, 1.0f / t->h, (float)t->h, 0
+		1.0f / t->w, 1.0f / t->h, (float)t->h, (float)(image & ~(unsigned)IMAGE_REPEAT)
 	};
+	memcpy(fu + 40, st.image_rect, sizeof(st.image_rect));
+	memcpy(fu + 44, st.image_fog, sizeof(st.image_fog));
 	hand_uniforms(fu + 24, st.hand, st.tex_w, st.tex_h, st.sample, st.filter, st.max_level, st.border_color);
 	hand_uniforms(fu + 32, two ? st.hand1 : 0, st.tex_w1, st.tex_h1, st.sample1, st.filter1, st.max_level1, st.border_color1);
 	SDL_PushGPUFragmentUniformData(cmd, 0, fu, sizeof(fu));

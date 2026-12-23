@@ -160,6 +160,22 @@ inline void hand_atlas_size(int w, int h, bool one_d, int &aw, int &ah)
 	ah = one_d ? 1 : h + 2;
 }
 
+// State::image_mode: a picture laid over the target's pixels, not over the
+// triangles, which only say where it is drawn. For OpenGL's polygon stipple
+// and the pixels of glBitmap and glDrawPixels.
+enum {
+	IMAGE_MASK = 1,			// Fragments only where the picture's alpha is set; nothing else of it counts
+	// The picture's colour is the fragment's, in place of the vertices'
+	// colour, colour scale and highlight (which must be white, one and
+	// nothing). The four bits below say what the vertices would have done:
+	IMAGE_COLOR = 2,
+	IMAGE_REPEAT = 4,		// The picture repeats over the target; else its edge pixels go on
+	IMAGE_KD = 8,			// The colour scale is the colour too (see Vertex::kr)
+	IMAGE_KS = 16,			// The highlight is the colour too
+	IMAGE_ALPHA_ONE = 32,	// The alpha is one
+	IMAGE_FOG = 64			// image_fog applies
+};
+
 // Stencil operations, for OpenGL: what the stencil value becomes
 enum {
 	SO_KEEP, SO_ZERO, SO_REPLACE, SO_INCR, SO_DECR, SO_INVERT
@@ -218,6 +234,15 @@ struct State {
 	uint8_t hand = 0, hand1 = 0;
 	uint16_t tex_w = 0, tex_h = 0, tex_w1 = 0, tex_h1 = 0;
 	float border_color[4] = {0, 0, 0, 0}, border_color1[4] = {0, 0, 0, 0};
+	// The picture over the pixels (a texture), unless image_mode is 0. It is
+	// sampled at the nearest pixel. image_rect: its (0, 0) is at the target
+	// pixel position [0], [1] (y down from the top), and one target pixel on
+	// is [2], [3] of its width and height on. image_fog: for IMAGE_FOG, one
+	// minus the fog factor times the fog colour, and the fog factor.
+	void *image = NULL;
+	uint8_t image_mode = 0;
+	float image_rect[4] = {0, 0, 0, 0};
+	float image_fog[4] = {0, 0, 0, 1};
 };
 
 }

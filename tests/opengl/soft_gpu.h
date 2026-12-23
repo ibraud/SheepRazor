@@ -228,6 +228,41 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 	if (s.scissor && (x < s.sx || y < s.sy || x >= s.sx + s.sw || y >= s.sy + s.sh))
 		return;
 	float c[4] = {f.r, f.g, f.b, f.a};
+	float kd[3] = {f.kr, f.kg, f.kb}, ks[3] = {f.sr, f.sg, f.sb};
+	if (s.image && s.image_mode) {
+		// The picture over the pixels, as the shader's pixel_picture() has it
+		const Texture *im = (const Texture *)s.image;
+		const float u = (x + 0.5f - s.image_rect[0]) * s.image_rect[2], v = (y + 0.5f - s.image_rect[1]) * s.image_rect[3];
+		int i = (int)floorf(u * im->w), j = (int)floorf(v * im->h);
+		if (s.image_mode & gpu::IMAGE_REPEAT) {
+			i = ((i % im->w) + im->w) % im->w;
+			j = ((j % im->h) + im->h) % im->h;
+		} else {
+			i = i < 0 ? 0 : i >= im->w ? im->w - 1 : i;
+			j = j < 0 ? 0 : j >= im->h ? im->h - 1 : j;
+		}
+		float p[4];
+		unpack(im->levels[0][j * im->w + i], p);
+		if (s.image_mode & gpu::IMAGE_MASK) {
+			if (p[3] < 0.5f)
+				return;
+		} else {
+			for (int k = 0; k < 3; k++) {
+				c[k] = p[k];
+				kd[k] = (s.image_mode & gpu::IMAGE_KD) ? p[k] : 1;
+				ks[k] = (s.image_mode & gpu::IMAGE_KS) ? p[k] : 0;
+			}
+			c[3] = (s.image_mode & gpu::IMAGE_ALPHA_ONE) ? 1 : p[3];
+			if (s.image_mode & gpu::IMAGE_FOG)
+				for (int k = 0; k < 3; k++) {
+					if (s.texture) {
+						kd[k] *= s.image_fog[3];
+						ks[k] = ks[k] * s.image_fog[3] + s.image_fog[k];
+					} else
+						c[k] = c[k] * s.image_fog[3] + s.image_fog[k];
+				}
+		}
+	}
 	if (s.texture) {
 		float tx[4];
 		const bool given = s.sample & gpu::SAMPLE_GIVEN;
@@ -242,7 +277,6 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 				rgb[i] = tx[3] * tx[i] + (1 - tx[3]) * c[i];
 		else
 			alpha *= tx[3];
-		const float kd[3] = {f.kr, f.kg, f.kb}, ks[3] = {f.sr, f.sg, f.sb};
 		for (int i = 0; i < 3; i++) {
 			if (s.tex_op & gpu::TEXOP_MODULATE) rgb[i] *= kd[i];
 			if (s.tex_op & gpu::TEXOP_HIGHLIGHT) rgb[i] += ks[i];

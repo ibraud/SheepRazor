@@ -8,6 +8,8 @@ Texture2D tex1 : register(t1, space2);		// Texture unit 1, when b.y says so
 SamplerState smp1 : register(s1, space2);
 Texture2D dst : register(t2, space2);		// A copy of the target, where l.z asks for a logic op that reads it
 SamplerState dsts : register(s2, space2);
+Texture2D img : register(t3, space2);		// A picture laid over the target's pixels, where t.w says so
+SamplerState imgs : register(s3, space2);
 
 cbuffer FU : register(b0, space3)
 {
@@ -19,12 +21,17 @@ cbuffer FU : register(b0, space3)
 	float4 l;		// x, y: added to the mipmap level of unit 0 and of unit 1;
 					// z: OpenGL's logic op, 0 for none, else 1 for GL_CLEAR to 16 for GL_SET;
 					// w: 1 where the triangles are drawn by coverage (cov_d, cov_m)
-	float4 t;		// x, y: 1/width and 1/height of the target; z: its height
+	float4 t;		// x, y: 1/width and 1/height of the target; z: its height;
+					// w: gpu_draw.h's IMAGE_ bits, 0 where no picture lies over the pixels
 	// Sampling by hand (see sample_by_hand), for unit 0 and unit 1. h: x, y: the size of level 0;
 	// z: gpu_draw.h's HAND_ bits, 0 to leave the sampling to the sampler; w: the highest level.
 	// bc: the border colour or, with HAND_TEXELS, 1/width and 1/height of the texture.
 	float4 h0, bc0;
 	float4 h1, bc1;
+	// The picture over the pixels (see pixel_picture). im: the target pixel its (0, 0) is at, and
+	// what it advances by in one pixel; imf: the fog a picture of colours takes, (1 - f) times the
+	// fog colour and f
+	float4 im, imf;
 };
 
 struct FIn
@@ -161,6 +168,39 @@ float4 sample_by_hand(Texture2D tx, SamplerState sm, float2 st, float2 along_x, 
 	return hand_level(tx, sm, st, 0, min_linear, info, bc);
 }
 
+// --- Pictures over the target's pixels ---
+//
+// OpenGL's polygon stipple, and the pixels of glBitmap and glDrawPixels
+// (OpenGL 1.2.1, 3.5.2, 3.6.4 and 3.7). The picture lies over the pixels of
+// the target, not over the triangles drawn, which only say where. A mask
+// leaves fragments where its alpha is set and takes the rest away. A
+// picture of colours gives each fragment its colour, and that colour then
+// goes through texturing and fog like a vertex's: c, kd and ks become what
+// the vertices of a triangle of that colour would have brought.
+
+static const int IMAGE_MASK = 1, IMAGE_COLOR = 2, IMAGE_KD = 8, IMAGE_KS = 16, IMAGE_ALPHA_ONE = 32, IMAGE_FOG = 64;
+
+// False where the fragment is no part of the picture
+bool pixel_picture(float2 at, bool textured, inout float4 c, inout float3 kd, inout float3 ks)
+{
+	const int mode = int(t.w);
+	const float4 p = img.SampleLevel(imgs, (at - im.xy) * im.zw, 0.0);
+	if (mode & IMAGE_MASK)
+		return p.a >= 0.5;
+	c = (mode & IMAGE_ALPHA_ONE) ? float4(p.rgb, 1.0) : p;
+	kd = (mode & IMAGE_KD) ? p.rgb : float3(1.0, 1.0, 1.0);
+	ks = (mode & IMAGE_KS) ? p.rgb : float3(0.0, 0.0, 0.0);
+	if (mode & IMAGE_FOG) {
+		// As gl_primitive.cpp's emit() has it for a vertex
+		if (textured) {
+			kd *= imf.a;
+			ks = ks * imf.a + imf.rgb;
+		} else
+			c.rgb = c.rgb * imf.a + imf.rgb;
+	}
+	return true;
+}
+
 // OpenGL's logic ops (OpenGL 1.2.1, 4.1.9): the fragment's colour c and the
 // target's, both as the 8-bit numbers the target keeps, bit by bit. 'at' is
 // the fragment's place in the target, in pixels.
@@ -284,6 +324,10 @@ FOut main(FIn i)
 		c *= k;
 		kd *= k;
 		ks *= k;
+	}
+	if (t.w > 0.5) {
+		if (!pixel_picture(i.pos.xy, a.x > 0.5, c, kd, ks))
+			discard;
 	}
 	if (a.x > 0.5) {
 		float4 t;
