@@ -31,7 +31,10 @@ struct Copy { frame_upload::Source src; frame_upload::Rect r; uint8_t *dst; int 
 
 int main(void)
 {
-	row_bands::Pool pool;
+	// Never destroyed, as in the emulator: the helpers are detached and wait
+	// on the pool's condition for good, and glibc's pthread_cond_destroy
+	// waits for every waiter to leave (the test then never ended on Linux)
+	row_bands::Pool &pool = *new row_bands::Pool;
 	int runs = 0;
 	for (int threads = 1; threads <= 8; threads++)
 		for (int rows : { 0, 1, 2, 31, 32, 63, 64, 65, 255, 768, 1201 })

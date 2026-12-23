@@ -57,6 +57,11 @@ inline int threads_wanted(void)
 
 class Pool {
 public:
+	Pool() {}
+	// Made with new and kept for the process's life: the helpers are detached
+	// and wait on the pool for good, so it cannot be taken apart under them
+	~Pool() = delete;
+
 	// work(ctx, first_row, rows) for all of [0, rows), in bands of at least
 	// min_rows, on 'threads' threads with this one. One caller at a time.
 	void run(int rows, int min_rows, int threads, void (*work)(void *ctx, int first, int n), void *ctx)
