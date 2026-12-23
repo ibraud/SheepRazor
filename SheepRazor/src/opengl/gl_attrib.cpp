@@ -358,6 +358,14 @@ static uint32 on_PrioritizeTextures(Context *c, int, const Arg *a)
 		const uint32 name = be32(names + 4 * i);
 		if (name == 0)
 			continue;
+		// A texture that is bound keeps its priority in Apple's 1.2.4
+		// (measured: bound, it still answers 1 after 0.5 here; not bound,
+		// it answers what was given). glTexParameter sets a bound one's.
+		bool bound = false;
+		for (const TexUnit &u : c->a.tu)
+			bound = bound || u.bound_2d == name || u.bound_1d == name;
+		if (bound)
+			continue;
 		if (Texture *t = find_texture(c, name))
 			t->priority = clamp01(bef(pri + 4 * i));
 	}

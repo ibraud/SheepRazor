@@ -288,6 +288,13 @@ uint32 check_TexEnv(Context *, int f, const Arg *a)
 		return E;
 	if (pname == GL_TEXTURE_ENV_COLOR)
 		return vector ? 0 : E;
+	// The parameters of GL_EXT_texture_env_combine (GL_COMBINE_RGB_EXT to
+	// GL_RGB_SCALE_EXT, the sources and operands, GL_ALPHA_SCALE): Apple's
+	// 1.2.4 takes them without an error, though it does not name the
+	// extension and glGet refuses them. Taken here too, and not kept.
+	if ((pname >= 0x8571 && pname <= 0x8573) || (pname >= 0x8580 && pname <= 0x8582) || (pname >= 0x8588 && pname <= 0x858a)
+		|| (pname >= 0x8590 && pname <= 0x8592) || (pname >= 0x8598 && pname <= 0x859a) || pname == 0x0d1c)
+		return 0;
 	if (pname != GL_TEXTURE_ENV_MODE)
 		return E;
 	double v;

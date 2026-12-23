@@ -1133,6 +1133,27 @@ static void environments()
 	check("the environment colour: kept, clamped, given back", get_float(scratch) == 0.25f && get_float(scratch + 4) == 0.5f
 		&& get_float(scratch + 8) == 1 && get_float(scratch + 12) == 0);
 
+	// As Apple's 1.2.4 answers (mkglstate.py, suite answers): the combine
+	// parameters are taken without an error; glPrioritizeTextures leaves a
+	// bound texture's priority and sets another's
+	C(glTexEnvi, GL_TEXTURE_ENV, 0x8571, GL_MODULATE);		// GL_COMBINE_RGB_EXT
+	C(glTexEnvi, GL_TEXTURE_ENV, 0x8573, 2);				// GL_RGB_SCALE_EXT
+	C(glTexEnvi, GL_TEXTURE_ENV, 0x8580, 0x1702);			// GL_SOURCE0_RGB_EXT, GL_TEXTURE
+	check("the combine parameters: no error", C(glGetError) == 0);
+	C(glTexEnvi, GL_TEXTURE_ENV, 0x8570, GL_MODULATE);
+	check("another parameter: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
+	C(glBindTexture, GL_TEXTURE_2D, 88);
+	C(glBindTexture, GL_TEXTURE_2D, 89);
+	WriteMacInt32(scratch, 88); WriteMacInt32(scratch + 4, 89);
+	C(glPrioritizeTextures, 2, scratch, floats({0.25f, 0.5f}));
+	C(glGetTexParameterfv, GL_TEXTURE_2D, 0x8066, scratch + 16);
+	const float bound_priority = get_float(scratch + 16);
+	C(glBindTexture, GL_TEXTURE_2D, 88);
+	C(glGetTexParameterfv, GL_TEXTURE_2D, 0x8066, scratch + 16);
+	check("glPrioritizeTextures: not the bound texture's, the other's", bound_priority == 1 && get_float(scratch + 16) == 0.25f
+		&& C(glGetError) == 0);
+	C(glBindTexture, GL_TEXTURE_2D, 0);
+
 	plain_texture(90, GL_RGB);
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_BLEND);
 	const Drawn *d = one_triangle();
