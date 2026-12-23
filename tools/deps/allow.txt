@@ -63,6 +63,9 @@ host-api SheepRazor/src/kpx_cpu/src/cpu/jit/jit-cache.cpp -> <windows.h>
 host-api SheepRazor/src/seamless/testctl.cpp -> <windows.h>
 host-api SheepRazor/src/seamless/testctl_commands.cpp -> <windows.h>
 host-api SheepRazor/src/seamless/testctl.cpp -> <winsock2.h>
+
+reason: the pseudo-kernel's alarm thread (PkAlarm), inside #if for Windows: a high-resolution waitable timer, since a condition's timed wait there ends up to 16 ms late; the header is also built alone by tests/newworld
+host-api SheepRazor/src/include/pk_wait.h -> <windows.h>
 host-api SheepRazor/src/seamless/testctl.cpp -> <ws2tcpip.h>
 
 reason: macOS, with --headers: this tree's rule, from upstream, is that every source file includes sysdeps.h first, and these headers use its types (uint32 and the like) without including it; to fix one, include sysdeps.h in it

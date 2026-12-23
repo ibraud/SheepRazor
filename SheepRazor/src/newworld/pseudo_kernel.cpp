@@ -67,11 +67,34 @@ typedef char pk_vr_is_16_bytes[sizeof(powerpc_vr) == 16 ? 1 : -1];
 
 static PkSleeper pk_sleeper;					// the emulation thread's sleep in the MP scheduler
 
+// The end of a slice while MP tasks share the CPU: an interrupt with no
+// flag, so that PkHandleInterrupt calls the scheduler
+static void pk_alarm_ring(void)
+{
+	TriggerInterrupt();
+}
+
+static PkAlarm pk_alarm(pk_alarm_ring);
+static unsigned long pk_alarms_set;				// for PK_STATS
+static powerpc_registers *pk_live;				// the CPU's own registers (PkStart)
+static bool pk_irq_nested;						// the interrupt came inside a call of the emulator's own
+static bool blue_may_lose_cpu(const powerpc_registers *r);
+
 class PkEmulatorHost : public PkHost {
 public:
 	powerpc_registers *r;						// the CPU's, set at every entry
+	// Where the vector registers, VSCR and the reservation are: r itself,
+	// except at an interrupt, whose r is a copy that has only the vector
+	// registers VRSAVE names and no VSCR
+	powerpc_registers *vec;
 
-	PkEmulatorHost() : r(NULL) {}
+	PkEmulatorHost() : r(NULL), vec(NULL) {}
+
+	void enter(powerpc_registers *regs, powerpc_registers *vectors)
+	{
+		r = regs;
+		vec = vectors;
+	}
 
 	uint32_t *gpr(void) { return r->gpr; }
 	uint32_t pc(void) { return r->pc; }
@@ -81,11 +104,11 @@ public:
 		memcpy(s.gpr, r->gpr, sizeof(s.gpr));
 		for (int n = 0; n < 32; n++) {
 			s.fpr[n] = r->fpr[n].j;
-			memcpy(&s.vr[n], &r->vr[n], 16);
+			memcpy(&s.vr[n], &vec->vr[n], 16);
 		}
 		s.cr = r->cr.get();
 		s.xer = r->xer.get();
-		s.vscr = r->vscr.get();
+		s.vscr = vec->vscr.get();
 		s.vrsave = r->vrsave;
 		s.fpscr = r->fpscr;
 		s.lr = r->lr;
@@ -99,10 +122,16 @@ public:
 		for (int n = 0; n < 32; n++) {
 			r->fpr[n].j = s.fpr[n];
 			memcpy(&r->vr[n], &s.vr[n], 16);
+			if (vec != r)
+				memcpy(&vec->vr[n], &s.vr[n], 16);
 		}
 		r->cr.set(s.cr);
 		r->xer.set(s.xer);
-		r->vscr.set(s.vscr);
+		vec->vscr.set(s.vscr);
+		// Another task goes on: a reservation (lwarx) does not outlive the
+		// switch, or the stwcx. of a task switched out between the two
+		// would store over what another stored meanwhile
+		vec->reserve_valid = 0;
 		r->vrsave = s.vrsave;
 		r->fpscr = s.fpscr;
 		r->lr = s.lr;
@@ -129,6 +158,19 @@ public:
 	bool sleep(bool forever, uint64_t usec) { return pk_sleeper.sleep(forever, usec); }
 	bool host_interrupt(void) { return InterruptFlags != 0; }
 
+	void alarm(uint64_t due)
+	{
+		if (due == 0) {
+			pk_alarm.clear();
+			return;
+		}
+		const uint64_t now = timebase();
+		pk_alarm.set(due > now ? ((due - now) * 1000000 + timebase_hz() - 1) / timebase_hz() : 0);
+		pk_alarms_set++;
+	}
+
+	bool blue_preemptible(void) { return blue_may_lose_cpu(r); }
+
 	void log(const char *fmt, ...)
 	{
 		va_list args;
@@ -146,15 +188,23 @@ PkMp &pk_mp_services(void)
 	return pk_mp;
 }
 
+// SS_PK_PREEMPT=0: no slices, as before: an MP task runs until it waits,
+// delays, yields or ends, and blue until it sleeps. SS_PK_SLICE_MS=N: the
+// slice of a task of weight 100, in milliseconds (1 to 1000).
 void pk_mp_reset(void)
 {
+	const char *e = getenv("SS_PK_PREEMPT");
+	pk_mp.set_preempt(!(e && *e == '0'));
+	e = getenv("SS_PK_SLICE_MS");
+	if (e && *e)
+		pk_mp.set_slice_ms((unsigned)atoi(e));
 	pk_mp.reset();
 	pk_mp_calls = 0;
 }
 
 PkCall pk_mpcall(powerpc_registers *r, uint32 sel)
 {
-	pk_host.r = r;
+	pk_host.enter(r, r);
 	if (++pk_mp_calls <= 4000)
 		pk_log("mp %u from %08x r3 %08x r4 %08x r5 %08x task %08x\n", sel, r->lr, r->gpr[3], r->gpr[4], r->gpr[5], pk_mp.current());
 	return pk_mp.call(sel);
@@ -199,7 +249,8 @@ uint32 PkStart(powerpc_registers *r)
 	r->gpr[4] = pk_dispatch_table();
 	const uint32 entry = pk_emu_code() + PK_ENTRY_OFS;
 	r->pc = entry;
-	pk_host.r = r;
+	pk_host.enter(r, r);
+	pk_live = r;
 	pk_cur_cb = PK_ECB;
 	pk_alt_ctx = false;
 	pk_mp_reset();
@@ -413,7 +464,7 @@ static const PkKCall pk_kcalls[PK_TRAP_SLOTS] = {
 void PkHandleTrap(powerpc_registers *r)
 {
 	char what[192];
-	pk_host.r = r;
+	pk_host.enter(r, r);
 	const uint32 table = pk_trap_table();
 	if (r->pc - table > 4 * (uint32)(pk_trap_slots() - 1) || (r->pc & 3)) {
 		snprintf(what, sizeof(what), "pseudo-kernel call from %08x, outside the trap table", r->pc);
@@ -446,7 +497,7 @@ bool PkHandleSyscall(powerpc_registers *r)
 {
 	if (!PkActive())
 		return false;
-	pk_host.r = r;
+	pk_host.enter(r, r);
 	const int32 sel = (int32)r->gpr[0];
 	if (sel != -1 || pk_log_call())
 		pk_log("sc %d lr %08x r3 %08x\n", sel, r->lr, r->gpr[3]);
@@ -552,6 +603,11 @@ static void pk_stats_tick(void)
 	PkMp::TaskCounts n;
 	const unsigned bad = pk_mp.check(n, stderr);
 	PkMp::Stats &s = pk_mp.stats;
+	if (s.task_preempts || s.task_slices || s.blue_slices || s.blue_lends || s.blue_held)
+		fprintf(stderr, "pk-stats: slices of %u ms: MP tasks switched out for blue %lu, at their slice's end %lu; "
+			"blue switched out at its slice's end %lu, held past it %lu, lent the CPU for an interrupt %lu; alarms set %lu\n",
+			pk_mp.slice_length_ms(), s.task_preempts, s.task_slices, s.blue_slices, s.blue_held, s.blue_lends, pk_alarms_set);
+	pk_alarms_set = 0;
 	fprintf(stderr, "pk-stats: %.1f s: blue waits answered at once %lu, slept %lu, delays %lu; wakes: interrupt %lu, object %lu, "
 		"time %lu, posted interrupt %lu; host flags: tick %lu, Time Manager %lu, ADB %lu, other %lu; "
 		"host sleeps %lu (%lu ended at once), asleep %.1f%%, longest %.1f ms, over 1 s %lu; tasks waiting %u, delayed %u, ready %u; check %s\n",
@@ -565,10 +621,11 @@ static void pk_stats_tick(void)
 
 // Take the new host flags over. Clearing InterruptFlags here means the
 // scheduler wakes blue only for flags that arrived since the last one.
-static void take_host_flags(void)
+// False if there were none.
+static bool take_host_flags(void)
 {
 	if (!InterruptFlags)
-		return;
+		return false;
 	const uint32 flags = InterruptFlags;
 	pk_irq_pending |= flags;
 	ClearInterruptFlag(flags);
@@ -577,6 +634,7 @@ static void take_host_flags(void)
 	pk_irq_taken[2] += (flags & INTFLAG_ADB) != 0;
 	pk_irq_taken[3] += (flags & ~(uint32)(INTFLAG_VIA | INTFLAG_TIMER | INTFLAG_ADB)) != 0;
 	pk_mp.host_interrupt_taken();
+	return true;
 }
 
 // An interrupt posted for the emulator ends a running alternate context
@@ -605,22 +663,57 @@ static void trace_tick(const powerpc_registers *r)
 		r->gpr[19], r->gpr[20], r->gpr[21], r->gpr[22]);
 }
 
-void PkHandleInterrupt(powerpc_registers *r)
+/*
+ *  Where blue may lose the CPU to an MP task. An MP task may run at any
+ *  time as far as the guest goes (Multiprocessing Services: "A task may be
+ *  executing at any time", and on two processors it does), so this is
+ *  about the 68k's interrupts and the emulator's own calls:
+ *  - not inside an EmulOp or a native routine that runs guest code (the
+ *    interrupt came in a nested run of the CPU): the host's stack holds
+ *    the call, and it goes on first;
+ *  - not while the 68k masks interrupts or handles one (its interrupt
+ *    level, the low three bits of the emulator's r25, is not 0): 68k
+ *    interrupts come before every MP task;
+ *  - not while an interrupt is posted that the 68k has not taken.
+ *  While an alternate context runs, the emulator's r25 is in its context
+ *  block.
+ */
+static bool blue_may_lose_cpu(const powerpc_registers *r)
 {
-	pk_host.r = r;
+	if (pk_irq_nested || pk_irq_pending || pk_mp.posted_interrupts())
+		return false;
+	if (ReadMacInt16(ReadMacInt32(PK_KDP_EMU_IPL)) != 0)
+		return false;
+	const uint32 r25 = pk_alt_ctx ? ReadMacInt32(PK_ECB + 0x104 + 8 * 25) : r->gpr[25];
+	return (r25 & 7) == 0;
+}
+
+bool PkSliceDue(void)
+{
+	return pk_mp.alarm_passed();
+}
+
+void PkHandleInterrupt(powerpc_registers *r, bool nested)
+{
+	pk_host.enter(r, pk_live ? pk_live : r);
+	pk_irq_nested = nested;
 	pk_mp.poll_timers();
 	pk_stats_tick();
-	take_host_flags();
+	// The MP scheduler's own interrupt (a slice ends) brings nothing for
+	// the 68k: a level it has left masked is not posted again for that
+	const bool slice_only = !take_host_flags() && pk_mp.alarm_passed();
 
 	// Our host interrupt sources reach the 68k as level 1, posted as the
 	// NanoKernel posts one: the level in the emulator's IPL value, and
 	// PostIntMask in its CR. The emulator compares the level with SR's
 	// mask in its slow path; EMUL_OP_IRQ sets the level back to 0. Left
 	// masked, the level is posted again on the next tick.
-	if (pk_irq_pending) {
+	if (pk_irq_pending && !slice_only) {
 		WriteMacInt16(ReadMacInt32(PK_KDP_EMU_IPL), 1);
 		pk_mp.post_interrupt(ReadMacInt32(PK_KDP_POST_INT_MASK));
 	}
+	// The MP tasks and blue share the CPU here; nothing while no task is ready
+	pk_mp.timeslice(pk_irq_pending != 0 || pk_mp.posted_interrupts() != 0);
 	preempt_alt(r);
 	pk_mp.deliver_interrupts();
 	trace_tick(r);
@@ -654,7 +747,8 @@ void PkRegister(void)
 		AwacsDbdmaInterruptSet,
 		AwacsDbdmaInterruptMember,
 		AwacsDbdmaIrqPending,
-		AwacsDbdmaInterrupt
+		AwacsDbdmaInterrupt,
+		PkSliceDue
 	};
 	core_hooks::RegisterNewWorld(&hooks);
 }

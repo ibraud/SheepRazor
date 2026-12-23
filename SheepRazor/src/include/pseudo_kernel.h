@@ -81,8 +81,13 @@ extern void PkHandleTrap(powerpc_registers *r);
 // sc; returns true if handled (the handler then sets pc)
 extern bool PkHandleSyscall(powerpc_registers *r);
 
-// A host interrupt (60 Hz tick and the like) for the guest
-extern void PkHandleInterrupt(powerpc_registers *r);
+// A host interrupt (60 Hz tick and the like) for the guest. nested: it came
+// inside a call of the emulator's own that runs guest code (an EmulOp, a
+// native routine), not in the CPU's main loop
+extern void PkHandleInterrupt(powerpc_registers *r, bool nested);
+// The MP scheduler's own interrupt (the end of a slice) is due: an
+// interrupt that carries no flag is still one for PkHandleInterrupt
+extern bool PkSliceDue(void);
 // Called by TriggerInterrupt, from any thread: ends the sleep of the
 // emulation thread while no task can run
 extern void PkKick(void);

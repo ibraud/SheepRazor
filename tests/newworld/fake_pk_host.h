@@ -31,6 +31,9 @@ public:
 	bool alt;					// an alternate context runs: the emulator's CR cannot be posted to
 	unsigned sleeps;
 	bool stuck;					// a sleep for ever with no kick to come: the kernel would hang
+	uint64_t alarm_due;			// the scheduler's last request for an interrupt (time base), 0 for none
+	unsigned alarms;			// how many requests it made
+	bool blue_safe;				// blue may lose the CPU where it is
 
 	FakePkHost() { power_on(); }
 
@@ -43,6 +46,9 @@ public:
 		kick_at_us = NO_KICK;
 		kick_pending = host_irq = alt = stuck = false;
 		sleeps = 0;
+		alarm_due = 0;
+		alarms = 0;
+		blue_safe = true;
 	}
 
 	uint32_t *gpr(void) { return g; }
@@ -112,6 +118,9 @@ public:
 		vsnprintf(last_log, sizeof(last_log), fmt, args);
 		va_end(args);
 	}
+
+	void alarm(uint64_t due) { alarm_due = due; alarms++; }
+	bool blue_preemptible(void) { return blue_safe; }
 };
 
 namespace K {
@@ -159,6 +168,13 @@ static inline uint32_t posted(void) { return mp.posted_interrupts(); }
 static inline void deliver(void) { mp.deliver_interrupts(); }
 // A host interrupt was taken: blue's next refused wait is answered at once
 static inline void pass(void) { mp.host_interrupt_taken(); }
+
+// Sharing the CPU: an interrupt reaches the scheduler (irq: with something
+// for the 68k), the interrupt it asked for, and whether blue may lose the CPU
+static inline bool interrupt(bool irq = false) { return mp.timeslice(irq); }
+static inline uint64_t alarm(void) { return host.alarm_due; }
+static inline unsigned alarms(void) { return host.alarms; }
+static inline void set_blue_safe(bool on) { host.blue_safe = on; }
 
 // The kernel's state
 static inline int state(uint32_t task) { const PkTask *t = mp.task(task); return t ? (int)t->state : -1; }

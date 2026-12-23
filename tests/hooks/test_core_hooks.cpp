@@ -34,7 +34,7 @@ static uint32 t_start(powerpc_registers *r) { calls[3]++; r->gpr[3] = 7; core_ho
 static bool t_reset(void) { calls[4]++; return true; }
 static void t_trap(powerpc_registers *r) { calls[5]++; r->gpr[4] = 8; }
 static bool t_syscall(powerpc_registers *) { calls[6]++; return true; }
-static void t_interrupt(powerpc_registers *) { calls[7]++; }
+static void t_interrupt(powerpc_registers *, bool nested) { calls[7] += nested ? 1 : 100; }
 static void t_kick(void) { calls[8]++; }
 static uint32 t_pending(void) { calls[9]++; return 0x21; }
 static void t_ack(uint32 flag) { calls[10] += flag; }
@@ -46,10 +46,12 @@ static uint32 t_snd_set(void) { calls[15]++; return 5; }
 static uint32 t_snd_member(int n) { calls[16]++; return 10 + n; }
 static bool t_snd_pending(void) { calls[17]++; return true; }
 static void t_snd_irq(void) { calls[18]++; }
+static bool t_slice_due(void) { calls[23]++; return true; }
 
 static const NewWorldHooks test_newworld = {
 	t_detect, t_version, t_patch, t_start, t_reset, t_trap, t_syscall, t_interrupt, t_kick, t_pending, t_ack,
-	t_prime, t_tick, t_snd_start, t_snd_addr, t_snd_set, t_snd_member, t_snd_pending, t_snd_irq
+	t_prime, t_tick, t_snd_start, t_snd_addr, t_snd_set, t_snd_member, t_snd_pending, t_snd_irq,
+	t_slice_due
 };
 
 static void s_reset(void) { calls[19]++; }
@@ -96,7 +98,8 @@ static void test_idle(void)
 	CHECK(!n->guest_reset());
 	n->trap(&r);
 	CHECK(!n->syscall(&r));
-	n->interrupt(&r);
+	n->interrupt(&r, false);
+	CHECK(!n->slice_due());
 	n->kick();
 	CHECK(n->irq_pending() == 0);
 	n->irq_acknowledge(1);
@@ -143,7 +146,8 @@ static void test_registered(void)
 	core_hooks::newworld->trap(&r);
 	CHECK(r.gpr[4] == 8);
 	CHECK(core_hooks::newworld->syscall(&r));
-	core_hooks::newworld->interrupt(&r);
+	core_hooks::newworld->interrupt(&r, true);
+	CHECK(core_hooks::newworld->slice_due());
 	core_hooks::newworld->kick();
 	CHECK(core_hooks::newworld->irq_pending() == 0x21);
 	core_hooks::newworld->irq_acknowledge(0x20);
@@ -157,6 +161,7 @@ static void test_registered(void)
 	static const int want[19] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0x20, 500, 1, 1, 1, 1, 1, 1, 1 };
 	for (int i = 0; i < 19; i++)
 		CHECK(calls[i] == want[i]);
+	CHECK(calls[23] == 1);
 
 	M68kRegisters m;
 	memset(&m, 0, sizeof(m));

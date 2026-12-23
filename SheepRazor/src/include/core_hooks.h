@@ -49,7 +49,7 @@ struct NewWorldHooks {
 	bool (*guest_reset)(void);						// false at power-on: nothing to reset
 	void (*trap)(powerpc_registers *r);				// NATIVE_PK_CALL
 	bool (*syscall)(powerpc_registers *r);			// sc
-	void (*interrupt)(powerpc_registers *r);		// a host interrupt for the guest
+	void (*interrupt)(powerpc_registers *r, bool nested);	// a host interrupt for the guest; nested: inside a call of the emulator's own that runs guest code
 	void (*kick)(void);								// from TriggerInterrupt, any thread
 	uint32 (*irq_pending)(void);
 	void (*irq_acknowledge)(uint32 flag);
@@ -63,6 +63,10 @@ struct NewWorldHooks {
 	uint32 (*sound_interrupt_member)(int n);
 	bool (*sound_irq_pending)(void);
 	void (*sound_interrupt)(void);					// NATIVE_AWACS_IRQ
+
+	// The MP scheduler's own interrupt (the end of a slice) is due: an
+	// interrupt that carries no flag is still one for interrupt()
+	bool (*slice_due)(void);
 };
 
 // How many addresses and interrupts the sound chip's node has

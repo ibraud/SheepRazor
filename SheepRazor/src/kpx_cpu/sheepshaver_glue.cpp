@@ -3164,13 +3164,15 @@ void HandleInterrupt(powerpc_registers *r)
 #ifdef ENABLE_SEAMLESS
 	// A request from the redraw thread to present, between two guest
 	// ticks. Nothing for the guest in that.
-	if (VideoHostPresentPending() && InterruptFlags == 0)
+	// (The pseudo-kernel's interrupt at the end of an MP task's slice
+	// carries no flag either: it goes on.)
+	if (VideoHostPresentPending() && InterruptFlags == 0 && !(NewWorldActive() && core_hooks::newworld->slice_due()))
 		return;
 #endif
 
 	// The NewWorld pseudo-kernel delivers its own interrupts
 	if (NewWorldActive()) {
-		core_hooks::newworld->interrupt(r);
+		core_hooks::newworld->interrupt(r, ppc_cpu->execute_nesting() > 1);
 		return;
 	}
 

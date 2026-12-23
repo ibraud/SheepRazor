@@ -24,6 +24,7 @@ static uint32 no_uint32(void) { return 0; }
 static void no_void(void) {}
 static uint32 no_start(powerpc_registers *) { return 0; }
 static void no_registers(powerpc_registers *) {}
+static void no_interrupt(powerpc_registers *, bool) {}
 static bool no_syscall(powerpc_registers *) { return false; }
 static void no_flag(uint32) {}
 static void no_prime_time(uint32, int32) {}
@@ -37,7 +38,7 @@ static const NewWorldHooks no_newworld = {
 	no_bool,		// guest_reset
 	no_registers,	// trap
 	no_syscall,		// syscall
-	no_registers,	// interrupt
+	no_interrupt,	// interrupt
 	no_void,		// kick
 	no_uint32,		// irq_pending
 	no_flag,		// irq_acknowledge
@@ -48,7 +49,8 @@ static const NewWorldHooks no_newworld = {
 	no_uint32,		// sound_interrupt_set
 	no_member,		// sound_interrupt_member
 	no_bool,		// sound_irq_pending
-	no_void			// sound_interrupt
+	no_void,		// sound_interrupt
+	no_bool			// slice_due
 };
 
 static void no_m68k(const M68kRegisters *) {}
