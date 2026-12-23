@@ -379,8 +379,9 @@ static const struct { const char *name; bool works; } extensions[] = {
 	{"GL_EXT_bgra", true},
 	{"GL_SGIS_texture_edge_clamp", true},
 	// Two units, by the ARB's rules, where the engine draws two (see
-	// ExtensionString). Apple's software renderer did not draw unit 1 as
-	// the ARB says in our probes.
+	// ExtensionString). Differs: Apple's software renderer keeps each
+	// unit's state as the ARB says, and draws without any texture while
+	// unit 1 is on (mkglstate.py, suites units2 and units3)
 	{"GL_ARB_multitexture", true},
 };
 
@@ -392,7 +393,7 @@ std::string ExtensionString()
 			continue;
 		if (units_available() < 2 && strcmp(extensions[i].name, "GL_ARB_multitexture") == 0)
 			continue;
-		s += (s.empty() ? "" : " ") + std::string(extensions[i].name);
+		s += std::string(extensions[i].name) + " ";		// A space after each, the last too, as in Apple's string
 	}
 	return s;
 }
