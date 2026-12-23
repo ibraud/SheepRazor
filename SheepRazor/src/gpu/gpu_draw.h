@@ -40,7 +40,7 @@ struct Vertex {
 };
 
 // What a vertex has besides, for the draws that need it: Draw()'s 'more',
-// one for each Vertex. Without it every vertex has zeros here. 20 bytes,
+// one for each Vertex. Without it every vertex has zeros here. 32 bytes,
 // and the layout the vertex shader reads.
 struct VertexMore {
 	// OpenGL's third texture coordinate, for 3D textures. r is unit 0's,
@@ -49,6 +49,10 @@ struct VertexMore {
 	// OpenGL's secondary colour, added to the colour once both texture
 	// units are done with it
 	float sum_r = 0, sum_g = 0, sum_b = 0;
+	// How far under 1 the sum stops. OpenGL clamps the sum before the fog,
+	// and the fog is in the colours already (see Vertex's kd and ks): this
+	// is what a colour of 1 loses to the fog, (1 - f)(1 - the fog colour).
+	float less_r = 0, less_g = 0, less_b = 0;
 };
 
 // Comparisons, in RAVE's numbering: State's z_func, alpha_func and stencil_func

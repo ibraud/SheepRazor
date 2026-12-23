@@ -45,7 +45,7 @@ extern const int call_nargs[];
 
 // What the variants of glVertex, glColor and the rest are (gl_context.cpp
 // fills the table before the first call)
-enum { IM_NONE, IM_VERTEX, IM_COLOR, IM_TEXCOORD, IM_NORMAL, IM_MULTITEXCOORD, IM_RASTERPOS, IM_INDEX };
+enum { IM_NONE, IM_VERTEX, IM_COLOR, IM_TEXCOORD, IM_NORMAL, IM_MULTITEXCOORD, IM_RASTERPOS, IM_INDEX, IM_SECONDARY };
 struct Immediate {
 	uint8 what = IM_NONE;
 	uint8 count = 0;
@@ -101,7 +101,7 @@ uint32 image_error(uint32 format, uint32 type);	// Of a format with a type, or G
 float zoom_start(float pos, float z);			// Where a picture starts along one axis
 bool read_colors(Context *c, int x, int y, int w, int h, std::vector<float> &rgba, std::vector<uint8> &inside);
 void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, float x1, float y1, float z,
-	const float *col, const float *kd);
+	const float *col, const float *kd, const float *sum = NULL);
 
 // gl_pixelio.cpp: the guest's images through glPixelStore and glPixelTransfer, as floats
 gl_image::Store unpack_store(const ClientAttribs &ca);

@@ -38,6 +38,7 @@ struct FIn
 	float r0 : TEXCOORD9;		// Unit 0's third texture coordinate, as uv
 	noperspective float r1 : TEXCOORD10;	// Unit 1's, as uv1
 	float3 sum : TEXCOORD11;	// OpenGL's secondary colour
+	float3 less : TEXCOORD12;	// How far under 1 the colour sum stops: the fog's share
 };
 
 struct FOut
@@ -66,13 +67,14 @@ float4 texel1(FIn i)
 FOut main(FIn i)
 {
 	float4 c = i.color;
-	float3 kd = i.kd, ks = i.ks, sum = i.sum;
+	float3 kd = i.kd, ks = i.ks, sum = i.sum, less = i.less;
 	if (i.rq > 0.5) {
 		float k = 1.0 / i.rq;
 		c *= k;
 		kd *= k;
 		ks *= k;
 		sum *= k;
+		less *= k;
 	}
 	if (a.x > 0.5) {
 		float4 t = texel0(i);
@@ -121,8 +123,11 @@ FOut main(FIn i)
 			c = c + t1 * (e1 - c);
 	}
 
-	// OpenGL's colour sum: the secondary colour, once texturing is done
-	c.rgb += sum;
+	// OpenGL's colour sum: the secondary colour, once texturing is done,
+	// clamped to 1 as it would be before the fog, which kd and ks have in
+	// them already. Without a sum both are 0, and this changes nothing
+	// that saturate() below would not.
+	c.rgb = min(c.rgb + sum, 1.0 - less);
 
 	int f = int(a.z);
 	float r = a.w;

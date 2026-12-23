@@ -180,9 +180,9 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 		else for (int i = 0; i < 3; i++) c[i] = c[i] * (1 - t1[3]) + t1[i] * t1[3];
 	}
 	// The colour sum, once the textures are done
-	c[0] += m.sum_r;
-	c[1] += m.sum_g;
-	c[2] += m.sum_b;
+	c[0] = std::min(c[0] + m.sum_r, 1 - m.less_r);
+	c[1] = std::min(c[1] + m.sum_g, 1 - m.less_g);
+	c[2] = std::min(c[2] + m.sum_b, 1 - m.less_b);
 	if (s.alpha_func && !compare(s.alpha_func, c[3], s.alpha_ref))
 		return;
 	for (int i = 0; i < 4; i++)
@@ -290,6 +290,7 @@ static void triangle(Target *t, const gpu::State &s, const gpu::Vertex *v, const
 				m.r1 /= f.g1;
 #define PERSP(k) m.k = (float)((w[0] * q[0]->k * p[0]->inv_w + w[1] * q[1]->k * p[1]->inv_w + w[2] * q[2]->k * p[2]->inv_w) / iw)
 			PERSP(sum_r); PERSP(sum_g); PERSP(sum_b);
+			PERSP(less_r); PERSP(less_g); PERSP(less_b);
 #undef PERSP
 			fragment(t, s, x, y, f, m);
 		}

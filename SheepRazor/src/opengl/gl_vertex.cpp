@@ -96,7 +96,9 @@ static void vtx_attribs(Context *c, const float *pos, const float *nrm, const fl
 		v.col[i] = clamp01(col[i]);
 	memcpy(v.bcol, v.col, sizeof(v.bcol));
 	v.edge = c->a.k.edge_flag != 0;
-	v.sec[0] = v.sec[1] = v.sec[2] = v.bsec[0] = v.bsec[1] = v.bsec[2] = 0;
+	// The current secondary colour, which lighting replaces and an array's element may (array_element)
+	for (int i = 0; i < 3; i++)
+		v.sec[i] = v.bsec[i] = clamp01(c->a.secondary[i]);
 	for (int u = 0; u < MAX_UNITS; u++) {
 		float gen[4];
 		const float *in = tex[u];
@@ -142,7 +144,7 @@ static void light_vtx(Context *c, const float *pos, const float *nrm, const floa
 	}
 	float front[4], back[4];
 	// glFeedbackBuffer gives the colours as lit, before they are clamped
-	light::vertex_colour(c->a.lit, eye, n, cur, front, back, c->rm.mode != GL_FEEDBACK);
+	light::vertex_colour(c->a.lit, eye, n, cur, front, back, c->rm.mode != GL_FEEDBACK, v.sec, v.bsec);
 	memcpy(v.col, front, sizeof(v.col));
 	memcpy(v.bcol, back, sizeof(v.bcol));
 }
@@ -182,6 +184,8 @@ static bool read_array(const ArrayPtr &p, int i, float *out, bool normalize)
 struct ElementAttribs {
 	float col[4], tex[MAX_UNITS][4], nrm[4];
 	const float *colp, *nrmp, *texp[MAX_UNITS];
+	float sec[3];
+	bool has_sec;		// The secondary colour array gave sec
 };
 
 static void read_attribs(Context *c, int i, bool want_normal, ElementAttribs &e)
@@ -205,6 +209,15 @@ static void read_attribs(Context *c, int i, bool want_normal, ElementAttribs &e)
 	}
 	if (c->ca.normal.on && want_normal && read_array(c->ca.normal, i, e.nrm, true))
 		e.nrmp = e.nrm;
+	e.has_sec = c->ca.secondary.on && c->ca.secondary.size == 3 && read_array(c->ca.secondary, i, e.sec, true);
+}
+
+// An element's secondary colour in place of the current one, where lighting makes none
+static inline void element_secondary(Context *c, const ElementAttribs &e, Vtx &v)
+{
+	if (e.has_sec && !c->a.lit.lighting)
+		for (int k = 0; k < 3; k++)
+			v.sec[k] = v.bsec[k] = clamp01(e.sec[k]);
 }
 
 // glArrayElement: what the arrays gave becomes the current colour, texture
@@ -220,6 +233,8 @@ static void set_current(Context *c, const ElementAttribs &e)
 			memcpy(c->a.tu[u].texcoord, e.tex[u], sizeof(e.tex[u]));
 	if (e.nrmp == e.nrm)
 		memcpy(c->a.normal, e.nrm, sizeof(c->a.normal));
+	if (e.has_sec)
+		memcpy(c->a.secondary, e.sec, sizeof(e.sec));
 }
 
 // Element i of the enabled arrays; false if there is no vertex
@@ -248,6 +263,7 @@ static bool array_element(Context *c, int i, Vtx &v, bool update_current)
 	}
 	if (!locked) {
 		make_vtx(c, pos, e.nrmp, e.colp, e.texp, v);
+		element_secondary(c, e, v);
 		return true;
 	}
 
@@ -264,6 +280,7 @@ static bool array_element(Context *c, int i, Vtx &v, bool update_current)
 	vtx_attribs(c, pos, e.nrmp, e.colp, e.texp, v);
 	if (lit)
 		light_vtx(c, pos, e.nrmp, e.colp, v);
+	element_secondary(c, e, v);
 	return true;
 }
 
@@ -276,6 +293,7 @@ static ArrayPtr *client_array(Context *c, uint32 array)
 	case GL_NORMAL_ARRAY: return &c->ca.normal;
 	case GL_INDEX_ARRAY: return &c->ca.index;
 	case GL_EDGE_FLAG_ARRAY: return &c->ca.edge_flag;
+	case GL_SECONDARY_COLOR_ARRAY_EXT: return &c->ca.secondary;
 	}
 	return NULL;
 }
@@ -307,7 +325,7 @@ static uint32 on_End(Context *c, int, const Arg *)
 static uint32 on_ArrayPointer(Context *c, int f, const Arg *a)
 {
 	ArrayPtr &p = f == F_glVertexPointer ? c->ca.vertex : f == F_glColorPointer ? c->ca.color
-		: c->ca.texcoord[c->ca.client_unit];
+		: f == F_glSecondaryColorPointerEXT ? c->ca.secondary : c->ca.texcoord[c->ca.client_unit];
 	p.size = (int32)a[0].u;
 	p.type = a[1].u;
 	p.set_stride((int32)a[2].u);
@@ -421,7 +439,7 @@ static uint32 on_InterleavedArrays(Context *c, int, const Arg *a)
 	const int32 stride = (int32)a[1].u ? (int32)a[1].u : tex + col + nrm + formats[i].pos * 4;
 	ClientAttribs &ca = c->ca;
 	ArrayPtr &t = ca.texcoord[ca.client_unit];
-	ca.edge_flag.on = ca.index.on = false;
+	ca.edge_flag.on = ca.index.on = ca.secondary.on = false;
 	t.on = tex != 0;
 	if (tex) {
 		t.size = formats[i].tex;
@@ -512,6 +530,7 @@ const CallEntry vertex_calls[] = {
 	{F_glEnd, on_End},
 	{F_glVertexPointer, on_ArrayPointer},
 	{F_glColorPointer, on_ArrayPointer},
+	{F_glSecondaryColorPointerEXT, on_ArrayPointer},
 	{F_glTexCoordPointer, on_ArrayPointer},
 	{F_glNormalPointer, on_NormalPointer},
 	{F_glEnableClientState, on_ClientState},

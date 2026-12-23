@@ -217,6 +217,12 @@ void emit_more(Assembly &as, const WinV &w, const Env &env)
 		m.sum_r = sec[0] * f;
 		m.sum_g = sec[1] * f;
 		m.sum_b = sec[2] * f;
+		// The sum is clamped to 1 before the fog: after it, to what 1 becomes
+		if (env.fog) {
+			m.less_r = (1 - f) * (1 - env.fog_rgb[0]);
+			m.less_g = (1 - f) * (1 - env.fog_rgb[1]);
+			m.less_b = (1 - f) * (1 - env.fog_rgb[2]);
+		}
 	}
 	as.more.push_back(m);
 }
@@ -585,6 +591,10 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 	}
 
 	const bool back = !front;
+	// The secondary colour goes as the colour does: the provoking vertex's
+	// when flat, the back one's for a back face
+	as.back_sec = back;
+	as.flat_sec = flat ? (back ? flat->bsec : flat->sec) : NULL;
 	const uint32 mode = st.polygon_mode[front ? 0 : 1];
 	const float z_offset = polygon_offset(st, mode, &win[0], m);
 	if (mode == GL_LINE) {
@@ -623,6 +633,9 @@ void assemble(const Attribs &st, const Env &env, uint32 mode, const Vtx *v, int 
 {
 	const bool flat = st.shade_model == GL_FLAT;
 	const Vtx *p[4];
+	// Whose secondary colour emit_more() takes: draw_polygon says for polygons, the lines here
+	as.flat_sec = NULL;
+	as.back_sec = false;
 	switch (mode) {
 	case GL_POINTS:
 		for (int i = 0; i < n; i++)
@@ -631,16 +644,21 @@ void assemble(const Attribs &st, const Env &env, uint32 mode, const Vtx *v, int 
 	case GL_LINES:
 		for (int i = 0; i + 1 < n; i += 2) {
 			as.stipple = 0;				// The pattern starts again at each line
+			as.flat_sec = flat ? v[i + 1].sec : NULL;
 			draw_line(st, as, v[i], v[i + 1], flat ? v[i + 1].col : NULL, env);
 		}
 		break;
 	case GL_LINE_STRIP:
 	case GL_LINE_LOOP:
 		as.stipple = 0;
-		for (int i = 0; i + 1 < n; i++)
+		for (int i = 0; i + 1 < n; i++) {
+			as.flat_sec = flat ? v[i + 1].sec : NULL;
 			draw_line(st, as, v[i], v[i + 1], flat ? v[i + 1].col : NULL, env);
-		if (mode == GL_LINE_LOOP && n > 2)
+		}
+		if (mode == GL_LINE_LOOP && n > 2) {
+			as.flat_sec = flat ? v[0].sec : NULL;
 			draw_line(st, as, v[n - 1], v[0], flat ? v[0].col : NULL, env);
+		}
 		break;
 	case GL_TRIANGLES:
 		for (int i = 0; i + 2 < n; i += 3) {

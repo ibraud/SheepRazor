@@ -384,6 +384,19 @@ int get_tex12_state(Context *c, uint32 pname, double *v, bool &unit)
 {
 	const TexUnit &tu = c->a.tu[c->active_unit];
 	switch (pname) {
+	// EXT_secondary_color and OpenGL 1.2's separate specular colour
+	case GL_CURRENT_SECONDARY_COLOR_EXT:
+		for (int i = 0; i < 3; i++)
+			v[i] = c->a.secondary[i];
+		v[3] = 0;
+		unit = true;
+		return 4;
+	case GL_SECONDARY_COLOR_ARRAY_SIZE_EXT: v[0] = c->ca.secondary.size; return 1;
+	case GL_SECONDARY_COLOR_ARRAY_TYPE_EXT: v[0] = c->ca.secondary.type; return 1;
+	case GL_SECONDARY_COLOR_ARRAY_STRIDE_EXT: v[0] = c->ca.secondary.stride; return 1;
+	case GL_LIGHT_MODEL_COLOR_CONTROL:
+		v[0] = c->a.lit.separate_specular ? GL_SEPARATE_SPECULAR_COLOR : GL_SINGLE_COLOR;
+		return 1;
 	case GL_TEXTURE_BINDING_3D: v[0] = tu.bound_3d; return 1;
 	case GL_MAX_3D_TEXTURE_SIZE: v[0] = MAX_3D_TEXTURE_SIZE; return 1;
 	case GL_UNPACK_IMAGE_HEIGHT: v[0] = c->ca.unpack_image_height; return 1;

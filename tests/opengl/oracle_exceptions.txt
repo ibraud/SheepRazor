@@ -53,3 +53,16 @@ glHint(GL_TEXTURE_COMPRESSION_HINT_ARB, *	The same
 glCompressedTex*Image*DARB(*	Apple's stubs make no error; a generic format, a format not compressed or a target that is none is GL_INVALID_ENUM in the extension's text
 glGetCompressedTexImageARB(*	Apple's stub makes no error; an image not compressed is GL_INVALID_OPERATION in the extension's text
 glTexImage2D(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGB_ARB, *	A generic compressed format is taken, and the image kept as GL_RGB; Apple's says GL_INVALID_ENUM
+glGet*v(GL_COLOR_SUM_EXT, *	EXT_secondary_color, which Apple's exports as stubs and has no state for (GL_INVALID_ENUM): made here as its text has it
+glGet*v(GL_CURRENT_SECONDARY_COLOR_EXT, *	The same
+glGet*v(GL_SECONDARY_COLOR_ARRAY_*	The same
+glIsEnabled(GL_COLOR_SUM_EXT)*	The same
+glEnable(GL_COLOR_SUM_EXT)*	The same
+glDisable(GL_COLOR_SUM_EXT)*	The same
+glIsEnabled(GL_SECONDARY_COLOR_ARRAY_EXT)*	The same
+glEnableClientState(GL_SECONDARY_COLOR_ARRAY_EXT)*	The same
+glDisableClientState(GL_SECONDARY_COLOR_ARRAY_EXT)*	The same
+glSecondaryColorPointerEXT(4, *	Apple's stub makes no error; a size other than 3 is GL_INVALID_VALUE in the extension's text
+glSecondaryColorPointerEXT(3, 0x0BAD, *	Apple's stub makes no error; a type that is none is GL_INVALID_ENUM in the extension's text
+glGet*v(GL_LIGHT_MODEL_COLOR_CONTROL, *	OpenGL 1.2's separate specular colour (2.13.1), which Apple's refuses (GL_INVALID_ENUM): made here
+glLightModeli(GL_LIGHT_MODEL_COLOR_CONTROL, *	The same

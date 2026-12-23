@@ -46,7 +46,7 @@ static const struct { uint32 cap, count, group; } cap_groups[] = {
 	{GL_POLYGON_SMOOTH, 1, POLYGON_BIT}, {GL_POLYGON_STIPPLE, 1, POLYGON_BIT}, {GL_CULL_FACE, 1, POLYGON_BIT},
 	{GL_POLYGON_OFFSET_POINT, 1, POLYGON_BIT}, {GL_POLYGON_OFFSET_LINE, 1, POLYGON_BIT},
 	{GL_POLYGON_OFFSET_FILL, 1, POLYGON_BIT}, {GL_LIGHTING, 1, LIGHTING_BIT}, {GL_COLOR_MATERIAL, 1, LIGHTING_BIT},
-	{GL_LIGHT0, light::LIGHTS, LIGHTING_BIT}, {GL_FOG, 1, FOG_BIT}, {GL_DEPTH_TEST, 1, DEPTH_BUFFER_BIT},
+	{GL_LIGHT0, light::LIGHTS, LIGHTING_BIT}, {GL_FOG, 1, FOG_BIT}, {GL_COLOR_SUM_EXT, 1, FOG_BIT}, {GL_DEPTH_TEST, 1, DEPTH_BUFFER_BIT},
 	{GL_STENCIL_TEST, 1, STENCIL_BUFFER_BIT}, {GL_NORMALIZE, 1, TRANSFORM_BIT},
 	{GL_RESCALE_NORMAL_EXT, 1, TRANSFORM_BIT}, {GL_CLIP_PLANE0, 6, TRANSFORM_BIT},
 	{GL_ALPHA_TEST, 1, COLOR_BUFFER_BIT}, {GL_BLEND, 1, COLOR_BUFFER_BIT}, {GL_DITHER, 1, COLOR_BUFFER_BIT},
@@ -94,6 +94,7 @@ static void restore(Context *c, const SavedAttribs &s)
 	const uint32 m = s.mask;
 	if (m & CURRENT_BIT) {
 		COPY(color); COPY(normal); COPY(raster_valid); COPY(raster_pos); COPY(raster_color);
+		COPY(secondary); COPY(raster_secondary);
 		COPY(k.index); COPY(k.edge_flag); COPY(k.raster_index); COPY(raster_tex);
 		COPY(raster_distance); COPY(raster_w);
 		for (int i = 0; i < MAX_UNITS; i++)
@@ -310,6 +311,7 @@ static uint32 on_PopClientAttrib(Context *c, int, const Arg *)
 	if (s.mask & 2) {		// GL_CLIENT_VERTEX_ARRAY_BIT
 		ca.vertex = o.vertex; ca.color = o.color; ca.normal = o.normal; ca.index = o.index;
 		ca.edge_flag = o.edge_flag;
+		ca.secondary = o.secondary;
 		for (int i = 0; i < MAX_UNITS; i++)
 			ca.texcoord[i] = o.texcoord[i];
 		ca.client_unit = o.client_unit;
@@ -445,16 +447,6 @@ const CallEntry attrib_calls[] = {
 	{F_glGetMinmaxParameterfv, on_AppleStub},
 	{F_glGetMinmaxParameteriv, on_AppleStub},
 	{F_glResetMinmax, on_AppleStub},
-	// The secondary colour: Apple's takes it and has no state for it
-	{F_glSecondaryColor3bEXT, on_AppleStub}, {F_glSecondaryColor3bvEXT, on_AppleStub},
-	{F_glSecondaryColor3dEXT, on_AppleStub}, {F_glSecondaryColor3dvEXT, on_AppleStub},
-	{F_glSecondaryColor3fEXT, on_AppleStub}, {F_glSecondaryColor3fvEXT, on_AppleStub},
-	{F_glSecondaryColor3iEXT, on_AppleStub}, {F_glSecondaryColor3ivEXT, on_AppleStub},
-	{F_glSecondaryColor3sEXT, on_AppleStub}, {F_glSecondaryColor3svEXT, on_AppleStub},
-	{F_glSecondaryColor3ubEXT, on_AppleStub}, {F_glSecondaryColor3ubvEXT, on_AppleStub},
-	{F_glSecondaryColor3uiEXT, on_AppleStub}, {F_glSecondaryColor3uivEXT, on_AppleStub},
-	{F_glSecondaryColor3usEXT, on_AppleStub}, {F_glSecondaryColor3usvEXT, on_AppleStub},
-	{F_glSecondaryColorPointerEXT, on_AppleStub},
 	{-1, NULL}
 };
 

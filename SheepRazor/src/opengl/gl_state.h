@@ -206,6 +206,7 @@ struct Attribs {
 	double depth_near = 0, depth_far = 1;
 	int32 scissor_box[4] = {0, 0, 0, 0};
 	float color[4] = {1, 1, 1, 1};
+	float secondary[3] = {0, 0, 0};			// glSecondaryColor3EXT: its alpha is always 0
 	float normal[3] = {0, 0, 1};
 	bool normalize = false;				// GL_NORMALIZE
 	light::State lit;					// Lighting and colour material
@@ -213,6 +214,7 @@ struct Attribs {
 	float raster_pos[3] = {0, 0, 0};	// Window coordinates, y up, as glRasterPos left them
 	float raster_w = 1;					// 1 / the clip coordinate w, which is what glGet gives as the fourth
 	float raster_color[4] = {1, 1, 1, 1};
+	float raster_secondary[3] = {0, 0, 0};
 	float raster_tex[4] = {0, 0, 0, 1};	// Unit 0's texture coordinates, divided by the clip coordinate w
 	float raster_distance = 0;			// The eye coordinate z
 	float zoom[2] = {1, 1};				// glPixelZoom

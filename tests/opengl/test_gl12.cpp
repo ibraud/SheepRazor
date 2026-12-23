@@ -238,6 +238,7 @@ static void nearest(uint32 target)
 
 #include "test_gl12_3d.inc"
 #include "test_gl12_compressed.inc"
+#include "test_gl12_secondary.inc"
 
 int main(int argc, char **argv)
 {
@@ -256,11 +257,13 @@ int main(int argc, char **argv)
 
 	// The extensions named beyond Apple's, each with a space after it
 	const std::string names = ExtensionString();
-	for (const char *name : {"GL_ARB_texture_compression", "GL_EXT_texture_compression_s3tc"})
+	for (const char *name : {"GL_ARB_texture_compression", "GL_EXT_texture_compression_s3tc", "GL_EXT_secondary_color",
+			"GL_EXT_separate_specular_color"})
 		check(name, names.find(std::string(name) + " ") != std::string::npos);
 
 	texture3d_tests();
 	compressed_tests();
+	secondary_tests();
 
 	printf("gl12: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;

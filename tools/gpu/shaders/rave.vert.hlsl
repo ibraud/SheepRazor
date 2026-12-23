@@ -31,6 +31,7 @@ struct VIn
 	// the draws that give none
 	float2 rr : TEXCOORD8;		// The third texture coordinate: unit 0's as uv, unit 1's as uv1
 	float3 sum : TEXCOORD9;		// OpenGL's secondary colour
+	float3 less : TEXCOORD10;	// How far under 1 the colour sum stops
 };
 
 struct VOut
@@ -47,6 +48,7 @@ struct VOut
 	float r0 : TEXCOORD9;
 	noperspective float r1 : TEXCOORD10;
 	float3 sum : TEXCOORD11;
+	float3 less : TEXCOORD12;
 	float4 position : SV_Position;
 };
 
@@ -70,5 +72,6 @@ VOut main(VIn i)
 	o.r0 = i.rr.x * w;
 	o.r1 = i.rr.y;
 	o.sum = i.sum * k;
+	o.less = i.less * k;
 	return o;
 }

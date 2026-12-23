@@ -39,6 +39,7 @@ bool capability(const Context *c, uint32 cap)
 	case GL_INDEX_ARRAY: return c->ca.index.on;
 	case GL_TEXTURE_COORD_ARRAY: return c->ca.texcoord[c->ca.client_unit].on;
 	case GL_EDGE_FLAG_ARRAY: return c->ca.edge_flag.on;
+	case GL_SECONDARY_COLOR_ARRAY_EXT: return c->ca.secondary.on;
 	}
 	return c->a.enabled.count(cap) != 0;
 }
@@ -76,7 +77,7 @@ static bool get_capability(uint32 pname)
 	case GL_NORMALIZE: case GL_ALPHA_TEST: case GL_DITHER: case GL_BLEND: case GL_INDEX_LOGIC_OP: case GL_COLOR_LOGIC_OP:
 	case GL_SCISSOR_TEST: case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T: case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q:
 	case GL_TEXTURE_1D: case GL_TEXTURE_2D: case GL_AUTO_NORMAL: case GL_RESCALE_NORMAL_EXT:
-	case GL_TEXTURE_3D:
+	case GL_TEXTURE_3D: case GL_COLOR_SUM_EXT: case GL_SECONDARY_COLOR_ARRAY_EXT:
 		return true;
 	}
 	return (pname >= GL_MAP1_COLOR_4 && pname <= GL_MAP1_VERTEX_4) || (pname >= GL_MAP2_COLOR_4 && pname <= GL_MAP2_VERTEX_4);
@@ -349,6 +350,7 @@ static uint32 on_GetPointerv(Context *c, int, const Arg *a)
 	case GL_NORMAL_ARRAY_POINTER: p = c->ca.normal.ptr; break;
 	case GL_INDEX_ARRAY_POINTER: p = c->ca.index.ptr; break;
 	case GL_EDGE_FLAG_ARRAY_POINTER: p = c->ca.edge_flag.ptr; break;
+	case GL_SECONDARY_COLOR_ARRAY_POINTER_EXT: p = c->ca.secondary.ptr; break;
 	case GL_FEEDBACK_BUFFER_POINTER: p = c->rm.feedback_addr; break;
 	case GL_SELECTION_BUFFER_POINTER: p = c->rm.select_addr; break;
 	default: set_error(c, GL_INVALID_ENUM); return 0;
@@ -401,6 +403,8 @@ static const struct { const char *name; bool works; } extensions[] = {
 static const char *const more_extensions[] = {
 	"GL_ARB_texture_compression",			// gl_compressed.cpp
 	"GL_EXT_texture_compression_s3tc",		// gl_s3tc.h
+	"GL_EXT_secondary_color",				// The colour sum: gl_primitive.cpp's emit_more
+	"GL_EXT_separate_specular_color",		// gl_light.h; OpenGL 1.2's names have the same values
 };
 
 std::string ExtensionString()

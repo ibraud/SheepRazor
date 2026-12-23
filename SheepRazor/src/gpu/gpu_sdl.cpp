@@ -395,7 +395,7 @@ uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_
 
 // Vertex, and then VertexMore from a second buffer, as the vertex shader's
 // inputs; returns how many there are
-int vertex_attributes(SDL_GPUVertexAttribute at[10])
+int vertex_attributes(SDL_GPUVertexAttribute at[11])
 {
 	static const SDL_GPUVertexElementFormat formats[8] = {
 		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,
@@ -419,7 +419,8 @@ int vertex_attributes(SDL_GPUVertexAttribute at[10])
 	}
 	if (!more_for(shader_format))
 		return attributes;
-	static_assert(offsetof(VertexMore, sum_r) == 8 && sizeof(VertexMore) == 20, "VertexMore is laid out as the shaders read it");
+	static_assert(offsetof(VertexMore, sum_r) == 8 && offsetof(VertexMore, less_r) == 20 && sizeof(VertexMore) == 32,
+		"VertexMore is laid out as the shaders read it");
 	at[8].location = 8;
 	at[8].buffer_slot = 1;
 	at[8].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
@@ -428,7 +429,11 @@ int vertex_attributes(SDL_GPUVertexAttribute at[10])
 	at[9].buffer_slot = 1;
 	at[9].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3;
 	at[9].offset = 8;
-	return 10;
+	at[10].location = 10;
+	at[10].buffer_slot = 1;
+	at[10].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3;
+	at[10].offset = 20;
+	return 11;
 }
 
 SDL_GPUColorTargetDescription color_target_for(const Blend &bl, uint32 mask_off)
@@ -509,7 +514,7 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
 	vb[1].slot = 1;
 	vb[1].pitch = sizeof(VertexMore);
 	vb[1].input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
-	SDL_GPUVertexAttribute at[10];
+	SDL_GPUVertexAttribute at[11];
 	SDL_zeroa(at);
 	const int attributes = vertex_attributes(at);
 	const SDL_GPUColorTargetDescription ct = color_target_for(bl, s.color_mask_off & 0xf);

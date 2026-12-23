@@ -387,7 +387,11 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 		unit0_state(a, t, s, env);
 	// What the vertices need beyond gpu::Vertex
 	env.volume = s.volume || s.volume1;
-	env.sum = false;
+	// The colour sum (OpenGL 1.2.1, 3.9; EXT_secondary_color): lighting's
+	// highlights where they are kept apart, which need no GL_COLOR_SUM_EXT;
+	// without lighting, the current secondary colour where that is enabled.
+	// Lighting with a single colour has a secondary colour of 0.
+	env.sum = a.lit.lighting ? a.lit.separate_specular : a.enabled.count(GL_COLOR_SUM_EXT) != 0;
 	env.more = env.volume || env.sum;
 	return true;
 }

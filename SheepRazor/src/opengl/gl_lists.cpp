@@ -89,8 +89,8 @@ static uint32 copy_guest(DisplayList &L, uint32 addr, uint64 size)
 static void snapshot_arrays(Context *c, DisplayList &L, Command &cmd, uint32 lo, uint32 hi)
 {
 	ClientAttribs s = c->ca;
-	ArrayPtr *arrays[3 + MAX_UNITS] = {&s.vertex, &s.color, &s.texcoord[0], &s.texcoord[1], &s.normal};
-	for (int k = 0; k < 3 + MAX_UNITS; k++) {
+	ArrayPtr *arrays[4 + MAX_UNITS] = {&s.vertex, &s.color, &s.texcoord[0], &s.texcoord[1], &s.normal, &s.secondary};
+	for (int k = 0; k < 4 + MAX_UNITS; k++) {
 		ArrayPtr &p = *arrays[k];
 		const uint32 size = type_size(p.type) * p.size;
 		if (!p.on || size == 0)

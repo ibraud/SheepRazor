@@ -8,7 +8,8 @@ enum {
 	GL12_TEXTURE_3D = 0x806f, GL12_TEXTURE_WRAP_R = 0x8072, GL12_CLAMP_TO_EDGE = 0x812f, GL12_REPEAT = 0x2901,
 	GL12_TEXTURE_MIN_LOD = 0x813a, GL12_TEXTURE_MAX_LOD = 0x813b, GL12_TEXTURE_BASE_LEVEL = 0x813c,
 	GL12_TEXTURE_MAX_LEVEL = 0x813d, GL12_NEAREST_MIPMAP_LINEAR = 0x2702, GL12_LINEAR_MIPMAP_LINEAR = 0x2703,
-	GL12_LUMINANCE = 0x1909
+	GL12_LUMINANCE = 0x1909,
+	GL12_AMBIENT = 0x1200, GL12_DIFFUSE = 0x1201, GL12_SPECULAR = 0x1202, GL12_EMISSION = 0x1600, GL12_SHININESS = 0x1601
 };
 
 // The picture's pixel at (x, y), read with glReadPixels, against what is wanted
@@ -292,6 +293,97 @@ static void compressed_tests()
 	reset_state();
 }
 
+// The colour sum (OpenGL 1.2.1, 3.9; EXT_secondary_color) and lighting's
+// separate specular colour (2.13.1)
+static void secondary_tests()
+{
+	printf("\nThe secondary colour\n");
+	reset_state();
+	const uint32 COLOR_SUM = 0x8458, COLOR_CONTROL = 0x81f8, SEPARATE = 0x81fa, SINGLE = 0x81f9;
+	clear(0, 0, 0);
+	C(glColor3f, 0.2, 0.2, 0.2);
+	C(glSecondaryColor3fEXT, 0.4, 0.0, 0.0);
+	quad(-1, -1, 1, 1);
+	gl12_expect("no colour sum: the colour alone", 32, 32, 0x333333);
+	C(glEnable, COLOR_SUM);
+	quad(-1, -1, 1, 1);
+	gl12_expect("the colour sum", 32, 32, 0x993333);
+
+	// After a texture of grey, which dims the colour alone
+	const uint32 name = alloc(4), data = alloc(16);
+	for (int i = 0; i < 4; i++)
+		WriteMacInt32(data + 4 * i, 0x808080ff);
+	C(glGenTextures, 1, name);
+	C(glBindTexture, GL_TEXTURE_2D, ReadMacInt32(name));
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glColor3f, 1.0, 1.0, 1.0);
+	C(glSecondaryColor3fEXT, 0.0, 0.25, 0.0);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1);
+	gl12_expect("the sum comes after the texture", 32, 32, 0x80c080);
+
+	// Fog after the sum, and the sum's clamp before the fog
+	C(glEnable, GL_FOG);
+	C(glFogi, GL_FOG_MODE, GL_LINEAR);
+	C(glFogf, GL_FOG_START, 0.0);
+	C(glFogf, GL_FOG_END, 2.0);
+	C(glFogfv, GL_FOG_COLOR, put_floats({0, 0, 1, 1}));
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glLoadIdentity);
+	C(glTranslatef, 0.0, 0.0, -1.0);
+	C(glSecondaryColor3fEXT, 0.8, 0.25, 0.0);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1);
+	gl12_expect("textured, summed to 1 at most, then fogged", 32, 32, 0x8060c0);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glColor3f, 0.2, 0.2, 0.2);
+	C(glSecondaryColor3fEXT, 0.4, 0.0, 0.0);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1);
+	gl12_expect("no texture: summed, then fogged", 32, 32, 0x4d1a99);
+	C(glDisable, GL_FOG);
+	C(glLoadIdentity);
+	C(glDisable, COLOR_SUM);
+
+	// Lit: the highlight (red) apart from the glow (green), which the texture dims
+	C(glEnable, GL_LIGHTING);
+	C(glEnable, GL_LIGHT0);
+	C(glLightModelfv, GL_LIGHT_MODEL_AMBIENT, put_floats({0, 0, 0, 1}));
+	C(glLightfv, GL_LIGHT0, GL_POSITION, put_floats({0, 0, 1, 0}));
+	C(glLightfv, GL_LIGHT0, GL12_DIFFUSE, put_floats({0, 0, 0, 1}));
+	C(glLightfv, GL_LIGHT0, GL12_SPECULAR, put_floats({1, 1, 1, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL12_AMBIENT, put_floats({0, 0, 0, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL12_DIFFUSE, put_floats({0, 0, 0, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL12_SPECULAR, put_floats({1, 0, 0, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL12_EMISSION, put_floats({0, 0.5f, 0, 1}));
+	C(glMaterialf, GL_FRONT_AND_BACK, GL12_SHININESS, 1.0);
+	C(glNormal3f, 0.0, 0.0, 1.0);
+	C(glEnable, GL_TEXTURE_2D);
+	clear(0, 0, 0);
+	quad(-1, -1, 1, 1);
+	gl12_expect("lit, one colour: the highlight dimmed", 32, 32, 0x804000);
+	C(glLightModeli, COLOR_CONTROL, SEPARATE);
+	quad(-1, -1, 1, 1);
+	gl12_expect("lit, the highlight apart: not dimmed", 32, 32, 0xff4000);
+	C(glLightModeli, COLOR_CONTROL, SINGLE);
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL12_EMISSION, put_floats({0, 0, 0, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL12_SPECULAR, put_floats({0, 0, 0, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL12_AMBIENT, put_floats({0.2f, 0.2f, 0.2f, 1}));
+	C(glMaterialfv, GL_FRONT_AND_BACK, GL12_DIFFUSE, put_floats({0.8f, 0.8f, 0.8f, 1}));
+	C(glLightModelfv, GL_LIGHT_MODEL_AMBIENT, put_floats({0.2f, 0.2f, 0.2f, 1}));
+	C(glLightfv, GL_LIGHT0, GL12_DIFFUSE, put_floats({1, 1, 1, 1}));
+	C(glMaterialf, GL_FRONT_AND_BACK, GL12_SHININESS, 0.0);
+	C(glDisable, GL_LIGHT0);
+	C(glDisable, GL_LIGHTING);
+	C(glSecondaryColor3fEXT, 0.0, 0.0, 0.0);
+	expect_value("no error from the secondary colour tests", C(glGetError), 0);
+	reset_state();
+}
+
 static void gl12_tests(uint32 ctx)
 {
 	Port port = make_port(240, 120, 64, 64);
@@ -299,4 +391,5 @@ static void gl12_tests(uint32 ctx)
 	expect_value("1.2: aglSetDrawable", C(aglSetDrawable, ctx, port.port), 1);
 	texture3d_tests();
 	compressed_tests();
+	secondary_tests();
 }

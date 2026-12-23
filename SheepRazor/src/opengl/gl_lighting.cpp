@@ -122,6 +122,8 @@ static void light_model_param(Context *c, uint32 pname, const float *v, int n)
 			return;
 		}
 		copy4(c->a.lit.ambient, v);
+	} else if (pname == GL_LIGHT_MODEL_COLOR_CONTROL && n == 1) {
+		c->a.lit.separate_specular = (uint32)v[0] == GL_SEPARATE_SPECULAR_COLOR;
 	} else if (pname == GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE && n == 1) {
 		c->a.k.specular_vector = c->a.lit.specular_vector = v[0] != 0;
 	} else if ((pname == GL_LIGHT_MODEL_LOCAL_VIEWER || pname == GL_LIGHT_MODEL_TWO_SIDE) && n == 1) {
@@ -234,7 +236,7 @@ static uint32 on_LightModelv(Context *c, int f, const Arg *a)
 	const int n = pname == GL_LIGHT_MODEL_AMBIENT ? 4 : 1;
 	float v[4];
 	if (pname != GL_LIGHT_MODEL_AMBIENT && pname != GL_LIGHT_MODEL_LOCAL_VIEWER && pname != GL_LIGHT_MODEL_TWO_SIDE
-			&& pname != GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE)
+			&& pname != GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE && pname != GL_LIGHT_MODEL_COLOR_CONTROL)
 		set_error(c, GL_INVALID_ENUM);
 	else if (read_params(c, a[1].u, n, f == F_glLightModeliv, n == 4, v))
 		light_model_param(c, pname, v, n);
