@@ -700,14 +700,19 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   two texture units). `GL_EXTENSIONS=""` gives the empty string of
   before 2026-12-23: compare when a program draws wrong, since with the
   names it takes other paths (the Quake III demo draws with two units).
-- The measure is Apple's library as it behaves, not the specification:
-  where the two differ, Apple's is matched and the code says so. Kept
-  different on purpose, each in one constant with its reason: no
-  auxiliary buffers where Apple's has 4 (`AUX_BUFFERS` in
+- The names, limits and version are Apple's; what a call does is the
+  OpenGL 1.2.1 specification's, also where Apple's software renderer did
+  less or otherwise (the owner's decision of 2026-12-23), and the code
+  gives the section. Apple's library is matched where the specification
+  leaves a choice. Kept different on purpose, each in one constant with
+  its reason: no auxiliary buffers where Apple's has 4 (`AUX_BUFFERS` in
   `gl_context.h`), and the depth bits said are Apple's 32 whatever the
-  depth buffer is (`DEPTH_BITS_SAID` there). The other differences are
-  listed with reasons in `tests/opengl/oracle_exceptions.txt` and
-  `tests/opengl/apple/*.known.txt`.
+  depth buffer is (`DEPTH_BITS_SAID` there). Every difference from
+  Apple's is listed with its reason in
+  `tests/opengl/oracle_exceptions.txt` and
+  `tests/opengl/apple/*.known.txt`. `test_spec_core` (in
+  `tests/opengl/run.sh`) checks the specification's behaviour and
+  errors call by call.
 - `GL_SWAP_WAIT=1`: every aglSwapBuffers waits for the picture and puts
   it into the window before returning. By default a swap returns before
   the picture is read back, and the picture goes in at the program's next
@@ -755,8 +760,15 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   library (`opengl false`) and save the lines as `oracle_apple.txt`. Then `test_script` runs the scripts of `tools/gl/scripts`
   (pixel formats, pixel store, textures, buffers; it needs Python 3) and
   compares each call's error and each result with what Apple's OpenGL
-  1.2.4 gave (`tests/opengl/apple/NAME.txt`); `NAME.known.txt` lists
-  the differences kept, each with its reason. `python3
+  1.2.4 gave (`NAME.txt`); `tests/opengl/apple/NAME.known.txt` lists
+  the differences kept, each with its reason (`c NUMBER` a call, `e
+  NAME OURS APPLES` every call of a function with those two errors, `r
+  NAME` a region, `*` for anything). The measured `NAME.txt` files are
+  not in the tree: `GL_APPLE_DIR=DIR` names the folder that holds them
+  (and `oracle_apple.txt`, if it is not in `tests/opengl`), and without
+  a file `run.sh` makes the calls and says the comparison was skipped.
+  The last ones kept are in git history
+  (`git show bffb5315:tests/opengl/apple/NAME.txt`). `python3
   tools/gl/mkglscript.py make NAME FILE` makes a script into a guest
   program that runs at start-up and waits, and `mkglscript.py read NAME
   PORT` prints its results through testctl: with `opengl false` and
