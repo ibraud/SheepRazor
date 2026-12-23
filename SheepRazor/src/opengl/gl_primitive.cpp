@@ -862,4 +862,10 @@ void assemble(const Attribs &st, const Env &env, uint32 mode, const Vtx *v, int 
 	}
 }
 
+// For gl_raster.cpp, whose pixel rectangles are no primitives
+void emit_vertex(Assembly &as, const WinV &w, const float *col, const Env &env)
+{
+	emit(as, w, col, env, 0);
+}
+
 }

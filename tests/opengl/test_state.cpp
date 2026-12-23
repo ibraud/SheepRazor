@@ -959,8 +959,10 @@ static void raster()
 	draws.clear();
 	C(glPixelZoom, 2.0f, 3.0f);
 	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-	check("glDrawPixels: its image as a texture over the zoomed rectangle", draws.size() == 1 && draws[0].v.size() == 6
-		&& draws[0].s.texture != NULL && draws[0].s.tex_op == 0 && !draws[0].s.filter);
+	check("glDrawPixels: its image laid over the pixels of the zoomed rectangle", draws.size() == 1 && draws[0].v.size() == 6
+		&& draws[0].s.texture == NULL && draws[0].s.image != NULL && draws[0].s.image_mode == gpu::IMAGE_COLOR
+		&& draws[0].s.image_rect[0] == 16.46875f && draws[0].s.image_rect[1] == 23.53125f
+		&& draws[0].s.image_rect[2] == 0.25f && draws[0].s.image_rect[3] == -1.0f / 3);
 	if (draws.size() == 1 && draws[0].v.size() == 6)
 		// Zoomed, the rectangle lies 15/32 of a pixel on, so that a pixel takes the source pixel
 		// its near edge is in, as Apple's does
@@ -979,8 +981,9 @@ static void raster()
 	C(glRasterPos2f, -1.0f, -1.0f);
 	draws.clear();
 	C(glBitmap, 8, 1, 0.0f, 0.0f, 10.0f, 0.0f, bytes({0xf0, 0, 0, 0}));
-	check("glBitmap: a texture of its bits, in the raster colour", draws.size() == 1 && draws[0].s.tex_op == 1
-		&& draws[0].v[0].kg == 1 && draws[0].v[0].kr == 0 && draws[0].s.alpha_func == 4);
+	check("glBitmap: its bits as a mask over the pixels, in the raster colour", draws.size() == 1 && draws[0].s.texture == NULL
+		&& draws[0].s.image != NULL && draws[0].s.image_mode == gpu::IMAGE_MASK && draws[0].v[0].g == 1 && draws[0].v[0].r == 0
+		&& draws[0].s.alpha_func == 0 && draws[0].s.image_rect[2] == 0.125f && draws[0].s.image_rect[3] == -1);
 	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bytes({0xf0, 0, 0, 0}));
 	check("...then the position has moved by xmove", draws.size() == 2 && draws[1].v[0].x == 10);
 	C(glColor4f, 1.0f, 1.0f, 1.0f, 1.0f);
@@ -1649,6 +1652,144 @@ static void clamp_and_borders()
 	check("clamp and borders: no error", C(glGetError) == 0);
 }
 
+// The fragments of glBitmap and glDrawPixels are textured and fogged like
+// a polygon's, with the raster position's texture coordinates and distance
+// (OpenGL 1.2.1, 3.6.4 and 3.7); the polygon stipple is its own step (3.5.2)
+static void pixel_fragments()
+{
+	enum { GL_POLYGON_STIPPLE = 0xb42 };
+	C(glGetError);
+	C(glPushAttrib, 0xfffff);
+	C(glMatrixMode, GL_PROJECTION);
+	C(glPushMatrix);
+	C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glPushMatrix);
+	C(glLoadIdentity);
+	const uint32 px = bytes({255, 0, 0, 255, 0, 255, 0, 255});
+	const uint32 bits = bytes({0xf0, 0, 0, 0});
+	plain_texture(300, GL_RGBA);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glColor4f, 0.0f, 1.0f, 0.0f, 0.5f);
+	C(glTexCoord2f, 0.25f, 0.75f);
+	C(glRasterPos3f, 0.0f, 0.0f, 0.5f);
+	const Drawn *t = one_triangle();
+	void *texture = t ? t->s.texture : NULL;
+	draws.clear();
+	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	const Drawn *d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glDrawPixels with a texture on: the texture stays, and modulates each pixel", d && texture && d->s.texture == texture
+		&& d->s.image && d->s.image != texture && d->s.image_mode == (gpu::IMAGE_COLOR | gpu::IMAGE_KD)
+		&& d->s.tex_op == gpu::TEXOP_MODULATE);
+	check("...at the raster position's texture coordinates, in white", d && d->v[0].u == 0.25f && d->v[0].v == 0.75f
+		&& d->v[2].u == 0.25f && d->v[2].v == 0.75f && d->v[0].r == 1 && d->v[0].kr == 1 && d->v[0].a == 1);
+	draws.clear();
+	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bits);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glBitmap with a texture on: the texture modulates the raster colour", d && d->s.texture == texture
+		&& d->s.image_mode == gpu::IMAGE_MASK && d->v[0].u == 0.25f && d->v[0].v == 0.75f && d->v[0].kg == 1 && d->v[0].kr == 0
+		&& d->v[0].a == 0.5f);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	draws.clear();
+	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("GL_REPLACE with an RGBA texture: the pixels' alpha is replaced too", d
+		&& d->s.image_mode == (gpu::IMAGE_COLOR | gpu::IMAGE_ALPHA_ONE));
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+	// Fog by the raster position's distance: 0.5 of the way from 0 to 1
+	C(glEnable, GL_FOG);
+	C(glFogi, GL_FOG_MODE, GL_LINEAR);
+	C(glFogf, GL_FOG_START, 0.0f);
+	C(glFogf, GL_FOG_END, 1.0f);
+	C(glFogfv, GL_FOG_COLOR, floats({1, 0, 0.5f, 1}));
+	C(glRasterPos3f, 0.0f, 0.0f, -0.75f);
+	draws.clear();
+	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glDrawPixels, textured and fogged: the fog after the texture", d
+		&& d->s.image_mode == (gpu::IMAGE_COLOR | gpu::IMAGE_KD | gpu::IMAGE_FOG) && (d->s.tex_op & 3) == 3
+		&& d->s.image_fog[0] == 0.75f && d->s.image_fog[1] == 0 && d->s.image_fog[2] == 0.375f && d->s.image_fog[3] == 0.25f
+		&& d->v[0].kr == 1 && d->v[0].sr == 0);
+	C(glDisable, GL_TEXTURE_2D);
+	draws.clear();
+	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glDrawPixels, fogged alone", d && d->s.texture == NULL && d->s.image_mode == (gpu::IMAGE_COLOR | gpu::IMAGE_FOG)
+		&& d->s.image_fog[0] == 0.75f && d->s.image_fog[3] == 0.25f && d->v[0].r == 1 && d->v[0].g == 1);
+	draws.clear();
+	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bits);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glBitmap, fogged: the raster colour a quarter, the fog colour three", d && d->s.image_mode == gpu::IMAGE_MASK
+		&& d->v[0].r == 0.75f && d->v[0].g == 0.25f && d->v[0].b == 0.375f && d->v[0].a == 0.5f);
+	C(glDisable, GL_FOG);
+	C(glEnable, GL_ALPHA_TEST);
+	C(glAlphaFunc, GL_GREATER, 0.75f);
+	draws.clear();
+	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bits);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glBitmap under the alpha test: the program's test, on the fragment's alpha", d && d->s.alpha_func == gpu::CMP_GT
+		&& d->s.alpha_ref == 0.75f && d->v[0].a == 0.5f);
+	C(glDisable, GL_ALPHA_TEST);
+	C(glColor4f, 1.0f, 1.0f, 1.0f, 1.0f);
+
+	// The polygon stipple: a mask over the window from its lower left corner (the target is 48 high)
+	const uint32 pattern = alloc(128);
+	for (int i = 0; i < 128; i++)
+		WriteMacInt8(pattern + i, i == 0 ? 0x80 : 0x55);
+	C(glPolygonStipple, pattern);
+	C(glEnable, GL_POLYGON_STIPPLE);
+	d = one_triangle();
+	check("GL_POLYGON_STIPPLE: the pattern repeated over the pixels, bottom row first", d && d->s.image
+		&& d->s.image_mode == (gpu::IMAGE_MASK | gpu::IMAGE_REPEAT) && d->s.image_rect[0] == 0 && d->s.image_rect[1] == 48
+		&& d->s.image_rect[2] == 1.0f / 32 && d->s.image_rect[3] == -1.0f / 32 && last_texture && d->s.image == last_texture
+		&& last_texture->w == 32 && last_texture->level0[0] == 0xffffffffu && last_texture->level0[1] == 0x00ffffffu);
+	check("...which takes neither unit 1 nor the alpha test", d && d->s.env1 == 0 && d->s.texture1 == NULL && d->s.alpha_func == 0);
+	if (gpu_units >= 2) {
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+		plain_texture(301, GL_RGBA);
+		C(glEnable, GL_TEXTURE_2D);
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
+		C(glEnable, GL_TEXTURE_2D);
+		d = one_triangle();
+		check("stippled with both texture units in use", d && d->s.texture && d->s.texture1 && d->s.env1 == gpu::ENV1_MODULATE
+			&& d->s.image_mode == (gpu::IMAGE_MASK | gpu::IMAGE_REPEAT) && d->s.image != d->s.texture1);
+		C(glMultiTexCoord2fARB, GL_TEXTURE1_ARB, 0.125f, 0.5f);
+		C(glRasterPos3f, 0.0f, 0.0f, 0.5f);
+		draws.clear();
+		C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+		d = draws.size() == 1 ? &draws[0] : NULL;
+		check("glDrawPixels with two units: unit 1 at its own raster coordinates, and no stipple", d && d->s.texture1
+			&& d->s.image_mode == (gpu::IMAGE_COLOR | gpu::IMAGE_KD) && d->v[0].u1 == 0.125f && d->v[0].v1 == 0.5f && d->v[0].g1 == 1);
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+		C(glDisable, GL_TEXTURE_2D);
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
+		C(glDisable, GL_TEXTURE_2D);
+	}
+	draws.clear();
+	C(glBegin, GL_LINES);
+	C(glVertex2f, -0.5f, -0.5f);
+	C(glVertex2f, 0.5f, 0.5f);
+	C(glEnd);
+	check("lines are not stippled by it", draws.size() == 1 && draws[0].s.image_mode == 0);
+	C(glEnable, 0xb41);		// GL_POLYGON_SMOOTH
+	draws.clear();
+	triangle();
+	check("a smooth polygon is", draws.size() == 1 && !draws[0].c.empty()
+		&& draws[0].s.image_mode == (gpu::IMAGE_MASK | gpu::IMAGE_REPEAT));
+	C(glDisable, 0xb41);
+	C(glDisable, GL_POLYGON_STIPPLE);
+	d = one_triangle();
+	check("off: no picture over the pixels", d && d->s.image == NULL && d->s.image_mode == 0);
+	C(glMatrixMode, GL_PROJECTION);
+	C(glPopMatrix);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glPopMatrix);
+	C(glPopAttrib);
+	check("pixel fragments: no error", C(glGetError) == 0);
+}
+
 int main(int argc, char **argv)
 {
 	dumping = argc > 1 && strcmp(argv[1], "dump") == 0;
@@ -1687,6 +1828,7 @@ int main(int argc, char **argv)
 		hints_and_normals();
 		points_and_lines();
 		clamp_and_borders();
+		pixel_fragments();
 	}
 
 	// The extensions named are Apple's 17, in Apple's order and with a space

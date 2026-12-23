@@ -95,7 +95,7 @@ static void restore(Context *c, const SavedAttribs &s)
 	const uint32 m = s.mask;
 	if (m & CURRENT_BIT) {
 		COPY(color); COPY(normal); COPY(raster_valid); COPY(raster_pos); COPY(raster_color);
-		COPY(k.index); COPY(k.edge_flag); COPY(k.raster_index); COPY(raster_tex);
+		COPY(k.index); COPY(k.edge_flag); COPY(k.raster_index); COPY(raster_tex); COPY(raster_tex1);
 		COPY(raster_distance); COPY(raster_w);
 		for (int i = 0; i < MAX_UNITS; i++)
 			COPY(tu[i].texcoord);

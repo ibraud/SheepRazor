@@ -346,18 +346,17 @@ static uint32 on_Accum(Context *c, int, const Arg *a)
 
 // --- Polygon stipple ---
 
-// Makes a state stipple the polygons in 'out', if GL_POLYGON_STIPPLE is on.
-// The pattern is a 32 by 32 texture on unit 1, repeated over the window:
-// transparent where a bit is clear, and those fragments fail an alpha test.
-// So it needs a GPU with two units and a program that leaves unit 1
-// alone, and a fragment whose own alpha is 0 is not drawn either, unless
-// the program has an alpha test of its own (which then decides).
-void stipple_polygons(Context *c, gpu::State &s, std::vector<gpu::Vertex> &out)
+// Makes a state stipple the polygons it draws, if GL_POLYGON_STIPPLE is on
+// (OpenGL 1.2.1, 3.5.2). The pattern is a 32 by 32 picture that the engine
+// lays over the window's pixels from the lower left corner, and repeats:
+// fragments are left only where its bit is set. Neither texture unit nor
+// the alpha test has a part in it.
+void stipple_polygons(Context *c, gpu::State &s)
 {
 	if (!c->a.polygon_stipple || !c->a.stipple_set)
 		return;
-	if (s.env1 != 0 || gpu::TextureUnits() < 2) {
-		Missing("polygon stipple with two texture units in use");
+	if (gpu::TextureUnits() < 2) {
+		Missing("polygon stipple (this build's Direct3D shaders have one sampler)");
 		return;
 	}
 	uint32 sum = 1;
@@ -376,21 +375,13 @@ void stipple_polygons(Context *c, gpu::State &s, std::vector<gpu::Vertex> &out)
 	}
 	if (!c->stipple_texture)
 		return;
-	s.env1 = 1;						// Modulate: the alpha becomes 0 where the bit is clear
-	s.texture1 = c->stipple_texture;
-	s.filter1 = false;
-	s.sample1 = gpu::SAMPLE_GIVEN;	// Nearest, repeating
-	s.hand1 = 0;
-	s.max_level1 = 0;
-	if (s.alpha_func == 0) {
-		s.alpha_func = gpu::CMP_GT;
-		s.alpha_ref = 0;
-	}
-	for (size_t i = 0; i < out.size(); i++) {
-		out[i].u1 = out[i].x * (1.0f / 32);
-		out[i].v1 = ((float)c->h - out[i].y) * (1.0f / 32);
-		out[i].g1 = 1;
-	}
+	// The pattern's row 0 is the window's bottom row: the target's row h - 1
+	s.image = c->stipple_texture;
+	s.image_mode = gpu::IMAGE_MASK | gpu::IMAGE_REPEAT;
+	s.image_rect[0] = 0;
+	s.image_rect[1] = (float)c->h;
+	s.image_rect[2] = 1.0f / 32;
+	s.image_rect[3] = -1.0f / 32;
 }
 
 const CallEntry values_calls[] = {

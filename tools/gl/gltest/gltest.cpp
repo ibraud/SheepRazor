@@ -1273,6 +1273,160 @@ static void raster_tests()
 	reset_state();
 }
 
+// --- The fragments of pixel rectangles, and the polygon stipple ---
+//
+// OpenGL 1.2.1, 3.6.4 and 3.7: a fragment of glDrawPixels or glBitmap has the
+// raster position's texture coordinates and distance, and is textured and
+// fogged like any other. 3.5.2: the stipple takes fragments of polygons
+// away by the window pixel alone.
+
+static void expect_near(const char *what, int x, int y, uint32 want, int tolerance = 2)
+{
+	const uint32 got = read_pixel(x, y);
+	int worst = 0;
+	for (int k = 0; k < 24; k += 8)
+		worst = std::max(worst, abs((int)((got >> k) & 255) - (int)((want >> k) & 255)));
+	checks++;
+	const bool ok = worst <= tolerance;
+	printf("%s  %-58s at %2d,%2d: %06x%s\n", ok ? "ok  " : "FAIL", what, x, y, got, ok ? "" : " (wrong)");
+	if (!ok) {
+		printf("      wanted %06x\n", want);
+		failures++;
+	}
+}
+
+static void pixel_fragment_tests()
+{
+	enum { GL_POLYGON_STIPPLE = 0xb42, GL_GREATER = 0x204 };
+	printf("\nPixel rectangles textured and fogged; the polygon stipple\n");
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW); C(glLoadIdentity);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	// Red, green; blue, white above them
+	const uint32 img = put_bytes({255, 0, 0, 255,  0, 255, 0, 255,   0, 0, 255, 255,  255, 255, 255, 255});
+	const uint32 glyph = put_bytes({0x80, 0x01});
+	// The texture: (128, 255, 64) opaque at (0.25, 0.25), (255, 128, 0) at alpha 128 at (0.75, 0.25)
+	const uint32 tex = texture(2, 2, {{0x80ff40ffu, 0xff800080u, 0x0000ffffu, 0xffffff40u}});
+	C(glEnable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+	clear(0, 0, 0);
+	C(glTexCoord2f, 0.25, 0.25);
+	C(glRasterPos2i, 4, 4);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels, GL_MODULATE: red times the texel", 4, 4, 0x800000);
+	expect_near("...green", 5, 4, 0x00ff00);
+	expect_near("...blue", 4, 5, 0x000040);
+	expect_near("...white", 5, 5, 0x80ff40);
+	C(glTexCoord2f, 0.75, 0.25);
+	C(glRasterPos2i, 10, 4);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels, GL_REPLACE: the texel at the raster coordinates", 10, 4, 0xff8000);
+	expect_near("...for every pixel", 11, 5, 0xff8000);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+	C(glRasterPos2i, 16, 4);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels, GL_DECAL: the texel over red by its alpha", 16, 4, 0xff4000);
+	expect_near("...over blue", 16, 5, 0x80407f);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+	// glBitmap in yellow, modulated; then under the alpha test, which sees the texture's alpha
+	C(glColor3f, 1, 1, 0);
+	C(glTexCoord2f, 0.25, 0.25);
+	C(glRasterPos2i, 24, 4);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	expect_near("glBitmap, GL_MODULATE: yellow times the texel", 24, 4, 0x80ff00);
+	expect_near("...a clear bit draws nothing", 25, 4, 0x000000);
+	C(glEnable, GL_ALPHA_TEST);
+	C(glTexCoord2f, 0.75, 0.25);
+	C(glAlphaFunc, GL_GREATER, 0.6f);
+	C(glRasterPos2i, 34, 4);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	expect_near("glBitmap: the texture's alpha fails the alpha test", 34, 4, 0x000000);
+	C(glAlphaFunc, GL_GREATER, 0.4f);
+	C(glRasterPos2i, 34, 8);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	expect_near("...or passes it", 34, 8, 0xff8000);
+	C(glDisable, GL_ALPHA_TEST);
+	C(glColor3f, 1, 1, 1);
+
+	// Fog: linear from 0 to 1, blue; the raster position a quarter in
+	C(glEnable, GL_FOG);
+	C(glFogi, GL_FOG_MODE, 0x2601);
+	C(glFogf, GL_FOG_START, 0.0f);
+	C(glFogf, GL_FOG_END, 1.0f);
+	C(glFogfv, GL_FOG_COLOR, put_floats({0, 0, 1, 1}));
+	C(glTexCoord2f, 0.25, 0.25);
+	C(glRasterPos3f, 44.0, 4.0, -0.25);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels, textured and fogged: white", 45, 5, 0x60bf70);
+	expect_near("...red", 44, 4, 0x600040);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glRasterPos3f, 50.0, 4.0, -0.25);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels, fogged: red a quarter of the way to blue", 50, 4, 0xbf0040);
+	expect_near("...green", 51, 4, 0x00bf40);
+	C(glColor3f, 0, 1, 0);
+	C(glRasterPos3f, 54.0, 4.0, -0.25);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	expect_near("glBitmap, fogged", 54, 4, 0x00bf40);
+	C(glDisable, GL_FOG);
+	C(glColor3f, 1, 1, 1);
+
+	// Both units: unit 1's texel (0, 255, 255) at its own raster coordinates
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	const uint32 tex1 = texture(2, 2, {{0xff0000ffu, 0x00ffffffu, 0xff0000ffu, 0xff0000ffu}});
+	C(glEnable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glMultiTexCoord2fARB, GL_TEXTURE0_ARB, 0.25f, 0.25f);
+	C(glMultiTexCoord2fARB, GL_TEXTURE1_ARB, 0.75f, 0.25f);
+	C(glRasterPos2i, 4, 12);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels with two units: white through both", 5, 13, 0x00ff40);
+	expect_near("...green", 5, 12, 0x00ff00);
+
+	// The polygon stipple with both units still on: even rows 10101010, odd rows 01010101, row 0 all set
+	const uint32 pattern = alloc(128);
+	for (int i = 0; i < 128; i++)
+		WriteMacInt8(pattern + i, i < 4 ? 0xff : (i / 4) % 2 ? 0x55 : 0xaa);
+	C(glPolygonStipple, pattern);
+	C(glEnable, GL_POLYGON_STIPPLE);
+	clear(0, 0, 0);
+	quad_units(8, 8, 40, 40, false);
+	// Near the quad's corner the texels are (128, 255, 64) and red
+	expect_near("stipple with two units: a set bit, textured by both", 10, 10, 0x800000);
+	expect_near("...a clear bit", 11, 10, 0x000000);
+	expect_near("...the next row is the other way", 11, 11, 0x800000);
+	expect_near("...and 10, 11", 10, 11, 0x000000);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	C(glDisable, GL_TEXTURE_2D);
+	// Untextured, with an alpha of 0 and no blending: the stipple alone decides
+	clear(0, 0, 0);
+	C(glColor4f, 0.0, 0.0, 1.0, 0.0);
+	quad(8, 8, 40, 40);
+	expect_near("stipple, a colour of alpha 0: still drawn where set", 10, 10, 0x0000ff);
+	expect_near("...not where clear", 11, 10, 0x000000);
+	expect_near("...row 0 comes again at window row 32", 11, 32, 0x0000ff);
+	expect_near("...row 31 below it", 10, 31, 0x000000);
+	expect_near("...row 31, an odd pixel", 11, 31, 0x0000ff);
+	C(glColor4f, 1.0, 1.0, 1.0, 1.0);
+	C(glDisable, GL_POLYGON_STIPPLE);
+	clear(0, 0, 0);
+	quad(8, 8, 40, 40);
+	expect_near("stipple off", 11, 10, 0xffffff);
+	C(glDeleteTextures, 1, put_ints({(int32)tex}));
+	C(glDeleteTextures, 1, put_ints({(int32)tex1}));
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 4);
+	reset_state();
+}
+
 // --- Fog ---
 
 // A white quad over the window at object depth z; with the identity matrices
@@ -2846,6 +3000,7 @@ int main(int argc, char **argv)
 
 	floor_tests(ctx);
 	raster_tests();
+	pixel_fragment_tests();
 
 	// An offscreen pixel map of thousands of colours
 	Port off = make_port(0, 0, 32, 32, true, 16);

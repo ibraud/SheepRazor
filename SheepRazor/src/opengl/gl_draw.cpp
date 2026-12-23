@@ -432,6 +432,8 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 	c->as.out.clear();
 	c->as.height = c->h;
 	assemble(c->a, env, mode, v, n, c->as);
+	if (c->a.polygon_stipple && mode >= GL_TRIANGLES && c->a.polygon_mode[0] == GL_FILL && c->a.polygon_mode[1] == GL_FILL)
+		stipple_polygons(c, s);
 	// What is antialiased comes apart from the rest (see Assembly)
 	if (!c->as.cov_out.empty()) {
 		gpu::DrawCovered(c->target, s, &c->as.cov_out[0], &c->as.cov[0], (int)c->as.cov_out.size());
@@ -440,8 +442,6 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 	}
 	if (c->as.out.empty())
 		return;
-	if (c->a.polygon_stipple && mode >= GL_TRIANGLES && c->a.polygon_mode[0] == GL_FILL && c->a.polygon_mode[1] == GL_FILL)
-		stipple_polygons(c, s, c->as.out);
 	gpu::Draw(c->target, s, &c->as.out[0], (int)c->as.out.size());
 }
 
