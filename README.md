@@ -13,6 +13,8 @@ Linux on AArch64 builds and boots the guest in a window, on X11 or
 Wayland, with or without the JIT, with sound, networking, and RAVE and
 OpenGL on the GPU (tried on a Raspberry Pi 5, under Xvfb, in a headless
 Wayland compositor and with no display; a physical display is untried).
+Linux on x86-64 builds and boots the guest with or without the dyngen
+JIT (tried with no display on Arch Linux and on Ubuntu under WSL2).
 The guest is Mac OS 9.0.4.
 
 ![Mac OS 9 Finder windows and the guest menu bar among macOS windows and the Dock](docs/screenshots/seamless-mode.jpg)
@@ -312,7 +314,7 @@ In the prefs file:
 | `opengl true` | Offer the guest OpenGL |
 | `gamma false` | Show the screen as the guest wrote it, whatever gamma ramp it sets: no fades. By default the screen, the pointer and seamless mode's windows go through what a ramp changes from the one Mac OS sets when it starts. With it off, OpenGL's pictures alone go through the ramp, and `glgamma false` turns that off too |
 | `gamepad true` | Trial: offer the host's game controllers to InputSprocket games |
-| `jit true` | The AArch64 JIT, on arm64 hosts |
+| `jit true` | The AArch64 JIT on arm64 hosts; the dyngen JIT on x86 hosts (Windows, Linux on x86-64) |
 | `extfsname NAME` | Name of the shared-folder volume |
 | `testctl PORT` | The test control channel on 127.0.0.1; off by default |
 

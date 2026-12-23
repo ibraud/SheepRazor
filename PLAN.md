@@ -242,8 +242,8 @@ Guest displays mirror the host displays, in number and size.
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
 | macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs too, since 2026-12-22); no Intel Mac has run it. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
-| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled, FP arithmetic included (2026-12-22). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
-| Linux on X11 | x86-64: expected to work through SDL3; built only for the instruction tests (#25). AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
+| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled but FP arithmetic, which stays on the interpreter (Open faults). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
+| Linux on X11 | x86-64: 9.0.4 and 9.2.2 boot with no display, with and without the dyngen JIT, on a stock kernel (2026-12-22); no display tried. AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
 
@@ -633,6 +633,17 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Windows x86-64, 2026-12-21: the FPSCR code reads MXCSR itself, not
   through MinGW's fenv (135 ns a call pair): the Quake III timedemo went
   from 68 to 138 fps; a partial FP deny list is 6 times slower, not 40.
+- Linux x86-64, 2026-12-22: Mac OS 9.2.2 fails as the Finder starts in
+  about 1 start in 30 (Arch Linux, no display): "Finder, error type 41"
+  (the Finder did not load), or the Finder's start loops for ever; 1
+  start in about 250 dies in the ROM's first seconds instead. Not the
+  dyngen JIT and not this layout: with `jit true` 14 of 414 starts, with
+  `jit false` 2 of 147, and main before the layout change (direct
+  addressing at 256 MB, interpreter) 1 of 122 plus one early death. The
+  shared folder, the date, the heap's place and CPU load were each ruled
+  out. 9.0.4 there: 93 of 93 with the JIT. WSL2 on another machine: 125
+  of 125 (9.2.2) so far. The cause is not known; the pseudo-kernel's
+  waits and the POSIX timer thread have not been looked at on this host.
 
 ## Next steps
 
@@ -5217,6 +5228,8 @@ Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to
 
 2026-12-22 (fix/x86-jit): the dyngen JIT's floating point gives the interpreter's results on every x86 host. lfs and its kin send a NaN or an infinity through the interpreter's load, so a signalling NaN stays signalling. fadd, fsub, fmul, fdiv and fmadd and its kin (without Rc) are compiled by `gen_x86_fp_arith` (SSE2) in place of the precompiled ops: it leaves the FPSCR's record and FPRF as the interpreter's usual case does and sends every other result to the interpreter's handler, in a stub after the block. The 48 failing `fp-pairs` cases seen under Rosetta 2 were this same fault, not Rosetta's: 64-bit Windows with `SS_JIT_DENY=none` and 32-bit Windows failed the same 48. On 32-bit x86 fabs, fneg and fnabs change the sign bit only. `powerpc_dyngen::reg_T3` was a member only in the files that did not include dyngen-exec.h, which moved `fp_last` by 8 bytes between the JIT's files and the interpreter's on x86-64; the host decides now. The deny list's default is `none` on every host. `tests/isa/legs.py` compares each JIT leg with the interpreter's, case by case: 0 of 43456 differ on macOS x86_64 (Rosetta 2), both Windows builds and Linux x86-64, where the old code differed in 30542 to 30744 (64-bit Windows under its old default: 108). The dyngen line and two stale lines left `exceptions.txt`. Speed (million instructions a second): on 64-bit Windows the bench's scalar FP loop went from 398 to 698 and a loop of fadds alone from 375 to 1140; on 32-bit Windows 183 to 421 and 916 to 1043, with a loop of fmadds alone down from 860 to 523. Against the precompiled ops, which the other hosts ran until now, the scalar loop is 9% faster and the loops of one operation alone about half as fast; `SS_JIT_FP_INLINE=0` brings the precompiled ops back. The Quake III timedemo and iTunes's visualizer are unchanged on Windows. On 32-bit x86 the compiled add, subtract, multiply and divide round once, where the interpreter's x87 code can round twice (Next steps): a rare last-bit difference between the two, not seen in the tests.
 
+2026-12-22 (fix/linux-x86-jit): the dyngen JIT runs on Linux x86-64 on a stock kernel, with configure's defaults and no root setting. Real addressing needs guest page 0 at host address 0 (`vm.mmap_min_addr` 0), and the precompiled ops add no offset, so direct addressing had no JIT. The default there is now direct addressing 64 KB up, with the ops compiled at build time and the offset a constant in them; Linux maps at fixed addresses, so Windows' one block (`MEM_BULK`) is not needed. The guest's areas are reserved at start-up (`vm_low.h`), which keeps the code cache and the JIT's data out of guest memory and below the executable at 0x78048000; `tests/vmalloc` checks it. Four faults came out on the way: an off-by-one buffer in dyngen itself (stopped by Ubuntu's fortified build); `op_jump_next_A0` laid out past its `ret` by current GCC (as on 64-bit Windows); `op_execute` saving four of the five registers the ops keep (r14 was left changed for its caller); and `spin_unlock` in `Unix/sysdeps.h`, which GCC wrote before the flags update it guards, in `op_spcflags_clear` and `check_spcflags` (fixed in the Windows header on 2026-12-21; `tests/spinlock`). Arch Linux (GCC 16) and WSL2 Ubuntu 24.04 (GCC 13): 9.0.4 and 9.2.2 boot with the JIT (counts and the 9.2.2 start-up fault that is left: Open faults); SRBench 4.1 s with the JIT against 17.4 s without; boot to the Finder 6.3 s against 10.0 s (9.0.4) and 8.0 s against 12.5 s (9.2.2). `tests/isa`: the interpreter as before (834 + 31 excepted); the JIT legs 786 match, 71 excepted, and differ on the 8 `lfs` rows (Open faults), as macOS x86-64 does. Left: 32-bit Linux x86 (real addressing and precompiled ops, as before; the same change would serve, but neither host has a 32-bit C library, compiler runtime or SDL3 to build it); a run on a display; seamless mode; a comparison with the precompiled ops under real addressing, which needs a host with `vm.mmap_min_addr` 0. `--enable-addressing=real` still builds that. The AltiVec self-test fails 2 of 110 there in the interpreter, with and without the JIT (vct* bounds, vrfim under round-to-minus-infinity): not looked into.
+
 ### Recorded results for every instruction
 
 `tests/isa/run.sh check` compares a digest of every instruction's results
@@ -5266,8 +5279,8 @@ finds changes; it does not show which result is correct. The work is in
   fuse it, as on x86 (vmaddfp calls fmaf since #24); GCC's x87 code rounds
   fdiv twice (64-bit precision, then double). op_cvt_fp2si converts to int64 unchecked,
   so vctsxs and vctuxs saturate large values low. On Linux x86 the
-  precompiled dyngen templates need real addressing; under direct
-  addressing the JIT's memory accesses miss. The arm64 baseline is wrong
+  precompiled dyngen templates need real addressing (since 2026-12-22
+  x86-64 compiles its ops for direct addressing instead). The arm64 baseline is wrong
   in fctiw ties (no mathlib_lrint). The zero signs and directed rounding
   of fnmadd and fnmsub, and scalar FP NaN results, follow the architecture
   since #15 (re-recorded 2026-12-12); the x86 rows were checked again

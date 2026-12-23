@@ -283,6 +283,37 @@ asm(".text\n"
 	"op_exec_return_offset:\n"
 	"\t.long .Lop_exec_return-op_execute\n"
 	".text\n");
+#elif defined(__x86_64__) && defined(__linux__)
+// Linux on x86-64, ops compiled at build time: written out, as for 64-bit
+// Windows above. The ops keep the emulator's registers in rbx, rbp and
+// r12 to r14, all of which a function must preserve, and the C version
+// below saves only the four that this file names: r14 (T3, which
+// ppc-dyngen-ops.cpp adds) came back changed to the C++ code that called
+// op_execute. Every such register is saved here. rsp is left at 0 modulo
+// 16, as the C version leaves it: the only calls the ops make are those of
+// the op_invoke helpers below, which are cut out after their function's
+// prologue and call with rsp as they find it. There is no relocation,
+// since the code is copied into the code cache.
+asm(".text\n"
+	".globl op_execute\n"
+	".type op_execute,@function\n"
+	"op_execute:\n"
+	"\tpush %rbp\n\tpush %rbx\n\tpush %r12\n\tpush %r13\n\tpush %r14\n\tpush %r15\n"
+	"\tsub $8,%rsp\n"
+	"\tmov %rsi,%rbp\n"
+	"\tjmp *%rdi\n"
+	".Lop_exec_return:\n"
+	"\tadd $8,%rsp\n"
+	"\tpop %r15\n\tpop %r14\n\tpop %r13\n\tpop %r12\n\tpop %rbx\n\tpop %rbp\n"
+	"\tret\n"
+	".size op_execute,.-op_execute\n"
+	".section .data\n"
+	".globl op_exec_return_offset\n"
+	".type op_exec_return_offset,@object\n"
+	"op_exec_return_offset:\n"
+	"\t.long .Lop_exec_return-op_execute\n"
+	".size op_exec_return_offset,4\n"
+	".text\n");
 #else
 void OPPROTO op_execute(uint8 *entry_point, basic_cpu *this_cpu)
 {
