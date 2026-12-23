@@ -5469,6 +5469,22 @@ blend equation, texture levels and separate specular; then 3D textures,
 the one stage that makes "1.2" honest. Open: which target, and what
 GL_VERSION should say.
 
+**The pixel path to Apple's 1.2.4 (2026-12-22).** Every format and type
+of glDrawPixels, glReadPixels, glTexImage and their kin, glPixelStore,
+glPixelTransfer and the pixel maps, glCopyPixels, depth and stencil
+pictures, 1D textures, proxies, glCopyTexImage, glGetTexImage, the
+accumulation buffer and both stipples are done on the CPU, into the one
+texture format the GPU module had (`gl_image.h`, `gl_pixelio.cpp`,
+`gl_values.cpp`). Apple's library is the measure: scripts
+(`tools/gl/scripts`, run by `mkglscript.py` in a 9.2.2 guest) record its
+errors and bytes, and `tests/opengl/test_script.cpp` runs the same calls
+here: 6807 calls and 2032 regions, with 57 differences kept on purpose,
+each with its reason in `tests/opengl/apple/*.known.txt`. Where Apple's
+differs from OpenGL, Apple's is matched and the code says so. Left:
+texture borders are kept but not sampled; bitmaps and pictures are never
+textured; no auxiliary buffers; polygon stipple takes the second texture
+unit, so it is skipped when a program uses both.
+
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction
   tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:

@@ -727,7 +727,16 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   what the state machine answers of OpenGL 1.0 to 1.2 (each call, glGet
   name, capability and pixel format) and compares the list with
   `tests/opengl/coverage.txt`: a changed line is a feature gained or
-  lost. `python3 tools/gl/mkglprobe.py` makes "SheepRazor GL Probe", a
+  lost. Before it, `test_script` runs the scripts of `tools/gl/scripts`
+  (pixel formats, pixel store, textures, buffers; it needs Python 3) and
+  compares each call's error and each result with what Apple's OpenGL
+  1.2.4 gave (`tests/opengl/apple/NAME.txt`); `NAME.known.txt` lists
+  the differences kept, each with its reason. `python3
+  tools/gl/mkglscript.py make NAME FILE` makes a script into a guest
+  program that runs at start-up and waits, and `mkglscript.py read NAME
+  PORT` prints its results through testctl: with `opengl false` and
+  Apple's library in Extensions, Apple's; `mkglscript.py compare NAME A
+  B` compares two such files. `python3 tools/gl/mkglprobe.py` makes "SheepRazor GL Probe", a
   guest program that keeps an OpenGLLibrary's strings, some limits and
   the error after each of a list of OpenGL 1.2 and extension calls, then
   waits; `mkglprobe.py --read PORT` prints them through testctl. With
