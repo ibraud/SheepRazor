@@ -110,8 +110,8 @@ uint32 check_MatrixMode(Context *, int, const Arg *a)
 uint32 check_Buffer(Context *c, int f, const Arg *a)
 {
 	const uint32 b = a[0].u;
-	if (b >= GL_AUX0 && b < GL_AUX0 + AUX_BUFFERS)
-		return 0;
+	if (b >= GL_AUX0 && b < GL_AUX0 + 4)		// The four names Apple's has
+		return b < GL_AUX0 + AUX_BUFFERS ? 0 : O;
 	if (b != GL_NONE && (b < GL_FRONT_LEFT || b > GL_FRONT_AND_BACK))
 		return E;
 	if (b == GL_RIGHT || b == GL_FRONT_RIGHT || b == GL_BACK_RIGHT)
@@ -391,87 +391,7 @@ uint32 check_BindTexture(Context *c, int, const Arg *a)
 	if (a[1].u == 0)
 		return 0;
 	const Texture *t = find_texture(c, a[1].u);
-	return t && t->dim && t->dim != (a[0].u == GL_TEXTURE_1D ? 1 : 2) ? O : 0;
-}
-
-// Whether a size is a power of two plus the border's two texels
-bool texture_size(int32 n, int32 border)
-{
-	const int32 inner = n - 2 * border;
-	return inner >= 0 && inner <= MAX_TEXTURE_SIZE && (inner & (inner - 1)) == 0;
-}
-
-// What is wrong with an image's format and type. Apple's gives
-// GL_INVALID_OPERATION for a format that is none, where the specification
-// has GL_INVALID_ENUM.
-uint32 check_format_type(uint32 format, uint32 type, bool index_ok)
-{
-	const bool packed = type == GL_UNSIGNED_BYTE_3_3_2 || type == GL_UNSIGNED_BYTE_2_3_3_REV
-		|| (type >= GL_UNSIGNED_SHORT_4_4_4_4 && type <= GL_UNSIGNED_INT_10_10_10_2)
-		|| (type >= GL_UNSIGNED_SHORT_5_6_5 && type <= GL_UNSIGNED_INT_2_10_10_10_REV);
-	if (!(type >= GL_BYTE && type <= GL_FLOAT) && type != GL_BITMAP && !packed)
-		return E;
-	const bool colour = (format >= GL_RED && format <= GL_LUMINANCE_ALPHA) || format == GL_BGR || format == GL_BGRA
-		|| format == GL_ABGR_EXT;
-	if (!colour && !(index_ok && format == GL_COLOR_INDEX))
-		return O;
-	if (type == GL_BITMAP)
-		return format == GL_COLOR_INDEX ? 0 : E;
-	if (!packed)
-		return 0;
-	// A packed type holds all of a pixel: three components or four
-	const bool three = type == GL_UNSIGNED_BYTE_3_3_2 || type == GL_UNSIGNED_BYTE_2_3_3_REV
-		|| type == GL_UNSIGNED_SHORT_5_6_5 || type == GL_UNSIGNED_SHORT_5_6_5_REV;
-	if (three)
-		return format == GL_RGB || format == GL_BGR ? 0 : O;
-	return format == GL_RGBA || format == GL_BGRA || format == GL_ABGR_EXT ? 0 : O;
-}
-
-// glTexImage2D. An image that passes is noted for glGetTexLevelParameter.
-// A border that is neither 0 nor 1 is GL_INVALID_ENUM in Apple's, where
-// the specification has GL_INVALID_VALUE.
-uint32 check_TexImage2D(Context *c, int, const Arg *a)
-{
-	const uint32 target = a[0].u, internal = a[2].u;
-	const int32 level = (int32)a[1].u, w = (int32)a[3].u, h = (int32)a[4].u, border = (int32)a[5].u;
-	if (target != GL_TEXTURE_2D && target != GL_PROXY_TEXTURE_2D)
-		return E;
-	uint32 e = 0;
-	if (level < 0 || level >= MAX_LEVELS)
-		e = V;
-	else if (texture_base_format(internal) == 0)
-		e = E;
-	else if (border != 0 && border != 1)
-		e = E;
-	else if (!texture_size(w, border) || !texture_size(h, border))
-		e = V;
-	else
-		e = check_format_type(a[6].u, a[7].u, true);
-	// A proxy that cannot be is no error: its level reads as nothing
-	if (target == GL_PROXY_TEXTURE_2D && e) {
-		c->proxy_2d = TexLevel();
-		c->proxy_2d.internal = 0;
-		return 0;
-	}
-	if (e)
-		return e;
-	if (w - 2 * border == 0 || h - 2 * border == 0)		// No image: the level stays as it was, in Apple's
-		return 0;
-	TexLevel &l = target == GL_PROXY_TEXTURE_2D ? c->proxy_2d : target_texture(c, target).level[level];
-	l.w = w;
-	l.h = h;
-	l.border = border;
-	l.internal = internal;
-	// A bitmap of colour indices: Apple's software renderer keeps the level's
-	// size and then has no memory for the image
-	return a[6].u == GL_COLOR_INDEX && a[7].u == GL_BITMAP ? GL_OUT_OF_MEMORY : 0;
-}
-
-uint32 check_TexSubImage2D(Context *, int, const Arg *a)
-{
-	if (a[0].u != GL_TEXTURE_2D)
-		return E;
-	return check_format_type(a[6].u, a[7].u, true);
+	return t && t->target && t->target != a[0].u ? O : 0;
 }
 
 uint32 check_Count(Context *, int, const Arg *a)
@@ -614,8 +534,9 @@ const struct { int f; Check check; } checks[] = {
 	{F_glLockArraysEXT, check_LockArrays}, {F_glUnlockArraysEXT, check_LockArrays},
 	{F_glClipPlane, check_ClipPlane}, {F_glGetClipPlane, check_ClipPlane}, {F_glGetLightfv, check_GetLight},
 	{F_glGetLightiv, check_GetLight}, {F_glGetMaterialfv, check_GetMaterial},
-	{F_glGetMaterialiv, check_GetMaterial}, {F_glTexImage2D, check_TexImage2D},
-	{F_glTexSubImage2D, check_TexSubImage2D}
+	{F_glGetMaterialiv, check_GetMaterial}
+	// glTexImage, glTexSubImage and the other calls that take or give an
+	// image say what is wrong themselves (gl_texture.cpp, gl_raster.cpp)
 };
 
 // The calls that may come between glBegin and glEnd, besides the variants

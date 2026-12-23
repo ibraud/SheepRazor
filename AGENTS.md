@@ -741,7 +741,16 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   prints its answers through testctl: with our library they include
   the agl calls and glGetString, which the test without a guest leaves
   out. After adding calls to `oracle_cases.py`, run it with Apple's
-  library (`opengl false`) and save the lines as `oracle_apple.txt`. `python3 tools/gl/mkglprobe.py` makes "SheepRazor GL Probe", a
+  library (`opengl false`) and save the lines as `oracle_apple.txt`. Then `test_script` runs the scripts of `tools/gl/scripts`
+  (pixel formats, pixel store, textures, buffers; it needs Python 3) and
+  compares each call's error and each result with what Apple's OpenGL
+  1.2.4 gave (`tests/opengl/apple/NAME.txt`); `NAME.known.txt` lists
+  the differences kept, each with its reason. `python3
+  tools/gl/mkglscript.py make NAME FILE` makes a script into a guest
+  program that runs at start-up and waits, and `mkglscript.py read NAME
+  PORT` prints its results through testctl: with `opengl false` and
+  Apple's library in Extensions, Apple's; `mkglscript.py compare NAME A
+  B` compares two such files. `python3 tools/gl/mkglprobe.py` makes "SheepRazor GL Probe", a
   guest program that keeps an OpenGLLibrary's strings, some limits and
   the error after each of a list of OpenGL 1.2 and extension calls, then
   waits; `mkglprobe.py --read PORT` prints them through testctl. With

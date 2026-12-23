@@ -96,9 +96,10 @@ void set_scissor(Context *c, gpu::State &s, bool viewport)
 static const Texture *unit_texture(Context *c, int u)
 {
 	const TexUnit &t = c->a.tu[u];
-	if (!t.texture_2d)
+	// The 2D texture where both are enabled
+	if (!t.texture_2d && !t.texture_1d)
 		return NULL;
-	const Texture *x = find_texture(c, t.bound_2d);
+	const Texture *x = t.texture_2d ? find_texture(c, t.bound_2d) : find_texture_1d(c, t.bound_1d);
 	return x && x->gpu && (x->defined & 1) ? x : NULL;
 }
 
@@ -137,6 +138,8 @@ int units_available()
 static uint8 color_mask_off(const Context *c)
 {
 	const Attribs &a = c->a;
+	if (a.draw_buffer == 0)
+		return 0xf;				// glDrawBuffer(GL_NONE): no colour is written
 	return (a.color_mask[0] ? 0 : 1) | (a.color_mask[1] ? 0 : 2) | (a.color_mask[2] ? 0 : 4)
 		| (a.color_mask[3] && c->format.alpha ? 0 : 8);
 }
@@ -266,8 +269,11 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 	c->as.out.clear();
 	c->as.height = c->h;
 	assemble(c->a, env, mode, v, n, c->as);
-	if (!c->as.out.empty())
-		gpu::Draw(c->target, s, &c->as.out[0], (int)c->as.out.size());
+	if (c->as.out.empty())
+		return;
+	if (c->a.polygon_stipple && mode >= GL_TRIANGLES && c->a.polygon_mode[0] == GL_FILL && c->a.polygon_mode[1] == GL_FILL)
+		stipple_polygons(c, s, c->as.out);
+	gpu::Draw(c->target, s, &c->as.out[0], (int)c->as.out.size());
 }
 
 // Clears part of the target, or some of its channels: a rectangle over the
@@ -305,11 +311,12 @@ static void clear_rect(Context *c, gpu::State &s, bool color, bool depth, bool s
 static void clear(Context *c, uint32 mask)
 {
 	if (mask & GL_ACCUM_BUFFER_BIT)
-		Missing("the accumulation buffer");
+		accum_clear(c);
 	if (!c->target || c->list_mode == GL_COMPILE)
 		return;
 	const Attribs &a = c->a;
-	const bool any_color = a.color_mask[0] || a.color_mask[1] || a.color_mask[2] || (a.color_mask[3] && c->format.alpha);
+	const bool any_color = a.draw_buffer != 0
+		&& (a.color_mask[0] || a.color_mask[1] || a.color_mask[2] || (a.color_mask[3] && c->format.alpha));
 	const bool color = (mask & GL_COLOR_BUFFER_BIT) && any_color;
 	const bool depth = (mask & GL_DEPTH_BUFFER_BIT) && c->format.depth && a.depth_mask;
 	// The stencil clears to its clear value under the write mask

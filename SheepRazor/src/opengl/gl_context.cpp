@@ -248,6 +248,8 @@ void SharedDelete(Shared *s)
 	for (std::map<uint32, Texture>::iterator i = s->textures.begin(); i != s->textures.end(); ++i)
 		if (i->second.gpu)
 			gpu::TextureDelete(i->second.gpu);
+	if (s->default_1d.gpu)
+		gpu::TextureDelete(s->default_1d.gpu);
 	delete s;
 }
 
@@ -264,7 +266,8 @@ void make_handlers()
 	make_checks();
 	static const CallEntry *const tables[] = {
 		context_calls, query_calls, vertex_calls, transform_calls, modes_calls, draw_calls, texture_calls,
-		texgen_calls, raster_calls, lists_calls, lighting_calls, attrib_calls, eval_calls, feedback_calls
+		texgen_calls, raster_calls, lists_calls, lighting_calls, attrib_calls, eval_calls, feedback_calls,
+		pixelio_calls, values_calls
 	};
 	for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++)
 		for (const CallEntry *e = tables[t]; e->f >= 0; e++) {
@@ -292,8 +295,6 @@ Context *ContextNew(Shared *s, const Format &f)
 	c->a.draw_buffer = c->a.read_buffer = f.double_buffer ? GL_BACK : GL_FRONT;
 	c->a.enabled.insert(GL_DITHER);
 	init_maps(c);
-	for (int i = 0; i < PIXEL_MAPS; i++)
-		c->pixel_map[i].assign(1, 0.0f);
 	s->contexts.insert(c);
 	return c;
 }
@@ -305,6 +306,8 @@ void ContextDelete(Context *c)
 	c->shared->contexts.erase(c);
 	if (c->target)
 		gpu::TargetDelete(c->target);
+	if (c->stipple_texture)
+		gpu::TextureDelete(c->stipple_texture);
 	delete c;
 }
 

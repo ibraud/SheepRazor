@@ -1,4 +1,4 @@
-call glAccum: not done
+call glAccum: handled
 call glActiveTextureARB: handled
 call glAlphaFunc: handled
 call glAreTexturesResident: handled
@@ -54,7 +54,7 @@ call glColor4usv: handled
 call glColorMask: handled
 call glColorMaterial: handled
 call glColorPointer: handled
-call glCopyPixels: not done
+call glCopyPixels: handled
 call glCopyTexImage1D: handled
 call glCopyTexImage2D: handled
 call glCopyTexSubImage1D: handled
@@ -124,7 +124,7 @@ call glGetTexEnviv: handled
 call glGetTexGendv: handled
 call glGetTexGenfv: handled
 call glGetTexGeniv: handled
-call glGetTexImage: not done
+call glGetTexImage: handled
 call glGetTexLevelParameterfv: handled
 call glGetTexLevelParameteriv: handled
 call glGetTexParameterfv: handled
@@ -707,7 +707,7 @@ enable GL_SCISSOR_TEST (1.0): changes the drawing
 enable GL_TEXTURE_1D (1.0): no change
 enable GL_TEXTURE_2D (1.0): changes the drawing
 enable GL_POINT_SMOOTH (1.0): no change
-enable GL_LINE_STIPPLE (1.0): no change
+enable GL_LINE_STIPPLE (1.0): changes the drawing
 enable GL_POLYGON_STIPPLE (1.0): no change
 enable GL_LIGHTING (1.0): changes the drawing
 enable GL_COLOR_MATERIAL (1.0): changes the drawing
@@ -807,134 +807,134 @@ set glLineWidth 4: changes the drawing
 set glPointSize 4: changes the drawing
 set glColorMask red off: changes the drawing
 set glDepthRange 0.25 0.75: changes the drawing
-set glDrawBuffer GL_NONE: no change
+set glDrawBuffer GL_NONE: changes the drawing
 set glHint GL_PERSPECTIVE_CORRECTION_HINT GL_FASTEST: no change
-set glPixelTransfer GL_RED_SCALE 0.5 before a texture image: no change
+set glPixelTransfer GL_RED_SCALE 0.5 before a texture image: changes the texels
 set glInterleavedArrays GL_C4UB_V3F and glDrawArrays: changes the drawing
-set glCopyTexSubImage2D into the bound texture: no change; not done: copying to textures
-set glTexImage2D with a border: taken; not done: texture borders
+set glCopyTexSubImage2D into the bound texture: changes the drawing
+set glTexImage2D with a border: taken
 set glPushAttrib GL_CURRENT_BIT, glEnable GL_FOG, glPopAttrib (fog should stay on, so change): changes the drawing
 set glMaterialfv in a display list, its values changed before glCallList: the recorded values
-image COLOR_INDEX UNSIGNED_BYTE: glDrawPixels no, glReadPixels no
-image COLOR_INDEX BYTE: glDrawPixels no, glReadPixels no
-image COLOR_INDEX BITMAP: glDrawPixels no, glReadPixels no
-image COLOR_INDEX UNSIGNED_SHORT: glDrawPixels no, glReadPixels no
-image COLOR_INDEX SHORT: glDrawPixels no, glReadPixels no
-image COLOR_INDEX UNSIGNED_INT: glDrawPixels no, glReadPixels no
-image COLOR_INDEX INT: glDrawPixels no, glReadPixels no
-image COLOR_INDEX FLOAT: glDrawPixels no, glReadPixels no
-image STENCIL_INDEX UNSIGNED_BYTE: glDrawPixels no, glReadPixels no
-image STENCIL_INDEX BYTE: glDrawPixels no, glReadPixels no
-image STENCIL_INDEX BITMAP: glDrawPixels no, glReadPixels no
-image STENCIL_INDEX UNSIGNED_SHORT: glDrawPixels no, glReadPixels no
-image STENCIL_INDEX SHORT: glDrawPixels no, glReadPixels no
-image STENCIL_INDEX UNSIGNED_INT: glDrawPixels no, glReadPixels no
-image STENCIL_INDEX INT: glDrawPixels no, glReadPixels no
-image STENCIL_INDEX FLOAT: glDrawPixels no, glReadPixels no
-image DEPTH_COMPONENT UNSIGNED_BYTE: glDrawPixels no, glReadPixels no
-image DEPTH_COMPONENT BYTE: glDrawPixels no, glReadPixels no
-image DEPTH_COMPONENT UNSIGNED_SHORT: glDrawPixels no, glReadPixels no
-image DEPTH_COMPONENT SHORT: glDrawPixels no, glReadPixels no
-image DEPTH_COMPONENT UNSIGNED_INT: glDrawPixels no, glReadPixels no
-image DEPTH_COMPONENT INT: glDrawPixels no, glReadPixels no
-image DEPTH_COMPONENT FLOAT: glDrawPixels no, glReadPixels no
-image RED UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RED BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RED UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RED SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RED UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RED INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RED FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image GREEN UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image GREEN BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image GREEN UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image GREEN SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image GREEN UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image GREEN INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image GREEN FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BLUE UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BLUE BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BLUE UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BLUE SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BLUE UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BLUE INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BLUE FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image ALPHA UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image ALPHA BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image ALPHA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image ALPHA SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image ALPHA UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image ALPHA INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image ALPHA FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image COLOR_INDEX UNSIGNED_BYTE: glDrawPixels yes, glReadPixels no
+image COLOR_INDEX BYTE: glDrawPixels yes, glReadPixels no
+image COLOR_INDEX BITMAP: glDrawPixels yes, glReadPixels no
+image COLOR_INDEX UNSIGNED_SHORT: glDrawPixels yes, glReadPixels no
+image COLOR_INDEX SHORT: glDrawPixels yes, glReadPixels no
+image COLOR_INDEX UNSIGNED_INT: glDrawPixels yes, glReadPixels no
+image COLOR_INDEX INT: glDrawPixels yes, glReadPixels no
+image COLOR_INDEX FLOAT: glDrawPixels yes, glReadPixels no
+image STENCIL_INDEX UNSIGNED_BYTE: glDrawPixels yes, glReadPixels yes
+image STENCIL_INDEX BYTE: glDrawPixels yes, glReadPixels yes
+image STENCIL_INDEX BITMAP: glDrawPixels yes, glReadPixels no
+image STENCIL_INDEX UNSIGNED_SHORT: glDrawPixels yes, glReadPixels yes
+image STENCIL_INDEX SHORT: glDrawPixels yes, glReadPixels yes
+image STENCIL_INDEX UNSIGNED_INT: glDrawPixels yes, glReadPixels yes
+image STENCIL_INDEX INT: glDrawPixels yes, glReadPixels yes
+image STENCIL_INDEX FLOAT: glDrawPixels yes, glReadPixels yes
+image DEPTH_COMPONENT UNSIGNED_BYTE: glDrawPixels yes, glReadPixels yes
+image DEPTH_COMPONENT BYTE: glDrawPixels yes, glReadPixels yes
+image DEPTH_COMPONENT UNSIGNED_SHORT: glDrawPixels yes, glReadPixels yes
+image DEPTH_COMPONENT SHORT: glDrawPixels yes, glReadPixels yes
+image DEPTH_COMPONENT UNSIGNED_INT: glDrawPixels yes, glReadPixels yes
+image DEPTH_COMPONENT INT: glDrawPixels yes, glReadPixels yes
+image DEPTH_COMPONENT FLOAT: glDrawPixels yes, glReadPixels yes
+image RED UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RED BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RED UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RED SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RED UNSIGNED_INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RED INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RED FLOAT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image GREEN UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image GREEN BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image GREEN UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image GREEN SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image GREEN UNSIGNED_INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image GREEN INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image GREEN FLOAT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BLUE UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BLUE BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BLUE UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BLUE SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BLUE UNSIGNED_INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BLUE INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BLUE FLOAT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ALPHA UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ALPHA BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ALPHA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ALPHA SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ALPHA UNSIGNED_INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ALPHA INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ALPHA FLOAT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
 image RGB UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
-image RGB BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGB UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGB SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGB UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGB INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGB FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGB UNSIGNED_BYTE_3_3_2: glTexImage2D no, glDrawPixels no, glReadPixels no
-image RGB UNSIGNED_BYTE_2_3_3_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
-image RGB UNSIGNED_SHORT_5_6_5: glTexImage2D no, glDrawPixels yes, glReadPixels no
-image RGB UNSIGNED_SHORT_5_6_5_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image RGB BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGB UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGB SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGB UNSIGNED_INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGB INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGB FLOAT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGB UNSIGNED_BYTE_3_3_2: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGB UNSIGNED_BYTE_2_3_3_REV: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGB UNSIGNED_SHORT_5_6_5: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGB UNSIGNED_SHORT_5_6_5_REV: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
 image RGBA UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
-image RGBA BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGBA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGBA SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGBA UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGBA INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGBA FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image RGBA UNSIGNED_SHORT_4_4_4_4: glTexImage2D no, glDrawPixels yes, glReadPixels no
-image RGBA UNSIGNED_SHORT_4_4_4_4_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
-image RGBA UNSIGNED_SHORT_5_5_5_1: glTexImage2D no, glDrawPixels yes, glReadPixels no
-image RGBA UNSIGNED_SHORT_1_5_5_5_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
-image RGBA UNSIGNED_INT_8_8_8_8: glTexImage2D no, glDrawPixels no, glReadPixels no
-image RGBA UNSIGNED_INT_8_8_8_8_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
-image RGBA UNSIGNED_INT_10_10_10_2: glTexImage2D no, glDrawPixels no, glReadPixels no
-image RGBA UNSIGNED_INT_2_10_10_10_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
-image LUMINANCE UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE_ALPHA UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE_ALPHA BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE_ALPHA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE_ALPHA SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE_ALPHA UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE_ALPHA INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image LUMINANCE_ALPHA FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGR UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels no
-image BGR BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGR UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGR SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGR UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGR INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGR FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGBA BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA UNSIGNED_INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA FLOAT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA UNSIGNED_SHORT_4_4_4_4: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA UNSIGNED_SHORT_4_4_4_4_REV: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA UNSIGNED_SHORT_5_5_5_1: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA UNSIGNED_SHORT_1_5_5_5_REV: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA UNSIGNED_INT_8_8_8_8: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA UNSIGNED_INT_8_8_8_8_REV: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA UNSIGNED_INT_10_10_10_2: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA UNSIGNED_INT_2_10_10_10_REV: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE UNSIGNED_INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE FLOAT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE_ALPHA UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE_ALPHA BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE_ALPHA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE_ALPHA SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE_ALPHA UNSIGNED_INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE_ALPHA INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image LUMINANCE_ALPHA FLOAT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGR UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGR BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGR UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGR SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGR UNSIGNED_INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGR INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGR FLOAT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
 image BGRA UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
-image BGRA BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGRA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGRA SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGRA UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGRA INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGRA FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
-image BGRA UNSIGNED_SHORT_4_4_4_4: glTexImage2D no, glDrawPixels yes, glReadPixels no
-image BGRA UNSIGNED_SHORT_4_4_4_4_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
-image BGRA UNSIGNED_SHORT_5_5_5_1: glTexImage2D no, glDrawPixels yes, glReadPixels no
-image BGRA UNSIGNED_SHORT_1_5_5_5_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
-image BGRA UNSIGNED_INT_8_8_8_8: glTexImage2D no, glDrawPixels no, glReadPixels no
-image BGRA UNSIGNED_INT_8_8_8_8_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
-image BGRA UNSIGNED_INT_10_10_10_2: glTexImage2D no, glDrawPixels no, glReadPixels no
-image BGRA UNSIGNED_INT_2_10_10_10_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
-image ABGR_EXT UNSIGNED_BYTE: glTexImage2D no, glDrawPixels no, glReadPixels no
-image ABGR_EXT BYTE: glTexImage2D no, glDrawPixels no, glReadPixels no
-image ABGR_EXT UNSIGNED_SHORT: glTexImage2D no, glDrawPixels no, glReadPixels no
-image ABGR_EXT SHORT: glTexImage2D no, glDrawPixels no, glReadPixels no
-image ABGR_EXT UNSIGNED_INT: glTexImage2D no, glDrawPixels no, glReadPixels no
-image ABGR_EXT INT: glTexImage2D no, glDrawPixels no, glReadPixels no
-image ABGR_EXT FLOAT: glTexImage2D no, glDrawPixels no, glReadPixels no
+image BGRA BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA UNSIGNED_INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA FLOAT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA UNSIGNED_SHORT_4_4_4_4: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA UNSIGNED_SHORT_4_4_4_4_REV: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA UNSIGNED_SHORT_5_5_5_1: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA UNSIGNED_SHORT_1_5_5_5_REV: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA UNSIGNED_INT_8_8_8_8: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA UNSIGNED_INT_8_8_8_8_REV: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA UNSIGNED_INT_10_10_10_2: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA UNSIGNED_INT_2_10_10_10_REV: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ABGR_EXT UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ABGR_EXT BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ABGR_EXT UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ABGR_EXT SHORT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ABGR_EXT UNSIGNED_INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ABGR_EXT INT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image ABGR_EXT FLOAT: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
 image ABGR_EXT UNSIGNED_SHORT_4_4_4_4: glTexImage2D no, glDrawPixels no, glReadPixels no
 image ABGR_EXT UNSIGNED_SHORT_4_4_4_4_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
 image ABGR_EXT UNSIGNED_SHORT_5_5_5_1: glTexImage2D no, glDrawPixels no, glReadPixels no

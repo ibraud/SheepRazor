@@ -79,6 +79,8 @@ static void set_enabled(Context *c, uint32 cap, bool on)
 		a.tu[c->active_unit].texgen[cap - GL_TEXTURE_GEN_S].on = on;
 		break;
 	case GL_FOG: a.fog = on; break;
+	case 0x0B42: a.polygon_stipple = on; break;		// GL_POLYGON_STIPPLE
+	case 0x0B24: a.line_stipple = on; break;			// GL_LINE_STIPPLE
 	default:
 		if (cap >= GL_LIGHT0 && cap < GL_LIGHT0 + light::LIGHTS) {
 			a.lit.light[cap - GL_LIGHT0].on = on;
@@ -86,8 +88,7 @@ static void set_enabled(Context *c, uint32 cap, bool on)
 		}
 		if (!on)
 			break;
-		if (cap == GL_TEXTURE_1D) Missing("1D textures");
-		else if (cap == GL_COLOR_LOGIC_OP) Missing("logic ops");
+		if (cap == GL_COLOR_LOGIC_OP) Missing("logic ops");
 		break;
 	}
 }
@@ -123,15 +124,24 @@ static uint32 on_Scissor(Context *c, int, const Arg *a)
 	return 0;
 }
 
-static uint32 on_DrawBuffer(Context *c, int, const Arg *a)
+// glDrawBuffer and glReadBuffer. There is one colour buffer here, which
+// every buffer there is names; GL_NONE draws no colour. The right buffers
+// (there is no stereo), the auxiliary ones past AUX_BUFFERS (there are
+// none; Apple's has four) and, to read from, GL_FRONT_AND_BACK are
+// GL_INVALID_OPERATION (gl_check.cpp says so before this is called), and
+// leave the buffer as it was. Apple's takes GL_NONE to read from, and so
+// does this.
+static uint32 on_DrawBuffer(Context *c, int f, const Arg *a)
 {
-	c->a.draw_buffer = a[0].u;
-	return 0;
-}
-
-static uint32 on_ReadBuffer(Context *c, int, const Arg *a)
-{
-	c->a.read_buffer = a[0].u;
+	const uint32 b = a[0].u;
+	const bool right = b == GL_FRONT_RIGHT || b == GL_BACK_RIGHT || b == GL_RIGHT;
+	const bool aux = b >= GL_AUX0 && b < GL_AUX0 + 4;
+	if (b != 0 && !(b >= GL_FRONT_LEFT && b <= GL_FRONT_AND_BACK) && !aux)
+		set_error(c, GL_INVALID_ENUM);
+	else if (right || (aux && b >= GL_AUX0 + AUX_BUFFERS) || (f == F_glReadBuffer && b == GL_FRONT_AND_BACK))
+		set_error(c, GL_INVALID_OPERATION);
+	else
+		(f == F_glReadBuffer ? c->a.read_buffer : c->a.draw_buffer) = b;
 	return 0;
 }
 
@@ -351,7 +361,7 @@ const CallEntry modes_calls[] = {
 	{F_glDepthRange, on_DepthRange},
 	{F_glScissor, on_Scissor},
 	{F_glDrawBuffer, on_DrawBuffer},
-	{F_glReadBuffer, on_ReadBuffer},
+	{F_glReadBuffer, on_DrawBuffer},
 	{F_glClipPlane, on_ClipPlane},
 	{F_glGetClipPlane, on_GetClipPlane},
 	{F_glEnable, on_Enable},

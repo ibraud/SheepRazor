@@ -9,6 +9,12 @@
 # Then the state machine's answers to the calls of tools/gl/oracle_cases.py
 # against those of Apple's OpenGL 1.2.4 (test_oracle.cpp, oracle_apple.txt,
 # oracle_exceptions.txt; needs Python 3).
+# Then the pixel path against Apple's OpenGL 1.2.4 (test_script.cpp): the
+# scripts of tools/gl/scripts, which mkglscript.py also makes into a guest
+# program, run here on a pretend GPU and are compared with what the same
+# calls gave in a Mac OS 9.2.2 guest with Apple's library (apple/NAME.txt,
+# our measurements). apple/NAME.known.txt lists the differences that stay,
+# each with its reason. It needs Python 3.
 # Last, what the state machine answers of OpenGL 1.0 to 1.2 (test_coverage.cpp)
 # against coverage.txt. When a line differs because a feature was added or
 # dropped on purpose, write the file again:
@@ -38,6 +44,13 @@ mkdir -p "$out.d"
 python3 -I ../../tools/gl/mkgloracle.py --inc "$out.d/oracle_steps.inc" > /dev/null
 c++ -std=c++11 -O1 -Wall -I. -I"$out.d" -I../../tools/gl/gltest -o "$out" test_oracle.cpp ../../SheepRazor/src/opengl/gl_*.cpp
 "$out" oracle_apple.txt oracle_exceptions.txt
+out="${TMPDIR:-/tmp}/opengl_test_script"
+c++ -std=c++11 -O2 -Wall -I. -I../../tools/gl/gltest -o "$out" test_script.cpp ../../SheepRazor/src/opengl/gl_*.cpp
+for s in formats store tex buf plain; do
+	python3 -I ../../tools/gl/mkglscript.py text "$s" > "$out.$s.txt"
+	"$out" "$out.$s.txt" "apple/$s.txt" "apple/$s.known.txt" > "$out.$s.log" || { grep -A3 '^FAIL' "$out.$s.log" | head -40; tail -1 "$out.$s.log"; exit 1; }
+	tail -1 "$out.$s.log"
+done
 out="${TMPDIR:-/tmp}/opengl_test_coverage"
 c++ -std=c++11 -O2 -Wall -I. -I../../tools/gl/gltest -o "$out" test_coverage.cpp ../../SheepRazor/src/opengl/gl_*.cpp
 "$out" > "$out.txt"

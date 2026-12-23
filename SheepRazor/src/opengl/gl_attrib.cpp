@@ -72,6 +72,8 @@ static void sync_flags(Attribs &a)
 	a.normalize = e.count(GL_NORMALIZE) != 0;
 	a.lit.colour_material = e.count(GL_COLOR_MATERIAL) != 0;
 	a.fog = e.count(GL_FOG) != 0;
+	a.polygon_stipple = e.count(GL_POLYGON_STIPPLE) != 0;
+	a.line_stipple = e.count(GL_LINE_STIPPLE) != 0;
 	for (int i = 0; i < 6; i++)
 		a.clip_on[i] = e.count(GL_CLIP_PLANE0 + i) != 0;
 	for (int i = 0; i < light::LIGHTS; i++)
@@ -88,24 +90,24 @@ static void restore(Context *c, const SavedAttribs &s)
 	const uint32 m = s.mask;
 	if (m & CURRENT_BIT) {
 		COPY(color); COPY(normal); COPY(raster_valid); COPY(raster_pos); COPY(raster_color);
-		COPY(k.index); COPY(k.edge_flag); COPY(k.raster_index); COPY(k.raster_texcoord);
-		COPY(k.raster_distance); COPY(k.raster_w);
+		COPY(k.index); COPY(k.edge_flag); COPY(k.raster_index); COPY(raster_tex);
+		COPY(raster_distance); COPY(raster_w);
 		for (int i = 0; i < MAX_UNITS; i++)
 			COPY(tu[i].texcoord);
 	}
 	if (m & POINT_BIT)
 		COPY(point_size);
 	if (m & LINE_BIT) {
-		COPY(line_width); COPY(k.line_stipple_pattern); COPY(k.line_stipple_repeat);
+		COPY(line_width); COPY(line_pattern); COPY(line_repeat);
 	}
 	if (m & POLYGON_BIT) {
 		COPY(cull_mode); COPY(front_face); COPY(polygon_mode); COPY(offset_factor); COPY(offset_units);
 	}
-	if (m & POLYGON_STIPPLE_BIT)
-		COPY(k.polygon_stipple);
+	if (m & POLYGON_STIPPLE_BIT) {
+		COPY(stipple); COPY(stipple_set);
+	}
 	if (m & PIXEL_MODE_BIT) {
-		COPY(read_buffer); COPY(zoom); COPY(k.map_color); COPY(k.map_stencil); COPY(k.index_shift);
-		COPY(k.index_offset); COPY(k.scale); COPY(k.bias); COPY(k.depth_scale); COPY(k.depth_bias);
+		COPY(read_buffer); COPY(zoom); COPY(transfer);
 	}
 	if (m & LIGHTING_BIT) {
 		a.lit = o.lit;
@@ -118,7 +120,7 @@ static void restore(Context *c, const SavedAttribs &s)
 		COPY(depth_func); COPY(depth_mask); COPY(clear_depth);
 	}
 	if (m & ACCUM_BUFFER_BIT)
-		COPY(k.accum_clear);
+		COPY(clear_accum);
 	if (m & STENCIL_BUFFER_BIT) {
 		COPY(stencil_func); COPY(stencil_ref); COPY(stencil_value_mask); COPY(stencil_fail); COPY(stencil_zfail);
 		COPY(stencil_zpass); COPY(stencil_writemask); COPY(clear_stencil);
@@ -314,44 +316,6 @@ static uint32 on_Hint(Context *c, int, const Arg *a)
 	return 0;
 }
 
-static uint32 on_LineStipple(Context *c, int, const Arg *a)
-{
-	// The factor is kept as given, as Apple's is; the pattern is 16 bits
-	c->a.k.line_stipple_repeat = (int32)a[0].u;
-	c->a.k.line_stipple_pattern = a[1].u & 0xffff;
-	return 0;
-}
-
-static uint8 reverse_bits(uint8 b)
-{
-	b = (uint8)((b & 0xf0) >> 4 | (b & 0x0f) << 4);
-	b = (uint8)((b & 0xcc) >> 2 | (b & 0x33) << 2);
-	return (uint8)((b & 0xaa) >> 1 | (b & 0x55) << 1);
-}
-
-// The stipple is 32 rows of 32 bits. Of the pixel storage, the bit order
-// is followed.
-static uint32 on_PolygonStipple(Context *c, int, const Arg *a)
-{
-	if (a[0].u == 0 || !readable(a[0].u, 128))
-		return 0;
-	const uint8 *p = host_addr(a[0].u);
-	for (int i = 0; i < 128; i++)
-		c->a.k.polygon_stipple[i] = c->ca.unpack_lsb ? reverse_bits(p[i]) : p[i];
-	return 0;
-}
-
-static uint32 on_GetPolygonStipple(Context *c, int, const Arg *a)
-{
-	if (a[0].u == 0 || !readable(a[0].u, 128))
-		return 0;
-	for (int i = 0; i < 128; i++) {
-		const uint8 b = c->a.k.polygon_stipple[i];
-		WriteMacInt8(a[0].u + i, b);		// Whatever GL_PACK_LSB_FIRST is, as Apple's
-	}
-	return 0;
-}
-
 static uint32 on_LogicOp(Context *c, int, const Arg *a)
 {
 	c->a.k.logic_op = a[0].u;
@@ -370,13 +334,6 @@ static uint32 on_ClearIndex(Context *c, int, const Arg *a)
 	return 0;
 }
 
-static uint32 on_ClearAccum(Context *c, int, const Arg *a)
-{
-	for (int i = 0; i < 4; i++)
-		c->a.k.accum_clear[i] = a[i].d < -1 ? -1 : a[i].d > 1 ? 1 : (float)a[i].d;
-	return 0;
-}
-
 // The flag is kept as the byte given, as Apple's is: glGetIntegerv gives it back
 static uint32 on_EdgeFlag(Context *c, int f, const Arg *a)
 {
@@ -384,89 +341,6 @@ static uint32 on_EdgeFlag(Context *c, int f, const Arg *a)
 		c->a.k.edge_flag = (uint8)a[0].u;
 	else if (a[0].u && readable(a[0].u, 1))
 		c->a.k.edge_flag = *host_addr(a[0].u);
-	return 0;
-}
-
-static uint32 on_PixelTransfer(Context *c, int f, const Arg *a)
-{
-	Kept &k = c->a.k;
-	const uint32 pname = a[0].u;
-	const double d = f == F_glPixelTransferf ? a[1].d : (double)(int32)a[1].u;
-	switch (pname) {
-	case GL_MAP_COLOR: k.map_color = d != 0; break;
-	case GL_MAP_STENCIL: k.map_stencil = d != 0; break;
-	case GL_INDEX_SHIFT: k.index_shift = (int32)nearbyint(d); break;
-	case GL_INDEX_OFFSET: k.index_offset = (int32)nearbyint(d); break;
-	case GL_DEPTH_SCALE: k.depth_scale = (float)d; break;
-	case GL_DEPTH_BIAS: k.depth_bias = (float)d; break;
-	case GL_RED_SCALE: case GL_GREEN_SCALE: case GL_BLUE_SCALE: case GL_ALPHA_SCALE:
-		k.scale[transfer_channel(pname)] = (float)d;
-		break;
-	default:
-		k.bias[transfer_channel(pname)] = (float)d;
-		break;
-	}
-	return 0;
-}
-
-// The maps from an index (GL_PIXEL_MAP_I_TO_I and GL_PIXEL_MAP_S_TO_S)
-// hold integers, the others components from 0 to 1
-static bool index_map(uint32 map)
-{
-	return map == GL_PIXEL_MAP_I_TO_I || map == GL_PIXEL_MAP_S_TO_S;
-}
-
-static uint32 on_PixelMap(Context *c, int f, const Arg *a)
-{
-	const uint32 map = a[0].u;
-	const int32 n = (int32)a[1].u;
-	const int size = f == F_glPixelMapusv ? 2 : 4;
-	if (a[2].u == 0 || !readable(a[2].u, n * size))
-		return 0;
-	const uint8 *p = host_addr(a[2].u);
-	std::vector<float> &m = c->pixel_map[map - GL_PIXEL_MAP_I_TO_I];
-	m.resize(n);
-	for (int i = 0; i < n; i++) {
-		float v;
-		if (f == F_glPixelMapfv) {
-			v = bef(p + 4 * i);
-			if (index_map(map))
-				v = (float)(int32)v;
-			else
-				v = clamp01(v);
-		} else if (index_map(map))
-			v = f == F_glPixelMapusv ? (float)be16(p + 2 * i) : (float)(int32)be32(p + 4 * i);
-		else
-			v = f == F_glPixelMapusv ? be16(p + 2 * i) / 65535.0f : (float)(be32(p + 4 * i) / 4294967295.0);
-		m[i] = v;
-	}
-	return 0;
-}
-
-static uint32 on_GetPixelMap(Context *c, int f, const Arg *a)
-{
-	const uint32 map = a[0].u;
-	const std::vector<float> &m = c->pixel_map[map - GL_PIXEL_MAP_I_TO_I];
-	const int size = f == F_glGetPixelMapusv ? 2 : 4;
-	if (a[1].u == 0 || !readable(a[1].u, (uint32)m.size() * size))
-		return 0;
-	for (size_t i = 0; i < m.size(); i++) {
-		const uint32 at = a[1].u + (uint32)i * size;
-		const float v = m[i];
-		if (f == F_glGetPixelMapfv)
-			write_float(at, v);
-		else if (index_map(map)) {
-			if (size == 2)
-				WriteMacInt16(at, (uint16)(int32)v);
-			else
-				WriteMacInt32(at, (uint32)(int32)v);
-		} else if (size == 2)
-			WriteMacInt16(at, (uint16)(v * 65535.0f));
-		else {
-			const float x = v * 4294967296.0f;
-			WriteMacInt32(at, x >= 4294967296.0f ? 0xffffffff : (uint32)x);
-		}
-	}
 	return 0;
 }
 
@@ -528,23 +402,11 @@ const CallEntry attrib_calls[] = {
 	{F_glPushClientAttrib, on_PushClientAttrib},
 	{F_glPopClientAttrib, on_PopClientAttrib},
 	{F_glHint, on_Hint},
-	{F_glLineStipple, on_LineStipple},
-	{F_glPolygonStipple, on_PolygonStipple},
-	{F_glGetPolygonStipple, on_GetPolygonStipple},
 	{F_glLogicOp, on_LogicOp},
 	{F_glIndexMask, on_IndexMask},
 	{F_glClearIndex, on_ClearIndex},
-	{F_glClearAccum, on_ClearAccum},
 	{F_glEdgeFlag, on_EdgeFlag},
 	{F_glEdgeFlagv, on_EdgeFlag},
-	{F_glPixelTransferf, on_PixelTransfer},
-	{F_glPixelTransferi, on_PixelTransfer},
-	{F_glPixelMapfv, on_PixelMap},
-	{F_glPixelMapuiv, on_PixelMap},
-	{F_glPixelMapusv, on_PixelMap},
-	{F_glGetPixelMapfv, on_GetPixelMap},
-	{F_glGetPixelMapuiv, on_GetPixelMap},
-	{F_glGetPixelMapusv, on_GetPixelMap},
 	{F_glBlendColorEXT, on_BlendColorEXT},
 	{F_glBlendEquationEXT, on_BlendEquationEXT},
 	{F_glIndexPointer, on_ArrayPointerKept},

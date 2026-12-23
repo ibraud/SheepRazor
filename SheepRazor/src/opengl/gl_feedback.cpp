@@ -371,9 +371,9 @@ void feedback_raster(Context *c, uint32 token)
 	w.x = a.raster_pos[0];
 	w.y = a.raster_pos[1];
 	w.z = a.raster_pos[2];
-	w.inv_w = a.k.raster_w;
+	w.inv_w = a.raster_w;
 	put(c, (float)token);
-	put_vertex(c, w, a.raster_color, a.k.raster_texcoord);
+	put_vertex(c, w, a.raster_color, a.raster_tex);
 }
 
 // glRasterPos in selection mode, with a valid position

@@ -295,6 +295,41 @@ void draw_point_win(const Attribs &st, Assembly &as, const WinV &p, const float 
 		emit(as, q[order[i]], col, env, 0);
 }
 
+// A stippled line: the parts of it whose bits of glLineStipple's pattern
+// are set. A bit is for 'repeat' pixels along the line's longer side, and
+// as.stipple counts the pixels so far: on across the lines of a strip.
+void draw_stippled(const Attribs &st, Assembly &as, const WinV &a, const WinV &b, const float *col_a, const float *col_b,
+	const Env &env)
+{
+	const float dx = fabsf(b.x - a.x), dy = fabsf(b.y - a.y);
+	const int n = (int)((dx > dy ? dx : dy) + 0.5f);
+	int start = -1;
+	for (int i = 0; i <= n; i++) {
+		const bool on = i < n && ((st.line_pattern >> (((as.stipple + i) / st.line_repeat) & 15)) & 1);
+		if (on && start < 0)
+			start = i;
+		if (on || start < 0)
+			continue;
+		// Pixels start to i - 1: the ends are a part of the way along, and so are their colours
+		const float t0 = (float)start / n, t1 = (float)i / n;
+		WinV p0 = a, p1 = a;
+		const float *fa = &a.x, *fb = &b.x;
+		float *f0 = &p0.x, *f1 = &p1.x;
+		for (size_t k = 0; k < offsetof(WinV, col) / sizeof(float); k++) {
+			f0[k] = fa[k] + (fb[k] - fa[k]) * t0;
+			f1[k] = fa[k] + (fb[k] - fa[k]) * t1;
+		}
+		float c0[4], c1[4];
+		for (int k = 0; k < 4; k++) {
+			c0[k] = col_a[k] + (col_b[k] - col_a[k]) * t0;
+			c1[k] = col_a[k] + (col_b[k] - col_a[k]) * t1;
+		}
+		draw_segment(as, p0, p1, c0, c1, env, st.line_width);
+		start = -1;
+	}
+	as.stipple += n;
+}
+
 // A line in clip coordinates
 void draw_line(const Attribs &st, Assembly &as, const Vtx &a0, const Vtx &b0, const float *flat, const Env &env)
 {
@@ -318,7 +353,10 @@ void draw_line(const Attribs &st, Assembly &as, const Vtx &a0, const Vtx &b0, co
 	to_window(st, b, wv[1]);
 	projective(wv, 2, env);
 	const WinV &wa = wv[0], &wb = wv[1];
-	draw_segment(as, wa, wb, flat ? flat : a.col, flat ? flat : b.col, env, st.line_width);
+	if (st.line_stipple)
+		draw_stippled(st, as, wa, wb, flat ? flat : a.col, flat ? flat : b.col, env);
+	else
+		draw_segment(as, wa, wb, flat ? flat : a.col, flat ? flat : b.col, env, st.line_width);
 }
 
 void draw_point(const Attribs &st, Assembly &as, const Vtx &v, const Env &env)
@@ -465,11 +503,14 @@ void assemble(const Attribs &st, const Env &env, uint32 mode, const Vtx *v, int 
 			draw_point(st, as, v[i], env);
 		break;
 	case GL_LINES:
-		for (int i = 0; i + 1 < n; i += 2)
+		for (int i = 0; i + 1 < n; i += 2) {
+			as.stipple = 0;				// The pattern starts again at each line
 			draw_line(st, as, v[i], v[i + 1], flat ? v[i + 1].col : NULL, env);
+		}
 		break;
 	case GL_LINE_STRIP:
 	case GL_LINE_LOOP:
+		as.stipple = 0;
 		for (int i = 0; i + 1 < n; i++)
 			draw_line(st, as, v[i], v[i + 1], flat ? v[i + 1].col : NULL, env);
 		if (mode == GL_LINE_LOOP && n > 2)

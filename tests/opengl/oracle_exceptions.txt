@@ -21,3 +21,6 @@ glGetPixelMap*v(GL_PIXEL_MAP_R_TO_R, *	A map of 3 values: Apple's writes the fir
 13605 glIsEnabled(GL_DITHER) [no current context]*	With no current context nothing is called in the state machine: opengl.cpp answers 0, as Apple's; the test has no such state
 1363* glIsList(100*) -> ret=0; err=0	aglUseFont's lists: aglUseFont is opengl.cpp's and is not made in the test
 13636 glGetFloatv(GL_CURRENT_RASTER_POSITION, *	aglUseFont's lists move the raster position in Apple's; here they are empty (opengl.cpp, agl_UseFont)
+glGet*v(GL_AUX_BUFFERS, *	Apple's software renderer has 4 auxiliary buffers; there are none here (AUX_BUFFERS in gl_state.h), and the answer says so
+glDrawBuffer(GL_AUX0)*	With no auxiliary buffers, choosing one is GL_INVALID_OPERATION; Apple's has four and takes it
+glReadBuffer(GL_AUX0)*	The same

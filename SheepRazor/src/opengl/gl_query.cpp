@@ -95,7 +95,7 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 		ONE(capability(c, pname));
 	}
 	if (pname >= GL_PIXEL_MAP_I_TO_I_SIZE && pname <= GL_PIXEL_MAP_A_TO_A_SIZE)
-		ONE(c->pixel_map[pname - GL_PIXEL_MAP_I_TO_I_SIZE].size());
+		ONE(c->maps.map[pname - GL_PIXEL_MAP_I_TO_I_SIZE].size);
 	switch (pname) {
 	// The limits: Apple's
 	case GL_MAX_TEXTURE_SIZE: ONE(MAX_TEXTURE_SIZE);
@@ -121,8 +121,8 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	case GL_ALPHA_BITS: ONE(f.alpha);
 	case GL_DEPTH_BITS: ONE(f.depth);
 	case GL_STENCIL_BITS: ONE(c->stencil_ok ? f.stencil : 0);
-	case GL_INDEX_BITS: case GL_ACCUM_RED_BITS: case GL_ACCUM_GREEN_BITS: case GL_ACCUM_BLUE_BITS:
-	case GL_ACCUM_ALPHA_BITS: ONE(0);
+	case GL_INDEX_BITS: ONE(0);
+	case GL_ACCUM_RED_BITS: case GL_ACCUM_GREEN_BITS: case GL_ACCUM_BLUE_BITS: case GL_ACCUM_ALPHA_BITS: ONE(f.accum);
 	case GL_AUX_BUFFERS: ONE(AUX_BUFFERS);
 	case GL_DOUBLEBUFFER: kind = Q_BOOL; ONE(f.double_buffer);
 	case GL_STEREO: case GL_INDEX_MODE: kind = Q_BOOL; ONE(0);
@@ -169,21 +169,21 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	case GL_CURRENT_TEXTURE_COORDS: kind = Q_FLOAT; FOUR(tu.texcoord);
 	case GL_CURRENT_RASTER_COLOR: kind = Q_UNIT; FOUR(a.raster_color);
 	case GL_CURRENT_RASTER_INDEX: kind = Q_FLOAT; ONE(k.raster_index);
-	case GL_CURRENT_RASTER_TEXTURE_COORDS: kind = Q_FLOAT; FOUR(k.raster_texcoord);
+	case GL_CURRENT_RASTER_TEXTURE_COORDS: kind = Q_FLOAT; FOUR(a.raster_tex);
 	case GL_CURRENT_RASTER_POSITION:
 		kind = Q_FLOAT;
 		for (int i = 0; i < 3; i++)
 			v[i] = a.raster_pos[i];
-		v[3] = k.raster_w;
+		v[3] = a.raster_w;
 		return 4;
 	case GL_CURRENT_RASTER_POSITION_VALID: kind = Q_BOOL; ONE(a.raster_valid);
-	case GL_CURRENT_RASTER_DISTANCE: kind = Q_FLOAT; ONE(k.raster_distance);
+	case GL_CURRENT_RASTER_DISTANCE: kind = Q_FLOAT; ONE(a.raster_distance);
 	case GL_EDGE_FLAG: ONE(k.edge_flag);
 	// Points, lines and polygons
 	case GL_POINT_SIZE: kind = Q_FLOAT; ONE(a.point_size);
 	case GL_LINE_WIDTH: kind = Q_FLOAT; ONE(a.line_width);
-	case GL_LINE_STIPPLE_PATTERN: ONE(k.line_stipple_pattern);
-	case GL_LINE_STIPPLE_REPEAT: ONE(k.line_stipple_repeat);
+	case GL_LINE_STIPPLE_PATTERN: ONE(a.line_pattern);
+	case GL_LINE_STIPPLE_REPEAT: ONE(a.line_repeat);
 	case GL_POLYGON_MODE: v[0] = a.polygon_mode[0]; v[1] = a.polygon_mode[1]; return 2;
 	case GL_CULL_FACE_MODE: ONE(a.cull_mode);
 	case GL_FRONT_FACE: ONE(a.front_face);
@@ -228,7 +228,7 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	case GL_COLOR_WRITEMASK: kind = Q_BOOL; FOUR(a.color_mask);
 	case GL_INDEX_CLEAR_VALUE: kind = Q_FLOAT; ONE(k.clear_index);
 	case GL_INDEX_WRITEMASK: ONE((int32)k.index_mask);
-	case GL_ACCUM_CLEAR_VALUE: kind = Q_UNIT; FOUR(k.accum_clear);
+	case GL_ACCUM_CLEAR_VALUE: kind = Q_UNIT; FOUR(a.clear_accum);
 	// Hints
 	case GL_PERSPECTIVE_CORRECTION_HINT: case GL_POINT_SMOOTH_HINT: case GL_LINE_SMOOTH_HINT:
 	case GL_POLYGON_SMOOTH_HINT: case GL_FOG_HINT:
@@ -247,24 +247,26 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	case GL_UNPACK_ROW_LENGTH: ONE(ca.unpack_row_length);
 	case GL_UNPACK_SKIP_ROWS: ONE(ca.unpack_skip_rows);
 	case GL_UNPACK_SKIP_PIXELS: ONE(ca.unpack_skip_pixels);
-	case GL_PACK_SWAP_BYTES: kind = Q_BOOL; ONE(ca.pack_swap);
-	case GL_PACK_LSB_FIRST: kind = Q_BOOL; ONE(ca.pack_lsb);
+	// Apple's answers these two with the number glPixelStorei was given
+	case GL_PACK_SWAP_BYTES: kind = Q_BOOL; ONE(ca.pack_swap_given);
+	case GL_PACK_LSB_FIRST: kind = Q_BOOL; ONE(ca.pack_lsb_given);
 	case GL_PACK_ALIGNMENT: ONE(ca.pack_alignment);
 	case GL_PACK_ROW_LENGTH: ONE(ca.pack_row_length);
 	case GL_PACK_SKIP_ROWS: ONE(ca.pack_skip_rows);
 	case GL_PACK_SKIP_PIXELS: ONE(ca.pack_skip_pixels);
-	case GL_MAP_COLOR: kind = Q_BOOL; ONE(k.map_color);
-	case GL_MAP_STENCIL: kind = Q_BOOL; ONE(k.map_stencil);
-	case GL_INDEX_SHIFT: ONE(k.index_shift);
-	case GL_INDEX_OFFSET: ONE(k.index_offset);
+	case GL_MAP_COLOR: kind = Q_BOOL; ONE(a.transfer.map_color);
+	case GL_MAP_STENCIL: kind = Q_BOOL; ONE(a.transfer.map_stencil);
+	case GL_INDEX_SHIFT: ONE(a.transfer.index_shift);
+	case GL_INDEX_OFFSET: ONE(a.transfer.index_offset);
 	case GL_RED_SCALE: case GL_GREEN_SCALE: case GL_BLUE_SCALE: case GL_ALPHA_SCALE:
-		kind = Q_FLOAT; ONE(k.scale[transfer_channel(pname)]);
+		kind = Q_FLOAT; ONE(a.transfer.scale[transfer_channel(pname)]);
 	case GL_RED_BIAS: case GL_GREEN_BIAS: case GL_BLUE_BIAS: case GL_ALPHA_BIAS:
-		kind = Q_FLOAT; ONE(k.bias[transfer_channel(pname)]);
-	case GL_DEPTH_SCALE: kind = Q_FLOAT; ONE(k.depth_scale);
-	case GL_DEPTH_BIAS: kind = Q_FLOAT; ONE(k.depth_bias);
-	case GL_ZOOM_X: kind = Q_FLOAT; ONE(a.zoom[0]);
-	case GL_ZOOM_Y: kind = Q_FLOAT; ONE(a.zoom[1]);
+		kind = Q_FLOAT; ONE(a.transfer.bias[transfer_channel(pname)]);
+	case GL_DEPTH_SCALE: kind = Q_FLOAT; ONE(a.transfer.depth_scale);
+	case GL_DEPTH_BIAS: kind = Q_FLOAT; ONE(a.transfer.depth_bias);
+	// Apple's answers the zoom without its fraction: 2.5 as 2 and 0.75 as 0
+	case GL_ZOOM_X: kind = Q_FLOAT; ONE((int32)a.zoom[0]);
+	case GL_ZOOM_Y: kind = Q_FLOAT; ONE((int32)a.zoom[1]);
 	// Evaluators
 	case GL_MAP1_GRID_DOMAIN: kind = Q_FLOAT; v[0] = k.grid1[0]; v[1] = k.grid1[1]; return 2;
 	case GL_MAP1_GRID_SEGMENTS: ONE(k.grid1_n);
@@ -519,9 +521,18 @@ static uint32 on_GetTexLevelParameter(Context *c, int f, const Arg *a)
 		set_error(c, GL_INVALID_VALUE);
 		return 0;
 	}
-	static const TexLevel none;
-	const TexLevel &l = target == GL_PROXY_TEXTURE_2D ? c->proxy_2d : target == GL_PROXY_TEXTURE_1D ? none
-		: target_texture(c, target).level[level];
+	// A level never given has no size and the internal format 1; a proxy
+	// never given, or one that could not be, has all zeros
+	ProxyLevel l;
+	if (target == GL_PROXY_TEXTURE_1D || target == GL_PROXY_TEXTURE_2D)
+		l = c->proxy[target == GL_PROXY_TEXTURE_2D][level];
+	else {
+		const Texture &t = target_texture(c, target);
+		l.w = t.level_w[level];
+		l.h = t.level_h[level];
+		l.border = t.level_border[level];
+		l.internal = l.w ? t.level_internal[level] : 1;
+	}
 	const uint32 base = l.w ? texture_base_format(l.internal) : 0;
 	float v;
 	switch (pname) {

@@ -29,7 +29,7 @@ struct CallEntry {
 // Each file's calls. gl_context.cpp puts them into one table by number.
 extern const CallEntry context_calls[], query_calls[], vertex_calls[], transform_calls[], modes_calls[], draw_calls[],
 	texture_calls[], texgen_calls[], raster_calls[], lists_calls[], lighting_calls[], attrib_calls[], eval_calls[],
-	feedback_calls[];
+	feedback_calls[], pixelio_calls[], values_calls[];
 
 // gl_check.cpp: what is wrong with a call's arguments (an error, or 0), by the call's number; and the calls
 // that may come between glBegin and glEnd
@@ -59,7 +59,7 @@ extern Immediate immediate[F_COUNT];
 
 // gl_texture.cpp
 Texture *find_texture(Context *c, uint32 name);
-const uint32 DEFAULT_1D = 0xfffffffe;		// The default 1D texture's place among the textures
+Texture *find_texture_1d(Context *c, uint32 name);
 Texture &target_texture(Context *c, uint32 target);	// GL_TEXTURE_1D or GL_TEXTURE_2D: the one bound to the active unit
 uint32 texture_base_format(uint32 internal);	// Of an internal format, or 0 for one that is not
 bool has_alpha(uint32 base);				// Whether a base format has alpha
@@ -97,6 +97,27 @@ inline int transfer_channel(uint32 pname)
 
 // gl_raster.cpp
 void raster_pos(Context *c, const float *v);
+uint32 image_error(uint32 format, uint32 type);	// Of a format with a type, or GL_NO_ERROR
+float zoom_start(float pos, float z);			// Where a picture starts along one axis
+bool read_colors(Context *c, int x, int y, int w, int h, std::vector<float> &rgba, std::vector<uint8> &inside);
+void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, float x1, float y1, float z,
+	const float *col, const float *kd);
+
+// gl_pixelio.cpp: the guest's images through glPixelStore and glPixelTransfer, as floats
+gl_image::Store unpack_store(const ClientAttribs &ca);
+gl_image::Store pack_store(const ClientAttribs &ca);
+bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba,
+	bool texture = false);
+bool image_values(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &values);
+bool store_colors(Context *c, float *rgba, const uint8 *written, int w, int h, uint32 format, uint32 type, uint32 addr);
+bool store_values(Context *c, float *values, int w, int h, uint32 format, uint32 type, uint32 addr);
+int get_pixel_state(Context *c, uint32 pname, double *v, bool &is_color);	// A family of glGet names
+
+// gl_values.cpp: depths and stencil values of window pixels read and drawn, and the accumulation buffer
+bool read_values(Context *c, int x, int y, int w, int h, bool stencil, std::vector<float> &values);
+void draw_values(Context *c, int w, int h, bool stencil, const float *values);
+void accum_clear(Context *c);					// glClear with GL_ACCUM_BUFFER_BIT
+void stipple_polygons(Context *c, gpu::State &s, std::vector<gpu::Vertex> &out);	// GL_POLYGON_STIPPLE
 
 // gl_eval.cpp
 int map_values(uint32 target, int &dim);	// The values of a glMap target (0: not one), and its dimensions

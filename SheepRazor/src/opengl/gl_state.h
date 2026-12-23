@@ -17,6 +17,7 @@
 #include "../gpu/gpu.h"		// The vertices and textures drawing ends in
 #include "gl_context.h"
 #include "gl_enums.h"
+#include "gl_image.h"
 #include "gl_light.h"
 #include "gl_math.h"
 
@@ -35,18 +36,16 @@ const int MAX_UNITS = 2;					// Texture units the state has
 const size_t ATTRIB_DEPTH = 16;
 const size_t NAME_DEPTH = 100;				// glPushName, as Apple's
 const int MAX_EVAL_ORDER = 10;				// As Apple's
-const int PIXEL_MAPS = 10;					// GL_PIXEL_MAP_I_TO_I to GL_PIXEL_MAP_A_TO_A
 const int MAX_PIXEL_MAP = 256;
-const uint32 AUX_BUFFERS = 4;				// Named as Apple's names them; drawing to one draws nothing
+// The auxiliary buffers there are: none. Apple's software renderer has 4.
+// This is the one place that says so: GL_AUX_BUFFERS, glDrawBuffer and
+// glReadBuffer (GL_AUXn past this is GL_INVALID_OPERATION) and
+// aglChoosePixelFormat's AGL_AUX_BUFFERS follow it. A greater number here
+// needs the buffers made too (gl_modes.cpp, on_DrawBuffer).
+const uint32 AUX_BUFFERS = 0;
 
 
 // --- Objects ---
-
-// A level's image as glTexImage was given it: 1 is the internal format of no image
-struct TexLevel {
-	int32 w = 0, h = 0, border = 0;
-	uint32 internal = 1;
-};
 
 struct Texture {
 	void *gpu = NULL;
@@ -54,13 +53,25 @@ struct Texture {
 	uint32 defined = 0;					// The levels given, a bit each
 	uint32 base = GL_RGBA;				// Base format of the internal format of level 0
 	uint32 internal = GL_RGBA;			// As the guest gave it
+	uint32 target = 0;					// GL_TEXTURE_1D or GL_TEXTURE_2D once bound, 0 before
+	// What each level was given as, for glGetTexLevelParameter. A level with
+	// a border keeps the whole image here, border included; the GPU has it
+	// without (see tex_image).
+	uint16 level_w[MAX_LEVELS] = {}, level_h[MAX_LEVELS] = {};	// Border included; 0 for a level not given
+	uint32 level_internal[MAX_LEVELS] = {};
+	uint8 level_border[MAX_LEVELS] = {};
+	std::vector<uint32> bordered[MAX_LEVELS];
+	float border_color[4] = {0, 0, 0, 0};
 	uint32 min_filter = GL_NEAREST_MIPMAP_LINEAR, mag_filter = GL_LINEAR;
 	uint32 wrap_s = GL_REPEAT, wrap_t = GL_REPEAT;
 	float priority = 1;
-	int dim = 0;						// 1 or 2 once glBindTexture gave it a target
-	float border_color[4] = {0, 0, 0, 0};
 	float max_anisotropy = 1;			// Kept for glGetTexParameter
-	TexLevel level[MAX_LEVELS];			// What glGetTexLevelParameter gives
+};
+
+// What a proxy texture's level was last given as; zeros where it could not be
+struct ProxyLevel {
+	int32 w = 0, h = 0, border = 0;
+	uint32 internal = 0;
 };
 
 // A vertex after transformation
@@ -133,28 +144,16 @@ struct Kept {
 	// glHint: perspective correction, point, line and polygon smoothing, fog,
 	// GL_TRANSFORM_HINT_APPLE, GL_CLIP_VOLUME_CLIPPING_HINT_EXT
 	uint32 hint[7] = {GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE};
-	uint32 line_stipple_pattern = 0xffff;
-	int32 line_stipple_repeat = 1;
-	uint8 polygon_stipple[128];			// As glGetPolygonStipple gives it with the default pixel storage
 	uint32 logic_op = GL_COPY;
 	float index = 1, clear_index = 0, fog_index = 0, raster_index = 1;
 	uint32 index_mask = 0xffffffff;
-	float accum_clear[4] = {0, 0, 0, 0};
 	uint8 edge_flag = 1;				// The byte glEdgeFlag was given
 	float grid1[2] = {0, 1}, grid2[4] = {0, 1, 0, 1};	// glMapGrid
 	int32 grid1_n = 1, grid2_n[2] = {1, 1};
-	// glPixelTransfer
-	bool map_color = false, map_stencil = false;
-	int32 index_shift = 0, index_offset = 0;
-	float scale[4] = {1, 1, 1, 1}, bias[4] = {0, 0, 0, 0};	// Red, green, blue, alpha
-	float depth_scale = 1, depth_bias = 0;
 	float blend_color[4] = {0, 0, 0, 0};				// glBlendColorEXT
 	uint32 blend_equation = GL_FUNC_ADD_EXT;
 	float color_indexes[2][3] = {{0, 1, 1}, {0, 1, 1}};	// glMaterial's GL_COLOR_INDEXES, front and back
 	bool specular_vector = false;		// GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE
-	float raster_texcoord[4] = {0, 0, 0, 1};
-	float raster_distance = 0, raster_w = 1;
-	Kept() { memset(polygon_stipple, 0xff, sizeof(polygon_stipple)); }
 };
 
 struct Attribs {
@@ -193,8 +192,19 @@ struct Attribs {
 	light::State lit;					// Lighting and colour material
 	bool raster_valid = true;			// glRasterPos was inside the clip volume
 	float raster_pos[3] = {0, 0, 0};	// Window coordinates, y up, as glRasterPos left them
+	float raster_w = 1;					// 1 / the clip coordinate w, which is what glGet gives as the fourth
 	float raster_color[4] = {1, 1, 1, 1};
+	float raster_tex[4] = {0, 0, 0, 1};	// Unit 0's texture coordinates, divided by the clip coordinate w
+	float raster_distance = 0;			// The eye coordinate z
 	float zoom[2] = {1, 1};				// glPixelZoom
+	gl_image::Transfer transfer;		// glPixelTransfer
+	bool polygon_stipple = false;		// GL_POLYGON_STIPPLE
+	uint8 stipple[128] = {};			// glPolygonStipple: 32 rows of 32 bits, the bottom row and the left bit first
+	bool stipple_set = false;			// stipple is not the start-up pattern, which glGet gives as all ones
+	bool line_stipple = false;			// GL_LINE_STIPPLE
+	uint16 line_pattern = 0xffff;		// glLineStipple
+	int32 line_repeat = 1;
+	float clear_accum[4] = {0, 0, 0, 0};
 	bool fog = false;
 	uint32 fog_mode = GL_EXP;
 	float fog_density = 1, fog_start = 0, fog_end = 1;
@@ -212,6 +222,7 @@ struct ClientAttribs {
 	int32 pack_alignment = 4, pack_row_length = 0, pack_skip_rows = 0, pack_skip_pixels = 0;
 	bool unpack_swap = false, pack_swap = false;
 	bool unpack_lsb = false, pack_lsb = false;           // unpack_lsb: the bit order of glBitmap
+	int32 pack_swap_given = 0, pack_lsb_given = 0;       // What glGet answers: the numbers as given
 };
 
 // What glPushAttrib and glPushClientAttrib keep: the state as it was, the
@@ -289,6 +300,7 @@ struct DisplayList {
 // come out, and the working space of clipping
 struct Assembly {
 	int height = 0;						// Of the target: y is turned over into its pixels
+	int stipple = 0;					// Pixels of stippled line so far (see draw_stippled)
 	std::vector<gpu::Vertex> out;
 	std::vector<Vtx> clip_a, clip_b;
 	std::vector<WinV> win;
@@ -298,6 +310,7 @@ struct Assembly {
 // textures and display lists
 struct Shared {
 	std::map<uint32, Texture> textures;	// Name 0 is the default texture
+	Texture default_1d;					// GL_TEXTURE_1D's texture of name 0
 	uint32 next_texture = 1, next_list = 1;
 	std::map<uint32, std::shared_ptr<DisplayList> > lists;	// Made by glNewList
 	std::set<uint32> reserved_lists;						// Named by glGenLists, not yet made
@@ -328,10 +341,7 @@ struct Context {
 	std::vector<SavedAttribs> attrib_stack;
 	std::vector<SavedClientAttribs> client_attrib_stack;
 
-	// glPixelMap's tables: not part of the attribute stacks
-	std::vector<float> pixel_map[PIXEL_MAPS];
 
-	TexLevel proxy_2d;					// GL_PROXY_TEXTURE_2D's level, whichever level it was
 	Modes rm;							// glRenderMode: selection and feedback
 	EvalMap map1[9], map2[9];			// GL_MAP1_COLOR_4 to GL_MAP1_VERTEX_4, and GL_MAP2's
 
@@ -356,6 +366,13 @@ struct Context {
 	std::vector<uint32> indices;
 	std::vector<int> slots;
 	std::vector<uint32> pixels;
+	std::vector<float> colors, values;	// An image as floats
+
+	ProxyLevel proxy[2][MAX_LEVELS];	// GL_PROXY_TEXTURE_1D's and _2D's levels
+	gl_image::Maps maps;				// glPixelMap; not part of the attribute stacks
+	std::vector<int16> accum;			// The accumulation buffer: w * h * 4, top row first; empty until used
+	void *stipple_texture = NULL;		// The stipple pattern as a texture, made when first drawn with
+	uint32 stipple_sum = 0;				// and what pattern it holds
 };
 
 

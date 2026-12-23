@@ -134,6 +134,8 @@
 		6DC71380DCCFE4208AFF40FC /* gl_texture.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6CC71380DCCFE4208AFF40FC /* gl_texture.cpp */; };
 		6D39813732FA9F624E65E46A /* gl_texgen.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C39813732FA9F624E65E46A /* gl_texgen.cpp */; };
 		6D9DACD785399FCD3E1B54A7 /* gl_raster.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C9DACD785399FCD3E1B54A7 /* gl_raster.cpp */; };
+		6D9DACD785399FCD3E1B54B2 /* gl_values.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C9DACD785399FCD3E1B54B2 /* gl_values.cpp */; };
+		6D9DACD785399FCD3E1B54B1 /* gl_pixelio.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C9DACD785399FCD3E1B54B1 /* gl_pixelio.cpp */; };
 		6D1B95E1A81B1F7B177215A8 /* gl_query.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C1B95E1A81B1F7B177215A8 /* gl_query.cpp */; };
 		6D6AF823408276CD6430CBF6 /* gl_attrib.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C6AF823408276CD6430CBF6 /* gl_attrib.cpp */; };
 		6D901E9A4D8BAC747D68E23A /* gl_check.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C901E9A4D8BAC747D68E23A /* gl_check.cpp */; };
@@ -450,6 +452,8 @@
 		6CC71380DCCFE4208AFF40FC /* gl_texture.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_texture.cpp; path = ../opengl/gl_texture.cpp; sourceTree = "<group>"; };
 		6C39813732FA9F624E65E46A /* gl_texgen.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_texgen.cpp; path = ../opengl/gl_texgen.cpp; sourceTree = "<group>"; };
 		6C9DACD785399FCD3E1B54A7 /* gl_raster.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_raster.cpp; path = ../opengl/gl_raster.cpp; sourceTree = "<group>"; };
+		6C9DACD785399FCD3E1B54B2 /* gl_values.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_values.cpp; path = ../opengl/gl_values.cpp; sourceTree = "<group>"; };
+		6C9DACD785399FCD3E1B54B1 /* gl_pixelio.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_pixelio.cpp; path = ../opengl/gl_pixelio.cpp; sourceTree = "<group>"; };
 		6C1B95E1A81B1F7B177215A8 /* gl_query.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_query.cpp; path = ../opengl/gl_query.cpp; sourceTree = "<group>"; };
 		6C6AF823408276CD6430CBF6 /* gl_attrib.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_attrib.cpp; path = ../opengl/gl_attrib.cpp; sourceTree = "<group>"; };
 		6C901E9A4D8BAC747D68E23A /* gl_check.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_check.cpp; path = ../opengl/gl_check.cpp; sourceTree = "<group>"; };
@@ -937,6 +941,8 @@
 				6CC71380DCCFE4208AFF40FC /* gl_texture.cpp */,
 				6C39813732FA9F624E65E46A /* gl_texgen.cpp */,
 				6C9DACD785399FCD3E1B54A7 /* gl_raster.cpp */,
+				6C9DACD785399FCD3E1B54B2 /* gl_values.cpp */,
+				6C9DACD785399FCD3E1B54B1 /* gl_pixelio.cpp */,
 				6C1B95E1A81B1F7B177215A8 /* gl_query.cpp */,
 				6C6AF823408276CD6430CBF6 /* gl_attrib.cpp */,
 				6C901E9A4D8BAC747D68E23A /* gl_check.cpp */,
@@ -1362,6 +1368,8 @@
 				6DC71380DCCFE4208AFF40FC /* gl_texture.cpp in Sources */,
 				6D39813732FA9F624E65E46A /* gl_texgen.cpp in Sources */,
 				6D9DACD785399FCD3E1B54A7 /* gl_raster.cpp in Sources */,
+				6D9DACD785399FCD3E1B54B1 /* gl_pixelio.cpp in Sources */,
+				6D9DACD785399FCD3E1B54B2 /* gl_values.cpp in Sources */,
 				6D1B95E1A81B1F7B177215A8 /* gl_query.cpp in Sources */,
 				6D6AF823408276CD6430CBF6 /* gl_attrib.cpp in Sources */,
 				6D901E9A4D8BAC747D68E23A /* gl_check.cpp in Sources */,

@@ -1,0 +1,10 @@
+r bits Apple's renderer has four auxiliary buffers (GL_AUX_BUFFERS 4); there are none here
+r convert.LUMINANCE_ALPHA.LUMINANCE Apple's alpha here follows no rule found; here it is 1, as OpenGL says
+r 1d.border.get Apple's glGetTexImage of a 1D texture with a border gives a picture of no pattern
+r 1d.border2.get the same
+r 1d.level1.get the same
+r 1d.badinternal.get the same
+r border.quad.linear texels of a border are kept and given back, but never sampled: the GPU module has no borders
+r bordercolor.quad.linear the same, for GL_TEXTURE_BORDER_COLOR
+r copy.INTENSITY.level Apple's glCopyTexImage with GL_INTENSITY is an error and yet makes an image; here it is an error and makes none
+r copy.INTENSITY.get the same
