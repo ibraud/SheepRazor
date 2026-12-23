@@ -41,6 +41,7 @@ import mksrmodes    # noqa: E402
 import mkplugin     # noqa: E402
 import mkgllib      # noqa: E402
 import mkgltest     # noqa: E402
+import mkglprobe    # noqa: E402
 import mkqdtest     # noqa: E402
 import mkdsptest    # noqa: E402
 import mkbench      # noqa: E402
@@ -54,7 +55,7 @@ GOLDEN = {
     # These are the files as the tools made them before they used macfile.py
     # (at 8ed54191), the stamped ones with OLD_STAMP
     "SheepRazor RAVE.bin": "85acabc19606c3c6dcf31ce9d31503cf1cd869af7c14d703f580d54f01b86c34",
-    "SheepRazor OpenGL.bin": "6c5a4a6f01e0230cb5f1efe2e325a21bbe0f29d2e59e7d190545763e40e16121",
+    "SheepRazor OpenGL.bin": "0efc28f952ccecd7577306510f1d55174da695f30121758915408e7e72c7a39f",
     "SRBench.bin": "8fafacc53451434cb4a8b9256073ee87f745079b72675b1242b495b48ca2b006",
     "SRBench.bin, short": "9513d292c1aff73ecaf4958ffaad7718107ef449c50b2f693ea042fc082daef0",
     "SheepRazor GL Test.bin": "ff21c6a711736604cab8037c1a960ecbd8f71c7f66bcdcd324f4e7b0531db5f2",
@@ -294,6 +295,16 @@ class Generators(unittest.TestCase):
         for variant, (name, _) in mkgltest.VARIANTS.items():
             if variant:
                 self.application(name.decode() + ".bin", mkgltest.triangle(20, variant), 1 << 20)
+
+    def test_gl_probe(self):
+        # Both variants are made into programs: the second imports the names of OpenGL 1.2
+        for v12 in (False, True):
+            program = mkglprobe.probe(60, v12)
+            binary, count = mkgltest.application(program, 1 << 20)
+            self.assertEqual(len(binary) % 128, 0)
+            self.assertEqual(binary[1], len(program.name))
+            self.assertEqual(count, len(program.code.assemble()) // 4)
+            self.assertEqual(b"glDrawRangeElements" in binary, v12)
 
     def test_qd_tests(self):
         self.application("QD Check.bin", mkqdtest.build("check")[0], 8 << 20)

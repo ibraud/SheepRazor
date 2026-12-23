@@ -253,9 +253,7 @@ if __name__ == "__main__":
     assert 1 <= seconds <= 500
     p = probe(seconds, v12)
     out = args[0] if args else p.name.decode() + ".bin"
-    code = p.code.assemble()
-    size = struct.pack(">HII", 0x0080, 1 << 20, 1 << 20)   # 32-bit clean; 1 MB partition
-    rsrc = t.resource_fork([(b"cfrg", 0, t.cfrg_app(p.name)), (b"SIZE", -1, size)])
+    data, instructions = t.application(p, 1 << 20)         # 1 MB partition
     with open(out, "wb") as f:
-        f.write(t.macbinary(p.name, p.creator, t.pef(p, code), rsrc))
-    print("wrote", out, "with", len(code) // 4, "instructions")
+        f.write(data)
+    print("wrote", out, "with", instructions, "instructions")
