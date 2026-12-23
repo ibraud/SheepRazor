@@ -19,6 +19,10 @@
 # First fault_sites.h alone (which faults get a line), under
 # AddressSanitizer where the compiler has it.
 #
+# A build that is strict by default is recognised, and gets the cases
+# the other way round: its defaults stop, "strict false" and SS_STRICT=0
+# go on.
+#
 #   run.sh [--bin PATH]
 #
 # Exit 0 when all cases pass. It runs on macOS, Linux, and Windows under
@@ -136,6 +140,29 @@ run_case() {
 		fails=$((fails + 1))
 	fi
 }
+
+# A build that is strict by default (Xcode's Debug configuration,
+# configure --enable-strict) says so at its first fault: its defaults
+# stop, and the prefs and the environment turn that off
+run_case illegal false strict "" > "$work/probe.txt"
+if grep -q '^Strict mode (the build)' "$out"; then
+	echo "this build is strict by default"
+	for what in illegal trap load store halt; do
+		run_case "$what" false strict ""
+		run_case "$what" false "$([ "$what" = halt ] && echo quit || echo on)" "strict false"
+	done
+	run_case illegal true strict ""
+	run_case store true strict ""
+	run_case illegal true on "" SS_STRICT=0
+	run_case load true on "" SS_STRICT=0
+	run_case illegal false strict "strict false" SS_STRICT=1
+	run_case illegal false on "strict true" SS_STRICT=0
+	run_case illegal false quit "strict false;ignoreillegal false"
+	[ "$fails" = 0 ] && echo "fault: all cases pass"
+	[ "$fails" = 0 ]
+	exit
+fi
+fails=$((fails - $(grep -c '^FAIL' "$work/probe.txt")))
 
 for jit in false true; do
 	for what in illegal trap load store; do

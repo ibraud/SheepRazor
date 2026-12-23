@@ -2967,14 +2967,20 @@ int sheepshaver_cpu::altivec_self_test()
  *  and says so if the routine went on behind it. Where the fault is not
  *  stepped over (strict mode, ignoreillegal false, ignoresegv false) the
  *  emulator stops at the instruction instead. With SS_FAULT_REPEAT=N the
- *  routine runs N times, to see that only the first fault gets a line.
+ *  routine runs N times, to see that only the first fault gets a line;
+ *  SS_FAULT_ADDR=HEX is another address for the load or store.
  *  "recovered" reports a fault the emulator recovers from by itself.
  */
 
 int sheepshaver_cpu::fault_self_test(const char *what)
 {
 	const uint32 code = RAMBase + 0x100000;
-	const uint32 nowhere = 0x00015038;		// between low memory and the RAM: nothing is mapped there
+	// Where no host maps anything for the guest. Lower addresses will not
+	// do everywhere: the RAM starts at 0 on some hosts, and on 64-bit
+	// Windows everything from 0 to 0x60000000 can be read and written,
+	// the gap between the RAM and the ROM included.
+	const char *at = getenv("SS_FAULT_ADDR");
+	const uint32 nowhere = at ? (uint32)strtoul(at, NULL, 16) : 0xe0000000;
 	uint32 op;
 	if (strcmp(what, "illegal") == 0)
 		op = 0x00000000;

@@ -672,7 +672,9 @@ registry node, whose lack made a system task read at 0x15038.
 `tests/fault/run.sh` raises each kind without a guest, in both modes;
 the boot check runs with both items false. Found on the way, not
 changed: on AArch64 hosts a skipped load leaves its register as it was,
-where x86 hosts set it to 0. What was run and the one fault left are
+where x86 hosts set it to 0; on 64-bit Windows the guest can read and
+write everything from 0 to 0x60000000, so an access between the RAM and
+the ROM does not fault there. What was run and the one fault left are
 under Open faults.
 
 **Core hooks** (`fix/core-hooks`). The core reaches the pseudo-kernel,

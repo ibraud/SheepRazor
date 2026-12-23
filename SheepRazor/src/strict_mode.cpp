@@ -36,6 +36,12 @@
 #else
 #define HAVE_HOST_BACKTRACE 0
 #endif
+#if defined(_WIN64) && defined(__GNUC__)
+// The compiler's own stack walk, and the address the executable is loaded
+// at (the linker's symbol): no header of Windows' is needed for either
+#include <unwind.h>
+extern "C" char __ImageBase;
+#endif
 
 #ifndef SHEEPRAZOR_STRICT
 #define SHEEPRAZOR_STRICT 0
@@ -154,6 +160,26 @@ void FaultSummary(void)
 	}
 }
 
+#if defined(_WIN64) && defined(__GNUC__)
+// One frame: its address as an offset into the executable, which is loaded
+// somewhere else each time (addr2line takes the offset plus the image base)
+static _Unwind_Reason_Code chain_frame(struct _Unwind_Context *context, void *arg)
+{
+	int * const n = (int *)arg;
+	const uintptr_t ip = (uintptr_t)_Unwind_GetIP(context);
+	if (ip == 0 || ++*n > 48)
+		return _URC_END_OF_STACK;
+	const uintptr_t exe = (uintptr_t)&__ImageBase;
+	char frame[40];
+	if (ip >= exe && ip - exe < 0x10000000)
+		snprintf(frame, sizeof(frame), " exe+0x%lx", (unsigned long)(ip - exe));
+	else
+		snprintf(frame, sizeof(frame), " %p", (void *)ip);
+	FaultWrite(frame);
+	return _URC_NO_REASON;
+}
+#endif
+
 static void host_call_chain(void)
 {
 #if HAVE_HOST_BACKTRACE
@@ -161,6 +187,14 @@ static void host_call_chain(void)
 	const int n = backtrace(frames, 48);
 	FaultWrite("Host call chain:\n");
 	backtrace_symbols_fd(frames, n, 2);
+#elif defined(_WIN64) && defined(__GNUC__)
+	// As far as the frames have unwind tables: it ends at code the JIT
+	// made. (32-bit Windows: the compiler's walk gives nothing there; the
+	// unanswered-exception report names the place.)
+	int n = 0;
+	FaultWrite("Host call chain:");
+	_Unwind_Backtrace(chain_frame, &n);
+	FaultWrite("\n");
 #endif
 }
 
@@ -177,9 +211,8 @@ void FaultStop(const char *what)
 	FaultWrite(line);
 	host_call_chain();
 #ifdef _WIN32
-	// An exception that nothing answers: the unanswered-exception report
-	// names the thread and the call chain, and Windows keeps a dump where
-	// it is set up to
+	// An exception that nothing answers, so that Windows keeps a dump
+	// where it is set up to; abort() there only exits with status 3
 	__builtin_trap();
 #else
 	abort();
