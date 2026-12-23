@@ -196,6 +196,7 @@ struct Attribs {
 	float raster_w = 1;					// 1 / the clip coordinate w, which is what glGet gives as the fourth
 	float raster_color[4] = {1, 1, 1, 1};
 	float raster_tex[4] = {0, 0, 0, 1};	// Unit 0's texture coordinates, divided by the clip coordinate w
+	float raster_tex1[4] = {0, 0, 0, 1};	// Unit 1's, as they were given
 	float raster_distance = 0;			// The eye coordinate z
 	float zoom[2] = {1, 1};				// glPixelZoom
 	gl_image::Transfer transfer;		// glPixelTransfer
