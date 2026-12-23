@@ -167,10 +167,9 @@ bool read_values(Context *c, int x, int y, int w, int h, bool stencil, std::vect
 
 // glDrawPixels and glCopyPixels of stencil values or depths: w by h values,
 // the bottom row first, from the raster position under glPixelZoom.
-// Stencil values go into the stencil buffer under the scissor box, and
-// nothing else applies: not glStencilMask either, in Apple's (OpenGL says
-// it does). Depths make fragments that go the way of any fragment; their
-// colour is opaque black in Apple's, where OpenGL says the raster colour.
+// Stencil values go into the stencil buffer under the scissor box and
+// glStencilMask, and nothing else applies (4.3.1). Depths make fragments
+// that go the way of any fragment, with the raster position's colour (3.6.4).
 void draw_values(Context *c, int w, int h, bool stencil, const float *values)
 {
 	const float zx = c->a.zoom[0], zy = c->a.zoom[1];
@@ -186,7 +185,7 @@ void draw_values(Context *c, int w, int h, bool stencil, const float *values)
 		s.color_mask_off = 0xf;
 		s.stencil_test = true;
 		s.stencil_func = gpu::CMP_ALWAYS;
-		s.stencil_write = 0xff;
+		s.stencil_write = (uint8)c->a.stencil_writemask;
 		s.stencil_fail = s.stencil_zfail = s.stencil_zpass = gpu::SO_REPLACE;
 	} else {
 		if (!make_state(c, s, env))
@@ -197,7 +196,7 @@ void draw_values(Context *c, int w, int h, bool stencil, const float *values)
 		s.env1 = 0;
 		s.texture1 = NULL;
 	}
-	const float col[4] = {0, 0, 0, 1};
+	const float *col = c->a.raster_color;
 	// Runs of one value along a row, gathered by value for stencil
 	std::vector<gpu::Vertex> runs[256];
 	std::vector<gpu::Vertex> &all = runs[0];

@@ -556,7 +556,9 @@ static uint32 on_GetTexLevelParameter(Context *c, int f, const Arg *a)
 	case GL_TEXTURE_ALPHA_SIZE: v = base == GL_RGBA || base == GL_LUMINANCE_ALPHA || base == GL_ALPHA ? 8 : 0; break;
 	case GL_TEXTURE_LUMINANCE_SIZE: v = base == GL_LUMINANCE || base == GL_LUMINANCE_ALPHA ? 8 : 0; break;
 	case GL_TEXTURE_INTENSITY_SIZE: v = base == GL_INTENSITY ? 8 : 0; break;
-	default: return 0;		// Another name: nothing is written, and it is no error either
+	default:
+		set_error(c, GL_INVALID_ENUM);
+		return 0;
 	}
 	put_values(a[3].u, &v, 1, type, Q_INT);
 	return 0;

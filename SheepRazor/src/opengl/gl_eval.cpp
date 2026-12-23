@@ -14,10 +14,8 @@
  *  and glEvalMesh make vertices from them, which go the way of glVertex's.
  *  OpenGL 1.1, section 5.1, except where Apple's OpenGL 1.2.4 was measured
  *  to differ:
- *   - glGetMap gives a glMap2's points with u running slowest;
- *   - glMapGrid1 takes any number of segments, zero and less included;
- *   - glEvalMesh2 fills with triangle strips, not quad strips;
- *   - glMap1 and glMap2 work whichever texture unit is active.
+ *   - glGetMap gives a glMap2's points with u running slowest (the
+ *     specification does not say which runs slowest).
  */
 
 #include "sysdeps.h"
@@ -188,6 +186,10 @@ static uint32 on_Map1(Context *c, int f, const Arg *a)
 		set_error(c, GL_INVALID_ENUM);
 		return 0;
 	}
+	if (c->active_unit != 0) {			// Maps are unit 0's (the ARB_multitexture changes to 5.1)
+		set_error(c, GL_INVALID_OPERATION);
+		return 0;
+	}
 	if (a[1].d == a[2].d || stride < k || order < 1 || order > MAX_EVAL_ORDER) {
 		set_error(c, GL_INVALID_VALUE);
 		return 0;
@@ -219,6 +221,10 @@ static uint32 on_Map2(Context *c, int f, const Arg *a)
 	const int32 ustride = (int32)a[3].u, uorder = (int32)a[4].u, vstride = (int32)a[7].u, vorder = (int32)a[8].u;
 	if (k == 0 || dim != 2) {
 		set_error(c, GL_INVALID_ENUM);
+		return 0;
+	}
+	if (c->active_unit != 0) {
+		set_error(c, GL_INVALID_OPERATION);
 		return 0;
 	}
 	if (a[1].d == a[2].d || a[5].d == a[6].d || ustride < k || vstride < k || uorder < 1 || uorder > MAX_EVAL_ORDER
@@ -296,6 +302,10 @@ static uint32 on_GetMap(Context *c, int f, const Arg *a)
 
 static uint32 on_MapGrid1(Context *c, int, const Arg *a)
 {
+	if ((int32)a[0].u <= 0) {
+		set_error(c, GL_INVALID_VALUE);
+		return 0;
+	}
 	c->a.k.grid1_n = (int32)a[0].u;
 	c->a.k.grid1[0] = (float)a[1].d;
 	c->a.k.grid1[1] = (float)a[2].d;
@@ -406,7 +416,7 @@ static uint32 on_EvalMesh2(Context *c, int, const Arg *a)
 				add(c, list, 2, U(i), V(j));
 				add(c, list, 2, U(i), V(j + 1));
 			}
-			draw(c, GL_TRIANGLE_STRIP, list);
+			draw(c, GL_QUAD_STRIP, list);
 		}
 #undef U
 #undef V

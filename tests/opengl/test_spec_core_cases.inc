@@ -316,6 +316,410 @@ static void raster_cases()
 	check("feedback: a bitmap's vertex with w", C(glRenderMode, 0x1C00) == 13 && get_float(buf + 16) == 2);
 }
 
+// --- Images: textures, glReadPixels and glDrawPixels (3.6.4, 3.8, 4.3, 6.1.4) ---
+
+static uint32 tex_get(uint32 target, uint32 format, int i = 0)
+{
+	C(glPixelStorei, 0x0D05, 1);
+	C(glGetTexImage, target, 0, format, 0x1401, scratch + 256);
+	return ReadMacInt32(scratch + 256 + 4 * i);
+}
+
+static void image_cases()
+{
+	group = "texture images";
+	fresh();
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	const uint32 px = bytes({255, 128, 64, 32,  1, 2, 3, 4,  5, 6, 7, 8,  9, 10, 11, 12});
+	C(glTexImage2D, GL_TEXTURE_2D, 0, 0x1234, 2, 2, 0, GL_RGBA, 0x1401, px);
+	expect_error("an internal format that is none: GL_INVALID_VALUE", GL_INVALID_VALUE);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 2, GL_RGBA, 0x1401, px);
+	expect_error("a border of 2: GL_INVALID_VALUE", GL_INVALID_VALUE);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, 0x0BAD, 0x1401, px);
+	expect_error("a format that is none: GL_INVALID_ENUM", GL_INVALID_ENUM);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, 0x1902, 0x1401, px);
+	expect_error("depths as a texture image: GL_INVALID_ENUM", GL_INVALID_ENUM);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 3, 2, 0, GL_RGBA, 0x1401, px);
+	expect_error("a width of 3: GL_INVALID_VALUE", GL_INVALID_VALUE);
+	C(glTexImage2D, GL_TEXTURE_2D, -1, GL_RGBA, 2, 2, 0, GL_RGBA, 0x1401, px);
+	expect_error("a level below 0: GL_INVALID_VALUE", GL_INVALID_VALUE);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, 0x8363, px);
+	expect_error("a packed type of three fields with GL_RGBA: GL_INVALID_OPERATION", GL_INVALID_OPERATION);
+
+	// A bitmap of colour indices, through the index maps
+	C(glPixelMapfv, 0x0C72, 2, floats({0.0f, 1.0f}));		// GL_PIXEL_MAP_I_TO_R
+	C(glPixelMapfv, 0x0C73, 2, floats({0.0f, 0.5f}));		// I_TO_G
+	C(glPixelMapfv, 0x0C74, 2, floats({1.0f, 0.0f}));		// I_TO_B
+	C(glPixelMapfv, 0x0C75, 2, floats({1.0f, 1.0f}));		// I_TO_A
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 8, 1, 0, 0x1900, 0x1A00, bytes({0x40}));
+	expect_error("a bitmap of colour indices as a texture image", 0);
+	check("its bits through the index maps", tex_get(GL_TEXTURE_2D, GL_RGBA, 0) == 0x0000ffff && (tex_get(GL_TEXTURE_2D, GL_RGBA, 1) | 0x00ff0000) == 0xffff00ff);
+
+	// Bytes swapped
+	C(glPixelStorei, 0x0CF0, 1);							// GL_UNPACK_SWAP_BYTES
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, 0x1403, bytes({0xfe, 0xff, 0x7f, 0x80, 0x3f, 0x40, 0xfe, 0xff}));
+	expect_error("a texture image with GL_UNPACK_SWAP_BYTES", 0);
+	check("unsigned shorts, swapped", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xff8040ff);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGB, 1, 1, 0, GL_RGB, 0x8363, bytes({0x1f, 0xf8}));	// 0xf81f: red and blue
+	check("a packed pixel, swapped", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xff00ffff);
+	C(glPixelStorei, 0x0CF0, 0);
+	C(glPixelStorei, 0x0D00, 1);							// GL_PACK_SWAP_BYTES
+	C(glGetTexImage, GL_TEXTURE_2D, 0, GL_RGB, 0x8363, scratch + 256);
+	check("a packed pixel swapped on the way out", ReadMacInt16(scratch + 256) == 0x1ff8);
+	C(glPixelStorei, 0x0D00, 0);
+
+	// Signed components (table 2.6)
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, 0x1400, bytes({127, 0x80, 63, 127}));
+	check("signed bytes: 127 is 1, a negative one 0, 63 a half", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xff007fff);
+
+	// Luminance and intensity
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_LUMINANCE, 1, 1, 0, 0x1904, 0x1401, bytes({200}));	// GL_GREEN
+	check("a luminance texture keeps the red of an image, and a green image has none", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0x000000ff);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_LUMINANCE, 1, 1, 0, GL_RGBA, 0x1401, bytes({200, 100, 50, 25}));
+	check("glGetTexImage: luminance is red, alpha 1", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xc80000ff);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_INTENSITY, 1, 1, 0, GL_RGBA, 0x1401, bytes({200, 100, 50, 25}));
+	check("glGetTexImage: intensity is red, alpha 1", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xc80000ff);
+	C(glGetTexImage, GL_TEXTURE_2D, 0, 0x1900, 0x1401, scratch);
+	expect_error("glGetTexImage of colour indices: GL_INVALID_ENUM", GL_INVALID_ENUM);
+	C(glGetTexImage, GL_TEXTURE_2D, -1, GL_RGBA, 0x1401, scratch);
+	expect_error("glGetTexImage of a level below 0: GL_INVALID_VALUE", GL_INVALID_VALUE);
+	C(glGetTexImage, 0x8064, 0, GL_RGBA, 0x1401, scratch);
+	expect_error("glGetTexImage of a proxy: GL_INVALID_ENUM", GL_INVALID_ENUM);
+
+	// glTexSubImage
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 1, GL_RGBA, 0x1401, 0);	// 2 by 2 inside a border
+	C(glTexSubImage2D, GL_TEXTURE_2D, 0, -1, -1, 4, 4, GL_RGBA, 0x1401, 0);
+	expect_error("glTexSubImage over the border too", 0);
+	C(glTexSubImage2D, GL_TEXTURE_2D, 0, 2, 2, 2, 2, GL_RGBA, 0x1401, 0);
+	expect_error("past the border's far edge: GL_INVALID_VALUE", GL_INVALID_VALUE);
+	C(glTexSubImage2D, GL_TEXTURE_2D, 0, 0, 0, 1, 1, 0x1900, 0x1401, bytes({1}));
+	expect_error("glTexSubImage of colour indices", 0);
+	C(glTexSubImage2D, GL_TEXTURE_2D, 0, 0, 0, 1, 1, 0x1901, 0x1401, bytes({1}));
+	expect_error("glTexSubImage of stencil values: GL_INVALID_ENUM", GL_INVALID_ENUM);
+
+	// A 1D texture with a border, read back whole
+	C(glTexImage1D, GL_TEXTURE_1D, 0, GL_RGBA, 4, 1, GL_RGBA, 0x1401, px);
+	expect_error("a 1D texture with a border", 0);
+	check("glGetTexImage gives the border's texels too", tex_get(GL_TEXTURE_1D, GL_RGBA, 0) == 0xff804020
+		&& tex_get(GL_TEXTURE_1D, GL_RGBA, 1) == 0x01020304 && tex_get(GL_TEXTURE_1D, GL_RGBA, 3) == 0x090a0b0c);
+
+	// glCopyTexImage
+	clear_to(0.2f, 0.4f, 0.6f, 1.0f);
+	C(glReadBuffer, GL_BACK);
+	C(glCopyTexImage2D, GL_TEXTURE_2D, 0, GL_INTENSITY, 0, 0, 2, 2, 0);
+	expect_error("glCopyTexImage2D with GL_INTENSITY", 0);
+	check("the intensity is the red", (tex_get(GL_TEXTURE_2D, GL_RGBA) | 0x01000000) == 0x330000ff);
+	C(glCopyTexImage2D, GL_TEXTURE_2D, 0, GL_LUMINANCE, 0, 0, 2, 2, 0);
+	check("a copied luminance is the red, not a sum", (tex_get(GL_TEXTURE_2D, GL_RGBA) | 0x01000000) == 0x330000ff);
+	C(glCopyTexImage2D, GL_TEXTURE_2D, 0, 4, 0, 0, 2, 2, 0);
+	expect_error("glCopyTexImage2D with 4 as the internal format: GL_INVALID_ENUM", GL_INVALID_ENUM);
+	C(glCopyTexImage2D, 0x8064, 0, GL_RGBA, 0, 0, 2, 2, 0);
+	expect_error("glCopyTexImage2D of a proxy: GL_INVALID_ENUM", GL_INVALID_ENUM);
+	C(glCopyTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 2, 2, 2);
+	expect_error("glCopyTexImage2D with a border of 2: GL_INVALID_VALUE", GL_INVALID_VALUE);
+
+	group = "stencil and depth images";
+	fresh();
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	C(glPixelStorei, 0x0D05, 1);
+	C(glClearStencil, 0xff);
+	C(glStencilMask, 0xf0);
+	C(glClear, GL_STENCIL_BUFFER_BIT);
+	C(glReadPixels, 0, 0, 1, 1, 0x1901, 0x1401, scratch);
+	check("glClear of the stencil buffer writes under glStencilMask", ReadMacInt8(scratch) == 0xf0);
+	C(glStencilMask, 0x0f);
+	C(glRasterPos2f, -1.0f, -1.0f);
+	C(glDrawPixels, 1, 1, 0x1901, 0x1401, bytes({0x05}));
+	C(glReadPixels, 0, 0, 2, 1, 0x1901, 0x1401, scratch);
+	check("glDrawPixels of stencil values writes under glStencilMask", ReadMacInt8(scratch) == 0xf5 && ReadMacInt8(scratch + 1) == 0xf0);
+	WriteMacInt8(scratch, 0);
+	C(glReadPixels, 0, 0, 8, 1, 0x1901, 0x1A00, scratch);
+	expect_error("glReadPixels of stencil values as a bitmap", 0);
+	check("each value's lowest bit", ReadMacInt8(scratch) == 0x80);
+	C(glReadPixels, 0, 0, 8, 1, GL_RGBA, 0x1A00, scratch);
+	expect_error("glReadPixels of colours as a bitmap: GL_INVALID_ENUM", GL_INVALID_ENUM);
+	C(glReadPixels, 0, 0, 1, 1, 0x1900, 0x1401, scratch);
+	expect_error("glReadPixels of colour indices: GL_INVALID_OPERATION", GL_INVALID_OPERATION);
+	clear_to(0, 0, 0, 0);
+	C(glColor4f, 1.0f, 0.5f, 0.0f, 1.0f);
+	C(glRasterPos2f, 0.0f, 0.0f);
+	C(glDrawPixels, 1, 1, 0x1902, GL_FLOAT, floats({0.25f}));
+	expect_pixel("glDrawPixels of depths draws in the raster colour", 32, 24, 0xff8000);
+	C(glDisable, GL_DEPTH_TEST);
+	C(glDrawPixels, 1, 1, GL_RGBA, GL_FLOAT, floats({0.5f, 0.25f, 0.75f, 1.0f}));
+	expect_pixel("a float component is the nearest of its 8 bits", 32, 24, 0x8040bf, false, 0);
+	C(glPixelMapfv, 0x0C76, 4, floats({0.0f, 0.2f, 0.6f, 1.0f}));	// GL_PIXEL_MAP_R_TO_R
+	C(glPixelTransferi, 0x0D10, 1);									// GL_MAP_COLOR
+	C(glDrawPixels, 1, 1, GL_RGBA, GL_FLOAT, floats({0.2f, 0.0f, 0.0f, 1.0f}));
+	expect_pixel("a colour's entry in a map is the nearest of the size less one", 32, 24, 0x330000, false, 0);
+	C(glPixelTransferi, 0x0D10, 0);
+	C(glPixelMapfv, 0x0C70, 3, floats({0, 1, 2}));
+	expect_error("glPixelMap: an index map of 3 entries: GL_INVALID_VALUE", GL_INVALID_VALUE);
+	C(glPixelMapfv, 0x0C76, 0, floats({0}));
+	expect_error("glPixelMap: a map of no entries: GL_INVALID_VALUE", GL_INVALID_VALUE);
+	fresh(true, false);
+	C(glDrawPixels, 1, 1, 0x1901, 0x1401, bytes({1}));
+	expect_error("glDrawPixels of stencil values with no stencil buffer: GL_INVALID_OPERATION", GL_INVALID_OPERATION);
+	C(glReadPixels, 0, 0, 1, 1, 0x1901, 0x1401, scratch);
+	expect_error("glReadPixels the same", GL_INVALID_OPERATION);
+	C(glCopyPixels, 0, 0, 1, 1, 0x1802);
+	expect_error("glCopyPixels the same", GL_INVALID_OPERATION);
+}
+
+// --- The errors the specification names, call by call ---
+
+static void error_cases()
+{
+	group = "errors";
+	fresh();
+#define E(want, name, ...) do { C(name, ##__VA_ARGS__); expect_error(#name "(" #__VA_ARGS__ ")", want); } while (0)
+	const uint32 V = GL_INVALID_VALUE, N = GL_INVALID_ENUM, O = GL_INVALID_OPERATION;
+	const uint32 OVER = 0x0503, UNDER = 0x0504;
+	// 2.6: glBegin and glEnd
+	C(glBegin, GL_TRIANGLES);
+	C(glBegin, GL_TRIANGLES);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glGetIntegerv, 0x0BA0, scratch);
+	C(glEnd);
+	expect_error("glBegin, glClear and glGet inside glBegin: GL_INVALID_OPERATION", O);
+	E(O, glEnd);
+	// 2.8: vertex arrays
+	E(V, glVertexPointer, 5, GL_FLOAT, 0, scratch);
+	E(V, glVertexPointer, 3, GL_FLOAT, -1, scratch);
+	E(N, glVertexPointer, 3, 0x1401, 0, scratch);
+	E(V, glColorPointer, 2, GL_FLOAT, 0, scratch);
+	E(V, glTexCoordPointer, 5, GL_FLOAT, 0, scratch);
+	E(N, glNormalPointer, 0x1401, 0, scratch);
+	E(V, glNormalPointer, GL_FLOAT, -4, scratch);
+	E(V, glEdgeFlagPointer, -1, scratch);
+	E(N, glEnableClientState, 0x0BAD);
+	E(V, glDrawArrays, GL_TRIANGLES, 0, -1);
+	E(N, glDrawArrays, 0x0BAD, 0, 3);
+	E(N, glDrawElements, GL_TRIANGLES, 3, GL_FLOAT, scratch);
+	E(V, glDrawElements, GL_TRIANGLES, -3, 0x1401, scratch);
+	E(N, glInterleavedArrays, 0x0BAD, 0, scratch);
+	E(V, glInterleavedArrays, 0x2A20, -1, scratch);
+	// 2.10: transformations
+	E(V, glViewport, 0, 0, -1, 1);
+	E(V, glFrustum, -1.0, 1.0, -1.0, 1.0, 0.0, 10.0);
+	E(V, glFrustum, -1.0, 1.0, -1.0, 1.0, 1.0, -10.0);
+	E(V, glFrustum, 1.0, 1.0, -1.0, 1.0, 1.0, 10.0);
+	E(V, glFrustum, -1.0, 1.0, -1.0, 1.0, 5.0, 5.0);
+	E(V, glOrtho, 1.0, 1.0, -1.0, 1.0, 1.0, 10.0);
+	E(V, glOrtho, -1.0, 1.0, -1.0, 1.0, 3.0, 3.0);
+	E(N, glMatrixMode, 0x0BAD);
+	E(UNDER, glPopMatrix);
+	const int deep = get_int(0x0D36);					// GL_MAX_MODELVIEW_STACK_DEPTH
+	for (int i = 0; i < deep - 1; i++)
+		C(glPushMatrix);
+	expect_error("the matrix stack filled", 0);
+	E(OVER, glPushMatrix);
+	for (int i = 0; i < deep - 1; i++)
+		C(glPopMatrix);
+	expect_error("and emptied", 0);
+	E(N, glTexGeni, 0x2002, 0x2500, 0x2402);			// GL_R with GL_SPHERE_MAP
+	E(N, glTexGeni, 0x2003, 0x2500, 0x2402);
+	E(N, glTexGeni, 0x2000, 0x2500, 0x0BAD);
+	E(N, glTexGeni, 0x0BAD, 0x2500, 0x2400);
+	E(N, glClipPlane, 0x3006, scratch);
+	E(N, glGetClipPlane, 0x3006, scratch);
+	// 2.13: lighting
+	E(N, glLightf, 0x4000, 0x1200, 1.0f);				// A colour as one value
+	E(N, glLightf, 0x4008, 0x1206, 45.0f);				// No such light
+	E(V, glLightf, 0x4000, 0x1206, 100.0f);
+	E(V, glLightf, 0x4000, 0x1207, -1.0f);
+	E(V, glLightf, 0x4000, 0x1205, -1.0f);
+	E(N, glMaterialf, GL_FRONT, 0x1200, 1.0f);
+	E(N, glMaterialf, 0x0BAD, 0x1601, 1.0f);
+	E(V, glMaterialf, GL_FRONT, 0x1601, -1.0f);
+	E(N, glLightModelf, 0x0B53, 1.0f);
+	E(N, glLightModeli, 0x0BAD, 1);
+	E(N, glColorMaterial, GL_FRONT, 0x1601);
+	E(N, glColorMaterial, 0x0BAD, 0x1200);
+	E(N, glShadeModel, 0x0BAD);
+	E(N, glGetLightfv, 0x4008, 0x1200, scratch);
+	E(N, glGetLightfv, 0x4000, 0x0BAD, scratch);
+	E(N, glGetMaterialfv, 0x0408, 0x1200, scratch);		// GL_FRONT_AND_BACK is no face to ask about
+	E(N, glGetMaterialfv, GL_FRONT, 0x0BAD, scratch);
+	// 3.3 to 3.5: points, lines and polygons
+	E(V, glPointSize, 0.0f);
+	E(V, glPointSize, -1.0f);
+	E(V, glLineWidth, 0.0f);
+	E(N, glCullFace, 0x0BAD);
+	E(N, glFrontFace, 0x0BAD);
+	E(N, glPolygonMode, GL_FRONT, 0x0BAD);
+	E(N, glPolygonMode, 0x0BAD, 0x1B01);
+	// 3.6: pixel rectangles
+	E(N, glPixelStorei, 0x0BAD, 1);
+	E(V, glPixelStorei, GL_UNPACK_ALIGNMENT, 3);
+	E(V, glPixelStorei, 0x0CF2, -1);					// GL_UNPACK_ROW_LENGTH
+	E(V, glPixelStorei, 0x0CF3, -1);
+	E(V, glPixelStorei, 0x0CF4, -1);
+	E(N, glPixelTransferf, 0x0BAD, 1.0f);
+	E(N, glPixelMapfv, 0x0BAD, 1, scratch);
+	E(V, glPixelMapfv, 0x0C76, 100000, scratch);
+	E(V, glPixelMapfv, 0x0C76, -1, scratch);
+	E(N, glGetPixelMapfv, 0x0BAD, scratch);
+	C(glRasterPos2f, 0.0f, 0.0f);
+	E(V, glDrawPixels, -1, 1, GL_RGBA, 0x1401, scratch);
+	E(N, glDrawPixels, 1, 1, GL_RGBA, 0x1A00, scratch);
+	E(N, glDrawPixels, 1, 1, GL_RGBA, 0x0BAD, scratch);
+	E(N, glDrawPixels, 1, 1, 0x0BAD, 0x1401, scratch);
+	E(O, glDrawPixels, 1, 1, GL_RGBA, 0x8363, scratch);
+	E(O, glDrawPixels, 1, 1, GL_RGB, 0x8033, scratch);	// GL_UNSIGNED_SHORT_4_4_4_4
+	E(V, glBitmap, -1, 1, 0.0f, 0.0f, 0.0f, 0.0f, scratch);
+	E(V, glReadPixels, 0, 0, -1, 1, GL_RGBA, 0x1401, scratch);
+	E(N, glReadPixels, 0, 0, 1, 1, 0x0BAD, 0x1401, scratch);
+	E(N, glReadPixels, 0, 0, 1, 1, GL_RGBA, 0x0BAD, scratch);
+	E(O, glReadPixels, 0, 0, 1, 1, GL_RGBA, 0x8363, scratch);
+	E(V, glCopyPixels, 0, 0, -1, 1, 0x1800);
+	E(N, glCopyPixels, 0, 0, 1, 1, 0x0BAD);
+	// 3.8: texturing
+	E(N, glTexImage2D, 0x0BAD, 0, GL_RGBA, 2, 2, 0, GL_RGBA, 0x1401, 0);
+	E(N, glTexImage1D, GL_TEXTURE_2D, 0, GL_RGBA, 2, 0, GL_RGBA, 0x1401, 0);
+	E(V, glTexImage1D, GL_TEXTURE_1D, 0, GL_RGBA, 3, 0, GL_RGBA, 0x1401, 0);
+	E(V, glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 4096, 4096, 0, GL_RGBA, 0x1401, 0);
+	E(V, glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, -2, 2, 0, GL_RGBA, 0x1401, 0);
+	E(V, glTexImage2D, GL_TEXTURE_2D, 99, GL_RGBA, 2, 2, 0, GL_RGBA, 0x1401, 0);
+	E(N, glTexSubImage2D, 0x0BAD, 0, 0, 0, 1, 1, GL_RGBA, 0x1401, 0);
+	E(V, glTexSubImage2D, GL_TEXTURE_2D, -1, 0, 0, 1, 1, GL_RGBA, 0x1401, 0);
+	E(V, glCopyTexSubImage2D, GL_TEXTURE_2D, -1, 0, 0, 0, 0, 1, 1);
+	E(N, glCopyTexSubImage2D, 0x0BAD, 0, 0, 0, 0, 0, 1, 1);
+	E(N, glTexParameteri, GL_TEXTURE_2D, 0x0BAD, 0);
+	E(N, glTexParameteri, 0x0BAD, 0x2801, 0x2600);
+	E(N, glTexParameteri, GL_TEXTURE_2D, 0x2801, 0x0BAD);
+	E(N, glTexParameteri, GL_TEXTURE_2D, 0x2800, 0x2700);	// A mipmap filter to magnify with
+	E(N, glTexParameteri, GL_TEXTURE_2D, 0x2802, 0x0BAD);
+	E(N, glGetTexParameteriv, 0x8064, 0x2801, scratch);		// Of a proxy
+	E(N, glGetTexParameteriv, GL_TEXTURE_2D, 0x0BAD, scratch);
+	E(V, glGetTexLevelParameteriv, GL_TEXTURE_2D, -1, 0x1000, scratch);
+	E(V, glGetTexLevelParameteriv, GL_TEXTURE_2D, 99, 0x1000, scratch);
+	E(N, glGetTexLevelParameteriv, GL_TEXTURE_2D, 0, 0x0BAD, scratch);
+	E(N, glGetTexLevelParameteriv, 0x0BAD, 0, 0x1000, scratch);
+	E(N, glTexEnvi, 0x0BAD, 0x2200, GL_MODULATE);
+	E(N, glTexEnvi, 0x2300, 0x0BAD, GL_MODULATE);
+	E(N, glTexEnvi, 0x2300, 0x2200, 0x0BAD);
+	E(N, glGetTexEnviv, 0x2300, 0x0BAD, scratch);
+	E(N, glGetTexGeniv, 0x2000, 0x0BAD, scratch);
+	E(N, glBindTexture, 0x0BAD, 1);
+	C(glBindTexture, GL_TEXTURE_2D, 31);
+	E(O, glBindTexture, GL_TEXTURE_1D, 31);
+	E(V, glGenTextures, -1, scratch);
+	E(V, glDeleteTextures, -1, scratch);
+	E(V, glPrioritizeTextures, -1, scratch, scratch);
+	WriteMacInt32(scratch, 0);
+	check("glAreTexturesResident of the name 0 answers false", C(glAreTexturesResident, 1, scratch, scratch + 8) == 0);
+	expect_error("and is GL_INVALID_VALUE", V);
+	E(V, glAreTexturesResident, -1, scratch, scratch + 8);
+	E(N, glActiveTextureARB, 0x84C0 + 2);
+	E(N, glClientActiveTextureARB, 0x84C0 + 2);
+	E(N, glActiveTextureARB, 0);
+	// 3.10 and chapter 4: fog and the fragment operations
+	E(N, glFogi, 0x0B65, 0x0BAD);
+	E(N, glFogf, 0x0BAD, 1.0f);
+	E(V, glScissor, 0, 0, -1, 1);
+	E(N, glAlphaFunc, 0x0BAD, 0.5f);
+	E(N, glStencilFunc, 0x0BAD, 0, 0xff);
+	E(N, glStencilOp, 0x0BAD, GL_KEEP, GL_KEEP);
+	E(N, glStencilOp, GL_KEEP, 0x0BAD, GL_KEEP);
+	E(N, glStencilOp, GL_KEEP, GL_KEEP, 0x0BAD);
+	E(N, glDepthFunc, 0x0BAD);
+	E(N, glBlendFunc, 0x0BAD, GL_ONE);
+	E(N, glBlendFunc, GL_ONE, 0x0BAD);
+	E(N, glLogicOp, 0x0BAD);
+	E(N, glDrawBuffer, 0x0BAD);
+	E(O, glDrawBuffer, 0x0401);							// GL_FRONT_RIGHT: there is none
+	E(N, glReadBuffer, 0x0BAD);
+	E(O, glReadBuffer, 0x0403);
+	E(N, glReadBuffer, 0x0408);							// GL_FRONT_AND_BACK names two
+	E(V, glClear, 0x10000000);
+	E(N, glHint, 0x0BAD, 0x1100);
+	E(N, glHint, 0x0C54, 0x0BAD);
+	E(N, glEnable, 0x0BAD);
+	E(N, glDisable, 0x0BAD);
+	E(N, glIsEnabled, 0x0BAD);
+	E(N, glRenderMode, 0x0BAD);
+	// 5.1: evaluators
+	const uint32 pts = floats({0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3});
+	E(N, glMap1f, 0x0BAD, 0.0f, 1.0f, 3, 2, pts);
+	E(V, glMap1f, 0x0D97, 0.0f, 1.0f, 3, 0, pts);
+	E(V, glMap1f, 0x0D97, 0.0f, 1.0f, 3, 99, pts);
+	E(V, glMap1f, 0x0D97, 0.0f, 1.0f, 2, 2, pts);
+	E(V, glMap1f, 0x0D97, 1.0f, 1.0f, 3, 2, pts);
+	E(V, glMap2f, 0x0DB7, 0.0f, 1.0f, 3, 2, 0.0f, 1.0f, 6, 0, pts);
+	E(V, glMap2f, 0x0DB7, 0.0f, 1.0f, 2, 2, 0.0f, 1.0f, 6, 2, pts);
+	E(V, glMap2f, 0x0DB7, 0.0f, 1.0f, 3, 2, 2.0f, 2.0f, 6, 2, pts);
+	E(V, glMapGrid1f, 0, 0.0f, 1.0f);
+	E(V, glMapGrid2f, 1, 0.0f, 1.0f, 0, 0.0f, 1.0f);
+	E(N, glEvalMesh1, 0x0BAD, 0, 1);
+	E(N, glEvalMesh2, 0x0BAD, 0, 1, 0, 1);
+	E(N, glGetMapfv, 0x0BAD, 0x0A00, scratch);
+	E(N, glGetMapfv, 0x0D97, 0x0BAD, scratch);
+	C(glActiveTextureARB, 0x84C1);
+	E(O, glMap1f, 0x0D97, 0.0f, 1.0f, 3, 2, pts);
+	E(O, glMap2f, 0x0DB7, 0.0f, 1.0f, 3, 2, 0.0f, 1.0f, 6, 2, pts);
+	C(glActiveTextureARB, 0x84C0);
+	// 5.2 and 5.3: selection and feedback
+	E(O, glRenderMode, 0x1C02);
+	E(O, glRenderMode, 0x1C01);
+	E(V, glSelectBuffer, -1, scratch);
+	E(V, glFeedbackBuffer, -1, 0x0600, scratch);
+	E(N, glFeedbackBuffer, 16, 0x0BAD, scratch);
+	C(glSelectBuffer, 16, scratch + 512);
+	C(glRenderMode, 0x1C02);
+	E(O, glSelectBuffer, 16, scratch + 512);
+	E(O, glLoadName, 1);
+	E(UNDER, glPopName);
+	for (int i = 0; i < 64; i++)
+		C(glPushName, i);
+	expect_error("64 names pushed", 0);
+	for (int i = 0; i < 200; i++)
+		C(glPushName, i);
+	expect_error("glPushName on a full stack: GL_STACK_OVERFLOW", OVER);
+	C(glRenderMode, 0x1C00);
+	C(glFeedbackBuffer, 16, 0x0600, scratch + 512);
+	C(glRenderMode, 0x1C01);
+	E(O, glFeedbackBuffer, 16, 0x0600, scratch + 512);
+	C(glRenderMode, 0x1C00);
+	// 5.4: display lists
+	E(V, glNewList, 0, 0x1300);
+	E(N, glNewList, 1, 0x0BAD);
+	E(O, glEndList);
+	E(V, glCallList, 0);
+	C(glNewList, 1, 0x1300);
+	E(O, glNewList, 2, 0x1300);
+	C(glGenLists, 1);							// These are not put into a list: they run at once
+	C(glIsList, 1);
+	expect_error("glGenLists and glIsList while a list is made", 0);
+	C(glEndList);
+	expect_error("the list ends", 0);
+	E(V, glGenLists, -1);
+	E(V, glDeleteLists, 1, -1);
+	E(V, glCallLists, -1, 0x1401, scratch);
+	E(N, glCallLists, 1, 0x0BAD, scratch);
+	// 6.1: state
+	E(N, glGetIntegerv, 0x0BAD, scratch);
+	E(N, glGetFloatv, 0x0BAD, scratch);
+	E(N, glGetBooleanv, 0x0BAD, scratch);
+	E(N, glGetDoublev, 0x0BAD, scratch);
+	E(N, glGetPointerv, 0x0BAD, scratch);
+	E(UNDER, glPopAttrib);
+	E(UNDER, glPopClientAttrib);
+	for (int i = 0; i < 16; i++)
+		C(glPushAttrib, 0xfffff);
+	expect_error("16 attribute groups pushed", 0);
+	for (int i = 0; i < 64; i++)
+		C(glPushAttrib, 0xfffff);
+	expect_error("glPushAttrib on a full stack: GL_STACK_OVERFLOW", OVER);
+	for (int i = 0; i < 16; i++)
+		C(glPushClientAttrib, 0xffffffff);
+	expect_error("16 client attribute groups pushed", 0);
+	for (int i = 0; i < 64; i++)
+		C(glPushClientAttrib, 0xffffffff);
+	expect_error("glPushClientAttrib on a full stack: GL_STACK_OVERFLOW", OVER);
+#undef E
+}
+
 static void run_cases()
 {
 	draw_range_cases();
@@ -325,4 +729,6 @@ static void run_cases()
 	query_cases();
 	value_cases();
 	raster_cases();
+	image_cases();
+	error_cases();
 }

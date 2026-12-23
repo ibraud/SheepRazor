@@ -473,6 +473,10 @@ static uint32 on_EndList(Context *c, int, const Arg *)
 
 static uint32 on_CallList(Context *c, int, const Arg *a)
 {
+	if (a[0].u == 0) {			// 5.4: no list has the name 0
+		set_error(c, GL_INVALID_VALUE);
+		return 0;
+	}
 	call_list(c, a[0].u);
 	return 0;
 }

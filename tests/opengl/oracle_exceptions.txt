@@ -59,3 +59,19 @@ glGetIntegerv(GL_CURRENT_COLOR, *-2147483648 *	The same
 glGetIntegerv(GL_ACCUM_CLEAR_VALUE, *-2147483648 *	The same
 glAccum(GL_ACCUM, 1) -> err=INVALID_OPERATION	With no accumulation buffer glAccum is an error (4.2.4); Apple's does nothing
 glAccum(0x0BAD, 1) -> err=INVALID_ENUM	An operation that is none is an error (4.2.4); Apple's does nothing
+glTexImage2D(GL_TEXTURE_2D, 0, *) -> err=INVALID_VALUE	An internal format or a border that is none is GL_INVALID_VALUE (3.8.1); Apple's says GL_INVALID_ENUM
+glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, 0x0BAD, GL_UNSIGNED_BYTE, image) -> err=INVALID_ENUM	A format that is none is GL_INVALID_ENUM (2.5); Apple's says GL_INVALID_OPERATION
+glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 4, 4, 0x0BAD, GL_UNSIGNED_BYTE, image) -> err=INVALID_ENUM	The same
+glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_DEPTH_COMPONENT, *	Depths and stencil values are no format for a texture (3.8.1), so GL_INVALID_ENUM; Apple's says GL_INVALID_OPERATION
+glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_STENCIL_INDEX, *	The same
+glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_COLOR_INDEX, GL_BITMAP, image) -> err=0	A bitmap of colour indices is an image for a texture (3.8.1); Apple's says GL_OUT_OF_MEMORY
+glGetPolygonStipple(&b128) [GL_PACK_LSB_FIRST]*	glGetPolygonStipple packs as glPixelStore says (6.1.5); Apple's looks at none of it
+glReadBuffer(GL_NONE) -> err=INVALID_ENUM	glReadBuffer takes one buffer's name (4.3.2): GL_NONE is none; Apple's takes it
+glReadBuffer(GL_FRONT_AND_BACK) -> err=INVALID_ENUM	The same: Apple's says GL_INVALID_OPERATION
+glCallList(0) -> err=INVALID_VALUE	No list has the name 0 (5.4); Apple's says nothing
+glMapGrid1f(*) -> err=INVALID_VALUE	A grid of no segments, or fewer, is an error (5.1); Apple's takes it
+glGet*v(GL_MAP1_GRID_SEGMENTS, *[1 - - -]	The same: the grid stays as it was
+glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, *) -> err=INVALID_ENUM; [-]	A name that is no level parameter is an error (2.5); Apple's says nothing and writes nothing
+glMap1f(*[with texture unit 1 active] -> err=INVALID_OPERATION	glMap1 and glMap2 are an error unless unit 0 is active (ARB_multitexture's change to 5.1); Apple's takes them
+13042 glFeedbackBuffer(*	glEvalMesh2 fills with quad strips (5.1); Apple's with triangle strips, so feedback has two triangles for each quadrilateral
+13058 glRenderMode(GL_RENDER) -> ret=116*	The same

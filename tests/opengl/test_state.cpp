@@ -665,7 +665,7 @@ static void textures()
 	C(glTexSubImage2D, GL_TEXTURE_2D, 0, 2, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, one);
 	check("...and outside the texture: GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE);
 	C(glTexImage2D, GL_TEXTURE_2D, 0, 0x1234, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-	check("a bad internal format: GL_INVALID_ENUM, as Apple's", C(glGetError) == GL_INVALID_ENUM);
+	check("a bad internal format: GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE);
 
 	// Drawn: sampled as the parameters say
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);

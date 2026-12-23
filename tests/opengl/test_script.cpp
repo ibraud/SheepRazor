@@ -24,6 +24,7 @@
 #include "soft_gpu.h"
 
 #include <stdarg.h>
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
@@ -292,29 +293,60 @@ int main(int argc, char **argv)
 	}
 	fclose(f);
 
-	// The differences that stay
+	// The differences that stay. "c NUMBER": a call's result. "e NAME OURS
+	// APPLES": every call of that function whose error is OURS here and
+	// APPLES in Apple's. "r NAME": a region. * in a name is anything.
 	std::set<int> known_calls;
-	std::vector<std::string> known_regions;
+	std::vector<std::string> known_regions, known_errors;
 	std::set<std::string> used;
 	if (argc > 3 && (f = fopen(argv[3], "r"))) {
 		while (read_line(f, line)) {
 			std::vector<std::string> w = words(line);
 			if (w.size() >= 2 && w[0] == "c")
 				known_calls.insert(atoi(w[1].c_str()));
+			else if (w.size() >= 4 && w[0] == "e")
+				known_errors.push_back(w[1] + " " + w[2] + " " + w[3]);
 			else if (w.size() >= 2 && w[0] == "r")
 				known_regions.push_back(w[1]);
 		}
 		fclose(f);
 	}
-	auto known_region = [&](const std::string &name) -> bool {
-		for (size_t i = 0; i < known_regions.size(); i++) {
-			const std::string &k = known_regions[i];
-			if (k == name || (!k.empty() && k[k.size() - 1] == '*' && name.compare(0, k.size() - 1, k, 0, k.size() - 1) == 0)) {
-				used.insert(k);
-				return true;
+	struct Glob {
+		static bool match(const char *p, const char *s)
+		{
+			for (; *p; p++, s++) {
+				if (*p == '*') {
+					for (;; s++) {
+						if (match(p + 1, s))
+							return true;
+						if (!*s)
+							return false;
+					}
+				}
+				if (*p != *s)
+					return false;
 			}
+			return !*s;
 		}
-		return false;
+	};
+	auto known_region = [&](const std::string &name) -> bool {
+		bool found = false;
+		for (size_t i = 0; i < known_regions.size(); i++)
+			if (Glob::match(known_regions[i].c_str(), name.c_str())) {
+				used.insert(known_regions[i]);
+				found = true;
+			}
+		return found;
+	};
+	auto known_error = [&](const std::string &name, const std::string &ours, const std::string &apples) -> bool {
+		const size_t a = ours.find(' '), b = apples.find(' ');
+		if (a == std::string::npos || b == std::string::npos || ours.compare(0, a, apples, 0, b) != 0)
+			return false;			// Only where what is returned is the same
+		const std::string key = name + " " + ours.substr(a + 1) + " " + apples.substr(b + 1);
+		if (std::find(known_errors.begin(), known_errors.end(), key) == known_errors.end())
+			return false;
+		used.insert("e " + key);
+		return true;
 	};
 
 	int bad = 0, stay = 0;
@@ -322,7 +354,7 @@ int main(int argc, char **argv)
 		char ours[64];
 		snprintf(ours, sizeof(ours), "%x %s", results[k].ret, error_name(results[k].err));
 		const bool same = want_calls[(int)k] == ours;
-		const bool known = known_calls.count((int)k) != 0;
+		const bool known = known_calls.count((int)k) != 0 || (!same && known_error(calls[k].name, ours, want_calls[(int)k]));
 		if (!same && known)
 			stay++;
 		else if (!same) {
@@ -352,6 +384,11 @@ int main(int argc, char **argv)
 			// A pattern stays as long as one region it names differs
 			bad++;
 			printf("FAIL  region %s is listed as a known difference and none is\n", known_regions[i].c_str());
+		}
+	for (size_t i = 0; i < known_errors.size(); i++)
+		if (!used.count("e " + known_errors[i])) {
+			bad++;
+			printf("FAIL  error %s is listed as a known difference and none is\n", known_errors[i].c_str());
 		}
 	printf("script %s: %d calls, %d regions, %d known differences, %d failed\n", argv[1], (int)calls.size(),
 		(int)regions.size(), stay, bad);

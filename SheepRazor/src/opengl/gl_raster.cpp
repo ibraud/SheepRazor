@@ -117,10 +117,6 @@ static void read_pixels(Context *c, const Arg *a)
 		set_error(c, format == GL_COLOR_INDEX && gl_image::type_bytes(type) ? GL_INVALID_OPERATION : e);
 		return;
 	}
-	if (type == px::BITMAP && format == GL_STENCIL_INDEX) {
-		set_error(c, GL_INVALID_ENUM);		// Apple's reads no stencil bitmaps
-		return;
-	}
 	if (format == GL_COLOR_INDEX || (format == GL_STENCIL_INDEX && !c->stencil_ok)
 		|| (format == GL_DEPTH_COMPONENT && !c->format.depth)) {
 		set_error(c, GL_INVALID_OPERATION);
@@ -293,7 +289,7 @@ static void draw_pixels(Context *c, const Arg *a)
 
 	std::vector<uint32> &image = c->pixels;
 	const int bytes = gl_pixels::raster_pixel_bytes(format, type);
-	if (bytes && c->a.transfer.plain()) {
+	if (bytes && c->a.transfer.plain() && !(c->ca.unpack_swap && type != GL_UNSIGNED_BYTE)) {
 		// The common ones, without the floats
 		const int row_length = c->ca.unpack_row_length > 0 ? c->ca.unpack_row_length : w;
 		const uint32 align = c->ca.unpack_alignment;
@@ -304,7 +300,6 @@ static void draw_pixels(Context *c, const Arg *a)
 		if (!readable(start, (h - 1) * row_bytes + w * bytes))
 			return;
 		image.resize((size_t)w * h);
-		// The bytes of a packed pixel are not swapped: Apple's does not
 		gl_pixels::raster_unpack(host_addr(start), w, h, row_bytes, format, type, false, &image[0]);
 	} else {
 		if (!image_colors(c, pixels, w, h, format, type, c->colors))
@@ -321,8 +316,6 @@ static void copy_pixels(Context *c, const Arg *a)
 {
 	const int x = (int32)a[0].u, y = (int32)a[1].u, w = (int32)a[2].u, h = (int32)a[3].u;
 	const uint32 type = a[4].u;
-	if (!c->a.raster_valid)
-		return;			// Before anything is looked at, as Apple's: not even a type that is none is an error then
 	if (type != px::COLOR && type != px::DEPTH && type != px::STENCIL) {
 		set_error(c, GL_INVALID_ENUM);
 		return;

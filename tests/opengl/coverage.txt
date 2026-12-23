@@ -825,7 +825,7 @@ image COLOR_INDEX INT: glDrawPixels yes, glReadPixels no
 image COLOR_INDEX FLOAT: glDrawPixels yes, glReadPixels no
 image STENCIL_INDEX UNSIGNED_BYTE: glDrawPixels yes, glReadPixels yes
 image STENCIL_INDEX BYTE: glDrawPixels yes, glReadPixels yes
-image STENCIL_INDEX BITMAP: glDrawPixels yes, glReadPixels no
+image STENCIL_INDEX BITMAP: glDrawPixels yes, glReadPixels yes
 image STENCIL_INDEX UNSIGNED_SHORT: glDrawPixels yes, glReadPixels yes
 image STENCIL_INDEX SHORT: glDrawPixels yes, glReadPixels yes
 image STENCIL_INDEX UNSIGNED_INT: glDrawPixels yes, glReadPixels yes
@@ -943,9 +943,9 @@ image ABGR_EXT UNSIGNED_INT_8_8_8_8: glTexImage2D no, glDrawPixels no, glReadPix
 image ABGR_EXT UNSIGNED_INT_8_8_8_8_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
 image ABGR_EXT UNSIGNED_INT_10_10_10_2: glTexImage2D no, glDrawPixels no, glReadPixels no
 image ABGR_EXT UNSIGNED_INT_2_10_10_10_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
-internal format GL_STENCIL_INDEX (1.0): INVALID_ENUM
-internal format GL_DEPTH_COMPONENT (1.0): INVALID_ENUM
-internal format GL_RED (1.0): INVALID_ENUM
+internal format GL_STENCIL_INDEX (1.0): INVALID_VALUE
+internal format GL_DEPTH_COMPONENT (1.0): INVALID_VALUE
+internal format GL_RED (1.0): INVALID_VALUE
 internal format GL_RGB (1.0): taken
 internal format GL_RGBA (1.0): taken
 internal format GL_R3_G3_B2 (1.1): taken

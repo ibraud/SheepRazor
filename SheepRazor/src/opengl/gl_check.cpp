@@ -111,17 +111,19 @@ uint32 check_MatrixMode(Context *, int, const Arg *a)
 }
 
 // There are no right buffers. A buffer that is not a name at all is
-// GL_INVALID_ENUM, one the drawable lacks GL_INVALID_OPERATION.
+// GL_INVALID_ENUM, one the drawable lacks GL_INVALID_OPERATION (4.2.1,
+// 4.3.2). glReadBuffer takes neither GL_NONE nor GL_FRONT_AND_BACK,
+// which name no one buffer.
 uint32 check_Buffer(Context *c, int f, const Arg *a)
 {
 	const uint32 b = a[0].u;
+	if (f == F_glReadBuffer && (b == GL_FRONT_AND_BACK || b == GL_NONE))
+		return E;
 	if (b >= GL_AUX0 && b < GL_AUX0 + 4)		// The four names Apple's has
 		return b < GL_AUX0 + AUX_BUFFERS ? 0 : O;
 	if (b != GL_NONE && (b < GL_FRONT_LEFT || b > GL_FRONT_AND_BACK))
 		return E;
 	if (b == GL_RIGHT || b == GL_FRONT_RIGHT || b == GL_BACK_RIGHT)
-		return O;
-	if (f == F_glReadBuffer && b == GL_FRONT_AND_BACK)
 		return O;
 	if (!c->format.double_buffer && (b == GL_BACK || b == GL_BACK_LEFT))
 		return O;

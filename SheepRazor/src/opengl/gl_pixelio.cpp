@@ -56,9 +56,8 @@ gl_image::Store pack_store(const ClientAttribs &ca)
 // The guest's w by h image of colours, or of colour indices, as red, green,
 // blue and alpha after the pixel transfer: four floats a pixel, the first
 // row first. The caller has checked the format and type. False if the
-// memory is not the guest's. 'texture' says the image is a texture's (see
-// gl_image::transfer_colors).
-bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba, bool texture)
+// memory is not the guest's.
+bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba)
 {
 	const gl_image::Store st = unpack_store(c->ca);
 	const gl_image::Layout l = gl_image::layout(st, w, h, format, type);
@@ -77,7 +76,7 @@ bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 	}
 	for (int y = 0; y < h; y++)
 		gl_image::unpack_color_row(src + (size_t)y * l.row_bytes, w, format, type, st.swap, &rgba[(size_t)y * w * 4]);
-	gl_image::transfer_colors(c->a.transfer, c->maps, &rgba[0], pixels, texture);
+	gl_image::transfer_colors(c->a.transfer, c->maps, &rgba[0], pixels);
 	return true;
 }
 
@@ -323,12 +322,10 @@ static uint32 on_PolygonStipple(Context *c, int, const Arg *a)
 	return 0;
 }
 
-// glGetPolygonStipple: 32 rows of 4 bytes, whatever glPixelStore says of
-// packing; Apple's looks at none of it here (OpenGL says it applies)
+// glGetPolygonStipple: 32 rows of 32 bits, packed as glPixelStore says (6.1.5)
 static uint32 on_GetPolygonStipple(Context *c, int, const Arg *a)
 {
-	gl_image::Store st;
-	st.alignment = 1;
+	const gl_image::Store st = pack_store(c->ca);
 	gl_image::Layout l;
 	if (!stipple_layout(st, a[0].u, l))
 		return 0;

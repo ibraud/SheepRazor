@@ -107,8 +107,7 @@ void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, floa
 // gl_pixelio.cpp: the guest's images through glPixelStore and glPixelTransfer, as floats
 gl_image::Store unpack_store(const ClientAttribs &ca);
 gl_image::Store pack_store(const ClientAttribs &ca);
-bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba,
-	bool texture = false);
+bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba);
 bool image_values(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &values);
 bool store_colors(Context *c, float *rgba, const uint8 *written, int w, int h, uint32 format, uint32 type, uint32 addr);
 bool store_values(Context *c, float *values, int w, int h, uint32 format, uint32 type, uint32 addr);

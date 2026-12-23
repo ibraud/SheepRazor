@@ -154,13 +154,9 @@ inline bool is_color(uint32_t format)
 // packed type with a format it does not go with is GL_INVALID_OPERATION
 inline uint32_t check(uint32_t format, uint32_t type)
 {
-	// A type that is none is GL_INVALID_ENUM, and so says OpenGL of a
-	// format that is none; Apple's says GL_INVALID_OPERATION of that
-	const int n = components(format);
-	if (type_bytes(type) == 0)
+	// A type or a format that is none is GL_INVALID_ENUM (2.5)
+	if (type_bytes(type) == 0 || components(format) == 0)
 		return INVALID_ENUM;
-	if (n == 0)
-		return INVALID_OPERATION;
 	if (type == BITMAP)
 		return format == COLOR_INDEX || format == STENCIL_INDEX ? NO_ERROR : INVALID_ENUM;
 	// The types of three fields go with GL_RGB only, those of four with GL_RGBA and GL_BGRA
@@ -235,17 +231,18 @@ inline void put_bytes(uint8_t *p, int size, bool swap, uint32_t v)
 }
 
 // A value of a type as a colour component (integers scaled to their range)
-// or, with 'raw', as the number it is. A negative integer is no colour;
-// OpenGL makes it 0, and Apple's leaves its sign bit out, as here.
+// or, with 'raw', as the number it is. A signed integer c of b bits is
+// (2c + 1) / (2^b - 1) (table 2.6), which is negative for a negative one:
+// the clamp after the pixel transfer makes that 0.
 inline float value(const uint8_t *p, uint32_t type, bool swap, bool raw)
 {
 	switch (type) {
 	case UNSIGNED_BYTE: return raw ? (float)p[0] : p[0] * (1.0f / 255.0f);
-	case BYTE: { const int v = (int8_t)p[0]; return raw ? (float)v : (v & 0x7f) * (1.0f / 127.0f); }
+	case BYTE: { const int v = (int8_t)p[0]; return raw ? (float)v : (2 * v + 1) * (1.0f / 255.0f); }
 	case UNSIGNED_SHORT: { const uint32_t v = get_bytes(p, 2, swap); return raw ? (float)v : v * (1.0f / 65535.0f); }
-	case SHORT: { const int v = (int16_t)get_bytes(p, 2, swap); return raw ? (float)v : (v & 0x7fff) * (1.0f / 32767.0f); }
+	case SHORT: { const int v = (int16_t)get_bytes(p, 2, swap); return raw ? (float)v : (2 * v + 1) * (1.0f / 65535.0f); }
 	case UNSIGNED_INT: { const uint32_t v = get_bytes(p, 4, swap); return raw ? (float)v : (float)(v * (1.0 / 4294967295.0)); }
-	case INT: { const int32_t v = (int32_t)get_bytes(p, 4, swap); return raw ? (float)v : (float)((v & 0x7fffffff) * (1.0 / 2147483647.0)); }
+	case INT: { const int32_t v = (int32_t)get_bytes(p, 4, swap); return raw ? (float)v : (float)((2.0 * v + 1) * (1.0 / 4294967295.0)); }
 	case FLOAT: { const uint32_t u = get_bytes(p, 4, swap); float f; memcpy(&f, &u, 4); return f; }
 	}
 	return 0;
@@ -297,9 +294,9 @@ inline void unpack_color_row(const uint8_t *row, int w, uint32_t format, uint32_
 {
 	const Packed p = packed(type);
 	if (p.n) {
-		// Apple's does not swap the bytes of a packed pixel on the way in
+		// A packed pixel is one value of its type, whose bytes are swapped as any other's (3.6.4)
 		for (int x = 0; x < w; x++, row += p.bytes, out += 4) {
-			const uint32_t word = get_bytes(row, p.bytes, false);
+			const uint32_t word = get_bytes(row, p.bytes, swap);
 			float v[4];
 			for (int k = 0; k < p.n; k++) {
 				const uint32_t max = (1u << p.bits[k]) - 1;
@@ -343,10 +340,8 @@ inline float clamp01(float x)
 
 // Colours through the transfer: scale and bias, the colour to colour maps
 // when GL_MAP_COLOR is on, then clamped to 0 to 1. A map's entry for a
-// colour is the colour times the map's size, cut off, in Apple's pictures;
-// for its texture images ('rounded') it is OpenGL's: the colour times the
-// size less one, rounded.
-inline void transfer_colors(const Transfer &t, const Maps &maps, float *rgba, size_t pixels, bool rounded = false)
+// colour is the colour times the map's size less one, rounded (3.6.5).
+inline void transfer_colors(const Transfer &t, const Maps &maps, float *rgba, size_t pixels)
 {
 	if (t.plain()) {
 		for (size_t i = 0; i < pixels * 4; i++)
@@ -358,7 +353,7 @@ inline void transfer_colors(const Transfer &t, const Maps &maps, float *rgba, si
 			float c = clamp01(rgba[k] * t.scale[k] + t.bias[k]);
 			if (t.map_color) {
 				const Map &m = maps.map[MAP_R_TO_R + k];
-				const int at = rounded ? (int)(c * (float)(m.size - 1) + 0.5f) : (int)(c * (float)m.size);
+				const int at = (int)(c * (float)(m.size - 1) + 0.5f);
 				c = m.f[at < m.size ? at : m.size - 1];
 			}
 			rgba[k] = c;
@@ -404,31 +399,21 @@ inline void transfer_depth(const Transfer &t, float *value, size_t pixels)
 		value[i] = clamp01(value[i] * t.depth_scale + t.depth_bias);
 }
 
-// A colour component 0 to 1 as the 8 bits a picture keeps of it: cut
-// off, as Apple's does (a half is 0x7f), and a little is added so that
-// what came from 8 bits goes back to the same
+// A colour component 0 to 1 as the 8 bits a picture keeps of it: the
+// nearest (2.13.9)
 inline uint32_t to8(float c)
 {
-	return (uint32_t)(c * 255.0f + 0.01f);
+	return (uint32_t)(c * 255.0f + 0.5f);
 }
 
 // A colour component 0 to 1 as an integer of a type. The picture has 8
 // bits a component, and Apple's makes the wider types of those 8 bits
 // repeated, and the signed ones of that halved: 0x20 is 0x2020 as an
-// unsigned short and 0x1010 as a short. With 'scaled' (which is how
-// Apple's packs when it swaps bytes) a signed one is the component times
-// the type's greatest value in single precision, cut off.
-inline uint32_t color_bits(float c, uint32_t type, bool scaled = false)
+// unsigned short and 0x1010 as a short, which is table 4.7's value for the
+// 8 bits to within the rounding it leaves open.
+inline uint32_t color_bits(float c, uint32_t type)
 {
 	const uint32_t v = to8(c);
-	if (scaled) {
-		const float f = (float)v * (1.0f / 255.0f);
-		switch (type) {
-		case BYTE: return (uint32_t)(f * 127.0f);
-		case SHORT: return (uint32_t)(f * 32767.0f);
-		case INT: return f >= 1.0f ? 0x7fffffffu : (uint32_t)(f * 2147483647.0f);
-		}
-	}
 	switch (type) {
 	case UNSIGNED_BYTE: return v;
 	case BYTE: return v >> 1;
@@ -484,40 +469,27 @@ inline void pack_color_row(const float *rgba, int w, uint32_t format, uint32_t t
 				const uint32_t v8 = to8(clamp01(v[k]));
 				word |= (p.bits[k] <= 8 ? v8 >> (8 - p.bits[k]) : v8 << 2 | v8 >> 6) << p.shift[k];
 			}
-			put_bytes(row, p.bytes, false, word);	// Not swapped, as on the way in
+			put_bytes(row, p.bytes, swap, word);
 			row += p.bytes;
 			continue;
 		}
 		if (luminance && type != FLOAT) {
-			// The sum of the three as integers of the type, held at the type's greatest
-			// (which an unsigned int's sum wraps past where there is no alpha, in Apple's and here)
-			uint32_t sum = 0;
-			uint64_t whole = 0;
-			for (int k = 0; k < 3; k++) {
+			// The sum of the three as integers of the type, held at the type's greatest (4.3.2)
+			uint64_t sum = 0;
+			for (int k = 0; k < 3; k++)
 				sum += color_bits(clamp01(rgba[k]), type);
-				whole += color_bits(clamp01(rgba[k]), type);
-			}
-			if (swap && (type == BYTE || type == SHORT || type == INT)) {
-				// Scaled (see color_bits): there the sum is made first
-				const float f = (float)(to8(clamp01(rgba[0])) + to8(clamp01(rgba[1])) + to8(clamp01(rgba[2]))) * (1.0f / 255.0f);
-				sum = color_bits(f < 1.0f ? f : 1.0f, type, true);
-				if (f < 1.0f)
-					sum = (uint32_t)(f * (type == BYTE ? 127.0f : type == SHORT ? 32767.0f : 2147483647.0f));
-			}
 			const uint32_t max = type == UNSIGNED_BYTE ? 0xffu : type == BYTE ? 0x7fu : type == UNSIGNED_SHORT ? 0xffffu
 				: type == SHORT ? 0x7fffu : type == INT ? 0x7fffffffu : 0xffffffffu;
-			if (type == UNSIGNED_INT && n == 2 && whole > max)
-				sum = max;
-			put_bytes(row, size, swap, sum > max ? max : sum);
+			put_bytes(row, size, swap, sum > max ? max : (uint32_t)sum);
 			row += size;
 			if (n == 2) {
-				put_bytes(row, size, swap, color_bits(clamp01(v[1]), type, swap));
+				put_bytes(row, size, swap, color_bits(clamp01(v[1]), type));
 				row += size;
 			}
 			continue;
 		}
 		for (int k = 0; k < n; k++, row += size)
-			put_bytes(row, size, swap, color_bits(clamp01(v[k]), type, swap));
+			put_bytes(row, size, swap, color_bits(clamp01(v[k]), type));
 	}
 }
 
