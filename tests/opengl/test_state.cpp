@@ -427,6 +427,7 @@ static void errors_and_queries()
 
 	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 3);
 	check("a bad alignment is ignored", get_int(GL_UNPACK_ALIGNMENT) == 4);
+	check("...and is GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE);
 	C(glPixelStorei, GL_PACK_ALIGNMENT, 1);
 	check("glPixelStorei", get_int(GL_PACK_ALIGNMENT) == 1);
 	C(glPixelStorei, GL_PACK_ALIGNMENT, 4);
@@ -664,7 +665,7 @@ static void textures()
 	C(glTexSubImage2D, GL_TEXTURE_2D, 0, 2, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, one);
 	check("...and outside the texture: GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE);
 	C(glTexImage2D, GL_TEXTURE_2D, 0, 0x1234, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-	check("a bad internal format: GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE);
+	check("a bad internal format: GL_INVALID_ENUM, as Apple's gives", C(glGetError) == GL_INVALID_ENUM);
 
 	// Drawn: sampled as the parameters say
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -949,7 +950,10 @@ static void raster()
 	check("glDrawPixels: its image as a texture over the zoomed rectangle", draws.size() == 1 && draws[0].v.size() == 6
 		&& draws[0].s.texture != NULL && draws[0].s.tex_op == 0 && !draws[0].s.filter);
 	if (draws.size() == 1 && draws[0].v.size() == 6)
-		check("...from the raster position", draws[0].v[0].x == 16 && draws[0].v[0].y == 24 && draws[0].v[1].x == 20 && draws[0].v[2].y == 21);
+		// Zoomed, the rectangle lies 15/32 of a pixel on, so that a pixel takes the source pixel
+		// its near edge is in, as Apple's does
+		check("...from the raster position", draws[0].v[0].x == 16.46875f && draws[0].v[0].y == 23.53125f
+			&& draws[0].v[1].x == 20.46875f && draws[0].v[2].y == 20.53125f);
 	C(glPixelZoom, 1.0f, 1.0f);
 	C(glRasterPos2f, 5.0f, 0.0f);
 	draws.clear();
@@ -972,11 +976,12 @@ static void raster()
 	// glReadPixels: bottom row first, in the format asked for
 	const uint32 out = alloc(64);
 	C(glReadPixels, 1, 0, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
-	check("glReadPixels, GL_RGBA", ReadMacInt32(out) == 0x10203180 && ReadMacInt32(out + 4) == 0x10203280);
+	check("glReadPixels, GL_RGBA: with no alpha buffer the alpha is 1", ReadMacInt32(out) == 0x102031ff && ReadMacInt32(out + 4) == 0x102032ff);
 	C(glReadPixels, 0, 0, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, out + 16);
 	check("glReadPixels, GL_RGB", ReadMacInt8(out + 16) == 0x10 && ReadMacInt8(out + 18) == 0x30 && ReadMacInt8(out + 19) == 0);
 	C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_FLOAT, out);
-	check("glReadPixels of floats is noted as missing", noted("glReadPixels of this format or type"));
+	check("glReadPixels of floats: a byte times 1/255", ReadMacInt32(out) == 0x3d808081 && ReadMacInt32(out + 12) == 0x3f800000
+		&& !noted("glReadPixels of this format or type"));
 }
 
 int main(int argc, char **argv)

@@ -149,6 +149,7 @@ const char *const agl_error_strings[AGL_ERROR_COUNT] = {
 struct PixelFormat {
 	bool double_buffer = false, fullscreen = false, offscreen = false, window = true;
 	int32 color = 32, alpha = 0, depth = 0, stencil = 0;
+	int32 accum = 0;				// Bits a component of the accumulation buffer: 16 when one is asked for
 };
 
 struct AglContext {
@@ -854,6 +855,10 @@ void set_attrib_value(PixelFormat &f, uint32 a, int32 v)
 		f.depth = v <= 0 ? 0 : v <= 16 ? 16 : 24;
 	else if (a == AGL_STENCIL_SIZE)
 		f.stencil = v > 0 ? 8 : 0;
+	else if (a >= AGL_ACCUM_RED_SIZE && a <= AGL_ACCUM_ALPHA_SIZE) {
+		if (v > 0)
+			f.accum = 16;
+	}
 	else if ((a == AGL_PIXEL_SIZE || a == AGL_BUFFER_SIZE) && v > 0)
 		f.color = v <= 16 ? 16 : 32;
 }
@@ -910,8 +915,9 @@ uint32 describe_pixel_format(Process &p, uint32 pix, uint32 attrib, uint32 value
 		return GL_FALSE;
 	int32 v;
 	switch (attrib) {
-	case AGL_ALL_RENDERERS: case AGL_STEREO: case AGL_LEVEL: case AGL_AUX_BUFFERS:
 	case AGL_ACCUM_RED_SIZE: case AGL_ACCUM_GREEN_SIZE: case AGL_ACCUM_BLUE_SIZE: case AGL_ACCUM_ALPHA_SIZE:
+		v = f->accum; break;
+	case AGL_ALL_RENDERERS: case AGL_STEREO: case AGL_LEVEL: case AGL_AUX_BUFFERS:
 	case AGL_ROBUST: case AGL_BACKING_STORE: case AGL_MP_SAFE: case AGL_MULTISCREEN: case AGL_VIRTUAL_SCREEN:
 		v = 0; break;
 	case AGL_RGBA: case AGL_ACCELERATED: case AGL_COMPLIANT: case AGL_SINGLE_RENDERER: case AGL_NO_RECOVERY:
@@ -1046,6 +1052,7 @@ uint32 agl_CreateContext(Process &p, int, const Arg *a)
 	gf.alpha = fmt->alpha;
 	gf.depth = fmt->depth;
 	gf.stencil = fmt->stencil;
+	gf.accum = fmt->accum;
 	AglContext &c = p.contexts[h];
 	c.format = *fmt;
 	c.gl = gl::ContextNew(p.shared, gf);

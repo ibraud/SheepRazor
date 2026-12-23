@@ -63,13 +63,12 @@ static int name_size(uint32 type)
 // is not an image we read. Matches unpack_image's reads.
 static uint64 image_extent(const ClientAttribs &ca, int w, int h, uint32 format, uint32 type)
 {
-	ImageRows rows;
-	if (!image_rows(ca, w, format, type, rows) || w <= 0 || h <= 0)
+	if (image_error(format, type) || w <= 0 || h <= 0)
 		return 0;
 	if (ca.unpack_skip_rows < 0 || ca.unpack_skip_pixels < 0)
 		return 0;
-	return (uint64)ca.unpack_skip_rows * rows.row_bytes + (uint64)ca.unpack_skip_pixels * rows.group
-		+ (uint64)(h - 1) * rows.row_bytes + (uint64)w * rows.group;
+	const gl_image::Layout l = gl_image::layout(unpack_store(ca), w, h, format, type);
+	return (uint64)l.skip + l.bytes;
 }
 
 // A copy of size bytes of guest memory at addr, kept by the list: the

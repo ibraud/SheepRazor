@@ -38,6 +38,7 @@ struct Arg {
 struct Format {
 	bool double_buffer = false;
 	int32 color = 32, alpha = 0, depth = 0, stencil = 0;
+	int32 accum = 0;		// Bits a channel of the accumulation buffer, 0 for none
 };
 
 // What an application's contexts share: textures, and the names of

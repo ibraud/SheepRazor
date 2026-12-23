@@ -223,18 +223,10 @@ const CallEntry context_calls[] = {
 	{F_glHint, on_Nothing},
 	{F_glFlush, on_Nothing},
 	{F_glFinish, on_Nothing},
-	{F_glClearAccum, on_Nothing},
 	{F_glClearIndex, on_Nothing},
 	{F_glPrioritizeTextures, on_Nothing},
-	{F_glLineStipple, on_Nothing},
-	{F_glPolygonStipple, on_Nothing},
 	{F_glLogicOp, on_Nothing},
 	{F_glIndexMask, on_Nothing},
-	{F_glPixelTransferf, on_Nothing},
-	{F_glPixelTransferi, on_Nothing},
-	{F_glPixelMapfv, on_Nothing},
-	{F_glPixelMapuiv, on_Nothing},
-	{F_glPixelMapusv, on_Nothing},
 	{F_glBlendColorEXT, on_Nothing},
 	{F_glBlendEquationEXT, on_Nothing},
 	{-1, NULL}
@@ -261,6 +253,8 @@ void SharedDelete(Shared *s)
 	for (std::map<uint32, Texture>::iterator i = s->textures.begin(); i != s->textures.end(); ++i)
 		if (i->second.gpu)
 			gpu::TextureDelete(i->second.gpu);
+	if (s->default_1d.gpu)
+		gpu::TextureDelete(s->default_1d.gpu);
 	delete s;
 }
 
@@ -276,7 +270,7 @@ void make_handlers()
 	parse_immediate();
 	static const CallEntry *const tables[] = {
 		context_calls, query_calls, vertex_calls, transform_calls, modes_calls, draw_calls, texture_calls,
-		texgen_calls, raster_calls, lists_calls, lighting_calls
+		texgen_calls, raster_calls, lists_calls, lighting_calls, pixelio_calls, values_calls
 	};
 	for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++)
 		for (const CallEntry *e = tables[t]; e->f >= 0; e++) {
@@ -313,6 +307,8 @@ void ContextDelete(Context *c)
 	c->shared->contexts.erase(c);
 	if (c->target)
 		gpu::TargetDelete(c->target);
+	if (c->stipple_texture)
+		gpu::TextureDelete(c->stipple_texture);
 	delete c;
 }
 

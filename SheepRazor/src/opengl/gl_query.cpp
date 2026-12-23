@@ -23,6 +23,8 @@ bool capability(const Context *c, uint32 cap)
 {
 	if (cap == GL_TEXTURE_2D)
 		return c->a.tu[c->active_unit].texture_2d;
+	if (cap == GL_TEXTURE_1D)
+		return c->a.tu[c->active_unit].texture_1d;
 	return c->a.enabled.count(cap) != 0;
 }
 
@@ -190,7 +192,7 @@ static int get_capability(Context *c, uint32 pname, double *v, bool &)
 static int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 {
 	static int (*const families[])(Context *, uint32, double *, bool &) = {
-		get_fixed, get_buffers, get_transform, get_fragments, get_textures, get_pixel_store, get_capability
+		get_pixel_state, get_fixed, get_buffers, get_transform, get_fragments, get_textures, get_pixel_store, get_capability
 	};
 	is_color = false;
 	for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); i++)
