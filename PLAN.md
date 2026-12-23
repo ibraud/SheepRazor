@@ -5580,8 +5580,8 @@ for the owner: GL_CLAMP with GL_LINEAR draws as edge clamp (Apple's mixes
 in the border colour); Apple's draws a subtraction below 0 as 255 and
 applies blend factors to min and max; GL_POLYGON_SMOOTH draws plain;
 Apple's own second texture unit did not draw by the ARB's rules in the
-probes, and ours does. `gl_extensions_gpu.h` lists the extensions this
-makes ready to name.
+probes, and ours does. The extensions this makes ready are named now
+(the table in `gl_query.cpp`).
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction

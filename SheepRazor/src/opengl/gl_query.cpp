@@ -15,6 +15,7 @@
 #include "gl_log.h"
 
 #include <math.h>
+#include <string.h>
 
 namespace gl {
 
@@ -357,29 +358,42 @@ static uint32 on_GetPointerv(Context *c, int, const Arg *a)
 static const struct { const char *name; bool works; } extensions[] = {
 	{"GL_APPLE_specular_vector", true},
 	{"GL_APPLE_transform_hint", true},			// A hint: kept, and nothing to do
-	{"GL_APPLE_packed_pixel", false},			// The pixel path
+	{"GL_APPLE_packed_pixel", true},			// The packed types of gl_image.h, in every call that takes an image
 	{"GL_ARB_transpose_matrix", true},
 	{"GL_EXT_clip_volume_hint", true},			// A hint: kept, and nothing to do
-	{"GL_EXT_rescale_normal", false},			// The GPU state
+	{"GL_EXT_rescale_normal", true},
 	{"GL_NV_texgen_reflection", true},
-	{"GL_ARB_texture_env_add", false},			// The GPU state
-	{"GL_EXT_blend_color", false},				// The GPU state; glBlendColorEXT keeps the colour
-	{"GL_EXT_blend_minmax", false},				// The GPU state; glBlendEquationEXT keeps the equation
-	{"GL_EXT_blend_subtract", false},			// The GPU state
-	{"GL_EXT_texture_env_add", false},			// The GPU state
-	{"GL_EXT_texture_lod_bias", false},			// The GPU state; the bias is kept
-	{"GL_EXT_abgr", false},						// The pixel path
-	{"GL_EXT_bgra", false},						// The pixel path
-	{"GL_SGIS_texture_edge_clamp", false},		// The GPU state
-	{"GL_ARB_multitexture", false},				// The GPU state: unit 1's environment
+	{"GL_ARB_texture_env_add", true},
+	// The colour is kept and given back, and glBlendFunc refuses the
+	// constant factors with GL_INVALID_ENUM: all as Apple's, which names
+	// the extension all the same
+	{"GL_EXT_blend_color", true},
+	// Differs: Apple's applies the blend factors to GL_MIN_EXT and
+	// GL_MAX_EXT; the GPU, as the extension says, does not
+	{"GL_EXT_blend_minmax", true},
+	// Differs: Apple's draws 255 where a subtraction goes below 0; here 0
+	{"GL_EXT_blend_subtract", true},
+	{"GL_EXT_texture_env_add", true},
+	{"GL_EXT_texture_lod_bias", true},
+	{"GL_EXT_abgr", true},
+	{"GL_EXT_bgra", true},
+	{"GL_SGIS_texture_edge_clamp", true},
+	// Two units, by the ARB's rules, where the engine draws two (see
+	// ExtensionString). Apple's software renderer did not draw unit 1 as
+	// the ARB says in our probes.
+	{"GL_ARB_multitexture", true},
 };
 
 std::string ExtensionString()
 {
 	std::string s;
-	for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); i++)
-		if (extensions[i].works)
-			s += (s.empty() ? "" : " ") + std::string(extensions[i].name);
+	for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); i++) {
+		if (!extensions[i].works)
+			continue;
+		if (units_available() < 2 && strcmp(extensions[i].name, "GL_ARB_multitexture") == 0)
+			continue;
+		s += (s.empty() ? "" : " ") + std::string(extensions[i].name);
+	}
 	return s;
 }
 

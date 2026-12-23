@@ -1447,6 +1447,19 @@ int main(int argc, char **argv)
 		points_and_lines();
 	}
 
+	// The extensions named are Apple's 17, in Apple's order (GL_EXTENSIONS
+	// of its OpenGL 1.2.4, measured); the last only where two units draw
+	const std::string apples = "GL_APPLE_specular_vector GL_APPLE_transform_hint GL_APPLE_packed_pixel "
+		"GL_ARB_transpose_matrix GL_EXT_clip_volume_hint GL_EXT_rescale_normal GL_NV_texgen_reflection "
+		"GL_ARB_texture_env_add GL_EXT_blend_color GL_EXT_blend_minmax GL_EXT_blend_subtract GL_EXT_texture_env_add "
+		"GL_EXT_texture_lod_bias GL_EXT_abgr GL_EXT_bgra GL_SGIS_texture_edge_clamp";
+	if (!dumping) {
+		check("the extensions are Apple's 17", gl::ExtensionString() == apples + " GL_ARB_multitexture");
+		gpu_units = 1;
+		check("without a second unit, no GL_ARB_multitexture", gl::ExtensionString() == apples);
+		gpu_units = 2;
+	}
+
 	check("a call that does not exist is ignored", gl::ContextCall(ctx, -1, NULL) == 0 && gl::ContextCall(ctx, gl::F_COUNT, NULL) == 0);
 	gl::ContextDelete(ctx);
 	gl::SharedDelete(shared);
