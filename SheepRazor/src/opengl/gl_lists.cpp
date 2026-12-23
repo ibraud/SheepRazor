@@ -35,7 +35,8 @@ const int unlisted_calls[] = {
 	F_glPopClientAttrib, F_glLockArraysEXT, F_glUnlockArraysEXT, F_glGetClipPlane, F_glGetLightfv,
 	F_glGetLightiv, F_glGetMapdv, F_glGetMapfv, F_glGetMapiv, F_glGetMaterialfv, F_glGetMaterialiv,
 	F_glGetPixelMapfv, F_glGetPixelMapuiv, F_glGetPixelMapusv, F_glGetPolygonStipple, F_glGetTexGendv,
-	F_glGetTexGenfv, F_glGetTexGeniv, F_glGetTexImage, F_glFeedbackBuffer, F_glSelectBuffer, F_glRenderMode, -1
+	F_glGetTexGenfv, F_glGetTexGeniv, F_glGetTexImage, F_glFeedbackBuffer, F_glSelectBuffer, F_glRenderMode,
+	F_glIndexPointer, F_glEdgeFlagPointer, F_glInterleavedArrays, F_glClientActiveTextureARB, -1
 };
 
 
@@ -123,9 +124,27 @@ static bool pointer_read(int f, const Arg *a, int &arg, uint64 &bytes)
 	case F_glLoadMatrixd: case F_glMultMatrixd: arg = 0; bytes = 128; return true;
 	case F_glTexParameterfv: case F_glTexParameteriv:
 		arg = 2;
-		bytes = a[1].u != GL_TEXTURE_BORDER_COLOR ? 4 : 0;
+		bytes = a[1].u != GL_TEXTURE_BORDER_COLOR ? 4 : 16;
 		return true;
-	case F_glTexEnvfv: case F_glTexEnviv: arg = 2; bytes = 16; return true;
+	case F_glTexEnvfv: case F_glTexEnviv: arg = 2; bytes = a[1].u == GL_TEXTURE_ENV_COLOR ? 16 : 4; return true;
+	case F_glLightfv: case F_glLightiv:
+		arg = 2;
+		bytes = a[1].u == GL_SPOT_DIRECTION ? 12 : a[1].u >= GL_AMBIENT && a[1].u <= GL_POSITION ? 16 : 4;
+		return true;
+	case F_glMaterialfv: case F_glMaterialiv:
+		arg = 2;
+		bytes = a[1].u == GL_SHININESS ? 4 : a[1].u == GL_COLOR_INDEXES ? 12 : 16;
+		return true;
+	case F_glLightModelfv: case F_glLightModeliv: arg = 1; bytes = a[0].u == GL_LIGHT_MODEL_AMBIENT ? 16 : 4; return true;
+	case F_glLoadTransposeMatrixfARB: case F_glMultTransposeMatrixfARB: arg = 0; bytes = 64; return true;
+	case F_glLoadTransposeMatrixdARB: case F_glMultTransposeMatrixdARB: arg = 0; bytes = 128; return true;
+	case F_glEdgeFlagv: arg = 0; bytes = 1; return true;
+	case F_glPixelMapfv: case F_glPixelMapuiv: case F_glPixelMapusv: {
+		const int32 n = (int32)a[1].u;
+		arg = 2;
+		bytes = n > 0 && n <= MAX_PIXEL_MAP ? (uint64)n * (f == F_glPixelMapusv ? 2 : 4) : 0;
+		return true;
+	}
 	case F_glTexGenfv: case F_glTexGeniv: case F_glTexGendv:
 		// As tex_gen reads them: one value for the mode, four for a plane
 		arg = 2;
@@ -202,6 +221,32 @@ void record(Context *c, int f, const Arg *a)
 		if (a[arg].u)
 			if (uint32 at = copy_guest(L, a[arg].u, bytes))
 				x[arg].u = at;
+	} else if (f == F_glRectdv || f == F_glRectfv || f == F_glRectiv || f == F_glRectsv) {
+		// Two corners, each a pair
+		const uint64 pair = f == F_glRectdv ? 16 : f == F_glRectsv ? 4 : 8;
+		for (int k = 0; k < 2; k++)
+			if (a[k].u)
+				if (uint32 at = copy_guest(L, a[k].u, pair))
+					x[k].u = at;
+	} else if (f == F_glMap1f || f == F_glMap1d || f == F_glMap2f || f == F_glMap2d) {
+		// The control points, from the first to the last the strides reach
+		const bool two = f == F_glMap2f || f == F_glMap2d;
+		const int at_arg = two ? 9 : 5;
+		int dim;
+		const int k = map_values(a[0].u, dim);
+		const int64 last = two ? ((int64)(int32)a[4].u - 1) * (int32)a[3].u + ((int64)(int32)a[8].u - 1) * (int32)a[7].u
+			: ((int64)(int32)a[4].u - 1) * (int32)a[3].u;
+		if (k && last >= 0 && a[at_arg].u)
+			if (uint32 at = copy_guest(L, a[at_arg].u, (uint64)(last + k) * (f == F_glMap1d || f == F_glMap2d ? 8 : 4)))
+				x[at_arg].u = at;
+	} else if (f == F_glPolygonStipple) {
+		// The pattern, and the pixel storage that says which bit comes first
+		if (a[0].u)
+			if (uint32 at = copy_guest(L, a[0].u, 128)) {
+				x[0].u = at;
+				cmd.snap = (int)L.snaps.size();
+				L.snaps.push_back(c->ca);
+			}
 	} else if (f == F_glDrawElements)
 		record_draw_elements(c, L, cmd, a, x);
 	else if (f == F_glDrawArrays) {
@@ -310,7 +355,7 @@ static void call_lists(Context *c, const Arg *a)
 		call_list(c, names[i]);
 }
 
-// glGenLists: range names not yet used, from next_list on
+// glGenLists: the lowest run of range names not in use, as Apple's gives them
 static uint32 gen_lists(Context *c, int32 range)
 {
 	if (range < 0) {
@@ -320,7 +365,7 @@ static uint32 gen_lists(Context *c, int32 range)
 	if (range == 0)
 		return 0;
 	Shared *s = c->shared;
-	for (uint32 base = s->next_list, tries = 0; tries < 0x100000; base++, tries++) {
+	for (uint32 base = 1, tries = 0; tries < 0x100000; base++, tries++) {
 		bool unused = true;
 		for (int32 k = 0; k < range && unused; k++)
 			unused = !s->lists.count(base + k) && !s->reserved_lists.count(base + k);
@@ -342,10 +387,14 @@ static uint32 on_GenLists(Context *c, int, const Arg *a)
 
 static uint32 on_NewList(Context *c, int, const Arg *a)
 {
-	if (c->list_mode || c->in_begin) {
+	if (c->list_mode) {
 		set_error(c, GL_INVALID_OPERATION);
 		return 0;
 	}
+	// Between glBegin and glEnd it is an error, and the list is begun all
+	// the same, as in Apple's: the glEnd that follows goes into the list
+	if (c->in_begin)
+		set_error(c, GL_INVALID_OPERATION);
 	if (a[0].u == 0) {
 		set_error(c, GL_INVALID_VALUE);
 		return 0;
@@ -359,6 +408,7 @@ static uint32 on_NewList(Context *c, int, const Arg *a)
 	c->compiling = std::make_shared<DisplayList>();
 	c->shared->lists[a[0].u] = c->compiling;
 	c->list_mode = a[1].u;
+	c->list_name = a[0].u;
 	return 0;
 }
 
@@ -387,7 +437,8 @@ static uint32 on_CallLists(Context *c, int, const Arg *a)
 
 static uint32 on_IsList(Context *c, int, const Arg *a)
 {
-	return c->shared->lists.count(a[0].u) ? GL_TRUE : GL_FALSE;
+	// A name glGenLists gave is a list from then on, as in Apple's
+	return c->shared->lists.count(a[0].u) || c->shared->reserved_lists.count(a[0].u) ? GL_TRUE : GL_FALSE;
 }
 
 static uint32 on_DeleteLists(Context *c, int, const Arg *a)

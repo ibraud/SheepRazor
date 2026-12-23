@@ -138,11 +138,11 @@ int immediate_values(const Immediate &im, const Arg *a, float *v)
 	for (int i = 0; i < im.count; i++) {
 		const uint32 u = a[i].u;
 		switch (im.type) {
-		case GL_BYTE: { const int x = (int8)u; v[i] = normalize ? (2 * x + 1) / 255.0f : x; break; }
+		case GL_BYTE: { const int x = (int8)u; v[i] = normalize ? x / 127.0f : x; break; }
 		case GL_UNSIGNED_BYTE: v[i] = normalize ? (u & 0xff) / 255.0f : (u & 0xff); break;
-		case GL_SHORT: { const int x = (int16)u; v[i] = normalize ? (2 * x + 1) / 65535.0f : x; break; }
+		case GL_SHORT: { const int x = (int16)u; v[i] = normalize ? x / 32767.0f : x; break; }
 		case GL_UNSIGNED_SHORT: v[i] = normalize ? (u & 0xffff) / 65535.0f : (u & 0xffff); break;
-		case GL_INT: v[i] = normalize ? (float)((2.0 * (int32)u + 1) / 4294967295.0) : (int32)u; break;
+		case GL_INT: v[i] = normalize ? (float)((int32)u / 2147483647.0) : (int32)u; break;
 		case GL_UNSIGNED_INT: v[i] = normalize ? (float)(u / 4294967295.0) : u; break;
 		default: v[i] = (float)a[i].d; break;
 		}
@@ -192,10 +192,14 @@ void call_immediate(Context *c, int f, const Arg *a)
 			memcpy(c->a.normal, v, sizeof(c->a.normal));
 		break;
 	case IM_RASTERPOS:
-		if (immediate_values(im, a, v))
+		if (c->in_begin)
+			set_error(c, GL_INVALID_OPERATION);
+		else if (immediate_values(im, a, v))
 			raster_pos(c, v);
 		break;
 	case IM_INDEX:
+		if (immediate_values(im, a, v))
+			c->a.k.index = v[0];
 		break;
 	}
 }
@@ -210,7 +214,7 @@ uint32 on_GetError(Context *c, int, const Arg *)
 	return e;
 }
 
-// Accepted and not acted on: where a feature is missing, enabling it says so
+// Accepted and not acted on
 uint32 on_Nothing(Context *, int, const Arg *)
 {
 	return 0;
@@ -218,25 +222,8 @@ uint32 on_Nothing(Context *, int, const Arg *)
 
 const CallEntry context_calls[] = {
 	{F_glGetError, on_GetError},
-	{F_glEdgeFlag, on_Nothing},
-	{F_glEdgeFlagv, on_Nothing},
-	{F_glHint, on_Nothing},
 	{F_glFlush, on_Nothing},
 	{F_glFinish, on_Nothing},
-	{F_glClearAccum, on_Nothing},
-	{F_glClearIndex, on_Nothing},
-	{F_glPrioritizeTextures, on_Nothing},
-	{F_glLineStipple, on_Nothing},
-	{F_glPolygonStipple, on_Nothing},
-	{F_glLogicOp, on_Nothing},
-	{F_glIndexMask, on_Nothing},
-	{F_glPixelTransferf, on_Nothing},
-	{F_glPixelTransferi, on_Nothing},
-	{F_glPixelMapfv, on_Nothing},
-	{F_glPixelMapuiv, on_Nothing},
-	{F_glPixelMapusv, on_Nothing},
-	{F_glBlendColorEXT, on_Nothing},
-	{F_glBlendEquationEXT, on_Nothing},
 	{-1, NULL}
 };
 
@@ -274,9 +261,10 @@ void make_handlers()
 		return;
 	done = true;
 	parse_immediate();
+	make_checks();
 	static const CallEntry *const tables[] = {
 		context_calls, query_calls, vertex_calls, transform_calls, modes_calls, draw_calls, texture_calls,
-		texgen_calls, raster_calls, lists_calls, lighting_calls
+		texgen_calls, raster_calls, lists_calls, lighting_calls, attrib_calls, eval_calls, feedback_calls
 	};
 	for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++)
 		for (const CallEntry *e = tables[t]; e->f >= 0; e++) {
@@ -302,6 +290,10 @@ Context *ContextNew(Shared *s, const Format &f)
 	for (size_t i = 0; i < sizeof(c->stacks) / sizeof(c->stacks[0]); i++)
 		c->stacks[i].push_back(IDENTITY);
 	c->a.draw_buffer = c->a.read_buffer = f.double_buffer ? GL_BACK : GL_FRONT;
+	c->a.enabled.insert(GL_DITHER);
+	init_maps(c);
+	for (int i = 0; i < PIXEL_MAPS; i++)
+		c->pixel_map[i].assign(1, 0.0f);
 	s->contexts.insert(c);
 	return c;
 }
@@ -402,6 +394,18 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		call_immediate(c, f, a);
 		return 0;
 	}
+	// Between glBegin and glEnd only a few calls may come. The others, and
+	// calls with arguments that are wrong, set the error and do nothing.
+	if (c->in_begin && !call_in_begin[f]) {
+		set_error(c, GL_INVALID_OPERATION);
+		// glGetError says so at once, and the error stays for the next one
+		return f == F_glGetError ? GL_INVALID_OPERATION : 0;
+	}
+	if (const Check check = call_checks[f])
+		if (const uint32 e = check(c, f, a)) {
+			set_error(c, e);
+			return 0;
+		}
 	if (const Handler h = handlers[f])
 		return h(c, f, a);
 	Missing(call_names[f]);

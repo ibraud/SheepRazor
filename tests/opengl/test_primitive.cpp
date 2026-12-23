@@ -50,6 +50,8 @@ static Vtx vtx(float x, float y, float z, float r = 1, float g = 1, float b = 1,
 	v.stq[0] = v.stq[1] = 0; v.stq[2] = 1;
 	v.st1[0] = v.st1[1] = 0; v.st1[2] = 1;
 	v.ez = -z;
+	v.r = 1;
+	v.edge = true;
 	return v;
 }
 
@@ -227,6 +229,10 @@ static void faces()
 
 	a.polygon_mode[0] = GL_LINE;
 	check("polygon mode line: an edge each", run(a, plain(), GL_TRIANGLES, ccw, 3).size() == 18);
+	Vtx inner[3] = {ccw[0], ccw[1], ccw[2]};
+	inner[1].edge = false;
+	check("polygon mode line: no line for an edge that glEdgeFlag turned off", run(a, plain(), GL_TRIANGLES, inner, 3).size() == 12);
+	check("...but in a strip every edge is drawn", run(a, plain(), GL_TRIANGLE_STRIP, inner, 3).size() == 18);
 	a.polygon_mode[0] = GL_POINT;
 	check("polygon mode point: a point each", run(a, plain(), GL_TRIANGLES, ccw, 3).size() == 18);
 	check("...for front faces only", run(a, plain(), GL_TRIANGLES, cw, 3).size() == 3);

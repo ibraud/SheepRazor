@@ -694,8 +694,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
 - `GL_LOG=FILE`: traces every OpenGL call. `GL_LOG_MAX` caps the trace
   (default 200000 lines); after that, only agl calls and call counts are
   logged.
-- `GL_EXTENSIONS=...`: replaces the extension string, which is empty by
-  default.
+- `GL_EXTENSIONS=...`: replaces the extension string. By default it
+  names those of the 17 extensions of Apple's OpenGL 1.2.4 that work
+  here (the table in `gl_query.cpp`).
 - `GL_SWAP_WAIT=1`: every aglSwapBuffers waits for the picture and puts
   it into the window before returning. By default a swap returns before
   the picture is read back, and the picture goes in at the program's next
@@ -710,7 +711,10 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   wrong picture.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
-  does standard error say anything?
+  does standard error say anything? `OpenGL: refused the guest's
+  OpenGLLibrary` there means the library was made from another list of
+  calls than the emulator's (`tools/gl/functions.txt`): make it again
+  with `mkgllib.py` at the app's commit.
 - Outside the guest: `tools/gpu/gputest` and `tools/gl/gltest` exercise
   the host side alone (`SheepRazor/src/gpu`, which RAVE and OpenGL both
   draw through, and OpenGL on top of it). The build commands are at the
@@ -723,7 +727,26 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   video driver at all. `tests/opengl/run.sh` checks the copy of OpenGL's
   picture into guest pixels against the plain pixel-by-pixel copy, and
   runs the unit tests of the matrices, of primitive assembly and of the
-  state machine on a pretend GPU. `gltest bench [FRAMES]` (built with
+  state machine on a pretend GPU. Its last part, `test_coverage`, lists
+  what the state machine answers of OpenGL 1.0 to 1.2 (each call, glGet
+  name, capability and pixel format) and compares the list with
+  `tests/opengl/coverage.txt`: a changed line is a feature gained or
+  lost. Before it, `test_oracle` makes the 13,650 calls of
+  `tools/gl/oracle_cases.py` on the state machine and compares each
+  answer (the result, the error, the memory written) with what Apple's
+  OpenGL 1.2.4 gave in a Mac OS 9.2.2 guest (`oracle_apple.txt`); a
+  line that differs must be in `oracle_exceptions.txt` with its reason.
+  `python3 tools/gl/mkgloracle.py` makes the same calls into a guest
+  program, "SheepRazor GL Oracle", and `mkgloracle.py --read PORT`
+  prints its answers through testctl: with our library they include
+  the agl calls and glGetString, which the test without a guest leaves
+  out. After adding calls to `oracle_cases.py`, run it with Apple's
+  library (`opengl false`) and save the lines as `oracle_apple.txt`. `python3 tools/gl/mkglprobe.py` makes "SheepRazor GL Probe", a
+  guest program that keeps an OpenGLLibrary's strings, some limits and
+  the error after each of a list of OpenGL 1.2 and extension calls, then
+  waits; `mkglprobe.py --read PORT` prints them through testctl. With
+  `opengl false` and Apple's library in Extensions it shows what Apple's
+  renderer answers. `gltest bench [FRAMES]` (built with
   `-O3`) times the library's share of a frame; compare two builds made
   with `-falign-functions=64 -falign-loops=64`, as code layout alone
   moves it 3%.

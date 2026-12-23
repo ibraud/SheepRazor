@@ -135,6 +135,10 @@
 		6D39813732FA9F624E65E46A /* gl_texgen.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C39813732FA9F624E65E46A /* gl_texgen.cpp */; };
 		6D9DACD785399FCD3E1B54A7 /* gl_raster.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C9DACD785399FCD3E1B54A7 /* gl_raster.cpp */; };
 		6D1B95E1A81B1F7B177215A8 /* gl_query.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C1B95E1A81B1F7B177215A8 /* gl_query.cpp */; };
+		6D6AF823408276CD6430CBF6 /* gl_attrib.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C6AF823408276CD6430CBF6 /* gl_attrib.cpp */; };
+		6D901E9A4D8BAC747D68E23A /* gl_check.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C901E9A4D8BAC747D68E23A /* gl_check.cpp */; };
+		6D9DEC99FE785C3CCC38ED4A /* gl_eval.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C9DEC99FE785C3CCC38ED4A /* gl_eval.cpp */; };
+		6DEFC124133013F228B4A92C /* gl_feedback.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6CEFC124133013F228B4A92C /* gl_feedback.cpp */; };
 		6D5D65E4C0FF7E3A487C2066 /* gl_modes.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C5D65E4C0FF7E3A487C2066 /* gl_modes.cpp */; };
 		6D300EB7FF03462E21C9E1E6 /* gl_lists.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6C300EB7FF03462E21C9E1E6 /* gl_lists.cpp */; };
 		6DDF3D24ABCDF2FC927A0242 /* gl_lighting.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6CDF3D24ABCDF2FC927A0242 /* gl_lighting.cpp */; };
@@ -447,6 +451,10 @@
 		6C39813732FA9F624E65E46A /* gl_texgen.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_texgen.cpp; path = ../opengl/gl_texgen.cpp; sourceTree = "<group>"; };
 		6C9DACD785399FCD3E1B54A7 /* gl_raster.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_raster.cpp; path = ../opengl/gl_raster.cpp; sourceTree = "<group>"; };
 		6C1B95E1A81B1F7B177215A8 /* gl_query.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_query.cpp; path = ../opengl/gl_query.cpp; sourceTree = "<group>"; };
+		6C6AF823408276CD6430CBF6 /* gl_attrib.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_attrib.cpp; path = ../opengl/gl_attrib.cpp; sourceTree = "<group>"; };
+		6C901E9A4D8BAC747D68E23A /* gl_check.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_check.cpp; path = ../opengl/gl_check.cpp; sourceTree = "<group>"; };
+		6C9DEC99FE785C3CCC38ED4A /* gl_eval.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_eval.cpp; path = ../opengl/gl_eval.cpp; sourceTree = "<group>"; };
+		6CEFC124133013F228B4A92C /* gl_feedback.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_feedback.cpp; path = ../opengl/gl_feedback.cpp; sourceTree = "<group>"; };
 		6C5D65E4C0FF7E3A487C2066 /* gl_modes.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_modes.cpp; path = ../opengl/gl_modes.cpp; sourceTree = "<group>"; };
 		6C300EB7FF03462E21C9E1E6 /* gl_lists.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_lists.cpp; path = ../opengl/gl_lists.cpp; sourceTree = "<group>"; };
 		6CDF3D24ABCDF2FC927A0242 /* gl_lighting.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gl_lighting.cpp; path = ../opengl/gl_lighting.cpp; sourceTree = "<group>"; };
@@ -930,6 +938,10 @@
 				6C39813732FA9F624E65E46A /* gl_texgen.cpp */,
 				6C9DACD785399FCD3E1B54A7 /* gl_raster.cpp */,
 				6C1B95E1A81B1F7B177215A8 /* gl_query.cpp */,
+				6C6AF823408276CD6430CBF6 /* gl_attrib.cpp */,
+				6C901E9A4D8BAC747D68E23A /* gl_check.cpp */,
+				6C9DEC99FE785C3CCC38ED4A /* gl_eval.cpp */,
+				6CEFC124133013F228B4A92C /* gl_feedback.cpp */,
 				6C5D65E4C0FF7E3A487C2066 /* gl_modes.cpp */,
 				6C300EB7FF03462E21C9E1E6 /* gl_lists.cpp */,
 				6CDF3D24ABCDF2FC927A0242 /* gl_lighting.cpp */,
@@ -1351,6 +1363,10 @@
 				6D39813732FA9F624E65E46A /* gl_texgen.cpp in Sources */,
 				6D9DACD785399FCD3E1B54A7 /* gl_raster.cpp in Sources */,
 				6D1B95E1A81B1F7B177215A8 /* gl_query.cpp in Sources */,
+				6D6AF823408276CD6430CBF6 /* gl_attrib.cpp in Sources */,
+				6D901E9A4D8BAC747D68E23A /* gl_check.cpp in Sources */,
+				6D9DEC99FE785C3CCC38ED4A /* gl_eval.cpp in Sources */,
+				6DEFC124133013F228B4A92C /* gl_feedback.cpp in Sources */,
 				6D5D65E4C0FF7E3A487C2066 /* gl_modes.cpp in Sources */,
 				6D300EB7FF03462E21C9E1E6 /* gl_lists.cpp in Sources */,
 				6DDF3D24ABCDF2FC927A0242 /* gl_lighting.cpp in Sources */,

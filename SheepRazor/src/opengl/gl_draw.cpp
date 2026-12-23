@@ -250,7 +250,13 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 // Vertices as glBegin's mode puts them together
 void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 {
-	if (!c->target || n <= 0 || c->list_mode == GL_COMPILE)
+	if (n <= 0 || c->list_mode == GL_COMPILE)
+		return;
+	if (c->rm.mode != GL_RENDER) {		// Selection or feedback: nothing is drawn
+		feedback_prims(c, mode, v, n);
+		return;
+	}
+	if (!c->target)
 		return;
 	gpu::State s;
 	Env env;

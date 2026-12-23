@@ -115,6 +115,18 @@ inline void sphere_map(const float *e, const float *n, float &s, float &t)
 	t = m != 0 ? r[1] / m + 0.5f : 0.5f;
 }
 
+// GL_REFLECTION_MAP_NV: the reflection r of the eye's direction to a
+// vertex at eye coordinates e about its unit eye normal n, as sphere
+// mapping has it
+inline void reflection(const float *e, const float *n, float *r)
+{
+	const float len = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+	const float u[3] = {len > 0 ? e[0] / len : 0, len > 0 ? e[1] / len : 0, len > 0 ? e[2] / len : 0};
+	const float d = n[0] * u[0] + n[1] * u[1] + n[2] * u[2];
+	for (int i = 0; i < 3; i++)
+		r[i] = u[i] - 2 * d * n[i];
+}
+
 }	// namespace gl_texgen
 
 #endif

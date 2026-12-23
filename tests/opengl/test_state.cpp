@@ -426,7 +426,7 @@ static void errors_and_queries()
 	C(glDepthRange, 0.0, 1.0);
 
 	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 3);
-	check("a bad alignment is ignored", get_int(GL_UNPACK_ALIGNMENT) == 4);
+	check("a bad alignment is ignored: GL_INVALID_VALUE", get_int(GL_UNPACK_ALIGNMENT) == 4 && C(glGetError) == GL_INVALID_VALUE);
 	C(glPixelStorei, GL_PACK_ALIGNMENT, 1);
 	check("glPixelStorei", get_int(GL_PACK_ALIGNMENT) == 1);
 	C(glPixelStorei, GL_PACK_ALIGNMENT, 4);
@@ -447,15 +447,15 @@ static void matrices()
 	check("a quarter turn about z takes x to y", near(get_f(GL_MODELVIEW_MATRIX, 0), 0) && near(get_f(GL_MODELVIEW_MATRIX, 1), 1)
 		&& near(get_f(GL_MODELVIEW_MATRIX, 4), -1));
 	C(glRotatef, 90.0f, 0.0f, 0.0f, 0.0f);
-	check("a rotation about no axis does nothing", near(get_f(GL_MODELVIEW_MATRIX, 1), 1));
+	check("a rotation about no axis is about x, as in Apple's", near(get_f(GL_MODELVIEW_MATRIX, 1), 1) && near(get_f(GL_MODELVIEW_MATRIX, 8), 1));
 	C(glPopMatrix);
 	check("glPopMatrix brings the matrix back", get_f(GL_MODELVIEW_MATRIX, 12) == 2 && get_int(GL_MODELVIEW_STACK_DEPTH) == 1);
 	C(glPopMatrix);
 	check("popping the last one: GL_STACK_UNDERFLOW", C(glGetError) == GL_STACK_UNDERFLOW);
 	for (int i = 0; i < 40; i++)
 		C(glPushMatrix);
-	check("32 deep, then GL_STACK_OVERFLOW", get_int(GL_MODELVIEW_STACK_DEPTH) == 32 && C(glGetError) == GL_STACK_OVERFLOW);
-	for (int i = 0; i < 31; i++)
+	check("25 deep as Apple's, then GL_STACK_OVERFLOW", get_int(GL_MODELVIEW_STACK_DEPTH) == 25 && C(glGetError) == GL_STACK_OVERFLOW);
+	for (int i = 0; i < 24; i++)
 		C(glPopMatrix);
 
 	const uint32 m = floats({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1});
@@ -471,10 +471,11 @@ static void matrices()
 	C(glGetFloatv, 0xba7, scratch);		// GL_PROJECTION_MATRIX
 	check("glOrtho", near(get_float(scratch), 2.0 / 64) && near(get_float(scratch + 4 * 5), 2.0 / 48)
 		&& near(get_float(scratch + 4 * 12), -1) && near(get_float(scratch + 4 * 10), -1));
-	C(glPushMatrix);
-	C(glPushMatrix);
-	check("the projection stack is 2 deep", get_int(GL_PROJECTION_STACK_DEPTH) == 2 && C(glGetError) == GL_STACK_OVERFLOW);
-	C(glPopMatrix);
+	for (int i = 0; i < 5; i++)
+		C(glPushMatrix);
+	check("the projection stack is 5 deep, as Apple's", get_int(GL_PROJECTION_STACK_DEPTH) == 5 && C(glGetError) == GL_STACK_OVERFLOW);
+	for (int i = 0; i < 4; i++)
+		C(glPopMatrix);
 	C(glLoadIdentity);
 	C(glFrustum, -1.0, 1.0, -1.0, 1.0, 1.0, 3.0);
 	C(glGetFloatv, 0xba7, scratch);
@@ -664,7 +665,7 @@ static void textures()
 	C(glTexSubImage2D, GL_TEXTURE_2D, 0, 2, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, one);
 	check("...and outside the texture: GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE);
 	C(glTexImage2D, GL_TEXTURE_2D, 0, 0x1234, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-	check("a bad internal format: GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE);
+	check("a bad internal format: GL_INVALID_ENUM, as Apple's", C(glGetError) == GL_INVALID_ENUM);
 
 	// Drawn: sampled as the parameters say
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -876,7 +877,7 @@ static void attribute_stacks()
 static void display_lists()
 {
 	const uint32 base = C(glGenLists, 3);
-	check("glGenLists gives names", base != 0 && C(glIsList, base) == 0);
+	check("glGenLists gives names, which are lists at once as in Apple's", base != 0 && C(glIsList, base) == 1);
 	C(glNewList, base, GL_COMPILE);
 	check("the list exists as soon as it is begun", C(glIsList, base) == 1);
 	draws.clear();

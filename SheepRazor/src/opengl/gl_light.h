@@ -60,6 +60,7 @@ struct State {
 	bool colour_material = false;
 	bool cm_front = true, cm_back = true;		// The faces glColorMaterial names
 	int cm_props = CM_AMBIENT | CM_DIFFUSE;
+	bool specular_vector = false;				// GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE
 
 	State()
 	{
@@ -136,9 +137,10 @@ inline void track_colour(State &s, const float *cur)
 }
 
 // One face's colour at a point with eye-space position eye (already divided
-// by w) and unit normal n, from its material m. Clamped to [0, 1]; alpha
-// is the material's diffuse alpha.
-inline void face_colour(const State &s, const float *eye, const float *n, const Material &m, float *out)
+// by w) and unit normal n, from its material m. Clamped to [0, 1] unless
+// clamp says not; alpha is the material's diffuse alpha.
+inline void face_colour(const State &s, const float *eye, const float *n, const Material &m, float *out,
+	bool clamp = true)
 {
 	float V[3] = {0, 0, 1};				// Infinite viewer
 	if (s.local_viewer) {
@@ -187,17 +189,23 @@ inline void face_colour(const State &s, const float *eye, const float *n, const 
 		const float diff = ndl > 0 ? ndl : 0;
 		float spec = 0;
 		if (ndl > 0) {
+			// The half vector's angle with the normal, or with
+			// GL_APPLE_specular_vector the reflected light's with the viewer
 			float H[3] = {L[0] + V[0], L[1] + V[1], L[2] + V[2]};
 			unit3(H);
-			const float ndh = dot3(n, H);
-			spec = powf(ndh > 0 ? ndh : 0, m.shininess);
+			const float R[3] = {2 * ndl * n[0] - L[0], 2 * ndl * n[1] - L[1], 2 * ndl * n[2] - L[2]};
+			const float ndh = s.specular_vector ? dot3(R, V) : dot3(n, H);
+			// A shininess of 0 gave n.h itself in Apple's OpenGL 1.2.4, where the
+			// specification's power would be 1 all over the lit side
+			spec = m.shininess == 0 ? (ndh > 0 ? ndh : 0) : powf(ndh > 0 ? ndh : 0, m.shininess);
 		}
 		for (int k = 0; k < 3; k++)
 			out[k] += att * spot * (l.ambient[k] * m.ambient[k] + diff * l.diffuse[k] * m.diffuse[k]
 				+ spec * l.specular[k] * m.specular[k]);
 	}
-	for (int k = 0; k < 3; k++)
-		out[k] = clamp01(out[k]);
+	if (clamp)
+		for (int k = 0; k < 3; k++)
+			out[k] = clamp01(out[k]);
 	out[3] = clamp01(m.diffuse[3]);
 }
 
@@ -206,7 +214,7 @@ inline void face_colour(const State &s, const float *eye, const float *n, const 
 // lighting the back colour is the same computation with -n and the back
 // material; otherwise it equals the front colour.
 inline void vertex_colour(const State &s, const float *eye, const float *n, const float *cur,
-	float *front, float *back)
+	float *front, float *back, bool clamp = true)
 {
 	Material f = s.front, b = s.back;
 	if (s.colour_material) {
@@ -215,10 +223,10 @@ inline void vertex_colour(const State &s, const float *eye, const float *n, cons
 		if (s.cm_back)
 			apply_colour(b, s.cm_props, cur);
 	}
-	face_colour(s, eye, n, f, front);
+	face_colour(s, eye, n, f, front, clamp);
 	if (s.two_side) {
 		const float nb[3] = {-n[0], -n[1], -n[2]};
-		face_colour(s, eye, nb, b, back);
+		face_colour(s, eye, nb, b, back, clamp);
 	} else {
 		for (int k = 0; k < 4; k++)
 			back[k] = front[k];

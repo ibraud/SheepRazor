@@ -33,7 +33,7 @@ static void set_fog(Context *c, uint32 pname, float v, uint32 e)
 	case GL_FOG_DENSITY: st.fog_density = v; break;
 	case GL_FOG_START: st.fog_start = v; break;
 	case GL_FOG_END: st.fog_end = v; break;
-	case GL_FOG_INDEX: break;		// Colour index fog: this is RGBA only
+	case GL_FOG_INDEX: st.k.fog_index = v; break;		// Kept: this is RGBA only
 	default: set_error(c, GL_INVALID_ENUM); break;	// Including GL_FOG_COLOR, which takes glFogfv
 	}
 }
@@ -45,6 +45,10 @@ static void set_enabled(Context *c, uint32 cap, bool on)
 	Attribs &a = c->a;
 	if (cap == GL_TEXTURE_2D) {
 		a.tu[c->active_unit].texture_2d = on;
+		return;
+	}
+	if (cap == GL_TEXTURE_1D) {
+		a.tu[c->active_unit].texture_1d = on;
 		return;
 	}
 	if (on)
@@ -190,7 +194,7 @@ static uint32 on_DepthFunc(Context *c, int, const Arg *a)
 
 static uint32 on_DepthMask(Context *c, int, const Arg *a)
 {
-	c->a.depth_mask = (a[0].u & 0xff) != 0;
+	c->a.depth_mask = (uint8)a[0].u;
 	return 0;
 }
 
@@ -203,7 +207,9 @@ static uint32 on_StencilFunc(Context *c, int, const Arg *a)
 	}
 	const int32 ref = (int32)a[1].u;
 	c->a.stencil_func = func;
-	c->a.stencil_ref = ref < 0 ? 0 : ref > 255 ? 255 : ref;
+	// Clamped to what the stencil bits hold: 0 without any
+	const int32 top = c->stencil_ok || !c->target ? (c->format.stencil ? 255 : 0) : 0;
+	c->a.stencil_ref = ref < 0 ? 0 : ref > top ? top : ref;
 	c->a.stencil_value_mask = a[2].u;
 	return 0;
 }
@@ -271,7 +277,7 @@ static uint32 on_Fogv(Context *c, int f, const Arg *a)
 static uint32 on_ColorMask(Context *c, int, const Arg *a)
 {
 	for (int i = 0; i < 4; i++)
-		c->a.color_mask[i] = (a[i].u & 0xff) != 0;
+		c->a.color_mask[i] = (uint8)a[i].u;
 	return 0;
 }
 
@@ -324,60 +330,19 @@ static uint32 on_PointSize(Context *c, int, const Arg *a)
 static uint32 on_ClearColor(Context *c, int, const Arg *a)
 {
 	for (int i = 0; i < 4; i++)
-		c->a.clear_color[i] = (float)a[i].d;
+		c->a.clear_color[i] = clamp01((float)a[i].d);
 	return 0;
 }
 
 static uint32 on_ClearDepth(Context *c, int, const Arg *a)
 {
-	c->a.clear_depth = a[0].d;
+	c->a.clear_depth = a[0].d < 0 ? 0 : a[0].d > 1 ? 1 : a[0].d;
 	return 0;
 }
 
 static uint32 on_ClearStencil(Context *c, int, const Arg *a)
 {
-	c->a.clear_stencil = (int32)a[0].u;
-	return 0;
-}
-
-static uint32 on_PushAttrib(Context *c, int, const Arg *a)
-{
-	if (c->attrib_stack.size() >= ATTRIB_DEPTH)
-		set_error(c, GL_STACK_OVERFLOW);
-	else
-		c->attrib_stack.push_back(c->a);
-	Missing("glPushAttrib (all state comes back, whatever the mask)");
-	return 0;
-}
-
-static uint32 on_PopAttrib(Context *c, int, const Arg *)
-{
-	if (c->attrib_stack.empty())
-		set_error(c, GL_STACK_UNDERFLOW);
-	else {
-		c->a = c->attrib_stack.back();
-		c->attrib_stack.pop_back();
-	}
-	return 0;
-}
-
-static uint32 on_PushClientAttrib(Context *c, int, const Arg *)
-{
-	if (c->client_attrib_stack.size() >= ATTRIB_DEPTH)
-		set_error(c, GL_STACK_OVERFLOW);
-	else
-		c->client_attrib_stack.push_back(c->ca);
-	return 0;
-}
-
-static uint32 on_PopClientAttrib(Context *c, int, const Arg *)
-{
-	if (c->client_attrib_stack.empty())
-		set_error(c, GL_STACK_UNDERFLOW);
-	else {
-		c->ca = c->client_attrib_stack.back();
-		c->client_attrib_stack.pop_back();
-	}
+	c->a.clear_stencil = (int32)(a[0].u & 0xff);
 	return 0;
 }
 
@@ -414,10 +379,6 @@ const CallEntry modes_calls[] = {
 	{F_glClearColor, on_ClearColor},
 	{F_glClearDepth, on_ClearDepth},
 	{F_glClearStencil, on_ClearStencil},
-	{F_glPushAttrib, on_PushAttrib},
-	{F_glPopAttrib, on_PopAttrib},
-	{F_glPushClientAttrib, on_PushClientAttrib},
-	{F_glPopClientAttrib, on_PopClientAttrib},
 	{-1, NULL}
 };
 

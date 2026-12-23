@@ -1,0 +1,23 @@
+# Part of SheepRazor. Where the state machine answers the calls of
+# tools/gl/oracle_cases.py otherwise than Apple's OpenGL 1.2.4 does
+# (oracle_apple.txt), and why. A pattern for the step's text (* is anything;
+# starting with a digit, for the whole line with its number), a tab, the reason.
+# test_oracle.cpp fails on a difference not here and on a line here not needed.
+glGet*v(GL_SCISSOR_BOX, *0 0 320 240 *	Apple's says 0 0 0 0 until glScissor is called; ours the drawable's size, as the specification has it
+glGet*v(GL_DEPTH_BITS, *	Apple's software renderer keeps 32 bits of depth; ours what the pixel format has, 16 in the test
+2102 glGetError() -> ret=0	The step before is glGetString inside glBegin, an error in Apple's and in ours; the test does not make it, as glGetString is opengl.cpp's
+2947 glGetFloatv(GL_MODELVIEW_MATRIX, *	The sign of zero elements after glRotatef: Apple's has -0 where ours has 0
+2963 glGetFloatv(GL_MODELVIEW_MATRIX, *	The sign of zero elements after glFrustum and glMultMatrix: Apple's has -0 where ours has 0
+2968 glGetFloatv(GL_MODELVIEW_MATRIX, *	The sign of zero elements after glOrtho and glMultMatrix: Apple's has -0 where ours has 0
+glGetLightfv(GL_LIGHT1, GL_SPOT_DIRECTION, *[0 0.6 0.8 - -]	Apple's normalizes the direction when it is set, with a reciprocal square root good to 5 digits; ours keeps it as given
+glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, *[0 x4 -]	After glTexParameterf (one value) of the border colour: Apple's reads past the value and keeps what it finds; ours ignores the call
+glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &i1) [a new texture]*	Apple's gives a new texture the wrap mode the default texture has then; ours GL_REPEAT, as the specification has it
+glGetIntegerv(GL_VERTEX_ARRAY_STRIDE, &i1) -> [16]	After glInterleavedArrays(GL_C4UB_V3F, 0): Apple's says 28, and the format is 16 bytes
+glGetIntegerv(GL_COLOR_ARRAY_STRIDE, &i1) -> [16]	The same
+glGetPixelMap*v(GL_PIXEL_MAP_R_TO_R, *	A map of 3 values: Apple's writes the first only; ours all 3
+12801 glFeedbackBuffer(*	Lit colours after glMaterial of a property glColorMaterial tracks: Apple's goes on with the colour it had cached; ours uses the material's, as the specification has it
+13059 glFeedbackBuffer(*	The same
+13179 glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, *	After a glTexImage2D that failed on a texture never given a picture: Apple's says 0; ours 1, the start value
+13605 glIsEnabled(GL_DITHER) [no current context]*	With no current context nothing is called in the state machine: opengl.cpp answers 0, as Apple's; the test has no such state
+1363* glIsList(100*) -> ret=0; err=0	aglUseFont's lists: aglUseFont is opengl.cpp's and is not made in the test
+13636 glGetFloatv(GL_CURRENT_RASTER_POSITION, *	aglUseFont's lists move the raster position in Apple's; here they are empty (opengl.cpp, agl_UseFont)

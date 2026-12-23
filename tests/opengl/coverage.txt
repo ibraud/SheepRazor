@@ -1,0 +1,983 @@
+call glAccum: not done
+call glActiveTextureARB: handled
+call glAlphaFunc: handled
+call glAreTexturesResident: handled
+call glArrayElement: handled
+call glBegin: handled
+call glBindTexture: handled
+call glBitmap: handled
+call glBlendColorEXT: handled
+call glBlendEquationEXT: handled
+call glBlendFunc: handled
+call glCallList: handled
+call glCallLists: handled
+call glClear: handled
+call glClearAccum: handled
+call glClearColor: handled
+call glClearDepth: handled
+call glClearIndex: handled
+call glClearStencil: handled
+call glClientActiveTextureARB: handled
+call glClipPlane: handled
+call glColor3b: handled
+call glColor3bv: handled
+call glColor3d: handled
+call glColor3dv: handled
+call glColor3f: handled
+call glColor3fv: handled
+call glColor3i: handled
+call glColor3iv: handled
+call glColor3s: handled
+call glColor3sv: handled
+call glColor3ub: handled
+call glColor3ubv: handled
+call glColor3ui: handled
+call glColor3uiv: handled
+call glColor3us: handled
+call glColor3usv: handled
+call glColor4b: handled
+call glColor4bv: handled
+call glColor4d: handled
+call glColor4dv: handled
+call glColor4f: handled
+call glColor4fv: handled
+call glColor4i: handled
+call glColor4iv: handled
+call glColor4s: handled
+call glColor4sv: handled
+call glColor4ub: handled
+call glColor4ubv: handled
+call glColor4ui: handled
+call glColor4uiv: handled
+call glColor4us: handled
+call glColor4usv: handled
+call glColorMask: handled
+call glColorMaterial: handled
+call glColorPointer: handled
+call glCopyPixels: not done
+call glCopyTexImage1D: handled
+call glCopyTexImage2D: handled
+call glCopyTexSubImage1D: handled
+call glCopyTexSubImage2D: handled
+call glCullFace: handled
+call glDeleteLists: handled
+call glDeleteTextures: handled
+call glDepthFunc: handled
+call glDepthMask: handled
+call glDepthRange: handled
+call glDisable: handled
+call glDisableClientState: handled
+call glDrawArrays: handled
+call glDrawBuffer: handled
+call glDrawElements: handled
+call glDrawPixels: handled
+call glEdgeFlag: handled
+call glEdgeFlagPointer: handled
+call glEdgeFlagv: handled
+call glEnable: handled
+call glEnableClientState: handled
+call glEnd: handled
+call glEndList: handled
+call glEvalCoord1d: handled
+call glEvalCoord1dv: handled
+call glEvalCoord1f: handled
+call glEvalCoord1fv: handled
+call glEvalCoord2d: handled
+call glEvalCoord2dv: handled
+call glEvalCoord2f: handled
+call glEvalCoord2fv: handled
+call glEvalMesh1: handled
+call glEvalMesh2: handled
+call glEvalPoint1: handled
+call glEvalPoint2: handled
+call glFeedbackBuffer: handled
+call glFinish: handled
+call glFlush: handled
+call glFogf: handled
+call glFogfv: handled
+call glFogi: handled
+call glFogiv: handled
+call glFrontFace: handled
+call glFrustum: handled
+call glGenLists: handled
+call glGenTextures: handled
+call glGetBooleanv: handled
+call glGetClipPlane: handled
+call glGetDoublev: handled
+call glGetError: handled
+call glGetFloatv: handled
+call glGetIntegerv: handled
+call glGetLightfv: handled
+call glGetLightiv: handled
+call glGetMapdv: handled
+call glGetMapfv: handled
+call glGetMapiv: handled
+call glGetMaterialfv: handled
+call glGetMaterialiv: handled
+call glGetPixelMapfv: handled
+call glGetPixelMapuiv: handled
+call glGetPixelMapusv: handled
+call glGetPointerv: handled
+call glGetPolygonStipple: handled
+call glGetTexEnvfv: handled
+call glGetTexEnviv: handled
+call glGetTexGendv: handled
+call glGetTexGenfv: handled
+call glGetTexGeniv: handled
+call glGetTexImage: not done
+call glGetTexLevelParameterfv: handled
+call glGetTexLevelParameteriv: handled
+call glGetTexParameterfv: handled
+call glGetTexParameteriv: handled
+call glHint: handled
+call glIndexMask: handled
+call glIndexPointer: handled
+call glIndexd: handled
+call glIndexdv: handled
+call glIndexf: handled
+call glIndexfv: handled
+call glIndexi: handled
+call glIndexiv: handled
+call glIndexs: handled
+call glIndexsv: handled
+call glIndexub: handled
+call glIndexubv: handled
+call glInitNames: handled
+call glInterleavedArrays: handled
+call glIsEnabled: handled
+call glIsList: handled
+call glIsTexture: handled
+call glLightModelf: handled
+call glLightModelfv: handled
+call glLightModeli: handled
+call glLightModeliv: handled
+call glLightf: handled
+call glLightfv: handled
+call glLighti: handled
+call glLightiv: handled
+call glLineStipple: handled
+call glLineWidth: handled
+call glListBase: handled
+call glLoadIdentity: handled
+call glLoadMatrixd: handled
+call glLoadMatrixf: handled
+call glLoadName: handled
+call glLockArraysEXT: handled
+call glLogicOp: handled
+call glMap1d: handled
+call glMap1f: handled
+call glMap2d: handled
+call glMap2f: handled
+call glMapGrid1d: handled
+call glMapGrid1f: handled
+call glMapGrid2d: handled
+call glMapGrid2f: handled
+call glMaterialf: handled
+call glMaterialfv: handled
+call glMateriali: handled
+call glMaterialiv: handled
+call glMatrixMode: handled
+call glMultMatrixd: handled
+call glMultMatrixf: handled
+call glMultiTexCoord1dARB: handled
+call glMultiTexCoord1dvARB: handled
+call glMultiTexCoord1fARB: handled
+call glMultiTexCoord1fvARB: handled
+call glMultiTexCoord1iARB: handled
+call glMultiTexCoord1ivARB: handled
+call glMultiTexCoord1sARB: handled
+call glMultiTexCoord1svARB: handled
+call glMultiTexCoord2dARB: handled
+call glMultiTexCoord2dvARB: handled
+call glMultiTexCoord2fARB: handled
+call glMultiTexCoord2fvARB: handled
+call glMultiTexCoord2iARB: handled
+call glMultiTexCoord2ivARB: handled
+call glMultiTexCoord2sARB: handled
+call glMultiTexCoord2svARB: handled
+call glMultiTexCoord3dARB: handled
+call glMultiTexCoord3dvARB: handled
+call glMultiTexCoord3fARB: handled
+call glMultiTexCoord3fvARB: handled
+call glMultiTexCoord3iARB: handled
+call glMultiTexCoord3ivARB: handled
+call glMultiTexCoord3sARB: handled
+call glMultiTexCoord3svARB: handled
+call glMultiTexCoord4dARB: handled
+call glMultiTexCoord4dvARB: handled
+call glMultiTexCoord4fARB: handled
+call glMultiTexCoord4fvARB: handled
+call glMultiTexCoord4iARB: handled
+call glMultiTexCoord4ivARB: handled
+call glMultiTexCoord4sARB: handled
+call glMultiTexCoord4svARB: handled
+call glNewList: handled
+call glNormal3b: handled
+call glNormal3bv: handled
+call glNormal3d: handled
+call glNormal3dv: handled
+call glNormal3f: handled
+call glNormal3fv: handled
+call glNormal3i: handled
+call glNormal3iv: handled
+call glNormal3s: handled
+call glNormal3sv: handled
+call glNormalPointer: handled
+call glOrtho: handled
+call glPassThrough: handled
+call glPixelMapfv: handled
+call glPixelMapuiv: handled
+call glPixelMapusv: handled
+call glPixelStoref: handled
+call glPixelStorei: handled
+call glPixelTransferf: handled
+call glPixelTransferi: handled
+call glPixelZoom: handled
+call glPointSize: handled
+call glPolygonMode: handled
+call glPolygonOffset: handled
+call glPolygonStipple: handled
+call glPopAttrib: handled
+call glPopClientAttrib: handled
+call glPopMatrix: handled
+call glPopName: handled
+call glPrioritizeTextures: handled
+call glPushAttrib: handled
+call glPushClientAttrib: handled
+call glPushMatrix: handled
+call glPushName: handled
+call glRasterPos2d: handled
+call glRasterPos2dv: handled
+call glRasterPos2f: handled
+call glRasterPos2fv: handled
+call glRasterPos2i: handled
+call glRasterPos2iv: handled
+call glRasterPos2s: handled
+call glRasterPos2sv: handled
+call glRasterPos3d: handled
+call glRasterPos3dv: handled
+call glRasterPos3f: handled
+call glRasterPos3fv: handled
+call glRasterPos3i: handled
+call glRasterPos3iv: handled
+call glRasterPos3s: handled
+call glRasterPos3sv: handled
+call glRasterPos4d: handled
+call glRasterPos4dv: handled
+call glRasterPos4f: handled
+call glRasterPos4fv: handled
+call glRasterPos4i: handled
+call glRasterPos4iv: handled
+call glRasterPos4s: handled
+call glRasterPos4sv: handled
+call glReadBuffer: handled
+call glReadPixels: handled
+call glRectd: handled
+call glRectdv: handled
+call glRectf: handled
+call glRectfv: handled
+call glRecti: handled
+call glRectiv: handled
+call glRects: handled
+call glRectsv: handled
+call glRenderMode: handled
+call glRotated: handled
+call glRotatef: handled
+call glScaled: handled
+call glScalef: handled
+call glScissor: handled
+call glSelectBuffer: handled
+call glShadeModel: handled
+call glStencilFunc: handled
+call glStencilMask: handled
+call glStencilOp: handled
+call glTexCoord1d: handled
+call glTexCoord1dv: handled
+call glTexCoord1f: handled
+call glTexCoord1fv: handled
+call glTexCoord1i: handled
+call glTexCoord1iv: handled
+call glTexCoord1s: handled
+call glTexCoord1sv: handled
+call glTexCoord2d: handled
+call glTexCoord2dv: handled
+call glTexCoord2f: handled
+call glTexCoord2fv: handled
+call glTexCoord2i: handled
+call glTexCoord2iv: handled
+call glTexCoord2s: handled
+call glTexCoord2sv: handled
+call glTexCoord3d: handled
+call glTexCoord3dv: handled
+call glTexCoord3f: handled
+call glTexCoord3fv: handled
+call glTexCoord3i: handled
+call glTexCoord3iv: handled
+call glTexCoord3s: handled
+call glTexCoord3sv: handled
+call glTexCoord4d: handled
+call glTexCoord4dv: handled
+call glTexCoord4f: handled
+call glTexCoord4fv: handled
+call glTexCoord4i: handled
+call glTexCoord4iv: handled
+call glTexCoord4s: handled
+call glTexCoord4sv: handled
+call glTexCoordPointer: handled
+call glTexEnvf: handled
+call glTexEnvfv: handled
+call glTexEnvi: handled
+call glTexEnviv: handled
+call glTexGend: handled
+call glTexGendv: handled
+call glTexGenf: handled
+call glTexGenfv: handled
+call glTexGeni: handled
+call glTexGeniv: handled
+call glTexImage1D: handled
+call glTexImage2D: handled
+call glTexParameterf: handled
+call glTexParameterfv: handled
+call glTexParameteri: handled
+call glTexParameteriv: handled
+call glTexSubImage1D: handled
+call glTexSubImage2D: handled
+call glTranslated: handled
+call glTranslatef: handled
+call glUnlockArraysEXT: handled
+call glVertex2d: handled
+call glVertex2dv: handled
+call glVertex2f: handled
+call glVertex2fv: handled
+call glVertex2i: handled
+call glVertex2iv: handled
+call glVertex2s: handled
+call glVertex2sv: handled
+call glVertex3d: handled
+call glVertex3dv: handled
+call glVertex3f: handled
+call glVertex3fv: handled
+call glVertex3i: handled
+call glVertex3iv: handled
+call glVertex3s: handled
+call glVertex3sv: handled
+call glVertex4d: handled
+call glVertex4dv: handled
+call glVertex4f: handled
+call glVertex4fv: handled
+call glVertex4i: handled
+call glVertex4iv: handled
+call glVertex4s: handled
+call glVertex4sv: handled
+call glVertexPointer: handled
+call glViewport: handled
+call glBlendColor: handled
+call glBlendEquation: handled
+call glColorSubTable: handled
+call glColorTable: handled
+call glColorTableParameterfv: handled
+call glColorTableParameteriv: handled
+call glCompressedTexImage1DARB: handled
+call glCompressedTexImage2DARB: handled
+call glCompressedTexImage3DARB: handled
+call glCompressedTexSubImage1DARB: handled
+call glCompressedTexSubImage2DARB: handled
+call glCompressedTexSubImage3DARB: handled
+call glConvolutionFilter1D: handled
+call glConvolutionFilter2D: handled
+call glConvolutionParameterf: handled
+call glConvolutionParameterfv: handled
+call glConvolutionParameteri: handled
+call glConvolutionParameteriv: handled
+call glCopyColorSubTable: handled
+call glCopyColorTable: handled
+call glCopyConvolutionFilter1D: handled
+call glCopyConvolutionFilter2D: handled
+call glCopyTexSubImage3D: handled
+call glDrawRangeElements: handled
+call glGetColorTable: handled
+call glGetColorTableParameterfv: handled
+call glGetColorTableParameteriv: handled
+call glGetCompressedTexImageARB: handled
+call glGetConvolutionFilter: handled
+call glGetConvolutionParameterfv: handled
+call glGetConvolutionParameteriv: handled
+call glGetHistogram: handled
+call glGetHistogramParameterfv: handled
+call glGetHistogramParameteriv: handled
+call glGetMinmax: handled
+call glGetMinmaxParameterfv: handled
+call glGetMinmaxParameteriv: handled
+call glGetSeparableFilter: handled
+call glHistogram: handled
+call glLoadTransposeMatrixdARB: handled
+call glLoadTransposeMatrixfARB: handled
+call glMinmax: handled
+call glMultTransposeMatrixdARB: handled
+call glMultTransposeMatrixfARB: handled
+call glResetHistogram: handled
+call glResetMinmax: handled
+call glSecondaryColor3bEXT: handled
+call glSecondaryColor3bvEXT: handled
+call glSecondaryColor3dEXT: handled
+call glSecondaryColor3dvEXT: handled
+call glSecondaryColor3fEXT: handled
+call glSecondaryColor3fvEXT: handled
+call glSecondaryColor3iEXT: handled
+call glSecondaryColor3ivEXT: handled
+call glSecondaryColor3sEXT: handled
+call glSecondaryColor3svEXT: handled
+call glSecondaryColor3ubEXT: handled
+call glSecondaryColor3ubvEXT: handled
+call glSecondaryColor3uiEXT: handled
+call glSecondaryColor3uivEXT: handled
+call glSecondaryColor3usEXT: handled
+call glSecondaryColor3usvEXT: handled
+call glSecondaryColorPointerEXT: handled
+call glSeparableFilter2D: handled
+call glTexImage3D: handled
+call glTexSubImage3D: handled
+get GL_POINT_SIZE (1.0): 1
+get GL_POINT_SIZE_RANGE (1.0): 2
+get GL_POINT_SIZE_GRANULARITY (1.0): 1
+get GL_LINE_SMOOTH (1.0): 1
+get GL_LINE_WIDTH (1.0): 1
+get GL_LINE_WIDTH_RANGE (1.0): 2
+get GL_LINE_WIDTH_GRANULARITY (1.0): 1
+get GL_POLYGON_MODE (1.0): 2
+get GL_POLYGON_SMOOTH (1.0): 1
+get GL_CULL_FACE (1.0): 1
+get GL_CULL_FACE_MODE (1.0): 1
+get GL_FRONT_FACE (1.0): 1
+get GL_DEPTH_RANGE (1.0): 2
+get GL_DEPTH_TEST (1.0): 1
+get GL_DEPTH_WRITEMASK (1.0): 1
+get GL_DEPTH_CLEAR_VALUE (1.0): 1
+get GL_DEPTH_FUNC (1.0): 1
+get GL_STENCIL_TEST (1.0): 1
+get GL_STENCIL_CLEAR_VALUE (1.0): 1
+get GL_STENCIL_FUNC (1.0): 1
+get GL_STENCIL_VALUE_MASK (1.0): 1
+get GL_STENCIL_FAIL (1.0): 1
+get GL_STENCIL_PASS_DEPTH_FAIL (1.0): 1
+get GL_STENCIL_PASS_DEPTH_PASS (1.0): 1
+get GL_STENCIL_REF (1.0): 1
+get GL_STENCIL_WRITEMASK (1.0): 1
+get GL_VIEWPORT (1.0): 4
+get GL_DITHER (1.0): 1
+get GL_BLEND_DST (1.0): 1
+get GL_BLEND_SRC (1.0): 1
+get GL_BLEND (1.0): 1
+get GL_LOGIC_OP_MODE (1.0): 1
+get GL_DRAW_BUFFER (1.0): 1
+get GL_READ_BUFFER (1.0): 1
+get GL_SCISSOR_BOX (1.0): 4
+get GL_SCISSOR_TEST (1.0): 1
+get GL_COLOR_CLEAR_VALUE (1.0): 4
+get GL_COLOR_WRITEMASK (1.0): 4
+get GL_DOUBLEBUFFER (1.0): 1
+get GL_STEREO (1.0): 1
+get GL_LINE_SMOOTH_HINT (1.0): 1
+get GL_POLYGON_SMOOTH_HINT (1.0): 1
+get GL_UNPACK_SWAP_BYTES (1.0): 1
+get GL_UNPACK_LSB_FIRST (1.0): 1
+get GL_UNPACK_ROW_LENGTH (1.0): 1
+get GL_UNPACK_SKIP_ROWS (1.0): 1
+get GL_UNPACK_SKIP_PIXELS (1.0): 1
+get GL_UNPACK_ALIGNMENT (1.0): 1
+get GL_PACK_SWAP_BYTES (1.0): 1
+get GL_PACK_LSB_FIRST (1.0): 1
+get GL_PACK_ROW_LENGTH (1.0): 1
+get GL_PACK_SKIP_ROWS (1.0): 1
+get GL_PACK_SKIP_PIXELS (1.0): 1
+get GL_PACK_ALIGNMENT (1.0): 1
+get GL_MAX_TEXTURE_SIZE (1.0): 1
+get GL_MAX_VIEWPORT_DIMS (1.0): 2
+get GL_SUBPIXEL_BITS (1.0): 1
+get GL_TEXTURE_1D (1.0): 1
+get GL_TEXTURE_2D (1.0): 1
+get GL_CURRENT_COLOR (1.0): 4
+get GL_CURRENT_INDEX (1.0): 1
+get GL_CURRENT_NORMAL (1.0): 3
+get GL_CURRENT_TEXTURE_COORDS (1.0): 4
+get GL_CURRENT_RASTER_COLOR (1.0): 4
+get GL_CURRENT_RASTER_INDEX (1.0): 1
+get GL_CURRENT_RASTER_TEXTURE_COORDS (1.0): 4
+get GL_CURRENT_RASTER_POSITION (1.0): 4
+get GL_CURRENT_RASTER_POSITION_VALID (1.0): 1
+get GL_CURRENT_RASTER_DISTANCE (1.0): 1
+get GL_POINT_SMOOTH (1.0): 1
+get GL_LINE_STIPPLE (1.0): 1
+get GL_LINE_STIPPLE_PATTERN (1.0): 1
+get GL_LINE_STIPPLE_REPEAT (1.0): 1
+get GL_LIST_MODE (1.0): 1
+get GL_MAX_LIST_NESTING (1.0): 1
+get GL_LIST_BASE (1.0): 1
+get GL_LIST_INDEX (1.0): 1
+get GL_POLYGON_STIPPLE (1.0): 1
+get GL_EDGE_FLAG (1.0): 1
+get GL_LIGHTING (1.0): 1
+get GL_LIGHT_MODEL_LOCAL_VIEWER (1.0): 1
+get GL_LIGHT_MODEL_TWO_SIDE (1.0): 1
+get GL_LIGHT_MODEL_AMBIENT (1.0): 4
+get GL_SHADE_MODEL (1.0): 1
+get GL_COLOR_MATERIAL_FACE (1.0): 1
+get GL_COLOR_MATERIAL_PARAMETER (1.0): 1
+get GL_COLOR_MATERIAL (1.0): 1
+get GL_FOG (1.0): 1
+get GL_FOG_INDEX (1.0): 1
+get GL_FOG_DENSITY (1.0): 1
+get GL_FOG_START (1.0): 1
+get GL_FOG_END (1.0): 1
+get GL_FOG_MODE (1.0): 1
+get GL_FOG_COLOR (1.0): 4
+get GL_ACCUM_CLEAR_VALUE (1.0): 4
+get GL_MATRIX_MODE (1.0): 1
+get GL_NORMALIZE (1.0): 1
+get GL_MODELVIEW_STACK_DEPTH (1.0): 1
+get GL_PROJECTION_STACK_DEPTH (1.0): 1
+get GL_TEXTURE_STACK_DEPTH (1.0): 1
+get GL_MODELVIEW_MATRIX (1.0): 16
+get GL_PROJECTION_MATRIX (1.0): 16
+get GL_TEXTURE_MATRIX (1.0): 16
+get GL_ATTRIB_STACK_DEPTH (1.0): 1
+get GL_ALPHA_TEST (1.0): 1
+get GL_ALPHA_TEST_FUNC (1.0): 1
+get GL_ALPHA_TEST_REF (1.0): 1
+get GL_LOGIC_OP (1.0): 1
+get GL_AUX_BUFFERS (1.0): 1
+get GL_INDEX_CLEAR_VALUE (1.0): 1
+get GL_INDEX_WRITEMASK (1.0): 1
+get GL_INDEX_MODE (1.0): 1
+get GL_RGBA_MODE (1.0): 1
+get GL_RENDER_MODE (1.0): 1
+get GL_PERSPECTIVE_CORRECTION_HINT (1.0): 1
+get GL_POINT_SMOOTH_HINT (1.0): 1
+get GL_FOG_HINT (1.0): 1
+get GL_TEXTURE_GEN_S (1.0): 1
+get GL_TEXTURE_GEN_T (1.0): 1
+get GL_TEXTURE_GEN_R (1.0): 1
+get GL_TEXTURE_GEN_Q (1.0): 1
+get GL_PIXEL_MAP_I_TO_I_SIZE (1.0): 1
+get GL_PIXEL_MAP_S_TO_S_SIZE (1.0): 1
+get GL_PIXEL_MAP_I_TO_R_SIZE (1.0): 1
+get GL_PIXEL_MAP_I_TO_G_SIZE (1.0): 1
+get GL_PIXEL_MAP_I_TO_B_SIZE (1.0): 1
+get GL_PIXEL_MAP_I_TO_A_SIZE (1.0): 1
+get GL_PIXEL_MAP_R_TO_R_SIZE (1.0): 1
+get GL_PIXEL_MAP_G_TO_G_SIZE (1.0): 1
+get GL_PIXEL_MAP_B_TO_B_SIZE (1.0): 1
+get GL_PIXEL_MAP_A_TO_A_SIZE (1.0): 1
+get GL_MAP_COLOR (1.0): 1
+get GL_MAP_STENCIL (1.0): 1
+get GL_INDEX_SHIFT (1.0): 1
+get GL_INDEX_OFFSET (1.0): 1
+get GL_RED_SCALE (1.0): 1
+get GL_RED_BIAS (1.0): 1
+get GL_ZOOM_X (1.0): 1
+get GL_ZOOM_Y (1.0): 1
+get GL_GREEN_SCALE (1.0): 1
+get GL_GREEN_BIAS (1.0): 1
+get GL_BLUE_SCALE (1.0): 1
+get GL_BLUE_BIAS (1.0): 1
+get GL_ALPHA_SCALE (1.0): 1
+get GL_ALPHA_BIAS (1.0): 1
+get GL_DEPTH_SCALE (1.0): 1
+get GL_DEPTH_BIAS (1.0): 1
+get GL_MAX_EVAL_ORDER (1.0): 1
+get GL_MAX_LIGHTS (1.0): 1
+get GL_MAX_CLIP_PLANES (1.0): 1
+get GL_MAX_PIXEL_MAP_TABLE (1.0): 1
+get GL_MAX_ATTRIB_STACK_DEPTH (1.0): 1
+get GL_MAX_MODELVIEW_STACK_DEPTH (1.0): 1
+get GL_MAX_NAME_STACK_DEPTH (1.0): 1
+get GL_MAX_PROJECTION_STACK_DEPTH (1.0): 1
+get GL_MAX_TEXTURE_STACK_DEPTH (1.0): 1
+get GL_INDEX_BITS (1.0): 1
+get GL_RED_BITS (1.0): 1
+get GL_GREEN_BITS (1.0): 1
+get GL_BLUE_BITS (1.0): 1
+get GL_ALPHA_BITS (1.0): 1
+get GL_DEPTH_BITS (1.0): 1
+get GL_STENCIL_BITS (1.0): 1
+get GL_ACCUM_RED_BITS (1.0): 1
+get GL_ACCUM_GREEN_BITS (1.0): 1
+get GL_ACCUM_BLUE_BITS (1.0): 1
+get GL_ACCUM_ALPHA_BITS (1.0): 1
+get GL_NAME_STACK_DEPTH (1.0): 1
+get GL_AUTO_NORMAL (1.0): 1
+get GL_MAP1_COLOR_4 (1.0): 1
+get GL_MAP1_INDEX (1.0): 1
+get GL_MAP1_NORMAL (1.0): 1
+get GL_MAP1_TEXTURE_COORD_1 (1.0): 1
+get GL_MAP1_TEXTURE_COORD_2 (1.0): 1
+get GL_MAP1_TEXTURE_COORD_3 (1.0): 1
+get GL_MAP1_TEXTURE_COORD_4 (1.0): 1
+get GL_MAP1_VERTEX_3 (1.0): 1
+get GL_MAP1_VERTEX_4 (1.0): 1
+get GL_MAP2_COLOR_4 (1.0): 1
+get GL_MAP2_INDEX (1.0): 1
+get GL_MAP2_NORMAL (1.0): 1
+get GL_MAP2_TEXTURE_COORD_1 (1.0): 1
+get GL_MAP2_TEXTURE_COORD_2 (1.0): 1
+get GL_MAP2_TEXTURE_COORD_3 (1.0): 1
+get GL_MAP2_TEXTURE_COORD_4 (1.0): 1
+get GL_MAP2_VERTEX_3 (1.0): 1
+get GL_MAP2_VERTEX_4 (1.0): 1
+get GL_MAP1_GRID_DOMAIN (1.0): 2
+get GL_MAP1_GRID_SEGMENTS (1.0): 1
+get GL_MAP2_GRID_DOMAIN (1.0): 4
+get GL_MAP2_GRID_SEGMENTS (1.0): 2
+get GL_CLIP_PLANE0 (1.0): INVALID_ENUM
+get GL_CLIP_PLANE1 (1.0): INVALID_ENUM
+get GL_CLIP_PLANE2 (1.0): INVALID_ENUM
+get GL_CLIP_PLANE3 (1.0): INVALID_ENUM
+get GL_CLIP_PLANE4 (1.0): INVALID_ENUM
+get GL_CLIP_PLANE5 (1.0): INVALID_ENUM
+get GL_LIGHT0 (1.0): INVALID_ENUM
+get GL_LIGHT1 (1.0): INVALID_ENUM
+get GL_LIGHT2 (1.0): INVALID_ENUM
+get GL_LIGHT3 (1.0): INVALID_ENUM
+get GL_LIGHT4 (1.0): INVALID_ENUM
+get GL_LIGHT5 (1.0): INVALID_ENUM
+get GL_LIGHT6 (1.0): INVALID_ENUM
+get GL_LIGHT7 (1.0): INVALID_ENUM
+get GL_COLOR_LOGIC_OP (1.1): 1
+get GL_POLYGON_OFFSET_UNITS (1.1): 1
+get GL_POLYGON_OFFSET_POINT (1.1): INVALID_ENUM
+get GL_POLYGON_OFFSET_LINE (1.1): INVALID_ENUM
+get GL_POLYGON_OFFSET_FILL (1.1): INVALID_ENUM
+get GL_POLYGON_OFFSET_FACTOR (1.1): 1
+get GL_TEXTURE_BINDING_1D (1.1): 1
+get GL_TEXTURE_BINDING_2D (1.1): 1
+get GL_CLIENT_ATTRIB_STACK_DEPTH (1.1): 1
+get GL_INDEX_LOGIC_OP (1.1): 1
+get GL_MAX_CLIENT_ATTRIB_STACK_DEPTH (1.1): 1
+get GL_FEEDBACK_BUFFER_SIZE (1.1): 1
+get GL_FEEDBACK_BUFFER_TYPE (1.1): 1
+get GL_SELECTION_BUFFER_SIZE (1.1): 1
+get GL_VERTEX_ARRAY (1.1): INVALID_ENUM
+get GL_NORMAL_ARRAY (1.1): INVALID_ENUM
+get GL_COLOR_ARRAY (1.1): INVALID_ENUM
+get GL_INDEX_ARRAY (1.1): INVALID_ENUM
+get GL_TEXTURE_COORD_ARRAY (1.1): INVALID_ENUM
+get GL_EDGE_FLAG_ARRAY (1.1): INVALID_ENUM
+get GL_VERTEX_ARRAY_SIZE (1.1): 1
+get GL_VERTEX_ARRAY_TYPE (1.1): 1
+get GL_VERTEX_ARRAY_STRIDE (1.1): 1
+get GL_NORMAL_ARRAY_TYPE (1.1): 1
+get GL_NORMAL_ARRAY_STRIDE (1.1): 1
+get GL_COLOR_ARRAY_SIZE (1.1): 1
+get GL_COLOR_ARRAY_TYPE (1.1): 1
+get GL_COLOR_ARRAY_STRIDE (1.1): 1
+get GL_INDEX_ARRAY_TYPE (1.1): 1
+get GL_INDEX_ARRAY_STRIDE (1.1): 1
+get GL_TEXTURE_COORD_ARRAY_SIZE (1.1): 1
+get GL_TEXTURE_COORD_ARRAY_TYPE (1.1): 1
+get GL_TEXTURE_COORD_ARRAY_STRIDE (1.1): 1
+get GL_EDGE_FLAG_ARRAY_STRIDE (1.1): 1
+get GL_TEXTURE_BINDING_3D (1.2): INVALID_ENUM
+get GL_PACK_SKIP_IMAGES (1.2): INVALID_ENUM
+get GL_PACK_IMAGE_HEIGHT (1.2): INVALID_ENUM
+get GL_UNPACK_SKIP_IMAGES (1.2): INVALID_ENUM
+get GL_UNPACK_IMAGE_HEIGHT (1.2): INVALID_ENUM
+get GL_MAX_3D_TEXTURE_SIZE (1.2): INVALID_ENUM
+get GL_MAX_ELEMENTS_VERTICES (1.2): INVALID_ENUM
+get GL_MAX_ELEMENTS_INDICES (1.2): INVALID_ENUM
+get GL_SMOOTH_POINT_SIZE_RANGE (1.2): 2
+get GL_SMOOTH_POINT_SIZE_GRANULARITY (1.2): 1
+get GL_SMOOTH_LINE_WIDTH_RANGE (1.2): 2
+get GL_SMOOTH_LINE_WIDTH_GRANULARITY (1.2): 1
+get GL_ALIASED_LINE_WIDTH_RANGE (1.2): INVALID_ENUM
+get GL_LIGHT_MODEL_COLOR_CONTROL (1.2): INVALID_ENUM
+get GL_ALIASED_POINT_SIZE_RANGE (1.2): INVALID_ENUM
+get GL_BLEND_COLOR (GL_ARB_imaging): 4
+get GL_BLEND_EQUATION (GL_ARB_imaging): 1
+get GL_BLEND_COLOR_EXT (GL_EXT_blend_color): 4
+get GL_BLEND_EQUATION_EXT (GL_EXT_blend_minmax): 1
+get GL_RESCALE_NORMAL_EXT (GL_EXT_rescale_normal): 1
+enable GL_LINE_SMOOTH (1.0): no change
+enable GL_POLYGON_SMOOTH (1.0): no change
+enable GL_CULL_FACE (1.0): changes the drawing
+enable GL_DEPTH_TEST (1.0): changes the drawing
+enable GL_STENCIL_TEST (1.0): changes the drawing
+enable GL_DITHER (1.0): no change
+enable GL_BLEND (1.0): changes the drawing
+enable GL_SCISSOR_TEST (1.0): changes the drawing
+enable GL_TEXTURE_1D (1.0): no change
+enable GL_TEXTURE_2D (1.0): changes the drawing
+enable GL_POINT_SMOOTH (1.0): no change
+enable GL_LINE_STIPPLE (1.0): no change
+enable GL_POLYGON_STIPPLE (1.0): no change
+enable GL_LIGHTING (1.0): changes the drawing
+enable GL_COLOR_MATERIAL (1.0): changes the drawing
+enable GL_FOG (1.0): changes the drawing
+enable GL_NORMALIZE (1.0): changes the drawing
+enable GL_ALPHA_TEST (1.0): changes the drawing
+enable GL_TEXTURE_GEN_S (1.0): changes the drawing
+enable GL_TEXTURE_GEN_T (1.0): changes the drawing
+enable GL_TEXTURE_GEN_R (1.0): no change
+enable GL_TEXTURE_GEN_Q (1.0): changes the drawing
+enable GL_AUTO_NORMAL (1.0): no change
+enable GL_MAP1_COLOR_4 (1.0): no change
+enable GL_MAP1_INDEX (1.0): no change
+enable GL_MAP1_NORMAL (1.0): no change
+enable GL_MAP1_TEXTURE_COORD_1 (1.0): no change
+enable GL_MAP1_TEXTURE_COORD_2 (1.0): no change
+enable GL_MAP1_TEXTURE_COORD_3 (1.0): no change
+enable GL_MAP1_TEXTURE_COORD_4 (1.0): no change
+enable GL_MAP1_VERTEX_3 (1.0): no change
+enable GL_MAP1_VERTEX_4 (1.0): no change
+enable GL_MAP2_COLOR_4 (1.0): no change
+enable GL_MAP2_INDEX (1.0): no change
+enable GL_MAP2_NORMAL (1.0): no change
+enable GL_MAP2_TEXTURE_COORD_1 (1.0): no change
+enable GL_MAP2_TEXTURE_COORD_2 (1.0): no change
+enable GL_MAP2_TEXTURE_COORD_3 (1.0): no change
+enable GL_MAP2_TEXTURE_COORD_4 (1.0): no change
+enable GL_MAP2_VERTEX_3 (1.0): no change
+enable GL_MAP2_VERTEX_4 (1.0): no change
+enable GL_CLIP_PLANE0 (1.0): changes the drawing
+enable GL_CLIP_PLANE1 (1.0): changes the drawing
+enable GL_CLIP_PLANE2 (1.0): changes the drawing
+enable GL_CLIP_PLANE3 (1.0): changes the drawing
+enable GL_CLIP_PLANE4 (1.0): changes the drawing
+enable GL_CLIP_PLANE5 (1.0): changes the drawing
+enable GL_LIGHT0 (1.0): no change
+enable GL_LIGHT1 (1.0): changes the drawing
+enable GL_LIGHT2 (1.0): changes the drawing
+enable GL_LIGHT3 (1.0): changes the drawing
+enable GL_LIGHT4 (1.0): changes the drawing
+enable GL_LIGHT5 (1.0): changes the drawing
+enable GL_LIGHT6 (1.0): changes the drawing
+enable GL_LIGHT7 (1.0): changes the drawing
+enable GL_COLOR_LOGIC_OP (1.1): no change; not done: logic ops
+enable GL_POLYGON_OFFSET_POINT (1.1): no change
+enable GL_POLYGON_OFFSET_LINE (1.1): no change
+enable GL_POLYGON_OFFSET_FILL (1.1): changes the drawing
+enable GL_INDEX_LOGIC_OP (1.1): no change
+enable GL_VERTEX_ARRAY (1.1): no change; INVALID_ENUM
+enable GL_NORMAL_ARRAY (1.1): no change; INVALID_ENUM
+enable GL_COLOR_ARRAY (1.1): no change; INVALID_ENUM
+enable GL_INDEX_ARRAY (1.1): no change; INVALID_ENUM
+enable GL_TEXTURE_COORD_ARRAY (1.1): no change; INVALID_ENUM
+enable GL_EDGE_FLAG_ARRAY (1.1): no change; INVALID_ENUM
+enable GL_COLOR_TABLE (GL_ARB_imaging): no change; INVALID_ENUM
+enable GL_POST_CONVOLUTION_COLOR_TABLE (GL_ARB_imaging): no change; INVALID_ENUM
+enable GL_POST_COLOR_MATRIX_COLOR_TABLE (GL_ARB_imaging): no change; INVALID_ENUM
+enable GL_RESCALE_NORMAL_EXT (GL_EXT_rescale_normal): no change
+set glTexEnv mode GL_DECAL (textured): changes the drawing
+set glTexEnv mode GL_BLEND (textured): no change; not done: GL_BLEND texture environment (drawn as GL_MODULATE)
+set glTexEnv mode GL_REPLACE (textured): changes the drawing
+set glTexEnv mode GL_ADD (textured): changes the drawing
+set glTexEnv mode GL_COMBINE_EXT (textured): no change
+set glTexEnv GL_TEXTURE_ENV_COLOR (textured, mode GL_BLEND): no change; not done: GL_BLEND texture environment (drawn as GL_MODULATE)
+set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP (textured): changes the drawing
+set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP_TO_EDGE (textured): changes the drawing
+set glTexParameter GL_TEXTURE_BASE_LEVEL 1 (textured): no change; INVALID_ENUM
+set glTexParameter GL_TEXTURE_MAX_LEVEL 1 (textured): no change; INVALID_ENUM
+set glTexParameter GL_TEXTURE_MIN_LOD 1 (textured): no change; INVALID_ENUM
+set glTexParameter GL_TEXTURE_MAX_LOD 1 (textured): no change; INVALID_ENUM
+set glTexParameter GL_TEXTURE_WRAP_R 1 (textured): no change; INVALID_ENUM
+set glTexParameter GL_TEXTURE_PRIORITY 1 (textured): no change
+set glTexParameter GL_TEXTURE_LOD_BIAS_EXT 1 (textured): no change; INVALID_ENUM
+set glTexParameter GL_TEXTURE_MAX_ANISOTROPY_EXT 1 (textured): no change
+set glTexParameter GL_TEXTURE_BORDER_COLOR (textured, GL_CLAMP): no change
+set glBlendEquationEXT GL_FUNC_SUBTRACT_EXT (blending): no change
+set glBlendEquationEXT GL_FUNC_REVERSE_SUBTRACT_EXT (blending): no change
+set glBlendEquationEXT GL_MIN_EXT (blending): no change
+set glBlendEquationEXT GL_MAX_EXT (blending): no change
+set glBlendFunc GL_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
+set glBlendFunc GL_ONE_MINUS_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
+set glBlendFunc GL_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
+set glBlendFunc GL_ONE_MINUS_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
+set glLightModel GL_LIGHT_MODEL_COLOR_CONTROL GL_SINGLE_COLOR: no change; INVALID_ENUM
+set glLightModel GL_LIGHT_MODEL_COLOR_CONTROL GL_SEPARATE_SPECULAR_COLOR: no change; INVALID_ENUM
+set glLightModel GL_LIGHT_MODEL_LOCAL_VIEWER: changes the drawing
+set glShadeModel GL_FLAT: changes the drawing
+set glPolygonMode GL_POINT: changes the drawing
+set glPolygonMode GL_LINE: changes the drawing
+set glFog mode GL_EXP (fog): changes the drawing
+set glFog mode GL_EXP2 (fog): changes the drawing
+set glTexGen mode GL_EYE_LINEAR (textured, GL_TEXTURE_GEN_S): changes the drawing
+set glTexGen mode GL_SPHERE_MAP (textured, GL_TEXTURE_GEN_S): changes the drawing
+set glTexGen mode GL_NORMAL_MAP_NV (textured, GL_TEXTURE_GEN_S): changes the drawing
+set glTexGen mode GL_REFLECTION_MAP_NV (textured, GL_TEXTURE_GEN_S): changes the drawing
+set glLineWidth 4: changes the drawing
+set glPointSize 4: changes the drawing
+set glColorMask red off: changes the drawing
+set glDepthRange 0.25 0.75: changes the drawing
+set glDrawBuffer GL_NONE: no change
+set glHint GL_PERSPECTIVE_CORRECTION_HINT GL_FASTEST: no change
+set glPixelTransfer GL_RED_SCALE 0.5 before a texture image: no change
+set glInterleavedArrays GL_C4UB_V3F and glDrawArrays: changes the drawing
+set glCopyTexSubImage2D into the bound texture: no change; not done: copying to textures
+set glTexImage2D with a border: taken; not done: texture borders
+set glPushAttrib GL_CURRENT_BIT, glEnable GL_FOG, glPopAttrib (fog should stay on, so change): changes the drawing
+set glMaterialfv in a display list, its values changed before glCallList: the recorded values
+image COLOR_INDEX UNSIGNED_BYTE: glDrawPixels no, glReadPixels no
+image COLOR_INDEX BYTE: glDrawPixels no, glReadPixels no
+image COLOR_INDEX BITMAP: glDrawPixels no, glReadPixels no
+image COLOR_INDEX UNSIGNED_SHORT: glDrawPixels no, glReadPixels no
+image COLOR_INDEX SHORT: glDrawPixels no, glReadPixels no
+image COLOR_INDEX UNSIGNED_INT: glDrawPixels no, glReadPixels no
+image COLOR_INDEX INT: glDrawPixels no, glReadPixels no
+image COLOR_INDEX FLOAT: glDrawPixels no, glReadPixels no
+image STENCIL_INDEX UNSIGNED_BYTE: glDrawPixels no, glReadPixels no
+image STENCIL_INDEX BYTE: glDrawPixels no, glReadPixels no
+image STENCIL_INDEX BITMAP: glDrawPixels no, glReadPixels no
+image STENCIL_INDEX UNSIGNED_SHORT: glDrawPixels no, glReadPixels no
+image STENCIL_INDEX SHORT: glDrawPixels no, glReadPixels no
+image STENCIL_INDEX UNSIGNED_INT: glDrawPixels no, glReadPixels no
+image STENCIL_INDEX INT: glDrawPixels no, glReadPixels no
+image STENCIL_INDEX FLOAT: glDrawPixels no, glReadPixels no
+image DEPTH_COMPONENT UNSIGNED_BYTE: glDrawPixels no, glReadPixels no
+image DEPTH_COMPONENT BYTE: glDrawPixels no, glReadPixels no
+image DEPTH_COMPONENT UNSIGNED_SHORT: glDrawPixels no, glReadPixels no
+image DEPTH_COMPONENT SHORT: glDrawPixels no, glReadPixels no
+image DEPTH_COMPONENT UNSIGNED_INT: glDrawPixels no, glReadPixels no
+image DEPTH_COMPONENT INT: glDrawPixels no, glReadPixels no
+image DEPTH_COMPONENT FLOAT: glDrawPixels no, glReadPixels no
+image RED UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RED BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RED UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RED SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RED UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RED INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RED FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image GREEN UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image GREEN BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image GREEN UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image GREEN SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image GREEN UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image GREEN INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image GREEN FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BLUE UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BLUE BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BLUE UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BLUE SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BLUE UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BLUE INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BLUE FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image ALPHA UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image ALPHA BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image ALPHA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image ALPHA SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image ALPHA UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image ALPHA INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image ALPHA FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGB UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGB BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGB UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGB SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGB UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGB INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGB FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGB UNSIGNED_BYTE_3_3_2: glTexImage2D no, glDrawPixels no, glReadPixels no
+image RGB UNSIGNED_BYTE_2_3_3_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image RGB UNSIGNED_SHORT_5_6_5: glTexImage2D no, glDrawPixels yes, glReadPixels no
+image RGB UNSIGNED_SHORT_5_6_5_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image RGBA UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image RGBA BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGBA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGBA SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGBA UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGBA INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGBA FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image RGBA UNSIGNED_SHORT_4_4_4_4: glTexImage2D no, glDrawPixels yes, glReadPixels no
+image RGBA UNSIGNED_SHORT_4_4_4_4_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image RGBA UNSIGNED_SHORT_5_5_5_1: glTexImage2D no, glDrawPixels yes, glReadPixels no
+image RGBA UNSIGNED_SHORT_1_5_5_5_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image RGBA UNSIGNED_INT_8_8_8_8: glTexImage2D no, glDrawPixels no, glReadPixels no
+image RGBA UNSIGNED_INT_8_8_8_8_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image RGBA UNSIGNED_INT_10_10_10_2: glTexImage2D no, glDrawPixels no, glReadPixels no
+image RGBA UNSIGNED_INT_2_10_10_10_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image LUMINANCE UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE_ALPHA UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE_ALPHA BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE_ALPHA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE_ALPHA SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE_ALPHA UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE_ALPHA INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image LUMINANCE_ALPHA FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGR UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels no
+image BGR BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGR UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGR SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGR UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGR INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGR FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGRA UNSIGNED_BYTE: glTexImage2D yes, glDrawPixels yes, glReadPixels yes
+image BGRA BYTE: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGRA UNSIGNED_SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGRA SHORT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGRA UNSIGNED_INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGRA INT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGRA FLOAT: glTexImage2D yes, glDrawPixels no, glReadPixels no
+image BGRA UNSIGNED_SHORT_4_4_4_4: glTexImage2D no, glDrawPixels yes, glReadPixels no
+image BGRA UNSIGNED_SHORT_4_4_4_4_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image BGRA UNSIGNED_SHORT_5_5_5_1: glTexImage2D no, glDrawPixels yes, glReadPixels no
+image BGRA UNSIGNED_SHORT_1_5_5_5_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image BGRA UNSIGNED_INT_8_8_8_8: glTexImage2D no, glDrawPixels no, glReadPixels no
+image BGRA UNSIGNED_INT_8_8_8_8_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image BGRA UNSIGNED_INT_10_10_10_2: glTexImage2D no, glDrawPixels no, glReadPixels no
+image BGRA UNSIGNED_INT_2_10_10_10_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT UNSIGNED_BYTE: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT BYTE: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT UNSIGNED_SHORT: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT SHORT: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT UNSIGNED_INT: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT INT: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT FLOAT: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT UNSIGNED_SHORT_4_4_4_4: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT UNSIGNED_SHORT_4_4_4_4_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT UNSIGNED_SHORT_5_5_5_1: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT UNSIGNED_SHORT_1_5_5_5_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT UNSIGNED_INT_8_8_8_8: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT UNSIGNED_INT_8_8_8_8_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT UNSIGNED_INT_10_10_10_2: glTexImage2D no, glDrawPixels no, glReadPixels no
+image ABGR_EXT UNSIGNED_INT_2_10_10_10_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
+internal format GL_STENCIL_INDEX (1.0): INVALID_ENUM
+internal format GL_DEPTH_COMPONENT (1.0): INVALID_ENUM
+internal format GL_RED (1.0): INVALID_ENUM
+internal format GL_RGB (1.0): taken
+internal format GL_RGBA (1.0): taken
+internal format GL_R3_G3_B2 (1.1): taken
+internal format GL_RGB4 (1.1): taken
+internal format GL_RGB5 (1.1): taken
+internal format GL_RGB8 (1.1): taken
+internal format GL_RGB10 (1.1): taken
+internal format GL_RGB12 (1.1): taken
+internal format GL_RGB16 (1.1): taken
+internal format GL_RGBA2 (1.1): taken
+internal format GL_RGBA4 (1.1): taken
+internal format GL_RGB5_A1 (1.1): taken
+internal format GL_RGBA8 (1.1): taken
+internal format GL_RGB10_A2 (1.1): taken
+internal format GL_RGBA12 (1.1): taken
+internal format GL_RGBA16 (1.1): taken
+internal format GL_ALPHA4 (1.1): taken
+internal format GL_ALPHA8 (1.1): taken
+internal format GL_ALPHA12 (1.1): taken
+internal format GL_ALPHA16 (1.1): taken
+internal format GL_LUMINANCE4 (1.1): taken
+internal format GL_LUMINANCE8 (1.1): taken
+internal format GL_LUMINANCE12 (1.1): taken
+internal format GL_LUMINANCE16 (1.1): taken
+internal format GL_LUMINANCE4_ALPHA4 (1.1): taken
+internal format GL_LUMINANCE6_ALPHA2 (1.1): taken
+internal format GL_LUMINANCE8_ALPHA8 (1.1): taken
+internal format GL_LUMINANCE12_ALPHA4 (1.1): taken
+internal format GL_LUMINANCE12_ALPHA12 (1.1): taken
+internal format GL_LUMINANCE16_ALPHA16 (1.1): taken
+internal format GL_INTENSITY (1.1): taken
+internal format GL_INTENSITY4 (1.1): taken
+internal format GL_INTENSITY8 (1.1): taken
+internal format GL_INTENSITY12 (1.1): taken
+internal format GL_INTENSITY16 (1.1): taken

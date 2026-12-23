@@ -5509,6 +5509,49 @@ finds changes; it does not show which result is correct. The work is in
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything,
   FP arithmetic included since 2026-12-22. Next:
+
+**OpenGL against Apple's 1.2.4 (research, 2026-12-22).** Apple's last
+OpenGL for Mac OS 9, 1.2.4 in 9.2.2, is a product version: its software
+renderer answers GL_VERSION "1.1" with 17 extensions (measured in a guest
+with `tools/gl/mkglprobe.py`), and takes BGRA, packed pixels, rescale
+normal and edge clamp as extensions, not 3D textures, texture level
+parameters or the imaging subset. Its library exports 66 names more than
+ours, all of OpenGL 1.2 and imaging among them; a program that imports one
+does not start with ours. Ours has every call of 1.0 and 1.1: 225 done, 45
+partial, 66 stubs (`tests/opengl/coverage.txt`, kept by `test_coverage`).
+Faults seen: enumerants are not checked, packed-type textures come out
+black without an error, lists replay `glMaterialfv` and its kin from the
+caller's pointer, `glRect*v` draw nothing. Stages planned: advertise what
+works; 1.1 made right on the CPU; Apple's export table; the pixel path;
+blend equation, texture levels and separate specular; then 3D textures,
+the one stage that makes "1.2" honest. Open: which target, and what
+GL_VERSION should say.
+
+**OpenGL semantics against Apple's 1.2.4 (2026-12-22).** The target is
+Apple's library as it behaves, measured: `tools/gl/mkgloracle.py` makes
+13,650 calls in a 9.2.2 guest with Apple's library and keeps each answer
+(`tests/opengl/oracle_apple.txt`); `test_oracle` makes the same calls on
+our state machine. 13,222 answers are now the same and 24 differ for a
+reason given in `oracle_exceptions.txt` (4,010 differed at the start).
+Done for it: the library exports Apple's 473 names and gives the number
+of its list of calls when it loads, and the emulator refuses another
+list; arguments are checked where Apple's checks them (`gl_check.cpp`),
+with Apple's errors where those differ from the specification; glGet,
+glIsEnabled and the other queries answer every name Apple's answers,
+with its limits (matrix stacks 25, 5 and 5); glPushAttrib keeps the
+groups asked for (`gl_attrib.cpp`); display lists copy what pointers
+point to; selection, feedback (`gl_feedback.cpp`) and evaluators
+(`gl_eval.cpp`); 1D texture state; the 33 agl calls answer as Apple's
+but where they describe the renderer. glGetString names the extensions
+of Apple's 17 that work (5 now: the table in `gl_query.cpp`); vendor and
+renderer stay ours. Left as Apple has them: glDrawRangeElements draws
+nothing, the constant blend factors are GL_INVALID_ENUM. Not done:
+aglUseFont's glyphs (the lists are empty), drawables in memory
+(aglSetOffScreen), auxiliary buffers, 32 bits of depth.
+
+- The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
+  FP arithmetic, turned on in seven batches, each with the instruction
+  tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:
   AltiVec through AVX2 (128-bit VEX, FMA3 checked apart) against SSE,
   for results, speed and code size.
 - The AArch64 JIT on Linux: runs on a Raspberry Pi 5 in #5; next a

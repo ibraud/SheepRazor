@@ -20,6 +20,7 @@
 #include "gl_light.h"
 #include "gl_math.h"
 
+#include <string.h>
 #include <map>
 #include <memory>
 #include <set>
@@ -29,12 +30,23 @@ namespace gl {
 
 const int MAX_TEXTURE_SIZE = 1024;
 const int MAX_LEVELS = 11;					// Down from MAX_TEXTURE_SIZE
-const size_t STACK_DEPTH[3] = {32, 2, 2};	// Modelview, projection, texture
+const size_t STACK_DEPTH[3] = {25, 5, 5};	// Modelview, projection, texture: as Apple's OpenGL 1.2.4
 const int MAX_UNITS = 2;					// Texture units the state has
 const size_t ATTRIB_DEPTH = 16;
+const size_t NAME_DEPTH = 100;				// glPushName, as Apple's
+const int MAX_EVAL_ORDER = 10;				// As Apple's
+const int PIXEL_MAPS = 10;					// GL_PIXEL_MAP_I_TO_I to GL_PIXEL_MAP_A_TO_A
+const int MAX_PIXEL_MAP = 256;
+const uint32 AUX_BUFFERS = 4;				// Named as Apple's names them; drawing to one draws nothing
 
 
 // --- Objects ---
+
+// A level's image as glTexImage was given it: 1 is the internal format of no image
+struct TexLevel {
+	int32 w = 0, h = 0, border = 0;
+	uint32 internal = 1;
+};
 
 struct Texture {
 	void *gpu = NULL;
@@ -45,6 +57,10 @@ struct Texture {
 	uint32 min_filter = GL_NEAREST_MIPMAP_LINEAR, mag_filter = GL_LINEAR;
 	uint32 wrap_s = GL_REPEAT, wrap_t = GL_REPEAT;
 	float priority = 1;
+	int dim = 0;						// 1 or 2 once glBindTexture gave it a target
+	float border_color[4] = {0, 0, 0, 0};
+	float max_anisotropy = 1;			// Kept for glGetTexParameter
+	TexLevel level[MAX_LEVELS];			// What glGetTexLevelParameter gives
 };
 
 // A vertex after transformation
@@ -55,6 +71,8 @@ struct Vtx {
 	float stq[3];	// Texture coordinates s, t and q of unit 0, after its texture matrix
 	float st1[3];	// The same for unit 1
 	float ez;		// Eye coordinate z, for fog; linear in clip coordinates, so clipping keeps it
+	float r;		// Unit 0's texture coordinate r, which only glFeedbackBuffer gives
+	bool edge;		// glEdgeFlag: the edge from this vertex to the next is a boundary
 };
 
 // A vertex in window coordinates (y up, as OpenGL's). The GPU takes q into
@@ -73,11 +91,16 @@ struct ArrayPtr {
 	uint32 type = GL_FLOAT;
 	int stride = 0;
 	uint32 ptr = 0;
+	ArrayPtr() {}
+	ArrayPtr(int s, uint32 t) : size(s), type(t) {}
 	uint32 step() const { return stride ? stride : size * type_size(type); }
+	// A pointer call keeps the stride in use, which is what glGet gives in
+	// Apple's OpenGL 1.2.4: 16 for four floats given with a stride of 0
+	void set_stride(int given) { stride = given ? given : size * type_size(type); }
 };
 
-// glTexGen's state for one of s, t, r and q. The planes start as the
-// identity's rows for that coordinate.
+// glTexGen's state for one of s, t, r and q. The planes of s and t start as
+// the identity's rows for that coordinate, those of r and q as zero.
 struct TexGen {
 	bool on = false;
 	uint32 mode = GL_EYE_LINEAR;
@@ -85,7 +108,8 @@ struct TexGen {
 	float eye_plane[4] = {0, 0, 0, 0};
 	explicit TexGen(int i)
 	{
-		object_plane[i] = eye_plane[i] = 1;
+		if (i < 2)
+			object_plane[i] = eye_plane[i] = 1;
 	}
 	TexGen() {}
 };
@@ -94,20 +118,52 @@ struct TexGen {
 // What a texture unit keeps: its enable, binding, environment and current
 // coordinates
 struct TexUnit {
-	bool texture_2d = false;
-	uint32 bound_2d = 0;
+	bool texture_2d = false, texture_1d = false;
+	uint32 bound_2d = 0, bound_1d = 0;
+	float lod_bias = 0;					// GL_TEXTURE_LOD_BIAS_EXT, kept for glGetTexEnv
 	uint32 env_mode = GL_MODULATE;
 	float env_color[4] = {0, 0, 0, 0};
 	float texcoord[4] = {0, 0, 0, 1};
 	TexGen texgen[4] = {TexGen(0), TexGen(1), TexGen(2), TexGen(3)};	// s, t, r, q
 };
 
+// State that is kept for the guest to read back and for glPushAttrib,
+// and that drawing does not use, or not yet
+struct Kept {
+	// glHint: perspective correction, point, line and polygon smoothing, fog,
+	// GL_TRANSFORM_HINT_APPLE, GL_CLIP_VOLUME_CLIPPING_HINT_EXT
+	uint32 hint[7] = {GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE};
+	uint32 line_stipple_pattern = 0xffff;
+	int32 line_stipple_repeat = 1;
+	uint8 polygon_stipple[128];			// As glGetPolygonStipple gives it with the default pixel storage
+	uint32 logic_op = GL_COPY;
+	float index = 1, clear_index = 0, fog_index = 0, raster_index = 1;
+	uint32 index_mask = 0xffffffff;
+	float accum_clear[4] = {0, 0, 0, 0};
+	uint8 edge_flag = 1;				// The byte glEdgeFlag was given
+	float grid1[2] = {0, 1}, grid2[4] = {0, 1, 0, 1};	// glMapGrid
+	int32 grid1_n = 1, grid2_n[2] = {1, 1};
+	// glPixelTransfer
+	bool map_color = false, map_stencil = false;
+	int32 index_shift = 0, index_offset = 0;
+	float scale[4] = {1, 1, 1, 1}, bias[4] = {0, 0, 0, 0};	// Red, green, blue, alpha
+	float depth_scale = 1, depth_bias = 0;
+	float blend_color[4] = {0, 0, 0, 0};				// glBlendColorEXT
+	uint32 blend_equation = GL_FUNC_ADD_EXT;
+	float color_indexes[2][3] = {{0, 1, 1}, {0, 1, 1}};	// glMaterial's GL_COLOR_INDEXES, front and back
+	bool specular_vector = false;		// GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE
+	float raster_texcoord[4] = {0, 0, 0, 1};
+	float raster_distance = 0, raster_w = 1;
+	Kept() { memset(polygon_stipple, 0xff, sizeof(polygon_stipple)); }
+};
+
 struct Attribs {
+	Kept k;
 	std::set<uint32> enabled;			// For glIsEnabled; the flags below are the ones we use
 	bool depth_test = false, blend = false, alpha_test = false, cull = false;
 	bool scissor_test = false, offset_fill = false, offset_line = false, offset_point = false;
 	uint32 depth_func = GL_LESS;
-	bool depth_mask = true;
+	uint8 depth_mask = 1;				// The byte glDepthMask was given, as glGet gives it back
 	uint32 blend_src = GL_ONE, blend_dst = GL_ZERO;
 	uint32 alpha_func = GL_ALWAYS;
 	float alpha_ref = 0;
@@ -116,7 +172,7 @@ struct Attribs {
 	uint32 polygon_mode[2] = {GL_FILL, GL_FILL};	// Front, back
 	float offset_factor = 0, offset_units = 0;
 	float line_width = 1, point_size = 1;
-	bool color_mask[4] = {true, true, true, true};
+	uint8 color_mask[4] = {1, 1, 1, 1};	// The bytes glColorMask was given
 	float clear_color[4] = {0, 0, 0, 0};
 	double clear_depth = 1;
 	bool stencil_test = false;
@@ -148,13 +204,58 @@ struct Attribs {
 };
 
 struct ClientAttribs {
-	ArrayPtr vertex, color, normal;
+	ArrayPtr vertex, color, normal = ArrayPtr(3, GL_FLOAT);
+	ArrayPtr index = ArrayPtr(1, GL_FLOAT), edge_flag = ArrayPtr(1, GL_UNSIGNED_BYTE);	// Kept; drawing does not read them
 	ArrayPtr texcoord[MAX_UNITS];
 	int client_unit = 0;				// glClientActiveTextureARB
 	int32 unpack_alignment = 4, unpack_row_length = 0, unpack_skip_rows = 0, unpack_skip_pixels = 0;
 	int32 pack_alignment = 4, pack_row_length = 0, pack_skip_rows = 0, pack_skip_pixels = 0;
 	bool unpack_swap = false, pack_swap = false;
 	bool unpack_lsb = false, pack_lsb = false;           // unpack_lsb: the bit order of glBitmap
+};
+
+// What glPushAttrib and glPushClientAttrib keep: the state as it was, the
+// groups asked for, and what belongs to those groups outside Attribs
+struct SavedAttribs {
+	Attribs a;
+	uint32 mask;
+	int matrix_mode;
+	uint32 list_base;
+	int active_unit;
+	// The parameters of the textures bound to each unit (GL_TEXTURE_BIT)
+	struct TexParams {
+		uint32 min_filter, mag_filter, wrap_s, wrap_t;
+		float priority, border_color[4];
+	} tex[MAX_UNITS][2];				// 1D, 2D
+};
+struct SavedClientAttribs {
+	ClientAttribs ca;
+	uint32 mask = 0;
+	int lock_first = 0, lock_count = 0;	// glLockArraysEXT's range goes with the arrays
+};
+
+// glRenderMode's state: the selection and feedback buffers and the name stack
+struct Modes {
+	uint32 mode = GL_RENDER;
+	uint32 select_addr = 0, feedback_addr = 0;
+	int32 select_size = 0, feedback_size = 0;
+	uint32 feedback_type = GL_3D;
+	std::vector<uint32> names;
+	// Selection: the record being gathered
+	bool hit = false;
+	float zmin = 1, zmax = 0;
+	int32 hits = 0;
+	uint32 used = 0;					// Values written to the buffer in this mode
+	bool overflow = false;
+	bool line_reset = true;				// Feedback: the next line starts a strip
+};
+
+// An evaluator map: glMap1 or glMap2's control points, k values each
+struct EvalMap {
+	int k = 0;
+	int order[2] = {1, 1};				// u, v (v is 1 for glMap1)
+	float u[2] = {0, 1}, v[2] = {0, 1};
+	std::vector<float> points;			// order[0] * order[1] * k, u running slowest as glGetMap gives them
 };
 
 // How the texture environment colours a vertex
@@ -224,8 +325,15 @@ struct Context {
 
 	Attribs a;
 	ClientAttribs ca;
-	std::vector<Attribs> attrib_stack;
-	std::vector<ClientAttribs> client_attrib_stack;
+	std::vector<SavedAttribs> attrib_stack;
+	std::vector<SavedClientAttribs> client_attrib_stack;
+
+	// glPixelMap's tables: not part of the attribute stacks
+	std::vector<float> pixel_map[PIXEL_MAPS];
+
+	TexLevel proxy_2d;					// GL_PROXY_TEXTURE_2D's level, whichever level it was
+	Modes rm;							// glRenderMode: selection and feedback
+	EvalMap map1[9], map2[9];			// GL_MAP1_COLOR_4 to GL_MAP1_VERTEX_4, and GL_MAP2's
 
 	// glLockArraysEXT: positions transformed once
 	int lock_first = 0, lock_count = 0;
@@ -236,6 +344,7 @@ struct Context {
 	uint32 prim_mode = 0;
 	std::vector<Vtx> prim;
 
+	uint32 list_name = 0;				// The list being made, for GL_LIST_INDEX
 	uint32 list_mode = 0;				// GL_COMPILE or GL_COMPILE_AND_EXECUTE while a list is made, else 0
 	std::shared_ptr<DisplayList> compiling;
 	uint32 list_base = 0;
