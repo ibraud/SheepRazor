@@ -1754,7 +1754,7 @@ static void smooth_tests(uint32 ctx, const Port &win)
 			if ((rim[k + 1][0] - rim[k][0]) * (y - rim[k][1]) - (rim[k + 1][1] - rim[k][1]) * (x - rim[k][0]) < 0)
 				return false;
 		return true;
-	}, 2);
+	}, 3);		// Two coverages added: 3 of 255 on a GPU that interpolates the edge distances less finely
 	C(glDisable, GL_POLYGON_SMOOTH);
 	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	C(glDisable, GL_BLEND);
