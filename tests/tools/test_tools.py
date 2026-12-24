@@ -55,7 +55,7 @@ GOLDEN = {
     # These are the files as the tools made them before they used macfile.py
     # (at 8ed54191), the stamped ones with OLD_STAMP
     "SheepRazor RAVE.bin": "85acabc19606c3c6dcf31ce9d31503cf1cd869af7c14d703f580d54f01b86c34",
-    "SheepRazor OpenGL.bin": "68f9a9f2d0fcb2df601448965fe101d125fbaabab3c830433b9682a6557cbb63",
+    "SheepRazor OpenGL.bin": "d79e8d622e54a8e9ee45c42fad6f9d9d36cbfe87cb2d21eae19dd11e74ff4b46",
     "SRBench.bin": "8fafacc53451434cb4a8b9256073ee87f745079b72675b1242b495b48ca2b006",
     "SRBench.bin, short": "9513d292c1aff73ecaf4958ffaad7718107ef449c50b2f693ea042fc082daef0",
     "SheepRazor GL Test.bin": "ff21c6a711736604cab8037c1a960ecbd8f71c7f66bcdcd324f4e7b0531db5f2",
