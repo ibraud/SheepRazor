@@ -68,6 +68,8 @@ GOLDEN = {
     "SheepRazor GL Paint.bin": "08a4de8a7cc599523532ecd9e4a2f2d84d310ea881deeb410bcbd7638039eb5e",
     "SheepRazor GL Dispose.bin": "5dc6e5626a89093c23d617243bd878ea1f18a5e236ca687e2e2db0efc2027bcf",
     "SheepRazor GL Once.bin": "593b50118e773bfcd2e2f637efea02119446d617f0ac5f6ab350a1b3823aea34",
+    "SheepRazor GL Swap Rect.bin": "48b586f7ba9df88af8f41c14387b3d8ce3ec13f8c28c6589a79d67ffef7243a7",
+    "SheepRazor GL Buffer Rect.bin": "7c71ef94de4a89f8fcf60384223201214a83c5657d9dcb0e93d3d140336fd979",
     "QD Check.bin": "6a05979aa60416ecce7a5c01fdd5a38a55199cbb907f6e5e27a3f70e3c32cada",
     "QD Bench.bin": "520ec9d64fbd41d0618e8c3dbc846899821d7a2dbfb50f84d56ac5d17524a647",
     "DSp Test.bin": "f47404677223e902e44e15064f37f4bae15d65c48411e06a39e1d7ac129cd27e",

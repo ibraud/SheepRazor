@@ -698,6 +698,9 @@ class Table:
             add("arrays", "glDrawRangeElements", "GL_TRIANGLES, %d indices, GL_UNSIGNED_INT, two texture units" % n,
                 [("glDrawRangeElements", GL.TRIANGLES, 0, n - 1, n, GL.UNSIGNED_INT, Big("idx32"))], per=n,
                 setup=self.array_setup(tex2=True), **drawn)
+            add("arrays", "glDrawRangeElementsEXT", "GL_TRIANGLES, %d indices, GL_UNSIGNED_SHORT, colour" % n,
+                [("glDrawRangeElementsEXT", GL.TRIANGLES, 0, n - 1, n, GL.UNSIGNED_SHORT, Big("idx16"))], per=n, setup=self.array_setup(),
+                **drawn)
         add("arrays", "glDrawElements", "GL_TRIANGLES, 3 indices, GL_UNSIGNED_SHORT, colour",
             [("glDrawElements", GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, Big("idx16"))], per=3, setup=self.array_setup(), **drawn)
         add("arrays", "glArrayElement", "99 in glBegin(GL_TRIANGLES), colour",
@@ -855,6 +858,15 @@ class Table:
             [("glTexSubImage3D", T3, 0, 0, 0, 0, 16, 16, 16, GL.RGBA, GL.UNSIGNED_BYTE, H("src"))], per=16 ** 3 * 4, unit="byte", setup=three, after=gone3)
         add("texture", "glCopyTexSubImage3D", "16 by 16", [("glCopyTexSubImage3D", T3, 0, 0, 0, 0, 0, 0, 16, 16)], per=256, unit="pixel",
             setup=three, after=gone3)
+        # The same three under the names of GL_EXT_texture3D
+        add("texture", "glTexImage3DEXT", "16 cubed, GL_RGBA, GL_UNSIGNED_BYTE",
+            [("glTexImage3DEXT", T3, 0, GL.RGBA, 16, 16, 16, 0, GL.RGBA, GL.UNSIGNED_BYTE, H("src"))], per=16 ** 3 * 4, unit="byte",
+            setup=three[:1], after=gone3)
+        add("texture", "glTexSubImage3DEXT", "16 cubed, GL_RGBA, GL_UNSIGNED_BYTE",
+            [("glTexSubImage3DEXT", T3, 0, 0, 0, 0, 16, 16, 16, GL.RGBA, GL.UNSIGNED_BYTE, H("src"))], per=16 ** 3 * 4, unit="byte",
+            setup=three, after=gone3)
+        add("texture", "glCopyTexSubImage3DEXT", "16 by 16", [("glCopyTexSubImage3DEXT", T3, 0, 0, 0, 0, 0, 0, 16, 16)], per=256,
+            unit="pixel", setup=three, after=gone3)
         for size in (16, 64, 256, 1024):
             add("texture", "glGetTexImage", "%d by %d, GL_RGBA, GL_UNSIGNED_BYTE" % (size, size),
                 [("glGetTexImage", T2, 0, GL.RGBA, GL.UNSIGNED_BYTE, H("dst"))], per=size * size * 4, unit="byte",

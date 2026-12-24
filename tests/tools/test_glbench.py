@@ -30,8 +30,8 @@ import glbench_cases    # noqa: E402
 import mkglbench        # noqa: E402
 
 GOLDEN = {
-    "SheepRazor GL Bench.bin": "d97a580be1bbd1e5d533e79879575a7e65801f0d08261264492ce83c04cf2906",
-    "SheepRazor GL Bench.bin, 1024x768": "3cbb156d016a59d91fb61aa9994c36420416018a456ea62e55a1ae95e73e5ffa",
+    "SheepRazor GL Bench.bin": "54ad4897cae86141271f92a44d075a0dde2b0f7b13e282394dfb1f4e96ed9ac8",
+    "SheepRazor GL Bench.bin, 1024x768": "1148d37dd2f14d870e05a84d3b4f325f800bcaaa40adad70e1ab3552222722ee",
 }
 
 

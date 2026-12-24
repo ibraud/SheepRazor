@@ -114,7 +114,9 @@ glCopyColorTable eeiii
 glCopyConvolutionFilter1D eeiii
 glCopyConvolutionFilter2D eeiiii
 glCopyTexSubImage3D eiiiiiiii
+glCopyTexSubImage3DEXT eiiiiiiii
 glDrawRangeElements euuiep
+glDrawRangeElementsEXT euuiep
 glGetColorTable eeep
 glGetColorTableParameterfv eep
 glGetColorTableParameteriv eep
@@ -156,7 +158,9 @@ glSecondaryColor3usvEXT p
 glSecondaryColorPointerEXT ieip
 glSeparableFilter2D eeiieepp
 glTexImage3D eiiiiiieep
+glTexImage3DEXT eiiiiiieep
 glTexSubImage3D eiiiiiiieep
+glTexSubImage3DEXT eiiiiiiieep
 """
 TOOLBOX = ["InitGraf", "InitFonts", "InitWindows", "InitMenus", "TEInit", "InitDialogs", "InitCursor",
            "NewCWindow", "SetPort", "DisposeWindow", "TickCount", "ExitToShell", "NewPtrClear", "Microseconds"]
