@@ -782,22 +782,26 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 			break;
 		}
 
+	// as.win only grows: to_window() sets every member of the m it is given,
+	// so nothing of it is cleared for each polygon
 	std::vector<WinV> &win = as.win;
-	win.clear();
+	int m = n;
 	if (clip) {
 		if (!clip_polygon(as, in, n, env))
 			return;
 		// The colours point into clip_a, which stays put until the next polygon
 		const std::vector<Vtx> &src = as.clip_a;
-		win.resize(src.size());
-		for (size_t i = 0; i < src.size(); i++)
+		m = (int)src.size();
+		if (win.size() < (size_t)m)
+			win.resize(m);
+		for (int i = 0; i < m; i++)
 			to_window(st, src[i], win[i]);
 	} else {
-		win.resize(n);
+		if (win.size() < (size_t)n)
+			win.resize(n);
 		for (int i = 0; i < n; i++)
 			to_window(st, *in[i], win[i]);
 	}
-	const int m = (int)win.size();
 	projective(&win[0], m, env);
 
 	const bool front = faces_front(st, &win[0], m);
