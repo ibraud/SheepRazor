@@ -5610,9 +5610,9 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
     GL_EXT_compiled_vertex_array; GL_EXT_blend_logic_op
     (glBlendEquation(GL_LOGIC_OP), which Apple's refused); and
     GL_EXT_packed_pixels. A name is added only once its extension is
-    made as its registry text has it. Not named: the texture
-    environment's GL_COMBINE_EXT (its parameters are taken and not
-    kept, as in Apple's) and anisotropic filtering (kept, not drawn).
+    made as its registry text has it. Not named: anisotropic filtering
+    (kept, not drawn). The four combiner extensions are named too
+    (below).
   - GL_VERSION stays "1.1", as Apple's says. After the merge of
     2026-12-23 "1.2" lacks only GL_ALIASED_POINT_SIZE_RANGE and
     GL_ALIASED_LINE_WIDTH_RANGE (GL_INVALID_ENUM in
@@ -5634,7 +5634,23 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   units alone (`gpu::State::image`). Left: a smooth polygon of more than
   four corners is right only where no third edge is within a pixel, and
   a smooth polygon has neither the secondary colour nor a 3D texture's
-  third coordinate; fog comes before unit 1's environment.
+  third coordinate.
+- *The texture environment as a combiner (2026-12-23)*: GL_COMBINE is
+  drawn, to the texts of GL_EXT_texture_env_combine,
+  GL_ARB_texture_env_combine (GL_SUBTRACT_ARB; every operand for the
+  third argument, where the EXT text allows one: the ARB's holds) and
+  the two texture_env_dot3 extensions (the EXT's dot products are not
+  scaled, the ARB's are); all four are named. A unit's combiner is
+  `gpu::Combine`, drawn by `combine_unit` in the fragment shader. Where
+  one unit is a combiner the other is drawn as one too: every older
+  environment is a combiner for each base format (`combiner_of` in
+  `gl_draw.cpp`). Fog then follows both units; the older way put it in
+  after unit 0, so fog with a second unit, and fog after GL_ADD (whose
+  sum was not clamped first), are drawn as combiners as well. Draws
+  without any of that keep their state as it was. Not made:
+  GL_ARB_texture_env_crossbar (another unit's texture as a source).
+  `tests/opengl/texenv_cases.inc` works out each case from the texts,
+  for the software GPU and for `gltest`.
 - *The four branches together (2026-12-23)*: auxiliary buffers, the
   specification's core, OpenGL 1.2 and the GPU's part are one tree. A
   vertex's extra values (`gpu::VertexMore`) go in a second vertex
@@ -5648,8 +5664,7 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   now (it draws locked arrays), and 3% slower with only the names of
   before. The numbers are in the commit messages.
 - *Not done*: the imaging subset (Apple's has none; its calls do nothing).
-  GL_COMBINE_EXT. An antialiased polygon's secondary colour and third
-  texture coordinate.
+  An antialiased polygon's secondary colour and third texture coordinate.
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction
