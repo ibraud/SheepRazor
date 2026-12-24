@@ -29,7 +29,7 @@ struct CallEntry {
 // Each file's calls. gl_context.cpp puts them into one table by number.
 extern const CallEntry context_calls[], query_calls[], vertex_calls[], transform_calls[], modes_calls[], draw_calls[],
 	texture_calls[], texgen_calls[], raster_calls[], lists_calls[], lighting_calls[], attrib_calls[], eval_calls[],
-	feedback_calls[], pixelio_calls[], values_calls[], texture3d_calls[], compressed_calls[];
+	feedback_calls[], pixelio_calls[], values_calls[], texture3d_calls[], compressed_calls[], imaging_calls[];
 
 // gl_check.cpp: what is wrong with a call's arguments (an error, or 0), by the call's number; and the calls
 // that may come between glBegin and glEnd
@@ -156,7 +156,8 @@ void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, floa
 // gl_pixelio.cpp: the guest's images through glPixelStore and glPixelTransfer, as floats
 gl_image::Store unpack_store(const ClientAttribs &ca);
 gl_image::Store pack_store(const ClientAttribs &ca);
-bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba);
+bool transfer_image(Context *c, std::vector<float> &rgba, int &w, int &h, int dims, bool indices, bool clamp);
+bool image_colors(Context *c, uint32 addr, int &w, int &h, uint32 format, uint32 type, std::vector<float> &rgba, int dims);
 bool image_values(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &values);
 bool store_colors(Context *c, float *rgba, const uint8 *written, int w, int h, uint32 format, uint32 type, uint32 addr,
 	bool transfer = true);

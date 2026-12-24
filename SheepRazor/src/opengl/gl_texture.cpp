@@ -189,13 +189,18 @@ static void base_pixels(const std::vector<float> &rgba, size_t pixels, uint32 fo
 }
 
 // The guest's image as 0xAARRGGBB in the texture's base format. The caller
-// has checked the format and type. False if the memory is not the guest's.
-bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out)
+// has checked the format and type. 'dims' is 1 for a 1D texture's image
+// and 2 for a 2D texture's, which says what convolution filter it meets
+// (transfer_image): the result is then of the size convolved_size() gives.
+// False if the memory is not the guest's, or if the pixel transfer leaves
+// no image (a sink of the imaging subset).
+bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out,
+	int dims)
 {
 	ImageRows rows;
-	if (type != GL_UNSIGNED_BYTE || !c->a.transfer.plain() || !image_rows(c->ca, w, format, type, rows)) {
+	if (type != GL_UNSIGNED_BYTE || !c->a.transfer.plain() || imaging_on(c) || !image_rows(c->ca, w, format, type, rows)) {
 		// Every other format and type, and the pixel transfer: by way of floats
-		if (!image_colors(c, addr, w, h, format, type, c->colors))
+		if (!image_colors(c, addr, w, h, format, type, c->colors, dims))
 			return false;
 		base_pixels(c->colors, (size_t)w * h, format, base, out);
 		return true;
@@ -403,6 +408,11 @@ static void tex_image(Context *c, int dims, uint32 target, int level, uint32 int
 		set_error(c, GL_INVALID_ENUM);
 		return;
 	}
+	// With a convolution filter on, the level is the image convolution
+	// leaves, and that is the size the errors are about (3.6.5, Border Mode
+	// REDUCE); (w0, h0) is the image as given
+	const int w0 = w, h0 = h;
+	gl_imaging::convolved_size(c->a.img, c->img, dims, w, h);
 	bool big;
 	uint32 e = level_error(dims, level, internal, w, h, border, big);
 	if (target == proxy && big) {
@@ -436,7 +446,7 @@ static void tex_image(Context *c, int dims, uint32 target, int level, uint32 int
 
 	Texture &t = *texture_of(c, target);
 	std::vector<uint32> &image = c->pixels;
-	const bool given = pixels != 0 && unpack_image(c, pixels, w, h, format, type, base_format(internal), image);
+	const bool given = pixels != 0 && unpack_image(c, pixels, w0, h0, format, type, base_format(internal), image, dims);
 	std::vector<uint8> bytes;
 	if (compressed_format(internal))
 		compress_image(internal, w, h, given ? &image[0] : NULL, bytes);
@@ -468,6 +478,10 @@ static void tex_sub_image(Context *c, int dims, uint32 target, int level, int x,
 	}
 	const int b = t.level_border[level], yb = dims == 2 ? b : 0;
 	const int lw = t.level_w[level] - 2 * b, lh = t.level_h[level] - 2 * yb;
+	// What convolution leaves of the image is what is written (see tex_image)
+	const int w0 = w, h0 = h;
+	if (w >= 0 && h >= 0)
+		gl_imaging::convolved_size(c->a.img, c->img, dims, w, h);
 	// From the border's near edge to its far one (3.8.2)
 	if (x < -b || y < -yb || w < 0 || h < 0 || x + w > lw + b || y + h > lh + yb) {
 		set_error(c, GL_INVALID_VALUE);
@@ -480,21 +494,25 @@ static void tex_sub_image(Context *c, int dims, uint32 target, int level, int x,
 		}
 	if (w == 0 || h == 0 || pixels == 0)
 		return;
-	if (unpack_image(c, pixels, w, h, format, type, base_format(t.level_internal[level]), c->pixels)) {
+	if (unpack_image(c, pixels, w0, h0, format, type, base_format(t.level_internal[level]), c->pixels, dims)) {
 		if (t.level_compressed[level])
 			recompress_rect(t, level, x, y, w, h, &c->pixels[0]);
 		set_rect(t, dims, level, x, y, w, h, &c->pixels[0]);
 	}
 }
 
-// The pixels read into c->colors, through the pixel transfer, as a
-// texture's. The luminance of a copy is its red, as that of any texture
-// image is (3.8.2, table 3.15).
-void copied_pixels(Context *c, size_t pixels, uint32 base, std::vector<uint32> &image)
+// The w by h pixels read into c->colors, through the pixel transfer, as a
+// texture's ('dims' as unpack_image's: the result is of the size
+// convolved_size() gives). The luminance of a copy is its red, as that of
+// any texture image is (3.8.2, table 3.15). False if the transfer leaves
+// no image.
+bool copied_pixels(Context *c, int w, int h, int dims, uint32 base, std::vector<uint32> &image)
 {
 	std::vector<float> &rgba = c->colors;
-	gl_image::transfer_colors(c->a.transfer, c->maps, &rgba[0], pixels);
-	base_pixels(rgba, pixels, GL_RGBA, base, image);
+	if (!transfer_image(c, rgba, w, h, dims, false, true))
+		return false;
+	base_pixels(rgba, (size_t)w * h, GL_RGBA, base, image);
+	return true;
 }
 
 // glCopyTexImage1D and glCopyTexImage2D: the read buffer's pixels, through
@@ -505,6 +523,9 @@ static void copy_tex_image(Context *c, int dims, uint32 target, int level, uint3
 		set_error(c, GL_INVALID_ENUM);
 		return;
 	}
+	const int w0 = w, h0 = h;
+	if (w >= 0 && h >= 0)
+		gl_imaging::convolved_size(c->a.img, c->img, dims, w, h);	// See tex_image
 	bool big;
 	const uint32 e = level_error(dims, level, internal, w, h, border, big, true);
 	if (e) {
@@ -514,16 +535,17 @@ static void copy_tex_image(Context *c, int dims, uint32 target, int level, uint3
 	if (w == 0 || h == 0)
 		return;
 	std::vector<uint8> inside;
-	if (!read_colors(c, x, y, w, h, c->colors, inside))
+	if (!read_colors(c, x, y, w0, h0, c->colors, inside))
 		return;
 	internal = stored_internal_format(internal, dims, border);
 	std::vector<uint32> image;
-	copied_pixels(c, (size_t)w * h, base_format(internal), image);
+	// A sink takes the pixels: the level is made, of no image (3.6.5, Histogram)
+	const bool given = copied_pixels(c, w0, h0, dims, base_format(internal), image);
 	std::vector<uint8> bytes;
 	if (compressed_format(internal))
-		compress_image(internal, w, h, &image[0], bytes);
+		compress_image(internal, w, h, given ? &image[0] : NULL, bytes);
 	Texture &t = *texture_of(c, target);
-	set_level(c, t, dims, level, internal, w, h, border, &image[0]);
+	set_level(c, t, dims, level, internal, w, h, border, given ? &image[0] : NULL);
 	if (compressed_format(internal))
 		keep_compressed(t, level, bytes);
 }
@@ -545,6 +567,9 @@ static void copy_tex_sub_image(Context *c, int dims, uint32 target, int level, i
 	}
 	const int b = t.level_border[level], yb = dims == 2 ? b : 0;
 	const int lw = t.level_w[level] - 2 * b, lh = t.level_h[level] - 2 * yb;
+	const int w0 = w, h0 = h;
+	if (w >= 0 && h >= 0)
+		gl_imaging::convolved_size(c->a.img, c->img, dims, w, h);	// See tex_image
 	if (xoff < -b || yoff < -yb || w < 0 || h < 0 || xoff + w > lw + b || yoff + h > lh + yb) {
 		set_error(c, GL_INVALID_VALUE);
 		return;
@@ -557,10 +582,11 @@ static void copy_tex_sub_image(Context *c, int dims, uint32 target, int level, i
 	if (w == 0 || h == 0)
 		return;
 	std::vector<uint8> inside;
-	if (!read_colors(c, x, y, w, h, c->colors, inside))
+	if (!read_colors(c, x, y, w0, h0, c->colors, inside))
 		return;
 	std::vector<uint32> image;
-	copied_pixels(c, (size_t)w * h, base_format(t.level_internal[level]), image);
+	if (!copied_pixels(c, w0, h0, dims, base_format(t.level_internal[level]), image))
+		return;
 	if (t.level_compressed[level])
 		recompress_rect(t, level, xoff, yoff, w, h, &image[0]);
 	set_rect(t, dims, level, xoff, yoff, w, h, &image[0]);

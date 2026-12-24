@@ -53,11 +53,41 @@ gl_image::Store pack_store(const ClientAttribs &ca)
 
 // --- Images in the guest's memory ---
 
+// Colours through the pixel transfer (OpenGL 1.2.1, 3.6.5): scale and bias
+// and the colour maps, unless the colours came of colour indices
+// ('indices'), which those steps pass by; then, where any of it is on,
+// the imaging subset's stages (gl_imaging.h). 'dims' says which
+// convolution filter the image meets: 1 for a 1D texture's, 2 for a 2D
+// texture's and for glDrawPixels, glReadPixels and glCopyPixels, 0 for
+// none. Convolution can make the image smaller: w and h are the result's.
+// False if nothing is left of it (reduced to nothing, or taken by a
+// sink). With 'clamp' the result is 0 to 1, as the final conversion makes
+// it; without the imaging stages it always is.
+bool transfer_image(Context *c, std::vector<float> &rgba, int &w, int &h, int dims, bool indices, bool clamp)
+{
+	const size_t pixels = (size_t)w * h;
+	if (!imaging_on(c)) {
+		if (!indices)
+			gl_image::transfer_colors(c->a.transfer, c->maps, &rgba[0], pixels);
+		return true;
+	}
+	if (!indices)
+		gl_imaging::scale_bias_map(c->a.transfer, c->maps, &rgba[0], pixels);
+	if (!gl_imaging::run(c->a.img, c->img, c->color_identity ? NULL : c->stacks[COLOR_STACK].back().m, rgba, w, h, dims,
+			c->img_room))
+		return false;
+	if (clamp)
+		for (size_t i = 0; i < rgba.size(); i++)
+			rgba[i] = clamp01(rgba[i]);
+	return true;
+}
+
 // The guest's w by h image of colours, or of colour indices, as red, green,
-// blue and alpha after the pixel transfer: four floats a pixel, the first
-// row first. The caller has checked the format and type. False if the
-// memory is not the guest's.
-bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba)
+// blue and alpha after the pixel transfer (see transfer_image for 'dims',
+// and for what becomes of w and h): four floats a pixel, the first row
+// first. The caller has checked the format and type. False if the memory
+// is not the guest's, or if the transfer leaves no image.
+bool image_colors(Context *c, uint32 addr, int &w, int &h, uint32 format, uint32 type, std::vector<float> &rgba, int dims)
 {
 	const gl_image::Store st = unpack_store(c->ca);
 	const gl_image::Layout l = gl_image::layout(st, w, h, format, type);
@@ -72,12 +102,11 @@ bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 		for (int y = 0; y < h; y++)
 			gl_image::unpack_value_row(src + (size_t)y * l.row_bytes, w, format, type, st.swap, st.lsb, l.bit0, &index[(size_t)y * w]);
 		gl_image::indices_to_colors(c->a.transfer, c->maps, &index[0], pixels, &rgba[0]);
-		return true;
+		return transfer_image(c, rgba, w, h, dims, true, true);
 	}
 	for (int y = 0; y < h; y++)
 		gl_image::unpack_color_row(src + (size_t)y * l.row_bytes, w, format, type, st.swap, &rgba[(size_t)y * w * 4]);
-	gl_image::transfer_colors(c->a.transfer, c->maps, &rgba[0], pixels);
-	return true;
+	return transfer_image(c, rgba, w, h, dims, false, true);
 }
 
 // The guest's w by h image of stencil values or depths after the pixel
@@ -101,9 +130,10 @@ bool image_values(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 }
 
 // Colours into the guest's memory as a w by h image of a format and type,
-// through the pixel transfer (which changes rgba) unless 'transfer' is
-// false. 'written' (NULL: all) says which pixels to write; the others stay
-// as they are in memory.
+// through glPixelTransfer's scale, bias and maps (which changes rgba)
+// unless 'transfer' is false: the caller has done all of the transfer
+// then, or the call has none (glGetTexImage). 'written' (NULL: all) says
+// which pixels to write; the others stay as they are in memory.
 bool store_colors(Context *c, float *rgba, const uint8 *written, int w, int h, uint32 format, uint32 type, uint32 addr,
 	bool transfer)
 {
@@ -223,7 +253,21 @@ static uint32 on_PixelTransfer(Context *c, int f, const Arg *a)
 	case px::ALPHA_BIAS: t.bias[3] = (float)v; break;
 	case px::DEPTH_SCALE: t.depth_scale = (float)v; break;
 	case px::DEPTH_BIAS: t.depth_bias = (float)v; break;
-	default: set_error(c, GL_INVALID_ENUM); break;
+	default: {
+		// The imaging subset's: four scales and then four biases, after
+		// convolution and after the colour matrix
+		const uint32 pname = a[0].u;
+		gl_imaging::Modes &m = c->a.img;
+		if (pname >= gl_imaging::POST_CONVOLUTION_RED_SCALE && pname <= gl_imaging::POST_CONVOLUTION_ALPHA_BIAS) {
+			const int k = (int)(pname - gl_imaging::POST_CONVOLUTION_RED_SCALE);
+			(k < 4 ? m.post_convolution_scale : m.post_convolution_bias)[k & 3] = (float)v;
+		} else if (pname >= gl_imaging::POST_COLOR_MATRIX_RED_SCALE && pname <= gl_imaging::POST_COLOR_MATRIX_ALPHA_BIAS) {
+			const int k = (int)(pname - gl_imaging::POST_COLOR_MATRIX_RED_SCALE);
+			(k < 4 ? m.post_matrix_scale : m.post_matrix_bias)[k & 3] = (float)v;
+		} else
+			set_error(c, GL_INVALID_ENUM);
+		break;
+	}
 	}
 	return 0;
 }

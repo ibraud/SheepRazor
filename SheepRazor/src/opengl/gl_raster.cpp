@@ -130,14 +130,26 @@ static void read_pixels(Context *c, const Arg *a)
 			store_values(c, &values[0], w, h, format, type, dst);
 		return;
 	}
+	const bool imaging = imaging_on(c);
 	if (type == GL_UNSIGNED_BYTE && (format == GL_RGBA || format == GL_RGB || format == GL_BGRA_EXT)
-		&& c->a.transfer.plain()) {
+		&& c->a.transfer.plain() && !imaging) {
 		read_bytes(c, x, y, w, h, format, dst);
 		return;
 	}
 	std::vector<uint8> inside;
-	if (read_colors(c, x, y, w, h, c->colors, inside))
+	if (!read_colors(c, x, y, w, h, c->colors, inside))
+		return;
+	if (!imaging) {
 		store_colors(c, &c->colors[0], &inside[0], w, h, format, type, dst);
+		return;
+	}
+	// Through the imaging subset's stages (4.3.2: the whole pixel transfer).
+	// Convolution can leave a smaller image, and that is what is written;
+	// every pixel of it, those from outside the window too, whose values
+	// OpenGL leaves open and which are black here.
+	int rw = w, rh = h;
+	if (transfer_image(c, c->colors, rw, rh, 2, false, false))
+		store_colors(c, &c->colors[0], NULL, rw, rh, format, type, dst, false);
 }
 
 // --- Raster position, glDrawPixels and glBitmap ---
@@ -367,7 +379,7 @@ static void to_pixels(const std::vector<float> &rgba, size_t pixels, std::vector
 // glDrawPixels
 static void draw_pixels(Context *c, const Arg *a)
 {
-	const int w = (int32)a[0].u, h = (int32)a[1].u;
+	int w = (int32)a[0].u, h = (int32)a[1].u;
 	const uint32 format = a[2].u, type = a[3].u, pixels = a[4].u;
 	if (w < 0 || h < 0) {
 		set_error(c, GL_INVALID_VALUE);
@@ -391,7 +403,7 @@ static void draw_pixels(Context *c, const Arg *a)
 
 	std::vector<uint32> &image = c->pixels;
 	const int bytes = gl_pixels::raster_pixel_bytes(format, type);
-	if (bytes && c->a.transfer.plain() && !(c->ca.unpack_swap && type != GL_UNSIGNED_BYTE)) {
+	if (bytes && c->a.transfer.plain() && !imaging_on(c) && !(c->ca.unpack_swap && type != GL_UNSIGNED_BYTE)) {
 		// The common ones, without the floats
 		const int row_length = c->ca.unpack_row_length > 0 ? c->ca.unpack_row_length : w;
 		const uint32 align = c->ca.unpack_alignment;
@@ -404,7 +416,8 @@ static void draw_pixels(Context *c, const Arg *a)
 		image.resize((size_t)w * h);
 		gl_pixels::raster_unpack(host_addr(start), w, h, row_bytes, format, type, false, &image[0]);
 	} else {
-		if (!image_colors(c, pixels, w, h, format, type, c->colors))
+		// The whole pixel transfer; w and h are what convolution leaves
+		if (!image_colors(c, pixels, w, h, format, type, c->colors, 2))
 			return;
 		to_pixels(c->colors, (size_t)w * h, image);
 	}
@@ -416,7 +429,8 @@ static void draw_pixels(Context *c, const Arg *a)
 // (OpenGL leaves it undefined).
 static void copy_pixels(Context *c, const Arg *a)
 {
-	const int x = (int32)a[0].u, y = (int32)a[1].u, w = (int32)a[2].u, h = (int32)a[3].u;
+	const int x = (int32)a[0].u, y = (int32)a[1].u;
+	int w = (int32)a[2].u, h = (int32)a[3].u;
 	const uint32 type = a[4].u;
 	if (type != px::COLOR && type != px::DEPTH && type != px::STENCIL) {
 		set_error(c, GL_INVALID_ENUM);
@@ -446,7 +460,8 @@ static void copy_pixels(Context *c, const Arg *a)
 	std::vector<uint8> inside;
 	if (!read_colors(c, x, y, w, h, c->colors, inside))
 		return;
-	gl_image::transfer_colors(c->a.transfer, c->maps, &c->colors[0], (size_t)w * h);
+	if (!transfer_image(c, c->colors, w, h, 2, false, true))
+		return;
 	std::vector<uint32> image;
 	to_pixels(c->colors, (size_t)w * h, image);
 	draw_image(c, w, h, &image[0]);
