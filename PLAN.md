@@ -629,6 +629,21 @@ longer moves `powerpc_cpu`'s later members between files on x86-64.
 Linux x86-64. Left: on 32-bit x86 the compiled operations round once
 where the interpreter's x87 code can round twice.
 
+**x86 JIT floating point, speed** (`perf/lazy-fprf`, 2026-12-23). The
+inline FP arithmetic leaves FPRF to whoever reads it (`fprf_sync`, from
+the result's bits), writes no FPSCR record where the next operation of
+the block replaces it unread (`jit_fp_record_dead`;
+`SS_JIT_FP_ELIDE=0` writes them all), and sends an exact zero back
+inline. Against the precompiled ops, which leave FPRF, FR and FI wrong,
+a guest's FP loop now takes 1% to 2% more time on an Intel CPU (it
+took 25% more) and 40% less on an AMD one on Linux, 22% less on 64-bit
+Windows and 61% less on 32-bit Windows; the whole benchmark is within
+2% on Intel and 12% to 53% shorter elsewhere. Inline stays the default
+on every x86 host. New sequence tests `fp-fprf` and `fp-chains` in `tests/isa`
+compare compiled runs of FP instructions with interpreted ones. Left:
+on 32-bit x86, 40 of `fp-chains`' 40000 runs differ, from the
+interpreter's x87 double rounding (Open faults).
+
 **Linux x86-64 JIT** (`fix/linux-x86-jit`). The dyngen JIT runs on a
 stock kernel with configure's defaults: direct addressing 64 KB up, the
 ops compiled at build time with that offset, the guest's areas reserved
