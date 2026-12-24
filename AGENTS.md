@@ -806,7 +806,10 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   one line each, to compare Apple's with ours by `diff`. `gltest bench [FRAMES]` (built with
   `-O3`) times the library's share of a frame; compare two builds made
   with `-falign-functions=64 -falign-loops=64`, as code layout alone
-  moves it 3%.
+  moves it 3%. `gltest early` draws only the texture environments'
+  cases, straight after the context is made, while the combiners'
+  shader may still be compiling on its own thread: run it on each GPU
+  back end after a change to that.
 - `tests/rave/run.sh` runs the RAVE engine with no emulator, ROM or GPU:
   the pixel types, clip regions and the CPU rasteriser alone, then the
   whole engine around a pretend guest, whose results (values the guest

@@ -170,6 +170,16 @@ struct TexUnit {
 	uint32 env_mode = GL_MODULATE;
 	float env_color[4] = {0, 0, 0, 0};
 	float lod_bias = 0;					// GL_TEXTURE_LOD_BIAS_EXT
+	// The combiner, which is the environment where env_mode is
+	// GL_COMBINE_EXT (see combiner_state in gl_draw.cpp): the functions, and
+	// the source and operand of each of the three arguments, for the colour
+	// and for alpha, and the two scales
+	uint32 combine_rgb = GL_MODULATE, combine_alpha = GL_MODULATE;
+	uint32 source_rgb[3] = {GL_TEXTURE, GL_PREVIOUS_EXT, GL_CONSTANT_EXT};
+	uint32 source_alpha[3] = {GL_TEXTURE, GL_PREVIOUS_EXT, GL_CONSTANT_EXT};
+	uint32 operand_rgb[3] = {GL_SRC_COLOR, GL_SRC_COLOR, GL_SRC_ALPHA};
+	uint32 operand_alpha[3] = {GL_SRC_ALPHA, GL_SRC_ALPHA, GL_SRC_ALPHA};
+	float rgb_scale = 1, alpha_scale = 1;	// 1, 2 or 4
 	float texcoord[4] = {0, 0, 0, 1};
 	TexGen texgen[4] = {TexGen(0), TexGen(1), TexGen(2), TexGen(3)};	// s, t, r, q
 };

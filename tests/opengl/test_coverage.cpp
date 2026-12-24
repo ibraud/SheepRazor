@@ -106,6 +106,8 @@ bool Available() { return true; }
 const char *DriverName() { return "pretend"; }
 int TextureUnits() { return 2; }
 bool Volumes() { return true; }
+bool Combiners() { return true; }
+void PrepareCombiners() {}
 void *TextureNew3D(int, int, int, int) { return NULL; }
 void TextureUpdateBox(void *, int, int, int, int, int, int, int, const uint32 *) {}
 

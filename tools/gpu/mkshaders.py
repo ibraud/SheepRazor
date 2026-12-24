@@ -40,6 +40,16 @@ its own because some drivers take long over it (Mesa's for the Raspberry
 Pi, a second a pipeline): only draws that need it pay.
 RAVE_SHADERS_DXIL_VOLUME is 1 once dxc has compiled it; until then
 Direct3D draws a 3D texture's GL_CLAMP as GL_CLAMP_TO_EDGE.
+
+fragment_combine is the fragment shader compiled with COMBINERS, for the
+draws whose texture units are combiners (gpu_draw.h's Combine). Every
+other draw uses the first, which is the smaller.
+RAVE_SHADERS_DXIL_COMBINE is 1 once dxc has compiled it: until then
+Direct3D draws OpenGL's GL_COMBINE as GL_MODULATE, and the combine
+extensions are not named.
+
+fragment_combine_volume has both macros, for a combiner draw with a 3D
+texture sampled by hand; Direct3D has it when it has both of the others.
 """
 
 import argparse
@@ -50,9 +60,12 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "SheepRazor", "src", "gpu", "gpu_shaders.h")
-# Name, source, Direct3D profile, and the macro the source is compiled with (or none)
-STAGES = (("vertex", "vert", "vs_6_0", None), ("fragment", "frag", "ps_6_0", None),
-          ("fragment_volume", "frag", "ps_6_0", "VOLUME_BY_HAND"))
+# The array names' start, the source's and glslang's name for the stage, dxc's
+# profile, and the macros the source is compiled with
+STAGES = (("vertex", "vert", "vs_6_0", ()), ("fragment", "frag", "ps_6_0", ()),
+          ("fragment_volume", "frag", "ps_6_0", ("VOLUME_BY_HAND",)),
+          ("fragment_combine", "frag", "ps_6_0", ("COMBINERS",)),
+          ("fragment_combine_volume", "frag", "ps_6_0", ("COMBINERS", "VOLUME_BY_HAND")))
 
 
 def run(*cmd):
@@ -115,13 +128,13 @@ def main():
     dxil_units = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_UNITS")
     dxil_more = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_MORE")
     dxil_volume = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_VOLUME")
+    dxil_combine = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_COMBINE")
     with tempfile.TemporaryDirectory() as tmp:
-        for stage, short, profile, macro in STAGES:
+        for stage, short, profile, macros in STAGES:
             src = os.path.join(HERE, "shaders", "rave.%s.hlsl" % short)
             spv = os.path.join(tmp, stage + ".spv")
             msl = os.path.join(tmp, stage + ".metal")
-            define = ["-D" + macro] if macro else []
-            run("glslangValidator", "-D", *define, "-V", "-S", short, "-e", "main", "-o", spv, src)
+            run("glslangValidator", "-D", *["-D" + m for m in macros], "-V", "-S", short, "-e", "main", "-o", spv, src)
             # Textures and samplers at the numbers their registers give them, which is
             # where gpu_sdl.cpp binds them; without the option they come in order of use
             run("spirv-cross", spv, "--msl", "--msl-decoration-binding", "--output", msl)
@@ -129,7 +142,8 @@ def main():
             parts.append(c_string("%s_msl" % stage, open(msl).read()))
             if args.dxc:
                 dxil = os.path.join(tmp, stage + ".dxil")
-                run(args.dxc, "-T", profile, "-E", "main", "-Fo", dxil, *(["-D", macro] if macro else []), src)
+                defines = [x for m in macros for x in ("-D", m)]
+                run(args.dxc, "-T", profile, "-E", "main", "-Fo", dxil, *defines, src)
                 parts.append(c_bytes("%s_dxil" % stage, open(dxil, "rb").read()))
             else:
                 parts.append(old_dxil(stage))
@@ -144,7 +158,8 @@ def main():
         f.write("#define RAVE_SHADERS_DXIL_RQ %d\n" % (dxil_rq if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_UNITS %d\n" % (dxil_units if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_MORE %d\n" % (dxil_more if have_dxil else 0))
-        f.write("#define RAVE_SHADERS_DXIL_VOLUME %d\n\n" % (dxil_volume if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_VOLUME %d\n" % (dxil_volume if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_COMBINE %d\n\n" % (dxil_combine if have_dxil else 0))
         f.write("\n".join(parts))
     print("wrote", os.path.normpath(OUT))
     if not args.dxc:

@@ -16,6 +16,9 @@
  *
  *  "gltest bench [FRAMES]" times the library's share of a frame of 2000
  *  quads instead, five ways; build it with -O3 for that.
+ *  "gltest early" draws only the texture environments' cases, straight
+ *  after the context was made: the combiners' shader may still be in the
+ *  making then, and the draws wait for it.
  *
  *  GL_LOG=file traces the calls as in the emulator. GLTEST_PICTURES=folder
  *  saves what the floor tests drew there, as PPM files.
@@ -2736,6 +2739,44 @@ static void bench(uint32 ctx, int frames)
 
 #include "gltest_gl12.inc"
 
+// --- The texture environments (tests/opengl/texenv_cases.inc) ---
+//
+// The cases that tests/opengl/test_texenv.cpp draws on the software GPU,
+// here on the host's: every older environment for every base format, every
+// function, source, operand and scale of the combiners (EXT and
+// ARB_texture_env_combine, the two texture_env_dot3), on one unit and two,
+// with the colour sum, fog and the alpha test after them, against what the
+// texts say. Only the cases that differ are printed.
+
+const int TE_W = 64, TE_H = 64;
+static uint32 te_floats(std::initializer_list<float> v) { return put_floats(v); }
+static float te_float_at(uint32 at) { return read_float(at); }
+static uint32 te_pixel(int x, int y) { return read_pixel(x, y); }
+static void te_report(const char *what, bool ok, const char *detail)
+{
+	checks++;
+	if (ok)
+		return;
+	failures++;
+	printf("FAIL  %s%s%s\n", what, *detail ? ": " : "", detail);
+}
+
+#include "../../../tests/opengl/texenv_cases.inc"
+
+static void texenv_tests(uint32 ctx)
+{
+	printf("\nTexture environments and combiners\n");
+	Port port = make_port(240, 120, 64, 64);
+	expect_value("texture environments: aglSetCurrentContext", C(aglSetCurrentContext, ctx), 1);
+	expect_value("texture environments: aglSetDrawable", C(aglSetDrawable, ctx, port.port), 1);
+	const int before = checks, failed = failures;
+	const uint32 mark = ram_next;
+	te_tests();
+	ram_next = mark;		// What the cases put in the guest's memory is done with
+	printf("%s  %d checks of the texture environments, %d failed\n", failures == failed ? "ok  " : "FAIL", checks - before,
+		failures - failed);
+}
+
 int main(int argc, char **argv)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -2795,6 +2836,14 @@ int main(int argc, char **argv)
 		C(aglGetError);
 	}
 
+	// "gltest early": the combiners are the first thing drawn, straight after
+	// the context was made, while what they need may still be in the making
+	// (gpu::PrepareCombiners): those draws must wait for it and come out right
+	if (argc > 1 && strcmp(argv[1], "early") == 0) {
+		texenv_tests(ctx);
+		printf("%d of %d checks failed\n", failures, checks);
+		return failures ? 1 : 0;
+	}
 	if (argc > 1 && strcmp(argv[1], "bench") == 0) {
 		bench(ctx, argc > 2 ? atoi(argv[2]) : 200);
 		return 0;
@@ -3575,6 +3624,7 @@ int main(int argc, char **argv)
 	stencil_tests(ctx);
 	aux_tests(ctx);
 	gl12_tests(ctx);
+	texenv_tests(ctx);
 
 	C(aglSetCurrentContext, 0);
 	C(aglDestroyContext, ctx);

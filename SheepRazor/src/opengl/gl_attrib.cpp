@@ -190,6 +190,15 @@ static void restore(Context *c, const SavedAttribs &s)
 		t.env_mode = ot.env_mode;
 		t.lod_bias = ot.lod_bias;
 		memcpy(t.env_color, ot.env_color, sizeof(t.env_color));
+		// The combiner is texture state (the "New State" of EXT_texture_env_combine)
+		t.combine_rgb = ot.combine_rgb;
+		t.combine_alpha = ot.combine_alpha;
+		memcpy(t.source_rgb, ot.source_rgb, sizeof(t.source_rgb));
+		memcpy(t.source_alpha, ot.source_alpha, sizeof(t.source_alpha));
+		memcpy(t.operand_rgb, ot.operand_rgb, sizeof(t.operand_rgb));
+		memcpy(t.operand_alpha, ot.operand_alpha, sizeof(t.operand_alpha));
+		t.rgb_scale = ot.rgb_scale;
+		t.alpha_scale = ot.alpha_scale;
 		for (int k = 0; k < 4; k++)
 			t.texgen[k] = ot.texgen[k];
 		// The parameters of the textures that were bound, if they are still there

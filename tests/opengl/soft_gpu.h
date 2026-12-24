@@ -376,6 +376,51 @@ static float coverage(const gpu::Cover &c)
 	return clamp01(0.5f * fabsf(twice));
 }
 
+// A unit's combiner (gpu_draw.h's Combine), as the shader's combine_unit()
+// has it: 'out' from the unit's texel, its environment colour, the
+// fragment's colour and what the unit before left
+static void combine_unit(const gpu::Combine &cb, const float *texel, const float *other, const float *constant,
+	const float *primary, const float *previous, float *out)
+{
+	float tx[4] = {texel[0], texel[1], texel[2], texel[3]}, ox[4] = {other[0], other[1], other[2], other[3]};
+	if (cb.rgb & gpu::COMBINE_NO_COLOR)
+		tx[0] = tx[1] = tx[2] = 0;
+	if (cb.rgb & gpu::COMBINE_OTHER_NO_COLOR)
+		ox[0] = ox[1] = ox[2] = 0;
+	const float *source[4] = {tx, constant, primary, previous};
+	float arg[3][4];
+	for (int n = 0; n < 3; n++) {
+		const unsigned rgb = (cb.rgb >> (3 + 4 * n)) & 15, alpha = (cb.alpha >> (3 + 3 * n)) & 7;
+		// The texture is the other unit's where the argument's bit says so
+		const float *from = (rgb & 3) == gpu::CS_TEXTURE && (cb.rgb & (gpu::COMBINE_OTHER_RGB << n)) ? ox : source[rgb & 3];
+		for (int i = 0; i < 3; i++) {
+			const float v = (rgb & 8) ? from[3] : from[i];
+			arg[n][i] = (rgb & 4) ? 1 - v : v;
+		}
+		const float *from_alpha = (alpha & 3) == gpu::CS_TEXTURE && (cb.alpha & (gpu::COMBINE_OTHER_ALPHA << n)) ? ox : source[alpha & 3];
+		arg[n][3] = (alpha & 4) ? 1 - from_alpha[3] : from_alpha[3];
+	}
+	const unsigned function[4] = {cb.rgb & 7u, cb.rgb & 7u, cb.rgb & 7u, cb.alpha & 7u};
+	float dot = 0;
+	for (int i = 0; i < 3; i++)
+		dot += 4 * (arg[0][i] - 0.5f) * (arg[1][i] - 0.5f);
+	for (int i = 0; i < 4; i++) {
+		const float a0 = arg[0][i], a1 = arg[1][i], a2 = arg[2][i];
+		float v = a0;
+		switch (function[i]) {
+		case gpu::CF_MODULATE: v = a0 * a1; break;
+		case gpu::CF_ADD: v = a0 + a1; break;
+		case gpu::CF_ADD_SIGNED: v = a0 + a1 - 0.5f; break;
+		case gpu::CF_INTERPOLATE: v = a0 * a2 + a1 * (1 - a2); break;
+		case gpu::CF_SUBTRACT: v = a0 - a1; break;
+		case gpu::CF_DOT3_RGB: case gpu::CF_DOT3_RGBA: v = dot; break;
+		}
+		out[i] = clamp01(v * (i < 3 ? cb.rgb_scale : cb.alpha_scale));
+	}
+	if ((cb.rgb & 7) == gpu::CF_DOT3_RGBA)
+		out[3] = out[0];
+}
+
 static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Vertex &f, const gpu::VertexMore &m,
 	const gpu::Cover *cover = NULL)
 {
@@ -409,7 +454,7 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 			c[3] = (s.image_mode & gpu::IMAGE_ALPHA_ONE) ? 1 : p[3];
 			if (s.image_mode & gpu::IMAGE_FOG)
 				for (int k = 0; k < 3; k++) {
-					if (s.texture) {
+					if (s.texture || (s.tex_op & gpu::TEXOP_COMBINE)) {
 						kd[k] *= s.image_fog[3];
 						ks[k] = ks[k] * s.image_fog[3] + s.image_fog[k];
 					} else
@@ -417,8 +462,25 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 				}
 		}
 	}
+	const bool combiners = (s.tex_op & gpu::TEXOP_COMBINE) != 0;
+	float primary[4];
+	for (int i = 0; i < 4; i++)
+		primary[i] = c[i] = combiners ? clamp01(c[i]) : c[i];
+	// Unit 1's texel, before unit 0 is done: unit 0's combiner may take it
+	float t1[4] = {1, 1, 1, 1};
+	if (s.env1 && s.texture1) {
+		if (s.volume1 && s.hand1)
+			hand_sample3((const Texture *)s.texture1, hand_of(s, 1), f.u1, f.v1, m.r1, s.filter1, t1);
+		else if (s.volume1)
+			sample3((const Texture *)s.texture1, f.u1, f.v1, m.r1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1);
+		else if (s.hand1)
+			hand_sample((const Texture *)s.texture1, hand_of(s, 1), f.u1, f.v1, s.filter1, t1);
+		else
+			sample((const Texture *)s.texture1, f.u1, f.v1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1,
+				level_for((const Texture *)s.texture1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, s.max_level1, s.min_lod1, s.max_lod1));
+	}
+	float tx[4] = {1, 1, 1, 1};
 	if (s.texture) {
-		float tx[4];
 		const bool given = s.sample & gpu::SAMPLE_GIVEN;
 		if (s.volume && s.hand)
 			hand_sample3((const Texture *)s.texture, hand_of(s, 0), f.u, f.v, m.r, s.filter, tx);
@@ -429,35 +491,66 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 		else
 			sample((const Texture *)s.texture, f.u, f.v, s.filter, given ? s.sample : 0, tx,
 				level_for((const Texture *)s.texture, given ? s.sample : 0, s.max_level, s.min_lod, s.max_lod));
-		float rgb[3] = {tx[0], tx[1], tx[2]}, alpha = c[3];
-		if (s.tex_op & gpu::TEXOP_DECAL)
-			for (int i = 0; i < 3; i++)
-				rgb[i] = tx[3] * tx[i] + (1 - tx[3]) * c[i];
-		else
-			alpha *= tx[3];
-		for (int i = 0; i < 3; i++) {
-			if (s.tex_op & gpu::TEXOP_MODULATE) rgb[i] *= kd[i];
-			if (s.tex_op & gpu::TEXOP_HIGHLIGHT) rgb[i] += ks[i];
-			c[i] = rgb[i];
+		if (combiners) {
+			float out[4];
+			combine_unit(s.combine, tx, t1, s.env_color, primary, c, out);
+			memcpy(c, out, sizeof(out));
+		} else {
+			float rgb[3] = {tx[0], tx[1], tx[2]}, alpha = c[3];
+			if (s.tex_op & gpu::TEXOP_DECAL)
+				for (int i = 0; i < 3; i++)
+					rgb[i] = tx[3] * tx[i] + (1 - tx[3]) * c[i];
+			else if (s.tex_op & gpu::TEXOP_ALPHA_BLEND)
+				alpha += tx[3] * (s.env_color[3] - alpha);
+			else if (s.tex_op & gpu::TEXOP_ALPHA_ADD)
+				alpha += tx[3];
+			else
+				alpha *= tx[3];
+			for (int i = 0; i < 3; i++) {
+				if (s.tex_op & gpu::TEXOP_BLEND) rgb[i] = c[i] + tx[i] * (s.env_color[i] - c[i]);
+				if (s.tex_op & gpu::TEXOP_MODULATE) rgb[i] *= kd[i];
+				if (s.tex_op & gpu::TEXOP_HIGHLIGHT) rgb[i] += ks[i];
+				c[i] = rgb[i];
+			}
+			c[3] = alpha;
 		}
-		c[3] = alpha;
 	}
 	if (s.env1 && s.texture1) {
-		float t1[4];
-		if (s.volume1 && s.hand1)
-			hand_sample3((const Texture *)s.texture1, hand_of(s, 1), f.u1, f.v1, m.r1, s.filter1, t1);
-		else if (s.volume1)
-			sample3((const Texture *)s.texture1, f.u1, f.v1, m.r1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1);
-		else if (s.hand1)
-			hand_sample((const Texture *)s.texture1, hand_of(s, 1), f.u1, f.v1, s.filter1, t1);
-		else
-			sample((const Texture *)s.texture1, f.u1, f.v1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1,
-				level_for((const Texture *)s.texture1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, s.max_level1, s.min_lod1, s.max_lod1));
-		if (s.env1 == 1) for (int i = 0; i < 4; i++) c[i] *= t1[i];
-		else if (s.env1 == 2) for (int i = 0; i < 4; i++) c[i] = t1[i];
-		else if (s.env1 == 3) { for (int i = 0; i < 3; i++) c[i] += t1[i]; c[3] *= t1[3]; }
-		else for (int i = 0; i < 3; i++) c[i] = c[i] * (1 - t1[3]) + t1[i] * t1[3];
+		const float *e = s.env_color1;
+		for (int i = 0; i < 4; i++)
+			c[i] = clamp01(c[i]);		// Each unit's result is clamped before the next takes it
+		if (combiners) {
+			float out[4];
+			combine_unit(s.combine1, t1, tx, e, primary, c, out);
+			memcpy(c, out, sizeof(out));
+		} else if (s.env1 == gpu::ENV1_MODULATE) {
+			for (int i = 0; i < 4; i++) c[i] *= t1[i];
+		} else if (s.env1 == gpu::ENV1_REPLACE) {
+			for (int i = 0; i < 4; i++) c[i] = t1[i];
+		} else if (s.env1 == gpu::ENV1_ADD) {
+			for (int i = 0; i < 3; i++) c[i] += t1[i];
+			c[3] *= t1[3];
+		} else if (s.env1 == gpu::ENV1_DECAL) {
+			for (int i = 0; i < 3; i++) c[i] = c[i] * (1 - t1[3]) + t1[i] * t1[3];
+		} else if (s.env1 == gpu::ENV1_BLEND) {
+			for (int i = 0; i < 3; i++) c[i] += t1[i] * (e[i] - c[i]);
+			c[3] *= t1[3];
+		} else if (s.env1 == gpu::ENV1_REPLACE_RGB) {
+			for (int i = 0; i < 3; i++) c[i] = t1[i];
+		} else if (s.env1 == gpu::ENV1_REPLACE_ALPHA)
+			c[3] = t1[3];
+		else if (s.env1 == gpu::ENV1_ADD_ALL) {
+			for (int i = 0; i < 4; i++) c[i] += t1[i];
+		} else
+			for (int i = 0; i < 4; i++) c[i] += t1[i] * (e[i] - c[i]);
 	}
+	// With combiners the fog comes once both units are done: the colour
+	// times kd, plus ks
+	if (combiners)
+		for (int i = 0; i < 3; i++) {
+			if (s.tex_op & gpu::TEXOP_MODULATE) c[i] *= kd[i];
+			if (s.tex_op & gpu::TEXOP_HIGHLIGHT) c[i] += ks[i];
+		}
 	// The colour sum, once the textures are done
 	c[0] = std::min(c[0] + m.sum_r, 1 - m.less_r);
 	c[1] = std::min(c[1] + m.sum_g, 1 - m.less_g);
@@ -685,6 +778,8 @@ void TextureUpdate(void *texture, int w, int h, const uint32 *argb) { TextureUpd
 void TextureDelete(void *texture) { delete (soft_gpu::Texture *)texture; }
 
 bool Volumes() { return true; }
+bool Combiners() { return true; }
+void PrepareCombiners() {}
 void *TextureNew3D(int w, int h, int d, int levels)
 {
 	soft_gpu::Texture *t = new soft_gpu::Texture{w, h, std::vector<std::vector<uint32> >(levels), 0};

@@ -9,6 +9,8 @@ enum {
 	GL12_TEXTURE_MIN_LOD = 0x813a, GL12_TEXTURE_MAX_LOD = 0x813b, GL12_TEXTURE_BASE_LEVEL = 0x813c,
 	GL12_TEXTURE_MAX_LEVEL = 0x813d, GL12_NEAREST_MIPMAP_LINEAR = 0x2702, GL12_LINEAR_MIPMAP_LINEAR = 0x2703,
 	GL12_LUMINANCE = 0x1909,
+	GL12_COMBINE = 0x8570, GL12_COMBINE_RGB = 0x8571, GL12_SUBTRACT = 0x84e7, GL12_SOURCE0_RGB = 0x8580,
+	GL12_PRIMARY_COLOR = 0x8577, GL12_PREVIOUS = 0x8578,
 	GL12_AMBIENT = 0x1200, GL12_DIFFUSE = 0x1201, GL12_SPECULAR = 0x1202, GL12_EMISSION = 0x1600, GL12_SHININESS = 0x1601
 };
 
@@ -679,7 +681,11 @@ static bool lod_on_a_line(const LodCase &c, const double *str)
 // Gives the case's texture every level from 0, sets its parameters, draws
 // it and checks every pixel. With unit1 the texture is the second unit's,
 // and the first has none.
-static void lod_check(const char *what, const LodCase &c, int tolerance = 2, bool unit1 = false)
+// With 'combine' the unit is a combiner (EXT_texture_env_combine) that
+// leaves white minus the texel, and the picture is turned back before it
+// is compared: the same texels must come through the shader that draws
+// combiners, which is another one (gpu_sdl.cpp's fragment_for()).
+static void lod_check(const char *what, const LodCase &c, int tolerance = 2, bool unit1 = false, bool combine = false)
 {
 	const uint32 ram_mark = ram_next;
 	const uint32 target = c.dims == 1 ? GL_TEXTURE_1D : c.dims == 2 ? GL_TEXTURE_2D : GL12_TEXTURE_3D;
@@ -720,7 +726,13 @@ static void lod_check(const char *what, const LodCase &c, int tolerance = 2, boo
 	if (c.dims == 3)
 		C(glTexParameteri, target, GL12_TEXTURE_WRAP_R, c.wrap);
 	C(glTexParameterfv, target, GL_TEXTURE_BORDER_COLOR, put_floats({lod_border[0], lod_border[1], lod_border[2], lod_border[3]}));
-	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, combine ? GL12_COMBINE : GL_REPLACE);
+	if (combine) {
+		C(glColor4f, 1.0f, 1.0f, 1.0f, 1.0f);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL12_COMBINE_RGB, GL12_SUBTRACT);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL12_SOURCE0_RGB, GL12_PRIMARY_COLOR);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL12_SOURCE0_RGB + 1, GL_TEXTURE);
+	}
 	C(glEnable, target);
 	clear(0, 0, 0);
 	const float size = (float)c.size;
@@ -737,6 +749,12 @@ static void lod_check(const char *what, const LodCase &c, int tolerance = 2, boo
 	C(glReadPixels, 0, 0, c.size, c.size, GL_RGBA, GL_UNSIGNED_BYTE, buf);
 	C(glDisable, target);
 	C(glDeleteTextures, 1, name);
+	if (combine) {
+		C(glTexEnvi, GL_TEXTURE_ENV, GL12_COMBINE_RGB, GL_MODULATE);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL12_SOURCE0_RGB, GL_TEXTURE);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL12_SOURCE0_RGB + 1, GL12_PREVIOUS);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	}
 	if (unit1)
 		C(glActiveTextureARB, GL_TEXTURE0_ARB);
 	int worst = 0, wx = 0, wy = 0, bad = 0, compared = 0;
@@ -744,7 +762,9 @@ static void lod_check(const char *what, const LodCase &c, int tolerance = 2, boo
 	for (int y = 0; y < c.size; y++)
 		for (int x = 0; x < c.size; x++) {
 			const uint32 at = buf + 4 * (y * c.size + x);
-			const uint32 got = ReadMacInt8(at) << 16 | ReadMacInt8(at + 1) << 8 | ReadMacInt8(at + 2);
+			uint32 got = ReadMacInt8(at) << 16 | ReadMacInt8(at + 1) << 8 | ReadMacInt8(at + 2);
+			if (combine)
+				got ^= 0xffffff;		// White minus the texel, back to the texel
 			const double fx = (x + 0.5) / c.size;
 			const double str[3] = {low + 2.0 * fx, low + 2.0 * (y + 0.5) / c.size, c.r0 + (c.r1 - c.r0) * fx};
 			if (lod_on_a_line(c, str))
@@ -867,7 +887,18 @@ static void lod_tests()
 				snprintf(what, sizeof(what), "unit 1: %s min %s mag %s, %d pixels", kinds[kind], lod_filter_name(all[kind].min_filter),
 					lod_filter_name(all[kind].mag_filter), size);
 				lod_check(what, all[kind], 2, true);
+				// And each unit as a combiner: the shader that draws those samples the same
+				for (int unit = 0; unit < 2; unit++) {
+					snprintf(what, sizeof(what), "combiner on unit %d: %s min %s mag %s, %d pixels", unit, kinds[kind],
+						lod_filter_name(all[kind].min_filter), lod_filter_name(all[kind].mag_filter), size);
+					lod_check(what, all[kind], 2, unit == 1, true);
+				}
 			}
+	// A combiner over a 3D texture that needs no sampling by hand
+	{
+		const LodCase c = {3, 8, 8, 4, 0, false, GL12_CLAMP_TO_EDGE, GL_LINEAR, GL_LINEAR, 64, -0.25f, 1.25f};
+		lod_check("combiner: 3D GL_CLAMP_TO_EDGE, linear", c, 3, false, true);
+	}
 	printf("%d of %d cases failed\n", failures - before, checks - first);
 	C(glMatrixMode, GL_PROJECTION);
 	C(glLoadIdentity);

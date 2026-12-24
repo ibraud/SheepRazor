@@ -423,6 +423,14 @@ static const char *const more_extensions[] = {
 	"GL_EXT_compiled_vertex_array",			// glLockArraysEXT, which Apple's exports: the locked range is transformed once
 	"GL_EXT_blend_logic_op",				// glBlendEquation(GL_LOGIC_OP): gl_draw.cpp's logic_on
 	"GL_EXT_packed_pixels",					// OpenGL 1.2's packed types have the same values
+	// The texture environment as a combiner (gl_draw.cpp's combiner_state),
+	// where the engine draws combiners (see ExtensionString). Apple's took
+	// GL_COMBINE_EXT and its parameters, named none of these and drew GL_MODULATE.
+	"GL_EXT_texture_env_combine",
+	"GL_ARB_texture_env_combine",			// GL_SUBTRACT_ARB, and every operand for the third argument
+	"GL_ARB_texture_env_dot3",
+	"GL_EXT_texture_env_dot3",
+	"GL_ARB_texture_env_crossbar",			// GL_TEXTUREn_ARB as a combiner's source
 };
 
 std::string ExtensionString()
@@ -435,8 +443,15 @@ std::string ExtensionString()
 			continue;
 		s += std::string(extensions[i].name) + " ";		// A space after each, the last too, as in Apple's string
 	}
-	for (size_t i = 0; i < sizeof(more_extensions) / sizeof(more_extensions[0]); i++)
+	for (size_t i = 0; i < sizeof(more_extensions) / sizeof(more_extensions[0]); i++) {
+		// The combiners' four only where the engine draws them
+		if (!gpu::Combiners() && (strstr(more_extensions[i], "texture_env_combine") || strstr(more_extensions[i], "texture_env_dot3")))
+			continue;
+		// ...and another unit's texture only where there is another unit
+		if (!crossbar_available() && strstr(more_extensions[i], "texture_env_crossbar"))
+			continue;
 		s += std::string(more_extensions[i]) + " ";
+	}
 	return s;
 }
 
@@ -528,8 +543,15 @@ static uint32 on_GetTexEnv(Context *c, int f, const Arg *a)
 		put_values(a[2].u, &u.lod_bias, 1, type, Q_ROUND);
 	else if (a[1].u == GL_TEXTURE_ENV_MODE)
 		put_values(a[2].u, &mode, 1, type, Q_INT);
-	else
+	else if (a[1].u == GL_TEXTURE_ENV_COLOR)
 		put_values(a[2].u, u.env_color, 4, type, Q_COLOR);
+	else {
+		// One of the combiner's values: a name, or a scale
+		bool scale;
+		const void *slot = combine_slot(const_cast<TexUnit &>(u), a[1].u, scale);
+		const float v = !slot ? 0 : scale ? *(const float *)slot : (float)*(const uint32 *)slot;
+		put_values(a[2].u, &v, 1, type, scale ? Q_ROUND : Q_INT);
+	}
 	return 0;
 }
 

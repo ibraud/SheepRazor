@@ -136,7 +136,11 @@ void set_scissor(Context *c, gpu::State &s, bool viewport)
 // GL_DECAL on a texture with no colour of its own (any base format but
 // GL_RGB and GL_RGBA) leaves the fragment as it was: the unit draws
 // nothing. OpenGL 1.1 leaves that undefined; it is what Apple's does.
-static const Texture *unit_texture(Context *c, int u)
+//
+// unit_valid_texture() is the texture of a unit that is on, if it is
+// complete, whatever its environment; unit_texture() the texture that the
+// unit draws with.
+static const Texture *unit_valid_texture(Context *c, int u)
 {
 	const TexUnit &t = c->a.tu[u];
 	// The 3D texture where it is enabled, whatever else is (OpenGL 1.2.1,
@@ -148,8 +152,6 @@ static const Texture *unit_texture(Context *c, int u)
 				Missing("3D textures (this build's Direct3D shaders are older)");
 			return NULL;
 		}
-		if (t.env_mode == GL_DECAL && v->base != GL_RGB && v->base != GL_RGBA)
-			return NULL;
 		return v;
 	}
 	// The 2D texture where both are enabled
@@ -163,9 +165,15 @@ static const Texture *unit_texture(Context *c, int u)
 		if (top < x->base_level || (~x->defined & ((2u << top) - 1) & ~((1u << x->base_level) - 1)))
 			return NULL;
 	}
-	if (t.env_mode == GL_DECAL && x->base != GL_RGB && x->base != GL_RGBA)
-		return NULL;
 	return x;
+}
+
+static const Texture *unit_texture(Context *c, int u)
+{
+	const Texture *t = unit_valid_texture(c, u);
+	if (t && c->a.tu[u].env_mode == GL_DECAL && t->base != GL_RGB && t->base != GL_RGBA)
+		return NULL;
+	return t;
 }
 
 // How a texture is sampled, in the engine's terms
@@ -345,6 +353,13 @@ int units_available()
 	return n < MAX_UNITS ? n : MAX_UNITS;
 }
 
+// Whether a combiner may name another unit's texture as a source
+// (ARB_texture_env_crossbar): where there are combiners and two units
+bool crossbar_available()
+{
+	return units_available() >= 2 && gpu::Combiners();
+}
+
 // The colour channels not written, as State::color_mask_off has them. Alpha
 // is written only where the format has it.
 static uint8 color_mask_off(const Context *c)
@@ -375,16 +390,21 @@ static void stencil_state(const Attribs &a, gpu::State &s)
 
 // Unit 1 is applied to what unit 0 made (or to the colour, if unit 0
 // draws nothing), in the shader: see rave.frag.hlsl
-static void unit1_state(Context *c, gpu::State &s)
+// Returns unit 1's texture, or NULL where the unit draws nothing.
+// Whether unit 1 can draw at all: not where the engine has one unit
+static bool unit1_there(Context *c)
+{
+	if (c->a.tu[1].texture_2d && units_available() < 2) {
+		Missing("texture unit 1 (this build's Direct3D shaders have one sampler)");
+		return false;
+	}
+	return true;
+}
+
+// Unit 1's texture t1, and what its environment does with what unit 0 left
+static void unit1_state(Context *c, const Texture *t1, gpu::State &s)
 {
 	const TexUnit &unit = c->a.tu[1];
-	if (unit.texture_2d && units_available() < 2) {
-		Missing("texture unit 1 (this build's Direct3D shaders have one sampler)");
-		return;
-	}
-	const Texture *t1 = unit_texture(c, 1);
-	if (!t1)
-		return;
 	s.texture1 = t1->gpu;
 	s.volume1 = t1->target == GL_TEXTURE_3D;
 	sampling(t1, s.sample1, s.filter1, s.max_level1, s.min_lod1, s.max_lod1);
@@ -407,7 +427,7 @@ static void unit1_state(Context *c, gpu::State &s)
 		if (!alpha_only)
 			memcpy(s.env_color1, unit.env_color, sizeof(s.env_color1));
 		break;
-	default:		// GL_MODULATE, and GL_COMBINE_EXT (see env_mode_ok in gl_texture.cpp)
+	default:		// GL_MODULATE; GL_COMBINE_EXT is combiner_state()'s, and only without combiners comes to this
 		s.env1 = gpu::ENV1_MODULATE;
 		break;
 	}
@@ -451,7 +471,7 @@ static void unit0_state(const Attribs &a, const Texture *t, gpu::State &s, Env &
 		s.tex_op = gpu::TEXOP_BLEND | (intensity ? gpu::TEXOP_ALPHA_BLEND : 0);
 		memcpy(s.env_color, a.tu[0].env_color, sizeof(s.env_color));
 		break;
-	default:		// GL_MODULATE, and GL_COMBINE_EXT (see env_mode_ok in gl_texture.cpp)
+	default:		// GL_MODULATE; GL_COMBINE_EXT is combiner_state()'s, and only without combiners comes to this
 		s.tex_op = gpu::TEXOP_MODULATE;
 		env.kd_color = true;
 		break;
@@ -460,6 +480,222 @@ static void unit0_state(const Attribs &a, const Texture *t, gpu::State &s, Env &
 	// what emit() gives, which holds the fog factor and the fog colour
 	if (a.fog)
 		s.tex_op |= 3;
+}
+
+// --- The texture environment as a combiner ---
+//
+// GL_COMBINE_EXT (EXT_texture_env_combine's addition to 3.8.9, with what
+// ARB_texture_env_combine and the two texture_env_dot3 extensions add to
+// it): the unit's colour and alpha are each a function of up to three
+// arguments, each a source (the unit's texture, its environment colour,
+// the fragment's colour, what the unit before left) seen through an
+// operand, then scaled by 1, 2 or 4 and kept between 0 and 1. The engine
+// draws that as gpu::Combine says.
+//
+// Every older environment is such a combiner too, for each base format
+// (OpenGL 1.2.1's table 3.11 and ARB_texture_env_add; GL_BLEND needs the
+// texture's colour as the third argument, which the ARB's extension
+// allows). So where one unit is a combiner the other is drawn as one as
+// well, and the engine has one way of drawing two units of combiners
+// instead of every pairing of the two kinds.
+
+static unsigned combine_source(uint32 source)
+{
+	switch (source) {
+	case GL_CONSTANT_EXT: return gpu::CS_CONSTANT;
+	case GL_PRIMARY_COLOR_EXT: return gpu::CS_PRIMARY;
+	case GL_PREVIOUS_EXT: return gpu::CS_PREVIOUS;
+	}
+	return gpu::CS_TEXTURE;			// GL_TEXTURE, or a unit's by its number
+}
+
+// How many arguments a combiner's function takes
+static int combine_arguments(uint32 f)
+{
+	return f == GL_REPLACE ? 1 : f == GL_INTERPOLATE_EXT ? 3 : 2;
+}
+
+// Whether the combiner of unit u takes the texture of the other unit, by
+// its number (ARB_texture_env_crossbar). Only the arguments its functions
+// take count, and alpha's function does not where GL_DOT3_RGBA puts the
+// dot product in alpha: the text says "references" and no more.
+static bool takes_other(const TexUnit &unit, int u)
+{
+	if (unit.env_mode != GL_COMBINE_EXT)
+		return false;
+	const uint32 other = GL_TEXTURE0_ARB + 1 - u;
+	const bool rgba = unit.combine_rgb == GL_DOT3_RGBA_ARB || unit.combine_rgb == GL_DOT3_RGBA_EXT;
+	const int n_rgb = combine_arguments(unit.combine_rgb), n_alpha = rgba ? 0 : combine_arguments(unit.combine_alpha);
+	for (int i = 0; i < 3; i++)
+		if ((i < n_rgb && unit.source_rgb[i] == other) || (i < n_alpha && unit.source_alpha[i] == other))
+			return true;
+	return false;
+}
+
+static unsigned combine_function(uint32 f)
+{
+	switch (f) {
+	case GL_REPLACE: return gpu::CF_REPLACE;
+	case GL_ADD: return gpu::CF_ADD;
+	case GL_ADD_SIGNED_EXT: return gpu::CF_ADD_SIGNED;
+	case GL_INTERPOLATE_EXT: return gpu::CF_INTERPOLATE;
+	case GL_SUBTRACT_ARB: return gpu::CF_SUBTRACT;
+	case GL_DOT3_RGB_ARB: case GL_DOT3_RGB_EXT: return gpu::CF_DOT3_RGB;
+	case GL_DOT3_RGBA_ARB: case GL_DOT3_RGBA_EXT: return gpu::CF_DOT3_RGBA;
+	}
+	return gpu::CF_MODULATE;
+}
+
+// The combiner that the environment of unit u is, for its texture t.
+// 'other' is the other unit's texture where that unit has one to take
+// (see crossbar_units), else NULL. With 'pass' the unit only hands on what
+// the unit before left: its texture is there for the other unit to take.
+static gpu::Combine combiner_of(const TexUnit &unit, int u, const Texture *t, const Texture *other, bool pass)
+{
+	using namespace gpu;
+	Combine cb;
+	if (pass) {
+		cb.rgb = combine_rgb(CF_REPLACE, combine_arg(CS_PREVIOUS, CO_COLOR));
+		cb.alpha = combine_alpha(CF_REPLACE, combine_arg(CS_PREVIOUS, 0));
+		return cb;
+	}
+	const bool colour = t->base != GL_ALPHA;
+	if (unit.env_mode == GL_COMBINE_EXT) {
+		unsigned rgb[3], alpha[3];
+		uint32_t others = 0;
+		uint16_t others_alpha = 0;
+		for (int i = 0; i < 3; i++) {
+			rgb[i] = combine_arg(combine_source(unit.source_rgb[i]), unit.operand_rgb[i] - GL_SRC_COLOR);
+			alpha[i] = combine_arg(combine_source(unit.source_alpha[i]), unit.operand_alpha[i] == GL_ONE_MINUS_SRC_ALPHA ? 1 : 0);
+			// The other unit's texture by its number. Where that unit has
+			// none, the argument is one the functions do not take.
+			if (other && unit.source_rgb[i] == (uint32)(GL_TEXTURE0_ARB + 1 - u))
+				others |= COMBINE_OTHER_RGB << i;
+			if (other && unit.source_alpha[i] == (uint32)(GL_TEXTURE0_ARB + 1 - u))
+				others_alpha |= COMBINE_OTHER_ALPHA << i;
+		}
+		if (others && other->base == GL_ALPHA)
+			others |= COMBINE_OTHER_NO_COLOR;
+		// A texture's missing alpha is one in its texels as the engine has
+		// them; a missing colour is one there too, and black as a source
+		// (the extensions' table 3.23)
+		cb.rgb = combine_rgb(combine_function(unit.combine_rgb), rgb[0], rgb[1], rgb[2]) | (colour ? 0 : COMBINE_NO_COLOR) | others;
+		cb.alpha = combine_alpha(combine_function(unit.combine_alpha), alpha[0], alpha[1], alpha[2]) | others_alpha;
+		// EXT_texture_env_dot3's two functions are not scaled, the ARB's are
+		// (ARB_texture_env_dot3, issue 2)
+		const bool unscaled = unit.combine_rgb == GL_DOT3_RGB_EXT || unit.combine_rgb == GL_DOT3_RGBA_EXT;
+		cb.rgb_scale = unscaled ? 1 : (uint8_t)unit.rgb_scale;
+		cb.alpha_scale = (uint8_t)unit.alpha_scale;
+		return cb;
+	}
+	// The older environments. What a base format lacks, the unit before
+	// gives: its colour for GL_ALPHA, its alpha for those without alpha.
+	const unsigned tc = combine_arg(CS_TEXTURE, CO_COLOR), pc = combine_arg(CS_PREVIOUS, CO_COLOR), kc = combine_arg(CS_CONSTANT, CO_COLOR);
+	const unsigned ta = combine_arg(CS_TEXTURE, 0), pa = combine_arg(CS_PREVIOUS, 0), ka = combine_arg(CS_CONSTANT, 0);
+	const bool alpha = has_alpha(t->base), intensity = t->base == GL_INTENSITY;
+	cb.rgb = combine_rgb(CF_REPLACE, pc);
+	cb.alpha = combine_alpha(CF_REPLACE, pa);
+	switch (unit.env_mode) {
+	case GL_REPLACE:
+		if (colour)
+			cb.rgb = combine_rgb(CF_REPLACE, tc);
+		if (alpha)
+			cb.alpha = combine_alpha(CF_REPLACE, ta);
+		break;
+	case GL_DECAL:		// GL_RGB and GL_RGBA only (see unit_texture); GL_RGB's alpha is one
+		cb.rgb = combine_rgb(CF_INTERPOLATE, tc, pc, combine_arg(CS_TEXTURE, CO_ALPHA));
+		break;
+	case GL_BLEND:
+		if (colour)
+			cb.rgb = combine_rgb(CF_INTERPOLATE, kc, pc, tc);
+		if (intensity)
+			cb.alpha = combine_alpha(CF_INTERPOLATE, ka, pa, ta);
+		else if (alpha)
+			cb.alpha = combine_alpha(CF_MODULATE, pa, ta);
+		break;
+	case GL_ADD:
+		if (colour)
+			cb.rgb = combine_rgb(CF_ADD, pc, tc);
+		if (alpha)
+			cb.alpha = combine_alpha(intensity ? CF_ADD : CF_MODULATE, pa, ta);
+		break;
+	default:			// GL_MODULATE
+		if (colour)
+			cb.rgb = combine_rgb(CF_MODULATE, pc, tc);
+		if (alpha)
+			cb.alpha = combine_alpha(CF_MODULATE, pa, ta);
+		break;
+	}
+	return cb;
+}
+
+// Whether the units, with textures t0 and t1 (NULL for a unit that draws
+// nothing), are drawn as combiners. Those that are GL_COMBINE_EXT are; and
+// so are the older environments where the older way of drawing them puts
+// the fog in too early: with a second unit, which would be applied to the
+// fogged colour, and under GL_ADD, whose sum would not be clamped before
+// the fog (OpenGL 1.2.1, 3.10: the fog works on the colour that texturing
+// leaves). Everything else is drawn as before.
+static bool combiners_wanted(const Attribs &a, const Texture *t0, const Texture *t1)
+{
+	if (!t0 && !t1)
+		return false;
+	if ((t0 && a.tu[0].env_mode == GL_COMBINE_EXT) || (t1 && a.tu[1].env_mode == GL_COMBINE_EXT))
+		return true;
+	return a.fog && (t1 || a.tu[0].env_mode == GL_ADD);
+}
+
+// Another unit's texture as a combiner's source (ARB_texture_env_crossbar),
+// for the units' textures t0 and t1 as unit_texture() gave them. A unit
+// whose combiner takes the texture of a unit that is off, or has no
+// complete texture, blends nothing (the text's issue 3): its texture
+// becomes NULL here. And a unit that draws nothing itself, but is on with
+// a complete texture that the other takes, gets that texture back, with
+// pass[u] set: it is sampled, and hands on what came before it.
+static void crossbar_units(Context *c, const Texture *&t0, const Texture *&t1, bool *pass)
+{
+	const Attribs &a = c->a;
+	bool takes[2] = {t0 && takes_other(a.tu[0], 0), t1 && takes_other(a.tu[1], 1)};
+	if (!takes[0] && !takes[1])
+		return;
+	const Texture *valid[2] = {unit_valid_texture(c, 0), unit1_there(c) ? unit_valid_texture(c, 1) : NULL};
+	if (takes[0] && !valid[1]) {
+		t0 = NULL;
+		takes[0] = false;
+	}
+	if (takes[1] && !valid[0]) {
+		t1 = NULL;
+		takes[1] = false;
+	}
+	if (takes[1] && !t0) {
+		t0 = valid[0];
+		pass[0] = true;
+	}
+	if (takes[0] && !t1) {
+		t1 = valid[1];
+		pass[1] = true;
+	}
+}
+
+// The units as combiners, in place of what unit0_state() and unit1_state()
+// made of their environments. The vertices bring the fragment's colour as
+// it is, and the fog in kd and ks (see emit), which the engine applies
+// once both units are done.
+// pass[u]: unit u has its texture only for the other to take.
+static void combiner_state(const Attribs &a, const Texture *t0, const Texture *t1, const bool *pass, gpu::State &s, Env &env)
+{
+	s.tex_op = gpu::TEXOP_COMBINE | (a.fog ? gpu::TEXOP_MODULATE | gpu::TEXOP_HIGHLIGHT : 0);
+	if (t0) {
+		s.combine = combiner_of(a.tu[0], 0, t0, t1, pass[0]);
+		memcpy(s.env_color, a.tu[0].env_color, sizeof(s.env_color));
+	}
+	if (t1) {
+		s.env1 = gpu::ENV1_COMBINE;
+		s.combine1 = combiner_of(a.tu[1], 1, t1, t0, pass[1]);
+		memcpy(s.env_color1, a.tu[1].env_color, sizeof(s.env_color1));
+	}
+	env.textured = true;
+	env.kd_color = env.ks_color = env.alpha_one = false;
 }
 
 static uint8 blend_op(uint32 equation)
@@ -535,9 +771,20 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 	for (int i = 0; i < 3; i++)
 		env.fog_rgb[i] = clamp01(a.fog_color[i]);
 
-	unit1_state(c, s);
-	if (const Texture *t = unit_texture(c, 0))
-		unit0_state(a, t, s, env);
+	const Texture *t1 = unit1_there(c) ? unit_texture(c, 1) : NULL, *t0 = unit_texture(c, 0);
+	bool pass[2] = {false, false};
+	if (a.tu[0].env_mode == GL_COMBINE_EXT || a.tu[1].env_mode == GL_COMBINE_EXT)
+		crossbar_units(c, t0, t1, pass);
+	if (t1)
+		unit1_state(c, t1, s);
+	if (t0)
+		unit0_state(a, t0, s, env);
+	if (pass[0] || pass[1] || combiners_wanted(a, t0, t1)) {
+		if (gpu::Combiners())
+			combiner_state(a, t0, t1, pass, s, env);
+		else
+			Missing("the texture environment's combiners (this build's Direct3D shaders are older)");
+	}
 	// What the vertices need beyond gpu::Vertex
 	env.volume = s.volume || s.volume1;
 	// The colour sum (OpenGL 1.2.1, 3.9; EXT_secondary_color): lighting's

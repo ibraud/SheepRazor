@@ -59,9 +59,19 @@ std::string why_not = "not tried";
 std::string forbidden;				// Forbid()'s reason
 SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_INVALID;
 SDL_GPUShader *vertex_shader = NULL, *fragment_shader = NULL;
+// The fragment shader's variants (tools/gpu/mkshaders.py compiles the one
+// source four ways): as it is; with 3D textures sampled by hand
+// (VOLUME_BY_HAND); for units that are combiners (COMBINERS, State's
+// TEXOP_COMBINE); and with both
+enum { FRAGMENT_PLAIN = 0, FRAGMENT_VOLUME = 1, FRAGMENT_COMBINE = 2, FRAGMENT_COMBINE_VOLUME = 3 };
 // The fragment shader that also samples 3D textures by hand, for the draws
 // that have one to sample so (see volume_by_hand()); NULL where there is none
 SDL_GPUShader *fragment_shader_volume = NULL;
+SDL_GPUShader *combine_shader = NULL;		// The fragment shader for units that are combiners
+// For combiners with a 3D texture sampled by hand: made at the first draw
+// that needs it (see combine_volume_now())
+SDL_GPUShader *combine_shader_volume = NULL;
+bool combine_volume_tried = false;
 // A sampler's key: the sample bits and filter, the levels, and the level of detail's range
 struct SamplerKey {
 	uint32 bits;
@@ -129,33 +139,55 @@ struct Target {
 std::vector<SDL_GPUTexture *> dead_textures;	// Deleted by the guest, perhaps still in a batch
 std::vector<Target *> targets;
 
-SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 samplers, bool volume = false)
+// The vertex shader, or a variant of the fragment shader (a FRAGMENT_ value)
+SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 samplers, int variant = FRAGMENT_PLAIN)
 {
 	SDL_GPUShaderCreateInfo ci;
 	SDL_zero(ci);
 	ci.format = format;
 	ci.entrypoint = "main";
 	if (format == SDL_GPU_SHADERFORMAT_MSL) {
-		const char *source = vertex ? vertex_msl : volume ? fragment_volume_msl : fragment_msl;
+		const char *const sources[4] = {fragment_msl, fragment_volume_msl, fragment_combine_msl, fragment_combine_volume_msl};
+		const char *source = vertex ? vertex_msl : sources[variant];
 		ci.code = (const Uint8 *)source;
 		ci.code_size = strlen(source);
 		ci.entrypoint = "main0";			// spirv-cross's name for it
 	} else if (format == SDL_GPU_SHADERFORMAT_SPIRV) {
-		ci.code = vertex ? vertex_spirv : volume ? fragment_volume_spirv : fragment_spirv;
-		ci.code_size = vertex ? sizeof(vertex_spirv) : volume ? sizeof(fragment_volume_spirv) : sizeof(fragment_spirv);
+		static const struct { const unsigned char *code; size_t size; } spirv[4] = {
+			{fragment_spirv, sizeof(fragment_spirv)}, {fragment_volume_spirv, sizeof(fragment_volume_spirv)},
+			{fragment_combine_spirv, sizeof(fragment_combine_spirv)},
+			{fragment_combine_volume_spirv, sizeof(fragment_combine_volume_spirv)}
+		};
+		ci.code = vertex ? vertex_spirv : spirv[variant].code;
+		ci.code_size = vertex ? sizeof(vertex_spirv) : spirv[variant].size;
 #if RAVE_SHADERS_HAVE_DXIL
 	} else if (format == SDL_GPU_SHADERFORMAT_DXIL) {
 		ci.code = vertex ? vertex_dxil : fragment_dxil;
 		ci.code_size = vertex ? sizeof(vertex_dxil) : sizeof(fragment_dxil);
+		if (!vertex && variant == FRAGMENT_VOLUME) {
 #if RAVE_SHADERS_DXIL_VOLUME
-		if (volume) {
 			ci.code = fragment_volume_dxil;
 			ci.code_size = sizeof(fragment_volume_dxil);
-		}
 #else
-		if (volume)
 			return NULL;
 #endif
+		}
+		if (!vertex && variant == FRAGMENT_COMBINE) {
+#if RAVE_SHADERS_DXIL_COMBINE
+			ci.code = fragment_combine_dxil;
+			ci.code_size = sizeof(fragment_combine_dxil);
+#else
+			return NULL;
+#endif
+		}
+		if (!vertex && variant == FRAGMENT_COMBINE_VOLUME) {
+#if RAVE_SHADERS_DXIL_COMBINE && RAVE_SHADERS_DXIL_VOLUME
+			ci.code = fragment_combine_volume_dxil;
+			ci.code_size = sizeof(fragment_combine_volume_dxil);
+#else
+			return NULL;
+#endif
+		}
 #endif
 	} else
 		return NULL;
@@ -228,6 +260,71 @@ int units_for(SDL_GPUShaderFormat format)
 bool more_for(SDL_GPUShaderFormat format)
 {
 	return !(format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_MORE);
+}
+
+// Whether the fragment shader for 'format' draws combiners (State's
+// TEXOP_COMBINE): the same, for DXIL that predates them (see
+// RAVE_SHADERS_DXIL_COMBINE)
+bool combine_for(SDL_GPUShaderFormat format)
+{
+	return !(format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_COMBINE);
+}
+
+// The fragment shader that draws combiners is made apart from the others:
+// most programs never draw one, and every other draw keeps the smaller
+// shader. Metal compiles it from source, which takes most of a second the
+// first time a build runs (the system keeps the result), so it is made on
+// a thread of its own once PrepareCombiners() has asked for it, and
+// combine_shader_now() waits for that thread where a draw comes first.
+//
+// The thread calls SDL_CreateGPUShader() and nothing else, while this
+// module's thread goes on using the device. In every back end that call
+// reads the device and writes only the new shader (Metal: a library and a
+// function from the device, which Metal lets any thread ask for; Vulkan: a
+// shader module; Direct3D 12: a copy of the bytes). combine_shader is
+// written by the thread alone and read only after it has been waited for.
+bool combine_asked = false;				// PrepareCombiners() was called
+bool combine_tried = false;				// The shader was made, or its thread started
+SDL_Thread *combine_thread = NULL;		// Making it now; NULL once waited for
+
+int combine_thread_main(void *)
+{
+	combine_shader = make_shader(shader_format, false, 6, FRAGMENT_COMBINE);
+	return 0;
+}
+
+// Starts making the shader, if it was asked for and there is a device
+void combine_shader_start()
+{
+	if (combine_tried || !combine_asked || !device || !combine_for(shader_format))
+		return;
+	combine_tried = true;
+	combine_thread = SDL_CreateThread(combine_thread_main, "GPU combiner shader", NULL);
+	if (!combine_thread)
+		combine_shader = make_shader(shader_format, false, 6, FRAGMENT_COMBINE);
+}
+
+// The shader, made by now: NULL if it cannot be made
+SDL_GPUShader *combine_shader_now()
+{
+	if (combine_thread) {
+		SDL_WaitThread(combine_thread, NULL);		// A draw that comes before the shader waits for it
+		combine_thread = NULL;
+	} else if (!combine_tried) {
+		combine_tried = true;						// Nobody asked beforehand
+		if (combine_for(shader_format))
+			combine_shader = make_shader(shader_format, false, 6, FRAGMENT_COMBINE);
+	} else
+		return combine_shader;
+	if (!combine_shader)
+		fprintf(stderr, "GPU: no shader for texture combiners: they are drawn as GL_MODULATE\n");
+	return combine_shader;
+}
+
+// Whether a state's units are drawn as combiners
+bool draws_combiners(const State &s)
+{
+	return (s.tex_op & TEXOP_COMBINE) && combine_shader_now();
 }
 
 // The buffer of zeros that stands in for VertexMore, for at least nverts vertices
@@ -306,7 +403,7 @@ bool init()
 	// target that logic ops read and the picture over the pixels
 	fragment_shader = make_shader(format, false, more_for(format) ? 6 : units);
 	if (more_for(format))
-		fragment_shader_volume = make_shader(format, false, 6, true);
+		fragment_shader_volume = make_shader(format, false, 6, FRAGMENT_VOLUME);
 
 	white = make_texture(1, 1, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
 	if (more_for(format))
@@ -325,6 +422,7 @@ bool init()
 		if (stencil_depth_format == SDL_GPU_TEXTUREFORMAT_INVALID
 			&& SDL_GPUTextureSupportsFormat(device, f, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))
 			stencil_depth_format = f;
+	combine_shader_start();
 	return true;
 }
 
@@ -409,9 +507,34 @@ SDL_GPUStencilOp stencil_op_for(uint8 op)
 // Whether a state's draws take the fragment shader that samples 3D textures
 // by hand: a unit's 3D texture with a border to reach. Without that shader
 // such a texture is left to its sampler, which stops at the edge.
+// A draw of combiners needs the shader that does both, made here the first
+// time one comes: few programs draw a combiner over a 3D texture's border.
+SDL_GPUShader *combine_volume_now()
+{
+	if (!combine_volume_tried) {
+		combine_volume_tried = true;
+		if (fragment_shader_volume)
+			combine_shader_volume = make_shader(shader_format, false, 6, FRAGMENT_COMBINE_VOLUME);
+		if (!combine_shader_volume)
+			fprintf(stderr, "GPU: no shader for texture combiners with a 3D texture's border: GL_CLAMP is drawn as GL_CLAMP_TO_EDGE there\n");
+	}
+	return combine_shader_volume;
+}
+
 inline bool volume_by_hand(const State &s)
 {
-	return fragment_shader_volume && ((s.volume && s.hand && s.texture) || (s.volume1 && s.hand1 && s.texture1));
+	if (!fragment_shader_volume || !((s.volume && s.hand && s.texture) || (s.volume1 && s.hand1 && s.texture1)))
+		return false;
+	return !draws_combiners(s) || combine_volume_now();
+}
+
+// The fragment shader a state's draws take
+SDL_GPUShader *fragment_for(const State &s)
+{
+	const bool by_hand = volume_by_hand(s);
+	if (draws_combiners(s))
+		return by_hand ? combine_shader_volume : combine_shader;
+	return by_hand ? fragment_shader_volume : fragment_shader;
 }
 
 // What tells one pipeline from another: the depth test, the blending, the
@@ -427,8 +550,12 @@ uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_
 		key |= (uint64)1 << 56;
 	if (s.cover)
 		key |= (uint64)1 << 60;
+	// Bit 61: the fragment shader samples a 3D texture by hand; bit 62: it
+	// draws combiners. The two are apart, and a draw may have both.
 	if (volume_by_hand(s))
 		key |= (uint64)1 << 61;
+	if (draws_combiners(s))
+		key |= (uint64)1 << 62;
 	if (target_stencil && s.stencil_test) {
 		const uint32 func = s.stencil_func > 8 ? 0 : s.stencil_func;
 		key |= (uint64)1 << 26 | (uint64)func << 27 | (uint64)(s.stencil_fail & 7) << 31
@@ -570,7 +697,7 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
 	SDL_GPUGraphicsPipelineCreateInfo ci;
 	SDL_zero(ci);
 	ci.vertex_shader = vertex_shader;
-	ci.fragment_shader = volume_by_hand(s) ? fragment_shader_volume : fragment_shader;
+	ci.fragment_shader = fragment_for(s);
 	ci.vertex_input_state.vertex_buffer_descriptions = vb;
 	ci.vertex_input_state.num_vertex_buffers = more_for(shader_format) && !s.cover ? 2 : 1;		// A Cover has its VertexMore in it
 	ci.vertex_input_state.vertex_attributes = at;
@@ -608,6 +735,7 @@ bool same_state(const State &a, const State &b)
 		&& a.stencil_mask == b.stencil_mask && a.stencil_write == b.stencil_write
 		&& a.stencil_fail == b.stencil_fail && a.stencil_zfail == b.stencil_zfail && a.stencil_zpass == b.stencil_zpass
 		&& a.blend_op == b.blend_op && a.src_mode == b.src_mode && a.lod_bias == b.lod_bias && a.lod_bias1 == b.lod_bias1
+		&& (!(a.tex_op & TEXOP_COMBINE) || (a.combine == b.combine && a.combine1 == b.combine1))
 		&& memcmp(a.env_color, b.env_color, sizeof(a.env_color)) == 0
 		&& memcmp(a.env_color1, b.env_color1, sizeof(a.env_color1)) == 0
 		&& memcmp(a.blend_constant, b.blend_constant, sizeof(a.blend_constant)) == 0
@@ -878,8 +1006,9 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	const int mode = st.src_mode > SRC_ONE ? (int)SRC_DRAWN : st.src_mode;
 	// A logic op that reads the target and has no copy of it to read draws as GL_COPY
 	const unsigned logic = !more || (logic_reads_target(st.logic_op) && !reads) ? (unsigned)LOGIC_NONE : st.logic_op;
-	float fu[56] = {
-		st.texture ? 1.0f : 0.0f, (float)st.tex_op, (float)st.alpha_func, st.alpha_ref,
+	const bool combiners = draws_combiners(st);
+	float fu[64] = {
+		st.texture ? 1.0f : 0.0f, (float)(combiners ? st.tex_op : st.tex_op & ~(uint32)TEXOP_COMBINE), (float)st.alpha_func, st.alpha_ref,
 		st.persp_z ? 1.0f : 0.0f, two ? (float)st.env1 : 0.0f, out_scale[mode], out_add[mode],
 		st.env_color[0], st.env_color[1], st.env_color[2], st.env_color[3],
 		st.env_color1[0], st.env_color1[1], st.env_color1[2], st.env_color1[3],
@@ -901,7 +1030,14 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	fu[51] = (float)st.tex_d1;
 	fu[52] = st.min_lod - st.hand_base; fu[53] = st.max_lod - st.hand_base;
 	fu[54] = st.min_lod1 - st.hand_base1; fu[55] = st.max_lod1 - st.hand_base1;
-	SDL_PushGPUFragmentUniformData(cmd, 0, fu, sizeof(fu));
+	if (combiners) {
+		fu[56] = (float)st.combine.rgb; fu[57] = (float)st.combine.alpha;
+		fu[58] = (float)st.combine.rgb_scale; fu[59] = (float)st.combine.alpha_scale;
+		fu[60] = (float)st.combine1.rgb; fu[61] = (float)st.combine1.alpha;
+		fu[62] = (float)st.combine1.rgb_scale; fu[63] = (float)st.combine1.alpha_scale;
+	}
+	// The shaders without combiners have no more than the first 56
+	SDL_PushGPUFragmentUniformData(cmd, 0, fu, combiners ? sizeof(fu) : 56 * sizeof(float));
 	if (st.cover)
 		SDL_DrawGPUPrimitives(pass, b.count / 2, 1, b.first / 2, 0);	// Pairs of a Vertex and a Cover
 	else
@@ -1197,6 +1333,17 @@ bool Volumes()
 	return init() && more_for(shader_format);
 }
 
+bool Combiners()
+{
+	return init() && combine_for(shader_format);
+}
+
+void PrepareCombiners()
+{
+	combine_asked = true;
+	combine_shader_start();		// Now if there is a device, else when init() has made one
+}
+
 void *TextureNew3D(int w, int h, int d, int levels)
 {
 	if (!Volumes())
@@ -1418,6 +1565,8 @@ void *TextureNew(int, int, const uint32 *) { return NULL; }
 void TextureUpdate(void *, int, int, const uint32 *) {}
 void *TextureNewLevels(int, int, int) { return NULL; }
 bool Volumes() { return false; }
+bool Combiners() { return false; }
+void PrepareCombiners() {}
 void *TextureNew3D(int, int, int, int) { return NULL; }
 void TextureUpdateBox(void *, int, int, int, int, int, int, int, const uint32 *) {}
 void TextureUpdateRect(void *, int, int, int, int, int, const uint32 *) {}
