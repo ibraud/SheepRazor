@@ -5710,11 +5710,23 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   those from outside the window too. glGetTexImage has no pixel transfer
   and no imaging stage (1.2.1, 6.1.4; Apple's applies the scale, bias and
   maps).
+- *The five branches together (2026-12-24)*: the pieces after the four,
+  the base level and 3D borders, the combiners, the imaging subset and
+  the guest benchmark are one tree. The fragment shader has four
+  variants: plain, 3D sampling by hand (`VOLUME_BY_HAND`), combiners
+  (`COMBINERS`) and both; `mkshaders.py` takes a stage's macros as a
+  tuple. The fourth is made at the first draw that needs it. A
+  pipeline's key has a bit for each of the two (61 and 62), and `gltest`
+  draws a combiner on each unit over every texture sampled by hand.
+  Against the tree before the five, gltest bench is within 0.5% on
+  every path and the Quake III timedemo 0.8% slower (139.0 to 137.9
+  frames a second, seven rounds in turn); against the tree before the
+  four it stays 1.4% to 2.8% slower (the vertex record, above).
 - *Not done*: an antialiased polygon's secondary colour and third texture
   coordinate.
 
 **OpenGL call timings in a guest (gl-bench, 2026-12-23).**
-`tools/gl/glbench.py` runs "SheepRazor GL Bench" (871 cases, every
+`tools/gl/glbench.py` runs "SheepRazor GL Bench" (875 cases, every
 export of the library; AGENTS.md, "GPU, RAVE and OpenGL") and keeps one
 baseline a platform in `tests/opengl/bench`. Five boots give medians
 that repeat within 1.5%; the tolerance is 5%, 10% for uploads,
@@ -5732,6 +5744,30 @@ immediate-mode vertices ends the emulator with an uncaught
 and the re-specified texture; keep one texture for `glBitmap` and
 `glDrawPixels`; a read-back that does not wait for a whole frame; catch
 the allocation failure.
+
+Retaken on the merged tree (2026-12-24), five runs a platform: 869
+cases ok and 6 that answer the error their extension's text asks; none
+is BAD or absent (49 and 75 before), and a five-run check against each
+new baseline finds no case slower. Against the first baselines:
+- A filled pixel costs 8 times more on the Raspberry Pi (1.6 to 12.6
+  ns), 2.6 times on the Linux x86-64 host, 2.5 times on Apple silicon
+  (0.023 to 0.057 ns) and the same on Windows. It came with the first
+  two GL rounds (the tree before the last five branches has 12.1 ns on
+  the Pi). Not looked into; probably the one fragment shader, which
+  does the logic ops, the sampling by hand, the coverage and the
+  pictures under uniforms. Next: find the part that costs, and a shader
+  variant without it for draws that need none.
+- A clear between draws of one frame costs a tenth of before on the
+  Mac and the Linux hosts.
+- glPushAttrib with glPopAttrib costs 0.1 us more than before the last
+  five branches: the saved record grew with the combiners and the
+  imaging state, and is made and copied whole at each push.
+- 32-bit Windows: the frame of a million vertices is cured. At a 100 ms
+  budget the case that binds 1024 textures in turn ends the emulator
+  inside SDL's Direct3D 12 back end
+  (`D3D12_INTERNAL_WriteGPUDescriptors`, no descriptor heap after
+  thousands of draws in one command buffer), so that build keeps
+  `--budget 25`. Next: send the command buffer after so many draws.
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction
