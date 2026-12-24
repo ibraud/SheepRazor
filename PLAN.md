@@ -720,13 +720,13 @@ for 1.5 to 10 minutes and then goes on; the v02.27 ROMs show the question
 mark for 25 s at every start; a CD image open in one emulator is no CD to
 a second.
 
-**Linux x86-64: FP default and the 9.2.2 start** (`fix/linux-fp-start`,
-2026-12-23). The dyngen JIT's own FP arithmetic is off by default on
-Linux x86-64 only (`SS_JIT_FP_INLINE=1` turns it on; the isa check sets
-it there). Which is faster is the processor's doing: the own code loses
-13% of SRBench on an Intel Tiger Lake and wins 10% on an AMD Zen 4, both
-under Linux. Its FPRF update chains the FP instructions through memory;
-FPRF worked out in `fpscr_sync()` and exact zeros handled in line would
+**Linux x86-64: FP speed and the 9.2.2 start** (`fix/linux-fp-start`,
+2026-12-23). The dyngen JIT's own FP arithmetic stays the default on
+every x86 host (`SS_JIT_FP_INLINE=0` brings the precompiled ops back).
+Which is faster is the processor's doing: the own code loses 13% of
+SRBench on an Intel Tiger Lake and wins 10% on an AMD Zen 4, both under
+Linux. Its FPRF update chains the FP instructions through memory; FPRF
+worked out in `fpscr_sync()` and exact zeros handled in line would
 make it the faster on both (not done). Found on the way to the 9.2.2
 Finder-start fault, and fixed: the fault handler stepped over no SSE
 move, so a guest vector or FP store outside memory ended the emulator
