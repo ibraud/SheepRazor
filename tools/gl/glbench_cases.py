@@ -528,8 +528,9 @@ class Table:
             for n in names:
                 add("get", get, n, [(get, getattr(GL, n), out)], setup=[Tile(out, 16, b"\xee" * 4)], check=Word(out),
                     expect="written")
+        # A pixel format that asks for one auxiliary buffer gets the four every context has, as in Apple's library
         add("get", "glGetIntegerv", "AUX_BUFFERS, 1 asked for", [("glGetIntegerv", GL.AUX_BUFFERS, out)], setup=[Tile(out, 16, b"\xee" * 4)],
-            check=Word(out), expect=1)
+            check=Word(out), expect=4)
         add("get", "glGetError", "", [("glGetError",)])
         for n in ("VENDOR", "RENDERER", "VERSION", "EXTENSIONS"):
             add("get", "glGetString", n, [("glGetString", getattr(GL, n))])
