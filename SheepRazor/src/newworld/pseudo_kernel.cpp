@@ -80,6 +80,7 @@ static unsigned long pk_alarms_set;				// for PK_STATS
 static powerpc_registers *pk_live;				// the CPU's own registers (PkStart)
 static bool pk_irq_nested;						// the interrupt came inside a call of the emulator's own
 static bool blue_may_lose_cpu(const powerpc_registers *r);
+static PkKeptVectors pk_kept;					// of the native context an interrupt ended
 
 class PkEmulatorHost : public PkHost {
 public:
@@ -252,6 +253,7 @@ uint32 PkStart(powerpc_registers *r)
 	r->pc = entry;
 	pk_host.enter(r, r);
 	pk_live = r;
+	pk_kept.forget();
 	pk_cur_cb = PK_ECB;
 	pk_alt_ctx = false;
 	pk_mp_reset();
@@ -409,6 +411,15 @@ static bool kcall_run_alternate_context(powerpc_registers *r)
 	WriteMacInt8(PK_ECB, 0);
 	WriteMacInt32(ncb + 0x5c, pk_trap_table());
 	load_cb(ncb, r);
+	{
+		// The context an interrupt ended goes on: its vector state back
+		uint32 vscr = 0, vrsave = 0, fpscr = 0;
+		if (pk_kept.give_back(ncb, r->pc, r->gpr[1], r->vr, vscr, vrsave, fpscr)) {
+			r->vscr.set(vscr);
+			r->vrsave = vrsave;
+			r->fpscr = fpscr;
+		}
+	}
 	pk_cur_cb = ncb;
 	pk_alt_ctx = true;
 	return true;
@@ -649,10 +660,19 @@ static bool take_host_flags(void)
 // with exception code 0, and the emulator, seeing the posted bit, takes
 // the interrupt and then runs the context again where it stopped. Native
 // code that polls TickCount (the USB expert at start-up) needs this.
+//
+// A context block holds no vector registers, and the CPU has one set.
+// The interrupt's own native code (a block move in a driver, say) uses
+// them, so the context ended here gets its own back when it runs again,
+// with VSCR, VRSAVE and FPSCR: the NanoKernel keeps a vector state for
+// each context. Without this the Finder's start on 9.2.2 saw v0 to v7
+// change under native code twice in a start.
 static void preempt_alt(powerpc_registers *r)
 {
 	if (!(pk_mp.posted_interrupts() & pk_alt_mask) || pk_mp.current() != PK_BLUE || !pk_alt_ctx)
 		return;
+	const powerpc_registers *v = pk_live ? pk_live : r;	// r is the interrupt's copy
+	pk_kept.keep(pk_cur_cb, r->pc, r->gpr[1], v->vr, v->vscr.get(), r->vrsave, r->fpscr);
 	leave_alt_context(r, r->pc, 0);
 }
 

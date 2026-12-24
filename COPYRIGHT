@@ -149,6 +149,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/Windows/user_strings_windows.cpp
   SheepRazor/src/Windows/SheepShaver.ico  (new art)
   SheepRazor/src/emul_op.cpp
+  SheepRazor/src/ether.cpp
   SheepRazor/src/gfxaccel.cpp
   SheepRazor/src/include/cpu_emulation.h
   SheepRazor/src/include/emul_op.h
@@ -186,6 +187,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/kpx_cpu/src/mathlib/ieeefp-i386.cpp
   SheepRazor/src/kpx_cpu/src/mathlib/ieeefp.hpp
   SheepRazor/src/kpx_cpu/src/test/test-powerpc.cpp
+  SheepRazor/src/macos_util.cpp
   SheepRazor/src/main.cpp
   SheepRazor/src/name_registry.cpp
   SheepRazor/src/prefs_items.cpp

@@ -443,10 +443,18 @@ static void emul_op_reset(void)
 }
 
 // Level 1 interrupt
+static int irq_work = 0;		// emul_op_irq() runs
+
+bool EmulOpAtInterrupt(void)
+{
+	return irq_work > 0;
+}
+
 static void emul_op_irq(M68kRegisters *r)
 {
 	WriteMacInt16(ReadMacInt32(KernelDataAddr + 0x67c), 0);	// Clear interrupt
 	r->d[0] = 0;
+	irq_work++;
 	if (HasMacStarted()) {
 		if (IrqPending() & INTFLAG_VIA) {
 			IrqAcknowledge(INTFLAG_VIA);
@@ -492,6 +500,7 @@ static void emul_op_irq(M68kRegisters *r)
 		}
 	} else
 		r->d[0] = 1;
+	irq_work--;
 }
 
 // SCSIDispatch() replacement

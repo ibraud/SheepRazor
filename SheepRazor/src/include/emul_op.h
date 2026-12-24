@@ -119,4 +119,7 @@ const uint16 M68K_EMUL_OP_SEAMLESS_ERR = M68K_EMUL_BREAK + OP_SEAMLESS_ERR;
 
 extern "C" void EmulOp(M68kRegisters *r, uint32 pc, int selector);
 
+// True while the emulator does its own work for a guest interrupt
+extern bool EmulOpAtInterrupt(void);
+
 #endif

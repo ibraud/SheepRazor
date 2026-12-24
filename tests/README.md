@@ -30,6 +30,7 @@ under Diagnosis.
 | `tests/fault/run.sh` | What a guest fault does, raised without a guest: an illegal instruction, a taken trap, a load and a store where there is no memory, a pseudo-kernel halt and a fault the emulator recovers from. In release mode a line for the first at each place (`fault_sites.h`, also tested alone), then on; in strict mode (`strict true`, `SS_STRICT=1`) the registers, then the process ends abnormally; each override; `ignoreillegal false` and `ignoresegv false`. With the JIT on and off. A build that is strict by default gets the cases the other way round. | The built emulator; a C++ compiler. On macOS each strict case may leave a crash report. | 15 s |
 | `tests/timer/run.sh` | The Time Manager (`BasiliskII/src/timer.cpp`): its rules with stand-ins and a clock the test sets, under AddressSanitizer and with freed memory kept; its warnings kept when the process dies; then the host's own time functions and timer thread on the real clock (`quick` shortens that). | A C++ compiler. On Windows an MSYS2 MinGW shell, with `NOASAN=1`. | 12 s |
 | `python3 tests/test_fatal_fault_handler.py` | The emulator's handler for a memory fault it cannot skip: diagnostics kept, the right way out. See [README.fatal-fault.md](README.fatal-fault.md). | A C++17 compiler. On macOS it may leave a crash report for its faulting subprocess. | 4 s |
+| `tests/sigsegv/run.sh` | Linux x86-64: `sigsegv.cpp`'s handler steps over SSE stores and loads against a page with no access (a load leaves 0 in its register), and an instruction it does not know ends the process with a line that names it (`skip_test.cpp`). Elsewhere it says it has nothing to test. | A C++ compiler. | 1 s |
 | `tests/sigsegv/win64_chain_test.cpp` | 64-bit Windows: a memory fault in code made at run time, or in a function called from it, reaches `sigsegv.cpp`'s handler and is skipped. The build command is at the top of the file. | MinGW (x86-64); run on Windows. | 1 s |
 | `tests/fenv/host_fenv_test.cpp` | 64-bit Windows: `ieeefp.hpp`'s `host_fe*` against the C library's fenv. The build command is at the top of the file. | MinGW (x86-64); run on Windows. | not timed here |
 
@@ -40,6 +41,7 @@ cleanly (AGENTS.md, "Boot check"; 20 to 40 s a boot).
 
 Other tests that need a guest (AGENTS.md says how): Gamepad Probe with
 `GAMEPAD_PROBE=test`, "SheepRazor GL Test" and its variants, "QD Check",
-`tools/guestwin/hostcheck.py`, "SheepRazor TM Test" with `tools/timer/tmread.py`.
+`tools/guestwin/hostcheck.py`, "SheepRazor TM Test" with `tools/timer/tmread.py`,
+"SheepRazor Vector Test" with `tools/vec/vecread.py` (Mac OS 9.1 to 9.2.2).
 
 A new test folder gets a row here.

@@ -1100,7 +1100,7 @@ bool powerpc_jit::gen_sse2_vspltisb(int mnemo, int vD, int SIMM, int unused)
 		break;
 	}
 	default:
-		const uint32 value = ((uint8)SIMM) * 0x01010101;
+		const uint32 value = ((uint8)SIMM) * 0x01010101u;
 		gen_mov_32(x86_immediate_operand(value), REG_T0_ID);
 		gen_sse2_vsplat(vD, REG_T0_ID);
 		break;
@@ -1146,7 +1146,7 @@ bool powerpc_jit::gen_sse2_vspltish(int mnemo, int vD, int SIMM, int unused)
 		break;
 	}
 	default:
-		const uint32 value = ((uint16)SIMM) * 0x10001;
+		const uint32 value = ((uint16)SIMM) * 0x10001u;
 		gen_mov_32(x86_immediate_operand(value), REG_T0_ID);
 		gen_sse2_vsplat(vD, REG_T0_ID);
 		break;

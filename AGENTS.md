@@ -182,8 +182,10 @@ The result is `SheepRazor` in that folder.
   `/proc/sys/kernel/core_pattern` says (the working directory when it is
   `core`, else `coredumpctl`). Read it with `gdb -batch -ex 'thread
   apply all bt' BINARY CORE`. A memory fault that the emulator's own
-  handler cannot skip prints `SIGSEGV`, the host pc and the PowerPC
-  registers on standard error, then quits, with no core.
+  handler does not skip prints `SIGSEGV`, the host pc and the PowerPC
+  registers on standard error, then quits, with no core. One it means to
+  skip but cannot (Diagnosis, Crashes and hangs, guest faults) prints
+  its own `SIGSEGV:` line and the registers, and leaves a core.
 - Makefile.in has no header dependencies. After editing a header, delete
   the objects that use it.
 - hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
@@ -613,6 +615,14 @@ boot of one host crashed (the 64-bit Windows JIT, 2026-12-21).
   `--env NAME=VALUE` and `--pref LINE` add to the emulator's environment
   and prefs: `--env SS_JIT_DENY=all`, for one. The top of the script
   lists the rest.
+- The guest gets `ether slirp`, whatever the VM's own `ether` line says
+  (`--no-ether` leaves it out). The first packet reaches the guest as
+  the Finder starts, and the emulator's work in that interrupt used to
+  allocate from the system heap, at every start (PLAN.md, Fix wave,
+  `fix/linux-fp-start`). The emulator now prints `WARNING: ... at
+  interrupt time` when its own interrupt work calls the guest's Memory
+  Manager (`Mac_sysalloc`, `Mac_sysfree`), and the check counts that
+  line as a fault.
 - Nothing shows on the host: on macOS the guest runs in seamless mode
   with its windows held back, on Linux with SDL's offscreen driver, and
   no sound is played. `--show` uses the display and the sound output.
@@ -1010,6 +1020,19 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   in Startup Items with `hcopy -m`. `--spin` makes the main task never
   yield, and `--weights W,W` gives the tasks weights. The docstring says
   what each run should show.
+- `python3 tools/vec/mkvectest.py` makes "SheepRazor Vector Test", a
+  guest program that keeps a value in each of v0 to v19 and looks at
+  them for 5 seconds while a Time Manager task of its own writes other
+  values into them at interrupt time, every millisecond. Put it in
+  Startup Items of a disk copy; `python3 tools/vec/vecread.py --port N`
+  (the testctl port) waits for it and exits 0 when no register was seen
+  to change. The pseudo-kernel keeps the vector registers, VSCR, VRSAVE
+  and FPSCR of each native context an interrupt ends (`PkKeptVectors`);
+  run this after a change to its context switches. On an HFS+ disk,
+  which hfsutils cannot write, macOS can put the file there: attach a
+  copy of the image with `hdiutil attach -nobrowse`, write the data
+  fork, the resource fork (`FILE/..namedfork/rsrc`) and the type and
+  creator (`xattr -wx com.apple.FinderInfo`), and detach.
 - `tests/newworld/run.sh` tests the pseudo-kernel and the sound hardware
   without a ROM: the wait table and the emulation thread's sleep alone,
   the MP services on a clock of the test's own, the DBDMA channel and
@@ -1097,11 +1120,30 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     With `ignoresegv false` the emulator prints `SIGSEGV`, the registers
     and the code, and ends (on macOS as a crash, with a report). With
     the AArch64 JIT the pc is where the block began.
+  - Stepping over an access means decoding the host instruction that
+    made it. On x86 hosts the handler knows the integer moves and the SSE
+    moves (a guest FP or AltiVec store is a `movsd`, `movups` or
+    `movdqa`); a vector load is stepped over on Linux x86-64 only. An
+    instruction it does not know prints `SIGSEGV: the access to ADDRESS
+    cannot be stepped over`, with the instruction's address and bytes,
+    then the guest's pc, registers and code, and the process ends at the
+    fault (with a core where the system keeps one). Until 2026-12-23 it
+    ended there with nothing said, and that is how every guest vector
+    store outside guest memory ended the emulator. `tests/sigsegv/run.sh`
+    checks the moves and the report on Linux x86-64, without a guest.
   - Boots, the Finder, Graphing Calculator, Kid Pix, the QuickTime Player,
     the Quake III demo and the test programs met no illegal instruction on
     9.0.4 or 9.2.2 (2026-12-22), and one bad access in all (PLAN.md,
     "Open faults", guest faults). A fault line is therefore news: find
     its cause before setting an item to true to get past it.
+  - A fault in the guest's Memory Manager (a routine named `__NewPtr`,
+    `__NewHandle` or the like, or code just after the fragment that
+    exports them), "error type 41" as the Finder starts, or a start that
+    loops there: suspect a damaged heap, and emulator code that calls
+    the Memory Manager from an interrupt. The emulator's interrupt work
+    (`emul_op_irq`) runs between any two guest instructions, so it may
+    not allocate or free guest memory; memory of its own in the guest's
+    address space comes from `SheepMem`.
   - `tests/fault/run.sh` checks both behaviours for an illegal word and a
     trap, without a ROM. `tests/boot/run.sh VM_FOLDER COUNT` boots a
     guest of yours COUNT times with the JIT on and off and with both
