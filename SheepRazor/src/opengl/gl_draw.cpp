@@ -333,16 +333,17 @@ static void stencil_state(const Attribs &a, gpu::State &s)
 
 // Unit 1 is applied to what unit 0 made (or to the colour, if unit 0
 // draws nothing), in the shader: see rave.frag.hlsl
-static void unit1_state(Context *c, gpu::State &s)
+// Returns unit 1's texture, or NULL where the unit draws nothing.
+static const Texture *unit1_state(Context *c, gpu::State &s)
 {
 	const TexUnit &unit = c->a.tu[1];
 	if (unit.texture_2d && units_available() < 2) {
 		Missing("texture unit 1 (this build's Direct3D shaders have one sampler)");
-		return;
+		return NULL;
 	}
 	const Texture *t1 = unit_texture(c, 1);
 	if (!t1)
-		return;
+		return NULL;
 	s.texture1 = t1->gpu;
 	s.volume1 = t1->target == GL_TEXTURE_3D;
 	sampling(t1, s.sample1, s.filter1, s.max_level1, s.min_lod1, s.max_lod1);
@@ -363,10 +364,11 @@ static void unit1_state(Context *c, gpu::State &s)
 		if (!alpha_only)
 			memcpy(s.env_color1, unit.env_color, sizeof(s.env_color1));
 		break;
-	default:		// GL_MODULATE, and GL_COMBINE_EXT (see env_mode_ok in gl_texture.cpp)
+	default:		// GL_MODULATE; GL_COMBINE_EXT is combiner_state()'s, and only without combiners comes to this
 		s.env1 = gpu::ENV1_MODULATE;
 		break;
 	}
+	return t1;
 }
 
 // Unit 0's texture t, and what its environment does with the vertex colour
@@ -405,7 +407,7 @@ static void unit0_state(const Attribs &a, const Texture *t, gpu::State &s, Env &
 		s.tex_op = gpu::TEXOP_BLEND | (intensity ? gpu::TEXOP_ALPHA_BLEND : 0);
 		memcpy(s.env_color, a.tu[0].env_color, sizeof(s.env_color));
 		break;
-	default:		// GL_MODULATE, and GL_COMBINE_EXT (see env_mode_ok in gl_texture.cpp)
+	default:		// GL_MODULATE; GL_COMBINE_EXT is combiner_state()'s, and only without combiners comes to this
 		s.tex_op = gpu::TEXOP_MODULATE;
 		env.kd_color = true;
 		break;
@@ -414,6 +416,148 @@ static void unit0_state(const Attribs &a, const Texture *t, gpu::State &s, Env &
 	// what emit() gives, which holds the fog factor and the fog colour
 	if (a.fog)
 		s.tex_op |= 3;
+}
+
+// --- The texture environment as a combiner ---
+//
+// GL_COMBINE_EXT (EXT_texture_env_combine's addition to 3.8.9, with what
+// ARB_texture_env_combine and the two texture_env_dot3 extensions add to
+// it): the unit's colour and alpha are each a function of up to three
+// arguments, each a source (the unit's texture, its environment colour,
+// the fragment's colour, what the unit before left) seen through an
+// operand, then scaled by 1, 2 or 4 and kept between 0 and 1. The engine
+// draws that as gpu::Combine says.
+//
+// Every older environment is such a combiner too, for each base format
+// (OpenGL 1.2.1's table 3.11 and ARB_texture_env_add; GL_BLEND needs the
+// texture's colour as the third argument, which the ARB's extension
+// allows). So where one unit is a combiner the other is drawn as one as
+// well, and the engine has one way of drawing two units of combiners
+// instead of every pairing of the two kinds.
+
+static unsigned combine_source(uint32 source)
+{
+	switch (source) {
+	case GL_CONSTANT_EXT: return gpu::CS_CONSTANT;
+	case GL_PRIMARY_COLOR_EXT: return gpu::CS_PRIMARY;
+	case GL_PREVIOUS_EXT: return gpu::CS_PREVIOUS;
+	}
+	return gpu::CS_TEXTURE;
+}
+
+static unsigned combine_function(uint32 f)
+{
+	switch (f) {
+	case GL_REPLACE: return gpu::CF_REPLACE;
+	case GL_ADD: return gpu::CF_ADD;
+	case GL_ADD_SIGNED_EXT: return gpu::CF_ADD_SIGNED;
+	case GL_INTERPOLATE_EXT: return gpu::CF_INTERPOLATE;
+	case GL_SUBTRACT_ARB: return gpu::CF_SUBTRACT;
+	case GL_DOT3_RGB_ARB: case GL_DOT3_RGB_EXT: return gpu::CF_DOT3_RGB;
+	case GL_DOT3_RGBA_ARB: case GL_DOT3_RGBA_EXT: return gpu::CF_DOT3_RGBA;
+	}
+	return gpu::CF_MODULATE;
+}
+
+// The combiner that a unit's environment is, for its texture t
+static gpu::Combine combiner_of(const TexUnit &unit, const Texture *t)
+{
+	using namespace gpu;
+	Combine cb;
+	const bool colour = t->base != GL_ALPHA;
+	if (unit.env_mode == GL_COMBINE_EXT) {
+		unsigned rgb[3], alpha[3];
+		for (int i = 0; i < 3; i++) {
+			rgb[i] = combine_arg(combine_source(unit.source_rgb[i]), unit.operand_rgb[i] - GL_SRC_COLOR);
+			alpha[i] = combine_arg(combine_source(unit.source_alpha[i]), unit.operand_alpha[i] == GL_ONE_MINUS_SRC_ALPHA ? 1 : 0);
+		}
+		// A texture's missing alpha is one in its texels as the engine has
+		// them; a missing colour is one there too, and black as a source
+		// (the extensions' table 3.23)
+		cb.rgb = (uint16_t)(combine_rgb(combine_function(unit.combine_rgb), rgb[0], rgb[1], rgb[2]) | (colour ? 0 : COMBINE_NO_COLOR));
+		cb.alpha = combine_alpha(combine_function(unit.combine_alpha), alpha[0], alpha[1], alpha[2]);
+		// EXT_texture_env_dot3's two functions are not scaled, the ARB's are
+		// (ARB_texture_env_dot3, issue 2)
+		const bool unscaled = unit.combine_rgb == GL_DOT3_RGB_EXT || unit.combine_rgb == GL_DOT3_RGBA_EXT;
+		cb.rgb_scale = unscaled ? 1 : (uint8_t)unit.rgb_scale;
+		cb.alpha_scale = (uint8_t)unit.alpha_scale;
+		return cb;
+	}
+	// The older environments. What a base format lacks, the unit before
+	// gives: its colour for GL_ALPHA, its alpha for those without alpha.
+	const unsigned tc = combine_arg(CS_TEXTURE, CO_COLOR), pc = combine_arg(CS_PREVIOUS, CO_COLOR), kc = combine_arg(CS_CONSTANT, CO_COLOR);
+	const unsigned ta = combine_arg(CS_TEXTURE, 0), pa = combine_arg(CS_PREVIOUS, 0), ka = combine_arg(CS_CONSTANT, 0);
+	const bool alpha = has_alpha(t->base), intensity = t->base == GL_INTENSITY;
+	cb.rgb = combine_rgb(CF_REPLACE, pc);
+	cb.alpha = combine_alpha(CF_REPLACE, pa);
+	switch (unit.env_mode) {
+	case GL_REPLACE:
+		if (colour)
+			cb.rgb = combine_rgb(CF_REPLACE, tc);
+		if (alpha)
+			cb.alpha = combine_alpha(CF_REPLACE, ta);
+		break;
+	case GL_DECAL:		// GL_RGB and GL_RGBA only (see unit_texture); GL_RGB's alpha is one
+		cb.rgb = combine_rgb(CF_INTERPOLATE, tc, pc, combine_arg(CS_TEXTURE, CO_ALPHA));
+		break;
+	case GL_BLEND:
+		if (colour)
+			cb.rgb = combine_rgb(CF_INTERPOLATE, kc, pc, tc);
+		if (intensity)
+			cb.alpha = combine_alpha(CF_INTERPOLATE, ka, pa, ta);
+		else if (alpha)
+			cb.alpha = combine_alpha(CF_MODULATE, pa, ta);
+		break;
+	case GL_ADD:
+		if (colour)
+			cb.rgb = combine_rgb(CF_ADD, pc, tc);
+		if (alpha)
+			cb.alpha = combine_alpha(intensity ? CF_ADD : CF_MODULATE, pa, ta);
+		break;
+	default:			// GL_MODULATE
+		if (colour)
+			cb.rgb = combine_rgb(CF_MODULATE, pc, tc);
+		if (alpha)
+			cb.alpha = combine_alpha(CF_MODULATE, pa, ta);
+		break;
+	}
+	return cb;
+}
+
+// Whether the units, with textures t0 and t1 (NULL for a unit that draws
+// nothing), are drawn as combiners. Those that are GL_COMBINE_EXT are; and
+// so are the older environments where the older way of drawing them puts
+// the fog in too early: with a second unit, which would be applied to the
+// fogged colour, and under GL_ADD, whose sum would not be clamped before
+// the fog (OpenGL 1.2.1, 3.10: the fog works on the colour that texturing
+// leaves). Everything else is drawn as before.
+static bool combiners_wanted(const Attribs &a, const Texture *t0, const Texture *t1)
+{
+	if (!t0 && !t1)
+		return false;
+	if ((t0 && a.tu[0].env_mode == GL_COMBINE_EXT) || (t1 && a.tu[1].env_mode == GL_COMBINE_EXT))
+		return true;
+	return a.fog && (t1 || a.tu[0].env_mode == GL_ADD);
+}
+
+// The units as combiners, in place of what unit0_state() and unit1_state()
+// made of their environments. The vertices bring the fragment's colour as
+// it is, and the fog in kd and ks (see emit), which the engine applies
+// once both units are done.
+static void combiner_state(const Attribs &a, const Texture *t0, const Texture *t1, gpu::State &s, Env &env)
+{
+	s.tex_op = gpu::TEXOP_COMBINE | (a.fog ? gpu::TEXOP_MODULATE | gpu::TEXOP_HIGHLIGHT : 0);
+	if (t0) {
+		s.combine = combiner_of(a.tu[0], t0);
+		memcpy(s.env_color, a.tu[0].env_color, sizeof(s.env_color));
+	}
+	if (t1) {
+		s.env1 = gpu::ENV1_COMBINE;
+		s.combine1 = combiner_of(a.tu[1], t1);
+		memcpy(s.env_color1, a.tu[1].env_color, sizeof(s.env_color1));
+	}
+	env.textured = true;
+	env.kd_color = env.ks_color = env.alpha_one = false;
 }
 
 static uint8 blend_op(uint32 equation)
@@ -489,9 +633,15 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 	for (int i = 0; i < 3; i++)
 		env.fog_rgb[i] = clamp01(a.fog_color[i]);
 
-	unit1_state(c, s);
-	if (const Texture *t = unit_texture(c, 0))
-		unit0_state(a, t, s, env);
+	const Texture *t1 = unit1_state(c, s), *t0 = unit_texture(c, 0);
+	if (t0)
+		unit0_state(a, t0, s, env);
+	if (combiners_wanted(a, t0, t1)) {
+		if (gpu::Combiners())
+			combiner_state(a, t0, t1, s, env);
+		else
+			Missing("the texture environment's combiners (this build's Direct3D shaders are older)");
+	}
 	// What the vertices need beyond gpu::Vertex
 	env.volume = s.volume || s.volume1;
 	// The colour sum (OpenGL 1.2.1, 3.9; EXT_secondary_color): lighting's

@@ -1167,15 +1167,16 @@ static void environments()
 	check("the environment colour: kept, clamped, given back", get_float(scratch) == 0.25f && get_float(scratch + 4) == 0.5f
 		&& get_float(scratch + 8) == 1 && get_float(scratch + 12) == 0);
 
-	// As Apple's 1.2.4 answers (mkglstate.py, suite answers): the combine
-	// parameters are taken without an error; glPrioritizeTextures leaves a
-	// bound texture's priority and sets another's
+	// The combiner's values are kept (EXT_texture_env_combine; Apple's
+	// 1.2.4 took them and kept none): test_texenv.cpp has all of them
 	C(glTexEnvi, GL_TEXTURE_ENV, 0x8571, GL_MODULATE);		// GL_COMBINE_RGB_EXT
 	C(glTexEnvi, GL_TEXTURE_ENV, 0x8573, 2);				// GL_RGB_SCALE_EXT
 	C(glTexEnvi, GL_TEXTURE_ENV, 0x8580, 0x1702);			// GL_SOURCE0_RGB_EXT, GL_TEXTURE
 	check("the combine parameters: no error", C(glGetError) == 0);
 	C(glTexEnvi, GL_TEXTURE_ENV, 0x8570, GL_MODULATE);
 	check("another parameter: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
+	// As Apple's 1.2.4 answers (mkglstate.py, suite answers):
+	// glPrioritizeTextures leaves a bound texture's priority and sets another's
 	C(glBindTexture, GL_TEXTURE_2D, 88);
 	C(glBindTexture, GL_TEXTURE_2D, 89);
 	WriteMacInt32(scratch, 88); WriteMacInt32(scratch + 4, 89);
@@ -1211,11 +1212,70 @@ static void environments()
 	plain_texture(93, GL_RGBA);
 	d = one_triangle();
 	check("GL_DECAL on an RGBA texture", d && d->s.texture && d->s.tex_op == gpu::TEXOP_DECAL);
+	// GL_COMBINE_EXT: the unit is drawn as a combiner (gpu::Combine), here
+	// the one a new context has, with the colour's scale of 2 from above
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);
 	C(glGetTexEnviv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, scratch);
 	d = one_triangle();
-	check("GL_COMBINE_EXT is taken, as Apple's takes it, and drawn as GL_MODULATE", C(glGetError) == 0
-		&& ReadMacInt32(scratch) == GL_COMBINE_EXT && d && d->s.tex_op == 1);
+	{
+		using namespace gpu;
+		const unsigned texture = combine_arg(CS_TEXTURE, CO_COLOR), previous = combine_arg(CS_PREVIOUS, CO_COLOR);
+		const uint16 modulate = combine_rgb(CF_MODULATE, texture, previous, combine_arg(CS_CONSTANT, CO_ALPHA));
+		const uint16 modulate_alpha = combine_alpha(CF_MODULATE, CS_TEXTURE, CS_PREVIOUS, CS_CONSTANT);
+		check("GL_COMBINE_EXT is drawn as a combiner", C(glGetError) == 0 && ReadMacInt32(scratch) == GL_COMBINE_EXT && d
+			&& d->s.tex_op == TEXOP_COMBINE && d->s.combine.rgb == modulate && d->s.combine.alpha == modulate_alpha
+			&& d->s.combine.rgb_scale == 2 && d->s.combine.alpha_scale == 1 && d->s.env1 == 0);
+		check("...whose vertices bring the colour as it is, and no scale or highlight", d && d->v[0].kr == 1 && d->v[0].sr == 0);
+		C(glTexEnvi, GL_TEXTURE_ENV, 0x8573, 1);
+		// An alpha texture has no colour to give a combiner (table 3.23)
+		plain_texture(92, GL_ALPHA);
+		d = one_triangle();
+		check("an alpha texture is black as a combiner's source", d && d->s.combine.rgb == (modulate | COMBINE_NO_COLOR));
+		plain_texture(93, GL_RGBA);
+		// The dot products: the EXT's are not scaled, the ARB's are
+		C(glTexEnvi, GL_TEXTURE_ENV, 0x8573, 4);
+		C(glTexEnvi, GL_TEXTURE_ENV, 0x8571, 0x8740);		// GL_DOT3_RGB_EXT
+		d = one_triangle();
+		check("GL_DOT3_RGB_EXT is not scaled", d && (d->s.combine.rgb & 7) == CF_DOT3_RGB && d->s.combine.rgb_scale == 1);
+		C(glTexEnvi, GL_TEXTURE_ENV, 0x8571, 0x86af);		// GL_DOT3_RGBA_ARB
+		d = one_triangle();
+		check("GL_DOT3_RGBA_ARB is", d && (d->s.combine.rgb & 7) == CF_DOT3_RGBA && d->s.combine.rgb_scale == 4);
+		C(glTexEnvi, GL_TEXTURE_ENV, 0x8571, GL_MODULATE);
+		C(glTexEnvi, GL_TEXTURE_ENV, 0x8573, 1);
+		// Unit 1 with an older environment beside a combiner is one too
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+		C(glEnable, GL_TEXTURE_2D);
+		plain_texture(94, GL_RGBA);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+		d = one_triangle();
+		check("an older environment beside a combiner is drawn as one", d && d->s.tex_op == TEXOP_COMBINE && d->s.env1 == ENV1_COMBINE
+			&& d->s.combine1.rgb == combine_rgb(CF_INTERPOLATE, texture, previous, combine_arg(CS_TEXTURE, CO_ALPHA))
+			&& d->s.combine1.alpha == combine_alpha(CF_REPLACE, CS_PREVIOUS));
+		// Two older environments are drawn as ever, unless fog is on, which
+		// comes after both
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		d = one_triangle();
+		check("two older environments are not combiners", d && d->s.tex_op == TEXOP_MODULATE && d->s.env1 == ENV1_DECAL
+			&& d->v[0].kr == d->v[0].r);
+		C(glEnable, GL_FOG);
+		d = one_triangle();
+		check("...but with fog they are, and the fog comes after both", d && d->s.tex_op == (TEXOP_COMBINE | 3)
+			&& d->s.env1 == ENV1_COMBINE && d->s.combine.rgb == combine_rgb(CF_MODULATE, previous, texture));
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+		C(glDisable, GL_TEXTURE_2D);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
+		d = one_triangle();
+		check("one older environment with fog is not", d && d->s.tex_op == 3 && d->s.env1 == 0);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
+		d = one_triangle();
+		check("...unless it is GL_ADD, whose sum is clamped before the fog", d && d->s.tex_op == (TEXOP_COMBINE | 3)
+			&& d->s.combine.rgb == combine_rgb(CF_ADD, previous, texture));
+		C(glDisable, GL_FOG);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);
+		C(glGetTexEnviv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, scratch);
+	}
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, 0x0bad);
 	C(glGetTexEnviv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, scratch);
 	check("an environment there is not: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM && ReadMacInt32(scratch) == GL_COMBINE_EXT);

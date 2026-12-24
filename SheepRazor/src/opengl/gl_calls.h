@@ -64,6 +64,40 @@ Texture &target_texture(Context *c, uint32 target);	// GL_TEXTURE_1D or GL_TEXTU
 uint32 texture_base_format(uint32 internal);	// Of an internal format, or 0 for one that is not
 bool has_alpha(uint32 base);				// Whether a base format has alpha
 
+// The combiner's values among glTexEnv's parameter names (the names of
+// EXT_texture_env_combine), by what each takes
+enum {
+	COMBINE_NOT, COMBINE_FUNCTION_RGB, COMBINE_FUNCTION_ALPHA, COMBINE_SOURCE, COMBINE_OPERAND_RGB,
+	COMBINE_OPERAND_ALPHA, COMBINE_SCALE
+};
+inline int combine_value(uint32 pname)
+{
+	if (pname == GL_COMBINE_RGB_EXT) return COMBINE_FUNCTION_RGB;
+	if (pname == GL_COMBINE_ALPHA_EXT) return COMBINE_FUNCTION_ALPHA;
+	if (pname == GL_RGB_SCALE_EXT || pname == GL_ALPHA_SCALE) return COMBINE_SCALE;
+	if ((pname >= GL_SOURCE0_RGB_EXT && pname <= GL_SOURCE2_RGB_EXT) || (pname >= GL_SOURCE0_ALPHA_EXT && pname <= GL_SOURCE2_ALPHA_EXT))
+		return COMBINE_SOURCE;
+	if (pname >= GL_OPERAND0_RGB_EXT && pname <= GL_OPERAND2_RGB_EXT) return COMBINE_OPERAND_RGB;
+	if (pname >= GL_OPERAND0_ALPHA_EXT && pname <= GL_OPERAND2_ALPHA_EXT) return COMBINE_OPERAND_ALPHA;
+	return COMBINE_NOT;
+}
+// Where a unit keeps one of them, as a number: the scales are floats, and
+// the rest names. 'scale' says which.
+inline void *combine_slot(TexUnit &u, uint32 pname, bool &scale)
+{
+	scale = pname == GL_RGB_SCALE_EXT || pname == GL_ALPHA_SCALE;
+	switch (combine_value(pname)) {
+	case COMBINE_FUNCTION_RGB: return &u.combine_rgb;
+	case COMBINE_FUNCTION_ALPHA: return &u.combine_alpha;
+	case COMBINE_SCALE: return pname == GL_RGB_SCALE_EXT ? &u.rgb_scale : &u.alpha_scale;
+	case COMBINE_SOURCE:
+		return pname >= GL_SOURCE0_ALPHA_EXT ? &u.source_alpha[pname - GL_SOURCE0_ALPHA_EXT] : &u.source_rgb[pname - GL_SOURCE0_RGB_EXT];
+	case COMBINE_OPERAND_RGB: return &u.operand_rgb[pname - GL_OPERAND0_RGB_EXT];
+	case COMBINE_OPERAND_ALPHA: return &u.operand_alpha[pname - GL_OPERAND0_ALPHA_EXT];
+	}
+	return NULL;
+}
+
 // How an image lies in the guest's memory: values per pixel, bytes per
 // value, per pixel and per row
 struct ImageRows {

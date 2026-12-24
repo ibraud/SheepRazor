@@ -867,12 +867,28 @@ static uint32 on_TexParameterv(Context *c, int f, const Arg *a)
 	return 0;
 }
 
+// One of the combiner's values (see combine_value), which check_TexEnv has
+// found to be one it takes: v is the name, or the scale
+static void set_combine(TexUnit &unit, uint32 pname, float v)
+{
+	bool scale;
+	void *slot = combine_slot(unit, pname, scale);
+	if (!slot)
+		return;
+	if (scale)
+		*(float *)slot = v;
+	else
+		*(uint32 *)slot = (uint32)v;
+}
+
 static uint32 on_TexEnv(Context *c, int f, const Arg *a)
 {
 	if (a[0].u == GL_TEXTURE_ENV && a[1].u == GL_TEXTURE_ENV_MODE)
 		c->a.tu[c->active_unit].env_mode = f == F_glTexEnvf ? (uint32)a[2].d : a[2].u;
 	else if (a[0].u == GL_TEXTURE_FILTER_CONTROL_EXT)		// Kept
 		c->a.tu[c->active_unit].lod_bias = f == F_glTexEnvf ? (float)a[2].d : (float)(int32)a[2].u;
+	else if (a[0].u == GL_TEXTURE_ENV)
+		set_combine(c->a.tu[c->active_unit], a[1].u, f == F_glTexEnvf ? (float)a[2].d : (float)(int32)a[2].u);
 	return 0;
 }
 
@@ -893,6 +909,8 @@ static uint32 on_TexEnvv(Context *c, int f, const Arg *a)
 	else if (a[1].u == GL_TEXTURE_ENV_COLOR)
 		for (int i = 0; i < 4; i++)
 			unit.env_color[i] = clamp01(f == F_glTexEnvfv ? bef(p + 4 * i) : read_value(p + 4 * i, GL_INT, true));
+	else
+		set_combine(unit, a[1].u, f == F_glTexEnvfv ? bef(p) : (float)(int32)be32(p));
 	return 0;
 }
 

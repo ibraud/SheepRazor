@@ -774,7 +774,7 @@ set glTexEnv mode GL_DECAL (textured): changes the drawing
 set glTexEnv mode GL_BLEND (textured): changes the drawing
 set glTexEnv mode GL_REPLACE (textured): changes the drawing
 set glTexEnv mode GL_ADD (textured): changes the drawing
-set glTexEnv mode GL_COMBINE_EXT (textured): no change
+set glTexEnv mode GL_COMBINE_EXT (textured): changes the drawing
 set glTexEnv GL_TEXTURE_ENV_COLOR (textured, mode GL_BLEND): changes the drawing
 set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP (textured): changes the drawing
 set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP_TO_EDGE (textured): changes the drawing

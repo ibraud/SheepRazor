@@ -309,29 +309,48 @@ uint32 check_TexEnv(Context *, int f, const Arg *a)
 		return E;
 	if (pname == GL_TEXTURE_ENV_COLOR)
 		return vector ? 0 : E;
-	// The parameters of GL_EXT_texture_env_combine (GL_COMBINE_RGB_EXT to
-	// GL_RGB_SCALE_EXT, the sources and operands, GL_ALPHA_SCALE): Apple's
-	// 1.2.4 takes them without an error, though it does not name the
-	// extension and glGet refuses them. Taken here too, and not kept.
-	if ((pname >= 0x8571 && pname <= 0x8573) || (pname >= 0x8580 && pname <= 0x8582) || (pname >= 0x8588 && pname <= 0x858a)
-		|| (pname >= 0x8590 && pname <= 0x8592) || (pname >= 0x8598 && pname <= 0x859a) || pname == 0x0d1c)
-		return 0;
-	if (pname != GL_TEXTURE_ENV_MODE)
+	const int kind = combine_value(pname);
+	if (pname != GL_TEXTURE_ENV_MODE && kind == COMBINE_NOT)
 		return E;
 	double v;
 	if (!vector)
 		v = is_float ? a[2].d : (double)(int32)a[2].u;
 	else if (!value_at(a[2].u, is_float, v))
 		return 0;
-	return v == GL_MODULATE || v == GL_DECAL || v == GL_BLEND || v == GL_REPLACE || v == GL_ADD || v == GL_COMBINE_EXT
-		? 0 : E;
+	if (pname == GL_TEXTURE_ENV_MODE)
+		return v == GL_MODULATE || v == GL_DECAL || v == GL_BLEND || v == GL_REPLACE || v == GL_ADD || v == GL_COMBINE_EXT
+			? 0 : E;
+	// The combiner's values. The errors are those of EXT_texture_env_combine
+	// as ARB_texture_env_combine widens it (its issue 7): GL_SUBTRACT_ARB is
+	// a function, and the third argument takes every operand the first two
+	// take. The dot products are functions of the colour only
+	// (ARB_texture_env_dot3's errors). Apple's 1.2.4 took all of these
+	// without an error, whatever the value, and kept none.
+	if (kind == COMBINE_SCALE)
+		return v == 1 || v == 2 || v == 4 ? 0 : V;
+	const uint32 e = v >= 0 && v < 65536 && v == (double)(uint32)v ? (uint32)v : 0xffffffffu;
+	switch (kind) {
+	case COMBINE_FUNCTION_RGB:
+		if (e == GL_DOT3_RGB_ARB || e == GL_DOT3_RGBA_ARB || e == GL_DOT3_RGB_EXT || e == GL_DOT3_RGBA_EXT)
+			return 0;
+		// Fall through
+	case COMBINE_FUNCTION_ALPHA:
+		return e == GL_REPLACE || e == GL_MODULATE || e == GL_ADD || e == GL_ADD_SIGNED_EXT || e == GL_INTERPOLATE_EXT
+			|| e == GL_SUBTRACT_ARB ? 0 : E;
+	case COMBINE_SOURCE:
+		return e == GL_TEXTURE || e == GL_CONSTANT_EXT || e == GL_PRIMARY_COLOR_EXT || e == GL_PREVIOUS_EXT ? 0 : E;
+	case COMBINE_OPERAND_RGB:
+		return e >= GL_SRC_COLOR && e <= GL_ONE_MINUS_SRC_ALPHA ? 0 : E;
+	}
+	return e == GL_SRC_ALPHA || e == GL_ONE_MINUS_SRC_ALPHA ? 0 : E;		// COMBINE_OPERAND_ALPHA
 }
 
 uint32 check_GetTexEnv(Context *, int, const Arg *a)
 {
 	if (a[0].u == GL_TEXTURE_FILTER_CONTROL_EXT)
 		return a[1].u == GL_TEXTURE_LOD_BIAS_EXT ? 0 : E;
-	return a[0].u == GL_TEXTURE_ENV && (a[1].u == GL_TEXTURE_ENV_MODE || a[1].u == GL_TEXTURE_ENV_COLOR) ? 0 : E;
+	return a[0].u == GL_TEXTURE_ENV && (a[1].u == GL_TEXTURE_ENV_MODE || a[1].u == GL_TEXTURE_ENV_COLOR
+		|| combine_value(a[1].u) != COMBINE_NOT) ? 0 : E;
 }
 
 uint32 check_TexParameter(Context *, int f, const Arg *a)
