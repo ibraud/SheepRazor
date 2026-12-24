@@ -52,7 +52,10 @@ static const struct { uint32 cap, count, group; } cap_groups[] = {
 	{GL_ALPHA_TEST, 1, COLOR_BUFFER_BIT}, {GL_BLEND, 1, COLOR_BUFFER_BIT}, {GL_DITHER, 1, COLOR_BUFFER_BIT},
 	{GL_INDEX_LOGIC_OP, 1, COLOR_BUFFER_BIT}, {GL_COLOR_LOGIC_OP, 1, COLOR_BUFFER_BIT},
 	{GL_AUTO_NORMAL, 1, EVAL_BIT}, {GL_MAP1_COLOR_4, 9, EVAL_BIT}, {GL_MAP2_COLOR_4, 9, EVAL_BIT},
-	{GL_SCISSOR_TEST, 1, SCISSOR_BIT}
+	{GL_SCISSOR_TEST, 1, SCISSOR_BIT},
+	// The imaging subset's, which are of the pixel group (table 6.21 on)
+	{gl_imaging::COLOR_TABLE, 3, PIXEL_MODE_BIT}, {gl_imaging::CONVOLUTION_1D, 3, PIXEL_MODE_BIT},
+	{gl_imaging::HISTOGRAM, 1, PIXEL_MODE_BIT}, {gl_imaging::MINMAX, 1, PIXEL_MODE_BIT}
 };
 
 // The flags drawing reads, from the capabilities
@@ -80,6 +83,10 @@ static void sync_flags(Attribs &a)
 	a.color_sum = e.count(GL_COLOR_SUM_EXT) != 0;
 	a.polygon_stipple = e.count(GL_POLYGON_STIPPLE) != 0;
 	a.line_stipple = e.count(GL_LINE_STIPPLE) != 0;
+	a.img.on = 0;
+	for (uint32 cap = gl_imaging::CONVOLUTION_1D; cap <= gl_imaging::POST_COLOR_MATRIX_COLOR_TABLE; cap++)
+		if (gl_imaging::capability_bit(cap) && e.count(cap))
+			a.img.on |= gl_imaging::capability_bit(cap);
 	for (int i = 0; i < 6; i++)
 		a.clip_on[i] = e.count(GL_CLIP_PLANE0 + i) != 0;
 	for (int i = 0; i < light::LIGHTS; i++)
@@ -115,6 +122,7 @@ static void restore(Context *c, const SavedAttribs &s)
 	}
 	if (m & PIXEL_MODE_BIT) {
 		COPY(read_buffer); COPY(zoom); COPY(transfer);
+		COPY(img);					// Its enables are put back below, by sync_flags
 	}
 	if (m & LIGHTING_BIT) {
 		a.lit = o.lit;
@@ -388,14 +396,6 @@ static uint32 on_PrioritizeTextures(Context *c, int, const Arg *a)
 	return 0;
 }
 
-// The calls Apple's OpenGL 1.2.4 exports and does nothing in: they return
-// with no error whatever they are given (measured with the software
-// renderer). These are the ones we do the same in.
-static uint32 on_AppleStub(Context *, int, const Arg *)
-{
-	return 0;
-}
-
 const CallEntry attrib_calls[] = {
 	{F_glPushAttrib, on_PushAttrib},
 	{F_glPopAttrib, on_PopAttrib},
@@ -408,40 +408,6 @@ const CallEntry attrib_calls[] = {
 	{F_glIndexPointer, on_ArrayPointerKept},
 	{F_glEdgeFlagPointer, on_ArrayPointerKept},
 	{F_glPrioritizeTextures, on_PrioritizeTextures},
-
-	// The imaging subset
-	{F_glColorTable, on_AppleStub},
-	{F_glColorSubTable, on_AppleStub},
-	{F_glColorTableParameterfv, on_AppleStub},
-	{F_glColorTableParameteriv, on_AppleStub},
-	{F_glCopyColorTable, on_AppleStub},
-	{F_glCopyColorSubTable, on_AppleStub},
-	{F_glGetColorTable, on_AppleStub},
-	{F_glGetColorTableParameterfv, on_AppleStub},
-	{F_glGetColorTableParameteriv, on_AppleStub},
-	{F_glConvolutionFilter1D, on_AppleStub},
-	{F_glConvolutionFilter2D, on_AppleStub},
-	{F_glConvolutionParameterf, on_AppleStub},
-	{F_glConvolutionParameterfv, on_AppleStub},
-	{F_glConvolutionParameteri, on_AppleStub},
-	{F_glConvolutionParameteriv, on_AppleStub},
-	{F_glCopyConvolutionFilter1D, on_AppleStub},
-	{F_glCopyConvolutionFilter2D, on_AppleStub},
-	{F_glGetConvolutionFilter, on_AppleStub},
-	{F_glGetConvolutionParameterfv, on_AppleStub},
-	{F_glGetConvolutionParameteriv, on_AppleStub},
-	{F_glSeparableFilter2D, on_AppleStub},
-	{F_glGetSeparableFilter, on_AppleStub},
-	{F_glHistogram, on_AppleStub},
-	{F_glGetHistogram, on_AppleStub},
-	{F_glGetHistogramParameterfv, on_AppleStub},
-	{F_glGetHistogramParameteriv, on_AppleStub},
-	{F_glResetHistogram, on_AppleStub},
-	{F_glMinmax, on_AppleStub},
-	{F_glGetMinmax, on_AppleStub},
-	{F_glGetMinmaxParameterfv, on_AppleStub},
-	{F_glGetMinmaxParameteriv, on_AppleStub},
-	{F_glResetMinmax, on_AppleStub},
 	{-1, NULL}
 };
 

@@ -29,6 +29,7 @@
 #include "video.h"
 #include "opengl.h"
 #include "gl_context.h"
+#include "gl_imaging.h"
 #include "gpu.h"
 #include "agl_font.h"
 
@@ -1300,6 +1301,92 @@ static void expect_near(const char *what, int x, int y, uint32 want, int toleran
 		failures++;
 	}
 }
+
+// --- The imaging subset: pixels through tables, a filter and the colour matrix ---
+
+// The calls go as a PowerPC program passes them (eight words in registers
+// for glSeparableFilter2D, a float among words for glConvolutionParameterf)
+// and the pixels through the GPU; what each stage should give is worked
+// out in tests/opengl/test_imaging.cpp
+static void imaging_tests()
+{
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW); C(glLoadIdentity);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	C(glPixelStorei, 0x0D05, 1);		// GL_PACK_ALIGNMENT
+	namespace I = gl_imaging;
+	const int LUMINANCE = 0x1909;
+
+	// A table that turns the colours over: (10, 200, 128) is (245, 55, 127)
+	const uint32 table = alloc(256 * 3);
+	for (int i = 0; i < 256 * 3; i++)
+		WriteMacInt8(table + i, 255 - i / 3);
+	C(glColorTable, I::COLOR_TABLE, GL_RGB, 256, GL_RGB, GL_UNSIGNED_BYTE, table);
+	expect_value("glColorTable: no error", C(glGetError), 0);
+	clear(0, 0, 0);
+	C(glEnable, I::COLOR_TABLE);
+	C(glRasterPos2i, 4, 4);
+	C(glDrawPixels, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, put_bytes({10, 200, 128}));
+	C(glDisable, I::COLOR_TABLE);
+	expect_pixel("glDrawPixels through a colour table", 4, 4, 0xf5377f);
+
+	// A filter of 1, 1, 1 with the edges repeated: 20, 100, 40 is 140, 160, 180
+	const uint32 row = put_bytes({20, 100, 40});
+	C(glConvolutionFilter2D, I::CONVOLUTION_2D, LUMINANCE, 3, 1, LUMINANCE, GL_FLOAT, put_floats({1, 1, 1}));
+	C(glConvolutionParameteri, I::CONVOLUTION_2D, I::CONVOLUTION_BORDER_MODE, I::REPLICATE_BORDER);
+	C(glEnable, I::CONVOLUTION_2D);
+	C(glRasterPos2i, 10, 4);
+	C(glDrawPixels, 3, 1, LUMINANCE, GL_UNSIGNED_BYTE, row);
+	C(glDisable, I::CONVOLUTION_2D);
+	expect_pixel("a filter with the edges repeated: left", 10, 4, 0x8c8c8c);
+	expect_pixel("...middle", 11, 4, 0xa0a0a0);
+	expect_pixel("...right", 12, 4, 0xb4b4b4);
+	// glConvolutionParameterf takes the mode as a float; with GL_REDUCE one pixel is left
+	C(glConvolutionParameterf, I::CONVOLUTION_2D, I::CONVOLUTION_BORDER_MODE, (float)I::REDUCE);
+	C(glEnable, I::CONVOLUTION_2D);
+	C(glRasterPos2i, 20, 4);
+	C(glDrawPixels, 3, 1, LUMINANCE, GL_UNSIGNED_BYTE, row);
+	C(glDisable, I::CONVOLUTION_2D);
+	expect_pixel("GL_REDUCE: the sum", 20, 4, 0xa0a0a0);
+	expect_pixel("GL_REDUCE: one pixel only", 21, 4, 0x000000);
+
+	// The separable filter: row 1, 2 and column 1, 3 over 10, 20 below 5, 8 is 113
+	C(glSeparableFilter2D, I::SEPARABLE_2D, LUMINANCE, 2, 2, LUMINANCE, GL_FLOAT, put_floats({1, 2}), put_floats({1, 3}));
+	C(glEnable, I::SEPARABLE_2D);
+	C(glRasterPos2i, 30, 4);
+	C(glDrawPixels, 2, 2, LUMINANCE, GL_UNSIGNED_BYTE, put_bytes({10, 20, 5, 8}));
+	C(glDisable, I::SEPARABLE_2D);
+	expect_pixel("the separable filter", 30, 4, 0x717171);
+
+	// The colour matrix: red and blue changed over, and counted by the
+	// histogram and the minimum and maximum on the way
+	C(glMatrixMode, I::MATRIX_MODE_COLOR);
+	C(glLoadMatrixf, put_floats({0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1}));
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glHistogram, I::HISTOGRAM, 2, GL_RGB, 0);
+	C(glMinmax, I::MINMAX, GL_RGB, 0);
+	C(glEnable, I::HISTOGRAM);
+	C(glEnable, I::MINMAX);
+	C(glRasterPos2i, 40, 4);
+	C(glDrawPixels, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, put_bytes({255, 51, 0}));
+	C(glDisable, I::HISTOGRAM);
+	C(glDisable, I::MINMAX);
+	C(glMatrixMode, I::MATRIX_MODE_COLOR); C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+	expect_pixel("the colour matrix", 40, 4, 0x0033ff);
+	const uint32 counts = alloc(16);
+	C(glGetHistogram, I::HISTOGRAM, 1, GL_RGB, GL_UNSIGNED_SHORT, counts);
+	expect_value("the histogram: red (0) in entry 0", ReadMacInt16(counts), 1);
+	expect_value("the histogram: blue (1) in entry 1", ReadMacInt16(counts + 10), 1);
+	const uint32 ends = alloc(24);
+	C(glGetMinmax, I::MINMAX, 1, GL_RGB, GL_FLOAT, ends);
+	expect_value("the minimum of green is 0.2", fabsf(read_float(ends + 4) - 0.2f) < 1e-6f, 1);
+	expect_value("the maximum of blue is 1", read_float(ends + 20) == 1.0f, 1);
+	expect_value("the imaging tests: no error", C(glGetError), 0);
+}
+
 
 static void pixel_fragment_tests()
 {
@@ -3341,6 +3428,7 @@ int main(int argc, char **argv)
 	floor_tests(ctx);
 	raster_tests();
 	pixel_fragment_tests();
+	imaging_tests();
 
 	// An offscreen pixel map of thousands of colours
 	Port off = make_port(0, 0, 32, 32, true, 16);

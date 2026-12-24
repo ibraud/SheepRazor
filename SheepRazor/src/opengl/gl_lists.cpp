@@ -39,7 +39,12 @@ const int unlisted_calls[] = {
 	F_glIndexPointer, F_glEdgeFlagPointer, F_glInterleavedArrays, F_glClientActiveTextureARB,
 	// An extension's name for an OpenGL 1.2 call: its handler makes that
 	// call, which the list then keeps
-	F_glTexImage3DEXT, F_glTexSubImage3DEXT, F_glCopyTexSubImage3DEXT, F_glDrawRangeElementsEXT, -1
+	F_glTexImage3DEXT, F_glTexSubImage3DEXT, F_glCopyTexSubImage3DEXT, F_glDrawRangeElementsEXT,
+	// The imaging subset's queries
+	F_glGetColorTable, F_glGetColorTableParameterfv, F_glGetColorTableParameteriv, F_glGetConvolutionFilter,
+	F_glGetConvolutionParameterfv, F_glGetConvolutionParameteriv, F_glGetSeparableFilter, F_glGetHistogram,
+	F_glGetHistogramParameterfv, F_glGetHistogramParameteriv, F_glGetMinmax, F_glGetMinmaxParameterfv,
+	F_glGetMinmaxParameteriv, -1
 };
 
 
@@ -160,6 +165,10 @@ static bool pointer_read(int f, const Arg *a, int &arg, uint64 &bytes)
 		bytes = (a[1].u == GL_TEXTURE_GEN_MODE ? 1 : 4) * (f == F_glTexGendv ? 8 : 4);
 		return true;
 	case F_glClipPlane: arg = 1; bytes = 32; return true;
+	// The imaging subset's: four values, or the border mode alone
+	case F_glColorTableParameterfv: case F_glColorTableParameteriv: arg = 2; bytes = 16; return true;
+	case F_glConvolutionParameterfv: case F_glConvolutionParameteriv:
+		arg = 2; bytes = a[1].u == gl_imaging::CONVOLUTION_BORDER_MODE ? 4 : 16; return true;
 	case F_glFogfv: case F_glFogiv: arg = 1; bytes = a[0].u == GL_FOG_COLOR ? 16 : 4; return true;
 	case F_glCallLists: {
 		const int size = name_size(a[1].u);
@@ -209,6 +218,10 @@ static bool record_image(Context *c, DisplayList &L, Command &cmd, int f, const 
 	case F_glTexSubImage1D: w = (int32)a[3].u; h = 1; format = a[4].u; type = a[5].u; at = 6; break;
 	case F_glDrawPixels: w = (int32)a[0].u; h = (int32)a[1].u; format = a[2].u; type = a[3].u; at = 4; break;
 	case F_glBitmap: w = (int32)a[0].u; h = (int32)a[1].u; format = GL_COLOR_INDEX; type = GL_BITMAP; at = 6; break;
+	// The imaging subset's tables and filters (gl_imaging.cpp): one row, but for the 2D filter
+	case F_glColorTable: case F_glColorSubTable: case F_glConvolutionFilter1D:
+		w = (int32)a[2].u; h = 1; format = a[3].u; type = a[4].u; at = 5; break;
+	case F_glConvolutionFilter2D: w = (int32)a[2].u; h = (int32)a[3].u; format = a[4].u; type = a[5].u; at = 6; break;
 	default: return false;
 	}
 	if (a[at].u == 0)
@@ -289,6 +302,18 @@ void record(Context *c, int f, const Arg *a)
 		if (k && last >= 0 && a[at_arg].u)
 			if (uint32 at = copy_guest(L, a[at_arg].u, (uint64)(last + k) * (f == F_glMap1d || f == F_glMap2d ? 8 : 4)))
 				x[at_arg].u = at;
+	} else if (f == F_glSeparableFilter2D) {
+		// A row of the width and a column of the height, each an image of one row
+		const uint64 extent[2] = {image_extent(c->ca, (int32)a[2].u, 1, a[4].u, a[5].u),
+			image_extent(c->ca, (int32)a[3].u, 1, a[4].u, a[5].u)};
+		for (int k = 0; k < 2; k++)
+			if (a[6 + k].u)
+				if (uint32 at = copy_guest(L, a[6 + k].u, extent[k])) {
+					x[6 + k].u = at;
+					cmd.snap = (int)L.snaps.size();
+				}
+		if (cmd.snap >= 0)
+			L.snaps.push_back(c->ca);
 	} else if (f == F_glPolygonStipple) {
 		// The pattern, and the pixel storage that says which bit comes first
 		if (a[0].u)

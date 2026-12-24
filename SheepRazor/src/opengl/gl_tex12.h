@@ -24,13 +24,14 @@ Texture *texture_of(Context *c, uint32 target);
 
 // The guest's image as 0xAARRGGBB in a texture's base format; false if the
 // memory is not the guest's. The caller has checked the format and type.
-bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out);
+bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out,
+	int dims = 0);
 
 // The error of an image's format and type for a texture, or GL_NO_ERROR
 uint32 tex_format_error(uint32 format, uint32 type);
 
 // The pixels read into c->colors (read_colors), through the pixel transfer, as a texture's
-void copied_pixels(Context *c, size_t pixels, uint32 base, std::vector<uint32> &image);
+bool copied_pixels(Context *c, int w, int h, int dims, uint32 base, std::vector<uint32> &image);
 
 // A 2D texture's level from an image already 0xAARRGGBB (NULL: none), and
 // a rectangle of one: for gl_compressed.cpp, which has checked everything

@@ -124,3 +124,30 @@ glSecondaryColorPointerEXT(4, *	Apple's stub makes no error; a size other than 3
 glSecondaryColorPointerEXT(3, 0x0BAD, *	Apple's stub makes no error; a type that is none is GL_INVALID_ENUM in the extension's text
 glGet*v(GL_LIGHT_MODEL_COLOR_CONTROL, *	OpenGL 1.2's separate specular colour (2.13.1), which Apple's refuses (GL_INVALID_ENUM): made here
 glLightModeli(GL_LIGHT_MODEL_COLOR_CONTROL, *	The same
+# The imaging subset of OpenGL 1.2 (3.6.3, 3.6.5, 6.1.6 to 6.1.10), which Apple's exports as calls that do nothing and whose names it refuses
+glGet*v(GL_CONVOLUTION_*D, *	The imaging subset: a stage that can be enabled; Apple's refuses the name
+glGet*v(GL_SEPARABLE_2D, *	The same
+glGet*v(GL_HISTOGRAM, *	The same
+glGet*v(GL_MINMAX, *	The same
+glGet*v(GL_COLOR_TABLE, *	The same
+glGet*v(GL_POST_CONVOLUTION_*	The same, and the scale and bias after convolution
+glGet*v(GL_POST_COLOR_MATRIX_*	The same, and the scale and bias after the colour matrix
+glGet*v(GL_COLOR_MATRIX*	The colour matrix and its stack's depth; Apple's refuses the names
+glGet*v(GL_MAX_COLOR_MATRIX_STACK_DEPTH, *	The same: 10 here
+glGet*v(GL_TRANSPOSE_COLOR_MATRIX_ARB, *	The same, transposed (GL_ARB_transpose_matrix names it for when the imaging subset is there)
+glIsEnabled(GL_*COLOR_TABLE) -> *	The colour tables can be enabled; Apple's refuses the names
+glEnable(GL_*COLOR_TABLE) -> err=0	The same
+glDisable(GL_*COLOR_TABLE) -> err=0	The same
+glMatrixMode(GL_COLOR) -> err=0	The colour matrix; Apple's refuses the mode
+glPixelTransferf(GL_POST_CO*_RED_SCALE, 2) -> err=0	The scales after convolution and after the colour matrix; Apple's refuses the names
+glColorTable(*-> err=INVALID_*	glColorTable's errors (3.6.3): a target that is none, a width that is no power of two; Apple's does nothing in it
+glGetColorTable*	The table and its state are answered; Apple's writes nothing
+glConvolutionFilter2D(0x0BAD*	A target that is none is an error; Apple's does nothing in it
+glGetConvolution*	The filter and its state are answered; Apple's writes nothing
+glGetSeparableFilter(*	The same
+glHistogram(*-> err=INVALID_*	glHistogram's errors (3.6.3); Apple's does nothing in it
+glGetHistogram*	The counts and the state are answered; Apple's writes nothing
+glResetHistogram(0x0BAD*	A target that is none is an error; Apple's does nothing in it
+glMinmax(0x0BAD*	The same
+glGetMinmax*	The values and the state are answered; Apple's writes nothing
+glResetMinmax(0x0BAD*	The same as glResetHistogram

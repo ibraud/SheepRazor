@@ -32,6 +32,8 @@ static uint32 on_MatrixMode(Context *c, int, const Arg *a)
 {
 	if (a[0].u >= GL_MODELVIEW && a[0].u <= GL_TEXTURE)
 		c->matrix_mode = a[0].u - GL_MODELVIEW;
+	else if (a[0].u == gl_imaging::MATRIX_MODE_COLOR)	// The colour matrix (OpenGL 1.2.1, 3.6.3): mode 3
+		c->matrix_mode = 3;
 	else
 		set_error(c, GL_INVALID_ENUM);
 	return 0;

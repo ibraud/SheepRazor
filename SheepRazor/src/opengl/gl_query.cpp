@@ -87,6 +87,8 @@ static bool get_capability(uint32 pname)
 	case GL_TEXTURE_3D: case GL_COLOR_SUM_EXT: case GL_SECONDARY_COLOR_ARRAY_EXT:
 		return true;
 	}
+	if (gl_imaging::capability_bit(pname))		// The imaging subset's stages
+		return true;
 	return (pname >= GL_MAP1_COLOR_4 && pname <= GL_MAP1_VERTEX_4) || (pname >= GL_MAP2_COLOR_4 && pname <= GL_MAP2_VERTEX_4);
 }
 
@@ -157,7 +159,29 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	case GL_VIEWPORT: FOUR(a.viewport);
 	case GL_SCISSOR_BOX: FOUR(a.scissor_box);
 	case GL_DEPTH_RANGE: kind = Q_UNIT; v[0] = a.depth_near; v[1] = a.depth_far; return 2;
-	case GL_MATRIX_MODE: ONE(GL_MODELVIEW + c->matrix_mode);
+	case GL_MATRIX_MODE: ONE(c->matrix_mode == 3 ? (uint32)gl_imaging::MATRIX_MODE_COLOR : GL_MODELVIEW + c->matrix_mode);
+	// The imaging subset's state that glGet answers (6.1.6, table 6.21 on)
+	case gl_imaging::COLOR_MATRIX: case gl_imaging::TRANSPOSE_COLOR_MATRIX: {
+		const Matrix &m = c->stacks[COLOR_STACK].back();
+		kind = Q_FLOAT;
+		for (int i = 0; i < 16; i++)
+			v[i] = pname == gl_imaging::COLOR_MATRIX ? m.m[i] : m.m[(i % 4) * 4 + i / 4];
+		return 16;
+	}
+	case gl_imaging::COLOR_MATRIX_STACK_DEPTH: ONE(c->stacks[COLOR_STACK].size());
+	case gl_imaging::MAX_COLOR_MATRIX_STACK_DEPTH: ONE(gl_imaging::COLOR_STACK_DEPTH);
+	case gl_imaging::POST_CONVOLUTION_RED_SCALE: case gl_imaging::POST_CONVOLUTION_GREEN_SCALE:
+	case gl_imaging::POST_CONVOLUTION_BLUE_SCALE: case gl_imaging::POST_CONVOLUTION_ALPHA_SCALE:
+		kind = Q_FLOAT; ONE(a.img.post_convolution_scale[pname - gl_imaging::POST_CONVOLUTION_RED_SCALE]);
+	case gl_imaging::POST_CONVOLUTION_RED_BIAS: case gl_imaging::POST_CONVOLUTION_GREEN_BIAS:
+	case gl_imaging::POST_CONVOLUTION_BLUE_BIAS: case gl_imaging::POST_CONVOLUTION_ALPHA_BIAS:
+		kind = Q_FLOAT; ONE(a.img.post_convolution_bias[pname - gl_imaging::POST_CONVOLUTION_RED_BIAS]);
+	case gl_imaging::POST_COLOR_MATRIX_RED_SCALE: case gl_imaging::POST_COLOR_MATRIX_GREEN_SCALE:
+	case gl_imaging::POST_COLOR_MATRIX_BLUE_SCALE: case gl_imaging::POST_COLOR_MATRIX_ALPHA_SCALE:
+		kind = Q_FLOAT; ONE(a.img.post_matrix_scale[pname - gl_imaging::POST_COLOR_MATRIX_RED_SCALE]);
+	case gl_imaging::POST_COLOR_MATRIX_RED_BIAS: case gl_imaging::POST_COLOR_MATRIX_GREEN_BIAS:
+	case gl_imaging::POST_COLOR_MATRIX_BLUE_BIAS: case gl_imaging::POST_COLOR_MATRIX_ALPHA_BIAS:
+		kind = Q_FLOAT; ONE(a.img.post_matrix_bias[pname - gl_imaging::POST_COLOR_MATRIX_RED_BIAS]);
 	case GL_MODELVIEW_MATRIX: case GL_PROJECTION_MATRIX: case GL_TEXTURE_MATRIX: {
 		const Matrix &m = c->stacks[stack_index(c, pname - GL_MODELVIEW_MATRIX)].back();
 		kind = Q_FLOAT;
@@ -419,6 +443,8 @@ static const char *const more_extensions[] = {
 	"GL_EXT_compiled_vertex_array",			// glLockArraysEXT, which Apple's exports: the locked range is transformed once
 	"GL_EXT_blend_logic_op",				// glBlendEquation(GL_LOGIC_OP): gl_draw.cpp's logic_on
 	"GL_EXT_packed_pixels",					// OpenGL 1.2's packed types have the same values
+	"GL_ARB_imaging",						// OpenGL 1.2's imaging subset: gl_imaging.cpp, with the blend colour and equation
+	"GL_SGI_color_matrix",					// The colour matrix of the subset has the same values
 };
 
 std::string ExtensionString()

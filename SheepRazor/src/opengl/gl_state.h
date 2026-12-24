@@ -18,6 +18,7 @@
 #include "gl_context.h"
 #include "gl_enums.h"
 #include "gl_image.h"
+#include "gl_imaging.h"
 #include "gl_light.h"
 #include "gl_math.h"
 
@@ -32,8 +33,10 @@ namespace gl {
 const int MAX_TEXTURE_SIZE = 1024;
 const int MAX_LEVELS = 11;					// Down from MAX_TEXTURE_SIZE
 const int MAX_3D_TEXTURE_SIZE = 128;		// GL_MAX_3D_TEXTURE_SIZE: Apple's has no 3D textures to take it from
-const size_t STACK_DEPTH[3] = {25, 5, 5};	// Modelview, projection, texture: as Apple's OpenGL 1.2.4
+// Modelview, projection, texture: as Apple's OpenGL 1.2.4; and the colour matrix (gl_imaging.h)
+const size_t STACK_DEPTH[4] = {25, 5, 5, gl_imaging::COLOR_STACK_DEPTH};
 const int MAX_UNITS = 2;					// Texture units the state has
+const int COLOR_STACK = 2 + MAX_UNITS;		// The colour matrix stack in Context::stacks, after the units' texture stacks
 const size_t ATTRIB_DEPTH = 16;
 const size_t NAME_DEPTH = 100;				// glPushName, as Apple's
 const int MAX_EVAL_ORDER = 10;				// As Apple's
@@ -231,6 +234,7 @@ struct Attribs {
 	float raster_distance = 0;			// From the eye: the eye coordinate z without its sign
 	float zoom[2] = {1, 1};				// glPixelZoom
 	gl_image::Transfer transfer;		// glPixelTransfer
+	gl_imaging::Modes img;				// The imaging subset's enables and pixel modes
 	bool polygon_stipple = false;		// GL_POLYGON_STIPPLE
 	uint8 stipple[128] = {};			// glPolygonStipple: 32 rows of 32 bits, the bottom row and the left bit first
 	bool stipple_set = false;			// stipple is not the start-up pattern, which glGet gives as all ones
@@ -409,13 +413,15 @@ struct Context {
 	uint32 error = GL_NO_ERROR;
 
 	// Modelview, projection, then each unit's texture; back() is current.
-	// matrix_mode 2 is the active unit's texture stack (stack_index()).
-	std::vector<Matrix> stacks[2 + MAX_UNITS];
+	// matrix_mode 2 is the active unit's texture stack (stack_index()), and
+	// 3 the colour matrix stack, the last one here.
+	std::vector<Matrix> stacks[2 + MAX_UNITS + 1];
 	int matrix_mode = 0;
 	Matrix mvp;
 	bool mvp_valid = false;
 	uint32 mvp_serial = 1;				// Changes with mvp
 	bool texture_identity[MAX_UNITS] = {true, true};
+	bool color_identity = true;			// The colour matrix is the identity
 	int active_unit = 0;				// glActiveTextureARB; not part of the attribute stacks
 
 	Attribs a;
@@ -452,6 +458,8 @@ struct Context {
 
 	ProxyLevel proxy[3][MAX_LEVELS];	// GL_PROXY_TEXTURE_1D's, _2D's and _3D's levels
 	gl_image::Maps maps;				// glPixelMap; not part of the attribute stacks
+	gl_imaging::Objects img;			// The colour tables, filters, histogram and minimum and maximum; nor are these
+	std::vector<float> img_room;		// Scratch for convolution
 	std::vector<int16> accum;			// The accumulation buffer: w * h * 4, top row first; empty until used
 	void *stipple_texture = NULL;		// The stipple pattern as a texture, made when first drawn with
 	uint32 stipple_sum = 0;				// and what pattern it holds
@@ -469,7 +477,7 @@ inline void set_error(Context *c, uint32 e)
 // The stack a matrix mode means now
 inline int stack_index(const Context *c, int mode)
 {
-	return mode == 2 ? 2 + c->active_unit : mode;
+	return mode == 2 ? 2 + c->active_unit : mode == 3 ? COLOR_STACK : mode;
 }
 
 inline Matrix &current_matrix(Context *c)
@@ -481,12 +489,23 @@ inline void matrix_changed(Context *c)
 {
 	if (c->matrix_mode == 2)
 		c->texture_identity[c->active_unit] = is_identity(c->stacks[stack_index(c, 2)].back());
+	else if (c->matrix_mode == 3)
+		c->color_identity = is_identity(c->stacks[COLOR_STACK].back());
 	else {
 		c->mvp_valid = false;
 		c->mvp_serial++;
 		if (c->mvp_serial == 0)
 			c->mvp_serial = 1;
 	}
+}
+
+// Whether a colour image meets any stage of the imaging subset on its way
+// (gl_imaging.h): one is enabled, or the colour matrix or the scale and
+// bias after it change a colour. Asked once an image, where the pixel
+// path chooses how it goes.
+inline bool imaging_on(const Context *c)
+{
+	return c->a.img.on != 0 || !c->color_identity || !c->a.img.post_matrix_plain();
 }
 
 inline const Matrix &get_mvp(Context *c)

@@ -299,6 +299,10 @@ static void tex_sub_image_3d(Context *c, uint32 target, int level, int x, int y,
 // glCopyTexSubImage3D: a rectangle of the read buffer into one image of a level
 static void copy_tex_sub_image_3d(Context *c, uint32 target, int level, int xoff, int yoff, int zoff, int x, int y, int w, int h)
 {
+	// The 2D convolution filter is met here too (3.6.5), and what it leaves is what is written
+	const int w0 = w, h0 = h;
+	if (w >= 0 && h >= 0)
+		gl_imaging::convolved_size(c->a.img, c->img, 2, w, h);
 	if (const uint32 e = box_error(c, target, level, xoff, yoff, zoff, w, h, 1)) {
 		set_error(c, e);
 		return;
@@ -306,10 +310,11 @@ static void copy_tex_sub_image_3d(Context *c, uint32 target, int level, int xoff
 	if (w == 0 || h == 0)
 		return;
 	std::vector<uint8> inside;
-	if (!read_colors(c, x, y, w, h, c->colors, inside))
+	if (!read_colors(c, x, y, w0, h0, c->colors, inside))
 		return;
 	std::vector<uint32> image;
-	copied_pixels(c, (size_t)w * h, texture_base_format(texture_of(c, GL_TEXTURE_3D)->level_internal[level]), image);
+	if (!copied_pixels(c, w0, h0, 2, texture_base_format(texture_of(c, GL_TEXTURE_3D)->level_internal[level]), image))
+		return;
 	tex_box_argb(c, level, xoff, yoff, zoff, w, h, 1, &image[0]);
 }
 

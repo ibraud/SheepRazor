@@ -63,6 +63,10 @@ static void set_enabled(Context *c, uint32 cap, bool on)
 		a.clip_on[cap - GL_CLIP_PLANE0] = on;
 		return;
 	}
+	if (const uint32 bit = gl_imaging::capability_bit(cap)) {		// A stage of the imaging subset
+		a.img.on = on ? a.img.on | bit : a.img.on & ~bit;
+		return;
+	}
 	switch (cap) {
 	case GL_DEPTH_TEST: a.depth_test = on; break;
 	case GL_STENCIL_TEST: a.stencil_test = on; break;

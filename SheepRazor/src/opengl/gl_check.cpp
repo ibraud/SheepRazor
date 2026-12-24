@@ -108,7 +108,7 @@ uint32 check_PolygonMode(Context *, int, const Arg *a)
 
 uint32 check_MatrixMode(Context *, int, const Arg *a)
 {
-	return a[0].u >= GL_MODELVIEW && a[0].u <= GL_TEXTURE ? 0 : E;
+	return (a[0].u >= GL_MODELVIEW && a[0].u <= GL_TEXTURE) || a[0].u == gl_imaging::MATRIX_MODE_COLOR ? 0 : E;
 }
 
 // There are no right buffers. A buffer that is not a name at all is
@@ -205,6 +205,10 @@ uint32 check_PixelStore(Context *, int f, const Arg *a)
 uint32 check_PixelTransfer(Context *, int, const Arg *a)
 {
 	const uint32 pname = a[0].u;
+	// The imaging subset's: the scales and biases after convolution and after the colour matrix
+	if ((pname >= gl_imaging::POST_CONVOLUTION_RED_SCALE && pname <= gl_imaging::POST_CONVOLUTION_ALPHA_BIAS)
+			|| (pname >= gl_imaging::POST_COLOR_MATRIX_RED_SCALE && pname <= gl_imaging::POST_COLOR_MATRIX_ALPHA_BIAS))
+		return 0;
 	return pname >= GL_MAP_COLOR && pname <= GL_DEPTH_BIAS && pname != GL_ZOOM_X && pname != GL_ZOOM_Y ? 0 : E;
 }
 
@@ -619,6 +623,10 @@ bool valid_capability(uint32 cap)
 {
 	switch (cap) {
 	case GL_TEXTURE_3D: case GL_COLOR_SUM_EXT:
+	// The imaging subset's stages (gl_imaging.h), which Apple's refuses
+	case gl_imaging::COLOR_TABLE: case gl_imaging::POST_CONVOLUTION_COLOR_TABLE: case gl_imaging::POST_COLOR_MATRIX_COLOR_TABLE:
+	case gl_imaging::CONVOLUTION_1D: case gl_imaging::CONVOLUTION_2D: case gl_imaging::SEPARABLE_2D:
+	case gl_imaging::HISTOGRAM: case gl_imaging::MINMAX:
 	case GL_POINT_SMOOTH: case GL_LINE_SMOOTH: case GL_LINE_STIPPLE: case GL_POLYGON_SMOOTH: case GL_POLYGON_STIPPLE:
 	case GL_CULL_FACE: case GL_LIGHTING: case GL_COLOR_MATERIAL: case GL_FOG: case GL_DEPTH_TEST: case GL_STENCIL_TEST:
 	case GL_NORMALIZE: case GL_ALPHA_TEST: case GL_DITHER: case GL_BLEND: case GL_INDEX_LOGIC_OP: case GL_COLOR_LOGIC_OP:
