@@ -900,6 +900,13 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Windows x86-64, 2026-12-21: the FPSCR code reads MXCSR itself, not
   through MinGW's fenv (135 ns a call pair): the Quake III timedemo went
   from 68 to 138 fps; a partial FP deny list is 6 times slower, not 40.
+- Linux AArch64, 2026-12-24 (Raspberry Pi 5, JIT on, 9.2.2): 1 start in
+  37 read guest address 0x5000, where there is no memory, from the ROM's
+  68k emulator (pc 0x504a4dc0, `lha r4,0(r27)`) before the Finder was
+  up. Until that day the JIT's helpers dropped such an access there with
+  nothing said, so earlier boot checks could not see it. Not
+  investigated; perhaps the start fault of the next item. 1 shut-down in
+  37 did not finish either (1 in 12 on the build before).
 - Linux x86-64, 2026-12-22: Mac OS 9.2.2 fails as the Finder starts in
   about 1 start in 30 on one host (Arch Linux, GCC 16.2, no display):
   "Finder, error type 41", a loop, or a memory fault. Not fixed. Known
