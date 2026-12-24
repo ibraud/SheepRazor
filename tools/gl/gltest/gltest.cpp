@@ -16,6 +16,8 @@
  *
  *  "gltest bench [FRAMES]" times the library's share of a frame of 2000
  *  quads instead, five ways; build it with -O3 for that.
+ *  "gltest fill [QUADS] [REPS]" times what the GPU takes for a filled
+ *  pixel, four ways.
  *  "gltest early" draws only the texture environments' cases, straight
  *  after the context was made: the combiners' shader may still be in the
  *  making then, and the draws wait for it.
@@ -2864,6 +2866,68 @@ static void texenv_tests(uint32 ctx)
 		failures - failed);
 }
 
+// --- "gltest fill [QUADS] [REPS]": the GPU's time for a filled pixel ---
+//
+// QUADS quads over a 640 by 480 window, then glFinish and one pixel read
+// back, so that the GPU's work is inside the time; the same with no quad is
+// taken off. The least of REPS. "gltest bench" times the library's share of
+// a frame and does not see what a fragment costs: this does.
+static double fill_time(int quads, int reps, bool textured)
+{
+	double least = 1e30;
+	for (int r = 0; r < reps; r++) {
+		C(glClear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		read_pixel(1, 1);
+		const double t0 = now_ms();
+		for (int q = 0; q < quads; q++) {
+			C(glBegin, GL_QUADS);
+			C(glColor3f, 0.2f, 0.4f, 0.6f);
+			if (textured) C(glTexCoord2f, 0.0f, 0.0f);
+			C(glVertex2f, -1.0f, -1.0f);
+			if (textured) C(glTexCoord2f, 4.0f, 0.0f);
+			C(glVertex2f, 1.0f, -1.0f);
+			if (textured) C(glTexCoord2f, 4.0f, 4.0f);
+			C(glVertex2f, 1.0f, 1.0f);
+			if (textured) C(glTexCoord2f, 0.0f, 4.0f);
+			C(glVertex2f, -1.0f, 1.0f);
+			C(glEnd);
+		}
+		C(glFinish);
+		read_pixel(1, 1);
+		const double t = now_ms() - t0;
+		if (t < least)
+			least = t;
+	}
+	return least;
+}
+
+static void fill_case(const char *what, int quads, int reps, bool textured)
+{
+	const double none = fill_time(0, reps, textured), all = fill_time(quads, reps, textured);
+	printf("fill %-28s %8.4f ns a pixel (%d quads %.2f ms, none %.2f ms)\n", what, (all - none) * 1e6 / (double(quads) * 640 * 480), quads, all, none);
+}
+
+static void fill_bench(uint32 ctx, int quads, int reps)
+{
+	Port big = make_port(0, 0, 640, 480);
+	C(aglSetDrawable, ctx, big.port);
+	C(aglSetCurrentContext, ctx);
+	reset_state();
+	C(glViewport, 0, 0, 640, 480);
+	fill_case("nothing switched on", quads, reps, false);
+	C(glEnable, GL_DEPTH_TEST);
+	C(glDepthFunc, GL_LEQUAL);
+	fill_case("GL_DEPTH_TEST, GL_LEQUAL", quads, reps, false);
+	C(glDisable, GL_DEPTH_TEST);
+	const uint32 tex = texture(2, 2, {{0xffffffff, 0xff808080, 0xff808080, 0xffffffff}});
+	C(glEnable, GL_TEXTURE_2D);
+	C(glBindTexture, GL_TEXTURE_2D, tex);
+	fill_case("GL_TEXTURE_2D, GL_NEAREST", quads, reps, true);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	fill_case("textured, GL_BLEND", quads, reps, true);
+}
+
 int main(int argc, char **argv)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -2930,6 +2994,10 @@ int main(int argc, char **argv)
 		texenv_tests(ctx);
 		printf("%d of %d checks failed\n", failures, checks);
 		return failures ? 1 : 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "fill") == 0) {
+		fill_bench(ctx, argc > 2 ? atoi(argv[2]) : 200, argc > 3 ? atoi(argv[3]) : 5);
+		return 0;
 	}
 	if (argc > 1 && strcmp(argv[1], "bench") == 0) {
 		bench(ctx, argc > 2 ? atoi(argv[2]) : 200);

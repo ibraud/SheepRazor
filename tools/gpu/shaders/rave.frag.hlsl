@@ -457,8 +457,14 @@ float coverage(float4 d, float4 m)
 
 // --- The texel of each unit: its 3D texture's, or its 2D texture's, by hand or from the sampler ---
 
+//
+// With LEAN defined (see main) a unit has its 2D texture and the sampler
+// does all the sampling.
 float4 texel0(FIn i)
 {
+#ifdef LEAN
+	return tex.SampleBias(smp, i.uv, l.x);
+#else
 	if (v.x > 0.5) {
 		const float3 str = float3(i.uv, i.r0);
 #ifdef VOLUME_BY_HAND
@@ -470,11 +476,13 @@ float4 texel0(FIn i)
 	if (h0.z > 0.5)
 		return sample_by_hand(tex, smp, i.uv, ddx(i.uv), ddy(i.uv), l.x, h0, bc0, hl.xy);
 	return tex.SampleBias(smp, i.uv, l.x);
+#endif
 }
 
 float4 texel1(FIn i)
 {
 	const bool q = abs(i.g1) > 1e-30;
+#ifndef LEAN
 	if (v.y > 0.5) {
 		const float3 str1 = q ? float3(i.uv1, i.r1) / i.g1 : float3(0.0, 0.0, 0.0);
 #ifdef VOLUME_BY_HAND
@@ -483,9 +491,12 @@ float4 texel1(FIn i)
 #endif
 		return vol1.SampleBias(vsmp1, str1, l.y);
 	}
+#endif
 	const float2 uv1 = q ? i.uv1 / i.g1 : float2(0.0, 0.0);
+#ifndef LEAN
 	if (h1.z > 0.5)
 		return sample_by_hand(tex1, smp1, uv1, ddx(uv1), ddy(uv1), l.y, h1, bc1, hl.zw);
+#endif
 	return tex1.SampleBias(smp1, uv1, l.y);
 }
 
@@ -592,6 +603,16 @@ float4 combined(float4 t0, float4 t1, float4 primary, float3 kd, float3 ks, int 
 }
 #endif
 
+//
+// This file is also compiled with LEAN defined, for the draws that need
+// none of: a picture over the pixels, sampling by hand, a 3D texture, the
+// colour sum, coverage, a logic op (gpu_sdl.cpp's lean_draw() says which).
+// Those parts are left out there, and what is left gives such a draw the
+// same colour: each part does nothing when its uniform is 0 (and the sum,
+// of zeros, only clamps what saturate() clamps below). Most draws are of
+// that kind, and with every part in one shader each fragment paid for
+// them: a filled pixel cost twice as much on Apple's GPUs and eight times
+// on the Raspberry Pi's.
 FOut main(FIn i)
 {
 	float4 c = i.color;
@@ -618,10 +639,12 @@ FOut main(FIn i)
 		tx1 = texel1(i);
 	c = combined(tx0, tx1, saturate(c), kd, ks, cop, env1);
 #else
+#ifndef LEAN
 	if (t.w > 0.5) {
 		if (!pixel_picture(i.pos.xy, a.x > 0.5, c, kd, ks))
 			discard;
 	}
+#endif
 	if (a.x > 0.5) {
 		float4 t = texel0(i);
 		int op = int(a.y);
@@ -674,6 +697,7 @@ FOut main(FIn i)
 	// clamped to 1 as it would be before the fog, which kd and ks have in
 	// them already. Without a sum both are 0, and this changes nothing
 	// that saturate() below would not.
+#ifndef LEAN
 	c.rgb = min(c.rgb + sum, 1.0 - less);
 
 	// Coverage is applied last of what makes the fragment, before the tests
@@ -683,6 +707,7 @@ FOut main(FIn i)
 			discard;			// A pixel the shape is not in has no fragment
 		c.a = saturate(c.a) * part;
 	}
+#endif
 
 	int f = int(a.z);
 	float r = a.w;
@@ -698,8 +723,10 @@ FOut main(FIn i)
 
 	FOut o;
 	o.color = saturate(c) * b.z + b.w;
+#ifndef LEAN
 	if (l.z > 0.5)
 		o.color = logic_op(c, i.pos.xy, int(l.z));
+#endif
 	o.depth = b.x > 0.5 ? 1.0 / (1.0 + max(i.inv_w, 0.0)) : i.z;
 	return o;
 }

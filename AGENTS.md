@@ -809,7 +809,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   moves it 3%. `gltest early` draws only the texture environments'
   cases, straight after the context is made, while the combiners'
   shader may still be compiling on its own thread: run it on each GPU
-  back end after a change to that.
+  back end after a change to that. `gltest fill [QUADS] [REPS]` times
+  what the GPU takes for a filled pixel (plain, depth-tested, textured,
+  blended), which `gltest bench` does not see: run it before and after
+  a change to the fragment shader, on a Mac and on a Linux host, whose
+  drivers charge most for a larger shader.
 - `tools/gl/glbench.py` times each OpenGL call inside a guest. `gltest
   bench` times the host library's share of one fixed frame, with no
   emulator, and is the tool for a change inside `gl_*.cpp`; `glbench.py`

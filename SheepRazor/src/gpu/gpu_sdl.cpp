@@ -60,10 +60,15 @@ std::string forbidden;				// Forbid()'s reason
 SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_INVALID;
 SDL_GPUShader *vertex_shader = NULL, *fragment_shader = NULL;
 // The fragment shader's variants (tools/gpu/mkshaders.py compiles the one
-// source four ways): as it is; with 3D textures sampled by hand
+// source five ways): as it is; with 3D textures sampled by hand
 // (VOLUME_BY_HAND); for units that are combiners (COMBINERS, State's
-// TEXOP_COMBINE); and with both
-enum { FRAGMENT_PLAIN = 0, FRAGMENT_VOLUME = 1, FRAGMENT_COMBINE = 2, FRAGMENT_COMBINE_VOLUME = 3 };
+// TEXOP_COMBINE); with both; and without every part that most draws do
+// not need (LEAN)
+enum { FRAGMENT_PLAIN = 0, FRAGMENT_VOLUME = 1, FRAGMENT_COMBINE = 2, FRAGMENT_COMBINE_VOLUME = 3, FRAGMENT_LEAN = 4 };
+// The lean fragment shader, for the draws lean_draw() names: it gives them
+// the colours the first one would, and costs a fraction a pixel. NULL where
+// there is none, and those draws then take the first.
+SDL_GPUShader *fragment_shader_lean = NULL;
 // The fragment shader that also samples 3D textures by hand, for the draws
 // that have one to sample so (see volume_by_hand()); NULL where there is none
 SDL_GPUShader *fragment_shader_volume = NULL;
@@ -109,6 +114,7 @@ struct Batch {
 	Box copy;
 	// state.cover: the vertices are pairs, a Vertex and its Cover, and
 	// 'first' and 'count' count both
+	bool more;		// Some vertex of the batch came with a VertexMore (see lean_draw())
 };
 
 struct Target {
@@ -147,16 +153,18 @@ SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 sampl
 	ci.format = format;
 	ci.entrypoint = "main";
 	if (format == SDL_GPU_SHADERFORMAT_MSL) {
-		const char *const sources[4] = {fragment_msl, fragment_volume_msl, fragment_combine_msl, fragment_combine_volume_msl};
+		const char *const sources[5] = {fragment_msl, fragment_volume_msl, fragment_combine_msl, fragment_combine_volume_msl,
+			fragment_lean_msl};
 		const char *source = vertex ? vertex_msl : sources[variant];
 		ci.code = (const Uint8 *)source;
 		ci.code_size = strlen(source);
 		ci.entrypoint = "main0";			// spirv-cross's name for it
 	} else if (format == SDL_GPU_SHADERFORMAT_SPIRV) {
-		static const struct { const unsigned char *code; size_t size; } spirv[4] = {
+		static const struct { const unsigned char *code; size_t size; } spirv[5] = {
 			{fragment_spirv, sizeof(fragment_spirv)}, {fragment_volume_spirv, sizeof(fragment_volume_spirv)},
 			{fragment_combine_spirv, sizeof(fragment_combine_spirv)},
-			{fragment_combine_volume_spirv, sizeof(fragment_combine_volume_spirv)}
+			{fragment_combine_volume_spirv, sizeof(fragment_combine_volume_spirv)},
+			{fragment_lean_spirv, sizeof(fragment_lean_spirv)}
 		};
 		ci.code = vertex ? vertex_spirv : spirv[variant].code;
 		ci.code_size = vertex ? sizeof(vertex_spirv) : spirv[variant].size;
@@ -184,6 +192,14 @@ SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 sampl
 #if RAVE_SHADERS_DXIL_COMBINE && RAVE_SHADERS_DXIL_VOLUME
 			ci.code = fragment_combine_volume_dxil;
 			ci.code_size = sizeof(fragment_combine_volume_dxil);
+#else
+			return NULL;
+#endif
+		}
+		if (!vertex && variant == FRAGMENT_LEAN) {
+#if RAVE_SHADERS_DXIL_LEAN
+			ci.code = fragment_lean_dxil;
+			ci.code_size = sizeof(fragment_lean_dxil);
 #else
 			return NULL;
 #endif
@@ -402,8 +418,10 @@ bool init()
 	// Besides the units' 2D textures: their 3D textures, the copy of the
 	// target that logic ops read and the picture over the pixels
 	fragment_shader = make_shader(format, false, more_for(format) ? 6 : units);
-	if (more_for(format))
+	if (more_for(format)) {
 		fragment_shader_volume = make_shader(format, false, 6, FRAGMENT_VOLUME);
+		fragment_shader_lean = make_shader(format, false, 6, FRAGMENT_LEAN);
+	}
 
 	white = make_texture(1, 1, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
 	if (more_for(format))
@@ -528,9 +546,26 @@ inline bool volume_by_hand(const State &s)
 	return !draws_combiners(s) || combine_volume_now();
 }
 
-// The fragment shader a state's draws take
-SDL_GPUShader *fragment_for(const State &s)
+// Whether a batch's draws take the lean fragment shader: they have none of
+// the parts it leaves out (rave.frag.hlsl's main). 'more' says that some
+// vertex of the batch came with a VertexMore, which holds the colour sum.
+// What is asked here is what draw_batch() gives the other shaders as
+// uniforms and textures, or more: a draw that is turned away needlessly
+// only costs what it did.
+inline bool lean_draw(const State &s, bool more)
 {
+	if (!fragment_shader_lean || more || s.cover || s.image || s.logic_op != LOGIC_NONE || (s.tex_op & TEXOP_COMBINE))
+		return false;
+	if (s.texture && (s.hand || s.volume))
+		return false;
+	return !s.env1 || !(s.hand1 || s.volume1);
+}
+
+// The fragment shader a state's draws take
+SDL_GPUShader *fragment_for(const State &s, bool lean)
+{
+	if (lean)
+		return fragment_shader_lean;
 	const bool by_hand = volume_by_hand(s);
 	if (draws_combiners(s))
 		return by_hand ? combine_shader_volume : combine_shader;
@@ -540,7 +575,7 @@ SDL_GPUShader *fragment_for(const State &s)
 // What tells one pipeline from another: the depth test, the blending, the
 // colour mask, the fragment shader and, on a target with stencil bits, the
 // stencil test
-uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_stencil)
+uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_stencil, bool lean)
 {
 	static_assert(BO_MAX < 8, "the blend operation has bits 57 to 59");
 	uint64 key = z_func | (s.z_write ? 0x10 : 0) | (bl.src << 5) | (bl.dst << 9) | (bl.src_alpha << 13)
@@ -556,6 +591,10 @@ uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_
 		key |= (uint64)1 << 61;
 	if (draws_combiners(s))
 		key |= (uint64)1 << 62;
+	// Bit 63: the lean fragment shader, which goes with neither of those
+	// two nor with bit 60
+	if (lean)
+		key |= (uint64)1 << 63;
 	if (target_stencil && s.stencil_test) {
 		const uint32 func = s.stencil_func > 8 ? 0 : s.stencil_func;
 		key |= (uint64)1 << 26 | (uint64)func << 27 | (uint64)(s.stencil_fail & 7) << 31
@@ -672,11 +711,11 @@ SDL_GPUDepthStencilState depth_stencil_for(const State &s, uint32 z_func, bool s
 	return ds;
 }
 
-SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
+SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil, bool lean)
 {
 	const uint32 z_func = s.z_func > 8 ? 0 : s.z_func;
 	const Blend bl = blend_for(s);
-	const uint64 key = pipeline_key(s, z_func, bl, target_stencil);
+	const uint64 key = pipeline_key(s, z_func, bl, target_stencil, lean);
 	std::map<uint64, SDL_GPUGraphicsPipeline *>::iterator i = pipelines.find(key);
 	if (i != pipelines.end())
 		return i->second;
@@ -697,7 +736,7 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
 	SDL_GPUGraphicsPipelineCreateInfo ci;
 	SDL_zero(ci);
 	ci.vertex_shader = vertex_shader;
-	ci.fragment_shader = fragment_for(s);
+	ci.fragment_shader = fragment_for(s, lean);
 	ci.vertex_input_state.vertex_buffer_descriptions = vb;
 	ci.vertex_input_state.num_vertex_buffers = more_for(shader_format) && !s.cover ? 2 : 1;		// A Cover has its VertexMore in it
 	ci.vertex_input_state.vertex_attributes = at;
@@ -950,7 +989,7 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	SDL_Rect r;
 	if (!scissor_for(b.state, t, r))
 		return;
-	SDL_GPUGraphicsPipeline *p = pipeline_for(b.state, t->stencil);
+	SDL_GPUGraphicsPipeline *p = pipeline_for(b.state, t->stencil, lean_draw(b.state, b.more));
 	const State &bs = b.state;
 	// What the shaders for this format have: unit 1, and all that came with
 	// the second vertex buffer (see units_for() and more_for())
@@ -1385,6 +1424,7 @@ static void draw_reading(Target *t, const State &state, uint32 first, const Vert
 	b.state = state;
 	b.copy_first = true;
 	b.first = first;
+	b.more = true;			// Not asked: a logic op is not for the lean shader
 	for (int i = 0; i + 2 < n; i += 3) {
 		const Vertex tri[3] = {v[i * step], v[(i + 1) * step], v[(i + 2) * step]};
 		const Box box = triangle_box(tri);
@@ -1437,14 +1477,16 @@ void Draw(void *target, const State &state, const Vertex *v, int n, const Vertex
 		draw_reading(t, state, first, v, n, 1);
 		return;
 	}
-	if (!t->batches.empty() && !t->batches.back().copy_first && same_state(t->batches.back().state, state))
+	if (!t->batches.empty() && !t->batches.back().copy_first && same_state(t->batches.back().state, state)) {
 		t->batches.back().count += n;
-	else {
+		t->batches.back().more |= more != NULL;
+	} else {
 		Batch b;
 		b.state = state;
 		b.first = first;
 		b.count = n;
 		b.copy_first = false;
+		b.more = more != NULL;
 		t->batches.push_back(b);
 	}
 }
@@ -1480,6 +1522,7 @@ void DrawCovered(void *target, const State &given, const Vertex *v, const Cover 
 		b.first = first;
 		b.count = 2 * n;
 		b.copy_first = false;
+		b.more = true;		// A Cover has its VertexMore in it
 		t->batches.push_back(b);
 	}
 }
