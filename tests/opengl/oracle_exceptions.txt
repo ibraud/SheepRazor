@@ -22,6 +22,7 @@ glGetPixelMap*v(GL_PIXEL_MAP_R_TO_R, *	A map of 3 values: Apple's writes the fir
 13636 glGetFloatv(GL_CURRENT_RASTER_POSITION, *	aglUseFont's lists move the raster position in Apple's; here they are empty (opengl.cpp, agl_UseFont)
 # From here: where the specification is followed and Apple's software renderer did less (the owner's decision of 2026-12-23)
 glGet*v(GL_MAX_ELEMENTS_*	OpenGL 1.2's advice for glDrawRangeElements; Apple's, as version 1.1, does not answer it
+glGet*v(GL_ALIASED_*_RANGE*	OpenGL 1.2's names for the sizes drawn without antialiasing (3.3, 3.4): 1 to 50 for points, 1 to 10 for lines, as they are drawn; Apple's, as version 1.1, does not answer them
 glBlendFunc(GL_SRC_COLOR, GL_ZERO) -> err=0	Every factor is taken on both sides, as OpenGL 1.4 has it; Apple's keeps to 1.1's two sets
 glBlendFunc(GL_ONE, GL_DST_COLOR) -> err=0	The same
 glBlendFunc(GL_ONE, GL_SRC_ALPHA_SATURATE) -> err=0	The same

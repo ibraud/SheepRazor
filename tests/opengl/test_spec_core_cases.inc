@@ -221,6 +221,17 @@ static void query_cases()
 	check("a colour: 1 is the greatest integer, -1 the least, 0 is 0",
 		get_int(0x0B00, 0) == 0x7fffffff && get_int(0x0B00, 1) == (int)0x80000000 && get_int(0x0B00, 2) == 0x3fffffff
 		&& get_int(0x0B00, 3) == 0);
+	// OpenGL 1.2's names for the sizes drawn without antialiasing (3.3, 3.4):
+	// a size is rounded to a whole number of pixels, at least 1, and held
+	// to the greatest
+	C(glGetFloatv, 0x846D, scratch);	// GL_ALIASED_POINT_SIZE_RANGE
+	expect_error("GL_ALIASED_POINT_SIZE_RANGE is a name", 0);
+	check("GL_ALIASED_POINT_SIZE_RANGE is 1 to 50", get_f(0x846D, 0) == 1 && get_f(0x846D, 1) == 50);
+	check("GL_ALIASED_LINE_WIDTH_RANGE is 1 to 10", get_f(0x846E, 0) == 1 && get_f(0x846E, 1) == 10);
+	check("as integers", get_int(0x846D, 1) == 50 && get_int(0x846E, 1) == 10);
+	check("GL_SMOOTH_POINT_SIZE_RANGE and GL_SMOOTH_LINE_WIDTH_RANGE stay",
+		get_f(0x0B12, 0) == 0 && get_f(0x0B12, 1) == 50 && get_f(0x0B22, 0) == 0 && get_f(0x0B22, 1) == 10);
+	expect_error("no error from them", 0);
 	C(glFogf, 0x0B63, -5.5f);			// GL_FOG_START
 	expect_error("a negative GL_FOG_START", 0);
 	check("GL_FOG_START as set", get_f(0x0B63) == -5.5f && get_int(0x0B63) == -5);
