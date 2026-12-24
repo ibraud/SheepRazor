@@ -3,7 +3,8 @@
 """Make small guest programs that draw through the guest's OpenGLLibrary.
 
     mkgltest.py [--glu | --aux | --overlay | --once | --still | --stop |
-                 --paint | --dispose] [out.bin] [seconds]
+                 --paint | --dispose | --swaprect | --bufferrect]
+                [out.bin] [seconds]
 
 Each program opens a 320x240 window at (80, 80) on the guest's screen,
 draws for SECONDS (20 by default), then closes everything and quits by
@@ -64,6 +65,19 @@ into the library for 8 seconds:
 - --dispose ("SheepRazor GL Dispose") closes its window, and calls
   aglSetDrawable when the 8 seconds are up: the last picture must not
   appear on what was behind the window.
+
+Two variants set an AGL rectangle of x 40, y 30, 120 wide and 90 high,
+counted from the window's bottom left: window columns 40 to 159 and rows
+120 to 209 (guest points (120, 200) to (240, 290)). They run with Apple's
+OpenGL too, which shows the same.
+- --swaprect ("SheepRazor GL Swap Rect") swaps one red frame, then
+  enables AGL_SWAP_RECT: the window stays red, and that part of the
+  turning triangle's picture shows in the rectangle.
+- --bufferrect ("SheepRazor GL Buffer Rect") enables AGL_BUFFER_RECT:
+  only the rectangle is drawn, blue, and the rest of the window stays as
+  the system left it. The viewport is still the window's 320 by 240 from
+  the rectangle's bottom left, so a corner of the triangle passes through
+  the rectangle's top right.
 
 Output is a MacBinary II application. To run it at start:
     hcopy -m "SheepRazor GL Test.bin" ":System Folder:Startup Items:"
@@ -246,7 +260,11 @@ VARIANTS = {                           # name, creator
     "paint": (b"SheepRazor GL Paint", b"SRgq"),
     "dispose": (b"SheepRazor GL Dispose", b"SRgd"),
     "once": (b"SheepRazor GL Once", b"SRg1"),
+    "swaprect": (b"SheepRazor GL Swap Rect", b"SRgw"),
+    "bufferrect": (b"SheepRazor GL Buffer Rect", b"SRgb"),
 }
+RECT = (40, 30, 120, 90)               # x, y, width, height of --swaprect and --bufferrect
+AGL_SWAP_RECT, AGL_BUFFER_RECT = 200, 202
 ONCE = 3                               # seconds into drawing that --once paints at
 IDLE = 8                               # seconds the last three wait after drawing
 
@@ -254,10 +272,11 @@ IDLE = 8                               # seconds the last three wait after drawi
 def triangle(seconds, variant=None):
     name, creator = VARIANTS[variant]
     toolbox = TOOLBOX + ["PaintRect"] if variant in ("overlay", "paint", "once") else TOOLBOX
+    agl = AGL + ["aglSetInteger", "aglEnable", "aglUpdateContext"] if variant in ("swaprect", "bufferrect") else AGL
     p = Program(name, creator, [
         # library, its linked (current) and oldest-implementation versions, symbols
         (b"InterfaceLib", 0, 0, toolbox),
-        (b"OpenGLLibrary", 1, 0, AGL + ["glClearColor", "glClear", "glLoadIdentity",
+        (b"OpenGLLibrary", 1, 0, agl + ["glClearColor", "glClear", "glLoadIdentity",
                                         "glRotatef", "glBegin", "glEnd", "glColor3f",
                                         "glVertex2f"]),
     ])
@@ -267,6 +286,20 @@ def triangle(seconds, variant=None):
     # at, r27 the tick to quit at, r26 (--once) the tick to paint at or 0
     # once painted, f31 the angle
     start(c, (AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE), 26)
+    if variant == "swaprect":
+        # A whole red frame first, then only the rectangle is swapped
+        rect = data.add(struct.pack(">4i", *RECT))
+        c.floats(1.0, 0.0, 0.0, 1.0); c.call("glClearColor")
+        c.call("glClear", li(3, GL_COLOR_BUFFER_BIT))
+        c.call("aglSwapBuffers", mr(3, 29))
+        c.call("aglSetInteger", mr(3, 29), li(4, AGL_SWAP_RECT), addi(5, 2, rect))
+        c.call("aglEnable", mr(3, 29), li(4, AGL_SWAP_RECT))
+    elif variant == "bufferrect":
+        # The drawable is the rectangle of the window, not all of it
+        rect = data.add(struct.pack(">4i", *RECT))
+        c.call("aglSetInteger", mr(3, 29), li(4, AGL_BUFFER_RECT), addi(5, 2, rect))
+        c.call("aglEnable", mr(3, 29), li(4, AGL_BUFFER_RECT))
+        c.call("aglUpdateContext", mr(3, 29))
     c.floats(0.0, 0.25, 0.5, 1.0); c.call("glClearColor")
     c(lfs(31, data.const(">f", 0.0), 2))
     c.call("TickCount")

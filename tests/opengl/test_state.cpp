@@ -2054,6 +2054,51 @@ static void pixel_fragments()
 	check("pixel fragments: no error", C(glGetError) == 0);
 }
 
+// A triangle strip of more vertices than glBegin keeps at once
+// (gl_vertex.cpp, draw_part): it reaches the GPU in several draws, which
+// together hold the strip's triangles, each once, in order and wound as
+// in one draw. A vertex's colour says which it is.
+static void many_vertices()
+{
+	const int N = 20001;
+	C(glDisable, 0x0B50);			// GL_LIGHTING
+	C(glDisable, 0x0DE1);			// GL_TEXTURE_2D
+	C(glShadeModel, 0x1D01);		// GL_SMOOTH
+	C(glMatrixMode, GL_PROJECTION);
+	C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glLoadIdentity);
+	draws.clear();
+	C(glBegin, 5);					// GL_TRIANGLE_STRIP
+	for (int i = 0; i < N; i++) {
+		C(glColor3f, (i & 255) / 255.0f, (i >> 8) / 255.0f, 0.0f);
+		C(glVertex2f, (i & 1) ? 0.5f : -0.5f, -0.9f + 1.8f * i / N);
+	}
+	C(glEnd);
+	size_t total = 0, most = 0;
+	bool right = true;
+	int k = 0;						// The triangle expected next
+	for (size_t d = 0; d < draws.size(); d++) {
+		const std::vector<gpu::Vertex> &v = draws[d].v;
+		total += v.size();
+		if (v.size() > most)
+			most = v.size();
+		for (size_t i = 0; i + 2 < v.size(); i += 3, k++) {
+			int at[3];
+			for (int j = 0; j < 3; j++)
+				at[j] = (int)(v[i + j].r * 255 + 0.5f) + 256 * (int)(v[i + j].g * 255 + 0.5f);
+			const int a = (k & 1) ? k + 1 : k, b = (k & 1) ? k : k + 1;
+			if (at[0] != a || at[1] != b || at[2] != k + 2)
+				right = false;
+		}
+	}
+	check("a strip of 20001 vertices: 19999 triangles reach the GPU", total == 3 * (size_t)(N - 2) && k == N - 2);
+	check("in several draws, none of more than the vertices kept at once", draws.size() >= 3 && most <= 3 * 6144);
+	check("each triangle once, in order and wound as in one draw", right);
+	check("no error", C(glGetError) == 0);
+	draws.clear();
+}
+
 int main(int argc, char **argv)
 {
 	dumping = argc > 1 && strcmp(argv[1], "dump") == 0;
@@ -2094,6 +2139,7 @@ int main(int argc, char **argv)
 		auxiliary_buffers(shared);
 		clamp_and_borders();
 		pixel_fragments();
+		many_vertices();
 	}
 
 	// The extensions named start with Apple's 17, in Apple's order and with

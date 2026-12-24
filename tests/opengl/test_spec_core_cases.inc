@@ -221,6 +221,17 @@ static void query_cases()
 	check("a colour: 1 is the greatest integer, -1 the least, 0 is 0",
 		get_int(0x0B00, 0) == 0x7fffffff && get_int(0x0B00, 1) == (int)0x80000000 && get_int(0x0B00, 2) == 0x3fffffff
 		&& get_int(0x0B00, 3) == 0);
+	// OpenGL 1.2's names for the sizes drawn without antialiasing (3.3, 3.4):
+	// a size is rounded to a whole number of pixels, at least 1, and held
+	// to the greatest
+	C(glGetFloatv, 0x846D, scratch);	// GL_ALIASED_POINT_SIZE_RANGE
+	expect_error("GL_ALIASED_POINT_SIZE_RANGE is a name", 0);
+	check("GL_ALIASED_POINT_SIZE_RANGE is 1 to 50", get_f(0x846D, 0) == 1 && get_f(0x846D, 1) == 50);
+	check("GL_ALIASED_LINE_WIDTH_RANGE is 1 to 10", get_f(0x846E, 0) == 1 && get_f(0x846E, 1) == 10);
+	check("as integers", get_int(0x846D, 1) == 50 && get_int(0x846E, 1) == 10);
+	check("GL_SMOOTH_POINT_SIZE_RANGE and GL_SMOOTH_LINE_WIDTH_RANGE stay",
+		get_f(0x0B12, 0) == 0 && get_f(0x0B12, 1) == 50 && get_f(0x0B22, 0) == 0 && get_f(0x0B22, 1) == 10);
+	expect_error("no error from them", 0);
 	C(glFogf, 0x0B63, -5.5f);			// GL_FOG_START
 	expect_error("a negative GL_FOG_START", 0);
 	check("GL_FOG_START as set", get_f(0x0B63) == -5.5f && get_int(0x0B63) == -5);
@@ -435,6 +446,27 @@ static void image_cases()
 	check("glGetTexImage: luminance is red, alpha 1", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xc80000ff);
 	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_INTENSITY, 1, 1, 0, GL_RGBA, 0x1401, bytes({200, 100, 50, 25}));
 	check("glGetTexImage: intensity is red, alpha 1", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xc80000ff);
+	// No pixel transfer on the way out of a texture (6.1.4): scale, bias
+	// and the colour maps leave the image as it is; the pack modes apply
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, 0x1401, bytes({200, 100, 50, 255}));
+	C(glPixelTransferf, 0x0D14, 0.5f);		// GL_RED_SCALE
+	C(glPixelTransferf, 0x0D19, 0.25f);		// GL_GREEN_BIAS
+	C(glPixelTransferf, 0x0D1C, 0.0f);		// GL_ALPHA_SCALE
+	check("glGetTexImage: no scale or bias", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xc86432ff);
+	C(glPixelTransferf, 0x0D14, 1.0f);
+	C(glPixelTransferf, 0x0D19, 0.0f);
+	C(glPixelTransferf, 0x0D1C, 1.0f);
+	C(glPixelMapfv, 0x0C76, 2, floats({1, 0}));	// GL_PIXEL_MAP_R_TO_R
+	C(glPixelTransferi, 0x0D10, 1);			// GL_MAP_COLOR
+	check("glGetTexImage: no colour maps", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xc86432ff);
+	C(glPixelTransferi, 0x0D10, 0);
+	C(glPixelTransferf, 0x0D14, 0.5f);
+	C(glPixelStorei, 0x0D00, 1);			// GL_PACK_SWAP_BYTES
+	C(glGetTexImage, GL_TEXTURE_2D, 0, GL_RGBA, 0x1403, scratch + 256);	// GL_UNSIGNED_SHORT
+	check("glGetTexImage: the pack modes apply", ReadMacInt32(scratch + 256) == 0xc8c86464);
+	C(glPixelStorei, 0x0D00, 0);
+	C(glPixelTransferf, 0x0D14, 1.0f);
+	expect_error("no error from them", 0);
 	C(glGetTexImage, GL_TEXTURE_2D, 0, 0x1900, 0x1401, scratch);
 	expect_error("glGetTexImage of colour indices: GL_INVALID_ENUM", GL_INVALID_ENUM);
 	C(glGetTexImage, GL_TEXTURE_2D, -1, GL_RGBA, 0x1401, scratch);
@@ -809,8 +841,220 @@ static void error_cases()
 #undef E
 }
 
+// --- Very many vertices in one glBegin (gl_vertex.cpp, draw_part) ---
+
+// One scene of a mode in a setting: the picture, then what feedback and
+// selection give of the same vertices
+struct PartsResult {
+	std::vector<uint32> picture, feedback, selection;
+	bool operator==(const PartsResult &o) const { return picture == o.picture && feedback == o.feedback && selection == o.selection; }
+};
+
+static void parts_vertices(uint32 mode, int count)
+{
+	uint32 seed = 12345 + mode;
+	auto rnd = [&seed]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / (float)(1 << 24); };
+	C(glBegin, mode);
+	for (int i = 0; i < count; i++) {
+		C(glColor4f, 0.02f + 0.1f * rnd(), 0.02f + 0.1f * rnd(), 0.02f + 0.1f * rnd(), 1.0f);
+		C(glNormal3f, rnd() - 0.5f, rnd() - 0.5f, 1.0f);
+		C(glTexCoord2f, rnd(), rnd());
+		if (i % 7 == 3)
+			C(glEdgeFlag, 0);
+		if (i % 7 == 5)
+			C(glEdgeFlag, 1);
+		// A polygon is to be convex: round a circle. The others anywhere, some of them off the window.
+		if (mode == GL_POLYGON)
+			C(glVertex3f, 0.9f * cosf(i * 6.2832f / count), 0.9f * sinf(i * 6.2832f / count), rnd() - 0.5f);
+		else
+			C(glVertex3f, 2.4f * rnd() - 1.2f, 2.4f * rnd() - 1.2f, rnd() - 0.5f);
+	}
+	C(glEnd);
+}
+
+static PartsResult parts_scene(uint32 mode, int setting, size_t most, int count)
+{
+	prim_most = most;
+	fresh();								// A new context: its vertices' room is made at the first of them
+	clear_to(0, 0, 0, 0);
+	C(glEnable, 0x0BE2);					// GL_BLEND, one and one: a triangle left out or drawn twice shows
+	C(glBlendFunc, 1, 1);
+	switch (setting) {
+	case 1:									// Flat and lit on both sides
+		C(glShadeModel, 0x1D00);
+		C(glEnable, 0x0B50);
+		C(glEnable, 0x4000);
+		C(glLightModeli, 0x0B52, 1);		// GL_LIGHT_MODEL_TWO_SIDE
+		C(glEnable, 0x0B57);				// GL_COLOR_MATERIAL
+		break;
+	case 2:									// Stippled wide lines, and polygons as lines
+		C(glLineStipple, 3, 0xf0cc);
+		C(glEnable, 0x0B24);
+		C(glLineWidth, 3.0f);
+		C(glPolygonMode, 0x0408, 0x1B01);
+		break;
+	case 3:									// Culled, flat, with points of a size
+		C(glEnable, 0x0B44);
+		C(glShadeModel, 0x1D00);
+		C(glPointSize, 3.0f);
+		break;
+	case 4:									// Antialiased lines and points, stippled
+		C(glEnable, 0x0B20);
+		C(glEnable, 0x0B10);
+		C(glLineStipple, 2, 0x0f33);
+		C(glEnable, 0x0B24);
+		break;
+	}
+	PartsResult r;
+	parts_vertices(mode, count);
+	r.picture.resize(W * H);
+	ContextRead(ctx, &r.picture[0]);
+	const uint32 words = 200000;
+	static uint32 buf = 0;
+	if (!buf)
+		buf = alloc(words * 4);
+	C(glFeedbackBuffer, (int)words, 0x0603, buf);	// GL_3D_COLOR_TEXTURE
+	C(glRenderMode, 0x1C01);
+	parts_vertices(mode, count);
+	const int got = (int)C(glRenderMode, 0x1C00);
+	r.feedback.push_back((uint32)got);
+	for (int i = 0; i < got; i++)
+		r.feedback.push_back(ReadMacInt32(buf + 4 * i));
+	C(glSelectBuffer, 64, buf);
+	C(glRenderMode, 0x1C02);
+	C(glInitNames);
+	C(glPushName, 7);
+	parts_vertices(mode, count);
+	const int hits = (int)C(glRenderMode, 0x1C00);
+	r.selection.push_back((uint32)hits);
+	for (int i = 0; i < 4; i++)
+		r.selection.push_back(ReadMacInt32(buf + 4 * i));
+	r.feedback.push_back(error());
+	return r;
+}
+
+static void parts_cases()
+{
+	group = "many vertices";
+	const size_t was = prim_most;
+	static const char *const modes[10] = {"points", "lines", "a line loop", "a line strip", "triangles", "a triangle strip",
+		"a triangle fan", "quads", "a quad strip", "a polygon"};
+	static const size_t mosts[] = {8, 9, 10, 11, 12, 13, 16, 60};
+	for (uint32 mode = 0; mode < 10; mode++)
+		for (int setting = 0; setting < 5; setting++)
+			for (int count = 61; count <= 62; count++) {
+				const PartsResult whole = parts_scene(mode, setting, 1 << 16, count);
+				bool lit = false;
+				for (size_t i = 0; i < whole.picture.size(); i++)
+					lit = lit || (whole.picture[i] & 0xffffff);
+				bool same = true;
+				for (size_t m = 0; m < sizeof(mosts) / sizeof(mosts[0]); m++)
+					if (!(parts_scene(mode, setting, mosts[m], count) == whole)) {
+						printf("      (room for %d vertices)\n", (int)mosts[m]);
+						same = false;
+					}
+				char what[160];
+				snprintf(what, sizeof(what), "%s of %d vertices, setting %d: drawn in parts as whole (picture, feedback, selection)",
+					modes[mode], count, setting);
+				check(what, same && (lit || setting == 3) && whole.feedback[0] > 0 && whole.feedback.back() == 0);
+			}
+
+	// glDrawArrays and glDrawElements of very many vertices go the same way
+	{
+		const int count = 62;
+		const uint32 xy = alloc(count * 8), rgb = alloc(count * 12), idx = alloc(count * 2);
+		uint32 seed = 99;
+		auto rnd = [&seed]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / (float)(1 << 24); };
+		for (int i = 0; i < count; i++) {
+			put_float(xy + 8 * i, 2.4f * rnd() - 1.2f);
+			put_float(xy + 8 * i + 4, 2.4f * rnd() - 1.2f);
+			for (int k = 0; k < 3; k++)
+				put_float(rgb + 12 * i + 4 * k, 0.02f + 0.1f * rnd());
+			WriteMacInt16(idx + 2 * i, (uint16)((i * 37) % count));
+		}
+		const size_t arrays_was = array_most;
+		for (uint32 mode = 0; mode < 9; mode++)
+			for (int elements = 0; elements < 2; elements++) {
+				std::vector<uint32> whole;
+				bool same = true, lit = false;
+				static const size_t rooms[] = {1 << 16, 8, 9, 13};
+				for (size_t m = 0; m < 4; m++) {
+					prim_most = rooms[m];
+					array_most = m ? 16 : 1 << 16;
+					fresh();
+					clear_to(0, 0, 0, 0);
+					C(glEnable, 0x0BE2);
+					C(glBlendFunc, 1, 1);
+					C(glLineStipple, 3, 0xf0cc);
+					C(glEnable, 0x0B24);
+					C(glShadeModel, 0x1D00);
+					C(glEnableClientState, 0x8074);		// GL_VERTEX_ARRAY
+					C(glEnableClientState, 0x8076);		// GL_COLOR_ARRAY
+					C(glVertexPointer, 2, 0x1406, 0, xy);
+					C(glColorPointer, 3, 0x1406, 0, rgb);
+					if (elements)
+						C(glDrawElements, mode, count, 0x1403, idx);
+					else
+						C(glDrawArrays, mode, 0, count);
+					std::vector<uint32> got(W * H);
+					ContextRead(ctx, &got[0]);
+					got.push_back(error());
+					if (m == 0) {
+						whole = got;
+						for (size_t i = 0; i + 1 < got.size(); i++)
+							lit = lit || (got[i] & 0xffffff);
+					} else if (got != whole)
+						same = false;
+				}
+				char what[160];
+				snprintf(what, sizeof(what), "%s of %s, 62 vertices: drawn in parts as whole", elements ? "glDrawElements" : "glDrawArrays", modes[mode]);
+				check(what, same && lit && whole.back() == 0);
+			}
+		array_most = arrays_was;
+	}
+
+	// No memory for a polygon's vertices: GL_OUT_OF_MEMORY, nothing drawn, and the next primitive is
+	prim_most = 64;
+	fresh();
+	clear_to(0, 0, 0, 0);
+	C(glColor4f, 1.0f, 0.0f, 0.0f, 1.0f);
+	C(glBegin, GL_POLYGON);
+	C(glVertex2f, 0.0f, 0.0f);
+	new_most = 1 << 20;
+	for (int i = 0; i < 40000; i++)
+		C(glVertex2f, 0.9f * cosf(i * 6.2832f / 40000), 0.9f * sinf(i * 6.2832f / 40000));
+	C(glEnd);
+	new_most = (size_t)-1;
+	expect_error("a polygon with no memory for its vertices: GL_OUT_OF_MEMORY, once", 0x0505);
+	expect_pixel("and it is not drawn", 32, 24, 0x000000);
+	C(glBegin, GL_POLYGON);
+	for (int i = 0; i < 40000; i++)
+		C(glVertex2f, 0.9f * cosf(i * 6.2832f / 40000), 0.9f * sinf(i * 6.2832f / 40000));
+	C(glEnd);
+	expect_error("the same polygon with memory", 0);
+	expect_pixel("is drawn", 32, 24, 0xff0000);
+	// No memory for the triangles of what glEnd draws
+	prim_most = 1 << 16;
+	fresh();
+	clear_to(0, 0, 0, 0);
+	C(glColor4f, 0.0f, 1.0f, 0.0f, 1.0f);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 15000; i++) {
+		C(glVertex2f, -1.0f, -1.0f); C(glVertex2f, 1.0f, -1.0f); C(glVertex2f, 1.0f, 1.0f); C(glVertex2f, -1.0f, 1.0f);
+	}
+	new_most = 1 << 20;
+	C(glEnd);
+	new_most = (size_t)-1;
+	expect_error("no memory for a primitive's triangles: GL_OUT_OF_MEMORY", 0x0505);
+	C(glRectf, -1.0f, -1.0f, 1.0f, 1.0f);
+	expect_error("the next one", 0);
+	expect_pixel("is drawn", 32, 24, 0x00ff00);
+	prim_most = was;
+}
+
 static void run_cases()
 {
+	parts_cases();
 	draw_range_cases();
 	blend_cases();
 	list_image_cases();

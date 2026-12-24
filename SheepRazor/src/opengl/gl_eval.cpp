@@ -332,7 +332,7 @@ static void eval_coord(Context *c, int dim, float u, float v)
 {
 	Vtx x;
 	if (c->in_begin && eval_vertex(c, dim, u, v, x))
-		c->prim.push_back(x);
+		add_vertex(c, x);
 }
 
 static uint32 on_EvalCoord(Context *c, int f, const Arg *a)

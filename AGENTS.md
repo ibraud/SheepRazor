@@ -836,6 +836,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
     library 8 seconds later.
   - `--still` draws one frame and makes no more calls.
 
+  `--swaprect` and `--bufferrect` check AGL_SWAP_RECT and
+  AGL_BUFFER_RECT; they show the same with Apple's OpenGL.
+
 ### Sound on Mac OS 9.1 to 9.2.2
 
 - These systems play through Apple's own built-in output, which drives

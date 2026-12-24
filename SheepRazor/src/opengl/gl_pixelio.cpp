@@ -101,16 +101,19 @@ bool image_values(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 }
 
 // Colours into the guest's memory as a w by h image of a format and type,
-// through the pixel transfer (which changes rgba). 'written' (NULL: all)
-// says which pixels to write; the others stay as they are in memory.
-bool store_colors(Context *c, float *rgba, const uint8 *written, int w, int h, uint32 format, uint32 type, uint32 addr)
+// through the pixel transfer (which changes rgba) unless 'transfer' is
+// false. 'written' (NULL: all) says which pixels to write; the others stay
+// as they are in memory.
+bool store_colors(Context *c, float *rgba, const uint8 *written, int w, int h, uint32 format, uint32 type, uint32 addr,
+	bool transfer)
 {
 	const gl_image::Store st = pack_store(c->ca);
 	const gl_image::Layout l = gl_image::layout(st, w, h, format, type);
 	if (!readable(addr + l.skip, l.bytes))
 		return false;
 	uint8 *dst = host_addr(addr + l.skip);
-	gl_image::transfer_colors(c->a.transfer, c->maps, rgba, (size_t)w * h);
+	if (transfer)
+		gl_image::transfer_colors(c->a.transfer, c->maps, rgba, (size_t)w * h);
 	for (int y = 0; y < h; y++) {
 		uint8 *row = dst + (size_t)y * l.row_bytes;
 		const float *src = rgba + (size_t)y * w * 4;

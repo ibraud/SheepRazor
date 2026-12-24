@@ -435,6 +435,12 @@ struct Context {
 	bool in_begin = false;
 	uint32 prim_mode = 0;
 	std::vector<Vtx> prim;
+	// Very many vertices in one glBegin are drawn in parts (prim_full() in
+	// gl_vertex.cpp): prim is never made larger than it is, except for a
+	// polygon, which cannot be parted
+	bool prim_cont = false;				// A part of this glBegin's vertices is drawn already
+	bool prim_lost = false;				// No memory for them: nothing more is drawn until glEnd
+	Vtx prim_first;						// A line loop's first vertex, for its last line
 
 	uint32 list_name = 0;				// The list being made, for GL_LIST_INDEX
 	uint32 list_mode = 0;				// GL_COMPILE or GL_COMPILE_AND_EXECUTE while a list is made, else 0

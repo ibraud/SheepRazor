@@ -130,6 +130,10 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	case GL_MAX_ELEMENTS_VERTICES: case GL_MAX_ELEMENTS_INDICES: ONE(65536);
 	case GL_POINT_SIZE_RANGE: kind = Q_FLOAT; v[0] = 0; v[1] = MAX_POINT_SIZE; return 2;
 	case GL_LINE_WIDTH_RANGE: kind = Q_FLOAT; v[0] = 0; v[1] = MAX_LINE_WIDTH; return 2;
+	// OpenGL 1.2's names for what is drawn without antialiasing (3.3, 3.4):
+	// a whole number of pixels, 1 at least (whole_pixels() in gl_primitive.cpp)
+	case GL_ALIASED_POINT_SIZE_RANGE: kind = Q_FLOAT; v[0] = 1; v[1] = MAX_POINT_SIZE; return 2;
+	case GL_ALIASED_LINE_WIDTH_RANGE: kind = Q_FLOAT; v[0] = 1; v[1] = MAX_LINE_WIDTH; return 2;
 	case GL_POINT_SIZE_GRANULARITY: case GL_LINE_WIDTH_GRANULARITY: kind = Q_FLOAT; ONE(0);
 	// The drawable's buffers
 	case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: ONE(f.color == 16 ? 5 : 8);

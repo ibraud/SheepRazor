@@ -5585,6 +5585,20 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   (`GL_APPLE_DIR`). Left: AGL_SWAP_RECT and AGL_BUFFER_RECT; the imaging
   subset's calls still do nothing (the text asks GL_INVALID_OPERATION
   until they are done); aglUseFont is not yet run in a guest.
+- *After the four branches* (2026-12-23):
+  - GL_ALIASED_POINT_SIZE_RANGE and GL_ALIASED_LINE_WIDTH_RANGE answer 1
+    to 50 and 1 to 10, as drawn. glGetTexImage applies no pixel transfer
+    (6.1.4; Apple's applies scale and bias).
+  - Very many vertices: the GPU side sends what waits at 262,144
+    vertices, a glBegin keeps 6,144 and draws the rest in parts
+    (`draw_part` in `gl_vertex.cpp`; a polygon is not parted), and array
+    draws of more than 65,536 go the same way. No memory for a primitive
+    is GL_OUT_OF_MEMORY. A 32-bit emulator ended with `std::bad_alloc`
+    at about a million vertices a frame before.
+  - AGL_SWAP_RECT and AGL_BUFFER_RECT, as Apple's 1.2.4 showed them in a
+    guest (`mkgltest.py --swaprect`, `--bufferrect`): x and y from the
+    window's bottom left; the buffer rectangle is the drawable and the
+    viewport stays. A swap of a rectangle waits for its picture.
 - *OpenGL 1.2* (2026-12-23; `gl_texture3d.cpp`, `gl_compressed.cpp`,
   `gl_s3tc.h`, `tests/opengl/test_gl12.cpp`): the calls Apple's exports
   as stubs are made to the specification.
