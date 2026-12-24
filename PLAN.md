@@ -5711,6 +5711,26 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
 - *Not done*: an antialiased polygon's secondary colour and third texture
   coordinate.
 
+**OpenGL call timings in a guest (gl-bench, 2026-12-23).**
+`tools/gl/glbench.py` runs "SheepRazor GL Bench" (871 cases, every
+export of the library; AGENTS.md, "GPU, RAVE and OpenGL") and keeps one
+baseline a platform in `tests/opengl/bench`. Five boots give medians
+that repeat within 1.5%; the tolerance is 5%, 10% for uploads,
+read-backs and swaps. First reading, the same on every host: calls that
+only set state cost 30 to 120 ns and vertices 45 to 180 ns, level with
+or ahead of Apple's software renderer, and fills are the GPU's. What is
+slow is every meeting with the GPU: a read-back or a swap costs 0.4 ms
+on Apple silicon and 2 to 3 ms on the Linux hosts, whatever its size
+(Apple's library: 4 to 40 us); `glBitmap` and a small `glDrawPixels`
+cost 27 us a call there and 0.5 ms on Direct3D 12; a `glClear` between
+draws of one frame, or a `glTexImage2D` of a texture just drawn with,
+can cost a whole 60 Hz period. On 32-bit Windows a frame of a million
+immediate-mode vertices ends the emulator with an uncaught
+`std::bad_alloc`. Next, in this order: find the wait behind the clear
+and the re-specified texture; keep one texture for `glBitmap` and
+`glDrawPixels`; a read-back that does not wait for a whole frame; catch
+the allocation failure.
+
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction
   tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:

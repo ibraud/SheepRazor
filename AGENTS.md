@@ -810,6 +810,66 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   cases, straight after the context is made, while the combiners'
   shader may still be compiling on its own thread: run it on each GPU
   back end after a change to that.
+- `tools/gl/glbench.py` times each OpenGL call inside a guest. `gltest
+  bench` times the host library's share of one fixed frame, with no
+  emulator, and is the tool for a change inside `gl_*.cpp`; `glbench.py`
+  times the whole route of every call (the guest's stub, the jump into
+  the emulator, the library, the GPU and the picture's way back) and is
+  the tool for a change anywhere on that route, for a new host, and for
+  comparing with Apple's library.
+  - `glbench.py run --vm FOLDER` (or `--rom` and `--disk`) copies the
+    disk, puts "SheepRazor GL Bench" (`tools/gl/mkglbench.py`) in Startup
+    Items and a fresh library in Extensions, starts a hidden emulator on
+    the copy, reads the results through testctl and removes the copy. A
+    run takes about four minutes. `--runs 5` boots five times and keeps
+    each case's median and spread. `--jit off`, `--window WxH`, `--only`
+    and `--skip` (globs on case names, or `cat:fill` for a category),
+    `--env NAME=VALUE` (for `SDL_GPU_DRIVER`) select what runs.
+  - The result is a text file named after the platform key
+    (`glbench-macos-arm64.txt`; the other keys are `windows-x64`,
+    `windows-x86`, `linux-x64`, `linux-arm64`), one line a case: ns for
+    one call, vertex, pixel, byte or frame with the empty loop taken off,
+    and a flag. `ok` means a check proved the work was done (a pixel read
+    back, a value stored); `BAD` that it was not, so the time is of
+    something else; `absent` that the library lacks the call; `err=` is
+    glGetError after the case.
+  - `glbench.py compare A B` lists the cases slower or faster by more
+    than the tolerance plus the two files' own spreads; `show A B` prints
+    them side by side with the ratio. `glbench.py check` runs and
+    compares with `tests/opengl/bench/baseline-KEY.txt`. Record a
+    baseline with `run --runs 5 --out` on a quiet host; the commit says
+    why it moved.
+  - `--library apple` runs the same program on Apple's OpenGLLibrary
+    with `opengl false`: the reference for which calls are slow by
+    nature and which are slow here.
+  - Numbers from two machines compare only as ratios. Take the host's
+    bench lock when other tests share the host, and look at the load in
+    the file's header before believing a number.
+  - Where hfsutils is missing, `glbench.py prepare OUT` on another
+    machine makes the disk and `run --prepared --disk OUT` starts it.
+  - Draw cases end each timed batch with glFinish and a one-pixel
+    glReadPixels, so that the GPU's work is inside the time. A swap case
+    times aglSwapBuffers as programs see it; `--env GL_SWAP_WAIT=1`
+    times the swap with the picture's way into the window.
+  - `python3 tools/gl/mkglbench.py --coverage` (also in
+    `tests/tools/run.sh`) fails when a name in `functions.txt` has
+    neither a case nor a written reason for none. A new export needs
+    its line in `functions.txt` (the library needs that anyway) and one
+    `add(...)` line in `tools/gl/glbench_cases.py`: category, name,
+    variant, the calls as tuples, and for a draw `finish=True` with a
+    `check` and the colour to `expect`. Pick a colour that only a
+    library with the feature draws, so that the case reads `BAD` until
+    the feature works. Then put the program's new digest in
+    `tests/tools/test_glbench.py`. The program imports every name weak,
+    so it still runs on an older library, where the case reads
+    `absent`.
+  - The 32-bit Windows build runs with `--budget 25`: at 100 ms a
+    batch of the largest immediate-mode case is a million vertices in
+    one frame, more than the library finds memory for there.
+  - A file holds one configuration. Keep one baseline a platform in
+    the tree (JIT on, or off where the host has no JIT); other runs go
+    in commit messages and pull request bodies as the few numbers that
+    matter.
 - `tests/rave/run.sh` runs the RAVE engine with no emulator, ROM or GPU:
   the pixel types, clip regions and the CPU rasteriser alone, then the
   whole engine around a pretend guest, whose results (values the guest
