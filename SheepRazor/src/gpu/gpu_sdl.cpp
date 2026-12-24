@@ -218,6 +218,14 @@ bool more_for(SDL_GPUShaderFormat format)
 	return !(format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_MORE);
 }
 
+// Whether the fragment shader for 'format' draws combiners (State's
+// TEXOP_COMBINE): the same, for DXIL that predates them (see
+// RAVE_SHADERS_DXIL_COMBINE)
+bool combine_for(SDL_GPUShaderFormat format)
+{
+	return !(format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_COMBINE);
+}
+
 // The buffer of zeros that stands in for VertexMore, for at least nverts vertices
 void reserve_zero_more(uint32 nverts)
 {
@@ -577,6 +585,7 @@ bool same_state(const State &a, const State &b)
 		&& a.stencil_mask == b.stencil_mask && a.stencil_write == b.stencil_write
 		&& a.stencil_fail == b.stencil_fail && a.stencil_zfail == b.stencil_zfail && a.stencil_zpass == b.stencil_zpass
 		&& a.blend_op == b.blend_op && a.src_mode == b.src_mode && a.lod_bias == b.lod_bias && a.lod_bias1 == b.lod_bias1
+		&& (!(a.tex_op & TEXOP_COMBINE) || (a.combine == b.combine && a.combine1 == b.combine1))
 		&& memcmp(a.env_color, b.env_color, sizeof(a.env_color)) == 0
 		&& memcmp(a.env_color1, b.env_color1, sizeof(a.env_color1)) == 0
 		&& memcmp(a.blend_constant, b.blend_constant, sizeof(a.blend_constant)) == 0
@@ -830,8 +839,9 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	const int mode = st.src_mode > SRC_ONE ? (int)SRC_DRAWN : st.src_mode;
 	// A logic op that reads the target and has no copy of it to read draws as GL_COPY
 	const unsigned logic = !more || (logic_reads_target(st.logic_op) && !reads) ? (unsigned)LOGIC_NONE : st.logic_op;
-	float fu[56] = {
-		st.texture ? 1.0f : 0.0f, (float)st.tex_op, (float)st.alpha_func, st.alpha_ref,
+	const bool combiners = (st.tex_op & TEXOP_COMBINE) && combine_for(shader_format);
+	float fu[64] = {
+		st.texture ? 1.0f : 0.0f, (float)(combiners ? st.tex_op : st.tex_op & ~(uint32)TEXOP_COMBINE), (float)st.alpha_func, st.alpha_ref,
 		st.persp_z ? 1.0f : 0.0f, two ? (float)st.env1 : 0.0f, out_scale[mode], out_add[mode],
 		st.env_color[0], st.env_color[1], st.env_color[2], st.env_color[3],
 		st.env_color1[0], st.env_color1[1], st.env_color1[2], st.env_color1[3],
@@ -848,6 +858,12 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	fu[49] = v1 ? 1.0f : 0.0f;
 	fu[52] = st.min_lod; fu[53] = st.max_lod;
 	fu[54] = st.min_lod1; fu[55] = st.max_lod1;
+	if (combiners) {
+		fu[56] = (float)st.combine.rgb; fu[57] = (float)st.combine.alpha;
+		fu[58] = (float)st.combine.rgb_scale; fu[59] = (float)st.combine.alpha_scale;
+		fu[60] = (float)st.combine1.rgb; fu[61] = (float)st.combine1.alpha;
+		fu[62] = (float)st.combine1.rgb_scale; fu[63] = (float)st.combine1.alpha_scale;
+	}
 	SDL_PushGPUFragmentUniformData(cmd, 0, fu, sizeof(fu));
 	if (st.cover)
 		SDL_DrawGPUPrimitives(pass, b.count / 2, 1, b.first / 2, 0);	// Pairs of a Vertex and a Cover
@@ -1144,6 +1160,11 @@ bool Volumes()
 	return init() && more_for(shader_format);
 }
 
+bool Combiners()
+{
+	return init() && combine_for(shader_format);
+}
+
 void *TextureNew3D(int w, int h, int d, int levels)
 {
 	if (!Volumes())
@@ -1355,6 +1376,7 @@ void *TextureNew(int, int, const uint32 *) { return NULL; }
 void TextureUpdate(void *, int, int, const uint32 *) {}
 void *TextureNewLevels(int, int, int) { return NULL; }
 bool Volumes() { return false; }
+bool Combiners() { return false; }
 void *TextureNew3D(int, int, int, int) { return NULL; }
 void TextureUpdateBox(void *, int, int, int, int, int, int, int, const uint32 *) {}
 void TextureUpdateRect(void *, int, int, int, int, int, const uint32 *) {}

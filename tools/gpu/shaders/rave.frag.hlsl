@@ -40,6 +40,9 @@ cbuffer FU : register(b0, space3)
 	float4 im, imf;
 	float4 v;		// x, y: unit 0's, unit 1's texture is the 3D one
 	float4 hl;		// Sampled by hand, the level of detail is kept between x and y (unit 0), z and w (unit 1)
+	// The combiners of unit 0 and unit 1, where a.y has 64 (see combine_unit). x: the colour's
+	// function and arguments; y: alpha's; z, w: what the colour and alpha are multiplied by
+	float4 cb0, cb1;
 };
 
 struct FIn
@@ -353,6 +356,98 @@ float4 texel1(FIn i)
 	return tex1.SampleBias(smp1, uv1, l.y);
 }
 
+// --- The texture environment as a combiner ---
+//
+// OpenGL's GL_COMBINE (EXT_texture_env_combine and ARB_texture_env_combine,
+// with the dot products of the two texture_env_dot3 extensions): a unit's
+// colour and its alpha are each a function of up to three arguments, and
+// each argument is a source seen through an operand. gpu_draw.h's Combine
+// says how the numbers are packed. OpenGL's older environments come here
+// as combiners too, where the other unit is one or fog follows two units.
+
+// A source: the unit's texel, its environment colour, the fragment's colour
+// before any texture, or what the unit before left
+float4 combine_source(int source, float4 texel, float4 constant, float4 primary, float4 previous)
+{
+	if (source == 0)
+		return texel;
+	if (source == 1)
+		return constant;
+	if (source == 2)
+		return primary;
+	return previous;
+}
+
+// The n-th argument: its colour from the bits of 'rgb' (source, 4 for one
+// minus, 8 for the alpha in place of the colour), its alpha from those of
+// 'alpha' (source, 4 for one minus)
+float4 combine_argument(int rgb, int alpha, int n, float4 texel, float4 constant, float4 primary, float4 previous)
+{
+	const int c = (rgb >> (3 + 4 * n)) & 15, al = (alpha >> (3 + 3 * n)) & 7;
+	const float4 from = combine_source(c & 3, texel, constant, primary, previous);
+	float3 colour = (c & 8) ? from.aaa : from.rgb;
+	if (c & 4)
+		colour = 1.0 - colour;
+	float av = combine_source(al & 3, texel, constant, primary, previous).a;
+	if (al & 4)
+		av = 1.0 - av;
+	return float4(colour, av);
+}
+
+// A function of the arguments, channel by channel; the dot products (6 and
+// 7) are of the colours, and the same in every channel
+float4 combine_function(int f, float4 a0, float4 a1, float4 a2)
+{
+	if (f == 0)
+		return a0;
+	if (f == 1)
+		return a0 * a1;
+	if (f == 2)
+		return a0 + a1;
+	if (f == 3)
+		return a0 + a1 - 0.5;
+	if (f == 4)
+		return a0 * a2 + a1 * (1.0 - a2);
+	if (f == 5)
+		return a0 - a1;
+	const float d = 4.0 * dot(a0.rgb - 0.5, a1.rgb - 0.5);
+	return float4(d, d, d, d);
+}
+
+// What a unit leaves, by its combiner cb
+float4 combine_unit(float4 cb, float4 texel, float4 constant, float4 primary, float4 previous)
+{
+	const int rgb = int(cb.x), alpha = int(cb.y);
+	if (rgb & 0x8000)
+		texel.rgb = float3(0.0, 0.0, 0.0);		// A texture without colour of its own
+	const float4 a0 = combine_argument(rgb, alpha, 0, texel, constant, primary, previous);
+	const float4 a1 = combine_argument(rgb, alpha, 1, texel, constant, primary, previous);
+	const float4 a2 = combine_argument(rgb, alpha, 2, texel, constant, primary, previous);
+	const int f = rgb & 7;
+	float4 r = float4(combine_function(f, a0, a1, a2).rgb, combine_function(alpha & 7, a0, a1, a2).a);
+	r = saturate(r * cb.zzzw);
+	if (f == 7)
+		r.a = r.r;		// GL_DOT3_RGBA: the dot product is the alpha too
+	return r;
+}
+
+// Both units as combiners, from the fragment's colour and the units'
+// texels t0 and t1; then OpenGL's fog, which the vertices bring as a scale
+// (kd, where op has 1) and a colour to add (ks, where it has 2)
+float4 combined(float4 t0, float4 t1, float4 primary, float3 kd, float3 ks, int op, int env1)
+{
+	float4 c = primary;
+	if (a.x > 0.5)
+		c = combine_unit(cb0, t0, e0, primary, c);
+	if (env1 != 0)
+		c = combine_unit(cb1, t1, e1, primary, c);
+	if (op & 1)
+		c.rgb *= kd;
+	if (op & 2)
+		c.rgb += ks;
+	return c;
+}
+
 FOut main(FIn i)
 {
 	float4 c = i.color;
@@ -365,13 +460,23 @@ FOut main(FIn i)
 		sum *= k;
 		less *= k;
 	}
+	const int op = int(a.y);
+	const int env1 = int(b.y);
+	const bool combiners = (op & 64) != 0;
 	if (t.w > 0.5) {
-		if (!pixel_picture(i.pos.xy, a.x > 0.5, c, kd, ks))
+		if (!pixel_picture(i.pos.xy, a.x > 0.5 || combiners, c, kd, ks))
 			discard;
 	}
-	if (a.x > 0.5) {
-		float4 t = texel0(i);
-		int op = int(a.y);
+	// Each unit's texel, sampled in one place whichever way the units are drawn
+	float4 tx0 = float4(1.0, 1.0, 1.0, 1.0), tx1 = float4(1.0, 1.0, 1.0, 1.0);
+	if (a.x > 0.5)
+		tx0 = texel0(i);
+	if (env1 != 0)
+		tx1 = texel1(i);
+	if (combiners)
+		c = combined(tx0, tx1, saturate(c), kd, ks, op, env1);
+	else if (a.x > 0.5) {
+		float4 t = tx0;
 		float3 rgb = t.rgb;
 		float alpha = c.a;
 		if (op & 4)
@@ -392,9 +497,8 @@ FOut main(FIn i)
 	}
 
 	// Texture unit 1 combines with what unit 0 made, as its environment says
-	const int env1 = int(b.y);
-	if (env1 != 0) {
-		const float4 t1 = texel1(i);
+	if (env1 != 0 && !combiners) {
+		const float4 t1 = tx1;
 		c = saturate(c);		// Each unit's result is clamped before the next takes it
 		if (env1 == 1)
 			c = c * t1;

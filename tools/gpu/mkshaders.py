@@ -33,6 +33,10 @@ by hand and the coverage inputs (gpu_draw.h's Cover). Until it is 1,
 Direct3D draws none of 3D textures, the secondary colour, logic ops that
 read the target, antialiased shapes, GL_CLAMP's border and textured
 pixel rectangles.
+
+RAVE_SHADERS_DXIL_COMBINE says the same of the texture environment as a
+combiner (gpu_draw.h's Combine): until it is 1, Direct3D draws OpenGL's
+GL_COMBINE as GL_MODULATE, and the combine extensions are not named.
 """
 
 import argparse
@@ -105,6 +109,7 @@ def main():
     dxil_rq = 1 if args.dxc else old_dxil_rq()
     dxil_units = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_UNITS")
     dxil_more = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_MORE")
+    dxil_combine = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_COMBINE")
     with tempfile.TemporaryDirectory() as tmp:
         for stage, short, profile in STAGES:
             src = os.path.join(HERE, "shaders", "rave.%s.hlsl" % short)
@@ -132,7 +137,8 @@ def main():
         f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n" % (1 if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_RQ %d\n" % (dxil_rq if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_UNITS %d\n" % (dxil_units if have_dxil else 0))
-        f.write("#define RAVE_SHADERS_DXIL_MORE %d\n\n" % (dxil_more if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_MORE %d\n" % (dxil_more if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_COMBINE %d\n\n" % (dxil_combine if have_dxil else 0))
         f.write("\n".join(parts))
     print("wrote", os.path.normpath(OUT))
     if not args.dxc:

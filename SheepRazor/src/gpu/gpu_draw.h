@@ -92,7 +92,13 @@ enum {
 	// OpenGL's texture environments beyond those three (see rave.frag.hlsl)
 	TEXOP_BLEND = 8,				// The colour goes towards State::env_color by the texture's colour
 	TEXOP_ALPHA_ADD = 16,			// Alpha is the sum of the two, not the product
-	TEXOP_ALPHA_BLEND = 32			// Alpha goes towards env_color's by the texture's alpha
+	TEXOP_ALPHA_BLEND = 32,			// Alpha goes towards env_color's by the texture's alpha
+	// Both units' environments are combiners (State::combine and combine1,
+	// see Combine below), and of the bits above only two count, with another
+	// meaning: once both units are done the colour is scaled by the
+	// vertices' kd (bit 0) and their ks is added to it (bit 1), which is
+	// OpenGL's fog. Only where Combiners() is true.
+	TEXOP_COMBINE = 64
 };
 enum { BLEND_PREMULTIPLY = 0, BLEND_INTERPOLATE = 1, BLEND_OPENGL = 2 };
 
@@ -139,8 +145,62 @@ enum {
 	ENV1_REPLACE_RGB,				// t.rgb, c.a
 	ENV1_REPLACE_ALPHA,				// c.rgb, t.a
 	ENV1_ADD_ALL,					// c + t, alpha too
-	ENV1_BLEND_ALL					// c towards e by t, alpha too
+	ENV1_BLEND_ALL,					// c towards e by t, alpha too
+	ENV1_COMBINE					// As State::combine1 says; with TEXOP_COMBINE, and only with it
 };
+
+// A combiner: the texture environment of a unit as GL_EXT_texture_env_combine,
+// GL_ARB_texture_env_combine and the two texture_env_dot3 extensions have
+// it. The colour and the alpha are each made by a function of up to three
+// arguments; each argument is a source seen through an operand. The result
+// is multiplied by a scale and kept between 0 and 1. OpenGL's older
+// environments are all combiners too (see gl_draw.cpp).
+enum {								// The functions, of arguments a0, a1 and a2
+	CF_REPLACE,						// a0
+	CF_MODULATE,					// a0 * a1
+	CF_ADD,							// a0 + a1
+	CF_ADD_SIGNED,					// a0 + a1 - 0.5
+	CF_INTERPOLATE,					// a0 * a2 + a1 * (1 - a2)
+	CF_SUBTRACT,					// a0 - a1
+	// Colour only. 4 * the dot product of a0 - 0.5 and a1 - 0.5, in red,
+	// green and blue; CF_DOT3_RGBA puts it in alpha too, scaled as the
+	// colour is, and the alpha function then counts for nothing.
+	CF_DOT3_RGB, CF_DOT3_RGBA
+};
+enum {								// The sources
+	CS_TEXTURE,						// The unit's own texture
+	CS_CONSTANT,					// The unit's environment colour (State::env_color, env_color1)
+	CS_PRIMARY,						// The fragment's colour before any texture
+	CS_PREVIOUS						// What the unit before left; for unit 0, the fragment's colour
+};
+enum {								// The operands of a colour argument: the source's
+	CO_COLOR, CO_ONE_MINUS_COLOR,	// colour, or one minus it
+	CO_ALPHA, CO_ONE_MINUS_ALPHA	// alpha in all three, or one minus it
+};
+// Combine::rgb: set where the unit's texture has no colour of its own (an
+// alpha texture), so that CS_TEXTURE's colour is black whatever the texels hold
+const uint16_t COMBINE_NO_COLOR = 0x8000;
+struct Combine {
+	// The function in the low three bits; above it the three arguments,
+	// four bits each for the colour (source, operand << 2) and three for
+	// alpha (source, 4 for one minus the alpha). See combine_rgb(), combine_alpha().
+	uint16_t rgb = 0, alpha = 0;
+	uint8_t rgb_scale = 1, alpha_scale = 1;		// 1, 2 or 4
+};
+inline bool operator==(const Combine &a, const Combine &b)
+{
+	return a.rgb == b.rgb && a.alpha == b.alpha && a.rgb_scale == b.rgb_scale && a.alpha_scale == b.alpha_scale;
+}
+inline uint16_t combine_arg(unsigned source, unsigned operand) { return (uint16_t)(source | operand << 2); }
+inline uint16_t combine_rgb(unsigned function, unsigned a0, unsigned a1 = 0, unsigned a2 = 0)
+{
+	return (uint16_t)(function | a0 << 3 | a1 << 7 | a2 << 11);
+}
+// An alpha argument: 'operand' is 0 for the source's alpha and 1 for one minus it
+inline uint16_t combine_alpha(unsigned function, unsigned a0, unsigned a1 = 0, unsigned a2 = 0)
+{
+	return (uint16_t)(function | a0 << 3 | a1 << 6 | a2 << 9);
+}
 
 // How a texture is sampled, beyond 'filter'. Zero is RAVE's way: 'filter'
 // for both minifying and magnifying, one level, repeating.
@@ -247,8 +307,11 @@ struct State {
 	uint8_t src_mode = SRC_DRAWN;
 	float lod_bias = 0, lod_bias1 = 0;	// Added to the mipmap level of unit 0 and unit 1
 	// The texture environment colours of unit 0 and unit 1, r g b a: read
-	// only where tex_op or env1 blends
+	// only where tex_op or env1 blends, or a combiner's source is CS_CONSTANT
 	float env_color[4] = {0, 0, 0, 0}, env_color1[4] = {0, 0, 0, 0};
+	// The combiners of unit 0 and unit 1: read only with TEXOP_COMBINE, and
+	// each only where its unit has a texture
+	Combine combine, combine1;
 	// What BF_CONSTANT and BF_ONE_MINUS_CONSTANT stand for, r g b a; not
 	// read unless a factor is one of them
 	float blend_constant[4] = {0, 0, 0, 0};

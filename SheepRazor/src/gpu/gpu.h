@@ -74,6 +74,10 @@ bool Volumes();
 // built into the executable have no second sampler (see RAVE_SHADERS_DXIL_UNITS)
 int TextureUnits();
 
+// Whether the GPU path draws State's combiners (TEXOP_COMBINE): false where
+// the shaders built into the executable are older (see RAVE_SHADERS_DXIL_COMBINE)
+bool Combiners();
+
 // Triangles: n is a multiple of three. 'more' is NULL, or n of them, one
 // for each vertex.
 void Draw(void *target, const State &state, const Vertex *v, int n, const VertexMore *more = NULL);
