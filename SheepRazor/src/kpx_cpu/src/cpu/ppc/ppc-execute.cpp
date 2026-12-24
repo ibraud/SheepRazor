@@ -496,6 +496,7 @@ bool powerpc_cpu::fp_host_flags_raised()
 
 void powerpc_cpu::fpscr_discard()
 {
+	fprf_sync();
 	host_feclearexcept(FE_ALL_EXCEPT);
 	fp_last.kind = PPC_FP_NONE;
 }
@@ -648,8 +649,15 @@ static uint32 fp_rounding_bits(const ppc_fp_record & rec)
 	return r != t ? PPC_FPSCR_FI | PPC_FPSCR_FR : PPC_FPSCR_FI;
 }
 
+void powerpc_cpu::fprf_sync_slow()
+{
+	fp_last.kind &= ~PPC_FP_FPRF;
+	fpscr() = (fpscr() & ~FPSCR_FPRF_field::mask()) | ppc_fprf_of_bits(fp_fprf_bits);
+}
+
 void powerpc_cpu::fpscr_sync_slow()
 {
+	fprf_sync();
 	febarrier();
 	const int raised = host_fetestexcept(FP_HOST_FLAGS);
 	uint32 f = fpscr();
@@ -963,6 +971,9 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc >
 void __attribute__((noinline)) powerpc_cpu::execute_fp_arith_full(uint32 opcode, double a, double b, double c)
 {
+	// With an exception that keeps frD, FPRF stays as the last result left it
+	fprf_sync();
+
 	// Invalid operations and zero divides are found before the operation
 	uint32 x = fp_may_except<OP>(a, b, c) ? op_apply<uint32, fp_exception_condition<OP>, RA, RB, RC>::apply(a, b, c) : 0;
 	// Each of these instructions finds a signalling NaN operand invalid
@@ -1322,6 +1333,8 @@ void powerpc_cpu::execute_fp_compare(uint32 opcode)
 	else
 		c = 2;
 
+	// FPCC is four of FPRF's five bits; C stays as the last result left it
+	fprf_sync();
 	FPSCR_FPCC_field::insert(fpscr(), c);
 	cr().set(crfd, c);
 
@@ -1420,6 +1433,7 @@ void powerpc_cpu::execute_fp_int_convert(uint32 opcode)
 	}
 
 	// FI and FR are this instruction's, not the last operation's
+	fprf_sync();
 	fp_last.kind = PPC_FP_NONE;
 	fpscr() = (fpscr() & ~(PPC_FPSCR_FI | PPC_FPSCR_FR)) | fi;
 	if (x)
@@ -1489,6 +1503,7 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 	// A signalling NaN is invalid; with VE set, frD and FPRF stay
 	const bool snan = is_SNaN_bits(operand_fp_dw_RB::get(this, opcode));
 	if (snan) {
+		fprf_sync();
 		fpscr_raise(PPC_FPSCR_VXSNAN);
 		fp_last.kind = PPC_FP_CLEAR;
 		if (FPSCR_VE_field::test(fpscr())) {
@@ -1617,6 +1632,7 @@ void powerpc_cpu::execute_mtfsf(uint32 opcode)
 	uint32 m = field2mask[f];
 
 	// New FR and FI replace the last operation's
+	fprf_sync();
 	if (m & (PPC_FPSCR_FR | PPC_FPSCR_FI))
 		fp_last.kind = PPC_FP_NONE;
 	fpscr_sync();
@@ -1648,6 +1664,7 @@ void powerpc_cpu::execute_mtfsfi(uint32 opcode)
 	const uint32 m = 0xf << (4 * (7 - crfD));
 
 	// New FR and FI replace the last operation's
+	fprf_sync();
 	if (m & (PPC_FPSCR_FR | PPC_FPSCR_FI))
 		fp_last.kind = PPC_FP_NONE;
 	fpscr_sync();

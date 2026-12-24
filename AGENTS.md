@@ -569,13 +569,18 @@ take a file path.
   (SSE2; `gen_x86_fp_arith` in `ppc-jit.cpp`), not from the precompiled
   ops: it leaves the FPSCR as the interpreter does, and sends the unusual
   results (a zero, a denormal, an infinity, a NaN, a tie it cannot settle)
-  to the interpreter's handler. `SS_JIT_FP_INLINE=0` goes back to the
-  precompiled ops, which are about twice as fast on a loop of nothing but
-  FP arithmetic and leave FPRF, FR, FI and the invalid-operation bits
-  unchanged; with it, a deny list that leaves only part of the FP
-  arithmetic to the interpreter makes each of those instructions bring
-  the FPSCR up to date at once, which is many times slower. Compare with
-  it when FP code gives a wrong result or a program's frame rate drops.
+  to the interpreter's handler. FPRF is worked out from the result only
+  when something reads it, and an operation whose FPSCR record the next
+  one in its block replaces before anything can read it writes none.
+  `SS_JIT_FP_ELIDE=0` makes every operation write its record.
+  `SS_JIT_FP_INLINE=0` goes back to the precompiled ops, which leave
+  FPRF, FR, FI and the invalid-operation bits unchanged and are a third to a half
+  faster on a loop of nothing but FP arithmetic (in a guest program
+  they are level on an Intel CPU and slower on an AMD one); with it, a
+  deny list that leaves only part of the FP arithmetic to the interpreter
+  makes each of those instructions bring the FPSCR up to date at once,
+  which is many times slower. Compare with both when FP code gives a
+  wrong result or a program's frame rate drops.
   lfs and its kin go through the interpreter's load when the value is a
   NaN or an infinity, which keeps a signalling NaN signalling.
 
@@ -625,6 +630,12 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   interpreter, alone and inside a block, and the JIT the same two ways
   where the build has one: the AArch64 JIT, or dyngen on x86. A line that differs prints the inputs and both
   results of its first differing case.
+  Before the lines it runs four sets of short instruction runs, each
+  with a count of failures: `lfs+mffs`, `fp-pairs`, `fp-fprf` (FPRF and
+  the rest of the FPSCR after two FP instructions, as every instruction
+  that reads them sees them) and `fp-chains` (40000 made-up runs of FP
+  instructions, compiled against interpreted, bit for bit; not run
+  without a JIT).
 - `tests/isa/run.sh dump INSTRUCTION...`: every case's inputs and
   results. Compare two builds' dumps to see what changed.
 - `tests/isa/run.sh record`: rewrites the baseline from the interpreter.

@@ -55,11 +55,17 @@ struct powerpc_jit
 		int n_slow;
 		uint8 *tie;			// the end of the jump to the test of a tie, or NULL
 		uint8 *tie_back;	// where a tie that is the exact result goes on
+		uint8 *range;		// the end of the jump for a result that is no usual number
+		uint8 *range_back;	// where such a result that is a zero goes on
 		uint32 kind;		// PPC_FP_*
+		int32 fx, fy;		// where the first two operands are, from the CPU
 	};
-	enum { X86_FP_STUB_BYTES = 96 };	// gen_x86_fp_stub's code for a tie (83 bytes), at most
+	enum {
+		X86_FP_STUB_BYTES = 96,		// gen_x86_fp_stub's code for a tie (83 bytes), at most
+		X86_FP_STUB_ZERO_BYTES = 28	// and for a zero (25 bytes), which every stub has
+	};
 	static bool x86_fp_arith_inline();
-	void gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ, x86_fp_jumps &j);
+	void gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ, bool keep_record, x86_fp_jumps &j);
 	void gen_x86_fp_stub(const x86_fp_jumps &j);
 #if defined(__i386__)
 	void gen_x86_fp_sign(int mnemo, int frD, int frB);
