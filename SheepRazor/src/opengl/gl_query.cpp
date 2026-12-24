@@ -426,6 +426,7 @@ static const char *const more_extensions[] = {
 	"GL_ARB_texture_env_combine",			// GL_SUBTRACT_ARB, and every operand for the third argument
 	"GL_ARB_texture_env_dot3",
 	"GL_EXT_texture_env_dot3",
+	"GL_ARB_texture_env_crossbar",			// GL_TEXTUREn_ARB as a combiner's source
 };
 
 std::string ExtensionString()
@@ -441,6 +442,9 @@ std::string ExtensionString()
 	for (size_t i = 0; i < sizeof(more_extensions) / sizeof(more_extensions[0]); i++) {
 		// The combiners' four only where the engine draws them
 		if (!gpu::Combiners() && (strstr(more_extensions[i], "texture_env_combine") || strstr(more_extensions[i], "texture_env_dot3")))
+			continue;
+		// ...and another unit's texture only where there is another unit
+		if (!crossbar_available() && strstr(more_extensions[i], "texture_env_crossbar"))
 			continue;
 		s += std::string(more_extensions[i]) + " ";
 	}

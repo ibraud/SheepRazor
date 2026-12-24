@@ -168,7 +168,7 @@ enum {								// The functions, of arguments a0, a1 and a2
 	CF_DOT3_RGB, CF_DOT3_RGBA
 };
 enum {								// The sources
-	CS_TEXTURE,						// The unit's own texture
+	CS_TEXTURE,						// The unit's own texture, or the other unit's (COMBINE_OTHER_RGB, COMBINE_OTHER_ALPHA)
 	CS_CONSTANT,					// The unit's environment colour (State::env_color, env_color1)
 	CS_PRIMARY,						// The fragment's colour before any texture
 	CS_PREVIOUS						// What the unit before left; for unit 0, the fragment's colour
@@ -179,12 +179,24 @@ enum {								// The operands of a colour argument: the source's
 };
 // Combine::rgb: set where the unit's texture has no colour of its own (an
 // alpha texture), so that CS_TEXTURE's colour is black whatever the texels hold
-const uint16_t COMBINE_NO_COLOR = 0x8000;
+const uint32_t COMBINE_NO_COLOR = 0x8000;
+// The other unit's texture as a source (OpenGL's ARB_texture_env_crossbar).
+// Combine::rgb, shifted left by the argument's number: that argument's
+// CS_TEXTURE is the other unit's texture, not the unit's own. Both units
+// have a texture then.
+const uint32_t COMBINE_OTHER_RGB = 0x10000;
+// Combine::rgb: the other unit's texture has no colour of its own
+const uint32_t COMBINE_OTHER_NO_COLOR = 0x80000;
+// Combine::alpha, shifted left by the argument's number: the same for
+// that argument's alpha
+const uint16_t COMBINE_OTHER_ALPHA = 0x1000;
 struct Combine {
 	// The function in the low three bits; above it the three arguments,
 	// four bits each for the colour (source, operand << 2) and three for
 	// alpha (source, 4 for one minus the alpha). See combine_rgb(), combine_alpha().
-	uint16_t rgb = 0, alpha = 0;
+	// Above those, the bits named above.
+	uint32_t rgb = 0;
+	uint16_t alpha = 0;
 	uint8_t rgb_scale = 1, alpha_scale = 1;		// 1, 2 or 4
 };
 inline bool operator==(const Combine &a, const Combine &b)

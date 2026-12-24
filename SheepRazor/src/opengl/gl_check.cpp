@@ -338,6 +338,10 @@ uint32 check_TexEnv(Context *, int f, const Arg *a)
 		return e == GL_REPLACE || e == GL_MODULATE || e == GL_ADD || e == GL_ADD_SIGNED_EXT || e == GL_INTERPOLATE_EXT
 			|| e == GL_SUBTRACT_ARB ? 0 : E;
 	case COMBINE_SOURCE:
+		// ARB_texture_env_crossbar: the texture of a unit by its number, of
+		// the units there are
+		if (e >= GL_TEXTURE0_ARB && e - GL_TEXTURE0_ARB < (uint32)units_available() && crossbar_available())
+			return 0;
 		return e == GL_TEXTURE || e == GL_CONSTANT_EXT || e == GL_PRIMARY_COLOR_EXT || e == GL_PREVIOUS_EXT ? 0 : E;
 	case COMBINE_OPERAND_RGB:
 		return e >= GL_SRC_COLOR && e <= GL_ONE_MINUS_SRC_ALPHA ? 0 : E;

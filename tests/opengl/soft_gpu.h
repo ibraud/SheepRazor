@@ -283,22 +283,26 @@ static float coverage(const gpu::Cover &c)
 // A unit's combiner (gpu_draw.h's Combine), as the shader's combine_unit()
 // has it: 'out' from the unit's texel, its environment colour, the
 // fragment's colour and what the unit before left
-static void combine_unit(const gpu::Combine &cb, const float *texel, const float *constant, const float *primary,
-	const float *previous, float *out)
+static void combine_unit(const gpu::Combine &cb, const float *texel, const float *other, const float *constant,
+	const float *primary, const float *previous, float *out)
 {
-	float tx[4] = {texel[0], texel[1], texel[2], texel[3]};
+	float tx[4] = {texel[0], texel[1], texel[2], texel[3]}, ox[4] = {other[0], other[1], other[2], other[3]};
 	if (cb.rgb & gpu::COMBINE_NO_COLOR)
 		tx[0] = tx[1] = tx[2] = 0;
+	if (cb.rgb & gpu::COMBINE_OTHER_NO_COLOR)
+		ox[0] = ox[1] = ox[2] = 0;
 	const float *source[4] = {tx, constant, primary, previous};
 	float arg[3][4];
 	for (int n = 0; n < 3; n++) {
 		const unsigned rgb = (cb.rgb >> (3 + 4 * n)) & 15, alpha = (cb.alpha >> (3 + 3 * n)) & 7;
-		const float *from = source[rgb & 3];
+		// The texture is the other unit's where the argument's bit says so
+		const float *from = (rgb & 3) == gpu::CS_TEXTURE && (cb.rgb & (gpu::COMBINE_OTHER_RGB << n)) ? ox : source[rgb & 3];
 		for (int i = 0; i < 3; i++) {
 			const float v = (rgb & 8) ? from[3] : from[i];
 			arg[n][i] = (rgb & 4) ? 1 - v : v;
 		}
-		arg[n][3] = (alpha & 4) ? 1 - source[alpha & 3][3] : source[alpha & 3][3];
+		const float *from_alpha = (alpha & 3) == gpu::CS_TEXTURE && (cb.alpha & (gpu::COMBINE_OTHER_ALPHA << n)) ? ox : source[alpha & 3];
+		arg[n][3] = (alpha & 4) ? 1 - from_alpha[3] : from_alpha[3];
 	}
 	const unsigned function[4] = {cb.rgb & 7u, cb.rgb & 7u, cb.rgb & 7u, cb.alpha & 7u};
 	float dot = 0;
@@ -366,8 +370,21 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 	float primary[4];
 	for (int i = 0; i < 4; i++)
 		primary[i] = c[i] = combiners ? clamp01(c[i]) : c[i];
+	// Unit 1's texel, before unit 0 is done: unit 0's combiner may take it
+	float t1[4] = {1, 1, 1, 1};
+	if (s.env1 && s.texture1) {
+		if (s.volume1)
+			sample3((const Texture *)s.texture1, f.u1, f.v1, m.r1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1);
+		else if (s.hand1) {
+			const Hand h = {s.hand1, s.tex_w1, s.tex_h1, s.border_color1, (s.sample1 & gpu::SAMPLE_CLAMP_S) != 0,
+				(s.sample1 & gpu::SAMPLE_CLAMP_T) != 0};
+			hand_sample((const Texture *)s.texture1, h, f.u1, f.v1, s.filter1, t1);
+		} else
+			sample((const Texture *)s.texture1, f.u1, f.v1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1,
+				level_for((const Texture *)s.texture1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, s.max_level1, s.min_lod1, s.max_lod1));
+	}
+	float tx[4] = {1, 1, 1, 1};
 	if (s.texture) {
-		float tx[4];
 		const bool given = s.sample & gpu::SAMPLE_GIVEN;
 		if (s.volume)
 			sample3((const Texture *)s.texture, f.u, f.v, m.r, s.filter, given ? s.sample : 0, tx);
@@ -379,7 +396,7 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 				level_for((const Texture *)s.texture, given ? s.sample : 0, s.max_level, s.min_lod, s.max_lod));
 		if (combiners) {
 			float out[4];
-			combine_unit(s.combine, tx, s.env_color, primary, c, out);
+			combine_unit(s.combine, tx, t1, s.env_color, primary, c, out);
 			memcpy(c, out, sizeof(out));
 		} else {
 			float rgb[3] = {tx[0], tx[1], tx[2]}, alpha = c[3];
@@ -402,22 +419,12 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 		}
 	}
 	if (s.env1 && s.texture1) {
-		float t1[4];
-		if (s.volume1)
-			sample3((const Texture *)s.texture1, f.u1, f.v1, m.r1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1);
-		else if (s.hand1) {
-			const Hand h = {s.hand1, s.tex_w1, s.tex_h1, s.border_color1, (s.sample1 & gpu::SAMPLE_CLAMP_S) != 0,
-				(s.sample1 & gpu::SAMPLE_CLAMP_T) != 0};
-			hand_sample((const Texture *)s.texture1, h, f.u1, f.v1, s.filter1, t1);
-		} else
-			sample((const Texture *)s.texture1, f.u1, f.v1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1,
-				level_for((const Texture *)s.texture1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, s.max_level1, s.min_lod1, s.max_lod1));
 		const float *e = s.env_color1;
 		for (int i = 0; i < 4; i++)
 			c[i] = clamp01(c[i]);		// Each unit's result is clamped before the next takes it
 		if (combiners) {
 			float out[4];
-			combine_unit(s.combine1, t1, e, primary, c, out);
+			combine_unit(s.combine1, t1, tx, e, primary, c, out);
 			memcpy(c, out, sizeof(out));
 		} else if (s.env1 == gpu::ENV1_MODULATE) {
 			for (int i = 0; i < 4; i++) c[i] *= t1[i];

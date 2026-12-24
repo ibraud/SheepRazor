@@ -5611,7 +5611,7 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
     (glBlendEquation(GL_LOGIC_OP), which Apple's refused); and
     GL_EXT_packed_pixels. A name is added only once its extension is
     made as its registry text has it. Not named: anisotropic filtering
-    (kept, not drawn). The four combiner extensions are named too
+    (kept, not drawn). The five combiner extensions are named too
     (below).
   - GL_VERSION stays "1.1", as Apple's says. After the merge of
     2026-12-23 "1.2" lacks only GL_ALIASED_POINT_SIZE_RANGE and
@@ -5640,17 +5640,23 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   GL_ARB_texture_env_combine (GL_SUBTRACT_ARB; every operand for the
   third argument, where the EXT text allows one: the ARB's holds) and
   the two texture_env_dot3 extensions (the EXT's dot products are not
-  scaled, the ARB's are); all four are named. A unit's combiner is
-  `gpu::Combine`, drawn by `combine_unit` in the fragment shader, which
-  is compiled a second time with it (`COMBINERS`) and made at the first
-  draw that needs it: every other draw keeps the shader of before. Where
+  scaled, the ARB's are), and GL_ARB_texture_env_crossbar (the other
+  unit's texture as a source; a unit that takes the texture of a unit
+  that is off or has no complete texture blends nothing, and only the
+  arguments its functions take count as taking it); all five are named.
+  A unit's combiner is `gpu::Combine`, drawn by `combine_unit` in the
+  fragment shader, which is compiled a second time with it
+  (`COMBINERS`): every other draw keeps the shader of before. That
+  second shader is made on a thread of its own from the time a context
+  is made (`gpu::PrepareCombiners`), and a draw that comes first waits
+  for it: Metal compiles it from source, most of a second the first
+  time a build runs. Where
   one unit is a combiner the other is drawn as one too: every older
   environment is a combiner for each base format (`combiner_of` in
   `gl_draw.cpp`). Fog then follows both units; the older way put it in
   after unit 0, so fog with a second unit, and fog after GL_ADD (whose
   sum was not clamped first), are drawn as combiners as well. Draws
-  without any of that keep their state as it was. Not made:
-  GL_ARB_texture_env_crossbar (another unit's texture as a source).
+  without any of that keep their state as it was.
   `tests/opengl/texenv_cases.inc` works out each case from the texts,
   for the software GPU and for `gltest`.
 - *The four branches together (2026-12-23)*: auxiliary buffers, the

@@ -368,7 +368,8 @@ float4 texel1(FIn i)
 // with the dot products of the two texture_env_dot3 extensions): a unit's
 // colour and its alpha are each a function of up to three arguments, and
 // each argument is a source seen through an operand. gpu_draw.h's Combine
-// says how the numbers are packed. OpenGL's older environments come here
+// says how the numbers are packed. A source may be the other unit's
+// texture (ARB_texture_env_crossbar). OpenGL's older environments come here
 // as combiners too, where the other unit is one or fog follows two units.
 
 #ifdef COMBINERS
@@ -387,15 +388,17 @@ float4 combine_source(int source, float4 texel, float4 constant, float4 primary,
 
 // The n-th argument: its colour from the bits of 'rgb' (source, 4 for one
 // minus, 8 for the alpha in place of the colour), its alpha from those of
-// 'alpha' (source, 4 for one minus)
-float4 combine_argument(int rgb, int alpha, int n, float4 texel, float4 constant, float4 primary, float4 previous)
+// 'alpha' (source, 4 for one minus). The texture is the unit's own texel,
+// or the other unit's where the argument's bit says so (0x10000 << n in
+// 'rgb' for the colour, 0x1000 << n in 'alpha' for alpha).
+float4 combine_argument(int rgb, int alpha, int n, float4 texel, float4 other, float4 constant, float4 primary, float4 previous)
 {
 	const int c = (rgb >> (3 + 4 * n)) & 15, al = (alpha >> (3 + 3 * n)) & 7;
-	const float4 from = combine_source(c & 3, texel, constant, primary, previous);
+	const float4 from = combine_source(c & 3, ((rgb >> (16 + n)) & 1) ? other : texel, constant, primary, previous);
 	float3 colour = (c & 8) ? from.aaa : from.rgb;
 	if (c & 4)
 		colour = 1.0 - colour;
-	float av = combine_source(al & 3, texel, constant, primary, previous).a;
+	float av = combine_source(al & 3, ((alpha >> (12 + n)) & 1) ? other : texel, constant, primary, previous).a;
 	if (al & 4)
 		av = 1.0 - av;
 	return float4(colour, av);
@@ -421,15 +424,17 @@ float4 combine_function(int f, float4 a0, float4 a1, float4 a2)
 	return float4(d, d, d, d);
 }
 
-// What a unit leaves, by its combiner cb
-float4 combine_unit(float4 cb, float4 texel, float4 constant, float4 primary, float4 previous)
+// What a unit leaves, by its combiner cb, from its own texel and the other unit's
+float4 combine_unit(float4 cb, float4 texel, float4 other, float4 constant, float4 primary, float4 previous)
 {
 	const int rgb = int(cb.x), alpha = int(cb.y);
 	if (rgb & 0x8000)
 		texel.rgb = float3(0.0, 0.0, 0.0);		// A texture without colour of its own
-	const float4 a0 = combine_argument(rgb, alpha, 0, texel, constant, primary, previous);
-	const float4 a1 = combine_argument(rgb, alpha, 1, texel, constant, primary, previous);
-	const float4 a2 = combine_argument(rgb, alpha, 2, texel, constant, primary, previous);
+	if (rgb & 0x80000)
+		other.rgb = float3(0.0, 0.0, 0.0);
+	const float4 a0 = combine_argument(rgb, alpha, 0, texel, other, constant, primary, previous);
+	const float4 a1 = combine_argument(rgb, alpha, 1, texel, other, constant, primary, previous);
+	const float4 a2 = combine_argument(rgb, alpha, 2, texel, other, constant, primary, previous);
 	const int f = rgb & 7;
 	float4 r = float4(combine_function(f, a0, a1, a2).rgb, combine_function(alpha & 7, a0, a1, a2).a);
 	r = saturate(r * cb.zzzw);
@@ -445,9 +450,9 @@ float4 combined(float4 t0, float4 t1, float4 primary, float3 kd, float3 ks, int 
 {
 	float4 c = primary;
 	if (a.x > 0.5)
-		c = combine_unit(cb0, t0, e0, primary, c);
+		c = combine_unit(cb0, t0, t1, e0, primary, c);
 	if (env1 != 0)
-		c = combine_unit(cb1, t1, e1, primary, c);
+		c = combine_unit(cb1, t1, t0, e1, primary, c);
 	if (op & 1)
 		c.rgb *= kd;
 	if (op & 2)

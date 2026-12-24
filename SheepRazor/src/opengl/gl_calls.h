@@ -108,6 +108,7 @@ bool image_rows(const ClientAttribs &ca, int w, uint32 format, uint32 type, Imag
 
 // gl_draw.cpp
 int units_available();						// The texture units the engine draws
+bool crossbar_available();					// Whether a combiner may take another unit's texture (ARB_texture_env_crossbar)
 int stencil_op(uint32 o);					// In the engine's numbering, or -1
 void select_buffers(Context *c);	// After a change to the draw or the read buffer's name (gl_context.cpp)
 void set_scissor(Context *c, gpu::State &s, bool viewport);

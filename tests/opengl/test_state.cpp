@@ -1275,6 +1275,42 @@ static void environments()
 			&& d->s.combine.rgb == combine_rgb(CF_ADD, previous, texture));
 		C(glDisable, GL_FOG);
 		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);
+		// ARB_texture_env_crossbar: unit 0's combiner takes unit 1's texture
+		C(glTexEnvi, GL_TEXTURE_ENV, 0x8580, GL_TEXTURE1_ARB);		// GL_SOURCE0_RGB
+		d = one_triangle();
+		check("a combiner that takes the texture of a unit that is off blends nothing", C(glGetError) == 0 && d && d->s.texture == NULL
+			&& !(d->s.tex_op & TEXOP_COMBINE) && d->s.env1 == 0);
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+		C(glEnable, GL_TEXTURE_2D);
+		d = one_triangle();
+		check("...and with that unit on, takes its texel", d && d->s.texture && d->s.texture1 && d->s.tex_op == TEXOP_COMBINE
+			&& d->s.combine.rgb == (modulate | COMBINE_OTHER_RGB) && d->s.combine.alpha == modulate_alpha
+			&& d->s.env1 == ENV1_COMBINE && d->s.combine1.rgb == combine_rgb(CF_MODULATE, previous, texture));
+		plain_texture(92, GL_ALPHA);
+		d = one_triangle();
+		check("...which is black from an alpha texture", d && d->s.combine.rgb == (modulate | COMBINE_OTHER_RGB | COMBINE_OTHER_NO_COLOR)
+			&& d->s.combine1.rgb == combine_rgb(CF_REPLACE, previous));
+		// A unit that draws nothing itself still has its texture for the other
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+		d = one_triangle();
+		check("...and comes from a unit that itself only hands on what it gets", d && d->s.texture1 && d->s.env1 == ENV1_COMBINE
+			&& d->s.combine.rgb == (modulate | COMBINE_OTHER_RGB | COMBINE_OTHER_NO_COLOR)
+			&& d->s.combine1.rgb == combine_rgb(CF_REPLACE, previous) && d->s.combine1.alpha == combine_alpha(CF_REPLACE, CS_PREVIOUS));
+		// The third argument is not one GL_MODULATE takes
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
+		C(glTexEnvi, GL_TEXTURE_ENV, 0x8580, GL_TEXTURE);
+		C(glTexEnvi, GL_TEXTURE_ENV, 0x858a, GL_TEXTURE1_ARB);		// GL_SOURCE2_ALPHA
+		d = one_triangle();
+		check("named in an argument the function does not take, the other unit is left alone", d && d->s.texture
+			&& d->s.texture1 == NULL && d->s.env1 == 0 && d->s.tex_op == TEXOP_COMBINE);
+		C(glTexEnvi, GL_TEXTURE_ENV, 0x858a, 0x8576);				// GL_CONSTANT_EXT
+		C(glTexEnvi, GL_TEXTURE_ENV, 0x8580, 0x84c2);				// GL_TEXTURE2_ARB
+		check("the texture of a unit there is not: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+		C(glDisable, GL_TEXTURE_2D);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		plain_texture(94, GL_RGBA);
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
 		C(glGetTexEnviv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, scratch);
 	}
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, 0x0bad);

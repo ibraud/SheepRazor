@@ -1,7 +1,8 @@
 // Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 // The texture environments, as numbers and as pictures: GL_EXT_texture_env_combine
 // and GL_ARB_texture_env_combine (the combiners), the two texture_env_dot3
-// extensions, and the older environments of OpenGL 1.2.1's table 3.11 with
+// extensions, GL_ARB_texture_env_crossbar (another unit's texture as a
+// source), and the older environments of OpenGL 1.2.1's table 3.11 with
 // ARB_texture_env_add. What is wanted is worked out here from those texts
 // (te_reference), not from the library.
 //
@@ -24,6 +25,7 @@ enum {
 	TE_ALPHA = 0x1906, TE_RGB = 0x1907, TE_RGBA = 0x1908, TE_LUMINANCE = 0x1909, TE_LUMINANCE_ALPHA = 0x190a,
 	TE_INTENSITY = 0x8049,
 	TE_TEXTURE_2D = 0x0de1, TE_TEXTURE0 = 0x84c0, TE_TEXTURE1 = 0x84c1, TE_QUADS = 7, TE_UNSIGNED_BYTE = 0x1401,
+	TE_TEXTURE2 = 0x84c2, TE_TEXTURE31 = 0x84df, TE_NEAREST_MIPMAP_NEAREST = 0x2700,
 	TE_NEAREST = 0x2600, TE_TEXTURE_MAG_FILTER = 0x2800, TE_TEXTURE_MIN_FILTER = 0x2801,
 	TE_FOG = 0x0b60, TE_FOG_MODE = 0x0b65, TE_FOG_START = 0x0b63, TE_FOG_END = 0x0b64, TE_FOG_COLOR = 0x0b66,
 	TE_LINEAR = 0x2601, TE_COLOR_SUM = 0x8458, TE_ALPHA_TEST = 0x0bc0, TE_GREATER = 0x0204, TE_BLEND_CAP = 0x0be2,
@@ -35,6 +37,7 @@ enum {
 // A unit's texture and environment
 struct TeUnit {
 	bool on;
+	bool incomplete;			// Its texture lacks the levels its filter needs: no valid texture
 	uint32 base;				// The texture's base internal format
 	uint8 texel[4];				// Its one texel as given: r g b a
 	uint32 mode;				// GL_TEXTURE_ENV_MODE
@@ -79,16 +82,14 @@ static TeUnit te_off()
 
 static double te_clamp(double x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
 
-// What a unit leaves: 'out' from the fragment's colour 'primary' and what
-// the unit before left, 'previous' (all r g b a)
-static void te_unit_result(const TeUnit &u, const double *primary, const double *previous, double *out)
+// A unit's texture as a source: its colour and alpha as its base format
+// gives them (the combine extensions' table 3.23, which is OpenGL 1.2.1's
+// table 3.11 read for a source)
+static void te_texel(const TeUnit &u, double *t, bool &has_colour, bool &has_alpha)
 {
-	// The texture's colour and alpha as its base format gives them: the
-	// combine extensions' table 3.23, which is OpenGL 1.2.1's table 3.11 read
-	// for a source
 	const double r = u.texel[0] / 255.0, g = u.texel[1] / 255.0, b = u.texel[2] / 255.0, a = u.texel[3] / 255.0;
-	double t[4] = {r, g, b, a};
-	bool has_colour = true, has_alpha = true;
+	t[0] = r; t[1] = g; t[2] = b; t[3] = a;
+	has_colour = has_alpha = true;
 	switch (u.base) {
 	case TE_ALPHA: t[0] = t[1] = t[2] = 0; has_colour = false; break;
 	case TE_LUMINANCE: t[1] = t[2] = r; t[3] = 1; has_alpha = false; break;
@@ -96,6 +97,37 @@ static void te_unit_result(const TeUnit &u, const double *primary, const double 
 	case TE_INTENSITY: t[1] = t[2] = t[3] = r; break;
 	case TE_RGB: t[3] = 1; has_alpha = false; break;
 	}
+}
+
+// How many arguments a function takes
+static int te_arguments(uint32 f) { return f == TE_REPLACE ? 1 : f == TE_INTERPOLATE ? 3 : 2; }
+
+// Whether a unit's combiner takes the texture of unit m, by its number
+// (ARB_texture_env_crossbar's GL_TEXTUREm_ARB). The arguments its
+// functions do not take are not counted, nor is alpha's function where
+// GL_DOT3_RGBA puts the dot product there: the text says "references"
+// and no more, and this is the reading taken.
+static bool te_refers(const TeUnit &u, int m)
+{
+	if (u.mode != TE_COMBINE)
+		return false;
+	const bool rgba = u.f_rgb == TE_DOT3_RGBA_ARB || u.f_rgb == TE_DOT3_RGBA_EXT;
+	for (int k = 0; k < 3; k++)
+		if ((k < te_arguments(u.f_rgb) && u.src_rgb[k] == (uint32)(TE_TEXTURE0 + m))
+			|| (!rgba && k < te_arguments(u.f_alpha) && u.src_alpha[k] == (uint32)(TE_TEXTURE0 + m)))
+			return true;
+	return false;
+}
+
+// What unit n of the two leaves: 'out' from the fragment's colour 'primary'
+// and what the unit before left, 'previous' (all r g b a)
+static void te_unit_result(const TeUnit *units, int n, const double *primary, const double *previous, double *out)
+{
+	const TeUnit &u = units[n];
+	double t[4], other[4];
+	bool has_colour, has_alpha, other_colour, other_alpha;
+	te_texel(u, t, has_colour, has_alpha);
+	te_texel(units[1 - n], other, other_colour, other_alpha);
 	const double *p = previous, *k = NULL;
 	double kc[4];
 	for (int i = 0; i < 4; i++)
@@ -135,20 +167,22 @@ static void te_unit_result(const TeUnit &u, const double *primary, const double 
 			out[i] = te_clamp(out[i]);
 		return;
 	}
-	// The combiners: the arguments (tables 3.21 and 3.22), then the function
-	// (table 3.20), the scale and the clamp
+	// The combiners: the arguments (tables 3.21 and 3.22, with the
+	// crossbar's rows), then the function (table 3.20), the scale and the clamp
 	double arg[3][4];
-	for (int n = 0; n < 3; n++) {
-		const uint32 sources[2] = {u.src_rgb[n], u.src_alpha[n]};
+	for (int a = 0; a < 3; a++) {
+		const uint32 sources[2] = {u.src_rgb[a], u.src_alpha[a]};
 		for (int part = 0; part < 2; part++) {
-			const double *s = sources[part] == TE_TEXTURE ? t : sources[part] == TE_CONSTANT ? k
-				: sources[part] == TE_PRIMARY_COLOR ? primary : p;
+			const uint32 from = sources[part];
+			const double *s = from == TE_TEXTURE || from == (uint32)(TE_TEXTURE0 + n) ? t
+				: from == (uint32)(TE_TEXTURE0 + 1 - n) ? other
+				: from == TE_CONSTANT ? k : from == TE_PRIMARY_COLOR ? primary : p;
 			if (part == 0)
 				for (int i = 0; i < 3; i++)
-					arg[n][i] = u.op_rgb[n] == TE_SRC_COLOR ? s[i] : u.op_rgb[n] == TE_ONE_MINUS_SRC_COLOR ? 1 - s[i]
-						: u.op_rgb[n] == TE_SRC_ALPHA ? s[3] : 1 - s[3];
+					arg[a][i] = u.op_rgb[a] == TE_SRC_COLOR ? s[i] : u.op_rgb[a] == TE_ONE_MINUS_SRC_COLOR ? 1 - s[i]
+						: u.op_rgb[a] == TE_SRC_ALPHA ? s[3] : 1 - s[3];
 			else
-				arg[n][3] = u.op_alpha[n] == TE_SRC_ALPHA ? s[3] : 1 - s[3];
+				arg[a][3] = u.op_alpha[a] == TE_SRC_ALPHA ? s[3] : 1 - s[3];
 		}
 	}
 	double dot = 0;
@@ -184,11 +218,17 @@ static bool te_reference(const float *primary, const TeUnit *units, const TeAfte
 	double c[4], f[4];
 	for (int i = 0; i < 4; i++)
 		c[i] = f[i] = te_clamp(primary[i]);
+	// A unit that is off, or whose texture is not complete, does nothing
+	const bool valid[2] = {units[0].on && !units[0].incomplete, units[1].on && !units[1].incomplete};
 	for (int n = 0; n < 2; n++) {
-		if (!units[n].on || (units[n].mode == TE_DECAL && units[n].base != TE_RGB && units[n].base != TE_RGBA))
+		if (!valid[n] || (units[n].mode == TE_DECAL && units[n].base != TE_RGB && units[n].base != TE_RGBA))
+			continue;
+		// Nor does one whose combiner takes the texture of such a unit
+		// (ARB_texture_env_crossbar: its texture blending is as if disabled)
+		if (te_refers(units[n], 1 - n) && !valid[1 - n])
 			continue;
 		double o[4];
-		te_unit_result(units[n], f, c, o);
+		te_unit_result(units, n, f, c, o);
 		memcpy(c, o, sizeof(o));
 	}
 	if (after.sum)
@@ -237,12 +277,16 @@ static void te_set(const TeUnit *u)
 		}
 		C(glEnable, (uint32)TE_TEXTURE_2D);
 		C(glBindTexture, (uint32)TE_TEXTURE_2D, te_names[n]);
-		const uint32 data = alloc(4);
-		for (int i = 0; i < 4; i++)
-			*Mac2HostAddr(data + i) = u[n].texel[i];
+		// One texel; or, for a texture that is not complete, 2 by 2 of it
+		// with a filter that needs the level below, which is not given
+		const int size = u[n].incomplete ? 2 : 1;
+		const uint32 data = alloc(16);
+		for (int i = 0; i < 16; i++)
+			*Mac2HostAddr(data + i) = u[n].texel[i & 3];
 		C(glPixelStorei, (uint32)TE_UNPACK_ALIGNMENT, 1);
-		C(glTexImage2D, (uint32)TE_TEXTURE_2D, 0, (int)u[n].base, 1, 1, 0, (uint32)TE_RGBA, (uint32)TE_UNSIGNED_BYTE, data);
-		C(glTexParameteri, (uint32)TE_TEXTURE_2D, (uint32)TE_TEXTURE_MIN_FILTER, (int)TE_NEAREST);
+		C(glTexImage2D, (uint32)TE_TEXTURE_2D, 0, (int)u[n].base, size, size, 0, (uint32)TE_RGBA, (uint32)TE_UNSIGNED_BYTE, data);
+		C(glTexParameteri, (uint32)TE_TEXTURE_2D, (uint32)TE_TEXTURE_MIN_FILTER,
+			(int)(u[n].incomplete ? TE_NEAREST_MIPMAP_NEAREST : TE_NEAREST));
 		C(glTexParameteri, (uint32)TE_TEXTURE_2D, (uint32)TE_TEXTURE_MAG_FILTER, (int)TE_NEAREST);
 		C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)TE_TEXTURE_ENV_MODE, (int)u[n].mode);
 		C(glTexEnvfv, (uint32)TE_TEXTURE_ENV, (uint32)TE_TEXTURE_ENV_COLOR,
@@ -371,6 +415,7 @@ static const char *te_name(uint32 e)
 	case TE_ADD_SIGNED: return "ADD_SIGNED"; case TE_INTERPOLATE: return "INTERPOLATE"; case TE_SUBTRACT: return "SUBTRACT";
 	case TE_DOT3_RGB_ARB: return "DOT3_RGB_ARB"; case TE_DOT3_RGBA_ARB: return "DOT3_RGBA_ARB";
 	case TE_DOT3_RGB_EXT: return "DOT3_RGB_EXT"; case TE_DOT3_RGBA_EXT: return "DOT3_RGBA_EXT";
+	case TE_TEXTURE0: return "TEXTURE0_ARB"; case TE_TEXTURE1: return "TEXTURE1_ARB";
 	case TE_TEXTURE: return "TEXTURE"; case TE_CONSTANT: return "CONSTANT"; case TE_PRIMARY_COLOR: return "PRIMARY_COLOR";
 	case TE_PREVIOUS: return "PREVIOUS"; case TE_SRC_COLOR: return "SRC_COLOR";
 	case TE_ONE_MINUS_SRC_COLOR: return "ONE_MINUS_SRC_COLOR"; case TE_SRC_ALPHA: return "SRC_ALPHA";
@@ -600,6 +645,204 @@ static void te_combine_pictures()
 	}
 }
 
+// Another unit's texture as a source (ARB_texture_env_crossbar)
+static TeUnit te_random_crossbar_unit()
+{
+	static const uint32 sources[6] = {TE_TEXTURE, TE_CONSTANT, TE_PRIMARY_COLOR, TE_PREVIOUS, TE_TEXTURE0, TE_TEXTURE1};
+	TeUnit u = te_random_unit();
+	for (int k = 0; k < 3; k++) {
+		u.src_rgb[k] = sources[te_random(6)];
+		u.src_alpha[k] = sources[te_random(6)];
+	}
+	u.incomplete = te_random(8) == 0;
+	return u;
+}
+
+static void te_crossbar_pictures()
+{
+	char what[240];
+	const uint32 texel[2] = {0x40c08060, 0xa03060b0};
+	// The other unit's texture as each argument, through every operand, on
+	// each unit; the other unit modulates
+	for (int n = 0; n < 2; n++)
+		for (int k = 0; k < 3; k++)
+			for (int o = 0; o < 4; o++) {
+				const uint32 f = k == 0 ? TE_REPLACE : k == 1 ? TE_SUBTRACT : TE_INTERPOLATE;
+				TeUnit u[2];
+				u[n] = te_combiner(TE_RGBA, texel[n], f, f);
+				u[1 - n] = te_unit(TE_RGBA, texel[1 - n], TE_MODULATE);
+				u[n].src_rgb[k] = u[n].src_alpha[k] = TE_TEXTURE0 + 1 - n;
+				u[n].op_rgb[k] = te_operands[o];
+				u[n].op_alpha[k] = te_operands[2 + (o & 1)];
+				if (k == 1) {		// Something to take it from
+					u[n].src_rgb[0] = u[n].src_alpha[0] = TE_CONSTANT;
+					u[n].op_rgb[0] = TE_ONE_MINUS_SRC_COLOR;
+					u[n].op_alpha[0] = TE_ONE_MINUS_SRC_ALPHA;
+				}
+				snprintf(what, sizeof(what), "unit %d, argument %d: GL_%s through GL_%s", n, k, te_name(TE_TEXTURE0 + 1 - n),
+					te_name(te_operands[o]));
+				te_check(what, te_primary, u, te_plain);
+			}
+	// Its colour for the colour and the unit's own alpha for alpha, and the other way
+	for (int n = 0; n < 2; n++)
+		for (int way = 0; way < 2; way++) {
+			TeUnit u[2];
+			u[n] = te_combiner(TE_RGBA, texel[n], TE_REPLACE, TE_REPLACE);
+			u[1 - n] = te_unit(TE_RGBA, texel[1 - n], TE_REPLACE);
+			(way ? u[n].src_alpha[0] : u[n].src_rgb[0]) = TE_TEXTURE0 + 1 - n;
+			snprintf(what, sizeof(what), "unit %d: GL_%s for %s only", n, te_name(TE_TEXTURE0 + 1 - n), way ? "alpha" : "the colour");
+			te_check(what, te_primary, u, te_plain);
+		}
+	// The other unit's texture for every base format (table 3.23): what a
+	// format lacks is black, and an alpha of one
+	for (int n = 0; n < 2; n++)
+		for (int b = 0; b < 6; b++) {
+			TeUnit u[2];
+			u[n] = te_combiner(TE_RGBA, texel[n], TE_REPLACE, TE_REPLACE);
+			u[1 - n] = te_unit(te_bases[b], texel[1 - n], TE_MODULATE);
+			u[n].src_rgb[0] = u[n].src_alpha[0] = TE_TEXTURE0 + 1 - n;
+			snprintf(what, sizeof(what), "unit %d: GL_%s, a GL_%s texture", n, te_name(TE_TEXTURE0 + 1 - n), te_name(te_bases[b]));
+			te_check(what, te_primary, u, te_plain);
+			u[n].f_rgb = u[n].f_alpha = TE_ADD;
+			u[n].op_rgb[0] = TE_ONE_MINUS_SRC_COLOR;
+			u[n].src_rgb[1] = u[n].src_alpha[1] = TE_TEXTURE;		// Its own, of another format, beside it
+			snprintf(what, sizeof(what), "unit %d: one minus GL_%s, a GL_%s texture, plus its own", n, te_name(TE_TEXTURE0 + 1 - n),
+				te_name(te_bases[b]));
+			te_check(what, te_primary, u, te_plain);
+			// The unit's own format lacking, the other's whole
+			u[n].base = te_bases[b];
+			u[1 - n].base = TE_RGBA;
+			snprintf(what, sizeof(what), "unit %d: one minus GL_%s plus its own GL_%s texture", n, te_name(TE_TEXTURE0 + 1 - n),
+				te_name(te_bases[b]));
+			te_check(what, te_primary, u, te_plain);
+		}
+	// A unit's own texture by its number is its GL_TEXTURE
+	for (int n = 0; n < 2; n++) {
+		TeUnit u[2] = {te_combiner(TE_RGBA, texel[0], TE_ADD_SIGNED, TE_MODULATE), te_combiner(TE_LUMINANCE_ALPHA, texel[1], TE_SUBTRACT, TE_ADD)};
+		u[n].src_rgb[0] = u[n].src_alpha[0] = TE_TEXTURE0 + n;
+		snprintf(what, sizeof(what), "unit %d: GL_%s is its own texture", n, te_name(TE_TEXTURE0 + n));
+		te_check(what, te_primary, u, te_plain);
+	}
+	// Each takes the other's, and both in one function
+	{
+		TeUnit u[2] = {te_combiner(TE_RGBA, texel[0], TE_REPLACE, TE_REPLACE), te_combiner(TE_RGBA, texel[1], TE_REPLACE, TE_REPLACE)};
+		u[0].src_rgb[0] = u[0].src_alpha[0] = TE_TEXTURE1;
+		u[1].src_rgb[0] = u[1].src_alpha[0] = TE_TEXTURE0;
+		te_check("the units take each other's texture", te_primary, u, te_plain);
+		u[0] = te_combiner(TE_RGBA, texel[0], TE_INTERPOLATE, TE_INTERPOLATE);
+		u[0].src_rgb[0] = u[0].src_alpha[0] = TE_TEXTURE0;
+		u[0].src_rgb[1] = u[0].src_alpha[1] = TE_TEXTURE1;
+		u[0].src_rgb[2] = u[0].src_alpha[2] = TE_PRIMARY_COLOR;
+		u[1] = te_combiner(TE_LUMINANCE_ALPHA, texel[1], TE_ADD_SIGNED, TE_SUBTRACT);
+		u[1].src_rgb[1] = TE_TEXTURE0;
+		u[1].src_alpha[1] = TE_TEXTURE0;
+		u[1].src_rgb[0] = u[1].src_alpha[0] = TE_PREVIOUS;
+		u[1].scale_rgb = 2;
+		te_check("unit 0 blends the two textures, unit 1 adds unit 0's again", te_primary, u, te_plain);
+		// The same in three dot products
+		u[0].f_rgb = TE_DOT3_RGB_ARB;
+		u[1].f_rgb = TE_DOT3_RGBA_ARB;
+		te_check("the dot product of the two textures, then of that and unit 0's", te_primary, u, te_plain);
+	}
+	// With an older environment on the unit whose texture is taken, each
+	// of them, both ways
+	for (int m = 0; m < 5; m++)
+		for (int n = 0; n < 2; n++) {
+			TeUnit u[2];
+			u[n] = te_combiner(TE_RGBA, texel[n], TE_INTERPOLATE, TE_ADD);
+			u[n].src_rgb[2] = u[n].src_alpha[1] = TE_TEXTURE0 + 1 - n;
+			u[n].op_rgb[2] = TE_SRC_COLOR;
+			u[1 - n] = te_unit(TE_RGBA, texel[1 - n], te_fixed[m]);
+			memcpy(u[1 - n].constant, te_constant, sizeof(te_constant));
+			snprintf(what, sizeof(what), "unit %d takes GL_%s, and unit %d is GL_%s", n, te_name(TE_TEXTURE0 + 1 - n), 1 - n, te_name(te_fixed[m]));
+			te_check(what, te_primary, u, te_plain);
+		}
+
+	// A unit whose combiner takes the texture of a unit that is off, or
+	// whose texture is not complete, blends nothing (the text's issue 3)
+	for (int n = 0; n < 2; n++)
+		for (int why = 0; why < 2; why++)
+			for (int part = 0; part < 3; part++) {
+				TeUnit u[2];
+				u[n] = te_combiner(TE_RGBA, texel[n], TE_ADD, TE_ADD);
+				u[1 - n] = te_unit(TE_RGBA, texel[1 - n], TE_REPLACE);
+				if (why)
+					u[1 - n].incomplete = true;
+				else
+					u[1 - n].on = false;
+				if (part != 1)
+					u[n].src_rgb[1] = TE_TEXTURE0 + 1 - n;
+				if (part != 0)
+					u[n].src_alpha[1] = TE_TEXTURE0 + 1 - n;
+				snprintf(what, sizeof(what), "unit %d takes GL_%s for %s, and unit %d %s: unit %d blends nothing", n,
+					te_name(TE_TEXTURE0 + 1 - n), part == 0 ? "the colour" : part == 1 ? "alpha" : "both", 1 - n,
+					why ? "has no complete texture" : "is off", n);
+				te_check(what, te_primary, u, te_plain);
+			}
+	for (int n = 0; n < 2; n++) {
+		// The reading taken here: an argument the function does not take is no reference
+		TeUnit u[2];
+		u[n] = te_combiner(TE_RGBA, texel[n], TE_REPLACE, TE_MODULATE);
+		u[1 - n] = te_off();
+		u[n].src_rgb[1] = u[n].src_rgb[2] = u[n].src_alpha[2] = TE_TEXTURE0 + 1 - n;
+		snprintf(what, sizeof(what), "unit %d names GL_%s only in arguments its functions do not take, unit %d off: it blends", n,
+			te_name(TE_TEXTURE0 + 1 - n), 1 - n);
+		te_check(what, te_primary, u, te_plain);
+		u[n].f_rgb = TE_DOT3_RGBA_ARB;
+		u[n].src_rgb[1] = TE_CONSTANT;
+		u[n].src_alpha[0] = u[n].src_alpha[1] = TE_TEXTURE0 + 1 - n;
+		snprintf(what, sizeof(what), "unit %d: GL_DOT3_RGBA and GL_%s only for alpha, unit %d off: it blends", n,
+			te_name(TE_TEXTURE0 + 1 - n), 1 - n);
+		te_check(what, te_primary, u, te_plain);
+		// An older environment has no sources: what was left in them counts for nothing
+		u[n] = te_combiner(TE_RGBA, texel[n], TE_ADD, TE_ADD);
+		u[n].src_rgb[0] = u[n].src_alpha[0] = TE_TEXTURE0 + 1 - n;
+		u[n].mode = TE_MODULATE;
+		snprintf(what, sizeof(what), "unit %d is GL_MODULATE with GL_%s left in its sources, unit %d off: it modulates", n,
+			te_name(TE_TEXTURE0 + 1 - n), 1 - n);
+		te_check(what, te_primary, u, te_plain);
+		// A unit that draws nothing itself (GL_DECAL without colour) is on,
+		// with a texture: the other can take it
+		u[n] = te_combiner(TE_RGBA, texel[n], TE_ADD, TE_MODULATE);
+		u[n].src_rgb[1] = u[n].src_alpha[1] = TE_TEXTURE0 + 1 - n;
+		u[1 - n] = te_unit(TE_LUMINANCE_ALPHA, texel[1 - n], TE_DECAL);
+		snprintf(what, sizeof(what), "unit %d takes GL_%s, and unit %d is GL_DECAL on a texture without colour", n,
+			te_name(TE_TEXTURE0 + 1 - n), 1 - n);
+		te_check(what, te_primary, u, te_plain);
+	}
+	// What comes after, and the fragments of glDrawPixels
+	static const float block[4] = {204 / 255.0f, 102 / 255.0f, 153 / 255.0f, 178 / 255.0f};
+	for (int k = 0; k < 5; k++)
+		for (int n = 0; n < 2; n++) {
+			TeUnit u[2];
+			u[n] = te_combiner(TE_RGBA, texel[n], TE_INTERPOLATE, TE_ADD_SIGNED);
+			u[n].src_rgb[1] = u[n].src_alpha[0] = TE_TEXTURE0 + 1 - n;
+			u[n].scale_alpha = 2;
+			u[1 - n] = te_combiner(TE_LUMINANCE_ALPHA, texel[1 - n], TE_MODULATE, TE_REPLACE);
+			snprintf(what, sizeof(what), "unit %d takes GL_%s, then %s", n, te_name(TE_TEXTURE0 + 1 - n), te_after_names[k]);
+			te_check(what, te_primary, u, te_afters[k]);
+			snprintf(what, sizeof(what), "glDrawPixels, unit %d takes GL_%s, then %s", n, te_name(TE_TEXTURE0 + 1 - n), te_after_names[k]);
+			te_check(what, block, u, te_afters[k], 2, true);
+			u[1 - n].on = false;
+			snprintf(what, sizeof(what), "unit %d takes GL_%s of a unit that is off, then %s", n, te_name(TE_TEXTURE0 + 1 - n), te_after_names[k]);
+			te_check(what, te_primary, u, te_afters[k]);
+		}
+	// Anything with anything
+	for (int i = 0; i < 400; i++) {
+		TeUnit u[2] = {te_random_crossbar_unit(), te_random_crossbar_unit()};
+		float primary[4];
+		for (int k = 0; k < 4; k++)
+			primary[k] = te_random(256) / 255.0f;
+		TeAfter after = te_afters[te_random(5)];
+		if (te_random(2))
+			after = te_plain;
+		snprintf(what, sizeof(what), "crossbar case %d: unit 0 %s GL_%s (GL_%s, GL_%s), unit 1 %s GL_%s (GL_%s, GL_%s)", i,
+			!u[0].on ? "off" : u[0].incomplete ? "incomplete" : "on", te_name(u[0].mode), te_name(u[0].f_rgb), te_name(u[0].f_alpha),
+			!u[1].on ? "off" : u[1].incomplete ? "incomplete" : "on", te_name(u[1].mode), te_name(u[1].f_rgb), te_name(u[1].f_alpha));
+		te_check(what, primary, u, after);
+	}
+}
+
 // --- The state: defaults, what is kept and given back, errors ---
 
 static int te_env_int(uint32 pname)
@@ -680,6 +923,28 @@ static void te_state_tests()
 		}
 	te_state("every source and operand of every argument is taken and given back", ok);
 	te_error("...without an error", 0);
+	// A unit's texture by the unit's number, its own or the other's (ARB_texture_env_crossbar)
+	ok = true;
+	for (int n = 0; n < 2; n++) {
+		te_active(n);
+		for (int k = 0; k < 3; k++)
+			for (int m = 0; m < 2; m++) {
+				const uint32 v = alloc(4);
+				WriteMacInt32(v, TE_TEXTURE0 + m);
+				C(glTexEnviv, (uint32)TE_TEXTURE_ENV, (uint32)(TE_SOURCE0_RGB + k), v);
+				C(glTexEnvf, (uint32)TE_TEXTURE_ENV, (uint32)(TE_SOURCE0_ALPHA + k), (float)(TE_TEXTURE1 - m));
+				ok = ok && te_env_int(TE_SOURCE0_RGB + k) == TE_TEXTURE0 + m && te_env_int(TE_SOURCE0_ALPHA + k) == TE_TEXTURE1 - m
+					&& te_env_float(TE_SOURCE0_RGB + k) == (float)(TE_TEXTURE0 + m);
+			}
+		for (int k = 0; k < 3; k++) {		// As they were: unit 0 as the loop above left it, unit 1 as new
+			static const uint32 sources[3] = {TE_TEXTURE, TE_PREVIOUS, TE_CONSTANT};
+			C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)(TE_SOURCE0_RGB + k), (int)(n ? sources[k] : te_sources[3]));
+			C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)(TE_SOURCE0_ALPHA + k), (int)(n ? sources[k] : te_sources[0]));
+		}
+	}
+	te_active(0);
+	te_state("GL_TEXTURE0_ARB and GL_TEXTURE1_ARB are sources of every argument, on both units", ok);
+	te_error("...without an error", 0);
 	ok = true;
 	for (int scale = 1; scale <= 4; scale *= 2) {
 		C(glTexEnvf, (uint32)TE_TEXTURE_ENV, (uint32)TE_RGB_SCALE, (float)scale);
@@ -692,8 +957,8 @@ static void te_state_tests()
 	// The errors the texts list; a refused value changes nothing
 	C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)TE_COMBINE_RGB, (int)TE_ADD_SIGNED);
 	C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)TE_COMBINE_ALPHA, (int)TE_SUBTRACT);
-	static const uint32 bad_function[4] = {TE_DECAL, TE_BLEND, TE_COMBINE, TE_TEXTURE};
-	for (int i = 0; i < 4; i++) {
+	static const uint32 bad_function[5] = {TE_DECAL, TE_BLEND, TE_COMBINE, TE_TEXTURE, TE_TEXTURE0};
+	for (int i = 0; i < 5; i++) {
 		C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)TE_COMBINE_RGB, (int)bad_function[i]);
 		snprintf(what, sizeof(what), "GL_COMBINE_RGB %#x: GL_INVALID_ENUM", bad_function[i]);
 		te_error(what, TE_INVALID_ENUM);
@@ -708,7 +973,8 @@ static void te_state_tests()
 		te_error(what, TE_INVALID_ENUM);
 	}
 	te_state("...and the functions stayed", te_env_int(TE_COMBINE_RGB) == TE_ADD_SIGNED && te_env_int(TE_COMBINE_ALPHA) == TE_SUBTRACT);
-	static const uint32 bad_source[4] = {TE_SRC_COLOR, TE_TEXTURE0, TE_TEXTURE1, TE_COMBINE};
+	// GL_TEXTURE2_ARB and above name units there are none of (ARB_texture_env_crossbar's errors)
+	static const uint32 bad_source[4] = {TE_SRC_COLOR, TE_TEXTURE2, TE_TEXTURE31, TE_COMBINE};
 	for (int k = 0; k < 3; k++)
 		for (int i = 0; i < 4; i++) {
 			C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)(TE_SOURCE0_RGB + k), (int)TE_PRIMARY_COLOR);
@@ -723,9 +989,9 @@ static void te_state_tests()
 			snprintf(what, sizeof(what), "...and GL_SOURCE%d_RGB stayed", k);
 			te_state(what, te_env_int(TE_SOURCE0_RGB + k) == TE_PRIMARY_COLOR);
 		}
-	static const uint32 bad_operand[3] = {TE_ZERO, 0x0304, TE_TEXTURE};		// 0x0304 is GL_DST_ALPHA
+	static const uint32 bad_operand[4] = {TE_ZERO, 0x0304, TE_TEXTURE, TE_TEXTURE1};		// 0x0304 is GL_DST_ALPHA
 	for (int k = 0; k < 3; k++) {
-		for (int i = 0; i < 3; i++) {
+		for (int i = 0; i < 4; i++) {
 			C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)(TE_OPERAND0_RGB + k), (int)bad_operand[i]);
 			snprintf(what, sizeof(what), "GL_OPERAND%d_RGB %#x: GL_INVALID_ENUM", k, bad_operand[i]);
 			te_error(what, TE_INVALID_ENUM);
@@ -781,6 +1047,14 @@ static void te_state_tests()
 	C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)TE_COMBINE_RGB, (int)TE_MODULATE);
 	te_active(0);
 	C(glPopAttrib);
+	// ...another unit's texture as a source among them
+	C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)(TE_SOURCE0_ALPHA + 2), (int)TE_TEXTURE1);
+	C(glPushAttrib, (uint32)TE_TEXTURE_BIT);
+	C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)(TE_SOURCE0_ALPHA + 2), (int)TE_TEXTURE0);
+	te_state("GL_SOURCE2_ALPHA GL_TEXTURE0_ARB inside glPushAttrib", te_env_int(TE_SOURCE0_ALPHA + 2) == TE_TEXTURE0);
+	C(glPopAttrib);
+	te_state("glPopAttrib brings GL_TEXTURE1_ARB back", te_env_int(TE_SOURCE0_ALPHA + 2) == TE_TEXTURE1);
+	C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)(TE_SOURCE0_ALPHA + 2), (int)te_sources[0]);
 	ok = te_env_int(TE_COMBINE_RGB) == TE_ADD_SIGNED && te_env_int(TE_COMBINE_ALPHA) == TE_SUBTRACT
 		&& te_env_float(TE_RGB_SCALE) == 2 && te_env_float(TE_ALPHA_SCALE) == 4;
 	for (int k = 0; k < 3; k++)
@@ -802,14 +1076,20 @@ static void te_state_tests()
 	WriteMacInt32(v, TE_CONSTANT);
 	C(glTexEnviv, (uint32)TE_TEXTURE_ENV, (uint32)(TE_SOURCE0_RGB + 1), v);
 	WriteMacInt32(v, TE_TEXTURE);			// The list has its own copy
+	C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)(TE_SOURCE0_ALPHA + 1), (int)TE_TEXTURE1);
+	C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)(TE_SOURCE0_RGB + 2), (int)TE_TEXTURE2);
+	te_error("a source of a unit there is not, in a list being compiled: no error yet", 0);
+	C(glGetError);
 	C(glTexEnvi, (uint32)TE_TEXTURE_ENV, (uint32)TE_RGB_SCALE, 3);
 	C(glEndList);
 	te_state("compiling a list changes nothing", te_env_int(TE_COMBINE_RGB) == TE_ADD_SIGNED && te_env_float(TE_RGB_SCALE) == 2);
 	te_error("...and makes no error", 0);
 	C(glCallList, list);
 	te_state("calling it does", te_env_int(TE_COMBINE_RGB) == TE_DOT3_RGB_ARB && te_env_float(TE_RGB_SCALE) == 4
-		&& te_env_float(TE_ALPHA_SCALE) == 1 && te_env_int(TE_SOURCE0_RGB + 1) == TE_CONSTANT);
-	te_error("...and the scale of 3 in it is GL_INVALID_VALUE then", TE_INVALID_VALUE);
+		&& te_env_float(TE_ALPHA_SCALE) == 1 && te_env_int(TE_SOURCE0_RGB + 1) == TE_CONSTANT
+		&& te_env_int(TE_SOURCE0_ALPHA + 1) == TE_TEXTURE1);
+	// The first error is the one kept: the source of a unit there is not
+	te_error("...and GL_TEXTURE2_ARB in it is GL_INVALID_ENUM then", TE_INVALID_ENUM);
 	C(glDeleteLists, list, 1);
 
 	// Back to a new context's values
@@ -828,6 +1108,7 @@ static void te_tests()
 	te_state_tests();
 	te_fixed_pictures();
 	te_combine_pictures();
+	te_crossbar_pictures();
 	// As it was found
 	const TeUnit fresh[2] = {te_unit(TE_RGBA, 0xffffffff, TE_MODULATE), te_unit(TE_RGBA, 0xffffffff, TE_MODULATE)};
 	te_set(fresh);

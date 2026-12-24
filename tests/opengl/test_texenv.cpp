@@ -4,8 +4,8 @@
  *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
  *
  *  The combiners (EXT_texture_env_combine, ARB_texture_env_combine and the
- *  two texture_env_dot3 extensions) and the older environments of OpenGL
- *  1.2.1's table 3.11, against what those texts say: texenv_cases.inc has
+ *  two texture_env_dot3 extensions, ARB_texture_env_crossbar) and the
+ *  older environments of OpenGL 1.2.1's table 3.11, against what those texts say: texenv_cases.inc has
  *  the cases, and what is wanted of each. The state machine
  *  (SheepRazor/src/opengl/gl_*.cpp) runs around a pretend guest, whose
  *  memory is a host buffer, and the software GPU of soft_gpu.h, so the
@@ -147,7 +147,7 @@ int main(int argc, char **argv)
 	// The extensions named, each with a space after it
 	const std::string names = ExtensionString();
 	for (const char *name : {"GL_EXT_texture_env_combine", "GL_ARB_texture_env_combine", "GL_ARB_texture_env_dot3",
-			"GL_EXT_texture_env_dot3"})
+			"GL_EXT_texture_env_dot3", "GL_ARB_texture_env_crossbar"})
 		check(name, names.find(std::string(name) + " ") != std::string::npos);
 
 	te_tests();
