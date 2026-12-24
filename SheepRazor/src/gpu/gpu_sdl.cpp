@@ -1009,7 +1009,7 @@ void *TargetNew(int w, int h, bool stencil)
 {
 	if (!init())
 		return NULL;
-	Target *t = new Target;
+	Target *t = new Target();		// Every member zero, so that one added later is never left unset
 	t->w = w; t->h = h;
 	t->stencil = stencil && stencil_depth_format != SDL_GPU_TEXTUREFORMAT_INVALID;
 	t->color = make_texture(w, h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
@@ -1042,7 +1042,7 @@ void *TargetNewColor(void *target)
 	const Target *of = (const Target *)target;
 	if (!of)
 		return NULL;
-	Target *t = new Target;
+	Target *t = new Target();		// Every member zero, so that one added later is never left unset
 	t->w = of->w; t->h = of->h;
 	t->stencil = of->stencil;
 	t->color = make_texture(t->w, t->h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
@@ -1053,7 +1053,10 @@ void *TargetNewColor(void *target)
 	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
 	tci.size = t->w * t->h * 4;
 	t->download = SDL_CreateGPUTransferBuffer(device, &tci);
+	t->copy = NULL;
 	t->vbuf = NULL; t->vupload = NULL; t->vcapacity = 0;
+	t->mbuf = NULL; t->mupload = NULL; t->mcapacity = 0;
+	t->more_bound = false;
 	t->fence = NULL;
 	// Every channel 0; the depth and stencil stay as the first target has them
 	t->clear_color = true;

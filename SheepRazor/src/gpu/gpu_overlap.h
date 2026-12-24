@@ -39,11 +39,12 @@ inline Box triangle_box(const Vertex *v)
 		if (v[i].y > hy) hy = v[i].y;
 	}
 	// Past any target's size: the caller clips to the target's
-	const float far = 1 << 20;
-	lx = lx > -far ? (lx < far ? lx : far) : -far;
-	hx = hx > -far ? (hx < far ? hx : far) : -far;
-	ly = ly > -far ? (ly < far ? ly : far) : -far;
-	hy = hy > -far ? (hy < far ? hy : far) : -far;
+	// (not named "far", which the Windows headers define)
+	const float edge = 1 << 20;
+	lx = lx > -edge ? (lx < edge ? lx : edge) : -edge;
+	hx = hx > -edge ? (hx < edge ? hx : edge) : -edge;
+	ly = ly > -edge ? (ly < edge ? ly : edge) : -edge;
+	hy = hy > -edge ? (hy < edge ? hy : edge) : -edge;
 	Box b;
 	b.x0 = (int)lx - 1; b.y0 = (int)ly - 1;
 	b.x1 = (int)hx + 2; b.y1 = (int)hy + 2;
