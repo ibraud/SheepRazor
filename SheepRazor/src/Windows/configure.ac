@@ -267,7 +267,7 @@ if [[ "x$WANT_JIT" = "xyes" ]]; then
     dnl The ops follow the emulator's own flags on the command line, so
     dnl those the user gives (CXXFLAGS) reach them too. These take back
     dnl the ones dyngen cannot follow, or that change the ops' bytes.
-    for dyngen_flag in -O2 -fno-lto; do
+    for dyngen_flag in -O2 -fno-lto -fno-function-sections -fno-data-sections; do
       if echo 'int dyngen_flag_test;' | $CXX -x c++ $dyngen_flag -Werror -c -o conftest.dgo - >/dev/null 2>&1; then
         DYNGEN_OP_FLAGS="$DYNGEN_OP_FLAGS $dyngen_flag"
       fi
