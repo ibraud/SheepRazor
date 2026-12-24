@@ -89,6 +89,21 @@
 #define PPC_ENABLE_JIT ENABLE_DYNGEN
 #endif
 
+/**
+ *	PPC_FP_LAZY_FPRF
+ *
+ *		Define to 1 if compiled code leaves FPSCR[FPRF] to be worked
+ *		out later (powerpc_cpu::fprf_sync): the x86 JIT's FP arithmetic.
+ **/
+
+#ifndef PPC_FP_LAZY_FPRF
+#if PPC_ENABLE_JIT && (defined(__i386__) || defined(__x86_64__))
+#define PPC_FP_LAZY_FPRF 1
+#else
+#define PPC_FP_LAZY_FPRF 0
+#endif
+#endif
+
 
 /**
  *	PPC_REENTRANT_JIT

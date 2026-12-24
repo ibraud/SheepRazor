@@ -254,6 +254,9 @@ private:
 
 public:
 
+	// 1 in the main loop, more inside a call that runs guest code
+	int execute_nesting() const { return execute_depth; }
+
 	// Initialization & finalization
 	void initialize();
 #ifdef SHEEPSHAVER
@@ -342,6 +345,15 @@ public:
 			fpscr_sync_slow();
 	}
 	void fpscr_discard();
+	// FPRF from the result the x86 JIT's FP arithmetic left (see
+	// ppc-fpscr.hpp). fpscr_sync() does this too; an instruction that
+	// replaces the record without setting all of FPRF calls this first.
+	void fprf_sync() {
+#if PPC_FP_LAZY_FPRF
+		if (fp_last.kind & PPC_FP_FPRF)
+			fprf_sync_slow();
+#endif
+	}
 	// Sets BITS, and FX if one of them was clear
 	void fpscr_raise(uint32 bits) { fpscr() = ppc_fpscr_raise(fpscr(), bits); }
 	// VX and FEX again, after the FPSCR was written whole
@@ -370,6 +382,7 @@ public:
 	static bool fp_host_flags_raised();
 private:
 	void fpscr_sync_slow();
+	void fprf_sync_slow();
 	struct { uintptr start, end; } cache_range;
 
 protected:
@@ -430,6 +443,9 @@ protected:
 	// Windows build's JIT templates have the members' offsets built in.
 	static bool jit_fp_arith_compiled;
 	static bool jit_compiles_fp_arith();
+	// Whether the FPSCR record of the FP arithmetic instruction at PC is
+	// overwritten before anything can read it (ppc-translate.cpp)
+	bool jit_fp_record_dead(uint32 pc);
 public:
 	void enable_jit(uint32 cache_size = 0);
 #endif
@@ -609,6 +625,11 @@ private:
 	// The last FP operation that rounds (see fpscr_sync). After
 	// block_generation, for the same reason.
 	ppc_fp_record fp_last;
+
+	// The bits of the last result of the x86 JIT's FP arithmetic, which
+	// FPRF is worked out from while fp_last.kind has PPC_FP_FPRF (see
+	// fprf_sync). After fp_last, for the same reason.
+	uint64 fp_fprf_bits;
 };
 
 

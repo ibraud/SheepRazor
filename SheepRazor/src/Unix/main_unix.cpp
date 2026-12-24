@@ -97,6 +97,7 @@
 
 #include "sysdeps.h"
 #include "main.h"
+#include "thread_name.h"
 #include "version.h"
 #include "prefs.h"
 #include "prefs_editor.h"
@@ -111,6 +112,7 @@
 #include "macos_util.h"
 #include "rom_patches.h"
 #include "pseudo_kernel.h"
+#include "strict_mode.h"
 #include "user_strings.h"
 #include "vm_alloc.h"
 #include "sigsegv.h"
@@ -288,9 +290,6 @@ static void *emul_func(void *arg);
 static void *nvram_func(void *arg);
 static void *tick_func(void *arg);
 #if EMULATED_PPC
-extern void emul_ppc(uint32 start);
-extern void init_emul_ppc(void);
-extern void exit_emul_ppc(void);
 extern int isa_test_run(void);
 sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
 #else
@@ -404,6 +403,34 @@ int atomic_or(int *var, int v)
 /*
  *  Memory management helpers
  */
+
+#if defined(__linux__) && defined(__x86_64__) && DIRECT_ADDRESSING && defined(NATMEM_OFFSET)
+// Guest memory below 2 GB (vm_low.h): the guest's areas are reserved,
+// without memory or access, before anything is allocated. Each guest
+// mapping then replaces a part of its reservation.
+#include "vm_low.h"
+#define VM_LOW_LAYOUT 1
+static bool vm_low_reserved = false;
+
+static bool vm_low_init(void)
+{
+	const uint64 offset = NATMEM_OFFSET;
+	if (!vm_low_fits(offset, getpagesize()))
+		return true;
+	void *where;
+	if (vm_low_reserve(offset, &where) < 0) {
+		char str[512];
+		snprintf(str, sizeof(str), "Cannot reserve guest memory at %p (%s). "
+			"If vm.mmap_min_addr is above %llu here, build with --enable-addressing=direct,OFFSET, "
+			"or with --enable-addressing=real where it is 0.",
+			where, errno ? strerror(errno) : "the address is taken", (unsigned long long)offset);
+		ErrorAlert(str);
+		return false;
+	}
+	vm_low_reserved = true;
+	return true;
+}
+#endif
 
 static inline uint8 *vm_mac_acquire(uint32 size)
 {
@@ -872,6 +899,7 @@ int main(int argc, char **argv)
 
 #if SDL_PLATFORM_MACOS
 	set_current_directory();
+	disable_window_restoration();
 #endif
 	
 #ifdef USE_SDL
@@ -1022,6 +1050,10 @@ int main(int argc, char **argv)
 
 	// Initialize VM system
 	vm_init();
+#ifdef VM_LOW_LAYOUT
+	if (!vm_low_init())
+		goto quit;
+#endif
 
 	// Get system info
 	get_system_info();
@@ -1281,6 +1313,9 @@ int main(int argc, char **argv)
 
 	// Get my thread ID and execute MacOS thread function
 	emul_thread = pthread_self();
+#ifndef __linux__
+	name_this_thread("Emulation");		// On Linux the first thread's name is the process's
+#endif
 	D(bug("MacOS thread is %ld\n", emul_thread));
 	emul_func(NULL);
 
@@ -1445,6 +1480,11 @@ static bool kernel_data_init(void)
 static bool shm_map_address(int kernel_area, uint32 addr)
 {
 	void *kernel_addr = Mac2HostAddr(addr);
+#ifdef VM_LOW_LAYOUT
+	// In place of the reservation there
+	if (vm_low_reserved)
+		return shmat(kernel_area, kernel_addr, SHM_REMAP) == kernel_addr;
+#endif
 	return shmat(kernel_area, kernel_addr, 0) == kernel_addr;
 }
 #endif  // !defined(__APPLE__) || !defined(__x86_64__)
@@ -1590,6 +1630,7 @@ static void nvram_watchdog(void)
 
 static void *nvram_func(void *arg)
 {
+	name_this_thread("NVRAM");
 	while (!nvram_thread_cancel) {
 		for (int i=0; i<60 && !nvram_thread_cancel; i++)
 			Delay_usec(999999);		// Only wait 1 second so we quit promptly when nvram_thread_cancel becomes true
@@ -1606,6 +1647,7 @@ static void *nvram_func(void *arg)
 bool tick_inhibit;
 static void *tick_func(void *arg)
 {
+	name_this_thread("Tick 60Hz");
 	int tick_counter = 0;
 	uint64 start = GetTicks_usec();
 	int64 ticks = 0;
@@ -1671,8 +1713,23 @@ static void *tick_func(void *arg)
 			WriteMacInt32(0x20c, TimerDateTime());
 		}
 
-		// Trigger 60Hz interrupt
-		if (PkActive() || ReadMacInt32(XLM_IRQ_NEST) == 0) {	// the pseudo-kernel masks its own
+		// Trigger 60Hz interrupt. Between an interrupt, or an entry to the
+		// 68k emulator, and its return the guest has XLM_IRQ_NEST raised,
+		// and a tick that came due then was dropped: Ticks lost time in
+		// step with the interrupt load (one tick in four with Time Manager
+		// tasks every 100 us). Give the guest up to 4 ms to come out. One
+		// reading of the level decides: a second one, with tasks that
+		// often, finds it raised again.
+		bool raise = PkActive();	// the pseudo-kernel masks its own
+		for (int i = 0; !raise && !tick_thread_cancel; i++) {
+			if (ReadMacInt32(XLM_IRQ_NEST) == 0)
+				raise = true;
+			else if (i >= 40)
+				break;
+			else
+				Delay_usec(100);
+		}
+		if (raise) {
 			SetInterruptFlag(INTFLAG_VIA);
 			TriggerInterrupt();
 		}
@@ -2167,7 +2224,7 @@ static void sigsegv_handler(int sig, siginfo_t *sip, void *scp)
 		}
 
 		// Ignore illegal memory accesses?
-		if (PrefsFindBool("ignoresegv")) {
+		if (FaultIgnored(FAULT_ACCESS)) {
 			if (addr_mode == MODE_U || addr_mode == MODE_UX)
 				r->gpr(ra) = addr;
 			if (transfer_type == TYPE_LOAD)

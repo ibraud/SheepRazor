@@ -29,7 +29,7 @@ namespace rave {
 
 namespace {
 
-using namespace rave_gpu;			// The names of State's values
+using namespace gpu;			// The names of State's values
 
 inline float clamp01(float v)
 {

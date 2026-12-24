@@ -23,6 +23,7 @@
 #include "emul_op.h"
 #include "thunks.h"
 #include "seamless.h"
+#include "core_hooks.h"
 #include "seamless_guest.h"
 #include "seamless_hooks.h"
 
@@ -673,6 +674,24 @@ void GuestWaitNextEvent(uint32 sp)
 	const uint32 limit = SleepLimit(hook_ticks - last_move);
 	if (ReadMacInt32(sp + WNE_SLEEP) > limit)
 		WriteMacInt32(sp + WNE_SLEEP, limit);
+}
+
+
+/*
+ *  The core's table (core_hooks.h): how the EMUL_OP dispatcher and the CPU
+ *  glue reach the routines above
+ */
+
+void RegisterCoreHooks(void)
+{
+	static const SeamlessHooks hooks = {
+		GuestReset,
+		GuestWaitNextEvent,
+		GuestEventFilter,
+		GuestSysError,
+		DebugLog
+	};
+	core_hooks::RegisterSeamless(&hooks);
 }
 
 }

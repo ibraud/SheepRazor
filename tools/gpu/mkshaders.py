@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
-"""Compile the RAVE engine's shaders for every kind of GPU.
+"""Compile the GPU module's shaders (RAVE's and OpenGL's) for every kind of GPU.
 
 Reads shaders/rave.vert.hlsl and shaders/rave.frag.hlsl and writes
-SheepRazor/src/rave/rave_shaders.h, which is checked in, so building
+SheepRazor/src/gpu/gpu_shaders.h, which is checked in, so building
 the emulator needs none of the tools used here.
 
   SPIR-V (Vulkan)        glslangValidator
@@ -11,19 +11,19 @@ the emulator needs none of the tools used here.
   DXIL (Direct3D 12)     dxc, only when --dxc is given; without it the
                          DXIL already in the header is kept
 
-    tools/rave/mkshaders.py [--dxc /path/to/dxc]
+    tools/gpu/mkshaders.py [--dxc /path/to/dxc]
 
 dxc must be one that signs its output (Microsoft's Windows build, which
 has dxil.dll beside it); Direct3D refuses unsigned DXIL.
 
 The header also says, in RAVE_SHADERS_DXIL_RQ, whether its DXIL reads the
 vertex's rq: 1 once dxc has compiled it from these sources, which do.
-Until then the DXIL is older, and rave_gpu.cpp leaves rq out of what it
+Until then the DXIL is older, and gpu_sdl.cpp leaves rq out of what it
 declares to Direct3D.
 
 RAVE_SHADERS_DXIL_UNITS says the same of texture unit 1: 1 once dxc has
 compiled DXIL with its second sampler and attributes. Until then Direct3D
-gets the one-unit layout the old DXIL reads, and rave_gpu.cpp draws only
+gets the one-unit layout the old DXIL reads, and gpu_sdl.cpp draws only
 unit 0 there.
 """
 
@@ -34,7 +34,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "..", "..", "SheepRazor", "src", "rave", "rave_shaders.h")
+OUT = os.path.join(HERE, "..", "..", "SheepRazor", "src", "gpu", "gpu_shaders.h")
 STAGES = (("vertex", "vert", "vs_6_0"), ("fragment", "frag", "ps_6_0"))
 
 
@@ -114,7 +114,9 @@ def main():
 
     with open(OUT, "w") as f:
         f.write("// Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.\n")
-        f.write("// Made by tools/rave/mkshaders.py from tools/rave/shaders/*.hlsl. Do not edit.\n\n")
+        # The line names where this script and the sources were until 2026-12-22 (now tools/gpu):
+        # it is kept so that the checked-in header, DXIL included, stays byte for byte the same.
+        f.write("// Made by tools/gpu/mkshaders.py from tools/gpu/shaders/*.hlsl. Do not edit.\n\n")
         have_dxil = "_dxil[]" in "".join(parts)
         f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n" % (1 if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_RQ %d\n" % (dxil_rq if have_dxil else 0))

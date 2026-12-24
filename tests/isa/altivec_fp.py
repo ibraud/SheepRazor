@@ -42,6 +42,7 @@
 #   vrsqrtefp (p. 6-132, Table 6-8).
 import math
 import os
+import platform
 import sys
 from fractions import Fraction as F
 
@@ -384,7 +385,7 @@ def read_cases(lines):
 
 
 def main(argv):
-    legs = ["--legs", "jit,jit-block"] if os.uname().machine in ("arm64", "aarch64") else []
+    legs = ["--legs", "jit,jit-block"] if platform.machine().lower() in ("arm64", "aarch64") else []
     lines = isa_dump.dump_lines(argv, (legs, ["dump", "v*fp*", "vrfi*"]))
     rows, faults, shown = check_dump(read_cases(lines))
     for line in shown:

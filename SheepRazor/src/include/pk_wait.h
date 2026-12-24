@@ -26,10 +26,12 @@
  *  - PkWaitTable: for every object, the MP tasks that wait on it, the
  *    longest waiting first, each with the time its wait ends;
  *  - PkBlueWatch: the objects blue found unavailable since it last slept;
- *  - PkSleeper: the emulation thread's sleep, ended by another thread.
+ *  - PkSleeper: the emulation thread's sleep, ended by another thread;
+ *  - PkAlarm: a call on a thread of its own at a time the emulation thread
+ *    sets (the end of a slice while MP tasks share the CPU).
  *
  *  PkWaitTable and PkBlueWatch belong to the emulation thread alone and
- *  take no lock. PkSleeper is the only part other threads touch.
+ *  take no lock. PkSleeper and PkAlarm are the parts other threads touch.
  */
 
 #ifndef PK_WAIT_H
@@ -43,6 +45,14 @@
 #include <mutex>
 #include <condition_variable>
 #include <chrono>
+#include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#ifdef __APPLE__
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 
 // One task's wait: the time base value at which it ends, 0 for never
 struct PkWaiter {
@@ -309,6 +319,161 @@ private:
 	std::mutex lock;
 	std::condition_variable cond;
 	bool pending;
+};
+
+
+/*
+ *  An alarm: ring() is called once, on the alarm's own thread, when the
+ *  time set has come. set() replaces the time, clear() takes it back; both
+ *  are for one thread (the emulation thread). A ring that has started
+ *  when the time is replaced or taken back still comes: its receiver must
+ *  not mind one too many. The thread starts at the first set() and sleeps
+ *  on its condition variable while nothing is set, so an alarm that is
+ *  never set costs nothing.
+ */
+class PkAlarm {
+public:
+	typedef void (*Ring)(void);
+
+	explicit PkAlarm(Ring ring_) : ring(ring_), armed(false), quit(false), started(false), rung(0)
+	{
+#ifdef _WIN32
+		wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+		// Windows 10 1803 and later; NULL before that
+		timer = wake ? CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* high resolution */, TIMER_ALL_ACCESS) : NULL;
+#endif
+	}
+
+	~PkAlarm()
+	{
+		{
+			std::lock_guard<std::mutex> g(lock);
+			quit = true;
+		}
+		cond.notify_one();
+#ifdef _WIN32
+		if (wake)
+			SetEvent(wake);
+#endif
+		if (started)
+			th.join();
+#ifdef _WIN32
+		if (timer)
+			CloseHandle(timer);
+		if (wake)
+			CloseHandle(wake);
+#endif
+	}
+
+	// Ring in usec microseconds from now
+	void set(uint64_t usec)
+	{
+		{
+			std::lock_guard<std::mutex> g(lock);
+			when = std::chrono::steady_clock::now() + std::chrono::microseconds(usec);
+			armed = true;
+			if (!started) {
+				started = true;
+				th = std::thread(&PkAlarm::run, this);
+			}
+		}
+		cond.notify_one();
+#ifdef _WIN32
+		if (wake)
+			SetEvent(wake);
+#endif
+	}
+
+	void clear(void)
+	{
+		std::lock_guard<std::mutex> g(lock);
+		armed = false;
+	}
+
+	// How often it rang
+	unsigned long rings(void)
+	{
+		std::lock_guard<std::mutex> g(lock);
+		return rung;
+	}
+
+private:
+	void run(void)
+	{
+#ifdef __APPLE__
+		// Timers of a thread of the default class come up to 5 ms late
+		// (measured on a 10 ms wait); this class's, about a tenth of the
+		// wait late
+		pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+		std::unique_lock<std::mutex> g(lock);
+		while (!quit) {
+			if (!armed) {
+				cond.wait(g);
+				continue;
+			}
+			const std::chrono::steady_clock::time_point w = when;
+			const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+			if (now < w) {
+#ifdef __APPLE__
+				// A wait there ends late by a part of its length (1 to 2 ms
+				// on 10 ms, 60 us on 250 us): wait most of the time left,
+				// then again, down to a short last wait
+				const std::chrono::steady_clock::duration left = w - now;
+				if (left > std::chrono::microseconds(400)) {
+					cond.wait_until(g, now + left * 3 / 4);
+					continue;
+				}
+#endif
+#ifdef _WIN32
+				// A condition's timed wait there ends at a tick of the
+				// system timer, up to 16 ms past its time (the 250 us that
+				// blue is lent for an interrupt came out as 15 ms, and a
+				// main task that never yields had three quarters of the
+				// CPU, not a third). So: a high-resolution timer to 1 ms
+				// before the time, which set() can end, then the
+				// processor is given up in turns until the time comes.
+				const std::chrono::steady_clock::duration left = w - now;
+				const std::chrono::steady_clock::duration last = std::chrono::milliseconds(timer ? 1 : 17);
+				if (left > last) {
+					if (timer) {
+						LARGE_INTEGER due;
+						due.QuadPart = -(LONGLONG)(std::chrono::duration_cast<std::chrono::nanoseconds>(left - last).count() / 100);
+						SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
+						HANDLE h[2] = { wake, timer };
+						g.unlock();
+						WaitForMultipleObjects(2, h, FALSE, INFINITE);
+						g.lock();
+					} else
+						cond.wait_until(g, w - last);
+					continue;
+				}
+				g.unlock();
+				std::this_thread::yield();
+				g.lock();
+				continue;
+#endif
+				cond.wait_until(g, w);
+				continue;			// the time may have been replaced or taken back
+			}
+			armed = false;
+			rung++;
+			g.unlock();
+			ring();
+			g.lock();
+		}
+	}
+
+	Ring ring;
+	std::mutex lock;
+	std::condition_variable cond;
+	std::thread th;
+	std::chrono::steady_clock::time_point when;
+	bool armed, quit, started;
+	unsigned long rung;
+#ifdef _WIN32
+	HANDLE wake, timer;		// ends the timer's wait; the high-resolution timer, if the system has one
+#endif
 };
 
 #endif

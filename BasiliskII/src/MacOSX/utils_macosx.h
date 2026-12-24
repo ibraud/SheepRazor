@@ -44,12 +44,16 @@ void *frame_direct_create_osx(void *metal_layer, void *pixels, size_t length, in
 // top left), with SDL's command encoder for this frame
 bool frame_direct_draw_osx(void *direct, void *encoder, float x, float y, float w, float h, int out_w, int out_h);
 void frame_direct_release_osx(void *direct);
+bool frame_direct_set_ramp_osx(void *direct, const unsigned char *lut);
 #endif
 #endif
 
 void set_menu_bar_visible_osx(bool visible);
 
 void set_current_directory();
+
+// Ignore and do not keep the window state macOS saves (no "reopen windows?" alert)
+void disable_window_restoration();
 
 bool MetalIsAvailable();
 

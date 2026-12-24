@@ -18,8 +18,13 @@
  *  are compared with digests.txt. "record" rewrites that file: do it only
  *  when a patch was meant to change, and say why in the commit.
  *
- *  The NewWorld ROMs of Mac OS 9.1 and later (the pseudo-kernel's patch
- *  list) are not run here; PkDetect() says no.
+ *  The NewWorld ROMs of Mac OS 9.1 and later take the pseudo-kernel's patch
+ *  list. The cases named "NewWorld pk" run it, with a stand-in registered
+ *  in the core's table (core_hooks.cpp, linked as it is) that says yes and
+ *  patches nothing itself. Each puts the start-up search for a network disk
+ *  where one of the ROM files has it (its sixteen bytes and the driver's
+ *  name, nothing else of the ROM), or leaves part of it out, and the line
+ *  says what the search's timeout is afterwards.
  */
 
 #include "sysdeps.h"
@@ -35,7 +40,7 @@
 #include "audio_defs.h"
 #include "macos_util.h"
 #include "thunks.h"
-#include "pseudo_kernel.h"
+#include "core_hooks.h"
 
 #include <map>
 #include <string>
@@ -68,16 +73,45 @@ uint32 SonyDiskIconAddr, SonyDriveIconAddr, DiskIconAddr, CDROMIconAddr;
 static bool pref_idlewait = true;
 bool PrefsFindBool(const char *name) { return strcmp(name, "idlewait") == 0 ? pref_idlewait : false; }
 
-bool PkDetect(void) { return false; }
-bool PkActive(void) { return false; }
-bool PkPatchROM(void) { return false; }
-uint32 PkNanoKernelVersion(void) { return 0; }
-
 uint32 NativeTVECT(int selector) { return 0x5f000000 + selector * 8; }
 uint32 NativeFunction(int selector) { return 0x5f100000 + selector * 8; }
 uint32 SheepMem::page_size;
 uintptr SheepMem::zero_page, SheepMem::base, SheepMem::data = 0x8000, SheepMem::proc;
 void Execute68kTrap(uint16, M68kRegisters *) { }
+
+/*
+ *  The pseudo-kernel's stand-in: it takes the ROM and patches nothing
+ */
+
+static uint32 pk_version;			// the NanoKernel version it reports
+
+static bool pk_yes(void) { return true; }
+static bool pk_no(void) { return false; }
+static void pk_nothing(void) { }
+static uint32 pk_zero(void) { return 0; }
+static uint32 pk_report_version(void) { return pk_version; }
+static uint32 pk_start(powerpc_registers *) { return 0; }
+static void pk_registers(powerpc_registers *) { }
+static bool pk_syscall(powerpc_registers *) { return false; }
+static void pk_interrupt(powerpc_registers *, bool) { }
+static void pk_flag(uint32) { }
+static void pk_prime_time(uint32, int32) { }
+static uint32 pk_member(int) { return 0; }
+
+static const NewWorldHooks pk_stand_in = {
+	pk_yes,				// detect
+	pk_report_version,	// nanokernel_version
+	pk_yes,				// patch_rom
+	pk_start, pk_no, pk_registers, pk_syscall, pk_interrupt, pk_nothing, pk_zero, pk_flag, pk_prime_time, pk_no,
+	pk_no, pk_member, pk_zero, pk_member, pk_no, pk_nothing,
+	pk_no,
+	pk_zero
+};
+
+// The start-up search for a network disk, as the ROM files have it: its
+// timeout (moveq #25,d0; mulu #60,d0; ...) and the driver's name
+static const uint8 netboot_code[] = { 0x70, 0x19, 0xc0, 0xfc, 0x00, 0x3c, 0xd0, 0xac, 0xff, 0xaa, 0xb0, 0xb8, 0x01, 0x6a, 0x65, 0x0e };
+static const uint8 netboot_name[] = { 0x08, '.', 'L', 'A', 'N', 'D', 'i', 's', 'k' };
 
 /*
  *  The searches PatchROM() makes, as memcmp shows them
@@ -153,6 +187,30 @@ static void fixups(int rom_type)
 {
 	uint32 at, to;
 
+	if (core_hooks::newworld == &pk_stand_in) {
+		// patch_68k_pk. The machine's UniversalInfo record, found by two of
+		// its words
+		put32(0x2014, 0x3fff0400);
+		put32(0x2058, 0x30350000);
+		// The call of the diagnostics, a bra.l before the code searched
+		if ((at = planted("74002f0e")) != 0) {
+			rom_area[at - 6] = 0x60; rom_area[at - 5] = 0xff;
+		}
+		// The driver install routine is followed by the open routine
+		if ((at = planted("a71e21c8011c4e75")) != 0) {
+			static const uint8 drvr_open[] = { 0x4f, 0xef, 0xff, 0xce, 0x20, 0x4f };
+			memcpy(&rom_area[at + 8], drvr_open, sizeof(drvr_open));
+		}
+		// The level 1 interrupt handler starts 12 bytes before its code, and
+		// the 60 Hz handler 0x12 bytes after an rts
+		if ((at = planted("707fc0291a00c0291c00")) != 0) {
+			rom_area[at - 12] = 0x48; rom_area[at - 11] = 0xe7;
+		}
+		if ((at = planted("137c00021a004e7152b8016a")) != 0) {
+			rom_area[at - 0x12] = 0x4e; rom_area[at - 0x11] = 0x75;
+		}
+	}
+
 	// patch_nanokernel_boot: cmpwi r12,1 after the PVR read, and a branch
 	// that leads to the code searched next
 	if ((at = planted("7d9f42a6")) != 0) {
@@ -217,7 +275,8 @@ enum {
 	RESOURCE_LIST = 0x200000,		// then one entry every 0x20 bytes
 	RESOURCE_DATA = 0x210000,		// then one resource every 0x8000 bytes
 	TRAP_TABLE = 0x2a0000,			// 0x500 entries
-	TRAP_CODE = 0x2b0000			// then one routine every 0x40 bytes
+	TRAP_CODE = 0x2b0000,			// then one routine every 0x40 bytes
+	PK_ADBOP = 0x5f000				// _ADBOp's routine in a pseudo-kernel image: no search looks here
 };
 
 static void make_tables(int rom_type)
@@ -259,6 +318,17 @@ static void make_tables(int rom_type)
 	put32(0x22, TRAP_TABLE);
 	for (int i = 0; i < 0x500; i++)
 		put32(TRAP_TABLE + 4 * i, TRAP_CODE + 0x40 * i);
+	if (core_hooks::newworld == &pk_stand_in) {
+		// The Time Manager's traps and the power trap $A09F are native in
+		// these ROMs: no 68k routine in the table. _ADBOp's routine is where
+		// the patch expects such a routine to be, with its first bytes
+		static const int native[] = { 0x58, 0x59, 0x5a, 0x93, 0x9f };
+		for (size_t i = 0; i < sizeof(native) / sizeof(native[0]); i++)
+			put32(TRAP_TABLE + 0x1000 + 4 * native[i], 0);
+		static const uint8 adbop[] = { 0x48, 0xe7, 0x10, 0x30, 0x26, 0x78, 0x0c, 0xf8 };
+		put32(TRAP_TABLE + 0x1000 + 4 * 0x7c, PK_ADBOP);
+		memcpy(&rom_area[PK_ADBOP], adbop, sizeof(adbop));
+	}
 	// SynchIdleTime ($ABF7) in its two forms
 	const uint32 idle = TRAP_CODE + 0x40 * 0x3f7 + 4;
 	rom_area[idle] = rom_type == ROMTYPE_NEWWORLD ? 0x20 : 0x70;
@@ -292,13 +362,27 @@ static uint32 find_place(const Search &s, uint32 gap)
 
 // Make the image PatchROM() accepts and patch it. False when the trying
 // cannot go on; WHY says where
-static bool patch_made_up_rom(int rom_type, std::string &why)
+static bool patch_made_up_rom(int rom_type, uint32 netboot_at, uint32 name_at, std::string &why)
 {
-	// The strings found for the last image serve again for the same kind of ROM
+	// The strings found for the last image serve again for the same kind of
+	// ROM; a pseudo-kernel image starts with its own two
 	static int last_rom_type = -1;
-	if (rom_type != last_rom_type)
+	const bool pk = core_hooks::newworld == &pk_stand_in;
+	if (rom_type != last_rom_type || pk)
 		plants.clear();
-	last_rom_type = rom_type;
+	last_rom_type = pk ? -1 : rom_type;
+	if (netboot_at) {
+		Plant p;
+		p.at = netboot_at;
+		p.bytes.assign(netboot_code, netboot_code + sizeof(netboot_code));
+		plants.push_back(p);
+	}
+	if (name_at) {
+		Plant p;
+		p.at = name_at;
+		p.bytes.assign(netboot_name, netboot_name + sizeof(netboot_name));
+		plants.push_back(p);
+	}
 	for (int tries = 0; tries < 400; tries++) {
 		make_image(rom_type);
 		searches.clear();
@@ -346,41 +430,88 @@ int main(int argc, char **argv)
 	// Every kind of ROM with the 7400's version; NewWorld (the patch list
 	// with the most cases) with every version that has data, with one that
 	// has none, and with idlewait off
-	struct Case { int rom_type; uint32 pvr; bool idlewait; };
+	// A pseudo-kernel case (pk not 0: the NanoKernel version the stand-in
+	// reports) says where the network search's code and name go (0: left
+	// out) and how many seconds its timeout must be afterwards
+	struct Case { int rom_type; uint32 pvr; bool idlewait; uint32 pk, netboot_at, name_at; int timeout; };
 	std::vector<Case> cases;
 	for (int t = ROMTYPE_TNT; t <= ROMTYPE_NEWWORLD; t++) {
-		const Case c = { t, 0x000c0209, true };
+		const Case c = { t, 0x000c0209, true, 0, 0, 0, 0 };
 		cases.push_back(c);
 	}
 	static const uint32 versions[] = { 1, 3, 4, 6, 7, 8, 0x7000, 9, 10, 0x800c, 0x8000, 0x8001, 0x8002, 13, 96, 0x39, 5 };
 	for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); i++) {
-		const Case c = { ROMTYPE_NEWWORLD, versions[i] << 16 | 0x0100, true };
+		const Case c = { ROMTYPE_NEWWORLD, versions[i] << 16 | 0x0100, true, 0, 0, 0, 0 };
 		cases.push_back(c);
 	}
-	const Case no_idle = { ROMTYPE_NEWWORLD, 0x000c0209, false };
+	const Case no_idle = { ROMTYPE_NEWWORLD, 0x000c0209, false, 0, 0, 0, 0 };
 	cases.push_back(no_idle);
-	const Case tnt_750 = { ROMTYPE_TNT, 0x00080200, true };
+	const Case tnt_750 = { ROMTYPE_TNT, 0x00080200, true, 0, 0, 0, 0 };
 	cases.push_back(tnt_750);
+	// The pseudo-kernel's patch list. The network search is shortened to
+	// 1 s wherever its code and the driver's name are, at the places of the
+	// ROM files of Mac OS 9.1 (NanoKernel v02.21), 9.2.1 (v02.24), 9.2.2
+	// (v02.27) and the eMac's 9.2.2 (v02.28), and at the ends of the two
+	// ranges searched with a version no ROM has: the version does not
+	// count. It stays at 25 s when the name is missing or past its range.
+	// The last two: a name with no such code; and the code and name in a
+	// ROM the pseudo-kernel does not take, which the classic patch list
+	// leaves alone
+	static const Case pk_cases[] = {
+		{ ROMTYPE_NEWWORLD, 0x000c0209, true, 0x0221, 0x366a, 0x38d6, 1 },
+		{ ROMTYPE_NEWWORLD, 0x000c0209, true, 0x0224, 0x35ba, 0x3826, 1 },
+		{ ROMTYPE_NEWWORLD, 0x000c0209, true, 0x0227, 0x35ba, 0x3826, 1 },
+		{ ROMTYPE_NEWWORLD, 0x000c0209, true, 0x0228, 0x367a, 0x38e6, 1 },
+		{ ROMTYPE_NEWWORLD, 0x000c0209, true, 0x0230, 0x3ff0, 0x39f4, 1 },
+		{ ROMTYPE_NEWWORLD, 0x000c0209, true, 0x0227, 0x35ba, 0, 25 },
+		{ ROMTYPE_NEWWORLD, 0x000c0209, true, 0x0227, 0x35ba, 0x3a00, 25 },
+		{ ROMTYPE_NEWWORLD, 0x000c0209, true, 0x0228, 0, 0x38e6, 0 },
+		{ ROMTYPE_NEWWORLD, 0x000c0209, true, 0, 0x35ba, 0x3826, 25 },
+	};
+	for (size_t i = 0; i < sizeof(pk_cases) / sizeof(pk_cases[0]); i++)
+		cases.push_back(pk_cases[i]);
 
 	std::vector<std::string> lines;
 	int failures = 0;
 	for (size_t i = 0; i < cases.size(); i++) {
 		PVR = cases[i].pvr;
 		pref_idlewait = cases[i].idlewait;
+		const Case &c = cases[i];
+		pk_version = c.pk;
+		core_hooks::RegisterNewWorld(c.pk ? &pk_stand_in : NULL);
 		std::string why;
-		char line[200];
-		if (!patch_made_up_rom(cases[i].rom_type, why)) {
-			fprintf(stderr, "FAIL %s, PVR %08x: %s\n", rom_names[cases[i].rom_type], PVR, why.c_str());
+		char line[300];
+		if (!patch_made_up_rom(c.rom_type, c.netboot_at, c.name_at, why)) {
+			fprintf(stderr, "FAIL %s, PVR %08x: %s\n", rom_names[c.rom_type], PVR, why.c_str());
 			failures++;
 			continue;
+		}
+		// The network search: only its timeout may change, and to 1 s only
+		char netboot[100] = "";
+		if (c.netboot_at) {
+			const int timeout = rom_area[c.netboot_at + 1];
+			bool rest_same = rom_area[c.netboot_at] == netboot_code[0];
+			for (size_t j = 2; j < sizeof(netboot_code); j++)
+				rest_same = rest_same && rom_area[c.netboot_at + j] == netboot_code[j];
+			snprintf(netboot, sizeof(netboot), ", network search at %x name at %x timeout %d s", c.netboot_at, c.name_at, timeout);
+			if (timeout != c.timeout || !rest_same) {
+				fprintf(stderr, "FAIL %s, NanoKernel %04x, network search at 0x%x, name at 0x%x: timeout %d s, expected %d s%s\n",
+					c.pk ? "NewWorld pk" : rom_names[c.rom_type], c.pk, c.netboot_at, c.name_at, timeout, c.timeout, rest_same ? "" : "; other bytes of the search changed");
+				failures++;
+			}
 		}
 		const std::vector<uint8> patched = rom_area;
 		make_image(cases[i].rom_type);
 		size_t changed = 0;
 		for (size_t j = 0; j < patched.size(); j++)
 			changed += patched[j] != rom_area[j];
-		snprintf(line, sizeof(line), "%-13s PVR %08x idlewait %d: %zu strings planted, %zu bytes changed, digest %016llx",
-			rom_names[cases[i].rom_type], PVR, (int)pref_idlewait, plants.size(), changed, (unsigned long long)digest(patched));
+		char name[40];
+		if (c.pk)
+			snprintf(name, sizeof(name), "NewWorld pk %04x", c.pk);
+		else
+			snprintf(name, sizeof(name), "%-13s", rom_names[c.rom_type]);
+		snprintf(line, sizeof(line), "%s PVR %08x idlewait %d: %zu strings planted, %zu bytes changed, digest %016llx%s",
+			name, PVR, (int)pref_idlewait, plants.size(), changed, (unsigned long long)digest(patched), netboot);
 		lines.push_back(line);
 	}
 

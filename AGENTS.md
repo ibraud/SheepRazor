@@ -4,11 +4,14 @@ Guidance for AI agents (and people) building, configuring and debugging
 SheepRazor. `CLAUDE.md` is a symbolic link to this file.
 
 SheepRazor is a fork of SheepShaver, the PowerPC Mac emulator. It runs
-Mac OS 9.0.4 and adds:
+Mac OS 9.0.4, and Mac OS 9.1 to 9.2.2 on a pseudo-kernel of its own, and
+adds:
 
 - seamless mode: guest windows as host windows;
 - a RAVE engine and an OpenGL library for the guest, both drawn on the host GPU;
-- an AArch64 JIT, for Apple silicon and Linux on AArch64;
+- an AArch64 JIT, for Apple silicon and Linux on AArch64 (x86 hosts keep
+  upstream's dyngen JIT, which now runs on 64-bit Windows too);
+- sound hardware for Mac OS 9.1 to 9.2.2;
 - a scripted test channel.
 
 Read these alongside this file:
@@ -21,39 +24,74 @@ Read these alongside this file:
 
 | Host | State |
 |---|---|
-| macOS on Apple silicon | Main platform. Every feature is built and tested here. |
-| macOS on Intel | Upstream supports it. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon (2026-12-12); not run on Intel hardware or with a guest. |
+| macOS on Apple silicon | Main platform. Every feature is built and tested here. Mac OS 9.0.4 and 9.2.2 boot with and without the JIT, in window and seamless mode. |
+| macOS on Intel | Upstream supports it. The released macOS app is universal. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon, on the interpreter and the dyngen JIT (2026-12-22); not run on Intel hardware or with a guest. |
 | Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
-| Linux on x86-64 | Built (WSL2 Ubuntu) for the instruction tests, which pass on the interpreter and the dyngen JIT (2026-12-12); no guest run yet. |
-| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). |
-| Windows (MinGW, x86-64) | Cross-built from macOS, with the dyngen JIT (W^X code cache). The instruction tests pass on its interpreter and its JIT (2026-12-12). On Windows 11, 9.0.4 reached the Finder 3 of 3 times, with and without the JIT. Mac OS 9.2.2 (NewWorld) boots there in window and seamless mode, with and without the JIT, and plays sound (2026-12-21, over SSH with the software renderer). |
+| Linux on x86-64 | Built and booted on Arch Linux (GCC 16) and on WSL2 Ubuntu 24.04 (GCC 13), with no display: 9.0.4 and 9.2.2 reach the desktop with and without the dyngen JIT, which runs on a stock kernel with `./configure`'s defaults (2026-12-22; Build, Linux). On the first, 9.2.2 fails as the Finder starts in about 1 start in 30, with or without the JIT (PLAN.md, Open faults). The instruction tests pass on the interpreter and the dyngen JIT (2026-12-22). Not tried on a display. |
+| Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). Mac OS 9.2.2 boots there with and without the JIT, in window and seamless mode (2026-12-21, over SSH). |
+| Windows (MinGW, x86-64) | Cross-built from macOS, with the dyngen JIT (W^X code cache). The instruction tests pass on its interpreter and its JIT (2026-12-12). On Windows 11, 9.0.4 and 9.2.2 boot in window and seamless mode, with and without the JIT, and 9.2.2 plays sound (2026-12-21, over SSH with the software renderer: 25 starts of 9.2.2 with the JIT, none failed). The Quake III demo's timedemo runs at about 170 frames a second with the JIT and 71 without. Not tried on a physical display or with real audio output. |
 | Haiku | Not ported. |
 
-Guest OS: Mac OS 9.0.4. Seamless mode reads 9.0.4's own window structures.
-Mac OS 9.1 to 9.2.2 need NewWorld machine support, which is still open (see
-PLAN.md, "NewWorld ROMs and Mac OS 9.2.2").
+Guest OS: Mac OS 9.0.4, which has had most of the testing, and Mac OS 9.1
+to 9.2.2. The later systems need the later NewWorld ROM file that belongs
+to them; the emulator sees which kind it was given and, for the later
+kind, stands in for the ROM's NanoKernel with its pseudo-kernel and
+provides the sound hardware those systems drive (PLAN.md, "NewWorld ROMs
+and Mac OS 9.2.2"). 9.2.2 reaches the Finder with and without the JIT on
+every host in the table that has run a guest. Seamless mode reads the
+guest's own window structures, which were worked out on 9.0.4. On 9.2.2
+it starts and follows the Finder's windows in hidden test runs; it has
+not been used by hand there. "Guest setup" below says what else has and
+has not been tried on 9.1 to 9.2.2.
 
 ## What the user must provide
 
 Ask the user for these. Do not download them, and never add them to the
 repository or to a bug report.
 
-- **A ROM file.** The VMs here use a NewWorld "Mac OS ROM" file of
-  1,945,746 bytes. Its text header begins `<CHRP-BOOT>`, names the
-  machines `iMac,1 PowerMac1,1 PowerBook1,1`, and is described as "MacROM
-  for NewWorld".
-  - Upstream documents taking such a file from the System Folder of a
-    Mac OS 8.5 or 8.6 CD.
-  - ROM files from later systems have not been tried here.
+- **A ROM file** of the kind the system needs. Both kinds are NewWorld
+  "Mac OS ROM" files: a text header that begins `<CHRP-BOOT>` and is
+  described as "MacROM for NewWorld", then the ROM.
+  - **For Mac OS 9.0.4 (and 8.6):** the 9.0.4 VMs here use a file of
+    1,945,746 bytes, whose header names the machines `iMac,1 PowerMac1,1
+    PowerBook1,1`. Upstream documents taking such a file from the System
+    Folder of a Mac OS 8.5 or 8.6 CD.
+  - **For Mac OS 9.1 to 9.2.2:** the "Mac OS ROM" file of that system,
+    whose header says `MacRISC`. Tried here, by the NanoKernel version
+    the emulator reports at start (`NewWorld: NanoKernel vNN.NN ROM`):
+
+    | From | Size in bytes | NanoKernel | Tried |
+    |---|---|---|---|
+    | The Mac OS 9.1 CD's System Folder | 2,448,470 | v02.21 | The CD boots to the Finder; so does the installed 9.2.2 with it |
+    | The Mac OS 9.2.1 CD's System Folder | 2,552,522 | v02.24 | The CD boots to the Finder; so does the installed 9.2.2 with it |
+    | The Mac OS 9.2.2 CD's System Folder | 2,762,586 | v02.27 | The CD boots; 9.2.2 installs from it and runs (2026-12-22) |
+    | The System Folder that CD's installers make | 2,578,126 | v02.27 | Boots the installed 9.2.2 |
+    | An eMac's 9.2.2 | 2,782,462 | v02.28 | The 9.2.2 test disks here boot with it, on every host |
+
+    Other ROM files of this kind have not been tried. The 25-second
+    search for a network disk at start is cut to 1 second in all five
+    (PLAN.md, "NewWorld ROMs and Mac OS 9.2.2").
+  - The two kinds do not mix (one boot each, 2026-12-22): 9.2.2 with
+    the 1,945,746-byte file says "This startup disk will not work on
+    this Macintosh model", and 9.0.4 with the 9.2.2 CD's file stops with
+    "unimplemented trap" at "Welcome to Mac OS".
+  - hfsutils takes the file out of a CD image: `hmount CD.iso`, then
+    `hcopy -r ":System Folder:Mac OS ROM" ROM` and `humount`. `-r`
+    copies the data fork alone, which is the file `rom` wants. Work on a
+    copy of the image.
   - Upstream also takes a 4 MB Old World ROM image from a PCI Power Mac;
-    that has not been tried on this fork either.
+    that has not been tried on this fork.
 
   The user should own the machine or CD the ROM comes from.
-- **Mac OS 9.0.4:** an install CD image, or a disk image with 9.0.4
-  already installed.
+- **Mac OS 9.0.4, or 9.1 to 9.2.2:** an install CD image, or a disk image
+  with the system already installed. An eMac restore CD installs only on
+  an eMac; use a retail CD.
 - **A disk image for the guest.** Mac OS Standard (HFS) is the
   convenient format: hfsutils, which copies our guest plug-ins in, cannot
-  write Mac OS Extended (HFS+). The test disks are 1 GB HFS images.
+  write Mac OS Extended (HFS+). The 9.0.4 test disks are 1 GB HFS images.
+  The 9.2.2 test disks are 4 GB images with a partition map and a Mac OS
+  Extended volume, installed on another emulator's full machine; they
+  boot, and "Guest setup" has the way to get files onto such a disk.
 - **The software to run,** from its own media, for example a game that
   uses RAVE or OpenGL.
 
@@ -85,8 +123,9 @@ and meant only for finding miscompiled code (see Diagnosis).
 
 ### Linux
 
-Checked on AArch64 (Debian 13 on a Raspberry Pi 5); on x86-64, built
-only for the instruction tests (WSL2 Ubuntu). Build on the host itself.
+Checked on AArch64 (Debian 13 on a Raspberry Pi 5) and on x86-64 (Arch
+Linux; Ubuntu 24.04 in WSL2), both without a display. Build on the host
+itself.
 The packages below are the ones the Pi lacked; it already had
 build-essential and pkg-config.
 
@@ -103,10 +142,33 @@ The result is `SheepRazor` in that folder.
 - Without `--with-sdl3` the build uses SDL2, and the new features need SDL3.
   Debian's SDL 3.2 is enough.
 - `--with-gtk=no` leaves out the prefs editor; use `nogui true`.
-- On x86-64, the default real addressing maps page zero, which needs
-  `vm.mmap_min_addr` at 0 (set as root). Otherwise configure with
-  `--enable-addressing=direct` and keep `jit false`: the dyngen JIT's
-  precompiled templates assume real addressing.
+- On x86-64, configure picks direct addressing with an offset of 64 KB
+  (`direct,0x00010000`), the stock `vm.mmap_min_addr`: guest address 0 is
+  host address 0x10000. No root setting is needed, and the dyngen JIT is
+  built in (`jit true` runs it).
+  - The dyngen ops are compiled by the C++ compiler during the build,
+    with that offset in them (GCC 13.3 and 16.2 tried). An op that the
+    compiler lays out in a way dyngen cannot copy stops the build with
+    dyngen's message naming the op; `--enable-jit=no` builds without.
+  - Everything the JIT's code reaches lies below 2 GB: the guest's first
+    1.66 GB from 0x10000, the code cache above it, the executable at
+    0x78048000 (`ldscripts/linux-x86_64.ld`). The guest's areas are
+    reserved at start-up (`vm_low.h`), so neither the kernel nor malloc
+    places anything in them. `tests/vmalloc/run.sh` checks the layout,
+    and on Linux on x86-64 the reservation itself.
+  - After a compiler change, run `tests/spinlock/run.sh --obj
+    SheepRazor/src/Unix/obj`: it reads the built ops and fails if the
+    compiler moved a spinlock's release in front of the store it guards.
+  - `ERROR: Cannot reserve guest memory at 0x10000` at start: the host's
+    `vm.mmap_min_addr` is above 65536. Configure with
+    `--enable-addressing=direct,OFFSET` (a multiple of the page size, at
+    or above that limit and at most 0x0a000000).
+  - `--enable-addressing=real` builds as before, with the precompiled
+    ops, for a host whose `vm.mmap_min_addr` is 0 (set as root).
+    `--with-dgcc=precompiled` with direct addressing leaves the JIT out:
+    the precompiled ops add no offset to guest addresses.
+  - 32-bit x86 is unchanged (real addressing, precompiled ops) and was
+    not built: neither test host has a 32-bit C library or SDL3.
 - On AArch64, configure picks direct addressing at 0x4000000000 and
   builds the AArch64 JIT in. The offset fits kernels with 39-bit user
   addresses (4 KB pages) as well as 47-bit ones (16 KB pages); the 4 KB
@@ -120,8 +182,10 @@ The result is `SheepRazor` in that folder.
   `/proc/sys/kernel/core_pattern` says (the working directory when it is
   `core`, else `coredumpctl`). Read it with `gdb -batch -ex 'thread
   apply all bt' BINARY CORE`. A memory fault that the emulator's own
-  handler cannot skip prints `SIGSEGV`, the host pc and the PowerPC
-  registers on standard error, then quits, with no core.
+  handler does not skip prints `SIGSEGV`, the host pc and the PowerPC
+  registers on standard error, then quits, with no core. One it means to
+  skip but cannot (Diagnosis, Crashes and hangs, guest faults) prints
+  its own `SIGSEGV:` line and the registers, and leaves a core.
 - Makefile.in has no header dependencies. After editing a header, delete
   the objects that use it.
 - hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
@@ -166,12 +230,18 @@ of `i686-w64-mingw32`. It has the dyngen JIT (see Diagnosis, JIT). Beside it go 
 64-bit `SDL3.dll` and the toolchain's `libgcc_s_seh-1.dll` and
 `libwinpthread-1.dll`. `tools/windows/build-win64.sh SDL3_PKG BUILD_DIR`
 does all of it in a copy of the tree and puts the three DLLs beside the
-executable.
+executable. It also runs in an MSYS2 MINGW64 shell, and with
+`HOST=i686-w64-mingw32` in the environment it makes the 32-bit build
+with its DLLs. The release zips are made with it. They need nothing
+installed on Windows 11: besides those DLLs the executable imports only
+libraries that come with Windows.
 
 Its guest memory is one block below 2 GB (`MEM_BULK`), with the kernel
 pages and the NewWorld areas mapped past its end at the block's start plus
 their guest addresses. `tests/vmalloc/run.sh` checks the record of which
 parts of the block are given out (`vm_bulk.h`); it runs on any host.
+(Linux on x86-64 needs no such block: it maps guest memory at fixed
+addresses, 64 KB up; see Linux above.)
 
 Do not add members in front of existing ones in `powerpc_cpu` or
 `powerpc_block_info`. The Windows build uses precompiled dyngen templates
@@ -190,8 +260,8 @@ python3 tools/gamepad/mkdriver.py  # writes "SheepRazor Gamepad.bin" and "Gamepa
 out the same. Both plug-ins are MacBinary files. Each only jumps into the
 emulator, and both refuse to load anywhere else.
 
-`tools/rave/mkshaders.py` regenerates `SheepRazor/src/rave/rave_shaders.h`.
-Run it only after editing the HLSL in `tools/rave/shaders`. It needs
+`tools/gpu/mkshaders.py` regenerates `SheepRazor/src/gpu/gpu_shaders.h`.
+Run it only after editing the HLSL in `tools/gpu/shaders`. It needs
 `glslangValidator` and `spirv-cross`, plus a signing `dxc` (`--dxc PATH`)
 for Direct3D. The header is checked in, so a normal build needs none of
 these tools.
@@ -216,8 +286,12 @@ open -a /path/to/SheepRazor.app --args /path/to/NAME.sheepvm
 /path/to/SheepRazor.app/Contents/MacOS/SheepRazor /path/to/NAME.sheepvm   # stderr in the terminal
 ```
 
-Without a VM folder, the prefs are read from `~/.sheepshaver_prefs`. A
-starting point, close to the VMs used here:
+Without a VM folder, the prefs are read from `~/.sheepshaver_prefs`. On
+Linux the binary takes the folder the same way (`./SheepRazor
+/path/to/NAME.sheepvm`). On Windows there is no VM folder:
+`SheepRazor.exe` reads `SheepShaver_prefs` in the folder it is started
+from, or the file given with `--config PATH`. A starting point, close to
+the VMs used here:
 
 ```
 rom /path/to/NAME.sheepvm/ROM
@@ -255,7 +329,7 @@ frame rate drops.
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). |
 | Gamma ramps | on; `gamma false` turns them off | SDL 3 hosts. The screen is shown through what the guest's gamma ramp changes from the one Mac OS sets when it starts: fades, and ramps that games or Monitors set. With `gamma false`, only OpenGL's pictures go through the ramp, and `glgamma false` turns that off too. |
-| JIT | `jit true` | AArch64 hosts: Apple silicon, and Linux on AArch64. Off by default. |
+| JIT | `jit true` | Off by default. The AArch64 JIT on Apple silicon and Linux on AArch64; the dyngen JIT on x86 hosts (Windows, 32-bit and 64-bit; macOS on Intel; Linux on x86-64). |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
 | Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
 | Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl_commands.cpp`. |
@@ -274,15 +348,53 @@ frame rate drops.
    4. Remove `bootdriver` afterwards.
 
    Instead of step 3's initialization, the file can be formatted on the
-   host: `hformat -l "Macintosh HD" disk.hfv`. Mac OS 8.6 was installed
-   onto such a volume; installing 9.0.4 onto one has not been tried.
+   host: `hformat -l "Macintosh HD" disk.hfv`. Mac OS 8.6 and 9.2.2 were
+   installed onto such a volume; installing 9.0.4 onto one has not been
+   tried.
+
+   **Mac OS 9.2.2** installs the same way from a retail CD image, with
+   the ROM file from that CD (see "What the user must provide"). Run on
+   2026-12-22 on macOS on Apple silicon, in window mode, with the JIT on
+   and off, onto 1 GB disks made with `hformat`; four installations ran
+   to the end, and one of them was started from its disk afterwards.
+   What differs from 9.0.4:
+   - On the installer's last page, click Options and clear "Update
+     Apple Hard Disk Drivers" before Start. With it ticked the installer
+     stays at "Updating Apple hard disk drivers" for good, and Cancel
+     stays at "Stopping..." (2 of 2). The emulator then has to be
+     stopped.
+   - The installer can stand still for 1.5 to 10 minutes, at the start or
+     part-way, with the emulation thread asleep, and then goes on by
+     itself (5 of 6 installations, 2 of them stopped while they stood
+     still; PLAN.md, "Fix wave"). Do not take it
+     for a hang. The one that did not stand still, with `jit false`,
+     took under five minutes.
+   - The CD used here holds "Install Mac OS 9.2.1" and "Update to Mac OS
+     9.2.2": run both, each with the option cleared.
+   - A blank disk left unformatted also works: the CD's Finder offers to
+     initialize it, as Mac OS Standard.
+   - Give each emulator its own copy of a CD image. A second emulator on
+     the same file finds no CD and shows the question mark for good.
+   - After Special > Shut Down, remove `cdrom` and `bootdriver`. The
+     first start from the disk opens the Mac OS Setup Assistant. With
+     the CD's ROM, each start shows the question mark for those 25
+     seconds first.
+
+   Installing from the 9.1 and 9.2.1 CDs has not been tried; both CDs
+   boot to the Finder with their own ROM files and `bootdriver -62`. The
+   9.1 CD image at hand was a raw image with 2352-byte sectors, which had
+   to be cut to 2048-byte sectors first.
 
    README's [Getting started](README.md#getting-started) gives these steps
    for people. Keep the two in step.
 2. **Sound:** remove `nosound` from the prefs. In the Sound control panel,
-   under Output, select Built-in. A system installed or run with `nosound`
-   has no output selected, and some programs (Kid Pix, for one) then stop
-   with an error about the sound channel.
+   under Output, select Built-in. A 9.0.4 system installed or run with
+   `nosound` has no output selected, and some programs (Kid Pix, for one)
+   then stop with an error about the sound channel. Mac OS 9.1 to 9.2.2
+   play through Apple's own built-in output on the emulated sound chip
+   (SDL 3 builds; Diagnosis, "Sound on Mac OS 9.1 to 9.2.2"): the Output
+   tab lists Built-in and says "No settings for this device", and sound
+   plays. Sound input is not done.
 3. **Monitors:** use Thousands or Millions of colours for RAVE and OpenGL.
    In seamless mode the guest's resolution follows the host display.
 4. **RAVE and OpenGL plug-ins.** Shut the guest down with Special > Shut
@@ -314,8 +426,29 @@ frame rate drops.
    through the record that `glc_cc` points to (PLAN.md, "RAVE, OpenGL
    and the JIT").
 
-   For an HFS+ disk, one untested route is to copy the `.bin` files through
-   the shared folder and open them in the guest with StuffIt Expander.
+   On Mac OS 9.2.2 the same block works on a Mac OS Standard disk: it
+   was run on a copy of the disk installed as in step 1 (2026-12-22,
+   macOS). "SheepRazor GL Test" then draws its triangle, and `RAVE_LOG`
+   shows the engine registered (`plug-in loaded ... QARegisterEngine
+   returned 0`). No game has been run with RAVE or OpenGL on 9.1 to
+   9.2.2 yet.
+
+   For a Mac OS Extended (HFS+) disk, carry the files in on a second,
+   small HFS image (checked on a 9.2.2 disk, 2026-12-22):
+
+   ```
+   mkfile -n 20m transfer.hfv
+   hformat -l Transfer transfer.hfv
+   hcopy -m "SheepRazor RAVE.bin" :
+   hcopy -m "SheepRazor OpenGL.bin" :
+   humount
+   ```
+
+   Add it as a second `disk` line. In the guest, drag the files from the
+   Transfer disk onto the System Folder icon; the Finder offers to put
+   them into Extensions. Drag Apple's OpenGLLibrary out of the Extensions
+   folder, then restart the guest. The shared folder with StuffIt
+   Expander is another route, still untried.
 
    Never run `hmount` on a disk image an emulator has open.
 5. **Shared folder:** in seamless mode the guest desktop is hidden. Use
@@ -328,8 +461,9 @@ frame rate drops.
    humount
    ```
 
-   It needs Apple's InputSprocket Extension, which 9.0.4 installs, and
-   `gamepad true`. Only programs that use InputSprocket see controllers.
+   It needs Apple's InputSprocket Extension, which 9.0.4 and 9.2.2
+   install, and `gamepad true`. On 9.2.2 nothing has been tried beyond a
+   start with the driver in place. Only programs that use InputSprocket see controllers.
    The Quake III demo is not one of them: it reads only the mouse through
    InputSprocket.
 
@@ -356,8 +490,10 @@ take a file path.
 
 ### JIT
 
-- The JIT runs only with `jit true`, on AArch64 hosts. If a fault goes away
-  with `jit false`, suspect the JIT (or timing).
+- The JIT runs only with `jit true`: the AArch64 JIT on AArch64 hosts, the
+  dyngen JIT on x86 hosts. The switches below are the AArch64 JIT's
+  unless they name the dyngen JIT. If a fault goes away with `jit false`,
+  suspect the JIT (or timing).
 - `SS_JIT_STATS=1`: compile and flush counts every 5 seconds, and the
   guest PCs where the dispatcher found no block (`PPC-JIT-A64-MISS`
   lines), with the instruction at each. It costs a little on every return
@@ -425,18 +561,73 @@ take a file path.
   the pages being written are writable, and those are not executable
   meanwhile. `SS_JIT_WX=0` leaves it writable and executable.
   `SS_JIT_STATS=1` prints where the cache and the executable are.
-- The dyngen JIT (Windows) reads `SS_JIT_DENY` too, which also takes
+- The dyngen JIT (x86 hosts) reads `SS_JIT_DENY` too, which also takes
   `none`, and entries starting with `-`, compiled even when an earlier
-  entry denies them: `all,-14` compiles addi only. On 64-bit Windows the
-  default leaves FP arithmetic to the interpreter (59 and 63 .18, .20,
-  .21, .25, .28 to .31: fdiv, fsub, fadd, fmul and fmadd and its kin),
-  which the dyngen JIT gets wrong (PLAN.md, Open faults);
-  `SS_JIT_DENY=none` compiles everything.
-- A list that leaves only part of the FP arithmetic to the interpreter
+  entry denies them: `all,-14` compiles addi only. The default is `none`
+  on every host. Until 2026-12-22 the 64-bit Windows default left FP
+  arithmetic to the interpreter (59 and 63 .18, .20, .21, .25, .28 to .31:
+  fdiv, fsub, fadd, fmul and fmadd and its kin).
+- FP arithmetic in the dyngen JIT is compiled by the emulator's own code
+  (SSE2; `gen_x86_fp_arith` in `ppc-jit.cpp`), not from the precompiled
+  ops: it leaves the FPSCR as the interpreter does, and sends the unusual
+  results (a zero, a denormal, an infinity, a NaN, a tie it cannot settle)
+  to the interpreter's handler. FPRF is worked out from the result only
+  when something reads it, and an operation whose FPSCR record the next
+  one in its block replaces before anything can read it writes none.
+  `SS_JIT_FP_ELIDE=0` makes every operation write its record.
+  `SS_JIT_FP_INLINE=0` goes back to the precompiled ops, which leave
+  FPRF, FR, FI and the invalid-operation bits unchanged and are a third to a half
+  faster on a loop of nothing but FP arithmetic (in a guest program
+  they are level on an Intel CPU and slower on an AMD one); with it, a
+  deny list that leaves only part of the FP arithmetic to the interpreter
   makes each of those instructions bring the FPSCR up to date at once,
-  some 40 times slower than either with all of it denied or with none:
-  an FP-heavy program (iTunes playing) then does not keep up. Bisect FP
-  arithmetic with the instruction tests or a short guest loop instead.
+  which is many times slower. Compare with both when FP code gives a
+  wrong result or a program's frame rate drops.
+  lfs and its kin go through the interpreter's load when the value is a
+  NaN or an infinity, which keeps a signalling NaN signalling.
+
+### Boot check
+
+`tests/boot/run.sh VM_FOLDER COUNT` starts a guest COUNT times with the
+JIT on and COUNT times with it off, waits each time for the Finder,
+shuts the guest down and counts what went wrong. Run it after a change
+to the CPU, the JIT, memory or start-up code, on every host the change
+is built for: the tests that need no guest have all passed while every
+boot of one host crashed (the 64-bit Windows JIT, 2026-12-21).
+
+- `VM_FOLDER` holds a `prefs` file naming a ROM and disks that start
+  Mac OS and reach the Finder on their own (no installer, no Setup
+  Assistant waiting). They are yours and stay out of the tree. The check
+  only reads them: it works on a copy of the ROM and a fresh copy of the
+  disks for every boot, in a temporary folder it removes at the end.
+- A boot passes when the Finder is the current program, the guest's
+  clock runs, the screen is not black, the guest shuts down (the power
+  key, then Return), and the emulator leaves with status 0 and no fault
+  or illegal-instruction line in its output. During the shut-down the
+  check keeps asking the test channel about the guest, as a script that
+  watches it would: a question that comes while the emulator takes
+  itself apart must not end it with a fault. Each boot prints a line;
+  each JIT setting, its counts. Exit 0 when all passed. A failed boot's
+  output is kept, and the last line says where.
+- `--bin PATH` names the emulator, `--jit on|off` one setting, `--port N`
+  the test channel's port (default 9977; the check stops if something
+  listens there already, and it stops only the emulator it started).
+  `--env NAME=VALUE` and `--pref LINE` add to the emulator's environment
+  and prefs: `--env SS_JIT_DENY=all`, for one. The top of the script
+  lists the rest.
+- The guest gets `ether slirp`, whatever the VM's own `ether` line says
+  (`--no-ether` leaves it out). The first packet reaches the guest as
+  the Finder starts, and the emulator's work in that interrupt used to
+  allocate from the system heap, at every start (PLAN.md, Fix wave,
+  `fix/linux-fp-start`). The emulator now prints `WARNING: ... at
+  interrupt time` when its own interrupt work calls the guest's Memory
+  Manager (`Mac_sysalloc`, `Mac_sysfree`), and the check counts that
+  line as a fault.
+- Nothing shows on the host: on macOS the guest runs in seamless mode
+  with its windows held back, on Linux with SDL's offscreen driver, and
+  no sound is played. `--show` uses the display and the sound output.
+- It needs Python 3 and runs on macOS, Linux, and Windows in an MSYS2
+  shell. A boot takes 20 to 40 s.
 
 ### Instruction results
 
@@ -449,6 +640,12 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   interpreter, alone and inside a block, and the JIT the same two ways
   where the build has one: the AArch64 JIT, or dyngen on x86. A line that differs prints the inputs and both
   results of its first differing case.
+  Before the lines it runs four sets of short instruction runs, each
+  with a count of failures: `lfs+mffs`, `fp-pairs`, `fp-fprf` (FPRF and
+  the rest of the FPSCR after two FP instructions, as every instruction
+  that reads them sees them) and `fp-chains` (40000 made-up runs of FP
+  instructions, compiled against interpreted, bit for bit; not run
+  without a JIT).
 - `tests/isa/run.sh dump INSTRUCTION...`: every case's inputs and
   results. Compare two builds' dumps to see what changed.
 - `tests/isa/run.sh record`: rewrites the baseline from the interpreter.
@@ -475,11 +672,15 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   frsqrte against the 32-bit PowerPC manual: the error bounds, special
   values, FPSCR bits, FPRF and CR1. By itself it checks the interpreter
   leg; give `run.sh`'s options after `--` for more.
+- `python3 -I tests/isa/legs.py [--bin PATH] [GLOBS]` compares each JIT
+  leg with the interpreter's leg on the same host, case by case, for the
+  scalar FP arithmetic, loads, stores and moves (or the instructions
+  named). `run.sh check` cannot see a difference in a row that an
+  exception hides on that host. Exit 0 when no case differs.
 - `tests/isa/fp_speed.sh [--bin PATH]` times the bench's scalar FP loop
   with the JIT on and off, and fails when it is under half as fast with
-  the JIT on. Run it on 64-bit Windows after a change to the FPSCR
-  handling or the deny list: there the JIT calls the interpreter for FP
-  arithmetic.
+  the JIT on. Run it on x86 hosts after a change to the FPSCR handling,
+  the JIT's FP arithmetic or the deny list.
 - `tests/fenv/host_fenv_test.cpp` (the build command is at its top) is
   for 64-bit Windows, where the FPSCR code reads and writes the host's
   FP flags and rounding mode itself (`host_fetestexcept` and its kin in
@@ -492,9 +693,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
     check` in an MSYS2 shell. Its floating point runs on the x87.
   - Windows, 64-bit: the same. Its floating point runs on SSE, and its
     interpreter gives Linux x86-64's results.
-  - Linux on x86-64: build as under Linux, then `run.sh check`. With
-    direct addressing the test skips the dyngen JIT legs and says why;
-    with real addressing they run while `vm.mmap_min_addr` is 0.
+  - Linux on x86-64: build as under Linux, then `run.sh check`. The
+    dyngen JIT legs run in the default build; one made with
+    `--enable-addressing=real` runs only while `vm.mmap_min_addr` is 0.
   - macOS on x86-64: `xcodebuild` as above with `ARCHS=x86_64`, its own
     `-derivedDataPath`, and an x86_64 SDL3 named in `HEADER_SEARCH_PATHS`
     and `OTHER_LDFLAGS`; then `run.sh --bin PATH check`. On Apple silicon
@@ -529,9 +730,14 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
   does standard error say anything?
-- Outside the guest: `tools/rave/gputest` and `tools/gl/gltest` exercise
-  the host side alone. The build commands are at the top of their
-  sources. On Linux without a display, run them (and the emulator) with
+- Outside the guest: `tools/gpu/gputest` and `tools/gl/gltest` exercise
+  the host side alone (`SheepRazor/src/gpu`, which RAVE and OpenGL both
+  draw through, and OpenGL on top of it). The build commands are at the
+  top of their sources. `gputest forbid` checks that the module does
+  without a GPU when told to, as `ravegpu false` tells it. On Windows,
+  build them in an MSYS2 MinGW shell with `-I` and `-L` of the SDL3
+  MinGW package in place of pkg-config, with `SDL3.dll` beside them;
+  they run over ssh, on Direct3D 12 and Vulkan. On Linux without a display, run them (and the emulator) with
   `SDL_VIDEO_DRIVER=offscreen`: SDL's GPU API finds no backend with no
   video driver at all. `tests/opengl/run.sh` checks the copy of OpenGL's
   picture into guest pixels against the plain pixel-by-pixel copy, and
@@ -701,6 +907,26 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   Presents during which OpenGL or RAVE wrote into the frame are left out.
   In window mode it also reads back what was drawn, every 5 seconds, and
   compares that with the frame, where the window shows it one to one.
+- On macOS in window mode a frame shown through a gamma ramp is still
+  drawn from its own memory: the draw's shader applies the ramp.
+  `SS_FRAME_GAMMA=cpu` copies such a frame through the ramp at every
+  present instead, as before 2026-12-22; compare the two when a fade
+  looks wrong. Check with `SS_FRAME_TEXTURE=directcheck`, whose read-back
+  compares one to one, or with `scale_nearest true` when the display
+  draws a whole number of pixels for each of the frame's; otherwise its
+  line gives only the drawn mean, to set beside the copy's.
+  `SS_WINDOW_DENSITY=1` (for tests) makes the window one pixel to a point
+  on a display of more, so that the read-back is one to one.
+- The copy of a large rectangle (128,000 pixels or more) into texture
+  memory, and OpenGL's write of a picture into the guest frame, are done
+  in bands by several threads, the emulation thread among them, and
+  finish before the call returns. The pixels are the same. The helper
+  threads ("Row bands") are made at the first such copy and sleep between
+  copies. Threads by the host's logical processors: 4 on eight or more, 2
+  on four to seven, 1 (no helpers) below four. `SS_ROW_THREADS=N` (1 to
+  8) sets the number, and 1 turns the helpers off. Compare with 1 when a
+  picture is wrong, and time it with `SS_FRAME_STATS=1` (`upcopy`,
+  `framewrite`).
 - 256 colours (and fewer) and Thousands are made 32-bit by
   `frame_convert.h`, not by `SDL_BlitSurface`. `SS_FRAME_CONVERT=sdl`
   goes back to `SDL_BlitSurface`; `SS_FRAME_CONVERT=check` runs both and,
@@ -746,7 +972,14 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   - `tools/guestwin/hostcheck.py --port N` checks the host windows against
     it (exit 0 means they match). On Windows add `--hostlist` with
     `tools/guestwin/winlist.ps1` (the command is at the top of that file),
-    run in the desktop session that shows the emulator;
+    run in the desktop session that shows the emulator. On a guest whose
+    host windows are held back (started with `SEAMLESS_DEBUG=space`, or
+    in desktop mode) the window server lists none of them: hostcheck then
+    compares the guest's windows with the host windows the emulator keeps
+    (`seamless windows`: guest window, display, place, size and `shown`,
+    `held` or `new`, front to back), and fails if a held one is on the
+    screen. So a hidden run checks what the emulator makes of the guest's
+    windows, and only a visible run what the host does with them;
   - the testctl `shot PATH` command saves the guest screen.
 - `tests/seamless/run.sh` runs the unit tests.
 - `tools/sdlcap` checks which SDL3 window features a new host supports.
@@ -757,7 +990,9 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
 9.2.2"); idle with any other ROM.
 
 - `PK_LOG=FILE`: a trace of every KCall and `sc`. It is heavy: the guest
-  runs slower and the host busier with it.
+  runs slower and the host busier with it. An `MPExitCriticalRegion` that
+  is refused (the caller's key is not the one the region was entered
+  with) writes a `refused` line however long the trace is.
 - `PK_STATS=1`: every 5 seconds, a `pk-stats` line on standard error:
   how many of blue's refused waits were answered at once and how many
   slept, what ended the sleeps (a host interrupt, a watched object, the
@@ -767,11 +1002,60 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   waiting. It also checks the wait table;
   `check ok` should end every line, and a `PK-CHECK` line names a task
   that waits on an object that has something for it.
+- MP tasks and blue (the task Mac OS and its programs run in) share the
+  CPU in slices: 10 ms for the default weight of 100, a task's own
+  weight (MPSetTaskWeight) in proportion. `SS_PK_SLICE_MS=N` sets the
+  slice in milliseconds (1 to 1000). `SS_PK_PREEMPT=0` turns the slices
+  off, as before 2026-12-22: a task then runs until it waits or yields,
+  and blue until it sleeps. Compare with it when sound, the pointer or a
+  program that uses Multiprocessing Services misbehaves on these systems.
+  With `PK_STATS=1` a second line, `pk-stats: slices of ...`, appears
+  while there were any: tasks switched out for blue and at their slice's
+  end, blue switched out, blue kept past its slice's end (interrupts
+  masked or pending, or inside a native routine), and the host alarms set.
+  `PK_LOG` has a `slice:` line for each switch.
+- `python3 tools/mp/mkmptest.py` makes "MP Probe", a guest program that
+  starts MP tasks that compute and times them against its main task;
+  `tools/mp/mpread.py --port N` reads its results over `testctl`. Put it
+  in Startup Items with `hcopy -m`. `--spin` makes the main task never
+  yield, and `--weights W,W` gives the tasks weights. The docstring says
+  what each run should show.
+- `python3 tools/vec/mkvectest.py` makes "SheepRazor Vector Test", a
+  guest program that keeps a value in each of v0 to v19 and looks at
+  them for 5 seconds while a Time Manager task of its own writes other
+  values into them at interrupt time, every millisecond. Put it in
+  Startup Items of a disk copy; `python3 tools/vec/vecread.py --port N`
+  (the testctl port) waits for it and exits 0 when no register was seen
+  to change. The pseudo-kernel keeps the vector registers, VSCR, VRSAVE
+  and FPSCR of each native context an interrupt ends (`PkKeptVectors`);
+  run this after a change to its context switches. On an HFS+ disk,
+  which hfsutils cannot write, macOS can put the file there: attach a
+  copy of the image with `hdiutil attach -nobrowse`, write the data
+  fork, the resource fork (`FILE/..namedfork/rsrc`) and the type and
+  creator (`xattr -wx com.apple.FinderInfo`), and detach.
 - `tests/newworld/run.sh` tests the pseudo-kernel and the sound hardware
   without a ROM: the wait table and the emulation thread's sleep alone,
   the MP services on a clock of the test's own, the DBDMA channel and
   codec registers on command lists, then the MP calls inside the
   emulator (`SS_PK_TEST=1`; `--bin PATH` names the emulator).
+
+### Time Manager
+
+- `tests/timer/run.sh` needs no guest: the Time Manager's rules on a clock
+  the test sets, then the host's own time functions and timer thread on
+  the real clock, with how late the calls came. Run it on each host after
+  a change to `timer.cpp`, `timer_unix.cpp` or `timer_windows.cpp`.
+- `python3 tools/timer/mktmtest.py` makes "SheepRazor TM Test", a guest
+  program that inserts, primes and removes Time Manager tasks for 20
+  seconds, from its loop and from the tasks' own routines. Put it in
+  Startup Items with `hcopy -m`, or on a small HFS disk of its own for a
+  guest whose disk is Mac OS Extended, and read it with `python3
+  tools/timer/tmread.py --port N` (`testctl` set): exit 0 when the counts
+  left by `RmvTime`, the calls of the drift-free tasks and the guest's
+  ticks a second (59 to 61) are right. The docstrings give the stages.
+- The warnings `InsTime(...): Task re-inserted`, `RmvTime(...): Descriptor
+  not found` and `PrimeTime(...): Descriptor not found` are on standard
+  error. Mac OS 9.2.2 gives the second 3 to 5 times a boot.
 
 ### QuickDraw acceleration
 
@@ -797,15 +1081,132 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   mode and depths, the calls and the pixels of their rectangles, drawn in
   the emulator (`native`) or left to QuickDraw (`guest`), and the time
   spent drawing in the emulator. The comment at the top of `gfxaccel.cpp`
-  gives the operation codes and the `why` bits.
+  gives the operation codes and the `why` bits. A `rows` line gives the
+  least and greatest row bytes of the pixel maps drawn into and copied
+  from, and the longest row drawn, in bytes: the pixel code is tested up
+  to 36000 (`tests/gfxaccel`).
 
 ### Crashes and hangs
 
 - macOS crash reports are in `~/Library/Logs/DiagnosticReports`
   (`SheepRazor-*.ips`).
+- On macOS the app ignores the window state the system saves
+  (`disable_window_restoration`), so a crash or a kill is not followed by a
+  "reopen windows?" alert that blocks the next start.
+- Windows leaves no report. An exception that nothing answers prints
+  `Unanswered exception CODE in thread N` on standard error before the
+  process ends: whether it was the emulation thread, the address read or
+  written, and the call chain, as offsets into the executable
+  (`exe+0x...`). Look them up in the same build's `SheepRazor.exe`:
+  `x86_64-w64-mingw32-addr2line -f -C -e SheepRazor.exe OFFSET` with
+  the offset added to the image base that `objdump -p` gives
+  (`ImageBase`). On 32-bit Windows only the faulting instruction is
+  given. `tests/sigsegv/win64_chain_test.cpp` checks the handler under
+  compiled code without a guest.
 - For a hang, `sample PID 10` shows where the host threads are.
-- `ignoresegv` and `ignoreillegal` default to true, which hides guest
-  faults. Setting them to false can show where the guest goes wrong.
+- Guest faults. No program or memory interrupt reaches the guest: the
+  emulator either steps over the instruction or stops.
+  - Strict mode is for finding them: the emulator ends where the fault
+    is, with the guest's registers and the code around the pc on
+    standard error, and nothing is stepped over, whatever `ignoresegv`
+    and `ignoreillegal` say. It is on in a development build (Xcode's
+    Debug configuration; `configure --enable-strict` on Linux and
+    Windows; any build with `-DSHEEPRAZOR_STRICT=1`) and off in a
+    release build. The prefs item `strict true` or `strict false`
+    overrides the build, and `SS_STRICT=1` or `0` in the environment
+    overrides both. Standard error says `Strict mode (the build)`, `(the
+    prefs)` or `(SS_STRICT)` at start-up when it is on.
+  - What ends in strict mode: an illegal instruction, a trap that is
+    taken, an `sc` nothing answers; an access to memory that is not
+    there; a pseudo-kernel halt; an EMUL_OP or NATIVE_OP with a selector
+    nobody knows; and what the emulator otherwise repairs by itself (a
+    JIT block table entry outside the code cache, SCSIDispatch with an
+    illegal selector: `Fault recovered from: ...`). Writes to the ROM
+    and to the zero page, and the ROM's known probes of absent
+    hardware, are skipped in both modes: they are not faults.
+  - How it ends. `Strict mode: stopped at ...`, then: for an illegal
+    instruction and the like, the host's call chain and `abort()` (a
+    crash report on macOS, a core on Linux; on Windows an illegal
+    instruction exception, status 0xC000001D, with the call chain as
+    `exe+0x...` offsets on 64-bit); for a memory fault, the fault goes
+    back to the system (a crash report with the faulting thread on
+    macOS, SIGSEGV and a core on Linux, `Unanswered exception c0000005`
+    with its call chain on Windows).
+  - Release mode. The first fault at each pc gets one line, at most 8
+    lines a second and 256 places of each kind: `Illegal instruction at
+    PC, opcode = WORD, lr ..., AREA (ROUTINE), program 'NAME'`, or `Bad
+    access skipped at PC, address ..., opcode = ..., lr ...`. The area
+    is `ROM+offset`, `RAM`, `low memory` and so on; the routine's name
+    comes from its traceback table where it has one. When the emulator
+    quits, `Guest faults stepped over: N ..., M places listed above`.
+    `SS_FAULT_LOG=1` prints a line for every fault. With the AArch64 JIT
+    the pc of a bad access is where the block began.
+  - `ignoreillegal false` and `ignoresegv false`, outside strict mode,
+    stop at that kind of fault with the same report; an illegal
+    instruction then makes the emulator quit by itself, with no core.
+  - A load that is stepped over leaves 0 in the general, FP or vector
+    register it loads into, on every host, with the JIT on or off
+    (`tests/fault` checks it). Until 2026-12-24 an AArch64 host left
+    there whatever the host register held. On 64-bit Windows the guest can read and write
+    everything from 0 to 0x60000000, so an access between the end of
+    the RAM and the ROM does not fault there, in either mode.
+  - Stepping over an access means decoding the host instruction that
+    made it. On x86 hosts the handler knows the integer moves and the SSE
+    moves (a guest FP or AltiVec store is a `movsd`, `movups` or
+    `movdqa`); a vector load is stepped over on Linux x86-64 only. An
+    instruction it does not know prints `SIGSEGV: the access to ADDRESS
+    cannot be stepped over`, with the instruction's address and bytes,
+    then the guest's pc, registers and code, and the process ends at the
+    fault (with a core where the system keeps one). Until 2026-12-23 it
+    ended there with nothing said, and that is how every guest vector
+    store outside guest memory ended the emulator. On AArch64 hosts
+    every instruction is stepped over: a load's registers are set to 0,
+    and a base register that the instruction writes back (pre- and
+    post-indexed) is written. Left as they are: a load into one lane of
+    a vector, and an exclusive or atomic load.
+    `tests/sigsegv/run.sh` checks the moves and the report on Linux
+    x86-64, and the loads and stores on Linux AArch64, without a guest.
+  - The AArch64 JIT makes the loads and stores outside the areas it
+    tests for in line through helpers in the glue
+    (`sheepshaver_jit_safe_load` and its kin). They make the access as
+    the interpreter does, so a bad one faults there and is reported,
+    stepped over or stopped at like any other. Until 2026-12-24 they
+    asked the host first whether the page was mapped (`mincore`) and
+    left the access out if not: on Linux, which answers that question,
+    a bad access under the JIT was then dropped with nothing said, even
+    in strict mode.
+  - macOS on x86-64 only: with the dyngen JIT, every guest address from
+    0x5fffe000 up is taken as one in the kernel data page (the
+    templates' `TRANS_RAX`, `dyngen_precompiled/patch_jit.pl`), so a bad
+    access there reads or writes that page, with no fault and nothing
+    said; `tests/fault` fails there with `jit true`. Not fixed (PLAN.md,
+    "Open faults").
+  - Boots, the Finder, Graphing Calculator, Kid Pix, the QuickTime Player,
+    the Quake III demo and the test programs met no illegal instruction on
+    9.0.4 or 9.2.2 (2026-12-22), and one bad access in all (PLAN.md,
+    "Open faults", guest faults). A fault line is therefore news: find
+    its cause, with strict mode, before living with it.
+  - A fault in the guest's Memory Manager (a routine named `__NewPtr`,
+    `__NewHandle` or the like, or code just after the fragment that
+    exports them), "error type 41" as the Finder starts, or a start that
+    loops there: suspect a damaged heap, and emulator code that calls
+    the Memory Manager from an interrupt. The emulator's interrupt work
+    (`emul_op_irq`) runs between any two guest instructions, so it may
+    not allocate or free guest memory; memory of its own in the guest's
+    address space comes from `SheepMem`.
+  - `tests/fault/run.sh` raises each kind without a ROM or guest and
+    checks both modes and every override: `SS_ISA_TEST=illegal`, `trap`,
+    `load`, `store` or `recovered`, and `SS_PK_TEST=halt`, with a
+    prefs-only VM folder (`SS_FAULT_REPEAT=N` repeats the fault,
+    `SS_FAULT_ADDR=HEX` moves the access, `SS_FAULT_OP=lfd`, `stvx` and
+    so on makes it with another instruction; the names are in
+    `fault_test_ops`, `sheepshaver_glue.cpp`). It recognises a build that is
+    strict by default. On macOS each strict case may leave a crash
+    report in `~/Library/Logs/DiagnosticReports`. `tests/boot/run.sh
+    VM_FOLDER COUNT` boots a guest of yours COUNT times with the JIT on
+    and off and with both items false, and fails a boot that leaves a
+    fault line; `--pref "strict true"` makes a fault end the boot where
+    it happens.
 - In a debugger, take the backtraces (`bt all`) and detach at once. Do not
   leave the emulator stopped.
 - `tests/rompatch/run.sh` runs the ROM patches on made-up ROM images
@@ -844,6 +1245,13 @@ every module in a layer, bottom first:
     found with regular expressions, so approximate);
   - `unmapped`: a source file that no module in `layers.json` takes. Add
     every new source file there.
+- The core calls the pseudo-kernel, the NewWorld sound hardware and
+  seamless mode through tables it owns (`include/core_hooks.h`), which
+  those register at the top of `InitAll`. A new call from the core into a
+  service is a new entry there, with a do-nothing function in
+  `core_hooks.cpp`, not an include of the service's header.
+  `tests/hooks/run.sh` checks that every entry does nothing until it is
+  registered and reaches the service after.
 - `--headers` also compiles each header alone, with the flags of the Xcode
   build (macOS, with SDL 3 installed): `header-alone` compiles only after
   `sysdeps.h`, `header-broken` not even then.
@@ -928,6 +1336,12 @@ serial numbers or network addresses.
 - **Fixed once pushed:** on GitHub, `v*` tags cannot be moved or deleted.
   A published release's files cannot be replaced. Check the zip while the
   release is still a draft.
+- **Not every release has every host's file.** 0.3.1 has Windows (x64
+  and x86) and Linux (arm64 and x64) files and no macOS one, since
+  nothing in it changed the macOS app; 0.3.0 stays the macOS download.
+  README's [Download](README.md#download) table names the release that
+  holds each host's current file and what that file needs (the Linux
+  x64 one: glibc 2.43). Bring it up to date with every release.
 - **Release notes list only what changed since the previous tag**
   (`git log vPREV..vNEW`): new features, fixes, changed behaviour and new
   known faults.

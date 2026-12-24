@@ -18,6 +18,20 @@ at the same time do not count. With --hostlist the command chooses the
 windows. The reply also says whether desktop mode is on: the guest screen
 is then in a window of its own.
 
+Held-back windows. In desktop mode, and in a test run started with
+SEAMLESS_DEBUG=space so that nothing of the guest shows on the host, the
+emulator keeps the main display's host windows but does not show them, and
+the window server lists none. The check then takes the emulator's own list
+(testctl "seamless windows": every host window kept, with its place, size
+and whether it is shown or held back) and compares that with the guest's
+windows, piece by piece and in order. The window server's list is still
+read: a window held back must not be on it, and one the emulator says is
+shown must be. So a hidden run checks that the emulator makes, cuts, places
+and orders the host windows as the guest has them; only a run that shows
+them also checks what the window server did with them. An emulator without
+the command (before 2026-12-22) cannot be checked while its windows are
+held back, and the check says so.
+
 Usage: hostcheck.py [--port N] [--pid N] [--label TEXT] [--hostlist CMD]     exit status 0 = match
 """
 import argparse
@@ -198,6 +212,86 @@ def listener_pid(port):
         return None
 
 
+def kept_windows(g):
+    """The host windows the emulator keeps (testctl "seamless windows"),
+    front to back, as (display, x, y, w, h, state): display counts from 0,
+    state is "shown", "held" or "new". None from an emulator without the
+    command, which answers with the plain "seamless" reply."""
+    parts = g.cmd("seamless windows").split(" | ")
+    head = parts[0].split()
+    if len(head) != 2 or head[0] != "ok" or not head[1].isdigit():
+        return None
+    kept = []
+    for part in parts[1:]:
+        v = part.split()
+        if len(v) != 7:
+            return None
+        kept.append((int(v[1]) - 1, int(v[2]), int(v[3]), int(v[4]), int(v[5]), v[6]))
+    return kept if len(kept) == int(head[1]) else None
+
+
+def held_back(fields):
+    """Does the "seamless" reply say host windows are held back? (desktop
+    mode, or the test switch "space", which is bit 2 of the space field)"""
+    return fields.get("space", "0") != "0" or fields.get("desktop", "0") != "0"
+
+
+def compare(want, onscreen, kept, ds, held):
+    """The verdict: (ok, counts, lines).
+
+    want: the guest's window pieces by display (pieces()). onscreen: the
+    layer 0 windows the window server lists, front to back, (x, y, w, h).
+    kept: kept_windows() or None. ds: displays()[2]. held: held_back().
+    lines are the differences, to print."""
+    n = len(ds)
+    lines = []
+
+    def differ(what, k, a, b):
+        where = f"display {k + 1}" if k < n else "on no display"
+        lines.append(f"  {where}, guest (front to back, host coordinates):  {a}")
+        lines.append(f"  {where}, {what + ' (front to back):':47}{b}")
+
+    n_want = sum(len(p) for p in want)
+    if not held:
+        have = by_display(onscreen, ds)
+        for k in range(n + 1):
+            if (want[k] if k < n else []) != have[k]:
+                differ("host", k, want[k] if k < n else [], have[k])
+        return not lines, f"{n_want} guest window pieces, {len(onscreen)} host windows", lines
+
+    if kept is None:
+        lines.append("  the host windows are held back and this emulator cannot list them (no \"seamless windows\"):")
+        lines.append("  nothing to compare the guest's windows with")
+        return False, f"{n_want} guest window pieces, host windows held back", lines
+    kept_by = [[] for _ in range(n + 1)]
+    shown = [[] for _ in range(n + 1)]
+    held_rects = []
+    for (d, x, y, w, h, state) in kept:
+        k = d if 0 <= d < n else n
+        kept_by[k].append((x, y, w, h))
+        if state == "shown":
+            shown[k].append((x, y, w, h))
+        else:
+            held_rects.append((x, y, w, h))
+    for k in range(n + 1):
+        if (want[k] if k < n else []) != kept_by[k]:
+            differ("emulator keeps", k, want[k] if k < n else [], kept_by[k])
+    # The window server: what is shown is there, in order; what is held
+    # back is not. A window the size of a whole display is the guest
+    # screen's own (desktop mode), not a guest window's.
+    whole = set((hx, hy, dw, dh) for (dx, dy, dw, dh, hx, hy) in ds)
+    seen = [r for r in onscreen if r not in whole]
+    have = by_display(seen, ds)
+    for k in range(n + 1):
+        if shown[k] != have[k]:
+            where = f"display {k + 1}" if k < n else "on no display"
+            lines.append(f"  {where}, the emulator says it shows:  {shown[k]}")
+            lines.append(f"  {where}, the host shows:              {have[k]}")
+    n_held = len(held_rects)
+    return (not lines, f"{n_want} guest window pieces, {len(kept)} host windows kept "
+            f"({n_held} held back), {len(seen)} on the host's screen", lines)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=5911)
@@ -213,23 +307,19 @@ def main():
     ox, oy = int(info[2]), int(info[3])
     fields = dict(zip(info[7::2], info[8::2]))
     orig_x, orig_y, ds = displays(g, ox, oy)
-    want = pieces(guest_windows(g), orig_x, orig_y, ds) + [[]]
-    have = by_display([(x, y, w, h) for (layer, x, y, w, h) in host_windows(pid, a.hostlist) if layer == 0], ds)
-    ok = want == have
+    held = held_back(fields)
+    want = pieces(guest_windows(g), orig_x, orig_y, ds)
+    kept = kept_windows(g) if held else None
+    onscreen = [(x, y, w, h) for (layer, x, y, w, h) in host_windows(pid, a.hostlist) if layer == 0]
+    ok, counts, lines = compare(want, onscreen, kept, ds, held)
     note = ""
-    if fields.get("space", "0") != "0" or fields.get("desktop", "0") != "0":
+    if held:
         note = f" (desktop mode: desktop {fields.get('desktop', '?')}, space {fields.get('space', '?')})"
-    n_want, n_have = sum(len(p) for p in want), sum(len(p) for p in have)
-    print(f"{'ok  ' if ok else 'FAIL'} {a.label}: {n_want} guest window pieces, {n_have} host windows, "
+    print(f"{'ok  ' if ok else 'FAIL'} {a.label}: {counts}, "
           f"{len(ds)} display{'s' if len(ds) != 1 else ''}"
           f"{'' if pid is not None or a.hostlist else ' (all emulators: no pid found)'}{note}")
-    if not ok:
-        for k in range(len(ds) + 1):
-            if want[k] == have[k]:
-                continue
-            where = f"display {k + 1}" if k < len(ds) else "on no display"
-            print(f"  {where}, guest (front to back, host coordinates):", want[k])
-            print(f"  {where}, host  (front to back):                  ", have[k])
+    for line in lines:
+        print(line)
     return 0 if ok else 1
 
 

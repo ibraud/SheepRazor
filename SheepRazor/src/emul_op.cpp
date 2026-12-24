@@ -48,9 +48,8 @@
 #include "user_strings.h"
 #include "emul_op.h"
 #include "thunks.h"
-#include "seamless.h"
-#include "pseudo_kernel.h"
-#include "awacs_dbdma.h"
+#include "core_hooks.h"
+#include "strict_mode.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -70,13 +69,13 @@ static uint32 MakeExecutableTvec;
 
 static inline uint32 IrqPending(void)
 {
-	return PkActive() ? PkIrqPending() : InterruptFlags;
+	return NewWorldActive() ? core_hooks::newworld->irq_pending() : InterruptFlags;
 }
 
 static inline void IrqAcknowledge(uint32 flag)
 {
-	if (PkActive())
-		PkIrqAcknowledge(flag);
+	if (NewWorldActive())
+		core_hooks::newworld->irq_acknowledge(flag);
 	else
 		ClearInterruptFlag(flag);
 }
@@ -316,7 +315,7 @@ static void emul_op_time(M68kRegisters *r, int selector)
 			// (9.2.2 at the desktop). Ours, like the 68k Time Manager's
 			// under the old ROMs, holds an empty queue: the tasks are kept
 			// here, in timer.cpp.
-			if (PkActive() && ReadMacInt32(0xb30) - RAMBase >= RAMSize) {
+			if (NewWorldActive() && ReadMacInt32(0xb30) - RAMBase >= RAMSize) {
 				for (int i = 0; i < XLM_TIME_VARS_SIZE; i += 4)
 					WriteMacInt32(XLM_TIME_VARS + i, 0);
 				WriteMacInt32(0xb30, XLM_TIME_VARS);
@@ -327,8 +326,8 @@ static void emul_op_time(M68kRegisters *r, int selector)
 			r->d[0] = RmvTime(r->a[0]);
 			break;
 		case OP_PRIMETIME:			// PrimeTime() replacement
-			if (PkActive())
-				PkNotePrimeTime(r->a[0], (int32)r->d[0]);
+			if (NewWorldActive())
+				core_hooks::newworld->note_prime_time(r->a[0], (int32)r->d[0]);
 			r->d[0] = PrimeTime(r->a[0], r->d[0]);
 			break;
 
@@ -415,9 +414,9 @@ static void emul_op_reset(void)
 	D(bug("*** RESET ***\n"));
 	// The pseudo-kernel's ROMs get here at power-on too, with
 	// nothing to reset; only a guest restart goes on
-	if (PkActive() && !PkGuestReset())
+	if (NewWorldActive() && !core_hooks::newworld->guest_reset())
 		return;
-	seamless::GuestReset();
+	core_hooks::seamless->guest_reset();
 	tick_inhibit = true;
 	CDROMRemount(); // for System 7.x
 	TimerReset();
@@ -426,7 +425,7 @@ static void emul_op_reset(void)
 	ether_reset();
 	AudioReset();
 #ifdef USE_SDL_AUDIO
-	if (!PkActive())		// those ROMs start without it
+	if (!NewWorldActive())		// those ROMs start without it
 		PlayStartupSound();
 #endif
 	// Enable DR emulator (disabled for now)
@@ -444,10 +443,18 @@ static void emul_op_reset(void)
 }
 
 // Level 1 interrupt
+static int irq_work = 0;		// emul_op_irq() runs
+
+bool EmulOpAtInterrupt(void)
+{
+	return irq_work > 0;
+}
+
 static void emul_op_irq(M68kRegisters *r)
 {
 	WriteMacInt16(ReadMacInt32(KernelDataAddr + 0x67c), 0);	// Clear interrupt
 	r->d[0] = 0;
+	irq_work++;
 	if (HasMacStarted()) {
 		if (IrqPending() & INTFLAG_VIA) {
 			IrqAcknowledge(INTFLAG_VIA);
@@ -465,7 +472,7 @@ static void emul_op_irq(M68kRegisters *r)
 			}
 
 			r->d[0] = 1;		// Flag: 68k interrupt routine executes VBLTasks etc.
-			if (PkActive() && PkTickTaskRuns())
+			if (NewWorldActive() && core_hooks::newworld->tick_task_runs())
 				r->d[0] = 0;	// The ROM's 60 Hz Time Manager task runs that routine
 		}
 		if (IrqPending() & INTFLAG_SERIAL) {
@@ -482,7 +489,7 @@ static void emul_op_irq(M68kRegisters *r)
 		}
 		if (IrqPending() & INTFLAG_AUDIO) {
 			IrqAcknowledge(INTFLAG_AUDIO);
-			if (AwacsDbdmaIrqPending())
+			if (core_hooks::newworld->sound_irq_pending())
 				ExecuteNative(NATIVE_AWACS_IRQ);	// the NewWorld machine's sound hardware
 			else
 				AudioInterrupt();
@@ -493,6 +500,7 @@ static void emul_op_irq(M68kRegisters *r)
 		}
 	} else
 		r->d[0] = 1;
+	irq_work--;
 }
 
 // SCSIDispatch() replacement
@@ -552,7 +560,8 @@ static void emul_op_scsi_dispatch(M68kRegisters *r)
 			stack = 0;
 			break;
 		default:
-			printf("FATAL: SCSIDispatch: illegal selector\n");
+			// Carried on from, with nothing taken off the stack; strict mode stops here
+			FaultRecovered("SCSIDispatch with an illegal selector");
 			stack = 0;
 			//!! SysError(12)
 	}
@@ -750,20 +759,20 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 
 		case OP_SEAMLESS_WNE:		// Seamless mode: an application calls WaitNextEvent
-			seamless::GuestWaitNextEvent(r->a[7]);
+			core_hooks::seamless->wait_next_event(r->a[7]);
 			break;
 
 		case OP_SEAMLESS_GNE:		// Seamless mode's event filter, in an application's event loop
-			seamless::GuestEventFilter(r);
+			core_hooks::seamless->event_filter(r);
 			break;
 
 		case OP_SEAMLESS_ERR:		// Seamless mode: the guest calls SysError
-			seamless::GuestSysError(r);
+			core_hooks::seamless->sys_error(r);
 			break;
 
 		default:
 			printf("FATAL: EMUL_OP called with bogus selector %08x\n", selector);
-			QuitEmulator();
+			FaultStop("an EMUL_OP with a bogus selector");
 			break;
 	}
 }

@@ -24,6 +24,9 @@
 #include "macos_util.h"
 #include "main.h"
 #include "cpu_emulation.h"
+#ifdef SHEEPSHAVER
+#include "thread_name.h"
+#endif
 
 #include <vector>
 
@@ -35,6 +38,9 @@
 
 #if PRECISE_TIMING_MACH
 #include <mach/mach.h>
+#include <sys/event.h>
+#include <unistd.h>
+#include <errno.h>
 #endif
 
 #define DEBUG 0
@@ -92,13 +98,37 @@ static pthread_mutex_t wakeup_time_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *timer_func(void *arg);
 #endif
 #if PRECISE_TIMING_MACH
-static clock_serv_t system_clock;
-static thread_act_t timer_thread;
-static bool timer_thread_active = false;
+static pthread_t timer_thread;
+static volatile bool timer_thread_active = false;
 static tm_time_t wakeup_time_max = { 0x7fffffff, 999999999 };
 static tm_time_t wakeup_time = wakeup_time_max;
 static semaphore_t wakeup_time_sem;
 static void *timer_func(void *arg);
+
+// The timer thread waits in this kqueue for the wake-up time (a timer
+// event) or for word that the time has changed (a user event), which
+// PrimeTime, RmvTime and TimerInterrupt raise after they change it. A user
+// event raised before the thread waits is still there when it does, so no
+// change is missed.
+//
+// The thread used to wait in clock_sleep(wakeup_time), and whoever changed
+// the time suspended it, called thread_abort() and resumed it.
+// thread_abort() only ends a wait that has begun: a thread stopped after it
+// had read wakeup_time for the call, and before it was in the kernel, slept
+// until the old time. Right after the thread has fired that is
+// wakeup_time_max, which is when the guest primes its tasks again: no task
+// then ran until something called PrimeTime or RmvTime once more (the Mac
+// OS 9.2.2 stall at "Starting Up"; from 2026-12-20 each sleep was 5 ms at
+// most, which bounded the loss).
+static int timer_kq = -1;
+enum { TIMER_KQ_CHANGED = 1, TIMER_KQ_DUE = 2 };
+
+static void timer_time_changed(void)
+{
+	struct kevent64_s ev;
+	EV_SET64(&ev, TIMER_KQ_CHANGED, EVFILT_USER, 0, NOTE_TRIGGER, 0, 0, 0, 0);
+	kevent64(timer_kq, &ev, 1, NULL, 0, 0, NULL);
+}
 #endif
 #if PRECISE_TIMING_WINDOWS
 static const tm_time_t wakeup_time_max = 0x7fffffffffffffff;
@@ -241,6 +271,7 @@ static bool timer_thread_init(void)
 
 	// Create thread in running state
 	suspend_count = 0;
+	timer_thread_cancel = false;
 	return (pthread_create(&timer_thread, NULL, timer_func, NULL) == 0);
 }
 
@@ -295,12 +326,20 @@ void TimerInit(void)
 	timer_thread = spawn_thread(timer_func, "Time Manager", B_REAL_TIME_PRIORITY, NULL);
 	resume_thread(timer_thread);
 #elif PRECISE_TIMING_MACH
-	pthread_t pthread;
-
-	host_get_clock_service(mach_host_self(), REALTIME_CLOCK, &system_clock);
 	semaphore_create(mach_task_self(), &wakeup_time_sem, SYNC_POLICY_FIFO, 1);
+	timer_kq = kqueue();
+	struct kevent64_s ev;
+	EV_SET64(&ev, TIMER_KQ_CHANGED, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, 0, 0, 0);
+	if (timer_kq < 0 || kevent64(timer_kq, &ev, 1, NULL, 0, 0, NULL) < 0) {
+		fprintf(stderr, "FATAL: no kqueue for the Time Manager thread (%s)\n", strerror(errno));
+		abort();
+	}
 
-	pthread_create(&pthread, NULL, &timer_func, NULL);
+	// Set here, not by the thread: TimerExit may come before the thread
+	// first runs
+	timer_thread_active = true;
+	if (pthread_create(&timer_thread, NULL, &timer_func, NULL) != 0)
+		timer_thread_active = false;
 #endif
 #if PRECISE_TIMING_POSIX
 	timer_thread_active = timer_thread_init();
@@ -335,9 +374,20 @@ void TimerExit(void)
 	}
 #endif
 #if PRECISE_TIMING_MACH
-	if (timer_thread > 0) {
+	if (timer_thread_active) {
+
+		// Wait for the thread to end, so that it asks for no interrupt
+		// after this
+		semaphore_wait(wakeup_time_sem);
 		timer_thread_active = false;
+		semaphore_signal(wakeup_time_sem);
+		timer_time_changed();
+		pthread_join(timer_thread, NULL);
 		semaphore_destroy(mach_task_self(), wakeup_time_sem);
+	}
+	if (timer_kq >= 0) {
+		close(timer_kq);
+		timer_kq = -1;
 	}
 #endif
 #if PRECISE_TIMING_POSIX
@@ -391,7 +441,7 @@ int16 InsTime(uint32 tm, uint16 trap)
 	D(bug("InsTime %08lx, trap %04x\n", tm, trap));
 	WriteMacInt16(tm + qType, (ReadMacInt16(tm + qType) & 0x1fff) | ((trap << 4) & 0x6000));
 	if (find_desc(tm))
-		printf("WARNING: InsTime(%08x): Task re-inserted\n", tm);
+		fprintf(stderr, "WARNING: InsTime(%08x): Task re-inserted\n", tm);
 	else {
 		TMDesc *desc = new TMDesc;
 		desc->task = tm;
@@ -423,7 +473,7 @@ int16 RmvTime(uint32 tm)
 	// Find descriptor
 	TMDesc *desc = find_desc(tm);
 	if (!desc) {
-		printf("WARNING: RmvTime(%08x): Descriptor not found\n", tm);
+		fprintf(stderr, "WARNING: RmvTime(%08x): Descriptor not found\n", tm);
 		return 0;
 	}
 
@@ -434,7 +484,6 @@ int16 RmvTime(uint32 tm)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_wait(wakeup_time_sem);
-	thread_suspend(timer_thread);
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
@@ -475,8 +524,7 @@ int16 RmvTime(uint32 tm)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_signal(wakeup_time_sem);
-	thread_abort(timer_thread);
-	thread_resume(timer_thread);
+	timer_time_changed();
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_unlock(&wakeup_time_lock);
@@ -508,7 +556,7 @@ int16 PrimeTime(uint32 tm, int32 time)
 	// Find descriptor
 	TMDesc *desc = find_desc(tm);
 	if (!desc) {
-		printf("FATAL: PrimeTime(%08x): Descriptor not found\n", tm);
+		fprintf(stderr, "FATAL: PrimeTime(%08x): Descriptor not found\n", tm);
 		return 0;
 	}
 
@@ -522,15 +570,12 @@ int16 PrimeTime(uint32 tm, int32 time)
 		// Yes, tmWakeUp set?
 		if (ReadMacInt32(tm + tmWakeUp)) {
 
-			// PrimeTime(0) can either mean (a) "the task runs as soon as interrupts are enabled"
-			// or (b) "continue previous delay" if an expired task was stopped via RmvTime() and
-			// then re-installed using InsXTime(). Since tmWakeUp was set, this is case (b).
-			// The remaining time was saved in tmCount by RmvTime().
-			if (time == 0) {
-				timer_mac2host_time(delay, ReadMacInt16(tm + tmCount));
-			}
-
-			// Yes, calculate wakeup time relative to last scheduled time
+			// Yes, calculate wakeup time relative to last scheduled time. A
+			// count of 0 for a task that was stopped with RmvTime() and
+			// inserted again with InsXTime() "continues the previous delay":
+			// the last scheduled time is the time it was stopped short of
+			// (InsTime() gets it back), so nothing is added. tmCount, the
+			// time that was left when RmvTime() stopped it, is not read.
 			tm_time_t wakeup;
 			timer_add_time(wakeup, desc->wakeup, delay);
 			desc->wakeup = wakeup;
@@ -561,7 +606,6 @@ int16 PrimeTime(uint32 tm, int32 time)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_wait(wakeup_time_sem);
-	thread_suspend(timer_thread);
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
@@ -589,8 +633,7 @@ int16 PrimeTime(uint32 tm, int32 time)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_signal(wakeup_time_sem);
-	thread_abort(timer_thread);
-	thread_resume(timer_thread);
+	timer_time_changed();
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_unlock(&wakeup_time_lock);
@@ -633,37 +676,68 @@ static int32 timer_func(void *arg)
 #endif
 
 #if PRECISE_TIMING_MACH
+// Take wakeup_time's lock on the timer thread. A Mach wait can come back
+// aborted, which is no reason to stop the Time Manager.
+static bool timer_thread_lock(void)
+{
+	for (;;) {
+		const kern_return_t kr = semaphore_wait(wakeup_time_sem);
+		if (kr == KERN_SUCCESS)
+			return true;
+		if (kr != KERN_ABORTED)
+			return false;
+	}
+}
+
 static void *timer_func(void *arg)
 {
-	timer_thread = mach_thread_self();
-	timer_thread_active = true;
-
-	// Each sleep lasts 5 ms at most. The emulator changes wakeup_time under
-	// thread_suspend and then calls thread_abort to end a sleep in progress.
-	// An abort that comes before the sleep starts is lost: the sleep then runs
-	// to the time it was given, which may be wakeup_time_max, and the Time
-	// Manager stops for good (the Mac OS 9.2.2 boot stall at "Starting Up",
-	// 2026-12-20). A short sleep reads wakeup_time again soon after such a
-	// change, so the loss lasts 5 ms at most.
-	const int sleep_ns = 5000000;
-
-	while (timer_thread_active) {
-		tm_time_t now, slice_end, sleep_to;
-		timer_current_time(now);
-		tm_time_t slice;
-		slice.tv_sec = 0;
-		slice.tv_nsec = sleep_ns;
-		timer_add_time(slice_end, now, slice);
-		sleep_to = wakeup_time;
-		if (timer_cmp_time(slice_end, sleep_to) < 0)
-			sleep_to = slice_end;
-		clock_sleep(system_clock, TIME_ABSOLUTE, sleep_to, NULL);
-		semaphore_wait(wakeup_time_sem);
-
+#ifdef SHEEPSHAVER
+	name_this_thread("Timer");
+#endif
+	bool timer_set = false;
+	for (;;) {
 		tm_time_t system_time;
 
+		// Wait until the wake-up time, or until it changes
+		if (!timer_thread_lock())
+			break;
+		const bool active = timer_thread_active;
+		const tm_time_t until = wakeup_time;
+		semaphore_signal(wakeup_time_sem);
+		if (!active)
+			break;
 		timer_current_time(system_time);
-		if (timer_cmp_time(wakeup_time, system_time) < 0) {
+		struct kevent64_s ev, got;
+		int n_ev = 0;
+		bool wait = true;
+		if (timer_cmp_time(until, wakeup_time_max) == 0) {
+			if (timer_set) {
+				EV_SET64(&ev, TIMER_KQ_DUE, EVFILT_TIMER, EV_DELETE, 0, 0, 0, 0, 0);
+				n_ev = 1;
+				timer_set = false;
+			}
+		} else if (timer_cmp_time(until, system_time) > 0) {
+			tm_time_t left;
+			timer_sub_time(left, until, system_time);
+			EV_SET64(&ev, TIMER_KQ_DUE, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_NSECONDS | NOTE_CRITICAL,
+				(int64_t)left.tv_sec * 1000000000 + left.tv_nsec, 0, 0, 0);
+			n_ev = 1;
+			timer_set = true;
+		} else
+			wait = false;		// due already
+		if (wait) {
+			const int n = kevent64(timer_kq, &ev, n_ev, &got, 1, 0, NULL);
+			if (n < 0 && errno != EINTR)
+				Delay_usec(1000);	// never seen; do not spin
+			else if (n == 1 && got.filter == EVFILT_TIMER)
+				timer_set = false;	// a one-shot timer is gone once it has fired
+		}
+
+		// Timer expired, trigger interrupt
+		if (!timer_thread_lock())
+			break;
+		timer_current_time(system_time);
+		if (timer_thread_active && timer_cmp_time(wakeup_time, system_time) < 0) {
 			wakeup_time = wakeup_time_max;
 			SetInterruptFlag(INTFLAG_TIMER);
 			TriggerInterrupt();
@@ -677,6 +751,9 @@ static void *timer_func(void *arg)
 #if PRECISE_TIMING_POSIX
 static void *timer_func(void *arg)
 {
+#ifdef SHEEPSHAVER
+	name_this_thread("Timer");
+#endif
 	while (!timer_thread_cancel) {
 		// Wait until time specified by wakeup_time
 		clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &wakeup_time, NULL);
@@ -724,6 +801,9 @@ static HANDLE create_waitable_timer(void)
 
 static DWORD WINAPI timer_func(void *arg)
 {
+#ifdef SHEEPSHAVER
+	name_this_thread("Timer");
+#endif
 	HANDLE timer = create_waitable_timer();
 	HANDLE wakeups[2] = {timer, wakeup_event};
 
@@ -819,7 +899,6 @@ void TimerInterrupt(void)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_wait(wakeup_time_sem);
-	thread_suspend(timer_thread);
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
@@ -843,8 +922,7 @@ void TimerInterrupt(void)
 #endif
 #if PRECISE_TIMING_MACH
 	semaphore_signal(wakeup_time_sem);
-	thread_abort(timer_thread);
-	thread_resume(timer_thread);
+	timer_time_changed();
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_unlock(&wakeup_time_lock);

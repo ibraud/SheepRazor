@@ -85,6 +85,7 @@
 #include "pseudo_kernel.h"
 #include "awacs_dbdma.h"
 #include "dbdma_channel.h"
+#include "thread_name.h"
 
 // Where the registers are, in the pseudo-kernel's mac-io area (0xf3000000,
 // 512 KB of plain memory). The offsets are the ones a Heathrow has, though
@@ -282,6 +283,7 @@ const int HOST_CUSHION_MS = 15;
 
 static void engine_func(void)
 {
+	name_this_thread("AWACS DMA");
 	static uint8 buf[4096];
 	uint64 due = 0;								// when the next sample is due; 0 with the channel stopped
 	while (!engine_quit) {

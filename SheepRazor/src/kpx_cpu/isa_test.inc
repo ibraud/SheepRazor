@@ -1852,6 +1852,8 @@ struct isa_tester {
 	int coverage();
 	int check_snan_loads(const bool *legs, uint32 code, uint32 win);
 	int check_fp_records(const bool *legs, uint32 code);
+	int check_fp_fprf(const bool *legs, uint32 code, uint32 win);
+	int check_fp_chains(const bool *legs, uint32 code, uint32 win);
 	int main(const char *mode_name);
 };
 
@@ -2195,6 +2197,301 @@ int isa_tester::check_fp_records(const bool *legs, uint32 code)
 	return failed;
 }
 
+// fp-fprf: an arithmetic instruction whose result is a normal number or a
+// zero of either sign, then an instruction that keeps FPRF, changes part
+// of it or sets it again, then mffs, on every leg. Compiled FP arithmetic
+// may leave FPRF to be worked out later, from a copy of its result; this
+// checks that every instruction that depends on FPRF or writes it finds it
+// up to date. FPRF must be what the 32-bit PowerPC Programming
+// Environments Manual says (Table 3-10: the class and sign of the result;
+// 3.3.6.1: an enabled invalid operation or zero divide leaves it; a
+// compare sets FPCC, four of its five bits, and leaves C; a move to FPSCR
+// field 3 writes C alone; fmr and mcrfs leave it), and for
+// fctiwz, where the manual leaves it undefined, what the interpreter
+// keeps. Each leg must also leave what the interpreter's leg leaves, bit
+// for bit. Returns the cases that fail.
+int isa_tester::check_fp_fprf(const bool *legs, uint32 code, uint32 win)
+{
+	const uint32 FPRF = 0x0001f000, C = 0x00010000, VE = 0x80, ZE = 0x10;
+	static const uint64 in[] = {
+		0x3ff0000000000000ULL,	// f0 1 (the second's frD before)
+		0x3fd5555555555555ULL,	// f1 1/3
+		0x4008000000000000ULL,	// f2 3
+		0x0000000000000000ULL,	// f3 +0
+		0x7ff0000000000001ULL,	// f4 signalling NaN
+		0x7ff8000000000000ULL,	// f5 quiet NaN
+		0x3ff0000000000000ULL,	// f6 1
+		0x4000000000000000ULL,	// f7 2 (the first's frD before)
+		0x0000000000000000ULL,	// f8 (mffs)
+		0xc008000000000000ULL,	// f9 -3
+		0x8000000000000000ULL,	// f10 -0
+		0x0000000000000000ULL,	// f11 0 (for mtfsf)
+	};
+	#define ISA_FA(o, x, d, a, b, c) (((uint32)(o) << 26) | ((d) << 21) | ((a) << 16) | ((b) << 11) | ((c) << 6) | ((x) << 1))
+	static const struct {
+		uint32 op;		// into f7
+		uint32 fprf;	// of its result
+		const char *name;
+	} firsts[] = {
+		{ ISA_FA(63, 21, 7, 1, 2, 0), 0x04000, "fadd +" },
+		{ ISA_FA(63, 21, 7, 1, 9, 0), 0x08000, "fadd -" },
+		{ ISA_FA(63, 20, 7, 2, 2, 0), 0x02000, "fsub +0" },
+		{ ISA_FA(63, 25, 7, 10, 0, 2), 0x12000, "fmul -0" },
+		{ ISA_FA(59, 21, 7, 1, 2, 0), 0x04000, "fadds +" },
+		{ ISA_FA(63, 31, 7, 3, 3, 2), 0x12000, "fnmadd -0" },
+		{ ISA_FA(59, 25, 7, 9, 0, 2), 0x08000, "fmuls -" },
+		{ ISA_FA(63, 18, 7, 3, 9, 0), 0x12000, "fdiv -0" },
+	};
+	enum { KEEP, FPCC, CLEAR_C, SET, SET_UNLESS_VE, SET_UNLESS_ZE };
+	static const struct {
+		uint32 op;
+		int rule;
+		uint32 fprf;	// FPCC: the four bits; SET*: all five
+		const char *name;
+	} seconds[] = {
+		{ ISA_OR(3), KEEP, 0, "nothing" },
+		{ (63u << 26) | (1 << 23) | (1 << 16) | (2 << 11), FPCC, 0x8000, "fcmpu, less" },
+		{ (63u << 26) | (1 << 23) | (1 << 16) | (5 << 11), FPCC, 0x1000, "fcmpu, unordered" },
+		{ (63u << 26) | (1 << 23) | (2 << 16) | (1 << 11) | (32 << 1), FPCC, 0x4000, "fcmpo, greater" },
+		{ ISA_FA(63, 15, 0, 0, 5, 0), KEEP, 0, "fctiwz of a quiet NaN" },
+		{ ISA_FA(63, 15, 0, 0, 2, 0), KEEP, 0, "fctiwz of 3" },
+		{ ISA_FA(63, 14, 0, 0, 1, 0), KEEP, 0, "fctiw of 1/3" },
+		{ ISA_FA(63, 12, 0, 0, 4, 0), SET_UNLESS_VE, 0x11000, "frsp of a signalling NaN" },
+		{ ISA_FA(63, 12, 0, 0, 9, 0), SET, 0x08000, "frsp of -3" },
+		{ ISA_FA(63, 21, 0, 1, 4, 0), SET_UNLESS_VE, 0x11000, "fadd of a signalling NaN" },
+		{ ISA_FA(63, 18, 0, 6, 3, 0), SET_UNLESS_ZE, 0x05000, "fdiv by 0" },
+		{ ISA_FA(63, 25, 0, 2, 0, 9), SET, 0x08000, "fmul, 3 by -3" },
+		{ ISA_FA(63, 20, 0, 6, 6, 0), SET, 0x02000, "fsub, 1 from 1" },
+		{ (63u << 26) | (0x80 << 17) | (11 << 11) | (711 << 1), KEEP, 0, "mtfsf 0x80" },
+		{ (63u << 26) | (0x10 << 17) | (11 << 11) | (711 << 1), CLEAR_C, 0, "mtfsf 0x10" },
+		{ (63u << 26) | (7 << 23) | (0 << 12) | (134 << 1), KEEP, 0, "mtfsfi 7,0" },
+		{ (63u << 26) | (3 << 23) | (0 << 12) | (134 << 1), CLEAR_C, 0, "mtfsfi 3,0" },
+		{ (63u << 26) | (30 << 21) | (70 << 1), KEEP, 0, "mtfsb0 30" },
+		{ (63u << 26) | (5 << 21) | (38 << 1), KEEP, 0, "mtfsb1 5" },
+		{ (63u << 26) | (2 << 23) | (4 << 18) | (64 << 1), KEEP, 0, "mcrfs cr2,4" },
+		{ (63u << 26) | (2 << 23) | (3 << 18) | (64 << 1), KEEP, 0, "mcrfs cr2,3" },
+		{ (63u << 26) | (7 << 21) | (6 << 11) | (72 << 1), KEEP, 0, "fmr over the result" },
+		{ (63u << 26) | (7 << 21) | (7 << 11) | (40 << 1), KEEP, 0, "fneg of the result" },
+	};
+	#undef ISA_FA
+	const uint32 fpscrs[] = { 0, VE | ZE };
+	const uint32 mffs = (63u << 26) | (8 << 21) | (583 << 1);	// mffs f8
+	int failed = 0, n = 0;
+	for (int p = 0; p < ISA_N(firsts); p++)
+		for (int q = 0; q < ISA_N(seconds); q++) {
+			const uint32 alone = code, longer = code + ISA_LONG;
+			for (uint32 a = 0; a < ISA_SLOT; a += 4)
+				WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+			// Alone, with mfcr between the two: compiled code that leaves out
+			// a record that the next operation overwrites keeps it here
+			WriteMacInt32(alone, firsts[p].op);
+			WriteMacInt32(alone + 4, (31u << 26) | (5 << 21) | (19 << 1));	// mfcr r5
+			WriteMacInt32(alone + 8, seconds[q].op);
+			WriteMacInt32(alone + 12, mffs);
+			// In the block, one more operation first (its record is never
+			// read), and between the two an integer instruction, an FP move
+			// and an FP store, which leave the FPSCR alone
+			const uint32 pre = (63u << 26) | (13 << 21) | (9 << 16) | (9 << 6) | (25 << 1);	// fmul f13,f9,f9
+			const uint32 stfd = (54u << 26) | (2 << 21) | (4 << 16);	// stfd f2,0(r4)
+			const uint32 seq[] = { ISA_OR(3), ISA_FMR(1), pre, firsts[p].op, ISA_OR(3), ISA_FMR(12), stfd,
+				seconds[q].op, mffs, ISA_CROR(2), ISA_CROR(26) };
+			for (int i = 0; i < ISA_N(seq); i++)
+				WriteMacInt32(longer + 4 * i, seq[i]);
+			flush();
+			for (int f = 0; f < ISA_N(fpscrs); f++) {
+				uint64 ref_f0 = 0, ref_f7 = 0, ref_f8 = 0;
+				uint32 ref_cr = 0, ref_after = 0;
+				for (int l = 0; l < LEG_COUNT; l++) {
+					if (!legs[l])
+						continue;
+					n++;
+					const bool lone = l == LEG_INTERP || l == LEG_JIT;
+					const uint32 routine = lone ? alone : longer, end = routine + (lone ? 16 : 4 * ISA_N(seq));
+					select_jit(jit_avail && l >= LEG_JIT);
+					for (int i = 0; i < 32; i++)
+						cpu->fpr_dw(i) = i < ISA_N(in) ? in[i] : 0x3ff0000000000000ULL + i;
+					cpu->gpr(3) = 0;
+					cpu->gpr(4) = win + 0x40;
+					cpu->cr().set(0);
+					// FPRF starts as something no case here ends with
+					cpu->fpscr() = fpscrs[f] | 0x0001f000;
+					fesetround(isa_fe_modes[0]);
+					feclearexcept(FE_ALL_EXCEPT);
+					cpu->execute(routine);
+					const uint64 f0 = cpu->fpr_dw(0), f7 = cpu->fpr_dw(7), f8 = cpu->fpr_dw(8);
+					const uint32 cr = cpu->cr().get(), after = cpu->fpscr();
+					uint32 want = firsts[p].fprf;
+					switch (seconds[q].rule) {
+					case FPCC:			want = (want & C) | seconds[q].fprf; break;
+					case CLEAR_C:		want &= ~C; break;
+					case SET:			want = seconds[q].fprf; break;
+					case SET_UNLESS_VE:	if (!(fpscrs[f] & VE)) want = seconds[q].fprf; break;
+					case SET_UNLESS_ZE:	if (!(fpscrs[f] & ZE)) want = seconds[q].fprf; break;
+					}
+					bool ok = cpu->pc() == end && (after & FPRF) == want && (uint32)f8 == after;
+					// And the interpreter's leg, bit for bit
+					if (l == LEG_INTERP) {
+						ref_f0 = f0; ref_f7 = f7; ref_f8 = f8; ref_cr = cr; ref_after = after;
+					} else if (legs[LEG_INTERP])
+						ok = ok && f0 == ref_f0 && f7 == ref_f7 && f8 == ref_f8 && cr == ref_cr && after == ref_after;
+					if (ok)
+						continue;
+					if (failed++ < 8)
+						fprintf(stderr, "ISA-TEST: FAIL fp-fprf %s, %s then %s with fpscr %08x: fpscr %08x (want FPRF %05x), "
+								"mffs %08x%08x, f7 %08x%08x, f0 %08x%08x, cr %08x, pc %08x (want %08x)\n",
+								isa_leg_names[l], firsts[p].name, seconds[q].name, fpscrs[f], after, want,
+								(uint32)(f8 >> 32), (uint32)f8, (uint32)(f7 >> 32), (uint32)f7,
+								(uint32)(f0 >> 32), (uint32)f0, cr, cpu->pc(), end);
+				}
+			}
+		}
+	for (uint32 a = 0; a < ISA_SLOT; a += 4)
+		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+	flush();
+	fprintf(stderr, "ISA-TEST: fp-fprf: %d cases, %d fail\n", n, failed);
+	return failed;
+}
+
+// fp-chains: 40000 runs of up to twelve instructions drawn by a fixed generator,
+// mostly FP arithmetic of every kind on operands of every class (results
+// feed later operands), among instructions that leave the FPSCR alone (or,
+// fmr, fneg, stfd, lfd) and ones that read it, change part of it or set
+// the enables and the rounding mode (fcmpu, fctiwz, frsp, mffs, mcrfs,
+// mtfsfi, mtfsb0 and mtfsb1, a record form, mfcr); mffs ends each. Each
+// run starts with enables and a rounding mode drawn too. Compiled code
+// works the FPSCR out late and leaves out what a later operation
+// overwrites; this checks that it is all there whenever something looks.
+// The compiled run must leave every FPR, the FPSCR and the CR as the
+// interpreter's run leaves them, bit for bit; nothing here says which is
+// right. Returns the cases that fail (none without a JIT).
+int isa_tester::check_fp_chains(const bool *legs, uint32 code, uint32 win)
+{
+	static const uint64 pool[] = {
+		0x0000000000000000ULL, 0x8000000000000000ULL, 0x3ff0000000000000ULL, 0xbff0000000000000ULL,
+		0x3fd5555555555555ULL, 0x4008000000000000ULL, 0xc008000000000000ULL, 0x3ff0000000000001ULL,
+		0x0010000000000000ULL, 0x0008000000000000ULL, 0x0000000000000001ULL, 0x7fefffffffffffffULL,
+		0x7fe0000000000000ULL, 0x7ff0000000000000ULL, 0xfff0000000000000ULL, 0x7ff8000000000000ULL,
+		0x7ff0000000000001ULL, 0xfff8000000001234ULL, 0x3810000000000000ULL, 0x3800000000000000ULL,
+		0x36a0000000000000ULL, 0x3690000000000000ULL, 0x47efffffe0000000ULL, 0x47e0000000000000ULL,
+		0x47f0000000000000ULL, 0x3ff0000010000000ULL, 0x3ff0000020000000ULL, 0x3fefffffe0000000ULL,
+		0x4170000000000000ULL, 0x3fb999999999999aULL, 0x3bc79ca10c924223ULL, 0x46293e5939a08ceaULL,
+		0xc170000010000000ULL, 0x3ff8000000000000ULL, 0x4000000000000000ULL, 0x3fe0000000000000ULL,
+		0xbfd5555560000000ULL, 0x400921fb54442d18ULL, 0x3810000010000000ULL, 0xb80fffffe0000000ULL,
+	};
+	static const uint32 fpscrs[] = { 0, 0, 0, 0, 0, 1, 2, 3, 0x80, 0x10, 0x90, 0xf8, 0x93, 0x81 };
+	if (!legs[LEG_INTERP] || !jit_avail || !(legs[LEG_JIT] || legs[LEG_JIT_BLOCK])) {
+		fprintf(stderr, "ISA-TEST: fp-chains: no JIT leg; not run\n");
+		return 0;
+	}
+	enum { CASES = 40000, MAX_LEN = 12, FPRS = 12 };
+	uint32 rng = 0x2545f491;
+	#define ISA_RND() (rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5, rng)
+	#define ISA_FA(o, x, d, a, b, c) (((uint32)(o) << 26) | ((d) << 21) | ((a) << 16) | ((b) << 11) | ((c) << 6) | ((x) << 1))
+	int failed = 0;
+	for (int n = 0; n < CASES; n++) {
+		uint32 seq[MAX_LEN + 1];
+		const int len = 2 + ISA_RND() % (MAX_LEN - 1);
+		for (int i = 0; i < len; i++) {
+			const uint32 r = ISA_RND();
+			const uint32 d = (r >> 8) % FPRS, a = (r >> 12) % FPRS, b = (r >> 16) % FPRS, c = (r >> 20) % FPRS;
+			const uint32 pick = r % 100;
+			if (pick < 62) {
+				static const uint32 xo[] = { 21, 20, 25, 18, 29, 28, 31, 30 };	// fadd fsub fmul fdiv fmadd fmsub fnmadd fnmsub
+				const uint32 x = xo[(r >> 24) % 8], po = (r >> 27) & 1 ? 59 : 63;
+				seq[i] = x == 25 ? ISA_FA(po, x, d, a, 0, c) : x >= 28 ? ISA_FA(po, x, d, a, b, c) : ISA_FA(po, x, d, a, b, 0);
+				if (pick == 0)
+					seq[i] |= 1;	// The record form
+			}
+			else if (pick < 80) {
+				switch ((r >> 24) % 5) {
+				case 0: seq[i] = ISA_OR(3); break;
+				case 1: seq[i] = (63u << 26) | (d << 21) | (b << 11) | (72 << 1); break;	// fmr
+				case 2: seq[i] = (63u << 26) | (d << 21) | (b << 11) | (40 << 1); break;	// fneg
+				case 3: seq[i] = (54u << 26) | (a << 21) | (4 << 16); break;				// stfd fA,0(r4)
+				default: seq[i] = (50u << 26) | (d << 21) | (4 << 16) | 8; break;			// lfd fD,8(r4)
+				}
+			}
+			else {
+				switch ((r >> 24) % 11) {
+				case 0: seq[i] = (63u << 26) | ((r >> 28 & 7) << 23) | (a << 16) | (b << 11); break;	// fcmpu
+				case 1: seq[i] = ISA_FA(63, 15, d, 0, b, 0); break;							// fctiwz
+				case 2: seq[i] = ISA_FA(63, 12, d, 0, b, 0); break;							// frsp
+				case 3: seq[i] = (63u << 26) | ((12 + (r >> 28) % 4) << 21) | (583 << 1); break;	// mffs f12 to f15
+				case 4: seq[i] = (63u << 26) | ((r >> 28 & 7) << 23) | (((r >> 20) % 8) << 18) | (64 << 1); break;	// mcrfs
+				case 5: seq[i] = (63u << 26) | (7 << 23) | (((r >> 20) & 3) << 12) | (134 << 1); break;	// mtfsfi 7,RN
+				case 6: seq[i] = (63u << 26) | (6 << 23) | (((r >> 20) & 9) << 12) | (134 << 1); break;	// mtfsfi 6: VE, ZE
+				case 7: seq[i] = (63u << 26) | ((24 + ((r >> 20) & 3)) << 21) | (38 << 1); break;		// mtfsb1 24 to 27
+				case 8: seq[i] = (63u << 26) | ((24 + ((r >> 20) & 3)) << 21) | (70 << 1); break;		// mtfsb0 24 to 27
+				case 9: seq[i] = (31u << 26) | (5 << 21) | (19 << 1); break;				// mfcr r5
+				default: seq[i] = ISA_FA(63, 14, d, 0, b, 0); break;						// fctiw
+				}
+			}
+		}
+		seq[len] = (63u << 26) | (31 << 21) | (583 << 1);	// mffs f31
+		for (uint32 a = 0; a < ISA_SLOT; a += 4)
+			WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+		for (int i = 0; i <= len; i++)
+			WriteMacInt32(code + 4 * i, seq[i]);
+		flush();
+		uint64 in[FPRS];
+		for (int i = 0; i < FPRS; i++)
+			in[i] = pool[ISA_RND() % ISA_N(pool)];
+		const uint32 fpscr = fpscrs[ISA_RND() % ISA_N(fpscrs)];
+		uint64 ref[32];
+		uint32 ref_fpscr = 0, ref_cr = 0, ref_pc = 0;
+		for (int l = 0; l < 2; l++) {
+			select_jit(l == 1);
+			for (int i = 0; i < 32; i++)
+				cpu->fpr_dw(i) = i < FPRS ? in[i] : 0x3ff0000000000000ULL + i;
+			cpu->gpr(3) = 0;
+			cpu->gpr(4) = win + 0x40;
+			cpu->gpr(5) = 0;
+			WriteMacInt32(win + 0x40, 0); WriteMacInt32(win + 0x44, 0);
+			WriteMacInt32(win + 0x48, 0x40140000); WriteMacInt32(win + 0x4c, 0);	// 5.0
+			cpu->cr().set(0);
+			cpu->fpscr() = fpscr;
+			fesetround(isa_fe_modes[fpscr & 3]);
+			feclearexcept(FE_ALL_EXCEPT);
+			cpu->execute(code);
+			if (l == 0) {
+				for (int i = 0; i < 32; i++)
+					ref[i] = cpu->fpr_dw(i);
+				ref_fpscr = cpu->fpscr(); ref_cr = cpu->cr().get(); ref_pc = cpu->pc();
+				continue;
+			}
+			int bad = -1;
+			for (int i = 31; i >= 0; i--)
+				if (cpu->fpr_dw(i) != ref[i])
+					bad = i;
+			if (bad < 0 && cpu->fpscr() == ref_fpscr && cpu->cr().get() == ref_cr && cpu->pc() == ref_pc)
+				continue;
+			if (failed++ < 6) {
+				fprintf(stderr, "ISA-TEST: FAIL fp-chains case %d with fpscr %08x: fpscr %08x (interpreter %08x), cr %08x (%08x), pc %08x (%08x)",
+						n, fpscr, cpu->fpscr(), ref_fpscr, cpu->cr().get(), ref_cr, cpu->pc(), ref_pc);
+				if (bad >= 0)
+					fprintf(stderr, ", f%d %08x%08x (%08x%08x)", bad, (uint32)(cpu->fpr_dw(bad) >> 32), (uint32)cpu->fpr_dw(bad),
+							(uint32)(ref[bad] >> 32), (uint32)ref[bad]);
+				fprintf(stderr, "\nISA-TEST:   code");
+				for (int i = 0; i <= len; i++)
+					fprintf(stderr, " %08x", seq[i]);
+				fprintf(stderr, "\nISA-TEST:   f0 to f%d", FPRS - 1);
+				for (int i = 0; i < FPRS; i++)
+					fprintf(stderr, " %08x%08x", (uint32)(in[i] >> 32), (uint32)in[i]);
+				fprintf(stderr, "\n");
+			}
+		}
+	}
+	#undef ISA_FA
+	#undef ISA_RND
+	fesetround(isa_fe_modes[0]);
+	feclearexcept(FE_ALL_EXCEPT);
+	for (uint32 a = 0; a < ISA_SLOT; a += 4)
+		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+	flush();
+	fprintf(stderr, "ISA-TEST: fp-chains: %d cases, %d fail\n", (int)CASES, failed);
+	return failed;
+}
+
 int isa_tester::main(const char *mode_name)
 {
 	enum { CHECK, RECORD, DUMP } mode;
@@ -2239,15 +2536,6 @@ int isa_tester::main(const char *mode_name)
 	jit_avail = ppc_jit_a64_enabled;
 #elif PPC_ENABLE_JIT
 	jit_avail = cpu->use_jit;		// prefs: jit
-#if defined(__linux__) && defined(NATMEM_OFFSET) && (defined(__i386__) || defined(__x86_64__))
-	// Linux on x86 takes the precompiled dyngen templates, which add no
-	// offset to guest addresses: under direct addressing every load and
-	// store of the JIT goes astray
-	if (jit_avail) {
-		fprintf(stderr, "ISA-TEST: no JIT legs: the dyngen JIT needs real addressing, and this build uses direct addressing\n");
-		jit_avail = false;
-	}
-#endif
 #else
 	jit_avail = false;
 #endif
@@ -2294,12 +2582,10 @@ int isa_tester::main(const char *mode_name)
 	}
 
 	// A taken trap and sc go the illegal instruction's way, which stops the
-	// emulator without ignoreillegal. Counted here; the emulator exits
-	// after the test.
-	if (!PrefsFindBool("ignoreillegal")) {
-		fprintf(stderr, "ISA-TEST: needs ignoreillegal (prefs), for the traps and sc\n");
-		return 2;
-	}
+	// emulator without ignoreillegal. The test steps over them and counts
+	// them here, whatever the prefs say; the emulator exits after the test.
+	PrefsReplaceBool("ignoreillegal", true);
+	StrictModeSet(false);
 	sheepshaver_cpu::illegal_observer = isa_illegal_seen;
 
 	int errors = coverage();
@@ -2341,9 +2627,21 @@ int isa_tester::main(const char *mode_name)
 		}
 	}
 
-	const int seq_fails = (mode != DUMP && (!only || isa_glob_list(only, "lfs+mffs"))
+	int seq_fails = (mode != DUMP && (!only || isa_glob_list(only, "lfs+mffs"))
 		? check_snan_loads(legs, code, win) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-pairs")) ? check_fp_records(legs, code) : 0);
+		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-pairs")) ? check_fp_records(legs, code) : 0)
+		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-fprf")) ? check_fp_fprf(legs, code, win) : 0);
+	// fp-chains compares the JIT with the interpreter: an exception for the
+	// row "fp-chains", class "seq", on this host's jit leg stands for a
+	// known difference between the two
+	if (mode != DUMP && (!only || isa_glob_list(only, "fp-chains"))) {
+		const int chain_fails = check_fp_chains(legs, code, win);
+		const isa_exception *ex = chain_fails ? isa_find_exception(exc, "fp-chains seq", engine + "/" + isa_leg_names[LEG_JIT]) : NULL;
+		if (ex)
+			fprintf(stderr, "ISA-TEST: fp-chains: excepted here: %s\n", ex->reason.c_str());
+		else
+			seq_fails += chain_fails;
+	}
 
 	isa_lines got[LEG_COUNT];
 	std::vector<isa_detail> details;
@@ -2646,7 +2944,7 @@ int isa_tester::main(const char *mode_name)
 			return 2;
 		}
 		if (seq_fails) {
-			fprintf(stderr, "ISA-TEST: lfs+mffs or fp-pairs fails on the interpreter; nothing recorded\n");
+			fprintf(stderr, "ISA-TEST: lfs+mffs, fp-pairs, fp-fprf or fp-chains fails on the interpreter; nothing recorded\n");
 			return 1;
 		}
 		isa_lines old, out;
@@ -2803,6 +3101,13 @@ int isa_test_run(void)
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
 	PVR = 0x000c0000;		// A 7400, as mfspr reads it
 	ppc_cpu = new isa_test_cpu();
+	StrictModeInit();		// here, not at the first fault, which may be in a signal handler
+	const char * const which = getenv("SS_ISA_TEST");
+	if (!strcmp(which, "illegal") || !strcmp(which, "trap") || !strcmp(which, "load") || !strcmp(which, "store") || !strcmp(which, "recovered")) {
+		// What an illegal instruction does, as the prefs say (tests/fault)
+		sheepshaver_cpu::watch_illegal();
+		return ppc_cpu->fault_self_test(getenv("SS_ISA_TEST"));
+	}
 	isa_tester t(ppc_cpu);
 	const int status = t.main(getenv("SS_ISA_TEST"));
 	fesetround(FE_TONEAREST);

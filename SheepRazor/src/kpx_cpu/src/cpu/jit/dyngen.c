@@ -592,7 +592,7 @@ static void do_print_code(FILE *outfile, const char *name, const uint8_t *code_p
 static void print_code(FILE *outfile, const char *name, const uint8_t *code_p, int code_size)
 {
   char *code_name;
-  code_name = alloca(strlen(name) + 5);
+  code_name = alloca(strlen(name) + 6);	/* "_code" and the NUL */
   strcpy(code_name, name);
   strcat(code_name, "_code");
   do_print_code(outfile, code_name, code_p, code_size, 1);
@@ -1866,7 +1866,7 @@ void gen_code(const char *name, const char *demangled_name,
             if (p <= p_start)
                 error("ret or jmp expected at the end of %s", name);
         }
-#ifdef CONFIG_WIN64
+#if defined(CONFIG_WIN64) || (defined(HOST_X86_64) && defined(CONFIG_FORMAT_ELF))
         {
             /* An op must end in its last ret: code laid out after the ret
                (a jump) would be lost */

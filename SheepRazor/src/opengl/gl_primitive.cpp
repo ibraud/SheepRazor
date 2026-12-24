@@ -149,7 +149,7 @@ void lerp(const Vtx &a, const Vtx &b, float t, Vtx &r)
 // what they interpolate by rq interpolated: colours by 1/w again. Where the
 // smallest q is 1e-30 of the largest or less, rq stays 0 and q/w weighs the
 // colours. So it does on Direct3D until dxc has rebuilt its shaders, which
-// do not read rq before (see rave_gpu.cpp).
+// do not read rq before (see gpu_sdl.cpp).
 void projective(WinV *v, int n, const Env &env)
 {
 	bool ones = true;
@@ -189,7 +189,7 @@ void projective(WinV *v, int n, const Env &env)
 
 void emit(Assembly &as, const WinV &w, const float *col, const Env &env, float z_offset)
 {
-	rave_gpu::Vertex o;
+	gpu::Vertex o;
 	o.x = w.x;
 	o.y = as.height - w.y;
 	o.z = w.z + z_offset;

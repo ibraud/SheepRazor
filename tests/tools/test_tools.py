@@ -1,7 +1,9 @@
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 """Tests of the Python tools: the Mac file formats they share (tools/common/
 macfile.py), the generators' output byte for byte (tools/gamepad/mkdriver.py,
-tools/srmodes/mksrmodes.py) and the instruction checkers' verdicts on a
+tools/srmodes/mksrmodes.py, tools/rave/mkplugin.py, tools/gl/mkgllib.py and
+mkgltest.py, tools/qd/mkqdtest.py, tools/dsp/mkdsptest.py,
+tools/jitbench/mkbench.py) and the instruction checkers' verdicts on a
 saved dump (tests/isa/altivec_fp.py, fp_estimate.py).
 
     python3 -I tests/tools/test_tools.py
@@ -13,6 +15,7 @@ tests/isa/run.sh dump on macOS on Apple silicon; the .out files beside it
 are the checkers' output for it.
 """
 
+import argparse
 import contextlib
 import hashlib
 import io
@@ -24,7 +27,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..", "..")
-for folder in ("tools/common", "tools/gamepad", "tools/srmodes", "tests/isa"):
+for folder in ("tools/common", "tools/gamepad", "tools/srmodes", "tools/rave", "tools/gl", "tools/qd", "tools/dsp",
+               "tools/jitbench", "tests/isa"):
     sys.path.insert(0, os.path.join(ROOT, *folder.split("/")))
 sys.dont_write_bytecode = True
 
@@ -34,6 +38,12 @@ import altivec_fp   # noqa: E402
 import fp_estimate  # noqa: E402
 import mkdriver     # noqa: E402
 import mksrmodes    # noqa: E402
+import mkplugin     # noqa: E402
+import mkgllib      # noqa: E402
+import mkgltest     # noqa: E402
+import mkqdtest     # noqa: E402
+import mkdsptest    # noqa: E402
+import mkbench      # noqa: E402
 
 STAMP = 0xE0000000      # 2023 in seconds since 1904
 
@@ -41,7 +51,28 @@ GOLDEN = {
     "SheepRazor Gamepad.bin": "ed78f8091dfd3f7a94290bcd1a0c25fcf933f68df4d9d198a6eb7dcf7c7a677a",
     "Gamepad Probe.bin": "b39eddb4ffbd8e92c31444b6dc265761e1aad56321983af06f379bc5c367add5",
     "SRModes.bin": "d2c5ad7577505638a45a3c403d6e622b5350ec797d69d723e677d3c20f131ed0",
+    # These are the files as the tools made them before they used macfile.py
+    # (at 8ed54191), the stamped ones with OLD_STAMP
+    "SheepRazor RAVE.bin": "85acabc19606c3c6dcf31ce9d31503cf1cd869af7c14d703f580d54f01b86c34",
+    "SheepRazor OpenGL.bin": "6c5a4a6f01e0230cb5f1efe2e325a21bbe0f29d2e59e7d190545763e40e16121",
+    "SRBench.bin": "8fafacc53451434cb4a8b9256073ee87f745079b72675b1242b495b48ca2b006",
+    "SRBench.bin, short": "9513d292c1aff73ecaf4958ffaad7718107ef449c50b2f693ea042fc082daef0",
+    "SheepRazor GL Test.bin": "ff21c6a711736604cab8037c1a960ecbd8f71c7f66bcdcd324f4e7b0531db5f2",
+    "SheepRazor GL Test.bin, 5 s": "8f5403641de6e0ae453aaa17b22ccc55e72d2ee3479f1e21860663ded0c92951",
+    "SheepRazor GLU Test.bin": "bbfed625f3fa2776c501519e83c672268d512bb76273ac48565cce73fdf3b0ab",
+    "SheepRazor GL Overlay.bin": "fb59f751654024d30c8451f8ba72374412066702ce18fc76986132e141b2cb90",
+    "SheepRazor GL Still.bin": "b1d27a5b707bf92b1997b38f79f5a4ec1fe308da1d4f3dee379d36b6b1fbfede",
+    "SheepRazor GL Stop.bin": "9638a0663a140cf255940cc5400cad3dd534dd215915bd58b85296f17ce015d2",
+    "SheepRazor GL Paint.bin": "08a4de8a7cc599523532ecd9e4a2f2d84d310ea881deeb410bcbd7638039eb5e",
+    "SheepRazor GL Dispose.bin": "5dc6e5626a89093c23d617243bd878ea1f18a5e236ca687e2e2db0efc2027bcf",
+    "SheepRazor GL Once.bin": "593b50118e773bfcd2e2f637efea02119446d617f0ac5f6ab350a1b3823aea34",
+    "QD Check.bin": "6a05979aa60416ecce7a5c01fdd5a38a55199cbb907f6e5e27a3f70e3c32cada",
+    "QD Bench.bin": "520ec9d64fbd41d0618e8c3dbc846899821d7a2dbfb50f84d56ac5d17524a647",
+    "DSp Test.bin": "f47404677223e902e44e15064f37f4bae15d65c48411e06a39e1d7ac129cd27e",
+    "DSp Test.bin, 16 bits": "7ce2ecae8cb7e0240253ec003d9f366df9033ca07a9ab4187188c202e2daf208",
+    "DSp Test.bin, 8 bits": "cfe5fc19ddaee78673bc27fb25fd03aedd08c9d6ec2521ef360b76ae0b15b840",
 }
+OLD_STAMP = 1800000000 + macfile.MAC_EPOCH
 
 
 def sha(b):
@@ -151,6 +182,67 @@ class MacFile(unittest.TestCase):
             self.assertEqual(hits, [(macfile.SYMBOL_TVECT, value, 1)], name)
 
 
+class MacFileLayouts(unittest.TestCase):
+    """What the generators ask of a container beyond the plain one"""
+
+    code, data = b"\x4e\x80\x00\x20" * 3, bytes(24)
+
+    def loader(self, pef):
+        at, size = struct.unpack_from(">iIIIII", pef, 40 + 28 * 2)[5:3:-1]
+        return pef[at:at + size]
+
+    def test_reloc_words(self):
+        self.assertEqual(macfile.data_relocs(3), b"\x42\x02")
+        self.assertEqual(macfile.data_relocs(513), b"\x43\xff\x42\x00")
+        self.assertEqual(macfile.skip_relocs(4), b"\x80\x03")
+        self.assertEqual(macfile.skip_relocs(64), b"\x80\x3f")
+        self.assertEqual(macfile.tvect_relocs(513), b"\x47\xff\x46\x00")
+
+    def test_versions(self):
+        plain = macfile.container(self.code, self.data, 24, b"", [], [])
+        pef = macfile.container(self.code, self.data, 24, b"", [], [], current_version=0x01028000, old_def_version=7)
+        self.assertEqual(struct.unpack_from(">4I", pef, 16), (0, 7, 0, 0x01028000))    # stamp, old definition, old implementation, current
+        self.assertEqual(struct.unpack_from(">4I", plain, 16), (0, 0, 0, 0))
+        self.assertEqual(pef[32:], plain[32:])
+        c = macfile.cfrg(b"Lib", macfile.CFRG_LIBRARY, 0x01028000, 7)
+        self.assertEqual(struct.unpack_from(">II", c, 40), (0x01028000, 7))
+        self.assertEqual(c[:40] + bytes(8) + c[48:], macfile.cfrg(b"Lib", macfile.CFRG_LIBRARY))
+
+    def test_data_export(self):
+        exports = [(b"routine", 8), (b"word", 16, macfile.SYMBOL_DATA)]
+        loader = self.loader(macfile.container(self.code, self.data, 24, b"", [], exports))
+        strings_off, hash_off, power, count = struct.unpack_from(">4I", loader, 40)
+        table = hash_off + 4 * (1 << power) + 4 * count
+        found = {}
+        for i in range(count):
+            info, at, section = struct.unpack_from(">IIh", loader, table + 10 * i)
+            found[loader[strings_off + (info & 0xffffff):][:4]] = (info >> 24, at, section)
+        self.assertEqual(found, {b"rout": (macfile.SYMBOL_TVECT, 8, 1), b"word": (macfile.SYMBOL_DATA, 16, 1)})
+
+    def test_library_versions_and_names_first(self):
+        imports = [macfile.Library(b"One", [b"a", b"b"], current=5, old_imp=3), (b"Two", [b"c"])]
+        for names_first, strings in ((False, b"One\0a\0b\0Two\0c\0"), (True, b"One\0Two\0a\0b\0c\0")):
+            loader = self.loader(macfile.container(self.code, self.data, 24, macfile.import_relocs(3), imports, [],
+                                                   names_first=names_first))
+            strings_off, hash_off = struct.unpack_from(">2I", loader, 40)
+            self.assertEqual(loader[strings_off:hash_off].rstrip(b"\0") + b"\0", strings)
+            libs = [struct.unpack_from(">5I2BH", loader, 56 + 24 * i) for i in range(2)]
+            self.assertEqual([strings[lib[0]:].split(b"\0")[0] for lib in libs], [b"One", b"Two"])
+            self.assertEqual([lib[1:5] for lib in libs], [(3, 5, 2, 0), (0, 0, 1, 2)])    # old, current, count, first
+            syms = [struct.unpack_from(">I", loader, 56 + 48 + 4 * i)[0] for i in range(3)]
+            self.assertEqual([strings[s & 0xffffff:].split(b"\0")[0] for s in syms], [b"a", b"b", b"c"])
+
+    def test_file_aligned(self):
+        def offsets(**how):
+            pef = macfile.container(self.code, self.data, 24, b"", [], [], **how)
+            return [struct.unpack_from(">iIIIII", pef, 40 + 28 * i)[5] for i in range(3)], pef
+        (plain, a), (aligned, b) = offsets(), offsets(file_aligned=True)
+        self.assertEqual([at % 16 for at in aligned], [0, 0, 0])
+        self.assertEqual([(at - 124) % 16 for at in plain], [0, 0, 0])       # from the end of the headers
+        for (pa, pb), size in zip(zip(plain, aligned), (12, 24)):
+            self.assertEqual(a[pa:pa + size], b[pb:pb + size])
+
+
 class Generators(unittest.TestCase):
     def test_gamepad_files(self):
         made, fingerprint = mkdriver.files(STAMP)
@@ -174,6 +266,43 @@ class Generators(unittest.TestCase):
 
     def test_srmodes(self):
         self.assertEqual(sha(mksrmodes.build(STAMP)), GOLDEN["SRModes.bin"])
+
+    def test_rave_plugin(self):
+        self.assertEqual(sha(mkplugin.build(OLD_STAMP)), GOLDEN["SheepRazor RAVE.bin"])
+
+    def test_opengl_library(self):
+        funcs = mkgllib.read_functions(os.path.join(ROOT, "tools", "gl", "functions.txt"))
+        self.assertEqual(sha(mkgllib.build(funcs, OLD_STAMP)), GOLDEN["SheepRazor OpenGL.bin"])
+        with open(os.path.join(ROOT, "SheepRazor", "src", "opengl", "gl_functions.inc")) as f:
+            self.assertEqual(mkgllib.inc(funcs), f.read())      # the checked-in list is the one it writes
+
+    def test_srbench(self):
+        def made(**sizes):
+            return sha(mkbench.build(argparse.Namespace(**sizes), OLD_STAMP))
+        self.assertEqual(made(fib=38, dispatch=60000000, mandel=180, crc=4000), GOLDEN["SRBench.bin"])
+        self.assertEqual(made(fib=20, dispatch=1000, mandel=2, crc=3), GOLDEN["SRBench.bin, short"])
+
+    def application(self, name, program, partition):
+        binary, count = mkgltest.application(program, partition)
+        self.assertEqual(sha(binary), GOLDEN[name], name)
+        self.assertEqual(count, len(program.code.assemble()) // 4)
+
+    def test_gl_tests(self):
+        self.application("SheepRazor GL Test.bin", mkgltest.triangle(20), 1 << 20)
+        self.application("SheepRazor GL Test.bin, 5 s", mkgltest.triangle(5), 1 << 20)
+        self.application("SheepRazor GLU Test.bin", mkgltest.glu(20), 1 << 20)
+        for variant, (name, _) in mkgltest.VARIANTS.items():
+            if variant:
+                self.application(name.decode() + ".bin", mkgltest.triangle(20, variant), 1 << 20)
+
+    def test_qd_tests(self):
+        self.application("QD Check.bin", mkqdtest.build("check")[0], 8 << 20)
+        self.application("QD Bench.bin", mkqdtest.build("bench")[0], 8 << 20)
+
+    def test_dsp_tests(self):
+        self.application("DSp Test.bin", mkdsptest.program(32, 640, 480, False, 10, 8), 40 << 20)
+        self.application("DSp Test.bin, 16 bits", mkdsptest.program(16, 800, 600, True, 3, 2, 15), 40 << 20)
+        self.application("DSp Test.bin, 8 bits", mkdsptest.program(8, 640, 480, False, 10, 8), 40 << 20)
 
     def test_srmodes_code(self):
         text, main = mksrmodes.code()

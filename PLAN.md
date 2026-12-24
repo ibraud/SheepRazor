@@ -235,15 +235,34 @@ Guest displays mirror the host displays, in number and size.
 - 2026-12-21: at 120 Hz every second compare looks only where the frame changed in the last second, and a still second display is compared at every fourth VBL (`SS_COMPARE_COLD`, `SS_EXTRA_COLD`); a host window is redrawn only when its own pixels changed (`SEAMLESS_REDRAW`); rectangle lists in place of the bounding box, and a write barrier, were measured and not adopted.
 - `SS_FRAME_STATS=1` reports each step (AGENTS.md).
 
+- Threads (research, 2026-12-22, branch `research/threads`). The
+  emulation runs on the first thread, which is also SDL's: it pumps events
+  and presents. Outside an idle desktop it is at 90 to 100% of a core and
+  no other thread passes 8%; guest code is 68 to 96% of it, JIT translation
+  under 1% (1.3% during a boot), NQD under 0.1%. What is left to move is
+  the display path in OpenGL programs: 9% of the thread on Apple silicon,
+  11% on Windows and 40% on a Raspberry Pi 5 in the Quake III demo. Two
+  changes came of it, both on by default since 2026-12-22. On macOS in
+  window mode a gamma ramp no longer forces the frame's copy: the draw's
+  shader applies it (`SS_FRAME_GAMMA=cpu` copies as before; timedemo
+  103.1 to 109.8 f/s). The upload copy and OpenGL's write into the frame
+  are done in bands on 4 threads with eight processors or more, 2 with
+  four to seven, 1 below (`SS_ROW_THREADS=N`; timedemo 180.7 to 183.7
+  f/s on Windows with 4, 22.5 to 24.2 on the Pi with 2; no gain on macOS,
+  where window mode uploads nothing and seamless mode little). Not worth doing: asynchronous JIT translation, NQD on workers, sound
+  on a thread of its own (it is). Larger and open: OpenGL pictures shown
+  without the read-back (fix 4), an OpenGL command queue, presenting from
+  another thread (fix 3); they are listed under Later. Our threads are named.
+
 ### Host platforms
 
 | Host | State |
 |---|---|
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
-| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs differ on 8 `lfs` rows: Open faults); no Intel Mac has run it. |
+| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs too, since 2026-12-22); no Intel Mac has run it. |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
-| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled but FP arithmetic, which stays on the interpreter (Open faults). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
-| Linux on X11 | x86-64: expected to work through SDL3; built only for the instruction tests (#25). AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
+| Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled, FP arithmetic included (2026-12-22). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
+| Linux on X11 | x86-64: 9.0.4 and 9.2.2 boot with no display, with and without the dyngen JIT, on a stock kernel (2026-12-22); no display tried. AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
 | Linux on Wayland | Applications may not place their own windows, so XWayland is needed. |
 | Haiku x86-64 | Not ported (M5). |
 
@@ -312,28 +331,31 @@ and booted 9.0.4 to the Finder (see the host table).
 
 **RAVE** (`SheepRazor/src/rave`). `rave.cpp` is the guest's side and draws
 through `rave::Renderer` (`rave_renderer.h`); `rave_soft.cpp` (the CPU
-rasteriser) and `rave_gpu.cpp` behind `rave_renderer.cpp` (SDL's GPU API)
-are the two renderers, chosen in `NewRenderer()`. The guest plug-in, from
+rasteriser) and the GPU module behind `rave_renderer.cpp` are the two
+renderers, chosen in `NewRenderer()`. The GPU module (`SheepRazor/src/gpu`)
+is RAVE's and OpenGL's alike: `gpu.h` and `gpu_draw.h` (targets, textures,
+triangles, read-back; no host API named) with `gpu_sdl.cpp` (SDL's GPU
+API) behind them. The guest plug-in, from
 `tools/rave/mkplugin.py`, only jumps into the emulator: `NATIVE_RAVE`, with
 the method number in r12. One engine is registered, as vendor 1 (ATI),
 engine 5: Graphing Calculator uses only an ATI engine, and only if there is
 exactly one. It draws through SDL's GPU API (Metal, Vulkan, Direct3D 12),
-with shaders compiled from HLSL into `rave_shaders.h` by
-`tools/rave/mkshaders.py`, and a CPU rasteriser as fallback. Prefs: `rave`
+with shaders compiled from HLSL into `gpu/gpu_shaders.h` by
+`tools/gpu/mkshaders.py`, and a CPU rasteriser as fallback. Prefs: `rave`
 (default false), `ravegpu`.
 
 **OpenGL.** The guest library, from `tools/gl/mkgllib.py`, has the fragment
 name `OpenGLLibrary`, so Apple's library must leave Extensions. Calls go
 through `NATIVE_OPENGL` to a dispatch table (`gl_functions.inc`, made from
 `tools/gl/functions.txt`). The `gl_*.cpp` files implement OpenGL 1.1, with
-vertices on the CPU and triangles through `rave_gpu`: `gl_context.cpp`
+vertices on the CPU and triangles through `gpu.h`: `gl_context.cpp`
 looks each call up in the tables the others give, one file per concern.
 
 - At each swap the picture is read back into the guest frame, limited to
   the port's visRgn and clipRgn. QuickDraw over GL, seamless masks and
   screenshots depend on that. The copy is `gl_pixels.h`.
 - Early swaps (#9): where it can, a swap sends the read-back with a fence
-  (`rave_gpu::FinishLater`) and returns. The picture goes in at the
+  (`gpu::FinishLater`) and returns. The picture goes in at the
   program's next call, a VBL (`GLVBL()`) or a gamma change, only into
   pixels the guest has not drawn since. Swaps still wait for the first
   frame, a size mismatch, a region that is not a rectangle, and after a
@@ -485,9 +507,9 @@ the test channel is a command table (`testctl_commands.cpp`) apart from
 its socket. No function is over 80 lines (7 were; the longest was 467).
 `tests/seamless/run.sh` runs 6 test programs where it ran 1. What
 seamless mode and the test channel ask of the video code is declared in
-`seamless_platform.h` and `testctl_host.h`. `hostcheck.py` cannot pass
-on a VM started with `SEAMLESS_DEBUG=space`: its host windows are held
-back.
+`seamless_platform.h` and `testctl_host.h`. `hostcheck.py` could not pass
+on a VM started with `SEAMLESS_DEBUG=space`, whose host windows are held
+back; it can now (see "Core hooks" below).
 
 **sdlvideo.** `video_sdl3.cpp`'s parts that need no SDL window moved into
 units of their own under `SheepRazor/src/video/`, each with a host-only
@@ -507,9 +529,8 @@ services are a class (`pk_mp.h`) that reaches the machine only through
 `PkHost`, with one handler per service in a table. The sound hardware's
 DBDMA channel and codec registers are classes too (`dbdma_channel.h`);
 `awacs_dbdma.cpp` keeps the thread, the interrupt and SDL. Both are
-tested without an emulator (`tests/newworld/run.sh`). Left: core files
-still call `Pk*` and `Awacs*` directly, and `gKernelData2` and
-`vm_bulk_also` have no header.
+tested without an emulator (`tests/newworld/run.sh`). The core's calls of `Pk*` and `Awacs*` now go through a table ("Core
+hooks" below). Left: `gKernelData2` and `vm_bulk_also` have no header.
 
 **core.** `gfxaccel.cpp`'s pixel work is in `nqd_pixels.h`, tested against
 a pixel-by-pixel reference (`tests/gfxaccel/run.sh`). `PatchROM` is
@@ -518,9 +539,45 @@ that hold only the strings the installers look for, and compares digests
 of the result. With that, `rom_patches.cpp`'s long installers and
 `EmulOp` are split into named functions. RAVE, OpenGL and the game
 controller driver reach the CPU glue through a table of native services
-(`thunks.h`, `native_services.cpp`). Left: the core still calls
-`seamless::`, `Pk*` and `Awacs*` directly; the JIT self-tests are still
+(`thunks.h`, `native_services.cpp`). Left: the JIT self-tests are still
 in `sheepshaver_glue.cpp`; `DoPatchNameRegistry` is one function.
+
+**Core hooks (2026-12-22).** The core (`sheepshaver_glue.cpp`,
+`emul_op.cpp`, `rom_patches.cpp`, `name_registry.cpp`, `video.cpp`) no
+longer includes the pseudo-kernel's, the sound hardware's, seamless
+mode's or OpenGL's headers. It calls them through two tables it owns
+(`core_hooks.h`: `NewWorldHooks`, 19 entries, and `SeamlessHooks`, 5),
+which `PkRegister()` and `seamless::RegisterCoreHooks()` fill at the top
+of `InitAll`; until then, and in a build without them, the tables hold
+functions that do nothing, so no call tests a pointer. "Is this a
+NewWorld machine" is a flag the core reads inline. OpenGL hears of a new
+gamma ramp through `VideoSetGammaListener`. Upward includes 27 to 16
+(the core's 12 to 1, the glue's of `my_sdl.h` for the event pump), local
+declarations 49 to 37, headers that need `sysdeps.h` first 48 to 35;
+`tests/hooks/run.sh` tests the tables. jitbench and boot times are within
+the run-to-run spread of the tree before. `call_macos` to `call_macos8`
+are declared in `cpu_emulation.h`, not in each host's `sysdeps.h`. Three
+questions the clean pass left, answered with evidence:
+(1) the Native QuickDraw row length is an `int` where upstream's fill kept
+it in an `int16`. Kept: nothing a guest draws comes near 32767 bytes (a
+PixMap's rows are at most 0x3FFE; the longest seen at 1800x1150 in
+Millions was 7204), the 16-bit length wraps and crashes from 32768 on,
+and `tests/gfxaccel` now has rows that long. `SS_NQD_STATS` prints the
+extremes. (2) `MPExitCriticalRegion` by a task that is not in the region
+is refused with `kMPInsufficientResourcesErr` and changes nothing, as
+Apple's reference says; the owner is known by the key the guest's MP
+library passes. In a 9.2.2 boot with QuickTime Player, all 681 entries and
+exits were the blue task's with key 1 and none was refused, so the check
+is kept; a refusal now shows in `PK_LOG`. (3) `hostcheck.py` on a hidden
+guest: the window server lists no window that is held back, so it failed
+every time. The emulator now lists the host windows it keeps (testctl
+`seamless windows`), and hostcheck compares those with the guest's when
+windows are held back. That makes a hidden run a check of what the
+emulator makes of the guest's windows; what the host does with shown
+windows still needs a visible run. Left: `native_services.cpp` includes
+`rave.h`, `opengl.h` and `gamepad.h` until those register themselves;
+the event pump in `HandleInterrupt`; `vm_reserved_area` and
+`vm_reserved_at` have no header.
 
 The merged tree stopped on 64-bit Windows with the JIT on (9.2.2 after the
 desktop): the dyngen JIT called the QuickDraw hooks, which return `bool`,
@@ -548,6 +605,191 @@ checkers `tests/isa/isa_dump.py`. New tests: `tests/gamepad`
 (`test_model`, `test_driver`) and `tests/tools`; `tests/README.md`
 lists every test folder. No behaviour changed.
 
+### Fix wave (2026-12-22)
+
+Eleven branches, merged on `integration-fixwave` for testing. One
+paragraph for each area; the numbers are in the branches' commit
+messages.
+
+**Window state** (`fix/no-window-restore`). On macOS the app refuses the
+window state the system saves (`disable_window_restoration`): after a
+crash or a kill, the next start no longer waits in a "reopen windows?"
+alert, which had held hidden test launches.
+
+**x86 JIT floating point** (`fix/x86-jit`). The dyngen JIT gives the
+interpreter's results on every x86 host. lfs and its kin send a NaN or an
+infinity through the interpreter's load. fadd, fsub, fmul, fdiv and
+fmadd and its kin are compiled by `gen_x86_fp_arith` (SSE2), which leaves
+the FPSCR as the interpreter does and sends unusual results to the
+interpreter's handler; `SS_JIT_FP_INLINE=0` brings the precompiled ops
+back. The deny list's default is `none` on every host. `reg_T3` no
+longer moves `powerpc_cpu`'s later members between files on x86-64.
+`tests/isa/legs.py` compares each JIT leg with the interpreter's: 0 of
+43456 cases differ on macOS x86_64 (Rosetta 2), both Windows builds and
+Linux x86-64. Left: on 32-bit x86 the compiled operations round once
+where the interpreter's x87 code can round twice.
+
+**x86 JIT floating point, speed** (`perf/lazy-fprf`, 2026-12-23). The
+inline FP arithmetic leaves FPRF to whoever reads it (`fprf_sync`, from
+the result's bits), writes no FPSCR record where the next operation of
+the block replaces it unread (`jit_fp_record_dead`;
+`SS_JIT_FP_ELIDE=0` writes them all), and sends an exact zero back
+inline. Against the precompiled ops, which leave FPRF, FR and FI wrong,
+a guest's FP loop now takes 1% to 2% more time on an Intel CPU (it
+took 25% more) and 40% less on an AMD one on Linux, 22% less on 64-bit
+Windows and 61% less on 32-bit Windows; the whole benchmark is within
+2% on Intel and 12% to 53% shorter elsewhere. Inline stays the default
+on every x86 host. New sequence tests `fp-fprf` and `fp-chains` in `tests/isa`
+compare compiled runs of FP instructions with interpreted ones. Left:
+on 32-bit x86, 40 of `fp-chains`' 40000 runs differ, from the
+interpreter's x87 double rounding (Open faults).
+
+**Linux x86-64 JIT** (`fix/linux-x86-jit`). The dyngen JIT runs on a
+stock kernel with configure's defaults: direct addressing 64 KB up, the
+ops compiled at build time with that offset, the guest's areas reserved
+at start-up (`vm_low.h`, `tests/vmalloc`). Fixed on the way: a buffer in
+dyngen one byte short; `op_jump_next_A0` laid out past its `ret`;
+`op_execute` saving four of the five registers the ops keep;
+`spin_unlock` in `Unix/sysdeps.h` written before the store it guards
+(`tests/spinlock`). 9.0.4 and 9.2.2 boot with the JIT on Arch Linux and
+on Ubuntu under WSL2; the 9.2.2 fault at the Finder's start is under Open
+faults. Left: 32-bit Linux x86, a display, seamless mode.
+
+**Windows and the boot check** (`fix/win64-next`). 64-bit Windows answers
+a memory fault in a function called from compiled code, so
+`SS_JIT_DENY=all` boots (`tests/sigsegv/win64_chain_test.cpp`). The
+shut-down crash of 2026-12-12 was the test channel answering after the
+RAM was gone: `TestCtlExit()` closes it first, on every host.
+`tests/boot/run.sh` boots a guest again and again and counts what went
+wrong (AGENTS.md, "Boot check"). On Windows the ROM file is opened
+shared, alerts go to standard error, and an exception nothing answers
+prints its thread and call chain. vmaddfp and vnmsubfp round once in
+builds linked with msvcrt.dll.
+
+**Time Manager** (`fix/timer-tasks`). Six faults fixed, each with a test
+(`tests/timer`, `tools/timer`); the macOS timer thread waits in a
+kqueue. The list and what is left are under Next steps, #20.
+
+**Guest faults** (`fix/illegal-insn`, `fix/strict-mode`). One switch,
+strict mode (`strict_mode.h`): on, a guest illegal instruction, a bad
+access, a pseudo-kernel halt, a bogus EMUL_OP or NATIVE_OP selector and a
+JIT table the JIT would repair end the process where they happen, with
+the registers and a core or crash report. It is on in development builds
+(Xcode's Debug configuration, `configure --enable-strict`); the prefs
+item `strict` and then `SS_STRICT` override the build either way
+(owner's decision, 2026-12-23). Release builds keep `ignoresegv` and
+`ignoreillegal` true and log the first fault at each place, a few lines
+a second at most (`fault_sites.h`), with a count when the emulator
+quits; `SS_FAULT_LOG=1` prints every one. The interpreter, both JITs and
+every host's memory-fault handler ask the same two functions
+(`FaultIgnored`, `FaultStop`). The 9.1 to 9.2.2 systems get a "mac-io"
+registry node, whose lack made a system task read at 0x15038.
+`tests/fault/run.sh` raises each kind without a guest, in both modes;
+the boot check runs with both items false. The AArch64 JIT's helpers for
+loads and stores outside the areas it tests in line make the access and
+let it fault, as the interpreter does (`fix/jit-safe-access`,
+2026-12-24): before, they asked `mincore` first and left the access out
+where no page was mapped, which on Linux dropped it with nothing said,
+strict mode or not (macOS's `mincore` does not tell, so the fault was
+taken there). A load that is stepped over now gives 0 on AArch64 hosts
+too, in general, FP and vector registers, with the JIT on and off: the
+skipper there only moved the pc on, so the guest read what the host
+register happened to hold (x86 hosts already gave 0), and a pre- or
+post-indexed access that is stepped over writes its base register (a
+loop of such stores never ended: GCC makes one of stvx's four words).
+`tests/sigsegv` checks both on Linux AArch64. Found on the way,
+not changed: on 64-bit Windows the guest can read and
+write everything from 0 to 0x60000000, so an access between the RAM and
+the ROM does not fault there. What was run and the one fault left are
+under Open faults.
+
+**Core hooks** (`fix/core-hooks`). The core reaches the pseudo-kernel,
+the sound hardware and seamless mode through two tables
+(`core_hooks.h`, `tests/hooks`); the detail is under "Clean code pass",
+"Core hooks". `hostcheck.py` passes on a guest whose windows are held
+back. The merge added to the table what the other branches had called
+by name: the slice-end test (`slice_due`), the mac-io node's address
+(`macio_base`), and whether an interrupt came inside a nested run.
+
+**MP tasks** (`fix/mp-preempt`). On 9.1 to 9.2.2 the MP tasks and blue
+share the CPU in slices, by weight (MPSetTaskWeight is new), from Apple's
+Multiprocessing Services documentation and a public note by the
+NanoKernel's author. Ours, not confirmed anywhere public: a slice of
+10 ms for weight 100 (`SS_PK_SLICE_MS`); blue is not switched out while
+the 68k masks interrupts; a weight out of range is clamped. A task that
+wakes runs when blue's slice ends or blue waits. `SS_PK_PREEMPT=0` is
+the kernel as before. MP Probe (`tools/mp`) on 9.2.2: two tasks end
+together where one ran after the other, and both finish beside a main
+task that never yields, where neither started. The second CPU is still
+open.
+
+**rave-gpu.** The GPU drawing that RAVE and OpenGL share is a module of
+its own, `SheepRazor/src/gpu` (moved from `rave/`; namespace `gpu`): the
+interface is layer 2 and includes nothing of the tree, `gpu_sdl.cpp` is
+the host leaf, and `ravegpu` and `RAVE_BACKEND` reach it through
+`gpu::Forbid` from `RaveInit` and `GLInit` instead of being read there.
+`rave` is out of the ring of modules. Fixed: `glRasterPos*v` in a display
+list keeps its values; a stencil buffer on GPUs without a 32-bit float
+depth with one (the Raspberry Pi 5: 24-bit depth then); the Direct3D 12
+shaders have the second texture unit and rq. Every generator of guest
+files uses `tools/common/macfile.py`, their files byte for byte as
+before (`tests/tools`, 30 tests). The guest-free tests of RAVE and OpenGL
+(`tests/rave`, `tests/opengl`, gputest, gltest) now build and pass on
+macOS (Metal), Linux x86-64 and AArch64 (Vulkan), and Windows 11 as
+64-bit and 32-bit builds (Direct3D 12 and Vulkan, over ssh): gltest 272
+of 272 on each. Not done: a guest with RAVE or OpenGL on Direct3D 12 or
+on Linux after these changes; a further split of `gpu_sdl.cpp`. gputest, the shaders and
+`mkshaders.py` are in `tools/gpu`.
+
+**Threads** (`research/threads`). Our threads are named. On macOS in
+window mode the draw's shader applies a gamma ramp (`SS_FRAME_GAMMA=cpu`
+copies as before); the upload copy and OpenGL's write into the frame run
+in bands on up to 4 threads (`SS_ROW_THREADS=N`). The measurements and
+what was set aside are under "Frame presentation" and "Later". A pool of
+band helpers is never destroyed (its destructor is deleted): the helpers
+wait on it for good, and the frame test hung on Linux when its pool left
+the stack.
+
+**Mac OS 9.1 to 9.2.2 in the documents** (`fix/docs-newworld`). README
+and AGENTS.md say how to install and run them. Checked on macOS: a
+retail 9.2.2 CD image boots with the ROM file from its own System Folder
+(NanoKernel v02.27) and installs onto an HFS disk; the ROM kinds do not
+mix with 9.0.4. Open: with "Update Apple Hard Disk Drivers" ticked the
+installer never leaves that step; with it cleared it still stands still
+for 1.5 to 10 minutes and then goes on; a CD image open in one emulator
+is no CD to a second. (The v02.27 ROMs' question mark for 25 s at every
+start is gone: next paragraph.)
+
+**Network search at start** (`fix/netboot-227`, 2026-12-23). The 1 s
+timeout for the ".LANDisk" search (2026-12-20, below under "NewWorld ROMs
+and Mac OS 9.2.2") was applied for NanoKernel v02.28 only, though the
+search's sixteen bytes and the driver's name are the same in every ROM
+file tried: Mac OS 9.1's (v02.21, at 0x366a), 9.2.1's and both 9.2.2
+ones (v02.24 and v02.27, at 0x35ba) and the eMac's (v02.28, at 0x367a).
+The patch now goes by those bytes alone. Installed 9.2.2 with the v02.27
+ROM, JIT on: the Finder starts at 8.4 s, not 32.4 s (5 boots each); the
+v02.28 ROM is unchanged at 8.1 s. No stall in 12 boots to a still desktop
+and a clean Shut Down with each of the five ROM files. `tests/rompatch` now runs
+the pseudo-kernel's patch list too, on made-up images with the search at
+each ROM's place.
+
+**Linux x86-64: FP speed and the 9.2.2 start** (`fix/linux-fp-start`,
+2026-12-23). The dyngen JIT's own FP arithmetic stays the default on
+every x86 host (`SS_JIT_FP_INLINE=0` brings the precompiled ops back).
+Before the lazy FPRF (`perf/lazy-fprf`, above) the own code lost 13% of
+SRBench on an Intel Tiger Lake and won 10% on an AMD Zen 4, both under
+Linux: its FPRF update chained the FP instructions through memory. The
+lazy FPRF and the exact zeros handled in line took that away; the
+numbers since are in that paragraph. Found on the way to the 9.2.2
+Finder-start fault, and fixed: the fault handler stepped over no SSE
+move, so a guest vector or FP store outside memory ended the emulator
+with nothing said (`tests/sigsegv/run.sh`); vctsxs and vctuxs saturated
+large values low and vrfim gave -0 for +0 on x86 hosts; the Ethernet
+receive interrupt allocated from the system heap at every start (the
+boot check now runs with `ether slirp` and fails on the emulator's
+warning); a native context ended by an interrupt came back with other
+vector registers. The fault itself is under Open faults: not fixed.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
@@ -557,6 +799,35 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   reaches past the shorter height moves up to fit and comes back 1 point
   higher, and the Finder's front window becomes inactive at each switch.
   2026-12-13.
+- Guest faults (2026-12-22). With `ignoreillegal false` and `ignoresegv
+  false`, boots and the Finder, Graphing Calculator, the QuickTime Player,
+  Kid Pix, the Quake III demo and the GL, gamepad and MP test programs met
+  no illegal instruction on 9.0.4 or 9.2.2, on the interpreter, the
+  AArch64 JIT or dyngen (64-bit and 32-bit Windows; the boot check there
+  and on Linux x86-64). Two memory faults were found. On 9.1 to 9.2.2 a
+  system task read the I/O chip's timer through a "mac-io" registry node
+  we did not have, so at address 0x15038, twice every 120 s: fixed with
+  the node. On 9.0.4 one interpreted Kid Pix start in 7 stored through a
+  bad free-list link (pc 0x1026d6c0, address 0xeb8c, in guest code that
+  the sound component called through `AudioDispatch`, after the QuickTime
+  Player had played); not seen again, cause unknown, open. Since 2026-12-23 release builds
+  step over both kinds and log them, and development builds stop at
+  them (strict mode, above). Not done: a program interrupt
+  delivered to the guest (a debugger's trap, mfsr and other supervisor
+  instructions in user code); nothing seen needs one.
+- Guest faults on macOS x86-64 with the dyngen JIT (found 2026-12-24,
+  under Rosetta 2; the host has not run a guest). The templates there
+  take every guest address from 0x5fffe000 up as one in the kernel data
+  page (`TRANS_RAX` in `dyngen_precompiled/patch_jit.pl`), so a bad
+  access above it reads or writes that page with no fault: nothing is
+  logged, strict mode does not stop, and `tests/fault` fails its `jit
+  true` load and store cases. A vector load made by compiled code (lvx)
+  cannot be stepped over on x86 hosts other than Linux x86-64, so the
+  emulator ends at one. The interpreter there passes: the handler's
+  short cut for those addresses (`safeLoad`, `sigsegv.cpp`) now leaves
+  what it does not know to the handler. With the AArch64 JIT a bad
+  access counts once for each byte where the helper's access is made
+  byte by byte (`vm.hpp`), and its pc is the block's first instruction.
 - Seamless mode on Windows has had no real input; clicks may land wrongly.
   Open since #6.
 - Host windows on Windows are unchecked since the merge of main: in
@@ -613,38 +884,59 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   tests under Rosetta); no run on macOS before 27.
 - AltiVec floating point rounds by FPSCR[RN] on every engine, where the
   AltiVec manual (3.2.3) has it always round to nearest. 2026-12-12.
-- The dyngen JIT (every x86 host) leaves FPSCR unchanged after fadd,
-  fsub, fmul, fdiv and fmadd and its kin, all forms, and gives SSE's
-  negative default NaN (`tests/isa/exceptions.txt`, the dyngen and
-  mathlib_fmadd lines). On Windows x86-64 these stay on the interpreter.
-  The fix follows #28's interpreter FPSCR change, in its own PR.
-  2026-12-12.
 - Without the JIT (the default), floating point is slower than in v0.1.0.
   AltiVec Fractal Carbon with AltiVec on gives 133 MFLOPS against 1,448,
   and with it off 190 against 260 (scalar FP). The planned fix is the draft
   PR on branch altivec-interp-speed. 2026-12-12.
 - A shut-down did not finish within 90 s in 2 of about 20 benchmark runs.
   Not investigated. 2026-12-12.
-- The dyngen JIT (every x86 host) quiets a signalling-NaN single on lfs,
-  lfsu, lfsx and lfsux, where the interpreter and the AArch64 JIT keep it
-  signalling (#28). The JIT's code is as in v0.1.0, which had no x86-64
-  build; the interpreter changed. `tests/isa` shows it as 8 differing rows
-  on the x86-64 jit legs (run under Rosetta 2, 2026-12-12). The fix is in
-  progress.
-- Windows x86-64: one shut-down in about 60 crashed (0xC0000005) after
-  the CPU had been deleted: the fault handler then read the CPU through
-  a null pointer. The handler now logs such a fault's own address
-  (`SIGSEGV with no CPU`). Pauses between Quit's steps did not bring it
-  back (0 in 20), so the cause is not known yet. 2026-12-12.
 - Windows x86-64, 2026-12-21: iTunes plays again with the JIT on (the
   FPSCR record stays lazy under the default deny list). Still open: a
-  partial FP deny list runs FP code some 40 times slower, and a memory
-  fault in an interpreter handler called from compiled code kills the
-  process (`SS_JIT_DENY=all` at start): the vectored handler answers
-  only faults in the JIT's own code.
+  partial FP deny list runs FP code some 40 times slower.
+- Host windows on Windows, 2026-12-22: from the SSH session that started
+  a seamless guest the lister finds the emulator's windows, but none is
+  visible there (`IsWindowVisible` false, with `debug active on` too), so
+  `hostcheck.py` still needs the desktop session.
 - Windows x86-64, 2026-12-21: the FPSCR code reads MXCSR itself, not
   through MinGW's fenv (135 ns a call pair): the Quake III timedemo went
   from 68 to 138 fps; a partial FP deny list is 6 times slower, not 40.
+- Linux AArch64, 2026-12-24 (Raspberry Pi 5, JIT on, 9.2.2): 1 start in
+  37 read guest address 0x5000, where there is no memory, from the ROM's
+  68k emulator (pc 0x504a4dc0, `lha r4,0(r27)`) before the Finder was
+  up. Until that day the JIT's helpers dropped such an access there with
+  nothing said, so earlier boot checks could not see it. Not
+  investigated; perhaps the start fault of the next item. 1 shut-down in
+  37 did not finish either (1 in 12 on the build before).
+- Linux x86-64, 2026-12-22: Mac OS 9.2.2 fails as the Finder starts in
+  about 1 start in 100 on one host (Arch Linux, GCC 16.2, no display):
+  "Finder, error type 41", a loop, or a memory fault in the guest's
+  Memory Manager on a system heap already damaged. Not fixed, cause not
+  found. It needs the dyngen JIT (`jit false`: 0 of 312). Known
+  (2026-12-24), in series of 272 starts, objects and then op bytes
+  swapped with a GCC 13.3 build of the same source: it follows the bytes
+  of the precompiled ops, not the compiler of any object (13.3's ops in
+  16.2's objects 0, the reverse 5), and among the 49 ops that differ it
+  follows one, `op_jump_next_A0`, which ends every block that is not
+  chained: 16.2's is 65 bytes with 15 of padding (36 faults in 4352
+  starts across 17 builds), 13.3's 55 (0 in 2448 across nine). The op means the
+  same in both; 13.3's code padded to 65 bytes fails too (1), 16.2's
+  without padding (50 bytes) gave 0, but all ops built without
+  alignment padding gave 1. So the length matters, through the moments
+  the 8 MB code cache fills: a start fills it 13 times, and every
+  failing start of a build that printed the fills (14) died after
+  exactly its fifth. With one binary, a cache of 7, 10 or 64 MB gave 0
+  of 272 each, 8 MB 1. Not the cause, by test: a fill inside
+  `compile_chain_block` (53,700 fills with a 256 KB cache, none unsafe),
+  compiled blocks whose guest code changed (0, 0 and 1 harmless at the
+  fault), `-O1` (2), `-fno-strict-aliasing` (1), undefined behaviour
+  UBSan reports (rotates by 0 and the splat constants, fixed; the fault
+  stayed). Next: record the guest's path through the fifth fill in a
+  failing and a passing start (what is compiled first after it, and the
+  interrupts taken) and compare; try a fill forced at chosen moments of
+  the Finder's start. Also seen there, 1 start in 100 to 400: the
+  emulator ends 2 s in with a memory fault at the last bytes of guest
+  RAM from ROM code (pc 0x5046d7cc), with `ignoresegv false`; not looked
+  into. 9.0.4 there: 93 of 93.
 
 ## Next steps
 
@@ -672,7 +964,6 @@ and what each has left.
   hands-on checklist in #11 (window, seamless, sound, idle CPU).
 - #12 seamless-polish: the items that need a full-screen game by hand.
 - #13 altivec-alias: a normal boot with the JIT on; Windows and Linux.
-- #14 gl-perspective: Direct3D shaders rebuilt with a signing dxc.
 - #16 sound-compression: the sound output answers siCompressionFactor
   ('cmfa') with its own uncompressed format, after PocketShaver's
   89e89321. Left: the hands-on check with real output, Diablo II
@@ -683,13 +974,22 @@ and what each has left.
   guest draws each VBL presents the whole frame (`SS_PRESENT_REPEAT`).
   Left: a game at Millions and Thousands by hand; Windows.
 - #19 boot-dirty-disk: a Windows link and run.
-- #20 tm-crash (`timer.cpp`: the task walk, new tasks' wake-up times,
-  `tests/timer`): the hands-on checklist. Found and not fixed:
-  `PrimeTime(0)` reads the 32-bit `tmCount` as 16 bits. The crash that led
-  there is set aside: on 2026-12-11 Mixed Mode jumped through a Time
-  Manager task's overwritten transition vector, in the application area,
-  and the emulator quit. Which program owned the task is not known; the
-  timer's warnings go to buffered standard output, so a crash can lose them.
+- #20 tm-crash (`timer.cpp`, `tests/timer`, `tools/timer`): the hands-on
+  checklist. The crash that led there is set aside: on 2026-12-11 Mixed
+  Mode jumped through a Time Manager task's overwritten transition vector,
+  in the application area, and the emulator quit; the task's program is
+  not known. 2026-12-22 (`fix/timer-tasks`), fixed, each with a test:
+  `PrimeTime(0)` on a stopped extended task; macOS `RmvTime` on a task
+  already due; a count of -0x80000000; ticks dropped on the old ROMs while
+  the guest was in an interrupt; `TimerExit` leaving the timer thread
+  running; the macOS timer thread losing a change of its wake-up time (the
+  9.2.2 stall at "Starting Up": it waits in a kqueue now); warnings go to
+  standard error. The numbers are in the commit messages. Left: a call on
+  9.0.4 comes about 240 us late (30 us under the pseudo-kernel, 330 us on
+  Windows); on the old ROMs a tick is still dropped when the guest stays in
+  an interrupt over 4 ms; 9.2.2 warns of `RmvTime` for tasks never
+  inserted, 3 to 5 times a boot; a count above a day is not cut down to
+  it; Linux keeps time on CLOCK_REALTIME.
 - #23 isa-tests (on #13): recorded results for every instruction. AltiVec
   and the other PowerPC instructions are done. 68k leg: declined by the
   owner.
@@ -754,6 +1054,53 @@ Then the seamless front end, and the M1–M4 checks.
 - Linux testing and Wayland.
 - Guest menus rebuilt as a native menu bar where the host has one.
 - File drag and drop from the host, using the existing host-directory volume.
+- Saved from the threads research (2026-12-22), not started. Shares are of
+  the thread that runs the guest unless said.
+  - Windows: `Delay_usec` spins for short waits, so at an idle Finder the
+    Tick (6.5%) and Redraw (4.1%) threads use a tenth of a core
+    (`timer_windows.cpp`).
+  - Windows, dyngen JIT: `block_cache::clear_range` is 6.1% in the iTunes
+    visualizer.
+  - Pseudo-kernel: `save_cb` and `load_cb` are 12.6% while a window is
+    dragged on 9.2.2.
+  - Host FP flag calls (fenv) are 4.4% in the visualizer and 7.0% in the
+    Quake III demo on Apple silicon.
+  - OpenGL pictures shown without the read-back ("fix 4"): the read-back
+    and the write into the frame are 5 to 9% on Windows and 20 to 35% on
+    a Raspberry Pi 5.
+  - An OpenGL command queue on a thread of its own: up to 10 to 12% in
+    Quake on Apple silicon; weeks of work.
+  - Presenting from another thread ("fix 3"): 2% in Quake on Apple
+    silicon, 12 ms a second on Windows.
+  - Plain guest code gains under 2% from any of this. Its speed has to
+    come from the JIT, the interpreter or a second guest CPU.
+
+### Later: suspend and resume (idea, 2026-12-22)
+
+An option to suspend the guest on quit and resume it at the next launch, so
+that the app and its windows come back as they were. Not needed for speed:
+boot takes under 20 s on good hardware, with few extensions loaded. State to
+save: guest RAM, the CPU registers (and AltiVec, FPSCR), the pseudo-kernel's
+tables (tasks, waits, timers), the sound and video driver state, the open
+disk files. The JIT's code is rebuilt. Guest windows in seamless mode come
+back from the guest's own window list. The ROM and disk must be the same
+ones, and the disk must not change meanwhile (a shadow file, below, helps).
+macOS saving its own window state is refused at start-up
+(`disable_window_restoration`): the guest keeps the window state.
+
+### Later: a container for each application (idea, 2026-12-22)
+
+Each guest application in a standalone Mac OS 9 of its own, so that
+applications are sandboxed from each other. It needs: a common system image
+shared read-only; a temporary shadow file per container (copy on write: the
+launch's changes land there and are dropped at quit, or kept); and a host
+folder overlaid on the boot volume so that the application and its data
+are reachable (the apfsboot prototype, branch newworld-apfs-boot, shows a
+host folder as an HFS volume and is a starting point). Open: the shadow
+format and block size; HFS and HFS+; how an application is started without
+the Finder (a startup item or a launcher); per-container preferences; the
+cost of a boot per container (20 s) against resuming a snapshot of a booted
+system, which suspend and resume (above) would give. Relates to M6.
 
 ### Later: 3D acceleration for the guest (feasibility notes, 2026-12-07)
 
@@ -815,31 +1162,34 @@ The RAVE engine (branch `rave-engine`, 2026-12-07; merged into main
   was not measured. Not run: textures, bitmaps, clip regions, memory
   targets, 16-bit screens, OpenGL (needs the ATI-private tags).
 
-GPU backend (`SheepRazor/src/rave/rave_gpu.cpp`, 2026-12-07): SDL's GPU
+GPU backend (`SheepRazor/src/gpu/gpu_sdl.cpp`, 2026-12-07): SDL's GPU
 API, one render pass per frame into a texture that is read back into
 the guest frame buffer. Where no GPU device opens, or with
 `RAVE_BACKEND=soft` in the environment, the rasteriser in rave.cpp
 draws.
 
-Shaders (2026-12-08): one source, `tools/rave/shaders/*.hlsl`, compiled
-ahead of time by `tools/rave/mkshaders.py` into the checked-in
-`SheepRazor/src/rave/rave_shaders.h`. Building the emulator needs no
+Shaders (2026-12-08): one source, `tools/gpu/shaders/*.hlsl`, compiled
+ahead of time by `tools/gpu/mkshaders.py` into the checked-in
+`SheepRazor/src/gpu/gpu_shaders.h`. Building the emulator needs no
 shader tools; changing a shader needs glslang and spirv-cross (both in
 Homebrew).
 
 | GPU API      | Shader form                   | Run on                                               |
 |--------------|-------------------------------|------------------------------------------------------|
 | Metal        | Metal source, from the SPIR-V | macOS: emulator (Surfaces demo) and gputest          |
-| Vulkan       | SPIR-V                        | macOS through MoltenVK (`SDL_GPU_DRIVER=vulkan SDL_VULKAN_LIBRARY=/opt/homebrew/lib/libMoltenVK.dylib`): emulator and gputest. Windows 11, native driver: gputest |
-| Direct3D 12  | DXIL                          | Windows 11: gputest. It is SDL's default there       |
+| Vulkan       | SPIR-V                        | macOS through MoltenVK (`SDL_GPU_DRIVER=vulkan SDL_VULKAN_LIBRARY=/opt/homebrew/lib/libMoltenVK.dylib`): emulator and gputest. Windows 11 and Linux (x86-64, Raspberry Pi 5), native drivers: gputest and gltest |
+| Direct3D 12  | DXIL                          | Windows 11: gputest and gltest. It is SDL's default there |
 
 DXIL needs a `dxc` that signs its output, so it is compiled on the
 Windows host (`mkshaders.py --dxc PATH`; scoop's dxc 1.9 is there under
 `scoop\apps\dxc\1.9.2609\bin\x64`). Run without `--dxc`, the script
 keeps the DXIL the header already has, so after changing a shader it
-must be run once with it.
+must be run once with it. `--dxc` can name a script on the Mac that
+sends the source to that host and brings the DXIL back: the SPIR-V and
+the Metal source then come from the same tools as before (2026-12-22:
+the DXIL has both texture units and rq).
 
-`tools/rave/gputest` builds rave_gpu.cpp without the emulator, draws
+`tools/gpu/gputest` builds gpu_sdl.cpp without the emulator, draws
 plain, depth-tested, textured, blended and shaded triangles into a
 64x64 target and checks the pixels read back, over two frames. All
 pass on the four combinations above.
@@ -955,7 +1305,7 @@ about 90 swaps a second while drawing nothing:
 
 Drawing back end (2026-12-09): OpenGL 1.1 state in
 `SheepRazor/src/opengl/gl_context.cpp` (since 2026-12-21 the `gl_*.cpp`
-files there), drawn through `rave_gpu.cpp`
+files there), drawn through `gpu_sdl.cpp`
 (SDL's GPU API), so it shares the RAVE engine's device and read-back.
 
 - Vertices are transformed on the host CPU, clipped against w > 0 and
@@ -991,7 +1341,7 @@ files there), drawn through `rave_gpu.cpp`
   everything regardless of its mask. There is no software fallback for
   hosts without a GPU device (Haiku).
 - `tools/gl/gltest` builds `opengl.cpp`, the `gl_*.cpp` files and
-  `rave_gpu.cpp` around a pretend guest (memory, a 640x480 screen, a
+  `gpu_sdl.cpp` around a pretend guest (memory, a 640x480 screen, a
   CGrafPort and a GWorld). It calls `GLDispatch` with arguments in
   registers and on the stack as a PowerPC caller would, and checks 60
   pixels and values. The checks cover clear, present, visRgn, depth,
@@ -1965,7 +2315,8 @@ disk-clean-904.hfv.
       and 0x102211f0 in RAM, lr 0x10221604, loading from 0x15038 and
       0x1503c. The current application was Control Strip Extension or
       Folder Actions. Control Strip carries the battery and power modules,
-      so this may belong with the stops above. Not investigated.
+      so this may belong with the stops above. Fixed 2026-12-22: the
+      mac-io node (Open faults, guest faults).
     - **Gate for this change** (the build without its temporary prints;
       host load average 6 to 10).
       - 9.0.4 on a fresh copy of the clean disk reached the Finder with
@@ -5194,6 +5545,9 @@ flashing question mark on screen. Its timeout is now 60 ticks (1 s): the
 ROM patch at 0x367a (rom_patches.cpp, patch_68k_pk), guarded by the NanoKernel
 v02.28 and the search code. A branch straight to the timeout (bcs.s to bra.s)
 stalled in 6 of its 12 runs, so it was dropped; the 1 s timeout stalled in 0 of 12.
+2026-12-23: the guard is the search code and the driver's name alone, so the
+ROMs of 9.1, 9.2.1 and 9.2.2 (v02.21, v02.24, v02.27) get the 1 s timeout too
+("Fix wave", Network search at start).
 Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to 13 s after. The question mark now ends at about 2.5 s, not 26 s.
 
 2026-12-21 (newworld-win64-pk): the pseudo-kernel runs on 64-bit Windows: the second kernel page is reached through a pointer, and the mac-io latch and ROM shadow lie past 4 GB at the guest block's base plus their addresses, reserved with the block. 9.2.2 boots there with and without the JIT. The dyngen JIT chained a conditional branch's fall-through into the next page, which range invalidation then left pointing at removed blocks (1 start in 20 stopped on an illegal instruction); fixed for every dyngen host.
@@ -5247,11 +5601,10 @@ finds changes; it does not show which result is correct. The work is in
 - Found on x86, not yet changed: the interpreter's mathlib_fmadd (fmadd
   and its kin) never calls fma(), so it rounds twice where clang does not
   fuse it, as on x86 (vmaddfp calls fmaf since #24); GCC's x87 code rounds
-  fdiv twice (64-bit precision, then double). The dyngen JIT leaves FPSCR
-  unchanged after FP arithmetic. op_cvt_fp2si converts to int64 unchecked,
-  so vctsxs and vctuxs saturate large values low. On Linux x86 the
-  precompiled dyngen templates need real addressing; under direct
-  addressing the JIT's memory accesses miss. The arm64 baseline is wrong
+  fdiv twice (64-bit precision, then double). op_cvt_fp2si converted to int64 unchecked,
+  so vctsxs and vctuxs saturated large values low (fixed 2026-12-23). On Linux x86 the
+  precompiled dyngen templates need real addressing (since 2026-12-22
+  x86-64 compiles its ops for direct addressing instead). The arm64 baseline is wrong
   in fctiw ties (no mathlib_lrint). The zero signs and directed rounding
   of fnmadd and fnmsub, and scalar FP NaN results, follow the architecture
   since #15 (re-recorded 2026-12-12); the x86 rows were checked again
@@ -5265,9 +5618,8 @@ finds changes; it does not show which result is correct. The work is in
 
 ### Other planned work
 
-- The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
-  FP arithmetic, turned on in seven batches, each with the instruction
-  tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:
+- The dyngen JIT on Windows x86-64 (win64-jit): compiles everything,
+  FP arithmetic included since 2026-12-22. Next:
   AltiVec through AVX2 (128-bit VEX, FMA3 checked apart) against SSE,
   for results, speed and code size.
 - The AArch64 JIT on Linux: runs on a Raspberry Pi 5 in #5; next a

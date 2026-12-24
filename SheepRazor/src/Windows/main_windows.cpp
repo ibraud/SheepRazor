@@ -46,6 +46,7 @@
 #include "sigsegv.h"
 #include "util_windows.h"
 #include "pseudo_kernel.h"
+#include "thread_name.h"
 //#include "kernel_windows.h"
 
 #define DEBUG 0
@@ -121,9 +122,6 @@ static DWORD WINAPI nvram_func(void *arg);
 static DWORD WINAPI tick_func(void *arg);
 
 static void jump_to_rom(uint32 entry);
-extern void emul_ppc(uint32 start);
-extern void init_emul_ppc(void);
-extern void exit_emul_ppc(void);
 extern int isa_test_run(void);
 sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
 static LRESULT CALLBACK low_level_keyboard_hook(int nCode, WPARAM wParam, LPARAM lParam);
@@ -413,13 +411,16 @@ int main(int argc, char **argv)
 
 	// Load Mac ROM
 	rom_path = PrefsFindString("rom");
+	// Shared for reading: the file is only read, and another emulator
+	// that starts at the same moment with the same ROM file, or any
+	// program that has it open, must not make this open fail
 	rom_fh = CreateFile(rom_path && *rom_path ? rom_path : ROM_FILE_NAME,
-						GENERIC_READ, 0, NULL, OPEN_EXISTING,
+						GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
 						FILE_ATTRIBUTE_NORMAL, NULL);
 
 	if (rom_fh == INVALID_HANDLE_VALUE) {
 		rom_fh = CreateFile(ROM_FILE_NAME2,
-							GENERIC_READ, 0, NULL, OPEN_EXISTING,
+							GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
 							FILE_ATTRIBUTE_NORMAL, NULL);
 
 		if (rom_fh == INVALID_HANDLE_VALUE) {
@@ -471,6 +472,7 @@ int main(int argc, char **argv)
 
 	// Get my thread ID and jump to ROM boot routine
 	emul_thread = GetCurrentThread();
+	name_this_thread("Emulation");
 	D(bug("Jumping to ROM\n"));
 	jump_to_rom(ROMBase + 0x310000);
 	D(bug("Returned from ROM\n"));
@@ -694,6 +696,7 @@ static void nvram_watchdog(void)
 
 static DWORD nvram_func(void *arg)
 {
+	name_this_thread("NVRAM");
 	while (!nvram_thread_cancel) {
 		for (int i=0; i<60 && !nvram_thread_cancel; i++)
 			Delay_usec(999999);		// Only wait 1 second so we quit promptly when nvram_thread_cancel becomes true
@@ -710,6 +713,7 @@ static DWORD nvram_func(void *arg)
 bool tick_inhibit;
 static DWORD tick_func(void *arg)
 {
+	name_this_thread("Tick 60Hz");
 	int tick_counter = 0;
 	uint64 start = GetTicks_usec();
 	int64 ticks = 0;
@@ -733,8 +737,23 @@ static DWORD tick_func(void *arg)
 			WriteMacInt32(0x20c, TimerDateTime());
 		}
 
-		// Trigger 60Hz interrupt
-		if (PkActive() || ReadMacInt32(XLM_IRQ_NEST) == 0) {	// the pseudo-kernel masks its own
+		// Trigger 60Hz interrupt. Between an interrupt, or an entry to the
+		// 68k emulator, and its return the guest has XLM_IRQ_NEST raised,
+		// and a tick that came due then was dropped: Ticks lost time in
+		// step with the interrupt load (one tick in four with Time Manager
+		// tasks every 100 us). Give the guest up to 4 ms to come out. One
+		// reading of the level decides: a second one, with tasks that
+		// often, finds it raised again.
+		bool raise = PkActive();	// the pseudo-kernel masks its own
+		for (int i = 0; !raise && !tick_thread_cancel; i++) {
+			if (ReadMacInt32(XLM_IRQ_NEST) == 0)
+				raise = true;
+			else if (i >= 40)
+				break;
+			else
+				Delay_usec(100);
+		}
+		if (raise) {
 			SetInterruptFlag(INTFLAG_VIA);
 			TriggerInterrupt();
 		}
@@ -902,6 +921,10 @@ static void display_alert(int title_id, const char *text, int flags)
 
 void ErrorAlert(const char *text)
 {
+	// On standard error too: with "nogui" there is no box, and the
+	// emulator would leave without a word
+	fprintf(stderr, "ERROR: %s\n", text);
+	fflush(stderr);
 	if (PrefsFindBool("nogui"))
 		return;
 
@@ -916,6 +939,8 @@ void ErrorAlert(const char *text)
 
 void WarningAlert(const char *text)
 {
+	fprintf(stderr, "WARNING: %s\n", text);
+	fflush(stderr);
 	if (PrefsFindBool("nogui"))
 		return;
 

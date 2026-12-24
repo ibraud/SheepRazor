@@ -26,11 +26,32 @@
  *  implements for the emulator and tests/newworld for a machine of its own.
  *
  *  One CPU. The blue task is the emulator with its native code; MP tasks
- *  are coroutines on the CPU thread, each running until it waits, delays
- *  or yields. Blue is never given an object while it waits: a wait it
- *  cannot meet at once returns kMPTimeoutErr (duration 0) or
- *  kMPBlueBlockingErr, and blue asks again. Arguments and results are in
- *  r3-r10 as the NanoKernel's handlers use them.
+ *  are coroutines on the CPU thread. Blue is never given an object while
+ *  it waits: a wait it cannot meet at once returns kMPTimeoutErr (duration
+ *  0) or kMPBlueBlockingErr, and blue asks again. Arguments and results
+ *  are in r3-r10 as the NanoKernel's handlers use them.
+ *
+ *  Sharing the CPU. The rules are Apple's ("Multiprocessing Services":
+ *  Task Scheduling, MPSetTaskWeight, MPYield) and those the NanoKernel's
+ *  author gave in public (comp.sys.mac.programmer.help, 2001-10-25):
+ *  - blue ("the Mac OS task") is one of the tasks that share the CPU;
+ *  - a task runs until it ends, blocks or is preempted; when its time is
+ *    up it goes to the end of the queue of ready tasks;
+ *  - its time is its weight's share (1 to 10000, 100 unless
+ *    MPSetTaskWeight says otherwise, blue's too) of the ready tasks' weights;
+ *  - 68k interrupts come before everything: blue takes the CPU for one at
+ *    once, and gives it back to the task it took it from;
+ *  - a task that was blocked and can go on runs before the ready ones that
+ *    were not, for one slice at most; blue the same when its wait ends.
+ *  Neither source gives the length of a slice: here weight 100 gets
+ *  PK_SLICE_MS (set_slice()). All of it happens in timeslice(), which the
+ *  host calls at every interrupt, and where a task or blue gives the CPU
+ *  up. The host's alarm (PkHost::alarm) brings an interrupt when a slice
+ *  ends while more than one can run; with one it is never set, and a
+ *  system without ready MP tasks runs as it did before there were slices.
+ *  Blue loses the CPU only where the host says it may (blue_preemptible).
+ *  set_preempt(false) is the kernel as it was: a task runs until it waits,
+ *  delays, yields or ends, and blue until it sleeps.
  *
  *  Waiting and waking. Everything here runs on the emulation thread alone:
  *  the MP calls, the tasks, the timers and every post to an object. So "is
@@ -86,6 +107,10 @@ const uint32_t PK_PAGE_QUEUE = 0x00040001;
 const uint32_t PK_RAM_AREA = 0x000a0001;
 const uint32_t PK_CPU = 0x00020001;
 
+const uint32_t PK_WEIGHT_DEFAULT = 100, PK_WEIGHT_MAX = 10000;	// MPSetTaskWeight
+const unsigned PK_SLICE_MS = 10;				// the slice of weight 100; our choice, see above
+const unsigned PK_LEND_US = 250;				// blue with an interrupt of its own is looked at again this often
+
 const uint32_t PK_DURATION_FOREVER = 0x7fffffff;
 const uint32_t PK_PROCESS_TERMINATED = 2;		// PkObj::process.flags
 const uint32_t PK_EVENT_SWI = 0x10;				// PkObj::event.swi: the group interrupts the 68k, at the level in the low 4 bits
@@ -135,6 +160,10 @@ struct PkTask {
 	PkRegs regs;
 	uint64_t wait_due;		// T_DELAYED: when the delay ends (time base)
 	uint32_t entry, toc, r12, lr0, term_q;
+	uint32_t weight;		// MPSetTaskWeight
+	uint64_t turn;			// T_READY: its place in the queue; the lowest runs first
+	bool fresh;				// T_READY: it was blocked and has not run since: before those that were not
+	uint64_t left;			// T_READY: what is left of the slice blue took it from; 0 for a whole one
 };
 
 // What a call did: DONE, the caller goes on after it with its results in
@@ -176,6 +205,15 @@ public:
 	// A host interrupt nobody has taken yet
 	virtual bool host_interrupt(void) = 0;
 
+	// Sharing the CPU. alarm: bring an interrupt, and with it a call of
+	// PkMp::timeslice, when the time base reaches due at the latest; 0
+	// takes the request back. Only the last request counts.
+	virtual void alarm(uint64_t due) = 0;
+	// May blue lose the CPU to an MP task where it is now? Not inside a
+	// call of the emulator's own (an EmulOp, a native routine) and not
+	// while the 68k masks interrupts or handles one.
+	virtual bool blue_preemptible(void) = 0;
+
 	virtual void log(const char *fmt, ...) = 0;
 };
 
@@ -202,6 +240,21 @@ public:
 	// brought before a wait of its may sleep again
 	void host_interrupt_taken(void) { watch.clear(); }
 
+	// An interrupt came (irq: with something for the 68k that it has not
+	// taken yet), or the alarm. The slices are shared out here: see the
+	// top of this file. True if other registers are live now; they are
+	// loaded with the pc to go on at.
+	bool timeslice(bool irq);
+	// Slices on or off (the default: on), and the slice of weight 100
+	void set_preempt(bool on) { preempt = on; }
+	bool preempts(void) const { return preempt; }
+	void set_slice_ms(unsigned ms) { slice_ms = ms < 1 ? 1 : ms > 1000 ? 1000 : ms; }
+	unsigned slice_length_ms(void) const { return slice_ms; }
+	// The time asked of PkHost::alarm has come: timeslice() has work
+	bool alarm_passed(void) const { return alarm_due != 0 && host.timebase() >= alarm_due; }
+	// Blue was switched out by timeslice() or its own yield and can run
+	bool blue_waits_its_turn(void) const { return blue_ready; }
+
 	// The task whose registers are live: PK_BLUE or an MP task
 	uint32_t current(void) const { return cur; }
 	uint32_t current_label(void) const;
@@ -220,6 +273,11 @@ public:
 		unsigned long long longest_us;	// the longest single sleep
 		unsigned long over_1s;			// sleeps over a second: with the 60 Hz tick, none
 		unsigned long early;			// sleeps a kick ended within 50 us: it came while blue ran
+		unsigned long task_preempts;	// MP tasks blue took the CPU from (an interrupt, or its wait ended)
+		unsigned long task_slices;		// MP tasks whose slice ended with another to run
+		unsigned long blue_slices;		// blue's slices that ended with an MP task to run
+		unsigned long blue_lends;		// times blue, switched out, got the CPU for an interrupt
+		unsigned long blue_held;		// times blue kept the CPU past its slice: it was not preemptible
 	};
 	Stats stats;
 
@@ -268,11 +326,23 @@ private:
 	void fire(const PkNotify &n);
 
 	// The scheduler
-	uint64_t next_due(void) const;
+	uint64_t next_due(bool with_blue = true) const;
 	PkTask *next_ready(void);
 	int blue_wake_reason(uint64_t now) const;
 	void idle_sleep(uint64_t now);
 	void schedule(void);
+	void schedule_as_before(void);
+	uint64_t slice_of(uint32_t weight) const;
+	bool others_ready(void);
+	void set_alarm(void);
+	void run_task(PkTask *t);
+	void blue_runs(void);
+	void wake_blue(int why);
+	void resume_blue(void);
+	void lend_blue(void);
+	void task_out(PkTask &t, uint32_t pc, bool end_of_queue);
+	void blue_out(uint32_t pc, bool end_of_queue);
+	PkCall after_call(void);
 	void blue_sleep(uint32_t pc, uint64_t due);
 	void task_wait(uint32_t id, uint64_t due, PkTaskState st);
 	PkCall wait_or_refuse(uint32_t id, uint32_t dur);
@@ -290,6 +360,7 @@ private:
 	PkCall mp_is_blue(uint32_t *g, int);
 	PkCall mp_current_task(uint32_t *g, int);
 	PkCall mp_yield(uint32_t *g, int);
+	PkCall mp_set_task_weight(uint32_t *g, int);
 	PkCall mp_delay_until(uint32_t *g, int blue_may);
 	PkCall mp_set_task_label(uint32_t *g, int);
 	PkCall mp_set_task_type(uint32_t *g, int);
@@ -338,6 +409,19 @@ private:
 	uint32_t blue_pid;
 	uint32_t last_run;
 	uint32_t swi_cr;			// interrupt CR bits for the emulator
+
+	// Sharing the CPU
+	bool preempt;				// slices are on; survives reset()
+	unsigned slice_ms;			// the slice of weight 100; survives reset()
+	uint64_t slice_end;			// when the running one's slice ends
+	uint64_t hold;				// blue kept the CPU past that: how long until the next look
+	bool contended;				// blue runs and its slice counts: a task is ready
+	uint64_t turn_next;			// the next place at the end of the queue
+	uint32_t blue_weight;
+	bool blue_ready;			// blue was switched out where it ran and can go on (it does not sleep)
+	uint64_t blue_turn, blue_left;	// as PkTask's, while blue_ready
+	bool blue_lent;				// blue runs for an interrupt, out of turn
+	uint64_t alarm_due;			// the last request to PkHost::alarm
 };
 
 #endif

@@ -36,6 +36,7 @@ AC_ARG_ENABLE(fbdev-dga,    [  --enable-fbdev-dga      use direct frame buffer a
 AC_ARG_ENABLE(xf86-dga,     [  --enable-xf86-dga       use the XFree86 DGA extension [default=yes]], [WANT_XF86_DGA=$enableval], [WANT_XF86_DGA=yes])
 AC_ARG_ENABLE(xf86-vidmode, [  --enable-xf86-vidmode   use the XFree86 VidMode extension [default=yes]], [WANT_XF86_VIDMODE=$enableval], [WANT_XF86_VIDMODE=yes])
 AC_ARG_ENABLE(vosf,         [  --enable-vosf           enable video on SEGV signals [default=no]], [WANT_VOSF=$enableval], [WANT_VOSF=no])
+AC_ARG_ENABLE(strict,       [  --enable-strict         development build: stop at a guest fault, for diagnosis (prefs item strict, SS_STRICT) [default=no]], [WANT_STRICT=$enableval], [WANT_STRICT=no])
 AC_ARG_ENABLE(standalone-gui,[  --enable-standalone-gui enable a standalone GUI prefs editor [default=no]], [WANT_STANDALONE_GUI=$enableval], [WANT_STANDALONE_GUI=no])
 AC_ARG_WITH(esd,            [  --with-esd              support ESD for sound under Linux/FreeBSD [default=yes]], [WANT_ESD=$withval], [WANT_ESD=yes])
 AC_ARG_WITH(gtk,            [  --with-gtk              use GTK 2 or 3 for user interface [default=any]],
@@ -47,7 +48,7 @@ AC_ARG_WITH(gtk,            [  --with-gtk              use GTK 2 or 3 for user i
    esac],
   [WANT_GTK="any"])
 AC_ARG_WITH(mon,            [  --with-mon              use mon as debugger [default=yes]], [WANT_MON=$withval], [WANT_MON=no])
-AC_ARG_WITH(dgcc,           [  --with-dgcc=COMPILER    use C++ COMPILER to compile synthetic opcodes or 'precompiled'], [DYNGEN_CC=$withval], [DYNGEN_CC=precompiled])
+AC_ARG_WITH(dgcc,           [  --with-dgcc=COMPILER    use C++ COMPILER to compile synthetic opcodes or 'precompiled'], [DYNGEN_CC=$withval; DYNGEN_CC_GIVEN=yes], [DYNGEN_CC=precompiled; DYNGEN_CC_GIVEN=no])
 
 AC_ARG_WITH(bincue,   
   AS_HELP_STRING([--with-bincue], [Allow cdrom image files in bin/cue mode]))
@@ -1233,6 +1234,11 @@ else
     WANT_VOSF=no
 fi
 
+dnl A development build stops at a guest fault unless the prefs or SS_STRICT say otherwise
+if [[ "x$WANT_STRICT" = "xyes" ]]; then
+    AC_DEFINE(SHEEPRAZOR_STRICT, 1, [Define to 1 for a build that stops at a guest fault by default (strict mode).])
+fi
+
 dnl Linux on AArch64 does not let a program map page 0 (vm.mmap_min_addr),
 dnl which real addressing needs. Use direct addressing there by default;
 dnl the AArch64 JIT needs it. The offset, 256 GB, leaves the guest's 4 GB
@@ -1241,10 +1247,25 @@ dnl pages, three levels, as in the Raspberry Pi's kernel8), and below the
 dnl program and the libraries, which Linux places from 2/3 of that space
 dnl upwards. One build then runs on 4 KB- and 16 KB-page kernels alike.
 dnl (macOS uses 0x400000000000, which a 39-bit space cannot hold.)
+dnl
+dnl Linux on x86-64 does not let one either (vm.mmap_min_addr is 65536 on
+dnl a stock kernel, and changing it needs root). Direct addressing with an
+dnl offset of 64 KB is real addressing moved up past that limit: guest
+dnl memory, the code cache and the executable (ldscripts/linux-x86_64.ld
+dnl links it at 0x78048000) all stay below 2 GB, where the dyngen JIT's
+dnl code reaches them. Its ops are then compiled here, with the offset in
+dnl them (the precompiled ones have none). --enable-addressing=real builds
+dnl as before, for a host where page 0 can be mapped.
 if [[ "x$WANT_ADDRESSING_DEFAULT" = "xyes" ]]; then
   case "$host" in
     aarch64-*-linux*)
       WANT_ADDRESSING_MODE="direct"; NATMEM_OFFSET=0x4000000000;;
+    x86_64-*-linux*)
+      WANT_ADDRESSING_MODE="direct"; NATMEM_OFFSET=0x10000;;
+  esac
+elif [[ "$WANT_ADDRESSING_MODE" = "direct" -a -z "$NATMEM_OFFSET" ]]; then
+  case "$host" in
+    x86_64-*-linux*) NATMEM_OFFSET=0x10000;;
   esac
 fi
 
@@ -1620,6 +1641,25 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
     esac
   fi
 
+  dnl The precompiled dyngen ops add no offset to guest addresses. Under
+  dnl direct addressing the ops are compiled with the C++ compiler instead,
+  dnl on Linux on x86-64, where that is tested; elsewhere on x86, and with
+  dnl --with-dgcc=precompiled, the dyngen JIT is left out.
+  if [[ "x$WANT_JIT" = "xyes" -a "x$WANT_AARCH64_JIT" != "xyes" ]]; then
+    case "$WANT_ADDRESSING_MODE:$host:$DYNGEN_CC" in
+      direct,*:x86_64-*-linux*:precompiled)
+        if [[ "x$DYNGEN_CC_GIVEN" = "xyes" ]]; then
+          AC_MSG_WARN([The precompiled dyngen ops need real addressing; building without the JIT.])
+          WANT_JIT=no
+        else
+          DYNGEN_CC=$CXX
+        fi;;
+      direct,*:i?86-*:precompiled | direct,*:x86_64-*:precompiled)
+        AC_MSG_WARN([The precompiled dyngen ops need real addressing; building without the JIT.])
+        WANT_JIT=no;;
+    esac
+  fi
+
   dnl Enable JIT compiler, if possible
   if [[ "x$WANT_JIT" = "xyes" ]]; then
     ac_cv_use_dyngen_precompiled=no
@@ -1682,6 +1722,22 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
       case $host_cpu in
       i?86)
         DYNGEN_OP_FLAGS="-fomit-frame-pointer"
+        ;;
+      x86_64)
+        dnl Ops compiled here (not the precompiled ones): each must be one
+        dnl straight piece of code that ends in its ret, with parameters
+        dnl and the emulator's own data at absolute 32-bit addresses (the
+        dnl executable is not position-independent) and none of what a
+        dnl distribution's compiler adds by default.
+        if [[ "$DYNGEN_CC" != "precompiled" -a "x$ac_cv_object_format" = "xelf" ]]; then
+          DYNGEN_OP_FLAGS="-fomit-frame-pointer -mcmodel=small -fno-jump-tables -fno-asynchronous-unwind-tables"
+          for dyngen_flag in -fno-pic -fno-pie -fcf-protection=none -fno-stack-clash-protection -U_FORTIFY_SOURCE; do
+            if echo 'int dyngen_flag_test;' | $DYNGEN_CC -x c++ $dyngen_flag -Werror -c -o conftest.dgo - >/dev/null 2>&1; then
+              DYNGEN_OP_FLAGS="$DYNGEN_OP_FLAGS $dyngen_flag"
+            fi
+            rm -f conftest.dgo
+          done
+        fi
         ;;
       mips)
         DYNGEN_OP_FLAGS="-fno-delayed-branch -mno-abicalls"
@@ -1827,6 +1883,7 @@ echo XFree86 VidMode support .......... : $WANT_XF86_VIDMODE
 echo Using PowerPC emulator ........... : $EMULATED_PPC
 echo Enable JIT compiler .............. : $WANT_JIT
 echo Enable video on SEGV signals ..... : $WANT_VOSF
+echo Strict mode by default ........... : $WANT_STRICT
 echo ESD sound support ................ : $WANT_ESD
 echo GTK user interface ............... : $WANT_GTK
 echo mon debugger support ............. : $WANT_MON

@@ -116,6 +116,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   BasiliskII/src/Unix/configure.ac
   BasiliskII/src/Unix/prefs_editor_gtk3.cpp
   BasiliskII/src/Unix/timer_unix.cpp
+  BasiliskII/src/Windows/timer_windows.cpp
   BasiliskII/src/adb.cpp
   BasiliskII/src/audio.cpp
   BasiliskII/src/extfs.cpp
@@ -148,10 +149,12 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/Windows/user_strings_windows.cpp
   SheepRazor/src/Windows/SheepShaver.ico  (new art)
   SheepRazor/src/emul_op.cpp
+  SheepRazor/src/ether.cpp
   SheepRazor/src/gfxaccel.cpp
   SheepRazor/src/include/cpu_emulation.h
   SheepRazor/src/include/emul_op.h
   SheepRazor/src/include/main.h
+  SheepRazor/src/include/rom_patches.h
   SheepRazor/src/include/thunks.h
   SheepRazor/src/include/video.h
   SheepRazor/src/include/xlowmem.h
@@ -184,14 +187,17 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/kpx_cpu/src/mathlib/ieeefp-i386.cpp
   SheepRazor/src/kpx_cpu/src/mathlib/ieeefp.hpp
   SheepRazor/src/kpx_cpu/src/test/test-powerpc.cpp
+  SheepRazor/src/macos_util.cpp
   SheepRazor/src/main.cpp
   SheepRazor/src/name_registry.cpp
   SheepRazor/src/prefs_items.cpp
   SheepRazor/src/rom_patches.cpp
+  SheepRazor/src/serial.cpp
   SheepRazor/src/thunks.cpp
   SheepRazor/src/user_strings.cpp
   SheepRazor/src/video.cpp
   tests/test_fatal_fault_handler.py  (source paths, for the folder rename)
+  tests/fatal_fault_handler.cpp  (the stand-ins for the fault log and strict mode)
 
 From rcarmo/macemu-jit at ba4a541f (see the file headers):
 

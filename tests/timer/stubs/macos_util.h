@@ -13,4 +13,8 @@ enum {	// QElem struct
 	qType = 4
 };
 
+#ifdef TIMER_HOST
+extern uint32 TimeToMacTime(time_t t);
+#endif
+
 #endif

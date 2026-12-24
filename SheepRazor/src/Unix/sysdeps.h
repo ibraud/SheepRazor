@@ -406,6 +406,12 @@ static inline void spin_unlock(spinlock_t *lock)
 #ifdef HAVE_TEST_AND_SET_BUILTIN
 	__sync_lock_release(lock);
 #else
+	// The stores made under the lock come first. Without this barrier the
+	// compiler may write the 0 before them: GCC 16 did on x86-64, in
+	// powerpc_cpu::check_spcflags and in the JIT's op_spcflags_clear, and
+	// a flag another thread set or this one cleared in between was lost
+	// (as in Windows/sysdeps.h).
+	__asm__ __volatile__("" : : : "memory");
 	*lock = 0;
 #endif
 }
@@ -489,31 +495,6 @@ typedef struct rgb_color {
 #endif
 #ifdef X11_LOCK_TYPE
 extern X11_LOCK_TYPE x_display_lock;
-#endif
-
-// Macro for calling MacOS routines
-#define CallMacOS(type, tvect) call_macos((uintptr)tvect)
-#define CallMacOS1(type, tvect, arg1) call_macos1((uintptr)tvect, (uintptr)arg1)
-#define CallMacOS2(type, tvect, arg1, arg2) call_macos2((uintptr)tvect, (uintptr)arg1, (uintptr)arg2)
-#define CallMacOS3(type, tvect, arg1, arg2, arg3) call_macos3((uintptr)tvect, (uintptr)arg1, (uintptr)arg2, (uintptr)arg3)
-#define CallMacOS4(type, tvect, arg1, arg2, arg3, arg4) call_macos4((uintptr)tvect, (uintptr)arg1, (uintptr)arg2, (uintptr)arg3, (uintptr)arg4)
-#define CallMacOS5(type, tvect, arg1, arg2, arg3, arg4, arg5) call_macos5((uintptr)tvect, (uintptr)arg1, (uintptr)arg2, (uintptr)arg3, (uintptr)arg4, (uintptr)arg5)
-#define CallMacOS6(type, tvect, arg1, arg2, arg3, arg4, arg5, arg6) call_macos6((uintptr)tvect, (uintptr)arg1, (uintptr)arg2, (uintptr)arg3, (uintptr)arg4, (uintptr)arg5, (uintptr)arg6)
-#define CallMacOS7(type, tvect, arg1, arg2, arg3, arg4, arg5, arg6, arg7) call_macos7((uintptr)tvect, (uintptr)arg1, (uintptr)arg2, (uintptr)arg3, (uintptr)arg4, (uintptr)arg5, (uintptr)arg6, (uintptr)arg7)
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-extern uint32 call_macos(uint32 tvect);
-extern uint32 call_macos1(uint32 tvect, uint32 arg1);
-extern uint32 call_macos2(uint32 tvect, uint32 arg1, uint32 arg2);
-extern uint32 call_macos3(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3);
-extern uint32 call_macos4(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 arg4);
-extern uint32 call_macos5(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 arg4, uint32 arg5);
-extern uint32 call_macos6(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 arg4, uint32 arg5, uint32 arg6);
-extern uint32 call_macos7(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 arg4, uint32 arg5, uint32 arg6, uint32 arg7);
-#ifdef __cplusplus
-}
 #endif
 
 #endif

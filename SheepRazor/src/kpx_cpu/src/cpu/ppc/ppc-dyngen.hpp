@@ -34,7 +34,14 @@
 class powerpc_dyngen
 	: public basic_dyngen
 {
-#ifndef REG_T3
+	// T3 is kept here where the host has no register for it: 32-bit x86
+	// (dyngen-target-exec.h has no AREG4 there). The host decides, not
+	// whether dyngen-exec.h and its REG_T3 came before this header: a
+	// member that only some files saw moved everything after it in
+	// powerpc_cpu by 8 bytes for the others on x86-64, fp_last among it.
+	// ppc-jit.cpp checks that the two agree.
+#if defined(__i386__)
+#define POWERPC_DYNGEN_T3_IN_MEMORY 1
 	uintptr reg_T3;
 #endif
 

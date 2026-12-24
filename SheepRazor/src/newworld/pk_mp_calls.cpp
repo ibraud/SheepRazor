@@ -40,6 +40,7 @@ const PkMp::Service PkMp::services[] = {
 	{11, &PkMp::mp_is_blue, 0},					// is task r3 the blue task
 	{12, &PkMp::mp_current_task, 0},			// MPCurrentTaskID
 	{13, &PkMp::mp_yield, 0},					// MPYieldWithHint
+	{14, &PkMp::mp_set_task_weight, 0},			// MPSetTaskWeight
 	{15, &PkMp::mp_create, ID_QUEUE},			// MPCreateQueue -> r4
 	{16, &PkMp::mp_delete_waitable, ID_QUEUE},	// MPDeleteQueue
 	{17, &PkMp::mp_notify_queue, 0},			// MPNotifyQueue
@@ -114,7 +115,12 @@ PkCall PkMp::call(uint32_t sel)
 {
 	poll_timers();
 	const Service *s = find_service(sel);
-	return s ? (this->*s->fn)(host.gpr(), s->arg) : CALL_UNKNOWN;
+	if (!s)
+		return CALL_UNKNOWN;
+	const PkCall done = (this->*s->fn)(host.gpr(), s->arg);
+	if (preempt && done == CALL_DONE && !tasks.empty())
+		return after_call();
+	return done;
 }
 
 static inline PkCall fail(uint32_t *g, int err)
@@ -206,6 +212,7 @@ PkCall PkMp::mp_create_task(uint32_t *g, int)
 	PkTask t = PkTask();
 	t.id = id;
 	t.state = T_CREATED;
+	t.weight = PK_WEIGHT_DEFAULT;
 	t.term_q = g[4];
 	t.lr0 = g[6];
 	t.r12 = g[7];
@@ -235,6 +242,7 @@ PkCall PkMp::mp_start_task(uint32_t *g, int)
 	t.regs.lr = t.lr0;
 	t.regs.cr = 0;
 	t.state = T_READY;
+	t.turn = turn_next++;
 	host.log("task %08x started: pc %08x r1 %08x r3 %08x\n", g[3], t.entry, g[8], g[5]);
 	return ok(g);
 }
@@ -281,6 +289,21 @@ PkCall PkMp::mp_current_task(uint32_t *g, int)
 PkCall PkMp::mp_yield(uint32_t *g, int)
 {
 	g[3] = 0;
+	if (preempt) {
+		// To the end of the queue, if anyone else can run
+		if (cur == PK_BLUE) {
+			if (!next_ready())
+				return CALL_DONE;
+			stats.delays++;
+			blue_out(host.pc() + 4, true);
+			schedule();
+			return CALL_SWITCHED;
+		}
+		if (!others_ready() && (blue_ready || blue_wake_reason(host.timebase()) < 0))
+			return CALL_DONE;
+		task_wait(0, 0, T_READY);
+		return CALL_SWITCHED;
+	}
 	bool ready = false;
 	for (std::map<uint32_t, PkTask>::const_iterator it = tasks.begin(); it != tasks.end(); ++it)
 		if (it->second.state == T_READY)
@@ -305,9 +328,31 @@ PkCall PkMp::mp_delay_until(uint32_t *g, int blue_may)
 	}
 	if (!blue_may)
 		return fail(g, kMPBlueBlockingErr);
+	// A time that has passed, with a task ready: as a yield. Asleep until
+	// "now", blue would be the first to run again.
+	if (preempt && due <= host.timebase() && next_ready())
+		return mp_yield(g, 0);
 	// schedule() returns at once when something blue watches is there
 	blue_sleep(host.pc() + 4, due ? due : 1);
 	return CALL_SWITCHED;
+}
+
+// MPSetTaskWeight(task, weight r4): 1 to 10000. Blue has one too. What
+// the NanoKernel answers to a weight outside the range is not documented;
+// here it is brought into it.
+PkCall PkMp::mp_set_task_weight(uint32_t *g, int)
+{
+	if (!lookup(g[3], ID_TASK))
+		return fail(g, kMPInvalidIDErr);
+	const uint32_t w = g[4] < 1 ? 1 : g[4] > PK_WEIGHT_MAX ? PK_WEIGHT_MAX : g[4];
+	if (g[3] == PK_BLUE)
+		blue_weight = w;
+	else {
+		std::map<uint32_t, PkTask>::iterator it = tasks.find(g[3]);
+		if (it != tasks.end())
+			it->second.weight = w;
+	}
+	return ok(g);
 }
 
 // A task's label (r4)
@@ -440,14 +485,30 @@ PkCall PkMp::mp_enter_critical_region(uint32_t *g, int)
 	return ok(g);
 }
 
-// MPExitCriticalRegion(id, key r4): the longest-waiting task gets it next
+// MPExitCriticalRegion(id, key r4): the longest-waiting task gets it next.
+//
+// Who may exit. The MP API: "If the task does not own the critical region
+// ..., MPExitCriticalRegion returns kMPInsufficientResourcesErr". Here the
+// owner is known by the key: the guest's MP library keeps a word for each
+// task and passes it to both calls (r5 on entry, r4 on exit; blue's is 1
+// on 9.2.2), and hands the kernel's result to its caller as it is, doing
+// nothing else with an error. So an exit with another key, or of a region
+// nobody is in, is refused and leaves the region as it was; the task
+// itself is not compared. Seen on 9.2.2 (2026-12-22: a boot, the Finder
+// idle, QuickTime Player opened): 681 entries and as many exits of 6
+// regions, all by blue with key 1, none nested, none refused. With no case
+// of a refusal, nor of two tasks with one key, the check stays as it is; a
+// refusal goes to PK_LOG whenever it happens, so that one shows.
 PkCall PkMp::mp_exit_critical_region(uint32_t *g, int)
 {
 	PkObj *c = lookup(g[3], ID_CRITICAL);
 	if (!c)
 		return fail(g, kMPInvalidIDErr);
-	if (!c->crit.depth || c->crit.key != g[4])
+	if (!c->crit.depth || c->crit.key != g[4]) {
+		host.log("mp 28: exit of critical region %08x refused: task %08x key %08x; in it: task %08x key %08x, depth %u\n",
+			g[3], cur, g[4], c->crit.depth ? c->crit.owner : 0, c->crit.depth ? c->crit.key : 0, (unsigned)c->crit.depth);
 		return fail(g, kMPInsufficientResourcesErr);
+	}
 	if (--c->crit.depth == 0) {
 		if (PkTask *t = first_waiter(g[3])) {
 			c->crit.depth = 1;

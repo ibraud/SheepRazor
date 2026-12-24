@@ -1,22 +1,22 @@
 /*
- *  gputest.cpp - Run the RAVE engine's GPU backend without the emulator
+ *  gputest.cpp - Run the GPU back end (RAVE's and OpenGL's) without the emulator
  *
- *  Builds SheepRazor/src/rave/rave_gpu.cpp as it is, draws a few
+ *  Builds SheepRazor/src/gpu/gpu_sdl.cpp as it is, draws a few
  *  triangles into a small target and checks the pixels that come back.
  *  It is the way to try a kind of GPU (SDL_GPU_DRIVER=vulkan, direct3d12,
  *  metal) on a host where the emulator itself is not set up.
  *
- *    c++ -std=c++17 -Itools/rave/gputest -ISheepRazor/src/rave \
- *        tools/rave/gputest/gputest.cpp SheepRazor/src/rave/rave_gpu.cpp \
+ *    c++ -std=c++17 -Itools/gpu/gputest -ISheepRazor/src/gpu \
+ *        tools/gpu/gputest/gputest.cpp SheepRazor/src/gpu/gpu_sdl.cpp \
  *        $(pkg-config --cflags --libs sdl3) -o gputest
  *
  *  Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
  */
 
 #include "sysdeps.h"
-#include "rave_gpu.h"
+#include "gpu.h"
 
-using namespace rave_gpu;
+using namespace gpu;
 
 static const int W = 64, H = 64;
 static uint32 pixels[W * H];
@@ -105,7 +105,17 @@ static void check_frame()
 	expect("colour halfway along its top edge", 8, 32, 0x780087);
 }
 
-int main(int, char **)
+// "gputest forbid": told not to use the GPU before its first use, the back
+// end has none and gives the reason as its driver's name
+static int forbid_test()
+{
+	Forbid("told not to");
+	const bool ok = !Available() && !strcmp(DriverName(), "told not to") && TargetNew(W, H) == NULL;
+	printf("%s forbidden: available %d, driver \"%s\"\n", ok ? "ok  " : "FAIL", (int)Available(), DriverName());
+	return ok ? 0 : 1;
+}
+
+int main(int argc, char **argv)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
 		printf("SDL_Init: %s; trying without a display\n", SDL_GetError());
@@ -115,6 +125,8 @@ int main(int, char **)
 			return 2;
 		}
 	}
+	if (argc > 1 && !strcmp(argv[1], "forbid"))
+		return forbid_test();
 	if (!Available()) {
 		printf("no GPU: %s\n", DriverName());
 		return 2;

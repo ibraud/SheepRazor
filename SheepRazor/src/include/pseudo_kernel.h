@@ -21,6 +21,8 @@
 #ifndef PSEUDO_KERNEL_H
 #define PSEUDO_KERNEL_H
 
+#include "sysdeps.h"
+
 /*
  *  Later NewWorld ROMs (the 9.1 to 9.2.2 "Mac OS ROM" files) carry a
  *  NanoKernel that the classic SheepShaver ROM patches cannot fix up. With
@@ -33,12 +35,21 @@
 
 struct powerpc_registers;
 
+// Hands the core its table of the routines below and the sound chip's
+// (core_hooks.h); at start-up, before the ROM is patched
+extern void PkRegister(void);
+
 // Detect a ROM that needs the pseudo-kernel; called from PatchROM on the
 // decoded image before any patch is applied
 extern bool PkDetect(void);
 
 // True once PkDetect() has accepted the ROM
 extern bool PkActive(void);
+
+// Where the machine's I/O chip is for the guest (the mac-io area PkStart
+// maps, plain memory that reads as zero where no device is); 0 without
+// the pseudo-kernel
+extern uint32 PkMacIOBase(void);
 
 // The NanoKernel version of the ROM, v02.28 being 0x0228 (9.2.2); valid
 // after PkDetect()
@@ -64,18 +75,19 @@ extern bool PkGuestReset(void);
 // anything else is allocated; it does something on 32-bit Windows only
 extern void PkReserveAreas(void);
 
-// The ROM shadow that PkStart maps (read-only use by the JIT's helpers):
-// PkRomShadowSize is 0 until it is mapped
-extern uint32 PkRomShadowBase, PkRomShadowSize;
-
 // The emulator's kernel trap table (a NATIVE_PK_CALL in each slot)
 extern void PkHandleTrap(powerpc_registers *r);
 
 // sc; returns true if handled (the handler then sets pc)
 extern bool PkHandleSyscall(powerpc_registers *r);
 
-// A host interrupt (60 Hz tick and the like) for the guest
-extern void PkHandleInterrupt(powerpc_registers *r);
+// A host interrupt (60 Hz tick and the like) for the guest. nested: it came
+// inside a call of the emulator's own that runs guest code (an EmulOp, a
+// native routine), not in the CPU's main loop
+extern void PkHandleInterrupt(powerpc_registers *r, bool nested);
+// The MP scheduler's own interrupt (the end of a slice) is due: an
+// interrupt that carries no flag is still one for PkHandleInterrupt
+extern bool PkSliceDue(void);
 // Called by TriggerInterrupt, from any thread: ends the sleep of the
 // emulation thread while no task can run
 extern void PkKick(void);

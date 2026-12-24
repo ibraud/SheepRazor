@@ -40,7 +40,6 @@
 #include "version.h"
 #include "thunks.h"
 #include "icon_depth.h"
-#include "opengl.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -123,17 +122,6 @@ struct VideoContext {
 };
 
 static ExtraDisplay extras[VIDEO_EXTRA_MAX];
-
-// Where the others' frame buffers lie, once the first of them is set up (0
-// until then): all VIDEO_EXTRA_MAX slots, whether a display uses its slot or
-// not. Mapped memory all of it, as the first display's is: the JIT's checks
-// of guest loads and stores (sheepshaver_glue.cpp) take it as such, instead
-// of asking the host about the page at each access. The slots are part of
-// the reserved area, mapped read/write at start-up and never released or
-// remapped (vm_alloc.cpp; vm_release_framebuffer does nothing there), so
-// the range holds through changes of mode, depth or size and through
-// displays coming and going.
-uint32 video_extra_start = 0, video_extra_end = 0;
 
 static VideoContext primary_ctx = { VModes, &cur_mode, &screen_base, &save_conf_id, &save_conf_mode, true, NULL };
 static VideoContext extra_ctx[VIDEO_EXTRA_MAX];
@@ -229,10 +217,6 @@ bool video_new_display_size(int w, int h) { return false; }
 uint32 video_display_size_id(void) { return 0; }
 bool video_has_held_sizes(void) { return false; }
 bool video_mode_held(uint32 id) { return false; }
-#else
-extern uint32 video_display_size_id(void);
-extern bool video_has_held_sizes(void);
-extern bool video_mode_held(uint32 id);
 #endif
 
 static ExtraDisplay *extra_display(int index)
@@ -360,6 +344,15 @@ void NQDMisc(uint32 arg1, uintptr arg2)
 
 // Prototypes
 static int16 set_gamma(VidLocals *csSave, uint32 gamma);
+
+// Who hears of a new gamma table (video.h); nobody until one is set
+static void no_gamma_listener(void) {}
+static VideoGammaListener gamma_listener = no_gamma_listener;
+
+void VideoSetGammaListener(VideoGammaListener listener)
+{
+	gamma_listener = listener ? listener : no_gamma_listener;
+}
 
 
 /*
@@ -924,7 +917,6 @@ void VideoConnectInterrupt(void)
 		return;
 	connect_pending = false;
 	if (size_request_w) {
-		extern bool video_new_display_size(int w, int h);
 		uint32 old_id = VModes[cur_mode].viAppleID;
 		bool ok = video_new_display_size(size_request_w, size_request_h);
 		VideoLog("display now %dx%d: %s", size_request_w, size_request_h, ok ? "new mode offered" : "nothing to do");
@@ -1036,7 +1028,7 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 		}
 		if (ctx->primary) {
 			video_set_gamma(256);
-			GLGammaChanged();
+			gamma_listener();
 		}
 	} else { // User-supplied gamma table
 
@@ -1081,7 +1073,7 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 				mac_gamma[i].blue = ReadMacInt8(p_blue + (i >> shift));
 			}
 			if (ctx->primary)
-				GLGammaChanged();
+				gamma_listener();
 		}
 		video_set_gamma(256);
 	}
@@ -1972,10 +1964,6 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 			uint8 *buffer = (uint8 *)vm_reserved_at(VIDEO_FIRST_BUFFER + (size_t)i * VIDEO_EXTRA_BUFFER);
 			memset(buffer, 0, (size_t)1024 * 768 * 4);
 			x->base = Host2MacAddr(buffer);
-			if (!video_extra_end) {
-				video_extra_start = Host2MacAddr((uint8 *)vm_reserved_at(VIDEO_FIRST_BUFFER));
-				video_extra_end = video_extra_start + (uint32)(VIDEO_EXTRA_MAX * VIDEO_EXTRA_BUFFER);
-			}
 			x->data = d;
 			ctx = outer_ctx;
 			return commandKind == kImmediateIOCommandKind ? noErr : IOCommandIsComplete(commandID, noErr);

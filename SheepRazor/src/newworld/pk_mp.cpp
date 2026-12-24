@@ -26,7 +26,7 @@
 
 const uint64_t PK_NEVER = ~(uint64_t)0;		// blue_due: no time ends blue's sleep
 
-PkMp::PkMp(PkHost &host_) : host(host_)
+PkMp::PkMp(PkHost &host_) : host(host_), preempt(true), slice_ms(PK_SLICE_MS), alarm_due(0)
 {
 	memset(&blue_regs, 0, sizeof(blue_regs));
 	memset(&stats, 0, sizeof(stats));
@@ -47,6 +47,17 @@ void PkMp::reset(void)
 	blue_pid = PK_PROCESS;
 	last_run = 0;
 	swi_cr = 0;
+	slice_end = 0;
+	hold = 0;
+	contended = false;
+	turn_next = 1;
+	blue_weight = PK_WEIGHT_DEFAULT;
+	blue_ready = blue_lent = false;
+	blue_turn = blue_left = 0;
+	if (alarm_due) {
+		alarm_due = 0;
+		host.alarm(0);
+	}
 
 	PkObj o = PkObj();
 	o.cls = ID_PROCESS; o.owner = PK_PROCESS;
@@ -181,6 +192,9 @@ void PkMp::make_ready(PkTask *t, uint32_t r3)
 	t->regs.gpr[3] = r3;
 	t->state = T_READY;
 	t->wait_due = 0;
+	t->turn = turn_next++;
+	t->fresh = true;
+	t->left = 0;
 }
 
 void PkMp::make_ready_id(uint32_t tid, uint32_t r3)
@@ -340,9 +354,9 @@ void PkMp::deliver_interrupts(void)
 // The first time something is due that schedule() must be awake for: the
 // end of blue's delay or wait, an armed timer, the end of a task's wait or
 // delay. PK_NEVER for none.
-uint64_t PkMp::next_due(void) const
+uint64_t PkMp::next_due(bool with_blue) const
 {
-	uint64_t due = blue_due;
+	uint64_t due = with_blue ? blue_due : PK_NEVER;
 	const uint64_t w = waits.next_due();
 	if (w && w < due)
 		due = w;
@@ -355,9 +369,22 @@ uint64_t PkMp::next_due(void) const
 	return due;
 }
 
-// The ready tasks take turns: the first one after the last that ran
+// The ready task that runs next: one that was blocked before those that
+// were not, and among equals the one that has been ready longest. Without
+// slices they take turns: the first one after the last that ran.
 PkTask *PkMp::next_ready(void)
 {
+	if (preempt) {
+		PkTask *best = NULL;
+		for (std::map<uint32_t, PkTask>::iterator it = tasks.begin(); it != tasks.end(); ++it) {
+			PkTask &t = it->second;
+			if (t.state != T_READY)
+				continue;
+			if (!best || (t.fresh != best->fresh ? t.fresh : t.turn < best->turn))
+				best = &t;
+		}
+		return best;
+	}
 	std::map<uint32_t, PkTask>::iterator it = tasks.upper_bound(last_run);
 	for (int pass = 0; pass < 2; pass++) {
 		for (; it != tasks.end(); ++it)
@@ -419,7 +446,7 @@ void PkMp::idle_sleep(uint64_t now)
 // - blue's time (blue_due) is up.
 // With nothing to run this is the machine's idle loop, and it sleeps until
 // the first time anything is due, or a kick.
-void PkMp::schedule(void)
+void PkMp::schedule_as_before(void)
 {
 	for (;;) {
 		poll_timers();
@@ -450,6 +477,308 @@ void PkMp::schedule(void)
 	}
 }
 
+
+/*
+ *  Sharing the CPU (see pk_mp.h)
+ */
+
+uint64_t PkMp::slice_of(uint32_t weight) const
+{
+	const uint64_t s = (uint64_t)slice_ms * host.timebase_hz() / 1000 * weight / PK_WEIGHT_DEFAULT;
+	return s ? s : 1;
+}
+
+// Can anyone run besides the one that does?
+bool PkMp::others_ready(void)
+{
+	return next_ready() != NULL || (cur != PK_BLUE && blue_ready);
+}
+
+// Ask the host for an interrupt when the running one's slice ends, if
+// another can run then; under an MP task also when anything else is due
+// (blue's sleep, a timer, a wait or a delay), since a task that computes
+// makes no call that would look. With nobody else to run and nothing due
+// there is no alarm.
+void PkMp::set_alarm(void)
+{
+	uint64_t due = PK_NEVER;
+	if (cur == PK_BLUE) {
+		if ((contended || blue_lent) && next_ready())
+			due = slice_end;
+	} else if (cur != 0) {
+		if (others_ready())
+			due = slice_end;
+		const uint64_t d = next_due(!blue_ready);
+		if (d < due)
+			due = d;
+	}
+	if (due == PK_NEVER)
+		due = 0;
+	else if (due == 0)
+		due = 1;
+	if (due != alarm_due) {
+		alarm_due = due;
+		host.alarm(due);
+	}
+}
+
+// The task's registers become the live ones, for what is left of the
+// slice blue took it from or for a whole one
+void PkMp::run_task(PkTask *t)
+{
+	last_run = t->id;
+	t->state = T_RUNNING;
+	t->fresh = false;
+	host.load_regs(t->regs);
+	cur = t->id;
+	slice_end = host.timebase() + (t->left ? t->left : slice_of(t->weight));
+	t->left = 0;
+	set_alarm();
+}
+
+void PkMp::blue_runs(void)
+{
+	if (cur != PK_BLUE) {
+		host.load_regs(blue_regs);
+		cur = PK_BLUE;
+	}
+	blue_ready = false;
+	hold = 0;
+}
+
+// Blue's sleep ends; why is a WAKE_ value
+void PkMp::wake_blue(int why)
+{
+	stats.wakes[why]++;
+	blue_wake = false;
+	kicked = false;
+	watch.clear();
+	blue_due = 0;
+	blue_runs();
+	blue_lent = false;
+	slice_end = host.timebase() + slice_of(blue_weight);
+	contended = next_ready() != NULL;
+	deliver_interrupts();
+	set_alarm();
+}
+
+// Blue, switched out where it ran, has its turn
+void PkMp::resume_blue(void)
+{
+	blue_runs();
+	blue_lent = false;
+	watch.clear();				// others ran meanwhile: its next refused wait is answered at once
+	slice_end = host.timebase() + (blue_left ? blue_left : slice_of(blue_weight));
+	blue_left = 0;
+	contended = next_ready() != NULL;
+	deliver_interrupts();
+	set_alarm();
+}
+
+// Blue, switched out where it ran, gets the CPU for an interrupt of its
+// own. It keeps its place in the queue: timeslice() takes the CPU back
+// once the interrupt is done.
+void PkMp::lend_blue(void)
+{
+	blue_runs();
+	blue_lent = true;
+	blue_wake = false;
+	kicked = false;
+	slice_end = host.timebase() + (uint64_t)PK_LEND_US * host.timebase_hz() / 1000000;
+	stats.blue_lends++;
+	deliver_interrupts();
+	set_alarm();
+}
+
+// The running task stops, to go on at pc: at the end of the queue with a
+// whole slice to come, or where it is with the rest of this one
+void PkMp::task_out(PkTask &t, uint32_t pc, bool end_of_queue)
+{
+	host.save_regs(t.regs, pc);
+	t.state = T_READY;
+	t.fresh = false;
+	if (end_of_queue) {
+		t.turn = turn_next++;
+		t.left = 0;
+	} else {
+		const uint64_t now = host.timebase();
+		t.left = slice_end > now ? slice_end - now : 1;
+	}
+	cur = 0;
+}
+
+// Blue stops where it runs, to go on at pc. Lent the CPU, it has its
+// place in the queue already.
+void PkMp::blue_out(uint32_t pc, bool end_of_queue)
+{
+	host.save_regs(blue_regs, pc);
+	blue_ready = true;
+	if (end_of_queue) {
+		blue_turn = turn_next++;
+		blue_left = 0;
+	}
+	hold = 0;
+	blue_lent = false;
+	contended = false;
+	cur = 0;
+}
+
+// Nobody's registers are live: run whoever comes first.
+// - Blue asleep: it runs once something ends its sleep (an interrupt from
+//   the host, an interrupt posted for the emulator, an object it watches
+//   has something or is gone, its time is up), before any task: 68k
+//   interrupts come first, and so does a task that was blocked.
+// - Blue switched out where it ran: at once for an interrupt, else when
+//   its turn comes.
+// - Else the ready task that is first in the queue.
+// With nothing to run this is the machine's idle loop, and it sleeps until
+// the first time anything is due, or a kick.
+void PkMp::schedule(void)
+{
+	if (!preempt) {
+		schedule_as_before();
+		return;
+	}
+	for (;;) {
+		poll_timers();
+		PkTask *next = next_ready();
+		if (blue_ready) {
+			if (kicked || blue_wake || host.host_interrupt())
+				lend_blue();
+			else if (!next || (!next->fresh && blue_turn < next->turn))
+				resume_blue();
+			else
+				run_task(next);
+			return;
+		}
+		const uint64_t now = host.timebase();
+		const int why = blue_wake_reason(now);
+		if (why >= 0) {
+			wake_blue(why);
+			return;
+		}
+		if (next) {
+			run_task(next);
+			return;
+		}
+		if (alarm_due) {			// nobody runs: the sleep ends when something is due
+			alarm_due = 0;
+			host.alarm(0);
+		}
+		idle_sleep(now);
+	}
+}
+
+bool PkMp::timeslice(bool irq)
+{
+	if (!preempt || cur == 0 || tasks.empty())
+		return false;
+	const uint64_t now = host.timebase();
+	const uint64_t hz = host.timebase_hz();
+	const unsigned late = now > slice_end ? (unsigned)((now - slice_end) * 1000000 / hz) : 0;
+	if (cur != PK_BLUE) {
+		std::map<uint32_t, PkTask>::iterator it = tasks.find(cur);
+		if (it == tasks.end())
+			return false;
+		PkTask &t = it->second;
+		// Blue comes first: for an interrupt, or because its sleep ends
+		const int why = blue_ready ? -1 : irq ? (int)WAKE_IRQ : blue_wake_reason(now);
+		if (blue_ready ? (irq || blue_wake) : why >= 0) {
+			task_out(t, host.pc(), false);
+			stats.task_preempts++;
+			host.log("slice: task %08x out for blue (%s), %u us of its slice left\n", t.id,
+				blue_ready ? "an interrupt, lent" : why == WAKE_IRQ ? "an interrupt" : "its sleep ends",
+				(unsigned)(t.left * 1000000 / hz));
+			if (blue_ready)
+				lend_blue();
+			else
+				wake_blue(why);
+			return true;
+		}
+		if (now >= slice_end) {
+			if (others_ready()) {
+				task_out(t, host.pc(), true);
+				stats.task_slices++;
+				schedule();
+				host.log("slice: task %08x out at its slice's end, %u us late; %08x runs\n", t.id, late, cur);
+				return true;
+			}
+			slice_end = now + slice_of(t.weight);
+		}
+		set_alarm();
+		return false;
+	}
+
+	// Blue runs
+	if (!next_ready()) {
+		hold = 0;
+		contended = blue_lent = false;
+		set_alarm();
+		return false;
+	}
+	if (!contended && !blue_lent) {
+		// A task became ready: blue's slice counts from now
+		hold = 0;
+		contended = true;
+		slice_end = now + slice_of(blue_weight);
+	} else if (now >= slice_end) {
+		if (!irq && host.blue_preemptible()) {
+			const bool lent = blue_lent;
+			blue_out(host.pc(), !lent);
+			if (!lent)
+				stats.blue_slices++;
+			schedule();
+			host.log("slice: blue out %s, %u us late; %08x runs\n", lent ? "after its interrupt" : "at its slice's end", late, cur);
+			return true;
+		}
+		// Not here: look again soon, and later each time, up to a slice
+		// (a 68k that masks interrupts for long is not asked every 250 us)
+		stats.blue_held++;
+		host.log("slice: blue held %u us past its %s (%s)\n", late, blue_lent ? "interrupt" : "slice",
+			irq ? "an interrupt is pending" : "not preemptible here");
+		const uint64_t most = slice_of(PK_WEIGHT_DEFAULT);
+		hold = hold ? hold * 2 : (uint64_t)PK_LEND_US * hz / 1000000;
+		if (hold > most)
+			hold = most;
+		slice_end = now + hold;
+	}
+	set_alarm();
+	return false;
+}
+
+// After a call that its caller goes on from. Blue's call may have made a
+// task ready: its slice counts from now. A task's call may have given
+// blue what it sleeps for: blue runs at once, and the task goes on after
+// it with the rest of its slice.
+PkCall PkMp::after_call(void)
+{
+	if (cur == PK_BLUE) {
+		if (blue_lent)
+			return CALL_DONE;
+		const bool ready = next_ready() != NULL;
+		if (ready != contended) {
+			contended = ready;
+			slice_end = host.timebase() + slice_of(blue_weight);
+			set_alarm();
+		}
+		return CALL_DONE;
+	}
+	std::map<uint32_t, PkTask>::iterator it = tasks.find(cur);
+	if (it == tasks.end())
+		return CALL_DONE;
+	if (!blue_ready) {
+		const int why = blue_wake_reason(host.timebase());
+		if (why >= 0) {
+			task_out(it->second, host.pc() + 4, false);
+			stats.task_preempts++;
+			wake_blue(why);
+			return CALL_SWITCHED;
+		}
+	}
+	set_alarm();
+	return CALL_DONE;
+}
+
 // Blue sleeps until due (MPDelayUntilSys, MPYieldWithHint) and resumes at pc.
 // A delay returns after 2 s at most; its callers check the time again.
 void PkMp::blue_sleep(uint32_t pc, uint64_t due)
@@ -475,6 +804,11 @@ void PkMp::task_wait(uint32_t id, uint64_t due, PkTaskState st)
 		waits.add(id, t.id, due);	// due 0: for ever
 	else if (st == T_DELAYED)
 		t.wait_due = due;
+	else {							// a yield: to the end of the queue
+		t.turn = turn_next++;
+		t.fresh = false;
+		t.left = 0;
+	}
 	cur = 0;
 	schedule();
 }

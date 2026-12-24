@@ -63,8 +63,8 @@ bool image_rows(const ClientAttribs &ca, int w, uint32 format, uint32 type, Imag
 // gl_draw.cpp
 int units_available();						// The texture units the engine draws
 int stencil_op(uint32 o);					// In the engine's numbering, or -1
-void set_scissor(Context *c, rave_gpu::State &s, bool viewport);
-bool make_state(Context *c, rave_gpu::State &s, Env &env);
+void set_scissor(Context *c, gpu::State &s, bool viewport);
+bool make_state(Context *c, gpu::State &s, Env &env);
 void draw_prims(Context *c, uint32 mode, const Vtx *v, int n);
 
 // gl_vertex.cpp: a vertex from a position in object coordinates

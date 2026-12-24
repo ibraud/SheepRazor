@@ -113,7 +113,8 @@ inline bool rotation(double degrees, double x, double y, double z, Matrix &m)
 	if (len == 0)
 		return false;
 	x /= len; y /= len; z /= len;
-	const double r = degrees * M_PI / 180, s = sin(r), co = cos(r), t = 1 - co;
+	const double pi = 3.14159265358979323846;		// M_PI, which <cmath> has only as an extension
+	const double r = degrees * pi / 180, s = sin(r), co = cos(r), t = 1 - co;
 	m = IDENTITY;
 	m.m[0] = (float)(x * x * t + co);     m.m[4] = (float)(x * y * t - z * s); m.m[8] = (float)(x * z * t + y * s);
 	m.m[1] = (float)(y * x * t + z * s); m.m[5] = (float)(y * y * t + co);     m.m[9] = (float)(y * z * t - x * s);

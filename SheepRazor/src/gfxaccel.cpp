@@ -46,6 +46,23 @@
  *  (fields 0x18, 0x128), 2 field 0x130, 4 right to left (field 0x15c),
  *  8 row bytes of different signs, 16 a depth below 8 or two depths,
  *  32 a transfer mode not drawn here; for a fill 1 field 0x284.
+ *
+ *  A "rows" line gives the extremes since the last report: the row bytes
+ *  of the destinations and of the copies' sources as the record holds them
+ *  (a signed 32-bit field each, negative for a copy from the bottom up),
+ *  and the longest row asked for, in bytes (the rectangle's width times the
+ *  bytes of a pixel).
+ *
+ *  On widths. A PixMap's rowBytes is 16 bits, the top two of them flags
+ *  (0x8000 a PixMap, 0x4000 kept clear), so QuickDraw's own pixel maps have
+ *  rows of at most 0x3FFE bytes, and the screens here report no more
+ *  (video.cpp, viRowBytes). The record's fields are 32 bits wide and are
+ *  read so. The length of a row to draw, width times pixel bytes, is worked
+ *  out in an int: upstream kept it in the int16 that held the width, which
+ *  wraps from 32768 bytes on (8192 pixels at 32 bits). No pixel map
+ *  QuickDraw can describe has such rows, so nothing depends on the wider
+ *  type; it only takes a wrap to a negative length out of the fills.
+ *  tests/gfxaccel draws rows on both sides of 32767 bytes.
  */
 
 static int nqd_stats_on = -1;
@@ -53,6 +70,12 @@ struct nqd_stat { uint64 calls, pixels; };
 static std::map<uint64, nqd_stat> nqd_stats;
 static std::chrono::steady_clock::duration nqd_native_time;
 static std::chrono::steady_clock::time_point nqd_last_report;
+struct nqd_range {
+	int32 lo, hi;
+	bool any;
+	void note(int32 v) { if (!any || v < lo) lo = v; if (!any || v > hi) hi = v; any = true; }
+};
+static nqd_range nqd_dest_rows, nqd_src_rows, nqd_row_lengths;
 
 static void nqd_stat_note(uint32 p, int op, bool native, int why)
 {
@@ -73,6 +96,10 @@ static void nqd_stat_note(uint32 p, int op, bool native, int why)
 	nqd_stat &st = nqd_stats[key];
 	st.calls++;
 	st.pixels += (w > 0 && h > 0) ? (uint64)w * h : 0;
+	nqd_dest_rows.note((int32)ReadMacInt32(p + acclDestRowBytes));
+	if (copy)
+		nqd_src_rows.note((int32)ReadMacInt32(p + acclSrcRowBytes));
+	nqd_row_lengths.note(w * (int32)((ReadMacInt32(p + acclDestPixelSize) + 7) / 8));
 	const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
 	if (now - nqd_last_report < std::chrono::seconds(5))
 		return;
@@ -84,6 +111,11 @@ static void nqd_stat_note(uint32 p, int op, bool native, int why)
 			(k >> 53) & 1 ? "screen" : "memory", (int)((k >> 40) & 0xff), (int)((k >> 32) & 0xff),
 			(int)((k >> 8) & 0xff), (int)(k & 0xff), (unsigned long long)i->second.calls, (unsigned long long)i->second.pixels);
 	}
+	if (nqd_dest_rows.any)
+		fprintf(stderr, "nqd-stats: rows: destination row bytes %d to %d, source %d to %d, longest row %d bytes\n",
+			(int)nqd_dest_rows.lo, (int)nqd_dest_rows.hi, (int)nqd_src_rows.lo, (int)nqd_src_rows.hi, (int)nqd_row_lengths.hi);
+	nqd_dest_rows.any = nqd_src_rows.any = nqd_row_lengths.any = false;
+	nqd_src_rows.lo = nqd_src_rows.hi = 0;
 	nqd_stats.clear();
 	nqd_native_time = std::chrono::steady_clock::duration::zero();
 	nqd_last_report = now;
@@ -170,7 +202,7 @@ void NQD_fillrect(uint32 p)
 	const int bpp = bytes_per_pixel(ReadMacInt32(p + acclDestPixelSize));
 	const int dest_row_bytes = (int32)ReadMacInt32(p + acclDestRowBytes);
 	uint8 *dest = Mac2HostAddr(ReadMacInt32(p + acclDestBaseAddr) + (r.y * dest_row_bytes) + (r.x * bpp));
-	nqd_fill_rect(dest, dest_row_bytes, bpp, r.width * bpp, r.height, color);
+	nqd_fill_rect(dest, dest_row_bytes, bpp, r.width, r.height, color);
 }
 
 bool NQD_fillrect_hook(uint32 p)

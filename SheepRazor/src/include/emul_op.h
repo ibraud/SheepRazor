@@ -22,6 +22,10 @@
 #ifndef EMUL_OP_H
 #define EMUL_OP_H
 
+#include "sysdeps.h"
+
+struct M68kRegisters;		// main.h
+
 // PowerPC opcodes
 const uint32 POWERPC_NOP = 0x60000000;
 const uint32 POWERPC_ILLEGAL = 0x00000000;
@@ -114,5 +118,8 @@ const uint16 M68K_EMUL_OP_SEAMLESS_WNE = M68K_EMUL_BREAK + OP_SEAMLESS_WNE;
 const uint16 M68K_EMUL_OP_SEAMLESS_ERR = M68K_EMUL_BREAK + OP_SEAMLESS_ERR;
 
 extern "C" void EmulOp(M68kRegisters *r, uint32 pc, int selector);
+
+// True while the emulator does its own work for a guest interrupt
+extern bool EmulOpAtInterrupt(void);
 
 #endif

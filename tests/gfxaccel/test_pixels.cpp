@@ -12,6 +12,8 @@
  *  destination, inside the rectangle or not, must come out the same.
  *  srcCopy also runs with the source and the destination overlapping in one
  *  pixel map. The table of modes drawn at each depth is checked as well.
+ *  Last come rows on both sides of 32767 bytes, the length at which a row
+ *  counted in 16 bits wraps (as the fill's was before nqd_pixels.h).
  */
 
 #include "../../SheepRazor/src/include/nqd_pixels.h"
@@ -130,7 +132,7 @@ void test_fill(Rng &rng)
 				for (int j = 0; j < height; j++)
 					for (int i = 0; i < width; i++)
 						want.put(x + i, y + j, pixel);
-				nqd_fill_rect(got.at(x, y), got.row_bytes, pb, width * pb, height, color);
+				nqd_fill_rect(got.at(x, y), got.row_bytes, pb, width, height, color);
 				check("fill", pb, width, x, height, got, want);
 			}
 	}
@@ -229,6 +231,54 @@ void test_overlap(Rng &rng)
 	}
 }
 
+// Rows of 32764 to 36000 bytes: the fill, the inversion, srcCopy and srcXor.
+// No pixel map of QuickDraw's has such rows (rowBytes holds 14 bits), but
+// the hooks' record could ask for them, and the length must not wrap
+void test_wide(Rng &rng)
+{
+	static const int lengths[] = { 32764, 32768, 32772, 36000 };
+	for (int pi = 0; pi < 3; pi++) {
+		const int pb = pixel_bytes[pi];
+		for (int li = 0; li < 4; li++) {
+			const int width = lengths[li] / pb, x = 1 + rng() % 3, height = 2;
+			Map got(pb, (x + width + 2) * pb + rng() % 5, height + 2, rng);
+			Map want = got;
+			uint8_t pen[4];
+			const uint32_t pixel = rand_word(rng) & whole(pb);
+			for (int i = 0; i < 4; i++)
+				pen[i] = (uint8_t)(pixel >> (8 * (pb - 1 - i % pb)));
+			uint32_t color;
+			memcpy(&color, pen, 4);
+			for (int j = 0; j < height; j++)
+				for (int i = 0; i < width; i++)
+					want.put(x + i, 1 + j, pixel);
+			nqd_fill_rect(got.at(x, 1), got.row_bytes, pb, width, height, color);
+			check("wide fill", pb, width, x, height, got, want);
+
+			for (int j = 0; j < height; j++)
+				for (int i = 0; i < width; i++)
+					want.put(x + i, 1 + j, want.get(x + i, 1 + j) ^ colour(pb));
+			nqd_invert_rect(got.at(x, 1), got.row_bytes, pb, width, height);
+			check("wide invert", pb, width, x, height, got, want);
+
+			static const int modes[] = { 0, 2 };
+			for (int mi = 0; mi < 2; mi++) {
+				const Map src(pb, (width + 3) * pb, height + 1, rng);
+				for (int j = 0; j < height; j++)
+					for (int i = 0; i < width; i++) {
+						uint32_t out;
+						if (!reference_pixel(modes[mi], pb, src.get(1 + i, j), want.get(x + i, 1 + j), 0, &out))
+							out = src.get(1 + i, j);		// srcCopy
+						want.put(x + i, 1 + j, out);
+					}
+				Map s = src;
+				nqd_blit_rect(modes[mi], pen, s.at(1, 0), got.at(x, 1), s.row_bytes, got.row_bytes, pb, width, height);
+				check("wide copy", pb, width, x, modes[mi], got, want);
+			}
+		}
+	}
+}
+
 }
 
 int main()
@@ -238,6 +288,7 @@ int main()
 	test_invert(rng);
 	test_modes(rng);
 	test_overlap(rng);
+	test_wide(rng);
 	printf("gfxaccel pixels: %d cases, %d failed\n", cases, failures);
 	return failures ? 1 : 0;
 }

@@ -25,6 +25,7 @@
 #include "emul_op.h"
 #include "thunks.h"
 #include "pseudo_kernel.h"
+#include "core_hooks.h"
 #include "pk_internal.h"
 #include "pk_tick.h"
 
@@ -56,6 +57,7 @@ bool PkDetect(void)
 	pk_active = pk_rom32(c + 0x78) == 0x100 && pk_rom32(c + 0x7c) == 0x70
 		&& pk_rom32(c + 0x80) == PK_ENTRY_OFS && pk_rom32(c + 0x84) == PK_TRAP_OFS
 		&& pk_rom32(c + 0xa0) == PK_KDP && pk_rom32(c + 0xa4) == PK_EDP;
+	core_hooks::SetNewWorldActive(pk_active);
 	if (!pk_active)
 		return false;
 
@@ -87,6 +89,11 @@ uint32 PkNanoKernelVersion(void)
 bool PkActive(void)
 {
 	return pk_active;
+}
+
+uint32 PkMacIOBase(void)
+{
+	return pk_active ? PK_MACIO_BASE : 0;
 }
 
 

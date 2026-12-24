@@ -6,27 +6,10 @@
 # its violation is fixed; the check names entries that allow nothing any
 # more. Add one only with a reason the owner accepts.
 
-reason: the core calls the NewWorld pseudo-kernel and its sound chip by name (PkActive, PkHandleTrap, AwacsDbdma...); to turn round: a table of hooks in a core header that newworld fills in (REPORT.md, 1)
-upward SheepRazor/src/emul_op.cpp -> SheepRazor/src/include/awacs_dbdma.h
-upward SheepRazor/src/emul_op.cpp -> SheepRazor/src/include/pseudo_kernel.h
-upward SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp -> SheepRazor/src/include/awacs_dbdma.h
-upward SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp -> SheepRazor/src/include/pseudo_kernel.h
-upward SheepRazor/src/name_registry.cpp -> SheepRazor/src/include/awacs_dbdma.h
-upward SheepRazor/src/name_registry.cpp -> SheepRazor/src/include/pseudo_kernel.h
-upward SheepRazor/src/rom_patches.cpp -> SheepRazor/src/include/pseudo_kernel.h
-
 reason: native_services.cpp registers RaveDispatch, GLDispatch and GamepadDispatch for their native ops by name (moved there from sheepshaver_glue.cpp's NATIVE_OP switch, which now includes none of the three); to turn round: each service registers its routine from its own Init, and its lines in native_services.cpp go (REPORT.md, 2)
 upward SheepRazor/src/native_services.cpp -> SheepRazor/src/include/gamepad.h
 upward SheepRazor/src/native_services.cpp -> SheepRazor/src/include/opengl.h
 upward SheepRazor/src/native_services.cpp -> SheepRazor/src/include/rave.h
-
-reason: the core calls seamless mode and OpenGL's gamma by name (emul_op.cpp, sheepshaver_glue.cpp, video.cpp); to turn round: hooks in video.h that the services register (REPORT.md, 3)
-upward SheepRazor/src/emul_op.cpp -> SheepRazor/src/include/seamless.h
-upward SheepRazor/src/kpx_cpu/sheepshaver_glue.cpp -> SheepRazor/src/include/seamless.h
-upward SheepRazor/src/video.cpp -> SheepRazor/src/include/opengl.h
-
-reason: icon_depth.h is plain arithmetic that includes only <stdint.h>, kept beside seamless mode; to turn round: count it as a types header in layers.json once the seamless area agrees
-upward SheepRazor/src/video.cpp -> SheepRazor/src/include/icon_depth.h
 
 reason: files below the host layer use SDL through my_sdl.h: sheepshaver_glue.cpp (ticks and the event pump) and bincue.cpp (upstream's CD audio mixing); gamepad's SDL side is now gamepad_host.cpp, a host-layer module (REPORT.md, 5)
 upward SheepRazor/src/bincue.cpp -> SheepRazor/src/include/my_sdl.h
@@ -60,7 +43,7 @@ include-cpp SheepRazor/src/kpx_cpu/src/mathlib/ieeefp.cpp -> SheepRazor/src/kpx_
 include-cpp SheepRazor/src/kpx_cpu/src/mathlib/mathlib.cpp -> SheepRazor/src/kpx_cpu/src/mathlib/mathlib-i386.cpp
 
 reason: one ring of modules, made by the upward includes above; the pairs that include each other are cpu and interfaces, cpu and jit-a64, gamepad and sdl, hostlib and sdl, hostlib and windows, types and unix, types and windows
-module-cycle cpu gamepad hostlib interfaces jit-a64 newworld opengl rave sdl seamless testctl types unix windows
+module-cycle cpu gamepad hostlib interfaces jit-a64 newworld opengl sdl seamless testctl types unix windows
 
 reason: upstream: sysdeps.h, vm_alloc.h and sigsegv.h are each host's own types and include that host's headers by design
 host-api SheepRazor/src/CrossPlatform/sigsegv.h -> <mach/mach.h>
@@ -80,43 +63,33 @@ host-api SheepRazor/src/kpx_cpu/src/cpu/jit/jit-cache.cpp -> <windows.h>
 host-api SheepRazor/src/seamless/testctl.cpp -> <windows.h>
 host-api SheepRazor/src/seamless/testctl_commands.cpp -> <windows.h>
 host-api SheepRazor/src/seamless/testctl.cpp -> <winsock2.h>
+
+reason: the pseudo-kernel's alarm thread (PkAlarm), inside #if for Windows: a high-resolution waitable timer, since a condition's timed wait there ends up to 16 ms late; the header is also built alone by tests/newworld
+host-api SheepRazor/src/include/pk_wait.h -> <windows.h>
 host-api SheepRazor/src/seamless/testctl.cpp -> <ws2tcpip.h>
 
 reason: macOS, with --headers: this tree's rule, from upstream, is that every source file includes sysdeps.h first, and these headers use its types (uint32 and the like) without including it; to fix one, include sysdeps.h in it
 header-alone SheepRazor/src/CrossPlatform/vm_alloc.h
-header-alone SheepRazor/src/MacOSX/macos_util_macosx.h
 header-alone SheepRazor/src/Unix/rpc.h
 header-alone SheepRazor/src/Unix/sigregs.h
 header-alone SheepRazor/src/include/adb.h
 header-alone SheepRazor/src/include/audio.h
-header-alone SheepRazor/src/include/audio_defs.h
-header-alone SheepRazor/src/include/awacs_dbdma.h
 header-alone SheepRazor/src/include/bincue.h
 header-alone SheepRazor/src/include/cdrom.h
 header-alone SheepRazor/src/include/clip.h
-header-alone SheepRazor/src/include/cpu_emulation.h
 header-alone SheepRazor/src/include/disk.h
 header-alone SheepRazor/src/include/ether_defs.h
 header-alone SheepRazor/src/include/extfs.h
-header-alone SheepRazor/src/include/extfs_defs.h
-header-alone SheepRazor/src/include/macos_util.h
-header-alone SheepRazor/src/include/main.h
 header-alone SheepRazor/src/include/opengl.h
 header-alone SheepRazor/src/include/pict.h
 header-alone SheepRazor/src/include/prefs.h
-header-alone SheepRazor/src/include/pseudo_kernel.h
 header-alone SheepRazor/src/include/rave.h
-header-alone SheepRazor/src/include/rom_patches.h
 header-alone SheepRazor/src/include/rsrc_patches.h
 header-alone SheepRazor/src/include/scsi.h
-header-alone SheepRazor/src/include/seamless_host.h
 header-alone SheepRazor/src/include/serial.h
 header-alone SheepRazor/src/include/sony.h
 header-alone SheepRazor/src/include/sys.h
-header-alone SheepRazor/src/include/thunks.h
 header-alone SheepRazor/src/include/timer.h
-header-alone SheepRazor/src/include/video.h
-header-alone SheepRazor/src/include/video_defs.h
 header-alone SheepRazor/src/include/xpram.h
 header-alone SheepRazor/src/kpx_cpu/include/basic-blockinfo.hpp
 header-alone SheepRazor/src/kpx_cpu/include/nvmemfun.hpp
@@ -134,7 +107,6 @@ header-alone SheepRazor/src/kpx_cpu/src/mathlib/mathlib.hpp
 
 reason: macOS, with --headers: these do not compile even after sysdeps.h. emul_op.h needs main.h (M68kRegisters), ether.h cpu_emulation.h, video_blit.h video.h; ppc-operands.hpp needs ppc-cpu.hpp, and ppc-execute.hpp both
 header-broken SheepRazor/src/CrossPlatform/video_blit.h
-header-broken SheepRazor/src/include/emul_op.h
 header-broken SheepRazor/src/include/ether.h
 header-broken SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-execute.hpp
 header-broken SheepRazor/src/kpx_cpu/src/cpu/ppc/ppc-operands.hpp

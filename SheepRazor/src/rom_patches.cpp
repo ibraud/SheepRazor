@@ -42,7 +42,7 @@
 #include "serial.h"
 #include "macos_util.h"
 #include "thunks.h"
-#include "pseudo_kernel.h"
+#include "core_hooks.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -638,12 +638,12 @@ bool PatchROM(void)
 		return false;
 
 	// Apply patches
-	if (ROMType == ROMTYPE_NEWWORLD && PkDetect()) {
+	if (ROMType == ROMTYPE_NEWWORLD && core_hooks::newworld->detect()) {
 		// NanoKernel v02.28 (Mac OS 9.1 and later): it never runs, the host
 		// pseudo-kernel stands in for it, with its own 68k patch list
 		if (!patch_68k_emul()) return false;
 		if (!patch_68k_pk()) return false;
-		if (!PkPatchROM()) return false;
+		if (!core_hooks::newworld->patch_rom()) return false;
 	} else {
 		if (!patch_nanokernel_boot()) return false;
 		if (!patch_68k_emul()) return false;
@@ -1081,12 +1081,12 @@ static bool patch_68k_emul(void)
 {
 	// With the pseudo-kernel, PkPatchROM turns the twi instructions into
 	// its own calls, and the extra routines are not used
-	if (!PkActive() && !patch_68k_emul_twi())
+	if (!NewWorldActive() && !patch_68k_emul_twi())
 		return false;
 
 	patch_68k_emul_opcodes();
 
-	if (!PkActive()) {
+	if (!NewWorldActive()) {
 		gen_68k_emul_entry(0x36f900, 0x05f0);	// 68k emulator start
 		gen_68k_emul_entry(0x36fa00, 0x05f4);	// Mixed Mode
 		gen_68k_emul_entry(0x36fb00, 0x05f8);	// Reset/FC1E opcode
@@ -1381,19 +1381,21 @@ static bool patch_68k_pk(void)
 	if (ntohs(*wp) == 0x2c57)		// movea.l (a7),a6
 		*wp = htons(M68K_NOP);
 
-	// Shorten the network boot search (Mac OS 9.2.2 only). The start-up code
-	// probes for a ".LANDisk" driver, which this machine does not have, so
-	// every probe fails and the search waits for its timeout: 25 * 60 ticks,
-	// about 25 s, while the flashing question mark shows, before it falls back
-	// to the local disk. At 0x367a the timeout is "moveq #25,d0"; make it
-	// "moveq #1,d0", one second. The test and the timeout path stay as they
-	// are. (A branch straight to the timeout path, skipping the wait, also
-	// booted, but stalled in about half its runs.)
-	// Only for the 9.2.2 NanoKernel (v02.28) and this search's own code.
+	// Shorten the network boot search. The start-up code probes for a
+	// ".LANDisk" driver, which this machine does not have, so every probe
+	// fails and the search waits for its timeout: 25 * 60 ticks, about 25 s,
+	// while the flashing question mark shows, before it falls back to the
+	// local disk. The timeout is "moveq #25,d0"; make it "moveq #1,d0", one
+	// second. The test and the timeout path stay as they are. (A branch
+	// straight to the timeout path, skipping the wait, also booted, but
+	// stalled in about half its runs.)
+	// For every ROM that has this search's own code and the driver's name
+	// beside it, whatever its NanoKernel version: the bytes are the same in
+	// the ROM files of Mac OS 9.1 (v02.21, at 0x366a), 9.2.1 and 9.2.2
+	// (v02.24 and v02.27, at 0x35ba) and the eMac's 9.2.2 (v02.28, at 0x367a).
 	static const uint8 netboot_dat[] = {0x70, 0x19, 0xc0, 0xfc, 0x00, 0x3c, 0xd0, 0xac, 0xff, 0xaa, 0xb0, 0xb8, 0x01, 0x6a, 0x65, 0x0e};
 	static const uint8 landisk_dat[] = {0x08, '.', 'L', 'A', 'N', 'D', 'i', 's', 'k'};
-	if (PkNanoKernelVersion() == 0x0228
-	 && (base = find_rom_data(0x3000, 0x4000, netboot_dat, sizeof(netboot_dat))) != 0
+	if ((base = find_rom_data(0x3000, 0x4000, netboot_dat, sizeof(netboot_dat))) != 0
 	 && find_rom_data(0x3800, 0x3a00, landisk_dat, sizeof(landisk_dat)) != 0) {
 		D(bug("netboot_search %08lx\n", base));
 		ROMBaseHost[base + 1] = 0x01;	// moveq #25,d0 -> moveq #1,d0 (60 ticks)

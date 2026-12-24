@@ -1,6 +1,6 @@
 // Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 // Stands in for the emulator's sysdeps.h when the RAVE engine is built into
-// tests/rave. USE_SDL3 stays undefined, so rave_gpu.cpp has no GPU and the
+// tests/rave. USE_SDL3 stays undefined, so gpu_sdl.cpp has no GPU and the
 // engine draws with its own rasteriser.
 #ifndef SYSDEPS_H
 #define SYSDEPS_H
@@ -8,7 +8,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+// ntohl without Winsock: every Windows host has the low byte first
+static inline uint32_t ntohl(uint32_t x) { return __builtin_bswap32(x); }
+#else
 #include <arpa/inet.h>
+#endif
 typedef int8_t int8;
 typedef uint8_t uint8;
 typedef int16_t int16;
