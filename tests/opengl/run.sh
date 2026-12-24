@@ -51,6 +51,11 @@ c++ -std=c++11 -O2 -Wall -I. -I../../tools/gl/gltest -o "$out" test_state.cpp ..
 out="${TMPDIR:-/tmp}/opengl_test_spec_core"
 c++ -std=c++11 -O2 -Wall -Wno-unused-function -I. -I../../tools/gl/gltest -o "$out" test_spec_core.cpp ../../SheepRazor/src/opengl/gl_*.cpp
 "$out"
+# The 1.2-era features Apple's has only stubs for (3D textures and the
+# rest: test_gl12.cpp), on the software GPU of soft_gpu.h
+out="${TMPDIR:-/tmp}/opengl_test_gl12"
+c++ -std=c++11 -O1 -Wall -I. -I../../tools/gl/gltest -o "$out" test_gl12.cpp ../../SheepRazor/src/opengl/gl_*.cpp
+"$out"
 out="${TMPDIR:-/tmp}/opengl_test_oracle"
 mkdir -p "$out.d"
 python3 -I ../../tools/gl/mkgloracle.py --inc "$out.d/oracle_steps.inc" > /dev/null

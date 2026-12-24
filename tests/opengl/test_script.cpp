@@ -13,8 +13,8 @@
  *      test_script SCRIPT                      print what "read" would
  *
  *  KNOWN lists the differences that stay, one a line with its reason:
- *  "c NUMBER reason" or "r NAME reason" (a name ending in * stands for
- *  all that start so). A difference not listed fails, and so does a
+ *  "c NUMBER reason" (or "c FIRST-LAST reason" for a run of calls) or
+ *  "r NAME reason" (a name ending in * stands for all that start so). A difference not listed fails, and so does a
  *  listed one that is gone.
  */
 
@@ -302,8 +302,14 @@ int main(int argc, char **argv)
 	if (argc > 3 && (f = fopen(argv[3], "r"))) {
 		while (read_line(f, line)) {
 			std::vector<std::string> w = words(line);
-			if (w.size() >= 2 && w[0] == "c")
-				known_calls.insert(atoi(w[1].c_str()));
+			if (w.size() >= 2 && w[0] == "c") {
+				// One call, or FIRST-LAST
+				const int first = atoi(w[1].c_str());
+				const size_t dash = w[1].find('-');
+				const int last = dash == std::string::npos ? first : atoi(w[1].c_str() + dash + 1);
+				for (int n = first; n <= last; n++)
+					known_calls.insert(n);
+			}
 			else if (w.size() >= 4 && w[0] == "e")
 				known_errors.push_back(w[1] + " " + w[2] + " " + w[3]);
 			else if (w.size() >= 2 && w[0] == "r")

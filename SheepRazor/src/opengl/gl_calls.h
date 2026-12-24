@@ -29,7 +29,7 @@ struct CallEntry {
 // Each file's calls. gl_context.cpp puts them into one table by number.
 extern const CallEntry context_calls[], query_calls[], vertex_calls[], transform_calls[], modes_calls[], draw_calls[],
 	texture_calls[], texgen_calls[], raster_calls[], lists_calls[], lighting_calls[], attrib_calls[], eval_calls[],
-	feedback_calls[], pixelio_calls[], values_calls[];
+	feedback_calls[], pixelio_calls[], values_calls[], texture3d_calls[], compressed_calls[];
 
 // gl_check.cpp: what is wrong with a call's arguments (an error, or 0), by the call's number; and the calls
 // that may come between glBegin and glEnd
@@ -45,7 +45,7 @@ extern const int call_nargs[];
 
 // What the variants of glVertex, glColor and the rest are (gl_context.cpp
 // fills the table before the first call)
-enum { IM_NONE, IM_VERTEX, IM_COLOR, IM_TEXCOORD, IM_NORMAL, IM_MULTITEXCOORD, IM_RASTERPOS, IM_INDEX };
+enum { IM_NONE, IM_VERTEX, IM_COLOR, IM_TEXCOORD, IM_NORMAL, IM_MULTITEXCOORD, IM_RASTERPOS, IM_INDEX, IM_SECONDARY };
 struct Immediate {
 	uint8 what = IM_NONE;
 	uint8 count = 0;
@@ -79,7 +79,7 @@ void select_buffers(Context *c);	// After a change to the draw or the read buffe
 void set_scissor(Context *c, gpu::State &s, bool viewport);
 bool make_state(Context *c, gpu::State &s, Env &env);
 void draw_prims(Context *c, uint32 mode, const Vtx *v, int n);
-void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n);	// In make_state()'s state
+void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n, const gpu::VertexMore *more = NULL);	// In make_state()'s state
 
 // gl_vertex.cpp: a vertex from a position in object coordinates
 void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v);
@@ -103,7 +103,7 @@ uint32 image_error(uint32 format, uint32 type);	// Of a format with a type, or G
 float zoom_start(float pos, float z);			// Where a picture starts along one axis
 bool read_colors(Context *c, int x, int y, int w, int h, std::vector<float> &rgba, std::vector<uint8> &inside);
 void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, float x1, float y1, float z,
-	const float *col, const float *kd);
+	const float *col, const float *kd, const float *sum = NULL);
 
 // gl_pixelio.cpp: the guest's images through glPixelStore and glPixelTransfer, as floats
 gl_image::Store unpack_store(const ClientAttribs &ca);

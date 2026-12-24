@@ -163,6 +163,7 @@ void raster_pos(Context *c, const float *v)
 	c->a.raster_tex[2] = x.r;
 	c->a.raster_tex[3] = x.stq[2];
 	memcpy(c->a.raster_color, c->a.lit.lighting ? x.col : c->a.color, sizeof(c->a.raster_color));
+	memcpy(c->a.raster_secondary, x.sec, sizeof(c->a.raster_secondary));
 	if (!inside)
 		return;
 	WinV w;
@@ -179,7 +180,7 @@ void raster_pos(Context *c, const float *v)
 // with the texture stretched over it: (0, 0) at (x0, y0), (1, 1) at (x1, y1).
 // Each vertex has colour 'col' (r, g, b, a) and the colour scale 'kd'.
 void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, float x1, float y1, float z,
-	const float *col, const float *kd)
+	const float *col, const float *kd, const float *sum)
 {
 	const float xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
 	const float us[4] = {0, 1, 1, 0}, vs[4] = {0, 0, 1, 1};
@@ -196,7 +197,19 @@ void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, floa
 		q[i].kr = kd[0]; q[i].kg = kd[1]; q[i].kb = kd[2];
 	}
 	const gpu::Vertex tri[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
-	draw_triangles(c, s, tri, 6);
+	// The colour sum: three values added to every fragment's colour
+	gpu::VertexMore more[6];
+	if (sum)
+		for (int i = 0; i < 6; i++) {
+			more[i].sum_r = sum[0]; more[i].sum_g = sum[1]; more[i].sum_b = sum[2];
+		}
+	draw_triangles(c, s, tri, 6, sum ? more : NULL);
+}
+
+// The raster position's secondary colour where the colour sum is on (EXT_secondary_color's 2.12 and 3.9), else NULL
+static const float *raster_sum(const Context *c, const Env &env)
+{
+	return env.sum ? c->a.raster_secondary : NULL;
 }
 
 // Where a picture starts along one axis from the raster position 'pos'
@@ -249,7 +262,7 @@ static void draw_image(Context *c, int w, int h, const uint32 *image)
 		float x0, y0, x1, y1;
 		zoomed_rect(c, w, h, x0, y0, x1, y1);
 		const float white4[4] = {1, 1, 1, 1}, white3[3] = {1, 1, 1};
-		draw_texture_rect(c, s, x0, y0, x1, y1, c->a.raster_pos[2], white4, white3);
+		draw_texture_rect(c, s, x0, y0, x1, y1, c->a.raster_pos[2], white4, white3, raster_sum(c, env));
 	}
 	gpu::TextureDelete(tex);
 }
@@ -410,7 +423,7 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 	const float x0 = floorf(c->a.raster_pos[0] - xorig);
 	const float y0 = floorf(c->a.raster_pos[1] - yorig);
 	const float col[4] = {1, 1, 1, ra}, *kd = c->a.raster_color;
-	draw_texture_rect(c, s, x0, y0, x0 + w, y0 + h, c->a.raster_pos[2], col, kd);
+	draw_texture_rect(c, s, x0, y0, x0 + w, y0 + h, c->a.raster_pos[2], col, kd, raster_sum(c, env));
 	gpu::TextureDelete(tex);
 	return true;
 }

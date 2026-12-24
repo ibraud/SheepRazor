@@ -191,7 +191,12 @@ void TextureDelete(void *texture)
 	delete (FakeTexture *)texture;
 }
 
-void Draw(void *target, const State &s, const Vertex *v, int n)
+// 3D textures and the vertices' VertexMore are tested with the software GPU (test_gl12.cpp)
+bool Volumes() { return true; }
+void *TextureNew3D(int, int, int, int) { return NULL; }
+void TextureUpdateBox(void *, int, int, int, int, int, int, int, const uint32 *) {}
+
+void Draw(void *target, const State &s, const Vertex *v, int n, const VertexMore *)
 {
 	logf(gpu_log, "Draw %d: %d vertices; z %u write %d; blend %d,%d; mask %d; alpha %u %g; scissor %d,%d %dx%d",
 		((FakeTarget *)target)->id, n, s.z_func, s.z_write, s.src_factor, s.dst_factor, s.color_mask_off,
@@ -1240,8 +1245,10 @@ static void environments()
 	check("GL_CLAMP_TO_BORDER: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM && ReadMacInt32(scratch) == GL_CLAMP_TO_EDGE);
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, 0x2700);
 	check("a mipmap filter for magnifying: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
+	// OpenGL 1.2's, which Apple's refuses with GL_INVALID_ENUM (test_gl12.cpp has the rest)
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 2);
-	check("GL_TEXTURE_MAX_LOD: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM);
+	check("GL_TEXTURE_MAX_LOD is taken", C(glGetError) == 0);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 1000);
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 2);
 	check("GL_TEXTURE_MAX_ANISOTROPY_EXT is taken", C(glGetError) == 0);
 	C(glTexParameterf, GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, 3.0f);
@@ -1717,18 +1724,19 @@ int main(int argc, char **argv)
 		auxiliary_buffers(shared);
 	}
 
-	// The extensions named are Apple's 17, in Apple's order and with a space
-	// after each as in its string (GL_EXTENSIONS of its OpenGL 1.2.4,
-	// measured: step 0003 of oracle_apple.txt); the last only where two
-	// units draw
+	// The extensions named start with Apple's 17, in Apple's order and with
+	// a space after each as in its string (GL_EXTENSIONS of its OpenGL
+	// 1.2.4, measured: step 0003 of oracle_apple.txt); the last only where
+	// two units draw. Those Apple's did not name follow (test_gl12.cpp).
 	const std::string apples = "GL_APPLE_specular_vector GL_APPLE_transform_hint GL_APPLE_packed_pixel "
 		"GL_ARB_transpose_matrix GL_EXT_clip_volume_hint GL_EXT_rescale_normal GL_NV_texgen_reflection "
 		"GL_ARB_texture_env_add GL_EXT_blend_color GL_EXT_blend_minmax GL_EXT_blend_subtract GL_EXT_texture_env_add "
 		"GL_EXT_texture_lod_bias GL_EXT_abgr GL_EXT_bgra GL_SGIS_texture_edge_clamp ";
 	if (!dumping) {
-		check("the extensions are Apple's 17", gl::ExtensionString() == apples + "GL_ARB_multitexture ");
+		check("the extensions start with Apple's 17", gl::ExtensionString().find(apples + "GL_ARB_multitexture ") == 0);
 		gpu_units = 1;
-		check("without a second unit, no GL_ARB_multitexture", gl::ExtensionString() == apples);
+		check("without a second unit, no GL_ARB_multitexture", gl::ExtensionString().find(apples) == 0
+			&& gl::ExtensionString().find("GL_ARB_multitexture") == std::string::npos);
 		gpu_units = 2;
 	}
 

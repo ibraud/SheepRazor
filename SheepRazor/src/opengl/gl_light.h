@@ -17,6 +17,7 @@
 #define GL_LIGHT_H
 
 #include <math.h>
+#include <stddef.h>
 
 namespace gl {
 namespace light {
@@ -55,6 +56,9 @@ struct State {
 	bool two_side = false;
 	bool local_viewer = false;
 	bool specular_vector = false;			// GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE: the highlight by the reflection of the light, not the half vector
+	// GL_LIGHT_MODEL_COLOR_CONTROL is GL_SEPARATE_SPECULAR_COLOR (OpenGL 1.2,
+	// 2.13.1): the highlights make a secondary colour, added after texturing
+	bool separate_specular = false;
 	float ambient[4] = {0.2f, 0.2f, 0.2f, 1};	// The light model's
 	Light light[LIGHTS];
 	Material front, back;
@@ -154,10 +158,14 @@ inline void track_colour(State &s, const float *cur)
 
 // One face's colour at a point with eye-space position eye (already divided
 // by w) and unit normal n, from its material m. Clamped to [0, 1] unless
-// clamp says not; alpha is the material's diffuse alpha.
+// clamp says not; alpha is the material's diffuse alpha. 'sec', where
+// given, gets the secondary colour, three values: the highlights with a
+// separate specular colour, which 'out' is then without, and else 0.
 inline void face_colour(const State &s, const float *eye, const float *n, const Material &m, float *out,
-	bool clamp = true)
+	bool clamp = true, float *sec = NULL)
 {
+	const bool separate = sec && s.separate_specular;
+	float highlight[3] = {0, 0, 0};
 	float V[3] = {0, 0, 1};				// Infinite viewer
 	if (s.local_viewer) {
 		V[0] = -eye[0];
@@ -214,13 +222,22 @@ inline void face_colour(const State &s, const float *eye, const float *n, const 
 			// With a shininess of 0 the power is 1 all over the lit side (2.13.1: 0 to the 0 is 1)
 			spec = m.shininess == 0 ? 1 : powf(ndh > 0 ? ndh : 0, m.shininess);
 		}
-		for (int k = 0; k < 3; k++)
-			out[k] += att * spot * (l.ambient[k] * m.ambient[k] + diff * l.diffuse[k] * m.diffuse[k]
-				+ spec * l.specular[k] * m.specular[k]);
+		if (!separate)
+			for (int k = 0; k < 3; k++)
+				out[k] += att * spot * (l.ambient[k] * m.ambient[k] + diff * l.diffuse[k] * m.diffuse[k]
+					+ spec * l.specular[k] * m.specular[k]);
+		else
+			for (int k = 0; k < 3; k++) {
+				out[k] += att * spot * (l.ambient[k] * m.ambient[k] + diff * l.diffuse[k] * m.diffuse[k]);
+				highlight[k] += att * spot * spec * l.specular[k] * m.specular[k];
+			}
 	}
 	if (clamp)
 		for (int k = 0; k < 3; k++)
 			out[k] = clamp01(out[k]);
+	if (sec)
+		for (int k = 0; k < 3; k++)
+			sec[k] = clamp ? clamp01(highlight[k]) : highlight[k];
 	out[3] = clamp01(m.diffuse[3]);
 }
 
@@ -228,8 +245,9 @@ inline void face_colour(const State &s, const float *eye, const float *n, const 
 // unit normal n (before any flip), and the current colour cur. With two-sided
 // lighting the back colour is the same computation with -n and the back
 // material; otherwise it equals the front colour.
+// front_sec and back_sec, where given, get the secondary colours (see face_colour).
 inline void vertex_colour(const State &s, const float *eye, const float *n, const float *cur,
-	float *front, float *back, bool clamp = true)
+	float *front, float *back, bool clamp = true, float *front_sec = NULL, float *back_sec = NULL)
 {
 	Material f = s.front, b = s.back;
 	if (s.colour_material) {
@@ -238,13 +256,16 @@ inline void vertex_colour(const State &s, const float *eye, const float *n, cons
 		if (s.cm_back)
 			apply_colour(b, s.cm_props, cur);
 	}
-	face_colour(s, eye, n, f, front, clamp);
+	face_colour(s, eye, n, f, front, clamp, front_sec);
 	if (s.two_side) {
 		const float nb[3] = {-n[0], -n[1], -n[2]};
-		face_colour(s, eye, nb, b, back, clamp);
+		face_colour(s, eye, nb, b, back, clamp, back_sec);
 	} else {
 		for (int k = 0; k < 4; k++)
 			back[k] = front[k];
+		if (front_sec && back_sec)
+			for (int k = 0; k < 3; k++)
+				back_sec[k] = front_sec[k];
 	}
 }
 

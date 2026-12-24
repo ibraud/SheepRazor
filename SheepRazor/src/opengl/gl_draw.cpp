@@ -15,7 +15,7 @@
  *  engine's State, and the triangles of gl_primitive.cpp are drawn.
  */
 
-#include "gl_calls.h"
+#include "gl_tex12.h"
 #include "gl_guest.h"
 #include "gl_log.h"
 #include "gl_primitive.h"
@@ -120,9 +120,11 @@ void set_scissor(Context *c, gpu::State &s, bool viewport)
 }
 
 // The texture a unit samples: its texture if the unit is enabled and the
-// texture is complete (3.8.7): it has a level 0 and, where the filter to
-// make it smaller is a mipmap one, every level down to 1 by 1. A unit
-// whose texture is not complete is as good as off.
+// texture is complete (3.8.7, and OpenGL 1.2.1's 3.8.10): it has its base
+// level (level 0 unless GL_TEXTURE_BASE_LEVEL says another) and, where
+// the filter to make it smaller is a mipmap one, every level from there
+// down to 1 by 1 or to GL_TEXTURE_MAX_LEVEL. A unit whose texture is not
+// complete is as good as off.
 //
 // GL_DECAL on a texture with no colour of its own (any base format but
 // GL_RGB and GL_RGBA) leaves the fragment as it was: the unit draws
@@ -130,27 +132,52 @@ void set_scissor(Context *c, gpu::State &s, bool viewport)
 static const Texture *unit_texture(Context *c, int u)
 {
 	const TexUnit &t = c->a.tu[u];
+	// The 3D texture where it is enabled, whatever else is (OpenGL 1.2.1,
+	// 3.8.11); one that is not complete leaves the unit off
+	if (t.texture_3d) {
+		Texture *v = find_texture_3d(c, t.bound_3d);
+		if (!v || !volume_ready(c, *v)) {
+			if (!gpu::Volumes())
+				Missing("3D textures (this build's Direct3D shaders are older)");
+			return NULL;
+		}
+		if (t.env_mode == GL_DECAL && v->base != GL_RGB && v->base != GL_RGBA)
+			return NULL;
+		return v;
+	}
 	// The 2D texture where both are enabled
 	if (!t.texture_2d && !t.texture_1d)
 		return NULL;
 	const Texture *x = t.texture_2d ? find_texture(c, t.bound_2d) : find_texture_1d(c, t.bound_1d);
-	if (!x || !x->gpu || !(x->defined & 1))
+	if (!x || !x->gpu || x->base_level < 0 || x->base_level >= MAX_LEVELS || !(x->defined & (1u << x->base_level)))
 		return NULL;
-	if (x->min_filter != GL_NEAREST && x->min_filter != GL_LINEAR && (~x->defined & ((1u << x->levels) - 1)))
-		return NULL;
+	if (x->min_filter != GL_NEAREST && x->min_filter != GL_LINEAR) {
+		const int top = x->max_level < x->levels - 1 ? x->max_level : x->levels - 1;
+		if (top < x->base_level || (~x->defined & ((2u << top) - 1) & ~((1u << x->base_level) - 1)))
+			return NULL;
+	}
 	if (t.env_mode == GL_DECAL && x->base != GL_RGB && x->base != GL_RGBA)
 		return NULL;
 	return x;
 }
 
 // How a texture is sampled, in the engine's terms
-static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_level)
+static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_level, float &min_lod, float &max_lod)
 {
 	const bool mip = t->min_filter != GL_NEAREST && t->min_filter != GL_LINEAR;
-	int levels = 0;
-	if (mip)
-		while (levels + 1 < t->levels && (t->defined & (2u << levels)))
+	// The levels drawn, as the GPU texture numbers them: from the base
+	// level to the last one there is, GL_TEXTURE_MAX_LEVEL at most (OpenGL
+	// 1.2.1, 3.8.3 and 3.8.5). A 3D texture's GPU texture starts at its
+	// base level and ends at its last (gl_texture3d.cpp); a 1D or 2D one
+	// holds every level from 0, and the sampler keeps to those drawn.
+	const bool whole = t->target != GL_TEXTURE_3D;
+	const int base = whole ? t->base_level : 0;
+	int levels = base;
+	if (mip) {
+		const int top = whole && t->max_level < t->levels - 1 ? t->max_level : t->levels - 1;
+		while (levels < top && (t->defined & (2u << levels)))
 			levels++;
+	}
 	filter = t->mag_filter == GL_LINEAR;
 	sample = gpu::SAMPLE_GIVEN;
 	if (t->min_filter == GL_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_NEAREST || t->min_filter == GL_LINEAR_MIPMAP_LINEAR)
@@ -166,7 +193,21 @@ static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_l
 		sample |= gpu::SAMPLE_CLAMP_S;
 	if (t->wrap_t != GL_REPEAT)
 		sample |= gpu::SAMPLE_CLAMP_T;
+	if (t->target == GL_TEXTURE_3D && t->wrap_r != GL_REPEAT)
+		sample |= gpu::SAMPLE_CLAMP_R;
 	max_level = (uint8)levels;
+	// OpenGL 1.2's GL_TEXTURE_MIN_LOD and GL_TEXTURE_MAX_LOD (3.8.5): the
+	// level of detail is kept between them, counted from the base level
+	min_lod = base + (t->min_lod > 0 ? t->min_lod : 0);
+	max_lod = t->max_lod < 1000 ? base + t->max_lod : 1000;
+	// With no mipmap filter a base level other than 0 is still the one
+	// drawn: a mipmap sampler kept to that level. (Whether a pixel is
+	// magnified is then judged against level 0, not the base level: see
+	// PLAN.md, "OpenGL 1.2".)
+	if (base > 0 && !mip) {
+		sample |= gpu::SAMPLE_MIP_NEAREST;
+		min_lod = max_lod = (float)base;
+	}
 }
 
 // The units the engine draws: the second only where its shaders sample it
@@ -217,7 +258,8 @@ static void unit1_state(Context *c, gpu::State &s)
 	if (!t1)
 		return;
 	s.texture1 = t1->gpu;
-	sampling(t1, s.sample1, s.filter1, s.max_level1);
+	s.volume1 = t1->target == GL_TEXTURE_3D;
+	sampling(t1, s.sample1, s.filter1, s.max_level1, s.min_lod1, s.max_lod1);
 	s.lod_bias1 = unit.lod_bias;
 	const bool alpha_only = t1->base == GL_ALPHA, intensity = t1->base == GL_INTENSITY;
 	switch (unit.env_mode) {
@@ -243,7 +285,8 @@ static void unit1_state(Context *c, gpu::State &s)
 static void unit0_state(const Attribs &a, const Texture *t, gpu::State &s, Env &env)
 {
 	s.texture = t->gpu;
-	sampling(t, s.sample, s.filter, s.max_level);
+	s.volume = t->target == GL_TEXTURE_3D;
+	sampling(t, s.sample, s.filter, s.max_level, s.min_lod, s.max_lod);
 	s.lod_bias = a.tu[0].lod_bias;
 
 	env.textured = true;
@@ -400,6 +443,14 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 	unit1_state(c, s);
 	if (const Texture *t = unit_texture(c, 0))
 		unit0_state(a, t, s, env);
+	// What the vertices need beyond gpu::Vertex
+	env.volume = s.volume || s.volume1;
+	// The colour sum (OpenGL 1.2.1, 3.9; EXT_secondary_color): lighting's
+	// highlights where they are kept apart, which need no GL_COLOR_SUM_EXT;
+	// without lighting, the current secondary colour where that is enabled.
+	// Lighting with a single colour has a secondary colour of 0.
+	env.sum = a.lit.lighting ? a.lit.separate_specular : a.enabled.count(GL_COLOR_SUM_EXT) != 0;
+	env.more = env.volume || env.sum;
 	return true;
 }
 
@@ -413,7 +464,7 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 // its factor, is then added to it (or taken from it, as the equation
 // says): each triangle by itself, so that where two of one draw lie over
 // each other the second blends with the first's result.
-void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n)
+void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n, const gpu::VertexMore *more)
 {
 	const Attribs &a = c->a;
 	if (two_constants(a) && s.src_factor >= gpu::BF_CONSTANT && s.src_factor <= gpu::BF_ONE_MINUS_CONSTANT
@@ -427,15 +478,15 @@ void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n
 		second.dst_factor = gpu::BF_ONE;
 		blend_constant(a, constant_alpha(a.blend_src), second);
 		for (int i = 0; i + 2 < n; i += 3) {
-			gpu::Draw(c->draw, first, v + i, 3);
-			gpu::Draw(c->draw, second, v + i, 3);
+			gpu::Draw(c->draw, first, v + i, 3, more ? more + i : NULL);
+			gpu::Draw(c->draw, second, v + i, 3, more ? more + i : NULL);
 		}
 		return;
 	}
-	gpu::Draw(c->draw, s, v, n);
+	gpu::Draw(c->draw, s, v, n, more);
 	gpu::State second;
 	if (logic_second_pass(a, s, second))
-		gpu::Draw(c->draw, second, v, n);
+		gpu::Draw(c->draw, second, v, n, more);
 }
 
 // Vertices as glBegin's mode puts them together
@@ -455,13 +506,15 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 		return;
 	user_planes(c->a, c->stacks[1].back(), env);
 	c->as.out.clear();
+	c->as.more.clear();
 	c->as.height = c->h;
 	assemble(c->a, env, mode, v, n, c->as);
 	if (c->as.out.empty())
 		return;
 	if (c->a.polygon_stipple && mode >= GL_TRIANGLES && c->a.polygon_mode[0] == GL_FILL && c->a.polygon_mode[1] == GL_FILL)
 		stipple_polygons(c, s, c->as.out);
-	draw_triangles(c, s, &c->as.out[0], (int)c->as.out.size());
+	const gpu::VertexMore *more = env.more && c->as.more.size() == c->as.out.size() ? &c->as.more[0] : NULL;
+	draw_triangles(c, s, &c->as.out[0], (int)c->as.out.size(), more);
 }
 
 // Clears part of the target, or some of its channels: a rectangle over the

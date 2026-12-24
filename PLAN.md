@@ -5584,7 +5584,36 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   (`GL_APPLE_DIR`). Left: AGL_SWAP_RECT and AGL_BUFFER_RECT; the imaging
   subset's calls still do nothing (the text asks GL_INVALID_OPERATION
   until they are done); aglUseFont is not yet run in a guest.
-- *Not done*: 3D textures and the imaging subset (Apple's has neither);
+- *OpenGL 1.2* (2026-12-23; `gl_texture3d.cpp`, `gl_compressed.cpp`,
+  `gl_s3tc.h`, `tests/opengl/test_gl12.cpp`): the calls Apple's exports
+  as stubs are made to the specification.
+  - 3D textures (128 texels a side at most), with borders kept and not
+    sampled, as 2D ones.
+  - Compressed textures: the generic formats keep the image as it is;
+    S3TC (DXT1, DXT3, DXT5) is decoded for the GPU and encoded from
+    glTexImage2D.
+  - The secondary colour, the colour sum and lighting's separate
+    specular colour, through a second vertex buffer that only such
+    draws fill (`gpu::VertexMore`).
+  - GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_MAX_LEVEL and the level of
+    detail's range for every texture. A 1D or 2D texture with a base
+    level above 0 is judged magnified against level 0, so its
+    magnification filter is used only below that; it matters where the
+    two filters differ in GL_NEAREST or GL_LINEAR.
+  - Named after Apple's 17: GL_ARB_texture_compression,
+    GL_EXT_texture_compression_s3tc, GL_EXT_secondary_color,
+    GL_EXT_separate_specular_color, GL_SGIS_texture_lod. Not
+    GL_EXT_texture3D: the library exports the 1.2 names only.
+  - GL_VERSION stays "1.1". "1.2" would also need: glDrawRangeElements
+    to 1.2 with GL_MAX_ELEMENTS_VERTICES and GL_MAX_ELEMENTS_INDICES;
+    GL_ALIASED_POINT_SIZE_RANGE and GL_ALIASED_LINE_WIDTH_RANGE (all
+    four are GL_INVALID_ENUM in `tests/opengl/coverage.txt`); texture
+    borders sampled; the magnification rule above; and Apple's errors
+    looked over against 1.2's where Apple's refuses a 1.2 name. BGRA,
+    the packed pixel types, normal rescaling and the edge clamp are
+    there under their extensions' names, whose values 1.2 kept. The
+    imaging subset is optional in 1.2.
+- *Not done*: the imaging subset (Apple's has none);
   texture
   borders are kept but not sampled; bitmaps and pictures are never
   textured; polygon stipple takes the second texture unit, so it is

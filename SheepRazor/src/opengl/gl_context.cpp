@@ -93,7 +93,8 @@ void parse_immediate()
 {
 	static const struct { const char *prefix; uint8 what; } kinds[] = {
 		{"glVertex", IM_VERTEX}, {"glColor", IM_COLOR}, {"glTexCoord", IM_TEXCOORD}, {"glNormal", IM_NORMAL},
-		{"glMultiTexCoord", IM_MULTITEXCOORD}, {"glRasterPos", IM_RASTERPOS}, {"glIndex", IM_INDEX}
+		{"glMultiTexCoord", IM_MULTITEXCOORD}, {"glRasterPos", IM_RASTERPOS}, {"glIndex", IM_INDEX},
+		{"glSecondaryColor", IM_SECONDARY}		// EXT_secondary_color's: glSecondaryColor3fEXT and the rest
 	};
 	for (int f = 0; f < F_COUNT; f++) {
 		const char *name = call_names[f];
@@ -129,7 +130,7 @@ void parse_immediate()
 // The values of a call to one of them
 int immediate_values(const Immediate &im, const Arg *a, float *v)
 {
-	const bool normalize = im.what == IM_COLOR || im.what == IM_NORMAL;
+	const bool normalize = im.what == IM_COLOR || im.what == IM_NORMAL || im.what == IM_SECONDARY;
 	if (im.vector) {
 		const uint32 addr = a[0].u;
 		const int size = type_size(im.type);
@@ -206,6 +207,10 @@ void call_immediate(Context *c, int f, const Arg *a)
 		if (immediate_values(im, a, v))
 			c->a.k.index = v[0];
 		break;
+	case IM_SECONDARY:
+		if (immediate_values(im, a, v))
+			memcpy(c->a.secondary, v, sizeof(c->a.secondary));
+		break;
 	}
 }
 
@@ -255,6 +260,8 @@ void SharedDelete(Shared *s)
 			gpu::TextureDelete(i->second.gpu);
 	if (s->default_1d.gpu)
 		gpu::TextureDelete(s->default_1d.gpu);
+	if (s->default_3d.gpu)
+		gpu::TextureDelete(s->default_3d.gpu);
 	delete s;
 }
 
@@ -272,7 +279,7 @@ void make_handlers()
 	static const CallEntry *const tables[] = {
 		context_calls, query_calls, vertex_calls, transform_calls, modes_calls, draw_calls, texture_calls,
 		texgen_calls, raster_calls, lists_calls, lighting_calls, attrib_calls, eval_calls, feedback_calls,
-		pixelio_calls, values_calls
+		pixelio_calls, values_calls, texture3d_calls, compressed_calls
 	};
 	for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++)
 		for (const CallEntry *e = tables[t]; e->f >= 0; e++) {

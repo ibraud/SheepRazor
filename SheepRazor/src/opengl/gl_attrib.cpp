@@ -21,7 +21,7 @@
  *  gl_check.cpp before it arrives, and read back by gl_query.cpp.
  */
 
-#include "gl_calls.h"
+#include "gl_tex12.h"
 #include "gl_guest.h"
 #include "gl_log.h"
 
@@ -46,7 +46,7 @@ static const struct { uint32 cap, count, group; } cap_groups[] = {
 	{GL_POLYGON_SMOOTH, 1, POLYGON_BIT}, {GL_POLYGON_STIPPLE, 1, POLYGON_BIT}, {GL_CULL_FACE, 1, POLYGON_BIT},
 	{GL_POLYGON_OFFSET_POINT, 1, POLYGON_BIT}, {GL_POLYGON_OFFSET_LINE, 1, POLYGON_BIT},
 	{GL_POLYGON_OFFSET_FILL, 1, POLYGON_BIT}, {GL_LIGHTING, 1, LIGHTING_BIT}, {GL_COLOR_MATERIAL, 1, LIGHTING_BIT},
-	{GL_LIGHT0, light::LIGHTS, LIGHTING_BIT}, {GL_FOG, 1, FOG_BIT}, {GL_DEPTH_TEST, 1, DEPTH_BUFFER_BIT},
+	{GL_LIGHT0, light::LIGHTS, LIGHTING_BIT}, {GL_FOG, 1, FOG_BIT}, {GL_COLOR_SUM_EXT, 1, FOG_BIT}, {GL_DEPTH_TEST, 1, DEPTH_BUFFER_BIT},
 	{GL_STENCIL_TEST, 1, STENCIL_BUFFER_BIT}, {GL_NORMALIZE, 1, TRANSFORM_BIT},
 	{GL_RESCALE_NORMAL_EXT, 1, TRANSFORM_BIT}, {GL_CLIP_PLANE0, 6, TRANSFORM_BIT},
 	{GL_ALPHA_TEST, 1, COLOR_BUFFER_BIT}, {GL_BLEND, 1, COLOR_BUFFER_BIT}, {GL_DITHER, 1, COLOR_BUFFER_BIT},
@@ -94,6 +94,7 @@ static void restore(Context *c, const SavedAttribs &s)
 	const uint32 m = s.mask;
 	if (m & CURRENT_BIT) {
 		COPY(color); COPY(normal); COPY(raster_valid); COPY(raster_pos); COPY(raster_color);
+		COPY(secondary); COPY(raster_secondary);
 		COPY(k.index); COPY(k.edge_flag); COPY(k.raster_index); COPY(raster_tex);
 		COPY(raster_distance); COPY(raster_w);
 		for (int i = 0; i < MAX_UNITS; i++)
@@ -174,6 +175,7 @@ static void restore(Context *c, const SavedAttribs &s)
 		if (m & (TEXTURE_BIT | ENABLE_BIT)) {
 			t.texture_1d = ot.texture_1d;
 			t.texture_2d = ot.texture_2d;
+			t.texture_3d = ot.texture_3d;
 			for (int k = 0; k < 4; k++)
 				t.texgen[k].on = ot.texgen[k].on;
 		}
@@ -181,6 +183,7 @@ static void restore(Context *c, const SavedAttribs &s)
 			continue;
 		t.bound_1d = ot.bound_1d;
 		t.bound_2d = ot.bound_2d;
+		t.bound_3d = ot.bound_3d;
 		memcpy(t.texcoord, ot.texcoord, sizeof(t.texcoord));	// With the texture group too, in Apple's
 		t.env_mode = ot.env_mode;
 		t.lod_bias = ot.lod_bias;
@@ -188,8 +191,8 @@ static void restore(Context *c, const SavedAttribs &s)
 		for (int k = 0; k < 4; k++)
 			t.texgen[k] = ot.texgen[k];
 		// The parameters of the textures that were bound, if they are still there
-		for (int d = 0; d < 2; d++)
-			if (Texture *tex = find_texture(c, d ? ot.bound_2d : ot.bound_1d)) {
+		for (int d = 0; d < 3; d++)
+			if (Texture *tex = d == 2 ? find_texture_3d(c, ot.bound_3d) : find_texture(c, d ? ot.bound_2d : ot.bound_1d)) {
 				const SavedAttribs::TexParams &p = s.tex[i][d];
 				tex->min_filter = p.min_filter;
 				tex->mag_filter = p.mag_filter;
@@ -197,6 +200,15 @@ static void restore(Context *c, const SavedAttribs &s)
 				tex->wrap_t = p.wrap_t;
 				tex->priority = p.priority;
 				memcpy(tex->border_color, p.border_color, sizeof(p.border_color));
+				// OpenGL 1.2's parameters are of the texture group too (table 6.14)
+				tex->wrap_r = p.wrap_r;
+				if (tex->base_level != p.base_level || tex->max_level != p.max_level)
+					tex->stale = true;
+				tex->base_level = p.base_level;
+				tex->max_level = p.max_level;
+				tex_base_level_changed(*tex);
+				tex->min_lod = p.min_lod;
+				tex->max_lod = p.max_lod;
 			}
 	}
 	if (m & TEXTURE_BIT)
@@ -216,8 +228,9 @@ static void save(Context *c, uint32 mask, SavedAttribs &s)
 	memset(s.tex, 0, sizeof(s.tex));
 	if (s.mask & TEXTURE_BIT)
 		for (int i = 0; i < MAX_UNITS; i++)
-			for (int d = 0; d < 2; d++)
-				if (const Texture *tex = find_texture(c, d ? c->a.tu[i].bound_2d : c->a.tu[i].bound_1d)) {
+			for (int d = 0; d < 3; d++)
+				if (const Texture *tex = d == 2 ? find_texture_3d(c, c->a.tu[i].bound_3d)
+						: find_texture(c, d ? c->a.tu[i].bound_2d : c->a.tu[i].bound_1d)) {
 					SavedAttribs::TexParams &p = s.tex[i][d];
 					p.min_filter = tex->min_filter;
 					p.mag_filter = tex->mag_filter;
@@ -225,6 +238,11 @@ static void save(Context *c, uint32 mask, SavedAttribs &s)
 					p.wrap_t = tex->wrap_t;
 					p.priority = tex->priority;
 					memcpy(p.border_color, tex->border_color, sizeof(p.border_color));
+					p.wrap_r = tex->wrap_r;
+					p.base_level = tex->base_level;
+					p.max_level = tex->max_level;
+					p.min_lod = tex->min_lod;
+					p.max_lod = tex->max_lod;
 				}
 }
 
@@ -296,6 +314,7 @@ static uint32 on_PopClientAttrib(Context *c, int, const Arg *)
 	if (s.mask & 2) {		// GL_CLIENT_VERTEX_ARRAY_BIT
 		ca.vertex = o.vertex; ca.color = o.color; ca.normal = o.normal; ca.index = o.index;
 		ca.edge_flag = o.edge_flag;
+		ca.secondary = o.secondary;
 		for (int i = 0; i < MAX_UNITS; i++)
 			ca.texcoord[i] = o.texcoord[i];
 		ca.client_unit = o.client_unit;
@@ -388,17 +407,6 @@ const CallEntry attrib_calls[] = {
 	{F_glEdgeFlagPointer, on_ArrayPointerKept},
 	{F_glPrioritizeTextures, on_PrioritizeTextures},
 
-	// 3D and compressed textures
-	{F_glTexImage3D, on_AppleStub},
-	{F_glTexSubImage3D, on_AppleStub},
-	{F_glCopyTexSubImage3D, on_AppleStub},
-	{F_glCompressedTexImage1DARB, on_AppleStub},
-	{F_glCompressedTexImage2DARB, on_AppleStub},
-	{F_glCompressedTexImage3DARB, on_AppleStub},
-	{F_glCompressedTexSubImage1DARB, on_AppleStub},
-	{F_glCompressedTexSubImage2DARB, on_AppleStub},
-	{F_glCompressedTexSubImage3DARB, on_AppleStub},
-	{F_glGetCompressedTexImageARB, on_AppleStub},
 	// The imaging subset
 	{F_glColorTable, on_AppleStub},
 	{F_glColorSubTable, on_AppleStub},
@@ -432,16 +440,6 @@ const CallEntry attrib_calls[] = {
 	{F_glGetMinmaxParameterfv, on_AppleStub},
 	{F_glGetMinmaxParameteriv, on_AppleStub},
 	{F_glResetMinmax, on_AppleStub},
-	// The secondary colour: Apple's takes it and has no state for it
-	{F_glSecondaryColor3bEXT, on_AppleStub}, {F_glSecondaryColor3bvEXT, on_AppleStub},
-	{F_glSecondaryColor3dEXT, on_AppleStub}, {F_glSecondaryColor3dvEXT, on_AppleStub},
-	{F_glSecondaryColor3fEXT, on_AppleStub}, {F_glSecondaryColor3fvEXT, on_AppleStub},
-	{F_glSecondaryColor3iEXT, on_AppleStub}, {F_glSecondaryColor3ivEXT, on_AppleStub},
-	{F_glSecondaryColor3sEXT, on_AppleStub}, {F_glSecondaryColor3svEXT, on_AppleStub},
-	{F_glSecondaryColor3ubEXT, on_AppleStub}, {F_glSecondaryColor3ubvEXT, on_AppleStub},
-	{F_glSecondaryColor3uiEXT, on_AppleStub}, {F_glSecondaryColor3uivEXT, on_AppleStub},
-	{F_glSecondaryColor3usEXT, on_AppleStub}, {F_glSecondaryColor3usvEXT, on_AppleStub},
-	{F_glSecondaryColorPointerEXT, on_AppleStub},
 	{-1, NULL}
 };
 

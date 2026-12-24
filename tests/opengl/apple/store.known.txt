@@ -27,3 +27,9 @@ r pack.swap.8888 the same
 r pack.swap.int swapping changes the order of a value's bytes and nothing else; Apple's scales signed values otherwise when it swaps
 r pack.swap.byte the same
 r map.color.* a colour's entry in a map is the colour times the size less one, rounded (3.6.5), and a component is kept as the nearest of its 8 bits (2.13.9); Apple's cuts both off
+c 105-132 GL_PACK_SKIP_IMAGES and GL_PACK_IMAGE_HEIGHT are OpenGL 1.2's (3.6.1), kept and answered here; Apple's 1.2.4 says GL_INVALID_ENUM
+c 231-258 the same, for GL_UNPACK_SKIP_IMAGES and GL_UNPACK_IMAGE_HEIGHT
+r store.pack.SKIP_IMAGES.* the same: the value glGetIntegerv gives
+r store.pack.IMAGE_HEIGHT.* the same
+r store.unpack.SKIP_IMAGES.* the same
+r store.unpack.IMAGE_HEIGHT.* the same

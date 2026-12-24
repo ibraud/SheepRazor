@@ -105,6 +105,10 @@ void Forbid(const char *) {}
 bool Available() { return true; }
 const char *DriverName() { return "pretend"; }
 int TextureUnits() { return 2; }
+bool Volumes() { return true; }
+void *TextureNew3D(int, int, int, int) { return NULL; }
+void TextureUpdateBox(void *, int, int, int, int, int, int, int, const uint32 *) {}
+
 void *TargetNew(int, int, bool) { return &fake_target; }
 bool TargetHasStencil(void *) { return true; }
 void TargetDelete(void *) {}
@@ -123,7 +127,7 @@ void TextureUpdateRect(void *, int, int, int, int w, int h, const uint32_t *argb
 }
 void TextureDelete(void *) {}
 
-void Draw(void *, const State &s, const Vertex *v, int n)
+void Draw(void *, const State &s, const Vertex *v, int n, const VertexMore *)
 {
 	gpu_draws++;
 	// The state field by field: the textures are pointers, and the padding is not ours

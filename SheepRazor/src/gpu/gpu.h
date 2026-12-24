@@ -60,12 +60,23 @@ void TextureDelete(void *texture);
 void *TextureNewLevels(int w, int h, int levels);
 void TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, const uint32_t *argb);
 
+// A 3D texture of w by h by d texels, with room for mipmaps, its contents
+// undefined until updated, and an update of a box of one level: d images
+// of w by h, the nearest first. NULL where Volumes() is false.
+void *TextureNew3D(int w, int h, int d, int levels);
+void TextureUpdateBox(void *texture, int level, int x, int y, int z, int w, int h, int d, const uint32_t *argb);
+
+// Whether the GPU path draws 3D textures and Draw()'s 'more': false where
+// the shaders built into the executable are older (see RAVE_SHADERS_DXIL_MORE)
+bool Volumes();
+
 // How many texture units the GPU path draws: 2, or 1 where the shaders
 // built into the executable have no second sampler (see RAVE_SHADERS_DXIL_UNITS)
 int TextureUnits();
 
-// Triangles: n is a multiple of three
-void Draw(void *target, const State &state, const Vertex *v, int n);
+// Triangles: n is a multiple of three. 'more' is NULL, or n of them, one
+// for each vertex.
+void Draw(void *target, const State &state, const Vertex *v, int n, const VertexMore *more = NULL);
 // The whole target; colour is a r g b, depth goes to 1, stencil to
 // 'stencil_value' (only if the target has one)
 void Clear(void *target, bool color, bool depth, const float *argb, bool stencil = false, uint8_t stencil_value = 0);

@@ -16,7 +16,7 @@ glGetIntegerv(GL_COLOR_ARRAY_STRIDE, &i1) -> [16]	The same
 glGetPixelMap*v(GL_PIXEL_MAP_R_TO_R, *	A map of 3 values: Apple's writes the first only; ours all 3
 12801 glFeedbackBuffer(*	Lit colours after glMaterial of a property glColorMaterial tracks: Apple's goes on with the colour it had cached; ours uses the material's, as the specification has it
 13059 glFeedbackBuffer(*	The same
-13179 glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, *	After a glTexImage2D that failed on a texture never given a picture: Apple's says 0; ours 1, the start value
+13179 glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, *	After glTexImage2D with GL_COMPRESSED_RGB_ARB, which Apple's refuses (it says 0): here the image is kept as GL_RGB
 13605 glIsEnabled(GL_DITHER) [no current context]*	With no current context nothing is called in the state machine: opengl.cpp answers 0, as Apple's; the test has no such state
 1363* glIsList(100*) -> ret=0; err=0	aglUseFont's lists: aglUseFont is opengl.cpp's and is not made in the test
 13636 glGetFloatv(GL_CURRENT_RASTER_POSITION, *	aglUseFont's lists move the raster position in Apple's; here they are empty (opengl.cpp, agl_UseFont)
@@ -81,3 +81,46 @@ glGetIntegerv(GL_EDGE_FLAG, *[1]	The edge flag is a flag (6.1.2); Apple's gives 
 glGet*v(GL_*, *2.32831e-10 *	A signed integer c of b bits is the colour (2c + 1) / (2^b - 1) (table 2.6), which is not 0 for 0; Apple's is c over the greatest
 glGetFloatv(GL_CURRENT_COLOR, &f4) -> err=0; [1 -1 1.5259e-05 0.500023]	The same, for glColor4s
 glGet*v(GL_CURRENT_NORMAL, *	The same, for glNormal3b: -128 is -1
+glGet*v(GL_TEXTURE_BINDING_3D, *	3D textures are OpenGL 1.2's (3.8), stubs in Apple's 1.2.4, which says GL_INVALID_ENUM; here they are made (gl_texture3d.cpp)
+glGet*v(GL_TEXTURE_3D, *	The same
+glGet*v(GL_MAX_3D_TEXTURE_SIZE, *	The same
+glIsEnabled(GL_TEXTURE_3D)*	The same
+glEnable(GL_TEXTURE_3D)*	The same
+glDisable(GL_TEXTURE_3D)*	The same
+glBindTexture(GL_TEXTURE_3D, 1)*	The same; test_oracle.cpp frees the name again, for the steps after it
+glTexParameteri(GL_TEXTURE_3D, *	The same
+glGetTexLevelParameteriv(GL_*TEXTURE_3D, *	The same
+glTexImage3D(0x0BAD, *	Apple's stub makes no error; a target that is none is GL_INVALID_ENUM (3.8.1)
+glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA, 3, 2, 2, *	Apple's stub makes no error; a width of 3 is GL_INVALID_VALUE (3.8.1)
+glGet*PACK_SKIP_IMAGES, *	The pixel storage of 3D images is OpenGL 1.2's (3.6.1); Apple's says GL_INVALID_ENUM
+glGet*PACK_IMAGE_HEIGHT, *	The same
+glPixelStorei(GL_UNPACK_SKIP_IMAGES, 1)*	The same
+glPixelStorei(GL_PACK_IMAGE_HEIGHT, 1)*	The same
+glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_R, *	GL_TEXTURE_WRAP_R is a parameter of every texture in OpenGL 1.2 (table 3.17); Apple's says GL_INVALID_ENUM
+glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_WRAP_R, *	The same
+glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 3)*	The level-of-detail clamps and the base and greatest levels are OpenGL 1.2's (3.8.3); Apple's says GL_INVALID_ENUM
+glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_M*_LOD, *	The same
+glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_*_LEVEL, *	The same
+glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_DEPTH, *	OpenGL 1.2's (6.1.3): 1 for a 2D image; Apple's writes nothing and makes no error
+glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_COMPRESSED_ARB, *	ARB_texture_compression's: 0 for an image not compressed; Apple's writes nothing and makes no error
+glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_IMAGE_SIZE_ARB, *	ARB_texture_compression's: GL_INVALID_OPERATION for an image not compressed; Apple's writes nothing and makes no error
+glGet*v(GL_TEXTURE_COMPRESSION_HINT_ARB, *	ARB_texture_compression, whose calls Apple's 1.2.4 exports as stubs and whose names it refuses; here it is made (gl_compressed.cpp)
+glGet*v(GL_NUM_COMPRESSED_TEXTURE_FORMATS_ARB, *	The same: three S3TC formats
+glGet*v(GL_COMPRESSED_TEXTURE_FORMATS_ARB, *	The same
+glHint(GL_TEXTURE_COMPRESSION_HINT_ARB, *	The same
+glCompressedTex*Image*DARB(*	Apple's stubs make no error; a generic format, a format not compressed or a target that is none is GL_INVALID_ENUM in the extension's text
+glGetCompressedTexImageARB(*	Apple's stub makes no error; an image not compressed is GL_INVALID_OPERATION in the extension's text
+glTexImage2D(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGB_ARB, *	A generic compressed format is taken, and the image kept as GL_RGB; Apple's says GL_INVALID_ENUM
+glGet*v(GL_COLOR_SUM_EXT, *	EXT_secondary_color, which Apple's exports as stubs and has no state for (GL_INVALID_ENUM): made here as its text has it
+glGet*v(GL_CURRENT_SECONDARY_COLOR_EXT, *	The same
+glGet*v(GL_SECONDARY_COLOR_ARRAY_*	The same
+glIsEnabled(GL_COLOR_SUM_EXT)*	The same
+glEnable(GL_COLOR_SUM_EXT)*	The same
+glDisable(GL_COLOR_SUM_EXT)*	The same
+glIsEnabled(GL_SECONDARY_COLOR_ARRAY_EXT)*	The same
+glEnableClientState(GL_SECONDARY_COLOR_ARRAY_EXT)*	The same
+glDisableClientState(GL_SECONDARY_COLOR_ARRAY_EXT)*	The same
+glSecondaryColorPointerEXT(4, *	Apple's stub makes no error; a size other than 3 is GL_INVALID_VALUE in the extension's text
+glSecondaryColorPointerEXT(3, 0x0BAD, *	Apple's stub makes no error; a type that is none is GL_INVALID_ENUM in the extension's text
+glGet*v(GL_LIGHT_MODEL_COLOR_CONTROL, *	OpenGL 1.2's separate specular colour (2.13.1), which Apple's refuses (GL_INVALID_ENUM): made here
+glLightModeli(GL_LIGHT_MODEL_COLOR_CONTROL, *	The same

@@ -178,8 +178,12 @@ static uint32 on_PixelStore(Context *c, int f, const Arg *a)
 			return 0;
 		}
 		break;
+	// OpenGL 1.2's, for 3D images (gl_texture3d.cpp)
+	case GL_UNPACK_IMAGE_HEIGHT: ca.unpack_image_height = v; return 0;
+	case GL_UNPACK_SKIP_IMAGES: ca.unpack_skip_images = v; return 0;
+	case GL_PACK_IMAGE_HEIGHT: ca.pack_image_height = v; return 0;
+	case GL_PACK_SKIP_IMAGES: ca.pack_skip_images = v; return 0;
 	default:
-		// GL_x_SKIP_IMAGES and GL_x_IMAGE_HEIGHT of OpenGL 1.2 too: Apple's has no 3D images
 		set_error(c, GL_INVALID_ENUM);
 		return 0;
 	}

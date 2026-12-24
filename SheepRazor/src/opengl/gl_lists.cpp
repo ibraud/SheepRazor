@@ -89,8 +89,8 @@ static uint32 copy_guest(DisplayList &L, uint32 addr, uint64 size)
 static void snapshot_arrays(Context *c, DisplayList &L, Command &cmd, uint32 lo, uint32 hi)
 {
 	ClientAttribs s = c->ca;
-	ArrayPtr *arrays[3 + MAX_UNITS] = {&s.vertex, &s.color, &s.texcoord[0], &s.texcoord[1], &s.normal};
-	for (int k = 0; k < 3 + MAX_UNITS; k++) {
+	ArrayPtr *arrays[4 + MAX_UNITS] = {&s.vertex, &s.color, &s.texcoord[0], &s.texcoord[1], &s.normal, &s.secondary};
+	for (int k = 0; k < 4 + MAX_UNITS; k++) {
 		ArrayPtr &p = *arrays[k];
 		const uint32 size = type_size(p.type) * p.size;
 		if (!p.on || size == 0)
@@ -119,6 +119,13 @@ static bool pointer_read(int f, const Arg *a, int &arg, uint64 &bytes)
 		return true;
 	}
 	switch (f) {
+	// Compressed images: the bytes the call says there are
+	case F_glCompressedTexImage1DARB: case F_glCompressedTexSubImage1DARB:
+		arg = 6; bytes = (int32)a[5].u > 0 ? a[5].u : 0; return true;
+	case F_glCompressedTexImage2DARB: arg = 7; bytes = (int32)a[6].u > 0 ? a[6].u : 0; return true;
+	case F_glCompressedTexImage3DARB: case F_glCompressedTexSubImage2DARB:
+		arg = 8; bytes = (int32)a[7].u > 0 ? a[7].u : 0; return true;
+	case F_glCompressedTexSubImage3DARB: arg = 10; bytes = (int32)a[9].u > 0 ? a[9].u : 0; return true;
 	case F_glLoadMatrixf: case F_glMultMatrixf: arg = 0; bytes = 64; return true;
 	case F_glLoadMatrixd: case F_glMultMatrixd: arg = 0; bytes = 128; return true;
 	case F_glTexParameterfv: case F_glTexParameteriv:
@@ -212,6 +219,29 @@ static bool record_image(Context *c, DisplayList &L, Command &cmd, int f, const 
 	return true;
 }
 
+// glTexImage3D and glTexSubImage3D: the images, from the first byte of the
+// first one skipped to the last byte of the last one read
+static void record_image_3d(Context *c, DisplayList &L, Command &cmd, int f, const Arg *a, Arg *x)
+{
+	// Width, height and depth are 3 to 5 for glTexImage3D, 5 to 7 for glTexSubImage3D
+	const int at = f == F_glTexImage3D ? 3 : 5, last = f == F_glTexImage3D ? 9 : 10;
+	const int w = (int32)a[at].u, h = (int32)a[at + 1].u, d = (int32)a[at + 2].u;
+	const uint32 format = a[last - 2].u, type = a[last - 1].u;
+	const ClientAttribs &ca = c->ca;
+	if (a[last].u == 0 || d <= 0 || ca.unpack_skip_images < 0 || ca.unpack_image_height < 0)
+		return;
+	const uint64 one = image_extent(ca, w, h, format, type);
+	if (!one)
+		return;
+	const gl_image::Layout l = gl_image::layout(unpack_store(ca), w, h, format, type);
+	const uint64 image_bytes = (uint64)l.row_bytes * (ca.unpack_image_height > 0 ? ca.unpack_image_height : h);
+	if (uint32 copy = copy_guest(L, a[last].u, ((uint64)ca.unpack_skip_images + d - 1) * image_bytes + one)) {
+		x[last].u = copy;
+		cmd.snap = (int)L.snaps.size();
+		L.snaps.push_back(c->ca);
+	}
+}
+
 // Records one call of the list being made. Calls that read guest memory
 // get copies of what they read.
 void record(Context *c, int f, const Arg *a)
@@ -274,7 +304,9 @@ void record(Context *c, int f, const Arg *a)
 		const int32 i = (int32)a[0].u;
 		if (i >= 0)
 			snapshot_arrays(c, L, cmd, i, i);
-	} else
+	} else if (f == F_glTexImage3D || f == F_glTexSubImage3D)
+		record_image_3d(c, L, cmd, f, a, x);
+	else
 		record_image(c, L, cmd, f, a, x);
 	L.cmds.push_back(cmd);
 }

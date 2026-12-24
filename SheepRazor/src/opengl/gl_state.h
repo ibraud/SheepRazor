@@ -31,13 +31,14 @@ namespace gl {
 
 const int MAX_TEXTURE_SIZE = 1024;
 const int MAX_LEVELS = 11;					// Down from MAX_TEXTURE_SIZE
+const int MAX_3D_TEXTURE_SIZE = 128;		// GL_MAX_3D_TEXTURE_SIZE: Apple's has no 3D textures to take it from
 const size_t STACK_DEPTH[3] = {25, 5, 5};	// Modelview, projection, texture: as Apple's OpenGL 1.2.4
 const int MAX_UNITS = 2;					// Texture units the state has
 const size_t ATTRIB_DEPTH = 16;
 const size_t NAME_DEPTH = 100;				// glPushName, as Apple's
 const int MAX_EVAL_ORDER = 10;				// As Apple's
 const int MAX_PIXEL_MAP = 256;
-const int HINTS = 7;						// glHint's targets (see hint_index in gl_modes.cpp)
+const int HINTS = 8;						// glHint's targets (see hint_index in gl_modes.cpp)
 // What Apple's renderer gives as the greatest point size and line width
 // (GL_POINT_SIZE_RANGE, GL_LINE_WIDTH_RANGE). It draws larger ones all the
 // same, at their size, and so do we.
@@ -52,7 +53,7 @@ struct Texture {
 	uint32 defined = 0;					// The levels given, a bit each
 	uint32 base = GL_RGBA;				// Base format of the internal format of level 0
 	uint32 internal = GL_RGBA;			// As the guest gave it
-	uint32 target = 0;					// GL_TEXTURE_1D or GL_TEXTURE_2D once bound, 0 before
+	uint32 target = 0;					// GL_TEXTURE_1D, GL_TEXTURE_2D or GL_TEXTURE_3D once bound, 0 before
 	// What each level was given as, for glGetTexLevelParameter. A level with
 	// a border keeps the whole image here, border included; the GPU has it
 	// without (see tex_image).
@@ -65,12 +66,32 @@ struct Texture {
 	uint32 wrap_s = GL_REPEAT, wrap_t = GL_REPEAT;
 	float priority = 1;
 	float max_anisotropy = 1;			// Kept for glGetTexParameter
+
+	// A 3D texture (gl_texture3d.cpp): the GPU texture's depth, each level's
+	// (border included), and GL_TEXTURE_WRAP_R. Every level of one keeps its
+	// whole image in 'bordered', with or without a border.
+	int d = 0;
+	uint16 level_d[MAX_LEVELS] = {};
+	uint32 wrap_r = GL_REPEAT;
+	bool stale = false;					// The GPU texture is not made from the levels as they are now
+	int32 gpu_base = 0;					// The level that is the GPU texture's level 0
+	// OpenGL 1.2's level parameters: the levels drawn, and the range the
+	// level of detail is kept in
+	int32 base_level = 0, max_level = 1000;
+	float min_lod = -1000, max_lod = 1000;
+	// ARB_texture_compression (gl_compressed.cpp): what a level was given
+	// as, where that was a compressed image, and how many bytes it was
+	uint32 level_compressed[MAX_LEVELS] = {};	// The compressed format, or 0
+	uint32 level_csize[MAX_LEVELS] = {};
+	std::vector<uint8> compressed[MAX_LEVELS];	// The image as given, for glGetCompressedTexImage
 };
 
 // What a proxy texture's level was last given as; zeros where it could not be
 struct ProxyLevel {
 	int32 w = 0, h = 0, border = 0;
 	uint32 internal = 0;
+	int32 d = 0;						// GL_PROXY_TEXTURE_3D's
+	uint32 compressed = 0, csize = 0;	// As Texture's level_compressed and level_csize
 };
 
 // A vertex after transformation
@@ -81,8 +102,11 @@ struct Vtx {
 	float stq[3];	// Texture coordinates s, t and q of unit 0, after its texture matrix
 	float st1[3];	// The same for unit 1
 	float ez;		// Eye coordinate z, for fog; linear in clip coordinates, so clipping keeps it
-	float r;		// Unit 0's texture coordinate r, which only glFeedbackBuffer gives
+	float r;		// Unit 0's texture coordinate r, for a 3D texture and for glFeedbackBuffer
 	bool edge;		// glEdgeFlag: the edge from this vertex to the next is a boundary
+	float r1;		// Unit 1's r
+	float sec[3];	// The secondary colour, which the colour sum adds once the textures are done
+	float bsec[3];	// The back one, for two-sided lighting; else sec
 };
 
 // A vertex in window coordinates (y up, as OpenGL's). The GPU takes q into
@@ -92,7 +116,9 @@ struct WinV {
 	float rq;		// 1/q where projective() put q into 1/w, else 0
 	float s1, t1, q1;	// Unit 1's, which projective() leaves alone
 	float fog;		// The fog factor at this vertex, 1 where there is no fog
+	float r, r1;	// The third texture coordinate of unit 0 (as s and t) and of unit 1 (as s1 and t1)
 	const float *col, *bcol;
+	const float *sec, *bsec;	// The secondary colours, three values each
 };
 
 struct ArrayPtr {
@@ -128,8 +154,8 @@ struct TexGen {
 // What a texture unit keeps: its enable, binding, environment and current
 // coordinates
 struct TexUnit {
-	bool texture_2d = false, texture_1d = false;
-	uint32 bound_2d = 0, bound_1d = 0;
+	bool texture_2d = false, texture_1d = false, texture_3d = false;
+	uint32 bound_2d = 0, bound_1d = 0, bound_3d = 0;
 	uint32 env_mode = GL_MODULATE;
 	float env_color[4] = {0, 0, 0, 0};
 	float lod_bias = 0;					// GL_TEXTURE_LOD_BIAS_EXT
@@ -180,6 +206,7 @@ struct Attribs {
 	double depth_near = 0, depth_far = 1;
 	int32 scissor_box[4] = {0, 0, 0, 0};
 	float color[4] = {1, 1, 1, 1};
+	float secondary[3] = {0, 0, 0};			// glSecondaryColor3EXT: its alpha is always 0
 	float normal[3] = {0, 0, 1};
 	bool normalize = false;				// GL_NORMALIZE
 	light::State lit;					// Lighting and colour material
@@ -187,6 +214,7 @@ struct Attribs {
 	float raster_pos[3] = {0, 0, 0};	// Window coordinates, y up, as glRasterPos left them
 	float raster_w = 1;					// The clip coordinate w, which is what glGet gives as the fourth
 	float raster_color[4] = {1, 1, 1, 1};
+	float raster_secondary[3] = {0, 0, 0};
 	float raster_tex[4] = {0, 0, 0, 1};	// Unit 0's texture coordinates, generated and through the texture matrix
 	float raster_distance = 0;			// From the eye: the eye coordinate z without its sign
 	float zoom[2] = {1, 1};				// glPixelZoom
@@ -210,7 +238,8 @@ struct Attribs {
 	uint32 logic_op = GL_COPY;
 	bool rescale_normal = false;		// GL_RESCALE_NORMAL_EXT
 	bool point_smooth = false, line_smooth = false;	// GL_POINT_SMOOTH, GL_LINE_SMOOTH
-	uint32 hint[HINTS] = {GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE};
+	uint32 hint[HINTS] = {GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE,
+		GL_DONT_CARE};
 
 	Attribs()
 	{
@@ -222,11 +251,14 @@ struct ClientAttribs {
 	ArrayPtr vertex, color, normal = ArrayPtr(3, GL_FLOAT);
 	ArrayPtr index = ArrayPtr(1, GL_FLOAT), edge_flag = ArrayPtr(1, GL_UNSIGNED_BYTE);	// Kept; drawing does not read them
 	ArrayPtr texcoord[MAX_UNITS];
+	ArrayPtr secondary = ArrayPtr(3, GL_FLOAT);		// glSecondaryColorPointerEXT
 	int client_unit = 0;				// glClientActiveTextureARB
 	int32 unpack_alignment = 4, unpack_row_length = 0, unpack_skip_rows = 0, unpack_skip_pixels = 0;
 	int32 pack_alignment = 4, pack_row_length = 0, pack_skip_rows = 0, pack_skip_pixels = 0;
 	bool unpack_swap = false, pack_swap = false;
 	bool unpack_lsb = false, pack_lsb = false;           // unpack_lsb: the bit order of glBitmap
+	// 3D images: the rows between one image and the next (0: the height), and the images skipped
+	int32 unpack_image_height = 0, unpack_skip_images = 0, pack_image_height = 0, pack_skip_images = 0;
 };
 
 // What glPushAttrib and glPushClientAttrib keep: the state as it was, the
@@ -241,7 +273,10 @@ struct SavedAttribs {
 	struct TexParams {
 		uint32 min_filter, mag_filter, wrap_s, wrap_t;
 		float priority, border_color[4];
-	} tex[MAX_UNITS][2];				// 1D, 2D
+		uint32 wrap_r;
+		int32 base_level, max_level;
+		float min_lod, max_lod;
+	} tex[MAX_UNITS][3];				// 1D, 2D, 3D
 };
 struct SavedClientAttribs {
 	ClientAttribs ca;
@@ -281,6 +316,10 @@ struct Env {
 	bool alpha_one;			// The vertex's alpha is one
 	bool fog;				// Fog is on: the colours are blended with fog_rgb by each vertex's fog factor
 	float fog_rgb[3];
+	// What goes into gpu::VertexMore, where any of it is needed (see emit)
+	bool more = false;		// Any of it: Assembly::more gets one for each vertex of Assembly::out
+	bool volume = false;	// A unit draws a 3D texture: the third texture coordinates
+	bool sum = false;		// The colour sum: the secondary colour
 	// The enabled user clip planes, in clip coordinates (see user_planes)
 	int nuser = 0;
 	float user[6][4];
@@ -306,6 +345,11 @@ struct Assembly {
 	int height = 0;						// Of the target: y is turned over into its pixels
 	int stipple = 0;					// Pixels of stippled line so far (see draw_stippled)
 	std::vector<gpu::Vertex> out;
+	std::vector<gpu::VertexMore> more;	// With Env::more, as many as out
+	// The secondary colour of every vertex of the primitive being put
+	// together, where it has one for all (flat shading); else NULL
+	const float *flat_sec = NULL;
+	bool back_sec = false;				// The primitive is a back face: its vertices' bsec, not sec
 	std::vector<Vtx> clip_a, clip_b;
 	std::vector<WinV> win;
 };
@@ -315,6 +359,7 @@ struct Assembly {
 struct Shared {
 	std::map<uint32, Texture> textures;	// Name 0 is the default texture
 	Texture default_1d;					// GL_TEXTURE_1D's texture of name 0
+	Texture default_3d;					// GL_TEXTURE_3D's
 	uint32 next_texture = 1, next_list = 1;
 	std::map<uint32, std::shared_ptr<DisplayList> > lists;	// Made by glNewList
 	std::set<uint32> reserved_lists;						// Named by glGenLists, not yet made
@@ -378,7 +423,7 @@ struct Context {
 	std::vector<uint32> pixels;
 	std::vector<float> colors, values;	// An image as floats
 
-	ProxyLevel proxy[2][MAX_LEVELS];	// GL_PROXY_TEXTURE_1D's and _2D's levels
+	ProxyLevel proxy[3][MAX_LEVELS];	// GL_PROXY_TEXTURE_1D's, _2D's and _3D's levels
 	gl_image::Maps maps;				// glPixelMap; not part of the attribute stacks
 	std::vector<int16> accum;			// The accumulation buffer: w * h * 4, top row first; empty until used
 	void *stipple_texture = NULL;		// The stipple pattern as a texture, made when first drawn with

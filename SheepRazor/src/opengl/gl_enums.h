@@ -289,6 +289,12 @@ enum {
 	GL_MAX_ELEMENTS_VERTICES = 0x80E8, GL_MAX_ELEMENTS_INDICES = 0x80E9
 };
 
+}
+
+#include "gl_enums12.h"
+
+namespace gl {
+
 // The bytes one value of a type takes, 0 for a name that is not a type
 inline int type_size(unsigned type)
 {

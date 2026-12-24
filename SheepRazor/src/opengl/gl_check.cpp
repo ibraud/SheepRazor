@@ -50,7 +50,8 @@ uint32 check_Enable(Context *, int, const Arg *a)
 inline bool client_array(uint32 cap)
 {
 	return cap == GL_VERTEX_ARRAY || cap == GL_NORMAL_ARRAY || cap == GL_COLOR_ARRAY || cap == GL_INDEX_ARRAY
-		|| cap == GL_TEXTURE_COORD_ARRAY || cap == GL_EDGE_FLAG_ARRAY;
+		|| cap == GL_TEXTURE_COORD_ARRAY || cap == GL_EDGE_FLAG_ARRAY
+		|| cap == GL_SECONDARY_COLOR_ARRAY_EXT;		// EXT_secondary_color's, which Apple's refuses
 }
 
 uint32 check_IsEnabled(Context *, int, const Arg *a)
@@ -134,7 +135,7 @@ uint32 check_Hint(Context *, int, const Arg *a)
 {
 	const uint32 t = a[0].u, m = a[1].u;
 	if (!(t >= GL_PERSPECTIVE_CORRECTION_HINT && t <= GL_FOG_HINT) && t != GL_TRANSFORM_HINT_APPLE
-			&& t != GL_CLIP_VOLUME_CLIPPING_HINT_EXT)
+			&& t != GL_CLIP_VOLUME_CLIPPING_HINT_EXT && t != GL_TEXTURE_COMPRESSION_HINT_ARB)
 		return E;
 	return m == GL_DONT_CARE || m == GL_FASTEST || m == GL_NICEST ? 0 : E;
 }
@@ -187,6 +188,9 @@ uint32 check_PixelStore(Context *, int f, const Arg *a)
 {
 	const uint32 pname = a[0].u;
 	const double v = f == F_glPixelStoref ? floor(a[1].d + 0.5) : (double)(int32)a[1].u;
+	// OpenGL 1.2's four for 3D images (3.6.1), none of them negative
+	if (pname >= GL_PACK_SKIP_IMAGES && pname <= GL_UNPACK_IMAGE_HEIGHT)
+		return v < 0 ? V : 0;
 	if (!(pname >= GL_UNPACK_SWAP_BYTES && pname <= GL_UNPACK_ALIGNMENT)
 			&& !(pname >= GL_PACK_SWAP_BYTES && pname <= GL_PACK_ALIGNMENT))
 		return E;
@@ -235,6 +239,16 @@ uint32 check_LightModel(Context *, int f, const Arg *a)
 	const bool vector = f == F_glLightModelfv || f == F_glLightModeliv;
 	if (pname == GL_LIGHT_MODEL_AMBIENT)
 		return vector ? 0 : E;
+	// OpenGL 1.2's (2.13.1), which Apple's refuses: one of two names
+	if (pname == GL_LIGHT_MODEL_COLOR_CONTROL) {
+		const bool is_float = f == F_glLightModelf || f == F_glLightModelfv;
+		double v;
+		if (!vector)
+			v = is_float ? a[1].d : (double)(int32)a[1].u;
+		else if (!value_at(a[1].u, is_float, v))
+			return 0;
+		return v == GL_SINGLE_COLOR || v == GL_SEPARATE_SPECULAR_COLOR ? 0 : E;
+	}
 	return pname == GL_LIGHT_MODEL_LOCAL_VIEWER || pname == GL_LIGHT_MODEL_TWO_SIDE
 		|| pname == GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE ? 0 : E;
 }
@@ -325,18 +339,26 @@ uint32 check_TexParameter(Context *, int f, const Arg *a)
 	const uint32 target = a[0].u, pname = a[1].u;
 	const bool vector = f == F_glTexParameterfv || f == F_glTexParameteriv;
 	const bool is_float = f == F_glTexParameterf || f == F_glTexParameterfv;
-	if (target != GL_TEXTURE_1D && target != GL_TEXTURE_2D)
+	if (target != GL_TEXTURE_1D && target != GL_TEXTURE_2D && target != GL_TEXTURE_3D)
 		return E;
 	if (pname == GL_TEXTURE_BORDER_COLOR || pname == GL_TEXTURE_PRIORITY || pname == GL_TEXTURE_MAX_ANISOTROPY_EXT)
 		return 0;
+	// OpenGL 1.2's level parameters (3.8.3), which Apple's refuses, and
+	// GL_TEXTURE_WRAP_R, which only a 3D texture has a use for and every texture keeps
+	const bool levels = pname == GL_TEXTURE_BASE_LEVEL || pname == GL_TEXTURE_MAX_LEVEL;
+	const bool lods = pname == GL_TEXTURE_MIN_LOD || pname == GL_TEXTURE_MAX_LOD;
 	if (pname != GL_TEXTURE_MIN_FILTER && pname != GL_TEXTURE_MAG_FILTER && pname != GL_TEXTURE_WRAP_S
-			&& pname != GL_TEXTURE_WRAP_T)
+			&& pname != GL_TEXTURE_WRAP_T && pname != GL_TEXTURE_WRAP_R && !levels && !lods)
 		return E;
 	double v;
 	if (!vector)
 		v = is_float ? a[2].d : (double)(int32)a[2].u;
 	else if (!value_at(a[2].u, is_float, v))
 		return 0;
+	if (lods)
+		return 0;
+	if (levels)
+		return v < 0 ? V : 0;
 	if (pname == GL_TEXTURE_MAG_FILTER)
 		return v == GL_NEAREST || v == GL_LINEAR ? 0 : E;
 	if (pname == GL_TEXTURE_MIN_FILTER)
@@ -348,8 +370,10 @@ uint32 check_GetTexParameter(Context *, int, const Arg *a)
 {
 	const uint32 pname = a[1].u;
 	// A proxy has no such state (3.8.7)
-	if (a[0].u != GL_TEXTURE_1D && a[0].u != GL_TEXTURE_2D)
+	if (a[0].u != GL_TEXTURE_1D && a[0].u != GL_TEXTURE_2D && a[0].u != GL_TEXTURE_3D)
 		return E;
+	if (pname == GL_TEXTURE_WRAP_R || (pname >= GL_TEXTURE_MIN_LOD && pname <= GL_TEXTURE_MAX_LEVEL))
+		return 0;
 	return pname == GL_TEXTURE_MIN_FILTER || pname == GL_TEXTURE_MAG_FILTER || pname == GL_TEXTURE_WRAP_S
 		|| pname == GL_TEXTURE_WRAP_T || pname == GL_TEXTURE_BORDER_COLOR || pname == GL_TEXTURE_PRIORITY
 		|| pname == GL_TEXTURE_RESIDENT || pname == GL_TEXTURE_MAX_ANISOTROPY_EXT ? 0 : E;
@@ -399,7 +423,7 @@ uint32 check_GetTexGen(Context *, int, const Arg *a)
 // A name that was bound as a texture of the other kind stays that kind
 uint32 check_BindTexture(Context *c, int, const Arg *a)
 {
-	if (a[0].u != GL_TEXTURE_1D && a[0].u != GL_TEXTURE_2D)
+	if (a[0].u != GL_TEXTURE_1D && a[0].u != GL_TEXTURE_2D && a[0].u != GL_TEXTURE_3D)
 		return E;
 	if (a[1].u == 0)
 		return 0;
@@ -432,6 +456,8 @@ uint32 check_ArrayPointer(Context *, int f, const Arg *a)
 	case F_glTexCoordPointer: return check_array((int32)a[0].u, 1, 4, a[1].u, coords, (int32)a[2].u);
 	case F_glColorPointer:
 		return check_array((int32)a[0].u, 3, 4, a[1].u, coords | T_BYTE | T_UBYTE | T_USHORT | T_UINT, (int32)a[2].u);
+	case F_glSecondaryColorPointerEXT:		// EXT_secondary_color: three values of any type
+		return check_array((int32)a[0].u, 3, 3, a[1].u, coords | T_BYTE | T_UBYTE | T_USHORT | T_UINT, (int32)a[2].u);
 	case F_glNormalPointer: return check_array(3, 3, 3, a[0].u, coords | T_BYTE, (int32)a[1].u);
 	case F_glIndexPointer: return check_array(1, 1, 1, a[0].u, coords | T_UBYTE, (int32)a[1].u);
 	}
@@ -544,6 +570,7 @@ const struct { int f; Check check; } checks[] = {
 	{F_glPrioritizeTextures, check_Count}, {F_glVertexPointer, check_ArrayPointer},
 	{F_glTexCoordPointer, check_ArrayPointer}, {F_glColorPointer, check_ArrayPointer},
 	{F_glNormalPointer, check_ArrayPointer}, {F_glIndexPointer, check_ArrayPointer},
+	{F_glSecondaryColorPointerEXT, check_ArrayPointer},
 	{F_glEdgeFlagPointer, check_ArrayPointer}, {F_glInterleavedArrays, check_InterleavedArrays},
 	{F_glDrawArrays, check_DrawArrays}, {F_glDrawElements, check_DrawElements},
 	{F_glBegin, check_Begin}, {F_glEnd, check_End},
@@ -585,11 +612,13 @@ void make_checks()
 		call_in_begin[in_begin_calls[i]] = true;
 }
 
-// The capabilities of glEnable. GL_COLOR_SUM_EXT, the colour tables and
-// GL_TEXTURE_3D are not among Apple's.
+// The capabilities of glEnable. The colour tables are not among Apple's,
+// nor are GL_TEXTURE_3D and GL_COLOR_SUM_EXT, which are here all the same:
+// OpenGL 1.2's 3D textures and EXT_secondary_color.
 bool valid_capability(uint32 cap)
 {
 	switch (cap) {
+	case GL_TEXTURE_3D: case GL_COLOR_SUM_EXT:
 	case GL_POINT_SMOOTH: case GL_LINE_SMOOTH: case GL_LINE_STIPPLE: case GL_POLYGON_SMOOTH: case GL_POLYGON_STIPPLE:
 	case GL_CULL_FACE: case GL_LIGHTING: case GL_COLOR_MATERIAL: case GL_FOG: case GL_DEPTH_TEST: case GL_STENCIL_TEST:
 	case GL_NORMALIZE: case GL_ALPHA_TEST: case GL_DITHER: case GL_BLEND: case GL_INDEX_LOGIC_OP: case GL_COLOR_LOGIC_OP:

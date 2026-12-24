@@ -10,7 +10,7 @@
  *  (at your option) any later version.
  */
 
-#include "gl_calls.h"
+#include "gl_tex12.h"
 #include "gl_guest.h"
 #include "gl_log.h"
 
@@ -28,6 +28,8 @@ bool capability(const Context *c, uint32 cap)
 		return c->a.tu[c->active_unit].texture_2d;
 	if (cap == GL_TEXTURE_1D)
 		return c->a.tu[c->active_unit].texture_1d;
+	if (cap == GL_TEXTURE_3D)
+		return c->a.tu[c->active_unit].texture_3d;
 	if (cap >= GL_TEXTURE_GEN_S && cap <= GL_TEXTURE_GEN_Q)
 		return c->a.tu[c->active_unit].texgen[cap - GL_TEXTURE_GEN_S].on;
 	switch (cap) {
@@ -37,6 +39,7 @@ bool capability(const Context *c, uint32 cap)
 	case GL_INDEX_ARRAY: return c->ca.index.on;
 	case GL_TEXTURE_COORD_ARRAY: return c->ca.texcoord[c->ca.client_unit].on;
 	case GL_EDGE_FLAG_ARRAY: return c->ca.edge_flag.on;
+	case GL_SECONDARY_COLOR_ARRAY_EXT: return c->ca.secondary.on;
 	}
 	return c->a.enabled.count(cap) != 0;
 }
@@ -81,6 +84,7 @@ static bool get_capability(uint32 pname)
 	case GL_NORMALIZE: case GL_ALPHA_TEST: case GL_DITHER: case GL_BLEND: case GL_INDEX_LOGIC_OP: case GL_COLOR_LOGIC_OP:
 	case GL_SCISSOR_TEST: case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T: case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q:
 	case GL_TEXTURE_1D: case GL_TEXTURE_2D: case GL_AUTO_NORMAL: case GL_RESCALE_NORMAL_EXT:
+	case GL_TEXTURE_3D: case GL_COLOR_SUM_EXT: case GL_SECONDARY_COLOR_ARRAY_EXT:
 		return true;
 	}
 	return (pname >= GL_MAP1_COLOR_4 && pname <= GL_MAP1_VERTEX_4) || (pname >= GL_MAP2_COLOR_4 && pname <= GL_MAP2_VERTEX_4);
@@ -244,6 +248,7 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 		ONE(a.hint[pname - GL_PERSPECTIVE_CORRECTION_HINT]);
 	case GL_TRANSFORM_HINT_APPLE: ONE(a.hint[5]);
 	case GL_CLIP_VOLUME_CLIPPING_HINT_EXT: ONE(a.hint[6]);
+	case GL_TEXTURE_COMPRESSION_HINT_ARB: ONE(a.hint[7]);
 	// Textures
 	case GL_ACTIVE_TEXTURE_ARB: ONE(GL_TEXTURE0_ARB + c->active_unit);
 	case GL_CLIENT_ACTIVE_TEXTURE_ARB: ONE(GL_TEXTURE0_ARB + ca.client_unit);
@@ -301,7 +306,14 @@ static int get_values(Context *c, uint32 pname, double *v, int &kind)
 	}
 #undef ONE
 #undef FOUR
-	return 0;
+	// The names of the 1.2-era features (gl_texture3d.cpp)
+	if (const int n = get_compressed_state(pname, v))
+		return n;
+	bool unit = false;
+	const int n = get_tex12_state(c, pname, v, unit);
+	if (unit)
+		kind = Q_UNIT;
+	return n;
 }
 
 static void get(Context *c, int f, uint32 pname, uint32 dst)
@@ -344,6 +356,7 @@ static uint32 on_GetPointerv(Context *c, int, const Arg *a)
 	case GL_NORMAL_ARRAY_POINTER: p = c->ca.normal.ptr; break;
 	case GL_INDEX_ARRAY_POINTER: p = c->ca.index.ptr; break;
 	case GL_EDGE_FLAG_ARRAY_POINTER: p = c->ca.edge_flag.ptr; break;
+	case GL_SECONDARY_COLOR_ARRAY_POINTER_EXT: p = c->ca.secondary.ptr; break;
 	case GL_FEEDBACK_BUFFER_POINTER: p = c->rm.feedback_addr; break;
 	case GL_SELECTION_BUFFER_POINTER: p = c->rm.select_addr; break;
 	default: set_error(c, GL_INVALID_ENUM); return 0;
@@ -358,9 +371,8 @@ static uint32 on_GetPointerv(Context *c, int, const Arg *a)
 // The extensions Apple's OpenGL 1.2.4 named with its software renderer, in
 // its order, and whether each works here: glGetString(GL_EXTENSIONS) names
 // those that do. One line each, so that the work on one extension changes
-// one line. Extensions Apple's did not name are not here, whatever works
-// (GL_EXT_compiled_vertex_array does: the GL_EXTENSIONS environment
-// variable can name it).
+// one line. Extensions Apple's did not name are in the list after this one
+// when they are made to their registry texts.
 static const struct { const char *name; bool works; } extensions[] = {
 	{"GL_APPLE_specular_vector", true},
 	{"GL_APPLE_transform_hint", true},			// A hint: kept, and nothing to do
@@ -390,6 +402,20 @@ static const struct { const char *name; bool works; } extensions[] = {
 	{"GL_ARB_multitexture", true},
 };
 
+// Extensions that Apple's OpenGL 1.2.4 did not name with its software
+// renderer, though its library exports their calls (as stubs): named after
+// Apple's own, each once it is made as its registry text has it
+static const char *const more_extensions[] = {
+	"GL_ARB_texture_compression",			// gl_compressed.cpp
+	"GL_EXT_texture_compression_s3tc",		// gl_s3tc.h
+	"GL_EXT_secondary_color",				// The colour sum: gl_primitive.cpp's emit_more
+	"GL_EXT_separate_specular_color",		// gl_light.h; OpenGL 1.2's names have the same values
+	"GL_SGIS_texture_lod",					// The base and last levels and the level of detail's range: gl_draw.cpp's sampling()
+	// Not GL_EXT_texture3D: 3D textures are made (gl_texture3d.cpp), under
+	// OpenGL 1.2's names, which are the ones Apple's library exports. The
+	// extension's glTexImage3DEXT and glTexSubImage3DEXT are not exported.
+};
+
 std::string ExtensionString()
 {
 	std::string s;
@@ -400,6 +426,8 @@ std::string ExtensionString()
 			continue;
 		s += std::string(extensions[i].name) + " ";		// A space after each, the last too, as in Apple's string
 	}
+	for (size_t i = 0; i < sizeof(more_extensions) / sizeof(more_extensions[0]); i++)
+		s += std::string(more_extensions[i]) + " ";
 	return s;
 }
 
@@ -508,6 +536,11 @@ static uint32 on_GetTexParameter(Context *c, int f, const Arg *a)
 	case GL_TEXTURE_MAG_FILTER: v = (float)t.mag_filter; break;
 	case GL_TEXTURE_WRAP_S: v = (float)t.wrap_s; break;
 	case GL_TEXTURE_WRAP_T: v = (float)t.wrap_t; break;
+	case GL_TEXTURE_WRAP_R: v = (float)t.wrap_r; break;
+	case GL_TEXTURE_BASE_LEVEL: v = (float)t.base_level; break;
+	case GL_TEXTURE_MAX_LEVEL: v = (float)t.max_level; break;
+	case GL_TEXTURE_MIN_LOD: put_values(a[2].u, &t.min_lod, 1, type, Q_ROUND); return 0;
+	case GL_TEXTURE_MAX_LOD: put_values(a[2].u, &t.max_lod, 1, type, Q_ROUND); return 0;
 	case GL_TEXTURE_PRIORITY: put_values(a[2].u, &t.priority, 1, type, Q_ROUND); return 0;
 	case GL_TEXTURE_RESIDENT: v = 1; break;		// Every texture is kept where it is drawn from (3.8.8)
 	case GL_TEXTURE_MAX_ANISOTROPY_EXT: v = t.max_anisotropy; break;
@@ -524,7 +557,8 @@ static uint32 on_GetTexLevelParameter(Context *c, int f, const Arg *a)
 	const uint32 target = a[0].u, pname = a[2].u;
 	const int32 level = (int32)a[1].u;
 	const char type = f == F_glGetTexLevelParameterfv ? 'f' : 'i';
-	if (target != GL_TEXTURE_1D && target != GL_TEXTURE_2D && target != GL_PROXY_TEXTURE_1D && target != GL_PROXY_TEXTURE_2D) {
+	if (target != GL_TEXTURE_1D && target != GL_TEXTURE_2D && target != GL_PROXY_TEXTURE_1D && target != GL_PROXY_TEXTURE_2D
+			&& target != GL_TEXTURE_3D && target != GL_PROXY_TEXTURE_3D) {
 		set_error(c, GL_INVALID_ENUM);
 		return 0;
 	}
@@ -535,12 +569,15 @@ static uint32 on_GetTexLevelParameter(Context *c, int f, const Arg *a)
 	// A level never given has no size and the internal format 1; a proxy
 	// never given, or one that could not be, has all zeros
 	ProxyLevel l;
-	if (target == GL_PROXY_TEXTURE_1D || target == GL_PROXY_TEXTURE_2D)
-		l = c->proxy[target == GL_PROXY_TEXTURE_2D][level];
+	if (target == GL_PROXY_TEXTURE_1D || target == GL_PROXY_TEXTURE_2D || target == GL_PROXY_TEXTURE_3D)
+		l = c->proxy[target == GL_PROXY_TEXTURE_3D ? 2 : target == GL_PROXY_TEXTURE_2D][level];
 	else {
 		const Texture &t = target_texture(c, target);
 		l.w = t.level_w[level];
 		l.h = t.level_h[level];
+		l.d = t.level_d[level];
+		l.compressed = t.level_compressed[level];
+		l.csize = t.level_csize[level];
 		l.border = t.level_border[level];
 		l.internal = l.w ? t.level_internal[level] : 1;
 	}
@@ -549,6 +586,19 @@ static uint32 on_GetTexLevelParameter(Context *c, int f, const Arg *a)
 	switch (pname) {
 	case GL_TEXTURE_WIDTH: v = (float)l.w; break;
 	case GL_TEXTURE_HEIGHT: v = (float)l.h; break;
+	// OpenGL 1.2 (6.1.3): 1D and 2D images are one texel deep
+	case GL_TEXTURE_DEPTH:
+		v = (float)(target == GL_TEXTURE_3D || target == GL_PROXY_TEXTURE_3D ? l.d : l.w ? 1 : 0);
+		break;
+	// ARB_texture_compression: whether the level is kept compressed, and its size then
+	case GL_TEXTURE_COMPRESSED_ARB: v = l.compressed ? 1.0f : 0.0f; break;
+	case GL_TEXTURE_COMPRESSED_IMAGE_SIZE_ARB:
+		if (!l.compressed || target == GL_PROXY_TEXTURE_1D || target == GL_PROXY_TEXTURE_2D || target == GL_PROXY_TEXTURE_3D) {
+			set_error(c, GL_INVALID_OPERATION);
+			return 0;
+		}
+		v = (float)l.csize;
+		break;
 	case GL_TEXTURE_INTERNAL_FORMAT: v = (float)l.internal; break;
 	case GL_TEXTURE_BORDER: v = (float)l.border; break;
 	case GL_TEXTURE_RED_SIZE: case GL_TEXTURE_GREEN_SIZE: case GL_TEXTURE_BLUE_SIZE:

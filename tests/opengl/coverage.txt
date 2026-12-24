@@ -676,12 +676,12 @@ get GL_TEXTURE_COORD_ARRAY_SIZE (1.1): 1
 get GL_TEXTURE_COORD_ARRAY_TYPE (1.1): 1
 get GL_TEXTURE_COORD_ARRAY_STRIDE (1.1): 1
 get GL_EDGE_FLAG_ARRAY_STRIDE (1.1): 1
-get GL_TEXTURE_BINDING_3D (1.2): INVALID_ENUM
-get GL_PACK_SKIP_IMAGES (1.2): INVALID_ENUM
-get GL_PACK_IMAGE_HEIGHT (1.2): INVALID_ENUM
-get GL_UNPACK_SKIP_IMAGES (1.2): INVALID_ENUM
-get GL_UNPACK_IMAGE_HEIGHT (1.2): INVALID_ENUM
-get GL_MAX_3D_TEXTURE_SIZE (1.2): INVALID_ENUM
+get GL_TEXTURE_BINDING_3D (1.2): 1
+get GL_PACK_SKIP_IMAGES (1.2): 1
+get GL_PACK_IMAGE_HEIGHT (1.2): 1
+get GL_UNPACK_SKIP_IMAGES (1.2): 1
+get GL_UNPACK_IMAGE_HEIGHT (1.2): 1
+get GL_MAX_3D_TEXTURE_SIZE (1.2): 1
 get GL_MAX_ELEMENTS_VERTICES (1.2): 1
 get GL_MAX_ELEMENTS_INDICES (1.2): 1
 get GL_SMOOTH_POINT_SIZE_RANGE (1.2): 2
@@ -689,7 +689,7 @@ get GL_SMOOTH_POINT_SIZE_GRANULARITY (1.2): 1
 get GL_SMOOTH_LINE_WIDTH_RANGE (1.2): 2
 get GL_SMOOTH_LINE_WIDTH_GRANULARITY (1.2): 1
 get GL_ALIASED_LINE_WIDTH_RANGE (1.2): INVALID_ENUM
-get GL_LIGHT_MODEL_COLOR_CONTROL (1.2): INVALID_ENUM
+get GL_LIGHT_MODEL_COLOR_CONTROL (1.2): 1
 get GL_ALIASED_POINT_SIZE_RANGE (1.2): INVALID_ENUM
 get GL_BLEND_COLOR (GL_ARB_imaging): 4
 get GL_BLEND_EQUATION (GL_ARB_imaging): 1
@@ -774,10 +774,10 @@ set glTexEnv mode GL_COMBINE_EXT (textured): no change
 set glTexEnv GL_TEXTURE_ENV_COLOR (textured, mode GL_BLEND): changes the drawing
 set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP (textured): changes the drawing
 set glTexParameter GL_TEXTURE_WRAP_S GL_CLAMP_TO_EDGE (textured): changes the drawing
-set glTexParameter GL_TEXTURE_BASE_LEVEL 1 (textured): no change; INVALID_ENUM
-set glTexParameter GL_TEXTURE_MAX_LEVEL 1 (textured): no change; INVALID_ENUM
-set glTexParameter GL_TEXTURE_MIN_LOD 1 (textured): no change; INVALID_ENUM
-set glTexParameter GL_TEXTURE_MAX_LOD 1 (textured): no change; INVALID_ENUM
+set glTexParameter GL_TEXTURE_BASE_LEVEL 1 (textured): changes the drawing
+set glTexParameter GL_TEXTURE_MAX_LEVEL 1 (textured): no change
+set glTexParameter GL_TEXTURE_MIN_LOD 1 (textured): no change
+set glTexParameter GL_TEXTURE_MAX_LOD 1 (textured): no change
 set glTexParameter GL_TEXTURE_WRAP_R 1 (textured): no change; INVALID_ENUM
 set glTexParameter GL_TEXTURE_PRIORITY 1 (textured): no change
 set glTexParameter GL_TEXTURE_LOD_BIAS_EXT 1 (textured): no change; INVALID_ENUM
@@ -791,8 +791,8 @@ set glBlendFunc GL_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, G
 set glBlendFunc GL_ONE_MINUS_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): changes the drawing
 set glBlendFunc GL_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): changes the drawing
 set glBlendFunc GL_ONE_MINUS_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): changes the drawing
-set glLightModel GL_LIGHT_MODEL_COLOR_CONTROL GL_SINGLE_COLOR: no change; INVALID_ENUM
-set glLightModel GL_LIGHT_MODEL_COLOR_CONTROL GL_SEPARATE_SPECULAR_COLOR: no change; INVALID_ENUM
+set glLightModel GL_LIGHT_MODEL_COLOR_CONTROL GL_SINGLE_COLOR: no change
+set glLightModel GL_LIGHT_MODEL_COLOR_CONTROL GL_SEPARATE_SPECULAR_COLOR: changes the drawing
 set glLightModel GL_LIGHT_MODEL_LOCAL_VIEWER: changes the drawing
 set glShadeModel GL_FLAT: changes the drawing
 set glPolygonMode GL_POINT: changes the drawing
