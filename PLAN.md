@@ -5647,9 +5647,24 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   it back. The Quake III timedemo is 9.5% faster with the names given
   now (it draws locked arrays), and 3% slower with only the names of
   before. The numbers are in the commit messages.
-- *Not done*: the imaging subset (Apple's has none; its calls do nothing).
-  GL_COMBINE_EXT. An antialiased polygon's secondary colour and third
-  texture coordinate.
+- *The imaging subset (2026-12-23; `gl_imaging.h`, `gl_imaging.cpp`,
+  `tests/opengl/test_imaging.cpp`)*: colour tables, convolution (1D, 2D,
+  separable; the three border modes), the colour matrix and its stack,
+  the histogram and the minimum and maximum, as OpenGL 1.2.1 has them, in
+  the pixel transfer of glDrawPixels, glReadPixels, glCopyPixels and the
+  texture image calls. All on the CPU, on floats; an image meets it only
+  when a stage is on or the colour matrix or the scale and bias after it
+  are not the identity, which is asked once an image.
+  GL_ARB_imaging and GL_SGI_color_matrix are named. Limits: tables and
+  histograms 65536 wide, filters 11 by 11, a stack of 10. Choices where
+  the text leaves room or is not followed: histogram counts are returned
+  as the numbers they are, held to the type's range, not scaled as
+  colours; glGetTexImage still applies glPixelTransfer's scale, bias and
+  maps, as Apple's does and 1.1 says (1.2.1 says none), and no imaging
+  stage; glReadPixels under a stage writes every pixel of the result,
+  those from outside the window too.
+- *Not done*: GL_COMBINE_EXT. An antialiased polygon's secondary colour
+  and third texture coordinate.
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction
