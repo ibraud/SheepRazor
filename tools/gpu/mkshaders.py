@@ -37,6 +37,10 @@ pixel rectangles.
 RAVE_SHADERS_DXIL_COMBINE says the same of the texture environment as a
 combiner (gpu_draw.h's Combine): until it is 1, Direct3D draws OpenGL's
 GL_COMBINE as GL_MODULATE, and the combine extensions are not named.
+
+The fragment shader is compiled twice: as it is (fragment_*), and with
+COMBINERS defined (fragment_combine_*), for the draws whose texture units
+are combiners. Every other draw uses the first, which is the smaller.
 """
 
 import argparse
@@ -47,7 +51,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "SheepRazor", "src", "gpu", "gpu_shaders.h")
-STAGES = (("vertex", "vert", "vs_6_0"), ("fragment", "frag", "ps_6_0"))
+# The array names' start, the source's and glslang's name for the stage, dxc's profile, a macro to define
+STAGES = (("vertex", "vert", "vs_6_0", None), ("fragment", "frag", "ps_6_0", None),
+          ("fragment_combine", "frag", "ps_6_0", "COMBINERS"))
 
 
 def run(*cmd):
@@ -111,19 +117,19 @@ def main():
     dxil_more = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_MORE")
     dxil_combine = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_COMBINE")
     with tempfile.TemporaryDirectory() as tmp:
-        for stage, short, profile in STAGES:
+        for stage, short, profile, macro in STAGES:
             src = os.path.join(HERE, "shaders", "rave.%s.hlsl" % short)
-            spv = os.path.join(tmp, short + ".spv")
-            msl = os.path.join(tmp, short + ".metal")
-            run("glslangValidator", "-D", "-V", "-S", short, "-e", "main", "-o", spv, src)
+            spv = os.path.join(tmp, stage + ".spv")
+            msl = os.path.join(tmp, stage + ".metal")
+            run("glslangValidator", "-D", "-V", "-S", short, "-e", "main", *(["-D" + macro] if macro else []), "-o", spv, src)
             # Textures and samplers at the numbers their registers give them, which is
             # where gpu_sdl.cpp binds them; without the option they come in order of use
             run("spirv-cross", spv, "--msl", "--msl-decoration-binding", "--output", msl)
             parts.append(c_bytes("%s_spirv" % stage, open(spv, "rb").read()))
             parts.append(c_string("%s_msl" % stage, open(msl).read()))
             if args.dxc:
-                dxil = os.path.join(tmp, short + ".dxil")
-                run(args.dxc, "-T", profile, "-E", "main", "-Fo", dxil, src)
+                dxil = os.path.join(tmp, stage + ".dxil")
+                run(args.dxc, "-T", profile, "-E", "main", *(["-D", macro] if macro else []), "-Fo", dxil, src)
                 parts.append(c_bytes("%s_dxil" % stage, open(dxil, "rb").read()))
             else:
                 parts.append(old_dxil(stage))

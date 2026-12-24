@@ -40,9 +40,11 @@ cbuffer FU : register(b0, space3)
 	float4 im, imf;
 	float4 v;		// x, y: unit 0's, unit 1's texture is the 3D one
 	float4 hl;		// Sampled by hand, the level of detail is kept between x and y (unit 0), z and w (unit 1)
+#ifdef COMBINERS
 	// The combiners of unit 0 and unit 1, where a.y has 64 (see combine_unit). x: the colour's
 	// function and arguments; y: alpha's; z, w: what the colour and alpha are multiplied by
 	float4 cb0, cb1;
+#endif
 };
 
 struct FIn
@@ -358,6 +360,10 @@ float4 texel1(FIn i)
 
 // --- The texture environment as a combiner ---
 //
+// This file is compiled twice: as it is, and with COMBINERS defined, for
+// the draws whose units are combiners (a.y has 64). Those are few, and the
+// shader without them is the smaller and the one every other draw uses.
+//
 // OpenGL's GL_COMBINE (EXT_texture_env_combine and ARB_texture_env_combine,
 // with the dot products of the two texture_env_dot3 extensions): a unit's
 // colour and its alpha are each a function of up to three arguments, and
@@ -365,6 +371,7 @@ float4 texel1(FIn i)
 // says how the numbers are packed. OpenGL's older environments come here
 // as combiners too, where the other unit is one or fog follows two units.
 
+#ifdef COMBINERS
 // A source: the unit's texel, its environment colour, the fragment's colour
 // before any texture, or what the unit before left
 float4 combine_source(int source, float4 texel, float4 constant, float4 primary, float4 previous)
@@ -447,6 +454,7 @@ float4 combined(float4 t0, float4 t1, float4 primary, float3 kd, float3 ks, int 
 		c.rgb += ks;
 	return c;
 }
+#endif
 
 FOut main(FIn i)
 {
@@ -460,23 +468,27 @@ FOut main(FIn i)
 		sum *= k;
 		less *= k;
 	}
-	const int op = int(a.y);
-	const int env1 = int(b.y);
-	const bool combiners = (op & 64) != 0;
+#ifdef COMBINERS
+	// Every draw this shader is used for has its units as combiners
+	const int cop = int(a.y), env1 = int(b.y);
 	if (t.w > 0.5) {
-		if (!pixel_picture(i.pos.xy, a.x > 0.5 || combiners, c, kd, ks))
+		if (!pixel_picture(i.pos.xy, true, c, kd, ks))
 			discard;
 	}
-	// Each unit's texel, sampled in one place whichever way the units are drawn
 	float4 tx0 = float4(1.0, 1.0, 1.0, 1.0), tx1 = float4(1.0, 1.0, 1.0, 1.0);
 	if (a.x > 0.5)
 		tx0 = texel0(i);
 	if (env1 != 0)
 		tx1 = texel1(i);
-	if (combiners)
-		c = combined(tx0, tx1, saturate(c), kd, ks, op, env1);
-	else if (a.x > 0.5) {
-		float4 t = tx0;
+	c = combined(tx0, tx1, saturate(c), kd, ks, cop, env1);
+#else
+	if (t.w > 0.5) {
+		if (!pixel_picture(i.pos.xy, a.x > 0.5, c, kd, ks))
+			discard;
+	}
+	if (a.x > 0.5) {
+		float4 t = texel0(i);
+		int op = int(a.y);
 		float3 rgb = t.rgb;
 		float alpha = c.a;
 		if (op & 4)
@@ -497,8 +509,9 @@ FOut main(FIn i)
 	}
 
 	// Texture unit 1 combines with what unit 0 made, as its environment says
-	if (env1 != 0 && !combiners) {
-		const float4 t1 = tx1;
+	const int env1 = int(b.y);
+	if (env1 != 0) {
+		const float4 t1 = texel1(i);
 		c = saturate(c);		// Each unit's result is clamped before the next takes it
 		if (env1 == 1)
 			c = c * t1;
@@ -519,6 +532,7 @@ FOut main(FIn i)
 		else
 			c = c + t1 * (e1 - c);
 	}
+#endif
 
 	// OpenGL's colour sum: the secondary colour, once texturing is done,
 	// clamped to 1 as it would be before the fog, which kd and ks have in

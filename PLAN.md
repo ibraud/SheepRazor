@@ -5641,7 +5641,9 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   third argument, where the EXT text allows one: the ARB's holds) and
   the two texture_env_dot3 extensions (the EXT's dot products are not
   scaled, the ARB's are); all four are named. A unit's combiner is
-  `gpu::Combine`, drawn by `combine_unit` in the fragment shader. Where
+  `gpu::Combine`, drawn by `combine_unit` in the fragment shader, which
+  is compiled a second time with it (`COMBINERS`) and made at the first
+  draw that needs it: every other draw keeps the shader of before. Where
   one unit is a combiner the other is drawn as one too: every older
   environment is a combiner for each base format (`combiner_of` in
   `gl_draw.cpp`). Fog then follows both units; the older way put it in

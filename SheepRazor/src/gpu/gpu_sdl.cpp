@@ -59,6 +59,7 @@ std::string why_not = "not tried";
 std::string forbidden;				// Forbid()'s reason
 SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_INVALID;
 SDL_GPUShader *vertex_shader = NULL, *fragment_shader = NULL;
+SDL_GPUShader *combine_shader = NULL;		// The fragment shader for units that are combiners (State's TEXOP_COMBINE)
 // A sampler's key: the sample bits and filter, the levels, and the level of detail's range
 struct SamplerKey {
 	uint32 bits;
@@ -126,24 +127,35 @@ struct Target {
 std::vector<SDL_GPUTexture *> dead_textures;	// Deleted by the guest, perhaps still in a batch
 std::vector<Target *> targets;
 
-SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 samplers)
+// The vertex shader, the fragment shader, or the fragment shader that
+// draws combiners
+SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 samplers, bool combine = false)
 {
 	SDL_GPUShaderCreateInfo ci;
 	SDL_zero(ci);
 	ci.format = format;
 	ci.entrypoint = "main";
 	if (format == SDL_GPU_SHADERFORMAT_MSL) {
-		const char *source = vertex ? vertex_msl : fragment_msl;
+		const char *source = vertex ? vertex_msl : combine ? fragment_combine_msl : fragment_msl;
 		ci.code = (const Uint8 *)source;
 		ci.code_size = strlen(source);
 		ci.entrypoint = "main0";			// spirv-cross's name for it
 	} else if (format == SDL_GPU_SHADERFORMAT_SPIRV) {
-		ci.code = vertex ? vertex_spirv : fragment_spirv;
-		ci.code_size = vertex ? sizeof(vertex_spirv) : sizeof(fragment_spirv);
+		ci.code = vertex ? vertex_spirv : combine ? fragment_combine_spirv : fragment_spirv;
+		ci.code_size = vertex ? sizeof(vertex_spirv) : combine ? sizeof(fragment_combine_spirv) : sizeof(fragment_spirv);
 #if RAVE_SHADERS_HAVE_DXIL
 	} else if (format == SDL_GPU_SHADERFORMAT_DXIL) {
 		ci.code = vertex ? vertex_dxil : fragment_dxil;
 		ci.code_size = vertex ? sizeof(vertex_dxil) : sizeof(fragment_dxil);
+#if RAVE_SHADERS_DXIL_COMBINE
+		if (combine) {
+			ci.code = fragment_combine_dxil;
+			ci.code_size = sizeof(fragment_combine_dxil);
+		}
+#else
+		if (combine)
+			return NULL;
+#endif
 #endif
 	} else
 		return NULL;
@@ -224,6 +236,28 @@ bool more_for(SDL_GPUShaderFormat format)
 bool combine_for(SDL_GPUShaderFormat format)
 {
 	return !(format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_COMBINE);
+}
+
+// The fragment shader that draws combiners, made when the first draw needs
+// it: most programs never do, and every other draw keeps the smaller
+// shader. NULL if it cannot be made.
+SDL_GPUShader *combine_shader_now()
+{
+	static bool tried = false;
+	if (!tried) {
+		tried = true;
+		if (combine_for(shader_format))
+			combine_shader = make_shader(shader_format, false, 6, true);
+		if (!combine_shader)
+			fprintf(stderr, "GPU: no shader for texture combiners: they are drawn as GL_MODULATE\n");
+	}
+	return combine_shader;
+}
+
+// Whether a state's units are drawn as combiners
+bool draws_combiners(const State &s)
+{
+	return (s.tex_op & TEXOP_COMBINE) && combine_shader_now();
 }
 
 // The buffer of zeros that stands in for VertexMore, for at least nverts vertices
@@ -406,6 +440,8 @@ uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_
 		key |= (uint64)1 << 56;
 	if (s.cover)
 		key |= (uint64)1 << 60;
+	if (draws_combiners(s))
+		key |= (uint64)1 << 61;
 	if (target_stencil && s.stencil_test) {
 		const uint32 func = s.stencil_func > 8 ? 0 : s.stencil_func;
 		key |= (uint64)1 << 26 | (uint64)func << 27 | (uint64)(s.stencil_fail & 7) << 31
@@ -547,7 +583,7 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
 	SDL_GPUGraphicsPipelineCreateInfo ci;
 	SDL_zero(ci);
 	ci.vertex_shader = vertex_shader;
-	ci.fragment_shader = fragment_shader;
+	ci.fragment_shader = draws_combiners(s) ? combine_shader : fragment_shader;
 	ci.vertex_input_state.vertex_buffer_descriptions = vb;
 	ci.vertex_input_state.num_vertex_buffers = more_for(shader_format) && !s.cover ? 2 : 1;		// A Cover has its VertexMore in it
 	ci.vertex_input_state.vertex_attributes = at;
@@ -839,7 +875,7 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	const int mode = st.src_mode > SRC_ONE ? (int)SRC_DRAWN : st.src_mode;
 	// A logic op that reads the target and has no copy of it to read draws as GL_COPY
 	const unsigned logic = !more || (logic_reads_target(st.logic_op) && !reads) ? (unsigned)LOGIC_NONE : st.logic_op;
-	const bool combiners = (st.tex_op & TEXOP_COMBINE) && combine_for(shader_format);
+	const bool combiners = draws_combiners(st);
 	float fu[64] = {
 		st.texture ? 1.0f : 0.0f, (float)(combiners ? st.tex_op : st.tex_op & ~(uint32)TEXOP_COMBINE), (float)st.alpha_func, st.alpha_ref,
 		st.persp_z ? 1.0f : 0.0f, two ? (float)st.env1 : 0.0f, out_scale[mode], out_add[mode],
@@ -864,7 +900,8 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 		fu[60] = (float)st.combine1.rgb; fu[61] = (float)st.combine1.alpha;
 		fu[62] = (float)st.combine1.rgb_scale; fu[63] = (float)st.combine1.alpha_scale;
 	}
-	SDL_PushGPUFragmentUniformData(cmd, 0, fu, sizeof(fu));
+	// The shader without combiners has no more than the first 56
+	SDL_PushGPUFragmentUniformData(cmd, 0, fu, combiners ? sizeof(fu) : 56 * sizeof(float));
 	if (st.cover)
 		SDL_DrawGPUPrimitives(pass, b.count / 2, 1, b.first / 2, 0);	// Pairs of a Vertex and a Cover
 	else
