@@ -2481,6 +2481,58 @@ static void fog_tests(uint32 ctx, const Port &win)
 	reset_state();
 }
 
+// --- A frame of very many vertices ---
+
+// More vertices in a frame than the GPU side keeps at once (gpu_sdl.cpp,
+// VERTS_MOST), the first 120,000 of them in one glBegin, which keeps fewer
+// still (gl_vertex.cpp): the frame goes to the GPU in parts. With one added
+// to one, a pixel shows whether every triangle was drawn once; the depth
+// test, whether the parts were drawn on the same depth buffer.
+static void many_vertex_tests(uint32 ctx, const Port &win)
+{
+	printf("\nVery many vertices\n");
+	reset_state();
+	C(glClearColor, 0, 0, 0, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	C(glEnable, GL_DEPTH_TEST);
+	C(glDepthFunc, GL_LESS);
+	// Near, over the top rows
+	C(glColor4f, 0, 0, 1, 1);
+	quad(-1, 0.75f, 1, 1, -0.5f);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_ONE, GL_ONE);
+	// The left half: one strip from the bottom to the top
+	const int steps = 60000;
+	C(glColor4f, 0.5f, 0.25f, 0, 1);
+	C(glBegin, GL_TRIANGLE_STRIP);
+	for (int i = 0; i < steps; i++) {
+		const float y = -1 + 2.0f * i / (steps - 1);
+		C(glVertex3f, -1, y, 0);
+		C(glVertex3f, 0, y, 0);
+	}
+	C(glEnd);
+	// The right half: 80,000 quads side by side, 400 across and 200 up
+	C(glColor4f, 0, 0.5f, 0.25f, 1);
+	for (int j = 0; j < 200; j++)
+		for (int i = 0; i < 400; i++) {
+			const float x0 = i / 400.0f, x1 = (i + 1) / 400.0f, y0 = -1 + j / 100.0f, y1 = -1 + (j + 1) / 100.0f;
+			C(glBegin, GL_QUADS);
+			C(glVertex3f, x0, y0, 0); C(glVertex3f, x1, y0, 0); C(glVertex3f, x1, y1, 0); C(glVertex3f, x0, y1, 0);
+			C(glEnd);
+		}
+	expect_value("many vertices: no error", C(glGetError), 0);
+	C(aglSwapBuffers, ctx);
+	static const int ys[] = {1, 9, 20, 31, 32, 40, 47, 55};		// Window rows from the top; the first 8 are the near quad's
+	for (size_t k = 0; k < sizeof(ys) / sizeof(ys[0]); k++) {
+		const bool near = ys[k] < 8;
+		expect(near ? "many vertices: the strip is behind the near quad" : "many vertices: the strip, each triangle once",
+			win, 5 + 3 * (int)k, ys[k], near ? 0x0000ff : 0x804000);
+		expect(near ? "many vertices: the quads are behind it too" : "many vertices: the quads, each once",
+			win, 34 + 3 * (int)k, ys[k], near ? 0x0000ff : 0x008040);
+	}
+	reset_state();
+}
+
 // --- Timing ---
 
 // "gltest bench [FRAMES]": the processor time the library takes for a frame
@@ -3180,6 +3232,7 @@ int main(int argc, char **argv)
 	expect("gamma: quarter grey as it is", win, 32, 32, 0x404040);
 
 	fog_tests(ctx, win);
+	many_vertex_tests(ctx, win);
 	gpu_state_tests(ctx, win);
 	agl_tests(ctx, win);
 	smooth_tests(ctx, win);

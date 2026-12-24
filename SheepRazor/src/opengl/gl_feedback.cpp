@@ -296,7 +296,7 @@ void end_record(Context *c)
 // --- From the rest of the state machine ---
 
 // What draw_prims was given, in selection or feedback mode
-void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n)
+void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n, bool cont)
 {
 	Env env;
 	env.nuser = 0;
@@ -317,7 +317,8 @@ void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n)
 		break;
 	case GL_LINE_STRIP:
 	case GL_LINE_LOOP:
-		c->rm.line_reset = true;
+		if (!cont)
+			c->rm.line_reset = true;
 		for (int i = 0; i + 1 < n; i++)
 			line(c, v[i], v[i + 1], env, FLAT(i + 1));
 		if (mode == GL_LINE_LOOP && n > 2)

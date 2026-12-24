@@ -536,12 +536,12 @@ void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n
 }
 
 // Vertices as glBegin's mode puts them together
-void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
+static inline void draw_prims_now(Context *c, uint32 mode, const Vtx *v, int n, bool cont)
 {
 	if (n <= 0 || c->list_mode == GL_COMPILE)
 		return;
 	if (c->rm.mode != GL_RENDER) {		// Selection or feedback: nothing is drawn
-		feedback_prims(c, mode, v, n);
+		feedback_prims(c, mode, v, n, cont);
 		return;
 	}
 	if (!c->target)
@@ -554,7 +554,7 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 	c->as.out.clear();
 	c->as.more.clear();
 	c->as.height = c->h;
-	assemble(c->a, env, mode, v, n, c->as);
+	assemble(c->a, env, mode, v, n, c->as, cont);
 	if (c->a.polygon_stipple && mode >= GL_TRIANGLES && c->a.polygon_mode[0] == GL_FILL && c->a.polygon_mode[1] == GL_FILL)
 		stipple_polygons(c, s);
 	// What is antialiased comes apart from the rest (see Assembly)
@@ -567,6 +567,21 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 		return;
 	const gpu::VertexMore *more = env.more && c->as.more.size() == c->as.out.size() ? &c->as.more[0] : NULL;
 	draw_triangles(c, s, &c->as.out[0], (int)c->as.out.size(), more);
+}
+
+// With no memory left for the triangles, these vertices are not drawn and
+// the error is GL_OUT_OF_MEMORY (2.5), instead of the emulator's end
+void draw_prims(Context *c, uint32 mode, const Vtx *v, int n, bool cont)
+{
+	try {
+		draw_prims_now(c, mode, v, n, cont);
+	} catch (const std::bad_alloc &) {
+		c->as.out.clear();
+		c->as.more.clear();
+		c->as.cov_out.clear();
+		c->as.cov.clear();
+		set_error(c, GL_OUT_OF_MEMORY);
+	}
 }
 
 // Clears part of the target, or some of its channels: a rectangle over the

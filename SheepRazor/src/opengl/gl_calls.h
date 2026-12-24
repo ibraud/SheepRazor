@@ -78,10 +78,23 @@ int stencil_op(uint32 o);					// In the engine's numbering, or -1
 void select_buffers(Context *c);	// After a change to the draw or the read buffer's name (gl_context.cpp)
 void set_scissor(Context *c, gpu::State &s, bool viewport);
 bool make_state(Context *c, gpu::State &s, Env &env);
-void draw_prims(Context *c, uint32 mode, const Vtx *v, int n);
+// 'cont': these go on from the vertices of the call before (a line strip's
+// stipple and its tokens in feedback do not start again)
+void draw_prims(Context *c, uint32 mode, const Vtx *v, int n, bool cont = false);
 void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n, const gpu::VertexMore *more = NULL);	// In make_state()'s state
 
 // gl_vertex.cpp: a vertex from a position in object coordinates
+// A vertex between glBegin and glEnd. c->prim holds as many as glBegin
+// made room for; when it is full, prim_full() draws what can be drawn of
+// them and keeps the rest (false: there is no room, and the vertex is lost).
+extern size_t prim_most;					// Vertices glBegin makes room for; tests set it
+bool prim_full(Context *c);
+inline void add_vertex(Context *c, const Vtx &v)
+{
+	if (c->prim.size() == c->prim.capacity() && !prim_full(c))
+		return;
+	c->prim.push_back(v);
+}
 void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v);
 
 // gl_query.cpp: whether a capability is on
@@ -125,7 +138,7 @@ int map_values(uint32 target, int &dim);	// The values of a glMap target (0: not
 void init_maps(Context *c);
 
 // gl_feedback.cpp: what would be drawn, in selection and feedback mode
-void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n);
+void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n, bool cont = false);
 void feedback_raster(Context *c, uint32 token);	// glBitmap, glDrawPixels, glCopyPixels
 void select_raster_pos(Context *c, float z);
 

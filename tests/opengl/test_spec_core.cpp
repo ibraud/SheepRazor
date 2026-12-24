@@ -21,10 +21,26 @@
 #include <math.h>
 #include <stdarg.h>
 #include <initializer_list>
+#include <new>
+#include <stdlib.h>
 #include <string>
 #include <vector>
 
 using namespace gl;
+
+// --- Memory that runs out ---
+//
+// An allocation of more than new_most bytes fails, for the checks of what
+// the state machine does then
+static size_t new_most = (size_t)-1;
+void *operator new(size_t n)
+{
+	void *p = n <= new_most ? malloc(n ? n : 1) : NULL;
+	if (!p)
+		throw std::bad_alloc();
+	return p;
+}
+void operator delete(void *p) noexcept { free(p); }
 
 // --- The pretend guest ---
 
@@ -85,6 +101,7 @@ void Note(const char *fmt, ...)
 	notes.push_back(line);
 }
 void Missing(const char *what) { notes.push_back(what); }
+extern size_t prim_most;		// gl_vertex.cpp: the vertices glBegin makes room for
 }
 
 // --- Calls ---

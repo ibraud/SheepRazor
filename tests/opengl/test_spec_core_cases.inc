@@ -841,8 +841,166 @@ static void error_cases()
 #undef E
 }
 
+// --- Very many vertices in one glBegin (gl_vertex.cpp, draw_part) ---
+
+// One scene of a mode in a setting: the picture, then what feedback and
+// selection give of the same vertices
+struct PartsResult {
+	std::vector<uint32> picture, feedback, selection;
+	bool operator==(const PartsResult &o) const { return picture == o.picture && feedback == o.feedback && selection == o.selection; }
+};
+
+static void parts_vertices(uint32 mode, int count)
+{
+	uint32 seed = 12345 + mode;
+	auto rnd = [&seed]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / (float)(1 << 24); };
+	C(glBegin, mode);
+	for (int i = 0; i < count; i++) {
+		C(glColor4f, 0.02f + 0.1f * rnd(), 0.02f + 0.1f * rnd(), 0.02f + 0.1f * rnd(), 1.0f);
+		C(glNormal3f, rnd() - 0.5f, rnd() - 0.5f, 1.0f);
+		C(glTexCoord2f, rnd(), rnd());
+		if (i % 7 == 3)
+			C(glEdgeFlag, 0);
+		if (i % 7 == 5)
+			C(glEdgeFlag, 1);
+		// A polygon is to be convex: round a circle. The others anywhere, some of them off the window.
+		if (mode == GL_POLYGON)
+			C(glVertex3f, 0.9f * cosf(i * 6.2832f / count), 0.9f * sinf(i * 6.2832f / count), rnd() - 0.5f);
+		else
+			C(glVertex3f, 2.4f * rnd() - 1.2f, 2.4f * rnd() - 1.2f, rnd() - 0.5f);
+	}
+	C(glEnd);
+}
+
+static PartsResult parts_scene(uint32 mode, int setting, size_t most, int count)
+{
+	prim_most = most;
+	fresh();								// A new context: its vertices' room is made at the first of them
+	clear_to(0, 0, 0, 0);
+	C(glEnable, 0x0BE2);					// GL_BLEND, one and one: a triangle left out or drawn twice shows
+	C(glBlendFunc, 1, 1);
+	switch (setting) {
+	case 1:									// Flat and lit on both sides
+		C(glShadeModel, 0x1D00);
+		C(glEnable, 0x0B50);
+		C(glEnable, 0x4000);
+		C(glLightModeli, 0x0B52, 1);		// GL_LIGHT_MODEL_TWO_SIDE
+		C(glEnable, 0x0B57);				// GL_COLOR_MATERIAL
+		break;
+	case 2:									// Stippled wide lines, and polygons as lines
+		C(glLineStipple, 3, 0xf0cc);
+		C(glEnable, 0x0B24);
+		C(glLineWidth, 3.0f);
+		C(glPolygonMode, 0x0408, 0x1B01);
+		break;
+	case 3:									// Culled, flat, with points of a size
+		C(glEnable, 0x0B44);
+		C(glShadeModel, 0x1D00);
+		C(glPointSize, 3.0f);
+		break;
+	case 4:									// Antialiased lines and points, stippled
+		C(glEnable, 0x0B20);
+		C(glEnable, 0x0B10);
+		C(glLineStipple, 2, 0x0f33);
+		C(glEnable, 0x0B24);
+		break;
+	}
+	PartsResult r;
+	parts_vertices(mode, count);
+	r.picture.resize(W * H);
+	ContextRead(ctx, &r.picture[0]);
+	const uint32 words = 200000;
+	static uint32 buf = 0;
+	if (!buf)
+		buf = alloc(words * 4);
+	C(glFeedbackBuffer, (int)words, 0x0603, buf);	// GL_3D_COLOR_TEXTURE
+	C(glRenderMode, 0x1C01);
+	parts_vertices(mode, count);
+	const int got = (int)C(glRenderMode, 0x1C00);
+	r.feedback.push_back((uint32)got);
+	for (int i = 0; i < got; i++)
+		r.feedback.push_back(ReadMacInt32(buf + 4 * i));
+	C(glSelectBuffer, 64, buf);
+	C(glRenderMode, 0x1C02);
+	C(glInitNames);
+	C(glPushName, 7);
+	parts_vertices(mode, count);
+	const int hits = (int)C(glRenderMode, 0x1C00);
+	r.selection.push_back((uint32)hits);
+	for (int i = 0; i < 4; i++)
+		r.selection.push_back(ReadMacInt32(buf + 4 * i));
+	r.feedback.push_back(error());
+	return r;
+}
+
+static void parts_cases()
+{
+	group = "many vertices";
+	const size_t was = prim_most;
+	static const char *const modes[10] = {"points", "lines", "a line loop", "a line strip", "triangles", "a triangle strip",
+		"a triangle fan", "quads", "a quad strip", "a polygon"};
+	static const size_t mosts[] = {8, 9, 10, 11, 12, 13, 16, 60};
+	for (uint32 mode = 0; mode < 10; mode++)
+		for (int setting = 0; setting < 5; setting++)
+			for (int count = 61; count <= 62; count++) {
+				const PartsResult whole = parts_scene(mode, setting, 1 << 16, count);
+				bool lit = false;
+				for (size_t i = 0; i < whole.picture.size(); i++)
+					lit = lit || (whole.picture[i] & 0xffffff);
+				bool same = true;
+				for (size_t m = 0; m < sizeof(mosts) / sizeof(mosts[0]); m++)
+					if (!(parts_scene(mode, setting, mosts[m], count) == whole)) {
+						printf("      (room for %d vertices)\n", (int)mosts[m]);
+						same = false;
+					}
+				char what[160];
+				snprintf(what, sizeof(what), "%s of %d vertices, setting %d: drawn in parts as whole (picture, feedback, selection)",
+					modes[mode], count, setting);
+				check(what, same && (lit || setting == 3) && whole.feedback[0] > 0 && whole.feedback.back() == 0);
+			}
+
+	// No memory for a polygon's vertices: GL_OUT_OF_MEMORY, nothing drawn, and the next primitive is
+	prim_most = 64;
+	fresh();
+	clear_to(0, 0, 0, 0);
+	C(glColor4f, 1.0f, 0.0f, 0.0f, 1.0f);
+	C(glBegin, GL_POLYGON);
+	C(glVertex2f, 0.0f, 0.0f);
+	new_most = 1 << 20;
+	for (int i = 0; i < 40000; i++)
+		C(glVertex2f, 0.9f * cosf(i * 6.2832f / 40000), 0.9f * sinf(i * 6.2832f / 40000));
+	C(glEnd);
+	new_most = (size_t)-1;
+	expect_error("a polygon with no memory for its vertices: GL_OUT_OF_MEMORY, once", 0x0505);
+	expect_pixel("and it is not drawn", 32, 24, 0x000000);
+	C(glBegin, GL_POLYGON);
+	for (int i = 0; i < 40000; i++)
+		C(glVertex2f, 0.9f * cosf(i * 6.2832f / 40000), 0.9f * sinf(i * 6.2832f / 40000));
+	C(glEnd);
+	expect_error("the same polygon with memory", 0);
+	expect_pixel("is drawn", 32, 24, 0xff0000);
+	// No memory for the triangles of what glEnd draws
+	prim_most = 1 << 16;
+	fresh();
+	clear_to(0, 0, 0, 0);
+	C(glColor4f, 0.0f, 1.0f, 0.0f, 1.0f);
+	C(glBegin, GL_QUADS);
+	for (int i = 0; i < 15000; i++) {
+		C(glVertex2f, -1.0f, -1.0f); C(glVertex2f, 1.0f, -1.0f); C(glVertex2f, 1.0f, 1.0f); C(glVertex2f, -1.0f, 1.0f);
+	}
+	new_most = 1 << 20;
+	C(glEnd);
+	new_most = (size_t)-1;
+	expect_error("no memory for a primitive's triangles: GL_OUT_OF_MEMORY", 0x0505);
+	C(glRectf, -1.0f, -1.0f, 1.0f, 1.0f);
+	expect_error("the next one", 0);
+	expect_pixel("is drawn", 32, 24, 0x00ff00);
+	prim_most = was;
+}
+
 static void run_cases()
 {
+	parts_cases();
 	draw_range_cases();
 	blend_cases();
 	list_image_cases();

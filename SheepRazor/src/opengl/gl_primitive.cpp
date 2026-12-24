@@ -855,7 +855,7 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 
 // The triangles of n vertices put together as glBegin's mode says, added to
 // as.out in the target's pixels (as.height of them, y down)
-void assemble(const Attribs &st, const Env &env, uint32 mode, const Vtx *v, int n, Assembly &as)
+void assemble(const Attribs &st, const Env &env, uint32 mode, const Vtx *v, int n, Assembly &as, bool cont)
 {
 	const bool flat = st.shade_model == GL_FLAT;
 	const Vtx *p[4];
@@ -876,7 +876,8 @@ void assemble(const Attribs &st, const Env &env, uint32 mode, const Vtx *v, int 
 		break;
 	case GL_LINE_STRIP:
 	case GL_LINE_LOOP:
-		as.stipple = 0;
+		if (!cont)					// Else the strip goes on, and its pattern with it
+			as.stipple = 0;
 		for (int i = 0; i + 1 < n; i++) {
 			as.flat_sec = flat ? v[i + 1].sec : NULL;
 			draw_line(st, as, v[i], v[i + 1], flat ? v[i + 1].col : NULL, env);

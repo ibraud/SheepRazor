@@ -169,7 +169,7 @@ void call_immediate(Context *c, int f, const Arg *a)
 		Vtx x;
 		const float *cur[MAX_UNITS] = {c->a.tu[0].texcoord, c->a.tu[1].texcoord};
 		make_vtx(c, v, c->a.normal, c->a.color, cur, x);
-		c->prim.push_back(x);
+		add_vertex(c, x);
 		break;
 	}
 	case IM_COLOR:

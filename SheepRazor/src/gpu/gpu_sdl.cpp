@@ -1214,11 +1214,19 @@ static void draw_reading(Target *t, const State &state, uint32 first, const Vert
 		t->batches.push_back(b);
 }
 
+// The vertices that wait for a flush at most, when there is a batch to
+// send: a frame of very many is sent in parts, as Flush() would send it,
+// so that the vertices and the GPU's buffers for them keep to a size
+// (20 MB here, and three times that on the GPU's side).
+const size_t VERTS_MOST = 1 << 18;
+
 void Draw(void *target, const State &state, const Vertex *v, int n, const VertexMore *more)
 {
 	Target *t = (Target *)target;
 	if (n <= 0)
 		return;
+	if (t->verts.size() + (size_t)n > VERTS_MOST && !t->batches.empty())
+		flush(t, NULL);
 	const uint32 first = t->verts.size();
 	t->verts.insert(t->verts.end(), v, v + n);
 	if (more) {
@@ -1246,6 +1254,8 @@ void DrawCovered(void *target, const State &given, const Vertex *v, const Cover 
 	Target *t = (Target *)target;
 	if (n <= 0)
 		return;
+	if (t->verts.size() + 2 * (size_t)n > VERTS_MOST && !t->batches.empty())
+		flush(t, NULL);
 	// Each Vertex with its Cover after it, where a Vertex would be: the pairs
 	// are drawn as vertices twice the size, so they start at an even place
 	if (t->verts.size() & 1)

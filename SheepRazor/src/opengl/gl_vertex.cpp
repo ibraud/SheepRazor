@@ -304,6 +304,84 @@ static ArrayPtr *client_array(Context *c, uint32 array)
 	return NULL;
 }
 
+// --- glBegin to glEnd ---
+//
+// The vertices wait in c->prim for glEnd, which draws them. A program may
+// give any number, so prim has a size (prim_most), and when it is full
+// what it holds is drawn and the vertices that the rest of the primitive
+// still needs are kept: a strip's last two, a fan's first and last, a line
+// strip's last, and a line loop's first besides, for the line that closes
+// it. The parts drawn are the triangles and lines the whole would have
+// given, in their order: a triangle strip is parted at an even vertex so
+// that its triangles keep their winding, and a line strip's stipple and
+// feedback tokens go on (draw_prims' 'cont'). A polygon is one shape and
+// is not parted: prim grows for it, and where there is no memory the
+// polygon is not drawn and the error is GL_OUT_OF_MEMORY.
+
+size_t prim_most = 6144;
+const size_t PRIM_LEAST = 8;			// Room enough for every mode to be parted
+
+// Room in c->prim for n vertices: false, and GL_OUT_OF_MEMORY, without it
+static bool prim_room(Context *c, size_t n)
+{
+	try {
+		c->prim.reserve(n);
+	} catch (const std::bad_alloc &) {
+		set_error(c, GL_OUT_OF_MEMORY);
+		c->prim_lost = true;
+		c->prim.clear();
+		return false;
+	}
+	return true;
+}
+
+// Draws what can be drawn of the vertices so far and keeps those that the
+// ones to come are put together with
+static void draw_part(Context *c)
+{
+	std::vector<Vtx> &p = c->prim;
+	const size_t n = p.size();
+	uint32 mode = c->prim_mode;
+	size_t use = n, keep = n;			// Vertices drawn now; the first one kept
+	switch (mode) {
+	case GL_LINES: use = keep = n & ~(size_t)1; break;
+	case GL_TRIANGLES: use = keep = n - n % 3; break;
+	case GL_QUADS: use = keep = n & ~(size_t)3; break;
+	case GL_LINE_LOOP:
+		if (!c->prim_cont)
+			c->prim_first = p[0];
+		mode = GL_LINE_STRIP;			// glEnd closes it
+		keep = n - 1;
+		break;
+	case GL_LINE_STRIP: keep = n - 1; break;
+	case GL_TRIANGLE_STRIP:				// An even number, so that the next part starts on a triangle wound as the first
+	case GL_QUAD_STRIP:
+		use = n & ~(size_t)1;
+		keep = use - 2;
+		break;
+	}
+	draw_prims(c, mode, &p[0], (int)use, c->prim_cont);
+	c->prim_cont = true;
+	if (c->prim_mode == GL_TRIANGLE_FAN) {	// Its first and its last
+		p[1] = p[n - 1];
+		p.resize(2);
+	} else
+		p.erase(p.begin(), p.begin() + keep);
+}
+
+bool prim_full(Context *c)
+{
+	if (c->prim_lost)
+		return false;
+	const size_t n = c->prim.size();
+	if (n < PRIM_LEAST)
+		return prim_room(c, prim_most > PRIM_LEAST ? prim_most : PRIM_LEAST);
+	if (c->prim_mode == GL_POLYGON)
+		return prim_room(c, n * 2);
+	draw_part(c);
+	return true;
+}
+
 static uint32 on_Begin(Context *c, int, const Arg *a)
 {
 	if (a[0].u > GL_POLYGON) {
@@ -313,6 +391,7 @@ static uint32 on_Begin(Context *c, int, const Arg *a)
 	c->in_begin = true;
 	c->prim_mode = a[0].u;
 	c->prim.clear();
+	c->prim_cont = c->prim_lost = false;
 	return 0;
 }
 
@@ -323,8 +402,21 @@ static uint32 on_End(Context *c, int, const Arg *)
 		return 0;
 	}
 	c->in_begin = false;
-	if (!c->prim.empty())
+	if (c->prim_lost || c->prim.empty())
+		return 0;
+	if (!c->prim_cont) {
 		draw_prims(c, c->prim_mode, &c->prim[0], (int)c->prim.size());
+		return 0;
+	}
+	// The last part of a primitive drawn in parts
+	uint32 mode = c->prim_mode;
+	if (mode == GL_LINE_LOOP) {
+		mode = GL_LINE_STRIP;
+		if (c->prim.size() == c->prim.capacity() && !prim_room(c, c->prim.size() + 1))
+			return 0;
+		c->prim.push_back(c->prim_first);
+	}
+	draw_prims(c, mode, &c->prim[0], (int)c->prim.size(), true);
 	return 0;
 }
 
@@ -361,7 +453,7 @@ static uint32 on_ArrayElement(Context *c, int, const Arg *a)
 	Vtx v;
 	const bool ok = array_element(c, (int32)a[0].u, v, true);
 	if (ok && c->in_begin)
-		c->prim.push_back(v);
+		add_vertex(c, v);
 	return 0;
 }
 
