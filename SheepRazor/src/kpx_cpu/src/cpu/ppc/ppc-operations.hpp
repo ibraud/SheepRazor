@@ -113,8 +113,9 @@ DEFINE_ALIAS_OP(eqv, eqv, uint32);
 DEFINE_OP2(shll, uint32, x << y);
 DEFINE_OP2(shrl, uint32, x >> y);
 DEFINE_OP2(shra, uint32, (int32)x >> y);
-DEFINE_OP2(rotl, uint32, ((x << y) | (x >> (32 - y))));
-DEFINE_OP2(rotr, uint32, ((x >> y) | (x << (32 - y))));
+// y is 0 to 31; a shift by 32 would be undefined
+DEFINE_OP2(rotl, uint32, ((x << y) | (x >> ((32 - y) & 31))));
+DEFINE_OP2(rotr, uint32, ((x >> y) | (x << ((32 - y) & 31))));
 
 DEFINE_OP4(ppc_rlwimi, uint32, (op_rotl::apply(x, y) & z) | (t & ~z));
 DEFINE_OP3(ppc_rlwinm, uint32, (op_rotl::apply(x, y) & z));
@@ -218,6 +219,8 @@ template< class TYPE >
 struct op_vrl {
 	static inline TYPE apply(TYPE v, TYPE n) {
 		const int sh = n & ((8 * sizeof(TYPE)) - 1);
+		if (sh == 0)				// a shift by the whole width would be undefined
+			return v;
 		return ((v << sh) | (v >> ((8 * sizeof(TYPE)) - sh)));
 	}
 };
