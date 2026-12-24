@@ -401,11 +401,35 @@ const uint8 *region_bytes(uint32 rgn_handle, int &size)
 	return Mac2HostAddr(rgn);
 }
 
-// Make the context's drawing size its window's
+// The context's drawable: its window's port or, with AGL_BUFFER_RECT
+// enabled and set, the rectangle of it that the option names, whose x and
+// y are from the port's bottom left (as Apple's 1.2.4 has them). The
+// port's rectangle (pl, pt, pr, pb) is where the picture goes.
+bool drawable_port(const AglContext &c, Port &port)
+{
+	if (!read_port(c.drawable, port))
+		return false;
+	if (!c.agl_enabled.count(AGL_BUFFER_RECT))
+		return true;
+	const std::map<uint32, std::vector<int32> >::const_iterator i = c.agl_ints.find(AGL_BUFFER_RECT);
+	if (i == c.agl_ints.end() || i->second.size() < 4)
+		return true;
+	const std::vector<int32> &v = i->second;
+	// A rectangle of no size, or of numbers no window has, is not one
+	if (v[2] <= 0 || v[3] <= 0 || v[2] > 16384 || v[3] > 16384 || v[0] < -16384 || v[0] > 16384 || v[1] < -16384 || v[1] > 16384)
+		return true;
+	port.pl += v[0];
+	port.pr = port.pl + v[2];
+	port.pb -= v[1];
+	port.pt = port.pb - v[3];
+	return true;
+}
+
+// Make the context's drawing size its drawable's
 void track_size(AglContext &c)
 {
 	Port port;
-	if (!c.gl || !read_port(c.drawable, port))
+	if (!c.gl || !drawable_port(c, port))
 		return;
 	const int w = port.pr - port.pl, h = port.pb - port.pt;
 	int cw, ch;
@@ -479,7 +503,7 @@ bool place(const Port &port, int w, int h, gl_pixels::Rect &b, uint32 &first)
 // The window as the picture goes into it
 bool read_window(const AglContext &c, Port &port)
 {
-	if (!c.gl || !read_port(c.drawable, port))
+	if (!c.gl || !drawable_port(c, port))
 		return false;
 	if (port.pixel_size != 32 && port.pixel_size != 16) {
 		Missing("drawing in windows of fewer than thousands of colours");
@@ -658,6 +682,26 @@ const uint32 *read_picture(AglContext &c, int w, int h, bool &mapped)
 	return gl::ContextRead(c.gl, &picture[0]) ? &picture[0] : NULL;
 }
 
+// AGL_SWAP_RECT, when it is enabled and set: the part of the picture (w by
+// h) a swap puts into the window. Its x and y are from the picture's
+// bottom left, as Apple's 1.2.4 has them.
+bool swap_rect(const AglContext &c, int w, int h, gl_pixels::Rect &r)
+{
+	if (!c.agl_enabled.count(AGL_SWAP_RECT))
+		return false;
+	const std::map<uint32, std::vector<int32> >::const_iterator i = c.agl_ints.find(AGL_SWAP_RECT);
+	if (i == c.agl_ints.end() || i->second.size() < 4)
+		return false;
+	const std::vector<int32> &v = i->second;
+	// 64 bits: the numbers are the program's
+	const int64 x0 = v[0], x1 = x0 + v[2], y1 = (int64)h - v[1], y0 = y1 - v[3];
+	r.x0 = (int)(x0 < 0 ? 0 : x0 > w ? w : x0);
+	r.x1 = (int)(x1 < 0 ? 0 : x1 > w ? w : x1);
+	r.y0 = (int)(y0 < 0 ? 0 : y0 > h ? h : y0);
+	r.y1 = (int)(y1 < 0 ? 0 : y1 > h ? h : y1);
+	return true;
+}
+
 // Read the context's picture and put it into the window 'port', where the
 // window shows
 void put_picture(AglContext &c, const Port &port)
@@ -672,7 +716,19 @@ void put_picture(AglContext &c, const Port &port)
 	VideoStatsGLRead(stats_read);
 	gl_pixels::Rect b;
 	uint32 first;
-	if (!place(port, w, h, b, first)) {
+	bool any = place(port, w, h, b, first);
+	gl_pixels::Rect only;
+	if (any && swap_rect(c, w, h, only)) {
+		// The part of b inside the rectangle, and where its top left is in the window
+		const gl_pixels::Rect was = b;
+		if (b.x0 < only.x0) b.x0 = only.x0;
+		if (b.y0 < only.y0) b.y0 = only.y0;
+		if (b.x1 > only.x1) b.x1 = only.x1;
+		if (b.y1 > only.y1) b.y1 = only.y1;
+		any = b.x0 < b.x1 && b.y0 < b.y1;
+		first += (b.y0 - was.y0) * port.row_bytes + (b.x0 - was.x0) * (port.pixel_size / 8);
+	}
+	if (!any) {
 		if (mapped)
 			gl::ContextReadUnmap(c.gl);
 		return;
@@ -774,14 +830,14 @@ void present(AglContext &c)
 	Port port;
 	if (!read_window(c, port))
 		return;
-	if (c.agl_enabled.count(AGL_BUFFER_RECT) || c.agl_enabled.count(AGL_SWAP_RECT))
-		Missing("AGL_BUFFER_RECT and AGL_SWAP_RECT");
 
 	int w, h;
 	gl::ContextGetSize(c.gl, w, h);
 	Deferred d;
 	Placement p;
-	const bool can = vbl_seen && !swap_wait && w == port.pr - port.pl && h == port.pb - port.pt
+	// A swap of a rectangle waits for its picture (put_picture() cuts it)
+	gl_pixels::Rect only;
+	const bool can = vbl_seen && !swap_wait && !swap_rect(c, w, h, only) && w == port.pr - port.pl && h == port.pb - port.pt
 		&& rect_region(port.vis_rgn, d.rgn_size[0], d.rgn[0]) && rect_region(port.clip_rgn, d.rgn_size[1], d.rgn[1])
 		&& placement(port, w, h, p);
 
@@ -1395,6 +1451,8 @@ uint32 agl_EnableDisable(Process &p, int f, const Arg *a)
 		c->agl_enabled.insert(a[1].u);
 	else
 		c->agl_enabled.erase(a[1].u);
+	if (a[1].u == AGL_BUFFER_RECT)
+		track_size(*c);
 	return GL_TRUE;
 }
 
@@ -1417,6 +1475,8 @@ uint32 agl_SetInteger(Process &p, int, const Arg *a)
 	}
 	if (a[1].u == AGL_SWAP_INTERVAL)		// Kept in a byte: -1 reads back as 255
 		v[0] &= 0xff;
+	if (a[1].u == AGL_BUFFER_RECT)
+		track_size(*c);
 	return GL_TRUE;
 }
 

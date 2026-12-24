@@ -1763,6 +1763,66 @@ static void agl_tests(uint32 ctx, const Port &win)
 	C(aglSetCurrentContext, ctx);
 	C(aglDestroyContext, octx);
 	C(aglDestroyPixelFormat, opix);
+
+	// AGL_SWAP_RECT: a swap puts only the rectangle into the window, x and y
+	// from the window's bottom left (as Apple's 1.2.4 does in a guest: of
+	// 40, 30, 120, 90 in a window of 320 by 240 it changed columns 40 to
+	// 159 and rows 120 to 209 from the top)
+	reset_state();
+	clear(1, 0, 0);
+	C(aglSwapBuffers, ctx);
+	expect_value("aglSetInteger AGL_SWAP_RECT", C(aglSetInteger, ctx, 200, put_ints({8, 4, 20, 10})), 1);
+	expect_value("aglEnable AGL_SWAP_RECT", C(aglEnable, ctx, 200), 1);
+	clear(0, 1, 0);
+	C(aglSwapBuffers, ctx);
+	expect("swap rect: inside, its bottom left", win, 8, 59, 0x00ff00, 0);
+	expect("swap rect: inside, its top right", win, 27, 50, 0x00ff00, 0);
+	expect("swap rect: left of it", win, 7, 55, 0xff0000, 0);
+	expect("swap rect: right of it", win, 28, 55, 0xff0000, 0);
+	expect("swap rect: above it", win, 15, 49, 0xff0000, 0);
+	expect("swap rect: below it", win, 15, 60, 0xff0000, 0);
+	C(aglSetInteger, ctx, 200, put_ints({50, 50, 100, 100}));
+	clear(0, 0, 1);
+	C(aglSwapBuffers, ctx);
+	expect("swap rect: one past the window is cut to it", win, 63, 0, 0x0000ff, 0);
+	expect("...and its inner corner", win, 50, 13, 0x0000ff, 0);
+	expect("...and no more", win, 49, 14, 0xff0000, 0);
+	C(aglDisable, ctx, 200);
+	C(aglSwapBuffers, ctx);
+	expect("swap rect off: the whole picture", win, 2, 2, 0x0000ff, 0);
+
+	// AGL_BUFFER_RECT: the drawable is the rectangle of the window, x and y
+	// from its bottom left, and the viewport stays as it was (as Apple's
+	// 1.2.4 has it: in a guest window of 320 by 240, the rectangle 40, 30,
+	// 120, 90 was cleared and nothing else, and the triangle drawn round
+	// the viewport's middle showed only a corner in it)
+	clear(1, 0, 0);
+	C(aglSwapBuffers, ctx);
+	C(aglSetInteger, ctx, 202, put_ints({8, 4, 20, 10}));
+	expect_value("aglEnable AGL_BUFFER_RECT", C(aglEnable, ctx, 202), 1);
+	C(aglUpdateContext, ctx);
+	clear(0, 1, 0);
+	C(glColor4f, 0, 0, 1, 1);
+	quad(-1, -1, -0.5f, -0.75f);			// 16 by 8 pixels of the 64 by 64 viewport, from its bottom left
+	C(aglSwapBuffers, ctx);
+	expect("buffer rect: the quad at its bottom left", win, 8, 59, 0x0000ff, 0);
+	expect("buffer rect: the quad's top right", win, 23, 52, 0x0000ff, 0);
+	expect("buffer rect: cleared beside the quad", win, 24, 55, 0x00ff00, 0);
+	expect("buffer rect: cleared at its top right", win, 27, 50, 0x00ff00, 0);
+	expect("buffer rect: the window left of it stays", win, 7, 55, 0xff0000, 0);
+	expect("buffer rect: right of it", win, 28, 55, 0xff0000, 0);
+	expect("buffer rect: above it", win, 15, 49, 0xff0000, 0);
+	expect("buffer rect: below it", win, 15, 60, 0xff0000, 0);
+	const uint32 view = put_ints({0, 0, 0, 0});
+	C(glGetIntegerv, GL_VIEWPORT, view);
+	expect_value("buffer rect: the viewport stays the window's", ReadMacInt32(view + 8), 64);
+	C(aglDisable, ctx, 202);
+	C(aglUpdateContext, ctx);
+	clear(1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	expect("buffer rect off: the whole window again", win, 2, 2, 0xffffff, 0);
+	expect("...and its other corner", win, 61, 61, 0xffffff, 0);
+	expect_value("no AGL error", C(aglGetError), 0);
 }
 
 // Blend equations, logic ops, the GL_BLEND environment and the LOD bias
