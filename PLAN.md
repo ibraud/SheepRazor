@@ -908,23 +908,35 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   investigated; perhaps the start fault of the next item. 1 shut-down in
   37 did not finish either (1 in 12 on the build before).
 - Linux x86-64, 2026-12-22: Mac OS 9.2.2 fails as the Finder starts in
-  about 1 start in 30 on one host (Arch Linux, GCC 16.2, no display):
-  "Finder, error type 41", a loop, or a memory fault. Not fixed. Known
-  (2026-12-23): every fault report is in the guest's Memory Manager, on
-  a system heap already damaged (a block in use on the free list, a
-  block size overwritten). It needs the dyngen JIT: with `jit true` 22 of
-  about 860 starts failed over six series (0 to 7 of 136 in each), with
-  `jit false` 0 of 312. It points to this host's build: the same source
-  built by GCC 13.3 on another machine and run on this host, 0 of 272;
-  built here, 7 of 136 beside it. The other compiler's JIT ops in a
-  build made here do not cure it (2 of 133). Ruled out by
-  series of 136: the shared folder (4 of 136 without it), the Ethernet
-  interrupt's allocation and the vector registers lost at an interrupt
-  (both fixed; 2 of 136 and 3 of 52 after). Next: build here with
-  `-O1`, then file by file (`ppc-cpu.cpp`, `ppc-translate.cpp`,
-  `jit-cache.cpp`, `sheepshaver_glue.cpp`, `sigsegv.cpp`) against the
-  other compiler's objects; `-fno-strict-aliasing` and
-  `-fsanitize=undefined` on those files. 9.0.4 there: 93 of 93.
+  about 1 start in 100 on one host (Arch Linux, GCC 16.2, no display):
+  "Finder, error type 41", a loop, or a memory fault in the guest's
+  Memory Manager on a system heap already damaged. Not fixed, cause not
+  found. It needs the dyngen JIT (`jit false`: 0 of 312). Known
+  (2026-12-24), in series of 272 starts, objects and then op bytes
+  swapped with a GCC 13.3 build of the same source: it follows the bytes
+  of the precompiled ops, not the compiler of any object (13.3's ops in
+  16.2's objects 0, the reverse 5), and among the 49 ops that differ it
+  follows one, `op_jump_next_A0`, which ends every block that is not
+  chained: 16.2's is 65 bytes with 15 of padding (36 faults in 4352
+  starts across 17 builds), 13.3's 55 (0 in 2448 across nine). The op means the
+  same in both; 13.3's code padded to 65 bytes fails too (1), 16.2's
+  without padding (50 bytes) gave 0, but all ops built without
+  alignment padding gave 1. So the length matters, through the moments
+  the 8 MB code cache fills: a start fills it 13 times, and every
+  failing start of a build that printed the fills (14) died after
+  exactly its fifth. With one binary, a cache of 7, 10 or 64 MB gave 0
+  of 272 each, 8 MB 1. Not the cause, by test: a fill inside
+  `compile_chain_block` (53,700 fills with a 256 KB cache, none unsafe),
+  compiled blocks whose guest code changed (0, 0 and 1 harmless at the
+  fault), `-O1` (2), `-fno-strict-aliasing` (1), undefined behaviour
+  UBSan reports (rotates by 0 and the splat constants, fixed; the fault
+  stayed). Next: record the guest's path through the fifth fill in a
+  failing and a passing start (what is compiled first after it, and the
+  interrupts taken) and compare; try a fill forced at chosen moments of
+  the Finder's start. Also seen there, 1 start in 100 to 400: the
+  emulator ends 2 s in with a memory fault at the last bytes of guest
+  RAM from ROM code (pc 0x5046d7cc), with `ignoresegv false`; not looked
+  into. 9.0.4 there: 93 of 93.
 
 ## Next steps
 
