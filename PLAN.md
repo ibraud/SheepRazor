@@ -765,11 +765,11 @@ each ROM's place.
 **Linux x86-64: FP speed and the 9.2.2 start** (`fix/linux-fp-start`,
 2026-12-23). The dyngen JIT's own FP arithmetic stays the default on
 every x86 host (`SS_JIT_FP_INLINE=0` brings the precompiled ops back).
-Which is faster is the processor's doing: the own code loses 13% of
-SRBench on an Intel Tiger Lake and wins 10% on an AMD Zen 4, both under
-Linux. Its FPRF update chains the FP instructions through memory; FPRF
-worked out in `fpscr_sync()` and exact zeros handled in line would
-make it the faster on both (not done). Found on the way to the 9.2.2
+Before the lazy FPRF (`perf/lazy-fprf`, above) the own code lost 13% of
+SRBench on an Intel Tiger Lake and won 10% on an AMD Zen 4, both under
+Linux: its FPRF update chained the FP instructions through memory. The
+lazy FPRF and the exact zeros handled in line took that away; the
+numbers since are in that paragraph. Found on the way to the 9.2.2
 Finder-start fault, and fixed: the fault handler stepped over no SSE
 move, so a guest vector or FP store outside memory ended the emulator
 with nothing said (`tests/sigsegv/run.sh`); vctsxs and vctuxs saturated

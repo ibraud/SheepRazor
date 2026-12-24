@@ -1106,20 +1106,49 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
 - For a hang, `sample PID 10` shows where the host threads are.
 - Guest faults. No program or memory interrupt reaches the guest: the
   emulator either steps over the instruction or stops.
-  - An illegal instruction, a trap that is taken, or an `sc` nothing
-    answers prints `Illegal instruction at PC, opcode = WORD` with lr,
-    the area the pc is in (`ROM+offset`, `RAM`, `low memory`), the
-    routine's name where its traceback table has one, and the program
-    that runs. The emulator then prints the registers and the code
-    around it and quits. With `ignoreillegal true` (the default until
-    2026-12-22, and what a prefs file saved before then may still hold)
-    it steps over the instruction instead.
-  - A guest access to memory that is not there is skipped without a word
-    with `ignoresegv true` (the default); `SS_FAULT_LOG=1` in the
-    environment prints `Bad access skipped at PC, address ...` for each.
-    With `ignoresegv false` the emulator prints `SIGSEGV`, the registers
-    and the code, and ends (on macOS as a crash, with a report). With
-    the AArch64 JIT the pc is where the block began.
+  - Strict mode is for finding them: the emulator ends where the fault
+    is, with the guest's registers and the code around the pc on
+    standard error, and nothing is stepped over, whatever `ignoresegv`
+    and `ignoreillegal` say. It is on in a development build (Xcode's
+    Debug configuration; `configure --enable-strict` on Linux and
+    Windows; any build with `-DSHEEPRAZOR_STRICT=1`) and off in a
+    release build. The prefs item `strict true` or `strict false`
+    overrides the build, and `SS_STRICT=1` or `0` in the environment
+    overrides both. Standard error says `Strict mode (the build)`, `(the
+    prefs)` or `(SS_STRICT)` at start-up when it is on.
+  - What ends in strict mode: an illegal instruction, a trap that is
+    taken, an `sc` nothing answers; an access to memory that is not
+    there; a pseudo-kernel halt; an EMUL_OP or NATIVE_OP with a selector
+    nobody knows; and what the emulator otherwise repairs by itself (a
+    JIT block table entry outside the code cache, SCSIDispatch with an
+    illegal selector: `Fault recovered from: ...`). Writes to the ROM
+    and to the zero page, and the ROM's known probes of absent
+    hardware, are skipped in both modes: they are not faults.
+  - How it ends. `Strict mode: stopped at ...`, then: for an illegal
+    instruction and the like, the host's call chain and `abort()` (a
+    crash report on macOS, a core on Linux; on Windows an illegal
+    instruction exception, status 0xC000001D, with the call chain as
+    `exe+0x...` offsets on 64-bit); for a memory fault, the fault goes
+    back to the system (a crash report with the faulting thread on
+    macOS, SIGSEGV and a core on Linux, `Unanswered exception c0000005`
+    with its call chain on Windows).
+  - Release mode. The first fault at each pc gets one line, at most 8
+    lines a second and 256 places of each kind: `Illegal instruction at
+    PC, opcode = WORD, lr ..., AREA (ROUTINE), program 'NAME'`, or `Bad
+    access skipped at PC, address ..., opcode = ..., lr ...`. The area
+    is `ROM+offset`, `RAM`, `low memory` and so on; the routine's name
+    comes from its traceback table where it has one. When the emulator
+    quits, `Guest faults stepped over: N ..., M places listed above`.
+    `SS_FAULT_LOG=1` prints a line for every fault. With the AArch64 JIT
+    the pc of a bad access is where the block began.
+  - `ignoreillegal false` and `ignoresegv false`, outside strict mode,
+    stop at that kind of fault with the same report; an illegal
+    instruction then makes the emulator quit by itself, with no core.
+  - Hosts differ in what a skipped load leaves in its register: 0 on
+    x86, the register's old value on AArch64 (the skipper there only
+    moves the pc on). On 64-bit Windows the guest can read and write
+    everything from 0 to 0x60000000, so an access between the end of
+    the RAM and the ROM does not fault there, in either mode.
   - Stepping over an access means decoding the host instruction that
     made it. On x86 hosts the handler knows the integer moves and the SSE
     moves (a guest FP or AltiVec store is a `movsd`, `movups` or
@@ -1135,7 +1164,7 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     the Quake III demo and the test programs met no illegal instruction on
     9.0.4 or 9.2.2 (2026-12-22), and one bad access in all (PLAN.md,
     "Open faults", guest faults). A fault line is therefore news: find
-    its cause before setting an item to true to get past it.
+    its cause, with strict mode, before living with it.
   - A fault in the guest's Memory Manager (a routine named `__NewPtr`,
     `__NewHandle` or the like, or code just after the fragment that
     exports them), "error type 41" as the Finder starts, or a start that
@@ -1144,10 +1173,17 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     (`emul_op_irq`) runs between any two guest instructions, so it may
     not allocate or free guest memory; memory of its own in the guest's
     address space comes from `SheepMem`.
-  - `tests/fault/run.sh` checks both behaviours for an illegal word and a
-    trap, without a ROM. `tests/boot/run.sh VM_FOLDER COUNT` boots a
-    guest of yours COUNT times with the JIT on and off and with both
-    items false, and fails a boot that leaves a fault line.
+  - `tests/fault/run.sh` raises each kind without a ROM or guest and
+    checks both modes and every override: `SS_ISA_TEST=illegal`, `trap`,
+    `load`, `store` or `recovered`, and `SS_PK_TEST=halt`, with a
+    prefs-only VM folder (`SS_FAULT_REPEAT=N` repeats the fault,
+    `SS_FAULT_ADDR=HEX` moves the access). It recognises a build that is
+    strict by default. On macOS each strict case may leave a crash
+    report in `~/Library/Logs/DiagnosticReports`. `tests/boot/run.sh
+    VM_FOLDER COUNT` boots a guest of yours COUNT times with the JIT on
+    and off and with both items false, and fails a boot that leaves a
+    fault line; `--pref "strict true"` makes a fault end the boot where
+    it happens.
 - In a debugger, take the backtraces (`bt all`) and detach at once. Do not
   leave the emulator stopped.
 - `tests/rompatch/run.sh` runs the ROM patches on made-up ROM images
