@@ -2671,18 +2671,121 @@ static bool arm_skip_instruction(unsigned long * regs)
 }
 #endif
 
+#if defined(__aarch64__) || defined(__arm64__)
+// What stepping over an AArch64 load or store has to do besides moving
+// the pc on. x points to x0 to x30 and sp, in that order.
+//  - A load leaves 0 in the registers it loads into, as on the other
+//    hosts (ix86_skip_instruction and its kin): general registers here,
+//    vector registers as bits of *vregs, for the caller. Before, they
+//    kept what they held, so what the guest read where it has no memory
+//    was whatever the host register had in it, and differed from one
+//    build to the next and between the interpreter and the JIT.
+//  - An instruction that writes its base register back (pre- and
+//    post-indexed) still does: a loop that counts on it never ended
+//    otherwise (GCC makes "str w4,[x3],#4; cmp x5,x3; b.ne" of four
+//    stores in a row).
+// Left as they are: loads into one lane of a vector (LD1 with an index,
+// LD1R and their kin), exclusive and atomic loads.
+static void aarch64_step_over(unsigned long long *x, unsigned int insn, unsigned int *vregs)
+{
+	*vregs = 0;
+	unsigned int gprs = 0;
+	const unsigned int rt = insn & 31, rn = (insn >> 5) & 31;
+	long long add = 0;
+	if ((insn & 0x3a000000) == 0x28000000) {			// LDP, LDPSW, LDNP, STP, STNP
+		const bool vector = insn & (1 << 26);
+		if (insn & (1 << 22)) {
+			const unsigned int both = (1u << rt) | (1u << ((insn >> 10) & 31));
+			if (vector)
+				*vregs = both;
+			else
+				gprs = both;
+		}
+		if (insn & (1 << 23)) {							// pre- or post-indexed
+			const int scale = vector ? 2 + (int)(insn >> 30) : 2 + (int)(insn >> 31);
+			add = (long long)(((int)(insn << 10)) >> 25) * (1 << scale);
+		}
+	}
+	else if ((insn & 0x3a000000) == 0x38000000) {		// LDR, LDRB, LDRH, LDRSB, LDRSH, LDRSW, LDUR, STR and its kin
+		const unsigned int opc = (insn >> 22) & 3;
+		if (!(insn & (1 << 24)) && (insn & (1 << 21)) && ((insn >> 10) & 3) != 2)
+			return;										// atomic memory operations, LDRAA
+		if (insn & (1 << 26)) {							// to or from a vector register
+			if (opc & 1)
+				*vregs = 1u << rt;
+		}
+		else if (opc != 0 && !((insn >> 30) == 3 && opc == 2))	// not a store, not PRFM
+			gprs = 1u << rt;
+		if (!(insn & (1 << 24)) && !(insn & (1 << 21)) && (insn & (1 << 10)))	// pre- or post-indexed
+			add = ((int)(insn << 11)) >> 23;
+	}
+	else if ((insn & 0xbfbf0000) == 0x0c000000 || (insn & 0xbfa00000) == 0x0c800000) {	// LD1 to LD4, ST1 to ST4, whole registers
+		int count;
+		switch ((insn >> 12) & 15) {
+		case 0: case 2: count = 4; break;
+		case 4: case 6: count = 3; break;
+		case 8: case 10: count = 2; break;
+		case 7: count = 1; break;
+		default: return;
+		}
+		if (insn & (1 << 22))
+			for (int i = 0; i < count; i++)
+				*vregs |= 1u << ((rt + i) & 31);
+		if (insn & (1 << 23)) {							// post-indexed, by a register or by the bytes moved
+			const unsigned int rm = (insn >> 16) & 31;
+			add = rm == 31 ? count * ((insn & (1 << 30)) ? 16 : 8) : (long long)x[rm];
+		}
+	}
+	for (int i = 0; i < 31; i++)						// 31 is the zero register here
+		if (gprs & (1u << i))
+			x[i] = 0;
+	x[rn] += add;										// 31 is sp here
+}
+#endif
+
 #ifdef _STRUCT_ARM_THREAD_STATE64
+// The vector registers the instruction just skipped loads into; the Mach
+// handler, which has the thread, clears them (the one exception thread
+// runs both, so one variable will do)
+static unsigned int aarch64_skipped_vregs = 0;
+
 static bool aarch64_skip_instruction(unsigned long *regs) {
 	_STRUCT_ARM_THREAD_STATE64 *ts = (_STRUCT_ARM_THREAD_STATE64 *)regs;
 	if (!ts->__pc) return false;
+	// __x[29], __fp, __lr and __sp lie one after another
+	aarch64_step_over((unsigned long long *)&ts->__x[0], *(const unsigned int *)ts->__pc, &aarch64_skipped_vregs);
 	ts->__pc += 4;
 	return true;
 }
 #endif
-#ifdef __linux__
+#if defined(__linux__) && defined(__aarch64__)
 static bool aarch64_skip_instruction(unsigned long *regs) {
-	unsigned long long *r = (unsigned long long *)regs;
+	unsigned long long *r = (unsigned long long *)regs;	// x0 to x30, sp, pc, pstate
 	if (!r[32]) return false;
+	unsigned int vregs;
+	aarch64_step_over(r, *(const unsigned int *)r[32], &vregs);
+	if (vregs) {
+		// The vector registers are in a record of the signal frame's
+		// reserved area (the kernel's struct fpsimd_context), which
+		// follows pstate
+		struct record { unsigned int magic, size; };
+		struct fpsimd { record head; unsigned int fpsr, fpcr; unsigned char v[32][16]; };
+		const size_t area = 4096;
+		unsigned char * const base = (unsigned char *)(((sigsegv_uintptr_t)&r[34] + 15) & ~(sigsegv_uintptr_t)15);
+		for (size_t at = 0; at + sizeof(record) <= area; ) {
+			record * const h = (record *)(base + at);
+			if (h->magic == 0x46508001 && h->size >= sizeof(fpsimd) && at + sizeof(fpsimd) <= area) {
+				fpsimd * const f = (fpsimd *)h;
+				for (int i = 0; i < 32; i++)
+					if (vregs & (1u << i))
+						memset(f->v[i], 0, 16);
+				break;
+			}
+			if (h->magic == 0 || h->size < sizeof(record))
+				break;
+			at += h->size;
+		}
+	}
 	r[32] += 4;
 	return true;
 }
@@ -2816,6 +2919,13 @@ template<typename T> void safeStore(uint32_t a, T d) {
 	else if ((a & ~0x1fff) == 0x68ffe000 || (a & ~0x1fff) == 0x5fffe000) *(T *)&gKernelData[a & 0x1fff] = d;
 	else if (a >= RAMBase && a < ROMBase) *(T *)(uint64_t)a = d;
 }
+// The addresses safeLoad and safeStore know. An access anywhere else is
+// the guest's fault and goes to the handler, which reports it and has it
+// stepped over, or stops: until 2026-12-24 such a load gave 0 and such a
+// store was dropped here, with nothing said and no stop in strict mode.
+static bool safeAddress(uint32_t a) {
+	return a < 0x3000 || (a & ~0x1fff) == 0x68ffe000 || (a & ~0x1fff) == 0x5fffe000 || (a >= RAMBase && a < ROMEnd);
+}
 
 #endif
 
@@ -2863,7 +2973,7 @@ static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 	uint8_t *rip = (uint8_t *)ts->__rip;
 	switch (rip[0]) {
 		case 0xf:
-			if (rip[1] == 0xb7 && rip[2] == 0) {
+			if (rip[1] == 0xb7 && rip[2] == 0 && safeAddress(ts->__rax)) {
 				ts->__rax = safeLoad<uint16_t>(ts->__rax);
 				ts->__rip += 3;
 				mach_set_thread_state(SIP);
@@ -2871,7 +2981,7 @@ static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 			}
 			break;
 		case 0x44:
-			if (rip[1] == 0xf && rip[2] == 0xb6 && rip[3] == 0x20) {
+			if (rip[1] == 0xf && rip[2] == 0xb6 && rip[3] == 0x20 && safeAddress(ts->__rax)) {
 				ts->__r12 = safeLoad<uint8_t>(ts->__rax);
 				ts->__rip += 4;
 				mach_set_thread_state(SIP);
@@ -2879,13 +2989,13 @@ static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 			}
 			break;
 		case 0x48:
-			if (rip[1] == 0xc7 && rip[2] == 0) {
+			if (rip[1] == 0xc7 && rip[2] == 0 && safeAddress(ts->__rax)) {
 				safeStore<uint64_t>(ts->__rax, rip[3] | rip[4] << 8 | rip[5] << 16 | rip[6] << 24);
 				ts->__rip += 7;
 				mach_set_thread_state(SIP);
 				return true;
 			}
-			else if (rip[1] == 0xc7 && rip[2] == 0x40) {
+			else if (rip[1] == 0xc7 && rip[2] == 0x40 && safeAddress(ts->__rax + (signed char)rip[3])) {
 				safeStore<uint64_t>(ts->__rax + (signed char)rip[3], rip[4] | rip[5] << 8 | rip[6] << 16 | rip[7] << 24);
 				ts->__rip += 8;
 				mach_set_thread_state(SIP);
@@ -2893,13 +3003,13 @@ static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 			}
 			break;
 		case 0x89:
-			if (rip[1] == 2) {
+			if (rip[1] == 2 && safeAddress(ts->__rdx)) {
 				safeStore<uint32_t>(ts->__rdx, ts->__rax);
 				ts->__rip += 2;
 				mach_set_thread_state(SIP);
 				return true;
 			}
-			else if (rip[1] == 0x10) {
+			else if (rip[1] == 0x10 && safeAddress(ts->__rax)) {
 				safeStore<uint32_t>(ts->__rax, ts->__rdx);
 				ts->__rip += 2;
 				mach_set_thread_state(SIP);
@@ -2907,7 +3017,7 @@ static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 			}
 			break;
 		case 0x8b:
-			if (rip[1] == 0) {
+			if (rip[1] == 0 && safeAddress(ts->__rax)) {
 				ts->__rax = safeLoad<uint32_t>(ts->__rax);
 				ts->__rip += 2;
 				mach_set_thread_state(SIP);
@@ -2936,6 +3046,20 @@ static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 			// need to actually call thread_set_state to
 			// have the register values updated.
 			mach_set_thread_state(SIP);
+#endif
+#if defined(HAVE_MACH_EXCEPTIONS) && defined(_STRUCT_ARM_THREAD_STATE64)
+			if (aarch64_skipped_vregs) {
+				// A skipped load into vector registers leaves 0 there
+				arm_neon_state64_t ns;
+				mach_msg_type_number_t count = ARM_NEON_STATE64_COUNT;
+				if (thread_get_state(SIP->thread, ARM_NEON_STATE64, (thread_state_t)&ns, &count) == KERN_SUCCESS) {
+					for (int i = 0; i < 32; i++)
+						if (aarch64_skipped_vregs & (1u << i))
+							ns.__v[i] = 0;
+					thread_set_state(SIP->thread, ARM_NEON_STATE64, (thread_state_t)&ns, count);
+				}
+				aarch64_skipped_vregs = 0;
+			}
 #endif
 			return true;
 		}
