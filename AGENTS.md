@@ -62,15 +62,15 @@ repository or to a bug report.
 
     | From | Size in bytes | NanoKernel | Tried |
     |---|---|---|---|
-    | The Mac OS 9.1 CD's System Folder | 2,448,456 (from PLAN.md; the image was not at hand to measure again) | v02.21 | The CD boots to the Finder |
-    | The Mac OS 9.2.1 CD's System Folder | 2,552,522 | v02.24 | The CD boots to the Finder |
+    | The Mac OS 9.1 CD's System Folder | 2,448,470 | v02.21 | The CD boots to the Finder; so does the installed 9.2.2 with it |
+    | The Mac OS 9.2.1 CD's System Folder | 2,552,522 | v02.24 | The CD boots to the Finder; so does the installed 9.2.2 with it |
     | The Mac OS 9.2.2 CD's System Folder | 2,762,586 | v02.27 | The CD boots; 9.2.2 installs from it and runs (2026-12-22) |
-    | The System Folder that CD's installers make | 2,578,126 | v02.27 | Boots the installed 9.2.2 (one boot) |
+    | The System Folder that CD's installers make | 2,578,126 | v02.27 | Boots the installed 9.2.2 |
     | An eMac's 9.2.2 | 2,782,462 | v02.28 | The 9.2.2 test disks here boot with it, on every host |
 
     Other ROM files of this kind have not been tried. The 25-second
-    search for a network disk at start is cut to 1 second only for
-    v02.28 (PLAN.md, "NewWorld ROMs and Mac OS 9.2.2").
+    search for a network disk at start is cut to 1 second in all five
+    (PLAN.md, "NewWorld ROMs and Mac OS 9.2.2").
   - The two kinds do not mix (one boot each, 2026-12-22): 9.2.2 with
     the 1,945,746-byte file says "This startup disk will not work on
     this Macintosh model", and 9.0.4 with the 9.2.2 CD's file stops with
@@ -356,8 +356,6 @@ frame rate drops.
    and off, onto 1 GB disks made with `hformat`; four installations ran
    to the end, and one of them was started from its disk afterwards.
    What differs from 9.0.4:
-   - The CD's Finder is up after about a minute: this ROM searches 25
-     seconds for a network disk first, with the flashing question mark.
    - On the installer's last page, click Options and clear "Update
      Apple Hard Disk Drivers" before Start. With it ticked the installer
      stays at "Updating Apple hard disk drivers" for good, and Cancel

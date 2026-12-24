@@ -730,9 +730,22 @@ retail 9.2.2 CD image boots with the ROM file from its own System Folder
 (NanoKernel v02.27) and installs onto an HFS disk; the ROM kinds do not
 mix with 9.0.4. Open: with "Update Apple Hard Disk Drivers" ticked the
 installer never leaves that step; with it cleared it still stands still
-for 1.5 to 10 minutes and then goes on; the v02.27 ROMs show the question
-mark for 25 s at every start; a CD image open in one emulator is no CD to
-a second.
+for 1.5 to 10 minutes and then goes on; a CD image open in one emulator
+is no CD to a second. (The v02.27 ROMs' question mark for 25 s at every
+start is gone: next paragraph.)
+
+**Network search at start** (`fix/netboot-227`, 2026-12-23). The 1 s
+timeout for the ".LANDisk" search (2026-12-20, below under "NewWorld ROMs
+and Mac OS 9.2.2") was applied for NanoKernel v02.28 only, though the
+search's sixteen bytes and the driver's name are the same in every ROM
+file tried: Mac OS 9.1's (v02.21, at 0x366a), 9.2.1's and both 9.2.2
+ones (v02.24 and v02.27, at 0x35ba) and the eMac's (v02.28, at 0x367a).
+The patch now goes by those bytes alone. Installed 9.2.2 with the v02.27
+ROM, JIT on: the Finder starts at 8.4 s, not 32.4 s (5 boots each); the
+v02.28 ROM is unchanged at 8.1 s. No stall in 12 boots to a still desktop
+and a clean Shut Down with each of the five ROM files. `tests/rompatch` now runs
+the pseudo-kernel's patch list too, on made-up images with the search at
+each ROM's place.
 
 ## Open faults
 
@@ -5450,6 +5463,9 @@ flashing question mark on screen. Its timeout is now 60 ticks (1 s): the
 ROM patch at 0x367a (rom_patches.cpp, patch_68k_pk), guarded by the NanoKernel
 v02.28 and the search code. A branch straight to the timeout (bcs.s to bra.s)
 stalled in 6 of its 12 runs, so it was dropped; the 1 s timeout stalled in 0 of 12.
+2026-12-23: the guard is the search code and the driver's name alone, so the
+ROMs of 9.1, 9.2.1 and 9.2.2 (v02.21, v02.24, v02.27) get the 1 s timeout too
+("Fix wave", Network search at start).
 Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to 13 s after. The question mark now ends at about 2.5 s, not 26 s.
 
 2026-12-21 (newworld-win64-pk): the pseudo-kernel runs on 64-bit Windows: the second kernel page is reached through a pointer, and the mac-io latch and ROM shadow lie past 4 GB at the guest block's base plus their addresses, reserved with the block. 9.2.2 boots there with and without the JIT. The dyngen JIT chained a conditional branch's fall-through into the next page, which range invalidation then left pointing at removed blocks (1 start in 20 stopped on an illegal instruction); fixed for every dyngen host.
