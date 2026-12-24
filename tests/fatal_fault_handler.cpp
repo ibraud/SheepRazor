@@ -48,6 +48,8 @@ enum { FAULT_ILLEGAL, FAULT_ACCESS };
 static bool FaultIgnored(int kind) { return kind == FAULT_ACCESS && ignore_fault && !strict; }
 static bool FaultStopsInHandler() { return strict; }
 bool Screen_fault_handler(sigsegv_info_t *) { return screen_fault; }
+// sheepshaver_glue.cpp's: the handler has said what it could not handle
+static bool fault_reported = false;
 static int register_dumps = 0, log_dumps = 0, disassembly_dumps = 0, monitor_calls = 0, quit_calls = 0;
 static void dump_registers() { ++register_dumps; }
 static void dump_log() { ++log_dumps; }
