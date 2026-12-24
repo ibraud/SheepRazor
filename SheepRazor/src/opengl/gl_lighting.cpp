@@ -55,7 +55,7 @@ static bool read_params(Context *c, uint32 addr, int n, bool ints, bool colour, 
 		set_error(c, GL_INVALID_VALUE);
 		return false;
 	}
-	const uint8 *p = Mac2HostAddr(addr);
+	const uint8 *p = host_addr(addr);
 	for (int k = 0; k < n; k++)
 		out[k] = ints ? read_value(p + 4 * k, GL_INT, colour) : bef(p + 4 * k);
 	return true;
@@ -87,7 +87,7 @@ static void light_param(Context *c, uint32 light, uint32 pname, const float *v, 
 		light::transform_normal(mv.m, v, l.dir, true);
 		break;
 	case GL_SPOT_EXPONENT:
-		if (v[0] < 0 || v[0] > 128) {
+		if (v[0] < 0 || v[0] > 128) {		// 2.13.1: from 0 to 128
 			set_error(c, GL_INVALID_VALUE);
 			return;
 		}
@@ -121,9 +121,15 @@ static void light_model_param(Context *c, uint32 pname, const float *v, int n)
 			return;
 		}
 		copy4(c->a.lit.ambient, v);
+	} else if (pname == GL_LIGHT_MODEL_COLOR_CONTROL && n == 1) {
+		c->a.lit.separate_specular = (uint32)v[0] == GL_SEPARATE_SPECULAR_COLOR;
+	} else if (pname == GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE && n == 1) {
+		c->a.k.specular_vector = c->a.lit.specular_vector = v[0] != 0;
 	} else if ((pname == GL_LIGHT_MODEL_LOCAL_VIEWER || pname == GL_LIGHT_MODEL_TWO_SIDE) && n == 1) {
 		if (pname == GL_LIGHT_MODEL_LOCAL_VIEWER)
 			c->a.lit.local_viewer = v[0] != 0;
+		else if (pname == GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE)
+			c->a.lit.specular_vector = v[0] != 0;		// GL_APPLE_specular_vector
 		else
 			c->a.lit.two_side = v[0] != 0;
 	} else
@@ -152,6 +158,12 @@ static void material_param(Context *c, uint32 face, uint32 pname, const float *v
 		m[nm++] = &c->a.lit.front;
 	if (face != GL_FRONT)
 		m[nm++] = &c->a.lit.back;
+	if (pname == GL_COLOR_INDEXES) {		// Kept for glGetMaterial; colour index lighting is not here
+		for (int side = 0; side < 2; side++)
+			if (face != (side ? GL_FRONT : GL_BACK))
+				memcpy(c->a.k.color_indexes[side], v, 3 * sizeof(float));
+		return;
+	}
 	for (int i = 0; i < nm; i++) {
 		light::Material &mat = *m[i];
 		switch (pname) {
@@ -222,7 +234,8 @@ static uint32 on_LightModelv(Context *c, int f, const Arg *a)
 	const uint32 pname = a[0].u;
 	const int n = pname == GL_LIGHT_MODEL_AMBIENT ? 4 : 1;
 	float v[4];
-	if (pname != GL_LIGHT_MODEL_AMBIENT && pname != GL_LIGHT_MODEL_LOCAL_VIEWER && pname != GL_LIGHT_MODEL_TWO_SIDE)
+	if (pname != GL_LIGHT_MODEL_AMBIENT && pname != GL_LIGHT_MODEL_LOCAL_VIEWER && pname != GL_LIGHT_MODEL_TWO_SIDE
+			&& pname != GL_LIGHT_MODEL_SPECULAR_VECTOR_APPLE && pname != GL_LIGHT_MODEL_COLOR_CONTROL)
 		set_error(c, GL_INVALID_ENUM);
 	else if (read_params(c, a[1].u, n, f == F_glLightModeliv, n == 4, v))
 		light_model_param(c, pname, v, n);

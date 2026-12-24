@@ -87,7 +87,9 @@ inline uint32 read_index(const uint8 *p, int size, int i)
 }
 
 // One value of a type, as OpenGL turns it into a float: integers as they
-// are, or for colours scaled so that the type's range is -1 or 0 to 1
+// are, or for colours and normals scaled so that the type's greatest value
+// is 1: a signed c of b bits is (2c + 1) / (2^b - 1), whose least is -1
+// (table 2.6).
 inline float read_value(const uint8 *p, uint32 type, bool normalize)
 {
 	switch (type) {

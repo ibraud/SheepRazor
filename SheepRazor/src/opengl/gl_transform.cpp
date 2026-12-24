@@ -32,6 +32,8 @@ static uint32 on_MatrixMode(Context *c, int, const Arg *a)
 {
 	if (a[0].u >= GL_MODELVIEW && a[0].u <= GL_TEXTURE)
 		c->matrix_mode = a[0].u - GL_MODELVIEW;
+	else if (a[0].u == gl_imaging::MATRIX_MODE_COLOR)	// The colour matrix (OpenGL 1.2.1, 3.6.3): mode 3
+		c->matrix_mode = 3;
 	else
 		set_error(c, GL_INVALID_ENUM);
 	return 0;
@@ -59,6 +61,23 @@ static uint32 on_MultMatrix(Context *c, int f, const Arg *a)
 	Matrix m;
 	if (read_matrix(a[0].u, f == F_glMultMatrixd, m))
 		mult_matrix(c, m);
+	return 0;
+}
+
+// GL_ARB_transpose_matrix: the matrix given by rows
+static uint32 on_TransposeMatrix(Context *c, int f, const Arg *a)
+{
+	const bool dbl = f == F_glLoadTransposeMatrixdARB || f == F_glMultTransposeMatrixdARB;
+	Matrix m, t;
+	if (!read_matrix(a[0].u, dbl, m))
+		return 0;
+	for (int i = 0; i < 16; i++)
+		t.m[i] = m.m[(i % 4) * 4 + i / 4];
+	if (f == F_glLoadTransposeMatrixfARB || f == F_glLoadTransposeMatrixdARB) {
+		current_matrix(c) = t;
+		matrix_changed(c);
+	} else
+		mult_matrix(c, t);
 	return 0;
 }
 
@@ -122,6 +141,10 @@ const CallEntry transform_calls[] = {
 	{F_glLoadMatrixd, on_LoadMatrix},
 	{F_glMultMatrixf, on_MultMatrix},
 	{F_glMultMatrixd, on_MultMatrix},
+	{F_glLoadTransposeMatrixfARB, on_TransposeMatrix},
+	{F_glLoadTransposeMatrixdARB, on_TransposeMatrix},
+	{F_glMultTransposeMatrixfARB, on_TransposeMatrix},
+	{F_glMultTransposeMatrixdARB, on_TransposeMatrix},
 	{F_glPushMatrix, on_PushMatrix},
 	{F_glPopMatrix, on_PopMatrix},
 	{F_glTranslatef, on_Translate},

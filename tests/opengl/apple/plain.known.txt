@@ -1,0 +1,2 @@
+c 23 with no accumulation buffer glAccum is GL_INVALID_OPERATION (4.2.4); Apple's does nothing
+c 26 the same

@@ -25,6 +25,38 @@ RAVE_SHADERS_DXIL_UNITS says the same of texture unit 1: 1 once dxc has
 compiled DXIL with its second sampler and attributes. Until then Direct3D
 gets the one-unit layout the old DXIL reads, and gpu_sdl.cpp draws only
 unit 0 there.
+
+RAVE_SHADERS_DXIL_MORE says the same of all that came after: the 3D
+samplers and the second vertex buffer (gpu_draw.h's VertexMore), the copy
+of the target that logic ops read, the picture over the pixels, sampling
+by hand and the coverage inputs (gpu_draw.h's Cover). Until it is 1,
+Direct3D draws none of 3D textures, the secondary colour, logic ops that
+read the target, antialiased shapes, GL_CLAMP's border and textured
+pixel rectangles.
+
+fragment_volume is the fragment shader compiled with VOLUME_BY_HAND: it
+also samples 3D textures by hand, for their borders. It is a shader of
+its own because some drivers take long over it (Mesa's for the Raspberry
+Pi, a second a pipeline): only draws that need it pay.
+RAVE_SHADERS_DXIL_VOLUME is 1 once dxc has compiled it; until then
+Direct3D draws a 3D texture's GL_CLAMP as GL_CLAMP_TO_EDGE.
+
+fragment_combine is the fragment shader compiled with COMBINERS, for the
+draws whose texture units are combiners (gpu_draw.h's Combine). Every
+other draw uses the first, which is the smaller.
+RAVE_SHADERS_DXIL_COMBINE is 1 once dxc has compiled it: until then
+Direct3D draws OpenGL's GL_COMBINE as GL_MODULATE, and the combine
+extensions are not named.
+
+fragment_combine_volume has both macros, for a combiner draw with a 3D
+texture sampled by hand; Direct3D has it when it has both of the others.
+
+fragment_lean is the fragment shader compiled with LEAN: without the
+picture over the pixels, sampling by hand, 3D textures, the colour sum,
+coverage and logic ops, for the draws that need none of them, which are
+most. It gives those draws the same colours at a fraction of the cost a
+pixel. RAVE_SHADERS_DXIL_LEAN is 1 once dxc has compiled it: until then
+Direct3D draws them with the first shader.
 """
 
 import argparse
@@ -35,7 +67,13 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "SheepRazor", "src", "gpu", "gpu_shaders.h")
-STAGES = (("vertex", "vert", "vs_6_0"), ("fragment", "frag", "ps_6_0"))
+# The array names' start, the source's and glslang's name for the stage, dxc's
+# profile, and the macros the source is compiled with
+STAGES = (("vertex", "vert", "vs_6_0", ()), ("fragment", "frag", "ps_6_0", ()),
+          ("fragment_volume", "frag", "ps_6_0", ("VOLUME_BY_HAND",)),
+          ("fragment_combine", "frag", "ps_6_0", ("COMBINERS",)),
+          ("fragment_combine_volume", "frag", "ps_6_0", ("COMBINERS", "VOLUME_BY_HAND")),
+          ("fragment_lean", "frag", "ps_6_0", ("LEAN",)))
 
 
 def run(*cmd):
@@ -96,18 +134,25 @@ def main():
     parts = []
     dxil_rq = 1 if args.dxc else old_dxil_rq()
     dxil_units = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_UNITS")
+    dxil_more = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_MORE")
+    dxil_volume = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_VOLUME")
+    dxil_combine = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_COMBINE")
+    dxil_lean = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_LEAN")
     with tempfile.TemporaryDirectory() as tmp:
-        for stage, short, profile in STAGES:
+        for stage, short, profile, macros in STAGES:
             src = os.path.join(HERE, "shaders", "rave.%s.hlsl" % short)
-            spv = os.path.join(tmp, short + ".spv")
-            msl = os.path.join(tmp, short + ".metal")
-            run("glslangValidator", "-D", "-V", "-S", short, "-e", "main", "-o", spv, src)
-            run("spirv-cross", spv, "--msl", "--output", msl)
+            spv = os.path.join(tmp, stage + ".spv")
+            msl = os.path.join(tmp, stage + ".metal")
+            run("glslangValidator", "-D", *["-D" + m for m in macros], "-V", "-S", short, "-e", "main", "-o", spv, src)
+            # Textures and samplers at the numbers their registers give them, which is
+            # where gpu_sdl.cpp binds them; without the option they come in order of use
+            run("spirv-cross", spv, "--msl", "--msl-decoration-binding", "--output", msl)
             parts.append(c_bytes("%s_spirv" % stage, open(spv, "rb").read()))
             parts.append(c_string("%s_msl" % stage, open(msl).read()))
             if args.dxc:
-                dxil = os.path.join(tmp, short + ".dxil")
-                run(args.dxc, "-T", profile, "-E", "main", "-Fo", dxil, src)
+                dxil = os.path.join(tmp, stage + ".dxil")
+                defines = [x for m in macros for x in ("-D", m)]
+                run(args.dxc, "-T", profile, "-E", "main", "-Fo", dxil, *defines, src)
                 parts.append(c_bytes("%s_dxil" % stage, open(dxil, "rb").read()))
             else:
                 parts.append(old_dxil(stage))
@@ -120,7 +165,11 @@ def main():
         have_dxil = "_dxil[]" in "".join(parts)
         f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n" % (1 if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_RQ %d\n" % (dxil_rq if have_dxil else 0))
-        f.write("#define RAVE_SHADERS_DXIL_UNITS %d\n\n" % (dxil_units if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_UNITS %d\n" % (dxil_units if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_MORE %d\n" % (dxil_more if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_VOLUME %d\n" % (dxil_volume if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_COMBINE %d\n" % (dxil_combine if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_LEAN %d\n\n" % (dxil_lean if have_dxil else 0))
         f.write("\n".join(parts))
     print("wrote", os.path.normpath(OUT))
     if not args.dxc:

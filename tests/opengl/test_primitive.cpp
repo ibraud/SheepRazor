@@ -12,6 +12,7 @@
  */
 
 #include "../../SheepRazor/src/opengl/gl_primitive.h"
+#include "../../SheepRazor/src/gpu/gpu_overlap.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -50,6 +51,8 @@ static Vtx vtx(float x, float y, float z, float r = 1, float g = 1, float b = 1,
 	v.stq[0] = v.stq[1] = 0; v.stq[2] = 1;
 	v.st1[0] = v.st1[1] = 0; v.st1[2] = 1;
 	v.ez = -z;
+	v.r = 1;
+	v.edge = true;
 	return v;
 }
 
@@ -227,6 +230,10 @@ static void faces()
 
 	a.polygon_mode[0] = GL_LINE;
 	check("polygon mode line: an edge each", run(a, plain(), GL_TRIANGLES, ccw, 3).size() == 18);
+	Vtx inner[3] = {ccw[0], ccw[1], ccw[2]};
+	inner[1].edge = false;
+	check("polygon mode line: no line for an edge that glEdgeFlag turned off", run(a, plain(), GL_TRIANGLES, inner, 3).size() == 12);
+	check("...but in a strip every edge is drawn", run(a, plain(), GL_TRIANGLE_STRIP, inner, 3).size() == 18);
 	a.polygon_mode[0] = GL_POINT;
 	check("polygon mode point: a point each", run(a, plain(), GL_TRIANGLES, ccw, 3).size() == 18);
 	check("...for front faces only", run(a, plain(), GL_TRIANGLES, cw, 3).size() == 3);
@@ -345,8 +352,34 @@ static void texcoords()
 	check("...otherwise the vertex's", run(a, e, GL_TRIANGLES, c, 3)[0].a == 0.5f);
 }
 
+// gpu_overlap.h: which triangles a logic op's draw may take from one copy of the target
+static void overlap()
+{
+	auto tri = [](float x0, float y0, float x1, float y1, float x2, float y2, gpu::Vertex *v) {
+		v[0].x = x0; v[0].y = y0; v[1].x = x1; v[1].y = y1; v[2].x = x2; v[2].y = y2;
+	};
+	gpu::Vertex a[3], b[3];
+	tri(0, 0, 10, 0, 10, 10, a);
+	tri(0, 0, 10, 10, 0, 10, b);
+	check("overlap: the two halves of a quad share an edge, not area", !gpu::triangles_overlap(a, b));
+	check("overlap: a triangle lies over itself", gpu::triangles_overlap(a, a));
+	tri(5, 1, 9, 1, 9, 4, b);
+	check("overlap: one inside the other", gpu::triangles_overlap(a, b) && gpu::triangles_overlap(b, a));
+	tri(10, 10, 20, 10, 20, 20, b);
+	check("overlap: touching at a corner is not", !gpu::triangles_overlap(a, b));
+	tri(-5, 5, 15, 5, 5, 6, b);
+	check("overlap: crossing, with no corner inside the other", gpu::triangles_overlap(a, b));
+	tri(0, 5, 4, 9, 0, 9, b);
+	check("overlap: apart along a slanted edge only", !gpu::triangles_overlap(a, b));
+	const gpu::Box x = gpu::triangle_box(a);
+	check("overlap: a triangle's box holds its pixels", x.x0 <= 0 && x.y0 <= 0 && x.x1 >= 10 && x.y1 >= 10);
+	tri(30, 30, 40, 30, 40, 40, b);
+	check("overlap: boxes apart", !gpu::boxes_overlap(x, gpu::triangle_box(b)) && gpu::boxes_overlap(x, x));
+}
+
 int main()
 {
+	overlap();
 	modes();
 	viewport();
 	clipping();

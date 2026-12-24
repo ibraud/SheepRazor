@@ -49,6 +49,13 @@ extern uint32 GLEntry(void);
 // new r3.
 extern uint32 GLDispatch(uint32 index, const GLCall &call);
 
+// The library's initialisation and termination routines come as these
+// with a number for the list of calls the library was made from. A
+// library whose number is not GLLayout(), the number of the emulator's
+// own list, fails to load, and standard error says why.
+const uint32 GL_INIT_CALL = 0x80000000, GL_TERM_CALL = 0xc0000000, GL_LAYOUT_MASK = 0x3fffffff;
+extern uint32 GLLayout(void);
+
 // The primary display's gamma ramp (mac_gamma) changed. OpenGL's output is
 // drawn through how far it is from the ramp the Mac had while no program
 // had the library loaded.

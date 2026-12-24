@@ -12,12 +12,16 @@
 
 /*
  *  A texture's levels go to the GPU as they are given, as 0xAARRGGBB in the
- *  texture's base format. One of the files here that call the GPU.
+ *  texture's base format. A 1D texture is one a single pixel high. One of
+ *  the files here that call the GPU. What is an error, and what a level
+ *  says of itself, is Apple's OpenGL 1.2.4 as measured:
+ *  tests/opengl/apple-tex.txt.
  */
 
-#include "gl_calls.h"
+#include "gl_tex12.h"
 #include "gl_guest.h"
 #include "gl_log.h"
+#include "gl_pixel_names.h"
 
 namespace gl {
 
@@ -32,6 +36,46 @@ Texture *find_texture(Context *c, uint32 name)
 static Texture &bound_texture(Context *c)
 {
 	return c->shared->textures[c->a.tu[c->active_unit].bound_2d];
+}
+
+// The 1D texture of a name; name 0 is a texture of its own, apart from the 2D one
+Texture *find_texture_1d(Context *c, uint32 name)
+{
+	return name ? find_texture(c, name) : &c->shared->default_1d;
+}
+
+// The texture GL_TEXTURE_1D, GL_TEXTURE_2D or GL_TEXTURE_3D names on the active unit; NULL for another target
+Texture *texture_of(Context *c, uint32 target)
+{
+	if (target == GL_TEXTURE_2D)
+		return &bound_texture(c);
+	if (target == GL_TEXTURE_1D) {
+		const uint32 name = c->a.tu[c->active_unit].bound_1d;
+		return name ? &c->shared->textures[name] : &c->shared->default_1d;
+	}
+	if (target == GL_TEXTURE_3D) {
+		const uint32 name = c->a.tu[c->active_unit].bound_3d;
+		return name ? &c->shared->textures[name] : &c->shared->default_3d;
+	}
+	return NULL;
+}
+
+// The three targets that have a texture
+static bool texture_target(uint32 target)
+{
+	return target == GL_TEXTURE_1D || target == GL_TEXTURE_2D || target == GL_TEXTURE_3D;
+}
+
+// For the other files: GL_TEXTURE_1D's or GL_TEXTURE_3D's texture, or else GL_TEXTURE_2D's
+Texture &target_texture(Context *c, uint32 target)
+{
+	return *texture_of(c, target == GL_TEXTURE_1D || target == GL_TEXTURE_3D ? target : GL_TEXTURE_2D);
+}
+
+static uint32 base_format(uint32 internal);
+uint32 texture_base_format(uint32 internal)
+{
+	return base_format(internal);
 }
 
 // The base format of an internal format, or 0 for one that is not
@@ -54,7 +98,7 @@ static uint32 base_format(uint32 internal)
 	case GL_INTENSITY: case GL_INTENSITY4: case GL_INTENSITY8: case GL_INTENSITY12: case GL_INTENSITY16:
 		return GL_INTENSITY;
 	}
-	return 0;
+	return compressed_base_format(internal);		// Or 0
 }
 
 bool has_alpha(uint32 base)
@@ -74,7 +118,7 @@ static int format_components(uint32 format)
 }
 
 // How an image of a format and type lies in memory under the pixel storage.
-// False for a format or type we do not read.
+// False for a format or type that the quick path below does not read.
 bool image_rows(const ClientAttribs &ca, int w, uint32 format, uint32 type, ImageRows &r)
 {
 	r.components = format_components(format);
@@ -88,6 +132,20 @@ bool image_rows(const ClientAttribs &ca, int w, uint32 format, uint32 type, Imag
 	if (r.size < align)
 		r.row_bytes = (r.row_bytes + align - 1) / align * align;
 	return true;
+}
+
+// A colour as 0xAARRGGBB with what a texture's base format keeps of it
+static inline uint32 base_pixel(float r, float g, float b, float a, uint32 base)
+{
+	switch (base) {
+	case GL_RGB: a = 1; break;
+	case GL_LUMINANCE: g = b = r; a = 1; break;
+	case GL_LUMINANCE_ALPHA: g = b = r; break;
+	case GL_ALPHA: r = g = b = 1; break;
+	case GL_INTENSITY: g = b = a = r; break;
+	}
+	return (uint32)(a * 255 + 0.5f) << 24 | (uint32)(r * 255 + 0.5f) << 16
+		| (uint32)(g * 255 + 0.5f) << 8 | (uint32)(b * 255 + 0.5f);
 }
 
 // One pixel of an image, its values v already 0 to 1, as 0xAARRGGBB with
@@ -107,34 +165,52 @@ static inline uint32 texel(const float *v, uint32 format, uint32 base)
 	case GL_RGBA: r = v[0]; g = v[1]; b = v[2]; a = v[3]; break;
 	case GL_BGRA_EXT: b = v[0]; g = v[1]; r = v[2]; a = v[3]; break;
 	}
-	switch (base) {
-	case GL_RGB: a = 1; break;
-	case GL_LUMINANCE: g = b = r; a = 1; break;
-	case GL_LUMINANCE_ALPHA: g = b = r; break;
-	case GL_ALPHA: r = g = b = 1; break;
-	case GL_INTENSITY: g = b = a = r; break;
-	}
-	return (uint32)(a * 255 + 0.5f) << 24 | (uint32)(r * 255 + 0.5f) << 16
-		| (uint32)(g * 255 + 0.5f) << 8 | (uint32)(b * 255 + 0.5f);
+	return base_pixel(r, g, b, a, base);
 }
 
-// The guest's image as 0xAARRGGBB in the texture's base format. False if
-// we cannot read it.
-static bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out)
+// Colours as floats into 0xAARRGGBB in a texture's base format; 'format'
+// is what the image was given as. Floats are cut off to 8 bits as
+// gl_image.h's to8() does.
+static void base_pixels(const std::vector<float> &rgba, size_t pixels, uint32 format, uint32 base, std::vector<uint32> &out)
+{
+	out.resize(pixels);
+	for (size_t i = 0; i < pixels; i++) {
+		const float *p = &rgba[i * 4];
+		float c[4] = {p[0], p[1], p[2], p[3]};
+		switch (base) {
+		case GL_RGB: c[3] = 1; break;
+		case GL_LUMINANCE: c[1] = c[2] = c[0]; c[3] = 1; break;
+		case GL_LUMINANCE_ALPHA: c[1] = c[2] = c[0]; break;
+		case GL_ALPHA: c[0] = c[1] = c[2] = 1; break;
+		case GL_INTENSITY: c[1] = c[2] = c[3] = c[0]; break;
+		}
+		out[i] = gl_image::argb(c);
+	}
+}
+
+// The guest's image as 0xAARRGGBB in the texture's base format. The caller
+// has checked the format and type. 'dims' is 1 for a 1D texture's image
+// and 2 for a 2D texture's, which says what convolution filter it meets
+// (transfer_image): the result is then of the size convolved_size() gives.
+// False if the memory is not the guest's, or if the pixel transfer leaves
+// no image (a sink of the imaging subset).
+bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out,
+	int dims)
 {
 	ImageRows rows;
-	if (!image_rows(c->ca, w, format, type, rows)) {
-		Missing("a texture image format or type");
-		Note("format 0x%x, type 0x%x", format, type);
-		return false;
+	if (type != GL_UNSIGNED_BYTE || !c->a.transfer.plain() || imaging_on(c) || !image_rows(c->ca, w, format, type, rows)) {
+		// Every other format and type, and the pixel transfer: by way of floats
+		if (!image_colors(c, addr, w, h, format, type, c->colors, dims))
+			return false;
+		base_pixels(c->colors, (size_t)w * h, format, base, out);
+		return true;
 	}
+	// Unsigned bytes, which is what programs give
 	const int n = rows.components, size = rows.size, group = rows.group;
 	const uint32 row_bytes = rows.row_bytes;
 	const uint32 start = addr + c->ca.unpack_skip_rows * row_bytes + c->ca.unpack_skip_pixels * group;
 	if (!readable(start, (h - 1) * row_bytes + w * group))
 		return false;
-	if (c->ca.unpack_swap && size > 1)
-		Missing("GL_UNPACK_SWAP_BYTES");
 
 	out.resize(w * h);
 	const uint8 *src = host_addr(start);
@@ -167,35 +243,62 @@ static int level_count(int w, int h)
 	return n;
 }
 
-static void tex_image(Context *c, const Arg *a)
+static bool power_of_two(int n)
 {
-	const uint32 target = a[0].u;
-	const int level = (int32)a[1].u;
-	const uint32 internal = a[2].u;
-	const int w = (int32)a[3].u, h = (int32)a[4].u, border = (int32)a[5].u;
-	const uint32 format = a[6].u, type = a[7].u, pixels = a[8].u;
-	const uint32 base = base_format(internal);
-	if (target == GL_PROXY_TEXTURE_2D)
-		return;
-	if (target != GL_TEXTURE_2D) {
-		set_error(c, GL_INVALID_ENUM);
-		return;
-	}
-	if (base == 0) {
-		set_error(c, GL_INVALID_VALUE);
-		return;
-	}
-	if (level < 0 || level >= MAX_LEVELS || w < 0 || h < 0 || w > MAX_TEXTURE_SIZE || h > MAX_TEXTURE_SIZE) {
-		set_error(c, GL_INVALID_VALUE);
-		return;
-	}
-	if (border != 0)
-		Missing("texture borders");
-	if (w == 0 || h == 0)
-		return;
+	return n > 0 && (n & (n - 1)) == 0;
+}
 
-	Texture &t = bound_texture(c);
-	const int w0 = w << level, h0 = h << level;
+// What a new level of a texture may be, for glTexImage and glCopyTexImage
+// of either number of dimensions (h is 1 for one). GL_NO_ERROR if it may.
+// 'big' says that only its size is against it, which a proxy answers
+// without an error. An internal format that is none is GL_INVALID_VALUE
+// for glTexImage and GL_INVALID_ENUM for glCopyTexImage ('copy'), which
+// does not take the numbers 1 to 4 either; a border that is none is
+// GL_INVALID_VALUE (3.8.1, 3.8.2).
+static uint32 level_error(int dims, int level, uint32 internal, int w, int h, int border, bool &big, bool copy = false)
+{
+	big = false;
+	if (base_format(internal) == 0 || (copy && internal <= 4))
+		return copy ? GL_INVALID_ENUM : GL_INVALID_VALUE;
+	if (border != 0 && border != 1)
+		return GL_INVALID_VALUE;
+	if (level < 0 || level >= MAX_LEVELS || w < 0 || h < 0)
+		return GL_INVALID_VALUE;
+	if (w == 0 || h == 0)
+		return GL_NO_ERROR;			// Nothing happens, and it is no error
+	const int iw = w - 2 * border, ih = dims == 2 ? h - 2 * border : 1;
+	if (iw > MAX_TEXTURE_SIZE || ih > MAX_TEXTURE_SIZE) {
+		big = true;
+		return GL_INVALID_VALUE;
+	}
+	if (!power_of_two(iw) || !power_of_two(ih))
+		return GL_INVALID_VALUE;
+	return GL_NO_ERROR;
+}
+
+// Gives a texture's level an image of w by h pixels, border included (h is
+// 1 for a 1D texture, whose border is at its two ends only). The image is
+// 0xAARRGGBB in the base format of 'internal', or NULL for none given.
+// The GPU gets the part inside the border; the whole of a bordered image
+// is kept here, for glGetTexImage.
+static void set_level(Context *c, Texture &t, int dims, int level, uint32 internal, int w, int h, int border, const uint32 *image)
+{
+	const int iw = w - 2 * border, ih = dims == 2 ? h - 2 * border : 1;
+	const int y0 = dims == 2 ? border : 0;
+	forget_compressed(t, level);
+	t.atlas_stale = true;
+	t.level_w[level] = (uint16)w;
+	t.level_h[level] = (uint16)h;
+	t.level_internal[level] = internal;
+	t.level_border[level] = (uint8)border;
+	if (border && image)
+		t.bordered[level].assign(image, image + (size_t)w * h);
+	else if (border)
+		t.bordered[level].assign((size_t)w * h, 0);
+	else
+		std::vector<uint32>().swap(t.bordered[level]);
+
+	const int w0 = iw << level, h0 = ih << level;
 	if (level == 0 || !t.gpu) {
 		if (!t.gpu || t.w != w0 || t.h != h0) {
 			if (t.gpu)
@@ -206,66 +309,412 @@ static void tex_image(Context *c, const Arg *a)
 			t.gpu = gpu::TextureNewLevels(w0, h0, t.levels);
 			t.defined = 0;
 		}
-		if (level == 0) {
-			t.base = base;
+		if (level == 0)
 			t.internal = internal;
-		}
-	} else if (level >= t.levels || level_size(t.w, level) != w || level_size(t.h, level) != h) {
-		Note("level %d is %dx%d, not of a %dx%d texture", level, w, h, t.w, t.h);
+	} else if (level >= t.levels || level_size(t.w, level) != iw || level_size(t.h, level) != ih) {
+		// A level that is not of this texture's pyramid: kept for what it says of itself, and never drawn
+		Note("level %d is %dx%d, not of a %dx%d texture", level, iw, ih, t.w, t.h);
+		t.defined &= ~(1u << level);
 		return;
 	}
 	if (!t.gpu)
 		return;
 	t.defined |= 1u << level;
-
-	std::vector<uint32> &image = c->pixels;
-	if (pixels == 0 || !unpack_image(c, pixels, w, h, format, type, t.base, image))
-		image.assign(w * h, 0);
-	gpu::TextureUpdateRect(t.gpu, level, 0, 0, w, h, &image[0]);
+	tex_base_level_changed(t);
+	if (!image) {
+		std::vector<uint32> zero((size_t)iw * ih, 0);
+		gpu::TextureUpdateRect(t.gpu, level, 0, 0, iw, ih, &zero[0]);
+	} else if (!border)
+		gpu::TextureUpdateRect(t.gpu, level, 0, 0, iw, ih, image);
+	else {
+		std::vector<uint32> inner((size_t)iw * ih);
+		for (int y = 0; y < ih; y++)
+			memcpy(&inner[(size_t)y * iw], image + (size_t)(y + y0) * w + border, (size_t)iw * 4);
+		gpu::TextureUpdateRect(t.gpu, level, 0, 0, iw, ih, &inner[0]);
+	}
 }
 
-static void tex_sub_image(Context *c, const Arg *a)
+// Writes w by h pixels at (x, y) of a level, counted from inside its border
+static void set_rect(Texture &t, int dims, int level, int x, int y, int w, int h, const uint32 *image)
 {
-	const uint32 target = a[0].u;
-	const int level = (int32)a[1].u;
-	const int x = (int32)a[2].u, y = (int32)a[3].u, w = (int32)a[4].u, h = (int32)a[5].u;
-	const uint32 format = a[6].u, type = a[7].u, pixels = a[8].u;
-	if (target != GL_TEXTURE_2D) {
+	const int border = t.level_border[level];
+	t.atlas_stale = true;
+	if (border) {
+		// Into the kept image, and what is inside the border on to the GPU
+		const int lw = t.level_w[level], lh = t.level_h[level], yb = dims == 2 ? border : 0;
+		std::vector<uint32> &kept = t.bordered[level];
+		for (int j = 0; j < h; j++)
+			for (int i = 0; i < w; i++) {
+				const int kx = x + border + i, ky = y + yb + j;
+				if (kx >= 0 && kx < lw && ky >= 0 && ky < lh)
+					kept[(size_t)ky * lw + kx] = image[(size_t)j * w + i];
+			}
+	}
+	if (!t.gpu || !(t.defined & (1u << level)))
+		return;
+	const int iw = level_size(t.w, level), ih = level_size(t.h, level);
+	const int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+	const int x1 = x + w > iw ? iw : x + w, y1 = y + h > ih ? ih : y + h;
+	if (x1 <= x0 || y1 <= y0)
+		return;
+	if (x0 == x && y0 == y && x1 == x + w && y1 == y + h) {
+		gpu::TextureUpdateRect(t.gpu, level, x, y, w, h, image);
+		return;
+	}
+	std::vector<uint32> part((size_t)(x1 - x0) * (y1 - y0));
+	for (int j = y0; j < y1; j++)
+		memcpy(&part[(size_t)(j - y0) * (x1 - x0)], image + (size_t)(j - y) * w + (x0 - x), (size_t)(x1 - x0) * 4);
+	gpu::TextureUpdateRect(t.gpu, level, x0, y0, x1 - x0, y1 - y0, &part[0]);
+}
+
+// A 1D or 2D texture's base format is its base level's (OpenGL 1.2.1,
+// 3.8.3): called when that level gets an image, and when another becomes
+// the base level. A 3D texture's is set where its GPU texture is made.
+void tex_base_level_changed(Texture &t)
+{
+	const int32 b = t.base_level;
+	if (t.target != GL_TEXTURE_3D && b >= 0 && b < MAX_LEVELS && t.level_w[b])
+		t.base = base_format(t.level_internal[b]);
+	t.atlas_stale = true;		// The image of the levels with their borders starts at the base level
+}
+
+void tex_level_argb(Context *c, Texture &t, int level, uint32 internal, int w, int h, int border, const uint32 *image)
+{
+	set_level(c, t, 2, level, internal, w, h, border, image);
+}
+
+void tex_rect_argb(Texture &t, int level, int x, int y, int w, int h, const uint32 *image)
+{
+	set_rect(t, 2, level, x, y, w, h, image);
+}
+
+// The error of an image's format and type for a texture, or GL_NO_ERROR.
+// Depths and stencil values are no texture (3.8.1): their formats are
+// none here. Colour indices are, a bitmap of them too.
+uint32 tex_format_error(uint32 format, uint32 type)
+{
+	if (format == GL_STENCIL_INDEX || format == GL_DEPTH_COMPONENT)
+		return GL_INVALID_ENUM;
+	return image_error(format, type);
+}
+
+// glTexImage1D and glTexImage2D (h is 1 and dims 1 for the first)
+static void tex_image(Context *c, int dims, uint32 target, int level, uint32 internal, int w, int h, int border,
+	uint32 format, uint32 type, uint32 pixels)
+{
+	const uint32 real = dims == 2 ? GL_TEXTURE_2D : GL_TEXTURE_1D;
+	const uint32 proxy = dims == 2 ? GL_PROXY_TEXTURE_2D : GL_PROXY_TEXTURE_1D;
+	if (target != real && target != proxy) {
 		set_error(c, GL_INVALID_ENUM);
 		return;
 	}
-	Texture &t = bound_texture(c);
-	if (!t.gpu || level < 0 || level >= t.levels || !(t.defined & (1u << level))) {
-		set_error(c, GL_INVALID_OPERATION);
+	// With a convolution filter on, the level is the image convolution
+	// leaves, and that is the size the errors are about (3.6.5, Border Mode
+	// REDUCE); (w0, h0) is the image as given
+	const int w0 = w, h0 = h;
+	gl_imaging::convolved_size(c->a.img, c->img, dims, w, h);
+	bool big;
+	uint32 e = level_error(dims, level, internal, w, h, border, big);
+	if (target == proxy && big) {
+		// Too big is what a proxy is asked about: it answers with zeros, and it is no error
+		c->proxy[dims - 1][level] = ProxyLevel();
 		return;
 	}
-	const int lw = level_size(t.w, level), lh = level_size(t.h, level);
-	if (x < 0 || y < 0 || w < 0 || h < 0 || x + w > lw || y + h > lh) {
+	if (!e)
+		e = tex_format_error(format, type);
+	if (e) {
+		set_error(c, e);
+		return;
+	}
+	if (w == 0 || h == 0)
+		return;
+	// A compressed internal format: its base format, or the image is compressed (gl_compressed.cpp)
+	internal = stored_internal_format(internal, dims, border);
+	if (target == proxy) {
+		ProxyLevel &p = c->proxy[dims - 1][level];
+		p = ProxyLevel();
+		p.w = w;
+		p.h = h;
+		p.border = border;
+		p.internal = internal;
+		if (compressed_format(internal)) {
+			p.compressed = 1;
+			p.csize = compressed_size(internal, w, h);
+		}
+		return;
+	}
+
+	Texture &t = *texture_of(c, target);
+	std::vector<uint32> &image = c->pixels;
+	const bool given = pixels != 0 && unpack_image(c, pixels, w0, h0, format, type, base_format(internal), image, dims);
+	std::vector<uint8> bytes;
+	if (compressed_format(internal))
+		compress_image(internal, w, h, given ? &image[0] : NULL, bytes);
+	set_level(c, t, dims, level, internal, w, h, border, given ? &image[0] : NULL);
+	if (compressed_format(internal))
+		keep_compressed(t, level, bytes);
+}
+
+// glTexSubImage1D and glTexSubImage2D
+static void tex_sub_image(Context *c, int dims, uint32 target, int level, int x, int y, int w, int h,
+	uint32 format, uint32 type, uint32 pixels)
+{
+	if (target != (dims == 2 ? GL_TEXTURE_2D : GL_TEXTURE_1D)) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	if (level < 0 || level >= MAX_LEVELS) {
 		set_error(c, GL_INVALID_VALUE);
 		return;
 	}
+	Texture &t = *texture_of(c, target);
+	if (t.level_w[level] == 0) {
+		set_error(c, GL_INVALID_OPERATION);
+		return;
+	}
+	if (const uint32 e = tex_format_error(format, type)) {
+		set_error(c, e);
+		return;
+	}
+	const int b = t.level_border[level], yb = dims == 2 ? b : 0;
+	const int lw = t.level_w[level] - 2 * b, lh = t.level_h[level] - 2 * yb;
+	// What convolution leaves of the image is what is written (see tex_image)
+	const int w0 = w, h0 = h;
+	if (w >= 0 && h >= 0)
+		gl_imaging::convolved_size(c->a.img, c->img, dims, w, h);
+	// From the border's near edge to its far one (3.8.2)
+	if (x < -b || y < -yb || w < 0 || h < 0 || x + w > lw + b || y + h > lh + yb) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+	if (t.level_compressed[level])
+		if (const uint32 e = compressed_rect_error(t, level, x, y, w, h)) {
+			set_error(c, e);
+			return;
+		}
 	if (w == 0 || h == 0 || pixels == 0)
 		return;
-	if (unpack_image(c, pixels, w, h, format, type, t.base, c->pixels))
-		gpu::TextureUpdateRect(t.gpu, level, x, y, w, h, &c->pixels[0]);
+	if (unpack_image(c, pixels, w0, h0, format, type, base_format(t.level_internal[level]), c->pixels, dims)) {
+		if (t.level_compressed[level])
+			recompress_rect(t, level, x, y, w, h, &c->pixels[0]);
+		set_rect(t, dims, level, x, y, w, h, &c->pixels[0]);
+	}
+}
+
+// The w by h pixels read into c->colors, through the pixel transfer, as a
+// texture's ('dims' as unpack_image's: the result is of the size
+// convolved_size() gives). The luminance of a copy is its red, as that of
+// any texture image is (3.8.2, table 3.15). False if the transfer leaves
+// no image.
+bool copied_pixels(Context *c, int w, int h, int dims, uint32 base, std::vector<uint32> &image)
+{
+	std::vector<float> &rgba = c->colors;
+	if (!transfer_image(c, rgba, w, h, dims, false, true))
+		return false;
+	base_pixels(rgba, (size_t)w * h, GL_RGBA, base, image);
+	return true;
+}
+
+// glCopyTexImage1D and glCopyTexImage2D: the read buffer's pixels, through
+// the pixel transfer, as a level's image
+static void copy_tex_image(Context *c, int dims, uint32 target, int level, uint32 internal, int x, int y, int w, int h, int border)
+{
+	if (target != (dims == 2 ? GL_TEXTURE_2D : GL_TEXTURE_1D)) {		// A proxy too
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	const int w0 = w, h0 = h;
+	if (w >= 0 && h >= 0)
+		gl_imaging::convolved_size(c->a.img, c->img, dims, w, h);	// See tex_image
+	bool big;
+	const uint32 e = level_error(dims, level, internal, w, h, border, big, true);
+	if (e) {
+		set_error(c, e);
+		return;
+	}
+	if (w == 0 || h == 0)
+		return;
+	std::vector<uint8> inside;
+	if (!read_colors(c, x, y, w0, h0, c->colors, inside))
+		return;
+	internal = stored_internal_format(internal, dims, border);
+	std::vector<uint32> image;
+	// A sink takes the pixels: the level is made, of no image (3.6.5, Histogram)
+	const bool given = copied_pixels(c, w0, h0, dims, base_format(internal), image);
+	std::vector<uint8> bytes;
+	if (compressed_format(internal))
+		compress_image(internal, w, h, given ? &image[0] : NULL, bytes);
+	Texture &t = *texture_of(c, target);
+	set_level(c, t, dims, level, internal, w, h, border, given ? &image[0] : NULL);
+	if (compressed_format(internal))
+		keep_compressed(t, level, bytes);
+}
+
+static void copy_tex_sub_image(Context *c, int dims, uint32 target, int level, int xoff, int yoff, int x, int y, int w, int h)
+{
+	if (target != (dims == 2 ? GL_TEXTURE_2D : GL_TEXTURE_1D)) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	if (level < 0 || level >= MAX_LEVELS) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+	Texture &t = *texture_of(c, target);
+	if (t.level_w[level] == 0) {
+		set_error(c, GL_INVALID_OPERATION);
+		return;
+	}
+	const int b = t.level_border[level], yb = dims == 2 ? b : 0;
+	const int lw = t.level_w[level] - 2 * b, lh = t.level_h[level] - 2 * yb;
+	const int w0 = w, h0 = h;
+	if (w >= 0 && h >= 0)
+		gl_imaging::convolved_size(c->a.img, c->img, dims, w, h);	// See tex_image
+	if (xoff < -b || yoff < -yb || w < 0 || h < 0 || xoff + w > lw + b || yoff + h > lh + yb) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+	if (t.level_compressed[level])
+		if (const uint32 e = compressed_rect_error(t, level, xoff, yoff, w, h)) {
+			set_error(c, e);
+			return;
+		}
+	if (w == 0 || h == 0)
+		return;
+	std::vector<uint8> inside;
+	if (!read_colors(c, x, y, w0, h0, c->colors, inside))
+		return;
+	std::vector<uint32> image;
+	if (!copied_pixels(c, w0, h0, dims, base_format(t.level_internal[level]), image))
+		return;
+	if (t.level_compressed[level])
+		recompress_rect(t, level, xoff, yoff, w, h, &image[0]);
+	set_rect(t, dims, level, xoff, yoff, w, h, &image[0]);
+}
+
+// The pixels of a level that has no border, as the GPU has them: the
+// texture drawn at the level's size into a target of its own, and that read
+// back. The first row is the image's first.
+static bool level_pixels(const Texture &t, int level, std::vector<uint32> &out)
+{
+	if (!t.gpu || !(t.defined & (1u << level)))
+		return false;
+	const int w = level_size(t.w, level), h = level_size(t.h, level);
+	void *target = gpu::TargetNew(w, h);
+	if (!target)
+		return false;
+	gpu::State s;
+	s.src_factor = gpu::BF_ONE;
+	s.dst_factor = gpu::BF_ZERO;
+	s.texture = t.gpu;
+	s.sample = gpu::SAMPLE_GIVEN | gpu::SAMPLE_MIP_NEAREST;		// Nearest, of the level this size picks
+	s.max_level = (uint8)level;
+	const float xs[4] = {0, (float)w, (float)w, 0}, ys[4] = {0, 0, (float)h, (float)h};
+	gpu::Vertex q[4];
+	memset(q, 0, sizeof(q));
+	for (int i = 0; i < 4; i++) {
+		q[i].x = xs[i];
+		q[i].y = ys[i];
+		q[i].inv_w = 1;
+		q[i].r = q[i].g = q[i].b = q[i].a = 1;
+		q[i].u = xs[i] / w;
+		q[i].v = ys[i] / h;
+		q[i].kr = q[i].kg = q[i].kb = 1;
+	}
+	const gpu::Vertex tri[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
+	gpu::Draw(target, s, tri, 6);
+	out.resize((size_t)w * h);
+	const bool ok = gpu::Finish(target, &out[0]);
+	gpu::TargetDelete(target);
+	return ok;
+}
+
+// glGetTexImage: a level's image, border included, into the guest's memory
+// as the pack modes say and with no pixel transfer: no scale, bias or
+// maps (6.1.4; Apple's applies them). A luminance texture gives its
+// luminance as red, green and blue, an alpha texture gives black, and
+// luminance comes out as the red there is (not the sum glReadPixels makes).
+static void get_tex_image(Context *c, const Arg *a)
+{
+	const uint32 target = a[0].u, format = a[2].u, type = a[3].u, pixels = a[4].u;
+	const int level = (int32)a[1].u;
+	if (target == GL_TEXTURE_3D) {
+		get_tex_image_3d(c, a);
+		return;
+	}
+	if (target != GL_TEXTURE_1D && target != GL_TEXTURE_2D) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	if (level < 0 || level >= MAX_LEVELS) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+	if (gl_image::type_bytes(type) == 0 || type == GL_DOUBLE) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	// Colour indices, stencil values and depths are GL_INVALID_ENUM here (6.1.4)
+	if (!gl_image::components(format) || !gl_image::is_color(format)) {
+		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	if (const uint32 e = image_error(format, type)) {
+		set_error(c, e);
+		return;
+	}
+	const Texture &t = *texture_of(c, target);
+	const int w = t.level_w[level], h = t.level_h[level];
+	if (w == 0 || pixels == 0)
+		return;
+	std::vector<uint32> got;
+	const std::vector<uint32> *image = &t.bordered[level];
+	if (!t.level_border[level]) {
+		if (!level_pixels(t, level, got))
+			return;
+		image = &got;
+	}
+	const uint32 base = base_format(t.level_internal[level]);
+	std::vector<float> &rgba = c->colors;
+	rgba.resize((size_t)w * h * 4);
+	// What a texture keeps, as a colour (6.1.4, table 6.1): luminance or
+	// intensity is the red, with no green or blue; alpha is 1 where none is kept
+	for (size_t i = 0; i < (size_t)w * h; i++) {
+		float *p = &rgba[i * 4];
+		gl_image::from_argb((*image)[i], p);
+		if (base == GL_ALPHA)
+			p[0] = p[1] = p[2] = 0;
+		else if (base == GL_LUMINANCE || base == GL_LUMINANCE_ALPHA || base == GL_INTENSITY)
+			p[1] = p[2] = 0;
+		if (base == GL_LUMINANCE || base == GL_INTENSITY || base == GL_RGB)
+			p[3] = 1;
+	}
+	store_colors(c, &rgba[0], NULL, w, h, format, type, pixels, false);
 }
 
 static void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
 {
-	if (target != GL_TEXTURE_2D) {
-		if (target != GL_TEXTURE_1D)
-			set_error(c, GL_INVALID_ENUM);
+	if (!texture_target(target)) {
+		set_error(c, GL_INVALID_ENUM);
 		return;
 	}
-	Texture &t = bound_texture(c);
+	Texture &t = *texture_of(c, target);
 	const uint32 v = (uint32)value;
+	// The values are those Apple's renderer takes: gl_check.cpp, check_TexParameter
 	switch (pname) {
 	case GL_TEXTURE_MIN_FILTER: t.min_filter = v; break;
 	case GL_TEXTURE_MAG_FILTER: t.mag_filter = v; break;
 	case GL_TEXTURE_WRAP_S: t.wrap_s = v; break;
 	case GL_TEXTURE_WRAP_T: t.wrap_t = v; break;
-	case GL_TEXTURE_PRIORITY: t.priority = value; break;
-	case GL_TEXTURE_BORDER_COLOR: break;
+	case GL_TEXTURE_WRAP_R: t.wrap_r = v; break;
+	// OpenGL 1.2's levels (3.8.3): a 3D texture's GPU texture is made from them
+	case GL_TEXTURE_BASE_LEVEL: t.base_level = (int32)value; t.stale = true; tex_base_level_changed(t); break;
+	case GL_TEXTURE_MAX_LEVEL: t.max_level = (int32)value; t.stale = true; break;
+	case GL_TEXTURE_MIN_LOD: t.min_lod = value; break;
+	case GL_TEXTURE_MAX_LOD: t.max_lod = value; break;
+	case GL_TEXTURE_PRIORITY: t.priority = clamp01(value); break;
+	case GL_TEXTURE_MAX_ANISOTROPY_EXT: t.max_anisotropy = value; break;		// Kept
+	case GL_TEXTURE_BORDER_COLOR: break;		// Takes four values: see on_TexParameterv
 	default: set_error(c, GL_INVALID_ENUM); break;
 	}
 }
@@ -279,11 +728,18 @@ static void delete_texture(Context *c, uint32 name)
 		return;
 	if (i->second.gpu)
 		gpu::TextureDelete(i->second.gpu);
+	if (i->second.gpu_atlas)
+		gpu::TextureDelete(i->second.gpu_atlas);
 	c->shared->textures.erase(i);
 	for (std::set<Context *>::iterator k = c->shared->contexts.begin(); k != c->shared->contexts.end(); ++k)
-		for (int u = 0; u < MAX_UNITS; u++)
+		for (int u = 0; u < MAX_UNITS; u++) {
 			if ((*k)->a.tu[u].bound_2d == name)
 				(*k)->a.tu[u].bound_2d = 0;
+			if ((*k)->a.tu[u].bound_1d == name)
+				(*k)->a.tu[u].bound_1d = 0;
+			if ((*k)->a.tu[u].bound_3d == name)
+				(*k)->a.tu[u].bound_3d = 0;
+		}
 }
 
 static uint32 on_GenTextures(Context *c, int, const Arg *a)
@@ -315,11 +771,22 @@ static uint32 on_DeleteTextures(Context *c, int, const Arg *a)
 
 static uint32 on_BindTexture(Context *c, int, const Arg *a)
 {
-	if (a[0].u == GL_TEXTURE_2D) {
-		c->a.tu[c->active_unit].bound_2d = a[1].u;
-		c->shared->textures[a[1].u];		// Made at its first binding
-	} else if (a[0].u != GL_TEXTURE_1D)
+	const uint32 target = a[0].u, name = a[1].u;
+	if (!texture_target(target)) {
 		set_error(c, GL_INVALID_ENUM);
+		return 0;
+	}
+	if (name != 0 || target == GL_TEXTURE_2D) {
+		// Made at its first binding, and of that target from then on
+		Texture &t = c->shared->textures[name];
+		if (name != 0 && t.target != 0 && t.target != target) {
+			set_error(c, GL_INVALID_OPERATION);
+			return 0;
+		}
+		t.target = target;
+	}
+	TexUnit &unit = c->a.tu[c->active_unit];
+	(target == GL_TEXTURE_2D ? unit.bound_2d : target == GL_TEXTURE_3D ? unit.bound_3d : unit.bound_1d) = name;
 	return 0;
 }
 
@@ -331,33 +798,76 @@ static uint32 on_IsTexture(Context *c, int, const Arg *a)
 static uint32 on_AreTexturesResident(Context *c, int, const Arg *a)
 {
 	const int n = (int32)a[0].u;
-	if (n > 0 && a[2].u && readable(a[2].u, n))
-		for (int i = 0; i < n; i++)
-			WriteMacInt8(a[2].u + i, GL_TRUE);
+	// A name that is no texture, or zero, is an error. No texture is ever
+	// put out of the memory it is drawn from, so all are resident, and
+	// then nothing is written (3.8.8).
+	if (n <= 0 || a[1].u == 0 || !readable(a[1].u, 4 * n))
+		return GL_FALSE;
+	const uint8 *names = host_addr(a[1].u);
+	for (int i = 0; i < n; i++)
+		if (be32(names + 4 * i) == 0 || !find_texture(c, be32(names + 4 * i))) {
+			set_error(c, GL_INVALID_VALUE);
+			return GL_FALSE;
+		}
 	return GL_TRUE;
+}
+
+static inline int I(const Arg &a)
+{
+	return (int32)a.u;
 }
 
 static uint32 on_TexImage2D(Context *c, int, const Arg *a)
 {
-	tex_image(c, a);
+	tex_image(c, 2, a[0].u, I(a[1]), a[2].u, I(a[3]), I(a[4]), I(a[5]), a[6].u, a[7].u, a[8].u);
+	return 0;
+}
+
+static uint32 on_TexImage1D(Context *c, int, const Arg *a)
+{
+	tex_image(c, 1, a[0].u, I(a[1]), a[2].u, I(a[3]), 1, I(a[4]), a[5].u, a[6].u, a[7].u);
 	return 0;
 }
 
 static uint32 on_TexSubImage2D(Context *c, int, const Arg *a)
 {
-	tex_sub_image(c, a);
+	tex_sub_image(c, 2, a[0].u, I(a[1]), I(a[2]), I(a[3]), I(a[4]), I(a[5]), a[6].u, a[7].u, a[8].u);
 	return 0;
 }
 
-static uint32 on_Texture1D(Context *c, int, const Arg *)
+static uint32 on_TexSubImage1D(Context *c, int, const Arg *a)
 {
-	Missing("1D textures");
+	tex_sub_image(c, 1, a[0].u, I(a[1]), I(a[2]), 0, I(a[3]), 1, a[4].u, a[5].u, a[6].u);
 	return 0;
 }
 
-static uint32 on_CopyTex(Context *c, int, const Arg *)
+static uint32 on_CopyTexImage2D(Context *c, int, const Arg *a)
 {
-	Missing("copying to textures");
+	copy_tex_image(c, 2, a[0].u, I(a[1]), a[2].u, I(a[3]), I(a[4]), I(a[5]), I(a[6]), I(a[7]));
+	return 0;
+}
+
+static uint32 on_CopyTexImage1D(Context *c, int, const Arg *a)
+{
+	copy_tex_image(c, 1, a[0].u, I(a[1]), a[2].u, I(a[3]), I(a[4]), I(a[5]), 1, I(a[6]));
+	return 0;
+}
+
+static uint32 on_CopyTexSubImage2D(Context *c, int, const Arg *a)
+{
+	copy_tex_sub_image(c, 2, a[0].u, I(a[1]), I(a[2]), I(a[3]), I(a[4]), I(a[5]), I(a[6]), I(a[7]));
+	return 0;
+}
+
+static uint32 on_CopyTexSubImage1D(Context *c, int, const Arg *a)
+{
+	copy_tex_sub_image(c, 1, a[0].u, I(a[1]), I(a[2]), 0, I(a[3]), I(a[4]), I(a[5]), 1);
+	return 0;
+}
+
+static uint32 on_GetTexImage(Context *c, int, const Arg *a)
+{
+	get_tex_image(c, a);
 	return 0;
 }
 
@@ -369,87 +879,66 @@ static uint32 on_TexParameter(Context *c, int f, const Arg *a)
 
 static uint32 on_TexParameterv(Context *c, int f, const Arg *a)
 {
-	if (a[1].u == GL_TEXTURE_BORDER_COLOR || a[2].u == 0 || !readable(a[2].u, 4))
+	if (a[1].u == GL_TEXTURE_BORDER_COLOR) {
+		// Kept for glGetTexParameter; nothing is drawn with it
+		if (texture_target(a[0].u) && a[2].u && readable(a[2].u, 16)) {
+			Texture &t = *texture_of(c, a[0].u);
+			const uint8 *p = host_addr(a[2].u);
+			for (int i = 0; i < 4; i++)
+				t.border_color[i] = clamp01(f == F_glTexParameterfv ? bef(p + 4 * i) : read_value(p + 4 * i, GL_INT, true));
+		}
+		return 0;
+	}
+	if (a[2].u == 0 || !readable(a[2].u, 4))
 		return 0;
 	tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterfv ? bef(host_addr(a[2].u)) : (float)(int32)ReadMacInt32(a[2].u));
 	return 0;
 }
 
-static uint32 on_GetTexParameterv(Context *c, int f, const Arg *a)
+// One of the combiner's values (see combine_value), which check_TexEnv has
+// found to be one it takes: v is the name, or the scale
+static void set_combine(TexUnit &unit, uint32 pname, float v)
 {
-	const Texture &t = bound_texture(c);
-	float v;
-	switch (a[1].u) {
-	case GL_TEXTURE_MIN_FILTER: v = t.min_filter; break;
-	case GL_TEXTURE_MAG_FILTER: v = t.mag_filter; break;
-	case GL_TEXTURE_WRAP_S: v = t.wrap_s; break;
-	case GL_TEXTURE_WRAP_T: v = t.wrap_t; break;
-	case GL_TEXTURE_PRIORITY: v = t.priority; break;
-	case GL_TEXTURE_RESIDENT: v = 1; break;
-	default: set_error(c, GL_INVALID_ENUM); return 0;
-	}
-	if (a[2].u && readable(a[2].u, 4)) {
-		if (f == F_glGetTexParameterfv)
-			write_float(a[2].u, v);
-		else
-			WriteMacInt32(a[2].u, (int32)v);
-	}
-	return 0;
-}
-
-static uint32 on_GetTexLevelParameterv(Context *c, int f, const Arg *a)
-{
-	const Texture &t = bound_texture(c);
-	const int level = (int32)a[1].u;
-	int32 v = 0;
-	const bool defined = a[0].u == GL_TEXTURE_2D && level >= 0 && level < 32 && (t.defined & (1u << level));
-	switch (a[2].u) {
-	case GL_TEXTURE_WIDTH: v = defined ? level_size(t.w, level) : 0; break;
-	case GL_TEXTURE_HEIGHT: v = defined ? level_size(t.h, level) : 0; break;
-	case GL_TEXTURE_INTERNAL_FORMAT: v = defined ? t.internal : 1; break;
-	case GL_TEXTURE_BORDER: v = 0; break;
-	default: set_error(c, GL_INVALID_ENUM); return 0;
-	}
-	if (a[0].u == GL_PROXY_TEXTURE_2D)
-		Missing("proxy textures");
-	if (a[3].u && readable(a[3].u, 4)) {
-		if (f == F_glGetTexLevelParameterfv)
-			write_float(a[3].u, (float)v);
-		else
-			WriteMacInt32(a[3].u, v);
-	}
-	return 0;
+	bool scale;
+	void *slot = combine_slot(unit, pname, scale);
+	if (!slot)
+		return;
+	if (scale)
+		*(float *)slot = v;
+	else
+		*(uint32 *)slot = (uint32)v;
 }
 
 static uint32 on_TexEnv(Context *c, int f, const Arg *a)
 {
 	if (a[0].u == GL_TEXTURE_ENV && a[1].u == GL_TEXTURE_ENV_MODE)
 		c->a.tu[c->active_unit].env_mode = f == F_glTexEnvf ? (uint32)a[2].d : a[2].u;
+	else if (a[0].u == GL_TEXTURE_FILTER_CONTROL_EXT)		// Kept
+		c->a.tu[c->active_unit].lod_bias = f == F_glTexEnvf ? (float)a[2].d : (float)(int32)a[2].u;
+	else if (a[0].u == GL_TEXTURE_ENV)
+		set_combine(c->a.tu[c->active_unit], a[1].u, f == F_glTexEnvf ? (float)a[2].d : (float)(int32)a[2].u);
 	return 0;
 }
 
 static uint32 on_TexEnvv(Context *c, int f, const Arg *a)
 {
-	if (a[0].u != GL_TEXTURE_ENV || a[2].u == 0 || !readable(a[2].u, 16))
+	if (a[2].u == 0 || !readable(a[2].u, a[1].u == GL_TEXTURE_ENV_COLOR ? 16 : 4))
 		return 0;
 	const uint8 *p = host_addr(a[2].u);
 	TexUnit &unit = c->a.tu[c->active_unit];
+	if (a[0].u == GL_TEXTURE_FILTER_CONTROL_EXT) {
+		unit.lod_bias = f == F_glTexEnvfv ? bef(p) : (float)(int32)be32(p);
+		return 0;
+	}
+	if (a[0].u != GL_TEXTURE_ENV)
+		return 0;
 	if (a[1].u == GL_TEXTURE_ENV_MODE)
 		unit.env_mode = f == F_glTexEnvfv ? (uint32)bef(p) : be32(p);
 	else if (a[1].u == GL_TEXTURE_ENV_COLOR)
 		for (int i = 0; i < 4; i++)
-			unit.env_color[i] = f == F_glTexEnvfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0);
-	return 0;
-}
-
-static uint32 on_GetTexEnvv(Context *c, int f, const Arg *a)
-{
-	if (a[1].u == GL_TEXTURE_ENV_MODE && a[2].u && readable(a[2].u, 4)) {
-		if (f == F_glGetTexEnvfv)
-			write_float(a[2].u, (float)c->a.tu[c->active_unit].env_mode);
-		else
-			WriteMacInt32(a[2].u, c->a.tu[c->active_unit].env_mode);
-	}
+			unit.env_color[i] = clamp01(f == F_glTexEnvfv ? bef(p + 4 * i) : read_value(p + 4 * i, GL_INT, true));
+	else
+		set_combine(unit, a[1].u, f == F_glTexEnvfv ? bef(p) : (float)(int32)be32(p));
 	return 0;
 }
 
@@ -479,26 +968,21 @@ const CallEntry texture_calls[] = {
 	{F_glAreTexturesResident, on_AreTexturesResident},
 	{F_glTexImage2D, on_TexImage2D},
 	{F_glTexSubImage2D, on_TexSubImage2D},
-	{F_glTexImage1D, on_Texture1D},
-	{F_glTexSubImage1D, on_Texture1D},
-	{F_glCopyTexImage1D, on_CopyTex},
-	{F_glCopyTexImage2D, on_CopyTex},
-	{F_glCopyTexSubImage1D, on_CopyTex},
-	{F_glCopyTexSubImage2D, on_CopyTex},
+	{F_glTexImage1D, on_TexImage1D},
+	{F_glTexSubImage1D, on_TexSubImage1D},
+	{F_glCopyTexImage1D, on_CopyTexImage1D},
+	{F_glCopyTexImage2D, on_CopyTexImage2D},
+	{F_glCopyTexSubImage1D, on_CopyTexSubImage1D},
+	{F_glCopyTexSubImage2D, on_CopyTexSubImage2D},
+	{F_glGetTexImage, on_GetTexImage},
 	{F_glTexParameterf, on_TexParameter},
 	{F_glTexParameteri, on_TexParameter},
 	{F_glTexParameterfv, on_TexParameterv},
 	{F_glTexParameteriv, on_TexParameterv},
-	{F_glGetTexParameterfv, on_GetTexParameterv},
-	{F_glGetTexParameteriv, on_GetTexParameterv},
-	{F_glGetTexLevelParameterfv, on_GetTexLevelParameterv},
-	{F_glGetTexLevelParameteriv, on_GetTexLevelParameterv},
 	{F_glTexEnvf, on_TexEnv},
 	{F_glTexEnvi, on_TexEnv},
 	{F_glTexEnvfv, on_TexEnvv},
 	{F_glTexEnviv, on_TexEnvv},
-	{F_glGetTexEnvfv, on_GetTexEnvv},
-	{F_glGetTexEnviv, on_GetTexEnvv},
 	{F_glActiveTextureARB, on_ActiveTextureARB},
 	{F_glClientActiveTextureARB, on_ClientActiveTextureARB},
 	{-1, NULL}

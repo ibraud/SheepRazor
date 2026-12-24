@@ -44,6 +44,11 @@
  *  see gpu::TargetNew. Raster images (glDrawPixels, glBitmap) are
  *  textures drawn as rectangles there.
  *
+ *  The front and back buffers are one picture, the context's target. The
+ *  four auxiliary buffers (GL_AUX0 to GL_AUX3) are colour buffers of
+ *  their own that share that target's depth and stencil buffers, made when
+ *  first named: see select_buffers().
+ *
  *  Not done yet: colour-index and luminance images and pixel
  *  transfer maps for glDrawPixels (and the other formats and packed types it
  *  does not read), and more. Each is noted once in the log when the guest
@@ -88,7 +93,8 @@ void parse_immediate()
 {
 	static const struct { const char *prefix; uint8 what; } kinds[] = {
 		{"glVertex", IM_VERTEX}, {"glColor", IM_COLOR}, {"glTexCoord", IM_TEXCOORD}, {"glNormal", IM_NORMAL},
-		{"glMultiTexCoord", IM_MULTITEXCOORD}, {"glRasterPos", IM_RASTERPOS}, {"glIndex", IM_INDEX}
+		{"glMultiTexCoord", IM_MULTITEXCOORD}, {"glRasterPos", IM_RASTERPOS}, {"glIndex", IM_INDEX},
+		{"glSecondaryColor", IM_SECONDARY}		// EXT_secondary_color's: glSecondaryColor3fEXT and the rest
 	};
 	for (int f = 0; f < F_COUNT; f++) {
 		const char *name = call_names[f];
@@ -124,7 +130,7 @@ void parse_immediate()
 // The values of a call to one of them
 int immediate_values(const Immediate &im, const Arg *a, float *v)
 {
-	const bool normalize = im.what == IM_COLOR || im.what == IM_NORMAL;
+	const bool normalize = im.what == IM_COLOR || im.what == IM_NORMAL || im.what == IM_SECONDARY;
 	if (im.vector) {
 		const uint32 addr = a[0].u;
 		const int size = type_size(im.type);
@@ -163,7 +169,7 @@ void call_immediate(Context *c, int f, const Arg *a)
 		Vtx x;
 		const float *cur[MAX_UNITS] = {c->a.tu[0].texcoord, c->a.tu[1].texcoord};
 		make_vtx(c, v, c->a.normal, c->a.color, cur, x);
-		c->prim.push_back(x);
+		add_vertex(c, x);
 		break;
 	}
 	case IM_COLOR:
@@ -192,10 +198,18 @@ void call_immediate(Context *c, int f, const Arg *a)
 			memcpy(c->a.normal, v, sizeof(c->a.normal));
 		break;
 	case IM_RASTERPOS:
-		if (immediate_values(im, a, v))
+		if (c->in_begin)
+			set_error(c, GL_INVALID_OPERATION);
+		else if (immediate_values(im, a, v))
 			raster_pos(c, v);
 		break;
 	case IM_INDEX:
+		if (immediate_values(im, a, v))
+			c->a.k.index = v[0];
+		break;
+	case IM_SECONDARY:
+		if (immediate_values(im, a, v))
+			memcpy(c->a.secondary, v, sizeof(c->a.secondary));
 		break;
 	}
 }
@@ -210,7 +224,7 @@ uint32 on_GetError(Context *c, int, const Arg *)
 	return e;
 }
 
-// Accepted and not acted on: where a feature is missing, enabling it says so
+// Accepted and not acted on
 uint32 on_Nothing(Context *, int, const Arg *)
 {
 	return 0;
@@ -218,25 +232,8 @@ uint32 on_Nothing(Context *, int, const Arg *)
 
 const CallEntry context_calls[] = {
 	{F_glGetError, on_GetError},
-	{F_glEdgeFlag, on_Nothing},
-	{F_glEdgeFlagv, on_Nothing},
-	{F_glHint, on_Nothing},
 	{F_glFlush, on_Nothing},
 	{F_glFinish, on_Nothing},
-	{F_glClearAccum, on_Nothing},
-	{F_glClearIndex, on_Nothing},
-	{F_glPrioritizeTextures, on_Nothing},
-	{F_glLineStipple, on_Nothing},
-	{F_glPolygonStipple, on_Nothing},
-	{F_glLogicOp, on_Nothing},
-	{F_glIndexMask, on_Nothing},
-	{F_glPixelTransferf, on_Nothing},
-	{F_glPixelTransferi, on_Nothing},
-	{F_glPixelMapfv, on_Nothing},
-	{F_glPixelMapuiv, on_Nothing},
-	{F_glPixelMapusv, on_Nothing},
-	{F_glBlendColorEXT, on_Nothing},
-	{F_glBlendEquationEXT, on_Nothing},
 	{-1, NULL}
 };
 
@@ -258,9 +255,20 @@ void SharedDelete(Shared *s)
 {
 	if (s == NULL)
 		return;
-	for (std::map<uint32, Texture>::iterator i = s->textures.begin(); i != s->textures.end(); ++i)
+	for (std::map<uint32, Texture>::iterator i = s->textures.begin(); i != s->textures.end(); ++i) {
 		if (i->second.gpu)
 			gpu::TextureDelete(i->second.gpu);
+		if (i->second.gpu_atlas)
+			gpu::TextureDelete(i->second.gpu_atlas);
+	}
+	if (s->default_1d.gpu)
+		gpu::TextureDelete(s->default_1d.gpu);
+	if (s->default_3d.gpu)
+		gpu::TextureDelete(s->default_3d.gpu);
+	if (s->default_1d.gpu_atlas)
+		gpu::TextureDelete(s->default_1d.gpu_atlas);
+	if (s->default_3d.gpu_atlas)
+		gpu::TextureDelete(s->default_3d.gpu_atlas);
 	delete s;
 }
 
@@ -274,9 +282,11 @@ void make_handlers()
 		return;
 	done = true;
 	parse_immediate();
+	make_checks();
 	static const CallEntry *const tables[] = {
 		context_calls, query_calls, vertex_calls, transform_calls, modes_calls, draw_calls, texture_calls,
-		texgen_calls, raster_calls, lists_calls, lighting_calls
+		texgen_calls, raster_calls, lists_calls, lighting_calls, attrib_calls, eval_calls, feedback_calls,
+		pixelio_calls, values_calls, texture3d_calls, compressed_calls, imaging_calls
 	};
 	for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++)
 		for (const CallEntry *e = tables[t]; e->f >= 0; e++) {
@@ -293,6 +303,51 @@ void make_handlers()
 
 }	// namespace
 
+// The auxiliary buffers freed; nothing is drawn to or read from until
+// select_buffers() is called again
+static void delete_aux(Context *c)
+{
+	for (uint32 i = 0; i < AUX_BUFFERS; i++) {
+		if (c->aux[i])
+			gpu::TargetDelete(c->aux[i]);
+		c->aux[i] = NULL;
+	}
+	c->draw = c->read = NULL;
+}
+
+// The target a buffer's name stands for. An auxiliary buffer is made the
+// first time it is asked for: a colour buffer of the drawable's size with
+// every channel 0, which shares the drawable's depth and stencil buffers.
+// One the GPU cannot make is the drawable's own picture.
+static void *buffer_target(Context *c, uint32 buffer)
+{
+	if (buffer < GL_AUX0 || buffer >= GL_AUX0 + AUX_BUFFERS || !c->target)
+		return c->target;
+	void *&t = c->aux[buffer - GL_AUX0];
+	if (!t) {
+		t = gpu::TargetNewColor(c->target);
+		if (t)
+			Note("auxiliary buffer %u made: %d x %d", buffer - GL_AUX0, c->w, c->h);
+		else
+			Missing("an auxiliary buffer the GPU could not make");
+	}
+	return t ? t : c->target;
+}
+
+// Sets Context::draw and Context::read from the draw and read buffers'
+// names: call it after any change to either. The GPU module keeps what is
+// pending for each target apart, and the targets share the depth and
+// stencil buffers, so what is pending for the old draw target is drawn
+// before anything goes to the new one.
+void select_buffers(Context *c)
+{
+	void *draw = buffer_target(c, c->a.draw_buffer);
+	if (c->draw && c->draw != draw)
+		gpu::Flush(c->draw);
+	c->draw = draw;
+	c->read = buffer_target(c, c->a.read_buffer);
+}
+
 Context *ContextNew(Shared *s, const Format &f)
 {
 	make_handlers();
@@ -302,7 +357,10 @@ Context *ContextNew(Shared *s, const Format &f)
 	for (size_t i = 0; i < sizeof(c->stacks) / sizeof(c->stacks[0]); i++)
 		c->stacks[i].push_back(IDENTITY);
 	c->a.draw_buffer = c->a.read_buffer = f.double_buffer ? GL_BACK : GL_FRONT;
+	c->a.enabled.insert(GL_DITHER);
+	init_maps(c);
 	s->contexts.insert(c);
+	gpu::PrepareCombiners();		// A program may draw them (GL_COMBINE, or fog after two units)
 	return c;
 }
 
@@ -311,8 +369,11 @@ void ContextDelete(Context *c)
 	if (c == NULL)
 		return;
 	c->shared->contexts.erase(c);
+	delete_aux(c);
 	if (c->target)
 		gpu::TargetDelete(c->target);
+	if (c->stipple_texture)
+		gpu::TextureDelete(c->stipple_texture);
 	delete c;
 }
 
@@ -330,8 +391,12 @@ bool ContextSetSize(Context *c, int w, int h)
 	}
 	if (c->target && c->w == w && c->h == h)
 		return true;
+	// The auxiliary buffers go with the drawable; those in use come back
+	// at the new size, empty
+	delete_aux(c);
 	if (c->target)
 		gpu::TargetDelete(c->target);
+	c->target = NULL;
 	c->w = w;
 	c->h = h;
 	c->stencil_ok = false;
@@ -345,6 +410,7 @@ bool ContextSetSize(Context *c, int w, int h)
 	// Black, as a new drawable is; alpha one where there is no alpha
 	const float black[4] = {1, 0, 0, 0};
 	gpu::Clear(c->target, true, true, black);
+	select_buffers(c);
 	return true;
 }
 
@@ -402,6 +468,18 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		call_immediate(c, f, a);
 		return 0;
 	}
+	// Between glBegin and glEnd only a few calls may come. The others, and
+	// calls with arguments that are wrong, set the error and do nothing.
+	if (c->in_begin && !call_in_begin[f]) {
+		set_error(c, GL_INVALID_OPERATION);
+		// glGetError says so at once, and the error stays for the next one
+		return f == F_glGetError ? GL_INVALID_OPERATION : 0;
+	}
+	if (const Check check = call_checks[f])
+		if (const uint32 e = check(c, f, a)) {
+			set_error(c, e);
+			return 0;
+		}
 	if (const Handler h = handlers[f])
 		return h(c, f, a);
 	Missing(call_names[f]);

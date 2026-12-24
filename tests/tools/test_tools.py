@@ -41,6 +41,7 @@ import mksrmodes    # noqa: E402
 import mkplugin     # noqa: E402
 import mkgllib      # noqa: E402
 import mkgltest     # noqa: E402
+import mkglprobe    # noqa: E402
 import mkqdtest     # noqa: E402
 import mkdsptest    # noqa: E402
 import mkbench      # noqa: E402
@@ -54,18 +55,21 @@ GOLDEN = {
     # These are the files as the tools made them before they used macfile.py
     # (at 8ed54191), the stamped ones with OLD_STAMP
     "SheepRazor RAVE.bin": "85acabc19606c3c6dcf31ce9d31503cf1cd869af7c14d703f580d54f01b86c34",
-    "SheepRazor OpenGL.bin": "6c5a4a6f01e0230cb5f1efe2e325a21bbe0f29d2e59e7d190545763e40e16121",
+    "SheepRazor OpenGL.bin": "d79e8d622e54a8e9ee45c42fad6f9d9d36cbfe87cb2d21eae19dd11e74ff4b46",
     "SRBench.bin": "8fafacc53451434cb4a8b9256073ee87f745079b72675b1242b495b48ca2b006",
     "SRBench.bin, short": "9513d292c1aff73ecaf4958ffaad7718107ef449c50b2f693ea042fc082daef0",
     "SheepRazor GL Test.bin": "ff21c6a711736604cab8037c1a960ecbd8f71c7f66bcdcd324f4e7b0531db5f2",
     "SheepRazor GL Test.bin, 5 s": "8f5403641de6e0ae453aaa17b22ccc55e72d2ee3479f1e21860663ded0c92951",
     "SheepRazor GLU Test.bin": "bbfed625f3fa2776c501519e83c672268d512bb76273ac48565cce73fdf3b0ab",
+    "SheepRazor GL Aux.bin": "306bcabb1d607c7e002e728241dc611e4372720950c04aa372ce007e333cecb5",
     "SheepRazor GL Overlay.bin": "fb59f751654024d30c8451f8ba72374412066702ce18fc76986132e141b2cb90",
     "SheepRazor GL Still.bin": "b1d27a5b707bf92b1997b38f79f5a4ec1fe308da1d4f3dee379d36b6b1fbfede",
     "SheepRazor GL Stop.bin": "9638a0663a140cf255940cc5400cad3dd534dd215915bd58b85296f17ce015d2",
     "SheepRazor GL Paint.bin": "08a4de8a7cc599523532ecd9e4a2f2d84d310ea881deeb410bcbd7638039eb5e",
     "SheepRazor GL Dispose.bin": "5dc6e5626a89093c23d617243bd878ea1f18a5e236ca687e2e2db0efc2027bcf",
     "SheepRazor GL Once.bin": "593b50118e773bfcd2e2f637efea02119446d617f0ac5f6ab350a1b3823aea34",
+    "SheepRazor GL Swap Rect.bin": "48b586f7ba9df88af8f41c14387b3d8ce3ec13f8c28c6589a79d67ffef7243a7",
+    "SheepRazor GL Buffer Rect.bin": "7c71ef94de4a89f8fcf60384223201214a83c5657d9dcb0e93d3d140336fd979",
     "QD Check.bin": "6a05979aa60416ecce7a5c01fdd5a38a55199cbb907f6e5e27a3f70e3c32cada",
     "QD Bench.bin": "520ec9d64fbd41d0618e8c3dbc846899821d7a2dbfb50f84d56ac5d17524a647",
     "DSp Test.bin": "f47404677223e902e44e15064f37f4bae15d65c48411e06a39e1d7ac129cd27e",
@@ -276,6 +280,26 @@ class Generators(unittest.TestCase):
         with open(os.path.join(ROOT, "SheepRazor", "src", "opengl", "gl_functions.inc")) as f:
             self.assertEqual(mkgllib.inc(funcs), f.read())      # the checked-in list is the one it writes
 
+    def test_opengl_library_routines(self):
+        # The loader calls the library's initialisation and termination
+        # routines through the TVECTs its header names. Each must lead to
+        # the code that gives the emulator its call: lis r12 with the top
+        # bits 10 (it loads) and 11 (it unloads). A header that named
+        # another place sent the loader into the data at every unload.
+        funcs = mkgllib.read_functions(os.path.join(ROOT, "tools", "gl", "functions.txt"))
+        pef = mkgllib.pef(funcs)
+        count = struct.unpack_from(">H", pef, 32)[0]
+        heads = [struct.unpack_from(">iIIIII4B", pef, 40 + 28 * i) for i in range(count)]
+        at = {h[6]: h[5] for h in heads}                        # kind: where its contents are
+        code, data, loader = at[0], at[1], at[4]
+        main_s, _, init_s, init_o, term_s, term_o = struct.unpack_from(">iIiIiI", pef, loader)
+        self.assertEqual((main_s, init_s, term_s), (-1, 1, 1))
+        for offset, top in ((init_o, 2), (term_o, 3)):
+            routine = struct.unpack_from(">I", pef, data + offset)[0]
+            word = struct.unpack_from(">I", pef, code + routine)[0]
+            self.assertEqual(word >> 16, 0x3d80)               # lis r12
+            self.assertEqual((word & 0xffff) >> 14, top)
+
     def test_srbench(self):
         def made(**sizes):
             return sha(mkbench.build(argparse.Namespace(**sizes), OLD_STAMP))
@@ -291,9 +315,20 @@ class Generators(unittest.TestCase):
         self.application("SheepRazor GL Test.bin", mkgltest.triangle(20), 1 << 20)
         self.application("SheepRazor GL Test.bin, 5 s", mkgltest.triangle(5), 1 << 20)
         self.application("SheepRazor GLU Test.bin", mkgltest.glu(20), 1 << 20)
+        self.application("SheepRazor GL Aux.bin", mkgltest.aux(20), 1 << 20)
         for variant, (name, _) in mkgltest.VARIANTS.items():
             if variant:
                 self.application(name.decode() + ".bin", mkgltest.triangle(20, variant), 1 << 20)
+
+    def test_gl_probe(self):
+        # Both variants are made into programs: the second imports the names of OpenGL 1.2
+        for v12 in (False, True):
+            program = mkglprobe.probe(60, v12)
+            binary, count = mkgltest.application(program, 1 << 20)
+            self.assertEqual(len(binary) % 128, 0)
+            self.assertEqual(binary[1], len(program.name))
+            self.assertEqual(count, len(program.code.assemble()) // 4)
+            self.assertEqual(b"glDrawRangeElements" in binary, v12)
 
     def test_qd_tests(self):
         self.application("QD Check.bin", mkqdtest.build("check")[0], 8 << 20)

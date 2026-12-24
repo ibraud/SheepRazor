@@ -347,7 +347,8 @@ with shaders compiled from HLSL into `gpu/gpu_shaders.h` by
 **OpenGL.** The guest library, from `tools/gl/mkgllib.py`, has the fragment
 name `OpenGLLibrary`, so Apple's library must leave Extensions. Calls go
 through `NATIVE_OPENGL` to a dispatch table (`gl_functions.inc`, made from
-`tools/gl/functions.txt`). The `gl_*.cpp` files implement OpenGL 1.1, with
+`tools/gl/functions.txt`). The `gl_*.cpp` files implement OpenGL 1.1 and
+the 17 extensions of Apple's 1.2.4, as that library behaves, with
 vertices on the CPU and triangles through `gpu.h`: `gl_context.cpp`
 looks each call up in the tables the others give, one file per concern.
 
@@ -5620,6 +5621,280 @@ finds changes; it does not show which result is correct. The work is in
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything,
   FP arithmetic included since 2026-12-22. Next:
+
+**OpenGL against Apple's 1.2.4 (2026-12-23).** The target is Apple's
+last OpenGL for Mac OS 9 (1.2.4, in 9.2.2) as its software renderer
+behaves: GL_VERSION "1.1" with 17 extensions, 473 exports. Each call is
+matched to what Apple's does. From 2026-12-23 Apple's library is the
+measure for the API's surface (exports, strings, limits, errors); where
+its software renderer left something out or took a shortcut (logic ops,
+glDrawRangeElements, constant blend factors, the second texture unit,
+GL_CLAMP, auxiliary buffers, polygon smooth), what OpenGL expects is to
+be done in full: a pass over those follows. Better pictures than the original (anti-aliasing, anisotropic filtering,
+upscaling) are later work, as options. Three tools measure Apple's
+library in a 9.2.2 guest and the tests repeat the calls with no guest
+(AGENTS.md, "GPU, RAVE and OpenGL").
+
+- *Semantics* (`mkgloracle.py`, `test_oracle`): 13,650 calls; 13,220
+  answers as Apple's, 26 differ for a reason in `oracle_exceptions.txt`
+  (4,010 at the start). Apple's 473 exports, with a layout number the
+  emulator checks; arguments checked as Apple's checks them
+  (`gl_check.cpp`); every glGet name and limit; attribute groups
+  (`gl_attrib.cpp`); lists that copy what pointers point to; selection,
+  feedback, evaluators; the agl calls. In the guest 53 lines differ:
+  those, our vendor and renderer strings, and agl lines that describe
+  our renderer.
+- *Pixels* (`mkglscript.py`, `test_script`): every format and type of
+  glDrawPixels, glReadPixels and glTexImage and their kin, pixel store,
+  transfer and maps, glCopyPixels, depth and stencil pictures, 1D
+  textures, proxies, the accumulation buffer, both stipples, on the CPU
+  (`gl_image.h`, `gl_pixelio.cpp`, `gl_values.cpp`). 6,807 calls and
+  2,032 regions; 53 differences kept, each with its reason in
+  `tests/opengl/apple/*.known.txt`.
+- *The GPU side* (`mkglstate.py`): blend equations, the blend colour,
+  logic ops, every texture environment on every base format, the LOD
+  bias, rescaled normals, the specular vector, hints, points and lines
+  as Apple's draws them. Answers 232 of 232 as Apple's, draws 116 of
+  131, shapes 168 of 170.
+- *Named*: glGetString gives Apple's 17 extensions in its order
+  (`gl_query.cpp`); `GL_EXTENSIONS=""` gives the old empty string.
+- *Auxiliary buffers* (2026-12-23): GL_AUX0 to GL_AUX3, four for every
+  context as in Apple's (`AUX_BUFFERS`): colour buffers of the
+  drawable's size that share its depth and stencil buffers, made on the
+  GPU when first named (`select_buffers`, `gpu::TargetNewColor`).
+  Apple's has them working, so this one is matched, not a shortcut:
+  `scripts/aux.py` gives the same 213 errors and 44 of 46 regions; the
+  two that stay are Apple's glReadPixels writing nothing after
+  glDrawBuffer(GL_NONE).
+- *Different on purpose*: vendor and renderer strings are ours. The depth bits said
+  are Apple's 32, the buffer is the GPU's (`DEPTH_BITS_SAID`). A bitmap
+  that crosses the scissor box is clipped to it, as OpenGL says (Apple's
+  draws three stray pixels of it). The second texture unit draws by the ARB's rules:
+  Apple's keeps its state and then draws with no texture at all while
+  unit 1 is on. A blend subtraction below 0 is 0 (Apple's: 255); min
+  and max ignore the blend factors (Apple's applies them). Past a
+  texture's edge GL_CLAMP with GL_LINEAR mixes edge and border by halves,
+  as OpenGL says (Apple's goes on to the border alone).
+- *Open*: on 64-bit Windows the Quake III timedemo is 2% slower than
+  before when no extensions are named (`GL_EXTENSIONS=" "`), and 4%
+  faster with them (two texture units); on macOS -0.5% and +5%. The
+  cause of the 2% is not looked into.
+- *The specification, state and errors* (2026-12-23, `test_spec_core`,
+  338 checks): glDrawRangeElements draws; the constant blend factors
+  blend (through the GPU's blend constant; a colour and an alpha
+  constant together in two passes) and every factor is taken on both
+  sides; aglUseFont makes lists of the font's bitmaps and aglSetOffScreen
+  draws into memory; images are kept in display lists. To the 1.2.1
+  text: glAccum's errors, signs and clamp; glGet's integers (6.1.2) and
+  values as set; signed colours and normals (table 2.6); the raster
+  position; texture formats, errors, completeness and residence; swapped
+  and packed pixels; stencil bitmaps and masks; feedback's colours; and
+  the error the text names for each call of 1.1. Apple's limits stay
+  (a modelview stack of 25, where the text asks 32). The oracle now
+  answers 13,048 as Apple's and 198 otherwise, the scripts 329, each
+  with its section. The measured script results left the tree
+  (`GL_APPLE_DIR`). Left: AGL_SWAP_RECT and AGL_BUFFER_RECT; the imaging
+  subset's calls still do nothing (the text asks GL_INVALID_OPERATION
+  until they are done); aglUseFont is not yet run in a guest.
+- *After the four branches* (2026-12-23):
+  - GL_ALIASED_POINT_SIZE_RANGE and GL_ALIASED_LINE_WIDTH_RANGE answer 1
+    to 50 and 1 to 10, as drawn. glGetTexImage applies no pixel transfer
+    (6.1.4; Apple's applies scale and bias).
+  - Very many vertices: the GPU side sends what waits at 262,144
+    vertices, a glBegin keeps 6,144 and draws the rest in parts
+    (`draw_part` in `gl_vertex.cpp`; a polygon is not parted), and array
+    draws of more than 65,536 go the same way. No memory for a primitive
+    is GL_OUT_OF_MEMORY. A 32-bit emulator ended with `std::bad_alloc`
+    at about a million vertices a frame before.
+  - AGL_SWAP_RECT and AGL_BUFFER_RECT, as Apple's 1.2.4 showed them in a
+    guest (`mkgltest.py --swaprect`, `--bufferrect`): x and y from the
+    window's bottom left; the buffer rectangle is the drawable and the
+    viewport stays. A swap of a rectangle waits for its picture.
+- *OpenGL 1.2* (2026-12-23; `gl_texture3d.cpp`, `gl_compressed.cpp`,
+  `gl_s3tc.h`, `tests/opengl/test_gl12.cpp`): the calls Apple's exports
+  as stubs are made to the specification.
+  - 3D textures (128 texels a side at most). GL_CLAMP under a linear
+    filter samples their border, its colour or the images' border
+    texels, on each of the three axes (`sample_by_hand3`), in a
+    fragment shader of its own that only such draws take
+    (`fragment_volume`): in the one shader, Mesa's driver for the
+    Raspberry Pi took minutes over the first draw of any program.
+  - Compressed textures: the generic formats keep the image as it is;
+    S3TC (DXT1, DXT3, DXT5) is decoded for the GPU and encoded from
+    glTexImage2D.
+  - The secondary colour, the colour sum and lighting's separate
+    specular colour, through a second vertex buffer that only such
+    draws fill (`gpu::VertexMore`).
+  - GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_MAX_LEVEL and the level of
+    detail's range for every texture. The level of detail, and so the
+    choice between the two filters, is counted from the base level: a
+    1D or 2D texture with a base level above 0 is sampled in the
+    fragment shader (`gpu::State::hand_base`; it costs only there), a
+    3D one has a GPU texture that starts at its base level. Without
+    mipmaps a sampler's range of levels of detail goes to a quarter,
+    not 0, or it would magnify everywhere. `gltest` compares every
+    pixel with a reference of 3.8.5 to 3.8.7 (`lod_tests`).
+  - Named after Apple's 17: GL_ARB_texture_compression,
+    GL_EXT_texture_compression_s3tc, GL_EXT_secondary_color,
+    GL_EXT_separate_specular_color, GL_SGIS_texture_lod; then
+    GL_EXT_texture3D and GL_EXT_draw_range_elements, whose calls
+    (glTexImage3DEXT, glTexSubImage3DEXT, glCopyTexSubImage3DEXT,
+    glDrawRangeElementsEXT) the library exports after Apple's;
+    GL_EXT_compiled_vertex_array; GL_EXT_blend_logic_op
+    (glBlendEquation(GL_LOGIC_OP), which Apple's refused); and
+    GL_EXT_packed_pixels. A name is added only once its extension is
+    made as its registry text has it. Not named: anisotropic filtering
+    (kept, not drawn). The five combiner extensions are named too
+    (below).
+  - GL_VERSION says "1.2" (2026-12-24, the owner's decision: try it and
+    watch what programs do; Apple's says "1.1"). It is one constant,
+    `gl::version_string` in `gl_context.h`.
+    `tests/opengl/test_gl12_version.inc` walks every command and name
+    OpenGL 1.2 added (the registry's list: 4 commands, 41 names; a name
+    without a check fails) and the imaging subset's 34 commands, and
+    `gltest` reads the string as a program does.
+- *What the GPU draws, to the 1.2.1 text (2026-12-23)*: SDL's GPU API has
+  no logic ops, no read of the target and no sampler borders on any back
+  end, so the fragment shader does them. Logic ops are bitwise on the
+  colour buffer: the shader reads a copy of the target, and a draw is cut
+  into batches of triangles that do not overlap, with a copy of each
+  batch's rectangle first (so a logic-op draw costs passes and copies;
+  nothing when off). Smooth points, lines and polygons are drawn by
+  coverage (`gpu::DrawCovered`); sizes and widths are held to 50 and 10.
+  GL_CLAMP under a linear filter samples the border colour or border
+  texels, 1D, 2D and 3D, at every level (`sample_by_hand`). glBitmap,
+  glDrawPixels and glCopyPixels fragments are textured and fogged, and
+  the polygon stipple is a mask over the pixels that leaves both texture
+  units alone (`gpu::State::image`). Left: a smooth polygon of more than
+  four corners is right only where no third edge is within a pixel, and
+  a smooth polygon has neither the secondary colour nor a 3D texture's
+  third coordinate.
+- *The texture environment as a combiner (2026-12-23)*: GL_COMBINE is
+  drawn, to the texts of GL_EXT_texture_env_combine,
+  GL_ARB_texture_env_combine (GL_SUBTRACT_ARB; every operand for the
+  third argument, where the EXT text allows one: the ARB's holds) and
+  the two texture_env_dot3 extensions (the EXT's dot products are not
+  scaled, the ARB's are), and GL_ARB_texture_env_crossbar (the other
+  unit's texture as a source; a unit that takes the texture of a unit
+  that is off or has no complete texture blends nothing, and only the
+  arguments its functions take count as taking it); all five are named.
+  A unit's combiner is `gpu::Combine`, drawn by `combine_unit` in the
+  fragment shader, which is compiled a second time with it
+  (`COMBINERS`): every other draw keeps the shader of before. That
+  second shader is made on a thread of its own from the time a context
+  is made (`gpu::PrepareCombiners`), and a draw that comes first waits
+  for it: Metal compiles it from source, most of a second the first
+  time a build runs. Where
+  one unit is a combiner the other is drawn as one too: every older
+  environment is a combiner for each base format (`combiner_of` in
+  `gl_draw.cpp`). Fog then follows both units; the older way put it in
+  after unit 0, so fog with a second unit, and fog after GL_ADD (whose
+  sum was not clamped first), are drawn as combiners as well. Draws
+  without any of that keep their state as it was.
+  `tests/opengl/texenv_cases.inc` works out each case from the texts,
+  for the software GPU and for `gltest`.
+- *The four branches together (2026-12-23)*: auxiliary buffers, the
+  specification's core, OpenGL 1.2 and the GPU's part are one tree. A
+  vertex's extra values (`gpu::VertexMore`) go in a second vertex
+  buffer, or inside `gpu::Cover` for a draw by coverage. The measured
+  answers of Apple's library are out of the tree (`GL_APPLE_DIR`).
+  Open: against the tree before the four, gltest bench is 1.0%
+  (immediate) to 3.2% (clipped) slower, from the vertex record (`Vtx`),
+  112 bytes where it was 84. Taking the back colours out of it (they
+  differ from the front ones only under two-sided lighting) would bring
+  it back. The Quake III timedemo is 9.5% faster with the names given
+  now (it draws locked arrays), and 3% slower with only the names of
+  before. The numbers are in the commit messages.
+- *The imaging subset (2026-12-23; `gl_imaging.h`, `gl_imaging.cpp`,
+  `tests/opengl/test_imaging.cpp`)*: colour tables, convolution (1D, 2D,
+  separable; the three border modes), the colour matrix and its stack,
+  the histogram and the minimum and maximum, as OpenGL 1.2.1 has them, in
+  the pixel transfer of glDrawPixels, glReadPixels, glCopyPixels and the
+  texture image calls. All on the CPU, on floats; an image meets it only
+  when a stage is on or the colour matrix or the scale and bias after it
+  are not the identity, which is asked once an image.
+  GL_ARB_imaging and GL_SGI_color_matrix are named. Limits: tables and
+  histograms 65536 wide, filters 11 by 11, a stack of 10. Choices where
+  the text leaves room or is not followed: histogram counts are returned
+  as the numbers they are, held to the type's range, not scaled as
+  colours; glReadPixels under a stage writes every pixel of the result,
+  those from outside the window too. glGetTexImage has no pixel transfer
+  and no imaging stage (1.2.1, 6.1.4; Apple's applies the scale, bias and
+  maps).
+- *The five branches together (2026-12-24)*: the pieces after the four,
+  the base level and 3D borders, the combiners, the imaging subset and
+  the guest benchmark are one tree. The fragment shader has four
+  variants (five with `LEAN`, below): plain, 3D sampling by hand (`VOLUME_BY_HAND`), combiners
+  (`COMBINERS`) and both; `mkshaders.py` takes a stage's macros as a
+  tuple. The fourth is made at the first draw that needs it. A
+  pipeline's key has a bit for each of the two (61 and 62), and `gltest`
+  draws a combiner on each unit over every texture sampled by hand.
+  Against the tree before the five, gltest bench is within 0.5% on
+  every path and the Quake III timedemo 0.8% slower (139.0 to 137.9
+  frames a second, seven rounds in turn); against the tree before the
+  four it stays 1.4% to 2.8% slower (the vertex record, above).
+- *Not done*: an antialiased polygon's secondary colour and third texture
+  coordinate.
+
+**OpenGL call timings in a guest (gl-bench, 2026-12-23).**
+`tools/gl/glbench.py` runs "SheepRazor GL Bench" (875 cases, every
+export of the library; AGENTS.md, "GPU, RAVE and OpenGL") and keeps one
+baseline a platform in `tests/opengl/bench`. Five boots give medians
+that repeat within 1.5%; the tolerance is 5%, 10% for uploads,
+read-backs and swaps. First reading, the same on every host: calls that
+only set state cost 30 to 120 ns and vertices 45 to 180 ns, level with
+or ahead of Apple's software renderer, and fills are the GPU's. What is
+slow is every meeting with the GPU: a read-back or a swap costs 0.4 ms
+on Apple silicon and 2 to 3 ms on the Linux hosts, whatever its size
+(Apple's library: 4 to 40 us); `glBitmap` and a small `glDrawPixels`
+cost 27 us a call there and 0.5 ms on Direct3D 12; a `glClear` between
+draws of one frame, or a `glTexImage2D` of a texture just drawn with,
+can cost a whole 60 Hz period. On 32-bit Windows a frame of a million
+immediate-mode vertices ends the emulator with an uncaught
+`std::bad_alloc`. Next, in this order: find the wait behind the clear
+and the re-specified texture; keep one texture for `glBitmap` and
+`glDrawPixels`; a read-back that does not wait for a whole frame; catch
+the allocation failure.
+
+Retaken on the merged tree (2026-12-24), five runs a platform: 869
+cases ok and 6 that answer the error their extension's text asks; none
+is BAD or absent (49 and 75 before), and a five-run check against each
+new baseline finds no case slower. Against the first baselines:
+- A filled pixel cost 8 times more on the Raspberry Pi (1.6 to 12.6
+  ns), 2.6 times on the Linux x86-64 host, 2.5 times on Apple silicon
+  and the same on Windows. Cause: the one fragment shader. Each part
+  added to it sits behind a uniform, and those drivers charge every
+  fragment for parts it does not run. By `gltest fill` on each branch,
+  the cost came with the logic ops, coverage and sampling by hand
+  (1.7 to 8.0 ns on the Pi, where the sampling by hand alone is 9 of
+  the final 12.4) and with 3D textures and the colour sum (1.7 to 2.1),
+  and the two together gave 11.8; on the Mac no part is more than a
+  tenth and all together are half.
+  Fixed (2026-12-24): a fifth variant, `LEAN`, without the picture over
+  the pixels, sampling by hand, 3D, the colour sum, coverage and logic
+  ops, for the batches that have none (`lean_draw()`; pipeline key bit
+  63). Same colours: gltest, RAVE's scenes on the GPU and the bench's
+  checks do not change. A filled pixel is now 1.70 ns on the Pi, 0.120
+  on Linux x86-64 and 0.0143 on the Mac; baselines retaken. Draws that
+  use one of those parts still pay for all of them (on the Pi 12.6 to
+  18.7 ns: a combiner, a 3D texture, a secondary colour, a logic op, a
+  stipple, GL_POLYGON_SMOOTH). Next, in the performance pass: a lean
+  combiner variant, and the sampling by hand in a variant of its own.
+- A clear between draws of one frame costs a tenth of before on the
+  Mac and the Linux hosts.
+- glPushAttrib with glPopAttrib costs 0.1 us more than before the last
+  five branches: the saved record grew with the combiners and the
+  imaging state, and is made and copied whole at each push.
+- 32-bit Windows: the frame of a million vertices is cured. At a 100 ms
+  budget the case that binds 1024 textures in turn ends the emulator
+  inside SDL's Direct3D 12 back end
+  (`D3D12_INTERNAL_WriteGPUDescriptors`, no descriptor heap after
+  thousands of draws in one command buffer), so that build keeps
+  `--budget 25`. Next: send the command buffer after so many draws.
+
+- The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
+  FP arithmetic, turned on in seven batches, each with the instruction
+  tests and a boot. FP arithmetic follows the dyngen FPSCR fix. Next:
   AltiVec through AVX2 (128-bit VEX, FMA3 checked apart) against SSE,
   for results, speed and code size.
 - The AArch64 JIT on Linux: runs on a Raspberry Pi 5 in #5; next a

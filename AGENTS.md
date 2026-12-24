@@ -713,8 +713,39 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
 - `GL_LOG=FILE`: traces every OpenGL call. `GL_LOG_MAX` caps the trace
   (default 200000 lines); after that, only agl calls and call counts are
   logged.
-- `GL_EXTENSIONS=...`: replaces the extension string, which is empty by
-  default.
+- `GL_EXTENSIONS=...`: replaces the extension string. By default it
+  names the 17 extensions of Apple's OpenGL 1.2.4, in Apple's order (the
+  table in `gl_query.cpp`; GL_ARB_multitexture only where the GPU draws
+  two texture units), then those made since (`more_extensions` there). `GL_EXTENSIONS=""` gives the empty string of
+  before 2026-12-23: compare when a program draws wrong, since with the
+  names it takes other paths (the Quake III demo draws with two units).
+- The names, limits and version are Apple's; what a call does is the
+  OpenGL 1.2.1 specification's, also where Apple's software renderer did
+  less or otherwise (the owner's decision of 2026-12-23), and the code
+  gives the section. Apple's library is matched where the specification
+  leaves a choice. Kept different on purpose, in one constant with its
+  reason: the depth bits said are Apple's 32 whatever the depth buffer
+  is (`DEPTH_BITS_SAID` in `gl_context.h`). Every difference from
+  Apple's is listed with its reason in
+  `tests/opengl/oracle_exceptions.txt` and
+  `tests/opengl/apple/*.known.txt`. `test_spec_core` (in
+  `tests/opengl/run.sh`) checks the specification's behaviour and
+  errors call by call.
+- Auxiliary buffers: every context has four (GL_AUX0 to GL_AUX3), as
+  Apple's has. `AGL_AUX_BUFFERS` up to 4 in aglChoosePixelFormat matches,
+  more matches no format, and aglDescribePixelFormat and GL_AUX_BUFFERS
+  say 4 whatever was asked for. Each is a colour buffer of the
+  drawable's size that shares the context's depth and stencil buffers.
+  It is made on the GPU when glDrawBuffer or glReadBuffer first names
+  it, black with alpha 0, and made again, empty, when the drawable
+  changes size. One costs 8 bytes a pixel (the colour texture, and the
+  buffer its picture is read back into): 2.5 MB at 640 by 480. A
+  context that names none makes none. `GL_LOG` has a line `auxiliary
+  buffer N made: W x H` under the call that named it. When the GPU
+  cannot make one, standard error says `not done yet: an auxiliary
+  buffer the GPU could not make`, and that name then stands for the back
+  buffer. A swap never shows one: copy it to the
+  back buffer with glCopyPixels.
 - `GL_SWAP_WAIT=1`: every aglSwapBuffers waits for the picture and puts
   it into the window before returning. By default a swap returns before
   the picture is read back, and the picture goes in at the program's next
@@ -729,12 +760,18 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   wrong picture.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
-  does standard error say anything?
+  does standard error say anything? `OpenGL: refused the guest's
+  OpenGLLibrary` there means the library was made from another list of
+  calls than the emulator's (`tools/gl/functions.txt`): make it again
+  with `mkgllib.py` at the app's commit.
 - Outside the guest: `tools/gpu/gputest` and `tools/gl/gltest` exercise
   the host side alone (`SheepRazor/src/gpu`, which RAVE and OpenGL both
   draw through, and OpenGL on top of it). The build commands are at the
   top of their sources. `gputest forbid` checks that the module does
-  without a GPU when told to, as `ravegpu false` tells it. On Windows,
+  without a GPU when told to, as `ravegpu false` tells it.
+  `GLTEST_LOD_VERBOSE=1` makes gltest print every case of its
+  texture-filter reference (base level, filters, borders), with the
+  pixel furthest off, not only the cases that fail. On Windows,
   build them in an MSYS2 MinGW shell with `-I` and `-L` of the SDL3
   MinGW package in place of pkg-config, with `SDL3.dll` beside them;
   they run over ssh, on Direct3D 12 and Vulkan. On Linux without a display, run them (and the emulator) with
@@ -742,10 +779,122 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   video driver at all. `tests/opengl/run.sh` checks the copy of OpenGL's
   picture into guest pixels against the plain pixel-by-pixel copy, and
   runs the unit tests of the matrices, of primitive assembly and of the
-  state machine on a pretend GPU. `gltest bench [FRAMES]` (built with
+  state machine on a pretend GPU. Its last part, `test_coverage`, lists
+  what the state machine answers of OpenGL 1.0 to 1.2 (each call, glGet
+  name, capability and pixel format) and compares the list with
+  `tests/opengl/coverage.txt`: a changed line is a feature gained or
+  lost. Before it, `test_oracle` makes the 13,650 calls of
+  `tools/gl/oracle_cases.py` on the state machine and compares each
+  answer (the result, the error, the memory written) with what Apple's
+  OpenGL 1.2.4 gave in a Mac OS 9.2.2 guest (`oracle_apple.txt`); a
+  line that differs must be in `oracle_exceptions.txt` with its reason.
+  `python3 tools/gl/mkgloracle.py` makes the same calls into a guest
+  program, "SheepRazor GL Oracle", and `mkgloracle.py --read PORT`
+  prints its answers through testctl: with our library they include
+  the agl calls and glGetString, which the test without a guest leaves
+  out. After adding calls to `oracle_cases.py`, run it with Apple's
+  library (`opengl false`) and save the lines as `oracle_apple.txt`. Then `test_script` runs the scripts of `tools/gl/scripts`
+  (pixel formats, pixel store, textures, buffers; it needs Python 3) and
+  compares each call's error and each result with what Apple's OpenGL
+  1.2.4 gave (`NAME.txt`); `tests/opengl/apple/NAME.known.txt` lists
+  the differences kept, each with its reason (`c NUMBER` a call, `e
+  NAME OURS APPLES` every call of a function with those two errors, `r
+  NAME` a region, `*` for anything). The measured `NAME.txt` files are
+  not in the tree, and nor is `oracle_apple.txt`: `GL_APPLE_DIR=DIR`
+  names the folder that holds them, and without a file `run.sh` makes
+  the calls and says the comparison was skipped. The last ones kept are
+  in git history (`git show bffb5315:tests/opengl/apple/NAME.txt` and
+  `bffb5315:tests/opengl/oracle_apple.txt`; the auxiliary buffers'
+  `aux.txt` in the commit before the one that removed it,
+  `git log --diff-filter=D -- tests/opengl/apple/aux.txt`). `python3
+  tools/gl/mkglscript.py make NAME FILE` makes a script into a guest
+  program that runs at start-up and waits, and `mkglscript.py read NAME
+  PORT` prints its results through testctl: with `opengl false` and
+  Apple's library in Extensions, Apple's; `mkglscript.py compare NAME A
+  B` compares two such files. `python3 tools/gl/mkglprobe.py` makes "SheepRazor GL Probe", a
+  guest program that keeps an OpenGLLibrary's strings, some limits and
+  the error after each of a list of OpenGL 1.2 and extension calls, then
+  waits; `mkglprobe.py --read PORT` prints them through testctl. With
+  `opengl false` and Apple's library in Extensions it shows what Apple's
+  renderer answers. `python3 tools/gl/mkglstate.py --suite NAME` makes
+  "SheepRazor GL State", which does the same for how a library draws:
+  errors, glGet values and the colour of a pixel after each of a list of
+  draws (`--suites` lists them: blending and logic ops, texture
+  environments, points and lines, and the second texture unit's state
+  and draws in `units2` and `units3`); `--read PORT --suite NAME` prints
+  one line each, to compare Apple's with ours by `diff`. `gltest bench [FRAMES]` (built with
   `-O3`) times the library's share of a frame; compare two builds made
   with `-falign-functions=64 -falign-loops=64`, as code layout alone
-  moves it 3%.
+  moves it 3%. `gltest early` draws only the texture environments'
+  cases, straight after the context is made, while the combiners'
+  shader may still be compiling on its own thread: run it on each GPU
+  back end after a change to that. `gltest fill [QUADS] [REPS]` times
+  what the GPU takes for a filled pixel (plain, depth-tested, textured,
+  blended), which `gltest bench` does not see: run it before and after
+  a change to the fragment shader, on a Mac and on a Linux host, whose
+  drivers charge most for a larger shader.
+- `tools/gl/glbench.py` times each OpenGL call inside a guest. `gltest
+  bench` times the host library's share of one fixed frame, with no
+  emulator, and is the tool for a change inside `gl_*.cpp`; `glbench.py`
+  times the whole route of every call (the guest's stub, the jump into
+  the emulator, the library, the GPU and the picture's way back) and is
+  the tool for a change anywhere on that route, for a new host, and for
+  comparing with Apple's library.
+  - `glbench.py run --vm FOLDER` (or `--rom` and `--disk`) copies the
+    disk, puts "SheepRazor GL Bench" (`tools/gl/mkglbench.py`) in Startup
+    Items and a fresh library in Extensions, starts a hidden emulator on
+    the copy, reads the results through testctl and removes the copy. A
+    run takes about four minutes. `--runs 5` boots five times and keeps
+    each case's median and spread. `--jit off`, `--window WxH`, `--only`
+    and `--skip` (globs on case names, or `cat:fill` for a category),
+    `--env NAME=VALUE` (for `SDL_GPU_DRIVER`) select what runs.
+  - The result is a text file named after the platform key
+    (`glbench-macos-arm64.txt`; the other keys are `windows-x64`,
+    `windows-x86`, `linux-x64`, `linux-arm64`), one line a case: ns for
+    one call, vertex, pixel, byte or frame with the empty loop taken off,
+    and a flag. `ok` means a check proved the work was done (a pixel read
+    back, a value stored); `BAD` that it was not, so the time is of
+    something else; `absent` that the library lacks the call; `err=` is
+    glGetError after the case.
+  - `glbench.py compare A B` lists the cases slower or faster by more
+    than the tolerance plus the two files' own spreads; `show A B` prints
+    them side by side with the ratio. `glbench.py check` runs and
+    compares with `tests/opengl/bench/baseline-KEY.txt`. Record a
+    baseline with `run --runs 5 --out` on a quiet host; the commit says
+    why it moved.
+  - `--library apple` runs the same program on Apple's OpenGLLibrary
+    with `opengl false`: the reference for which calls are slow by
+    nature and which are slow here.
+  - Numbers from two machines compare only as ratios. Take the host's
+    bench lock when other tests share the host, and look at the load in
+    the file's header before believing a number.
+  - Where hfsutils is missing, `glbench.py prepare OUT` on another
+    machine makes the disk and `run --prepared --disk OUT` starts it.
+  - Draw cases end each timed batch with glFinish and a one-pixel
+    glReadPixels, so that the GPU's work is inside the time. A swap case
+    times aglSwapBuffers as programs see it; `--env GL_SWAP_WAIT=1`
+    times the swap with the picture's way into the window.
+  - `python3 tools/gl/mkglbench.py --coverage` (also in
+    `tests/tools/run.sh`) fails when a name in `functions.txt` has
+    neither a case nor a written reason for none. A new export needs
+    its line in `functions.txt` (the library needs that anyway) and one
+    `add(...)` line in `tools/gl/glbench_cases.py`: category, name,
+    variant, the calls as tuples, and for a draw `finish=True` with a
+    `check` and the colour to `expect`. Pick a colour that only a
+    library with the feature draws, so that the case reads `BAD` until
+    the feature works. Then put the program's new digest in
+    `tests/tools/test_glbench.py`. The program imports every name weak,
+    so it still runs on an older library, where the case reads
+    `absent`.
+  - The 32-bit Windows build runs with `--budget 25`: at 100 ms the
+    case that binds 1024 textures in turn makes thousands of draws in
+    one frame, and SDL's Direct3D 12 back end then finds no room for a
+    descriptor heap and ends the emulator (PLAN.md, the guest
+    benchmark).
+  - A file holds one configuration. Keep one baseline a platform in
+    the tree (JIT on, or off where the host has no JIT); other runs go
+    in commit messages and pull request bodies as the few numbers that
+    matter.
 - `tests/rave/run.sh` runs the RAVE engine with no emulator, ROM or GPU:
   the pixel types, clip regions and the CPU rasteriser alone, then the
   whole engine around a pretend guest, whose results (values the guest
@@ -762,8 +911,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   docstring gives the pixels to expect. `mkgltest.py --glu` makes
   "SheepRazor GLU Test", which also calls Apple's OpenGLUtility (GLU) and
   draws a textured sphere; install it only where Apple's OpenGLUtility
-  is. Variants check the swaps that do not wait (the docstring gives what
-  each should show):
+  is. `mkgltest.py --aux` makes "SheepRazor GL Aux", which draws into
+  the four auxiliary buffers, copies between them and to the back
+  buffer, and reads one back; it runs with Apple's OpenGL too. Variants
+  check the swaps that do not wait (the docstring gives what each should
+  show):
   - `--overlay` paints a black rectangle into its window with QuickDraw
     after each swap; standard error should then say that its swaps wait.
   - `--once` paints the rectangle once, 3 seconds in, and draws on; its
@@ -774,6 +926,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   - `--dispose` closes its window after its last swap, and calls the
     library 8 seconds later.
   - `--still` draws one frame and makes no more calls.
+
+  `--swaprect` and `--bufferrect` check AGL_SWAP_RECT and
+  AGL_BUFFER_RECT; they show the same with Apple's OpenGL.
 
 ### Sound on Mac OS 9.1 to 9.2.2
 

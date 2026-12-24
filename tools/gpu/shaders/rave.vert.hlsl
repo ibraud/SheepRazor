@@ -27,6 +27,13 @@ struct VIn
 	float rq : TEXCOORD5;		// 0, or 1/q
 	float2 uv1 : TEXCOORD6;		// Texture unit 1: s/w, t/w (see gpu.h)
 	float g1 : TEXCOORD7;		// Texture unit 1: q/w, which uv1 is divided by
+	// From a second buffer (gpu_draw.h's VertexMore), which is all zeros for
+	// the draws that give none; drawn by coverage, from the vertex's Cover
+	float2 rr : TEXCOORD8;		// The third texture coordinate: unit 0's as uv, unit 1's as uv1
+	float3 sum : TEXCOORD9;		// OpenGL's secondary colour
+	float3 less : TEXCOORD10;	// How far under 1 the colour sum stops
+	float4 cov_d : TEXCOORD11;	// Drawn by coverage: gpu_draw.h's Cover::d and m. Otherwise
+	float4 cov_m : TEXCOORD12;	// whatever is at the vertex's start, and the fragment shader reads neither.
 };
 
 struct VOut
@@ -40,6 +47,12 @@ struct VOut
 	float rq : TEXCOORD6;
 	noperspective float2 uv1 : TEXCOORD7;
 	noperspective float g1 : TEXCOORD8;
+	float r0 : TEXCOORD9;
+	noperspective float r1 : TEXCOORD10;
+	float3 sum : TEXCOORD11;
+	float3 less : TEXCOORD12;
+	noperspective float4 cov_d : TEXCOORD13;
+	nointerpolation float4 cov_m : TEXCOORD14;
 	float4 position : SV_Position;
 };
 
@@ -60,5 +73,11 @@ VOut main(VIn i)
 	o.rq = i.rq;
 	o.uv1 = i.uv1;
 	o.g1 = i.g1;
+	o.r0 = i.rr.x * w;
+	o.r1 = i.rr.y;
+	o.sum = i.sum * k;
+	o.less = i.less * k;
+	o.cov_d = i.cov_d;
+	o.cov_m = i.cov_m;
 	return o;
 }

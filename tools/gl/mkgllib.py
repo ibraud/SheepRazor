@@ -6,11 +6,16 @@
     mkgllib.py --check-hash PEF     compare our export hashing with a real library's
 
 The library is a PowerPC code fragment named "OpenGLLibrary", exporting
-every gl and agl call of Mac OS 9's OpenGL. Each export is a stub that puts
-its number in r12 and jumps to the address the emulator keeps at
-XLM_OPENGL_ENTRY; the emulator does the work (SheepRazor/src/opengl) and
-returns to the caller. Without the emulator's entry the library refuses to
-load, as if OpenGL were not installed.
+every gl and agl call of Mac OS 9.2.2's OpenGL (Apple's 1.2.4: 473 calls and
+glc_cc). Each export is a stub that puts its number in r12 and jumps to the
+address the emulator keeps at XLM_OPENGL_ENTRY; the emulator does the work
+(SheepRazor/src/opengl) and returns to the caller. Without the emulator's
+entry the library refuses to load, as if OpenGL were not installed.
+
+The library and the emulator must be made from the same functions.txt. The
+library's initialisation routine gives the emulator a number worked out
+from the list (layout() below); an emulator with another list refuses the
+library, which then fails to load, and says so on standard error.
 
 Output is a MacBinary II file. Put it into a disk image with
     hcopy -m "SheepRazor OpenGL.bin" ":System Folder:Extensions:"
@@ -58,6 +63,20 @@ def read_functions(path):
     return funcs
 
 
+def layout(funcs):
+    """A number for the list of calls: the library gives it to the emulator
+    when it loads, and the emulator, which works it out from its own list
+    (gl_functions.inc) the same way, refuses a library with another one"""
+    h = 2166136261
+    for name, ret, args in funcs:
+        for b in ("%s %s %s\n" % (name, ret, args)).encode():
+            h = ((h ^ b) * 16777619) & 0xffffffff
+    return h & 0x3fffffff
+
+
+INIT_CALL, TERM_CALL = 0x80000000, 0xc0000000     # in r12 with the layout number
+
+
 def branch(frm, to):
     return 0x48000000 | ((to - frm) & 0x03fffffc)
 
@@ -70,8 +89,11 @@ EXTENSIONS = (["glBlendColorEXT", "glBlendEquationEXT", "glLockArraysEXT", "glUn
 
 def record_slots(funcs):
     # The context record's calls: each is a number of FUNCS, or None
+    # The calls that Apple's 1.2.4 added are listed after the agl ones; where
+    # its record has them is not known, and nothing known calls them through it
     names = [name for name, _, _ in funcs]
-    core = sorted(n for n in names if n.startswith("gl") and not n.endswith(("ARB", "EXT")))
+    first = max(i for i, n in enumerate(names) if n.startswith("agl")) + 1
+    core = sorted(n for n in names[:first] if n.startswith("gl") and not n.endswith(("ARB", "EXT")))
     assert len(core) == 336 and core.index("glBegin") == 4 and core.index("glFrustum") == 96
     assert core.index("glVertex3f") == 320 and core.index("glTranslated") == 308
     return [names.index(n) for n in core] + [None] + [names.index(n) for n in EXTENSIONS]
@@ -80,11 +102,15 @@ def record_slots(funcs):
 def pef(funcs):
     n = len(funcs)
     record = record_slots(funcs)
-    INIT, TERM, CHECK, STUBS = 0, 8, 16, 44
+    INIT, TERM, CHECK, STUBS = 0, 12, 24, 52
     TSTUBS = STUBS + 8 * n
+    assert n < TABLE_CALL
+    init, term = INIT_CALL | layout(funcs), TERM_CALL | layout(funcs)
     code = [
-        0x39800000 | n, branch(4, CHECK),                # init:  li r12,n;   b check
-        0x39800000 | (n + 1), branch(12, CHECK),         # term:  li r12,n+1; b check
+        0x3d800000 | (init >> 16), 0x618c0000 | (init & 0xffff),   # init:  lis r12; ori r12,r12  (INIT_CALL | layout)
+        branch(8, CHECK),                                          #        b check
+        0x3d800000 | (term >> 16), 0x618c0000 | (term & 0xffff),   # term:  the same with TERM_CALL
+        branch(20, CHECK),
         0x81600000 | XLM_OPENGL_ENTRY,                   # check: lwz r11,XLM_OPENGL_ENTRY(0)
         0x280b0000,                                      #        cmplwi r11,0
         0x4182000c,                                      #        beq fail
@@ -108,7 +134,9 @@ def pef(funcs):
     # Data: TVECTs of init and term, glc_cc, a TVECT per call, then the
     # context record that glc_cc points to (with a spare 64 bytes, as
     # Apple's has more fields) and the TVECTs of its slots
-    GLC_CC, TVECTS = 16, 24
+    # INIT_TV and TERM_TV are what the loader is given: it calls through
+    # the TVECTs there, not to INIT and TERM in the code
+    INIT_TV, TERM_TV, GLC_CC, TVECTS = 0, 8, 16, 24
     RECORD = TVECTS + 8 * n
     SPARE = RECORD + 4 + 4 * len(record)
     TTVECTS = SPARE + 64
@@ -129,7 +157,7 @@ def pef(funcs):
 
     exports = [(name.encode(), TVECTS + 8 * i) for i, (name, _, _) in enumerate(funcs)]
     exports.append((b"glc_cc", GLC_CC, macfile.SYMBOL_DATA))
-    return macfile.container(code, data, len(data), relocs, [], exports, init=INIT, term=TERM,
+    return macfile.container(code, data, len(data), relocs, [], exports, init=INIT_TV, term=TERM_TV,
                              current_version=CURRENT_VERSION, old_def_version=OLD_DEF_VERSION)
 
 
@@ -188,4 +216,4 @@ if __name__ == "__main__":
         f.write(build(funcs, int(time.time()) + macfile.MAC_EPOCH))
     with open(inc_out, "w") as f:
         f.write(inc(funcs))
-    print("wrote", out, "and", os.path.normpath(inc_out), "with", len(funcs), "calls")
+    print("wrote", out, "and", os.path.normpath(inc_out), "with", len(funcs), "calls, layout 0x%08x" % layout(funcs))

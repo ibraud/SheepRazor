@@ -106,15 +106,21 @@ inline Matrix scaling(float x, float y, float z)
 	return m;
 }
 
-// A turn of 'degrees' about the axis (x, y, z). False for no axis.
+// A turn of 'degrees' about the axis (x, y, z). Always true.
 inline bool rotation(double degrees, double x, double y, double z, Matrix &m)
 {
+	// As Apple's OpenGL 1.2.4 was measured: the sine and cosine in single
+	// precision (the cosine of 90 degrees is -4.37e-08), and an axis of no
+	// length taken as x
 	const double len = sqrt(x * x + y * y + z * z);
-	if (len == 0)
-		return false;
-	x /= len; y /= len; z /= len;
-	const double pi = 3.14159265358979323846;		// M_PI, which <cmath> has only as an extension
-	const double r = degrees * pi / 180, s = sin(r), co = cos(r), t = 1 - co;
+	if (len == 0) {
+		x = 1;
+		y = z = 0;
+	} else {
+		x /= len; y /= len; z /= len;
+	}
+	const float rf = (float)degrees * 0.017453292f;
+	const double s = sinf(rf), co = cosf(rf), t = 1 - co;
 	m = IDENTITY;
 	m.m[0] = (float)(x * x * t + co);     m.m[4] = (float)(x * y * t - z * s); m.m[8] = (float)(x * z * t + y * s);
 	m.m[1] = (float)(y * x * t + z * s); m.m[5] = (float)(y * y * t + co);     m.m[9] = (float)(y * z * t - x * s);

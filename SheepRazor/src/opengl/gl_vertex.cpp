@@ -41,15 +41,23 @@ static void gen_texcoords(Context *c, int u, const float *pos, const float *nrm,
 	float eye[4];
 	transform(mv, pos, eye);
 
-	bool sphere = false;
-	for (int i = 0; i < 2; i++)
-		if (a.tu[u].texgen[i].on && a.tu[u].texgen[i].mode == GL_SPHERE_MAP)
+	// The modes that need the normal in eye coordinates: sphere mapping, and
+	// GL_NV_texgen_reflection's reflection vector and normal
+	bool sphere = false, vector = false;
+	for (int i = 0; i < 3; i++) {
+		const TexGen &g = a.tu[u].texgen[i];
+		if (g.on && g.mode == GL_SPHERE_MAP)
 			sphere = true;
-	float s = 0, t = 0;
-	if (sphere) {
-		float n[3];
+		if (g.on && (g.mode == GL_REFLECTION_MAP_NV || g.mode == GL_NORMAL_MAP_NV))
+			vector = true;
+	}
+	float s = 0, t = 0, n[3] = {0, 0, 0}, refl[3] = {0, 0, 0};
+	if (sphere || vector) {
 		gl_texgen::eye_normal(mv.m, nrm, n);
-		gl_texgen::sphere_map(eye, n, s, t);
+		if (sphere)
+			gl_texgen::sphere_map(eye, n, s, t);
+		if (vector)
+			gl_texgen::reflection(eye, n, refl);
 	}
 	for (int i = 0; i < 4; i++) {
 		const TexGen &g = a.tu[u].texgen[i];
@@ -58,6 +66,14 @@ static void gen_texcoords(Context *c, int u, const float *pos, const float *nrm,
 		switch (g.mode) {
 		case GL_OBJECT_LINEAR:
 			tex[i] = gl_texgen::plane(g.object_plane, pos);
+			break;
+		case GL_REFLECTION_MAP_NV:
+			if (i < 3)
+				tex[i] = refl[i];
+			break;
+		case GL_NORMAL_MAP_NV:
+			if (i < 3)
+				tex[i] = n[i];
 			break;
 		case GL_EYE_LINEAR:
 			tex[i] = gl_texgen::plane(g.eye_plane, eye);
@@ -79,6 +95,12 @@ static void vtx_attribs(Context *c, const float *pos, const float *nrm, const fl
 	for (int i = 0; i < 4; i++)
 		v.col[i] = clamp01(col[i]);
 	memcpy(v.bcol, v.col, sizeof(v.bcol));
+	v.edge = c->a.k.edge_flag != 0;
+	// The current secondary colour, which an array's element may replace
+	// (array_element); lighting makes its own (light_vtx)
+	if (c->a.color_sum && !c->a.lit.lighting)
+		for (int i = 0; i < 3; i++)
+			v.sec[i] = v.bsec[i] = clamp01(c->a.secondary[i]);
 	for (int u = 0; u < MAX_UNITS; u++) {
 		float gen[4];
 		const float *in = tex[u];
@@ -95,12 +117,14 @@ static void vtx_attribs(Context *c, const float *pos, const float *nrm, const fl
 			stq[0] = in[0];
 			stq[1] = in[1];
 			stq[2] = in[3];
+			(u == 0 ? v.r : v.r1) = in[2];
 		} else {
 			float t[4];
 			transform(c->stacks[2 + u].back(), in, t);
 			stq[0] = t[0];
 			stq[1] = t[1];
 			stq[2] = t[3];
+			(u == 0 ? v.r : v.r1) = t[2];
 		}
 	}
 }
@@ -116,8 +140,17 @@ static void light_vtx(Context *c, const float *pos, const float *nrm, const floa
 	const float eye[3] = {e[0] / w, e[1] / w, e[2] / w};
 	float n[3];
 	light::transform_normal(mv.m, nrm, n, c->a.normalize);
+	if (c->a.rescale_normal && !c->a.normalize) {
+		const float k = light::rescale_factor(mv.m);
+		n[0] *= k; n[1] *= k; n[2] *= k;
+	}
 	float front[4], back[4];
-	light::vertex_colour(c->a.lit, eye, n, cur, front, back);
+	// glFeedbackBuffer gives the colours as lit, before they are clamped
+	// (the secondary colours only where lighting makes them: see sum_wanted)
+	if (c->a.lit.separate_specular)
+		light::vertex_colour_as<true>(c->a.lit, eye, n, cur, front, back, c->rm.mode != GL_FEEDBACK, v.sec, v.bsec);
+	else
+		light::vertex_colour_as<false>(c->a.lit, eye, n, cur, front, back, c->rm.mode != GL_FEEDBACK, NULL, NULL);
 	memcpy(v.col, front, sizeof(v.col));
 	memcpy(v.bcol, back, sizeof(v.bcol));
 }
@@ -157,6 +190,8 @@ static bool read_array(const ArrayPtr &p, int i, float *out, bool normalize)
 struct ElementAttribs {
 	float col[4], tex[MAX_UNITS][4], nrm[4];
 	const float *colp, *nrmp, *texp[MAX_UNITS];
+	float sec[3];
+	bool has_sec;		// The secondary colour array gave sec
 };
 
 static void read_attribs(Context *c, int i, bool want_normal, ElementAttribs &e)
@@ -180,6 +215,15 @@ static void read_attribs(Context *c, int i, bool want_normal, ElementAttribs &e)
 	}
 	if (c->ca.normal.on && want_normal && read_array(c->ca.normal, i, e.nrm, true))
 		e.nrmp = e.nrm;
+	e.has_sec = c->ca.secondary.on && c->ca.secondary.size == 3 && read_array(c->ca.secondary, i, e.sec, true);
+}
+
+// An element's secondary colour in place of the current one, where lighting makes none
+static inline void element_secondary(Context *c, const ElementAttribs &e, Vtx &v)
+{
+	if (e.has_sec && c->a.color_sum && !c->a.lit.lighting)
+		for (int k = 0; k < 3; k++)
+			v.sec[k] = v.bsec[k] = clamp01(e.sec[k]);
 }
 
 // glArrayElement: what the arrays gave becomes the current colour, texture
@@ -195,6 +239,8 @@ static void set_current(Context *c, const ElementAttribs &e)
 			memcpy(c->a.tu[u].texcoord, e.tex[u], sizeof(e.tex[u]));
 	if (e.nrmp == e.nrm)
 		memcpy(c->a.normal, e.nrm, sizeof(c->a.normal));
+	if (e.has_sec)
+		memcpy(c->a.secondary, e.sec, sizeof(e.sec));
 }
 
 // Element i of the enabled arrays; false if there is no vertex
@@ -223,6 +269,7 @@ static bool array_element(Context *c, int i, Vtx &v, bool update_current)
 	}
 	if (!locked) {
 		make_vtx(c, pos, e.nrmp, e.colp, e.texp, v);
+		element_secondary(c, e, v);
 		return true;
 	}
 
@@ -239,6 +286,7 @@ static bool array_element(Context *c, int i, Vtx &v, bool update_current)
 	vtx_attribs(c, pos, e.nrmp, e.colp, e.texp, v);
 	if (lit)
 		light_vtx(c, pos, e.nrmp, e.colp, v);
+	element_secondary(c, e, v);
 	return true;
 }
 
@@ -249,8 +297,120 @@ static ArrayPtr *client_array(Context *c, uint32 array)
 	case GL_COLOR_ARRAY: return &c->ca.color;
 	case GL_TEXTURE_COORD_ARRAY: return &c->ca.texcoord[c->ca.client_unit];
 	case GL_NORMAL_ARRAY: return &c->ca.normal;
+	case GL_INDEX_ARRAY: return &c->ca.index;
+	case GL_EDGE_FLAG_ARRAY: return &c->ca.edge_flag;
+	case GL_SECONDARY_COLOR_ARRAY_EXT: return &c->ca.secondary;
 	}
 	return NULL;
+}
+
+// --- glBegin to glEnd ---
+//
+// The vertices wait in c->prim for glEnd, which draws them. A program may
+// give any number, so prim has a size (prim_most), and when it is full
+// what it holds is drawn and the vertices that the rest of the primitive
+// still needs are kept: a strip's last two, a fan's first and last, a line
+// strip's last, and a line loop's first besides, for the line that closes
+// it. The parts drawn are the triangles and lines the whole would have
+// given, in their order: a triangle strip is parted at an even vertex so
+// that its triangles keep their winding, and a line strip's stipple and
+// feedback tokens go on (draw_prims' 'cont'). A polygon is one shape and
+// is not parted: prim grows for it, and where there is no memory the
+// polygon is not drawn and the error is GL_OUT_OF_MEMORY.
+
+size_t prim_most = 6144;
+// glDrawArrays and glDrawElements of more vertices than this go the same
+// way, a vertex at a time, so that theirs and their triangles keep to a
+// size too; of fewer, all are worked out and drawn at once
+size_t array_most = 65536;
+const size_t PRIM_LEAST = 8;			// Room enough for every mode to be parted
+
+// Room in c->prim for n vertices: false, and GL_OUT_OF_MEMORY, without it
+static bool prim_room(Context *c, size_t n)
+{
+	try {
+		c->prim.reserve(n);
+	} catch (const std::bad_alloc &) {
+		set_error(c, GL_OUT_OF_MEMORY);
+		c->prim_lost = true;
+		c->prim.clear();
+		return false;
+	}
+	return true;
+}
+
+// Draws what can be drawn of the vertices so far and keeps those that the
+// ones to come are put together with
+static void draw_part(Context *c)
+{
+	std::vector<Vtx> &p = c->prim;
+	const size_t n = p.size();
+	uint32 mode = c->prim_mode;
+	size_t use = n, keep = n;			// Vertices drawn now; the first one kept
+	switch (mode) {
+	case GL_LINES: use = keep = n & ~(size_t)1; break;
+	case GL_TRIANGLES: use = keep = n - n % 3; break;
+	case GL_QUADS: use = keep = n & ~(size_t)3; break;
+	case GL_LINE_LOOP:
+		if (!c->prim_cont)
+			c->prim_first = p[0];
+		mode = GL_LINE_STRIP;			// glEnd closes it
+		keep = n - 1;
+		break;
+	case GL_LINE_STRIP: keep = n - 1; break;
+	case GL_TRIANGLE_STRIP:				// An even number, so that the next part starts on a triangle wound as the first
+	case GL_QUAD_STRIP:
+		use = n & ~(size_t)1;
+		keep = use - 2;
+		break;
+	}
+	draw_prims(c, mode, &p[0], (int)use, c->prim_cont);
+	c->prim_cont = true;
+	if (c->prim_mode == GL_TRIANGLE_FAN) {	// Its first and its last
+		p[1] = p[n - 1];
+		p.resize(2);
+	} else
+		p.erase(p.begin(), p.begin() + keep);
+}
+
+bool prim_full(Context *c)
+{
+	if (c->prim_lost)
+		return false;
+	const size_t n = c->prim.size();
+	if (n < PRIM_LEAST)
+		return prim_room(c, prim_most > PRIM_LEAST ? prim_most : PRIM_LEAST);
+	if (c->prim_mode == GL_POLYGON)
+		return prim_room(c, n * 2);
+	draw_part(c);
+	return true;
+}
+
+// What glBegin does to c->prim, and glEnd
+static void begin_prims(Context *c, uint32 mode)
+{
+	c->prim_mode = mode;
+	c->prim.clear();
+	c->prim_cont = c->prim_lost = false;
+}
+
+static void end_prims(Context *c)
+{
+	if (c->prim_lost || c->prim.empty())
+		return;
+	if (!c->prim_cont) {
+		draw_prims(c, c->prim_mode, &c->prim[0], (int)c->prim.size());
+		return;
+	}
+	// The last part of a primitive drawn in parts
+	uint32 mode = c->prim_mode;
+	if (mode == GL_LINE_LOOP) {
+		mode = GL_LINE_STRIP;
+		if (c->prim.size() == c->prim.capacity() && !prim_room(c, c->prim.size() + 1))
+			return;
+		c->prim.push_back(c->prim_first);
+	}
+	draw_prims(c, mode, &c->prim[0], (int)c->prim.size(), true);
 }
 
 static uint32 on_Begin(Context *c, int, const Arg *a)
@@ -260,8 +420,7 @@ static uint32 on_Begin(Context *c, int, const Arg *a)
 		return 0;
 	}
 	c->in_begin = true;
-	c->prim_mode = a[0].u;
-	c->prim.clear();
+	begin_prims(c, a[0].u);
 	return 0;
 }
 
@@ -272,21 +431,18 @@ static uint32 on_End(Context *c, int, const Arg *)
 		return 0;
 	}
 	c->in_begin = false;
-	if (!c->prim.empty())
-		draw_prims(c, c->prim_mode, &c->prim[0], (int)c->prim.size());
+	end_prims(c);
 	return 0;
 }
 
 static uint32 on_ArrayPointer(Context *c, int f, const Arg *a)
 {
 	ArrayPtr &p = f == F_glVertexPointer ? c->ca.vertex : f == F_glColorPointer ? c->ca.color
-		: c->ca.texcoord[c->ca.client_unit];
+		: f == F_glSecondaryColorPointerEXT ? c->ca.secondary : c->ca.texcoord[c->ca.client_unit];
 	p.size = (int32)a[0].u;
 	p.type = a[1].u;
-	p.stride = (int32)a[2].u;
+	p.set_stride((int32)a[2].u);
 	p.ptr = a[3].u;
-	if (p.size < 1 || p.size > 4 || type_size(p.type) == 0)
-		set_error(c, GL_INVALID_VALUE);
 	return 0;
 }
 
@@ -294,7 +450,7 @@ static uint32 on_NormalPointer(Context *c, int, const Arg *a)
 {
 	c->ca.normal.size = 3;
 	c->ca.normal.type = a[0].u;
-	c->ca.normal.stride = (int32)a[1].u;
+	c->ca.normal.set_stride((int32)a[1].u);
 	c->ca.normal.ptr = a[2].u;
 	return 0;
 }
@@ -304,10 +460,6 @@ static uint32 on_ClientState(Context *c, int f, const Arg *a)
 	ArrayPtr *p = client_array(c, a[0].u);
 	if (p)
 		p->on = f == F_glEnableClientState;
-	if (f == F_glEnableClientState)
-		c->a.enabled.insert(a[0].u);
-	else
-		c->a.enabled.erase(a[0].u);
 	return 0;
 }
 
@@ -316,7 +468,7 @@ static uint32 on_ArrayElement(Context *c, int, const Arg *a)
 	Vtx v;
 	const bool ok = array_element(c, (int32)a[0].u, v, true);
 	if (ok && c->in_begin)
-		c->prim.push_back(v);
+		add_vertex(c, v);
 	return 0;
 }
 
@@ -325,6 +477,16 @@ static uint32 on_DrawArrays(Context *c, int, const Arg *a)
 	const int first = (int32)a[1].u, count = (int32)a[2].u;
 	if (count <= 0 || first < 0)
 		return 0;
+	if ((size_t)count > array_most && a[0].u <= GL_POLYGON) {
+		begin_prims(c, a[0].u);
+		for (int i = 0; i < count && !c->prim_lost; i++) {
+			Vtx v;
+			if (array_element(c, first + i, v, false))
+				add_vertex(c, v);
+		}
+		end_prims(c);
+		return 0;
+	}
 	c->verts.resize(count);
 	int n = 0;
 	for (int i = 0; i < count; i++)
@@ -346,6 +508,16 @@ static uint32 on_DrawElements(Context *c, int, const Arg *a)
 	if (count <= 0 || !readable(indices, count * size))
 		return 0;
 	const uint8 *p = host_addr(indices);
+	if ((size_t)count > array_most && mode <= GL_POLYGON) {
+		begin_prims(c, mode);
+		for (int i = 0; i < count && !c->prim_lost; i++) {
+			Vtx v;
+			if (array_element(c, (int)read_index(p, size, i), v, false))
+				add_vertex(c, v);
+		}
+		end_prims(c);
+		return 0;
+	}
 	std::vector<uint32> &idx = c->indices;
 	idx.resize(count);
 	uint32 lo = 0xffffffff, hi = 0;
@@ -381,10 +553,70 @@ static uint32 on_DrawElements(Context *c, int, const Arg *a)
 	return 0;
 }
 
-static uint32 on_InterleavedArrays(Context *c, int, const Arg *)
+// glInterleavedArrays: the arrays of one of the fourteen formats, from
+// GL_V2F on: how many texture coordinates, colour components (as unsigned
+// bytes or floats) and position coordinates, and whether there is a normal
+static uint32 on_InterleavedArrays(Context *c, int, const Arg *a)
 {
-	Missing("glInterleavedArrays");
+	static const struct { uint8 tex, col, col_bytes, nrm, pos; } formats[14] = {
+		{0, 0, 0, 0, 2}, {0, 0, 0, 0, 3}, {0, 4, 1, 0, 2}, {0, 4, 1, 0, 3}, {0, 3, 0, 0, 3}, {0, 0, 0, 1, 3},
+		{0, 4, 0, 1, 3}, {2, 0, 0, 0, 3}, {4, 0, 0, 0, 4}, {2, 4, 1, 0, 3}, {2, 3, 0, 0, 3}, {2, 0, 0, 1, 3},
+		{2, 4, 0, 1, 3}, {4, 4, 0, 1, 4}
+	};
+	const uint32 i = a[0].u - GL_V2F;
+	if (i >= 14)
+		return 0;
+	const int tex = formats[i].tex * 4;
+	const int col = formats[i].col_bytes ? 4 : formats[i].col * 4;	// Four bytes take the room of one float
+	const int nrm = formats[i].nrm * 12;
+	const int32 stride = (int32)a[1].u ? (int32)a[1].u : tex + col + nrm + formats[i].pos * 4;
+	ClientAttribs &ca = c->ca;
+	ArrayPtr &t = ca.texcoord[ca.client_unit];
+	ca.edge_flag.on = ca.index.on = ca.secondary.on = false;
+	t.on = tex != 0;
+	if (tex) {
+		t.size = formats[i].tex;
+		t.type = GL_FLOAT;
+		t.stride = stride;
+		t.ptr = a[2].u;
+	}
+	ca.color.on = col != 0;
+	if (col) {
+		ca.color.size = formats[i].col;
+		ca.color.type = formats[i].col_bytes ? GL_UNSIGNED_BYTE : GL_FLOAT;
+		ca.color.stride = stride;
+		ca.color.ptr = a[2].u + tex;
+	}
+	ca.normal.on = nrm != 0;
+	if (nrm) {
+		ca.normal.type = GL_FLOAT;
+		ca.normal.stride = stride;
+		ca.normal.ptr = a[2].u + tex + col;
+	}
+	ca.vertex.on = true;
+	ca.vertex.size = formats[i].pos;
+	ca.vertex.type = GL_FLOAT;
+	ca.vertex.stride = stride;
+	ca.vertex.ptr = a[2].u + tex + col + nrm;
 	return 0;
+}
+
+// glDrawRangeElements (2.8) is glDrawElements with a promise: every index is
+// from start to end. Indices outside are not an error (what they draw is
+// undefined; here they are drawn). on_DrawElements finds the range that is
+// used itself, so the promise saves nothing. Apple's 1.2.4 exported the
+// call and did nothing in it.
+static uint32 on_DrawRangeElements(Context *c, int, const Arg *a)
+{
+	const Arg b[4] = {a[0], a[3], a[4], a[5]};
+	return on_DrawElements(c, F_glDrawElements, b);
+}
+
+// EXT_draw_range_elements' name for it: the call made again, so that its
+// checks run and a display list keeps what it draws
+static uint32 on_DrawRangeElementsEXT(Context *c, int, const Arg *a)
+{
+	return ContextCall(c, F_glDrawRangeElements, a);
 }
 
 static uint32 on_LockArraysEXT(Context *c, int, const Arg *a)
@@ -411,8 +643,20 @@ static uint32 on_Rect(Context *c, int f, const Arg *a)
 {
 	const bool fl = f == F_glRectf || f == F_glRectd;
 	float r[4];
-	for (int i = 0; i < 4; i++)
-		r[i] = fl ? (float)a[i].d : (float)(f == F_glRects ? (int16)a[i].u : (int32)a[i].u);
+	if (f == F_glRectdv || f == F_glRectfv || f == F_glRectiv || f == F_glRectsv) {
+		// Two corners, each behind a pointer
+		const uint32 type = f == F_glRectdv ? GL_DOUBLE : f == F_glRectfv ? GL_FLOAT : f == F_glRectiv ? GL_INT : GL_SHORT;
+		const int size = type_size(type);
+		for (int k = 0; k < 2; k++) {
+			if (a[k].u == 0 || !readable(a[k].u, 2 * size))
+				return 0;
+			const uint8 *p = host_addr(a[k].u);
+			r[2 * k] = read_value(p, type, false);
+			r[2 * k + 1] = read_value(p + size, type, false);
+		}
+	} else
+		for (int i = 0; i < 4; i++)
+			r[i] = fl ? (float)a[i].d : (float)(f == F_glRects ? (int16)a[i].u : (int32)a[i].u);
 	Vtx v[4];
 	const float xs[4] = {r[0], r[2], r[2], r[0]}, ys[4] = {r[1], r[1], r[3], r[3]};
 	const float *cur[MAX_UNITS] = {c->a.tu[0].texcoord, c->a.tu[1].texcoord};
@@ -429,6 +673,7 @@ const CallEntry vertex_calls[] = {
 	{F_glEnd, on_End},
 	{F_glVertexPointer, on_ArrayPointer},
 	{F_glColorPointer, on_ArrayPointer},
+	{F_glSecondaryColorPointerEXT, on_ArrayPointer},
 	{F_glTexCoordPointer, on_ArrayPointer},
 	{F_glNormalPointer, on_NormalPointer},
 	{F_glEnableClientState, on_ClientState},
@@ -443,6 +688,12 @@ const CallEntry vertex_calls[] = {
 	{F_glRectd, on_Rect},
 	{F_glRecti, on_Rect},
 	{F_glRects, on_Rect},
+	{F_glRectdv, on_Rect},
+	{F_glRectfv, on_Rect},
+	{F_glRectiv, on_Rect},
+	{F_glRectsv, on_Rect},
+	{F_glDrawRangeElements, on_DrawRangeElements},
+	{F_glDrawRangeElementsEXT, on_DrawRangeElementsEXT},
 	{-1, NULL}
 };
 

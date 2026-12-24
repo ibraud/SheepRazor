@@ -66,6 +66,10 @@ Other sources
   * tools/gl/functions.txt lists the calls of Mac OS 9's OpenGLLibrary. The
     argument types were read from Mesa's include/GL/gl.h and glext.h (MIT
     licence); no Mesa code is included.
+  * tests/opengl/gl_spec.inc lists the commands and enumerants of OpenGL
+    1.0 to 1.2 and of some extensions: names, values and groups read from
+    gl.xml of Khronos' OpenGL registry (Apache licence 2.0) by
+    tools/gl/mkcoverage.py.
   * The RAVE engine, the OpenGL library and the gamepad driver implement
     interfaces that Apple (QuickDraw 3D RAVE, OpenGL for Mac OS,
     InputSprocket) and ATI (its RAVE extensions) published. Constants, structure layouts and names they share with

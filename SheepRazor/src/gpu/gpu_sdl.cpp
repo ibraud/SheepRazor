@@ -22,6 +22,7 @@
 
 #include "sysdeps.h"
 #include "gpu.h"
+#include "gpu_overlap.h"
 
 #include <cstddef>
 #include <map>
@@ -58,8 +59,40 @@ std::string why_not = "not tried";
 std::string forbidden;				// Forbid()'s reason
 SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_INVALID;
 SDL_GPUShader *vertex_shader = NULL, *fragment_shader = NULL;
-std::map<uint32, SDL_GPUSampler *> samplers;
+// The fragment shader's variants (tools/gpu/mkshaders.py compiles the one
+// source five ways): as it is; with 3D textures sampled by hand
+// (VOLUME_BY_HAND); for units that are combiners (COMBINERS, State's
+// TEXOP_COMBINE); with both; and without every part that most draws do
+// not need (LEAN)
+enum { FRAGMENT_PLAIN = 0, FRAGMENT_VOLUME = 1, FRAGMENT_COMBINE = 2, FRAGMENT_COMBINE_VOLUME = 3, FRAGMENT_LEAN = 4 };
+// The lean fragment shader, for the draws lean_draw() names: it gives them
+// the colours the first one would, and costs a fraction a pixel. NULL where
+// there is none, and those draws then take the first.
+SDL_GPUShader *fragment_shader_lean = NULL;
+// The fragment shader that also samples 3D textures by hand, for the draws
+// that have one to sample so (see volume_by_hand()); NULL where there is none
+SDL_GPUShader *fragment_shader_volume = NULL;
+SDL_GPUShader *combine_shader = NULL;		// The fragment shader for units that are combiners
+// For combiners with a 3D texture sampled by hand: made at the first draw
+// that needs it (see combine_volume_now())
+SDL_GPUShader *combine_shader_volume = NULL;
+bool combine_volume_tried = false;
+// A sampler's key: the sample bits and filter, the levels, and the level of detail's range
+struct SamplerKey {
+	uint32 bits;
+	float min_lod, max_lod;
+	bool operator<(const SamplerKey &o) const
+	{
+		return bits != o.bits ? bits < o.bits : min_lod != o.min_lod ? min_lod < o.min_lod : max_lod < o.max_lod;
+	}
+};
+std::map<SamplerKey, SDL_GPUSampler *> samplers;
 SDL_GPUTexture *white = NULL;
+SDL_GPUTexture *white_volume = NULL;	// What the 3D samplers read where no 3D texture is drawn
+// Zeros for the vertex shader's second buffer (VertexMore), which the
+// draws that give none read: room for zero_capacity vertices
+SDL_GPUBuffer *zero_more = NULL;
+uint32 zero_capacity = 0;
 std::map<uint64, SDL_GPUGraphicsPipeline *> pipelines;
 
 const SDL_GPUTextureFormat COLOR_FORMAT = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;	// 0xAARRGGBB as a little-endian word
@@ -75,45 +108,102 @@ SDL_GPUTextureFormat stencil_depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;	// IN
 struct Batch {
 	State state;
 	uint32 first, count;
+	// A logic op that reads the target: these pixels of it are copied for
+	// the shader to read before the batch is drawn
+	bool copy_first;
+	Box copy;
+	// state.cover: the vertices are pairs, a Vertex and its Cover, and
+	// 'first' and 'count' count both
+	bool more;		// Some vertex of the batch came with a VertexMore (see lean_draw())
 };
 
 struct Target {
 	int w, h;
 	SDL_GPUTexture *color, *depth;
+	SDL_GPUTexture *copy;			// Of 'color', for the logic ops; NULL until one is drawn
 	bool stencil;					// The depth texture has stencil bits (stencil_depth_format)
 	SDL_GPUTransferBuffer *download;
 	SDL_GPUBuffer *vbuf;
 	SDL_GPUTransferBuffer *vupload;
 	uint32 vcapacity;				// Vertices the two buffers hold
 	std::vector<Vertex> verts;
+	// Empty, or as many as verts when a batch came with them: zeros for the
+	// vertices of the batches that did not
+	std::vector<VertexMore> more;
+	SDL_GPUBuffer *mbuf;
+	SDL_GPUTransferBuffer *mupload;
+	uint32 mcapacity;
+	bool more_bound;				// This flush's batches read mbuf, not zero_more
 	std::vector<Batch> batches;
 	bool clear_color, clear_depth, clear_stencil;
 	uint8 stencil_value;			// What clear_stencil clears to
 	float bg[4];					// a r g b
 	SDL_GPUFence *fence;			// A read-back FinishLater() sent, not yet waited for
+	bool borrowed_depth;			// 'depth' is another target's (TargetNewColor): not this one's to release
 };
 
 std::vector<SDL_GPUTexture *> dead_textures;	// Deleted by the guest, perhaps still in a batch
 std::vector<Target *> targets;
 
-SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 samplers)
+// The vertex shader, or a variant of the fragment shader (a FRAGMENT_ value)
+SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 samplers, int variant = FRAGMENT_PLAIN)
 {
 	SDL_GPUShaderCreateInfo ci;
 	SDL_zero(ci);
 	ci.format = format;
 	ci.entrypoint = "main";
 	if (format == SDL_GPU_SHADERFORMAT_MSL) {
-		const char *source = vertex ? vertex_msl : fragment_msl;
+		const char *const sources[5] = {fragment_msl, fragment_volume_msl, fragment_combine_msl, fragment_combine_volume_msl,
+			fragment_lean_msl};
+		const char *source = vertex ? vertex_msl : sources[variant];
 		ci.code = (const Uint8 *)source;
 		ci.code_size = strlen(source);
 		ci.entrypoint = "main0";			// spirv-cross's name for it
 	} else if (format == SDL_GPU_SHADERFORMAT_SPIRV) {
-		ci.code = vertex ? vertex_spirv : fragment_spirv;
-		ci.code_size = vertex ? sizeof(vertex_spirv) : sizeof(fragment_spirv);
+		static const struct { const unsigned char *code; size_t size; } spirv[5] = {
+			{fragment_spirv, sizeof(fragment_spirv)}, {fragment_volume_spirv, sizeof(fragment_volume_spirv)},
+			{fragment_combine_spirv, sizeof(fragment_combine_spirv)},
+			{fragment_combine_volume_spirv, sizeof(fragment_combine_volume_spirv)},
+			{fragment_lean_spirv, sizeof(fragment_lean_spirv)}
+		};
+		ci.code = vertex ? vertex_spirv : spirv[variant].code;
+		ci.code_size = vertex ? sizeof(vertex_spirv) : spirv[variant].size;
 #if RAVE_SHADERS_HAVE_DXIL
 	} else if (format == SDL_GPU_SHADERFORMAT_DXIL) {
 		ci.code = vertex ? vertex_dxil : fragment_dxil;
 		ci.code_size = vertex ? sizeof(vertex_dxil) : sizeof(fragment_dxil);
+		if (!vertex && variant == FRAGMENT_VOLUME) {
+#if RAVE_SHADERS_DXIL_VOLUME
+			ci.code = fragment_volume_dxil;
+			ci.code_size = sizeof(fragment_volume_dxil);
+#else
+			return NULL;
+#endif
+		}
+		if (!vertex && variant == FRAGMENT_COMBINE) {
+#if RAVE_SHADERS_DXIL_COMBINE
+			ci.code = fragment_combine_dxil;
+			ci.code_size = sizeof(fragment_combine_dxil);
+#else
+			return NULL;
+#endif
+		}
+		if (!vertex && variant == FRAGMENT_COMBINE_VOLUME) {
+#if RAVE_SHADERS_DXIL_COMBINE && RAVE_SHADERS_DXIL_VOLUME
+			ci.code = fragment_combine_volume_dxil;
+			ci.code_size = sizeof(fragment_combine_volume_dxil);
+#else
+			return NULL;
+#endif
+		}
+		if (!vertex && variant == FRAGMENT_LEAN) {
+#if RAVE_SHADERS_DXIL_LEAN
+			ci.code = fragment_lean_dxil;
+			ci.code_size = sizeof(fragment_lean_dxil);
+#else
+			return NULL;
+#endif
+		}
 #endif
 	} else
 		return NULL;
@@ -123,18 +213,19 @@ SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 sampl
 	return SDL_CreateGPUShader(device, &ci);
 }
 
-void upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, const uint32 *argb)
+// d images of w by h into a level, at (x, y) from image z on: d is 1 and z 0 for a 2D texture
+void upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, const uint32 *argb, int z = 0, int d = 1)
 {
 	SDL_GPUTransferBufferCreateInfo tci;
 	SDL_zero(tci);
 	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-	tci.size = w * h * 4;
+	tci.size = w * h * d * 4;
 	SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(device, &tci);
 	if (!tb)
 		return;
 	uint32 *p = (uint32 *)SDL_MapGPUTransferBuffer(device, tb, false);
 	if (p) {
-		for (int i = 0; i < w * h; i++)
+		for (int i = 0; i < w * h * d; i++)
 			p[i] = SDL_Swap32LE(argb[i]);
 		SDL_UnmapGPUTransferBuffer(device, tb);
 		SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
@@ -148,8 +239,8 @@ void upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, 
 		SDL_zero(dst);
 		dst.texture = tex;
 		dst.mip_level = level;
-		dst.x = x; dst.y = y;
-		dst.w = w; dst.h = h; dst.d = 1;
+		dst.x = x; dst.y = y; dst.z = z;
+		dst.w = w; dst.h = h; dst.d = d;
 		SDL_UploadToGPUTexture(pass, &src, &dst, false);
 		SDL_EndGPUCopyPass(pass);
 		SDL_SubmitGPUCommandBuffer(cmd);
@@ -157,15 +248,16 @@ void upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, 
 	SDL_ReleaseGPUTransferBuffer(device, tb);
 }
 
-SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int levels = 1)
+// With a depth, a 3D texture
+SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int levels = 1, int depth = 0)
 {
 	SDL_GPUTextureCreateInfo ci;
 	SDL_zero(ci);
-	ci.type = SDL_GPU_TEXTURETYPE_2D;
+	ci.type = depth ? SDL_GPU_TEXTURETYPE_3D : SDL_GPU_TEXTURETYPE_2D;
 	ci.format = format;
 	ci.usage = usage;
 	ci.width = w; ci.height = h;
-	ci.layer_count_or_depth = 1;
+	ci.layer_count_or_depth = depth ? depth : 1;
 	ci.num_levels = levels;
 	ci.sample_count = SDL_GPU_SAMPLECOUNT_1;
 	return SDL_CreateGPUTexture(device, &ci);
@@ -176,6 +268,122 @@ SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureFormat format, SDL_GPUT
 int units_for(SDL_GPUShaderFormat format)
 {
 	return format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_UNITS ? 1 : 2;
+}
+
+// Whether the shaders for a format have the 3D samplers and read the
+// second vertex buffer: the DXIL in the header may predate them (see
+// RAVE_SHADERS_DXIL_MORE)
+bool more_for(SDL_GPUShaderFormat format)
+{
+	return !(format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_MORE);
+}
+
+// Whether the fragment shader for 'format' draws combiners (State's
+// TEXOP_COMBINE): the same, for DXIL that predates them (see
+// RAVE_SHADERS_DXIL_COMBINE)
+bool combine_for(SDL_GPUShaderFormat format)
+{
+	return !(format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_COMBINE);
+}
+
+// The fragment shader that draws combiners is made apart from the others:
+// most programs never draw one, and every other draw keeps the smaller
+// shader. Metal compiles it from source, which takes most of a second the
+// first time a build runs (the system keeps the result), so it is made on
+// a thread of its own once PrepareCombiners() has asked for it, and
+// combine_shader_now() waits for that thread where a draw comes first.
+//
+// The thread calls SDL_CreateGPUShader() and nothing else, while this
+// module's thread goes on using the device. In every back end that call
+// reads the device and writes only the new shader (Metal: a library and a
+// function from the device, which Metal lets any thread ask for; Vulkan: a
+// shader module; Direct3D 12: a copy of the bytes). combine_shader is
+// written by the thread alone and read only after it has been waited for.
+bool combine_asked = false;				// PrepareCombiners() was called
+bool combine_tried = false;				// The shader was made, or its thread started
+SDL_Thread *combine_thread = NULL;		// Making it now; NULL once waited for
+
+int combine_thread_main(void *)
+{
+	combine_shader = make_shader(shader_format, false, 6, FRAGMENT_COMBINE);
+	return 0;
+}
+
+// Starts making the shader, if it was asked for and there is a device
+void combine_shader_start()
+{
+	if (combine_tried || !combine_asked || !device || !combine_for(shader_format))
+		return;
+	combine_tried = true;
+	combine_thread = SDL_CreateThread(combine_thread_main, "GPU combiner shader", NULL);
+	if (!combine_thread)
+		combine_shader = make_shader(shader_format, false, 6, FRAGMENT_COMBINE);
+}
+
+// The shader, made by now: NULL if it cannot be made
+SDL_GPUShader *combine_shader_now()
+{
+	if (combine_thread) {
+		SDL_WaitThread(combine_thread, NULL);		// A draw that comes before the shader waits for it
+		combine_thread = NULL;
+	} else if (!combine_tried) {
+		combine_tried = true;						// Nobody asked beforehand
+		if (combine_for(shader_format))
+			combine_shader = make_shader(shader_format, false, 6, FRAGMENT_COMBINE);
+	} else
+		return combine_shader;
+	if (!combine_shader)
+		fprintf(stderr, "GPU: no shader for texture combiners: they are drawn as GL_MODULATE\n");
+	return combine_shader;
+}
+
+// Whether a state's units are drawn as combiners
+bool draws_combiners(const State &s)
+{
+	return (s.tex_op & TEXOP_COMBINE) && combine_shader_now();
+}
+
+// The buffer of zeros that stands in for VertexMore, for at least nverts vertices
+void reserve_zero_more(uint32 nverts)
+{
+	if (nverts <= zero_capacity && zero_more)
+		return;
+	if (zero_more)
+		SDL_ReleaseGPUBuffer(device, zero_more);
+	zero_capacity = nverts + nverts / 2 + 3000;
+	SDL_GPUBufferCreateInfo bci;
+	SDL_zero(bci);
+	bci.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+	bci.size = zero_capacity * sizeof(VertexMore);
+	zero_more = SDL_CreateGPUBuffer(device, &bci);
+	SDL_GPUTransferBufferCreateInfo tci;
+	SDL_zero(tci);
+	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+	tci.size = bci.size;
+	SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(device, &tci);
+	if (!zero_more || !tb) {
+		zero_capacity = 0;
+		if (tb)
+			SDL_ReleaseGPUTransferBuffer(device, tb);
+		return;
+	}
+	if (void *p = SDL_MapGPUTransferBuffer(device, tb, false)) {
+		memset(p, 0, bci.size);
+		SDL_UnmapGPUTransferBuffer(device, tb);
+	}
+	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+	SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+	SDL_GPUTransferBufferLocation src;
+	SDL_zero(src);
+	src.transfer_buffer = tb;
+	SDL_GPUBufferRegion dst;
+	SDL_zero(dst);
+	dst.buffer = zero_more;
+	dst.size = bci.size;
+	SDL_UploadToGPUBuffer(copy, &src, &dst, false);
+	SDL_EndGPUCopyPass(copy);
+	SDL_SubmitGPUCommandBuffer(cmd);
+	SDL_ReleaseGPUTransferBuffer(device, tb);
 }
 
 bool init()
@@ -207,10 +415,18 @@ bool init()
 
 	const int units = units_for(format);
 	vertex_shader = make_shader(format, true, 0);
-	fragment_shader = make_shader(format, false, units);
+	// Besides the units' 2D textures: their 3D textures, the copy of the
+	// target that logic ops read and the picture over the pixels
+	fragment_shader = make_shader(format, false, more_for(format) ? 6 : units);
+	if (more_for(format)) {
+		fragment_shader_volume = make_shader(format, false, 6, FRAGMENT_VOLUME);
+		fragment_shader_lean = make_shader(format, false, 6, FRAGMENT_LEAN);
+	}
 
 	white = make_texture(1, 1, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
-	if (!vertex_shader || !fragment_shader || !white) {
+	if (more_for(format))
+		white_volume = make_texture(1, 1, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER, 1, 1);
+	if (!vertex_shader || !fragment_shader || !white || (more_for(format) && !white_volume)) {
 		why_not = std::string("GPU set-up failed: ") + SDL_GetError();
 		SDL_DestroyGPUDevice(device);
 		device = NULL;
@@ -218,21 +434,37 @@ bool init()
 	}
 	const uint32 one = 0xffffffff;
 	upload_texture(white, 0, 0, 0, 1, 1, &one);
+	if (white_volume)
+		upload_texture(white_volume, 0, 0, 0, 1, 1, &one);
 	for (SDL_GPUTextureFormat f : STENCIL_DEPTH_FORMATS)
 		if (stencil_depth_format == SDL_GPU_TEXTUREFORMAT_INVALID
 			&& SDL_GPUTextureSupportsFormat(device, f, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))
 			stencil_depth_format = f;
+	combine_shader_start();
 	return true;
 }
 
-// The sampler for a texture's sample bits, filter and levels
-SDL_GPUSampler *sampler_for(uint32 given, bool filter, uint32 levels)
+// The sampler for a texture's sample bits, filter and levels, and the
+// range its level of detail is kept in
+SDL_GPUSampler *sampler_for(uint32 given, bool filter, uint32 levels, float min_lod, float max_lod)
 {
 	const uint32 sample = (given & SAMPLE_GIVEN) ? given : filter ? (uint32)SAMPLE_MIN_LINEAR : 0;
 	const bool mip = (sample & (SAMPLE_MIP_NEAREST | SAMPLE_MIP_LINEAR)) != 0;
 	const uint32 max_level = mip ? levels : 0;
-	const uint32 key = (sample & 0x7f) | (filter ? 0x100 : 0) | (max_level << 16);
-	std::map<uint32, SDL_GPUSampler *>::iterator i = samplers.find(key);
+	if (!mip || !(min_lod > 0))
+		min_lod = 0;
+	if (!mip || !(max_lod < (float)max_level))
+		max_lod = (float)max_level;
+	if (max_lod < min_lod)
+		max_lod = min_lod;
+	// With no mipmaps the one level is drawn through the minifying filter
+	// where the texture is made smaller. A sampler whose level of detail
+	// stops at 0 never finds that it is, and magnifies throughout; one that
+	// goes to a quarter does, and still rounds to level 0.
+	if (!mip)
+		max_lod = 0.25f;
+	const SamplerKey key = {(sample & 0x7f) | (filter ? 0x100 : 0) | (max_level << 16), min_lod, max_lod};
+	std::map<SamplerKey, SDL_GPUSampler *>::iterator i = samplers.find(key);
 	if (i != samplers.end())
 		return i->second;
 
@@ -243,12 +475,12 @@ SDL_GPUSampler *sampler_for(uint32 given, bool filter, uint32 levels)
 	si.mipmap_mode = (sample & SAMPLE_MIP_LINEAR) ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
 	si.address_mode_u = (sample & SAMPLE_CLAMP_S) ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
 	si.address_mode_v = (sample & SAMPLE_CLAMP_T) ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
-	si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
-	si.min_lod = 0;
-	si.max_lod = (float)max_level;
+	si.address_mode_w = (sample & SAMPLE_CLAMP_R) ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+	si.min_lod = min_lod;
+	si.max_lod = max_lod;
 	SDL_GPUSampler *p = SDL_CreateGPUSampler(device, &si);
 	if (!p)
-		fprintf(stderr, "RAVE: sampler %#x failed: %s\n", key, SDL_GetError());
+		fprintf(stderr, "RAVE: sampler %#x failed: %s\n", key.bits, SDL_GetError());
 	samplers[key] = p;
 	return p;
 }
@@ -257,11 +489,13 @@ SDL_GPUSampler *sampler_for(uint32 given, bool filter, uint32 levels)
 struct Blend {
 	bool on;
 	uint32 src, dst, src_alpha, dst_alpha;		// BF_ values
+	uint32 op;									// A BO_ value
 };
 
 Blend blend_for(const State &s)
 {
 	Blend b;
+	b.op = BO_ADD;
 	if (s.src_factor == BF_RAVE || s.dst_factor == BF_RAVE) {
 		b.on = true;
 		b.src = s.blend == 0 ? BF_ONE : BF_SRC_ALPHA;
@@ -271,7 +505,9 @@ Blend blend_for(const State &s)
 	} else {
 		b.src = b.src_alpha = s.src_factor;
 		b.dst = b.dst_alpha = s.dst_factor;
-		b.on = !(s.src_factor == BF_ONE && s.dst_factor == BF_ZERO);
+		b.op = s.blend_op > BO_MAX ? (uint32)BO_ADD : s.blend_op;
+		// One times the source, plus or minus nothing, is no blending
+		b.on = !(s.src_factor == BF_ONE && s.dst_factor == BF_ZERO && b.op <= BO_SUBTRACT);
 	}
 	return b;
 }
@@ -286,14 +522,79 @@ SDL_GPUStencilOp stencil_op_for(uint8 op)
 	return op < 6 ? sops[op] : SDL_GPU_STENCILOP_KEEP;
 }
 
-// What tells one pipeline from another: the depth test, the blending, the
-// colour mask and, on a target with stencil bits, the stencil test
-uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_stencil)
+// Whether a state's draws take the fragment shader that samples 3D textures
+// by hand: a unit's 3D texture with a border to reach. Without that shader
+// such a texture is left to its sampler, which stops at the edge.
+// A draw of combiners needs the shader that does both, made here the first
+// time one comes: few programs draw a combiner over a 3D texture's border.
+SDL_GPUShader *combine_volume_now()
 {
+	if (!combine_volume_tried) {
+		combine_volume_tried = true;
+		if (fragment_shader_volume)
+			combine_shader_volume = make_shader(shader_format, false, 6, FRAGMENT_COMBINE_VOLUME);
+		if (!combine_shader_volume)
+			fprintf(stderr, "GPU: no shader for texture combiners with a 3D texture's border: GL_CLAMP is drawn as GL_CLAMP_TO_EDGE there\n");
+	}
+	return combine_shader_volume;
+}
+
+inline bool volume_by_hand(const State &s)
+{
+	if (!fragment_shader_volume || !((s.volume && s.hand && s.texture) || (s.volume1 && s.hand1 && s.texture1)))
+		return false;
+	return !draws_combiners(s) || combine_volume_now();
+}
+
+// Whether a batch's draws take the lean fragment shader: they have none of
+// the parts it leaves out (rave.frag.hlsl's main). 'more' says that some
+// vertex of the batch came with a VertexMore, which holds the colour sum.
+// What is asked here is what draw_batch() gives the other shaders as
+// uniforms and textures, or more: a draw that is turned away needlessly
+// only costs what it did.
+inline bool lean_draw(const State &s, bool more)
+{
+	if (!fragment_shader_lean || more || s.cover || s.image || s.logic_op != LOGIC_NONE || (s.tex_op & TEXOP_COMBINE))
+		return false;
+	if (s.texture && (s.hand || s.volume))
+		return false;
+	return !s.env1 || !(s.hand1 || s.volume1);
+}
+
+// The fragment shader a state's draws take
+SDL_GPUShader *fragment_for(const State &s, bool lean)
+{
+	if (lean)
+		return fragment_shader_lean;
+	const bool by_hand = volume_by_hand(s);
+	if (draws_combiners(s))
+		return by_hand ? combine_shader_volume : combine_shader;
+	return by_hand ? fragment_shader_volume : fragment_shader;
+}
+
+// What tells one pipeline from another: the depth test, the blending, the
+// colour mask, the fragment shader and, on a target with stencil bits, the
+// stencil test
+uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_stencil, bool lean)
+{
+	static_assert(BO_MAX < 8, "the blend operation has bits 57 to 59");
 	uint64 key = z_func | (s.z_write ? 0x10 : 0) | (bl.src << 5) | (bl.dst << 9) | (bl.src_alpha << 13)
 		| (bl.dst_alpha << 17) | (bl.on ? 1u << 21 : 0) | ((s.color_mask_off & 0xf) << 22);
+	key |= (uint64)bl.op << 57;
 	if (target_stencil)
 		key |= (uint64)1 << 56;
+	if (s.cover)
+		key |= (uint64)1 << 60;
+	// Bit 61: the fragment shader samples a 3D texture by hand; bit 62: it
+	// draws combiners. The two are apart, and a draw may have both.
+	if (volume_by_hand(s))
+		key |= (uint64)1 << 61;
+	if (draws_combiners(s))
+		key |= (uint64)1 << 62;
+	// Bit 63: the lean fragment shader, which goes with neither of those
+	// two nor with bit 60
+	if (lean)
+		key |= (uint64)1 << 63;
 	if (target_stencil && s.stencil_test) {
 		const uint32 func = s.stencil_func > 8 ? 0 : s.stencil_func;
 		key |= (uint64)1 << 26 | (uint64)func << 27 | (uint64)(s.stencil_fail & 7) << 31
@@ -303,28 +604,48 @@ uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_
 	return key;
 }
 
-// Vertex as the vertex shader's inputs; returns how many there are
-int vertex_attributes(SDL_GPUVertexAttribute at[8])
+// Vertex, then VertexMore, then Cover, as the vertex shader's inputs;
+// returns how many there are. Without 'cover', VertexMore comes from a
+// second buffer, and the last two inputs read the vertex's own start: the
+// shaders ignore them. With it, each vertex is followed by its Cover in the
+// first buffer, which the last two inputs read, and VertexMore is the one
+// inside the Cover: the second buffer is not read.
+int vertex_attributes(SDL_GPUVertexAttribute at[13], bool cover)
 {
-	static const SDL_GPUVertexElementFormat formats[8] = {
+	static const SDL_GPUVertexElementFormat formats[13] = {
 		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,
 		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,
-		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT
+		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,
+		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
+		SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4
 	};
 	static const uint32 offsets[8] = { 0, 16, 32, 40, 52, 64, 68, 76 };
 	static_assert(offsetof(Vertex, rq) == 64 && offsetof(Vertex, u1) == 68 && offsetof(Vertex, g1) == 76
 		&& sizeof(Vertex) == 80, "Vertex is laid out as the shaders read it");
+	static_assert(offsetof(VertexMore, sum_r) == 8 && offsetof(VertexMore, less_r) == 20 && sizeof(VertexMore) == 32,
+		"VertexMore is laid out as the shaders read it");
+	static_assert(sizeof(Cover) == sizeof(Vertex) && offsetof(Cover, m) == 16 && offsetof(Cover, more) == 32,
+		"a Cover takes a Vertex's place");
 	// The DXIL in gpu_shaders.h may be older than the shaders' source, and
 	// not read rq; Direct3D is then told of the other five only. Once dxc has
 	// rebuilt the DXIL (tools/gpu/mkshaders.py --dxc), RAVE_SHADERS_DXIL_RQ
 	// is 1 and Direct3D gets all six, as it must. Its older DXIL reads none
-	// of the unit 1 attributes either (see units_for()).
+	// of the unit 1 attributes either (see units_for()), and none of the
+	// last five (see more_for()).
 	const int attributes = shader_format == SDL_GPU_SHADERFORMAT_DXIL && units_for(shader_format) == 1
-		? (RAVE_SHADERS_DXIL_RQ ? 6 : 5) : 8;
+		? (RAVE_SHADERS_DXIL_RQ ? 6 : 5) : more_for(shader_format) ? 13 : 8;
+	static const uint32 more_offsets[3] = { 0, 8, 20 };
 	for (int k = 0; k < attributes; k++) {
 		at[k].location = k;
 		at[k].format = formats[k];
-		at[k].offset = offsets[k];
+		if (k < 8)
+			at[k].offset = offsets[k];
+		else if (k < 11) {
+			// VertexMore: the second buffer's, or the one in the Cover
+			at[k].buffer_slot = cover ? 0 : 1;
+			at[k].offset = more_offsets[k - 8] + (cover ? (uint32)(sizeof(Vertex) + offsetof(Cover, more)) : 0);
+		} else
+			at[k].offset = (cover ? (uint32)sizeof(Vertex) : 0) + 16 * (k - 11);
 	}
 	return attributes;
 }
@@ -334,14 +655,18 @@ SDL_GPUColorTargetDescription color_target_for(const Blend &bl, uint32 mask_off)
 	SDL_GPUColorTargetDescription ct;
 	SDL_zero(ct);
 	ct.format = COLOR_FORMAT;
+	static const SDL_GPUBlendOp ops[5] = {
+		SDL_GPU_BLENDOP_ADD, SDL_GPU_BLENDOP_SUBTRACT, SDL_GPU_BLENDOP_REVERSE_SUBTRACT, SDL_GPU_BLENDOP_MIN,
+		SDL_GPU_BLENDOP_MAX
+	};
 	// BF_ values are SDL's
 	ct.blend_state.enable_blend = bl.on;
 	ct.blend_state.src_color_blendfactor = (SDL_GPUBlendFactor)bl.src;
 	ct.blend_state.dst_color_blendfactor = (SDL_GPUBlendFactor)bl.dst;
-	ct.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+	ct.blend_state.color_blend_op = ops[bl.op];
 	ct.blend_state.src_alpha_blendfactor = (SDL_GPUBlendFactor)bl.src_alpha;
 	ct.blend_state.dst_alpha_blendfactor = (SDL_GPUBlendFactor)bl.dst_alpha;
-	ct.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+	ct.blend_state.alpha_blend_op = ops[bl.op];
 	if (mask_off) {
 		ct.blend_state.enable_color_write_mask = true;
 		ct.blend_state.color_write_mask = (SDL_GPUColorComponentFlags)(~mask_off & 0xf);
@@ -386,31 +711,34 @@ SDL_GPUDepthStencilState depth_stencil_for(const State &s, uint32 z_func, bool s
 	return ds;
 }
 
-SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
+SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil, bool lean)
 {
 	const uint32 z_func = s.z_func > 8 ? 0 : s.z_func;
 	const Blend bl = blend_for(s);
-	const uint64 key = pipeline_key(s, z_func, bl, target_stencil);
+	const uint64 key = pipeline_key(s, z_func, bl, target_stencil, lean);
 	std::map<uint64, SDL_GPUGraphicsPipeline *>::iterator i = pipelines.find(key);
 	if (i != pipelines.end())
 		return i->second;
 
-	SDL_GPUVertexBufferDescription vb;
-	SDL_zero(vb);
-	vb.slot = 0;
-	vb.pitch = sizeof(Vertex);
-	vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
-	SDL_GPUVertexAttribute at[8];
+	SDL_GPUVertexBufferDescription vb[2];
+	SDL_zeroa(vb);
+	vb[0].slot = 0;
+	vb[0].pitch = s.cover ? sizeof(Vertex) + sizeof(Cover) : sizeof(Vertex);
+	vb[0].input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+	vb[1].slot = 1;
+	vb[1].pitch = sizeof(VertexMore);
+	vb[1].input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+	SDL_GPUVertexAttribute at[13];
 	SDL_zeroa(at);
-	const int attributes = vertex_attributes(at);
+	const int attributes = vertex_attributes(at, s.cover);
 	const SDL_GPUColorTargetDescription ct = color_target_for(bl, s.color_mask_off & 0xf);
 
 	SDL_GPUGraphicsPipelineCreateInfo ci;
 	SDL_zero(ci);
 	ci.vertex_shader = vertex_shader;
-	ci.fragment_shader = fragment_shader;
-	ci.vertex_input_state.vertex_buffer_descriptions = &vb;
-	ci.vertex_input_state.num_vertex_buffers = 1;
+	ci.fragment_shader = fragment_for(s, lean);
+	ci.vertex_input_state.vertex_buffer_descriptions = vb;
+	ci.vertex_input_state.num_vertex_buffers = more_for(shader_format) && !s.cover ? 2 : 1;		// A Cover has its VertexMore in it
 	ci.vertex_input_state.vertex_attributes = at;
 	ci.vertex_input_state.num_vertex_attributes = attributes;
 	ci.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
@@ -444,7 +772,75 @@ bool same_state(const State &a, const State &b)
 		&& a.max_level1 == b.max_level1
 		&& a.stencil_test == b.stencil_test && a.stencil_func == b.stencil_func && a.stencil_ref == b.stencil_ref
 		&& a.stencil_mask == b.stencil_mask && a.stencil_write == b.stencil_write
-		&& a.stencil_fail == b.stencil_fail && a.stencil_zfail == b.stencil_zfail && a.stencil_zpass == b.stencil_zpass;
+		&& a.stencil_fail == b.stencil_fail && a.stencil_zfail == b.stencil_zfail && a.stencil_zpass == b.stencil_zpass
+		&& a.blend_op == b.blend_op && a.src_mode == b.src_mode && a.lod_bias == b.lod_bias && a.lod_bias1 == b.lod_bias1
+		&& (!(a.tex_op & TEXOP_COMBINE) || (a.combine == b.combine && a.combine1 == b.combine1))
+		&& memcmp(a.env_color, b.env_color, sizeof(a.env_color)) == 0
+		&& memcmp(a.env_color1, b.env_color1, sizeof(a.env_color1)) == 0
+		&& memcmp(a.blend_constant, b.blend_constant, sizeof(a.blend_constant)) == 0
+		&& a.volume == b.volume && a.volume1 == b.volume1 && a.min_lod == b.min_lod && a.max_lod == b.max_lod
+		&& a.min_lod1 == b.min_lod1 && a.max_lod1 == b.max_lod1
+		&& a.logic_op == b.logic_op && a.cover == b.cover
+		&& a.hand == b.hand && a.hand1 == b.hand1
+		&& (!a.hand || (a.tex_w == b.tex_w && a.tex_h == b.tex_h && a.tex_d == b.tex_d && a.hand_base == b.hand_base
+			&& memcmp(a.border_color, b.border_color, sizeof(a.border_color)) == 0))
+		&& (!a.hand1 || (a.tex_w1 == b.tex_w1 && a.tex_h1 == b.tex_h1 && a.tex_d1 == b.tex_d1 && a.hand_base1 == b.hand_base1
+			&& memcmp(a.border_color1, b.border_color1, sizeof(a.border_color1)) == 0))
+		&& a.image_mode == b.image_mode
+		&& (!a.image_mode || (a.image == b.image && memcmp(a.image_rect, b.image_rect, sizeof(a.image_rect)) == 0
+			&& memcmp(a.image_fog, b.image_fog, sizeof(a.image_fog)) == 0));
+}
+
+// The sampler of a unit: the one its texture's filters, wrap modes and
+// level-of-detail range ask for or, where the shader samples by hand, one
+// that gives single texels (the shader keeps to the range itself)
+SDL_GPUSampler *unit_sampler(uint32 hand, uint32 sample, bool filter, uint32 levels, float min_lod, float max_lod)
+{
+	if (!hand)
+		return sampler_for(sample, filter, levels, min_lod, max_lod);
+	return sampler_for(SAMPLE_GIVEN | SAMPLE_CLAMP_S | SAMPLE_CLAMP_T | SAMPLE_CLAMP_R | SAMPLE_MIP_NEAREST, false,
+		(hand & HAND_TEXELS) ? 0 : levels, 0, 1000);
+}
+
+// What the fragment shader's sample_by_hand() is told of a unit: the size
+// of the base level, how to sample (its HAND_ bits: the state's, then the
+// filters and the axes that repeat), the highest level counted from the
+// base level plus 32 times the texture's level that is the base level, and
+// the border's colour or, with HAND_TEXELS, one over the size of the
+// texture's image (which starts at the base level). d is a 3D texture's
+// depth, 0 for any other.
+void hand_uniforms(float *u, uint32 hand, uint32 w, uint32 h, uint32 d, uint32 base, uint32 given, bool filter, uint32 levels,
+	const float *border)
+{
+	for (int i = 0; i < 8; i++)
+		u[i] = 0;
+	if (!hand)
+		return;
+	const uint32 sample = (given & SAMPLE_GIVEN) ? given : filter ? (uint32)SAMPLE_MIN_LINEAR : 0;
+	const uint32 bits = (hand & 15) | (filter ? 16 : 0) | ((sample & SAMPLE_MIN_LINEAR) ? 32 : 0)
+		| ((sample & SAMPLE_MIP_NEAREST) ? 64 : 0) | ((sample & SAMPLE_MIP_LINEAR) ? 128 : 0)
+		| ((sample & SAMPLE_CLAMP_S) ? 0 : 256) | ((sample & SAMPLE_CLAMP_T) ? 0 : 512)
+		| ((hand & HAND_BORDER_R) ? 1024 : 0) | ((sample & SAMPLE_CLAMP_R) ? 0 : 2048)
+		| 4096;		// Never 0: that leaves the sampling to the sampler
+	const bool mip = (sample & (SAMPLE_MIP_NEAREST | SAMPLE_MIP_LINEAR)) != 0;
+	const uint32 top = mip && levels > base ? levels - base : 0;
+	u[0] = (float)w;
+	u[1] = (float)h;
+	u[2] = (float)bits;
+	u[3] = (float)(top + 32 * ((hand & HAND_TEXELS) ? 0 : base));
+	if ((hand & HAND_TEXELS) && d) {
+		int aw, ah, ad;
+		hand_atlas_size_3d(w, h, d, aw, ah, ad);
+		u[4] = 1.0f / aw;
+		u[5] = 1.0f / ah;
+		u[6] = 1.0f / ad;
+	} else if (hand & HAND_TEXELS) {
+		int aw, ah;
+		hand_atlas_size(w, h, (hand & HAND_1D) != 0, aw, ah);
+		u[4] = 1.0f / aw;
+		u[5] = 1.0f / ah;
+	} else
+		memcpy(u + 4, border, 4 * sizeof(float));
 }
 
 // Wait for the read-back FinishLater() sent and copy the picture to
@@ -490,6 +886,26 @@ void reserve_vertices(Target *t, uint32 nverts)
 	t->vupload = SDL_CreateGPUTransferBuffer(device, &tci);
 }
 
+// The same for the vertices' VertexMore, where a batch has them
+void reserve_more(Target *t, uint32 nverts)
+{
+	if (nverts <= t->mcapacity)
+		return;
+	if (t->mbuf) SDL_ReleaseGPUBuffer(device, t->mbuf);
+	if (t->mupload) SDL_ReleaseGPUTransferBuffer(device, t->mupload);
+	t->mcapacity = nverts + nverts / 2 + 3000;
+	SDL_GPUBufferCreateInfo bci;
+	SDL_zero(bci);
+	bci.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+	bci.size = t->mcapacity * sizeof(VertexMore);
+	t->mbuf = SDL_CreateGPUBuffer(device, &bci);
+	SDL_GPUTransferBufferCreateInfo tci;
+	SDL_zero(tci);
+	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+	tci.size = bci.size;
+	t->mupload = SDL_CreateGPUTransferBuffer(device, &tci);
+}
+
 // The collected vertices into the target's vertex buffer
 void upload_vertices(SDL_GPUCommandBuffer *cmd, Target *t, uint32 nverts)
 {
@@ -507,6 +923,18 @@ void upload_vertices(SDL_GPUCommandBuffer *cmd, Target *t, uint32 nverts)
 	dst.buffer = t->vbuf;
 	dst.size = nverts * sizeof(Vertex);
 	SDL_UploadToGPUBuffer(copy, &src, &dst, true);
+	if (t->more_bound) {
+		// Target::more is as long as verts by now (see flush())
+		void *m = SDL_MapGPUTransferBuffer(device, t->mupload, true);
+		if (m) {
+			memcpy(m, &t->more[0], nverts * sizeof(VertexMore));
+			SDL_UnmapGPUTransferBuffer(device, t->mupload);
+		}
+		src.transfer_buffer = t->mupload;
+		dst.buffer = t->mbuf;
+		dst.size = nverts * sizeof(VertexMore);
+		SDL_UploadToGPUBuffer(copy, &src, &dst, true);
+	}
 	SDL_EndGPUCopyPass(copy);
 }
 
@@ -553,38 +981,141 @@ bool scissor_for(const State &s, const Target *t, SDL_Rect &r)
 	return true;
 }
 
+inline bool uses_constant(uint8 factor) { return factor == BF_CONSTANT || factor == BF_ONE_MINUS_CONSTANT; }
+
 // One batch's triangles, in its state
 void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target *t, const Batch &b)
 {
 	SDL_Rect r;
 	if (!scissor_for(b.state, t, r))
 		return;
-	SDL_GPUGraphicsPipeline *p = pipeline_for(b.state, t->stencil);
-	SDL_GPUSampler *smp = sampler_for(b.state.sample, b.state.filter, b.state.max_level);
-	SDL_GPUSampler *smp1 = sampler_for(b.state.sample1, b.state.filter1, b.state.max_level1);
-	if (!p || !smp || !smp1)
+	SDL_GPUGraphicsPipeline *p = pipeline_for(b.state, t->stencil, lean_draw(b.state, b.more));
+	const State &bs = b.state;
+	// What the shaders for this format have: unit 1, and all that came with
+	// the second vertex buffer (see units_for() and more_for())
+	const bool two = units_for(shader_format) == 2, more = more_for(shader_format);
+	// A 3D texture is sampled by hand only by the shader that can
+	const bool by_hand = volume_by_hand(bs);
+	const uint32 hand = more && (by_hand || !bs.volume) ? bs.hand : 0, hand1 = more && (by_hand || !bs.volume1) ? bs.hand1 : 0;
+	SDL_GPUSampler *smp = unit_sampler(hand, bs.sample, bs.filter, bs.max_level, bs.min_lod, bs.max_lod);
+	SDL_GPUSampler *smp1 = unit_sampler(hand1, bs.sample1, bs.filter1, bs.max_level1, bs.min_lod1, bs.max_lod1);
+	SDL_GPUSampler *smp_copy = sampler_for(SAMPLE_GIVEN | SAMPLE_CLAMP_S | SAMPLE_CLAMP_T, false, 0, 0, 1000);
+	if (!p || !smp || !smp1 || !smp_copy)
 		return;
-	SDL_GPUBufferBinding vb;
-	SDL_zero(vb);
-	vb.buffer = t->vbuf;
+	SDL_GPUBufferBinding vb[2];
+	SDL_zeroa(vb);
+	vb[0].buffer = t->vbuf;
+	vb[1].buffer = t->more_bound ? t->mbuf : zero_more;
 	SDL_BindGPUGraphicsPipeline(pass, p);
 	SDL_SetGPUScissor(pass, &r);
 	SDL_SetGPUStencilReference(pass, b.state.stencil_ref);
-	SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
-	// Unit 1 only where the shaders sample it; otherwise its environment is none
-	const bool two = units_for(shader_format) == 2;
-	SDL_GPUTextureSamplerBinding ts[2];
-	ts[0].texture = b.state.texture ? (SDL_GPUTexture *)b.state.texture : white;
+	if (uses_constant(b.state.src_factor) || uses_constant(b.state.dst_factor)) {
+		const SDL_FColor k = {b.state.blend_constant[0], b.state.blend_constant[1], b.state.blend_constant[2],
+			b.state.blend_constant[3]};
+		SDL_SetGPUBlendConstants(pass, k);
+	}
+	SDL_BindGPUVertexBuffers(pass, 0, vb, more ? 2 : 1);
+	// Unit 1 only where the shaders sample it; otherwise its environment is
+	// none. A unit's 3D texture goes to the 3D sampler of that unit, and the
+	// other sampler of the unit gets the white texture of its kind.
+	const bool v0 = more && bs.volume && bs.texture, v1 = more && bs.volume1 && bs.texture1;
+	SDL_GPUTextureSamplerBinding ts[6];
+	ts[0].texture = bs.texture && !bs.volume ? (SDL_GPUTexture *)bs.texture : white;
 	ts[0].sampler = smp;
-	ts[1].texture = b.state.texture1 ? (SDL_GPUTexture *)b.state.texture1 : white;
+	ts[1].texture = bs.texture1 && !bs.volume1 ? (SDL_GPUTexture *)bs.texture1 : white;
 	ts[1].sampler = smp1;
-	SDL_BindGPUFragmentSamplers(pass, 0, ts, two ? 2 : 1);
-	const float fu[8] = {
-		b.state.texture ? 1.0f : 0.0f, (float)b.state.tex_op, (float)b.state.alpha_func, b.state.alpha_ref,
-		b.state.persp_z ? 1.0f : 0.0f, two ? (float)b.state.env1 : 0.0f, 0, 0
+	ts[2].texture = v0 ? (SDL_GPUTexture *)bs.texture : white_volume;
+	ts[2].sampler = smp;
+	ts[3].texture = v1 ? (SDL_GPUTexture *)bs.texture1 : white_volume;
+	ts[3].sampler = smp1;
+	// The copy of the target, read one pixel for one: the plainest sampler does
+	const bool reads = more && logic_reads_target(bs.logic_op) && t->copy;
+	ts[4].texture = reads ? t->copy : white;
+	ts[4].sampler = smp_copy;
+	// The picture over the pixels: also one pixel for one
+	const unsigned image = more && bs.image ? bs.image_mode : 0;
+	ts[5].texture = image ? (SDL_GPUTexture *)bs.image : white;
+	ts[5].sampler = (image & IMAGE_REPEAT) ? sampler_for(SAMPLE_GIVEN, false, 0, 0, 1000) : smp_copy;
+	if (!ts[5].sampler)
+		return;
+	SDL_BindGPUFragmentSamplers(pass, 0, ts, more ? 6 : two ? 2 : 1);
+	// The colour as drawn, one minus it, or one (State::src_mode): times fu[6] plus fu[7]
+	static const float out_scale[3] = {1, -1, 0}, out_add[3] = {0, 1, 1};
+	const State &st = b.state;
+	const int mode = st.src_mode > SRC_ONE ? (int)SRC_DRAWN : st.src_mode;
+	// A logic op that reads the target and has no copy of it to read draws as GL_COPY
+	const unsigned logic = !more || (logic_reads_target(st.logic_op) && !reads) ? (unsigned)LOGIC_NONE : st.logic_op;
+	const bool combiners = draws_combiners(st);
+	float fu[64] = {
+		st.texture ? 1.0f : 0.0f, (float)(combiners ? st.tex_op : st.tex_op & ~(uint32)TEXOP_COMBINE), (float)st.alpha_func, st.alpha_ref,
+		st.persp_z ? 1.0f : 0.0f, two ? (float)st.env1 : 0.0f, out_scale[mode], out_add[mode],
+		st.env_color[0], st.env_color[1], st.env_color[2], st.env_color[3],
+		st.env_color1[0], st.env_color1[1], st.env_color1[2], st.env_color1[3],
+		st.lod_bias, st.lod_bias1, (float)logic, st.cover && more ? 1.0f : 0.0f,
+		1.0f / t->w, 1.0f / t->h, (float)t->h, (float)(image & ~(unsigned)IMAGE_REPEAT)
 	};
-	SDL_PushGPUFragmentUniformData(cmd, 0, fu, sizeof(fu));
-	SDL_DrawGPUPrimitives(pass, b.count, 1, b.first, 0);
+	memcpy(fu + 40, st.image_rect, sizeof(st.image_rect));
+	memcpy(fu + 44, st.image_fog, sizeof(st.image_fog));
+	hand_uniforms(fu + 24, hand, st.tex_w, st.tex_h, v0 ? st.tex_d : 0, st.hand_base, st.sample, st.filter, st.max_level,
+		st.border_color);
+	hand_uniforms(fu + 32, hand1, st.tex_w1, st.tex_h1, v1 ? st.tex_d1 : 0, st.hand_base1, st.sample1, st.filter1, st.max_level1,
+		st.border_color1);
+	// The units whose texture is the 3D one, with its depth where it is
+	// sampled by hand, and the range the level of detail is kept in where a
+	// unit is sampled by hand, counted from the base level
+	fu[48] = v0 ? 1.0f : 0.0f;
+	fu[49] = v1 ? 1.0f : 0.0f;
+	fu[50] = (float)st.tex_d;
+	fu[51] = (float)st.tex_d1;
+	fu[52] = st.min_lod - st.hand_base; fu[53] = st.max_lod - st.hand_base;
+	fu[54] = st.min_lod1 - st.hand_base1; fu[55] = st.max_lod1 - st.hand_base1;
+	if (combiners) {
+		fu[56] = (float)st.combine.rgb; fu[57] = (float)st.combine.alpha;
+		fu[58] = (float)st.combine.rgb_scale; fu[59] = (float)st.combine.alpha_scale;
+		fu[60] = (float)st.combine1.rgb; fu[61] = (float)st.combine1.alpha;
+		fu[62] = (float)st.combine1.rgb_scale; fu[63] = (float)st.combine1.alpha_scale;
+	}
+	// The shaders without combiners have no more than the first 56
+	SDL_PushGPUFragmentUniformData(cmd, 0, fu, combiners ? sizeof(fu) : 56 * sizeof(float));
+	if (st.cover)
+		SDL_DrawGPUPrimitives(pass, b.count / 2, 1, b.first / 2, 0);	// Pairs of a Vertex and a Cover
+	else
+		SDL_DrawGPUPrimitives(pass, b.count, 1, b.first, 0);
+}
+
+// For a batch whose logic op reads the target: the pass is ended, the pixels
+// the batch may draw on are copied to the target's copy, and a new pass on
+// the target is begun, which is returned. The GPU API has no logic ops and
+// gives a shader nothing of the target it draws on, so this is what a batch
+// of them costs: two passes' ends and a copy of its rectangle.
+SDL_GPURenderPass *copy_target(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, Target *t, const Batch &b)
+{
+	Box c = b.copy;
+	SDL_Rect r;
+	if (!scissor_for(b.state, t, r))
+		return pass;
+	if (c.x0 < r.x) c.x0 = r.x;
+	if (c.y0 < r.y) c.y0 = r.y;
+	if (c.x1 > r.x + r.w) c.x1 = r.x + r.w;
+	if (c.y1 > r.y + r.h) c.y1 = r.y + r.h;
+	if (c.x1 <= c.x0 || c.y1 <= c.y0)
+		return pass;
+	if (!t->copy)
+		t->copy = make_texture(t->w, t->h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+	if (!t->copy)
+		return pass;
+	SDL_EndGPURenderPass(pass);
+	SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+	SDL_GPUTextureLocation from, to;
+	SDL_zero(from);
+	SDL_zero(to);
+	from.texture = t->color;
+	from.x = c.x0; from.y = c.y0;
+	to.texture = t->copy;
+	to.x = c.x0; to.y = c.y0;
+	SDL_CopyGPUTextureToTexture(copy, &from, &to, c.x1 - c.x0, c.y1 - c.y0, 1, false);
+	SDL_EndGPUCopyPass(copy);
+	return begin_pass(cmd, t);
 }
 
 // Ask for the target's picture in its download buffer
@@ -624,23 +1155,42 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 		collect(t, NULL);			// The download buffer is about to be used again
 	const uint32 nverts = t->verts.size();
 	reserve_vertices(t, nverts);
+	// The second vertex buffer: the target's own where a batch gave
+	// VertexMore, else the zeros every target reads
+	t->more_bound = false;
+	if (nverts && more_for(shader_format)) {
+		if (!t->more.empty()) {
+			t->more.resize(nverts);
+			reserve_more(t, nverts);
+			t->more_bound = t->mbuf && t->mupload;
+		}
+		if (!t->more_bound)
+			reserve_zero_more(t->vcapacity);
+	}
 
 	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
 	if (!cmd)
 		return false;
 	if (nverts && t->vbuf && t->vupload)
 		upload_vertices(cmd, t, nverts);
+	const bool can_draw = t->vbuf && (!more_for(shader_format) || t->more_bound || zero_more);
 
 	SDL_GPURenderPass *pass = begin_pass(cmd, t);
 	if (pass) {
 		const float vu[4] = { 1.0f / t->w, 1.0f / t->h, 0, 0 };
 		SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof(vu));
-		if (nverts && t->vbuf)
-			for (size_t i = 0; i < t->batches.size(); i++)
-				draw_batch(cmd, pass, t, t->batches[i]);
-		SDL_EndGPURenderPass(pass);
+		if (nverts && can_draw)
+			for (size_t i = 0; i < t->batches.size() && pass; i++) {
+				if (t->batches[i].copy_first)
+					pass = copy_target(cmd, pass, t, t->batches[i]);
+				if (pass)
+					draw_batch(cmd, pass, t, t->batches[i]);
+			}
+		if (pass)
+			SDL_EndGPURenderPass(pass);
 	}
 	t->verts.clear();
+	t->more.clear();
 	t->batches.clear();
 
 	bool ok = true;
@@ -687,7 +1237,7 @@ void *TargetNew(int w, int h, bool stencil)
 {
 	if (!init())
 		return NULL;
-	Target *t = new Target;
+	Target *t = new Target();		// Every member zero, so that one added later is never left unset
 	t->w = w; t->h = h;
 	t->stencil = stencil && stencil_depth_format != SDL_GPU_TEXTUREFORMAT_INVALID;
 	t->color = make_texture(w, h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
@@ -697,13 +1247,52 @@ void *TargetNew(int w, int h, bool stencil)
 	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
 	tci.size = w * h * 4;
 	t->download = SDL_CreateGPUTransferBuffer(device, &tci);
+	t->copy = NULL;
 	t->vbuf = NULL; t->vupload = NULL; t->vcapacity = 0;
+	t->mbuf = NULL; t->mupload = NULL; t->mcapacity = 0;
+	t->more_bound = false;
 	t->fence = NULL;
+	t->borrowed_depth = false;
 	t->clear_color = t->clear_depth = t->clear_stencil = true;
 	t->stencil_value = 0;
 	t->bg[0] = 1; t->bg[1] = t->bg[2] = t->bg[3] = 0;
 	if (!t->color || !t->depth || !t->download) {
 		fprintf(stderr, "RAVE: GPU target %dx%d failed: %s\n", w, h, SDL_GetError());
+		TargetDelete(t);
+		return NULL;
+	}
+	targets.push_back(t);
+	return t;
+}
+
+void *TargetNewColor(void *target)
+{
+	const Target *of = (const Target *)target;
+	if (!of)
+		return NULL;
+	Target *t = new Target();		// Every member zero, so that one added later is never left unset
+	t->w = of->w; t->h = of->h;
+	t->stencil = of->stencil;
+	t->color = make_texture(t->w, t->h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+	t->depth = of->depth;
+	t->borrowed_depth = true;
+	SDL_GPUTransferBufferCreateInfo tci;
+	SDL_zero(tci);
+	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+	tci.size = t->w * t->h * 4;
+	t->download = SDL_CreateGPUTransferBuffer(device, &tci);
+	t->copy = NULL;
+	t->vbuf = NULL; t->vupload = NULL; t->vcapacity = 0;
+	t->mbuf = NULL; t->mupload = NULL; t->mcapacity = 0;
+	t->more_bound = false;
+	t->fence = NULL;
+	// Every channel 0; the depth and stencil stay as the first target has them
+	t->clear_color = true;
+	t->clear_depth = t->clear_stencil = false;
+	t->stencil_value = 0;
+	t->bg[0] = t->bg[1] = t->bg[2] = t->bg[3] = 0;
+	if (!t->color || !t->download) {
+		fprintf(stderr, "RAVE: GPU colour buffer %dx%d failed: %s\n", t->w, t->h, SDL_GetError());
 		TargetDelete(t);
 		return NULL;
 	}
@@ -729,10 +1318,13 @@ void TargetDelete(void *target)
 	if (t->fence)
 		collect(t, NULL);
 	if (t->color) SDL_ReleaseGPUTexture(device, t->color);
-	if (t->depth) SDL_ReleaseGPUTexture(device, t->depth);
+	if (t->depth && !t->borrowed_depth) SDL_ReleaseGPUTexture(device, t->depth);
+	if (t->copy) SDL_ReleaseGPUTexture(device, t->copy);
 	if (t->download) SDL_ReleaseGPUTransferBuffer(device, t->download);
 	if (t->vbuf) SDL_ReleaseGPUBuffer(device, t->vbuf);
 	if (t->vupload) SDL_ReleaseGPUTransferBuffer(device, t->vupload);
+	if (t->mbuf) SDL_ReleaseGPUBuffer(device, t->mbuf);
+	if (t->mupload) SDL_ReleaseGPUTransferBuffer(device, t->mupload);
 	delete t;
 }
 
@@ -753,12 +1345,10 @@ void *TextureNewLevels(int w, int h, int levels)
 	return make_texture(w, h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER, levels);
 }
 
-void TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, const uint32 *argb)
+// An upload goes to the GPU at once, so what was drawn with the texture's
+// old contents must go first
+static void flush_users(void *texture)
 {
-	if (!texture || w <= 0 || h <= 0)
-		return;
-	// The upload goes to the GPU now, so what was drawn with the old
-	// contents must go first
 	for (size_t i = 0; i < targets.size(); i++) {
 		Target *t = targets[i];
 		for (size_t k = 0; k < t->batches.size(); k++)
@@ -767,7 +1357,45 @@ void TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, con
 				break;
 			}
 	}
+}
+
+void TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, const uint32 *argb)
+{
+	if (!texture || w <= 0 || h <= 0)
+		return;
+	flush_users(texture);
 	upload_texture((SDL_GPUTexture *)texture, level, x, y, w, h, argb);
+}
+
+bool Volumes()
+{
+	return init() && more_for(shader_format);
+}
+
+bool Combiners()
+{
+	return init() && combine_for(shader_format);
+}
+
+void PrepareCombiners()
+{
+	combine_asked = true;
+	combine_shader_start();		// Now if there is a device, else when init() has made one
+}
+
+void *TextureNew3D(int w, int h, int d, int levels)
+{
+	if (!Volumes())
+		return NULL;
+	return make_texture(w, h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER, levels, d);
+}
+
+void TextureUpdateBox(void *texture, int level, int x, int y, int z, int w, int h, int d, const uint32 *argb)
+{
+	if (!texture || w <= 0 || h <= 0 || d <= 0)
+		return;
+	flush_users(texture);
+	upload_texture((SDL_GPUTexture *)texture, level, x, y, w, h, argb, z, d);
 }
 
 void TextureUpdate(void *texture, int w, int h, const uint32 *argb)
@@ -781,20 +1409,120 @@ void TextureDelete(void *texture)
 		dead_textures.push_back((SDL_GPUTexture *)texture);
 }
 
-void Draw(void *target, const State &state, const Vertex *v, int n)
+// Triangles whose logic op reads the target, as batches that each start
+// with a copy of the pixels they are drawn on. A batch's triangles share no
+// pixel: one that lies over an earlier one starts the next batch, whose
+// copy has the earlier one in it. So each fragment is put together with
+// what the fragments before it left, as OpenGL has it. The n vertices are
+// 'step' apart in v, and are at 'first' of the target's, 'step' apart too.
+static void draw_reading(Target *t, const State &state, uint32 first, const Vertex *v, int n, int step)
+{
+	const int MOST = 256;				// Triangles in a batch: each is tried against all before it
+	std::vector<Box> boxes;
+	std::vector<Vertex> tris;			// The batch's, three each
+	Batch b;
+	b.state = state;
+	b.copy_first = true;
+	b.first = first;
+	b.more = true;			// Not asked: a logic op is not for the lean shader
+	for (int i = 0; i + 2 < n; i += 3) {
+		const Vertex tri[3] = {v[i * step], v[(i + 1) * step], v[(i + 2) * step]};
+		const Box box = triangle_box(tri);
+		bool over = (int)boxes.size() >= MOST;
+		for (size_t j = 0; j < boxes.size() && !over; j++)
+			over = boxes_overlap(boxes[j], box) && triangles_overlap(&tris[3 * j], tri);
+		if (over) {
+			b.count = first + i * step - b.first;
+			t->batches.push_back(b);
+			b.first = first + i * step;
+			boxes.clear();
+			tris.clear();
+		}
+		if (boxes.empty())
+			b.copy = box;
+		else {
+			if (box.x0 < b.copy.x0) b.copy.x0 = box.x0;
+			if (box.y0 < b.copy.y0) b.copy.y0 = box.y0;
+			if (box.x1 > b.copy.x1) b.copy.x1 = box.x1;
+			if (box.y1 > b.copy.y1) b.copy.y1 = box.y1;
+		}
+		boxes.push_back(box);
+		tris.insert(tris.end(), tri, tri + 3);
+	}
+	b.count = first + n / 3 * 3 * step - b.first;
+	if (b.count)
+		t->batches.push_back(b);
+}
+
+// The vertices that wait for a flush at most, when there is a batch to
+// send: a frame of very many is sent in parts, as Flush() would send it,
+// so that the vertices and the GPU's buffers for them keep to a size
+// (20 MB here, and three times that on the GPU's side).
+const size_t VERTS_MOST = 1 << 18;
+
+void Draw(void *target, const State &state, const Vertex *v, int n, const VertexMore *more)
 {
 	Target *t = (Target *)target;
 	if (n <= 0)
 		return;
+	if (t->verts.size() + (size_t)n > VERTS_MOST && !t->batches.empty())
+		flush(t, NULL);
 	const uint32 first = t->verts.size();
 	t->verts.insert(t->verts.end(), v, v + n);
-	if (!t->batches.empty() && same_state(t->batches.back().state, state))
+	if (more) {
+		t->more.resize(first);			// Zeros for the vertices before that had none
+		t->more.insert(t->more.end(), more, more + n);
+	}
+	if (logic_reads_target(state.logic_op)) {
+		draw_reading(t, state, first, v, n, 1);
+		return;
+	}
+	if (!t->batches.empty() && !t->batches.back().copy_first && same_state(t->batches.back().state, state)) {
 		t->batches.back().count += n;
-	else {
+		t->batches.back().more |= more != NULL;
+	} else {
 		Batch b;
 		b.state = state;
 		b.first = first;
 		b.count = n;
+		b.copy_first = false;
+		b.more = more != NULL;
+		t->batches.push_back(b);
+	}
+}
+
+void DrawCovered(void *target, const State &given, const Vertex *v, const Cover *c, int n)
+{
+	Target *t = (Target *)target;
+	if (n <= 0)
+		return;
+	if (t->verts.size() + 2 * (size_t)n > VERTS_MOST && !t->batches.empty())
+		flush(t, NULL);
+	// Each Vertex with its Cover after it, where a Vertex would be: the pairs
+	// are drawn as vertices twice the size, so they start at an even place
+	if (t->verts.size() & 1)
+		t->verts.push_back(Vertex());
+	const uint32 first = t->verts.size();
+	t->verts.resize(first + 2 * (size_t)n);
+	for (int i = 0; i < n; i++) {
+		t->verts[first + 2 * i] = v[i];
+		memcpy(&t->verts[first + 2 * i + 1], &c[i], sizeof(Cover));
+	}
+	State state = given;
+	state.cover = true;
+	if (logic_reads_target(state.logic_op)) {
+		draw_reading(t, state, first, &t->verts[first], n, 2);
+		return;
+	}
+	if (!t->batches.empty() && !t->batches.back().copy_first && same_state(t->batches.back().state, state))
+		t->batches.back().count += 2 * n;
+	else {
+		Batch b;
+		b.state = state;
+		b.first = first;
+		b.count = 2 * n;
+		b.copy_first = false;
+		b.more = true;		// A Cover has its VertexMore in it
 		t->batches.push_back(b);
 	}
 }
@@ -820,7 +1548,15 @@ void Discard(void *target)
 {
 	Target *t = (Target *)target;
 	t->verts.clear();
+	t->more.clear();
 	t->batches.clear();
+}
+
+void Flush(void *target)
+{
+	Target *t = (Target *)target;
+	if (!t->batches.empty() || t->clear_color || t->clear_depth || t->clear_stencil)
+		flush(t, NULL);
 }
 
 bool Finish(void *target, uint32 *pixels)
@@ -867,14 +1603,22 @@ const char *DriverName() { return "no GPU API in this build"; }
 void *TargetNew(int, int, bool) { return NULL; }
 bool TargetHasStencil(void *) { return false; }
 void TargetDelete(void *) {}
+void *TargetNewColor(void *) { return NULL; }
 void *TextureNew(int, int, const uint32 *) { return NULL; }
 void TextureUpdate(void *, int, int, const uint32 *) {}
 void *TextureNewLevels(int, int, int) { return NULL; }
+bool Volumes() { return false; }
+bool Combiners() { return false; }
+void PrepareCombiners() {}
+void *TextureNew3D(int, int, int, int) { return NULL; }
+void TextureUpdateBox(void *, int, int, int, int, int, int, int, const uint32 *) {}
 void TextureUpdateRect(void *, int, int, int, int, int, const uint32 *) {}
 void TextureDelete(void *) {}
-void Draw(void *, const State &, const Vertex *, int) {}
+void Draw(void *, const State &, const Vertex *, int, const VertexMore *) {}
+void DrawCovered(void *, const State &, const Vertex *, const Cover *, int) {}
 void Clear(void *, bool, bool, const float *, bool, uint8) {}
 void Discard(void *) {}
+void Flush(void *) {}
 bool Finish(void *, uint32 *) { return false; }
 bool FinishLater(void *) { return false; }
 const uint32 *FinishMap(void *) { return NULL; }

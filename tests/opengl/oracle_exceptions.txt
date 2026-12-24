@@ -1,0 +1,155 @@
+# Part of SheepRazor. Where the state machine answers the calls of
+# tools/gl/oracle_cases.py otherwise than Apple's OpenGL 1.2.4 does
+# (oracle_apple.txt), and why. A pattern for the step's text (* is anything;
+# starting with a digit, for the whole line with its number), a tab, the reason.
+# test_oracle.cpp fails on a difference not here and on a line here not needed.
+glGet*v(GL_SCISSOR_BOX, *0 0 320 240 *	Apple's says 0 0 0 0 until glScissor is called; ours the drawable's size, as the specification has it
+2102 glGetError() -> ret=0	The step before is glGetString inside glBegin, an error in Apple's and in ours; the test does not make it, as glGetString is opengl.cpp's
+2947 glGetFloatv(GL_MODELVIEW_MATRIX, *	The sign of zero elements after glRotatef: Apple's has -0 where ours has 0
+2963 glGetFloatv(GL_MODELVIEW_MATRIX, *	The sign of zero elements after glFrustum and glMultMatrix: Apple's has -0 where ours has 0
+2968 glGetFloatv(GL_MODELVIEW_MATRIX, *	The sign of zero elements after glOrtho and glMultMatrix: Apple's has -0 where ours has 0
+glGetLightfv(GL_LIGHT1, GL_SPOT_DIRECTION, *[0 0.6 0.8 - -]	Apple's normalizes the direction when it is set, with a reciprocal square root good to 5 digits; ours keeps it as given
+glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, *[0 x4 -]	After glTexParameterf (one value) of the border colour: Apple's reads past the value and keeps what it finds; ours ignores the call
+glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &i1) [a new texture]*	Apple's gives a new texture the wrap mode the default texture has then; ours GL_REPEAT, as the specification has it
+glGetIntegerv(GL_VERTEX_ARRAY_STRIDE, &i1) -> [16]	After glInterleavedArrays(GL_C4UB_V3F, 0): Apple's says 28, and the format is 16 bytes
+glGetIntegerv(GL_COLOR_ARRAY_STRIDE, &i1) -> [16]	The same
+glGetPixelMap*v(GL_PIXEL_MAP_R_TO_R, *	A map of 3 values: Apple's writes the first only; ours all 3
+12801 glFeedbackBuffer(*	Lit colours after glMaterial of a property glColorMaterial tracks: Apple's goes on with the colour it had cached; ours uses the material's, as the specification has it
+13059 glFeedbackBuffer(*	The same
+13179 glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, *	After glTexImage2D with GL_COMPRESSED_RGB_ARB, which Apple's refuses (it says 0): here the image is kept as GL_RGB
+13605 glIsEnabled(GL_DITHER) [no current context]*	With no current context nothing is called in the state machine: opengl.cpp answers 0, as Apple's; the test has no such state
+1363* glIsList(100*) -> ret=0; err=0	aglUseFont's lists: aglUseFont is opengl.cpp's and is not made in the test
+13636 glGetFloatv(GL_CURRENT_RASTER_POSITION, *	aglUseFont's lists move the raster position in Apple's; here they are empty (opengl.cpp, agl_UseFont)
+# From here: where the specification is followed and Apple's software renderer did less (the owner's decision of 2026-12-23)
+# glGetString(GL_VERSION) says "1.2" where Apple's says "1.1" (the owner's decision of 2026-12-24). It is opengl.cpp's, so no step here compares it: gltest and test_gl12_version.inc check it
+glGet*v(GL_MAX_ELEMENTS_*	OpenGL 1.2's advice for glDrawRangeElements; Apple's, as version 1.1, does not answer it
+glGet*v(GL_ALIASED_*_RANGE*	OpenGL 1.2's names for the sizes drawn without antialiasing (3.3, 3.4): 1 to 50 for points, 1 to 10 for lines, as they are drawn; Apple's, as version 1.1, does not answer them
+glBlendFunc(GL_SRC_COLOR, GL_ZERO) -> err=0	Every factor is taken on both sides, as OpenGL 1.4 has it; Apple's keeps to 1.1's two sets
+glBlendFunc(GL_ONE, GL_DST_COLOR) -> err=0	The same
+glBlendFunc(GL_ONE, GL_SRC_ALPHA_SATURATE) -> err=0	The same
+glBlendFunc(GL_CONSTANT_COLOR_EXT, GL_ZERO) -> err=0	The constant factors of GL_EXT_blend_color, which Apple's names and refuses
+glBlendFunc(GL_ONE, GL_ONE_MINUS_CONSTANT_ALPHA_EXT) -> err=0	The same
+12892 glFeedbackBuffer(*	glDrawRangeElements draws; Apple's does nothing in it
+12913 glRenderMode(GL_RENDER) -> ret=78*	The same
+glDrawRangeElements(*-> err=INVALID_*	glDrawRangeElements has glDrawElements' errors, and GL_INVALID_VALUE for an end below the start; Apple's does nothing in it
+13084 glGetFloatv(GL_BLEND_COLOR_EXT, *	glBlendColor is glBlendColorEXT; Apple's does nothing under the 1.2 name
+1309* glGetIntegerv(GL_BLEND_EQUATION_EXT, *	glBlendEquation is glBlendEquationEXT; Apple's does nothing under the 1.2 name
+13088 glGetIntegerv(GL_BLEND_EQUATION_EXT, *	The same
+glBlendEquation(*) -> err=INVALID_ENUM	The same: a mode that is none is an error
+glGetFloatv(GL_CURRENT_RASTER_POSITION, *0.75 2]	The fourth value is the clip coordinate w (2.12); Apple's gives 1/w
+glGetFloatv(GL_CURRENT_RASTER_TEXTURE_COORDS, *[1 2 3 4]	The texture coordinates as a vertex would have them (2.12); Apple's divides s, t and q by the clip coordinate w
+glGet*v(GL_FOG_START, *	The value as set, and a negative start is taken (3.10); Apple's refuses one and answers without the fraction
+glFogf(GL_FOG_START, -5) -> err=0	The same
+glGet*v(GL_FOG_END, *	The value as set; Apple's answers without the fraction
+glGet*v(GL_FOG_DENSITY, *	The same
+glTexGeni(GL_S, GL_OBJECT_PLANE, 1) -> err=INVALID_ENUM	A plane cannot be given as one value (2.10.4); Apple's takes the call and sets nothing
+glPixelStoref(GL_PACK_ALIGNMENT, 2.4) -> err=0	A float is rounded where a whole number is needed (3.6.1); Apple's refuses one with a fraction
+glGet*v(GL_PACK_ALIGNMENT, *[2 - - -]	The same
+glLightf(GL_LIGHT0, GL_SPOT_EXPONENT, 128.5) -> err=INVALID_VALUE	An exponent over 128 is refused (2.13.1); Apple's takes it as 128
+glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, *[1 - x4]	A float is rounded to the nearest integer (6.1.2): 0.5 is 1; Apple's drops the fraction
+glGetIntegerv(GL_POLYGON_OFFSET_FACTOR, *[2 - - -]	The same: 1.5 is 2
+glGetIntegerv(GL_CURRENT_INDEX, *[3]	The same: 2.5 is 3
+glGetTexParameteriv(GL_TEXTURE_*D, GL_TEXTURE_BORDER_COLOR, *	A colour as an integer is ((2^32 - 1) c - 1) / 2 (6.1.2, table 4.7); Apple's scales by a float near 2^31
+glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, *	The same
+glGetMaterialiv(GL_*, GL_*, *	The same
+glGetLightiv(GL_LIGHT1, GL_*, *	The same; Apple's scales by 2^31
+glGetIntegerv(GL_LIGHT_MODEL_AMBIENT, *-2147483648 *	The same: -1 is the least integer; Apple's gives one more
+glGetIntegerv(GL_CURRENT_COLOR, *-2147483648 *	The same
+glGetIntegerv(GL_ACCUM_CLEAR_VALUE, *-2147483648 *	The same
+glAccum(GL_ACCUM, 1) -> err=INVALID_OPERATION	With no accumulation buffer glAccum is an error (4.2.4); Apple's does nothing
+glAccum(0x0BAD, 1) -> err=INVALID_ENUM	An operation that is none is an error (4.2.4); Apple's does nothing
+glTexImage2D(GL_TEXTURE_2D, 0, *) -> err=INVALID_VALUE	An internal format or a border that is none is GL_INVALID_VALUE (3.8.1); Apple's says GL_INVALID_ENUM
+glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, 0x0BAD, GL_UNSIGNED_BYTE, image) -> err=INVALID_ENUM	A format that is none is GL_INVALID_ENUM (2.5); Apple's says GL_INVALID_OPERATION
+glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 4, 4, 0x0BAD, GL_UNSIGNED_BYTE, image) -> err=INVALID_ENUM	The same
+glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_DEPTH_COMPONENT, *	Depths and stencil values are no format for a texture (3.8.1), so GL_INVALID_ENUM; Apple's says GL_INVALID_OPERATION
+glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_STENCIL_INDEX, *	The same
+glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_COLOR_INDEX, GL_BITMAP, image) -> err=0	A bitmap of colour indices is an image for a texture (3.8.1); Apple's says GL_OUT_OF_MEMORY
+glGetPolygonStipple(&b128) [GL_PACK_LSB_FIRST]*	glGetPolygonStipple packs as glPixelStore says (6.1.5); Apple's looks at none of it
+glReadBuffer(GL_NONE) -> err=INVALID_ENUM	glReadBuffer takes one buffer's name (4.3.2): GL_NONE is none; Apple's takes it
+glReadBuffer(GL_FRONT_AND_BACK) -> err=INVALID_ENUM	The same: Apple's says GL_INVALID_OPERATION
+glCallList(0) -> err=INVALID_VALUE	No list has the name 0 (5.4); Apple's says nothing
+glMapGrid1f(*) -> err=INVALID_VALUE	A grid of no segments, or fewer, is an error (5.1); Apple's takes it
+glGet*v(GL_MAP1_GRID_SEGMENTS, *[1 - - -]	The same: the grid stays as it was
+glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, *) -> err=INVALID_ENUM; [-]	A name that is no level parameter is an error (2.5); Apple's says nothing and writes nothing
+glMap1f(*[with texture unit 1 active] -> err=INVALID_OPERATION	glMap1 and glMap2 are an error unless unit 0 is active (ARB_multitexture's change to 5.1); Apple's takes them
+13042 glFeedbackBuffer(*	glEvalMesh2 fills with quad strips (5.1); Apple's with triangle strips, so feedback has two triangles for each quadrilateral
+13058 glRenderMode(GL_RENDER) -> ret=116*	The same
+glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_RESIDENT, *[1 - x4]	No texture is ever put out of the memory it is drawn from, so each is resident (3.8.8); Apple's software renderer says none is
+glAreTexturesResident(2, {1, 777}, *ret=1*	The same: all are resident, and then nothing is written; Apple's says only a bound texture is
+glGetTexParameterfv(GL_PROXY_TEXTURE_2D, GL_TEXTURE_RESIDENT, *	A proxy has no parameters to ask for (3.8.7): GL_INVALID_ENUM; Apple's answers these two
+glGetTexParameterfv(GL_PROXY_TEXTURE_2D, GL_TEXTURE_PRIORITY, *	The same
+12366 glSelectBuffer(*	glRasterPos is a hit at the position's depth (5.2); Apple's at depth 0
+glGetIntegerv(GL_EDGE_FLAG, *[1]	The edge flag is a flag (6.1.2); Apple's gives back the byte glEdgeFlag was given
+glGet*v(GL_*, *2.32831e-10 *	A signed integer c of b bits is the colour (2c + 1) / (2^b - 1) (table 2.6), which is not 0 for 0; Apple's is c over the greatest
+glGetFloatv(GL_CURRENT_COLOR, &f4) -> err=0; [1 -1 1.5259e-05 0.500023]	The same, for glColor4s
+glGet*v(GL_CURRENT_NORMAL, *	The same, for glNormal3b: -128 is -1
+glGet*v(GL_TEXTURE_BINDING_3D, *	3D textures are OpenGL 1.2's (3.8), stubs in Apple's 1.2.4, which says GL_INVALID_ENUM; here they are made (gl_texture3d.cpp)
+glGet*v(GL_TEXTURE_3D, *	The same
+glGet*v(GL_MAX_3D_TEXTURE_SIZE, *	The same
+glIsEnabled(GL_TEXTURE_3D)*	The same
+glEnable(GL_TEXTURE_3D)*	The same
+glDisable(GL_TEXTURE_3D)*	The same
+glBindTexture(GL_TEXTURE_3D, 1)*	The same; test_oracle.cpp frees the name again, for the steps after it
+glTexParameteri(GL_TEXTURE_3D, *	The same
+glGetTexLevelParameteriv(GL_*TEXTURE_3D, *	The same
+glTexImage3D(0x0BAD, *	Apple's stub makes no error; a target that is none is GL_INVALID_ENUM (3.8.1)
+glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA, 3, 2, 2, *	Apple's stub makes no error; a width of 3 is GL_INVALID_VALUE (3.8.1)
+glGet*PACK_SKIP_IMAGES, *	The pixel storage of 3D images is OpenGL 1.2's (3.6.1); Apple's says GL_INVALID_ENUM
+glGet*PACK_IMAGE_HEIGHT, *	The same
+glPixelStorei(GL_UNPACK_SKIP_IMAGES, 1)*	The same
+glPixelStorei(GL_PACK_IMAGE_HEIGHT, 1)*	The same
+glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_R, *	GL_TEXTURE_WRAP_R is a parameter of every texture in OpenGL 1.2 (table 3.17); Apple's says GL_INVALID_ENUM
+glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_WRAP_R, *	The same
+glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 3)*	The level-of-detail clamps and the base and greatest levels are OpenGL 1.2's (3.8.3); Apple's says GL_INVALID_ENUM
+glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_M*_LOD, *	The same
+glGetTexParameter*v(GL_TEXTURE_*D, GL_TEXTURE_*_LEVEL, *	The same
+glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_DEPTH, *	OpenGL 1.2's (6.1.3): 1 for a 2D image; Apple's writes nothing and makes no error
+glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_COMPRESSED_ARB, *	ARB_texture_compression's: 0 for an image not compressed; Apple's writes nothing and makes no error
+glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_IMAGE_SIZE_ARB, *	ARB_texture_compression's: GL_INVALID_OPERATION for an image not compressed; Apple's writes nothing and makes no error
+glGet*v(GL_TEXTURE_COMPRESSION_HINT_ARB, *	ARB_texture_compression, whose calls Apple's 1.2.4 exports as stubs and whose names it refuses; here it is made (gl_compressed.cpp)
+glGet*v(GL_NUM_COMPRESSED_TEXTURE_FORMATS_ARB, *	The same: three S3TC formats
+glGet*v(GL_COMPRESSED_TEXTURE_FORMATS_ARB, *	The same
+glHint(GL_TEXTURE_COMPRESSION_HINT_ARB, *	The same
+glCompressedTex*Image*DARB(*	Apple's stubs make no error; a generic format, a format not compressed or a target that is none is GL_INVALID_ENUM in the extension's text
+glGetCompressedTexImageARB(*	Apple's stub makes no error; an image not compressed is GL_INVALID_OPERATION in the extension's text
+glTexImage2D(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGB_ARB, *	A generic compressed format is taken, and the image kept as GL_RGB; Apple's says GL_INVALID_ENUM
+glGet*v(GL_COLOR_SUM_EXT, *	EXT_secondary_color, which Apple's exports as stubs and has no state for (GL_INVALID_ENUM): made here as its text has it
+glGet*v(GL_CURRENT_SECONDARY_COLOR_EXT, *	The same
+glGet*v(GL_SECONDARY_COLOR_ARRAY_*	The same
+glIsEnabled(GL_COLOR_SUM_EXT)*	The same
+glEnable(GL_COLOR_SUM_EXT)*	The same
+glDisable(GL_COLOR_SUM_EXT)*	The same
+glIsEnabled(GL_SECONDARY_COLOR_ARRAY_EXT)*	The same
+glEnableClientState(GL_SECONDARY_COLOR_ARRAY_EXT)*	The same
+glDisableClientState(GL_SECONDARY_COLOR_ARRAY_EXT)*	The same
+glSecondaryColorPointerEXT(4, *	Apple's stub makes no error; a size other than 3 is GL_INVALID_VALUE in the extension's text
+glSecondaryColorPointerEXT(3, 0x0BAD, *	Apple's stub makes no error; a type that is none is GL_INVALID_ENUM in the extension's text
+glGet*v(GL_LIGHT_MODEL_COLOR_CONTROL, *	OpenGL 1.2's separate specular colour (2.13.1), which Apple's refuses (GL_INVALID_ENUM): made here
+glLightModeli(GL_LIGHT_MODEL_COLOR_CONTROL, *	The same
+# The imaging subset of OpenGL 1.2 (3.6.3, 3.6.5, 6.1.6 to 6.1.10), which Apple's exports as calls that do nothing and whose names it refuses
+glGet*v(GL_CONVOLUTION_*D, *	The imaging subset: a stage that can be enabled; Apple's refuses the name
+glGet*v(GL_SEPARABLE_2D, *	The same
+glGet*v(GL_HISTOGRAM, *	The same
+glGet*v(GL_MINMAX, *	The same
+glGet*v(GL_COLOR_TABLE, *	The same
+glGet*v(GL_POST_CONVOLUTION_*	The same, and the scale and bias after convolution
+glGet*v(GL_POST_COLOR_MATRIX_*	The same, and the scale and bias after the colour matrix
+glGet*v(GL_COLOR_MATRIX*	The colour matrix and its stack's depth; Apple's refuses the names
+glGet*v(GL_MAX_COLOR_MATRIX_STACK_DEPTH, *	The same: 10 here
+glGet*v(GL_TRANSPOSE_COLOR_MATRIX_ARB, *	The same, transposed (GL_ARB_transpose_matrix names it for when the imaging subset is there)
+glIsEnabled(GL_*COLOR_TABLE) -> *	The colour tables can be enabled; Apple's refuses the names
+glEnable(GL_*COLOR_TABLE) -> err=0	The same
+glDisable(GL_*COLOR_TABLE) -> err=0	The same
+glMatrixMode(GL_COLOR) -> err=0	The colour matrix; Apple's refuses the mode
+glPixelTransferf(GL_POST_CO*_RED_SCALE, 2) -> err=0	The scales after convolution and after the colour matrix; Apple's refuses the names
+glColorTable(*-> err=INVALID_*	glColorTable's errors (3.6.3): a target that is none, a width that is no power of two; Apple's does nothing in it
+glGetColorTable*	The table and its state are answered; Apple's writes nothing
+glConvolutionFilter2D(0x0BAD*	A target that is none is an error; Apple's does nothing in it
+glGetConvolution*	The filter and its state are answered; Apple's writes nothing
+glGetSeparableFilter(*	The same
+glHistogram(*-> err=INVALID_*	glHistogram's errors (3.6.3); Apple's does nothing in it
+glGetHistogram*	The counts and the state are answered; Apple's writes nothing
+glResetHistogram(0x0BAD*	A target that is none is an error; Apple's does nothing in it
+glMinmax(0x0BAD*	The same
+glGetMinmax*	The values and the state are answered; Apple's writes nothing
+glResetMinmax(0x0BAD*	The same as glResetHistogram

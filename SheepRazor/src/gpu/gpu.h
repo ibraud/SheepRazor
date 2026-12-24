@@ -39,6 +39,16 @@ void *TargetNew(int w, int h, bool stencil = false);
 bool TargetHasStencil(void *target);
 void TargetDelete(void *target);
 
+// One more colour buffer for 'target', of its size: a target of its own
+// to draw on, clear and read, whose depth and stencil buffers are those of
+// 'target' (a clear of them through either clears them for both). It
+// starts with every channel 0. What is pending for one of the two is not
+// kept in order with the other's: Flush() the one before drawing on the
+// other. It costs what a target does less the depth buffer: the colour
+// texture and the read-back buffer, 4 bytes a pixel each. NULL if it
+// cannot be made. Delete it before 'target'.
+void *TargetNewColor(void *target);
+
 // Pixels are 0xAARRGGBB
 void *TextureNew(int w, int h, const uint32_t *argb);
 void TextureUpdate(void *texture, int w, int h, const uint32_t *argb);
@@ -50,16 +60,43 @@ void TextureDelete(void *texture);
 void *TextureNewLevels(int w, int h, int levels);
 void TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, const uint32_t *argb);
 
+// A 3D texture of w by h by d texels, with room for mipmaps, its contents
+// undefined until updated, and an update of a box of one level: d images
+// of w by h, the nearest first. NULL where Volumes() is false.
+void *TextureNew3D(int w, int h, int d, int levels);
+void TextureUpdateBox(void *texture, int level, int x, int y, int z, int w, int h, int d, const uint32_t *argb);
+
+// Whether the GPU path draws 3D textures and Draw()'s 'more': false where
+// the shaders built into the executable are older (see RAVE_SHADERS_DXIL_MORE)
+bool Volumes();
+
 // How many texture units the GPU path draws: 2, or 1 where the shaders
 // built into the executable have no second sampler (see RAVE_SHADERS_DXIL_UNITS)
 int TextureUnits();
 
-// Triangles: n is a multiple of three
-void Draw(void *target, const State &state, const Vertex *v, int n);
+// Whether the GPU path draws State's combiners (TEXOP_COMBINE): false where
+// the shaders built into the executable are older (see RAVE_SHADERS_DXIL_COMBINE)
+bool Combiners();
+
+// Says that combiners may be drawn later, so that what they need is made
+// ready meanwhile, without waiting here: OpenGL calls it for each context.
+// A draw that comes first waits; one that was never announced makes it then.
+void PrepareCombiners();
+
+// Triangles: n is a multiple of three. 'more' is NULL, or n of them, one
+// for each vertex.
+void Draw(void *target, const State &state, const Vertex *v, int n, const VertexMore *more = NULL);
+// Triangles of an antialiased shape: each fragment's alpha is multiplied by
+// the part of its pixel the shape covers, after texturing and before the
+// alpha test. c[i] goes with v[i] (see Cover), and has its VertexMore.
+void DrawCovered(void *target, const State &state, const Vertex *v, const Cover *c, int n);
 // The whole target; colour is a r g b, depth goes to 1, stencil to
 // 'stencil_value' (only if the target has one)
 void Clear(void *target, bool color, bool depth, const float *argb, bool stencil = false, uint8_t stencil_value = 0);
 void Discard(void *target);			// Forget what was drawn since the last Finish()
+
+// Draw what is pending, the clears too, and read nothing back
+void Flush(void *target);
 
 // Draw what is pending and read the picture back as 0xAARRGGBB
 bool Finish(void *target, uint32_t *pixels);

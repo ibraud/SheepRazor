@@ -16,6 +16,11 @@
  *
  *  "gltest bench [FRAMES]" times the library's share of a frame of 2000
  *  quads instead, five ways; build it with -O3 for that.
+ *  "gltest fill [QUADS] [REPS]" times what the GPU takes for a filled
+ *  pixel, four ways.
+ *  "gltest early" draws only the texture environments' cases, straight
+ *  after the context was made: the combiners' shader may still be in the
+ *  making then, and the draws wait for it.
  *
  *  GL_LOG=file traces the calls as in the emulator. GLTEST_PICTURES=folder
  *  saves what the floor tests drew there, as PPM files.
@@ -29,7 +34,9 @@
 #include "video.h"
 #include "opengl.h"
 #include "gl_context.h"
+#include "gl_imaging.h"
 #include "gpu.h"
+#include "agl_font.h"
 
 #include <math.h>
 #include <initializer_list>
@@ -95,7 +102,7 @@ struct Value {
 
 // Call as the guest does: words in r3 to r10 and then on the stack,
 // floating-point values in f1 to f13
-static uint32 call(int f, std::initializer_list<Value> args = {})
+static uint32 call(uint32 f, std::initializer_list<Value> args = {})
 {
 	GLCall c;
 	memset(&c, 0, sizeof(c));
@@ -907,15 +914,16 @@ static void display_list_tests(uint32 ctx)
 	reset_state();
 	C(glGetError);
 
-	// Names: glGenLists reserves them, glNewList makes a list
+	// Names: glGenLists reserves them, and a reserved name is a list at once,
+	// an empty one, as Apple's OpenGL 1.2.4 has it
 	const uint32 base = C(glGenLists, 3);
 	expect_value("glGenLists(3) gives a name", base != 0, 1);
 	expect_value("glGenLists(0) gives 0", C(glGenLists, 0), 0);
-	expect_value("a reserved name is not a list", C(glIsList, base), GL_FALSE);
+	expect_value("a reserved name is a list", C(glIsList, base), GL_TRUE);
 	C(glNewList, base, GL_COMPILE);
 	C(glEndList);
 	expect_value("a made list is a list", C(glIsList, base), GL_TRUE);
-	expect_value("the next name is not", C(glIsList, base + 1), GL_FALSE);
+	expect_value("a name not reserved is not", C(glIsList, base + 3), GL_FALSE);
 	expect_value("glGenLists does not hand out a name twice", C(glGenLists, 1) != base, 1);
 	const uint32 L0 = C(glGenLists, 12);		// Names for the rest of the tests
 	expect_value("names for the tests", L0 != 0, 1);
@@ -926,9 +934,9 @@ static void display_list_tests(uint32 ctx)
 	expect_value("glEndList outside a list: INVALID_OPERATION", C(glGetError), 0x502);
 	C(glNewList, 0, GL_COMPILE);
 	expect_value("glNewList(0): INVALID_VALUE", C(glGetError), GL_INVALID_VALUE);
-	C(glNewList, L0 + 11, 0x1234);
+	C(glNewList, L0 + 12, 0x1234);
 	expect_value("glNewList with a bad mode: INVALID_ENUM", C(glGetError), GL_INVALID_ENUM);
-	expect_value("...and the name is not made", C(glIsList, L0 + 11), GL_FALSE);
+	expect_value("...and the name is not made", C(glIsList, L0 + 12), GL_FALSE);
 	C(glNewList, L0 + 11, GL_COMPILE);
 	C(glNewList, L0 + 10, GL_COMPILE);
 	expect_value("glNewList inside a list: INVALID_OPERATION", C(glGetError), 0x502);
@@ -1155,11 +1163,16 @@ static uint32 read_pixel(int x, int y)
 	return ReadMacInt8(buf) << 16 | ReadMacInt8(buf + 1) << 8 | ReadMacInt8(buf + 2);
 }
 
-static void expect_pixel(const char *what, int x, int y, uint32 want)
+static void expect_pixel(const char *what, int x, int y, uint32 want, int tolerance = 0)
 {
 	const uint32 got = read_pixel(x, y);
 	checks++;
-	const bool ok = got == want;
+	bool ok = true;
+	for (int shift = 0; shift < 24; shift += 8) {
+		const int d = (int)((got >> shift) & 0xff) - (int)((want >> shift) & 0xff);
+		if (d < -tolerance || d > tolerance)
+			ok = false;
+	}
 	printf("%s  %-46s at %2d,%2d: %06x%s\n", ok ? "ok  " : "FAIL", what, x, y, got, ok ? "" : " (wrong)");
 	if (!ok) {
 		printf("      wanted %06x\n", want);
@@ -1272,10 +1285,487 @@ static void raster_tests()
 	reset_state();
 }
 
+// --- The fragments of pixel rectangles, and the polygon stipple ---
+//
+// OpenGL 1.2.1, 3.6.4 and 3.7: a fragment of glDrawPixels or glBitmap has the
+// raster position's texture coordinates and distance, and is textured and
+// fogged like any other. 3.5.2: the stipple takes fragments of polygons
+// away by the window pixel alone.
+
+static void expect_near(const char *what, int x, int y, uint32 want, int tolerance = 2)
+{
+	const uint32 got = read_pixel(x, y);
+	int worst = 0;
+	for (int k = 0; k < 24; k += 8)
+		worst = std::max(worst, abs((int)((got >> k) & 255) - (int)((want >> k) & 255)));
+	checks++;
+	const bool ok = worst <= tolerance;
+	printf("%s  %-58s at %2d,%2d: %06x%s\n", ok ? "ok  " : "FAIL", what, x, y, got, ok ? "" : " (wrong)");
+	if (!ok) {
+		printf("      wanted %06x\n", want);
+		failures++;
+	}
+}
+
+// --- The imaging subset: pixels through tables, a filter and the colour matrix ---
+
+// The calls go as a PowerPC program passes them (eight words in registers
+// for glSeparableFilter2D, a float among words for glConvolutionParameterf)
+// and the pixels through the GPU; what each stage should give is worked
+// out in tests/opengl/test_imaging.cpp
+static void imaging_tests()
+{
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW); C(glLoadIdentity);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	C(glPixelStorei, 0x0D05, 1);		// GL_PACK_ALIGNMENT
+	namespace I = gl_imaging;
+	const int LUMINANCE = 0x1909;
+
+	// A table that turns the colours over: (10, 200, 128) is (245, 55, 127)
+	const uint32 table = alloc(256 * 3);
+	for (int i = 0; i < 256 * 3; i++)
+		WriteMacInt8(table + i, 255 - i / 3);
+	C(glColorTable, I::COLOR_TABLE, GL_RGB, 256, GL_RGB, GL_UNSIGNED_BYTE, table);
+	expect_value("glColorTable: no error", C(glGetError), 0);
+	clear(0, 0, 0);
+	C(glEnable, I::COLOR_TABLE);
+	C(glRasterPos2i, 4, 4);
+	C(glDrawPixels, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, put_bytes({10, 200, 128}));
+	C(glDisable, I::COLOR_TABLE);
+	expect_pixel("glDrawPixels through a colour table", 4, 4, 0xf5377f);
+
+	// A filter of 1, 1, 1 with the edges repeated: 20, 100, 40 is 140, 160, 180
+	const uint32 row = put_bytes({20, 100, 40});
+	C(glConvolutionFilter2D, I::CONVOLUTION_2D, LUMINANCE, 3, 1, LUMINANCE, GL_FLOAT, put_floats({1, 1, 1}));
+	C(glConvolutionParameteri, I::CONVOLUTION_2D, I::CONVOLUTION_BORDER_MODE, I::REPLICATE_BORDER);
+	C(glEnable, I::CONVOLUTION_2D);
+	C(glRasterPos2i, 10, 4);
+	C(glDrawPixels, 3, 1, LUMINANCE, GL_UNSIGNED_BYTE, row);
+	C(glDisable, I::CONVOLUTION_2D);
+	expect_pixel("a filter with the edges repeated: left", 10, 4, 0x8c8c8c);
+	expect_pixel("...middle", 11, 4, 0xa0a0a0);
+	expect_pixel("...right", 12, 4, 0xb4b4b4);
+	// glConvolutionParameterf takes the mode as a float; with GL_REDUCE one pixel is left
+	C(glConvolutionParameterf, I::CONVOLUTION_2D, I::CONVOLUTION_BORDER_MODE, (float)I::REDUCE);
+	C(glEnable, I::CONVOLUTION_2D);
+	C(glRasterPos2i, 20, 4);
+	C(glDrawPixels, 3, 1, LUMINANCE, GL_UNSIGNED_BYTE, row);
+	C(glDisable, I::CONVOLUTION_2D);
+	expect_pixel("GL_REDUCE: the sum", 20, 4, 0xa0a0a0);
+	expect_pixel("GL_REDUCE: one pixel only", 21, 4, 0x000000);
+
+	// The separable filter: row 1, 2 and column 1, 3 over 10, 20 below 5, 8 is 113
+	C(glSeparableFilter2D, I::SEPARABLE_2D, LUMINANCE, 2, 2, LUMINANCE, GL_FLOAT, put_floats({1, 2}), put_floats({1, 3}));
+	C(glEnable, I::SEPARABLE_2D);
+	C(glRasterPos2i, 30, 4);
+	C(glDrawPixels, 2, 2, LUMINANCE, GL_UNSIGNED_BYTE, put_bytes({10, 20, 5, 8}));
+	C(glDisable, I::SEPARABLE_2D);
+	expect_pixel("the separable filter", 30, 4, 0x717171);
+
+	// The colour matrix: red and blue changed over, and counted by the
+	// histogram and the minimum and maximum on the way
+	C(glMatrixMode, I::MATRIX_MODE_COLOR);
+	C(glLoadMatrixf, put_floats({0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1}));
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glHistogram, I::HISTOGRAM, 2, GL_RGB, 0);
+	C(glMinmax, I::MINMAX, GL_RGB, 0);
+	C(glEnable, I::HISTOGRAM);
+	C(glEnable, I::MINMAX);
+	C(glRasterPos2i, 40, 4);
+	C(glDrawPixels, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, put_bytes({255, 51, 0}));
+	C(glDisable, I::HISTOGRAM);
+	C(glDisable, I::MINMAX);
+	C(glMatrixMode, I::MATRIX_MODE_COLOR); C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+	expect_pixel("the colour matrix", 40, 4, 0x0033ff);
+	const uint32 counts = alloc(16);
+	C(glGetHistogram, I::HISTOGRAM, 1, GL_RGB, GL_UNSIGNED_SHORT, counts);
+	expect_value("the histogram: red (0) in entry 0", ReadMacInt16(counts), 1);
+	expect_value("the histogram: blue (1) in entry 1", ReadMacInt16(counts + 10), 1);
+	const uint32 ends = alloc(24);
+	C(glGetMinmax, I::MINMAX, 1, GL_RGB, GL_FLOAT, ends);
+	expect_value("the minimum of green is 0.2", fabsf(read_float(ends + 4) - 0.2f) < 1e-6f, 1);
+	expect_value("the maximum of blue is 1", read_float(ends + 20) == 1.0f, 1);
+	expect_value("the imaging tests: no error", C(glGetError), 0);
+}
+
+
+static void pixel_fragment_tests()
+{
+	enum { GL_POLYGON_STIPPLE = 0xb42, GL_GREATER = 0x204 };
+	printf("\nPixel rectangles textured and fogged; the polygon stipple\n");
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW); C(glLoadIdentity);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	// Red, green; blue, white above them
+	const uint32 img = put_bytes({255, 0, 0, 255,  0, 255, 0, 255,   0, 0, 255, 255,  255, 255, 255, 255});
+	const uint32 glyph = put_bytes({0x80, 0x01});
+	// The texture: (128, 255, 64) opaque at (0.25, 0.25), (255, 128, 0) at alpha 128 at (0.75, 0.25)
+	const uint32 tex = texture(2, 2, {{0x80ff40ffu, 0xff800080u, 0x0000ffffu, 0xffffff40u}});
+	C(glEnable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+	clear(0, 0, 0);
+	C(glTexCoord2f, 0.25, 0.25);
+	C(glRasterPos2i, 4, 4);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels, GL_MODULATE: red times the texel", 4, 4, 0x800000);
+	expect_near("...green", 5, 4, 0x00ff00);
+	expect_near("...blue", 4, 5, 0x000040);
+	expect_near("...white", 5, 5, 0x80ff40);
+	C(glTexCoord2f, 0.75, 0.25);
+	C(glRasterPos2i, 10, 4);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels, GL_REPLACE: the texel at the raster coordinates", 10, 4, 0xff8000);
+	expect_near("...for every pixel", 11, 5, 0xff8000);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+	C(glRasterPos2i, 16, 4);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels, GL_DECAL: the texel over red by its alpha", 16, 4, 0xff4000);
+	expect_near("...over blue", 16, 5, 0x80407f);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+	// glBitmap in yellow, modulated; then under the alpha test, which sees the texture's alpha
+	C(glColor3f, 1, 1, 0);
+	C(glTexCoord2f, 0.25, 0.25);
+	C(glRasterPos2i, 24, 4);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	expect_near("glBitmap, GL_MODULATE: yellow times the texel", 24, 4, 0x80ff00);
+	expect_near("...a clear bit draws nothing", 25, 4, 0x000000);
+	C(glEnable, GL_ALPHA_TEST);
+	C(glTexCoord2f, 0.75, 0.25);
+	C(glAlphaFunc, GL_GREATER, 0.6f);
+	C(glRasterPos2i, 34, 4);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	expect_near("glBitmap: the texture's alpha fails the alpha test", 34, 4, 0x000000);
+	C(glAlphaFunc, GL_GREATER, 0.4f);
+	C(glRasterPos2i, 34, 8);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	expect_near("...or passes it", 34, 8, 0xff8000);
+	C(glDisable, GL_ALPHA_TEST);
+	C(glColor3f, 1, 1, 1);
+
+	// Fog: linear from 0 to 1, blue; the raster position a quarter in
+	C(glEnable, GL_FOG);
+	C(glFogi, GL_FOG_MODE, 0x2601);
+	C(glFogf, GL_FOG_START, 0.0f);
+	C(glFogf, GL_FOG_END, 1.0f);
+	C(glFogfv, GL_FOG_COLOR, put_floats({0, 0, 1, 1}));
+	C(glTexCoord2f, 0.25, 0.25);
+	C(glRasterPos3f, 44.0, 4.0, -0.25);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels, textured and fogged: white", 45, 5, 0x60bf70);
+	expect_near("...red", 44, 4, 0x600040);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glRasterPos3f, 50.0, 4.0, -0.25);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels, fogged: red a quarter of the way to blue", 50, 4, 0xbf0040);
+	expect_near("...green", 51, 4, 0x00bf40);
+	C(glColor3f, 0, 1, 0);
+	C(glRasterPos3f, 54.0, 4.0, -0.25);
+	C(glBitmap, 8, 2, 0.0f, 0.0f, 0.0f, 0.0f, glyph);
+	expect_near("glBitmap, fogged", 54, 4, 0x00bf40);
+	C(glDisable, GL_FOG);
+	C(glColor3f, 1, 1, 1);
+
+	// Both units: unit 1's texel (0, 255, 255) at its own raster coordinates
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	const uint32 tex1 = texture(2, 2, {{0xff0000ffu, 0x00ffffffu, 0xff0000ffu, 0xff0000ffu}});
+	C(glEnable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glMultiTexCoord2fARB, GL_TEXTURE0_ARB, 0.25f, 0.25f);
+	C(glMultiTexCoord2fARB, GL_TEXTURE1_ARB, 0.75f, 0.25f);
+	C(glRasterPos2i, 4, 12);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+	expect_near("glDrawPixels with two units: white through both", 5, 13, 0x00ff40);
+	expect_near("...green", 5, 12, 0x00ff00);
+
+	// The polygon stipple with both units still on: even rows 10101010, odd rows 01010101, row 0 all set
+	const uint32 pattern = alloc(128);
+	for (int i = 0; i < 128; i++)
+		WriteMacInt8(pattern + i, i < 4 ? 0xff : (i / 4) % 2 ? 0x55 : 0xaa);
+	C(glPolygonStipple, pattern);
+	C(glEnable, GL_POLYGON_STIPPLE);
+	clear(0, 0, 0);
+	quad_units(8, 8, 40, 40, false);
+	// Near the quad's corner the texels are (128, 255, 64) and red
+	expect_near("stipple with two units: a set bit, textured by both", 10, 10, 0x800000);
+	expect_near("...a clear bit", 11, 10, 0x000000);
+	expect_near("...the next row is the other way", 11, 11, 0x800000);
+	expect_near("...and 10, 11", 10, 11, 0x000000);
+	C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	C(glDisable, GL_TEXTURE_2D);
+	// Untextured, with an alpha of 0 and no blending: the stipple alone decides
+	clear(0, 0, 0);
+	C(glColor4f, 0.0, 0.0, 1.0, 0.0);
+	quad(8, 8, 40, 40);
+	expect_near("stipple, a colour of alpha 0: still drawn where set", 10, 10, 0x0000ff);
+	expect_near("...not where clear", 11, 10, 0x000000);
+	expect_near("...row 0 comes again at window row 32", 11, 32, 0x0000ff);
+	expect_near("...row 31 below it", 10, 31, 0x000000);
+	expect_near("...row 31, an odd pixel", 11, 31, 0x0000ff);
+	C(glColor4f, 1.0, 1.0, 1.0, 1.0);
+	C(glDisable, GL_POLYGON_STIPPLE);
+	clear(0, 0, 0);
+	quad(8, 8, 40, 40);
+	expect_near("stipple off", 11, 10, 0xffffff);
+	C(glDeleteTextures, 1, put_ints({(int32)tex}));
+	C(glDeleteTextures, 1, put_ints({(int32)tex1}));
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 4);
+	reset_state();
+}
+
 // --- Fog ---
 
 // A white quad over the window at object depth z; with the identity matrices
 // the eye depth is |z|. The centre pixel is checked after the swap.
+// --- The auxiliary buffers: GL_AUX0 to GL_AUX3, colour buffers of their
+// own that share the context's depth and stencil buffers ---
+
+enum {
+	GL_AUX0 = 0x409, GL_AUX1, GL_AUX2, GL_AUX3, GL_DRAW_BUFFER = 0xc01, GL_READ_BUFFER = 0xc02, GL_COLOR = 0x1800,
+	GL_PIXEL_MODE_BIT = 0x20
+};
+
+static void aux_quad(float x0, float y0, float x1, float y1, float z, float r, float g, float b, float a = 1)
+{
+	C(glColor4f, r, g, b, a);
+	quad(x0, y0, x1, y1, z);
+}
+
+static void aux_tests(uint32 ctx)
+{
+	const uint32 out = alloc(16);
+	Port aw = make_port(300, 50, 64, 64);
+	fill_screen(0x404040);
+	const uint32 apix = C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, 16,
+		AGL_STENCIL_SIZE, 8, 7, 4, AGL_NONE}));
+	const uint32 actx = C(aglCreateContext, apix, 0);
+	expect_value("aux: aglSetDrawable", C(aglSetDrawable, actx, aw.port), 1);
+	expect_value("aux: aglSetCurrentContext", C(aglSetCurrentContext, actx), 1);
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);		// Window coordinates, one unit a pixel
+	C(glMatrixMode, GL_MODELVIEW); C(glLoadIdentity);
+
+	// Each buffer keeps its own picture; a new one is black
+	clear(1, 0, 0);
+	C(glReadBuffer, GL_AUX0);
+	expect_value("aux: glReadBuffer(GL_AUX0)", C(glGetError), 0);
+	expect_pixel("aux: a buffer never drawn to is black", 10, 10, 0x000000);
+	C(glDrawBuffer, GL_AUX0);
+	expect_value("aux: glDrawBuffer(GL_AUX0)", C(glGetError), 0);
+	expect_value("aux: GL_DRAW_BUFFER", (C(glGetIntegerv, GL_DRAW_BUFFER, out), ReadMacInt32(out)), GL_AUX0);
+	C(glClearColor, 0, 1, 0, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	expect_pixel("aux: cleared green", 10, 10, 0x00ff00);
+	C(glReadBuffer, GL_BACK);
+	expect_pixel("aux: the back buffer is still red", 10, 10, 0xff0000);
+	for (int i = 1; i < 4; i++) {
+		C(glDrawBuffer, GL_AUX0 + i);
+		C(glClearColor, 0, 0, i / 4.0f, 1);
+		C(glClear, GL_COLOR_BUFFER_BIT);
+	}
+	for (int i = 1; i < 4; i++) {
+		C(glReadBuffer, GL_AUX0 + i);
+		char what[60];
+		snprintf(what, sizeof(what), "aux: buffer %d has its own colour", i);
+		expect_pixel(what, 20, 20, (uint32)(i * 255 / 4.0f + 0.5f), 1);
+	}
+	C(glReadBuffer, GL_AUX0);
+	expect_pixel("aux: and buffer 0 is still green", 20, 20, 0x00ff00);
+
+	// The scissor box and the colour mask apply to a clear of one
+	C(glDrawBuffer, GL_AUX0);
+	C(glEnable, GL_SCISSOR_TEST);
+	C(glScissor, 8, 8, 8, 8);
+	C(glColorMask, 1, 0, 0, 1);
+	C(glClearColor, 1, 0, 1, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glColorMask, 1, 1, 1, 1);
+	C(glDisable, GL_SCISSOR_TEST);
+	expect_pixel("aux: a masked clear in the scissor box: red added", 10, 10, 0xffff00);
+	expect_pixel("aux: ...and not outside it", 20, 20, 0x00ff00);
+
+	// The depth buffer is the context's one: what the back buffer's
+	// drawing left in it hides what is drawn to an auxiliary buffer
+	C(glDrawBuffer, GL_BACK);
+	C(glReadBuffer, GL_BACK);
+	C(glEnable, GL_DEPTH_TEST);
+	C(glDepthFunc, GL_LESS);
+	clear(1, 0, 0);
+	aux_quad(0, 0, 32, 64, 0.5f, 0, 0, 1);		// Near, the left half, blue
+	C(glDrawBuffer, GL_AUX1);
+	C(glClearColor, 0, 0, 0, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	aux_quad(0, 0, 64, 64, 0, 1, 1, 1);			// Farther, everywhere, white
+	C(glReadBuffer, GL_AUX1);
+	expect_pixel("aux: depth from the back buffer's drawing hides", 16, 32, 0x000000);
+	expect_pixel("aux: ...and lets through where there was none", 48, 32, 0xffffff);
+	C(glReadBuffer, GL_BACK);
+	expect_pixel("aux: the back buffer has its own drawing", 16, 32, 0x0000ff);
+	expect_pixel("aux: ...and none of the other's", 48, 32, 0xff0000);
+	// And the other way: the depth drawn through the auxiliary buffer hides in the back
+	C(glDrawBuffer, GL_BACK);
+	aux_quad(0, 0, 64, 64, -0.5f, 0, 1, 0);		// Farthest: hidden everywhere
+	expect_pixel("aux: its depth hides in the back buffer too", 48, 32, 0xff0000);
+	// A clear of depth through an auxiliary buffer clears the one there is
+	C(glDrawBuffer, GL_AUX1);
+	C(glClear, GL_DEPTH_BUFFER_BIT);
+	C(glDrawBuffer, GL_BACK);
+	aux_quad(0, 0, 64, 64, -0.5f, 0, 1, 0);
+	expect_pixel("aux: depth cleared through one is cleared for all", 48, 32, 0x00ff00);
+	C(glDisable, GL_DEPTH_TEST);
+
+	// The stencil buffer too
+	C(glDrawBuffer, GL_BACK);
+	C(glClearStencil, 0);
+	C(glClear, GL_STENCIL_BUFFER_BIT);
+	C(glEnable, GL_STENCIL_TEST);
+	C(glStencilFunc, GL_ALWAYS, 1, 0xff);
+	C(glStencilOp, GL_KEEP, GL_KEEP, GL_REPLACE);
+	aux_quad(0, 0, 32, 64, 0, 0, 0, 1);			// Stencil 1 in the left half
+	C(glDrawBuffer, GL_AUX2);
+	C(glStencilFunc, GL_EQUAL, 1, 0xff);
+	C(glStencilOp, GL_KEEP, GL_KEEP, GL_KEEP);
+	aux_quad(0, 0, 64, 64, 0, 1, 1, 0);			// Yellow where the stencil is 1
+	C(glDisable, GL_STENCIL_TEST);
+	C(glReadBuffer, GL_AUX2);
+	expect_pixel("aux: the stencil set through the back buffer passes", 16, 32, 0xffff00);
+	expect_pixel("aux: ...and stops elsewhere", 48, 32, 0x000080, 1);
+
+	// Blending is with the buffer drawn to
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	aux_quad(32, 0, 64, 64, 0, 1, 0, 0, 0.5f);	// Half red over its blue of 0.5
+	C(glDisable, GL_BLEND);
+	expect_pixel("aux: blending with what the buffer holds", 48, 32, 0x800040, 1);
+
+	// glCopyPixels: from the read buffer to the draw buffer
+	C(glColor4f, 1, 1, 1, 1);
+	C(glReadBuffer, GL_AUX0);
+	C(glDrawBuffer, GL_AUX3);
+	C(glRasterPos2i, 40, 40);
+	C(glCopyPixels, 8, 8, 4, 4, GL_COLOR);
+	C(glReadBuffer, GL_AUX3);
+	expect_pixel("aux: glCopyPixels from buffer 0 to buffer 3", 41, 41, 0xffff00);
+	expect_pixel("aux: ...and no further", 45, 41, 0x0000bf, 1);
+	C(glDrawBuffer, GL_BACK);
+	C(glRasterPos2i, 2, 2);
+	C(glCopyPixels, 40, 40, 4, 4, GL_COLOR);
+	C(glReadBuffer, GL_BACK);
+	expect_pixel("aux: glCopyPixels from buffer 3 to the back", 3, 3, 0xffff00);
+	C(glReadBuffer, GL_AUX0);
+	C(glDrawBuffer, GL_AUX0);
+	C(glRasterPos2i, 50, 50);
+	C(glCopyPixels, 8, 8, 4, 4, GL_COLOR);
+	expect_pixel("aux: glCopyPixels within one buffer", 51, 51, 0xffff00);
+
+	// glDrawPixels and glBitmap
+	C(glDrawBuffer, GL_AUX3);
+	C(glReadBuffer, GL_AUX3);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 4);
+	C(glRasterPos2i, 4, 4);
+	C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE,
+		put_bytes({255, 0, 0, 255,  0, 255, 0, 255,   0, 0, 255, 255,  255, 255, 255, 255}));
+	expect_pixel("aux: glDrawPixels: bottom left red", 4, 4, 0xff0000);
+	expect_pixel("aux: ...top right white", 5, 5, 0xffffff);
+	C(glColor4f, 0, 1, 1, 1);
+	C(glRasterPos2i, 20, 4);
+	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, put_bytes({0xf0, 0, 0, 0}));
+	expect_pixel("aux: glBitmap: a set bit in the raster colour", 21, 4, 0x00ffff);
+	expect_pixel("aux: ...a clear bit left alone", 26, 4, 0x0000bf, 1);
+	C(glReadBuffer, GL_BACK);
+	expect_pixel("aux: the back buffer got none of it", 21, 4, 0x0000ff);
+	C(glColor4f, 1, 1, 1, 1);
+
+	// glCopyTexImage2D takes the read buffer's picture
+	C(glReadBuffer, GL_AUX0);
+	C(glDrawBuffer, GL_BACK);
+	const uint32 name = alloc(4);
+	C(glGenTextures, 1, name);
+	C(glBindTexture, GL_TEXTURE_2D, ReadMacInt32(name));
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	C(glCopyTexImage2D, GL_TEXTURE_2D, 0, GL_RGB, 16, 16, 8, 8, 0);
+	expect_value("aux: glCopyTexImage2D", C(glGetError), 0);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	quad(32, 32, 48, 48);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glBindTexture, GL_TEXTURE_2D, 0);
+	C(glDeleteTextures, 1, name);
+	C(glReadBuffer, GL_BACK);
+	expect_pixel("aux: a texture copied from buffer 0, drawn in the back", 40, 40, 0x00ff00);
+
+	// The attribute stack brings both buffers back
+	C(glDrawBuffer, GL_AUX1);
+	C(glReadBuffer, GL_AUX2);
+	C(glPushAttrib, GL_COLOR_BUFFER_BIT | GL_PIXEL_MODE_BIT);
+	C(glDrawBuffer, GL_BACK);
+	C(glReadBuffer, GL_BACK);
+	C(glPopAttrib);
+	expect_value("aux: glPopAttrib: the draw buffer", (C(glGetIntegerv, GL_DRAW_BUFFER, out), ReadMacInt32(out)), GL_AUX1);
+	expect_value("aux: glPopAttrib: the read buffer", (C(glGetIntegerv, GL_READ_BUFFER, out), ReadMacInt32(out)), GL_AUX2);
+	expect_pixel("aux: ...and reads come from it", 16, 32, 0xffff00);
+	C(glClearColor, 1, 0, 1, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glReadBuffer, GL_AUX1);
+	expect_pixel("aux: ...and drawing goes to it", 16, 32, 0xff00ff);
+
+	// A swap shows the back buffer, whatever is drawn to
+	C(glDrawBuffer, GL_BACK);
+	C(glReadBuffer, GL_BACK);
+	C(glClearColor, 0, 0.5f, 1, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	C(glDrawBuffer, GL_AUX0);
+	C(glClearColor, 1, 1, 1, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT);
+	C(aglSwapBuffers, actx);
+	C(glGetError);
+	GLVBL();
+	expect("aux: a swap shows the back buffer", aw, 30, 30, 0x0080ff);
+	C(glReadBuffer, GL_AUX0);
+	expect_pixel("aux: the swap leaves the auxiliary buffer", 30, 30, 0xffffff);
+	C(glReadBuffer, GL_AUX3);
+	expect_pixel("aux: ...and the others", 4, 4, 0xff0000);
+
+	// The window shrinks: the buffers are the new size, and black again
+	WriteMacInt16(aw.port + 20, 32);
+	expect_value("aux: aglUpdateContext", C(aglUpdateContext, actx), 1);
+	C(glClearColor, 0, 1, 0, 1);
+	C(glClear, GL_DEPTH_BUFFER_BIT);		// A call, so that the new size is taken
+	expect_value("aux: after a new size the draw buffer stays", (C(glGetIntegerv, GL_DRAW_BUFFER, out), ReadMacInt32(out)), GL_AUX0);
+	C(glReadBuffer, GL_AUX0);
+	expect_pixel("aux: after a new size a buffer is black", 10, 10, 0x000000);
+	C(glViewport, 0, 0, 64, 32);
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, 64, 0, 32, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+	aux_quad(0, 0, 64, 16, 0, 0, 1, 0);
+	expect_pixel("aux: ...and drawn to at that size", 60, 10, 0x00ff00);
+	expect_pixel("aux: ...its top half left", 60, 20, 0x000000);
+	C(glDrawBuffer, GL_BACK);
+	C(glReadBuffer, GL_BACK);
+
+	C(glGetError);
+	C(aglSetCurrentContext, ctx);
+	C(aglDestroyContext, actx);
+	C(aglDestroyPixelFormat, apix);
+	reset_state();
+}
+
 static void fog_check(uint32 ctx, const Port &win, const char *what, float z, uint32 want, int tolerance = 3)
 {
 	reset_state();
@@ -1284,6 +1774,792 @@ static void fog_check(uint32 ctx, const Port &win, const char *what, float z, ui
 	quad(-1, -1, 1, 1, z);
 	C(aglSwapBuffers, ctx);
 	expect(what, win, 32, 32, want, tolerance);
+}
+
+// A pretend font for aglUseFont, in place of the guest's QuickDraw: each
+// character a full block 4 wide and 6 high that goes one row below the
+// baseline, in a QuickDraw bitmap with other bits clear; the pen moves 8
+bool agl_font::Glyphs(int, int, int, int first, int count, std::vector<Glyph> &out)
+{
+	out.assign(count, Glyph());
+	for (int i = 0; i < count; i++) {
+		uint8 bits[4 * 16];
+		memset(bits, 0, sizeof(bits));
+		if (first + i != ' ')
+			for (int y = 5; y < 11; y++)		// Baseline at 10: rows 5 to 9 above it, row 10 below
+				bits[y * 4 + 1] = 0x0f;			// Columns 12 to 15; the pen at 12
+		Crop(bits, 4, 32, 16, 12, 10, out[i]);
+		out[i].xmove = 8;
+	}
+	return true;
+}
+
+// aglUseFont's lists draw the characters and move the raster position;
+// aglSetOffScreen draws into the guest's memory
+static void agl_tests(uint32 ctx, const Port &win)
+{
+	printf("\naglUseFont, aglSetOffScreen\n");
+	reset_state();
+	clear(0, 0, 0);
+	expect_value("aglUseFont", C(aglUseFont, ctx, 0, 0, 12, 'A', 3, 1000), 1);
+	expect_value("its lists are there", C(glIsList, 1000) + C(glIsList, 1002), 2);
+	expect_value("and no more", C(glIsList, 1003), 0);
+	C(glColor3f, 1, 1, 0);
+	C(glRasterPos2f, -0.5f, 0);			// Window 16, 32
+	C(glPixelStorei, 0x0cf5, 8);		// GL_UNPACK_ALIGNMENT: the lists' bits are not the application's
+	const uint32 text = alloc(4);
+	WriteMacInt8(text, 'A'); WriteMacInt8(text + 1, 'C');
+	C(glListBase, 1000 - 'A');
+	C(glCallLists, 2, 0x1401, text);	// GL_UNSIGNED_BYTE
+	C(glPixelStorei, 0x0cf5, 4);
+	C(aglSwapBuffers, ctx);
+	// The window's y runs down: OpenGL's row 32 is the window's 31
+	expect("the first character at the raster position", win, 17, 30, 0xffff00);
+	expect("...its row below the baseline", win, 17, 32, 0xffff00);
+	expect("...and no lower", win, 17, 33, 0x000000);
+	expect("...4 wide", win, 20, 30, 0x000000);
+	expect("the second 8 further on", win, 25, 30, 0xffff00);
+	const uint32 pos = alloc(16);
+	C(glGetFloatv, 0x0b07, pos);		// GL_CURRENT_RASTER_POSITION
+	uint32 u = ReadMacInt32(pos);
+	float x;
+	memcpy(&x, &u, 4);
+	expect_value("the raster position has moved by both", (int)x, 32);
+	expect_value("aglUseFont with a count of -1 is nothing, and no error", C(aglUseFont, ctx, 0, 0, 12, 'A', -1, 1000), 1);
+	C(glDeleteLists, 1000, 3);
+
+	// A context in memory: 16 by 8 pixels of 32 bits, rows 80 bytes apart
+	expect_value("aglSetOffScreen with a window's format: refused", C(aglSetOffScreen, ctx, 16, 8, 80, alloc(640)), 0);
+	expect_value("...with AGL_BAD_DRAWABLE", C(aglGetError), 10005);
+	C(aglSetDrawable, ctx, win.port);
+	const uint32 opix = C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, 53, 50, 32, AGL_NONE}));	// AGL_OFFSCREEN, AGL_PIXEL_SIZE
+	expect_value("a format for memory", opix != 0, 1);
+	const uint32 octx = C(aglCreateContext, opix, 0);
+	const uint32 mem = alloc(640);
+	memset(Mac2HostAddr(mem), 0x55, 640);
+	expect_value("aglSetOffScreen with rows too short: refused", C(aglSetOffScreen, octx, 16, 8, 60, mem), 0);
+	expect_value("...with AGL_BAD_OFFSCREEN", C(aglGetError), 10011);
+	expect_value("aglSetOffScreen", C(aglSetOffScreen, octx, 16, 8, 80, mem), 1);
+	C(aglSetCurrentContext, octx);
+	const uint32 vp = alloc(16);
+	C(glGetIntegerv, GL_VIEWPORT, vp);
+	expect_value("its viewport is the memory's size", ReadMacInt32(vp + 8) * 100 + ReadMacInt32(vp + 12), 1608);
+	clear(0, 0, 1);
+	C(glColor3f, 1, 0, 0);
+	quad(-1, 0, 0, 1);					// The top left quarter
+	C(glFinish);
+	expect_value("glFinish: the top left pixel in memory", ReadMacInt32(mem) & 0xffffff, 0xff0000);
+	expect_value("...the top right", ReadMacInt32(mem + 15 * 4) & 0xffffff, 0x0000ff);
+	expect_value("...the bottom left, 7 rows on", ReadMacInt32(mem + 7 * 80) & 0xffffff, 0x0000ff);
+	expect_value("...and nothing past a row's pixels", ReadMacInt32(mem + 16 * 4), 0x55555555);
+	C(aglSetCurrentContext, ctx);
+	C(aglDestroyContext, octx);
+	C(aglDestroyPixelFormat, opix);
+
+	// AGL_SWAP_RECT: a swap puts only the rectangle into the window, x and y
+	// from the window's bottom left (as Apple's 1.2.4 does in a guest: of
+	// 40, 30, 120, 90 in a window of 320 by 240 it changed columns 40 to
+	// 159 and rows 120 to 209 from the top)
+	reset_state();
+	clear(1, 0, 0);
+	C(aglSwapBuffers, ctx);
+	expect_value("aglSetInteger AGL_SWAP_RECT", C(aglSetInteger, ctx, 200, put_ints({8, 4, 20, 10})), 1);
+	expect_value("aglEnable AGL_SWAP_RECT", C(aglEnable, ctx, 200), 1);
+	clear(0, 1, 0);
+	C(aglSwapBuffers, ctx);
+	expect("swap rect: inside, its bottom left", win, 8, 59, 0x00ff00, 0);
+	expect("swap rect: inside, its top right", win, 27, 50, 0x00ff00, 0);
+	expect("swap rect: left of it", win, 7, 55, 0xff0000, 0);
+	expect("swap rect: right of it", win, 28, 55, 0xff0000, 0);
+	expect("swap rect: above it", win, 15, 49, 0xff0000, 0);
+	expect("swap rect: below it", win, 15, 60, 0xff0000, 0);
+	C(aglSetInteger, ctx, 200, put_ints({50, 50, 100, 100}));
+	clear(0, 0, 1);
+	C(aglSwapBuffers, ctx);
+	expect("swap rect: one past the window is cut to it", win, 63, 0, 0x0000ff, 0);
+	expect("...and its inner corner", win, 50, 13, 0x0000ff, 0);
+	expect("...and no more", win, 49, 14, 0xff0000, 0);
+	C(aglDisable, ctx, 200);
+	C(aglSwapBuffers, ctx);
+	expect("swap rect off: the whole picture", win, 2, 2, 0x0000ff, 0);
+
+	// AGL_BUFFER_RECT: the drawable is the rectangle of the window, x and y
+	// from its bottom left, and the viewport stays as it was (as Apple's
+	// 1.2.4 has it: in a guest window of 320 by 240, the rectangle 40, 30,
+	// 120, 90 was cleared and nothing else, and the triangle drawn round
+	// the viewport's middle showed only a corner in it)
+	clear(1, 0, 0);
+	C(aglSwapBuffers, ctx);
+	C(aglSetInteger, ctx, 202, put_ints({8, 4, 20, 10}));
+	expect_value("aglEnable AGL_BUFFER_RECT", C(aglEnable, ctx, 202), 1);
+	C(aglUpdateContext, ctx);
+	clear(0, 1, 0);
+	C(glColor4f, 0, 0, 1, 1);
+	quad(-1, -1, -0.5f, -0.75f);			// 16 by 8 pixels of the 64 by 64 viewport, from its bottom left
+	C(aglSwapBuffers, ctx);
+	expect("buffer rect: the quad at its bottom left", win, 8, 59, 0x0000ff, 0);
+	expect("buffer rect: the quad's top right", win, 23, 52, 0x0000ff, 0);
+	expect("buffer rect: cleared beside the quad", win, 24, 55, 0x00ff00, 0);
+	expect("buffer rect: cleared at its top right", win, 27, 50, 0x00ff00, 0);
+	expect("buffer rect: the window left of it stays", win, 7, 55, 0xff0000, 0);
+	expect("buffer rect: right of it", win, 28, 55, 0xff0000, 0);
+	expect("buffer rect: above it", win, 15, 49, 0xff0000, 0);
+	expect("buffer rect: below it", win, 15, 60, 0xff0000, 0);
+	const uint32 view = put_ints({0, 0, 0, 0});
+	C(glGetIntegerv, GL_VIEWPORT, view);
+	expect_value("buffer rect: the viewport stays the window's", ReadMacInt32(view + 8), 64);
+	C(aglDisable, ctx, 202);
+	C(aglUpdateContext, ctx);
+	clear(1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	expect("buffer rect off: the whole window again", win, 2, 2, 0xffffff, 0);
+	expect("...and its other corner", win, 61, 61, 0xffffff, 0);
+	expect_value("no AGL error", C(aglGetError), 0);
+}
+
+// Blend equations, logic ops, the GL_BLEND environment and the LOD bias
+// on the GPU. What is wanted is what Apple's OpenGL 1.2.4 drew for the same
+// calls, but for a subtraction that goes below nothing, which it drew as
+// 255 and we draw as 0.
+enum {
+	GL_FUNC_ADD_EXT = 0x8006, GL_MIN_EXT = 0x8007, GL_MAX_EXT = 0x8008, GL_FUNC_SUBTRACT_EXT = 0x800a,
+	GL_FUNC_REVERSE_SUBTRACT_EXT = 0x800b, GL_COLOR_LOGIC_OP = 0xbf2, GL_CLEAR = 0x1500, GL_COPY = 0x1503,
+	GL_TEXTURE_ENV_COLOR = 0x2201, GL_TEXTURE_FILTER_CONTROL_EXT = 0x8500, GL_TEXTURE_LOD_BIAS_EXT = 0x8501, GL_ONE = 1
+};
+
+// A quad of one colour over another, the second drawn with 'cap' enabled
+static void over_check(uint32 ctx, const Port &win, const char *what, uint32 cap, const float *dst, const float *src, uint32 want,
+	int tolerance = 3)
+{
+	clear(0, 0, 0);
+	C(glDisable, cap);
+	C(glColor4f, dst[0], dst[1], dst[2], dst[3]);
+	quad(-1, -1, 1, 1);
+	C(glEnable, cap);
+	C(glColor4f, src[0], src[1], src[2], src[3]);
+	quad(-1, -1, 1, 1);
+	C(glDisable, cap);
+	C(aglSwapBuffers, ctx);
+	expect(what, win, 32, 32, want, tolerance);
+}
+
+// OpenGL's logic ops on the bits of any colours (OpenGL 1.2.1, 4.1.9). What is
+// wanted is worked out here, from the numbers an 8-bit target keeps.
+static uint32 logic_result(int op, uint32 s, uint32 d)
+{
+	switch (op) {
+	case 0: return 0;
+	case 1: return s & d;
+	case 2: return s & ~d & 0xffffff;
+	case 3: return s;
+	case 4: return ~s & d;
+	case 5: return d;
+	case 6: return s ^ d;
+	case 7: return s | d;
+	case 8: return ~(s | d) & 0xffffff;
+	case 9: return ~(s ^ d) & 0xffffff;
+	case 10: return ~d & 0xffffff;
+	case 11: return (s | ~d) & 0xffffff;
+	case 12: return ~s & 0xffffff;
+	case 13: return (~s | d) & 0xffffff;
+	case 14: return ~(s & d) & 0xffffff;
+	}
+	return 0xffffff;
+}
+
+static void color_bytes(uint32 rgb)
+{
+	C(glColor4f, (rgb >> 16 & 255) / 255.0, (rgb >> 8 & 255) / 255.0, (rgb & 255) / 255.0, 1.0);
+}
+
+static void logic_bit_tests(uint32 ctx, const Port &win)
+{
+	static const char *const op_names[16] = {"GL_CLEAR", "GL_AND", "GL_AND_REVERSE", "GL_COPY", "GL_AND_INVERTED", "GL_NOOP",
+		"GL_XOR", "GL_OR", "GL_NOR", "GL_EQUIV", "GL_INVERT", "GL_OR_REVERSE", "GL_COPY_INVERTED", "GL_OR_INVERTED",
+		"GL_NAND", "GL_SET"};
+	// Colours with bits of every kind in each channel
+	const uint32 d = 0x9c5a33, s = 0xc6a50f;
+	char what[100];
+	for (int op = 0; op < 16; op++) {
+		clear(0, 0, 0);
+		C(glDisable, GL_COLOR_LOGIC_OP);
+		color_bytes(d);
+		quad(-1, -1, 1, 1);
+		C(glEnable, GL_COLOR_LOGIC_OP);
+		C(glLogicOp, GL_CLEAR + op);
+		color_bytes(s);
+		quad(-1, -1, 0, 1);
+		C(aglSwapBuffers, ctx);
+		snprintf(what, sizeof(what), "logic op %s on the bits of %06x and %06x", op_names[op], s, d);
+		expect(what, win, 16, 32, logic_result(op, s, d), 0);
+		expect("  and the frame beside it stays", win, 48, 32, d, 0);
+	}
+	// GL_XOR drawn twice gives the frame back: in two draws, and in one whose
+	// quads lie over each other; three times, it is drawn once
+	for (int times = 2; times <= 3; times++)
+		for (int one_draw = 0; one_draw < 2; one_draw++) {
+			clear(0, 0, 0);
+			C(glDisable, GL_COLOR_LOGIC_OP);
+			color_bytes(d);
+			quad(-1, -1, 1, 1);
+			C(glEnable, GL_COLOR_LOGIC_OP);
+			C(glLogicOp, 0x1506);
+			color_bytes(s);
+			if (one_draw) {
+				C(glBegin, GL_QUADS);
+				for (int i = 0; i < times; i++) {
+					C(glVertex3f, -1.0, -1.0, 0.0); C(glVertex3f, 0.5, -1.0, 0.0);
+					C(glVertex3f, 0.5, 1.0, 0.0); C(glVertex3f, -1.0, 1.0, 0.0);
+				}
+				C(glEnd);
+			} else
+				for (int i = 0; i < times; i++)
+					quad(-1, -1, 0.5f, 1);
+			C(aglSwapBuffers, ctx);
+			snprintf(what, sizeof(what), "GL_XOR %d times over, in %s", times, one_draw ? "one glBegin" : "as many draws");
+			expect(what, win, 16, 32, times == 2 ? d : s ^ d, 0);
+		}
+	// Under the colour mask, the depth test and the scissor box, as any fragment
+	clear(0, 0, 0);
+	C(glDisable, GL_COLOR_LOGIC_OP);
+	color_bytes(d);
+	quad(-1, -1, 1, 1);
+	C(glEnable, GL_COLOR_LOGIC_OP);
+	C(glLogicOp, 0x1506);
+	C(glColorMask, 1, 0, 1, 1);
+	C(glEnable, GL_SCISSOR_TEST);
+	C(glScissor, 0, 0, 24, 64);
+	color_bytes(s);
+	quad(-1, -1, 1, 1);
+	C(glDisable, GL_SCISSOR_TEST);
+	C(glColorMask, 1, 1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	expect("GL_XOR under a colour mask: green stays", win, 16, 32, ((s ^ d) & 0xff00ff) | (d & 0x00ff00), 0);
+	expect("GL_XOR outside the scissor box: nothing", win, 32, 32, d, 0);
+	C(glDisable, GL_COLOR_LOGIC_OP);
+}
+
+// --- Points, lines and polygons to OpenGL 1.2.1 (3.3 to 3.5): sizes, and antialiasing by coverage ---
+
+// The part of window pixel (px, py), y up, inside a shape: 16 by 16 places
+// in the pixel are tried and, where they do not agree, 128 by 128 (so no
+// shape here is thinner than a 16th). This is the reference the GPU's
+// coverage is held to.
+template <class Inside> static double covered(int px, int py, Inside inside)
+{
+	int n = 0;
+	for (int j = 0; j < 16; j++)
+		for (int i = 0; i < 16; i++)
+			n += inside(px + (i + 0.5) / 16, py + (j + 0.5) / 16) ? 1 : 0;
+	if (n == 0 || n == 256)
+		return n / 256.0;
+	n = 0;
+	for (int j = 0; j < 128; j++)
+		for (int i = 0; i < 128; i++)
+			n += inside(px + (i + 0.5) / 128, py + (j + 0.5) / 128) ? 1 : 0;
+	return n / 16384.0;
+}
+
+// The window against a shape drawn white on black by alpha: every pixel's
+// red is 255 times the part of it inside the shape, to 'tolerance'. Prints
+// the worst pixel.
+template <class Inside> static void expect_coverage(const char *what, uint32 ctx, const Port &win, Inside inside, int tolerance)
+{
+	C(aglSwapBuffers, ctx);
+	int worst = 0, wx = 0, wy = 0, wgot = 0, wwant = 0;
+	double total_got = 0, total_want = 0;
+	for (int y = 0; y < 64; y++)
+		for (int x = 0; x < 64; x++) {
+			const int got = (pixel(win, x, 63 - y) >> 16) & 255;
+			const int want = (int)(covered(x, y, inside) * 255 + 0.5);
+			total_got += got;
+			total_want += want;
+			const int d = got > want ? got - want : want - got;
+			if (d > worst) {
+				worst = d; wx = x; wy = y; wgot = got; wwant = want;
+			}
+		}
+	const bool ok = worst <= tolerance;
+	checks++;
+	printf("%s  %-46s worst %d of 255 at %d,%d (%d, wanted %d); sum %.0f, wanted %.0f\n", ok ? "ok  " : "FAIL", what, worst, wx, wy,
+		wgot, wwant, total_got / 255, total_want / 255);
+	if (!ok)
+		failures++;
+}
+
+static void smooth_tests(uint32 ctx, const Port &win)
+{
+	enum { GL_POINT_SMOOTH = 0xb10, GL_LINE_SMOOTH = 0xb20, GL_POLYGON_SMOOTH = 0xb41, GL_LINE_STIPPLE = 0xb24,
+		GL_ONE_ = 1 };
+	printf("\nPoints, lines and polygons: sizes and coverage\n");
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+	// Plain: whole pixels, sizes rounded and held to the greatest (50 and 10)
+	static const struct { float size, x, y; int x0, y0, n; const char *what; } points[] = {
+		{3, 20.5f, 30.5f, 19, 29, 3, "point of 3: three pixels square round its pixel"},
+		{2, 20.2f, 30.7f, 19, 30, 2, "point of 2: round the nearest pixel corner"},
+		{60, 30.5f, 30.5f, 6, 6, 50, "point of 60: 50, the greatest"}
+	};
+	for (size_t i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
+		clear(0, 0, 0);
+		C(glPointSize, points[i].size);
+		C(glBegin, GL_POINTS);
+		C(glVertex3f, points[i].x, points[i].y, 0.0);
+		C(glEnd);
+		const int x0 = points[i].x0, y0 = points[i].y0, n = points[i].n;
+		expect_coverage(points[i].what, ctx, win, [=](double x, double y) { return x >= x0 && x < x0 + n && y >= y0 && y < y0 + n; }, 0);
+	}
+	C(glPointSize, 1.0);
+	static const struct { float width, y; int y0, n; const char *what; } lines[] = {
+		{1, 20.5f, 20, 1, "line of 1: its row"}, {2, 20.2f, 19, 2, "line of 2 low in its row: that row and the one below"},
+		{2, 20.8f, 20, 2, "line of 2 high in its row: that row and the one above"}, {3, 20.5f, 19, 3, "line of 3: a row either side"},
+		{20, 20.5f, 16, 10, "line of 20: 10, the greatest"}
+	};
+	for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+		clear(0, 0, 0);
+		C(glLineWidth, lines[i].width);
+		C(glBegin, GL_LINES);
+		C(glVertex3f, 8.0, lines[i].y, 0.0);
+		C(glVertex3f, 40.0, lines[i].y, 0.0);
+		C(glEnd);
+		const int y0 = lines[i].y0, n = lines[i].n;
+		expect_coverage(lines[i].what, ctx, win, [=](double x, double y) { return x >= 8 && x < 40 && y >= y0 && y < y0 + n; }, 0);
+	}
+
+	// Smooth points: discs
+	C(glEnable, GL_POINT_SMOOTH);
+	static const struct { float size, x, y; const char *what; } discs[] = {
+		{1, 20.5f, 30.5f, "smooth point of 1 on a pixel's centre"}, {1, 21, 30, "smooth point of 1 on a pixel corner"},
+		{7.5f, 20.3f, 30.6f, "smooth point of 7.5"}, {24, 31.7f, 32.2f, "smooth point of 24"}, {0.5f, 20.4f, 30.4f, "smooth point of a half"},
+		{60, 32, 32, "smooth point of 60: 50"}
+	};
+	for (size_t i = 0; i < sizeof(discs) / sizeof(discs[0]); i++) {
+		clear(0, 0, 0);
+		C(glPointSize, discs[i].size);
+		C(glBegin, GL_POINTS);
+		C(glVertex3f, discs[i].x, discs[i].y, 0.0);
+		C(glEnd);
+		const double cx = discs[i].x, cy = discs[i].y, r = (discs[i].size > 50 ? 50 : discs[i].size) / 2;
+		expect_coverage(discs[i].what, ctx, win, [=](double x, double y) { return (x - cx) * (x - cx) + (y - cy) * (y - cy) < r * r; }, 3);
+	}
+	C(glDisable, GL_POINT_SMOOTH);
+	C(glPointSize, 1.0);
+
+	// Smooth lines: rectangles
+	C(glEnable, GL_LINE_SMOOTH);
+	static const struct { float width, x0, y0, x1, y1; int tolerance; const char *what; } rects[] = {
+		{1, 8.5f, 20.5f, 40.5f, 20.5f, 2, "smooth line of 1 along a row"}, {2, 8.25f, 20.25f, 40.75f, 20.25f, 2, "smooth line of 2 between rows"},
+		{1, 20.25f, 5.125f, 20.25f, 50.875f, 2, "smooth line of 1 up a column"}, {1, 5.2f, 5.7f, 50.3f, 20.9f, 2, "smooth line of 1, slanted"},
+		{3.5f, 10, 10, 40, 50, 2, "smooth line of 3.5, steep"}, {6, 10, 50, 50, 10, 2, "smooth line of 6 on the diagonal"},
+		{0.5f, 8, 20.5f, 40, 20.5f, 2, "smooth line of a half"}, {20, 8, 30, 40, 30, 2, "smooth line of 20: 10"}
+	};
+	for (size_t i = 0; i < sizeof(rects) / sizeof(rects[0]); i++) {
+		clear(0, 0, 0);
+		C(glLineWidth, rects[i].width);
+		C(glBegin, GL_LINES);
+		C(glVertex3f, rects[i].x0, rects[i].y0, 0.0);
+		C(glVertex3f, rects[i].x1, rects[i].y1, 0.0);
+		C(glEnd);
+		const double ax = rects[i].x0, ay = rects[i].y0, dx = rects[i].x1 - ax, dy = rects[i].y1 - ay, len = sqrt(dx * dx + dy * dy);
+		const double hw = (rects[i].width > 10 ? 10 : rects[i].width) / 2;
+		expect_coverage(rects[i].what, ctx, win, [=](double x, double y) {
+			const double along = ((x - ax) * dx + (y - ay) * dy) / len, across = ((x - ax) * -dy + (y - ay) * dx) / len;
+			return along >= 0 && along < len && across >= -hw && across < hw;
+		}, rects[i].tolerance);
+	}
+	// Stippled: 4 units on, 4 off along the line
+	clear(0, 0, 0);
+	C(glLineWidth, 2.0);
+	C(glEnable, GL_LINE_STIPPLE);
+	C(glLineStipple, 1, 0x0f0f);
+	C(glBegin, GL_LINES);
+	C(glVertex3f, 8.0, 20.0, 0.0);
+	C(glVertex3f, 40.0, 20.0, 0.0);
+	C(glEnd);
+	C(glDisable, GL_LINE_STIPPLE);
+	expect_coverage("smooth stippled line", ctx, win, [=](double x, double y) {
+		return x >= 8 && x < 40 && y >= 19 && y < 21 && ((int)floor(x - 8) & 4) == 0; }, 2);
+	C(glDisable, GL_LINE_SMOOTH);
+	C(glLineWidth, 1.0);
+
+	// Smooth polygons
+	C(glEnable, GL_POLYGON_SMOOTH);
+	static const struct { int n; float v[10]; int tolerance; const char *what; } polys[] = {
+		{3, {10.3f, 10.2f, 50.7f, 15.1f, 22.4f, 48.8f}, 2, "smooth triangle"},
+		{4, {10.25f, 10.5f, 40.75f, 10.5f, 40.75f, 30.25f, 10.25f, 30.25f}, 2, "smooth quad along the pixels"},
+		{4, {30, 8, 52, 30, 30, 52, 8, 30}, 2, "smooth quad on the diagonal"},
+		{4, {8, 20, 50, 24.5f, 50, 25.1f, 8, 20.6f}, 2, "smooth quad thinner than a pixel"},
+		{5, {20, 8, 44, 12, 52, 34, 30, 54, 9, 36}, 2, "smooth polygon of five"}
+	};
+	for (size_t i = 0; i < sizeof(polys) / sizeof(polys[0]); i++) {
+		clear(0, 0, 0);
+		const int n = polys[i].n;
+		const float *v = polys[i].v;
+		C(glBegin, 9);			// GL_POLYGON
+		for (int k = 0; k < n; k++)
+			C(glVertex3f, v[2 * k], v[2 * k + 1], 0.0);
+		C(glEnd);
+		expect_coverage(polys[i].what, ctx, win, [=](double x, double y) {
+			for (int k = 0; k < n; k++) {
+				const double ax = v[2 * k], ay = v[2 * k + 1], bx = v[2 * ((k + 1) % n)], by = v[2 * ((k + 1) % n) + 1];
+				if ((bx - ax) * (y - ay) - (by - ay) * (x - ax) < 0)
+					return false;
+			}
+			return true;
+		}, polys[i].tolerance);
+	}
+	// Polygons that share edges fill the pixels along them between them, when
+	// their fragments are added up: a fan round a point
+	clear(0, 0, 0);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_);
+	C(glBegin, GL_TRIANGLES);
+	static const float rim[5][2] = {{8.3f, 9.1f}, {55.2f, 12.6f}, {50.4f, 52.3f}, {12.7f, 55.9f}, {8.3f, 9.1f}};
+	for (int k = 0; k < 4; k++) {
+		C(glVertex3f, 30.4f, 31.7f, 0.0);
+		C(glVertex3f, rim[k][0], rim[k][1], 0.0);
+		C(glVertex3f, rim[k + 1][0], rim[k + 1][1], 0.0);
+	}
+	C(glEnd);
+	expect_coverage("smooth triangles that share edges: no seams", ctx, win, [=](double x, double y) {
+		for (int k = 0; k < 4; k++)
+			if ((rim[k + 1][0] - rim[k][0]) * (y - rim[k][1]) - (rim[k + 1][1] - rim[k][1]) * (x - rim[k][0]) < 0)
+				return false;
+		return true;
+	}, 3);		// Two coverages added: 3 of 255 on a GPU that interpolates the edge distances less finely
+	C(glDisable, GL_POLYGON_SMOOTH);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	C(glDisable, GL_BLEND);
+	reset_state();
+}
+
+// --- GL_CLAMP and texture borders ---
+//
+// OpenGL 1.2.1, 3.8.4 to 3.8.7, worked out here texel by texel and compared
+// with the window: under a linear filter GL_CLAMP mixes the border in at
+// the texture's edges, the border colour or the image's own border texels.
+
+enum { GL_TEXTURE_1D = 0xde0, GL_TEXTURE_BORDER_COLOR = 0x1004, GL_LINEAR_MIPMAP_NEAREST = 0x2701, GL_LINEAR_MIPMAP_LINEAR = 0x2703,
+	GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_CLAMP = 0x2900, GL_REPEAT = 0x2901, GL_CLAMP_TO_EDGE = 0x812f };
+
+// A texel of the test texture: level, and place counted from inside the border (-1 and the size are the border's)
+static void clamp_texel(int level, int i, int j, uint8 *rgba)
+{
+	uint32 h = (uint32)(level * 7919 + (i + 2) * 104729 + (j + 2) * 1299709);
+	h ^= h >> 13; h *= 0x5bd1e995; h ^= h >> 15;
+	rgba[0] = (uint8)h; rgba[1] = (uint8)(h >> 8); rgba[2] = (uint8)(h >> 16); rgba[3] = 255;
+}
+
+struct ClampCase {
+	int w, h;				// Level 0, inside the border; h is 1 for a 1D texture
+	bool one_d, texels;		// 1D; border texels (else the border colour)
+	uint32 wrap_s, wrap_t, min_filter, mag_filter;
+	float border[4];
+};
+
+static void clamp_fetch(const ClampCase &c, int level, int i, int j, double *out)
+{
+	const int n[2] = {std::max(c.w >> level, 1), c.one_d ? 1 : std::max(c.h >> level, 1)};
+	int p[2] = {i, c.one_d ? 0 : j};
+	const uint32 wrap[2] = {c.wrap_s, c.one_d ? (uint32)GL_CLAMP_TO_EDGE : c.wrap_t};
+	bool outside = false;
+	for (int k = 0; k < 2; k++) {
+		if (wrap[k] == GL_REPEAT)
+			p[k] = ((p[k] % n[k]) + n[k]) % n[k];
+		else if (wrap[k] == GL_CLAMP_TO_EDGE)
+			p[k] = std::min(std::max(p[k], 0), n[k] - 1);
+		else {
+			p[k] = std::min(std::max(p[k], -1), n[k]);
+			outside = outside || p[k] < 0 || p[k] >= n[k];
+		}
+	}
+	if (outside && !c.texels) {
+		for (int k = 0; k < 4; k++)
+			out[k] = c.border[k];
+		return;
+	}
+	uint8 t[4];
+	clamp_texel(level, p[0], p[1], t);
+	for (int k = 0; k < 4; k++)
+		out[k] = t[k] / 255.0;
+}
+
+static void clamp_level(const ClampCase &c, int level, bool linear, double s, double t, double *out)
+{
+	const int nx = std::max(c.w >> level, 1), ny = c.one_d ? 1 : std::max(c.h >> level, 1);
+	if (c.wrap_s != GL_REPEAT)
+		s = std::min(std::max(s, 0.0), 1.0);
+	if (c.wrap_t != GL_REPEAT)
+		t = std::min(std::max(t, 0.0), 1.0);
+	const double u = s * nx, v = t * ny;
+	if (!linear) {
+		int i = (int)floor(u), j = (int)floor(v);
+		if (c.wrap_s != GL_REPEAT) i = std::min(i, nx - 1);
+		if (c.wrap_t != GL_REPEAT) j = std::min(j, ny - 1);
+		clamp_fetch(c, level, i, j, out);
+		return;
+	}
+	const int i0 = (int)floor(u - 0.5), j0 = (int)floor(v - 0.5);
+	const double a = u - 0.5 - i0, b = c.one_d ? 0 : v - 0.5 - j0;
+	double t00[4], t10[4], t01[4], t11[4];
+	clamp_fetch(c, level, i0, j0, t00);
+	clamp_fetch(c, level, i0 + 1, j0, t10);
+	clamp_fetch(c, level, i0, j0 + 1, t01);
+	clamp_fetch(c, level, i0 + 1, j0 + 1, t11);
+	for (int k = 0; k < 4; k++)
+		out[k] = (t00[k] * (1 - a) + t10[k] * a) * (1 - b) + (t01[k] * (1 - a) + t11[k] * a) * b;
+}
+
+// The texture's colour at (s, t) where one pixel is 'scale' texels of level 0
+static uint32 clamp_reference(const ClampCase &c, double s, double t, double scale)
+{
+	const double lambda = log2(scale);
+	const bool mag_linear = c.mag_filter == GL_LINEAR;
+	const bool min_linear = c.min_filter == GL_LINEAR || c.min_filter == GL_LINEAR_MIPMAP_NEAREST || c.min_filter == GL_LINEAR_MIPMAP_LINEAR;
+	const bool mip_nearest = c.min_filter == GL_LINEAR_MIPMAP_NEAREST || c.min_filter == GL_NEAREST_MIPMAP_NEAREST;
+	const bool mip_linear = c.min_filter == GL_LINEAR_MIPMAP_LINEAR;
+	int top = 0;
+	while ((std::max(c.w, c.h) >> (top + 1)) > 0)
+		top++;
+	double out[4];
+	if (lambda <= (mag_linear && !min_linear && (mip_nearest || mip_linear) ? 0.5 : 0.0))
+		clamp_level(c, 0, mag_linear, s, t, out);
+	else if (mip_nearest)
+		clamp_level(c, lambda <= 0.5 ? 0 : std::min((int)ceil(lambda + 0.5) - 1, top), min_linear, s, t, out);
+	else if (mip_linear) {
+		const int d1 = std::min((int)floor(lambda), top), d2 = std::min(d1 + 1, top);
+		double one[4], two[4];
+		clamp_level(c, d1, min_linear, s, t, one);
+		clamp_level(c, d2, min_linear, s, t, two);
+		const double f = lambda - floor(lambda);
+		for (int k = 0; k < 4; k++)
+			out[k] = one[k] * (1 - f) + two[k] * f;
+	} else
+		clamp_level(c, 0, min_linear, s, t, out);
+	return (uint32)(out[0] * 255 + 0.5) << 16 | (uint32)(out[1] * 255 + 0.5) << 8 | (uint32)(out[2] * 255 + 0.5);
+}
+
+// Draws the case's texture on a square of 'size' pixels with s and t from -0.5 to 1.5, and checks every pixel
+static void clamp_check(const char *what, uint32 ctx, const Port &win, const ClampCase &c, int size, int tolerance = 2)
+{
+	const uint32 target = c.one_d ? GL_TEXTURE_1D : GL_TEXTURE_2D;
+	const uint32 name = alloc(4);
+	C(glGenTextures, 1, name);
+	C(glBindTexture, target, ReadMacInt32(name));
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	const int b = c.texels ? 1 : 0;
+	const bool mips = c.min_filter != GL_LINEAR && c.min_filter != GL_NEAREST;
+	for (int level = 0; ; level++) {
+		const int lw = std::max(c.w >> level, 1), lh = c.one_d ? 1 : std::max(c.h >> level, 1);
+		const int iw = lw + 2 * b, ih = c.one_d ? 1 : lh + 2 * b;
+		const uint32 data = alloc(4 * iw * ih);
+		for (int j = 0; j < ih; j++)
+			for (int i = 0; i < iw; i++) {
+				uint8 t[4];
+				clamp_texel(level, i - b, c.one_d ? 0 : j - b, t);
+				for (int k = 0; k < 4; k++)
+					WriteMacInt8(data + 4 * (j * iw + i) + k, t[k]);
+			}
+		if (c.one_d)
+			C(glTexImage1D, GL_TEXTURE_1D, level, GL_RGBA, iw, b, GL_RGBA, GL_UNSIGNED_BYTE, data);
+		else
+			C(glTexImage2D, GL_TEXTURE_2D, level, GL_RGBA, iw, ih, b, GL_RGBA, GL_UNSIGNED_BYTE, data);
+		if (!mips || (lw == 1 && lh == 1))
+			break;
+	}
+	C(glTexParameteri, target, GL_TEXTURE_MIN_FILTER, c.min_filter);
+	C(glTexParameteri, target, GL_TEXTURE_MAG_FILTER, c.mag_filter);
+	C(glTexParameteri, target, GL_TEXTURE_WRAP_S, c.wrap_s);
+	if (!c.one_d)
+		C(glTexParameteri, target, GL_TEXTURE_WRAP_T, c.wrap_t);
+	C(glTexParameterfv, target, GL_TEXTURE_BORDER_COLOR, put_floats({c.border[0], c.border[1], c.border[2], c.border[3]}));
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glEnable, target);
+	clear(0, 0, 0);
+	C(glBegin, GL_QUADS);
+	C(glTexCoord2f, -0.5, -0.5); C(glVertex3f, 0.0, 0.0, 0.0);
+	C(glTexCoord2f, 1.5, -0.5); C(glVertex3f, (float)size, 0.0, 0.0);
+	C(glTexCoord2f, 1.5, 1.5); C(glVertex3f, (float)size, (float)size, 0.0);
+	C(glTexCoord2f, -0.5, 1.5); C(glVertex3f, 0.0, (float)size, 0.0);
+	C(glEnd);
+	C(aglSwapBuffers, ctx);
+	C(glDisable, target);
+	C(glDeleteTextures, 1, name);
+	int worst = 0, wx = 0, wy = 0;
+	uint32 wgot = 0, wwant = 0;
+	for (int y = 0; y < size; y++)
+		for (int x = 0; x < size; x++) {
+			const uint32 got = pixel(win, x, 63 - y);
+			const uint32 want = clamp_reference(c, -0.5 + 2.0 * (x + 0.5) / size, -0.5 + 2.0 * (y + 0.5) / size, 2.0 * c.w / size);
+			for (int k = 0; k < 24; k += 8) {
+				const int d = abs((int)((got >> k) & 255) - (int)((want >> k) & 255));
+				if (d > worst) {
+					worst = d; wx = x; wy = y; wgot = got; wwant = want;
+				}
+			}
+		}
+	const bool ok = worst <= tolerance;
+	checks++;
+	printf("%s  %-58s worst %d of 255 at %d,%d (%06x, wanted %06x)\n", ok ? "ok  " : "FAIL", what, worst, wx, wy, wgot, wwant);
+	if (!ok)
+		failures++;
+}
+
+static void clamp_tests(uint32 ctx, const Port &win)
+{
+	printf("\nGL_CLAMP and texture borders\n");
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+	const uint32 C_ = GL_CLAMP, R = GL_REPEAT, E = GL_CLAMP_TO_EDGE, L = GL_LINEAR, N = GL_NEAREST;
+	static const struct { const char *what; ClampCase c; int size; } cases[] = {
+		{"GL_REPEAT, linear: the sampler's own", {4, 4, false, false, R, R, L, L, {1, 0, 1, 1}}, 64},
+		{"GL_CLAMP_TO_EDGE, linear: the edge's texels", {4, 4, false, false, E, E, L, L, {1, 0, 1, 1}}, 64},
+		{"GL_CLAMP, nearest: no border", {4, 4, false, false, C_, C_, N, N, {1, 0, 1, 1}}, 64},
+		{"GL_CLAMP, linear: half the border colour at the edges", {4, 4, false, false, C_, C_, L, L, {1, 0, 1, 1}}, 64},
+		{"GL_CLAMP on s, GL_REPEAT on t", {4, 4, false, false, C_, R, L, L, {0, 1, 0, 1}}, 64},
+		{"GL_CLAMP_TO_EDGE on s, GL_CLAMP on t", {4, 8, false, false, E, C_, L, L, {0, 1, 0, 1}}, 64},
+		{"GL_CLAMP, linear, border texels", {4, 4, false, true, C_, C_, L, L, {1, 0, 1, 1}}, 64},
+		{"border texels under GL_REPEAT: not sampled", {4, 4, false, true, R, R, L, L, {1, 0, 1, 1}}, 64},
+		{"border texels, GL_CLAMP on s alone", {8, 4, false, true, C_, R, L, L, {1, 0, 1, 1}}, 64},
+		{"1D, GL_CLAMP, linear: the border colour at both ends", {4, 1, true, false, C_, C_, L, L, {1, 1, 0, 1}}, 64},
+		{"1D, GL_CLAMP, linear, border texels", {4, 1, true, true, C_, C_, L, L, {1, 1, 0, 1}}, 64},
+		{"minified to level 1 (mipmap nearest), border colour", {16, 16, false, false, C_, C_, GL_LINEAR_MIPMAP_NEAREST, L, {1, 0, 1, 1}}, 16},
+		{"minified to level 1, border texels of level 1", {16, 16, false, true, C_, C_, GL_LINEAR_MIPMAP_NEAREST, L, {1, 0, 1, 1}}, 16},
+		{"minified to level 2 (mipmap linear), border texels", {16, 16, false, true, C_, C_, GL_LINEAR_MIPMAP_LINEAR, L, {1, 0, 1, 1}}, 8},
+		{"between levels 0 and 1 (mipmap linear), border texels", {16, 16, false, true, C_, C_, GL_LINEAR_MIPMAP_LINEAR, L, {1, 0, 1, 1}}, 24},
+		{"between levels 1 and 2, border colour", {16, 16, false, false, C_, C_, GL_LINEAR_MIPMAP_LINEAR, L, {0.2f, 0.4f, 0.6f, 1}}, 12},
+		{"1D minified between levels, border texels", {16, 1, true, true, C_, C_, GL_LINEAR_MIPMAP_LINEAR, L, {1, 0, 1, 1}}, 24},
+		{"magnified with nearest, minifying linear: nearest", {16, 16, false, false, C_, C_, L, N, {1, 0, 1, 1}}, 64},
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+		clamp_check(cases[i].what, ctx, win, cases[i].c, cases[i].size);
+	reset_state();
+}
+
+static void gpu_state_tests(uint32 ctx, const Port &win)
+{
+	printf("\nBlend equations, logic ops, texture environments\n");
+	reset_state();
+	const float dst[4] = {0.6f, 0.5f, 0.6f, 1}, src[4] = {0.8f, 0.4f, 0.1f, 0.5f};
+	C(glBlendFunc, GL_ONE, GL_ONE);
+	C(glBlendEquationEXT, GL_FUNC_SUBTRACT_EXT);
+	over_check(ctx, win, "blend subtract: source less destination", GL_BLEND, dst, src, 0x330000);
+	C(glBlendEquationEXT, GL_FUNC_REVERSE_SUBTRACT_EXT);
+	over_check(ctx, win, "blend reverse subtract", GL_BLEND, dst, src, 0x001a80);
+	C(glBlendEquationEXT, GL_MIN_EXT);
+	over_check(ctx, win, "blend min", GL_BLEND, dst, src, 0x99661a);
+	C(glBlendEquationEXT, GL_MAX_EXT);
+	over_check(ctx, win, "blend max", GL_BLEND, dst, src, 0xcc8099);
+	C(glBlendEquationEXT, GL_FUNC_ADD_EXT);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	over_check(ctx, win, "blend add again, by alpha", GL_BLEND, dst, src, 0xb3735a);
+
+	// The constant factors (EXT_blend_color) through the GPU's blend
+	// constant, and a pair that needs its colour and its alpha both
+	C(glBlendColor, 0.5, 0.25, 1.0, 0.75);
+	C(glBlendFunc, 0x8001, 0);			// GL_CONSTANT_COLOR, GL_ZERO
+	over_check(ctx, win, "blend: source times the constant colour", GL_BLEND, dst, src, 0x661a1a);
+	C(glBlendFunc, 0x8003, 0x8004);		// GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA
+	over_check(ctx, win, "blend: a fade by the constant alpha", GL_BLEND, dst, src, 0xbf6c39);
+	C(glBlendFunc, 0x8001, 0x8004);		// GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_ALPHA
+	over_check(ctx, win, "blend: constant colour and one minus constant alpha", GL_BLEND, dst, src, 0x8c3940);
+	C(glBlendFunc, 0x8002, 0x8003);		// GL_ONE_MINUS_CONSTANT_COLOR, GL_CONSTANT_ALPHA
+	over_check(ctx, win, "blend: one minus constant colour and constant alpha", GL_BLEND, dst, src, 0xd9ac73);
+	C(glBlendFunc, 0x300, 0x306);		// GL_SRC_COLOR, GL_DST_COLOR: each on the side OpenGL 1.1 kept it from
+	over_check(ctx, win, "blend: source squared plus destination squared", GL_BLEND, dst, src, 0xff695e);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+	// The 16 logic ops, on colours whose three channels and a second pair's
+	// make every combination of source and destination bit. Blending is on
+	// too: the logic op wins.
+	static const char *const op_names[16] = {"GL_CLEAR", "GL_AND", "GL_AND_REVERSE", "GL_COPY", "GL_AND_INVERTED", "GL_NOOP",
+		"GL_XOR", "GL_OR", "GL_NOR", "GL_EQUIV", "GL_INVERT", "GL_OR_REVERSE", "GL_COPY_INVERTED", "GL_OR_INVERTED",
+		"GL_NAND", "GL_SET"};
+	C(glEnable, GL_BLEND);
+	for (int op = 0; op < 16; op++)
+		for (int round = 0; round < 2; round++) {
+			const uint32 s = round ? 0x0000ff : 0xffff00, d = round ? 0x00ff00 : 0xff00ff;
+			uint32 want;
+			switch (GL_CLEAR + op) {
+			case 0x1500: want = 0; break;
+			case 0x1501: want = s & d; break;
+			case 0x1502: want = s & ~d; break;
+			case 0x1503: want = s; break;
+			case 0x1504: want = ~s & d; break;
+			case 0x1505: want = d; break;
+			case 0x1506: want = s ^ d; break;
+			case 0x1507: want = s | d; break;
+			case 0x1508: want = ~(s | d); break;
+			case 0x1509: want = ~(s ^ d); break;
+			case 0x150a: want = ~d; break;
+			case 0x150b: want = s | ~d; break;
+			case 0x150c: want = ~s; break;
+			case 0x150d: want = ~s | d; break;
+			case 0x150e: want = ~(s & d); break;
+			default: want = 0xffffff; break;
+			}
+			const float df[4] = {(float)(d >> 16 & 1), (float)(d >> 8 & 1), (float)(d & 1), 1};
+			const float sf[4] = {(float)(s >> 16 & 1), (float)(s >> 8 & 1), (float)(s & 1), 0.5f};
+			char what[80];
+			snprintf(what, sizeof(what), "logic op %s, %s", op_names[op], round ? "second colours" : "first colours");
+			C(glLogicOp, GL_CLEAR + op);
+			over_check(ctx, win, what, GL_COLOR_LOGIC_OP, df, sf, want & 0xffffff, 0);
+		}
+	C(glDisable, GL_BLEND);
+	logic_bit_tests(ctx, win);
+	C(glLogicOp, GL_COPY);
+
+	// GL_BLEND: the fragment towards the environment colour by the texture's
+	reset_state();
+	C(glEnable, GL_TEXTURE_2D);
+	texture(2, 2, {{0x80ff00ff}});
+	C(glTexEnvfv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, put_floats({1, 0, 0.5f, 1}));
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_BLEND);
+	clear(0, 0, 0);
+	C(glColor4f, 0.2f, 0.4f, 0.8f, 1.0f);
+	quad(-1, -1, 1, 1);
+	C(aglSwapBuffers, ctx);
+	expect("texenv BLEND: towards the environment colour", win, 32, 32, 0x9900cc);
+	if (gpu::TextureUnits() >= 2) {
+		// The same on unit 1, over unit 0's GL_REPLACE of a grey texture
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+		texture(2, 2, {{0x336699ff}});
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+		C(glEnable, GL_TEXTURE_2D);
+		texture(2, 2, {{0x80ff00ff}});
+		C(glTexEnvfv, GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, put_floats({1, 0, 0.5f, 1}));
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_BLEND);
+		clear(0, 0, 0);
+		quad_units(-1, -1, 1, 1, false);
+		C(aglSwapBuffers, ctx);
+		expect("texenv BLEND on unit 1", win, 32, 32, 0x990099);
+		C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		C(glDisable, GL_TEXTURE_2D);
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	}
+
+	// The LOD bias: 4 texels over 64 pixels is level 0 by 4 levels
+	reset_state();
+	C(glEnable, GL_TEXTURE_2D);
+	texture(4, 4, {{0xff0000ff}, {0x00ff00ff}, {0x0000ffff}}, GL_NEAREST_MIPMAP_NEAREST);
+	static const struct { float bias; uint32 want; const char *what; } biases[] = {
+		{0, 0xff0000, "LOD bias 0: level 0"}, {5, 0x00ff00, "LOD bias 5: level 1"}, {6, 0x0000ff, "LOD bias 6: level 2"},
+		{0, 0xff0000, "LOD bias 0 again"}
+	};
+	for (size_t i = 0; i < 4; i++) {
+		C(glTexEnvf, GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, biases[i].bias);
+		clear(0, 0, 0);
+		quad(-1, -1, 1, 1);
+		C(aglSwapBuffers, ctx);
+		expect(biases[i].what, win, 32, 32, biases[i].want, 0);
+	}
+	reset_state();
 }
 
 static void fog_tests(uint32 ctx, const Port &win)
@@ -1354,6 +2630,58 @@ static void fog_tests(uint32 ctx, const Port &win)
 	C(glDisable, GL_FOG);
 	fog_check(ctx, win, "fog off again: the colour as it is", -0.5f, 0xffffff, 0);
 	C(glDisable, GL_TEXTURE_2D);
+	reset_state();
+}
+
+// --- A frame of very many vertices ---
+
+// More vertices in a frame than the GPU side keeps at once (gpu_sdl.cpp,
+// VERTS_MOST), the first 120,000 of them in one glBegin, which keeps fewer
+// still (gl_vertex.cpp): the frame goes to the GPU in parts. With one added
+// to one, a pixel shows whether every triangle was drawn once; the depth
+// test, whether the parts were drawn on the same depth buffer.
+static void many_vertex_tests(uint32 ctx, const Port &win)
+{
+	printf("\nVery many vertices\n");
+	reset_state();
+	C(glClearColor, 0, 0, 0, 1);
+	C(glClear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	C(glEnable, GL_DEPTH_TEST);
+	C(glDepthFunc, GL_LESS);
+	// Near, over the top rows
+	C(glColor4f, 0, 0, 1, 1);
+	quad(-1, 0.75f, 1, 1, -0.5f);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_ONE, GL_ONE);
+	// The left half: one strip from the bottom to the top
+	const int steps = 60000;
+	C(glColor4f, 0.5f, 0.25f, 0, 1);
+	C(glBegin, GL_TRIANGLE_STRIP);
+	for (int i = 0; i < steps; i++) {
+		const float y = -1 + 2.0f * i / (steps - 1);
+		C(glVertex3f, -1, y, 0);
+		C(glVertex3f, 0, y, 0);
+	}
+	C(glEnd);
+	// The right half: 80,000 quads side by side, 400 across and 200 up
+	C(glColor4f, 0, 0.5f, 0.25f, 1);
+	for (int j = 0; j < 200; j++)
+		for (int i = 0; i < 400; i++) {
+			const float x0 = i / 400.0f, x1 = (i + 1) / 400.0f, y0 = -1 + j / 100.0f, y1 = -1 + (j + 1) / 100.0f;
+			C(glBegin, GL_QUADS);
+			C(glVertex3f, x0, y0, 0); C(glVertex3f, x1, y0, 0); C(glVertex3f, x1, y1, 0); C(glVertex3f, x0, y1, 0);
+			C(glEnd);
+		}
+	expect_value("many vertices: no error", C(glGetError), 0);
+	C(aglSwapBuffers, ctx);
+	static const int ys[] = {1, 9, 20, 31, 32, 40, 47, 55};		// Window rows from the top; the first 8 are the near quad's
+	for (size_t k = 0; k < sizeof(ys) / sizeof(ys[0]); k++) {
+		const bool near = ys[k] < 8;
+		expect(near ? "many vertices: the strip is behind the near quad" : "many vertices: the strip, each triangle once",
+			win, 5 + 3 * (int)k, ys[k], near ? 0x0000ff : 0x804000);
+		expect(near ? "many vertices: the quads are behind it too" : "many vertices: the quads, each once",
+			win, 34 + 3 * (int)k, ys[k], near ? 0x0000ff : 0x008040);
+	}
 	reset_state();
 }
 
@@ -1498,6 +2826,108 @@ static void bench(uint32 ctx, int frames)
 	}, b);
 }
 
+#include "gltest_gl12.inc"
+
+// --- The texture environments (tests/opengl/texenv_cases.inc) ---
+//
+// The cases that tests/opengl/test_texenv.cpp draws on the software GPU,
+// here on the host's: every older environment for every base format, every
+// function, source, operand and scale of the combiners (EXT and
+// ARB_texture_env_combine, the two texture_env_dot3), on one unit and two,
+// with the colour sum, fog and the alpha test after them, against what the
+// texts say. Only the cases that differ are printed.
+
+const int TE_W = 64, TE_H = 64;
+static uint32 te_floats(std::initializer_list<float> v) { return put_floats(v); }
+static float te_float_at(uint32 at) { return read_float(at); }
+static uint32 te_pixel(int x, int y) { return read_pixel(x, y); }
+static void te_report(const char *what, bool ok, const char *detail)
+{
+	checks++;
+	if (ok)
+		return;
+	failures++;
+	printf("FAIL  %s%s%s\n", what, *detail ? ": " : "", detail);
+}
+
+#include "../../../tests/opengl/texenv_cases.inc"
+
+static void texenv_tests(uint32 ctx)
+{
+	printf("\nTexture environments and combiners\n");
+	Port port = make_port(240, 120, 64, 64);
+	expect_value("texture environments: aglSetCurrentContext", C(aglSetCurrentContext, ctx), 1);
+	expect_value("texture environments: aglSetDrawable", C(aglSetDrawable, ctx, port.port), 1);
+	const int before = checks, failed = failures;
+	const uint32 mark = ram_next;
+	te_tests();
+	ram_next = mark;		// What the cases put in the guest's memory is done with
+	printf("%s  %d checks of the texture environments, %d failed\n", failures == failed ? "ok  " : "FAIL", checks - before,
+		failures - failed);
+}
+
+// --- "gltest fill [QUADS] [REPS]": the GPU's time for a filled pixel ---
+//
+// QUADS quads over a 640 by 480 window, then glFinish and one pixel read
+// back, so that the GPU's work is inside the time; the same with no quad is
+// taken off. The least of REPS. "gltest bench" times the library's share of
+// a frame and does not see what a fragment costs: this does.
+static double fill_time(int quads, int reps, bool textured)
+{
+	double least = 1e30;
+	for (int r = 0; r < reps; r++) {
+		C(glClear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		read_pixel(1, 1);
+		const double t0 = now_ms();
+		for (int q = 0; q < quads; q++) {
+			C(glBegin, GL_QUADS);
+			C(glColor3f, 0.2f, 0.4f, 0.6f);
+			if (textured) C(glTexCoord2f, 0.0f, 0.0f);
+			C(glVertex2f, -1.0f, -1.0f);
+			if (textured) C(glTexCoord2f, 4.0f, 0.0f);
+			C(glVertex2f, 1.0f, -1.0f);
+			if (textured) C(glTexCoord2f, 4.0f, 4.0f);
+			C(glVertex2f, 1.0f, 1.0f);
+			if (textured) C(glTexCoord2f, 0.0f, 4.0f);
+			C(glVertex2f, -1.0f, 1.0f);
+			C(glEnd);
+		}
+		C(glFinish);
+		read_pixel(1, 1);
+		const double t = now_ms() - t0;
+		if (t < least)
+			least = t;
+	}
+	return least;
+}
+
+static void fill_case(const char *what, int quads, int reps, bool textured)
+{
+	const double none = fill_time(0, reps, textured), all = fill_time(quads, reps, textured);
+	printf("fill %-28s %8.4f ns a pixel (%d quads %.2f ms, none %.2f ms)\n", what, (all - none) * 1e6 / (double(quads) * 640 * 480), quads, all, none);
+}
+
+static void fill_bench(uint32 ctx, int quads, int reps)
+{
+	Port big = make_port(0, 0, 640, 480);
+	C(aglSetDrawable, ctx, big.port);
+	C(aglSetCurrentContext, ctx);
+	reset_state();
+	C(glViewport, 0, 0, 640, 480);
+	fill_case("nothing switched on", quads, reps, false);
+	C(glEnable, GL_DEPTH_TEST);
+	C(glDepthFunc, GL_LEQUAL);
+	fill_case("GL_DEPTH_TEST, GL_LEQUAL", quads, reps, false);
+	C(glDisable, GL_DEPTH_TEST);
+	const uint32 tex = texture(2, 2, {{0xffffffff, 0xff808080, 0xff808080, 0xffffffff}});
+	C(glEnable, GL_TEXTURE_2D);
+	C(glBindTexture, GL_TEXTURE_2D, tex);
+	fill_case("GL_TEXTURE_2D, GL_NEAREST", quads, reps, true);
+	C(glEnable, GL_BLEND);
+	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	fill_case("textured, GL_BLEND", quads, reps, true);
+}
+
 int main(int argc, char **argv)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -1521,7 +2951,7 @@ int main(int argc, char **argv)
 	GLInit();
 	set_gamma(mac_ramp);		// The driver's, before any program loads the library
 	expect_value("gamma: the Mac's own ramp is not applied", GLGammaRamp() == NULL, 1);
-	call(gl::F_INIT);
+	call(GL_INIT_CALL | GLLayout());
 
 	// A double-buffered context with depth, in a 64 by 64 window at 100, 50
 	const uint32 attribs = put_ints({AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, 16, AGL_NONE});
@@ -1539,7 +2969,36 @@ int main(int argc, char **argv)
 	const uint32 vp = alloc(16);
 	C(glGetIntegerv, GL_VIEWPORT, vp);
 	expect_value("viewport width", ReadMacInt32(vp + 8), 64);
+	// What the pixel format and the context say of depth and auxiliary
+	// buffers: 32 bits of depth whatever was asked for (16 here), as Apple's
+	// says; and 4 auxiliary buffers whatever was asked for, as Apple's has
+	{
+		const uint32 v = alloc(16);
+		expect_value("AGL_DEPTH_SIZE of a format asked for 16", (C(aglDescribePixelFormat, pix, 12, v), ReadMacInt32(v)), 32);
+		expect_value("GL_DEPTH_BITS", (C(glGetIntegerv, 0x0D56, v), ReadMacInt32(v)), 32);
+		expect_value("AGL_AUX_BUFFERS of the format", (C(aglDescribePixelFormat, pix, 7, v), ReadMacInt32(v)), 4);
+		expect_value("GL_AUX_BUFFERS", (C(glGetIntegerv, 0x0C00, v), ReadMacInt32(v)), 4);
+		const uint32 four = C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, 7, 4, AGL_NONE}));
+		expect_value("a format with 4 auxiliary buffers: one", four != 0, 1);
+		expect_value("AGL_DEPTH_SIZE of a format with no depth", (C(aglDescribePixelFormat, four, 12, v), ReadMacInt32(v)), 0);
+		C(aglDestroyPixelFormat, four);
+		expect_value("a format with 5 auxiliary buffers: none",
+			C(aglChoosePixelFormat, 0, 0, put_ints({AGL_RGBA, 7, 5, AGL_NONE})), 0);
+		C(aglGetError);
+	}
 
+	// "gltest early": the combiners are the first thing drawn, straight after
+	// the context was made, while what they need may still be in the making
+	// (gpu::PrepareCombiners): those draws must wait for it and come out right
+	if (argc > 1 && strcmp(argv[1], "early") == 0) {
+		texenv_tests(ctx);
+		printf("%d of %d checks failed\n", failures, checks);
+		return failures ? 1 : 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "fill") == 0) {
+		fill_bench(ctx, argc > 2 ? atoi(argv[2]) : 200, argc > 3 ? atoi(argv[3]) : 5);
+		return 0;
+	}
 	if (argc > 1 && strcmp(argv[1], "bench") == 0) {
 		bench(ctx, argc > 2 ? atoi(argv[2]) : 200);
 		return 0;
@@ -2037,6 +3496,11 @@ int main(int argc, char **argv)
 	expect("gamma: quarter grey as it is", win, 32, 32, 0x404040);
 
 	fog_tests(ctx, win);
+	many_vertex_tests(ctx, win);
+	gpu_state_tests(ctx, win);
+	agl_tests(ctx, win);
+	smooth_tests(ctx, win);
+	clamp_tests(ctx, win);
 	// User clip planes, in an ortho view of 0 to 64 on both axes, so that
 	// window pixel (x, y) is the point (x + 0.5, 63.5 - y) of the view
 	reset_state();
@@ -2193,6 +3657,8 @@ int main(int argc, char **argv)
 
 	floor_tests(ctx);
 	raster_tests();
+	pixel_fragment_tests();
+	imaging_tests();
 
 	// An offscreen pixel map of thousands of colours
 	Port off = make_port(0, 0, 32, 32, true, 16);
@@ -2312,11 +3778,14 @@ int main(int argc, char **argv)
 
 	display_list_tests(ctx);
 	stencil_tests(ctx);
+	aux_tests(ctx);
+	gl12_tests(ctx);
+	texenv_tests(ctx);
 
 	C(aglSetCurrentContext, 0);
 	C(aglDestroyContext, ctx);
 	C(aglDestroyPixelFormat, pix);
-	call(gl::F_TERM);
+	call(GL_TERM_CALL | GLLayout());
 	(void)checker; (void)grey;
 
 	printf("%d of %d checks failed\n", failures, checks);
