@@ -161,10 +161,14 @@ inline void track_colour(State &s, const float *cur)
 // clamp says not; alpha is the material's diffuse alpha. 'sec', where
 // given, gets the secondary colour, three values: the highlights with a
 // separate specular colour, which 'out' is then without, and else 0.
-inline void face_colour(const State &s, const float *eye, const float *n, const Material &m, float *out,
-	bool clamp = true, float *sec = NULL)
+//
+// APART says at compile time whether the highlights are kept apart, so that
+// lighting without them is the code it was before there was a secondary
+// colour: one function for both made every lit vertex slower.
+template <bool APART> inline void face_colour_as(const State &s, const float *eye, const float *n, const Material &m,
+	float *out, bool clamp, float *sec)
 {
-	const bool separate = sec && s.separate_specular;
+	const bool separate = APART;
 	float highlight[3] = {0, 0, 0};
 	float V[3] = {0, 0, 1};				// Infinite viewer
 	if (s.local_viewer) {
@@ -235,19 +239,32 @@ inline void face_colour(const State &s, const float *eye, const float *n, const 
 	if (clamp)
 		for (int k = 0; k < 3; k++)
 			out[k] = clamp01(out[k]);
-	if (sec)
+	if (APART)
 		for (int k = 0; k < 3; k++)
 			sec[k] = clamp ? clamp01(highlight[k]) : highlight[k];
 	out[3] = clamp01(m.diffuse[3]);
+}
+
+inline void face_colour(const State &s, const float *eye, const float *n, const Material &m, float *out,
+	bool clamp = true, float *sec = NULL)
+{
+	if (sec && s.separate_specular)
+		face_colour_as<true>(s, eye, n, m, out, clamp, sec);
+	else {
+		face_colour_as<false>(s, eye, n, m, out, clamp, NULL);
+		if (sec)
+			sec[0] = sec[1] = sec[2] = 0;
+	}
 }
 
 // The front and back colours of a vertex at eye-space position eye, with
 // unit normal n (before any flip), and the current colour cur. With two-sided
 // lighting the back colour is the same computation with -n and the back
 // material; otherwise it equals the front colour.
-// front_sec and back_sec, where given, get the secondary colours (see face_colour).
-inline void vertex_colour(const State &s, const float *eye, const float *n, const float *cur,
-	float *front, float *back, bool clamp = true, float *front_sec = NULL, float *back_sec = NULL)
+// front_sec and back_sec get the secondary colours where APART says so
+// (see face_colour_as); vertex_colour() below chooses.
+template <bool APART> inline void vertex_colour_as(const State &s, const float *eye, const float *n, const float *cur,
+	float *front, float *back, bool clamp, float *front_sec, float *back_sec)
 {
 	Material f = s.front, b = s.back;
 	if (s.colour_material) {
@@ -256,16 +273,32 @@ inline void vertex_colour(const State &s, const float *eye, const float *n, cons
 		if (s.cm_back)
 			apply_colour(b, s.cm_props, cur);
 	}
-	face_colour(s, eye, n, f, front, clamp, front_sec);
+	face_colour_as<APART>(s, eye, n, f, front, clamp, front_sec);
 	if (s.two_side) {
 		const float nb[3] = {-n[0], -n[1], -n[2]};
-		face_colour(s, eye, nb, b, back, clamp, back_sec);
+		face_colour_as<APART>(s, eye, nb, b, back, clamp, back_sec);
 	} else {
 		for (int k = 0; k < 4; k++)
 			back[k] = front[k];
-		if (front_sec && back_sec)
+		if (APART)
 			for (int k = 0; k < 3; k++)
 				back_sec[k] = front_sec[k];
+	}
+}
+
+// front_sec and back_sec, where given (both or neither), get the secondary
+// colours: the highlights where they are kept apart, and else 0
+inline void vertex_colour(const State &s, const float *eye, const float *n, const float *cur,
+	float *front, float *back, bool clamp = true, float *front_sec = NULL, float *back_sec = NULL)
+{
+	if (front_sec && back_sec && s.separate_specular)
+		vertex_colour_as<true>(s, eye, n, cur, front, back, clamp, front_sec, back_sec);
+	else {
+		vertex_colour_as<false>(s, eye, n, cur, front, back, clamp, NULL, NULL);
+		for (int k = 0; k < 3 && front_sec; k++)
+			front_sec[k] = 0;
+		for (int k = 0; k < 3 && back_sec; k++)
+			back_sec[k] = 0;
 	}
 }
 

@@ -319,6 +319,26 @@ static void secondary_drawing()
 	check_pixel("...and nothing outside it", 40, 24, 0x000000);
 	C(glDisable, 0xb10);
 	C(glPointSize, 1.0);
+	// The sum goes off and comes back with glPushAttrib and glPopAttrib
+	// (a vertex has a secondary colour only while the sum is made)
+	C(glPushAttrib, 0x2000);		// GL_ENABLE_BIT
+	C(glDisable, (uint32)GL_COLOR_SUM_EXT);
+	clear();
+	quad_z(0);
+	check_pixel("GL_COLOR_SUM_EXT off inside glPushAttrib: no sum", 32, 24, 0x333333);
+	C(glPopAttrib);
+	clear();
+	quad_z(0);
+	check_pixel("glPopAttrib brings the sum back", 32, 24, 0x339933);
+	// The raster position keeps the secondary colour of its time, sum or no sum
+	C(glDisable, (uint32)GL_COLOR_SUM_EXT);
+	C(glSecondaryColor3fEXT, 0.0, 0.0, 0.6);
+	C(glRasterPos2f, -0.5, -0.5);
+	C(glSecondaryColor3fEXT, 0.0, 0.4, 0.0);
+	C(glEnable, (uint32)GL_COLOR_SUM_EXT);
+	clear();
+	C(glBitmap, 8, 8, 0.0, 0.0, 0.0, 0.0, bytes(std::vector<uint8>(8, 0xff)));
+	check_pixel("a raster position set with the sum off has its secondary colour", 18, 14, 0x3333cc);
 	C(glDisable, (uint32)GL_COLOR_SUM_EXT);
 
 	// 2.13.1: lighting. A light straight on with a white highlight; the

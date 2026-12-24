@@ -5613,15 +5613,12 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
     made as its registry text has it. Not named: the texture
     environment's GL_COMBINE_EXT (its parameters are taken and not
     kept, as in Apple's) and anisotropic filtering (kept, not drawn).
-  - GL_VERSION stays "1.1". "1.2" would also need: glDrawRangeElements
-    to 1.2 with GL_MAX_ELEMENTS_VERTICES and GL_MAX_ELEMENTS_INDICES;
-    GL_ALIASED_POINT_SIZE_RANGE and GL_ALIASED_LINE_WIDTH_RANGE (all
-    four are GL_INVALID_ENUM in `tests/opengl/coverage.txt`); texture
-    borders sampled; the magnification rule above; and Apple's errors
-    looked over against 1.2's where Apple's refuses a 1.2 name. BGRA,
-    the packed pixel types, normal rescaling and the edge clamp are
-    there under their extensions' names, whose values 1.2 kept. The
-    imaging subset is optional in 1.2.
+  - GL_VERSION stays "1.1", as Apple's says. After the merge of
+    2026-12-23 "1.2" lacks only GL_ALIASED_POINT_SIZE_RANGE and
+    GL_ALIASED_LINE_WIDTH_RANGE (GL_INVALID_ENUM in
+    `tests/opengl/coverage.txt`) and the magnification rule above;
+    the imaging subset is optional in 1.2. Whether to say "1.2" is the
+    owner's to decide: programs made for Apple's may take another path.
 - *What the GPU draws, to the 1.2.1 text (2026-12-23)*: SDL's GPU API has
   no logic ops, no read of the target and no sampler borders on any back
   end, so the fragment shader does them. Logic ops are bitwise on the

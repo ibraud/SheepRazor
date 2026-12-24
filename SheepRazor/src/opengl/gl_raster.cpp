@@ -167,7 +167,11 @@ void raster_pos(Context *c, const float *v)
 	c->a.raster_tex1[2] = x.r1;
 	c->a.raster_tex1[3] = x.st1[2];
 	memcpy(c->a.raster_color, c->a.lit.lighting ? x.col : c->a.color, sizeof(c->a.raster_color));
-	memcpy(c->a.raster_secondary, x.sec, sizeof(c->a.raster_secondary));
+	// The secondary colour is kept whether or not the sum is made now: the
+	// highlights where lighting keeps them apart, 0 with other lighting,
+	// and else the current one (a vertex has it only where the sum is made)
+	for (int i = 0; i < 3; i++)
+		c->a.raster_secondary[i] = sum_wanted(c->a) ? x.sec[i] : c->a.lit.lighting ? 0 : clamp01(c->a.secondary[i]);
 	if (!inside)
 		return;
 	WinV w;

@@ -113,8 +113,11 @@ struct Vtx {
 	float r;		// Unit 0's texture coordinate r, for a 3D texture and for glFeedbackBuffer
 	bool edge;		// glEdgeFlag: the edge from this vertex to the next is a boundary
 	float r1;		// Unit 1's r
-	float sec[3];	// The secondary colour, which the colour sum adds once the textures are done
-	float bsec[3];	// The back one, for two-sided lighting; else sec
+	// The secondary colour, which the colour sum adds once the textures are
+	// done, and the back one, for two-sided lighting (else sec). Set only
+	// where the sum is made (sum_wanted).
+	float sec[3];
+	float bsec[3];
 };
 
 // A vertex in window coordinates (y up, as OpenGL's). The GPU takes q into
@@ -248,6 +251,7 @@ struct Attribs {
 	bool rescale_normal = false;		// GL_RESCALE_NORMAL_EXT
 	bool point_smooth = false, line_smooth = false;	// GL_POINT_SMOOTH, GL_LINE_SMOOTH
 	bool polygon_smooth = false;		// GL_POLYGON_SMOOTH
+	bool color_sum = false;				// GL_COLOR_SUM_EXT
 	uint32 hint[HINTS] = {GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE,
 		GL_DONT_CARE};
 
@@ -256,6 +260,15 @@ struct Attribs {
 		enabled.insert(GL_DITHER);		// On at the start, and nothing here dithers
 	}
 };
+
+// Whether the colour sum is made (OpenGL 1.2.1, 3.9; EXT_secondary_color):
+// with lighting, where the highlights are kept apart; without it, where
+// GL_COLOR_SUM_EXT is on. Only then is a vertex given its secondary colour
+// (Vtx::sec and bsec), which costs time on every vertex.
+inline bool sum_wanted(const Attribs &a)
+{
+	return a.lit.lighting ? a.lit.separate_specular : a.color_sum;
+}
 
 struct ClientAttribs {
 	ArrayPtr vertex, color, normal = ArrayPtr(3, GL_FLOAT);

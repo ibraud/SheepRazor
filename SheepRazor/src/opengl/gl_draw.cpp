@@ -498,7 +498,7 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 	// highlights where they are kept apart, which need no GL_COLOR_SUM_EXT;
 	// without lighting, the current secondary colour where that is enabled.
 	// Lighting with a single colour has a secondary colour of 0.
-	env.sum = a.lit.lighting ? a.lit.separate_specular : a.enabled.count(GL_COLOR_SUM_EXT) != 0;
+	env.sum = sum_wanted(a);
 	env.more = env.volume || env.sum;
 	return true;
 }

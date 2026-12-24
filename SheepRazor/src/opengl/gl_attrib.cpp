@@ -77,6 +77,7 @@ static void sync_flags(Attribs &a)
 	a.point_smooth = e.count(GL_POINT_SMOOTH) != 0;
 	a.line_smooth = e.count(GL_LINE_SMOOTH) != 0;
 	a.polygon_smooth = e.count(GL_POLYGON_SMOOTH) != 0;
+	a.color_sum = e.count(GL_COLOR_SUM_EXT) != 0;
 	a.polygon_stipple = e.count(GL_POLYGON_STIPPLE) != 0;
 	a.line_stipple = e.count(GL_LINE_STIPPLE) != 0;
 	for (int i = 0; i < 6; i++)

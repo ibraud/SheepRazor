@@ -96,9 +96,11 @@ static void vtx_attribs(Context *c, const float *pos, const float *nrm, const fl
 		v.col[i] = clamp01(col[i]);
 	memcpy(v.bcol, v.col, sizeof(v.bcol));
 	v.edge = c->a.k.edge_flag != 0;
-	// The current secondary colour, which lighting replaces and an array's element may (array_element)
-	for (int i = 0; i < 3; i++)
-		v.sec[i] = v.bsec[i] = clamp01(c->a.secondary[i]);
+	// The current secondary colour, which an array's element may replace
+	// (array_element); lighting makes its own (light_vtx)
+	if (c->a.color_sum && !c->a.lit.lighting)
+		for (int i = 0; i < 3; i++)
+			v.sec[i] = v.bsec[i] = clamp01(c->a.secondary[i]);
 	for (int u = 0; u < MAX_UNITS; u++) {
 		float gen[4];
 		const float *in = tex[u];
@@ -144,7 +146,11 @@ static void light_vtx(Context *c, const float *pos, const float *nrm, const floa
 	}
 	float front[4], back[4];
 	// glFeedbackBuffer gives the colours as lit, before they are clamped
-	light::vertex_colour(c->a.lit, eye, n, cur, front, back, c->rm.mode != GL_FEEDBACK, v.sec, v.bsec);
+	// (the secondary colours only where lighting makes them: see sum_wanted)
+	if (c->a.lit.separate_specular)
+		light::vertex_colour_as<true>(c->a.lit, eye, n, cur, front, back, c->rm.mode != GL_FEEDBACK, v.sec, v.bsec);
+	else
+		light::vertex_colour_as<false>(c->a.lit, eye, n, cur, front, back, c->rm.mode != GL_FEEDBACK, NULL, NULL);
 	memcpy(v.col, front, sizeof(v.col));
 	memcpy(v.bcol, back, sizeof(v.bcol));
 }
@@ -215,7 +221,7 @@ static void read_attribs(Context *c, int i, bool want_normal, ElementAttribs &e)
 // An element's secondary colour in place of the current one, where lighting makes none
 static inline void element_secondary(Context *c, const ElementAttribs &e, Vtx &v)
 {
-	if (e.has_sec && !c->a.lit.lighting)
+	if (e.has_sec && c->a.color_sum && !c->a.lit.lighting)
 		for (int k = 0; k < 3; k++)
 			v.sec[k] = v.bsec[k] = clamp01(e.sec[k]);
 }
