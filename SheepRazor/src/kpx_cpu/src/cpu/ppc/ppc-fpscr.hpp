@@ -26,6 +26,14 @@
  *  - FI and FR describe the last operation that rounds. The operation
  *    leaves its kind and operands here; fpscr_sync computes the two bits
  *    again from them when they are needed.
+ *  - FPRF, the class and sign of the last result, is written at once by
+ *    the interpreter. The x86 JIT's own FP arithmetic (ppc-jit.cpp,
+ *    gen_x86_fp_arith) leaves the result's bits beside the record and sets
+ *    PPC_FP_FPRF in its kind instead: a read of the FPSCR in every FP
+ *    instruction chains them through memory. powerpc_cpu::fprf_sync()
+ *    works FPRF out from those bits, before the FPSCR is read and before
+ *    an instruction that keeps FPRF, or changes part of it, replaces the
+ *    record.
  *  - FX is set whenever an exception bit goes from 0 to 1; VX and FEX are
  *    the ORs of the bits they sum up.
  *
@@ -56,8 +64,26 @@ enum {
 	PPC_FP_MSUB		= 7,	// a * b - c, fused
 	PPC_FP_FRSP		= 8,	// a rounded to single
 	PPC_FP_FCTIWZ	= 9,	// a converted to an integer toward zero, in range
-	PPC_FP_SINGLE	= 0x10	// The result is rounded to single
+	PPC_FP_SINGLE	= 0x10,	// The result is rounded to single
+	PPC_FP_FPRF		= 0x20	// FPRF is to be worked out from powerpc_cpu::fp_fprf_bits
 };
+
+// FPRF (FPSCR bits 15 to 19: C, FL, FG, FE, FU) for the double with these
+// bits, by Table 3-10. From the bits: no host FP operation, so no host flag
+// is raised. A single-precision result is given as the double that holds
+// it, which is of the same class unless the single is a denormal.
+static inline uint32 ppc_fprf_of_bits(uint64 v)
+{
+	const uint32 exp = (uint32)(v >> 52) & 0x7ff;
+	const bool frac = (v & UVAL64(0x000fffffffffffff)) != 0;
+	const uint32 by_sign = (v >> 63) ? 0x8000 : 0x4000;	// FL or FG
+	if (exp == 0x7ff)
+		return frac ? 0x11000 : 0x1000 | by_sign;		// A quiet NaN; an infinity
+	if (exp == 0)
+		return frac ? 0x10000 | by_sign					// A denormal
+					: (v >> 63) ? 0x12000 : 0x2000;		// A zero
+	return by_sign;
+}
 
 // FPSCR bits (Table 2-4)
 enum {
