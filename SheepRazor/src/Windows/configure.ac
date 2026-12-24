@@ -264,6 +264,15 @@ if [[ "x$WANT_JIT" = "xyes" ]]; then
     dnl reaching data in the emulator only by 64-bit or rip-relative
     dnl addresses (the code cache lies near the image)
     DYNGEN_OP_FLAGS="-fomit-frame-pointer -mcmodel=small -fno-align-functions -fno-stack-protector -finline-functions -fno-exceptions -fno-jump-tables -fno-asynchronous-unwind-tables -fno-reorder-blocks-and-partition"
+    dnl The ops follow the emulator's own flags on the command line, so
+    dnl those the user gives (CXXFLAGS) reach them too. These take back
+    dnl the ones dyngen cannot follow, or that change the ops' bytes.
+    for dyngen_flag in -O2; do
+      if echo 'int dyngen_flag_test;' | $CXX -x c++ $dyngen_flag -Werror -c -o conftest.dgo - >/dev/null 2>&1; then
+        DYNGEN_OP_FLAGS="$DYNGEN_OP_FLAGS $dyngen_flag"
+      fi
+      rm -f conftest.dgo
+    done
     dnl dyngen is built without the emulator's headers, so that a cross
     dnl build can make it for the build machine
     HOST_CPPFLAGS="-I../kpx_cpu/include -I../kpx_cpu/src -DCONFIG_WIN64 -DDYNGEN_NO_SYSDEPS"
