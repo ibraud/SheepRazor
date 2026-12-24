@@ -1144,9 +1144,10 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   - `ignoreillegal false` and `ignoresegv false`, outside strict mode,
     stop at that kind of fault with the same report; an illegal
     instruction then makes the emulator quit by itself, with no core.
-  - Hosts differ in what a skipped load leaves in its register: 0 on
-    x86, the register's old value on AArch64 (the skipper there only
-    moves the pc on). On 64-bit Windows the guest can read and write
+  - A load that is stepped over leaves 0 in the general, FP or vector
+    register it loads into, on every host, with the JIT on or off
+    (`tests/fault` checks it). Until 2026-12-24 an AArch64 host left
+    there whatever the host register held. On 64-bit Windows the guest can read and write
     everything from 0 to 0x60000000, so an access between the end of
     the RAM and the ROM does not fault there, in either mode.
   - Stepping over an access means decoding the host instruction that
@@ -1158,8 +1159,28 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     then the guest's pc, registers and code, and the process ends at the
     fault (with a core where the system keeps one). Until 2026-12-23 it
     ended there with nothing said, and that is how every guest vector
-    store outside guest memory ended the emulator. `tests/sigsegv/run.sh`
-    checks the moves and the report on Linux x86-64, without a guest.
+    store outside guest memory ended the emulator. On AArch64 hosts
+    every instruction is stepped over: a load's registers are set to 0,
+    and a base register that the instruction writes back (pre- and
+    post-indexed) is written. Left as they are: a load into one lane of
+    a vector, and an exclusive or atomic load.
+    `tests/sigsegv/run.sh` checks the moves and the report on Linux
+    x86-64, and the loads and stores on Linux AArch64, without a guest.
+  - The AArch64 JIT makes the loads and stores outside the areas it
+    tests for in line through helpers in the glue
+    (`sheepshaver_jit_safe_load` and its kin). They make the access as
+    the interpreter does, so a bad one faults there and is reported,
+    stepped over or stopped at like any other. Until 2026-12-24 they
+    asked the host first whether the page was mapped (`mincore`) and
+    left the access out if not: on Linux, which answers that question,
+    a bad access under the JIT was then dropped with nothing said, even
+    in strict mode.
+  - macOS on x86-64 only: with the dyngen JIT, every guest address from
+    0x5fffe000 up is taken as one in the kernel data page (the
+    templates' `TRANS_RAX`, `dyngen_precompiled/patch_jit.pl`), so a bad
+    access there reads or writes that page, with no fault and nothing
+    said; `tests/fault` fails there with `jit true`. Not fixed (PLAN.md,
+    "Open faults").
   - Boots, the Finder, Graphing Calculator, Kid Pix, the QuickTime Player,
     the Quake III demo and the test programs met no illegal instruction on
     9.0.4 or 9.2.2 (2026-12-22), and one bad access in all (PLAN.md,
@@ -1177,7 +1198,9 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     checks both modes and every override: `SS_ISA_TEST=illegal`, `trap`,
     `load`, `store` or `recovered`, and `SS_PK_TEST=halt`, with a
     prefs-only VM folder (`SS_FAULT_REPEAT=N` repeats the fault,
-    `SS_FAULT_ADDR=HEX` moves the access). It recognises a build that is
+    `SS_FAULT_ADDR=HEX` moves the access, `SS_FAULT_OP=lfd`, `stvx` and
+    so on makes it with another instruction; the names are in
+    `fault_test_ops`, `sheepshaver_glue.cpp`). It recognises a build that is
     strict by default. On macOS each strict case may leave a crash
     report in `~/Library/Logs/DiagnosticReports`. `tests/boot/run.sh
     VM_FOLDER COUNT` boots a guest of yours COUNT times with the JIT on

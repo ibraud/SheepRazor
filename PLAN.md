@@ -685,9 +685,20 @@ every host's memory-fault handler ask the same two functions
 (`FaultIgnored`, `FaultStop`). The 9.1 to 9.2.2 systems get a "mac-io"
 registry node, whose lack made a system task read at 0x15038.
 `tests/fault/run.sh` raises each kind without a guest, in both modes;
-the boot check runs with both items false. Found on the way, not
-changed: on AArch64 hosts a skipped load leaves its register as it was,
-where x86 hosts set it to 0; on 64-bit Windows the guest can read and
+the boot check runs with both items false. The AArch64 JIT's helpers for
+loads and stores outside the areas it tests in line make the access and
+let it fault, as the interpreter does (`fix/jit-safe-access`,
+2026-12-24): before, they asked `mincore` first and left the access out
+where no page was mapped, which on Linux dropped it with nothing said,
+strict mode or not (macOS's `mincore` does not tell, so the fault was
+taken there). A load that is stepped over now gives 0 on AArch64 hosts
+too, in general, FP and vector registers, with the JIT on and off: the
+skipper there only moved the pc on, so the guest read what the host
+register happened to hold (x86 hosts already gave 0), and a pre- or
+post-indexed access that is stepped over writes its base register (a
+loop of such stores never ended: GCC makes one of stvx's four words).
+`tests/sigsegv` checks both on Linux AArch64. Found on the way,
+not changed: on 64-bit Windows the guest can read and
 write everything from 0 to 0x60000000, so an access between the RAM and
 the ROM does not fault there. What was run and the one fault left are
 under Open faults.
@@ -804,6 +815,19 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   them (strict mode, above). Not done: a program interrupt
   delivered to the guest (a debugger's trap, mfsr and other supervisor
   instructions in user code); nothing seen needs one.
+- Guest faults on macOS x86-64 with the dyngen JIT (found 2026-12-24,
+  under Rosetta 2; the host has not run a guest). The templates there
+  take every guest address from 0x5fffe000 up as one in the kernel data
+  page (`TRANS_RAX` in `dyngen_precompiled/patch_jit.pl`), so a bad
+  access above it reads or writes that page with no fault: nothing is
+  logged, strict mode does not stop, and `tests/fault` fails its `jit
+  true` load and store cases. A vector load made by compiled code (lvx)
+  cannot be stepped over on x86 hosts other than Linux x86-64, so the
+  emulator ends at one. The interpreter there passes: the handler's
+  short cut for those addresses (`safeLoad`, `sigsegv.cpp`) now leaves
+  what it does not know to the handler. With the AArch64 JIT a bad
+  access counts once for each byte where the helper's access is made
+  byte by byte (`vm.hpp`), and its pc is the block's first instruction.
 - Seamless mode on Windows has had no real input; clicks may land wrongly.
   Open since #6.
 - Host windows on Windows are unchecked since the merge of main: in
@@ -876,6 +900,13 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Windows x86-64, 2026-12-21: the FPSCR code reads MXCSR itself, not
   through MinGW's fenv (135 ns a call pair): the Quake III timedemo went
   from 68 to 138 fps; a partial FP deny list is 6 times slower, not 40.
+- Linux AArch64, 2026-12-24 (Raspberry Pi 5, JIT on, 9.2.2): 1 start in
+  37 read guest address 0x5000, where there is no memory, from the ROM's
+  68k emulator (pc 0x504a4dc0, `lha r4,0(r27)`) before the Finder was
+  up. Until that day the JIT's helpers dropped such an access there with
+  nothing said, so earlier boot checks could not see it. Not
+  investigated; perhaps the start fault of the next item. 1 shut-down in
+  37 did not finish either (1 in 12 on the build before).
 - Linux x86-64, 2026-12-22: Mac OS 9.2.2 fails as the Finder starts in
   about 1 start in 30 on one host (Arch Linux, GCC 16.2, no display):
   "Finder, error type 41", a loop, or a memory fault. Not fixed. Known

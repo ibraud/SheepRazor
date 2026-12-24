@@ -228,7 +228,7 @@ int main(int argc, char **argv)
 
 int main(void)
 {
-	printf("skip_test: nothing to test on this host (Linux x86-64 only)\n");
+	printf("skip_test: nothing to test on this host (Linux x86-64 only; skip_test_a64.cpp is for AArch64)\n");
 	return 0;
 }
 

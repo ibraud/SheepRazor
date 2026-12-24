@@ -5,7 +5,12 @@
 # an illegal instruction, a trap that is taken, a load and a store where
 # the guest has no memory (SS_ISA_TEST=illegal, trap, load, store), a
 # fault the emulator recovers from by itself (recovered) and a
-# pseudo-kernel halt (SS_PK_TEST=halt).
+# pseudo-kernel halt (SS_PK_TEST=halt). The load and the store are also
+# made with each other kind of instruction (SS_FAULT_OP=lfd and so on:
+# bytes, byte-reversed, multiple, string, FP, AltiVec), since the JIT
+# makes each its own way. A load that is stepped over must leave 0 in
+# its register, with the JIT on and off: the emulator says so, and exits
+# with status 1 if not.
 #
 # - Release mode (the default build's default): a line for the first
 #   fault at a place, then on; a thousand faults at one place, one line.
@@ -103,6 +108,12 @@ run_case() {
 		echo $? > "$work/status.txt"
 	) > "$out" 2>&1 < /dev/null
 	status=$(cat "$work/status.txt")
+	label="$what, jit $jit, ${lines:-defaults}${*:+, $*}: $want"
+	# A case this host cannot run, which the emulator says
+	if grep -q '^FAULT-TEST: not run: ' "$out"; then
+		echo "skip $label ($(sed -n 's/^FAULT-TEST: not run: //p' "$out"))"
+		return
+	fi
 	case "$what" in
 	illegal|trap) said=$(grep -c '^Illegal instruction at ' "$out") ;;
 	load|store) said=$(grep -c -E '^(Bad access skipped at |SIGSEGV$)' "$out") ;;
@@ -131,7 +142,6 @@ run_case() {
 		case "$what" in illegal|trap|load|store|halt) [ "$regs" -ge 1 ] || ok="" ;; esac
 		;;
 	esac
-	label="$what, jit $jit, ${lines:-defaults}${*:+, $*}: $want"
 	if [ -n "$ok" ]; then
 		echo "ok   $label"
 	else
@@ -155,6 +165,8 @@ if grep -q '^Strict mode (the build)' "$out"; then
 	run_case store true strict ""
 	run_case illegal true on "" SS_STRICT=0
 	run_case load true on "" SS_STRICT=0
+	run_case load true strict "" SS_FAULT_OP=lvx
+	run_case store true on "strict false" SS_FAULT_OP=stfd
 	run_case illegal false strict "strict false" SS_STRICT=1
 	run_case illegal false on "strict true" SS_STRICT=0
 	run_case illegal false quit "strict false;ignoreillegal false"
@@ -174,6 +186,15 @@ for jit in false true; do
 	run_case illegal "$jit" on "ignoreillegal true"
 	run_case illegal "$jit" quit "ignoreillegal false"
 	run_case load "$jit" quit "ignoresegv false"
+	# The other loads and stores
+	for op in lbz lha lmw lwbrx lhbrx lswi lwarx lfs lfd lvx lvewx; do
+		run_case load "$jit" on "" SS_FAULT_OP=$op
+	done
+	for op in stb stmw stwbrx sthbrx stswi stfs stfd stvx stvewx; do
+		run_case store "$jit" on "" SS_FAULT_OP=$op
+	done
+	run_case load "$jit" strict "strict true" SS_FAULT_OP=lfd
+	run_case store "$jit" strict "strict true" SS_FAULT_OP=stvx
 done
 # Each override, last one wins: the build, the prefs, the environment;
 # and strict mode over the older items
