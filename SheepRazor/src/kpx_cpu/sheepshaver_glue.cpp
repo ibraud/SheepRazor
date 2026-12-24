@@ -25,6 +25,7 @@
 #include "prefs.h"
 #include "xlowmem.h"
 #include "core_hooks.h"
+#include "strict_mode.h"
 #include "emul_op.h"
 #include "rom_patches.h"
 #include "macos_util.h"
@@ -230,6 +231,7 @@ sheepshaver_cpu::sheepshaver_cpu()
 
 #if PPC_A64_JIT
 	ppc_jit_a64_enabled = PrefsFindBool("jit") && ppc_jit_aarch64_init(65536);
+	ppc_jit_aarch64_recovered = FaultRecovered;
 #endif
 
 #if PPC_ENABLE_JIT
@@ -1449,36 +1451,42 @@ static void fault_where(uint32 pc, char *buf, size_t size)
 void sheepshaver_cpu::illegal_seen(powerpc_cpu *cpu, uint32 opcode)
 {
 	sheepshaver_cpu * const c = static_cast<sheepshaver_cpu *>(cpu);
-	char where[256];
-	fault_where(c->pc(), where, sizeof(where));
-	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x, lr %08x, %s\n", c->pc(), opcode, c->lr(), where);
-	if (PrefsFindBool("ignoreillegal"))
-		return;								// execute_illegal() steps over it
+	char where[256], line[512];
+	if (FaultIgnored(FAULT_ILLEGAL)) {
+		// execute_illegal() steps over it. A line for the first at each
+		// place (every one with SS_FAULT_LOG=1)
+		if (!FaultLogWanted(FAULT_ILLEGAL, c->pc()))
+			return;
+		fault_where(c->pc(), where, sizeof(where));
+		snprintf(line, sizeof(line), "Illegal instruction at %08x, opcode = %08x, lr %08x, %s\n", c->pc(), opcode, c->lr(), where);
+		FaultWrite(line);
+		return;
+	}
 
 	// No program interrupt reaches the guest here: say where it was and
 	// leave, as for a memory fault that cannot be skipped
+	fault_where(c->pc(), where, sizeof(where));
+	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x, lr %08x, %s\n", c->pc(), opcode, c->lr(), where);
 	c->dump_registers();
 	c->dump_log();
 	dump_disassembly(c->pc(), 8, 8);
-	fprintf(stderr, "The emulator stops here (prefs: ignoreillegal true steps over such instructions)\n");
-	fflush(stderr);
-	QuitEmulator();
+	fprintf(stderr, "The emulator stops here (%s)\n",
+		StrictMode() ? "strict mode" : "prefs: ignoreillegal true steps over such instructions");
+	FaultStop("an illegal instruction");
 }
 
-// SS_FAULT_LOG=1: a line for each guest access that is skipped (ignoresegv)
+// A guest access that is skipped (ignoresegv): a line for the first at
+// each place (every one with SS_FAULT_LOG=1). It runs in the memory
+// fault's handler: no allocation, no stdio buffer.
 void sheepshaver_cpu::bad_access_seen(uint32 pc, uintptr addr)
 {
-	static int log = -1;
-	if (log < 0) {
-		const char *e = getenv("SS_FAULT_LOG");
-		log = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
-	}
-	if (!log)
+	if (!FaultLogWanted(FAULT_ACCESS, pc))
 		return;
-	char where[256];
+	char where[256], line[512];
 	fault_where(pc, where, sizeof(where));
-	fprintf(stderr, "Bad access skipped at %08x, address %08x, opcode = %08x, lr %08x, %s\n", pc,
+	snprintf(line, sizeof(line), "Bad access skipped at %08x, address %08x, opcode = %08x, lr %08x, %s\n", pc,
 		(unsigned)(addr - (uintptr)RAMBaseHost + RAMBase), dump_word_readable(pc) ? ReadMacInt32(pc) : 0, lr(), where);
+	FaultWrite(line);
 }
 
 sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
@@ -1544,7 +1552,7 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 			return SIGSEGV_RETURN_SKIP_INSTRUCTION;
 
 		// Ignore all other faults, if requested
-		if (PrefsFindBool("ignoresegv")) {
+		if (FaultIgnored(FAULT_ACCESS)) {
 			cpu->bad_access_seen(pc, addr);
 #ifdef ENABLE_SEAMLESS
 			// Skipped silently otherwise; they are worth knowing about when
@@ -1576,8 +1584,11 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 	// QuitEmulator() would destroy SDL/AppKit windows off the main thread;
 	// dispatching shutdown to the suspended thread would deadlock instead.
 	// Let the Mach backend forward the original exception.
+	FaultStopsInHandler();
 #else
-	QuitEmulator();
+	// In strict mode the fault goes back to the system, for a core
+	if (!FaultStopsInHandler())
+		QuitEmulator();
 #endif
 
 	return SIGSEGV_RETURN_FAILURE;
@@ -2950,29 +2961,59 @@ int sheepshaver_cpu::altivec_self_test()
 }
 
 /*
- *  SS_ISA_TEST=illegal or trap (tests/fault; no ROM is needed): runs a
- *  routine whose first instruction is an illegal one or a trap that is
- *  taken, and says so if the routine went on behind it. With the prefs
- *  item ignoreillegal false the emulator stops at the instruction instead.
+ *  SS_ISA_TEST=illegal, trap, load, store or recovered (tests/fault; no ROM
+ *  is needed): runs a routine whose first instruction is an illegal one, a
+ *  trap that is taken, or a load or a store where the guest has no memory,
+ *  and says so if the routine went on behind it. Where the fault is not
+ *  stepped over (strict mode, ignoreillegal false, ignoresegv false) the
+ *  emulator stops at the instruction instead. With SS_FAULT_REPEAT=N the
+ *  routine runs N times, to see that only the first fault gets a line;
+ *  SS_FAULT_ADDR=HEX is another address for the load or store.
+ *  "recovered" reports a fault the emulator recovers from by itself.
  */
 
 int sheepshaver_cpu::fault_self_test(const char *what)
 {
 	const uint32 code = RAMBase + 0x100000;
+	// Where no host maps anything for the guest. Lower addresses will not
+	// do everywhere: the RAM starts at 0 on some hosts, and on 64-bit
+	// Windows everything from 0 to 0x60000000 can be read and written,
+	// the gap between the RAM and the ROM included.
+	const char *at = getenv("SS_FAULT_ADDR");
+	const uint32 nowhere = at ? (uint32)strtoul(at, NULL, 16) : 0xe0000000;
 	uint32 op;
 	if (strcmp(what, "illegal") == 0)
 		op = 0x00000000;
 	else if (strcmp(what, "trap") == 0)
 		op = 0x7fe00008;					// trap (tw 31,r0,r0)
-	else {
+	else if (strcmp(what, "load") == 0)
+		op = 0x80a40000;					// lwz r5,0(r4)
+	else if (strcmp(what, "store") == 0)
+		op = 0x90a40000;					// stw r5,0(r4)
+	else if (strcmp(what, "recovered") == 0) {
+		FaultRecovered("the test's fault");
+		fprintf(stderr, "FAULT-TEST: recovered, and on\n");
+		return 0;
+	} else {
 		return 2;
 	}
+	const char *repeat = getenv("SS_FAULT_REPEAT");
+	const int runs = repeat ? atoi(repeat) : 1;
 	WriteMacInt32(code, op);
 	WriteMacInt32(code + 4, 0x38600055);	// li r3,0x55
 	WriteMacInt32(code + 8, 0x4e800020);	// blr
-	gpr(3) = 0;
-	execute_ppc(code);
+	for (int i = 0; i < runs; i++) {
+		gpr(3) = 0;
+		gpr(4) = nowhere;
+		gpr(5) = 0x5a5a5a5a;
+		execute_ppc(code);
+		if (gpr(3) != 0x55)
+			break;
+	}
 	fprintf(stderr, "FAULT-TEST: %s at %08x stepped over, r3 = %x\n", what, code, gpr(3));
+	if (strcmp(what, "load") == 0)			// not judged: what a skipped load leaves depends on the host
+		fprintf(stderr, "FAULT-TEST: the skipped load left r5 = %08x\n", gpr(5));
+	FaultSummary();
 	return gpr(3) == 0x55 ? 0 : 1;
 }
 
@@ -2988,6 +3029,9 @@ void init_emul_ppc(void)
 {
 	// Get pointer to KernelData in host address space
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
+
+	// What a guest fault does (strict_mode.h): the prefs are read by now
+	StrictModeInit();
 
 	// The guest's time base starts at zero now
 	timebase_start_usec = GetTicks_usec();
@@ -3067,6 +3111,9 @@ void exit_emul_ppc(void)
 #undef PRINT_STATS
 	printf("\n");
 #endif
+
+	// What was stepped over in this run
+	FaultSummary();
 
 	// Cleared first: a fault in another thread meanwhile must not find a
 	// CPU half deleted
@@ -3325,7 +3372,7 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		const NativeServiceProc service = NativeServiceEntry(selector);
 		if (service == NULL) {
 			printf("FATAL: NATIVE_OP %d called with no service registered\n", selector);
-			QuitEmulator();
+			FaultStop("a NATIVE_OP with no service registered");
 			break;
 		}
 		// The routine indexes the registers as arrays
@@ -3412,7 +3459,7 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		break;
 	default:
 		printf("FATAL: NATIVE_OP called with bogus selector %d\n", selector);
-		QuitEmulator();
+		FaultStop("a NATIVE_OP with a bogus selector");
 		break;
 	}
 	fpscr_discard();

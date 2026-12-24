@@ -49,6 +49,7 @@
 #include "emul_op.h"
 #include "thunks.h"
 #include "core_hooks.h"
+#include "strict_mode.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -550,7 +551,8 @@ static void emul_op_scsi_dispatch(M68kRegisters *r)
 			stack = 0;
 			break;
 		default:
-			printf("FATAL: SCSIDispatch: illegal selector\n");
+			// Carried on from, with nothing taken off the stack; strict mode stops here
+			FaultRecovered("SCSIDispatch with an illegal selector");
 			stack = 0;
 			//!! SysError(12)
 	}
@@ -761,7 +763,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 
 		default:
 			printf("FATAL: EMUL_OP called with bogus selector %08x\n", selector);
-			QuitEmulator();
+			FaultStop("an EMUL_OP with a bogus selector");
 			break;
 	}
 }

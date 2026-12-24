@@ -89,5 +89,6 @@ extern void pk_forge_kernel_records(void);
 extern PkMp &pk_mp_services(void);
 extern void pk_mp_reset(void);
 extern PkCall pk_mpcall(powerpc_registers *r, uint32 sel);
+extern void pk_test_halt(powerpc_registers *r);	// SS_PK_TEST=halt: the halt, as for a call the kernel does not know
 
 #endif

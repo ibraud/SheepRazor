@@ -73,7 +73,7 @@ SRCS = ../main.cpp ../seamless/testctl.cpp ../newworld/pseudo_kernel.cpp ../neww
     ../rom_patches.cpp ../rsrc_patches.cpp ../emul_op.cpp ../name_registry.cpp \
     ../macos_util.cpp ../timer.cpp timer_windows.cpp ../xpram.cpp xpram_windows.cpp \
     ../adb.cpp ../sony.cpp ../disk.cpp ../cdrom.cpp ../scsi.cpp ../dummy/scsi_dummy.cpp \
-    ../gfxaccel.cpp ../native_services.cpp ../core_hooks.cpp ../video.cpp \
+    ../gfxaccel.cpp ../native_services.cpp ../core_hooks.cpp ../strict_mode.cpp ../video.cpp \
     ../SDL/video_sdl.cpp ../SDL/video_sdl2.cpp ../SDL/video_sdl3.cpp video_blit.cpp \
     ../audio.cpp ../SDL/audio_sdl.cpp ../SDL/audio_sdl3.cpp ../ether.cpp ether_windows.cpp \
     ../thunks.cpp ../serial.cpp serial_windows.cpp ../extfs.cpp extfs_windows.cpp \

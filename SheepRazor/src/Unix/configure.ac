@@ -36,6 +36,7 @@ AC_ARG_ENABLE(fbdev-dga,    [  --enable-fbdev-dga      use direct frame buffer a
 AC_ARG_ENABLE(xf86-dga,     [  --enable-xf86-dga       use the XFree86 DGA extension [default=yes]], [WANT_XF86_DGA=$enableval], [WANT_XF86_DGA=yes])
 AC_ARG_ENABLE(xf86-vidmode, [  --enable-xf86-vidmode   use the XFree86 VidMode extension [default=yes]], [WANT_XF86_VIDMODE=$enableval], [WANT_XF86_VIDMODE=yes])
 AC_ARG_ENABLE(vosf,         [  --enable-vosf           enable video on SEGV signals [default=no]], [WANT_VOSF=$enableval], [WANT_VOSF=no])
+AC_ARG_ENABLE(strict,       [  --enable-strict         development build: stop at a guest fault, for diagnosis (prefs item strict, SS_STRICT) [default=no]], [WANT_STRICT=$enableval], [WANT_STRICT=no])
 AC_ARG_ENABLE(standalone-gui,[  --enable-standalone-gui enable a standalone GUI prefs editor [default=no]], [WANT_STANDALONE_GUI=$enableval], [WANT_STANDALONE_GUI=no])
 AC_ARG_WITH(esd,            [  --with-esd              support ESD for sound under Linux/FreeBSD [default=yes]], [WANT_ESD=$withval], [WANT_ESD=yes])
 AC_ARG_WITH(gtk,            [  --with-gtk              use GTK 2 or 3 for user interface [default=any]],
@@ -1233,6 +1234,11 @@ else
     WANT_VOSF=no
 fi
 
+dnl A development build stops at a guest fault unless the prefs or SS_STRICT say otherwise
+if [[ "x$WANT_STRICT" = "xyes" ]]; then
+    AC_DEFINE(SHEEPRAZOR_STRICT, 1, [Define to 1 for a build that stops at a guest fault by default (strict mode).])
+fi
+
 dnl Linux on AArch64 does not let a program map page 0 (vm.mmap_min_addr),
 dnl which real addressing needs. Use direct addressing there by default;
 dnl the AArch64 JIT needs it. The offset, 256 GB, leaves the guest's 4 GB
@@ -1877,6 +1883,7 @@ echo XFree86 VidMode support .......... : $WANT_XF86_VIDMODE
 echo Using PowerPC emulator ........... : $EMULATED_PPC
 echo Enable JIT compiler .............. : $WANT_JIT
 echo Enable video on SEGV signals ..... : $WANT_VOSF
+echo Strict mode by default ........... : $WANT_STRICT
 echo ESD sound support ................ : $WANT_ESD
 echo GTK user interface ............... : $WANT_GTK
 echo mon debugger support ............. : $WANT_MON

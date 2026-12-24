@@ -69,6 +69,7 @@ prefs_desc common_prefs_items[] = {
 	{"noclipconversion", TYPE_BOOLEAN, false, "don't convert clipboard contents"},
 	{"ignoresegv", TYPE_BOOLEAN, false, "ignore illegal memory accesses"},
 	{"ignoreillegal", TYPE_BOOLEAN, false, "ignore illegal instructions"},
+	{"strict", TYPE_STRING, false,      "true: stop at a guest fault, for diagnosis, whatever ignoresegv and ignoreillegal say; false: never (default: as built)"},
 	{"jit", TYPE_BOOLEAN, false,        "enable JIT compiler"},
 	{"jit68k", TYPE_BOOLEAN, false,     "enable 68k DR emulator"},
 	{"keyboardtype", TYPE_INT32, false, "hardware keyboard type"},
@@ -124,9 +125,10 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("nogui", false);
 	PrefsAddBool("noclipconversion", false);
 	PrefsAddBool("ignoresegv", true);
-	// False since 2026-12-22: no guest run met an illegal instruction, so one
-	// is a fault to report, not to step over (PLAN.md, "Guest faults")
-	PrefsAddBool("ignoreillegal", false);
+	// True: an illegal instruction is logged, the first at each place, and
+	// stepped over. Strict mode (strict_mode.h) stops at one instead, and
+	// has no default here: the build sets it where the prefs do not.
+	PrefsAddBool("ignoreillegal", true);
 
 #if USE_JIT
 	// JIT compiler specific options
