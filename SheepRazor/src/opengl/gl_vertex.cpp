@@ -319,6 +319,10 @@ static ArrayPtr *client_array(Context *c, uint32 array)
 // polygon is not drawn and the error is GL_OUT_OF_MEMORY.
 
 size_t prim_most = 6144;
+// glDrawArrays and glDrawElements of more vertices than this go the same
+// way, a vertex at a time, so that theirs and their triangles keep to a
+// size too; of fewer, all are worked out and drawn at once
+size_t array_most = 65536;
 const size_t PRIM_LEAST = 8;			// Room enough for every mode to be parted
 
 // Room in c->prim for n vertices: false, and GL_OUT_OF_MEMORY, without it
@@ -382,6 +386,33 @@ bool prim_full(Context *c)
 	return true;
 }
 
+// What glBegin does to c->prim, and glEnd
+static void begin_prims(Context *c, uint32 mode)
+{
+	c->prim_mode = mode;
+	c->prim.clear();
+	c->prim_cont = c->prim_lost = false;
+}
+
+static void end_prims(Context *c)
+{
+	if (c->prim_lost || c->prim.empty())
+		return;
+	if (!c->prim_cont) {
+		draw_prims(c, c->prim_mode, &c->prim[0], (int)c->prim.size());
+		return;
+	}
+	// The last part of a primitive drawn in parts
+	uint32 mode = c->prim_mode;
+	if (mode == GL_LINE_LOOP) {
+		mode = GL_LINE_STRIP;
+		if (c->prim.size() == c->prim.capacity() && !prim_room(c, c->prim.size() + 1))
+			return;
+		c->prim.push_back(c->prim_first);
+	}
+	draw_prims(c, mode, &c->prim[0], (int)c->prim.size(), true);
+}
+
 static uint32 on_Begin(Context *c, int, const Arg *a)
 {
 	if (a[0].u > GL_POLYGON) {
@@ -389,9 +420,7 @@ static uint32 on_Begin(Context *c, int, const Arg *a)
 		return 0;
 	}
 	c->in_begin = true;
-	c->prim_mode = a[0].u;
-	c->prim.clear();
-	c->prim_cont = c->prim_lost = false;
+	begin_prims(c, a[0].u);
 	return 0;
 }
 
@@ -402,21 +431,7 @@ static uint32 on_End(Context *c, int, const Arg *)
 		return 0;
 	}
 	c->in_begin = false;
-	if (c->prim_lost || c->prim.empty())
-		return 0;
-	if (!c->prim_cont) {
-		draw_prims(c, c->prim_mode, &c->prim[0], (int)c->prim.size());
-		return 0;
-	}
-	// The last part of a primitive drawn in parts
-	uint32 mode = c->prim_mode;
-	if (mode == GL_LINE_LOOP) {
-		mode = GL_LINE_STRIP;
-		if (c->prim.size() == c->prim.capacity() && !prim_room(c, c->prim.size() + 1))
-			return 0;
-		c->prim.push_back(c->prim_first);
-	}
-	draw_prims(c, mode, &c->prim[0], (int)c->prim.size(), true);
+	end_prims(c);
 	return 0;
 }
 
@@ -462,6 +477,16 @@ static uint32 on_DrawArrays(Context *c, int, const Arg *a)
 	const int first = (int32)a[1].u, count = (int32)a[2].u;
 	if (count <= 0 || first < 0)
 		return 0;
+	if ((size_t)count > array_most && a[0].u <= GL_POLYGON) {
+		begin_prims(c, a[0].u);
+		for (int i = 0; i < count && !c->prim_lost; i++) {
+			Vtx v;
+			if (array_element(c, first + i, v, false))
+				add_vertex(c, v);
+		}
+		end_prims(c);
+		return 0;
+	}
 	c->verts.resize(count);
 	int n = 0;
 	for (int i = 0; i < count; i++)
@@ -483,6 +508,16 @@ static uint32 on_DrawElements(Context *c, int, const Arg *a)
 	if (count <= 0 || !readable(indices, count * size))
 		return 0;
 	const uint8 *p = host_addr(indices);
+	if ((size_t)count > array_most && mode <= GL_POLYGON) {
+		begin_prims(c, mode);
+		for (int i = 0; i < count && !c->prim_lost; i++) {
+			Vtx v;
+			if (array_element(c, (int)read_index(p, size, i), v, false))
+				add_vertex(c, v);
+		}
+		end_prims(c);
+		return 0;
+	}
 	std::vector<uint32> &idx = c->indices;
 	idx.resize(count);
 	uint32 lo = 0xffffffff, hi = 0;

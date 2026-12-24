@@ -959,6 +959,60 @@ static void parts_cases()
 				check(what, same && (lit || setting == 3) && whole.feedback[0] > 0 && whole.feedback.back() == 0);
 			}
 
+	// glDrawArrays and glDrawElements of very many vertices go the same way
+	{
+		const int count = 62;
+		const uint32 xy = alloc(count * 8), rgb = alloc(count * 12), idx = alloc(count * 2);
+		uint32 seed = 99;
+		auto rnd = [&seed]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / (float)(1 << 24); };
+		for (int i = 0; i < count; i++) {
+			put_float(xy + 8 * i, 2.4f * rnd() - 1.2f);
+			put_float(xy + 8 * i + 4, 2.4f * rnd() - 1.2f);
+			for (int k = 0; k < 3; k++)
+				put_float(rgb + 12 * i + 4 * k, 0.02f + 0.1f * rnd());
+			WriteMacInt16(idx + 2 * i, (uint16)((i * 37) % count));
+		}
+		const size_t arrays_was = array_most;
+		for (uint32 mode = 0; mode < 9; mode++)
+			for (int elements = 0; elements < 2; elements++) {
+				std::vector<uint32> whole;
+				bool same = true, lit = false;
+				static const size_t rooms[] = {1 << 16, 8, 9, 13};
+				for (size_t m = 0; m < 4; m++) {
+					prim_most = rooms[m];
+					array_most = m ? 16 : 1 << 16;
+					fresh();
+					clear_to(0, 0, 0, 0);
+					C(glEnable, 0x0BE2);
+					C(glBlendFunc, 1, 1);
+					C(glLineStipple, 3, 0xf0cc);
+					C(glEnable, 0x0B24);
+					C(glShadeModel, 0x1D00);
+					C(glEnableClientState, 0x8074);		// GL_VERTEX_ARRAY
+					C(glEnableClientState, 0x8076);		// GL_COLOR_ARRAY
+					C(glVertexPointer, 2, 0x1406, 0, xy);
+					C(glColorPointer, 3, 0x1406, 0, rgb);
+					if (elements)
+						C(glDrawElements, mode, count, 0x1403, idx);
+					else
+						C(glDrawArrays, mode, 0, count);
+					std::vector<uint32> got(W * H);
+					ContextRead(ctx, &got[0]);
+					got.push_back(error());
+					if (m == 0) {
+						whole = got;
+						for (size_t i = 0; i + 1 < got.size(); i++)
+							lit = lit || (got[i] & 0xffffff);
+					} else if (got != whole)
+						same = false;
+				}
+				char what[160];
+				snprintf(what, sizeof(what), "%s of %s, 62 vertices: drawn in parts as whole", elements ? "glDrawElements" : "glDrawArrays", modes[mode]);
+				check(what, same && lit && whole.back() == 0);
+			}
+		array_most = arrays_was;
+	}
+
 	// No memory for a polygon's vertices: GL_OUT_OF_MEMORY, nothing drawn, and the next primitive is
 	prim_most = 64;
 	fresh();

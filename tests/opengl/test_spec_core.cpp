@@ -101,7 +101,7 @@ void Note(const char *fmt, ...)
 	notes.push_back(line);
 }
 void Missing(const char *what) { notes.push_back(what); }
-extern size_t prim_most;		// gl_vertex.cpp: the vertices glBegin makes room for
+extern size_t prim_most, array_most;	// gl_vertex.cpp: the vertices glBegin makes room for, and an array draws at once
 }
 
 // --- Calls ---
