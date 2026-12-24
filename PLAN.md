@@ -5713,7 +5713,7 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
 - *The five branches together (2026-12-24)*: the pieces after the four,
   the base level and 3D borders, the combiners, the imaging subset and
   the guest benchmark are one tree. The fragment shader has four
-  variants: plain, 3D sampling by hand (`VOLUME_BY_HAND`), combiners
+  variants (five with `LEAN`, below): plain, 3D sampling by hand (`VOLUME_BY_HAND`), combiners
   (`COMBINERS`) and both; `mkshaders.py` takes a stage's macros as a
   tuple. The fourth is made at the first draw that needs it. A
   pipeline's key has a bit for each of the two (61 and 62), and `gltest`
@@ -5749,14 +5749,26 @@ Retaken on the merged tree (2026-12-24), five runs a platform: 869
 cases ok and 6 that answer the error their extension's text asks; none
 is BAD or absent (49 and 75 before), and a five-run check against each
 new baseline finds no case slower. Against the first baselines:
-- A filled pixel costs 8 times more on the Raspberry Pi (1.6 to 12.6
+- A filled pixel cost 8 times more on the Raspberry Pi (1.6 to 12.6
   ns), 2.6 times on the Linux x86-64 host, 2.5 times on Apple silicon
-  (0.023 to 0.057 ns) and the same on Windows. It came with the first
-  two GL rounds (the tree before the last five branches has 12.1 ns on
-  the Pi). Not looked into; probably the one fragment shader, which
-  does the logic ops, the sampling by hand, the coverage and the
-  pictures under uniforms. Next: find the part that costs, and a shader
-  variant without it for draws that need none.
+  and the same on Windows. Cause: the one fragment shader. Each part
+  added to it sits behind a uniform, and those drivers charge every
+  fragment for parts it does not run. By `gltest fill` on each branch,
+  the cost came with the logic ops, coverage and sampling by hand
+  (1.7 to 8.0 ns on the Pi, where the sampling by hand alone is 9 of
+  the final 12.4) and with 3D textures and the colour sum (1.7 to 2.1),
+  and the two together gave 11.8; on the Mac no part is more than a
+  tenth and all together are half.
+  Fixed (2026-12-24): a fifth variant, `LEAN`, without the picture over
+  the pixels, sampling by hand, 3D, the colour sum, coverage and logic
+  ops, for the batches that have none (`lean_draw()`; pipeline key bit
+  63). Same colours: gltest, RAVE's scenes on the GPU and the bench's
+  checks do not change. A filled pixel is now 1.70 ns on the Pi, 0.120
+  on Linux x86-64 and 0.0143 on the Mac; baselines retaken. Draws that
+  use one of those parts still pay for all of them (on the Pi 12.6 to
+  18.7 ns: a combiner, a 3D texture, a secondary colour, a logic op, a
+  stipple, GL_POLYGON_SMOOTH). Next, in the performance pass: a lean
+  combiner variant, and the sampling by hand in a variant of its own.
 - A clear between draws of one frame costs a tenth of before on the
   Mac and the Linux hosts.
 - glPushAttrib with glPopAttrib costs 0.1 us more than before the last
