@@ -8,7 +8,8 @@
  *  colour and the colour sum (EXT_secondary_color, OpenGL 1.2's separate
  *  specular colour) and the texture level parameters (OpenGL 1.2,
  *  SGIS_texture_lod), against what the OpenGL 1.2.1 specification and the
- *  extensions' texts say. The state machine (SheepRazor/src/opengl/gl_*.cpp)
+ *  extensions' texts say; then every command and name OpenGL 1.2 added,
+ *  one by one (test_gl12_version.inc). The state machine (SheepRazor/src/opengl/gl_*.cpp)
  *  runs around a pretend guest, whose memory is a host buffer, and the
  *  software GPU of soft_gpu.h, so the pictures are read back with
  *  glReadPixels. Needs no emulator, no GPU and no SDL: tests/opengl/run.sh
@@ -241,6 +242,7 @@ static void nearest(uint32 target)
 #include "test_gl12_secondary.inc"
 #include "test_gl12_levels.inc"
 #include "test_gl12_borders.inc"
+#include "test_gl12_version.inc"
 
 int main(int argc, char **argv)
 {
@@ -269,6 +271,7 @@ int main(int argc, char **argv)
 	secondary_tests();
 	levels_tests();
 	borders_tests();
+	version12_tests();
 
 	printf("gl12: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;

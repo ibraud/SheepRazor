@@ -911,6 +911,16 @@ static void gl12_tests(uint32 ctx)
 	Port port = make_port(240, 120, 64, 64);
 	expect_value("1.2: aglSetCurrentContext", C(aglSetCurrentContext, ctx), 1);
 	expect_value("1.2: aglSetDrawable", C(aglSetDrawable, ctx, port.port), 1);
+	// What a program reads: glGetString(GL_VERSION), a C string in guest memory
+	{
+		const uint32 at = C(glGetString, 0x1f02);
+		const char *v = at ? (const char *)Mac2HostAddr(at) : "";
+		const bool ok = strncmp(v, "1.2", 3) == 0 && (v[3] == 0 || v[3] == ' ' || v[3] == '.');
+		checks++;
+		printf("%s  glGetString(GL_VERSION) says 1.2: \"%s\"\n", ok ? "ok  " : "FAIL", v);
+		if (!ok)
+			failures++;
+	}
 	texture3d_tests();
 	compressed_tests();
 	secondary_tests();

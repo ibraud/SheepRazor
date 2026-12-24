@@ -94,6 +94,12 @@ bool ContextDrawsToFront(const Context *c);
 // copies them whatever the mask
 void ContextCopy(Context *dst, const Context *src);
 
+// glGetString(GL_VERSION): the version of OpenGL the library answers as.
+// Every command and name of that version is there (OpenGL 1.2.1, 6.1.11;
+// tests/opengl/test_gl12_version.inc walks them). Apple's OpenGL 1.2.4 said
+// "1.1" with its software renderer.
+const char *const version_string = "1.2";
+
 // glGetString(GL_EXTENSIONS): the extensions that work (gl_query.cpp)
 std::string ExtensionString();
 

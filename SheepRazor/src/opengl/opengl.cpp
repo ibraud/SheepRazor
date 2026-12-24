@@ -132,10 +132,10 @@ const uint32 MEMORY = 32 << 20;			// Video and texture memory we claim
 
 // What glGetString answers. Apple's OpenGL 1.2.4 with its software renderer
 // said "Apple", "Generic" and "1.1"; the renderer is ours, and the version
-// is the same. The extensions are gl_query.cpp's.
+// is gl_context.h's gl::version_string, "1.2". The extensions are
+// gl_query.cpp's.
 const char *const vendor_string = "SheepRazor";
 const char *const renderer_string = "SheepRazor OpenGL";
-const char *const version_string = "1.1";
 
 const char *const agl_error_strings[AGL_ERROR_COUNT] = {
 	"invalid pixel format attribute", "invalid renderer property", "invalid pixel format",
@@ -1654,7 +1654,7 @@ void GLInit(void)
 
 	strings[0] = reserve_string(vendor_string);
 	strings[1] = reserve_string(renderer_string);
-	strings[2] = reserve_string(version_string);
+	strings[2] = reserve_string(gl::version_string);
 	// GL_EXTENSIONS in the environment replaces the extension string, to
 	// trace what an application does when an extension is offered
 	const char *extensions = getenv("GL_EXTENSIONS");

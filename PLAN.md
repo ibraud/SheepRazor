@@ -5635,11 +5635,13 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
     made as its registry text has it. Not named: anisotropic filtering
     (kept, not drawn). The five combiner extensions are named too
     (below).
-  - GL_VERSION stays "1.1", as Apple's says. After the merge of
-    2026-12-23 "1.2" lacks only GL_ALIASED_POINT_SIZE_RANGE and
-    GL_ALIASED_LINE_WIDTH_RANGE (GL_INVALID_ENUM in
-    `tests/opengl/coverage.txt`); the imaging subset is optional in 1.2. Whether to say "1.2" is the
-    owner's to decide: programs made for Apple's may take another path.
+  - GL_VERSION says "1.2" (2026-12-24, the owner's decision: try it and
+    watch what programs do; Apple's says "1.1"). It is one constant,
+    `gl::version_string` in `gl_context.h`.
+    `tests/opengl/test_gl12_version.inc` walks every command and name
+    OpenGL 1.2 added (the registry's list: 4 commands, 41 names; a name
+    without a check fails) and the imaging subset's 34 commands, and
+    `gltest` reads the string as a program does.
 - *What the GPU draws, to the 1.2.1 text (2026-12-23)*: SDL's GPU API has
   no logic ops, no read of the target and no sampler borders on any back
   end, so the fragment shader does them. Logic ops are bitwise on the
