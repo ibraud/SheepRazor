@@ -44,6 +44,11 @@
  *  see gpu::TargetNew. Raster images (glDrawPixels, glBitmap) are
  *  textures drawn as rectangles there.
  *
+ *  The front and back buffers are one picture, the context's target. The
+ *  four auxiliary buffers (GL_AUX0 to GL_AUX3) are colour buffers of
+ *  their own that share that target's depth and stencil buffers, made when
+ *  first named: see select_buffers().
+ *
  *  Not done yet: colour-index and luminance images and pixel
  *  transfer maps for glDrawPixels (and the other formats and packed types it
  *  does not read), and more. Each is noted once in the log when the guest
@@ -284,6 +289,51 @@ void make_handlers()
 
 }	// namespace
 
+// The auxiliary buffers freed; nothing is drawn to or read from until
+// select_buffers() is called again
+static void delete_aux(Context *c)
+{
+	for (uint32 i = 0; i < AUX_BUFFERS; i++) {
+		if (c->aux[i])
+			gpu::TargetDelete(c->aux[i]);
+		c->aux[i] = NULL;
+	}
+	c->draw = c->read = NULL;
+}
+
+// The target a buffer's name stands for. An auxiliary buffer is made the
+// first time it is asked for: a colour buffer of the drawable's size with
+// every channel 0, which shares the drawable's depth and stencil buffers.
+// One the GPU cannot make is the drawable's own picture.
+static void *buffer_target(Context *c, uint32 buffer)
+{
+	if (buffer < GL_AUX0 || buffer >= GL_AUX0 + AUX_BUFFERS || !c->target)
+		return c->target;
+	void *&t = c->aux[buffer - GL_AUX0];
+	if (!t) {
+		t = gpu::TargetNewColor(c->target);
+		if (t)
+			Note("auxiliary buffer %u made: %d x %d", buffer - GL_AUX0, c->w, c->h);
+		else
+			Missing("an auxiliary buffer the GPU could not make");
+	}
+	return t ? t : c->target;
+}
+
+// Sets Context::draw and Context::read from the draw and read buffers'
+// names: call it after any change to either. The GPU module keeps what is
+// pending for each target apart, and the targets share the depth and
+// stencil buffers, so what is pending for the old draw target is drawn
+// before anything goes to the new one.
+void select_buffers(Context *c)
+{
+	void *draw = buffer_target(c, c->a.draw_buffer);
+	if (c->draw && c->draw != draw)
+		gpu::Flush(c->draw);
+	c->draw = draw;
+	c->read = buffer_target(c, c->a.read_buffer);
+}
+
 Context *ContextNew(Shared *s, const Format &f)
 {
 	make_handlers();
@@ -304,6 +354,7 @@ void ContextDelete(Context *c)
 	if (c == NULL)
 		return;
 	c->shared->contexts.erase(c);
+	delete_aux(c);
 	if (c->target)
 		gpu::TargetDelete(c->target);
 	if (c->stipple_texture)
@@ -325,8 +376,12 @@ bool ContextSetSize(Context *c, int w, int h)
 	}
 	if (c->target && c->w == w && c->h == h)
 		return true;
+	// The auxiliary buffers go with the drawable; those in use come back
+	// at the new size, empty
+	delete_aux(c);
 	if (c->target)
 		gpu::TargetDelete(c->target);
+	c->target = NULL;
 	c->w = w;
 	c->h = h;
 	c->stencil_ok = false;
@@ -340,6 +395,7 @@ bool ContextSetSize(Context *c, int w, int h)
 	// Black, as a new drawable is; alpha one where there is no alpha
 	const float black[4] = {1, 0, 0, 0};
 	gpu::Clear(c->target, true, true, black);
+	select_buffers(c);
 	return true;
 }
 

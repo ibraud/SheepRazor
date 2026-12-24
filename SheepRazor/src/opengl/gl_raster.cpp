@@ -36,7 +36,7 @@ bool read_colors(Context *c, int x, int y, int w, int h, std::vector<float> &rgb
 {
 	std::vector<uint32> &pic = c->pixels;
 	pic.resize((size_t)c->w * c->h);
-	if (!c->target || !gpu::Finish(c->target, &pic[0]))
+	if (!c->target || !gpu::Finish(c->read, &pic[0]))
 		return false;
 	rgba.assign((size_t)w * h * 4, 0.0f);
 	inside.assign((size_t)w * h, 0);
@@ -74,7 +74,7 @@ static void read_bytes(Context *c, int x, int y, int w, int h, uint32 format, ui
 {
 	std::vector<uint32> &pic = c->pixels;
 	pic.resize((size_t)c->w * c->h);
-	if (!gpu::Finish(c->target, &pic[0]))
+	if (!gpu::Finish(c->read, &pic[0]))
 		return;
 	const int n = format == GL_RGB ? 3 : 4;
 	const int row_length = c->ca.pack_row_length > 0 ? c->ca.pack_row_length : w;
@@ -202,7 +202,7 @@ void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, floa
 		q[i].kr = kd[0]; q[i].kg = kd[1]; q[i].kb = kd[2];
 	}
 	const gpu::Vertex tri[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
-	gpu::Draw(c->target, s, tri, 6);
+	gpu::Draw(c->draw, s, tri, 6);
 }
 
 // Where a picture starts along one axis from the raster position 'pos'

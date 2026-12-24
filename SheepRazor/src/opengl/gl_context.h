@@ -50,14 +50,16 @@ struct Format {
 // fixed point with the stencil where the GPU has no D32F S8 (gpu_sdl.cpp).
 const int32 DEPTH_BITS_SAID = 32;
 
-// The auxiliary buffers there are: none. Apple's software renderer has 4,
-// and what drawing to one of them does there was not measured. This is the
-// one place that says how many: GL_AUX_BUFFERS, glDrawBuffer and
-// glReadBuffer (GL_AUXn past this is GL_INVALID_OPERATION),
-// aglChoosePixelFormat (more AGL_AUX_BUFFERS than this match no format),
-// aglDescribePixelFormat and aglDescribeRenderer follow it. A greater
-// number here needs the buffers made too (gl_modes.cpp, on_DrawBuffer).
-const uint32 AUX_BUFFERS = 0;
+// The auxiliary buffers every context has: 4, as Apple's software renderer
+// has whatever the pixel format asked for. This is the one place that says
+// how many: GL_AUX_BUFFERS, glDrawBuffer and glReadBuffer (GL_AUXn past
+// this is GL_INVALID_OPERATION), aglChoosePixelFormat (more
+// AGL_AUX_BUFFERS than this match no format), aglDescribePixelFormat and
+// aglDescribeRenderer follow it. Each is a colour buffer of the
+// drawable's size, made when glDrawBuffer or glReadBuffer first names it
+// (select_buffers in gl_context.cpp), so one that is never named costs
+// nothing; the depth, stencil and accumulation buffers are the context's.
+const uint32 AUX_BUFFERS = 4;
 
 // What an application's contexts share: textures, and the names of
 // textures and display lists

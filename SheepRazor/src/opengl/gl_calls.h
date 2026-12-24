@@ -75,6 +75,7 @@ bool image_rows(const ClientAttribs &ca, int w, uint32 format, uint32 type, Imag
 // gl_draw.cpp
 int units_available();						// The texture units the engine draws
 int stencil_op(uint32 o);					// In the engine's numbering, or -1
+void select_buffers(Context *c);	// After a change to the draw or the read buffer's name (gl_context.cpp)
 void set_scissor(Context *c, gpu::State &s, bool viewport);
 bool make_state(Context *c, gpu::State &s, Env &env);
 void draw_prims(Context *c, uint32 mode, const Vtx *v, int n);

@@ -108,6 +108,7 @@ int TextureUnits() { return 2; }
 void *TargetNew(int, int, bool) { return &fake_target; }
 bool TargetHasStencil(void *) { return true; }
 void TargetDelete(void *) {}
+void *TargetNewColor(void *) { return &fake_target; }
 void *TextureNew(int w, int h, const uint32_t *argb)
 {
 	mix(argb, 4 * (size_t)w * h);
@@ -152,6 +153,7 @@ void Clear(void *, bool color, bool depth, const float *argb, bool stencil, uint
 	mix(color); mix(depth); mix(argb, 16); mix(stencil); mix(value);
 }
 void Discard(void *) {}
+void Flush(void *) {}
 bool Finish(void *, uint32_t *pixels)
 {
 	for (int i = 0; i < 64 * 64; i++)

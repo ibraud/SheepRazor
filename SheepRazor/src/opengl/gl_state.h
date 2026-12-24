@@ -325,7 +325,13 @@ struct Shared {
 struct Context {
 	Shared *shared;
 	Format format;
-	void *target = NULL;
+	void *target = NULL;				// The front and back buffers: one picture
+	// The auxiliary buffers: NULL until first named (select_buffers)
+	void *aux[AUX_BUFFERS] = {NULL, NULL, NULL, NULL};
+	// What a.draw_buffer and a.read_buffer name: 'target' or one of 'aux'.
+	// Everything that draws goes to 'draw' and every read of colours
+	// comes from 'read'; both are NULL only where 'target' is.
+	void *draw = NULL, *read = NULL;
 	int w = 0, h = 0;
 	bool sized = false;
 	bool stencil_ok = false;			// The target has stencil bits (see ContextSetSize)

@@ -61,6 +61,7 @@ GOLDEN = {
     "SheepRazor GL Test.bin": "ff21c6a711736604cab8037c1a960ecbd8f71c7f66bcdcd324f4e7b0531db5f2",
     "SheepRazor GL Test.bin, 5 s": "8f5403641de6e0ae453aaa17b22ccc55e72d2ee3479f1e21860663ded0c92951",
     "SheepRazor GLU Test.bin": "bbfed625f3fa2776c501519e83c672268d512bb76273ac48565cce73fdf3b0ab",
+    "SheepRazor GL Aux.bin": "306bcabb1d607c7e002e728241dc611e4372720950c04aa372ce007e333cecb5",
     "SheepRazor GL Overlay.bin": "fb59f751654024d30c8451f8ba72374412066702ce18fc76986132e141b2cb90",
     "SheepRazor GL Still.bin": "b1d27a5b707bf92b1997b38f79f5a4ec1fe308da1d4f3dee379d36b6b1fbfede",
     "SheepRazor GL Stop.bin": "9638a0663a140cf255940cc5400cad3dd534dd215915bd58b85296f17ce015d2",
@@ -312,6 +313,7 @@ class Generators(unittest.TestCase):
         self.application("SheepRazor GL Test.bin", mkgltest.triangle(20), 1 << 20)
         self.application("SheepRazor GL Test.bin, 5 s", mkgltest.triangle(5), 1 << 20)
         self.application("SheepRazor GLU Test.bin", mkgltest.glu(20), 1 << 20)
+        self.application("SheepRazor GL Aux.bin", mkgltest.aux(20), 1 << 20)
         for variant, (name, _) in mkgltest.VARIANTS.items():
             if variant:
                 self.application(name.decode() + ".bin", mkgltest.triangle(20, variant), 1 << 20)

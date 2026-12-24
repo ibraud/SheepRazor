@@ -2,8 +2,8 @@
 # Part of SheepRazor. Copyright (C) 2026 Isaac Braud. GNU GPL, version 2 or later.
 """Make small guest programs that draw through the guest's OpenGLLibrary.
 
-    mkgltest.py [--glu | --overlay | --once | --still | --stop | --paint |
-                 --dispose] [out.bin] [seconds]
+    mkgltest.py [--glu | --aux | --overlay | --once | --still | --stop |
+                 --paint | --dispose] [out.bin] [seconds]
 
 Each program opens a 320x240 window at (80, 80) on the guest's screen,
 draws for SECONDS (20 by default), then closes everything and quits by
@@ -26,6 +26,21 @@ quitting on a failed check glClearStencil(100 + the stage), so that GL_LOG
 shows how far it went. It also logs what gluErrorString returned, with
 glClearStencil(address) and glClearStencil(first character), and
 gluBuild2DMipmaps's result.
+
+The auxiliary buffer test (--aux, "SheepRazor GL Aux") asks for a pixel
+format with four auxiliary buffers and clears GL_AUX0 to GL_AUX3 to red,
+green, blue and yellow. It copies the bottom left quarter of buffer 1 into
+buffer 0 with glCopyPixels. Then, each frame, it clears the back buffer to
+the blue of the plain test, copies an 80 by 60 piece of each auxiliary
+buffer into it side by side (from (120, 90) of each, so that buffer 0's
+piece has the corner that came from buffer 1), reads one pixel of buffer 3
+back with glReadPixels and, if that is yellow, clears the bottom 40 rows of
+the back buffer to white; then it swaps. While it runs the window shows,
+at guest points: (140, 155) red and (100, 185) green (buffer 0's piece and
+its corner), (200, 170) green, (280, 170) blue, (360, 170) yellow (buffers
+1 to 3), (240, 300) white (the pixel read back was yellow), and the blue
+(0, 64, 128) elsewhere, as at (240, 100). It runs with Apple's OpenGL or
+ours.
 
 Variants of the plain test check how a swap's picture reaches the window
 when the swap does not wait for it. The black rectangle below is at window
@@ -409,6 +424,61 @@ def glu(seconds):
     return p
 
 
+GL_AUX0, GL_BACK, GL_COLOR, GL_SCISSOR_TEST, AGL_AUX_BUFFERS = 0x409, 0x405, 0x1800, 0xc11, 7
+
+
+def aux(seconds):
+    p = Program(b"SheepRazor GL Aux", b"SRga", [
+        (b"InterfaceLib", 0, 0, TOOLBOX),
+        (b"OpenGLLibrary", 1, 0, AGL + ["glClearColor", "glClear", "glDrawBuffer", "glReadBuffer",
+                                        "glRasterPos2f", "glCopyPixels", "glReadPixels", "glEnable",
+                                        "glDisable", "glScissor"]),
+    ])
+    c, data = p.code, p.data
+    pixel = data.add(bytes(4))
+    colours = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 1.0, 0.0))
+    # r31 window, r30 pixel format, r29 context, r28 the tick to stop at
+    start(c, (AGL_RGBA, AGL_DOUBLEBUFFER, AGL_AUX_BUFFERS, 4, AGL_NONE), 26)
+    for i, (r, g, b) in enumerate(colours):
+        c.call("glDrawBuffer", li(3, GL_AUX0 + i))
+        c.floats(r, g, b, 1.0); c.call("glClearColor")
+        c.call("glClear", li(3, GL_COLOR_BUFFER_BIT))
+    # The bottom left quarter of buffer 1 into buffer 0
+    c.call("glReadBuffer", li(3, GL_AUX0 + 1))
+    c.call("glDrawBuffer", li(3, GL_AUX0))
+    c.floats(-1.0, -1.0); c.call("glRasterPos2f")
+    c.call("glCopyPixels", li(3, 0), li(4, 0), li(5, 160), li(6, 120), li(7, GL_COLOR))
+    c.call("glDrawBuffer", li(3, GL_BACK))
+    c.call("TickCount")
+    c(addi(28, 3, 60 * seconds))
+
+    c.label("frame")
+    c.floats(0.0, 0.25, 0.5, 1.0); c.call("glClearColor")
+    c.call("glClear", li(3, GL_COLOR_BUFFER_BIT))
+    for i in range(4):
+        c.call("glReadBuffer", li(3, GL_AUX0 + i))
+        c.floats(-1.0 + 0.5 * i, 0.0); c.call("glRasterPos2f")
+        c.call("glCopyPixels", li(3, 120), li(4, 90), li(5, 80), li(6, 60), li(7, GL_COLOR))
+    # Buffer 3 is still the read buffer: one pixel of it, as bytes of red, green and blue
+    c.call("glReadPixels", li(3, 10), li(4, 10), li(5, 1), li(6, 1), li(7, GL_RGB), li(8, GL_UNSIGNED_BYTE),
+           addi(9, 2, pixel))
+    c(lbz(3, pixel, 2), cmpwi(3, 255)); c.bc(BNE, "shown")
+    c(lbz(3, pixel + 1, 2), cmpwi(3, 255)); c.bc(BNE, "shown")
+    c(lbz(3, pixel + 2, 2), cmpwi(3, 0)); c.bc(BNE, "shown")
+    c.call("glEnable", li(3, GL_SCISSOR_TEST))
+    c.call("glScissor", li(3, 0), li(4, 0), li(5, 320), li(6, 40))
+    c.floats(1.0, 1.0, 1.0, 1.0); c.call("glClearColor")
+    c.call("glClear", li(3, GL_COLOR_BUFFER_BIT))
+    c.call("glDisable", li(3, GL_SCISSOR_TEST))
+    c.label("shown")
+    c.call("glReadBuffer", li(3, GL_BACK))
+    c.call("aglSwapBuffers", mr(3, 29))
+    c.call("TickCount")
+    c(cmplw(3, 28)); c.bc(BLT, "frame")
+    finish(c)
+    return p
+
+
 def pef(p, code):
     """The code fragment of program p: the import pointers, in order, are the
     start of its data section, and main's transition vector comes after"""
@@ -439,6 +509,9 @@ if __name__ == "__main__":
     make = triangle
     if args and args[0] == "--glu":
         make = glu
+        args = args[1:]
+    elif args and args[0] == "--aux":
+        make = aux
         args = args[1:]
     elif args and args[0][2:] in VARIANTS:
         variant = args[0][2:]

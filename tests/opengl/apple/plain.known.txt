@@ -1,1 +1,0 @@
-r bits Apple's renderer has four auxiliary buffers (GL_AUX_BUFFERS 4); there are none here

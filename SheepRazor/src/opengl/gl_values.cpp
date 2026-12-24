@@ -88,7 +88,7 @@ bool read_values(Context *c, int x, int y, int w, int h, bool stencil, std::vect
 		return true;
 	const int iw = x1 - x0, ih = y1 - y0;
 	std::vector<uint32> saved((size_t)c->w * c->h), pic((size_t)c->w * c->h);
-	if (!gpu::Finish(c->target, &saved[0]))
+	if (!gpu::Finish(c->draw, &saved[0]))
 		return false;
 	const float black[4] = {0, 0, 0, 1}, white[4] = {1, 1, 1, 1};
 	std::vector<gpu::Vertex> v;
@@ -100,7 +100,7 @@ bool read_values(Context *c, int x, int y, int w, int h, bool stencil, std::vect
 			gpu::State s = plain_state(c);
 			v.clear();
 			add_rect(c, v, (float)x0, (float)y0, (float)x1, (float)y1, 0, black);
-			gpu::Draw(c->target, s, &v[0], 6);
+			gpu::Draw(c->draw, s, &v[0], 6);
 			v.clear();
 			add_rect(c, v, (float)x0, (float)y0, (float)x1, (float)y1, 0, white);
 			for (int k = 0; k < 3 && bit + k < 8; k++) {
@@ -109,9 +109,9 @@ bool read_values(Context *c, int x, int y, int w, int h, bool stencil, std::vect
 				s.stencil_func = gpu::CMP_EQ;
 				s.stencil_ref = s.stencil_mask = (uint8)(1 << (bit + k));
 				s.stencil_write = 0;
-				gpu::Draw(c->target, s, &v[0], 6);
+				gpu::Draw(c->draw, s, &v[0], 6);
 			}
-			if (!gpu::Finish(c->target, &pic[0]))
+			if (!gpu::Finish(c->draw, &pic[0]))
 				break;
 			for (int j = 0; j < ih; j++)
 				for (int i = 0; i < iw; i++) {
@@ -132,7 +132,7 @@ bool read_values(Context *c, int x, int y, int w, int h, bool stencil, std::vect
 			gpu::State s = plain_state(c);
 			v.clear();
 			add_rect(c, v, (float)x0, (float)y0, (float)x1, (float)y1, 0, black);
-			gpu::Draw(c->target, s, &v[0], 6);
+			gpu::Draw(c->draw, s, &v[0], 6);
 			v.clear();
 			for (int j = 0; j < ih; j++)
 				for (int i = 0; i < iw; i++) {
@@ -141,8 +141,8 @@ bool read_values(Context *c, int x, int y, int w, int h, bool stencil, std::vect
 						(lo[k] + hi[k]) * 0.5f, white);
 				}
 			s.z_func = gpu::CMP_GT;
-			gpu::Draw(c->target, s, &v[0], (int)v.size());
-			if (!gpu::Finish(c->target, &pic[0]))
+			gpu::Draw(c->draw, s, &v[0], (int)v.size());
+			if (!gpu::Finish(c->draw, &pic[0]))
 				break;
 			for (int j = 0; j < ih; j++)
 				for (int i = 0; i < iw; i++) {
@@ -212,13 +212,13 @@ void draw_values(Context *c, int w, int h, bool stencil, const float *values)
 		}
 	if (!stencil) {
 		if (!all.empty())
-			gpu::Draw(c->target, s, &all[0], (int)all.size());
+			gpu::Draw(c->draw, s, &all[0], (int)all.size());
 		return;
 	}
 	for (int v = 0; v < 256; v++)
 		if (!runs[v].empty()) {
 			s.stencil_ref = (uint8)v;
-			gpu::Draw(c->target, s, &runs[v][0], (int)runs[v].size());
+			gpu::Draw(c->draw, s, &runs[v][0], (int)runs[v].size());
 		}
 }
 
@@ -286,7 +286,7 @@ static uint32 on_Accum(Context *c, int, const Arg *a)
 	std::vector<uint32> &pic = c->pixels;
 	if (op == px::ACCUM || op == px::LOAD) {
 		pic.resize(pixels);
-		if (!gpu::Finish(c->target, &pic[0]))
+		if (!gpu::Finish(c->read, &pic[0]))
 			return 0;
 	}
 	if (op == px::RETURN)

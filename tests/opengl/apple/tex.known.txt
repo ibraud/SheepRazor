@@ -1,4 +1,3 @@
-r bits Apple's renderer has four auxiliary buffers (GL_AUX_BUFFERS 4); there are none here
 r convert.LUMINANCE_ALPHA.LUMINANCE Apple's alpha here follows no rule found; here it is 1, as OpenGL says
 r 1d.border.get Apple's glGetTexImage of a 1D texture with a border gives a picture of no pattern
 r 1d.border2.get the same

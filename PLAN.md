@@ -5547,8 +5547,15 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   131, shapes 168 of 170.
 - *Named*: glGetString gives Apple's 17 extensions in its order
   (`gl_query.cpp`); `GL_EXTENSIONS=""` gives the old empty string.
-- *Different on purpose*: vendor and renderer strings are ours. No
-  auxiliary buffers (Apple's has 4; `AUX_BUFFERS`). The depth bits said
+- *Auxiliary buffers* (2026-12-23): GL_AUX0 to GL_AUX3, four for every
+  context as in Apple's (`AUX_BUFFERS`): colour buffers of the
+  drawable's size that share its depth and stencil buffers, made on the
+  GPU when first named (`select_buffers`, `gpu::TargetNewColor`).
+  Apple's has them working, so this one is matched, not a shortcut:
+  `scripts/aux.py` gives the same 213 errors and 44 of 46 regions; the
+  two that stay are Apple's glReadPixels writing nothing after
+  glDrawBuffer(GL_NONE).
+- *Different on purpose*: vendor and renderer strings are ours. The depth bits said
   are Apple's 32, the buffer is the GPU's (`DEPTH_BITS_SAID`). A bitmap
   that crosses the scissor box is clipped to it, as OpenGL says (Apple's
   draws three stray pixels of it). The second texture unit draws by the ARB's rules:

@@ -1,6 +1,5 @@
 # Where the library differs from Apple's on purpose, or where Apple's result follows no rule found.
 # c NUMBER reason: a call's result or error. r NAME reason: a region (NAME* for every name that starts so).
-r bits Apple's renderer has four auxiliary buffers (GL_AUX_BUFFERS 4); there are none here
 r tex.COLOR_INDEX.BITMAP Apple's gives GL_OUT_OF_MEMORY and leaves a picture of no pattern; the error is matched, the image is left as it was
 r draw.RGB.BYTE negative bytes: Apple's draws 0xfe or 0xff for them, which no rule explains; here they are 0, as OpenGL says
 r draw.RGBA.BYTE the same

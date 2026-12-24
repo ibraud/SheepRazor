@@ -1,0 +1,2 @@
+r aux.none Apple's glReadPixels gives nothing more once glDrawBuffer(GL_NONE) was called (the room keeps its fill); OpenGL's rules are used: the read buffer's picture, which the clear did not touch
+r aux.back.last the same: the back buffer as it was left
