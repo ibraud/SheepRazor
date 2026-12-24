@@ -25,6 +25,7 @@
 #include "prefs.h"
 #include "xlowmem.h"
 #include "core_hooks.h"
+#include "strict_mode.h"
 #include "emul_op.h"
 #include "rom_patches.h"
 #include "macos_util.h"
@@ -195,6 +196,7 @@ public:
 
 	// Make sure the SIGSEGV handler can access CPU registers
 	friend sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
+	friend void sigsegv_dump_guest_state(sigsegv_info_t *sip);
 
 #if PPC_A64_JIT
 	// For the AArch64 JIT's generated code
@@ -230,6 +232,7 @@ sheepshaver_cpu::sheepshaver_cpu()
 
 #if PPC_A64_JIT
 	ppc_jit_a64_enabled = PrefsFindBool("jit") && ppc_jit_aarch64_init(65536);
+	ppc_jit_aarch64_recovered = FaultRecovered;
 #endif
 
 #if PPC_ENABLE_JIT
@@ -906,22 +909,6 @@ extern "C" void sheepshaver_jit_dcbz(uint32 ea)
 	sheepshaver_jit_note_store(ea & ~31U, 32);
 }
 
-// Is the host page behind guest address ea mapped at all? Pages that are
-// reserved but not accessible still count as mapped; reading them faults
-// and the fault is skipped, as it is for the interpreter.
-static bool sheepshaver_jit_page_mapped(uint32 ea)
-{
-	static uint32 psize = 0;
-	if (!psize) psize = (uint32)getpagesize();
-	uint32 page = ea & ~(psize - 1);
-#ifdef __APPLE__
-	char v = 0;
-#else
-	unsigned char v = 0;	// Linux declares the vector unsigned
-#endif
-	return mincore((void *)Mac2HostAddr(page), psize, &v) == 0;
-}
-
 static inline bool sheepshaver_jit_range_contains(uint32 ea, uint32 size, uint32 start, uint64 bytes)
 {
 	if (size == 0)
@@ -931,56 +918,18 @@ static inline bool sheepshaver_jit_range_contains(uint32 ea, uint32 size, uint32
 	return a >= s && a + size <= s + bytes;
 }
 
-static inline bool sheepshaver_jit_access_valid(uint32 ea, uint32 size, bool store)
+// The helpers below make the loads and stores that compiled code does not
+// make in line: those outside the areas it tests for. Each makes the access
+// as the interpreter does. Where the guest has no memory the access faults,
+// and the memory fault's handler does what it does for the interpreter:
+// it reports the access and steps over it (a load then gives 0), or stops
+// (strict mode, ignoresegv false). Until 2026-12-24 the helpers asked the
+// host first whether the page was mapped (mincore) and left the access out
+// if not, with nothing said; Linux answers that question, macOS does not,
+// so the two hosts differed. The old_value arguments are from then, and
+// are kept so that the compiled code stays the same.
+extern "C" uint32 sheepshaver_jit_safe_lwz(uint32 ea, uint32 /* old_value */)
 {
-	if (size == 0 || (uint64)ea + size > 0x100000000ULL)
-		return false;
-	if ((uint64)ea + size <= 0x3000ULL)
-		return true;
-	if (sheepshaver_jit_range_contains(ea, size, RAMBase, RAMSize))
-		return true;
-	if (!store && sheepshaver_jit_range_contains(ea, size, ROMBase, ROM_AREA_SIZE))
-		return true;
-	if (sheepshaver_jit_range_contains(ea, size, SheepMem::Base(), (uint64)SheepMem::End() - SheepMem::Base())) {
-		if (store) {
-			uint64 zp = SheepMem::ZeroPage();
-			uint64 ze = zp + SheepMem::PageSize();
-			uint64 a = ea;
-			if (a < ze && a + size > zp)
-				return false;
-		}
-		return true;
-	}
-	// The pseudo-kernel's copy of the ROM at 0xFFC00000 (read only). Loads
-	// from it went to mincore each time, which the ROM's own loads did in
-	// their millions at boot (a profile put 21% of the samples there).
-	if (!store && core_hooks::newworld_state.rom_shadow_size
-	 && sheepshaver_jit_range_contains(ea, size, core_hooks::newworld_state.rom_shadow_base, core_hooks::newworld_state.rom_shadow_size))
-		return true;
-	if (sheepshaver_jit_range_contains(ea, size, (uint32)KERNEL_DATA_BASE, KERNEL_AREA_SIZE))
-		return true;
-	if (sheepshaver_jit_range_contains(ea, size, (uint32)KERNEL_DATA2_BASE, KERNEL_AREA_SIZE))
-		return true;
-	{
-		uint32 fbsz = (cur_mode >= 0 && cur_mode < 64)
-		            ? (uint32)VModes[cur_mode].viRowBytes * (uint32)VModes[cur_mode].viYsize : 0;
-		if (screen_base && fbsz && sheepshaver_jit_range_contains(ea, size, screen_base, fbsz))
-			return true;
-	}
-	// The other displays' frame buffers: without this, each access there
-	// asked the host whether the page was mapped (mincore), and a window
-	// on display 2 was drawn slowly enough to watch
-	if (video_extra_end && sheepshaver_jit_range_contains(ea, size, video_extra_start, (uint64)video_extra_end - video_extra_start))
-		return true;
-	if (sheepshaver_jit_range_contains(ea, size, 0xffff0000U, 0x10000ULL))
-		return true;
-	return false;
-}
-
-extern "C" uint32 sheepshaver_jit_safe_lwz(uint32 ea, uint32 old_value)
-{
-	if (!sheepshaver_jit_access_valid(ea, 4, false) && !sheepshaver_jit_page_mapped(ea))
-		return old_value;
 	return ReadMacInt32(ea);
 }
 
@@ -997,19 +946,14 @@ extern "C" void sheepshaver_jit_safe_stw(uint32 ea, uint32 value)
 {
 	if (sheepshaver_jit_overlaps_zero_page(ea, 4))
 		return;
-	if (!sheepshaver_jit_access_valid(ea, 4, true) && !sheepshaver_jit_page_mapped(ea))
-		return;
 	WriteMacInt32(ea, value);
 	sheepshaver_jit_note_store(ea, 4);
 }
 
 // load_kind/store_kind: 1 = byte, 2 = half (zero-extended), 3 = half
 // (sign-extended), 4 = word
-extern "C" uint32 sheepshaver_jit_safe_load(uint32 ea, uint32 old_value, uint32 load_kind)
+extern "C" uint32 sheepshaver_jit_safe_load(uint32 ea, uint32 /* old_value */, uint32 load_kind)
 {
-	uint32 size = (load_kind == 1) ? 1 : ((load_kind == 2 || load_kind == 3) ? 2 : 4);
-	if (!sheepshaver_jit_access_valid(ea, size, false) && !sheepshaver_jit_page_mapped(ea))
-		return old_value;
 	switch (load_kind) {
 	case 1: return ReadMacInt8(ea);
 	case 2: return ReadMacInt16(ea);
@@ -1023,8 +967,6 @@ extern "C" void sheepshaver_jit_safe_store(uint32 ea, uint32 value, uint32 store
 	uint32 size = (store_kind == 1) ? 1 : (store_kind == 2 ? 2 : 4);
 	if (sheepshaver_jit_overlaps_zero_page(ea, size))
 		return;
-	if (!sheepshaver_jit_access_valid(ea, size, true) && !sheepshaver_jit_page_mapped(ea))
-		return;
 	switch (store_kind) {
 	case 1: WriteMacInt8(ea, value); break;
 	case 2: WriteMacInt16(ea, value); break;
@@ -1037,8 +979,6 @@ extern "C" uint32 sheepshaver_jit_safe_load_reversed(uint32 ea, uint32 old_value
 {
 	if (access_size != 2 && access_size != 4)
 		return old_value;
-	if (!sheepshaver_jit_access_valid(ea, access_size, false) && !sheepshaver_jit_page_mapped(ea))
-		return old_value;
 	return access_size == 2 ? vm_read_memory_2_reversed(ea) : vm_read_memory_4_reversed(ea);
 }
 
@@ -1047,8 +987,6 @@ extern "C" void sheepshaver_jit_safe_store_reversed(uint32 ea, uint32 value, uin
 	if (access_size != 2 && access_size != 4)
 		return;
 	if (sheepshaver_jit_overlaps_zero_page(ea, access_size))
-		return;
-	if (!sheepshaver_jit_access_valid(ea, access_size, true) && !sheepshaver_jit_page_mapped(ea))
 		return;
 	if (access_size == 2)
 		vm_write_memory_2_reversed(ea, value);
@@ -1112,9 +1050,6 @@ extern "C" void sheepshaver_jit_fp_load(powerpc_registers *r, uint32 ea, uint32 
 {
 	if (!r || fpr >= 32)
 		return;
-	uint32 size = is_double ? 8 : 4;
-	if (!sheepshaver_jit_access_valid(ea, size, false) && !sheepshaver_jit_page_mapped(ea))
-		return;
 	r->fpr[fpr].j = is_double ? vm_read_memory_8(ea) : sheepshaver_jit_fp_load_single_convert(vm_read_memory_4(ea));
 }
 
@@ -1124,8 +1059,6 @@ extern "C" void sheepshaver_jit_fp_store(powerpc_registers *r, uint32 ea, uint32
 		return;
 	uint32 size = is_double ? 8 : 4;
 	if (sheepshaver_jit_overlaps_zero_page(ea, size))
-		return;
-	if (!sheepshaver_jit_access_valid(ea, size, true) && !sheepshaver_jit_page_mapped(ea))
 		return;
 	if (is_double)
 		vm_write_memory_8(ea, r->fpr[fpr].j);
@@ -1164,8 +1097,6 @@ extern "C" void sheepshaver_jit_vec_load(powerpc_registers *r, uint32 ea, uint32
 {
 	if (!r || vr >= 32)
 		return;
-	if (!sheepshaver_jit_access_valid(ea, 16, false) && !sheepshaver_jit_page_mapped(ea))
-		return;
 	for (int i = 0; i < 4; i++)
 		r->vr[vr].w[i] = vm_read_memory_4(ea + 4 * i);
 }
@@ -1175,8 +1106,6 @@ extern "C" void sheepshaver_jit_vec_store(powerpc_registers *r, uint32 ea, uint3
 	if (!r || vr >= 32)
 		return;
 	if (sheepshaver_jit_overlaps_zero_page(ea, 16))
-		return;
-	if (!sheepshaver_jit_access_valid(ea, 16, true) && !sheepshaver_jit_page_mapped(ea))
 		return;
 	for (int i = 0; i < 4; i++)
 		vm_write_memory_4(ea + 4 * i, r->vr[vr].w[i]);
@@ -1192,8 +1121,6 @@ extern "C" void sheepshaver_jit_vec_elem_load(powerpc_registers *r, uint32 ea, u
 {
 	if (!r || vr >= 32)
 		return;
-	if (!sheepshaver_jit_access_valid(ea, size, false) && !sheepshaver_jit_page_mapped(ea))
-		return;
 	powerpc_vr &v = r->vr[vr];
 	if (size == 1)
 		v.b[(ea & 15) ^ 3] = vm_read_memory_1(ea);
@@ -1208,8 +1135,6 @@ extern "C" void sheepshaver_jit_vec_elem_store(powerpc_registers *r, uint32 ea, 
 	if (!r || vr >= 32)
 		return;
 	if (sheepshaver_jit_overlaps_zero_page(ea, size))
-		return;
-	if (!sheepshaver_jit_access_valid(ea, size, true) && !sheepshaver_jit_page_mapped(ea))
 		return;
 	const powerpc_vr &v = r->vr[vr];
 	if (size == 1)
@@ -1259,8 +1184,7 @@ extern "C" void sheepshaver_jit_lswi(powerpc_registers *r, uint32 ea, uint32 rd,
 	for (uint32 i = 0; i < nb; i++) {
 		uint32 reg = (rd + (i >> 2)) & 31;
 		uint32 sh = (3 - (i & 3)) * 8;
-		uint32 old_byte = (r->gpr[reg] >> sh) & 0xff;
-		uint32 byte = sheepshaver_jit_safe_load(ea + i, old_byte, 1) & 0xff;
+		uint32 byte = sheepshaver_jit_safe_load(ea + i, 0, 1) & 0xff;
 		if ((i & 3) == 0) r->gpr[reg] = byte << 24;
 		else r->gpr[reg] = (r->gpr[reg] & ~(0xffu << sh)) | (byte << sh);
 	}
@@ -1449,36 +1373,66 @@ static void fault_where(uint32 pc, char *buf, size_t size)
 void sheepshaver_cpu::illegal_seen(powerpc_cpu *cpu, uint32 opcode)
 {
 	sheepshaver_cpu * const c = static_cast<sheepshaver_cpu *>(cpu);
-	char where[256];
-	fault_where(c->pc(), where, sizeof(where));
-	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x, lr %08x, %s\n", c->pc(), opcode, c->lr(), where);
-	if (PrefsFindBool("ignoreillegal"))
-		return;								// execute_illegal() steps over it
+	char where[256], line[512];
+	if (FaultIgnored(FAULT_ILLEGAL)) {
+		// execute_illegal() steps over it. A line for the first at each
+		// place (every one with SS_FAULT_LOG=1)
+		if (!FaultLogWanted(FAULT_ILLEGAL, c->pc()))
+			return;
+		fault_where(c->pc(), where, sizeof(where));
+		snprintf(line, sizeof(line), "Illegal instruction at %08x, opcode = %08x, lr %08x, %s\n", c->pc(), opcode, c->lr(), where);
+		FaultWrite(line);
+		return;
+	}
 
 	// No program interrupt reaches the guest here: say where it was and
 	// leave, as for a memory fault that cannot be skipped
+	fault_where(c->pc(), where, sizeof(where));
+	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x, lr %08x, %s\n", c->pc(), opcode, c->lr(), where);
 	c->dump_registers();
 	c->dump_log();
 	dump_disassembly(c->pc(), 8, 8);
-	fprintf(stderr, "The emulator stops here (prefs: ignoreillegal true steps over such instructions)\n");
-	fflush(stderr);
-	QuitEmulator();
+	fprintf(stderr, "The emulator stops here (%s)\n",
+		StrictMode() ? "strict mode" : "prefs: ignoreillegal true steps over such instructions");
+	FaultStop("an illegal instruction");
 }
 
-// SS_FAULT_LOG=1: a line for each guest access that is skipped (ignoresegv)
+// A guest access that is skipped (ignoresegv): a line for the first at
+// each place (every one with SS_FAULT_LOG=1). It runs in the memory
+// fault's handler: no allocation, no stdio buffer.
 void sheepshaver_cpu::bad_access_seen(uint32 pc, uintptr addr)
 {
-	static int log = -1;
-	if (log < 0) {
-		const char *e = getenv("SS_FAULT_LOG");
-		log = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
-	}
-	if (!log)
+	if (!FaultLogWanted(FAULT_ACCESS, pc))
 		return;
+	char where[256], line[512];
+	fault_where(pc, where, sizeof(where));
+	snprintf(line, sizeof(line), "Bad access skipped at %08x, address %08x, opcode = %08x, lr %08x, %s\n", pc,
+		(unsigned)(addr - (uintptr)RAMBaseHost + RAMBase), dump_word_readable(pc) ? ReadMacInt32(pc) : 0, lr(), where);
+	FaultWrite(line);
+}
+
+// The fault handler below said what it could not handle; the state dumper
+// then has nothing to add
+static bool fault_reported = false;
+
+// A guest access that should have been stepped over (ignoresegv, the ROM,
+// the zero page) and was not, because the host instruction is one the
+// skipper does not know: sigsegv.cpp has named the instruction; this adds
+// where the guest was. The process then ends at the fault.
+void sigsegv_dump_guest_state(sigsegv_info_t *sip)
+{
+	if (fault_reported || ppc_cpu == NULL)
+		return;
+	fault_reported = true;
+	const uint32 pc = ppc_cpu->pc();
 	char where[256];
 	fault_where(pc, where, sizeof(where));
-	fprintf(stderr, "Bad access skipped at %08x, address %08x, opcode = %08x, lr %08x, %s\n", pc,
-		(unsigned)(addr - (uintptr)RAMBaseHost + RAMBase), dump_word_readable(pc) ? ReadMacInt32(pc) : 0, lr(), where);
+	fprintf(stderr, "  guest address %08x, pc %08x, lr %08x, %s\n",
+		(unsigned)((uintptr)sigsegv_get_fault_address(sip) - (uintptr)RAMBaseHost + RAMBase), pc, ppc_cpu->lr(), where);
+	dump_registers();
+	dump_log();
+	dump_disassembly(pc, 8, 8);
+	fflush(stderr);
 }
 
 sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
@@ -1544,7 +1498,7 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 			return SIGSEGV_RETURN_SKIP_INSTRUCTION;
 
 		// Ignore all other faults, if requested
-		if (PrefsFindBool("ignoresegv")) {
+		if (FaultIgnored(FAULT_ACCESS)) {
 			cpu->bad_access_seen(pc, addr);
 #ifdef ENABLE_SEAMLESS
 			// Skipped silently otherwise; they are worth knowing about when
@@ -1563,6 +1517,7 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 #error "FIXME: You don't have the capability to skip instruction within signal handlers"
 #endif
 
+	fault_reported = true;
 	fprintf(stderr, "SIGSEGV\n");
 	fprintf(stderr, "  pc %p\n", sigsegv_get_fault_instruction_address(sip));
 	fprintf(stderr, "  ea %p\n", sigsegv_get_fault_address(sip));
@@ -1576,8 +1531,11 @@ sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip)
 	// QuitEmulator() would destroy SDL/AppKit windows off the main thread;
 	// dispatching shutdown to the suspended thread would deadlock instead.
 	// Let the Mach backend forward the original exception.
+	FaultStopsInHandler();
 #else
-	QuitEmulator();
+	// In strict mode the fault goes back to the system, for a core
+	if (!FaultStopsInHandler())
+		QuitEmulator();
 #endif
 
 	return SIGSEGV_RETURN_FAILURE;
@@ -2950,30 +2908,137 @@ int sheepshaver_cpu::altivec_self_test()
 }
 
 /*
- *  SS_ISA_TEST=illegal or trap (tests/fault; no ROM is needed): runs a
- *  routine whose first instruction is an illegal one or a trap that is
- *  taken, and says so if the routine went on behind it. With the prefs
- *  item ignoreillegal false the emulator stops at the instruction instead.
+ *  SS_ISA_TEST=illegal, trap, load, store or recovered (tests/fault; no ROM
+ *  is needed): runs a routine whose first instruction is an illegal one, a
+ *  trap that is taken, or a load or a store where the guest has no memory,
+ *  and says so if the routine went on behind it. Where the fault is not
+ *  stepped over (strict mode, ignoreillegal false, ignoresegv false) the
+ *  emulator stops at the instruction instead. With SS_FAULT_REPEAT=N the
+ *  routine runs N times, to see that only the first fault gets a line;
+ *  SS_FAULT_ADDR=HEX is another address for the load or store, and
+ *  SS_FAULT_OP=NAME another instruction for it (the table below; the
+ *  default is lwz or stw). A load that is stepped over must leave 0 in
+ *  what it loads into, with the JIT on and off.
+ *  "recovered" reports a fault the emulator recovers from by itself.
  */
+
+// The address is in r4; loads go to r5, r30 and r31 (lmw), f1 or v1
+static const struct fault_test_op {
+	const char *name;
+	bool load;
+	uint32 op;
+} fault_test_ops[] = {
+	{ "lwz",	true,	0x80a40000 },	// lwz r5,0(r4)
+	{ "lbz",	true,	0x88a40000 },
+	{ "lha",	true,	0xa8a40000 },
+	{ "lmw",	true,	0xbbc40000 },	// lmw r30,0(r4)
+	{ "lwbrx",	true,	0x7ca0242c },	// lwbrx r5,0,r4
+	{ "lhbrx",	true,	0x7ca0262c },
+	{ "lswi",	true,	0x7ca424aa },	// lswi r5,r4,4
+	{ "lwarx",	true,	0x7ca02028 },
+	{ "lfs",	true,	0xc0240000 },	// lfs f1,0(r4)
+	{ "lfd",	true,	0xc8240000 },
+	{ "lvx",	true,	0x7c2020ce },	// lvx v1,0,r4
+	{ "lvewx",	true,	0x7c20208e },
+	{ "stw",	false,	0x90a40000 },	// stw r5,0(r4)
+	{ "stb",	false,	0x98a40000 },
+	{ "stmw",	false,	0xbfc40000 },	// stmw r30,0(r4)
+	{ "stwbrx",	false,	0x7ca0252c },
+	{ "sthbrx",	false,	0x7ca0272c },
+	{ "stswi",	false,	0x7ca425aa },	// stswi r5,r4,4
+	{ "stfs",	false,	0xd0240000 },	// stfs f1,0(r4)
+	{ "stfd",	false,	0xd8240000 },
+	{ "stvx",	false,	0x7c2021ce },	// stvx v1,0,r4
+	{ "stvewx",	false,	0x7c20218e },
+};
 
 int sheepshaver_cpu::fault_self_test(const char *what)
 {
 	const uint32 code = RAMBase + 0x100000;
+	// Where no host maps anything for the guest. Lower addresses will not
+	// do everywhere: the RAM starts at 0 on some hosts, and on 64-bit
+	// Windows everything from 0 to 0x60000000 can be read and written,
+	// the gap between the RAM and the ROM included.
+	const char *at = getenv("SS_FAULT_ADDR");
+	const uint32 nowhere = at ? (uint32)strtoul(at, NULL, 16) : 0xe0000000;
+	const bool load = strcmp(what, "load") == 0;
+	const char *name = what;
 	uint32 op;
 	if (strcmp(what, "illegal") == 0)
 		op = 0x00000000;
 	else if (strcmp(what, "trap") == 0)
 		op = 0x7fe00008;					// trap (tw 31,r0,r0)
-	else {
+	else if (load || strcmp(what, "store") == 0) {
+		const char *wanted = getenv("SS_FAULT_OP");
+		name = wanted ? wanted : (load ? "lwz" : "stw");
+		const fault_test_op *t = NULL;
+		for (size_t i = 0; i < sizeof(fault_test_ops) / sizeof(fault_test_ops[0]); i++)
+			if (strcmp(fault_test_ops[i].name, name) == 0 && fault_test_ops[i].load == load)
+				t = &fault_test_ops[i];
+		if (t == NULL) {
+			fprintf(stderr, "FAULT-TEST: SS_FAULT_OP=%s is no %s this test knows\n", name, what);
+			return 2;
+		}
+		op = t->op;
+#if (defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)) && !(defined(__linux__) && defined(__x86_64__))
+		// Compiled code makes lvx with an SSE load, which the handler
+		// steps over on Linux x86-64 only (AGENTS.md, guest faults):
+		// elsewhere the emulator ends at it
+		if (strcmp(name, "lvx") == 0 && PrefsFindBool("jit")) {
+			fprintf(stderr, "FAULT-TEST: not run: on this host the fault handler cannot step over the vector load that compiled code makes for lvx\n");
+			return 0;
+		}
+#endif
+	} else if (strcmp(what, "recovered") == 0) {
+		FaultRecovered("the test's fault");
+		fprintf(stderr, "FAULT-TEST: recovered, and on\n");
+		return 0;
+	} else {
 		return 2;
 	}
+	const char *repeat = getenv("SS_FAULT_REPEAT");
+	const int runs = repeat ? atoi(repeat) : 1;
 	WriteMacInt32(code, op);
 	WriteMacInt32(code + 4, 0x38600055);	// li r3,0x55
 	WriteMacInt32(code + 8, 0x4e800020);	// blr
-	gpr(3) = 0;
-	execute_ppc(code);
-	fprintf(stderr, "FAULT-TEST: %s at %08x stepped over, r3 = %x\n", what, code, gpr(3));
-	return gpr(3) == 0x55 ? 0 : 1;
+	const uint32 r30 = gpr(30), r31 = gpr(31);
+	bool loaded_zero = true;
+	for (int i = 0; i < runs; i++) {
+		gpr(3) = 0;
+		gpr(4) = nowhere;
+		gpr(5) = gpr(30) = gpr(31) = 0x5a5a5a5a;
+		fpr_dw(1) = UVAL64(0x5a5a5a5a5a5a5a5a);
+		for (int j = 0; j < 4; j++)
+			vr(1).w[j] = 0x5a5a5a5a;
+		execute_ppc(code);
+		if (gpr(3) != 0x55)
+			break;
+		// What the load would have written, and nothing else, is 0
+		if (load) {
+			const bool to_fpr = strcmp(name, "lfs") == 0 || strcmp(name, "lfd") == 0;
+			const bool to_vr = strcmp(name, "lvx") == 0, to_vr_word = strcmp(name, "lvewx") == 0;
+			const bool to_many = strcmp(name, "lmw") == 0;
+			const bool to_gpr = !to_fpr && !to_vr && !to_vr_word && !to_many;
+			bool ok = gpr(5) == (to_gpr ? 0 : 0x5a5a5a5a)
+				&& gpr(30) == (to_many ? 0 : 0x5a5a5a5a) && gpr(31) == (to_many ? 0 : 0x5a5a5a5a)
+				&& fpr_dw(1) == (to_fpr ? 0 : UVAL64(0x5a5a5a5a5a5a5a5a));
+			for (int j = 0; j < 4; j++)		// lvewx: the word at the address's place in its 16 bytes
+				ok = ok && vr(1).w[j] == ((to_vr || (to_vr_word && j == (int)((nowhere >> 2) & 3))) ? 0 : 0x5a5a5a5a);
+			if (!ok && loaded_zero) {
+				loaded_zero = false;
+				fprintf(stderr, "FAULT-TEST: FAILED: the skipped %s left r5 = %08x, r30 = %08x, r31 = %08x, f1 = %016llx, v1 = %08x %08x %08x %08x\n",
+					name, gpr(5), gpr(30), gpr(31), (unsigned long long)fpr_dw(1), vr(1).w[0], vr(1).w[1], vr(1).w[2], vr(1).w[3]);
+			}
+		}
+	}
+	const bool went_on = gpr(3) == 0x55;
+	gpr(30) = r30;
+	gpr(31) = r31;
+	fprintf(stderr, "FAULT-TEST: %s at %08x stepped over, r3 = %x\n", what, code, went_on ? 0x55 : gpr(3));
+	if (load && went_on && loaded_zero)
+		fprintf(stderr, "FAULT-TEST: the skipped %s loaded 0\n", name);
+	FaultSummary();
+	return went_on && loaded_zero ? 0 : 1;
 }
 
 /*
@@ -2989,12 +3054,16 @@ void init_emul_ppc(void)
 	// Get pointer to KernelData in host address space
 	kernel_data = (KernelData *)Mac2HostAddr(KERNEL_DATA_BASE);
 
+	// What a guest fault does (strict_mode.h): the prefs are read by now
+	StrictModeInit();
+
 	// The guest's time base starts at zero now
 	timebase_start_usec = GetTicks_usec();
 
 	// Initialize main CPU emulator
 	ppc_cpu = new sheepshaver_cpu();
 	sheepshaver_cpu::watch_illegal();
+	sigsegv_set_dump_state(sigsegv_dump_guest_state);
 	ppc_cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)ROMBase + 0x30d000));
 	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
 	WriteMacInt32(XLM_RUN_MODE, MODE_68K);
@@ -3067,6 +3136,9 @@ void exit_emul_ppc(void)
 #undef PRINT_STATS
 	printf("\n");
 #endif
+
+	// What was stepped over in this run
+	FaultSummary();
 
 	// Cleared first: a fault in another thread meanwhile must not find a
 	// CPU half deleted
@@ -3325,7 +3397,7 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		const NativeServiceProc service = NativeServiceEntry(selector);
 		if (service == NULL) {
 			printf("FATAL: NATIVE_OP %d called with no service registered\n", selector);
-			QuitEmulator();
+			FaultStop("a NATIVE_OP with no service registered");
 			break;
 		}
 		// The routine indexes the registers as arrays
@@ -3412,7 +3484,7 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		break;
 	default:
 		printf("FATAL: NATIVE_OP called with bogus selector %d\n", selector);
-		QuitEmulator();
+		FaultStop("a NATIVE_OP with a bogus selector");
 		break;
 	}
 	fpscr_discard();

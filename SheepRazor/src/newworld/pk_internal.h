@@ -42,6 +42,7 @@
 #include "sysdeps.h"
 
 #include <stdarg.h>
+#include <string.h>
 
 #include "pk_layout.h"
 #include "pk_mp.h"
@@ -86,8 +87,80 @@ extern void pk_forge_kernel_records(void);
 
 // pseudo_kernel.cpp, for the self-test: the MP services, and one of them
 // called with r's registers as the trap and sc handlers call it
+// The vector state (32 registers of 16 bytes, VSCR, VRSAVE) and FPSCR of
+// each native context that an interrupt ended, until that context runs
+// again. A context is named by its context block, where it goes on and
+// its stack pointer: one block serves the program's native code and the
+// native code of an interrupt taken meanwhile (a Time Manager task, say),
+// and that code can be ended by the next interrupt in its turn, so more
+// than one waits here. A context that never goes on leaves its entry to
+// be used again, the oldest first.
+struct PkKeptVectors {
+	enum { SLOTS = 8 };
+	struct Slot {
+		bool have;
+		uint32 cb, pc, sp;
+		uint8 vr[32 * 16];
+		uint32 vscr, vrsave, fpscr;
+	} slot[SLOTS];
+	unsigned next;					// the slot to take when none is free
+
+	PkKeptVectors() : next(0) { forget(); }
+
+	int find(uint32 cb, uint32 pc, uint32 sp) const
+	{
+		for (int i = 0; i < SLOTS; i++)
+			if (slot[i].have && slot[i].cb == cb && slot[i].pc == pc && slot[i].sp == sp)
+				return i;
+		return -1;
+	}
+
+	void keep(uint32 cb, uint32 pc, uint32 sp, const void *vr, uint32 vscr, uint32 vrsave, uint32 fpscr)
+	{
+		int n = find(cb, pc, sp);
+		for (int i = 0; i < SLOTS && n < 0; i++)
+			if (!slot[i].have)
+				n = i;
+		if (n < 0) {
+			n = (int)next;
+			next = (next + 1) % SLOTS;
+		}
+		Slot &k = slot[n];
+		k.have = true;
+		k.cb = cb;
+		k.pc = pc;
+		k.sp = sp;
+		memcpy(k.vr, vr, sizeof(k.vr));
+		k.vscr = vscr;
+		k.vrsave = vrsave;
+		k.fpscr = fpscr;
+	}
+
+	// True, with the state given back, when this context's is kept
+	bool give_back(uint32 cb, uint32 pc, uint32 sp, void *vr, uint32 &vscr, uint32 &vrsave, uint32 &fpscr)
+	{
+		const int n = find(cb, pc, sp);
+		if (n < 0)
+			return false;
+		Slot &k = slot[n];
+		k.have = false;
+		memcpy(vr, k.vr, sizeof(k.vr));
+		vscr = k.vscr;
+		vrsave = k.vrsave;
+		fpscr = k.fpscr;
+		return true;
+	}
+
+	void forget(void)
+	{
+		for (int i = 0; i < SLOTS; i++)
+			slot[i].have = false;
+	}
+};
+
 extern PkMp &pk_mp_services(void);
 extern void pk_mp_reset(void);
 extern PkCall pk_mpcall(powerpc_registers *r, uint32 sel);
+extern void pk_test_halt(powerpc_registers *r);	// SS_PK_TEST=halt: the halt, as for a call the kernel does not know
 
 #endif

@@ -112,6 +112,7 @@
 #include "macos_util.h"
 #include "rom_patches.h"
 #include "pseudo_kernel.h"
+#include "strict_mode.h"
 #include "user_strings.h"
 #include "vm_alloc.h"
 #include "sigsegv.h"
@@ -2223,7 +2224,7 @@ static void sigsegv_handler(int sig, siginfo_t *sip, void *scp)
 		}
 
 		// Ignore illegal memory accesses?
-		if (PrefsFindBool("ignoresegv")) {
+		if (FaultIgnored(FAULT_ACCESS)) {
 			if (addr_mode == MODE_U || addr_mode == MODE_UX)
 				r->gpr(ra) = addr;
 			if (transfer_type == TYPE_LOAD)

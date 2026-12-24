@@ -630,6 +630,21 @@ longer moves `powerpc_cpu`'s later members between files on x86-64.
 Linux x86-64. Left: on 32-bit x86 the compiled operations round once
 where the interpreter's x87 code can round twice.
 
+**x86 JIT floating point, speed** (`perf/lazy-fprf`, 2026-12-23). The
+inline FP arithmetic leaves FPRF to whoever reads it (`fprf_sync`, from
+the result's bits), writes no FPSCR record where the next operation of
+the block replaces it unread (`jit_fp_record_dead`;
+`SS_JIT_FP_ELIDE=0` writes them all), and sends an exact zero back
+inline. Against the precompiled ops, which leave FPRF, FR and FI wrong,
+a guest's FP loop now takes 1% to 2% more time on an Intel CPU (it
+took 25% more) and 40% less on an AMD one on Linux, 22% less on 64-bit
+Windows and 61% less on 32-bit Windows; the whole benchmark is within
+2% on Intel and 12% to 53% shorter elsewhere. Inline stays the default
+on every x86 host. New sequence tests `fp-fprf` and `fp-chains` in `tests/isa`
+compare compiled runs of FP instructions with interpreted ones. Left:
+on 32-bit x86, 40 of `fp-chains`' 40000 runs differ, from the
+interpreter's x87 double rounding (Open faults).
+
 **Linux x86-64 JIT** (`fix/linux-x86-jit`). The dyngen JIT runs on a
 stock kernel with configure's defaults: direct addressing 64 KB up, the
 ops compiled at build time with that offset, the guest's areas reserved
@@ -656,13 +671,38 @@ builds linked with msvcrt.dll.
 (`tests/timer`, `tools/timer`); the macOS timer thread waits in a
 kqueue. The list and what is left are under Next steps, #20.
 
-**Guest faults** (`fix/illegal-insn`). `ignoreillegal` defaults to false:
-an illegal instruction stops the emulator with a report that says where.
-`ignoresegv` stays true; `SS_FAULT_LOG=1` prints each access skipped. The
-9.1 to 9.2.2 systems get a "mac-io" registry node, whose lack made a
-system task read at 0x15038. `tests/fault/run.sh`; the boot check runs
-with both items false. What was run and the one fault left are under
-Open faults.
+**Guest faults** (`fix/illegal-insn`, `fix/strict-mode`). One switch,
+strict mode (`strict_mode.h`): on, a guest illegal instruction, a bad
+access, a pseudo-kernel halt, a bogus EMUL_OP or NATIVE_OP selector and a
+JIT table the JIT would repair end the process where they happen, with
+the registers and a core or crash report. It is on in development builds
+(Xcode's Debug configuration, `configure --enable-strict`); the prefs
+item `strict` and then `SS_STRICT` override the build either way
+(owner's decision, 2026-12-23). Release builds keep `ignoresegv` and
+`ignoreillegal` true and log the first fault at each place, a few lines
+a second at most (`fault_sites.h`), with a count when the emulator
+quits; `SS_FAULT_LOG=1` prints every one. The interpreter, both JITs and
+every host's memory-fault handler ask the same two functions
+(`FaultIgnored`, `FaultStop`). The 9.1 to 9.2.2 systems get a "mac-io"
+registry node, whose lack made a system task read at 0x15038.
+`tests/fault/run.sh` raises each kind without a guest, in both modes;
+the boot check runs with both items false. The AArch64 JIT's helpers for
+loads and stores outside the areas it tests in line make the access and
+let it fault, as the interpreter does (`fix/jit-safe-access`,
+2026-12-24): before, they asked `mincore` first and left the access out
+where no page was mapped, which on Linux dropped it with nothing said,
+strict mode or not (macOS's `mincore` does not tell, so the fault was
+taken there). A load that is stepped over now gives 0 on AArch64 hosts
+too, in general, FP and vector registers, with the JIT on and off: the
+skipper there only moved the pc on, so the guest read what the host
+register happened to hold (x86 hosts already gave 0), and a pre- or
+post-indexed access that is stepped over writes its base register (a
+loop of such stores never ended: GCC makes one of stvx's four words).
+`tests/sigsegv` checks both on Linux AArch64. Found on the way,
+not changed: on 64-bit Windows the guest can read and
+write everything from 0 to 0x60000000, so an access between the RAM and
+the ROM does not fault there. What was run and the one fault left are
+under Open faults.
 
 **Core hooks** (`fix/core-hooks`). The core reaches the pseudo-kernel,
 the sound hardware and seamless mode through two tables
@@ -717,9 +757,39 @@ retail 9.2.2 CD image boots with the ROM file from its own System Folder
 (NanoKernel v02.27) and installs onto an HFS disk; the ROM kinds do not
 mix with 9.0.4. Open: with "Update Apple Hard Disk Drivers" ticked the
 installer never leaves that step; with it cleared it still stands still
-for 1.5 to 10 minutes and then goes on; the v02.27 ROMs show the question
-mark for 25 s at every start; a CD image open in one emulator is no CD to
-a second.
+for 1.5 to 10 minutes and then goes on; a CD image open in one emulator
+is no CD to a second. (The v02.27 ROMs' question mark for 25 s at every
+start is gone: next paragraph.)
+
+**Network search at start** (`fix/netboot-227`, 2026-12-23). The 1 s
+timeout for the ".LANDisk" search (2026-12-20, below under "NewWorld ROMs
+and Mac OS 9.2.2") was applied for NanoKernel v02.28 only, though the
+search's sixteen bytes and the driver's name are the same in every ROM
+file tried: Mac OS 9.1's (v02.21, at 0x366a), 9.2.1's and both 9.2.2
+ones (v02.24 and v02.27, at 0x35ba) and the eMac's (v02.28, at 0x367a).
+The patch now goes by those bytes alone. Installed 9.2.2 with the v02.27
+ROM, JIT on: the Finder starts at 8.4 s, not 32.4 s (5 boots each); the
+v02.28 ROM is unchanged at 8.1 s. No stall in 12 boots to a still desktop
+and a clean Shut Down with each of the five ROM files. `tests/rompatch` now runs
+the pseudo-kernel's patch list too, on made-up images with the search at
+each ROM's place.
+
+**Linux x86-64: FP speed and the 9.2.2 start** (`fix/linux-fp-start`,
+2026-12-23). The dyngen JIT's own FP arithmetic stays the default on
+every x86 host (`SS_JIT_FP_INLINE=0` brings the precompiled ops back).
+Before the lazy FPRF (`perf/lazy-fprf`, above) the own code lost 13% of
+SRBench on an Intel Tiger Lake and won 10% on an AMD Zen 4, both under
+Linux: its FPRF update chained the FP instructions through memory. The
+lazy FPRF and the exact zeros handled in line took that away; the
+numbers since are in that paragraph. Found on the way to the 9.2.2
+Finder-start fault, and fixed: the fault handler stepped over no SSE
+move, so a guest vector or FP store outside memory ended the emulator
+with nothing said (`tests/sigsegv/run.sh`); vctsxs and vctuxs saturated
+large values low and vrfim gave -0 for +0 on x86 hosts; the Ethernet
+receive interrupt allocated from the system heap at every start (the
+boot check now runs with `ether slirp` and fails on the emulator's
+warning); a native context ended by an interrupt came back with other
+vector registers. The fault itself is under Open faults: not fixed.
 
 ## Open faults
 
@@ -741,12 +811,24 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   the node. On 9.0.4 one interpreted Kid Pix start in 7 stored through a
   bad free-list link (pc 0x1026d6c0, address 0xeb8c, in guest code that
   the sound component called through `AudioDispatch`, after the QuickTime
-  Player had played); not seen again, cause unknown, open. `ignoreillegal` therefore defaults to false: an illegal
-  instruction stops the emulator with a report. `ignoresegv` stays true
-  until that store is explained and a bad access can end the emulator
-  without a host crash report on macOS. Not done: a program interrupt
+  Player had played); not seen again, cause unknown, open. Since 2026-12-23 release builds
+  step over both kinds and log them, and development builds stop at
+  them (strict mode, above). Not done: a program interrupt
   delivered to the guest (a debugger's trap, mfsr and other supervisor
   instructions in user code); nothing seen needs one.
+- Guest faults on macOS x86-64 with the dyngen JIT (found 2026-12-24,
+  under Rosetta 2; the host has not run a guest). The templates there
+  take every guest address from 0x5fffe000 up as one in the kernel data
+  page (`TRANS_RAX` in `dyngen_precompiled/patch_jit.pl`), so a bad
+  access above it reads or writes that page with no fault: nothing is
+  logged, strict mode does not stop, and `tests/fault` fails its `jit
+  true` load and store cases. A vector load made by compiled code (lvx)
+  cannot be stepped over on x86 hosts other than Linux x86-64, so the
+  emulator ends at one. The interpreter there passes: the handler's
+  short cut for those addresses (`safeLoad`, `sigsegv.cpp`) now leaves
+  what it does not know to the handler. With the AArch64 JIT a bad
+  access counts once for each byte where the helper's access is made
+  byte by byte (`vm.hpp`), and its pc is the block's first instruction.
 - Seamless mode on Windows has had no real input; clicks may land wrongly.
   Open since #6.
 - Host windows on Windows are unchecked since the merge of main: in
@@ -819,17 +901,43 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Windows x86-64, 2026-12-21: the FPSCR code reads MXCSR itself, not
   through MinGW's fenv (135 ns a call pair): the Quake III timedemo went
   from 68 to 138 fps; a partial FP deny list is 6 times slower, not 40.
+- Linux AArch64, 2026-12-24 (Raspberry Pi 5, JIT on, 9.2.2): 1 start in
+  37 read guest address 0x5000, where there is no memory, from the ROM's
+  68k emulator (pc 0x504a4dc0, `lha r4,0(r27)`) before the Finder was
+  up. Until that day the JIT's helpers dropped such an access there with
+  nothing said, so earlier boot checks could not see it. Not
+  investigated; perhaps the start fault of the next item. 1 shut-down in
+  37 did not finish either (1 in 12 on the build before).
 - Linux x86-64, 2026-12-22: Mac OS 9.2.2 fails as the Finder starts in
-  about 1 start in 30 (Arch Linux, no display): "Finder, error type 41"
-  (the Finder did not load), or the Finder's start loops for ever; 1
-  start in about 250 dies in the ROM's first seconds instead. Not the
-  dyngen JIT and not this layout: with `jit true` 14 of 414 starts, with
-  `jit false` 2 of 147, and main before the layout change (direct
-  addressing at 256 MB, interpreter) 1 of 122 plus one early death. The
-  shared folder, the date, the heap's place and CPU load were each ruled
-  out. 9.0.4 there: 93 of 93 with the JIT. WSL2 on another machine: 125
-  of 125 (9.2.2) so far. The cause is not known; the pseudo-kernel's
-  waits and the POSIX timer thread have not been looked at on this host.
+  about 1 start in 100 on one host (Arch Linux, GCC 16.2, no display):
+  "Finder, error type 41", a loop, or a memory fault in the guest's
+  Memory Manager on a system heap already damaged. Not fixed, cause not
+  found. It needs the dyngen JIT (`jit false`: 0 of 312). Known
+  (2026-12-24), in series of 272 starts, objects and then op bytes
+  swapped with a GCC 13.3 build of the same source: it follows the bytes
+  of the precompiled ops, not the compiler of any object (13.3's ops in
+  16.2's objects 0, the reverse 5), and among the 49 ops that differ it
+  follows one, `op_jump_next_A0`, which ends every block that is not
+  chained: 16.2's is 65 bytes with 15 of padding (36 faults in 4352
+  starts across 17 builds), 13.3's 55 (0 in 2448 across nine). The op means the
+  same in both; 13.3's code padded to 65 bytes fails too (1), 16.2's
+  without padding (50 bytes) gave 0, but all ops built without
+  alignment padding gave 1. So the length matters, through the moments
+  the 8 MB code cache fills: a start fills it 13 times, and every
+  failing start of a build that printed the fills (14) died after
+  exactly its fifth. With one binary, a cache of 7, 10 or 64 MB gave 0
+  of 272 each, 8 MB 1. Not the cause, by test: a fill inside
+  `compile_chain_block` (53,700 fills with a 256 KB cache, none unsafe),
+  compiled blocks whose guest code changed (0, 0 and 1 harmless at the
+  fault), `-O1` (2), `-fno-strict-aliasing` (1), undefined behaviour
+  UBSan reports (rotates by 0 and the splat constants, fixed; the fault
+  stayed). Next: record the guest's path through the fifth fill in a
+  failing and a passing start (what is compiled first after it, and the
+  interrupts taken) and compare; try a fill forced at chosen moments of
+  the Finder's start. Also seen there, 1 start in 100 to 400: the
+  emulator ends 2 s in with a memory fault at the last bytes of guest
+  RAM from ROM code (pc 0x5046d7cc), with `ignoresegv false`; not looked
+  into. 9.0.4 there: 93 of 93.
 
 ## Next steps
 
@@ -5438,6 +5546,9 @@ flashing question mark on screen. Its timeout is now 60 ticks (1 s): the
 ROM patch at 0x367a (rom_patches.cpp, patch_68k_pk), guarded by the NanoKernel
 v02.28 and the search code. A branch straight to the timeout (bcs.s to bra.s)
 stalled in 6 of its 12 runs, so it was dropped; the 1 s timeout stalled in 0 of 12.
+2026-12-23: the guard is the search code and the driver's name alone, so the
+ROMs of 9.1, 9.2.1 and 9.2.2 (v02.21, v02.24, v02.27) get the 1 s timeout too
+("Fix wave", Network search at start).
 Boot to the desktop with the JIT on, the user config: about 37 s before, 12.5 to 13 s after. The question mark now ends at about 2.5 s, not 26 s.
 
 2026-12-21 (newworld-win64-pk): the pseudo-kernel runs on 64-bit Windows: the second kernel page is reached through a pointer, and the mac-io latch and ROM shadow lie past 4 GB at the guest block's base plus their addresses, reserved with the block. 9.2.2 boots there with and without the JIT. The dyngen JIT chained a conditional branch's fall-through into the next page, which range invalidation then left pointing at removed blocks (1 start in 20 stopped on an illegal instruction); fixed for every dyngen host.
@@ -5491,8 +5602,8 @@ finds changes; it does not show which result is correct. The work is in
 - Found on x86, not yet changed: the interpreter's mathlib_fmadd (fmadd
   and its kin) never calls fma(), so it rounds twice where clang does not
   fuse it, as on x86 (vmaddfp calls fmaf since #24); GCC's x87 code rounds
-  fdiv twice (64-bit precision, then double). op_cvt_fp2si converts to int64 unchecked,
-  so vctsxs and vctuxs saturate large values low. On Linux x86 the
+  fdiv twice (64-bit precision, then double). op_cvt_fp2si converted to int64 unchecked,
+  so vctsxs and vctuxs saturated large values low (fixed 2026-12-23). On Linux x86 the
   precompiled dyngen templates need real addressing (since 2026-12-22
   x86-64 compiles its ops for direct addressing instead). The arm64 baseline is wrong
   in fctiw ties (no mathlib_lrint). The zero signs and directed rounding

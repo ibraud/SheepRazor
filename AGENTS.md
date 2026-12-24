@@ -62,15 +62,15 @@ repository or to a bug report.
 
     | From | Size in bytes | NanoKernel | Tried |
     |---|---|---|---|
-    | The Mac OS 9.1 CD's System Folder | 2,448,456 (from PLAN.md; the image was not at hand to measure again) | v02.21 | The CD boots to the Finder |
-    | The Mac OS 9.2.1 CD's System Folder | 2,552,522 | v02.24 | The CD boots to the Finder |
+    | The Mac OS 9.1 CD's System Folder | 2,448,470 | v02.21 | The CD boots to the Finder; so does the installed 9.2.2 with it |
+    | The Mac OS 9.2.1 CD's System Folder | 2,552,522 | v02.24 | The CD boots to the Finder; so does the installed 9.2.2 with it |
     | The Mac OS 9.2.2 CD's System Folder | 2,762,586 | v02.27 | The CD boots; 9.2.2 installs from it and runs (2026-12-22) |
-    | The System Folder that CD's installers make | 2,578,126 | v02.27 | Boots the installed 9.2.2 (one boot) |
+    | The System Folder that CD's installers make | 2,578,126 | v02.27 | Boots the installed 9.2.2 |
     | An eMac's 9.2.2 | 2,782,462 | v02.28 | The 9.2.2 test disks here boot with it, on every host |
 
     Other ROM files of this kind have not been tried. The 25-second
-    search for a network disk at start is cut to 1 second only for
-    v02.28 (PLAN.md, "NewWorld ROMs and Mac OS 9.2.2").
+    search for a network disk at start is cut to 1 second in all five
+    (PLAN.md, "NewWorld ROMs and Mac OS 9.2.2").
   - The two kinds do not mix (one boot each, 2026-12-22): 9.2.2 with
     the 1,945,746-byte file says "This startup disk will not work on
     this Macintosh model", and 9.0.4 with the 9.2.2 CD's file stops with
@@ -182,8 +182,10 @@ The result is `SheepRazor` in that folder.
   `/proc/sys/kernel/core_pattern` says (the working directory when it is
   `core`, else `coredumpctl`). Read it with `gdb -batch -ex 'thread
   apply all bt' BINARY CORE`. A memory fault that the emulator's own
-  handler cannot skip prints `SIGSEGV`, the host pc and the PowerPC
-  registers on standard error, then quits, with no core.
+  handler does not skip prints `SIGSEGV`, the host pc and the PowerPC
+  registers on standard error, then quits, with no core. One it means to
+  skip but cannot (Diagnosis, Crashes and hangs, guest faults) prints
+  its own `SIGSEGV:` line and the registers, and leaves a core.
 - Makefile.in has no header dependencies. After editing a header, delete
   the objects that use it.
 - hfsutils is not packaged in Debian 13; prepare disk images elsewhere.
@@ -356,8 +358,6 @@ frame rate drops.
    and off, onto 1 GB disks made with `hformat`; four installations ran
    to the end, and one of them was started from its disk afterwards.
    What differs from 9.0.4:
-   - The CD's Finder is up after about a minute: this ROM searches 25
-     seconds for a network disk first, with the flashing question mark.
    - On the installer's last page, click Options and clear "Update
      Apple Hard Disk Drivers" before Start. With it ticked the installer
      stays at "Updating Apple hard disk drivers" for good, and Cancel
@@ -571,13 +571,18 @@ take a file path.
   (SSE2; `gen_x86_fp_arith` in `ppc-jit.cpp`), not from the precompiled
   ops: it leaves the FPSCR as the interpreter does, and sends the unusual
   results (a zero, a denormal, an infinity, a NaN, a tie it cannot settle)
-  to the interpreter's handler. `SS_JIT_FP_INLINE=0` goes back to the
-  precompiled ops, which are about twice as fast on a loop of nothing but
-  FP arithmetic and leave FPRF, FR, FI and the invalid-operation bits
-  unchanged; with it, a deny list that leaves only part of the FP
-  arithmetic to the interpreter makes each of those instructions bring
-  the FPSCR up to date at once, which is many times slower. Compare with
-  it when FP code gives a wrong result or a program's frame rate drops.
+  to the interpreter's handler. FPRF is worked out from the result only
+  when something reads it, and an operation whose FPSCR record the next
+  one in its block replaces before anything can read it writes none.
+  `SS_JIT_FP_ELIDE=0` makes every operation write its record.
+  `SS_JIT_FP_INLINE=0` goes back to the precompiled ops, which leave
+  FPRF, FR, FI and the invalid-operation bits unchanged and are a third to a half
+  faster on a loop of nothing but FP arithmetic (in a guest program
+  they are level on an Intel CPU and slower on an AMD one); with it, a
+  deny list that leaves only part of the FP arithmetic to the interpreter
+  makes each of those instructions bring the FPSCR up to date at once,
+  which is many times slower. Compare with both when FP code gives a
+  wrong result or a program's frame rate drops.
   lfs and its kin go through the interpreter's load when the value is a
   NaN or an infinity, which keeps a signalling NaN signalling.
 
@@ -610,6 +615,14 @@ boot of one host crashed (the 64-bit Windows JIT, 2026-12-21).
   `--env NAME=VALUE` and `--pref LINE` add to the emulator's environment
   and prefs: `--env SS_JIT_DENY=all`, for one. The top of the script
   lists the rest.
+- The guest gets `ether slirp`, whatever the VM's own `ether` line says
+  (`--no-ether` leaves it out). The first packet reaches the guest as
+  the Finder starts, and the emulator's work in that interrupt used to
+  allocate from the system heap, at every start (PLAN.md, Fix wave,
+  `fix/linux-fp-start`). The emulator now prints `WARNING: ... at
+  interrupt time` when its own interrupt work calls the guest's Memory
+  Manager (`Mac_sysalloc`, `Mac_sysfree`), and the check counts that
+  line as a fault.
 - Nothing shows on the host: on macOS the guest runs in seamless mode
   with its windows held back, on Linux with SDL's offscreen driver, and
   no sound is played. `--show` uses the display and the sound output.
@@ -627,6 +640,12 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   interpreter, alone and inside a block, and the JIT the same two ways
   where the build has one: the AArch64 JIT, or dyngen on x86. A line that differs prints the inputs and both
   results of its first differing case.
+  Before the lines it runs four sets of short instruction runs, each
+  with a count of failures: `lfs+mffs`, `fp-pairs`, `fp-fprf` (FPRF and
+  the rest of the FPSCR after two FP instructions, as every instruction
+  that reads them sees them) and `fp-chains` (40000 made-up runs of FP
+  instructions, compiled against interpreted, bit for bit; not run
+  without a JIT).
 - `tests/isa/run.sh dump INSTRUCTION...`: every case's inputs and
   results. Compare two builds' dumps to see what changed.
 - `tests/isa/run.sh record`: rewrites the baseline from the interpreter.
@@ -1156,6 +1175,19 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   in Startup Items with `hcopy -m`. `--spin` makes the main task never
   yield, and `--weights W,W` gives the tasks weights. The docstring says
   what each run should show.
+- `python3 tools/vec/mkvectest.py` makes "SheepRazor Vector Test", a
+  guest program that keeps a value in each of v0 to v19 and looks at
+  them for 5 seconds while a Time Manager task of its own writes other
+  values into them at interrupt time, every millisecond. Put it in
+  Startup Items of a disk copy; `python3 tools/vec/vecread.py --port N`
+  (the testctl port) waits for it and exits 0 when no register was seen
+  to change. The pseudo-kernel keeps the vector registers, VSCR, VRSAVE
+  and FPSCR of each native context an interrupt ends (`PkKeptVectors`);
+  run this after a change to its context switches. On an HFS+ disk,
+  which hfsutils cannot write, macOS can put the file there: attach a
+  copy of the image with `hdiutil attach -nobrowse`, write the data
+  fork, the resource fork (`FILE/..namedfork/rsrc`) and the type and
+  creator (`xattr -wx com.apple.FinderInfo`), and detach.
 - `tests/newworld/run.sh` tests the pseudo-kernel and the sound hardware
   without a ROM: the wait table and the emulation thread's sleep alone,
   the MP services on a clock of the test's own, the DBDMA channel and
@@ -1229,29 +1261,107 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
 - For a hang, `sample PID 10` shows where the host threads are.
 - Guest faults. No program or memory interrupt reaches the guest: the
   emulator either steps over the instruction or stops.
-  - An illegal instruction, a trap that is taken, or an `sc` nothing
-    answers prints `Illegal instruction at PC, opcode = WORD` with lr,
-    the area the pc is in (`ROM+offset`, `RAM`, `low memory`), the
-    routine's name where its traceback table has one, and the program
-    that runs. The emulator then prints the registers and the code
-    around it and quits. With `ignoreillegal true` (the default until
-    2026-12-22, and what a prefs file saved before then may still hold)
-    it steps over the instruction instead.
-  - A guest access to memory that is not there is skipped without a word
-    with `ignoresegv true` (the default); `SS_FAULT_LOG=1` in the
-    environment prints `Bad access skipped at PC, address ...` for each.
-    With `ignoresegv false` the emulator prints `SIGSEGV`, the registers
-    and the code, and ends (on macOS as a crash, with a report). With
-    the AArch64 JIT the pc is where the block began.
+  - Strict mode is for finding them: the emulator ends where the fault
+    is, with the guest's registers and the code around the pc on
+    standard error, and nothing is stepped over, whatever `ignoresegv`
+    and `ignoreillegal` say. It is on in a development build (Xcode's
+    Debug configuration; `configure --enable-strict` on Linux and
+    Windows; any build with `-DSHEEPRAZOR_STRICT=1`) and off in a
+    release build. The prefs item `strict true` or `strict false`
+    overrides the build, and `SS_STRICT=1` or `0` in the environment
+    overrides both. Standard error says `Strict mode (the build)`, `(the
+    prefs)` or `(SS_STRICT)` at start-up when it is on.
+  - What ends in strict mode: an illegal instruction, a trap that is
+    taken, an `sc` nothing answers; an access to memory that is not
+    there; a pseudo-kernel halt; an EMUL_OP or NATIVE_OP with a selector
+    nobody knows; and what the emulator otherwise repairs by itself (a
+    JIT block table entry outside the code cache, SCSIDispatch with an
+    illegal selector: `Fault recovered from: ...`). Writes to the ROM
+    and to the zero page, and the ROM's known probes of absent
+    hardware, are skipped in both modes: they are not faults.
+  - How it ends. `Strict mode: stopped at ...`, then: for an illegal
+    instruction and the like, the host's call chain and `abort()` (a
+    crash report on macOS, a core on Linux; on Windows an illegal
+    instruction exception, status 0xC000001D, with the call chain as
+    `exe+0x...` offsets on 64-bit); for a memory fault, the fault goes
+    back to the system (a crash report with the faulting thread on
+    macOS, SIGSEGV and a core on Linux, `Unanswered exception c0000005`
+    with its call chain on Windows).
+  - Release mode. The first fault at each pc gets one line, at most 8
+    lines a second and 256 places of each kind: `Illegal instruction at
+    PC, opcode = WORD, lr ..., AREA (ROUTINE), program 'NAME'`, or `Bad
+    access skipped at PC, address ..., opcode = ..., lr ...`. The area
+    is `ROM+offset`, `RAM`, `low memory` and so on; the routine's name
+    comes from its traceback table where it has one. When the emulator
+    quits, `Guest faults stepped over: N ..., M places listed above`.
+    `SS_FAULT_LOG=1` prints a line for every fault. With the AArch64 JIT
+    the pc of a bad access is where the block began.
+  - `ignoreillegal false` and `ignoresegv false`, outside strict mode,
+    stop at that kind of fault with the same report; an illegal
+    instruction then makes the emulator quit by itself, with no core.
+  - A load that is stepped over leaves 0 in the general, FP or vector
+    register it loads into, on every host, with the JIT on or off
+    (`tests/fault` checks it). Until 2026-12-24 an AArch64 host left
+    there whatever the host register held. On 64-bit Windows the guest can read and write
+    everything from 0 to 0x60000000, so an access between the end of
+    the RAM and the ROM does not fault there, in either mode.
+  - Stepping over an access means decoding the host instruction that
+    made it. On x86 hosts the handler knows the integer moves and the SSE
+    moves (a guest FP or AltiVec store is a `movsd`, `movups` or
+    `movdqa`); a vector load is stepped over on Linux x86-64 only. An
+    instruction it does not know prints `SIGSEGV: the access to ADDRESS
+    cannot be stepped over`, with the instruction's address and bytes,
+    then the guest's pc, registers and code, and the process ends at the
+    fault (with a core where the system keeps one). Until 2026-12-23 it
+    ended there with nothing said, and that is how every guest vector
+    store outside guest memory ended the emulator. On AArch64 hosts
+    every instruction is stepped over: a load's registers are set to 0,
+    and a base register that the instruction writes back (pre- and
+    post-indexed) is written. Left as they are: a load into one lane of
+    a vector, and an exclusive or atomic load.
+    `tests/sigsegv/run.sh` checks the moves and the report on Linux
+    x86-64, and the loads and stores on Linux AArch64, without a guest.
+  - The AArch64 JIT makes the loads and stores outside the areas it
+    tests for in line through helpers in the glue
+    (`sheepshaver_jit_safe_load` and its kin). They make the access as
+    the interpreter does, so a bad one faults there and is reported,
+    stepped over or stopped at like any other. Until 2026-12-24 they
+    asked the host first whether the page was mapped (`mincore`) and
+    left the access out if not: on Linux, which answers that question,
+    a bad access under the JIT was then dropped with nothing said, even
+    in strict mode.
+  - macOS on x86-64 only: with the dyngen JIT, every guest address from
+    0x5fffe000 up is taken as one in the kernel data page (the
+    templates' `TRANS_RAX`, `dyngen_precompiled/patch_jit.pl`), so a bad
+    access there reads or writes that page, with no fault and nothing
+    said; `tests/fault` fails there with `jit true`. Not fixed (PLAN.md,
+    "Open faults").
   - Boots, the Finder, Graphing Calculator, Kid Pix, the QuickTime Player,
     the Quake III demo and the test programs met no illegal instruction on
     9.0.4 or 9.2.2 (2026-12-22), and one bad access in all (PLAN.md,
     "Open faults", guest faults). A fault line is therefore news: find
-    its cause before setting an item to true to get past it.
-  - `tests/fault/run.sh` checks both behaviours for an illegal word and a
-    trap, without a ROM. `tests/boot/run.sh VM_FOLDER COUNT` boots a
-    guest of yours COUNT times with the JIT on and off and with both
-    items false, and fails a boot that leaves a fault line.
+    its cause, with strict mode, before living with it.
+  - A fault in the guest's Memory Manager (a routine named `__NewPtr`,
+    `__NewHandle` or the like, or code just after the fragment that
+    exports them), "error type 41" as the Finder starts, or a start that
+    loops there: suspect a damaged heap, and emulator code that calls
+    the Memory Manager from an interrupt. The emulator's interrupt work
+    (`emul_op_irq`) runs between any two guest instructions, so it may
+    not allocate or free guest memory; memory of its own in the guest's
+    address space comes from `SheepMem`.
+  - `tests/fault/run.sh` raises each kind without a ROM or guest and
+    checks both modes and every override: `SS_ISA_TEST=illegal`, `trap`,
+    `load`, `store` or `recovered`, and `SS_PK_TEST=halt`, with a
+    prefs-only VM folder (`SS_FAULT_REPEAT=N` repeats the fault,
+    `SS_FAULT_ADDR=HEX` moves the access, `SS_FAULT_OP=lfd`, `stvx` and
+    so on makes it with another instruction; the names are in
+    `fault_test_ops`, `sheepshaver_glue.cpp`). It recognises a build that is
+    strict by default. On macOS each strict case may leave a crash
+    report in `~/Library/Logs/DiagnosticReports`. `tests/boot/run.sh
+    VM_FOLDER COUNT` boots a guest of yours COUNT times with the JIT on
+    and off and with both items false, and fails a boot that leaves a
+    fault line; `--pref "strict true"` makes a fault end the boot where
+    it happens.
 - In a debugger, take the backtraces (`bt all`) and detach at once. Do not
   leave the emulator stopped.
 - `tests/rompatch/run.sh` runs the ROM patches on made-up ROM images

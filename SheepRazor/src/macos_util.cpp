@@ -2,6 +2,7 @@
  *  macos_util.cpp - MacOS definitions/utility functions
  *
  *  SheepShaver (C) Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -505,12 +506,27 @@ time_t MacTimeToTime(uint32 t)
  *  Memory allocators in MacOS system heap zone
  */
 
+// An interrupt comes between any two guest instructions, the Memory
+// Manager's own too: a call of it from the emulator's interrupt work can
+// leave the heap damaged. Nothing here does that; this says so if
+// something starts to (the boot check takes the line as a fault).
+static void not_at_interrupt(const char *what)
+{
+	static unsigned said = 0;
+	if (EmulOpAtInterrupt() && said < 8) {
+		said++;
+		fprintf(stderr, "WARNING: %s at interrupt time: the guest's Memory Manager may be in the middle of a call\n", what);
+	}
+}
+
 uint32 Mac_sysalloc(uint32 size)
 {
+	not_at_interrupt("Mac_sysalloc()");
 	return NewPtrSys(size);
 }
 
 void Mac_sysfree(uint32 addr)
 {
+	not_at_interrupt("Mac_sysfree()");
 	DisposePtr(addr);
 }

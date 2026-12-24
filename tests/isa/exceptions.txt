@@ -15,7 +15,6 @@
 # Open faults that show on x86 hosts, where the baseline (recorded on
 # macos-arm64) is the one in the wrong or the code's result is undefined
 fctiw,fctiw[.] fp,fpx windows-x86/*,windows-x86_64/*,linux-x86_64/*,macos-x86_64/* Open fault in the baseline: without mathlib_lrint (arm64) the interpreter rounds ties away from zero; x86 rounds them to even, as PowerPC does
-vctsxs,vctuxs fp,fpx windows-x86/*,windows-x86_64/*,linux-x86_64/*,macos-x86_64/* Open fault: op_cvt_fp2si converts to int64 unchecked; from 2^63 up, x86 gives INT64_MIN, so large positive values saturate low (vctsxs to 0x80000000, vctuxs to 0)
 
 # SSE2 (x86-64): the interpreter's floating point runs on SSE. The macOS
 # x86-64 results come from x86-64 hardware.
@@ -26,6 +25,7 @@ fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx linux-x86_64/*,windows-x86_64/*,macos-x86_6
 # x87 (32-bit x86): the interpreter's floating point runs on the x87 unit
 fdiv[.] fpx windows-x86/* Open fault: GCC divides on the x87 in 64-bit precision and then rounds the quotient to double, so it rounds twice: 0.5/(1-2^-53) gives 0.5, not 0.5+2^-53
 fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx windows-x86/* Open fault: mathlib_fmadd computes a*c+b in long double without fma(), so it rounds twice and the last bit can differ (arm64 clang fuses it)
+fp-chains seq windows-x86/jit Open fault, the two above: in a run of instructions the interpreter's x87 fdiv and multiply-add round twice where the compiled SSE2 code rounds once, and later values, FPSCR bits and compares then differ (48 of 40000 runs with every record kept, 40 with the dead ones left out)
 fres fpx windows-x86/* estimate: the x87 divides in 64-bit precision and then rounds to double, so 1/frB for an frB just below 2^128 comes to exactly 2^-128 and UX stays clear; an estimate may leave it (fp_estimate.py checks the bounds)
 frsqrte* fp,fpx windows-x86/* estimate (PowerPC allows 1/32): GCC keeps sqrt's result in x87 precision, so 1/sqrt(x) rounds once, where the baseline rounds the root to single first (fp_estimate.py checks the bounds)
 vexptefp fp,fpx windows-x86/* estimate from the C library's exp2f: MinGW's is one off in the last bit on some inputs, where Apple's rounds correctly

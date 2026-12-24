@@ -465,17 +465,28 @@ uint8 *powerpc_jit::gen_x86_jump_if_fpr_nan(int frD)
  *  where the interpreter's C uses it:
  *
  *  - the operands go into the record of the last operation that rounds
- *    (fp_last), which fpscr_sync() works FI and FR out from later;
+ *    (fp_last), which fpscr_sync() works FI and FR out from later; not
+ *    when the next thing to touch the record or the FPSCR is another such
+ *    instruction of the block, which leaves its own (keep_record false:
+ *    powerpc_cpu::jit_fp_record_dead);
  *  - the operation, in double; a multiply-add as mathlib_fmadd has it on
  *    this host (the product is rounded, then the sum);
- *  - a test of the result: a normal number above the least one, and for
- *    the single forms one between 2^-125 and 2^127 that is not halfway
- *    between two singles; then rounded to single;
- *  - FPRF: a normal number, by its sign.
+ *  - a test of the result: a normal number above the least ones, and for
+ *    the single forms one that is not halfway between two singles and
+ *    whose rounding to single is between 2^-125 and 2^127;
+ *  - FPRF: the result's bits are left in fp_fprf_bits, and PPC_FP_FPRF in
+ *    the record's kind says so (powerpc_cpu::fprf_sync works FPRF out when
+ *    it is needed). Reading the FPSCR here to change FPRF made every FP
+ *    instruction wait for the store of the one before, which cost more
+ *    than the rest of this code on processors that forward a store to a
+ *    load in some cycles and not in none.
  *
- *  Any other result (a zero, a denormal, an infinity or a NaN, which is
- *  what every invalid operation and zero divide gives; a tiny or huge one)
- *  goes to the interpreter's handler, in a stub after the block's code,
+ *  Any other result goes to the stub after the block's code. A zero goes
+ *  on here from there: it is what the host computed, exact or not, as the
+ *  handler would have it, and no invalid operation or zero divide gives
+ *  one. The rest (a denormal, an infinity or a NaN, which is what every
+ *  invalid operation and zero divide gives; a tiny or huge one) goes to
+ *  the interpreter's handler,
  *  which computes the instruction again from its operands: frD is not yet
  *  written. A tie of a single form's add, subtract or multiply goes to a
  *  test in the stub first: with two single-precision operands close enough
@@ -519,7 +530,7 @@ bool powerpc_jit::x86_fp_arith_inline()
 	END = code_ptr();									\
 } while (0)
 
-void powerpc_jit::gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ, x86_fp_jumps &j)
+void powerpc_jit::gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ, bool keep_record, x86_fp_jumps &j)
 {
 	assert(REG_CPU_ID == 5);	// The CPU is at (%ebp) or (%rbp): no SIB byte, no REX
 	const int32 fx = xPPC_FIELD(fpr(frX)), fy = xPPC_FIELD(fpr(frY)), fd = xPPC_FIELD(fpr(frD));
@@ -531,6 +542,7 @@ void powerpc_jit::gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ
 	const int32 tmp = xPPC_FIELD(codegen.reg_F3);
 #endif
 	const int32 fpscr = xPPC_FIELD(fpscr());
+	const int32 fprf_bits = xPPC_FIELD(fp_fprf_bits);
 
 	bool single = false, negate = false, madd = false;
 	uint32 kind = 0;
@@ -556,30 +568,52 @@ void powerpc_jit::gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ
 	}
 	j.n_slow = 0;
 	j.tie = j.tie_back = NULL;
+	j.range = j.range_back = NULL;
 	j.kind = kind;
+	j.fx = fx;
+	j.fy = fy;
 
-	// The operands, and their copy in the record. The record's kind is
+	// An enabled exception (VE 0x80, ZE 0x10) leaves frD and FPRF as they
+	// were, which the handler does.
+	// - Without a record, FPRF "as it was" is what the instruction before
+	//   left, and that one may have left none either: with VE or ZE set
+	//   every such instruction takes the handler, which leaves it all.
+	// - A multiply-add's product here could raise host flags before an
+	//   invalid operation that VE makes leave them as they are (the other
+	//   operations raise only the host's invalid flag, which stands for
+	//   nothing, in such a case).
+	if (!keep_record || madd) {
+		emit_8(0xf6); emit_8(0x85); emit_32(fpscr); emit_8(keep_record ? 0x80 : 0x90);	// testb $VE,fpscr
+		X86_FP_JCC(X86_CC_NE, j.slow[j.n_slow++]);	// jne slow
+	}
+
+	// The operands; with a record, their copy in it. The record's kind is
 	// written only once the result is known to be the usual case; the
 	// handler writes a whole record of its own.
-	X86_FP_XM(0xf2, 0x10, 0, fx);				// movsd fx,%xmm0
-	X86_FP_XM(0xf2, 0x10, 1, fy);				// movsd fy,%xmm1
-	X86_FP_XM(0xf2, 0x11, 0, rec_a);			// movsd %xmm0,rec.a
-	X86_FP_XM(0xf2, 0x11, 1, rec_b);			// movsd %xmm1,rec.b
+	if (keep_record) {
+		X86_FP_XM(0xf2, 0x10, 0, fx);			// movsd fx,%xmm0
+		X86_FP_XM(0xf2, 0x10, 1, fy);			// movsd fy,%xmm1
+		X86_FP_XM(0xf2, 0x11, 0, rec_a);		// movsd %xmm0,rec.a
+		X86_FP_XM(0xf2, 0x11, 1, rec_b);		// movsd %xmm1,rec.b
+		if (madd) {
+			X86_FP_XM(0xf2, 0x10, 2, fz);		// movsd fz,%xmm2
+			X86_FP_XM(0xf2, 0x11, 2, rec_c);	// movsd %xmm2,rec.c
+		}
+	}
 	if (madd) {
-		// With VE set, an invalid operation leaves the host's flags as
-		// they are, and the product here could raise some first: the
-		// handler finds out (the other operations raise only the host's
-		// invalid flag, which stands for nothing, in such a case)
-		emit_8(0xf6); emit_8(0x85); emit_32(fpscr); emit_8(0x80);	// testb $VE,fpscr
-		X86_FP_JCC(X86_CC_NE, j.slow[j.n_slow++]);	// jne slow
-		X86_FP_XM(0xf2, 0x10, 2, fz);			// movsd fz,%xmm2
-		X86_FP_XM(0xf2, 0x11, 2, rec_c);		// movsd %xmm2,rec.c
 		// x * y +- z as mathlib_fmadd has it on this host: each step
 		// rounded to double on x86-64; on 32-bit x86 the compiler's x87
 		// code, which rounds the sum to double
 #if defined(__x86_64__)
-		X86_FP_XX(0xf2, 0x59, 0, 1);			// mulsd %xmm1,%xmm0
-		X86_FP_XX(0xf2, kind == PPC_FP_MADD ? 0x58 : 0x5c, 0, 2);	// addsd %xmm2,%xmm0, or subsd
+		if (keep_record) {
+			X86_FP_XX(0xf2, 0x59, 0, 1);		// mulsd %xmm1,%xmm0
+			X86_FP_XX(0xf2, kind == PPC_FP_MADD ? 0x58 : 0x5c, 0, 2);	// addsd %xmm2,%xmm0, or subsd
+		}
+		else {
+			X86_FP_XM(0xf2, 0x10, 0, fx);		// movsd fx,%xmm0
+			X86_FP_XM(0xf2, 0x59, 0, fy);		// mulsd fy,%xmm0
+			X86_FP_XM(0xf2, kind == PPC_FP_MADD ? 0x58 : 0x5c, 0, fz);	// addsd fz,%xmm0, or subsd
+		}
 #else
 		emit_8(0xdd); emit_8(0x85); emit_32(fx);	// fldl fx
 		emit_8(0xdc); emit_8(0x8d); emit_32(fy);	// fmull fy
@@ -588,8 +622,12 @@ void powerpc_jit::gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ
 		X86_FP_XM(0xf2, 0x10, 0, tmp);			// movsd tmp,%xmm0
 #endif
 	}
-	else
+	else if (keep_record)
 		X86_FP_XX(0xf2, sse_op, 0, 1);			// addsd %xmm1,%xmm0 (or sub, mul, div)
+	else {
+		X86_FP_XM(0xf2, 0x10, 0, fx);			// movsd fx,%xmm0
+		X86_FP_XM(0xf2, sse_op, 0, fy);			// addsd fy,%xmm0 (or sub, mul, div)
+	}
 
 	if (single) {
 		// A tie between two singles: the low 29 bits are 0x10000000
@@ -604,34 +642,49 @@ void powerpc_jit::gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ
 			X86_FP_JCC(X86_CC_E, j.slow[j.n_slow++]);	// je slow
 	}
 
-	// The exponent, from the top 16 bits: 2 to 0x7fe, or for a single
-	// form 1023 - 125 to 1023 + 126
-	emit_8(0x66); emit_8(0x0f); emit_8(0xc5); emit_8(0xc0); emit_8(3);	// pextrw $3,%xmm0,%eax
-	emit_8(0x25); emit_32(0x7ff0);				// and $0x7ff0,%eax
-	emit_8(0x2d); emit_32(single ? (1023 - 125) << 4 : 2 << 4);	// sub $low,%eax
-	emit_8(0x3d); emit_32(single ? (127 + 125) << 4 : 0x7fd << 4);	// cmp $count,%eax
-	X86_FP_JCC(X86_CC_AE, j.slow[j.n_slow++]);	// jae slow
-
 	if (single) {
-		X86_FP_XX(0xf2, 0x5a, 0, 0);			// cvtsd2ss %xmm0,%xmm0
-		X86_FP_XX(0xf3, 0x5a, 0, 0);			// cvtss2sd %xmm0,%xmm0
+		// Rounded to single, in %xmm1, and that one's exponent: 2 to 253,
+		// tested as exponent + 2 having a bit above its low two (254 and
+		// 255 carry out of the field). The interpreter's usual case tests
+		// the double's exponent, for the same numbers but those that round
+		// across the ends. A conversion that is not used may raise the
+		// host's overflow, underflow and inexact flags: the handler's own
+		// rounding of the same number then raises them too.
+		// (cvtsd2ss keeps the upper part of its destination, and so waits
+		// for it: cleared first, or each conversion waits for the last)
+		X86_FP_XX(0x66, 0xef, 1, 1);				// pxor %xmm1,%xmm1
+		X86_FP_XX(0xf2, 0x5a, 1, 0);				// cvtsd2ss %xmm0,%xmm1
+		X86_FP_XX(0x66, 0x7e, 1, 0);				// movd %xmm1,%eax
+		emit_8(0x05); emit_32(0x01000000);			// add $0x01000000,%eax
+		emit_8(0xa9); emit_32(0x7e000000);			// test $0x7e000000,%eax
+		X86_FP_JCC(X86_CC_E, j.range);				// je range
+		j.range_back = code_ptr();
+		X86_FP_XX(0xf3, 0x5a, 0, 1);				// cvtss2sd %xmm1,%xmm0
+	}
+	else {
+		// The exponent, from the top 16 bits: 3 to 0x7fe, tested as
+		// exponent + 1 having a bit above its low two (0x7ff + 1 carries
+		// out of the field); the interpreter's usual case takes 2 as well,
+		// which the handler then does.
+		emit_8(0x66); emit_8(0x0f); emit_8(0xc5); emit_8(0xc0); emit_8(3);	// pextrw $3,%xmm0,%eax
+		emit_8(0x83); emit_8(0xc0); emit_8(0x10);	// add $0x10,%eax
+		emit_8(0xa9); emit_32(0x7fc0);				// test $0x7fc0,%eax
+		X86_FP_JCC(X86_CC_E, j.range);				// je range
+		j.range_back = code_ptr();
 	}
 	if (negate) {
 		X86_FP_XX(0x66, 0x76, 3, 3);			// pcmpeqd %xmm3,%xmm3
 		emit_8(0x66); emit_8(0x0f); emit_8(0x73); emit_8(0xf3); emit_8(63);	// psllq $63,%xmm3
 		X86_FP_XX(0x66, 0x57, 0, 3);			// xorpd %xmm3,%xmm0
 	}
-	emit_8(0xc7); emit_8(0x85); emit_32(rec_kind); emit_32(kind | (single ? PPC_FP_SINGLE : 0));	// movl $kind,rec.kind
+	if (keep_record) {
+		emit_8(0xc7); emit_8(0x85); emit_32(rec_kind);
+		emit_32(kind | (single ? PPC_FP_SINGLE : 0) | PPC_FP_FPRF);	// movl $kind,rec.kind
+	}
 	X86_FP_XM(0xf2, 0x11, 0, fd);				// movsd %xmm0,fd
-
-	// FPRF: FL (0x8000) for a negative result, FG (0x4000) for a positive one
-	X86_FP_XX(0x66, 0x50, 0, 0);				// movmskpd %xmm0,%eax
-	emit_8(0x8b); emit_8(0x8d); emit_32(fpscr);	// mov fpscr,%ecx
-	emit_8(0x83); emit_8(0xe0); emit_8(1);		// and $1,%eax
-	emit_8(0x81); emit_8(0xe1); emit_32(~0x1f000u);	// and $~FPRF,%ecx
-	emit_8(0x83); emit_8(0xc0); emit_8(14);		// add $14,%eax
-	emit_8(0x0f); emit_8(0xab); emit_8(0xc1);	// bts %eax,%ecx
-	emit_8(0x89); emit_8(0x8d); emit_32(fpscr);	// mov %ecx,fpscr
+	// FPRF: left to fprf_sync(), with the result's bits
+	if (keep_record)
+		X86_FP_XM(0xf2, 0x11, 0, fprf_bits);	// movsd %xmm0,fp_fprf_bits
 }
 
 // The stub's own part: the test of a tie, which goes back into the
@@ -639,20 +692,19 @@ void powerpc_jit::gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ
 // follows too, which is the call of the interpreter's handler.
 void powerpc_jit::gen_x86_fp_stub(const x86_fp_jumps &j)
 {
-	uint8 *fail[4];
+	uint8 *fail[6];
 	int n_fail = 0;
 	if (j.tie) {
-		const int32 rec = xPPC_FIELD(fp_last);
-		const int32 rec_a = rec + offsetof(ppc_fp_record, a), rec_b = rec + offsetof(ppc_fp_record, b);
 		gen_x86_set_jump_target(j.tie);
 		// fp_single_operands_exact: two singles, neither zero or denormal,
-		// and for a sum or difference, exponents 28 apart at most
-		emit_8(0x8b); emit_8(0x85); emit_32(rec_a);		// mov rec.a,%eax
-		emit_8(0x0b); emit_8(0x85); emit_32(rec_b);		// or rec.b,%eax
+		// and for a sum or difference, exponents 28 apart at most. The
+		// operands are still in their registers: frD is not yet written.
+		emit_8(0x8b); emit_8(0x85); emit_32(j.fx);		// mov fx,%eax
+		emit_8(0x0b); emit_8(0x85); emit_32(j.fy);		// or fy,%eax
 		emit_8(0xa9); emit_32(0x1fffffff);				// test $0x1fffffff,%eax
 		X86_FP_JCC(X86_CC_NE, fail[n_fail++]);			// jne handler
-		emit_8(0x8b); emit_8(0x85); emit_32(rec_a + 4);	// mov rec.a+4,%eax
-		emit_8(0x8b); emit_8(0x8d); emit_32(rec_b + 4);	// mov rec.b+4,%ecx
+		emit_8(0x8b); emit_8(0x85); emit_32(j.fx + 4);	// mov fx+4,%eax
+		emit_8(0x8b); emit_8(0x8d); emit_32(j.fy + 4);	// mov fy+4,%ecx
 		emit_8(0xc1); emit_8(0xe8); emit_8(20);			// shr $20,%eax
 		emit_8(0xc1); emit_8(0xe9); emit_8(20);			// shr $20,%ecx
 		emit_8(0x25); emit_32(0x7ff);					// and $0x7ff,%eax
@@ -666,6 +718,15 @@ void powerpc_jit::gen_x86_fp_stub(const x86_fp_jumps &j)
 			X86_FP_JCC(X86_CC_A, fail[n_fail++]);		// ja handler
 		}
 		gen_x86_jump(j.tie_back);
+	}
+	if (j.range) {
+		// A zero of either sign compares equal to zero; a NaN is unordered
+		gen_x86_set_jump_target(j.range);
+		X86_FP_XX(0x66, 0x57, 3, 3);					// xorpd %xmm3,%xmm3
+		X86_FP_XX(0x66, 0x2e, 0, 3);					// ucomisd %xmm3,%xmm0
+		X86_FP_JCC(X86_CC_NE, fail[n_fail++]);			// jne handler
+		X86_FP_JCC(X86_CC_P, fail[n_fail++]);			// jp handler
+		gen_x86_jump(j.range_back);
 	}
 	for (int i = 0; i < n_fail; i++)
 		gen_x86_set_jump_target(fail[i]);
@@ -1039,7 +1100,7 @@ bool powerpc_jit::gen_sse2_vspltisb(int mnemo, int vD, int SIMM, int unused)
 		break;
 	}
 	default:
-		const uint32 value = ((uint8)SIMM) * 0x01010101;
+		const uint32 value = ((uint8)SIMM) * 0x01010101u;
 		gen_mov_32(x86_immediate_operand(value), REG_T0_ID);
 		gen_sse2_vsplat(vD, REG_T0_ID);
 		break;
@@ -1085,7 +1146,7 @@ bool powerpc_jit::gen_sse2_vspltish(int mnemo, int vD, int SIMM, int unused)
 		break;
 	}
 	default:
-		const uint32 value = ((uint16)SIMM) * 0x10001;
+		const uint32 value = ((uint16)SIMM) * 0x10001u;
 		gen_mov_32(x86_immediate_operand(value), REG_T0_ID);
 		gen_sse2_vsplat(vD, REG_T0_ID);
 		break;

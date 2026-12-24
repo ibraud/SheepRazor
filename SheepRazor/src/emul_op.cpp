@@ -49,6 +49,7 @@
 #include "emul_op.h"
 #include "thunks.h"
 #include "core_hooks.h"
+#include "strict_mode.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -442,10 +443,18 @@ static void emul_op_reset(void)
 }
 
 // Level 1 interrupt
+static int irq_work = 0;		// emul_op_irq() runs
+
+bool EmulOpAtInterrupt(void)
+{
+	return irq_work > 0;
+}
+
 static void emul_op_irq(M68kRegisters *r)
 {
 	WriteMacInt16(ReadMacInt32(KernelDataAddr + 0x67c), 0);	// Clear interrupt
 	r->d[0] = 0;
+	irq_work++;
 	if (HasMacStarted()) {
 		if (IrqPending() & INTFLAG_VIA) {
 			IrqAcknowledge(INTFLAG_VIA);
@@ -491,6 +500,7 @@ static void emul_op_irq(M68kRegisters *r)
 		}
 	} else
 		r->d[0] = 1;
+	irq_work--;
 }
 
 // SCSIDispatch() replacement
@@ -550,7 +560,8 @@ static void emul_op_scsi_dispatch(M68kRegisters *r)
 			stack = 0;
 			break;
 		default:
-			printf("FATAL: SCSIDispatch: illegal selector\n");
+			// Carried on from, with nothing taken off the stack; strict mode stops here
+			FaultRecovered("SCSIDispatch with an illegal selector");
 			stack = 0;
 			//!! SysError(12)
 	}
@@ -761,7 +772,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 
 		default:
 			printf("FATAL: EMUL_OP called with bogus selector %08x\n", selector);
-			QuitEmulator();
+			FaultStop("an EMUL_OP with a bogus selector");
 			break;
 	}
 }

@@ -2,6 +2,7 @@
  *  ether.cpp - SheepShaver Ethernet Device Driver (DLPI)
  *
  *  SheepShaver (C) 1997-2008 Marc Hellwig and Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -31,6 +32,7 @@
 #include "ether.h"
 #include "ether_defs.h"
 #include "macos_util.h"
+#include "thunks.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -1713,36 +1715,22 @@ static void DLPI_unit_data(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
  */
 
 #if SIZEOF_VOID_P != 4 || REAL_ADDRESSING == 0
-static uint32 ether_packet = 0;			// Ethernet packet (cached allocation)
-static uint32 n_ether_packets = 0;		// Number of ethernet packets allocated so far (should be at most 1)
-
-void EtherResetCachedAllocation() {
-    ether_packet = 0;
-}
-
+// The packet buffer is in the emulator's own area of the guest's address
+// space (SheepMem), taken and given back as a stack is. It used to be a
+// block of the system heap that the first EthernetPacket allocated with
+// NewPtrSys, and the first one is the receive interrupt's. An interrupt
+// comes between any two guest instructions, the Memory Manager's own
+// too, so that allocation, made at every start as the Finder starts
+// (when the first packet arrives), could leave the heap damaged.
 EthernetPacket::EthernetPacket()
 {
-	++n_ether_packets;
-	if (ether_packet && n_ether_packets == 1)
-		packet = ether_packet;
-	else {
-		packet = Mac_sysalloc(1516);
-		assert(packet != 0);
-		Mac_memset(packet, 0, 1516);
-		if (ether_packet == 0)
-			ether_packet = packet;
-	}
+	packet = SheepMem::Reserve(1516);
 }
 
 EthernetPacket::~EthernetPacket()
 {
-	--n_ether_packets;
-	if (packet != ether_packet)
-		Mac_sysfree(packet);
-	if (n_ether_packets > 0) {
-		bug("WARNING: Nested allocation of ethernet packets!\n");
-	}
+	SheepMem::Release(1516);
 }
-#else
-void EtherResetCachedAllocation() { }
 #endif
+
+void EtherResetCachedAllocation() { }

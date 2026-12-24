@@ -23,3 +23,12 @@ NewWorld      PVR 00390100 idlewait 1: 74 strings planted, 3348 bytes changed, d
 NewWorld      PVR 00050100 idlewait 1: 74 strings planted, 3318 bytes changed, digest 4254d6dc5e459253
 NewWorld      PVR 000c0209 idlewait 0: 74 strings planted, 3342 bytes changed, digest ca6a1d60f42327cd
 Boot TNT      PVR 00080200 idlewait 1: 74 strings planted, 3369 bytes changed, digest d1b3bcefe58a1f6f
+NewWorld pk 0221 PVR 000c0209 idlewait 1: 24 strings planted, 2555 bytes changed, digest 13380d85371bec10, network search at 366a name at 38d6 timeout 1 s
+NewWorld pk 0224 PVR 000c0209 idlewait 1: 24 strings planted, 2555 bytes changed, digest 52c1fd55638e8190, network search at 35ba name at 3826 timeout 1 s
+NewWorld pk 0227 PVR 000c0209 idlewait 1: 24 strings planted, 2555 bytes changed, digest 52c1fd55638e8190, network search at 35ba name at 3826 timeout 1 s
+NewWorld pk 0228 PVR 000c0209 idlewait 1: 24 strings planted, 2555 bytes changed, digest 8e5c54ff15803790, network search at 367a name at 38e6 timeout 1 s
+NewWorld pk 0230 PVR 000c0209 idlewait 1: 24 strings planted, 2555 bytes changed, digest 5b691f4063335528, network search at 3ff0 name at 39f4 timeout 1 s
+NewWorld pk 0227 PVR 000c0209 idlewait 1: 23 strings planted, 2554 bytes changed, digest 7a36f6fa272f084c, network search at 35ba name at 0 timeout 25 s
+NewWorld pk 0227 PVR 000c0209 idlewait 1: 24 strings planted, 2554 bytes changed, digest 86a3412e1d3b5aa8, network search at 35ba name at 3a00 timeout 25 s
+NewWorld pk 0228 PVR 000c0209 idlewait 1: 23 strings planted, 2554 bytes changed, digest 80e8e43e51be281a
+NewWorld      PVR 000c0209 idlewait 1: 76 strings planted, 3346 bytes changed, digest 40283d282be6f3e2, network search at 35ba name at 3826 timeout 25 s

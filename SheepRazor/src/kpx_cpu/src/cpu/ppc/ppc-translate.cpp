@@ -148,6 +148,76 @@ bool powerpc_cpu::jit_compiles_fp_arith()
 	return false;
 }
 
+// Whether the FP arithmetic instruction at PC, compiled by gen_x86_fp_arith,
+// need leave no record for the FPSCR (FI, FR and FPRF): the next
+// instruction of its block that reads or writes the record or the FPSCR is
+// another one compiled that way, whose usual case leaves its own record or
+// none, and whose handler leaves it all (with VE or ZE set the code without
+// a record takes the handler itself). Between the two only instructions
+// that do neither and stay in the block may come: integer arithmetic,
+// logic, compares, loads and stores, FP loads, stores and moves, whether
+// compiled or run by their handlers. Interrupts are taken between blocks.
+// SS_JIT_FP_ELIDE=0 keeps every record.
+bool powerpc_cpu::jit_fp_record_dead(uint32 pc)
+{
+#if defined(__i386__) || defined(__x86_64__)
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_JIT_FP_ELIDE");
+		on = !(e && e[0] == '0');
+	}
+	if (!on)
+		return false;
+	for (int n = 0; n < 64; n++) {
+		const uint32 opcode = vm_read_memory_4(pc += 4);
+		const instr_info_t *ii = decode(opcode);
+		if ((ii->cflow & CFLOW_END_BLOCK) || jit_denied(opcode))
+			return false;
+		switch (ii->mnemo) {
+		case PPC_I(FADD): case PPC_I(FSUB): case PPC_I(FMUL): case PPC_I(FDIV):
+		case PPC_I(FADDS): case PPC_I(FSUBS): case PPC_I(FMULS): case PPC_I(FDIVS):
+		case PPC_I(FMADD): case PPC_I(FMSUB): case PPC_I(FNMADD): case PPC_I(FNMSUB):
+		case PPC_I(FMADDS): case PPC_I(FMSUBS): case PPC_I(FNMADDS): case PPC_I(FNMSUBS):
+			// The record form reads the FPSCR
+			return !Rc_field::test(opcode);
+		case PPC_I(FMR): case PPC_I(FABS): case PPC_I(FNEG): case PPC_I(FNABS):
+			if (Rc_field::test(opcode))
+				return false;
+			break;
+		case PPC_I(LFD): case PPC_I(LFDU): case PPC_I(LFDUX): case PPC_I(LFDX):
+		case PPC_I(LFS): case PPC_I(LFSU): case PPC_I(LFSUX): case PPC_I(LFSX):
+		case PPC_I(STFD): case PPC_I(STFDU): case PPC_I(STFDUX): case PPC_I(STFDX):
+		case PPC_I(STFS): case PPC_I(STFSU): case PPC_I(STFSUX): case PPC_I(STFSX):
+		case PPC_I(ADD): case PPC_I(ADDC): case PPC_I(ADDE): case PPC_I(ADDI): case PPC_I(ADDIC):
+		case PPC_I(ADDIC_): case PPC_I(ADDIS): case PPC_I(ADDME): case PPC_I(ADDZE):
+		case PPC_I(SUBF): case PPC_I(SUBFC): case PPC_I(SUBFE): case PPC_I(SUBFIC):
+		case PPC_I(SUBFME): case PPC_I(SUBFZE): case PPC_I(NEG):
+		case PPC_I(MULHW): case PPC_I(MULHWU): case PPC_I(MULLI): case PPC_I(MULLW):
+		case PPC_I(DIVW): case PPC_I(DIVWU):
+		case PPC_I(AND): case PPC_I(ANDC): case PPC_I(ANDI): case PPC_I(ANDIS):
+		case PPC_I(OR): case PPC_I(ORC): case PPC_I(ORI): case PPC_I(ORIS):
+		case PPC_I(XOR): case PPC_I(XORI): case PPC_I(XORIS):
+		case PPC_I(NAND): case PPC_I(NOR): case PPC_I(EQV):
+		case PPC_I(EXTSB): case PPC_I(EXTSH): case PPC_I(CNTLZW):
+		case PPC_I(RLWIMI): case PPC_I(RLWINM): case PPC_I(RLWNM):
+		case PPC_I(SLW): case PPC_I(SRW): case PPC_I(SRAW): case PPC_I(SRAWI):
+		case PPC_I(CMP): case PPC_I(CMPI): case PPC_I(CMPL): case PPC_I(CMPLI):
+		case PPC_I(LBZ): case PPC_I(LBZU): case PPC_I(LBZUX): case PPC_I(LBZX):
+		case PPC_I(LHZ): case PPC_I(LHZU): case PPC_I(LHZUX): case PPC_I(LHZX):
+		case PPC_I(LHA): case PPC_I(LHAU): case PPC_I(LHAUX): case PPC_I(LHAX):
+		case PPC_I(LWZ): case PPC_I(LWZU): case PPC_I(LWZUX): case PPC_I(LWZX):
+		case PPC_I(STB): case PPC_I(STBU): case PPC_I(STBUX): case PPC_I(STBX):
+		case PPC_I(STH): case PPC_I(STHU): case PPC_I(STHUX): case PPC_I(STHX):
+		case PPC_I(STW): case PPC_I(STWU): case PPC_I(STWUX): case PPC_I(STWX):
+			break;
+		default:
+			return false;
+		}
+	}
+#endif
+	return false;
+}
+
 // FIXME: define ROM areas
 static inline bool is_read_only_memory(uintptr addr)
 {
@@ -265,8 +335,8 @@ struct interp_stub {
 };
 
 // The stubs that go after a block's code are at most this many, and take
-// at most this many bytes (about 40 each, and X86_FP_STUB_BYTES more for
-// FP arithmetic with a test of a tie): they come after the last test for a
+// at most this many bytes (about 40 each; for FP arithmetic
+// X86_FP_STUB_ZERO_BYTES more, and X86_FP_STUB_BYTES with a test of a tie): they come after the last test for a
 // full cache, and must fit in its guard (4096 bytes) with the code of the
 // instruction compiled before that test
 const int MAX_INTERP_STUBS = 48;
@@ -310,7 +380,8 @@ static void add_interp_stub(powerpc_jit &dg, interp_stub_list &list, uint8 *jump
 	s.fp = fpj != NULL;
 	if (fpj)
 		s.fpj = *fpj;
-	const int bytes = INTERP_STUB_BYTES + (fpj && fpj->tie ? (int)powerpc_jit::X86_FP_STUB_BYTES : 0);
+	const int bytes = INTERP_STUB_BYTES + (fpj ? (int)powerpc_jit::X86_FP_STUB_ZERO_BYTES : 0)
+		+ (fpj && fpj->tie ? (int)powerpc_jit::X86_FP_STUB_BYTES : 0);
 	if (list.n < MAX_INTERP_STUBS && list.bytes + bytes <= MAX_INTERP_STUB_BYTES) {
 		list.stubs[list.n++] = s;
 		list.bytes += bytes;
@@ -1624,7 +1695,8 @@ powerpc_cpu::compile_block(uint32 entry_point)
 				const bool mul = ii->mnemo == PPC_I(FMUL) || ii->mnemo == PPC_I(FMULS);
 				powerpc_jit::x86_fp_jumps fpj;
 				dg.gen_x86_fp_arith(ii->mnemo, frD_field::extract(opcode), frA_field::extract(opcode),
-									mul ? frC_field::extract(opcode) : frB_field::extract(opcode), -1, fpj);
+									mul ? frC_field::extract(opcode) : frB_field::extract(opcode), -1,
+									!jit_fp_record_dead(dpc), fpj);
 				add_interp_stub(dg, interp_stubs, NULL, opcode, INTERP_STUB_FUNC(ii), &fpj);
 				if (ii->mnemo == PPC_I(FADDS) || ii->mnemo == PPC_I(FSUBS)
 					|| ii->mnemo == PPC_I(FMULS) || ii->mnemo == PPC_I(FDIVS))
@@ -1672,7 +1744,8 @@ powerpc_cpu::compile_block(uint32 entry_point)
 					goto do_generic;
 				powerpc_jit::x86_fp_jumps fpj;
 				dg.gen_x86_fp_arith(ii->mnemo, frD_field::extract(opcode), frA_field::extract(opcode),
-									frC_field::extract(opcode), frB_field::extract(opcode), fpj);
+									frC_field::extract(opcode), frB_field::extract(opcode),
+									!jit_fp_record_dead(dpc), fpj);
 				add_interp_stub(dg, interp_stubs, NULL, opcode, INTERP_STUB_FUNC(ii), &fpj);
 				if (ii->mnemo == PPC_I(FMADDS) || ii->mnemo == PPC_I(FMSUBS)
 					|| ii->mnemo == PPC_I(FNMADDS) || ii->mnemo == PPC_I(FNMSUBS))

@@ -376,6 +376,8 @@ void powerpc_cpu::init_registers()
 		fpr(i) = 0;
 	}
 	cr().set(0);
+	fp_last.kind = PPC_FP_NONE;
+	fp_fprf_bits = 0;
 	fpscr() = 0;
 	fpscr_discard();
 	xer().set(0);

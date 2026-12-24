@@ -47,6 +47,7 @@
 		0856CFF414A99EF0000B1711 /* gfxaccel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0856CD8D14A99EEF000B1711 /* gfxaccel.cpp */; };
 		C1EA0C0E0000000000000002 /* native_services.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C1EA0C0E0000000000000001 /* native_services.cpp */; };
 		C1EA0C0E0000000000000012 /* core_hooks.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C1EA0C0E0000000000000011 /* core_hooks.cpp */; };
+		C1EA0C0E0000000000000022 /* strict_mode.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C1EA0C0E0000000000000021 /* strict_mode.cpp */; };
 		0856D00914A99EF0000B1711 /* macos_util.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0856CE0514A99EEF000B1711 /* macos_util.cpp */; };
 		0856D02514A99EF0000B1711 /* extfs_macosx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0856CE2D14A99EF0000B1711 /* extfs_macosx.cpp */; };
 		0856D05014A99EF1000B1711 /* prefs_macosx.mm in Sources */ = {isa = PBXBuildFile; fileRef = 0856CE7014A99EF0000B1711 /* prefs_macosx.mm */; };
@@ -232,6 +233,7 @@
 		0856CD8D14A99EEF000B1711 /* gfxaccel.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = gfxaccel.cpp; path = ../gfxaccel.cpp; sourceTree = SOURCE_ROOT; };
 		C1EA0C0E0000000000000001 /* native_services.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = native_services.cpp; path = ../native_services.cpp; sourceTree = SOURCE_ROOT; };
 		C1EA0C0E0000000000000011 /* core_hooks.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = core_hooks.cpp; path = ../core_hooks.cpp; sourceTree = SOURCE_ROOT; };
+		C1EA0C0E0000000000000021 /* strict_mode.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = strict_mode.cpp; path = ../strict_mode.cpp; sourceTree = SOURCE_ROOT; };
 		0856CD8F14A99EEF000B1711 /* about_window.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = about_window.h; sourceTree = "<group>"; };
 		0856CD9014A99EEF000B1711 /* adb.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = adb.h; sourceTree = "<group>"; };
 		0856CD9114A99EEF000B1711 /* audio.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = audio.h; sourceTree = "<group>"; };
@@ -617,6 +619,7 @@
 				0856CD8D14A99EEF000B1711 /* gfxaccel.cpp */,
 				C1EA0C0E0000000000000001 /* native_services.cpp */,
 				C1EA0C0E0000000000000011 /* core_hooks.cpp */,
+				C1EA0C0E0000000000000021 /* strict_mode.cpp */,
 				0856CD8E14A99EEF000B1711 /* include */,
 				0856CDB114A99EEF000B1711 /* kpx_cpu */,
 				0856CE0514A99EEF000B1711 /* macos_util.cpp */,
@@ -1309,6 +1312,7 @@
 				0856CFF414A99EF0000B1711 /* gfxaccel.cpp in Sources */,
 				C1EA0C0E0000000000000002 /* native_services.cpp in Sources */,
 				C1EA0C0E0000000000000012 /* core_hooks.cpp in Sources */,
+				C1EA0C0E0000000000000022 /* strict_mode.cpp in Sources */,
 				0856D00914A99EF0000B1711 /* macos_util.cpp in Sources */,
 				0856D02514A99EF0000B1711 /* extfs_macosx.cpp in Sources */,
 				0856D05014A99EF1000B1711 /* prefs_macosx.mm in Sources */,
@@ -1463,6 +1467,7 @@
 				GCC_ENABLE_FIX_AND_CONTINUE = YES;
 				GCC_OPTIMIZATION_LEVEL = 3;
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					"SHEEPRAZOR_STRICT=1",
 					"DATADIR=",
 					"USE_SDL3=1",
 					"ENABLE_SEAMLESS=1",
@@ -1578,6 +1583,7 @@
 				GCC_PRECOMPILE_PREFIX_HEADER = NO;
 				GCC_PREFIX_HEADER = "";
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					"SHEEPRAZOR_STRICT=1",
 					ENABLE_MACOSX_ETHERHELPER,
 					"DATADIR=",
 					"USE_SDL3=1",

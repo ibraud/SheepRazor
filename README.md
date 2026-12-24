@@ -500,7 +500,8 @@ In the prefs file:
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
 | `seamlessmodes false` | In seamless mode, offer only the display's size, not the standard smaller ones (640x480 to 1600x1200) shown scaled to fit (macOS; not yet on Windows) |
 | `rightclick false` | A host right-click goes to the guest as a second mouse button, which Mac OS 9 ignores, instead of Control-click; no contextual menu (default on; window and seamless modes) |
-| `ignoreillegal true` | Step over an illegal instruction in the guest, as upstream does. By default the emulator says where it is and stops: none is known in a working guest |
+| `strict true` | For finding faults: the emulator ends where the guest runs an illegal instruction or reaches memory that is not there, with the registers on standard error and a core or the system's crash report, whatever the two items below say. `strict false` turns it off in a build that has it on (Xcode's Debug configuration, `configure --enable-strict`). `SS_STRICT=1` or `0` in the environment overrides both |
+| `ignoreillegal false`, `ignoresegv false` | Stop at a guest's illegal instruction, or at its access to memory that is not there, with a report. By default (`true`) the first such fault at each place gets a line on standard error and the guest goes on |
 | `windowsizes false` | In window mode, offer the guest only the window's size and the smaller standard ones. By default the standard sizes that fit on the host display (640x480 to 1600x1200) and the display's own size are offered too, held back until the guest has picked its start-up mode, so that it starts at `screen win/W/H`; the guest picks one in its Monitors panel and the window takes that size (not yet on Windows) |
 | `rave true` | Offer the guest the RAVE engine (`ravegpu false` draws on the CPU) |
 | `opengl true` | Offer the guest OpenGL |

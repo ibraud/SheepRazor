@@ -16,6 +16,7 @@ dnl Options.
 AC_ARG_ENABLE(jit,          [  --enable-jit            enable JIT compiler [default=yes]], [WANT_JIT=$enableval], [WANT_JIT=yes])
 AC_ARG_WITH(gtk,          [  --with-gtk              use GTK user interface [default=yes]], [WANT_GTK=$withval], [WANT_GTK=yes])
 AC_ARG_ENABLE(vosf,         [  --enable-vosf           enable video on SEGV signals [default=no]], [WANT_VOSF=$enableval], [WANT_VOSF=no])
+AC_ARG_ENABLE(strict,       [  --enable-strict         development build: stop at a guest fault, for diagnosis (prefs item strict, SS_STRICT) [default=no]], [WANT_STRICT=$enableval], [WANT_STRICT=no])
 AC_ARG_WITH(sdl3,            [  --with-sdl3             use SDL 3.x, rather than SDL 2.x [default=no]], [WANT_SDL_VERSION_MAJOR=3], [WANT_SDL_VERSION_MAJOR=2])
 
 AC_ARG_WITH(bincue,   
@@ -164,6 +165,11 @@ if [[ "x$WANT_VOSF" = "xyes" ]]; then
     AC_DEFINE(ENABLE_VOSF, 1, [Define if using video enabled on SEGV signals.])
 else
     WANT_VOSF=no
+fi
+
+dnl A development build stops at a guest fault unless the prefs or SS_STRICT say otherwise
+if [[ "x$WANT_STRICT" = "xyes" ]]; then
+    AC_DEFINE(SHEEPRAZOR_STRICT, 1, [Define to 1 for a build that stops at a guest fault by default (strict mode).])
 fi
 
 dnl Check for GCC 2.7 or higher.
@@ -342,5 +348,6 @@ echo Enable JIT compiler .............. : $WANT_JIT
 echo GTK user interface ............... : $WANT_GTK
 echo BINCUE support ................... : $have_bincue
 echo Enable VOSF ...................... : $WANT_VOSF
+echo Strict mode by default ........... : $WANT_STRICT
 echo
 echo "Configuration done. Now type \"make\"."

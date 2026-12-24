@@ -1,5 +1,7 @@
 // Production fault-handler regression: fatal Mach faults must preserve the
 // original failure without entering GUI teardown on the exception thread.
+// Changed for SheepRazor: stand-ins for the fault log and for strict mode,
+// and the strict-mode checks.
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -39,9 +41,15 @@ struct sheepshaver_cpu {
 };
 static sheepshaver_cpu cpu;
 static sheepshaver_cpu *ppc_cpu = &cpu;
-static bool ignore_fault = false, screen_fault = false;
-static bool PrefsFindBool(const char *) { return ignore_fault; }
+static bool ignore_fault = false, screen_fault = false, strict = false;
+// strict_mode.h's: strict mode steps over nothing, and lets the system end
+// the process after the report
+enum { FAULT_ILLEGAL, FAULT_ACCESS };
+static bool FaultIgnored(int kind) { return kind == FAULT_ACCESS && ignore_fault && !strict; }
+static bool FaultStopsInHandler() { return strict; }
 bool Screen_fault_handler(sigsegv_info_t *) { return screen_fault; }
+// sheepshaver_glue.cpp's: the handler has said what it could not handle
+static bool fault_reported = false;
 static int register_dumps = 0, log_dumps = 0, disassembly_dumps = 0, monitor_calls = 0, quit_calls = 0;
 static void dump_registers() { ++register_dumps; }
 static void dump_log() { ++log_dumps; }
@@ -98,6 +106,16 @@ int main()
     assert(register_dumps == 1 && log_dumps == 1 && disassembly_dumps == 1);
     assert(monitor_calls == 1);
     assert(quit_calls == (HAVE_MACH_EXCEPTIONS ? 0 : 1));
+
+    // Strict mode: the fault is not skipped even where the prefs say to,
+    // and the handler never quits by itself: the fault goes back to the
+    // system, for a core
+    strict = true;
+    ignore_fault = true;
+    quit_calls = 0;
+    assert(sigsegv_handler(&fault) == SIGSEGV_RETURN_FAILURE);
+    assert(register_dumps == 2 && quit_calls == 0);
+    assert(sigsegv_handler(&rom_write) == SIGSEGV_RETURN_SKIP_INSTRUCTION);    // a write to the ROM is no fault
     std::puts("Fatal fault diagnostics, propagation, and recoverable accesses passed.");
 #endif
 }

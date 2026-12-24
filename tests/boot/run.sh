@@ -29,6 +29,7 @@
 #   --settle S      seconds the guest runs on at the Finder (default 10)
 #   --exit-wait S   seconds a shut-down may take (default 90)
 #   --pref LINE     one more prefs line (may be repeated)
+#   --no-ether      no `ether slirp` line for the guest
 #   --ignore-faults keep the VM's own ignoresegv and ignoreillegal lines
 #                   (default: both false, so that the emulator stops at a
 #                   guest's illegal instruction or bad memory access
@@ -43,13 +44,19 @@
 #
 # The VM's other prefs lines are used as they are, but for screen, jit,
 # testctl, nogui, extfs, cdrom, floppy, ether, xpram, ignoresegv and
-# ignoreillegal. Its nvram file, if any, is copied for each boot.
+# ignoreillegal. Its nvram file, if any, is copied for each boot. The
+# guest gets `ether slirp` (the emulator's own network, which needs
+# nothing of the host): the first packet reaches the guest as the Finder
+# starts, and that interrupt is where the system heap was once damaged.
+# --no-ether leaves it out.
 #
 # One line for each boot, then the counts. Exit 0 when every boot reached
 # the Finder with the screen lit and the clock running, shut down, and
 # left with status 0 and nothing about a fault in its output (an illegal
-# instruction, a memory fault, or with --ignore-faults an access that was
-# skipped: SS_FAULT_LOG=1 is set for the emulator); 1 otherwise;
+# instruction, a memory fault, the emulator's warning about a Memory
+# Manager call of its own at interrupt time, or with --ignore-faults an
+# access that was skipped: SS_FAULT_LOG=1 is set for the emulator); 1
+# otherwise;
 # 2 when the check could not run. It needs Python 3, and runs on macOS,
 # Linux, and Windows under an MSYS2 shell. It stops only the emulator it
 # started itself.
@@ -77,6 +84,7 @@ nl='
 more_prefs=""
 more_env=""
 own_faults=""
+ether=1
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--bin) bin="$2"; shift 2 ;;
@@ -92,6 +100,7 @@ while [ $# -gt 0 ]; do
 	--env) more_env="$more_env$2$nl"; shift 2 ;;
 	--show) show=1; shift ;;
 	--ignore-faults) own_faults=1; shift ;;
+	--no-ether) ether=""; shift ;;
 	--logs) logs="$2"; shift 2 ;;
 	-*) sed -n '4,56p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 	*) break ;;
@@ -178,6 +187,7 @@ boot() {
 			echo "ignoreillegal false"
 		fi
 		echo "screen $screen"
+		[ -z "$ether" ] || echo "ether slirp"
 		if [ "$jit" = on ]; then echo "jit true"; else echo "jit false"; fi
 		echo "testctl $port"
 		echo "nogui true"
@@ -288,7 +298,7 @@ boot() {
 	fi
 	pid=""
 
-	segv=$(grep -c -E 'SIGSEGV|Segmentation|Assertion|assert|abort|ABORT|Bus error|Bad access skipped' "$out")
+	segv=$(grep -c -E 'SIGSEGV|Segmentation|Assertion|assert|abort|ABORT|Bus error|Bad access skipped|at interrupt time' "$out")
 	ill=$(grep -c -i 'illegal instruction' "$out")
 	illegals=$((illegals + ill))
 	bad=""

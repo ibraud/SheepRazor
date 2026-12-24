@@ -27,14 +27,13 @@ static void emit_guarded_load_zero_invalid(int ea_reg, int dst_reg, int load_kin
 	uint32_t *done = NULL;
 	uint32_t access_size = (load_kind == 1) ? 1 : (load_kind == 4 ? 4 : 2);
 	emit_direct_access_valid_check(ea_reg, access_size, true, false, valid_locs, &valid_count);
-	/* INVALID fast-path branch: EA is outside the statically-enumerated 1:1 regions.
-	 * The stale destination value is arg1 (old_value) for the helper, but it is ONLY
-	 * needed on this cold path: on the valid path the inline LDR below overwrites dst,
-	 * so loading it up-front was dead work on the hot path. Load it here instead.
-	 * Instead of silently leaving the stale destination (which skipped real loads of
-	 * dynamically-mapped CFM arenas -> FATAL-0x39 stale-CTR bctrl), call the safe helper:
-	 * it reads genuinely-mapped guest memory like the interpreter (mincore-probed) and
-	 * leaves the old value only for truly-unmapped MMIO. RA-enabled memory blocks emit a
+	/* Outside the areas tested above: the helper makes the load as the
+	 * interpreter does, which also reaches memory mapped since the block was
+	 * compiled. Where the guest has no memory the load faults in the helper,
+	 * and the fault handler reports it and steps over it (the load then
+	 * gives 0) or stops, as for the interpreter. The helper no longer uses
+	 * its second argument, the register's old value; it is still passed, so
+	 * that the emitted code is as it was. RA-enabled memory blocks emit a
 	 * flush+reset barrier before every guest-memory instruction, so the register struct is
 	 * authoritative across this helper call; x21-x28 are callee-saved by the AArch64 ABI. */
 	emit_load_gpr(dst_reg, ppc_dst_reg);                     /* x1 = old_value (helper arg1) */
@@ -61,9 +60,9 @@ static void emit_guarded_store_noop_invalid(int ea_reg, int val_reg, int store_k
 	uint32_t *done = NULL;
 	uint32_t access_size = (store_kind == 1) ? 1 : (store_kind == 4 ? 4 : 2);
 	emit_direct_access_valid_check(ea_reg, access_size, false, true, valid_locs, &valid_count);
-	/* INVALID fast-path branch: route to the safe helper (see load above) so stores into
-	 * dynamically-mapped guest arenas are committed like the interpreter; truly-unmapped
-	 * MMIO is still dropped. D-form store callers pass val_reg byte-swapped for the
+	/* Outside the areas tested above: the helper makes the store (see the
+	 * load above); where the guest has no memory it faults there, and the
+	 * fault handler reports and skips it, or stops. D-form store callers pass val_reg byte-swapped for the
 	 * inline host STR/STRH path; the safe helper uses WriteMacInt* and therefore expects
 	 * the original PPC-endian value. Undo the inline-path byte swap only on this slow
 	 * path; valid-range branches below skip these instructions and keep val_reg swapped. */
@@ -103,7 +102,7 @@ static bool jit_add_load_single_fixup(uint32_t *branch, uint32_t *back);
 
 /* lfs and lfd, all forms, EA in ea_reg: inline where lwz is (the regions
  * mapped one to one), else the C helper, which also reads memory mapped
- * since and leaves frD alone where nothing is mapped. lfs widens with FCVT,
+ * since; where nothing is mapped the load faults there and gives 0. lfs widens with FCVT,
  * except for a NaN, which goes to a fix-up after the block's
  * last exit (see jit_fp_stubs) and is widened by its bits there, so that
  * a signalling NaN stays one (32-bit PowerPC Programming Environments
