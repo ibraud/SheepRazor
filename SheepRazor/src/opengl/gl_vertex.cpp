@@ -479,6 +479,13 @@ static uint32 on_DrawRangeElements(Context *c, int, const Arg *a)
 	return on_DrawElements(c, F_glDrawElements, b);
 }
 
+// EXT_draw_range_elements' name for it: the call made again, so that its
+// checks run and a display list keeps what it draws
+static uint32 on_DrawRangeElementsEXT(Context *c, int, const Arg *a)
+{
+	return ContextCall(c, F_glDrawRangeElements, a);
+}
+
 static uint32 on_LockArraysEXT(Context *c, int, const Arg *a)
 {
 	const int first = (int32)a[0].u, count = (int32)a[1].u;
@@ -553,6 +560,7 @@ const CallEntry vertex_calls[] = {
 	{F_glRectiv, on_Rect},
 	{F_glRectsv, on_Rect},
 	{F_glDrawRangeElements, on_DrawRangeElements},
+	{F_glDrawRangeElementsEXT, on_DrawRangeElementsEXT},
 	{-1, NULL}
 };
 

@@ -259,7 +259,8 @@ int main(int argc, char **argv)
 	// The extensions named beyond Apple's, each with a space after it
 	const std::string names = ExtensionString();
 	for (const char *name : {"GL_ARB_texture_compression", "GL_EXT_texture_compression_s3tc", "GL_EXT_secondary_color",
-			"GL_EXT_separate_specular_color", "GL_SGIS_texture_lod"})
+			"GL_EXT_separate_specular_color", "GL_SGIS_texture_lod", "GL_EXT_texture3D", "GL_EXT_draw_range_elements",
+			"GL_EXT_compiled_vertex_array", "GL_EXT_blend_logic_op", "GL_EXT_packed_pixels"})
 		check(name, names.find(std::string(name) + " ") != std::string::npos);
 
 	texture3d_tests();

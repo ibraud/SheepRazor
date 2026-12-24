@@ -5603,8 +5603,16 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
     two filters differ in GL_NEAREST or GL_LINEAR.
   - Named after Apple's 17: GL_ARB_texture_compression,
     GL_EXT_texture_compression_s3tc, GL_EXT_secondary_color,
-    GL_EXT_separate_specular_color, GL_SGIS_texture_lod. Not
-    GL_EXT_texture3D: the library exports the 1.2 names only.
+    GL_EXT_separate_specular_color, GL_SGIS_texture_lod; then
+    GL_EXT_texture3D and GL_EXT_draw_range_elements, whose calls
+    (glTexImage3DEXT, glTexSubImage3DEXT, glCopyTexSubImage3DEXT,
+    glDrawRangeElementsEXT) the library exports after Apple's;
+    GL_EXT_compiled_vertex_array; GL_EXT_blend_logic_op
+    (glBlendEquation(GL_LOGIC_OP), which Apple's refused); and
+    GL_EXT_packed_pixels. A name is added only once its extension is
+    made as its registry text has it. Not named: the texture
+    environment's GL_COMBINE_EXT (its parameters are taken and not
+    kept, as in Apple's) and anisotropic filtering (kept, not drawn).
   - GL_VERSION stays "1.1". "1.2" would also need: glDrawRangeElements
     to 1.2 with GL_MAX_ELEMENTS_VERTICES and GL_MAX_ELEMENTS_INDICES;
     GL_ALIASED_POINT_SIZE_RANGE and GL_ALIASED_LINE_WIDTH_RANGE (all

@@ -21,6 +21,13 @@ static void draw_range_cases()
 
 	C(glDrawRangeElements, GL_TRIANGLES, 5, 2, 6, GL_UNSIGNED_SHORT, idx);
 	expect_error("end below start", GL_INVALID_VALUE);
+	// EXT_draw_range_elements' name is the same call
+	clear_to(0, 0, 0, 0);
+	C(glDrawRangeElementsEXT, GL_TRIANGLES, 2, 5, 6, GL_UNSIGNED_SHORT, idx);
+	expect_error("glDrawRangeElementsEXT", 0);
+	expect_pixel("glDrawRangeElementsEXT draws", 10, 20, 0xff0000);
+	C(glDrawRangeElementsEXT, GL_TRIANGLES, 5, 2, 6, GL_UNSIGNED_SHORT, idx);
+	expect_error("glDrawRangeElementsEXT, end below start", GL_INVALID_VALUE);
 	C(glDrawRangeElements, GL_TRIANGLES, 2, 5, -1, GL_UNSIGNED_SHORT, idx);
 	expect_error("a negative count", GL_INVALID_VALUE);
 	C(glDrawRangeElements, GL_POLYGON + 1, 2, 5, 6, GL_UNSIGNED_SHORT, idx);

@@ -36,7 +36,10 @@ const int unlisted_calls[] = {
 	F_glGetLightiv, F_glGetMapdv, F_glGetMapfv, F_glGetMapiv, F_glGetMaterialfv, F_glGetMaterialiv,
 	F_glGetPixelMapfv, F_glGetPixelMapuiv, F_glGetPixelMapusv, F_glGetPolygonStipple, F_glGetTexGendv,
 	F_glGetTexGenfv, F_glGetTexGeniv, F_glGetTexImage, F_glFeedbackBuffer, F_glSelectBuffer, F_glRenderMode,
-	F_glIndexPointer, F_glEdgeFlagPointer, F_glInterleavedArrays, F_glClientActiveTextureARB, -1
+	F_glIndexPointer, F_glEdgeFlagPointer, F_glInterleavedArrays, F_glClientActiveTextureARB,
+	// An extension's name for an OpenGL 1.2 call: its handler makes that
+	// call, which the list then keeps
+	F_glTexImage3DEXT, F_glTexSubImage3DEXT, F_glCopyTexSubImage3DEXT, F_glDrawRangeElementsEXT, -1
 };
 
 

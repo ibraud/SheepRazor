@@ -1,4 +1,4 @@
-r buffer.aux.* the same
+r buffer.aux.* once an auxiliary buffer has been chosen, Apple's glReadPixels gives nothing more (the buffer read into is untouched); here the buffer chosen is read
 r buffer.none Apple's glReadPixels gives nothing more after every draw and read buffer has been chosen in turn; OpenGL's rules are used
 r buffer.front.* the same
 r buffer.both.* the same

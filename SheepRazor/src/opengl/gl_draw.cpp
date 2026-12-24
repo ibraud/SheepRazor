@@ -57,11 +57,18 @@ static void blend_constant(const Attribs &a, bool alpha, gpu::State &s)
 		s.blend_constant[i] = a.blend_color[alpha ? 3 : i];
 }
 
+// Whether a logic op takes the place of blending: GL_COLOR_LOGIC_OP is on
+// (OpenGL 1.1), or blending is on with EXT_blend_logic_op's equation
+static inline bool logic_on(const Attribs &a)
+{
+	return a.logic_op_on || (a.blend && a.blend_equation == GL_LOGIC_OP);
+}
+
 // Whether the two factors need two different constants: one the colour,
 // the other the alpha, and the colour not a grey of the alpha's value
 static bool two_constants(const Attribs &a)
 {
-	if (!a.blend || a.logic_op_on || a.blend_equation == GL_MIN_EXT || a.blend_equation == GL_MAX_EXT)
+	if (!a.blend || logic_on(a) || a.blend_equation == GL_MIN_EXT || a.blend_equation == GL_MAX_EXT)
 		return false;
 	if (!((constant_color(a.blend_src) && constant_alpha(a.blend_dst))
 			|| (constant_alpha(a.blend_src) && constant_color(a.blend_dst))))
@@ -468,7 +475,7 @@ bool make_state(Context *c, gpu::State &s, Env &env)
 			blend_constant(a, !constant_color(a.blend_src) && !constant_color(a.blend_dst), s);
 	}
 	// A logic op takes the place of blending
-	if (a.logic_op_on)
+	if (logic_on(a))
 		logic_state(a.logic_op, s);
 	s.color_mask_off = color_mask_off(c);
 	if (a.alpha_test && a.alpha_func != GL_ALWAYS) {

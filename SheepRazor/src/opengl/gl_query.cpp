@@ -411,9 +411,14 @@ static const char *const more_extensions[] = {
 	"GL_EXT_secondary_color",				// The colour sum: gl_primitive.cpp's emit_more
 	"GL_EXT_separate_specular_color",		// gl_light.h; OpenGL 1.2's names have the same values
 	"GL_SGIS_texture_lod",					// The base and last levels and the level of detail's range: gl_draw.cpp's sampling()
-	// Not GL_EXT_texture3D: 3D textures are made (gl_texture3d.cpp), under
-	// OpenGL 1.2's names, which are the ones Apple's library exports. The
-	// extension's glTexImage3DEXT and glTexSubImage3DEXT are not exported.
+	// These four have calls that Apple's library does not export
+	// (glTexImage3DEXT, glTexSubImage3DEXT, glCopyTexSubImage3DEXT,
+	// glDrawRangeElementsEXT): ours exports them after Apple's
+	"GL_EXT_texture3D",						// gl_texture3d.cpp
+	"GL_EXT_draw_range_elements",			// gl_vertex.cpp; GL_MAX_ELEMENTS_VERTICES and _INDICES
+	"GL_EXT_compiled_vertex_array",			// glLockArraysEXT, which Apple's exports: the locked range is transformed once
+	"GL_EXT_blend_logic_op",				// glBlendEquation(GL_LOGIC_OP): gl_draw.cpp's logic_on
+	"GL_EXT_packed_pixels",					// OpenGL 1.2's packed types have the same values
 };
 
 std::string ExtensionString()

@@ -263,13 +263,15 @@ static uint32 on_BlendFunc(Context *c, int, const Arg *a)
 }
 
 // glBlendEquation and glBlendEquationEXT: the five of EXT_blend_minmax and
-// EXT_blend_subtract. GL_LOGIC_OP (EXT_blend_logic_op, which is not named)
-// is GL_INVALID_ENUM.
+// EXT_blend_subtract, and EXT_blend_logic_op's GL_LOGIC_OP, with which
+// blending is glLogicOp's operation (logic_on in gl_draw.cpp). Apple's
+// 1.2.4 refused GL_LOGIC_OP with GL_INVALID_ENUM and did not name that
+// extension.
 static uint32 on_BlendEquation(Context *c, int, const Arg *a)
 {
 	const uint32 e = a[0].u;
 	if (e == GL_FUNC_ADD_EXT || e == GL_MIN_EXT || e == GL_MAX_EXT || e == GL_FUNC_SUBTRACT_EXT
-		|| e == GL_FUNC_REVERSE_SUBTRACT_EXT)
+		|| e == GL_FUNC_REVERSE_SUBTRACT_EXT || e == GL_LOGIC_OP)
 		c->a.blend_equation = e;
 	else
 		set_error(c, GL_INVALID_ENUM);

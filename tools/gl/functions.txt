@@ -471,3 +471,7 @@ glSecondaryColorPointerEXT v ieip
 glSeparableFilter2D v eeiieepp
 glTexImage3D v eiiiiiieep
 glTexSubImage3D v eiiiiiiieep
+glCopyTexSubImage3DEXT v eiiiiiiii
+glDrawRangeElementsEXT v euuiep
+glTexImage3DEXT v eiiiiiieep
+glTexSubImage3DEXT v eiiiiiiieep

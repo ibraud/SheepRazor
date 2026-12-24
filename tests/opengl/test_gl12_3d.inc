@@ -483,6 +483,40 @@ static void texture3d_drawing()
 	check_error("...with no error", GL_NO_ERROR);
 	C(glDeleteLists, list, 1);
 
+	// EXT_texture3D's names are the same calls: their errors, their images
+	// and their keeping in a display list
+	C(glTexImage3DEXT, GL_TEXTURE_3D, 0, GL_RGBA, 1, 1, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, volume(1, 1, 4, slice_colour));
+	C(glTexSubImage3DEXT, GL_TEXTURE_3D, 0, 0, 0, 0, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, volume(1, 1, 1, column_colour) /* red */);
+	check_error("glTexImage3DEXT and glTexSubImage3DEXT", GL_NO_ERROR);
+	clear();
+	quad_r(0.125f);
+	check_pixel("glTexSubImage3DEXT's slice", 32, 24, 0xff0000);
+	clear();
+	quad_r(0.625f);
+	check_pixel("glTexImage3DEXT's", 32, 24, 0x0000ff);
+	C(glTexImage3DEXT, GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, image);
+	check_error("glTexImage3DEXT of GL_TEXTURE_2D: GL_INVALID_ENUM", GL_INVALID_ENUM);
+	C(glCopyTexSubImage3DEXT, GL_TEXTURE_3D, 0, 0, 0, 9, 0, 0, 1, 1);
+	check_error("glCopyTexSubImage3DEXT past the last slice: GL_INVALID_VALUE", GL_INVALID_VALUE);
+	const uint32 list2 = C(glGenLists, 1);
+	const uint32 image2 = volume(1, 1, 2, slice_colour);
+	C(glNewList, list2, GL_COMPILE);
+	C(glTexImage3DEXT, GL_TEXTURE_3D, 0, GL_RGBA, 1, 1, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, image2);
+	C(glEndList);
+	memset(Mac2HostAddr(image2), 0x40, 8);
+	clear();
+	quad_r(0.625f);
+	check_pixel("glTexImage3DEXT in a list that is compiled does nothing yet", 32, 24, 0x0000ff);
+	C(glCallList, list2);
+	clear();
+	quad_r(0.75f);
+	check_pixel("...and the list keeps its image", 32, 24, 0x00ff00);
+	C(glBegin, GL_TRIANGLES);
+	C(glTexImage3DEXT, GL_TEXTURE_3D, 0, GL_RGBA, 1, 1, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, image2);
+	C(glEnd);
+	check_error("glTexImage3DEXT between glBegin and glEnd: GL_INVALID_OPERATION", GL_INVALID_OPERATION);
+	C(glDeleteLists, list2, 1);
+
 	C(glDisable, GL_TEXTURE_3D);
 	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	C(glBindTexture, GL_TEXTURE_3D, 0);

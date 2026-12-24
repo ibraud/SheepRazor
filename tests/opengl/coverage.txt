@@ -437,6 +437,10 @@ call glSecondaryColorPointerEXT: handled
 call glSeparableFilter2D: handled
 call glTexImage3D: handled
 call glTexSubImage3D: handled
+call glCopyTexSubImage3DEXT: handled
+call glDrawRangeElementsEXT: handled
+call glTexImage3DEXT: handled
+call glTexSubImage3DEXT: handled
 get GL_POINT_SIZE (1.0): 1
 get GL_POINT_SIZE_RANGE (1.0): 2
 get GL_POINT_SIZE_GRANULARITY (1.0): 1

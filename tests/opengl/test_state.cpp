@@ -1093,12 +1093,18 @@ static void blending_and_logic_ops()
 		check("glBlendEquationEXT: kept, and drawn with", get_int(GL_BLEND_EQUATION_EXT) == (int)equations[i].e
 			&& d && d->s.blend_op == equations[i].op && d->s.src_factor == gpu::BF_ONE && d->s.dst_factor == gpu::BF_ONE);
 	}
-	C(glBlendEquationEXT, GL_MAX_EXT);
+	// EXT_blend_logic_op: with that equation, blending is glLogicOp's
+	// operation (Apple's refused the equation with GL_INVALID_ENUM)
 	C(glBlendEquationEXT, GL_LOGIC_OP);
-	check("glBlendEquationEXT(GL_LOGIC_OP): GL_INVALID_ENUM, as Apple's", C(glGetError) == GL_INVALID_ENUM
-		&& get_int(GL_BLEND_EQUATION_EXT) == GL_MAX_EXT);
-	C(glDisable, GL_BLEND);
+	C(glLogicOp, GL_XOR);
 	const Drawn *d = one_triangle();
+	check("glBlendEquationEXT(GL_LOGIC_OP): blending is the logic op", C(glGetError) == 0
+		&& get_int(GL_BLEND_EQUATION_EXT) == GL_LOGIC_OP && d && d->s.logic_op == GL_XOR - GL_CLEAR + 1
+		&& d->s.src_factor == gpu::BF_ONE && d->s.dst_factor == gpu::BF_ZERO && d->s.blend_op == gpu::BO_ADD);
+	C(glLogicOp, GL_COPY);
+	C(glDisable, GL_BLEND);
+	d = one_triangle();
+	check("...and with GL_BLEND off it is not", d && d->s.logic_op == 0);
 	check("with GL_BLEND off the equation is not used", d && d->s.blend_op == gpu::BO_ADD && d->s.dst_factor == gpu::BF_ZERO);
 	C(glBlendEquationEXT, GL_FUNC_ADD_EXT);
 

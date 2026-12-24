@@ -407,10 +407,22 @@ int get_tex12_state(Context *c, uint32 pname, double *v, bool &unit)
 	return 0;
 }
 
+// EXT_texture3D's names for the three calls: each is the OpenGL 1.2 call,
+// made again under that name so that its checks run and a display list
+// keeps it as that call does (these names are in unlisted_calls)
+static uint32 on_3DEXT(Context *c, int f, const Arg *a)
+{
+	return ContextCall(c, f == F_glTexImage3DEXT ? F_glTexImage3D : f == F_glTexSubImage3DEXT ? F_glTexSubImage3D
+		: F_glCopyTexSubImage3D, a);
+}
+
 const CallEntry texture3d_calls[] = {
 	{F_glTexImage3D, on_TexImage3D},
 	{F_glTexSubImage3D, on_TexSubImage3D},
 	{F_glCopyTexSubImage3D, on_CopyTexSubImage3D},
+	{F_glTexImage3DEXT, on_3DEXT},
+	{F_glTexSubImage3DEXT, on_3DEXT},
+	{F_glCopyTexSubImage3DEXT, on_3DEXT},
 	{-1, NULL}
 };
 
