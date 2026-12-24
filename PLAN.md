@@ -5602,8 +5602,12 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
 - *OpenGL 1.2* (2026-12-23; `gl_texture3d.cpp`, `gl_compressed.cpp`,
   `gl_s3tc.h`, `tests/opengl/test_gl12.cpp`): the calls Apple's exports
   as stubs are made to the specification.
-  - 3D textures (128 texels a side at most), with borders kept and not
-    sampled, as 2D ones.
+  - 3D textures (128 texels a side at most). GL_CLAMP under a linear
+    filter samples their border, its colour or the images' border
+    texels, on each of the three axes (`sample_by_hand3`), in a
+    fragment shader of its own that only such draws take
+    (`fragment_volume`): in the one shader, Mesa's driver for the
+    Raspberry Pi took minutes over the first draw of any program.
   - Compressed textures: the generic formats keep the image as it is;
     S3TC (DXT1, DXT3, DXT5) is decoded for the GPU and encoded from
     glTexImage2D.
@@ -5611,10 +5615,14 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
     specular colour, through a second vertex buffer that only such
     draws fill (`gpu::VertexMore`).
   - GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_MAX_LEVEL and the level of
-    detail's range for every texture. A 1D or 2D texture with a base
-    level above 0 is judged magnified against level 0, so its
-    magnification filter is used only below that; it matters where the
-    two filters differ in GL_NEAREST or GL_LINEAR.
+    detail's range for every texture. The level of detail, and so the
+    choice between the two filters, is counted from the base level: a
+    1D or 2D texture with a base level above 0 is sampled in the
+    fragment shader (`gpu::State::hand_base`; it costs only there), a
+    3D one has a GPU texture that starts at its base level. Without
+    mipmaps a sampler's range of levels of detail goes to a quarter,
+    not 0, or it would magnify everywhere. `gltest` compares every
+    pixel with a reference of 3.8.5 to 3.8.7 (`lod_tests`).
   - Named after Apple's 17: GL_ARB_texture_compression,
     GL_EXT_texture_compression_s3tc, GL_EXT_secondary_color,
     GL_EXT_separate_specular_color, GL_SGIS_texture_lod; then
@@ -5630,8 +5638,7 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   - GL_VERSION stays "1.1", as Apple's says. After the merge of
     2026-12-23 "1.2" lacks only GL_ALIASED_POINT_SIZE_RANGE and
     GL_ALIASED_LINE_WIDTH_RANGE (GL_INVALID_ENUM in
-    `tests/opengl/coverage.txt`) and the magnification rule above;
-    the imaging subset is optional in 1.2. Whether to say "1.2" is the
+    `tests/opengl/coverage.txt`); the imaging subset is optional in 1.2. Whether to say "1.2" is the
     owner's to decide: programs made for Apple's may take another path.
 - *What the GPU draws, to the 1.2.1 text (2026-12-23)*: SDL's GPU API has
   no logic ops, no read of the target and no sampler borders on any back
@@ -5642,7 +5649,7 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   nothing when off). Smooth points, lines and polygons are drawn by
   coverage (`gpu::DrawCovered`); sizes and widths are held to 50 and 10.
   GL_CLAMP under a linear filter samples the border colour or border
-  texels, 1D and 2D, at every level (`sample_by_hand`). glBitmap,
+  texels, 1D, 2D and 3D, at every level (`sample_by_hand`). glBitmap,
   glDrawPixels and glCopyPixels fragments are textured and fogged, and
   the polygon stipple is a mask over the pixels that leaves both texture
   units alone (`gpu::State::image`). Left: a smooth polygon of more than

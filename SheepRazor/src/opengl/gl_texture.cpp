@@ -370,6 +370,7 @@ void tex_base_level_changed(Texture &t)
 	const int32 b = t.base_level;
 	if (t.target != GL_TEXTURE_3D && b >= 0 && b < MAX_LEVELS && t.level_w[b])
 		t.base = base_format(t.level_internal[b]);
+	t.atlas_stale = true;		// The image of the levels with their borders starts at the base level
 }
 
 void tex_level_argb(Context *c, Texture &t, int level, uint32 internal, int w, int h, int border, const uint32 *image)

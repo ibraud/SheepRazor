@@ -81,6 +81,7 @@ static void set_level_3d(Texture &t, int level, uint32 internal, int w, int h, i
 	if (level == 0)
 		t.internal = internal;
 	t.stale = true;
+	t.atlas_stale = true;
 }
 
 // The part of a level inside its border, as the GPU takes it: a box of
@@ -118,6 +119,7 @@ static int pyramid_levels(int w, int h, int d)
 static void build_volume(Texture &t)
 {
 	t.stale = false;
+	t.atlas_stale = true;
 	if (t.gpu)
 		gpu::TextureDelete(t.gpu);
 	t.gpu = NULL;
@@ -148,6 +150,42 @@ static void build_volume(Texture &t)
 	t.defined = (1u << n) - 1;
 	for (int i = 0; i < n; i++, w = half(w), h = half(h), d = half(d))
 		upload_box(t, base + i, 0, 0, 0, w, h, d);
+}
+
+// The image the engine samples a 3D texture's border texels from
+// (gpu::HAND_TEXELS, for GL_CLAMP under a linear filter): every level of
+// the GPU texture as it was given, border included, side by side along x
+// from the base level. NULL if the levels have no border, or it cannot be
+// made. Call it after volume_ready().
+void *volume_atlas(Texture &t)
+{
+	if (!t.gpu || t.levels <= 0)
+		return NULL;
+	for (int i = 0; i < t.levels; i++)
+		if (t.level_border[t.gpu_base + i] != 1)
+			return NULL;
+	if (t.gpu_atlas && !t.atlas_stale)
+		return t.gpu_atlas;
+	int aw, ah, ad;
+	gpu::hand_atlas_size_3d(t.w, t.h, t.d, aw, ah, ad);
+	std::vector<uint32> image((size_t)aw * ah * ad, 0);
+	for (int i = 0; i < t.levels; i++) {
+		const int level = t.gpu_base + i;
+		const int lw = t.level_w[level], lh = t.level_h[level], ld = t.level_d[level];
+		const int x0 = gpu::hand_atlas_x(t.w, i);
+		if (x0 + lw > aw || lh > ah || ld > ad || t.bordered[level].size() != (size_t)lw * lh * ld)
+			continue;
+		for (int z = 0; z < ld; z++)
+			for (int y = 0; y < lh; y++)
+				memcpy(&image[((size_t)z * ah + y) * aw + x0], &t.bordered[level][((size_t)z * lh + y) * lw], (size_t)lw * 4);
+	}
+	if (t.gpu_atlas)
+		gpu::TextureDelete(t.gpu_atlas);
+	t.gpu_atlas = gpu::TextureNew3D(aw, ah, ad, 1);
+	if (t.gpu_atlas)
+		gpu::TextureUpdateBox(t.gpu_atlas, 0, 0, 0, 0, aw, ah, ad, &image[0]);
+	t.atlas_stale = false;
+	return t.gpu_atlas;
 }
 
 // OpenGL 1.2.1, 3.8.10: with a filter that needs no mipmaps the base level
@@ -249,6 +287,7 @@ void tex_box_argb(Context *c, int level, int x, int y, int z, int w, int h, int 
 	for (int k = 0; k < d; k++)
 		for (int j = 0; j < h; j++)
 			memcpy(&kept[((size_t)(z + b + k) * lh + (y + b + j)) * lw + x + b], image + ((size_t)k * h + j) * w, (size_t)w * 4);
+	t.atlas_stale = true;
 	if (t.stale || !t.gpu || level < t.gpu_base || level >= t.gpu_base + t.levels)
 		return;
 	// What is inside the border goes on to the GPU

@@ -154,15 +154,19 @@ enum {
 
 // State::hand and hand1: the unit's texture is sampled by hand, texel by
 // texel in the shader, as OpenGL has it where the GPU's samplers do not:
-// GL_CLAMP that reaches the border under a linear filter, and textures
-// with border texels. 'filter', 'sample' and 'max_level' say how, as ever.
+// GL_CLAMP that reaches the border under a linear filter, textures with
+// border texels, and a base level other than level 0 of the GPU's texture
+// (a sampler judges magnifying against its level 0). 'filter', 'sample' and
+// 'max_level' say how, as ever. A 3D texture (State::volume) the same.
 enum {
 	HAND_BORDER_S = 1, HAND_BORDER_T = 2,	// Past the edge on that axis is the border, not the edge's texel again
 	// The border is texels, not one colour. The texture is then not a
 	// pyramid but one image: each level with its border round it, the
 	// levels side by side from the left (see hand_atlas_x)
 	HAND_TEXELS = 4,
-	HAND_1D = 8							// One row: t does not count, and the border is at the two ends only
+	HAND_1D = 8,						// One row: t does not count, and the border is at the two ends only
+	HAND_ON = 16,						// By hand, though no bit above asks for it
+	HAND_BORDER_R = 32					// As HAND_BORDER_S, for a 3D texture's third axis
 };
 
 // The image of a HAND_TEXELS texture whose level 0 is w by h inside its
@@ -173,6 +177,18 @@ inline int hand_atlas_x(int w, int level)
 	for (int k = 0; k < level; k++)
 		x += ((w >> k) > 1 ? (w >> k) : 1) + 2;
 	return x;
+}
+// The same for a 3D texture of 'levels' levels: they lie side by side along
+// x as a 2D texture's do, each with its border on all six sides
+inline void hand_atlas_size_3d(int w, int h, int d, int &aw, int &ah, int &ad)
+{
+	const int most = w > h ? (w > d ? w : d) : (h > d ? h : d);
+	int levels = 1;
+	while ((most >> levels) > 0)
+		levels++;
+	aw = hand_atlas_x(w, levels);
+	ah = h + 2;
+	ad = d + 2;
 }
 inline void hand_atlas_size(int w, int h, bool one_d, int &aw, int &ah)
 {
@@ -262,11 +278,16 @@ struct State {
 
 	uint8_t logic_op = LOGIC_NONE;		// A LOGIC_ value; the blend factors are then one and zero
 	bool cover = false;					// Drawn by coverage: DrawCovered() sets it, nothing else need
-	// Sampling by hand, for unit 0 and unit 1: HAND_ bits, the size of level
-	// 0 (inside its border) and, without HAND_TEXELS, the border's colour as
-	// a texel of the texture would be (r g b a)
+	// Sampling by hand, for unit 0 and unit 1: HAND_ bits, the size of the
+	// base level (inside its border; tex_d for a 3D texture) and, without
+	// HAND_TEXELS, the border's colour as a texel of the texture would be
+	// (r g b a). hand_base is the level of the texture that is the base
+	// level: the level of detail is counted from it, and so are max_level,
+	// min_lod and max_lod's levels, which stay the texture's own numbers. A
+	// HAND_TEXELS image starts at the base level.
 	uint8_t hand = 0, hand1 = 0;
-	uint16_t tex_w = 0, tex_h = 0, tex_w1 = 0, tex_h1 = 0;
+	uint8_t hand_base = 0, hand_base1 = 0;
+	uint16_t tex_w = 0, tex_h = 0, tex_w1 = 0, tex_h1 = 0, tex_d = 0, tex_d1 = 0;
 	float border_color[4] = {0, 0, 0, 0}, border_color1[4] = {0, 0, 0, 0};
 	// The picture over the pixels (a texture), unless image_mode is 0. It is
 	// sampled at the nearest pixel. image_rect: its (0, 0) is at the target

@@ -33,6 +33,13 @@ by hand and the coverage inputs (gpu_draw.h's Cover). Until it is 1,
 Direct3D draws none of 3D textures, the secondary colour, logic ops that
 read the target, antialiased shapes, GL_CLAMP's border and textured
 pixel rectangles.
+
+fragment_volume is the fragment shader compiled with VOLUME_BY_HAND: it
+also samples 3D textures by hand, for their borders. It is a shader of
+its own because some drivers take long over it (Mesa's for the Raspberry
+Pi, a second a pipeline): only draws that need it pay.
+RAVE_SHADERS_DXIL_VOLUME is 1 once dxc has compiled it; until then
+Direct3D draws a 3D texture's GL_CLAMP as GL_CLAMP_TO_EDGE.
 """
 
 import argparse
@@ -43,7 +50,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "SheepRazor", "src", "gpu", "gpu_shaders.h")
-STAGES = (("vertex", "vert", "vs_6_0"), ("fragment", "frag", "ps_6_0"))
+# Name, source, Direct3D profile, and the macro the source is compiled with (or none)
+STAGES = (("vertex", "vert", "vs_6_0", None), ("fragment", "frag", "ps_6_0", None),
+          ("fragment_volume", "frag", "ps_6_0", "VOLUME_BY_HAND"))
 
 
 def run(*cmd):
@@ -105,20 +114,22 @@ def main():
     dxil_rq = 1 if args.dxc else old_dxil_rq()
     dxil_units = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_UNITS")
     dxil_more = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_MORE")
+    dxil_volume = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_VOLUME")
     with tempfile.TemporaryDirectory() as tmp:
-        for stage, short, profile in STAGES:
+        for stage, short, profile, macro in STAGES:
             src = os.path.join(HERE, "shaders", "rave.%s.hlsl" % short)
-            spv = os.path.join(tmp, short + ".spv")
-            msl = os.path.join(tmp, short + ".metal")
-            run("glslangValidator", "-D", "-V", "-S", short, "-e", "main", "-o", spv, src)
+            spv = os.path.join(tmp, stage + ".spv")
+            msl = os.path.join(tmp, stage + ".metal")
+            define = ["-D" + macro] if macro else []
+            run("glslangValidator", "-D", *define, "-V", "-S", short, "-e", "main", "-o", spv, src)
             # Textures and samplers at the numbers their registers give them, which is
             # where gpu_sdl.cpp binds them; without the option they come in order of use
             run("spirv-cross", spv, "--msl", "--msl-decoration-binding", "--output", msl)
             parts.append(c_bytes("%s_spirv" % stage, open(spv, "rb").read()))
             parts.append(c_string("%s_msl" % stage, open(msl).read()))
             if args.dxc:
-                dxil = os.path.join(tmp, short + ".dxil")
-                run(args.dxc, "-T", profile, "-E", "main", "-Fo", dxil, src)
+                dxil = os.path.join(tmp, stage + ".dxil")
+                run(args.dxc, "-T", profile, "-E", "main", "-Fo", dxil, *(["-D", macro] if macro else []), src)
                 parts.append(c_bytes("%s_dxil" % stage, open(dxil, "rb").read()))
             else:
                 parts.append(old_dxil(stage))
@@ -132,7 +143,8 @@ def main():
         f.write("#define RAVE_SHADERS_HAVE_DXIL %d\n" % (1 if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_RQ %d\n" % (dxil_rq if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_UNITS %d\n" % (dxil_units if have_dxil else 0))
-        f.write("#define RAVE_SHADERS_DXIL_MORE %d\n\n" % (dxil_more if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_MORE %d\n" % (dxil_more if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_VOLUME %d\n\n" % (dxil_volume if have_dxil else 0))
         f.write("\n".join(parts))
     print("wrote", os.path.normpath(OUT))
     if not args.dxc:

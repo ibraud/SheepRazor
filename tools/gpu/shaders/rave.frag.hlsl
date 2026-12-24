@@ -29,16 +29,17 @@ cbuffer FU : register(b0, space3)
 					// w: 1 where the triangles are drawn by coverage (cov_d, cov_m)
 	float4 t;		// x, y: 1/width and 1/height of the target; z: its height;
 					// w: gpu_draw.h's IMAGE_ bits, 0 where no picture lies over the pixels
-	// Sampling by hand (see sample_by_hand), for unit 0 and unit 1. h: x, y: the size of level 0;
-	// z: gpu_draw.h's HAND_ bits, 0 to leave the sampling to the sampler; w: the highest level.
-	// bc: the border colour or, with HAND_TEXELS, 1/width and 1/height of the texture.
+	// Sampling by hand (see sample_by_hand), for unit 0 and unit 1. h: x, y: the size of the base level;
+	// z: gpu_draw.h's HAND_ bits, 0 to leave the sampling to the sampler; w: the highest level, counted
+	// from the base level, plus 32 times the level of the texture that is the base level.
+	// bc: the border colour or, with HAND_TEXELS, 1/width and 1/height (and 1/depth) of the texture.
 	float4 h0, bc0;
 	float4 h1, bc1;
 	// The picture over the pixels (see pixel_picture). im: the target pixel its (0, 0) is at, and
 	// what it advances by in one pixel; imf: the fog a picture of colours takes, (1 - f) times the
 	// fog colour and f
 	float4 im, imf;
-	float4 v;		// x, y: unit 0's, unit 1's texture is the 3D one
+	float4 v;		// x, y: unit 0's, unit 1's texture is the 3D one; z, w: the depth of its base level, sampled by hand
 	float4 hl;		// Sampled by hand, the level of detail is kept between x and y (unit 0), z and w (unit 1)
 };
 
@@ -78,7 +79,8 @@ struct FOut
 // the sampler only has to give single texels back (it is a nearest one).
 
 static const int HAND_BORDER_S = 1, HAND_BORDER_T = 2, HAND_TEXELS = 4, HAND_1D = 8, HAND_MAG_LINEAR = 16,
-	HAND_MIN_LINEAR = 32, HAND_MIP_NEAREST = 64, HAND_MIP_LINEAR = 128, HAND_REPEAT_S = 256, HAND_REPEAT_T = 512;
+	HAND_MIN_LINEAR = 32, HAND_MIP_NEAREST = 64, HAND_MIP_LINEAR = 128, HAND_REPEAT_S = 256, HAND_REPEAT_T = 512,
+	HAND_BORDER_R = 1024, HAND_REPEAT_R = 2048;		// And 4096, always set: by hand at all
 
 // Texel p of 'level'. Outside the level on an axis that repeats, it is the
 // texel a whole number of widths away; on one clamped to the edge, the
@@ -114,7 +116,9 @@ float4 hand_texel(Texture2D tx, SamplerState sm, int2 p, int level, float4 info,
 	}
 	if (p.x < 0 || p.x >= n.x || p.y < 0 || p.y >= n.y)
 		return bc;
-	return tx.SampleLevel(sm, (float2(p) + 0.5) / float2(n), float(level));
+	// 'level' is counted from the base level, which is this level of the texture
+	const int base = int(info.w) >> 5;
+	return tx.SampleLevel(sm, (float2(p) + 0.5) / float2(n), float(level + base));
 }
 
 // One level's sample at st: the nearest texel, or the four round st mixed (two of a 1D texture)
@@ -151,13 +155,13 @@ float4 hand_level(Texture2D tx, SamplerState sm, float2 st, int level, bool mixe
 // The texture's colour at st. along_x and along_y are how st changes from
 // one pixel to the next, across and down, for the level of detail.
 // The level of detail is kept between range.x and range.y (OpenGL 1.2.1,
-// 3.8.5: GL_TEXTURE_MIN_LOD and GL_TEXTURE_MAX_LOD, counted here from level
-// 0, the base level in them).
+// 3.8.5: GL_TEXTURE_MIN_LOD and GL_TEXTURE_MAX_LOD), and it and the levels
+// are counted from the base level, whose size info.xy is.
 float4 sample_by_hand(Texture2D tx, SamplerState sm, float2 st, float2 along_x, float2 along_y, float bias, float4 info, float4 bc,
 	float2 range)
 {
 	const int flags = int(info.z);
-	const int top = int(info.w);
+	const int top = int(info.w) & 31;
 	float2 dx = along_x * info.xy, dy = along_y * info.xy;
 	if (flags & HAND_1D) {
 		dx.y = 0.0;
@@ -183,6 +187,121 @@ float4 sample_by_hand(Texture2D tx, SamplerState sm, float2 st, float2 along_x, 
 	}
 	return hand_level(tx, sm, st, 0, min_linear, info, bc);
 }
+
+// --- 3D textures sampled by hand ---
+//
+// Only in the shader compiled with VOLUME_BY_HAND (tools/gpu/mkshaders.py's
+// fragment_volume), which gpu_sdl.cpp takes for the draws that need it:
+// some drivers take long to compile it.
+//
+// As hand_texel(), hand_level() and sample_by_hand() above, with a third
+// axis (OpenGL 1.2.1, 3.8.5 to 3.8.7 for three coordinates): GL_CLAMP under
+// a linear filter reaches the border on each of the three axes, and eight
+// texels are mixed. The texture starts at the base level. With HAND_TEXELS
+// it is one image of every level with its border texels on all six sides,
+// the levels side by side along x. 'depth' is the base level's.
+//
+// The texel fetch is written out twice a level and the level twice a
+// unit, and no more: a driver that compiles the whole shader as one piece
+// of straight code (Mesa's for the Raspberry Pi) takes minutes over more.
+// So sample_by_hand3() settles the two levels and the filter first, and
+// the place of a level in the image of border texels is found once a
+// level (x0), not once a texel.
+
+#ifdef VOLUME_BY_HAND
+float4 hand_texel3(Texture3D tx, SamplerState sm, int3 p, int level, int x0, float4 info, float depth, float4 bc)
+{
+	const int flags = int(info.z);
+	const int3 size0 = int3(int2(info.xy), int(depth));
+	const int3 n = max(size0 >> level, int3(1, 1, 1));
+	// A 3D texture's sizes are powers of two (3.8.1): repeating is a mask
+	if (flags & HAND_REPEAT_S)
+		p.x = p.x & (n.x - 1);
+	else if (!(flags & HAND_BORDER_S))
+		p.x = clamp(p.x, 0, n.x - 1);
+	if (flags & HAND_REPEAT_T)
+		p.y = p.y & (n.y - 1);
+	else if (!(flags & HAND_BORDER_T))
+		p.y = clamp(p.y, 0, n.y - 1);
+	if (flags & HAND_REPEAT_R)
+		p.z = p.z & (n.z - 1);
+	else if (!(flags & HAND_BORDER_R))
+		p.z = clamp(p.z, 0, n.z - 1);
+	if (flags & HAND_TEXELS) {
+		const float3 at = float3(float(x0 + 1 + clamp(p.x, -1, n.x)), float(1 + clamp(p.y, -1, n.y)), float(1 + clamp(p.z, -1, n.z)));
+		return tx.SampleLevel(sm, (at + 0.5) * bc.xyz, 0.0);
+	}
+	if (p.x < 0 || p.x >= n.x || p.y < 0 || p.y >= n.y || p.z < 0 || p.z >= n.z)
+		return bc;
+	return tx.SampleLevel(sm, (float3(p) + 0.5) / float3(n), float(level));
+}
+
+float4 hand_level3(Texture3D tx, SamplerState sm, float3 str, int level, bool mixed, float4 info, float depth, float4 bc)
+{
+	const int flags = int(info.z);
+	const int3 n = max(int3(int2(info.xy), int(depth)) >> level, int3(1, 1, 1));
+	if (!(flags & HAND_REPEAT_S))
+		str.x = saturate(str.x);
+	if (!(flags & HAND_REPEAT_T))
+		str.y = saturate(str.y);
+	if (!(flags & HAND_REPEAT_R))
+		str.z = saturate(str.z);
+	const float3 at = str * float3(n);
+	int x0 = 0;		// Where the level starts in the image of border texels
+	for (int k = 0; k < 8; k++) {
+		if (k >= level)
+			break;
+		x0 += max(int(info.x) >> k, 1) + 2;
+	}
+	if (!mixed) {
+		int3 p = int3(floor(at));
+		if (!(flags & HAND_REPEAT_S))
+			p.x = min(p.x, n.x - 1);
+		if (!(flags & HAND_REPEAT_T))
+			p.y = min(p.y, n.y - 1);
+		if (!(flags & HAND_REPEAT_R))
+			p.z = min(p.z, n.z - 1);
+		return hand_texel3(tx, sm, p, level, x0, info, depth, bc);
+	}
+	const float3 low = floor(at - 0.5), part = at - 0.5 - low;
+	const int3 p = int3(low);
+	// One texel at a time into the sum, so that few values are kept at once
+	float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+	for (int corner = 0; corner < 8; corner++) {
+		const int3 far = int3(corner & 1, (corner >> 1) & 1, corner >> 2);
+		const float3 w = lerp(1.0 - part, part, float3(far));
+		sum += hand_texel3(tx, sm, p + far, level, x0, info, depth, bc) * (w.x * w.y * w.z);
+	}
+	return sum;
+}
+
+float4 sample_by_hand3(Texture3D tx, SamplerState sm, float3 str, float3 along_x, float3 along_y, float bias, float4 info, float depth,
+	float4 bc, float2 range)
+{
+	const int flags = int(info.z);
+	const int top = int(info.w) & 31;
+	const float3 size = float3(info.xy, depth);
+	const float lambda = clamp(log2(max(max(length(along_x * size), length(along_y * size)), 1e-20)) + bias, range.x, range.y);
+	const bool mag_linear = (flags & HAND_MAG_LINEAR) != 0, min_linear = (flags & HAND_MIN_LINEAR) != 0;
+	const bool mip_nearest = (flags & HAND_MIP_NEAREST) != 0, mip_linear = (flags & HAND_MIP_LINEAR) != 0;
+	const float c = mag_linear && !min_linear && (mip_nearest || mip_linear) ? 0.5 : 0.0;
+	// Magnified: the base level alone. Made smaller: the base level, the
+	// level nearest (3.8.5's d), or two levels mixed (d1 and d2).
+	const bool smaller = lambda > c;
+	const bool mixed = smaller ? min_linear : mag_linear;
+	int d1 = 0, d2 = 0;
+	if (smaller && mip_nearest)
+		d1 = d2 = lambda <= 0.5 ? 0 : min(int(ceil(lambda + 0.5)) - 1, top);
+	else if (smaller && mip_linear) {
+		d1 = min(int(floor(lambda)), top);
+		d2 = min(d1 + 1, top);
+	}
+	float4 texel = hand_level3(tx, sm, str, d1, mixed, info, depth, bc);
+	if (d2 != d1)
+		texel = lerp(texel, hand_level3(tx, sm, str, d2, mixed, info, depth, bc), frac(lambda));
+	return texel;
+}
+#endif
 
 // --- Pictures over the target's pixels ---
 //
@@ -335,8 +454,14 @@ float coverage(float4 d, float4 m)
 
 float4 texel0(FIn i)
 {
-	if (v.x > 0.5)
-		return vol.SampleBias(vsmp, float3(i.uv, i.r0), l.x);
+	if (v.x > 0.5) {
+		const float3 str = float3(i.uv, i.r0);
+#ifdef VOLUME_BY_HAND
+		if (h0.z > 0.5)
+			return sample_by_hand3(vol, vsmp, str, ddx(str), ddy(str), l.x, h0, v.z, bc0, hl.xy);
+#endif
+		return vol.SampleBias(vsmp, str, l.x);
+	}
 	if (h0.z > 0.5)
 		return sample_by_hand(tex, smp, i.uv, ddx(i.uv), ddy(i.uv), l.x, h0, bc0, hl.xy);
 	return tex.SampleBias(smp, i.uv, l.x);
@@ -345,8 +470,14 @@ float4 texel0(FIn i)
 float4 texel1(FIn i)
 {
 	const bool q = abs(i.g1) > 1e-30;
-	if (v.y > 0.5)
-		return vol1.SampleBias(vsmp1, q ? float3(i.uv1, i.r1) / i.g1 : float3(0.0, 0.0, 0.0), l.y);
+	if (v.y > 0.5) {
+		const float3 str1 = q ? float3(i.uv1, i.r1) / i.g1 : float3(0.0, 0.0, 0.0);
+#ifdef VOLUME_BY_HAND
+		if (h1.z > 0.5)
+			return sample_by_hand3(vol1, vsmp1, str1, ddx(str1), ddy(str1), l.y, h1, v.w, bc1, hl.zw);
+#endif
+		return vol1.SampleBias(vsmp1, str1, l.y);
+	}
 	const float2 uv1 = q ? i.uv1 / i.g1 : float2(0.0, 0.0);
 	if (h1.z > 0.5)
 		return sample_by_hand(tex1, smp1, uv1, ddx(uv1), ddy(uv1), l.y, h1, bc1, hl.zw);

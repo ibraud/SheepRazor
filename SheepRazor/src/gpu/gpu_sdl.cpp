@@ -59,6 +59,9 @@ std::string why_not = "not tried";
 std::string forbidden;				// Forbid()'s reason
 SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_INVALID;
 SDL_GPUShader *vertex_shader = NULL, *fragment_shader = NULL;
+// The fragment shader that also samples 3D textures by hand, for the draws
+// that have one to sample so (see volume_by_hand()); NULL where there is none
+SDL_GPUShader *fragment_shader_volume = NULL;
 // A sampler's key: the sample bits and filter, the levels, and the level of detail's range
 struct SamplerKey {
 	uint32 bits;
@@ -126,24 +129,33 @@ struct Target {
 std::vector<SDL_GPUTexture *> dead_textures;	// Deleted by the guest, perhaps still in a batch
 std::vector<Target *> targets;
 
-SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 samplers)
+SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 samplers, bool volume = false)
 {
 	SDL_GPUShaderCreateInfo ci;
 	SDL_zero(ci);
 	ci.format = format;
 	ci.entrypoint = "main";
 	if (format == SDL_GPU_SHADERFORMAT_MSL) {
-		const char *source = vertex ? vertex_msl : fragment_msl;
+		const char *source = vertex ? vertex_msl : volume ? fragment_volume_msl : fragment_msl;
 		ci.code = (const Uint8 *)source;
 		ci.code_size = strlen(source);
 		ci.entrypoint = "main0";			// spirv-cross's name for it
 	} else if (format == SDL_GPU_SHADERFORMAT_SPIRV) {
-		ci.code = vertex ? vertex_spirv : fragment_spirv;
-		ci.code_size = vertex ? sizeof(vertex_spirv) : sizeof(fragment_spirv);
+		ci.code = vertex ? vertex_spirv : volume ? fragment_volume_spirv : fragment_spirv;
+		ci.code_size = vertex ? sizeof(vertex_spirv) : volume ? sizeof(fragment_volume_spirv) : sizeof(fragment_spirv);
 #if RAVE_SHADERS_HAVE_DXIL
 	} else if (format == SDL_GPU_SHADERFORMAT_DXIL) {
 		ci.code = vertex ? vertex_dxil : fragment_dxil;
 		ci.code_size = vertex ? sizeof(vertex_dxil) : sizeof(fragment_dxil);
+#if RAVE_SHADERS_DXIL_VOLUME
+		if (volume) {
+			ci.code = fragment_volume_dxil;
+			ci.code_size = sizeof(fragment_volume_dxil);
+		}
+#else
+		if (volume)
+			return NULL;
+#endif
 #endif
 	} else
 		return NULL;
@@ -293,6 +305,8 @@ bool init()
 	// Besides the units' 2D textures: their 3D textures, the copy of the
 	// target that logic ops read and the picture over the pixels
 	fragment_shader = make_shader(format, false, more_for(format) ? 6 : units);
+	if (more_for(format))
+		fragment_shader_volume = make_shader(format, false, 6, true);
 
 	white = make_texture(1, 1, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
 	if (more_for(format))
@@ -327,6 +341,12 @@ SDL_GPUSampler *sampler_for(uint32 given, bool filter, uint32 levels, float min_
 		max_lod = (float)max_level;
 	if (max_lod < min_lod)
 		max_lod = min_lod;
+	// With no mipmaps the one level is drawn through the minifying filter
+	// where the texture is made smaller. A sampler whose level of detail
+	// stops at 0 never finds that it is, and magnifies throughout; one that
+	// goes to a quarter does, and still rounds to level 0.
+	if (!mip)
+		max_lod = 0.25f;
 	const SamplerKey key = {(sample & 0x7f) | (filter ? 0x100 : 0) | (max_level << 16), min_lod, max_lod};
 	std::map<SamplerKey, SDL_GPUSampler *>::iterator i = samplers.find(key);
 	if (i != samplers.end())
@@ -386,8 +406,17 @@ SDL_GPUStencilOp stencil_op_for(uint8 op)
 	return op < 6 ? sops[op] : SDL_GPU_STENCILOP_KEEP;
 }
 
+// Whether a state's draws take the fragment shader that samples 3D textures
+// by hand: a unit's 3D texture with a border to reach. Without that shader
+// such a texture is left to its sampler, which stops at the edge.
+inline bool volume_by_hand(const State &s)
+{
+	return fragment_shader_volume && ((s.volume && s.hand && s.texture) || (s.volume1 && s.hand1 && s.texture1));
+}
+
 // What tells one pipeline from another: the depth test, the blending, the
-// colour mask and, on a target with stencil bits, the stencil test
+// colour mask, the fragment shader and, on a target with stencil bits, the
+// stencil test
 uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_stencil)
 {
 	static_assert(BO_MAX < 8, "the blend operation has bits 57 to 59");
@@ -398,6 +427,8 @@ uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_
 		key |= (uint64)1 << 56;
 	if (s.cover)
 		key |= (uint64)1 << 60;
+	if (volume_by_hand(s))
+		key |= (uint64)1 << 61;
 	if (target_stencil && s.stencil_test) {
 		const uint32 func = s.stencil_func > 8 ? 0 : s.stencil_func;
 		key |= (uint64)1 << 26 | (uint64)func << 27 | (uint64)(s.stencil_fail & 7) << 31
@@ -539,7 +570,7 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil)
 	SDL_GPUGraphicsPipelineCreateInfo ci;
 	SDL_zero(ci);
 	ci.vertex_shader = vertex_shader;
-	ci.fragment_shader = fragment_shader;
+	ci.fragment_shader = volume_by_hand(s) ? fragment_shader_volume : fragment_shader;
 	ci.vertex_input_state.vertex_buffer_descriptions = vb;
 	ci.vertex_input_state.num_vertex_buffers = more_for(shader_format) && !s.cover ? 2 : 1;		// A Cover has its VertexMore in it
 	ci.vertex_input_state.vertex_attributes = at;
@@ -584,8 +615,9 @@ bool same_state(const State &a, const State &b)
 		&& a.min_lod1 == b.min_lod1 && a.max_lod1 == b.max_lod1
 		&& a.logic_op == b.logic_op && a.cover == b.cover
 		&& a.hand == b.hand && a.hand1 == b.hand1
-		&& (!a.hand || (a.tex_w == b.tex_w && a.tex_h == b.tex_h && memcmp(a.border_color, b.border_color, sizeof(a.border_color)) == 0))
-		&& (!a.hand1 || (a.tex_w1 == b.tex_w1 && a.tex_h1 == b.tex_h1
+		&& (!a.hand || (a.tex_w == b.tex_w && a.tex_h == b.tex_h && a.tex_d == b.tex_d && a.hand_base == b.hand_base
+			&& memcmp(a.border_color, b.border_color, sizeof(a.border_color)) == 0))
+		&& (!a.hand1 || (a.tex_w1 == b.tex_w1 && a.tex_h1 == b.tex_h1 && a.tex_d1 == b.tex_d1 && a.hand_base1 == b.hand_base1
 			&& memcmp(a.border_color1, b.border_color1, sizeof(a.border_color1)) == 0))
 		&& a.image_mode == b.image_mode
 		&& (!a.image_mode || (a.image == b.image && memcmp(a.image_rect, b.image_rect, sizeof(a.image_rect)) == 0
@@ -599,15 +631,19 @@ SDL_GPUSampler *unit_sampler(uint32 hand, uint32 sample, bool filter, uint32 lev
 {
 	if (!hand)
 		return sampler_for(sample, filter, levels, min_lod, max_lod);
-	return sampler_for(SAMPLE_GIVEN | SAMPLE_CLAMP_S | SAMPLE_CLAMP_T | SAMPLE_MIP_NEAREST, false, (hand & HAND_TEXELS) ? 0 : levels,
-		0, 1000);
+	return sampler_for(SAMPLE_GIVEN | SAMPLE_CLAMP_S | SAMPLE_CLAMP_T | SAMPLE_CLAMP_R | SAMPLE_MIP_NEAREST, false,
+		(hand & HAND_TEXELS) ? 0 : levels, 0, 1000);
 }
 
 // What the fragment shader's sample_by_hand() is told of a unit: the size
-// of level 0, how to sample (its HAND_ bits: the state's, then the filters
-// and the axes that repeat), the highest level, and the border's colour
-// or, with HAND_TEXELS, one over the size of the texture's image
-void hand_uniforms(float *u, uint32 hand, uint32 w, uint32 h, uint32 given, bool filter, uint32 levels, const float *border)
+// of the base level, how to sample (its HAND_ bits: the state's, then the
+// filters and the axes that repeat), the highest level counted from the
+// base level plus 32 times the texture's level that is the base level, and
+// the border's colour or, with HAND_TEXELS, one over the size of the
+// texture's image (which starts at the base level). d is a 3D texture's
+// depth, 0 for any other.
+void hand_uniforms(float *u, uint32 hand, uint32 w, uint32 h, uint32 d, uint32 base, uint32 given, bool filter, uint32 levels,
+	const float *border)
 {
 	for (int i = 0; i < 8; i++)
 		u[i] = 0;
@@ -616,12 +652,22 @@ void hand_uniforms(float *u, uint32 hand, uint32 w, uint32 h, uint32 given, bool
 	const uint32 sample = (given & SAMPLE_GIVEN) ? given : filter ? (uint32)SAMPLE_MIN_LINEAR : 0;
 	const uint32 bits = (hand & 15) | (filter ? 16 : 0) | ((sample & SAMPLE_MIN_LINEAR) ? 32 : 0)
 		| ((sample & SAMPLE_MIP_NEAREST) ? 64 : 0) | ((sample & SAMPLE_MIP_LINEAR) ? 128 : 0)
-		| ((sample & SAMPLE_CLAMP_S) ? 0 : 256) | ((sample & SAMPLE_CLAMP_T) ? 0 : 512);
+		| ((sample & SAMPLE_CLAMP_S) ? 0 : 256) | ((sample & SAMPLE_CLAMP_T) ? 0 : 512)
+		| ((hand & HAND_BORDER_R) ? 1024 : 0) | ((sample & SAMPLE_CLAMP_R) ? 0 : 2048)
+		| 4096;		// Never 0: that leaves the sampling to the sampler
+	const bool mip = (sample & (SAMPLE_MIP_NEAREST | SAMPLE_MIP_LINEAR)) != 0;
+	const uint32 top = mip && levels > base ? levels - base : 0;
 	u[0] = (float)w;
 	u[1] = (float)h;
 	u[2] = (float)bits;
-	u[3] = (sample & (SAMPLE_MIP_NEAREST | SAMPLE_MIP_LINEAR)) ? (float)levels : 0.0f;
-	if (hand & HAND_TEXELS) {
+	u[3] = (float)(top + 32 * ((hand & HAND_TEXELS) ? 0 : base));
+	if ((hand & HAND_TEXELS) && d) {
+		int aw, ah, ad;
+		hand_atlas_size_3d(w, h, d, aw, ah, ad);
+		u[4] = 1.0f / aw;
+		u[5] = 1.0f / ah;
+		u[6] = 1.0f / ad;
+	} else if (hand & HAND_TEXELS) {
 		int aw, ah;
 		hand_atlas_size(w, h, (hand & HAND_1D) != 0, aw, ah);
 		u[4] = 1.0f / aw;
@@ -781,7 +827,9 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	// What the shaders for this format have: unit 1, and all that came with
 	// the second vertex buffer (see units_for() and more_for())
 	const bool two = units_for(shader_format) == 2, more = more_for(shader_format);
-	const uint32 hand = more ? bs.hand : 0, hand1 = more ? bs.hand1 : 0;
+	// A 3D texture is sampled by hand only by the shader that can
+	const bool by_hand = volume_by_hand(bs);
+	const uint32 hand = more && (by_hand || !bs.volume) ? bs.hand : 0, hand1 = more && (by_hand || !bs.volume1) ? bs.hand1 : 0;
 	SDL_GPUSampler *smp = unit_sampler(hand, bs.sample, bs.filter, bs.max_level, bs.min_lod, bs.max_lod);
 	SDL_GPUSampler *smp1 = unit_sampler(hand1, bs.sample1, bs.filter1, bs.max_level1, bs.min_lod1, bs.max_lod1);
 	SDL_GPUSampler *smp_copy = sampler_for(SAMPLE_GIVEN | SAMPLE_CLAMP_S | SAMPLE_CLAMP_T, false, 0, 0, 1000);
@@ -840,14 +888,19 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	};
 	memcpy(fu + 40, st.image_rect, sizeof(st.image_rect));
 	memcpy(fu + 44, st.image_fog, sizeof(st.image_fog));
-	hand_uniforms(fu + 24, hand, st.tex_w, st.tex_h, st.sample, st.filter, st.max_level, st.border_color);
-	hand_uniforms(fu + 32, hand1, st.tex_w1, st.tex_h1, st.sample1, st.filter1, st.max_level1, st.border_color1);
-	// The units whose texture is the 3D one, and the range the level of
-	// detail is kept in where a unit is sampled by hand
+	hand_uniforms(fu + 24, hand, st.tex_w, st.tex_h, v0 ? st.tex_d : 0, st.hand_base, st.sample, st.filter, st.max_level,
+		st.border_color);
+	hand_uniforms(fu + 32, hand1, st.tex_w1, st.tex_h1, v1 ? st.tex_d1 : 0, st.hand_base1, st.sample1, st.filter1, st.max_level1,
+		st.border_color1);
+	// The units whose texture is the 3D one, with its depth where it is
+	// sampled by hand, and the range the level of detail is kept in where a
+	// unit is sampled by hand, counted from the base level
 	fu[48] = v0 ? 1.0f : 0.0f;
 	fu[49] = v1 ? 1.0f : 0.0f;
-	fu[52] = st.min_lod; fu[53] = st.max_lod;
-	fu[54] = st.min_lod1; fu[55] = st.max_lod1;
+	fu[50] = (float)st.tex_d;
+	fu[51] = (float)st.tex_d1;
+	fu[52] = st.min_lod - st.hand_base; fu[53] = st.max_lod - st.hand_base;
+	fu[54] = st.min_lod1 - st.hand_base1; fu[55] = st.max_lod1 - st.hand_base1;
 	SDL_PushGPUFragmentUniformData(cmd, 0, fu, sizeof(fu));
 	if (st.cover)
 		SDL_DrawGPUPrimitives(pass, b.count / 2, 1, b.first / 2, 0);	// Pairs of a Vertex and a Cover

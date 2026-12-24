@@ -240,6 +240,7 @@ static void nearest(uint32 target)
 #include "test_gl12_compressed.inc"
 #include "test_gl12_secondary.inc"
 #include "test_gl12_levels.inc"
+#include "test_gl12_borders.inc"
 
 int main(int argc, char **argv)
 {
@@ -267,6 +268,7 @@ int main(int argc, char **argv)
 	compressed_tests();
 	secondary_tests();
 	levels_tests();
+	borders_tests();
 
 	printf("gl12: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;

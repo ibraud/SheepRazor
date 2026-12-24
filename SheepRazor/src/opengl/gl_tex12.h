@@ -45,6 +45,7 @@ Texture *find_texture_3d(Context *c, uint32 name);	// Name 0 is the default 3D t
 // The 3D texture as it is to be drawn: its GPU texture made from the levels
 // that count. False where it is not complete (OpenGL 1.2, 3.8.10).
 bool volume_ready(Context *c, Texture &t);
+void *volume_atlas(Texture &t);		// A 3D texture's levels with their border texels, in one image; NULL for none
 // glGetTexImage of GL_TEXTURE_3D
 void get_tex_image_3d(Context *c, const Arg *a);
 // glTexImage3D and glTexSubImage3D with images already 0xAARRGGBB, for
