@@ -602,8 +602,9 @@ static bool level_pixels(const Texture &t, int level, std::vector<uint32> &out)
 	return ok;
 }
 
-// glGetTexImage: a level's image, border included, through the pixel
-// transfer into the guest's memory. A luminance texture gives its
+// glGetTexImage: a level's image, border included, into the guest's memory
+// as the pack modes say and with no pixel transfer: no scale, bias or
+// maps (6.1.4; Apple's applies them). A luminance texture gives its
 // luminance as red, green and blue, an alpha texture gives black, and
 // luminance comes out as the red there is (not the sum glReadPixels makes).
 static void get_tex_image(Context *c, const Arg *a)
@@ -661,7 +662,7 @@ static void get_tex_image(Context *c, const Arg *a)
 		if (base == GL_LUMINANCE || base == GL_INTENSITY || base == GL_RGB)
 			p[3] = 1;
 	}
-	store_colors(c, &rgba[0], NULL, w, h, format, type, pixels);
+	store_colors(c, &rgba[0], NULL, w, h, format, type, pixels, false);
 }
 
 static void tex_parameter(Context *c, uint32 target, uint32 pname, float value)

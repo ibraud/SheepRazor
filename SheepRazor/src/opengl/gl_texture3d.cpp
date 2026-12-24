@@ -352,7 +352,7 @@ void get_tex_image_3d(Context *c, const Arg *a)
 			if (base == GL_LUMINANCE || base == GL_INTENSITY || base == GL_RGB)
 				p[3] = 1;
 		}
-		store_colors(c, &rgba[0], NULL, w, h, format, type, pixels + ((uint32)c->ca.pack_skip_images + k) * image_bytes);
+		store_colors(c, &rgba[0], NULL, w, h, format, type, pixels + ((uint32)c->ca.pack_skip_images + k) * image_bytes, false);
 	}
 }
 

@@ -446,6 +446,27 @@ static void image_cases()
 	check("glGetTexImage: luminance is red, alpha 1", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xc80000ff);
 	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_INTENSITY, 1, 1, 0, GL_RGBA, 0x1401, bytes({200, 100, 50, 25}));
 	check("glGetTexImage: intensity is red, alpha 1", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xc80000ff);
+	// No pixel transfer on the way out of a texture (6.1.4): scale, bias
+	// and the colour maps leave the image as it is; the pack modes apply
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, 0x1401, bytes({200, 100, 50, 255}));
+	C(glPixelTransferf, 0x0D14, 0.5f);		// GL_RED_SCALE
+	C(glPixelTransferf, 0x0D19, 0.25f);		// GL_GREEN_BIAS
+	C(glPixelTransferf, 0x0D1C, 0.0f);		// GL_ALPHA_SCALE
+	check("glGetTexImage: no scale or bias", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xc86432ff);
+	C(glPixelTransferf, 0x0D14, 1.0f);
+	C(glPixelTransferf, 0x0D19, 0.0f);
+	C(glPixelTransferf, 0x0D1C, 1.0f);
+	C(glPixelMapfv, 0x0C76, 2, floats({1, 0}));	// GL_PIXEL_MAP_R_TO_R
+	C(glPixelTransferi, 0x0D10, 1);			// GL_MAP_COLOR
+	check("glGetTexImage: no colour maps", tex_get(GL_TEXTURE_2D, GL_RGBA) == 0xc86432ff);
+	C(glPixelTransferi, 0x0D10, 0);
+	C(glPixelTransferf, 0x0D14, 0.5f);
+	C(glPixelStorei, 0x0D00, 1);			// GL_PACK_SWAP_BYTES
+	C(glGetTexImage, GL_TEXTURE_2D, 0, GL_RGBA, 0x1403, scratch + 256);	// GL_UNSIGNED_SHORT
+	check("glGetTexImage: the pack modes apply", ReadMacInt32(scratch + 256) == 0xc8c86464);
+	C(glPixelStorei, 0x0D00, 0);
+	C(glPixelTransferf, 0x0D14, 1.0f);
+	expect_error("no error from them", 0);
 	C(glGetTexImage, GL_TEXTURE_2D, 0, 0x1900, 0x1401, scratch);
 	expect_error("glGetTexImage of colour indices: GL_INVALID_ENUM", GL_INVALID_ENUM);
 	C(glGetTexImage, GL_TEXTURE_2D, -1, GL_RGBA, 0x1401, scratch);

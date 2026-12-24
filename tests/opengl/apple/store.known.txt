@@ -31,3 +31,4 @@ r store.pack.SKIP_IMAGES.* the same: the value glGetIntegerv gives
 r store.pack.IMAGE_HEIGHT.* the same
 r store.unpack.SKIP_IMAGES.* the same
 r store.unpack.IMAGE_HEIGHT.* the same
+r transfer.*.gettex glGetTexImage gives the texture as it is kept, with no pixel transfer (6.1.4); Apple's puts it through the scale and bias

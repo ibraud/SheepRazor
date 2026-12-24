@@ -110,7 +110,8 @@ gl_image::Store unpack_store(const ClientAttribs &ca);
 gl_image::Store pack_store(const ClientAttribs &ca);
 bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba);
 bool image_values(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &values);
-bool store_colors(Context *c, float *rgba, const uint8 *written, int w, int h, uint32 format, uint32 type, uint32 addr);
+bool store_colors(Context *c, float *rgba, const uint8 *written, int w, int h, uint32 format, uint32 type, uint32 addr,
+	bool transfer = true);
 bool store_values(Context *c, float *values, int w, int h, uint32 format, uint32 type, uint32 addr);
 
 // gl_values.cpp: depths and stencil values of window pixels read and drawn, and the accumulation buffer
