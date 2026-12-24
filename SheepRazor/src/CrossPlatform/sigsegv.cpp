@@ -2831,8 +2831,8 @@ static void sigsegv_report_unskipped(sigsegv_info_t *SIP)
 #if defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
 	// The instruction's bytes, as far as its page goes (the next page
 	// may not be readable)
-	const unsigned long page = 4096;
-	int n = (int)(page - ((unsigned long)pc & (page - 1)));
+	const sigsegv_uintptr_t page = 4096;
+	int n = (int)(page - ((sigsegv_uintptr_t)pc & (page - 1)));
 	if (n > 12)
 		n = 12;
 	for (int i = 0; pc != 0 && i < n; i++)
