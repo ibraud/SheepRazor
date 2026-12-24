@@ -5635,7 +5635,21 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   four corners is right only where no third edge is within a pixel, and
   a smooth polygon has neither the secondary colour nor a 3D texture's
   third coordinate; fog comes before unit 1's environment.
+- *The four branches together (2026-12-23)*: auxiliary buffers, the
+  specification's core, OpenGL 1.2 and the GPU's part are one tree. A
+  vertex's extra values (`gpu::VertexMore`) go in a second vertex
+  buffer, or inside `gpu::Cover` for a draw by coverage. The measured
+  answers of Apple's library are out of the tree (`GL_APPLE_DIR`).
+  Open: against the tree before the four, gltest bench is 1.0%
+  (immediate) to 3.2% (clipped) slower, from the vertex record (`Vtx`),
+  112 bytes where it was 84. Taking the back colours out of it (they
+  differ from the front ones only under two-sided lighting) would bring
+  it back. The Quake III timedemo is 9.5% faster with the names given
+  now (it draws locked arrays), and 3% slower with only the names of
+  before. The numbers are in the commit messages.
 - *Not done*: the imaging subset (Apple's has none; its calls do nothing).
+  GL_COMBINE_EXT. An antialiased polygon's secondary colour and third
+  texture coordinate.
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction
