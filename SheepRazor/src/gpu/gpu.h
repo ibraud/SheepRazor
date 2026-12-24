@@ -78,6 +78,11 @@ int TextureUnits();
 // the shaders built into the executable are older (see RAVE_SHADERS_DXIL_COMBINE)
 bool Combiners();
 
+// Says that combiners may be drawn later, so that what they need is made
+// ready meanwhile, without waiting here: OpenGL calls it for each context.
+// A draw that comes first waits; one that was never announced makes it then.
+void PrepareCombiners();
+
 // Triangles: n is a multiple of three. 'more' is NULL, or n of them, one
 // for each vertex.
 void Draw(void *target, const State &state, const Vertex *v, int n, const VertexMore *more = NULL);

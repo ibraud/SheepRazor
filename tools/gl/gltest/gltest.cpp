@@ -16,6 +16,9 @@
  *
  *  "gltest bench [FRAMES]" times the library's share of a frame of 2000
  *  quads instead, five ways; build it with -O3 for that.
+ *  "gltest early" draws only the texture environments' cases, straight
+ *  after the context was made: the combiners' shader may still be in the
+ *  making then, and the draws wait for it.
  *
  *  GL_LOG=file traces the calls as in the emulator. GLTEST_PICTURES=folder
  *  saves what the floor tests drew there, as PPM files.
@@ -2721,6 +2724,14 @@ int main(int argc, char **argv)
 		C(aglGetError);
 	}
 
+	// "gltest early": the combiners are the first thing drawn, straight after
+	// the context was made, while what they need may still be in the making
+	// (gpu::PrepareCombiners): those draws must wait for it and come out right
+	if (argc > 1 && strcmp(argv[1], "early") == 0) {
+		texenv_tests(ctx);
+		printf("%d of %d checks failed\n", failures, checks);
+		return failures ? 1 : 0;
+	}
 	if (argc > 1 && strcmp(argv[1], "bench") == 0) {
 		bench(ctx, argc > 2 ? atoi(argv[2]) : 200);
 		return 0;

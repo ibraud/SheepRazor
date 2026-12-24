@@ -358,6 +358,7 @@ Context *ContextNew(Shared *s, const Format &f)
 	c->a.enabled.insert(GL_DITHER);
 	init_maps(c);
 	s->contexts.insert(c);
+	gpu::PrepareCombiners();		// A program may draw them (GL_COMBINE, or fog after two units)
 	return c;
 }
 

@@ -195,6 +195,7 @@ void TextureDelete(void *texture)
 // 3D textures and the vertices' VertexMore are tested with the software GPU (test_gl12.cpp)
 bool Volumes() { return true; }
 bool Combiners() { return true; }
+void PrepareCombiners() {}
 void *TextureNew3D(int, int, int, int) { return NULL; }
 void TextureUpdateBox(void *, int, int, int, int, int, int, int, const uint32 *) {}
 

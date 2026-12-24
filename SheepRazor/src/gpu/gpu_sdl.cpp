@@ -238,19 +238,54 @@ bool combine_for(SDL_GPUShaderFormat format)
 	return !(format == SDL_GPU_SHADERFORMAT_DXIL && !RAVE_SHADERS_DXIL_COMBINE);
 }
 
-// The fragment shader that draws combiners, made when the first draw needs
-// it: most programs never do, and every other draw keeps the smaller
-// shader. NULL if it cannot be made.
+// The fragment shader that draws combiners is made apart from the others:
+// most programs never draw one, and every other draw keeps the smaller
+// shader. Metal compiles it from source, which takes most of a second the
+// first time a build runs (the system keeps the result), so it is made on
+// a thread of its own once PrepareCombiners() has asked for it, and
+// combine_shader_now() waits for that thread where a draw comes first.
+//
+// The thread calls SDL_CreateGPUShader() and nothing else, while this
+// module's thread goes on using the device. In every back end that call
+// reads the device and writes only the new shader (Metal: a library and a
+// function from the device, which Metal lets any thread ask for; Vulkan: a
+// shader module; Direct3D 12: a copy of the bytes). combine_shader is
+// written by the thread alone and read only after it has been waited for.
+bool combine_asked = false;				// PrepareCombiners() was called
+bool combine_tried = false;				// The shader was made, or its thread started
+SDL_Thread *combine_thread = NULL;		// Making it now; NULL once waited for
+
+int combine_thread_main(void *)
+{
+	combine_shader = make_shader(shader_format, false, 6, true);
+	return 0;
+}
+
+// Starts making the shader, if it was asked for and there is a device
+void combine_shader_start()
+{
+	if (combine_tried || !combine_asked || !device || !combine_for(shader_format))
+		return;
+	combine_tried = true;
+	combine_thread = SDL_CreateThread(combine_thread_main, "GPU combiner shader", NULL);
+	if (!combine_thread)
+		combine_shader = make_shader(shader_format, false, 6, true);
+}
+
+// The shader, made by now: NULL if it cannot be made
 SDL_GPUShader *combine_shader_now()
 {
-	static bool tried = false;
-	if (!tried) {
-		tried = true;
+	if (combine_thread) {
+		SDL_WaitThread(combine_thread, NULL);		// A draw that comes before the shader waits for it
+		combine_thread = NULL;
+	} else if (!combine_tried) {
+		combine_tried = true;						// Nobody asked beforehand
 		if (combine_for(shader_format))
 			combine_shader = make_shader(shader_format, false, 6, true);
-		if (!combine_shader)
-			fprintf(stderr, "GPU: no shader for texture combiners: they are drawn as GL_MODULATE\n");
-	}
+	} else
+		return combine_shader;
+	if (!combine_shader)
+		fprintf(stderr, "GPU: no shader for texture combiners: they are drawn as GL_MODULATE\n");
 	return combine_shader;
 }
 
@@ -353,6 +388,7 @@ bool init()
 		if (stencil_depth_format == SDL_GPU_TEXTUREFORMAT_INVALID
 			&& SDL_GPUTextureSupportsFormat(device, f, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))
 			stencil_depth_format = f;
+	combine_shader_start();
 	return true;
 }
 
@@ -1202,6 +1238,12 @@ bool Combiners()
 	return init() && combine_for(shader_format);
 }
 
+void PrepareCombiners()
+{
+	combine_asked = true;
+	combine_shader_start();		// Now if there is a device, else when init() has made one
+}
+
 void *TextureNew3D(int w, int h, int d, int levels)
 {
 	if (!Volumes())
@@ -1414,6 +1456,7 @@ void TextureUpdate(void *, int, int, const uint32 *) {}
 void *TextureNewLevels(int, int, int) { return NULL; }
 bool Volumes() { return false; }
 bool Combiners() { return false; }
+void PrepareCombiners() {}
 void *TextureNew3D(int, int, int, int) { return NULL; }
 void TextureUpdateBox(void *, int, int, int, int, int, int, int, const uint32 *) {}
 void TextureUpdateRect(void *, int, int, int, int, int, const uint32 *) {}

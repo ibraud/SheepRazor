@@ -675,6 +675,7 @@ void TextureDelete(void *texture) { delete (soft_gpu::Texture *)texture; }
 
 bool Volumes() { return true; }
 bool Combiners() { return true; }
+void PrepareCombiners() {}
 void *TextureNew3D(int w, int h, int d, int levels)
 {
 	soft_gpu::Texture *t = new soft_gpu::Texture{w, h, std::vector<std::vector<uint32> >(levels), 0};
