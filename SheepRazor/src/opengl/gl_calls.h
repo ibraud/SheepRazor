@@ -117,7 +117,7 @@ bool store_values(Context *c, float *values, int w, int h, uint32 format, uint32
 bool read_values(Context *c, int x, int y, int w, int h, bool stencil, std::vector<float> &values);
 void draw_values(Context *c, int w, int h, bool stencil, const float *values);
 void accum_clear(Context *c);					// glClear with GL_ACCUM_BUFFER_BIT
-void stipple_polygons(Context *c, gpu::State &s, std::vector<gpu::Vertex> &out);	// GL_POLYGON_STIPPLE
+void stipple_polygons(Context *c, gpu::State &s);	// GL_POLYGON_STIPPLE
 
 // gl_eval.cpp
 int map_values(uint32 target, int &dim);	// The values of a glMap target (0: not one), and its dimensions

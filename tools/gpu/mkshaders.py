@@ -26,9 +26,13 @@ compiled DXIL with its second sampler and attributes. Until then Direct3D
 gets the one-unit layout the old DXIL reads, and gpu_sdl.cpp draws only
 unit 0 there.
 
-RAVE_SHADERS_DXIL_MORE says the same of the 3D samplers and the second
-vertex buffer (gpu_draw.h's VertexMore): until it is 1, Direct3D draws
-neither 3D textures nor the secondary colour.
+RAVE_SHADERS_DXIL_MORE says the same of all that came after: the 3D
+samplers and the second vertex buffer (gpu_draw.h's VertexMore), the copy
+of the target that logic ops read, the picture over the pixels, sampling
+by hand and the coverage inputs (gpu_draw.h's Cover). Until it is 1,
+Direct3D draws none of 3D textures, the secondary colour, logic ops that
+read the target, antialiased shapes, GL_CLAMP's border and textured
+pixel rectangles.
 """
 
 import argparse

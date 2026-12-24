@@ -281,6 +281,7 @@ static void set_level(Context *c, Texture &t, int dims, int level, uint32 intern
 	const int iw = w - 2 * border, ih = dims == 2 ? h - 2 * border : 1;
 	const int y0 = dims == 2 ? border : 0;
 	forget_compressed(t, level);
+	t.atlas_stale = true;
 	t.level_w[level] = (uint16)w;
 	t.level_h[level] = (uint16)h;
 	t.level_internal[level] = internal;
@@ -332,6 +333,7 @@ static void set_level(Context *c, Texture &t, int dims, int level, uint32 intern
 static void set_rect(Texture &t, int dims, int level, int x, int y, int w, int h, const uint32 *image)
 {
 	const int border = t.level_border[level];
+	t.atlas_stale = true;
 	if (border) {
 		// Into the kept image, and what is inside the border on to the GPU
 		const int lw = t.level_w[level], lh = t.level_h[level], yb = dims == 2 ? border : 0;
@@ -698,6 +700,8 @@ static void delete_texture(Context *c, uint32 name)
 		return;
 	if (i->second.gpu)
 		gpu::TextureDelete(i->second.gpu);
+	if (i->second.gpu_atlas)
+		gpu::TextureDelete(i->second.gpu_atlas);
 	c->shared->textures.erase(i);
 	for (std::set<Context *>::iterator k = c->shared->contexts.begin(); k != c->shared->contexts.end(); ++k)
 		for (int u = 0; u < MAX_UNITS; u++) {

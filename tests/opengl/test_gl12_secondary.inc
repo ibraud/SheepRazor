@@ -302,6 +302,23 @@ static void secondary_drawing()
 	C(glPixelStorei, (uint32)GL_UNPACK_ALIGNMENT, 1);
 	C(glBitmap, 8, 8, 0.0, 0.0, 0.0, 0.0, bytes(std::vector<uint8>(8, 0xff)));
 	check_pixel("glBitmap: the raster colour + its secondary colour", 18, 14, 0x993333);
+	// So do a picture's pixels: each is a fragment, summed after texturing (3.6.4, 3.9)
+	clear();
+	C(glDrawPixels, 4, 4, (uint32)GL_RGBA, (uint32)GL_UNSIGNED_BYTE, bytes(std::vector<uint8>(64, 0x33)));
+	check_pixel("glDrawPixels: the picture + the raster position's secondary colour", 18, 14, 0x993333);
+	// An antialiased point's vertices have the secondary colour with their coverage (gpu::Cover::more)
+	clear();
+	C(glEnable, 0xb10);		// GL_POINT_SMOOTH
+	C(glPointSize, 9.0);
+	C(glColor3f, 0.2, 0.2, 0.2);
+	C(glSecondaryColor3fEXT, 0.0, 0.4, 0.0);
+	C(glBegin, (uint32)GL_POINTS);
+	C(glVertex2f, 0.015625, 0.0208334);		// The middle of pixel (32, 24)
+	C(glEnd);
+	check_pixel("an antialiased point: its colour + the secondary colour", 32, 24, 0x339933);
+	check_pixel("...and nothing outside it", 40, 24, 0x000000);
+	C(glDisable, 0xb10);
+	C(glPointSize, 1.0);
 	C(glDisable, (uint32)GL_COLOR_SUM_EXT);
 
 	// 2.13.1: lighting. A light straight on with a white highlight; the

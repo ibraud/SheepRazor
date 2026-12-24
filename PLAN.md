@@ -5561,8 +5561,9 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   draws three stray pixels of it). The second texture unit draws by the ARB's rules:
   Apple's keeps its state and then draws with no texture at all while
   unit 1 is on. A blend subtraction below 0 is 0 (Apple's: 255); min
-  and max ignore the blend factors (Apple's applies them); GL_CLAMP with
-  GL_LINEAR is an edge clamp; GL_POLYGON_SMOOTH draws plain.
+  and max ignore the blend factors (Apple's applies them). Past a
+  texture's edge GL_CLAMP with GL_LINEAR mixes edge and border by halves,
+  as OpenGL says (Apple's goes on to the border alone).
 - *Open*: on 64-bit Windows the Quake III timedemo is 2% slower than
   before when no extensions are named (`GL_EXTENSIONS=" "`), and 4%
   faster with them (two texture units); on macOS -0.5% and +5%. The
@@ -5613,11 +5614,23 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
     the packed pixel types, normal rescaling and the edge clamp are
     there under their extensions' names, whose values 1.2 kept. The
     imaging subset is optional in 1.2.
-- *Not done*: the imaging subset (Apple's has none);
-  texture
-  borders are kept but not sampled; bitmaps and pictures are never
-  textured; polygon stipple takes the second texture unit, so it is
-  skipped when a program uses both.
+- *What the GPU draws, to the 1.2.1 text (2026-12-23)*: SDL's GPU API has
+  no logic ops, no read of the target and no sampler borders on any back
+  end, so the fragment shader does them. Logic ops are bitwise on the
+  colour buffer: the shader reads a copy of the target, and a draw is cut
+  into batches of triangles that do not overlap, with a copy of each
+  batch's rectangle first (so a logic-op draw costs passes and copies;
+  nothing when off). Smooth points, lines and polygons are drawn by
+  coverage (`gpu::DrawCovered`); sizes and widths are held to 50 and 10.
+  GL_CLAMP under a linear filter samples the border colour or border
+  texels, 1D and 2D, at every level (`sample_by_hand`). glBitmap,
+  glDrawPixels and glCopyPixels fragments are textured and fogged, and
+  the polygon stipple is a mask over the pixels that leaves both texture
+  units alone (`gpu::State::image`). Left: a smooth polygon of more than
+  four corners is right only where no third edge is within a pixel, and
+  a smooth polygon has neither the secondary colour nor a 3D texture's
+  third coordinate; fog comes before unit 1's environment.
+- *Not done*: the imaging subset (Apple's has none; its calls do nothing).
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction

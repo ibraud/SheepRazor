@@ -255,13 +255,18 @@ void SharedDelete(Shared *s)
 {
 	if (s == NULL)
 		return;
-	for (std::map<uint32, Texture>::iterator i = s->textures.begin(); i != s->textures.end(); ++i)
+	for (std::map<uint32, Texture>::iterator i = s->textures.begin(); i != s->textures.end(); ++i) {
 		if (i->second.gpu)
 			gpu::TextureDelete(i->second.gpu);
+		if (i->second.gpu_atlas)
+			gpu::TextureDelete(i->second.gpu_atlas);
+	}
 	if (s->default_1d.gpu)
 		gpu::TextureDelete(s->default_1d.gpu);
 	if (s->default_3d.gpu)
 		gpu::TextureDelete(s->default_3d.gpu);
+	if (s->default_1d.gpu_atlas)
+		gpu::TextureDelete(s->default_1d.gpu_atlas);
 	delete s;
 }
 

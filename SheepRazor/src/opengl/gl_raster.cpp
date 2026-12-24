@@ -162,6 +162,10 @@ void raster_pos(Context *c, const float *v)
 	c->a.raster_tex[1] = x.stq[1];
 	c->a.raster_tex[2] = x.r;
 	c->a.raster_tex[3] = x.stq[2];
+	c->a.raster_tex1[0] = x.st1[0];
+	c->a.raster_tex1[1] = x.st1[1];
+	c->a.raster_tex1[2] = x.r1;
+	c->a.raster_tex1[3] = x.st1[2];
 	memcpy(c->a.raster_color, c->a.lit.lighting ? x.col : c->a.color, sizeof(c->a.raster_color));
 	memcpy(c->a.raster_secondary, x.sec, sizeof(c->a.raster_secondary));
 	if (!inside)
@@ -235,10 +239,96 @@ static void zoomed_rect(const Context *c, int w, int h, float &x0, float &y0, fl
 	y1 = y0 + h * zy;
 }
 
+// The fragments of a pixel rectangle (OpenGL 1.2.1, 3.6.4 and 3.7): the
+// window pixels from (x0, y0) to (x1, y1), y up, under the picture 'tex',
+// which the engine lays over them (gpu::State::image). Each fragment has
+// the raster position's depth, texture coordinates and fog, and goes
+// through texturing, fog and the tests in s like a fragment of a polygon.
+// A mask (glBitmap) leaves the fragments where its alpha is set, in the
+// raster colour; otherwise the picture's pixels are the colours.
+static void draw_fragments(Context *c, gpu::State &s, const Env &env, void *tex, bool mask, float x0, float y0, float x1, float y1)
+{
+	const Attribs &a = c->a;
+	// The viewport does not clip pixels; the scissor box does
+	set_scissor(c, s, false);
+	const float f = env.fog ? fog_factor(a, a.raster_distance) : 1;
+	Env e = env;
+	float col[4] = {1, 1, 1, 1};
+	s.image = tex;
+	s.image_rect[0] = x0;
+	s.image_rect[1] = c->h - y0;
+	s.image_rect[2] = 1 / (x1 - x0);
+	s.image_rect[3] = -1 / (y1 - y0);
+	if (mask) {
+		s.image_mode = gpu::IMAGE_MASK;
+		memcpy(col, a.raster_color, sizeof(col));
+	} else {
+		// What emit() would do with a vertex's colour, the engine does with each pixel's
+		s.image_mode = (uint8)(gpu::IMAGE_COLOR | (env.kd_color ? gpu::IMAGE_KD : 0) | (env.ks_color ? gpu::IMAGE_KS : 0)
+			| (env.alpha_one ? gpu::IMAGE_ALPHA_ONE : 0) | (env.fog ? gpu::IMAGE_FOG : 0));
+		for (int i = 0; i < 3; i++)
+			s.image_fog[i] = (1 - f) * env.fog_rgb[i];
+		s.image_fog[3] = f;
+		e.kd_color = e.ks_color = e.alpha_one = e.fog = false;
+	}
+	const float *rt = a.raster_tex, *rt1 = a.raster_tex1;
+	const float xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
+	Assembly as;
+	as.height = c->h;
+	// The third texture coordinates and the secondary colour go apart: the
+	// fog takes its share of that colour whether or not the picture has
+	// the fog in it already
+	e.more = false;
+	for (int i = 0; i < 4; i++) {
+		WinV w;
+		memset(&w, 0, sizeof(w));
+		w.x = xs[i];
+		w.y = ys[i];
+		w.z = a.raster_pos[2];
+		w.inv_w = 1;
+		// The same at every fragment: s/q, t/q and r/q
+		w.q = 1;
+		w.s = rt[3] != 0 ? rt[0] / rt[3] : 0;
+		w.t = rt[3] != 0 ? rt[1] / rt[3] : 0;
+		w.r = rt[3] != 0 ? rt[2] / rt[3] : 0;
+		w.s1 = rt1[0]; w.t1 = rt1[1]; w.r1 = rt1[2]; w.q1 = rt1[3];
+		w.fog = f;
+		w.sec = w.bsec = a.raster_secondary;
+		emit_vertex(as, w, col, e);
+		if (env.more)
+			emit_vertex_more(as, w, env);
+	}
+	static const int order[6] = {0, 1, 2, 0, 2, 3};
+	gpu::Vertex tri[6];
+	gpu::VertexMore more[6];
+	for (int i = 0; i < 6; i++) {
+		tri[i] = as.out[order[i]];
+		if (env.more)
+			more[i] = as.more[order[i]];
+	}
+	draw_triangles(c, s, tri, 6, env.more ? more : NULL);
+}
+
+// A picture drawn untextured, where the engine cannot lay one over the
+// pixels (see gpu::TextureUnits): it is the texture itself
+static void draw_plain(Context *c, gpu::State &s, void *tex, float x0, float y0, float x1, float y1, const float *col, const float *kd,
+	const float *sum)
+{
+	Missing("texture and fog on the pixels of glBitmap and glDrawPixels (this build's Direct3D shaders have one sampler)");
+	set_scissor(c, s, false);
+	s.texture = tex;
+	s.filter = false;
+	s.sample = 0;
+	s.hand = 0;
+	s.max_level = 0;
+	s.env1 = 0;
+	s.texture1 = NULL;
+	draw_texture_rect(c, s, x0, y0, x1, y1, c->a.raster_pos[2], col, kd, sum);
+}
+
 // A picture of colours (0xAARRGGBB, the bottom row first) drawn from the
-// raster position: it becomes a texture over its zoomed rectangle, with the
-// guest's blending, depth, alpha and stencil tests. Nearest sampling gives
-// the pixels back unchanged.
+// raster position, over its zoomed rectangle: one pixel of it for every
+// window pixel whose centre is in that pixel's part of the rectangle.
 static void draw_image(Context *c, int w, int h, const uint32 *image)
 {
 	if (c->a.zoom[0] == 0 || c->a.zoom[1] == 0)
@@ -249,20 +339,15 @@ static void draw_image(Context *c, int w, int h, const uint32 *image)
 	gpu::State s;
 	Env env;
 	if (make_state(c, s, env)) {
-		// The guest's texture, if any, does not apply: the image is the texture, unmodulated.
-		// The viewport does not clip pixels; the scissor box does.
-		set_scissor(c, s, false);
-		s.texture = tex;
-		s.tex_op = 0;
-		s.filter = false;
-		s.sample = 0;
-		s.max_level = 0;
-		s.env1 = 0;
-		s.texture1 = NULL;
 		float x0, y0, x1, y1;
 		zoomed_rect(c, w, h, x0, y0, x1, y1);
-		const float white4[4] = {1, 1, 1, 1}, white3[3] = {1, 1, 1};
-		draw_texture_rect(c, s, x0, y0, x1, y1, c->a.raster_pos[2], white4, white3, raster_sum(c, env));
+		if (gpu::TextureUnits() >= 2)
+			draw_fragments(c, s, env, tex, false, x0, y0, x1, y1);
+		else {
+			const float white4[4] = {1, 1, 1, 1}, white3[3] = {1, 1, 1};
+			s.tex_op = 0;
+			draw_plain(c, s, tex, x0, y0, x1, y1, white4, white3, raster_sum(c, env));
+		}
 	}
 	gpu::TextureDelete(tex);
 }
@@ -399,7 +484,10 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 	gpu::State s;
 	Env env;
 	const float ra = c->a.raster_color[3];
-	if (!make_state(c, s, env) || !alpha_passes(s, ra))
+	if (!make_state(c, s, env))
+		return true;
+	const bool plain = gpu::TextureUnits() < 2;
+	if (plain && !alpha_passes(s, ra))
 		return true;
 
 	std::vector<uint8> cov(w * h);
@@ -410,20 +498,19 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 	void *tex = gpu::TextureNew(w, h, &image[0]);
 	if (!tex)
 		return true;
-	// Where a bit is clear the alpha is zero, and the shader discards it
-	set_scissor(c, s, false);
-	s.texture = tex;
-	s.tex_op = 1;				// Modulated: white texels times the raster colour
-	s.filter = false;
-	s.sample = 0;
-	s.max_level = 0;
-	s.alpha_func = 4;			// Discard where the alpha is not above zero
-	s.alpha_ref = 0;
 	// The pixel the origin is in, not the nearest one
 	const float x0 = floorf(c->a.raster_pos[0] - xorig);
 	const float y0 = floorf(c->a.raster_pos[1] - yorig);
-	const float col[4] = {1, 1, 1, ra}, *kd = c->a.raster_color;
-	draw_texture_rect(c, s, x0, y0, x0 + w, y0 + h, c->a.raster_pos[2], col, kd, raster_sum(c, env));
+	if (!plain)
+		draw_fragments(c, s, env, tex, true, x0, y0, x0 + w, y0 + h);
+	else {
+		// Where a bit is clear the alpha is zero, and the shader discards it
+		const float col[4] = {1, 1, 1, ra}, *kd = c->a.raster_color;
+		s.tex_op = 1;				// Modulated: white texels times the raster colour
+		s.alpha_func = 4;			// Discard where the alpha is not above zero
+		s.alpha_ref = 0;
+		draw_plain(c, s, tex, x0, y0, x0 + w, y0 + h, col, kd, raster_sum(c, env));
+	}
 	gpu::TextureDelete(tex);
 	return true;
 }

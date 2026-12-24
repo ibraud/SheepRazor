@@ -697,7 +697,7 @@ get GL_BLEND_COLOR_EXT (GL_EXT_blend_color): 4
 get GL_BLEND_EQUATION_EXT (GL_EXT_blend_minmax): 1
 get GL_RESCALE_NORMAL_EXT (GL_EXT_rescale_normal): 1
 enable GL_LINE_SMOOTH (1.0): changes the drawing
-enable GL_POLYGON_SMOOTH (1.0): no change
+enable GL_POLYGON_SMOOTH (1.0): changes the drawing
 enable GL_CULL_FACE (1.0): changes the drawing
 enable GL_DEPTH_TEST (1.0): changes the drawing
 enable GL_STENCIL_TEST (1.0): changes the drawing

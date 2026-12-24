@@ -114,6 +114,7 @@ struct Drawn {
 	gpu::State s;
 	std::vector<gpu::Vertex> v;
 	int target;						// The target's number
+	std::vector<gpu::Cover> c;		// DrawCovered's, else none
 };
 static std::vector<Drawn> draws;
 static int clears = 0;
@@ -215,6 +216,17 @@ void Draw(void *target, const State &s, const Vertex *v, int n, const VertexMore
 	d.v.assign(v, v + n);
 	d.target = ((FakeTarget *)target)->id;
 	draws.push_back(d);
+}
+
+void DrawCovered(void *target, const State &s, const Vertex *v, const Cover *c, int n)
+{
+	logf(gpu_log, "DrawCovered %d: %d vertices, as the Draw that follows, with", ((FakeTarget *)target)->id, n);
+	for (int i = 0; i < n; i++)
+		logf(gpu_log, "  d %.5g %.5g %.5g %.5g  m %.5g %.5g %.5g %.5g", c[i].d[0], c[i].d[1], c[i].d[2], c[i].d[3],
+			c[i].m[0], c[i].m[1], c[i].m[2], c[i].m[3]);
+	Draw(target, s, v, n, NULL);
+	draws.back().s.cover = true;
+	draws.back().c.assign(c, c + n);
 }
 
 void Clear(void *target, bool color, bool depth, const float *argb, bool stencil, uint8 stencil_value)
@@ -974,8 +986,10 @@ static void raster()
 	draws.clear();
 	C(glPixelZoom, 2.0f, 3.0f);
 	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-	check("glDrawPixels: its image as a texture over the zoomed rectangle", draws.size() == 1 && draws[0].v.size() == 6
-		&& draws[0].s.texture != NULL && draws[0].s.tex_op == 0 && !draws[0].s.filter);
+	check("glDrawPixels: its image laid over the pixels of the zoomed rectangle", draws.size() == 1 && draws[0].v.size() == 6
+		&& draws[0].s.texture == NULL && draws[0].s.image != NULL && draws[0].s.image_mode == gpu::IMAGE_COLOR
+		&& draws[0].s.image_rect[0] == 16.46875f && draws[0].s.image_rect[1] == 23.53125f
+		&& draws[0].s.image_rect[2] == 0.25f && draws[0].s.image_rect[3] == -1.0f / 3);
 	if (draws.size() == 1 && draws[0].v.size() == 6)
 		// Zoomed, the rectangle lies 15/32 of a pixel on, so that a pixel takes the source pixel
 		// its near edge is in, as Apple's does
@@ -994,8 +1008,9 @@ static void raster()
 	C(glRasterPos2f, -1.0f, -1.0f);
 	draws.clear();
 	C(glBitmap, 8, 1, 0.0f, 0.0f, 10.0f, 0.0f, bytes({0xf0, 0, 0, 0}));
-	check("glBitmap: a texture of its bits, in the raster colour", draws.size() == 1 && draws[0].s.tex_op == 1
-		&& draws[0].v[0].kg == 1 && draws[0].v[0].kr == 0 && draws[0].s.alpha_func == 4);
+	check("glBitmap: its bits as a mask over the pixels, in the raster colour", draws.size() == 1 && draws[0].s.texture == NULL
+		&& draws[0].s.image != NULL && draws[0].s.image_mode == gpu::IMAGE_MASK && draws[0].v[0].g == 1 && draws[0].v[0].r == 0
+		&& draws[0].s.alpha_func == 0 && draws[0].s.image_rect[2] == 0.125f && draws[0].s.image_rect[3] == -1);
 	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bytes({0xf0, 0, 0, 0}));
 	check("...then the position has moved by xmove", draws.size() == 2 && draws[1].v[0].x == 10);
 	C(glColor4f, 1.0f, 1.0f, 1.0f, 1.0f);
@@ -1095,36 +1110,39 @@ static void blending_and_logic_ops()
 	C(glBlendFunc, GL_DST_COLOR, GL_SRC_COLOR);
 	check("glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR)", C(glGetError) == 0 && get_int(GL_BLEND_DST) == GL_SRC_COLOR);
 
-	// Logic ops: one blend each, but two that take a second pass
+	// Logic ops (OpenGL 1.2.1, 4.1.9): bit by bit on the target's numbers. Those that
+	// need neither the fragment's bits nor the target's are a blend; the rest are the
+	// GPU's logic op (State::logic_op, 1 for GL_CLEAR to 16 for GL_SET), with no blending.
 	check("the logic op starts as GL_COPY", get_int(GL_LOGIC_OP_MODE) == GL_COPY && get_int(GL_COLOR_LOGIC_OP) == 0);
 	C(glEnable, GL_BLEND);
 	C(glEnable, GL_COLOR_LOGIC_OP);
 	using namespace gpu;
 	static const struct { uint32 op; int mode, src, dst; } ops[] = {
 		{GL_CLEAR, SRC_DRAWN, BF_ZERO, BF_ZERO}, {GL_COPY, SRC_DRAWN, BF_ONE, BF_ZERO},
-		{GL_XOR, SRC_DRAWN, BF_ONE_MINUS_DST_COLOR, BF_ONE_MINUS_SRC_COLOR}, {GL_NOR, SRC_INVERTED, BF_ONE_MINUS_DST_COLOR, BF_ZERO},
-		{GL_INVERT, SRC_ONE, BF_ONE_MINUS_DST_COLOR, BF_ZERO}, {GL_SET, SRC_ONE, BF_ONE, BF_ZERO}
+		{GL_INVERT, SRC_ONE, BF_ONE_MINUS_DST_COLOR, BF_ZERO}, {GL_SET, SRC_ONE, BF_ONE, BF_ZERO},
+		{0x1505 /* GL_NOOP */, SRC_DRAWN, BF_ZERO, BF_ONE}
 	};
 	for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
 		C(glLogicOp, ops[i].op);
 		d = one_triangle();
-		check("a logic op in one blend, in place of the blending that is on", get_int(GL_LOGIC_OP_MODE) == (int)ops[i].op && d
-			&& d->s.src_mode == ops[i].mode && d->s.src_factor == ops[i].src && d->s.dst_factor == ops[i].dst);
+		check("a logic op that is a blend, in place of the blending that is on", get_int(GL_LOGIC_OP_MODE) == (int)ops[i].op && d
+			&& d->s.src_mode == ops[i].mode && d->s.src_factor == ops[i].src && d->s.dst_factor == ops[i].dst && d->s.logic_op == 0);
 	}
-	C(glLogicOp, GL_NAND);
-	draws.clear();
-	triangle();
-	check("GL_NAND: GL_AND, then GL_INVERT over the same triangles", draws.size() == 2
-		&& draws[0].s.src_factor == BF_DST_COLOR && draws[0].s.dst_factor == BF_ZERO && draws[0].s.src_mode == SRC_DRAWN
-		&& draws[1].s.src_factor == BF_ONE_MINUS_DST_COLOR && draws[1].s.src_mode == SRC_ONE
-		&& draws[1].v.size() == draws[0].v.size());
-	C(glLogicOp, GL_OR_REVERSE);
-	draws.clear();
-	triangle();
-	check("GL_OR_REVERSE: GL_INVERT, then GL_OR", draws.size() == 2 && draws[0].s.src_mode == SRC_ONE
-		&& draws[1].s.src_factor == BF_ONE_MINUS_DST_COLOR && draws[1].s.dst_factor == BF_ONE && draws[1].s.src_mode == SRC_DRAWN);
+	static const uint32 bitwise[] = {0x1501, 0x1502, 0x1504, GL_XOR, 0x1507, GL_NOR, 0x1509, GL_OR_REVERSE, 0x150c, 0x150d, GL_NAND};
+	for (size_t i = 0; i < sizeof(bitwise) / sizeof(bitwise[0]); i++) {
+		C(glLogicOp, bitwise[i]);
+		draws.clear();
+		triangle();
+		check("a logic op on the bits: the GPU's, in one pass, unblended", draws.size() == 1
+			&& draws[0].s.logic_op == bitwise[i] - GL_CLEAR + 1 && draws[0].s.src_mode == SRC_DRAWN
+			&& draws[0].s.src_factor == BF_ONE && draws[0].s.dst_factor == BF_ZERO && draws[0].s.blend_op == BO_ADD);
+	}
+	C(glDisable, GL_COLOR_LOGIC_OP);
+	d = one_triangle();
+	check("GL_COLOR_LOGIC_OP off: no logic op reaches the GPU", d && d->s.logic_op == 0);
+	C(glEnable, GL_COLOR_LOGIC_OP);
 	C(glLogicOp, 0x1510);
-	check("a logic op there is not: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM && get_int(GL_LOGIC_OP_MODE) == GL_OR_REVERSE);
+	check("a logic op there is not: GL_INVALID_ENUM", C(glGetError) == GL_INVALID_ENUM && get_int(GL_LOGIC_OP_MODE) == GL_NAND);
 	C(glLogicOp, GL_COPY);
 	C(glDisable, GL_COLOR_LOGIC_OP);
 	C(glDisable, GL_BLEND);
@@ -1349,7 +1367,7 @@ static void points_and_lines()
 	static const struct { float size, x, y; int x0, x1; const char *what; } points[] = {
 		{3, 20.5f, 10.5f, 19, 22, "a point of 3 at a pixel's centre"}, {3, 20, 10, 19, 22, "...and at its corner: the same pixels"},
 		{2.5f, 20.5f, 10.5f, 19, 22, "2.5 is 3"}, {2.4f, 20.5f, 10.5f, 20, 22, "2.4 is 2, up and right of the centre"},
-		{0.2f, 20.5f, 10.5f, 20, 21, "0.2 is 1"}, {60, 20.5f, 10.5f, -9, 51, "60 is 60, past GL_POINT_SIZE_RANGE"}
+		{0.2f, 20.5f, 10.5f, 20, 21, "0.2 is 1"}, {60, 20.5f, 10.5f, -4, 46, "60 is 50, the greatest of GL_POINT_SIZE_RANGE (OpenGL 1.2.1, 3.3)"}
 	};
 	for (size_t i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
 		C(glPointSize, points[i].size);
@@ -1375,25 +1393,34 @@ static void points_and_lines()
 	C(glBegin, GL_POINTS);
 	C(glVertex2f, 20.0f, 10.0f);
 	C(glEnd);
-	bool ok = draws.size() == 1;
+	bool ok = draws.size() == 1 && draws[0].s.cover && draws[0].v.size() == 6 && draws[0].c.size() == 6;
 	if (ok) {
-		// A disc of radius 3.5 at full alpha, fading to nothing at 4.5
+		// The disc of radius 4 is the GPU's to cut out: two triangles a pixel
+		// wider all round, each vertex with its place from the centre and the radius
 		bounds(draws[0], x0, y0, x1, y1);
-		ok = near(x0, 15.5) && near(x1, 24.5);
-		for (size_t i = 0; i < draws[0].v.size() && ok; i++) {
+		ok = near(x0, 15) && near(x1, 25) && near(y0, 33) && near(y1, 43);
+		for (size_t i = 0; i < 6 && ok; i++) {
 			const gpu::Vertex &v = draws[0].v[i];
-			const double r = sqrt((v.x - 20) * (v.x - 20) + (v.y - 38) * (v.y - 38));
-			ok = (near(r, 4.5, 1e-3) && v.a == 0) || (r < 3.501 && v.a == 1);
+			const gpu::Cover &c = draws[0].c[i];
+			ok = c.m[0] == gpu::COVER_DISC && c.d[2] == 4 && near(c.d[0], v.x - 20) && near(c.d[1], v.y - 38) && v.a == 1;
 		}
 	}
-	check("a smooth point: a disc whose alpha fades over the pixel on its edge", ok);
+	check("a smooth point: a disc of its size, drawn by coverage", ok);
+	C(glPointSize, 60.0f);
+	draws.clear();
+	C(glBegin, GL_POINTS);
+	C(glVertex2f, 20.0f, 10.0f);
+	C(glEnd);
+	check("a smooth point of 60 is one of 50", draws.size() == 1 && draws[0].c.size() == 6 && draws[0].c[0].d[2] == 25);
 	C(glDisable, GL_POINT_SMOOTH);
 	C(glPointSize, 1.0f);
 
 	static const struct { float width, y; int y0, y1; const char *what; } lines[] = {
 		{1, 10.5f, 10, 11, "a line of 1 through pixel centres"}, {1, 10, 10, 11, "...and along their edge: the row above"},
 		{2, 10.5f, 10, 12, "2: its row and the one above"}, {3, 10.5f, 9, 12, "3: one more below"},
-		{4, 10.5f, 9, 13, "4: one below, two above"}, {2.5f, 10.5f, 9, 12, "2.5 is 3"}, {20, 10.5f, 1, 21, "20 is 20, past GL_LINE_WIDTH_RANGE"}
+		{4, 10.5f, 9, 13, "4: one below, two above"}, {2.5f, 10.5f, 9, 12, "2.5 is 3"}, {20, 10.5f, 6, 16, "20 is 10, the greatest of GL_LINE_WIDTH_RANGE (3.4.2)"},
+		{2, 10.2f, 9, 11, "2, the line in its row's lower half: that row and the one below"},
+		{4, 10.9f, 9, 13, "4, the line in its row's upper half: two rows either side"}
 	};
 	for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
 		C(glLineWidth, lines[i].width);
@@ -1420,9 +1447,9 @@ static void points_and_lines()
 	ok = draws.size() == 1;
 	if (ok) {
 		bounds(draws[0], x0, y0, x1, y1);
-		ok = near(x0, 20 + 1.0 / 64) && near(x1, 24 + 1.0 / 64) && y0 == 18 && y1 == 43;
+		ok = near(x0, 19.5 + 1.0 / 64) && near(x1, 23.5 + 1.0 / 64) && y0 == 18 && y1 == 43;
 	}
-	check("a steep line is as wide in x: its column and the one to the right", ok);
+	check("a steep line is as wide in x, half either side of it", ok);
 	C(glLineWidth, 0.0f);
 	check("glLineWidth(0): GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE && get_f(GL_LINE_WIDTH) == 2);
 	check("GL_LINE_WIDTH_RANGE as Apple's gives it", get_f(GL_LINE_WIDTH_RANGE, 1) == 10);
@@ -1433,17 +1460,112 @@ static void points_and_lines()
 	C(glVertex2f, 5.0f, 10.0f);
 	C(glVertex2f, 30.0f, 10.0f);
 	C(glEnd);
-	ok = draws.size() == 1 && draws[0].v.size() == 18;
+	ok = draws.size() == 1 && draws[0].s.cover && draws[0].v.size() == 6 && draws[0].c.size() == 6;
 	if (ok) {
+		// The rectangle 4 wide round the line, a pixel more all round, each
+		// vertex with its distances inside the two sides and the two ends
 		bounds(draws[0], x0, y0, x1, y1);
-		ok = near(y0, 38 - 2.5) && near(y1, 38 + 2.5);
-		for (size_t i = 0; i < 18 && ok; i++) {
+		ok = near(y0, 38 - 3) && near(y1, 38 + 3) && near(x0, 4) && near(x1, 31);
+		for (size_t i = 0; i < 6 && ok; i++) {
 			const gpu::Vertex &v = draws[0].v[i];
-			const double off = fabs(v.y - 38);
-			ok = (near(off, 2.5) && v.a == 0) || (near(off, 1.5) && v.a == 1);
+			const gpu::Cover &c = draws[0].c[i];
+			ok = near(c.d[0] + c.d[1], 4) && near(fabs(c.d[0] - c.d[1]), 6) && near(c.d[2], v.x - 5) && near(c.d[3], 30 - v.x)
+				&& near(c.m[0], 1.5708, 1e-3) && near(c.m[1], 4.7124, 1e-3) && c.m[2] == 0 && near(c.m[3], 3.1416, 1e-3);
 		}
 	}
-	check("a smooth line: as wide as given, alpha fading over the pixels on its edges", ok);
+	check("a smooth line: the rectangle of its width, drawn by coverage", ok);
+	C(glLineWidth, 20.0f);
+	draws.clear();
+	C(glBegin, GL_LINES);
+	C(glVertex2f, 5.0f, 10.0f);
+	C(glVertex2f, 30.0f, 10.0f);
+	C(glEnd);
+	check("a smooth line of 20 is one of 10", draws.size() == 1 && draws[0].c.size() == 6 && near(draws[0].c[0].d[0] + draws[0].c[0].d[1], 10));
+	C(glLineWidth, 1.0f);
+	// A smooth stippled line: the pattern counts along its length, not its longer side (3.4.2)
+	C(glEnable, 0x0b24);				// GL_LINE_STIPPLE
+	C(glLineStipple, 1, 0x00ff);
+	draws.clear();
+	C(glBegin, GL_LINES);
+	C(glVertex2f, 2.0f, 2.0f);
+	C(glVertex2f, 32.0f, 42.0f);		// 30 by 40: 50 long, so bits 0 to 7 three times and two more
+	C(glEnd);
+	check("a smooth stippled line: 8 units on, 8 off, along its length", draws.size() == 1 && draws[0].c.size() == 4 * 6
+		&& near(draws[0].c[0].d[2] + draws[0].c[0].d[3], 8, 1e-3) && near(draws[0].c[18].d[2] + draws[0].c[18].d[3], 2, 1e-3));
+	C(glDisable, GL_LINE_SMOOTH);
+	draws.clear();
+	C(glBegin, GL_LINES);
+	C(glVertex2f, 2.0f, 2.0f);
+	C(glVertex2f, 32.0f, 42.0f);
+	C(glEnd);
+	check("...and plain, along its longer side: 40 pixels", draws.size() == 1 && draws[0].v.size() == 3 * 6 && !draws[0].s.cover);
+	// The edges of a polygon drawn as lines are stippled too, the pattern running on round them (3.5.4)
+	C(glPolygonMode, GL_FRONT_AND_BACK, 0x1b01);		// GL_LINE
+	C(glLineStipple, 1, 0x0f0f);
+	draws.clear();
+	C(glBegin, GL_TRIANGLES);
+	C(glVertex2f, 10.0f, 10.0f);
+	C(glVertex2f, 22.0f, 10.0f);
+	C(glVertex2f, 22.0f, 22.0f);
+	C(glEnd);
+	// 12 + 12 + 12 pixels: on at 0-3, 8-11, 16-19, 24-27, 32-35, each within one edge or split at a corner
+	check("a polygon's edges as lines take the line stipple", draws.size() == 1 && draws[0].v.size() == 5 * 6);
+	C(glPolygonMode, GL_FRONT_AND_BACK, 0x1b02);		// GL_FILL
+	C(glDisable, 0x0b24);
+
+	// GL_POLYGON_SMOOTH (3.5.1): the polygon by coverage, its triangles a pixel wider along its edges
+	C(glEnable, 0x0b41);
+	draws.clear();
+	C(glBegin, GL_TRIANGLES);
+	C(glVertex2f, 10.0f, 10.0f);
+	C(glVertex2f, 30.0f, 10.0f);
+	C(glVertex2f, 10.0f, 30.0f);
+	C(glEnd);
+	ok = draws.size() == 1 && draws[0].s.cover && draws[0].v.size() == 3 && draws[0].c.size() == 3;
+	if (ok) {
+		bounds(draws[0], x0, y0, x1, y1);
+		// The right angle moves out a pixel each way; the two sharp corners further
+		ok = near(x0, 9) && near(y1, 39) && x1 > 31 && y0 < 17;
+		int edges = 0;
+		for (int k = 0; k < 4; k++)
+			edges += draws[0].c[0].m[k] >= 0;
+		ok = ok && edges == 3;
+		for (size_t i = 0; i < 3 && ok; i++) {
+			// Each vertex is a pixel outside two of the edges, and the distances are from the edges as given
+			const gpu::Vertex &v = draws[0].v[i];
+			const gpu::Cover &c = draws[0].c[i];
+			const float want[3] = {v.x - 10, 38 - v.y, (float)((30 - v.x + v.y - 38) / sqrt(2.0))};	// Left, bottom, slanted
+			int found = 0, outside = 0;
+			for (int k = 0; k < 4; k++)
+				for (int e = 0; e < 3; e++)
+					if (c.m[k] >= 0 && near(c.d[k], want[e], 1e-3)) {
+						found++;
+						outside += near(c.d[k], -1, 1e-3);
+						break;
+					}
+			ok = found == 3 && outside == 2;
+		}
+	}
+	check("GL_POLYGON_SMOOTH: a triangle by coverage, with its three edges", ok);
+	draws.clear();
+	C(glBegin, GL_QUADS);
+	C(glVertex2f, 10.0f, 10.0f);
+	C(glVertex2f, 30.0f, 10.0f);
+	C(glVertex2f, 30.0f, 30.0f);
+	C(glVertex2f, 10.0f, 30.0f);
+	C(glEnd);
+	ok = draws.size() == 1 && draws[0].s.cover && draws[0].v.size() == 12;
+	if (ok) {
+		bounds(draws[0], x0, y0, x1, y1);
+		ok = near(x0, 9) && near(x1, 31) && near(y0, 17) && near(y1, 39);
+		for (size_t i = 0; i < 12 && ok; i++)
+			for (int k = 0; k < 4; k++)
+				ok = ok && draws[0].c[i].m[k] >= 0;
+	}
+	check("...a quad: a fan round its middle, a pixel wider on the quad's edges only, each triangle with all four", ok);
+	C(glDisable, 0x0b41);
+	const Drawn *d = one_triangle();
+	check("GL_POLYGON_SMOOTH off: plain triangles", d && !d->s.cover && d->c.empty());
 	C(glDisable, GL_LINE_SMOOTH);
 	C(glMatrixMode, GL_PROJECTION);
 	C(glPopMatrix);
@@ -1684,6 +1806,248 @@ static void auxiliary_buffers(gl::Shared *shared)
 	(void)aux3;
 }
 
+// GL_CLAMP under a linear filter reaches the border (OpenGL 1.2.1, 3.8.4 and
+// 3.8.5): the engine is told to sample such a texture by hand
+static void clamp_and_borders()
+{
+	enum { GL_TEXTURE_1D = 0x0de0, GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_CLAMP = 0x2900, GL_REPEAT = 0x2901,
+		GL_CLAMP_TO_EDGE = 0x812f, GL_TEXTURE_BORDER_COLOR = 0x1004, GL_LINEAR = 0x2601, GL_LINEAR_MIPMAP_LINEAR = 0x2703,
+		GL_NEAREST_MIPMAP_LINEAR = 0x2702, GL_TEXTURE_MAG_FILTER = 0x2800, GL_INTENSITY = 0x8049 };
+	C(glGetError);
+	C(glPushAttrib, 0xfffff);
+	const uint32 name = alloc(8);
+	C(glGenTextures, 2, name);
+	C(glBindTexture, GL_TEXTURE_2D, ReadMacInt32(name));
+	const uint32 px = alloc(4 * 36);
+	for (int i = 0; i < 36; i++)
+		WriteMacInt32(px + 4 * i, 0x10203040 + i);
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	// Every level, so that it is complete under the mipmap filters too (3.8.7)
+	C(glTexImage2D, GL_TEXTURE_2D, 1, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	C(glTexImage2D, GL_TEXTURE_2D, 2, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	C(glTexParameterfv, GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, floats({0.25f, 0.5f, 0.75f, 1}));
+	C(glEnable, GL_TEXTURE_2D);
+	const Drawn *d = one_triangle();
+	check("GL_REPEAT: the sampler's own work", d && d->s.texture && d->s.hand == 0);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+	d = one_triangle();
+	check("GL_CLAMP on s under GL_LINEAR: by hand, the border colour past the edge on s", d && d->s.hand == gpu::HAND_BORDER_S
+		&& d->s.tex_w == 4 && d->s.tex_h == 4 && d->s.border_color[0] == 0.25f && d->s.border_color[1] == 0.5f
+		&& d->s.border_color[2] == 0.75f && d->s.border_color[3] == 1 && (d->s.sample & gpu::SAMPLE_CLAMP_S)
+		&& !(d->s.sample & gpu::SAMPLE_CLAMP_T) && d->s.filter);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+	d = one_triangle();
+	check("...on both", d && d->s.hand == (gpu::HAND_BORDER_S | gpu::HAND_BORDER_T));
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	d = one_triangle();
+	check("GL_CLAMP_TO_EDGE never reaches the border", C(glGetError) == 0 && d && d->s.hand == 0
+		&& (d->s.sample & gpu::SAMPLE_CLAMP_S) && (d->s.sample & gpu::SAMPLE_CLAMP_T));
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	d = one_triangle();
+	check("GL_CLAMP under GL_NEAREST: no border", d && d->s.hand == 0);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
+	d = one_triangle();
+	check("...nor where only the levels are mixed", d && d->s.texture && d->s.hand == 0);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+	d = one_triangle();
+	check("GL_CLAMP with a linear filter for minifying alone", d && d->s.hand == gpu::HAND_BORDER_S && !d->s.filter
+		&& (d->s.sample & gpu::SAMPLE_MIN_LINEAR) && (d->s.sample & gpu::SAMPLE_MIP_LINEAR));
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	// The border colour as the texture's base format keeps a texel
+	static const struct { uint32 internal; float want[4]; const char *what; } bases[] = {
+		{GL_RGB, {0.25f, 0.5f, 0.75f, 1}, "GL_RGB: the border's alpha is 1"}, {GL_LUMINANCE, {0.25f, 0.25f, 0.25f, 1}, "GL_LUMINANCE: its red, alpha 1"},
+		{GL_ALPHA, {1, 1, 1, 0.5f}, "GL_ALPHA: its alpha alone"}, {GL_INTENSITY, {0.25f, 0.25f, 0.25f, 0.25f}, "GL_INTENSITY: its red for all four"}
+	};
+	C(glTexParameterfv, GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, floats({0.25f, 0.5f, 0.75f, 0.5f}));
+	for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); i++) {
+		C(glTexImage2D, GL_TEXTURE_2D, 0, bases[i].internal, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+		d = one_triangle();
+		check(bases[i].what, d && d->s.hand && memcmp(d->s.border_color, bases[i].want, sizeof(bases[i].want)) == 0);
+	}
+	// An image with border texels: all of it goes to the engine as one image, level beside level
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 6, 6, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	d = one_triangle();
+	int aw, ah;
+	gpu::hand_atlas_size(4, 4, false, aw, ah);
+	check("the image that holds a 4 by 4 texture's levels with their borders: 6 + 4 + 3 wide, 6 high", aw == 13 && ah == 6
+		&& gpu::hand_atlas_x(4, 1) == 6 && gpu::hand_atlas_x(4, 2) == 10);
+	check("GL_CLAMP with border texels: by hand, from that image", d && d->s.hand == (gpu::HAND_BORDER_S | gpu::HAND_TEXELS)
+		&& d->s.tex_w == 4 && d->s.tex_h == 4 && last_texture && d->s.texture == last_texture && last_texture->w == 13
+		&& last_texture->h == 6 && last_texture->level0[0] == 0x40102030 && last_texture->level0[13 + 1] == 0x47102030);
+	const FakeTexture *atlas = last_texture;
+	d = one_triangle();
+	check("...which is made once", d && d->s.texture == atlas && last_texture == atlas);
+	C(glTexSubImage2D, GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px + 4 * 35);
+	d = one_triangle();
+	check("...and again when a level changes", d && d->s.texture == last_texture && last_texture->level0[13 + 1] == 0x63102030);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+	d = one_triangle();
+	check("border texels under GL_REPEAT: never sampled", d && d->s.hand == 0 && d->s.texture != last_texture);
+	C(glDisable, GL_TEXTURE_2D);
+
+	// 1D: the border is at the two ends, and t does not count
+	C(glBindTexture, GL_TEXTURE_1D, ReadMacInt32(name + 4));
+	C(glTexImage1D, GL_TEXTURE_1D, 0, GL_RGBA, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	C(glTexParameteri, GL_TEXTURE_1D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	C(glTexParameteri, GL_TEXTURE_1D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+	C(glTexParameteri, GL_TEXTURE_1D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+	C(glEnable, GL_TEXTURE_1D);
+	d = one_triangle();
+	check("a 1D texture with GL_CLAMP: by hand along s only", d && d->s.hand == (gpu::HAND_BORDER_S | gpu::HAND_1D) && d->s.tex_w == 4
+		&& d->s.tex_h == 1);
+	C(glTexImage1D, GL_TEXTURE_1D, 0, GL_RGBA, 6, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	d = one_triangle();
+	check("...with border texels: one row of the levels and their ends", d && d->s.hand == (gpu::HAND_BORDER_S | gpu::HAND_1D | gpu::HAND_TEXELS)
+		&& last_texture && d->s.texture == last_texture && last_texture->w == 13 && last_texture->h == 1);
+	C(glDisable, GL_TEXTURE_1D);
+	C(glDeleteTextures, 2, name);
+	C(glPopAttrib);
+	check("clamp and borders: no error", C(glGetError) == 0);
+}
+
+// The fragments of glBitmap and glDrawPixels are textured and fogged like
+// a polygon's, with the raster position's texture coordinates and distance
+// (OpenGL 1.2.1, 3.6.4 and 3.7); the polygon stipple is its own step (3.5.2)
+static void pixel_fragments()
+{
+	enum { GL_POLYGON_STIPPLE = 0xb42 };
+	C(glGetError);
+	C(glPushAttrib, 0xfffff);
+	C(glMatrixMode, GL_PROJECTION);
+	C(glPushMatrix);
+	C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glPushMatrix);
+	C(glLoadIdentity);
+	const uint32 px = bytes({255, 0, 0, 255, 0, 255, 0, 255});
+	const uint32 bits = bytes({0xf0, 0, 0, 0});
+	plain_texture(300, GL_RGBA);
+	C(glEnable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glColor4f, 0.0f, 1.0f, 0.0f, 0.5f);
+	C(glTexCoord2f, 0.25f, 0.75f);
+	C(glRasterPos3f, 0.0f, 0.0f, 0.5f);
+	const Drawn *t = one_triangle();
+	void *texture = t ? t->s.texture : NULL;
+	draws.clear();
+	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	const Drawn *d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glDrawPixels with a texture on: the texture stays, and modulates each pixel", d && texture && d->s.texture == texture
+		&& d->s.image && d->s.image != texture && d->s.image_mode == (gpu::IMAGE_COLOR | gpu::IMAGE_KD)
+		&& d->s.tex_op == gpu::TEXOP_MODULATE);
+	check("...at the raster position's texture coordinates, in white", d && d->v[0].u == 0.25f && d->v[0].v == 0.75f
+		&& d->v[2].u == 0.25f && d->v[2].v == 0.75f && d->v[0].r == 1 && d->v[0].kr == 1 && d->v[0].a == 1);
+	draws.clear();
+	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bits);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glBitmap with a texture on: the texture modulates the raster colour", d && d->s.texture == texture
+		&& d->s.image_mode == gpu::IMAGE_MASK && d->v[0].u == 0.25f && d->v[0].v == 0.75f && d->v[0].kg == 1 && d->v[0].kr == 0
+		&& d->v[0].a == 0.5f);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	draws.clear();
+	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("GL_REPLACE with an RGBA texture: the pixels' alpha is replaced too", d
+		&& d->s.image_mode == (gpu::IMAGE_COLOR | gpu::IMAGE_ALPHA_ONE));
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+	// Fog by the raster position's distance: 0.5 of the way from 0 to 1
+	C(glEnable, GL_FOG);
+	C(glFogi, GL_FOG_MODE, GL_LINEAR);
+	C(glFogf, GL_FOG_START, 0.0f);
+	C(glFogf, GL_FOG_END, 1.0f);
+	C(glFogfv, GL_FOG_COLOR, floats({1, 0, 0.5f, 1}));
+	C(glRasterPos3f, 0.0f, 0.0f, -0.75f);
+	draws.clear();
+	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glDrawPixels, textured and fogged: the fog after the texture", d
+		&& d->s.image_mode == (gpu::IMAGE_COLOR | gpu::IMAGE_KD | gpu::IMAGE_FOG) && (d->s.tex_op & 3) == 3
+		&& d->s.image_fog[0] == 0.75f && d->s.image_fog[1] == 0 && d->s.image_fog[2] == 0.375f && d->s.image_fog[3] == 0.25f
+		&& d->v[0].kr == 1 && d->v[0].sr == 0);
+	C(glDisable, GL_TEXTURE_2D);
+	draws.clear();
+	C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glDrawPixels, fogged alone", d && d->s.texture == NULL && d->s.image_mode == (gpu::IMAGE_COLOR | gpu::IMAGE_FOG)
+		&& d->s.image_fog[0] == 0.75f && d->s.image_fog[3] == 0.25f && d->v[0].r == 1 && d->v[0].g == 1);
+	draws.clear();
+	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bits);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glBitmap, fogged: the raster colour a quarter, the fog colour three", d && d->s.image_mode == gpu::IMAGE_MASK
+		&& d->v[0].r == 0.75f && d->v[0].g == 0.25f && d->v[0].b == 0.375f && d->v[0].a == 0.5f);
+	C(glDisable, GL_FOG);
+	C(glEnable, GL_ALPHA_TEST);
+	C(glAlphaFunc, GL_GREATER, 0.75f);
+	draws.clear();
+	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bits);
+	d = draws.size() == 1 ? &draws[0] : NULL;
+	check("glBitmap under the alpha test: the program's test, on the fragment's alpha", d && d->s.alpha_func == gpu::CMP_GT
+		&& d->s.alpha_ref == 0.75f && d->v[0].a == 0.5f);
+	C(glDisable, GL_ALPHA_TEST);
+	C(glColor4f, 1.0f, 1.0f, 1.0f, 1.0f);
+
+	// The polygon stipple: a mask over the window from its lower left corner (the target is 48 high)
+	const uint32 pattern = alloc(128);
+	for (int i = 0; i < 128; i++)
+		WriteMacInt8(pattern + i, i == 0 ? 0x80 : 0x55);
+	C(glPolygonStipple, pattern);
+	C(glEnable, GL_POLYGON_STIPPLE);
+	d = one_triangle();
+	check("GL_POLYGON_STIPPLE: the pattern repeated over the pixels, bottom row first", d && d->s.image
+		&& d->s.image_mode == (gpu::IMAGE_MASK | gpu::IMAGE_REPEAT) && d->s.image_rect[0] == 0 && d->s.image_rect[1] == 48
+		&& d->s.image_rect[2] == 1.0f / 32 && d->s.image_rect[3] == -1.0f / 32 && last_texture && d->s.image == last_texture
+		&& last_texture->w == 32 && last_texture->level0[0] == 0xffffffffu && last_texture->level0[1] == 0x00ffffffu);
+	check("...which takes neither unit 1 nor the alpha test", d && d->s.env1 == 0 && d->s.texture1 == NULL && d->s.alpha_func == 0);
+	if (gpu_units >= 2) {
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+		plain_texture(301, GL_RGBA);
+		C(glEnable, GL_TEXTURE_2D);
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
+		C(glEnable, GL_TEXTURE_2D);
+		d = one_triangle();
+		check("stippled with both texture units in use", d && d->s.texture && d->s.texture1 && d->s.env1 == gpu::ENV1_MODULATE
+			&& d->s.image_mode == (gpu::IMAGE_MASK | gpu::IMAGE_REPEAT) && d->s.image != d->s.texture1);
+		C(glMultiTexCoord2fARB, GL_TEXTURE1_ARB, 0.125f, 0.5f);
+		C(glRasterPos3f, 0.0f, 0.0f, 0.5f);
+		draws.clear();
+		C(glDrawPixels, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+		d = draws.size() == 1 ? &draws[0] : NULL;
+		check("glDrawPixels with two units: unit 1 at its own raster coordinates, and no stipple", d && d->s.texture1
+			&& d->s.image_mode == (gpu::IMAGE_COLOR | gpu::IMAGE_KD) && d->v[0].u1 == 0.125f && d->v[0].v1 == 0.5f && d->v[0].g1 == 1);
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+		C(glDisable, GL_TEXTURE_2D);
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
+		C(glDisable, GL_TEXTURE_2D);
+	}
+	draws.clear();
+	C(glBegin, GL_LINES);
+	C(glVertex2f, -0.5f, -0.5f);
+	C(glVertex2f, 0.5f, 0.5f);
+	C(glEnd);
+	check("lines are not stippled by it", draws.size() == 1 && draws[0].s.image_mode == 0);
+	C(glEnable, 0xb41);		// GL_POLYGON_SMOOTH
+	draws.clear();
+	triangle();
+	check("a smooth polygon is", draws.size() == 1 && !draws[0].c.empty()
+		&& draws[0].s.image_mode == (gpu::IMAGE_MASK | gpu::IMAGE_REPEAT));
+	C(glDisable, 0xb41);
+	C(glDisable, GL_POLYGON_STIPPLE);
+	d = one_triangle();
+	check("off: no picture over the pixels", d && d->s.image == NULL && d->s.image_mode == 0);
+	C(glMatrixMode, GL_PROJECTION);
+	C(glPopMatrix);
+	C(glMatrixMode, GL_MODELVIEW);
+	C(glPopMatrix);
+	C(glPopAttrib);
+	check("pixel fragments: no error", C(glGetError) == 0);
+}
+
 int main(int argc, char **argv)
 {
 	dumping = argc > 1 && strcmp(argv[1], "dump") == 0;
@@ -1722,6 +2086,8 @@ int main(int argc, char **argv)
 		hints_and_normals();
 		points_and_lines();
 		auxiliary_buffers(shared);
+		clamp_and_borders();
+		pixel_fragments();
 	}
 
 	// The extensions named start with Apple's 17, in Apple's order and with

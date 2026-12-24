@@ -83,7 +83,8 @@ for s in formats store tex buf plain aux; do
 done
 out="${TMPDIR:-/tmp}/opengl_test_coverage"
 c++ -std=c++11 -O2 -Wall -I. -I../../tools/gl/gltest -o "$out" test_coverage.cpp ../../SheepRazor/src/opengl/gl_*.cpp
-"$out" > "$out.txt"
+# On Windows the program writes its lines with a carriage return
+"$out" | tr -d '\r' > "$out.txt"
 if diff coverage.txt "$out.txt" > "$out.diff"; then
 	echo "coverage: $(wc -l < coverage.txt | tr -d ' ') lines, as in coverage.txt"
 else

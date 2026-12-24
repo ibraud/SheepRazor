@@ -76,6 +76,7 @@ static void sync_flags(Attribs &a)
 	a.logic_op_on = e.count(GL_COLOR_LOGIC_OP) != 0;
 	a.point_smooth = e.count(GL_POINT_SMOOTH) != 0;
 	a.line_smooth = e.count(GL_LINE_SMOOTH) != 0;
+	a.polygon_smooth = e.count(GL_POLYGON_SMOOTH) != 0;
 	a.polygon_stipple = e.count(GL_POLYGON_STIPPLE) != 0;
 	a.line_stipple = e.count(GL_LINE_STIPPLE) != 0;
 	for (int i = 0; i < 6; i++)
@@ -95,7 +96,7 @@ static void restore(Context *c, const SavedAttribs &s)
 	if (m & CURRENT_BIT) {
 		COPY(color); COPY(normal); COPY(raster_valid); COPY(raster_pos); COPY(raster_color);
 		COPY(secondary); COPY(raster_secondary);
-		COPY(k.index); COPY(k.edge_flag); COPY(k.raster_index); COPY(raster_tex);
+		COPY(k.index); COPY(k.edge_flag); COPY(k.raster_index); COPY(raster_tex); COPY(raster_tex1);
 		COPY(raster_distance); COPY(raster_w);
 		for (int i = 0; i < MAX_UNITS; i++)
 			COPY(tu[i].texcoord);
