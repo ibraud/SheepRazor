@@ -1,6 +1,21 @@
 r buffer.aux.* the same
-r accum.addneg Apple's result of glAccum(GL_ADD, -2) follows no rule found
-r accum.frombelow the same
 r buffer.none Apple's glReadPixels gives nothing more after every draw and read buffer has been chosen in turn; OpenGL's rules are used
 r buffer.front.* the same
 r buffer.both.* the same
+c 188 glAccum with an operation that is none is GL_INVALID_ENUM (4.2.4); Apple's does nothing
+r accum.double glAccum(GL_RETURN) clamps to 1 (4.2.4); Apple's lets what is over 1 wrap round
+r accum.accum a sum past what 16 bits hold stays at the end; Apple's wraps round (undefined in OpenGL)
+r accum.mult the same
+r accum.add the same
+r linestipple.repeat.high glLineStipple's factor goes up to 256 (3.4.2); Apple's to 255
+r accum.addneg the same, below -1: glAccum(GL_ADD, -2) leaves -1 here
+r accum.frombelow the same
+e glCopyPixels INVALID_ENUM ok a type that is none is an error whether or not the raster position is valid (2.5); Apple's looks at nothing when it is not
+e glReadPixels ok INVALID_ENUM stencil values are read as a bitmap (4.3.2); Apple's reads none
+r stencil.read.bitmap the same
+r depth.draw.color depths are drawn with the raster position's colour (3.6.4); Apple's draws them opaque black
+r stencil.draw.mask glDrawPixels of stencil values writes under glStencilMask (4.3.1); Apple's writes every bit
+r stipple.get.* glGetPolygonStipple packs as glPixelStore says (6.1.5); Apple's looks at none of it
+e glReadBuffer INVALID_ENUM ok glReadBuffer takes one buffer's name (4.3.2): GL_NONE is none; Apple's takes it
+e glReadBuffer INVALID_ENUM INVALID_OPERATION the same, for GL_FRONT_AND_BACK
+r buffer.read.NONE the same

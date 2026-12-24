@@ -143,11 +143,11 @@ int immediate_values(const Immediate &im, const Arg *a, float *v)
 	for (int i = 0; i < im.count; i++) {
 		const uint32 u = a[i].u;
 		switch (im.type) {
-		case GL_BYTE: { const int x = (int8)u; v[i] = normalize ? x / 127.0f : x; break; }
+		case GL_BYTE: { const int x = (int8)u; v[i] = normalize ? (2 * x + 1) / 255.0f : x; break; }
 		case GL_UNSIGNED_BYTE: v[i] = normalize ? (u & 0xff) / 255.0f : (u & 0xff); break;
-		case GL_SHORT: { const int x = (int16)u; v[i] = normalize ? x / 32767.0f : x; break; }
+		case GL_SHORT: { const int x = (int16)u; v[i] = normalize ? (2 * x + 1) / 65535.0f : x; break; }
 		case GL_UNSIGNED_SHORT: v[i] = normalize ? (u & 0xffff) / 65535.0f : (u & 0xffff); break;
-		case GL_INT: v[i] = normalize ? (float)((int32)u / 2147483647.0) : (int32)u; break;
+		case GL_INT: v[i] = normalize ? (float)((2.0 * (int32)u + 1) / 4294967295.0) : (int32)u; break;
 		case GL_UNSIGNED_INT: v[i] = normalize ? (float)(u / 4294967295.0) : u; break;
 		default: v[i] = (float)a[i].d; break;
 		}

@@ -185,10 +185,10 @@ struct Attribs {
 	light::State lit;					// Lighting and colour material
 	bool raster_valid = true;			// glRasterPos was inside the clip volume
 	float raster_pos[3] = {0, 0, 0};	// Window coordinates, y up, as glRasterPos left them
-	float raster_w = 1;					// 1 / the clip coordinate w, which is what glGet gives as the fourth
+	float raster_w = 1;					// The clip coordinate w, which is what glGet gives as the fourth
 	float raster_color[4] = {1, 1, 1, 1};
-	float raster_tex[4] = {0, 0, 0, 1};	// Unit 0's texture coordinates, divided by the clip coordinate w
-	float raster_distance = 0;			// The eye coordinate z
+	float raster_tex[4] = {0, 0, 0, 1};	// Unit 0's texture coordinates, generated and through the texture matrix
+	float raster_distance = 0;			// From the eye: the eye coordinate z without its sign
 	float zoom[2] = {1, 1};				// glPixelZoom
 	gl_image::Transfer transfer;		// glPixelTransfer
 	bool polygon_stipple = false;		// GL_POLYGON_STIPPLE
@@ -205,7 +205,7 @@ struct Attribs {
 	float clip_plane[6][4] = {};	// User clip planes in eye coordinates, as glClipPlane left them
 	bool clip_on[6] = {};
 	uint32 blend_equation = GL_FUNC_ADD_EXT;	// glBlendEquationEXT
-	float blend_color[4] = {0, 0, 0, 0};		// glBlendColorEXT: kept; no blend factor reads it (see on_BlendFunc)
+	float blend_color[4] = {0, 0, 0, 0};		// glBlendColor: what the constant blend factors stand for
 	bool logic_op_on = false;			// GL_COLOR_LOGIC_OP
 	uint32 logic_op = GL_COPY;
 	bool rescale_normal = false;		// GL_RESCALE_NORMAL_EXT
@@ -227,7 +227,6 @@ struct ClientAttribs {
 	int32 pack_alignment = 4, pack_row_length = 0, pack_skip_rows = 0, pack_skip_pixels = 0;
 	bool unpack_swap = false, pack_swap = false;
 	bool unpack_lsb = false, pack_lsb = false;           // unpack_lsb: the bit order of glBitmap
-	int32 pack_swap_given = 0, pack_lsb_given = 0;       // What glGet answers: the numbers as given
 };
 
 // What glPushAttrib and glPushClientAttrib keep: the state as it was, the

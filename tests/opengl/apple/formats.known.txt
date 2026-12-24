@@ -1,15 +1,19 @@
 # Where the library differs from Apple's on purpose, or where Apple's result follows no rule found.
-# c NUMBER reason: a call's result or error. r NAME reason: a region (NAME* for every name that starts so).
-r tex.COLOR_INDEX.BITMAP Apple's gives GL_OUT_OF_MEMORY and leaves a picture of no pattern; the error is matched, the image is left as it was
-r draw.RGB.BYTE negative bytes: Apple's draws 0xfe or 0xff for them, which no rule explains; here they are 0, as OpenGL says
-r draw.RGBA.BYTE the same
-r draw.ABGR_EXT.BYTE the same
-r draw.BGR.BYTE the same
-r draw.BGRA.BYTE the same
+# c NUMBER reason: a call's result or error. e NAME OURS APPLES reason: every call of NAME with those two errors.
+# r NAME reason: a region (* in a name is anything).
 r draw.RGB.FLOAT floats over 1: Apple's lets them wrap round; here they are held at 1, as OpenGL says
 r draw.RGBA.FLOAT the same
 r draw.LUMINANCE_ALPHA.FLOAT the same
 r draw.ABGR_EXT.FLOAT the same
 r draw.BGR.FLOAT the same
 r draw.BGRA.FLOAT the same
-r read.LUMINANCE.INT Apple's gives 1 for every pixel whose sum passes the greatest int; here that greatest, as for the other types
+e glTexImage2D ok OUT_OF_MEMORY a bitmap of colour indices is an image for a texture (3.8.1); Apple's has no memory for it
+r tex.COLOR_INDEX.BITMAP the same: here the texture is the bitmap through the index maps
+e glTexImage2D INVALID_ENUM INVALID_OPERATION stencil values and depths are no format for a texture (3.8.1): GL_INVALID_ENUM
+e glReadPixels ok INVALID_ENUM stencil values are read as a bitmap (4.3.2); Apple's reads none
+r read.STENCIL_INDEX.BITMAP the same
+r draw.DEPTH_COMPONENT.* depths are drawn with the raster position's colour (3.6.4); Apple's draws them opaque black
+r *.*.BYTE a signed integer c of b bits is (2c + 1) / (2^b - 1), and what is negative is 0 (table 2.6); Apple's leaves the sign bit out and scales the rest
+r *.*.SHORT the same
+r *.*.INT the same
+r read.LUMINANCE.UNSIGNED_INT a luminance past 1 is held at the greatest value (4.3.2); Apple's sum wraps round

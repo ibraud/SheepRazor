@@ -59,6 +59,9 @@ enum {
 	BF_RAVE,						// None given: RAVE's blending, as 'blend' says
 	BF_ZERO, BF_ONE, BF_SRC_COLOR, BF_ONE_MINUS_SRC_COLOR, BF_DST_COLOR, BF_ONE_MINUS_DST_COLOR,
 	BF_SRC_ALPHA, BF_ONE_MINUS_SRC_ALPHA, BF_DST_ALPHA, BF_ONE_MINUS_DST_ALPHA,
+	// State::blend_constant, and one minus it: its colour for the colour
+	// channels and its alpha for alpha
+	BF_CONSTANT, BF_ONE_MINUS_CONSTANT,
 	BF_SRC_ALPHA_SATURATE = 13
 };
 
@@ -140,6 +143,9 @@ struct State {
 	// The texture environment colours of unit 0 and unit 1, r g b a: read
 	// only where tex_op or env1 blends
 	float env_color[4] = {0, 0, 0, 0}, env_color1[4] = {0, 0, 0, 0};
+	// What BF_CONSTANT and BF_ONE_MINUS_CONSTANT stand for, r g b a; not
+	// read unless a factor is one of them
+	float blend_constant[4] = {0, 0, 0, 0};
 };
 
 }

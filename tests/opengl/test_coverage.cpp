@@ -128,7 +128,7 @@ void Draw(void *, const State &s, const Vertex *v, int n)
 	gpu_draws++;
 	// The state field by field: the textures are pointers, and the padding is not ours
 	mix(s.z_func); mix(s.z_write); mix(s.persp_z); mix(s.blend); mix(s.texture != NULL); mix(s.filter);
-	mix(s.tex_op); mix(s.alpha_func); mix(s.alpha_ref); mix(s.src_factor); mix(s.dst_factor);
+	mix(s.tex_op); mix(s.alpha_func); mix(s.alpha_ref); mix(s.src_factor); mix(s.dst_factor); mix(s.blend_constant);
 	mix(s.color_mask_off); mix(s.sample); mix(s.max_level); mix(s.scissor); mix(s.sx); mix(s.sy); mix(s.sw);
 	mix(s.sh); mix(s.env1); mix(s.texture1 != NULL); mix(s.filter1); mix(s.sample1); mix(s.max_level1);
 	mix(s.blend_op); mix(s.src_mode); mix(s.lod_bias); mix(s.lod_bias1);

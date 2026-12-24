@@ -325,13 +325,13 @@ static uint32 on_ClearIndex(Context *c, int, const Arg *a)
 	return 0;
 }
 
-// The flag is kept as the byte given, as Apple's is: glGetIntegerv gives it back
+// A flag: on for anything but zero
 static uint32 on_EdgeFlag(Context *c, int f, const Arg *a)
 {
 	if (f == F_glEdgeFlag)
-		c->a.k.edge_flag = (uint8)a[0].u;
+		c->a.k.edge_flag = (uint8)a[0].u != 0;
 	else if (a[0].u && readable(a[0].u, 1))
-		c->a.k.edge_flag = *host_addr(a[0].u);
+		c->a.k.edge_flag = *host_addr(a[0].u) != 0;
 	return 0;
 }
 
@@ -360,14 +360,7 @@ static uint32 on_PrioritizeTextures(Context *c, int, const Arg *a)
 		const uint32 name = be32(names + 4 * i);
 		if (name == 0)
 			continue;
-		// A texture that is bound keeps its priority in Apple's 1.2.4
-		// (measured: bound, it still answers 1 after 0.5 here; not bound,
-		// it answers what was given). glTexParameter sets a bound one's.
-		bool bound = false;
-		for (const TexUnit &u : c->a.tu)
-			bound = bound || u.bound_2d == name || u.bound_1d == name;
-		if (bound)
-			continue;
+		// A bound texture's too (3.8.8); Apple's left a bound one's as it was
 		if (Texture *t = find_texture(c, name))
 			t->priority = clamp01(bef(pri + 4 * i));
 	}
@@ -395,9 +388,6 @@ const CallEntry attrib_calls[] = {
 	{F_glEdgeFlagPointer, on_ArrayPointerKept},
 	{F_glPrioritizeTextures, on_PrioritizeTextures},
 
-	// OpenGL 1.2's names of the blend calls: Apple's do nothing, only the EXT names work
-	{F_glBlendColor, on_AppleStub},
-	{F_glBlendEquation, on_AppleStub},
 	// 3D and compressed textures
 	{F_glTexImage3D, on_AppleStub},
 	{F_glTexSubImage3D, on_AppleStub},

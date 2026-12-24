@@ -87,12 +87,11 @@ static void light_param(Context *c, uint32 light, uint32 pname, const float *v, 
 		light::transform_normal(mv.m, v, l.dir, true);
 		break;
 	case GL_SPOT_EXPONENT:
-		// Over 128 is taken as 128, as Apple's does, where the specification refuses it
-		if (v[0] < 0) {
+		if (v[0] < 0 || v[0] > 128) {		// 2.13.1: from 0 to 128
 			set_error(c, GL_INVALID_VALUE);
 			return;
 		}
-		l.exponent = v[0] > 128 ? 128 : v[0];
+		l.exponent = v[0];
 		break;
 	case GL_SPOT_CUTOFF:
 		if ((v[0] < 0 || v[0] > 90) && v[0] != 180) {

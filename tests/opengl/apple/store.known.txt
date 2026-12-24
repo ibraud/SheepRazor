@@ -1,7 +1,29 @@
-r unpack.swap.tex Apple's gives GL_OUT_OF_MEMORY for a texture image with GL_UNPACK_SWAP_BYTES and leaves a picture of no pattern; the error is matched, the image is left as it was
+r unpack.swap.tex a texture image is unpacked as any image, bytes swapped when GL_UNPACK_SWAP_BYTES says (3.8.1); Apple's gives GL_OUT_OF_MEMORY and leaves a picture of no pattern
 r unpack.swap.tex16 the same
 r map.index.itoi Apple's result for GL_PIXEL_MAP_I_TO_I with an index offset follows no rule found; OpenGL's is used
 r zoom.25 a zoom of 0.75 down: Apple's takes source rows 0, 1 and 3; here each pixel takes the row its centre is in
 r bitmap.scissor Of a bitmap that crosses the scissor box Apple's draws three pixels of one row, in no pattern found; here the part inside is drawn, as OpenGL says (kept on purpose: the owner's decision of 2026-12-23)
 r bitmap.textured Apple's textures a bitmap's fragments with the raster position's texture coordinates, as OpenGL says; here they are never textured
 r draw.textured the same, for glDrawPixels
+c 154 GL_PACK_SWAP_BYTES is a flag, on for anything but zero (3.6.1); Apple's refuses a negative number
+c 168 the same, for GL_PACK_LSB_FIRST
+r store.pack.SWAP_BYTES.* glGet answers the flag (6.1.2); Apple's the number that was given
+r store.pack.LSB_FIRST.* the same
+r zoom.set glGet answers the zoom as set; Apple's without its fraction
+r zoom.sety the same
+r raster.3f.distance the distance from the eye has no sign (2.12); Apple's gives the eye coordinate z
+r raster.4f.pos the raster position's fourth value is the clip coordinate w (2.12); Apple's gives 1/w
+r raster.left.pos the same
+r raster.left.moved.pos the same
+r raster.far.pos the same
+r raster.4f.tex the texture coordinates are a vertex's (2.12); Apple's divides s, t and q by the clip coordinate w
+e glTexImage2D ok OUT_OF_MEMORY the same, and a bitmap of colour indices is an image for a texture
+e glDrawPixels INVALID_ENUM INVALID_OPERATION a format that is none is GL_INVALID_ENUM (2.5)
+e glReadPixels INVALID_ENUM INVALID_OPERATION the same
+r unpack.swap.565 a packed pixel is one value of its type, and its bytes are swapped as any other's (3.6.4); Apple's does not swap them
+r unpack.swap.8888 the same
+r pack.swap.565 the same, on the way out (4.3.2)
+r pack.swap.8888 the same
+r pack.swap.int swapping changes the order of a value's bytes and nothing else; Apple's scales signed values otherwise when it swaps
+r pack.swap.byte the same
+r map.color.* a colour's entry in a map is the colour times the size less one, rounded (3.6.5), and a component is kept as the nearest of its 8 bits (2.13.9); Apple's cuts both off

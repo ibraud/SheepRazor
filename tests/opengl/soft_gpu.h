@@ -77,7 +77,7 @@ static void sample(const Texture *t, float u, float v, bool linear, uint8 bits, 
 		out[i] = (a[i] * (1 - ax) + b[i] * ax) * (1 - ay) + (c[i] * (1 - ax) + d[i] * ax) * ay;
 }
 
-static void factor(uint8 f, const float *src, const float *dst, float *out)
+static void factor(uint8 f, const float *src, const float *dst, const float *constant, float *out)
 {
 	float v[4] = {0, 0, 0, 0};
 	switch (f) {
@@ -90,6 +90,8 @@ static void factor(uint8 f, const float *src, const float *dst, float *out)
 	case gpu::BF_ONE_MINUS_SRC_ALPHA: v[0] = v[1] = v[2] = v[3] = 1 - src[3]; break;
 	case gpu::BF_DST_ALPHA: v[0] = v[1] = v[2] = v[3] = dst[3]; break;
 	case gpu::BF_ONE_MINUS_DST_ALPHA: v[0] = v[1] = v[2] = v[3] = 1 - dst[3]; break;
+	case gpu::BF_CONSTANT: for (int i = 0; i < 4; i++) v[i] = constant[i]; break;
+	case gpu::BF_ONE_MINUS_CONSTANT: for (int i = 0; i < 4; i++) v[i] = 1 - constant[i]; break;
 	case gpu::BF_SRC_ALPHA_SATURATE: { const float m = src[3] < 1 - dst[3] ? src[3] : 1 - dst[3]; v[0] = v[1] = v[2] = m; v[3] = 1; break; }
 	}
 	for (int i = 0; i < 4; i++)
@@ -161,12 +163,25 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 
 	const uint32 old = t->color[at];
 	float dst[4] = {((old >> 16) & 255) / 255.0f, ((old >> 8) & 255) / 255.0f, (old & 255) / 255.0f, (old >> 24) / 255.0f};
-	if (s.src_factor != gpu::BF_RAVE && !(s.src_factor == gpu::BF_ONE && s.dst_factor == gpu::BF_ZERO)) {
-		float fs[4], fd[4];
-		factor(s.src_factor, c, dst, fs);
-		factor(s.dst_factor, c, dst, fd);
+	// The colour as drawn, one minus it, or one (State::src_mode)
+	if (s.src_mode == gpu::SRC_INVERTED || s.src_mode == gpu::SRC_ONE)
 		for (int i = 0; i < 4; i++)
-			c[i] = clamp01(c[i] * fs[i] + dst[i] * fd[i]);
+			c[i] = s.src_mode == gpu::SRC_ONE ? 1 : 1 - c[i];
+	if (s.src_factor != gpu::BF_RAVE
+			&& !(s.src_factor == gpu::BF_ONE && s.dst_factor == gpu::BF_ZERO && s.blend_op <= gpu::BO_SUBTRACT)) {
+		float fs[4], fd[4];
+		factor(s.src_factor, c, dst, s.blend_constant, fs);
+		factor(s.dst_factor, c, dst, s.blend_constant, fd);
+		for (int i = 0; i < 4; i++) {
+			const float a = c[i] * fs[i], b = dst[i] * fd[i];
+			switch (s.blend_op) {
+			case gpu::BO_SUBTRACT: c[i] = clamp01(a - b); break;
+			case gpu::BO_REVERSE_SUBTRACT: c[i] = clamp01(b - a); break;
+			case gpu::BO_MIN: c[i] = c[i] < dst[i] ? c[i] : dst[i]; break;
+			case gpu::BO_MAX: c[i] = c[i] > dst[i] ? c[i] : dst[i]; break;
+			default: c[i] = clamp01(a + b); break;
+			}
+		}
 	}
 	for (int i = 0; i < 4; i++)
 		if (s.color_mask_off & (1 << i))

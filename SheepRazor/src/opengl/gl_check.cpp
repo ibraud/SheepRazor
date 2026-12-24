@@ -63,16 +63,21 @@ uint32 check_ClientState(Context *, int, const Arg *a)
 	return client_array(a[0].u) ? 0 : E;
 }
 
-// The source factors and the destination factors of OpenGL 1.1. Apple's
-// software renderer names GL_EXT_blend_color and still refuses the
-// constant factors.
+// Every factor is taken as the source's and as the destination's: those of
+// table 4.1 and table 4.2, the four constant ones of EXT_blend_color, and
+// each side's in the other's place, as OpenGL 1.4 and later have it (1.2.1
+// keeps GL_SRC_COLOR from the source and GL_DST_COLOR and
+// GL_SRC_ALPHA_SATURATE from the destination; the GPU draws them all).
+// Apple's software renderer refused the constant ones.
+inline bool blend_factor(uint32 f)
+{
+	return f == GL_ZERO || f == GL_ONE || (f >= GL_SRC_COLOR && f <= GL_SRC_ALPHA_SATURATE)
+		|| (f >= GL_CONSTANT_COLOR_EXT && f <= GL_ONE_MINUS_CONSTANT_ALPHA_EXT);
+}
+
 uint32 check_BlendFunc(Context *, int, const Arg *a)
 {
-	const uint32 s = a[0].u, d = a[1].u;
-	const bool src_ok = s == GL_ZERO || s == GL_ONE || s == GL_DST_COLOR || s == GL_ONE_MINUS_DST_COLOR
-		|| (s >= GL_SRC_ALPHA && s <= GL_ONE_MINUS_DST_ALPHA) || s == GL_SRC_ALPHA_SATURATE;
-	const bool dst_ok = d == GL_ZERO || d == GL_ONE || (d >= GL_SRC_COLOR && d <= GL_ONE_MINUS_DST_ALPHA);
-	return src_ok && dst_ok ? 0 : E;
+	return blend_factor(a[0].u) && blend_factor(a[1].u) ? 0 : E;
 }
 
 uint32 check_CompareFunc(Context *, int, const Arg *a)
@@ -106,17 +111,19 @@ uint32 check_MatrixMode(Context *, int, const Arg *a)
 }
 
 // There are no right buffers. A buffer that is not a name at all is
-// GL_INVALID_ENUM, one the drawable lacks GL_INVALID_OPERATION.
+// GL_INVALID_ENUM, one the drawable lacks GL_INVALID_OPERATION (4.2.1,
+// 4.3.2). glReadBuffer takes neither GL_NONE nor GL_FRONT_AND_BACK,
+// which name no one buffer.
 uint32 check_Buffer(Context *c, int f, const Arg *a)
 {
 	const uint32 b = a[0].u;
+	if (f == F_glReadBuffer && (b == GL_FRONT_AND_BACK || b == GL_NONE))
+		return E;
 	if (b >= GL_AUX0 && b < GL_AUX0 + 4)		// The four names Apple's has
 		return b < GL_AUX0 + AUX_BUFFERS ? 0 : O;
 	if (b != GL_NONE && (b < GL_FRONT_LEFT || b > GL_FRONT_AND_BACK))
 		return E;
 	if (b == GL_RIGHT || b == GL_FRONT_RIGHT || b == GL_BACK_RIGHT)
-		return O;
-	if (f == F_glReadBuffer && b == GL_FRONT_AND_BACK)
 		return O;
 	if (!c->format.double_buffer && (b == GL_BACK || b == GL_BACK_LEFT))
 		return O;
@@ -132,7 +139,7 @@ uint32 check_Hint(Context *, int, const Arg *a)
 	return m == GL_DONT_CARE || m == GL_FASTEST || m == GL_NICEST ? 0 : E;
 }
 
-// Apple's refuses a negative GL_FOG_START as well as a negative density
+// A negative density is refused (3.10); the start and the end may be anything
 uint32 check_Fog(Context *, int f, const Arg *a)
 {
 	const uint32 pname = a[0].u;
@@ -148,7 +155,7 @@ uint32 check_Fog(Context *, int f, const Arg *a)
 		return 0;
 	if (pname == GL_FOG_MODE)
 		return v == GL_LINEAR || v == GL_EXP || v == GL_EXP2 ? 0 : E;
-	return (pname == GL_FOG_DENSITY || pname == GL_FOG_START) && v < 0 ? V : 0;
+	return pname == GL_FOG_DENSITY && v < 0 ? V : 0;
 }
 
 uint32 check_Width(Context *, int, const Arg *a)
@@ -174,11 +181,12 @@ uint32 check_StencilOp(Context *, int, const Arg *a)
 	return 0;
 }
 
-// A value with a fraction is refused where a whole one is needed, as Apple's does
+// A float is rounded to the nearest integer where a whole number is
+// needed (3.6.1), and the four flags are on for anything but zero
 uint32 check_PixelStore(Context *, int f, const Arg *a)
 {
 	const uint32 pname = a[0].u;
-	const double v = f == F_glPixelStoref ? a[1].d : (double)(int32)a[1].u;
+	const double v = f == F_glPixelStoref ? floor(a[1].d + 0.5) : (double)(int32)a[1].u;
 	if (!(pname >= GL_UNPACK_SWAP_BYTES && pname <= GL_UNPACK_ALIGNMENT)
 			&& !(pname >= GL_PACK_SWAP_BYTES && pname <= GL_PACK_ALIGNMENT))
 		return E;
@@ -255,10 +263,9 @@ uint32 check_Light(Context *, int f, const Arg *a)
 		v = is_float ? a[2].d : (double)(int32)a[2].u;
 	else if (!value_at(a[2].u, is_float, v))
 		return 0;
-	// An exponent over 128 is taken as 128, which the specification refuses
 	if (pname == GL_SPOT_CUTOFF)
 		return (v >= 0 && v <= 90) || v == 180 ? 0 : V;
-	return v < 0 ? V : 0;
+	return v < 0 || (pname == GL_SPOT_EXPONENT && v > 128) ? V : 0;
 }
 
 uint32 check_Material(Context *, int f, const Arg *a)
@@ -340,9 +347,7 @@ uint32 check_TexParameter(Context *, int f, const Arg *a)
 uint32 check_GetTexParameter(Context *, int, const Arg *a)
 {
 	const uint32 pname = a[1].u;
-	// Of a proxy, Apple's answers the priority and whether it is resident only
-	if (a[0].u == GL_PROXY_TEXTURE_1D || a[0].u == GL_PROXY_TEXTURE_2D)
-		return pname == GL_TEXTURE_PRIORITY || pname == GL_TEXTURE_RESIDENT ? 0 : E;
+	// A proxy has no such state (3.8.7)
 	if (a[0].u != GL_TEXTURE_1D && a[0].u != GL_TEXTURE_2D)
 		return E;
 	return pname == GL_TEXTURE_MIN_FILTER || pname == GL_TEXTURE_MAG_FILTER || pname == GL_TEXTURE_WRAP_S
@@ -356,8 +361,9 @@ uint32 check_TexGen(Context *, int f, const Arg *a)
 	const uint32 coord = a[0].u, pname = a[1].u;
 	if (coord < GL_S || coord > GL_Q)
 		return E;
+	// A plane is four values: the calls that give one cannot set it (2.10.4)
 	if (pname == GL_OBJECT_PLANE || pname == GL_EYE_PLANE)
-		return 0;
+		return f == F_glTexGendv || f == F_glTexGenfv || f == F_glTexGeniv ? 0 : E;
 	if (pname != GL_TEXTURE_GEN_MODE)
 		return E;
 	double v;
@@ -447,13 +453,16 @@ uint32 check_DrawArrays(Context *, int, const Arg *a)
 	return (int32)a[2].u < 0 ? V : 0;
 }
 
+// glDrawRangeElements has the range before the count, and its end is not
+// below its start (2.8)
 uint32 check_DrawElements(Context *, int f, const Arg *a)
 {
+	const int at = f == F_glDrawRangeElements ? 2 : 0;
 	if (a[0].u > GL_POLYGON)
 		return E;
-	if ((int32)a[1].u < 0)
+	if ((int32)a[1 + at].u < 0 || (at && a[2].u < a[1].u))
 		return V;
-	return index_size(a[2].u) ? 0 : E;
+	return index_size(a[2 + at].u) ? 0 : E;
 }
 
 uint32 check_Begin(Context *, int, const Arg *a)
@@ -517,6 +526,7 @@ const struct { int f; Check check; } checks[] = {
 	{F_glPixelMapfv, check_PixelMap}, {F_glPixelMapuiv, check_PixelMap}, {F_glPixelMapusv, check_PixelMap},
 	{F_glGetPixelMapfv, check_GetPixelMap}, {F_glGetPixelMapuiv, check_GetPixelMap},
 	{F_glGetPixelMapusv, check_GetPixelMap}, {F_glBlendEquationEXT, check_BlendEquationEXT},
+	{F_glBlendEquation, check_BlendEquationEXT}, {F_glDrawRangeElements, check_DrawElements},
 	{F_glLightModelf, check_LightModel}, {F_glLightModeli, check_LightModel}, {F_glLightModelfv, check_LightModel},
 	{F_glLightModeliv, check_LightModel}, {F_glColorMaterial, check_ColorMaterial}, {F_glLightf, check_Light},
 	{F_glLighti, check_Light}, {F_glLightfv, check_Light}, {F_glLightiv, check_Light},

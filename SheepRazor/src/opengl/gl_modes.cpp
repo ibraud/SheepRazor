@@ -131,19 +131,19 @@ static uint32 on_Scissor(Context *c, int, const Arg *a)
 // glDrawBuffer and glReadBuffer. The front and back buffers are one
 // picture here, which each of their names stands for; GL_AUX0 to GL_AUX3
 // are pictures of their own (select_buffers); GL_NONE draws no colour.
-// The right buffers (there is no stereo), auxiliary ones past AUX_BUFFERS
-// and, to read from, GL_FRONT_AND_BACK are GL_INVALID_OPERATION
-// (gl_check.cpp says so before this is called), and leave the buffer as
-// it was. Apple's takes GL_NONE to read from, and so does this: reads
-// then come from the front and back picture.
+// The right buffers (there is no stereo) and auxiliary ones past
+// AUX_BUFFERS are GL_INVALID_OPERATION, and to read from,
+// GL_FRONT_AND_BACK and GL_NONE are GL_INVALID_ENUM (4.3.2; gl_check.cpp
+// says so before this is called); they leave the buffer as it was.
 static uint32 on_DrawBuffer(Context *c, int f, const Arg *a)
 {
 	const uint32 b = a[0].u;
 	const bool right = b == GL_FRONT_RIGHT || b == GL_BACK_RIGHT || b == GL_RIGHT;
 	const bool aux = b >= GL_AUX0 && b < GL_AUX0 + 4;
-	if (b != 0 && !(b >= GL_FRONT_LEFT && b <= GL_FRONT_AND_BACK) && !aux)
+	if ((b != 0 && !(b >= GL_FRONT_LEFT && b <= GL_FRONT_AND_BACK) && !aux)
+			|| (f == F_glReadBuffer && (b == 0 || b == GL_FRONT_AND_BACK)))
 		set_error(c, GL_INVALID_ENUM);
-	else if (right || (aux && b >= GL_AUX0 + AUX_BUFFERS) || (f == F_glReadBuffer && b == GL_FRONT_AND_BACK))
+	else if (right || (aux && b >= GL_AUX0 + AUX_BUFFERS))
 		set_error(c, GL_INVALID_OPERATION);
 	else {
 		(f == F_glReadBuffer ? c->a.read_buffer : c->a.draw_buffer) = b;
@@ -249,36 +249,17 @@ static uint32 on_StencilMask(Context *c, int, const Arg *a)
 	return 0;
 }
 
-// The factors of OpenGL 1.1. Apple's renderer gives GL_INVALID_ENUM for the
-// four of EXT_blend_color (GL_CONSTANT_COLOR_EXT and its kin), though it
-// names that extension and keeps glBlendColorEXT's colour: so do we.
-static bool blend_factor_ok(uint32 f, bool src)
-{
-	switch (f) {
-	case GL_ZERO: case GL_ONE: case GL_SRC_ALPHA: case GL_ONE_MINUS_SRC_ALPHA: case GL_DST_ALPHA:
-	case GL_ONE_MINUS_DST_ALPHA:
-		return true;
-	case GL_DST_COLOR: case GL_ONE_MINUS_DST_COLOR: case GL_SRC_ALPHA_SATURATE:
-		return src;
-	case GL_SRC_COLOR: case GL_ONE_MINUS_SRC_COLOR:
-		return !src;
-	}
-	return false;
-}
-
+// The factors were checked (check_BlendFunc)
 static uint32 on_BlendFunc(Context *c, int, const Arg *a)
 {
-	if (!blend_factor_ok(a[0].u, true) || !blend_factor_ok(a[1].u, false)) {
-		set_error(c, GL_INVALID_ENUM);
-		return 0;
-	}
 	c->a.blend_src = a[0].u;
 	c->a.blend_dst = a[1].u;
 	return 0;
 }
 
-// glBlendEquationEXT: the five of EXT_blend_minmax and EXT_blend_subtract.
-// GL_LOGIC_OP (EXT_blend_logic_op) is an error, as with Apple's.
+// glBlendEquation and glBlendEquationEXT: the five of EXT_blend_minmax and
+// EXT_blend_subtract. GL_LOGIC_OP (EXT_blend_logic_op, which is not named)
+// is GL_INVALID_ENUM.
 static uint32 on_BlendEquation(Context *c, int, const Arg *a)
 {
 	const uint32 e = a[0].u;
@@ -463,6 +444,8 @@ const CallEntry modes_calls[] = {
 	{F_glBlendFunc, on_BlendFunc},
 	{F_glBlendEquationEXT, on_BlendEquation},
 	{F_glBlendColorEXT, on_BlendColor},
+	{F_glBlendEquation, on_BlendEquation},		// OpenGL 1.2's names for the two
+	{F_glBlendColor, on_BlendColor},
 	{F_glLogicOp, on_LogicOp},
 	{F_glHint, on_Hint},
 	{F_glAlphaFunc, on_AlphaFunc},

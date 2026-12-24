@@ -138,24 +138,6 @@ static inline uint32 base_pixel(float r, float g, float b, float a, uint32 base)
 		| (uint32)(g * 255 + 0.5f) << 8 | (uint32)(b * 255 + 0.5f);
 }
 
-// What Apple's makes of an image of one component in a texture that keeps
-// luminance or intensity, where OpenGL takes the red there is of it: green
-// or blue is the luminance as red is, alpha is a luminance of 1 where only
-// luminance is kept, and alpha is the intensity
-static inline void one_component(float &r, float g, float b, float a, uint32 format, uint32 base)
-{
-	if (base != GL_LUMINANCE && base != GL_LUMINANCE_ALPHA && base != GL_INTENSITY)
-		return;
-	if (format == GL_GREEN)
-		r = g;
-	else if (format == GL_BLUE)
-		r = b;
-	else if (format == GL_ALPHA && base == GL_LUMINANCE)
-		r = 1;
-	else if (format == GL_ALPHA && base == GL_INTENSITY)
-		r = a;
-}
-
 // One pixel of an image, its values v already 0 to 1, as 0xAARRGGBB with
 // what the texture's base format keeps of it
 static inline uint32 texel(const float *v, uint32 format, uint32 base)
@@ -173,7 +155,6 @@ static inline uint32 texel(const float *v, uint32 format, uint32 base)
 	case GL_RGBA: r = v[0]; g = v[1]; b = v[2]; a = v[3]; break;
 	case GL_BGRA_EXT: b = v[0]; g = v[1]; r = v[2]; a = v[3]; break;
 	}
-	one_component(r, g, b, a, format, base);
 	return base_pixel(r, g, b, a, base);
 }
 
@@ -186,7 +167,6 @@ static void base_pixels(const std::vector<float> &rgba, size_t pixels, uint32 fo
 	for (size_t i = 0; i < pixels; i++) {
 		const float *p = &rgba[i * 4];
 		float c[4] = {p[0], p[1], p[2], p[3]};
-		one_component(c[0], c[1], c[2], c[3], format, base);
 		switch (base) {
 		case GL_RGB: c[3] = 1; break;
 		case GL_LUMINANCE: c[1] = c[2] = c[0]; c[3] = 1; break;
@@ -205,7 +185,7 @@ static bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, u
 	ImageRows rows;
 	if (type != GL_UNSIGNED_BYTE || !c->a.transfer.plain() || !image_rows(c->ca, w, format, type, rows)) {
 		// Every other format and type, and the pixel transfer: by way of floats
-		if (!image_colors(c, addr, w, h, format, type, c->colors, true))
+		if (!image_colors(c, addr, w, h, format, type, c->colors))
 			return false;
 		base_pixels(c->colors, (size_t)w * h, format, base, out);
 		return true;
@@ -256,13 +236,17 @@ static bool power_of_two(int n)
 // What a new level of a texture may be, for glTexImage and glCopyTexImage
 // of either number of dimensions (h is 1 for one). GL_NO_ERROR if it may.
 // 'big' says that only its size is against it, which a proxy answers
-// without an error. Apple's gives GL_INVALID_ENUM for an internal format or
-// a border that is not one, where OpenGL 1.1 says GL_INVALID_VALUE.
-static uint32 level_error(int dims, int level, uint32 internal, int w, int h, int border, bool &big)
+// without an error. An internal format that is none is GL_INVALID_VALUE
+// for glTexImage and GL_INVALID_ENUM for glCopyTexImage ('copy'), which
+// does not take the numbers 1 to 4 either; a border that is none is
+// GL_INVALID_VALUE (3.8.1, 3.8.2).
+static uint32 level_error(int dims, int level, uint32 internal, int w, int h, int border, bool &big, bool copy = false)
 {
 	big = false;
-	if (base_format(internal) == 0 || (border != 0 && border != 1))
-		return GL_INVALID_ENUM;
+	if (base_format(internal) == 0 || (copy && internal <= 4))
+		return copy ? GL_INVALID_ENUM : GL_INVALID_VALUE;
+	if (border != 0 && border != 1)
+		return GL_INVALID_VALUE;
 	if (level < 0 || level >= MAX_LEVELS || w < 0 || h < 0)
 		return GL_INVALID_VALUE;
 	if (w == 0 || h == 0)
@@ -367,17 +351,13 @@ static void set_rect(Texture &t, int dims, int level, int x, int y, int w, int h
 }
 
 // The error of an image's format and type for a texture, or GL_NO_ERROR.
-// Depths and stencil values are no texture.
+// Depths and stencil values are no texture (3.8.1): their formats are
+// none here. Colour indices are, a bitmap of them too.
 static uint32 tex_format_error(uint32 format, uint32 type)
 {
-	if (const uint32 e = image_error(format, type))
-		return e;
-	// Apple's says this of a bitmap of colour indices, and so do we
-	if (type == px::BITMAP)
-		return format == GL_COLOR_INDEX ? GL_OUT_OF_MEMORY : GL_INVALID_ENUM;
 	if (format == GL_STENCIL_INDEX || format == GL_DEPTH_COMPONENT)
-		return GL_INVALID_OPERATION;
-	return GL_NO_ERROR;
+		return GL_INVALID_ENUM;
+	return image_error(format, type);
 }
 
 // glTexImage1D and glTexImage2D (h is 1 and dims 1 for the first)
@@ -397,19 +377,9 @@ static void tex_image(Context *c, int dims, uint32 target, int level, uint32 int
 		c->proxy[dims - 1][level] = ProxyLevel();
 		return;
 	}
-	bool bitmap_level = false;
-	if (!e) {
+	if (!e)
 		e = tex_format_error(format, type);
-		bitmap_level = e == GL_OUT_OF_MEMORY;
-	}
-	// Apple's makes no texture of an image whose bytes are to be swapped, and says this
-	if (!e && c->ca.unpack_swap && target != proxy)
-		e = GL_OUT_OF_MEMORY;
 	if (e) {
-		// A bitmap of colour indices: Apple's keeps the level's size and
-		// then has no memory for the image
-		if (bitmap_level && target != proxy && w != 0 && h != 0)
-			set_level(c, *texture_of(c, target), dims, level, internal, w, h, border, NULL);
 		set_error(c, e);
 		return;
 	}
@@ -447,19 +417,14 @@ static void tex_sub_image(Context *c, int dims, uint32 target, int level, int x,
 		set_error(c, GL_INVALID_OPERATION);
 		return;
 	}
-	// Apple's takes no colour indices here, and says GL_INVALID_OPERATION of any format it does not take
-	if (!gl_image::components(format) || !gl_image::is_color(format)) {
-		set_error(c, GL_INVALID_OPERATION);
-		return;
-	}
-	if (const uint32 e = image_error(format, type)) {
+	if (const uint32 e = tex_format_error(format, type)) {
 		set_error(c, e);
 		return;
 	}
 	const int b = t.level_border[level], yb = dims == 2 ? b : 0;
 	const int lw = t.level_w[level] - 2 * b, lh = t.level_h[level] - 2 * yb;
-	// Apple's lets the far edge go a border's width too far; set_rect() writes what is inside
-	if (x < -b || y < -yb || w < 0 || h < 0 || x + w > lw + 2 * b || y + h > lh + 2 * yb) {
+	// From the border's near edge to its far one (3.8.2)
+	if (x < -b || y < -yb || w < 0 || h < 0 || x + w > lw + b || y + h > lh + yb) {
 		set_error(c, GL_INVALID_VALUE);
 		return;
 	}
@@ -470,15 +435,12 @@ static void tex_sub_image(Context *c, int dims, uint32 target, int level, int x,
 }
 
 // The pixels read into c->colors, through the pixel transfer, as a
-// texture's. The luminance of a copy is the sum of red, green and blue in
-// Apple's, as glReadPixels makes it (OpenGL says the red).
+// texture's. The luminance of a copy is its red, as that of any texture
+// image is (3.8.2, table 3.15).
 static void copied_pixels(Context *c, size_t pixels, uint32 base, std::vector<uint32> &image)
 {
 	std::vector<float> &rgba = c->colors;
 	gl_image::transfer_colors(c->a.transfer, c->maps, &rgba[0], pixels);
-	if (base == GL_LUMINANCE || base == GL_LUMINANCE_ALPHA)
-		for (size_t i = 0; i < pixels; i++)
-			rgba[i * 4] = clamp01(rgba[i * 4] + rgba[i * 4 + 1] + rgba[i * 4 + 2]);
 	base_pixels(rgba, pixels, GL_RGBA, base, image);
 }
 
@@ -486,19 +448,12 @@ static void copied_pixels(Context *c, size_t pixels, uint32 base, std::vector<ui
 // the pixel transfer, as a level's image
 static void copy_tex_image(Context *c, int dims, uint32 target, int level, uint32 internal, int x, int y, int w, int h, int border)
 {
-	if (target == (dims == 2 ? GL_PROXY_TEXTURE_2D : GL_PROXY_TEXTURE_1D))
-		return;			// Nothing, and no error, as Apple's
-	if (target != (dims == 2 ? GL_TEXTURE_2D : GL_TEXTURE_1D)) {
+	if (target != (dims == 2 ? GL_TEXTURE_2D : GL_TEXTURE_1D)) {		// A proxy too
 		set_error(c, GL_INVALID_ENUM);
 		return;
 	}
 	bool big;
-	// Apple's takes the numbers 1 to 4 here too, which OpenGL does not, and
-	// says GL_INVALID_ENUM of plain GL_INTENSITY (and leaves a texture of
-	// odd pixels; here the texture stays as it was)
-	uint32 e = level_error(dims, level, internal, w, h, border, big);
-	if (!e && internal == GL_INTENSITY)
-		e = GL_INVALID_ENUM;
+	const uint32 e = level_error(dims, level, internal, w, h, border, big, true);
 	if (e) {
 		set_error(c, e);
 		return;
@@ -601,8 +556,9 @@ static void get_tex_image(Context *c, const Arg *a)
 		set_error(c, GL_INVALID_ENUM);
 		return;
 	}
+	// Colour indices, stencil values and depths are GL_INVALID_ENUM here (6.1.4)
 	if (!gl_image::components(format) || !gl_image::is_color(format)) {
-		set_error(c, GL_INVALID_OPERATION);
+		set_error(c, GL_INVALID_ENUM);
 		return;
 	}
 	if (const uint32 e = image_error(format, type)) {
@@ -623,19 +579,17 @@ static void get_tex_image(Context *c, const Arg *a)
 	const uint32 base = base_format(t.level_internal[level]);
 	std::vector<float> &rgba = c->colors;
 	rgba.resize((size_t)w * h * 4);
-	const bool lum_out = format == GL_LUMINANCE || format == GL_LUMINANCE_ALPHA;
-	const bool lum_base = base == GL_LUMINANCE || base == GL_LUMINANCE_ALPHA || base == GL_INTENSITY || base == GL_ALPHA;
+	// What a texture keeps, as a colour (6.1.4, table 6.1): luminance or
+	// intensity is the red, with no green or blue; alpha is 1 where none is kept
 	for (size_t i = 0; i < (size_t)w * h; i++) {
 		float *p = &rgba[i * 4];
 		gl_image::from_argb((*image)[i], p);
 		if (base == GL_ALPHA)
 			p[0] = p[1] = p[2] = 0;
-		// The luminance of a texture that keeps one is that; of colours, their sum
-		if (lum_out && lum_base)
+		else if (base == GL_LUMINANCE || base == GL_LUMINANCE_ALPHA || base == GL_INTENSITY)
 			p[1] = p[2] = 0;
-		// Apple's finds no green or blue in luminance with alpha (it does in luminance alone)
-		if (base == GL_LUMINANCE_ALPHA && (format == GL_GREEN || format == GL_BLUE))
-			p[1] = p[2] = 0;
+		if (base == GL_LUMINANCE || base == GL_INTENSITY || base == GL_RGB)
+			p[3] = 1;
 	}
 	store_colors(c, &rgba[0], NULL, w, h, format, type, pixels);
 }
@@ -735,9 +689,9 @@ static uint32 on_IsTexture(Context *c, int, const Arg *a)
 static uint32 on_AreTexturesResident(Context *c, int, const Arg *a)
 {
 	const int n = (int32)a[0].u;
-	// As Apple's software renderer answered: a name that is no texture, or
-	// zero, is an error and nothing is written; a texture is resident while
-	// it is bound, and the answer is true when all of them are
+	// A name that is no texture, or zero, is an error. No texture is ever
+	// put out of the memory it is drawn from, so all are resident, and
+	// then nothing is written (3.8.8).
 	if (n <= 0 || a[1].u == 0 || !readable(a[1].u, 4 * n))
 		return GL_FALSE;
 	const uint8 *names = host_addr(a[1].u);
@@ -746,17 +700,7 @@ static uint32 on_AreTexturesResident(Context *c, int, const Arg *a)
 			set_error(c, GL_INVALID_VALUE);
 			return GL_FALSE;
 		}
-	bool all = true;
-	for (int i = 0; i < n; i++) {
-		const uint32 name = be32(names + 4 * i);
-		bool bound = false;
-		for (int u = 0; u < MAX_UNITS; u++)
-			bound = bound || c->a.tu[u].bound_2d == name || c->a.tu[u].bound_1d == name;
-		all = all && bound;
-		if (a[2].u && readable(a[2].u + i, 1))
-			WriteMacInt8(a[2].u + i, bound);
-	}
-	return all ? GL_TRUE : GL_FALSE;
+	return GL_TRUE;
 }
 
 static inline int I(const Arg &a)
@@ -832,7 +776,7 @@ static uint32 on_TexParameterv(Context *c, int f, const Arg *a)
 			Texture &t = *texture_of(c, a[0].u);
 			const uint8 *p = host_addr(a[2].u);
 			for (int i = 0; i < 4; i++)
-				t.border_color[i] = clamp01(f == F_glTexParameterfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0));
+				t.border_color[i] = clamp01(f == F_glTexParameterfv ? bef(p + 4 * i) : read_value(p + 4 * i, GL_INT, true));
 		}
 		return 0;
 	}
@@ -867,7 +811,7 @@ static uint32 on_TexEnvv(Context *c, int f, const Arg *a)
 		unit.env_mode = f == F_glTexEnvfv ? (uint32)bef(p) : be32(p);
 	else if (a[1].u == GL_TEXTURE_ENV_COLOR)
 		for (int i = 0; i < 4; i++)
-			unit.env_color[i] = clamp01(f == F_glTexEnvfv ? bef(p + 4 * i) : (float)((int32)be32(p + 4 * i) / 2147483647.0));
+			unit.env_color[i] = clamp01(f == F_glTexEnvfv ? bef(p + 4 * i) : read_value(p + 4 * i, GL_INT, true));
 	return 0;
 }
 

@@ -87,17 +87,17 @@ inline uint32 read_index(const uint8 *p, int size, int i)
 }
 
 // One value of a type, as OpenGL turns it into a float: integers as they
-// are, or for colours scaled so that the type's greatest value is 1. A
-// signed type's least value then comes out a little under -1, as it does
-// in Apple's OpenGL 1.2.4, where the specification has (2c + 1) / (2^b - 1).
+// are, or for colours and normals scaled so that the type's greatest value
+// is 1: a signed c of b bits is (2c + 1) / (2^b - 1), whose least is -1
+// (table 2.6).
 inline float read_value(const uint8 *p, uint32 type, bool normalize)
 {
 	switch (type) {
-	case GL_BYTE: { const int v = (int8)p[0]; return normalize ? v / 127.0f : v; }
+	case GL_BYTE: { const int v = (int8)p[0]; return normalize ? (2 * v + 1) / 255.0f : v; }
 	case GL_UNSIGNED_BYTE: return normalize ? p[0] / 255.0f : p[0];
-	case GL_SHORT: { const int v = (int16)be16(p); return normalize ? v / 32767.0f : v; }
+	case GL_SHORT: { const int v = (int16)be16(p); return normalize ? (2 * v + 1) / 65535.0f : v; }
 	case GL_UNSIGNED_SHORT: return normalize ? be16(p) / 65535.0f : be16(p);
-	case GL_INT: { const int32 v = (int32)be32(p); return normalize ? (float)(v / 2147483647.0) : v; }
+	case GL_INT: { const int32 v = (int32)be32(p); return normalize ? (float)((2.0 * v + 1) / 4294967295.0) : v; }
 	case GL_UNSIGNED_INT: return normalize ? (float)(be32(p) / 4294967295.0) : be32(p);
 	case GL_FLOAT: return bef(p);
 	case GL_DOUBLE: return (float)bed(p);

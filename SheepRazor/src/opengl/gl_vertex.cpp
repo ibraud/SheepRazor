@@ -451,12 +451,15 @@ static uint32 on_InterleavedArrays(Context *c, int, const Arg *a)
 	return 0;
 }
 
-// glDrawRangeElements is OpenGL 1.2's. Apple's 1.2.4 exports it, says it
-// is version 1.1, names no extension for it, and its function does nothing:
-// it draws nothing and sets no error, whatever the arguments. So here.
-static uint32 on_DrawRangeElements(Context *, int, const Arg *)
+// glDrawRangeElements (2.8) is glDrawElements with a promise: every index is
+// from start to end. Indices outside are not an error (what they draw is
+// undefined; here they are drawn). on_DrawElements finds the range that is
+// used itself, so the promise saves nothing. Apple's 1.2.4 exported the
+// call and did nothing in it.
+static uint32 on_DrawRangeElements(Context *c, int, const Arg *a)
 {
-	return 0;
+	const Arg b[4] = {a[0], a[3], a[4], a[5]};
+	return on_DrawElements(c, F_glDrawElements, b);
 }
 
 static uint32 on_LockArraysEXT(Context *c, int, const Arg *a)

@@ -117,10 +117,6 @@ static void read_pixels(Context *c, const Arg *a)
 		set_error(c, format == GL_COLOR_INDEX && gl_image::type_bytes(type) ? GL_INVALID_OPERATION : e);
 		return;
 	}
-	if (type == px::BITMAP && format == GL_STENCIL_INDEX) {
-		set_error(c, GL_INVALID_ENUM);		// Apple's reads no stencil bitmaps
-		return;
-	}
 	if (format == GL_COLOR_INDEX || (format == GL_STENCIL_INDEX && !c->stencil_ok)
 		|| (format == GL_DEPTH_COMPONENT && !c->format.depth)) {
 		set_error(c, GL_INVALID_OPERATION);
@@ -146,11 +142,14 @@ static void read_pixels(Context *c, const Arg *a)
 
 // --- Raster position, glDrawPixels and glBitmap ---
 
-// glRasterPos: the position through the matrices into window coordinates.
-// It is valid only inside the clip volume, and an invalid one leaves the
-// rest as it was. The colour and unit 0's texture coordinates are the
-// current ones; Apple's keeps the coordinates divided by the clip
-// coordinate w, and gives 1/w as the position's fourth value.
+// glRasterPos (2.12): the position through the matrices into window
+// coordinates, as a vertex goes. With it go the colour (lit, when lighting
+// is on) and unit 0's texture coordinates, generated and through the
+// texture matrix as a vertex's are, all four; the clip coordinate w; and
+// the distance from the eye, for which the eye coordinate z stands, as it
+// does for fog. A position outside the clip volume is not valid, and what
+// goes with it is then undefined: here the colour and the texture
+// coordinates are that position's, and the rest stays.
 void raster_pos(Context *c, const float *v)
 {
 	Vtx x;
@@ -159,26 +158,21 @@ void raster_pos(Context *c, const float *v)
 	const float *q = x.c;
 	const bool inside = q[3] > 0 && fabsf(q[0]) <= q[3] && fabsf(q[1]) <= q[3] && fabsf(q[2]) <= q[3];
 	c->a.raster_valid = inside;
-	// The colour and texture coordinates are those of a position outside
-	// too; the rest stays. Apple's keeps s, t and q divided by the clip
-	// coordinate w, and r as it is.
-	const float qw = q[3] != 0 ? q[3] : 1;
-	for (int i = 0; i < 4; i++)
-		c->a.raster_tex[i] = i == 2 ? c->a.tu[0].texcoord[i] : c->a.tu[0].texcoord[i] / qw;
-	// Lit, when lighting is on: the vertex's colour then comes from the light
+	c->a.raster_tex[0] = x.stq[0];
+	c->a.raster_tex[1] = x.stq[1];
+	c->a.raster_tex[2] = x.r;
+	c->a.raster_tex[3] = x.stq[2];
 	memcpy(c->a.raster_color, c->a.lit.lighting ? x.col : c->a.color, sizeof(c->a.raster_color));
 	if (!inside)
 		return;
-	// What goes with the position, as Apple's glGet gives it: 1/w for the
-	// position's w, and the eye coordinate z for the distance
-	select_raster_pos(c);
 	WinV w;
 	to_window(c->a, x, w);
+	select_raster_pos(c, w.z);
 	c->a.raster_pos[0] = w.x;
 	c->a.raster_pos[1] = w.y;
 	c->a.raster_pos[2] = w.z;
-	c->a.raster_w = 1 / q[3];
-	c->a.raster_distance = x.ez;
+	c->a.raster_w = q[3];
+	c->a.raster_distance = fabsf(x.ez);
 }
 
 // A rectangle of window pixels from (x0, y0) to (x1, y1), y up, at depth z,
@@ -202,7 +196,7 @@ void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, floa
 		q[i].kr = kd[0]; q[i].kg = kd[1]; q[i].kb = kd[2];
 	}
 	const gpu::Vertex tri[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
-	gpu::Draw(c->draw, s, tri, 6);
+	draw_triangles(c, s, tri, 6);
 }
 
 // Where a picture starts along one axis from the raster position 'pos'
@@ -295,7 +289,7 @@ static void draw_pixels(Context *c, const Arg *a)
 
 	std::vector<uint32> &image = c->pixels;
 	const int bytes = gl_pixels::raster_pixel_bytes(format, type);
-	if (bytes && c->a.transfer.plain()) {
+	if (bytes && c->a.transfer.plain() && !(c->ca.unpack_swap && type != GL_UNSIGNED_BYTE)) {
 		// The common ones, without the floats
 		const int row_length = c->ca.unpack_row_length > 0 ? c->ca.unpack_row_length : w;
 		const uint32 align = c->ca.unpack_alignment;
@@ -306,7 +300,6 @@ static void draw_pixels(Context *c, const Arg *a)
 		if (!readable(start, (h - 1) * row_bytes + w * bytes))
 			return;
 		image.resize((size_t)w * h);
-		// The bytes of a packed pixel are not swapped: Apple's does not
 		gl_pixels::raster_unpack(host_addr(start), w, h, row_bytes, format, type, false, &image[0]);
 	} else {
 		if (!image_colors(c, pixels, w, h, format, type, c->colors))
@@ -323,8 +316,6 @@ static void copy_pixels(Context *c, const Arg *a)
 {
 	const int x = (int32)a[0].u, y = (int32)a[1].u, w = (int32)a[2].u, h = (int32)a[3].u;
 	const uint32 type = a[4].u;
-	if (!c->a.raster_valid)
-		return;			// Before anything is looked at, as Apple's: not even a type that is none is an error then
 	if (type != px::COLOR && type != px::DEPTH && type != px::STENCIL) {
 		set_error(c, GL_INVALID_ENUM);
 		return;
@@ -399,7 +390,7 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 		return true;
 
 	std::vector<uint8> cov(w * h);
-	gl_pixels::bitmap_unpack(Mac2HostAddr(start), w, h, row_bytes, skip, c->ca.unpack_lsb, &cov[0]);
+	gl_pixels::bitmap_unpack(host_addr(start), w, h, row_bytes, skip, c->ca.unpack_lsb, &cov[0]);
 	std::vector<uint32> image(w * h);
 	for (int i = 0; i < w * h; i++)
 		image[i] = cov[i] ? 0xffffffffu : 0x00ffffffu;

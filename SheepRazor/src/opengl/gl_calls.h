@@ -79,6 +79,7 @@ void select_buffers(Context *c);	// After a change to the draw or the read buffe
 void set_scissor(Context *c, gpu::State &s, bool viewport);
 bool make_state(Context *c, gpu::State &s, Env &env);
 void draw_prims(Context *c, uint32 mode, const Vtx *v, int n);
+void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n);	// In make_state()'s state
 
 // gl_vertex.cpp: a vertex from a position in object coordinates
 void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v);
@@ -107,12 +108,10 @@ void draw_texture_rect(Context *c, const gpu::State &s, float x0, float y0, floa
 // gl_pixelio.cpp: the guest's images through glPixelStore and glPixelTransfer, as floats
 gl_image::Store unpack_store(const ClientAttribs &ca);
 gl_image::Store pack_store(const ClientAttribs &ca);
-bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba,
-	bool texture = false);
+bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba);
 bool image_values(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &values);
 bool store_colors(Context *c, float *rgba, const uint8 *written, int w, int h, uint32 format, uint32 type, uint32 addr);
 bool store_values(Context *c, float *values, int w, int h, uint32 format, uint32 type, uint32 addr);
-int get_pixel_state(Context *c, uint32 pname, double *v, bool &is_color);	// A family of glGet names
 
 // gl_values.cpp: depths and stencil values of window pixels read and drawn, and the accumulation buffer
 bool read_values(Context *c, int x, int y, int w, int h, bool stencil, std::vector<float> &values);
@@ -127,7 +126,7 @@ void init_maps(Context *c);
 // gl_feedback.cpp: what would be drawn, in selection and feedback mode
 void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n);
 void feedback_raster(Context *c, uint32 token);	// glBitmap, glDrawPixels, glCopyPixels
-void select_raster_pos(Context *c);
+void select_raster_pos(Context *c, float z);
 
 }
 

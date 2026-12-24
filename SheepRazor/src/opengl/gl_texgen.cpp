@@ -45,9 +45,10 @@ static void tex_gen(Context *c, int f, const Arg *a)
 	} else
 		v[0] = integer ? (double)(int32)a[2].u : a[2].d;
 
-	// A plane given as one value, which Apple's takes without an error: nothing to set
-	if (pname != GL_TEXTURE_GEN_MODE && !vec)
+	if (pname != GL_TEXTURE_GEN_MODE && !vec) {		// A plane given as one value (see check_TexGen)
+		set_error(c, GL_INVALID_ENUM);
 		return;
+	}
 	if (pname == GL_TEXTURE_GEN_MODE) {
 		const uint32 mode = (uint32)(int32)v[0];
 		if (mode != GL_EYE_LINEAR && mode != GL_OBJECT_LINEAR && mode != GL_SPHERE_MAP && mode != GL_REFLECTION_MAP_NV

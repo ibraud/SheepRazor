@@ -56,9 +56,8 @@ gl_image::Store pack_store(const ClientAttribs &ca)
 // The guest's w by h image of colours, or of colour indices, as red, green,
 // blue and alpha after the pixel transfer: four floats a pixel, the first
 // row first. The caller has checked the format and type. False if the
-// memory is not the guest's. 'texture' says the image is a texture's (see
-// gl_image::transfer_colors).
-bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba, bool texture)
+// memory is not the guest's.
+bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, std::vector<float> &rgba)
 {
 	const gl_image::Store st = unpack_store(c->ca);
 	const gl_image::Layout l = gl_image::layout(st, w, h, format, type);
@@ -77,7 +76,7 @@ bool image_colors(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 	}
 	for (int y = 0; y < h; y++)
 		gl_image::unpack_color_row(src + (size_t)y * l.row_bytes, w, format, type, st.swap, &rgba[(size_t)y * w * 4]);
-	gl_image::transfer_colors(c->a.transfer, c->maps, &rgba[0], pixels, texture);
+	gl_image::transfer_colors(c->a.transfer, c->maps, &rgba[0], pixels);
 	return true;
 }
 
@@ -164,20 +163,8 @@ static uint32 on_PixelStore(Context *c, int f, const Arg *a)
 	switch (pname) {
 	case GL_UNPACK_SWAP_BYTES: ca.unpack_swap = on; return 0;
 	case GL_UNPACK_LSB_FIRST: ca.unpack_lsb = on; return 0;
-	case GL_PACK_SWAP_BYTES: case GL_PACK_LSB_FIRST:
-		// Apple's keeps the number given for these two, and takes no negative one
-		if (v < 0) {
-			set_error(c, GL_INVALID_VALUE);
-			return 0;
-		}
-		if (pname == GL_PACK_SWAP_BYTES) {
-			ca.pack_swap = on;
-			ca.pack_swap_given = f == F_glPixelStorei ? v : on;
-		} else {
-			ca.pack_lsb = on;
-			ca.pack_lsb_given = f == F_glPixelStorei ? v : on;
-		}
-		return 0;
+	case GL_PACK_SWAP_BYTES: ca.pack_swap = on; return 0;
+	case GL_PACK_LSB_FIRST: ca.pack_lsb = on; return 0;
 	case GL_UNPACK_ALIGNMENT: case GL_PACK_ALIGNMENT:
 		if (v != 1 && v != 2 && v != 4 && v != 8)
 			set_error(c, GL_INVALID_VALUE);
@@ -335,12 +322,10 @@ static uint32 on_PolygonStipple(Context *c, int, const Arg *a)
 	return 0;
 }
 
-// glGetPolygonStipple: 32 rows of 4 bytes, whatever glPixelStore says of
-// packing; Apple's looks at none of it here (OpenGL says it applies)
+// glGetPolygonStipple: 32 rows of 32 bits, packed as glPixelStore says (6.1.5)
 static uint32 on_GetPolygonStipple(Context *c, int, const Arg *a)
 {
-	gl_image::Store st;
-	st.alignment = 1;
+	const gl_image::Store st = pack_store(c->ca);
 	gl_image::Layout l;
 	if (!stipple_layout(st, a[0].u, l))
 		return 0;
@@ -357,77 +342,11 @@ static uint32 on_GetPolygonStipple(Context *c, int, const Arg *a)
 static uint32 on_LineStipple(Context *c, int, const Arg *a)
 {
 	const int32 factor = (int32)a[0].u;
-	c->a.line_repeat = factor < 1 ? 1 : factor > 255 ? 255 : factor;		// 255 is Apple's most; OpenGL's is 256
+	c->a.line_repeat = factor < 1 ? 1 : factor > 256 ? 256 : factor;		// 3.4.2
 	c->a.line_pattern = (uint16)a[1].u;
 	return 0;
 }
 
-
-// --- What glGet answers of the pixel path's state ---
-
-// As gl_query.cpp's families: the values of a name it knows and how many,
-// or 0 for a name that is not its own
-int get_pixel_state(Context *c, uint32 pname, double *v, bool &is_color)
-{
-	const Attribs &a = c->a;
-	const gl_image::Transfer &t = a.transfer;
-	if (pname >= px::PIXEL_MAP_I_TO_I_SIZE && pname <= px::PIXEL_MAP_A_TO_A_SIZE) {
-		v[0] = c->maps.map[pname - px::PIXEL_MAP_I_TO_I_SIZE].size;
-		return 1;
-	}
-	switch (pname) {
-	case px::MAP_COLOR: v[0] = t.map_color; return 1;
-	case px::MAP_STENCIL: v[0] = t.map_stencil; return 1;
-	case px::INDEX_SHIFT: v[0] = t.index_shift; return 1;
-	case px::INDEX_OFFSET: v[0] = t.index_offset; return 1;
-	case px::RED_SCALE: v[0] = t.scale[0]; return 1;
-	case px::GREEN_SCALE: v[0] = t.scale[1]; return 1;
-	case px::BLUE_SCALE: v[0] = t.scale[2]; return 1;
-	case px::ALPHA_SCALE: v[0] = t.scale[3]; return 1;
-	case px::RED_BIAS: v[0] = t.bias[0]; return 1;
-	case px::GREEN_BIAS: v[0] = t.bias[1]; return 1;
-	case px::BLUE_BIAS: v[0] = t.bias[2]; return 1;
-	case px::ALPHA_BIAS: v[0] = t.bias[3]; return 1;
-	case px::DEPTH_SCALE: v[0] = t.depth_scale; return 1;
-	case px::DEPTH_BIAS: v[0] = t.depth_bias; return 1;
-	// Apple's answers the zoom without its fraction: 2.5 as 2 and 0.75 as 0
-	case px::ZOOM_X: v[0] = (double)(int32)a.zoom[0]; return 1;
-	case px::ZOOM_Y: v[0] = (double)(int32)a.zoom[1]; return 1;
-	case GL_PACK_SWAP_BYTES: v[0] = c->ca.pack_swap_given; return 1;
-	case GL_PACK_LSB_FIRST: v[0] = c->ca.pack_lsb_given; return 1;
-	case px::CURRENT_RASTER_POSITION:
-		for (int i = 0; i < 3; i++)
-			v[i] = a.raster_pos[i];
-		v[3] = a.raster_w;
-		return 4;
-	case px::CURRENT_RASTER_POSITION_VALID: v[0] = a.raster_valid; return 1;
-	case px::CURRENT_RASTER_COLOR:
-		is_color = true;
-		for (int i = 0; i < 4; i++)
-			v[i] = a.raster_color[i];
-		return 4;
-	case px::CURRENT_RASTER_TEXTURE_COORDS:
-		for (int i = 0; i < 4; i++)
-			v[i] = a.raster_tex[i];
-		return 4;
-	case px::CURRENT_RASTER_DISTANCE: v[0] = a.raster_distance; return 1;
-	case px::CURRENT_RASTER_INDEX: v[0] = 1; return 1;
-	case px::LINE_STIPPLE_PATTERN: v[0] = a.line_pattern; return 1;
-	case px::LINE_STIPPLE_REPEAT: v[0] = a.line_repeat; return 1;
-	case px::ACCUM_CLEAR_VALUE:
-		for (int i = 0; i < 4; i++)
-			v[i] = a.clear_accum[i];
-		return 4;
-	case GL_ACCUM_RED_BITS: case GL_ACCUM_GREEN_BITS: case GL_ACCUM_BLUE_BITS: case GL_ACCUM_ALPHA_BITS:
-		v[0] = c->format.accum;
-		return 1;
-	case GL_TEXTURE_BINDING_1D: v[0] = a.tu[c->active_unit].bound_1d; return 1;
-	case GL_TEXTURE_1D: v[0] = a.tu[c->active_unit].texture_1d; return 1;
-	case px::POLYGON_STIPPLE: v[0] = a.polygon_stipple; return 1;
-	case px::LINE_STIPPLE: v[0] = a.line_stipple; return 1;
-	}
-	return 0;
-}
 
 const CallEntry pixelio_calls[] = {
 	{F_glPixelStorei, on_PixelStore},

@@ -687,7 +687,7 @@ static void textures()
 	C(glTexSubImage2D, GL_TEXTURE_2D, 0, 2, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, one);
 	check("...and outside the texture: GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE);
 	C(glTexImage2D, GL_TEXTURE_2D, 0, 0x1234, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-	check("a bad internal format: GL_INVALID_ENUM, as Apple's", C(glGetError) == GL_INVALID_ENUM);
+	check("a bad internal format: GL_INVALID_VALUE", C(glGetError) == GL_INVALID_VALUE);
 
 	// Drawn: sampled as the parameters say
 	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -1085,16 +1085,10 @@ static void blending_and_logic_ops()
 	C(glBlendColorEXT, 0.125f, 2.0f, -1.0f, 0.5f);
 	check("glBlendColorEXT: kept, clamped", get_f(GL_BLEND_COLOR_EXT, 0) == 0.125f && get_f(GL_BLEND_COLOR_EXT, 1) == 1
 		&& get_f(GL_BLEND_COLOR_EXT, 2) == 0 && get_f(GL_BLEND_COLOR_EXT, 3) == 0.5f);
-	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	C(glBlendFunc, GL_CONSTANT_COLOR_EXT, GL_ZERO);
-	check("glBlendFunc(GL_CONSTANT_COLOR_EXT): GL_INVALID_ENUM, as Apple's", C(glGetError) == GL_INVALID_ENUM
-		&& get_int(GL_BLEND_SRC) == GL_SRC_ALPHA);
-	C(glBlendFunc, GL_SRC_COLOR, GL_ZERO);
-	check("the source colour is no source factor in OpenGL 1.1", C(glGetError) == GL_INVALID_ENUM);
-	C(glBlendFunc, GL_ONE, GL_DST_COLOR);
-	check("nor the destination colour a destination factor", C(glGetError) == GL_INVALID_ENUM);
+	// The constant factors and each side's factors on the other side are
+	// taken now (test_spec_core.cpp has them)
 	C(glBlendFunc, GL_DST_COLOR, GL_SRC_COLOR);
-	check("the other way round they are", C(glGetError) == 0 && get_int(GL_BLEND_DST) == GL_SRC_COLOR);
+	check("glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR)", C(glGetError) == 0 && get_int(GL_BLEND_DST) == GL_SRC_COLOR);
 
 	// Logic ops: one blend each, but two that take a second pass
 	check("the logic op starts as GL_COPY", get_int(GL_LOGIC_OP_MODE) == GL_COPY && get_int(GL_COLOR_LOGIC_OP) == 0);
@@ -1160,7 +1154,7 @@ static void environments()
 	const float bound_priority = get_float(scratch + 16);
 	C(glBindTexture, GL_TEXTURE_2D, 88);
 	C(glGetTexParameterfv, GL_TEXTURE_2D, 0x8066, scratch + 16);
-	check("glPrioritizeTextures: not the bound texture's, the other's", bound_priority == 1 && get_float(scratch + 16) == 0.25f
+	check("glPrioritizeTextures: the bound texture's, and the other's", bound_priority == 0.5f && get_float(scratch + 16) == 0.25f
 		&& C(glGetError) == 0);
 	C(glBindTexture, GL_TEXTURE_2D, 0);
 
@@ -1632,7 +1626,7 @@ static void auxiliary_buffers(gl::Shared *shared)
 	triangle();
 	check("aux: GL_FRONT_AND_BACK is the drawable's picture, not an auxiliary buffer", all_drawn_to(main_id) && colour_made.empty());
 	C(glReadBuffer, GL_FRONT_AND_BACK);
-	check("aux: there is no reading from GL_FRONT_AND_BACK", C(glGetError) == GL_INVALID_OPERATION && get_int(GL_READ_BUFFER) == GL_AUX2);
+	check("aux: there is no reading from GL_FRONT_AND_BACK", C(glGetError) == GL_INVALID_ENUM && get_int(GL_READ_BUFFER) == GL_AUX2);
 
 	// The picture shown is the drawable's
 	C(glDrawBuffer, GL_AUX3);

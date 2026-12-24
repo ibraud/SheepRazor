@@ -682,8 +682,8 @@ get GL_PACK_IMAGE_HEIGHT (1.2): INVALID_ENUM
 get GL_UNPACK_SKIP_IMAGES (1.2): INVALID_ENUM
 get GL_UNPACK_IMAGE_HEIGHT (1.2): INVALID_ENUM
 get GL_MAX_3D_TEXTURE_SIZE (1.2): INVALID_ENUM
-get GL_MAX_ELEMENTS_VERTICES (1.2): INVALID_ENUM
-get GL_MAX_ELEMENTS_INDICES (1.2): INVALID_ENUM
+get GL_MAX_ELEMENTS_VERTICES (1.2): 1
+get GL_MAX_ELEMENTS_INDICES (1.2): 1
 get GL_SMOOTH_POINT_SIZE_RANGE (1.2): 2
 get GL_SMOOTH_POINT_SIZE_GRANULARITY (1.2): 1
 get GL_SMOOTH_LINE_WIDTH_RANGE (1.2): 2
@@ -787,10 +787,10 @@ set glBlendEquationEXT GL_FUNC_SUBTRACT_EXT (blending): changes the drawing
 set glBlendEquationEXT GL_FUNC_REVERSE_SUBTRACT_EXT (blending): changes the drawing
 set glBlendEquationEXT GL_MIN_EXT (blending): changes the drawing
 set glBlendEquationEXT GL_MAX_EXT (blending): changes the drawing
-set glBlendFunc GL_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
-set glBlendFunc GL_ONE_MINUS_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
-set glBlendFunc GL_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
-set glBlendFunc GL_ONE_MINUS_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): no change; INVALID_ENUM
+set glBlendFunc GL_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): changes the drawing
+set glBlendFunc GL_ONE_MINUS_CONSTANT_COLOR_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): changes the drawing
+set glBlendFunc GL_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): changes the drawing
+set glBlendFunc GL_ONE_MINUS_CONSTANT_ALPHA_EXT, GL_ZERO with glBlendColorEXT (blending, GL_ONE, GL_ZERO): changes the drawing
 set glLightModel GL_LIGHT_MODEL_COLOR_CONTROL GL_SINGLE_COLOR: no change; INVALID_ENUM
 set glLightModel GL_LIGHT_MODEL_COLOR_CONTROL GL_SEPARATE_SPECULAR_COLOR: no change; INVALID_ENUM
 set glLightModel GL_LIGHT_MODEL_LOCAL_VIEWER: changes the drawing
@@ -825,7 +825,7 @@ image COLOR_INDEX INT: glDrawPixels yes, glReadPixels no
 image COLOR_INDEX FLOAT: glDrawPixels yes, glReadPixels no
 image STENCIL_INDEX UNSIGNED_BYTE: glDrawPixels yes, glReadPixels yes
 image STENCIL_INDEX BYTE: glDrawPixels yes, glReadPixels yes
-image STENCIL_INDEX BITMAP: glDrawPixels yes, glReadPixels no
+image STENCIL_INDEX BITMAP: glDrawPixels yes, glReadPixels yes
 image STENCIL_INDEX UNSIGNED_SHORT: glDrawPixels yes, glReadPixels yes
 image STENCIL_INDEX SHORT: glDrawPixels yes, glReadPixels yes
 image STENCIL_INDEX UNSIGNED_INT: glDrawPixels yes, glReadPixels yes
@@ -943,9 +943,9 @@ image ABGR_EXT UNSIGNED_INT_8_8_8_8: glTexImage2D no, glDrawPixels no, glReadPix
 image ABGR_EXT UNSIGNED_INT_8_8_8_8_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
 image ABGR_EXT UNSIGNED_INT_10_10_10_2: glTexImage2D no, glDrawPixels no, glReadPixels no
 image ABGR_EXT UNSIGNED_INT_2_10_10_10_REV: glTexImage2D no, glDrawPixels no, glReadPixels no
-internal format GL_STENCIL_INDEX (1.0): INVALID_ENUM
-internal format GL_DEPTH_COMPONENT (1.0): INVALID_ENUM
-internal format GL_RED (1.0): INVALID_ENUM
+internal format GL_STENCIL_INDEX (1.0): INVALID_VALUE
+internal format GL_DEPTH_COMPONENT (1.0): INVALID_VALUE
+internal format GL_RED (1.0): INVALID_VALUE
 internal format GL_RGB (1.0): taken
 internal format GL_RGBA (1.0): taken
 internal format GL_R3_G3_B2 (1.1): taken

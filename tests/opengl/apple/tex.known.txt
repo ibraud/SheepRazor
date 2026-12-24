@@ -5,5 +5,30 @@ r 1d.level1.get the same
 r 1d.badinternal.get the same
 r border.quad.linear texels of a border are kept and given back, but never sampled: the GPU module has no borders
 r bordercolor.quad.linear the same, for GL_TEXTURE_BORDER_COLOR
-r copy.INTENSITY.level Apple's glCopyTexImage with GL_INTENSITY is an error and yet makes an image; here it is an error and makes none
-r copy.INTENSITY.get the same
+r copy.INTENSITY.get glCopyTexImage with GL_INTENSITY makes an intensity texture (3.8.2); Apple's says GL_INVALID_ENUM and yet makes an image, of odd pixels
+e glCopyTexImage2D ok INVALID_ENUM the same
+e glTexImage2D INVALID_VALUE INVALID_ENUM an internal format or a border that is none is GL_INVALID_VALUE (3.8.1)
+e glTexImage1D INVALID_VALUE INVALID_ENUM the same
+e glCopyTexImage2D INVALID_VALUE INVALID_ENUM the same, for a border
+e glCopyTexImage2D INVALID_ENUM ok glCopyTexImage takes neither the numbers 1 to 4 as an internal format nor a proxy as a target (3.8.2); Apple's takes both
+r copy.ONE.* the same
+r copy.THREE.* the same
+r copy.FOUR.* the same
+e glTexImage2D INVALID_ENUM INVALID_OPERATION a format that is none is GL_INVALID_ENUM (2.5)
+e glTexSubImage2D INVALID_ENUM INVALID_OPERATION the same
+e glGetTexImage INVALID_ENUM INVALID_OPERATION glGetTexImage of colour indices, stencil values or depths is GL_INVALID_ENUM (6.1.4)
+e glTexSubImage2D ok INVALID_OPERATION colour indices are an image for glTexSubImage as for glTexImage (3.8.2); Apple's refuses them
+r sub.formats the same
+e glTexSubImage2D INVALID_VALUE ok a rectangle that ends past the border's far edge is GL_INVALID_VALUE (3.8.2); Apple's lets it go a border's width further
+r internal.*.rgba glGetTexImage gives a luminance or an intensity as red, with no green or blue, and alpha 1 where the texture keeps none (6.1.4, table 6.1); Apple's gives it as all three
+r convert.LUMINANCE*.* the same; and a texture's luminance is the image's red (table 3.15), where Apple's takes a green, blue or alpha image's one component
+r convert.INTENSITY.* the same
+r get.LUMINANCE*.* the same
+r get.INTENSITY.* the same
+r 1d.lum.get the same
+r 1d.w0.get the same
+r copy.LUMINANCE*.get the luminance of a copied image is its red (3.8.2); Apple's is the sum of red, green and blue
+r copy1d.lum the same
+e glGetTexLevelParameteriv INVALID_ENUM ok a name that is no level parameter is an error (2.5); Apple's says nothing
+r 1d.params.* every texture is resident (3.8.8); Apple's software renderer says none is
+r 2d.params the same

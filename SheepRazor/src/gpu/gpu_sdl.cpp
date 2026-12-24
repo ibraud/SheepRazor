@@ -457,7 +457,8 @@ bool same_state(const State &a, const State &b)
 		&& a.stencil_fail == b.stencil_fail && a.stencil_zfail == b.stencil_zfail && a.stencil_zpass == b.stencil_zpass
 		&& a.blend_op == b.blend_op && a.src_mode == b.src_mode && a.lod_bias == b.lod_bias && a.lod_bias1 == b.lod_bias1
 		&& memcmp(a.env_color, b.env_color, sizeof(a.env_color)) == 0
-		&& memcmp(a.env_color1, b.env_color1, sizeof(a.env_color1)) == 0;
+		&& memcmp(a.env_color1, b.env_color1, sizeof(a.env_color1)) == 0
+		&& memcmp(a.blend_constant, b.blend_constant, sizeof(a.blend_constant)) == 0;
 }
 
 // Wait for the read-back FinishLater() sent and copy the picture to
@@ -566,6 +567,8 @@ bool scissor_for(const State &s, const Target *t, SDL_Rect &r)
 	return true;
 }
 
+inline bool uses_constant(uint8 factor) { return factor == BF_CONSTANT || factor == BF_ONE_MINUS_CONSTANT; }
+
 // One batch's triangles, in its state
 void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target *t, const Batch &b)
 {
@@ -583,6 +586,11 @@ void draw_batch(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Target
 	SDL_BindGPUGraphicsPipeline(pass, p);
 	SDL_SetGPUScissor(pass, &r);
 	SDL_SetGPUStencilReference(pass, b.state.stencil_ref);
+	if (uses_constant(b.state.src_factor) || uses_constant(b.state.dst_factor)) {
+		const SDL_FColor k = {b.state.blend_constant[0], b.state.blend_constant[1], b.state.blend_constant[2],
+			b.state.blend_constant[3]};
+		SDL_SetGPUBlendConstants(pass, k);
+	}
 	SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
 	// Unit 1 only where the shaders sample it; otherwise its environment is none
 	const bool two = units_for(shader_format) == 2;
