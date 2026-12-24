@@ -778,11 +778,13 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   the differences kept, each with its reason (`c NUMBER` a call, `e
   NAME OURS APPLES` every call of a function with those two errors, `r
   NAME` a region, `*` for anything). The measured `NAME.txt` files are
-  not in the tree: `GL_APPLE_DIR=DIR` names the folder that holds them
-  (and `oracle_apple.txt`, if it is not in `tests/opengl`), and without
-  a file `run.sh` makes the calls and says the comparison was skipped.
-  The last ones kept are in git history
-  (`git show bffb5315:tests/opengl/apple/NAME.txt`). `python3
+  not in the tree, and nor is `oracle_apple.txt`: `GL_APPLE_DIR=DIR`
+  names the folder that holds them, and without a file `run.sh` makes
+  the calls and says the comparison was skipped. The last ones kept are
+  in git history (`git show bffb5315:tests/opengl/apple/NAME.txt` and
+  `bffb5315:tests/opengl/oracle_apple.txt`; the auxiliary buffers'
+  `aux.txt` in the commit before the one that removed it,
+  `git log --diff-filter=D -- tests/opengl/apple/aux.txt`). `python3
   tools/gl/mkglscript.py make NAME FILE` makes a script into a guest
   program that runs at start-up and waits, and `mkglscript.py read NAME
   PORT` prints its results through testctl: with `opengl false` and

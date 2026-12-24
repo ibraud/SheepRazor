@@ -17,10 +17,9 @@
 # calls gave in a Mac OS 9.2.2 guest with Apple's library (NAME.txt, our
 # measurements). apple/NAME.known.txt lists the differences that stay,
 # each with its reason. It needs Python 3.
-# The measured NAME.txt files are not kept in the tree (half a megabyte).
-# GL_APPLE_DIR names a folder that holds them, and oracle_apple.txt if it is
-# not here; without a file its comparison is skipped, and the calls are
-# still made. To measure them again, run each script in a guest that has
+# The measured files (NAME.txt and oracle_apple.txt) are not kept in the
+# tree (over a megabyte). GL_APPLE_DIR names a folder that holds them;
+# without a file its comparison is skipped, and the calls are still made. To measure them again, run each script in a guest that has
 # Apple's OpenGLLibrary: "mkglscript.py make NAME", then "mkglscript.py
 # read NAME PORT > NAME.txt" (the docstring of tools/gl/mkglscript.py), and
 # "mkgloracle.py --read PORT > oracle_apple.txt" for the oracle.
