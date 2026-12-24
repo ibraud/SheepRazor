@@ -267,6 +267,8 @@ void SharedDelete(Shared *s)
 		gpu::TextureDelete(s->default_3d.gpu);
 	if (s->default_1d.gpu_atlas)
 		gpu::TextureDelete(s->default_1d.gpu_atlas);
+	if (s->default_3d.gpu_atlas)
+		gpu::TextureDelete(s->default_3d.gpu_atlas);
 	delete s;
 }
 

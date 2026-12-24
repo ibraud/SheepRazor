@@ -206,14 +206,8 @@ static void sampling(const Texture *t, uint8 &sample, bool &filter, uint8 &max_l
 	// level of detail is kept between them, counted from the base level
 	min_lod = base + (t->min_lod > 0 ? t->min_lod : 0);
 	max_lod = t->max_lod < 1000 ? base + t->max_lod : 1000;
-	// With no mipmap filter a base level other than 0 is still the one
-	// drawn: a mipmap sampler kept to that level. (Whether a pixel is
-	// magnified is then judged against level 0, not the base level: see
-	// PLAN.md, "OpenGL 1.2".)
-	if (base > 0 && !mip) {
-		sample |= gpu::SAMPLE_MIP_NEAREST;
-		min_lod = max_lod = (float)base;
-	}
+	// A 1D or 2D texture whose base level is not level 0 is not left to the
+	// sampler, which would judge magnifying against level 0: see hand_sampling()
 }
 
 // A texture's border colour as one of its texels would be kept (see
@@ -232,21 +226,28 @@ static void border_texel(const Texture *t, float *out)
 	memcpy(out, c, sizeof(c));
 }
 
+// The size of a level of a 1D or 2D texture, inside its border
+static inline int level_dim(int size, int level)
+{
+	return (size >> level) > 1 ? size >> level : 1;
+}
+
 // The image the engine samples a texture's border texels from: every
-// level as it was given, border included, side by side (gpu::HAND_TEXELS).
-// False if it cannot be made.
+// level from the base level on as it was given, border included, side by
+// side (gpu::HAND_TEXELS). False if it cannot be made.
 static bool border_atlas(Texture *t, bool one_d)
 {
 	if (t->gpu_atlas && !t->atlas_stale)
 		return true;
+	const int base = t->base_level, bw = level_dim(t->w, base), bh = level_dim(t->h, base);
 	int aw, ah;
-	gpu::hand_atlas_size(t->w, t->h, one_d, aw, ah);
+	gpu::hand_atlas_size(bw, bh, one_d, aw, ah);
 	std::vector<uint32> image((size_t)aw * ah, 0);
-	for (int level = 0; level < t->levels && level < MAX_LEVELS; level++) {
+	for (int level = base; level < t->levels && level < MAX_LEVELS; level++) {
 		const int lw = t->level_w[level], lh = one_d ? 1 : t->level_h[level];
 		if (!(t->defined & (1u << level)) || !t->level_border[level] || t->bordered[level].size() != (size_t)lw * lh)
 			continue;
-		const int x0 = gpu::hand_atlas_x(t->w, level);
+		const int x0 = gpu::hand_atlas_x(bw, level - base);
 		if (x0 + lw > aw || lh > ah)
 			continue;
 		for (int y = 0; y < lh; y++)
@@ -265,9 +266,53 @@ static bool border_atlas(Texture *t, bool one_d)
 // otherwise, so that the edge fades to the border by a half. No GPU sampler
 // does that, and the engine samples such a texture by hand ('hand': see
 // gpu_draw.h). Under the nearest filters GL_CLAMP never reaches the border,
-// and nothing is set here; nor for GL_REPEAT and GL_CLAMP_TO_EDGE.
-static void hand_sampling(const Texture *t, bool one_d, uint8 max_level, void *&gpu_texture, uint8 &hand, uint16 &w, uint16 &h,
-	float *border)
+// and nothing is set here for it; nor for GL_REPEAT and GL_CLAMP_TO_EDGE.
+//
+// A base level other than level 0 (3.8.3) is sampled by hand too, whatever
+// the filters and wrap modes: the level of detail, and with it the choice
+// between the magnifying and the minifying filter (3.8.7), is counted from
+// the base level, and the GPU texture of a 1D or 2D texture holds every
+// level from 0, against which a sampler would count.
+static void hand_sampling(const Texture *t, bool one_d, uint8 max_level, void *&gpu_texture, uint8 &hand, uint8 &hand_base,
+	uint16 &w, uint16 &h, float *border)
+{
+	const int base = t->base_level;
+	// The usual texture first: nothing of it is by hand
+	if (base == 0 && t->wrap_s != GL_CLAMP && t->wrap_t != GL_CLAMP)
+		return;
+	const bool linear = t->mag_filter == GL_LINEAR || t->min_filter == GL_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_NEAREST
+		|| t->min_filter == GL_LINEAR_MIPMAP_LINEAR;
+	uint8 bits = 0;
+	if (linear && t->wrap_s == GL_CLAMP)
+		bits |= gpu::HAND_BORDER_S;
+	if (linear && t->wrap_t == GL_CLAMP && !one_d)
+		bits |= gpu::HAND_BORDER_T;
+	if (!bits && base == 0)
+		return;
+	const bool borders = bits != 0;
+	if (!borders)
+		bits |= gpu::HAND_ON;
+	if (one_d)
+		bits |= gpu::HAND_1D;
+	hand_base = (uint8)base;
+	w = (uint16)level_dim(t->w, base);
+	h = (uint16)level_dim(t->h, base);
+	border_texel(t, border);
+	// Border texels, where every level that can be drawn was given with them
+	bool texels = borders;
+	for (int level = base; level <= max_level && texels; level++)
+		texels = t->level_border[level] != 0;
+	if (texels && border_atlas(const_cast<Texture *>(t), one_d)) {
+		bits |= gpu::HAND_TEXELS;
+		gpu_texture = t->gpu_atlas;
+	}
+	hand = bits;
+}
+
+// The same for a 3D texture (3.8.5 with three coordinates): GL_CLAMP under
+// a linear filter reaches the border on each axis that has it. Its GPU
+// texture starts at the base level, so that needs nothing here.
+static void hand_sampling_3d(const Texture *t, void *&gpu_texture, uint8 &hand, uint16 &w, uint16 &h, uint16 &d, float *border)
 {
 	const bool linear = t->mag_filter == GL_LINEAR || t->min_filter == GL_LINEAR || t->min_filter == GL_LINEAR_MIPMAP_NEAREST
 		|| t->min_filter == GL_LINEAR_MIPMAP_LINEAR;
@@ -276,22 +321,19 @@ static void hand_sampling(const Texture *t, bool one_d, uint8 max_level, void *&
 	uint8 bits = 0;
 	if (t->wrap_s == GL_CLAMP)
 		bits |= gpu::HAND_BORDER_S;
-	if (t->wrap_t == GL_CLAMP && !one_d)
+	if (t->wrap_t == GL_CLAMP)
 		bits |= gpu::HAND_BORDER_T;
+	if (t->wrap_r == GL_CLAMP)
+		bits |= gpu::HAND_BORDER_R;
 	if (!bits)
 		return;
-	if (one_d)
-		bits |= gpu::HAND_1D;
 	w = (uint16)t->w;
 	h = (uint16)t->h;
+	d = (uint16)t->d;
 	border_texel(t, border);
-	// Border texels, where every level that can be drawn was given with them
-	bool texels = true;
-	for (int level = 0; level <= max_level && texels; level++)
-		texels = t->level_border[level] != 0;
-	if (texels && border_atlas(const_cast<Texture *>(t), one_d)) {
+	if (void *atlas = volume_atlas(*const_cast<Texture *>(t))) {
 		bits |= gpu::HAND_TEXELS;
-		gpu_texture = t->gpu_atlas;
+		gpu_texture = atlas;
 	}
 	hand = bits;
 }
@@ -347,7 +389,9 @@ static void unit1_state(Context *c, gpu::State &s)
 	s.volume1 = t1->target == GL_TEXTURE_3D;
 	sampling(t1, s.sample1, s.filter1, s.max_level1, s.min_lod1, s.max_lod1);
 	if (!s.volume1)
-		hand_sampling(t1, !unit.texture_2d, s.max_level1, s.texture1, s.hand1, s.tex_w1, s.tex_h1, s.border_color1);
+		hand_sampling(t1, !unit.texture_2d, s.max_level1, s.texture1, s.hand1, s.hand_base1, s.tex_w1, s.tex_h1, s.border_color1);
+	else
+		hand_sampling_3d(t1, s.texture1, s.hand1, s.tex_w1, s.tex_h1, s.tex_d1, s.border_color1);
 	s.lod_bias1 = unit.lod_bias;
 	const bool alpha_only = t1->base == GL_ALPHA, intensity = t1->base == GL_INTENSITY;
 	switch (unit.env_mode) {
@@ -376,7 +420,9 @@ static void unit0_state(const Attribs &a, const Texture *t, gpu::State &s, Env &
 	s.volume = t->target == GL_TEXTURE_3D;
 	sampling(t, s.sample, s.filter, s.max_level, s.min_lod, s.max_lod);
 	if (!s.volume)
-		hand_sampling(t, !a.tu[0].texture_2d, s.max_level, s.texture, s.hand, s.tex_w, s.tex_h, s.border_color);
+		hand_sampling(t, !a.tu[0].texture_2d, s.max_level, s.texture, s.hand, s.hand_base, s.tex_w, s.tex_h, s.border_color);
+	else
+		hand_sampling_3d(t, s.texture, s.hand, s.tex_w, s.tex_h, s.tex_d, s.border_color);
 	s.lod_bias = a.tu[0].lod_bias;
 
 	env.textured = true;

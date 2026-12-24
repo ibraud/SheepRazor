@@ -132,12 +132,18 @@ static void sample3(const Texture *t, float u, float v, float r, bool linear, ui
 }
 
 // A unit's texture sampled by hand (gpu_draw.h's HAND_ bits), as the
-// shader's hand_texel() and hand_level() do it, at level 0
+// shader's hand_texel() and hand_level() do it. Nothing here works out a
+// level of detail: it is 0, counted from the base level, which the range
+// it is kept in then moves (see level_for).
 struct Hand {
 	uint8 bits;
-	int w, h;
+	int w, h;				// The base level's size
 	const float *border;
 	bool clamp_s, clamp_t;
+	int base;				// The level of the texture that is the base level
+	int level;				// The level sampled, counted from the base level
+	int d;					// A 3D texture's depth at the base level
+	bool clamp_r;
 };
 
 static void unpack(uint32 p, float *out)
@@ -148,9 +154,25 @@ static void unpack(uint32 p, float *out)
 	out[3] = (p >> 24) / 255.0f;
 }
 
+static inline int level_size(int n, int level) { return (n >> level) > 1 ? n >> level : 1; }
+
+// The level a unit sampled by hand draws: 0, kept in the range, which like
+// max_level is in the texture's own level numbers
+static int hand_level(uint8 sample, int base, int max_level, float min_lod, float max_lod)
+{
+	if (!(sample & (gpu::SAMPLE_MIP_NEAREST | gpu::SAMPLE_MIP_LINEAR)))
+		return 0;
+	const int top = max_level > base ? max_level - base : 0;
+	float lod = min_lod - base > 0 ? min_lod - base : 0;
+	if (lod > max_lod - base)
+		lod = max_lod - base > 0 ? max_lod - base : 0;
+	const int level = (int)(lod + 0.5f);
+	return level > top ? top : level;
+}
+
 static void hand_texel(const Texture *t, const Hand &h, int x, int y, float *out)
 {
-	const int w = h.w, ht = h.h;
+	const int w = level_size(h.w, h.level), ht = level_size(h.h, h.level);
 	if (!h.clamp_s)
 		x = ((x % w) + w) % w;
 	else if (!(h.bits & gpu::HAND_BORDER_S))
@@ -162,13 +184,14 @@ static void hand_texel(const Texture *t, const Hand &h, int x, int y, float *out
 	else if (!(h.bits & gpu::HAND_BORDER_T))
 		y = y < 0 ? 0 : y >= ht ? ht - 1 : y;
 	if (h.bits & gpu::HAND_TEXELS) {
-		// The texture is the image of all the levels with their borders; level 0 is first
-		const int ax = 1 + (x < -1 ? -1 : x > w ? w : x), ay = (h.bits & gpu::HAND_1D) ? 0 : 1 + (y < -1 ? -1 : y > ht ? ht : y);
+		// The texture is the image of the levels with their borders, the base level first
+		const int ax = gpu::hand_atlas_x(h.w, h.level) + 1 + (x < -1 ? -1 : x > w ? w : x);
+		const int ay = (h.bits & gpu::HAND_1D) ? 0 : 1 + (y < -1 ? -1 : y > ht ? ht : y);
 		unpack(t->levels[0][ay * t->w + ax], out);
 	} else if (x < 0 || x >= w || y < 0 || y >= ht)
 		memcpy(out, h.border, 4 * sizeof(float));
 	else
-		unpack(t->levels[0][y * t->w + x], out);
+		unpack(t->levels[h.base + h.level][y * level_size(t->w, h.base + h.level) + x], out);
 }
 
 static void hand_sample(const Texture *t, const Hand &h, float u, float v, bool linear, float *out)
@@ -177,11 +200,12 @@ static void hand_sample(const Texture *t, const Hand &h, float u, float v, bool 
 		u = clamp01(u);
 	if (h.clamp_t)
 		v = clamp01(v);
-	const float x = u * h.w, y = v * h.h;
+	const int w = level_size(h.w, h.level), ht = level_size(h.h, h.level);
+	const float x = u * w, y = v * ht;
 	if (!linear) {
 		int i = (int)floorf(x), j = (int)floorf(y);
-		if (h.clamp_s && i > h.w - 1) i = h.w - 1;
-		if (h.clamp_t && j > h.h - 1) j = h.h - 1;
+		if (h.clamp_s && i > w - 1) i = w - 1;
+		if (h.clamp_t && j > ht - 1) j = ht - 1;
 		hand_texel(t, h, i, j, out);
 		return;
 	}
@@ -194,6 +218,78 @@ static void hand_sample(const Texture *t, const Hand &h, float u, float v, bool 
 	hand_texel(t, h, x0 + 1, y0 + 1, d);
 	for (int i = 0; i < 4; i++)
 		out[i] = (a[i] * (1 - ax) + b[i] * ax) * (1 - ay) + (c[i] * (1 - ax) + d[i] * ax) * ay;
+}
+
+// The same for a 3D texture, as the shader's hand_texel3() and hand_level3()
+static void hand_texel3(const Texture *t, const Hand &h, int x, int y, int z, float *out)
+{
+	const int n[3] = {level_size(h.w, h.level), level_size(h.h, h.level), level_size(h.d, h.level)};
+	int p[3] = {x, y, z};
+	const bool clamp[3] = {h.clamp_s, h.clamp_t, h.clamp_r};
+	const uint8 border[3] = {gpu::HAND_BORDER_S, gpu::HAND_BORDER_T, gpu::HAND_BORDER_R};
+	bool outside = false;
+	for (int k = 0; k < 3; k++) {
+		if (!clamp[k])
+			p[k] = ((p[k] % n[k]) + n[k]) % n[k];
+		else if (!(h.bits & border[k]))
+			p[k] = p[k] < 0 ? 0 : p[k] >= n[k] ? n[k] - 1 : p[k];
+		else
+			p[k] = p[k] < -1 ? -1 : p[k] > n[k] ? n[k] : p[k];
+		outside = outside || p[k] < 0 || p[k] >= n[k];
+	}
+	if (h.bits & gpu::HAND_TEXELS)
+		unpack(t->levels[0][((size_t)(p[2] + 1) * t->h + p[1] + 1) * t->w + gpu::hand_atlas_x(h.w, h.level) + 1 + p[0]], out);
+	else if (outside)
+		memcpy(out, h.border, 4 * sizeof(float));
+	else
+		unpack(t->levels[h.level][((size_t)p[2] * n[1] + p[1]) * n[0] + p[0]], out);
+}
+
+static void hand_sample3(const Texture *t, const Hand &h, float u, float v, float r, bool linear, float *out)
+{
+	const int n[3] = {level_size(h.w, h.level), level_size(h.h, h.level), level_size(h.d, h.level)};
+	const bool clamp[3] = {h.clamp_s, h.clamp_t, h.clamp_r};
+	float at[3] = {u, v, r};
+	for (int k = 0; k < 3; k++)
+		at[k] = (clamp[k] ? clamp01(at[k]) : at[k]) * n[k];
+	if (!linear) {
+		int p[3];
+		for (int k = 0; k < 3; k++) {
+			p[k] = (int)floorf(at[k]);
+			if (clamp[k] && p[k] > n[k] - 1)
+				p[k] = n[k] - 1;
+		}
+		hand_texel3(t, h, p[0], p[1], p[2], out);
+		return;
+	}
+	int p0[3];
+	float part[3];
+	for (int k = 0; k < 3; k++) {
+		p0[k] = (int)floorf(at[k] - 0.5f);
+		part[k] = at[k] - 0.5f - p0[k];
+	}
+	for (int i = 0; i < 4; i++)
+		out[i] = 0;
+	for (int corner = 0; corner < 8; corner++) {
+		float c[4];
+		hand_texel3(t, h, p0[0] + (corner & 1), p0[1] + ((corner >> 1) & 1), p0[2] + (corner >> 2), c);
+		const float wgt = ((corner & 1) ? part[0] : 1 - part[0]) * ((corner & 2) ? part[1] : 1 - part[1])
+			* ((corner & 4) ? part[2] : 1 - part[2]);
+		for (int i = 0; i < 4; i++)
+			out[i] += c[i] * wgt;
+	}
+}
+
+// How unit 0 or unit 1 is sampled by hand
+static Hand hand_of(const gpu::State &s, int unit)
+{
+	if (unit == 0)
+		return Hand{s.hand, s.tex_w, s.tex_h, s.border_color, (s.sample & gpu::SAMPLE_CLAMP_S) != 0, (s.sample & gpu::SAMPLE_CLAMP_T) != 0,
+			s.hand_base, hand_level(s.sample, s.hand_base, s.max_level, s.min_lod, s.max_lod), s.tex_d,
+			(s.sample & gpu::SAMPLE_CLAMP_R) != 0};
+	return Hand{s.hand1, s.tex_w1, s.tex_h1, s.border_color1, (s.sample1 & gpu::SAMPLE_CLAMP_S) != 0,
+		(s.sample1 & gpu::SAMPLE_CLAMP_T) != 0, s.hand_base1, hand_level(s.sample1, s.hand_base1, s.max_level1, s.min_lod1, s.max_lod1),
+		s.tex_d1, (s.sample1 & gpu::SAMPLE_CLAMP_R) != 0};
 }
 
 static void factor(uint8 f, const float *src, const float *dst, const float *constant, float *out)
@@ -324,12 +420,13 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 	if (s.texture) {
 		float tx[4];
 		const bool given = s.sample & gpu::SAMPLE_GIVEN;
-		if (s.volume)
+		if (s.volume && s.hand)
+			hand_sample3((const Texture *)s.texture, hand_of(s, 0), f.u, f.v, m.r, s.filter, tx);
+		else if (s.volume)
 			sample3((const Texture *)s.texture, f.u, f.v, m.r, s.filter, given ? s.sample : 0, tx);
-		else if (s.hand) {
-			const Hand h = {s.hand, s.tex_w, s.tex_h, s.border_color, (s.sample & gpu::SAMPLE_CLAMP_S) != 0, (s.sample & gpu::SAMPLE_CLAMP_T) != 0};
-			hand_sample((const Texture *)s.texture, h, f.u, f.v, s.filter, tx);
-		} else
+		else if (s.hand)
+			hand_sample((const Texture *)s.texture, hand_of(s, 0), f.u, f.v, s.filter, tx);
+		else
 			sample((const Texture *)s.texture, f.u, f.v, s.filter, given ? s.sample : 0, tx,
 				level_for((const Texture *)s.texture, given ? s.sample : 0, s.max_level, s.min_lod, s.max_lod));
 		float rgb[3] = {tx[0], tx[1], tx[2]}, alpha = c[3];
@@ -347,13 +444,13 @@ static void fragment(Target *t, const gpu::State &s, int x, int y, const gpu::Ve
 	}
 	if (s.env1 && s.texture1) {
 		float t1[4];
-		if (s.volume1)
+		if (s.volume1 && s.hand1)
+			hand_sample3((const Texture *)s.texture1, hand_of(s, 1), f.u1, f.v1, m.r1, s.filter1, t1);
+		else if (s.volume1)
 			sample3((const Texture *)s.texture1, f.u1, f.v1, m.r1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1);
-		else if (s.hand1) {
-			const Hand h = {s.hand1, s.tex_w1, s.tex_h1, s.border_color1, (s.sample1 & gpu::SAMPLE_CLAMP_S) != 0,
-				(s.sample1 & gpu::SAMPLE_CLAMP_T) != 0};
-			hand_sample((const Texture *)s.texture1, h, f.u1, f.v1, s.filter1, t1);
-		} else
+		else if (s.hand1)
+			hand_sample((const Texture *)s.texture1, hand_of(s, 1), f.u1, f.v1, s.filter1, t1);
+		else
 			sample((const Texture *)s.texture1, f.u1, f.v1, s.filter1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, t1,
 				level_for((const Texture *)s.texture1, s.sample1 & gpu::SAMPLE_GIVEN ? s.sample1 : 0, s.max_level1, s.min_lod1, s.max_lod1));
 		if (s.env1 == 1) for (int i = 0; i < 4; i++) c[i] *= t1[i];

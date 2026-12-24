@@ -1911,6 +1911,47 @@ static void clamp_and_borders()
 	check("...with border texels: one row of the levels and their ends", d && d->s.hand == (gpu::HAND_BORDER_S | gpu::HAND_1D | gpu::HAND_TEXELS)
 		&& last_texture && d->s.texture == last_texture && last_texture->w == 13 && last_texture->h == 1);
 	C(glDisable, GL_TEXTURE_1D);
+
+	// A base level above 0 (3.8.3, 3.8.7): by hand too, counted from that level
+	enum { GL_TEXTURE_BASE_LEVEL = 0x813c, GL_NEAREST = 0x2600 };
+	C(glBindTexture, GL_TEXTURE_2D, ReadMacInt32(name));
+	C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+	C(glEnable, GL_TEXTURE_2D);
+	d = one_triangle();
+	const void *whole = d ? d->s.texture : NULL;
+	check("base level 0, no border: the sampler's own work", d && d->s.texture && d->s.hand == 0 && d->s.hand_base == 0);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+	d = one_triangle();
+	check("base level 1: by hand, from the same texture, with the base level's size", d && d->s.hand == gpu::HAND_ON
+		&& d->s.hand_base == 1 && d->s.tex_w == 2 && d->s.tex_h == 2 && d->s.texture == whole && d->s.filter
+		&& (d->s.sample & gpu::SAMPLE_GIVEN) && !(d->s.sample & gpu::SAMPLE_MIN_LINEAR)
+		&& !(d->s.sample & (gpu::SAMPLE_MIP_NEAREST | gpu::SAMPLE_MIP_LINEAR)));
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
+	d = one_triangle();
+	check("...with mipmaps: the last level and the range in the texture's own numbers", d && d->s.hand == gpu::HAND_ON
+		&& d->s.hand_base == 1 && d->s.max_level == 2 && (d->s.sample & gpu::SAMPLE_MIP_LINEAR));
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+	d = one_triangle();
+	check("...with GL_CLAMP: the border as well", d && d->s.hand == gpu::HAND_BORDER_S && d->s.hand_base == 1 && d->s.tex_w == 2);
+	C(glTexImage2D, GL_TEXTURE_2D, 1, GL_RGBA, 4, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	C(glTexImage2D, GL_TEXTURE_2D, 2, GL_RGBA, 3, 3, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	d = one_triangle();
+	check("...with border texels from the base level on: an image that starts at the base level", d
+		&& d->s.hand == (gpu::HAND_BORDER_S | gpu::HAND_TEXELS) && d->s.hand_base == 1 && d->s.tex_w == 2 && last_texture
+		&& d->s.texture == last_texture && last_texture->w == 4 + 3 && last_texture->h == 4);
+	atlas = last_texture;
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 2);
+	d = one_triangle();
+	check("...made again when the base level moves", d && d->s.hand_base == 2 && d->s.tex_w == 1 && d->s.texture == last_texture
+		&& last_texture->w == 3 && last_texture->h == 3);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+	C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+	d = one_triangle();
+	check("base level 0 again: the sampler's", d && d->s.hand == 0 && d->s.hand_base == 0 && d->s.texture == whole);
+	C(glDisable, GL_TEXTURE_2D);
 	C(glDeleteTextures, 2, name);
 	C(glPopAttrib);
 	check("clamp and borders: no error", C(glGetError) == 0);

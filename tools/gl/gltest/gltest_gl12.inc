@@ -12,6 +12,8 @@ enum {
 	GL12_AMBIENT = 0x1200, GL12_DIFFUSE = 0x1201, GL12_SPECULAR = 0x1202, GL12_EMISSION = 0x1600, GL12_SHININESS = 0x1601
 };
 
+static bool verbose_lod = getenv("GLTEST_LOD_VERBOSE") != NULL;		// Every case of lod_tests(), not only those that fail
+
 // The picture's pixel at (x, y), read with glReadPixels, against what is wanted
 static void gl12_expect(const char *what, int x, int y, uint32 want, int tolerance = 3)
 {
@@ -461,6 +463,418 @@ static void levels_tests()
 	reset_state();
 }
 
+// --- The base level, the filters and the borders, against a reference ---
+//
+// OpenGL 1.2.1, 3.8.3 to 3.8.8, worked out here texel by texel for 1D, 2D
+// and 3D textures and compared with every pixel drawn: the level of detail
+// and the choice between the magnifying and the minifying filter are
+// counted from GL_TEXTURE_BASE_LEVEL's level, the levels after it follow,
+// and GL_CLAMP under a linear filter reaches the border, its colour or the
+// image's own border texels.
+
+struct LodCase {
+	int dims;				// 1, 2 or 3
+	int w, h, d;			// Level 0, inside the border
+	int base;				// GL_TEXTURE_BASE_LEVEL
+	bool texels;			// Images given with a border of texels
+	uint32 wrap;			// Of every axis
+	uint32 min_filter, mag_filter;
+	int size;				// The square drawn, in pixels: s and t go from -0.5 to 1.5 over it
+	float r0, r1;			// r at the left and at the right
+};
+
+static const float lod_border[4] = {0.2f, 0.9f, 0.4f, 1};
+
+// A texel of the test texture: level, and place counted from inside the border (-1 and the size are the border's)
+static void lod_texel(int level, int i, int j, int k, uint8 *rgba)
+{
+	uint32 h = (uint32)(level * 7919 + (i + 2) * 104729 + (j + 2) * 1299709 + (k + 2) * 15485863);
+	h ^= h >> 13; h *= 0x5bd1e995; h ^= h >> 15;
+	rgba[0] = (uint8)h; rgba[1] = (uint8)(h >> 8); rgba[2] = (uint8)(h >> 16); rgba[3] = 255;
+}
+
+static void lod_sizes(const LodCase &c, int level, int *n)
+{
+	n[0] = std::max(c.w >> level, 1);
+	n[1] = c.dims >= 2 ? std::max(c.h >> level, 1) : 1;
+	n[2] = c.dims == 3 ? std::max(c.d >> level, 1) : 1;
+}
+
+static void lod_fetch(const LodCase &c, int level, const int *at, double *out)
+{
+	int n[3], p[3];
+	lod_sizes(c, level, n);
+	bool outside = false;
+	for (int k = 0; k < 3; k++) {
+		p[k] = at[k];
+		if (k >= c.dims)
+			p[k] = 0;
+		else if (c.wrap == GL_REPEAT)
+			p[k] = ((p[k] % n[k]) + n[k]) % n[k];
+		else if (c.wrap == GL12_CLAMP_TO_EDGE)
+			p[k] = std::min(std::max(p[k], 0), n[k] - 1);
+		else {
+			p[k] = std::min(std::max(p[k], -1), n[k]);
+			outside = outside || p[k] < 0 || p[k] >= n[k];
+		}
+	}
+	if (outside && !c.texels) {
+		for (int k = 0; k < 4; k++)
+			out[k] = lod_border[k];
+		return;
+	}
+	uint8 t[4];
+	lod_texel(level, p[0], p[1], p[2], t);
+	for (int k = 0; k < 4; k++)
+		out[k] = t[k] / 255.0;
+}
+
+static void lod_level(const LodCase &c, int level, bool linear, const double *str, double *out)
+{
+	int n[3], p[3];
+	double u[3], part[3];
+	lod_sizes(c, level, n);
+	for (int k = 0; k < 3; k++) {
+		const double x = c.wrap != GL_REPEAT ? std::min(std::max(str[k], 0.0), 1.0) : str[k];
+		u[k] = x * n[k];
+	}
+	if (!linear) {
+		for (int k = 0; k < 3; k++) {
+			p[k] = (int)floor(u[k]);
+			if (c.wrap != GL_REPEAT)
+				p[k] = std::min(p[k], n[k] - 1);
+		}
+		lod_fetch(c, level, p, out);
+		return;
+	}
+	for (int k = 0; k < 3; k++) {
+		p[k] = (int)floor(u[k] - 0.5);
+		part[k] = k < c.dims ? u[k] - 0.5 - p[k] : 0;
+	}
+	for (int k = 0; k < 4; k++)
+		out[k] = 0;
+	for (int corner = 0; corner < 8; corner++) {
+		const int q[3] = {p[0] + (corner & 1), p[1] + ((corner >> 1) & 1), p[2] + (corner >> 2)};
+		double weight = 1, texel[4];
+		for (int k = 0; k < 3; k++)
+			weight *= (corner >> k) & 1 ? part[k] : 1 - part[k];
+		if (weight == 0)
+			continue;
+		lod_fetch(c, level, q, texel);
+		for (int k = 0; k < 4; k++)
+			out[k] += weight * texel[k];
+	}
+}
+
+// The level of detail of the case's pixels (3.8.5): how many texels of the
+// base level a pixel is, across and up. 'low' and 'high' are the least and
+// the greatest an implementation may make of it where r changes across the
+// pixel along with s: 3.8.5 gives the length of (du/dx, dw/dx) as the
+// ideal, and allows any scale factor from the greatest of the parts to
+// their sum. Where one coordinate changes along each axis, all three are
+// the same.
+static double lod_lambda(const LodCase &c, double *low, double *high)
+{
+	int n[3];
+	lod_sizes(c, c.base, n);
+	const double s = 2.0 / c.size * n[0], r = c.dims == 3 ? fabs(c.r1 - c.r0) / c.size * n[2] : 0;
+	const double up = c.dims >= 2 ? 2.0 / c.size * n[1] : 0;
+	*low = log2(std::max(std::max(s, r), up));
+	*high = log2(std::max(s + r, up));
+	return log2(std::max(sqrt(s * s + r * r), up));
+}
+
+// The texture's colour at (s, t, r) of a pixel whose level of detail is lambda, as r, g, b from 0 to 255
+static void lod_reference(const LodCase &c, const double *str, double lambda, double *rgb)
+{
+	int n[3];
+	lod_sizes(c, c.base, n);
+	const bool mag_linear = c.mag_filter == GL_LINEAR;
+	const bool min_linear = c.min_filter == GL_LINEAR || c.min_filter == GL_LINEAR_MIPMAP_NEAREST || c.min_filter == GL12_LINEAR_MIPMAP_LINEAR;
+	const bool mip_nearest = c.min_filter == GL_LINEAR_MIPMAP_NEAREST || c.min_filter == GL_NEAREST_MIPMAP_NEAREST;
+	const bool mip_linear = c.min_filter == GL12_LINEAR_MIPMAP_LINEAR || c.min_filter == GL12_NEAREST_MIPMAP_LINEAR;
+	int top = 0;		// The last level, counted from the base level
+	while (std::max(std::max(n[0], n[1]), n[2]) >> (top + 1) > 0)
+		top++;
+	double out[4];
+	if (lambda <= (mag_linear && !min_linear && (mip_nearest || mip_linear) ? 0.5 : 0.0))
+		lod_level(c, c.base, mag_linear, str, out);
+	else if (mip_nearest)
+		lod_level(c, c.base + (lambda <= 0.5 ? 0 : std::min((int)ceil(lambda + 0.5) - 1, top)), min_linear, str, out);
+	else if (mip_linear) {
+		const int d1 = std::min((int)floor(lambda), top), d2 = std::min(d1 + 1, top);
+		double one[4], two[4];
+		lod_level(c, c.base + d1, min_linear, str, one);
+		lod_level(c, c.base + d2, min_linear, str, two);
+		const double f = lambda - floor(lambda);
+		for (int k = 0; k < 4; k++)
+			out[k] = one[k] * (1 - f) + two[k] * f;
+	} else
+		lod_level(c, c.base, min_linear, str, out);
+	for (int k = 0; k < 3; k++)
+		rgb[k] = out[k] * 255;
+}
+
+// How far the colour drawn is from what the case may draw at (s, t, r), in
+// 255ths, and the nearest colour it may draw. With one level of detail
+// allowed, that is the reference's colour. With a range of them, a filter
+// that takes one level may draw the colour of any level of detail in the
+// range, and one that mixes two levels a colour between those of the
+// range, channel by channel.
+static int lod_distance(const LodCase &c, const double *str, uint32 got, uint32 *want)
+{
+	double low, high;
+	const double ideal = lod_lambda(c, &low, &high);
+	const bool mixes = c.min_filter == GL12_NEAREST_MIPMAP_LINEAR || c.min_filter == GL12_LINEAR_MIPMAP_LINEAR;
+	const int steps = high - low < 1e-9 ? 0 : 32;
+	const double g[3] = {(double)((got >> 16) & 255), (double)((got >> 8) & 255), (double)(got & 255)};
+	double least[3] = {255, 255, 255}, most[3] = {0, 0, 0}, best = 1e9, best_rgb[3] = {0, 0, 0};
+	for (int i = 0; i <= steps; i++) {
+		double rgb[3], far = 0;
+		lod_reference(c, str, steps ? low + (high - low) * i / steps : ideal, rgb);
+		for (int k = 0; k < 3; k++) {
+			least[k] = std::min(least[k], rgb[k]);
+			most[k] = std::max(most[k], rgb[k]);
+			far = std::max(far, fabs(rgb[k] - g[k]));
+		}
+		if (far < best) {
+			best = far;
+			memcpy(best_rgb, rgb, sizeof(rgb));
+		}
+	}
+	if (mixes && steps) {
+		best = 0;
+		for (int k = 0; k < 3; k++) {
+			best_rgb[k] = std::min(std::max(g[k], least[k]), most[k]);
+			best = std::max(best, fabs(best_rgb[k] - g[k]));
+		}
+	}
+	*want = (uint32)(best_rgb[0] + 0.5) << 16 | (uint32)(best_rgb[1] + 0.5) << 8 | (uint32)(best_rgb[2] + 0.5);
+	return (int)(best + 0.5);
+}
+
+// s and t are moved by this much, so that no pixel's centre lies on the line between two texels of a level
+static const float lod_shift = 0.0137f;
+
+// Whether a nearest filter of the case could take either of two texels at
+// (s, t, r): within 1/64 of a texel of the line between them, on some level
+static bool lod_on_a_line(const LodCase &c, const double *str)
+{
+	if (c.mag_filter == GL_LINEAR && (c.min_filter == GL_LINEAR || c.min_filter == GL_LINEAR_MIPMAP_NEAREST
+			|| c.min_filter == GL12_LINEAR_MIPMAP_LINEAR))
+		return false;
+	for (int level = c.base; ; level++) {
+		int n[3];
+		lod_sizes(c, level, n);
+		for (int k = 0; k < c.dims; k++) {
+			const double u = str[k] * n[k];
+			if (fabs(u - floor(u + 0.5)) < 1.0 / 64)
+				return true;
+		}
+		if (n[0] == 1 && n[1] == 1 && n[2] == 1)
+			return false;
+	}
+}
+
+// Gives the case's texture every level from 0, sets its parameters, draws
+// it and checks every pixel. With unit1 the texture is the second unit's,
+// and the first has none.
+static void lod_check(const char *what, const LodCase &c, int tolerance = 2, bool unit1 = false)
+{
+	const uint32 ram_mark = ram_next;
+	const uint32 target = c.dims == 1 ? GL_TEXTURE_1D : c.dims == 2 ? GL_TEXTURE_2D : GL12_TEXTURE_3D;
+	const uint32 name = alloc(4);
+	if (unit1)
+		C(glActiveTextureARB, GL_TEXTURE1_ARB);
+	C(glGenTextures, 1, name);
+	C(glBindTexture, target, ReadMacInt32(name));
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	const int b = c.texels ? 1 : 0;
+	for (int level = 0; ; level++) {
+		int n[3];
+		lod_sizes(c, level, n);
+		const int iw = n[0] + 2 * b, ih = c.dims >= 2 ? n[1] + 2 * b : 1, id = c.dims == 3 ? n[2] + 2 * b : 1;
+		const uint32 data = alloc(4 * iw * ih * id);
+		for (int k = 0; k < id; k++)
+			for (int j = 0; j < ih; j++)
+				for (int i = 0; i < iw; i++) {
+					uint8 t[4];
+					lod_texel(level, i - b, c.dims >= 2 ? j - b : 0, c.dims == 3 ? k - b : 0, t);
+					for (int q = 0; q < 4; q++)
+						WriteMacInt8(data + 4 * ((k * ih + j) * iw + i) + q, t[q]);
+				}
+		if (c.dims == 1)
+			C(glTexImage1D, GL_TEXTURE_1D, level, GL_RGBA, iw, b, GL_RGBA, GL_UNSIGNED_BYTE, data);
+		else if (c.dims == 2)
+			C(glTexImage2D, GL_TEXTURE_2D, level, GL_RGBA, iw, ih, b, GL_RGBA, GL_UNSIGNED_BYTE, data);
+		else
+			C(glTexImage3D, GL12_TEXTURE_3D, level, GL_RGBA, iw, ih, id, b, GL_RGBA, GL_UNSIGNED_BYTE, data);
+		if (n[0] == 1 && n[1] == 1 && n[2] == 1)
+			break;
+	}
+	C(glTexParameteri, target, GL12_TEXTURE_BASE_LEVEL, c.base);
+	C(glTexParameteri, target, GL_TEXTURE_MIN_FILTER, c.min_filter);
+	C(glTexParameteri, target, GL_TEXTURE_MAG_FILTER, c.mag_filter);
+	C(glTexParameteri, target, GL_TEXTURE_WRAP_S, c.wrap);
+	C(glTexParameteri, target, GL_TEXTURE_WRAP_T, c.wrap);
+	if (c.dims == 3)
+		C(glTexParameteri, target, GL12_TEXTURE_WRAP_R, c.wrap);
+	C(glTexParameterfv, target, GL_TEXTURE_BORDER_COLOR, put_floats({lod_border[0], lod_border[1], lod_border[2], lod_border[3]}));
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	C(glEnable, target);
+	clear(0, 0, 0);
+	const float size = (float)c.size;
+	C(glBegin, GL_QUADS);
+	const float low = -0.5f + lod_shift, high = 1.5f + lod_shift;
+	const uint32 unit = unit1 ? GL_TEXTURE1_ARB : GL_TEXTURE0_ARB;
+	C(glMultiTexCoord3fARB, unit, low, low, c.r0); C(glVertex3f, 0.0, 0.0, 0.0);
+	C(glMultiTexCoord3fARB, unit, high, low, c.r1); C(glVertex3f, size, 0.0, 0.0);
+	C(glMultiTexCoord3fARB, unit, high, high, c.r1); C(glVertex3f, size, size, 0.0);
+	C(glMultiTexCoord3fARB, unit, low, high, c.r0); C(glVertex3f, 0.0, size, 0.0);
+	C(glEnd);
+	const uint32 got_error = C(glGetError);
+	const uint32 buf = alloc(4 * c.size * c.size);
+	C(glReadPixels, 0, 0, c.size, c.size, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+	C(glDisable, target);
+	C(glDeleteTextures, 1, name);
+	if (unit1)
+		C(glActiveTextureARB, GL_TEXTURE0_ARB);
+	int worst = 0, wx = 0, wy = 0, bad = 0, compared = 0;
+	uint32 wgot = 0, wwant = 0;
+	for (int y = 0; y < c.size; y++)
+		for (int x = 0; x < c.size; x++) {
+			const uint32 at = buf + 4 * (y * c.size + x);
+			const uint32 got = ReadMacInt8(at) << 16 | ReadMacInt8(at + 1) << 8 | ReadMacInt8(at + 2);
+			const double fx = (x + 0.5) / c.size;
+			const double str[3] = {low + 2.0 * fx, low + 2.0 * (y + 0.5) / c.size, c.r0 + (c.r1 - c.r0) * fx};
+			if (lod_on_a_line(c, str))
+				continue;
+			compared++;
+			uint32 want;
+			const int most = lod_distance(c, str, got, &want);
+			if (most > tolerance)
+				bad++;
+			if (most > worst) {
+				worst = most; wx = x; wy = y; wgot = got; wwant = want;
+			}
+		}
+	// Most pixels are compared: a case that leaves out more than half proves little
+	const bool ok = worst <= tolerance && got_error == 0 && compared * 2 > c.size * c.size;
+	checks++;
+	if (!ok || verbose_lod)
+		printf("%s  %-62s worst %d of 255 at %d,%d (%06x, wanted %06x), %d pixels of %d off\n", ok ? "ok  " : "FAIL", what, worst, wx, wy,
+			wgot, wwant, bad, compared);
+	if (!ok)
+		failures++;
+	ram_next = ram_mark;
+}
+
+static const char *lod_filter_name(uint32 f)
+{
+	switch (f) {
+	case GL_NEAREST: return "N";
+	case GL_LINEAR: return "L";
+	case GL_NEAREST_MIPMAP_NEAREST: return "NmN";
+	case GL_LINEAR_MIPMAP_NEAREST: return "LmN";
+	case GL12_NEAREST_MIPMAP_LINEAR: return "NmL";
+	}
+	return "LmL";
+}
+
+static void lod_tests()
+{
+	printf("\nThe base level, the filters and the borders, against a reference\n");
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW);
+	const int before = failures, first = checks;
+	static const uint32 min_filters[6] = {GL_NEAREST, GL_LINEAR, GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_NEAREST,
+		GL12_NEAREST_MIPMAP_LINEAR, GL12_LINEAR_MIPMAP_LINEAR};
+	static const uint32 mag_filters[2] = {GL_NEAREST, GL_LINEAR};
+	char what[128];
+	// Every pair of filters, each kind of texture, base levels 0 to 2, at
+	// levels of detail of -1, 1 and 2 counted from the base level, which is
+	// 16 texels wide: the square is 64, 16 and 8 pixels. GL_REPEAT, so that
+	// no border comes into it.
+	for (int dims = 1; dims <= 3; dims++)
+		for (int base = 0; base <= 2; base++)
+			for (int f = 0; f < 12; f++)
+				for (int size = 64; size >= 8; size = size == 64 ? 16 : size / 2) {
+					const LodCase c = {dims, 16 << base, 16 << base, 4 << base, base, false, GL_REPEAT, min_filters[f / 2],
+						mag_filters[f % 2], size, 0.3f, 0.3f};
+					snprintf(what, sizeof(what), "%dD base %d min %s mag %s, %d pixels", dims, base, lod_filter_name(c.min_filter),
+						lod_filter_name(c.mag_filter), size);
+					lod_check(what, c, 3);
+				}
+	// Between levels, where the texture is sampled here and not by the GPU's sampler: a base level above 0, 1D and 2D
+	for (int dims = 1; dims <= 2; dims++)
+		for (int f = 0; f < 12; f++)
+			for (int size = 24; size >= 12; size -= 4) {
+				const LodCase c = {dims, 32, 32, 1, 1, false, GL_REPEAT, min_filters[f / 2], mag_filters[f % 2], size, 0, 0};
+				snprintf(what, sizeof(what), "%dD base 1 min %s mag %s, %d pixels: between levels", dims, lod_filter_name(c.min_filter),
+					lod_filter_name(c.mag_filter), size);
+				lod_check(what, c);
+			}
+	// GL_CLAMP_TO_EDGE with a base level above 0: no border, whatever the filters
+	for (int dims = 1; dims <= 2; dims++)
+		for (int f = 0; f < 12; f++)
+			for (int size = 64; size >= 12; size = size == 64 ? 20 : size - 8) {
+				const LodCase c = {dims, 32, 16, 1, 1, false, GL12_CLAMP_TO_EDGE, min_filters[f / 2], mag_filters[f % 2], size, 0, 0};
+				snprintf(what, sizeof(what), "%dD base 1 GL_CLAMP_TO_EDGE min %s mag %s, %d pixels", dims, lod_filter_name(c.min_filter),
+					lod_filter_name(c.mag_filter), size);
+				lod_check(what, c);
+			}
+	// GL_CLAMP and the border with a base level above 0, 1D and 2D
+	for (int dims = 1; dims <= 2; dims++)
+		for (int texels = 0; texels < 2; texels++)
+			for (int f = 0; f < 12; f++)
+				for (int size = 64; size >= 12; size = size == 64 ? 20 : size - 8) {
+					const LodCase c = {dims, 32, 16, 1, 1, texels != 0, GL_CLAMP, min_filters[f / 2], mag_filters[f % 2], size, 0, 0};
+					snprintf(what, sizeof(what), "%dD base 1 GL_CLAMP%s min %s mag %s, %d pixels", dims, texels ? ", border texels" : "",
+						lod_filter_name(c.min_filter), lod_filter_name(c.mag_filter), size);
+					lod_check(what, c);
+				}
+	// 3D textures and the border (3.8.5 with three coordinates): r inside, and going from before the texture to past it
+	for (int base = 0; base <= 1; base++)
+		for (int texels = 0; texels < 2; texels++)
+			for (int f = 0; f < 12; f++)
+				for (int size = 64; size >= 12; size = size == 64 ? 20 : size - 8)
+					for (int slope = 0; slope < 2; slope++) {
+						const LodCase c = {3, 16 << base, 8 << base, 4 << base, base, texels != 0, GL_CLAMP, min_filters[f / 2],
+							mag_filters[f % 2], size, slope ? -0.25f : 0.4f, slope ? 1.25f : 0.4f};
+						snprintf(what, sizeof(what), "3D base %d GL_CLAMP%s min %s mag %s, %d pixels%s", base, texels ? ", border texels" : "",
+							lod_filter_name(c.min_filter), lod_filter_name(c.mag_filter), size, slope ? ", r sloping" : "");
+						lod_check(what, c);
+					}
+	// GL_CLAMP_TO_EDGE of a 3D texture: no border
+	{
+		const LodCase c = {3, 8, 8, 4, 0, true, GL12_CLAMP_TO_EDGE, GL_LINEAR, GL_LINEAR, 64, -0.25f, 1.25f};
+		lod_check("3D GL_CLAMP_TO_EDGE, linear, border texels given: not sampled", c, 3);
+	}
+	// The second texture unit the same
+	for (int f = 0; f < 12; f++)
+		for (int kind = 0; kind < 5; kind++)
+			for (int size = 64; size >= 12; size -= 52) {
+				static const char *const kinds[5] = {"1D base 1", "2D base 1", "2D base 1 GL_CLAMP, border texels", "3D GL_CLAMP",
+					"3D base 1 GL_CLAMP, border texels"};
+				const LodCase all[5] = {
+					{1, 32, 32, 1, 1, false, GL_REPEAT, min_filters[f / 2], mag_filters[f % 2], size, 0, 0},
+					{2, 32, 16, 1, 1, false, GL_REPEAT, min_filters[f / 2], mag_filters[f % 2], size, 0, 0},
+					{2, 32, 16, 1, 1, true, GL_CLAMP, min_filters[f / 2], mag_filters[f % 2], size, 0, 0},
+					{3, 16, 8, 4, 0, false, GL_CLAMP, min_filters[f / 2], mag_filters[f % 2], size, -0.25f, 1.25f},
+					{3, 32, 16, 8, 1, true, GL_CLAMP, min_filters[f / 2], mag_filters[f % 2], size, 0.4f, 0.4f}};
+				snprintf(what, sizeof(what), "unit 1: %s min %s mag %s, %d pixels", kinds[kind], lod_filter_name(all[kind].min_filter),
+					lod_filter_name(all[kind].mag_filter), size);
+				lod_check(what, all[kind], 2, true);
+			}
+	printf("%d of %d cases failed\n", failures - before, checks - first);
+	C(glMatrixMode, GL_PROJECTION);
+	C(glLoadIdentity);
+	C(glMatrixMode, GL_MODELVIEW);
+	reset_state();
+}
+
 static void gl12_tests(uint32 ctx)
 {
 	Port port = make_port(240, 120, 64, 64);
@@ -470,4 +884,5 @@ static void gl12_tests(uint32 ctx)
 	compressed_tests();
 	secondary_tests();
 	levels_tests();
+	lod_tests();
 }
