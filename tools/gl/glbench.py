@@ -27,7 +27,7 @@ Options of run, check and prepare:
     --bin PATH         the emulator (this host's usual build)
     --jit on|off       (on)
     --runs N           boot and run N times; the result is each case's median, with its spread (1)
-    --window WxH, --budget MS, --only GLOBS, --skip GLOBS    as mkglbench.py
+    --window WxH, --budget MS, --only GLOBS, --skip GLOBS    as mkglbench.py (the budget is 25 for windows-x86)
     --screen MODE      the prefs' screen line (seamless on macOS, with every host window held back; win/W/H elsewhere)
     --port N           the test channel's port (9230)
     --pref LINE, --env NAME=VALUE    one more prefs line, one more environment variable (may be repeated)
@@ -354,7 +354,7 @@ class Options:
         self.vm = self.rom = self.disk = self.bin = self.key = self.out = self.screen = self.baseline = self.logs = None
         self.prepared = False
         self.library, self.jit, self.runs, self.port, self.stall = "ours", "on", 1, 9230, 180
-        self.width, self.height, self.budget, self.only, self.skip = 640, 480, 100, (), ()
+        self.width, self.height, self.budget, self.only, self.skip = 640, 480, None, (), ()
         self.prefs, self.env, self.tolerance, self.slowest, self.rest = [], [], None, 0, []
         args = list(args)
         while args:
@@ -396,6 +396,9 @@ class Options:
             if not path or not os.path.isfile(path):
                 die("no %s%s" % (what, " at " + path if path else ""))
         self.key = self.key or platform_key(self.bin)
+        if self.budget is None:
+            # A 32-bit host has no memory for the million vertices that 100 ms of the largest draw case make in one frame
+            self.budget = 25 if self.key == "windows-x86" else 100
 
 
 def start(opts, work, image, log):
@@ -655,6 +658,7 @@ def main(args):
         print("made", opts.rest[0])
         return 0
     if cmd == "read" and len(opts.rest) == 1:
+        opts.budget = opts.budget or 100
         cases, _ = mk.make(opts.width, opts.height, opts.budget, 3600, opts.only, opts.skip)
         ch = Channel(int(opts.rest[0]))
         head = header(ch)

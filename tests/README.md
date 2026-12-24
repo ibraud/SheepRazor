@@ -14,7 +14,7 @@ under Diagnosis.
 | `python3 -I tests/isa/legs.py` | Each JIT leg gives the interpreter's result, case by case, for scalar FP arithmetic, loads, stores and moves (rows an exception hides included). | The built emulator, with a JIT. | 15 s |
 | `tests/isa/fp_speed.sh` | The scalar FP loop is not under half as fast with the JIT on. | The built emulator. | 7 s |
 | `tests/gamepad/run.sh` | The rule for a controller SDL lists twice (`test_twin`); the driver's rules: controls, values, needs, slots, stub layout (`test_model`); the driver against a stand-in InputSprocket (`test_driver`); the guest stubs against this build's layout (`test_stubs.py`). | A C++ compiler, Python 3. | 6 s |
-| `tests/tools/run.sh` | The Mac file formats in `tools/common/macfile.py`; every generated guest file byte for byte (the gamepad driver and probe, `SRModes.bin`, the RAVE plug-in, the OpenGL library, `SRBench.bin` and the GL, QD and DSp test programs); the two ISA checkers' verdicts on a saved dump. | Python 3. | 1 s |
+| `tests/tools/run.sh` | The Mac file formats in `tools/common/macfile.py`; every generated guest file byte for byte (the gamepad driver and probe, `SRModes.bin`, the RAVE plug-in, the OpenGL library, `SRBench.bin` and the GL, QD and DSp test programs); the two ISA checkers' verdicts on a saved dump. Then the guest OpenGL bench (`test_glbench.py`): its program byte for byte, a case or a reason for every name in `tools/gl/functions.txt`, and its result files, medians, spreads and `compare`. | Python 3. | 2 s |
 | `tests/seamless/run.sh` | Seamless mode without a guest or host windows: regions and icons against every captured window tree in `tools/guestwin/fixtures`; the window tree read from a memory built by hand (`test_guest`); the hooks' rules (`test_hooks`); the base mask (`test_mask`); the host windows' pieces (`test_pieces`); the test channel's command parsing (`test_testctl`) and its shut-down (`test_channel_exit`); `tools/guestwin/hostcheck.py` on a pretend emulator, with host windows shown and held back (`test_hostcheck.py`). | A C++ compiler, Python 3. | 10 s |
 | `tests/frame/run.sh` | The frame conversions (`frame_convert.h`) against `SDL_BlitSurface` (`run.sh time` also times both); the frame compare (`frame_compare.h`), the gamma ramp's table (`gamma_ramp.h`) and the sums of the macOS draw's shader that applies it, the copy into texture memory (`frame_upload.h`), and rows done in bands by several threads and the number of threads for a host's processors (`row_bands.h`). | A C++ compiler, SDL 3 (`pkg-config sdl3`). | 5 s |
 | `tests/opengl/run.sh` | OpenGL's picture copy, texture coordinate generation and lighting arithmetic; the matrices (`test_math`), primitive assembly (`test_primitive`) and the whole state machine on a pretend GPU (`test_state`). Then what the state machine answers of OpenGL 1.0 to 1.2, call by call and name by name, against `coverage.txt` (`test_coverage`). | A C++ compiler. | 15 s |
@@ -40,6 +40,9 @@ cleanly (AGENTS.md, "Boot check"; 20 to 40 s a boot).
 
 Other tests that need a guest (AGENTS.md says how): Gamepad Probe with
 `GAMEPAD_PROBE=test`, "SheepRazor GL Test" and its variants, "QD Check",
-`tools/guestwin/hostcheck.py`, "SheepRazor TM Test" with `tools/timer/tmread.py`.
+`tools/guestwin/hostcheck.py`, "SheepRazor TM Test" with `tools/timer/tmread.py`,
+and `tools/gl/glbench.py check`, which times every OpenGL call in a guest
+against `tests/opengl/bench/baseline-KEY.txt` (one file a platform; about
+four minutes a boot).
 
 A new test folder gets a row here.
