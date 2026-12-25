@@ -5911,12 +5911,14 @@ new baseline finds no case slower. Against the first baselines:
 - glPushAttrib with glPopAttrib costs 0.1 us more than before the last
   five branches: the saved record grew with the combiners and the
   imaging state, and is made and copied whole at each push.
-- 32-bit Windows: the frame of a million vertices is cured. At a 100 ms
-  budget the case that binds 1024 textures in turn ends the emulator
-  inside SDL's Direct3D 12 back end
-  (`D3D12_INTERNAL_WriteGPUDescriptors`, no descriptor heap after
-  thousands of draws in one command buffer), so that build keeps
-  `--budget 25`. Next: send the command buffer after so many draws.
+- 32-bit Windows: the frame of a million vertices is cured, and so is
+  the case that binds 1024 textures in turn at a 100 ms budget. SDL's
+  Direct3D 12 back end takes a new pair of descriptor heaps each time a
+  command buffer fills its sampler heap (2048, 341 batches) and gives
+  them back only when the command buffer is done; thousands of batches
+  in one frame ran a 32-bit emulator out of room, and SDL read through
+  the null heap. On Direct3D 12, flush() now sends a command buffer
+  every 341 batches, with at most three on the GPU at once.
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction

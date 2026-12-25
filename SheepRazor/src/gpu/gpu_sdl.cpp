@@ -101,6 +101,17 @@ SDL_GPUTexture *white_volume = NULL;	// What the 3D samplers read where no 3D te
 SDL_GPUBuffer *zero_more = NULL;
 uint32 zero_capacity = 0;
 std::map<uint64, SDL_GPUGraphicsPipeline *> pipelines;
+// The most batches flush() puts in one command buffer, 0 for no limit. On
+// Direct3D 12 each batch writes its samplers into the command buffer's
+// sampler heap, which holds 2048 (the most a heap the shaders see may
+// hold). When it fills, SDL takes a new pair of heaps, the other for 65536
+// views, and gives them back only when the command buffer is done: a
+// frame of 43,000 batches took 126 pairs, more than a 32-bit emulator had
+// room for, and SDL then read through a null heap. (It also looks for room
+// only before a write: the 342nd batch's 6 samplers ran 4 past the end.)
+// With no more batches than fill one sampler heap, a command buffer needs
+// one pair, and flush() has no more than three at once (SentParts).
+size_t batches_per_command = 0;
 
 const SDL_GPUTextureFormat COLOR_FORMAT = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;	// 0xAARRGGBB as a little-endian word
 const SDL_GPUTextureFormat DEPTH_FORMAT = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
@@ -473,6 +484,9 @@ bool init()
 		if (stencil_depth_format == SDL_GPU_TEXTUREFORMAT_INVALID
 			&& SDL_GPUTextureSupportsFormat(device, f, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))
 			stencil_depth_format = f;
+	// As many batches as fill one sampler heap, with the samplers draw_batch() binds
+	batches_per_command = SDL_strcmp(SDL_GetGPUDeviceDriver(device), "direct3d12") == 0
+		? 2048 / (more_for(format) ? 6 : units) : 0;
 	combine_shader_start();
 	return true;
 }
@@ -1198,6 +1212,32 @@ void release_dead_textures()
 	dead_textures.clear();
 }
 
+// The command buffers that flush() has sent the first batches of a frame
+// in, while they may still be on the GPU, oldest first. Each holds a pair of
+// heaps on Direct3D 12 (see batches_per_command), so a third waits for the
+// first to be done, which gives its heaps back, however far behind the GPU is.
+struct SentParts {
+	SDL_GPUFence *fence[2];
+	int n;
+	SentParts() : n(0) {}
+	~SentParts()
+	{
+		for (int i = 0; i < n; i++)
+			SDL_ReleaseGPUFence(device, fence[i]);
+	}
+	void send(SDL_GPUCommandBuffer *cmd)
+	{
+		if (n == 2) {
+			SDL_WaitForGPUFences(device, true, fence, 1);
+			SDL_ReleaseGPUFence(device, fence[0]);
+			fence[0] = fence[1];
+			n = 1;
+		}
+		if ((fence[n] = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd)) != NULL)
+			n++;
+	}
+};
+
 // Send what is pending to the GPU. With pixels, wait for it and read the
 // picture back; with 'later', send the read-back too but leave the waiting
 // to collect().
@@ -1228,15 +1268,32 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 	const bool can_draw = t->vbuf && (!more_for(shader_format) || t->more_bound || zero_more);
 
 	SDL_GPURenderPass *pass = begin_pass(cmd, t);
+	const float vu[4] = { 1.0f / t->w, 1.0f / t->h, 0, 0 };
+	SentParts sent;
 	if (pass) {
-		const float vu[4] = { 1.0f / t->w, 1.0f / t->h, 0, 0 };
 		SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof(vu));
 		if (nverts && can_draw)
-			for (size_t i = 0; i < t->batches.size() && pass; i++) {
+			for (size_t i = 0, in_cmd = 0; i < t->batches.size() && pass; i++) {
+				// The batches so far go to the GPU, and the rest in a new
+				// command buffer and pass, which keeps what they drew
+				if (batches_per_command && in_cmd == batches_per_command) {
+					SDL_EndGPURenderPass(pass);
+					sent.send(cmd);
+					pass = NULL;
+					cmd = SDL_AcquireGPUCommandBuffer(device);
+					if (!cmd)
+						break;
+					pass = begin_pass(cmd, t);
+					if (!pass)
+						break;
+					SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof(vu));
+					in_cmd = 0;
+				}
 				if (t->batches[i].copy_first)
 					pass = copy_target(cmd, pass, t, t->batches[i]);
 				if (pass)
 					draw_batch(cmd, pass, t, t->batches[i]);
+				in_cmd++;
 			}
 		if (pass)
 			SDL_EndGPURenderPass(pass);
@@ -1244,6 +1301,10 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 	t->verts.clear();
 	t->more.clear();
 	t->batches.clear();
+	if (!cmd) {
+		release_dead_textures();
+		return false;
+	}
 
 	bool ok = true;
 	if (pixels || later) {
