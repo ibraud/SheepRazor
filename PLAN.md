@@ -814,6 +814,15 @@ taken as soon as the guest can (`sheepshaver_glue.cpp`): 60 ticks a
 second in every start. The long stall at the credits first reported
 did not come back on either build.
 
+**The audio interrupt and the sound component's calls**
+(`fix/audio-interrupt-defer`, 2026-12-25). The Kid Pix store fault on 9.0.4
+(Open faults, guest faults) came from the audio interrupt: it runs
+Apple's mixer, and it was taken while the guest was inside a sound
+component call that the emulator had handed on to the same mixer. It
+now waits until the call returns, or 100 ms (`emul_op.cpp`). With the
+interrupt forced into every call, 8 of 8 starts faulted before, 0 of 60
+after; natural starts, 1 of 130 before, 0 of 136 after.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
@@ -834,10 +843,11 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   the node. On 9.0.4 one interpreted Kid Pix start in 7 stored through a
   bad free-list link (pc 0x1026d6c0, address 0xeb8c, in guest code that
   the sound component called through `AudioDispatch`, after the QuickTime
-  Player had played); not seen again, cause unknown, open. Since 2026-12-23 release builds
-  step over both kinds and log them, and development builds stop at
-  them (strict mode, above). Not done: a program interrupt
-  delivered to the guest (a debugger's trap, mfsr and other supervisor
+  Player had played): the audio interrupt ran Apple's mixer in the
+  middle of a call to it, fixed (`fix/audio-interrupt-defer`, above). Since
+  2026-12-23 release builds step over both kinds and log them, and
+  development builds stop at them (strict mode, above). Not done: a
+  program interrupt delivered to the guest (a debugger's trap, mfsr and other supervisor
   instructions in user code); nothing seen needs one.
 - Guest faults on macOS x86-64 with the dyngen JIT (found 2026-12-24,
   under Rosetta 2; the host has not run a guest). The templates there
