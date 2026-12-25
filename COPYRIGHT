@@ -128,6 +128,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   BasiliskII/src/extfs.cpp
   BasiliskII/src/include/adb.h
   BasiliskII/src/include/audio_defs.h
+  BasiliskII/src/slirp/slirp.c
   BasiliskII/src/timer.cpp
   README.md  (replaced; upstream's is README.upstream.md)
   SheepRazor/src/CrossPlatform/sigsegv.cpp
