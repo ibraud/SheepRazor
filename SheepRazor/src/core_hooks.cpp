@@ -42,6 +42,7 @@ static const NewWorldHooks no_newworld = {
 	no_void,		// kick
 	no_uint32,		// irq_pending
 	no_flag,		// irq_acknowledge
+	no_void,		// note_ins_time
 	no_prime_time,	// note_prime_time
 	no_bool,		// tick_task_runs
 	no_bool,		// sound_start

@@ -372,10 +372,15 @@ static void emul_op_time(M68kRegisters *r, int selector)
 			// (9.2.2 at the desktop). Ours, like the 68k Time Manager's
 			// under the old ROMs, holds an empty queue: the tasks are kept
 			// here, in timer.cpp.
-			if (NewWorldActive() && ReadMacInt32(0xb30) - RAMBase >= RAMSize) {
-				for (int i = 0; i < XLM_TIME_VARS_SIZE; i += 4)
-					WriteMacInt32(XLM_TIME_VARS + i, 0);
-				WriteMacInt32(0xb30, XLM_TIME_VARS);
+			if (NewWorldActive()) {
+				if (ReadMacInt32(0xb30) - RAMBase >= RAMSize) {
+					for (int i = 0; i < XLM_TIME_VARS_SIZE; i += 4)
+						WriteMacInt32(XLM_TIME_VARS + i, 0);
+					WriteMacInt32(0xb30, XLM_TIME_VARS);
+				}
+				// Host interrupts reach the 68k from the first InsTime on
+				// (pseudo_kernel.cpp, "Before the Time Manager")
+				core_hooks::newworld->note_ins_time();
 			}
 			r->d[0] = InsTime(r->a[0], r->d[1]);
 			break;
