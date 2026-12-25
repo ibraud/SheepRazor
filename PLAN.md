@@ -792,6 +792,14 @@ boot check now runs with `ether slirp` and fails on the emulator's
 warning); a native context ended by an interrupt came back with other
 vector registers. The fault itself is the next paragraph's.
 
+**Slirp's frames to the guest** (`fix/slirp-frames`, 2026-12-25).
+Found while tracing the 9.2.2 shut-down stall (Open faults), and not its
+cause. On Unix the frames slirp sends the guest go through a pipe, which
+keeps no boundaries: a read took every frame written since the last one
+as one frame, and the guest lost those behind the first. In 29 traced
+starts the guest lost the FIN of 49 of 53 closes, and slirp sent it again
+later. Each frame now goes with its length, and is read whole.
+
 **The 9.2.2 start fault: the guest Ethernet driver** (`fix/ether-alloc`,
 2026-12-24). The Finder-start fault on Linux x86-64 (1.5% of starts
 with the dyngen JIT) was the guest Ethernet driver's (upstream's,
