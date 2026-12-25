@@ -134,25 +134,13 @@ bool image_rows(const ClientAttribs &ca, int w, uint32 format, uint32 type, Imag
 	return true;
 }
 
-// A colour as 0xAARRGGBB with what a texture's base format keeps of it
-static inline uint32 base_pixel(float r, float g, float b, float a, uint32 base)
+// One pixel of an image of unsigned bytes as 0xAARRGGBB with what the
+// texture's base format keeps of it. OpenGL reads a byte v as v / 255,
+// which to8() turns back into v for every v, so the bytes go through as
+// they are, with 255 for 1.
+static inline uint32 texel(const uint8 *v, uint32 format, uint32 base)
 {
-	switch (base) {
-	case GL_RGB: a = 1; break;
-	case GL_LUMINANCE: g = b = r; a = 1; break;
-	case GL_LUMINANCE_ALPHA: g = b = r; break;
-	case GL_ALPHA: r = g = b = 1; break;
-	case GL_INTENSITY: g = b = a = r; break;
-	}
-	return (uint32)(a * 255 + 0.5f) << 24 | (uint32)(r * 255 + 0.5f) << 16
-		| (uint32)(g * 255 + 0.5f) << 8 | (uint32)(b * 255 + 0.5f);
-}
-
-// One pixel of an image, its values v already 0 to 1, as 0xAARRGGBB with
-// what the texture's base format keeps of it
-static inline uint32 texel(const float *v, uint32 format, uint32 base)
-{
-	float r = 0, g = 0, b = 0, a = 1;
+	uint32 r = 0, g = 0, b = 0, a = 255;
 	switch (format) {
 	case GL_RED: r = v[0]; break;
 	case GL_GREEN: g = v[0]; break;
@@ -165,7 +153,14 @@ static inline uint32 texel(const float *v, uint32 format, uint32 base)
 	case GL_RGBA: r = v[0]; g = v[1]; b = v[2]; a = v[3]; break;
 	case GL_BGRA_EXT: b = v[0]; g = v[1]; r = v[2]; a = v[3]; break;
 	}
-	return base_pixel(r, g, b, a, base);
+	switch (base) {
+	case GL_RGB: a = 255; break;
+	case GL_LUMINANCE: g = b = r; a = 255; break;
+	case GL_LUMINANCE_ALPHA: g = b = r; break;
+	case GL_ALPHA: r = g = b = 255; break;
+	case GL_INTENSITY: g = b = a = r; break;
+	}
+	return a << 24 | r << 16 | g << 8 | b;
 }
 
 // Colours as floats into 0xAARRGGBB in a texture's base format; 'format'
@@ -206,7 +201,7 @@ bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 		return true;
 	}
 	// Unsigned bytes, which is what programs give
-	const int n = rows.components, size = rows.size, group = rows.group;
+	const int group = rows.group;
 	const uint32 row_bytes = rows.row_bytes;
 	const uint32 start = addr + c->ca.unpack_skip_rows * row_bytes + c->ca.unpack_skip_pixels * group;
 	if (!readable(start, (h - 1) * row_bytes + w * group))
@@ -216,12 +211,8 @@ bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 	const uint8 *src = host_addr(start);
 	for (int y = 0; y < h; y++) {
 		const uint8 *p = src + y * row_bytes;
-		for (int x = 0; x < w; x++, p += group) {
-			float v[4];
-			for (int i = 0; i < n; i++)
-				v[i] = clamp01(read_value(p + i * size, type, true));
-			out[y * w + x] = texel(v, format, base);
-		}
+		for (int x = 0; x < w; x++, p += group)
+			out[y * w + x] = texel(p, format, base);
 	}
 	return true;
 }
