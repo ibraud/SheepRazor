@@ -114,8 +114,10 @@ void select_buffers(Context *c);	// After a change to the draw or the read buffe
 void set_scissor(Context *c, gpu::State &s, bool viewport);
 bool make_state(Context *c, gpu::State &s, Env &env);
 // 'cont': these go on from the vertices of the call before (a line strip's
-// stipple and its tokens in feedback do not start again)
-void draw_prims(Context *c, uint32 mode, const Vtx *v, int n, bool cont = false);
+// stipple and its tokens in feedback do not start again). 'back': the
+// vertices' back colours, n of them, or NULL where they have none
+// (two_sided()).
+void draw_prims(Context *c, uint32 mode, const Vtx *v, int n, bool cont = false, const VtxBack *back = NULL);
 void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n, const gpu::VertexMore *more = NULL);	// In make_state()'s state
 
 // gl_vertex.cpp: a vertex from a position in object coordinates
@@ -124,13 +126,19 @@ void draw_triangles(Context *c, const gpu::State &s, const gpu::Vertex *v, int n
 // them and keeps the rest (false: there is no room, and the vertex is lost).
 extern size_t prim_most;					// Vertices glBegin makes room for; tests set it
 bool prim_full(Context *c);
-inline void add_vertex(Context *c, const Vtx &v)
+// 'back' is its back colours, where two_sided(), and else NULL.
+inline void add_vertex(Context *c, const Vtx &v, const VtxBack *back = NULL)
 {
 	if (c->prim.size() == c->prim.capacity() && !prim_full(c))
 		return;
 	c->prim.push_back(v);
+	if (back)
+		c->prim_back.push_back(*back);
 }
-void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v);
+// 'back', where it is not NULL, gets the back colours, which lighting makes
+// where two_sided() (see Vtx)
+void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v,
+	VtxBack *back = NULL);
 
 // gl_query.cpp: whether a capability is on
 bool capability(const Context *c, uint32 cap);
@@ -174,7 +182,7 @@ int map_values(uint32 target, int &dim);	// The values of a glMap target (0: not
 void init_maps(Context *c);
 
 // gl_feedback.cpp: what would be drawn, in selection and feedback mode
-void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n, bool cont = false);
+void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n, bool cont = false, const VtxBack *back = NULL);
 void feedback_raster(Context *c, uint32 token);	// glBitmap, glDrawPixels, glCopyPixels
 void select_raster_pos(Context *c, float z);
 

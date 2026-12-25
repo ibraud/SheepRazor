@@ -82,7 +82,7 @@ bool on(const Context *c, int dim, int which)
 // The vertex glEvalCoord makes at (u, v), from the enabled maps of 'dim'
 // dimensions; false if no vertex map is on. The current colour, normal
 // and texture coordinates stay as they are.
-bool eval_vertex(Context *c, int dim, float u, float v, Vtx &out)
+bool eval_vertex(Context *c, int dim, float u, float v, Vtx &out, VtxBack *back)
 {
 	const EvalMap *maps = dim == 1 ? c->map1 : c->map2;
 	const int vertex = on(c, dim, M_VERTEX_4) ? M_VERTEX_4 : on(c, dim, M_VERTEX_3) ? M_VERTEX_3 : -1;
@@ -121,7 +121,7 @@ bool eval_vertex(Context *c, int dim, float u, float v, Vtx &out)
 			break;
 		}
 	const float *cur[MAX_UNITS] = {tex, c->a.tu[1].texcoord};
-	make_vtx(c, pos, nrm, col, cur, out);
+	make_vtx(c, pos, nrm, col, cur, out, back);
 	return true;
 }
 
@@ -131,18 +131,30 @@ float grid_at(const float *domain, int n, int i)
 	return i == n ? domain[1] : domain[0] + i * (domain[1] - domain[0]) / n;
 }
 
-void add(Context *c, std::vector<Vtx> &list, int dim, float u, float v)
+// A mesh's vertices so far, with their back colours where two_sided()
+struct List {
+	std::vector<Vtx> v;
+	std::vector<VtxBack> back;
+};
+
+void add(Context *c, List &list, int dim, float u, float v)
 {
 	Vtx x;
-	if (eval_vertex(c, dim, u, v, x))
-		list.push_back(x);
+	VtxBack b, *back = two_sided(c->a) ? &b : NULL;
+	if (eval_vertex(c, dim, u, v, x, back)) {
+		list.v.push_back(x);
+		if (back)
+			list.back.push_back(b);
+	}
 }
 
-void draw(Context *c, uint32 mode, std::vector<Vtx> &list)
+void draw(Context *c, uint32 mode, List &list)
 {
-	if (!list.empty())
-		draw_prims(c, mode, &list[0], (int)list.size());
-	list.clear();
+	if (!list.v.empty())
+		draw_prims(c, mode, &list.v[0], (int)list.v.size(), false,
+			list.back.size() == list.v.size() ? &list.back[0] : NULL);
+	list.v.clear();
+	list.back.clear();
 }
 
 }	// namespace
@@ -331,8 +343,9 @@ static uint32 on_MapGrid2(Context *c, int, const Arg *a)
 static void eval_coord(Context *c, int dim, float u, float v)
 {
 	Vtx x;
-	if (c->in_begin && eval_vertex(c, dim, u, v, x))
-		add_vertex(c, x);
+	VtxBack b, *back = two_sided(c->a) ? &b : NULL;
+	if (c->in_begin && eval_vertex(c, dim, u, v, x, back))
+		add_vertex(c, x, back);
 }
 
 static uint32 on_EvalCoord(Context *c, int f, const Arg *a)
@@ -375,7 +388,7 @@ static uint32 on_EvalMesh1(Context *c, int, const Arg *a)
 		set_error(c, GL_INVALID_ENUM);
 		return 0;
 	}
-	std::vector<Vtx> list;
+	List list;
 	for (int32 i = (int32)a[1].u; i <= (int32)a[2].u; i++)
 		add(c, list, 1, grid_at(k.grid1, k.grid1_n, i), 0);
 	draw(c, mode == GL_POINT ? GL_POINTS : GL_LINE_STRIP, list);
@@ -391,7 +404,7 @@ static uint32 on_EvalMesh2(Context *c, int, const Arg *a)
 		set_error(c, GL_INVALID_ENUM);
 		return 0;
 	}
-	std::vector<Vtx> list;
+	List list;
 #define U(i) grid_at(k.grid2, k.grid2_n[0], i)
 #define V(j) grid_at(k.grid2 + 2, k.grid2_n[1], j)
 	if (mode == GL_POINT) {

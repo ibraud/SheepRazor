@@ -94,13 +94,12 @@ static void vtx_attribs(Context *c, const float *pos, const float *nrm, const fl
 {
 	for (int i = 0; i < 4; i++)
 		v.col[i] = clamp01(col[i]);
-	memcpy(v.bcol, v.col, sizeof(v.bcol));
 	v.edge = c->a.k.edge_flag != 0;
 	// The current secondary colour, which an array's element may replace
 	// (array_element); lighting makes its own (light_vtx)
 	if (c->a.color_sum && !c->a.lit.lighting)
 		for (int i = 0; i < 3; i++)
-			v.sec[i] = v.bsec[i] = clamp01(c->a.secondary[i]);
+			v.sec[i] = clamp01(c->a.secondary[i]);
 	for (int u = 0; u < MAX_UNITS; u++) {
 		float gen[4];
 		const float *in = tex[u];
@@ -130,8 +129,9 @@ static void vtx_attribs(Context *c, const float *pos, const float *nrm, const fl
 }
 
 // The lit colours of a vertex at object position pos, with normal nrm, in
-// place of cur, the colour it would have had (colour material tracks it)
-static void light_vtx(Context *c, const float *pos, const float *nrm, const float *cur, Vtx &v)
+// place of cur, the colour it would have had (colour material tracks it);
+// the back ones into b, where it is not NULL
+static void light_vtx(Context *c, const float *pos, const float *nrm, const float *cur, Vtx &v, VtxBack *b)
 {
 	const Matrix &mv = c->stacks[0].back();
 	float e[4];
@@ -144,19 +144,25 @@ static void light_vtx(Context *c, const float *pos, const float *nrm, const floa
 		const float k = light::rescale_factor(mv.m);
 		n[0] *= k; n[1] *= k; n[2] *= k;
 	}
-	float front[4], back[4];
+	float front[4], back[4], back_sec[3];
 	// glFeedbackBuffer gives the colours as lit, before they are clamped
 	// (the secondary colours only where lighting makes them: see sum_wanted)
-	if (c->a.lit.separate_specular)
-		light::vertex_colour_as<true>(c->a.lit, eye, n, cur, front, back, c->rm.mode != GL_FEEDBACK, v.sec, v.bsec);
+	const bool sec = c->a.lit.separate_specular;
+	if (sec)
+		light::vertex_colour_as<true>(c->a.lit, eye, n, cur, front, back, c->rm.mode != GL_FEEDBACK, v.sec, back_sec);
 	else
 		light::vertex_colour_as<false>(c->a.lit, eye, n, cur, front, back, c->rm.mode != GL_FEEDBACK, NULL, NULL);
 	memcpy(v.col, front, sizeof(v.col));
-	memcpy(v.bcol, back, sizeof(v.bcol));
+	if (b) {
+		memcpy(b->col, back, sizeof(b->col));
+		if (sec)
+			memcpy(b->sec, back_sec, sizeof(b->sec));
+	}
 }
 
 // A vertex from the current values and a position in object coordinates
-void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v)
+void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, const float *const *tex, Vtx &v,
+	VtxBack *back)
 {
 	transform(get_mvp(c), pos, v.c);
 	float eye[4];
@@ -164,7 +170,7 @@ void make_vtx(Context *c, const float *pos, const float *nrm, const float *col, 
 	v.ez = eye[2];
 	vtx_attribs(c, pos, nrm, col, tex, v);
 	if (c->a.lit.lighting)
-		light_vtx(c, pos, nrm, col, v);
+		light_vtx(c, pos, nrm, col, v, back);
 }
 
 // Components of an array's element; false if the guest's memory is not there
@@ -223,7 +229,7 @@ static inline void element_secondary(Context *c, const ElementAttribs &e, Vtx &v
 {
 	if (e.has_sec && c->a.color_sum && !c->a.lit.lighting)
 		for (int k = 0; k < 3; k++)
-			v.sec[k] = v.bsec[k] = clamp01(e.sec[k]);
+			v.sec[k] = clamp01(e.sec[k]);
 }
 
 // glArrayElement: what the arrays gave becomes the current colour, texture
@@ -243,8 +249,9 @@ static void set_current(Context *c, const ElementAttribs &e)
 		memcpy(c->a.secondary, e.sec, sizeof(e.sec));
 }
 
-// Element i of the enabled arrays; false if there is no vertex
-static bool array_element(Context *c, int i, Vtx &v, bool update_current)
+// Element i of the enabled arrays; false if there is no vertex. 'back' is
+// as make_vtx's.
+static bool array_element(Context *c, int i, Vtx &v, bool update_current, VtxBack *back = NULL)
 {
 	// The normal is needed for texture coordinate generation and lighting,
 	// and it is the current normal when update_current says so
@@ -268,7 +275,7 @@ static bool array_element(Context *c, int i, Vtx &v, bool update_current)
 			return false;
 	}
 	if (!locked) {
-		make_vtx(c, pos, e.nrmp, e.colp, e.texp, v);
+		make_vtx(c, pos, e.nrmp, e.colp, e.texp, v, back);
 		element_secondary(c, e, v);
 		return true;
 	}
@@ -285,7 +292,7 @@ static bool array_element(Context *c, int i, Vtx &v, bool update_current)
 	v.ez = cached.ez;
 	vtx_attribs(c, pos, e.nrmp, e.colp, e.texp, v);
 	if (lit)
-		light_vtx(c, pos, e.nrmp, e.colp, v);
+		light_vtx(c, pos, e.nrmp, e.colp, v, back);
 	element_secondary(c, e, v);
 	return true;
 }
@@ -330,10 +337,13 @@ static bool prim_room(Context *c, size_t n)
 {
 	try {
 		c->prim.reserve(n);
+		if (two_sided(c->a))
+			c->prim_back.reserve(c->prim.capacity());
 	} catch (const std::bad_alloc &) {
 		set_error(c, GL_OUT_OF_MEMORY);
 		c->prim_lost = true;
 		c->prim.clear();
+		c->prim_back.clear();
 		return false;
 	}
 	return true;
@@ -344,7 +354,9 @@ static bool prim_room(Context *c, size_t n)
 static void draw_part(Context *c)
 {
 	std::vector<Vtx> &p = c->prim;
+	std::vector<VtxBack> &b = c->prim_back;
 	const size_t n = p.size();
+	const bool backs = b.size() == n;
 	uint32 mode = c->prim_mode;
 	size_t use = n, keep = n;			// Vertices drawn now; the first one kept
 	switch (mode) {
@@ -364,13 +376,26 @@ static void draw_part(Context *c)
 		keep = use - 2;
 		break;
 	}
-	draw_prims(c, mode, &p[0], (int)use, c->prim_cont);
+	draw_prims(c, mode, &p[0], (int)use, c->prim_cont, backs ? &b[0] : NULL);
 	c->prim_cont = true;
 	if (c->prim_mode == GL_TRIANGLE_FAN) {	// Its first and its last
 		p[1] = p[n - 1];
 		p.resize(2);
-	} else
+		if (backs) {
+			b[1] = b[n - 1];
+			b.resize(2);
+		}
+	} else {
 		p.erase(p.begin(), p.begin() + keep);
+		if (backs)
+			b.erase(b.begin(), b.begin() + keep);
+	}
+}
+
+// The back colours of c->prim's vertices, or NULL where they have none
+static inline const VtxBack *prim_backs(Context *c)
+{
+	return !c->prim.empty() && c->prim_back.size() == c->prim.size() ? &c->prim_back[0] : NULL;
 }
 
 bool prim_full(Context *c)
@@ -391,7 +416,12 @@ static void begin_prims(Context *c, uint32 mode)
 {
 	c->prim_mode = mode;
 	c->prim.clear();
+	c->prim_back.clear();
 	c->prim_cont = c->prim_lost = false;
+	// prim_back has room for as many as prim, so that add_vertex() needs
+	// to look at prim's room only
+	if (two_sided(c->a) && c->prim_back.capacity() < c->prim.capacity())
+		prim_room(c, c->prim.capacity());
 }
 
 static void end_prims(Context *c)
@@ -399,7 +429,7 @@ static void end_prims(Context *c)
 	if (c->prim_lost || c->prim.empty())
 		return;
 	if (!c->prim_cont) {
-		draw_prims(c, c->prim_mode, &c->prim[0], (int)c->prim.size());
+		draw_prims(c, c->prim_mode, &c->prim[0], (int)c->prim.size(), false, prim_backs(c));
 		return;
 	}
 	// The last part of a primitive drawn in parts
@@ -408,9 +438,9 @@ static void end_prims(Context *c)
 		mode = GL_LINE_STRIP;
 		if (c->prim.size() == c->prim.capacity() && !prim_room(c, c->prim.size() + 1))
 			return;
-		c->prim.push_back(c->prim_first);
+		c->prim.push_back(c->prim_first);		// Lines, which take no back colours
 	}
-	draw_prims(c, mode, &c->prim[0], (int)c->prim.size(), true);
+	draw_prims(c, mode, &c->prim[0], (int)c->prim.size(), true, prim_backs(c));
 }
 
 static uint32 on_Begin(Context *c, int, const Arg *a)
@@ -466,9 +496,10 @@ static uint32 on_ClientState(Context *c, int f, const Arg *a)
 static uint32 on_ArrayElement(Context *c, int, const Arg *a)
 {
 	Vtx v;
-	const bool ok = array_element(c, (int32)a[0].u, v, true);
+	VtxBack b, *back = two_sided(c->a) ? &b : NULL;
+	const bool ok = array_element(c, (int32)a[0].u, v, true, back);
 	if (ok && c->in_begin)
-		add_vertex(c, v);
+		add_vertex(c, v, back);
 	return 0;
 }
 
@@ -479,20 +510,24 @@ static uint32 on_DrawArrays(Context *c, int, const Arg *a)
 		return 0;
 	if ((size_t)count > array_most && a[0].u <= GL_POLYGON) {
 		begin_prims(c, a[0].u);
+		VtxBack b, *back = two_sided(c->a) ? &b : NULL;
 		for (int i = 0; i < count && !c->prim_lost; i++) {
 			Vtx v;
-			if (array_element(c, first + i, v, false))
-				add_vertex(c, v);
+			if (array_element(c, first + i, v, false, back))
+				add_vertex(c, v, back);
 		}
 		end_prims(c);
 		return 0;
 	}
+	const bool two = two_sided(c->a);
 	c->verts.resize(count);
+	if (two)
+		c->verts_back.resize(count);
 	int n = 0;
 	for (int i = 0; i < count; i++)
-		if (array_element(c, first + i, c->verts[n], false))
+		if (array_element(c, first + i, c->verts[n], false, two ? &c->verts_back[n] : NULL))
 			n++;
-	draw_prims(c, a[0].u, &c->verts[0], n);
+	draw_prims(c, a[0].u, &c->verts[0], n, false, two ? &c->verts_back[0] : NULL);
 	return 0;
 }
 
@@ -510,10 +545,11 @@ static uint32 on_DrawElements(Context *c, int, const Arg *a)
 	const uint8 *p = host_addr(indices);
 	if ((size_t)count > array_most && mode <= GL_POLYGON) {
 		begin_prims(c, mode);
+		VtxBack b, *back = two_sided(c->a) ? &b : NULL;
 		for (int i = 0; i < count && !c->prim_lost; i++) {
 			Vtx v;
-			if (array_element(c, (int)read_index(p, size, i), v, false))
-				add_vertex(c, v);
+			if (array_element(c, (int)read_index(p, size, i), v, false, back))
+				add_vertex(c, v, back);
 		}
 		end_prims(c);
 		return 0;
@@ -534,22 +570,27 @@ static uint32 on_DrawElements(Context *c, int, const Arg *a)
 	// Each vertex once, however often it is used
 	std::vector<int> &slot = c->slots;
 	slot.assign(hi - lo + 1, -1);
+	const bool two = two_sided(c->a);
 	c->verts.resize(count);
+	if (two)
+		c->verts_back.resize(count);
 	int n = 0;
 	for (int i = 0; i < count; i++) {
 		int &s = slot[idx[i] - lo];
 		if (s == -2)
 			continue;			// Not there
 		if (s >= 0) {
+			if (two)
+				c->verts_back[n] = c->verts_back[s];
 			c->verts[n++] = c->verts[s];
 			continue;
 		}
-		if (array_element(c, (int)idx[i], c->verts[n], false))
+		if (array_element(c, (int)idx[i], c->verts[n], false, two ? &c->verts_back[n] : NULL))
 			s = n++;
 		else
 			s = -2;
 	}
-	draw_prims(c, mode, &c->verts[0], n);
+	draw_prims(c, mode, &c->verts[0], n, false, two ? &c->verts_back[0] : NULL);
 	return 0;
 }
 
@@ -658,13 +699,15 @@ static uint32 on_Rect(Context *c, int f, const Arg *a)
 		for (int i = 0; i < 4; i++)
 			r[i] = fl ? (float)a[i].d : (float)(f == F_glRects ? (int16)a[i].u : (int32)a[i].u);
 	Vtx v[4];
+	VtxBack b[4];
+	const bool two = two_sided(c->a);
 	const float xs[4] = {r[0], r[2], r[2], r[0]}, ys[4] = {r[1], r[1], r[3], r[3]};
 	const float *cur[MAX_UNITS] = {c->a.tu[0].texcoord, c->a.tu[1].texcoord};
 	for (int i = 0; i < 4; i++) {
 		const float pos[4] = {xs[i], ys[i], 0, 1};
-		make_vtx(c, pos, c->a.normal, c->a.color, cur, v[i]);
+		make_vtx(c, pos, c->a.normal, c->a.color, cur, v[i], two ? &b[i] : NULL);
 	}
-	draw_prims(c, GL_POLYGON, v, 4);
+	draw_prims(c, GL_POLYGON, v, 4, false, two ? b : NULL);
 	return 0;
 }
 

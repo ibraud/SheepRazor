@@ -167,9 +167,10 @@ void call_immediate(Context *c, int f, const Arg *a)
 		if (!c->in_begin)
 			return;
 		Vtx x;
+		VtxBack b, *back = two_sided(c->a) ? &b : NULL;
 		const float *cur[MAX_UNITS] = {c->a.tu[0].texcoord, c->a.tu[1].texcoord};
-		make_vtx(c, v, c->a.normal, c->a.color, cur, x);
-		add_vertex(c, x);
+		make_vtx(c, v, c->a.normal, c->a.color, cur, x, back);
+		add_vertex(c, x, back);
 		break;
 	}
 	case IM_COLOR:

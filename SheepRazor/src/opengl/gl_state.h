@@ -105,11 +105,12 @@ struct ProxyLevel {
 	uint32 compressed = 0, csize = 0;	// As Texture's level_compressed and level_csize
 };
 
-// A vertex after transformation
+// A vertex after transformation. Its colours are those of a front face;
+// a back face has the same, except under two-sided lighting (two_sided()),
+// where each vertex also has a VtxBack, in an array beside the vertices.
 struct Vtx {
 	float c[4];		// Clip coordinates
 	float col[4];
-	float bcol[4];	// The back colour, for two-sided lighting; else col
 	float stq[3];	// Texture coordinates s, t and q of unit 0, after its texture matrix
 	float st1[3];	// The same for unit 1
 	float ez;		// Eye coordinate z, for fog; linear in clip coordinates, so clipping keeps it
@@ -117,10 +118,15 @@ struct Vtx {
 	bool edge;		// glEdgeFlag: the edge from this vertex to the next is a boundary
 	float r1;		// Unit 1's r
 	// The secondary colour, which the colour sum adds once the textures are
-	// done, and the back one, for two-sided lighting (else sec). Set only
-	// where the sum is made (sum_wanted).
+	// done. Set only where the sum is made (sum_wanted).
 	float sec[3];
-	float bsec[3];
+};
+
+// A vertex's colour and secondary colour for a back face, under two-sided
+// lighting
+struct VtxBack {
+	float col[4];
+	float sec[3];
 };
 
 // A vertex in window coordinates (y up, as OpenGL's). The GPU takes q into
@@ -131,8 +137,8 @@ struct WinV {
 	float s1, t1, q1;	// Unit 1's, which projective() leaves alone
 	float fog;		// The fog factor at this vertex, 1 where there is no fog
 	float r, r1;	// The third texture coordinate of unit 0 (as s and t) and of unit 1 (as s1 and t1)
-	const float *col, *bcol;
-	const float *sec, *bsec;	// The secondary colours, three values each
+	const float *col;
+	const float *sec;	// The secondary colour, three values
 };
 
 struct ArrayPtr {
@@ -278,10 +284,17 @@ struct Attribs {
 // Whether the colour sum is made (OpenGL 1.2.1, 3.9; EXT_secondary_color):
 // with lighting, where the highlights are kept apart; without it, where
 // GL_COLOR_SUM_EXT is on. Only then is a vertex given its secondary colour
-// (Vtx::sec and bsec), which costs time on every vertex.
+// (Vtx::sec), which costs time on every vertex.
 inline bool sum_wanted(const Attribs &a)
 {
 	return a.lit.lighting ? a.lit.separate_specular : a.color_sum;
+}
+
+// Whether back faces have colours of their own: two-sided lighting. Only
+// then is a vertex given a VtxBack. glBegin to glEnd cannot change it.
+inline bool two_sided(const Attribs &a)
+{
+	return a.lit.lighting && a.lit.two_side;
 }
 
 struct ClientAttribs {
@@ -386,7 +399,12 @@ struct Assembly {
 	// The secondary colour of every vertex of the primitive being put
 	// together, where it has one for all (flat shading); else NULL
 	const float *flat_sec = NULL;
-	bool back_sec = false;				// The primitive is a back face: its vertices' bsec, not sec
+	// The vertices assemble() was given, and their back colours: NULL where
+	// they have none (two_sided())
+	const Vtx *base = NULL;
+	const VtxBack *back = NULL;
+	std::vector<Vtx> back_in;			// A clipped back face's corners with the back colours
+	std::vector<const Vtx *> back_ptr;
 	// The triangles of antialiased points, lines and polygons, apart: each
 	// vertex with what the GPU works its pixel's coverage out from
 	std::vector<gpu::Vertex> cov_out;
@@ -451,6 +469,7 @@ struct Context {
 	bool in_begin = false;
 	uint32 prim_mode = 0;
 	std::vector<Vtx> prim;
+	std::vector<VtxBack> prim_back;		// Their back colours, as many, where two_sided(); else none
 	// Very many vertices in one glBegin are drawn in parts (prim_full() in
 	// gl_vertex.cpp): prim is never made larger than it is, except for a
 	// polygon, which cannot be parted
@@ -467,6 +486,7 @@ struct Context {
 	// Scratch
 	Assembly as;
 	std::vector<Vtx> verts;
+	std::vector<VtxBack> verts_back;
 	std::vector<uint32> indices;
 	std::vector<int> slots;
 	std::vector<uint32> pixels;

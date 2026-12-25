@@ -309,7 +309,7 @@ static void draw_fragments(Context *c, gpu::State &s, const Env &env, void *tex,
 		w.r = rt[3] != 0 ? rt[2] / rt[3] : 0;
 		w.s1 = rt1[0]; w.t1 = rt1[1]; w.r1 = rt1[2]; w.q1 = rt1[3];
 		w.fog = f;
-		w.sec = w.bsec = a.raster_secondary;
+		w.sec = a.raster_secondary;
 		emit_vertex(as, w, col, e);
 		if (env.more)
 			emit_vertex_more(as, w, env);

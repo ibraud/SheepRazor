@@ -372,6 +372,20 @@ static void raster_cases()
 	C(glEnd);
 	check("feedback: one point", C(glRenderMode, 0x1C00) == 8);
 	check("lighting: with a shininess of 0 the specular colour is whole", near(get_float(buf + 4 * 4), 0.5));
+	// Two-sided lighting: a back face has the back material's colour, lit
+	// from behind (2.13.1): here only the ambient light's 0.2 times the back
+	// material's ambient 0.2
+	C(glLightModeli, 0x0B52, 1);				// GL_LIGHT_MODEL_TWO_SIDE
+	C(glNormal3f, 0.0f, 0.0f, 1.0f);
+	C(glFeedbackBuffer, 32, 0x0602, buf);
+	C(glRenderMode, 0x1C01);
+	C(glBegin, GL_TRIANGLES);
+	C(glVertex2f, -0.5f, -0.5f); C(glVertex2f, 0.0f, 0.5f); C(glVertex2f, 0.5f, -0.5f);
+	C(glEnd);
+	check("feedback: one back face", C(glRenderMode, 0x1C00) == 23);
+	check("two-sided lighting: feedback gives a back face the back colour", near(get_float(buf + 4 * 5), 0.04)
+		&& near(get_float(buf + 4 * 12), 0.04) && near(get_float(buf + 4 * 19), 0.04));
+	C(glLightModeli, 0x0B52, 0);
 	C(glDisable, 0x0B50);
 	// The raster position is a hit at its own depth
 	C(glSelectBuffer, 16, buf);
