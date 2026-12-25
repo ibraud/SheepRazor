@@ -55,6 +55,8 @@
 #include "seamless.h"
 #include "pseudo_kernel.h"
 
+#include <time.h>
+
 #define DEBUG 0
 #include "debug.h"
 
@@ -71,6 +73,161 @@ static void sheepshaver_write_byte(uintptr adr, uint32 b)
 	WriteMacInt8(adr, b);
 }
 #endif
+
+
+/*
+ *  The guest's time zone is the host's. Its clock is the host's local
+ *  time (TimerDateTime). Mac OS keeps its place in PRAM, the location
+ *  record (ReadLocation, bytes 0xe4 to 0xef): latitude and longitude as
+ *  Fracts of 90 degrees, then gmtDelta, local time less GMT in seconds in
+ *  the low 24 bits, with daylight saving in bit 7 of the first byte. For
+ *  the GMT dates of Mac OS Extended volumes, Mac OS 8.6 to 9.2.2 take the
+ *  zone and its daylight-saving rules from the city at that latitude and
+ *  longitude, not from gmtDelta; with no city there (all zeros, as in a
+ *  new PRAM) they convert by nothing, and those files' dates were off by
+ *  the host's zone. So each start writes the host's gmtDelta, and puts a
+ *  city of the host's zone in the record, one with daylight saving in the
+ *  same half of the year if the host has it, unless the record holds a
+ *  place whose gmtDelta is one of the host's (a place chosen in the guest,
+ *  or the one put here before). A zone with no city in the table keeps
+ *  the guest's place. Each city here is one the guest knows: a place
+ *  that is no city of its own converts by nothing too, and Chicago,
+ *  Phoenix, Johannesburg, Dubai, Adelaide and Auckland are none (to a
+ *  few minutes of arc). Arizona gets Denver and South Australia Darwin,
+ *  an hour off in their summers.
+ */
+
+struct zone_city {
+	int16 std_min;		// standard time less GMT, minutes
+	char dst;		// daylight saving: 0 none, 'N' in the northern summer, 'S' in the southern
+	int16 lat, lon;		// minutes of arc, north and east positive
+};
+
+static const zone_city zone_cities[] = {
+	{ -600,   0,  1279, -9472 },	// Honolulu
+	{ -540, 'N',  3673, -8994 },	// Anchorage
+	{ -480, 'N',  2043, -7095 },	// Los Angeles
+	{ -420, 'N',  2384, -6299 },	// Denver
+	{ -360, 'N',  1967, -5808 },	// Dallas
+	{ -300, 'N',  2443, -4440 },	// New York
+	{ -300,   0,   276, -4445 },	// Bogota
+	{ -240, 'N',  2679, -3816 },	// Halifax
+	{ -240, 'S', -2007, -4240 },	// Santiago
+	{ -240,   0,   630, -4015 },	// Caracas
+	{ -210, 'N',  2854, -3163 },	// St. John's
+	{ -180,   0, -2076, -3503 },	// Buenos Aires
+	{    0, 'N',  3090,    -7 },	// London
+	{    0,   0,  3848, -1316 },	// Reykjavik
+	{   60, 'N',  2932,   140 },	// Paris
+	{   60,   0,   387,   204 },	// Lagos
+	{  120, 'N',  2278,  1423 },	// Athens
+	{  120,   0, -2035,  1105 },	// Cape Town
+	{  180,   0,   -77,  2209 },	// Nairobi
+	{  210,   0,  2141,  3085 },	// Tehran
+	{  240,   0,  1468,  3262 },	// Abu Dhabi
+	{  270,   0,  2071,  4151 },	// Kabul
+	{  300,   0,  1492,  4021 },	// Karachi
+	{  330,   0,  1136,  4370 },	// Bombay
+	{  345,   0,  1662,  5119 },	// Kathmandu
+	{  360,   0,  1423,  5424 },	// Dhaka
+	{  420,   0,   825,  6031 },	// Bangkok
+	{  480,   0,  1337,  6849 },	// Hong Kong
+	{  540,   0,  2141,  8385 },	// Tokyo
+	{  570,   0,  -748,  7850 },	// Darwin
+	{  600, 'S', -2032,  9073 },	// Sydney
+	{  600,   0, -1648,  9182 },	// Brisbane
+	{  720, 'S', -2477, 10487 },	// Wellington
+};
+
+// Local time less GMT at t, in seconds, and whether it is daylight saving
+static bool host_zone(time_t t, int32 *delta, int *dst, struct tm *local = NULL)
+{
+	struct tm lt, gt;
+#ifdef WIN32
+	struct tm *l = localtime(&t);
+	if (l == NULL)
+		return false;
+	lt = *l;
+	struct tm *g = gmtime(&t);
+	if (g == NULL)
+		return false;
+	gt = *g;
+#else
+	if (localtime_r(&t, &lt) == NULL || gmtime_r(&t, &gt) == NULL)
+		return false;
+#endif
+	int32 d = (lt.tm_hour - gt.tm_hour) * 3600 + (lt.tm_min - gt.tm_min) * 60 + (lt.tm_sec - gt.tm_sec);
+	if (lt.tm_year != gt.tm_year)
+		d += lt.tm_year > gt.tm_year ? 86400 : -86400;
+	else
+		d += (lt.tm_yday - gt.tm_yday) * 86400;
+	*delta = d;
+	*dst = lt.tm_isdst > 0;
+	if (local)
+		*local = lt;
+	return true;
+}
+
+// The host's zone in the middle of the given month of the year of *now
+static void host_zone_in(const struct tm *now, int mon, int32 *delta, int *dst)
+{
+	struct tm t = *now;
+	t.tm_mon = mon;
+	t.tm_mday = 15;
+	t.tm_hour = 12;
+	t.tm_min = t.tm_sec = 0;
+	t.tm_isdst = -1;
+	time_t when = mktime(&t);
+	if (when == (time_t)-1 || !host_zone(when, delta, dst))
+		*delta = 0x7fffffff, *dst = 0;
+}
+
+static void put_fract(int at, int32 minutes)
+{
+	int64 v = (int64)minutes * 0x40000000;
+	uint32 f = (uint32)(int32)((v >= 0 ? v + 2700 : v - 2700) / 5400);	// 90 degrees are 5400 minutes
+	XPRAM[at] = f >> 24;
+	XPRAM[at + 1] = f >> 16;
+	XPRAM[at + 2] = f >> 8;
+	XPRAM[at + 3] = f;
+}
+
+static void set_guest_time_zone(void)
+{
+	int32 delta, d_jan, d_jul;
+	int dst, dst_jan, dst_jul;
+	struct tm lt;
+	if (!host_zone(time(NULL), &delta, &dst, &lt))
+		return;
+	host_zone_in(&lt, 0, &d_jan, &dst_jan);
+	host_zone_in(&lt, 6, &d_jul, &dst_jul);
+
+	bool place = false;
+	for (int i = 0x13e4; i < 0x13ec; i++)
+		place |= XPRAM[i] != 0;
+	int32 had = (XPRAM[0x13ed] << 16) | (XPRAM[0x13ee] << 8) | XPRAM[0x13ef];
+	if (had & 0x800000)
+		had -= 0x1000000;
+	if (!place || (had != delta && had != d_jan && had != d_jul)) {
+		char kind = dst_jul && !dst_jan ? 'N' : dst_jan && !dst_jul ? 'S' : 0;
+		int std_min = (delta - (dst ? 3600 : 0)) / 60;
+		const zone_city *c = NULL;
+		for (size_t i = 0; i < sizeof(zone_cities) / sizeof(zone_cities[0]); i++) {
+			if (zone_cities[i].std_min != std_min)
+				continue;
+			if (c == NULL || (zone_cities[i].dst == kind && c->dst != kind))
+				c = &zone_cities[i];
+		}
+		if (c) {
+			put_fract(0x13e4, c->lat);
+			put_fract(0x13e8, c->lon);
+		}
+	}
+	XPRAM[0x13ec] = dst ? 0x80 : 0x00;
+	XPRAM[0x13ed] = (delta >> 16) & 0xff;
+	XPRAM[0x13ee] = (delta >> 8) & 0xff;
+	XPRAM[0x13ef] = delta & 0xff;
+}
 
 
 /*
@@ -125,6 +282,8 @@ bool InitAll(const char *vmdir)
 	i16 = PrefsFindInt32("bootdriver");
 	XPRAM[0x137a] = i16 >> 8;
 	XPRAM[0x137b] = i16 & 0xff;
+
+	set_guest_time_zone();
 
 	// Create BootGlobs at top of Mac memory
 	memset(RAMBaseHost + RAMSize - 4096, 0, 4096);
