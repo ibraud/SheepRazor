@@ -804,6 +804,16 @@ memory (`ether.cpp`): 0 of 408 starts failed with it, 6 of 408
 before. The JIT, the cache size and the ops' lengths only moved the
 timing.
 
+**Interrupts the guest cannot take yet** (`fix/keep-pending-interrupt`,
+2026-12-25). An interrupt that came while the guest had interrupts
+disabled or was in the nanokernel was dropped until the next 60 Hz
+tick. Nanosaur 1.1.6 on Mac OS 8.6, whose 2D screens call 68k-glued
+Toolbox routines all the time, got 10 to 30 ticks a second, slow fades
+and missed key presses. The request is now kept for up to 4 ms and
+taken as soon as the guest can (`sheepshaver_glue.cpp`): 60 ticks a
+second in every start. The long stall at the credits first reported
+did not come back on either build.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
