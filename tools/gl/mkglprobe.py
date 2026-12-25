@@ -46,7 +46,7 @@ from mkgltest import li, addi, lwz, stw, mr, cmpwi, cmplw, lbz, BEQ, BNE, BLT  #
 
 APPL_SCRATCH = 0x0a78
 MAGIC = b"GLPROBE1"
-STRING_ROOM = 480                      # bytes kept of each string
+STRING_ROOM = 2048                     # bytes kept of each string: our extensions take about 800
 STRINGS, RESULTS = 64, 64 + 4 * STRING_ROOM
 STAGE = 8                              # 1 started, 2 has a context, 3 has the strings, 4 done
 
@@ -229,7 +229,8 @@ def read(port, v12):
     for i, what in enumerate(("GL_VENDOR", "GL_RENDERER", "GL_VERSION", "GL_EXTENSIONS")):
         text = b[STRINGS + STRING_ROOM * i:STRINGS + STRING_ROOM * (i + 1)].split(b"\0")[0]
         addr = struct.unpack(">I", b[16 + 4 * i:20 + 4 * i])[0]
-        print("%s: %s" % (what, '"%s"' % text.decode("mac_roman") if addr else "NULL"))
+        cut = " (cut at %d bytes: the string fills the room kept)" % len(text) if len(text) >= STRING_ROOM - 1 else ""
+        print("%s: %s%s" % (what, '"%s"' % text.decode("mac_roman") if addr else "NULL", cut))
     at = RESULTS
     for g in gets:
         value, err = struct.unpack(">iI", b[at:at + 8])
