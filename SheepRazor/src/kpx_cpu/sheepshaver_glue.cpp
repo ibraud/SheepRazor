@@ -3208,6 +3208,37 @@ void TriggerInterrupt(void)
 	  core_hooks::newworld->kick();
 }
 
+/*
+ *  An interrupt that the guest cannot take now, because it has interrupts
+ *  disabled (XLM_IRQ_NEST) or is in the nanokernel, is kept, as the
+ *  hardware keeps it: the request is raised again, and the interrupt is
+ *  taken at the first check after the guest can take it. It used to be
+ *  dropped, its flags left for the next 60 Hz tick, which only sets them
+ *  again; a guest that goes in and out of the 68k emulator all the time
+ *  (Nanosaur 1.1.6 on Mac OS 8.6) lost half to five sixths of its ticks,
+ *  and key presses shorter than the gaps between them. Every check
+ *  while one is kept costs a return to the dispatcher, so a request is kept
+ *  for 4 ms, as long as the 60 Hz thread waits for the level to come down,
+ *  and then left to the next tick.
+ */
+
+static uint64 interrupt_kept_since = 0;
+
+static void keep_interrupt(void)
+{
+	if (InterruptFlags == 0) {
+		interrupt_kept_since = 0;
+		return;
+	}
+	const uint64 now = GetTicks_usec();
+	if (interrupt_kept_since == 0)
+		interrupt_kept_since = now;
+	if (now - interrupt_kept_since < 4000)
+		ppc_cpu->trigger_interrupt();
+	else
+		interrupt_kept_since = 0;
+}
+
 void HandleInterrupt(powerpc_registers *r)
 {
 #ifdef USE_SDL_VIDEO
@@ -3248,9 +3279,11 @@ void HandleInterrupt(powerpc_registers *r)
 		return;
 	}
 
-	// Do nothing if interrupts are disabled
-	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0)
+	// Interrupts disabled: keep the request until they are enabled
+	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0) {
+		keep_interrupt();
 		return;
+	}
 
 	// Update interrupt count
 #if EMUL_TIME_STATS
@@ -3282,6 +3315,10 @@ void HandleInterrupt(powerpc_registers *r)
 				ppc_cpu->interrupt(ROMBase + 0x312b1c);
 			else
 				ppc_cpu->interrupt(ROMBase + 0x312a3c);
+		} else {
+			// In the nanokernel: keep the request until it has left
+			keep_interrupt();
+			return;
 		}
 		break;
 #endif
@@ -3326,6 +3363,7 @@ void HandleInterrupt(powerpc_registers *r)
 		break;
 #endif
 	}
+	interrupt_kept_since = 0;
 }
 
 void sheepshaver_cpu::call_execute_native_op(powerpc_cpu * cpu, uint32 selector) {
