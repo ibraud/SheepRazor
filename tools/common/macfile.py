@@ -5,14 +5,16 @@ guest programs: a PEF container (the code fragment in the data fork), the
 that carries both forks and the Finder's type and creator.
 
 Each function returns bytes and reads nothing: no clock, no files. The
-caller gives macbinary() its time stamp.
+caller gives macbinary() its time stamp, from mac_time().
 
     import os, sys
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
     import macfile
 """
 
+import calendar
 import struct
+import time
 from collections import namedtuple
 
 MAC_EPOCH = 2082844800      # seconds from 1904 to 1970
@@ -229,9 +231,16 @@ def crc16(b):
     return crc
 
 
+def mac_time(t):
+    """t (seconds since 1970, as from time.time()) as the Mac counts it: local
+    time in seconds since 1904. A Mac's clock and its files' dates are local;
+    time.time() + MAC_EPOCH would put a host west of Greenwich in the future."""
+    return calendar.timegm(time.localtime(t)) + MAC_EPOCH
+
+
 def macbinary(name, ftype, creator, data, rsrc, stamp):
     """A MacBinary II file. name: bytes in Mac Roman, at most 63. stamp: the
-    creation and modification time in seconds since 1904 (MAC_EPOCH)."""
+    creation and modification time in local seconds since 1904 (mac_time())."""
     h = bytearray(128)
     h[1] = len(name); h[2:2 + len(name)] = name
     h[65:69] = ftype; h[69:73] = creator
