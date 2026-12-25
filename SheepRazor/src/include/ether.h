@@ -2,6 +2,7 @@
  *  ether.h - SheepShaver Ethernet Device Driver
  *
  *  SheepShaver (C) 1997-2008 Marc Hellwig and Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -53,6 +54,10 @@ extern void ether_dispatch_packet(uint32 p, uint32 length);
 extern void ether_packet_received(mblk_t *mp);
 
 extern void EtherResetCachedAllocation(void);
+
+// The guest driver's NewPtrSys and DisposePtr, served from the emulator's area
+extern uint32 EtherDriverNewPtrSys(uint32 size);
+extern void EtherDriverDisposePtr(uint32 ptr);
 
 extern bool ether_driver_opened;
 

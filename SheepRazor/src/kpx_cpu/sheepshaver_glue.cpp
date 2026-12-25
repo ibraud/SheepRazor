@@ -3390,6 +3390,12 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 	case NATIVE_ETHER_RSRV:
 		gpr(3) = ether_rsrv((queue_t *)gpr(3));
 		break;
+	case NATIVE_ETHER_NEW_PTR_SYS:
+		gpr(3) = EtherDriverNewPtrSys(gpr(3));
+		break;
+	case NATIVE_ETHER_DISPOSE_PTR:
+		EtherDriverDisposePtr(gpr(3));
+		break;
 	case NATIVE_RAVE:
 	case NATIVE_OPENGL:
 	case NATIVE_GAMEPAD: {

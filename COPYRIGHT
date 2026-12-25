@@ -157,6 +157,7 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/gfxaccel.cpp
   SheepRazor/src/include/cpu_emulation.h
   SheepRazor/src/include/emul_op.h
+  SheepRazor/src/include/ether.h
   SheepRazor/src/include/main.h
   SheepRazor/src/include/rom_patches.h
   SheepRazor/src/include/thunks.h
