@@ -789,7 +789,20 @@ large values low and vrfim gave -0 for +0 on x86 hosts; the Ethernet
 receive interrupt allocated from the system heap at every start (the
 boot check now runs with `ether slirp` and fails on the emulator's
 warning); a native context ended by an interrupt came back with other
-vector registers. The fault itself is under Open faults: not fixed.
+vector registers. The fault itself is the next paragraph's.
+
+**The 9.2.2 start fault: the guest Ethernet driver** (`fix/ether-alloc`,
+2026-12-24). The Finder-start fault on Linux x86-64 (1.5% of starts
+with the dyngen JIT) was the guest Ethernet driver's (upstream's,
+`EthernetDriver/`): it calls NewPtrSys at deferred-task time when Open
+Transport adds a multicast address. In the failing start that came
+while an Ethernet interrupt held the Memory Manager's native code
+stopped in a free-list update, and the heap was left damaged. The
+driver also frees an address inside a block it has already freed. The
+emulator now serves the driver's NewPtrSys and DisposePtr from its own
+memory (`ether.cpp`): 0 of 408 starts failed with it, 6 of 408
+before. The JIT, the cache size and the ops' lengths only moved the
+timing.
 
 ## Open faults
 
@@ -906,38 +919,15 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   68k emulator (pc 0x504a4dc0, `lha r4,0(r27)`) before the Finder was
   up. Until that day the JIT's helpers dropped such an access there with
   nothing said, so earlier boot checks could not see it. Not
-  investigated; perhaps the start fault of the next item. 1 shut-down in
+  investigated; Linux x86-64 shows it too (next item). 1 shut-down in
   37 did not finish either (1 in 12 on the build before).
-- Linux x86-64, 2026-12-22: Mac OS 9.2.2 fails as the Finder starts in
-  about 1 start in 100 on one host (Arch Linux, GCC 16.2, no display):
-  "Finder, error type 41", a loop, or a memory fault in the guest's
-  Memory Manager on a system heap already damaged. Not fixed, cause not
-  found. It needs the dyngen JIT (`jit false`: 0 of 312). Known
-  (2026-12-24), in series of 272 starts, objects and then op bytes
-  swapped with a GCC 13.3 build of the same source: it follows the bytes
-  of the precompiled ops, not the compiler of any object (13.3's ops in
-  16.2's objects 0, the reverse 5), and among the 49 ops that differ it
-  follows one, `op_jump_next_A0`, which ends every block that is not
-  chained: 16.2's is 65 bytes with 15 of padding (36 faults in 4352
-  starts across 17 builds), 13.3's 55 (0 in 2448 across nine). The op means the
-  same in both; 13.3's code padded to 65 bytes fails too (1), 16.2's
-  without padding (50 bytes) gave 0, but all ops built without
-  alignment padding gave 1. So the length matters, through the moments
-  the 8 MB code cache fills: a start fills it 13 times, and every
-  failing start of a build that printed the fills (14) died after
-  exactly its fifth. With one binary, a cache of 7, 10 or 64 MB gave 0
-  of 272 each, 8 MB 1. Not the cause, by test: a fill inside
-  `compile_chain_block` (53,700 fills with a 256 KB cache, none unsafe),
-  compiled blocks whose guest code changed (0, 0 and 1 harmless at the
-  fault), `-O1` (2), `-fno-strict-aliasing` (1), undefined behaviour
-  UBSan reports (rotates by 0 and the splat constants, fixed; the fault
-  stayed). Next: record the guest's path through the fifth fill in a
-  failing and a passing start (what is compiled first after it, and the
-  interrupts taken) and compare; try a fill forced at chosen moments of
-  the Finder's start. Also seen there, 1 start in 100 to 400: the
-  emulator ends 2 s in with a memory fault at the last bytes of guest
-  RAM from ROM code (pc 0x5046d7cc), with `ignoresegv false`; not looked
-  into. 9.0.4 there: 93 of 93.
+- Linux x86-64, 2026-12-24: the 9.2.2 Finder-start fault was the guest
+  Ethernet driver's, and is fixed (Done, "The 9.2.2 start fault"). Two
+  others stay, not looked into: the previous item's read of 0x5000 from
+  pc 0x504a4dc0 (a few starts in 1,000, mostly at shut-down), and, 1
+  start in 100 to 400, a memory fault 2 s in at the last bytes of guest
+  RAM from ROM code (pc 0x5046d7cc), with `ignoresegv false`. 9.0.4
+  there: 93 of 93.
 
 ## Next steps
 
