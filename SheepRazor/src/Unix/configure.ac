@@ -1736,7 +1736,7 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
           dnl them too. The second line takes back the ones dyngen cannot
           dnl follow, or that change the ops' bytes.
           for dyngen_flag in -fno-pic -fno-pie -fcf-protection=none -fno-stack-clash-protection -U_FORTIFY_SOURCE \
-              -O2 -fplt -fno-lto -fno-function-sections -fno-data-sections -march=x86-64 -mtune=generic; do
+              -O2 -fplt -fno-lto -fno-function-sections -fno-data-sections -march=x86-64 -mtune=generic -fzero-call-used-regs=skip; do
             if echo 'int dyngen_flag_test;' | $DYNGEN_CC -x c++ $dyngen_flag -Werror -c -o conftest.dgo - >/dev/null 2>&1; then
               DYNGEN_OP_FLAGS="$DYNGEN_OP_FLAGS $dyngen_flag"
             fi
