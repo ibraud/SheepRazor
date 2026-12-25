@@ -310,6 +310,128 @@ static void DLPI_unit_data(DLPIStream *the_stream, queue_t *q, mblk_t *mp);
 
 
 /*
+ *  The guest driver's system heap blocks
+ *
+ *  The driver (EthernetDriver/ether.cpp, built into EthernetDriverFull.i)
+ *  takes the blocks of its multicast list with NewPtrSys in its
+ *  DL_ENABMULTI_REQ handler and gives them back with DisposePtr in its
+ *  DL_DISABMULTI_REQ handler and its close routine. Open Transport runs
+ *  those from its deferred tasks, where the Memory Manager must not be
+ *  called: on 9.1 to 9.2.2 a deferred task can run while the Memory
+ *  Manager's native code is stopped part way through a call by an interrupt
+ *  (the pseudo-kernel keeps that context, and goes back to it later), and
+ *  the system heap is then damaged. The Finder then quits with error type
+ *  41, hangs, or faults in the Memory Manager; the first DL_ENABMULTI_REQ
+ *  comes as TCP/IP starts, soon after the network's first replies.
+ *
+ *  The driver is a precompiled binary, so InitStreamModule points its two
+ *  import slots at native ops that serve the blocks from a pool here. The
+ *  pool also takes two faults of the driver's: DL_ENABMULTI_REQ copies the
+ *  address into a 6-byte block, which AddMulticast copies into the list's
+ *  node and then nobody gives back (all 6-byte requests share one block
+ *  here), and DL_DISABMULTI_REQ gives back the node, then the address
+ *  inside it (left alone here). A request the pool cannot take goes to the
+ *  system heap as before.
+ */
+
+// The driver's import slots, words from the start of its TOC (the PEF's
+// import list: BlockZero, NewPtrSys, BlockMoveData, GetSharedLibrary,
+// FindSymbol, DisposePtr)
+static const uint32 DRIVER_NEW_PTR_SYS_SLOT = 1 * 4;
+static const uint32 DRIVER_DISPOSE_PTR_SLOT = 5 * 4;
+
+static const uint32 POOL_SLOTS = 64;		// one per multicast address, a bit of pool_used each
+static const uint32 POOL_SLOT_SIZE = 16;	// a list node is a link and an address
+static const uint32 POOL_ADDR_SIZE = 6;		// kEnetPhysicalAddressLength
+static uint32 pool_base = 0;				// the slots, then the shared address block
+static uint64 pool_used = 0;
+
+static uint32 sysheap_new_ptr_sys = 0;		// InterfaceLib's, for what the pool cannot take
+static uint32 sysheap_dispose_ptr = 0;
+
+typedef uint32 (*sysheap_alloc_ptr)(uint32);
+typedef void (*sysheap_free_ptr)(uint32);
+
+static void pool_clear(uint32 addr, uint32 size)
+{
+	for (uint32 i = 0; i < size; i += 4)
+		WriteMacInt32(addr + i, 0);
+}
+
+uint32 EtherDriverNewPtrSys(uint32 size)
+{
+	if (size == POOL_ADDR_SIZE) {
+		const uint32 addr = pool_base + POOL_SLOTS * POOL_SLOT_SIZE;
+		pool_clear(addr, 8);
+		return addr;
+	}
+	if (size <= POOL_SLOT_SIZE) {
+		for (uint32 i = 0; i < POOL_SLOTS; i++) {
+			if (!(pool_used & ((uint64)1 << i))) {
+				pool_used |= (uint64)1 << i;
+				const uint32 addr = pool_base + i * POOL_SLOT_SIZE;
+				pool_clear(addr, POOL_SLOT_SIZE);
+				return addr;
+			}
+		}
+	}
+	static bool said = false;
+	if (!said) {
+		said = true;
+		printf("WARNING: Ethernet: a block of %u bytes for the driver comes from the system heap\n", size);
+	}
+	return (uint32)CallMacOS1(sysheap_alloc_ptr, sysheap_new_ptr_sys, size);
+}
+
+void EtherDriverDisposePtr(uint32 ptr)
+{
+	const uint32 offset = ptr - pool_base;
+	if (offset < POOL_SLOTS * POOL_SLOT_SIZE + 8) {
+		if (offset < POOL_SLOTS * POOL_SLOT_SIZE && offset % POOL_SLOT_SIZE == 0)
+			pool_used &= ~((uint64)1 << (offset / POOL_SLOT_SIZE));
+		return;
+	}
+	if (ptr != 0)
+		CallMacOS1(sysheap_free_ptr, sysheap_dispose_ptr, ptr);
+}
+
+#ifdef USE_ETHER_FULL_DRIVER
+// Called with the driver's TOC each time InitStreamModule links it
+static void redirect_driver_heap_calls(uint32 toc)
+{
+	const uint32 new_ptr_sys = NativeTVECT(NATIVE_ETHER_NEW_PTR_SYS);
+	const uint32 dispose_ptr = NativeTVECT(NATIVE_ETHER_DISPOSE_PTR);
+	if (ReadMacInt32(toc + DRIVER_NEW_PTR_SYS_SLOT) == new_ptr_sys && ReadMacInt32(toc + DRIVER_DISPOSE_PTR_SLOT) == dispose_ptr)
+		return;
+
+	if (sysheap_new_ptr_sys == 0)
+		sysheap_new_ptr_sys = FindLibSymbol("\014InterfaceLib", "\011NewPtrSys");
+	if (sysheap_dispose_ptr == 0)
+		sysheap_dispose_ptr = FindLibSymbol("\014InterfaceLib", "\012DisposePtr");
+	if (sysheap_new_ptr_sys == 0 || sysheap_dispose_ptr == 0
+	 || ReadMacInt32(toc + DRIVER_NEW_PTR_SYS_SLOT) != sysheap_new_ptr_sys
+	 || ReadMacInt32(toc + DRIVER_DISPOSE_PTR_SLOT) != sysheap_dispose_ptr) {
+		printf("WARNING: Ethernet: the driver's NewPtrSys and DisposePtr are not where expected; its multicast list stays in the system heap\n");
+		return;
+	}
+
+	// A driver whose slots still hold InterfaceLib's is a new instance:
+	// the blocks of any earlier one are gone with it
+	if (pool_base == 0)
+		pool_base = SheepMem::ReserveProc(POOL_SLOTS * POOL_SLOT_SIZE + 8);	// permanent, unlike SheepMem::Reserve()
+	pool_used = 0;
+	WriteMacInt32(toc + DRIVER_NEW_PTR_SYS_SLOT, new_ptr_sys);
+	WriteMacInt32(toc + DRIVER_DISPOSE_PTR_SLOT, dispose_ptr);
+	static bool said = false;
+	if (!said) {
+		said = true;
+		printf("Ethernet: the driver's multicast list is kept in the emulator's memory\n");
+	}
+}
+#endif
+
+
+/*
  *  Initialize ethernet stream module
  */
 
@@ -429,6 +551,8 @@ uint8 InitStreamModule(void *theID)
 	D(bug("ether_dispatch_packet TVECT at %08lx\n", ether_dispatch_packet_tvect));
 	if (ether_dispatch_packet_tvect == 0)
 		net_open = false;
+	else
+		redirect_driver_heap_calls(ReadMacInt32(ether_dispatch_packet_tvect + 4));
 #endif
 
 	return net_open;
