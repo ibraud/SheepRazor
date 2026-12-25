@@ -17,7 +17,9 @@
  *  "gltest bench [FRAMES]" times the library's share of a frame of 2000
  *  quads instead, five ways; build it with -O3 for that.
  *  "gltest fill [QUADS] [REPS]" times what the GPU takes for a filled
- *  pixel, four ways.
+ *  pixel, ten ways: plain, depth-tested, textured, blended, and with the
+ *  features that need more of the fragment shader (a combiner, a 3D
+ *  texture, the colour sum, a logic op, the stipple, polygon smoothing).
  *  "gltest early" draws only the texture environments' cases, straight
  *  after the context was made: the combiners' shader may still be in the
  *  making then, and the draws wait for it.
@@ -2926,6 +2928,56 @@ static void fill_bench(uint32 ctx, int quads, int reps)
 	C(glEnable, GL_BLEND);
 	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	fill_case("textured, GL_BLEND", quads, reps, true);
+	C(glDisable, GL_BLEND);
+
+	// The cases that need more of the fragment shader, as glbench's fill
+	// group draws them
+	enum { GL_RGB_SCALE = 0x8573, GL_COLOR_SUM = 0x8458, GL_XOR = 0x1506, GL_POLYGON_STIPPLE = 0xb42, GL_POLYGON_SMOOTH = 0xb41 };
+	const uint32 tex256 = texture(256, 256, {{0xffffffff, 0xff808080, 0xff404040}});
+	C(glBindTexture, GL_TEXTURE_2D, tex256);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL12_COMBINE);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL12_COMBINE_RGB, GL_MODULATE);
+	C(glTexEnvf, GL_TEXTURE_ENV, GL_RGB_SCALE, 2.0f);
+	fill_case("GL_COMBINE, GL_RGB_SCALE 2", quads, reps, true);
+	C(glTexEnvf, GL_TEXTURE_ENV, GL_RGB_SCALE, 1.0f);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glDisable, GL_TEXTURE_2D);
+
+	const uint32 tex3d = alloc(4);
+	C(glGenTextures, 1, tex3d);
+	C(glBindTexture, GL12_TEXTURE_3D, ReadMacInt32(tex3d));
+	volume_level(0, 16, 16, 16, gl12_slices);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	C(glEnable, GL12_TEXTURE_3D);
+	fill_case("GL_TEXTURE_3D, 16 cubed", quads, reps, true);
+	C(glDisable, GL12_TEXTURE_3D);
+
+	C(glEnable, GL_COLOR_SUM);
+	C(glSecondaryColor3fEXT, 0.0f, 0.0f, 0.5f);
+	fill_case("GL_COLOR_SUM", quads, reps, false);
+	C(glSecondaryColor3fEXT, 0.0f, 0.0f, 0.0f);
+	C(glDisable, GL_COLOR_SUM);
+
+	C(glEnable, GL_COLOR_LOGIC_OP);
+	C(glLogicOp, GL_XOR);
+	fill_case("GL_COLOR_LOGIC_OP, GL_XOR", quads, reps, false);
+	C(glLogicOp, GL_COPY);
+	C(glDisable, GL_COLOR_LOGIC_OP);
+
+	const uint32 pattern = alloc(128);
+	for (int i = 0; i < 128; i++)
+		WriteMacInt8(pattern + i, i % 2 ? 0xaa : 0x55);
+	C(glPolygonStipple, pattern);
+	C(glEnable, GL_POLYGON_STIPPLE);
+	fill_case("GL_POLYGON_STIPPLE", quads, reps, false);
+	C(glDisable, GL_POLYGON_STIPPLE);
+
+	C(glEnable, GL_POLYGON_SMOOTH);
+	C(glEnable, GL_BLEND);
+	fill_case("GL_POLYGON_SMOOTH, GL_BLEND", quads, reps, false);
+	C(glDisable, GL_BLEND);
+	C(glDisable, GL_POLYGON_SMOOTH);
 }
 
 int main(int argc, char **argv)
