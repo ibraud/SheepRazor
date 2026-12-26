@@ -362,6 +362,15 @@ looks each call up in the tables the others give, one file per concern.
   frame, a size mismatch, a region that is not a rectangle, and after a
   picture had to leave pixels to the guest. A window moved or closed in
   between loses that one picture. `GL_SWAP_WAIT=1` makes every swap wait.
+- Uploads wait in a staging ring and go at the head of the next command
+  buffer. Sending the large ones at once was measured on 2026-12-26
+  (thresholds 16 KB to 1 MB, gltest's uploads and waits; a probe, not
+  kept) and no threshold wins every case on any host. Direct3D 12 and
+  Vulkan pay a submit (15 to 25 us) for each upload sent alone; the Pi 5
+  gains 4 to 6% on 512 and 1024 uploads and loses up to 2 times on
+  smaller ones; Intel's Vulkan on Linux is too noisy to tell; on Metal a
+  256 by 256 upload then glFlush falls from 284 to 153 us, but every
+  threshold loses 1 to 3% on 512 and 1024 uploads.
 - Apple's GLU calls through `glc_cc`, a record of calls in Apple's order,
   which our library provides (#9).
 - What is not done (lighting, fog, display lists, the stencil buffer and
@@ -946,6 +955,15 @@ mode. They now take the FPSCR brought up to date and leave with no host
 flags pending and the host rounding as the loaded FPSCR says, as
 interrupts already did. The `pk-switch` set checks it (Testing).
 
+**glFinish waits** (`fix/gl-finish`, 2026-12-26). glFinish returned at
+once, and to the front buffer before the picture was in the window;
+OpenGL 1.2.1 (section 5.5) has it return once every earlier command is
+done. It now waits for the GPU (`gpu::Wait`), and to the front buffer
+puts the picture in first. The part read after one glFinish is read
+back in the next one's wait, so a swap or glReadPixels after it meets
+the GPU once. A glFinish after a triangle: 70 us on Direct3D 12, 454 on
+the Pi 5, where it took none.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
@@ -1140,13 +1158,6 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     turns with the JIT at its defaults, 6 of 6 with it copied to the
     end and 6 of 6 without stood still at the start of the copy. Not
     run with it: the 9.2.2 updater.
-- OpenGL, 2026-12-26: glFinish waits for no GPU work. Drawing to the
-  back buffer it does nothing (`on_Nothing` in `gl_context.cpp`); to the
-  front buffer it presents as a swap does, and may return before the
-  picture is in the window. OpenGL 1.2.1 (section 5.5) says it returns
-  once every earlier command's effects are done. Only a read-back waits.
-  Planned: a glFinish that waits, on a branch of its own with its cost
-  measured.
 
 ## Next steps
 

@@ -3279,6 +3279,15 @@ static void waits_bench(uint32 ctx, int calls)
 	waits_case("glReadPixels of the window, after a triangle", calls, waits_triangle,
 		[px] { C(glReadPixels, 0, 0, SW, SH, GL_RGBA, GL_UNSIGNED_BYTE, px); });
 	waits_case("glFinish, after a triangle", calls, waits_triangle, [] { C(glFinish); });
+	waits_case("glFinish, nothing drawn", calls, none, [] { C(glFinish); });
+	waits_case("glFinish and glReadPixels 1 by 1, after a triangle", calls, waits_triangle, [px] {
+		C(glFinish);
+		C(glReadPixels, SW / 2, SH / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	});
+	waits_case("glFinish and aglSwapBuffers, after a triangle", calls, waits_triangle, [ctx] {
+		C(glFinish);
+		C(aglSwapBuffers, ctx);
+	});
 	waits_case("aglSwapBuffers, nothing drawn", calls, none, [ctx] { C(aglSwapBuffers, ctx); });
 	waits_case("aglSwapBuffers, after a triangle", calls, waits_triangle, [ctx] { C(aglSwapBuffers, ctx); });
 
@@ -3288,15 +3297,18 @@ static void waits_bench(uint32 ctx, int calls)
 	for (int i = 0; i < 256 * 256 * 4; i++)
 		WriteMacInt8(bits + i, (uint8)(i * 7));
 	auto flush = [] { C(glFlush); };
-	// Then the same, read back: what the GPU takes for it too
-	for (int wait = 0; wait < 2; wait++) {
+	// Then the same, read back, and ended by glFinish: what the GPU takes
+	// for it too
+	for (int wait = 0; wait < 3; wait++) {
 		auto end = [wait, px] {
-			if (wait)
+			if (wait == 1)
 				C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+			else if (wait == 2)
+				C(glFinish);
 			else
 				C(glFlush);
 		};
-		const char *how = wait ? "and a glReadPixels of 1 by 1" : "and glFlush";
+		const char *how = wait == 1 ? "and a glReadPixels of 1 by 1" : wait == 2 ? "and glFinish" : "and glFlush";
 		char name[80];
 		snprintf(name, sizeof(name), "64 glBitmap of 8 by 8, %s", how);
 		waits_case(name, calls, flush, [bits, end] {
@@ -3336,6 +3348,16 @@ static void waits_bench(uint32 ctx, int calls)
 		C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
 	});
 	C(glDisable, GL_TEXTURE_2D);
+
+	// To the front buffer, once the video driver calls GLVBL(): glFinish puts
+	// the picture into the window before it returns, glFlush sends for it
+	// and returns (it goes in at the next call, in the next case's set-up)
+	GLVBL();
+	C(glDrawBuffer, GL_FRONT);
+	waits_case("glFinish to the front, after a triangle", calls, waits_triangle, [] { C(glFinish); });
+	waits_case("glFlush to the front, after a triangle", calls, waits_triangle, [] { C(glFlush); });
+	C(glGetError);
+	C(glDrawBuffer, GL_BACK);
 }
 
 int main(int argc, char **argv)
@@ -4197,6 +4219,66 @@ int main(int argc, char **argv)
 	set_gamma(game_ramp);
 	expect("gamma change: the picture went in before it", win, 32, 20, 0x404040);
 	set_gamma(mac_ramp);
+
+	// glFinish to the front buffer returns once its effects are complete,
+	// the window's pixels too (OpenGL 1.2.1, 5.5): the picture is in when
+	// it returns. glFlush only sends the work: the picture goes in at the
+	// next call, or at a VBL.
+	C(glDrawBuffer, GL_FRONT);
+	clear(1, 0, 0);
+	written = GLPicturesWritten();
+	C(glFinish);
+	expect("glFinish to the front: the picture is in when it returns", win, 10, 10, 0xff0000, 0);
+	expect_value("...and is counted at the call", GLPicturesWritten() - written, 1);
+	clear(0, 1, 0);
+	C(glFlush);
+	expect("glFlush to the front: it returns first", win, 10, 10, 0xff0000, 0);
+	C(glGetError);
+	expect("...and the picture goes in at the next call", win, 10, 10, 0x00ff00, 0);
+	clear(0, 0, 1);
+	C(glFlush);
+	GLVBL();
+	expect("...or at a VBL", win, 10, 10, 0x0000ff, 0);
+	C(glDrawBuffer, GL_BACK);
+	clear(1, 1, 0);
+	C(glFinish);
+	expect("glFinish to the back: the window stays as it was", win, 10, 10, 0x0000ff, 0);
+	C(glGetError);
+	GLVBL();
+	expect("...after the next call and a VBL too", win, 10, 10, 0x0000ff, 0);
+
+	// What was read straight after a glFinish is read back in the next
+	// glFinish's wait too (gpu::Wait). A read then still gives the picture
+	// as drawn: after something drawn in between, of another part, and a
+	// swap after a part was read.
+	clear(1, 0, 0);
+	C(glFinish);
+	expect_pixel("glFinish, then glReadPixels: the picture", 5, 5, 0xff0000);
+	clear(0, 1, 0);
+	C(glFinish);
+	expect_pixel("...again: the new picture", 5, 5, 0x00ff00);
+	clear(0, 0, 1);
+	C(glFinish);
+	clear(1, 1, 1);
+	expect_pixel("...drawn on after the glFinish: what was drawn last", 5, 5, 0xffffff);
+	clear(1, 0, 1);
+	C(glFinish);
+	expect_pixel("...after a glFinish that read nothing early", 5, 5, 0xff00ff);
+	clear(0, 1, 1);
+	C(glFinish);
+	expect_pixel("...of another part than the last", 20, 12, 0x00ffff);
+	clear(1, 1, 0);
+	C(glFinish);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("...and a swap after a part was read: the whole picture", win, 10, 10, 0xffff00, 0);
+	C(glDrawBuffer, GL_FRONT);
+	clear(1, 0, 1);
+	C(glFinish);
+	clear(0, 1, 1);
+	C(glFinish);
+	expect("glFinish to the front, twice: the second picture is in when it returns", win, 10, 10, 0x00ffff, 0);
+	C(glDrawBuffer, GL_BACK);
 
 	display_list_tests(ctx);
 	stencil_tests(ctx);

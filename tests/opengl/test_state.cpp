@@ -118,9 +118,9 @@ struct Drawn {
 };
 static std::vector<Drawn> draws;
 static int clears = 0;
-// The numbers of the targets cleared, read (Finish), flushed, made as
-// another colour buffer, and deleted, in order
-static std::vector<int> cleared, finished, flushed, colour_made, deleted;
+// The numbers of the targets cleared, read (Finish), flushed, waited for
+// (Wait; -1 for none), made as another colour buffer, and deleted, in order
+static std::vector<int> cleared, finished, flushed, waited, colour_made, deleted;
 static FakeTexture *last_texture = NULL;
 
 namespace gpu {
@@ -252,6 +252,12 @@ void Flush(void *target)
 {
 	logf(gpu_log, "Flush %d", ((FakeTarget *)target)->id);
 	flushed.push_back(((FakeTarget *)target)->id);
+}
+void Wait(void *target)
+{
+	const int id = target ? ((FakeTarget *)target)->id : -1;
+	logf(gpu_log, "Wait %d", id);
+	waited.push_back(id);
 }
 
 // The picture is one colour that says where it came from; another colour
@@ -1721,6 +1727,7 @@ static void forget()
 	cleared.clear();
 	finished.clear();
 	flushed.clear();
+	waited.clear();
 	colour_made.clear();
 	deleted.clear();
 	clears = 0;
@@ -1933,6 +1940,57 @@ static void auxiliary_buffers(gl::Shared *shared)
 		&& deleted[0] == new2 && deleted[1] == new3);
 	ctx = first;
 	(void)aux3;
+}
+
+// glFinish waits until the GPU has done every call before it (OpenGL 1.2.1,
+// 5.5), with the draw buffer's target drawn first; glFlush waits for nothing
+static void finish_and_flush(gl::Shared *shared)
+{
+	gl::Context *first = ctx;
+	gl::Format format;
+	format.double_buffer = true;
+	forget();
+	const int main_id = next_id;
+	ctx = gl::ContextNew(shared, format);
+	gl::ContextSetSize(ctx, 64, 48);
+	triangle();
+	C(glFlush);
+	check("glFlush waits for nothing", waited.empty() && C(glGetError) == 0);
+	C(glFinish);
+	check("glFinish waits, with the back buffer's target", waited.size() == 1 && waited[0] == main_id
+		&& C(glGetError) == 0);
+
+	forget();
+	C(glDrawBuffer, GL_AUX0);
+	const int aux0 = colour_made.empty() ? -1 : colour_made[0];
+	triangle();
+	C(glFinish);
+	check("glFinish waits with an auxiliary buffer's target when it is the draw buffer", aux0 > 0
+		&& waited.size() == 1 && waited[0] == aux0);
+	C(glDrawBuffer, GL_BACK);
+
+	forget();
+	C(glBegin, GL_TRIANGLES);
+	C(glFinish);
+	C(glEnd);
+	check("glFinish between glBegin and glEnd is GL_INVALID_OPERATION and waits for nothing", waited.empty()
+		&& C(glGetError) == GL_INVALID_OPERATION);
+
+	forget();
+	C(glNewList, 1, GL_COMPILE);
+	C(glFinish);
+	C(glEndList);
+	const bool at_once = waited.size() == 1 && waited[0] == main_id;
+	waited.clear();
+	C(glCallList, 1);
+	check("glFinish in a list being made runs at once and is not kept", at_once && waited.empty()
+		&& C(glGetError) == 0);
+	C(glDeleteLists, 1, 1);
+
+	forget();
+	gl::ContextDelete(ctx);
+	ctx = first;
+	forget();
 }
 
 // GL_CLAMP under a linear filter reaches the border (OpenGL 1.2.1, 3.8.4 and
@@ -2301,6 +2359,7 @@ int main(int argc, char **argv)
 		hints_and_normals();
 		points_and_lines();
 		auxiliary_buffers(shared);
+		finish_and_flush(shared);
 		clamp_and_borders();
 		pixel_fragments();
 		many_vertices();

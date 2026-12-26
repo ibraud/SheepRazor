@@ -77,6 +77,7 @@ void DrawCovered(void *, const State &, const Vertex *, const Cover *, int) {}
 void Clear(void *, bool, bool, const float *, bool, uint8_t) {}
 void Discard(void *) {}
 void Flush(void *) {}
+void Wait(void *) {}
 bool Finish(void *, uint32_t *) { return false; }
 bool FinishRect(void *, uint32_t *, int, int, int, int) { return false; }
 bool FinishLater(void *) { return false; }

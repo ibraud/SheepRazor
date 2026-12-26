@@ -170,6 +170,7 @@ void Clear(void *, bool color, bool depth, const float *argb, bool stencil, uint
 }
 void Discard(void *) {}
 void Flush(void *) {}
+void Wait(void *) {}
 bool Finish(void *, uint32_t *pixels)
 {
 	for (int i = 0; i < 64 * 64; i++)
