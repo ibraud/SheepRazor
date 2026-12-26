@@ -23,11 +23,27 @@
 #include "gl_pixels.h"
 #include "gl_primitive.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace gl {
 
 // --- The picture read back ---
+
+// Window pixels (x, y) to (x + w, y + h), y up, that are in the window, read
+// back into their places in c->pixels (the picture as gpu::Finish gives it,
+// the top row first); the rest of c->pixels is left as it was. Only those
+// pixels wait to come back from the GPU. False if there is no picture.
+static bool read_part(Context *c, int x, int y, int w, int h)
+{
+	std::vector<uint32> &pic = c->pixels;
+	pic.resize((size_t)c->w * c->h);
+	const long long x0 = std::max<long long>(x, 0), x1 = std::min<long long>((long long)x + w, c->w);
+	const long long y0 = std::max<long long>(y, 0), y1 = std::min<long long>((long long)y + h, c->h);
+	if (x0 >= x1 || y0 >= y1)
+		return true;
+	return gpu::FinishRect(c->read, &pic[0], (int)x0, (int)(c->h - y1), (int)(x1 - x0), (int)(y1 - y0));
+}
 
 // The colours of window pixels (x, y) to (x + w, y + h), y up, as floats:
 // four a pixel, the bottom row first. 'inside' gets 1 for each pixel that
@@ -35,8 +51,7 @@ namespace gl {
 bool read_colors(Context *c, int x, int y, int w, int h, std::vector<float> &rgba, std::vector<uint8> &inside)
 {
 	std::vector<uint32> &pic = c->pixels;
-	pic.resize((size_t)c->w * c->h);
-	if (!c->target || !gpu::Finish(c->read, &pic[0]))
+	if (!c->target || !read_part(c, x, y, w, h))
 		return false;
 	rgba.assign((size_t)w * h * 4, 0.0f);
 	inside.assign((size_t)w * h, 0);
@@ -73,8 +88,7 @@ uint32 image_error(uint32 format, uint32 type)
 static void read_bytes(Context *c, int x, int y, int w, int h, uint32 format, uint32 dst)
 {
 	std::vector<uint32> &pic = c->pixels;
-	pic.resize((size_t)c->w * c->h);
-	if (!gpu::Finish(c->read, &pic[0]))
+	if (!read_part(c, x, y, w, h))
 		return;
 	const int n = format == GL_RGB ? 3 : 4;
 	const int row_length = c->ca.pack_row_length > 0 ? c->ca.pack_row_length : w;

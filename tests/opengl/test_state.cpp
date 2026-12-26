@@ -265,6 +265,17 @@ bool Finish(void *target, uint32 *pixels)
 		pixels[i] = (t->of ? 0x80502030 : 0x80102030) + (i % t->w);
 	return true;
 }
+// The same, for the part asked for alone
+bool FinishRect(void *target, uint32 *pixels, int x, int y, int w, int h)
+{
+	FakeTarget *t = (FakeTarget *)target;
+	logf(gpu_log, "Finish %d", t->id);
+	finished.push_back(t->id);
+	for (int j = y; j < y + h; j++)
+		for (int i = x; i < x + w; i++)
+			pixels[j * t->w + i] = (t->of ? 0x80502030 : 0x80102030) + i;
+	return true;
+}
 bool FinishLater(void *) { return true; }
 const uint32 *FinishMap(void *) { return NULL; }
 void FinishUnmap(void *) {}
