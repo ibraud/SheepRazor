@@ -74,7 +74,11 @@ fi
 vm="$(mktemp -d "${TMPDIR:-/tmp}/pkt.XXXXXX")/pkt.sheepvm"
 mkdir "$vm"
 trap 'rm -rf "$(dirname "$vm")"' EXIT
-printf 'ramsize 268435456\njit false\nnogui true\nnosound true\n' > "$vm/prefs"
+# An empty folder beside it for the shared folder, which would otherwise be
+# the host's root, as in tests/isa/run.sh
+share="$(dirname "$vm")/share"
+mkdir "$share"
+printf 'ramsize 268435456\njit false\nnogui true\nnosound true\nextfs %s\n' "$share" > "$vm/prefs"
 # No display or sound device, as tests/isa/run.sh: under WSL an SSH session's
 # SDL waits for ever on the desktop's Wayland socket
 export SDL_VIDEO_DRIVER="${SDL_VIDEO_DRIVER:-dummy}" SDL_AUDIO_DRIVER="${SDL_AUDIO_DRIVER:-dummy}"
