@@ -1348,12 +1348,15 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     left the access out if not: on Linux, which answers that question,
     a bad access under the JIT was then dropped with nothing said, even
     in strict mode.
-  - macOS on x86-64 only: with the dyngen JIT, every guest address from
-    0x5fffe000 up is taken as one in the kernel data page (the
-    templates' `TRANS_RAX`, `dyngen_precompiled/patch_jit.pl`), so a bad
-    access there reads or writes that page, with no fault and nothing
-    said; `tests/fault` fails there with `jit true`. Not fixed (PLAN.md,
-    "Open faults").
+  - macOS on x86-64 only: the dyngen JIT's precompiled ops take a guest
+    address to the host's as `vm_do_get_real_address` does (`TRANS_RAX`
+    and `TRANS_RDX` in `dyngen_precompiled/patch_jit.pl`, which writes
+    the `_macos` op files): below 0x3000 to the zero page, the kernel
+    data pages at 0x5fffe000 and 0x68ffe000 (8 KB each) to the kernel
+    data, everything else into guest memory, where a bad access faults.
+    Until 2026-12-25 every address from 0x5fffe000 up went to the kernel
+    data page, with no fault and nothing said. After editing the macros,
+    run `perl patch_jit.pl` in that folder.
   - Boots, the Finder, Graphing Calculator, Kid Pix, the QuickTime Player,
     the Quake III demo and the test programs met no illegal instruction on
     9.0.4 or 9.2.2 (2026-12-22), and one bad access in all (PLAN.md,
