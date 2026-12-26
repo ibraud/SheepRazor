@@ -3,7 +3,7 @@
 macfile.py), the generators' output byte for byte (tools/gamepad/mkdriver.py,
 tools/srmodes/mksrmodes.py, tools/rave/mkplugin.py, tools/gl/mkgllib.py and
 mkgltest.py, tools/qd/mkqdtest.py, tools/dsp/mkdsptest.py,
-tools/jitbench/mkbench.py) and the instruction checkers' verdicts on a
+tools/jitbench/mkbench.py, tools/timer/mktmtest.py) and the instruction checkers' verdicts on a
 saved dump (tests/isa/altivec_fp.py, fp_estimate.py).
 
     python3 -I tests/tools/test_tools.py
@@ -28,7 +28,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..", "..")
 for folder in ("tools/common", "tools/gamepad", "tools/srmodes", "tools/rave", "tools/gl", "tools/qd", "tools/dsp",
-               "tools/jitbench", "tests/isa"):
+               "tools/jitbench", "tools/timer", "tests/isa"):
     sys.path.insert(0, os.path.join(ROOT, *folder.split("/")))
 sys.dont_write_bytecode = True
 
@@ -45,6 +45,7 @@ import mkglprobe    # noqa: E402
 import mkqdtest     # noqa: E402
 import mkdsptest    # noqa: E402
 import mkbench      # noqa: E402
+import mktmtest     # noqa: E402
 
 STAMP = 0xE0000000      # 2023 in seconds since 1904
 
@@ -75,6 +76,9 @@ GOLDEN = {
     "DSp Test.bin": "f47404677223e902e44e15064f37f4bae15d65c48411e06a39e1d7ac129cd27e",
     "DSp Test.bin, 16 bits": "7ce2ecae8cb7e0240253ec003d9f366df9033ca07a9ab4187188c202e2daf208",
     "DSp Test.bin, 8 bits": "cfe5fc19ddaee78673bc27fb25fd03aedd08c9d6ec2521ef360b76ae0b15b840",
+    # As mktmtest.py made them when it came in (a0111856), with its own copy of the builders
+    "SheepRazor TM Test.bin": "6e330a7bbe7624cbeff862583a997387767611091eac6e3d45547cb817826562",
+    "SheepRazor TM Test.bin, 5 s": "7d163a1b6b81128f3453712b70d2fdde35fd82d85a80edf155d8e70a37d020d3",
 }
 OLD_STAMP = 1800000000 + macfile.MAC_EPOCH
 
@@ -338,6 +342,10 @@ class Generators(unittest.TestCase):
         self.application("DSp Test.bin", mkdsptest.program(32, 640, 480, False, 10, 8), 40 << 20)
         self.application("DSp Test.bin, 16 bits", mkdsptest.program(16, 800, 600, True, 3, 2, 15), 40 << 20)
         self.application("DSp Test.bin, 8 bits", mkdsptest.program(8, 640, 480, False, 10, 8), 40 << 20)
+
+    def test_timer_test(self):
+        self.application("SheepRazor TM Test.bin", mktmtest.program(20, 5), 1 << 20)
+        self.application("SheepRazor TM Test.bin, 5 s", mktmtest.program(5, 0), 1 << 20)
 
     def test_srmodes_code(self):
         text, main = mksrmodes.code()
