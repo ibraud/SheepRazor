@@ -395,7 +395,58 @@ void EtherDriverDisposePtr(uint32 ptr)
 		CallMacOS1(sysheap_free_ptr, sysheap_dispose_ptr, ptr);
 }
 
+/*
+ *  Frames the guest has no memory for
+ *
+ *  The driver's ether_dispatch_packet takes a STREAMS block for each frame
+ *  with Open Transport's allocb, at interrupt time, and drops the frame
+ *  (num_rx_no_mem) when allocb returns 0. Frames that come fast, as slirp
+ *  sends a TCP window, find Open Transport's pool empty: allocb returned 0
+ *  221 times in 2936 calls in a 4-MB download over slirp on Linux x86-64,
+ *  and the rest of each burst was lost with it, for TCP to resend after a
+ *  second. Given again every 2 ms, each such frame was taken, after about
+ *  a tenth of a second on average.
+ *
+ *  So InitStreamModule points the driver's allocb import slot at a native
+ *  op that calls Open Transport's allocb and notes when the first block of
+ *  a frame is refused. Nothing of the frame has gone anywhere then, and
+ *  ether_dispatch_packet returns false: the platform code keeps the frame
+ *  and gives it again a little later, instead of losing it.
+ */
+
+static int32 dispatch_allocs = -1;		// allocb calls in the dispatch under way, -1 outside one
+static bool dispatch_refused = false;	// the dispatch's first allocb returned 0
+
+uint32 EtherDriverAllocb(uint32 size, uint32 pri)
+{
+	const uint32 mp = (uint32)CallMacOS2(allocb_ptr, allocb_tvect, size, pri);
+	if (dispatch_allocs >= 0 && dispatch_allocs++ == 0 && mp == 0)
+		dispatch_refused = true;
+	return mp;
+}
+
 #ifdef USE_ETHER_FULL_DRIVER
+// The driver's allocb import slot, in words from the start of its TOC
+static const uint32 DRIVER_ALLOCB_SLOT = 63 * 4;
+
+static bool driver_allocb_redirected = false;
+
+// Called with the driver's TOC each time InitStreamModule links it
+static void redirect_driver_allocb(uint32 toc)
+{
+	const uint32 native_allocb = NativeTVECT(NATIVE_ETHER_ALLOCB);
+	const uint32 slot = ReadMacInt32(toc + DRIVER_ALLOCB_SLOT);
+	driver_allocb_redirected = (slot == native_allocb);
+	if (driver_allocb_redirected)
+		return;
+	if (allocb_tvect == 0 || slot != allocb_tvect) {
+		printf("WARNING: Ethernet: the driver's allocb is not where expected; a frame the guest has no memory for is lost\n");
+		return;
+	}
+	WriteMacInt32(toc + DRIVER_ALLOCB_SLOT, native_allocb);
+	driver_allocb_redirected = true;
+}
+
 // Called with the driver's TOC each time InitStreamModule links it
 static void redirect_driver_heap_calls(uint32 toc)
 {
@@ -551,8 +602,11 @@ uint8 InitStreamModule(void *theID)
 	D(bug("ether_dispatch_packet TVECT at %08lx\n", ether_dispatch_packet_tvect));
 	if (ether_dispatch_packet_tvect == 0)
 		net_open = false;
-	else
-		redirect_driver_heap_calls(ReadMacInt32(ether_dispatch_packet_tvect + 4));
+	else {
+		const uint32 toc = ReadMacInt32(ether_dispatch_packet_tvect + 4);
+		redirect_driver_heap_calls(toc);
+		redirect_driver_allocb(toc);
+	}
 #endif
 
 	return net_open;
@@ -1271,13 +1325,17 @@ type_found:
 	}
 }
 
-void ether_dispatch_packet(uint32 p, uint32 size)
+bool ether_dispatch_packet(uint32 p, uint32 size)
 {
 #ifdef USE_ETHER_FULL_DRIVER
 	// Call handler from the Ethernet driver
 	D(bug("ether_dispatch_packet\n"));
 	D(bug(" packet data at %p, %d bytes\n", p, size));
+	dispatch_allocs = 0;
+	dispatch_refused = false;
 	CallMacOS2(ether_dispatch_packet_ptr, ether_dispatch_packet_tvect, p, size);
+	dispatch_allocs = -1;
+	return !(driver_allocb_redirected && dispatch_refused);
 #else
 	// Wrap packet in message block
 	num_rx_packets++;
@@ -1290,7 +1348,9 @@ void ether_dispatch_packet(uint32 p, uint32 size)
 	} else {
 		D(bug("WARNING: Cannot allocate mblk for received packet\n"));
 		num_rx_no_mem++;
+		return false;
 	}
+	return true;
 #endif
 }
 

@@ -3434,6 +3434,9 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 	case NATIVE_ETHER_DISPOSE_PTR:
 		EtherDriverDisposePtr(gpr(3));
 		break;
+	case NATIVE_ETHER_ALLOCB:
+		gpr(3) = EtherDriverAllocb(gpr(3), gpr(4));
+		break;
 	case NATIVE_RAVE:
 	case NATIVE_OPENGL:
 	case NATIVE_GAMEPAD: {

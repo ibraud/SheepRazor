@@ -50,7 +50,8 @@ extern mblk_t *allocb(size_t size, int pri);
 extern void OTEnterInterrupt(void);
 extern void OTLeaveInterrupt(void);
 
-extern void ether_dispatch_packet(uint32 p, uint32 length);
+// False when the guest had no memory for the frame: give it again later
+extern bool ether_dispatch_packet(uint32 p, uint32 length);
 extern void ether_packet_received(mblk_t *mp);
 
 extern void EtherResetCachedAllocation(void);
@@ -58,6 +59,9 @@ extern void EtherResetCachedAllocation(void);
 // The guest driver's NewPtrSys and DisposePtr, served from the emulator's area
 extern uint32 EtherDriverNewPtrSys(uint32 size);
 extern void EtherDriverDisposePtr(uint32 ptr);
+
+// The guest driver's allocb, which notes a frame it has no block for
+extern uint32 EtherDriverAllocb(uint32 size, uint32 pri);
 
 extern bool ether_driver_opened;
 
