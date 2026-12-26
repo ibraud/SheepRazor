@@ -946,6 +946,15 @@ mode. They now take the FPSCR brought up to date and leave with no host
 flags pending and the host rounding as the loaded FPSCR says, as
 interrupts already did. The `pk-switch` set checks it (Testing).
 
+**glFinish waits** (`fix/gl-finish`, 2026-12-26). glFinish returned at
+once, and to the front buffer before the picture was in the window;
+OpenGL 1.2.1 (section 5.5) has it return once every earlier command is
+done. It now waits for the GPU (`gpu::Wait`), and to the front buffer
+puts the picture in first. The part read after one glFinish is read
+back in the next one's wait, so a swap or glReadPixels after it meets
+the GPU once. A glFinish after a triangle: 70 us on Direct3D 12, 454 on
+the Pi 5, where it took none.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
@@ -1140,13 +1149,6 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     turns with the JIT at its defaults, 6 of 6 with it copied to the
     end and 6 of 6 without stood still at the start of the copy. Not
     run with it: the 9.2.2 updater.
-- OpenGL, 2026-12-26: glFinish waits for no GPU work. Drawing to the
-  back buffer it does nothing (`on_Nothing` in `gl_context.cpp`); to the
-  front buffer it presents as a swap does, and may return before the
-  picture is in the window. OpenGL 1.2.1 (section 5.5) says it returns
-  once every earlier command's effects are done. Only a read-back waits.
-  Planned: a glFinish that waits, on a branch of its own with its cost
-  measured.
 
 ## Next steps
 
