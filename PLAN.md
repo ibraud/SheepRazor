@@ -808,6 +808,14 @@ end had closed was dropped 6 s after, and one the host had not made
 within 0.75 s was dropped. It runs every 500 ms again; the wait stays at
 5 ms. Lost segments now come again after 1 s or more, not 30 to 170 ms.
 
+**Frames the guest has no memory for** (`fix/ether-refused-frames`,
+2026-12-25). Open Transport's allocb refused 221 of the guest driver's
+2936 calls in a 4-MB download, and the driver dropped those frames; with
+the 1-s resend above, the download took 70 s instead of 12. The
+driver's allocb now goes through a native op, and a frame it had no block
+for is given again every 2 ms, for up to half a second (Unix and
+Windows): 10 to 12 s.
+
 **The 9.2.2 start fault: the guest Ethernet driver** (`fix/ether-alloc`,
 2026-12-24). The Finder-start fault on Linux x86-64 (1.5% of starts
 with the dyngen JIT) was the guest Ethernet driver's (upstream's,
