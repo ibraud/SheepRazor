@@ -755,6 +755,15 @@ void powerpc_registers::interrupt_copy(powerpc_registers &oregs, powerpc_registe
 	}
 }
 
+// The host's rounding mode follows FPSCR[RN]: the interpreter rounds in
+// it, and compiled FP and AltiVec code count on the two agreeing
+void powerpc_cpu::host_round_from_fpscr()
+{
+	static const int host_mode[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
+	if (host_fegetround() != host_mode[fpscr() & 3])
+		host_fesetround(host_mode[fpscr() & 3]);
+}
+
 bool powerpc_cpu::check_spcflags()
 {
 	if (spcflags().test(SPCFLAG_CPU_EXEC_RETURN)) {
@@ -775,12 +784,9 @@ bool powerpc_cpu::check_spcflags()
 			HandleInterrupt(&r);
 			powerpc_registers::interrupt_copy(regs(), r);
 			fpscr_discard();
-			// The host's rounding mode follows FPSCR[RN], which the copy has
-			// put back as it was; code run by the handler may have changed it.
-			// Compiled AltiVec code counts on the two agreeing.
-			static const int host_mode[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
-			if (host_fegetround() != host_mode[fpscr() & 3])
-				host_fesetround(host_mode[fpscr() & 3]);
+			// The copy has put FPSCR[RN] back as it was; code run by the
+			// handler may have changed the host's rounding mode
+			host_round_from_fpscr();
 			processing_interrupt = false;
 		}
 	}

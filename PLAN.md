@@ -935,6 +935,17 @@ too. bdnz and bdz with a CR bit test CTR with CBZ or CBNZ beside it.
 SRBench's total 2.7% faster on the Pi. `SS_JIT_CR_BIT_TEST=0` restores
 the old code.
 
+**The FPSCR across the pseudo-kernel's switches**
+(`fix/pk-fpscr-sync-at-switch`, 2026-12-26). The pseudo-kernel's sc and
+traps may switch contexts, keeping the FPSCR of one and loading
+another's whole. They were given it without the bits still pending from
+the last FP operation (FR, FI and the exception bits the host had
+raised), which then went into the next context's FPSCR; the host FP work
+in them could add XX there; and the host kept the last context's rounding
+mode. They now take the FPSCR brought up to date and leave with no host
+flags pending and the host rounding as the loaded FPSCR says, as
+interrupts already did. The `pk-switch` set checks it (Testing).
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
@@ -5786,6 +5797,10 @@ finds changes; it does not show which result is correct. The work is in
   one-instruction rows and `fp-chains` never tested; with the flush in
   mfcr taken out, 740 of the 40000 runs fail. Passes on the AArch64 JIT
   (macOS and Linux on AArch64) and dyngen (Linux on x86-64).
+- Added (2026-12-26): `pk-switch`, an inexact fadd, then sc or the
+  pseudo-kernel's trap taken by a stand-in that switches the FPSCR, then
+  mffs and two fadds, on every leg: the FPSCR the switch is given, the
+  one it loads, and the rounding after it.
 - Fixed (altivec-fp): AltiVec floating point follows the AltiVec manual on
   the interpreter and the AArch64 JIT: VSCR[NJ], NaN quieting and
   precedence, vnmsubfp's signs, vrfin's ties to even. The dyngen JIT

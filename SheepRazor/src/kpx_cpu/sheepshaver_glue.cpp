@@ -320,8 +320,12 @@ void sheepshaver_cpu::execute_sheep(uint32 opcode)
 
 	case 2:		// EXEC_NATIVE
 		if (NATIVE_OP_field::extract(opcode) == NATIVE_PK_CALL) {
-			// NewWorld pseudo-kernel trap: the handler sets pc itself
+			// NewWorld pseudo-kernel trap: the handler sets pc itself, and
+			// may switch contexts (see pk_syscall)
+			fpscr_sync();
 			core_hooks::newworld->trap(registers());
+			fpscr_discard();
+			host_round_from_fpscr();
 			break;
 		}
 		execute_native_op(NATIVE_OP_field::extract(opcode));
@@ -2092,9 +2096,19 @@ int sheepshaver_cpu::jit_self_test()
 
 static uint32 pk_entry = 0;	// pseudo-kernel start address
 
+// The pseudo-kernel's sc and traps may switch contexts, saving the FPSCR
+// in one and loading another's whole. The guest's FP status goes into the
+// FPSCR first: a record or host flags left by this context's last FP
+// operations would otherwise be worked into the next one's FPSCR. The
+// host's own flags are dropped after, and the host's rounding mode follows
+// the FPSCR loaded, as after an interrupt.
 static bool pk_syscall(powerpc_cpu *cpu)
 {
-	return core_hooks::newworld->syscall(cpu->registers());
+	cpu->fpscr_sync();
+	const bool done = core_hooks::newworld->syscall(cpu->registers());
+	cpu->fpscr_discard();
+	cpu->host_round_from_fpscr();
+	return done;
 }
 
 /*

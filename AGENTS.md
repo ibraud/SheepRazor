@@ -698,12 +698,14 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   interpreter, alone and inside a block, and the JIT the same two ways
   where the build has one: the AArch64 JIT, or dyngen on x86. A line that differs prints the inputs and both
   results of its first differing case.
-  Before the lines it runs six sets of short instruction runs, each
+  Before the lines it runs seven sets of short instruction runs, each
   with a count of failures: `lfs+mffs`, `fp-pairs`, `fp-fprf` (FPRF and
   the rest of the FPSCR after two FP instructions, as every instruction
   that reads them sees them), `fpscr-moves` (mtfsfi, mtfsf, mtfsb0,
   mtfsb1 and mcrfs against FPSCR and CR values worked out from the
-  manual), `fp-chains` (40000 made-up runs of FP instructions,
+  manual), `pk-switch` (the FPSCR on both sides of an sc or a
+  pseudo-kernel trap that switches it, taken by a stand-in for the
+  pseudo-kernel), `fp-chains` (40000 made-up runs of FP instructions,
   compiled against interpreted, bit for bit) and `int-chains` (40000
   made-up runs of integer arithmetic, logic, rotates, compares, CR and
   XER moves, and bc and bclr forward on CR bits and CTR: every GPR, the
