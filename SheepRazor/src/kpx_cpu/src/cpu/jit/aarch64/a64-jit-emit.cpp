@@ -57,6 +57,22 @@ static int  ra_lru[RA_NUM_REGS];         /* access counter for LRU eviction */
 static int  ra_clock = 0;                /* monotonic access counter */
 bool ra_enabled = false;          /* enabled only for straight-line blocks */
 
+/* SS_JIT_REGCACHE_BC=0, for bisecting: the register cache as it was
+ * before 2026-12-25. A block with a bc in reach of the gate's scan
+ * (block_allows_register_allocation()) gets no cache, and a guarded
+ * load's slow path reads its old value through the cache
+ * (emit_guarded_load_zero_invalid()). The emitted code is then that of
+ * before, word for word. */
+bool jit_regcache_bc_enabled(void) {
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_JIT_REGCACHE_BC");
+		on = !(e && e[0] == '0');
+		if (!on) fprintf(stderr, "PPC-JIT-A64: SS_JIT_REGCACHE_BC off\n");
+	}
+	return on != 0;
+}
+
 void ra_reset(void) {
 	for (int i = 0; i < 32; i++) ra_ppc_to_host[i] = -1;
 	for (int i = 0; i < RA_NUM_REGS; i++) {

@@ -897,6 +897,15 @@ about 30 ms against 149. Left: four large syncs a boot (full flushes'
 unlinks), 6.5 to 8.4 ms each, nearly all in the barriers of one call a
 granule; one set of barriers a sync is next.
 
+**The register cache across bc** (`fix/a64-register-cache-across-bc`,
+2026-12-25). The AArch64 JIT's register cache was off in every block
+with a bc, a rule from when a bc could branch within its block; a bc
+now ends its block and both its exits write the cache back, so loops
+that end in bdnz or a compare and branch keep their registers.
+SRBench's crc loop is 19% faster, its total 6%; the Quake III
+demo's frame rate shows no difference beyond its spread of about
+2.5%. `SS_JIT_REGCACHE_BC=0` restores the old code.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.

@@ -308,6 +308,7 @@ void ra_reset(void);
 int ra_load(int n);
 int ra_store(int n);
 void ra_flush_all(void);
+bool jit_regcache_bc_enabled(void);
 void emit_load_gpr(int rd, int n);
 void emit_store_gpr(int rs, int n);
 void emit_load_imm64(int rd, uint64_t imm);
