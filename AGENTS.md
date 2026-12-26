@@ -390,7 +390,11 @@ frame rate drops.
 2. **Sound:** remove `nosound` from the prefs. In the Sound control panel,
    under Output, select Built-in. A 9.0.4 system installed or run with
    `nosound` has no output selected, and some programs (Kid Pix, for one)
-   then stop with an error about the sound channel. Mac OS 9.1 to 9.2.2
+   then stop with an error about the sound channel. Mac OS 8.6 plays
+   nothing until an output is chosen, and its Monitors & Sound control
+   panel lists none: open the older Sound control panel, in Apple Extras >
+   Sound Control Panel, and choose Built-in under Sound Out (checked on
+   2026-12-24, with a fresh 8.6 install). Mac OS 9.1 to 9.2.2
    play through Apple's own built-in output on the emulated sound chip
    (SDL 3 builds; Diagnosis, "Sound on Mac OS 9.1 to 9.2.2"): the Output
    tab lists Built-in and says "No settings for this device", and sound
