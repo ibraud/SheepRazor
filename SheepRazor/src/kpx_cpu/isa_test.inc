@@ -3104,8 +3104,11 @@ int isa_test_run(void)
 	StrictModeInit();		// here, not at the first fault, which may be in a signal handler
 	const char * const which = getenv("SS_ISA_TEST");
 	if (!strcmp(which, "illegal") || !strcmp(which, "trap") || !strcmp(which, "load") || !strcmp(which, "store") || !strcmp(which, "recovered")) {
-		// What an illegal instruction does, as the prefs say (tests/fault)
+		// What an illegal instruction does, as the prefs say (tests/fault),
+		// and the guest's state after the handler's line when an access
+		// cannot be stepped over, as init_emul_ppc has them
 		sheepshaver_cpu::watch_illegal();
+		sigsegv_set_dump_state(sigsegv_dump_guest_state);
 		return ppc_cpu->fault_self_test(getenv("SS_ISA_TEST"));
 	}
 	isa_tester t(ppc_cpu);
