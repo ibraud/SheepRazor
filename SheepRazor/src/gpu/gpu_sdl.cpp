@@ -1465,7 +1465,8 @@ static void flush_users(void *texture)
 	for (size_t i = 0; i < targets.size(); i++) {
 		Target *t = targets[i];
 		for (size_t k = 0; k < t->batches.size(); k++)
-			if (t->batches[k].state.texture == texture || t->batches[k].state.texture1 == texture) {
+			if (t->batches[k].state.texture == texture || t->batches[k].state.texture1 == texture
+				|| t->batches[k].state.image == texture) {
 				flush(t, NULL);
 				break;
 			}

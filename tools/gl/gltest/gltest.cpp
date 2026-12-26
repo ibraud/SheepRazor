@@ -1516,6 +1516,16 @@ static void pixel_fragment_tests()
 	expect_near("...row 0 comes again at window row 32", 11, 32, 0x0000ff);
 	expect_near("...row 31 below it", 10, 31, 0x000000);
 	expect_near("...row 31, an odd pixel", 11, 31, 0x0000ff);
+	// A new pattern before anything is read: what was drawn with the old one keeps it
+	clear(0, 0, 0);
+	quad(8, 8, 20, 40);
+	const uint32 empty = alloc(128);
+	for (int i = 0; i < 128; i++)
+		WriteMacInt8(empty + i, 0);
+	C(glPolygonStipple, empty);
+	quad(24, 8, 40, 40);
+	expect_near("a new pattern: the quad drawn before keeps the old one", 10, 10, 0x0000ff);
+	expect_near("...the quad after has the new one", 26, 10, 0x000000);
 	C(glColor4f, 1.0, 1.0, 1.0, 1.0);
 	C(glDisable, GL_POLYGON_STIPPLE);
 	clear(0, 0, 0);
