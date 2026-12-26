@@ -386,6 +386,8 @@ public:
 private:
 	void fpscr_sync_slow();
 	void fprf_sync_slow();
+	// An enabled overflow or underflow's result (see fp_adjusted_result)
+	bool fp_deliver_adjusted(uint32 kind, bool negate, bool rc, double a, double b, double c, double *d);
 	struct { uintptr start, end; } cache_range;
 
 protected:

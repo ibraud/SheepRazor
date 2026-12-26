@@ -703,8 +703,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   interpreter, alone and inside a block, and the JIT the same two ways
   where the build has one: the AArch64 JIT, or dyngen on x86. A line that differs prints the inputs and both
   results of its first differing case.
-  Before the lines it runs seven sets of short instruction runs, each
-  with a count of failures: `lfs+mffs`, `fp-pairs`, `fp-fprf` (FPRF and
+  Before the lines it runs eight sets of short instruction runs, each
+  with a count of failures: `lfs+mffs`, `fp-pairs`, `fp-adjusted`
+  (FP arithmetic and frsp whose result overflows with OE set or is tiny
+  with UE set, against the manual's exponent-adjusted results),
+  `fp-fprf` (FPRF and
   the rest of the FPSCR after two FP instructions, as every instruction
   that reads them sees them), `fpscr-moves` (mtfsfi, mtfsf, mtfsb0,
   mtfsb1 and mcrfs against FPSCR and CR values worked out from the
@@ -742,6 +745,14 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   frsqrte against the 32-bit PowerPC manual: the error bounds, special
   values, FPSCR bits, FPRF and CR1. By itself it checks the interpreter
   leg; give `run.sh`'s options after `--` for more.
+- `python3 -I tests/isa/fp_adjusted.py [DUMP]` does the same for the
+  scalar FP arithmetic and frsp with FPSCR[OE] or FPSCR[UE] set: a result
+  that overflows with OE set, or is tiny with UE set, is the manual's,
+  with its exponent adjusted (by 1536, or 192 for single precision), and
+  so are the FPSCR bits, FPRF and CR1. With either bit set every engine
+  sends these instructions to the interpreter's handler; fres and
+  frsqrte, and `SS_JIT_FP_INLINE=0`'s precompiled ops, still leave the
+  result unadjusted.
 - `python3 -I tests/isa/legs.py [--bin PATH] [GLOBS]` compares each JIT
   leg with the interpreter's leg on the same host, case by case, for the
   scalar FP arithmetic, loads, stores and moves (or the instructions

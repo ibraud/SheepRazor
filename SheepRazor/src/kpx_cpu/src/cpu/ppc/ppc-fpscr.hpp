@@ -36,9 +36,18 @@
  *    record.
  *  - FX is set whenever an exception bit goes from 0 to 1; VX and FEX are
  *    the ORs of the bits they sum up.
- *
- *  Open: with OE or UE set, the result is not rescaled (Tables 3-14 and
- *  3-16); OX and UX are set as with them clear.
+ *  - With OE or UE set (enabled overflow or underflow), an operation that
+ *    overflows or underflows delivers its result with the exponent adjusted
+ *    (Table 3-14, p. 3-41; section 3.3.6.2.2 and Table 3-16, pp. 3-42 and
+ *    3-43). With either set, every engine sends the arithmetic
+ *    instructions to the interpreter's handler before computing anything
+ *    (a test of the FPSCR in the usual case), and the handler works the
+ *    adjusted result out (fp_adjusted_result in ppc-execute.cpp): the
+ *    host's flags then hold only what earlier instructions raised, and an
+ *    adjusted result that is exact sets no XX. No FP program interrupt is
+ *    taken: the emulator delivers none. The dyngen JIT's precompiled ops
+ *    (SS_JIT_FP_INLINE=0) leave the result unadjusted, as they leave FPRF,
+ *    FR and FI, and so does fres, whose estimate can overflow or be tiny.
  */
 
 #ifndef PPC_FPSCR_H
@@ -106,6 +115,8 @@ enum {
 	PPC_FPSCR_VXSQRT	= 0x00000200,
 	PPC_FPSCR_VXCVI		= 0x00000100,
 	PPC_FPSCR_VE		= 0x00000080,
+	PPC_FPSCR_OE		= 0x00000040,
+	PPC_FPSCR_UE		= 0x00000020,
 	PPC_FPSCR_ZE		= 0x00000010,
 
 	// The invalid operation bits that VX sums up

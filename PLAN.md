@@ -5819,6 +5819,13 @@ finds changes; it does not show which result is correct. The work is in
   pseudo-kernel's trap taken by a stand-in that switches the FPSCR, then
   mffs and two fadds, on every leg: the FPSCR the switch is given, the
   one it loads, and the rounding after it.
+- Fixed (2026-12-26): with FPSCR[OE] or [UE] set, an overflowing or tiny
+  result of the scalar FP arithmetic and frsp is now the manual's,
+  exponent adjusted by 1536 (192 for single precision), on every engine:
+  each sends these instructions to the interpreter's handler while either
+  bit is set. 22 `fpx` baseline lines changed, 54 cases in all;
+  `fp-adjusted` and `tests/isa/fp_adjusted.py` check them. Not changed:
+  fres and frsqrte, and `SS_JIT_FP_INLINE=0`'s precompiled ops.
 - Fixed (altivec-fp): AltiVec floating point follows the AltiVec manual on
   the interpreter and the AArch64 JIT: VSCR[NJ], NaN quieting and
   precedence, vnmsubfp's signs, vrfin's ties to even. The dyngen JIT
