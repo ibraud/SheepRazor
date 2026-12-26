@@ -354,7 +354,7 @@ def main():
         ap.error("--weights")
     pef, rsrc = build(p)
     with open(p.output, "wb") as f:
-        f.write(macfile.macbinary(NAME, b"APPL", b"SRmp", pef, rsrc, int(time.time()) + macfile.MAC_EPOCH))
+        f.write(macfile.macbinary(NAME, b"APPL", b"SRmp", pef, rsrc, macfile.mac_time(time.time())))
     if p.forks:
         os.makedirs(p.forks, exist_ok=True)
         with open(os.path.join(p.forks, "data"), "wb") as f:

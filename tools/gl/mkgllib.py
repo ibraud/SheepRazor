@@ -213,7 +213,7 @@ if __name__ == "__main__":
     inc_out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(HERE, "..", "..", "SheepRazor", "src", "opengl", "gl_functions.inc")
     funcs = read_functions(src)
     with open(out, "wb") as f:
-        f.write(build(funcs, int(time.time()) + macfile.MAC_EPOCH))
+        f.write(build(funcs, macfile.mac_time(time.time())))
     with open(inc_out, "w") as f:
         f.write(inc(funcs))
     print("wrote", out, "and", os.path.normpath(inc_out), "with", len(funcs), "calls, layout 0x%08x" % layout(funcs))

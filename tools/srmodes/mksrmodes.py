@@ -449,7 +449,7 @@ def main():
     ap.add_argument("-o", "--output", default="SRModes.bin")
     p = ap.parse_args()
     with open(p.output, "wb") as f:
-        f.write(build(int(time.time()) + macfile.MAC_EPOCH))
+        f.write(build(macfile.mac_time(time.time())))
     print("wrote", p.output)
 
 

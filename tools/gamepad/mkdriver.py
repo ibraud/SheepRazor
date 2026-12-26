@@ -39,7 +39,6 @@ Both are MacBinary II files. Put them into a disk image with
 (or ":System Folder:Startup Items:" for the scripted test).
 """
 
-import calendar
 import hashlib
 import os
 import re
@@ -246,7 +245,7 @@ def fingerprint(fragments):
 
 def stamp_now():
     """The local time, in seconds since 1904, for the files' dates"""
-    return calendar.timegm(time.localtime()) + macfile.MAC_EPOCH
+    return macfile.mac_time(time.time())
 
 
 def check_fingerprint(fragments):

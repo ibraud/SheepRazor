@@ -63,5 +63,5 @@ def build(stamp):
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else "SheepRazor RAVE.bin"
     with open(out, "wb") as f:
-        f.write(build(int(time.time()) + macfile.MAC_EPOCH))
+        f.write(build(macfile.mac_time(time.time())))
     print("wrote", out)

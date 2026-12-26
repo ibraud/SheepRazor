@@ -576,7 +576,7 @@ def main():
         print(" ".join("%08x" % c for c in expect(p)))
         return
     with open(p.output, "wb") as f:
-        f.write(build(p, int(time.time()) + macfile.MAC_EPOCH))
+        f.write(build(p, macfile.mac_time(time.time())))
     print("wrote", p.output)
 
 
