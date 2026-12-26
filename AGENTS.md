@@ -1239,7 +1239,11 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   ticks a second (59 to 61) are right. The docstrings give the stages.
 - The warnings `InsTime(...): Task re-inserted`, `RmvTime(...): Descriptor
   not found` and `PrimeTime(...): Descriptor not found` are on standard
-  error. Mac OS 9.2.2 gives the second 3 to 5 times a boot.
+  error. Mac OS 9.2.2 gives the second when it removes a task twice, so
+  the count depends on the disk and the JIT: on the 9.2.2 disk tried
+  (2026-12-25), 2 a boot with `jit false` and about 21 with `jit true`,
+  nearly all from one task that runs before the Finder. Mac OS 9.0.4
+  and 8.6 gave none.
 
 ### QuickDraw acceleration
 
