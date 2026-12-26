@@ -1008,16 +1008,21 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   what it does not know to the handler. With the AArch64 JIT a bad
   access counts once for each byte where the helper's access is made
   byte by byte (`vm.hpp`), and its pc is the block's first instruction.
-- Mac OS 9.1 to 9.2.2 do not start on macOS x86-64, with or without the
-  JIT (2026-12-25, under Rosetta 2; a build of main the same). The
-  emulator leaves with status 0 about 1 s in, before the guest runs, with
-  `NewWorld: cannot detach the second kernel page: Invalid argument` and
-  `the pseudo-kernel could not start`. There the kernel pages are arrays
-  in the emulator (`gKernelData`, `main_unix.cpp`), but `pk_unalias_irp`
-  (`newworld/pk_map.cpp`) takes them for shared memory and calls `shmdt`.
-  The dyngen templates' `TRANS_RAX` and `TRANS_RDX` also send both pages
-  to `gKernelData`. 9.0.4 boots there, with and without the JIT. To do:
-  `fix/macos-x64-newworld-kernel-page`.
+- Mac OS 9.1 to 9.2.2 on macOS x86-64 (under Rosetta 2 only; no Intel
+  host has run them). Three faults, fixed on
+  `fix/macos-x64-newworld-kernel-page` (2026-12-26):
+  - The pseudo-kernel could not start: `pk_unalias_irp` took the kernel
+    pages, arrays in the emulator there, for shared memory (`cannot
+    detach the second kernel page`).
+  - The ROM sat on a 1 MB boundary. A NewWorld ROM's emulator code finds
+    its trap table from its own address rounded down to 2 MB, so a ROM
+    at an odd megabyte halted the start (3 of 5 starts). Now 4 MB, as on
+    a real Mac.
+  - With the JIT, BlockMove's lvx and stvx at 0x8f0 went to the host's
+    address and not to the low-memory array: each faulted and was
+    stepped over, and the copy was lost. Every access the dyngen JIT
+    makes without the ops' address macros now tests the address first.
+  Boots with all three: to come.
 - Seamless mode on Windows has had no real input; clicks may land wrongly.
   Open since #6.
 - Host windows on Windows are unchecked since the merge of main: in
@@ -1127,6 +1132,9 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     168 without it (p about 0.045): the tracer may hide it.
   - None in 60 starts without Ethernet. 9.0.4 runs no such check. On
     the Pi it never stalled (0 in 500).
+  - Another kind, on macOS x86-64 under Rosetta 2 (2026-12-26): 2 of 5
+    shut-downs with `jit false` never ended, with the Software Update
+    Engine not among the current programs. Not studied.
 - 32-bit Windows, 2026-12-25: the GL bench's times move from build to
   build. Each build has its own set of cases 4 to 80 times slower than
   the windows-x86 baseline, in every run, even where the code is the

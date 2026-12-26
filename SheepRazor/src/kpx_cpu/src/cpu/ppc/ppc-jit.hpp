@@ -25,6 +25,21 @@
 #include "sysdeps.h"
 #include "cpu/ppc/ppc-dyngen.hpp"
 
+// macOS on x86-64: guest addresses are host addresses, except for the
+// guest's first 12 KB and its two kernel pages, which vm.hpp moves
+// (vm_do_get_real_address). The accesses the dyngen JIT makes without the
+// precompiled ops' test for them test first (ppc-jit.cpp,
+// gen_x86_jump_if_vm_moved). -DPPC_JIT_X86_VM_CHECK=1 builds the test on
+// another x86-64 host too, to run it on real x86 hardware: there it sends
+// those addresses to the interpreter, which gives the same results, slower.
+#ifndef PPC_JIT_X86_VM_CHECK
+#if defined(__APPLE__) && defined(__x86_64__)
+#define PPC_JIT_X86_VM_CHECK 1
+#else
+#define PPC_JIT_X86_VM_CHECK 0
+#endif
+#endif
+
 struct powerpc_jit
 	: public powerpc_dyngen
 {
@@ -46,6 +61,14 @@ struct powerpc_jit
 	uint8 *gen_x86_jump_if_fpr_nan(int frD);
 	uint8 *gen_x86_jump(uint8 *target = NULL);
 	void gen_x86_set_jump_target(uint8 *jump_end);
+
+#if PPC_JIT_X86_VM_CHECK
+	// macOS on x86-64: a test that sends an access to the places vm.hpp
+	// moves to the interpreter's handler (ppc-jit.cpp), and the jump that
+	// lvx, stvx and the generic vector load and store left for it
+	uint8 *gen_x86_jump_if_vm_moved(bool t1, uint32 bytes);
+	static uint8 *take_x86_vm_jump(void);
+#endif
 
 	// FP arithmetic with the FPSCR's record, compiled here and not from a
 	// precompiled op (ppc-jit.cpp, gen_x86_fp_arith). The jumps it leaves

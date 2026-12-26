@@ -27,6 +27,13 @@
 # First fault_sites.h alone (which faults get a line), under
 # AddressSanitizer where the compiler has it.
 #
+# Then loads and stores where the guest has memory but some hosts move
+# it, which compiled code makes in ways of its own (SS_ISA_TEST=lowmem:
+# lmw, stmw, lwarx, stwcx., dcbz, lvx, lvxl, stvx, stvxl, stfsx and
+# stfsux in the guest's low memory, which on macOS on x86-64 is an array
+# of the emulator's): each must load and store what it should, with no
+# fault, with the JIT on and off.
+#
 # A build that is strict by default is recognised, and gets the cases
 # the other way round: its defaults stop, "strict false" and SS_STRICT=0
 # go on.
@@ -153,6 +160,47 @@ run_case() {
 		fails=$((fails + 1))
 	fi
 }
+
+# run_lowmem JIT ADDRESS: SS_ISA_TEST=lowmem at that address (hex)
+run_lowmem() {
+	{
+		echo "ramsize 268435456"
+		echo "jit $1"
+		echo "nogui true"
+		echo "nosound true"
+		echo "extfs $share"
+	} > "$vm/prefs"
+	out="$work/out.txt"
+	(
+		SS_ISA_TEST=lowmem; SS_FAULT_ADDR="$2"; export SS_ISA_TEST SS_FAULT_ADDR
+		if [ "$host" != macos ]; then
+			SDL_VIDEO_DRIVER=dummy; SDL_AUDIO_DRIVER=dummy; export SDL_VIDEO_DRIVER SDL_AUDIO_DRIVER
+		else
+			SDL_MAC_BACKGROUND_APP=1; export SDL_MAC_BACKGROUND_APP
+		fi
+		if [ "$host" = windows ]; then
+			"$bin" --config "$(cygpath -w "$vm/prefs")"
+		else
+			"$bin" "$vm"
+		fi
+		echo $? > "$work/status.txt"
+	) > "$out" 2>&1 < /dev/null
+	status=$(cat "$work/status.txt")
+	label="lowmem, jit $1, at $2"
+	if [ "$status" = 0 ] && grep -q '^FAULT-TEST: lowmem: 0 of [0-9]* failed$' "$out" \
+		&& ! grep -q -E '^(Bad access skipped at |SIGSEGV|Strict mode: stopped at )' "$out"; then
+		echo "ok   $label ($(grep -c '^FAULT-TEST: lowmem .*: ok$' "$out") instructions)"
+	else
+		echo "FAIL $label: status $status"
+		grep -E '^(FAULT-TEST|Bad access|SIGSEGV|Strict)' "$out" | sed 's/^/     | /' | tail -n 16
+		fails=$((fails + 1))
+	fi
+}
+for jit in false true; do
+	for addr in 8f0 2fd0; do
+		run_lowmem "$jit" "$addr"
+	done
+done
 
 # A build that is strict by default (Xcode's Debug configuration,
 # configure --enable-strict) says so at its first fault: its defaults
