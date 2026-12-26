@@ -6,6 +6,15 @@
 #    and the emulation thread's sleep): under AddressSanitizer, under
 #    ThreadSanitizer, and once as a mutant whose sleep tests its flag outside
 #    the lock, which the tests must catch.
+#    pk_tick.h (the 60 Hz tick's hold), and once as a mutant.
+#    pk_active.h (processActiveTime counted on the host's clock, for the
+#    9.2.2 installer) on a clock of the test's own, under AddressSanitizer,
+#    and as three mutants, each of which one case must catch. Then
+#    newworld/pm_active.cpp, the routine that puts its count into
+#    GetProcessInformation's answer, around a stand-in Process Manager: each
+#    call through it must leave the registers, stack and memory as the call
+#    straight to the stand-in does, processActiveTime apart; and once with
+#    SS_PM_ACTIVE_HOST=0, which must leave the trap table alone.
 # 2. The MP services (pk_mp.h: tasks, queues, semaphores, critical regions,
 #    event groups, software interrupts, timers, notifications, IDs, areas
 #    and blue's sleep) on a machine of the test's own, with a clock that
@@ -59,6 +68,27 @@ grep -q "FAIL: stall" "$out-tick-mutant.txt"
 echo "mutant caught"
 
 san="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+echo "== pk_active.h: processActiveTime on the host's clock, on a clock of the test's own"
+$CXX -std=c++11 -g -O1 -Wall $san $inc -o "$out-active" test_pk_active.cpp
+"$out-active"
+# Each mutant must fail the case named: 1 gives the guest's value (the
+# installer's stall), 2 rounds down, 3 can give less than the guest's value
+for m in "1 phase lock" "2 rounding" "3 never below the guest"; do
+	n="${m%% *}"; case_name="${m#* }"
+	echo "== pk_active.h: mutant $n, which \"$case_name\" must catch"
+	$CXX -std=c++11 -g -O1 -Wall -DPK_ACTIVE_MUTANT=$n $inc -o "$out-active-m$n" test_pk_active.cpp
+	if "$out-active-m$n" > "$out-active-m$n.txt"; then
+		echo "mutant $n passed"; exit 1
+	fi
+	grep -q "FAIL: $case_name:" "$out-active-m$n.txt"
+	echo "mutant caught"
+done
+
+echo "== pm_active.cpp: the routine ahead of _OSDispatch, around a stand-in Process Manager"
+$CXX -std=c++11 -g -O1 -Wall $san -Istubs -I../rompatch/stubs $inc -I$src/newworld \
+	-o "$out-pm" test_pm_active.cpp $src/newworld/pm_active.cpp
+"$out-pm" 2>/dev/null
+"$out-pm" off 2>/dev/null
 echo "== pk_mp.h: the MP services on a clock of the test's own"
 $CXX -std=c++11 -g -O1 -Wall $san $inc -o "$out-mp" test_pk_mp.cpp "$src/newworld/pk_mp.cpp" "$src/newworld/pk_mp_calls.cpp"
 "$out-mp"

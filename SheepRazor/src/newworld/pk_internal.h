@@ -31,7 +31,9 @@
  *  - pk_records.cpp: the kernel records the 68k emulator reads;
  *  - pseudo_kernel.cpp: the start, the context blocks, the KCall table,
  *    sc and the interrupts, and PkHost for the MP services;
- *  - pk_selftest.cpp: SS_PK_TEST.
+ *  - pk_selftest.cpp: SS_PK_TEST;
+ *  - pm_active.cpp: processActiveTime counted on the host's clock
+ *    (pk_active.h), in GetProcessInformation's answer.
  *
  *  The rest of the emulator sees pseudo_kernel.h only.
  */
@@ -48,6 +50,7 @@
 #include "pk_mp.h"
 
 struct powerpc_registers;
+struct M68kRegisters;
 
 // Offsets in the decoded ROM
 const uint32 PK_CONFIG_INFO = 0x30d000;
@@ -171,5 +174,12 @@ extern PkMp &pk_mp_services(void);
 extern void pk_mp_reset(void);
 extern PkCall pk_mpcall(powerpc_registers *r, uint32 sel);
 extern void pk_test_halt(powerpc_registers *r);	// SS_PK_TEST=halt: the halt, as for a call the kernel does not know
+
+// pm_active.cpp
+extern void pk_pm_active_switch(uint32 pid);		// blue now runs process pid (MPSetBlueProcessID)
+extern void pk_pm_active_reset(void);				// the guest restarts
+extern void PkPmInfoCall(M68kRegisters *r);			// OP_PM_INFO_CALL: our routine ahead of _OSDispatch
+extern void PkPmInfoReturn(M68kRegisters *r);		// OP_PM_INFO_RETURN: the original's return to it
+extern bool pk_pm_active_counts(unsigned long &calls, unsigned long &raised);	// PK_STATS; false while not in
 
 #endif

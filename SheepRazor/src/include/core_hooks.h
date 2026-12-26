@@ -76,6 +76,12 @@ struct NewWorldHooks {
 	// A native context that an interrupt ended is kept, to run again
 	// where it stopped: guest code is stopped mid-way (GuestHeapCall)
 	bool (*context_kept)(void);
+
+	// The pseudo-kernel's routine ahead of _OSDispatch, which counts
+	// processActiveTime on the host's clock (pk_active.h): its start, and
+	// the return to it. Each sets a7 to where the routine's rts goes
+	void (*pm_info_call)(M68kRegisters *r);			// OP_PM_INFO_CALL
+	void (*pm_info_return)(M68kRegisters *r);		// OP_PM_INFO_RETURN
 };
 
 // How many addresses and interrupts the sound chip's node has

@@ -29,6 +29,7 @@ static bool no_syscall(powerpc_registers *) { return false; }
 static void no_flag(uint32) {}
 static void no_prime_time(uint32, int32) {}
 static uint32 no_member(int) { return 0; }
+static void no_m68k_frame(M68kRegisters *) {}
 
 static const NewWorldHooks no_newworld = {
 	no_bool,		// detect
@@ -53,7 +54,9 @@ static const NewWorldHooks no_newworld = {
 	no_void,		// sound_interrupt
 	no_bool,		// slice_due
 	no_uint32,		// macio_base
-	no_bool			// context_kept
+	no_bool,		// context_kept
+	no_m68k_frame,	// pm_info_call
+	no_m68k_frame	// pm_info_return
 };
 
 static void no_m68k(const M68kRegisters *) {}

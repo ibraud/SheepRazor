@@ -349,8 +349,12 @@ void pk_test_halt(powerpc_registers *r)
 static bool mp_service(powerpc_registers *r, uint32 sel, uint32 resume_pc)
 {
 	const bool from_blue = pk_mp.current() == PK_BLUE;
+	const uint32 arg = r->gpr[3];
 	switch (pk_mpcall(r, sel)) {
 	case CALL_DONE:
+		// MPSetBlueProcessID, done: blue runs that process from now
+		if (sel == 99 && r->gpr[3] == 0)
+			pk_pm_active_switch(arg);
 		r->pc = resume_pc;
 		pk_mp.deliver_interrupts();
 		return true;
@@ -617,6 +621,7 @@ bool PkGuestReset(void)
 	pk_time_manager_up = false;							// the speed test runs again
 	WriteMacInt16(ReadMacInt32(PK_KDP_EMU_IPL), 0);		// no interrupt level posted
 	pk_tick_task_reset();
+	pk_pm_active_reset();
 	return true;
 }
 
@@ -648,6 +653,10 @@ static void pk_stats_tick(void)
 			"blue switched out at its slice's end %lu, held past it %lu, lent the CPU for an interrupt %lu; alarms set %lu\n",
 			pk_mp.slice_length_ms(), s.task_preempts, s.task_slices, s.blue_slices, s.blue_held, s.blue_lends, pk_alarms_set);
 	pk_alarms_set = 0;
+	unsigned long pm_calls, pm_raised;
+	if (pk_pm_active_counts(pm_calls, pm_raised))
+		fprintf(stderr, "pk-stats: processActiveTime on the host's clock: GetProcessInformation answered %lu times, raised %lu\n",
+			pm_calls, pm_raised);
 	fprintf(stderr, "pk-stats: %.1f s: blue waits answered at once %lu, slept %lu, delays %lu; wakes: interrupt %lu, object %lu, "
 		"time %lu, posted interrupt %lu; host flags: tick %lu, Time Manager %lu, ADB %lu, other %lu; "
 		"host sleeps %lu (%lu ended at once), asleep %.1f%%, longest %.1f ms, over 1 s %lu; tasks waiting %u, delayed %u, ready %u; check %s\n",
@@ -809,7 +818,9 @@ void PkRegister(void)
 		AwacsDbdmaInterrupt,
 		PkSliceDue,
 		PkMacIOBase,
-		PkContextKept
+		PkContextKept,
+		PkPmInfoCall,
+		PkPmInfoReturn
 	};
 	core_hooks::RegisterNewWorld(&hooks);
 }
