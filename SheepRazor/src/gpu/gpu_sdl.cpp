@@ -1935,6 +1935,19 @@ void Flush(void *target)
 		flush(t);
 }
 
+void Wait(void *target)
+{
+	if (!device)
+		return;
+	if (target)
+		Flush(target);
+	gather_send();
+	if (!staged.empty())
+		if (SDL_GPUCommandBuffer *cmd = acquire())
+			SDL_SubmitGPUCommandBuffer(cmd);
+	SDL_WaitForGPUIdle(device);
+}
+
 bool FinishRect(void *target, uint32 *pixels, int x, int y, int w, int h)
 {
 	Target *t = (Target *)target;
@@ -2013,6 +2026,7 @@ void DrawCovered(void *, const State &, const Vertex *, const Cover *, int) {}
 void Clear(void *, bool, bool, const float *, bool, uint8) {}
 void Discard(void *) {}
 void Flush(void *) {}
+void Wait(void *) {}
 bool Finish(void *, uint32 *) { return false; }
 bool FinishRect(void *, uint32 *, int, int, int, int) { return false; }
 bool FinishLater(void *) { return false; }

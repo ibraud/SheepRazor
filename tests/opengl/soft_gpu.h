@@ -827,6 +827,7 @@ void Clear(void *target, bool color, bool depth, const float *argb, bool stencil
 }
 void Discard(void *) {}
 void Flush(void *) {}
+void Wait(void *) {}
 
 bool Finish(void *target, uint32 *pixels)
 {
