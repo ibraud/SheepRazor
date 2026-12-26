@@ -219,6 +219,47 @@ void emit_or_xer_so_into_cr_nibble(int reg) {
 	a64_orr_w(reg, reg, tmp); /* ORR Wd, Wreg, Wtmp */
 }
 
+/* SS_JIT_SHORT_CR=0 builds a compare's CR field, and a pending CR0, as
+ * before 2026-12-25, word for word: for bisecting. */
+bool jit_short_cr_enabled(void) {
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_JIT_SHORT_CR");
+		on = !(e && e[0] == '0');
+		if (!on) fprintf(stderr, "PPC-JIT-A64: SS_JIT_SHORT_CR off\n");
+	}
+	return on != 0;
+}
+
+/* CR field crf (0 to 7) from the flags of a compare just made: LT, GT and
+ * EQ from the flags, signed or unsigned, SO from XER. 9 words, and only
+ * RTMP0 to RTMP2, as lazy_flush_cr0's callers expect.
+ *   CSET   w0, NE           w0 = 0 equal, 1 not
+ *   CSINC  w0, w0, w0, GE   (HS unsigned) 0 equal, 1 greater, 2 less
+ *   LDR    w1, CR
+ *   LDRB   w2, XER.SO
+ *   BFI    w1, w2, #s, #4   the field is 000 SO
+ *   MOVZ   w2, #(2 << s)    EQ's bit; GT's is the next up, LT's the one after
+ *   LSLV   w2, w2, w0
+ *   ORR    w1, w1, w2
+ *   STR    w1, CR */
+void emit_cr_field_from_flags(int crf, bool is_signed) {
+	unsigned shift = (7 - crf) * 4;
+	uint32_t eq = 2u << shift;
+	a64_cset_w(RTMP0, A64_CC_NE);
+	a64_csinc_w(RTMP0, RTMP0, RTMP0, is_signed ? A64_CC_GE : A64_CC_CS);
+	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
+	emit_read_xer_so(RTMP2);
+	a64_bfi_w(RTMP1, RTMP2, shift, 4);
+	if (eq >> 16)
+		a64_movz(RTMP2, eq >> 16, 1);
+	else
+		a64_movz(RTMP2, eq, 0);
+	a64_lslv_w(RTMP2, RTMP2, RTMP0);
+	a64_orr_w(RTMP1, RTMP1, RTMP2);
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
+}
+
 void patch_bcond(uint32_t *loc, uint8_t cond, uint32_t *target) {
 	int32_t off = (int32_t)((uint8_t *)target - (uint8_t *)loc);
 	*loc = 0x54000000 | (((off >> 2) & 0x7FFFF) << 5) | (cond & 0xF);
@@ -561,6 +602,16 @@ static void emit_materialize_cr0(void) {
 	 * For safety, always re-CMP the saved register. */
 	if (lazy_cr0_reg >= 0)
 		a64_cmp_w_zero(lazy_cr0_reg); /* CMP Wn, #0 */
+
+	/* After the CMP with 0, V is clear, so GE is !N as CR0.GT/LT want.
+	 * Without that CMP the flags could carry an overflow: keep the long
+	 * form, which reads N itself (no caller does that today). */
+	if (jit_short_cr_enabled() && lazy_cr0_reg >= 0) {
+		emit_cr_field_from_flags(0, true);
+		lazy_cr0_valid = false;
+		lazy_cr0_reg = -1;
+		return;
+	}
 
 	/* Build CR0 nibble from ARM64 condition codes:
 	 * CR0.LT = N, CR0.GT = !N && !Z, CR0.EQ = Z, CR0.SO = XER.SO */

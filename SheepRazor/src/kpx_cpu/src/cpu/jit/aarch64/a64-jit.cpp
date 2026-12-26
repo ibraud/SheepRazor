@@ -14,7 +14,9 @@
  *  code is written inside the W^X write window macOS requires, through
  *  SheepStation's helpers in jit-target-cache.hpp; icbi
  *  goes through the CPU, which gathers its lines for isync as the
- *  interpreter does and flushes the decode cache as well; lswx and stswx are left to the interpreter. Fixed here: a
+ *  interpreter does and flushes the decode cache as well; lswx and stswx are left to the interpreter; a compare's
+ *  CR field, and a pending CR0, are built in 9 instructions after the
+ *  compare where they took 14 to 18 (SS_JIT_SHORT_CR). Fixed here: a
  *  CR0 left pending by a record form was built with XER[SO] as mtxer
  *  had since left it, and not built at all on the not-taken exit of
  *  bdnz and bdz; a full block table was flushed in the middle of a

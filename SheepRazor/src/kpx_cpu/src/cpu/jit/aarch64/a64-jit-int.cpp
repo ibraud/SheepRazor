@@ -342,6 +342,21 @@ bool jit_op_subfic(uint32_t op, uint32_t pc) {
 	return true;
 }
 
+/* The compare of rA (in host register s) with an immediate, then its CR
+ * field (emit_cr_field_from_flags). CMN for a small negative immediate of
+ * the signed form gives the signed conditions and EQ that CMP with it would. */
+static void emit_short_compare_imm(int s, int32_t imm, bool is_signed, uint32_t crd) {
+	if (imm >= 0 && imm < 4096)
+		a64_cmp_w_imm(s, (uint32_t)imm);
+	else if (is_signed && imm < 0 && imm > -4096)
+		a64_cmn_w_imm(s, (uint32_t)-imm);
+	else {
+		emit_load_imm32(RTMP1, imm);
+		a64_subs_w(0x1F, s, RTMP1);
+	}
+	emit_cr_field_from_flags(crd, is_signed);
+}
+
 /* 10 cmpli (cmplwi) crD,rA,UIMM */
 bool jit_op_cmpli(uint32_t op, uint32_t pc) {
 	uint32_t ra;
@@ -350,6 +365,10 @@ bool jit_op_cmpli(uint32_t op, uint32_t pc) {
 	ra = PPC_RA(op); uimm = PPC_UIMM(op);
 	lazy_flush_cr0();
 	int s = gpr_in(ra, RTMP0);
+	if (jit_short_cr_enabled()) {
+		emit_short_compare_imm(s, (int32_t)(uint32_t)uimm, false, crd);
+		return true;
+	}
 	emit_load_imm32(RTMP1, (int32_t)(uint32_t)uimm);
 	/* Unsigned compare: CMP Wn, Wm */
 	a64_subs_w(0x1F, s, RTMP1);
@@ -389,6 +408,10 @@ bool jit_op_cmpi(uint32_t op, uint32_t pc) {
 	ra = PPC_RA(op); simm = PPC_SIMM(op);
 	lazy_flush_cr0();
 	int s = gpr_in(ra, RTMP0);
+	if (jit_short_cr_enabled()) {
+		emit_short_compare_imm(s, (int32_t)simm, true, crd);
+		return true;
+	}
 	emit_load_imm32(RTMP1, (int32_t)simm);
 	/* Signed compare: CMP Wn, Wm */
 	a64_subs_w(0x1F, s, RTMP1); /* SUBS WZR,Wn,Wm */
@@ -454,6 +477,10 @@ bool jit_op_cmp(uint32_t op, uint32_t pc) {
 	int s1 = gpr_in(ra, RTMP0);
 	int s2 = gpr_in(rb, RTMP1);
 	a64_subs_w(0x1F, s1, s2); /* SUBS WZR,Wn,Wm */
+	if (jit_short_cr_enabled()) {
+		emit_cr_field_from_flags(crd, true);
+		return true;
+	}
 	/* Build CR field with CSEL: signed LT/GT/EQ */
 	a64_movz(RTMP0, 0, 0);
 	emit_load_imm32(RTMP1, 8); /* LT */
@@ -800,6 +827,10 @@ bool jit_op_cmpl(uint32_t op, uint32_t pc) {
 	int s1 = gpr_in(ra, RTMP0);
 	int s2 = gpr_in(rb, RTMP1);
 	a64_subs_w(0x1F, s1, s2);
+	if (jit_short_cr_enabled()) {
+		emit_cr_field_from_flags(crd, false);
+		return true;
+	}
 	a64_movz(RTMP2, 0, 0);
 	emit_load_imm32(RTMP0, 8);
 	a64_csel_w(RTMP2, RTMP0, RTMP2, 0x3); /* CC=LT */

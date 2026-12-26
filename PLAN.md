@@ -906,6 +906,16 @@ SRBench's crc loop is 19% faster, its total 6%; the Quake III
 demo's frame rate shows no difference beyond its spread of about
 2.5%. `SS_JIT_REGCACHE_BC=0` restores the old code.
 
+**A compare's CR field in 9 instructions** (`perf/a64-cr-field-build`,
+2026-12-25). The AArch64 JIT built the CR field of cmp, cmpl, cmpi and
+cmpli, and a record form's CR0, in 14 to 18 instructions after the
+compare, from three CSELs of constants, a shift and a mask; it now turns
+the flags into 0, 1 or 2 with CSET and CSINC and shifts one bit by that,
+in 9, and an immediate that fits goes into the CMP itself. SRBench's
+total: 2.7% faster on the Pi, 0.3% on a Mac, where the crc loop is 1.1%
+slower, inside the gap between the two speeds it runs at there.
+`SS_JIT_SHORT_CR=0` restores the old code.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.

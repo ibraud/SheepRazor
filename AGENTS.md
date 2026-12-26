@@ -529,6 +529,10 @@ take a file path.
   opcode is the low 11 bits, Rc included (`4.1734` is vcmpgtfp.), or a
   VA form's low 6 (`4.46` is vmaddfp). Bisect with it to find a
   miscompiled instruction.
+- `SS_JIT_SHORT_CR=0`: the code of before 2026-12-25, word for word: a
+  compare (cmp, cmpl, cmpi, cmpli) and a record form's CR0 build their CR
+  field in 14 to 18 instructions after the compare instead of 9. Try it
+  when a fault goes away with `SS_JIT_DENY=10,11,31.0,31.32`.
 - `SS_DISABLE_JIT_CHAIN=1`: no direct jumps between blocks. It turns the
   jump cache and the chained branches back off too.
 - `SS_JIT_JUMP_CACHE=0`: blr and bctr always return to the dispatcher,
