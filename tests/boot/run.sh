@@ -57,9 +57,19 @@
 # Manager call of its own at interrupt time, or with --ignore-faults an
 # access that was skipped: SS_FAULT_LOG=1 is set for the emulator); 1
 # otherwise;
-# 2 when the check could not run. It needs Python 3, and runs on macOS,
-# Linux, and Windows under an MSYS2 shell. It stops only the emulator it
-# started itself.
+# 2 when the check could not run.
+#
+# One known fault has a result of its own and does not fail the check:
+# Mac OS 9.2.2's shut-down stall, where the Software Update Engine never
+# closes its connection to its server and the shut-down never ends
+# (PLAN.md, Open faults). A shut-down that has not ended is counted as
+# that stall when, in the last 30 s of the wait, the test channel still
+# saw the Engine as the current program and the guest's clock running
+# (classify.py, which has a self-test). Its output and its record of the
+# shut-down are kept, as a failed boot's output is.
+#
+# It needs Python 3, and runs on macOS, Linux, and Windows under an
+# MSYS2 shell. It stops only the emulator it started itself.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 src="$here/../../SheepRazor/src"
@@ -102,11 +112,11 @@ while [ $# -gt 0 ]; do
 	--ignore-faults) own_faults=1; shift ;;
 	--no-ether) ether=""; shift ;;
 	--logs) logs="$2"; shift 2 ;;
-	-*) sed -n '4,56p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+	-*) sed -n '4,72p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 	*) break ;;
 	esac
 done
-[ $# -ge 1 ] || { sed -n '4,56p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -ge 1 ] || { sed -n '4,72p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 vm="$1"
 count="${2:-1}"
 [ -x "$bin" ] || die "no emulator at $bin (--bin)"
@@ -271,15 +281,22 @@ boot() {
 		# does: the emulator must not fault on a question that comes
 		# while it takes itself apart.
 		t1=$(now)
-		ctl shutdown "$exit_wait" >/dev/null 2>&1 &
+		rec="$(native "$work/shutdown.rec")"
+		rm -f "$work/shutdown.rec"
+		ctl shutdown "$exit_wait" "$rec" >/dev/null 2>&1 &
 		watcher=$!
 		while kill -0 "$pid" 2>/dev/null && [ $(($(now) - t1)) -lt "$exit_wait" ]; do
 			sleep 1
 		done
 		exit_s=$(($(now) - t1))
 		if kill -0 "$pid" 2>/dev/null; then
-			state=noexit
-			noexits=$((noexits + 1))
+			# The known stall, or another shut-down that never ends
+			kind="$("$py" -I "$here/classify.py" "$rec" 30 2>/dev/null)"
+			case "$kind" in
+			update\ *) state=updatestall; updatestalls=$((updatestalls + 1)) ;;
+			*) state=noexit; noexits=$((noexits + 1)); why="${kind#other }" ;;
+			esac
+			[ ! -f "$work/shutdown.rec" ] || cp "$work/shutdown.rec" "$logs/$tag.shutdown"
 		fi
 		;;
 	stall) stalls=$((stalls + 1)) ;;
@@ -307,7 +324,10 @@ boot() {
 		line="Finder in $boot_s s, shut down in $exit_s s, status $status"
 		if [ "$status" != 0 ]; then bad=1; exitfaults=$((exitfaults + 1)); fi
 		;;
-	noexit) line="Finder in $boot_s s, no exit $exit_wait s after Shut Down"; bad=1 ;;
+	noexit) line="Finder in $boot_s s, no exit $exit_wait s after Shut Down${why:+ ($why)}"; bad=1 ;;
+	updatestall)
+		line="Finder in $boot_s s, KNOWN: stalled at shut-down, the Software Update Engine still ran $exit_wait s after Shut Down"
+		;;
 	died) line="the emulator left after $boot_s s with status $status, before the Finder was up"; bad=1 ;;
 	stall) line="$why"; bad=1 ;;
 	esac
@@ -325,23 +345,27 @@ boot() {
 		echo "boot $n jit $jit: FAIL, $line (output: $out)"
 	else
 		echo "boot $n jit $jit: $line"
-		[ -n "$keep_logs" ] || rm -f "$out"
+		[ -n "$keep_logs" ] || [ $state = updatestall ] || rm -f "$out"
 	fi
 }
 
 total_fails=0
+total_known=0
 for j in $jits; do
-	reached=0; crashes=0; stalls=0; noexits=0; exitfaults=0; faultlines=0; illegals=0; fails=0
+	reached=0; crashes=0; stalls=0; noexits=0; updatestalls=0; exitfaults=0; faultlines=0; illegals=0; fails=0
 	n=1
 	while [ "$n" -le "$count" ]; do
 		# Without the shell's own lines about how its jobs ended
 		boot "$j" "$n" 2>/dev/null
 		n=$((n + 1))
 	done
-	echo "jit $j: $reached of $count reached the Finder; $crashes died before it, $stalls stalled, $noexits did not exit, $exitfaults left with a status other than 0, $faultlines with fault lines, $illegals illegal instructions; $fails failed"
+	echo "jit $j: $reached of $count reached the Finder; $crashes died before it, $stalls stalled, $noexits did not exit, $updatestalls stalled at shut-down in the Software Update Engine (known, not failed), $exitfaults left with a status other than 0, $faultlines with fault lines, $illegals illegal instructions; $fails failed"
 	total_fails=$((total_fails + fails))
+	total_known=$((total_known + updatestalls))
 done
 if [ -z "$keep_logs" ]; then
-	if [ "$total_fails" = 0 ]; then rm -rf "$logs"; else echo "failed boots' output: $logs"; fi
+	if [ "$total_fails" != 0 ]; then echo "failed boots' output: $logs"
+	elif [ "$total_known" != 0 ]; then echo "the known stalls' output: $logs"
+	else rm -rf "$logs"; fi
 fi
 [ "$total_fails" = 0 ]

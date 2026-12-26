@@ -8,11 +8,17 @@
   ctl.py PORT send LINE...    send each LINE, print each reply
   ctl.py PORT lit PATH        save the screen to PATH (a BMP file) and print
                               how many of its bytes are not zero
-  ctl.py PORT shutdown SECS   shut the guest down: the power key, then Return
+  ctl.py PORT shutdown SECS [RECORD]
+                              shut the guest down: the power key, then Return
                               (the dialog's default button is Shut Down),
                               again every 10 s; in between ask for the tick
                               count and the current program without a
-                              pause, until the channel closes or SECS pass
+                              pause, until the channel closes or SECS pass.
+                              With RECORD, write there a line "SECONDS TICKS
+                              PROGRAM" (seconds since the first power key; the
+                              program "-" when none is named) at each change
+                              of program and at least once a second, for
+                              classify.py
 
 Exit 0 when every reply began with "ok", 1 when one did not, 2 when the
 channel could not be reached. It talks to 127.0.0.1 only.
@@ -54,6 +60,24 @@ def peek(port, addr, size):
     return bytes.fromhex(r[1])
 
 
+def decode(ticks_reply, app_reply):
+    """The tick count and the program from two peek replies ("?" when
+    a reply is not one)"""
+    ticks, name = "?", "?"
+    try:
+        k = ticks_reply.decode("latin-1").split()
+        if len(k) == 2 and k[0] == "ok" and len(k[1]) == 8:
+            ticks = str(int(k[1], 16))
+        a = app_reply.decode("latin-1").split()
+        if len(a) == 2 and a[0] == "ok":
+            b = bytes.fromhex(a[1])
+            if b and b[0] < 32:
+                name = b[1:1 + b[0]].decode("mac_roman", "replace") or "-"
+    except ValueError:
+        pass
+    return ticks, name
+
+
 def main():
     if len(sys.argv) < 3:
         sys.stderr.write(__doc__)
@@ -77,7 +101,21 @@ def main():
         # guest while it shuts down: the emulator must answer or refuse
         # each, whatever it has torn down by then. The channel serves one
         # client at a time, so the keys go over the same connection.
-        end = time.time() + float(args[0])
+        start = time.time()
+        end = start + float(args[0])
+        record = open(args[1], "w", encoding="utf-8") if len(args) > 1 else None
+        last = [None, 0.0]
+
+        def note(ticks, name):
+            # The program as the test channel gives it (CurApName)
+            if record is None:
+                return
+            t = time.time() - start
+            if name != last[0] or t - last[1] >= 1:
+                record.write("%.1f %s %s\n" % (t, ticks, name))
+                record.flush()
+                last[0], last[1] = name, t
+
         try:
             s = socket.create_connection(("127.0.0.1", port), timeout=5)
             s.settimeout(10)
@@ -96,8 +134,13 @@ def main():
                     break
                 again = time.time() + 10
                 while time.time() < min(again, end):
-                    if not say(b"peek 0x16a 4") or not say(b"peek 0x910 32"):
+                    k = say(b"peek 0x16a 4")
+                    if not k:
                         return 0
+                    a = say(b"peek 0x910 32")
+                    if not a:
+                        return 0
+                    note(*decode(k, a))
         except OSError:
             pass
         return 0
