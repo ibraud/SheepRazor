@@ -24,6 +24,7 @@
 #include "gpu.h"
 #include "gpu_overlap.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <map>
 #include <string>
@@ -248,39 +249,111 @@ SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 sampl
 	return SDL_CreateGPUShader(device, &ci);
 }
 
-// d images of w by h into a level, at (x, y) from image z on: d is 1 and z 0 for a 2D texture
-void upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, const uint32 *argb, int z = 0, int d = 1)
+// A transfer buffer of n texels, mapped, for upload_end(), or NULL
+uint32 *upload_begin(SDL_GPUTransferBuffer *&tb, size_t n)
 {
 	SDL_GPUTransferBufferCreateInfo tci;
 	SDL_zero(tci);
 	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-	tci.size = w * h * d * 4;
-	SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(device, &tci);
+	tci.size = (Uint32)(n * 4);
+	tb = SDL_CreateGPUTransferBuffer(device, &tci);
 	if (!tb)
-		return;
+		return NULL;
 	uint32 *p = (uint32 *)SDL_MapGPUTransferBuffer(device, tb, false);
-	if (p) {
-		for (int i = 0; i < w * h * d; i++)
-			p[i] = SDL_Swap32LE(argb[i]);
-		SDL_UnmapGPUTransferBuffer(device, tb);
-		SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
-		SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
-		SDL_GPUTextureTransferInfo src;
-		SDL_zero(src);
-		src.transfer_buffer = tb;
-		src.pixels_per_row = w;
-		src.rows_per_layer = h;
-		SDL_GPUTextureRegion dst;
-		SDL_zero(dst);
-		dst.texture = tex;
-		dst.mip_level = level;
-		dst.x = x; dst.y = y; dst.z = z;
-		dst.w = w; dst.h = h; dst.d = d;
-		SDL_UploadToGPUTexture(pass, &src, &dst, false);
-		SDL_EndGPUCopyPass(pass);
-		SDL_SubmitGPUCommandBuffer(cmd);
+	if (!p) {
+		SDL_ReleaseGPUTransferBuffer(device, tb);
+		tb = NULL;
 	}
+	return p;
+}
+
+// What upload_begin() mapped, into d images of w by h of a level, at (x, y)
+// from image z on, in a command buffer of its own
+void upload_end(SDL_GPUTransferBuffer *tb, SDL_GPUTexture *tex, int level, int x, int y, int w, int h, int z, int d)
+{
+	SDL_UnmapGPUTransferBuffer(device, tb);
+	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+	SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+	SDL_GPUTextureTransferInfo src;
+	SDL_zero(src);
+	src.transfer_buffer = tb;
+	src.pixels_per_row = w;
+	src.rows_per_layer = h;
+	SDL_GPUTextureRegion dst;
+	SDL_zero(dst);
+	dst.texture = tex;
+	dst.mip_level = level;
+	dst.x = x; dst.y = y; dst.z = z;
+	dst.w = w; dst.h = h; dst.d = d;
+	SDL_UploadToGPUTexture(pass, &src, &dst, false);
+	SDL_EndGPUCopyPass(pass);
+	SDL_SubmitGPUCommandBuffer(cmd);
 	SDL_ReleaseGPUTransferBuffer(device, tb);
+}
+
+void swap_into(uint32 *to, const uint32 *argb, size_t n)
+{
+	for (size_t i = 0; i < n; i++)
+		to[i] = SDL_Swap32LE(argb[i]);
+}
+
+// Pictures put side by side along a row of a texture (TextureUpdateFresh)
+// gather here, and go to the GPU as one upload of the rectangle they span
+// before the next draws are sent, or when a picture goes elsewhere. Each
+// upload is a transfer buffer and a command buffer of its own; on a
+// Raspberry Pi 5's V3D each copy into a texture also took some 47 us of the
+// GPU's time, however small, and a draw some 10 us.
+struct Gathered {
+	struct Part {
+		int x, w, h;
+		size_t at;					// In pixels
+	};
+	SDL_GPUTexture *texture;		// NULL while none are
+	int x0, x1, y, h;				// The rectangle they span
+	std::vector<Part> parts;
+	std::vector<uint32> pixels;		// As the caller gave them
+};
+Gathered gathered = { NULL, 0, 0, 0, 0 };
+const uint64 GATHER_MOST = 4 << 20;	// Bytes
+
+// The pictures gathered, as one upload. Below a picture shorter than the
+// tallest the rectangle's texels are made 0.
+void gather_send()
+{
+	SDL_GPUTexture *tex = gathered.texture;
+	if (!tex)
+		return;
+	gathered.texture = NULL;
+	const int x0 = gathered.x0, y = gathered.y, w = gathered.x1 - gathered.x0, h = gathered.h;
+	const std::vector<Gathered::Part> &parts = gathered.parts;
+	SDL_GPUTransferBuffer *tb;
+	if (uint32 *map = upload_begin(tb, (size_t)w * h)) {
+		uint32 *to = map;			// In order, as the buffer may not be cached
+		for (int r = 0; r < h; r++)
+			for (size_t i = 0; i < parts.size(); i++) {
+				const Gathered::Part &p = parts[i];
+				if (r < p.h)
+					swap_into(to, &gathered.pixels[p.at + (size_t)r * p.w], (size_t)p.w);
+				else
+					memset(to, 0, (size_t)p.w * 4);
+				to += p.w;
+			}
+		upload_end(tb, tex, 0, x0, y, w, h, 0, 1);
+	}
+	gathered.parts.clear();
+	gathered.pixels.clear();
+}
+
+// d images of w by h into a level, at (x, y) from image z on: d is 1 and z 0 for a 2D texture
+void upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, const uint32 *argb, int z = 0, int d = 1)
+{
+	if (tex == gathered.texture)
+		gather_send();				// In the order asked for
+	SDL_GPUTransferBuffer *tb;
+	if (uint32 *map = upload_begin(tb, (size_t)w * h * d)) {
+		swap_into(map, argb, (size_t)w * h * d);
+		upload_end(tb, tex, level, x, y, w, h, z, d);
+	}
 }
 
 // With a depth, a 3D texture
@@ -1243,6 +1316,7 @@ struct SentParts {
 // to collect().
 bool flush(Target *t, uint32 *pixels, bool later = false)
 {
+	gather_send();					// The draws may use them
 	if (t->fence)
 		collect(t, NULL);			// The download buffer is about to be used again
 	const uint32 nverts = t->verts.size();
@@ -1485,7 +1559,27 @@ void TextureUpdateFresh(void *texture, int x, int y, int w, int h, const uint32 
 {
 	if (!texture || w <= 0 || h <= 0)
 		return;
-	upload_texture((SDL_GPUTexture *)texture, 0, x, y, w, h, argb);
+	SDL_GPUTexture *tex = (SDL_GPUTexture *)texture;
+	Gathered &g = gathered;
+	if (g.texture && (g.texture != tex || g.y != y || g.x1 != x
+		|| (uint64)(x + w - g.x0) * std::max(h, g.h) * 4 > GATHER_MOST))
+		gather_send();
+	if ((uint64)w * h * 4 > GATHER_MOST) {
+		upload_texture(tex, 0, x, y, w, h, argb);
+		return;
+	}
+	if (!g.texture) {
+		g.texture = tex;
+		g.x0 = g.x1 = x;
+		g.y = y;
+		g.h = 0;
+	}
+	const Gathered::Part p = { x, w, h, g.pixels.size() };
+	g.parts.push_back(p);
+	g.pixels.insert(g.pixels.end(), argb, argb + (size_t)w * h);
+	g.x1 = x + w;
+	if (h > g.h)
+		g.h = h;
 }
 
 bool Volumes()
@@ -1526,6 +1620,8 @@ void TextureUpdate(void *texture, int w, int h, const uint32 *argb)
 
 void TextureDelete(void *texture)
 {
+	if (texture == gathered.texture)
+		gather_send();				// What is still to draw may use them
 	if (texture)
 		dead_textures.push_back((SDL_GPUTexture *)texture);
 }

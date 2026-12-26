@@ -259,7 +259,9 @@ static void zoomed_rect(const Context *c, int w, int h, float &x0, float &y0, fl
 // glCopyPixels' at a zoom of 1, of up to PICTURE_MOST pixels a side go
 // side by side into one texture of the context's, in rows, each into
 // texels that nothing has drawn from yet (gpu::TextureUpdateFresh). So a
-// call makes no texture and waits for no draw. When the texture is full
+// call makes no texture and waits for no draw, and a row of them goes to
+// the GPU as one upload: nothing is put below a picture shorter than its
+// row, where that upload writes 0. When the texture is full
 // the next picture starts another, and the old one goes once the draws
 // that use it have gone (gpu::TextureDelete). Unzoomed, every fragment
 // samples the centre of a texel, as in a texture of the picture's size,
