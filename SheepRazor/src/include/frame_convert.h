@@ -12,7 +12,7 @@
 
 /*
  *  One row at a time, into host words 0xAARRGGBB. Each gives the pixels
- *  SDL_BlitSurface gives for the same surfaces (RGB565 or INDEX8 into
+ *  SDL_BlitSurface gives for the same surfaces (XRGB1555 or INDEX8 into
  *  ARGB8888), which these replace on the way to the screen: tests/frame
  *  checks that. Source and destination must not overlap.
  *
@@ -44,36 +44,50 @@
 
 namespace frame_convert {
 
-// One pixel of Thousands as the host keeps it (RRRRRGGG GGGBBBBB in a host
-// word), as SDL widens it: each field's top bits repeated below it
-static inline uint32_t rgb565_pixel(uint32_t v)
+// One pixel of Thousands as the host keeps it (xRRRRRGG GGGBBBBB in a host
+// word: the guest's own fields, in the host's byte order), as SDL widens it:
+// each field's top bits repeated below it. The top bit is not looked at.
+static inline uint32_t rgb555_pixel(uint32_t v)
 {
-	const uint32_t r = (v >> 11) & 0x1f, g = (v >> 5) & 0x3f, b = v & 0x1f;
-	return 0xff000000 | ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
+	const uint32_t r = (v >> 10) & 0x1f, g = (v >> 5) & 0x1f, b = v & 0x1f;
+	return 0xff000000 | ((r << 3 | r >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (b << 3 | b >> 2);
 }
 
-// w pixels of RGB565 in host byte order
-static inline void rgb565_row(uint32_t *FRAME_CONVERT_RESTRICT d, const uint16_t *FRAME_CONVERT_RESTRICT s, int w)
+// w pixels of XRGB1555 in host byte order
+static inline void rgb555_row(uint32_t *FRAME_CONVERT_RESTRICT d, const uint16_t *FRAME_CONVERT_RESTRICT s, int w)
 {
 	int x = 0;
 #if FRAME_CONVERT_NEON && FRAME_CONVERT_LE
 	// 16 pixels at a time, on their low and high bytes
 	const uint8x16_t alpha = vdupq_n_u8(0xff);
 	for (; x + 16 <= w; x += 16) {
-		const uint8x16x2_t v = vld2q_u8((const uint8_t *)(s + x));	// val[0]: GGGBBBBB, val[1]: RRRRRGGG
+		const uint8x16x2_t v = vld2q_u8((const uint8_t *)(s + x));	// val[0]: GGGBBBBB, val[1]: xRRRRRGG
 		const uint8x16_t b5 = vshlq_n_u8(v.val[0], 3);				// BBBBB000
-		const uint8x16_t g6 = vorrq_u8(vshlq_n_u8(v.val[1], 5), vandq_u8(vshrq_n_u8(v.val[0], 3), vdupq_n_u8(0x1c)));	// GGGGGG00
-		const uint8x16_t r5 = vandq_u8(v.val[1], vdupq_n_u8(0xf8));	// RRRRR000
+		const uint8x16_t g5 = vorrq_u8(vshlq_n_u8(v.val[1], 6), vandq_u8(vshrq_n_u8(v.val[0], 2), vdupq_n_u8(0x38)));	// GGGGG000
+		const uint8x16_t r5 = vandq_u8(vshlq_n_u8(v.val[1], 1), vdupq_n_u8(0xf8));	// RRRRR000
 		uint8x16x4_t o;
 		o.val[0] = vorrq_u8(b5, vshrq_n_u8(b5, 5));
-		o.val[1] = vorrq_u8(g6, vshrq_n_u8(g6, 6));
+		o.val[1] = vorrq_u8(g5, vshrq_n_u8(g5, 5));
 		o.val[2] = vorrq_u8(r5, vshrq_n_u8(r5, 5));
 		o.val[3] = alpha;
 		vst4q_u8((uint8_t *)(d + x), o);
 	}
 #endif
 	for (; x < w; x++)
-		d[x] = rgb565_pixel(s[x]);
+		d[x] = rgb555_pixel(s[x]);
+}
+
+// The guest surface at Thousands: the guest's own 5-bit fields (x1555), in
+// the host's byte order. The display makes that surface with these masks,
+// which also pick the blitter that fills it from the guest's big-endian
+// words (video_blit.cpp), and converts its rows with thousands_row. With
+// RGB565 masks there, the blitter made the guest's 5-bit green 6 bits with a
+// low 0, and green 31 came out 251, not 255 (tests/frame, test_thousands).
+static const uint32_t thousands_rmask = 0x7c00, thousands_gmask = 0x03e0, thousands_bmask = 0x001f;
+
+static inline void thousands_row(uint32_t *FRAME_CONVERT_RESTRICT d, const uint16_t *FRAME_CONVERT_RESTRICT s, int w)
+{
+	rgb555_row(d, s, w);
 }
 
 // w pixels of 256 colours, lut being each index's host word. Eight indices

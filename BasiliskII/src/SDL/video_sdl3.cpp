@@ -1085,7 +1085,7 @@ static void set_mac_frame_buffer(SDL_monitor_desc &monitor, int depth, bool nati
 #if !REAL_ADDRESSING && !DIRECT_ADDRESSING
 	int layout = FLAYOUT_DIRECT;
 	if (depth == VIDEO_DEPTH_16BIT)
-		layout = (screen_depth == 15) ? FLAYOUT_HOST_555 : FLAYOUT_HOST_565;
+		layout = FLAYOUT_HOST_555;					// As the guest surface is (create_sdl_surfaces())
 	else if (depth == VIDEO_DEPTH_32BIT)
 		layout = (screen_depth == 24) ? FLAYOUT_HOST_888 : FLAYOUT_DIRECT;
 	if (native_byte_order)
@@ -1419,6 +1419,13 @@ static int convert_mode(void)					// 0 SDL_BlitSurface; 1 frame_convert.h; 2 bot
 	return mode;
 }
 
+// The guest surface's format at Thousands: the guest's own 5-bit fields, in
+// the host's byte order (frame_convert.h says why).
+static SDL_PixelFormat thousands_format(void)
+{
+	return SDL_GetPixelFormatForMasks(16, frame_convert::thousands_rmask, frame_convert::thousands_gmask, frame_convert::thousands_bmask, 0);
+}
+
 // Convert rectangle r of guest_surface into host_surface. False: not a
 // case handled here, and nothing was written. Called with the palette lock
 // held, on the thread that presents.
@@ -1448,9 +1455,9 @@ static bool convert_rect(const SDL_Rect &r)
 			src += guest_surface->pitch;
 			dst += host_surface->pitch >> 2;
 		}
-	} else if (guest_surface->format == SDL_PIXELFORMAT_RGB565) {
+	} else if (guest_surface->format == thousands_format()) {
 		for (int y = 0; y < c.h; y++) {
-			frame_convert::rgb565_row(dst, (const uint16 *)src + c.x, c.w);
+			frame_convert::thousands_row(dst, (const uint16 *)src + c.x, c.w);
 			src += guest_surface->pitch;
 			dst += host_surface->pitch >> 2;
 		}
@@ -1703,7 +1710,7 @@ static bool create_sdl_surfaces(int width, int height, int depth, int pitch)
 #endif
 			break;
 		case VIDEO_DEPTH_16BIT:
-			guest_surface = SDL_CreateSurface(width, height, SDL_GetPixelFormatForMasks(16, 0xf800, 0x07e0, 0x001f, 0));
+			guest_surface = SDL_CreateSurface(width, height, thousands_format());
 			break;
 		case VIDEO_DEPTH_32BIT:
 #ifdef ENABLE_VOSF

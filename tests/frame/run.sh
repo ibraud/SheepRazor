@@ -4,6 +4,9 @@
 #   - the frame conversions (frame_convert.h) against SDL_BlitSurface, which
 #     they replace on the way to the screen. Needs SDL 3 (pkg-config sdl3).
 #     "run.sh time" also prints microseconds a frame for both;
+#   - Thousands from the guest's words through the blitter the display picks
+#     (video_blit.cpp) and the row conversion, against the colours the guest
+#     means;
 #   - the frame compare (frame_compare.h);
 #   - the table made of the guest's gamma ramp (gamma_ramp.h);
 #   - the copy of the frame into texture memory, and two buffers written
@@ -16,6 +19,9 @@ inc=../../SheepRazor/src/include
 src=../../SheepRazor/src/video
 c++ -std=c++11 -O2 -Wall -I$inc $(pkg-config --cflags sdl3) -o "${out}_convert" test_convert.cpp $(pkg-config --libs sdl3)
 SDL_VIDEO_DRIVER=dummy "${out}_convert" "$@"
+b2=../../BasiliskII/src
+c++ -std=c++11 -O2 -Wall -Iblit -I$b2/include -I$b2/CrossPlatform -I$inc -o "${out}_thousands" test_thousands.cpp $b2/CrossPlatform/video_blit.cpp
+"${out}_thousands"
 c++ -std=c++11 -O2 -Wall -I$inc -o "${out}_compare" test_compare.cpp $src/frame_compare.cpp
 "${out}_compare"
 c++ -std=c++11 -O2 -Wall -I$inc -o "${out}_gamma" test_gamma.cpp $src/gamma_ramp.cpp

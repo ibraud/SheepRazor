@@ -44,7 +44,7 @@ int main(int argc, char **argv)
 #endif
 	const int W = 65536 + 37, H = 2;
 	SDL_Surface *host = SDL_CreateSurface(W, H, SDL_PIXELFORMAT_ARGB8888);
-	SDL_Surface *g16 = SDL_CreateSurface(W, H, SDL_PIXELFORMAT_RGB565);
+	SDL_Surface *g16 = SDL_CreateSurface(W, H, SDL_PIXELFORMAT_XRGB1555);
 	SDL_Surface *g8 = SDL_CreateSurface(W, H, SDL_PIXELFORMAT_INDEX8);
 	SDL_Palette *pal = SDL_CreatePalette(256);
 	if (!host || !g16 || !g8 || !pal) {
@@ -61,15 +61,15 @@ int main(int argc, char **argv)
 	SDL_BlitSurface(g16, NULL, host, NULL);
 	// SDL 3.2 widens a field differently (the floor of v * 255 / 31, so blue 4
 	// gives 0x20, not 0x21); later versions repeat the top bits, as here. With
-	// such an SDL the rows are checked against rgb565_pixel instead.
-	if (((const uint32_t *)host->pixels)[4] != frame_convert::rgb565_pixel(4)) {
+	// such an SDL the rows are checked against rgb555_pixel instead.
+	if (((const uint32_t *)host->pixels)[4] != frame_convert::rgb555_pixel(4)) {
 		const int v = SDL_GetVersion();
-		printf("note: SDL %d.%d.%d widens Thousands another way (blue 4 gives %08x); checking against rgb565_pixel\n",
+		printf("note: SDL %d.%d.%d widens Thousands another way (blue 4 gives %08x); checking against rgb555_pixel\n",
 			SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v), ((const uint32_t *)host->pixels)[4]);
 		for (int y = 0; y < H; y++)
 			for (int x = 0; x < W; x++)
 				((uint32_t *)((uint8_t *)host->pixels + y * host->pitch))[x] =
-					frame_convert::rgb565_pixel(((const uint16_t *)((uint8_t *)g16->pixels + y * g16->pitch))[x]);
+					frame_convert::rgb555_pixel(((const uint16_t *)((uint8_t *)g16->pixels + y * g16->pitch))[x]);
 	}
 	static const int widths[] = { W, 1, 7, 15, 16, 17, 31, 33, 640, 1023 };
 	for (int y = 0; y < H; y++)
@@ -79,7 +79,7 @@ int main(int argc, char **argv)
 				const uint16_t *s = (const uint16_t *)((uint8_t *)g16->pixels + y * g16->pitch) + x0;
 				const uint32_t *want = (const uint32_t *)((uint8_t *)host->pixels + y * host->pitch) + x0;
 				std::fill(out.begin(), out.end(), 0x12345678);
-				frame_convert::rgb565_row(&out[8], s, w);
+				frame_convert::rgb555_row(&out[8], s, w);
 				for (int x = 0; x < w; x++)
 					if (out[8 + x] != want[x])
 						fail("Thousands", w, x0, x, out[8 + x], want[x]);
@@ -89,9 +89,9 @@ int main(int argc, char **argv)
 	for (uint32_t v = 0; v < 65536; v++) {
 		uint16_t one = v;
 		uint32_t got;
-		frame_convert::rgb565_row(&got, &one, 1);
-		if (got != frame_convert::rgb565_pixel(v))
-			fail("Thousands, one pixel", 1, 0, v, got, frame_convert::rgb565_pixel(v));
+		frame_convert::rgb555_row(&got, &one, 1);
+		if (got != frame_convert::rgb555_pixel(v))
+			fail("Thousands, one pixel", 1, 0, v, got, frame_convert::rgb555_pixel(v));
 	}
 
 	// 256 colours: every index, under a grey ramp and random palettes
@@ -152,7 +152,7 @@ int main(int argc, char **argv)
 		for (int k = 0; k < 2; k++) {
 			const int w = sizes[k][0], h = sizes[k][1], rep = 100;
 			SDL_Surface *th = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
-			SDL_Surface *t16 = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGB565);
+			SDL_Surface *t16 = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_XRGB1555);
 			SDL_Surface *t8 = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_INDEX8);
 			std::vector<uint32_t> t32((size_t)w * h), o32((size_t)w * h);
 			uint32_t lut[256];
@@ -167,7 +167,7 @@ int main(int argc, char **argv)
 			double t1 = us();
 			for (int r = 0; r < rep; r++)
 				for (int y = 0; y < h; y++)
-					frame_convert::rgb565_row((uint32_t *)((uint8_t *)th->pixels + y * th->pitch), (const uint16_t *)((uint8_t *)t16->pixels + y * t16->pitch), w);
+					frame_convert::rgb555_row((uint32_t *)((uint8_t *)th->pixels + y * th->pitch), (const uint16_t *)((uint8_t *)t16->pixels + y * t16->pitch), w);
 			double t2 = us();
 			for (int r = 0; r < rep; r++) SDL_BlitSurface(t8, NULL, th, NULL);
 			double t3 = us();
