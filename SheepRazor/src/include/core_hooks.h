@@ -72,6 +72,10 @@ struct NewWorldHooks {
 	// The I/O chip's address for the Name Registry's "mac-io" node; 0
 	// without the pseudo-kernel: no node
 	uint32 (*macio_base)(void);
+
+	// A native context that an interrupt ended is kept, to run again
+	// where it stopped: guest code is stopped mid-way (GuestHeapCall)
+	bool (*context_kept)(void);
 };
 
 // How many addresses and interrupts the sound chip's node has

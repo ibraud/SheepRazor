@@ -105,7 +105,8 @@ static const NewWorldHooks pk_stand_in = {
 	pk_start, pk_no, pk_registers, pk_syscall, pk_interrupt, pk_nothing, pk_zero, pk_flag, pk_nothing, pk_prime_time, pk_no,
 	pk_no, pk_member, pk_zero, pk_member, pk_no, pk_nothing,
 	pk_no,
-	pk_zero
+	pk_zero,
+	pk_no
 };
 
 // The start-up search for a network disk, as the ROM files have it: its

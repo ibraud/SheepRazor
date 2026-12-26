@@ -124,6 +124,7 @@ extern void exit_emul_ppc(void);							// Dispose of it
 extern void emul_ppc(uint32 start);							// Run it from a guest address (does not return)
 extern void FlushCodeCache(uintptr start, uintptr end);		// Invalidate emulator caches
 extern void GetGuestRegisters(uint32 r[5]);					// pc, lr, ctr, r1, r2 (a sample, for testctl)
+extern int GuestInterruptDepth(void);						// Interrupts the CPU glue took from native code or an EmulOp, being handled
 #endif
 extern void ExecuteNative(int selector);					// Execute native code from EMUL_OP routine (real mode switch)
 

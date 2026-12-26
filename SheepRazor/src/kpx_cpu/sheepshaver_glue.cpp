@@ -3239,6 +3239,17 @@ static void keep_interrupt(void)
 		interrupt_kept_since = 0;
 }
 
+// Interrupts taken from native code or an EmulOp below, being handled:
+// their handlers, and the VBL and deferred tasks run as they end, run
+// inside (GuestHeapCall). One taken in the 68k emulator is only posted
+// to it here, and is not counted.
+static int guest_interrupt_depth = 0;
+
+int GuestInterruptDepth(void)
+{
+	return guest_interrupt_depth;
+}
+
 void HandleInterrupt(powerpc_registers *r)
 {
 #ifdef USE_SDL_VIDEO
@@ -3311,10 +3322,12 @@ void HandleInterrupt(powerpc_registers *r)
       
 			// Execute nanokernel interrupt routine (this will activate the 68k emulator)
 			DisableInterrupt();
+			guest_interrupt_depth++;
 			if (ROMType == ROMTYPE_NEWWORLD)
 				ppc_cpu->interrupt(ROMBase + 0x312b1c);
 			else
 				ppc_cpu->interrupt(ROMBase + 0x312a3c);
+			guest_interrupt_depth--;
 		} else {
 			// In the nanokernel: keep the request until it has left
 			keep_interrupt();
@@ -3344,7 +3357,9 @@ void HandleInterrupt(powerpc_registers *r)
 				M68K_RTS >> 8, M68K_RTS & 0xff	// @1
 			};
 			BUILD_SHEEPSHAVER_PROCEDURE(proc);
+			guest_interrupt_depth++;
 			Execute68k(proc, &r);
+			guest_interrupt_depth--;
 			WriteMacInt32(XLM_68K_R25, old_r25);		// Restore interrupt level
 #else
 			// Only update cursor
@@ -3559,6 +3574,8 @@ void Execute68k(uint32 pc, M68kRegisters *r)
 
 void Execute68kTrap(uint16 trap, M68kRegisters *r)
 {
+	if (GuestTrapUsesHeap(trap))
+		GuestHeapCall("Execute68kTrap()", trap);
 	SheepVar proc_var(4);
 	uint32 proc = proc_var.addr();
 	WriteMacInt16(proc, trap);

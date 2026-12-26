@@ -156,6 +156,15 @@ struct PkKeptVectors {
 		for (int i = 0; i < SLOTS; i++)
 			slot[i].have = false;
 	}
+
+	// True while any context is kept: guest code stopped mid-way
+	bool holds(void) const
+	{
+		for (int i = 0; i < SLOTS; i++)
+			if (slot[i].have)
+				return true;
+		return false;
+	}
 };
 
 extern PkMp &pk_mp_services(void);

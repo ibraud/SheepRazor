@@ -742,6 +742,13 @@ bool PkSliceDue(void)
 	return pk_mp.alarm_passed();
 }
 
+// A native context an interrupt ended (preempt_alt) has not run again:
+// the code it stopped, which may be the Memory Manager's, is unfinished
+static bool PkContextKept(void)
+{
+	return pk_kept.holds();
+}
+
 void PkHandleInterrupt(powerpc_registers *r, bool nested)
 {
 	pk_host.enter(r, pk_live ? pk_live : r);
@@ -801,7 +808,8 @@ void PkRegister(void)
 		AwacsDbdmaIrqPending,
 		AwacsDbdmaInterrupt,
 		PkSliceDue,
-		PkMacIOBase
+		PkMacIOBase,
+		PkContextKept
 	};
 	core_hooks::RegisterNewWorld(&hooks);
 }

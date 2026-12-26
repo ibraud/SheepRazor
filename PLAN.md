@@ -861,6 +861,19 @@ with the fix (11 forced; 24 of 24 starts reached the Finder). The
 test's four counts now all reach their end, as three of the four did in
 every start before.
 
+**Heap calls at interrupt time** (`fix/interrupt-level-alloc-check`,
+2026-12-25). The emulator's calls into the guest's Memory Manager
+(`Mac_sysalloc`, `Mac_sysfree`, FindLibSymbol, the OS traps that allocate,
+the Ethernet driver's fallbacks, the gamepad's InputSprocket calls) say
+when they come in `emul_op_irq`, inside an interrupt taken from native
+code or an EmulOp, or while the pseudo-kernel keeps a native context
+(`GuestHeapCall`, `macos_util.cpp`); strict mode stops there. It found
+the Ethernet driver's NewPtrSys again when that was sent back to the
+heap, and nothing else in boots and programs on 9.0.4, 9.2.2 and 8.6.
+The gamma tables, AWACS and the gamepad's interrupt work make no such
+call; 9.2.2 keeps 60 ticks a second under a Toolbox loop. Not seen: an
+interrupt taken in the 68k emulator.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.

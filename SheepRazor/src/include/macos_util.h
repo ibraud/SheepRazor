@@ -2,6 +2,7 @@
  *  macos_util.h - MacOS definitions/utility functions
  *
  *  SheepShaver (C) Christian Bauer and Marc Hellwig
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -361,6 +362,8 @@ extern uint32 TimeToMacTime(time_t t);					// Convert time_t value to MacOS time
 extern time_t MacTimeToTime(uint32 t);				// Convert MacOS time to time_t value
 extern uint32 Mac_sysalloc(uint32 size);				// Allocate block in MacOS system heap zone
 extern void Mac_sysfree(uint32 addr);					// Release block occupied by the nonrelocatable block p
+extern void GuestHeapCall(const char *what, uint32 detail);	// The emulator calls the guest's Memory Manager: logs it at interrupt time
+extern bool GuestTrapUsesHeap(uint16 trap);			// An OS trap that can move or allocate memory
 
 // Construct four-character-code from string
 #define FOURCC(a,b,c,d) (((uint32)(a) << 24) | ((uint32)(b) << 16) | ((uint32)(c) << 8) | (uint32)(d))

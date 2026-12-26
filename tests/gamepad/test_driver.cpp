@@ -22,6 +22,7 @@
 #include "cpu_emulation.h"
 #include "thunks.h"
 #include "prefs.h"
+#include "macos_util.h"
 #include "gamepad.h"
 #include "gamepad_model.h"
 #include "gamepad_host.h"
@@ -155,8 +156,22 @@ static std::string hex_bytes(uint32 addr, uint32 n)
 
 static uint32 r12(uint32 call) { return GAMEPAD_STUB_LAYOUT << GAMEPAD_STUB_LAYOUT_SHIFT | call; }
 
+// The calls that allocate or free in the guest, and the checks the driver
+// made before them (GuestHeapCall), over the whole run
+static int isp_heap_calls = 0, heap_checks = 0;
+
+void GuestHeapCall(const char *, uint32)
+{
+	heap_checks++;
+}
+
 static uint32 isp(uint32 tvect, uint32 a1 = 0, uint32 a2 = 0, uint32 a3 = 0, uint32 a4 = 0)
 {
+	switch (tvect - IMPORT) {
+	case ISP_DEVICE_NEW: case ISP_ELEMENT_NEW: case ISP_DEVICE_DISPOSE:
+		isp_heap_calls++;
+		break;
+	}
 	switch (tvect - IMPORT) {
 	case ISP_GET_VERSION:
 		say("GetVersion");
@@ -530,6 +545,8 @@ int main()
 	test_needs_and_values();
 	test_other_selectors();
 	test_unplug();
+	check(isp_heap_calls > 0 && heap_checks == isp_heap_calls,
+		"each ISpDevice_New, ISpElement_New and ISpDevice_Dispose comes after the interrupt-time check");
 	printf("%s, %d checks, %d failed\n", failures ? "FAIL" : "PASS", checks, failures);
 	return failures ? 1 : 0;
 }
