@@ -2917,39 +2917,75 @@ int sheepshaver_cpu::altivec_self_test()
  *  routine runs N times, to see that only the first fault gets a line;
  *  SS_FAULT_ADDR=HEX is another address for the load or store, and
  *  SS_FAULT_OP=NAME another instruction for it (the table below; the
- *  default is lwz or stw). A load that is stepped over must leave 0 in
- *  what it loads into, with the JIT on and off.
+ *  default is lwz or stw). With the JIT on and off, a load that is
+ *  stepped over must leave 0 in what it loads into (an AltiVec element
+ *  load in that element alone), an update form the address it used in
+ *  its base register, and nothing else may change.
  *  "recovered" reports a fault the emulator recovers from by itself.
  */
 
-// The address is in r4; loads go to r5, r30 and r31 (lmw), f1 or v1
+// The address is in r4 (r6 is 8, for the indexed update forms); loads go
+// to r5, r30 and r31 (lmw), f1, or v1 or one element of it. An update
+// form leaves the address it used in r4 (8 on from the one given), as an
+// update form whose access was done does.
+enum fault_test_dest { FT_STORE, FT_GPR, FT_GPRS, FT_FPR, FT_VR, FT_VR_BYTE, FT_VR_HALF, FT_VR_WORD };
 static const struct fault_test_op {
 	const char *name;
 	bool load;
 	uint32 op;
+	fault_test_dest dest;
+	bool update;
 } fault_test_ops[] = {
-	{ "lwz",	true,	0x80a40000 },	// lwz r5,0(r4)
-	{ "lbz",	true,	0x88a40000 },
-	{ "lha",	true,	0xa8a40000 },
-	{ "lmw",	true,	0xbbc40000 },	// lmw r30,0(r4)
-	{ "lwbrx",	true,	0x7ca0242c },	// lwbrx r5,0,r4
-	{ "lhbrx",	true,	0x7ca0262c },
-	{ "lswi",	true,	0x7ca424aa },	// lswi r5,r4,4
-	{ "lwarx",	true,	0x7ca02028 },
-	{ "lfs",	true,	0xc0240000 },	// lfs f1,0(r4)
-	{ "lfd",	true,	0xc8240000 },
-	{ "lvx",	true,	0x7c2020ce },	// lvx v1,0,r4
-	{ "lvewx",	true,	0x7c20208e },
+	{ "lwz",	true,	0x80a40000, FT_GPR },	// lwz r5,0(r4)
+	{ "lbz",	true,	0x88a40000, FT_GPR },
+	{ "lhz",	true,	0xa0a40000, FT_GPR },
+	{ "lha",	true,	0xa8a40000, FT_GPR },
+	{ "lwzu",	true,	0x84a40008, FT_GPR, true },	// lwzu r5,8(r4)
+	{ "lbzu",	true,	0x8ca40008, FT_GPR, true },
+	{ "lhzu",	true,	0xa4a40008, FT_GPR, true },
+	{ "lhau",	true,	0xaca40008, FT_GPR, true },
+	{ "lwzx",	true,	0x7ca0202e, FT_GPR },	// lwzx r5,0,r4
+	{ "lwzux",	true,	0x7ca4306e, FT_GPR, true },	// lwzux r5,r4,r6
+	{ "lmw",	true,	0xbbc40000, FT_GPRS },	// lmw r30,0(r4)
+	{ "lwbrx",	true,	0x7ca0242c, FT_GPR },	// lwbrx r5,0,r4
+	{ "lhbrx",	true,	0x7ca0262c, FT_GPR },
+	{ "lswi",	true,	0x7ca424aa, FT_GPR },	// lswi r5,r4,4
+	{ "lwarx",	true,	0x7ca02028, FT_GPR },
+	{ "lfs",	true,	0xc0240000, FT_FPR },	// lfs f1,0(r4)
+	{ "lfd",	true,	0xc8240000, FT_FPR },
+	{ "lfsu",	true,	0xc4240008, FT_FPR, true },	// lfsu f1,8(r4)
+	{ "lfdu",	true,	0xcc240008, FT_FPR, true },
+	{ "lfsx",	true,	0x7c20242e, FT_FPR },	// lfsx f1,0,r4
+	{ "lfdux",	true,	0x7c2434ee, FT_FPR, true },	// lfdux f1,r4,r6
+	{ "lvx",	true,	0x7c2020ce, FT_VR },	// lvx v1,0,r4
+	{ "lvxl",	true,	0x7c2022ce, FT_VR },
+	{ "lvebx",	true,	0x7c20200e, FT_VR_BYTE },
+	{ "lvehx",	true,	0x7c20204e, FT_VR_HALF },
+	{ "lvewx",	true,	0x7c20208e, FT_VR_WORD },
 	{ "stw",	false,	0x90a40000 },	// stw r5,0(r4)
 	{ "stb",	false,	0x98a40000 },
+	{ "sth",	false,	0xb0a40000 },
+	{ "stwu",	false,	0x94a40008, FT_STORE, true },	// stwu r5,8(r4)
+	{ "stbu",	false,	0x9ca40008, FT_STORE, true },
+	{ "sthu",	false,	0xb4a40008, FT_STORE, true },
+	{ "stwx",	false,	0x7ca0212e },	// stwx r5,0,r4
+	{ "stwux",	false,	0x7ca4316e, FT_STORE, true },	// stwux r5,r4,r6
 	{ "stmw",	false,	0xbfc40000 },	// stmw r30,0(r4)
 	{ "stwbrx",	false,	0x7ca0252c },
 	{ "sthbrx",	false,	0x7ca0272c },
 	{ "stswi",	false,	0x7ca425aa },	// stswi r5,r4,4
 	{ "stfs",	false,	0xd0240000 },	// stfs f1,0(r4)
 	{ "stfd",	false,	0xd8240000 },
+	{ "stfsu",	false,	0xd4240008, FT_STORE, true },	// stfsu f1,8(r4)
+	{ "stfdu",	false,	0xdc240008, FT_STORE, true },
+	{ "stfdx",	false,	0x7c2025ae },	// stfdx f1,0,r4
+	{ "stfiwx",	false,	0x7c2027ae },
 	{ "stvx",	false,	0x7c2021ce },	// stvx v1,0,r4
+	{ "stvxl",	false,	0x7c2023ce },
+	{ "stvebx",	false,	0x7c20210e },
+	{ "stvehx",	false,	0x7c20214e },
 	{ "stvewx",	false,	0x7c20218e },
+	{ "dcbz",	false,	0x7c0027ec },	// dcbz 0,r4
 };
 
 int sheepshaver_cpu::fault_self_test(const char *what)
@@ -2964,6 +3000,7 @@ int sheepshaver_cpu::fault_self_test(const char *what)
 	const bool load = strcmp(what, "load") == 0;
 	const char *name = what;
 	uint32 op;
+	const fault_test_op *t = NULL;
 	if (strcmp(what, "illegal") == 0)
 		op = 0x00000000;
 	else if (strcmp(what, "trap") == 0)
@@ -2971,7 +3008,6 @@ int sheepshaver_cpu::fault_self_test(const char *what)
 	else if (load || strcmp(what, "store") == 0) {
 		const char *wanted = getenv("SS_FAULT_OP");
 		name = wanted ? wanted : (load ? "lwz" : "stw");
-		const fault_test_op *t = NULL;
 		for (size_t i = 0; i < sizeof(fault_test_ops) / sizeof(fault_test_ops[0]); i++)
 			if (strcmp(fault_test_ops[i].name, name) == 0 && fault_test_ops[i].load == load)
 				t = &fault_test_ops[i];
@@ -2984,8 +3020,8 @@ int sheepshaver_cpu::fault_self_test(const char *what)
 		// Compiled code makes lvx with an SSE load, which the handler
 		// steps over on Linux x86-64 only (AGENTS.md, guest faults):
 		// elsewhere the emulator ends at it
-		if (strcmp(name, "lvx") == 0 && PrefsFindBool("jit")) {
-			fprintf(stderr, "FAULT-TEST: not run: on this host the fault handler cannot step over the vector load that compiled code makes for lvx\n");
+		if (t->dest == FT_VR && PrefsFindBool("jit")) {
+			fprintf(stderr, "FAULT-TEST: not run: on this host the fault handler cannot step over the vector load that compiled code makes for %s\n", name);
 			return 0;
 		}
 #endif
@@ -3001,11 +3037,12 @@ int sheepshaver_cpu::fault_self_test(const char *what)
 	WriteMacInt32(code, op);
 	WriteMacInt32(code + 4, 0x38600055);	// li r3,0x55
 	WriteMacInt32(code + 8, 0x4e800020);	// blr
-	const uint32 r30 = gpr(30), r31 = gpr(31);
-	bool loaded_zero = true;
+	const uint32 r6 = gpr(6), r30 = gpr(30), r31 = gpr(31);
+	bool results_right = true;
 	for (int i = 0; i < runs; i++) {
 		gpr(3) = 0;
 		gpr(4) = nowhere;
+		gpr(6) = 8;
 		gpr(5) = gpr(30) = gpr(31) = 0x5a5a5a5a;
 		fpr_dw(1) = UVAL64(0x5a5a5a5a5a5a5a5a);
 		for (int j = 0; j < 4; j++)
@@ -3013,32 +3050,46 @@ int sheepshaver_cpu::fault_self_test(const char *what)
 		execute_ppc(code);
 		if (gpr(3) != 0x55)
 			break;
-		// What the load would have written, and nothing else, is 0
-		if (load) {
-			const bool to_fpr = strcmp(name, "lfs") == 0 || strcmp(name, "lfd") == 0;
-			const bool to_vr = strcmp(name, "lvx") == 0, to_vr_word = strcmp(name, "lvewx") == 0;
-			const bool to_many = strcmp(name, "lmw") == 0;
-			const bool to_gpr = !to_fpr && !to_vr && !to_vr_word && !to_many;
-			bool ok = gpr(5) == (to_gpr ? 0 : 0x5a5a5a5a)
-				&& gpr(30) == (to_many ? 0 : 0x5a5a5a5a) && gpr(31) == (to_many ? 0 : 0x5a5a5a5a)
-				&& fpr_dw(1) == (to_fpr ? 0 : UVAL64(0x5a5a5a5a5a5a5a5a));
-			for (int j = 0; j < 4; j++)		// lvewx: the word at the address's place in its 16 bytes
-				ok = ok && vr(1).w[j] == ((to_vr || (to_vr_word && j == (int)((nowhere >> 2) & 3))) ? 0 : 0x5a5a5a5a);
-			if (!ok && loaded_zero) {
-				loaded_zero = false;
-				fprintf(stderr, "FAULT-TEST: FAILED: the skipped %s left r5 = %08x, r30 = %08x, r31 = %08x, f1 = %016llx, v1 = %08x %08x %08x %08x\n",
-					name, gpr(5), gpr(30), gpr(31), (unsigned long long)fpr_dw(1), vr(1).w[0], vr(1).w[1], vr(1).w[2], vr(1).w[3]);
+		// What the load would have written, and nothing else, is 0; an
+		// update form leaves the address it used in r4
+		if (t != NULL) {
+			const uint32 ea = nowhere + (t->update ? 8 : 0);
+			uint32 v1[4];
+			for (int j = 0; j < 4; j++)
+				v1[j] = t->dest == FT_VR ? 0 : 0x5a5a5a5a;
+			// An element load: the element at the address's place in its
+			// 16 bytes (w[0] holds the bytes at 0 to 3, the one at 0 its
+			// most significant)
+			const int w = (ea >> 2) & 3;
+			if (t->dest == FT_VR_WORD)
+				v1[w] = 0;
+			else if (t->dest == FT_VR_HALF)
+				v1[w] &= ~(0xffff0000u >> (8 * (ea & 2)));
+			else if (t->dest == FT_VR_BYTE)
+				v1[w] &= ~(0xff000000u >> (8 * (ea & 3)));
+			bool ok = gpr(5) == (t->dest == FT_GPR ? 0 : 0x5a5a5a5a)
+				&& gpr(30) == (t->dest == FT_GPRS ? 0 : 0x5a5a5a5a) && gpr(31) == (t->dest == FT_GPRS ? 0 : 0x5a5a5a5a)
+				&& fpr_dw(1) == (t->dest == FT_FPR ? 0 : UVAL64(0x5a5a5a5a5a5a5a5a))
+				&& gpr(4) == (t->update ? ea : nowhere);
+			for (int j = 0; j < 4; j++)
+				ok = ok && vr(1).w[j] == v1[j];
+			if (!ok && results_right) {
+				results_right = false;
+				fprintf(stderr, "FAULT-TEST: FAILED: the skipped %s left r4 = %08x, r5 = %08x, r30 = %08x, r31 = %08x, f1 = %016llx, v1 = %08x %08x %08x %08x\n",
+					name, gpr(4), gpr(5), gpr(30), gpr(31), (unsigned long long)fpr_dw(1), vr(1).w[0], vr(1).w[1], vr(1).w[2], vr(1).w[3]);
 			}
 		}
 	}
 	const bool went_on = gpr(3) == 0x55;
+	gpr(6) = r6;
 	gpr(30) = r30;
 	gpr(31) = r31;
 	fprintf(stderr, "FAULT-TEST: %s at %08x stepped over, r3 = %x\n", what, code, went_on ? 0x55 : gpr(3));
-	if (load && went_on && loaded_zero)
-		fprintf(stderr, "FAULT-TEST: the skipped %s loaded 0\n", name);
+	if (t != NULL && went_on && results_right)
+		fprintf(stderr, "FAULT-TEST: the skipped %s %s%s\n", name, load ? "loaded 0" : "changed no register",
+			t->update ? ", and left the address in r4" : "");
 	FaultSummary();
-	return went_on && loaded_zero ? 0 : 1;
+	return went_on && results_right ? 0 : 1;
 }
 
 /*

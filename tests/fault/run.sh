@@ -7,10 +7,13 @@
 # fault the emulator recovers from by itself (recovered) and a
 # pseudo-kernel halt (SS_PK_TEST=halt). The load and the store are also
 # made with each other kind of instruction (SS_FAULT_OP=lfd and so on:
-# bytes, byte-reversed, multiple, string, FP, AltiVec), since the JIT
-# makes each its own way. A load that is stepped over must leave 0 in
-# its register, with the JIT on and off: the emulator says so, and exits
-# with status 1 if not.
+# bytes, halves, byte-reversed, indexed, update, multiple, string, FP,
+# AltiVec and its elements, dcbz), since the JIT makes each its own way.
+# A load that is stepped over must leave 0 in its register (in an
+# AltiVec element load, in that element alone), an update form the
+# address it used in its base register, and nothing else may change,
+# with the JIT on and off: the emulator says so, and exits with status 1
+# if not.
 #
 # - Release mode (the default build's default): a line for the first
 #   fault at a place, then on; a thousand faults at one place, one line.
@@ -187,10 +190,16 @@ for jit in false true; do
 	run_case illegal "$jit" quit "ignoreillegal false"
 	run_case load "$jit" quit "ignoresegv false"
 	# The other loads and stores
-	for op in lbz lha lmw lwbrx lhbrx lswi lwarx lfs lfd lvx lvewx; do
+	for op in lbz lhz lha lwzu lbzu lhzu lhau lwzx lwzux lmw lwbrx lhbrx lswi lwarx \
+		lfs lfd lfsu lfdu lfsx lfdux lvx lvxl lvebx lvehx lvewx; do
 		run_case load "$jit" on "" SS_FAULT_OP=$op
 	done
-	for op in stb stmw stwbrx sthbrx stswi stfs stfd stvx stvewx; do
+	# An element load at an address that picks another element
+	for op in lvebx lvehx lvewx; do
+		run_case load "$jit" on "" SS_FAULT_OP=$op SS_FAULT_ADDR=e0000007
+	done
+	for op in stb sth stwu stbu sthu stwx stwux stmw stwbrx sthbrx stswi \
+		stfs stfd stfsu stfdu stfdx stfiwx stvx stvxl stvebx stvehx stvewx dcbz; do
 		run_case store "$jit" on "" SS_FAULT_OP=$op
 	done
 	run_case load "$jit" strict "strict true" SS_FAULT_OP=lfd
