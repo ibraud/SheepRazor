@@ -1099,8 +1099,10 @@ Then the seamless front end, and the M1–M4 checks.
     visualizer.
   - Pseudo-kernel: `save_cb` and `load_cb` are 12.6% while a window is
     dragged on 9.2.2.
-  - Host FP flag calls (fenv) are 4.4% in the visualizer and 7.0% in the
-    Quake III demo on Apple silicon.
+  - Host FP flag calls (fenv) were 4.4% in the visualizer and 7.0% in
+    the Quake III demo on Apple silicon. Done on AArch64 hosts
+    (2026-12-25): they read FPSR inline and write it only when a flag
+    is raised; the Quake III timedemo is 2.2% faster on Apple silicon.
   - OpenGL pictures shown without the read-back ("fix 4"): the read-back
     and the write into the frame are 5 to 9% on Windows and 20 to 35% on
     a Raspberry Pi 5.
@@ -5833,13 +5835,19 @@ library in a 9.2.2 guest and the tests repeat the calls with no guest
   vertex's extra values (`gpu::VertexMore`) go in a second vertex
   buffer, or inside `gpu::Cover` for a draw by coverage. The measured
   answers of Apple's library are out of the tree (`GL_APPLE_DIR`).
-  Open: against the tree before the four, gltest bench is 1.0%
-  (immediate) to 3.2% (clipped) slower, from the vertex record (`Vtx`),
-  112 bytes where it was 84. Taking the back colours out of it (they
-  differ from the front ones only under two-sided lighting) would bring
-  it back. The Quake III timedemo is 9.5% faster with the names given
-  now (it draws locked arrays), and 3% slower with only the names of
-  before. The numbers are in the commit messages.
+  Against the tree before the four, gltest bench was 1.0% (immediate)
+  to 3.2% (clipped) slower, from the vertex record (`Vtx`), 112 bytes
+  where it was 84. Fixed (2026-12-25): the back colours of two-sided
+  lighting are in a record of their own (`VtxBack`), `Vtx` is 84 bytes
+  again, and gltest bench is up to 3.3% faster on Direct3D 12 and 5.1%
+  on the Pi. Padding `Vtx` to 96 gave 0.4 to 3.7% of that back on the
+  Pi, and is not done. Feedback's own record (`FVtx`) is padded to 112
+  bytes: at 100, glRenderMode's cases on the Pi were 6 to 9% slower than
+  before in the whole guest bench, though 0.7% alone (cause not known).
+  Left: they are still 0.7 to 1.4% slower there. The Quake III timedemo
+  is 9.5% faster with the names given now (it draws locked arrays), and
+  3% slower with only the names of before. The numbers are in the commit
+  messages.
 - *The imaging subset (2026-12-23; `gl_imaging.h`, `gl_imaging.cpp`,
   `tests/opengl/test_imaging.cpp`)*: colour tables, convolution (1D, 2D,
   separable; the three border modes), the colour matrix and its stack,
@@ -5913,8 +5921,15 @@ new baseline finds no case slower. Against the first baselines:
   on Linux x86-64 and 0.0143 on the Mac; baselines retaken. Draws that
   use one of those parts still pay for all of them (on the Pi 12.6 to
   18.7 ns: a combiner, a 3D texture, a secondary colour, a logic op, a
-  stipple, GL_POLYGON_SMOOTH). Next, in the performance pass: a lean
-  combiner variant, and the sampling by hand in a variant of its own.
+  stipple, GL_POLYGON_SMOOTH). Since 2026-12-25 the whole shader and
+  the combiners' also come without the sampling by hand, for draws
+  whose units all sample with the sampler (`sampled_draw()`; key bits
+  61 to 63 hold the variant): on the Pi those draws are 2.3 to 3.9
+  times faster (a combiner 18.4 to 7.9 ns a pixel), with no change on
+  Metal, Direct3D 12 or Vulkan on NVIDIA.
+- Texture images of unsigned bytes go in as bytes, without floats
+  (2026-12-25): uploads take half the time on the Mac and a fortieth
+  on 32-bit Windows.
 - A clear between draws of one frame costs a tenth of before on the
   Mac and the Linux hosts.
 - glPushAttrib with glPopAttrib costs 0.1 us more than before the last
