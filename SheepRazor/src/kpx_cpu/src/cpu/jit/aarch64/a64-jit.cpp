@@ -25,7 +25,8 @@
  *  can be unlinked (see the block address cache). Guest stores over
  *  compiled code drop it (see ppc_jit_code_lines). The instruction
  *  cache is invalidated over the code written, not over the whole cache
- *  when there is much of it (a64-jit-written.h).
+ *  when there is much of it (a64-jit-written.h). A block that ends in
+ *  bc keeps the register cache (SS_JIT_REGCACHE_BC).
  *  ppc_jit_aarch64_invalidate_range() has the name and purpose of a function
  *  in Ken Hawkins' SheepStation; the code here is written for this tree.
  */
@@ -584,17 +585,6 @@ static bool opcode_may_touch_guest_memory(uint32_t op) {
 	return false;
 }
 
-/* SS_JIT_REGCACHE_BC=0: a block with a bc in reach of the scan below
- * gets no register cache, as before 2026-12-25 */
-static bool jit_regcache_bc_enabled(void) {
-	static int on = -1;
-	if (on < 0) {
-		const char *e = getenv("SS_JIT_REGCACHE_BC");
-		on = !(e && e[0] == '0');
-	}
-	return on;
-}
-
 /* RA gate: the register cache is path-insensitive, so it is used only
  * where every runtime path through the block sees the same mapping.
  * Guest-memory accesses are allowed: a flush+reset barrier is emitted
@@ -606,7 +596,8 @@ static bool jit_regcache_bc_enabled(void) {
  * the mapping, so the second exit writes back what the first did), so
  * it ends the scan as b, blr, bclr and bcctr do. Before 2026-12-25 it
  * turned the cache off for the whole block, a rule from when a bc could
- * branch within its block. */
+ * branch within its block; SS_JIT_REGCACHE_BC=0 brings that back
+ * (jit_regcache_bc_enabled()). */
 static bool block_allows_register_allocation(uint32_t pc, const uint8_t *host_base, uint32_t guest_base, size_t region_size) {
 	uint32_t cur_pc = pc;
 	const uint64_t guest_end = (uint64_t)guest_base + region_size;

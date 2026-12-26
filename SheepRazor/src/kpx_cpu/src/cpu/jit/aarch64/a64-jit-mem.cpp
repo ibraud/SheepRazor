@@ -35,8 +35,15 @@ static void emit_guarded_load_zero_invalid(int ea_reg, int dst_reg, int load_kin
 	 * its second argument, the register's old value; it is still passed, so
 	 * that the emitted code is as it was. RA-enabled memory blocks emit a
 	 * flush+reset barrier before every guest-memory instruction, so the register struct is
-	 * authoritative across this helper call; x21-x28 are callee-saved by the AArch64 ABI. */
-	emit_load_gpr(dst_reg, ppc_dst_reg);                     /* x1 = old_value (helper arg1) */
+	 * authoritative across this helper call; x21-x28 are callee-saved by the AArch64 ABI.
+	 * The old value is read from the struct, not through the register
+	 * cache: this code runs on one of the two paths only, and a cache
+	 * load here would give the register a slot on that path alone.
+	 * SS_JIT_REGCACHE_BC=0 reads it through the cache, as before. */
+	if (jit_regcache_bc_enabled())
+		a64_ldr_w_imm(dst_reg, RSTATE, PPCR_GPR(ppc_dst_reg)); /* x1 = old_value (helper arg1) */
+	else
+		emit_load_gpr(dst_reg, ppc_dst_reg);
 	emit_load_imm32(RTMP2, (int32_t)load_kind);              /* x2 = load_kind */
 	emit_load_imm64(RTMP4, (uint64_t)(uintptr_t)sheepshaver_jit_safe_load);
 	emit_blr(RTMP4);                       /* BLR x4 (ea=x0, old=x1, kind=x2) */
