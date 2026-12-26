@@ -540,6 +540,13 @@ take a file path.
 - `SS_JIT_STORE_CHECK=0`: stop catching guest stores over compiled code.
   Programs that write code without flushing caches, such as Quake III,
   need the check.
+- `SS_JIT_ICACHE_GRANULES=0`: after more than 256 writes into the code
+  cache between two syncs (a drop of a few hundred blocks, a full
+  flush), invalidate the instruction cache over the whole cache, 64 MB,
+  as before 2026-12-26, instead of over the 128-byte granules written.
+  The whole cache took 11 to 13 ms on a Mac and 7 to 9 ms on the Pi,
+  with interrupts waiting meanwhile. `SS_JIT_STATS=1` counts such syncs
+  and the KB they invalidated.
 - `SS_NESTED_BLOCKS=0` (AArch64 hosts, with or without the JIT): nested
   runs (interrupt handlers, `Execute68k`, callbacks into the guest) are
   interpreted one instruction at a time, as before 2026-12-21, instead of
@@ -561,6 +568,9 @@ take a file path.
     that should leave the emitted code alone and compare after
     (`run.sh emit | cmp before.txt -`); a line that differs names the
     opcode. `run.sh words GROUP` prints that group's words.
+  - `run.sh written` (any host): what the instruction-cache sync
+    invalidates after writes into the code cache (`a64-jit-written.h`).
+    Exit 0 when all pass.
   - `tests/jit/dumpcmp.py A B` compares two `SS_JIT_DUMP` files, host
     addresses apart.
 - The JIT's sources are `a64-jit*.cpp` in `kpx_cpu/src/cpu/jit/aarch64`;

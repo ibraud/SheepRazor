@@ -11,6 +11,7 @@
 
 #include "a64-jit-internal.h"
 #include "jit-target-cache.hpp"
+#include "a64-jit-written.h"
 
 /* ---- Code cache ---- */
 uint8_t  *jit_cache_base = NULL;
@@ -48,39 +49,50 @@ static void jit_stats_report_now(void) {
 	        (unsigned long long)jit_stats.range_hits, (unsigned long long)jit_stats.dropped,
 	        (unsigned long long)jit_stats.links, (unsigned long long)jit_stats.unlinks,
 	        (unsigned long long)jit_stats.sites_full, (unsigned long long)jit_stats.checks);
-	fprintf(stderr, "PPC-JIT-A64-STATS: stores into lines with code %llu, over code %llu; FP records compiled %llu, of them jumped over %llu\n",
+	fprintf(stderr, "PPC-JIT-A64-STATS: stores into lines with code %llu, over code %llu; FP records compiled %llu, of them jumped over %llu; icache syncs past the ranges %llu (%llu writes past them), %llu KB\n",
 	        (unsigned long long)jit_stats.store_lines, (unsigned long long)jit_stats.store_hits,
-	        (unsigned long long)jit_stats.fp_records, (unsigned long long)jit_stats.fp_records_dead);
+	        (unsigned long long)jit_stats.fp_records, (unsigned long long)jit_stats.fp_records_dead,
+	        (unsigned long long)jit_stats.icache_past, (unsigned long long)jit_stats.icache_past_notes,
+	        (unsigned long long)jit_stats.icache_past_kb);
 	jit_miss_report();
 	jit_exit_report();
 }
 
-/* Code written during one compile, made visible to instruction fetch once the
- * write window is closed (macOS wants the region executable again before
- * sys_icache_invalidate). */
-#define JIT_WRITTEN_MAX 256
-static void   *jit_written_at[JIT_WRITTEN_MAX];
-static size_t  jit_written_len[JIT_WRITTEN_MAX];
-static int     jit_written_count = 0;
-static bool    jit_written_overflow = false;
+/* Code written since the last sync (a compile, the drop of blocks, a
+ * flush), made visible to instruction fetch once the write window is
+ * closed: see a64-jit-written.h. A granule is 128 bytes, a cache line
+ * of Apple's cores and two of the Pi 5's. Each run of granules costs a
+ * call with its barriers (130 to 170 ns), each line about 20 ns: on
+ * writes spread over the cache, 128 bytes did best on both hosts. */
+#define JIT_WRITTEN_SHIFT 7
+static jit_written_set jit_written;
+
+/* SS_JIT_ICACHE_GRANULES=0: past the ranges, the sync takes the whole
+ * cache up to the most of it ever written, as before 2026-12-26 */
+void jit_written_setup(void) {
+	const char *e = getenv("SS_JIT_ICACHE_GRANULES");
+	jit_written_init(&jit_written, jit_cache_base, jit_cache_size, JIT_WRITTEN_SHIFT, !(e && e[0] == '0'));
+}
 
 void jit_note_written(void *p, size_t n) {
-	if (jit_written_count < JIT_WRITTEN_MAX) {
-		jit_written_at[jit_written_count] = p;
-		jit_written_len[jit_written_count] = n;
-		jit_written_count++;
-	} else
-		jit_written_overflow = true;
+	jit_written_note(&jit_written, p, n);
+}
+
+static void jit_icache_invalidate_range(void *p, size_t n) {
+	jit_cache_icache_invalidate(p, n);
 }
 
 void jit_sync_written(void) {
-	if (jit_written_overflow)
-		jit_cache_icache_invalidate(jit_cache_base, (uint8_t *)jit_cache_high - jit_cache_base);
-	else
-		for (int i = 0; i < jit_written_count; i++)
-			jit_cache_icache_invalidate(jit_written_at[i], jit_written_len[i]);
-	jit_written_count = 0;
-	jit_written_overflow = false;
+	const bool past = jit_written.overflow;
+	const bool whole = jit_written.whole;
+	const uint64_t notes = jit_written.past;
+	jit_written_sync(&jit_written, (uint8_t *)jit_cache_high, jit_icache_invalidate_range);
+	if (past) {
+		jit_stats.icache_past++;
+		jit_stats.icache_past_notes += notes;
+		jit_stats.icache_past_kb += whole ? (size_t)((uint8_t *)jit_cache_high - jit_cache_base) >> 10
+		                                  : (jit_written.granules << JIT_WRITTEN_SHIFT) >> 10;
+	}
 }
 
 static_assert(512 * 4 <= 4096, "a block is on at most two pages");
