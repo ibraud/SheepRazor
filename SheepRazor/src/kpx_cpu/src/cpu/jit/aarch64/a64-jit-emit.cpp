@@ -219,6 +219,9 @@ void emit_or_xer_so_into_cr_nibble(int reg) {
 	a64_orr_w(reg, reg, tmp); /* ORR Wd, Wreg, Wtmp */
 }
 
+static int cr_word_reg = -1;	/* see jit_cr_word_reg */
+static uint32_t *cr_word_end;
+
 /* SS_JIT_SHORT_CR=0 builds a compare's CR field, and a pending CR0, as
  * before 2026-12-25, word for word: for bisecting. */
 bool jit_short_cr_enabled(void) {
@@ -258,11 +261,54 @@ void emit_cr_field_from_flags(int crf, bool is_signed) {
 	a64_lslv_w(RTMP2, RTMP2, RTMP0);
 	a64_orr_w(RTMP1, RTMP1, RTMP2);
 	a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
+	cr_word_reg = RTMP1;
+	cr_word_end = jit_code_ptr;
+}
+
+/* SS_JIT_CR_BIT_TEST=0 tests a conditional branch's CR bit as before
+ * 2026-12-26, word for word: for bisecting. */
+bool jit_cr_bit_test_enabled(void) {
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_JIT_CR_BIT_TEST");
+		on = !(e && e[0] == '0');
+		if (!on) fprintf(stderr, "PPC-JIT-A64: SS_JIT_CR_BIT_TEST off\n");
+	}
+	return on != 0;
+}
+
+/* The register that holds the whole CR word, as stored, when the code
+ * emitted last was emit_cr_field_from_flags; else -1. A branch straight
+ * after a compare tests its bit there and need not load the word again.
+ * Only a path through the build can reach that point: the build has no
+ * branches, nothing is emitted between it and the test, and a block's
+ * state is forgotten at its start. Other ways into the middle of a block
+ * are forward branches resolved to the current point, which forget it
+ * (patch_bcond, and the vector unit's CBZ and TBZ patches), and a stub's
+ * or fix-up's way back (jit_fp_stubs, jit_nan_fixups): a point some such
+ * way returns to is refused. */
+int jit_cr_word_reg(void) {
+	if (cr_word_reg < 0 || cr_word_end != jit_code_ptr)
+		return -1;
+	for (int i = 0; i < jit_n_fp_stubs; i++)
+		if (jit_fp_stubs[i].back == jit_code_ptr)
+			return -1;
+	for (int i = 0; i < jit_n_nan_fixups; i++)
+		if (jit_nan_fixups[i].back == jit_code_ptr)
+			return -1;
+	return cr_word_reg;
+}
+
+void jit_cr_word_forget(void) {
+	cr_word_reg = -1;
+	cr_word_end = NULL;
 }
 
 void patch_bcond(uint32_t *loc, uint8_t cond, uint32_t *target) {
 	int32_t off = (int32_t)((uint8_t *)target - (uint8_t *)loc);
 	*loc = 0x54000000 | (((off >> 2) & 0x7FFFF) << 5) | (cond & 0xF);
+	if (target == jit_code_ptr)	/* a way in that skips a CR build just made */
+		jit_cr_word_forget();
 }
 
 void emit_cmp_w_imm(int rn, uint32_t imm) {

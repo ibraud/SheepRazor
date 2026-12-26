@@ -36,6 +36,51 @@ static void emit_branch_exits(uint32_t taken_pc, uint32_t fall_pc, bool taken_if
 	emit_epilogue_with_pc(fall_pc);
 }
 
+/* The two exits of a conditional branch whose tests are emitted already:
+ * skips[0..n) are TBZ, TBNZ, CBZ or CBNZ words with no offset yet, each
+ * going to the not-taken exit (fall_pc) when its test fails. The taken
+ * exit between them is one epilogue (emit_epilogue_with_pc: the cached
+ * registers, the PC, a chain site and the return, a few dozen words), far
+ * inside TBZ's reach of 8191 words. */
+static void emit_exits_after_skips(uint32_t taken_pc, uint32_t fall_pc, uint32_t **skips, int n) {
+	lazy_flush_cr0();
+	emit_epilogue_with_pc(taken_pc);
+	for (int i = 0; i < n; i++) {
+		const int32_t off = (int32_t)(jit_code_ptr - skips[i]);
+		if ((*skips[i] & 0x7E000000) == 0x36000000) {	/* TBZ, TBNZ */
+			if (off > 0x1FFF) {
+				fprintf(stderr, "PPC-JIT-A64: a branch's exit is %d words away, past TBZ's reach\n", off);
+				abort();
+			}
+			*skips[i] |= (uint32_t)(off & 0x3FFF) << 5;
+		} else											/* CBZ, CBNZ */
+			*skips[i] |= (uint32_t)(off & 0x7FFFF) << 5;
+	}
+	lazy_flush_cr0();
+	emit_epilogue_with_pc(fall_pc);
+}
+
+/* The CR word in a register, for a bit test: where the compare just
+ * before left it (jit_cr_word_reg), else loaded into rd. A pending CR0 is
+ * built first. */
+static int emit_cr_word(int rd) {
+	lazy_flush_cr0();
+	const int cr = jit_cr_word_reg();
+	if (cr >= 0)
+		return cr;
+	a64_ldr_w_imm(rd, RSTATE, PPCR_CR);
+	return rd;
+}
+
+/* A TBZ or TBNZ, offset to come, that leaves for the not-taken exit when
+ * CR bit bi is not branch_if_set */
+static uint32_t *emit_cr_bit_skip(int cr, uint32_t bi, bool branch_if_set) {
+	uint32_t *at = jit_code_ptr;
+	const int bit = 31 - bi;
+	emit32(branch_if_set ? a64_enc_tbz_w(cr, bit, 0) : a64_enc_tbnz_w(cr, bit, 0));
+	return at;
+}
+
 /* CTR = CTR - 1, left in RTMP0 */
 static void emit_decrement_ctr(void) {
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
@@ -69,6 +114,15 @@ static bool emit_bc_ctr(uint32_t pc, uint32_t target_pc, bool lk, bool ctr_eq_ze
 
 /* Pure conditional branch: test CR[BI] only, no CTR */
 static bool emit_bc_cond(uint32_t pc, uint32_t target_pc, bool lk, uint32_t bi, bool branch_if_set) {
+	if (jit_cr_bit_test_enabled()) {
+		/* [LDR W1, CR] then TBZ or TBNZ: the CR word is read before
+		 * LR is written, which only uses W0 */
+		const int cr = emit_cr_word(RTMP1);
+		emit_save_lr_if_link(pc, lk);
+		uint32_t *skip = emit_cr_bit_skip(cr, bi, branch_if_set);
+		emit_exits_after_skips(target_pc, pc + 4, &skip, 1);
+		return true;
+	}
 	emit_save_lr_if_link(pc, lk);
 	emit_cr_bit(RTMP0, RTMP1, bi);
 	emit_branch_exits(target_pc, pc + 4, !branch_if_set);
@@ -79,6 +133,18 @@ static bool emit_bc_cond(uint32_t pc, uint32_t target_pc, bool lk, uint32_t bi, 
 static bool emit_bc_ctr_and_cond(uint32_t pc, uint32_t target_pc, uint32_t bi, bool ctr_eq_zero, bool branch_if_set) {
 	/* Pending CR0 first: building it uses RTMP0-2, and RTMP0 holds
 	 * the CTR test from here on */
+	if (jit_cr_bit_test_enabled()) {
+		/* [LDR W1, CR]; CTR - 1 in W0; CBZ or CBNZ W0 and TBZ or TBNZ
+		 * W1, each to the not-taken exit */
+		const int cr = emit_cr_word(RTMP1);
+		emit_decrement_ctr();
+		uint32_t *skips[2];
+		skips[0] = jit_code_ptr;
+		emit32((ctr_eq_zero ? 0x35000000 : 0x34000000) | RTMP0);	/* CBNZ (bdz) or CBZ (bdnz) */
+		skips[1] = emit_cr_bit_skip(cr, bi, branch_if_set);
+		emit_exits_after_skips(target_pc, pc + 4, skips, 2);
+		return true;
+	}
 	lazy_flush_cr0();
 	emit_decrement_ctr();
 
@@ -157,6 +223,21 @@ bool jit_op_b(uint32_t op, uint32_t pc) {
 	return true;
 }
 
+/* bclr's exit to the target in RTMP1 */
+static bool emit_bclr_exit(uint32_t pc) {
+	/* In SheepShaver ignore-invalid-access mode, a null indirect branch target
+	 * from threaded ROM glue acts like an ignored helper call. Continue with
+	 * the not-taken target instead of returning an unmapped PC to GATE3. */
+	emit_load_imm32(RTMP3, (int32_t)(pc + 4));
+	emit_cmp_w_imm(RTMP1, 0);
+	a64_csel_w(RTMP1, RTMP3, RTMP1, 0x0); /* CSEL EQ fallback */
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
+	lazy_flush_cr0();
+	ra_flush_all();
+	emit_indirect_exit();
+	return true;
+}
+
 /* 19.16 bclr — branch conditional to LR */
 bool jit_op_bclr(uint32_t op, uint32_t pc) {
 	uint32_t bo = (op >> 21) & 0x1F;
@@ -170,6 +251,21 @@ bool jit_op_bclr(uint32_t op, uint32_t pc) {
 	/* Materialize pending CR0 before reading LR; CR materialization uses
 	 * temporary registers and must not corrupt the saved branch target. */
 	lazy_flush_cr0();
+
+	if (jit_cr_bit_test_enabled() && !no_cond_test && no_ctr_test) {
+		/* beqlr and its kin: [LDR W1, CR]; TST W1, #bit; then LR and
+		 * pc + 4, and CSEL on the TST's flags. Nothing between sets the
+		 * flags: LDR, STR, MOVZ, MOVK and AND (not ANDS) */
+		const int cr = emit_cr_word(RTMP1);
+		a64_tst_w_bit(cr, 31 - bi);
+		a64_ldr_w_imm(RTMP2, RSTATE, PPCR_LR); /* taken target = old LR */
+		emit_clear_branch_target_low_bits(RTMP2);
+		if (lk) { emit_load_imm32(RTMP1, (int32_t)(pc + 4)); a64_str_w_imm(RTMP1, RSTATE, PPCR_LR); }
+		emit_load_imm32(RTMP1, (int32_t)(pc + 4)); /* not-taken target */
+		/* RTMP1 = CR[bi] == BO[1] ? old_LR : pc+4 */
+		a64_csel_w(RTMP1, RTMP2, RTMP1, cond_bit_val ? A64_CC_NE : A64_CC_EQ);
+		return emit_bclr_exit(pc);
+	}
 
 	/* bclrl/bdnzlr branches to the old LR, then optional LK writes LR=pc+4. */
 	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_LR); /* taken target = old LR */
@@ -213,17 +309,7 @@ bool jit_op_bclr(uint32_t op, uint32_t pc) {
 	a64_cmp_w_zero(RTMP0); /* CMP branch decision, #0 */
 	/* RTMP1 = decision ? old_LR : pc+4 */
 	a64_csel_w(RTMP1, RTMP2, RTMP1, 0x1); /* CSEL NE */
-	/* In SheepShaver ignore-invalid-access mode, a null indirect branch target
-	 * from threaded ROM glue acts like an ignored helper call. Continue with
-	 * the not-taken target instead of returning an unmapped PC to GATE3. */
-	emit_load_imm32(RTMP3, (int32_t)(pc + 4));
-	emit_cmp_w_imm(RTMP1, 0);
-	a64_csel_w(RTMP1, RTMP3, RTMP1, 0x0); /* CSEL EQ fallback */
-	a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
-	lazy_flush_cr0();
-	ra_flush_all();
-	emit_indirect_exit();
-	return true;
+	return emit_bclr_exit(pc);
 }
 
 /* 19.528 bcctr — branch conditional to CTR */

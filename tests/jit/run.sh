@@ -66,7 +66,7 @@ emit)
 	# Each setting that changes what is emitted
 	for setting in "" SS_JIT_STATS=1 SS_DISABLE_JIT_CHAIN=1 SS_JIT_JUMP_CACHE=0 \
 		SS_JIT_CHAIN_BACK=0 SS_JIT_STORE_CHECK=0 SS_JIT_REGCACHE_BC=0 \
-		SS_JIT_DENY=31.266,14,4.10 SS_JIT_SHORT_CR=0; do
+		SS_JIT_DENY=31.266,14,4.10 SS_JIT_SHORT_CR=0 SS_JIT_CR_BIT_TEST=0; do
 		echo "== ${setting:-default}"
 		# shellcheck disable=SC2086
 		env $setting "$out/emit_digest" 2>/dev/null

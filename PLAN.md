@@ -916,6 +916,16 @@ total: 2.7% faster on the Pi, 0.3% on a Mac, where the crc loop is 1.1%
 slower, inside the gap between the two speeds it runs at there.
 `SS_JIT_SHORT_CR=0` restores the old code.
 
+**A CR bit tested in one instruction** (`perf/a64-branch-cr-bit-test`,
+2026-12-26). bc, and bclr without a CTR test, loaded the CR word and
+took their bit out with a MOVZ, a shift and an AND before testing it;
+they now test it in the word with one TBZ, TBNZ or TST, and a compare or
+CR0 build just before leaves the word in a register, so the load goes
+too. bdnz and bdz with a CR bit test CTR with CBZ or CBNZ beside it.
+3 to 8 instructions fewer in 599 of the emit digest's 4572 blocks;
+SRBench's total 2.7% faster on the Pi. `SS_JIT_CR_BIT_TEST=0` restores
+the old code.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.

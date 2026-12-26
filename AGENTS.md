@@ -533,6 +533,12 @@ take a file path.
   compare (cmp, cmpl, cmpi, cmpli) and a record form's CR0 build their CR
   field in 14 to 18 instructions after the compare instead of 9. Try it
   when a fault goes away with `SS_JIT_DENY=10,11,31.0,31.32`.
+- `SS_JIT_CR_BIT_TEST=0`: the code of before 2026-12-26, word for word:
+  a conditional branch on a CR bit (bc, and bclr without a CTR test)
+  loads the CR word and shifts the bit down before testing it, instead of
+  one TBZ, TBNZ or TST on the word, which a compare or a CR0 build just
+  before leaves in a register. Try it when a fault goes away with
+  `SS_JIT_DENY=16,19.16`.
 - `SS_DISABLE_JIT_CHAIN=1`: no direct jumps between blocks. It turns the
   jump cache and the chained branches back off too.
 - `SS_JIT_JUMP_CACHE=0`: blr and bctr always return to the dispatcher,
