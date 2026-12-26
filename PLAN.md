@@ -362,6 +362,15 @@ looks each call up in the tables the others give, one file per concern.
   frame, a size mismatch, a region that is not a rectangle, and after a
   picture had to leave pixels to the guest. A window moved or closed in
   between loses that one picture. `GL_SWAP_WAIT=1` makes every swap wait.
+- Uploads wait in a staging ring and go at the head of the next command
+  buffer. Sending the large ones at once was measured on 2026-12-26
+  (thresholds 16 KB to 1 MB, gltest's uploads and waits; a probe, not
+  kept) and no threshold wins every case on any host. Direct3D 12 and
+  Vulkan pay a submit (15 to 25 us) for each upload sent alone; the Pi 5
+  gains 4 to 6% on 512 and 1024 uploads and loses up to 2 times on
+  smaller ones; Intel's Vulkan on Linux is too noisy to tell; on Metal a
+  256 by 256 upload then glFlush falls from 284 to 153 us, but every
+  threshold loses 1 to 3% on 512 and 1024 uploads.
 - Apple's GLU calls through `glc_cc`, a record of calls in Apple's order,
   which our library provides (#9).
 - What is not done (lighting, fog, display lists, the stencil buffer and
