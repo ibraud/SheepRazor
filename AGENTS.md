@@ -1352,8 +1352,12 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     written. Exclusive, acquire and atomic loads are loads here; a
     compare and swap leaves 0 in the register it compares with, and a
     store exclusive 0 in its status register, so a loop that retries it
-    ends. One the skipper does not know (SVE, LD64B, the memory copies)
-    keeps its registers.
+    ends. One the skipper does not know (SVE, LD64B, the memory copies,
+    LDRAA with write-back) keeps its registers, and is stepped over all
+    the same with a line of its own, once for each such instruction:
+    `SIGSEGV: the access to ADDRESS was stepped over without decoding
+    the host instruction at PC (bytes ...)` (since 2026-12-25; before,
+    nothing was said).
     `tests/sigsegv/run.sh` checks the moves and the report on Linux
     x86-64, and the loads and stores on Linux and macOS AArch64, without
     a guest.

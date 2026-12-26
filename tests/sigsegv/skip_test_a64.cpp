@@ -32,10 +32,15 @@
  *      over, and no register changes;
  *    - a load or store that writes its base register back (pre- and
  *      post-indexed) still does: a loop that counts on the base register
- *      never ended otherwise.
+ *      never ended otherwise;
+ *    - an instruction the skipper does not know (LDRAA with write-back)
+ *      is stepped over with its registers as they were, and the handler
+ *      says so on standard error in one line, once for each instruction
+ *      however often it faults; no other case gives that line.
  *
- *  Instructions the CPU lacks (the LSE atomics, LDAPR, LDAPUR, DC ZVA
- *  where it is not allowed) are left out, with a line that says so.
+ *  Instructions the CPU lacks (the LSE atomics, LDAPR, LDAPUR, LDRAA,
+ *  DC ZVA where it is not allowed) are left out, with a line that says
+ *  so.
  *
  *  It prints one line a case and exits 0 when all passed. run.sh builds
  *  and runs it on Linux AArch64, where the skipper works on the signal
@@ -74,14 +79,17 @@ static sigsegv_return_t handler(sigsegv_info_t *sip)
 }
 
 // What a case needs of the CPU
-enum { NEED_NONE, NEED_LSE, NEED_LRCPC, NEED_LRCPC2, NEED_DCZVA };
+enum { NEED_NONE, NEED_LSE, NEED_LRCPC, NEED_LRCPC2, NEED_PAUTH, NEED_DCZVA };
 
 // The address is in x0, x2 is 0 and x3 all ones. gprs: bit 0 for x3,
 // bit 1 for x4; vregs: bits 0 to 3 for v0 to v3; those the instruction
 // loads into. lanes: the vector registers it loads one lane of, the
 // bytes lane_at to lane_at + lane_bytes - 1 (the register as stored to
 // memory). With based set, x4 is the address too, and the instruction
-// must leave it "add" higher.
+// must leave it "add" higher. pre, when not 0, comes just before the
+// instruction. An undecoded one is one the skipper does not know: it
+// must leave every register as it was (x4 is not looked at), and the
+// handler must say so once.
 struct insn {
 	const char *name;
 	uint32_t word;
@@ -90,6 +98,8 @@ struct insn {
 	int add;
 	int lanes, lane_at, lane_bytes;
 	int need;
+	uint32_t pre;
+	bool undecoded;
 };
 
 static const insn insns[] = {
@@ -202,6 +212,10 @@ static const insn insns[] = {
 	{ "stlur w3,[x0]",				0x99000003, 0, 0, false, 0, 0, 0, 0, NEED_LRCPC2 },
 	// A cache operation that writes memory
 	{ "dc zva,x0",					0xd50b7420, 0, 0, false, 0, 0, 0, 0, NEED_DCZVA },
+	// One the skipper does not know: the authenticated base would be
+	// written back. pacdza x4 signs the address first, so that it
+	// authenticates (with the key off, both leave it as it is)
+	{ "ldraa x3,[x4,#0]!",			0xf8200c83, 0, 0, true, 0, 0, 0, 0, NEED_PAUTH, 0xdac12be4, true },
 };
 
 // Whether the CPU has what a case needs
@@ -220,9 +234,10 @@ static bool has(int need)
 	case NEED_LSE: return hw & (1ul << 8);		// HWCAP_ATOMICS
 	case NEED_LRCPC: return hw & (1ul << 15);	// HWCAP_LRCPC
 	case NEED_LRCPC2: return hw & (1ul << 26);	// HWCAP_ILRCPC
+	case NEED_PAUTH: return hw & (1ul << 30);	// HWCAP_PACA
 	}
 #else
-	static const char * const names[] = { "", "hw.optional.arm.FEAT_LSE", "hw.optional.arm.FEAT_LRCPC", "hw.optional.arm.FEAT_LRCPC2" };
+	static const char * const names[] = { "", "hw.optional.arm.FEAT_LSE", "hw.optional.arm.FEAT_LRCPC", "hw.optional.arm.FEAT_LRCPC2", "hw.optional.arm.FEAT_PAuth" };
 	int v = 0;
 	size_t size = sizeof(v);
 	return sysctlbyname(names[need], &v, &size, NULL, 0) == 0 && v != 0;
@@ -247,6 +262,8 @@ static made_fn make(uint32_t *code, const insn &in)
 		*p++ = 0x4f07e7e0 | r;				// movi vR.16b,#0xff
 	if (in.based)
 		*p++ = 0xaa0003e4;					// mov x4,x0
+	if (in.pre)
+		*p++ = in.pre;
 	*p++ = in.word;
 	*p++ = 0xa9001023;						// stp x3,x4,[x1]
 	for (uint32_t r = 0; r < 4; r++)
@@ -274,6 +291,14 @@ int main(void)
 		printf("skip_test_a64: no memory, or no handler\n");
 		return 2;
 	}
+	// Standard error goes to a file, to count the handler's lines about
+	// instructions stepped over without decoding
+	FILE * const err = tmpfile();
+	const int saved_err = dup(2);
+	if (!err || saved_err < 0 || dup2(fileno(err), 2) < 0) {
+		printf("skip_test_a64: no file for standard error\n");
+		return 2;
+	}
 	int fails = 0, left_out = 0;
 	const int n = (int)(sizeof(insns) / sizeof(insns[0]));
 	for (int i = 0; i < n; i++) {
@@ -288,9 +313,29 @@ int main(void)
 		memset(out, 0x55, sizeof(out));
 		handled = 0;
 		unsigned char * const addr = bad + 4096;
+		fflush(stderr);
+		const off_t err_at = lseek(fileno(err), 0, SEEK_END);
 		f(addr, out);
-		bool ok = handled == 1;
+		// An undecoded one twice, at the same place: one line all the same
+		if (in.undecoded)
+			f(addr, out);
+		bool ok = handled == (in.undecoded ? 2 : 1);
 		char got[160] = "";
+		fflush(stderr);
+		const off_t err_end = lseek(fileno(err), 0, SEEK_END);
+		char said[1024] = "";
+		const ssize_t said_n = pread(fileno(err), said, err_end - err_at < (off_t)sizeof(said) - 1 ? (size_t)(err_end - err_at) : sizeof(said) - 1, err_at);
+		said[said_n > 0 ? said_n : 0] = 0;
+		int lines = 0;
+		for (const char *at = said; (at = strstr(at, "stepped over without decoding")) != NULL; at++)
+			lines++;
+		char bytes[32];
+		snprintf(bytes, sizeof(bytes), "(bytes %02x %02x %02x %02x)", in.word & 0xff, (in.word >> 8) & 0xff, (in.word >> 16) & 0xff, in.word >> 24);
+		if (lines != (in.undecoded ? 1 : 0) || (in.undecoded && !strstr(said, bytes))) {
+			ok = false;
+			snprintf(got + strlen(got), sizeof(got) - strlen(got), " %d lines about stepping over without decoding%s", lines,
+					 in.undecoded && lines == 1 ? ", without the bytes" : "");
+		}
 		for (int r = 0; r < 6; r++) {
 			// x3, x4 in 8 bytes each, then v0 to v3 in 16 each
 			const unsigned char *at = r < 2 ? out + 8 * r : out + 16 * (r - 1);
@@ -306,7 +351,9 @@ int main(void)
 				else
 					ones = ones && at[k] == 0xff;
 			}
-			if (r == 1 && in.based) {		// x4, the base register
+			if (r == 1 && in.undecoded)		// x4, signed or not: not looked at
+				;
+			else if (r == 1 && in.based) {		// x4, the base register
 				const uint64_t want = (uint64_t)(uintptr_t)addr + (uint64_t)(int64_t)in.add;
 				if (memcmp(at, &want, 8) != 0) {
 					ok = false;
@@ -323,6 +370,8 @@ int main(void)
 		if (!ok)
 			fails++;
 	}
+	fflush(stderr);
+	dup2(saved_err, 2);
 	printf("skip_test_a64: %d cases, %d failed, %d left out\n", n, fails, left_out);
 	return fails ? 1 : 0;
 }
