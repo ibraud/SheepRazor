@@ -1571,6 +1571,18 @@ static void fit_sdl_window(int window_width, int window_height, Uint32 window_fl
 	}
 }
 
+#ifdef SDL_PLATFORM_MACOS
+// Metal and OpenGL need Cocoa's windows. Another video driver
+// (SDL_VIDEO_DRIVER=offscreen, for runs with no screen) refuses
+// SDL_WINDOW_METAL, and its OpenGL is EGL, which macOS does not have: its
+// window is made with no graphics context and gets the software renderer.
+static bool cocoa_video()
+{
+	const char *d = SDL_GetCurrentVideoDriver();
+	return d && !strcmp(d, "cocoa");
+}
+#endif
+
 // Make the window. False: SDL could not (everything is shut down then).
 static bool create_sdl_window(int window_width, int window_height, Uint32 window_flags)
 {
@@ -1593,6 +1605,18 @@ static bool create_sdl_window(int window_width, int window_height, Uint32 window
 		if (seamless::debug_no_overlay)
 			create_flags |= SDL_WINDOW_HIDDEN;
 	}
+#endif
+#ifdef SDL_PLATFORM_MACOS
+	if (!cocoa_video()) {
+		// SDL on macOS would give the window OpenGL by default
+		SDL_PropertiesID props = SDL_CreateProperties();
+		SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, m * window_width);
+		SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, m * window_height);
+		SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, create_flags);
+		SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_EXTERNAL_GRAPHICS_CONTEXT_BOOLEAN, true);
+		sdl_window = SDL_CreateWindowWithProperties(props);
+		SDL_DestroyProperties(props);
+	} else
 #endif
 	sdl_window = SDL_CreateWindow(
 		"",
@@ -1631,7 +1655,8 @@ static bool create_sdl_renderer(Uint32 window_flags)
 #endif
 			SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
 #elif defined(SDL_PLATFORM_MACOS)
-		SDL_SetHint(SDL_HINT_RENDER_DRIVER, window_flags & SDL_WINDOW_METAL ? "metal" : "opengl");
+		SDL_SetHint(SDL_HINT_RENDER_DRIVER, window_flags & SDL_WINDOW_METAL ? "metal" :
+			cocoa_video() ? "opengl" : "software");
 #else
 		SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
 #endif
@@ -1792,7 +1817,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		fit_sdl_window(window_width, window_height, window_flags);
 	
 #ifdef SDL_PLATFORM_MACOS
-	if (MetalIsAvailable()) window_flags |= SDL_WINDOW_METAL;
+	if (MetalIsAvailable() && cocoa_video()) window_flags |= SDL_WINDOW_METAL;
 #endif
 	
 	if (!sdl_window && !create_sdl_window(window_width, window_height, window_flags))
