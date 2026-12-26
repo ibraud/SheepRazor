@@ -102,7 +102,7 @@ static const NewWorldHooks pk_stand_in = {
 	pk_yes,				// detect
 	pk_report_version,	// nanokernel_version
 	pk_yes,				// patch_rom
-	pk_start, pk_no, pk_registers, pk_syscall, pk_interrupt, pk_nothing, pk_zero, pk_flag, pk_prime_time, pk_no,
+	pk_start, pk_no, pk_registers, pk_syscall, pk_interrupt, pk_nothing, pk_zero, pk_flag, pk_nothing, pk_prime_time, pk_no,
 	pk_no, pk_member, pk_zero, pk_member, pk_no, pk_nothing,
 	pk_no,
 	pk_zero

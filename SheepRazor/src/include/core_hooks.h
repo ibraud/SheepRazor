@@ -53,6 +53,7 @@ struct NewWorldHooks {
 	void (*kick)(void);								// from TriggerInterrupt, any thread
 	uint32 (*irq_pending)(void);
 	void (*irq_acknowledge)(uint32 flag);
+	void (*note_ins_time)(void);					// InsTime: the guest's Time Manager is up
 	void (*note_prime_time)(uint32 tm, int32 us);
 	bool (*tick_task_runs)(void);
 

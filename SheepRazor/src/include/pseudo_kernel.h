@@ -95,6 +95,9 @@ extern void PkKick(void);
 extern int PkSelfTest(void);
 extern uint32 PkIrqPending(void);
 extern void PkIrqAcknowledge(uint32 flag);
+// From InsTime: host interrupts reach the 68k from the first one on (see
+// "Before the Time Manager" in pseudo_kernel.cpp)
+extern void PkNoteInsTime(void);
 
 // The ROM's own 60 Hz Time Manager task: PrimeTime reports each priming
 // of a task, and EMUL_OP_IRQ asks whether that one primed itself lately

@@ -563,6 +563,27 @@ void PkIrqAcknowledge(uint32 flag)
 	pk_irq_pending &= ~flag;
 }
 
+/*
+ *  Before the Time Manager. The ROM's start code keeps the 68k's
+ *  interrupts masked, but for its CPU speed test (ROM+0x4b0 to 0x580),
+ *  which unmasks them around timing loops, with a level-1 handler of its
+ *  own. That handler does not return: it goes on where the test's a2
+ *  points, which is the right place only while a loop runs. Our host tick
+ *  came as level 1 from the first one, wherever the test was, and one that
+ *  came between the loops sent the 68k astray: out through the zero memory
+ *  above the ROM, or to a read just below it. Nothing of the guest's needs
+ *  a level-1 interrupt before its 60 Hz work starts, at the boot's first
+ *  InsTime (Enable60HzInts; patch_68k_pk puts our InsTime in the trap
+ *  table): host flags wait in pk_irq_pending until then. The test's loops
+ *  then all count out, as all but the one a tick landed in did before.
+ */
+static bool pk_time_manager_up = false;
+
+void PkNoteInsTime(void)
+{
+	pk_time_manager_up = true;
+}
+
 // From any thread, by TriggerInterrupt: the emulation thread has something
 // to look at. It ends the scheduler's sleep, or the next one if none is on.
 void PkKick(void)
@@ -593,6 +614,7 @@ bool PkGuestReset(void)
 	pk_mp_reset();
 	ClearInterruptFlag(InterruptFlags);
 	pk_irq_pending = 0;
+	pk_time_manager_up = false;							// the speed test runs again
 	WriteMacInt16(ReadMacInt32(PK_KDP_EMU_IPL), 0);		// no interrupt level posted
 	pk_tick_task_reset();
 	return true;
@@ -734,13 +756,15 @@ void PkHandleInterrupt(powerpc_registers *r, bool nested)
 	// NanoKernel posts one: the level in the emulator's IPL value, and
 	// PostIntMask in its CR. The emulator compares the level with SR's
 	// mask in its slow path; EMUL_OP_IRQ sets the level back to 0. Left
-	// masked, the level is posted again on the next tick.
-	if (pk_irq_pending && !slice_only) {
+	// masked, the level is posted again on the next tick. None before the
+	// Time Manager is up (above).
+	const bool for_68k = pk_irq_pending && pk_time_manager_up;
+	if (for_68k && !slice_only) {
 		WriteMacInt16(ReadMacInt32(PK_KDP_EMU_IPL), 1);
 		pk_mp.post_interrupt(ReadMacInt32(PK_KDP_POST_INT_MASK));
 	}
 	// The MP tasks and blue share the CPU here; nothing while no task is ready
-	pk_mp.timeslice(pk_irq_pending != 0 || pk_mp.posted_interrupts() != 0);
+	pk_mp.timeslice(for_68k || pk_mp.posted_interrupts() != 0);
 	preempt_alt(r);
 	pk_mp.deliver_interrupts();
 	trace_tick(r);
@@ -767,6 +791,7 @@ void PkRegister(void)
 		PkKick,
 		PkIrqPending,
 		PkIrqAcknowledge,
+		PkNoteInsTime,
 		PkNotePrimeTime,
 		PkTickTaskRuns,
 		AwacsDbdmaStart,
