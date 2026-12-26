@@ -615,6 +615,14 @@ boot of one host crashed (the 64-bit Windows JIT, 2026-12-21).
   itself apart must not end it with a fault. Each boot prints a line;
   each JIT setting, its counts. Exit 0 when all passed. A failed boot's
   output is kept, and the last line says where.
+- One known fault is counted apart and does not fail the check: Mac OS
+  9.2.2's shut-down stall (PLAN.md, Open faults), a shut-down that has
+  not ended when, in the last 30 s of the wait, the Software Update
+  Engine is still among the current programs and the guest's clock
+  runs. Its line says `KNOWN`, and its output is kept with a record of
+  the shut-down (time, ticks and current program).
+  `tests/boot/classify.py` holds the rule; `python3 -I
+  tests/boot/classify.py --self-test` checks it.
 - `--bin PATH` names the emulator, `--jit on|off` one setting, `--port N`
   the test channel's port (default 9977; the check stops if something
   listens there already, and it stops only the emulator it started).

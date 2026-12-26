@@ -38,7 +38,10 @@ under Diagnosis.
 `tests/boot/run.sh VM_FOLDER COUNT` is the boot check: it needs a ROM
 and a disk of yours, boots the guest COUNT times with the JIT on and
 off, and exits 0 when every boot reached the Finder and shut down
-cleanly (AGENTS.md, "Boot check"; 20 to 40 s a boot).
+cleanly (AGENTS.md, "Boot check"; 20 to 40 s a boot). Mac OS 9.2.2's
+known shut-down stall is counted apart; `python3 -I
+tests/boot/classify.py --self-test` checks the rule that tells it from
+other shut-downs that do not end, with no guest (under a second).
 
 Other tests that need a guest (AGENTS.md says how): Gamepad Probe with
 `GAMEPAD_PROBE=test`, "SheepRazor GL Test" and its variants, "QD Check",
