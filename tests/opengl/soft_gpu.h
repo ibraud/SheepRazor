@@ -775,6 +775,7 @@ void *TextureNew(int w, int h, const uint32 *argb)
 	return t;
 }
 void TextureUpdate(void *texture, int w, int h, const uint32 *argb) { TextureUpdateRect(texture, 0, 0, 0, w, h, argb); }
+void TextureUpdateFresh(void *texture, int x, int y, int w, int h, const uint32 *argb) { TextureUpdateRect(texture, 0, x, y, w, h, argb); }
 void TextureDelete(void *texture) { delete (soft_gpu::Texture *)texture; }
 
 bool Volumes() { return true; }

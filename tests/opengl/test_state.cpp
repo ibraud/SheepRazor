@@ -184,6 +184,15 @@ void TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, con
 				t->level0[(y + j) * t->w + x + i] = argb[j * w + i];
 	last_texture = t;
 }
+void TextureUpdateFresh(void *texture, int x, int y, int w, int h, const uint32 *argb)
+{
+	FakeTexture *t = (FakeTexture *)texture;
+	logf(gpu_log, "TextureUpdateFresh %d: at %d,%d %dx%d first %08x sum %08x", t->id, x, y, w, h, argb[0], sum(argb, w * h));
+	for (int j = 0; j < h; j++)
+		for (int i = 0; i < w; i++)
+			t->level0[(y + j) * t->w + x + i] = argb[j * w + i];
+	last_texture = t;
+}
 void TextureDelete(void *texture)
 {
 	logf(gpu_log, "TextureDelete %d", tex_id(texture));
@@ -1012,9 +1021,14 @@ static void raster()
 	C(glBitmap, 8, 1, 0.0f, 0.0f, 10.0f, 0.0f, bytes({0xf0, 0, 0, 0}));
 	check("glBitmap: its bits as a mask over the pixels, in the raster colour", draws.size() == 1 && draws[0].s.texture == NULL
 		&& draws[0].s.image != NULL && draws[0].s.image_mode == gpu::IMAGE_MASK && draws[0].v[0].g == 1 && draws[0].v[0].r == 0
-		&& draws[0].s.alpha_func == 0 && draws[0].s.image_rect[2] == 0.125f && draws[0].s.image_rect[3] == -1);
+		&& draws[0].s.alpha_func == 0 && draws[0].s.image_rect[2] == 1.0f / 1024 && draws[0].s.image_rect[3] == -1.0f / 1024);
 	C(glBitmap, 8, 1, 0.0f, 0.0f, 0.0f, 0.0f, bytes({0xf0, 0, 0, 0}));
 	check("...then the position has moved by xmove", draws.size() == 2 && draws[1].v[0].x == 10);
+	// Small pictures go side by side into one texture: the second is 10 pixels on in the
+	// window and 8 texels on in the texture, in the same row
+	check("...and its picture is beside the first, in the same texture", draws.size() == 2
+		&& draws[1].s.image == draws[0].s.image && draws[1].s.image_rect[0] == draws[0].s.image_rect[0] + 2
+		&& draws[1].s.image_rect[1] == draws[0].s.image_rect[1] && draws[1].s.image_rect[2] == 1.0f / 1024);
 	C(glColor4f, 1.0f, 1.0f, 1.0f, 1.0f);
 
 	// glReadPixels: bottom row first, in the format asked for

@@ -60,6 +60,10 @@ void TextureDelete(void *texture);
 void *TextureNewLevels(int w, int h, int levels);
 void TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, const uint32_t *argb);
 
+// An update of level 0's texels that nothing drawn so far reads, such as a
+// part of the texture not yet drawn with: it waits for no drawing
+void TextureUpdateFresh(void *texture, int x, int y, int w, int h, const uint32_t *argb);
+
 // A 3D texture of w by h by d texels, with room for mipmaps, its contents
 // undefined until updated, and an update of a box of one level: d images
 // of w by h, the nearest first. NULL where Volumes() is false.

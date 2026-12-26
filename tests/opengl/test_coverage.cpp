@@ -127,6 +127,8 @@ void TextureUpdateRect(void *, int, int, int, int w, int h, const uint32_t *argb
 	gpu_uploads++;
 	mix(argb, 4 * (size_t)w * h);
 }
+// A picture of glBitmap or glDrawPixels, as TextureNew's
+void TextureUpdateFresh(void *, int, int, int w, int h, const uint32_t *argb) { mix(argb, 4 * (size_t)w * h); }
 void TextureDelete(void *) {}
 
 void Draw(void *, const State &s, const Vertex *v, int n, const VertexMore *)

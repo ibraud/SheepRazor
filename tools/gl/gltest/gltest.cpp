@@ -1282,6 +1282,65 @@ static void raster_tests()
 	expect_pixel("depth: the quad shows through the clear bits", 51, 30, 0x0000ff);
 	expect_pixel("...and the glyph's set bit stays in front", 50, 30, 0x00ff00);
 
+	// Many small pictures in one frame, read only at the end: more than one texture's worth
+	// of them (the emulator puts them side by side, about 4096 of 16 by 16 to a texture). Each
+	// is a gradient that names its call. Cells 0 to 14 have their last picture before the
+	// 4096th call, cell 15 after it; in turn with cell 15, a 37 by 29 picture, which leaves
+	// the ends of the rows over, goes at the top right under it.
+	clear(0, 0, 0);
+	const uint32 cellpic = alloc(16 * 16 * 4), oddpic = alloc(37 * 29 * 4);
+	auto paint = [](uint32 at, int w, int h, int n) {
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++) {
+				const uint32 p = at + 4 * (y * w + x);
+				WriteMacInt8(p, (uint8)(n * 37));
+				WriteMacInt8(p + 1, (uint8)(x * 6));
+				WriteMacInt8(p + 2, (uint8)(y * 8));
+				WriteMacInt8(p + 3, 255);
+			}
+	};
+	int last[16] = {0}, odd_last = -1;
+	for (int n = 0; n < 4400; n++) {
+		const int cell = n < 4096 ? n % 15 : 15;
+		if (n >= 4096 && n % 3 == 0) {
+			paint(oddpic, 37, 29, n);
+			C(glRasterPos2i, 27, 35);
+			C(glDrawPixels, 37, 29, GL_RGBA, GL_UNSIGNED_BYTE, oddpic);
+			odd_last = n;
+		}
+		paint(cellpic, 16, 16, n);
+		C(glRasterPos2i, (cell % 4) * 16, (cell / 4) * 16);
+		C(glDrawPixels, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, cellpic);
+		last[cell] = n;
+	}
+	bool cells_ok = true;
+	int cells_checked = 0;
+	for (int cell = 0; cell < 16; cell++) {
+		const int x = (cell % 4) * 16, y = (cell / 4) * 16;
+		if (cell != 15 && x + 15 >= 27 && y + 15 >= 35)
+			continue;			// Under the 37 by 29 picture
+		const int px[3][2] = {{0, 0}, {15, 0}, {7, 15}};
+		for (int k = 0; k < 3; k++) {
+			const uint32 want = (uint32)(uint8)(last[cell] * 37) << 16 | (px[k][0] * 6) << 8 | px[k][1] * 8;
+			cells_checked++;
+			if (read_pixel(x + px[k][0], y + px[k][1]) != want) {
+				printf("      cell %d pixel %d,%d: %06x, wanted %06x\n", cell, px[k][0], px[k][1],
+					read_pixel(x + px[k][0], y + px[k][1]), want);
+				cells_ok = false;
+			}
+		}
+	}
+	checks++;
+	if (!cells_ok)
+		failures++;
+	printf("%s  %d small pictures in a frame: %d pixels of the last in each cell\n", cells_ok ? "ok  " : "FAIL",
+		4400, cells_checked);
+	// Its pixels outside cell 15: the first, its first in the top row, and its 21st in the 13th
+	const uint32 odd_red = (uint32)(uint8)(odd_last * 37) << 16;
+	expect_pixel("...the 37 by 29 picture's first pixel", 27, 35, odd_red);
+	expect_pixel("...its top left", 27, 63, odd_red | 28 * 8);
+	expect_pixel("...and one inside", 47, 47, odd_red | (20 * 6) << 8 | 12 * 8);
+
 	C(glColor3f, 1, 1, 1);
 	C(glPixelZoom, 1.0f, 1.0f);
 	reset_state();

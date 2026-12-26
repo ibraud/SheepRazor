@@ -1481,6 +1481,13 @@ void TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, con
 	upload_texture((SDL_GPUTexture *)texture, level, x, y, w, h, argb);
 }
 
+void TextureUpdateFresh(void *texture, int x, int y, int w, int h, const uint32 *argb)
+{
+	if (!texture || w <= 0 || h <= 0)
+		return;
+	upload_texture((SDL_GPUTexture *)texture, 0, x, y, w, h, argb);
+}
+
 bool Volumes()
 {
 	return init() && more_for(shader_format);
@@ -1727,6 +1734,7 @@ void PrepareCombiners() {}
 void *TextureNew3D(int, int, int, int) { return NULL; }
 void TextureUpdateBox(void *, int, int, int, int, int, int, int, const uint32 *) {}
 void TextureUpdateRect(void *, int, int, int, int, int, const uint32 *) {}
+void TextureUpdateFresh(void *, int, int, int, int, const uint32 *) {}
 void TextureDelete(void *) {}
 void Draw(void *, const State &, const Vertex *, int, const VertexMore *) {}
 void DrawCovered(void *, const State &, const Vertex *, const Cover *, int) {}
