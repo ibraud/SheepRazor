@@ -1854,6 +1854,7 @@ struct isa_tester {
 	int check_fp_records(const bool *legs, uint32 code);
 	int check_fp_fprf(const bool *legs, uint32 code, uint32 win);
 	int check_fpscr_moves(const bool *legs, uint32 code);
+	int check_pk_switch(const bool *legs, uint32 code);
 	int check_fp_chains(const bool *legs, uint32 code, uint32 win);
 	int check_int_chains(const bool *legs, uint32 code);
 	int main(const char *mode_name);
@@ -2196,6 +2197,141 @@ int isa_tester::check_fp_records(const bool *legs, uint32 code)
 		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
 	flush();
 	fprintf(stderr, "ISA-TEST: fp-pairs: %d cases, %d fail\n", n, failed);
+	return failed;
+}
+
+// pk-switch: the stand-in for the pseudo-kernel below takes sc and its
+// trap (NATIVE_PK_CALL) as the pseudo-kernel does when it switches
+// contexts: it keeps the FPSCR it is given, does host FP work of its own
+// and loads another FPSCR whole (pseudo_kernel.cpp, save_regs and
+// load_regs)
+static uint32 pk_switch_given, pk_switch_loads;
+static void pk_switch_swap(powerpc_registers *r)
+{
+	pk_switch_given = r->fpscr;
+	volatile double one = 1.0, three = 3.0;
+	volatile double third = one / three;	// inexact, on the host
+	(void)third;
+	r->fpscr = pk_switch_loads;
+	r->pc += 4;
+}
+static void pk_switch_trap(powerpc_registers *r) { pk_switch_swap(r); }
+static bool pk_switch_syscall(powerpc_registers *r) { pk_switch_swap(r); return true; }
+
+// pk-switch: an inexact fadd, then sc or the pseudo-kernel's trap, then
+// mffs, an exact fadd, mffs and the inexact fadd again, on every leg. The
+// FPSCR the stand-in is given must hold all of the first fadd's bits, as
+// the interpreter leaves them after that fadd alone; the first mffs must
+// read the FPSCR it loaded as it was, the second that FPSCR with no
+// exception bit from the stand-in's host work and no FR or FI from the
+// first fadd, and the last fadd must round as the loaded FPSCR's RN says.
+// Returns the cases that fail.
+int isa_tester::check_pk_switch(const bool *legs, uint32 code)
+{
+	#define ISA_FA(o, x, d, a, b, c) (((uint32)(o) << 26) | ((d) << 21) | ((a) << 16) | ((b) << 11) | ((c) << 6) | ((x) << 1))
+	const uint32 fadd_third = ISA_FA(63, 21, 7, 1, 2, 0);	// fadd f7,f1,f2: 3 + 1/3, inexact
+	const uint32 fadd_two = ISA_FA(63, 21, 9, 3, 3, 0);		// fadd f9,f3,f3: 1 + 1, exact
+	const uint32 fadd_again = ISA_FA(63, 21, 11, 1, 2, 0);	// fadd f11,f1,f2
+	#undef ISA_FA
+	const uint32 mffs8 = (63u << 26) | (8 << 21) | (583 << 1), mffs10 = (63u << 26) | (10 << 21) | (583 << 1);
+	const uint64 third = 0x3fd5555555555555ULL, three = 0x4008000000000000ULL, one = 0x3ff0000000000000ULL;
+	const uint32 FX = 0x80000000, XX = 0x02000000, FI = 0x00020000, FPRF_PLUS_NORMAL = 0x00004000;
+	// Started with round to nearest and to minus infinity; the loaded
+	// FPSCR rounds toward zero, and says the class of fadd_two's result
+	const uint32 fpscrs[] = { 0x00000000, 0x00000003 };
+	const uint32 loads = FPRF_PLUS_NORMAL | 1;
+	// fadd_again toward zero. The sum is 3.33333333333333331483, between
+	// ...aaa (3.33333333333333303727) and ...aab (3.33333333333333348136):
+	// toward zero gives ...aaa, to nearest ...aab. A constant, as the
+	// compiler may move a host addition past fesetround
+	const uint64 want_again = 0x400aaaaaaaaaaaaaULL;
+	const uint32 want_after = loads | FX | XX | FI;		// toward zero, so FR stays clear
+
+	const NewWorldHooks *was = core_hooks::newworld;
+	NewWorldHooks stand_in = *was;
+	stand_in.trap = pk_switch_trap;
+	stand_in.syscall = pk_switch_syscall;
+	core_hooks::RegisterNewWorld(&stand_in);
+	cpu->set_syscall_callback(pk_syscall);
+	pk_switch_loads = loads;
+
+	const struct { uint32 op; const char *name; } switches[] = {
+		{ 0x44000002, "sc" },
+		{ NativeOpcode(NATIVE_PK_CALL), "the trap" },
+	};
+	int failed = 0, n = 0;
+	for (int w = 0; w < ISA_N(switches); w++) {
+		const uint32 alone = code, longer = code + ISA_LONG;
+		const uint32 core[] = { fadd_third, switches[w].op, mffs8, fadd_two, mffs10, fadd_again };
+		for (int f = 0; f < ISA_N(fpscrs); f++) {
+			// The first fadd's bits, from the interpreter with the fadd alone
+			for (uint32 a = 0; a < ISA_SLOT; a += 4)
+				WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+			WriteMacInt32(alone, fadd_third);
+			flush();
+			select_jit(false);
+			cpu->fpr_dw(1) = third;
+			cpu->fpr_dw(2) = three;
+			cpu->fpscr() = fpscrs[f];
+			fesetround(isa_fe_modes[fpscrs[f] & 3]);
+			feclearexcept(FE_ALL_EXCEPT);
+			cpu->execute(alone);
+			const uint32 want_given = cpu->fpscr();
+
+			for (uint32 a = 0; a < ISA_SLOT; a += 4)
+				WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+			for (int i = 0; i < ISA_N(core); i++)
+				WriteMacInt32(alone + 4 * i, core[i]);
+			uint32 p = longer;
+			WriteMacInt32(p, ISA_OR(3)); p += 4;
+			WriteMacInt32(p, ISA_FMR(1)); p += 4;
+			for (int i = 0; i < ISA_N(core); i++, p += 4)
+				WriteMacInt32(p, core[i]);
+			WriteMacInt32(p, ISA_CROR(2)); p += 4;
+			WriteMacInt32(p, ISA_CROR(26)); p += 4;
+			const uint32 longer_end = p;
+			flush();
+			for (int l = 0; l < LEG_COUNT; l++) {
+				if (!legs[l])
+					continue;
+				n++;
+				const bool lone = l == LEG_INTERP || l == LEG_JIT;
+				const uint32 routine = lone ? alone : longer, end = lone ? alone + 4 * ISA_N(core) : longer_end;
+				select_jit(jit_avail && l >= LEG_JIT);
+				for (int i = 0; i < 32; i++)
+					cpu->fpr_dw(i) = 0x3ff0000000000000ULL + i;
+				cpu->fpr_dw(1) = third;
+				cpu->fpr_dw(2) = three;
+				cpu->fpr_dw(3) = one;
+				cpu->gpr(3) = 0;
+				cpu->fpscr() = fpscrs[f];
+				fesetround(isa_fe_modes[fpscrs[f] & 3]);
+				feclearexcept(FE_ALL_EXCEPT);
+				pk_switch_given = 0xdeadbeef;
+				cpu->execute(routine);
+				const uint32 f8 = (uint32)cpu->fpr_dw(8), f10 = (uint32)cpu->fpr_dw(10), after = cpu->fpscr();
+				const uint64 f11 = cpu->fpr_dw(11);
+				if (cpu->pc() == end && pk_switch_given == want_given && f8 == loads && f10 == loads
+					&& f11 == want_again && after == want_after)
+					continue;
+				if (failed++ < 8)
+					fprintf(stderr, "ISA-TEST: FAIL pk-switch %s, %s with fpscr %08x: given %08x (want %08x), "
+							"mffs %08x then %08x (want %08x), fadd toward zero %08x%08x (want %08x%08x), "
+							"fpscr after %08x (want %08x), pc %08x (want %08x)\n",
+							isa_leg_names[l], switches[w].name, fpscrs[f], pk_switch_given, want_given,
+							f8, f10, loads, (uint32)(f11 >> 32), (uint32)f11, (uint32)(want_again >> 32), (uint32)want_again,
+							after, want_after, cpu->pc(), end);
+			}
+		}
+	}
+	cpu->set_syscall_callback(NULL);	// no pseudo-kernel here: sc is illegal (the sc row)
+	core_hooks::RegisterNewWorld(was);
+	fesetround(isa_fe_modes[0]);
+	feclearexcept(FE_ALL_EXCEPT);
+	for (uint32 a = 0; a < ISA_SLOT; a += 4)
+		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+	flush();
+	fprintf(stderr, "ISA-TEST: pk-switch: %d cases, %d fail\n", n, failed);
 	return failed;
 }
 
@@ -2919,7 +3055,8 @@ int isa_tester::main(const char *mode_name)
 		? check_snan_loads(legs, code, win) : 0)
 		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-pairs")) ? check_fp_records(legs, code) : 0)
 		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-fprf")) ? check_fp_fprf(legs, code, win) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "fpscr-moves")) ? check_fpscr_moves(legs, code) : 0);
+		+ (mode != DUMP && (!only || isa_glob_list(only, "fpscr-moves")) ? check_fpscr_moves(legs, code) : 0)
+		+ (mode != DUMP && (!only || isa_glob_list(only, "pk-switch")) ? check_pk_switch(legs, code) : 0);
 	// fp-chains compares the JIT with the interpreter: an exception for the
 	// row "fp-chains", class "seq", on this host's jit leg stands for a
 	// known difference between the two

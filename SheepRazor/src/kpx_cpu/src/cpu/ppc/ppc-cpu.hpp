@@ -345,6 +345,9 @@ public:
 			fpscr_sync_slow();
 	}
 	void fpscr_discard();
+	// Sets the host's rounding mode to FPSCR[RN] where it differs, after
+	// something has written the FPSCR whole (an interrupt, a context switch)
+	void host_round_from_fpscr();
 	// FPRF from the result the x86 JIT's FP arithmetic left (see
 	// ppc-fpscr.hpp). fpscr_sync() does this too; an instruction that
 	// replaces the record without setting all of FPRF calls this first.
