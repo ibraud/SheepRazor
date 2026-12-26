@@ -757,9 +757,10 @@ retail 9.2.2 CD image boots with the ROM file from its own System Folder
 (NanoKernel v02.27) and installs onto an HFS disk; the ROM kinds do not
 mix with 9.0.4. Open: with "Update Apple Hard Disk Drivers" ticked the
 installer never leaves that step; with it cleared it still stands still
-for 1.5 to 10 minutes and then goes on; a CD image open in one emulator
-is no CD to a second. (The v02.27 ROMs' question mark for 25 s at every
-start is gone: next paragraph.)
+for 1.5 to 10 minutes and then goes on (the stall with the JIT on is
+under Open faults); a CD image open in one emulator is no CD to a
+second. (The v02.27 ROMs' question mark for 25 s at every start is gone:
+next paragraph.)
 
 **Network search at start** (`fix/netboot-227`, 2026-12-23). The 1 s
 timeout for the ".LANDisk" search (2026-12-20, below under "NewWorld ROMs
@@ -974,6 +975,24 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   and gives the same check values. The baseline is recorded at 100 ms
   on the x87, with that build's slow set in it. Open: whether the
   32-bit target may need SSE2 or SSE3 (the owner's call).
+- The 9.2.2 installer stands still at the start of the copy, 2026-12-25
+  (macOS, the AArch64 JIT, the retail CD with the driver update
+  cleared). It stalled in 15 of 24 runs with the JIT at its defaults,
+  and 0 of 19 with `jit false`, `SS_DISABLE_JIT_CHAIN=1`,
+  `SS_JIT_DENY=all` or the guest slowed by 40%. Delaying only interrupt
+  handling did not clear it (2 of 9 stalled), and the JIT's checker build
+  found no block that differed.
+  - Mechanism: the installer launches its Engine, sends it the
+    open-application event and asks the Process Manager about it. In a
+    good run it then sends open-documents. In a stalled one it asks again
+    200 times a second, and the answer stays the same for a minute and
+    more: the Engine has run for 0 ticks (processActiveTime), though it
+    wakes 6 times a second. Up to that first question, both programs'
+    Process Manager calls and results match a good run's.
+  - Suspected: the installer waits for the Engine to have run for a tick,
+    and with the JIT the Engine's start-up and each of its wake-ups end
+    inside one tick. For a NewWorld install, use `jit false` (or
+    `SS_DISABLE_JIT_CHAIN=1`).
 
 ## Next steps
 
