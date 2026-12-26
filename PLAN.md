@@ -896,12 +896,12 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   but neither has run. 2026-12-11.
 - No Intel or universal macOS build (an x86_64 one passes the instruction
   tests under Rosetta); no run on macOS before 27.
-- AltiVec floating point rounds by FPSCR[RN] on every engine, where the
-  AltiVec manual (3.2.3) has it always round to nearest. 2026-12-12.
 - Without the JIT (the default), floating point is slower than in v0.1.0.
   AltiVec Fractal Carbon with AltiVec on gives 133 MFLOPS against 1,448,
-  and with it off 190 against 260 (scalar FP). The planned fix is the draft
-  PR on branch altivec-interp-speed. 2026-12-12.
+  and with it off 190 against 260 (scalar FP). 2026-12-12. Draft #32
+  held only the plan and is closed; its branch, altivec-interp-speed,
+  is still on GitHub with that one PLAN commit. The fix for vector FP is
+  on perf/simd, a branch not pushed yet, held for a rework. 2026-12-25.
 - A shut-down did not finish within 90 s in 2 of about 20 benchmark runs.
   Not investigated. 2026-12-12.
 - Windows x86-64, 2026-12-21: iTunes plays again with the JIT on (the
