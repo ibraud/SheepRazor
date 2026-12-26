@@ -349,8 +349,8 @@ mtfsb1 rand 128 416d8b3669b81975
 mtfsb1[.] rand 128 1d19122e4f6b6283
 mtfsf rand 120 3787c5e3df69d106
 mtfsf[.] rand 120 8f7166fb1ca47252
-mtfsfi rand 60 9e8fbd79dd63b1c7
-mtfsfi[.] rand 60 f73f3b27f979889b
+mtfsfi rand 60 a1486ef83750a8d0
+mtfsfi[.] rand 60 52ea22af83623879
 mtspr[ctr] rand 96 d666527acfb1bae0
 mtspr[dec] rand 96 9e269b0ace5e3067
 mtspr[lr] rand 96 4aea523a30bc2cb7

@@ -1853,6 +1853,7 @@ struct isa_tester {
 	int check_snan_loads(const bool *legs, uint32 code, uint32 win);
 	int check_fp_records(const bool *legs, uint32 code);
 	int check_fp_fprf(const bool *legs, uint32 code, uint32 win);
+	int check_fpscr_moves(const bool *legs, uint32 code);
 	int check_fp_chains(const bool *legs, uint32 code, uint32 win);
 	int main(const char *mode_name);
 };
@@ -2352,6 +2353,118 @@ int isa_tester::check_fp_fprf(const bool *legs, uint32 code, uint32 win)
 	return failed;
 }
 
+// fpscr-moves: mtfsfi, mtfsf, mtfsb0, mtfsb1 and mcrfs on a set FPSCR,
+// then mffs, on every leg, against the FPSCR and CR worked out by hand
+// from the 32-bit PowerPC Programming Environments Manual (section 8.2,
+// each instruction; 2.1.4, the FPSCR): mtfsfi places IMM in field crfD,
+// mtfsf frB's low word in the fields FM names; FX changes only when field
+// 0 is written, and then takes the written bit, not the usual rule; FEX
+// and VX cannot be written and follow the other bits; mtfsb1 sets FX when
+// an exception bit goes from 0 to 1; mcrfs copies a field into the CR and
+// clears the exception bits it copied; a record form copies FX, FEX, VX
+// and OX into CR1. Each leg must also leave what the interpreter's leg
+// leaves. Returns the cases that fail.
+int isa_tester::check_fpscr_moves(const bool *legs, uint32 code)
+{
+	#define ISA_FSFI(d, imm, rc) ((63u << 26) | ((d) << 23) | ((imm) << 12) | (134 << 1) | (rc))
+	#define ISA_FSF(fm, rc) ((63u << 26) | ((fm) << 17) | (11 << 11) | (711 << 1) | (rc))
+	#define ISA_FSB(set, b, rc) ((63u << 26) | ((b) << 21) | ((set) ? 38 << 1 : 70 << 1) | (rc))
+	#define ISA_MCRFS(d, s) ((63u << 26) | ((d) << 23) | ((s) << 18) | (64 << 1))
+	static const struct {
+		uint32 op;
+		uint32 before;	// the FPSCR
+		uint32 frb;		// f11's low word, for mtfsf
+		uint32 after;	// the FPSCR
+		uint32 cr;		// from 0
+		const char *name;
+	} moves[] = {
+		{ ISA_FSFI(0, 15, 1), 0x27a91702, 0, 0xb7a91702, 0x0b000000, "mtfsfi. 0,15: FX and OX from IMM, FEX and VX follow" },
+		{ ISA_FSFI(0, 0, 0), 0xb7a91702, 0, 0x27a91702, 0, "mtfsfi 0,0: FX and OX cleared, VX follows" },
+		{ ISA_FSFI(1, 8, 0), 0x00000000, 0, 0x08000000, 0, "mtfsfi 1,8: UX, FX left" },
+		{ ISA_FSFI(1, 1, 0), 0x00000080, 0, 0x61000080, 0, "mtfsfi 1,1: VXSNAN with VE, VX and FEX follow" },
+		{ ISA_FSFI(2, 8, 1), 0x00000000, 0, 0x20800000, 0x02000000, "mtfsfi. 2,8: VXISI" },
+		{ ISA_FSFI(3, 6, 0), 0x00010000, 0, 0x00060000, 0, "mtfsfi 3,6: FR and FI, C cleared" },
+		{ ISA_FSFI(4, 10, 0), 0x0001f000, 0, 0x0001a000, 0, "mtfsfi 4,10: FPCC, C left" },
+		{ ISA_FSFI(5, 7, 0), 0x00000000, 0, 0x20000700, 0, "mtfsfi 5,7: VXSOFT, VXSQRT, VXCVI" },
+		{ ISA_FSFI(6, 9, 0), 0x04000000, 0, 0x44000090, 0, "mtfsfi 6,9: VE and ZE, FEX follows ZX" },
+		{ ISA_FSFI(7, 1, 0), 0x00000000, 0, 0x00000001, 0, "mtfsfi 7,1: RN" },
+		{ ISA_FSF(0x80, 0), 0x00000000, 0x90000000, 0x90000000, 0, "mtfsf 0x80: FX and OX from frB" },
+		{ ISA_FSF(0x40, 0), 0x00000000, 0x08000000, 0x08000000, 0, "mtfsf 0x40: UX, FX left" },
+		{ ISA_FSF(0xc0, 1), 0x00000000, 0x6f000000, 0x2f000000, 0x02000000, "mtfsf. 0xc0: FEX and VX not from frB" },
+		{ ISA_FSF(0x09, 0), 0x00000000, 0xffffa00b, 0x0000a00b, 0, "mtfsf 0x09: fields 4 and 7 only" },
+		{ ISA_FSB(1, 3, 0), 0x00000000, 0, 0x90000000, 0, "mtfsb1 3: OX, and FX" },
+		{ ISA_FSB(1, 3, 0), 0x10000000, 0, 0x10000000, 0, "mtfsb1 3 when set: FX left" },
+		{ ISA_FSB(1, 1, 0), 0x00000000, 0, 0x00000000, 0, "mtfsb1 1: FEX cannot be set" },
+		{ ISA_FSB(1, 24, 0), 0x21000000, 0, 0x61000080, 0, "mtfsb1 24: VE, FEX follows" },
+		{ ISA_FSB(0, 0, 0), 0x90000000, 0, 0x10000000, 0, "mtfsb0 0: FX" },
+		{ ISA_FSB(0, 3, 1), 0x90000000, 0, 0x80000000, 0x08000000, "mtfsb0. 3: OX" },
+		{ ISA_MCRFS(2, 0), 0xb7a91702, 0, 0x27a91702, 0x00b00000, "mcrfs cr2,0: FX and OX cleared" },
+		{ ISA_MCRFS(3, 1), 0x2f000000, 0, 0x00000000, 0x000f0000, "mcrfs cr3,1: field 1 cleared, VX follows" },
+		{ ISA_MCRFS(4, 3), 0x200f0000, 0, 0x00070000, 0x0000f000, "mcrfs cr4,3: VXVC cleared, FR, FI and C left" },
+		{ ISA_MCRFS(1, 4), 0x0000a000, 0, 0x0000a000, 0x0a000000, "mcrfs cr1,4: FPCC left" },
+		{ ISA_MCRFS(5, 5), 0x20000700, 0, 0x00000000, 0x00000700, "mcrfs cr5,5: field 5 cleared" },
+		{ ISA_MCRFS(0, 6), 0x44000090, 0, 0x44000090, 0x90000000, "mcrfs cr0,6: enables left" },
+	};
+	#undef ISA_FSFI
+	#undef ISA_FSF
+	#undef ISA_FSB
+	#undef ISA_MCRFS
+	const uint32 mffs = (63u << 26) | (8 << 21) | (583 << 1);	// mffs f8
+	int failed = 0, n = 0;
+	for (int p = 0; p < ISA_N(moves); p++) {
+		const uint32 alone = code, longer = code + ISA_LONG;
+		for (uint32 a = 0; a < ISA_SLOT; a += 4)
+			WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+		WriteMacInt32(alone, moves[p].op);
+		WriteMacInt32(alone + 4, mffs);
+		const uint32 seq[] = { ISA_OR(3), ISA_FMR(1), moves[p].op, mffs, ISA_CROR(2), ISA_CROR(26) };
+		for (int i = 0; i < ISA_N(seq); i++)
+			WriteMacInt32(longer + 4 * i, seq[i]);
+		flush();
+		uint64 ref_f8 = 0;
+		uint32 ref_cr = 0;
+		for (int l = 0; l < LEG_COUNT; l++) {
+			if (!legs[l])
+				continue;
+			n++;
+			const bool lone = l == LEG_INTERP || l == LEG_JIT;
+			const uint32 routine = lone ? alone : longer, end = routine + (lone ? 8 : 4 * ISA_N(seq));
+			select_jit(jit_avail && l >= LEG_JIT);
+			for (int i = 0; i < 32; i++)
+				cpu->fpr_dw(i) = 0x3ff0000000000000ULL + i;
+			cpu->fpr_dw(11) = 0xfff8000000000000ULL | moves[p].frb;
+			cpu->gpr(3) = 0;
+			cpu->cr().set(0);
+			cpu->fpscr_sync();	// no record left from before
+			cpu->fpscr() = moves[p].before;
+			fesetround(isa_fe_modes[0]);
+			feclearexcept(FE_ALL_EXCEPT);
+			cpu->execute(routine);
+			const uint64 f8 = cpu->fpr_dw(8);
+			const uint32 cr = cpu->cr().get(), after = cpu->fpscr();
+			bool ok = cpu->pc() == end && after == moves[p].after && cr == moves[p].cr && (uint32)f8 == after;
+			if (l == LEG_INTERP) {
+				ref_f8 = f8; ref_cr = cr;
+			} else if (legs[LEG_INTERP])
+				ok = ok && f8 == ref_f8 && cr == ref_cr;
+			if (ok)
+				continue;
+			if (failed++ < 8)
+				fprintf(stderr, "ISA-TEST: FAIL fpscr-moves %s, %s, from fpscr %08x: fpscr %08x (want %08x), cr %08x (want %08x), "
+						"mffs %08x%08x, pc %08x (want %08x)\n",
+						isa_leg_names[l], moves[p].name, moves[p].before, after, moves[p].after, cr, moves[p].cr,
+						(uint32)(f8 >> 32), (uint32)f8, cpu->pc(), end);
+		}
+	}
+	for (uint32 a = 0; a < ISA_SLOT; a += 4)
+		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+	flush();
+	cpu->fpscr() = 0;
+	fesetround(isa_fe_modes[0]);
+	fprintf(stderr, "ISA-TEST: fpscr-moves: %d cases, %d fail\n", n, failed);
+	return failed;
+}
+
 // fp-chains: 40000 runs of up to twelve instructions drawn by a fixed generator,
 // mostly FP arithmetic of every kind on operands of every class (results
 // feed later operands), among instructions that leave the FPSCR alone (or,
@@ -2630,7 +2743,8 @@ int isa_tester::main(const char *mode_name)
 	int seq_fails = (mode != DUMP && (!only || isa_glob_list(only, "lfs+mffs"))
 		? check_snan_loads(legs, code, win) : 0)
 		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-pairs")) ? check_fp_records(legs, code) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-fprf")) ? check_fp_fprf(legs, code, win) : 0);
+		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-fprf")) ? check_fp_fprf(legs, code, win) : 0)
+		+ (mode != DUMP && (!only || isa_glob_list(only, "fpscr-moves")) ? check_fpscr_moves(legs, code) : 0);
 	// fp-chains compares the JIT with the interpreter: an exception for the
 	// row "fp-chains", class "seq", on this host's jit leg stands for a
 	// known difference between the two

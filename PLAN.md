@@ -5718,6 +5718,10 @@ finds changes; it does not show which result is correct. The work is in
   opcode, and the unknown-opcode entry). 68k leg: declined by the owner.
 - Fixed: mtfsb1 cleared its bit instead of setting it, on every engine
   (the JIT leaves it to the interpreter).
+- Fixed (2026-12-25): mtfsfi cleared field crfD instead of writing IMM
+  there, for every field but 7 (the rounding mode), on every engine.
+  The `fpscr-moves` set checks mtfsfi, mtfsf, mtfsb0, mtfsb1 and mcrfs
+  against values worked out from the manual.
 - Fixed (altivec-fp): AltiVec floating point follows the AltiVec manual on
   the interpreter and the AArch64 JIT: VSCR[NJ], NaN quieting and
   precedence, vnmsubfp's signs, vrfin's ties to even. The dyngen JIT
