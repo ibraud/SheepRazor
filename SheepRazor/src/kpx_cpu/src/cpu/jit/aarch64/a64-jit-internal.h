@@ -88,6 +88,7 @@ struct jit_stats_counts {
 	uint64_t range_hits, dropped, links, unlinks, sites_full, checks;
 	uint64_t store_lines, store_hits;
 	uint64_t fp_records, fp_records_dead;
+	uint64_t icache_past, icache_past_notes, icache_past_kb;   /* syncs of more writes than the ranges hold */
 	uint32_t last_flush_start, last_flush_end;
 };
 /* SS_JIT_STATS: the returns to the dispatcher, by the kind of exit that
@@ -282,6 +283,7 @@ void jit_cum_report(void);
 
 /* a64-jit-blocks.cpp */
 void jit_stats_report(void);
+void jit_written_setup(void);
 void jit_note_written(void *p, size_t n);
 void jit_sync_written(void);
 bool jit_store_check_enabled(void);

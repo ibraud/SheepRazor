@@ -17,6 +17,10 @@
 #                           A difference names the group (op31.266 is opcode
 #                           31, extended opcode 266; "runs" the longer blocks).
 #   run.sh words GROUP      the emitted words of one group, to compare by eye
+#   run.sh written          any host: the record of the code-cache bytes
+#                           written between two syncs (a64-jit-written.h),
+#                           and what the sync invalidates (written_test.cpp).
+#                           Exit 0 when all pass.
 #
 # dumpcmp.py, beside this file, compares two SS_JIT_DUMP files of the
 # emulator itself in the same way.
@@ -53,6 +57,10 @@ encode)
 	$CXX -std=c++17 -O1 -Wall -I"$jit" -o "$out/encode_test" "$here/encode_test.cpp"
 	"$out/encode_test"
 	;;
+written)
+	$CXX -std=c++17 -O1 -Wall -I"$jit" -o "$out/written_test" "$here/written_test.cpp"
+	"$out/written_test"
+	;;
 emit)
 	build_emit
 	# Each setting that changes what is emitted
@@ -69,7 +77,7 @@ words)
 	"$out/emit_digest" --words "$2" 2>/dev/null
 	;;
 *)
-	sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//' >&2
+	sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//' >&2
 	exit 2
 	;;
 esac

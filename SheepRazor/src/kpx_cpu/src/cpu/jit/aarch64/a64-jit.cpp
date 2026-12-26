@@ -23,7 +23,9 @@
  *  blocks over it are dropped, where any change over compiled code
  *  used to drop them all; every chainable exit is recorded so that it
  *  can be unlinked (see the block address cache). Guest stores over
- *  compiled code drop it (see ppc_jit_code_lines).
+ *  compiled code drop it (see ppc_jit_code_lines). The instruction
+ *  cache is invalidated over the code written, not over the whole cache
+ *  when there is much of it (a64-jit-written.h).
  *  ppc_jit_aarch64_invalidate_range() has the name and purpose of a function
  *  in Ken Hawkins' SheepStation; the code here is written for this tree.
  */
@@ -543,6 +545,7 @@ bool ppc_jit_aarch64_init(size_t cache_size_kb)
 	jit_cache_wp = (uint32_t *)jit_cache_base;
 	jit_cache_high = jit_cache_wp;
 	jit_cache_end = (uint32_t *)(jit_cache_base + jit_cache_size);
+	jit_written_setup();
 	jit_bc_flush();
 	fprintf(stderr, "PPC-JIT-A64: code cache %zu KB at %p, block cache %d buckets / %d pool\n",
 	        cache_size_kb, jit_cache_base, JIT_BC_BUCKETS, JIT_BC_POOL);

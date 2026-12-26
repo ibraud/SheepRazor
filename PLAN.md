@@ -884,6 +884,19 @@ The gamma tables, AWACS and the gamepad's interrupt work make no such
 call; 9.2.2 keeps 60 ticks a second under a Toolbox loop. Not seen: an
 interrupt taken in the 68k emulator.
 
+**The instruction-cache sync after many writes**
+(`fix/a64-icache-invalidate-written-granules`, 2026-12-26). The AArch64
+JIT kept 256 written ranges between two syncs; past them it invalidated
+the whole 64 MB cache, 11 to 13 ms on a Mac with interrupts waiting.
+A 9.2.2 boot did it 11 times: 8 range drops of 280 to 3242 blocks and
+3 full flushes (block table or cache full). Writes past the ranges now
+mark 128-byte granules, and only those are invalidated
+(`a64-jit-written.h`, `tests/jit/run.sh written`);
+`SS_JIT_ICACHE_GRANULES=0` restores the old sync. Sync time a boot,
+about 30 ms against 149. Left: four large syncs a boot (full flushes'
+unlinks), 6.5 to 8.4 ms each, nearly all in the barriers of one call a
+granule; one set of barriers a sync is next.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
