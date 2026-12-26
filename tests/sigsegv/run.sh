@@ -6,8 +6,9 @@
 # stepped over, and an instruction the skipper does not know ends the
 # process with a line that says so (skip_test.cpp). On Linux and macOS
 # on AArch64: loads and stores are stepped over, and a load leaves 0 in
-# the general and vector registers (or the vector lanes) it loads into
-# (skip_test_a64.cpp; on macOS behind Mach exceptions). It needs a C++
+# the general and vector registers (or the vector lanes) it loads into,
+# and one the skipper does not know is stepped over with a line that
+# says so (skip_test_a64.cpp; on macOS behind Mach exceptions). It needs a C++
 # compiler only: no emulator, ROM or guest.
 #
 #   run.sh

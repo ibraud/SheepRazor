@@ -709,7 +709,10 @@ the ROM does not fault there. What was run and the one fault left are
 under Open faults. The x86 skipper now also steps over a move of a
 constant into memory, as the dyngen ops' dcbz writes its zeros on
 macOS x86-64 and 32-bit Windows: a dcbz outside memory under that JIT
-ended the emulator (`fix/x86-skip-mov-imm`, 2026-12-25).
+ended the emulator (`fix/x86-skip-mov-imm`, 2026-12-25). An instruction
+the AArch64 skipper does not know is still stepped over in a release
+build, but now with a line that gives its bytes, once for each such
+instruction (`fix/a64-skip-unknown-line`, 2026-12-25).
 
 **Core hooks** (`fix/core-hooks`). The core reaches the pseudo-kernel,
 the sound hardware and seamless mode through two tables

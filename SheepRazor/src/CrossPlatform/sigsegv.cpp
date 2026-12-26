@@ -2723,7 +2723,8 @@ static void aarch64_clear_vreg(unsigned char *v, int i, const aarch64_cleared &c
 // Returns false, and changes nothing, for an instruction it does not
 // know: SVE, the 64-byte loads and stores (LD64B), the memory copies
 // (CPYP and its kin), LDRAA with write-back, whose base would be the
-// authenticated address.
+// authenticated address. The caller steps over it all the same, and the
+// handler says so (aarch64_report_undecoded).
 static bool aarch64_step_over(unsigned long long *x, unsigned int insn, aarch64_cleared *c)
 {
 	c->whole = c->lanes = 0;
@@ -2869,6 +2870,49 @@ static bool aarch64_step_over(unsigned long long *x, unsigned int insn, aarch64_
 	x[rn] += add;										// 31 is sp here
 	return true;
 }
+
+// An instruction the skipper does not know is stepped over all the same,
+// its registers as they were, so that a release build goes on as it did.
+// The skipper notes it here (thread by thread: on Linux each thread takes
+// its own signal), and the handler says so once for each such
+// instruction, with the address of the access: what the guest then reads
+// is not 0 but whatever the registers held, and that must not go unsaid.
+static __thread unsigned long long aarch64_undecoded_pc;	// 0: none
+static __thread unsigned int aarch64_undecoded_word;
+
+static void aarch64_note_undecoded(unsigned long long pc, unsigned int word)
+{
+	aarch64_undecoded_pc = pc;
+	aarch64_undecoded_word = word;
+}
+
+static void aarch64_report_undecoded(sigsegv_address_t addr)
+{
+	const unsigned long long pc = aarch64_undecoded_pc;
+	if (!pc)
+		return;
+	aarch64_undecoded_pc = 0;
+	// Once for each instruction, for the first 64 of them
+	static unsigned long long said[64];
+	static int full;
+	const int n = (int)(sizeof(said) / sizeof(said[0]));
+	int i = 0;
+	for (; i < n; i++) {
+		if (said[i] == pc)
+			return;
+		if (said[i] == 0 && __sync_bool_compare_and_swap(&said[i], 0ull, pc))
+			break;
+		if (said[i] == pc)
+			return;
+	}
+	const unsigned int w = aarch64_undecoded_word;
+	if (i < n)
+		fprintf(stderr, "SIGSEGV: the access to %p was stepped over without decoding the host instruction at %p (bytes %02x %02x %02x %02x): its registers are as they were\n",
+				(void *)addr, (void *)pc, w & 0xff, (w >> 8) & 0xff, (w >> 16) & 0xff, w >> 24);
+	else if (__sync_bool_compare_and_swap(&full, 0, 1))
+		fprintf(stderr, "SIGSEGV: more host instructions were stepped over without decoding; the first %d are listed above\n", n);
+	fflush(stderr);
+}
 #endif
 
 #ifdef _STRUCT_ARM_THREAD_STATE64
@@ -2882,8 +2926,10 @@ static bool aarch64_skip_instruction(unsigned long *regs) {
 	if (!ts->__pc) return false;
 	// __x[29], __fp, __lr and __sp lie one after another. An instruction
 	// the skipper does not know is stepped over too, its registers as
-	// they were
-	aarch64_step_over((unsigned long long *)&ts->__x[0], *(const unsigned int *)ts->__pc, &aarch64_skipped);
+	// they were, and the handler says so
+	const unsigned int word = *(const unsigned int *)ts->__pc;
+	if (!aarch64_step_over((unsigned long long *)&ts->__x[0], word, &aarch64_skipped))
+		aarch64_note_undecoded(ts->__pc, word);
 	ts->__pc += 4;
 	return true;
 }
@@ -2894,8 +2940,10 @@ static bool aarch64_skip_instruction(unsigned long *regs) {
 	if (!r[32]) return false;
 	aarch64_cleared c;
 	// An instruction the skipper does not know is stepped over too, its
-	// registers as they were
-	aarch64_step_over(r, *(const unsigned int *)r[32], &c);
+	// registers as they were, and the handler says so
+	const unsigned int word = *(const unsigned int *)r[32];
+	if (!aarch64_step_over(r, word, &c))
+		aarch64_note_undecoded(r[32], word);
 	if (c.whole | c.lanes) {
 		// The vector registers are in a record of the signal frame's
 		// reserved area (the kernel's struct fpsimd_context), which
@@ -3199,6 +3247,11 @@ static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 				}
 				aarch64_skipped.whole = aarch64_skipped.lanes = 0;
 			}
+#endif
+#if defined(__aarch64__) || defined(__arm64__)
+			// Stepped over without being decoded: say so, once for each
+			// such instruction
+			aarch64_report_undecoded(sigsegv_get_fault_address(SIP));
 #endif
 			return true;
 		}
