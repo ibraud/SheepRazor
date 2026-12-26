@@ -4247,6 +4247,39 @@ int main(int argc, char **argv)
 	GLVBL();
 	expect("...after the next call and a VBL too", win, 10, 10, 0x0000ff, 0);
 
+	// What was read straight after a glFinish is read back in the next
+	// glFinish's wait too (gpu::Wait). A read then still gives the picture
+	// as drawn: after something drawn in between, of another part, and a
+	// swap after a part was read.
+	clear(1, 0, 0);
+	C(glFinish);
+	expect_pixel("glFinish, then glReadPixels: the picture", 5, 5, 0xff0000);
+	clear(0, 1, 0);
+	C(glFinish);
+	expect_pixel("...again: the new picture", 5, 5, 0x00ff00);
+	clear(0, 0, 1);
+	C(glFinish);
+	clear(1, 1, 1);
+	expect_pixel("...drawn on after the glFinish: what was drawn last", 5, 5, 0xffffff);
+	clear(1, 0, 1);
+	C(glFinish);
+	expect_pixel("...after a glFinish that read nothing early", 5, 5, 0xff00ff);
+	clear(0, 1, 1);
+	C(glFinish);
+	expect_pixel("...of another part than the last", 20, 12, 0x00ffff);
+	clear(1, 1, 0);
+	C(glFinish);
+	C(aglSwapBuffers, ctx);
+	C(glGetError);
+	expect("...and a swap after a part was read: the whole picture", win, 10, 10, 0xffff00, 0);
+	C(glDrawBuffer, GL_FRONT);
+	clear(1, 0, 1);
+	C(glFinish);
+	clear(0, 1, 1);
+	C(glFinish);
+	expect("glFinish to the front, twice: the second picture is in when it returns", win, 10, 10, 0x00ffff, 0);
+	C(glDrawBuffer, GL_BACK);
+
 	display_list_tests(ctx);
 	stencil_tests(ctx);
 	aux_tests(ctx);
