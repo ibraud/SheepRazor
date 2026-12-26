@@ -420,7 +420,8 @@ Input and display
 
 Time
 - The guest's time zone is the host's: each start puts it, and a city in
-  it, in PRAM's location record, so Mac OS Extended dates match the host.
+  it, in PRAM's location record, so Mac OS Extended dates match the host
+  (`hostzone false` turns it off).
 
 Shared folders (ExtFS)
 - No folder is shared unless the prefs name one with `extfs`; upstream
@@ -505,6 +506,7 @@ In the prefs file:
 | `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
 | `seamlessmodes false` | In seamless mode, offer only the display's size, not the standard smaller ones (640x480 to 1600x1200) shown scaled to fit (macOS; not yet on Windows) |
+| `hostzone false` | Leave the guest's time zone, in its PRAM, as the guest set it. By default each start gives it the host's zone and a city in it, so that Mac OS Extended dates match the host's. Turning it off does not undo what earlier starts wrote |
 | `rightclick false` | A host right-click goes to the guest as a second mouse button, which Mac OS 9 ignores, instead of Control-click; no contextual menu (default on; window and seamless modes) |
 | `strict true` | For finding faults: the emulator ends where the guest runs an illegal instruction or reaches memory that is not there, with the registers on standard error and a core or the system's crash report, whatever the two items below say. `strict false` turns it off in a build that has it on (Xcode's Debug configuration, `configure --enable-strict`). `SS_STRICT=1` or `0` in the environment overrides both |
 | `ignoreillegal false`, `ignoresegv false` | Stop at a guest's illegal instruction, or at its access to memory that is not there, with a report. By default (`true`) the first such fault at each place gets a line on standard error and the guest goes on |

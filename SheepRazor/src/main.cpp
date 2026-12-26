@@ -90,7 +90,8 @@ static void sheepshaver_write_byte(uintptr adr, uint32 b)
  *  same half of the year if the host has it, unless the record holds a
  *  place whose gmtDelta is one of the host's (a place chosen in the guest,
  *  or the one put here before). A zone with no city in the table keeps
- *  the guest's place. Each city here is one the guest knows: a place
+ *  the guest's place (`hostzone false` leaves the record alone). Each
+ *  city here is one the guest knows: a place
  *  that is no city of its own converts by nothing too, and Chicago,
  *  Phoenix, Johannesburg, Dubai, Adelaide and Auckland are none (to a
  *  few minutes of arc). Arizona gets Denver and South Australia Darwin,
@@ -283,7 +284,10 @@ bool InitAll(const char *vmdir)
 	XPRAM[0x137a] = i16 >> 8;
 	XPRAM[0x137b] = i16 & 0xff;
 
-	set_guest_time_zone();
+	// With hostzone false the record stays as the guest, or an earlier
+	// start, left it
+	if (PrefsFindBool("hostzone"))
+		set_guest_time_zone();
 
 	// Create BootGlobs at top of Mac memory
 	memset(RAMBaseHost + RAMSize - 4096, 0, 4096);

@@ -1069,7 +1069,7 @@ and what each has left.
   Left: a host zone with no city in the table keeps the guest's place
   (Chatham Islands, Myanmar); Arizona, South Australia and Fiji get a city
   an hour off for part of the year (Denver, Darwin, Wellington); the
-  cities were checked in December only; no prefs item turns it off.
+  cities were checked in December only. `hostzone false` turns it off.
 
 ## Planned
 
