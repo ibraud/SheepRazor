@@ -1669,10 +1669,12 @@ void powerpc_cpu::execute_mtfsfi(uint32 opcode)
 		fp_last.kind = PPC_FP_NONE;
 	fpscr_sync();
 
-	// FPSCR[FX] is altered only if crfD = 0, and then set from IMM[0]
-	// (section 8.2, mtfsfi). FEX and VX cannot be set explicitly: they
-	// follow the other bits.
-	const uint32 v = RB::get(this, opcode) & m & ~(PPC_FPSCR_FEX | PPC_FPSCR_VX);
+	// IMM is placed into field crfD, and FPSCR[FX] is altered only if
+	// crfD = 0, and then set from IMM[0] (section 8.2, mtfsfi). FEX and VX
+	// cannot be set explicitly: they follow the other bits. IMM comes as
+	// its 4 bits, so it moves up to the field first: unmoved, it met the
+	// mask only for crfD = 7 (RN), and every other field was cleared.
+	const uint32 v = (RB::get(this, opcode) << (4 * (7 - crfD))) & m & ~(PPC_FPSCR_FEX | PPC_FPSCR_VX);
 	fpscr() = ppc_fpscr_summary((fpscr() & ~m) | v);
 
 	// Update native FP control word
