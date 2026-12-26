@@ -24,7 +24,7 @@ static int failures = 0, checks = 0;
 struct powerpc_registers { uint32 gpr[32]; };
 struct M68kRegisters { uint32 d[8], a[8]; };
 
-static int calls[27];
+static int calls[29];
 static char logged[64];
 
 static bool t_detect(void) { calls[0]++; core_hooks::SetNewWorldActive(true); return true; }
@@ -50,11 +50,13 @@ static void t_snd_irq(void) { calls[18]++; }
 static bool t_slice_due(void) { calls[23]++; return true; }
 static uint32 t_macio(void) { calls[24]++; return 0x80000000; }
 static bool t_kept(void) { calls[26]++; return true; }
+static void t_pm_call(M68kRegisters *r) { calls[27]++; r->a[7] -= 20; }
+static void t_pm_return(M68kRegisters *r) { calls[28]++; r->a[7] += 12; }
 
 static const NewWorldHooks test_newworld = {
 	t_detect, t_version, t_patch, t_start, t_reset, t_trap, t_syscall, t_interrupt, t_kick, t_pending, t_ack,
 	t_ins, t_prime, t_tick, t_snd_start, t_snd_addr, t_snd_set, t_snd_member, t_snd_pending, t_snd_irq,
-	t_slice_due, t_macio, t_kept
+	t_slice_due, t_macio, t_kept, t_pm_call, t_pm_return
 };
 
 static void s_reset(void) { calls[19]++; }
@@ -117,6 +119,10 @@ static void test_idle(void)
 	CHECK(!n->sound_irq_pending());
 	n->sound_interrupt();
 	CHECK(memcmp(&r, &r0, sizeof(r)) == 0);
+	const M68kRegisters m0 = m;
+	n->pm_info_call(&m);
+	n->pm_info_return(&m);
+	CHECK(memcmp(&m, &m0, sizeof(m)) == 0);
 
 	const SeamlessHooks *s = core_hooks::seamless;
 	CHECK(s != NULL && all_set(s));
@@ -167,6 +173,14 @@ static void test_registered(void)
 	CHECK(core_hooks::newworld->sound_interrupt_set() == 5 && core_hooks::newworld->sound_interrupt_member(2) == 12);
 	CHECK(core_hooks::newworld->sound_irq_pending());
 	core_hooks::newworld->sound_interrupt();
+	M68kRegisters pm;
+	memset(&pm, 0, sizeof(pm));
+	pm.a[7] = 0x1000;
+	core_hooks::newworld->pm_info_call(&pm);
+	CHECK(pm.a[7] == 0x1000 - 20);
+	core_hooks::newworld->pm_info_return(&pm);
+	CHECK(pm.a[7] == 0x1000 - 8);
+	CHECK(calls[27] == 1 && calls[28] == 1);
 	static const int want[19] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0x20, 500, 1, 1, 1, 1, 1, 1, 1 };
 	for (int i = 0; i < 19; i++)
 		CHECK(calls[i] == want[i]);

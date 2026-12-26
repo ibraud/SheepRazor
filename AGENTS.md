@@ -373,12 +373,17 @@ frame rate drops.
      stays at "Updating Apple hard disk drivers" for good, and Cancel
      stays at "Stopping..." (2 of 2). The emulator then has to be
      stopped.
-   - The installer can stand still for 1.5 to 10 minutes, at the start or
-     part-way, with the emulation thread asleep, and then goes on by
-     itself (5 of 6 installations, 2 of them stopped while they stood
-     still; PLAN.md, "Fix wave"). Do not take it
-     for a hang. The one that did not stand still, with `jit false`,
-     took under five minutes.
+   - The installer can stand still for minutes, with the emulation
+     thread asleep, and then go on by itself. Before 2026-12-26 it did
+     so for 1.5 to 10 minutes, at the start or part-way (5 of 6
+     installations, 2 of them stopped while they stood still; PLAN.md,
+     "Fix wave"); the one that did not, with `jit false`, took under
+     five minutes. Since `fix/pk-active-time` the first installer,
+     "Install Mac OS 9.2.1", ran to the end with the JIT on in 6 of 6
+     installations, and stood still at the start of the copy in 6 of 6
+     with that change turned off (`SS_PM_ACTIVE_HOST=0`). The second,
+     "Update to Mac OS 9.2.2", has not been run since: it may still
+     stand still. Do not take that for a hang.
    - The CD used here holds "Install Mac OS 9.2.1" and "Update to Mac OS
      9.2.2": run both, each with the option cleared.
    - A blank disk left unformatted also works: the CD's Finder offers to
@@ -1257,11 +1262,24 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   copy of the image with `hdiutil attach -nobrowse`, write the data
   fork, the resource fork (`FILE/..namedfork/rsrc`) and the type and
   creator (`xattr -wx com.apple.FinderInfo`), and detach.
+- processActiveTime, in GetProcessInformation's answer, is the larger of
+  the guest's count and the host time of the process's turns, to the
+  nearest tick (`pk_active.h`, `newworld/pm_active.cpp`). The guest
+  counts whole ticks from one switch to the next, so a process whose
+  every turn ends inside one tick stays at 0, and the 9.2.2 installer
+  waits for its Engine to pass 0. Standard error says so at start.
+  `SS_PM_ACTIVE_HOST=0` leaves the guest's count alone, as before;
+  compare with it when a program that reads the value misbehaves.
+  `PK_LOG` has `pm-active` lines: where the routine went in, and the
+  first 40 values raised. With `PK_STATS=1`, a `pk-stats:
+  processActiveTime` line gives the calls answered and the values raised
+  since the guest started.
 - `tests/newworld/run.sh` tests the pseudo-kernel and the sound hardware
   without a ROM: the wait table and the emulation thread's sleep alone,
-  the MP services on a clock of the test's own, the DBDMA channel and
-  codec registers on command lists, then the MP calls inside the
-  emulator (`SS_PK_TEST=1`; `--bin PATH` names the emulator).
+  processActiveTime's count and the routine that puts it into the
+  answer, the MP services on a clock of the test's own, the DBDMA
+  channel and codec registers on command lists, then the MP calls inside
+  the emulator (`SS_PK_TEST=1`; `--bin PATH` names the emulator).
 
 ### Time Manager
 

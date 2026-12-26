@@ -1133,6 +1133,13 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     and with the JIT the Engine's start-up and each of its wake-ups end
     inside one tick. For a NewWorld install, use `jit false` (or
     `SS_DISABLE_JIT_CHAIN=1`).
+  - `fix/pk-active-time` (2026-12-26): GetProcessInformation answers
+    processActiveTime from the host time of each process's turns, at
+    least the guest's count (`pm_active.cpp`; `SS_PM_ACTIVE_HOST=0`
+    turns it off). In 12 installs of 9.2.1 from the CD, on and off by
+    turns with the JIT at its defaults, 6 of 6 with it copied to the
+    end and 6 of 6 without stood still at the start of the copy. Not
+    run with it: the 9.2.2 updater.
 - OpenGL, 2026-12-26: glFinish waits for no GPU work. Drawing to the
   back buffer it does nothing (`on_Nothing` in `gl_context.cpp`); to the
   front buffer it presents as a swap does, and may return before the

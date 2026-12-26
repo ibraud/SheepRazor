@@ -124,6 +124,7 @@
       "SheepRazor/src/newworld/**",
       "SheepRazor/src/include/pseudo_kernel.h",
       "SheepRazor/src/include/pk_tick.h",
+      "SheepRazor/src/include/pk_active.h",
       "SheepRazor/src/include/pk_wait.h",
       "SheepRazor/src/include/pk_mp.h",
       "SheepRazor/src/include/pk_layout.h",

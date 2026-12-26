@@ -113,6 +113,7 @@
 		5EA51E550000000000001061 /* pk_mp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001060 /* pk_mp.cpp */; };
 		5EA51E550000000000001071 /* pk_mp_calls.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001070 /* pk_mp_calls.cpp */; };
 		5EA51E550000000000001081 /* pk_selftest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001080 /* pk_selftest.cpp */; };
+		5EA51E5500000000000010A1 /* pm_active.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000010A0 /* pm_active.cpp */; };
 		5EA51E550000000000001091 /* dbdma_channel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E550000000000001090 /* dbdma_channel.cpp */; };
 		5EA51E5500000000000000D1 /* seamless.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E5500000000000000D0 /* seamless.cpp */; };
 		5EA51E55C1EA4AB7AFC2DD01 /* testctl_commands.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5EA51E55C1EA4AB7AFC2DD00 /* testctl_commands.cpp */; };
@@ -436,6 +437,7 @@
 		5EA51E550000000000001060 /* pk_mp.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pk_mp.cpp; path = ../newworld/pk_mp.cpp; sourceTree = "<group>"; };
 		5EA51E550000000000001070 /* pk_mp_calls.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pk_mp_calls.cpp; path = ../newworld/pk_mp_calls.cpp; sourceTree = "<group>"; };
 		5EA51E550000000000001080 /* pk_selftest.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pk_selftest.cpp; path = ../newworld/pk_selftest.cpp; sourceTree = "<group>"; };
+		5EA51E5500000000000010A0 /* pm_active.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = pm_active.cpp; path = ../newworld/pm_active.cpp; sourceTree = "<group>"; };
 		5EA51E550000000000001090 /* dbdma_channel.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = dbdma_channel.cpp; path = ../newworld/dbdma_channel.cpp; sourceTree = "<group>"; };
 		5EA51E5500000000000000D0 /* seamless.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = seamless.cpp; path = ../seamless/seamless.cpp; sourceTree = "<group>"; };
 		5EA51E55C1EA4AB7AFC2DD00 /* testctl_commands.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = testctl_commands.cpp; path = ../seamless/testctl_commands.cpp; sourceTree = "<group>"; };
@@ -934,6 +936,7 @@
 				5EA51E550000000000001060 /* pk_mp.cpp */,
 				5EA51E550000000000001070 /* pk_mp_calls.cpp */,
 				5EA51E550000000000001080 /* pk_selftest.cpp */,
+				5EA51E5500000000000010A0 /* pm_active.cpp */,
 				5EA51E550000000000001090 /* dbdma_channel.cpp */,
 				5EA51E5500000000000000D0 /* seamless.cpp */,
 				5EA51E55C1EA4AB7AFC2DD00 /* testctl_commands.cpp */,
@@ -1362,6 +1365,7 @@
 				5EA51E550000000000001061 /* pk_mp.cpp in Sources */,
 				5EA51E550000000000001071 /* pk_mp_calls.cpp in Sources */,
 				5EA51E550000000000001081 /* pk_selftest.cpp in Sources */,
+				5EA51E5500000000000010A1 /* pm_active.cpp in Sources */,
 				5EA51E550000000000001091 /* dbdma_channel.cpp in Sources */,
 				5EA51E5500000000000000D1 /* seamless.cpp in Sources */,
 				5EA51E55C1EA4AB7AFC2DD01 /* testctl_commands.cpp in Sources */,

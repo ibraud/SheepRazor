@@ -198,10 +198,13 @@ with it off.
    Options and clear **Update Apple Hard Disk Drivers**, then click
    Start. With that box ticked the installer stops for good at "Updating
    Apple hard disk drivers", and its Cancel button does not get it back.
-6. Wait. The progress bar can stand still for some minutes, at the start
-   or part-way (up to ten minutes here, in five installations of six),
-   and then goes on by itself. The one that did not stand still, with
-   `jit false`, took under five minutes.
+6. Wait. The progress bar can stand still for some minutes and then go
+   on by itself. Since 2026-12-26 the first installer, "Install Mac OS
+   9.2.1", has not done so here (6 installations of 6, with the JIT on).
+   The second, "Update to Mac OS 9.2.2", has not been tried since.
+   Before that the installer stood still at the start or part-way, for
+   up to ten minutes, in five installations of six; the one that did
+   not, with `jit false`, took under five minutes.
 7. The CD used here installs 9.2.1 and has a second installer, "Update
    to Mac OS 9.2.2". Run it the same way, with the same box cleared.
 8. Quit the installer and choose Special > Shut Down. Remove the `cdrom`

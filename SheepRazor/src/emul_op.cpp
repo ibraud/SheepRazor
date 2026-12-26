@@ -836,6 +836,14 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			core_hooks::seamless->sys_error(r);
 			break;
 
+		case OP_PM_INFO_CALL:		// NewWorld: the pseudo-kernel's routine ahead of _OSDispatch
+			core_hooks::newworld->pm_info_call(r);
+			break;
+
+		case OP_PM_INFO_RETURN:		// NewWorld: _OSDispatch returns to that routine
+			core_hooks::newworld->pm_info_return(r);
+			break;
+
 		default:
 			printf("FATAL: EMUL_OP called with bogus selector %08x\n", selector);
 			FaultStop("an EMUL_OP with a bogus selector");
