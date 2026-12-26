@@ -1333,12 +1333,17 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     fault (with a core where the system keeps one). Until 2026-12-23 it
     ended there with nothing said, and that is how every guest vector
     store outside guest memory ended the emulator. On AArch64 hosts
-    every instruction is stepped over: a load's registers are set to 0,
-    and a base register that the instruction writes back (pre- and
-    post-indexed) is written. Left as they are: a load into one lane of
-    a vector, and an exclusive or atomic load.
+    every instruction is stepped over: a load's registers are set to 0
+    (a load into one lane of a vector, only that lane), and a base
+    register that the instruction writes back (pre- and post-indexed) is
+    written. Exclusive, acquire and atomic loads are loads here; a
+    compare and swap leaves 0 in the register it compares with, and a
+    store exclusive 0 in its status register, so a loop that retries it
+    ends. One the skipper does not know (SVE, LD64B, the memory copies)
+    keeps its registers.
     `tests/sigsegv/run.sh` checks the moves and the report on Linux
-    x86-64, and the loads and stores on Linux AArch64, without a guest.
+    x86-64, and the loads and stores on Linux and macOS AArch64, without
+    a guest.
   - The AArch64 JIT makes the loads and stores outside the areas it
     tests for in line through helpers in the glue
     (`sheepshaver_jit_safe_load` and its kin). They make the access as

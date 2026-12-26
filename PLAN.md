@@ -698,7 +698,11 @@ skipper there only moved the pc on, so the guest read what the host
 register happened to hold (x86 hosts already gave 0), and a pre- or
 post-indexed access that is stepped over writes its base register (a
 loop of such stores never ended: GCC makes one of stvx's four words).
-`tests/sigsegv` checks both on Linux AArch64. Found on the way,
+`tests/sigsegv` checks both on Linux AArch64. Since 2026-12-25
+(`fix/a64-skip-lane-atomic`) the same for lane and replicate loads (a lane
+load clears its lane alone), exclusive, acquire and atomic loads, compare
+and swap and a store exclusive's status, which the skipper left as they
+were; `tests/sigsegv` runs on macOS too. Found on the way,
 not changed: on 64-bit Windows the guest can read and
 write everything from 0 to 0x60000000, so an access between the RAM and
 the ROM does not fault there. What was run and the one fault left are

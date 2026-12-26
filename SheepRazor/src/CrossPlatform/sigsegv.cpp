@@ -2672,23 +2672,47 @@ static bool arm_skip_instruction(unsigned long * regs)
 #endif
 
 #if defined(__aarch64__) || defined(__arm64__)
+// The vector registers a skipped load leaves 0 in: whole ones, and in
+// others one lane, the bytes lane_at to lane_at + lane_bytes - 1 of the
+// register as it lies in memory (byte 0 is bits 0 to 7)
+struct aarch64_cleared {
+	unsigned int whole, lanes;
+	unsigned int lane_at, lane_bytes;
+};
+
+static void aarch64_clear_vreg(unsigned char *v, int i, const aarch64_cleared &c)
+{
+	if (c.whole & (1u << i))
+		memset(v, 0, 16);
+	else if (c.lanes & (1u << i))
+		memset(v + c.lane_at, 0, c.lane_bytes);
+}
+
 // What stepping over an AArch64 load or store has to do besides moving
 // the pc on. x points to x0 to x30 and sp, in that order.
 //  - A load leaves 0 in the registers it loads into, as on the other
 //    hosts (ix86_skip_instruction and its kin): general registers here,
-//    vector registers as bits of *vregs, for the caller. Before, they
+//    vector registers in *c, for the caller; a load into one lane of
+//    vector registers (LD1 to LD4 with an index) leaves 0 in that lane
+//    alone, as the instruction would have written no other. Before, they
 //    kept what they held, so what the guest read where it has no memory
 //    was whatever the host register had in it, and differed from one
 //    build to the next and between the interpreter and the JIT.
+//  - Exclusive, acquire and atomic loads the same. A compare and swap
+//    leaves 0 in the register it compares with, which is where it puts
+//    what it read; a store exclusive leaves 0 in its status register:
+//    the store is taken as done, so a loop that retries it ends.
 //  - An instruction that writes its base register back (pre- and
 //    post-indexed) still does: a loop that counts on it never ended
 //    otherwise (GCC makes "str w4,[x3],#4; cmp x5,x3; b.ne" of four
 //    stores in a row).
-// Left as they are: loads into one lane of a vector (LD1 with an index,
-// LD1R and their kin), exclusive and atomic loads.
-static void aarch64_step_over(unsigned long long *x, unsigned int insn, unsigned int *vregs)
+// Returns false, and changes nothing, for an instruction it does not
+// know: SVE, the 64-byte loads and stores (LD64B), the memory copies
+// (CPYP and its kin), LDRAA with write-back, whose base would be the
+// authenticated address.
+static bool aarch64_step_over(unsigned long long *x, unsigned int insn, aarch64_cleared *c)
 {
-	*vregs = 0;
+	c->whole = c->lanes = 0;
 	unsigned int gprs = 0;
 	const unsigned int rt = insn & 31, rn = (insn >> 5) & 31;
 	long long add = 0;
@@ -2697,7 +2721,7 @@ static void aarch64_step_over(unsigned long long *x, unsigned int insn, unsigned
 		if (insn & (1 << 22)) {
 			const unsigned int both = (1u << rt) | (1u << ((insn >> 10) & 31));
 			if (vector)
-				*vregs = both;
+				c->whole = both;
 			else
 				gprs = both;
 		}
@@ -2708,16 +2732,31 @@ static void aarch64_step_over(unsigned long long *x, unsigned int insn, unsigned
 	}
 	else if ((insn & 0x3a000000) == 0x38000000) {		// LDR, LDRB, LDRH, LDRSB, LDRSH, LDRSW, LDUR, STR and its kin
 		const unsigned int opc = (insn >> 22) & 3;
-		if (!(insn & (1 << 24)) && (insn & (1 << 21)) && ((insn >> 10) & 3) != 2)
-			return;										// atomic memory operations, LDRAA
-		if (insn & (1 << 26)) {							// to or from a vector register
-			if (opc & 1)
-				*vregs = 1u << rt;
+		const bool vector = insn & (1 << 26);
+		if (!(insn & (1 << 24)) && (insn & (1 << 21)) && ((insn >> 10) & 3) != 2) {
+			if (vector)
+				return false;
+			if (((insn >> 10) & 3) == 0) {				// LDADD, SWP, LDAPR and their kin; 31 is the zero register (STADD)
+				const unsigned int o3_opc = (insn >> 12) & 15;
+				if (o3_opc > 8 && o3_opc != 12)			// LD64B, ST64B and their kin
+					return false;
+				gprs = 1u << rt;
+			}
+			else if ((insn >> 30) == 3 && !(insn & (1 << 11)))	// LDRAA, LDRAB
+				gprs = 1u << rt;
+			else
+				return false;
 		}
-		else if (opc != 0 && !((insn >> 30) == 3 && opc == 2))	// not a store, not PRFM
-			gprs = 1u << rt;
-		if (!(insn & (1 << 24)) && !(insn & (1 << 21)) && (insn & (1 << 10)))	// pre- or post-indexed
-			add = ((int)(insn << 11)) >> 23;
+		else {
+			if (vector) {								// to or from a vector register
+				if (opc & 1)
+					c->whole = 1u << rt;
+			}
+			else if (opc != 0 && !((insn >> 30) == 3 && opc == 2))	// not a store, not PRFM
+				gprs = 1u << rt;
+			if (!(insn & (1 << 24)) && !(insn & (1 << 21)) && (insn & (1 << 10)))	// pre- or post-indexed
+				add = ((int)(insn << 11)) >> 23;
+		}
 	}
 	else if ((insn & 0xbfbf0000) == 0x0c000000 || (insn & 0xbfa00000) == 0x0c800000) {	// LD1 to LD4, ST1 to ST4, whole registers
 		int count;
@@ -2726,20 +2765,95 @@ static void aarch64_step_over(unsigned long long *x, unsigned int insn, unsigned
 		case 4: case 6: count = 3; break;
 		case 8: case 10: count = 2; break;
 		case 7: count = 1; break;
-		default: return;
+		default: return false;
 		}
 		if (insn & (1 << 22))
 			for (int i = 0; i < count; i++)
-				*vregs |= 1u << ((rt + i) & 31);
+				c->whole |= 1u << ((rt + i) & 31);
 		if (insn & (1 << 23)) {							// post-indexed, by a register or by the bytes moved
 			const unsigned int rm = (insn >> 16) & 31;
 			add = rm == 31 ? count * ((insn & (1 << 30)) ? 16 : 8) : (long long)x[rm];
 		}
 	}
+	else if ((insn & 0xbf9f0000) == 0x0d000000 || (insn & 0xbf800000) == 0x0d800000) {	// LD1 to LD4, ST1 to ST4 of one lane; LD1R to LD4R
+		const unsigned int opcode = (insn >> 13) & 7, size = (insn >> 10) & 3;
+		const unsigned int q = (insn >> 30) & 1, s = (insn >> 12) & 1;
+		const bool load = insn & (1 << 22);
+		const unsigned int count = (((opcode & 1) << 1) | ((insn >> 21) & 1)) + 1;
+		unsigned int esize, index;
+		switch (opcode >> 1) {
+		case 0:											// bytes
+			esize = 1;
+			index = (q << 3) | (s << 2) | size;
+			break;
+		case 1:											// halves
+			if (size & 1)
+				return false;
+			esize = 2;
+			index = (q << 2) | (s << 1) | (size >> 1);
+			break;
+		case 2:											// words and doublewords
+			if (size == 0) {
+				esize = 4;
+				index = (q << 1) | s;
+			}
+			else if (size == 1 && !s) {
+				esize = 8;
+				index = q;
+			}
+			else
+				return false;
+			break;
+		default:										// LD1R to LD4R: every lane
+			if (!load || s)
+				return false;
+			esize = 1u << size;
+			index = 0;
+			break;
+		}
+		unsigned int regs = 0;
+		for (unsigned int i = 0; i < count; i++)
+			regs |= 1u << ((rt + i) & 31);
+		if (load && (opcode >> 1) == 3)
+			c->whole = regs;
+		else if (load) {
+			c->lanes = regs;
+			c->lane_at = index * esize;
+			c->lane_bytes = esize;
+		}
+		if (insn & (1 << 23)) {							// post-indexed, by a register or by the bytes moved
+			const unsigned int rm = (insn >> 16) & 31;
+			add = rm == 31 ? (long long)(count * esize) : (long long)x[rm];
+		}
+	}
+	else if ((insn & 0x3f000000) == 0x08000000) {		// exclusive, acquire and release; compare and swap
+		const bool o2 = insn & (1 << 23), l = insn & (1 << 22), o1 = insn & (1 << 21);
+		const unsigned int rs = (insn >> 16) & 31;
+		if (!o2 && !o1)									// LDXR, LDAXR; STXR, STLXR (its status)
+			gprs = l ? 1u << rt : 1u << rs;
+		else if (!o2 && (insn & (1u << 31)))			// LDXP, LDAXP; STXP, STLXP (its status)
+			gprs = l ? (1u << rt) | (1u << ((insn >> 10) & 31)) : 1u << rs;
+		else if (!o2)									// CASP and its kin: the pair it compares with
+			gprs = (1u << rs) | (1u << (rs | 1));
+		else if (o1)									// CAS and its kin: the register it compares with
+			gprs = 1u << rs;
+		else if (l)										// LDAR, LDLAR
+			gprs = 1u << rt;
+		// STLR, STLLR: nothing
+	}
+	else if ((insn & 0x3f200c00) == 0x19000000) {		// LDAPUR and its kin; STLUR
+		if ((insn >> 22) & 3)
+			gprs = 1u << rt;
+	}
+	else if ((insn & 0xfff80000) == 0xd5080000)			// DC ZVA and the other cache operations: nothing
+		;
+	else
+		return false;
 	for (int i = 0; i < 31; i++)						// 31 is the zero register here
 		if (gprs & (1u << i))
 			x[i] = 0;
 	x[rn] += add;										// 31 is sp here
+	return true;
 }
 #endif
 
@@ -2747,13 +2861,15 @@ static void aarch64_step_over(unsigned long long *x, unsigned int insn, unsigned
 // The vector registers the instruction just skipped loads into; the Mach
 // handler, which has the thread, clears them (the one exception thread
 // runs both, so one variable will do)
-static unsigned int aarch64_skipped_vregs = 0;
+static aarch64_cleared aarch64_skipped = { 0, 0, 0, 0 };
 
 static bool aarch64_skip_instruction(unsigned long *regs) {
 	_STRUCT_ARM_THREAD_STATE64 *ts = (_STRUCT_ARM_THREAD_STATE64 *)regs;
 	if (!ts->__pc) return false;
-	// __x[29], __fp, __lr and __sp lie one after another
-	aarch64_step_over((unsigned long long *)&ts->__x[0], *(const unsigned int *)ts->__pc, &aarch64_skipped_vregs);
+	// __x[29], __fp, __lr and __sp lie one after another. An instruction
+	// the skipper does not know is stepped over too, its registers as
+	// they were
+	aarch64_step_over((unsigned long long *)&ts->__x[0], *(const unsigned int *)ts->__pc, &aarch64_skipped);
 	ts->__pc += 4;
 	return true;
 }
@@ -2762,9 +2878,11 @@ static bool aarch64_skip_instruction(unsigned long *regs) {
 static bool aarch64_skip_instruction(unsigned long *regs) {
 	unsigned long long *r = (unsigned long long *)regs;	// x0 to x30, sp, pc, pstate
 	if (!r[32]) return false;
-	unsigned int vregs;
-	aarch64_step_over(r, *(const unsigned int *)r[32], &vregs);
-	if (vregs) {
+	aarch64_cleared c;
+	// An instruction the skipper does not know is stepped over too, its
+	// registers as they were
+	aarch64_step_over(r, *(const unsigned int *)r[32], &c);
+	if (c.whole | c.lanes) {
 		// The vector registers are in a record of the signal frame's
 		// reserved area (the kernel's struct fpsimd_context), which
 		// follows pstate
@@ -2777,8 +2895,7 @@ static bool aarch64_skip_instruction(unsigned long *regs) {
 			if (h->magic == 0x46508001 && h->size >= sizeof(fpsimd) && at + sizeof(fpsimd) <= area) {
 				fpsimd * const f = (fpsimd *)h;
 				for (int i = 0; i < 32; i++)
-					if (vregs & (1u << i))
-						memset(f->v[i], 0, 16);
+					aarch64_clear_vreg(f->v[i], i, c);
 				break;
 			}
 			if (h->magic == 0 || h->size < sizeof(record))
@@ -3048,17 +3165,16 @@ static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 			mach_set_thread_state(SIP);
 #endif
 #if defined(HAVE_MACH_EXCEPTIONS) && defined(_STRUCT_ARM_THREAD_STATE64)
-			if (aarch64_skipped_vregs) {
+			if (aarch64_skipped.whole | aarch64_skipped.lanes) {
 				// A skipped load into vector registers leaves 0 there
 				arm_neon_state64_t ns;
 				mach_msg_type_number_t count = ARM_NEON_STATE64_COUNT;
 				if (thread_get_state(SIP->thread, ARM_NEON_STATE64, (thread_state_t)&ns, &count) == KERN_SUCCESS) {
 					for (int i = 0; i < 32; i++)
-						if (aarch64_skipped_vregs & (1u << i))
-							ns.__v[i] = 0;
+						aarch64_clear_vreg((unsigned char *)&ns.__v[i], i, aarch64_skipped);
 					thread_set_state(SIP->thread, ARM_NEON_STATE64, (thread_state_t)&ns, count);
 				}
-				aarch64_skipped_vregs = 0;
+				aarch64_skipped.whole = aarch64_skipped.lanes = 0;
 			}
 #endif
 			return true;
