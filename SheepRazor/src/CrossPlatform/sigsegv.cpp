@@ -3076,6 +3076,8 @@ static void sigsegv_report_unskipped(sigsegv_info_t *SIP)
 	int n = (int)(page - ((sigsegv_uintptr_t)pc & (page - 1)));
 	if (n > 12)
 		n = 12;
+	if (pc == (const unsigned char *)SIGSEGV_INVALID_ADDRESS)
+		n = 0; // the address is not known: nothing to read
 	for (int i = 0; pc != 0 && i < n; i++)
 		snprintf(bytes + 3 * i, 4, " %02x", pc[i]);
 #endif
@@ -3098,8 +3100,15 @@ static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 	sigsegv_info_t * const SIP = &SI;
 
 #if defined(__APPLE__) && defined(__x86_64__)
-	if (!SIP->has_thr_state)
+	// With the thread state goes the faulting instruction's address, as
+	// sigsegv_get_fault_instruction_address sets it: it gives SIP->pc
+	// alone once the state is there (before 2026-12-25 that was still
+	// SIGSEGV_INVALID_ADDRESS here, and the report of an instruction the
+	// skipper does not know read the bytes at it and died with no word)
+	if (!SIP->has_thr_state) {
 		mach_get_thread_state(SIP);
+		SIP->pc = (sigsegv_address_t)SIGSEGV_FAULT_INSTRUCTION;
+	}
 	x86_thread_state64_t *ts = &SIP->thr_state;
 	uint8_t *rip = (uint8_t *)ts->__rip;
 	switch (rip[0]) {
