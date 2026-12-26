@@ -687,10 +687,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   with the JIT on and off, and fails when it is under half as fast with
   the JIT on. Run it on x86 hosts after a change to the FPSCR handling,
   the JIT's FP arithmetic or the deny list.
-- `tests/fenv/host_fenv_test.cpp` (the build command is at its top) is
+- `tests/fenv/host_fenv_test.cpp` (the build commands are at its top) is
   for 64-bit Windows, where the FPSCR code reads and writes the host's
   FP flags and rounding mode itself (`host_fetestexcept` and its kin in
-  `ieeefp.hpp`) instead of through MinGW's slow fenv functions: it checks
+  `ieeefp.hpp`) instead of through MinGW's slow fenv functions, and for
+  AArch64 hosts, where it reads and writes FPSR's flags itself: it checks
   that both give the same. Run it there after a change to them.
 - Underneath: `SS_ISA_TEST=check|record|dump` with a prefs-only VM folder,
   and `SS_ISA_FILE`, `SS_ISA_EXCEPTIONS`, `SS_ISA_ONLY`, `SS_ISA_LEGS`.
