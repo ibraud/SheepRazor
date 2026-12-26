@@ -823,6 +823,19 @@ now waits until the call returns, or 100 ms (`emul_op.cpp`). With the
 interrupt forced into every call, 8 of 8 starts faulted before, 0 of 60
 after; natural starts, 1 of 130 before, 0 of 136 after.
 
+**Interrupts before the Time Manager** (`fix/pk-early-irq`, 2026-12-25).
+The 9.2.2 ROM's start code times the CPU with four counting loops, run
+with the 68k's interrupts unmasked and a level-1 handler of its own that
+does not return but goes on where the test's next step should be. The
+pseudo-kernel posted our host tick as level 1 from the first one, so a
+tick that came between two loops ran a step twice and sent the 68k
+astray (about 1 start in 800 on Linux x86-64). Host interrupts now wait
+until the boot's first InsTime, where its 60 Hz work starts. A level
+forced between the loops ended every start before (22 of 22) and none
+with the fix (11 forced; 24 of 24 starts reached the Finder). The
+test's four counts now all reach their end, as three of the four did in
+every start before.
+
 ## Open faults
 
 Each line gives the fault, then when it was last seen or what covers it.
@@ -934,20 +947,23 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - Windows x86-64, 2026-12-21: the FPSCR code reads MXCSR itself, not
   through MinGW's fenv (135 ns a call pair): the Quake III timedemo went
   from 68 to 138 fps; a partial FP deny list is 6 times slower, not 40.
-- Linux AArch64, 2026-12-24 (Raspberry Pi 5, JIT on, 9.2.2): 1 start in
-  37 read guest address 0x5000, where there is no memory, from the ROM's
-  68k emulator (pc 0x504a4dc0, `lha r4,0(r27)`) before the Finder was
-  up. Until that day the JIT's helpers dropped such an access there with
-  nothing said, so earlier boot checks could not see it. Not
-  investigated; Linux x86-64 shows it too (next item). 1 shut-down in
-  37 did not finish either (1 in 12 on the build before).
-- Linux x86-64, 2026-12-24: the 9.2.2 Finder-start fault was the guest
-  Ethernet driver's, and is fixed (Done, "The 9.2.2 start fault"). Two
-  others stay, not looked into: the previous item's read of 0x5000 from
-  pc 0x504a4dc0 (a few starts in 1,000, mostly at shut-down), and, 1
-  start in 100 to 400, a memory fault 2 s in at the last bytes of guest
-  RAM from ROM code (pc 0x5046d7cc), with `ignoresegv false`. 9.0.4
-  there: 93 of 93.
+- Linux x86-64 and AArch64 (Raspberry Pi 5), 9.2.2, 2026-12-25. The
+  read of guest address 0x5000 from the ROM's 68k emulator (pc
+  0x504a4dc0), 6 starts in 1,088 on x86-64 and 1 in 37 on the Pi, went
+  with the Ethernet driver's fix (Done, "The 9.2.2 start fault"): 0 in
+  about 2,000 starts on x86-64 and 0 in 500 on the Pi since. The early
+  runaways were the start code's (Done, "Interrupts before the Time
+  Manager"); the memory fault 2 s in just below the start of guest RAM
+  (pc 0x5046d7cc, the 68k stack run down to it) is taken to be one of
+  them, but its own ending was not seen again. Still open, cause not
+  found: 1 to 5 shut-downs in 100 on x86-64 never end (more with more
+  emulators on the host; JIT on and off, `idlewait` on and off). Mac
+  OS's Software Update Engine asks its server at shut-down; the server
+  answers 7 bytes and closes; the guest acks both and, in a stall,
+  never closes its side, and the Engine runs on for 10 minutes and
+  more. None in 60 starts without Ethernet. The Time Manager and the
+  pseudo-kernel's waits look normal in a stall. 9.0.4 runs no such
+  check; on the Pi it never ran (0 stalls in 500).
 
 ## Next steps
 
