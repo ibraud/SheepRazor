@@ -30,6 +30,8 @@
 #include "macos_util.h"
 #include "thunks.h"
 #include "prefs.h"
+#include "core_hooks.h"
+#include "strict_mode.h"
 #include <algorithm>
 
 #define DEBUG 0
@@ -240,6 +242,7 @@ uint32 FindLibSymbol(const char *lib_str, const char *sym_str)
 	SheepString sym(sym_str);
 
 	D(bug("FindLibSymbol %s in %s...\n", sym.value()+1, lib.value()+1));
+	GuestHeapCall("FindLibSymbol()", 0);		// GetSharedLibrary can load and allocate
 
 	if (ReadMacInt32(XLM_RUN_MODE) == MODE_EMUL_OP) {
 		M68kRegisters r;
@@ -507,26 +510,128 @@ time_t MacTimeToTime(uint32 t)
  */
 
 // An interrupt comes between any two guest instructions, the Memory
-// Manager's own too: a call of it from the emulator's interrupt work can
-// leave the heap damaged. Nothing here does that; this says so if
-// something starts to (the boot check takes the line as a fault).
-static void not_at_interrupt(const char *what)
+// Manager's own too: a call of it from the emulator while an interrupt
+// is being handled can leave the heap damaged (the Ethernet driver's, on
+// 9.1 to 9.2.2, was one). GuestHeapCall says so when one happens:
+// - definite: in the emulator's interrupt work (EMUL_OP_IRQ); inside an
+//   interrupt the CPU glue took from native code or an EmulOp (on ROMs
+//   with their own NanoKernel; the deferred tasks that run as it ends
+//   are inside too); or while the pseudo-kernel keeps a native context
+//   an interrupt ended (9.1 to 9.2.2). A "WARNING: ... at interrupt
+//   time" line, which the boot check takes as a fault; strict mode stops.
+// - possible: in an EmulOp with the 68k's interrupt mask above 0, which
+//   is a 68k interrupt handler or task code that masks interrupts (as at
+//   start-up). A "Memory Manager call ... with the 68k at level" line.
+// Each caller and set of reasons is logged the first time, and again at
+// its 2nd, 4th, 8th... call, with the count. Not seen: an interrupt
+// taken in the 68k emulator itself (it is only posted to the emulator
+// there), with the system VBL tasks and deferred tasks it runs, and the
+// native code they call; an EmulOp among them is seen as possible.
+enum {
+	HEAP_AT_IRQ = 1,
+	HEAP_IN_INTERRUPT = 2,
+	HEAP_CONTEXT_KEPT = 4,
+	HEAP_DEFINITE = 7,
+	HEAP_68K_LEVEL = 8
+};
+
+static uint32 heap_call_reasons(uint32 &level)
 {
-	static unsigned said = 0;
-	if (EmulOpAtInterrupt() && said < 8) {
-		said++;
-		fprintf(stderr, "WARNING: %s at interrupt time: the guest's Memory Manager may be in the middle of a call\n", what);
+	uint32 why = 0;
+	if (EmulOpAtInterrupt())
+		why |= HEAP_AT_IRQ;
+#if EMULATED_PPC
+	if (GuestInterruptDepth() > 0)
+		why |= HEAP_IN_INTERRUPT;
+#endif
+	if (core_hooks::newworld->context_kept())
+		why |= HEAP_CONTEXT_KEPT;
+	level = 0;
+	if (ReadMacInt32(XLM_RUN_MODE) == MODE_EMUL_OP) {
+		level = ReadMacInt32(XLM_68K_R25) & 7;
+		if (level != 0)
+			why |= HEAP_68K_LEVEL;
 	}
+	return why;
+}
+
+void GuestHeapCall(const char *what, uint32 detail)
+{
+	uint32 level;
+	const uint32 why = heap_call_reasons(level);
+	if (why == 0)
+		return;
+
+	// The callers and reasons seen, with their counts
+	enum { SEEN = 32 };
+	static struct { const char *what; uint32 why, count; } seen[SEEN];
+	static unsigned nseen = 0;
+	unsigned i;
+	for (i = 0; i < nseen; i++)
+		if (seen[i].what == what && seen[i].why == why)
+			break;
+	if (i == nseen && nseen < SEEN) {
+		seen[i].what = what;
+		seen[i].why = why;
+		seen[i].count = 0;
+		nseen++;
+	}
+	uint32 count = 1;
+	if (i < nseen)
+		count = ++seen[i].count;
+	if ((count & (count - 1)) != 0 && !(StrictMode() && (why & HEAP_DEFINITE)))
+		return;
+
+	uint32 regs[5] = { 0, 0, 0, 0, 0 };
+#if EMULATED_PPC
+	GetGuestRegisters(regs);
+#endif
+	char reasons[160];
+	snprintf(reasons, sizeof(reasons), "%s%s%s%s",
+		(why & HEAP_AT_IRQ) ? " in EMUL_OP_IRQ;" : "",
+		(why & HEAP_IN_INTERRUPT) ? " inside an interrupt of native code or an EmulOp;" : "",
+		(why & HEAP_CONTEXT_KEPT) ? " a native context an interrupt ended is kept;" : "",
+		(why & HEAP_68K_LEVEL) ? " the 68k's interrupt mask above 0;" : "");
+	char line[512];
+	if (why & HEAP_DEFINITE)
+		snprintf(line, sizeof(line), "WARNING: %s (%08x) at interrupt time: the guest's Memory Manager may be in the middle of a call:%s 68k level %u, IRQ nest %d, deferred tasks %s, guest pc %08x lr %08x (call %u)\n",
+			what, detail, reasons, level, (int32)ReadMacInt32(XLM_IRQ_NEST),
+			ReadMacInt32(0xd92 + 2) ? "queued" : "none", regs[0], regs[1], count);
+	else
+		snprintf(line, sizeof(line), "Memory Manager call %s (%08x) with the 68k at level %u (an interrupt handler, or code that masks interrupts): IRQ nest %d, deferred tasks %s, guest pc %08x lr %08x (call %u)\n",
+			what, detail, level, (int32)ReadMacInt32(XLM_IRQ_NEST),
+			ReadMacInt32(0xd92 + 2) ? "queued" : "none", regs[0], regs[1], count);
+	FaultWrite(line);
+	if ((why & HEAP_DEFINITE) && StrictMode())
+		FaultRecovered(what);
+}
+
+// The OS traps that can move or allocate memory (the trap word's low
+// byte: flag bits 8 to 10 ignored): NewPtr, DisposePtr,
+// SetPtrSize, NewHandle, DisposeHandle, SetHandleSize, ReallocHandle,
+// EmptyHandle, MoreMasters, DrvrInstall, ResrvMem, CompactMem, PurgeMem,
+// NewEmptyHandle
+bool GuestTrapUsesHeap(uint16 trap)
+{
+	if ((trap & 0xf800) != 0xa000)
+		return false;
+	switch (trap & 0xff) {
+	case 0x1e: case 0x1f: case 0x20: case 0x22: case 0x23: case 0x24:
+	case 0x27: case 0x2b: case 0x36: case 0x3d: case 0x40: case 0x4c:
+	case 0x4d: case 0x66:
+		return true;
+	}
+	return false;
 }
 
 uint32 Mac_sysalloc(uint32 size)
 {
-	not_at_interrupt("Mac_sysalloc()");
+	GuestHeapCall("Mac_sysalloc()", size);
 	return NewPtrSys(size);
 }
 
 void Mac_sysfree(uint32 addr)
 {
-	not_at_interrupt("Mac_sysfree()");
+	GuestHeapCall("Mac_sysfree()", addr);
 	DisposePtr(addr);
 }

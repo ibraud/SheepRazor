@@ -3574,6 +3574,8 @@ void Execute68k(uint32 pc, M68kRegisters *r)
 
 void Execute68kTrap(uint16 trap, M68kRegisters *r)
 {
+	if (GuestTrapUsesHeap(trap))
+		GuestHeapCall("Execute68kTrap()", trap);
 	SheepVar proc_var(4);
 	uint32 proc = proc_var.addr();
 	WriteMacInt16(proc, trap);
