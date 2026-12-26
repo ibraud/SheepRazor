@@ -4,9 +4,10 @@
 # The fault handler's instruction skipper (CrossPlatform/sigsegv.cpp) on
 # Linux x86-64: SSE stores and loads against a page with no access are
 # stepped over, and an instruction the skipper does not know ends the
-# process with a line that says so (skip_test.cpp). On Linux AArch64:
-# loads and stores are stepped over, and a load leaves 0 in the general
-# and vector registers it loads into (skip_test_a64.cpp). It needs a C++
+# process with a line that says so (skip_test.cpp). On Linux and macOS
+# on AArch64: loads and stores are stepped over, and a load leaves 0 in
+# the general and vector registers (or the vector lanes) it loads into
+# (skip_test_a64.cpp; on macOS behind Mach exceptions). It needs a C++
 # compiler only: no emulator, ROM or guest.
 #
 #   run.sh
@@ -18,18 +19,20 @@ set -e
 cd "$(dirname "$0")"
 src=../../SheepRazor/src
 test=""
-if [ "$(uname -s)" = Linux ]; then
-	case "$(uname -m)" in
-	x86_64) test=skip_test ;;
-	aarch64) test=skip_test_a64 ;;
-	esac
-fi
+defs="-DHAVE_SIGINFO_T=1 -DHAVE_SIGACTION=1 -DHAVE_SIGSEGV_SKIP_INSTRUCTION=1"
+case "$(uname -s)-$(uname -m)" in
+Linux-x86_64) test=skip_test ;;
+Linux-aarch64) test=skip_test_a64 ;;
+# As the emulator's macOS build has it (MacOSX/config/config-macosx-aarch64.h;
+# EMULATED_PPC reads the fault address from the thread's exception state)
+Darwin-arm64) test=skip_test_a64; defs="-DHAVE_MACH_EXCEPTIONS=1 -DHAVE_MACH_VM=1 -DHAVE_SIGACTION=1 -DHAVE_SIGSEGV_SKIP_INSTRUCTION=1 -DEMULATED_PPC=1" ;;
+esac
 if [ -z "$test" ]; then
-	echo "skip_test: nothing to test on this host (Linux x86-64 and AArch64 only)"
+	echo "skip_test: nothing to test on this host (Linux x86-64, Linux and macOS on AArch64 only)"
 	exit 0
 fi
 out="$(mktemp -d "${TMPDIR:-/tmp}/sigsegv.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
-${CXX:-c++} -O2 -DHAVE_SIGINFO_T=1 -DHAVE_SIGACTION=1 -DHAVE_SIGSEGV_SKIP_INSTRUCTION=1 \
+${CXX:-c++} -O2 $defs \
 	-I$src/CrossPlatform -o "$out/$test" $test.cpp $src/CrossPlatform/sigsegv.cpp
 "$out/$test"
