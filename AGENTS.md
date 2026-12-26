@@ -537,6 +537,10 @@ take a file path.
   dispatcher, instead of testing for interrupts and going on.
 - `SS_JIT_FULL_FLUSH=1`: flush the whole code cache on any code change, as
   before per-block invalidation.
+- `SS_JIT_REGCACHE_BC=0`: the code of before 2026-12-25, word for word: a
+  block that ends in a conditional branch (bc, bdnz and their kin) keeps
+  every guest register in memory, instead of in host registers until the
+  block's exits. Try it when a fault goes away with `SS_JIT_DENY=16`.
 - `SS_JIT_STORE_CHECK=0`: stop catching guest stores over compiled code.
   Programs that write code without flushing caches, such as Quake III,
   need the check.
