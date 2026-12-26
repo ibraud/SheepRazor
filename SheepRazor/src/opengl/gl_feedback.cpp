@@ -34,10 +34,14 @@ namespace {
 const float W_MIN = 1e-5f;
 
 // A vertex with its back colour: the one its Vtx has, or under two-sided
-// lighting its VtxBack's
+// lighting its VtxBack's. Padded to a multiple of 16 bytes: at 100 bytes,
+// selection and feedback took 6% longer on a Raspberry Pi 5 after other
+// work had run, though not when run alone
 struct FVtx : Vtx {
 	float bcol[4];
+	float pad[3];
 };
+static_assert(sizeof(FVtx) % 16 == 0, "FVtx is a multiple of 16 bytes");
 
 // --- Clipping to the whole view volume ---
 
