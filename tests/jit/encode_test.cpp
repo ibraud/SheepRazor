@@ -73,6 +73,15 @@ int main(void)
 	CHECK("bfi w1, w2, #28, #4", a64_enc_bfi_w(1, 2, 28, 4), 0x33040c41);
 	CHECK("bfi w1, w2, #0, #4", a64_enc_bfi_w(1, 2, 0, 4), 0x33000c41);
 	CHECK("bfi w1, w2, #4, #4", a64_enc_bfi_w(1, 2, 4, 4), 0x331c0c41);
+	CHECK("tst w1, #0x80000000", a64_enc_tst_w_bit(1, 31), 0x7201003f);
+	CHECK("tst w3, #0x1", a64_enc_tst_w_bit(3, 0), 0x7200007f);
+	CHECK("tst w1, #0x4000", a64_enc_tst_w_bit(1, 14), 0x7212003f);
+	CHECK("tbz w1, #31, .+8", a64_enc_tbz_w(1, 31, 2), 0x36f80041);
+	CHECK("tbnz w1, #0, .+8", a64_enc_tbnz_w(1, 0, 2), 0x37000041);
+	CHECK("tbz w0, #28, .+0x7ffc", a64_enc_tbz_w(0, 28, 0x1fff), 0x36e3ffe0);
+	CHECK("tbnz w2, #3, .+12", a64_enc_tbnz_w(2, 3, 3), 0x37180062);
+	CHECK("tbz w1, #5, .-8", a64_enc_tbz_w(1, 5, -2), 0x362fffc1);
+	CHECK("tbnz w19, #30, .-0x8000", a64_enc_tbnz_w(19, 30, -0x2000), 0x37f40013);
 
 	CHECK("ldr w1, [x20, #8]", a64_enc_ldr_w_imm(1, 20, 8), 0xb9400a81);
 	CHECK("ldr w0, [x20, #1092]", a64_enc_ldr_w_imm(0, 20, 1092), 0xb9444680);

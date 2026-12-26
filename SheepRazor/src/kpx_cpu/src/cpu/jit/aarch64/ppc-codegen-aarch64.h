@@ -94,6 +94,7 @@ static inline void a64_cmn_w_imm(int rn, uint32_t imm12) { emit32(a64_enc_cmn_w_
 static inline void a64_csinc_w(int rd, int rn, int rm, int cond) { emit32(a64_enc_csinc_w(rd, rn, rm, cond)); }
 static inline void a64_cset_w(int rd, int cond) { emit32(a64_enc_cset_w(rd, cond)); }
 static inline void a64_bfi_w(int rd, int rn, int lsb, int width) { emit32(a64_enc_bfi_w(rd, rn, lsb, width)); }
+static inline void a64_tst_w_bit(int rn, int bit) { emit32(a64_enc_tst_w_bit(rn, bit)); }
 static inline void a64_ldr_w_imm(int rt, int rn, uint32_t offset) { emit32(a64_enc_ldr_w_imm(rt, rn, offset)); }
 static inline void a64_str_w_imm(int rt, int rn, uint32_t offset) { emit32(a64_enc_str_w_imm(rt, rn, offset)); }
 static inline void a64_stp_pre(int rt1, int rt2, int rn, int imm) { emit32(a64_enc_stp_pre(rt1, rt2, rn, imm)); }

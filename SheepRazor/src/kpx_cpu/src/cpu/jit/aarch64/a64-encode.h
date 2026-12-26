@@ -75,6 +75,12 @@ static inline uint32_t a64_enc_cset_w(int rd, int cond) { return a64_enc_csinc_w
 /* BFI Wd, Wn, #lsb, #width: the low width bits of Wn into Wd from bit lsb,
  * the rest of Wd kept */
 static inline uint32_t a64_enc_bfi_w(int rd, int rn, int lsb, int width) { return 0x33000000 | (((32 - lsb) & 31) << 16) | ((width - 1) << 10) | (rn << 5) | rd; }
+/* TST Wn, #(1 << bit) (ANDS WZR, Wn, #imm): Z when that bit is 0 */
+static inline uint32_t a64_enc_tst_w_bit(int rn, int bit) { return 0x7200001F | (((32 - bit) & 31) << 16) | (rn << 5); }
+/* TBZ and TBNZ Wt, #bit, label: branch when bit (0 to 31) is 0, or 1;
+ * imm14 is the offset in words, -8192 to 8191 */
+static inline uint32_t a64_enc_tbz_w(int rt, int bit, int32_t imm14) { return 0x36000000 | (bit << 19) | ((imm14 & 0x3FFF) << 5) | rt; }
+static inline uint32_t a64_enc_tbnz_w(int rt, int bit, int32_t imm14) { return 0x37000000 | (bit << 19) | ((imm14 & 0x3FFF) << 5) | rt; }
 
 /* ---- Loads and stores ---- */
 

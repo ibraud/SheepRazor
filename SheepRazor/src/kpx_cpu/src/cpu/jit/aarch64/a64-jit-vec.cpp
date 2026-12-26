@@ -25,10 +25,12 @@ static void emit_add_w_imm(int rd, int rn, uint32_t imm) {
 static void patch_cbz_to_here(uint32_t *loc, uint32_t insn) {	/* CBZ/CBNZ, imm19 */
 	int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)loc) >> 2;
 	*loc = insn | (((uint32_t)off & 0x7FFFF) << 5);
+	jit_cr_word_forget();
 }
 static void patch_tbz_to_here(uint32_t *loc, uint32_t insn) {	/* TBZ/TBNZ, imm14 */
 	int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)loc) >> 2;
 	*loc = insn | (((uint32_t)off & 0x3FFF) << 5);
+	jit_cr_word_forget();
 }
 
 /* Store ARM64 Q register into VR[n] */
