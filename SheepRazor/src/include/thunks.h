@@ -82,6 +82,7 @@ enum {
   NATIVE_NQD_OP_HOOK_7,
   NATIVE_ETHER_NEW_PTR_SYS,		// the guest Ethernet driver's NewPtrSys and DisposePtr (ether.cpp)
   NATIVE_ETHER_DISPOSE_PTR,
+  NATIVE_ETHER_ALLOCB,			// the guest Ethernet driver's allocb (ether.cpp)
   NATIVE_OP_MAX
 };
 

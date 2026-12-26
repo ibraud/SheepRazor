@@ -2,6 +2,7 @@
  *  ether_unix.cpp - Ethernet device driver, Unix specific stuff (Linux and FreeBSD)
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -151,9 +152,22 @@ static pthread_t slirp_thread;				// Slirp reception thread
 static bool slirp_thread_active = false;	// Flag: Slirp reception threadinstalled
 static int slirp_output_fd = -1;			// fd of slirp output pipe
 static int slirp_input_fds[2] = { -1, -1 };	// fds of slirp input pipe
+#ifdef HAVE_SLIRP
+static uint8 slirp_frame[2 + 1516];			// Frame from the slirp output pipe being read
+static int slirp_frame_have = 0;			// Bytes of it read so far
+#endif
 #ifdef HAVE_LIBVDEPLUG
 static VDECONN *vde_conn;
 #endif
+
+// A frame the guest had no memory for (ether_dispatch_packet() returned
+// false; SheepShaver's ether.cpp says when), given again after a pause
+static uint8 held_frame[1516];
+static int held_frame_length = 0;			// 0: none held
+static int held_frame_tries = 0;
+static const int HELD_FRAME_PAUSE_USEC = 2000;
+static const int HELD_FRAME_MAX_TRIES = 250;	// half a second, then it is dropped
+
 #ifdef SHEEPSHAVER
 static bool net_open = false;				// Flag: initialization succeeded, network device open
 static uint8 ether_addr[6];					// Our Ethernet address
@@ -356,6 +370,7 @@ bool ether_init(void)
 			return false;
 		fd = fds[0];
 		slirp_output_fd = fds[1];
+		slirp_frame_have = 0;
 
 		// Open slirp input pipe
 		if (pipe(slirp_input_fds) < 0)
@@ -734,7 +749,7 @@ static inline int ether_arg_to_buffer(uint32 wds, uint8 *p)
 }
 
 // Dispatch packet to protocol handler
-static void ether_dispatch_packet(uint32 p, uint32 length)
+static bool ether_dispatch_packet(uint32 p, uint32 length)
 {
 	// Get packet type
 	uint16 type = ReadMacInt16(p + 12);
@@ -742,12 +757,12 @@ static void ether_dispatch_packet(uint32 p, uint32 length)
 	// Look for protocol
 	uint16 search_type = (type <= 1500 ? 0 : type);
 	if (net_protocols.find(search_type) == net_protocols.end())
-		return;
+		return true;
 	uint32 handler = net_protocols[search_type];
 
 	// No default handler
 	if (handler == 0)
-		return;
+		return true;
 
 	// Copy header to RHA
 	Mac2Mac_memcpy(ether_data + ed_RHA, p, 14);
@@ -762,6 +777,7 @@ static void ether_dispatch_packet(uint32 p, uint32 length)
 	r.a[4] = ether_data + ed_ReadPacket;			// Pointer to ReadPacket/ReadRest routines
 	D(bug(" calling protocol handler %08x, type %08x, length %08x, data %08x, rha %08x, read_packet %08x\n", handler, r.d[0], r.d[1], r.a[0], r.a[3], r.a[4]));
 	Execute68k(handler, &r);
+	return true;
 }
 
 // Ethernet interrupt
@@ -975,9 +991,55 @@ int slirp_can_output(void)
 	return 1;
 }
 
+// Each frame goes into the output pipe behind its length (2 bytes), in
+// one write. A pipe keeps no frame boundaries: a read of the bare frames
+// took all that slirp had written since the last read, as one frame, and
+// the frames behind the first were lost. Slirp writes two at once at
+// every TCP close (the last data and the FIN), and more under load.
 void slirp_output(const uint8 *packet, int len)
 {
-	write(slirp_output_fd, packet, len);
+	if (len < 0 || len > (int)sizeof(slirp_frame) - 2)
+		return;
+	uint8 frame[sizeof(slirp_frame)];
+	const uint16 frame_len = len;
+	memcpy(frame, &frame_len, 2);
+	memcpy(frame + 2, packet, len);
+	const uint8 *p = frame;
+	size_t left = 2 + len;
+	while (left > 0) {
+		const ssize_t n = write(slirp_output_fd, p, left);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			return;
+		}
+		p += n;
+		left -= n;
+	}
+}
+
+// Reads the next whole frame from the output pipe (fd, nonblocking) to
+// dest, and gives its length; -1 when there is none yet. A frame read in
+// part is kept for the next call: the rest is on its way.
+static ssize_t slirp_read_frame(uint8 *dest)
+{
+	for (;;) {
+		size_t want = 2;
+		if (slirp_frame_have >= 2) {
+			uint16 frame_len;
+			memcpy(&frame_len, slirp_frame, 2);
+			want = 2 + frame_len;
+			if ((size_t)slirp_frame_have == want) {
+				slirp_frame_have = 0;
+				memcpy(dest, slirp_frame + 2, frame_len);
+				return frame_len;
+			}
+		}
+		const ssize_t n = read(fd, slirp_frame + slirp_frame_have, want - slirp_frame_have);
+		if (n <= 0)
+			return -1;
+		slirp_frame_have += n;
+	}
 }
 
 void *slirp_receive_func(void *arg)
@@ -1045,6 +1107,20 @@ void slirp_output(const uint8 *packet, int len)
 static void *receive_func(void *arg)
 {
 	for (;;) {
+
+		// A frame the guest had no memory for goes again after a pause.
+		// The interrupt that gave it last is over (int_ack), so it is ours
+		if (held_frame_length > 0) {
+			Delay_usec(HELD_FRAME_PAUSE_USEC);
+			if (!ether_driver_opened) {
+				held_frame_length = 0;
+				continue;
+			}
+			SetInterruptFlag(INTFLAG_ETHER);
+			TriggerInterrupt();
+			sem_wait(&int_ack);
+			continue;
+		}
 
 		// Wait for packets to arrive
 #if USE_POLL
@@ -1124,6 +1200,23 @@ void ether_do_interrupt(void)
 	// Read packets from the Ethernet device
 	if (fd < 0)
 		return;
+
+	// First the frame the guest had no memory for last time
+	if (held_frame_length > 0) {
+		Host2Mac_memcpy(packet, held_frame, held_frame_length);
+		if (!ether_dispatch_packet(packet, held_frame_length) && ++held_frame_tries < HELD_FRAME_MAX_TRIES)
+			return;
+		if (held_frame_tries >= HELD_FRAME_MAX_TRIES) {
+			static bool said = false;
+			if (!said) {
+				said = true;
+				printf("WARNING: Ethernet: the guest had no memory for a received frame for %d ms; it is lost\n", HELD_FRAME_PAUSE_USEC * HELD_FRAME_MAX_TRIES / 1000);
+			}
+		}
+		held_frame_length = 0;
+		held_frame_tries = 0;
+	}
+
 	for (;;) {
 
 #ifdef ENABLE_MACOSX_ETHERHELPER
@@ -1139,6 +1232,11 @@ void ether_do_interrupt(void)
 		} else
 #endif
 		{
+#ifdef HAVE_SLIRP
+			if (net_if_type == NET_IF_SLIRP) {
+				length = slirp_read_frame(Mac2HostAddr(packet));
+			} else
+#endif
 #ifdef HAVE_LIBVDEPLUG
 			if (net_if_type == NET_IF_VDE) {
 				length = vde_recv(vde_conn, Mac2HostAddr(packet), 1514, 0);
@@ -1173,8 +1271,15 @@ void ether_do_interrupt(void)
 			}
 #endif
 
-			// Dispatch packet
-			ether_dispatch_packet(p, length);
+			// Dispatch packet; one the guest has no memory for waits
+			if (!ether_dispatch_packet(p, length)) {
+				if ((size_t)length > sizeof(held_frame))
+					length = sizeof(held_frame);
+				Mac2Host_memcpy(held_frame, p, length);
+				held_frame_length = length;
+				held_frame_tries = 0;
+				break;
+			}
 		}
 	}
 }

@@ -792,6 +792,30 @@ boot check now runs with `ether slirp` and fails on the emulator's
 warning); a native context ended by an interrupt came back with other
 vector registers. The fault itself is the next paragraph's.
 
+**Slirp's frames to the guest** (`fix/slirp-frames`, 2026-12-25).
+Found while tracing the 9.2.2 shut-down stall (Open faults), and not its
+cause. On Unix the frames slirp sends the guest go through a pipe, which
+keeps no boundaries: a read took every frame written since the last one
+as one frame, and the guest lost those behind the first. In 29 traced
+starts the guest lost the FIN of 49 of 53 closes, and slirp sent it again
+later. Each frame now goes with its length, and is read whole.
+
+**Slirp's slow timer** (`fix/slirp-timers`, 2026-12-25). Slirp's TCP
+timers count its slow timer as two a second, but it ran every 5 ms, since
+an upstream change of 2006 shortened the wait in select with the same
+constant: TIME_WAIT lasted 100 ms instead of 10 s, a connection whose far
+end had closed was dropped 6 s after, and one the host had not made
+within 0.75 s was dropped. It runs every 500 ms again; the wait stays at
+5 ms. Lost segments now come again after 1 s or more, not 30 to 170 ms.
+
+**Frames the guest has no memory for** (`fix/ether-refused-frames`,
+2026-12-25). Open Transport's allocb refused 221 of the guest driver's
+2936 calls in a 4-MB download, and the driver dropped those frames; with
+the 1-s resend above, the download took 70 s instead of 12. The
+driver's allocb now goes through a native op, and a frame it had no block
+for is given again every 2 ms, for up to half a second (Unix and
+Windows): 10 to 12 s.
+
 **The 9.2.2 start fault: the guest Ethernet driver** (`fix/ether-alloc`,
 2026-12-24). The Finder-start fault on Linux x86-64 (1.5% of starts
 with the dyngen JIT) was the guest Ethernet driver's (upstream's,

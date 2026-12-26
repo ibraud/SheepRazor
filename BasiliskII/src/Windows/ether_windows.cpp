@@ -4,6 +4,7 @@
  *  Basilisk II (C) 1997-2008 Christian Bauer
  *
  *  Windows platform specific code copyright (C) Lauri Pesonen
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -124,6 +125,14 @@ static win_queue_t queue[MAX_QUEUE_ITEMS];
 static int queue_head = 0;
 static int queue_inx = 0;
 static bool wait_request = true;
+
+// A frame the guest had no memory for (ether_dispatch_packet() returned
+// false; SheepShaver's ether.cpp says when) stays at the head of the queue,
+// and the feed thread gives it again after a pause
+static bool frame_refused = false;			// set by the interrupt, cleared by the feed thread
+static int held_frame_tries = 0;
+static const int HELD_FRAME_PAUSE_USEC = 2000;
+static const int HELD_FRAME_MAX_TRIES = 250;	// half a second, then it is dropped
 
 
 
@@ -717,7 +726,7 @@ static inline int ether_arg_to_buffer(uint32 wds, uint8 *p)
 }
 
 // Dispatch packet to protocol handler
-static void ether_dispatch_packet(uint32 packet, uint32 length)
+static bool ether_dispatch_packet(uint32 packet, uint32 length)
 {
 	// Get packet type
 	uint16 type = ReadMacInt16(packet + 12);
@@ -725,11 +734,11 @@ static void ether_dispatch_packet(uint32 packet, uint32 length)
 	// Look for protocol
 	NetProtocol *prot = find_protocol(type);
 	if (prot == NULL)
-		return;
+		return true;
 
 	// No default handler
 	if (prot->handler == 0)
-		return;
+		return true;
 
 	// Copy header to RHA
 	Mac2Mac_memcpy(ether_data + ed_RHA, packet, 14);
@@ -744,6 +753,7 @@ static void ether_dispatch_packet(uint32 packet, uint32 length)
 	r.a[4] = ether_data + ed_ReadPacket;		// Pointer to ReadPacket/ReadRest routines
 	D(bug(" calling protocol handler %08lx, type %08lx, length %08lx, data %08lx, rha %08lx, read_packet %08lx\n", prot->handler, r.d[0], r.d[1], r.a[0], r.a[3], r.a[4]));
 	Execute68k(prot->handler, &r);
+	return true;
 }
 
 // Ethernet interrupt
@@ -1138,7 +1148,9 @@ void enqueue_packet( const uint8 *buf, int sz )
 	LeaveCriticalSection( &queue_csection );
 }
 
-static int dequeue_packet( uint8 *buf )
+// Copies the frame at the head of the queue, which stays there until
+// consume_packet()
+static int peek_packet( uint8 *buf )
 {
 	int sz;
 
@@ -1146,14 +1158,21 @@ static int dequeue_packet( uint8 *buf )
 
 	EnterCriticalSection( &queue_csection );
 	sz = queue[queue_head].sz;
-	if(sz > 0) {
+	if(sz > 0)
 		memcpy( buf, queue[queue_head].buf, sz );
+	LeaveCriticalSection( &queue_csection );
+	return(sz);
+}
+
+static void consume_packet(void)
+{
+	EnterCriticalSection( &queue_csection );
+	if(queue[queue_head].sz > 0) {
 		queue[queue_head].sz = 0;
 		queue_head++;
 		if(queue_head >= MAX_QUEUE_ITEMS) queue_head = 0;
 	}
 	LeaveCriticalSection( &queue_csection );
-	return(sz);
 }
 
 static void trigger_queue(void)
@@ -1599,6 +1618,11 @@ unsigned int WINAPI ether_thread_feed_int(void *arg)
 				trigger_queue();
 				// Wait for interrupt acknowledge by EtherInterrupt()
 				WaitForSingleObject(int_ack,INFINITE);
+				// A frame the guest had no memory for goes again after a pause
+				if(frame_refused) {
+					frame_refused = false;
+					Delay_usec(HELD_FRAME_PAUSE_USEC);
+				}
 				if(thread_active) looping = set_wait_request();
 			} else {
 				// Ether driver is closed on the MacOS side
@@ -1630,17 +1654,33 @@ static void ether_do_interrupt(void)
 	for (;;) {
 
 		// Read packet from Ethernet device
-		length = dequeue_packet(Mac2HostAddr(packet));
-		if (length < 14)
+		length = peek_packet(Mac2HostAddr(packet));
+		if (length <= 0)
 			break;
+		if (length < 14) {
+			consume_packet();
+			break;
+		}
 
 #if MONITOR
 		bug("Receiving Ethernet packet (%d bytes):\n",(int)length);
 		dump_packet( Mac2HostAddr(packet), length );
 #endif
 
-		// Dispatch packet
-		ether_dispatch_packet(packet, length);
+		// Dispatch packet; one the guest has no memory for stays queued
+		if (!ether_dispatch_packet(packet, length)) {
+			if (++held_frame_tries < HELD_FRAME_MAX_TRIES) {
+				frame_refused = true;
+				break;
+			}
+			static bool said = false;
+			if (!said) {
+				said = true;
+				printf("WARNING: Ethernet: the guest had no memory for a received frame for %d ms; it is lost\n", HELD_FRAME_PAUSE_USEC * HELD_FRAME_MAX_TRIES / 1000);
+			}
+		}
+		held_frame_tries = 0;
+		consume_packet();
 	}
 }
 

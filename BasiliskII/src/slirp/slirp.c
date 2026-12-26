@@ -1,3 +1,4 @@
+/* Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT). */
 #include "slirp.h"
 #ifdef __MINGW32__
 #include <winerror.h>
@@ -314,18 +315,26 @@ int slirp_select_fill(int *pnfds,
 	timeout = -1;
 
 	/*
-	 * If a slowtimo is needed, set timeout to 5ms from the last
-	 * slow timeout. If a fast timeout is needed, set timeout within
+	 * If a slowtimo is needed, set timeout to the next slow timeout,
+	 * but to no more than 5ms: the caller reads the guest's packets
+	 * between waits. If a fast timeout is needed, set timeout within
 	 * 2ms of when it was requested.
+	 *
+	 * The slow timeouts come PR_SLOWHZ times a second, as the TCP
+	 * timers count them. They came at every wait, every 5ms, when the
+	 * wait was made short: TIME_WAIT lasted 100ms instead of 10s, a
+	 * connection that the host had not made in 0.75s was reset, and a
+	 * half-closed one was dropped after 6s instead of 10 minutes.
 	 */
-#	define SLOW_TIMO 5
+#	define SLOW_TIMO (1000 / PR_SLOWHZ)
+#	define WAIT_TIMO 5
 #	define FAST_TIMO 2
 	if (do_slowtimo) {
 		timeout = (SLOW_TIMO - (curtime - last_slowtimo)) * 1000;
 		if (timeout < 0)
 		   timeout = 0;
-		else if (timeout > (SLOW_TIMO * 1000))
-		   timeout = SLOW_TIMO * 1000;
+		else if (timeout > (WAIT_TIMO * 1000))
+		   timeout = WAIT_TIMO * 1000;
 		
 		/* Can only fasttimo if we also slowtimo */
 		if (time_fasttimo) {
