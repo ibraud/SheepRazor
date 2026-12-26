@@ -60,7 +60,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "gl"))
-from mkgltest import (Program, pef, resource_fork, cfrg_app, macbinary, li, addi, lwz, stw,   # noqa: E402
+from mkgltest import (Program, application, li, addi, lwz, stw,   # noqa: E402
                       stwu, cmpwi, mr, cmplw, _d, MFLR_R0, BEQ, BNE, BLT, ALWAYS)
 
 TOOLBOX = ["InitGraf", "InitFonts", "InitWindows", "InitMenus", "TEInit", "InitDialogs",
@@ -283,9 +283,7 @@ if __name__ == "__main__":
     assert 1 <= a.seconds <= 500 and 0 <= a.hold <= 500
     p = program(a.seconds, a.hold)
     out = a.out or p.name.decode() + ".bin"
-    code = p.code.assemble()
-    size = struct.pack(">HII", 0x0080, 1 << 20, 1 << 20)   # 32-bit clean; 1 MB partition
-    rsrc = resource_fork([(b"cfrg", 0, cfrg_app(p.name)), (b"SIZE", -1, size)])
+    binary, count = application(p, 1 << 20)   # 1 MB partition
     with open(out, "wb") as f:
-        f.write(macbinary(p.name, p.creator, pef(p, code), rsrc))
-    print("wrote", out, "with", len(code) // 4, "instructions")
+        f.write(binary)
+    print("wrote", out, "with", count, "instructions")
