@@ -82,6 +82,63 @@ static inline void IrqAcknowledge(uint32 flag)
 
 
 /*
+ *  The audio interrupt waits while the guest is in a call to the sound
+ *  component. Most of those calls go on to Apple's mixer (AddSource,
+ *  SetInfo, PlaySourceBuffer and others), and the audio interrupt runs the
+ *  same mixer's GetSourceData. Taken in the middle of such a call, it ran
+ *  the mixer while the call was changing it: Kid Pix, started after the
+ *  QuickTime Player had played, stopped at a store through a bad free-list
+ *  link in the mixer, in 1 interpreted start in 130 (1 in 7 when first
+ *  seen), and in every start once interrupts were forced into those calls.
+ *  An interrupt that comes during a call made outside the interrupt is
+ *  held, and raised again when the call returns. Calls made inside the
+ *  interrupt (the mixer asking the component for its settings) hold
+ *  nothing. While a call has not returned after 100 ms, the interrupt goes
+ *  through at the next tick, so that a guest that waits inside a call for
+ *  its sound still gets it.
+ */
+
+static bool audio_call_open = false;		// a call made outside the audio interrupt is in progress
+static int audio_interrupt_depth = 0;		// AudioInterrupt is running
+static bool audio_interrupt_held = false;	// an audio interrupt waits for that call to return
+static uint64 audio_interrupt_held_since = 0;
+static const uint64 AUDIO_HOLD_USEC = 100000;
+
+static void audio_interrupt(void)
+{
+	audio_interrupt_depth++;
+	AudioInterrupt();
+	audio_interrupt_depth--;
+}
+
+static int32 audio_dispatch(uint32 params, uint32 globals)
+{
+	if (audio_call_open || audio_interrupt_depth || NewWorldActive())
+		return AudioDispatch(params, globals);
+	audio_call_open = true;
+	const int32 result = AudioDispatch(params, globals);
+	audio_call_open = false;
+	if (audio_interrupt_held) {
+		audio_interrupt_held = false;
+		SetInterruptFlag(INTFLAG_AUDIO);
+		TriggerInterrupt();
+	}
+	return result;
+}
+
+static void audio_interrupt_released(void)
+{
+	static bool told = false;
+	if (!told) {
+		told = true;
+		fprintf(stderr, "Audio: a call to the sound component has run for %d ms; its audio interrupt goes through\n", int(AUDIO_HOLD_USEC / 1000));
+	}
+	audio_interrupt_held = false;
+	audio_interrupt();
+}
+
+
+/*
  *  Idle until the next interrupt, unless one is already pending.
  *
  *  An interrupt can already be pending when the guest gets here: the tick
@@ -281,7 +338,7 @@ static void emul_op_drivers(M68kRegisters *r, int selector)
 			break;
 
 		case OP_AUDIO_DISPATCH:		// Audio component functions
-			r->d[0] = AudioDispatch(r->a[3], r->a[4]);
+			r->d[0] = audio_dispatch(r->a[3], r->a[4]);
 			break;
 
 		case OP_SOUNDIN_OPEN:		// Sound input driver functions
@@ -491,9 +548,13 @@ static void emul_op_irq(M68kRegisters *r)
 			IrqAcknowledge(INTFLAG_AUDIO);
 			if (core_hooks::newworld->sound_irq_pending())
 				ExecuteNative(NATIVE_AWACS_IRQ);	// the NewWorld machine's sound hardware
-			else
-				AudioInterrupt();
-		}
+			else if (audio_call_open) {
+				audio_interrupt_held = true;	// until the sound component's call returns
+				audio_interrupt_held_since = GetTicks_usec();
+			} else
+				audio_interrupt();
+		} else if (audio_interrupt_held && GetTicks_usec() - audio_interrupt_held_since >= AUDIO_HOLD_USEC)
+			audio_interrupt_released();
 		if (IrqPending() & INTFLAG_ADB) {
 			IrqAcknowledge(INTFLAG_ADB);
 			ADBInterrupt();
