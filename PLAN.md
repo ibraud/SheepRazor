@@ -964,6 +964,15 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   more. None in 60 starts without Ethernet. The Time Manager and the
   pseudo-kernel's waits look normal in a stall. 9.0.4 runs no such
   check; on the Pi it never ran (0 stalls in 500).
+- 32-bit Windows, 2026-12-25: the GL bench's times move from build to
+  build. Each build has its own set of cases 4 to 80 times slower than
+  the windows-x86 baseline, in every run, even where the code is the
+  same (glGetIntegerv). Cause: the x87. GCC switches the rounding mode
+  with fldcw around each float-to-integer conversion, and on a Ryzen 9
+  7950X3D that is slow in some places of the program and not in others.
+  The library built `-msse3` (fisttp, x87 arithmetic) has no such set
+  and gives the same check values. Open: build the 32-bit target for
+  SSE3, then record its baseline again at 100 ms.
 
 ## Next steps
 
