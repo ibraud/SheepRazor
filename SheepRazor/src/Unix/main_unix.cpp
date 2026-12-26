@@ -249,7 +249,7 @@ static volatile bool tick_thread_cancel;	// Flag: Cancel 60Hz thread
 static pthread_t tick_thread;				// 60Hz thread
 static pthread_t emul_thread;				// MacOS thread
 static int use_gui = -1;   					// Override prefs and show gui
-static int quit_status = 0;					// Exit status of Quit(): 1 when InitAll() failed
+static int quit_status = 1;					// Exit status of Quit(): 1 until the guest starts, so a failed start exits 1
 
 static bool ready_for_signals = false;		// Handler installed, signals can be sent
 
@@ -852,8 +852,10 @@ static void gui_startup (void)
 #ifdef ENABLE_GTK_3_22
 	color_scheme_set(APP_PREFERS_LIGHT);
 #endif
-	if (use_gui && !PrefsEditor())
+	if (use_gui && !PrefsEditor()) {
+		quit_status = 0;	// the user's own Quit in the prefs editor
 		QuitEmulator();
+	}
 #ifdef ENABLE_GTK_3_22
 	else
 		color_scheme_disconnect();
@@ -1261,10 +1263,8 @@ int main(int argc, char **argv)
 
 	// Initialize everything. A failure here (no window or renderer, among
 	// others) ends the run before the guest starts: exit with status 1.
-	if (!InitAll(vmdir)) {
-		quit_status = 1;
+	if (!InitAll(vmdir))
 		goto quit;
-	}
 	D(bug("Initialization complete\n"));
 
 	// Clear caches (as we loaded and patched code) and write protect ROM
@@ -1321,6 +1321,7 @@ int main(int argc, char **argv)
 	name_this_thread("Emulation");		// On Linux the first thread's name is the process's
 #endif
 	D(bug("MacOS thread is %ld\n", emul_thread));
+	quit_status = 0;	// the guest starts: from here on a quit is a normal end
 	emul_func(NULL);
 
 quit:
