@@ -1292,7 +1292,9 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
   - What ends in strict mode: an illegal instruction, a trap that is
     taken, an `sc` nothing answers; an access to memory that is not
     there; a pseudo-kernel halt; an EMUL_OP or NATIVE_OP with a selector
-    nobody knows; and what the emulator otherwise repairs by itself (a
+    nobody knows; a call of the emulator's into the guest's Memory
+    Manager at interrupt time (below); and what the emulator otherwise
+    repairs by itself (a
     JIT block table entry outside the code cache, SCSIDispatch with an
     illegal selector: `Fault recovered from: ...`). Writes to the ROM
     and to the zero page, and the ROM's known probes of absent
@@ -1366,7 +1368,16 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     the Memory Manager from an interrupt. The emulator's interrupt work
     (`emul_op_irq`) runs between any two guest instructions, so it may
     not allocate or free guest memory; memory of its own in the guest's
-    address space comes from `SheepMem`.
+    address space comes from `SheepMem`. A call that does is reported:
+    `WARNING: CALLER (DETAIL) at interrupt time` when it comes in
+    `emul_op_irq`, inside an interrupt the CPU glue took from native code
+    or an EmulOp, or while the pseudo-kernel keeps a native context an
+    interrupt ended. The boot check fails on that line, and strict mode
+    stops at it. `Memory Manager call CALLER ... with the 68k at level N`
+    is a call from an EmulOp with the 68k's interrupts masked: an
+    interrupt handler, or code that masks them (FindLibSymbol at level 7
+    during start-up is one of these). An interrupt taken in the 68k
+    emulator is not seen (`GuestHeapCall`, `macos_util.cpp`).
   - `tests/fault/run.sh` raises each kind without a ROM or guest and
     checks both modes and every override: `SS_ISA_TEST=illegal`, `trap`,
     `load`, `store` or `recovered`, and `SS_PK_TEST=halt`, with a
