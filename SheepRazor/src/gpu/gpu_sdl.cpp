@@ -165,6 +165,10 @@ struct Target {
 	// since it was sent for.
 	int down_x, down_y, down_w, down_h, down_row;
 	bool down_held;
+	// Nothing has been drawn or cleared since the last Wait(); and the part
+	// read since then (ahead_w 0: none), which the next Wait() reads back
+	bool waited;
+	int ahead_x, ahead_y, ahead_w, ahead_h;
 };
 
 std::vector<SDL_GPUTexture *> dead_textures;	// Deleted by the guest, perhaps still in a batch
@@ -1142,6 +1146,29 @@ bool holds(const Target *t, int x, int y, int w, int h)
 		&& x >= t->down_x && y >= t->down_y && x + w <= t->down_x + t->down_w && y + h <= t->down_y + t->down_h;
 }
 
+// A read of the part w by h at x, y. One made after a Wait() with nothing
+// drawn or cleared in between is taken to come again after the next, which
+// reads that part back as it waits (a glFinish, then a swap or a
+// glReadPixels). It decides only what is read early: holds() decides what a
+// read may take.
+void note_read(Target *t, int x, int y, int w, int h)
+{
+	if (!t->waited || !t->batches.empty() || t->clear_color || t->clear_depth || t->clear_stencil)
+		return;
+	if (t->ahead_w) {
+		const int x1 = std::max(x + w, t->ahead_x + t->ahead_w);
+		const int y1 = std::max(y + h, t->ahead_y + t->ahead_h);
+		x = std::min(x, t->ahead_x);
+		y = std::min(y, t->ahead_y);
+		w = x1 - x;
+		h = y1 - y;
+	}
+	t->ahead_x = x;
+	t->ahead_y = y;
+	t->ahead_w = w;
+	t->ahead_h = h;
+}
+
 // Buffers on the GPU for at least nverts vertices
 void reserve_vertices(Target *t, uint32 nverts)
 {
@@ -1479,6 +1506,8 @@ bool flush(Target *t, const Part *read = NULL)
 	gather_send();					// The draws may use them
 	collect(t);						// The download buffer is about to be used again
 	t->down_held = false;			// What it holds is about to be drawn over
+	if (!t->batches.empty() || t->clear_color || t->clear_depth || t->clear_stencil)
+		t->waited = false;
 	const uint32 nverts = t->verts.size();
 	reserve_vertices(t, nverts);
 	// The second vertex buffer: the target's own where a batch gave
@@ -1939,8 +1968,15 @@ void Wait(void *target)
 {
 	if (!device)
 		return;
-	if (target)
-		Flush(target);
+	if (Target *t = (Target *)target) {
+		const Part ahead = {t->ahead_x, t->ahead_y, t->ahead_w, t->ahead_h};
+		if (!ahead.w)
+			Flush(target);
+		else if (!holds(t, ahead.x, ahead.y, ahead.w, ahead.h))
+			flush(t, &ahead);
+		t->ahead_w = 0;
+		t->waited = true;
+	}
 	gather_send();
 	if (!staged.empty())
 		if (SDL_GPUCommandBuffer *cmd = acquire())
@@ -1960,6 +1996,7 @@ bool FinishRect(void *target, uint32 *pixels, int x, int y, int w, int h)
 	// The read-back sent last still holds the part if nothing was drawn or
 	// cleared since
 	const Part part = {x, y, w, h};
+	note_read(t, x, y, w, h);
 	if (!holds(t, x, y, w, h) && !flush(t, &part))
 		return false;
 	collect(t);
@@ -1976,6 +2013,7 @@ bool FinishLater(void *target)
 {
 	Target *t = (Target *)target;
 	const Part whole = {0, 0, t->w, t->h};
+	note_read(t, 0, 0, t->w, t->h);
 	return holds(t, 0, 0, t->w, t->h) || flush(t, &whole);
 }
 
@@ -1986,6 +2024,7 @@ const uint32 *FinishMap(void *target)
 	// As in FinishRect(): the read-back already sent, or one sent now. The
 	// whole picture's rows are always t->w words apart (download_picture).
 	const Part whole = {0, 0, t->w, t->h};
+	note_read(t, 0, 0, t->w, t->h);
 	if (!holds(t, 0, 0, t->w, t->h) && !flush(t, &whole))
 		return NULL;
 	collect(t);

@@ -107,7 +107,9 @@ void Flush(void *target);
 
 // As Flush() (target may be NULL), and the texture uploads waiting too;
 // then wait until the GPU has done all the work it was given, for every
-// target
+// target. The part of target's picture that was read after the last Wait(),
+// with nothing drawn in between, is read back in this wait too, so that the
+// same read after this one meets the GPU no more.
 void Wait(void *target);
 
 // Draw what is pending and read the picture back as 0xAARRGGBB
