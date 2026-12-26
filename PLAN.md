@@ -894,6 +894,9 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   need binds to the extra buttons; InputSprocket's configure dialog has no
   panel for the pad. Windows cross-builds and Linux (#5, AArch64) builds,
   but neither has run. 2026-12-11.
+- The standalone Launcher (`MacOSX/Launcher`) does not build: upstream's
+  project asks for macOS 10.7, which Xcode refuses, and wraps a Unix build
+  that includes `SDL.h` (not SDL 3's) and is named SheepRazor now. 2026-12-25.
 - No Intel or universal macOS build (an x86_64 one passes the instruction
   tests under Rosetta); no run on macOS before 27.
 - AltiVec floating point rounds by FPSCR[RN] on every engine, where the
