@@ -5735,6 +5735,12 @@ finds changes; it does not show which result is correct. The work is in
   there, for every field but 7 (the rounding mode), on every engine.
   The `fpscr-moves` set checks mtfsfi, mtfsf, mtfsb0, mtfsb1 and mcrfs
   against values worked out from the manual.
+- Added (2026-12-26): `int-chains`, 40000 made-up runs of integer, CR and
+  XER instructions and branches, compiled against interpreted. The
+  AArch64 JIT keeps CR0 pending from one instruction to the next, which
+  one-instruction rows and `fp-chains` never tested; with the flush in
+  mfcr taken out, 740 of the 40000 runs fail. Passes on the AArch64 JIT
+  (macOS and Linux on AArch64) and dyngen (Linux on x86-64).
 - Fixed (altivec-fp): AltiVec floating point follows the AltiVec manual on
   the interpreter and the AArch64 JIT: VSCR[NJ], NaN quieting and
   precedence, vnmsubfp's signs, vrfin's ties to even. The dyngen JIT

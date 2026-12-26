@@ -674,13 +674,17 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   interpreter, alone and inside a block, and the JIT the same two ways
   where the build has one: the AArch64 JIT, or dyngen on x86. A line that differs prints the inputs and both
   results of its first differing case.
-  Before the lines it runs five sets of short instruction runs, each
+  Before the lines it runs six sets of short instruction runs, each
   with a count of failures: `lfs+mffs`, `fp-pairs`, `fp-fprf` (FPRF and
   the rest of the FPSCR after two FP instructions, as every instruction
   that reads them sees them), `fpscr-moves` (mtfsfi, mtfsf, mtfsb0,
   mtfsb1 and mcrfs against FPSCR and CR values worked out from the
-  manual) and `fp-chains` (40000 made-up runs of FP instructions,
-  compiled against interpreted, bit for bit; not run without a JIT).
+  manual), `fp-chains` (40000 made-up runs of FP instructions,
+  compiled against interpreted, bit for bit) and `int-chains` (40000
+  made-up runs of integer arithmetic, logic, rotates, compares, CR and
+  XER moves, and bc and bclr forward on CR bits and CTR: every GPR, the
+  CR, XER, CTR, LR and pc, compiled against interpreted). The two chain
+  sets are not run without a JIT; `--only int-chains` runs one alone.
 - `tests/isa/run.sh dump INSTRUCTION...`: every case's inputs and
   results. Compare two builds' dumps to see what changed.
 - `tests/isa/run.sh record`: rewrites the baseline from the interpreter.
