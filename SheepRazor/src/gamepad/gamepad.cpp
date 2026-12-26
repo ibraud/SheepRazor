@@ -41,6 +41,7 @@
 #include "cpu_emulation.h"
 #include "thunks.h"
 #include "prefs.h"
+#include "macos_util.h"
 #include "gamepad.h"
 #include "gamepad_model.h"
 #include "gamepad_host.h"
@@ -173,6 +174,7 @@ void release_device(uint32 toc, Device &d);
 void dispose_device(uint32 toc, Device &d)
 {
 	release_device(toc, d);
+	GuestHeapCall("gamepad: ISpDevice_Dispose()", d.ref);
 	for (size_t i = 0; i < d.elements.size(); i++)
 		call_macos1(import(toc, ISP_ELEMENT_DISPOSE), d.elements[i].ref);
 	const int16 err = (int16)call_macos1(import(toc, ISP_DEVICE_DISPOSE), d.ref);
@@ -192,6 +194,7 @@ bool new_device(uint32 toc, int slot, const PadInfo &pad, Device &d)
 	const uint32 out = scratch(toc, SCR_OUT);
 	WriteMacInt32(out, 0);
 	const uint32 meta = call_tvect(toc, GAMEPAD_METAHANDLER);
+	GuestHeapCall("gamepad: ISpDevice_New()", slot);
 	int16 err = (int16)call_macos4(import(toc, ISP_DEVICE_NEW), def, meta, slot, out);
 	if (err) {
 		glog("guest %#x: ISpDevice_New for slot %d failed (%d)", toc, slot, err);
@@ -238,6 +241,7 @@ void new_element(uint32 toc, Device &d, Source source, const std::string &name, 
 	WriteMacInt32(el + 88, 4);						// Data size
 	const uint32 out = scratch(toc, SCR_OUT);
 	WriteMacInt32(out, 0);
+	GuestHeapCall("gamepad: ISpElement_New()", d.ref);
 	int16 err = (int16)call_macos2(import(toc, ISP_ELEMENT_NEW), el, out);
 	if (err) {
 		glog("guest %#x: ISpElement_New for \"%s\" failed (%d)", toc, ctl.name, err);
