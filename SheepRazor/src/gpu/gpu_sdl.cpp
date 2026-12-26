@@ -249,46 +249,159 @@ SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 sampl
 	return SDL_CreateGPUShader(device, &ci);
 }
 
-// A transfer buffer of n texels, mapped, for upload_end(), or NULL
-uint32 *upload_begin(SDL_GPUTransferBuffer *&tb, size_t n)
+// Texture uploads wait in one transfer buffer, the ring, and go to the GPU
+// at the head of the next command buffer (acquire()), in the order they were
+// asked for. A transfer buffer and a command buffer for each upload took 0.1
+// to 0.3 ms on Direct3D 12 and Vulkan, most of it in making the transfer
+// buffer. Each upload is written after the one before, also while the GPU
+// may still be reading those before it, which are not written again; when
+// the ring is full, mapping it again cycles it, and SDL hands out one the
+// GPU has done with.
+struct Staged {
+	SDL_GPUTexture *texture;
+	uint32 offset;					// In the ring
+	int level, x, y, z, w, h, d;
+};
+std::vector<Staged> staged;
+SDL_GPUTransferBuffer *ring = NULL;
+uint32 ring_size = 0, ring_used = 0;
+uint8 *ring_map = NULL;				// While uploads gather
+const uint32 RING_FIRST = 4 << 20;	// A 1024 by 1024 texture
+const uint32 RING_MOST = 16 << 20;	// A 2048 by 2048 level: a larger upload has a transfer buffer of its own
+const uint32 STAGE_ALIGN = 512;		// Direct3D 12's for the start of a texture's data
+
+void stage_region(SDL_GPUCopyPass *pass, SDL_GPUTransferBuffer *tb, const Staged &s)
 {
+	SDL_GPUTextureTransferInfo src;
+	SDL_zero(src);
+	src.transfer_buffer = tb;
+	src.offset = s.offset;
+	src.pixels_per_row = s.w;
+	src.rows_per_layer = s.h;
+	SDL_GPUTextureRegion dst;
+	SDL_zero(dst);
+	dst.texture = s.texture;
+	dst.mip_level = s.level;
+	dst.x = s.x; dst.y = s.y; dst.z = s.z;
+	dst.w = s.w; dst.h = s.h; dst.d = s.d;
+	SDL_UploadToGPUTexture(pass, &src, &dst, false);
+}
+
+// The uploads waiting, into cmd; with no cmd, only unmaps the ring
+void encode_staged(SDL_GPUCommandBuffer *cmd)
+{
+	if (ring_map) {
+		SDL_UnmapGPUTransferBuffer(device, ring);
+		ring_map = NULL;
+	}
+	if (staged.empty() || !cmd)
+		return;
+	SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+	for (size_t i = 0; i < staged.size(); i++)
+		stage_region(pass, ring, staged[i]);
+	SDL_EndGPUCopyPass(pass);
+	staged.clear();
+}
+
+// Every command buffer starts with the uploads waiting, so that the GPU
+// takes them before anything sent after them
+SDL_GPUCommandBuffer *acquire()
+{
+	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+	if (cmd)
+		encode_staged(cmd);
+	return cmd;
+}
+
+// Room in the ring for 'size' bytes, mapped: false if there is none to be had
+bool ring_room(uint64 size)
+{
+	if (size > RING_MOST)
+		return false;
+	if (ring_map && ring_used + size <= ring_size)
+		return true;
+	// What is past the last upload has not been given to the GPU
+	bool cycle = !ring || ring_used + size > ring_size;
+	if (ring_map) {					// Full: the uploads in it go first
+		if (SDL_GPUCommandBuffer *cmd = acquire())
+			SDL_SubmitGPUCommandBuffer(cmd);
+		else
+			return false;
+		cycle = true;
+	}
+	if (size > ring_size) {
+		if (ring)
+			SDL_ReleaseGPUTransferBuffer(device, ring);
+		ring_size = RING_FIRST;
+		while (ring_size < size)
+			ring_size *= 2;
+		SDL_GPUTransferBufferCreateInfo tci;
+		SDL_zero(tci);
+		tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+		tci.size = ring_size;
+		ring = SDL_CreateGPUTransferBuffer(device, &tci);
+		if (!ring) {
+			ring_size = 0;
+			return false;
+		}
+	}
+	ring_map = (uint8 *)SDL_MapGPUTransferBuffer(device, ring, cycle);
+	if (cycle)
+		ring_used = 0;
+	return ring_map != NULL;
+}
+
+// Where an upload of n texels is written, between upload_begin() and
+// upload_end(): the ring, or a transfer buffer of its own
+struct Upload {
+	SDL_GPUTransferBuffer *own;
+	uint32 offset;
+};
+
+// Room for n texels, mapped, for upload_end(), or NULL
+uint32 *upload_begin(Upload &u, size_t n)
+{
+	const uint64 size = (uint64)n * 4;
+	if (ring_room(size)) {
+		u.own = NULL;
+		u.offset = ring_used;
+		ring_used = (uint32)((ring_used + size + STAGE_ALIGN - 1) & ~(uint64)(STAGE_ALIGN - 1));
+		return (uint32 *)(ring_map + u.offset);
+	}
+	// Too large for the ring, or no ring
 	SDL_GPUTransferBufferCreateInfo tci;
 	SDL_zero(tci);
 	tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-	tci.size = (Uint32)(n * 4);
-	tb = SDL_CreateGPUTransferBuffer(device, &tci);
-	if (!tb)
+	tci.size = (Uint32)size;
+	u.own = size <= 0xffffffffu ? SDL_CreateGPUTransferBuffer(device, &tci) : NULL;
+	u.offset = 0;
+	if (!u.own)
 		return NULL;
-	uint32 *p = (uint32 *)SDL_MapGPUTransferBuffer(device, tb, false);
+	uint32 *p = (uint32 *)SDL_MapGPUTransferBuffer(device, u.own, false);
 	if (!p) {
-		SDL_ReleaseGPUTransferBuffer(device, tb);
-		tb = NULL;
+		SDL_ReleaseGPUTransferBuffer(device, u.own);
+		u.own = NULL;
 	}
 	return p;
 }
 
 // What upload_begin() mapped, into d images of w by h of a level, at (x, y)
-// from image z on, in a command buffer of its own
-void upload_end(SDL_GPUTransferBuffer *tb, SDL_GPUTexture *tex, int level, int x, int y, int w, int h, int z, int d)
+// from image z on: waiting in the ring, or at once after the uploads waiting
+void upload_end(const Upload &u, SDL_GPUTexture *tex, int level, int x, int y, int w, int h, int z, int d)
 {
-	SDL_UnmapGPUTransferBuffer(device, tb);
-	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
-	SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
-	SDL_GPUTextureTransferInfo src;
-	SDL_zero(src);
-	src.transfer_buffer = tb;
-	src.pixels_per_row = w;
-	src.rows_per_layer = h;
-	SDL_GPUTextureRegion dst;
-	SDL_zero(dst);
-	dst.texture = tex;
-	dst.mip_level = level;
-	dst.x = x; dst.y = y; dst.z = z;
-	dst.w = w; dst.h = h; dst.d = d;
-	SDL_UploadToGPUTexture(pass, &src, &dst, false);
-	SDL_EndGPUCopyPass(pass);
-	SDL_SubmitGPUCommandBuffer(cmd);
-	SDL_ReleaseGPUTransferBuffer(device, tb);
+	const Staged s = { tex, u.offset, level, x, y, z, w, h, d };
+	if (!u.own) {
+		staged.push_back(s);
+		return;
+	}
+	SDL_UnmapGPUTransferBuffer(device, u.own);
+	if (SDL_GPUCommandBuffer *cmd = acquire()) {
+		SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+		stage_region(pass, u.own, s);
+		SDL_EndGPUCopyPass(pass);
+		SDL_SubmitGPUCommandBuffer(cmd);
+	}
+	SDL_ReleaseGPUTransferBuffer(device, u.own);
 }
 
 void swap_into(uint32 *to, const uint32 *argb, size_t n)
@@ -299,10 +412,9 @@ void swap_into(uint32 *to, const uint32 *argb, size_t n)
 
 // Pictures put side by side along a row of a texture (TextureUpdateFresh)
 // gather here, and go to the GPU as one upload of the rectangle they span
-// before the next draws are sent, or when a picture goes elsewhere. Each
-// upload is a transfer buffer and a command buffer of its own; on a
-// Raspberry Pi 5's V3D each copy into a texture also took some 47 us of the
-// GPU's time, however small, and a draw some 10 us.
+// before the next draws are sent, or when a picture goes elsewhere. On a
+// Raspberry Pi 5's V3D each copy into a texture took some 47 us of the GPU's
+// time, however small, and a draw some 10 us.
 struct Gathered {
 	struct Part {
 		int x, w, h;
@@ -326,8 +438,8 @@ void gather_send()
 	gathered.texture = NULL;
 	const int x0 = gathered.x0, y = gathered.y, w = gathered.x1 - gathered.x0, h = gathered.h;
 	const std::vector<Gathered::Part> &parts = gathered.parts;
-	SDL_GPUTransferBuffer *tb;
-	if (uint32 *map = upload_begin(tb, (size_t)w * h)) {
+	Upload u;
+	if (uint32 *map = upload_begin(u, (size_t)w * h)) {
 		uint32 *to = map;			// In order, as the buffer may not be cached
 		for (int r = 0; r < h; r++)
 			for (size_t i = 0; i < parts.size(); i++) {
@@ -338,7 +450,7 @@ void gather_send()
 					memset(to, 0, (size_t)p.w * 4);
 				to += p.w;
 			}
-		upload_end(tb, tex, 0, x0, y, w, h, 0, 1);
+		upload_end(u, tex, 0, x0, y, w, h, 0, 1);
 	}
 	gathered.parts.clear();
 	gathered.pixels.clear();
@@ -349,10 +461,10 @@ void upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, 
 {
 	if (tex == gathered.texture)
 		gather_send();				// In the order asked for
-	SDL_GPUTransferBuffer *tb;
-	if (uint32 *map = upload_begin(tb, (size_t)w * h * d)) {
+	Upload u;
+	if (uint32 *map = upload_begin(u, (size_t)w * h * d)) {
 		swap_into(map, argb, (size_t)w * h * d);
-		upload_end(tb, tex, level, x, y, w, h, z, d);
+		upload_end(u, tex, level, x, y, w, h, z, d);
 	}
 }
 
@@ -487,7 +599,7 @@ void reserve_zero_more(uint32 nverts)
 		memset(p, 0, bci.size);
 		SDL_UnmapGPUTransferBuffer(device, tb);
 	}
-	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+	SDL_GPUCommandBuffer *cmd = acquire();
 	SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
 	SDL_GPUTransferBufferLocation src;
 	SDL_zero(src);
@@ -1280,6 +1392,14 @@ void release_dead_textures()
 	for (size_t i = 0; i < targets.size(); i++)
 		if (!targets[i]->batches.empty())
 			return;
+	if (dead_textures.empty())
+		return;
+	// Uploads still waiting for them are for nothing
+	for (size_t i = 0; i < staged.size(); )
+		if (std::find(dead_textures.begin(), dead_textures.end(), staged[i].texture) != dead_textures.end())
+			staged.erase(staged.begin() + i);
+		else
+			i++;
 	for (size_t i = 0; i < dead_textures.size(); i++)
 		SDL_ReleaseGPUTexture(device, dead_textures[i]);
 	dead_textures.clear();
@@ -1334,7 +1454,7 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 			reserve_zero_more(t->vcapacity);
 	}
 
-	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+	SDL_GPUCommandBuffer *cmd = acquire();
 	if (!cmd)
 		return false;
 	if (nverts && t->vbuf && t->vupload)
@@ -1354,7 +1474,7 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 					SDL_EndGPURenderPass(pass);
 					sent.send(cmd);
 					pass = NULL;
-					cmd = SDL_AcquireGPUCommandBuffer(device);
+					cmd = acquire();
 					if (!cmd)
 						break;
 					pass = begin_pass(cmd, t);
@@ -1532,8 +1652,8 @@ void *TextureNewLevels(int w, int h, int levels)
 	return make_texture(w, h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER, levels);
 }
 
-// An upload goes to the GPU at once, so what was drawn with the texture's
-// old contents must go first
+// An upload goes to the GPU ahead of everything not sent yet (acquire()),
+// so what was drawn with the texture's old contents must be sent first
 static void flush_users(void *texture)
 {
 	for (size_t i = 0; i < targets.size(); i++) {
