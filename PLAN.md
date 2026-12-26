@@ -982,13 +982,30 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   (pc 0x5046d7cc, the 68k stack run down to it) is taken to be one of
   them, but its own ending was not seen again. Still open, cause not
   found: 1 to 5 shut-downs in 100 on x86-64 never end (more with more
-  emulators on the host; JIT on and off, `idlewait` on and off). Mac
-  OS's Software Update Engine asks its server at shut-down; the server
-  answers 7 bytes and closes; the guest acks both and, in a stall,
-  never closes its side, and the Engine runs on for 10 minutes and
-  more. None in 60 starts without Ethernet. The Time Manager and the
-  pseudo-kernel's waits look normal in a stall. 9.0.4 runs no such
-  check; on the Pi it never ran (0 stalls in 500).
+  emulators on the host). `tests/boot` counts them apart, as `KNOWN`.
+  - At shut-down Mac OS's Software Update Engine asks its server on
+    port 80, then on port 443, which answers its 45 bytes with 7 and
+    closes. In a good start the guest closes its side 1.50 s (90 ticks)
+    after its own request, however soon the server's close came (300
+    starts), and launches the updater.
+  - In a stall the guest acks both and never closes, and the Engine stays
+    among the current programs, with the guest's clock running, for 10
+    minutes and more. A 1.5 s Time Manager task is inserted and removed
+    some 120 times and never runs out: a timed wait cut short again and
+    again. What cuts it short is not known.
+  - Not the cause (on the nuc, 2026-12-25): the guest's speed (1 stall
+    in 56 starts each with the dyngen JIT, with `jit false` and with
+    the guest slowed by 40%); `idlewait`; keys at the close (stalls
+    came with no key near it). The Time Manager and the pseudo-kernel's
+    waits look normal.
+  - The rate fell from 4 or 5 in 100 to 2 when the boot check's
+    shut-down poll paused 0.2 s between questions, on a lighter host
+    too. It asks with no pause, about 45% of a core for each start it
+    watches.
+  - With a Process Manager tracer it was 0 in 304 starts, against 3 in
+    168 without it (p about 0.045): the tracer may hide it.
+  - None in 60 starts without Ethernet. 9.0.4 runs no such check. On
+    the Pi it never stalled (0 in 500).
 - 32-bit Windows, 2026-12-25: the GL bench's times move from build to
   build. Each build has its own set of cases 4 to 80 times slower than
   the windows-x86 baseline, in every run, even where the code is the
