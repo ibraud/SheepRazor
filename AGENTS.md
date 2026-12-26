@@ -1339,7 +1339,8 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     cannot be stepped over`, with the instruction's address and bytes,
     then the guest's pc, registers and code, and the process ends at the
     fault (with a core where the system keeps one). Until 2026-12-23 it
-    ended there with nothing said, and that is how every guest vector
+    ended there with nothing said (on macOS x86-64 until 2026-12-25,
+    where the report itself faulted), and that is how every guest vector
     store outside guest memory ended the emulator. On AArch64 hosts
     every instruction is stepped over: a load's registers are set to 0,
     and a base register that the instruction writes back (pre- and
