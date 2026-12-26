@@ -805,7 +805,11 @@ static bool init_sdl()
 	setenv("SDL_HAS3BUTTONMOUSE", "1", true);
 #endif
 
+#if SDL_VERSION_ATLEAST(3, 0, 0)
+	if (!SDL_Init(sdl_flags)) {		// SDL 3 returns false on failure, not -1
+#else
 	if (SDL_Init(sdl_flags) == -1) {
+#endif
 		char str[256];
 		sprintf(str, "Could not initialize SDL: %s.\n", SDL_GetError());
 		ErrorAlert(str);
