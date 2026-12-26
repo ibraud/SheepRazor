@@ -20,6 +20,9 @@
  *  pixel, ten ways: plain, depth-tested, textured, blended, and with the
  *  features that need more of the fragment shader (a combiner, a 3D
  *  texture, the colour sum, a logic op, the stipple, polygon smoothing).
+ *  "gltest waits [CALLS] [NAME]" times read-backs, swaps, small pictures
+ *  and re-specified textures in a window of the screen's size: the cases
+ *  with NAME in their names, or all.
  *  "gltest early" draws only the texture environments' cases, straight
  *  after the context was made: the combiners' shader may still be in the
  *  making then, and the draws wait for it.
@@ -42,6 +45,7 @@
 
 #include <math.h>
 #include <initializer_list>
+#include <algorithm>
 #include <vector>
 
 // --- The pretend guest ---
@@ -3138,6 +3142,112 @@ static void binds_bench(uint32 ctx, const Port &win, int textures, int draws, in
 	}
 }
 
+// --- What one meeting with the GPU costs ---
+
+static const char *waits_only = NULL;	// Only the cases whose names have this in them
+
+template <class Before, class Call>
+static void waits_case(const char *what, int calls, Before before, Call call)
+{
+	if (waits_only && !strstr(what, waits_only))
+		return;
+	std::vector<double> t;
+	for (int i = 0; i < calls; i++) {
+		before();
+		const double t0 = now_ms();
+		call();
+		t.push_back((now_ms() - t0) * 1000);
+	}
+	std::sort(t.begin(), t.end());
+	printf("waits %-44s median %8.1f us, least %8.1f us\n", what, t[t.size() / 2], t[0]);
+}
+
+static void waits_triangle()
+{
+	C(glBegin, GL_TRIANGLES);
+	C(glVertex2f, -0.5f, -0.5f);
+	C(glVertex2f, 0.5f, -0.5f);
+	C(glVertex2f, 0, 0.5f);
+	C(glEnd);
+}
+
+// "gltest waits [CALLS]": read-backs and swaps in a window of the screen's
+// size, as the OpenGL benchmark's (tools/gl/glbench.py), each timed CALLS
+// times; the median and the least, in microseconds
+static void waits_bench(uint32 ctx, int calls)
+{
+	Port big = make_port(0, 0, SW, SH);
+	C(aglSetDrawable, ctx, big.port);
+	C(glViewport, 0, 0, SW, SH);
+	reset_state();
+	const uint32 px = alloc(SW * SH * 4);
+	auto none = [] {};
+	waits_case("glReadPixels 1 by 1, after a triangle", calls, waits_triangle,
+		[px] { C(glReadPixels, SW / 2, SH / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px); });
+	waits_case("glReadPixels 16 by 16, nothing drawn", calls, none,
+		[px] { C(glReadPixels, 0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px); });
+	waits_case("glReadPixels of the window, after a triangle", calls, waits_triangle,
+		[px] { C(glReadPixels, 0, 0, SW, SH, GL_RGBA, GL_UNSIGNED_BYTE, px); });
+	waits_case("glFinish, after a triangle", calls, waits_triangle, [] { C(glFinish); });
+	waits_case("aglSwapBuffers, nothing drawn", calls, none, [ctx] { C(aglSwapBuffers, ctx); });
+	waits_case("aglSwapBuffers, after a triangle", calls, waits_triangle, [ctx] { C(aglSwapBuffers, ctx); });
+
+	// What the CPU does for small pictures and re-specified textures: the
+	// calls and a glFlush, which sends them and waits for nothing
+	const uint32 bits = alloc(256 * 256 * 4);
+	for (int i = 0; i < 256 * 256 * 4; i++)
+		WriteMacInt8(bits + i, (uint8)(i * 7));
+	auto flush = [] { C(glFlush); };
+	// Then the same, read back: what the GPU takes for it too
+	for (int wait = 0; wait < 2; wait++) {
+		auto end = [wait, px] {
+			if (wait)
+				C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+			else
+				C(glFlush);
+		};
+		const char *how = wait ? "and a glReadPixels of 1 by 1" : "and glFlush";
+		char name[80];
+		snprintf(name, sizeof(name), "64 glBitmap of 8 by 8, %s", how);
+		waits_case(name, calls, flush, [bits, end] {
+			C(glRasterPos2f, -0.9f, -0.9f);
+			for (int i = 0; i < 64; i++)
+				C(glBitmap, 8, 8, 0.0f, 0.0f, 9.0f, 0.0f, bits);
+			end();
+		});
+		snprintf(name, sizeof(name), "64 glDrawPixels of 16 by 16, %s", how);
+		waits_case(name, calls, flush, [bits, end] {
+			for (int i = 0; i < 64; i++) {
+				C(glRasterPos2f, -0.9f + 0.02f * (i & 31), -0.9f);
+				C(glDrawPixels, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, bits);
+			}
+			end();
+		});
+		const uint32 tex = texture(256, 256, {{0xc0c0c0ff}});
+		C(glEnable, GL_TEXTURE_2D);
+		snprintf(name, sizeof(name), "glTexImage2D of 256 by 256, a triangle, %s", how);
+		waits_case(name, calls, flush, [bits, tex, end] {
+			C(glBindTexture, GL_TEXTURE_2D, tex);
+			C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, bits);
+			waits_triangle();
+			end();
+		});
+		C(glDisable, GL_TEXTURE_2D);
+	}
+	// What the GPU keeps up with: 16 in a row, each without a wait, then one
+	const uint32 tex = texture(256, 256, {{0xc0c0c0ff}});
+	C(glEnable, GL_TEXTURE_2D);
+	waits_case("16 glTexImage2D of 256 by 256, each with a triangle, and a glReadPixels of 1 by 1", calls / 4, flush, [bits, tex, px] {
+		C(glBindTexture, GL_TEXTURE_2D, tex);
+		for (int i = 0; i < 16; i++) {
+			C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, bits);
+			waits_triangle();
+		}
+		C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	});
+	C(glDisable, GL_TEXTURE_2D);
+}
+
 int main(int argc, char **argv)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -3211,6 +3321,11 @@ int main(int argc, char **argv)
 	}
 	if (argc > 1 && strcmp(argv[1], "bench") == 0) {
 		bench(ctx, argc > 2 ? atoi(argv[2]) : 200);
+		return 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "waits") == 0) {
+		waits_only = argc > 3 ? argv[3] : NULL;
+		waits_bench(ctx, argc > 2 ? atoi(argv[2]) : 200);
 		return 0;
 	}
 	if (argc > 1 && strcmp(argv[1], "binds") == 0) {
