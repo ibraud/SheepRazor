@@ -47,7 +47,7 @@ static Vtx vtx(float x, float y, float z, float r = 1, float g = 1, float b = 1,
 	Vtx v;
 	v.c[0] = x * w; v.c[1] = y * w; v.c[2] = z * w; v.c[3] = w;
 	v.col[0] = r; v.col[1] = g; v.col[2] = b; v.col[3] = 1;
-	v.bcol[0] = 1 - r; v.bcol[1] = 1 - g; v.bcol[2] = 1 - b; v.bcol[3] = 1;
+	v.sec[0] = r / 2; v.sec[1] = g / 2; v.sec[2] = b / 2;
 	v.stq[0] = v.stq[1] = 0; v.stq[2] = 1;
 	v.st1[0] = v.st1[1] = 0; v.st1[2] = 1;
 	v.ez = -z;
@@ -73,13 +73,31 @@ static Env plain()
 	return e;
 }
 
-// What a mode makes of n vertices
-static const std::vector<gpu::Vertex> &run(const Attribs &a, const Env &e, uint32 mode, const Vtx *v, int n)
+// Back colours for n vertices, as two-sided lighting gives them: here 1 -
+// the front colour, and 1 - the secondary colour
+static std::vector<VtxBack> backs(const Vtx *v, int n)
 {
-	static Assembly as;
+	std::vector<VtxBack> b(n);
+	for (int i = 0; i < n; i++) {
+		for (int k = 0; k < 3; k++) {
+			b[i].col[k] = 1 - v[i].col[k];
+			b[i].sec[k] = 1 - v[i].sec[k];
+		}
+		b[i].col[3] = 1;
+	}
+	return b;
+}
+
+static Assembly as;
+
+// What a mode makes of n vertices, with their back colours where back is not NULL
+static const std::vector<gpu::Vertex> &run(const Attribs &a, const Env &e, uint32 mode, const Vtx *v, int n,
+	const VtxBack *back = NULL)
+{
 	as.out.clear();
+	as.more.clear();
 	as.height = 64;
-	assemble(a, e, mode, v, n, as);
+	assemble(a, e, mode, v, n, as, false, back);
 	return as.out;
 }
 
@@ -214,16 +232,48 @@ static void faces()
 	check("cull both: nothing", run(a, plain(), GL_TRIANGLES, ccw, 3).empty() && run(a, plain(), GL_TRIANGLES, cw, 3).empty());
 	a.cull = false;
 
-	// A back face takes the back colours (vtx() makes them 1 - front)
-	const std::vector<gpu::Vertex> &f = run(a, plain(), GL_TRIANGLES, ccw, 3);
+	// A back face takes the back colours, where there are some (backs()
+	// makes them 1 - front), and else the front ones
+	const std::vector<VtxBack> ccwb = backs(ccw, 3), cwb = backs(cw, 3);
+	const std::vector<gpu::Vertex> &f = run(a, plain(), GL_TRIANGLES, ccw, 3, ccwb.data());
 	check("front face: the front colour", f[0].r == 1 && f[0].g == 0);
-	const std::vector<gpu::Vertex> &b = run(a, plain(), GL_TRIANGLES, cw, 3);
-	check("back face: the back colour", b[0].r == 0 && b[0].g == 1);
+	const std::vector<gpu::Vertex> &b = run(a, plain(), GL_TRIANGLES, cw, 3, cwb.data());
+	check("back face: the back colour", b.size() == 3 && b[0].r == 0 && b[0].g == 1 && b[1].b == 0 && b[2].g == 0);
+	const std::vector<gpu::Vertex> &bf = run(a, plain(), GL_TRIANGLES, cw, 3);
+	check("back face without back colours: the front colour", bf[0].r == 1 && bf[0].g == 0 && bf[1].b == 1);
+	{
+		// The secondary colour goes the same way
+		Env e = plain();
+		e.more = e.sum = true;
+		run(a, e, GL_TRIANGLES, cw, 3, cwb.data());
+		check("back face: the back secondary colour", as.more.size() == 3 && near(as.more[0].sum_r, 0.5f)
+			&& near(as.more[1].sum_b, 0.5f) && near(as.more[0].sum_g, 1));
+		run(a, e, GL_TRIANGLES, ccw, 3, ccwb.data());
+		check("front face: the front secondary colour", as.more.size() == 3 && near(as.more[0].sum_r, 0.5f)
+			&& near(as.more[0].sum_g, 0));
+	}
+	{
+		// Clipped by the far plane, a back face takes the back colours
+		// clipped as the front ones would have been
+		const Vtx deep[3] = {vtx(-0.5f, -0.5f, 0, 1, 0, 0), vtx(0, 0.5f, 3, 0, 0, 1), vtx(0.5f, -0.5f, 0, 0, 1, 0)};
+		const std::vector<VtxBack> deepb = backs(deep, 3);
+		const std::vector<gpu::Vertex> front = run(a, plain(), GL_TRIANGLES, deep, 3);
+		const std::vector<gpu::Vertex> &back = run(a, plain(), GL_TRIANGLES, deep, 3, deepb.data());
+		bool same = front.size() == 6 && back.size() == front.size();
+		for (size_t i = 0; same && i < front.size(); i++)
+			same = front[i].x == back[i].x && front[i].y == back[i].y && front[i].z == back[i].z
+				&& near(back[i].r, 1 - front[i].r) && near(back[i].g, 1 - front[i].g)
+				&& near(back[i].b, 1 - front[i].b);
+		check("clipped back face: the back colours, clipped", same);
+	}
 
 	a.shade_model = GL_FLAT;
 	const std::vector<gpu::Vertex> &fl = run(a, plain(), GL_TRIANGLES, ccw, 3);
 	check("flat: every corner has the last vertex's colour",
 		fl[0].b == 1 && fl[1].b == 1 && fl[2].b == 1 && fl[0].r == 0 && fl[1].g == 0);
+	const std::vector<gpu::Vertex> &flb = run(a, plain(), GL_TRIANGLES, cw, 3, cwb.data());
+	check("flat back face: the last vertex's back colour",
+		flb[0].r == 1 && flb[0].g == 0 && flb[0].b == 1 && flb[1].g == 0 && flb[2].g == 0);
 	const std::vector<gpu::Vertex> &ll = run(a, plain(), GL_LINES, ccw, 2);
 	check("flat line: the second vertex's colour", ll.size() == 6 && ll[0].g == 1 && ll[0].r == 0);
 	a.shade_model = GL_SMOOTH;

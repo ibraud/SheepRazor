@@ -35,8 +35,11 @@ void emit_vertex_more(Assembly &as, const WinV &w, const Env &env);
 void user_planes(const Attribs &a, const Matrix &projection, Env &env);
 
 // The triangles of n vertices put together as glBegin's mode says, added to
-// as.out in the target's pixels (as.height of them, y down)
-void assemble(const Attribs &a, const Env &env, uint32 mode, const Vtx *v, int n, Assembly &as, bool cont = false);
+// as.out in the target's pixels (as.height of them, y down). 'back': the
+// vertices' back colours, n of them, or NULL where back faces take the
+// front ones.
+void assemble(const Attribs &a, const Env &env, uint32 mode, const Vtx *v, int n, Assembly &as, bool cont = false,
+	const VtxBack *back = NULL);
 
 }
 

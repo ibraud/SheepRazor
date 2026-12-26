@@ -60,15 +60,22 @@ std::string forbidden;				// Forbid()'s reason
 SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_INVALID;
 SDL_GPUShader *vertex_shader = NULL, *fragment_shader = NULL;
 // The fragment shader's variants (tools/gpu/mkshaders.py compiles the one
-// source five ways): as it is; with 3D textures sampled by hand
+// source seven ways): as it is; with 3D textures sampled by hand
 // (VOLUME_BY_HAND); for units that are combiners (COMBINERS, State's
-// TEXOP_COMBINE); with both; and without every part that most draws do
-// not need (LEAN)
-enum { FRAGMENT_PLAIN = 0, FRAGMENT_VOLUME = 1, FRAGMENT_COMBINE = 2, FRAGMENT_COMBINE_VOLUME = 3, FRAGMENT_LEAN = 4 };
+// TEXOP_COMBINE); with both; without every part that most draws do not
+// need (LEAN); and the first and the third without sampling by hand
+// (SAMPLERS_ONLY). The numbers go in the pipeline's key (pipeline_key()).
+enum { FRAGMENT_PLAIN = 0, FRAGMENT_VOLUME = 1, FRAGMENT_COMBINE = 2, FRAGMENT_COMBINE_VOLUME = 3, FRAGMENT_LEAN = 4,
+	FRAGMENT_SAMPLED = 5, FRAGMENT_COMBINE_SAMPLED = 6, FRAGMENT_VARIANTS = 7 };
 // The lean fragment shader, for the draws lean_draw() names: it gives them
 // the colours the first one would, and costs a fraction a pixel. NULL where
 // there is none, and those draws then take the first.
 SDL_GPUShader *fragment_shader_lean = NULL;
+// The first shader and the combiners' without sampling by hand, for the
+// draws sampled_draw() names; NULL where there are none, and those draws
+// then take the first shader or the combiners'
+SDL_GPUShader *fragment_shader_sampled = NULL;
+SDL_GPUShader *combine_shader_sampled = NULL;
 // The fragment shader that also samples 3D textures by hand, for the draws
 // that have one to sample so (see volume_by_hand()); NULL where there is none
 SDL_GPUShader *fragment_shader_volume = NULL;
@@ -94,6 +101,17 @@ SDL_GPUTexture *white_volume = NULL;	// What the 3D samplers read where no 3D te
 SDL_GPUBuffer *zero_more = NULL;
 uint32 zero_capacity = 0;
 std::map<uint64, SDL_GPUGraphicsPipeline *> pipelines;
+// The most batches flush() puts in one command buffer, 0 for no limit. On
+// Direct3D 12 each batch writes its samplers into the command buffer's
+// sampler heap, which holds 2048 (the most a heap the shaders see may
+// hold). When it fills, SDL takes a new pair of heaps, the other for 65536
+// views, and gives them back only when the command buffer is done: a
+// frame of 43,000 batches took 126 pairs, more than a 32-bit emulator had
+// room for, and SDL then read through a null heap. (It also looks for room
+// only before a write: the 342nd batch's 6 samplers ran 4 past the end.)
+// With no more batches than fill one sampler heap, a command buffer needs
+// one pair, and flush() has no more than three at once (SentParts).
+size_t batches_per_command = 0;
 
 const SDL_GPUTextureFormat COLOR_FORMAT = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;	// 0xAARRGGBB as a little-endian word
 const SDL_GPUTextureFormat DEPTH_FORMAT = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
@@ -153,18 +171,19 @@ SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 sampl
 	ci.format = format;
 	ci.entrypoint = "main";
 	if (format == SDL_GPU_SHADERFORMAT_MSL) {
-		const char *const sources[5] = {fragment_msl, fragment_volume_msl, fragment_combine_msl, fragment_combine_volume_msl,
-			fragment_lean_msl};
+		const char *const sources[FRAGMENT_VARIANTS] = {fragment_msl, fragment_volume_msl, fragment_combine_msl,
+			fragment_combine_volume_msl, fragment_lean_msl, fragment_sampled_msl, fragment_combine_sampled_msl};
 		const char *source = vertex ? vertex_msl : sources[variant];
 		ci.code = (const Uint8 *)source;
 		ci.code_size = strlen(source);
 		ci.entrypoint = "main0";			// spirv-cross's name for it
 	} else if (format == SDL_GPU_SHADERFORMAT_SPIRV) {
-		static const struct { const unsigned char *code; size_t size; } spirv[5] = {
+		static const struct { const unsigned char *code; size_t size; } spirv[FRAGMENT_VARIANTS] = {
 			{fragment_spirv, sizeof(fragment_spirv)}, {fragment_volume_spirv, sizeof(fragment_volume_spirv)},
 			{fragment_combine_spirv, sizeof(fragment_combine_spirv)},
 			{fragment_combine_volume_spirv, sizeof(fragment_combine_volume_spirv)},
-			{fragment_lean_spirv, sizeof(fragment_lean_spirv)}
+			{fragment_lean_spirv, sizeof(fragment_lean_spirv)}, {fragment_sampled_spirv, sizeof(fragment_sampled_spirv)},
+			{fragment_combine_sampled_spirv, sizeof(fragment_combine_sampled_spirv)}
 		};
 		ci.code = vertex ? vertex_spirv : spirv[variant].code;
 		ci.code_size = vertex ? sizeof(vertex_spirv) : spirv[variant].size;
@@ -200,6 +219,22 @@ SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 sampl
 #if RAVE_SHADERS_DXIL_LEAN
 			ci.code = fragment_lean_dxil;
 			ci.code_size = sizeof(fragment_lean_dxil);
+#else
+			return NULL;
+#endif
+		}
+		if (!vertex && variant == FRAGMENT_SAMPLED) {
+#if RAVE_SHADERS_DXIL_SAMPLED
+			ci.code = fragment_sampled_dxil;
+			ci.code_size = sizeof(fragment_sampled_dxil);
+#else
+			return NULL;
+#endif
+		}
+		if (!vertex && variant == FRAGMENT_COMBINE_SAMPLED) {
+#if RAVE_SHADERS_DXIL_SAMPLED && RAVE_SHADERS_DXIL_COMBINE
+			ci.code = fragment_combine_sampled_dxil;
+			ci.code_size = sizeof(fragment_combine_sampled_dxil);
 #else
 			return NULL;
 #endif
@@ -297,15 +332,23 @@ bool combine_for(SDL_GPUShaderFormat format)
 // module's thread goes on using the device. In every back end that call
 // reads the device and writes only the new shader (Metal: a library and a
 // function from the device, which Metal lets any thread ask for; Vulkan: a
-// shader module; Direct3D 12: a copy of the bytes). combine_shader is
-// written by the thread alone and read only after it has been waited for.
+// shader module; Direct3D 12: a copy of the bytes). combine_shader and
+// combine_shader_sampled are written by the thread alone and read only
+// after it has been waited for.
 bool combine_asked = false;				// PrepareCombiners() was called
 bool combine_tried = false;				// The shader was made, or its thread started
 SDL_Thread *combine_thread = NULL;		// Making it now; NULL once waited for
 
+// Both shaders for combiners: the one most of their draws take first
+void make_combine_shaders()
+{
+	combine_shader_sampled = make_shader(shader_format, false, 6, FRAGMENT_COMBINE_SAMPLED);
+	combine_shader = make_shader(shader_format, false, 6, FRAGMENT_COMBINE);
+}
+
 int combine_thread_main(void *)
 {
-	combine_shader = make_shader(shader_format, false, 6, FRAGMENT_COMBINE);
+	make_combine_shaders();
 	return 0;
 }
 
@@ -317,7 +360,7 @@ void combine_shader_start()
 	combine_tried = true;
 	combine_thread = SDL_CreateThread(combine_thread_main, "GPU combiner shader", NULL);
 	if (!combine_thread)
-		combine_shader = make_shader(shader_format, false, 6, FRAGMENT_COMBINE);
+		make_combine_shaders();
 }
 
 // The shader, made by now: NULL if it cannot be made
@@ -329,7 +372,7 @@ SDL_GPUShader *combine_shader_now()
 	} else if (!combine_tried) {
 		combine_tried = true;						// Nobody asked beforehand
 		if (combine_for(shader_format))
-			combine_shader = make_shader(shader_format, false, 6, FRAGMENT_COMBINE);
+			make_combine_shaders();
 	} else
 		return combine_shader;
 	if (!combine_shader)
@@ -421,6 +464,7 @@ bool init()
 	if (more_for(format)) {
 		fragment_shader_volume = make_shader(format, false, 6, FRAGMENT_VOLUME);
 		fragment_shader_lean = make_shader(format, false, 6, FRAGMENT_LEAN);
+		fragment_shader_sampled = make_shader(format, false, 6, FRAGMENT_SAMPLED);
 	}
 
 	white = make_texture(1, 1, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
@@ -440,6 +484,9 @@ bool init()
 		if (stencil_depth_format == SDL_GPU_TEXTUREFORMAT_INVALID
 			&& SDL_GPUTextureSupportsFormat(device, f, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))
 			stencil_depth_format = f;
+	// As many batches as fill one sampler heap, with the samplers draw_batch() binds
+	batches_per_command = SDL_strcmp(SDL_GetGPUDeviceDriver(device), "direct3d12") == 0
+		? 2048 / (more_for(format) ? 6 : units) : 0;
 	combine_shader_start();
 	return true;
 }
@@ -561,15 +608,41 @@ inline bool lean_draw(const State &s, bool more)
 	return !s.env1 || !(s.hand1 || s.volume1);
 }
 
+// Whether a state's draws, not lean and with no 3D texture sampled by hand
+// (volume_by_hand()), sample no unit by hand: what draw_batch() gives the
+// shaders as each unit's HAND_ bits, where the shaders read them. Those
+// draws take a shader without sampling by hand, where there is one.
+inline bool sampled_draw(const State &s)
+{
+	return !(s.texture && s.hand && !s.volume) && !(s.env1 && s.hand1 && !s.volume1);
+}
+
+// The variant of the fragment shader (a FRAGMENT_ value) a state's draws
+// take: one that was made
+int fragment_variant(const State &s, bool lean)
+{
+	if (lean)
+		return FRAGMENT_LEAN;
+	const bool by_hand = volume_by_hand(s), combiners = draws_combiners(s);
+	if (by_hand)
+		return combiners ? FRAGMENT_COMBINE_VOLUME : FRAGMENT_VOLUME;
+	if (combiners)
+		return combine_shader_sampled && sampled_draw(s) ? FRAGMENT_COMBINE_SAMPLED : FRAGMENT_COMBINE;
+	return fragment_shader_sampled && sampled_draw(s) ? FRAGMENT_SAMPLED : FRAGMENT_PLAIN;
+}
+
 // The fragment shader a state's draws take
 SDL_GPUShader *fragment_for(const State &s, bool lean)
 {
-	if (lean)
-		return fragment_shader_lean;
-	const bool by_hand = volume_by_hand(s);
-	if (draws_combiners(s))
-		return by_hand ? combine_shader_volume : combine_shader;
-	return by_hand ? fragment_shader_volume : fragment_shader;
+	switch (fragment_variant(s, lean)) {
+	case FRAGMENT_LEAN: return fragment_shader_lean;
+	case FRAGMENT_VOLUME: return fragment_shader_volume;
+	case FRAGMENT_COMBINE: return combine_shader;
+	case FRAGMENT_COMBINE_VOLUME: return combine_shader_volume;
+	case FRAGMENT_SAMPLED: return fragment_shader_sampled;
+	case FRAGMENT_COMBINE_SAMPLED: return combine_shader_sampled;
+	default: return fragment_shader;
+	}
 }
 
 // What tells one pipeline from another: the depth test, the blending, the
@@ -585,16 +658,9 @@ uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_
 		key |= (uint64)1 << 56;
 	if (s.cover)
 		key |= (uint64)1 << 60;
-	// Bit 61: the fragment shader samples a 3D texture by hand; bit 62: it
-	// draws combiners. The two are apart, and a draw may have both.
-	if (volume_by_hand(s))
-		key |= (uint64)1 << 61;
-	if (draws_combiners(s))
-		key |= (uint64)1 << 62;
-	// Bit 63: the lean fragment shader, which goes with neither of those
-	// two nor with bit 60
-	if (lean)
-		key |= (uint64)1 << 63;
+	// Bits 61 to 63: the fragment shader's variant
+	static_assert(FRAGMENT_VARIANTS <= 8, "the fragment shader's variant has bits 61 to 63");
+	key |= (uint64)fragment_variant(s, lean) << 61;
 	if (target_stencil && s.stencil_test) {
 		const uint32 func = s.stencil_func > 8 ? 0 : s.stencil_func;
 		key |= (uint64)1 << 26 | (uint64)func << 27 | (uint64)(s.stencil_fail & 7) << 31
@@ -1146,6 +1212,32 @@ void release_dead_textures()
 	dead_textures.clear();
 }
 
+// The command buffers that flush() has sent the first batches of a frame
+// in, while they may still be on the GPU, oldest first. Each holds a pair of
+// heaps on Direct3D 12 (see batches_per_command), so a third waits for the
+// first to be done, which gives its heaps back, however far behind the GPU is.
+struct SentParts {
+	SDL_GPUFence *fence[2];
+	int n;
+	SentParts() : n(0) {}
+	~SentParts()
+	{
+		for (int i = 0; i < n; i++)
+			SDL_ReleaseGPUFence(device, fence[i]);
+	}
+	void send(SDL_GPUCommandBuffer *cmd)
+	{
+		if (n == 2) {
+			SDL_WaitForGPUFences(device, true, fence, 1);
+			SDL_ReleaseGPUFence(device, fence[0]);
+			fence[0] = fence[1];
+			n = 1;
+		}
+		if ((fence[n] = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd)) != NULL)
+			n++;
+	}
+};
+
 // Send what is pending to the GPU. With pixels, wait for it and read the
 // picture back; with 'later', send the read-back too but leave the waiting
 // to collect().
@@ -1176,15 +1268,32 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 	const bool can_draw = t->vbuf && (!more_for(shader_format) || t->more_bound || zero_more);
 
 	SDL_GPURenderPass *pass = begin_pass(cmd, t);
+	const float vu[4] = { 1.0f / t->w, 1.0f / t->h, 0, 0 };
+	SentParts sent;
 	if (pass) {
-		const float vu[4] = { 1.0f / t->w, 1.0f / t->h, 0, 0 };
 		SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof(vu));
 		if (nverts && can_draw)
-			for (size_t i = 0; i < t->batches.size() && pass; i++) {
+			for (size_t i = 0, in_cmd = 0; i < t->batches.size() && pass; i++) {
+				// The batches so far go to the GPU, and the rest in a new
+				// command buffer and pass, which keeps what they drew
+				if (batches_per_command && in_cmd == batches_per_command) {
+					SDL_EndGPURenderPass(pass);
+					sent.send(cmd);
+					pass = NULL;
+					cmd = SDL_AcquireGPUCommandBuffer(device);
+					if (!cmd)
+						break;
+					pass = begin_pass(cmd, t);
+					if (!pass)
+						break;
+					SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof(vu));
+					in_cmd = 0;
+				}
 				if (t->batches[i].copy_first)
 					pass = copy_target(cmd, pass, t, t->batches[i]);
 				if (pass)
 					draw_batch(cmd, pass, t, t->batches[i]);
+				in_cmd++;
 			}
 		if (pass)
 			SDL_EndGPURenderPass(pass);
@@ -1192,6 +1301,10 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 	t->verts.clear();
 	t->more.clear();
 	t->batches.clear();
+	if (!cmd) {
+		release_dead_textures();
+		return false;
+	}
 
 	bool ok = true;
 	if (pixels || later) {

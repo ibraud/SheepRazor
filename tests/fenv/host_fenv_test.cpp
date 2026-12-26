@@ -23,6 +23,15 @@
  *    x86_64-w64-mingw32-g++ -O2 -static -ISheepRazor/src/kpx_cpu/src \
  *        -o host_fenv_test.exe tests/fenv/host_fenv_test.cpp
  *
+ *  On AArch64 (macOS and Linux) host_fetestexcept and host_feclearexcept
+ *  read and write FPSR themselves. The test compares them with the
+ *  library's for every set of FPSR's flag bits raised, with FPSR's other
+ *  bits clear and set, and every set of flags asked for: their results and
+ *  the FPSR they leave. Build it there with
+ *
+ *    c++ -O2 -ISheepRazor/src/kpx_cpu/src -o host_fenv_test \
+ *        tests/fenv/host_fenv_test.cpp
+ *
  *  Elsewhere the names are the library's functions and the test says so.
  */
 
@@ -33,7 +42,44 @@
 typedef uint32_t uint32; typedef uint64_t uint64; typedef int32_t int32; typedef int64_t int64;
 
 #include "mathlib/ieeefp.hpp"
-#ifndef HOST_FENV_MXCSR
+#if defined(HOST_FENV_FPSR)
+static void set_fpsr(uint64 v) { __asm__ __volatile__("msr fpsr, %0" : : "r" (v) : "memory"); }
+static uint64 get_fpsr() { uint64 v; __asm__ __volatile__("mrs %0, fpsr" : "=r" (v) : : "memory"); return v; }
+int main(int argc, char **)
+{
+	long n = 0, bad = 0;
+	// FPSR's cumulative flags: IOC, DZC, OFC, UFC, IXC and IDC (bits 0 to
+	// 4 and 7); macOS's FE_ALL_EXCEPT takes IDC in too, glibc's does not
+	const unsigned flags[6] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x80 };
+	// Then the other bits: QC (27), and N, Z, C and V (28 to 31)
+	const uint64 others[3] = { 0, 1u << 27, 0xf8000000u };
+	for (unsigned r = 0; r < 64; r++) for (int o = 0; o < 3; o++) for (unsigned m = 0; m < 64; m++) {
+		uint64 raised = others[o]; int e = 0;
+		for (int i = 0; i < 6; i++) { if (r & (1 << i)) raised |= flags[i]; if (m & (1 << i)) e |= flags[i]; }
+		set_fpsr(raised); int a = fetestexcept(e); uint64 fa = get_fpsr();
+		set_fpsr(raised); int b = host_fetestexcept(e); uint64 fb = get_fpsr();
+		n++; if (a != b || fa != fb) { bad++; if (bad < 10) printf("test fpsr %llx e %x: lib %x %llx here %x %llx\n", (unsigned long long)raised, e, a, (unsigned long long)fa, b, (unsigned long long)fb); }
+		set_fpsr(raised); int ra = feclearexcept(e); fa = get_fpsr();
+		set_fpsr(raised); int rb = host_feclearexcept(e); fb = get_fpsr();
+		n++; if (ra != rb || fa != fb) { bad++; if (bad < 10) printf("clear fpsr %llx e %x: lib %d %llx here %d %llx\n", (unsigned long long)raised, e, ra, (unsigned long long)fa, rb, (unsigned long long)fb); }
+	}
+	set_fpsr(0);
+	printf("%ld cases, %ld differ\n", n, bad);
+	if (argc > 1) {
+		// Nanoseconds a call pair: with a division in between, which raises
+		// the inexact flag, and with nothing raised
+		const int N = 5000000; volatile double x = 1.0, y = 3.0, z; volatile int s = 0;
+		clock_t t = clock(); for (int i = 0; i < N; i++) { z = x / y; s += fetestexcept(FE_ALL_EXCEPT); feclearexcept(FE_ALL_EXCEPT); } double a = clock() - t;
+		t = clock(); for (int i = 0; i < N; i++) { z = x / y; s += host_fetestexcept(FE_ALL_EXCEPT); host_feclearexcept(FE_ALL_EXCEPT); } double b = clock() - t;
+		t = clock(); for (int i = 0; i < N; i++) { s += fetestexcept(FE_ALL_EXCEPT); feclearexcept(FE_ALL_EXCEPT); } double c = clock() - t;
+		t = clock(); for (int i = 0; i < N; i++) { s += host_fetestexcept(FE_ALL_EXCEPT); host_feclearexcept(FE_ALL_EXCEPT); } double d = clock() - t;
+		(void)z; (void)s;
+		const double k = 1e9 / CLOCKS_PER_SEC / N;
+		printf("test and clear after a division: library %.1f ns, here %.1f ns; with nothing raised: library %.1f ns, here %.1f ns\n", a * k, b * k, c * k, d * k);
+	}
+	return bad != 0;
+}
+#elif !defined(HOST_FENV_MXCSR)
 int main() { printf("host_fe* are the library's own functions on this host: nothing to compare\n"); return 0; }
 #else
 static void set_state(unsigned mx_flags, unsigned sw_flags)

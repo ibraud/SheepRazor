@@ -33,6 +33,16 @@ namespace {
 
 const float W_MIN = 1e-5f;
 
+// A vertex with its back colour: the one its Vtx has, or under two-sided
+// lighting its VtxBack's. Padded to a multiple of 16 bytes: at 100 bytes,
+// selection and feedback took 6% longer on a Raspberry Pi 5 after other
+// work had run, though not when run alone
+struct FVtx : Vtx {
+	float bcol[4];
+	float pad[3];
+};
+static_assert(sizeof(FVtx) % 16 == 0, "FVtx is a multiple of 16 bytes");
+
 // --- Clipping to the whole view volume ---
 
 // Distance of a vertex inside each plane: w, then x, y and z each way, then
@@ -52,7 +62,7 @@ float dist(const Vtx &v, int plane, const Env &env)
 	return p[0] * v.c[0] + p[1] * v.c[1] + p[2] * v.c[2] + p[3] * v.c[3];
 }
 
-void mix(const Vtx &a, const Vtx &b, float t, Vtx &r)
+void mix(const FVtx &a, const FVtx &b, float t, FVtx &r)
 {
 	for (int i = 0; i < 4; i++) {
 		r.c[i] = a.c[i] + t * (b.c[i] - a.c[i]);
@@ -76,18 +86,18 @@ bool clip_point(const Vtx &v, const Env &env)
 	return true;
 }
 
-bool clip_line(Vtx &a, Vtx &b, const Env &env)
+bool clip_line(FVtx &a, FVtx &b, const Env &env)
 {
 	for (int plane = 0; plane < 7 + env.nuser; plane++) {
 		const float da = dist(a, plane, env), db = dist(b, plane, env);
 		if (da < 0 && db < 0)
 			return false;
 		if (da < 0) {
-			Vtx t;
+			FVtx t;
 			mix(a, b, da / (da - db), t);
 			a = t;
 		} else if (db < 0) {
-			Vtx t;
+			FVtx t;
 			mix(b, a, db / (db - da), t);
 			b = t;
 		}
@@ -96,18 +106,18 @@ bool clip_line(Vtx &a, Vtx &b, const Env &env)
 }
 
 // Sutherland and Hodgman's, as gl_primitive.cpp's, over all the planes
-bool clip_polygon(std::vector<Vtx> &src, const Env &env)
+bool clip_polygon(std::vector<FVtx> &src, const Env &env)
 {
-	std::vector<Vtx> dst;
+	std::vector<FVtx> dst;
 	for (int plane = 0; plane < 7 + env.nuser && src.size() >= 3; plane++) {
 		dst.clear();
 		for (size_t i = 0; i < src.size(); i++) {
-			const Vtx &p = src[i], &q = src[(i + 1) % src.size()];
+			const FVtx &p = src[i], &q = src[(i + 1) % src.size()];
 			const float dp = dist(p, plane, env), dq = dist(q, plane, env);
 			if (dp >= 0)
 				dst.push_back(p);
 			if ((dp >= 0) != (dq >= 0)) {
-				Vtx t;
+				FVtx t;
 				mix(p, q, dp / (dp - dq), t);
 				t.edge = dp >= 0 ? true : p.edge;
 				dst.push_back(t);
@@ -167,7 +177,7 @@ void put_vertex(Context *c, const WinV &w, const float *col, const float *tex)
 			put(c, tex[i]);
 }
 
-void put_vtx(Context *c, const Vtx &v, bool back)
+void put_vtx(Context *c, const FVtx &v, bool back)
 {
 	WinV w;
 	to_window(c->a, v, w);
@@ -178,7 +188,7 @@ void put_vtx(Context *c, const Vtx &v, bool back)
 		put_vertex(c, w, back ? v.bcol : v.col, tex);
 }
 
-void point(Context *c, const Vtx &v, const Env &env)
+void point(Context *c, const FVtx &v, const Env &env)
 {
 	if (!clip_point(v, env))
 		return;
@@ -189,7 +199,7 @@ void point(Context *c, const Vtx &v, const Env &env)
 
 // With glShadeModel(GL_FLAT) a primitive has the colours of one of its
 // vertices, 'flat' (2.13.7): NULL when it is smooth
-static void flat_color(Vtx &v, const Vtx *flat)
+static void flat_color(FVtx &v, const FVtx *flat)
 {
 	if (flat) {
 		memcpy(v.col, flat->col, sizeof(v.col));
@@ -197,9 +207,9 @@ static void flat_color(Vtx &v, const Vtx *flat)
 	}
 }
 
-void line(Context *c, const Vtx &a0, const Vtx &b0, const Env &env, const Vtx *flat, bool back = false)
+void line(Context *c, const FVtx &a0, const FVtx &b0, const Env &env, const FVtx *flat, bool back = false)
 {
-	Vtx a = a0, b = b0;
+	FVtx a = a0, b = b0;
 	flat_color(a, flat);
 	flat_color(b, flat);
 	Modes &m = c->rm;
@@ -213,12 +223,12 @@ void line(Context *c, const Vtx &a0, const Vtx &b0, const Env &env, const Vtx *f
 	put_vtx(c, b, back);
 }
 
-void polygon(Context *c, const Vtx *const *in, int n, const Env &env, bool all_edges, const Vtx *flat)
+void polygon(Context *c, const FVtx *const *in, int n, const Env &env, bool all_edges, const FVtx *flat)
 {
 	const Attribs &st = c->a;
 	if (n < 3)
 		return;
-	std::vector<Vtx> v;
+	std::vector<FVtx> v;
 	for (int i = 0; i < n; i++) {
 		v.push_back(*in[i]);
 		flat_color(v.back(), flat);
@@ -296,12 +306,18 @@ void end_record(Context *c)
 // --- From the rest of the state machine ---
 
 // What draw_prims was given, in selection or feedback mode
-void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n, bool cont)
+void feedback_prims(Context *c, uint32 mode, const Vtx *in, int n, bool cont, const VtxBack *back)
 {
 	Env env;
 	env.nuser = 0;
 	user_planes(c->a, c->stacks[1].back(), env);
-	const Vtx *p[4];
+	std::vector<FVtx> fv(n);
+	for (int i = 0; i < n; i++) {
+		static_cast<Vtx &>(fv[i]) = in[i];
+		memcpy(fv[i].bcol, back ? back[i].col : in[i].col, sizeof(fv[i].bcol));
+	}
+	const FVtx *v = &fv[0];
+	const FVtx *p[4];
 	const bool flat = c->a.shade_model == GL_FLAT;
 #define FLAT(k) (flat ? &v[k] : NULL)
 	switch (mode) {
@@ -360,7 +376,7 @@ void feedback_prims(Context *c, uint32 mode, const Vtx *v, int n, bool cont)
 		}
 		break;
 	case GL_POLYGON: {
-		std::vector<const Vtx *> pp(n);
+		std::vector<const FVtx *> pp(n);
 		for (int i = 0; i < n; i++)
 			pp[i] = &v[i];
 		polygon(c, &pp[0], n, env, false, FLAT(0));

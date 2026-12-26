@@ -27,7 +27,7 @@ Options of run, check and prepare:
     --bin PATH         the emulator (this host's usual build)
     --jit on|off       (on)
     --runs N           boot and run N times; the result is each case's median, with its spread (1)
-    --window WxH, --budget MS, --only GLOBS, --skip GLOBS    as mkglbench.py (the budget is 25 for windows-x86)
+    --window WxH, --budget MS, --only GLOBS, --skip GLOBS    as mkglbench.py
     --screen MODE      the prefs' screen line (seamless on macOS, with every host window held back; win/W/H elsewhere)
     --port N           the test channel's port (9230)
     --pref LINE, --env NAME=VALUE    one more prefs line, one more environment variable (may be repeated)
@@ -397,8 +397,7 @@ class Options:
                 die("no %s%s" % (what, " at " + path if path else ""))
         self.key = self.key or platform_key(self.bin)
         if self.budget is None:
-            # A 32-bit host has no memory for the million vertices that 100 ms of the largest draw case make in one frame
-            self.budget = 25 if self.key == "windows-x86" else 100
+            self.budget = 100
 
 
 def start(opts, work, image, log):

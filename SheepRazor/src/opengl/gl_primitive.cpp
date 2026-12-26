@@ -21,6 +21,7 @@
 #include "gl_primitive.h"
 
 #include <cmath>
+#include <cstring>
 
 namespace gl {
 
@@ -63,9 +64,7 @@ void to_window(const Attribs &st, const Vtx &v, WinV &w)
 	w.r = v.r;
 	w.r1 = v.r1;
 	w.col = v.col;
-	w.bcol = v.bcol;
 	w.sec = v.sec;
-	w.bsec = v.bsec;
 }
 
 // The enabled user clip planes for this drawing, in clip coordinates. A plane
@@ -131,7 +130,6 @@ void lerp(const Vtx &a, const Vtx &b, float t, Vtx &r)
 	for (int i = 0; i < 4; i++) {
 		r.c[i] = a.c[i] + t * (b.c[i] - a.c[i]);
 		r.col[i] = a.col[i] + t * (b.col[i] - a.col[i]);
-		r.bcol[i] = a.bcol[i] + t * (b.bcol[i] - a.bcol[i]);
 	}
 	for (int i = 0; i < 3; i++) {
 		r.stq[i] = a.stq[i] + t * (b.stq[i] - a.stq[i]);
@@ -141,10 +139,8 @@ void lerp(const Vtx &a, const Vtx &b, float t, Vtx &r)
 	r.r = a.r + t * (b.r - a.r);
 	r.edge = a.edge;
 	r.r1 = a.r1 + t * (b.r1 - a.r1);
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 3; i++)
 		r.sec[i] = a.sec[i] + t * (b.sec[i] - a.sec[i]);
-		r.bsec[i] = a.bsec[i] + t * (b.bsec[i] - a.bsec[i]);
-	}
 }
 
 // The texture coordinates of a primitive's vertices, ready for emit. The GPU
@@ -212,7 +208,7 @@ void emit_more(Assembly &as, const WinV &w, const Env &env)
 		m.r1 = w.r1 * w.inv_w;
 	}
 	if (env.sum) {
-		const float *sec = as.flat_sec ? as.flat_sec : as.back_sec ? w.bsec : w.sec;
+		const float *sec = as.flat_sec ? as.flat_sec : w.sec;
 		const float f = env.fog ? w.fog : 1;
 		m.sum_r = sec[0] * f;
 		m.sum_g = sec[1] * f;
@@ -289,13 +285,12 @@ float depth_slope(const WinV *v, int n)
 	return 0;
 }
 
-// The colour of a polygon's corner: the front colour, or the back one for a
-// back face. A flat polygon takes its provoking vertex's colour instead.
-inline const float *corner_colour(const WinV &w, const Vtx *flat, bool back)
+// The colour of a polygon's corner: its own, or where the polygon is flat,
+// flat_col, the provoking vertex's. draw_polygon() has made both the back
+// colours for a back face, where there are some (Assembly::back).
+inline const float *corner_colour(const WinV &w, const float *flat_col)
 {
-	if (flat)
-		return back ? flat->bcol : flat->col;
-	return back ? w.bcol : w.col;
+	return flat_col ? flat_col : w.col;
 }
 
 // Points and lines, as OpenGL 1.2.1 has them (3.3, 3.4):
@@ -575,12 +570,12 @@ struct PolyEdge {
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
-void smooth_polygon(Assembly &as, const WinV *win, int m, const Vtx *flat, bool back, const Env &env, float z_offset)
+void smooth_polygon(Assembly &as, const WinV *win, int m, const float *flat_col, const Env &env, float z_offset)
 {
 	// The corners as the GPU would get them
 	const size_t at = as.out.size();
 	for (int i = 0; i < m; i++)
-		emit(as, win[i], corner_colour(win[i], flat, back), env, z_offset);
+		emit(as, win[i], corner_colour(win[i], flat_col), env, z_offset);
 	std::vector<gpu::Vertex> v(as.out.begin() + at, as.out.end());
 	as.out.resize(at);
 	// Not done yet: the corners' VertexMore (a 3D texture's third coordinate
@@ -767,9 +762,53 @@ float polygon_offset(const Attribs &st, uint32 mode, const WinV *win, int m)
 	return st.offset_factor * depth_slope(win, m) + st.offset_units * (1.0f / (1 << 23));
 }
 
-// A polygon in clip coordinates; flat is the colour of all of it, or NULL
-// all_edges: every edge is a boundary, as in strips and fans, whatever
-// glEdgeFlag said
+// A back face's colours, where its vertices have back ones (two-sided
+// lighting): each corner's colour and secondary colour in win[] are made
+// those, and flat_col and as.flat_sec the provoking vertex's. A clipped
+// polygon is clipped again with the back colours in place of the front
+// ones; its corners come out where they did, as the clipping looks at the
+// positions only. Kept out of draw_polygon(), as smooth_polygon() is.
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void back_colours(Assembly &as, const Vtx *const *in, int n, const Vtx *flat, bool clip, int m, const Env &env,
+	const float *&flat_col)
+{
+	std::vector<WinV> &win = as.win;
+	if (flat) {
+		const VtxBack &b = as.back[flat - as.base];
+		flat_col = b.col;
+		as.flat_sec = b.sec;
+	}
+	if (!clip) {
+		for (int i = 0; i < n; i++) {
+			const VtxBack &b = as.back[in[i] - as.base];
+			win[i].col = b.col;
+			win[i].sec = b.sec;
+		}
+		return;
+	}
+	as.back_in.resize(n);
+	as.back_ptr.resize(n);
+	for (int i = 0; i < n; i++) {
+		const VtxBack &b = as.back[in[i] - as.base];
+		Vtx &v = as.back_in[i];
+		v = *in[i];
+		memcpy(v.col, b.col, sizeof(v.col));
+		memcpy(v.sec, b.sec, sizeof(v.sec));
+		as.back_ptr[i] = &v;
+	}
+	if (!clip_polygon(as, &as.back_ptr[0], n, env) || as.clip_a.size() != (size_t)m)
+		return;			// Not expected: the same positions give the same corners
+	for (int i = 0; i < m; i++) {
+		win[i].col = as.clip_a[i].col;
+		win[i].sec = as.clip_a[i].sec;
+	}
+}
+
+// A polygon in clip coordinates; flat is the provoking vertex where it is
+// all of one colour, or NULL. all_edges: every edge is a boundary, as in
+// strips and fans, whatever glEdgeFlag said
 void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, const Vtx *flat, const Env &env,
 	bool all_edges = false)
 {
@@ -811,11 +850,12 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 			return;
 	}
 
-	const bool back = !front;
 	// The secondary colour goes as the colour does: the provoking vertex's
 	// when flat, the back one's for a back face
-	as.back_sec = back;
-	as.flat_sec = flat ? (back ? flat->bsec : flat->sec) : NULL;
+	const float *flat_col = flat ? flat->col : NULL;
+	as.flat_sec = flat ? flat->sec : NULL;
+	if (!front && as.back)
+		back_colours(as, in, n, flat, clip, m, env, flat_col);
 	const uint32 mode = st.polygon_mode[front ? 0 : 1];
 	const float z_offset = polygon_offset(st, mode, &win[0], m);
 	if (mode == GL_LINE) {
@@ -826,7 +866,7 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 			WinV a = win[i], b = win[(i + 1) % m];
 			a.z += z_offset;
 			b.z += z_offset;
-			draw_win_line(st, as, a, b, corner_colour(a, flat, back), corner_colour(b, flat, back), env);
+			draw_win_line(st, as, a, b, corner_colour(a, flat_col), corner_colour(b, flat_col), env);
 		}
 		return;
 	}
@@ -836,18 +876,18 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 				continue;
 			WinV p = win[i];
 			p.z += z_offset;
-			draw_point_win(st, as, p, corner_colour(p, flat, back), env);
+			draw_point_win(st, as, p, corner_colour(p, flat_col), env);
 		}
 		return;
 	}
 	if (st.polygon_smooth) {
-		smooth_polygon(as, &win[0], m, flat, back, env, z_offset);
+		smooth_polygon(as, &win[0], m, flat_col, env, z_offset);
 		return;
 	}
 	for (int i = 1; i + 1 < m; i++) {
-		emit(as, win[0], corner_colour(win[0], flat, back), env, z_offset);
-		emit(as, win[i], corner_colour(win[i], flat, back), env, z_offset);
-		emit(as, win[i + 1], corner_colour(win[i + 1], flat, back), env, z_offset);
+		emit(as, win[0], corner_colour(win[0], flat_col), env, z_offset);
+		emit(as, win[i], corner_colour(win[i], flat_col), env, z_offset);
+		emit(as, win[i + 1], corner_colour(win[i + 1], flat_col), env, z_offset);
 	}
 }
 
@@ -855,13 +895,15 @@ void draw_polygon(const Attribs &st, Assembly &as, const Vtx *const *in, int n, 
 
 // The triangles of n vertices put together as glBegin's mode says, added to
 // as.out in the target's pixels (as.height of them, y down)
-void assemble(const Attribs &st, const Env &env, uint32 mode, const Vtx *v, int n, Assembly &as, bool cont)
+void assemble(const Attribs &st, const Env &env, uint32 mode, const Vtx *v, int n, Assembly &as, bool cont,
+	const VtxBack *back)
 {
 	const bool flat = st.shade_model == GL_FLAT;
 	const Vtx *p[4];
 	// Whose secondary colour emit_more() takes: draw_polygon says for polygons, the lines here
 	as.flat_sec = NULL;
-	as.back_sec = false;
+	as.base = v;
+	as.back = back;
 	switch (mode) {
 	case GL_POINTS:
 		for (int i = 0; i < n; i++)

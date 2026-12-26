@@ -167,6 +167,43 @@ static inline int host_fesetround(int round)
 	}
 	return 0;
 }
+#elif defined(__aarch64__) && defined(__GNUC__) && (defined(__APPLE__) || defined(__linux__))
+#define HOST_FENV_FPSR 1
+#include <fenv.h>
+#if FE_INVALID != 0x01 || FE_DIVBYZERO != 0x02 || FE_OVERFLOW != 0x04 || FE_UNDERFLOW != 0x08 || FE_INEXACT != 0x10
+#error "The FE_ values are not FPSR's flag bits here"
+#endif
+
+/*
+ *  On AArch64 macOS and Linux the FE_ values are FPSR's cumulative flag
+ *  bits (checked above). Each read or write of FPSR waits for the
+ *  floating point in flight, and macOS's feclearexcept writes FPSR back
+ *  whether a flag was raised or not. On Apple silicon, the library's two
+ *  calls around each call into the emulator (execute_native_op) took more
+ *  than half of the emulation thread's time in a run of short OpenGL
+ *  calls. Here the calls are inline, FPSR is read once in each, and it is
+ *  written only when a flag to clear is raised.
+ */
+static inline int host_fetestexcept(int excepts)
+{
+	unsigned long long fpsr;
+	__asm__ __volatile__("mrs %0, fpsr" : "=r" (fpsr) : : "memory");
+	return (int)(fpsr & (unsigned)(excepts & FE_ALL_EXCEPT));
+}
+
+static inline int host_feclearexcept(int excepts)
+{
+	const unsigned long long bits = (unsigned)(excepts & FE_ALL_EXCEPT);
+	unsigned long long fpsr;
+	__asm__ __volatile__("mrs %0, fpsr" : "=r" (fpsr) : : "memory");
+	if (fpsr & bits)
+		__asm__ __volatile__("msr fpsr, %0" : : "r" (fpsr & ~bits) : "memory");
+	return 0;
+}
+
+static inline int host_feraiseexcept(int excepts) { return feraiseexcept(excepts); }
+static inline int host_fegetround(void) { return fegetround(); }
+static inline int host_fesetround(int round) { return fesetround(round); }
 #else
 static inline int host_fetestexcept(int excepts) { return fetestexcept(excepts); }
 static inline int host_feclearexcept(int excepts) { return feclearexcept(excepts); }

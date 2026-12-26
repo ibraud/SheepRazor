@@ -459,7 +459,8 @@ float coverage(float4 d, float4 m)
 
 //
 // With LEAN defined (see main) a unit has its 2D texture and the sampler
-// does all the sampling.
+// does all the sampling. With SAMPLERS_ONLY defined the sampler does it
+// too, for either kind of texture.
 float4 texel0(FIn i)
 {
 #ifdef LEAN
@@ -473,8 +474,10 @@ float4 texel0(FIn i)
 #endif
 		return vol.SampleBias(vsmp, str, l.x);
 	}
+#ifndef SAMPLERS_ONLY
 	if (h0.z > 0.5)
 		return sample_by_hand(tex, smp, i.uv, ddx(i.uv), ddy(i.uv), l.x, h0, bc0, hl.xy);
+#endif
 	return tex.SampleBias(smp, i.uv, l.x);
 #endif
 }
@@ -493,7 +496,7 @@ float4 texel1(FIn i)
 	}
 #endif
 	const float2 uv1 = q ? i.uv1 / i.g1 : float2(0.0, 0.0);
-#ifndef LEAN
+#if !defined(LEAN) && !defined(SAMPLERS_ONLY)
 	if (h1.z > 0.5)
 		return sample_by_hand(tex1, smp1, uv1, ddx(uv1), ddy(uv1), l.y, h1, bc1, hl.zw);
 #endif
@@ -613,6 +616,10 @@ float4 combined(float4 t0, float4 t1, float4 primary, float3 kd, float3 ks, int 
 // that kind, and with every part in one shader each fragment paid for
 // them: a filled pixel cost twice as much on Apple's GPUs and eight times
 // on the Raspberry Pi's.
+//
+// And it is compiled with SAMPLERS_ONLY, alone and with COMBINERS, for the
+// draws that need some of those parts but sample no unit by hand (see
+// texel0): sampling by hand is the largest part of the shader.
 FOut main(FIn i)
 {
 	float4 c = i.color;

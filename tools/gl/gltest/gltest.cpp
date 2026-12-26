@@ -17,7 +17,9 @@
  *  "gltest bench [FRAMES]" times the library's share of a frame of 2000
  *  quads instead, five ways; build it with -O3 for that.
  *  "gltest fill [QUADS] [REPS]" times what the GPU takes for a filled
- *  pixel, four ways.
+ *  pixel, ten ways: plain, depth-tested, textured, blended, and with the
+ *  features that need more of the fragment shader (a combiner, a 3D
+ *  texture, the colour sum, a logic op, the stipple, polygon smoothing).
  *  "gltest early" draws only the texture environments' cases, straight
  *  after the context was made: the combiners' shader may still be in the
  *  making then, and the draws wait for it.
@@ -2926,6 +2928,145 @@ static void fill_bench(uint32 ctx, int quads, int reps)
 	C(glEnable, GL_BLEND);
 	C(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	fill_case("textured, GL_BLEND", quads, reps, true);
+	C(glDisable, GL_BLEND);
+
+	// The cases that need more of the fragment shader, as glbench's fill
+	// group draws them
+	enum { GL_RGB_SCALE = 0x8573, GL_COLOR_SUM = 0x8458, GL_XOR = 0x1506, GL_POLYGON_STIPPLE = 0xb42, GL_POLYGON_SMOOTH = 0xb41 };
+	const uint32 tex256 = texture(256, 256, {{0xffffffff, 0xff808080, 0xff404040}});
+	C(glBindTexture, GL_TEXTURE_2D, tex256);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL12_COMBINE);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL12_COMBINE_RGB, GL_MODULATE);
+	C(glTexEnvf, GL_TEXTURE_ENV, GL_RGB_SCALE, 2.0f);
+	fill_case("GL_COMBINE, GL_RGB_SCALE 2", quads, reps, true);
+	C(glTexEnvf, GL_TEXTURE_ENV, GL_RGB_SCALE, 1.0f);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glDisable, GL_TEXTURE_2D);
+
+	const uint32 tex3d = alloc(4);
+	C(glGenTextures, 1, tex3d);
+	C(glBindTexture, GL12_TEXTURE_3D, ReadMacInt32(tex3d));
+	volume_level(0, 16, 16, 16, gl12_slices);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	C(glTexParameteri, GL12_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	C(glEnable, GL12_TEXTURE_3D);
+	fill_case("GL_TEXTURE_3D, 16 cubed", quads, reps, true);
+	C(glDisable, GL12_TEXTURE_3D);
+
+	C(glEnable, GL_COLOR_SUM);
+	C(glSecondaryColor3fEXT, 0.0f, 0.0f, 0.5f);
+	fill_case("GL_COLOR_SUM", quads, reps, false);
+	C(glSecondaryColor3fEXT, 0.0f, 0.0f, 0.0f);
+	C(glDisable, GL_COLOR_SUM);
+
+	C(glEnable, GL_COLOR_LOGIC_OP);
+	C(glLogicOp, GL_XOR);
+	fill_case("GL_COLOR_LOGIC_OP, GL_XOR", quads, reps, false);
+	C(glLogicOp, GL_COPY);
+	C(glDisable, GL_COLOR_LOGIC_OP);
+
+	const uint32 pattern = alloc(128);
+	for (int i = 0; i < 128; i++)
+		WriteMacInt8(pattern + i, i % 2 ? 0xaa : 0x55);
+	C(glPolygonStipple, pattern);
+	C(glEnable, GL_POLYGON_STIPPLE);
+	fill_case("GL_POLYGON_STIPPLE", quads, reps, false);
+	C(glDisable, GL_POLYGON_STIPPLE);
+
+	C(glEnable, GL_POLYGON_SMOOTH);
+	C(glEnable, GL_BLEND);
+	fill_case("GL_POLYGON_SMOOTH, GL_BLEND", quads, reps, false);
+	C(glDisable, GL_BLEND);
+	C(glDisable, GL_POLYGON_SMOOTH);
+}
+
+// --- Many textures in one frame ---
+//
+// DRAWS quads, each with the next of TEXTURES textures of one texel, in
+// one frame: each is a batch of its own. The quads go round the 256 cells
+// of the window, 4 by 4 pixels each, so a cell ends with the colour of the
+// last quad drawn into it, and the swap shows whether every batch came out,
+// in order. The glbench case that binds each of 1024 textures in turn with
+// a triangle draws this way.
+static uint32 binds_colour(int k)
+{
+	return (uint32)((k * 53 + 17) & 0xff) << 16 | (uint32)((k * 29 + 64) & 0xff) << 8 | (uint32)((k >> 2 ^ k * 7) & 0xff);
+}
+
+static void binds_frame(int textures, int draws)
+{
+	for (int i = 0; i < draws; i++) {
+		C(glBindTexture, GL_TEXTURE_2D, (uint32)(1000 + i % textures));
+		const int cell = i % 256;
+		const float x0 = -1 + (cell % 16) * 0.125f, y0 = -1 + (cell / 16) * 0.125f;
+		C(glBegin, GL_QUADS);
+		C(glVertex2f, x0, y0); C(glVertex2f, x0 + 0.125f, y0);
+		C(glVertex2f, x0 + 0.125f, y0 + 0.125f); C(glVertex2f, x0, y0 + 0.125f);
+		C(glEnd);
+	}
+}
+
+// Six cells by name, then the number of cells of all 256 that differ
+static void binds_cells(const char *what, const Port &win, int textures, int draws)
+{
+	uint32 wrong = 0;
+	for (int cell = 0; cell < 256; cell++) {
+		int last = draws - 1;
+		while (last >= 0 && last % 256 != cell)
+			last--;
+		const int x = (cell % 16) * 4 + 1, y = 62 - (cell / 16) * 4;
+		const uint32 want = last >= 0 ? binds_colour(last % textures) : 0;
+		if (cell % 51 == 0)
+			expect(what, win, x, y, want, 0);
+		if ((pixel(win, x, y) & 0xffffff) != want)
+			wrong++;
+	}
+	expect_value("binds: cells of 256 with another colour", wrong, 0);
+}
+
+static void binds_textures(int textures)
+{
+	const uint32 texel = alloc(4);
+	for (int k = 0; k < textures; k++) {
+		C(glBindTexture, GL_TEXTURE_2D, (uint32)(1000 + k));
+		WriteMacInt32(texel, binds_colour(k) << 8 | 0xff);	// RGBA bytes
+		C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texel);
+		C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		C(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	}
+}
+
+// The frame FRAMES times, timed with "gltest binds [TEXTURES] [DRAWS]
+// [FRAMES]". The main run draws it once with more batches than Direct3D 12
+// takes in one command buffer (gpu_sdl.cpp, batches_per_command).
+static void binds_bench(uint32 ctx, const Port &win, int textures, int draws, int frames, bool timed = true)
+{
+	reset_state();
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	binds_textures(textures);
+	C(glEnable, GL_TEXTURE_2D);
+	double least = 1e30;
+	for (int f = 0; f < frames; f++) {
+		clear(0, 0, 0);
+		const double t0 = now_ms();
+		binds_frame(textures, draws);
+		C(aglSwapBuffers, ctx);
+		const double t = now_ms() - t0;
+		if (t < least)
+			least = t;
+	}
+	if (timed)
+		printf("binds %d textures, %d draws: least %.3f ms a frame, with the swap\n", textures, draws, least);
+	binds_cells("binds: each cell has its last quad's texture", win, textures, draws);
+	C(glDisable, GL_TEXTURE_2D);
+	C(glTexEnvi, GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	C(glBindTexture, GL_TEXTURE_2D, 0);
+	const uint32 name = alloc(4);
+	for (int k = 0; k < textures; k++) {
+		WriteMacInt32(name, (uint32)(1000 + k));
+		C(glDeleteTextures, 1, name);
+	}
 }
 
 int main(int argc, char **argv)
@@ -3002,6 +3143,11 @@ int main(int argc, char **argv)
 	if (argc > 1 && strcmp(argv[1], "bench") == 0) {
 		bench(ctx, argc > 2 ? atoi(argv[2]) : 200);
 		return 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "binds") == 0) {
+		binds_bench(ctx, win, argc > 2 ? atoi(argv[2]) : 1024, argc > 3 ? atoi(argv[3]) : 20000, argc > 4 ? atoi(argv[4]) : 3);
+		printf("%d of %d checks failed\n", failures, checks);
+		return failures ? 1 : 0;
 	}
 
 	// Clear and present
@@ -3497,6 +3643,7 @@ int main(int argc, char **argv)
 
 	fog_tests(ctx, win);
 	many_vertex_tests(ctx, win);
+	binds_bench(ctx, win, 300, 1100, 1, false);
 	gpu_state_tests(ctx, win);
 	agl_tests(ctx, win);
 	smooth_tests(ctx, win);

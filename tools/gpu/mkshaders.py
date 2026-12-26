@@ -57,6 +57,12 @@ coverage and logic ops, for the draws that need none of them, which are
 most. It gives those draws the same colours at a fraction of the cost a
 pixel. RAVE_SHADERS_DXIL_LEAN is 1 once dxc has compiled it: until then
 Direct3D draws them with the first shader.
+
+fragment_sampled and fragment_combine_sampled are the first shader and
+fragment_combine compiled with SAMPLERS_ONLY: without sampling by hand,
+for the draws that need the rest but sample no unit by hand.
+RAVE_SHADERS_DXIL_SAMPLED is 1 once dxc has compiled them: until then
+Direct3D draws those with the first shader and fragment_combine.
 """
 
 import argparse
@@ -73,7 +79,9 @@ STAGES = (("vertex", "vert", "vs_6_0", ()), ("fragment", "frag", "ps_6_0", ()),
           ("fragment_volume", "frag", "ps_6_0", ("VOLUME_BY_HAND",)),
           ("fragment_combine", "frag", "ps_6_0", ("COMBINERS",)),
           ("fragment_combine_volume", "frag", "ps_6_0", ("COMBINERS", "VOLUME_BY_HAND")),
-          ("fragment_lean", "frag", "ps_6_0", ("LEAN",)))
+          ("fragment_lean", "frag", "ps_6_0", ("LEAN",)),
+          ("fragment_sampled", "frag", "ps_6_0", ("SAMPLERS_ONLY",)),
+          ("fragment_combine_sampled", "frag", "ps_6_0", ("COMBINERS", "SAMPLERS_ONLY")))
 
 
 def run(*cmd):
@@ -138,6 +146,7 @@ def main():
     dxil_volume = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_VOLUME")
     dxil_combine = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_COMBINE")
     dxil_lean = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_LEAN")
+    dxil_sampled = 1 if args.dxc else old_define("RAVE_SHADERS_DXIL_SAMPLED")
     with tempfile.TemporaryDirectory() as tmp:
         for stage, short, profile, macros in STAGES:
             src = os.path.join(HERE, "shaders", "rave.%s.hlsl" % short)
@@ -169,7 +178,8 @@ def main():
         f.write("#define RAVE_SHADERS_DXIL_MORE %d\n" % (dxil_more if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_VOLUME %d\n" % (dxil_volume if have_dxil else 0))
         f.write("#define RAVE_SHADERS_DXIL_COMBINE %d\n" % (dxil_combine if have_dxil else 0))
-        f.write("#define RAVE_SHADERS_DXIL_LEAN %d\n\n" % (dxil_lean if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_LEAN %d\n" % (dxil_lean if have_dxil else 0))
+        f.write("#define RAVE_SHADERS_DXIL_SAMPLED %d\n\n" % (dxil_sampled if have_dxil else 0))
         f.write("\n".join(parts))
     print("wrote", os.path.normpath(OUT))
     if not args.dxc:

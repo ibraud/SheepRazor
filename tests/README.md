@@ -33,7 +33,7 @@ under Diagnosis.
 | `python3 tests/test_fatal_fault_handler.py` | The emulator's handler for a memory fault it cannot skip: diagnostics kept, the right way out. See [README.fatal-fault.md](README.fatal-fault.md). | A C++17 compiler. On macOS it may leave a crash report for its faulting subprocess. | 4 s |
 | `tests/sigsegv/run.sh` | Linux x86-64: `sigsegv.cpp`'s handler steps over SSE stores and loads against a page with no access (a load leaves 0 in its register), and an instruction it does not know ends the process with a line that names it (`skip_test.cpp`). Linux AArch64: loads and stores are stepped over, and a load leaves 0 in the general and vector registers it loads into (`skip_test_a64.cpp`). Elsewhere it says it has nothing to test. | A C++ compiler. | 1 s |
 | `tests/sigsegv/win64_chain_test.cpp` | 64-bit Windows: a memory fault in code made at run time, or in a function called from it, reaches `sigsegv.cpp`'s handler and is skipped. The build command is at the top of the file. | MinGW (x86-64); run on Windows. | 1 s |
-| `tests/fenv/host_fenv_test.cpp` | 64-bit Windows: `ieeefp.hpp`'s `host_fe*` against the C library's fenv. The build command is at the top of the file. | MinGW (x86-64); run on Windows. | not timed here |
+| `tests/fenv/host_fenv_test.cpp` | 64-bit Windows and AArch64 hosts: `ieeefp.hpp`'s `host_fe*` against the C library's fenv. The build commands are at the top of the file. | MinGW (x86-64), run on Windows; a C++ compiler on AArch64. | not timed here |
 
 `tests/boot/run.sh VM_FOLDER COUNT` is the boot check: it needs a ROM
 and a disk of yours, boots the guest COUNT times with the JIT on and
