@@ -313,13 +313,19 @@ void encode_staged(SDL_GPUCommandBuffer *cmd)
 	staged.clear();
 }
 
+// A command buffer was taken since Wait() last waited for the GPU: every
+// command buffer this module sends is taken through acquire()
+bool sent_since_wait = false;
+
 // Every command buffer starts with the uploads waiting, so that the GPU
 // takes them before anything sent after them
 SDL_GPUCommandBuffer *acquire()
 {
 	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
-	if (cmd)
+	if (cmd) {
+		sent_since_wait = true;
 		encode_staged(cmd);
+	}
 	return cmd;
 }
 
@@ -1981,7 +1987,10 @@ void Wait(void *target)
 	if (!staged.empty())
 		if (SDL_GPUCommandBuffer *cmd = acquire())
 			SDL_SubmitGPUCommandBuffer(cmd);
-	SDL_WaitForGPUIdle(device);
+	// With nothing sent since the last wait the GPU has done all it was
+	// given already: a glFinish after a glFinish costs nothing
+	if (sent_since_wait && SDL_WaitForGPUIdle(device))
+		sent_since_wait = false;
 }
 
 bool FinishRect(void *target, uint32 *pixels, int x, int y, int w, int h)

@@ -109,7 +109,8 @@ void Flush(void *target);
 // then wait until the GPU has done all the work it was given, for every
 // target. The part of target's picture that was read after the last Wait(),
 // with nothing drawn in between, is read back in this wait too, so that the
-// same read after this one meets the GPU no more.
+// same read after this one meets the GPU no more. With nothing sent to the
+// GPU since the last Wait(), it does not wait.
 void Wait(void *target);
 
 // Draw what is pending and read the picture back as 0xAARRGGBB
