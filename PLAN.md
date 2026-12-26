@@ -1060,6 +1060,16 @@ and what each has left.
   mtvscr; NaN lanes and NJ without a C call), and `tests/isa/run.sh
   bench` measures it without a ROM. Left: timed figures, and an AltiVec
   program by hand.
+- fix/guest-time-zone-from-host (2026-12-25): each start gives the guest
+  the host's time zone and a city in it, in PRAM's location record
+  (`main.cpp`, `set_guest_time_zone`, 33 cities). Mac OS 8.6 to 9.2.2
+  convert Mac OS Extended dates, which are GMT, by the city at the
+  record's place, with its daylight saving, not by gmtDelta; with no place
+  they converted by nothing, so Extended dates were off by the host's zone.
+  Left: a host zone with no city in the table keeps the guest's place
+  (Chatham Islands, Myanmar); Arizona, South Australia and Fiji get a city
+  an hour off for part of the year (Denver, Darwin, Wellington); the
+  cities were checked in December only; no prefs item turns it off.
 
 ## Planned
 

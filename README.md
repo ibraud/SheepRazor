@@ -418,6 +418,10 @@ Input and display
 - Workaround for the Finder's drag highlight on screens wider than 2048
   pixels.
 
+Time
+- The guest's time zone is the host's: each start puts it, and a city in
+  it, in PRAM's location record, so Mac OS Extended dates match the host.
+
 Shared folders (ExtFS)
 - No folder is shared unless the prefs name one with `extfs`; upstream
   shares the host's whole file system by default.
