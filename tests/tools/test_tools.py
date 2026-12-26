@@ -21,8 +21,10 @@ import hashlib
 import io
 import os
 import struct
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -53,7 +55,8 @@ GOLDEN = {
     "Gamepad Probe.bin": "b39eddb4ffbd8e92c31444b6dc265761e1aad56321983af06f379bc5c367add5",
     "SRModes.bin": "d2c5ad7577505638a45a3c403d6e622b5350ec797d69d723e677d3c20f131ed0",
     # These are the files as the tools made them before they used macfile.py
-    # (at 8ed54191), the stamped ones with OLD_STAMP
+    # (at 8ed54191), the stamped ones with OLD_STAMP and the others (the GL,
+    # QD and DSp programs, which were not dated then) with stamp 0
     "SheepRazor RAVE.bin": "85acabc19606c3c6dcf31ce9d31503cf1cd869af7c14d703f580d54f01b86c34",
     "SheepRazor OpenGL.bin": "d79e8d622e54a8e9ee45c42fad6f9d9d36cbfe87cb2d21eae19dd11e74ff4b46",
     "SRBench.bin": "8fafacc53451434cb4a8b9256073ee87f745079b72675b1242b495b48ca2b006",
@@ -307,7 +310,7 @@ class Generators(unittest.TestCase):
         self.assertEqual(made(fib=20, dispatch=1000, mandel=2, crc=3), GOLDEN["SRBench.bin, short"])
 
     def application(self, name, program, partition):
-        binary, count = mkgltest.application(program, partition)
+        binary, count = mkgltest.application(program, partition, 0)
         self.assertEqual(sha(binary), GOLDEN[name], name)
         self.assertEqual(count, len(program.code.assemble()) // 4)
 
@@ -350,6 +353,35 @@ def run_checker(module, argv):
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         status = module.main(argv)
     return status, out.getvalue(), err.getvalue()
+
+
+class Dates(unittest.TestCase):
+    """The programs the generators write are dated when they are made, in
+    the Mac's local time (macfile.mac_time()), not 1904"""
+
+    def made(self, script, *args):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "out.bin")
+            before = macfile.mac_time(time.time())
+            subprocess.run([sys.executable, "-I", "-B", os.path.join(ROOT, "tools", *script.split("/"))]
+                           + list(args) + [out], check=True, stdout=subprocess.DEVNULL)
+            after = macfile.mac_time(time.time())
+            with open(out, "rb") as f:
+                head = f.read(128)
+        created, modified = struct.unpack_from(">II", head, 91)
+        self.assertEqual(created, modified, script)
+        self.assertTrue(before <= created <= after + 1, "%s: %d not in %d..%d" % (script, created, before, after))
+
+    def test_programs_are_dated_now(self):
+        self.made("gl/mkgltest.py")
+        self.made("gl/mkglbench.py")
+        self.made("gl/mkgloracle.py")
+        self.made("qd/mkqdtest.py", "check")
+        self.made("dsp/mkdsptest.py")
+
+    def test_stamp_given(self):
+        binary, _ = mkgltest.application(mkgltest.triangle(20), 1 << 20, STAMP)
+        self.assertEqual(struct.unpack_from(">II", binary, 91), (STAMP, STAMP))
 
 
 class Checkers(unittest.TestCase):

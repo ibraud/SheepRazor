@@ -86,6 +86,7 @@ Output is a MacBinary II application. To run it at start:
 import os
 import struct
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "common"))
@@ -526,15 +527,18 @@ def pef(p, code):
                              names_first=True, file_aligned=True)
 
 
-def application(p, partition):
+def application(p, partition, stamp=None):
     """Program p as a MacBinary file, and how many instructions it has.
-    partition: its memory partition in bytes."""
+    partition: its memory partition in bytes. stamp: the file's dates, in
+    local seconds since 1904 (macfile.mac_time()); by default, now."""
     code = p.code.assemble()
     rsrc = macfile.resource_fork([
         (b"cfrg", 0, macfile.cfrg(p.name, macfile.CFRG_APPLICATION)),
         (b"SIZE", -1, macfile.size_resource(0x0080, partition, partition)),    # 32-bit clean
     ])
-    return macfile.macbinary(p.name, b"APPL", p.creator, pef(p, code), rsrc, 0), len(code) // 4
+    if stamp is None:
+        stamp = macfile.mac_time(time.time())
+    return macfile.macbinary(p.name, b"APPL", p.creator, pef(p, code), rsrc, stamp), len(code) // 4
 
 
 if __name__ == "__main__":

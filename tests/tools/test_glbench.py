@@ -39,7 +39,7 @@ class Program(unittest.TestCase):
     def test_bytes(self):
         for name, kw in (("SheepRazor GL Bench.bin", {}), ("SheepRazor GL Bench.bin, 1024x768", dict(width=1024, height=768))):
             cases, builder = mkglbench.make(**kw)
-            binary, count = builder.application()
+            binary, count = builder.application(0)          # the golden files are not dated
             self.assertEqual(hashlib.sha256(binary).hexdigest(), GOLDEN[name], name)
             self.assertEqual(binary[65:73], b"APPLSRgB")
             self.assertGreater(count, 100000)
