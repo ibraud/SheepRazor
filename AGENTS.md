@@ -330,7 +330,7 @@ frame rate drops.
 | OpenGL | `opengl true` | Plug-in needed (below). |
 | Gamma ramps | on; `gamma false` turns them off | SDL 3 hosts. The screen is shown through what the guest's gamma ramp changes from the one Mac OS sets when it starts: fades, and ramps that games or Monitors set. With `gamma false`, only OpenGL's pictures go through the ramp, and `glgamma false` turns that off too. |
 | JIT | `jit true` | Off by default. The AArch64 JIT on Apple silicon and Linux on AArch64; the dyngen JIT on x86 hosts (Windows, 32-bit and 64-bit; macOS on Intel; Linux on x86-64). |
-| Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. |
+| Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. Without `extfs`, no folder is shared (since 2026-12-25; upstream shares `/`). |
 | Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
 | Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl_commands.cpp`. |
 
@@ -451,8 +451,10 @@ frame rate drops.
    Expander is another route, still untried.
 
    Never run `hmount` on a disk image an emulator has open.
-5. **Shared folder:** in seamless mode the guest desktop is hidden. Use
-   Ctrl-F2 to reach the shared-folder volume, or make an alias to it.
+5. **Shared folder:** none unless the prefs name one: add
+   `extfs /path/to/folder` (since 2026-12-25 there is no default; before,
+   it was the host's root). In seamless mode the guest desktop is hidden.
+   Use Ctrl-F2 to reach the shared-folder volume, or make an alias to it.
 6. **Game controllers:** with the guest shut down, as in step 4:
 
    ```
