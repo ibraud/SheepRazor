@@ -1113,6 +1113,13 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     and with the JIT the Engine's start-up and each of its wake-ups end
     inside one tick. For a NewWorld install, use `jit false` (or
     `SS_DISABLE_JIT_CHAIN=1`).
+- OpenGL, 2026-12-26: glFinish waits for no GPU work. Drawing to the
+  back buffer it does nothing (`on_Nothing` in `gl_context.cpp`); to the
+  front buffer it presents as a swap does, and may return before the
+  picture is in the window. OpenGL 1.2.1 (section 5.5) says it returns
+  once every earlier command's effects are done. Only a read-back waits.
+  Planned: a glFinish that waits, on a branch of its own with its cost
+  measured.
 
 ## Next steps
 
@@ -6053,11 +6060,11 @@ on Apple silicon and 2 to 3 ms on the Linux hosts, whatever its size
 cost 27 us a call there and 0.5 ms on Direct3D 12; a `glClear` between
 draws of one frame, or a `glTexImage2D` of a texture just drawn with,
 can cost a whole 60 Hz period. On 32-bit Windows a frame of a million
-immediate-mode vertices ends the emulator with an uncaught
-`std::bad_alloc`. Next, in this order: find the wait behind the clear
-and the re-specified texture; keep one texture for `glBitmap` and
+immediate-mode vertices ended the emulator with an uncaught
+`std::bad_alloc`. The four steps that followed (find the wait behind the
+clear and the re-specified texture; keep one texture for `glBitmap` and
 `glDrawPixels`; a read-back that does not wait for a whole frame; catch
-the allocation failure.
+the allocation failure) are done: below.
 
 Retaken on the merged tree (2026-12-24), five runs a platform: 869
 cases ok and 6 that answer the error their extension's text asks; none
@@ -6103,6 +6110,37 @@ new baseline finds no case slower. Against the first baselines:
   in one frame ran a 32-bit emulator out of room, and SDL read through
   the null heap. On Direct3D 12, flush() now sends a command buffer
   every 341 batches, with at most three on the GPU at once.
+- Small pictures (2026-12-26, perf/gl-pictures): glBitmap, glDrawPixels
+  and glCopyPixels of up to 256 pixels a side share one texture a
+  context, and a row of them goes to the GPU as one upload. 64 glBitmap
+  and a glFlush: 1558 to 46 us on the Mac, 3220 to 136 on the Pi 5,
+  27243 to 264 on Direct3D 12.
+- Texture uploads (2026-12-26, perf/gl-waits): every upload waits in one
+  ring of transfer memory and goes to the GPU at the head of the next
+  command buffer, instead of in a transfer buffer and a command buffer
+  of its own. A glTexImage2D of 256 by 256 with a triangle and a
+  glFlush: 459 to 140 us on Direct3D 12, 221 to 165 on Linux x86-64.
+- Read-backs (2026-12-26, perf/gl-waits): glReadPixels takes only the
+  part asked for from the GPU (`gpu::FinishRect`), and nothing when
+  nothing was drawn or cleared since a read-back held it. A 1 by 1 read
+  after a triangle: 1508 to 501 us on the Pi 5, 2162 to 163 on Linux
+  x86-64, 178 to 77 on Direct3D 12; a swap with nothing drawn 1560 to
+  724, 2215 to 65 and 156 to 29. A read of the whole window, and a
+  swap after drawing, cost as before.
+- Left: on the Mac, in gltest after other cases, glTexImage2D of 256
+  by 256 with a triangle and a glFlush is 1.43 to 1.49 of before the
+  ring, and 0.73 alone: the GPU falls behind when uploads ride in the
+  draw's command buffer (cause not found). Sending each upload at once
+  cures that and costs the small pictures; sending large ones at once
+  is untried. On the Pi 5, in the guest bench after its 30 cases before,
+  glTexImage2D of 256 by 256 then a triangle is 1.32 to 1.38 of before
+  the ring and glTexSubImage2D 1.19 to 1.26, and level when run alone;
+  unexplained (the extra 250 us a flush is not in the ring's own calls
+  or a fence wait). glBitmap of 256 by 256 is 1.06 of before the shared
+  texture there, and glCopyPixels of 256 by 256 on the Mac 1.06 and 1.07
+  at a load of 7, unsettled. On the Intel GPU of the Linux host a
+  read-back swings between 0.1 and 2.5 ms; by its clock, the driver
+  seems to raise it only while a program waits (an inference).
 
 - The dyngen JIT on Windows x86-64 (win64-jit): compiles everything but
   FP arithmetic, turned on in seven batches, each with the instruction
