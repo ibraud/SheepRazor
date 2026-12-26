@@ -1855,6 +1855,7 @@ struct isa_tester {
 	int check_fp_fprf(const bool *legs, uint32 code, uint32 win);
 	int check_fpscr_moves(const bool *legs, uint32 code);
 	int check_fp_chains(const bool *legs, uint32 code, uint32 win);
+	int check_int_chains(const bool *legs, uint32 code);
 	int main(const char *mode_name);
 };
 
@@ -2605,6 +2606,180 @@ int isa_tester::check_fp_chains(const bool *legs, uint32 code, uint32 win)
 	return failed;
 }
 
+// int-chains: 40000 runs of up to sixteen instructions drawn by a fixed
+// generator: integer arithmetic with and without OE and Rc, the carrying
+// and extended forms, logical operations, shifts and rotates, compares
+// into every CR field, the CR's logical operations and moves, mtxer,
+// mfxer, mcrxr and mfcr, and conditional branches forward (on a CR bit,
+// on CTR, or both; to a place in the run or its end; bc and bclr, with
+// LR at the run's end). Results feed later operands. Compiled code keeps
+// CR0, CA and the other flags in host registers and builds them late,
+// and branches on them; this checks that what the interpreter leaves is
+// there whenever something looks. The compiled run must leave every GPR,
+// the CR, XER, CTR, LR and the pc as the interpreter's run leaves them;
+// nothing here says which is right. Branches only go forward, so every
+// run ends. Returns the cases that fail (none without a JIT).
+int isa_tester::check_int_chains(const bool *legs, uint32 code)
+{
+	if (!legs[LEG_INTERP] || !jit_avail || !(legs[LEG_JIT] || legs[LEG_JIT_BLOCK])) {
+		fprintf(stderr, "ISA-TEST: int-chains: no JIT leg; not run\n");
+		return 0;
+	}
+	enum { CASES = 40000, MAX_LEN = 16 };
+	static const uint32 regs[] = { 0, 3, 4, 5, 6, 7, 8, 9, 10 };
+	static const uint32 ctrs[] = { 0, 1, 2, 3, 0x80000000, 0xffffffff };
+	static const uint16 imms[] = { 0, 1, 2, 0x1f, 0x7fff, 0x8000, 0x8001, 0xfffe, 0xffff };
+	uint32 rng = 0x6d2b79f5;
+	#define ISA_RND() (rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5, rng)
+	#define ISA_R(x) regs[(x) % ISA_N(regs)]
+	int failed = 0;
+	for (int n = 0; n < CASES; n++) {
+		uint32 seq[MAX_LEN + 1];
+		const int len = 2 + ISA_RND() % (MAX_LEN - 1);
+		for (int i = 0; i < len; i++) {
+			const uint32 r = ISA_RND(), r2 = ISA_RND();
+			const uint32 d = ISA_R(r >> 4), a = ISA_R(r >> 8), b = ISA_R(r >> 12);
+			const uint32 rc = (r >> 16) & 1, oe = (r >> 17) & 1;
+			const uint32 imm = (r2 & 3) ? imms[(r2 >> 2) % ISA_N(imms)] : (r2 >> 16);
+			const uint32 pick = r % 100;
+			if (pick < 26) {
+				// XO-form: add addc adde addze addme subf subfc subfe subfze subfme neg mullw mulhw mulhwu divw divwu
+				static const uint32 xo[] = { 266, 10, 138, 202, 234, 40, 8, 136, 200, 232, 104, 235, 75, 11, 491, 459 };
+				const uint32 x = xo[(r >> 18) % ISA_N(xo)];
+				const uint32 o = (x == 75 || x == 11) ? 0 : oe;	// mulhw and mulhwu have no OE form
+				const uint32 bb = (x == 202 || x == 234 || x == 200 || x == 232 || x == 104) ? 0 : b;	// no rB
+				seq[i] = (31u << 26) | (d << 21) | (a << 16) | (bb << 11) | (o << 10) | (x << 1) | rc;
+			}
+			else if (pick < 40) {
+				// D-form: addi addis addic addic. subfic mulli andi. andis. ori oris xori xoris
+				static const uint32 op[] = { 14, 15, 12, 13, 8, 7, 28, 29, 24, 25, 26, 27 };
+				const uint32 p = op[(r >> 18) % ISA_N(op)];
+				seq[i] = p >= 24 ? (p << 26) | (a << 21) | (d << 16) | imm : (p << 26) | (d << 21) | (a << 16) | imm;
+			}
+			else if (pick < 54) {
+				// X-form, rS rA rB: and andc or orc xor nand nor eqv slw srw sraw, and srawi extsb extsh cntlzw
+				static const uint32 xo[] = { 28, 60, 444, 412, 316, 476, 124, 284, 24, 536, 792, 824, 954, 922, 26 };
+				const uint32 x = xo[(r >> 18) % ISA_N(xo)];
+				const uint32 bb = x == 824 ? (r2 >> 8) & 31 : x >= 900 || x == 26 ? 0 : b;
+				seq[i] = (31u << 26) | (a << 21) | (d << 16) | (bb << 11) | (x << 1) | rc;
+			}
+			else if (pick < 62) {
+				// rlwinm rlwimi rlwnm
+				static const uint32 op[] = { 21, 20, 23 };
+				const uint32 p = op[(r >> 18) % 3];
+				const uint32 sh = p == 23 ? b : (r2 >> 4) & 31;
+				seq[i] = (p << 26) | (a << 21) | (d << 16) | (sh << 11) | (((r2 >> 9) & 31) << 6) | (((r2 >> 14) & 31) << 1) | rc;
+			}
+			else if (pick < 75) {
+				// cmp cmpl cmpi cmpli into any CR field
+				const uint32 crf = (r >> 18) & 7;
+				switch ((r >> 21) & 3) {
+				case 0: seq[i] = (31u << 26) | (crf << 23) | (a << 16) | (b << 11); break;
+				case 1: seq[i] = (31u << 26) | (crf << 23) | (a << 16) | (b << 11) | (32 << 1); break;
+				case 2: seq[i] = (11u << 26) | (crf << 23) | (a << 16) | imm; break;
+				default: seq[i] = (10u << 26) | (crf << 23) | (a << 16) | imm; break;
+				}
+			}
+			else if (pick < 82) {
+				// crand cror crxor crnand crnor creqv crandc crorc, mcrf
+				static const uint32 xo[] = { 257, 449, 193, 225, 33, 289, 129, 417, 0 };
+				const uint32 x = xo[(r >> 18) % ISA_N(xo)];
+				seq[i] = x ? (19u << 26) | ((r2 & 31) << 21) | (((r2 >> 5) & 31) << 16) | (((r2 >> 10) & 31) << 11) | (x << 1)
+				           : (19u << 26) | ((r2 & 7) << 23) | (((r2 >> 3) & 7) << 18);
+			}
+			else if (pick < 89) {
+				switch ((r >> 18) % 5) {
+				case 0: seq[i] = (31u << 26) | (a << 21) | (1 << 16) | (467 << 1); break;			// mtxer rA
+				case 1: seq[i] = (31u << 26) | (d << 21) | (1 << 16) | (339 << 1); break;			// mfxer rD
+				case 2: seq[i] = (31u << 26) | ((r2 & 7) << 23) | (512 << 1); break;				// mcrxr
+				case 3: seq[i] = (31u << 26) | (d << 21) | (19 << 1); break;						// mfcr rD
+				default: seq[i] = (31u << 26) | (a << 21) | (((r2 >> 3) & 0xff) << 12) | (144 << 1); break;	// mtcrf
+				}
+			}
+			else {
+				// bc to the next instruction but up to two, or the end; bclr to the end (LR)
+				static const uint32 bos[] = { 4, 12, 4, 12, 16, 18, 0, 2, 8, 10, 20 };
+				const uint32 bo0 = bos[(r >> 18) % ISA_N(bos)];
+				const uint32 bo = bo0 | (bo0 == 20 ? 0 : (r2 >> 20) & 1);	// the hint bit, not in 1z1zz
+				const uint32 bi = r2 & 31;
+				if ((r2 >> 5) % 4 == 0)
+					seq[i] = (19u << 26) | (bo << 21) | (bi << 16) | (16 << 1);
+				else {
+					int to = i + 1 + (int)((r2 >> 7) % 3);
+					if ((r2 >> 9) % 4 == 0 || to > len)
+						to = len;
+					seq[i] = (16u << 26) | (bo << 21) | (bi << 16) | ((uint32)(4 * (to - i)) & 0xfffc);
+				}
+			}
+		}
+		seq[len] = POWERPC_EXEC_RETURN;
+		for (uint32 x = 0; x < ISA_SLOT; x += 4)
+			WriteMacInt32(code + x, POWERPC_EXEC_RETURN);
+		for (int i = 0; i <= len; i++)
+			WriteMacInt32(code + 4 * i, seq[i]);
+		flush();
+		uint32 in[ISA_N(regs)];
+		for (int i = 0; i < ISA_N(regs); i++) {
+			const uint32 r = ISA_RND();
+			in[i] = r & 1 ? isa_edge_gpr[(r >> 1) % ISA_N(isa_edge_gpr)] : ISA_RND();
+		}
+		const uint32 r0 = ISA_RND();
+		const uint32 cr_in = ISA_RND();
+		const uint32 xer_in = (r0 & 0xe0000000) | ((r0 >> 8) & 0x7f);
+		const uint32 ctr_in = r0 & 0x100 ? ctrs[(r0 >> 9) % ISA_N(ctrs)] : (r0 >> 12) & 7;
+		uint32 ref[32];
+		uint32 ref_cr = 0, ref_xer = 0, ref_ctr = 0, ref_lr = 0, ref_pc = 0;
+		for (int l = 0; l < 2; l++) {
+			select_jit(l == 1);
+			for (int i = 0; i < 32; i++)
+				cpu->gpr(i) = 0x5a5a0000 + i;
+			for (int i = 0; i < ISA_N(regs); i++)
+				cpu->gpr(regs[i]) = in[i];
+			cpu->cr().set(cr_in);
+			cpu->xer().set(xer_in);
+			cpu->ctr() = ctr_in;
+			cpu->lr() = code + 4 * len;
+			cpu->execute(code);
+			if (l == 0) {
+				for (int i = 0; i < 32; i++)
+					ref[i] = cpu->gpr(i);
+				ref_cr = cpu->cr().get(); ref_xer = cpu->xer().get();
+				ref_ctr = cpu->ctr(); ref_lr = cpu->lr(); ref_pc = cpu->pc();
+				continue;
+			}
+			int bad = -1;
+			for (int i = 31; i >= 0; i--)
+				if (cpu->gpr(i) != ref[i])
+					bad = i;
+			if (bad < 0 && cpu->cr().get() == ref_cr && cpu->xer().get() == ref_xer
+				&& cpu->ctr() == ref_ctr && cpu->lr() == ref_lr && cpu->pc() == ref_pc)
+				continue;
+			if (failed++ < 6) {
+				fprintf(stderr, "ISA-TEST: FAIL int-chains case %d: cr %08x (interpreter %08x), xer %08x (%08x), "
+						"ctr %08x (%08x), lr %08x (%08x), pc %08x (%08x)",
+						n, cpu->cr().get(), ref_cr, cpu->xer().get(), ref_xer, cpu->ctr(), ref_ctr,
+						cpu->lr(), ref_lr, cpu->pc(), ref_pc);
+				if (bad >= 0)
+					fprintf(stderr, ", r%d %08x (%08x)", bad, cpu->gpr(bad), ref[bad]);
+				fprintf(stderr, "\nISA-TEST:   code");
+				for (int i = 0; i <= len; i++)
+					fprintf(stderr, " %08x", seq[i]);
+				fprintf(stderr, "\nISA-TEST:   r0 r3 to r10");
+				for (int i = 0; i < ISA_N(regs); i++)
+					fprintf(stderr, " %08x", in[i]);
+				fprintf(stderr, ", cr %08x, xer %08x, ctr %08x\n", cr_in, xer_in, ctr_in);
+			}
+		}
+	}
+	#undef ISA_R
+	#undef ISA_RND
+	for (uint32 x = 0; x < ISA_SLOT; x += 4)
+		WriteMacInt32(code + x, POWERPC_EXEC_RETURN);
+	flush();
+	fprintf(stderr, "ISA-TEST: int-chains: %d cases, %d fail\n", (int)CASES, failed);
+	return failed;
+}
+
 int isa_tester::main(const char *mode_name)
 {
 	enum { CHECK, RECORD, DUMP } mode;
@@ -2753,6 +2928,15 @@ int isa_tester::main(const char *mode_name)
 		const isa_exception *ex = chain_fails ? isa_find_exception(exc, "fp-chains seq", engine + "/" + isa_leg_names[LEG_JIT]) : NULL;
 		if (ex)
 			fprintf(stderr, "ISA-TEST: fp-chains: excepted here: %s\n", ex->reason.c_str());
+		else
+			seq_fails += chain_fails;
+	}
+	// int-chains, the same for the integer unit: "int-chains seq"
+	if (mode != DUMP && (!only || isa_glob_list(only, "int-chains"))) {
+		const int chain_fails = check_int_chains(legs, code);
+		const isa_exception *ex = chain_fails ? isa_find_exception(exc, "int-chains seq", engine + "/" + isa_leg_names[LEG_JIT]) : NULL;
+		if (ex)
+			fprintf(stderr, "ISA-TEST: int-chains: excepted here: %s\n", ex->reason.c_str());
 		else
 			seq_fails += chain_fails;
 	}
