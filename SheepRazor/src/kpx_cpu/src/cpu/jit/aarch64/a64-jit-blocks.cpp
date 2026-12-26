@@ -12,6 +12,7 @@
 #include "a64-jit-internal.h"
 #include "jit-target-cache.hpp"
 #include "a64-jit-written.h"
+#include "a64-jit-icache.h"
 
 /* ---- Code cache ---- */
 uint8_t  *jit_cache_base = NULL;
@@ -61,17 +62,27 @@ static void jit_stats_report_now(void) {
 /* Code written since the last sync (a compile, the drop of blocks, a
  * flush), made visible to instruction fetch once the write window is
  * closed: see a64-jit-written.h. A granule is 128 bytes, a cache line
- * of Apple's cores and two of the Pi 5's. Each run of granules costs a
- * call with its barriers (130 to 170 ns), each line about 20 ns: on
- * writes spread over the cache, 128 bytes did best on both hosts. */
+ * of Apple's cores and two of the Pi 5's. The sync passes over all the
+ * ranges and runs under one set of barriers (a64-jit-icache.h); each
+ * line costs about 20 ns. */
 #define JIT_WRITTEN_SHIFT 7
 static jit_written_set jit_written;
+static bool jit_icache_batch = true;
+static jit_written_passes jit_icache_passes;
 
 /* SS_JIT_ICACHE_GRANULES=0: past the ranges, the sync takes the whole
- * cache up to the most of it ever written, as before 2026-12-26 */
+ * cache up to the most of it ever written, as before 2026-12-26.
+ * SS_JIT_ICACHE_BATCH=0: one call with its own barriers for each range
+ * and run, as before 2026-12-26 (130 to 170 ns a call). */
 void jit_written_setup(void) {
 	const char *e = getenv("SS_JIT_ICACHE_GRANULES");
 	jit_written_init(&jit_written, jit_cache_base, jit_cache_size, JIT_WRITTEN_SHIFT, !(e && e[0] == '0'));
+	e = getenv("SS_JIT_ICACHE_BATCH");
+	jit_icache_batch = !(e && e[0] == '0');
+	jit_icache_passes.clean = jit_icache_needs_clean() ? jit_icache_clean : NULL;
+	jit_icache_passes.cleaned = jit_icache_cleaned;
+	jit_icache_passes.invalidate = jit_icache_needs_invalidate() ? jit_icache_invalidate : NULL;
+	jit_icache_passes.done = jit_icache_done;
 }
 
 void jit_note_written(void *p, size_t n) {
@@ -86,7 +97,18 @@ void jit_sync_written(void) {
 	const bool past = jit_written.overflow;
 	const bool whole = jit_written.whole;
 	const uint64_t notes = jit_written.past;
-	jit_written_sync(&jit_written, (uint8_t *)jit_cache_high, jit_icache_invalidate_range);
+#if defined(__APPLE__)
+	/* The whole cache is one range: Apple's own routine takes 64 MB in
+	 * 11.5 ms on an M-series Mac, the passes (which wait after every 20
+	 * lines on every core) in 12.8. On a Pi 5 the passes are the faster. */
+	const bool one_call = past && whole;
+#else
+	const bool one_call = false;
+#endif
+	if (jit_icache_batch && !one_call)
+		jit_written_sync_passes(&jit_written, (uint8_t *)jit_cache_high, &jit_icache_passes);
+	else
+		jit_written_sync(&jit_written, (uint8_t *)jit_cache_high, jit_icache_invalidate_range);
 	if (past) {
 		jit_stats.icache_past++;
 		jit_stats.icache_past_notes += notes;

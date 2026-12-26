@@ -561,6 +561,13 @@ take a file path.
   The whole cache took 11 to 13 ms on a Mac and 7 to 9 ms on the Pi,
   with interrupts waiting meanwhile. `SS_JIT_STATS=1` counts such syncs
   and the KB they invalidated.
+- `SS_JIT_ICACHE_BATCH=0`: each range or run of granules written gets a
+  call of its own, with its own barriers, as before 2026-12-26, instead
+  of all of them under one set (`a64-jit-icache.h`). On Linux the
+  clean and invalidate passes follow what `CTR_EL0` says the host needs;
+  macOS does what its `sys_icache_invalidate` does, and a sync of the
+  whole cache (`SS_JIT_ICACHE_GRANULES=0`) is one call of it, which is
+  faster there. `tests/jit/run.sh icache` checks both ways on the host.
 - `SS_NESTED_BLOCKS=0` (AArch64 hosts, with or without the JIT): nested
   runs (interrupt handlers, `Execute68k`, callbacks into the guest) are
   interpreted one instruction at a time, as before 2026-12-21, instead of
@@ -585,6 +592,9 @@ take a file path.
   - `run.sh written` (any host): what the instruction-cache sync
     invalidates after writes into the code cache (`a64-jit-written.h`).
     Exit 0 when all pass.
+  - `run.sh icache` (AArch64 hosts): code rewritten in place in a code
+    cache runs as written after the sync, each way the JIT makes it
+    (`a64-jit-icache.h`). Exit 0 when all pass.
   - `tests/jit/dumpcmp.py A B` compares two `SS_JIT_DUMP` files, host
     addresses apart.
 - The JIT's sources are `a64-jit*.cpp` in `kpx_cpu/src/cpu/jit/aarch64`;
