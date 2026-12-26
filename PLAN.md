@@ -5956,6 +5956,8 @@ virtual desktops.
 - **Quiet threshold** (2026-12-11): the compare and the window-order read
   slow down only after 10 s with no input and no change.
 - **JIT:** off by default.
+- **Shared folder** (2026-12-25): none by default; a VM shares a host
+  folder only when its prefs name one with `extfs` (upstream: `/`).
 - **Repository** (2026-12-10): GitHub ibraud/SheepRazor, public, with
   Actions off, immutable releases, and rulesets protecting `main` and `v*`
   tags. Release notes list only what changed since the previous tag.
