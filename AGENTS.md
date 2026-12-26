@@ -1332,7 +1332,9 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     everything from 0 to 0x60000000, so an access between the end of
     the RAM and the ROM does not fault there, in either mode.
   - Stepping over an access means decoding the host instruction that
-    made it. On x86 hosts the handler knows the integer moves and the SSE
+    made it. On x86 hosts the handler knows the integer moves, of a
+    register or of a constant (the dyngen ops' dcbz on macOS x86-64 and
+    32-bit Windows; since 2026-12-25), and the SSE
     moves (a guest FP or AltiVec store is a `movsd`, `movups` or
     `movdqa`); a vector load is stepped over on Linux x86-64 only. An
     instruction it does not know prints `SIGSEGV: the access to ADDRESS
