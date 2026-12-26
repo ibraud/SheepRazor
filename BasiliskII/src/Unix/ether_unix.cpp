@@ -159,6 +159,15 @@ static int slirp_frame_have = 0;			// Bytes of it read so far
 #ifdef HAVE_LIBVDEPLUG
 static VDECONN *vde_conn;
 #endif
+
+// A frame the guest had no memory for (ether_dispatch_packet() returned
+// false; SheepShaver's ether.cpp says when), given again after a pause
+static uint8 held_frame[1516];
+static int held_frame_length = 0;			// 0: none held
+static int held_frame_tries = 0;
+static const int HELD_FRAME_PAUSE_USEC = 2000;
+static const int HELD_FRAME_MAX_TRIES = 250;	// half a second, then it is dropped
+
 #ifdef SHEEPSHAVER
 static bool net_open = false;				// Flag: initialization succeeded, network device open
 static uint8 ether_addr[6];					// Our Ethernet address
@@ -740,7 +749,7 @@ static inline int ether_arg_to_buffer(uint32 wds, uint8 *p)
 }
 
 // Dispatch packet to protocol handler
-static void ether_dispatch_packet(uint32 p, uint32 length)
+static bool ether_dispatch_packet(uint32 p, uint32 length)
 {
 	// Get packet type
 	uint16 type = ReadMacInt16(p + 12);
@@ -748,12 +757,12 @@ static void ether_dispatch_packet(uint32 p, uint32 length)
 	// Look for protocol
 	uint16 search_type = (type <= 1500 ? 0 : type);
 	if (net_protocols.find(search_type) == net_protocols.end())
-		return;
+		return true;
 	uint32 handler = net_protocols[search_type];
 
 	// No default handler
 	if (handler == 0)
-		return;
+		return true;
 
 	// Copy header to RHA
 	Mac2Mac_memcpy(ether_data + ed_RHA, p, 14);
@@ -768,6 +777,7 @@ static void ether_dispatch_packet(uint32 p, uint32 length)
 	r.a[4] = ether_data + ed_ReadPacket;			// Pointer to ReadPacket/ReadRest routines
 	D(bug(" calling protocol handler %08x, type %08x, length %08x, data %08x, rha %08x, read_packet %08x\n", handler, r.d[0], r.d[1], r.a[0], r.a[3], r.a[4]));
 	Execute68k(handler, &r);
+	return true;
 }
 
 // Ethernet interrupt
@@ -1098,6 +1108,20 @@ static void *receive_func(void *arg)
 {
 	for (;;) {
 
+		// A frame the guest had no memory for goes again after a pause.
+		// The interrupt that gave it last is over (int_ack), so it is ours
+		if (held_frame_length > 0) {
+			Delay_usec(HELD_FRAME_PAUSE_USEC);
+			if (!ether_driver_opened) {
+				held_frame_length = 0;
+				continue;
+			}
+			SetInterruptFlag(INTFLAG_ETHER);
+			TriggerInterrupt();
+			sem_wait(&int_ack);
+			continue;
+		}
+
 		// Wait for packets to arrive
 #if USE_POLL
 		struct pollfd pf[2] = {{fd, POLLIN, 0}, {udp_fd, POLLIN, 0}};
@@ -1176,6 +1200,23 @@ void ether_do_interrupt(void)
 	// Read packets from the Ethernet device
 	if (fd < 0)
 		return;
+
+	// First the frame the guest had no memory for last time
+	if (held_frame_length > 0) {
+		Host2Mac_memcpy(packet, held_frame, held_frame_length);
+		if (!ether_dispatch_packet(packet, held_frame_length) && ++held_frame_tries < HELD_FRAME_MAX_TRIES)
+			return;
+		if (held_frame_tries >= HELD_FRAME_MAX_TRIES) {
+			static bool said = false;
+			if (!said) {
+				said = true;
+				printf("WARNING: Ethernet: the guest had no memory for a received frame for %d ms; it is lost\n", HELD_FRAME_PAUSE_USEC * HELD_FRAME_MAX_TRIES / 1000);
+			}
+		}
+		held_frame_length = 0;
+		held_frame_tries = 0;
+	}
+
 	for (;;) {
 
 #ifdef ENABLE_MACOSX_ETHERHELPER
@@ -1230,8 +1271,15 @@ void ether_do_interrupt(void)
 			}
 #endif
 
-			// Dispatch packet
-			ether_dispatch_packet(p, length);
+			// Dispatch packet; one the guest has no memory for waits
+			if (!ether_dispatch_packet(p, length)) {
+				if ((size_t)length > sizeof(held_frame))
+					length = sizeof(held_frame);
+				Mac2Host_memcpy(held_frame, p, length);
+				held_frame_length = length;
+				held_frame_tries = 0;
+				break;
+			}
 		}
 	}
 }
