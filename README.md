@@ -220,7 +220,9 @@ What has been tried on 9.1 to 9.2.2, and what has not:
 
 - **Starting up:** 9.2.2 reaches the Finder with and without the JIT on
   macOS (Apple silicon), on Windows (64-bit and 32-bit) and on Linux
-  (arm64; x86-64 without the JIT). Shut Down and Restart work.
+  (arm64; x86-64 without the JIT). Shut Down and Restart work. On an
+  Intel Mac, 9.1 to 9.2.2 do not start yet: the emulator quits about a
+  second in (found under Rosetta 2, where 9.0.4 boots).
 - **Sound** plays through the system's own Built-in output. Sound input
   is not done. The Sound control panel's Output tab says "No settings for
   this device".

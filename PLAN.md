@@ -259,7 +259,7 @@ Guest displays mirror the host displays, in number and size.
 | Host | State |
 |---|---|
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
-| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs too, since 2026-12-22); no Intel Mac has run it. |
+| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs too, since 2026-12-22); no Intel Mac has run it. Under Rosetta 2, 9.0.4 boots with and without the JIT, and 9.1 to 9.2.2 do not start (2026-12-25; Open faults). |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
 | Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled, FP arithmetic included (2026-12-22). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
 | Linux on X11 | x86-64: 9.0.4 and 9.2.2 boot with no display, with and without the dyngen JIT, on a stock kernel (2026-12-22); no display tried. AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
@@ -911,7 +911,7 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   program interrupt delivered to the guest (a debugger's trap, mfsr and other supervisor
   instructions in user code); nothing seen needs one.
 - Guest faults on macOS x86-64 with the dyngen JIT (found 2026-12-24,
-  under Rosetta 2; the host has not run a guest). A vector load made by
+  under Rosetta 2, before the host had run a guest). A vector load made by
   compiled code (lvx) cannot be stepped over on x86 hosts other than
   Linux x86-64, so the emulator ends at one. (Until 2026-12-25 the
   templates there took every guest address from 0x5fffe000 up as one in
@@ -924,6 +924,16 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   what it does not know to the handler. With the AArch64 JIT a bad
   access counts once for each byte where the helper's access is made
   byte by byte (`vm.hpp`), and its pc is the block's first instruction.
+- Mac OS 9.1 to 9.2.2 do not start on macOS x86-64, with or without the
+  JIT (2026-12-25, under Rosetta 2; a build of main the same). The
+  emulator leaves with status 0 about 1 s in, before the guest runs, with
+  `NewWorld: cannot detach the second kernel page: Invalid argument` and
+  `the pseudo-kernel could not start`. There the kernel pages are arrays
+  in the emulator (`gKernelData`, `main_unix.cpp`), but `pk_unalias_irp`
+  (`newworld/pk_map.cpp`) takes them for shared memory and calls `shmdt`.
+  The dyngen templates' `TRANS_RAX` and `TRANS_RDX` also send both pages
+  to `gKernelData`. 9.0.4 boots there, with and without the JIT. To do:
+  `fix/macos-x64-newworld-kernel-page`.
 - Seamless mode on Windows has had no real input; clicks may land wrongly.
   Open since #6.
 - Host windows on Windows are unchecked since the merge of main: in
@@ -980,7 +990,7 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   project asks for macOS 10.7, which Xcode refuses, and wraps a Unix build
   that includes `SDL.h` (not SDL 3's) and is named SheepRazor now. 2026-12-25.
 - No Intel or universal macOS build (an x86_64 one passes the instruction
-  tests under Rosetta); no run on macOS before 27.
+  tests under Rosetta, and boots 9.0.4 there); no run on macOS before 27.
 - Without the JIT (the default), floating point is slower than in v0.1.0.
   AltiVec Fractal Carbon with AltiVec on gives 133 MFLOPS against 1,448,
   and with it off 190 against 260 (scalar FP). 2026-12-12. Draft #32

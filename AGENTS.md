@@ -25,7 +25,7 @@ Read these alongside this file:
 | Host | State |
 |---|---|
 | macOS on Apple silicon | Main platform. Every feature is built and tested here. Mac OS 9.0.4 and 9.2.2 boot with and without the JIT, in window and seamless mode. |
-| macOS on Intel | Upstream supports it. The released macOS app is universal. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon, on the interpreter and the dyngen JIT (2026-12-22); not run on Intel hardware or with a guest. |
+| macOS on Intel | Upstream supports it. The released macOS app is universal. An x86_64 build passes the instruction tests under Rosetta 2 on Apple silicon, on the interpreter and the dyngen JIT (2026-12-22). Under Rosetta 2, Mac OS 9.0.4 reaches the Finder and shuts down with and without the JIT (2026-12-25). Mac OS 9.1 to 9.2.2 do not start there: the emulator leaves after about 1 s with `NewWorld: cannot detach the second kernel page` (PLAN.md, Open faults). Not run on Intel hardware. |
 | Linux on AArch64 | Built and booted on a Raspberry Pi 5 (Debian 13), with and without the JIT, in window mode on X11 (under Xvfb), on Wayland and XWayland (in a headless labwc), and with no display. Sound (PipeWire), slirp networking, RAVE and OpenGL (on the GPU through Vulkan) work there. Not tried on a physical display; seamless mode not tried. See PLAN.md, "Host platforms". |
 | Linux on x86-64 | Built and booted on Arch Linux (GCC 16) and on WSL2 Ubuntu 24.04 (GCC 13), with no display: 9.0.4 and 9.2.2 reach the desktop with and without the dyngen JIT, which runs on a stock kernel with `./configure`'s defaults (2026-12-22; Build, Linux). On the first, 9.2.2 fails as the Finder starts in about 1 start in 30, with or without the JIT (PLAN.md, Open faults). The instruction tests pass on the interpreter and the dyngen JIT (2026-12-22). Not tried on a display. |
 | Windows (MinGW, 32-bit) | Built and run on Windows 11 on 2026-12-08: a guest ran, and RAVE drew through Direct3D 12 and Vulkan (PLAN.md, "Host platforms"). The build produces `SheepRazor.exe`; on 2026-12-10 it booted 9.0.4 there in window mode and in seamless mode. The instruction tests pass there on the interpreter and the dyngen JIT (2026-12-12). Mac OS 9.2.2 boots there with and without the JIT, in window and seamless mode (2026-12-21, over SSH). |
@@ -46,7 +46,8 @@ to them; the emulator sees which kind it was given and, for the later
 kind, stands in for the ROM's NanoKernel with its pseudo-kernel and
 provides the sound hardware those systems drive (PLAN.md, "NewWorld ROMs
 and Mac OS 9.2.2"). 9.2.2 reaches the Finder with and without the JIT on
-every host in the table that has run a guest. Seamless mode reads the
+every host in the table that has run a guest, except macOS on Intel,
+where 9.1 to 9.2.2 do not start yet. Seamless mode reads the
 guest's own window structures, which were worked out on 9.0.4. On 9.2.2
 it starts and follows the Finder's windows in hidden test runs; it has
 not been used by hand there. "Guest setup" below says what else has and
