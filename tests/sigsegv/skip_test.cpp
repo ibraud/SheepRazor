@@ -20,7 +20,8 @@
  *  code made at run time:
  *
  *    - a store is stepped over, and nothing but the instruction pointer
- *      changes;
+ *      changes (the SSE moves, and since 2026-12-25 the moves of a
+ *      constant into memory, which the dyngen ops' dcbz makes);
  *    - a load is stepped over and leaves 0 in its XMM register;
  *    - an instruction the skipper does not know ends the process at the
  *      fault, as before, but with a line on standard error that names the
@@ -65,7 +66,7 @@ struct insn {
 	int kind;
 	int xmm;			// The register, for a load
 	int len;
-	unsigned char bytes[10];
+	unsigned char bytes[12];
 };
 
 // The address is in rdi (and rbx, r10 for the forms that use them)
@@ -90,6 +91,14 @@ static const insn insns[] = {
 	{ "movntps %xmm7,(%rdi)",			STORE, 7, 3, { 0x0f, 0x2b, 0x3f } },
 	{ "movnti %eax,(%rdi)",				STORE, 0, 3, { 0x0f, 0xc3, 0x07 } },
 	{ "mov %eax,(%rdi)",				STORE, 0, 2, { 0x89, 0x07 } },
+	{ "movq $0,(%rdi)",					STORE, 0, 7, { 0x48, 0xc7, 0x07, 0x00, 0x00, 0x00, 0x00 } },
+	{ "movq $0,0x18(%rbx)",				STORE, 0, 8, { 0x48, 0xc7, 0x43, 0x18, 0x00, 0x00, 0x00, 0x00 } },
+	{ "movq $-1,0x100(%rbx)",			STORE, 0, 11, { 0x48, 0xc7, 0x83, 0x00, 0x01, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff } },
+	{ "movl $0x11223344,(%rdi)",			STORE, 0, 6, { 0xc7, 0x07, 0x44, 0x33, 0x22, 0x11 } },
+	{ "movl $0,8(%rdi,%r10,1)",			STORE, 0, 9, { 0x42, 0xc7, 0x44, 0x17, 0x08, 0x00, 0x00, 0x00, 0x00 } },
+	{ "movw $0x1234,(%rdi)",				STORE, 0, 5, { 0x66, 0xc7, 0x07, 0x34, 0x12 } },
+	{ "movb $0x12,(%rdi)",				STORE, 0, 3, { 0xc6, 0x07, 0x12 } },
+	{ "movb $0x12,0x10(%rbx)",			STORE, 0, 4, { 0xc6, 0x43, 0x10, 0x12 } },
 	{ "movdqa (%rdi),%xmm4",			LOAD, 4, 4, { 0x66, 0x0f, 0x6f, 0x27 } },
 	{ "movdqa (%rdi),%xmm12",			LOAD, 12, 5, { 0x66, 0x44, 0x0f, 0x6f, 0x27 } },
 	{ "movdqu 0x100(%rbx),%xmm1",		LOAD, 1, 8, { 0xf3, 0x0f, 0x6f, 0x8b, 0x00, 0x01, 0x00, 0x00 } },

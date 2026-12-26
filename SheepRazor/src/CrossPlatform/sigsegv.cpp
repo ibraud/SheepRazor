@@ -1302,6 +1302,20 @@ static bool ix86_skip_instruction(SIGSEGV_REGISTER_TYPE * regs)
 		}
 		len += 1 + op_len + ix86_step_over_modrm(eip + op_len);
 		break;
+	// A constant into memory, as the dyngen ops' dcbz makes its zeros
+	// (movq $0 on x86-64, movl $0 on x86). The ModR/M reg field is part
+	// of the opcode (/0), and the constant follows the operand: 1 byte,
+	// else 2 with 66, else 4 (also with REX.W, which sign-extends it).
+	case 0xc6: // MOV r/m8, imm8
+		transfer_size = SIZE_BYTE;
+		// fall through
+	case 0xc7: // MOV r/m32, imm32 (or 16-bit operation)
+		if (rep_prefix || (eip[1] & 0x38) != 0 || (eip[1] & 0xc0) == 0xc0)
+			break;
+		transfer_type = SIGSEGV_TRANSFER_STORE;
+		len += 2 + ix86_step_over_modrm(eip + 1)
+			+ (transfer_size == SIZE_BYTE ? 1 : transfer_size == SIZE_WORD ? 2 : 4);
+		break;
 	}
 	if (target_size == SIZE_UNKNOWN)
 		target_size = transfer_size;

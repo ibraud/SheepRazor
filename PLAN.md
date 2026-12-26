@@ -706,7 +706,10 @@ were; `tests/sigsegv` runs on macOS too. Found on the way,
 not changed: on 64-bit Windows the guest can read and
 write everything from 0 to 0x60000000, so an access between the RAM and
 the ROM does not fault there. What was run and the one fault left are
-under Open faults.
+under Open faults. The x86 skipper now also steps over a move of a
+constant into memory, as the dyngen ops' dcbz writes its zeros on
+macOS x86-64 and 32-bit Windows: a dcbz outside memory under that JIT
+ended the emulator (`fix/x86-skip-mov-imm`, 2026-12-25).
 
 **Core hooks** (`fix/core-hooks`). The core reaches the pseudo-kernel,
 the sound hardware and seamless mode through two tables
