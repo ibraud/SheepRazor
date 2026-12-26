@@ -375,6 +375,8 @@ void ContextDelete(Context *c)
 		gpu::TargetDelete(c->target);
 	if (c->stipple_texture)
 		gpu::TextureDelete(c->stipple_texture);
+	if (c->picture_texture)
+		gpu::TextureDelete(c->picture_texture);
 	delete c;
 }
 

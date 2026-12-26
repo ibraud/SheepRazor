@@ -255,14 +255,65 @@ static void zoomed_rect(const Context *c, int w, int h, float &x0, float &y0, fl
 	y1 = y0 + h * zy;
 }
 
+// Small pictures share a texture. glBitmap's, and glDrawPixels' and
+// glCopyPixels' at a zoom of 1, of up to PICTURE_MOST pixels a side go
+// side by side into one texture of the context's, in rows, each into
+// texels that nothing has drawn from yet (gpu::TextureUpdateFresh). So a
+// call makes no texture and waits for no draw, and a row of them goes to
+// the GPU as one upload: nothing is put below a picture shorter than its
+// row, where that upload writes 0. When the texture is full
+// the next picture starts another, and the old one goes once the draws
+// that use it have gone (gpu::TextureDelete). Unzoomed, every fragment
+// samples the centre of a texel, as in a texture of the picture's size,
+// so the pixels are the same. A zoomed picture, and one drawn as the
+// texture itself (draw_plain), keeps a texture of its own.
+const int PICTURE_SIDE = 1024, PICTURE_MOST = 256;
+
+struct PicturePlace {
+	void *texture;
+	int x, y;			// The texel of the picture's first pixel
+};
+
+// The picture of w by h into the context's texture: false if it is to
+// have a texture of its own
+static bool picture_place(Context *c, int w, int h, const uint32 *image, PicturePlace &at)
+{
+	if (w > PICTURE_MOST || h > PICTURE_MOST)
+		return false;
+	if (c->picture_x + w > PICTURE_SIDE) {
+		c->picture_x = 0;
+		c->picture_y += c->picture_row;
+		c->picture_row = 0;
+	}
+	if (!c->picture_texture || c->picture_y + h > PICTURE_SIDE) {
+		if (c->picture_texture)
+			gpu::TextureDelete(c->picture_texture);
+		c->picture_texture = gpu::TextureNewLevels(PICTURE_SIDE, PICTURE_SIDE, 1);
+		c->picture_x = c->picture_y = c->picture_row = 0;
+		if (!c->picture_texture)
+			return false;
+	}
+	at.texture = c->picture_texture;
+	at.x = c->picture_x;
+	at.y = c->picture_y;
+	gpu::TextureUpdateFresh(at.texture, at.x, at.y, w, h, image);
+	c->picture_x += w;
+	if (h > c->picture_row)
+		c->picture_row = h;
+	return true;
+}
+
 // The fragments of a pixel rectangle (OpenGL 1.2.1, 3.6.4 and 3.7): the
 // window pixels from (x0, y0) to (x1, y1), y up, under the picture 'tex',
 // which the engine lays over them (gpu::State::image). Each fragment has
 // the raster position's depth, texture coordinates and fog, and goes
 // through texturing, fog and the tests in s like a fragment of a polygon.
 // A mask (glBitmap) leaves the fragments where its alpha is set, in the
-// raster colour; otherwise the picture's pixels are the colours.
-static void draw_fragments(Context *c, gpu::State &s, const Env &env, void *tex, bool mask, float x0, float y0, float x1, float y1)
+// raster colour; otherwise the picture's pixels are the colours. 'at' is
+// where an unzoomed picture lies in the context's texture, or NULL where
+// the picture is all of 'tex'.
+static void draw_fragments(Context *c, gpu::State &s, const Env &env, void *tex, bool mask, float x0, float y0, float x1, float y1,
+	const PicturePlace *at = NULL)
 {
 	const Attribs &a = c->a;
 	// The viewport does not clip pixels; the scissor box does
@@ -271,10 +322,19 @@ static void draw_fragments(Context *c, gpu::State &s, const Env &env, void *tex,
 	Env e = env;
 	float col[4] = {1, 1, 1, 1};
 	s.image = tex;
-	s.image_rect[0] = x0;
-	s.image_rect[1] = c->h - y0;
-	s.image_rect[2] = 1 / (x1 - x0);
-	s.image_rect[3] = -1 / (y1 - y0);
+	if (at) {
+		// A window pixel is a texel, and (x0, y0) is texel (at->x, at->y):
+		// every number here is exact
+		s.image_rect[0] = x0 - at->x;
+		s.image_rect[1] = c->h - y0 + at->y;
+		s.image_rect[2] = 1.0f / PICTURE_SIDE;
+		s.image_rect[3] = -1.0f / PICTURE_SIDE;
+	} else {
+		s.image_rect[0] = x0;
+		s.image_rect[1] = c->h - y0;
+		s.image_rect[2] = 1 / (x1 - x0);
+		s.image_rect[3] = -1 / (y1 - y0);
+	}
 	if (mask) {
 		s.image_mode = gpu::IMAGE_MASK;
 		memcpy(col, a.raster_color, sizeof(col));
@@ -349,7 +409,10 @@ static void draw_image(Context *c, int w, int h, const uint32 *image)
 {
 	if (c->a.zoom[0] == 0 || c->a.zoom[1] == 0)
 		return;
-	void *tex = gpu::TextureNew(w, h, image);
+	const bool units = gpu::TextureUnits() >= 2;
+	PicturePlace at;
+	const bool placed = units && c->a.zoom[0] == 1 && c->a.zoom[1] == 1 && picture_place(c, w, h, image, at);
+	void *tex = placed ? at.texture : gpu::TextureNew(w, h, image);
 	if (!tex)
 		return;
 	gpu::State s;
@@ -357,15 +420,16 @@ static void draw_image(Context *c, int w, int h, const uint32 *image)
 	if (make_state(c, s, env)) {
 		float x0, y0, x1, y1;
 		zoomed_rect(c, w, h, x0, y0, x1, y1);
-		if (gpu::TextureUnits() >= 2)
-			draw_fragments(c, s, env, tex, false, x0, y0, x1, y1);
+		if (units)
+			draw_fragments(c, s, env, tex, false, x0, y0, x1, y1, placed ? &at : NULL);
 		else {
 			const float white4[4] = {1, 1, 1, 1}, white3[3] = {1, 1, 1};
 			s.tex_op = 0;
 			draw_plain(c, s, tex, x0, y0, x1, y1, white4, white3, raster_sum(c, env));
 		}
 	}
-	gpu::TextureDelete(tex);
+	if (!placed)
+		gpu::TextureDelete(tex);
 }
 
 // Colours as floats into 0xAARRGGBB
@@ -514,14 +578,16 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 	std::vector<uint32> image(w * h);
 	for (int i = 0; i < w * h; i++)
 		image[i] = cov[i] ? 0xffffffffu : 0x00ffffffu;
-	void *tex = gpu::TextureNew(w, h, &image[0]);
+	PicturePlace at;
+	const bool placed = !plain && picture_place(c, w, h, &image[0], at);
+	void *tex = placed ? at.texture : gpu::TextureNew(w, h, &image[0]);
 	if (!tex)
 		return true;
 	// The pixel the origin is in, not the nearest one
 	const float x0 = floorf(c->a.raster_pos[0] - xorig);
 	const float y0 = floorf(c->a.raster_pos[1] - yorig);
 	if (!plain)
-		draw_fragments(c, s, env, tex, true, x0, y0, x0 + w, y0 + h);
+		draw_fragments(c, s, env, tex, true, x0, y0, x0 + w, y0 + h, placed ? &at : NULL);
 	else {
 		// Where a bit is clear the alpha is zero, and the shader discards it
 		const float col[4] = {1, 1, 1, ra}, *kd = c->a.raster_color;
@@ -530,7 +596,8 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 		s.alpha_ref = 0;
 		draw_plain(c, s, tex, x0, y0, x0 + w, y0 + h, col, kd, raster_sum(c, env));
 	}
-	gpu::TextureDelete(tex);
+	if (!placed)
+		gpu::TextureDelete(tex);
 	return true;
 }
 

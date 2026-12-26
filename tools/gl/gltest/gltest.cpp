@@ -20,6 +20,9 @@
  *  pixel, ten ways: plain, depth-tested, textured, blended, and with the
  *  features that need more of the fragment shader (a combiner, a 3D
  *  texture, the colour sum, a logic op, the stipple, polygon smoothing).
+ *  "gltest waits [CALLS] [NAME]" times read-backs, swaps, small pictures
+ *  and re-specified textures in a window of the screen's size: the cases
+ *  with NAME in their names, or all.
  *  "gltest early" draws only the texture environments' cases, straight
  *  after the context was made: the combiners' shader may still be in the
  *  making then, and the draws wait for it.
@@ -42,6 +45,7 @@
 
 #include <math.h>
 #include <initializer_list>
+#include <algorithm>
 #include <vector>
 
 // --- The pretend guest ---
@@ -1282,6 +1286,65 @@ static void raster_tests()
 	expect_pixel("depth: the quad shows through the clear bits", 51, 30, 0x0000ff);
 	expect_pixel("...and the glyph's set bit stays in front", 50, 30, 0x00ff00);
 
+	// Many small pictures in one frame, read only at the end: more than one texture's worth
+	// of them (the emulator puts them side by side, about 4096 of 16 by 16 to a texture). Each
+	// is a gradient that names its call. Cells 0 to 14 have their last picture before the
+	// 4096th call, cell 15 after it; in turn with cell 15, a 37 by 29 picture, which leaves
+	// the ends of the rows over, goes at the top right under it.
+	clear(0, 0, 0);
+	const uint32 cellpic = alloc(16 * 16 * 4), oddpic = alloc(37 * 29 * 4);
+	auto paint = [](uint32 at, int w, int h, int n) {
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++) {
+				const uint32 p = at + 4 * (y * w + x);
+				WriteMacInt8(p, (uint8)(n * 37));
+				WriteMacInt8(p + 1, (uint8)(x * 6));
+				WriteMacInt8(p + 2, (uint8)(y * 8));
+				WriteMacInt8(p + 3, 255);
+			}
+	};
+	int last[16] = {0}, odd_last = -1;
+	for (int n = 0; n < 4400; n++) {
+		const int cell = n < 4096 ? n % 15 : 15;
+		if (n >= 4096 && n % 3 == 0) {
+			paint(oddpic, 37, 29, n);
+			C(glRasterPos2i, 27, 35);
+			C(glDrawPixels, 37, 29, GL_RGBA, GL_UNSIGNED_BYTE, oddpic);
+			odd_last = n;
+		}
+		paint(cellpic, 16, 16, n);
+		C(glRasterPos2i, (cell % 4) * 16, (cell / 4) * 16);
+		C(glDrawPixels, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, cellpic);
+		last[cell] = n;
+	}
+	bool cells_ok = true;
+	int cells_checked = 0;
+	for (int cell = 0; cell < 16; cell++) {
+		const int x = (cell % 4) * 16, y = (cell / 4) * 16;
+		if (cell != 15 && x + 15 >= 27 && y + 15 >= 35)
+			continue;			// Under the 37 by 29 picture
+		const int px[3][2] = {{0, 0}, {15, 0}, {7, 15}};
+		for (int k = 0; k < 3; k++) {
+			const uint32 want = (uint32)(uint8)(last[cell] * 37) << 16 | (px[k][0] * 6) << 8 | px[k][1] * 8;
+			cells_checked++;
+			if (read_pixel(x + px[k][0], y + px[k][1]) != want) {
+				printf("      cell %d pixel %d,%d: %06x, wanted %06x\n", cell, px[k][0], px[k][1],
+					read_pixel(x + px[k][0], y + px[k][1]), want);
+				cells_ok = false;
+			}
+		}
+	}
+	checks++;
+	if (!cells_ok)
+		failures++;
+	printf("%s  %d small pictures in a frame: %d pixels of the last in each cell\n", cells_ok ? "ok  " : "FAIL",
+		4400, cells_checked);
+	// Its pixels outside cell 15: the first, its first in the top row, and its 21st in the 13th
+	const uint32 odd_red = (uint32)(uint8)(odd_last * 37) << 16;
+	expect_pixel("...the 37 by 29 picture's first pixel", 27, 35, odd_red);
+	expect_pixel("...its top left", 27, 63, odd_red | 28 * 8);
+	expect_pixel("...and one inside", 47, 47, odd_red | (20 * 6) << 8 | 12 * 8);
+
 	C(glColor3f, 1, 1, 1);
 	C(glPixelZoom, 1.0f, 1.0f);
 	reset_state();
@@ -1516,6 +1579,16 @@ static void pixel_fragment_tests()
 	expect_near("...row 0 comes again at window row 32", 11, 32, 0x0000ff);
 	expect_near("...row 31 below it", 10, 31, 0x000000);
 	expect_near("...row 31, an odd pixel", 11, 31, 0x0000ff);
+	// A new pattern before anything is read: what was drawn with the old one keeps it
+	clear(0, 0, 0);
+	quad(8, 8, 20, 40);
+	const uint32 empty = alloc(128);
+	for (int i = 0; i < 128; i++)
+		WriteMacInt8(empty + i, 0);
+	C(glPolygonStipple, empty);
+	quad(24, 8, 40, 40);
+	expect_near("a new pattern: the quad drawn before keeps the old one", 10, 10, 0x0000ff);
+	expect_near("...the quad after has the new one", 26, 10, 0x000000);
 	C(glColor4f, 1.0, 1.0, 1.0, 1.0);
 	C(glDisable, GL_POLYGON_STIPPLE);
 	clear(0, 0, 0);
@@ -3069,6 +3142,112 @@ static void binds_bench(uint32 ctx, const Port &win, int textures, int draws, in
 	}
 }
 
+// --- What one meeting with the GPU costs ---
+
+static const char *waits_only = NULL;	// Only the cases whose names have this in them
+
+template <class Before, class Call>
+static void waits_case(const char *what, int calls, Before before, Call call)
+{
+	if (waits_only && !strstr(what, waits_only))
+		return;
+	std::vector<double> t;
+	for (int i = 0; i < calls; i++) {
+		before();
+		const double t0 = now_ms();
+		call();
+		t.push_back((now_ms() - t0) * 1000);
+	}
+	std::sort(t.begin(), t.end());
+	printf("waits %-44s median %8.1f us, least %8.1f us\n", what, t[t.size() / 2], t[0]);
+}
+
+static void waits_triangle()
+{
+	C(glBegin, GL_TRIANGLES);
+	C(glVertex2f, -0.5f, -0.5f);
+	C(glVertex2f, 0.5f, -0.5f);
+	C(glVertex2f, 0, 0.5f);
+	C(glEnd);
+}
+
+// "gltest waits [CALLS]": read-backs and swaps in a window of the screen's
+// size, as the OpenGL benchmark's (tools/gl/glbench.py), each timed CALLS
+// times; the median and the least, in microseconds
+static void waits_bench(uint32 ctx, int calls)
+{
+	Port big = make_port(0, 0, SW, SH);
+	C(aglSetDrawable, ctx, big.port);
+	C(glViewport, 0, 0, SW, SH);
+	reset_state();
+	const uint32 px = alloc(SW * SH * 4);
+	auto none = [] {};
+	waits_case("glReadPixels 1 by 1, after a triangle", calls, waits_triangle,
+		[px] { C(glReadPixels, SW / 2, SH / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px); });
+	waits_case("glReadPixels 16 by 16, nothing drawn", calls, none,
+		[px] { C(glReadPixels, 0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px); });
+	waits_case("glReadPixels of the window, after a triangle", calls, waits_triangle,
+		[px] { C(glReadPixels, 0, 0, SW, SH, GL_RGBA, GL_UNSIGNED_BYTE, px); });
+	waits_case("glFinish, after a triangle", calls, waits_triangle, [] { C(glFinish); });
+	waits_case("aglSwapBuffers, nothing drawn", calls, none, [ctx] { C(aglSwapBuffers, ctx); });
+	waits_case("aglSwapBuffers, after a triangle", calls, waits_triangle, [ctx] { C(aglSwapBuffers, ctx); });
+
+	// What the CPU does for small pictures and re-specified textures: the
+	// calls and a glFlush, which sends them and waits for nothing
+	const uint32 bits = alloc(256 * 256 * 4);
+	for (int i = 0; i < 256 * 256 * 4; i++)
+		WriteMacInt8(bits + i, (uint8)(i * 7));
+	auto flush = [] { C(glFlush); };
+	// Then the same, read back: what the GPU takes for it too
+	for (int wait = 0; wait < 2; wait++) {
+		auto end = [wait, px] {
+			if (wait)
+				C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+			else
+				C(glFlush);
+		};
+		const char *how = wait ? "and a glReadPixels of 1 by 1" : "and glFlush";
+		char name[80];
+		snprintf(name, sizeof(name), "64 glBitmap of 8 by 8, %s", how);
+		waits_case(name, calls, flush, [bits, end] {
+			C(glRasterPos2f, -0.9f, -0.9f);
+			for (int i = 0; i < 64; i++)
+				C(glBitmap, 8, 8, 0.0f, 0.0f, 9.0f, 0.0f, bits);
+			end();
+		});
+		snprintf(name, sizeof(name), "64 glDrawPixels of 16 by 16, %s", how);
+		waits_case(name, calls, flush, [bits, end] {
+			for (int i = 0; i < 64; i++) {
+				C(glRasterPos2f, -0.9f + 0.02f * (i & 31), -0.9f);
+				C(glDrawPixels, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, bits);
+			}
+			end();
+		});
+		const uint32 tex = texture(256, 256, {{0xc0c0c0ff}});
+		C(glEnable, GL_TEXTURE_2D);
+		snprintf(name, sizeof(name), "glTexImage2D of 256 by 256, a triangle, %s", how);
+		waits_case(name, calls, flush, [bits, tex, end] {
+			C(glBindTexture, GL_TEXTURE_2D, tex);
+			C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, bits);
+			waits_triangle();
+			end();
+		});
+		C(glDisable, GL_TEXTURE_2D);
+	}
+	// What the GPU keeps up with: 16 in a row, each without a wait, then one
+	const uint32 tex = texture(256, 256, {{0xc0c0c0ff}});
+	C(glEnable, GL_TEXTURE_2D);
+	waits_case("16 glTexImage2D of 256 by 256, each with a triangle, and a glReadPixels of 1 by 1", calls / 4, flush, [bits, tex, px] {
+		C(glBindTexture, GL_TEXTURE_2D, tex);
+		for (int i = 0; i < 16; i++) {
+			C(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, bits);
+			waits_triangle();
+		}
+		C(glReadPixels, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	});
+	C(glDisable, GL_TEXTURE_2D);
+}
+
 int main(int argc, char **argv)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -3142,6 +3321,11 @@ int main(int argc, char **argv)
 	}
 	if (argc > 1 && strcmp(argv[1], "bench") == 0) {
 		bench(ctx, argc > 2 ? atoi(argv[2]) : 200);
+		return 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "waits") == 0) {
+		waits_only = argc > 3 ? argv[3] : NULL;
+		waits_bench(ctx, argc > 2 ? atoi(argv[2]) : 200);
 		return 0;
 	}
 	if (argc > 1 && strcmp(argv[1], "binds") == 0) {

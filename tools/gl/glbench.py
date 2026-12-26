@@ -409,13 +409,16 @@ def start(opts, work, image, log):
     copy(image, disk)
     rom = os.path.join(vm, "ROM")
     shutil.copyfile(opts.rom, rom)
+    # The shared folder: an empty one of the VM's, not the default "/"
+    shared = os.path.join(vm, "shared")
+    os.makedirs(shared)
     kind = host_kind()
     screen = opts.screen or ("seamless" if kind == "macos" else "win/%d/%d" % (max(640, opts.width), max(480, opts.height)))
     prefs = ["rom " + native(rom), "disk " + native(disk), "ramsize 268435456", "screen " + screen, "frameskip 1",
              "gfxaccel true", "nonet true", "nogui true", "nosound true", "idlewait true", "keyboardtype 5", "displays 1",
              "jit " + ("true" if opts.jit == "on" else "false"), "testctl %d" % opts.port,
              "opengl " + ("true" if opts.library == "ours" else "false"), "rave false",
-             "ignoresegv false", "ignoreillegal false"] + opts.prefs
+             "ignoresegv false", "ignoreillegal false", "extfs " + native(shared)] + opts.prefs
     with open(os.path.join(vm, "prefs"), "w") as f:
         f.write("\n".join(prefs) + "\n")
     env = dict(os.environ, SDL_AUDIO_DRIVER="dummy", SEAMLESS_DEBUG="space,nooverlay", SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0",

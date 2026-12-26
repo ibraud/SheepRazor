@@ -499,6 +499,9 @@ struct Context {
 	std::vector<int16> accum;			// The accumulation buffer: w * h * 4, top row first; empty until used
 	void *stipple_texture = NULL;		// The stipple pattern as a texture, made when first drawn with
 	uint32 stipple_sum = 0;				// and what pattern it holds
+	void *picture_texture = NULL;		// Small pictures of glBitmap and glDrawPixels side by side (gl_raster.cpp)
+	int picture_x = 0, picture_y = 0;	// where the next one goes in it,
+	int picture_row = 0;				// and the height of the row it goes in
 };
 
 
