@@ -244,6 +244,16 @@ x86_64* )
   ;;
 esac
 
+dnl The OpenGL, RAVE and GPU code (Makefile.in's GRAPHICS_OBJS) may use
+dnl SSE3, which every x86 host needs (main_windows.cpp checks), and on
+dnl 32-bit hosts computes in SSE instead of on the x87. The CPU core keeps
+dnl the x87: its results and the precompiled dyngen ops depend on it.
+case "$host_cpu" in
+i?86)   GRAPHICS_CXXFLAGS="-msse3 -mfpmath=sse" ;;
+x86_64) GRAPHICS_CXXFLAGS="-msse3" ;;
+*)      GRAPHICS_CXXFLAGS="" ;;
+esac
+
 dnl Enable JIT compiler, if possible
 USE_DYNGEN="no"
 USE_PREGENERATED_DYNGEN="no"
@@ -343,6 +353,7 @@ AC_SUBST(USE_DYNGEN)
 AC_SUBST(USE_PREGENERATED_DYNGEN)
 AC_SUBST(DYNGENSRCS)
 AC_SUBST(DYNGEN_OP_FLAGS)
+AC_SUBST(GRAPHICS_CXXFLAGS)
 AC_SUBST(HOST_CPPFLAGS)
 AC_SUBST(CPUSRCS)
 AC_SUBST(EXTRASRCS)
