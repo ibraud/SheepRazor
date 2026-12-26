@@ -30,21 +30,25 @@
 
 namespace gl {
 
-// Two triangles over window pixels (x0, y0) to (x1, y1), y up, of one colour and depth
+// Two triangles over window pixels (x0, y0) to (x1, y1), y up, of one colour
+// and depth. The vertices are written where they go: one made on the stack
+// and copied is read back in 16-byte pieces just after it was written in
+// 4-byte ones, which an x86 processor cannot forward from its stores, a
+// stall of some 12 cycles a piece (half again on a depth read with SSE).
 static void add_rect(const Context *c, std::vector<gpu::Vertex> &out, float x0, float y0, float x1, float y1, float z,
 	const float *rgba)
 {
 	const float xs[6] = {x0, x1, x1, x0, x1, x0}, ys[6] = {y0, y0, y1, y0, y1, y1};
-	gpu::Vertex v;
-	memset(&v, 0, sizeof(v));
-	v.z = z;
-	v.inv_w = 1;
-	v.r = rgba[0]; v.g = rgba[1]; v.b = rgba[2]; v.a = rgba[3];
-	v.kr = v.kg = v.kb = 1;
+	const size_t n = out.size();
+	out.resize(n + 6);				// Zeros
 	for (int i = 0; i < 6; i++) {
+		gpu::Vertex &v = out[n + i];
 		v.x = xs[i];
 		v.y = c->h - ys[i];
-		out.push_back(v);
+		v.z = z;
+		v.inv_w = 1;
+		v.r = rgba[0]; v.g = rgba[1]; v.b = rgba[2]; v.a = rgba[3];
+		v.kr = v.kg = v.kb = 1;
 	}
 }
 
