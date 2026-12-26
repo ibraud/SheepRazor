@@ -118,6 +118,7 @@
 #include "sigsegv.h"
 #include "sigregs.h"
 #include "rpc.h"
+#include "host_cpu_check.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -873,6 +874,21 @@ static void gui_activate (GtkApplication *app)
 }
 #endif
 #endif
+
+/*
+ *  A processor without what the build needs would stop on an illegal
+ *  instruction (host_cpu_check.h). This runs before the static
+ *  constructors of the other files, which on a 32-bit host can hold SSE2
+ *  stores, and so before main().
+ */
+
+__attribute__((constructor(101))) static void check_host_cpu(void)
+{
+	if (const char *missing = host_cpu_check()) {
+		fprintf(stderr, "ERROR: %s\n", missing);
+		exit(1);
+	}
+}
 
 int main(int argc, char **argv)
 {
