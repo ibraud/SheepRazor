@@ -217,8 +217,6 @@ char* vde_sock;
 
 #if defined(__APPLE__) && defined(__x86_64__) || defined(MEM_BULK)
 uint8 gZeroPage[0x3000], gKernelData[0x2000];
-#endif
-#ifdef MEM_BULK
 uint8 *volatile gKernelData2 = gKernelData;	// the second kernel page (vm.hpp)
 #endif
 
