@@ -6071,6 +6071,10 @@ virtual desktops.
 - **JIT:** off by default.
 - **Shared folder** (2026-12-25): none by default; a VM shares a host
   folder only when its prefs name one with `extfs` (upstream: `/`).
+- **x86 hosts** (2026-12-25): SSE3 is required. The OpenGL, RAVE and GPU
+  code is compiled for it, and with SSE2 arithmetic on 32-bit hosts; the
+  CPU core keeps its own flags. A processor without SSE3 is told so at
+  start (`host_cpu_check.h`).
 - **Repository** (2026-12-10): GitHub ibraud/SheepRazor, public, with
   Actions off, immutable releases, and rulesets protecting `main` and `v*`
   tags. Release notes list only what changed since the previous tag.

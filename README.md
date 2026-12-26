@@ -441,6 +441,11 @@ Testing
   be added to this repository.
 - To build: SDL3, GMP and MPFR. To run a download: see
   [Download](#download).
+- On an Intel Mac, or on Windows or Linux on an Intel or AMD processor:
+  SSE3. Intel's processors have it from the Pentium 4 of 2004 and the
+  Core of 2006 on, AMD's from the Athlon 64 of 2005 on, and every Intel
+  Mac has it; the Pentium M does not. Without it the emulator stops at
+  start and says so.
 
 ## Build
 
