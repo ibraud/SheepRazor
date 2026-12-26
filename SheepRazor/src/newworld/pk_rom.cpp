@@ -31,6 +31,7 @@
 
 static bool pk_active = false;
 static int trap_slots = PK_TRAP_SLOTS;
+static uint32 rom_base_at_start;			// ROMBase when the ROM was recognised, for the halt report
 static uint32 nk_version = 0x02280160;		// NanoKernelInfo version and size, from the ROM
 static uint32 pk_tick_task;					// the ROM's 60 Hz Time Manager task (tmAddr)
 static uint64 pk_tick_due;					// when the task is next due (GetTicks_usec; 0: never primed)
@@ -39,6 +40,7 @@ uint32 pk_emu_code(void) { return ROMBase + 0x400000 + (PK_EMU_CODE_OFS - 0x3000
 uint32 pk_dispatch_table(void) { return ROMBase + 0x480000; }
 uint32 pk_trap_table(void) { return pk_emu_code() + PK_TRAP_OFS; }
 int pk_trap_slots(void) { return trap_slots; }
+uint32 pk_rom_base_at_start(void) { return rom_base_at_start; }
 uint32 pk_nk_version_and_size(void) { return nk_version; }
 
 uint32 pk_rom32(uint32 ofs)
@@ -60,6 +62,7 @@ bool PkDetect(void)
 	core_hooks::SetNewWorldActive(pk_active);
 	if (!pk_active)
 		return false;
+	rom_base_at_start = ROMBase;
 
 	// The ROM's own NanoKernel stores its version and the size of its
 	// NanoKernelInfo with li r12,X; sth r12,0xfe4(r1) and 0xfe6(r1):

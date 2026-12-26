@@ -76,6 +76,7 @@ extern uint32 pk_emu_code(void);				// where the 68k emulator's code runs
 extern uint32 pk_dispatch_table(void);			// its opcode table
 extern uint32 pk_trap_table(void);				// its KCall trap table
 extern int pk_trap_slots(void);					// the slots the ROM's table has
+extern uint32 pk_rom_base_at_start(void);			// ROMBase when the ROM was recognised
 extern uint32 pk_nk_version_and_size(void);		// NanoKernelInfo's version and size word
 extern void pk_tick_task_reset(void);			// the ROM's 60 Hz task is not primed any more
 
