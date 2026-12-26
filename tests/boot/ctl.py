@@ -12,8 +12,8 @@
                               shut the guest down: the power key, then Return
                               (the dialog's default button is Shut Down),
                               again every 10 s; in between ask for the tick
-                              count and the current program without a
-                              pause, until the channel closes or SECS pass.
+                              count and the current program five times a
+                              second, until the channel closes or SECS pass.
                               With RECORD, write there a line "SECONDS TICKS
                               PROGRAM" (seconds since the first power key; the
                               program "-" when none is named) at each change
@@ -26,6 +26,8 @@ channel could not be reached. It talks to 127.0.0.1 only.
 import socket
 import sys
 import time
+
+POLL_PAUSE = 0.2	# seconds between the shut-down's questions
 
 
 def ask(port, lines):
@@ -100,7 +102,10 @@ def main():
         # The questions in between are those of a script that watches the
         # guest while it shuts down: the emulator must answer or refuse
         # each, whatever it has torn down by then. The channel serves one
-        # client at a time, so the keys go over the same connection.
+        # client at a time, so the keys go over the same connection. The
+        # pause between them keeps the client from asking as fast as the
+        # channel answers, which kept a host processor busy for the whole
+        # shut-down; five a second is still more than the record's one.
         start = time.time()
         end = start + float(args[0])
         record = open(args[1], "w", encoding="utf-8") if len(args) > 1 else None
@@ -141,6 +146,7 @@ def main():
                     if not a:
                         return 0
                     note(*decode(k, a))
+                    time.sleep(POLL_PAUSE)
         except OSError:
             pass
         return 0
