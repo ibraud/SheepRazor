@@ -8,7 +8,9 @@
  *  records the bytes it is given. Every byte noted must be invalidated at
  *  the sync. Past the ranges, only the granules written are, each run of
  *  neighbouring granules in one call; without a bitmap, the cache up to
- *  its high-water mark. Any host: run.sh written.
+ *  its high-water mark. The sync under one set of barriers makes the
+ *  same calls in each of its passes, the barriers between and after,
+ *  and nothing at all when nothing was written. Any host: run.sh written.
  */
 
 #include "a64-jit-written.h"
@@ -148,12 +150,67 @@ static void test_every_granule() {
 	jit_written_init(&w, NULL, 0, 12, false);
 }
 
+/* The note after the last range is the first in the bitmap; the ranges are
+ * still invalidated as noted */
+static void test_first_note_past_the_ranges() {
+	jit_written_set w = {};
+	jit_written_init(&w, base, SIZE, 7, true);
+	calls.clear();
+	for (int i = 0; i < JIT_WRITTEN_RANGES - 1; i++)
+		jit_written_note(&w, base + 0x40000 + i * 16, 8);
+	jit_written_note(&w, base + 0x500, 8);           /* the last range */
+	CHECK(!w.overflow, "the last range is not past the ranges");
+	jit_written_note(&w, base + 0x1ff8, 16);         /* past them: granules 0x3f and 0x40 */
+	CHECK(w.overflow && w.past == 1 && !w.whole, "one note past the ranges, in the bitmap");
+	jit_written_sync(&w, base + SIZE, record);
+	CHECK(calls.size() == JIT_WRITTEN_RANGES + 1, "%zu calls", calls.size());
+	if (calls.size() == JIT_WRITTEN_RANGES + 1) {
+		CHECK(calls[JIT_WRITTEN_RANGES - 1].off == 0x500 && calls[JIT_WRITTEN_RANGES - 1].len == 8, "the last range as noted");
+		CHECK(calls.back().off == 0x1f80 && calls.back().len == 0x100,
+		      "two granules across a bitmap word in one call (%zx %zx)", calls.back().off, calls.back().len);
+	}
+	jit_written_init(&w, NULL, 0, 7, false);
+}
+
+/* Runs that start or end on a bitmap word's first or last granule, a run
+ * over whole words, and a run that ends with the last word noted, at the
+ * JIT's granule of 128 bytes */
+static void test_runs_at_word_edges() {
+	struct { size_t first, last; } runs[] = {
+		{0, 0}, {61, 63}, {65, 65}, {127, 129}, {192, 192}, {255, 255}, {320, 448}, {511, 511}, {700, 767},
+	};
+	jit_written_set w = {};
+	jit_written_init(&w, base, SIZE, 7, true);
+	for (int pass = 0; pass < 2; pass++) {   /* twice: the second after a sync */
+		calls.clear();
+		for (int i = 0; i < JIT_WRITTEN_RANGES; i++)
+			jit_written_note(&w, base + 0x80000, 4);
+		for (auto &r : runs)
+			for (size_t g = r.first; g <= r.last; g++)
+				jit_written_note(&w, base + (g << 7) + 0x7e, 2);
+		jit_written_sync(&w, base + SIZE, record);
+		const size_t n = sizeof runs / sizeof runs[0];
+		CHECK(calls.size() == JIT_WRITTEN_RANGES + n, "pass %d: %zu calls", pass, calls.size());
+		if (calls.size() == JIT_WRITTEN_RANGES + n)
+			for (size_t k = 0; k < n; k++) {
+				const call &c = calls[JIT_WRITTEN_RANGES + k];
+				CHECK(c.off == runs[k].first << 7 && c.len == (runs[k].last - runs[k].first + 1) << 7,
+				      "pass %d run %zu: %zx %zx", pass, k, c.off, c.len);
+			}
+		bool clear = true;
+		for (size_t i = 0; i < w.words; i++) clear = clear && !w.bits[i];
+		CHECK(clear && w.lo == w.words && w.hi == 0 && !w.overflow && !w.whole && w.count == 0 && w.past == 0,
+		      "pass %d: the set starts afresh after the sync", pass);
+	}
+	jit_written_init(&w, NULL, 0, 7, false);
+}
+
 /* Made-up writes: every byte written is invalidated; past the ranges, no
  * granule that holds none; the calls are runs with a gap between; the
  * bitmap is clear after each sync. */
 static void test_random() {
 	std::mt19937 rng(26);
-	for (unsigned shift : {6u, 8u, 12u}) {
+	for (unsigned shift : {6u, 7u, 8u, 12u}) {
 		jit_written_set w = {};
 		jit_written_init(&w, base, SIZE, shift, true);
 		for (int trial = 0; trial < 300; trial++) {
@@ -195,6 +252,85 @@ static void test_random() {
 	}
 }
 
+/* The sync under one set of barriers: each pass makes the calls that the
+ * sync of one call a range makes, in the same order; the barrier comes
+ * between the passes and the last one after; a pass left out makes no
+ * calls; nothing written, nothing called; afterwards nothing is pending
+ * and the bitmap is clear. */
+struct event { char kind; size_t off, len; };
+static std::vector<event> events;
+static void ev_clean(void *p, size_t n) { events.push_back({'c', (size_t)((uint8_t *)p - base), n}); }
+static void ev_cleaned(void) { events.push_back({'b', 0, 0}); }
+static void ev_invalidate(void *p, size_t n) { events.push_back({'i', (size_t)((uint8_t *)p - base), n}); }
+static void ev_done(void) { events.push_back({'d', 0, 0}); }
+
+/* The events a sync of the passes should make, from the calls of the sync of one call a range */
+static std::vector<event> expected(const std::vector<call> &one, bool clean, bool invalidate) {
+	std::vector<event> e;
+	if (clean)
+		for (const call &k : one) e.push_back({'c', k.off, k.len});
+	e.push_back({'b', 0, 0});
+	if (invalidate)
+		for (const call &k : one) e.push_back({'i', k.off, k.len});
+	e.push_back({'d', 0, 0});
+	return e;
+}
+
+static bool same_events(const std::vector<event> &a, const std::vector<event> &b) {
+	if (a.size() != b.size()) return false;
+	for (size_t i = 0; i < a.size(); i++)
+		if (a[i].kind != b[i].kind || a[i].off != b[i].off || a[i].len != b[i].len) return false;
+	return true;
+}
+
+static void test_passes() {
+	std::mt19937 rng(98);
+	const jit_written_passes all = {ev_clean, ev_cleaned, ev_invalidate, ev_done};
+	const jit_written_passes no_clean = {NULL, ev_cleaned, ev_invalidate, ev_done};
+	const jit_written_passes no_invalidate = {ev_clean, ev_cleaned, NULL, ev_done};
+	const jit_written_passes *kinds[] = {&all, &no_clean, &no_invalidate};
+	for (bool granules : {true, false}) {
+		jit_written_set a = {}, b = {};
+		jit_written_init(&a, base, SIZE, 7, granules);
+		jit_written_init(&b, base, SIZE, 7, granules);
+		events.clear();
+		jit_written_sync_passes(&a, base + SIZE, &all);
+		CHECK(events.empty(), "granules %d: %zu calls with nothing written", granules, events.size());
+		for (int trial = 0; trial < 200; trial++) {
+			const jit_written_passes *p = kinds[trial % 3];
+			const int n = trial % 5 == 0 ? 1 + rng() % 8 : rng() % 2000;
+			for (int i = 0; i < n; i++) {
+				const size_t len = 1 + rng() % (rng() % 8 ? 8 : 3000);
+				const size_t off = rng() % (SIZE - len + 1);
+				jit_written_note(&a, base + off, len);
+				jit_written_note(&b, base + off, len);
+			}
+			calls.clear();
+			jit_written_sync(&b, base + SIZE / 2, record);
+			const uint64_t granules_one = b.granules;
+			events.clear();
+			CHECK(jit_written_pending(&a), "granules %d trial %d: nothing pending after %d writes", granules, trial, n);
+			jit_written_sync_passes(&a, base + SIZE / 2, p);
+			CHECK(same_events(events, expected(calls, p->clean != NULL, p->invalidate != NULL)),
+			      "granules %d trial %d: %zu events, not the %zu calls of each pass with the barriers around them",
+			      granules, trial, events.size(), calls.size());
+			CHECK(a.granules == granules_one, "granules %d trial %d: %llu granules counted, not %llu", granules, trial,
+			      (unsigned long long)a.granules, (unsigned long long)granules_one);
+			CHECK(!jit_written_pending(&a), "granules %d trial %d: still pending after the sync", granules, trial);
+			bool clear = true;
+			for (size_t i = 0; i < a.words; i++) clear = clear && !a.bits[i];
+			CHECK(clear, "granules %d trial %d: the bitmap is not clear after the sync", granules, trial);
+			events.clear();
+			jit_written_sync_passes(&a, base + SIZE / 2, p);
+			CHECK(events.empty(), "granules %d trial %d: %zu calls at a second sync with nothing written",
+			      granules, trial, events.size());
+			if (failures > 20) return;
+		}
+		jit_written_init(&a, NULL, 0, 7, false);
+		jit_written_init(&b, NULL, 0, 7, false);
+	}
+}
+
 int main() {
 	base = new uint8_t[SIZE];
 	test_ranges_only();
@@ -203,7 +339,10 @@ int main() {
 	test_last_partial_granule();
 	test_outside();
 	test_every_granule();
+	test_first_note_past_the_ranges();
+	test_runs_at_word_edges();
 	test_random();
+	test_passes();
 	delete[] base;
 	if (failures) {
 		printf("written_test: %d failures\n", failures);

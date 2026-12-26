@@ -21,6 +21,10 @@
 #                           written between two syncs (a64-jit-written.h),
 #                           and what the sync invalidates (written_test.cpp).
 #                           Exit 0 when all pass.
+#   run.sh icache           AArch64 hosts: the instruction-cache sync on the
+#                           host itself, each way the JIT can make it: code
+#                           rewritten in place must run as written
+#                           (icache_test.cpp). Exit 0 when all pass.
 #
 # dumpcmp.py, beside this file, compares two SS_JIT_DUMP files of the
 # emulator itself in the same way.
@@ -61,6 +65,14 @@ written)
 	$CXX -std=c++17 -O1 -Wall -I"$jit" -o "$out/written_test" "$here/written_test.cpp"
 	"$out/written_test"
 	;;
+icache)
+	case "$(uname -m)" in
+	arm64|aarch64) ;;
+	*) echo "run.sh: the AArch64 JIT is built on AArch64 hosts only" >&2; exit 2 ;;
+	esac
+	$CXX -std=c++17 -O1 -Wall -I"$jit" -o "$out/icache_test" "$here/icache_test.cpp"
+	"$out/icache_test"
+	;;
 emit)
 	build_emit
 	# Each setting that changes what is emitted
@@ -78,7 +90,7 @@ words)
 	"$out/emit_digest" --words "$2" 2>/dev/null
 	;;
 *)
-	sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//' >&2
+	sed -n '3,30p' "$0" | sed 's/^# \{0,1\}//' >&2
 	exit 2
 	;;
 esac

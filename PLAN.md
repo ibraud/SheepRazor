@@ -897,6 +897,15 @@ about 30 ms against 149. Left: four large syncs a boot (full flushes'
 unlinks), 6.5 to 8.4 ms each, nearly all in the barriers of one call a
 granule; one set of barriers a sync is next.
 
+**One set of barriers a sync** (`fix/a64-icache-barriers-once-per-sync`,
+2026-12-26). The sync now cleans every range and run, waits once,
+invalidates them all, and waits once (`a64-jit-icache.h`); on Linux
+each pass only where `CTR_EL0` says the host needs it, on macOS as
+`sys_icache_invalidate` does. 58,500 runs of one granule take 1.9 ms
+against 8.7 on the Pi, 1.6 to 2.6 against 9.7 to 13.9 on a Mac.
+`SS_JIT_ICACHE_BATCH=0` restores one call a run; `tests/jit/run.sh
+icache` checks the sync on the host itself.
+
 **The register cache across bc** (`fix/a64-register-cache-across-bc`,
 2026-12-25). The AArch64 JIT's register cache was off in every block
 with a bc, a rule from when a bc could branch within its block; a bc
