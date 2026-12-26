@@ -522,7 +522,8 @@ bool read_window(const AglContext &c, Port &port)
 // the GPU has usually finished; a program that makes no call gets it at the
 // next VBL interrupt, and a gamma change puts it in first. Either way it
 // lands in the guest's pixels a little later than it did, after the swap
-// returned.
+// returned. A glFlush to the front buffer goes the same way; a glFinish
+// waits, as it has to (OpenGL 1.2.1, section 5.5).
 //
 // Anything drawn into the window in between, by the program or by the
 // system (a menu, a drag outline, the pointer), came after the swap and
@@ -824,8 +825,9 @@ void deliver(int by)
 	}
 }
 
-// The end of a frame: put the picture into the window, where the window shows
-void present(AglContext &c)
+// The end of a frame: put the picture into the window, where the window
+// shows. With 'wait' (glFinish) it is there when this returns.
+void present(AglContext &c, bool wait = false)
 {
 	Port port;
 	if (!read_window(c, port))
@@ -855,7 +857,7 @@ void present(AglContext &c)
 	}
 
 	// The swap returns before the picture is back, if it can
-	if (can && !c.swap_waits && gl::ContextReadLater(c.gl)) {
+	if (can && !wait && !c.swap_waits && gl::ContextReadLater(c.gl)) {
 		if (swaps_sent++ == 0)
 			fprintf(stderr, "OpenGL: swaps return before the picture is read back; it goes into the window at the next call or VBL\n");
 		take(c, p);
@@ -1581,7 +1583,7 @@ uint32 gl_call(Process &p, int f, const Arg *a)
 		if (c->off.base)
 			put_offscreen(*c);
 		else if (gl::ContextDrawsToFront(c->gl))
-			present(*c);
+			present(*c, f == F_glFinish);
 	}
 	return r;
 }

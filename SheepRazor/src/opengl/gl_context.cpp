@@ -231,10 +231,20 @@ uint32 on_Nothing(Context *, int, const Arg *)
 	return 0;
 }
 
+// glFinish returns once every call before it has had its effect, on the
+// frame buffer too (OpenGL 1.2.1, section 5.5): what was sent to the GPU is
+// done. To the front buffer, opengl.cpp then puts the picture into the
+// window before the call returns.
+uint32 on_Finish(Context *c, int, const Arg *)
+{
+	gpu::Wait(c->draw);
+	return 0;
+}
+
 const CallEntry context_calls[] = {
 	{F_glGetError, on_GetError},
 	{F_glFlush, on_Nothing},
-	{F_glFinish, on_Nothing},
+	{F_glFinish, on_Finish},
 	{-1, NULL}
 };
 
