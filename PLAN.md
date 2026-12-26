@@ -971,8 +971,9 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   with fldcw around each float-to-integer conversion, and on a Ryzen 9
   7950X3D that is slow in some places of the program and not in others.
   The library built `-msse3` (fisttp, x87 arithmetic) has no such set
-  and gives the same check values. Open: build the 32-bit target for
-  SSE3, then record its baseline again at 100 ms.
+  and gives the same check values. The baseline is recorded at 100 ms
+  on the x87, with that build's slow set in it. Open: whether the
+  32-bit target may need SSE2 or SSE3 (the owner's call).
 
 ## Next steps
 
