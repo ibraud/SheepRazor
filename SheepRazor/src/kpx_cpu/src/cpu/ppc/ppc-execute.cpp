@@ -680,6 +680,20 @@ static inline bool fp_is_single_number(double x)
 	return (double)s == x;
 }
 
+// X rounded to a single's 24 bits in the current mode, with an unbounded
+// exponent: rounded as a float between 0.5 and 1, where the conversion
+// neither overflows, nor saturates toward zero, nor loses bits to a
+// denormal, then scaled back
+static double fp_round_24(double x)
+{
+	if (x == 0 || !mathlib_isfinite(x))
+		return x;
+	int e;
+	const double m = frexp(x, &e);
+	volatile float s = m;
+	return ldexp((double)s, e);
+}
+
 // The double-precision operation of KIND on finite operands, its result
 // multiplied by 2^K (K is -1536 or +1536) and rounded once in the current
 // mode, or 0 where the result can be neither an overflow (K < 0) nor tiny
@@ -754,8 +768,10 @@ static double __attribute__((noinline)) fp_scaled_compute(uint32 kind, int k, do
 // false where neither applies. Also false for a single-precision result
 // still out of a single's range once adjusted, which the architecture
 // leaves undefined, or one from operands that are not single-precision
-// numbers: those keep the result as with the bit clear. Host flags are left
-// raised; the caller clears them.
+// numbers: those keep the result as with the bit clear. frsp's result out
+// of that range is defined: rounded to 24 bits, adjusted and delivered in
+// double format (pp. D-9 to D-13). Host flags are left raised; the caller
+// clears them.
 static bool __attribute__((noinline)) fp_adjusted_result(uint32 kind, bool negate, uint32 fpscr, double a, double b, double c,
 														  double *d, uint32 *bits)
 {
@@ -788,21 +804,25 @@ static bool __attribute__((noinline)) fp_adjusted_result(uint32 kind, bool negat
 			t = u.d;
 		}
 		const bool tiny = fabs(t) < FLT_MIN && t != 0;
-		volatile double over = ldexp(t, -192), under = ldexp(t, 192);
-		volatile float s = over;
+		// Exact where they are used: an overflow's T scaled down is 2^-64
+		// or more, a tiny T (perhaps a double's denormal) scaled up is
+		// 2^-882 or more
+		const double over = ldexp(t, -192), under = ldexp(t, 192);
 		uint32 x = 0;
 		double ts = 0;
-		if (oe && fp_biased_exponent((double)s) >= 1023 - 64) {	// 2^-64 up
+		if (oe && fp_biased_exponent(fp_round_24(over)) >= 1023 - 64) {	// 2^-64 up
 			x = PPC_FPSCR_OX;
 			ts = over;
 		} else if (ue && tiny) {
-			s = under;
 			x = PPC_FPSCR_UX;
 			ts = under;
 		} else
 			return false;
-		const double r = s;
-		if (!(fabs(r) >= FLT_MIN && fabs(r) <= FLT_MAX))
+		const double r = fp_round_24(ts);
+		// Still out of a single's range: frsp delivers it in double format
+		// (section D.4.1); for the single-precision arithmetic it is
+		// undefined
+		if (kind != PPC_FP_FRSP && !(fabs(r) >= FLT_MIN && fabs(r) <= FLT_MAX))
 			return false;
 		if (r != ts)
 			x |= PPC_FPSCR_XX | PPC_FPSCR_FI | (fabs(r) > fabs(ts) ? PPC_FPSCR_FR : 0);
@@ -1148,8 +1168,10 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 	// operation again. With OE or UE set, every instruction goes there
 	// before anything is computed: an overflow or a tiny result is then
 	// delivered adjusted, and the flags of a computation here would stand
-	// in the FPSCR for the adjusted one's (see fp_deliver_adjusted).
-	if (!fp_is_estimate<OP>::value && !(fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)) && !fp_may_except<OP>(a, b, c)) {
+	// in the FPSCR for the adjusted one's (see fp_deliver_adjusted). The
+	// expectation keeps this case the one that falls through.
+	if (!fp_is_estimate<OP>::value &&
+		__builtin_expect(!(fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)) && !fp_may_except<OP>(a, b, c), 1)) {
 		const uint32 kind = fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0);
 		const double v = fp_usual_compute<OP, RA, RB, RC>::apply(a, b, c);
 		union { double d; uint64 i; } u;

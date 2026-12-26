@@ -5823,8 +5823,10 @@ finds changes; it does not show which result is correct. The work is in
   result of the scalar FP arithmetic and frsp is now the manual's,
   exponent adjusted by 1536 (192 for single precision), on every engine:
   each sends these instructions to the interpreter's handler while either
-  bit is set. 22 `fpx` baseline lines changed, 54 cases in all;
-  `fp-adjusted` and `tests/isa/fp_adjusted.py` check them. Not changed:
+  bit is set. An frsp result still outside a single's range is delivered
+  in double format (the manual's D.4.1). 23 `fpx` baseline lines
+  changed, 61 cases in all; `fp-adjusted` and `tests/isa/fp_adjusted.py`
+  check them. Not changed:
   fres and frsqrte, and `SS_JIT_FP_INLINE=0`'s precompiled ops.
 - Fixed (altivec-fp): AltiVec floating point follows the AltiVec manual on
   the interpreter and the AArch64 JIT: VSCR[NJ], NaN quieting and

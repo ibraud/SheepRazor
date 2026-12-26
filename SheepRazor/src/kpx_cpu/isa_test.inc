@@ -2380,6 +2380,11 @@ int isa_tester::check_fp_adjusted(const bool *legs, uint32 code)
 		{ 0xec0110fe, 0x40, 0x4630000000000000ULL, 0x3ff0000000000000ULL, 0x4630000000000000ULL, 0xc070000000000000ULL, 0xd2028040, "fnmadds 2^200+1" },
 		{ 0xec0110fc, 0x40, 0x4630000000000000ULL, 0x3ff0000000000000ULL, 0x4630000000000000ULL, 0xc070000000000000ULL, 0xd2068040, "fnmsubs 2^200-1" },
 		{ 0xec0100f2, 0x41, 0x4630000000000000ULL, 0, 0x4630000000000000ULL, 0x4070000000000000ULL, 0xd0004041, "fmuls 2^200, toward zero" },
+		// frsp still out of a single's range once adjusted: the result in
+		// double format (section D.4.1)
+		{ 0xfc001018, 0x40, 0, 0x7e70000000000000ULL, 0, 0x7270000000000000ULL, 0xd0004040, "frsp 2^1000" },
+		{ 0xfc001018, 0x41, 0, 0x7e70000000000000ULL, 0, 0x7270000000000000ULL, 0xd0004041, "frsp 2^1000, toward zero" },
+		{ 0xfc001018, 0x40, 0, 0x7e7fffffffffffffULL, 0, 0x7280000000000000ULL, 0xd2064040, "frsp just below 2^1001" },
 		// Tiny, UE set
 		{ 0xfc0100f2, 0x20, 0x0170000000000000ULL, 0, 0x39b0000000000000ULL, 0x5b30000000000000ULL, 0xc8004020, "fmul 2^-1100" },
 		{ 0xfc011024, 0x20, 0x0170000000000000ULL, 0x4648000000000000ULL, 0, 0x5b15555555555555ULL, 0xca024020, "fdiv 2^-1100/3" },
@@ -2394,6 +2399,9 @@ int isa_tester::check_fp_adjusted(const bool *legs, uint32 code)
 		{ 0xfc001018, 0x20, 0, 0x380fffffffffffffULL, 0, 0x4410000000000000ULL, 0xca064020, "frsp just below 2^-126" },
 		{ 0xec01102a, 0x20, 0x3810000020000000ULL, 0xb810000000000000ULL, 0, 0x42a0000000000000ULL, 0xc8004020, "fadds to 2^-149, exact" },
 		{ 0xec0110fa, 0x20, 0x39b0000000000000ULL, 0x36a0000000000000ULL, 0x39b0000000000000ULL, 0x42a0000000000000ULL, 0xca024020, "fmadds with a denormal addend" },
+		{ 0xfc001018, 0x20, 0, 0x0170000000000000ULL, 0, 0x0d70000000000000ULL, 0xc8004020, "frsp 2^-1000" },
+		{ 0xfc001018, 0x20, 0, 0x017fffffffffffffULL, 0, 0x0d80000000000000ULL, 0xca064020, "frsp just below 2^-999" },
+		{ 0xfc001018, 0x20, 0, 0x0000000000000003ULL, 0, 0x08e8000000000000ULL, 0xc8004020, "frsp of a double's denormal" },
 	};
 	const uint32 mffs = (63u << 26) | (8 << 21) | (583 << 1);	// mffs f8
 	int failed = 0, n = 0;

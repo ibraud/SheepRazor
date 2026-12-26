@@ -443,6 +443,64 @@ class Checkers(unittest.TestCase):
             self.assertIn(" jit: ", shown[0])
             self.assertIn(why, shown[0])
 
+    def test_adjusted_frsp_out_of_range(self):
+        """frsp whose adjusted result is still outside a single's range is
+        checked (D.4.1: in double format), in each rounding mode; a leg that
+        gives the result as with OE or UE clear, a single's largest number,
+        or a single's denormal or zero, is a fault"""
+        def case(fpscr, frb, out):
+            return ["ISA-DUMP: frsp[.] fp distinct 0 #0 op fc001018\n",
+                    "ISA-DUMP:   in f0    0000000000000000\n", "ISA-DUMP:   in f2    %016x\n" % frb,
+                    "ISA-DUMP:   in cr 00000000 xer 00000000 fpscr %08x\n" % fpscr,
+                    "ISA-DUMP:   out interp: %s\n" % out, "ISA-DUMP:   out jit: %s\n" % out]
+        right = (case(0x40, 0x7e70000000000000, "f0=7270000000000000 fpscr=d0004040")
+                 + case(0x41, 0x7e70000000000000, "f0=7270000000000000 fpscr=d0004041")
+                 + case(0x40, 0x7e7fffffffffffff, "f0=7280000000000000 fpscr=d2064040")
+                 + case(0x20, 0x0170000000000000, "f0=0d70000000000000 fpscr=c8004020")
+                 + case(0x20, 0x0000000000000003, "f0=08e8000000000000 fpscr=c8004020"))
+        rows, faults, shown = fp_adjusted.check_dump(fp_adjusted.read_cases(right))
+        self.assertEqual((faults, shown), (0, []))
+        self.assertEqual(rows["frsp[.] fp"]["ok"], {"interp": 5, "jit": 5})
+        for old, new in (("f0=7270000000000000 fpscr=d0004040", "f0=7ff0000000000000 fpscr=d2025040"),
+                         ("f0=7270000000000000 fpscr=d0004041", "f0=47efffffe0000000 fpscr=d2024041"),
+                         ("f0=7280000000000000", "f0=7270000000000000"),
+                         ("f0=0d70000000000000", "f0=0000000000000000"),
+                         ("f0=08e8000000000000", "f0=3ff0000000000000")):
+            wrong = [l.replace(old, new) if "out jit" in l else l for l in right]
+            rows, faults, shown = fp_adjusted.check_dump(fp_adjusted.read_cases(wrong))
+            self.assertEqual(faults, 1, old)
+            self.assertIn(" jit: ", shown[0])
+
+    def test_adjusted_exceptions(self):
+        """A wrong result on a line exceptions.txt excepts for the dump's host
+        and leg is counted as excepted, not as a fault; on another host or
+        leg it is a fault. The globs are run.sh's: "[.]" is itself."""
+        head = "ISA-TEST: dump on macos-x86_64; legs: interp jit\n"
+        case = ["ISA-DUMP: fmul[.] fp distinct 0 #0 op fc0100f3\n",
+                "ISA-DUMP:   in f0    0000000000000000\n", "ISA-DUMP:   in f1    7e70000000000000\n",
+                "ISA-DUMP:   in f3    4630000000000000\n",
+                "ISA-DUMP:   in cr 00000000 xer 00000000 fpscr 00000040\n",
+                "ISA-DUMP:   out interp: f0=24b0000000000000 cr=0d000000 fpscr=d0004040\n",
+                "ISA-DUMP:   out jit: f0=24b0000000000001 cr=0d000000 fpscr=d0004040\n"]
+        exc = fp_adjusted.read_exceptions(["# a comment\n", "\n",
+                                           "fmul[.],fadd* fp macos-x86_64/jit,linux-* The last bit\n"])
+        self.assertEqual(exc, [("fmul[.],fadd*", "fp", "macos-x86_64/jit,linux-*", "The last bit")])
+        lines = [head] + case
+        host = fp_adjusted.read_host(lines)
+        self.assertEqual(host, "macos-x86_64")
+        rows, faults, shown = fp_adjusted.check_dump(fp_adjusted.read_cases(lines), host, exc)
+        self.assertEqual((faults, shown), (0, []))
+        self.assertEqual(rows["fmul[.] fp"]["ok"], {"interp": 1, "jit": 0})
+        self.assertEqual(rows["fmul[.] fp"]["excepted"], {"jit": 1})
+        self.assertEqual(rows["fmul[.] fp"]["reasons"], {"The last bit"})
+        for other_host, other_exc in (("macos-arm64", exc), (None, exc),
+                                      ("macos-x86_64", fp_adjusted.read_exceptions(["fmul.* fp * x\n"])),
+                                      ("macos-x86_64", fp_adjusted.read_exceptions(["fmul[.] fpx * x\n"]))):
+            rows, faults, shown = fp_adjusted.check_dump(fp_adjusted.read_cases(lines), other_host, other_exc)
+            self.assertEqual(faults, 1, (other_host, other_exc))
+            self.assertIn(" jit: ", shown[0])
+        self.assertIsNone(fp_adjusted.read_host(case))
+
     def test_parse_changes(self):
         self.assertEqual(isa_dump.parse_changes(" (no change)\n"), {})
         self.assertEqual(isa_dump.parse_changes(" f5=4008000000000000 fpscr=a1e84502"),

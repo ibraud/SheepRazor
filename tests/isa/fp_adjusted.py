@@ -18,6 +18,13 @@
 # Every leg in the dump is checked. Exit 0: every checked result is the
 # PEM's; 1: one is not; 2: no dump or nothing to check.
 #
+# A result that is not the PEM's on a line that tests/isa/exceptions.txt
+# (or the file SS_ISA_EXCEPTIONS names, as for run.sh) excepts for the
+# host and leg is counted as excepted, with the exception's reason, not as
+# a fault: the same open faults as run.sh check. The host is the one the
+# dump's "ISA-TEST: dump on HOST" line names; a dump without it is
+# checked with no exceptions.
+#
 # The rules, by the PEM's section and page (paraphrased):
 # - The instructions: fadd, fsub, fmul, fdiv, fmadd, fmsub, fnmadd and
 #   fnmsub, their single-precision forms, and frsp. The intermediate result
@@ -31,6 +38,9 @@
 #   intermediate result is not zero and below the format's least normal
 #   number, before rounding, exact or not. frD is the intermediate result
 #   with its exponent plus 1536 or 192, rounded; UX and FEX are set.
+# - frsp whose adjusted result is still outside a single's normal range
+#   (D.4.1, pp. D-9 to D-13): frD is frB rounded to 24 bits, its exponent
+#   less or plus 192, in double format with no range check.
 # - Inexact (3.3.6.2.3, p. 3-43): XX, FI and FR say how the adjusted result
 #   was rounded. FPRF is a normal number of frD's sign. FX is set when an
 #   exception bit goes from 0 to 1; VX and FEX are the summaries (Table
@@ -40,9 +50,10 @@
 #     set, a NaN or infinite operand, an invalid operation or zero divide;
 #   - a single-precision form with an operand that is not a single (2-4,
 #     3-24: the result is undefined);
-#   - an adjusted result still outside the format's normal range, for
-#     which the PEM gives none.
+#   - an arithmetic instruction's adjusted result still outside the
+#     format's normal range, for which the PEM gives none.
 import os
+import re
 import sys
 from fractions import Fraction as F
 
@@ -180,7 +191,7 @@ def expect(cs):
     else:
         return "neither"
     r, inexact, grew = round_to(adj, p, rn)
-    if not least <= abs(r) <= largest:
+    if name != "frsp" and not least <= abs(r) <= largest:
         return "out of range"
     if negate:
         r = -r
@@ -220,15 +231,58 @@ def check_case(cs, ch, e):
     return bad
 
 
-def check_dump(cases):
-    """The table's rows, the number of faulty leg results, and the first 40 of them as lines."""
+def glob(pattern, s):
+    """run.sh check's globs (isa_glob_list in isa_test.inc): '*' and '?'
+    only, so that "fmadd[.]" is itself; a comma separates alternatives"""
+    for p in pattern.split(","):
+        expr = "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in p)
+        if re.fullmatch(expr, s, re.S):
+            return True
+    return False
+
+
+def read_exceptions(lines):
+    """[(ROW, CLASS, ENGINE, REASON)] of an exceptions file's lines"""
+    out = []
+    for line in lines:
+        if line.startswith("#") or not line.strip():
+            continue
+        t = line.split(None, 3)
+        if len(t) >= 3:
+            out.append((t[0], t[1], t[2], t[3].strip() if len(t) > 3 else ""))
+    return out
+
+
+def find_exception(exceptions, key, engine):
+    """The reason of the first exception for the row KEY ("ROW CLASS") on
+    ENGINE ("HOST/LEG"), or None"""
+    row, cls = key.split(" ", 1)
+    for e_row, e_cls, e_eng, reason in exceptions:
+        if glob(e_row, row) and glob(e_cls, cls) and glob(e_eng, engine):
+            return reason
+    return None
+
+
+def read_host(lines):
+    """The host the dump was made on ("macos-arm64"), or None"""
+    for line in lines:
+        m = re.match(r"ISA-TEST: dump on (\S+?);", line)
+        if m:
+            return m.group(1)
+    return None
+
+
+def check_dump(cases, host=None, exceptions=()):
+    """The table's rows, the number of faulty leg results, and the first 40
+    of them as lines. A faulty result on a line excepted for HOST and its
+    leg counts under the row's "excepted", with the reason in "reasons"."""
     rows = {}
     mismatches = []
     for cs in cases:
         d = decode(cs["op"])
         if d is None or d[0] not in NAMES or cs["fpscr"] is None or not cs["fpscr"] & (OE | UE):
             continue
-        row = rows.setdefault(cs["key"], {"cases": 0, "ok": {}, "unchecked": {}})
+        row = rows.setdefault(cs["key"], {"cases": 0, "ok": {}, "unchecked": {}, "excepted": {}, "reasons": set()})
         row["cases"] += 1
         e = expect(cs)
         for leg, ch in cs["out"].items():
@@ -237,9 +291,15 @@ def check_dump(cases):
                 continue
             bad = check_case(cs, ch, e)
             row["ok"][leg] = row["ok"].get(leg, 0) + (not bad)
-            if bad:
-                mismatches.append("MISMATCH %s %s op %08x %s: fpscr %08x: %s" % (
-                    cs["key"], cs["where"], cs["op"], leg, cs["fpscr"], "; ".join(bad)))
+            if not bad:
+                continue
+            reason = find_exception(exceptions, cs["key"], "%s/%s" % (host, leg)) if host else None
+            if reason is not None:
+                row["excepted"][leg] = row["excepted"].get(leg, 0) + 1
+                row["reasons"].add(reason)
+                continue
+            mismatches.append("MISMATCH %s %s op %08x %s: fpscr %08x: %s" % (
+                cs["key"], cs["where"], cs["op"], leg, cs["fpscr"], "; ".join(bad)))
     return rows, len(mismatches), mismatches[:40]
 
 
@@ -253,7 +313,14 @@ def read_cases(lines):
 def main(argv):
     globs = sorted(n + "*" for n in NAMES)
     lines = isa_dump.dump_lines(argv, ([], ["dump"] + globs))
-    rows, faults, shown = check_dump(read_cases(lines))
+    host = read_host(lines)
+    exceptions = []
+    if host:
+        path = os.environ.get("SS_ISA_EXCEPTIONS") or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                   "exceptions.txt")
+        with open(path) as f:
+            exceptions = read_exceptions(f)
+    rows, faults, shown = check_dump(read_cases(lines), host, exceptions)
     for line in shown:
         print(line)
     if not rows:
@@ -262,10 +329,17 @@ def main(argv):
     legs = isa_dump.leg_order({l for r in rows.values() for l in list(r["ok"]) + list(r["unchecked"])})
     isa_dump.print_table(rows, legs, 18, "unchecked",
                          "not checked (no adjusted result, or one the PEM leaves undefined)")
+    excepted = {l: sum(r["excepted"].get(l, 0) for r in rows.values()) for l in legs}
+    if any(excepted.values()):
+        print("not the PEM's, but excepted on %s: %s" % (host, ", ".join("%s %d" % (l, excepted[l]) for l in legs)))
+        for key in sorted(k for k in rows if rows[k]["reasons"]):
+            for reason in sorted(rows[key]["reasons"]):
+                print("  %s: %s" % (key, reason))
     if faults:
         print("fp_adjusted.py: %d leg results break the PEM's rules" % faults)
         return 1
-    print("fp_adjusted.py: every adjusted result is the PEM's")
+    print("fp_adjusted.py: every adjusted result is the PEM's%s" % (
+        ", but for those excepted" if any(excepted.values()) else ""))
     return 0
 
 

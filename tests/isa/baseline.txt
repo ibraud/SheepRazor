@@ -230,9 +230,9 @@ fres fpx 96 b62fa61fbf548637
 fres[.] fp 96 64bfb2c2754ca69e
 fres[.] fpx 96 b3e135c2e8858367
 frsp fp 96 3af5f8228bf6fbac
-frsp fpx 96 acdffd9143a6e7ef
+frsp fpx 96 6719cbd9aa1d09bb
 frsp[.] fp 96 b2fe8fd5285a65e9
-frsp[.] fpx 96 887447c6f8e05183
+frsp[.] fpx 96 0f116b94a20df47c
 frsqrte fp 96 ca254cd908e9cbd8
 frsqrte fpx 96 64b0691c4c0797e7
 frsqrte[.] fp 96 b14e6e81a2eaa4f5
