@@ -60,6 +60,19 @@ int main(void)
 	CHECK("csel w0, w1, w2, eq", a64_enc_csel_w(0, 1, 2, 0x0), 0x1a820020);
 	CHECK("csel w2, w0, w2, lt", a64_enc_csel_w(2, 0, 2, 0xb), 0x1a82b002);
 	CHECK("csel w2, w1, w2, gt", a64_enc_csel_w(2, 1, 2, 0xc), 0x1a82c022);
+	CHECK("cmp w1, #0x7ff", a64_enc_cmp_w_imm(1, 0x7ff), 0x711ffc3f);
+	CHECK("cmp w21, #4095", a64_enc_cmp_w_imm(21, 4095), 0x713ffebf);
+	CHECK("cmn w3, #1", a64_enc_cmn_w_imm(3, 1), 0x3100047f);
+	CHECK("cmn w22, #4095", a64_enc_cmn_w_imm(22, 4095), 0x313ffedf);
+	CHECK("csinc w0, w0, w0, ge", a64_enc_csinc_w(0, 0, 0, 0xa), 0x1a80a400);
+	CHECK("csinc w0, w0, w0, hs", a64_enc_csinc_w(0, 0, 0, 0x2), 0x1a802400);
+	CHECK("csinc w5, w6, w7, lt", a64_enc_csinc_w(5, 6, 7, 0xb), 0x1a87b4c5);
+	CHECK("cset w0, ne", a64_enc_cset_w(0, 0x1), 0x1a9f07e0);
+	CHECK("cset w2, eq", a64_enc_cset_w(2, 0x0), 0x1a9f17e2);
+	CHECK("cset w3, lo", a64_enc_cset_w(3, 0x3), 0x1a9f27e3);
+	CHECK("bfi w1, w2, #28, #4", a64_enc_bfi_w(1, 2, 28, 4), 0x33040c41);
+	CHECK("bfi w1, w2, #0, #4", a64_enc_bfi_w(1, 2, 0, 4), 0x33000c41);
+	CHECK("bfi w1, w2, #4, #4", a64_enc_bfi_w(1, 2, 4, 4), 0x331c0c41);
 
 	CHECK("ldr w1, [x20, #8]", a64_enc_ldr_w_imm(1, 20, 8), 0xb9400a81);
 	CHECK("ldr w0, [x20, #1092]", a64_enc_ldr_w_imm(0, 20, 1092), 0xb9444680);

@@ -62,6 +62,19 @@ static inline uint32_t a64_enc_rev16_w(int rd, int rn) { return 0x5AC00400 | (rn
 static inline uint32_t a64_enc_cmp_w_zero(int rn) { return 0x7100001F | (rn << 5); }
 /* CSEL Wd, Wn, Wm, cond: Wn when the condition holds, else Wm */
 static inline uint32_t a64_enc_csel_w(int rd, int rn, int rm, int cond) { return 0x1A800000 | (rm << 16) | (cond << 12) | (rn << 5) | rd; }
+/* CMP Wn, #imm12 (SUBS WZR, Wn, #imm12): imm12 0 to 4095 */
+static inline uint32_t a64_enc_cmp_w_imm(int rn, uint32_t imm12) { return 0x7100001F | (imm12 << 10) | (rn << 5); }
+/* CMN Wn, #imm12 (ADDS WZR, Wn, #imm12): N, Z and V as CMP Wn, #-imm12 gives
+ * them, so the signed conditions and EQ are the same; C is not */
+static inline uint32_t a64_enc_cmn_w_imm(int rn, uint32_t imm12) { return 0x3100001F | (imm12 << 10) | (rn << 5); }
+/* CSINC Wd, Wn, Wm, cond: Wn when the condition holds, else Wm + 1 */
+static inline uint32_t a64_enc_csinc_w(int rd, int rn, int rm, int cond) { return 0x1A800400 | (rm << 16) | (cond << 12) | (rn << 5) | rd; }
+/* CSET Wd, cond: 1 when the condition holds, else 0 (CSINC Wd, WZR, WZR, the
+ * opposite condition) */
+static inline uint32_t a64_enc_cset_w(int rd, int cond) { return a64_enc_csinc_w(rd, 31, 31, cond ^ 1); }
+/* BFI Wd, Wn, #lsb, #width: the low width bits of Wn into Wd from bit lsb,
+ * the rest of Wd kept */
+static inline uint32_t a64_enc_bfi_w(int rd, int rn, int lsb, int width) { return 0x33000000 | (((32 - lsb) & 31) << 16) | ((width - 1) << 10) | (rn << 5) | rd; }
 
 /* ---- Loads and stores ---- */
 

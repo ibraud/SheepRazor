@@ -314,6 +314,8 @@ void emit_store_gpr(int rs, int n);
 void emit_load_imm64(int rd, uint64_t imm);
 void emit_load_imm32(int rd, int32_t imm);
 void emit_or_xer_so_into_cr_nibble(int reg);
+bool jit_short_cr_enabled(void);
+void emit_cr_field_from_flags(int crf, bool is_signed);
 void patch_bcond(uint32_t *loc, uint8_t cond, uint32_t *target);
 void emit_cmp_w_imm(int rn, uint32_t imm);
 void emit_membase(void);
