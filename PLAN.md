@@ -911,14 +911,15 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   program interrupt delivered to the guest (a debugger's trap, mfsr and other supervisor
   instructions in user code); nothing seen needs one.
 - Guest faults on macOS x86-64 with the dyngen JIT (found 2026-12-24,
-  under Rosetta 2; the host has not run a guest). The templates there
-  take every guest address from 0x5fffe000 up as one in the kernel data
-  page (`TRANS_RAX` in `dyngen_precompiled/patch_jit.pl`), so a bad
-  access above it reads or writes that page with no fault: nothing is
-  logged, strict mode does not stop, and `tests/fault` fails its `jit
-  true` load and store cases. A vector load made by compiled code (lvx)
-  cannot be stepped over on x86 hosts other than Linux x86-64, so the
-  emulator ends at one. The interpreter there passes: the handler's
+  under Rosetta 2; the host has not run a guest). A vector load made by
+  compiled code (lvx) cannot be stepped over on x86 hosts other than
+  Linux x86-64, so the emulator ends at one. (Until 2026-12-25 the
+  templates there took every guest address from 0x5fffe000 up as one in
+  the kernel data page, so a bad access above it went unseen, and the
+  code cache and the NewWorld areas above it were read and written as
+  that page; they now take the two kernel pages alone, as
+  `vm_do_get_real_address` does: `fix/macos-x64-dyngen-kernel-pages`.)
+  The interpreter there passes: the handler's
   short cut for those addresses (`safeLoad`, `sigsegv.cpp`) now leaves
   what it does not know to the handler. With the AArch64 JIT a bad
   access counts once for each byte where the helper's access is made
