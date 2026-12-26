@@ -32,6 +32,14 @@ Read these alongside this file:
 | Windows (MinGW, x86-64) | Cross-built from macOS, with the dyngen JIT (W^X code cache). The instruction tests pass on its interpreter and its JIT (2026-12-12). On Windows 11, 9.0.4 and 9.2.2 boot in window and seamless mode, with and without the JIT, and 9.2.2 plays sound (2026-12-21, over SSH with the software renderer: 25 starts of 9.2.2 with the JIT, none failed). The Quake III demo's timedemo runs at about 170 frames a second with the JIT and 71 without. Not tried on a physical display or with real audio output. |
 | Haiku | Not ported. |
 
+An x86 host needs SSE3. Intel's processors have it from the Pentium 4
+of 2004 and the Core of 2006 on, AMD's from the Athlon 64 of 2005 on, and
+every Intel Mac has it; the Pentium M does not. The OpenGL, RAVE and
+GPU code is compiled for it (`GRAPHICS_CXXFLAGS` in the Unix and Windows
+`configure.ac`; on 32-bit hosts it also computes in SSE instead of on
+the x87), and the emulator stops at start with a message on a processor
+without it (`host_cpu_check.h`). The CPU core keeps its own flags.
+
 Guest OS: Mac OS 9.0.4, which has had most of the testing, and Mac OS 9.1
 to 9.2.2. The later systems need the later NewWorld ROM file that belongs
 to them; the emulator sees which kind it was given and, for the later

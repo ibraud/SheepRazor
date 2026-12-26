@@ -117,6 +117,13 @@ define SRCS_LIST_TO_OBJS
 endef
 OBJS = $(SRCS_LIST_TO_OBJS)
 
+# The OpenGL, RAVE and GPU code gets the graphics flags (configure.ac says
+# why); the CPU core and the dyngen ops keep the others
+GRAPHICS_CXXFLAGS = @GRAPHICS_CXXFLAGS@
+GRAPHICS_OBJS = $(addprefix $(OBJ_DIR)/, $(addsuffix .o, $(basename $(notdir \
+	$(filter ../opengl/% ../rave/% ../gpu/%, $(SRCS))))))
+$(GRAPHICS_OBJS): CXXFLAGS += $(GRAPHICS_CXXFLAGS)
+
 define UI_SRCS_LIST_TO_OBJS
 	$(addprefix $(OBJ_DIR)/, $(addsuffix .o, $(foreach file, $(UI_SRCS), \
 	$(basename $(notdir $(file))))))

@@ -47,6 +47,7 @@
 #include "util_windows.h"
 #include "pseudo_kernel.h"
 #include "thread_name.h"
+#include "host_cpu_check.h"
 //#include "kernel_windows.h"
 
 #define DEBUG 0
@@ -164,6 +165,22 @@ static void usage(const char *prg_name)
 	PrefsPrintUsage();
 	printf("\nBuild Date: %s\n", __DATE__);
 	exit(0);
+}
+
+/*
+ *  A processor without what the build needs would stop on an illegal
+ *  instruction (host_cpu_check.h). This runs before the static
+ *  constructors of the other files, which on a 32-bit host can hold SSE2
+ *  stores, and so before main().
+ */
+
+__attribute__((constructor(101))) static void check_host_cpu(void)
+{
+	if (const char *missing = host_cpu_check()) {
+		fprintf(stderr, "ERROR: %s\n", missing);
+		MessageBoxA(NULL, missing, "SheepRazor", MB_OK | MB_ICONSTOP);
+		exit(1);
+	}
 }
 
 int main(int argc, char **argv)

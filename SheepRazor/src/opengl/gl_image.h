@@ -307,6 +307,14 @@ inline void unpack_color_row(const uint8_t *row, int w, uint32_t format, uint32_
 		return;
 	}
 	const int n = components(format), size = type_bytes(type);
+	if (format == RGBA) {
+		// The values as they come, without to_rgba's copy, which an x86
+		// build with SSE reads back as one 16-byte load just after four
+		// 4-byte stores: a stall of some 12 cycles a pixel
+		for (int i = 0; i < w * 4; i++, row += size)
+			out[i] = value(row, type, swap, false);
+		return;
+	}
 	for (int x = 0; x < w; x++, out += 4) {
 		float v[4];
 		for (int k = 0; k < n; k++, row += size)

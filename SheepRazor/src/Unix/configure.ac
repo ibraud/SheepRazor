@@ -1855,8 +1855,19 @@ fi
 AC_TRANSLATE_DEFINE(HAVE_LINKER_SCRIPT, "$ac_cv_linker_script_works",
   [Define if there is a linker script to relocate the executable above 0x70000000.])
 
+dnl The OpenGL, RAVE and GPU code (Makefile.in's GRAPHICS_OBJS) may use
+dnl SSE3, which every x86 host needs (main_unix.cpp checks), and on
+dnl 32-bit hosts computes in SSE instead of on the x87. The CPU core keeps
+dnl its flags: its results and the precompiled dyngen ops depend on them.
+case "$host_cpu" in
+i?86)   GRAPHICS_CXXFLAGS="-msse3 -mfpmath=sse" ;;
+x86_64) GRAPHICS_CXXFLAGS="-msse3" ;;
+*)      GRAPHICS_CXXFLAGS="" ;;
+esac
+
 dnl Generate Makefile.
 AC_SUBST(PERL)
+AC_SUBST(GRAPHICS_CXXFLAGS)
 AC_SUBST(USE_DYNGEN, [$ac_cv_use_dyngen])
 AC_SUBST(USE_DYNGEN_PRECOMPILED, [$ac_cv_use_dyngen_precompiled])
 AC_SUBST(DYNGENSRCS)
