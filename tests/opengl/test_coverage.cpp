@@ -176,6 +176,13 @@ bool Finish(void *, uint32_t *pixels)
 		pixels[i] = 0x80102030 + i;
 	return true;
 }
+bool FinishRect(void *, uint32_t *pixels, int x, int y, int w, int h)
+{
+	for (int j = y; j < y + h; j++)
+		for (int i = x; i < x + w; i++)
+			pixels[j * 64 + i] = 0x80102030 + j * 64 + i;
+	return true;
+}
 bool FinishLater(void *) { return true; }
 const uint32_t *FinishMap(void *) { return NULL; }
 void FinishUnmap(void *) {}

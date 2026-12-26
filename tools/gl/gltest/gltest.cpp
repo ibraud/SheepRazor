@@ -1186,6 +1186,96 @@ static void expect_pixel(const char *what, int x, int y, uint32 want, int tolera
 	}
 }
 
+// glReadPixels and glCopyPixels read back only the part of the picture they
+// need, and nothing when the read-back before held it and nothing was drawn
+// or cleared since (gpu::FinishRect). On the floor tests' window, FW by FH,
+// which is still the drawable.
+static void part_read_tests()
+{
+	printf("\nReading back a part of the picture\n");
+	enum { GL_PACK_ALIGNMENT = 0xd05, GL_COLOR = 0x1800 };
+	reset_state();
+	C(glViewport, 0, 0, FW, FH);
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, FW, 0, FH, -1, 1);		// Window coordinates, one unit a pixel
+	C(glMatrixMode, GL_MODELVIEW); C(glLoadIdentity);
+	C(glPixelStorei, GL_PACK_ALIGNMENT, 4);
+	const uint32 RED = 0xff0000, BLUE = 0x0000ff, GREEN = 0x00ff00, YELLOW = 0xffff00;
+	const int MID = FW / 2;
+	clear(0, 0, 1);
+	C(glColor3f, 1, 0, 0);
+	quad(0, 0, MID, FH);					// The left half red, the right blue
+	expect_pixel("part: the right half, read first", MID + 70, 10, BLUE);
+	expect_pixel("part: the left half, not in that read", 10, FH - 10, RED);
+	expect_pixel("part: the same pixel again", 10, FH - 10, RED);
+	expect_pixel("part: the bottom left corner", 0, 0, RED);
+	expect_pixel("part: the top right corner", FW - 1, FH - 1, BLUE);
+
+	// A block across the halves: in the GPU's download its rows are 64 pixels apart
+	const uint32 block = alloc(5 * 3 * 4);
+	C(glReadPixels, MID - 2, 20, 5, 3, GL_RGBA, GL_UNSIGNED_BYTE, block);
+	int bad = 0;
+	for (int j = 0; j < 3; j++)
+		for (int i = 0; i < 5; i++)
+			if ((ReadMacInt32(block + (j * 5 + i) * 4) >> 8) != (i < 2 ? RED : BLUE))
+				bad++;
+	expect_value("part: 5 by 3 across the halves, pixels wrong", bad, 0);
+	expect_pixel("part: inside the block read last", MID - 1, 21, RED);
+	expect_pixel("part: inside it, the other half", MID + 1, 22, BLUE);
+
+	// Drawn on or cleared since: read again
+	C(glColor3f, 0, 1, 0);
+	quad(MID - 2, 20, MID + 2, 23);
+	expect_pixel("part: drawn on since the last read", MID - 1, 21, GREEN);
+	expect_pixel("part: drawn on, beside the drawing", MID + 3, 21, BLUE);
+	clear(1, 1, 0);
+	expect_pixel("part: cleared since the last read", MID - 1, 21, YELLOW);
+
+	// Partly outside the window: the bytes of the pixels outside stay as they were
+	const uint32 edge = alloc(4 * 4 * 4);
+	Mac_memset(edge, 0x11, 4 * 4 * 4);
+	C(glReadPixels, FW - 2, FH - 2, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, edge);
+	int inside_bad = 0, outside_bad = 0;
+	for (int j = 0; j < 4; j++)
+		for (int i = 0; i < 4; i++) {
+			const uint32 v = ReadMacInt32(edge + (j * 4 + i) * 4);
+			if (i < 2 && j < 2)
+				inside_bad += v != (YELLOW << 8 | 0xff);
+			else
+				outside_bad += v != 0x11111111;
+		}
+	expect_value("part: partly outside, pixels inside wrong", inside_bad, 0);
+	expect_value("part: partly outside, bytes outside written", outside_bad, 0);
+	const uint32 away = alloc(2 * 2 * 4);
+	Mac_memset(away, 0x22, 2 * 2 * 4);
+	C(glReadPixels, FW + 100, -50, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, away);
+	expect_value("part: wholly outside, nothing written", ReadMacInt32(away) == 0x22222222 && ReadMacInt32(away + 12) == 0x22222222, 1);
+	expect_value("part: wholly outside, no error", C(glGetError), 0);
+
+	// The whole picture after a part, then a part of it, with nothing drawn between
+	C(glColor3f, 1, 0, 0);
+	quad(0, 0, 8, 8);
+	expect_pixel("part: a corner drawn red", 1, 1, RED);
+	const uint32 whole = alloc(FW * FH * 4);
+	C(glReadPixels, 0, 0, FW, FH, GL_RGBA, GL_UNSIGNED_BYTE, whole);
+	bad = 0;
+	for (int y = 0; y < FH; y++)
+		for (int x = 0; x < FW; x++)
+			if ((ReadMacInt32(whole + (y * FW + x) * 4) >> 8) != (x < 8 && y < 8 ? RED : YELLOW))
+				bad++;
+	expect_value("part: then the whole picture, pixels wrong", bad, 0);
+	expect_pixel("part: then a part of the whole", 7, 7, RED);
+	expect_pixel("part: and one beside it", 8, 7, YELLOW);
+
+	// glCopyPixels reads its source alone, wherever the last read was
+	C(glRasterPos2i, 40, 40);
+	C(glCopyPixels, 2, 2, 4, 4, GL_COLOR);
+	expect_pixel("part: glCopyPixels's copy", 41, 41, RED);
+	expect_pixel("part: beside glCopyPixels's copy", 45, 41, YELLOW);
+	expect_value("part: glGetError after all that", C(glGetError), 0);
+	reset_state();
+}
+
 static void raster_tests()
 {
 	reset_state();
@@ -3988,6 +4078,7 @@ int main(int argc, char **argv)
 
 	floor_tests(ctx);
 	raster_tests();
+	part_read_tests();
 	pixel_fragment_tests();
 	imaging_tests();
 

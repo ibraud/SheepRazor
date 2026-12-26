@@ -834,6 +834,13 @@ bool Finish(void *target, uint32 *pixels)
 	memcpy(pixels, &t->color[0], t->color.size() * 4);
 	return true;
 }
+bool FinishRect(void *target, uint32 *pixels, int x, int y, int w, int h)
+{
+	soft_gpu::Target *t = (soft_gpu::Target *)target;
+	for (int j = y; j < y + h; j++)
+		memcpy(pixels + (size_t)j * t->w + x, &t->color[(size_t)j * t->w + x], (size_t)w * 4);
+	return true;
+}
 bool FinishLater(void *) { return true; }
 const uint32 *FinishMap(void *) { return NULL; }
 void FinishUnmap(void *) {}

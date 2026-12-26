@@ -108,10 +108,17 @@ void Flush(void *target);
 // Draw what is pending and read the picture back as 0xAARRGGBB
 bool Finish(void *target, uint32_t *pixels);
 
+// As Finish(), for the part w by h at x, y (rows counted from the top, as
+// Finish() gives them) of the picture alone: it goes to its place in
+// 'pixels', which is the whole picture's size, and the rest of 'pixels' is
+// left as it was. Only that part comes back from the GPU, and none of it
+// does when nothing was drawn or cleared since the last read-back held it.
+bool FinishRect(void *target, uint32_t *pixels, int x, int y, int w, int h);
+
 // Draw what is pending and send for the picture, without waiting for it.
-// The next Finish() waits for it and returns it, if nothing was drawn or
-// cleared since; anything else that sends work to the GPU for the target
-// waits for it first.
+// The next Finish() or FinishRect() waits for it and returns it (or the
+// part), if nothing was drawn or cleared since; anything else that sends
+// work to the GPU for the target waits for it first.
 bool FinishLater(void *target);
 
 // As Finish(), without the copy: the picture where the GPU left it, w * h

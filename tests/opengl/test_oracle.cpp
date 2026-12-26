@@ -78,6 +78,7 @@ void Clear(void *, bool, bool, const float *, bool, uint8_t) {}
 void Discard(void *) {}
 void Flush(void *) {}
 bool Finish(void *, uint32_t *) { return false; }
+bool FinishRect(void *, uint32_t *, int, int, int, int) { return false; }
 bool FinishLater(void *) { return false; }
 const uint32_t *FinishMap(void *) { return NULL; }
 void FinishUnmap(void *) {}
