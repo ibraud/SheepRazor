@@ -380,6 +380,7 @@ uint32 EtherDriverNewPtrSys(uint32 size)
 		said = true;
 		printf("WARNING: Ethernet: a block of %u bytes for the driver comes from the system heap\n", size);
 	}
+	GuestHeapCall("Ethernet driver: NewPtrSys()", size);
 	return (uint32)CallMacOS1(sysheap_alloc_ptr, sysheap_new_ptr_sys, size);
 }
 
@@ -391,8 +392,10 @@ void EtherDriverDisposePtr(uint32 ptr)
 			pool_used &= ~((uint64)1 << (offset / POOL_SLOT_SIZE));
 		return;
 	}
-	if (ptr != 0)
+	if (ptr != 0) {
+		GuestHeapCall("Ethernet driver: DisposePtr()", ptr);
 		CallMacOS1(sysheap_free_ptr, sysheap_dispose_ptr, ptr);
+	}
 }
 
 /*
