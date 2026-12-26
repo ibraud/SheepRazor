@@ -115,8 +115,9 @@ xcodebuild build -project SheepShaver_Xcode8.xcodeproj -scheme SheepShaver \
 ```
 
 The result is `SheepRazor/src/MacOSX/build/Build/Products/Release/SheepRazor.app`.
-`build/` is ignored by git. Use a fresh `-derivedDataPath` for each variant
-you keep, so that builds do not overwrite one another.
+`build/` is ignored by git, and so is any `build-NAME/`. Use a fresh
+`-derivedDataPath` for each variant you keep (`build-jitverify`, say), so
+that builds do not overwrite one another.
 
 The JIT checker build adds `OTHER_CFLAGS=-DPPC_A64_JIT_VERIFY=1`. It is slow
 and meant only for finding miscompiled code (see Diagnosis).
