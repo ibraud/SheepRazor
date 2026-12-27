@@ -484,6 +484,9 @@ uint8 *powerpc_jit::gen_x86_jump_if_fpr_nan(int frD)
  *  does (powerpc_cpu::execute_fp_arith), with the host's SSE2, or the x87
  *  where the interpreter's C uses it:
  *
+ *  - a test of the FPSCR's enable bits: with OE or UE set, and with VE or
+ *    ZE for some instructions (see below), the handler, before anything is
+ *    computed;
  *  - the operands go into the record of the last operation that rounds
  *    (fp_last), which fpscr_sync() works FI and FR out from later; not
  *    when the next thing to touch the record or the FPSCR is another such
@@ -602,10 +605,14 @@ void powerpc_jit::gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ
 	//   invalid operation that VE makes leave them as they are (the other
 	//   operations raise only the host's invalid flag, which stands for
 	//   nothing, in such a case).
-	if (!keep_record || madd) {
-		emit_8(0xf6); emit_8(0x85); emit_32(fpscr); emit_8(keep_record ? 0x80 : 0x90);	// testb $VE,fpscr
-		X86_FP_JCC(X86_CC_NE, j.slow[j.n_slow++]);	// jne slow
-	}
+	// An enabled overflow or underflow (OE 0x40, UE 0x20) delivers an
+	// adjusted result, which the handler works out; the flags of a
+	// computation here would stand in the FPSCR for the adjusted one's, so
+	// with either set every instruction goes there first (fp_deliver_adjusted).
+	// The FPSCR is not written in line, so the test waits for no store.
+	emit_8(0xf6); emit_8(0x85); emit_32(fpscr);
+	emit_8(PPC_FPSCR_OE | PPC_FPSCR_UE | (!keep_record ? 0x90 : madd ? 0x80 : 0));	// testb $OE|UE(|VE|ZE),fpscr
+	X86_FP_JCC(X86_CC_NE, j.slow[j.n_slow++]);	// jne slow
 
 	// The operands; with a record, their copy in it. The record's kind is
 	// written only once the result is known to be the usual case; the

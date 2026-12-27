@@ -22,7 +22,8 @@
  * the host's flags raised. The compiled code does the same, with the host
  * operations that the interpreter's code compiles to, so that results and
  * flags come out bit for bit the same; the host FPCR already carries the
- * guest's rounding mode. It tests the result only: whenever an operand is a
+ * guest's rounding mode. It tests the result only (and, for the
+ * arithmetic, FPSCR[OE] and FPSCR[UE] first): whenever an operand is a
  * NaN or an infinity, or fdiv's divisor a zero, the result is out of the
  * usual range too. Every other case, and mffs and mtfsf, which read or
  * write the FPSCR whole, call the interpreter's own instruction
@@ -97,14 +98,29 @@ static void emit_fp_record(uint32_t kind, int operands) {
 
 /* FPRF for a normal result whose sign is bit 63 of X1: FL (0x08) when
  * negative, else FG (0x04); negate: the sign is the other one. Clobbers
- * x2-x4. */
-static void emit_fprf_normal(bool negate) {
+ * x2-x4. loaded: the FPSCR is in W4 already (emit_fp_enabled_test). */
+static void emit_fprf_normal(bool negate, bool loaded = false) {
+	const int fpscr = loaded ? RTMP4 : RTMP2, bits = loaded ? RTMP2 : RTMP4;
 	emit_lsr64_imm(RTMP3, RTMP1, 63);
-	a64_movz(RTMP4, negate ? 0x08 : 0x04, 0);
-	emit32((negate ? 0x1AC02400 : 0x1AC02000) | (RTMP3 << 16) | (RTMP4 << 5) | RTMP4);	/* LSRV/LSLV W4,W4,W3 */
-	a64_ldr_w_imm(RTMP2, RSTATE, PPCR_FPSCR);
-	emit32(0x33000000 | (20 << 16) | (4 << 10) | (RTMP4 << 5) | RTMP2);	/* BFI W2,W4,#12,#5 */
-	a64_str_w_imm(RTMP2, RSTATE, PPCR_FPSCR);
+	a64_movz(bits, negate ? 0x08 : 0x04, 0);
+	emit32((negate ? 0x1AC02400 : 0x1AC02000) | (RTMP3 << 16) | (bits << 5) | bits);	/* LSRV/LSLV Wbits,Wbits,W3 */
+	if (!loaded)
+		a64_ldr_w_imm(fpscr, RSTATE, PPCR_FPSCR);
+	emit32(0x33000000 | (20 << 16) | (4 << 10) | (bits << 5) | fpscr);	/* BFI Wfpscr,Wbits,#12,#5 */
+	a64_str_w_imm(fpscr, RSTATE, PPCR_FPSCR);
+}
+
+/* An enabled overflow or underflow (FPSCR[OE] 0x40, FPSCR[UE] 0x20)
+ * delivers an adjusted result, which the interpreter works out; the flags
+ * of a computation here would stand in the FPSCR for the adjusted one's
+ * (ppc-execute.cpp, fp_deliver_adjusted). With either set, the instruction
+ * goes to its stub before anything is computed. The FPSCR stays in W4 for
+ * emit_fprf_normal. Gives the branch, for jit_fp_stub_also. */
+static uint32_t *emit_fp_enabled_test(void) {
+	a64_ldr_w_imm(RTMP4, RSTATE, PPCR_FPSCR);
+	emit32(0x721B049F);												/* TST W4,#0x60 */
+	uint32_t *b = jit_code_ptr; emit32(0);							/* B.NE stub */
+	return b;
 }
 
 /* fadd, fsub, fmul, fdiv, fmadd, fmsub, fnmadd and fnmsub, and their
@@ -113,8 +129,9 @@ static void emit_fprf_normal(bool negate) {
  * 0x7fe; for the single forms, from 898 to 1149 (2^-125 up to 2^127) and
  * not halfway between two singles (its low 29 bits not 0x10000000), so
  * that rounding it to single gives the result of one rounding, normal and
- * tiny in no way. The record's operands are in decode order: frA, then
- * frB (frC for fmul); for the multiply-adds frA, frC, frB. */
+ * tiny in no way. With FPSCR[OE] or FPSCR[UE] set, the stub, first
+ * (emit_fp_enabled_test). The record's operands are in decode order: frA,
+ * then frB (frC for fmul); for the multiply-adds frA, frC, frB. */
 static bool emit_fp_arith(uint32_t op, bool single) {
 	const uint32_t frd = (op >> 21) & 0x1F, fra = (op >> 16) & 0x1F;
 	const uint32_t frb = (op >> 11) & 0x1F, frc = (op >> 6) & 0x1F;
@@ -124,6 +141,13 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 	uint32_t kind;
 	int operands = 2;
 	bool negate = false;	/* fnmadd, fnmsub: after rounding to single */
+	switch (xo5) {
+	case 21: case 20: case 18: case 25: case 29: case 28: case 31: case 30:
+		break;
+	default:
+		return false;
+	}
+	uint32_t *const enabled = emit_fp_enabled_test();
 	switch (xo5) {
 	case 21: case 20: case 18: /* fadd, fsub, fdiv: D0 = A op B */
 		emit_load_fpr(1, fra);
@@ -169,7 +193,8 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 		b0 = jit_code_ptr; emit32(0);										/* B.HI stub */
 	}
 	const int n = jit_add_fp_stub(b0, 8, b1, 6, op);
-	emit_fprf_normal(negate);
+	jit_fp_stub_also(n, enabled, 1);										/* B.NE */
+	emit_fprf_normal(negate, true);
 	emit_fp_record(kind, operands);
 	if (single)
 		emit32(0x1E624000 | (0 << 5) | 0);							/* FCVT S0,D0 */

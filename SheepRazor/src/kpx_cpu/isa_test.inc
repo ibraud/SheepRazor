@@ -1852,6 +1852,7 @@ struct isa_tester {
 	int coverage();
 	int check_snan_loads(const bool *legs, uint32 code, uint32 win);
 	int check_fp_records(const bool *legs, uint32 code);
+	int check_fp_adjusted(const bool *legs, uint32 code);
 	int check_fp_fprf(const bool *legs, uint32 code, uint32 win);
 	int check_fpscr_moves(const bool *legs, uint32 code);
 	int check_pk_switch(const bool *legs, uint32 code);
@@ -2332,6 +2333,142 @@ int isa_tester::check_pk_switch(const bool *legs, uint32 code)
 		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
 	flush();
 	fprintf(stderr, "ISA-TEST: pk-switch: %d cases, %d fail\n", n, failed);
+	return failed;
+}
+
+// fp-adjusted: an arithmetic instruction or frsp whose result overflows
+// with OE set or is tiny with UE set, then mffs, on every leg. The 32-bit
+// PowerPC Programming Environments Manual gives the result: its exponent
+// adjusted by 1536 (double precision) or 192 (single precision and frsp),
+// with OX or UX, FEX, FPRF a normal number of the result's sign, and XX,
+// FI and FR for how the adjusted result was rounded (Table 3-14, p. 3-41;
+// section 3.3.6.2.2 and Table 3-16, pp. 3-42 and 3-43; section 3.3.6.2.3;
+// frsp, section D.4.1). frD is f0, which holds 1 before; frA, frB and frC
+// are f1, f2 and f3. Each row runs with Rc clear and set (CR1 is FPSCR[0-3]),
+// and again with OX or UX already set, where FX is set only by a new XX.
+// Each leg must also leave what the interpreter's leg leaves, bit for bit.
+// Returns the cases that fail.
+int isa_tester::check_fp_adjusted(const bool *legs, uint32 code)
+{
+	const uint32 FX = 0x80000000, OX = 0x10000000, UX = 0x08000000, XX = 0x02000000, OE = 0x40;
+	static const struct {
+		uint32 op, before;		// the instruction with Rc clear; the FPSCR before
+		uint64 a, b, c;			// f1, f2, f3
+		uint64 result;			// f0
+		uint32 after;			// the FPSCR
+		const char *name;
+	} rows[] = {
+		// Overflow, OE set
+		{ 0xfc0100f2, 0x40, 0x7e70000000000000ULL, 0, 0x4630000000000000ULL, 0x24b0000000000000ULL, 0xd0004040, "fmul 2^1100" },
+		{ 0xfc0100f2, 0x41, 0x7e70000000000000ULL, 0, 0x4630000000000000ULL, 0x24b0000000000000ULL, 0xd0004041, "fmul 2^1100, toward zero" },
+		{ 0xfc0100f2, 0x42, 0xfe70000000000000ULL, 0, 0x4630000000000000ULL, 0xa4b0000000000000ULL, 0xd0008042, "fmul -2^1100, toward +inf" },
+		{ 0xfc01102a, 0x40, 0x7fe8000000000000ULL, 0x7fe8000000000000ULL, 0, 0x1ff8000000000000ULL, 0xd0004040, "fadd 1.5*2^1024" },
+		{ 0xfc011028, 0x40, 0x7fe8000000000000ULL, 0xffe8000000000000ULL, 0, 0x1ff8000000000000ULL, 0xd0004040, "fsub 1.5*2^1024" },
+		{ 0xfc011024, 0x40, 0x7e70000000000000ULL, 0x39c8000000000000ULL, 0, 0x2495555555555555ULL, 0xd2024040, "fdiv 2^1100/3" },
+		{ 0xfc0110fa, 0x40, 0x7e70000000000000ULL, 0x3ff0000000000000ULL, 0x4630000000000000ULL, 0x24b0000000000000ULL, 0xd2024040, "fmadd 2^1100+1" },
+		{ 0xfc0110f8, 0x40, 0x7e70000000000000ULL, 0x3ff0000000000000ULL, 0x4630000000000000ULL, 0x24b0000000000000ULL, 0xd2064040, "fmsub 2^1100-1" },
+		{ 0xfc0110fe, 0x40, 0x7e70000000000000ULL, 0x3ff0000000000000ULL, 0x4630000000000000ULL, 0xa4b0000000000000ULL, 0xd2028040, "fnmadd 2^1100+1" },
+		{ 0xfc0110fc, 0x40, 0x7e70000000000000ULL, 0x3ff0000000000000ULL, 0x4630000000000000ULL, 0xa4b0000000000000ULL, 0xd2068040, "fnmsub 2^1100-1" },
+		{ 0xec0100f2, 0x40, 0x4630000000000000ULL, 0, 0x4630000000000000ULL, 0x4070000000000000ULL, 0xd0004040, "fmuls 2^200" },
+		{ 0xec01102a, 0x40, 0x47e8000000000000ULL, 0x47e8000000000000ULL, 0, 0x3bf8000000000000ULL, 0xd0004040, "fadds 1.5*2^128" },
+		{ 0xec011024, 0x40, 0x4630000000000000ULL, 0x39c8000000000000ULL, 0, 0x4055555560000000ULL, 0xd2064040, "fdivs 2^200/3" },
+		{ 0xec0110fa, 0x40, 0x4630000000000000ULL, 0x3ff0000000000000ULL, 0x4630000000000000ULL, 0x4070000000000000ULL, 0xd2024040, "fmadds 2^200+1" },
+		{ 0xfc001018, 0x40, 0, 0x4c70000000000000ULL, 0, 0x4070000000000000ULL, 0xd0004040, "frsp 2^200" },
+		{ 0xfc001018, 0x40, 0, 0x4c7fffffffffffffULL, 0, 0x4080000000000000ULL, 0xd2064040, "frsp just below 2^201" },
+		{ 0xec011028, 0x40, 0x47e8000000000000ULL, 0xc7e8000000000000ULL, 0, 0x3bf8000000000000ULL, 0xd0004040, "fsubs 1.5*2^128" },
+		{ 0xec0110f8, 0x40, 0x4630000000000000ULL, 0x3ff0000000000000ULL, 0x4630000000000000ULL, 0x4070000000000000ULL, 0xd2064040, "fmsubs 2^200-1" },
+		{ 0xec0110fe, 0x40, 0x4630000000000000ULL, 0x3ff0000000000000ULL, 0x4630000000000000ULL, 0xc070000000000000ULL, 0xd2028040, "fnmadds 2^200+1" },
+		{ 0xec0110fc, 0x40, 0x4630000000000000ULL, 0x3ff0000000000000ULL, 0x4630000000000000ULL, 0xc070000000000000ULL, 0xd2068040, "fnmsubs 2^200-1" },
+		{ 0xec0100f2, 0x41, 0x4630000000000000ULL, 0, 0x4630000000000000ULL, 0x4070000000000000ULL, 0xd0004041, "fmuls 2^200, toward zero" },
+		// frsp still out of a single's range once adjusted: the result in
+		// double format (section D.4.1)
+		{ 0xfc001018, 0x40, 0, 0x7e70000000000000ULL, 0, 0x7270000000000000ULL, 0xd0004040, "frsp 2^1000" },
+		{ 0xfc001018, 0x41, 0, 0x7e70000000000000ULL, 0, 0x7270000000000000ULL, 0xd0004041, "frsp 2^1000, toward zero" },
+		{ 0xfc001018, 0x40, 0, 0x7e7fffffffffffffULL, 0, 0x7280000000000000ULL, 0xd2064040, "frsp just below 2^1001" },
+		// Tiny, UE set
+		{ 0xfc0100f2, 0x20, 0x0170000000000000ULL, 0, 0x39b0000000000000ULL, 0x5b30000000000000ULL, 0xc8004020, "fmul 2^-1100" },
+		{ 0xfc011024, 0x20, 0x0170000000000000ULL, 0x4648000000000000ULL, 0, 0x5b15555555555555ULL, 0xca024020, "fdiv 2^-1100/3" },
+		{ 0xfc01102a, 0x20, 0x0010000000000001ULL, 0x8010000000000000ULL, 0, 0x5cd0000000000000ULL, 0xc8004020, "fadd to 2^-1074, exact" },
+		{ 0xfc011028, 0x20, 0x0010000000000001ULL, 0x0010000000000000ULL, 0, 0x5cd0000000000000ULL, 0xc8004020, "fsub to 2^-1074, exact" },
+		{ 0xfc0100f2, 0x20, 0x3fefffffffffffffULL, 0, 0x0010000000000000ULL, 0x600fffffffffffffULL, 0xc8004020, "fmul tiny before rounding" },
+		{ 0xfc0110fa, 0x20, 0x0170000000000000ULL, 0x0000000000000001ULL, 0x39b0000000000000ULL, 0x5cd0000004000000ULL, 0xc8004020, "fmadd with a denormal addend" },
+		{ 0xec0100f2, 0x20, 0x39b0000000000000ULL, 0, 0x39b0000000000000ULL, 0x3f70000000000000ULL, 0xc8004020, "fmuls 2^-200" },
+		{ 0xec011024, 0x20, 0x39b0000000000000ULL, 0x4648000000000000ULL, 0, 0x3f55555560000000ULL, 0xca064020, "fdivs 2^-100/3" },
+		{ 0xec011028, 0x20, 0x3810000020000000ULL, 0x3810000000000000ULL, 0, 0x42a0000000000000ULL, 0xc8004020, "fsubs to 2^-149, exact" },
+		{ 0xfc001018, 0x20, 0, 0x3370000000000000ULL, 0, 0x3f70000000000000ULL, 0xc8004020, "frsp 2^-200" },
+		{ 0xfc001018, 0x20, 0, 0x380fffffffffffffULL, 0, 0x4410000000000000ULL, 0xca064020, "frsp just below 2^-126" },
+		{ 0xec01102a, 0x20, 0x3810000020000000ULL, 0xb810000000000000ULL, 0, 0x42a0000000000000ULL, 0xc8004020, "fadds to 2^-149, exact" },
+		{ 0xec0110fa, 0x20, 0x39b0000000000000ULL, 0x36a0000000000000ULL, 0x39b0000000000000ULL, 0x42a0000000000000ULL, 0xca024020, "fmadds with a denormal addend" },
+		{ 0xfc001018, 0x20, 0, 0x0170000000000000ULL, 0, 0x0d70000000000000ULL, 0xc8004020, "frsp 2^-1000" },
+		{ 0xfc001018, 0x20, 0, 0x017fffffffffffffULL, 0, 0x0d80000000000000ULL, 0xca064020, "frsp just below 2^-999" },
+		{ 0xfc001018, 0x20, 0, 0x0000000000000003ULL, 0, 0x08e8000000000000ULL, 0xc8004020, "frsp of a double's denormal" },
+	};
+	const uint32 mffs = (63u << 26) | (8 << 21) | (583 << 1);	// mffs f8
+	int failed = 0, n = 0;
+	for (int r = 0; r < ISA_N(rows); r++) {
+		for (int rc = 0; rc < 2; rc++) {
+			const uint32 op = rows[r].op | rc;
+			const uint32 alone = code, longer = code + ISA_LONG;
+			for (uint32 a = 0; a < ISA_SLOT; a += 4)
+				WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+			WriteMacInt32(alone, op);
+			WriteMacInt32(alone + 4, mffs);
+			const uint32 seq[] = { ISA_OR(3), ISA_FMR(1), op, mffs, ISA_CROR(2), ISA_CROR(26) };
+			for (int i = 0; i < ISA_N(seq); i++)
+				WriteMacInt32(longer + 4 * i, seq[i]);
+			flush();
+			for (int sticky = 0; sticky < 2; sticky++) {
+				// With the exception bit already set, FX is set only for a new XX
+				const uint32 bit = (rows[r].before & OE) ? OX : UX;
+				const uint32 before = rows[r].before | (sticky ? bit : 0);
+				const uint32 want = sticky ? (rows[r].after & ~FX) | ((rows[r].after & XX) ? FX : 0) : rows[r].after;
+				const uint32 want_cr = rc ? (want >> 28) << 24 : 0;
+				uint64 ref_f0 = 0, ref_f8 = 0;
+				uint32 ref_cr = 0;
+				for (int l = 0; l < LEG_COUNT; l++) {
+					if (!legs[l])
+						continue;
+					n++;
+					const bool lone = l == LEG_INTERP || l == LEG_JIT;
+					const uint32 routine = lone ? alone : longer, end = routine + (lone ? 8 : 4 * ISA_N(seq));
+					select_jit(jit_avail && l >= LEG_JIT);
+					for (int i = 0; i < 32; i++)
+						cpu->fpr_dw(i) = 0x3ff0000000000000ULL + i;
+					cpu->fpr_dw(0) = 0x3ff0000000000000ULL;
+					cpu->fpr_dw(1) = rows[r].a;
+					cpu->fpr_dw(2) = rows[r].b;
+					cpu->fpr_dw(3) = rows[r].c;
+					cpu->gpr(3) = 0;
+					cpu->cr().set(0);
+					cpu->fpscr_sync();	// no record left from before
+					cpu->fpscr() = before;
+					fesetround(isa_fe_modes[before & 3]);
+					feclearexcept(FE_ALL_EXCEPT);
+					cpu->execute(routine);
+					const uint64 f0 = cpu->fpr_dw(0), f8 = cpu->fpr_dw(8);
+					const uint32 cr = cpu->cr().get(), after = cpu->fpscr();
+					bool ok = cpu->pc() == end && f0 == rows[r].result && after == want && (uint32)f8 == after && cr == want_cr;
+					if (l == LEG_INTERP) {
+						ref_f0 = f0; ref_f8 = f8; ref_cr = cr;
+					} else if (legs[LEG_INTERP])
+						ok = ok && f0 == ref_f0 && f8 == ref_f8 && cr == ref_cr;
+					if (ok)
+						continue;
+					if (failed++ < 8)
+						fprintf(stderr, "ISA-TEST: FAIL fp-adjusted %s, %s%s with fpscr %08x: f0 %08x%08x (want %08x%08x), "
+								"fpscr %08x (want %08x), mffs %08x%08x, cr %08x (want %08x), pc %08x (want %08x)\n",
+								isa_leg_names[l], rows[r].name, rc ? ", Rc" : "", before,
+								(uint32)(f0 >> 32), (uint32)f0, (uint32)(rows[r].result >> 32), (uint32)rows[r].result,
+								after, want, (uint32)(f8 >> 32), (uint32)f8, cr, want_cr, cpu->pc(), end);
+				}
+			}
+		}
+	}
+	fesetround(isa_fe_modes[0]);
+	for (uint32 a = 0; a < ISA_SLOT; a += 4)
+		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+	flush();
+	fprintf(stderr, "ISA-TEST: fp-adjusted: %d cases, %d fail\n", n, failed);
 	return failed;
 }
 
@@ -3054,6 +3191,7 @@ int isa_tester::main(const char *mode_name)
 	int seq_fails = (mode != DUMP && (!only || isa_glob_list(only, "lfs+mffs"))
 		? check_snan_loads(legs, code, win) : 0)
 		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-pairs")) ? check_fp_records(legs, code) : 0)
+		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-adjusted")) ? check_fp_adjusted(legs, code) : 0)
 		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-fprf")) ? check_fp_fprf(legs, code, win) : 0)
 		+ (mode != DUMP && (!only || isa_glob_list(only, "fpscr-moves")) ? check_fpscr_moves(legs, code) : 0)
 		+ (mode != DUMP && (!only || isa_glob_list(only, "pk-switch")) ? check_pk_switch(legs, code) : 0);
@@ -3379,7 +3517,7 @@ int isa_tester::main(const char *mode_name)
 			return 2;
 		}
 		if (seq_fails) {
-			fprintf(stderr, "ISA-TEST: lfs+mffs, fp-pairs, fp-fprf or fp-chains fails on the interpreter; nothing recorded\n");
+			fprintf(stderr, "ISA-TEST: lfs+mffs, fp-pairs, fp-adjusted, fp-fprf or fp-chains fails on the interpreter; nothing recorded\n");
 			return 1;
 		}
 		isa_lines old, out;

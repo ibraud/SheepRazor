@@ -80,11 +80,18 @@ int jit_add_fp_stub(uint32_t *b0, uint8_t c0, uint32_t *b1, uint8_t c1, uint32_t
 	jit_fp_stubs[n].cond[0] = c0;
 	jit_fp_stubs[n].branch[1] = b1;
 	jit_fp_stubs[n].cond[1] = c1;
+	jit_fp_stubs[n].branch[2] = NULL;
 	jit_fp_stubs[n].back = NULL;
 	jit_fp_stubs[n].opcode = opcode;
 	jit_fp_stubs[n].load_single = false;
 	jit_fp_stubs[n].vfp_saved = jit_vfp_saved;
 	return n;
+}
+
+/* Stub n is also reached from b on c */
+void jit_fp_stub_also(int n, uint32_t *b, uint8_t c) {
+	jit_fp_stubs[n].branch[2] = b;
+	jit_fp_stubs[n].cond[2] = c;
 }
 
 /* The interpreter's instruction op, here. Clobbers what a call does. */
@@ -100,7 +107,7 @@ void emit_fp_stubs(void) {
 	const bool vfp_saved = jit_vfp_saved;
 	for (int i = 0; i < jit_n_fp_stubs; i++) {
 		jit_vfp_saved = jit_fp_stubs[i].vfp_saved;
-		for (int k = 0; k < 2; k++)
+		for (int k = 0; k < 3; k++)
 			if (jit_fp_stubs[i].branch[k])
 				patch_cond_to_here(jit_fp_stubs[i].branch[k], jit_fp_stubs[i].cond[k]);
 		if (jit_fp_stubs[i].load_single)

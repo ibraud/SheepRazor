@@ -201,12 +201,12 @@ struct jit_nan_fixup {
 /* Stubs, after the block's last exit, for the cases the compiled code
  * leaves: a call to the interpreter's instruction, or for lfs
  * (load_single), a NaN word widened by its bits. Each is reached from one
- * or two conditional branches, and returns to back. lfs's comes from
+ * to three conditional branches, and returns to back. lfs's comes from
  * emit_fp_load. */
 enum { JIT_FP_STUB_MAX_WORDS = 12 };	/* MOV, two MOVs, four MOVs, BLR, B */
 struct jit_fp_stub {
-	uint32_t *branch[2];	/* NULL for none */
-	uint8_t cond[2];
+	uint32_t *branch[3];	/* NULL for none */
+	uint8_t cond[3];
 	uint32_t *back;
 	uint32_t opcode;
 	bool load_single;	/* lfs: the word, in W1, is a NaN */
@@ -342,6 +342,7 @@ bool jit_fp_record_keeps_pending(uint32_t op);
 void emit_nan_fixups(void);
 bool jit_fp_stubs_full(void);
 int jit_add_fp_stub(uint32_t *b0, uint8_t c0, uint32_t *b1, uint8_t c1, uint32_t opcode);
+void jit_fp_stub_also(int n, uint32_t *b, uint8_t c);
 void emit_fp_interp_call(uint32_t op);
 void emit_fp_stubs(void);
 
