@@ -85,13 +85,65 @@ int jit_add_fp_stub(uint32_t *b0, uint8_t c0, uint32_t *b1, uint8_t c1, uint32_t
 	jit_fp_stubs[n].opcode = opcode;
 	jit_fp_stubs[n].load_single = false;
 	jit_fp_stubs[n].vfp_saved = jit_vfp_saved;
+	jit_fp_stubs[n].zero_negate = false;
+	jit_fp_stubs[n].zero_join = NULL;
 	return n;
 }
 
-/* Stub n is also reached from b on c */
+/* Stub n is also reached from b on c; from there it calls the interpreter
+ * at once, zero or not */
 void jit_fp_stub_also(int n, uint32_t *b, uint8_t c) {
 	jit_fp_stubs[n].branch[2] = b;
 	jit_fp_stubs[n].cond[2] = c;
+}
+
+/* SS_JIT_FP_ZERO=0: a zero result goes to the interpreter, as before
+ * 2026-12-27 */
+static bool jit_fp_zero_enabled(void) {
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_JIT_FP_ZERO");
+		on = !(e && e[0] == '0');
+		if (!on) fprintf(stderr, "PPC-JIT-A64: SS_JIT_FP_ZERO off\n");
+	}
+	return on != 0;
+}
+
+/* A zero result, +0 or -0, reaching stub n from its first two branches,
+ * is taken there and goes on at join, the instruction's record, then its
+ * result, as the usual case does after FPRF. The interpreter's
+ * instruction does the same with a zero (ppc-execute.cpp,
+ * execute_fp_arith_full and execute_fp_round): no invalid operation or
+ * zero divide gives one, it computes the same host operation, whose flags
+ * stand as they were raised (an underflow to zero raises UX and XX here as
+ * there), and it writes the same record and FPRF for the zero's class and
+ * sign, FE (0x02) and C (0x10) when negative. negate: the result is X1's
+ * zero negated (fnmadd and its kin). The branch of jit_fp_stub_also, with
+ * FPSCR[OE] or FPSCR[UE] set, still calls the interpreter: an enabled
+ * underflow delivers an adjusted result. */
+void jit_fp_stub_zero(int n, uint32_t *join, bool negate) {
+	if (!jit_fp_zero_enabled())
+		return;
+	jit_fp_stubs[n].zero_join = join;
+	jit_fp_stubs[n].zero_negate = negate;
+}
+
+/* The zero's case of stub i, here: at most 10 words. Leaves for the call
+ * when X1 is not a zero. Clobbers x2 to x4, as the usual case's FPRF
+ * does. */
+static void emit_fp_stub_zero(int i) {
+	emit32(0xF240F81F | (RTMP1 << 5));								/* TST X1,#0x7fffffffffffffff */
+	uint32_t *not_zero = jit_code_ptr; emit32(0);					/* B.NE call */
+	emit32(0xD37FFC00 | (RTMP1 << 5) | RTMP3);						/* LSR X3,X1,#63 */
+	if (jit_fp_stubs[i].zero_negate)
+		emit32(0x52000000 | (RTMP3 << 5) | RTMP3);					/* EOR W3,W3,#1 */
+	a64_movz(RTMP2, 0x02, 0);										/* FE */
+	emit32(0x33000000 | (28 << 16) | (RTMP3 << 5) | RTMP2);			/* BFI W2,W3,#4,#1: C when negative */
+	a64_ldr_w_imm(RTMP4, RSTATE, PPCR_FPSCR);
+	emit32(0x33000000 | (20 << 16) | (4 << 10) | (RTMP2 << 5) | RTMP4);	/* BFI W4,W2,#12,#5 */
+	a64_str_w_imm(RTMP4, RSTATE, PPCR_FPSCR);
+	emit32(0x14000000 | ((uint32_t)(jit_fp_stubs[i].zero_join - jit_code_ptr) & 0x3FFFFFF));	/* B join */
+	patch_cond_to_here(not_zero, 1);
 }
 
 /* The interpreter's instruction op, here. Clobbers what a call does. */
@@ -107,9 +159,15 @@ void emit_fp_stubs(void) {
 	const bool vfp_saved = jit_vfp_saved;
 	for (int i = 0; i < jit_n_fp_stubs; i++) {
 		jit_vfp_saved = jit_fp_stubs[i].vfp_saved;
-		for (int k = 0; k < 3; k++)
+		const bool zero = jit_fp_stubs[i].zero_join != NULL;
+		for (int k = 0; k < (zero ? 2 : 3); k++)
 			if (jit_fp_stubs[i].branch[k])
 				patch_cond_to_here(jit_fp_stubs[i].branch[k], jit_fp_stubs[i].cond[k]);
+		if (zero) {
+			emit_fp_stub_zero(i);
+			if (jit_fp_stubs[i].branch[2])		/* FPSCR[OE] or FPSCR[UE]: the call */
+				patch_cond_to_here(jit_fp_stubs[i].branch[2], jit_fp_stubs[i].cond[2]);
+		}
 		if (jit_fp_stubs[i].load_single)
 			emit_load_single_special();
 		else

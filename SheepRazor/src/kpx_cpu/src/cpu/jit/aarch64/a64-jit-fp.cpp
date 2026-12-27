@@ -25,8 +25,11 @@
  * guest's rounding mode. It tests the result only (and, for the
  * arithmetic, FPSCR[OE] and FPSCR[UE] first): whenever an operand is a
  * NaN or an infinity, or fdiv's divisor a zero, the result is out of the
- * usual range too. Every other case, and mffs and mtfsf, which read or
- * write the FPSCR whole, call the interpreter's own instruction
+ * usual range too. A zero result, +0 or -0, exact or not, is the
+ * interpreter's too when the host operation gave it: its stub writes FPRF
+ * for a zero of that sign and goes on at the record (jit_fp_stub_zero).
+ * Every other case, and mffs and mtfsf, which read or write the FPSCR
+ * whole, call the interpreter's own instruction
  * (sheepshaver_jit_fp_interp), the other cases from a stub after the
  * block's last exit (see jit_fp_stubs). Nothing reads the host's invalid
  * flag (FPSR.IOC): the invalid-operation bits come from the operands. */
@@ -129,7 +132,9 @@ static uint32_t *emit_fp_enabled_test(void) {
  * 0x7fe; for the single forms, from 898 to 1149 (2^-125 up to 2^127) and
  * not halfway between two singles (its low 29 bits not 0x10000000), so
  * that rounding it to single gives the result of one rounding, normal and
- * tiny in no way. With FPSCR[OE] or FPSCR[UE] set, the stub, first
+ * tiny in no way. A double result that is a zero leaves for the stub and
+ * comes back at the record, with FPRF from its sign (negated for fnmadd
+ * and fnmsub). With FPSCR[OE] or FPSCR[UE] set, the stub's call, first
  * (emit_fp_enabled_test). The record's operands are in decode order: frA,
  * then frB (frC for fmul); for the multiply-adds frA, frC, frB. */
 static bool emit_fp_arith(uint32_t op, bool single) {
@@ -195,6 +200,7 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 	const int n = jit_add_fp_stub(b0, 8, b1, 6, op);
 	jit_fp_stub_also(n, enabled, 1);										/* B.NE */
 	emit_fprf_normal(negate, true);
+	jit_fp_stub_zero(n, jit_code_ptr, negate);								/* a zero goes on here */
 	emit_fp_record(kind, operands);
 	if (single)
 		emit32(0x1E624000 | (0 << 5) | 0);							/* FCVT S0,D0 */
@@ -208,8 +214,9 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 }
 
 /* frsp: in line for frB from 2^-126 up to 2^127 (biased exponent 897 to
- * 1149), whose single is normal and no overflow; the interpreter's
- * otherwise (zeros, denormals, overflow, NaNs, infinities). */
+ * 1149), whose single is normal and no overflow, and for a zero, through
+ * its stub; the interpreter's otherwise (denormals, overflow, NaNs,
+ * infinities). */
 static bool emit_frsp(uint32_t op) {
 	if (jit_fp_stubs_full() || !jit_fp_record_ready())
 		return false;
@@ -221,6 +228,7 @@ static bool emit_frsp(uint32_t op) {
 	uint32_t *b0 = jit_code_ptr; emit32(0);									/* B.HI stub */
 	const int n = jit_add_fp_stub(b0, 8, NULL, 0, op);
 	emit_fprf_normal(false);
+	jit_fp_stub_zero(n, jit_code_ptr, false);								/* a zero goes on here */
 	emit_fp_record(JIT_FP_FRSP, 1);
 	emit32(0x1E624000 | (1 << 5) | 0);									/* FCVT S0,D1 */
 	emit32(0x1E22C000 | (0 << 5) | 0);									/* FCVT D0,S0 */

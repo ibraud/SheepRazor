@@ -984,6 +984,18 @@ with no jump (known before the operation is emitted), are to be measured
 each on its own first. Open: whether the Pi's gain is worth a default
 that differs by host.
 
+**A zero FP result in line in the AArch64 JIT**
+(`perf/a64-fp-exact-zero-inline`, 2026-12-27). The first of the three
+ideas above, measured alone from main. The scalar FP arithmetic and frsp
+handed every zero result to the interpreter; the operation's stub now
+finishes it (FPRF for a zero of its sign, then the usual record and
+store), except while OE or UE is set. No result changes (tests/isa, whose
+FP chains gain 20000 runs weighted to zeros and their signs, and legs,
+in both settings, on macOS and on a Raspberry Pi 5). SRBench's mandel
+takes 8.4% less time on Apple silicon (its total 4.3%, 8 rounds) and
+10.4% less on the Pi (its total 5.0%, 4 rounds); the scalar FP loop runs
+3.1% and 3.2% faster. `SS_JIT_FP_ZERO=0` restores the old code.
+
 **The FPSCR across the pseudo-kernel's switches**
 (`fix/pk-fpscr-sync-at-switch`, 2026-12-26). The pseudo-kernel's sc and
 traps may switch contexts, keeping the FPSCR of one and loading

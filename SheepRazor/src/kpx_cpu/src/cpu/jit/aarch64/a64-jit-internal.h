@@ -202,8 +202,9 @@ struct jit_nan_fixup {
  * leaves: a call to the interpreter's instruction, or for lfs
  * (load_single), a NaN word widened by its bits. Each is reached from one
  * to three conditional branches, and returns to back. lfs's comes from
- * emit_fp_load. */
-enum { JIT_FP_STUB_MAX_WORDS = 12 };	/* MOV, two MOVs, four MOVs, BLR, B */
+ * emit_fp_load. An arithmetic instruction's or frsp's stub first takes a
+ * zero result in X1 itself, when zero_join is set (jit_fp_stub_zero). */
+enum { JIT_FP_STUB_MAX_WORDS = 22 };	/* the zero's 10; MOV, two MOVs, four MOVs, BLR, B */
 struct jit_fp_stub {
 	uint32_t *branch[3];	/* NULL for none */
 	uint8_t cond[3];
@@ -211,6 +212,8 @@ struct jit_fp_stub {
 	uint32_t opcode;
 	bool load_single;	/* lfs: the word, in W1, is a NaN */
 	bool vfp_saved;		/* jit_vfp_saved where it branches from */
+	bool zero_negate;	/* the result is X1's zero negated */
+	uint32_t *zero_join;	/* where a zero result goes on (its record); NULL: to the interpreter */
 };
 
 /* ---- State ---- */
@@ -343,6 +346,7 @@ void emit_nan_fixups(void);
 bool jit_fp_stubs_full(void);
 int jit_add_fp_stub(uint32_t *b0, uint8_t c0, uint32_t *b1, uint8_t c1, uint32_t opcode);
 void jit_fp_stub_also(int n, uint32_t *b, uint8_t c);
+void jit_fp_stub_zero(int n, uint32_t *join, bool negate);
 void emit_fp_interp_call(uint32_t op);
 void emit_fp_stubs(void);
 

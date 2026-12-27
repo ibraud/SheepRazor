@@ -609,6 +609,16 @@ take a file path.
 - lswx and stswx always go to the interpreter. icbi gathers a run of
   lines, compiled or not, and isync invalidates them; isync returns to
   the dispatcher only when there are lines to invalidate.
+- FP arithmetic in the AArch64 JIT leaves the FPSCR as the interpreter
+  does. A result that is not a normal number inside its precision's
+  range (a denormal, an infinity, a NaN, a single at the edge of the
+  single range or halfway between two singles), and every result while
+  OE or UE is set, goes to the interpreter's handler. A zero result,
+  exact or not, is finished in the operation's stub: FPRF says a zero
+  of the result's sign, and the record and the store are the ones a
+  normal result gets. `SS_JIT_FP_ZERO=0` sends zeros to the
+  interpreter too, as before 2026-12-27. Compare with it when FP code
+  gives a wrong result.
 - On 64-bit Windows the dyngen JIT's code reaches the emulator's code and
   data relative to rip, and guest memory with a 32-bit displacement. The
   executable keeps ASLR; the code cache and the JIT's data are placed
@@ -715,8 +725,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   pseudo-kernel trap that switches it, taken by a stand-in for the
   pseudo-kernel), `pk-enables` (an fmul in blocks decoded for OE and UE
   clear, run again after such a switch or an mtfsf sets one of them),
-  `fp-chains` (40000 made-up runs of FP instructions,
-  compiled against interpreted, bit for bit) and `int-chains` (40000
+  `fp-chains` (40000 made-up runs of FP instructions, and 20000 more
+  whose results are mostly zeros of either sign, compiled against
+  interpreted, bit for bit) and `int-chains` (40000
   made-up runs of integer arithmetic, logic, rotates, compares, CR and
   XER moves, and bc and bclr forward on CR bits and CTR: every GPR, the
   CR, XER, CTR, LR and pc, compiled against interpreted). The two chain
