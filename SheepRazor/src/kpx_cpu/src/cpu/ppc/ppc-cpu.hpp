@@ -361,6 +361,16 @@ public:
 		if (fp_fast_decoded && (fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)))
 			fp_enables_set();
 	}
+	// For the instruction tests (isa_test.inc), which set OE and UE far
+	// more often than a program does: starts the count of drops again, so
+	// that fp_enables_set's limit never stops the fast handlers during a
+	// test; and whether they have stopped (by that limit or SS_FP_FAST=0)
+	void fp_fast_test_restart();
+	bool fp_fast_stopped() const { return fp_fast_off; }
+#if PPC_FP_ENABLES_ASSERT
+	// How often a handler for OE and UE clear has run
+	uint64 fp_fast_runs() const { return fp_fast_count; }
+#endif
 	// FPRF from the result the x86 JIT's FP arithmetic left (see
 	// ppc-fpscr.hpp). fpscr_sync() does this too; an instruction that
 	// replaces the record without setting all of FPRF calls this first.
@@ -660,6 +670,11 @@ private:
 	bool fp_fast_decoded;
 	bool fp_fast_off;
 	uint32 fp_enables_drops;
+#if PPC_FP_ENABLES_ASSERT
+	// Runs of those handlers (fp_fast_runs). Last of all: only that build
+	// has it.
+	uint64 fp_fast_count;
+#endif
 };
 
 

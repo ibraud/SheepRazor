@@ -764,7 +764,10 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   configure) checks at every such operation that both are clear, and
   stops with a `PPC_FP_ENABLES_ASSERT` line if not; run the instruction
   tests and the boot check with it after a change to anything that
-  writes the FPSCR.
+  writes the FPSCR. In that build `run.sh check` says how often the fast
+  handlers ran in each set and in the rows. After 64 drops in one run the
+  fast handlers stop for good (standard error says so); the instruction
+  tests start that count again at each case, and fail if they stop.
 - `python3 -I tests/isa/legs.py [--bin PATH] [GLOBS]` compares each JIT
   leg with the interpreter's leg on the same host, case by case, for the
   scalar FP arithmetic, loads, stores and moves (or the instructions

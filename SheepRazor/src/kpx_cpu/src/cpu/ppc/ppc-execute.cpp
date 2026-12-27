@@ -1200,8 +1200,11 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 	// while OE and UE were clear, which leaves the test out (see
 	// fp_enables_set in ppc-cpu.cpp).
 #if PPC_FP_ENABLES_ASSERT
-	if (FAST && (fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)))
-		fp_fast_handler_failed(opcode);
+	if (FAST) {
+		if (fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE))
+			fp_fast_handler_failed(opcode);
+		fp_fast_count++;
+	}
 #endif
 	if (!fp_is_estimate<OP>::value &&
 		__builtin_expect((FAST || !(fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE))) && !fp_may_except<OP>(a, b, c), 1)) {
@@ -1777,8 +1780,11 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 {
 	const double b = operand_fp_RB::get(this, opcode);
 #if PPC_FP_ENABLES_ASSERT
-	if (FAST && (fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)))
-		fp_fast_handler_failed(opcode);
+	if (FAST) {
+		if (fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE))
+			fp_fast_handler_failed(opcode);
+		fp_fast_count++;
+	}
 #endif
 
 	// A signalling NaN is invalid; with VE set, frD and FPRF stay

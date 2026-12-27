@@ -370,6 +370,13 @@ uint32 powerpc_registers::reserve_addr = 0;
 uint32 powerpc_registers::reserve_data = 0;
 #endif
 
+// SS_FP_FAST=0: the FP arithmetic keeps its test of OE and UE (fp_enables_set)
+static bool fp_fast_env_off()
+{
+	const char *e = getenv("SS_FP_FAST");
+	return e && atoi(e) == 0;
+}
+
 void powerpc_cpu::init_registers()
 {
 	assert((((uintptr)&vr(0)) % 16) == 0);
@@ -383,8 +390,11 @@ void powerpc_cpu::init_registers()
 	fpscr() = 0;
 	fpscr_discard();
 	fp_fast_decoded = false;
-	fp_fast_off = getenv("SS_FP_FAST") && atoi(getenv("SS_FP_FAST")) == 0;
+	fp_fast_off = fp_fast_env_off();
 	fp_enables_drops = 0;
+#if PPC_FP_ENABLES_ASSERT
+	fp_fast_count = 0;
+#endif
 	xer().set(0);
 	lr() = 0;
 	ctr() = 0;
@@ -1234,6 +1244,12 @@ void powerpc_cpu::invalidate_decode_cache()
  *   execute_ppc and interrupt), which save and restore other registers
  *   and leave the FPSCR as the guest code left it.
  */
+void powerpc_cpu::fp_fast_test_restart()
+{
+	fp_enables_drops = 0;
+	fp_fast_off = fp_fast_env_off();
+}
+
 void powerpc_cpu::fp_enables_set()
 {
 	static const uint32 FP_FAST_DROPS_MAX = 64;

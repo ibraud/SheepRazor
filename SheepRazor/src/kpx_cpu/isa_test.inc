@@ -1392,9 +1392,15 @@ struct isa_tester {
 	int cur_mftb;
 	// isa_illegal_count when the case started
 	uint32 illegal_mark;
+	// Whether the last case on an interpreter's leg had FPSCR[OE] or
+	// FPSCR[UE] set (fast_case); the fast handlers' runs at the last
+	// fast_note
+	bool fast_full;
+	uint64 fast_mark;
 
 	isa_tester(sheepshaver_cpu *c) : cpu(c), cur_win(0), cur_lr_rel(false), cur_ctr_rel(false),
-		cur_op(0), cur_end(0), lr_off(0), ctr_off(0), cur_ext(false), cur_mftb(-1), illegal_mark(0) { }
+		cur_op(0), cur_end(0), lr_off(0), ctr_off(0), cur_ext(false), cur_mftb(-1), illegal_mark(0),
+		fast_full(false), fast_mark(0) { }
 
 	// For each row, before its cases
 	void begin_row(const isa_row &r)
@@ -1469,8 +1475,42 @@ struct isa_tester {
 		lr_off = cur_lr_rel ? op : 0;
 		ctr_off = cur_ctr_rel ? op : 0;
 		set(in);
+		fast_case(leg < LEG_JIT);
 		cpu->execute(routine);
 		get(out);
+	}
+
+	// The handlers for OE and UE clear (fp_enables_set, ppc-cpu.cpp). A
+	// quarter of the rows' cases set one of them, which drops the decoded
+	// blocks, and the blocks decoded then keep the full handlers. On an
+	// interpreter's leg, a case with both clear after one with either set
+	// drops them too, so that it runs the fast ones. No case counts
+	// towards the limit of drops that stops the fast handlers in a program
+	// (flush does the same for the other tests).
+	void fast_case(bool interp)
+	{
+		cpu->fp_fast_test_restart();
+		if (!interp)
+			return;
+		const bool enabled = (cpu->fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)) != 0;
+		if (fast_full && !enabled)
+			cpu->invalidate_decode_cache();
+		fast_full = enabled;
+	}
+
+	// In a build with PPC_FP_ENABLES_ASSERT, which checks at each run of a
+	// fast handler that OE and UE are clear: how often they ran in a test
+	void fast_note(const char *what)
+	{
+#if PPC_FP_ENABLES_ASSERT
+		const uint64 n = cpu->fp_fast_runs();
+		if (what)
+			fprintf(stderr, "ISA-TEST: PPC_FP_ENABLES_ASSERT: the fast FP handlers ran %llu times in %s\n",
+					(unsigned long long)(n - fast_mark), what);
+		fast_mark = n;
+#else
+		(void)what;
+#endif
 	}
 
 	// Did the JIT compile the routine up to and including op_index?
@@ -1510,6 +1550,7 @@ struct isa_tester {
 		ppc_jit_a64_enabled = jit_avail;
 #endif
 		cpu->invalidate_cache();
+		cpu->fp_fast_test_restart();
 	}
 
 	// The integer and FP rows' part of preset(): after the draws every row
@@ -3319,14 +3360,22 @@ int isa_tester::main(const char *mode_name)
 		}
 	}
 
-	int seq_fails = (mode != DUMP && (!only || isa_glob_list(only, "lfs+mffs"))
-		? check_snan_loads(legs, code, win) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-pairs")) ? check_fp_records(legs, code) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-adjusted")) ? check_fp_adjusted(legs, code) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-fprf")) ? check_fp_fprf(legs, code, win) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "fpscr-moves")) ? check_fpscr_moves(legs, code) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "pk-switch")) ? check_pk_switch(legs, code) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "pk-enables")) ? check_pk_enables(legs, code) : 0);
+	// The sequences, each with how often the fast FP handlers ran in it
+	int seq_fails = 0;
+	fast_note(NULL);
+#define ISA_SEQ(name, call) \
+	if (mode != DUMP && (!only || isa_glob_list(only, name))) { \
+		seq_fails += call; \
+		fast_note(name); \
+	}
+	ISA_SEQ("lfs+mffs", check_snan_loads(legs, code, win))
+	ISA_SEQ("fp-pairs", check_fp_records(legs, code))
+	ISA_SEQ("fp-adjusted", check_fp_adjusted(legs, code))
+	ISA_SEQ("fp-fprf", check_fp_fprf(legs, code, win))
+	ISA_SEQ("fpscr-moves", check_fpscr_moves(legs, code))
+	ISA_SEQ("pk-switch", check_pk_switch(legs, code))
+	ISA_SEQ("pk-enables", check_pk_enables(legs, code))
+#undef ISA_SEQ
 	// fp-chains compares the JIT with the interpreter: an exception for the
 	// row "fp-chains", class "seq", on this host's jit leg stands for a
 	// known difference between the two
@@ -3337,6 +3386,7 @@ int isa_tester::main(const char *mode_name)
 			fprintf(stderr, "ISA-TEST: fp-chains: excepted here: %s\n", ex->reason.c_str());
 		else
 			seq_fails += chain_fails;
+		fast_note("fp-chains");
 	}
 	// int-chains, the same for the integer unit: "int-chains seq"
 	if (mode != DUMP && (!only || isa_glob_list(only, "int-chains"))) {
@@ -3604,6 +3654,15 @@ int isa_tester::main(const char *mode_name)
 	}
 	select_jit(jit_avail);
 	fprintf(stderr, "ISA-TEST: %d rows, %d cases\n", rows_run, total_cases);
+	fast_note("the rows");
+	// The fast handlers must not have stopped (fp_enables_set's limit of
+	// drops) unless SS_FP_FAST=0 stopped them: the rows and sequences after
+	// would then test only the full ones
+	const char *fast_env = getenv("SS_FP_FAST");
+	if (cpu->fp_fast_stopped() && !(fast_env && atoi(fast_env) == 0)) {
+		fprintf(stderr, "ISA-TEST: FAIL fp-fast: the FP handlers for OE and UE clear stopped during the test\n");
+		seq_fails++;
+	}
 #if PPC_ENABLE_JIT
 	// A dyngen block runs every op: as its own code, or as a call to the
 	// interpreter's handler for the ops it does not translate
