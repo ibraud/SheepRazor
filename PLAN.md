@@ -5853,6 +5853,12 @@ finds changes; it does not show which result is correct. The work is in
   changed, 61 cases in all; `fp-adjusted` and `tests/isa/fp_adjusted.py`
   check them. Not changed:
   fres and frsqrte, and `SS_JIT_FP_INLINE=0`'s precompiled ops.
+- Done (2026-12-27): the interpreter no longer tests OE and UE at each FP
+  operation. Blocks decoded while both are clear get handlers without the
+  test; setting either drops the decoded blocks (`fp_enables_set` in
+  `ppc-cpu.cpp` lists every FPSCR writer). `pk-enables` checks a switch to
+  a task with either bit set; `SS_FP_FAST=0` and the
+  `PPC_FP_ENABLES_ASSERT` build are for faults.
 - Fixed (altivec-fp): AltiVec floating point follows the AltiVec manual on
   the interpreter and the AArch64 JIT: VSCR[NJ], NaN quieting and
   precedence, vnmsubfp's signs, vrfin's ties to even. The dyngen JIT

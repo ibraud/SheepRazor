@@ -106,6 +106,20 @@
 
 
 /**
+ *	PPC_FP_ENABLES_ASSERT
+ *
+ *		Define to 1 for a build in which the FP arithmetic handlers
+ *		chosen at decode time for FPSCR[OE] and FPSCR[UE] clear check
+ *		at every execution that both are still clear, and stop the
+ *		emulator if not (powerpc_cpu::fp_enables_set). For tests only.
+ **/
+
+#ifndef PPC_FP_ENABLES_ASSERT
+#define PPC_FP_ENABLES_ASSERT 0
+#endif
+
+
+/**
  *	PPC_REENTRANT_JIT
  *
  *		Define to 1 if we are guaranteed to be able to invoke the JIT

@@ -703,7 +703,7 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   interpreter, alone and inside a block, and the JIT the same two ways
   where the build has one: the AArch64 JIT, or dyngen on x86. A line that differs prints the inputs and both
   results of its first differing case.
-  Before the lines it runs eight sets of short instruction runs, each
+  Before the lines it runs nine sets of short instruction runs, each
   with a count of failures: `lfs+mffs`, `fp-pairs`, `fp-adjusted`
   (FP arithmetic and frsp whose result overflows with OE set or is tiny
   with UE set, against the manual's exponent-adjusted results),
@@ -713,7 +713,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   mtfsb1 and mcrfs against FPSCR and CR values worked out from the
   manual), `pk-switch` (the FPSCR on both sides of an sc or a
   pseudo-kernel trap that switches it, taken by a stand-in for the
-  pseudo-kernel), `fp-chains` (40000 made-up runs of FP instructions,
+  pseudo-kernel), `pk-enables` (an fmul in blocks decoded for OE and UE
+  clear, run again after such a switch or an mtfsf sets one of them),
+  `fp-chains` (40000 made-up runs of FP instructions,
   compiled against interpreted, bit for bit) and `int-chains` (40000
   made-up runs of integer arithmetic, logic, rotates, compares, CR and
   XER moves, and bc and bclr forward on CR bits and CTR: every GPR, the
@@ -753,6 +755,19 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   sends these instructions to the interpreter's handler; fres and
   frsqrte, and `SS_JIT_FP_INLINE=0`'s precompiled ops, still leave the
   result unadjusted.
+- The interpreter's FP arithmetic and frsp leave out their test of
+  FPSCR[OE] and FPSCR[UE] in blocks decoded while both are clear; setting
+  either drops those blocks (`fp_enables_set` in `ppc-cpu.cpp` lists every
+  FPSCR writer). `SS_FP_FAST=0` keeps the test everywhere; compare with
+  it when FP code gives a wrong result with the JIT off. A build with
+  `-DPPC_FP_ENABLES_ASSERT=1` (in `OTHER_CFLAGS`, or `CPPFLAGS` with
+  configure) checks at every such operation that both are clear, and
+  stops with a `PPC_FP_ENABLES_ASSERT` line if not; run the instruction
+  tests and the boot check with it after a change to anything that
+  writes the FPSCR. In that build `run.sh check` says how often the fast
+  handlers ran in each set and in the rows. After 64 drops in one run the
+  fast handlers stop for good (standard error says so); the instruction
+  tests start that count again at each case, and fail if they stop.
 - `python3 -I tests/isa/legs.py [--bin PATH] [GLOBS]` compares each JIT
   leg with the interpreter's leg on the same host, case by case, for the
   scalar FP arithmetic, loads, stores and moves (or the instructions

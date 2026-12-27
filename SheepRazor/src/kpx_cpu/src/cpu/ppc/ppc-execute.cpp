@@ -1152,7 +1152,7 @@ static inline bool fp_single_operands_exact(uint32 kind, double a, double b)
 	return false;
 }
 
-template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc, bool FPSCR >
+template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc, bool FPSCR, bool FAST >
 void powerpc_cpu::execute_fp_arith(uint32 opcode)
 {
 	if (!FPSCR && fp_bits_op<OP>::value) {
@@ -1196,11 +1196,20 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 	// delivered adjusted, and the flags of a computation here would stand
 	// in the FPSCR for the adjusted one's (see fp_deliver_adjusted), which
 	// fp_after_test makes sure of. The expectation keeps this case the one
-	// that falls through.
+	// that falls through. FAST is the same handler for a block decoded
+	// while OE and UE were clear, which leaves the test out (see
+	// fp_enables_set in ppc-cpu.cpp).
+#if PPC_FP_ENABLES_ASSERT
+	if (FAST) {
+		if (fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE))
+			fp_fast_handler_failed(opcode);
+		fp_fast_count++;
+	}
+#endif
 	if (!fp_is_estimate<OP>::value &&
-		__builtin_expect(!(fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)) && !fp_may_except<OP>(a, b, c), 1)) {
+		__builtin_expect((FAST || !(fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE))) && !fp_may_except<OP>(a, b, c), 1)) {
 		const uint32 kind = fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0);
-		const double v = fp_usual_compute<OP, RA, RB, RC>::apply(fp_after_test(a), b, c);
+		const double v = fp_usual_compute<OP, RA, RB, RC>::apply(FAST ? a : fp_after_test(a), b, c);
 		union { double d; uint64 i; } u;
 		u.d = v;
 		const uint64 m = u.i << 1;
@@ -1766,10 +1775,17 @@ void powerpc_cpu::fp_classify(FP x)
 	fpscr() = c;
 }
 
-template< class Rc >
+template< class Rc, bool FAST >
 void powerpc_cpu::execute_fp_round(uint32 opcode)
 {
 	const double b = operand_fp_RB::get(this, opcode);
+#if PPC_FP_ENABLES_ASSERT
+	if (FAST) {
+		if (fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE))
+			fp_fast_handler_failed(opcode);
+		fp_fast_count++;
+	}
+#endif
 
 	// A signalling NaN is invalid; with VE set, frD and FPRF stay
 	const bool snan = is_SNaN_bits(operand_fp_dw_RB::get(this, opcode));
@@ -1786,16 +1802,17 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 	}
 
 	// An enabled overflow or underflow, from frB outside the normal
-	// singles (section D.4.1)
+	// singles (section D.4.1). FAST: decoded while OE and UE were clear,
+	// as in execute_fp_arith.
 	double adjusted;
-	if (!snan && (fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)) && !(fabs(b) >= FLT_MIN && fabs(b) <= FLT_MAX) &&
+	if (!FAST && !snan && (fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)) && !(fabs(b) >= FLT_MIN && fabs(b) <= FLT_MAX) &&
 		fp_deliver_adjusted(PPC_FP_FRSP, false, Rc::test(opcode), b, b, 0, &adjusted)) {
 		operand_fp_RD::set(this, opcode, adjusted);
 		increment_pc(4);
 		return;
 	}
 
-	float d = (float)fp_after_test(b);
+	float d = (float)(FAST ? b : fp_after_test(b));
 	// Tiny before rounding, as in fp_round_single_odd
 	if (fabs((double)d) == FLT_MIN && fabs(b) < FLT_MIN)
 		host_feraiseexcept(FE_UNDERFLOW);
@@ -1926,6 +1943,7 @@ void powerpc_cpu::execute_mtfsf(uint32 opcode)
 	// explicitly: they follow the other bits. FX is not set implicitly.
 	const uint32 v = fsf & m & ~(PPC_FPSCR_FEX | PPC_FPSCR_VX);
 	fpscr() = ppc_fpscr_summary((fpscr() & ~m) | v);
+	fp_enables_written();
 
 	// Update native FP control word
 	if (m & FPSCR_RN_field::mask())
@@ -1957,6 +1975,7 @@ void powerpc_cpu::execute_mtfsfi(uint32 opcode)
 	// mask only for crfD = 7 (RN), and every other field was cleared.
 	const uint32 v = (RB::get(this, opcode) << (4 * (7 - crfD))) & m & ~(PPC_FPSCR_FEX | PPC_FPSCR_VX);
 	fpscr() = ppc_fpscr_summary((fpscr() & ~m) | v);
+	fp_enables_written();
 
 	// Update native FP control word
 	if (m & FPSCR_RN_field::mask())
@@ -1985,6 +2004,7 @@ void powerpc_cpu::execute_mtfsb(uint32 opcode)
 		fpscr_raise(m);
 	else
 		fpscr() = ppc_fpscr_summary(fpscr() & ~m);
+	fp_enables_written();
 
 	// Update native FP control word if FPSCR[RN] changed
 	if (m & FPSCR_RN_field::mask())

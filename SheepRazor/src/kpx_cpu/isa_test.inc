@@ -1392,9 +1392,15 @@ struct isa_tester {
 	int cur_mftb;
 	// isa_illegal_count when the case started
 	uint32 illegal_mark;
+	// Whether the last case on an interpreter's leg had FPSCR[OE] or
+	// FPSCR[UE] set (fast_case); the fast handlers' runs at the last
+	// fast_note
+	bool fast_full;
+	uint64 fast_mark;
 
 	isa_tester(sheepshaver_cpu *c) : cpu(c), cur_win(0), cur_lr_rel(false), cur_ctr_rel(false),
-		cur_op(0), cur_end(0), lr_off(0), ctr_off(0), cur_ext(false), cur_mftb(-1), illegal_mark(0) { }
+		cur_op(0), cur_end(0), lr_off(0), ctr_off(0), cur_ext(false), cur_mftb(-1), illegal_mark(0),
+		fast_full(false), fast_mark(0) { }
 
 	// For each row, before its cases
 	void begin_row(const isa_row &r)
@@ -1469,8 +1475,42 @@ struct isa_tester {
 		lr_off = cur_lr_rel ? op : 0;
 		ctr_off = cur_ctr_rel ? op : 0;
 		set(in);
+		fast_case(leg < LEG_JIT);
 		cpu->execute(routine);
 		get(out);
+	}
+
+	// The handlers for OE and UE clear (fp_enables_set, ppc-cpu.cpp). A
+	// quarter of the rows' cases set one of them, which drops the decoded
+	// blocks, and the blocks decoded then keep the full handlers. On an
+	// interpreter's leg, a case with both clear after one with either set
+	// drops them too, so that it runs the fast ones. No case counts
+	// towards the limit of drops that stops the fast handlers in a program
+	// (flush does the same for the other tests).
+	void fast_case(bool interp)
+	{
+		cpu->fp_fast_test_restart();
+		if (!interp)
+			return;
+		const bool enabled = (cpu->fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)) != 0;
+		if (fast_full && !enabled)
+			cpu->invalidate_decode_cache();
+		fast_full = enabled;
+	}
+
+	// In a build with PPC_FP_ENABLES_ASSERT, which checks at each run of a
+	// fast handler that OE and UE are clear: how often they ran in a test
+	void fast_note(const char *what)
+	{
+#if PPC_FP_ENABLES_ASSERT
+		const uint64 n = cpu->fp_fast_runs();
+		if (what)
+			fprintf(stderr, "ISA-TEST: PPC_FP_ENABLES_ASSERT: the fast FP handlers ran %llu times in %s\n",
+					(unsigned long long)(n - fast_mark), what);
+		fast_mark = n;
+#else
+		(void)what;
+#endif
 	}
 
 	// Did the JIT compile the routine up to and including op_index?
@@ -1510,6 +1550,7 @@ struct isa_tester {
 		ppc_jit_a64_enabled = jit_avail;
 #endif
 		cpu->invalidate_cache();
+		cpu->fp_fast_test_restart();
 	}
 
 	// The integer and FP rows' part of preset(): after the draws every row
@@ -1856,6 +1897,7 @@ struct isa_tester {
 	int check_fp_fprf(const bool *legs, uint32 code, uint32 win);
 	int check_fpscr_moves(const bool *legs, uint32 code);
 	int check_pk_switch(const bool *legs, uint32 code);
+	int check_pk_enables(const bool *legs, uint32 code);
 	int check_fp_chains(const bool *legs, uint32 code, uint32 win);
 	int check_int_chains(const bool *legs, uint32 code);
 	int main(const char *mode_name);
@@ -2333,6 +2375,136 @@ int isa_tester::check_pk_switch(const bool *legs, uint32 code)
 		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
 	flush();
 	fprintf(stderr, "ISA-TEST: pk-switch: %d cases, %d fail\n", n, failed);
+	return failed;
+}
+
+// pk-enables: the FP arithmetic of a block decoded while FPSCR[OE] and
+// FPSCR[UE] are clear leaves out its test of them (powerpc_cpu::
+// fp_enables_set): a switch of context that loads an FPSCR with one of
+// them set, and an mtfsf that sets one, must drop that block. Each
+// routine runs twice on each leg without a flush between: first with the
+// switch (or the mtfsf, from f7) loading 0, which decodes the blocks
+// after it for OE and UE clear, then loading OE or UE alone. Each fmul
+// after the switch or the mtfsf (in its block and in the next) must then
+// give the result adjusted for the enabled exception, as an fmul alone
+// does from that FPSCR, and the FPSCR after must be what two fmuls alone
+// leave. Overflow for OE, an exact underflow for UE (a denormal
+// with UE clear). Returns the cases that fail.
+int isa_tester::check_pk_enables(const bool *legs, uint32 code)
+{
+	#define ISA_FM(d, a, c) ((63u << 26) | ((d) << 21) | ((a) << 16) | ((c) << 6) | (25 << 1))
+	const uint32 fmul5 = ISA_FM(5, 1, 3), fmul6 = ISA_FM(6, 1, 3);
+	#undef ISA_FM
+	const uint32 mtfsf7 = (63u << 26) | (0xff << 17) | (7 << 11) | (711 << 1);	// mtfsf 0xff,f7
+	const uint32 b_next = 0x48000004;											// b .+4: ends the block
+	const struct { uint32 enable; uint64 a, c; const char *name; } kinds[] = {
+		{ PPC_FPSCR_OE, 0x7e70000000000000ULL, 0x4630000000000000ULL, "OE" },	// 2^1000 * 2^100
+		{ PPC_FPSCR_UE, 0x0170000000000000ULL, 0x3cd0000000000000ULL, "UE" },	// 2^-1000 * 2^-50
+	};
+	const struct { uint32 op; const char *name; } switches[] = {
+		{ 0x44000002, "sc" },
+		{ NativeOpcode(NATIVE_PK_CALL), "the trap" },
+		{ mtfsf7, "mtfsf" },
+	};
+
+	const NewWorldHooks *was = core_hooks::newworld;
+	NewWorldHooks stand_in = *was;
+	stand_in.trap = pk_switch_trap;
+	stand_in.syscall = pk_switch_syscall;
+	core_hooks::RegisterNewWorld(&stand_in);
+	cpu->set_syscall_callback(pk_syscall);
+
+	int failed = 0, n = 0;
+	for (int k = 0; k < ISA_N(kinds); k++) {
+		// What an fmul alone gives from each FPSCR, on the interpreter, and
+		// the FPSCR two leave
+		uint64 want_f[2];
+		uint32 want_two[2];
+		for (int e = 0; e < 2; e++) {
+			for (uint32 a = 0; a < ISA_SLOT; a += 4)
+				WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+			WriteMacInt32(code, fmul6);
+			flush();
+			select_jit(false);
+			cpu->fpr_dw(1) = kinds[k].a;
+			cpu->fpr_dw(3) = kinds[k].c;
+			cpu->fpscr() = e ? kinds[k].enable : 0;
+			fesetround(isa_fe_modes[0]);
+			feclearexcept(FE_ALL_EXCEPT);
+			cpu->execute(code);
+			want_f[e] = cpu->fpr_dw(6);
+			cpu->execute(code);
+			want_two[e] = cpu->fpscr();
+		}
+		if (want_f[0] == want_f[1]) {
+			fprintf(stderr, "ISA-TEST: TEST FAULT: pk-enables %s: fmul gives %08x%08x with %s set and clear\n",
+					kinds[k].name, (uint32)(want_f[0] >> 32), (uint32)want_f[0], kinds[k].name);
+			failed++;
+			continue;
+		}
+
+		for (int w = 0; w < ISA_N(switches); w++) {
+			const bool by_mtfsf = switches[w].op == mtfsf7;
+			const uint32 alone = code, longer = code + ISA_LONG;
+			const uint32 core[] = { fmul5, switches[w].op, by_mtfsf ? fmul5 : fmul6, b_next, fmul6 };
+			for (uint32 a = 0; a < ISA_SLOT; a += 4)
+				WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+			for (int i = 0; i < ISA_N(core); i++)
+				WriteMacInt32(alone + 4 * i, core[i]);
+			uint32 p = longer;
+			WriteMacInt32(p, ISA_OR(3)); p += 4;
+			for (int i = 0; i < ISA_N(core); i++, p += 4)
+				WriteMacInt32(p, core[i]);
+			WriteMacInt32(p, ISA_CROR(2)); p += 4;
+			const uint32 longer_end = p;
+			for (int l = 0; l < LEG_COUNT; l++) {
+				if (!legs[l])
+					continue;
+				const bool lone = l == LEG_INTERP || l == LEG_JIT;
+				const uint32 routine = lone ? alone : longer, end = lone ? alone + 4 * ISA_N(core) : longer_end;
+				flush();
+				select_jit(jit_avail && l >= LEG_JIT);
+				for (int e = 0; e < 2; e++) {
+					n++;
+					const uint32 loads = e ? kinds[k].enable : 0;
+					for (int i = 0; i < 32; i++)
+						cpu->fpr_dw(i) = 0x3ff0000000000000ULL + i;
+					cpu->fpr_dw(1) = kinds[k].a;
+					cpu->fpr_dw(3) = kinds[k].c;
+					cpu->fpr_dw(7) = loads;
+					cpu->gpr(3) = 0;
+					cpu->fpscr() = 0;
+					fesetround(isa_fe_modes[0]);
+					feclearexcept(FE_ALL_EXCEPT);
+					pk_switch_loads = loads;
+					cpu->execute(routine);
+					// After the switch, fmul5 (mtfsf) or fmul6, then fmul6
+					const uint64 f5 = cpu->fpr_dw(5), f6 = cpu->fpr_dw(6);
+					const uint32 after = cpu->fpscr(), want_after = want_two[e];
+					// Before the switch, fmul5 ran from 0; after an mtfsf, from loads
+					const uint64 want5 = by_mtfsf ? want_f[e] : want_f[0];
+					if (cpu->pc() == end && f5 == want5 && f6 == want_f[e] && after == want_after)
+						continue;
+					if (failed++ < 8)
+						fprintf(stderr, "ISA-TEST: FAIL pk-enables %s, %s loading %08x (run %d): f5 %08x%08x (want %08x%08x), "
+								"f6 %08x%08x (want %08x%08x), fpscr after %08x (want %08x), pc %08x (want %08x)\n",
+								isa_leg_names[l], switches[w].name, loads, e + 1,
+								(uint32)(f5 >> 32), (uint32)f5, (uint32)(want5 >> 32), (uint32)want5,
+								(uint32)(f6 >> 32), (uint32)f6, (uint32)(want_f[e] >> 32), (uint32)want_f[e],
+								after, want_after, cpu->pc(), end);
+				}
+			}
+		}
+	}
+	cpu->set_syscall_callback(NULL);	// no pseudo-kernel here: sc is illegal (the sc row)
+	core_hooks::RegisterNewWorld(was);
+	fesetround(isa_fe_modes[0]);
+	feclearexcept(FE_ALL_EXCEPT);
+	cpu->fpscr() = 0;
+	for (uint32 a = 0; a < ISA_SLOT; a += 4)
+		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
+	flush();
+	fprintf(stderr, "ISA-TEST: pk-enables: %d cases, %d fail\n", n, failed);
 	return failed;
 }
 
@@ -3188,13 +3360,22 @@ int isa_tester::main(const char *mode_name)
 		}
 	}
 
-	int seq_fails = (mode != DUMP && (!only || isa_glob_list(only, "lfs+mffs"))
-		? check_snan_loads(legs, code, win) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-pairs")) ? check_fp_records(legs, code) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-adjusted")) ? check_fp_adjusted(legs, code) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "fp-fprf")) ? check_fp_fprf(legs, code, win) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "fpscr-moves")) ? check_fpscr_moves(legs, code) : 0)
-		+ (mode != DUMP && (!only || isa_glob_list(only, "pk-switch")) ? check_pk_switch(legs, code) : 0);
+	// The sequences, each with how often the fast FP handlers ran in it
+	int seq_fails = 0;
+	fast_note(NULL);
+#define ISA_SEQ(name, call) \
+	if (mode != DUMP && (!only || isa_glob_list(only, name))) { \
+		seq_fails += call; \
+		fast_note(name); \
+	}
+	ISA_SEQ("lfs+mffs", check_snan_loads(legs, code, win))
+	ISA_SEQ("fp-pairs", check_fp_records(legs, code))
+	ISA_SEQ("fp-adjusted", check_fp_adjusted(legs, code))
+	ISA_SEQ("fp-fprf", check_fp_fprf(legs, code, win))
+	ISA_SEQ("fpscr-moves", check_fpscr_moves(legs, code))
+	ISA_SEQ("pk-switch", check_pk_switch(legs, code))
+	ISA_SEQ("pk-enables", check_pk_enables(legs, code))
+#undef ISA_SEQ
 	// fp-chains compares the JIT with the interpreter: an exception for the
 	// row "fp-chains", class "seq", on this host's jit leg stands for a
 	// known difference between the two
@@ -3205,6 +3386,7 @@ int isa_tester::main(const char *mode_name)
 			fprintf(stderr, "ISA-TEST: fp-chains: excepted here: %s\n", ex->reason.c_str());
 		else
 			seq_fails += chain_fails;
+		fast_note("fp-chains");
 	}
 	// int-chains, the same for the integer unit: "int-chains seq"
 	if (mode != DUMP && (!only || isa_glob_list(only, "int-chains"))) {
@@ -3472,6 +3654,15 @@ int isa_tester::main(const char *mode_name)
 	}
 	select_jit(jit_avail);
 	fprintf(stderr, "ISA-TEST: %d rows, %d cases\n", rows_run, total_cases);
+	fast_note("the rows");
+	// The fast handlers must not have stopped (fp_enables_set's limit of
+	// drops) unless SS_FP_FAST=0 stopped them: the rows and sequences after
+	// would then test only the full ones
+	const char *fast_env = getenv("SS_FP_FAST");
+	if (cpu->fp_fast_stopped() && !(fast_env && atoi(fast_env) == 0)) {
+		fprintf(stderr, "ISA-TEST: FAIL fp-fast: the FP handlers for OE and UE clear stopped during the test\n");
+		seq_fails++;
+	}
 #if PPC_ENABLE_JIT
 	// A dyngen block runs every op: as its own code, or as a call to the
 	// interpreter's handler for the ops it does not translate

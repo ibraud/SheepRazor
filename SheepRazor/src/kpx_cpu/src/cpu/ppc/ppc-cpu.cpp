@@ -25,6 +25,7 @@
 #include "vm_alloc.h"
 #include "cpu/vm.hpp"
 #include "cpu/ppc/ppc-cpu.hpp"
+#include "cpu/ppc/ppc-instructions.hpp"
 #include "mathlib/ieeefp.hpp"
 #ifndef SHEEPSHAVER
 #include "basic-kernel.hpp"
@@ -265,6 +266,7 @@ void powerpc_cpu::a64_verify_run(uint32 n, void (*fn)(void *))
 		}
 		// Keep the interpreter's results
 		a64_arch_restore(regs(), interp);
+		fp_enables_written();
 		for (int k = 0; k < a64_wlog_n; k++)
 			memcpy(vm_do_get_real_address(a64_wlog[k].addr), a64_wlog[k].now, a64_wlog[k].size);
 	}
@@ -324,7 +326,7 @@ void powerpc_cpu::set_register(int id, any_register const & value)
 	}
 	switch (id) {
 	case powerpc_registers::CR:			cr().set(value.i);		break;
-	case powerpc_registers::FPSCR:		fpscr_discard(); fpscr() = value.i;		break;
+	case powerpc_registers::FPSCR:		fpscr_discard(); fpscr() = value.i; fp_enables_written();	break;
 	case powerpc_registers::XER:		xer().set(value.i);		break;
 	case powerpc_registers::LR:			lr() = value.i;			break;
 	case powerpc_registers::CTR:		ctr() = value.i;		break;
@@ -368,6 +370,13 @@ uint32 powerpc_registers::reserve_addr = 0;
 uint32 powerpc_registers::reserve_data = 0;
 #endif
 
+// SS_FP_FAST=0: the FP arithmetic keeps its test of OE and UE (fp_enables_set)
+static bool fp_fast_env_off()
+{
+	const char *e = getenv("SS_FP_FAST");
+	return e && atoi(e) == 0;
+}
+
 void powerpc_cpu::init_registers()
 {
 	assert((((uintptr)&vr(0)) % 16) == 0);
@@ -380,6 +389,12 @@ void powerpc_cpu::init_registers()
 	fp_fprf_bits = 0;
 	fpscr() = 0;
 	fpscr_discard();
+	fp_fast_decoded = false;
+	fp_fast_off = fp_fast_env_off();
+	fp_enables_drops = 0;
+#if PPC_FP_ENABLES_ASSERT
+	fp_fast_count = 0;
+#endif
 	xer().set(0);
 	lr() = 0;
 	ctr() = 0;
@@ -784,6 +799,7 @@ bool powerpc_cpu::check_spcflags()
 			HandleInterrupt(&r);
 			powerpc_registers::interrupt_copy(regs(), r);
 			fpscr_discard();
+			fp_enables_written();
 			// The copy has put FPSCR[RN] back as it was; code run by the
 			// handler may have changed the host's rounding mode
 			host_round_from_fpscr();
@@ -844,6 +860,8 @@ void powerpc_cpu::execute(uint32 entry)
 	pc() = entry;
 	// The host's FP flags so far are not the guest's
 	fpscr_discard();
+	// Host code may have written the FPSCR whole (see fp_enables_set)
+	fp_enables_written();
 #if PPC_EXECUTE_DUMP_STATE
 	const bool dump_state = true;
 #endif
@@ -911,10 +929,15 @@ void powerpc_cpu::execute(uint32 entry)
 			bi = my_block_cache.new_blockinfo();
 			bi->init(pc());
 
-			// Predecode a new block
+			// Predecode a new block. The FP arithmetic gets the handlers
+			// without the test of FPSCR[OE] and FPSCR[UE] while both are
+			// clear, until an mtfs* in the block (see fp_enables_set).
 			block_info::decode_info *di;
 			const instr_info_t *ii;
 			uint32 dpc;
+			bool fast_ok, any_fast;		// (no initialisers: the goto above jumps past them)
+			fast_ok = !fp_fast_off && !(fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE));
+			any_fast = false;
 			di = bi->di = decode_cache_p;
 			dpc = pc() - 4;
 			do {
@@ -936,6 +959,19 @@ void powerpc_cpu::execute(uint32 entry)
 #endif
 				di->opcode = opcode;
 				di->execute = ii->execute;
+				if (fast_ok) {
+#ifdef __MINGW32__
+					const bool has_fast = ii->execute_fast.default_call_conv_ptr() != 0;
+#else
+					const bool has_fast = ii->execute_fast.ptr() != 0;
+#endif
+					if (has_fast) {
+						di->execute = ii->execute_fast;
+						any_fast = true;
+					} else if (ii->mnemo == PPC_I(MTFSF) || ii->mnemo == PPC_I(MTFSFI) ||
+							   ii->mnemo == PPC_I(MTFSB0) || ii->mnemo == PPC_I(MTFSB1))
+						fast_ok = false;
+				}
 				di++;
 #if PPC_EXECUTE_DUMP_STATE
 				if (dump_state) {
@@ -958,6 +994,10 @@ void powerpc_cpu::execute(uint32 entry)
 					di = bi->di + blocklen;
 				}
 			} while ((ii->cflow & CFLOW_END_BLOCK) == 0);
+			// After the loop: a full decode cache drops every block,
+			// this one's first part too, and then moves that here
+			if (any_fast)
+				fp_fast_decoded = true;
 			bi->end_pc = dpc;
 			// The block's code, for invalidation: from its first
 			// instruction to its last (these were the last instruction
@@ -1154,7 +1194,81 @@ void powerpc_cpu::invalidate_decode_cache()
 #if PPC_DECODE_CACHE
 	decode_cache_p = decode_cache;
 #endif
+	fp_fast_decoded = false;
 }
+
+/*
+ * The FP arithmetic of a block decoded while FPSCR[OE] and FPSCR[UE] are
+ * both clear runs handlers that leave out the test of them
+ * (instr_info_t::execute_fast): the test, and the barrier that keeps the
+ * operation behind it (fp_after_test), cost the interpreter about 5% of a
+ * loop of FP arithmetic. When either is set while such a block is decoded,
+ * every decoded block is dropped, and blocks are decoded with the full
+ * handlers while either stays set. Compiled code stays: it tests them
+ * itself. Clearing them drops nothing: the full handlers are right either
+ * way, and blocks decoded after that get the fast ones again. After
+ * FP_FAST_DROPS_MAX drops the choice stops for the rest of the run, so
+ * that a program that keeps setting and clearing them does not keep
+ * emptying the cache; SS_FP_FAST=0 stops it from the start. A build with
+ * PPC_FP_ENABLES_ASSERT checks in every fast handler, at every execution,
+ * that OE and UE are clear, and stops the emulator if not.
+ *
+ * Every write of the FPSCR that can set OE or UE calls fp_enables_written:
+ * - mtfsf, mtfsfi and mtfsb0/1 (ppc-execute.cpp), after the write. The
+ *   rest of their block runs on after a drop, so a block's fast handlers
+ *   end at its first mtfs* (execute, above).
+ * - set_register (the debugger), after the write.
+ * - An interrupt's copy of the registers back, which brings the pseudo-
+ *   kernel's switch to another task or context (pseudo_kernel.cpp's
+ *   load_regs and pk_kept.give_back): check_spcflags, after the copy.
+ * - The pseudo-kernel's KCalls (NATIVE_PK_CALL) and system calls (sc),
+ *   which switch tasks too: sheepshaver_glue.cpp, after newworld->trap
+ *   and newworld->syscall. Both instructions end their block.
+ * - Whole-register writes by host code before it runs guest code: the
+ *   start (init_registers, newworld->start), the instruction tests
+ *   (isa_test.inc), the JIT and AltiVec self-tests (sheepshaver_glue.cpp)
+ *   and the AArch64 JIT checker's restores (a64_verify_run): at the start
+ *   of every execute, and after the checker's last restore.
+ * Writes that need no call:
+ * - the FP instructions' own: exception and summary bits, FPRF, FI and FR
+ *   (fpscr_sync_slow, fprf_sync_slow, fp_deliver_adjusted, fp_classify,
+ *   fpscr_raise, fpscr_update_summary, mcrfs), which leave OE and UE as
+ *   they are; so do the AArch64 JIT's stores of FPRF, FPCC and the record
+ *   (a64-jit-fp.cpp), and the x86 JIT's FP arithmetic (ppc-jit.cpp);
+ * - the AArch64 JIT's mtfsf, which is the interpreter's (mtfsfi and
+ *   mtfsb0/1 it leaves to the interpreter);
+ * - the dyngen JIT's set_fpscr (mtfsf and its kin, compiled): its code runs
+ *   only with use_jit, under which execute decodes no blocks;
+ * - Execute68k, a call of guest code from host code and an interrupt's
+ *   guest handler (sheepshaver_cpu's execute_68k, execute_macos_code,
+ *   execute_ppc and interrupt), which save and restore other registers
+ *   and leave the FPSCR as the guest code left it.
+ */
+void powerpc_cpu::fp_fast_test_restart()
+{
+	fp_enables_drops = 0;
+	fp_fast_off = fp_fast_env_off();
+}
+
+void powerpc_cpu::fp_enables_set()
+{
+	static const uint32 FP_FAST_DROPS_MAX = 64;
+	if (++fp_enables_drops >= FP_FAST_DROPS_MAX && !fp_fast_off) {
+		fp_fast_off = true;
+		fprintf(stderr, "FP: OE or UE set %u times; FP arithmetic keeps its test of them from now on\n",
+				(unsigned)fp_enables_drops);
+	}
+	invalidate_decode_cache();
+}
+
+#if PPC_FP_ENABLES_ASSERT
+void powerpc_cpu::fp_fast_handler_failed(uint32 opcode)
+{
+	fprintf(stderr, "PPC_FP_ENABLES_ASSERT: the handler for OE and UE clear ran with FPSCR %08x, opcode %08x at pc %08x\n",
+			fpscr(), opcode, pc());
+	abort();
+}
+#endif
 
 void powerpc_block_info::invalidate()
 {
