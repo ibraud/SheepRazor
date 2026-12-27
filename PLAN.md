@@ -385,6 +385,13 @@ looks each call up in the tables the others give, one file per concern.
   as on the Pi 5 and on Metal; with Mesa's driver for Intel it takes
   14% longer. SDL's Vulkan back end hands a fence released before it is
   done to the next command buffer: release a fence only once it is done.
+- Fixed (2026-12-27): on Direct3D 12 a frame of more batches than one
+  command buffer takes is sent in parts, and `flush()` released the parts'
+  fences before they were done. SDL handed such a fence to the next command
+  buffer, so a read-back sent next came back with the picture from before
+  (every time, in a probe on an NVIDIA GPU), and the debug layer reported
+  allocators reset while in use. The fences now wait in `parts_sent`
+  until they say done.
 - Apple's GLU calls through `glc_cc`, a record of calls in Apple's order,
   which our library provides (#9).
 - What is not done (lighting, fog, display lists, the stencil buffer and
