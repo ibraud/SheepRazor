@@ -269,8 +269,23 @@ uint32_t jit_cum_fail_opc[64] = {0};
 uint32_t jit_cum_fail_xo31[1024] = {0};
 uint32_t jit_cum_fail_total = 0;
 
+static void jit_report_misses_now(void);
+
+/* Every 100,000 blocks, from the compiler, between two guest instructions:
+ * the host flags its FP arithmetic raises are the guest's FPSCR bits until
+ * fpscr_sync() reads them, so they are put back as they were (as
+ * jit_stats_report does). Before 2026-12-27 they were not, and an FP
+ * operation whose block came just before the report could find FPSCR[XX]
+ * set by it. */
 void jit_report_misses(void) {
 	if (jit_total_miss == 0 && jit_total_hit == 0) return;
+	fexcept_t flags;
+	fegetexceptflag(&flags, FE_ALL_EXCEPT);
+	jit_report_misses_now();
+	fesetexceptflag(&flags, FE_ALL_EXCEPT);
+}
+
+static void jit_report_misses_now(void) {
 	fprintf(stderr, "PPC-JIT-A64: blocks=%u complete=%u (%.1f%%)\n",
 		jit_blocks_attempted, jit_blocks_complete,
 		jit_blocks_attempted ? jit_blocks_complete * 100.0 / jit_blocks_attempted : 0.0);
