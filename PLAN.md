@@ -259,7 +259,7 @@ Guest displays mirror the host displays, in number and size.
 | Host | State |
 |---|---|
 | macOS arm64 | Main platform: seamless mode, RAVE, OpenGL and the JIT. |
-| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs too, since 2026-12-22); no Intel Mac has run it. Under Rosetta 2, 9.0.4 boots with and without the JIT, and 9.1 to 9.2.2 do not start (2026-12-25; Open faults). |
+| macOS x86_64 | The 0.2.0 app is universal (arm64 and x86_64). The x86_64 slice, with SDL3 linked in, passed the instruction tests under Rosetta 2 only (the JIT legs too, since 2026-12-22); no Intel Mac has run it. Under Rosetta 2, 9.0.4 and 9.2.2 boot with and without the JIT (9.2.2 since 2026-12-26; Open faults). |
 | Windows (MinGW, 32-bit x86) | `SheepRazor.exe` with seamless mode (#6), built under MSYS2 or cross-built from macOS. |
 | Windows (MinGW, x86-64) | Cross-built from macOS. The dyngen JIT runs (#27): templates made at build time, code cache within 1 GB of the executable (ASLR kept) and W^X. Everything is compiled, FP arithmetic included (2026-12-22). On Windows 11 9.0.4 reached the Finder 3 of 3 times, with and without the JIT, at #27's head; the 0.2.0 zip is the same source after the other merges, cross-built and not run there. |
 | Linux on X11 | x86-64: 9.0.4 and 9.2.2 boot with no display, with and without the dyngen JIT, on a stock kernel (2026-12-22); no display tried. AArch64 (#5): a Raspberry Pi 5 runs 9.0.4 with and without the JIT, on X11, Wayland and with no display, with sound, slirp, and RAVE and OpenGL through Vulkan; no physical display or seamless mode yet. |
@@ -1022,7 +1022,9 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     address and not to the low-memory array: each faulted and was
     stepped over, and the copy was lost. Every access the dyngen JIT
     makes without the ops' address macros now tests the address first.
-  Boots with all three: to come.
+  With all three, 9.2.2 reached the Finder in 15 of 15 starts under
+  Rosetta 2 (10 with the JIT, 5 without), with no fault lines. In 4 the
+  shut-down never began (the stall below, "Another kind").
 - Seamless mode on Windows has had no real input; clicks may land wrongly.
   Open since #6.
 - Host windows on Windows are unchecked since the merge of main: in
@@ -1132,9 +1134,14 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     168 without it (p about 0.045): the tracer may hide it.
   - None in 60 starts without Ethernet. 9.0.4 runs no such check. On
     the Pi it never stalled (0 in 500).
-  - Another kind, on macOS x86-64 under Rosetta 2 (2026-12-26): 2 of 5
-    shut-downs with `jit false` never ended, with the Software Update
-    Engine not among the current programs. Not studied.
+  - Another kind, on macOS x86-64 under Rosetta 2 (2026-12-26): in 4 of
+    15 starts of 9.2.2 (3 of 10 with the JIT, 1 of 5 without) the
+    shut-down never began. In the one watched with screenshots, none of
+    six power keys in 90 s brought up the Shut Down alert, while the
+    guest's clock ran and the Finder and Control Strip Extension took
+    turns as the current program. In the other starts the alert was up
+    within 3 s and the Return taken. Where the key is lost, emulator or
+    guest, is not known.
 - 32-bit Windows, 2026-12-25: the GL bench's times move from build to
   build. Each build has its own set of cases 4 to 80 times slower than
   the windows-x86 baseline, in every run, even where the code is the
