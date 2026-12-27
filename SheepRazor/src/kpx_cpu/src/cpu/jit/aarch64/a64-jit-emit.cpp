@@ -285,13 +285,13 @@ bool jit_cr_bit_test_enabled(void) {
  * state is forgotten at its start. Other ways into the middle of a block
  * are forward branches resolved to the current point, which forget it
  * (patch_bcond, and the vector unit's CBZ and TBZ patches), and a stub's
- * or fix-up's way back (jit_fp_stubs, jit_nan_fixups): a point some such
- * way returns to is refused. */
+ * or fix-up's way back (jit_fp_stubs, jit_nan_fixups, and a stub's zero
+ * join): a point some such way returns to is refused. */
 int jit_cr_word_reg(void) {
 	if (cr_word_reg < 0 || cr_word_end != jit_code_ptr)
 		return -1;
 	for (int i = 0; i < jit_n_fp_stubs; i++)
-		if (jit_fp_stubs[i].back == jit_code_ptr)
+		if (jit_fp_stubs[i].back == jit_code_ptr || jit_fp_stubs[i].zero_join == jit_code_ptr)
 			return -1;
 	for (int i = 0; i < jit_n_nan_fixups; i++)
 		if (jit_nan_fixups[i].back == jit_code_ptr)
