@@ -53,6 +53,24 @@ static x86_memory_operand vm_memory_operand(int32 d, int b, int i = X86_NOREG, i
 	return x86_memory_operand(d + VMBaseDiff, b, i, s);
 }
 
+#if PPC_JIT_X86_VM_CHECK
+// The test's jump (gen_x86_jump_if_vm_moved) in the vector access just
+// compiled, which its emitter, called through jit_info, cannot return:
+// ppc-translate.cpp takes it after each one. One code generator compiles
+// at a time.
+static uint8 *x86_vm_jump = NULL;
+
+uint8 *powerpc_jit::take_x86_vm_jump(void)
+{
+	uint8 *jump = x86_vm_jump;
+	x86_vm_jump = NULL;
+	return jump;
+}
+#define X86_VM_CHECK_T0(BYTES) (x86_vm_jump = gen_x86_jump_if_vm_moved(false, BYTES))
+#else
+#define X86_VM_CHECK_T0(BYTES) ((void)0)
+#endif
+
 bool powerpc_jit::initialize(void)
 {
 	if (!powerpc_dyngen::initialize())
@@ -336,6 +354,7 @@ bool powerpc_jit::gen_vector_generic_load(int mnemo, int vD, int rA, int rB)
 		gen_load_T1_GPR(rA);
 		gen_add_32_T0_T1();
 	}
+	X86_VM_CHECK_T0(1);	// the op takes the aligned 16 bytes
 	gen_load_vect_VD_T0(vD);
 	return true;
 }
@@ -348,6 +367,7 @@ bool powerpc_jit::gen_vector_generic_store(int mnemo, int vS, int rA, int rB)
 		gen_load_T1_GPR(rA);
 		gen_add_32_T0_T1();
 	}
+	X86_VM_CHECK_T0(1);	// the op takes the aligned 16 bytes
 	gen_store_vect_VS_T0(vS);
 	return true;
 }
@@ -778,6 +798,42 @@ void powerpc_jit::gen_x86_set_jump_target(uint8 *jump_end)
 	memcpy(jump_end - 4, &offset, 4);
 }
 
+#if PPC_JIT_X86_VM_CHECK
+// macOS on x86-64. A guest address is the host address there, except in
+// three places that vm_do_get_real_address (vm.hpp) moves: the first 12 KB,
+// which are in gZeroPage (the host cannot map its page zero), and the
+// kernel pages at 0x5fffe000 and 0x68ffe000 (gKernelData2, gKernelData).
+// The precompiled load and store ops test for them (patch_jit.pl's
+// TRANS_RAX and TRANS_RDX). The accesses that do not (lvx and stvx here,
+// and the precompiled lmw, stmw, lwarx, stwcx, dcbz and the generic vector
+// load and store: ppc-translate.cpp) make this test first. An address from
+// 0x3000 up whose BYTES bytes end at or below 0x5fffe000 falls through, to
+// the access; any other address jumps, to the interpreter's handler, which
+// moves it or not as vm.hpp does. One unsigned compare covers both ends:
+//
+//   lea -0x3000(%T), %eax
+//   cmp $(0x5fffe000 - 0x3000 - BYTES + 1), %eax
+//   jae stub
+//
+// T is T0, or T1 if T1. A BYTES of 1 also does for an access to the
+// aligned line that holds the address, of a size that divides 0x3000
+// (dcbz's 32 bytes, the vector ops' 16). It returns the jump's end, for
+// the stub (ppc-translate.cpp, interp_stubs). Addresses from 0x5fffe000
+// up that are neither kernel page also take the stub, which is right but
+// slower; nothing the guest uses much is there.
+uint8 *powerpc_jit::gen_x86_jump_if_vm_moved(bool t1, uint32 bytes)
+{
+	const uint32 low = 0x3000, high = 0x5fffe000;
+	gen_lea_32(x86_memory_operand(-(int32)low, t1 ? REG_T1_ID : REG_T0_ID), X86_EAX);
+	gen_cmp_32(x86_immediate_operand(high - low - bytes + 1), X86_EAX);
+	emit_8(0x0f);		// jae rel32
+	emit_8(0x80 | X86_CC_AE);
+	emit_32(0);
+	return code_ptr();
+}
+
+#endif
+
 // lvx, lvxl
 bool powerpc_jit::gen_x86_lvx(int mnemo, int vD, int rA, int rB)
 {
@@ -785,6 +841,7 @@ bool powerpc_jit::gen_x86_lvx(int mnemo, int vD, int rA, int rB)
 	if (rA != 0)
 		gen_add_32(x86_memory_operand(xPPC_GPR(rA), REG_CPU_ID), REG_T0_ID);
 	gen_and_32(x86_immediate_operand(-16), REG_T0_ID);
+	X86_VM_CHECK_T0(16);
 #if SIZEOF_VOID_P == 8
 	gen_mov_64(vm_memory_operand(0, REG_T0_ID), REG_T1_ID);
 	gen_mov_64(vm_memory_operand(8, REG_T0_ID), REG_T2_ID);
@@ -824,6 +881,7 @@ bool powerpc_jit::gen_x86_stvx(int mnemo, int vS, int rA, int rB)
 	gen_bswap_64(REG_T1_ID);
 	gen_bswap_64(REG_T2_ID);
 	gen_and_32(x86_immediate_operand(-16), REG_T0_ID);
+	X86_VM_CHECK_T0(16);
 	gen_rol_64(x86_immediate_operand(32), REG_T1_ID);
 	gen_rol_64(x86_immediate_operand(32), REG_T2_ID);
 	gen_mov_64(REG_T1_ID, vm_memory_operand(0, REG_T0_ID));
@@ -836,6 +894,7 @@ bool powerpc_jit::gen_x86_stvx(int mnemo, int vS, int rA, int rB)
 	gen_bswap_32(REG_T1_ID);
 	gen_bswap_32(REG_T2_ID);
 	gen_and_32(x86_immediate_operand(-16), REG_T0_ID);
+	X86_VM_CHECK_T0(16);
 	gen_mov_32(REG_T1_ID, vm_memory_operand(0*4, REG_T0_ID));
 	gen_mov_32(REG_T2_ID, vm_memory_operand(1*4, REG_T0_ID));
 	gen_mov_32(x86_memory_operand(xPPC_VR(vS) + 2*4, REG_CPU_ID), REG_T1_ID);
@@ -1254,6 +1313,7 @@ bool powerpc_jit::gen_ssse3_lvx(int mnemo, int vD, int rA, int rB)
 	if (rA != 0)
 		gen_add_32(x86_memory_operand(xPPC_GPR(rA), REG_CPU_ID), REG_T0_ID);
 	gen_and_32(x86_immediate_operand(-16), REG_T0_ID);
+	X86_VM_CHECK_T0(16);
 
 	x86_memory_operand vswapmask(gen_ssse3_vswap_mask(), X86_NOREG);
 	gen_movdqa(vm_memory_operand(0, REG_T0_ID), REG_V0_ID);
@@ -1269,6 +1329,7 @@ bool powerpc_jit::gen_ssse3_stvx(int mnemo, int vS, int rA, int rB)
 	if (rA != 0)
 		gen_add_32(x86_memory_operand(xPPC_GPR(rA), REG_CPU_ID), REG_T0_ID);
 	gen_and_32(x86_immediate_operand(-16), REG_T0_ID);
+	X86_VM_CHECK_T0(16);
 
 	x86_memory_operand vswapmask(gen_ssse3_vswap_mask(), X86_NOREG);
 	gen_movdqa(x86_memory_operand(xPPC_VR(vS), REG_CPU_ID), REG_V0_ID);

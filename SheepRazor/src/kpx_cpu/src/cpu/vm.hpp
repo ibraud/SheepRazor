@@ -220,17 +220,15 @@ static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
 	// whose push and pop dyngen cannot keep.
 #elif defined(__APPLE__) && defined(__x86_64__) || defined(MEM_BULK)
 	extern uint8 gZeroPage[0x3000], gKernelData[0x2000];
+	extern uint8 *volatile gKernelData2;
 #ifndef MEM_BULK
 	if (a < 0x3000) return &gZeroPage[a];
-	if ((a & ~0x1fff) == 0x68ffe000 || (a & ~0x1fff) == 0x5fffe000) return &gKernelData[a & 0x1fff];
-#else
+#endif
 	// The second kernel page is the first one again (gKernelData2 ==
 	// gKernelData) until the NewWorld pseudo-kernel gives it memory of
-	// its own.
-	extern uint8 *volatile gKernelData2;
+	// its own (pk_unalias_irp).
 	if ((a & ~0x1fff) == 0x68ffe000) return &gKernelData[a & 0x1fff];
 	if ((a & ~0x1fff) == 0x5fffe000) return &gKernelData2[a & 0x1fff];
-#endif
 #endif
 	return (uint8 *)(VMBaseDiff + a);
 }

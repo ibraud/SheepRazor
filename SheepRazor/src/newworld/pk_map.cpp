@@ -34,11 +34,16 @@
 
 // Owned by the platform's main and by vm_alloc.cpp, which have no header
 // for them
-#ifdef MEM_BULK
-extern uint8 *volatile gKernelData2;		// the second kernel page, in every memory access (vm.hpp)
-#ifdef _WIN32
-extern void vm_bulk_also(uintptr guest_addr, size_t size);
+// Where the kernel pages are arrays in the emulator, not memory at their
+// guest addresses: macOS x86-64 (main_unix.cpp)
+#if defined(MEM_BULK) && !defined(_WIN32) || defined(__APPLE__) && defined(__x86_64__)
+#define PK_KERNEL_PAGES_ARRAYS 1
 #endif
+#if defined(MEM_BULK) || PK_KERNEL_PAGES_ARRAYS
+extern uint8 *volatile gKernelData2;		// the second kernel page, in every memory access (vm.hpp)
+#endif
+#if defined(MEM_BULK) && defined(_WIN32)
+extern void vm_bulk_also(uintptr guest_addr, size_t size);
 #endif
 
 #ifdef _WIN32
@@ -115,9 +120,11 @@ bool pk_map_fixed(uint32 addr, uint32 size, const char *what)
 // NanoKernelInfo at KDP+0xdc0).
 bool pk_unalias_irp(void)
 {
-#if defined(MEM_BULK) && !defined(_WIN32)
+#if PK_KERNEL_PAGES_ARRAYS
 	// Both kernel pages are one array there, in every memory access
-	// (vm.hpp); the second one moves to an array of its own
+	// (vm.hpp, sigsegv.cpp's safeLoad, and on macOS x86-64 the dyngen
+	// ops' TRANS_RAX and TRANS_RDX); the second one moves to an array of
+	// its own
 	static uint8 irp_page[KERNEL_AREA_SIZE];
 	memset(irp_page, 0, sizeof(irp_page));
 	gKernelData2 = irp_page;

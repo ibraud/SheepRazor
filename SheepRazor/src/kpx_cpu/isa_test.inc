@@ -3538,7 +3538,8 @@ int isa_test_run(void)
 	ppc_cpu = new isa_test_cpu();
 	StrictModeInit();		// here, not at the first fault, which may be in a signal handler
 	const char * const which = getenv("SS_ISA_TEST");
-	if (!strcmp(which, "illegal") || !strcmp(which, "trap") || !strcmp(which, "load") || !strcmp(which, "store") || !strcmp(which, "recovered")) {
+	if (!strcmp(which, "illegal") || !strcmp(which, "trap") || !strcmp(which, "load") || !strcmp(which, "store") || !strcmp(which, "recovered")
+		|| !strcmp(which, "lowmem")) {
 		// What an illegal instruction does, as the prefs say (tests/fault),
 		// and the guest's state after the handler's line when an access
 		// cannot be stepped over, as init_emul_ppc has them

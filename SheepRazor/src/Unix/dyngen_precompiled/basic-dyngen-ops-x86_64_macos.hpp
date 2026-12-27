@@ -2,44 +2,53 @@
 #define ADD_RDX_RCX 0x01,0xca
 #define ADD_RAX_RDX 0x01,0xd0
 // The guest address in rax (rdx) to the host's: below 0x3000 into
-// gZeroPage; in 0x5fffe000-0x5fffffff or 0x68ffe000-0x68ffffff into
-// gKernelData (offset & 0x1fff); anything else unchanged. Copied into each
-// op; the add immediates are filled in after copy_block (TRANS_RAX: kernel
-// data at 0x30, zero page at 0x38, 0x3c bytes; TRANS_RDX: 0x37, 0x40, 0x44).
+// gZeroPage; in 0x68ffe000-0x68ffffff into gKernelData, and in
+// 0x5fffe000-0x5fffffff into the page gKernelData2 points to (offset &
+// 0x1fff); anything else unchanged. Copied into each op; the immediates
+// are filled in after copy_block (TRANS_RAX: gKernelData at 0x30, the
+// address of gKernelData2 at 0x40, gZeroPage at 0x48, 0x4c bytes;
+// TRANS_RDX: 0x37, 0x48, 0x51, 0x55 bytes). All three lie below 2 GB.
 #define TRANS_RAX \
 	0x48,0x3D,0x00,0x30,0x00,0x00,	/* cmp rax,0x3000 */ \
-	0x72,0x2E,			/* jb zero */ \
+	0x72,0x3E,			/* jb zero */ \
 	0x48,0x3D,0x00,0xE0,0xFF,0x5F,	/* cmp rax,0x5fffe000 */ \
-	0x72,0x2C,			/* jb done */ \
+	0x72,0x3C,			/* jb done */ \
 	0x48,0x3D,0x00,0x00,0x00,0x60,	/* cmp rax,0x60000000 */ \
-	0x72,0x10,			/* jb kernel */ \
+	0x72,0x1E,			/* jb second */ \
 	0x48,0x3D,0x00,0xE0,0xFF,0x68,	/* cmp rax,0x68ffe000 */ \
-	0x72,0x1C,			/* jb done */ \
+	0x72,0x2C,			/* jb done */ \
 	0x48,0x3D,0x00,0x00,0x00,0x69,	/* cmp rax,0x69000000 */ \
-	0x73,0x14,			/* jae done */ \
-	0x48,0x25,0xFF,0x1F,0x00,0x00,	/* kernel: and rax,0x1fff */ \
+	0x73,0x24,			/* jae done */ \
+	0x48,0x25,0xFF,0x1F,0x00,0x00,	/* and rax,0x1fff */ \
 	0x48,0x05,0x00,0x00,0x00,0x00,	/* add rax,gKernelData */ \
+	0xEB,0x16,			/* jmp done */ \
+	0x48,0x25,0xFF,0x1F,0x00,0x00,	/* second: and rax,0x1fff */ \
+	0x48,0x03,0x04,0x25,0x00,0x00,0x00,0x00,	/* add rax,[gKernelData2] */ \
 	0xEB,0x06,			/* jmp done */ \
 	0x48,0x05,0x00,0x00,0x00,0x00	/* zero: add rax,gZeroPage; done: */
 
 #define TRANS_RDX \
 	0x48,0x81,0xFA,0x00,0x30,0x00,0x00,	/* cmp rdx,0x3000 */ \
-	0x72,0x34,				/* jb zero */ \
+	0x72,0x45,				/* jb zero */ \
 	0x48,0x81,0xFA,0x00,0xE0,0xFF,0x5F,	/* cmp rdx,0x5fffe000 */ \
-	0x72,0x32,				/* jb done */ \
+	0x72,0x43,				/* jb done */ \
 	0x48,0x81,0xFA,0x00,0x00,0x00,0x60,	/* cmp rdx,0x60000000 */ \
-	0x72,0x12,				/* jb kernel */ \
+	0x72,0x22,				/* jb second */ \
 	0x48,0x81,0xFA,0x00,0xE0,0xFF,0x68,	/* cmp rdx,0x68ffe000 */ \
-	0x72,0x20,				/* jb done */ \
+	0x72,0x31,				/* jb done */ \
 	0x48,0x81,0xFA,0x00,0x00,0x00,0x69,	/* cmp rdx,0x69000000 */ \
-	0x73,0x17,				/* jae done */ \
-	0x48,0x81,0xE2,0xFF,0x1F,0x00,0x00,	/* kernel: and rdx,0x1fff */ \
+	0x73,0x28,				/* jae done */ \
+	0x48,0x81,0xE2,0xFF,0x1F,0x00,0x00,	/* and rdx,0x1fff */ \
 	0x48,0x81,0xC2,0x00,0x00,0x00,0x00,	/* add rdx,gKernelData */ \
+	0xEB,0x18,				/* jmp done */ \
+	0x48,0x81,0xE2,0xFF,0x1F,0x00,0x00,	/* second: and rdx,0x1fff */ \
+	0x48,0x03,0x14,0x25,0x00,0x00,0x00,0x00,	/* add rdx,[gKernelData2] */ \
 	0xEB,0x07,				/* jmp done */ \
 	0x48,0x81,0xC2,0x00,0x00,0x00,0x00	/* zero: add rdx,gZeroPage; done: */
 
 #ifdef DYNGEN_IMPL
 extern uint8 gZeroPage[0x3000], gKernelData[0x2000];
+extern uint8 *volatile gKernelData2;
 #endif
 
 #ifndef DEFINE_CST
@@ -1372,10 +1381,11 @@ DEFINE_GEN(gen_op_load_u8_T0_T1_0,void,(void))
        TRANS_RAX,
        0x44, 0x0f, 0xb6, 0x20, 
     };
-    copy_block(op_load_u8_T0_T1_0_code, 67);
+    copy_block(op_load_u8_T0_T1_0_code, 83);
     *(uint32_t *)(code_ptr() + 51) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 59) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(67);
+    *(uint32_t *)(code_ptr() + 67) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 75) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(83);
 }
 #endif
 
@@ -1388,10 +1398,11 @@ DEFINE_GEN(gen_op_store_8_T0_T1_0,void,(void))
        TRANS_RAX,
        0x44, 0x88, 0x20, 
     };
-    copy_block(op_store_8_T0_T1_0_code, 66);
+    copy_block(op_store_8_T0_T1_0_code, 82);
     *(uint32_t *)(code_ptr() + 51) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 59) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(66);
+    *(uint32_t *)(code_ptr() + 67) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 75) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(82);
 }
 #endif
 
@@ -1405,10 +1416,11 @@ DEFINE_GEN(gen_op_load_s16_T0_T1_0,void,(void))
        0x0f, 0xb7, 0x00, 
        0x66, 0xc1, 0xc0, 0x08, 0x44, 0x0f, 0xbf, 0xe0
     };
-    copy_block(op_load_s16_T0_T1_0_code, 74);
+    copy_block(op_load_s16_T0_T1_0_code, 90);
     *(uint32_t *)(code_ptr() + 51) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 59) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(74);
+    *(uint32_t *)(code_ptr() + 67) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 75) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(90);
 }
 #endif
 
@@ -1422,10 +1434,11 @@ DEFINE_GEN(gen_op_load_s32_T0_T1_0,void,(void))
        0x8b, 0x00, 
        0x41, 0x89, 0xc4, 0x41, 0x0f, 0xcc
     };
-    copy_block(op_load_s32_T0_T1_0_code, 71);
+    copy_block(op_load_s32_T0_T1_0_code, 87);
     *(uint32_t *)(code_ptr() + 51) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 59) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(71);
+    *(uint32_t *)(code_ptr() + 67) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 75) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(87);
 }
 #endif
 
@@ -1465,10 +1478,11 @@ DEFINE_GEN(gen_op_load_u16_T0_T1_0,void,(void))
        0x0f, 0xb7, 0x00, 
        0x66, 0xc1, 0xc0, 0x08, 0x44, 0x0f, 0xb7, 0xe0
     };
-    copy_block(op_load_u16_T0_T1_0_code, 74);
+    copy_block(op_load_u16_T0_T1_0_code, 90);
     *(uint32_t *)(code_ptr() + 51) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 59) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(74);
+    *(uint32_t *)(code_ptr() + 67) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 75) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(90);
 }
 #endif
 
@@ -1482,10 +1496,11 @@ DEFINE_GEN(gen_op_load_u32_T0_T1_0,void,(void))
        0x8b, 0x00, 
        0x41, 0x89, 0xc4, 0x41, 0x0f, 0xcc
     };
-    copy_block(op_load_u32_T0_T1_0_code, 71);
+    copy_block(op_load_u32_T0_T1_0_code, 87);
     *(uint32_t *)(code_ptr() + 51) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 59) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(71);
+    *(uint32_t *)(code_ptr() + 67) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 75) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(87);
 }
 #endif
 
@@ -1498,10 +1513,11 @@ DEFINE_GEN(gen_op_load_u8_T0_T1_T2,void,(void))
        TRANS_RAX,
        0x44, 0x0f, 0xb6, 0x20, 
     };
-    copy_block(op_load_u8_T0_T1_T2_code, 68);
+    copy_block(op_load_u8_T0_T1_T2_code, 84);
     *(uint32_t *)(code_ptr() + 52) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(68);
+    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(84);
 }
 #endif
 
@@ -1515,11 +1531,12 @@ DEFINE_GEN(gen_op_load_u8_T0_T1_im,void,(long param1))
        TRANS_RAX,
        0x44, 0x0f, 0xb6, 0x20,
     };
-    copy_block(op_load_u8_T0_T1_im_code, 76);
+    copy_block(op_load_u8_T0_T1_im_code, 92);
     *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)gZeroPage;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 84) = (uint32_t)(uintptr)gZeroPage;
     *(uint32_t *)(code_ptr() + 6) = (int32_t)((long)param1 - (long)(code_ptr() + 6 + 4)) + 0;
-    inc_code_ptr(76);
+    inc_code_ptr(92);
 }
 #endif
 
@@ -1532,10 +1549,11 @@ DEFINE_GEN(gen_op_store_16_T0_T1_0,void,(void))
        TRANS_RDX,
        0x66, 0x89, 0x02, 
     };
-    copy_block(op_store_16_T0_T1_0_code, 81);
+    copy_block(op_store_16_T0_T1_0_code, 98);
     *(uint32_t *)(code_ptr() + 65) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 74) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(81);
+    *(uint32_t *)(code_ptr() + 82) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 91) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(98);
 }
 #endif
 
@@ -1548,10 +1566,11 @@ DEFINE_GEN(gen_op_store_32_T0_T1_0,void,(void))
        TRANS_RAX,
        0x89, 0x10, 
     };
-    copy_block(op_store_32_T0_T1_0_code, 70);
+    copy_block(op_store_32_T0_T1_0_code, 86);
     *(uint32_t *)(code_ptr() + 56) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 64) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(70);
+    *(uint32_t *)(code_ptr() + 72) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 80) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(86);
 }
 #endif
 
@@ -1564,10 +1583,11 @@ DEFINE_GEN(gen_op_store_8_T0_T1_T2,void,(void))
        TRANS_RAX,
        0x44, 0x88, 0x20, 
     };
-    copy_block(op_store_8_T0_T1_T2_code, 67);
+    copy_block(op_store_8_T0_T1_T2_code, 83);
     *(uint32_t *)(code_ptr() + 52) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(67);
+    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(83);
 }
 #endif
 
@@ -1581,11 +1601,12 @@ DEFINE_GEN(gen_op_store_8_T0_T1_im,void,(long param1))
        TRANS_RAX,
        0x44, 0x88, 0x20,
     };
-    copy_block(op_store_8_T0_T1_im_code, 75);
+    copy_block(op_store_8_T0_T1_im_code, 91);
     *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)gZeroPage;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 84) = (uint32_t)(uintptr)gZeroPage;
     *(uint32_t *)(code_ptr() + 6) = (int32_t)((long)param1 - (long)(code_ptr() + 6 + 4)) + 0;
-    inc_code_ptr(75);
+    inc_code_ptr(91);
 }
 #endif
 
@@ -1599,10 +1620,11 @@ DEFINE_GEN(gen_op_load_s16_T0_T1_T2,void,(void))
        0x0f, 0xb7, 0x00, 
        0x66, 0xc1, 0xc0, 0x08, 0x44, 0x0f, 0xbf, 0xe0
     };
-    copy_block(op_load_s16_T0_T1_T2_code, 75);
+    copy_block(op_load_s16_T0_T1_T2_code, 91);
     *(uint32_t *)(code_ptr() + 52) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(75);
+    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(91);
 }
 #endif
 
@@ -1617,11 +1639,12 @@ DEFINE_GEN(gen_op_load_s16_T0_T1_im,void,(long param1))
        0x0f, 0xb7, 0x00,
        0x66, 0xc1, 0xc0, 0x08, 0x44, 0x0f, 0xbf, 0xe0
     };
-    copy_block(op_load_s16_T0_T1_im_code, 83);
+    copy_block(op_load_s16_T0_T1_im_code, 99);
     *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)gZeroPage;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 84) = (uint32_t)(uintptr)gZeroPage;
     *(uint32_t *)(code_ptr() + 6) = (int32_t)((long)param1 - (long)(code_ptr() + 6 + 4)) + 0;
-    inc_code_ptr(83);
+    inc_code_ptr(99);
 }
 #endif
 
@@ -1635,10 +1658,11 @@ DEFINE_GEN(gen_op_load_s32_T0_T1_T2,void,(void))
        0x8b, 0x00, 
        0x41, 0x89, 0xc4, 0x41, 0x0f, 0xcc
     };
-    copy_block(op_load_s32_T0_T1_T2_code, 72);
+    copy_block(op_load_s32_T0_T1_T2_code, 88);
     *(uint32_t *)(code_ptr() + 52) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(72);
+    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(88);
 }
 #endif
 
@@ -1653,11 +1677,12 @@ DEFINE_GEN(gen_op_load_s32_T0_T1_im,void,(long param1))
        0x8b, 0x00,
        0x41, 0x89, 0xc4, 0x41, 0x0f, 0xcc
     };
-    copy_block(op_load_s32_T0_T1_im_code, 80);
+    copy_block(op_load_s32_T0_T1_im_code, 96);
     *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)gZeroPage;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 84) = (uint32_t)(uintptr)gZeroPage;
     *(uint32_t *)(code_ptr() + 6) = (int32_t)((long)param1 - (long)(code_ptr() + 6 + 4)) + 0;
-    inc_code_ptr(80);
+    inc_code_ptr(96);
 }
 #endif
 
@@ -1671,10 +1696,11 @@ DEFINE_GEN(gen_op_load_u16_T0_T1_T2,void,(void))
        0x0f, 0xb7, 0x00, 
        0x66, 0xc1, 0xc0, 0x08, 0x44, 0x0f, 0xb7, 0xe0
     };
-    copy_block(op_load_u16_T0_T1_T2_code, 75);
+    copy_block(op_load_u16_T0_T1_T2_code, 91);
     *(uint32_t *)(code_ptr() + 52) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(75);
+    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(91);
 }
 #endif
 
@@ -1689,11 +1715,12 @@ DEFINE_GEN(gen_op_load_u16_T0_T1_im,void,(long param1))
        0x0f, 0xb7, 0x00,
        0x66, 0xc1, 0xc0, 0x08, 0x44, 0x0f, 0xb7, 0xe0
     };
-    copy_block(op_load_u16_T0_T1_im_code, 83);
+    copy_block(op_load_u16_T0_T1_im_code, 99);
     *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)gZeroPage;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 84) = (uint32_t)(uintptr)gZeroPage;
     *(uint32_t *)(code_ptr() + 6) = (int32_t)((long)param1 - (long)(code_ptr() + 6 + 4)) + 0;
-    inc_code_ptr(83);
+    inc_code_ptr(99);
 }
 #endif
 
@@ -1707,10 +1734,11 @@ DEFINE_GEN(gen_op_load_u32_T0_T1_T2,void,(void))
        0x8b, 0x00, 
        0x41, 0x89, 0xc4, 0x41, 0x0f, 0xcc
     };
-    copy_block(op_load_u32_T0_T1_T2_code, 72);
+    copy_block(op_load_u32_T0_T1_T2_code, 88);
     *(uint32_t *)(code_ptr() + 52) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(72);
+    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(88);
 }
 #endif
 
@@ -1725,11 +1753,12 @@ DEFINE_GEN(gen_op_load_u32_T0_T1_im,void,(long param1))
        0x8b, 0x00,
        0x41, 0x89, 0xc4, 0x41, 0x0f, 0xcc
     };
-    copy_block(op_load_u32_T0_T1_im_code, 80);
+    copy_block(op_load_u32_T0_T1_im_code, 96);
     *(uint32_t *)(code_ptr() + 60) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 68) = (uint32_t)(uintptr)gZeroPage;
+    *(uint32_t *)(code_ptr() + 76) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 84) = (uint32_t)(uintptr)gZeroPage;
     *(uint32_t *)(code_ptr() + 6) = (int32_t)((long)param1 - (long)(code_ptr() + 6 + 4)) + 0;
-    inc_code_ptr(80);
+    inc_code_ptr(96);
 }
 #endif
 
@@ -1742,10 +1771,11 @@ DEFINE_GEN(gen_op_store_16_T0_T1_T2,void,(void))
        TRANS_RDX,
        0x66, 0x89, 0x02, 
     };
-    copy_block(op_store_16_T0_T1_T2_code, 82);
+    copy_block(op_store_16_T0_T1_T2_code, 99);
     *(uint32_t *)(code_ptr() + 66) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 75) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(82);
+    *(uint32_t *)(code_ptr() + 83) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 92) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(99);
 }
 #endif
 
@@ -1760,11 +1790,12 @@ DEFINE_GEN(gen_op_store_16_T0_T1_im,void,(long param1))
        TRANS_RAX,
        0x66, 0x89, 0x10,
     };
-    copy_block(op_store_16_T0_T1_im_code, 82);
+    copy_block(op_store_16_T0_T1_im_code, 98);
     *(uint32_t *)(code_ptr() + 67) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 75) = (uint32_t)(uintptr)gZeroPage;
+    *(uint32_t *)(code_ptr() + 83) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 91) = (uint32_t)(uintptr)gZeroPage;
     *(uint32_t *)(code_ptr() + 13) = (int32_t)((long)param1 - (long)(code_ptr() + 13 + 4)) + 0;
-    inc_code_ptr(82);
+    inc_code_ptr(98);
 }
 #endif
 
@@ -1777,10 +1808,11 @@ DEFINE_GEN(gen_op_store_32_T0_T1_T2,void,(void))
        TRANS_RDX,
        0x89, 0x0a, 
     };
-    copy_block(op_store_32_T0_T1_T2_code, 81);
+    copy_block(op_store_32_T0_T1_T2_code, 98);
     *(uint32_t *)(code_ptr() + 66) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 75) = (uint32_t)(uintptr)gZeroPage;
-    inc_code_ptr(81);
+    *(uint32_t *)(code_ptr() + 83) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 92) = (uint32_t)(uintptr)gZeroPage;
+    inc_code_ptr(98);
 }
 #endif
 
@@ -1795,11 +1827,12 @@ DEFINE_GEN(gen_op_store_32_T0_T1_im,void,(long param1))
        TRANS_RAX,
        0x89, 0x08,
     };
-    copy_block(op_store_32_T0_T1_im_code, 79);
+    copy_block(op_store_32_T0_T1_im_code, 95);
     *(uint32_t *)(code_ptr() + 65) = (uint32_t)(uintptr)gKernelData;
-    *(uint32_t *)(code_ptr() + 73) = (uint32_t)(uintptr)gZeroPage;
+    *(uint32_t *)(code_ptr() + 81) = (uint32_t)(uintptr)&gKernelData2;
+    *(uint32_t *)(code_ptr() + 89) = (uint32_t)(uintptr)gZeroPage;
     *(uint32_t *)(code_ptr() + 11) = (int32_t)((long)param1 - (long)(code_ptr() + 11 + 4)) + 0;
-    inc_code_ptr(79);
+    inc_code_ptr(95);
 }
 #endif
 

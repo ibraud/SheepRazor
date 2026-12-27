@@ -1443,7 +1443,14 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     data, everything else into guest memory, where a bad access faults.
     Until 2026-12-25 every address from 0x5fffe000 up went to the kernel
     data page, with no fault and nothing said. After editing the macros,
-    run `perl patch_jit.pl` in that folder.
+    run `perl patch_jit.pl` in that folder. The accesses made without
+    those macros (lvx, stvx and their kin, compiled in `ppc-jit.cpp`, and
+    the ops of lmw, stmw, lwarx, stwcx., dcbz and stfsx) test the address
+    first, and send one below 0x3000 or from 0x5fffe000 up to the
+    interpreter's handler (`gen_x86_jump_if_vm_moved`). Until 2026-12-26
+    they went to the host's address, where one in the zero page faulted
+    and was stepped over: Mac OS 9.2.2's BlockMove copied nothing there
+    with the JIT. A new access compiled outside the ops needs the test.
   - Boots, the Finder, Graphing Calculator, Kid Pix, the QuickTime Player,
     the Quake III demo and the test programs met no illegal instruction on
     9.0.4 or 9.2.2 (2026-12-22), and one bad access in all (PLAN.md,
@@ -1472,7 +1479,11 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     prefs-only VM folder (`SS_FAULT_REPEAT=N` repeats the fault,
     `SS_FAULT_ADDR=HEX` moves the access, `SS_FAULT_OP=lfd`, `stvx` and
     so on makes it with another instruction; the names are in
-    `fault_test_ops`, `sheepshaver_glue.cpp`). It recognises a build that is
+    `fault_test_ops`, `sheepshaver_glue.cpp`). With `SS_ISA_TEST=lowmem`
+    it runs the loads and stores that compiled code makes in ways of its
+    own (`lowmem_test_ops`) in the guest's low memory, which macOS x86-64
+    keeps apart from the host's: each must load and store what it
+    should, with no fault, with the JIT on and off. It recognises a build that is
     strict by default. On macOS each strict case may leave a crash
     report in `~/Library/Logs/DiagnosticReports`. `tests/boot/run.sh
     VM_FOLDER COUNT` boots a guest of yours COUNT times with the JIT on

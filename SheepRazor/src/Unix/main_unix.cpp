@@ -189,7 +189,12 @@ const uintptr RAM_BASE = 0x10000000;		// Base address of RAM
 #endif
 const uintptr ROM_BASE = 0x50000000;		// Base address of ROM
 #if REAL_ADDRESSING
-const uint32 ROM_ALIGNMENT = 0x100000;		// ROM must be aligned to a 1MB boundary
+// The ROM on a 4 MB boundary, as the real one is (0xffc00000). The
+// emulator code of a NewWorld ROM, run from ROMBase + 0x460000, finds
+// its trap table from its own address rounded down to 2 MB: on an odd
+// megabyte, as the 1 MB boundary allowed, Mac OS 9.1 and later halt at
+// start. 2 MB is the least that works.
+const uint32 ROM_ALIGNMENT = 0x400000;
 #endif
 const uint32 SIG_STACK_SIZE = 0x10000;		// Size of signal stack
 
@@ -217,8 +222,6 @@ char* vde_sock;
 
 #if defined(__APPLE__) && defined(__x86_64__) || defined(MEM_BULK)
 uint8 gZeroPage[0x3000], gKernelData[0x2000];
-#endif
-#ifdef MEM_BULK
 uint8 *volatile gKernelData2 = gKernelData;	// the second kernel page (vm.hpp)
 #endif
 

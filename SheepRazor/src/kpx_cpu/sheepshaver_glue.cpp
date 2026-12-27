@@ -219,6 +219,8 @@ public:
 
 	// SS_ISA_TEST=illegal, trap: run one such instruction (tests/fault)
 	int fault_self_test(const char *what);
+	// SS_ISA_TEST=lowmem: loads and stores in the guest's low memory
+	int lowmem_self_test(void);
 
 	// The message for an illegal instruction, and for an access skipped
 	static void illegal_seen(powerpc_cpu *cpu, uint32 opcode);
@@ -3002,8 +3004,143 @@ static const struct fault_test_op {
 	{ "dcbz",	false,	0x7c0027ec },	// dcbz 0,r4
 };
 
+/*
+ *  SS_ISA_TEST=lowmem (tests/fault): the loads and stores that compiled
+ *  code makes in ways of their own, at an address in the guest's low
+ *  memory (0x8f0, or SS_FAULT_ADDR: a multiple of 4 from 0x20 up, below
+ *  0x2fe0). On macOS on x86-64 the
+ *  host cannot map its first pages, and the guest's first 12 KB are an
+ *  array elsewhere (vm.hpp): an access that missed that would fault and
+ *  be stepped over there, a load giving 0 and a store dropped, which is
+ *  how Mac OS 9.2.2's BlockMove (lvx and stvx at 0x8f0) failed with the
+ *  JIT. Each routine must load what the test wrote and store what it is
+ *  given, read back by the emulator's own reads, and change nothing else
+ *  in the 64 bytes from 16 below the address's 32-byte line.
+ */
+static const struct lowmem_test_op {
+	const char *name;
+	uint32 op[2];				// the routine, before li r3,0x55; blr
+	enum { LMW, STMW, LWARX, STWCX, DCBZ, LVX, STVX, STFSX, STFSUX } kind;
+} lowmem_test_ops[] = {
+	{ "lmw",	{ 0xbbc40000 },				lowmem_test_op::LMW },		// lmw r30,0(r4)
+	{ "stmw",	{ 0xbfc40000 },				lowmem_test_op::STMW },		// stmw r30,0(r4)
+	{ "lwarx",	{ 0x7ca02028 },				lowmem_test_op::LWARX },	// lwarx r5,0,r4
+	{ "stwcx.",	{ 0x7ce02028, 0x7ca0212d },	lowmem_test_op::STWCX },	// lwarx r7,0,r4; stwcx. r5,0,r4
+	{ "dcbz",	{ 0x7c0027ec },				lowmem_test_op::DCBZ },		// dcbz 0,r4
+	{ "lvx",	{ 0x7c2020ce },				lowmem_test_op::LVX },		// lvx v1,0,r4
+	{ "lvxl",	{ 0x7c2022ce },				lowmem_test_op::LVX },
+	{ "stvx",	{ 0x7c2021ce },				lowmem_test_op::STVX },		// stvx v1,0,r4
+	{ "stvxl",	{ 0x7c2023ce },				lowmem_test_op::STVX },
+	{ "stfsx",	{ 0x7c20252e },				lowmem_test_op::STFSX },	// stfsx f1,0,r4
+	{ "stfsux",	{ 0x7c24356e },				lowmem_test_op::STFSUX },	// stfsux f1,r4,r6
+};
+
+int sheepshaver_cpu::lowmem_self_test(void)
+{
+	const char *at = getenv("SS_FAULT_ADDR");
+	const uint32 ea = at ? (uint32)strtoul(at, NULL, 16) : 0x8f0;
+	if (ea < 0x20 || ea >= 0x2fe0 || (ea & 3) != 0) {
+		fprintf(stderr, "FAULT-TEST: lowmem: SS_FAULT_ADDR=%x is not a multiple of 4 from 0x20 up, below 0x2fe0\n", ea);
+		return 2;
+	}
+	const uint32 first = (ea & ~31) - 16, bytes = 64, words = bytes / 4;
+	uint8 save[64];
+	for (uint32 k = 0; k < bytes; k++)
+		save[k] = ReadMacInt8(first + k);
+	const uint32 n = sizeof(lowmem_test_ops) / sizeof(lowmem_test_ops[0]);
+	int fails = 0;
+	for (uint32 i = 0; i < n; i++) {
+		const lowmem_test_op &t = lowmem_test_ops[i];
+		// A routine of its own for each, so that none runs another's
+		// compiled block
+		const uint32 code = RAMBase + 0x100000 + 0x40 * i;
+		uint32 c = code;
+		for (int k = 0; k < 2 && t.op[k] != 0; k++, c += 4)
+			WriteMacInt32(c, t.op[k]);
+		WriteMacInt32(c, 0x38600055);		// li r3,0x55
+		WriteMacInt32(c + 4, 0x4e800020);	// blr
+		// What memory holds before (each word its address's own), and
+		// what it should hold after
+		uint32 want[words];
+		for (uint32 k = 0; k < words; k++) {
+			want[k] = 0xa5000000 | (first + 4 * k);
+			WriteMacInt32(first + 4 * k, want[k]);
+		}
+		const uint32 w = (ea - first) / 4, line16 = ((ea & ~15) - first) / 4;
+		gpr(3) = 0;
+		gpr(4) = t.kind == lowmem_test_op::STFSUX ? ea - 8 : ea;
+		gpr(5) = 0x12345678;
+		gpr(6) = 8;
+		gpr(7) = 0x5a5a5a5a;
+		gpr(30) = 0x13579bdf;
+		gpr(31) = 0x2468ace0;
+		fpr_dw(1) = UVAL64(0x3ff8000000000000);	// 1.5
+		for (int j = 0; j < 4; j++)
+			vr(1).w[j] = 0x0f1e2d3c + 0x01010101 * j;
+		cr().set(0);
+		uint32 r5 = 0x12345678, r7 = 0x5a5a5a5a, r30 = 0x13579bdf, r31 = 0x2468ace0, r4 = ea;
+		uint32 v1[4];
+		for (int j = 0; j < 4; j++)
+			v1[j] = 0x0f1e2d3c + 0x01010101 * j;
+		bool cr_eq = false;
+		switch (t.kind) {
+		case lowmem_test_op::LMW:   r30 = want[w]; r31 = want[w + 1]; break;
+		case lowmem_test_op::STMW:  want[w] = r30; want[w + 1] = r31; break;
+		case lowmem_test_op::LWARX: r5 = want[w]; break;
+		case lowmem_test_op::STWCX: r7 = want[w]; want[w] = r5; cr_eq = true; break;
+		case lowmem_test_op::DCBZ: {
+			const uint32 line = ((ea & ~31) - first) / 4;
+			for (int k = 0; k < 8; k++)
+				want[line + k] = 0;
+			break;
+		}
+		case lowmem_test_op::LVX:
+			for (int j = 0; j < 4; j++)
+				v1[j] = want[line16 + j];
+			break;
+		case lowmem_test_op::STVX:
+			for (int j = 0; j < 4; j++)
+				want[line16 + j] = v1[j];
+			break;
+		case lowmem_test_op::STFSX: want[w] = 0x3fc00000; break;
+		case lowmem_test_op::STFSUX: want[w] = 0x3fc00000; r4 = ea; break;
+		}
+		execute_ppc(code);
+		bool ok = gpr(3) == 0x55 && gpr(4) == r4 && gpr(5) == r5 && gpr(7) == r7
+			&& gpr(30) == r30 && gpr(31) == r31
+			&& fpr_dw(1) == UVAL64(0x3ff8000000000000);
+		for (int j = 0; j < 4; j++)
+			ok = ok && vr(1).w[j] == v1[j];
+		if (t.kind == lowmem_test_op::STWCX)
+			ok = ok && ((cr().get() >> 29) & 1) == (cr_eq ? 1u : 0u);
+		int bad_word = -1;
+		for (uint32 k = 0; k < words; k++)
+			if (ReadMacInt32(first + 4 * k) != want[k] && bad_word < 0)
+				bad_word = k;
+		if (ok && bad_word < 0)
+			fprintf(stderr, "FAULT-TEST: lowmem %s at %x: ok\n", t.name, ea);
+		else {
+			fails++;
+			fprintf(stderr, "FAULT-TEST: lowmem %s at %x: FAILED: r3 = %x, r4 = %08x, r5 = %08x, r7 = %08x, r30 = %08x, r31 = %08x, v1 = %08x %08x %08x %08x, cr = %08x",
+				t.name, ea, gpr(3), gpr(4), gpr(5), gpr(7), gpr(30), gpr(31),
+				vr(1).w[0], vr(1).w[1], vr(1).w[2], vr(1).w[3], cr().get());
+			if (bad_word >= 0)
+				fprintf(stderr, ", the word at %x is %08x, not %08x", first + 4 * bad_word,
+					ReadMacInt32(first + 4 * bad_word), want[bad_word]);
+			fprintf(stderr, "\n");
+		}
+	}
+	for (uint32 k = 0; k < bytes; k++)
+		WriteMacInt8(first + k, save[k]);
+	fprintf(stderr, "FAULT-TEST: lowmem: %d of %u failed\n", fails, n);
+	FaultSummary();
+	return fails ? 1 : 0;
+}
+
 int sheepshaver_cpu::fault_self_test(const char *what)
 {
+	if (strcmp(what, "lowmem") == 0)
+		return lowmem_self_test();
 	const uint32 code = RAMBase + 0x100000;
 	// Where no host maps anything for the guest. Lower addresses will not
 	// do everywhere: the RAM starts at 0 on some hosts, and on 64-bit

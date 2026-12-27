@@ -108,8 +108,8 @@ extern debug_space seamless -> seamless-host
 extern debug_space seamless -> testctl
 extern display_type core -> sdl
 extern display_type core -> unix
-extern gKernelData2 main -> cpu
-extern gKernelData2 main -> newworld
+extern gKernelData2 hostlib|main -> cpu
+extern gKernelData2 hostlib|main -> newworld
 extern host_pixels_only seamless -> sdl
 extern host_pixels_only seamless -> seamless-host
 extern mac_gamma core -> opengl

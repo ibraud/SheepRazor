@@ -489,7 +489,11 @@ void PkHandleTrap(powerpc_registers *r)
 	pk_host.enter(r, r);
 	const uint32 table = pk_trap_table();
 	if (r->pc - table > 4 * (uint32)(pk_trap_slots() - 1) || (r->pc & 3)) {
-		snprintf(what, sizeof(what), "pseudo-kernel call from %08x, outside the trap table", r->pc);
+		// What the test compared, and ROMBase as it was at the start: a
+		// table that moved means the emulator's own data was overwritten
+		snprintf(what, sizeof(what), "pseudo-kernel call from %08x, outside the trap table"
+			" (%08x, %d slots; ROMBase %08x, %08x at the start; RAMBase %08x)",
+			r->pc, table, pk_trap_slots(), ROMBase, pk_rom_base_at_start(), RAMBase);
 		pk_halt(what, r);
 		return;
 	}

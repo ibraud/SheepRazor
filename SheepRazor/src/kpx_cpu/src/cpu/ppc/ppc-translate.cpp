@@ -759,10 +759,19 @@ powerpc_cpu::compile_block(uint32 entry_point)
 				dg.gen_load_T0_GPR(rA);
 				dg.gen_add_32_T0_im(operand_D::get(this, opcode));
 			}
+#if PPC_JIT_X86_VM_CHECK
+			// The precompiled ops reach guest memory without the test
+			// for the places vm.hpp moves (patch_jit.pl): the words go
+			// to the interpreter's handler when they meet one
+			uint8 *vm_moved = dg.gen_x86_jump_if_vm_moved(false, 4 * (32 - rD_field::extract(opcode)));
+#endif
 			switch (ii->mnemo) {
 			case PPC_I(LMW):  dg.gen_lmw_T0(rD_field::extract(opcode));  break;
 			case PPC_I(STMW): dg.gen_stmw_T0(rS_field::extract(opcode)); break;
 			}
+#if PPC_JIT_X86_VM_CHECK
+			add_interp_stub(dg, interp_stubs, vm_moved, opcode, INTERP_STUB_FUNC(ii));
+#endif
 			break;
 		}
 #if KPX_MAX_CPUS == 1
@@ -778,6 +787,11 @@ powerpc_cpu::compile_block(uint32 entry_point)
 				dg.gen_load_T2_GPR(rB);
 				dg.gen_add_32_T1_T2();
 			}
+#if PPC_JIT_X86_VM_CHECK
+			// As for lmw: the precompiled ops do not test for the places
+			// vm.hpp moves
+			uint8 *vm_moved = dg.gen_x86_jump_if_vm_moved(true, 4);
+#endif
 			switch (ii->mnemo) {
 			case PPC_I(LWARX):
 				dg.gen_lwarx_T0_T1();
@@ -788,6 +802,9 @@ powerpc_cpu::compile_block(uint32 entry_point)
 				dg.gen_stwcx_T0_T1();
 				break;
 			}
+#if PPC_JIT_X86_VM_CHECK
+			add_interp_stub(dg, interp_stubs, vm_moved, opcode, INTERP_STUB_FUNC(ii));
+#endif
 			break;
 		}
 #endif
@@ -1406,7 +1423,14 @@ powerpc_cpu::compile_block(uint32 entry_point)
 				dg.gen_load_T1_GPR(rB);
 				dg.gen_add_32_T0_T1();
 			}
+#if PPC_JIT_X86_VM_CHECK
+			// As for lmw; the op clears the aligned 32 bytes
+			uint8 *vm_moved = dg.gen_x86_jump_if_vm_moved(false, 1);
 			dg.gen_dcbz_T0();
+			add_interp_stub(dg, interp_stubs, vm_moved, opcode, INTERP_STUB_FUNC(ii));
+#else
+			dg.gen_dcbz_T0();
+#endif
 			break;
 		}
 		case PPC_I(DCBA):		// Data Cache Block Allocate
@@ -1593,6 +1617,7 @@ powerpc_cpu::compile_block(uint32 entry_point)
 #if defined(__i386__) || defined(__x86_64__)
 			uint8 *to_interpreter = NULL;
 #endif
+			bool ea_in_T1 = false;		// T1 holds rA + rB already
 			if (op.mem.size == 4) {
 #if defined(__i386__) || defined(__x86_64__)
 				if (!(single_fprs & (1u << frS_field::extract(opcode))))
@@ -1624,16 +1649,29 @@ powerpc_cpu::compile_block(uint32 entry_point)
 					dg.gen_store_double_F0_T1_im(operand_D::get(this, opcode));
 			}
 			else {
+#if PPC_JIT_X86_VM_CHECK
+				// The precompiled op for T1 + T2 reaches guest memory
+				// without the test for the places vm.hpp moves
+				// (patch_jit.pl); the one for T1 has it
+				if (op.mem.do_indexed) {
+					dg.gen_add_32_T1_T2();
+					dg.gen_store_single_F0_T1_im(0);
+					ea_in_T1 = true;
+				}
+#else
 				if (op.mem.do_indexed)
 					dg.gen_store_single_F0_T1_T2();
+#endif
 				else
 					dg.gen_store_single_F0_T1_im(operand_D::get(this, opcode));
 			}
 
 			// Update RA
 			if (op.mem.do_update) {
-				if (op.mem.do_indexed)
-					dg.gen_add_32_T1_T2();
+				if (op.mem.do_indexed) {
+					if (!ea_in_T1)
+						dg.gen_add_32_T1_T2();
+				}
 				else
 					dg.gen_add_32_T1_im(operand_D::get(this, opcode));
 				dg.gen_store_T1_GPR(rA);
@@ -1792,6 +1830,12 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			const int vB = vB_field::extract(opcode);
 			if (!dg.gen_vector_2(ii->mnemo, vD, vA, vB))			
 				goto do_generic;
+#if PPC_JIT_X86_VM_CHECK
+			// lvx, stvx and their kin test for the places vm.hpp moves
+			// (ppc-jit.cpp); the stub for that test goes here
+			if (uint8 *vm_moved = powerpc_jit::take_x86_vm_jump())
+				add_interp_stub(dg, interp_stubs, vm_moved, opcode, INTERP_STUB_FUNC(ii));
+#endif
 			break;
 		}
 		// The floating-point vector instructions (vaddfp, vsubfp, vmaddfp,
