@@ -1479,18 +1479,46 @@ void release_dead_textures()
 	dead_textures.clear();
 }
 
+// The fences of command buffers that flush() sent part of a frame in and
+// did not wait for. SDL gives a released fence back to its pool whether its
+// command buffer is done or not, and the next fence it hands out is reset and
+// given to another command buffer: when the old one ends, it signals the new
+// one's fence, which then says done too soon (a picture read back before it
+// is drawn, and on Direct3D 12 the new command buffer's allocator reset while
+// the GPU still runs it). So each is released only once it says done.
+std::vector<SDL_GPUFence *> parts_sent;
+const size_t PARTS_SENT_MOST = 64;
+
+void release_parts_done()
+{
+	size_t kept = 0;
+	for (size_t i = 0; i < parts_sent.size(); i++)
+		if (SDL_QueryGPUFence(device, parts_sent[i]))
+			SDL_ReleaseGPUFence(device, parts_sent[i]);
+		else
+			parts_sent[kept++] = parts_sent[i];
+	parts_sent.resize(kept);
+}
+
 // The command buffers that flush() has sent the first batches of a frame
 // in, while they may still be on the GPU, oldest first. Each holds a pair of
 // heaps on Direct3D 12 (see batches_per_command), so a third waits for the
 // first to be done, which gives its heaps back, however far behind the GPU is.
+// At the end their fences go to parts_sent, to be released once done.
 struct SentParts {
 	SDL_GPUFence *fence[2];
 	int n;
 	SentParts() : n(0) {}
 	~SentParts()
 	{
-		for (int i = 0; i < n; i++)
-			SDL_ReleaseGPUFence(device, fence[i]);
+		for (int i = 0; i < n; i++) {
+			if (parts_sent.size() >= PARTS_SENT_MOST) {
+				SDL_WaitForGPUFences(device, true, &parts_sent[0], 1);
+				SDL_ReleaseGPUFence(device, parts_sent[0]);
+				parts_sent.erase(parts_sent.begin());
+			}
+			parts_sent.push_back(fence[i]);
+		}
 	}
 	void send(SDL_GPUCommandBuffer *cmd)
 	{
@@ -1511,6 +1539,8 @@ bool flush(Target *t, const Part *read = NULL)
 {
 	gather_send();					// The draws may use them
 	collect(t);						// The download buffer is about to be used again
+	if (!parts_sent.empty())
+		release_parts_done();
 	t->down_held = false;			// What it holds is about to be drawn over
 	if (!t->batches.empty() || t->clear_color || t->clear_depth || t->clear_stencil)
 		t->waited = false;
@@ -1991,6 +2021,8 @@ void Wait(void *target)
 	// given already: a glFinish after a glFinish costs nothing
 	if (sent_since_wait && SDL_WaitForGPUIdle(device))
 		sent_since_wait = false;
+	if (!parts_sent.empty())
+		release_parts_done();
 }
 
 bool FinishRect(void *target, uint32 *pixels, int x, int y, int w, int h)
