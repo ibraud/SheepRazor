@@ -365,6 +365,19 @@ extern void Mac_sysfree(uint32 addr);					// Release block occupied by the nonre
 extern void GuestHeapCall(const char *what, uint32 detail);	// The emulator calls the guest's Memory Manager: logs it at interrupt time
 extern bool GuestTrapUsesHeap(uint16 trap);			// An OS trap that can move or allocate memory
 
+// While one lives, GuestHeapCall does not take the 68k's interrupt level
+// as a reason: for the EmulOp at the ROM start code's own Name Registry
+// call, which masks interrupts and which nothing can interrupt
+// (heap_call.h)
+class GuestHeapStartUp {
+public:
+	GuestHeapStartUp();
+	~GuestHeapStartUp();
+private:
+	GuestHeapStartUp(const GuestHeapStartUp &);
+	GuestHeapStartUp &operator=(const GuestHeapStartUp &);
+};
+
 // Construct four-character-code from string
 #define FOURCC(a,b,c,d) (((uint32)(a) << 24) | ((uint32)(b) << 16) | ((uint32)(c) << 8) | (uint32)(d))
 
