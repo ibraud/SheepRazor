@@ -727,9 +727,11 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   pseudo-kernel trap that switches it, taken by a stand-in for the
   pseudo-kernel), `pk-enables` (an fmul in blocks decoded for OE and UE
   clear, run again after such a switch or an mtfsf sets one of them),
-  `fp-chains` (40000 made-up runs of FP instructions, and 20000 more
-  whose results are mostly zeros of either sign, compiled against
-  interpreted, bit for bit) and `int-chains` (40000
+  `fp-chains` (40000 made-up runs of FP instructions, 20000 more
+  whose results are mostly zeros of either sign, and 20000 longer ones
+  made to leave FP records unread, with FPSCR reads and moves, block
+  ends and instructions left to the interpreter between them, compiled
+  against interpreted, bit for bit) and `int-chains` (40000
   made-up runs of integer arithmetic, logic, rotates, compares, CR and
   XER moves, and bc and bclr forward on CR bits and CTR: every GPR, the
   CR, XER, CTR, LR and pc, compiled against interpreted). The two chain
