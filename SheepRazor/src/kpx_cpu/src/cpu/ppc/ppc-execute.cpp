@@ -1041,6 +1041,32 @@ static inline bool fp_may_except(double a, double b, double c)
 	return special || (fp_check_filter<OP>::value == 2 && (ub.i << 1) == 0);
 }
 
+// Where FPSCR[OE] or [UE] sends an instruction to fp_deliver_adjusted, the
+// usual computation is made from what this empty statement gives back: a
+// statement with side effects stays below the branch that leads to it, and
+// so does every operation that needs its result. Clang does not keep to
+// -ftrapping-math, and without it may compute the operation above the test
+// to join it with the tests around it: with this test and the test of the
+// operands made one branch, it did so in 11 of execute_fp_arith's 16
+// instances that test. The computation's host flags would then stand in the
+// FPSCR for the adjusted result's. GCC, under -ftrapping-math (its default),
+// does not move a floating-point operation that may trap above a branch; the
+// statement is there too, so that the order does not rest on a flag. It
+// costs clang a register move in the usual path, where the operand is also
+// kept for the record of the operation. On 32-bit x86 the operand is on the
+// x87 stack, where no constraint holds it without moves, and the order rests
+// on -ftrapping-math. One operand that the operation reads is enough: A for
+// the arithmetic, which every operation that comes here reads, B for frsp.
+static inline double fp_after_test(double a)
+{
+#if defined(__GNUC__) && defined(__aarch64__)
+	__asm__ volatile("" : "+w" (a));
+#elif defined(__GNUC__) && defined(__x86_64__)
+	__asm__ volatile("" : "+x" (a));
+#endif
+	return a;
+}
+
 // The bits of FP operand R, never through a host double (see
 // is_SNaN_bits); operand_fp_NONE gives 0
 template< class R > struct fp_operand_bits {
@@ -1168,12 +1194,13 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 	// operation again. With OE or UE set, every instruction goes there
 	// before anything is computed: an overflow or a tiny result is then
 	// delivered adjusted, and the flags of a computation here would stand
-	// in the FPSCR for the adjusted one's (see fp_deliver_adjusted). The
-	// expectation keeps this case the one that falls through.
+	// in the FPSCR for the adjusted one's (see fp_deliver_adjusted), which
+	// fp_after_test makes sure of. The expectation keeps this case the one
+	// that falls through.
 	if (!fp_is_estimate<OP>::value &&
 		__builtin_expect(!(fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)) && !fp_may_except<OP>(a, b, c), 1)) {
 		const uint32 kind = fp_record_kind<OP>::value | (sizeof(FP) == 4 ? PPC_FP_SINGLE : 0);
-		const double v = fp_usual_compute<OP, RA, RB, RC>::apply(a, b, c);
+		const double v = fp_usual_compute<OP, RA, RB, RC>::apply(fp_after_test(a), b, c);
 		union { double d; uint64 i; } u;
 		u.d = v;
 		const uint64 m = u.i << 1;
@@ -1251,7 +1278,7 @@ void __attribute__((noinline)) powerpc_cpu::execute_fp_arith_full(uint32 opcode,
 		}
 	}
 	else if (!suppressed) {
-		const double v = op_apply<double, OP, RA, RB, RC>::apply(a, b, c);
+		const double v = op_apply<double, OP, RA, RB, RC>::apply(fp_after_test(a), b, c);
 		if (kind & PPC_FP_SINGLE) {
 			const double s = fp_round_single(v, kind, a, b, c);
 			d = fp_negates_single<OP>::value && !fp_is_nan(s) ? fp_negate_rounded(s) : s;
@@ -1768,7 +1795,7 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 		return;
 	}
 
-	float d = (float)b;
+	float d = (float)fp_after_test(b);
 	// Tiny before rounding, as in fp_round_single_odd
 	if (fabs((double)d) == FLT_MIN && fabs(b) < FLT_MIN)
 		host_feraiseexcept(FE_UNDERFLOW);
