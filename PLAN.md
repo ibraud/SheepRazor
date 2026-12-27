@@ -375,6 +375,16 @@ looks each call up in the tables the others give, one file per concern.
   smaller ones; Intel's Vulkan on Linux is too noisy to tell; on Metal a
   256 by 256 upload then glFlush falls from 284 to 153 us, but every
   threshold loses 1 to 3% on 512 and 1024 uploads.
+- glFinish (`gpu::Wait`) waits for the whole GPU (SDL_WaitForGPUIdle).
+  Waiting instead for the fence of the command buffer sent last was
+  measured on 2026-12-27 (gltest's waits, a second context and a RAVE
+  target drawing meanwhile, and the draw bench; a branch, not merged). It
+  pays only with NVIDIA's Vulkan driver on Windows: a glFinish after a
+  triangle 53 us instead of 68, and 10 to 17% less with the other two
+  drawing. SDL's default there is Direct3D 12, where it gains nothing,
+  as on the Pi 5 and on Metal; with Mesa's driver for Intel it takes
+  14% longer. SDL's Vulkan back end hands a fence released before it is
+  done to the next command buffer: release a fence only once it is done.
 - Apple's GLU calls through `glc_cc`, a record of calls in Apple's order,
   which our library provides (#9).
 - What is not done (lighting, fog, display lists, the stencil buffer and
