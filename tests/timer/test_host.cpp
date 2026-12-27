@@ -12,10 +12,12 @@
  *  thread: it calls TimerInterrupt when the timer thread asks for one.
  *
  *  First the conversions between Time Manager counts and host times, then
- *  runs on the real clock: every task is called, none before its time, and
- *  none more than LATE_LIMIT_US after it. The runs print how late the
- *  calls were. Last, TimerExit with a task pending. `test_host quick` runs
- *  each for a shorter time.
+ *  idle_wait and idle_resume (a resume that comes before the wait must end
+ *  it), then runs on the real clock: every task is called, none before its
+ *  time, and none more than LATE_LIMIT_US after it. The runs print how late
+ *  the calls were. Last, TimerExit with a task pending. `test_host quick`
+ *  runs each for a shorter time; `test_host idle` stops after the idle
+ *  tests.
  */
 
 #include "sysdeps.h"
@@ -29,6 +31,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 enum { tmAddr = 6, tmCount = 10, tmWakeUp = 14, tmReserved = 18 };
@@ -298,6 +301,79 @@ static void test_conversions()
 }
 
 
+// idle_wait and idle_resume
+//
+// The emulation thread tests for a pending interrupt and then calls
+// idle_wait; another thread sets the interrupt's flag and then calls
+// idle_resume. A resume that comes after the test and before the wait
+// must end that wait: otherwise the thread sleeps until the next
+// interrupt, up to a tick later, and when that one is the next tick too
+// the two are one and the guest loses a tick. The order is made here
+// with no second thread: idle_resume first, then idle_wait.
+
+// Runs idle_wait on a thread of its own and calls idle_resume `resume_us`
+// later (never when it is negative). True if the wait ended within
+// `within_us`. A wait still going then is ended with idle_resume, so that
+// the thread can be joined.
+static bool wait_ends(int64 resume_us, int64 within_us)
+{
+	std::mutex m;
+	std::condition_variable c;
+	bool done = false;
+	std::thread t([&] {
+		idle_wait();
+		std::lock_guard<std::mutex> l(m);
+		done = true;
+		c.notify_one();
+	});
+	int64 start = now_us();
+	if (resume_us >= 0) {
+		while (now_us() - start < resume_us)
+			std::this_thread::sleep_for(std::chrono::microseconds(500));
+		idle_resume();
+	}
+	bool ended;
+	{
+		std::unique_lock<std::mutex> l(m);
+		int64 left = within_us - (now_us() - start);
+		ended = c.wait_for(l, std::chrono::microseconds(left > 0 ? left : 0), [&] { return done; });
+		while (!done) {
+			l.unlock();
+			idle_resume();
+			l.lock();
+			c.wait_for(l, std::chrono::milliseconds(20), [&] { return done; });
+		}
+	}
+	t.join();
+	return ended;
+}
+
+static void test_idle()
+{
+	current_test = "idle";
+	// No resume: the wait waits
+	if (wait_ends(-1, 100000))
+		fail("idle_wait returned with no idle_resume");
+	// A resume while it waits ends it
+	if (!wait_ends(50000, 1000000))
+		fail("idle_resume during idle_wait did not end it");
+	// A resume before the wait ends it: the interrupt came between the
+	// emulation thread's test and its wait
+	idle_resume();
+	if (!wait_ends(-1, 1000000))
+		fail("idle_resume just before idle_wait did not end it (a lost wake-up)");
+	// Resumes do not add up: after two, one wait ends at once and the next
+	// one waits
+	idle_resume();
+	idle_resume();
+	if (!wait_ends(-1, 1000000))
+		fail("idle_resume twice before idle_wait did not end it (a lost wake-up)");
+	if (wait_ends(-1, 100000))
+		fail("a second idle_wait after two idle_resume calls returned at once");
+	printf("  idle: %s\n", failures ? "failed" : "a resume before, during or twice before a wait ends that one wait");
+}
+
+
 // Runs on the real clock
 
 // One task at a time, over the range of counts
@@ -457,6 +533,9 @@ int main(int argc, char **argv)
 #endif
 	test_conversions();
 	if (argc > 1 && !strcmp(argv[1], "conversions"))
+		goto done;
+	test_idle();
+	if (argc > 1 && !strcmp(argv[1], "idle"))
 		goto done;
 	TimerInit();
 	test_one_task(quick);
