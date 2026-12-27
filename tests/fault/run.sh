@@ -24,8 +24,9 @@
 # - ignoreillegal false and ignoresegv false, outside strict mode: the
 #   report, then the emulator stops.
 #
-# First fault_sites.h alone (which faults get a line), under
-# AddressSanitizer where the compiler has it.
+# First fault_sites.h alone (which faults get a line) and heap_call.h
+# alone (which of the emulator's calls into the guest's Memory Manager
+# are reported), under AddressSanitizer where the compiler has it.
 #
 # Then loads and stores where the guest has memory but some hosts move
 # it, which compiled code makes in ways of its own (SS_ISA_TEST=lowmem:
@@ -75,8 +76,15 @@ if command -v "$CXX" > /dev/null 2>&1; then
 	else
 		cat "$work/cc.txt"; echo "FAIL test_sites.cpp does not compile"; fails=$((fails + 1))
 	fi
+	# heap_call.h alone: which heap calls are reported, and their lines
+	if "$CXX" -std=c++11 -O1 -g -Wall $san -I"$src/include" -o "$work/test_heap_call" "$here/test_heap_call.cpp" 2> "$work/cc.txt" \
+		|| "$CXX" -std=c++11 -O1 -g -Wall -I"$src/include" -o "$work/test_heap_call" "$here/test_heap_call.cpp" 2>> "$work/cc.txt"; then
+		"$work/test_heap_call" || fails=$((fails + 1))
+	else
+		cat "$work/cc.txt"; echo "FAIL test_heap_call.cpp does not compile"; fails=$((fails + 1))
+	fi
 else
-	echo "skipped: fault_sites.h alone (no C++ compiler)"
+	echo "skipped: fault_sites.h and heap_call.h alone (no C++ compiler)"
 fi
 
 # run_case WHAT JIT WANT PREFS [NAME=VALUE...]

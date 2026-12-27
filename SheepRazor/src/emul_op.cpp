@@ -780,11 +780,16 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			emul_op_install_drivers();
 			break;
 
-		case OP_NAME_REGISTRY:		// Patch Name Registry and initialize CallUniversalProc
+		case OP_NAME_REGISTRY: {	// Patch Name Registry and initialize CallUniversalProc
+			// In place of the ROM start code's own _NameRegistry call,
+			// with interrupts masked: its library lookups are not heap
+			// calls of an interrupt handler
+			GuestHeapStartUp start_up;
 			r->d[0] = (uint32)-1;
 			PatchNameRegistry();
 			InitCallUniversalProc();
 			break;
+		}
 
 		case OP_RESET:				// Early in MacOS reset
 			emul_op_reset();

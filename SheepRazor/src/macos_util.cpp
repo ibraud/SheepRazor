@@ -32,6 +32,7 @@
 #include "prefs.h"
 #include "core_hooks.h"
 #include "strict_mode.h"
+#include "heap_call.h"
 #include <algorithm>
 
 #define DEBUG 0
@@ -520,45 +521,50 @@ time_t MacTimeToTime(uint32 t)
 //   an interrupt ended (9.1 to 9.2.2). A "WARNING: ... at interrupt
 //   time" line, which the boot check takes as a fault; strict mode stops.
 // - possible: in an EmulOp with the 68k's interrupt mask above 0, which
-//   is a 68k interrupt handler or task code that masks interrupts (as at
-//   start-up). A "Memory Manager call ... with the 68k at level" line.
+//   is a 68k interrupt handler or task code that masks interrupts. A
+//   "Memory Manager call ... with the 68k at level" line. Not at the ROM
+//   start code's Name Registry call, which masks them and which nothing
+//   can interrupt (GuestHeapStartUp, heap_call.h).
 // Each caller and set of reasons is logged the first time, and again at
 // its 2nd, 4th, 8th... call, with the count. Not seen: an interrupt
 // taken in the 68k emulator itself (it is only posted to the emulator
 // there), with the system VBL tasks and deferred tasks it runs, and the
 // native code they call; an EmulOp among them is seen as possible.
-enum {
-	HEAP_AT_IRQ = 1,
-	HEAP_IN_INTERRUPT = 2,
-	HEAP_CONTEXT_KEPT = 4,
-	HEAP_DEFINITE = 7,
-	HEAP_68K_LEVEL = 8
-};
+static int heap_start_up = 0;		// GuestHeapStartUp's that live
 
-static uint32 heap_call_reasons(uint32 &level)
+GuestHeapStartUp::GuestHeapStartUp()
 {
-	uint32 why = 0;
-	if (EmulOpAtInterrupt())
-		why |= HEAP_AT_IRQ;
+	heap_start_up++;
+}
+
+GuestHeapStartUp::~GuestHeapStartUp()
+{
+	heap_start_up--;
+}
+
+static uint32 heap_call_now(uint32 &level)
+{
+	heap_call_state s;
+	s.at_irq = EmulOpAtInterrupt();
 #if EMULATED_PPC
-	if (GuestInterruptDepth() > 0)
-		why |= HEAP_IN_INTERRUPT;
+	s.interrupt_depth = GuestInterruptDepth();
+#else
+	s.interrupt_depth = 0;
 #endif
-	if (core_hooks::newworld->context_kept())
-		why |= HEAP_CONTEXT_KEPT;
-	level = 0;
-	if (ReadMacInt32(XLM_RUN_MODE) == MODE_EMUL_OP) {
-		level = ReadMacInt32(XLM_68K_R25) & 7;
-		if (level != 0)
-			why |= HEAP_68K_LEVEL;
-	}
+	s.context_kept = core_hooks::newworld->context_kept();
+	s.in_emul_op = ReadMacInt32(XLM_RUN_MODE) == MODE_EMUL_OP;
+	s.r25 = ReadMacInt32(XLM_68K_R25);
+	s.start_up = heap_start_up > 0;
+	uint32_t lv;
+	const uint32 why = heap_call_reasons(s, lv);
+	level = lv;
 	return why;
 }
 
 void GuestHeapCall(const char *what, uint32 detail)
 {
 	uint32 level;
-	const uint32 why = heap_call_reasons(level);
+	const uint32 why = heap_call_now(level);
 	if (why == 0)
 		return;
 
@@ -579,7 +585,7 @@ void GuestHeapCall(const char *what, uint32 detail)
 	uint32 count = 1;
 	if (i < nseen)
 		count = ++seen[i].count;
-	if ((count & (count - 1)) != 0 && !(StrictMode() && (why & HEAP_DEFINITE)))
+	if (!heap_call_logged(count, why, StrictMode()))
 		return;
 
 	uint32 regs[5] = { 0, 0, 0, 0, 0 };

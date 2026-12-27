@@ -922,7 +922,10 @@ over the ROM start code's own `_NameRegistry` call: tick 0, no interrupt
 nested, interrupts masked by that code. Nothing can interrupt there (the
 68k takes the emulator's level-1 interrupts only below level 1), and the
 ROM's own call, which allocates, comes at the same place: harmless.
-9.2.2 enters it at level 0 and gives none.
+9.2.2 enters it at level 0 and gives none. Since
+`fix/heap-call-report-start-up` the EmulOp marks its calls
+(`GuestHeapStartUp`, `heap_call.h`) and the lines no longer appear, so
+any level line is news; `tests/fault` checks the rule.
 
 **The instruction-cache sync after many writes**
 (`fix/a64-icache-invalidate-written-granules`, 2026-12-26). The AArch64
