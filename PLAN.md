@@ -914,6 +914,16 @@ The gamma tables, AWACS and the gamepad's interrupt work make no such
 call; 9.2.2 keeps 60 ticks a second under a Toolbox loop. Not seen: an
 interrupt taken in the 68k emulator.
 
+**FindLibSymbol at level 7 at start-up** (2026-12-27). The three
+`Memory Manager call FindLibSymbol() ... with the 68k at level 7` lines
+at each start of 9.0.4 and 8.6 are seven lookups by one EmulOp,
+`OP_NAME_REGISTRY` (`PatchNameRegistry`, `InitCallUniversalProc`), put
+over the ROM start code's own `_NameRegistry` call: tick 0, no interrupt
+nested, interrupts masked by that code. Nothing can interrupt there (the
+68k takes the emulator's level-1 interrupts only below level 1), and the
+ROM's own call, which allocates, comes at the same place: harmless.
+9.2.2 enters it at level 0 and gives none.
+
 **The instruction-cache sync after many writes**
 (`fix/a64-icache-invalidate-written-granules`, 2026-12-26). The AArch64
 JIT kept 256 written ranges between two syncs; past them it invalidated
