@@ -192,6 +192,9 @@ public:
 	// Guest memory, big-endian (the emulator's context block and KernelData)
 	virtual uint32_t read32(uint32_t addr) = 0;
 	virtual void write32(uint32_t addr, uint32_t value) = 0;
+	// The guest's RAM: where it starts (RAMBase: 0 on Windows, 256 MB where
+	// the build addresses guest memory directly), and its size
+	virtual uint32_t ram_base(void) = 0;
 	virtual uint32_t ram_size(void) = 0;
 
 	// Time: the guest's time base and its rate, never 0, and the host's

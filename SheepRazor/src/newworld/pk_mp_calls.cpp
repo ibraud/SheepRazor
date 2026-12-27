@@ -749,7 +749,7 @@ PkCall PkMp::mp_area_info(uint32_t *g, int)
 	const bool ram = g[3] == PK_RAM_AREA;
 	const uint32_t len = ram ? host.ram_size() : a->area.length;
 	const uint32_t rec[15] = {1, 1, 0x00030001, 0, a->area.provider, ram ? 7u : a->area.pte, ram ? 0x600cu : 0xe00cu,
-		ram ? 0u : a->area.base, len, 0, 0, len, 0x1000, 0, 0};
+		ram ? host.ram_base() : a->area.base, len, 0, 0, len, 0x1000, 0, 0};
 	const uint32_t off = g[5];
 	if (off >= sizeof(rec) || (off & 3)) {
 		g[10] = 0;
@@ -786,11 +786,13 @@ PkCall PkMp::mp_get_page_age(uint32_t *g, int)
 	return ok(g);
 }
 
-// MPFindVictimPage -> r4 area, r5 page: no VM, walk RAM
+// MPFindVictimPage -> r4 area, r5 page: no VM, walk RAM, from its first page
+// (r6 0) or from the one after r7 (r6 1)
 PkCall PkMp::mp_find_victim_page(uint32_t *g, int)
 {
+	const uint32_t base = host.ram_base();
 	g[4] = PK_RAM_AREA;
-	g[5] = (g[6] == 1) ? ((g[7] + 0x1000) % host.ram_size()) : 0;
+	g[5] = base + ((g[6] == 1) ? ((g[7] - base + 0x1000) % host.ram_size()) : 0);
 	g[9] = 1;
 	g[10] = 0;
 	return ok(g);

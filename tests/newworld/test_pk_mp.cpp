@@ -830,6 +830,44 @@ static void test_areas(void)
 	end_test();
 }
 
+/*
+ *  The RAM area where the guest's RAM does not start at 0: at 256 MB, as on
+ *  macOS on AArch64 and on Linux, and 192 MB of it. Its record and the
+ *  victim pages give addresses inside it.
+ */
+
+static void test_ram_area_base(void)
+{
+	K::reset();
+	const uint32_t BASE = 0x10000000, SIZE = 0x0c000000;
+	K::host.ram_base_ = BASE;
+	K::host.ram_size_ = SIZE;
+
+	// The record: logical base, length
+	CHECK(call(78, PK_RAM_AREA, 0, 16) == CALL_DONE && G[3] == 0 && G[10] == 16);
+	CHECK(G[6] == 0 && G[7] == 7 && G[8] == 0x600c && G[9] == BASE);
+	CHECK(call(78, PK_RAM_AREA, 0, 32) == CALL_DONE && G[3] == 0 && G[6] == SIZE && G[9] == SIZE);
+	CHECK(call(80, 0, BASE + 0x1234) == CALL_DONE && G[3] == 0 && G[5] == PK_RAM_AREA);
+
+	// Victim pages: the first page of RAM, the one after a page, and the
+	// first again after the last
+	CHECK(call(95, 0, 0, 0, 0, 0) == CALL_DONE && G[3] == 0 && G[4] == PK_RAM_AREA && G[5] == BASE);
+	CHECK(call(95, 0, 0, 0, 1, BASE) == CALL_DONE && G[5] == BASE + 0x1000);
+	CHECK(call(95, 0, 0, 0, 1, BASE + 0x5000) == CALL_DONE && G[5] == BASE + 0x6000);
+	CHECK(call(95, 0, 0, 0, 1, BASE + SIZE - 0x1000) == CALL_DONE && G[5] == BASE);
+	// Walking from the first page comes back to it, and never leaves RAM
+	uint32_t page = BASE, pages = 0;
+	bool inside = true;
+	do {
+		CHECK(call(95, 0, 0, 0, 1, page) == CALL_DONE && G[3] == 0);
+		page = G[5];
+		inside = inside && page - BASE < SIZE && (page & 0xfff) == 0;
+		pages++;
+	} while (page != BASE && pages <= SIZE / 0x1000);
+	CHECK(inside && pages == SIZE / 0x1000);
+	end_test();
+}
+
 
 /*
  *  Sharing the CPU. Whoever runs computes: it makes no call, and counts
@@ -1281,6 +1319,7 @@ int main(void)
 	test_id_wrap();
 	test_processes();
 	test_areas();
+	test_ram_area_base();
 	test_slices();
 	test_weights();
 	test_blocked_and_woken();
