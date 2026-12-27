@@ -57,6 +57,7 @@ import fnmatch
 import os
 import struct
 import sys
+import time
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -535,8 +536,10 @@ class Builder:
         c(addi(1, 1, 128), lwz(0, 8, 1), MTLR_R0, BLR)
         return self.program
 
-    def application(self):
-        """The MacBinary file, and how many instructions the program has"""
+    def application(self, stamp=None):
+        """The MacBinary file, and how many instructions the program has.
+        stamp: the file's dates, in local seconds since 1904
+        (macfile.mac_time()); by default, now."""
         p = self.program
         code = self.c.assemble()
         imports = [macfile.Library(name, [s.encode() for s in names], weak=name == b"OpenGLLibrary",
@@ -554,7 +557,9 @@ class Builder:
             (b"cfrg", 0, macfile.cfrg(p.name, macfile.CFRG_APPLICATION)),
             (b"SIZE", -1, macfile.size_resource(0x0080, partition, partition)),    # 32-bit clean
         ])
-        return macfile.macbinary(p.name, b"APPL", p.creator, pef, rsrc, 0), len(code) // 4
+        if stamp is None:
+            stamp = macfile.mac_time(time.time())
+        return macfile.macbinary(p.name, b"APPL", p.creator, pef, rsrc, stamp), len(code) // 4
 
 
 def make(width=640, height=480, budget=100, seconds=600, only=(), skip=()):

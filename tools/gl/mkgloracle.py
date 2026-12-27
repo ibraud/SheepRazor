@@ -37,6 +37,7 @@ import re
 import socket
 import struct
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -551,7 +552,8 @@ def main():
         (b"SIZE", -1, t.macfile.size_resource(0x0080, 4 << 20, 4 << 20)),      # 32-bit clean; 4 MB
     ])
     with open(out, "wb") as f:
-        f.write(t.macfile.macbinary(p.name, b"APPL", p.creator, t.pef(p, code), rsrc, 0))
+        f.write(t.macfile.macbinary(p.name, b"APPL", p.creator, t.pef(p, code), rsrc,
+                                    t.macfile.mac_time(time.time())))
     print("wrote", out, "with", len(code) // 4, "instructions,", len(s.steps), "steps,", s.size(), "bytes of answers")
 
 if __name__ == "__main__":
