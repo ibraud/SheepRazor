@@ -215,6 +215,14 @@ void Delay_usec(uint32 usec)
 
 /*
  *  Suspend emulator thread, virtual CPU in idle mode
+ *
+ *  The emulation thread tests for a pending interrupt and then calls
+ *  idle_wait; the thread that raises one sets its flag and then calls
+ *  idle_resume. A resume that comes between the test and the wait must
+ *  end that wait, or the thread sleeps until the next interrupt. So every
+ *  resume releases the semaphore, whether a wait is waiting yet or not,
+ *  and the next wait takes it. Its count is at most 1: wake-ups do not
+ *  add up, and one wait takes them all.
  */
 
 struct idle_sentinel {
@@ -226,37 +234,25 @@ static idle_sentinel idle_sentinel;
 static int idle_sem_ok = -1;
 static HANDLE idle_sem = NULL;
 
-static HANDLE idle_lock = NULL;
-#define LOCK_IDLE WaitForSingleObject(idle_lock, INFINITE)
-#define UNLOCK_IDLE ReleaseMutex(idle_lock)
-
 idle_sentinel::idle_sentinel()
 {
 	idle_sem_ok = 1;
 	if ((idle_sem = CreateSemaphore(NULL, 0, 1, NULL)) == NULL)
 		idle_sem_ok = 0;
-	if ((idle_lock = CreateMutex(NULL, FALSE, NULL)) == NULL)
-		idle_sem_ok = 0;
 }
 
 idle_sentinel::~idle_sentinel()
 {
-	if (idle_lock != NULL)
-		CloseHandle(idle_lock);
 	if (idle_sem != NULL)
 		CloseHandle(idle_sem);
 }
 
 void idle_wait(void)
 {
-	LOCK_IDLE;
 	if (idle_sem_ok > 0) {
-		idle_sem_ok++;
-		UNLOCK_IDLE;
 		WaitForSingleObject(idle_sem, INFINITE);
 		return;
 	}
-	UNLOCK_IDLE;
 
 	// Fallback: sleep 10 ms (this should not happen though)
 	Delay_usec(10000);
@@ -269,12 +265,7 @@ void idle_wait(void)
 
 void idle_resume(void)
 {
-	LOCK_IDLE;
-	if (idle_sem_ok > 1) {
-		idle_sem_ok--;
-		UNLOCK_IDLE;
+	// Fails, leaving the count at 1, when a wake-up is waiting already
+	if (idle_sem_ok > 0)
 		ReleaseSemaphore(idle_sem, 1, NULL);
-		return;
-	}
-	UNLOCK_IDLE;
 }

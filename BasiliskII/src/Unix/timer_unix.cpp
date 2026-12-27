@@ -348,6 +348,14 @@ void Delay_usec(uint64 usec)
 
 /*
  *  Suspend emulator thread, virtual CPU in idle mode
+ *
+ *  The emulation thread tests for a pending interrupt and then calls
+ *  idle_wait; the thread that raises one sets its flag and then calls
+ *  idle_resume. A resume that comes between the test and the wait must
+ *  end that wait, or the thread sleeps until the next interrupt. So a
+ *  resume leaves a wake-up (idle_woken) that the next wait takes, whether
+ *  it is waiting yet or not. Wake-ups do not add up: one wait takes them
+ *  all.
  */
 
 #ifdef HAVE_PTHREADS
@@ -355,6 +363,7 @@ void Delay_usec(uint64 usec)
 #define IDLE_USES_COND_WAIT 1
 static pthread_mutex_t idle_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t idle_cond = PTHREAD_COND_INITIALIZER;
+static bool idle_woken = false;		// an idle_resume no idle_wait has taken yet
 #elif defined(HAVE_SEM_INIT)
 #define IDLE_USES_SEMAPHORE 1
 #include <semaphore.h>
@@ -376,7 +385,9 @@ void idle_wait(void)
 {
 #ifdef IDLE_USES_COND_WAIT
 	pthread_mutex_lock(&idle_lock);
-	pthread_cond_wait(&idle_cond, &idle_lock);
+	while (!idle_woken)
+		pthread_cond_wait(&idle_cond, &idle_lock);
+	idle_woken = false;
 	pthread_mutex_unlock(&idle_lock);
 #else
 #ifdef IDLE_USES_SEMAPHORE
@@ -405,7 +416,10 @@ void idle_wait(void)
 void idle_resume(void)
 {
 #ifdef IDLE_USES_COND_WAIT
+	pthread_mutex_lock(&idle_lock);
+	idle_woken = true;
 	pthread_cond_signal(&idle_cond);
+	pthread_mutex_unlock(&idle_lock);
 #else
 #ifdef IDLE_USES_SEMAPHORE
 	LOCK_IDLE;
