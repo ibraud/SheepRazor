@@ -1507,8 +1507,10 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     interrupt ended. The boot check fails on that line, and strict mode
     stops at it. `Memory Manager call CALLER ... with the 68k at level N`
     is a call from an EmulOp with the 68k's interrupts masked: an
-    interrupt handler, or code that masks them (FindLibSymbol at level 7
-    during start-up is one of these). An interrupt taken in the 68k
+    interrupt handler, or code that masks them. The three FindLibSymbol
+    lines at level 7 at each start of Mac OS 9.0.4 and 8.6 are the
+    second, and harmless: the ROM's start code, which nothing can
+    interrupt (PLAN.md, Fix wave). An interrupt taken in the 68k
     emulator is not seen (`GuestHeapCall`, `macos_util.cpp`).
   - `tests/fault/run.sh` raises each kind without a ROM or guest and
     checks both modes and every override: `SS_ISA_TEST=illegal`, `trap`,
