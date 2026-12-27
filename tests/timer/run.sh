@@ -32,6 +32,13 @@ for w in "WARNING: InsTime(00001000): Task re-inserted" \
 		exit 1
 	fi
 done
+echo "== a task that has run, then RmvTime: no warning"
+"$out-keep" fired > "$out-fired.txt" 2>&1
+if [ -s "$out-fired.txt" ]; then
+	cat "$out-fired.txt"
+	echo "FAIL: \"fired\" printed the lines above"
+	exit 1
+fi
 echo "all passed"
 echo "== the host's clock and timer thread"
 case "$(uname -s)" in
