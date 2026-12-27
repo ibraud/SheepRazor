@@ -1210,6 +1210,11 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     turns with the JIT at its defaults, 6 of 6 with it copied to the
     end and 6 of 6 without stood still at the start of the copy. Not
     run with it: the 9.2.2 updater.
+- `dequeue_tm` in `timer.cpp` would loop for good: its walk never moves
+  `p` on. It is compiled out (`TM_QUEUE` 0), and the guest sees an empty
+  queue. Fix the walk before turning `TM_QUEUE` on. A task that has run
+  stays installed until RmvTime, as Apple's does (`tests/timer`,
+  2026-12-27).
 
 ## Next steps
 

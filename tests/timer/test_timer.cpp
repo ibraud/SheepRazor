@@ -483,6 +483,32 @@ static void test_microseconds()
 	expect(tick(1), "B", "at 70 s");
 }
 
+// A task that has run stays installed until RmvTime, as in the Time
+// Manager: TimerInterrupt only marks it inactive. RmvTime then finds it
+// (with no warning: run.sh checks "fired") and leaves 0 in tmCount, and
+// until then PrimeTime starts it again.
+static void fired_then_removed()
+{
+	ins(A);
+	PrimeTime(task(A), 1);
+	expect(tick(2000), "A", "at 2 ms");
+	if (ReadMacInt16(task(A) + qType) & 0x8000)
+		fail("still active after its routine ran");
+	PrimeTime(task(A), 1);
+	expect(tick(2000), "A", "primed again, at 4 ms");
+	WriteMacInt32(task(A) + tmCount, 0x55555555);	// RmvTime leaves it alone when it finds no task
+	if (RmvTime(task(A)) != 0)
+		fail("RmvTime did not return 0");
+	expect_count(A, 0, "has run");
+}
+
+static void test_fired_stays_installed()
+{
+	reset("a task that has run stays installed");
+	fired_then_removed();
+	expect(tick(2000), "", "after RmvTime");
+}
+
 // Removing a task twice warns and changes nothing.
 static void test_remove_twice()
 {
@@ -512,6 +538,12 @@ int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "warn"))
 		warn_and_die();
+	if (argc > 1 && !strcmp(argv[1], "fired")) {
+		reset("fired");
+		fired_then_removed();
+		TimerReset();
+		return failures ? 1 : 0;
+	}
 	setvbuf(stdout, NULL, _IONBF, 0);
 	test_basic();
 	test_remove_self();
@@ -519,6 +551,7 @@ int main(int argc, char **argv)
 	test_extended_catch_up();
 	test_insert_other();
 	test_remove_twice();
+	test_fired_stays_installed();
 	test_remove_next_then_reuse();
 	test_remove_next_reinsert();
 	test_remove_next_insert_other();
