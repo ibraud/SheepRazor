@@ -62,7 +62,12 @@
 &powerpc_cpu::execute_cr_op<op_##OP>
 
 #define EXECUTE_FP_ARITH(FP, OP, RD, RA, RB, RC, Rc, FPSCR) \
-&powerpc_cpu::execute_fp_arith<FP, op_##OP, operand_fp_##RD, operand_fp_##RA, operand_fp_##RB, operand_fp_##RC, Rc, FPSCR>
+&powerpc_cpu::execute_fp_arith<FP, op_##OP, operand_fp_##RD, operand_fp_##RA, operand_fp_##RB, operand_fp_##RC, Rc, FPSCR, false>
+
+// The same, for a block decoded with FPSCR[OE] and FPSCR[UE] clear
+// (instr_info_t::execute_fast)
+#define EXECUTE_FP_ARITH_FAST(FP, OP, RD, RA, RB, RC, Rc) \
+&powerpc_cpu::execute_fp_arith<FP, op_##OP, operand_fp_##RD, operand_fp_##RA, operand_fp_##RB, operand_fp_##RC, Rc, true, true>
 
 #define EXECUTE_LOADSTORE(OP, RA, RB, LD, SZ, UP, RX) \
 &powerpc_cpu::execute_loadstore<op_##OP, operand_##RA, operand_##RB, LD, SZ, UP, RX>
@@ -369,12 +374,14 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	{ "fadd",
 	  EXECUTE_FP_ARITH(double, fadd, RD, RA, RB, NONE, RC_BIT_G, true),
 	  PPC_I(FADD),
-	  A_form, 63, 21, CFLOW_NORMAL
+	  A_form, 63, 21, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(double, fadd, RD, RA, RB, NONE, RC_BIT_G)
 	},
 	{ "fadds",
 	  EXECUTE_FP_ARITH(float, fadd, RD, RA, RB, NONE, RC_BIT_G, true),
 	  PPC_I(FADDS),
-	  A_form, 59, 21, CFLOW_NORMAL
+	  A_form, 59, 21, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(float, fadd, RD, RA, RB, NONE, RC_BIT_G)
 	},
 	{ "fcmpo",
 	  EXECUTE_1(fp_compare, true),
@@ -399,22 +406,26 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	{ "fdiv",
 	  EXECUTE_FP_ARITH(double, fdiv, RD, RA, RB, NONE, RC_BIT_G, true),
 	  PPC_I(FDIV),
-	  A_form, 63, 18, CFLOW_NORMAL
+	  A_form, 63, 18, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(double, fdiv, RD, RA, RB, NONE, RC_BIT_G)
 	},
 	{ "fdivs",
 	  EXECUTE_FP_ARITH(float, fdiv, RD, RA, RB, NONE, RC_BIT_G, true),
 	  PPC_I(FDIVS),
-	  A_form, 59, 18, CFLOW_NORMAL
+	  A_form, 59, 18, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(float, fdiv, RD, RA, RB, NONE, RC_BIT_G)
 	},
 	{ "fmadd",
 	  EXECUTE_FP_ARITH(double, fmadd, RD, RA, RC, RB, RC_BIT_G, true),
 	  PPC_I(FMADD),
-	  A_form, 63, 29, CFLOW_NORMAL
+	  A_form, 63, 29, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(double, fmadd, RD, RA, RC, RB, RC_BIT_G)
 	},
 	{ "fmadds",
 	  EXECUTE_FP_ARITH(float, fmadd, RD, RA, RC, RB, RC_BIT_G, true),
 	  PPC_I(FMADDS),
-	  A_form, 59, 29, CFLOW_NORMAL
+	  A_form, 59, 29, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(float, fmadd, RD, RA, RC, RB, RC_BIT_G)
 	},
 	{ "fmr",
 	  EXECUTE_FP_ARITH(double, fnop, RD, RB, NONE, NONE, RC_BIT_G, false),
@@ -424,22 +435,26 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	{ "fmsub",
 	  EXECUTE_FP_ARITH(double, fmsub, RD, RA, RC, RB, RC_BIT_G, true),
 	  PPC_I(FMSUB),
-	  A_form, 63, 28, CFLOW_NORMAL
+	  A_form, 63, 28, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(double, fmsub, RD, RA, RC, RB, RC_BIT_G)
 	},
 	{ "fmsubs",
 	  EXECUTE_FP_ARITH(float, fmsub, RD, RA, RC, RB, RC_BIT_G, true),
 	  PPC_I(FMSUBS),
-	  A_form, 59, 28, CFLOW_NORMAL
+	  A_form, 59, 28, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(float, fmsub, RD, RA, RC, RB, RC_BIT_G)
 	},
 	{ "fmul",
 	  EXECUTE_FP_ARITH(double, fmul, RD, RA, RC, NONE, RC_BIT_G, true),
 	  PPC_I(FMUL),
-	  A_form, 63, 25, CFLOW_NORMAL
+	  A_form, 63, 25, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(double, fmul, RD, RA, RC, NONE, RC_BIT_G)
 	},
 	{ "fmuls",
 	  EXECUTE_FP_ARITH(float, fmul, RD, RA, RC, NONE, RC_BIT_G, true),
 	  PPC_I(FMULS),
-	  A_form, 59, 25, CFLOW_NORMAL
+	  A_form, 59, 25, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(float, fmul, RD, RA, RC, NONE, RC_BIT_G)
 	},
 	{ "fnabs",
 	  EXECUTE_FP_ARITH(double, fnabs, RD, RB, NONE, NONE, RC_BIT_G, false),
@@ -454,22 +469,26 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	{ "fnmadd",
 	  EXECUTE_FP_ARITH(double, fnmadd, RD, RA, RC, RB, RC_BIT_G, true),
 	  PPC_I(FNMADD),
-	  A_form, 63, 31, CFLOW_NORMAL
+	  A_form, 63, 31, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(double, fnmadd, RD, RA, RC, RB, RC_BIT_G)
 	},
 	{ "fnmadds",
 	  EXECUTE_FP_ARITH(double, fnmadds, RD, RA, RC, RB, RC_BIT_G, true),
 	  PPC_I(FNMADDS),
-	  A_form, 59, 31, CFLOW_NORMAL
+	  A_form, 59, 31, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(double, fnmadds, RD, RA, RC, RB, RC_BIT_G)
 	},
 	{ "fnmsub",
 	  EXECUTE_FP_ARITH(double, fnmsub, RD, RA, RC, RB, RC_BIT_G, true),
 	  PPC_I(FNMSUB),
-	  A_form, 63, 30, CFLOW_NORMAL
+	  A_form, 63, 30, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(double, fnmsub, RD, RA, RC, RB, RC_BIT_G)
 	},
 	{ "fnmsubs",
 	  EXECUTE_FP_ARITH(double, fnmsubs, RD, RA, RC, RB, RC_BIT_G, true),
 	  PPC_I(FNMSUBS),
-	  A_form, 59, 30, CFLOW_NORMAL
+	  A_form, 59, 30, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(double, fnmsubs, RD, RA, RC, RB, RC_BIT_G)
 	},
 	{ "fres",
 	  EXECUTE_FP_ARITH(double, fres, RD, RB, NONE, NONE, RC_BIT_G, true),
@@ -477,9 +496,10 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  A_form, 59, 24, CFLOW_NORMAL
 	},
 	{ "frsp",
-	  EXECUTE_1(fp_round, RC_BIT_G),
+	  EXECUTE_2(fp_round, RC_BIT_G, false),
 	  PPC_I(FRSP),
-	  X_form, 63, 12, CFLOW_NORMAL
+	  X_form, 63, 12, CFLOW_NORMAL,
+	  EXECUTE_2(fp_round, RC_BIT_G, true)
 	},
 	{ "frsqrte",
 	  EXECUTE_FP_ARITH(double, frsqrte, RD, RB, NONE, NONE, RC_BIT_G, true),
@@ -494,12 +514,14 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	{ "fsub",
 	  EXECUTE_FP_ARITH(double, fsub, RD, RA, RB, NONE, RC_BIT_G, true),
 	  PPC_I(FSUB),
-	  A_form, 63, 20, CFLOW_NORMAL
+	  A_form, 63, 20, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(double, fsub, RD, RA, RB, NONE, RC_BIT_G)
 	},
 	{ "fsubs",
 	  EXECUTE_FP_ARITH(float, fsub, RD, RA, RB, NONE, RC_BIT_G, true),
 	  PPC_I(FSUBS),
-	  A_form, 59, 20, CFLOW_NORMAL
+	  A_form, 59, 20, CFLOW_NORMAL,
+	  EXECUTE_FP_ARITH_FAST(float, fsub, RD, RA, RB, NONE, RC_BIT_G)
 	},
 	{ "icbi",
 	  EXECUTE_2(icbi, operand_RA_or_0, operand_RB),

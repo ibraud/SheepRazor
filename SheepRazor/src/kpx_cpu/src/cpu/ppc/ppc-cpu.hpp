@@ -199,6 +199,11 @@ protected:
 		uint16			opcode;			// Primary opcode
 		uint16			xo;				// Extended opcode
 		uint16			cflow;			// Mask of control flow information
+		// For the FP arithmetic: the same routine without the test of
+		// FPSCR[OE] and FPSCR[UE], for blocks decoded while both are
+		// clear (see fp_enables_set); none for every other instruction.
+		// Last, so that tables that do not name it need not change.
+		execute_fn		execute_fast;
 	};
 
 private:
@@ -348,6 +353,14 @@ public:
 	// Sets the host's rounding mode to FPSCR[RN] where it differs, after
 	// something has written the FPSCR whole (an interrupt, a context switch)
 	void host_round_from_fpscr();
+	// After a write of the FPSCR that may have set OE or UE: drops the
+	// decoded blocks whose FP arithmetic leaves out its test of them.
+	// Every writer that calls it, and why the others need not, is listed
+	// at fp_enables_set (ppc-cpu.cpp).
+	void fp_enables_written() {
+		if (fp_fast_decoded && (fpscr() & (PPC_FPSCR_OE | PPC_FPSCR_UE)))
+			fp_enables_set();
+	}
 	// FPRF from the result the x86 JIT's FP arithmetic left (see
 	// ppc-fpscr.hpp). fpscr_sync() does this too; an instruction that
 	// replaces the record without setting all of FPRF calls this first.
@@ -386,6 +399,10 @@ public:
 private:
 	void fpscr_sync_slow();
 	void fprf_sync_slow();
+	void fp_enables_set();
+	// PPC_FP_ENABLES_ASSERT: a handler chosen for OE and UE clear ran
+	// with one of them set
+	void fp_fast_handler_failed(uint32 opcode) __attribute__((noreturn, noinline, cold));
 	// An enabled overflow or underflow's result (see fp_adjusted_result)
 	bool fp_deliver_adjusted(uint32 kind, bool negate, bool rc, double a, double b, double c, double *d);
 	struct { uintptr start, end; } cache_range;
@@ -522,7 +539,7 @@ private:
 	void execute_cr_op(uint32 opcode);
 	template< bool SB, class OE, class Rc >
 	void execute_divide(uint32 opcode);
-	template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc, bool FPSCR >
+	template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc, bool FPSCR, bool FAST >
 	void execute_fp_arith(uint32 opcode);
 	template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc >
 	void execute_fp_arith_full(uint32 opcode, double a, double b, double c);
@@ -572,7 +589,7 @@ private:
 	void execute_stfiwx(uint32 opcode);
 	template< class RN, class Rc >
 	void execute_fp_int_convert(uint32 opcode);
-	template< class Rc >
+	template< class Rc, bool FAST >
 	void execute_fp_round(uint32 opcode);
 	template< class RA, class RB >
 	void execute_icbi(uint32 opcode);
@@ -635,6 +652,14 @@ private:
 	// FPRF is worked out from while fp_last.kind has PPC_FP_FPRF (see
 	// fprf_sync). After fp_last, for the same reason.
 	uint64 fp_fprf_bits;
+
+	// Whether a block in the decode cache has a handler chosen for
+	// FPSCR[OE] and FPSCR[UE] clear (instr_info_t::execute_fast); whether
+	// that choice has stopped; how often setting one dropped such blocks
+	// (fp_enables_set). After fp_fprf_bits, for the same reason.
+	bool fp_fast_decoded;
+	bool fp_fast_off;
+	uint32 fp_enables_drops;
 };
 
 

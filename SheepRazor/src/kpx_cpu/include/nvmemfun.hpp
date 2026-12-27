@@ -130,6 +130,12 @@ class nv_mem_fun1_t : public std::binary_function<T, A, R> {
 #endif
 	pf_t pf;
 public:
+	// None: a table entry that has no routine of this kind (ptr() is 0)
+	nv_mem_fun1_t() : pf(0) {
+	#ifdef __MINGW32__
+		do_convention_call_instance_copy = NULL;
+	#endif
+	}
 	nv_mem_fun1_t(pmf_t pmf) : pf(nv_mem_fun_of<pmf_t, pf_t>(pmf)) {
 	#if defined(__MINGW32__) && !defined(__MINGW64__)
 		init_func();				
@@ -305,6 +311,7 @@ class nv_mem_fun1_t : public std::binary_function<T, A, R> {
 	typedef R (T::*pmf_t)(A);
 	pmf_t pf;
 public:
+	nv_mem_fun1_t() : pf(0) {}		// None (ptr() is 0)
 	nv_mem_fun1_t(R (T::*pmf)(A)) : pf(pmf) {}
 	R operator()(T *p, A x) const { return (p->*pf)(x); }
 	pmf_t ptr() const { return pf; }

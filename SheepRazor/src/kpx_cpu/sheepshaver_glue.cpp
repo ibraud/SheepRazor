@@ -328,6 +328,7 @@ void sheepshaver_cpu::execute_sheep(uint32 opcode)
 			core_hooks::newworld->trap(registers());
 			fpscr_discard();
 			host_round_from_fpscr();
+			fp_enables_written();
 			break;
 		}
 		execute_native_op(NATIVE_OP_field::extract(opcode));
@@ -2103,13 +2104,15 @@ static uint32 pk_entry = 0;	// pseudo-kernel start address
 // FPSCR first: a record or host flags left by this context's last FP
 // operations would otherwise be worked into the next one's FPSCR. The
 // host's own flags are dropped after, and the host's rounding mode follows
-// the FPSCR loaded, as after an interrupt.
+// the FPSCR loaded, as after an interrupt, and blocks decoded for OE and
+// UE clear are dropped if the FPSCR loaded sets either.
 static bool pk_syscall(powerpc_cpu *cpu)
 {
 	cpu->fpscr_sync();
 	const bool done = core_hooks::newworld->syscall(cpu->registers());
 	cpu->fpscr_discard();
 	cpu->host_round_from_fpscr();
+	cpu->fp_enables_written();			// (see powerpc_cpu::fp_enables_set)
 	return done;
 }
 
