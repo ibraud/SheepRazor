@@ -1010,6 +1010,15 @@ takes 8.4% less time on Apple silicon (its total 4.3%, 8 rounds) and
 10.4% less on the Pi (its total 5.0%, 4 rounds); the scalar FP loop runs
 3.1% and 3.2% faster. `SS_JIT_FP_ZERO=0` restores the old code.
 
+**The AArch64 JIT's block report and the guest's FP flags**
+(`fix/a64-jit-report-host-flags`, 2026-12-27). The report the JIT
+prints every 100,000 compiled blocks, with or without `SS_JIT_STATS`,
+works out percentages in host FP arithmetic, which raised the host's
+inexact flag while it still held a guest FP operation's flags; the
+guest then read FPSCR[XX] set. It now puts the host flags back, as the
+`SS_JIT_STATS` report did. A new set of FP chains found it (one case in
+20000, run as the 100,000th block was compiled).
+
 **The FPSCR across the pseudo-kernel's switches**
 (`fix/pk-fpscr-sync-at-switch`, 2026-12-26). The pseudo-kernel's sc and
 traps may switch contexts, keeping the FPSCR of one and loading

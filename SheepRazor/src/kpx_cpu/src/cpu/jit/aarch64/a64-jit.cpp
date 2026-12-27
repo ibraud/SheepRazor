@@ -24,7 +24,9 @@
  *  had since left it, and not built at all on the not-taken exit of
  *  bdnz and bdz; a full block table was flushed in the middle of a
  *  compile, leaving the new block pointing at code that later compiles
- *  overwrote. Also changed here: when guest code changes, only the
+ *  overwrote; the report every 100,000 blocks (a64-jit-stats.cpp) left
+ *  host FP flags raised, which the guest's next FPSCR read took as its
+ *  own. Also changed here: when guest code changes, only the
  *  blocks over it are dropped, where any change over compiled code
  *  used to drop them all; every chainable exit is recorded so that it
  *  can be unlinked (see the block address cache). Guest stores over
