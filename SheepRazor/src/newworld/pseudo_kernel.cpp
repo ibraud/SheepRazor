@@ -152,6 +152,7 @@ public:
 
 	uint32_t read32(uint32_t addr) { return ReadMacInt32(addr); }
 	void write32(uint32_t addr, uint32_t value) { WriteMacInt32(addr, value); }
+	uint32_t ram_base(void) { return RAMBase; }
 	uint32_t ram_size(void) { return RAMSize; }
 
 	uint64_t timebase(void) { return GuestTimebase(); }

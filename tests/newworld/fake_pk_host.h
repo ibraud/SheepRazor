@@ -34,6 +34,8 @@ public:
 	uint64_t alarm_due;			// the scheduler's last request for an interrupt (time base), 0 for none
 	unsigned alarms;			// how many requests it made
 	bool blue_safe;				// blue may lose the CPU where it is
+	uint32_t ram_base_;			// where the guest's RAM starts, and its size
+	uint32_t ram_size_;
 
 	FakePkHost() { power_on(); }
 
@@ -49,6 +51,8 @@ public:
 		alarm_due = 0;
 		alarms = 0;
 		blue_safe = true;
+		ram_base_ = 0;
+		ram_size_ = 0x10000000;
 	}
 
 	uint32_t *gpr(void) { return g; }
@@ -81,7 +85,8 @@ public:
 
 	uint32_t read32(uint32_t addr) { return mem.count(addr) ? mem[addr] : 0; }
 	void write32(uint32_t addr, uint32_t value) { mem[addr] = value; }
-	uint32_t ram_size(void) { return 0x10000000; }
+	uint32_t ram_base(void) { return ram_base_; }
+	uint32_t ram_size(void) { return ram_size_; }
 
 	uint64_t timebase(void) { return now_us * TICKS_PER_US; }
 	uint64_t timebase_hz(void) { return TPS; }
