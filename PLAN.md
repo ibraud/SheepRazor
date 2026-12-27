@@ -1010,6 +1010,26 @@ takes 8.4% less time on Apple silicon (its total 4.3%, 8 rounds) and
 10.4% less on the Pi (its total 5.0%, 4 rounds); the scalar FP loop runs
 3.1% and 3.2% faster. `SS_JIT_FP_ZERO=0` restores the old code.
 
+**The last FP result kept in a host register in the AArch64 JIT**
+(`perf/a64-fp-forward`, 2026-12-27). The FPRs that go through memory
+between operations, one of the three ideas of the FPRF entry above, in
+its smallest form, measured alone from main. An FP arithmetic
+instruction straight after another in a block takes an operand that is
+the other's result from the host register that still holds it, instead
+of loading it from the guest's FPR in memory; the result is still
+stored, and the stub of an operation left to the interpreter loads it
+back. Anything else in between, and a block's start, forgets it. No
+result changes (tests/isa, with the FP chains made to leave records
+unread, and legs, in both settings, on macOS and on a Raspberry Pi 5).
+SRBench's mandel takes 17.6% less time on Apple silicon (its total
+8.7%, 8 rounds); on the Pi it is level (0.6% more, its total 0.3% more,
+6 rounds). The scalar FP loop runs 8.9% and 2.3% faster. Letting the
+operation read D0 itself, with the record's copy off its chain, gained
+more on Apple silicon and lost 1.5% on the Pi, and was not taken.
+`SS_JIT_FP_FORWARD=0` restores the old code. Next: why the Pi does not
+gain; more of the FPRs in host registers, kept across moves, loads and
+stores.
+
 **The AArch64 JIT's block report and the guest's FP flags**
 (`fix/a64-jit-report-host-flags`, 2026-12-27). The report the JIT
 prints every 100,000 compiled blocks, with or without `SS_JIT_STATS`,
