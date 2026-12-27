@@ -925,7 +925,8 @@ ROM's own call, which allocates, comes at the same place: harmless.
 9.2.2 enters it at level 0 and gives none. Since
 `fix/heap-call-report-start-up` the EmulOp marks its calls
 (`GuestHeapStartUp`, `heap_call.h`) and the lines no longer appear, so
-any level line is news; `tests/fault` checks the rule.
+any level line is news; `tests/fault` checks the rule. The boot check
+fails on one (`test/boot-counts-heap-call-level`).
 
 **The instruction-cache sync after many writes**
 (`fix/a64-icache-invalidate-written-granules`, 2026-12-26). The AArch64

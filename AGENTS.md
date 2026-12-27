@@ -695,7 +695,9 @@ boot of one host crashed (the 64-bit Windows JIT, 2026-12-21).
   `fix/linux-fp-start`). The emulator now prints `WARNING: ... at
   interrupt time` when its own interrupt work calls the guest's Memory
   Manager (`Mac_sysalloc`, `Mac_sysfree`), and the check counts that
-  line as a fault.
+  line as a fault. It counts `Memory Manager call ... with the 68k at
+  level N` too (Diagnosis, Crashes and hangs). `tests/boot/run.sh
+  --self-test` checks which lines count, with no guest.
 - Nothing shows on the host: on macOS the guest runs in seamless mode
   with its windows held back, on Linux with SDL's offscreen driver, and
   no sound is played. `--show` uses the display and the sound output.
@@ -1510,7 +1512,8 @@ For the ROMs of Mac OS 9.1 and later (PLAN.md, "NewWorld ROMs and Mac OS
     interrupt handler, or code that masks them. The ROM's start code,
     which masks them at its Name Registry call and which nothing can
     interrupt there, is left out (PLAN.md, Fix wave): boots of Mac OS
-    8.6, 9.0.4 and 9.2.2 print no such line, so one is news. An
+    8.6, 9.0.4 and 9.2.2 print no such line, so one is news, and the
+    boot check fails on it; strict mode does not stop at it. An
     interrupt taken in the 68k emulator is not seen (`GuestHeapCall`,
     `macos_util.cpp`).
   - `tests/fault/run.sh` raises each kind without a ROM or guest and

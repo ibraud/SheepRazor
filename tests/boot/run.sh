@@ -7,6 +7,8 @@
 # tests without a guest can all pass while every boot crashes.
 #
 #   run.sh [options] VM_FOLDER [COUNT]
+#   run.sh --self-test   check which output lines fail a boot, on made-up
+#                        lines, with no guest or emulator
 #
 #   VM_FOLDER   a folder with a prefs file that names a ROM ("rom") and
 #               one or more disks ("disk") that start Mac OS and reach the
@@ -53,9 +55,10 @@
 # One line for each boot, then the counts. Exit 0 when every boot reached
 # the Finder with the screen lit and the clock running, shut down, and
 # left with status 0 and nothing about a fault in its output (an illegal
-# instruction, a memory fault, the emulator's warning about a Memory
-# Manager call of its own at interrupt time, or with --ignore-faults an
-# access that was skipped: SS_FAULT_LOG=1 is set for the emulator); 1
+# instruction, a memory fault, the emulator's report of a Memory Manager
+# call of its own at interrupt time or with the 68k's interrupts masked,
+# or with --ignore-faults an access that was skipped: SS_FAULT_LOG=1 is
+# set for the emulator; fault_lines below); 1
 # otherwise;
 # 2 when the check could not run.
 #
@@ -80,6 +83,48 @@ MINGW*|MSYS*|CYGWIN*) host=windows; bin="$src/Windows/SheepRazor.exe" ;;
 esac
 
 die() { echo "run.sh: $*" >&2; exit 2; }
+
+# The lines of the emulator's output that fail a boot. "with the 68k at
+# level": a Memory Manager call of the emulator's from an EmulOp with the
+# 68k's interrupts masked, which no boot of 8.6, 9.0.4 or 9.2.2 gives
+# since the ROM start code's Name Registry call is left out (PLAN.md,
+# Fix wave, FindLibSymbol at level 7)
+fault_lines='SIGSEGV|Segmentation|Assertion|assert|abort|ABORT|Bus error|Bad access skipped|at interrupt time|with the 68k at level'
+
+# --self-test: each line of the first list must count, none of the
+# second, and the emulator's source must still write the heap reports'
+# words (macos_util.cpp, where the tree is there)
+self_test() {
+	st_bad=0; st_n=0
+	while IFS= read -r l; do
+		st_n=$((st_n + 1))
+		printf '%s\n' "$l" | grep -q -E "$fault_lines" || { echo "not counted: $l"; st_bad=$((st_bad + 1)); }
+	done <<'EOF'
+SIGSEGV: the access to 0x7ffe0000 cannot be stepped over
+Bad access skipped at 00412a3c, address 7fff0000, opcode = 80630000, lr 00412a10
+WARNING: NewPtrSys (00000400) at interrupt time: the guest's Memory Manager may be in the middle of a call: in EMUL_OP_IRQ; 68k level 0, IRQ nest 1, deferred tasks none, guest pc 00000000 lr 00000000 (call 1)
+Memory Manager call FindLibSymbol() (00000000) with the 68k at level 7 (an interrupt handler, or code that masks interrupts): IRQ nest 0, deferred tasks none, guest pc 00000000 lr 00000000 (call 1)
+Memory Manager call NewHandle (00000020) with the 68k at level 1 (an interrupt handler, or code that masks interrupts): IRQ nest 1, deferred tasks queued, guest pc 00000000 lr 00000000 (call 4)
+EOF
+	while IFS= read -r l; do
+		st_n=$((st_n + 1))
+		printf '%s\n' "$l" | grep -q -E "$fault_lines" && { echo "counted: $l"; st_bad=$((st_bad + 1)); }
+	done <<'EOF'
+Reading ROM file...
+WARNING: Unknown DiskStatus(6)
+Ethernet: the driver's multicast list is kept in the emulator's memory
+NewWorld: NanoKernel v02.28 ROM
+Using SDL/dummy audio output
+EOF
+	if [ -f "$src/macos_util.cpp" ]; then
+		for w in 'at interrupt time' 'with the 68k at level'; do
+			st_n=$((st_n + 1))
+			grep -q "$w" "$src/macos_util.cpp" || { echo "macos_util.cpp no longer writes: $w"; st_bad=$((st_bad + 1)); }
+		done
+	fi
+	echo "run.sh self-test: $((st_n - st_bad)) of $st_n cases right"
+	[ "$st_bad" = 0 ]
+}
 
 jits="on off"
 port=9977
@@ -112,11 +157,12 @@ while [ $# -gt 0 ]; do
 	--ignore-faults) own_faults=1; shift ;;
 	--no-ether) ether=""; shift ;;
 	--logs) logs="$2"; shift 2 ;;
-	-*) sed -n '4,72p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+	--self-test) self_test; exit $? ;;
+	-*) sed -n '4,75p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 	*) break ;;
 	esac
 done
-[ $# -ge 1 ] || { sed -n '4,72p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -ge 1 ] || { sed -n '4,75p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 vm="$1"
 count="${2:-1}"
 [ -x "$bin" ] || die "no emulator at $bin (--bin)"
@@ -315,7 +361,7 @@ boot() {
 	fi
 	pid=""
 
-	segv=$(grep -c -E 'SIGSEGV|Segmentation|Assertion|assert|abort|ABORT|Bus error|Bad access skipped|at interrupt time' "$out")
+	segv=$(grep -c -E "$fault_lines" "$out")
 	ill=$(grep -c -i 'illegal instruction' "$out")
 	illegals=$((illegals + ill))
 	bad=""
