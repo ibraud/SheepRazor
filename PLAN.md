@@ -1051,8 +1051,12 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   the hooks went in. 2026-12-10; not seen in 40 boots with other settings.
 - A shut-down did not finish, one in three with the JIT on. 2026-12-11; 17
   later shut-downs finished, the last 3 with the JIT on #5 (#15 in it).
-- The RAVE CPU rasteriser runs at half speed with the JIT on (22.5 against
-  46.7 f/s). Unexplained. 2026-12-09.
+- The RAVE CPU rasteriser ran at half speed with the JIT on (22.5 against
+  46.7 f/s), seen once, on 2026-12-08, with a MinGW32 build. Not seen on
+  current main on 2026-12-26: macOS, Linux x86-64, 64-bit and 32-bit
+  Windows, and a 32-bit build with the graphics code back on the x87. On
+  each, the JIT is faster and the engine's time per frame is the same with
+  it on and off. Not explained; kept as an observation.
 - The JIT compiles and drops blocks at an idle Finder. Accepted.
 - The guest's Ticks run at 45–47 a second in background VMs. Addressed by
   #11 (open).
@@ -1442,7 +1446,7 @@ run each; processor use measured on the host over 9 s of each window):
 | Drawn by                       | JIT off: window 1, 2                 | JIT on: window 1, 2                  |
 |--------------------------------|--------------------------------------|--------------------------------------|
 | Graphing Calculator's own code | 24.1 f/s, 42 ms; 12.1 f/s, 82 ms     | 52.7 f/s, 16 ms; 20.1 f/s, 40 ms     |
-| RAVE engine, host rasteriser   | 46.7 f/s, 21 ms; 19.3 f/s, 51 ms     | 22.5 f/s, 44 ms; 11.3 f/s, 76 ms     |
+| RAVE engine, host rasteriser * | 46.7 f/s, 21 ms; 19.3 f/s, 51 ms     | 22.5 f/s, 44 ms; 11.3 f/s, 76 ms     |
 | RAVE engine, Direct3D 12       | 52.7 f/s, 13 ms; 20.7 f/s, 36 ms     | 54.2 f/s, 9 ms; 22.1 f/s, 23 ms      |
 | RAVE engine, Vulkan            | 52.9 f/s, 14 ms; 19.9 f/s, 37 ms     | 54.3 f/s, 9 ms; 20.9 f/s, 26 ms      |
 
@@ -1454,9 +1458,11 @@ It now waits on a high-resolution timer.
 
 With the JIT the GPU backends keep the own renderer's frame rate for a
 little over half its processor time; without it they double the rate.
-Not understood: the host rasteriser runs at half speed when the JIT is
-on (22.5 against 46.7 f/s), so with `jit true` and no usable GPU the
-engine is slower than not having it.
+(*) This run showed the host rasteriser at half speed with the JIT on
+(22.5 against 46.7 f/s). That was not seen again on 2026-12-26, on
+current main, on any host. There the JIT is faster with the rasteriser
+too, and the engine's time per frame is the same either way (Open
+faults).
 
 Both are preferences. `rave` (default false) offers the engine at all:
 when it is off the plug-in's initialisation fails and the guest behaves
