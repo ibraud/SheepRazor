@@ -958,6 +958,25 @@ too. bdnz and bdz with a CR bit test CTR with CBZ or CBNZ beside it.
 SRBench's total 2.7% faster on the Pi. `SS_JIT_CR_BIT_TEST=0` restores
 the old code.
 
+**FPRF left to its reader in the AArch64 JIT: tried, not taken**
+(`perf/a64-fp-record-elision`, kept local, 2026-12-27). The x86 JIT's
+lazy FPRF (`perf/lazy-fprf`) brought to the AArch64 JIT: FPRF left in
+the record with the result's bits for `fprf_sync`, a record that the
+next FP operation of the block replaces unread jumped over, and the FP
+stubs putting back the FPRF a jumped-over record would have given. No
+result changes (tests/isa, whose FP chains gain 24000 runs over such
+records, and legs, in both settings, on a Mac and the Pi). On the Pi 5
+SRBench's mandel runs 17% faster (its total 9%, 4 rounds) and the
+scalar FP loop 5%; on a Mac mandel runs 1.3% slower (8 rounds) and the
+scalar loop 1.2%, over the 1% limit. `SS_JIT_FP_LAZY_FPRF=0` and a
+code-placement control come out level with main there, so the loss is
+in the new code. Mandel gives 25.6 million exact zeros a run, each
+handed to the interpreter (the x86 JIT keeps them in line), and its FPRs
+go through memory between operations: those two, and a record left out
+with no jump (known before the operation is emitted), are to be measured
+each on its own first. Open: whether the Pi's gain is worth a default
+that differs by host.
+
 **The FPSCR across the pseudo-kernel's switches**
 (`fix/pk-fpscr-sync-at-switch`, 2026-12-26). The pseudo-kernel's sc and
 traps may switch contexts, keeping the FPSCR of one and loading
