@@ -313,6 +313,10 @@ and booted 9.0.4 to the Finder (see the host table).
   windows are made and their messages pumped.
 - The build rules (dyngen offsets, symbolic links) are in AGENTS.md,
   "Windows".
+- A fault line costs some milliseconds: `fault_where`'s readable checks
+  (`dump_word_readable`, `sheepshaver_glue.cpp`) call VirtualQuery, which
+  takes about 2.7 ms in a touched 1 GB block such as the guest's. Lines
+  are limited to 8 a second, so this is harmless (2026-12-26).
 
 ### Hook points
 
