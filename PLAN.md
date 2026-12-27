@@ -1019,6 +1019,23 @@ guest then read FPSCR[XX] set. It now puts the host flags back, as the
 `SS_JIT_STATS` report did. A new set of FP chains found it (one case in
 20000, run as the 100,000th block was compiled).
 
+**FP records left out with no jump in the AArch64 JIT: tried, not taken**
+(`perf/a64-fp-record-skip`, kept local, 2026-12-27). The second of the
+three ideas above, measured alone from main. A record that a later one
+in the block replaces before anything reads it is a jump over itself;
+the change read the code ahead and, where that showed it before the
+operation was emitted, left the record out with no code at all, and
+compiled a block again with none left out where the guess failed. No
+result changes (tests/isa and legs, in both settings, on macOS and on a
+Raspberry Pi 5), and the FP runs of `tests/jit/run.sh emit` lose 564
+words in 55 blocks, but time is level: SRBench's mandel and the scalar
+FP loop within 0.5% of main on Apple silicon (8 and 4 rounds), the Pi's
+mandel 0.2% and its scalar loop 0.8% faster (4 and 5 rounds). The jump
+over a dead record already costs next to nothing, and the look-ahead and
+the second compile would be code kept for smaller blocks alone. The set
+of FP chains it brought, made to leave records unread, goes into
+tests/isa on its own (`test/isa-fp-chains-dead-records`).
+
 **The FPSCR across the pseudo-kernel's switches**
 (`fix/pk-fpscr-sync-at-switch`, 2026-12-26). The pseudo-kernel's sc and
 traps may switch contexts, keeping the FPSCR of one and loading
