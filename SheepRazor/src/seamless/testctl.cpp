@@ -20,6 +20,7 @@
 #include "testctl.h"
 #include "thread_name.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -43,7 +44,13 @@ typedef int sock_t;
 #endif
 
 static sock_t listen_sock = INVALID_SOCKET;
-static volatile bool running = false;
+
+// Set by TestCtlInit() and cleared by TestCtlExit(), on the emulator's
+// thread, and read by the channel's: with full barriers, as below, since
+// a volatile flag shared by two threads is a data race in C++. The
+// channel's thread is given the listening socket when it starts, and
+// never reads listen_sock, which TestCtlExit() clears.
+static volatile int running = 0;
 
 // Commands read guest memory, the frame and the devices from the
 // channel's own thread. Once the emulator starts to take those apart,
@@ -89,14 +96,15 @@ static void serve(sock_t s)
 }
 
 #ifdef _WIN32
-static DWORD WINAPI accept_loop(LPVOID)
+static DWORD WINAPI accept_loop(LPVOID arg)
 #else
-static void *accept_loop(void *)
+static void *accept_loop(void *arg)
 #endif
 {
+	const sock_t ls = (sock_t)(uintptr_t)arg;
 	name_this_thread("testctl");
-	while (running) {
-		sock_t s = accept(listen_sock, NULL, NULL);
+	while (__sync_fetch_and_add(&running, 0)) {
+		sock_t s = accept(ls, NULL, NULL);
 		if (s == INVALID_SOCKET)
 			break;
 		serve(s);		// One client at a time is enough for test scripts
@@ -138,13 +146,13 @@ void TestCtlInit(void)
 		return;
 	}
 
-	running = true;
+	__sync_fetch_and_or(&running, 1);
 	__sync_fetch_and_or(&commands_open, 1);
 #ifdef _WIN32
-	CreateThread(NULL, 0, accept_loop, NULL, 0, NULL);
+	CreateThread(NULL, 0, accept_loop, (LPVOID)(uintptr_t)listen_sock, 0, NULL);
 #else
 	pthread_t t;
-	pthread_create(&t, NULL, accept_loop, NULL);
+	pthread_create(&t, NULL, accept_loop, (void *)(uintptr_t)listen_sock);
 	pthread_detach(t);
 #endif
 	fprintf(stderr, "testctl: listening on 127.0.0.1:%d\n", port);
@@ -157,7 +165,7 @@ void TestCtlInit(void)
 
 void TestCtlExit(void)
 {
-	running = false;
+	__sync_fetch_and_and(&running, 0);
 	__sync_fetch_and_and(&commands_open, 0);
 	// The command in progress ends on its own. Not for ever: one that
 	// waits for the thread that called this would never end.

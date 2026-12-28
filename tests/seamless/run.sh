@@ -32,6 +32,19 @@ MINGW*|MSYS*|CYGWIN*) ;;	# The test is written for POSIX sockets and threads
 	echo "== the test channel at shut-down: no command runs once TestCtlExit() has returned"
 	c++ -std=c++11 -O1 -Wall -Istubs -I../../SheepRazor/src/include -o "${out}_channel" test_channel_exit.cpp $src/testctl.cpp -lpthread
 	"${out}_channel" 2>/dev/null
+	echo "== the same under ThreadSanitizer: nothing the two threads share is a data race"
+	# Skipped where the compiler has no ThreadSanitizer, or where its run-time
+	# refuses the host's address space (GCC 14's on a 47-bit AArch64 kernel)
+	if ! c++ -std=c++11 -g -O1 -Wall -fsanitize=thread -Istubs -I../../SheepRazor/src/include -o "${out}_channel_tsan" test_channel_exit.cpp $src/testctl.cpp -lpthread 2>/dev/null; then
+		echo "skipped: the compiler builds no ThreadSanitizer program here"
+	elif TSAN_OPTIONS="halt_on_error=1" "${out}_channel_tsan" 2>"${out}_channel_tsan.err"; then
+		:
+	elif grep -q '^FATAL: ThreadSanitizer' "${out}_channel_tsan.err" && ! grep -q 'WARNING: ThreadSanitizer' "${out}_channel_tsan.err"; then
+		echo "skipped: $(grep -m1 '^FATAL: ThreadSanitizer' "${out}_channel_tsan.err")"
+	else
+		grep -v '^testctl: listening' "${out}_channel_tsan.err"
+		exit 1
+	fi
 	;;
 esac
 # Every command the comment at the top of testctl_commands.cpp describes is
