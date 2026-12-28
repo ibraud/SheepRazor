@@ -1328,11 +1328,15 @@ static bool patch_68k_pk(void)
 	wp = (uint16 *)(ROMBaseHost + base);
 	*wp = htons(M68K_EMUL_OP_RESET);	// nothing at power-on; a restart resets the host side (PkGuestReset)
 
-	// UniversalInfo: the machine's own record, linked to our AddrMap
+	// UniversalInfo: the machine's own record, linked to our AddrMap. The
+	// search goes in steps of 2, so the words are read through memcpy: a
+	// load through a uint32 pointer that is not aligned is undefined in C++
 	base = 0;
 	for (uint32 ofs = 0x14; ofs < 0x30000; ofs += 2) {
-		if (ntohl(*(uint32 *)(ROMBaseHost + ofs)) == 0x3fff0400
-		 && (ntohl(*(uint32 *)(ROMBaseHost + ofs - 0x14 + 0x58)) >> 16) == 0x3035) {
+		uint32 sig, id;
+		memcpy(&sig, ROMBaseHost + ofs, 4);
+		memcpy(&id, ROMBaseHost + ofs - 0x14 + 0x58, 4);
+		if (ntohl(sig) == 0x3fff0400 && (ntohl(id) >> 16) == 0x3035) {
 			base = ofs;
 			break;
 		}

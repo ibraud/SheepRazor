@@ -4,7 +4,9 @@
 # PatchROM() on made-up images of every kind of ROM it knows, comparing the
 # patched images with digests.txt (see test_patches.cpp). No ROM file needed.
 #   run.sh           compare (exit 0: all the same)
-#   run.sh asan      the same, then once more under AddressSanitizer (minutes)
+#   run.sh asan      the same, then once more under AddressSanitizer and
+#                    UndefinedBehaviorSanitizer, which stops at the first
+#                    report (minutes)
 #   run.sh record    rewrite digests.txt
 set -e
 cd "$(dirname "$0")"
@@ -24,7 +26,7 @@ fi
 build plain -O2
 "$out-plain" digests.txt
 if [ "$1" = asan ]; then
-	echo "== AddressSanitizer"
-	build asan "-O1 -fsanitize=address -fno-omit-frame-pointer"
+	echo "== AddressSanitizer and UndefinedBehaviorSanitizer"
+	build asan "-O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 	"$out-asan" digests.txt
 fi
