@@ -43,9 +43,13 @@ int pk_trap_slots(void) { return trap_slots; }
 uint32 pk_rom_base_at_start(void) { return rom_base_at_start; }
 uint32 pk_nk_version_and_size(void) { return nk_version; }
 
+// Copied out with memcpy: callers search in steps of 2 (find_universal_info),
+// and a load through a uint32 pointer that is not aligned is undefined in C++
 uint32 pk_rom32(uint32 ofs)
 {
-	return ntohl(*(uint32 *)(ROMBaseHost + ofs));
+	uint32 v;
+	memcpy(&v, ROMBaseHost + ofs, 4);
+	return ntohl(v);
 }
 
 
