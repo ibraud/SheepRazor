@@ -517,6 +517,15 @@ On main at 83c63796. Dates are those of the merge or commit.
   fadd, then fdiv and fmul, left to the interpreter, so that compiled FP
   results carried across a block's start are tested. Evidence: a mutation
   that drops the forgetting makes it fail on macOS arm64; the unmutated build passes.
+- 2026-12-28 (`gl/gpu-pipeline-prewarm`): the GPU pipelines of 21 common
+  OpenGL and RAVE states are made ahead on a low-priority thread when the
+  GPU device is made (`GL_PREWARM=0` turns it off), so that a first draw
+  no longer waits for the driver. Evidence: `gltest first` on a cold
+  driver cache, all nine first draws, from 58 to 62 ms to 7 ms on
+  Direct3D 12 and from 124 to 131 ms to 4 ms on Vulkan (each new depth or
+  blend state 10 ms to 0.1 ms there), and from 188 to 23 ms on the Pi;
+  the thread costs one core 0.36 s (Direct3D 12) or 0.66 s (Vulkan) cold,
+  2 to 5 ms warm and on Metal.
 
 ### Clean code pass (2026-12-21)
 
@@ -1356,6 +1365,14 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   queue. Fix the walk before turning `TM_QUEUE` on. A task that has run
   stays installed until RmvTime, as Apple's does (`tests/timer`,
   2026-12-27).
+- Raspberry Pi 5 (V3DV), with Mesa's shader cache cold
+  (`MESA_SHADER_CACHE_DISABLE=true`, or a first run): a pipeline of the
+  plain, volume or combine fragment shader took 69 to 88 s to make, so a
+  program's first draw that needs one (two texture units, for one) stands
+  still that long. The same on main, without the pipelines made ahead;
+  with the cache warm it takes about a millisecond. The lean and picture
+  shaders take 17 and 156 ms. Not looked into: what in those shaders
+  V3DV's compiler is slow on. `gltest`, 2026-12-28.
 
 ## Next steps
 

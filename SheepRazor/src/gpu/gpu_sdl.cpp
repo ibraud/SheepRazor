@@ -27,7 +27,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <map>
+#include <stdlib.h>
 #include <string>
+#include <time.h>
 #include <vector>
 
 // The build's own choice of SDL (USE_SDL3, from configure or the Xcode
@@ -630,6 +632,8 @@ void reserve_zero_more(uint32 nverts)
 	SDL_ReleaseGPUTransferBuffer(device, tb);
 }
 
+void ahead_start();
+
 bool init()
 {
 	if (tried)
@@ -688,6 +692,7 @@ bool init()
 	// As many batches as fill one sampler heap, with the samplers draw_batch() binds
 	batches_per_command = SDL_strcmp(SDL_GetGPUDeviceDriver(device), "direct3d12") == 0
 		? 2048 / (more_for(format) ? 6 : units) : 0;
+	ahead_start();
 	combine_shader_start();
 	return true;
 }
@@ -832,10 +837,10 @@ int fragment_variant(const State &s, bool lean)
 	return fragment_shader_sampled && sampled_draw(s) ? FRAGMENT_SAMPLED : FRAGMENT_PLAIN;
 }
 
-// The fragment shader a state's draws take
-SDL_GPUShader *fragment_for(const State &s, bool lean)
+// The fragment shader of a variant (a FRAGMENT_ value)
+SDL_GPUShader *fragment_shader_of(int variant)
 {
-	switch (fragment_variant(s, lean)) {
+	switch (variant) {
 	case FRAGMENT_LEAN: return fragment_shader_lean;
 	case FRAGMENT_VOLUME: return fragment_shader_volume;
 	case FRAGMENT_COMBINE: return combine_shader;
@@ -847,12 +852,14 @@ SDL_GPUShader *fragment_for(const State &s, bool lean)
 }
 
 // What tells one pipeline from another: the depth test, the blending, the
-// colour mask, the fragment shader and, on a target with stencil bits, the
-// stencil test
-uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_stencil, bool lean)
+// colour mask, the fragment shader ('variant', from fragment_variant()) and,
+// on a target with stencil bits, the stencil test. The depth write counts
+// only with the depth test, as in depth_stencil_for(): without the test the
+// two pipelines would be the same.
+uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_stencil, int variant)
 {
 	static_assert(BO_MAX < 8, "the blend operation has bits 57 to 59");
-	uint64 key = z_func | (s.z_write ? 0x10 : 0) | (bl.src << 5) | (bl.dst << 9) | (bl.src_alpha << 13)
+	uint64 key = z_func | (z_func && s.z_write ? 0x10 : 0) | (bl.src << 5) | (bl.dst << 9) | (bl.src_alpha << 13)
 		| (bl.dst_alpha << 17) | (bl.on ? 1u << 21 : 0) | ((s.color_mask_off & 0xf) << 22);
 	key |= (uint64)bl.op << 57;
 	if (target_stencil)
@@ -861,7 +868,7 @@ uint64 pipeline_key(const State &s, uint32 z_func, const Blend &bl, bool target_
 		key |= (uint64)1 << 60;
 	// Bits 61 to 63: the fragment shader's variant
 	static_assert(FRAGMENT_VARIANTS <= 8, "the fragment shader's variant has bits 61 to 63");
-	key |= (uint64)fragment_variant(s, lean) << 61;
+	key |= (uint64)variant << 61;
 	if (target_stencil && s.stencil_test) {
 		const uint32 func = s.stencil_func > 8 ? 0 : s.stencil_func;
 		key |= (uint64)1 << 26 | (uint64)func << 27 | (uint64)(s.stencil_fail & 7) << 31
@@ -978,15 +985,11 @@ SDL_GPUDepthStencilState depth_stencil_for(const State &s, uint32 z_func, bool s
 	return ds;
 }
 
-SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil, bool lean)
+// A pipeline for a state's draws, made now: NULL if SDL cannot make it.
+// It reads the state, the device, the shaders and the formats, all set by
+// init(), and nothing else: the thread that makes pipelines ahead calls it.
+SDL_GPUGraphicsPipeline *make_pipeline(const State &s, uint32 z_func, const Blend &bl, bool target_stencil, int variant)
 {
-	const uint32 z_func = s.z_func > 8 ? 0 : s.z_func;
-	const Blend bl = blend_for(s);
-	const uint64 key = pipeline_key(s, z_func, bl, target_stencil, lean);
-	std::map<uint64, SDL_GPUGraphicsPipeline *>::iterator i = pipelines.find(key);
-	if (i != pipelines.end())
-		return i->second;
-
 	SDL_GPUVertexBufferDescription vb[2];
 	SDL_zeroa(vb);
 	vb[0].slot = 0;
@@ -1003,7 +1006,7 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil, bool 
 	SDL_GPUGraphicsPipelineCreateInfo ci;
 	SDL_zero(ci);
 	ci.vertex_shader = vertex_shader;
-	ci.fragment_shader = fragment_for(s, lean);
+	ci.fragment_shader = fragment_shader_of(variant);
 	ci.vertex_input_state.vertex_buffer_descriptions = vb;
 	ci.vertex_input_state.num_vertex_buffers = more_for(shader_format) && !s.cover ? 2 : 1;		// A Cover has its VertexMore in it
 	ci.vertex_input_state.vertex_attributes = at;
@@ -1020,9 +1023,321 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil, bool 
 	ci.target_info.depth_stencil_format = target_stencil ? stencil_depth_format : DEPTH_FORMAT;
 	ci.target_info.has_depth_stencil_target = true;
 
-	SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(device, &ci);
-	if (!p)
-		fprintf(stderr, "RAVE: pipeline %#llx failed: %s\n", (unsigned long long)key, SDL_GetError());
+	return SDL_CreateGPUGraphicsPipeline(device, &ci);
+}
+
+// The pipelines of the states that most programs draw first are made
+// ahead, on a thread of their own ("GPU pipelines") that init() starts.
+// Otherwise a pipeline is made at the first flush that draws its state,
+// and where the driver has not compiled its shaders before (a new build, a
+// new driver) the program stops for it: on one PC's Direct3D 12 the first
+// pipeline of each fragment shader took 17 to 45 ms, and 306 ms for the
+// first shader's (the next ones with that shader a twentieth of a
+// millisecond: the driver keeps the shader), and on its Vulkan, where SDL
+// gives the driver no pipeline cache, every new state took 9 to 58 ms, and
+// 431 ms for the first shader's. There the thread took 360 ms on Direct3D
+// 12 and 660 ms on Vulkan with the driver's cache cold, 5 ms with it warm.
+// On a Raspberry Pi 5 (V3DV) with Mesa's cache cold the first shader's
+// pipelines took 69 to 88 s each, whether made ahead or by a draw, so the
+// thread runs at low priority. At exit the thread starts no more, and the
+// exit waits for the one it is making, at most a second (ahead_exit()).
+//
+// The thread calls make_pipeline(), so SDL_CreateGPUGraphicsPipeline(),
+// and nothing else of SDL's GPU API, while this module's thread goes on
+// using the device. SDL's header says nothing of threads for that call;
+// in SDL 3.4's source each back end reads the device and writes only the
+// new pipeline: SDL's own part reads the device's settings, and its error
+// message is the calling thread's own; Vulkan passes no pipeline cache,
+// makes and destroys a render pass of its own, and keeps its layouts in
+// caches under locks of their own; Direct3D 12 makes the root signature
+// and the pipeline state on the device, which Direct3D lets any thread
+// use; Metal asks the device for a depth-stencil state and a pipeline
+// state, which Metal lets any thread do. The combiners' shader is made on
+// a thread on the same grounds (combine_shader_start()).
+//
+// Draws take what the thread made (made_ahead()): one being made when a
+// draw needs it is waited for, one not yet started is made by the draw as
+// before, and one that failed is made again by the draw, which says why if
+// it fails too. A failure on the thread is a line on standard error, never
+// a refusal. Once the thread is done its pipelines go into 'pipelines'.
+// GL_PREWARM=0 in the environment turns it off, as before 2026-12-28;
+// GL_PREWARM=log prints the time of each pipeline made, ahead or by its
+// draw, and of each wait for one; GL_PREWARM=0,log the same with it off.
+enum { AHEAD_WAITING, AHEAD_MAKING, AHEAD_MADE, AHEAD_TAKEN };
+
+struct Ahead {
+	uint64 key;
+	State s;
+	uint32 z_func;
+	Blend bl;
+	bool target_stencil;
+	int variant;
+	int status;							// An AHEAD_ value, under WarmUp::lock
+	SDL_GPUGraphicsPipeline *made;		// Under the lock
+};
+
+// On the heap, and freed only after the thread was waited for: nothing of
+// it is destroyed at exit while the thread may be at work
+struct WarmUp {
+	std::vector<Ahead> list;			// Fixed before the thread starts
+	std::map<uint64, size_t> index;		// The list's keys, read by draws only
+	SDL_Mutex *lock;
+	SDL_Condition *changed;				// An entry was made
+	SDL_AtomicInt done;					// The thread is about to end
+	SDL_Thread *thread;
+	bool log;
+	int taken, waited;					// Draws' counts
+};
+WarmUp *ahead = NULL;
+bool ahead_log = false;				// GL_PREWARM=log, also once 'ahead' is gone
+
+double ms_since(uint64 t0)
+{
+	return (SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency();
+}
+
+// The calling thread's processor time in ms, where the host says; -1 if not
+double thread_cpu_ms()
+{
+#ifdef CLOCK_THREAD_CPUTIME_ID
+	struct timespec t;
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0)
+		return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+#endif
+	return -1;
+}
+
+// Set at exit: the thread makes no more; and set while the thread is at
+// work. Outside 'ahead', which a draw frees once the thread is done
+SDL_AtomicInt ahead_stop, ahead_busy;
+
+// At exit, before the GPU drivers' own exit work (registered earlier, so
+// run later): the thread starts no more pipelines, and the exit waits for
+// the one it is making, at most a second, so that the thread is not inside
+// a driver while that driver is taken down
+void ahead_exit()
+{
+	SDL_SetAtomicInt(&ahead_stop, 1);
+	const uint64 t0 = SDL_GetPerformanceCounter();
+	while (SDL_GetAtomicInt(&ahead_busy) && ms_since(t0) < 1000)
+		SDL_Delay(1);
+}
+
+int ahead_main(void *)
+{
+	// Below the emulation thread: with the driver's cache cold, the first
+	// shader's pipeline took 69 s on a Raspberry Pi 5's Vulkan driver
+	SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+	WarmUp &w = *ahead;
+	const uint64 t0 = SDL_GetPerformanceCounter();
+	const double cpu0 = thread_cpu_ms();
+	int made = 0, failed = 0, left = 0;
+	for (Ahead &a : w.list) {
+		if (SDL_GetAtomicInt(&ahead_stop))
+			break;
+		SDL_LockMutex(w.lock);
+		const bool mine = a.status == AHEAD_WAITING;
+		if (mine)
+			a.status = AHEAD_MAKING;
+		SDL_UnlockMutex(w.lock);
+		if (!mine) {
+			left++;					// A draw came first and made it
+			continue;
+		}
+		const uint64 t = SDL_GetPerformanceCounter();
+		SDL_GPUGraphicsPipeline *p = make_pipeline(a.s, a.z_func, a.bl, a.target_stencil, a.variant);
+		if (p)
+			made++;
+		else {
+			failed++;
+			fprintf(stderr, "GPU: pipeline %#llx could not be made ahead: %s\n", (unsigned long long)a.key, SDL_GetError());
+		}
+		if (w.log)
+			fprintf(stderr, "GPU: pipeline %#llx made ahead in %.2f ms\n", (unsigned long long)a.key, ms_since(t));
+		SDL_LockMutex(w.lock);
+		a.made = p;
+		a.status = AHEAD_MADE;
+		SDL_BroadcastCondition(w.changed);
+		SDL_UnlockMutex(w.lock);
+	}
+	if (w.log) {
+		const double cpu = thread_cpu_ms();
+		fprintf(stderr, "GPU: %d pipelines made ahead in %.1f ms", made, ms_since(t0));
+		if (cpu >= 0 && cpu0 >= 0)
+			fprintf(stderr, ", %.1f ms of processor time", cpu - cpu0);
+		fprintf(stderr, "; %d failed, %d made by their draws first%s\n", failed, left,
+			SDL_GetAtomicInt(&ahead_stop) ? "; stopped at exit" : "");
+	}
+	SDL_SetAtomicInt(&w.done, 1);
+	SDL_SetAtomicInt(&ahead_busy, 0);	// Nothing of 'w' is touched from here
+	return 0;
+}
+
+// Waits for the thread, which is done or about to be, and keeps what it made
+void ahead_end()
+{
+	SDL_WaitThread(ahead->thread, NULL);
+	int kept = 0;
+	for (Ahead &a : ahead->list)
+		if (a.status == AHEAD_MADE && a.made) {
+			pipelines[a.key] = a.made;
+			kept++;
+		}
+	if (ahead->log)
+		fprintf(stderr, "GPU: pipelines made ahead: %d taken by draws (%d of them waited for), %d kept for later\n",
+			ahead->taken, ahead->waited, kept);
+	SDL_DestroyCondition(ahead->changed);
+	SDL_DestroyMutex(ahead->lock);
+	delete ahead;
+	ahead = NULL;
+}
+
+// The pipeline made ahead for 'key', waited for if it is being made now;
+// NULL where it is not one of them, was not started yet (the draw makes
+// it then) or could not be made
+SDL_GPUGraphicsPipeline *made_ahead(uint64 key)
+{
+	WarmUp &w = *ahead;
+	SDL_GPUGraphicsPipeline *p = NULL;
+	std::map<uint64, size_t>::const_iterator i = w.index.find(key);
+	if (i != w.index.end()) {
+		Ahead &a = w.list[i->second];
+		const uint64 t0 = SDL_GetPerformanceCounter();
+		SDL_LockMutex(w.lock);
+		const bool wait = a.status == AHEAD_MAKING;
+		w.waited += wait;
+		while (a.status == AHEAD_MAKING)
+			SDL_WaitCondition(w.changed, w.lock);
+		if (wait && w.log)
+			fprintf(stderr, "GPU: pipeline %#llx waited for, %.2f ms\n", (unsigned long long)key, ms_since(t0));
+		if (a.status == AHEAD_MADE) {
+			p = a.made;
+			w.taken += p != NULL;
+		}
+		a.status = AHEAD_TAKEN;
+		a.made = NULL;
+		SDL_UnlockMutex(w.lock);
+	}
+	if (SDL_GetAtomicInt(&w.done))
+		ahead_end();
+	return p;
+}
+
+// Starts making the pipelines ahead; init() calls it once the shaders and
+// formats are set
+void ahead_start()
+{
+	const char *e = SDL_getenv("GL_PREWARM");
+	ahead_log = e && SDL_strstr(e, "log");
+	if (e && e[0] == '0')
+		return;
+	enum { LEAN, PICTURE, FIRST };		// The lean shader's draw, a picture's (glDrawPixels, glBitmap), the first shader's
+	enum { NO_ALPHA = 8 };				// OpenGL's colour mask for a format without alpha, which most programs ask for
+	// OpenGL's defaults, for a draw and a picture, into a format without
+	// alpha and one with; RAVE's defaults, with its two blends; the depth
+	// tests and blends games draw with most; a target with stencil bits;
+	// and last the first shader (FRAGMENT_PLAIN), which draws a texture
+	// sampled by hand (a GL_CLAMP border under a linear filter, a base
+	// level above 0), and every draw where the GPU has too few samplers
+	// for the others, and takes longest (on a cold cache 306 ms on
+	// Direct3D 12 and 431 ms on Vulkan, against 10 to 57 ms for the
+	// others). Where there are no lean and sampled shaders, every entry
+	// takes the first one (fragment_variant()). On Direct3D 12 the
+	// first of each shader also makes the others' first draws quick; on
+	// Vulkan each one counts.
+	static const struct {
+		uint8 kind, mask_off, z_func;
+		bool z_write;
+		uint8 src, dst, rave_blend;
+		bool target_stencil;
+	} wanted[] = {
+		{ LEAN, NO_ALPHA, CMP_NONE, true, BF_ONE, BF_ZERO, 0, false },
+		{ PICTURE, NO_ALPHA, CMP_NONE, true, BF_ONE, BF_ZERO, 0, false },
+		{ LEAN, 0, CMP_NONE, true, BF_ONE, BF_ZERO, 0, false },
+		{ PICTURE, 0, CMP_NONE, true, BF_ONE, BF_ZERO, 0, false },
+		{ LEAN, 0, CMP_LT, true, BF_RAVE, BF_RAVE, BLEND_PREMULTIPLY, false },
+		{ LEAN, 0, CMP_LT, true, BF_RAVE, BF_RAVE, BLEND_INTERPOLATE, false },
+		{ LEAN, NO_ALPHA, CMP_LE, true, BF_ONE, BF_ZERO, 0, false },
+		{ LEAN, NO_ALPHA, CMP_LT, true, BF_ONE, BF_ZERO, 0, false },
+		{ LEAN, NO_ALPHA, CMP_NONE, true, BF_SRC_ALPHA, BF_ONE_MINUS_SRC_ALPHA, 0, false },
+		{ LEAN, NO_ALPHA, CMP_LE, false, BF_SRC_ALPHA, BF_ONE_MINUS_SRC_ALPHA, 0, false },
+		{ LEAN, NO_ALPHA, CMP_LE, false, BF_ONE, BF_ONE, 0, false },
+		{ LEAN, NO_ALPHA, CMP_LE, false, BF_DST_COLOR, BF_ZERO, 0, false },
+		{ LEAN, 0, CMP_LE, true, BF_ONE, BF_ZERO, 0, false },
+		{ LEAN, 0, CMP_LT, true, BF_ONE, BF_ZERO, 0, false },
+		{ LEAN, 0, CMP_NONE, true, BF_SRC_ALPHA, BF_ONE_MINUS_SRC_ALPHA, 0, false },
+		{ LEAN, 0, CMP_LE, false, BF_SRC_ALPHA, BF_ONE_MINUS_SRC_ALPHA, 0, false },
+		{ LEAN, 0, CMP_LE, false, BF_ONE, BF_ONE, 0, false },
+		{ LEAN, NO_ALPHA, CMP_NONE, true, BF_ONE, BF_ZERO, 0, true },
+		{ PICTURE, NO_ALPHA, CMP_NONE, true, BF_ONE, BF_ZERO, 0, true },
+		{ LEAN, NO_ALPHA, CMP_LE, true, BF_ONE, BF_ZERO, 0, true },
+		{ FIRST, NO_ALPHA, CMP_NONE, true, BF_ONE, BF_ZERO, 0, false },
+	};
+	WarmUp *w = new WarmUp();
+	w->log = ahead_log;
+	for (const auto &x : wanted) {
+		if (x.target_stencil && stencil_depth_format == SDL_GPU_TEXTUREFORMAT_INVALID)
+			continue;
+		Ahead a;
+		a.s.z_func = x.z_func;
+		a.s.z_write = x.z_write;
+		a.s.src_factor = x.src;
+		a.s.dst_factor = x.dst;
+		a.s.blend = x.rave_blend;
+		a.s.color_mask_off = x.mask_off;
+		a.z_func = x.z_func;
+		a.bl = blend_for(a.s);
+		a.target_stencil = x.target_stencil;
+		// As pipeline_for() finds them for such draws: these states have no
+		// texture, combiner or 3D texture
+		a.variant = x.kind == FIRST ? (int)FRAGMENT_PLAIN : fragment_variant(a.s, x.kind == LEAN && fragment_shader_lean);
+		a.key = pipeline_key(a.s, a.z_func, a.bl, a.target_stencil, a.variant);
+		a.status = AHEAD_WAITING;
+		a.made = NULL;
+		if (w->index.count(a.key))
+			continue;
+		w->index[a.key] = w->list.size();
+		w->list.push_back(a);
+	}
+	w->lock = SDL_CreateMutex();
+	w->changed = SDL_CreateCondition();
+	SDL_SetAtomicInt(&w->done, 0);
+	w->taken = w->waited = 0;
+	ahead = w;
+	SDL_SetAtomicInt(&ahead_busy, 1);
+	w->thread = w->lock && w->changed ? SDL_CreateThread(ahead_main, "GPU pipelines", NULL) : NULL;
+	if (w->thread)
+		atexit(ahead_exit);
+	else {
+		SDL_SetAtomicInt(&ahead_busy, 0);
+		fprintf(stderr, "GPU: pipelines are not made ahead: %s\n", SDL_GetError());
+		if (w->changed)
+			SDL_DestroyCondition(w->changed);
+		if (w->lock)
+			SDL_DestroyMutex(w->lock);
+		delete w;
+		ahead = NULL;
+	}
+}
+
+SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool target_stencil, bool lean)
+{
+	const uint32 z_func = s.z_func > 8 ? 0 : s.z_func;
+	const Blend bl = blend_for(s);
+	const int variant = fragment_variant(s, lean);
+	const uint64 key = pipeline_key(s, z_func, bl, target_stencil, variant);
+	std::map<uint64, SDL_GPUGraphicsPipeline *>::iterator i = pipelines.find(key);
+	if (i != pipelines.end())
+		return i->second;
+	SDL_GPUGraphicsPipeline *p = ahead ? made_ahead(key) : NULL;
+	if (!p) {
+		const uint64 t0 = SDL_GetPerformanceCounter();
+		p = make_pipeline(s, z_func, bl, target_stencil, variant);
+		if (!p)
+			fprintf(stderr, "RAVE: pipeline %#llx failed: %s\n", (unsigned long long)key, SDL_GetError());
+		if (ahead_log)
+			fprintf(stderr, "GPU: pipeline %#llx made by its draw in %.2f ms\n", (unsigned long long)key, ms_since(t0));
+	}
 	pipelines[key] = p;
 	return p;
 }
