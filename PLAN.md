@@ -2740,8 +2740,8 @@ disk-clean-904.hfv.
         blocks die when any of their code is invalidated, and the fault
         dump does not read guest code that is not there.
       - The branch is pushed to GitHub as `newworld`, with draft pull
-        request 7. Its screenshots are on the orphan branch
-        `screenshots/newworld`.
+        request 7. Its screenshots were on an orphan branch, deleted on
+        2026-12-28 with the five like it.
     - **9.0.4 Ticks** rose 42 to 44 a second in one run (jit false).
       Probably upstream's interrupt nesting (XLM_IRQ_NEST); not pursued.
     - **A skipped fault every 120 s** on 9.2.2 (ignoresegv): pc 0x102211e4
