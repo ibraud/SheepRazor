@@ -662,6 +662,22 @@ take a file path.
   wrong result or a program's frame rate drops.
   lfs and its kin go through the interpreter's load when the value is a
   NaN or an infinity, which keeps a signalling NaN signalling.
+- On x86-64 the multiply-adds (fmadd and its kin) round once, as
+  PowerPC's do, in the interpreter and the dyngen JIT, where the host has
+  FMA3: Intel's Core processors from Haswell (2013) on and AMD's from
+  Piledriver (2012) on, but not every low-power one (Atom, many Pentiums
+  and Celerons, AMD's Jaguar). On a host without it, Rosetta 2 and the
+  Intel Macs before Haswell among them, they round the product, then the
+  sum, as every x86 host did before 2026-12-27, and the instruction tests
+  name the host `OS-x86_64-twice`: the C library's `fma()` made the
+  JIT's fmadd 27 times slower under Rosetta 2. `SS_FMADD=libm` rounds
+  once with `fma()` all the same, in the interpreter's handler, which the
+  JIT then leaves them to (on 64-bit Windows the instruction tests found
+  24 rows with it one unit in the last place off, 2026-12-27: there the
+  default is the one to trust); `SS_FMADD=twice` rounds twice on a host with
+  FMA3. Compare with both when a multiply-add gives a wrong result.
+  32-bit x86 rounds twice (on the x87), and so do the precompiled ops of
+  `SS_JIT_FP_INLINE=0`.
 
 ### Boot check
 

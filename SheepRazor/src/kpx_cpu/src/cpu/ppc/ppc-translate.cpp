@@ -23,6 +23,7 @@
 #include "cpu/ppc/ppc-cpu.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "cpu/ppc/ppc-operands.hpp"
+#include "mathlib/mathlib.hpp"
 
 #if PPC_ENABLE_JIT
 #include "cpu/jit/dyngen-exec.h"
@@ -176,9 +177,16 @@ bool powerpc_cpu::jit_fp_record_dead(uint32 pc)
 		switch (ii->mnemo) {
 		case PPC_I(FADD): case PPC_I(FSUB): case PPC_I(FMUL): case PPC_I(FDIV):
 		case PPC_I(FADDS): case PPC_I(FSUBS): case PPC_I(FMULS): case PPC_I(FDIVS):
+			// The record form reads the FPSCR
+			return !Rc_field::test(opcode);
 		case PPC_I(FMADD): case PPC_I(FMSUB): case PPC_I(FNMADD): case PPC_I(FNMSUB):
 		case PPC_I(FMADDS): case PPC_I(FMSUBS): case PPC_I(FNMADDS): case PPC_I(FNMSUBS):
-			// The record form reads the FPSCR
+#if defined(__x86_64__)
+			// Done with fma() (SS_FMADD=libm), these are not compiled
+			// that way but left to their handlers, as the denied ones are
+			if (mathlib_fmadd_way() == MATHLIB_FMA_LIBM)
+				return false;
+#endif
 			return !Rc_field::test(opcode);
 		case PPC_I(FMR): case PPC_I(FABS): case PPC_I(FNEG): case PPC_I(FNABS):
 			if (Rc_field::test(opcode))
@@ -1780,6 +1788,12 @@ powerpc_cpu::compile_block(uint32 entry_point)
 			if (powerpc_jit::x86_fp_arith_inline()) {
 				if (Rc_field::test(opcode))
 					goto do_generic;
+#if defined(__x86_64__)
+				// As the handler's mathlib_fmadd does them: with FMA3 or
+				// rounded twice in the code here; with fma() in the handler
+				if (mathlib_fmadd_way() == MATHLIB_FMA_LIBM)
+					goto do_generic;
+#endif
 				powerpc_jit::x86_fp_jumps fpj;
 				dg.gen_x86_fp_arith(ii->mnemo, frD_field::extract(opcode), frA_field::extract(opcode),
 									frC_field::extract(opcode), frB_field::extract(opcode),

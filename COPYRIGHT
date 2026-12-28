@@ -202,6 +202,8 @@ is named SheepRazor/ here, and the paths below use the new name.
   SheepRazor/src/kpx_cpu/src/cpu/vm.hpp
   SheepRazor/src/kpx_cpu/src/mathlib/ieeefp-i386.cpp
   SheepRazor/src/kpx_cpu/src/mathlib/ieeefp.hpp
+  SheepRazor/src/kpx_cpu/src/mathlib/mathlib-x86_64.hpp
+  SheepRazor/src/kpx_cpu/src/mathlib/mathlib.cpp
   SheepRazor/src/kpx_cpu/src/mathlib/mathlib.hpp
   SheepRazor/src/kpx_cpu/src/test/test-powerpc.cpp
   SheepRazor/src/macos_util.cpp
