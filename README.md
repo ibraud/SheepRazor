@@ -82,7 +82,7 @@ repository.
   | Guest | ROM file | Tried here |
   |---|---|---|
   | Mac OS 9.0.4 (and 8.6) | The "Mac OS ROM" of a Mac OS 8.5 or 8.6 CD. The one used here is 1,945,746 bytes | The most tested |
-  | Mac OS 9.1, 9.2.1 | The "Mac OS ROM" in the System Folder of that system's CD | Both CDs start up to the Finder. Installing from them has not been tried |
+  | Mac OS 9.1, 9.2.1 | The "Mac OS ROM" in the System Folder of that system's CD | Both CDs start up to the Finder. The 9.2.1 CD installs (Getting started, step 6: 6 of 6 installations with the JIT on); installing from the 9.1 CD has not been tried |
   | Mac OS 9.2.2 | The "Mac OS ROM" in the System Folder of a 9.2.2 CD (2,762,586 bytes here), or the one an installed 9.2.2 has in its System Folder (2,578,126 bytes) | Installs from the CD and runs. An eMac's 9.2.2 ROM file (2,782,462 bytes) works too |
 
   The two kinds do not mix. Mac OS 9.2.2 with the first ROM says "This
@@ -512,7 +512,7 @@ In the prefs file:
 | `nosound true` | No sound. On Mac OS 9.1 to 9.2.2 the sound hardware is then left out, and the system plays nothing |
 | `idlewait false` | Keep the emulator running while the guest is idle. The default, `true`, lets it sleep then |
 | `frameskip N` | Look for changes in the guest's screen every Nth refresh: 60 a second in window mode, 120 in seamless mode on a display of 100 Hz or more. The default is 1 here; upstream's is 8 (7.5 a second in window mode) |
-| `hardcursor false` | In window mode, QuickDraw draws every pointer into the frame, as upstream does. The default, `true`, lets the host draw each pointer it can show exactly. Ctrl-F5 does not grab the mouse while the host draws the pointer |
+| `hardcursor false` | In window mode, QuickDraw draws every pointer into the frame, as upstream does. The default, `true` (SDL 3 builds; SDL 2 builds have no default), lets the host draw each pointer it can show exactly. Ctrl-F5 does not grab the mouse while the host draws the pointer |
 | `displays N` | Guest displays in seamless mode, 1 to 4; without it, one per host display at startup (macOS) |
 | `autodesktop false` | In seamless mode, full-screen programs stay among the host's windows instead of switching to desktop mode |
 | `seamlessmodes false` | In seamless mode, offer only the display's size, not the standard smaller ones (640x480 to 1600x1200) shown scaled to fit (macOS; not yet on Windows) |
@@ -529,6 +529,17 @@ In the prefs file:
 | `extfs /path/to/folder` | A folder of the host, shown in the guest as a volume. Without it, no folder is shared (since 2026-12-25; before, the host's whole file system was) |
 | `extfsname NAME` | Name of the shared-folder volume; without it, the folder's name |
 | `testctl PORT` | The test control channel on 127.0.0.1; off by default |
+| `nocdrom true` | No CD-ROM driver in the guest |
+| `nonet true` | No Ethernet in the guest |
+| `noclipconversion true` | Clipboard text is not converted between the Mac's and the host's |
+| `sdl_vsync true` | SDL 3 builds: the host's renderer waits for vertical sync (set off on Windows) |
+| `sound_buffer N` | SDL 3 builds: the audio buffer is 4096 frames shifted right by N |
+| `swap_opt_cmd true` | Swaps Option and Command on the host's keyboard (on by default except on macOS) |
+| `screenmodes N`, `windowmodes N` | Bitmaps of the full-screen and window modes offered (SDL 3); the look-up order is `screen`, then these |
+| `init_grab true` | SDL 3 builds: the mouse is grabbed at start |
+| `redir RULE` | Port forwarding for slirp; one rule per `redir` line |
+| `keyboardtype N` | The ADB keyboard type; the default is 5 |
+| `name_encoding N` | macOS: the encoding of file names in the shared folder, as a CoreFoundation encoding number |
 
 RAVE and OpenGL each need a file in the guest's Extensions folder:
 `tools/rave/mkplugin.py` makes "SheepRazor RAVE" and `tools/gl/mkgllib.py`

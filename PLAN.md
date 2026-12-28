@@ -989,7 +989,7 @@ result changes (tests/isa, whose FP chains gain 24000 runs over such
 records, and legs, in both settings, on a Mac and the Pi). On the Pi 5
 SRBench's mandel runs 17% faster (its total 9%, 4 rounds) and the
 scalar FP loop 5%; on a Mac mandel runs 1.3% slower (8 rounds) and the
-scalar loop 1.2%, over the 1% limit. `SS_JIT_FP_LAZY_FPRF=0` and a
+scalar loop 1.2%, over the 1% limit. `SS_JIT_FP_LAZY_FPRF=0` (a switch of that unmerged branch) and a
 code-placement control come out level with main there, so the loss is
 in the new code. Mandel gives 25.6 million exact zeros a run, each
 handed to the interpreter (the x86 JIT keeps them in line), and its FPRs
@@ -1192,8 +1192,9 @@ The detail is in `git show 527f7d1e:PLAN.md`.
 - The standalone Launcher (`MacOSX/Launcher`) does not build: upstream's
   project asks for macOS 10.7, which Xcode refuses, and wraps a Unix build
   that includes `SDL.h` (not SDL 3's) and is named SheepRazor now. 2026-12-25.
-- No Intel or universal macOS build (an x86_64 one passes the instruction
-  tests under Rosetta, and boots 9.0.4 there); no run on macOS before 27.
+- Intel Macs: the 0.3.0 download is universal, and an x86_64 build passes
+  the instruction tests under Rosetta and boots 9.0.4 there. No Intel Mac
+  has run it. No run on macOS before 27.
 - Without the JIT (the default), floating point is slower than in v0.1.0.
   AltiVec Fractal Carbon with AltiVec on gives 133 MFLOPS against 1,448,
   and with it off 190 against 260 (scalar FP). 2026-12-12. Draft #32
