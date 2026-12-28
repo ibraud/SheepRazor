@@ -120,9 +120,10 @@ opengl true
 - `ramsize` is in bytes: 256 MB here.
 - `screen seamless` shows each guest window as its own window on the Mac.
   Ctrl-F2 shows the whole guest screen and switches back.
-- The JIT is on by default where it is built in: the x86 one (dyngen) on
-  Intel Macs, Windows and Linux on x86-64. On Apple silicon and on Linux on
-  arm64 the AArch64 JIT is off by default; `jit true` turns it on.
+- The JIT is on by default in every build that has one: the AArch64 JIT on
+  Apple silicon and Linux on arm64, the x86 one (dyngen) on Intel Macs,
+  Windows and Linux on x86-64. `jit false` turns it off; a build without a
+  JIT starts with it off.
 - `rave true` and `opengl true` offer the guest 3D drawing. Each needs its
   extension in the guest (step 4).
 
@@ -270,7 +271,7 @@ disk there. Desktop mode (Ctrl-F2) is on macOS only.
 
 There is no settings window; edit `prefs` by hand. Use a window
 (`screen win/1024/768`): seamless mode has not been tried on Linux. On
-arm64, `jit true` turns on the JIT. With the x86-64 download keep
+arm64, the JIT is on by default (`jit false` turns it off). With the x86-64 download keep
 `jit false`: it is built so that it needs no system setting changed, and
 the x86 JIT does not run that way. `truncate -s 1G disk.hfv` makes the
 blank disk, and your distribution's hfsutils, if it has one, the rest.
@@ -393,7 +394,7 @@ Mac OS 9.1 to 9.2.2
   built-in sound output drives.
 
 CPU
-- The AArch64 JIT from macemu-jit, off unless `jit` is on. Changes here:
+- The AArch64 JIT from macemu-jit, on by default in a build that has it (`jit false` turns it off). Changes here:
   - It works within the W^X rules of macOS.
   - It is built in on Linux on AArch64 too.
   - When guest code changes, only the compiled blocks over that code are
@@ -525,7 +526,7 @@ In the prefs file:
 | `opengl true` | Offer the guest OpenGL |
 | `gamma false` | Show the screen as the guest wrote it, whatever gamma ramp it sets: no fades. By default the screen, the pointer and seamless mode's windows go through what a ramp changes from the one Mac OS sets when it starts. With it off, OpenGL's pictures alone go through the ramp, and `glgamma false` turns that off too |
 | `gamepad true` | Trial: offer the host's game controllers to InputSprocket games |
-| `jit true` | The JIT: the x86 one (dyngen) on Intel Macs, Windows and Linux on x86-64, on by default there; the AArch64 one on Apple silicon and Linux on arm64, off by default there, where `jit true` turns it on |
+| `jit false` | The JIT: on by default in every build that has one (the AArch64 one on Apple silicon and Linux on arm64, the x86 one, dyngen, on Intel Macs, Windows and Linux on x86-64); `jit false` turns it off. A build without a JIT starts with it off |
 | `extfs /path/to/folder` | A folder of the host, shown in the guest as a volume. Without it, no folder is shared (since 2026-12-25; before, the host's whole file system was) |
 | `extfsname NAME` | Name of the shared-folder volume; without it, the folder's name |
 | `testctl PORT` | The test control channel on 127.0.0.1; off by default |
