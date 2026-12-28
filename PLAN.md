@@ -1296,9 +1296,15 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     interrupts, each taken at once), and no pseudo-kernel software
     interrupt is lost. #120 (the idle wait's lost wake-up) did not
     change the rate. With 13 to 17 emulators on the test host's 8 cores it
-    stalled 9 starts in 72, and 0 in 68 with `idlewait false` taking
-    turns with them in the same runs: a lead, against the "not the
-    cause" below, to be checked.
+    stalled 9 starts in 72 (base), and 0 in 68 with `idlewait false` taking
+    turns with them in the same runs. Two later runs, with 13 emulators on
+    8 cores and the JIT off: base 6 in 78 against `idlewait false` 2 in 78
+    (one-sided Fisher p 0.14); base 0 in 44 against `SS_IDLE_BUSY_USEC=0`
+    2 in 43 and `SS_IDLE_BUSY_USEC=100000` 1 in 43, no difference. Pooled,
+    `idlewait false` stalled 2 of 146 (1.4%) and the base 15 of 194 (7.7%),
+    but the base rate varied from run to run, 0 to 12.5%, with the load. So
+    the lead is not confirmed: `idlewait false` at most lowers the rate, and
+    does not remove the stall, which stays open.
   - Not the cause (on the Intel Linux test host, 2026-12-25): the guest's speed (1 stall
     in 56 starts each with the dyngen JIT, with `jit false` and with
     the guest slowed by 40%); `idlewait`; keys at the close (stalls
