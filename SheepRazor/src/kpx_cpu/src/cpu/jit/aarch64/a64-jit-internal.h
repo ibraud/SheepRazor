@@ -204,7 +204,7 @@ struct jit_nan_fixup {
  * to three conditional branches, and returns to back. lfs's comes from
  * emit_fp_load. An arithmetic instruction's or frsp's stub first takes a
  * zero result in X1 itself, when zero_join is set (jit_fp_stub_zero). */
-enum { JIT_FP_STUB_MAX_WORDS = 22 };	/* the zero's 10; MOV, two MOVs, four MOVs, BLR, B */
+enum { JIT_FP_STUB_MAX_WORDS = 22 };	/* the zero's 10; MOV, two MOVs, four MOVs, MSR, BLR, MRS, LDR, B */
 struct jit_fp_stub {
 	uint32_t *branch[3];	/* NULL for none */
 	uint8_t cond[3];
@@ -214,6 +214,7 @@ struct jit_fp_stub {
 	bool vfp_saved;		/* jit_vfp_saved where it branches from */
 	bool zero_negate;	/* the result is X1's zero negated */
 	uint32_t *zero_join;	/* where a zero result goes on (its record); NULL: to the interpreter */
+	int8_t fp_reload;	/* the FPR loaded into D0 before back, as the code after it keeps it; -1 none */
 };
 
 /* ---- State ---- */
@@ -349,6 +350,9 @@ void jit_fp_stub_also(int n, uint32_t *b, uint8_t c);
 void jit_fp_stub_zero(int n, uint32_t *join, bool negate);
 void emit_fp_interp_call(uint32_t op);
 void emit_fp_stubs(void);
+/* a64-jit-fp.cpp: the last arithmetic result in D0 */
+void jit_fp_forward_forget(void);
+void jit_fp_forward_op(uint32_t op);
 
 /* ---- Small functions, inline ---- */
 

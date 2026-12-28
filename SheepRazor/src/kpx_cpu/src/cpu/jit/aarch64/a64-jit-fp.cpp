@@ -42,6 +42,52 @@ static void emit_load_fpr(int fd, int fpr_num) {
 	emit32(0xFD400000 | ((off / 8) << 10) | (RSTATE << 5) | fd);
 }
 
+/* ---- The last arithmetic result, kept in D0 ----
+ * After an arithmetic instruction (emit_fp_arith) D0 holds the value it
+ * stored to frD, on every path to the code after it: the usual case and a
+ * zero compute it there, and a stub that calls the interpreter loads it
+ * back from frD before it returns (fp_reload). An arithmetic instruction
+ * straight after it takes an operand that is that frD from D0 instead of
+ * from memory. Anything else in between forgets it (jit_fp_forward_op), as
+ * does a block's start, so that nothing else has to keep D0.
+ * SS_JIT_FP_FORWARD=0 loads every operand, as before. */
+static int jit_fp_d0 = -1;	/* the FPR whose value D0 holds; -1 none */
+
+static bool jit_fp_forward_enabled(void) {
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("SS_JIT_FP_FORWARD");
+		on = !(e && e[0] == '0');
+		if (!on) fprintf(stderr, "PPC-JIT-A64: SS_JIT_FP_FORWARD off\n");
+	}
+	return on != 0;
+}
+
+void jit_fp_forward_forget(void) {
+	jit_fp_d0 = -1;
+}
+
+/* Before op's code: what D0 holds stays known only for an arithmetic
+ * instruction, as jit_op_fp_double and jit_op_fp_single take it to
+ * emit_fp_arith */
+void jit_fp_forward_op(uint32_t op) {
+	const uint32_t opc = op >> 26;
+	if ((opc == 59 || opc == 63) && !(op & 1))
+		switch ((op >> 1) & 0x1F) {
+		case 18: case 20: case 21: case 25: case 28: case 29: case 30: case 31:
+			return;
+		}
+	jit_fp_d0 = -1;
+}
+
+/* Operand fpr_num into Dfd: from D0 when D0 holds it */
+static void emit_load_fpr_fwd(int fd, int fpr_num, int in_d0) {
+	if (fpr_num == in_d0)
+		emit32(0x1E604000 | (0 << 5) | fd);	/* FMOV Dfd,D0 */
+	else
+		emit_load_fpr(fd, fpr_num);
+}
+
 /* Emit LSR Xd,Xn,#imm (64-bit logical shift right, 1 <= imm <= 63) */
 static void emit_lsr64_imm(int rd, int rn, int imm) {
 	if (imm <= 0 || imm >= 64) return;
@@ -141,6 +187,8 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 	const uint32_t frd = (op >> 21) & 0x1F, fra = (op >> 16) & 0x1F;
 	const uint32_t frb = (op >> 11) & 0x1F, frc = (op >> 6) & 0x1F;
 	const uint32_t xo5 = (op >> 1) & 0x1F;
+	const int in_d0 = jit_fp_d0;
+	jit_fp_d0 = -1;
 	if (jit_fp_stubs_full() || !jit_fp_record_ready())
 		return false;
 	uint32_t kind;
@@ -155,21 +203,21 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 	uint32_t *const enabled = emit_fp_enabled_test();
 	switch (xo5) {
 	case 21: case 20: case 18: /* fadd, fsub, fdiv: D0 = A op B */
-		emit_load_fpr(1, fra);
-		emit_load_fpr(2, frb);
+		emit_load_fpr_fwd(1, fra, in_d0);
+		emit_load_fpr_fwd(2, frb, in_d0);
 		emit32((xo5 == 21 ? 0x1E602800 : xo5 == 20 ? 0x1E603800 : 0x1E601800) | (2 << 16) | (1 << 5) | 0);
 		kind = xo5 == 21 ? JIT_FP_ADD : xo5 == 20 ? JIT_FP_SUB : JIT_FP_DIV;
 		break;
 	case 25: /* fmul: D0 = A * C */
-		emit_load_fpr(1, fra);
-		emit_load_fpr(2, frc);
+		emit_load_fpr_fwd(1, fra, in_d0);
+		emit_load_fpr_fwd(2, frc, in_d0);
 		emit32(0x1E600800 | (2 << 16) | (1 << 5) | 0);
 		kind = JIT_FP_MUL;
 		break;
 	case 29: case 28: case 31: case 30:
-		emit_load_fpr(1, fra);
-		emit_load_fpr(2, frc);
-		emit_load_fpr(3, frb);
+		emit_load_fpr_fwd(1, fra, in_d0);
+		emit_load_fpr_fwd(2, frc, in_d0);
+		emit_load_fpr_fwd(3, frb, in_d0);
 		if (xo5 == 29 || xo5 == 31)
 			emit32(0x1F400000 | (2 << 16) | (3 << 10) | (1 << 5) | 0);	/* FMADD D0,D1,D2,D3: A*C+B */
 		else
@@ -210,6 +258,10 @@ static bool emit_fp_arith(uint32_t op, bool single) {
 		emit32(0x1E22C000 | (0 << 5) | 0);							/* FCVT D0,S0 */
 	emit_store_fpr(0, frd);
 	jit_fp_stubs[n].back = jit_code_ptr;
+	if (jit_fp_forward_enabled()) {
+		jit_fp_stubs[n].fp_reload = (int8_t)frd;
+		jit_fp_d0 = (int)frd;
+	}
 	return true;
 }
 

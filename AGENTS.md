@@ -619,6 +619,12 @@ take a file path.
   normal result gets. `SS_JIT_FP_ZERO=0` sends zeros to the
   interpreter too, as before 2026-12-27. Compare with it when FP code
   gives a wrong result.
+- An FP arithmetic instruction straight after another in a block takes
+  an operand that is the other's result from the host register that
+  holds it, instead of loading it from the guest's FPR in memory (the
+  result is still stored there). `SS_JIT_FP_FORWARD=0` loads every
+  operand, as before 2026-12-27; compare with it when FP code gives a
+  wrong result.
 - On 64-bit Windows the dyngen JIT's code reaches the emulator's code and
   data relative to rip, and guest memory with a 32-bit displacement. The
   executable keeps ASLR; the code cache and the JIT's data are placed

@@ -87,6 +87,7 @@ int jit_add_fp_stub(uint32_t *b0, uint8_t c0, uint32_t *b1, uint8_t c1, uint32_t
 	jit_fp_stubs[n].vfp_saved = jit_vfp_saved;
 	jit_fp_stubs[n].zero_negate = false;
 	jit_fp_stubs[n].zero_join = NULL;
+	jit_fp_stubs[n].fp_reload = -1;
 	return n;
 }
 
@@ -172,6 +173,8 @@ void emit_fp_stubs(void) {
 			emit_load_single_special();
 		else
 			emit_fp_interp_call(jit_fp_stubs[i].opcode);
+		if (jit_fp_stubs[i].fp_reload >= 0)	/* D0 as the code after it has it */
+			emit32(0xFD400000 | ((PPCR_FPR(jit_fp_stubs[i].fp_reload) / 8) << 10) | (RSTATE << 5) | 0);	/* LDR D0,[x20,#frD] */
 		emit32(0x14000000 | ((uint32_t)(jit_fp_stubs[i].back - jit_code_ptr) & 0x3FFFFFF));	/* B back */
 	}
 	jit_vfp_saved = vfp_saved;

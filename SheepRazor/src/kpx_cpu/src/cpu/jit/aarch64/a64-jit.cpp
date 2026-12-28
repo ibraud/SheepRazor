@@ -704,6 +704,7 @@ static uint32_t *jit_block_begin(uint32_t pc) {
 	jit_exit_tag = JIT_EXIT_OTHER;
 	jit_compile_sites = -1;
 	jit_fp_record_barrier();
+	jit_fp_forward_forget();
 	jit_n_fp_stubs = 0;
 	jit_n_nan_fixups = 0;
 	jit_rn_tested = false;
@@ -798,6 +799,7 @@ static void jit_emit_before_op(uint32_t op) {
 
 	if (!jit_fp_record_keeps_pending(op))
 		jit_fp_record_barrier();
+	jit_fp_forward_op(op);
 }
 
 /* An instruction left to the interpreter: the block ends before it */
