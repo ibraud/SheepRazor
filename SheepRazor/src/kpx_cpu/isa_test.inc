@@ -2931,8 +2931,17 @@ int isa_tester::check_fpscr_moves(const bool *legs, uint32 code)
 // in one of the four rounding modes, now and then with enables (OE and UE
 // among them) or with FR, FI and FPRF already set. The compiled run must
 // leave every FPR, the FPSCR and the CR as the interpreter's run leaves
-// them, bit for bit; nothing here says which is right. Returns the cases
-// that fail (none without a JIT).
+// them, bit for bit; nothing here says which is right. Then 20000 runs of
+// 4 to 24 instructions made to leave FP records unread: operations that
+// write one (the arithmetic, frsp, fctiwz), with between them operations
+// that leave a record pending (fmr, fneg, fabs, fnabs, fsel, fcmpu, or,
+// addi, mfcr, stfd, lfd, lfs) and ones that read or change the FPSCR or
+// leave the block (mffs, mcrfs, mtfsfi, mtfsb0 and mtfsb1, a record form,
+// isync, fctiw, fres, vaddfp, which tests the rounding mode, stswx, which
+// the JIT leaves to the interpreter, and forward bc and b, which end the
+// block); a record that compiled code leaves out on the promise of a later
+// one is missed where any of these comes first. Returns the cases that
+// fail (none without a JIT).
 int isa_tester::check_fp_chains(const bool *legs, uint32 code, uint32 win)
 {
 	static const uint64 pool[] = {
@@ -2965,15 +2974,18 @@ int isa_tester::check_fp_chains(const bool *legs, uint32 code, uint32 win)
 		fprintf(stderr, "ISA-TEST: fp-chains: no JIT leg; not run\n");
 		return 0;
 	}
-	enum { CASES = 40000, ZERO_CASES = 20000, MAX_LEN = 12, FPRS = 12 };
-	uint32 rng = 0x2545f491;
-	#define ISA_RND() (rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5, rng)
+	enum { CASES = 40000, ZERO_CASES = 20000, DEAD_CASES = 20000, MAX_LEN = 12, DEAD_LEN = 24, FPRS = 12 };
+	// The dead records' set draws from a generator of its own, so that the
+	// first two sets stay as they were
+	uint32 rng = 0x2545f491, rng_dead = 0x6c8e9cf5;
+	#define ISA_RND() (*rp ^= *rp << 13, *rp ^= *rp >> 17, *rp ^= *rp << 5, *rp)
 	#define ISA_FA(o, x, d, a, b, c) (((uint32)(o) << 26) | ((d) << 21) | ((a) << 16) | ((b) << 11) | ((c) << 6) | ((x) << 1))
-	int failed = 0, failed_zero = 0;
-	for (int n = 0; n < CASES + ZERO_CASES; n++) {
-		uint32 seq[MAX_LEN + 1];
-		const bool zero = n >= CASES;
-		int len = zero ? 0 : 2 + ISA_RND() % (MAX_LEN - 1);
+	int failed = 0, failed_zero = 0, failed_dead = 0;
+	for (int n = 0; n < CASES + ZERO_CASES + DEAD_CASES; n++) {
+		uint32 seq[DEAD_LEN + 1];
+		const bool zero = n >= CASES && n < CASES + ZERO_CASES, dead = n >= CASES + ZERO_CASES;
+		uint32 *const rp = dead ? &rng_dead : &rng;
+		int len = zero || dead ? 0 : 2 + ISA_RND() % (MAX_LEN - 1);
 		const int zlen = zero ? 2 + ISA_RND() % (MAX_LEN - 2) : 0;
 		while (len < zlen) {
 			// frD from f5 to f11; x and y from f4 to f11; z +0 or -0
@@ -3018,7 +3030,57 @@ int isa_tester::check_fp_chains(const bool *legs, uint32 code, uint32 win)
 			default: seq[len++] = ISA_FA(po, (r >> 20) & 1 ? 20u : 21u, d, x, (r >> 21) & 1 ? x : z, 0) | 1; break;	// fsub. x - x, fadd. x + +-0
 			}
 		}
-		for (int i = 0; i < len && !zero; i++) {
+		const int dlen = dead ? 4 + ISA_RND() % (DEAD_LEN - 3) : 0;
+		while (len < dlen) {
+			const uint32 r = ISA_RND();
+			const uint32 d = (r >> 8) % FPRS, a = (r >> 12) % FPRS, b = (r >> 16) % FPRS, c = (r >> 20) % FPRS;
+			const uint32 pick = r % 100, sel = r >> 24;
+			if (pick < 45) {	// writes a record
+				static const uint32 xo[] = { 21, 20, 25, 18, 29, 28, 31, 30 };	// fadd fsub fmul fdiv fmadd fmsub fnmadd fnmsub
+				const uint32 x = xo[sel % 8], po = (sel >> 3) & 1 ? 59 : 63;
+				if (pick < 37)
+					seq[len++] = x == 25 ? ISA_FA(po, x, d, a, 0, c) : x >= 28 ? ISA_FA(po, x, d, a, b, c) : ISA_FA(po, x, d, a, b, 0);
+				else
+					seq[len++] = ISA_FA(63, pick < 41 ? 12u : 15u, d, 0, b, 0);	// frsp, fctiwz
+			}
+			else if (pick < 72) {	// leaves it pending
+				switch (sel % 12) {
+				case 0: seq[len++] = (63u << 26) | (d << 21) | (b << 11) | (72 << 1); break;		// fmr
+				case 1: seq[len++] = (63u << 26) | (d << 21) | (b << 11) | (40 << 1); break;		// fneg
+				case 2: seq[len++] = (63u << 26) | (d << 21) | (b << 11) | (264 << 1); break;		// fabs
+				case 3: seq[len++] = (63u << 26) | (d << 21) | (b << 11) | (136 << 1); break;		// fnabs
+				case 4: seq[len++] = ISA_FA(63, 23, d, a, b, c); break;								// fsel
+				case 5: seq[len++] = (63u << 26) | ((sel >> 4 & 7) << 23) | (a << 16) | (b << 11); break;	// fcmpu
+				case 6: seq[len++] = ISA_OR(3); break;
+				case 7: seq[len++] = (14u << 26) | (5 << 21) | (5 << 16) | 1; break;				// addi r5,r5,1
+				case 8: seq[len++] = (31u << 26) | (5 << 21) | (19 << 1); break;					// mfcr r5
+				case 9: seq[len++] = (54u << 26) | (a << 21) | (4 << 16); break;					// stfd fA,0(r4)
+				case 10: seq[len++] = (50u << 26) | (d << 21) | (4 << 16) | 8; break;				// lfd fD,8(r4)
+				default: seq[len++] = (48u << 26) | (d << 21) | (4 << 16) | 8; break;				// lfs fD,8(r4)
+				}
+			}
+			else if (pick < 90) {	// reads or changes the FPSCR, or leaves the block
+				switch (sel % 12) {
+				case 0: case 1: case 11: seq[len++] = (63u << 26) | ((12 + (sel >> 4) % 4) << 21) | (583 << 1); break;	// mffs f12 to f15
+				case 2: seq[len++] = (63u << 26) | ((sel >> 4 & 7) << 23) | (((sel >> 2) % 8) << 18) | (64 << 1); break;	// mcrfs
+				case 3: seq[len++] = (63u << 26) | (7 << 23) | (((sel >> 4) & 3) << 12) | (134 << 1); break;	// mtfsfi 7,RN
+				case 4: seq[len++] = (63u << 26) | ((24 + ((sel >> 4) & 3)) << 21) | ((sel >> 6 & 1 ? 38 : 70) << 1); break;	// mtfsb1, mtfsb0 24 to 27
+				case 5: seq[len++] = (sel >> 5) & 1 ? ISA_FA((sel >> 4) & 1 ? 59 : 63, 21, d, a, b, 0) | 1 : ISA_FA((sel >> 4) & 1 ? 59 : 63, 25, d, a, 0, c) | 1; break;	// fadd., fmul.
+				case 6: seq[len++] = 0x4c00012c; break;												// isync
+				case 7: seq[len++] = ISA_FA(63, 14, d, 0, b, 0); break;								// fctiw
+				case 8: seq[len++] = ISA_FA(59, 24, d, 0, b, 0); break;								// fres
+				case 9: seq[len++] = (4u << 26) | (1 << 21) | (2 << 16) | (3 << 11) | 10; break;		// vaddfp v1,v2,v3
+				default: seq[len++] = (31u << 26) | (5 << 21) | (0 << 16) | (4 << 11) | (661 << 1); break;	// stswx r5,0,r4 (XER says 0 bytes)
+				}
+			}
+			else {	// bc on a CR bit, or b, past 1 to 3 instructions, at most to the mffs at the end
+				const uint32 r2 = ISA_RND();
+				const int to = len + 2 + (int)(r2 % 3) > dlen ? dlen : len + 2 + (int)(r2 % 3);
+				const uint32 disp = 4 * (uint32)(to - len);
+				seq[len++] = (r2 >> 8) % 8 == 0 ? (18u << 26) | disp : (16u << 26) | (((r2 >> 11) & 1 ? 12u : 4u) << 21) | (((r2 >> 12) & 31) << 16) | disp;
+			}
+		}
+		for (int i = 0; i < len && !zero && !dead; i++) {
 			const uint32 r = ISA_RND();
 			const uint32 d = (r >> 8) % FPRS, a = (r >> 12) % FPRS, b = (r >> 16) % FPRS, c = (r >> 20) % FPRS;
 			const uint32 pick = r % 100;
@@ -3074,6 +3136,8 @@ int isa_tester::check_fp_chains(const bool *legs, uint32 code, uint32 win)
 			select_jit(l == 1);
 			for (int i = 0; i < 32; i++)
 				cpu->fpr_dw(i) = i < FPRS ? in[i] : 0x3ff0000000000000ULL + i;
+			if (dead)
+				cpu->xer().set(0);
 			cpu->gpr(3) = 0;
 			cpu->gpr(4) = win + 0x40;
 			cpu->gpr(5) = 0;
@@ -3096,8 +3160,8 @@ int isa_tester::check_fp_chains(const bool *legs, uint32 code, uint32 win)
 					bad = i;
 			if (bad < 0 && cpu->fpscr() == ref_fpscr && cpu->cr().get() == ref_cr && cpu->pc() == ref_pc)
 				continue;
-			failed_zero += zero;
-			if (failed++ < 6) {
+			int &set_failed = dead ? failed_dead : zero ? failed_zero : failed;
+			if (set_failed++ < 6) {
 				fprintf(stderr, "ISA-TEST: FAIL fp-chains case %d with fpscr %08x: fpscr %08x (interpreter %08x), cr %08x (%08x), pc %08x (%08x)",
 						n, fpscr, cpu->fpscr(), ref_fpscr, cpu->cr().get(), ref_cr, cpu->pc(), ref_pc);
 				if (bad >= 0)
@@ -3120,9 +3184,10 @@ int isa_tester::check_fp_chains(const bool *legs, uint32 code, uint32 win)
 	for (uint32 a = 0; a < ISA_SLOT; a += 4)
 		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
 	flush();
-	fprintf(stderr, "ISA-TEST: fp-chains: %d cases, %d fail\n", (int)CASES, failed - failed_zero);
+	fprintf(stderr, "ISA-TEST: fp-chains: %d cases, %d fail\n", (int)CASES, failed);
 	fprintf(stderr, "ISA-TEST: fp-chains: zeros: %d cases, %d fail\n", (int)ZERO_CASES, failed_zero);
-	return failed;
+	fprintf(stderr, "ISA-TEST: fp-chains: dead records: %d cases, %d fail\n", (int)DEAD_CASES, failed_dead);
+	return failed + failed_zero + failed_dead;
 }
 
 // int-chains: 40000 runs of up to sixteen instructions drawn by a fixed
