@@ -399,7 +399,7 @@ looks each call up in the tables the others give, one file per concern.
   used (`Missing()`).
 
 **The AArch64 JIT.** From rcarmo/macemu-jit (ba4a541f), with SheepStation's
-W^X helper (70b399bb). Off unless `jit true`.
+W^X helper (70b399bb). On by default in a build that has it (`jit false` turns it off).
 
 - A page index finds the blocks a code change touches. The cache is reset
   only when it, or a pool (65,536 blocks), fills. A store check catches
@@ -6460,7 +6460,7 @@ virtual desktops.
   display, are accepted for now.
 - **Quiet threshold** (2026-12-11): the compare and the window-order read
   slow down only after 10 s with no input and no change.
-- **JIT:** off by default.
+- **JIT:** on by default in every build that has one (`#if USE_JIT || USE_AARCH64_JIT` in prefs_items.cpp): the AArch64 JIT on Apple silicon and Linux on AArch64, the dyngen JIT on x86 hosts; `jit false` turns it off. See the settings table in AGENTS.md.
 - **Shared folder** (2026-12-25): none by default; a VM shares a host
   folder only when its prefs name one with `extfs` (upstream: `/`).
 - **x86 hosts** (2026-12-25): SSE3 is required. The OpenGL, RAVE and GPU
