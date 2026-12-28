@@ -40,6 +40,21 @@
 
 namespace gl_image {
 
+// A number as a 32-bit integer, cut toward zero. Past the range it is the
+// greatest or the least integer, and a NaN is 0, on every host: what an
+// AArch64 host's conversion gives. C++ leaves those undefined, and an x86
+// host gives 0x80000000 for all of them.
+inline int32_t to_int32(double f)
+{
+	if (!(f == f))
+		return 0;
+	if (f >= 2147483648.0)
+		return INT32_MAX;
+	if (f <= -2147483648.0)
+		return INT32_MIN;
+	return (int32_t)f;
+}
+
 // OpenGL's numbers for formats, types and errors
 enum {
 	COLOR_INDEX = 0x1900, STENCIL_INDEX = 0x1901, DEPTH_COMPONENT = 0x1902, RED = 0x1903, GREEN = 0x1904,
@@ -343,7 +358,7 @@ inline void unpack_value_row(const uint8_t *row, int w, uint32_t format, uint32_
 
 inline float clamp01(float x)
 {
-	return x < 0 ? 0 : x > 1 ? 1 : x;		// NaN gives 0
+	return x >= 0 ? (x > 1 ? 1 : x) : 0;		// NaN gives 0
 }
 
 // Colours through the transfer: scale and bias, the colour to colour maps
@@ -368,11 +383,14 @@ inline void transfer_colors(const Transfer &t, const Maps &maps, float *rgba, si
 		}
 }
 
-// An index through shift and offset
+// An index through shift and offset, in 32-bit arithmetic that wraps.
+// A shift counts modulo 32.
 inline int32_t shifted(const Transfer &t, float index)
 {
-	const int32_t i = (int32_t)index;
-	return (t.index_shift >= 0 ? (int32_t)((uint32_t)i << (t.index_shift & 31)) : i >> ((-t.index_shift) & 31)) + t.index_offset;
+	const int32_t i = to_int32(index);
+	const int32_t s = t.index_shift >= 0 ? (int32_t)((uint32_t)i << (t.index_shift & 31))
+		: i >> ((0u - (uint32_t)t.index_shift) & 31);
+	return (int32_t)((uint32_t)s + (uint32_t)t.index_offset);
 }
 
 // Colour indices into colours: shift and offset, then the index to colour
@@ -510,7 +528,7 @@ inline void pack_value_row(const float *value, int w, uint32_t format, uint32_t 
 		for (int x = 0; x < w; x++) {
 			const int bit = bit0 + x;
 			const uint8_t mask = (uint8_t)(1 << (lsb ? bit & 7 : 7 - (bit & 7)));
-			if ((int32_t)value[x] & 1)
+			if (to_int32(value[x]) & 1)
 				row[bit >> 3] |= mask;
 			else
 				row[bit >> 3] &= (uint8_t)~mask;
@@ -526,7 +544,7 @@ inline void pack_value_row(const float *value, int w, uint32_t format, uint32_t 
 			const float f = value[x];
 			memcpy(&bits, &f, 4);
 		} else
-			bits = (uint32_t)(int32_t)value[x];
+			bits = (uint32_t)to_int32(value[x]);
 		put_bytes(row, size, swap, bits);
 	}
 }

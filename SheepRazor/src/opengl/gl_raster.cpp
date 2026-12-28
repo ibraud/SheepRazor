@@ -256,7 +256,7 @@ static const float *raster_sum(const Context *c, const Env &env)
 float zoom_start(float pos, float z)
 {
 	if (z == 1)
-		return (float)(int)(pos + 0.5f);
+		return (float)gl_image::to_int32(pos + 0.5f);
 	return z > 0 ? pos + (0.5f - 1.0f / 32) : pos;
 }
 

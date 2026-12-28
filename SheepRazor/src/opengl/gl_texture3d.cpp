@@ -199,8 +199,10 @@ bool volume_ready(Context *, Texture &t)
 		return false;
 	if (t.min_filter == GL_NEAREST || t.min_filter == GL_LINEAR)
 		return true;
-	const int all = pyramid_levels(t.w, t.h, t.d), to_max = t.max_level - t.base_level + 1;
-	return t.levels == (all < to_max ? all : to_max);
+	// With a max level of 2^31 - 1 and a base level of 0 this is 2^31, past an int
+	const int all = pyramid_levels(t.w, t.h, t.d);
+	const long long to_max = (long long)t.max_level - t.base_level + 1;
+	return t.levels == (all < to_max ? all : (int)to_max);
 }
 
 // The guest's 3D image as 0xAARRGGBB in a base format: d images of w by h,

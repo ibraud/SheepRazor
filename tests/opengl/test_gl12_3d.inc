@@ -395,6 +395,11 @@ static void texture3d_drawing()
 	clear();
 	quad_r(0.125f);
 	check_pixel("all three levels: complete", 32, 24, 0xff0000);
+	C(glTexParameteri, GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0x7fffffff);
+	clear();
+	quad_r(0.125f);
+	check_pixel("...and with GL_TEXTURE_MAX_LEVEL 0x7fffffff", 32, 24, 0xff0000);
+	C(glTexParameteri, GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 1000);
 	// A level of the wrong size breaks it again
 	C(glTexImage3D, GL_TEXTURE_3D, 1, GL_RGBA, 2, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, volume(2, 2, 2, slice_colour));
 	clear();

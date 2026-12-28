@@ -312,6 +312,98 @@ static void value_cases()
 	expect_error("and glEnd is then outside glBegin: GL_INVALID_OPERATION", GL_INVALID_OPERATION);
 }
 
+// --- Numbers past an integer's range ---
+
+// A float or double made an integer that is past what 32 bits hold is the
+// greatest or the least integer there is, as on the PowerPC that Apple's
+// library ran on, and a NaN is 0 (0x80000000 there): on every host. C++
+// leaves those conversions undefined, and an x86 host's give 0x80000000
+// for all of them.
+static void range_cases()
+{
+	group = "numbers past an integer's range";
+	fresh();
+	C(glPixelTransferf, 0x0D12, 1e10f);				// GL_INDEX_SHIFT
+	check("an index shift of 1e10 is the greatest integer", get_int(0x0D12) == 0x7fffffff);
+	C(glPixelTransferf, 0x0D12, -1e10f);
+	check("...-1e10 the least", get_int(0x0D12) == (int)0x80000000);
+	C(glPixelTransferf, 0x0D12, (float)NAN);
+	check("...and a NaN 0", get_int(0x0D12) == 0);
+	C(glPixelTransferf, 0x0D13, 1e10f);				// GL_INDEX_OFFSET
+	check("an index offset of 1e10 is the greatest integer", get_int(0x0D13) == 0x7fffffff);
+	C(glPixelTransferi, 0x0D13, 0);
+	C(glPixelStoref, 0x0CF0, 1e10f);				// GL_UNPACK_SWAP_BYTES
+	check("glPixelStoref with 1e10 is on", get_int(0x0CF0) == 1);
+	C(glPixelStorei, 0x0CF0, 0);
+	C(glPixelMapfv, 0x0C71, 2, floats({1e10f, -1e10f}));	// GL_PIXEL_MAP_S_TO_S
+	C(glGetPixelMapuiv, 0x0C71, scratch);
+	check("a stencil map's values the same", ReadMacInt32(scratch) == 0x7fffffff && ReadMacInt32(scratch + 4) == 0x80000000);
+
+	// Stencil values: an index is masked to the stencil's 8 bits (4.3.1)
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 1);
+	C(glPixelStorei, 0x0D05, 1);					// GL_PACK_ALIGNMENT
+	C(glRasterPos2f, 0.0f, 0.0f);
+	C(glDrawPixels, 4, 1, GL_STENCIL_INDEX, GL_FLOAT, floats({1e10f, -1e10f, (float)NAN, 3.7f}));
+	expect_error("stencil values of 1e10, -1e10, a NaN and 3.7", 0);
+	C(glReadPixels, 32, 24, 4, 1, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, scratch);
+	check("are 0xff, 0, 0 and 3", ReadMacInt8(scratch) == 0xff && ReadMacInt8(scratch + 1) == 0 && ReadMacInt8(scratch + 2) == 0
+		&& ReadMacInt8(scratch + 3) == 3);
+	C(glPixelTransferi, 0x0D13, 0x7fffffff);
+	C(glReadPixels, 32, 24, 2, 1, GL_STENCIL_INDEX, GL_UNSIGNED_INT, scratch);
+	check("read back with an offset of 0x7fffffff: 0xff plus it is the 32-bit sum, through a float",
+		ReadMacInt32(scratch) == 0x80000100);
+	check("...and 0 plus it 0x7fffffff", ReadMacInt32(scratch + 4) == 0x7fffffff);
+	C(glPixelTransferi, 0x0D13, 0);
+	C(glPixelTransferf, 0x0D12, -1e10f);
+	C(glReadPixels, 35, 24, 1, 1, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, scratch);
+	check("a shift of the least integer moves nothing (its low 5 bits are 0)", ReadMacInt8(scratch) == 3);
+	C(glPixelTransferi, 0x0D12, 0);
+
+	// Texture levels
+	C(glTexParameterf, GL_TEXTURE_2D, 0x813D, 1e10f);	// GL_TEXTURE_MAX_LEVEL
+	C(glGetTexParameteriv, GL_TEXTURE_2D, 0x813D, scratch);
+	check("a max level of 1e10 is the greatest integer", ReadMacInt32(scratch) == 0x7fffffff);
+	C(glTexParameteri, GL_TEXTURE_2D, 0x813D, 0x7fffffff);
+	C(glGetTexParameteriv, GL_TEXTURE_2D, 0x813D, scratch);
+	check("...and so is one of 0x7fffffff", ReadMacInt32(scratch) == 0x7fffffff);
+	C(glTexParameterf, GL_TEXTURE_2D, 0x813D, (float)NAN);
+	expect_error("a max level of NaN is not below 0", 0);
+	C(glGetTexParameteriv, GL_TEXTURE_2D, 0x813D, scratch);
+	check("...and is 0", ReadMacInt32(scratch) == 0);
+	C(glTexParameteri, GL_TEXTURE_2D, 0x813D, 1000);
+	C(glTexParameterf, GL_TEXTURE_2D, 0x813A, -1e10f);	// GL_TEXTURE_MIN_LOD
+	C(glGetTexParameterfv, GL_TEXTURE_2D, 0x813A, scratch);
+	check("a least level of detail of -1e10 is kept", get_float(scratch) == -1e10f);
+	C(glTexParameterf, GL_TEXTURE_2D, 0x813A, -1000.0f);
+
+	// Fog, evaluators and the raster position
+	C(glFogf, 0x0B64, 1e10f);						// GL_FOG_END
+	check("a fog end of 1e10 is kept", get_f(0x0B64) == 1e10f);
+	check("...and as an integer is the greatest", get_int(0x0B64) == 0x7fffffff);
+	C(glFogf, 0x0B63, (float)NAN);					// GL_FOG_START
+	check("a fog start of NaN as an integer is 0", get_int(0x0B63) == 0);
+	C(glFogf, 0x0B63, 0.0f);
+	C(glFogf, 0x0B64, 1.0f);
+	C(glMap1f, 0x0D97, 0.0f, 1.0f, 3, 2, floats({1e10f, (float)NAN, -1e10f, 1.4f, 2.6f, -3.5f}));	// GL_MAP1_VERTEX_3
+	C(glGetMapiv, 0x0D97, 0x0A00, scratch);			// GL_COEFF
+	check("glGetMapiv rounds control points, and keeps those past the range in it",
+		(int32)ReadMacInt32(scratch) == 0x7fffffff && ReadMacInt32(scratch + 4) == 0 && ReadMacInt32(scratch + 8) == 0x80000000
+		&& ReadMacInt32(scratch + 12) == 1 && ReadMacInt32(scratch + 16) == 3 && (int32)ReadMacInt32(scratch + 20) == -3);
+	clear_to(0, 0, 0, 0);
+	C(glRasterPos2f, 0.0f, 0.0f);
+	C(glBitmap, 0, 0, 0.0f, 0.0f, 3e9f, 0.0f, bytes({0}));
+	check("glBitmap moves the raster position 3e9 on", get_f(0x0B07) == 32.0f + 3e9f);	// GL_CURRENT_RASTER_POSITION
+	C(glDrawPixels, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, bytes({255, 255, 255, 255}));
+	expect_pixel("a picture there is out of the window", 32, 24, 0x000000);
+	C(glRasterPos2f, 0.0f, 0.0f);
+	C(glDrawPixels, 1, 1, GL_RGBA, GL_FLOAT, floats({(float)NAN, 1.0f, (float)NAN, 1.0f}));
+	expect_pixel("a colour component of NaN is 0", 32, 24, 0x00ff00);
+	C(glPixelTransferf, 0x0D14, 0.5f);				// GL_RED_SCALE: the colours go through the transfer
+	C(glDrawPixels, 1, 1, GL_RGBA, GL_FLOAT, floats({(float)NAN, 1.0f, (float)NAN, 1.0f}));
+	expect_pixel("...through the pixel transfer too", 32, 24, 0x00ff00);
+	C(glPixelTransferf, 0x0D14, 1.0f);
+}
+
 // --- The raster position (2.12) ---
 
 static void raster_cases()
@@ -1075,6 +1167,7 @@ static void run_cases()
 	accum_cases();
 	query_cases();
 	value_cases();
+	range_cases();
 	raster_cases();
 	image_cases();
 	error_cases();
