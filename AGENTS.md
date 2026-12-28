@@ -331,6 +331,11 @@ taken to be working and is not put to sleep. `SS_IDLE_BUSY_USEC=N` in
 the environment sets that time in microseconds; 0 sleeps at every call,
 as before 2026-12-21. Compare with 0 when idle CPU rises or a program's
 frame rate drops.
+A wake-up that comes while the emulation thread is running (most do) is
+kept for the next such wait, which then returns at once. Two wake-ups
+before one wait count as one, and one that comes just before a wait is
+not lost (since 2026-12-27; `timer_unix.cpp`, `timer_windows.cpp`). The
+cost is at most one extra trip round the guest's idle loop per wait.
 
 | Feature | Prefs | Notes |
 |---|---|---|
