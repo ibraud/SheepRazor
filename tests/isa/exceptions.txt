@@ -14,13 +14,12 @@
 
 # Open faults that show on x86 hosts, where the baseline (recorded on
 # macos-arm64) is the one in the wrong or the code's result is undefined
-fctiw,fctiw[.] fp,fpx windows-x86/*,windows-x86_64/*,linux-x86_64/*,macos-x86_64/* Open fault in the baseline: without mathlib_lrint (arm64) the interpreter rounds ties away from zero; x86 rounds them to even, as PowerPC does
+fctiw,fctiw[.] fp,fpx windows-x86/*,windows-x86_64*/*,linux-x86_64*/*,macos-x86_64*/* Open fault in the baseline: without mathlib_lrint (arm64) the interpreter rounds ties away from zero; x86 rounds them to even, as PowerPC does
 
-# SSE2 (x86-64): the interpreter's floating point runs on SSE. The macOS
-# x86-64 results come from x86-64 hardware.
-# Windows x86-64 (MinGW-w64): its interpreter gives Linux's results on the rows
-# that name it.
-fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx linux-x86_64/*,windows-x86_64/*,macos-x86_64/* Open fault: mathlib_fmadd computes a*c+b without fma(), so the product is rounded first and the last bit can differ, and under a directed rounding an exact cancellation gives a zero where the fused remainder rounds to the other zero (on arm64 clang fuses it, so the baseline is right by accident)
+# x86-64 hosts named OS-x86_64-twice: no FMA3 (or SS_FMADD=twice), so the
+# multiply-adds round twice, kept for speed (fma() there makes them many
+# times slower); with FMA3, or SS_FMADD=libm, they round once and match
+fmadd*,fmsub*,fnmadd*,fnmsub* fp,fpx *-x86_64-twice/* Open fault, kept for speed: without FMA3 mathlib_fmadd rounds the product first, so the last bit can differ, and under a directed rounding an exact cancellation gives a zero where the fused remainder rounds to the other zero
 
 # x87 (32-bit x86): the interpreter's floating point runs on the x87 unit
 fdiv[.] fpx windows-x86/* Open fault: GCC divides on the x87 in 64-bit precision and then rounds the quotient to double, so it rounds twice: 0.5/(1-2^-53) gives 0.5, not 0.5+2^-53

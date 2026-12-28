@@ -3,6 +3,7 @@
  *  Code largely derived from GNU libc
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor: the x86-64 multiply-adds' way (FMA3 or not)
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -24,6 +25,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 
 /**
@@ -32,6 +34,34 @@
 
 #if defined(__i386__)
 #include "mathlib/mathlib-i386.cpp"
+#endif
+
+#if defined(__x86_64__) && defined(__GNUC__)
+#include <cpuid.h>
+
+// The way of the multiply-adds (mathlib-x86_64.hpp): FMA3 where the host
+// has it and the system keeps the AVX state, without which a VEX-encoded
+// instruction faults (CPUID 1: ECX bit 12 FMA, 27 OSXSAVE, 28 AVX; XCR0
+// bits 1 and 2, the XMM and YMM state); else rounded twice.
+// SS_FMADD=libm or SS_FMADD=twice in the environment picks one of the others.
+static int mathlib_check_fma(void)
+{
+	const char *e = getenv("SS_FMADD");
+	if (e && strcmp(e, "libm") == 0)
+		return MATHLIB_FMA_LIBM;
+	if (e && strcmp(e, "twice") == 0)
+		return MATHLIB_FMA_TWICE;
+	unsigned int a, b, c, d;
+	if (!__get_cpuid(1, &a, &b, &c, &d))
+		return MATHLIB_FMA_TWICE;
+	const unsigned int need = (1u << 12) | (1u << 27) | (1u << 28);
+	if ((c & need) != need)
+		return MATHLIB_FMA_TWICE;
+	unsigned int lo, hi;
+	__asm__ __volatile__ ("xgetbv" : "=a" (lo), "=d" (hi) : "c" (0));
+	return (lo & 6) == 6 ? MATHLIB_FMA_FMA3 : MATHLIB_FMA_TWICE;
+}
+int mathlib_fma_way = mathlib_check_fma();
 #endif
 
 

@@ -3548,6 +3548,10 @@ int isa_tester::main(const char *mode_name)
 	engine += "-arm64";
 #elif defined(__x86_64__)
 	engine += "-x86_64";
+	// Multiply-adds rounded twice (a host without FMA3, or SS_FMADD=twice):
+	// exceptions.txt names such a host apart
+	if (mathlib_fmadd_way() == MATHLIB_FMA_TWICE)
+		engine += "-twice";
 #elif defined(__i386__)
 	engine += "-x86";
 #else

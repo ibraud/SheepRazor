@@ -6065,9 +6065,12 @@ finds changes; it does not show which result is correct. The work is in
 - One baseline, recorded from the interpreter; host differences go in
   `tests/isa/exceptions.txt` with a reason: x87 precision and NaN rules,
   SSE's default NaN.
-- Found on x86, not yet changed: the interpreter's mathlib_fmadd (fmadd
-  and its kin) never calls fma(), so it rounds twice where clang does not
-  fuse it, as on x86 (vmaddfp calls fmaf since #24); GCC's x87 code rounds
+- Found on x86: the interpreter's mathlib_fmadd (fmadd and its kin)
+  never called fma(), so it rounded twice where clang does not fuse it,
+  as on x86 (vmaddfp calls fmaf since #24). Fixed on x86-64 hosts with
+  FMA3 (2026-12-27), in the interpreter and the dyngen JIT; without FMA3,
+  and on 32-bit x86, it still rounds twice, for speed (`SS_FMADD=libm`
+  rounds once there, slowly). GCC's x87 code rounds
   fdiv twice (64-bit precision, then double). op_cvt_fp2si converted to int64 unchecked,
   so vctsxs and vctuxs saturated large values low (fixed 2026-12-23). On Linux x86 the
   precompiled dyngen templates need real addressing (since 2026-12-22

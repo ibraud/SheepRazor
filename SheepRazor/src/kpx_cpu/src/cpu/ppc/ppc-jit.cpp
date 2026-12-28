@@ -32,6 +32,7 @@
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "cpu/ppc/ppc-operands.hpp"
 #include "utils/utils-cpuinfo.hpp"
+#include "mathlib/mathlib.hpp"
 #include "utils/utils-sentinel.hpp"
 
 // reg_T3 is a member of powerpc_dyngen exactly where there is no REG_T3
@@ -493,7 +494,8 @@ uint8 *powerpc_jit::gen_x86_jump_if_fpr_nan(int frD)
  *    instruction of the block, which leaves its own (keep_record false:
  *    powerpc_cpu::jit_fp_record_dead);
  *  - the operation, in double; a multiply-add as mathlib_fmadd has it on
- *    this host (the product is rounded, then the sum);
+ *    this host (on x86-64 rounded once with FMA3, else the product is
+ *    rounded, then the sum, as on 32-bit x86);
  *  - a test of the result: a normal number above the least ones, and for
  *    the single forms one that is not halfway between two singles and
  *    whose rounding to single is between 2^-125 and 2^127;
@@ -604,7 +606,8 @@ void powerpc_jit::gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ
 	// - A multiply-add's product here could raise host flags before an
 	//   invalid operation that VE makes leave them as they are (the other
 	//   operations raise only the host's invalid flag, which stands for
-	//   nothing, in such a case).
+	//   nothing, in such a case). FMA3 raises none for the product, but
+	//   takes the handler too.
 	// An enabled overflow or underflow (OE 0x40, UE 0x20) delivers an
 	// adjusted result, which the handler works out; the flags of a
 	// computation here would stand in the FPSCR for the adjusted one's, so
@@ -628,11 +631,31 @@ void powerpc_jit::gen_x86_fp_arith(int mnemo, int frD, int frX, int frY, int frZ
 		}
 	}
 	if (madd) {
-		// x * y +- z as mathlib_fmadd has it on this host: each step
-		// rounded to double on x86-64; on 32-bit x86 the compiler's x87
-		// code, which rounds the sum to double
+		// x * y +- z as mathlib_fmadd has it on this host: on x86-64
+		// rounded once, by the FMA3 instruction, or each step rounded to
+		// double where there is no FMA3 (ppc-translate.cpp leaves the
+		// multiply-adds to the handler when it does them with fma()); on
+		// 32-bit x86 the compiler's x87 code, which rounds the product to
+		// 64 bits and the sum to double
 #if defined(__x86_64__)
-		if (keep_record) {
+		assert(mathlib_fmadd_way() != MATHLIB_FMA_LIBM);
+		if (mathlib_fmadd_way() == MATHLIB_FMA_FMA3) {
+			// Three-byte VEX: 0F38 map, no register above xmm7; W1
+			// (double), 66, and vvvv the second source, inverted
+			if (keep_record) {
+				// vfmadd213sd %xmm2,%xmm1,%xmm0: xmm0 = xmm1 * xmm0 + xmm2 (vfmsub213sd: - xmm2)
+				emit_8(0xc4); emit_8(0xe2); emit_8(0xf1);
+				emit_8(kind == PPC_FP_MADD ? 0xa9 : 0xab); emit_8(0xc2);
+			}
+			else {
+				X86_FP_XM(0xf2, 0x10, 0, fx);		// movsd fx,%xmm0
+				X86_FP_XM(0xf2, 0x10, 2, fz);		// movsd fz,%xmm2
+				// vfmadd132sd fy,%xmm2,%xmm0: xmm0 = xmm0 * fy + xmm2 (vfmsub132sd: - xmm2)
+				emit_8(0xc4); emit_8(0xe2); emit_8(0xe9);
+				emit_8(kind == PPC_FP_MADD ? 0x99 : 0x9b); emit_8(0x85); emit_32(fy);
+			}
+		}
+		else if (keep_record) {
 			X86_FP_XX(0xf2, 0x59, 0, 1);		// mulsd %xmm1,%xmm0
 			X86_FP_XX(0xf2, kind == PPC_FP_MADD ? 0x58 : 0x5c, 0, 2);	// addsd %xmm2,%xmm0, or subsd
 		}
