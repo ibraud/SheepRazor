@@ -98,14 +98,6 @@ inline void *combine_slot(TexUnit &u, uint32 pname, bool &scale)
 	return NULL;
 }
 
-// How an image lies in the guest's memory: values per pixel, bytes per
-// value, per pixel and per row
-struct ImageRows {
-	int components, size, group;
-	uint32 row_bytes;
-};
-bool image_rows(const ClientAttribs &ca, int w, uint32 format, uint32 type, ImageRows &r);
-
 // gl_draw.cpp
 int units_available();						// The texture units the engine draws
 bool crossbar_available();					// Whether a combiner may take another unit's texture (ARB_texture_env_crossbar)

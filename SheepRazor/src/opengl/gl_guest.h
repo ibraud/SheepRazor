@@ -47,6 +47,17 @@ inline bool readable(uint32 addr, uint32 size)
 	return in_ram(addr, size) || in_blob(addr, size) || not_readable();
 }
 
+// Whether 'size' bytes from 'offset' past addr are readable(), where offset
+// and size may be as large as a guest's pixel storage makes them: an end at
+// 2^32 or beyond is not in the guest's memory (it would wrap)
+inline bool readable_at(uint32 addr, uint64 offset, uint64 size)
+{
+	const uint64 beyond = (uint64)1 << 32;
+	if (offset >= beyond || size >= beyond || addr + offset + size > beyond)
+		return not_readable();
+	return readable((uint32)(addr + offset), (uint32)size);
+}
+
 // The host address of guest memory the caller has checked with readable()
 inline uint8 *host_addr(uint32 addr)
 {

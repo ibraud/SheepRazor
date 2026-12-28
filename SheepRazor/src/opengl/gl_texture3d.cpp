@@ -212,11 +212,15 @@ static bool unpack_volume(Context *c, uint32 addr, int w, int h, int d, uint32 f
 {
 	const gl_image::Layout l = gl_image::layout(unpack_store(c->ca), w, h, format, type);
 	const uint32 rows = c->ca.unpack_image_height > 0 ? (uint32)c->ca.unpack_image_height : (uint32)h;
-	const uint32 image_bytes = l.row_bytes * rows;
+	const uint64 image_bytes = gl_image::extent_mul(l.row_bytes, rows);
 	out.resize((size_t)w * h * d);
 	std::vector<uint32> &one = c->pixels;
 	for (int k = 0; k < d; k++) {
-		if (!unpack_image(c, addr + ((uint32)c->ca.unpack_skip_images + k) * image_bytes, w, h, format, type, base, one))
+		// An image that would start at 2^32 or beyond is not the guest's
+		const uint64 at = gl_image::extent_mul((uint64)(uint32)c->ca.unpack_skip_images + k, image_bytes);
+		if (addr + at >= gl_image::BEYOND)
+			return not_readable();
+		if (!unpack_image(c, addr + (uint32)at, w, h, format, type, base, one))
 			return false;
 		memcpy(&out[(size_t)k * w * h], &one[0], (size_t)w * h * 4);
 	}
@@ -383,7 +387,7 @@ void get_tex_image_3d(Context *c, const Arg *a)
 	const uint32 base = texture_base_format(t.level_internal[level]);
 	const gl_image::Layout l = gl_image::layout(pack_store(c->ca), w, h, format, type);
 	const uint32 rows = c->ca.pack_image_height > 0 ? (uint32)c->ca.pack_image_height : (uint32)h;
-	const uint32 image_bytes = l.row_bytes * rows;
+	const uint64 image_bytes = gl_image::extent_mul(l.row_bytes, rows);
 	std::vector<float> &rgba = c->colors;
 	rgba.resize((size_t)w * h * 4);
 	for (int k = 0; k < d; k++) {
@@ -398,7 +402,12 @@ void get_tex_image_3d(Context *c, const Arg *a)
 			if (base == GL_LUMINANCE || base == GL_INTENSITY || base == GL_RGB)
 				p[3] = 1;
 		}
-		store_colors(c, &rgba[0], NULL, w, h, format, type, pixels + ((uint32)c->ca.pack_skip_images + k) * image_bytes, false);
+		const uint64 at = gl_image::extent_mul((uint64)(uint32)c->ca.pack_skip_images + k, image_bytes);
+		if (pixels + at >= gl_image::BEYOND) {
+			not_readable();
+			return;
+		}
+		store_colors(c, &rgba[0], NULL, w, h, format, type, pixels + (uint32)at, false);
 	}
 }
 

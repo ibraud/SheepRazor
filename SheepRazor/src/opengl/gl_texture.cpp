@@ -117,23 +117,6 @@ static int format_components(uint32 format)
 	return 0;
 }
 
-// How an image of a format and type lies in memory under the pixel storage.
-// False for a format or type that the quick path below does not read.
-bool image_rows(const ClientAttribs &ca, int w, uint32 format, uint32 type, ImageRows &r)
-{
-	r.components = format_components(format);
-	r.size = type_size(type);
-	if (r.components == 0 || r.size == 0 || type == GL_DOUBLE)
-		return false;
-	const int row_length = ca.unpack_row_length > 0 ? ca.unpack_row_length : w;
-	const int align = ca.unpack_alignment;
-	r.group = r.components * r.size;
-	r.row_bytes = row_length * r.group;
-	if (r.size < align)
-		r.row_bytes = (r.row_bytes + align - 1) / align * align;
-	return true;
-}
-
 // One pixel of an image of unsigned bytes as 0xAARRGGBB with what the
 // texture's base format keeps of it. OpenGL reads a byte v as v / 255,
 // which to8() turns back into v for every v, so the bytes go through as
@@ -192,8 +175,7 @@ static void base_pixels(const std::vector<float> &rgba, size_t pixels, uint32 fo
 bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out,
 	int dims)
 {
-	ImageRows rows;
-	if (type != GL_UNSIGNED_BYTE || !c->a.transfer.plain() || imaging_on(c) || !image_rows(c->ca, w, format, type, rows)) {
+	if (type != GL_UNSIGNED_BYTE || !c->a.transfer.plain() || imaging_on(c) || !format_components(format)) {
 		// Every other format and type, and the pixel transfer: by way of floats
 		if (!image_colors(c, addr, w, h, format, type, c->colors, dims))
 			return false;
@@ -201,16 +183,15 @@ bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 		return true;
 	}
 	// Unsigned bytes, which is what programs give
-	const int group = rows.group;
-	const uint32 row_bytes = rows.row_bytes;
-	const uint32 start = addr + c->ca.unpack_skip_rows * row_bytes + c->ca.unpack_skip_pixels * group;
-	if (!readable(start, (h - 1) * row_bytes + w * group))
+	const gl_image::Layout l = gl_image::layout(unpack_store(c->ca), w, h, format, type);
+	const int group = l.group;
+	if (!readable_at(addr, l.skip, l.bytes))
 		return false;
 
-	out.resize(w * h);
-	const uint8 *src = host_addr(start);
+	out.resize((size_t)w * h);
+	const uint8 *src = host_addr(addr + (uint32)l.skip);
 	for (int y = 0; y < h; y++) {
-		const uint8 *p = src + y * row_bytes;
+		const uint8 *p = src + (size_t)y * l.row_bytes;
 		for (int x = 0; x < w; x++, p += group)
 			out[y * w + x] = texel(p, format, base);
 	}

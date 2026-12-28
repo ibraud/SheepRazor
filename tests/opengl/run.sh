@@ -8,6 +8,9 @@
 # and the whole state machine with a pretend GPU (gl_*.cpp, test_state.cpp).
 # Then the state machine against the OpenGL 1.2.1 specification where Apple's
 # did less (test_spec_core.cpp, with the software GPU of soft_gpu.h).
+# Then the 1.2-era features, the texture environments, the imaging subset
+# and images that the pixel storage puts beyond the guest's memory
+# (test_gl12.cpp, test_texenv.cpp, test_imaging.cpp, test_extent.cpp).
 # Then the state machine's answers to the calls of tools/gl/oracle_cases.py
 # against those of Apple's OpenGL 1.2.4 (test_oracle.cpp, oracle_apple.txt,
 # oracle_exceptions.txt; needs Python 3).
@@ -64,6 +67,11 @@ c++ -std=c++11 -O1 -Wall -I. -I../../tools/gl/gltest -o "$out" test_texenv.cpp .
 # histogram, the minimum and maximum: test_imaging.cpp), the same way
 out="${TMPDIR:-/tmp}/opengl_test_imaging"
 c++ -std=c++11 -O1 -Wall -I. -I../../tools/gl/gltest -o "$out" test_imaging.cpp ../../SheepRazor/src/opengl/gl_*.cpp
+"$out"
+# Images the pixel storage puts beyond the guest's memory, which every call
+# must leave alone (test_extent.cpp), the same way
+out="${TMPDIR:-/tmp}/opengl_test_extent"
+c++ -std=c++11 -O1 -Wall -I. -I../../tools/gl/gltest -o "$out" test_extent.cpp ../../SheepRazor/src/opengl/gl_*.cpp
 "$out"
 out="${TMPDIR:-/tmp}/opengl_test_oracle"
 mkdir -p "$out.d"

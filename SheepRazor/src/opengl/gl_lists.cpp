@@ -250,8 +250,9 @@ static void record_image_3d(Context *c, DisplayList &L, Command &cmd, int f, con
 	if (!one)
 		return;
 	const gl_image::Layout l = gl_image::layout(unpack_store(ca), w, h, format, type);
-	const uint64 image_bytes = (uint64)l.row_bytes * (ca.unpack_image_height > 0 ? ca.unpack_image_height : h);
-	if (uint32 copy = copy_guest(L, a[last].u, ((uint64)ca.unpack_skip_images + d - 1) * image_bytes + one)) {
+	const uint64 image_bytes = gl_image::extent_mul(l.row_bytes, (uint32)(ca.unpack_image_height > 0 ? ca.unpack_image_height : h));
+	const uint64 before_last = gl_image::extent_mul((uint64)ca.unpack_skip_images + d - 1, image_bytes);
+	if (uint32 copy = copy_guest(L, a[last].u, gl_image::extent_add(before_last, one))) {
 		x[last].u = copy;
 		cmd.snap = (int)L.snaps.size();
 		L.snaps.push_back(c->ca);

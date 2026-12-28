@@ -81,6 +81,22 @@ uint32 image_error(uint32 format, uint32 type)
 	return gl_image::check(format, type);
 }
 
+// The most pixels a glReadPixels, glDrawPixels, glCopyPixels or glBitmap
+// works on: each is kept as floats and as a picture on the host, and w * h
+// stays far inside an int. 4096 by 4096, twice the widest viewport each way.
+const uint64 MOST_PIXELS = 1u << 24;
+
+// GL_OUT_OF_MEMORY for an image of more pixels (OpenGL 1.2.1, 2.5: the
+// state is then undefined, and nothing is drawn or written here)
+static bool too_many_pixels(Context *c, int w, int h)
+{
+	if ((uint64)w * h <= MOST_PIXELS)
+		return false;
+	Note("%d by %d pixels: more than the %u kept", w, h, (unsigned)MOST_PIXELS);
+	set_error(c, GL_OUT_OF_MEMORY);
+	return true;
+}
+
 // --- glReadPixels ---
 
 // Unsigned bytes of red, green, blue and alpha in one of three orders, with
@@ -90,17 +106,14 @@ static void read_bytes(Context *c, int x, int y, int w, int h, uint32 format, ui
 	std::vector<uint32> &pic = c->pixels;
 	if (!read_part(c, x, y, w, h))
 		return;
-	const int n = format == GL_RGB ? 3 : 4;
-	const int row_length = c->ca.pack_row_length > 0 ? c->ca.pack_row_length : w;
-	const int align = c->ca.pack_alignment;
-	const uint32 row_bytes = (row_length * n + align - 1) / align * align;
-	const uint32 start = dst + c->ca.pack_skip_rows * row_bytes + c->ca.pack_skip_pixels * n;
-	if (!readable(start, (h - 1) * row_bytes + w * n))
+	const gl_image::Layout l = gl_image::layout(pack_store(c->ca), w, h, format, GL_UNSIGNED_BYTE);
+	const int n = l.group;
+	if (!readable_at(dst, l.skip, l.bytes))
 		return;
-	uint8 *out = host_addr(start);
+	uint8 *out = host_addr(dst + (uint32)l.skip);
 	for (int j = 0; j < h; j++) {
 		const int gy = y + j;
-		uint8 *p = out + j * row_bytes;
+		uint8 *p = out + (size_t)j * l.row_bytes;
 		for (int i = 0; i < w; i++, p += n) {
 			const int gx = x + i;
 			if (gx < 0 || gy < 0 || gx >= c->w || gy >= c->h)
@@ -136,7 +149,7 @@ static void read_pixels(Context *c, const Arg *a)
 		set_error(c, GL_INVALID_OPERATION);
 		return;
 	}
-	if (!c->target || w == 0 || h == 0 || dst == 0)
+	if (!c->target || w == 0 || h == 0 || dst == 0 || too_many_pixels(c, w, h))
 		return;
 	if (format == GL_STENCIL_INDEX || format == GL_DEPTH_COMPONENT) {
 		std::vector<float> &values = c->values;
@@ -471,7 +484,8 @@ static void draw_pixels(Context *c, const Arg *a)
 		set_error(c, GL_INVALID_OPERATION);
 		return;
 	}
-	if (!c->target || c->list_mode == GL_COMPILE || w == 0 || h == 0 || !c->a.raster_valid || pixels == 0)
+	if (!c->target || c->list_mode == GL_COMPILE || w == 0 || h == 0 || !c->a.raster_valid || pixels == 0
+		|| too_many_pixels(c, w, h))
 		return;
 	if (format == GL_STENCIL_INDEX || format == GL_DEPTH_COMPONENT) {
 		if (image_values(c, pixels, w, h, format, type, c->values))
@@ -482,17 +496,14 @@ static void draw_pixels(Context *c, const Arg *a)
 	std::vector<uint32> &image = c->pixels;
 	const int bytes = gl_pixels::raster_pixel_bytes(format, type);
 	if (bytes && c->a.transfer.plain() && !imaging_on(c) && !(c->ca.unpack_swap && type != GL_UNSIGNED_BYTE)) {
-		// The common ones, without the floats
-		const int row_length = c->ca.unpack_row_length > 0 ? c->ca.unpack_row_length : w;
-		const uint32 align = c->ca.unpack_alignment;
-		uint32 row_bytes = (uint32)row_length * bytes;
-		if ((type == GL_UNSIGNED_BYTE ? 1u : 2u) < align)
-			row_bytes = (row_bytes + align - 1) / align * align;
-		const uint32 start = pixels + c->ca.unpack_skip_rows * row_bytes + c->ca.unpack_skip_pixels * bytes;
-		if (!readable(start, (h - 1) * row_bytes + w * bytes))
+		// The common ones, without the floats. A pixel is a group of the
+		// layout: three or four bytes, or one 16-bit value.
+		const gl_image::Layout l = gl_image::layout(unpack_store(c->ca), w, h, format, type);
+		if (!readable_at(pixels, l.skip, l.bytes))
 			return;
 		image.resize((size_t)w * h);
-		gl_pixels::raster_unpack(host_addr(start), w, h, row_bytes, format, type, false, &image[0]);
+		// Rows are less than 2^32 bytes apart where there is more than one
+		gl_pixels::raster_unpack(host_addr(pixels + (uint32)l.skip), w, h, (uint32)l.row_bytes, format, type, false, &image[0]);
 	} else {
 		// The whole pixel transfer; w and h are what convolution leaves
 		if (!image_colors(c, pixels, w, h, format, type, c->colors, 2))
@@ -522,7 +533,8 @@ static void copy_pixels(Context *c, const Arg *a)
 		set_error(c, GL_INVALID_OPERATION);
 		return;
 	}
-	if (!c->target || c->list_mode == GL_COMPILE || w == 0 || h == 0 || !c->a.raster_valid)
+	if (!c->target || c->list_mode == GL_COMPILE || w == 0 || h == 0 || !c->a.raster_valid
+		|| too_many_pixels(c, w, h))
 		return;
 	if (type != px::COLOR) {
 		std::vector<float> values;
@@ -564,20 +576,19 @@ static bool alpha_passes(const gpu::State &s, float alpha)
 // colour with the raster alpha, so the guest's blending applies as it does
 // to any fragment. Where a bit is clear the shader discards it, and the
 // guest's alpha test is decided once here, as the raster alpha is the same
-// for every fragment. False if the pixel storage makes the call an error.
+// for every fragment. False if the pixel storage or the size makes the call
+// an error.
 static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint32 bitmap)
 {
 	if (c->ca.unpack_row_length < 0 || c->ca.unpack_skip_rows < 0 || c->ca.unpack_skip_pixels < 0) {
 		set_error(c, GL_INVALID_VALUE);
 		return false;
 	}
-	const int row_length = c->ca.unpack_row_length > 0 ? c->ca.unpack_row_length : w;
-	const uint32 align = c->ca.unpack_alignment;
-	const uint32 row_bytes = ((row_length + 7) / 8 + align - 1) / align * align;
-	const int skip = c->ca.unpack_skip_pixels;
-	const uint32 start = bitmap + c->ca.unpack_skip_rows * row_bytes;
-	if (!readable(start, (h - 1) * row_bytes + (skip + w + 7) / 8))
+	const gl_image::Layout l = gl_image::layout(unpack_store(c->ca), w, h, GL_COLOR_INDEX, px::BITMAP);
+	if (!readable_at(bitmap, l.skip, l.bytes))
 		return true;
+	if (too_many_pixels(c, w, h))
+		return false;
 	gpu::State s;
 	Env env;
 	const float ra = c->a.raster_color[3];
@@ -587,10 +598,12 @@ static bool bitmap_draw(Context *c, int w, int h, float xorig, float yorig, uint
 	if (plain && !alpha_passes(s, ra))
 		return true;
 
-	std::vector<uint8> cov(w * h);
-	gl_pixels::bitmap_unpack(host_addr(start), w, h, row_bytes, skip, c->ca.unpack_lsb, &cov[0]);
-	std::vector<uint32> image(w * h);
-	for (int i = 0; i < w * h; i++)
+	const size_t pixels = (size_t)w * h;
+	std::vector<uint8> cov(pixels);
+	// Rows are less than 2^32 bytes apart where there is more than one
+	gl_pixels::bitmap_unpack(host_addr(bitmap + (uint32)l.skip), w, h, (uint32)l.row_bytes, l.bit0, c->ca.unpack_lsb, &cov[0]);
+	std::vector<uint32> image(pixels);
+	for (size_t i = 0; i < pixels; i++)
 		image[i] = cov[i] ? 0xffffffffu : 0x00ffffffu;
 	PicturePlace at;
 	const bool placed = !plain && picture_place(c, w, h, &image[0], at);

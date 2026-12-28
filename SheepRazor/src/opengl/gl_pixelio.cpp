@@ -91,9 +91,9 @@ bool image_colors(Context *c, uint32 addr, int &w, int &h, uint32 format, uint32
 {
 	const gl_image::Store st = unpack_store(c->ca);
 	const gl_image::Layout l = gl_image::layout(st, w, h, format, type);
-	if (!readable(addr + l.skip, l.bytes))
+	if (!readable_at(addr, l.skip, l.bytes))
 		return false;
-	const uint8 *src = host_addr(addr + l.skip);
+	const uint8 *src = host_addr(addr + (uint32)l.skip);
 	const size_t pixels = (size_t)w * h;
 	rgba.resize(pixels * 4);
 	if (format == GL_COLOR_INDEX) {
@@ -115,9 +115,9 @@ bool image_values(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 {
 	const gl_image::Store st = unpack_store(c->ca);
 	const gl_image::Layout l = gl_image::layout(st, w, h, format, type);
-	if (!readable(addr + l.skip, l.bytes))
+	if (!readable_at(addr, l.skip, l.bytes))
 		return false;
-	const uint8 *src = host_addr(addr + l.skip);
+	const uint8 *src = host_addr(addr + (uint32)l.skip);
 	const size_t pixels = (size_t)w * h;
 	values.resize(pixels);
 	for (int y = 0; y < h; y++)
@@ -139,9 +139,9 @@ bool store_colors(Context *c, float *rgba, const uint8 *written, int w, int h, u
 {
 	const gl_image::Store st = pack_store(c->ca);
 	const gl_image::Layout l = gl_image::layout(st, w, h, format, type);
-	if (!readable(addr + l.skip, l.bytes))
+	if (!readable_at(addr, l.skip, l.bytes))
 		return false;
-	uint8 *dst = host_addr(addr + l.skip);
+	uint8 *dst = host_addr(addr + (uint32)l.skip);
 	if (transfer)
 		gl_image::transfer_colors(c->a.transfer, c->maps, rgba, (size_t)w * h);
 	for (int y = 0; y < h; y++) {
@@ -171,9 +171,9 @@ bool store_values(Context *c, float *values, int w, int h, uint32 format, uint32
 {
 	const gl_image::Store st = pack_store(c->ca);
 	const gl_image::Layout l = gl_image::layout(st, w, h, format, type);
-	if (!readable(addr + l.skip, l.bytes))
+	if (!readable_at(addr, l.skip, l.bytes))
 		return false;
-	uint8 *dst = host_addr(addr + l.skip);
+	uint8 *dst = host_addr(addr + (uint32)l.skip);
 	if (format == GL_DEPTH_COMPONENT)
 		gl_image::transfer_depth(c->a.transfer, values, (size_t)w * h);
 	else
@@ -353,7 +353,7 @@ static uint32 on_GetPixelMap(Context *c, int f, const Arg *a)
 static bool stipple_layout(const gl_image::Store &st, uint32 addr, gl_image::Layout &l)
 {
 	l = gl_image::layout(st, 32, 32, GL_COLOR_INDEX, px::BITMAP);
-	return addr != 0 && readable(addr + l.skip, l.bytes);
+	return addr != 0 && readable_at(addr, l.skip, l.bytes);
 }
 
 // glPolygonStipple: kept as 32 rows of 4 bytes, the left bit the most significant
@@ -363,7 +363,7 @@ static uint32 on_PolygonStipple(Context *c, int, const Arg *a)
 	gl_image::Layout l;
 	if (!stipple_layout(st, a[0].u, l))
 		return 0;
-	const uint8 *src = host_addr(a[0].u + l.skip);
+	const uint8 *src = host_addr(a[0].u + (uint32)l.skip);
 	float bits[32];
 	for (int y = 0; y < 32; y++) {
 		gl_image::unpack_value_row(src + (size_t)y * l.row_bytes, 32, GL_COLOR_INDEX, px::BITMAP, false, st.lsb, l.bit0, bits);
@@ -380,7 +380,7 @@ static uint32 on_GetPolygonStipple(Context *c, int, const Arg *a)
 	gl_image::Layout l;
 	if (!stipple_layout(st, a[0].u, l))
 		return 0;
-	uint8 *dst = host_addr(a[0].u + l.skip);
+	uint8 *dst = host_addr(a[0].u + (uint32)l.skip);
 	float bits[32];
 	for (int y = 0; y < 32; y++) {
 		for (int x = 0; x < 32; x++)
