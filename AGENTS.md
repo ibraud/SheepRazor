@@ -915,6 +915,22 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   read-back buffer before it is written into the guest frame, as before;
   by default it is written from that buffer. Compare when a window shows a
   wrong picture.
+- The GPU pipelines of the states most programs draw first (21 of them:
+  OpenGL's and RAVE's usual depth tests and blends, glDrawPixels and
+  glBitmap, the stencil states) are made ahead, on a low-priority thread
+  of their own ("GPU pipelines"), when the GPU device is made: at a
+  program's first OpenGL or RAVE use, not at the guest's start. A first
+  draw in one of those states then finds its pipeline made, instead of
+  waiting 10 to 60 ms for the driver to compile it on a cold cache; a
+  draw that comes first waits for the pipeline the thread is making, or
+  makes it itself, and is no worse off. At exit the thread starts no
+  more and is waited for, at most a second. `GL_PREWARM=0` (it covers
+  RAVE too) makes each pipeline at its
+  first draw, as before; `GL_PREWARM=log` writes to standard error each
+  pipeline made ahead or by its draw, with the time it took, and the
+  totals (`GL_PREWARM=0,log` the same with the thread off). Compare with
+  `GL_PREWARM=0` when a first frame draws wrong. A pipeline the thread
+  fails to make is logged and made again at its draw.
 - If a guest program reports that OpenGL is missing, check four things: is
   `opengl` on, is our library in Extensions, is Apple's still there, and
   does standard error say anything? `OpenGL: refused the guest's
@@ -991,7 +1007,13 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   op, the stipple and polygon smoothing), which `gltest bench` does not
   see: run it before and after
   a change to the fragment shader, on a Mac and on a Linux host, whose
-  drivers charge most for a larger shader.
+  drivers charge most for a larger shader. `gltest first [WAIT_MS]`
+  times the first draw in each of nine common states against the same
+  draw again, WAIT_MS after the context is made (as a program's own
+  start-up would): run it with `GL_PREWARM=log` and `GL_PREWARM=0,log`.
+  The driver keeps what it compiled from one run to the next (NVIDIA's
+  by the program's name, Mesa's unless `MESA_SHADER_CACHE_DISABLE=true`),
+  so run a copy under a new name to see a cold cache.
 - `tools/gl/glbench.py` times each OpenGL call inside a guest. `gltest
   bench` times the host library's share of one fixed frame, with no
   emulator, and is the tool for a change inside `gl_*.cpp`; `glbench.py`

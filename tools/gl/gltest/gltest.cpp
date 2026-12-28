@@ -26,6 +26,10 @@
  *  "gltest early" draws only the texture environments' cases, straight
  *  after the context was made: the combiners' shader may still be in the
  *  making then, and the draws wait for it.
+ *  "gltest first [WAIT_MS]" times the first draw in each of a few common
+ *  states against the same draw again, WAIT_MS (default 0) after the
+ *  context was made: a first draw whose pipeline was not made ahead waits
+ *  for the driver to make it (GL_PREWARM=0 turns that off).
  *
  *  GL_LOG=file traces the calls as in the emulator. GLTEST_PICTURES=folder
  *  saves what the floor tests drew there, as PPM files.
@@ -3360,6 +3364,72 @@ static void waits_bench(uint32 ctx, int calls)
 	C(glDrawBuffer, GL_BACK);
 }
 
+// "gltest first [WAIT_MS]": the first draw in each of a few states, timed
+// from the call to glFinish's return, against the least of five more in
+// that state. A first draw makes the state's GPU pipeline unless it was
+// made ahead (gpu_sdl.cpp, GL_PREWARM). The driver may keep what it
+// compiled for a program from one run to the next (NVIDIA's do, by the
+// program's name): a copy under a name not run before shows what a user
+// meets the first time. WAIT_MS passes between the context's making and the
+// first draw, as a program's own start-up would.
+static void first_draws(int wait_ms)
+{
+	enum { GL_ZERO = 0, GL_ONE = 1, GL_ONE_MINUS_DST_COLOR = 0x307 };
+	static const struct {
+		const char *name;
+		bool depth, mask, blend, picture;
+		uint32 func, src, dst;
+	} cases[] = {
+		{"plain", false, true, false, false, 0, 0, 0},
+		{"glDrawPixels", false, true, false, true, 0, 0, 0},
+		{"depth LEQUAL", true, true, false, false, GL_LEQUAL, 0, 0},
+		{"depth LESS", true, true, false, false, GL_LESS, 0, 0},
+		{"blend SRC_ALPHA", false, true, true, false, 0, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA},
+		{"depth LEQUAL, no write, blend SRC_ALPHA", true, false, true, false, GL_LEQUAL, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA},
+		{"depth LEQUAL, no write, blend ONE ONE", true, false, true, false, GL_LEQUAL, GL_ONE, GL_ONE},
+		{"no depth, no write, blend SRC_ALPHA", false, false, true, false, 0, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA},
+		{"blend ONE_MINUS_DST_COLOR ZERO (not made ahead)", false, true, true, false, 0, GL_ONE_MINUS_DST_COLOR, GL_ZERO},
+	};
+	SDL_Delay(wait_ms);
+	reset_state();
+	C(glMatrixMode, GL_PROJECTION); C(glLoadIdentity);
+	C(glOrtho, 0, 64, 0, 64, -1, 1);
+	C(glMatrixMode, GL_MODELVIEW); C(glLoadIdentity);
+	C(glPixelStorei, GL_UNPACK_ALIGNMENT, 4);
+	const uint32 img = put_bytes({255, 0, 0, 255,  0, 255, 0, 255,   0, 0, 255, 255,  255, 255, 255, 255});
+	double firsts = 0;
+	for (const auto &c : cases) {
+		if (c.depth) {
+			C(glEnable, GL_DEPTH_TEST);
+			C(glDepthFunc, c.func);
+		} else
+			C(glDisable, GL_DEPTH_TEST);
+		C(glDepthMask, c.mask ? 1 : 0);
+		if (c.blend) {
+			C(glEnable, GL_BLEND);
+			C(glBlendFunc, c.src, c.dst);
+		} else
+			C(glDisable, GL_BLEND);
+		double t[6];
+		for (int r = 0; r < 6; r++) {
+			const double t0 = now_ms();
+			if (c.picture) {
+				C(glRasterPos2i, 4 + r, 4);
+				C(glDrawPixels, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, img);
+			} else
+				quad(4 + r, 4, 20 + r, 20, 0);
+			C(glFinish);
+			t[r] = now_ms() - t0;
+		}
+		const double then = *std::min_element(t + 1, t + 6);
+		firsts += t[0];
+		printf("first %s: %.2f ms (then %.2f ms)\n", c.name, t[0], then);
+	}
+	printf("first draws: %.2f ms in all\n", firsts);
+	C(glDepthMask, 1);
+	reset_state();
+}
+
 int main(int argc, char **argv)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -3424,6 +3494,11 @@ int main(int argc, char **argv)
 	// (gpu::PrepareCombiners): those draws must wait for it and come out right
 	if (argc > 1 && strcmp(argv[1], "early") == 0) {
 		texenv_tests(ctx);
+		printf("%d of %d checks failed\n", failures, checks);
+		return failures ? 1 : 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "first") == 0) {
+		first_draws(argc > 2 ? atoi(argv[2]) : 0);
 		printf("%d of %d checks failed\n", failures, checks);
 		return failures ? 1 : 0;
 	}
