@@ -1026,9 +1026,29 @@ SRBench's mandel takes 17.6% less time on Apple silicon (its total
 6 rounds). The scalar FP loop runs 8.9% and 2.3% faster. Letting the
 operation read D0 itself, with the record's copy off its chain, gained
 more on Apple silicon and lost 1.5% on the Pi, and was not taken.
-`SS_JIT_FP_FORWARD=0` restores the old code. Next: why the Pi does not
-gain; more of the FPRs in host registers, kept across moves, loads and
-stores.
+`SS_JIT_FP_FORWARD=0` restores the old code. Why the Pi does not gain:
+the next entry.
+
+**The forwarded FP operand read in place, and the FPSCR in a host
+register: tried, not taken** (`perf/a64-fp-forward-2`, kept local,
+2026-12-27). The operation read the forwarded result where it was, in D0
+or D4 by turns, with no copy: SRBench's mandel took 4.1% less time on
+Apple silicon (its total 2.0%) and 2.2% more on the Pi (its total 1.1%),
+6 rounds each. With no forwarding at all (`SS_JIT_FP_FORWARD=0`) the
+Pi's mandel takes 1.3% less time than main's, though its scalar FP loop,
+one long chain, runs 2.2% slower. A form per host was declined: more
+risk and testing than the Mac's gain is worth. On the Pi's Cortex-A76,
+eight dependent fmul in the JIT's sequence take 12.1 cycles each with the
+operand loaded, 7.9 with main's copy, 7.8 read in place, and 7.7 with the
+FPSCR also kept in a register, at 2.8 to 2.95 instructions a cycle with
+few back-end stalls: past main's copy the bound is the number of
+instructions, not the operand's or the FPSCR's chain. A guess at why no
+forwarding wins there: mandel's chains are short, so the A76 hides the
+reload of a just-stored FPR, and what forwarding adds costs issue slots;
+it does not explain why reading in place, with fewer instructions than
+main, loses (code layout alone moves the Pi by about 1%). So the FPSCR in
+a register was not built, and more FPRs kept in host registers is not
+pursued.
 
 **The AArch64 JIT's block report and the guest's FP flags**
 (`fix/a64-jit-report-host-flags`, 2026-12-27). The report the JIT
