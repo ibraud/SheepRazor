@@ -132,8 +132,9 @@ void AddPrefsDefaults(void)
 	// has no default here: the build sets it where the prefs do not.
 	PrefsAddBool("ignoreillegal", true);
 
-#if USE_JIT
-	// JIT compiler specific options
+#if USE_JIT || USE_AARCH64_JIT
+	// JIT compiler specific options: on wherever this build has a JIT
+	// (the dyngen JIT on x86 hosts, the AArch64 JIT on AArch64 hosts)
 	PrefsAddBool("jit", true);
 #else
 	PrefsAddBool("jit", false);
