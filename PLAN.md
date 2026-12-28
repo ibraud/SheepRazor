@@ -1278,9 +1278,27 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     starts), and launches the updater.
   - In a stall the guest acks both and never closes, and the Engine stays
     among the current programs, with the guest's clock running, for 10
-    minutes and more. A 1.5 s Time Manager task is inserted and removed
-    some 120 times and never runs out: a timed wait cut short again and
-    again. What cuts it short is not known.
+    minutes and more. The Engine's 1.5 s is its own count of ticks
+    (2026-12-27), and in a stall its 85 ms Time Manager task runs some
+    1,200 times and is never removed. The 1.5 s task inserted and
+    removed again and again is the Finder's, while the shut-down waits.
+    The timers run on time and the ticks keep step with the host's clock.
+    The guest's TCP has the 7 bytes and the close, and acks them; the
+    Engine is not told.
+  - Reproduced without the internet (2026-12-27, scratch tools): a
+    stand-in server on loopback, with the host date set so that the
+    Engine makes its check. A server that never answers stalls every
+    start, and the Engine still waits after 300 s. One that answers
+    stalls about 2 starts in 100, whatever the gap between the 7 bytes
+    and the close, with a reset in place of the close, and when the
+    answer comes 20 or 45 s late (1 in 20). The 7 bytes and the close
+    reach the guest alike in stalls and good starts (one or two receive
+    interrupts, each taken at once), and no pseudo-kernel software
+    interrupt is lost. #120 (the idle wait's lost wake-up) did not
+    change the rate. With 13 to 17 emulators on the test host's 8 cores it
+    stalled 9 starts in 72, and 0 in 68 with `idlewait false` taking
+    turns with them in the same runs: a lead, against the "not the
+    cause" below, to be checked.
   - Not the cause (on the Intel Linux test host, 2026-12-25): the guest's speed (1 stall
     in 56 starts each with the dyngen JIT, with `jit false` and with
     the guest slowed by 40%); `idlewait`; keys at the close (stalls
