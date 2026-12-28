@@ -4,7 +4,8 @@ macfile.py), the generators' output byte for byte (tools/gamepad/mkdriver.py,
 tools/srmodes/mksrmodes.py, tools/rave/mkplugin.py, tools/gl/mkgllib.py and
 mkgltest.py, tools/qd/mkqdtest.py, tools/dsp/mkdsptest.py,
 tools/jitbench/mkbench.py, tools/timer/mktmtest.py) and the instruction checkers' verdicts on a
-saved dump (tests/isa/altivec_fp.py, fp_estimate.py, fp_adjusted.py).
+saved dump (tests/isa/altivec_fp.py, fp_estimate.py, fp_adjusted.py), and
+fp_adjusted.py's on the rows of isa_test.inc's fp-adjusted set.
 
     python3 -I tests/tools/test_tools.py
 
@@ -502,6 +503,27 @@ class Checkers(unittest.TestCase):
             rows, faults, shown = fp_adjusted.check_dump(fp_adjusted.read_cases(wrong))
             self.assertEqual(faults, 1, old)
             self.assertIn(" jit: ", shown[0])
+
+    def test_adjusted_rows(self):
+        """fp_adjusted.py --rows: every row of isa_test.inc's fp-adjusted set
+        wants the PEM's result and FPSCR; a row of each table with its FPSCR
+        changed is a fault (a zero-addend row twice, for +0 and -0 in frB)"""
+        path = os.path.join(ROOT, "SheepRazor", "src", "kpx_cpu", "isa_test.inc")
+        with open(path) as f:
+            text = f.read()
+        rows = fp_adjusted.read_rows(text)
+        self.assertGreater(len(rows), 200)
+        self.assertEqual(fp_adjusted.check_rows(rows), [])
+        self.assertTrue(any(r[0].endswith(", frB -0") and r[4] == fp_adjusted.SIGN for r in rows))
+        status, out, err = run_checker(fp_adjusted, ["fp_adjusted", "--rows", path])
+        self.assertEqual((status, err), (0, ""))
+        for old, new, faults in (("0x24b0000000000000ULL, 0xd0004040, \"fmul 2^1100\"",
+                                  "0x24b0000000000000ULL, 0xd0024040, \"fmul 2^1100\"", 1),
+                                 ("{ 0xd0004040, 0xd0004041, 0xd0004042, 0xd0004043 }, \"fmadd 2^1000*2^100, exact\"",
+                                  "{ 0xd2024040, 0xd0004041, 0xd0004042, 0xd0004043 }, \"fmadd 2^1000*2^100, exact\"", 2)):
+            self.assertEqual(text.count(old), 1, old)
+            bad = fp_adjusted.check_rows(fp_adjusted.read_rows(text.replace(old, new)))
+            self.assertEqual(len(bad), faults, old)
 
     def test_adjusted_exceptions(self):
         """A wrong result on a line exceptions.txt excepts for the dump's host

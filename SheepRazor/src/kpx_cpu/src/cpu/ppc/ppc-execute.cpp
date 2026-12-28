@@ -703,7 +703,8 @@ static double fp_round_24(double x)
 // below the result's last rounding place: the larger term is a multiple
 // of 2^(e-106) (a product) or 2^(e-53), the result's rounding places are
 // multiples of 2^(e-56) or coarser, and the addend's stand-in, 2^(e-120)
-// or 2^(e-140), lies between the same two of them as the addend does.
+// or 2^(e-140), lies between the same two of them as the addend does. A
+// zero addend has no stand-in: the exact result is then the product alone.
 static double __attribute__((noinline)) fp_scaled_compute(uint32 kind, int k, double a, double b, double c)
 {
 	int ea, eb;
@@ -739,7 +740,7 @@ static double __attribute__((noinline)) fp_scaled_compute(uint32 kind, int k, do
 		volatile double vc = c;
 		if (p == -5000)
 			r = sub ? -ldexp(vc, k) : ldexp(vc, k);
-		else if (e < p - 140)
+		else if (e < p - 140 && c != 0)
 			r = sub ? mathlib_fmsub(ma, ldexp(mb, p + k), copysign(ldexp(1.0, p + k - 140), vc))
 					: mathlib_fmadd(ma, ldexp(mb, p + k), copysign(ldexp(1.0, p + k - 140), vc));
 		else if (p < e - 140) {

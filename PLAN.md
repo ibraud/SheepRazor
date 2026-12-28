@@ -5967,6 +5967,11 @@ finds changes; it does not show which result is correct. The work is in
   changed, 61 cases in all; `fp-adjusted` and `tests/isa/fp_adjusted.py`
   check them. Not changed:
   fres and frsqrte, and `SS_JIT_FP_INLINE=0`'s precompiled ops.
+- Fixed (2026-12-27): the fmadd family with an addend of ±0 and a product
+  that overflows with OE set or is tiny with UE set rounded a stand-in
+  addend in, which set XX and FI on exact products and moved ties and
+  directed roundings by an ulp. Now the product alone is rounded once;
+  `fp-adjusted` has 32 rows of it, each with +0 and -0 in all four modes.
 - Done (2026-12-27): the interpreter no longer tests OE and UE at each FP
   operation. Blocks decoded while both are clear get handlers without the
   test; setting either drops the decoded blocks (`fp_enables_set` in
