@@ -270,10 +270,12 @@ disk there. Desktop mode (Ctrl-F2) is on macOS only.
 ```
 
 There is no settings window; edit `prefs` by hand. Use a window
-(`screen win/1024/768`): seamless mode has not been tried on Linux. On
-arm64, the JIT is on by default (`jit false` turns it off). With the x86-64 download keep
-`jit false`: it is built so that it needs no system setting changed, and
-the x86 JIT does not run that way. `truncate -s 1G disk.hfv` makes the
+(`screen win/1024/768`): seamless mode has not been tried on Linux. The
+JIT is on by default on arm64 and on x86-64 (`jit false` turns it off). The
+x86-64 download maps the guest's memory 64 KB up, which a stock kernel
+allows, and the same source booted Mac OS 9.0.4 and 9.2.2 with and without
+the JIT on Arch Linux and on WSL2 Ubuntu (2026-12-22); the download as
+shipped has not started a guest. `truncate -s 1G disk.hfv` makes the
 blank disk, and your distribution's hfsutils, if it has one, the rest.
 
 ### 4. The 3D extensions

@@ -1342,8 +1342,8 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     Process Manager calls and results match a good run's.
   - Suspected: the installer waits for the Engine to have run for a tick,
     and with the JIT the Engine's start-up and each of its wake-ups end
-    inside one tick. For a NewWorld install, use `jit false` (or
-    `SS_DISABLE_JIT_CHAIN=1`).
+    inside one tick. Until `fix/pk-active-time` (next), a NewWorld
+    install needed `jit false` (or `SS_DISABLE_JIT_CHAIN=1`).
   - `fix/pk-active-time` (2026-12-26): GetProcessInformation answers
     processActiveTime from the host time of each process's turns, at
     least the guest's count (`pm_active.cpp`; `SS_PM_ACTIVE_HOST=0`
