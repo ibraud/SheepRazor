@@ -120,9 +120,9 @@ opengl true
 - `ramsize` is in bytes: 256 MB here.
 - `screen seamless` shows each guest window as its own window on the Mac.
   Ctrl-F2 shows the whole guest screen and switches back.
-- `jit true` turns on the JIT, which is off by default: the AArch64 one
-  on Apple silicon and on Linux on arm64, the x86 one on Intel Macs and on
-  Windows.
+- The JIT is on by default where it is built in: the x86 one (dyngen) on
+  Intel Macs, Windows and Linux on x86-64. On Apple silicon and on Linux on
+  arm64 the AArch64 JIT is off by default; `jit true` turns it on.
 - `rave true` and `opengl true` offer the guest 3D drawing. Each needs its
   extension in the guest (step 4).
 
@@ -525,7 +525,7 @@ In the prefs file:
 | `opengl true` | Offer the guest OpenGL |
 | `gamma false` | Show the screen as the guest wrote it, whatever gamma ramp it sets: no fades. By default the screen, the pointer and seamless mode's windows go through what a ramp changes from the one Mac OS sets when it starts. With it off, OpenGL's pictures alone go through the ramp, and `glgamma false` turns that off too |
 | `gamepad true` | Trial: offer the host's game controllers to InputSprocket games |
-| `jit true` | The JIT: the AArch64 one on Apple silicon and Linux on arm64, the x86 one (dyngen) on Intel Macs, Windows and Linux on x86-64. Off by default |
+| `jit true` | The JIT: the x86 one (dyngen) on Intel Macs, Windows and Linux on x86-64, on by default there; the AArch64 one on Apple silicon and Linux on arm64, off by default there, where `jit true` turns it on |
 | `extfs /path/to/folder` | A folder of the host, shown in the guest as a volume. Without it, no folder is shared (since 2026-12-25; before, the host's whole file system was) |
 | `extfsname NAME` | Name of the shared-folder volume; without it, the folder's name |
 | `testctl PORT` | The test control channel on 127.0.0.1; off by default |

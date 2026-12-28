@@ -6460,7 +6460,9 @@ virtual desktops.
   display, are accepted for now.
 - **Quiet threshold** (2026-12-11): the compare and the window-order read
   slow down only after 10 s with no input and no change.
-- **JIT:** off by default.
+- **JIT:** on by default where the dyngen JIT is built (x86 hosts); off by
+  default on Apple silicon and Linux on AArch64, where `jit true` turns on
+  the AArch64 JIT (prefs_items.cpp; see the settings table in AGENTS.md).
 - **Shared folder** (2026-12-25): none by default; a VM shares a host
   folder only when its prefs name one with `extfs` (upstream: `/`).
 - **x86 hosts** (2026-12-25): SSE3 is required. The OpenGL, RAVE and GPU

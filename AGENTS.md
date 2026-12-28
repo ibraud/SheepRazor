@@ -155,7 +155,7 @@ The result is `SheepRazor` in that folder.
 - On x86-64, configure picks direct addressing with an offset of 64 KB
   (`direct,0x00010000`), the stock `vm.mmap_min_addr`: guest address 0 is
   host address 0x10000. No root setting is needed, and the dyngen JIT is
-  built in (`jit true` runs it).
+  built in and on by default (`jit false` turns it off).
   - The dyngen ops are compiled by the C++ compiler during the build,
     with that offset in them (GCC 13.3 and 16.2 tried). An op that the
     compiler lays out in a way dyngen cannot copy stops the build with
@@ -344,7 +344,7 @@ cost is at most one extra trip round the guest's idle loop per wait.
 | RAVE | `rave true` | Plug-in needed (below). `ravegpu false` draws on the CPU instead of the GPU. |
 | OpenGL | `opengl true` | Plug-in needed (below). |
 | Gamma ramps | on; `gamma false` turns them off | SDL 3 hosts. The screen is shown through what the guest's gamma ramp changes from the one Mac OS sets when it starts: fades, and ramps that games or Monitors set. With `gamma false`, only OpenGL's pictures go through the ramp, and `glgamma false` turns that off too. |
-| JIT | `jit true` | Off by default. The AArch64 JIT on Apple silicon and Linux on AArch64; the dyngen JIT on x86 hosts (Windows, 32-bit and 64-bit; macOS on Intel; Linux on x86-64). |
+| JIT | `jit true` | Default on where the dyngen JIT is built (x86 hosts: Windows, 32-bit and 64-bit; macOS on Intel; Linux on x86-64), off on Apple silicon and Linux on AArch64, where `jit true` turns on the AArch64 JIT. The Launcher app's New VM sets `jit true` on any Mac (its source only; PLAN.md, Open faults, says it does not build). |
 | Shared folder | `extfs /path/to/folder` | Shows in the guest as a volume named after the folder. `extfsname NAME` sets another name. Without `extfs`, no folder is shared (since 2026-12-25; upstream shares `/`). |
 | Game controllers | `gamepad true` | Trial. Driver needed (below). Each SDL gamepad becomes an InputSprocket device. Off by default. |
 | Test channel | `testctl PORT` | Opens a control channel on 127.0.0.1, for scripts. Off by default; commands are listed at the top of `SheepRazor/src/seamless/testctl_commands.cpp`. |
@@ -517,8 +517,9 @@ take a file path.
 
 ### JIT
 
-- The JIT runs only with `jit true`: the AArch64 JIT on AArch64 hosts, the
-  dyngen JIT on x86 hosts. The switches below are the AArch64 JIT's
+- The AArch64 JIT on AArch64 hosts runs only with `jit true`, which is off
+  by default there. The dyngen JIT on x86 hosts runs unless `jit false`,
+  which is on by default there. The switches below are the AArch64 JIT's
   unless they name the dyngen JIT. If a fault goes away with `jit false`,
   suspect the JIT (or timing).
 - `SS_JIT_STATS=1`: compile and flush counts every 5 seconds, and the
