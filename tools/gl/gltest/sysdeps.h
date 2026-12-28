@@ -12,6 +12,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <SDL3/SDL.h>
+// On Windows the emulator's sysdeps.h brings in the Win32 declarations, which
+// thread_name.h (through row_bands.h) uses. Their near and far are empty
+// macros there, and names of variables in gltest.cpp.
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#undef near
+#undef far
+#endif
 typedef int8_t int8;
 typedef uint8_t uint8;
 typedef int16_t int16;
