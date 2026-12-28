@@ -123,7 +123,7 @@ opengl true
 - The JIT is on by default in every build that has one: the AArch64 JIT on
   Apple silicon and Linux on arm64, the x86 one (dyngen) on Intel Macs,
   Windows and Linux on x86-64 (but see the Linux section: the 0.3.1 x86-64
-  download does not start a guest with it). `jit false` turns it off; a build without a
+  download does not start a guest with it; main does). `jit false` turns it off; a build without a
   JIT starts with it off.
 - `rave true` and `opengl true` offer the guest 3D drawing. Each needs its
   extension in the guest (step 4).
@@ -272,13 +272,13 @@ disk there. Desktop mode (Ctrl-F2) is on macOS only.
 
 There is no settings window; edit `prefs` by hand. Use a window
 (`screen win/1024/768`): seamless mode has not been tried on Linux. The
-JIT is on by default on arm64 (`jit false` turns it off). With the x86-64
-download keep `jit false`: on 2026-12-28 the 0.3.1 file, with its default
+JIT is on by default on arm64 (`jit false` turns it off). With the 0.3.1
+x86-64 download keep `jit false`: on 2026-12-28 that file, with its default
 prefs (the JIT on), stopped Mac OS 9.0.4 on illegal instructions after about
 two seconds and left 9.2.2 at full CPU, and with `jit false` both reached
-the Finder and shut down. A build from the source that passed the tests on
-2026-12-22 booted both with the JIT on, so the download differs from it; the
-cause is not found yet. `truncate -s 1G disk.hfv` makes the
+the Finder and shut down. A build from the source of the same day (main)
+booted both with the JIT on, 2 boots each, and passed the instruction tests
+with its JIT legs, so a later download should not need the advice. `truncate -s 1G disk.hfv` makes the
 blank disk, and your distribution's hfsutils, if it has one, the rest.
 
 ### 4. The 3D extensions
