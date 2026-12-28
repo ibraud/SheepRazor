@@ -2,6 +2,7 @@
  *  extfs_macosx.cpp - MacOS file system for access native file system access, MacOS X specific stuff
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
+ *  Changed for SheepRazor: the default Finder info is stored by memcpy
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -379,8 +380,12 @@ static bool do_get_finfo(const char *path, bool has_fxinfo,
 	memset(emu_finfo, 0, SIZEOF_FInfo);
 	if (has_fxinfo)
 		memset(emu_fxinfo, 0, SIZEOF_FXInfo);
-	*((uint16 *)(emu_finfo + fdFlags)) = htons(DEFAULT_FINDER_FLAGS);
-	*((uint32 *)(emu_finfo + fdLocation)) = htonl((uint32)-1);
+	// FinderInfo is an array of bytes: fdLocation, at 10, is not 4-byte
+	// aligned, so the fields are copied in, not stored through casts
+	const uint16 flags = htons(DEFAULT_FINDER_FLAGS);
+	const uint32 location = htonl((uint32)-1);
+	memcpy(emu_finfo + fdFlags, &flags, sizeof(flags));
+	memcpy(emu_finfo + fdLocation, &location, sizeof(location));
 
 	if (USE_XATTRS)
 		get_finfo_from_xattr(path, emu_finfo, has_fxinfo ? emu_fxinfo : NULL);
