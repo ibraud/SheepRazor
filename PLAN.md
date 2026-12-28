@@ -490,6 +490,33 @@ On main at 83c63796. Dates are those of the merge or commit.
 - 2026-12-21 (newworld-gamma-ramp): guest gamma ramps are shown (SDL 3):
   the frame, seamless windows and pointer go through what a ramp changes
   from the one Mac OS sets at start-up. `gamma false` turns it off.
+- 2026-12-27 (#120, fix/idle-wait-lost-wakeup): a resume that comes before
+  SynchIdleTime's wait is no longer lost: a wake-up flag (macOS and Linux)
+  or a semaphore (Windows) is kept for the next wait, and two resumes
+  before one wait count as one. Evidence: `tests/timer` `test_idle` fails
+  on the old code on macOS, Linux (x86-64 and AArch64) and Windows.
+- 2026-12-27 (#121, fix/pk-ram-area-base): the pseudo-kernel gives RAM's
+  real base (RAMBase, 256 MB where addresses are direct) for MP call 78
+  and MPFindVictimPage, where it gave 0. Evidence: `tests/newworld`
+  `test_ram_area_base`.
+- 2026-12-27 (#134 to #138, sanitizer fixes): undefined behaviour that the
+  first UBSan, ASan and TSan runs of the tests without a guest found, all
+  fixed: misaligned stores in the fill of a row (`nqd_pixels.h`), misaligned
+  loads in the ROM's UniversalInfo search, signed overflow in mulli and in
+  `mathlib_isnan`/`isinf`, a data race on testctl's running flag and
+  listening socket, and float-to-integer conversions past the range in the
+  OpenGL library, which now give AArch64's results on every host (x86 gave
+  0x80000000). Evidence: each leg fails on the old code and passes now.
+- 2026-12-27 (#139, the Windows clipboard): the text clipboard works again
+  on both Windows builds. `GetMainWindowHandle` asked SDL 3 for a Cocoa
+  property and so always got NULL, and the 68k scrap procedure ran at an
+  address that a 64-bit executable does not give. Evidence: a Windows 11
+  guest pastes the host's text, and the host gets the guest's copy, in two
+  runs each; before, nothing moved either way.
+- 2026-12-27 (#141, `tests/isa`): `check` runs `fp-chains` twice more, with
+  fadd, then fdiv and fmul, left to the interpreter, so that compiled FP
+  results carried across a block's start are tested. Evidence: a mutation
+  that drops the forgetting makes it fail on macOS arm64; the unmutated build passes.
 
 ### Clean code pass (2026-12-21)
 
