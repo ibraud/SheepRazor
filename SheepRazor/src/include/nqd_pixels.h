@@ -35,14 +35,17 @@
  */
 
 // One row: LENGTH bytes of the pixel, which COLOR holds repeated to 32 bits.
-// BPP is the pixel's bits
+// BPP is the pixel's bits. With UNALIGNED_PROFITABLE the words are stored
+// wherever the row starts, so they go through memcpy: a store through a
+// pointer to a wider type that is not aligned is undefined in C++, and the
+// compiler makes the same single store of it
 template< int bpp >
 static inline void nqd_fill_row(uint8_t *dest, uint32_t color, uint32_t length)
 {
 #define FILL_1(PTR, OFS, VAL) ((uint8_t  *)(PTR))[OFS] = (VAL)
-#define FILL_2(PTR, OFS, VAL) ((uint16_t *)(PTR))[OFS] = (VAL)
-#define FILL_4(PTR, OFS, VAL) ((uint32_t *)(PTR))[OFS] = (VAL)
-#define FILL_8(PTR, OFS, VAL) ((uint64_t *)(PTR))[OFS] = (VAL)
+#define FILL_2(PTR, OFS, VAL) do { const uint16_t v_ = (uint16_t)(VAL); memcpy((PTR) + (OFS) * 2, &v_, 2); } while (0)
+#define FILL_4(PTR, OFS, VAL) do { const uint32_t v_ = (uint32_t)(VAL); memcpy((PTR) + (OFS) * 4, &v_, 4); } while (0)
+#define FILL_8(PTR, OFS, VAL) do { const uint64_t v_ = (uint64_t)(VAL); memcpy((PTR) + (OFS) * 8, &v_, 8); } while (0)
 
 #ifndef UNALIGNED_PROFITABLE
 	// Align on 16-bit boundaries
