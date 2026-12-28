@@ -54,6 +54,16 @@ Copyright holders
       GetVideoParameters, GetModeTiming) clear the flag and reserved fields
       they return, as in PocketShaver's commit 0c30b2f4, instead of leaving
       what the caller had there. That idea only; the code is written here.
+  * Apple Computer, Inc. and Daniel Sumorok
+      Basilisk II's macOS sound code (BasiliskII/src/MacOSX), which comes
+      with the upstream tree. AudioDevice.cpp and AudioDevice.h are
+      Apple's Core Audio example software, Copyright 2004 Apple Computer,
+      Inc., under the licence in their headers: use, reproduction,
+      modification and redistribution are allowed with Apple's notice and
+      disclaimers kept, and Apple's name may not be used to endorse
+      products made from it. AudioBackEnd.cpp and AudioBackEnd.h are based
+      on Apple's example of that name and were modified by Daniel Sumorok;
+      their headers give the GNU GPL, version 2 or later.
   * Isaac Braud
       SheepRazor: seamless mode, multiple guest displays, testctl, the RAVE
       engine, the OpenGL library for the guest, the InputSprocket gamepad
