@@ -14,6 +14,10 @@
 #   python3 -I fp_adjusted.py          make the dump with run.sh first: the
 #                                      interp leg, or more with run.sh's
 #                                      options after a -- (-- --legs jit)
+#   python3 -I fp_adjusted.py --rows [FILE]
+#                                      check the results and FPSCRs that the
+#                                      fp-adjusted set of isa_test.inc (or
+#                                      FILE) wants, row by row; no emulator
 #
 # Every leg in the dump is checked. Exit 0: every checked result is the
 # PEM's; 1: one is not; 2: no dump or nothing to check.
@@ -198,6 +202,22 @@ def expect(cs):
     return bits(r), raised | (XX | FI if inexact else 0) | (FR if grew else 0)
 
 
+def want_fpscr(fin, want_d, set_):
+    """The FPSCR after an adjusted result WANT_D that sets the bits SET_,
+    from FIN before"""
+    want = (fin & ~(FR | FI | FPRF)) | set_
+    want = (want & ~FPRF) | ((0x08 if want_d & SIGN else 0x04) << 12)
+    if (want ^ fin) & STICKY & ~fin:
+        want |= FX
+    want &= ~(VX | FEX)
+    if want & VXALL:
+        want |= VX
+    if (want & VX and want & VE) or (want & OX and want & OE) or (want & UX and want & UE) \
+            or (want & ZX and want & ZE) or (want & XX and want & XE):
+        want |= FEX
+    return want
+
+
 def check_case(cs, ch, e):
     """The faults of one leg's result against the PEM's"""
     op = cs["op"]
@@ -210,16 +230,7 @@ def check_case(cs, ch, e):
     bad = []
     if d != want_d:
         bad.append("frD %s, want %016x" % ("unknown" if d is None else "%016x" % d, want_d))
-    want = (fin & ~(FR | FI | FPRF)) | set_
-    want = (want & ~FPRF) | ((0x08 if want_d & SIGN else 0x04) << 12)
-    if (want ^ fin) & STICKY & ~fin:
-        want |= FX
-    want &= ~(VX | FEX)
-    if want & VXALL:
-        want |= VX
-    if (want & VX and want & VE) or (want & OX and want & OE) or (want & UX and want & UE) \
-            or (want & ZX and want & ZE) or (want & XX and want & XE):
-        want |= FEX
+    want = want_fpscr(fin, want_d, set_)
     if fout != want:
         bad.append("fpscr %08x, want %08x" % (fout, want))
     want_cr = (crin & ~0x0f000000) | ((want >> 28) << 24) if rc else crin
@@ -310,7 +321,72 @@ def read_cases(lines):
     return cases
 
 
+NUM = r"(0x[0-9a-fA-F]+|0)(?:ULL)?"
+
+
+def read_rows(text):
+    """The rows of the fp-adjusted set in isa_test.inc's TEXT, as (name, op,
+    FPSCR before, f1, f2, f3, f0 wanted, FPSCR wanted): the plain rows, and
+    the zero-addend rows with +0 and -0 in f2 in each rounding mode"""
+    start = text.find("int isa_tester::check_fp_adjusted(")
+    if start < 0:
+        return []
+    body = text[start:text.index("\n}\n", start)]
+    out = []
+    plain = r"\{ %s, \"([^\"]*)\" \}" % ", ".join([NUM] * 7)
+    for m in re.finditer(plain, body):
+        v = [int(x, 16) if x != "0" else 0 for x in m.groups()[:7]]
+        out.append((m.group(8), v[0], v[1], v[2], v[3], v[4], v[5], v[6]))
+    four = r"\{ %s \}" % ", ".join([NUM] * 4)
+    zero = r"\{ %s,\s*%s,\s*%s, \"([^\"]*)\" \}" % (", ".join([NUM] * 4), four, four)
+    for m in re.finditer(zero, body):
+        v = [int(x, 16) if x != "0" else 0 for x in m.groups()[:12]]
+        for z in (0, SIGN):
+            for rn in range(4):
+                out.append(("%s, frB %s0" % (m.group(13), "-" if z else "+"), v[0], v[1] | rn, v[2], z, v[3],
+                            v[4 + rn], v[8 + rn]))
+    return out
+
+
+def check_rows(rows):
+    """The faults of the rows' wanted results against the PEM's, as lines"""
+    bad = []
+    for name, op, fin, a, b, c, want_d, want in rows:
+        e = expect({"op": op, "fpscr": fin, "fr": {1: a, 2: b, 3: c}})
+        if isinstance(e, str):
+            bad.append("ROW %s, fpscr %08x: wants an adjusted result, the PEM gives none (%s)" % (name, fin, e))
+            continue
+        faults = []
+        if want_d != e[0]:
+            faults.append("f0 %016x, the PEM's %016x" % (want_d, e[0]))
+        if want != want_fpscr(fin, e[0], e[1]):
+            faults.append("fpscr %08x, the PEM's %08x" % (want, want_fpscr(fin, e[0], e[1])))
+        if faults:
+            bad.append("ROW %s, fpscr %08x: %s" % (name, fin, "; ".join(faults)))
+    return bad
+
+
+def main_rows(argv):
+    path = argv[0] if argv else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "SheepRazor",
+                                             "src", "kpx_cpu", "isa_test.inc")
+    with open(path) as f:
+        rows = read_rows(f.read())
+    if not rows:
+        print("fp_adjusted.py: no fp-adjusted rows in %s" % path, file=sys.stderr)
+        return 2
+    bad = check_rows(rows)
+    for line in bad:
+        print(line)
+    if bad:
+        print("fp_adjusted.py: %d of %d rows want what the PEM does not give" % (len(bad), len(rows)))
+        return 1
+    print("fp_adjusted.py: %d rows, each wants the PEM's result and FPSCR" % len(rows))
+    return 0
+
+
 def main(argv):
+    if argv[1:2] == ["--rows"]:
+        return main_rows(argv[2:])
     globs = sorted(n + "*" for n in NAMES)
     lines = isa_dump.dump_lines(argv, ([], ["dump"] + globs))
     host = read_host(lines)

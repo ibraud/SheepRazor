@@ -2575,11 +2575,126 @@ int isa_tester::check_fp_adjusted(const bool *legs, uint32 code)
 		{ 0xfc001018, 0x20, 0, 0x017fffffffffffffULL, 0, 0x0d80000000000000ULL, 0xca064020, "frsp just below 2^-999" },
 		{ 0xfc001018, 0x20, 0, 0x0000000000000003ULL, 0, 0x08e8000000000000ULL, 0xc8004020, "frsp of a double's denormal" },
 	};
+	// A zero addend, of either sign: the exact result, (frA)*(frC) + (frB)
+	// or - (frB), is the product, so frD is the product adjusted and rounded
+	// once, whatever the zero's sign (the fmadd family's pages; Tables 3-14
+	// and 3-16). Each row runs with +0 and with -0 in frB, in each rounding
+	// mode; the results and FPSCRs are by FPSCR[RN]. Products exact, halfway
+	// between two numbers once adjusted (the even one below, and above), a
+	// negative one of each, and neither; then single precision's forms (u is
+	// an ulp of 1: 2^-52, and 2^-23 for the single forms).
+	static const struct {
+		uint32 op, enable;		// the instruction with Rc clear; OE or UE
+		uint64 a, c;			// f1, f3
+		uint64 result[4];		// f0, by RN
+		uint32 after[4];		// the FPSCR, by RN
+		const char *name;
+	} zero_rows[] = {
+		{ 0xfc0110fa, 0x40, 0x7e70000000000000ULL, 0x4630000000000000ULL,
+		  { 0x24b0000000000000ULL, 0x24b0000000000000ULL, 0x24b0000000000000ULL, 0x24b0000000000000ULL },
+		  { 0xd0004040, 0xd0004041, 0xd0004042, 0xd0004043 }, "fmadd 2^1000*2^100, exact" },
+		{ 0xfc0110f8, 0x40, 0x7e70000000000000ULL, 0x4630000000000000ULL,
+		  { 0x24b0000000000000ULL, 0x24b0000000000000ULL, 0x24b0000000000000ULL, 0x24b0000000000000ULL },
+		  { 0xd0004040, 0xd0004041, 0xd0004042, 0xd0004043 }, "fmsub 2^1000*2^100, exact" },
+		{ 0xfc0110fe, 0x40, 0x7e70000000000000ULL, 0x4630000000000000ULL,
+		  { 0xa4b0000000000000ULL, 0xa4b0000000000000ULL, 0xa4b0000000000000ULL, 0xa4b0000000000000ULL },
+		  { 0xd0008040, 0xd0008041, 0xd0008042, 0xd0008043 }, "fnmadd 2^1000*2^100, exact" },
+		{ 0xfc0110fc, 0x40, 0x7e70000000000000ULL, 0x4630000000000000ULL,
+		  { 0xa4b0000000000000ULL, 0xa4b0000000000000ULL, 0xa4b0000000000000ULL, 0xa4b0000000000000ULL },
+		  { 0xd0008040, 0xd0008041, 0xd0008042, 0xd0008043 }, "fnmsub 2^1000*2^100, exact" },
+		{ 0xfc0110fa, 0x20, 0x1a70000000000000ULL, 0x1a70000000000000ULL,
+		  { 0x54f0000000000000ULL, 0x54f0000000000000ULL, 0x54f0000000000000ULL, 0x54f0000000000000ULL },
+		  { 0xc8004020, 0xc8004021, 0xc8004022, 0xc8004023 }, "fmadd 2^-600*2^-600, exact" },
+		{ 0xfc0110f8, 0x20, 0x1a70000000000000ULL, 0x1a70000000000000ULL,
+		  { 0x54f0000000000000ULL, 0x54f0000000000000ULL, 0x54f0000000000000ULL, 0x54f0000000000000ULL },
+		  { 0xc8004020, 0xc8004021, 0xc8004022, 0xc8004023 }, "fmsub 2^-600*2^-600, exact" },
+		{ 0xfc0110fe, 0x20, 0x1a70000000000000ULL, 0x1a70000000000000ULL,
+		  { 0xd4f0000000000000ULL, 0xd4f0000000000000ULL, 0xd4f0000000000000ULL, 0xd4f0000000000000ULL },
+		  { 0xc8008020, 0xc8008021, 0xc8008022, 0xc8008023 }, "fnmadd 2^-600*2^-600, exact" },
+		{ 0xfc0110fc, 0x20, 0x1a70000000000000ULL, 0x1a70000000000000ULL,
+		  { 0xd4f0000000000000ULL, 0xd4f0000000000000ULL, 0xd4f0000000000000ULL, 0xd4f0000000000000ULL },
+		  { 0xc8008020, 0xc8008021, 0xc8008022, 0xc8008023 }, "fnmsub 2^-600*2^-600, exact" },
+		{ 0xfc0110fa, 0x40, 0x7e70000000000003ULL, 0x4638000000000000ULL,
+		  { 0x24b8000000000004ULL, 0x24b8000000000004ULL, 0x24b8000000000005ULL, 0x24b8000000000004ULL },
+		  { 0xd2024040, 0xd2024041, 0xd2064042, 0xd2024043 }, "fmadd (1+3u)2^1000*1.5*2^100, a tie, even below" },
+		{ 0xfc0110fa, 0x40, 0x7e70000000000001ULL, 0x4638000000000000ULL,
+		  { 0x24b8000000000002ULL, 0x24b8000000000001ULL, 0x24b8000000000002ULL, 0x24b8000000000001ULL },
+		  { 0xd2064040, 0xd2024041, 0xd2064042, 0xd2024043 }, "fmadd (1+u)2^1000*1.5*2^100, a tie, even above" },
+		{ 0xfc0110f8, 0x40, 0x7e70000000000003ULL, 0x4638000000000000ULL,
+		  { 0x24b8000000000004ULL, 0x24b8000000000004ULL, 0x24b8000000000005ULL, 0x24b8000000000004ULL },
+		  { 0xd2024040, 0xd2024041, 0xd2064042, 0xd2024043 }, "fmsub (1+3u)2^1000*1.5*2^100, a tie, even below" },
+		{ 0xfc0110f8, 0x40, 0x7e70000000000001ULL, 0x4638000000000000ULL,
+		  { 0x24b8000000000002ULL, 0x24b8000000000001ULL, 0x24b8000000000002ULL, 0x24b8000000000001ULL },
+		  { 0xd2064040, 0xd2024041, 0xd2064042, 0xd2024043 }, "fmsub (1+u)2^1000*1.5*2^100, a tie, even above" },
+		{ 0xfc0110fe, 0x40, 0x7e70000000000003ULL, 0x4638000000000000ULL,
+		  { 0xa4b8000000000004ULL, 0xa4b8000000000004ULL, 0xa4b8000000000005ULL, 0xa4b8000000000004ULL },
+		  { 0xd2028040, 0xd2028041, 0xd2068042, 0xd2028043 }, "fnmadd (1+3u)2^1000*1.5*2^100, a tie, even below" },
+		{ 0xfc0110fe, 0x40, 0x7e70000000000001ULL, 0x4638000000000000ULL,
+		  { 0xa4b8000000000002ULL, 0xa4b8000000000001ULL, 0xa4b8000000000002ULL, 0xa4b8000000000001ULL },
+		  { 0xd2068040, 0xd2028041, 0xd2068042, 0xd2028043 }, "fnmadd (1+u)2^1000*1.5*2^100, a tie, even above" },
+		{ 0xfc0110fc, 0x40, 0x7e70000000000003ULL, 0x4638000000000000ULL,
+		  { 0xa4b8000000000004ULL, 0xa4b8000000000004ULL, 0xa4b8000000000005ULL, 0xa4b8000000000004ULL },
+		  { 0xd2028040, 0xd2028041, 0xd2068042, 0xd2028043 }, "fnmsub (1+3u)2^1000*1.5*2^100, a tie, even below" },
+		{ 0xfc0110fc, 0x40, 0x7e70000000000001ULL, 0x4638000000000000ULL,
+		  { 0xa4b8000000000002ULL, 0xa4b8000000000001ULL, 0xa4b8000000000002ULL, 0xa4b8000000000001ULL },
+		  { 0xd2068040, 0xd2028041, 0xd2068042, 0xd2028043 }, "fnmsub (1+u)2^1000*1.5*2^100, a tie, even above" },
+		{ 0xfc0110fa, 0x20, 0x1a70000000000003ULL, 0x1a78000000000000ULL,
+		  { 0x54f8000000000004ULL, 0x54f8000000000004ULL, 0x54f8000000000005ULL, 0x54f8000000000004ULL },
+		  { 0xca024020, 0xca024021, 0xca064022, 0xca024023 }, "fmadd (1+3u)2^-600*1.5*2^-600, a tie, even below" },
+		{ 0xfc0110fa, 0x20, 0x1a70000000000001ULL, 0x1a78000000000000ULL,
+		  { 0x54f8000000000002ULL, 0x54f8000000000001ULL, 0x54f8000000000002ULL, 0x54f8000000000001ULL },
+		  { 0xca064020, 0xca024021, 0xca064022, 0xca024023 }, "fmadd (1+u)2^-600*1.5*2^-600, a tie, even above" },
+		{ 0xfc0110f8, 0x20, 0x1a70000000000003ULL, 0x1a78000000000000ULL,
+		  { 0x54f8000000000004ULL, 0x54f8000000000004ULL, 0x54f8000000000005ULL, 0x54f8000000000004ULL },
+		  { 0xca024020, 0xca024021, 0xca064022, 0xca024023 }, "fmsub (1+3u)2^-600*1.5*2^-600, a tie, even below" },
+		{ 0xfc0110f8, 0x20, 0x1a70000000000001ULL, 0x1a78000000000000ULL,
+		  { 0x54f8000000000002ULL, 0x54f8000000000001ULL, 0x54f8000000000002ULL, 0x54f8000000000001ULL },
+		  { 0xca064020, 0xca024021, 0xca064022, 0xca024023 }, "fmsub (1+u)2^-600*1.5*2^-600, a tie, even above" },
+		{ 0xfc0110fe, 0x20, 0x1a70000000000003ULL, 0x1a78000000000000ULL,
+		  { 0xd4f8000000000004ULL, 0xd4f8000000000004ULL, 0xd4f8000000000005ULL, 0xd4f8000000000004ULL },
+		  { 0xca028020, 0xca028021, 0xca068022, 0xca028023 }, "fnmadd (1+3u)2^-600*1.5*2^-600, a tie, even below" },
+		{ 0xfc0110fe, 0x20, 0x1a70000000000001ULL, 0x1a78000000000000ULL,
+		  { 0xd4f8000000000002ULL, 0xd4f8000000000001ULL, 0xd4f8000000000002ULL, 0xd4f8000000000001ULL },
+		  { 0xca068020, 0xca028021, 0xca068022, 0xca028023 }, "fnmadd (1+u)2^-600*1.5*2^-600, a tie, even above" },
+		{ 0xfc0110fc, 0x20, 0x1a70000000000003ULL, 0x1a78000000000000ULL,
+		  { 0xd4f8000000000004ULL, 0xd4f8000000000004ULL, 0xd4f8000000000005ULL, 0xd4f8000000000004ULL },
+		  { 0xca028020, 0xca028021, 0xca068022, 0xca028023 }, "fnmsub (1+3u)2^-600*1.5*2^-600, a tie, even below" },
+		{ 0xfc0110fc, 0x20, 0x1a70000000000001ULL, 0x1a78000000000000ULL,
+		  { 0xd4f8000000000002ULL, 0xd4f8000000000001ULL, 0xd4f8000000000002ULL, 0xd4f8000000000001ULL },
+		  { 0xca068020, 0xca028021, 0xca068022, 0xca028023 }, "fnmsub (1+u)2^-600*1.5*2^-600, a tie, even above" },
+		{ 0xfc0110fa, 0x40, 0xfe70000000000000ULL, 0x4630000000000000ULL,
+		  { 0xa4b0000000000000ULL, 0xa4b0000000000000ULL, 0xa4b0000000000000ULL, 0xa4b0000000000000ULL },
+		  { 0xd0008040, 0xd0008041, 0xd0008042, 0xd0008043 }, "fmadd -2^1000*2^100, exact" },
+		{ 0xfc0110f8, 0x20, 0x9a70000000000003ULL, 0x1a78000000000000ULL,
+		  { 0xd4f8000000000004ULL, 0xd4f8000000000004ULL, 0xd4f8000000000004ULL, 0xd4f8000000000005ULL },
+		  { 0xca028020, 0xca028021, 0xca028022, 0xca068023 }, "fmsub -(1+3u)2^-600*1.5*2^-600, a tie, even below" },
+		{ 0xfc0110fa, 0x40, 0x7e70000000000001ULL, 0x7e70000000000001ULL,
+		  { 0x5cf0000000000002ULL, 0x5cf0000000000002ULL, 0x5cf0000000000003ULL, 0x5cf0000000000002ULL },
+		  { 0xd2024040, 0xd2024041, 0xd2064042, 0xd2024043 }, "fmadd (1+u)2^1000*(1+u)2^1000" },
+		{ 0xfc0110fe, 0x20, 0x9a70000000000001ULL, 0x1a70000000000001ULL,
+		  { 0x54f0000000000002ULL, 0x54f0000000000002ULL, 0x54f0000000000002ULL, 0x54f0000000000003ULL },
+		  { 0xca024020, 0xca024021, 0xca024022, 0xca064023 }, "fnmadd -(1+u)2^-600*(1+u)2^-600" },
+		{ 0xec0110fa, 0x40, 0x4638000000000000ULL, 0x4630000000000000ULL,
+		  { 0x4078000000000000ULL, 0x4078000000000000ULL, 0x4078000000000000ULL, 0x4078000000000000ULL },
+		  { 0xd0004040, 0xd0004041, 0xd0004042, 0xd0004043 }, "fmadds 1.5*2^100*2^100, exact" },
+		{ 0xec0110f8, 0x20, 0x39b8000000000000ULL, 0x39b0000000000000ULL,
+		  { 0x3f78000000000000ULL, 0x3f78000000000000ULL, 0x3f78000000000000ULL, 0x3f78000000000000ULL },
+		  { 0xc8004020, 0xc8004021, 0xc8004022, 0xc8004023 }, "fmsubs 1.5*2^-100*2^-100, exact" },
+		{ 0xec0110fe, 0x40, 0x4630000020000000ULL, 0x4638000000000000ULL,
+		  { 0xc078000040000000ULL, 0xc078000020000000ULL, 0xc078000040000000ULL, 0xc078000020000000ULL },
+		  { 0xd2068040, 0xd2028041, 0xd2068042, 0xd2028043 }, "fnmadds (1+u)2^100*1.5*2^100, a tie, even above" },
+		{ 0xec0110fc, 0x20, 0x39b0000060000000ULL, 0x39b8000000000000ULL,
+		  { 0xbf78000080000000ULL, 0xbf78000080000000ULL, 0xbf780000a0000000ULL, 0xbf78000080000000ULL },
+		  { 0xca028020, 0xca028021, 0xca068022, 0xca028023 }, "fnmsubs (1+3u)2^-100*1.5*2^-100, a tie, even below" },
+	};
 	const uint32 mffs = (63u << 26) | (8 << 21) | (583 << 1);	// mffs f8
 	int failed = 0, n = 0;
-	for (int r = 0; r < ISA_N(rows); r++) {
+	// One row: OP with Rc clear and set, alone and in a block, with the
+	// FPSCR BEFORE and again with OX or UX already set, on every leg
+	auto run = [&](uint32 op0, uint32 before0, uint64 fa, uint64 fb, uint64 fc, uint64 result, uint32 after0,
+				   const char *name, const char *how) {
 		for (int rc = 0; rc < 2; rc++) {
-			const uint32 op = rows[r].op | rc;
+			const uint32 op = op0 | rc;
 			const uint32 alone = code, longer = code + ISA_LONG;
 			for (uint32 a = 0; a < ISA_SLOT; a += 4)
 				WriteMacInt32(code + a, POWERPC_EXEC_RETURN);
@@ -2591,9 +2706,9 @@ int isa_tester::check_fp_adjusted(const bool *legs, uint32 code)
 			flush();
 			for (int sticky = 0; sticky < 2; sticky++) {
 				// With the exception bit already set, FX is set only for a new XX
-				const uint32 bit = (rows[r].before & OE) ? OX : UX;
-				const uint32 before = rows[r].before | (sticky ? bit : 0);
-				const uint32 want = sticky ? (rows[r].after & ~FX) | ((rows[r].after & XX) ? FX : 0) : rows[r].after;
+				const uint32 bit = (before0 & OE) ? OX : UX;
+				const uint32 before = before0 | (sticky ? bit : 0);
+				const uint32 want = sticky ? (after0 & ~FX) | ((after0 & XX) ? FX : 0) : after0;
 				const uint32 want_cr = rc ? (want >> 28) << 24 : 0;
 				uint64 ref_f0 = 0, ref_f8 = 0;
 				uint32 ref_cr = 0;
@@ -2607,9 +2722,9 @@ int isa_tester::check_fp_adjusted(const bool *legs, uint32 code)
 					for (int i = 0; i < 32; i++)
 						cpu->fpr_dw(i) = 0x3ff0000000000000ULL + i;
 					cpu->fpr_dw(0) = 0x3ff0000000000000ULL;
-					cpu->fpr_dw(1) = rows[r].a;
-					cpu->fpr_dw(2) = rows[r].b;
-					cpu->fpr_dw(3) = rows[r].c;
+					cpu->fpr_dw(1) = fa;
+					cpu->fpr_dw(2) = fb;
+					cpu->fpr_dw(3) = fc;
 					cpu->gpr(3) = 0;
 					cpu->cr().set(0);
 					cpu->fpscr_sync();	// no record left from before
@@ -2619,7 +2734,7 @@ int isa_tester::check_fp_adjusted(const bool *legs, uint32 code)
 					cpu->execute(routine);
 					const uint64 f0 = cpu->fpr_dw(0), f8 = cpu->fpr_dw(8);
 					const uint32 cr = cpu->cr().get(), after = cpu->fpscr();
-					bool ok = cpu->pc() == end && f0 == rows[r].result && after == want && (uint32)f8 == after && cr == want_cr;
+					bool ok = cpu->pc() == end && f0 == result && after == want && (uint32)f8 == after && cr == want_cr;
 					if (l == LEG_INTERP) {
 						ref_f0 = f0; ref_f8 = f8; ref_cr = cr;
 					} else if (legs[LEG_INTERP])
@@ -2627,15 +2742,22 @@ int isa_tester::check_fp_adjusted(const bool *legs, uint32 code)
 					if (ok)
 						continue;
 					if (failed++ < 8)
-						fprintf(stderr, "ISA-TEST: FAIL fp-adjusted %s, %s%s with fpscr %08x: f0 %08x%08x (want %08x%08x), "
+						fprintf(stderr, "ISA-TEST: FAIL fp-adjusted %s, %s%s%s with fpscr %08x: f0 %08x%08x (want %08x%08x), "
 								"fpscr %08x (want %08x), mffs %08x%08x, cr %08x (want %08x), pc %08x (want %08x)\n",
-								isa_leg_names[l], rows[r].name, rc ? ", Rc" : "", before,
-								(uint32)(f0 >> 32), (uint32)f0, (uint32)(rows[r].result >> 32), (uint32)rows[r].result,
+								isa_leg_names[l], name, how, rc ? ", Rc" : "", before,
+								(uint32)(f0 >> 32), (uint32)f0, (uint32)(result >> 32), (uint32)result,
 								after, want, (uint32)(f8 >> 32), (uint32)f8, cr, want_cr, cpu->pc(), end);
 				}
 			}
 		}
-	}
+	};
+	for (int r = 0; r < ISA_N(rows); r++)
+		run(rows[r].op, rows[r].before, rows[r].a, rows[r].b, rows[r].c, rows[r].result, rows[r].after, rows[r].name, "");
+	for (int r = 0; r < ISA_N(zero_rows); r++)
+		for (int z = 0; z < 2; z++)
+			for (int rn = 0; rn < 4; rn++)
+				run(zero_rows[r].op, zero_rows[r].enable | rn, zero_rows[r].a, z ? 0x8000000000000000ULL : 0, zero_rows[r].c,
+					zero_rows[r].result[rn], zero_rows[r].after[rn], zero_rows[r].name, z ? ", frB -0" : ", frB +0");
 	fesetround(isa_fe_modes[0]);
 	for (uint32 a = 0; a < ISA_SLOT; a += 4)
 		WriteMacInt32(code + a, POWERPC_EXEC_RETURN);

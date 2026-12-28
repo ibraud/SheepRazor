@@ -730,7 +730,8 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   Before the lines it runs nine sets of short instruction runs, each
   with a count of failures: `lfs+mffs`, `fp-pairs`, `fp-adjusted`
   (FP arithmetic and frsp whose result overflows with OE set or is tiny
-  with UE set, against the manual's exponent-adjusted results),
+  with UE set, against the manual's exponent-adjusted results, among
+  them the fmadd family with a zero addend in each rounding mode),
   `fp-fprf` (FPRF and
   the rest of the FPSCR after two FP instructions, as every instruction
   that reads them sees them), `fpscr-moves` (mtfsfi, mtfsf, mtfsb0,
@@ -789,7 +790,9 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   so are the FPSCR bits, FPRF and CR1. With either bit set every engine
   sends these instructions to the interpreter's handler; fres and
   frsqrte, and `SS_JIT_FP_INLINE=0`'s precompiled ops, still leave the
-  result unadjusted.
+  result unadjusted. `fp_adjusted.py --rows` checks the `fp-adjusted`
+  set's own rows in `isa_test.inc` against the same model, with no
+  build.
 - The interpreter's FP arithmetic and frsp leave out their test of
   FPSCR[OE] and FPSCR[UE] in blocks decoded while both are clear; setting
   either drops those blocks (`fp_enables_set` in `ppc-cpu.cpp` lists every
