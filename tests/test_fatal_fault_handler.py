@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -16,6 +17,16 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
+
+def cxx_compiler():
+    """CXX when set, else the first of clang++, c++ and g++ on the PATH; None if none is found."""
+    if os.environ.get("CXX"):
+        return os.environ["CXX"]
+    for name in ("clang++", "c++", "g++"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
 
 class FatalFaultHandlerTests(unittest.TestCase):
     def extract_handler(self, work):
@@ -27,6 +38,9 @@ class FatalFaultHandlerTests(unittest.TestCase):
         (work / "fault_handler.inc").write_text(source[start.start():end])
 
     def test_fault_handler(self):
+        compiler = cxx_compiler()
+        if compiler is None:
+            self.skipTest("no C++ compiler: set CXX or install clang++, c++ or g++")
         with tempfile.TemporaryDirectory(prefix="macemu-fault-tests-") as directory:
             work = Path(directory)
             self.extract_handler(work)
@@ -34,7 +48,7 @@ class FatalFaultHandlerTests(unittest.TestCase):
                 with self.subTest(mach_exceptions=mach):
                     binary = work / f"fault-handler-{mach}"
                     subprocess.run([
-                        os.environ.get("CXX", "clang++"), "-std=c++17", "-pthread",
+                        compiler, "-std=c++17", "-pthread",
                         "-Wall", "-Wextra", "-Werror", f"-DHAVE_MACH_EXCEPTIONS={mach}",
                         "-I" + str(work), str(ROOT / "tests/fatal_fault_handler.cpp"),
                         "-o", str(binary),
@@ -44,12 +58,15 @@ class FatalFaultHandlerTests(unittest.TestCase):
     @unittest.skipUnless(platform.system() == "Darwin" and platform.machine() == "arm64",
                          "live Mach test requires an Apple Silicon Mac")
     def test_real_mach_exception(self):
+        compiler = cxx_compiler()
+        if compiler is None:
+            self.skipTest("no C++ compiler: set CXX or install clang++, c++ or g++")
         with tempfile.TemporaryDirectory(prefix="macemu-mach-test-") as directory:
             work = Path(directory)
             self.extract_handler(work)
             binary = work / "fatal-mach"
             subprocess.run([
-                os.environ.get("CXX", "clang++"), "-std=c++17", "-pthread",
+                compiler, "-std=c++17", "-pthread",
                 "-DHAVE_MACH_EXCEPTIONS=1", "-DHAVE_SIGSEGV_SKIP_INSTRUCTION=1",
                 "-DEMULATED_PPC=1", "-DTEST_REAL_MACH_EXCEPTION=1",
                 "-I" + str(work), "-I" + str(ROOT / "BasiliskII/src/CrossPlatform"),
