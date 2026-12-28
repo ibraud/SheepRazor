@@ -2,6 +2,7 @@
  *  clip_windows.cpp - Clipboard handling, Windows implementation
  *
  *  Basilisk II (C) 1997-2008 Christian Bauer
+ *  Changed for SheepRazor by Isaac Braud, 2026 (see COPYRIGHT).
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -262,12 +263,21 @@ static void do_getscrap(void **handle, uint32 type, int32 offset)
 						0x58, 0x8f,					// addq.l	#4,sp
 						uint8(M68K_RTS >> 8), uint8(M68K_RTS)
 					};
-					uint32 proc_area = Host2MacAddr(proc);
-					WriteMacInt32(proc_area +  6, out_length);
-					WriteMacInt32(proc_area + 12, type);
-					WriteMacInt32(proc_area + 18, scrap_area);
-					we_put_this_data = true;
-					Execute68k(proc_area, &r);
+					// The procedure is copied into Mac memory: on 64-bit
+					// Windows the static proc[] array lies outside it
+					r.d[0] = sizeof(proc);
+					Execute68kTrap(0xa71e, &r);		// NewPtrSysClear()
+					uint32 proc_area = r.a[0];
+					if (proc_area) {
+						Host2Mac_memcpy(proc_area, proc, sizeof(proc));
+						WriteMacInt32(proc_area +  6, out_length);
+						WriteMacInt32(proc_area + 12, type);
+						WriteMacInt32(proc_area + 18, scrap_area);
+						we_put_this_data = true;
+						Execute68k(proc_area, &r);
+						r.a[0] = proc_area;
+						Execute68kTrap(0xa01f, &r);		// DisposePtr
+					}
 
 					// We are done with scratch memory
 					r.a[0] = scrap_area;
