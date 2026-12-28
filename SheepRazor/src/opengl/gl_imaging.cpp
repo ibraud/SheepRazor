@@ -61,9 +61,9 @@ static bool read_image(Context *c, uint32 addr, int w, int h, uint32 format, uin
 {
 	const gl_image::Store st = unpack_store(c->ca);
 	const gl_image::Layout l = gl_image::layout(st, w, h, format, type);
-	if (addr == 0 || !readable(addr + l.skip, l.bytes))
+	if (addr == 0 || !readable_at(addr, l.skip, l.bytes))
 		return false;
-	const uint8 *src = host_addr(addr + l.skip);
+	const uint8 *src = host_addr(addr + (uint32)l.skip);
 	rgba.resize((size_t)w * h * 4);
 	for (int y = 0; y < h; y++)
 		gl_image::unpack_color_row(src + (size_t)y * l.row_bytes, w, format, type, st.swap, &rgba[(size_t)y * w * 4]);
@@ -76,9 +76,9 @@ static void write_image(Context *c, const float *rgba, int w, int h, uint32 form
 {
 	const gl_image::Store st = pack_store(c->ca);
 	const gl_image::Layout l = gl_image::layout(st, w, h, format, type);
-	if (w <= 0 || h <= 0 || addr == 0 || !readable(addr + l.skip, l.bytes))
+	if (w <= 0 || h <= 0 || addr == 0 || !readable_at(addr, l.skip, l.bytes))
 		return;
-	uint8 *dst = host_addr(addr + l.skip);
+	uint8 *dst = host_addr(addr + (uint32)l.skip);
 	for (int y = 0; y < h; y++)
 		pack_query_row(rgba + (size_t)y * w * 4, w, format, type, st.swap, counts, dst + (size_t)y * l.row_bytes);
 }

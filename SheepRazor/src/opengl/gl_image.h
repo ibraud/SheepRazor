@@ -183,41 +183,68 @@ inline uint32_t check(uint32_t format, uint32_t type)
 	return NO_ERROR;
 }
 
-// How an image lies in memory
+// The guest's addresses are 32 bits, so an extent of BEYOND bytes or more is
+// never in its memory. The extents below stop there and cannot wrap: a
+// guest's skips and row lengths can be as large as it likes.
+const uint64_t BEYOND = 1ull << 32;
+
+// a times b, or BEYOND if that is BEYOND or more; a and b below 2^63
+inline uint64_t extent_mul(uint64_t a, uint64_t b)
+{
+	if (a == 0 || b == 0)
+		return 0;
+	if (a >= BEYOND || b >= BEYOND)
+		return BEYOND;
+	const uint64_t p = a * b;				// Below 2^64: both are below 2^32
+	return p < BEYOND ? p : BEYOND;
+}
+
+// a plus b, or BEYOND if that is BEYOND or more; a and b below 2^63
+inline uint64_t extent_add(uint64_t a, uint64_t b)
+{
+	const uint64_t s = a + b;
+	return s < BEYOND ? s : BEYOND;
+}
+
+// How an image lies in memory. The extents are BEYOND for an image that
+// cannot be in the guest's memory.
 struct Layout {
 	int n;					// Values a pixel
 	int size;				// Bytes a value
 	int group;				// Bytes a pixel; 0 for bitmaps
-	uint32_t row_bytes;		// From one row to the next
-	uint32_t skip;			// From the address given to the first row's first byte read
+	uint64_t row_bytes;		// From one row to the next
+	uint64_t skip;			// From the address given to the first row's first byte read
 	int bit0;				// Bitmaps: the first bit of each row
-	uint32_t bytes;			// From there to the end of the last row's last pixel
+	uint64_t bytes;			// From there to the end of the last row's last pixel
 };
 
-// The layout of a w by h image; the caller has checked the format and type
+// The layout of a w by h image; the caller has checked the format and type,
+// and that the skips and row length are not negative
 inline Layout layout(const Store &st, int w, int h, uint32_t format, uint32_t type)
 {
 	Layout l;
 	const Packed p = packed(type);
 	l.n = p.n ? 1 : components(format);
 	l.size = type_bytes(type);
-	const int length = st.row_length > 0 ? st.row_length : w;
-	const uint32_t a = (uint32_t)st.alignment;
+	const uint64_t length = (uint32_t)(st.row_length > 0 ? st.row_length : w);
+	const uint64_t a = (uint32_t)st.alignment;
+	const uint64_t rows = (uint32_t)st.skip_rows, pixels = (uint32_t)st.skip_pixels;
 	if (type == BITMAP) {
 		l.group = 0;
-		l.row_bytes = (((uint32_t)length + 7) / 8 + a - 1) / a * a;
-		l.skip = (uint32_t)st.skip_rows * l.row_bytes + (uint32_t)st.skip_pixels / 8;
+		l.row_bytes = ((length + 7) / 8 + a - 1) / a * a;
+		l.skip = extent_add(extent_mul(rows, l.row_bytes), pixels / 8);
 		l.bit0 = st.skip_pixels & 7;
-		l.bytes = h > 0 && w > 0 ? (uint32_t)(h - 1) * l.row_bytes + (uint32_t)(l.bit0 + w + 7) / 8 : 0;
+		l.bytes = h > 0 && w > 0 ? extent_add(extent_mul((uint32_t)(h - 1), l.row_bytes), ((uint64_t)l.bit0 + (uint32_t)w + 7) / 8) : 0;
 		return l;
 	}
 	l.group = l.n * l.size;
-	l.row_bytes = (uint32_t)length * l.group;
+	l.row_bytes = length * l.group;
 	if ((uint32_t)l.size < a)
 		l.row_bytes = (l.row_bytes + a - 1) / a * a;
-	l.skip = (uint32_t)st.skip_rows * l.row_bytes + (uint32_t)st.skip_pixels * l.group;
+	l.row_bytes = l.row_bytes < BEYOND ? l.row_bytes : BEYOND;
+	l.skip = extent_add(extent_mul(rows, l.row_bytes), pixels * l.group);
 	l.bit0 = 0;
-	l.bytes = h > 0 && w > 0 ? (uint32_t)(h - 1) * l.row_bytes + (uint32_t)w * l.group : 0;
+	l.bytes = h > 0 && w > 0 ? extent_add(extent_mul((uint32_t)(h - 1), l.row_bytes), (uint64_t)(uint32_t)w * l.group) : 0;
 	return l;
 }
 
