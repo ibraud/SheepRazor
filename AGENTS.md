@@ -743,6 +743,14 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
   XER moves, and bc and bclr forward on CR bits and CTR: every GPR, the
   CR, XER, CTR, LR and pc, compiled against interpreted). The two chain
   sets are not run without a JIT; `--only int-chains` runs one alone.
+  After the lines, `check` runs `fp-chains` twice more, with
+  `SS_JIT_DENY` set to `63.21,59.21` (fadd) and to
+  `63.18,59.18,63.25,59.25` (fdiv and fmul): a block ends straight
+  after FP arithmetic only before an instruction left to the
+  interpreter, so what compiled code carries from one FP instruction to
+  the next and must drop at a block's start is tested there. It adds
+  about 4 s on a Mac. They are left out with `--only`, `--jit off` or
+  an `SS_JIT_DENY` of the caller's.
 - `tests/isa/run.sh dump INSTRUCTION...`: every case's inputs and
   results. Compare two builds' dumps to see what changed.
 - `tests/isa/run.sh record`: rewrites the baseline from the interpreter.
