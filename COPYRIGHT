@@ -112,6 +112,7 @@ is named SheepRazor/ here, and the paths below use the new name.
 
   .gitignore
   BasiliskII/src/CrossPlatform/vm_alloc.cpp
+  BasiliskII/src/MacOSX/extfs_macosx.cpp
   BasiliskII/src/MacOSX/utils_macosx.h
   BasiliskII/src/MacOSX/utils_macosx.mm
   BasiliskII/src/SDL/audio_sdl3.cpp
