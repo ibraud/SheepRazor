@@ -265,6 +265,10 @@ int main(int argc, char **argv)
 		memset(none, 0, sizeof(none));
 		results[k].err = inside ? 0 : gl::ContextCall(ctx, get_error, none);
 	}
+	// What follows reads only the results and the guest's memory. Freed
+	// here, so that LeakSanitizer reports only what the library loses
+	gl::ContextDelete(ctx);
+	gl::SharedDelete(shared);
 
 	if (argc < 3) {
 		for (size_t k = 0; k < calls.size(); k++)
