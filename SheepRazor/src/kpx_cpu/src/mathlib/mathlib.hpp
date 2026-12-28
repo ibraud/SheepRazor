@@ -3,6 +3,7 @@
  *  mathlib.hpp - Math library wrapper
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
+ *  Changed for SheepRazor: isinf and isnan of a double negate unsigned
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -264,7 +265,7 @@ static inline int mathlib_isinf(double x)
 
 	MATHLIB_EXTRACT_WORDS(hx, lx, x);
 	lx |= (hx & 0x7fffffff) ^ 0x7ff00000;
-	lx |= -lx;
+	lx |= (int32)(0u - (uint32)lx);		// -lx overflows for INT32_MIN
 	return ~(lx >> 31) & (hx >> 30);
 }
 
@@ -297,7 +298,7 @@ static inline int mathlib_isnan(double x)
 
 	MATHLIB_EXTRACT_WORDS(hx, lx, x);
 	hx &= 0x7fffffff;
-	hx |= (uint32)(lx|(-lx)) >> 31;
+	hx |= ((uint32)lx | (0u - (uint32)lx)) >> 31;	// -lx overflows for INT32_MIN
 	hx = 0x7ff00000 - hx;
 	return (int)(((uint32)hx) >> 31);
 }

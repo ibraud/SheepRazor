@@ -3,7 +3,7 @@
  *
  *  Kheperix (C) 2003-2005 Gwenole Beauchesne
  *  Changed for SheepRazor: NaN results of the arithmetic follow the PowerPC rules,
- *  and vcfsx and vcfux round to nearest
+ *  vcfsx and vcfux round to nearest, and op_smul multiplies unsigned
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -96,7 +96,9 @@ DEFINE_ALIAS_OP(nop, nop, uint32);
 DEFINE_ALIAS_OP(add, add, uint32);
 DEFINE_ALIAS_OP(sub, sub, uint32);
 DEFINE_ALIAS_OP(mul, mul, uint32);
-DEFINE_ALIAS_OP(smul,mul, int32);
+// The low 32 bits of a product are the same signed or unsigned. They are
+// worked out unsigned: a signed product that overflows (mulli) is undefined
+DEFINE_OP2(smul, int32, (int32)((uint32)x * (uint32)y));
 DEFINE_ALIAS_OP(div, div, uint32);
 DEFINE_ALIAS_OP(sdiv,div, int32);
 DEFINE_OP1(neg, uint32, -x);
