@@ -673,7 +673,7 @@ Windows and 61% less on 32-bit Windows; the whole benchmark is within
 on every x86 host. New sequence tests `fp-fprf` and `fp-chains` in `tests/isa`
 compare compiled runs of FP instructions with interpreted ones. Left:
 on 32-bit x86, 40 of `fp-chains`' 40000 runs differ, from the
-interpreter's x87 double rounding (Open faults).
+interpreter's x87 double rounding (`tests/isa/exceptions.txt`, its x87 rows).
 
 **Linux x86-64 JIT** (`fix/linux-x86-jit`). The dyngen JIT runs on a
 stock kernel with configure's defaults: direct addressing 64 KB up, the
@@ -1254,7 +1254,7 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     minutes and more. A 1.5 s Time Manager task is inserted and removed
     some 120 times and never runs out: a timed wait cut short again and
     again. What cuts it short is not known.
-  - Not the cause (on the nuc, 2026-12-25): the guest's speed (1 stall
+  - Not the cause (on the Intel Linux test host, 2026-12-25): the guest's speed (1 stall
     in 56 starts each with the dyngen JIT, with `jit false` and with
     the guest slowed by 40%); `idlewait`; keys at the close (stalls
     came with no key near it). The Time Manager and the pseudo-kernel's
