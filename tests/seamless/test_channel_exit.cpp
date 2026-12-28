@@ -79,17 +79,18 @@ int main()
 	int failed = 0;
 	for (int round = 0; round < 10; round++) {
 		port = 47000 + (getpid() % 1000) * 10 + round;
-		gone = 0;
+		__sync_fetch_and_and(&gone, 0);
 		TestCtlInit();
 		pthread_t t;
 		pthread_create(&t, NULL, client, NULL);
 		// Shut down at a different point of a command each round
 		usleep(50000 + round * 3700);
-		const int before = ran;
+		// The channel's thread adds to ran: read it as it is written
+		const int before = __sync_fetch_and_add(&ran, 0);
 		TestCtlExit();
 		__sync_fetch_and_add(&gone, 1);
 		usleep(100000);
-		if (before == 0 && ran == 0) {
+		if (before == 0 && __sync_fetch_and_add(&ran, 0) == 0) {
 			printf("FAILED: round %d: no command ran before the shut-down (port %d in use?)\n", round, port);
 			failed++;
 		}
