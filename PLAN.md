@@ -1254,16 +1254,6 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     turns as the current program. In the other starts the alert was up
     within 3 s and the Return taken. Where the key is lost, emulator or
     guest, is not known.
-- 32-bit Windows, 2026-12-25: the GL bench's times move from build to
-  build. Each build has its own set of cases 4 to 80 times slower than
-  the windows-x86 baseline, in every run, even where the code is the
-  same (glGetIntegerv). Cause: the x87. GCC switches the rounding mode
-  with fldcw around each float-to-integer conversion, and on a Ryzen 9
-  7950X3D that is slow in some places of the program and not in others.
-  The library built `-msse3` (fisttp, x87 arithmetic) has no such set
-  and gives the same check values. The baseline is recorded at 100 ms
-  on the x87, with that build's slow set in it. Open: whether the
-  32-bit target may need SSE2 or SSE3 (the owner's call).
 - The 9.2.2 installer stands still at the start of the copy, 2026-12-25
   (macOS, the AArch64 JIT, the retail CD with the driver update
   cleared). It stalled in 15 of 24 runs with the JIT at its defaults,

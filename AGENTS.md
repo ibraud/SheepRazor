@@ -1006,12 +1006,6 @@ is right. It needs the built app, but no ROM or disk, and opens no window.
     `tests/tools/test_glbench.py`. The program imports every name weak,
     so it still runs on an older library, where the case reads
     `absent`.
-  - On 32-bit Windows each build has its own set of cases 4 to 80
-    times slower than in another build, the same in each of its runs:
-    the library's float-to-integer conversions on the x87 (PLAN.md,
-    Open faults). Judge a change there by the groups (immediate,
-    arrays, lists) against a build of the commit before, not by single
-    cases against the baseline.
   - A file holds one configuration. Keep one baseline a platform in
     the tree (JIT on, or off where the host has no JIT); other runs go
     in commit messages and pull request bodies as the few numbers that
