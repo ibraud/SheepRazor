@@ -1307,7 +1307,7 @@ The detail is in `git show 527f7d1e:PLAN.md`.
     does not remove the stall, which stays open.
   - Not the cause (on the Intel Linux test host, 2026-12-25): the guest's speed (1 stall
     in 56 starts each with the dyngen JIT, with `jit false` and with
-    the guest slowed by 40%); `idlewait`; keys at the close (stalls
+    the guest slowed by 40%); `idlewait` alone (it may lower the rate: above); keys at the close (stalls
     came with no key near it). The Time Manager and the pseudo-kernel's
     waits look normal.
   - The rate fell from 4 or 5 in 100 to 2 when the boot check's
