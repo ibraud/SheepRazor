@@ -307,7 +307,7 @@ static uint32 on_GetMap(Context *c, int f, const Arg *a)
 		else if (f == F_glGetMapfv)
 			write_float(at, v[i]);
 		else
-			WriteMacInt32(at, (uint32)(int32)floorf(v[i] + 0.5f));
+			WriteMacInt32(at, (uint32)gl_image::to_int32(floorf(v[i] + 0.5f)));
 	}
 	return 0;
 }

@@ -336,7 +336,7 @@ static uint32 on_AlphaFunc(Context *c, int, const Arg *a)
 static uint32 on_Fog(Context *c, int f, const Arg *a)
 {
 	set_fog(c, a[0].u, f == F_glFogf ? (float)a[1].d : (float)(int32)a[1].u,
-		f == F_glFogf ? (uint32)(int32)a[1].d : a[1].u);
+		f == F_glFogf ? (uint32)gl_image::to_int32(a[1].d) : a[1].u);
 	return 0;
 }
 
@@ -357,7 +357,7 @@ static uint32 on_Fogv(Context *c, int f, const Arg *a)
 		for (int i = 0; i < 4; i++)
 			c->a.fog_color[i] = clamp01(v[i]);
 	} else
-		set_fog(c, pname, v[0], (uint32)(int32)v[0]);
+		set_fog(c, pname, v[0], (uint32)gl_image::to_int32(v[0]));
 	return 0;
 }
 

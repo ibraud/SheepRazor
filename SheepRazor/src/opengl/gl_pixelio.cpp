@@ -189,7 +189,7 @@ bool store_values(Context *c, float *values, int w, int h, uint32 format, uint32
 static uint32 on_PixelStore(Context *c, int f, const Arg *a)
 {
 	// A float is rounded to the nearest integer
-	const int32 v = f == F_glPixelStorei ? (int32)a[1].u : (int32)floor(a[1].d + 0.5);
+	const int32 v = f == F_glPixelStorei ? (int32)a[1].u : gl_image::to_int32(floor(a[1].d + 0.5));
 	const bool on = f == F_glPixelStorei ? v != 0 : a[1].d != 0;
 	ClientAttribs &ca = c->ca;
 	const uint32 pname = a[0].u;
@@ -241,8 +241,8 @@ static uint32 on_PixelTransfer(Context *c, int f, const Arg *a)
 	switch (a[0].u) {
 	case px::MAP_COLOR: t.map_color = v != 0; break;
 	case px::MAP_STENCIL: t.map_stencil = v != 0; break;
-	case px::INDEX_SHIFT: t.index_shift = (int32)floor(v + 0.5); break;
-	case px::INDEX_OFFSET: t.index_offset = (int32)floor(v + 0.5); break;
+	case px::INDEX_SHIFT: t.index_shift = gl_image::to_int32(floor(v + 0.5)); break;
+	case px::INDEX_OFFSET: t.index_offset = gl_image::to_int32(floor(v + 0.5)); break;
 	case px::RED_SCALE: t.scale[0] = (float)v; break;
 	case px::GREEN_SCALE: t.scale[1] = (float)v; break;
 	case px::BLUE_SCALE: t.scale[2] = (float)v; break;
@@ -309,8 +309,8 @@ static uint32 on_PixelMap(Context *c, int f, const Arg *a)
 	for (int i = 0; i < size; i++, p += bytes) {
 		if (f == F_glPixelMapfv) {
 			const float v = bef(p);
-			m.f[i] = clamp01(v);
-			m.i[i] = (int32)v;
+			m.f[i] = gl_image::clamp01(v);		// NaN gives 0
+			m.i[i] = gl_image::to_int32(v);
 		} else {
 			const uint32 v = bytes == 2 ? be16(p) : be32(p);
 			m.f[i] = bytes == 2 ? (float)v / 65535.0f : (float)v / 4294967296.0f;

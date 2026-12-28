@@ -58,8 +58,7 @@ enum {
 // A value as an integer: the nearest, or the nearest there is
 static int32 round_to_int(double v)
 {
-	const double x = floor(v + 0.5);
-	return x >= 2147483647.0 ? 0x7fffffff : x <= -2147483648.0 ? (int32)0x80000000 : (int32)x;
+	return gl_image::to_int32(floor(v + 0.5));
 }
 
 // glGetIntegerv's value for a colour, normal or depth c: ((2^32 - 1) c - 1) / 2,
@@ -491,7 +490,7 @@ enum { Q_ROUND = 16, Q_COLOR };
 
 static int32 float_to_int(float v, int kind)
 {
-	return kind == Q_COLOR ? unit_to_int(v) : kind == Q_INT ? (int32)v : round_to_int(v);
+	return kind == Q_COLOR ? unit_to_int(v) : kind == Q_INT ? gl_image::to_int32(v) : round_to_int(v);
 }
 
 // Writes n values of a query whose call is the float (type 'f'), integer

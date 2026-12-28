@@ -690,7 +690,7 @@ static void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
 		return;
 	}
 	Texture &t = *texture_of(c, target);
-	const uint32 v = (uint32)value;
+	const uint32 v = (uint32)gl_image::to_int32(value);
 	// The values are those Apple's renderer takes: gl_check.cpp, check_TexParameter
 	switch (pname) {
 	case GL_TEXTURE_MIN_FILTER: t.min_filter = v; break;
@@ -699,8 +699,8 @@ static void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
 	case GL_TEXTURE_WRAP_T: t.wrap_t = v; break;
 	case GL_TEXTURE_WRAP_R: t.wrap_r = v; break;
 	// OpenGL 1.2's levels (3.8.3): a 3D texture's GPU texture is made from them
-	case GL_TEXTURE_BASE_LEVEL: t.base_level = (int32)value; t.stale = true; tex_base_level_changed(t); break;
-	case GL_TEXTURE_MAX_LEVEL: t.max_level = (int32)value; t.stale = true; break;
+	case GL_TEXTURE_BASE_LEVEL: t.base_level = gl_image::to_int32(value); t.stale = true; tex_base_level_changed(t); break;
+	case GL_TEXTURE_MAX_LEVEL: t.max_level = gl_image::to_int32(value); t.stale = true; break;
 	case GL_TEXTURE_MIN_LOD: t.min_lod = value; break;
 	case GL_TEXTURE_MAX_LOD: t.max_lod = value; break;
 	case GL_TEXTURE_PRIORITY: t.priority = clamp01(value); break;

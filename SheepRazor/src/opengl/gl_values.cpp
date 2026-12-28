@@ -210,7 +210,7 @@ void draw_values(Context *c, int w, int h, bool stencil, const float *values)
 			const int start = i;
 			while (i < w && values[(size_t)j * w + i] == v)
 				i++;
-			add_rect(c, stencil ? runs[(int32)v & 0xff] : all, px + start * zx, py + j * zy, px + i * zx, py + (j + 1) * zy,
+			add_rect(c, stencil ? runs[gl_image::to_int32(v) & 0xff] : all, px + start * zx, py + j * zy, px + i * zx, py + (j + 1) * zy,
 				stencil ? 0 : v, col);
 		}
 	if (!stencil) {
