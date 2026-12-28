@@ -352,6 +352,12 @@ Code and ideas from other projects:
   written from the Sound Manager's public documentation; and the video
   driver's status calls clearing the flag and reserved fields they
   return (commit `0c30b2f4`), the idea only, written here.
+- **Apple's Core Audio example software** (Copyright 2004 Apple Computer,
+  Inc.) and Daniel Sumorok: Basilisk II's macOS sound code
+  (`AudioDevice.cpp`, `AudioDevice.h`, `AudioBackEnd.cpp`,
+  `AudioBackEnd.h`) comes from upstream, with its licence headers kept. The
+  first two stay under Apple's licence, the others under the GNU GPL as their
+  headers say.
 - **zydeco's rootless mode** for Basilisk II: the idea behind the first,
   single-window stage of seamless mode. No code was taken.
 
