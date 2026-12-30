@@ -1227,7 +1227,13 @@ The detail is in `git show 527f7d1e:PLAN.md`.
   current main on 2026-12-26: macOS, Linux x86-64, 64-bit and 32-bit
   Windows, and a 32-bit build with the graphics code back on the x87. On
   each, the JIT is faster and the engine's time per frame is the same with
-  it on and off. Not explained; kept as an observation.
+  it on and off. Not seen on 2026-12-30 either, with that day's code (its
+  own binary, and a new build that differs only in time stamps) on the
+  same host and desktop, at the same size and with the same demo windows,
+  on that day's disk and on another one. In all 7 pairs of runs the JIT was
+  as fast or faster. The x87 and SSE state at each call into the engine,
+  and the engine's time per call, were the same with the JIT on and off.
+  Not reproduced; 2026-12-30.
 - The JIT compiles and drops blocks at an idle Finder. Accepted.
 - The guest's Ticks run at 45–47 a second in background VMs. Addressed by
   #11 (open).
@@ -1668,7 +1674,8 @@ little over half its processor time; without it they double the rate.
 (*) This run showed the host rasteriser at half speed with the JIT on
 (22.5 against 46.7 f/s). That was not seen again on 2026-12-26, on
 current main, on any host. There the JIT is faster with the rasteriser
-too, and the engine's time per frame is the same either way (Open
+too, and the engine's time per frame is the same either way. Nor was it
+seen on 2026-12-30, with this run's own binary, host and disk (Open
 faults).
 
 Both are preferences. `rave` (default false) offers the engine at all:
