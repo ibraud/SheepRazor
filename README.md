@@ -456,7 +456,7 @@ Testing
 - A "Mac OS ROM" file and a copy of Mac OS 9.0.4, or of 9.1 to 9.2.2 (see
   [What you need](#what-you-need)). Neither is included, and neither may
   be added to this repository.
-- To build: SDL3, GMP and MPFR. To run a download: see
+- To build: SDL3. To run a download: see
   [Download](#download).
 - On an Intel Mac, or on Windows or Linux on an Intel or AMD processor:
   SSE3. Intel's processors have it from the Pentium 4 of 2004 and the
@@ -468,7 +468,7 @@ Testing
 
 ### macOS (arm64)
 
-Needs Xcode, and SDL3, GMP and MPFR from Homebrew (`brew install sdl3 gmp mpfr`).
+Needs Xcode and SDL3 from Homebrew (`brew install sdl3`).
 The Xcode project expects Homebrew under `/opt/homebrew`.
 
 ```

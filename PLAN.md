@@ -4820,8 +4820,8 @@ Not tested, for the owner:
 The pictures on screen are not tested either: a background VM's windows
 are not on screen.
 
-**Desktop mode for full-screen games (2026-12-11).** The coordinator, after
-the owner's test of PR #3: when a full-screen game starts, switch to desktop
+**Desktop mode for full-screen games (2026-12-11).** After the
+owner's test of PR #3: when a full-screen game starts, switch to desktop
 mode (Ctrl-F2's full-screen Space) on our own, and back when it ends. The
 Space brings the whole screen, and the host's menu bar and Dock out of the
 way.

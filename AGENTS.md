@@ -111,7 +111,7 @@ repository or to a bug report.
 Needs:
 
 - Xcode;
-- Homebrew under `/opt/homebrew`, with `brew install sdl3 gmp mpfr`;
+- Homebrew under `/opt/homebrew`, with `brew install sdl3`;
 - Python 3, for the guest plug-ins;
 - `brew install hfsutils`, to copy files into disk images.
 
@@ -141,7 +141,7 @@ build-essential and pkg-config.
 
 ```
 sudo apt-get install --no-install-recommends autoconf automake libtool \
-    libsdl3-dev libgmp-dev libmpfr-dev
+    libsdl3-dev
 cd SheepRazor/src/Unix
 ./autogen.sh --with-sdl3 --with-gtk=no
 make -j4
@@ -1684,7 +1684,7 @@ Include:
 3. **The build:**
    - `git rev-parse HEAD` and `git status --short`;
    - any extra build flags;
-   - `xcodebuild -version` and `brew list --versions sdl3 gmp mpfr` (or
+   - `xcodebuild -version` and `brew list --versions sdl3` (or
      the compiler and SDL versions on other hosts).
 4. **The host:**
    - macOS:
